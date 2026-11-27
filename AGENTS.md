@@ -1,0 +1,358 @@
+# AGENTS.md — Working Instructions for AI Agents
+
+Read this before changing anything. It describes what this repository is, the
+contracts that must not break, and how to verify work without a real terminal.
+
+Companion docs: [README.md](README.md) (user-facing layout),
+[DESIGN.md](DESIGN.md) (the shared TUI design system — mandatory for every
+tool), and [tools/agents/PLAN.md](tools/agents/PLAN.md) (the agents tool's task
+status, design notes and verification log).
+
+---
+
+## 1. What this project is
+
+A dependency-free Bash **toolbox** for terminal utilities.
+
+- One small dispatcher (`cli.sh`) discovers tools, lists them and runs one.
+- Every tool is a **self-contained folder** under `tools/` with its own
+  metadata, entry script, config and data. Copying a folder in or out is the
+  only installation step.
+- One tool exists today: `agents` (the Agent Launcher TUI), which installs,
+  opens and manages CLI coding agents.
+
+There is no build step, no package manager, no test framework, and no runtime
+other than Bash (plus `node`/`npm` on the host for the agents tool's job, not
+for the script itself).
+
+Supported host: **Windows + Git Bash** (primary), plus Linux/macOS. Paths
+contain spaces (`C:/Users/Sharafas OM/Desktop/work/cli`), so **quote every
+path variable**.
+
+---
+
+## 2. Invariants — do not break these
+
+1. **Always keep a plan `.md` file — strictly required, no exceptions.** Any
+   task beyond a trivial edit must be tracked in Markdown so that any coding
+   agent can resume it at any point, after context loss, a crash, a timeout or
+   a brand-new session.
+   - Store the plan next to the work it covers: project-wide work in `PLAN.md`
+     at the repo root, tool-specific work in `tools/<name>/PLAN.md` (the agents
+     tool's is `tools/agents/PLAN.md`).
+   - The file must contain: the goal and scope, decisions made, a status table
+     (done / active / blocked), the exact verification commands with their
+     latest results, known limitations, and the next concrete step.
+   - Read the existing plan before starting work. Update it as each step
+     lands — mark a step done before starting the next one — not at the end.
+   - When you stop, for any reason, even mid-task, leave the plan accurate so
+     the next agent can continue without re-deriving the work.
+2. **One visual language for every tool — strictly required.** All current and
+   future tools must reuse the Agent Launcher theme exactly as specified in
+   [DESIGN.md](DESIGN.md): the palette tokens and accent variants, color-depth
+   fallbacks, glyph set, 2-cell margins, header/tabs/content/footer structure,
+   overlay boxes, search bar behavior, key map, mouse semantics, settings
+   contract and terminal restore. A tool's UI is not done until it matches that
+   system at full and compact sizes. Do not invent a second theme, a new color,
+   emoji, custom borders or a different help/settings pattern. If the system
+   genuinely lacks something, extend `DESIGN.md` first, then implement it.
+3. **Keep modules self-contained.** A tool's config and state live inside its
+   own folder and are resolved relative to its entry script, never relative to
+   the caller's working directory. Do not add a central registry of tool paths.
+4. **Keep each tool entry directly runnable.** `tools/<name>/<entry>` must work
+   on its own (`./run.sh`), not only through `cli.sh`.
+5. **No new dependencies** for the dispatcher or the agents TUI: Bash builtins,
+   `printf`, `stty`, `tput`, `command -v`, `npm` at runtime. Do not reach for
+   `jq`, `python`, `dialog`, `fzf`, etc.
+6. **The interactive render path must stay fork-free.** Drawing helpers write
+   into variables with `printf -v`; never call `$(...)`, `wc`, `sed`, `awk` or
+   similar while rendering. Forks inside `render` cause visible flicker
+   (≈10 ms each on this host).
+7. **Measure widths in display cells, not bytes.** Bash `printf '%-*s'` and
+   `${#var}` count bytes/characters, not cells. Multi-byte or double-width
+   characters in padded strings break column alignment. Use ASCII for anything
+   that passes through `printf` field widths.
+8. **Do not change the config schemas** without updating the docs, the
+   fallback parser, and the plan file in the same change.
+9. **Never change anything with git — read-only history inspection only.** Do
+   not run `add`, `commit`, `push`, `pull`, `fetch`, `merge`, `rebase`, `reset`,
+   `checkout`/`restore`, `stash`, `clean`, `tag`, `branch` deletions/renames,
+   `remote` changes or `config` writes, not even to "tidy up" finished work.
+   The only git commands allowed on your own initiative are non-mutating looks
+   at history and state: `git log`, `git show`, `git diff`, `git status`,
+   `git blame`. Leave staging and commits to the user; act only if the user
+   explicitly asks for that exact git action in the current conversation.
+10. **Keep `AGENTS.md`, `README.md`, `DESIGN.md` and the plan file accurate**
+    when behavior or layout changes.
+
+---
+
+## 3. Directory map
+
+```
+cli/
+├── cli.sh                  dispatcher: usage, list, run a tool
+├── README.md               user-facing: layout and how to add a tool
+├── AGENTS.md               this file
+├── DESIGN.md               shared TUI design system (mandatory)
+├── .gitignore              settings, test scratch, OS/editor files
+└── tools/
+    └── agents/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (was Agent-Launcher.sh)
+        ├── agents.conf     agent catalog (7 pipe-separated fields)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, design notes, verification log
+```
+
+---
+
+## 4. Dispatcher contract (`cli.sh`)
+
+**Commands**
+
+| Invocation | Behavior | Exit |
+| --- | --- | --- |
+| `./cli.sh` | prints usage + tool table | 0 |
+| `./cli.sh list` / `ls` | tool table only | 0 |
+| `./cli.sh help` / `-h` / `--help` | usage only | 0 |
+| `./cli.sh <tool> [args…]` | runs that tool, passing all args through | tool's status |
+| unknown tool | error + tool table on stderr | 2 |
+
+**Discovery:** every `tools/<name>/` containing a `tool.conf` is a tool. The
+folder name is the command name (case-sensitive), order is glob order
+(alphabetical). Folders without `tool.conf` are silently ignored. There is no
+registry file to edit.
+
+**Metadata format** (`tool.conf`, plain `key=value`, parsed without executing
+the file):
+
+```ini
+name=Agents                                  # display name
+desc=Install, open and manage ... agents     # one line for the table
+entry=run.sh                                 # file inside this folder
+```
+
+Missing `entry` defaults to `run.sh`. Comments and blank lines are ignored.
+Values may contain `=` (everything after the first `=` is the value).
+
+**Entry resolution:** if the entry file is executable, `exec` it. If it is not
+executable but ends in `.sh`, run it with `bash`. Otherwise fail with a message.
+Missing entry file also fails (status 1). Because the dispatcher `exec`s the
+tool, there is no post-tool hook; tool output goes straight to the terminal.
+
+**Reserved names:** `list`, `ls`, `help`, `-h`, `--help`. A tool folder with
+one of these names can never be dispatched.
+
+---
+
+## 5. The `agents` tool
+
+Entry: `tools/agents/run.sh`, invoked as `./cli.sh agents` (or directly).
+
+**Flags (non-interactive):**
+
+- `--list` / `-l` — print the plain status table and exit.
+- `--help` / `-h` — print the usage block, generated by `sed -n '5,20p'` of
+  the script's own header. **Keep the usage text within header lines 5–20**,
+  or `--help` breaks.
+- No TTY on stdin/stdout → automatically prints the plain table.
+- Any other argument is ignored; unknown flags are not rejected.
+
+**Catalog (`agents.conf`)** — one agent per line, seven `|`-separated fields:
+
+```
+id | display name | category | npm package | binary | description | auth note
+```
+
+- `category` must be `free` or `paid` (drives tab grouping and color).
+- `binary` is checked with `command -v` to decide installed/not installed.
+- Lines with fewer than 6 pipes are dropped; `#` comments and blanks skipped;
+  leading whitespace and CR (`\r`) are stripped.
+- If the file is missing, unreadable, or yields no valid lines, the built-in
+  `TOOLS` array inside `run.sh` is used. The two lists are currently identical;
+  edits normally go to `agents.conf`, but keep the fallback in mind.
+
+**Settings (`settings.conf`)** — `key=value` lines, written only when changed
+from the settings overlay. Invalid values are ignored on load, so a corrupt
+file cannot crash startup.
+
+| Key | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `accent` | `blue` `violet` `cyan` `green` | `blue` | accent + gradient + selection tint |
+| `colors` | `auto` `truecolor` `256` `16` | `auto` | color depth; forced 16 emits only basic SGR |
+| `layout` | `auto` `comfortable` `compact` | `auto` | density |
+
+**Layout rules**
+
+- `auto` uses compact when `cols < 64 || rows < 16`; otherwise full.
+- Full layout needs at least 64×16, compact needs at least 40×8. Below those
+  minimums the render shows a "Terminal too small" notice instead of overflowing.
+- Full layout: header rows 1–3, tabs row 4, list rows 6…`rows-3`; selection
+  details on demand, help/settings overlays centered.
+- Compact layout: header 1, rule 2, tabs 3, rule 4, list 5…`rows-2`, rule
+  `rows-1`, keys row `rows`. One line per agent, no detail pane.
+- While searching, the search prompt **replaces the tab row** so the query is
+  never squeezed out at narrow widths. The query keeps its tail and a cursor
+  (`/ …tail▏`).
+- Tab labels degrade when the row is too narrow: `ALL 16` → `INST 16` → `INST`.
+- Footer keys shorten below ~72 columns and the counter is dropped when the
+  remaining gap is under 4 cells.
+
+**Keys**
+
+| Key | Action |
+| --- | --- |
+| `↑`/`↓`, `j`/`k` | move selection |
+| `PgUp`/`PgDn` | move 8 rows |
+| `Home`/`g`, `End`/`G` | first / last |
+| `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filter tabs |
+| `Enter`, `o` | open selected (install first if missing) |
+| `i` | install selected |
+| `r` | re-detect installed state |
+| `/` | search (typing edits the query, Enter keeps it, Esc clears) |
+| `s` | settings overlay |
+| `?` | help overlay (closes settings) |
+| `q`, `Q`, `Ctrl-C` | quit |
+
+**Mouse** (SGR protocol, enabled only in the interactive TUI): click a row to
+select, click again to open, wheel scrolls, click a tab switches filter. Hit
+tests read the globals `TAB_Y`, `LIST_TOP`, `LIST_BOTTOM`, so they follow the
+active layout. Settings ignores mouse input.
+
+**Terminal handling:** alternate screen, hidden cursor, single buffered repaint,
+`stty` raw mode. Always restore on exit/signal — `restore_term` is trapped on
+`EXIT`, `INT`, `TERM`, `HUP`. Do not add an exit path that skips it.
+
+---
+
+## 6. Verification
+
+This environment has **no real TTY**, so the interactive UI cannot be exercised
+directly. Verify what you can, and say plainly what you could not.
+
+**Fast checks (always run):**
+
+```sh
+bash -n cli.sh
+bash -n tools/agents/run.sh
+./cli.sh list
+./cli.sh agents --list      # 16 rows from agents.conf
+./cli.sh agents --help
+./cli.sh does-not-exist     # exits 2, prints the tool table
+```
+
+**Frame rendering** (the usual way to check layout changes):
+
+1. Source `tools/agents/run.sh` — safe because `main` is guarded by
+   `[[ "${BASH_SOURCE[0]}" == "$0" ]]`. Note: sourcing runs `load_catalog`.
+2. Set `SETTINGS_FILE` **after** sourcing so the user's real settings are not
+   read (and never let a test write to it).
+3. Call `detect_colors`, then `make_blanks`.
+4. Set `COLS`, `ROWS`, `OS_NAME`, `SHELL_NAME`, `NODE_VER`, `NPM_VER`, seed
+   `INSTALLED`, then `build_list`.
+5. Set state (`DENSITY`, `MODE`, `SEL`, `QUERY`, `SEARCHING`, `HELP`,
+   `SETTINGS`, `TOAST`) and call `render` with output redirected to a file.
+   These state names are reset by sourcing, so apply overrides after it; use
+   `FORCE_*` variables in a harness if you need to distinguish source-time
+   values from injected ones.
+6. Replay the escape stream with a small script: split on `ESC[<row>;<col>H`,
+   strip SGR sequences, and assert every row length ≤ `COLS` and every cursor
+   address ≤ `ROWS`. The divider must sit on the same column in every row of a
+   frame (`lw = floor(cols*46/100)` clamped to `[36, cols-26]`).
+7. Sweep: widths 40–200, heights 8–50. Re-check after every state change
+   (help, settings, search, compact toggle, toast, long names).
+
+**Event driving:** call `handle_ev` directly with `UP`, `DOWN`, `TAB`, `END`,
+`KEY:/`, `KEY:s`, `KEY:q`, `MOUSE:0;80;9M`, etc., then re-render and re-check
+alignment. `handle_ev` returns 1 to mean "quit".
+
+**Not verifiable here:** real mouse events, truecolor rendering, alternate
+screen and cursor restore, key repeat. State that explicitly in your report and
+ask the user to run `./cli.sh agents` in Windows Terminal or Git Bash.
+
+Test artifacts (frame dumps, `.tui-test/`, `settings.conf`) are git-ignored;
+delete them after use.
+
+---
+
+## 7. Cookbook
+
+**Add or remove an agent:** edit `tools/agents/agents.conf` (keep 7 fields,
+`free`/`paid` category). Optionally mirror the change in the built-in `TOOLS`
+fallback in `run.sh`. No code changes.
+
+**Add a tool:**
+
+```sh
+mkdir -p tools/mytool
+printf 'name=My Tool\ndesc=What it does\nentry=run.sh\n' > tools/mytool/tool.conf
+# create tools/mytool/run.sh, then:
+chmod +x tools/mytool/run.sh
+./cli.sh list                       # appears immediately
+```
+
+The entry can be any executable with a shebang, or a non-executable `.sh`.
+
+**Build a UI for a new tool:** follow the checklist in `DESIGN.md` §8, reuse
+its palette tokens and geometry (the reference is `tools/agents/run.sh`), and
+verify at 40/64/80/100/120/200 columns in all three color depths.
+
+**Change a default:** edit the globals near the top of `run.sh`
+(`ACCENT`, `COLOR_MODE`, `DENSITY`) and the fallback values in
+`load_settings`/`save_settings` handling. Update the settings table in this
+file and `PLAN.md`.
+
+**Fix an alignment bug:** reproduce it by rendering at the specific size,
+inspect the frame's row lengths, and fix the width computation at the source.
+Do not "fix" it by clipping the line afterwards.
+
+**Change layout geometry:** update `render`, `render_compact`,
+`build_tabs`, the mouse hit tests and the layout description in this file and
+`PLAN.md` together.
+
+---
+
+## 8. Pitfalls (learned the hard way)
+
+- **Colored/plain twin strings must have identical display width.** The footer
+  and rows are built by pairing a colored string with a plain one for length
+  math (`spread_to`). If they diverge, lines overflow silently at narrow widths.
+- **`printf '%-*s'` pads by bytes**, and wide/box-drawing characters are
+  multi-byte. Never use Unicode in a padded field; the separator rows in
+  `cli.sh` use ASCII `----` for exactly this reason.
+- **CRLF:** files edited on Windows may carry `\r`; strip it when parsing config
+  (`v=${v%$'\r'}`, `${line%$'\r'}`).
+- **Don't execute config files.** `tool.conf` and `settings.conf` are parsed,
+  not sourced. Keep them non-executable and validate values.
+- **`HELP`, `SEARCHING`, `TOAST` and friends reset on source.** Any test
+  harness must apply its overrides after sourcing.
+- **Editing the header can break `--help`.** `usage()` reads lines 5–20 of the
+  script itself; keep the key map and config line inside that window.
+- **Mouse coordinates depend on layout.** A change to rows above the list must
+  update `TAB_Y`, `LIST_TOP`/`LIST_BOTTOM`, or clicks land on the wrong row.
+- **`cli.sh` `exec`s the tool**, so the dispatcher is gone once a tool starts;
+  don't add cleanup code after the `run_tool` call and expect it to run.
+- **A tool folder without `tool.conf` is invisible**, and a reserved name is
+  unreachable. Check both when a new module "does not show up".
+- **Settings are per-folder state.** Never resolve `settings.conf` from `$PWD`;
+  it must stay next to `run.sh`.
+- **No ad-hoc colors or borders.** If a new tool needs a color, map the meaning
+  to an existing token in `DESIGN.md`; if it truly needs a new token, add it to
+  the design system first and use it everywhere.
+- **Never "helpfully" stage or commit.** `git add -A` to make a tree look clean
+  is a history change; report the state instead and let the user decide.
+
+---
+
+## 9. Current status
+
+All planned work (TUI rewrite, alignment fixes, external catalog, settings
+overlay, compact mode, toolbox packaging) is complete — see the status table in
+`tools/agents/PLAN.md`. The visual language is codified in `DESIGN.md`; every
+new tool must match it. The only outstanding item is a live-run check in a real
+terminal for mouse/truecolor/alt-screen behavior.
+
+The plan files are the handoff contract. Before ending any turn that leaves
+work unfinished, write the current state and the next step into the relevant
+`PLAN.md` — a new agent has only the repository to go on.

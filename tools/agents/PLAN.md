@@ -33,6 +33,7 @@ current directory.
 | 2 | Add a settings overlay (accent, color depth, layout) with persistence | done |
 | 3 | Add compact single-line mode for short/narrow terminals | done |
 | 4 | Package as a toolbox module with `tool.conf` | done |
+| 5 | Codify the shared TUI design system (`DESIGN.md`) | done |
 
 ---
 
@@ -146,6 +147,17 @@ prints the catalog; unknown tool names fail with the tool table.
 
 ---
 
+## Task 5 — Shared design system (done)
+
+**Goal** Keep every current and future tool visually identical to this one.
+
+**Result** `DESIGN.md` at the repo root documents the palette tokens per color
+depth, accent variants, glyph set, full/compact geometry, components, key map,
+mouse rules, settings contract and a new-tool checklist, derived from this
+script. `AGENTS.md` makes it strictly binding. No code changed.
+
+---
+
 ## How to verify (repeatable)
 
 There is no TTY in this environment, so verification is done by rendering the
@@ -187,6 +199,13 @@ still unverified; it needs one manual run in Windows Terminal or Git Bash.
 - Search: while typing, the prompt owns the tab row (tabs would otherwise
   squeeze the query out at 40 columns). Long queries keep their tail and
   cursor (`  / …tail▏`). Ends on Enter (tabs return) or Esc (query cleared).
+
+## Next step
+
+1. Run `./cli.sh agents` in Windows Terminal or Git Bash and confirm mouse
+   clicks/wheel, the truecolor gradient, and alt-screen restore on exit.
+2. Record anything the live run exposes here, fix it, and re-check alignment
+   at the size that exposed it.
 
 ## Session notes
 

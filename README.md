@@ -6,6 +6,7 @@ removing or copying a tool never touches the dispatcher.
 
 ```
 cli.sh                     entry point (list + dispatch)
+DESIGN.md                  shared theme + UI rules for every tool
 tools/
   agents/                  one tool module
     tool.conf              name, description, entry file
@@ -61,4 +62,6 @@ bash.
 - Keep each tool's config inside its own folder (`agents.conf` for the agents
   tool) so modules stay portable.
 - Per-user state such as `settings.conf` is git-ignored.
+- Every tool's TUI follows [DESIGN.md](DESIGN.md); new tools reuse that theme.
 - `agents` tool notes: [tools/agents/PLAN.md](tools/agents/PLAN.md)
+- Working on this repo with an AI agent? Start at [AGENTS.md](AGENTS.md).
