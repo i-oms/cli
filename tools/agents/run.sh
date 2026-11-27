@@ -1059,7 +1059,7 @@ print_plain() {
     if (( ins )); then mark="installed"; else mark="not installed"; fi
     printf '  %-20s %-7s %-14s %s\n' "$name" "$cat" "$mark" "$pkg"
   done
-  printf '\n  %s\n' "Run ./Agent-Launcher.sh in a terminal for the full interactive UI."
+  printf '\n  %s\n' "Run ./cli.sh agents in a terminal for the full interactive UI."
   printf '  %s\n\n' "Non-interactive mode: showing status only."
 }
 

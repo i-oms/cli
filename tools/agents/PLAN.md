@@ -1,19 +1,25 @@
-# Agent Launcher — Work Plan
+# Agent Manager — Work Plan
+
+For the agents tool inside this toolbox (`tools/agents/`). Toolbox layout and
+how to add other tools: [../../README.md](../../README.md).
 
 Carry this file into any new session. It is the single source of truth for
 what is done, what is left, and how it was verified.
 
-**Files**
-
-Everything lives in this project directory (`cli/`).
+**Files** (all in this folder)
 
 | File | Role |
 | --- | --- |
-| `Agent-Launcher.sh` | The TUI |
-| `agents.conf` | External agent catalog (pipe-delimited, same schema as the built-in list) |
+| `run.sh` | The TUI (invoked as `./cli.sh agents`) |
+| `tool.conf` | Module metadata: name, description, entry |
+| `agents.conf` | Agent catalog (pipe-delimited; built-in list is the fallback) |
 | `settings.conf` | UI preferences written by the settings screen (created on first change, git-ignored) |
-| `.gitignore` | Ignores local settings, test scratch/frames, OS and editor files |
-| `AGENT-LAUNCHER-PLAN.md` | This file |
+| `PLAN.md` | This file |
+
+Run from the project root: `./cli.sh agents`. Arguments pass through, so
+`./cli.sh agents --list` and `./cli.sh agents --help` work. The tool locates
+its `agents.conf` and `settings.conf` next to `run.sh`, independent of the
+current directory.
 
 ---
 
@@ -26,12 +32,13 @@ Everything lives in this project directory (`cli/`).
 | 1 | Externalize the agent catalog into `agents.conf` | done |
 | 2 | Add a settings overlay (accent, color depth, layout) with persistence | done |
 | 3 | Add compact single-line mode for short/narrow terminals | done |
+| 4 | Package as a toolbox module with `tool.conf` | done |
 
 ---
 
 ## Task 0b — Alignment defects (done)
 
-All fixed in `Agent-Launcher.sh`, verified by rendering frames off-screen:
+All fixed in `run.sh`, verified by rendering frames off-screen:
 
 1. Unselected list rows were one cell narrower than the selected row (missing
    `▌` cell), so the divider and every column jittered. All rows are now
@@ -62,7 +69,7 @@ editing bash.
   (`category` is `free` or `paid`; `#` starts a comment; blank lines ignored).
 - The built-in `TOOLS` array stays as the fallback, so a lone script still works.
 - Load order: `agents.conf` if readable and non-empty, else built-in list.
-- No new flags; document the file in the header comment and `--help`.
+- No new flags; documented in the header comment and `--help`.
 
 **Verification** `--list` reflects the file; removing a line removes the agent;
 deleting the file restores the built-in catalog.
@@ -122,14 +129,31 @@ full layout (tabs row 4, list from 6).
 
 ---
 
+## Task 4 — Toolbox module (done)
+
+**Goal** Let this tool live next to others and be launched from one entry point.
+
+**Design**
+- Moved to `tools/agents/` with `run.sh`, `agents.conf`, `PLAN.md`.
+- `tool.conf` declares `name`, `desc`, `entry=run.sh`; `tools/../cli.sh`
+  discovers it without a registry file.
+- The tool resolves its own config relative to `run.sh`, so it works from any
+  working directory and keeps its data with the module.
+- Toolbox-level docs live in `../../README.md`.
+
+**Verification** `./cli.sh list` shows the module; `./cli.sh agents --list`
+prints the catalog; unknown tool names fail with the tool table.
+
+---
+
 ## How to verify (repeatable)
 
 There is no TTY in this environment, so verification is done by rendering the
 frame into a file and replaying the escape stream.
 
-1. Syntax: `bash -n Agent-Launcher.sh`
-2. Render harness (sources the script, overrides `COLS`/`ROWS`, calls `render`):
-   - `SELF`-guard means sourcing is safe; `main` only runs when executed.
+1. Syntax: `bash -n run.sh` (and `bash -n ../../cli.sh`).
+2. Render harness (sources `./run.sh`, overrides `COLS`/`ROWS`, calls `render`):
+   - The `SELF`-guard means sourcing is safe; `main` only runs when executed.
    - Set `OS_NAME`, `SHELL_NAME`, `NODE_VER`, `NPM_VER` before rendering.
    - Overrides for state: `MODE`, `SEL`, `QUERY`, `SEARCHING`, `HELP`,
      `SETTINGS`, `TOAST`, `DENSITY`.
@@ -147,7 +171,7 @@ still unverified; it needs one manual run in Windows Terminal or Git Bash.
 
 ## Verification log (2026-11-27)
 
-- `bash -n Agent-Launcher.sh` clean after every change.
+- `bash -n run.sh` clean after every change.
 - Full layout: 13 widths (64–200) × 6 heights (16–40) — every frame has the
   exact row count, no line wider than the terminal, one divider column.
 - Auto/compact: 10 widths (40–200) × 7 heights (8–40) — all within bounds.
@@ -169,5 +193,6 @@ still unverified; it needs one manual run in Windows Terminal or Git Bash.
 - The render path must stay fork-free: drawing helpers write into variables with
   `printf -v`; never call `$(...)` inside `render`.
 - `BLANKS` must be initialised (`make_blanks`) before any render.
-- Run everything from this directory: `./Agent-Launcher.sh`.
+- Run from the project root: `./cli.sh agents`; for quick checks,
+  `./cli.sh agents --list`.
 - Update this file's status table when a task lands.

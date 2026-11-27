@@ -1,0 +1,64 @@
+# CLI Toolbox
+
+A home for small terminal tools, with one entry point. Each tool is a
+self-contained folder: its script, config and data live together, so adding,
+removing or copying a tool never touches the dispatcher.
+
+```
+cli.sh                     entry point (list + dispatch)
+tools/
+  agents/                  one tool module
+    tool.conf              name, description, entry file
+    run.sh                 the tool (Agent Launcher TUI)
+    agents.conf            its catalog
+    PLAN.md                its work plan / design notes
+```
+
+## Use
+
+```sh
+./cli.sh              # usage + tool table
+./cli.sh list         # just the tool table
+./cli.sh agents       # run the agents tool
+./cli.sh agents --list
+```
+
+Arguments after the tool name are passed straight through, and the tool's exit
+status becomes the dispatcher's exit status.
+
+## Add a tool
+
+1. Create `tools/<name>/` (the folder name is the command name).
+
+2. Add `tools/<name>/tool.conf`:
+
+   ```ini
+   name=My Tool
+   desc=One line shown in the tool table
+   entry=run.sh
+   ```
+
+3. Add the entry script and make it executable:
+
+   ```sh
+   #!/usr/bin/env bash
+   echo "hello from my tool: $*"
+   ```
+
+   ```sh
+   chmod +x tools/<name>/run.sh
+   ```
+
+4. `./cli.sh list` — the tool appears immediately. No registration file to edit.
+
+The entry can be any executable: bash, Python with a shebang, a compiled binary.
+If it is not marked executable but ends in `.sh`, the dispatcher runs it with
+bash.
+
+## Conventions
+
+- `list`, `ls`, `help`, `-h`, `--help` are reserved and cannot be tool names.
+- Keep each tool's config inside its own folder (`agents.conf` for the agents
+  tool) so modules stay portable.
+- Per-user state such as `settings.conf` is git-ignored.
+- `agents` tool notes: [tools/agents/PLAN.md](tools/agents/PLAN.md)

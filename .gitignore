@@ -9,6 +9,10 @@ settings.conf
 *.log
 *.tmp
 
+# Python bytecode (tools may be written in any language)
+__pycache__/
+*.pyc
+
 # OS clutter
 .DS_Store
 Thumbs.db
