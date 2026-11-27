@@ -1,0 +1,22 @@
+# Local UI preferences written by the launcher's settings screen
+settings.conf
+
+# Verification scratch space and rendered terminal frames
+.tui-test/
+*.bin
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# OS clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
