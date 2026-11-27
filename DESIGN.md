@@ -195,6 +195,10 @@ part of the label. Degrade in this order: full labels with counts →
 abbreviated labels with counts (`INSTALLED` → `INST`) → labels alone, so the
 row never overflows. Clicking a tab switches the filter.
 
+A tool whose list has no filter categories may show one always-active section
+tab (for example `TOOLS n`) instead of filter tabs; it keeps the tab row, the
+search takeover and the same pill styling.
+
 **List row** — tier dot (cyan free / violet paid), name, 10-cell status word.
 Selected row: accent `▌`, `SB` surface, bold name. Status word is green when
 installed, dim when not. Never truncate the status word; truncate names with

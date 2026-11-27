@@ -14,7 +14,8 @@ status, design notes and verification log).
 
 A dependency-free Bash **toolbox** for terminal utilities.
 
-- One small dispatcher (`cli.sh`) discovers tools, lists them and runs one.
+- One small dispatcher (`cli.sh`) discovers tools, lists them, runs one, and
+  hosts the interactive toolbox TUI.
 - Every tool is a **self-contained folder** under `tools/` with its own
   metadata, entry script, config and data. Copying a folder in or out is the
   only installation step.
@@ -91,7 +92,8 @@ path variable**.
 
 ```
 cli/
-├── cli.sh                  dispatcher: usage, list, run a tool
+├── cli.sh                  dispatcher: TUI, usage, list, run a tool
+├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: layout and how to add a tool
 ├── AGENTS.md               this file
 ├── DESIGN.md               shared TUI design system (mandatory)
@@ -113,11 +115,19 @@ cli/
 
 | Invocation | Behavior | Exit |
 | --- | --- | --- |
-| `./cli.sh` | prints usage + tool table | 0 |
+| `./cli.sh` | opens the toolbox TUI on a TTY; otherwise usage + tool table | 0 |
 | `./cli.sh list` / `ls` | tool table only | 0 |
 | `./cli.sh help` / `-h` / `--help` | usage only | 0 |
 | `./cli.sh <tool> [args…]` | runs that tool, passing all args through | tool's status |
 | unknown tool | error + tool table on stderr | 2 |
+
+The TUI follows `DESIGN.md`: header, a single `TOOLS n` section tab, tool list
+with details pane, search, help and settings overlays, mouse select/run, compact
+mode below 64×16 and a clipped notice below 40×8. Its preferences live in
+`settings.conf` at the repo root (next to the dispatcher's entry). Launching a
+tool restores the terminal and `exec`s it, so it never returns to the TUI.
+Non-TTY output is unchanged, which is what keeps scripts and the frame harness
+working.
 
 **Discovery:** every `tools/<name>/` containing a `tool.conf` is a tool. The
 folder name is the command name (case-sensitive), order is glob order
@@ -265,7 +275,10 @@ bash -n tools/agents/run.sh
 
 **Event driving:** call `handle_ev` directly with `UP`, `DOWN`, `TAB`, `END`,
 `KEY:/`, `KEY:s`, `KEY:q`, `MOUSE:0;80;9M`, etc., then re-render and re-check
-alignment. `handle_ev` returns 1 to mean "quit".
+alignment. `handle_ev` returns 1 to mean "quit". The dispatcher is source-safe
+the same way (`load_tools` runs at source time), so `source cli.sh`, set
+`COLS`/`ROWS`, then call `render` to check the toolbox TUI with the same replay
+script.
 
 **Not verifiable here:** real mouse events, truecolor rendering, alternate
 screen and cursor restore, key repeat. State that explicitly in your report and
@@ -335,8 +348,12 @@ Do not "fix" it by clipping the line afterwards.
   don't add cleanup code after the `run_tool` call and expect it to run.
 - **A tool folder without `tool.conf` is invisible**, and a reserved name is
   unreachable. Check both when a new module "does not show up".
+- **`clip_to` and `fit_to` shadow locals named `s`/`w`.** Bash uses dynamic
+  scope, so `clip_to s "$s" 40` writes the helper's own local and silently does
+  nothing. Use a different target name (`msg`, `line`, `right`).
 - **Settings are per-folder state.** Never resolve `settings.conf` from `$PWD`;
-  it must stay next to `run.sh`.
+  it must stay next to the entry script (the dispatcher's entry is `cli.sh` at
+  the repo root, so its settings belong there).
 - **No ad-hoc colors or borders.** If a new tool needs a color, map the meaning
   to an existing token in `DESIGN.md`; if it truly needs a new token, add it to
   the design system first and use it everywhere.
@@ -347,11 +364,12 @@ Do not "fix" it by clipping the line afterwards.
 
 ## 9. Current status
 
-All planned work (TUI rewrite, alignment fixes, external catalog, settings
-overlay, compact mode, toolbox packaging) is complete — see the status table in
-`tools/agents/PLAN.md`. The visual language is codified in `DESIGN.md`; every
-new tool must match it. The only outstanding item is a live-run check in a real
-terminal for mouse/truecolor/alt-screen behavior.
+All planned work (agents TUI rewrite, alignment fixes, external catalog,
+settings overlay, compact mode, toolbox packaging, the shared design system and
+the dispatcher TUI) is complete — see `PLAN.md` and `tools/agents/PLAN.md`. The
+visual language is codified in `DESIGN.md`; every new tool must match it. The
+only outstanding item is a live-run check in a real terminal for both TUIs:
+mouse, truecolor, alt-screen restore, and launching a tool back to the shell.
 
 The plan files are the handoff contract. Before ending any turn that leaves
 work unfinished, write the current state and the next step into the relevant

@@ -5,8 +5,10 @@ self-contained folder: its script, config and data live together, so adding,
 removing or copying a tool never touches the dispatcher.
 
 ```
-cli.sh                     entry point (list + dispatch)
+cli.sh                     entry point (TUI + list + dispatch)
+PLAN.md                    project-wide plan and verification log
 DESIGN.md                  shared theme + UI rules for every tool
+AGENTS.md                  working instructions for AI agents
 tools/
   agents/                  one tool module
     tool.conf              name, description, entry file
@@ -18,14 +20,16 @@ tools/
 ## Use
 
 ```sh
-./cli.sh              # usage + tool table
+./cli.sh              # interactive toolbox (usage + table if not a TTY)
 ./cli.sh list         # just the tool table
 ./cli.sh agents       # run the agents tool
 ./cli.sh agents --list
 ```
 
 Arguments after the tool name are passed straight through, and the tool's exit
-status becomes the dispatcher's exit status.
+status becomes the dispatcher's exit status. In the interactive toolbox:
+`↑↓` move, `Enter` run, `/` search, `s` settings, `?` help, `q` quit; mouse
+click selects and a second click runs.
 
 ## Add a tool
 
