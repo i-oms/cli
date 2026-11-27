@@ -14,9 +14,10 @@
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  filter
 #         Enter      open (installs first if needed)
 #         i install  o open      r refresh      / search
-#         ? help     q quit      PgUp PgDn      g G
+#         ? help     s settings  q quit      PgUp PgDn
 #  Mouse  click row = select · click again = open · wheel = scroll
 #         click a filter tab = switch
+#  Config agents.conf (catalog) · settings.conf (UI prefs, saved by s)
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || { echo "Agent Launcher needs bash."; exit 1; }
@@ -46,6 +47,29 @@ TOOLS=(
 "codebuff|Codebuff|paid|codebuff|codebuff|Fast agent built for codebase context.|Codebuff credits"
 )
 
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+CATALOG_FILE="${SCRIPT_DIR}/agents.conf"
+SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
+
+# The catalog lives in agents.conf next to this script so it can be edited
+# without touching bash. The TOOLS list above is the fallback for a lone script.
+load_catalog() {
+  local -a builtin=("${TOOLS[@]}") fromfile=()
+  local f=$CATALOG_FILE line pipes
+  if [[ -r $f ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+      line=${line%$'\r'}
+      line=${line#"${line%%[![:space:]]*}"}
+      [[ -z $line || $line == \#* ]] && continue
+      pipes=${line//[^|]/}
+      (( ${#pipes} >= 6 )) || continue
+      fromfile+=("$line")
+    done <"$f"
+  fi
+  if (( ${#fromfile[@]} )); then TOOLS=("${fromfile[@]}"); else TOOLS=("${builtin[@]}"); fi
+}
+load_catalog
+
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 has_npm()  { command_exists npm;  }
 has_pipx() { command_exists pipx; }
@@ -53,14 +77,24 @@ has_pipx() { command_exists pipx; }
 # --- Palette ----------------------------------------------------------------
 # Truecolor when available, then 256-color, then 16-color. Never paint a
 # background so the user's terminal theme shows through.
+ACCENT=blue
+COLOR_MODE=auto
+DENSITY=auto
 detect_colors() {
   TC=0; C256=0
-  [[ "${COLORTERM:-}" == *truecolor* || "${COLORTERM:-}" == *24bit* ]] && TC=1
-  if (( ! TC )); then
-    local n; n=$(tput colors 2>/dev/null || echo 8)
-    [[ $n =~ ^[0-9]+$ ]] || n=8
-    (( n >= 256 )) && C256=1
-  fi
+  case ${COLOR_MODE:-auto} in
+    truecolor) TC=1 ;;
+    256)       C256=1 ;;
+    16)        : ;;
+    *)
+      [[ "${COLORTERM:-}" == *truecolor* || "${COLORTERM:-}" == *24bit* ]] && TC=1
+      if (( ! TC )); then
+        local n; n=$(tput colors 2>/dev/null || echo 8)
+        [[ $n =~ ^[0-9]+$ ]] || n=8
+        (( n >= 256 )) && C256=1
+      fi
+      ;;
+  esac
   R=$'\e[0m'; B=$'\e[1m'; D=$'\e[2m'
   if (( TC )); then
     A=$'\e[38;2;122;162;247m'                      # accent blue
@@ -88,7 +122,41 @@ detect_colors() {
     RU=$'\e[90m'; SB=$'\e[44m'
     TABBG=$'\e[46m'; TABFG=$'\e[30m'
   fi
-  TITLEG=$(grad "AGENT LAUNCHER" 122 162 247 187 154 247)
+  apply_accent
+}
+
+# Accent overrides the blue defaults above; TITLEG follows the accent.
+apply_accent() {
+  local g1="122 162 247" g2="187 154 247"
+  if (( TC )); then
+    case $ACCENT in
+      violet) A=$'\e[38;2;187;154;247m'; A2=$'\e[38;2;122;162;247m'
+              SB=$'\e[48;2;44;39;66m'; TABBG=$'\e[48;2;187;154;247m' ;;
+      cyan)   A=$'\e[38;2;125;207;255m'; A2=$'\e[38;2;122;162;247m'
+              SB=$'\e[48;2;30;43;61m'; TABBG=$'\e[48;2;125;207;255m'
+              g1="125 207 255"; g2="122 162 247" ;;
+      green)  A=$'\e[38;2;158;206;106m'; A2=$'\e[38;2;125;207;255m'
+              SB=$'\e[48;2;33;45;35m'; TABBG=$'\e[48;2;158;206;106m'
+              g1="158 206 106"; g2="125 207 255" ;;
+      *)      A=$'\e[38;2;122;162;247m'; A2=$'\e[38;2;187;154;247m'
+              SB=$'\e[48;2;39;44;66m'; TABBG=$'\e[48;2;122;162;247m' ;;
+    esac
+  elif (( C256 )); then
+    case $ACCENT in
+      violet) A=$'\e[38;5;141m'; A2=$'\e[38;5;111m'; TABBG=$'\e[48;5;141m' ;;
+      cyan)   A=$'\e[38;5;117m'; A2=$'\e[38;5;111m'; TABBG=$'\e[48;5;117m' ;;
+      green)  A=$'\e[38;5;149m'; A2=$'\e[38;5;117m'; TABBG=$'\e[48;5;149m' ;;
+      *)      A=$'\e[38;5;111m'; A2=$'\e[38;5;141m'; TABBG=$'\e[48;5;111m' ;;
+    esac
+  else
+    case $ACCENT in
+      violet) A=$'\e[35m'; A2=$'\e[36m'; TABBG=$'\e[45m' ;;
+      cyan)   A=$'\e[36m'; A2=$'\e[35m'; TABBG=$'\e[46m' ;;
+      green)  A=$'\e[32m'; A2=$'\e[36m'; TABBG=$'\e[42m' ;;
+      *)      A=$'\e[36m'; A2=$'\e[35m'; TABBG=$'\e[46m' ;;
+    esac
+  fi
+  TITLEG=$(grad "AGENT LAUNCHER" $g1 $g2)
 }
 
 # Horizontal gradient string used for the wordmark.
@@ -183,6 +251,8 @@ OFF=0
 QUERY=""
 SEARCHING=0
 HELP=0
+SETTINGS=0
+SET_ROW=0
 TOAST=""
 TOASTC=""
 COUNT=0
@@ -196,9 +266,50 @@ F_IDX=(); F_ID=(); F_NAME=(); F_CAT=(); F_PKG=(); F_BIN=(); F_DESC=(); F_AUTH=()
 INSTALLED=()
 DL=()
 TAB_HITS=()
+TAB_Y=4
+LIST_TOP=6
+LIST_BOTTOM=21
 L=()
 
 toast() { TOAST="${1:-}"; TOASTC="${2:-$MU}"; }
+
+# --- Settings ---------------------------------------------------------------
+load_settings() {
+  local f=$SETTINGS_FILE k v
+  [[ -r $f ]] || return 0
+  while IFS='=' read -r k v; do
+    v=${v%$'\r'}
+    case $k in
+      accent) [[ $v =~ ^(blue|violet|cyan|green)$ ]] && ACCENT=$v ;;
+      colors) [[ $v =~ ^(auto|truecolor|256|16)$ ]] && COLOR_MODE=$v ;;
+      layout) [[ $v =~ ^(auto|comfortable|compact)$ ]] && DENSITY=$v ;;
+    esac
+  done <"$f"
+}
+
+save_settings() {
+  printf 'accent=%s\ncolors=%s\nlayout=%s\n' \
+    "$ACCENT" "$COLOR_MODE" "$DENSITY" >"$SETTINGS_FILE" 2>/dev/null || true
+}
+
+cycle_word() { # current direction items...
+  local cur=$1 dir=$2; shift 2
+  local -a items=("$@") i idx=0
+  for i in "${!items[@]}"; do [[ ${items[$i]} == "$cur" ]] && idx=$i; done
+  idx=$(( (idx + dir + ${#items[@]}) % ${#items[@]} ))
+  printf '%s' "${items[$idx]}"
+}
+
+change_setting() {
+  local dir=$1
+  case $SET_ROW in
+    0) ACCENT=$(cycle_word "$ACCENT" "$dir" blue violet cyan green) ;;
+    1) COLOR_MODE=$(cycle_word "$COLOR_MODE" "$dir" auto truecolor 256 16) ;;
+    2) DENSITY=$(cycle_word "$DENSITY" "$dir" auto comfortable compact) ;;
+  esac
+  detect_colors
+  save_settings
+}
 
 refresh_size() {
   local sz
@@ -283,7 +394,7 @@ list_row() { # index in filtered list -> LR is exactly $NAMEW+15 display cells
   if (( sel )); then
     LR="${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${sc}${st}${R}"
   else
-    LR=" ${dotc}${dot}${R} ${TX}${nm}${R} ${sc}${st}${R}"
+    LR="  ${dotc}${dot}${R} ${TX}${nm}${R} ${sc}${st}${R}"
   fi
 }
 
@@ -339,10 +450,145 @@ build_details() {
   fi
 }
 
+# Filter tabs, shared by both layouts. Sets TB (colored), TBP (plain),
+# TAB_HITS and leaves the caller to place the row.
+# While typing a search the prompt owns the whole row, so the query can never
+# be squeezed out by the tabs. Long queries keep their tail and the cursor.
+search_bar() { # cols -> S_BAR
+  local cols=$1 q=$QUERY plain="  / ${QUERY}▏"
+  if (( ${#plain} >= cols )); then
+    local keep=$((cols - 6))
+    (( keep < 1 )) && keep=1
+    q="${QUERY: -keep}"
+    plain="  / …${q}▏"
+    S_BAR="  ${A}/${R} ${DI}…${R}${TX}${q}${R}${A}▏${R}"
+  else
+    S_BAR="  ${A}/${R} ${TX}${QUERY}${R}${A}▏${R}"
+  fi
+  (( ${#plain} > cols )) && S_BAR="${S_BAR:0:cols}"
+}
+
+build_tabs() {
+  local -a full=(ALL FREE PAID INSTALLED) abbr=(ALL FREE PAID INST) mmode=(all free paid installed)
+  local -a mcnt=("$CNT_ALL" "$CNT_FREE" "$CNT_PAID" "$CNT_INS")
+  local style=counts i=0 label x=2
+  # Try roomy labels first, then abbreviations, then labels alone, so the tab
+  # row never overflows a narrow compact terminal.
+  for style in counts abbr bare; do
+    TB="  "; TBP="  "; TAB_HITS=(); x=2
+    for i in 0 1 2 3; do
+      case $style in
+        counts) label=" ${full[$i]} ${mcnt[$i]} " ;;
+        abbr)   label=" ${abbr[$i]} ${mcnt[$i]} " ;;
+        *)      label=" ${abbr[$i]} " ;;
+      esac
+      TBP+="$label"
+      if [[ $MODE == "${mmode[$i]}" ]]; then
+        TB+="${TABBG}${TABFG}${B}${label}${R}"
+      else
+        TB+="${DI}${label}${R}"
+      fi
+      TAB_HITS+=("$((x + 1)):$((x + ${#label})):${mmode[$i]}")
+      x=$((x + ${#label}))
+      if (( i < 3 )); then TB+=" "; TBP+=" "; x=$((x + 1)); fi
+    done
+    (( ${#TBP} <= COLS - 14 )) && return 0
+  done
+}
+
+# One line per agent: no detail pane, no subtitle. Used on terminals that
+# cannot host the two-pane layout, and when the user forces it.
+render_compact() {
+  get_size
+  local cols=$COLS rows=$ROWS
+  L=()
+  if (( cols < 40 || rows < 8 )); then
+    L+=("")
+    L+=("  ${YE}Terminal too small${R} — compact mode needs 40×8 (now ${cols}×${rows}).")
+    while (( ${#L[@]} < rows )); do L+=(""); done
+    draw_frame
+    return
+  fi
+
+  local _r _s
+  spread_to _s "  ${TITLEG}${R}  ${DI}v${VERSION}${R}" "  AGENT LAUNCHER  v${VERSION}" \
+    "${DI}${OS_NAME}${R}" "${OS_NAME}" "$cols"
+  L+=("$_s")
+  rule_to _r "$cols"; L+=("${RU}${_r}${R}")
+
+  TAB_Y=3
+  local vis=$((rows - 6))
+  (( vis < 1 )) && vis=1
+  (( SEL < OFF )) && OFF=$SEL
+  (( SEL >= OFF + vis )) && OFF=$((SEL - vis + 1))
+  (( OFF < 0 )) && OFF=0
+
+  if (( SEARCHING )); then
+    TAB_HITS=()
+    search_bar "$cols"
+    L+=("$S_BAR")
+  else
+    build_tabs
+    local first last tailc tailp
+    if (( COUNT == 0 )); then first=0; last=0
+    else
+      first=$((OFF + 1))
+      last=$((OFF + vis)); (( last > COUNT )) && last=$COUNT
+    fi
+    tailp=" ${first}-${last} / ${COUNT} "
+    tailc="${DI}${tailp}${R}"
+    spread_to _s "$TB" "$TBP" "$tailc" "$tailp" "$cols"
+    L+=("$_s")
+  fi
+  rule_to _r "$cols"; L+=("${RU}${_r}${R}")
+
+  LIST_TOP=5; LIST_BOTTOM=$((rows - 2))
+  local k fi name cat ins nm st sc tier tierc dot dotc namew
+  namew=$((cols - 21)); (( namew < 8 )) && namew=8
+  for ((k = 0; k < vis; k++)); do
+    fi=$((OFF + k))
+    if (( fi >= COUNT )); then spaces_to _s "$cols"; L+=("$_s"); continue; fi
+    name="${F_NAME[$fi]}"; cat="${F_CAT[$fi]}"; ins="${F_STATUS[$fi]}"
+    fit_to nm "$name" "$namew"
+    if (( ins )); then st="installed"; sc=$GR; else st="install"; sc=$DI; fi
+    printf -v st '%*s' 10 "$st"
+    tier="$cat"; tierc=$CY; [[ $cat == paid ]] && tierc=$A2
+    dot="●"; dotc=$CY; [[ $cat == paid ]] && dotc=$A2
+    if (( fi == SEL )); then
+      L+=("${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${tierc}${tier}${R}${SB} ${sc}${st}${R}")
+    else
+      L+=("  ${dotc}${dot}${R} ${TX}${nm}${R} ${tierc}${tier}${R} ${sc}${st}${R}")
+    fi
+  done
+
+  rule_to _r "$cols"; L+=("${RU}${_r}${R}")
+  local keys kp
+  if (( cols >= 72 )); then
+    keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}i${R}${DI} install  ${R}${B}/${R}${DI} find  ${R}${B}s${R}${DI} settings  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
+    kp="  ↑↓ move  ⏎ open  i install  / find  s settings  ? help  q quit"
+  else
+    keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help${R}"
+    kp="  ↑↓ move  ⏎ open  / find  ? help"
+  fi
+  local rinf="" rinfp=""
+  if (( cols - ${#kp} >= 26 )); then
+    rinfp="${COUNT} shown"; rinf="${DI}${rinfp}${R}"
+  fi
+  spread_to _s "$keys" "$kp" "$rinf" "$rinfp" "$cols"
+  L+=("$_s")
+
+  while (( ${#L[@]} < rows )); do L+=(""); done
+  draw_frame
+}
+
 render() {
   get_size
   local cols=$COLS rows=$ROWS
   L=()
+  local compact=0
+  [[ $DENSITY == compact ]] && compact=1
+  [[ $DENSITY == auto ]] && (( cols < 64 || rows < 16 )) && compact=1
+  if (( compact )); then render_compact; return; fi
   if (( cols < 64 || rows < 16 )); then
     L+=("")
     L+=("  ${YE}Terminal too small${R} — this UI needs at least 64×16 (now ${cols}×${rows}).")
@@ -372,31 +618,21 @@ render() {
 
   # 2 filter tabs ----------------------------------------------------------
   local content_end=$((rows - 3))
+  TAB_Y=4; LIST_TOP=6; LIST_BOTTOM=$content_end
   local vis=$((content_end - 6 + 1))
   (( vis < 1 )) && vis=1
+  # Keep the selection inside the viewport before anything reads the range.
+  (( SEL < OFF )) && OFF=$SEL
+  (( SEL >= OFF + vis )) && OFF=$((SEL - vis + 1))
+  (( OFF < 0 )) && OFF=0
 
-  local -a mlab=(ALL FREE PAID INSTALLED) mmode=(all free paid installed)
-  local -a mcnt=("$CNT_ALL" "$CNT_FREE" "$CNT_PAID" "$CNT_INS")
-  local i=0 tb="  " tbp="  " label x=2
-  TAB_HITS=()
-  for i in 0 1 2 3; do
-    label=" ${mlab[$i]} ${mcnt[$i]} "
-    tbp+="$label"
-    if [[ $MODE == "${mmode[$i]}" ]]; then
-      tb+="${TABBG}${TABFG}${B}${label}${R}"
-    else
-      tb+="${DI}${label}${R}"
-    fi
-    TAB_HITS+=("$((x + 1)):$((x + ${#label})):${mmode[$i]}")
-    x=$((x + ${#label}))
-    if (( i < 3 )); then tb+=" "; tbp+=" "; x=$((x + 1)); fi
-  done
-  local tailc tailp
   if (( SEARCHING )); then
-    tailc="  ${A}/${R} ${TX}${QUERY}${R}${A}▏${R} "
-    tailp=" / ${QUERY}_ "
+    TAB_HITS=()
+    search_bar "$cols"
+    L+=("$S_BAR")
   else
-    local first last
+    build_tabs
+    local first last tailc tailp
     if (( COUNT == 0 )); then first=0; last=0
     else
       first=$((OFF + 1))
@@ -404,16 +640,12 @@ render() {
     fi
     tailp=" ${first}-${last} / ${COUNT} "
     tailc="${DI}${tailp}${R}"
+    spread_to _s "$TB" "$TBP" "$tailc" "$tailp" "$cols"
+    L+=("$_s")
   fi
-  spread_to _s "${tb}" "$tbp" "$tailc" "$tailp" "$cols"
-  L+=("$_s")
   rule_to _r "$cols"; L+=("${RU}${_r}${R}")
 
   # 3 content --------------------------------------------------------------
-  (( SEL < OFF )) && OFF=$SEL
-  (( SEL >= OFF + vis )) && OFF=$((SEL - vis + 1))
-  (( OFF < 0 )) && OFF=0
-
   build_details
   local k fi right
   for ((k = 0; k < vis; k++)); do
@@ -441,15 +673,18 @@ render() {
   if [[ -n $TOAST ]]; then
     status="${TOASTC}  ${TOAST}${R}"
     statusp="  ${TOAST}"
-  elif (( cols >= 92 )); then
+  elif (( cols >= 106 )); then
     status="  ${DI}${CY}●${R}${DI} free  ${R}${A2}●${R}${DI} paid  ·  ${GR}●${R}${DI} installed  ·  click a row to select, click again to open${R}"
-    statusp="  ● free  ● paid  ·  ● installed  ·  click to select"
+    statusp="  ● free  ● paid  ·  ● installed  ·  click a row to select, click again to open"
   else
     status="  ${CY}●${R}${DI} free  ${R}${A2}●${R}${DI} paid  ·  ${GR}●${R}${DI} installed${R}"
     statusp="  ● free  ● paid  ·  ● installed"
   fi
   local rinf="${DI}${COUNT} shown  ·  ${NINST} installed${R}"
   local rinfp="${COUNT} shown  ·  ${NINST} installed"
+  # If the left text leaves no comfortable gap, drop the right-hand counters
+  # rather than letting the two run together.
+  if (( cols - ${#statusp} - ${#rinfp} < 4 )); then rinf=""; rinfp=""; fi
   spread_to _s "$status" "$statusp" "$rinf" "$rinfp" "$cols"
   L+=("$_s")
 
@@ -463,7 +698,7 @@ draw_frame() {
     buf+=$'\e['"$((i + 1));1H${L[$i]}"$'\e[K'
   done
   printf '%s' "$buf"
-  (( HELP )) && draw_help
+  if (( HELP )); then draw_help; elif (( SETTINGS )); then draw_settings; fi
 }
 
 draw_help() {
@@ -477,35 +712,95 @@ draw_help() {
     "${B}i${R}              install selected agent"
     "${B}o${R}              open selected agent"
     "${B}/${R}              search the catalog"
+    "${B}s${R}              settings (accent, colors, layout)"
     "${B}r${R}              refresh installed status"
     "${B}?${R}              toggle this help"
     "${B}q${R}              quit"
     ""
-    "${DI}mouse${R}  click to select · click again to open"
-    "${DI}       wheel to scroll · click tabs to filter"
+    "${DI}mouse${R}          click to select · click again to open"
+    "${DI}               wheel to scroll · click tabs to filter"
     ""
   )
   local w=0 l plain n i line pad pad2 rg
-  for l in "${hl[@]}"; do
+  # Short terminals cannot fit the spaced-out list: fall back to a compact
+  # one (no blank separators) so the box never spills past the last row.
+  local -a body=("${hl[@]}")
+  if (( ${#body[@]} + 3 > ROWS )); then
+    local -a compact=()
+    for l in "${body[@]}"; do [[ -n $l ]] && compact+=("$l"); done
+    body=("${compact[@]}")
+  fi
+  # Even compact can be too tall on an 8-15 row terminal: truncate, don't spill.
+  if (( ${#body[@]} + 3 > ROWS )); then
+    local lim=$((ROWS - 3)) i2
+    (( lim < 2 )) && lim=2
+    local -a short=()
+    for ((i2 = 0; i2 < lim - 1 && i2 < ${#body[@]}; i2++)); do short+=("${body[$i2]}"); done
+    short+=("${DI}…${R}")
+    body=("${short[@]}")
+  fi
+  for l in "${body[@]}"; do
     strip_to plain "$l"
     n=${#plain}
     (( n > w )) && w=$n
   done
   w=$((w + 6))
   (( w > COLS - 4 )) && w=$((COLS - 4))
-  local h=$(( ${#hl[@]} + 2 ))
+  local h=$(( ${#body[@]} + 2 ))
   local top=$(( (ROWS - h) / 2 )); (( top < 2 )) && top=2
   local lft=$(( (COLS - w) / 2 )); (( lft < 2 )) && lft=2
   local buf="" title=" HELP "
 
   rule_to rg $(( w - 3 - ${#title} ))
   buf+=$'\e['"${top};${lft}H${SB}${A}╭─${R}${SB}${B}${TX}${title}${R}${SB}${A}${rg}╮${R}"
-  for ((i = 0; i < ${#hl[@]}; i++)); do
-    line="${hl[$i]}"
+  for ((i = 0; i < ${#body[@]}; i++)); do
+    line="${body[$i]}"
     strip_to plain "$line"
+    (( ${#plain} > w - 4 )) && { clip_to line "$line" $((w - 4)); strip_to plain "$line"; }
     pad2=$((w - 4 - ${#plain}))
     (( pad2 < 0 )) && pad2=0
     spaces_to pad "$pad2"
+    buf+=$'\e['"$((top + 1 + i));${lft}H${SB}${A}│${R}${SB} ${line}${pad}${A} │${R}"
+  done
+  rule_to rg $((w - 2))
+  buf+=$'\e['"$((top + h - 1));${lft}H${SB}${A}╰${rg}╯${R}"
+  printf '%s' "$buf"
+}
+
+draw_settings() {
+  local -a labels=(Accent Colors Layout) vals=("$ACCENT" "$COLOR_MODE" "$DENSITY")
+  local -a body=()
+  local i line mk lbl pad plain
+  for i in 0 1 2; do
+    mk=" "
+    lbl="${DI}"
+    if (( i == SET_ROW )); then mk="${A}▌${R}"; lbl="${B}${TX}"; fi
+    spaces_to pad $((9 - ${#labels[$i]}))
+    body+=("${mk}${lbl}${labels[$i]}${R}${pad} ${DI}◀${R} ${A}${vals[$i]}${R} ${DI}▶${R}")
+  done
+  body+=("${DI}←→ change   ·   Esc close${R}")
+
+  local w=0 l n
+  for l in "${body[@]}"; do
+    strip_to plain "$l"
+    n=${#plain}
+    (( n > w )) && w=$n
+  done
+  w=$((w + 4))
+  (( w < 30 )) && w=30
+  (( w > COLS - 4 )) && w=$((COLS - 4))
+  local h=$(( ${#body[@]} + 2 ))
+  local top=$(( (ROWS - h) / 2 )); (( top < 2 )) && top=2
+  local lft=$(( (COLS - w) / 2 )); (( lft < 2 )) && lft=2
+  local title=" SETTINGS " rg buf=""
+
+  rule_to rg $((w - 3 - ${#title}))
+  buf+=$'\e['"${top};${lft}H${SB}${A}╭─${R}${SB}${B}${TX}${title}${R}${SB}${A}${rg}╮${R}"
+  for ((i = 0; i < ${#body[@]}; i++)); do
+    line=${body[$i]}
+    strip_to plain "$line"
+    (( ${#plain} > w - 4 )) && { clip_to line "$line" $((w - 4)); strip_to plain "$line"; }
+    spaces_to pad $((w - 4 - ${#plain}))
     buf+=$'\e['"$((top + 1 + i));${lft}H${SB}${A}│${R}${SB} ${line}${pad}${A} │${R}"
   done
   rule_to rg $((w - 2))
@@ -659,6 +954,7 @@ do_open() {
 }
 
 handle_mouse() {
+  (( SETTINGS )) && return
   local b x y act
   local s="$1"
   act="${s: -1}"; s="${s%?}"
@@ -676,10 +972,10 @@ handle_mouse() {
   for h in "${TAB_HITS[@]}"; do
     local hs=${h%%:*} rest=${h#*:}
     local he=${rest%%:*} hm=${rest#*:}
-    if (( y == 4 && x >= hs && x <= he )); then set_mode "$hm"; return; fi
+    if (( y == TAB_Y && x >= hs && x <= he )); then set_mode "$hm"; return; fi
   done
-  if (( y >= 6 && y <= ROWS - 3 )); then
-    local idx=$((OFF + y - 6))
+  if (( y >= LIST_TOP && y <= LIST_BOTTOM )); then
+    local idx=$((OFF + y - LIST_TOP))
     if (( idx < COUNT )); then
       if (( idx == SEL )); then activate_selected; else SEL=$idx; fi
     fi
@@ -704,12 +1000,25 @@ handle_ev() {
     return
   fi
 
+  if (( SETTINGS )); then
+    case "$EV" in
+      UP|KEY:k)   (( SET_ROW > 0 )) && SET_ROW=$((SET_ROW - 1)) || SET_ROW=2 ;;
+      DOWN|KEY:j) (( SET_ROW < 2 )) && SET_ROW=$((SET_ROW + 1)) || SET_ROW=0 ;;
+      LEFT|KEY:h) change_setting -1 ;;
+      RIGHT|KEY:l|TAB|ENTER) change_setting 1 ;;
+      KEY:s|ESC)  SETTINGS=0 ;;
+      EOF|CTRLC)  return 1 ;;
+      KEY:Q)      return 1 ;;
+    esac
+    return 0
+  fi
+
   case "$EV" in
     RESIZE) refresh_size; return 0 ;;
     NONE) return 0 ;;
     EOF|CTRLC) return 1 ;;
     KEY:q) return 1 ;;
-    ESC) HELP=0 ;;
+    ESC) HELP=0; SETTINGS=0 ;;
     UP|KEY:k) move_sel -1 ;;
     DOWN|KEY:j) move_sel 1 ;;
     PGUP) move_sel -8 ;;
@@ -728,7 +1037,8 @@ handle_ev() {
       toast "status refreshed" "$GR"
       ;;
     KEY:/) SEARCHING=1 ;;
-    KEY:\?) HELP=$((!HELP)) ;;
+    KEY:s) SETTINGS=1; HELP=0 ;;
+    KEY:\?) HELP=$((!HELP)); (( HELP )) && SETTINGS=0 ;;
     KEY:Q) return 1 ;;
     MOUSE:*) handle_mouse "${EV#MOUSE:}" ;;
   esac
@@ -754,12 +1064,13 @@ print_plain() {
 }
 
 usage() {
-  sed -n '5,18p' "$SELF" | sed 's/^# \{0,1\}//'
+  sed -n '5,20p' "$SELF" | sed 's/^# \{0,1\}//'
 }
 
 # --- Main -------------------------------------------------------------------
 main() {
   shopt -s checkwinsize 2>/dev/null
+  load_settings
   detect_colors
   make_blanks
   refresh_size
@@ -805,10 +1116,10 @@ main() {
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   case "${1:-}" in
     -h | --help) usage; exit 0 ;;
-    -l | --list) detect_colors; print_plain; exit 0 ;;
+    -l | --list) load_settings; detect_colors; print_plain; exit 0 ;;
   esac
   if [[ ! -t 0 || ! -t 1 ]]; then
-    detect_colors; print_plain; exit 0
+    load_settings; detect_colors; print_plain; exit 0
   fi
   main
 fi
