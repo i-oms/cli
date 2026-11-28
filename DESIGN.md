@@ -1,9 +1,11 @@
 # Design System — the CLI Toolbox TUI theme
 
 This is the single visual and interaction language for **every** tool in this
-repository, current and future. The agents tool (`tools/agents/run.sh`) is the
-reference implementation; its palette function `detect_colors` and accent
-function `apply_accent` define the exact values below.
+repository, current and future. Its one implementation is
+[`lib/tui.sh`](lib/tui.sh): the palette function `detect_colors` and the accent
+function `apply_accent` there define the exact values below. Tools **source**
+that file and set `TUI_TITLE`; they never keep their own copy of a theme
+helper, and `./check-theme.sh` fails if one reappears.
 
 Rule of thumb: a new tool should look like it was built by the same person on
 the same day as the agents tool. Same calm chrome, same accent, same glyphs,
@@ -284,18 +286,20 @@ line with aligned descriptions; closes with `?` or `Esc`.
 
 ## 8. Checklist for a new tool's UI
 
-1. Reuse the palette tokens and accent overrides from §2 — no new hex values.
-2. 2-cell margins, header + rule, key legend, status line; 40×8 floor with a
+1. Source `lib/tui.sh` from the entry script (resolved from the script, never
+   `$PWD`) and set `TUI_TITLE` before `detect_colors`. Do not copy its helpers.
+2. Reuse the palette tokens and accent overrides from §2 — no new hex values.
+3. 2-cell margins, header + rule, key legend, status line; 40×8 floor with a
    notice; compact variant if the content is a list.
-3. Same glyph set, same dot semantics, same `…` truncation.
-4. Full keyboard control + mouse select/activate/wheel; `?` help and `s`
-   settings overlays in the shared box style.
-5. `settings.conf` next to the entry script; live apply; persistence.
-6. Alternate screen, cursor hide, mouse enable; restore on every exit path.
-7. Verify at 40, 64, 80, 100, 120 and 200 columns and 8, 16, 24, 40 rows; force
+4. Same glyph set, same dot semantics, same `…` truncation.
+5. Full keyboard control + mouse select/activate/wheel; `?` help and `s`
+   settings overlays in the shared box style (`draw_box`).
+6. `settings.conf` next to the entry script; live apply; persistence.
+7. Alternate screen, cursor hide, mouse enable; restore on every exit path.
+8. Verify at 40, 64, 80, 100, 120 and 200 columns and 8, 16, 24, 40 rows; force
    `colors=16`, `256` and `truecolor`; confirm no line exceeds the width and no
    cursor leaves the viewport.
-8. Run in a real terminal once for mouse/truecolor/restore before calling it
+9. Run in a real terminal once for mouse/truecolor/restore before calling it
    done (this cannot be checked headlessly).
 
 ---
@@ -308,5 +312,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
 - No repainting everything on every keypress if it can be a single buffered
   frame.
 - No ad-hoc colors in a tool's output; map meaning to the tokens above.
+- No local copy of a `lib/tui.sh` function inside a tool — source it instead
+  (`./check-theme.sh` fails otherwise).
 - No overlay wider than `cols - 4` or taller than the viewport.
 - No key binding that conflicts with the table in §6 unless documented.

@@ -35,6 +35,7 @@ current directory.
 | 4 | Package as a toolbox module with `tool.conf` | done |
 | 5 | Codify the shared TUI design system (`DESIGN.md`) | done |
 | 6 | macOS / Linux portability (bash 3.2 floor) | done |
+| 7 | Share the TUI runtime with the dispatcher (`lib/tui.sh`) | done |
 
 ---
 
@@ -217,6 +218,27 @@ Verification: `bash -n`, the portability grep in `AGENTS.md` §6, `--list`
 (16 rows), `--help`, and a frame sweep at 40/64/80/120 × 8/16/24/40 in the
 full, compact, search, help and settings states. Not exercised here: real
 bash 3.2.
+
+## Task 7 — Shared TUI runtime (done)
+
+- The palette, accent overrides, gradient, text helpers, settings contract,
+  `draw_box`, `draw_frame`, `read_ev`, `move_sel`, `det_field`, `search_bar`,
+  `small_notice` and the terminal lifecycle now come from `../../lib/tui.sh`.
+  `run.sh` sets `TUI_TITLE` and sources it from its own location; it keeps only
+  agent logic (catalog, tabs, install/open, details pane).
+- Benefits beyond less code: one place to fix palette or bash-3.2 issues, and
+  two real defects disappeared. The "Terminal too small" notice was never
+  clipped here (63 cells in a 40-column terminal) — it now uses the shared
+  `small_notice`. The help/settings frames used to duplicate the border
+  drawing; both now call `draw_box`.
+- A copied-out `tools/agents/` folder keeps `--list`, `--help` and non-TTY
+  output; the interactive path prints an explicit error when `lib/tui.sh` is
+  not reachable.
+
+Verification: `bash -n`, `./check-theme.sh`, `--list` byte-identical to the
+previous output, `--help` unchanged (header lines 5–20 untouched), and a frame
+comparison against the previous version — identical except the now-clipped
+notice, with 32 frame states replayed in bounds.
 
 ## Next step
 

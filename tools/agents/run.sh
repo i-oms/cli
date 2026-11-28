@@ -25,11 +25,6 @@
 VERSION="2.0"
 SELF="${BASH_SOURCE[0]}"
 
-# macOS ships /bin/bash 3.2, which rejects fractional read timeouts. Whole
-# seconds are fine there: an escape sequence arrives in one write, so only a
-# bare Esc ever waits for the timeout.
-if (( BASH_VERSINFO[0] >= 4 )); then READ_TMO=0.04; else READ_TMO=1; fi
-
 # --- Tool Registry ----------------------------------------------------------
 # id|display|category|npm_package|binary|description|auth_note
 # category: free | paid
@@ -56,6 +51,14 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
 CATALOG_FILE="${SCRIPT_DIR}/agents.conf"
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 
+# Shared TUI runtime from the toolbox root: palette, text helpers, settings,
+# overlay box, key decoder and terminal lifecycle. It is resolved from this
+# script, never $PWD. A lone copy of this folder can still print its status
+# table; only the interactive UI needs the library.
+TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
+# shellcheck source=../../lib/tui.sh
+[[ -r $TUI_LIB ]] && . "$TUI_LIB"
+
 # The catalog lives in agents.conf next to this script so it can be edited
 # without touching bash. The TOOLS list above is the fallback for a lone script.
 load_catalog() {
@@ -79,176 +82,6 @@ command_exists() { command -v "$1" >/dev/null 2>&1; }
 has_npm()  { command_exists npm;  }
 has_pipx() { command_exists pipx; }
 
-# --- Palette ----------------------------------------------------------------
-# Truecolor when available, then 256-color, then 16-color. Never paint a
-# background so the user's terminal theme shows through.
-ACCENT=blue
-COLOR_MODE=auto
-DENSITY=auto
-detect_colors() {
-  TC=0; C256=0
-  case ${COLOR_MODE:-auto} in
-    truecolor) TC=1 ;;
-    256)       C256=1 ;;
-    16)        : ;;
-    *)
-      [[ "${COLORTERM:-}" == *truecolor* || "${COLORTERM:-}" == *24bit* ]] && TC=1
-      if (( ! TC )); then
-        local n; n=$(tput colors 2>/dev/null || echo 8)
-        [[ $n =~ ^[0-9]+$ ]] || n=8
-        (( n >= 256 )) && C256=1
-      fi
-      ;;
-  esac
-  R=$'\e[0m'; B=$'\e[1m'; D=$'\e[2m'
-  if (( TC )); then
-    A=$'\e[38;2;122;162;247m'                      # accent blue
-    A2=$'\e[38;2;187;154;247m'                     # accent violet
-    CY=$'\e[38;2;125;207;255m'                     # cyan
-    GR=$'\e[38;2;158;206;106m'                     # green (ready)
-    YE=$'\e[38;2;224;175;104m'                     # yellow (needs action)
-    RE=$'\e[38;2;247;118;142m'                     # red
-    DI=$'\e[38;2;110;119;158m'                     # dim
-    TX=$'\e[38;2;200;208;240m'                     # body text
-    MU=$'\e[38;2;154;165;206m'                     # muted
-    RU=$'\e[38;2;60;68;100m'                       # rules
-    SB=$'\e[48;2;39;44;66m'                        # selection bg
-    TABBG=$'\e[48;2;122;162;247m'; TABFG=$'\e[38;2;23;25;38m'
-  elif (( C256 )); then
-    A=$'\e[38;5;111m'; A2=$'\e[38;5;141m'; CY=$'\e[38;5;117m'
-    GR=$'\e[38;5;149m'; YE=$'\e[38;5;179m'; RE=$'\e[38;5;204m'
-    DI=$'\e[38;5;243m'; TX=$'\e[38;5;189m'; MU=$'\e[38;5;103m'
-    RU=$'\e[38;5;238m'; SB=$'\e[48;5;237m'
-    TABBG=$'\e[48;5;111m'; TABFG=$'\e[38;5;16m'
-  else
-    A=$'\e[36m'; A2=$'\e[35m'; CY=$'\e[36m'
-    GR=$'\e[32m'; YE=$'\e[33m'; RE=$'\e[31m'
-    DI=$'\e[90m'; TX=$'\e[37m'; MU=$'\e[37m'
-    RU=$'\e[90m'; SB=$'\e[44m'
-    TABBG=$'\e[46m'; TABFG=$'\e[30m'
-  fi
-  apply_accent
-}
-
-# Accent overrides the blue defaults above; TITLEG follows the accent.
-apply_accent() {
-  local g1="122 162 247" g2="187 154 247"
-  if (( TC )); then
-    case $ACCENT in
-      violet) A=$'\e[38;2;187;154;247m'; A2=$'\e[38;2;122;162;247m'
-              SB=$'\e[48;2;44;39;66m'; TABBG=$'\e[48;2;187;154;247m' ;;
-      cyan)   A=$'\e[38;2;125;207;255m'; A2=$'\e[38;2;122;162;247m'
-              SB=$'\e[48;2;30;43;61m'; TABBG=$'\e[48;2;125;207;255m'
-              g1="125 207 255"; g2="122 162 247" ;;
-      green)  A=$'\e[38;2;158;206;106m'; A2=$'\e[38;2;125;207;255m'
-              SB=$'\e[48;2;33;45;35m'; TABBG=$'\e[48;2;158;206;106m'
-              g1="158 206 106"; g2="125 207 255" ;;
-      *)      A=$'\e[38;2;122;162;247m'; A2=$'\e[38;2;187;154;247m'
-              SB=$'\e[48;2;39;44;66m'; TABBG=$'\e[48;2;122;162;247m' ;;
-    esac
-  elif (( C256 )); then
-    case $ACCENT in
-      violet) A=$'\e[38;5;141m'; A2=$'\e[38;5;111m'; TABBG=$'\e[48;5;141m' ;;
-      cyan)   A=$'\e[38;5;117m'; A2=$'\e[38;5;111m'; TABBG=$'\e[48;5;117m' ;;
-      green)  A=$'\e[38;5;149m'; A2=$'\e[38;5;117m'; TABBG=$'\e[48;5;149m' ;;
-      *)      A=$'\e[38;5;111m'; A2=$'\e[38;5;141m'; TABBG=$'\e[48;5;111m' ;;
-    esac
-  else
-    case $ACCENT in
-      violet) A=$'\e[35m'; A2=$'\e[36m'; TABBG=$'\e[45m' ;;
-      cyan)   A=$'\e[36m'; A2=$'\e[35m'; TABBG=$'\e[46m' ;;
-      green)  A=$'\e[32m'; A2=$'\e[36m'; TABBG=$'\e[42m' ;;
-      *)      A=$'\e[36m'; A2=$'\e[35m'; TABBG=$'\e[46m' ;;
-    esac
-  fi
-  TITLEG=$(grad "AGENT LAUNCHER" $g1 $g2)
-}
-
-# Horizontal gradient string used for the wordmark.
-grad() {
-  local s="$1" r1=$2 g1=$3 b1=$4 r2=$5 g2=$6 b2=$7
-  if (( ! TC )); then printf '%s%s%s' "$B" "$A" "$s"; return; fi
-  local n=${#s} i ch t out=""
-  for ((i = 0; i < n; i++)); do
-    ch=${s:i:1}
-    (( n > 1 )) && t=$((i * 100 / (n - 1))) || t=0
-    out+=$'\e[38;2;'"$((r1 + (r2 - r1) * t / 100));$((g1 + (g2 - g1) * t / 100));$((b1 + (b2 - b1) * t / 100))m$ch"
-  done
-  printf '%s%s' "$B" "$out"
-}
-
-# --- Small text helpers -----------------------------------------------------
-# Every drawing helper writes into a variable instead of printing. A full
-# repaint must not spawn subshells: on Windows/MSYS each fork costs ~10ms.
-BLANKS=""
-make_blanks() { printf -v BLANKS '%*s' 600 ''; }
-
-spaces_to() { # var width
-  local n=$2; (( n < 0 )) && n=0; (( n > 600 )) && n=600
-  printf -v "$1" '%s' "${BLANKS:0:$n}"
-}
-
-rule_to() { # var width
-  local n=$2 _s; (( n < 0 )) && n=0; (( n > 600 )) && n=600
-  _s="${BLANKS:0:$n}"
-  printf -v "$1" '%s' "${_s// /─}"
-}
-
-fit_to() { # var text width : truncate with an ellipsis, then pad to width
-  local s="$2" w=$3
-  (( w < 1 )) && { printf -v "$1" '%s' ''; return; }
-  (( ${#s} > w )) && s="${s:0:$((w - 1))}…"
-  printf -v "$1" '%s%s' "$s" "${BLANKS:0:$((w - ${#s}))}"
-}
-
-clip_to() { # var colored_text width : clip to display width, keep escape codes
-  local s="$2" w=$3 out="" vis=0 i=0 n ch
-  n=${#s}
-  while (( i < n )); do
-    if [[ ${s:i:1} == $'\e' ]]; then
-      out+=${s:i:1}; i=$((i + 1))
-      if [[ ${s:i:1} == '[' ]]; then
-        out+=${s:i:1}; i=$((i + 1))
-        while (( i < n )); do
-          ch=${s:i:1}; out+=$ch; i=$((i + 1))
-          [[ $ch == [A-Za-z] ]] && break
-        done
-      fi
-      continue
-    fi
-    (( vis >= w )) && break
-    out+=${s:i:1}; vis=$((vis + 1)); i=$((i + 1))
-  done
-  printf -v "$1" '%s%s' "$out" "$R"
-}
-
-strip_to() { # var colored_text : plain text without escape codes
-  local s="$2" out="" i=0 n ch
-  n=${#s}
-  while (( i < n )); do
-    if [[ ${s:i:1} == $'\e' ]]; then
-      i=$((i + 1))
-      if [[ ${s:i:1} == '[' ]]; then
-        i=$((i + 1))
-        while (( i < n )); do
-          ch=${s:i:1}; i=$((i + 1))
-          [[ $ch == [A-Za-z] ]] && break
-        done
-      fi
-      continue
-    fi
-    out+=${s:i:1}; i=$((i + 1))
-  done
-  printf -v "$1" '%s' "$out"
-}
-
-spread_to() { # var left_colored left_plain right_colored right_plain width
-  local gap=$(( $6 - ${#3} - ${#5} - 1 ))
-  (( gap > 600 )) && gap=600
-  if (( gap < 1 )); then printf -v "$1" '%s' "$2"; return; fi
-  printf -v "$1" '%s%s%s' "$2" "${BLANKS:0:$gap}" "$4"
-}
-
 # --- State ------------------------------------------------------------------
 MODE="all"
 SEL=0
@@ -262,8 +95,6 @@ TOAST=""
 TOASTC=""
 COUNT=0
 COLS=80
-ROWS=24
-NAMEW=18
 DET_W=30
 NINST=0
 
@@ -275,60 +106,6 @@ TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
 L=()
-
-toast() { TOAST="${1:-}"; TOASTC="${2:-$MU}"; }
-
-# --- Settings ---------------------------------------------------------------
-load_settings() {
-  local f=$SETTINGS_FILE k v
-  [[ -r $f ]] || return 0
-  while IFS='=' read -r k v; do
-    v=${v%$'\r'}
-    case $k in
-      accent) [[ $v =~ ^(blue|violet|cyan|green)$ ]] && ACCENT=$v ;;
-      colors) [[ $v =~ ^(auto|truecolor|256|16)$ ]] && COLOR_MODE=$v ;;
-      layout) [[ $v =~ ^(auto|comfortable|compact)$ ]] && DENSITY=$v ;;
-    esac
-  done <"$f"
-}
-
-save_settings() {
-  printf 'accent=%s\ncolors=%s\nlayout=%s\n' \
-    "$ACCENT" "$COLOR_MODE" "$DENSITY" >"$SETTINGS_FILE" 2>/dev/null || true
-}
-
-cycle_word() { # current direction items...
-  local cur=$1 dir=$2; shift 2
-  local -a items=("$@") i idx=0
-  for i in "${!items[@]}"; do [[ ${items[$i]} == "$cur" ]] && idx=$i; done
-  idx=$(( (idx + dir + ${#items[@]}) % ${#items[@]} ))
-  printf '%s' "${items[$idx]}"
-}
-
-change_setting() {
-  local dir=$1
-  case $SET_ROW in
-    0) ACCENT=$(cycle_word "$ACCENT" "$dir" blue violet cyan green) ;;
-    1) COLOR_MODE=$(cycle_word "$COLOR_MODE" "$dir" auto truecolor 256 16) ;;
-    2) DENSITY=$(cycle_word "$DENSITY" "$dir" auto comfortable compact) ;;
-  esac
-  detect_colors
-  save_settings
-}
-
-refresh_size() {
-  local sz
-  sz=$(stty size 2>/dev/null)
-  if [[ -n $sz ]]; then ROWS=${sz%% *}; COLS=${sz##* }; fi
-  [[ $ROWS =~ ^[0-9]+$ ]] || ROWS=24
-  [[ $COLS =~ ^[0-9]+$ ]] || COLS=80
-}
-
-# Cached size: the loop must not fork just to learn the window shape.
-get_size() {
-  (( COLS < 1 )) && COLS=80
-  (( ROWS < 1 )) && ROWS=24
-}
 
 # --- Catalog / install detection -------------------------------------------
 detect_installed() {
@@ -407,13 +184,6 @@ list_row() { # index in filtered list -> LR is exactly $NAMEW+15 display cells
   fi
 }
 
-det_field() { # label value : one aligned key/value row in the detail panel
-  local lbl v
-  printf -v lbl '%-9s' "$1"
-  fit_to v "$2" $((DET_W - 9))
-  DL+=("${DI}${lbl}${R}${MU}${v}${R}")
-}
-
 build_details() {
   DL=()
   if (( COUNT == 0 )); then
@@ -463,20 +233,6 @@ build_details() {
 # TAB_HITS and leaves the caller to place the row.
 # While typing a search the prompt owns the whole row, so the query can never
 # be squeezed out by the tabs. Long queries keep their tail and the cursor.
-search_bar() { # cols -> S_BAR
-  local cols=$1 q=$QUERY plain="  / ${QUERY}▏"
-  if (( ${#plain} >= cols )); then
-    local keep=$((cols - 6))
-    (( keep < 1 )) && keep=1
-    q="${QUERY: -keep}"
-    plain="  / …${q}▏"
-    S_BAR="  ${A}/${R} ${DI}…${R}${TX}${q}${R}${A}▏${R}"
-  else
-    S_BAR="  ${A}/${R} ${TX}${QUERY}${R}${A}▏${R}"
-  fi
-  (( ${#plain} > cols )) && S_BAR="${S_BAR:0:cols}"
-}
-
 build_tabs() {
   local -a full=(ALL FREE PAID INSTALLED) abbr=(ALL FREE PAID INST) mmode=(all free paid installed)
   local -a mcnt=("$CNT_ALL" "$CNT_FREE" "$CNT_PAID" "$CNT_INS")
@@ -512,8 +268,7 @@ render_compact() {
   local cols=$COLS rows=$ROWS
   L=()
   if (( cols < 40 || rows < 8 )); then
-    L+=("")
-    L+=("  ${YE}Terminal too small${R} — compact mode needs 40×8 (now ${cols}×${rows}).")
+    small_notice "compact mode needs 40×8 (now ${cols}×${rows})."
     while (( ${#L[@]} < rows )); do L+=(""); done
     draw_frame
     return
@@ -599,8 +354,7 @@ render() {
   [[ $DENSITY == auto ]] && (( cols < 64 || rows < 16 )) && compact=1
   if (( compact )); then render_compact; return; fi
   if (( cols < 64 || rows < 16 )); then
-    L+=("")
-    L+=("  ${YE}Terminal too small${R} — this UI needs at least 64×16 (now ${cols}×${rows}).")
+    small_notice "this UI needs at least 64×16 (now ${cols}×${rows})."
     while (( ${#L[@]} < rows )); do L+=(""); done
     draw_frame
     return
@@ -701,15 +455,6 @@ render() {
   draw_frame
 }
 
-draw_frame() {
-  local buf="" i
-  for ((i = 0; i < ${#L[@]}; i++)); do
-    buf+=$'\e['"$((i + 1));1H${L[$i]}"$'\e[K'
-  done
-  printf '%s' "$buf"
-  if (( HELP )); then draw_help; elif (( SETTINGS )); then draw_settings; fi
-}
-
 draw_help() {
   local -a hl=(
     ""
@@ -730,7 +475,7 @@ draw_help() {
     "${DI}               wheel to scroll · click tabs to filter"
     ""
   )
-  local w=0 l plain n i line pad pad2 rg
+  local l
   # Short terminals cannot fit the spaced-out list: fall back to a compact
   # one (no blank separators) so the box never spills past the last row.
   local -a body=("${hl[@]}")
@@ -748,38 +493,17 @@ draw_help() {
     short+=("${DI}…${R}")
     body=("${short[@]}")
   fi
-  for l in "${body[@]}"; do
-    strip_to plain "$l"
-    n=${#plain}
-    (( n > w )) && w=$n
-  done
-  w=$((w + 6))
-  (( w > COLS - 4 )) && w=$((COLS - 4))
-  local h=$(( ${#body[@]} + 2 ))
-  local top=$(( (ROWS - h) / 2 )); (( top < 2 )) && top=2
-  local lft=$(( (COLS - w) / 2 )); (( lft < 2 )) && lft=2
-  local buf="" title=" HELP "
-
-  rule_to rg $(( w - 3 - ${#title} ))
-  buf+=$'\e['"${top};${lft}H${SB}${A}╭─${R}${SB}${B}${TX}${title}${R}${SB}${A}${rg}╮${R}"
-  for ((i = 0; i < ${#body[@]}; i++)); do
-    line="${body[$i]}"
-    strip_to plain "$line"
-    (( ${#plain} > w - 4 )) && { clip_to line "$line" $((w - 4)); strip_to plain "$line"; }
-    pad2=$((w - 4 - ${#plain}))
-    (( pad2 < 0 )) && pad2=0
-    spaces_to pad "$pad2"
-    buf+=$'\e['"$((top + 1 + i));${lft}H${SB}${A}│${R}${SB} ${line}${pad}${A} │${R}"
-  done
-  rule_to rg $((w - 2))
-  buf+=$'\e['"$((top + h - 1));${lft}H${SB}${A}╰${rg}╯${R}"
-  printf '%s' "$buf"
+  BOX=("${body[@]}")
+  BOX_TITLE=" HELP "
+  BOX_PAD=6
+  BOX_MINW=0
+  draw_box
 }
 
 draw_settings() {
   local -a labels=(Accent Colors Layout) vals=("$ACCENT" "$COLOR_MODE" "$DENSITY")
   local -a body=()
-  local i line mk lbl pad plain
+  local i mk lbl pad
   for i in 0 1 2; do
     mk=" "
     lbl="${DI}"
@@ -789,102 +513,14 @@ draw_settings() {
   done
   body+=("${DI}←→ change   ·   Esc close${R}")
 
-  local w=0 l n
-  for l in "${body[@]}"; do
-    strip_to plain "$l"
-    n=${#plain}
-    (( n > w )) && w=$n
-  done
-  w=$((w + 4))
-  (( w < 30 )) && w=30
-  (( w > COLS - 4 )) && w=$((COLS - 4))
-  local h=$(( ${#body[@]} + 2 ))
-  local top=$(( (ROWS - h) / 2 )); (( top < 2 )) && top=2
-  local lft=$(( (COLS - w) / 2 )); (( lft < 2 )) && lft=2
-  local title=" SETTINGS " rg buf=""
-
-  rule_to rg $((w - 3 - ${#title}))
-  buf+=$'\e['"${top};${lft}H${SB}${A}╭─${R}${SB}${B}${TX}${title}${R}${SB}${A}${rg}╮${R}"
-  for ((i = 0; i < ${#body[@]}; i++)); do
-    line=${body[$i]}
-    strip_to plain "$line"
-    (( ${#plain} > w - 4 )) && { clip_to line "$line" $((w - 4)); strip_to plain "$line"; }
-    spaces_to pad $((w - 4 - ${#plain}))
-    buf+=$'\e['"$((top + 1 + i));${lft}H${SB}${A}│${R}${SB} ${line}${pad}${A} │${R}"
-  done
-  rule_to rg $((w - 2))
-  buf+=$'\e['"$((top + h - 1));${lft}H${SB}${A}╰${rg}╯${R}"
-  printf '%s' "$buf"
+  BOX=("${body[@]}")
+  BOX_TITLE=" SETTINGS "
+  BOX_PAD=4
+  BOX_MINW=30
+  draw_box
 }
 
-# --- Terminal lifecycle -----------------------------------------------------
-UI_ACTIVE=0
-TTY_STATE=""
-init_term() {
-  (( UI_ACTIVE )) && return
-  TTY_STATE=$(stty -g 2>/dev/null) || TTY_STATE=""
-  stty -echo -icanon min 1 time 0 2>/dev/null
-  stty -ixon 2>/dev/null
-  printf '\e[?1049h\e[?25l\e[?1000h\e[?1006h'
-  UI_ACTIVE=1
-}
-restore_term() {
-  (( UI_ACTIVE )) || return
-  printf '\e[?1006l\e[?1000l\e[?25h\e[?1049l'
-  if [[ -n $TTY_STATE ]]; then stty "$TTY_STATE" 2>/dev/null; else stty sane 2>/dev/null; fi
-  UI_ACTIVE=0
-}
-
-# --- Input ------------------------------------------------------------------
-read_ev() {
-  local c c2 ch seq rc
-  IFS= read -rsn1 c; rc=$?
-  if (( rc > 128 )); then EV=RESIZE; return 0; fi  # interrupted (e.g. window resize)
-  (( rc != 0 )) && { EV=EOF; return 1; }
-  case "$c" in
-    $'\r' | $'\n') EV=ENTER; return 0 ;;
-    $'\t')         EV=TAB; return 0 ;;
-    $'\x7f' | $'\b') EV=BACKSPACE; return 0 ;;
-    $'\x03')       EV=CTRLC; return 0 ;;
-    $'\x1b')
-      if IFS= read -rsn1 -t "$READ_TMO" c2; then
-        if [[ $c2 == '[' ]]; then
-          seq=""
-          while IFS= read -rsn1 -t "$READ_TMO" ch; do
-            seq+="$ch"
-            [[ $ch == [A-Za-z~] ]] && break
-          done
-          case "$seq" in
-            A) EV=UP ;; B) EV=DOWN ;; C) EV=RIGHT ;; D) EV=LEFT ;;
-            H | 1~ | 7~) EV=HOME ;; F | 4~ | 8~) EV=END ;;
-            5~) EV=PGUP ;; 6~) EV=PGDN ;; Z) EV=SHIFTTAB ;;
-            "<"*) EV="MOUSE:${seq#<}" ;;
-            *) EV=NONE ;;
-          esac
-          return 0
-        elif [[ $c2 == 'O' ]]; then
-          IFS= read -rsn1 -t "$READ_TMO" ch
-          case "$ch" in
-            A) EV=UP ;; B) EV=DOWN ;; C) EV=RIGHT ;; D) EV=LEFT ;;
-            H) EV=HOME ;; F) EV=END ;; *) EV=NONE ;;
-          esac
-          return 0
-        else
-          EV=ALT; return 0
-        fi
-      fi
-      EV=ESC; return 0 ;;
-    *) EV="KEY:${c}"; return 0 ;;
-  esac
-}
-
-move_sel() {
-  (( COUNT == 0 )) && return
-  SEL=$((SEL + $1))
-  (( SEL < 0 )) && SEL=0
-  (( SEL >= COUNT )) && SEL=$((COUNT - 1))
-}
-
+# --- Actions ----------------------------------------------------------------
 set_mode() {
   MODE="$1"; SEL=0; OFF=0
   build_list
@@ -1056,12 +692,17 @@ handle_ev() {
 
 # --- Non-interactive fallback ----------------------------------------------
 print_plain() {
-  make_blanks
-  local t id name cat pkg bin desc auth ins mark
+  # No theme here: this path must also work when lib/tui.sh is not reachable.
+  local t id name cat pkg bin desc auth ins mark rule
+  if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+    make_blanks; rule_to rule 62
+  else
+    rule=$(printf '%62s' '' | tr ' ' '-')
+  fi
   printf '\n  %s %s\n' "AGENT LAUNCHER" "v$VERSION"
   printf '  %s\n\n' "install / open CLI coding agents"
   printf '  %-20s %-7s %-12s %s\n' "AGENT" "TIER" "STATE" "PACKAGE"
-  local _r; rule_to _r 62; printf '  %s\n' "$_r"
+  printf '  %s\n' "$rule"
   for t in "${TOOLS[@]}"; do
     IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
     ins=0; command_exists "$bin" && ins=1
@@ -1078,6 +719,13 @@ usage() {
 
 # --- Main -------------------------------------------------------------------
 main() {
+  if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
+    printf 'agents: missing shared UI library: %s\n' "$TUI_LIB" >&2
+    printf 'agents: the TUI needs the toolbox root (lib/tui.sh two levels up).\n' >&2
+    printf 'agents: ./cli.sh agents --list still works without it.\n' >&2
+    exit 1
+  fi
+  TUI_TITLE="AGENT LAUNCHER"
   shopt -s checkwinsize 2>/dev/null
   load_settings
   detect_colors
@@ -1125,10 +773,13 @@ main() {
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   case "${1:-}" in
     -h | --help) usage; exit 0 ;;
-    -l | --list) load_settings; detect_colors; print_plain; exit 0 ;;
+    -l | --list)
+      [[ -n ${_TUI_LIB_LOADED:-} ]] && { load_settings; detect_colors; }
+      print_plain; exit 0 ;;
   esac
   if [[ ! -t 0 || ! -t 1 ]]; then
-    load_settings; detect_colors; print_plain; exit 0
+    [[ -n ${_TUI_LIB_LOADED:-} ]] && { load_settings; detect_colors; }
+    print_plain; exit 0
   fi
   main
 fi

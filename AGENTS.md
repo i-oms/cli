@@ -17,8 +17,9 @@ A dependency-free Bash **toolbox** for terminal utilities.
 - One small dispatcher (`cli.sh`) discovers tools, lists them, runs one, and
   hosts the interactive toolbox TUI.
 - Every tool is a **self-contained folder** under `tools/` with its own
-  metadata, entry script, config and data. Copying a folder in or out is the
-  only installation step.
+  metadata, entry script, config and data. Dropping the folder in is the only
+  installation step; the one thing tools share is the TUI runtime in
+  `lib/tui.sh`.
 - One tool exists today: `agents` (the Agent Launcher TUI), which installs,
   opens and manages CLI coding agents.
 
@@ -87,8 +88,14 @@ variable**.
 4. **Keep modules self-contained.** A tool's config and state live inside its
    own folder and are resolved relative to its entry script, never relative to
    the caller's working directory. Do not add a central registry of tool paths.
+   The single exception is `lib/tui.sh`, the shared TUI runtime: it belongs to
+   the toolbox, not to any one tool, so a tool resolves it from its own location
+   (`../../lib/tui.sh`) and never from `$PWD`. Never copy a theme helper into a
+   script — `./check-theme.sh` fails when a function is defined twice.
 5. **Keep each tool entry directly runnable.** `tools/<name>/<entry>` must work
-   on its own (`./run.sh`), not only through `cli.sh`.
+   on its own (`./run.sh`), not only through `cli.sh`. A folder copied out of
+   the toolbox keeps its non-interactive paths (`--list`, `--help`, non-TTY)
+   working and prints a clear error if the TUI cannot reach `lib/tui.sh`.
 6. **No new dependencies** for the dispatcher or the agents TUI: Bash builtins,
    `printf`, `stty`, `tput`, `command -v`, `npm` at runtime. Do not reach for
    `jq`, `python`, `dialog`, `fzf`, etc.
@@ -120,6 +127,9 @@ variable**.
 ```
 cli/
 ├── cli.sh                  dispatcher: TUI, usage, list, run a tool
+├── check-theme.sh          guard: no entry script may redefine a theme function
+├── lib/
+│   └── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: layout and how to add a tool
 ├── AGENTS.md               this file
@@ -129,7 +139,7 @@ cli/
 └── tools/
     └── agents/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (was Agent-Launcher.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh)
         ├── agents.conf     agent catalog (7 pipe-separated fields)
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, design notes, verification log
@@ -273,7 +283,9 @@ directly. Verify what you can, and say plainly what you could not.
 
 ```sh
 bash -n cli.sh
+bash -n lib/tui.sh
 bash -n tools/agents/run.sh
+./check-theme.sh            # no entry redefines a shared theme function
 ./cli.sh list
 ./cli.sh agents --list      # 16 rows from agents.conf
 ./cli.sh agents --help
@@ -295,10 +307,12 @@ executable bit is a macOS/Linux failure that Git Bash hides.
 
 **Frame rendering** (the usual way to check layout changes):
 
-1. Source `tools/agents/run.sh` — safe because `main` is guarded by
-   `[[ "${BASH_SOURCE[0]}" == "$0" ]]`. Note: sourcing runs `load_catalog`.
+1. Source `tools/agents/run.sh` (or `cli.sh`) — safe because `main` is guarded
+   by `[[ "${BASH_SOURCE[0]}" == "$0" ]]`. Note: sourcing runs `load_catalog`
+   / `load_tools` and sources `lib/tui.sh`.
 2. Set `SETTINGS_FILE` **after** sourcing so the user's real settings are not
-   read (and never let a test write to it).
+   read (and never let a test write to it). Set `TUI_TITLE` and `COLOR_MODE`
+   yourself: the library has no way to know which tool is rendering.
 3. Call `detect_colors`, then `make_blanks`.
 4. Set `COLS`, `ROWS`, `OS_NAME`, `SHELL_NAME`, `NODE_VER`, `NPM_VER`, seed
    `INSTALLED`, then `build_list`.
@@ -399,6 +413,17 @@ Do not "fix" it by clipping the line afterwards.
 - **Settings are per-folder state.** Never resolve `settings.conf` from `$PWD`;
   it must stay next to the entry script (the dispatcher's entry is `cli.sh` at
   the repo root, so its settings belong there).
+- **The theme has exactly one home.** `lib/tui.sh` owns the palette, text
+  helpers, settings contract, `draw_box`, `draw_frame`, `read_ev` and the
+  terminal lifecycle. A tool sources it and sets `TUI_TITLE`; copying a helper
+  back into a script is the drift `./check-theme.sh` exists to catch.
+- **`draw_box` takes its input through globals.** Bash 3.2 has no namerefs, so
+  set `BOX` (an array of already-colored lines), `BOX_TITLE`, `BOX_PAD` and
+  `BOX_MINW`, then call it. It prints the whole box in one write; do not
+  reimplement the border in a tool.
+- **Sourcing `lib/tui.sh` must stay inert.** It defines functions and defaults
+  only. Top-level code there runs in every tool's process at startup — no
+  drawing, no traps, no file writes, no input reads.
 - **No ad-hoc colors or borders.** If a new tool needs a color, map the meaning
   to an existing token in `DESIGN.md`; if it truly needs a new token, add it to
   the design system first and use it everywhere.
@@ -427,9 +452,11 @@ Do not "fix" it by clipping the line afterwards.
 
 All planned work (agents TUI rewrite, alignment fixes, external catalog,
 settings overlay, compact mode, toolbox packaging, the shared design system,
-the dispatcher TUI and the macOS/Linux portability pass) is complete — see
-`PLAN.md` and `tools/agents/PLAN.md`. The visual language is codified in
-`DESIGN.md`; every new tool must match it. The only outstanding item is a
+the dispatcher TUI, the macOS/Linux portability pass and the extraction of the
+shared runtime into `lib/tui.sh`) is complete — see `PLAN.md` and
+`tools/agents/PLAN.md`. The visual language is codified in `DESIGN.md` and
+implemented once in `lib/tui.sh`; every new tool sources it rather than copying
+it. The only outstanding item is a
 live-run check in a real terminal for both TUIs: mouse, truecolor, alt-screen
 restore, launching a tool back to the shell, and a stock-macOS (`/bin/bash`
 3.2) run.

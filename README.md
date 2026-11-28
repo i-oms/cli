@@ -6,6 +6,8 @@ removing or copying a tool never touches the dispatcher.
 
 ```
 cli.sh                     entry point (TUI + list + dispatch)
+check-theme.sh             guard: the theme stays shared, never copied
+lib/tui.sh                 the TUI runtime (theme, settings, input, boxes)
 PLAN.md                    project-wide plan and verification log
 DESIGN.md                  shared theme + UI rules for every tool
 AGENTS.md                  working instructions for AI agents
@@ -73,6 +75,19 @@ The entry can be any executable: bash, Python with a shebang, a compiled binary.
 If it is not marked executable but ends in `.sh`, the dispatcher runs it with
 bash.
 
+If the tool has a TUI, source the shared runtime instead of copying theme
+functions into it — resolve the path from the script, never from `$PWD`:
+
+```sh
+TUI_LIB="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../../lib/tui.sh"
+[[ -r $TUI_LIB ]] && . "$TUI_LIB"
+TUI_TITLE="My Tool"          # wordmark; set before detect_colors
+```
+
+That gives the palette, accent variants, text helpers, settings contract,
+overlay box, key decoder and terminal lifecycle. `./check-theme.sh` fails if an
+entry script defines one of those functions itself.
+
 Bash tools must stay compatible with macOS's stock bash 3.2: no `${var,,}` /
 `${var^^}`, `declare -A`, `mapfile`, `${arr[-1]}` or fractional `read -t`.
 See [AGENTS.md](AGENTS.md) rule 1.
@@ -83,6 +98,7 @@ See [AGENTS.md](AGENTS.md) rule 1.
 - Keep each tool's config inside its own folder (`agents.conf` for the agents
   tool) so modules stay portable.
 - Per-user state such as `settings.conf` is git-ignored.
-- Every tool's TUI follows [DESIGN.md](DESIGN.md); new tools reuse that theme.
+- Every tool's TUI follows [DESIGN.md](DESIGN.md) by sourcing `lib/tui.sh`;
+  copying its functions into a tool is a bug, not a shortcut.
 - `agents` tool notes: [tools/agents/PLAN.md](tools/agents/PLAN.md)
 - Working on this repo with an AI agent? Start at [AGENTS.md](AGENTS.md).
