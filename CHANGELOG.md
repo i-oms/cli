@@ -12,7 +12,19 @@ Notable user-facing changes. Format follows
 - `bootstrap.sh`: install with one command
   (`curl -fsSL …/bootstrap.sh | bash`) — clones with git, falls back to the
   release archive when git is missing, then adds the `toolbox` command.
-- `CONTRIBUTING.md`, `LICENSE` (MIT) and this changelog.
+- `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1),
+  `.github/ISSUE_TEMPLATE/` bug and feature forms, `LICENSE` (MIT) and this
+  changelog.
+- `u` in the interactive toolbox removes the launcher command, after a
+  confirmation outside the TUI.
+- `toolbox install` / `toolbox uninstall` act on the shim they were started
+  from, so a command installed with `--name` is found without repeating it.
+
+### Fixed
+
+- `install` / `uninstall` default to the `toolbox` shim already on `PATH`
+instead of re-guessing a directory, so `toolbox uninstall` also removes a
+command installed into a custom `--bin` folder.
 
 ## [1.1] — 2026-11-28
 

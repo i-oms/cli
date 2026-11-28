@@ -100,6 +100,7 @@ In the interactive toolbox:
 | `/` | search (Enter keeps the query, Esc clears) |
 | `s` | settings |
 | `r` | rescan `tools/` |
+| `u` | remove the `toolbox` command (asks first) |
 | `?` | help |
 | `q` / `Ctrl-C` | quit |
 
@@ -135,13 +136,16 @@ updating. See [CHANGELOG.md](CHANGELOG.md) for what changed between versions.
 ## Uninstall
 
 ```sh
+toolbox uninstall                   # the installed `toolbox` command
+                                    # (or press `u` in the interactive toolbox)
 ./cli.sh uninstall                  # from the checkout
 ~/.local/share/cli-toolbox/cli.sh uninstall   # a bootstrap install
 ```
 
-That removes only the launcher command — it refuses to delete a file it did not
-write — and leaves the toolbox folder and your settings untouched. Delete the
-folder yourself when you are done with it.
+That removes only the launcher command — it looks for the launcher on `PATH`
+first, so a custom `--bin` directory works too — and it refuses to delete a
+file it did not write. The toolbox folder and your settings are left untouched;
+delete the folder yourself when you are done with it.
 
 ## Configuration
 
@@ -200,7 +204,8 @@ prints a notice.
 Bug reports, tools and improvements are welcome: [CONTRIBUTING.md](CONTRIBUTING.md)
 covers the rules (plan first, no dependencies, bash 3.2, one shared UI
 runtime), how to add a tool, and how to verify a change. Design decisions live
-in [DESIGN.md](DESIGN.md); project status in [PLAN.md](PLAN.md).
+in [DESIGN.md](DESIGN.md); project status in [PLAN.md](PLAN.md). By taking part
+you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
@@ -214,4 +219,6 @@ bootstrap.sh         one-command installer (fetch, then cli.sh install)
 lib/tui.sh           shared TUI runtime: palette, helpers, keys, terminal
 tools/<name>/        one folder per tool: tool.conf, entry script, its config
 settings.conf        your UI preferences (git-ignored, created on first change)
+.github/             issue templates
+CODE_OF_CONDUCT.md   Contributor Covenant 2.1
 ```

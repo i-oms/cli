@@ -242,7 +242,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filters |
 | `Enter`, `o` | activate (open; install first if needed) |
 | `i` | install |
-| `u` | uninstall (confirmed) |
+| `u` | uninstall (confirmed) — the dispatcher uses it for its own launcher command |
 | `c` | clear cache (confirmed) |
 | `r` | refresh state |
 | `/` | search |

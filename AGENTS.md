@@ -6,6 +6,7 @@ contracts that must not break, and how to verify work without a real terminal.
 Companion docs: [README.md](README.md) (user guide: install, use, update),
 [CONTRIBUTING.md](CONTRIBUTING.md) (contributor rules and verification),
 [CHANGELOG.md](CHANGELOG.md) (released changes per tag),
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) (Contributor Covenant 2.1),
 [DESIGN.md](DESIGN.md) (the shared TUI design system — mandatory for every
 tool), and [tools/agents/PLAN.md](tools/agents/PLAN.md) (the agents tool's task
 status, design notes and verification log).
@@ -167,6 +168,8 @@ cli/
 ├── DESIGN.md               shared TUI design system (mandatory)
 ├── .gitattributes          LF line endings for every text file (portability)
 ├── .gitignore              settings, test scratch, OS/editor files
+├── CODE_OF_CONDUCT.md      Contributor Covenant 2.1
+├── .github/ISSUE_TEMPLATE/ bug report / feature request forms
 └── tools/
     └── agents/
         ├── tool.conf       module metadata
@@ -189,14 +192,15 @@ cli/
 | `./cli.sh help` / `-h` / `--help` | usage only | 0 |
 | `./cli.sh <tool> [args…]` | runs that tool, passing all args through | tool's status |
 | `./cli.sh install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH` | 0 / 1 |
-| `./cli.sh uninstall [--name N] [--bin DIR]` | removes only a shim this script wrote | 0 / 1 |
+| `./cli.sh uninstall [--name N] [--bin DIR]` | removes only a shim this script wrote (found on `PATH` first) | 0 / 1 |
 | `./cli.sh update [TAG] [--check]` | fetches and fast-forwards this checkout | 0, 1 if update available (`--check`) or on failure |
 | `./cli.sh version` / `-v` / `--version` | prints `VERSION` plus git describe | 0 |
 | unknown tool | error + tool table on stderr | 2 |
 
 The TUI follows `DESIGN.md`: header, a single `TOOLS n` section tab, tool list
-with details pane, search, help and settings overlays, mouse select/run, compact
-mode below 64×16 and a clipped notice below 40×8. Its preferences live in
+with details pane, search, help and settings overlays, mouse select/run, a `u`
+action that removes the launcher command (confirmed outside the TUI, toast on
+return), compact mode below 64×16 and a clipped notice below 40×8. Its preferences live in
 `settings.conf` at the repo root (next to the dispatcher's entry). Launching a
 tool from the TUI holds it in the dispatcher, not in place of it: the terminal is
 restored, the tool runs as a child with the real screen, its output (and any
@@ -239,12 +243,19 @@ keeps working) or downloads the tag archive when git is absent, then runs
 `cli.sh install`. Re-running it on an existing folder only re-links the
 command. Its usage text is a heredoc — a piped script has no `$0` to `sed`.
 
-`install` writes a 3-line `exec` shim (default command
+`install` writes a 3-line shim whose last line is
+`TOOLBOX_SHIM="$0" exec <cli.sh> "$@"` (default command
 `toolbox`, default directory the first writable one already on `PATH`:
 `~/.local/bin`, `~/bin`, `/usr/local/bin`), not a symlink: symlinks need extra
 privileges on Windows and can point across drives. The shim carries a `#
 toolbox-launcher` marker, so `install` never overwrites and `uninstall` never
-deletes a file it did not write. `ROOT` is resolved through `self_dir`, which
+deletes a file it did not write. Both commands default to the directory of the
+marked shim already on `PATH` (`installed_bindir`) and only fall back to
+`pick_bindir` when there is none, so `toolbox install` / `toolbox uninstall`
+act on the very command you are running even for a custom `--bin` directory.
+`TOOLBOX_SHIM` is how that identity travels: the shim exports its own path, so
+a bare `uninstall` (or the TUI's `u`) removes `tb` when the command is named
+`tb`, without any flag. Older shims lack it; the `toolbox` default still works. `ROOT` is resolved through `self_dir`, which
 follows a symlink chain by hand (`readlink -f` does not exist on macOS), so a
 hand-made symlink to `cli.sh` also works; every other path stays resolved from
 the script, never `$PWD`.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  CLI TOOLBOX  v1.0
+#  CLI TOOLBOX  v1.1
 #  One entry point for every tool under tools/.
 #
 #  Adding a tool:
@@ -14,6 +14,7 @@
 #  Config tools/<name>/tool.conf · settings.conf (UI prefs, saved by s)
 #
 #  Install  cli.sh install [--name N] [--bin DIR]   add a `toolbox` command
+#  Remove   cli.sh uninstall [--name N] [--bin DIR]  and take it away again
 #  Update   cli.sh update [TAG] [--check]           from the git remote
 #
 #  The TUI follows DESIGN.md (shared theme: palette, glyphs, geometry).
@@ -205,15 +206,42 @@ shim_owned() { # file -> 0 when it carries our marker
   return 1
 }
 
+# The shim already on PATH is the authoritative location: `toolbox uninstall`
+# must remove the very file it was started from, not re-guess with pick_bindir
+# (which picks ~/.local/bin even when the command lives elsewhere).
+# Path of the shim this process was started from, else the default command on
+# PATH. `u` and a bare `uninstall` must act on the shim the user actually ran.
+current_shim() { # -> shim path; 1 when this is not a launcher session
+  if [[ -n ${TOOLBOX_SHIM:-} ]] && shim_owned "$TOOLBOX_SHIM"; then
+    printf '%s' "$TOOLBOX_SHIM"; return 0
+  fi
+  local d
+  d=$(installed_bindir "$COMMAND_NAME") || return 1
+  printf '%s/%s' "$d" "$COMMAND_NAME"
+}
+
+installed_bindir() { # name -> dir of an owned shim on PATH; 1 when none
+  local p d
+  p=$(command -v "$1" 2>/dev/null) || return 1
+  [[ -n $p && -f $p ]] || return 1
+  shim_owned "$p" || return 1
+  d=${p%/*}
+  [[ $d == "$p" ]] && return 1
+  printf '%s' "$d"
+}
+
 parse_install_args() { # sets NAME and BIN; 0 ok, 1 error
   NAME=$COMMAND_NAME; BIN=""
+  local nset=0 bset=0
   while (( $# )); do
     case $1 in
       --name | -n)
+        nset=1
         shift; NAME=${1:-}
         [[ -n $NAME ]] || { printf 'cli: %s needs a value\n' "--name" >&2; return 1; }
         ;;
       --bin | -b)
+        bset=1
         shift; BIN=${1:-}
         [[ -n $BIN ]] || { printf 'cli: %s needs a value\n' "--bin" >&2; return 1; }
         ;;
@@ -221,6 +249,16 @@ parse_install_args() { # sets NAME and BIN; 0 ok, 1 error
     esac
     shift
   done
+  # Started through a shim? Then that shim supplies the defaults, so a bare
+  # `toolbox uninstall` (or any custom --name) targets the real command.
+  if [[ -n ${TOOLBOX_SHIM:-} ]] && shim_owned "$TOOLBOX_SHIM"; then
+    local cur=${TOOLBOX_SHIM##*/} curd=.
+    case $TOOLBOX_SHIM in */*) curd=${TOOLBOX_SHIM%/*} ;; esac
+    if (( !nset )); then
+      NAME=$cur
+      (( bset )) || BIN=$curd
+    fi
+  fi
   case $NAME in
     */* | '' ) printf 'cli: the command name must be a bare name\n' >&2; return 1 ;;
   esac
@@ -234,7 +272,7 @@ cmd_install() {
     return 0
   fi
   parse_install_args "$@" || return 2
-  BIN=${BIN:-$(pick_bindir)}
+  BIN=${BIN:-$(installed_bindir "$NAME" || pick_bindir)}
   mkdir -p "$BIN" 2>/dev/null || { printf 'cli: cannot create %s\n' "$BIN" >&2; return 1; }
   local target="$BIN/$NAME" q
   if [[ -e $target ]] && ! shim_owned "$target"; then
@@ -246,7 +284,10 @@ cmd_install() {
   {
     printf '#!/usr/bin/env bash\n'
     printf '%s - written by `cli.sh install`; remove with `cli.sh uninstall`.\n' "$SHIM_MARK"
-    printf 'exec %s "$@"\n' "$q"
+    # Line 3 is both the exec and the shim's own identity: `toolbox uninstall`
+    # (or the TUI's `u`) then removes the very command it was started from,
+    # even when it was installed under a custom --name.
+    printf 'TOOLBOX_SHIM="$0" exec %s "$@"\n' "$q"
   } >"$target" 2>/dev/null || { printf 'cli: cannot write %s\n' "$target" >&2; return 1; }
   chmod +x "$target" 2>/dev/null
   printf '\n  Installed %s\n' "$target"
@@ -267,7 +308,7 @@ cmd_uninstall() {
     return 0
   fi
   parse_install_args "$@" || return 2
-  BIN=${BIN:-$(pick_bindir)}
+  BIN=${BIN:-$(installed_bindir "$NAME" || pick_bindir)}
   local target="$BIN/$NAME"
   if [[ ! -e $target ]]; then
     printf '  Nothing to remove: %s does not exist.\n' "$target"
@@ -299,7 +340,8 @@ cmd_update() {
       --help | -h)
         printf 'Usage: ./cli.sh update [TAG] [--check]\n\n'
         printf '  Fast-forwards this checkout to origin (or to TAG).\n'
-        printf '  --check reports only: exit 0 up to date, 1 update available.\n'
+        printf '  --check fetches, then reports only: exit 0 up to date, 1 update\n'
+        printf '  available. Nothing is changed with --check.\n'
         return 0
         ;;
       -*) printf 'cli: unknown option "%s"\n' "$1" >&2; return 2 ;;
@@ -643,6 +685,7 @@ draw_help() {
     "${B}/${R}              search tools"
     "${B}s${R}              settings (accent, colors, layout)"
     "${B}r${R}              rescan tools/"
+    "${B}u${R}              remove the ${COMMAND_NAME} command"
     "${B}?${R}              toggle this help"
     "${B}q${R}              quit"
     ""
@@ -729,6 +772,49 @@ launch_selected() {
   if (( rc == 0 )); then toast "$name closed" "$MU"; else toast "$name failed (code $rc)" "$RE"; fi
 }
 
+confirm_yes() { # prompt -> 0 when the user answered yes
+  local a
+  printf '%s' "$1"
+  read -r a || { printf '\n'; return 1; }
+  printf '\n'
+  [[ $a == [yY]* ]]
+}
+
+# TUI `u`: remove the launcher command, in the same confirmed-outside-the-TUI
+# style as the agents tool's uninstall (DESIGN.md §6).
+remove_command() {
+  local shim
+  if ! shim=$(current_shim); then
+    toast "no ${COMMAND_NAME} command on PATH to remove" "$YE"; return
+  fi
+  local name=${shim##*/} dir=.
+  case $shim in */*) dir=${shim%/*} ;; esac
+
+  restore_term
+  printf '\n\n'
+  printf '  %sRemove the %s command%s\n' "$B" "$name" "$R"
+  printf '  %s\n\n' "──────────────────────────────────────────────"
+  printf '  command : %s\n' "$shim"
+  printf '  keeps   : this folder, your settings and every tool\n\n'
+
+  local rc=2
+  if confirm_yes "  Remove it? [y/N] "; then
+    cmd_uninstall --name "$name" --bin "$dir"
+    rc=$?
+  else
+    printf '  cancelled — nothing removed.\n'
+  fi
+  printf '\n  %sPress Enter to return to the toolbox…%s' "$DI" "$R"
+  read -r _ || true
+
+  init_term
+  printf '\e[2J\e[H'
+  refresh_size
+  if (( rc == 0 )); then toast "$name command removed" "$GR"
+  elif (( rc == 2 )); then toast "uninstall cancelled" "$MU"
+  else toast "could not remove $name" "$RE"; fi
+}
+
 handle_mouse() {
   (( SETTINGS )) && return
   local b x y act s="$1"
@@ -795,6 +881,7 @@ handle_ev() {
     END|KEY:G) SEL=$((COUNT > 0 ? COUNT - 1 : 0)) ;;
     ENTER|KEY:o) launch_selected ;;
     KEY:/) SEARCHING=1 ;;
+    KEY:u) remove_command ;;
     KEY:s) SETTINGS=1; HELP=0 ;;
     KEY:\?) HELP=$((!HELP)); (( HELP )) && SETTINGS=0 ;;
     KEY:r)

@@ -1,0 +1,44 @@
+name: Feature request
+description: Suggest a tool, a command or a change to the interface
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This project is deliberately small: bash only, no dependencies, one
+        shared UI runtime. Ideas that fit that shape are easiest to accept.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do that the toolbox makes hard today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: The command, key or behavior you have in mind.
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of change
+      options:
+        - New tool under tools/
+        - New command or flag in cli.sh
+        - Change to an existing tool (agents)
+        - Interface / design system
+        - Documentation
+    validations:
+      required: true
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Project constraints
+      description: See CONTRIBUTING.md — these are fixed, not preferences.
+      options:
+        - label: It can be built with bash 3.2 and no new dependencies
+        - label: It keeps the shared design system (lib/tui.sh, DESIGN.md)

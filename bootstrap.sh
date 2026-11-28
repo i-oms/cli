@@ -92,7 +92,11 @@ if [[ -f $DIR/cli.sh ]]; then
   if (( DO_INSTALL )); then
     add_command "$DIR/cli.sh" || exit 1
   fi
-  say "  New versions: $DIR/cli.sh update"
+  if [[ $REF != "$DEFAULT_REF" ]]; then
+    say "  Switch it to $REF: $DIR/cli.sh update $REF"
+  else
+    say "  New versions: $DIR/cli.sh update"
+  fi
   exit 0
 fi
 

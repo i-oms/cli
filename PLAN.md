@@ -38,6 +38,9 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | 11 | Single-command install + argument-based update (`install`/`uninstall`/`update`/`version`) | done |
 | 12 | `bootstrap.sh`: paste-and-run install with no manual clone | done |
 | 13 | README as a user guide + the open-source essentials (LICENSE, CONTRIBUTING, CHANGELOG) | done |
+| 14 | `toolbox install` / `toolbox uninstall` act on the shim they were started from | done |
+| 15 | `u` in the toolbox TUI removes the launcher command; custom command names found | done |
+| 16 | Open-source community set: `CODE_OF_CONDUCT.md` + `.github/ISSUE_TEMPLATE/` | done |
 
 ## Task 13 — README as a user guide + open-source essentials (done)
 
@@ -514,12 +517,103 @@ still be checked once in Windows Terminal or Git Bash.
 - A copied-out `tools/agents/` folder (no `lib/`) still prints its `--list`
   table; the TUI path reports the missing library instead of crashing.
 
+## Task 14 — install/uninstall find the shim on `PATH` (done)
+
+**Request** "uninstall also available through toolbox?" — yes: the shim
+`exec`s `cli.sh "$@"`, so `toolbox uninstall` already reached
+`cmd_uninstall`. The question exposed a real gap: with no `--bin`, the command
+directory came from `pick_bindir` (only `~/.local/bin`, `~/bin`,
+`/usr/local/bin`), so a shim installed into a custom `--bin` folder was not
+found — `toolbox uninstall` answered "nothing to remove" while the file sat on
+`PATH`.
+
+**Decision** Resolve the directory from the marked shim already on `PATH`
+(`installed_bindir`, reusing `shim_owned`) and fall back to `pick_bindir` only
+when there is none. The shim itself stays a 3-line `exec` file, so shims
+written earlier keep working and `shim_owned`'s 5-line scan is unchanged.
+
+**Verification**
+- `install --bin <custom>` + `PATH=<custom>:… toolbox uninstall` → removed
+  (previously "Nothing to remove"); plain `~/bin` flow unchanged.
+- A foreign `toolbox` earlier in `PATH` is ignored (not ours), and the `~/.local/bin`
+  fallback path is used instead; the foreign file is left untouched.
+- Nothing installed → "Nothing to remove", exit 0; `bash -n cli.sh` ok.
+- Limitation: a shim whose directory is *not* on `PATH` and that is started by
+  absolute path cannot be discovered — `uninstall --bin DIR` still removes it.
+
+## Task 15 — `u` in the toolbox TUI + install/update/uninstall audit (done)
+
+**Request** "proceed with Suggested followups" — the first two were (a) an
+uninstall action in the interactive toolbox and (b) an audit of the whole
+install/update/uninstall flow.
+
+**Design** `DESIGN.md` §6 already reserves `u` for "uninstall (confirmed)", so
+the dispatcher TUI uses the same key and the same confirmation style as the
+agents tool: leave the alternate screen, show what will be removed, ask
+`[y/N]`, `Press Enter` back, then toast the outcome. The shim now exports its
+own path (`TOOLBOX_SHIM="$0" exec …` on line 3 — still a 3-line file, still
+inside `shim_owned`'s 5-line scan), so a shim installed with a custom `--name`
+is found by `toolbox install` / `toolbox uninstall` / `u` instead of only the
+default `toolbox`.
+
+**Steps**
+1. Shim line 3 gains the `TOOLBOX_SHIM` assignment.
+2. `installed_bindir` + `parse_install_args` + `current_shim` resolve name and
+directory from that shim, keeping `--name`/`--bin` authoritative when given.
+3. `remove_command` (TUI `u`), help overlay line, `handle_ev` binding.
+4. Audit fixes: header still said `v1.0`; `bootstrap.sh` re-run ignored `--ref`
+   silently; `update --help` did not say `--check` fetches.
+5. Docs: README key table + uninstall, AGENTS §4/§5, CHANGELOG, this file.
+
+**Verification**
+- Shim line 3 is `TOOLBOX_SHIM="$0" exec …`; `cat` confirms it and `tb version`
+  works through it. `tb uninstall` with no flags removed `$BIN/tb` (rc 0); the
+  same shim answers `parse_install_args` with NAME=tb, and `--name other` /
+  `--bin /x` still win over the shim defaults.
+- `remove_command` driven with a scripted answer: `y` → cmd_uninstall removes the
+  file, toast `tb command removed`, folder empty; `n` → `cancelled — nothing
+  removed`, toast `uninstall cancelled`, shim still there; no shim on `PATH` →
+  toast `no toolbox command on PATH to remove`.
+- Frame sweep 40×8 … 200×50 (main, help with the new `u` line, search, long
+  search, toast): 0 failures — every row ≤ `COLS`, every cursor address inside
+  the screen. Help at 80×24 shows `u  remove the toolbox command`.
+- Audit fixes verified: header now `v1.1`; `update --help` states that `--check`
+  fetches and changes nothing; `bootstrap.sh` re-run prints
+  `Switch it to <REF>: <dir>/cli.sh update <REF>` when `--ref` is not `main`
+  (logic read + `bash -n`; the branch needs a fetch to exercise).
+- `bash -n cli.sh`, `bash -n bootstrap.sh`, `./check-theme.sh` (26 shared
+  functions, 2 entries), `./cli.sh version`, `./cli.sh list`, unknown tool rc 2.
+- Not verified: the live keypress path for `u` (no TTY) — the action function
+  was exercised directly instead.
+
+## Task 16 — Code of conduct + issue templates (done)
+
+**Request** the third follow-up: finish the GitHub community set.
+
+**Decision** `CODE_OF_CONDUCT.md` is the Contributor Covenant 2.1 (the text
+opensource.guide points to), with enforcement handled through GitHub's private
+reporting instead of inventing an email address. Issue templates use the modern
+`.github/ISSUE_TEMPLATE/*.yml` forms (structured fields, no blank prose
+issues) for bugs and feature requests. `CONTRIBUTING.md` links both.
+
+**Verification**
+- `CODE_OF_CONDUCT.md` is Contributor Covenant 2.1 with GitHub private
+  reporting in the Enforcement section (no placeholder e-mail).
+- `bug_report.yml`, `feature_request.yml`, `config.yml` written; every quoted
+  local link (`README.md`, `CONTRIBUTING.md`, security advisories) resolves.
+- Every relative Markdown link in README/AGENTS/CONTRIBUTING/CHANGELOG/CoC
+  resolves; `check-theme.sh` and the frame sweep are unaffected.
+- Limitation: no YAML parser on this host (no python3, no yaml CLI), so the
+  forms were only checked by inspection — GitHub validates them on push.
+
 ## Next step
 
-Commit the docs work (README, AGENTS, PLAN, LICENSE, CONTRIBUTING, CHANGELOG)
-and push the release tag (`git push origin v1.1`) — it still exists only
-locally. Then optionally add `CODE_OF_CONDUCT.md` and `.github/ISSUE_TEMPLATE/`
-to complete the GitHub community set, and run the one-liner on a real machine.
+Commit the uncommitted set — `cli.sh`, `bootstrap.sh`, `README.md`,
+`AGENTS.md`, `DESIGN.md`, `CHANGELOG.md`, `PLAN.md` plus the new
+`CODE_OF_CONDUCT.md` and `.github/ISSUE_TEMPLATE/` — and push the release tag
+(`git push origin v1.1`) — it still exists only locally. Then run the one-liner
+on a real machine, press `u` in the live TUI, and let GitHub validate the issue
+forms on first push (no YAML parser here).
 
 Then run `./cli.sh` in Windows Terminal or Git Bash: confirm mouse select/run,
 wheel, gradient, alt-screen restore, and that launching a tool then exiting it
