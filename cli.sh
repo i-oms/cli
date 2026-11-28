@@ -554,7 +554,7 @@ cmd_update() {
 	here=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)
 
 	printf '  %s\t%s\n' "fetching" "origin…"
-	if ! ferr=$(git -C "$ROOT" fetch --tags --prune origin 2>&1); then
+	if ! ferr=$(git -C "$ROOT" fetch --tags --force --prune origin 2>&1); then
 		printf 'cli: fetch failed\n%s\n' "$ferr" >&2
 		return 1
 	fi

@@ -47,17 +47,20 @@ variable**.
      goal, scope and the steps you intend to take, and mark it `active`.
    - **While working:** mark each step `done` as it lands — before starting the
      next one — never all at the end. The plan tracks reality, not history.
-   - **After finishing:** flip the task to `done`, record the exact verification
-     commands with their latest results, then state known limitations and the
-     next concrete step. Work is not finished until the plan says it is.
+   - **After finishing:** capture anything the next agent needs (verification
+     results, known limitations, decisions) in the durable doc it belongs to —
+     `CHANGELOG.md`, code comments, `AGENTS.md`/`DESIGN.md` — then **remove the
+     task from the plan file**. Work is not finished until the plan reflects
+     reality; a finished task does not stay in the plan (invariant 13).
    - **A one-line edit still gets a one-line entry.** "Too small" is not an
      exemption; if it is genuinely trivial, say so in a single line.
    - Store the plan next to the work it covers: project-wide work in `PLAN.md`
      at the repo root, tool-specific work in `tools/<name>/PLAN.md` (the agents
      tool's is `tools/agents/PLAN.md`).
    - Required contents: goal and scope, decisions made, a status table
-     (done / active / blocked), the exact verification commands with their
-     latest results, known limitations, and the next concrete step.
+     (active / blocked — completed tasks are cleared, not listed), the exact
+     verification commands with their latest results, known limitations, and the
+     next concrete step.
    - When you stop for any reason — context loss, crash, timeout, a brand-new
      session — leave the plan accurate so the next agent continues without
      re-deriving the work.
@@ -147,6 +150,13 @@ variable**.
    explicitly asks for that exact git action in the current conversation.
 12. **Keep `AGENTS.md`, `README.md`, `DESIGN.md` and the plan file accurate**
     when behavior or layout changes.
+13. **The plan holds outstanding work only — clear completed tasks.** A done
+    task is removed from `PLAN.md` / `tools/<name>/PLAN.md` once its result,
+    verification and limitations are captured in the durable doc they belong to
+    (`CHANGELOG.md`, code comments, `AGENTS.md`/`DESIGN.md`). The status table
+    lists `active` / `blocked` rows only; it never accumulates `done` rows. This
+    keeps the plan a short handoff of what is left, not a history log (history
+    lives in git and the changelog).
 
 ---
 
@@ -599,13 +609,16 @@ Do not "fix" it by clipping the line afterwards.
 All planned work (agents TUI rewrite, alignment fixes, external catalog,
 settings overlay, compact mode, toolbox packaging, the shared design system,
 the dispatcher TUI, the macOS/Linux portability pass, the extraction of the
-shared runtime into `lib/tui.sh`, and the toolbox launch returning to the UI
-instead of `exec`-ing the tool) is complete — see `PLAN.md` and
-`tools/agents/PLAN.md`. The visual language is codified in `DESIGN.md`, and
-reuse is strict invariant 3: one implementation lives in `lib/tui.sh` and every
-tool sources it. The only outstanding item is a live-run check in a real
-terminal for both TUIs: mouse, truecolor, alt-screen restore, the round trip
-out to a tool and back, and a stock-macOS (`/bin/bash` 3.2) run.
+shared runtime into `lib/tui.sh`, the toolbox launch returning to the UI
+instead of `exec`-ing the tool, PATH auto-add on install, `update --force`, the
+force-refresh tag fetch, and the 2026 free/paid catalog refresh) is complete.
+Per invariant 13 the plan files hold **no** completed tasks — `PLAN.md` and
+`tools/agents/PLAN.md` are cleared to outstanding work only (currently none).
+The visual language is codified in `DESIGN.md`, and reuse is strict invariant 3:
+one implementation lives in `lib/tui.sh` and every tool sources it. The only
+outstanding item is a live-run check in a real terminal for both TUIs: mouse,
+truecolor, alt-screen restore, the round trip out to a tool and back, and a
+stock-macOS (`/bin/bash` 3.2) run.
 
 The plan files are the handoff contract. Before ending any turn that leaves
 work unfinished, write the current state and the next step into the relevant
