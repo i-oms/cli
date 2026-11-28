@@ -424,7 +424,7 @@ bash -n lib/tui.sh
 bash -n tools/agents/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
 ./cli.sh list
-./cli.sh agents --list      # 16 rows from agents.conf
+./cli.sh agents --list      # 13 rows from agents.conf
 ./cli.sh agents --help
 ./cli.sh does-not-exist     # exits 2, prints the tool table
 ```

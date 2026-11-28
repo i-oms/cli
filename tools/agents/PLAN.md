@@ -39,6 +39,66 @@ current directory.
 | 6 | macOS / Linux portability (bash 3.2 floor) | done |
 | 7 | Share the TUI runtime with the dispatcher (`lib/tui.sh`) | done |
 | 8 | Disk usage per agent: size column, uninstall (`u`), clear cache (`c`) | done |
+| 9 | Refresh the free/paid catalog from 2026 online research | done |
+
+---
+
+## Task 9 — Refresh the free/paid catalog (done)
+
+**Request** Do online research and update the free and paid CLI coding agents.
+`free` = the tool ships a usable free AI agent (free tier / free to run), not
+just "open source with a bring-your-own-key". `paid` = requires a paid plan.
+
+**Scope** `agents.conf` (the source of truth) and the built-in `TOOLS` fallback
+in `run.sh` kept identical. Seven fields per line, `free`/`paid` category. No
+code/schema change. Verify with `--list`, `--help`, `bash -n`, `check-theme.sh`.
+
+**Steps**
+1. Research current (2026) CLI coding agents and their free/paid status.
+2. Rewrite `agents.conf` (correct package/binary, category, description, auth).
+3. Mirror the same lines into the `TOOLS` fallback in `run.sh`.
+4. Verify the catalog loads (count, categories) and the fast checks pass.
+
+**Result** `agents.conf` and the `TOOLS` fallback in `run.sh` were rewritten
+from 2026 online research (vendor pages + npm registry, checked 2026-11-28) to
+12 agents. `free` (5) = ships a usable free AI agent: OpenCode (`opencode-ai`,
+free models, no account), GitHub Copilot CLI (`@github/copilot`, free plan),
+Crush (`@charmland/crush`, free Hyper tier), Kilo Code CLI (`@kilocode/cli`,
+free credits), Cline (`cline`, free billing). `paid` (7) = no free agent:
+Claude Code, Codex CLI, Gemini CLI (free tier moved to Antigravity Jun 2026),
+Qwen Code (free OAuth ended Apr 2026), Amp (`@ampcode/cli`), Factory Droid
+(`droid`), Codebuff. Every npm package and binary was verified against the npm
+registry; the old "Muse (Free/Pro)" mislabel, the wrong `@cursor-ai/cursor-agent`
+/ `@factory-ai/factory` / `@charmbracelet/crush` packages, and the unverifiable
+Amazon Q / Antigravity / Pi / FreeBuff entries were removed. AGENTS §6 count
+updated 16 → 12.
+
+**Verification**
+- `bash -n tools/agents/run.sh` clean; `./check-theme.sh` ok (26 functions, 2
+  entries); `./cli.sh agents --list` prints 12 rows (5 free, 7 paid) with
+  correct PACKAGE column and real installed-state detection (opencode, copilot,
+  kilo detected installed).
+- Each `npm install -g <pkg>` name and `<binary>` was confirmed via
+  `registry.npmjs.org/<pkg>/latest` `bin` field (opencode-ai→opencode,
+  @github/copilot→copilot, @charmland/crush→crush, @kilocode/cli→kilo,
+  cline→cline, @anthropic-ai/claude-code→claude, @openai/codex→codex,
+  @google/gemini-cli→gemini, @qwen-code/qwen-code→qwen, @ampcode/cli→amp,
+  droid→droid, codebuff→codebuff).
+- `agents.conf` and the `TOOLS` fallback hold identical lines; the catalog loads
+  from the file (delete it to use the fallback).
+
+**Known limitations**
+- Free/paid reflects the vendor's free-agent availability as of 2026-11-28; tiers
+  change often (Gemini/Qwen free tiers already closed in 2026).
+- `aider` (pip, not npm) was dropped because the launcher's install path is
+  `npm install -g`; re-add only with a pip-aware install action.
+- Live `i`/`u`/`c` actions and the TUI were not run (no TTY here).
+
+**Correction (same task)** FreeBuff was re-added to the `free` group after
+verifying `freebuff` on the npm registry (bin `freebuff`, MIT, "the 100% free,
+ad-supported coding agent", built on Codebuff). It is genuinely free (no card,
+no key), so dropping it was wrong. Catalog is now 13 agents (6 free, 7 paid);
+`agents.conf` and the `TOOLS` fallback updated, AGENTS §6 count 12 → 13.
 
 ---
 
