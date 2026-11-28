@@ -20,7 +20,10 @@
 #  Config agents.conf (catalog) · settings.conf (UI prefs, saved by s)
 # ============================================================================
 
-[[ -n "${BASH_VERSION:-}" ]] || { echo "Agent Launcher needs bash."; exit 1; }
+[[ -n "${BASH_VERSION:-}" ]] || {
+	echo "Agent Launcher needs bash."
+	exit 1
+}
 
 VERSION="2.0"
 SELF="${BASH_SOURCE[0]}"
@@ -29,19 +32,19 @@ SELF="${BASH_SOURCE[0]}"
 # id|display|category|npm_package|binary|description|auth_note
 # category: free | paid
 TOOLS=(
-"opencode|OpenCode|free|opencode-ai|opencode|Open-source terminal agent; free models included, no account needed.|Free models / BYO key"
-"copilot|GitHub Copilot CLI|free|@github/copilot|copilot|GitHub's terminal agent, included in the free Copilot plan.|Copilot Free / paid"
-"crush|Crush|free|@charmland/crush|crush|Charm's polished terminal agent; free Hyper tier + BYO or local models.|Free tier / BYO key"
-"kilocode|Kilo Code CLI|free|@kilocode/cli|kilo|Terminal agent over 500+ models; free credits plus your own keys.|Free credits / Kilo account"
-"cline|Cline|free|cline|cline|Open-source autonomous CLI agent; free Cline billing or your own keys.|Free tier / BYO key"
-"freebuff|FreeBuff|free|freebuff|freebuff|The 100% free, ad-supported terminal agent (built on Codebuff).|Free (ad-supported)"
-"claude|Claude Code|paid|@anthropic-ai/claude-code|claude|Anthropic's flagship terminal agent; best for large refactors.|Claude Pro / Max / API"
-"codex|Codex CLI|paid|@openai/codex|codex|OpenAI's terminal agent (GPT-6); free use is desktop-app only.|ChatGPT Plus / Pro / API"
-"gemini|Gemini CLI|paid|@google/gemini-cli|gemini|Google's terminal agent; free tier moved to Antigravity in Jun 2026.|Gemini API / Code Assist"
-"qwen|Qwen Code|paid|@qwen-code/qwen-code|qwen|Alibaba's Qwen terminal agent; free OAuth tier ended Apr 2026.|Qwen plan / API / local"
-"amp|Amp|paid|@ampcode/cli|amp|Sourcegraph's frontier agent CLI; bring your own keys or credits.|Amp credits / API"
-"factory|Factory Droid|paid|droid|droid|Factory's autonomous agent (Droid); the free plan is bring-your-own.|Factory plan / BYO"
-"codebuff|Codebuff|paid|codebuff|codebuff|Fast agent built for deep codebase context.|Codebuff credits"
+	"opencode|OpenCode|free|opencode-ai|opencode|Open-source terminal agent; free models included, no account needed.|Free models / BYO key"
+	"copilot|GitHub Copilot CLI|free|@github/copilot|copilot|GitHub's terminal agent, included in the free Copilot plan.|Copilot Free / paid"
+	"crush|Crush|free|@charmland/crush|crush|Charm's polished terminal agent; free Hyper tier + BYO or local models.|Free tier / BYO key"
+	"kilocode|Kilo Code CLI|free|@kilocode/cli|kilo|Terminal agent over 500+ models; free credits plus your own keys.|Free credits / Kilo account"
+	"cline|Cline|free|cline|cline|Open-source autonomous CLI agent; free Cline billing or your own keys.|Free tier / BYO key"
+	"freebuff|FreeBuff|free|freebuff|freebuff|The 100% free, ad-supported terminal agent (built on Codebuff).|Free (ad-supported)"
+	"claude|Claude Code|paid|@anthropic-ai/claude-code|claude|Anthropic's flagship terminal agent; best for large refactors.|Claude Pro / Max / API"
+	"codex|Codex CLI|paid|@openai/codex|codex|OpenAI's terminal agent (GPT-6); free use is desktop-app only.|ChatGPT Plus / Pro / API"
+	"gemini|Gemini CLI|paid|@google/gemini-cli|gemini|Google's terminal agent; free tier moved to Antigravity in Jun 2026.|Gemini API / Code Assist"
+	"qwen|Qwen Code|paid|@qwen-code/qwen-code|qwen|Alibaba's Qwen terminal agent; free OAuth tier ended Apr 2026.|Qwen plan / API / local"
+	"amp|Amp|paid|@ampcode/cli|amp|Sourcegraph's frontier agent CLI; bring your own keys or credits.|Amp credits / API"
+	"factory|Factory Droid|paid|droid|droid|Factory's autonomous agent (Droid); the free plan is bring-your-own.|Factory plan / BYO"
+	"codebuff|Codebuff|paid|codebuff|codebuff|Fast agent built for deep codebase context.|Codebuff credits"
 )
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
@@ -59,24 +62,24 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # The catalog lives in agents.conf next to this script so it can be edited
 # without touching bash. The TOOLS list above is the fallback for a lone script.
 load_catalog() {
-  local -a builtin=("${TOOLS[@]}") fromfile=()
-  local f=$CATALOG_FILE line pipes
-  if [[ -r $f ]]; then
-    while IFS= read -r line || [[ -n $line ]]; do
-      line=${line%$'\r'}
-      line=${line#"${line%%[![:space:]]*}"}
-      [[ -z $line || $line == \#* ]] && continue
-      pipes=${line//[^|]/}
-      (( ${#pipes} >= 6 )) || continue
-      fromfile+=("$line")
-    done <"$f"
-  fi
-  if (( ${#fromfile[@]} )); then TOOLS=("${fromfile[@]}"); else TOOLS=("${builtin[@]}"); fi
+	local -a builtin=("${TOOLS[@]}") fromfile=()
+	local f=$CATALOG_FILE line pipes
+	if [[ -r $f ]]; then
+		while IFS= read -r line || [[ -n $line ]]; do
+			line=${line%$'\r'}
+			line=${line#"${line%%[![:space:]]*}"}
+			[[ -z $line || $line == \#* ]] && continue
+			pipes=${line//[^|]/}
+			((${#pipes} >= 6)) || continue
+			fromfile+=("$line")
+		done <"$f"
+	fi
+	if ((${#fromfile[@]})); then TOOLS=("${fromfile[@]}"); else TOOLS=("${builtin[@]}"); fi
 }
 load_catalog
 
 command_exists() { command -v "$1" >/dev/null 2>&1; }
-has_npm()  { command_exists npm;  }
+has_npm() { command_exists npm; }
 has_pipx() { command_exists pipx; }
 
 # --- State ------------------------------------------------------------------
@@ -95,7 +98,15 @@ COLS=80
 DET_W=30
 NINST=0
 
-F_IDX=(); F_ID=(); F_NAME=(); F_CAT=(); F_PKG=(); F_BIN=(); F_DESC=(); F_AUTH=(); F_STATUS=()
+F_IDX=()
+F_ID=()
+F_NAME=()
+F_CAT=()
+F_PKG=()
+F_BIN=()
+F_DESC=()
+F_AUTH=()
+F_STATUS=()
 INSTALLED=()
 DL=()
 TAB_HITS=()
@@ -106,24 +117,24 @@ L=()
 
 # --- Catalog / install detection -------------------------------------------
 detect_installed() {
-  local npmout=""
-  if has_npm; then
-    npmout=$(npm ls -g --depth=0 --parseable 2>/dev/null)
-    npmout=$(printf '%s\n' "$npmout" | tr '\\' '/')
-    npmout+=$'\n'
-  fi
-  INSTALLED=()
-  local t id name cat pkg bin desc auth ins
-  for t in "${TOOLS[@]}"; do
-    IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
-    ins=0
-    if command_exists "$bin"; then
-      ins=1
-    elif [[ -n $npmout && $npmout == *"/${pkg}"$'\n'* ]]; then
-      ins=1
-    fi
-    INSTALLED+=("$ins")
-  done
+	local npmout=""
+	if has_npm; then
+		npmout=$(npm ls -g --depth=0 --parseable 2>/dev/null)
+		npmout=$(printf '%s\n' "$npmout" | tr '\\' '/')
+		npmout+=$'\n'
+	fi
+	INSTALLED=()
+	local t id name cat pkg bin desc auth ins
+	for t in "${TOOLS[@]}"; do
+		IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
+		ins=0
+		if command_exists "$bin"; then
+			ins=1
+		elif [[ -n $npmout && $npmout == *"/${pkg}"$'\n'* ]]; then
+			ins=1
+		fi
+		INSTALLED+=("$ins")
+	done
 }
 
 # --- Disk usage -------------------------------------------------------------
@@ -137,198 +148,260 @@ CACHE_DIRS=()
 SHOW_SIZE=0
 
 pkg_dir() { # package -> install dir on disk, empty when unknown
-  local pkg=$1
-  if [[ $pkg == aider-chat ]]; then
-    printf '%s' "$HOME/.local/pipx/venvs/aider-chat"; return
-  fi
-  [[ -n $NPM_ROOT ]] && printf '%s/%s' "$NPM_ROOT" "$pkg"
+	local pkg=$1
+	if [[ $pkg == aider-chat ]]; then
+		printf '%s' "$HOME/.local/pipx/venvs/aider-chat"
+		return
+	fi
+	[[ -n $NPM_ROOT ]] && printf '%s/%s' "$NPM_ROOT" "$pkg"
 }
 
 agent_cache_dirs() { # bin pkg -> newline-separated existing cache dirs
-  local bin=$1 pkg=$2 base=${2##*/} d out=""
-  for d in "$HOME/.$bin/cache" "$HOME/.$bin/Cache" "$HOME/.$bin/tmp" \
-           "$HOME/.$bin/log" "$HOME/.$bin/logs" "$HOME/.$bin/statsig" \
-           "$HOME/.cache/$bin" "$HOME/.cache/$base" \
-           "$HOME/.local/share/$bin/cache" "$HOME/.local/share/$bin/log"; do
-    [[ -d $d ]] || continue
-    case $'\n'"$out" in *$'\n'"$d"$'\n'*) continue ;; esac
-    out+="$d"$'\n'
-  done
-  printf '%s' "$out"
+	local bin=$1 pkg=$2 base=${2##*/} d out=""
+	for d in "$HOME/.$bin/cache" "$HOME/.$bin/Cache" "$HOME/.$bin/tmp" \
+		"$HOME/.$bin/log" "$HOME/.$bin/logs" "$HOME/.$bin/statsig" \
+		"$HOME/.cache/$bin" "$HOME/.cache/$base" \
+		"$HOME/.local/share/$bin/cache" "$HOME/.local/share/$bin/log"; do
+		[[ -d $d ]] || continue
+		case $'\n'"$out" in *$'\n'"$d"$'\n'*) continue ;; esac
+		out+="$d"$'\n'
+	done
+	printf '%s' "$out"
 }
 
 dir_kb() { # dir -> size in KB, 0 when it cannot be read
-  local out kb
-  [[ -d $1 ]] || { printf '0'; return; }
-  out=$(du -sk "$1" 2>/dev/null) || { printf '0'; return; }
-  kb=${out%%[!0-9]*}
-  printf '%s' "${kb:-0}"
+	local out kb
+	[[ -d $1 ]] || {
+		printf '0'
+		return
+	}
+	out=$(du -sk "$1" 2>/dev/null) || {
+		printf '0'
+		return
+	}
+	kb=${out%%[!0-9]*}
+	printf '%s' "${kb:-0}"
 }
 
 # Sizes are measured once per refresh and read from the arrays while drawing,
 # so the render path stays fork-free.
 measure_sizes() {
-  SIZE_KB=(); CACHE_KB=(); CACHE_DIRS=()
-  NPM_ROOT=""
-  has_npm && NPM_ROOT=$(npm root -g 2>/dev/null)
-  local i=0 t id name cat pkg bin desc auth dir cdirs d kb tot
-  for t in "${TOOLS[@]}"; do
-    IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
-    if [[ ${INSTALLED[$i]:-0} == 1 ]]; then
-      dir=$(pkg_dir "$pkg"); kb=0
-      [[ -n $dir ]] && kb=$(dir_kb "$dir")
-      cdirs=$(agent_cache_dirs "$bin" "$pkg"); tot=0
-      while IFS= read -r d; do
-        [[ -n $d ]] && tot=$((tot + $(dir_kb "$d")))
-      done <<<"$cdirs"
-      SIZE_KB+=("$kb"); CACHE_KB+=("$tot"); CACHE_DIRS+=("$cdirs")
-    else
-      SIZE_KB+=(-1); CACHE_KB+=(-1); CACHE_DIRS+=("")
-    fi
-    i=$((i + 1))
-  done
+	SIZE_KB=()
+	CACHE_KB=()
+	CACHE_DIRS=()
+	NPM_ROOT=""
+	has_npm && NPM_ROOT=$(npm root -g 2>/dev/null)
+	local i=0 t id name cat pkg bin desc auth dir cdirs d kb tot
+	for t in "${TOOLS[@]}"; do
+		IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
+		if [[ ${INSTALLED[$i]:-0} == 1 ]]; then
+			dir=$(pkg_dir "$pkg")
+			kb=0
+			[[ -n $dir ]] && kb=$(dir_kb "$dir")
+			cdirs=$(agent_cache_dirs "$bin" "$pkg")
+			tot=0
+			while IFS= read -r d; do
+				[[ -n $d ]] && tot=$((tot + $(dir_kb "$d")))
+			done <<<"$cdirs"
+			SIZE_KB+=("$kb")
+			CACHE_KB+=("$tot")
+			CACHE_DIRS+=("$cdirs")
+		else
+			SIZE_KB+=(-1)
+			CACHE_KB+=(-1)
+			CACHE_DIRS+=("")
+		fi
+		i=$((i + 1))
+	done
 }
 
 human_kb() { # KB -> HU, right-aligned in 7 cells; -1 renders as "-"
-  local kb=$1 s
-  if (( kb < 0 )); then s="-"
-  elif (( kb < 1024 )); then s="${kb}K"
-  elif (( kb < 1048576 )); then
-    s="$((kb / 1024)).$(((kb % 1024) * 10 / 1024))M"
-  else
-    s="$((kb / 1048576)).$(((kb % 1048576) * 10 / 1048576))G"
-  fi
-  printf -v HU '%7s' "$s"
+	local kb=$1 s
+	if ((kb < 0)); then
+		s="-"
+	elif ((kb < 1024)); then
+		s="${kb}K"
+	elif ((kb < 1048576)); then
+		s="$((kb / 1024)).$(((kb % 1024) * 10 / 1024))M"
+	else
+		s="$((kb / 1048576)).$(((kb % 1048576) * 10 / 1048576))G"
+	fi
+	printf -v HU '%7s' "$s"
 }
 
 # Total footprint of one catalog entry (package + cache), -1 when not installed.
 footprint_kb() { # catalog index -> FK
-  local kb=${SIZE_KB[$1]:--1}
-  (( kb >= 0 )) && kb=$((kb + ${CACHE_KB[$1]:-0}))
-  FK=$kb
+	local kb=${SIZE_KB[$1]:--1}
+	((kb >= 0)) && kb=$((kb + ${CACHE_KB[$1]:-0}))
+	FK=$kb
 }
 
 build_list() {
-  F_IDX=(); F_ID=(); F_NAME=(); F_CAT=(); F_PKG=(); F_BIN=(); F_DESC=(); F_AUTH=(); F_STATUS=()
-  CNT_ALL=0; CNT_FREE=0; CNT_PAID=0; CNT_INS=0; NINST=0
-  local i=0 t id name cat pkg bin desc auth ins q hay nocase=0
-  # Bash 3.2 has no lowercase expansion; nocasematch gives the same
-  # case-insensitive search and is restored right after the loop.
-  q=$QUERY
-  shopt -q nocasematch || { shopt -s nocasematch; nocase=1; }
-  for t in "${TOOLS[@]}"; do
-    IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
-    ins=${INSTALLED[$i]:-0}
-    CNT_ALL=$((CNT_ALL + 1))
-    if (( ins )); then CNT_INS=$((CNT_INS + 1)); NINST=$((NINST + 1)); fi
-    if [[ $cat == "free" ]]; then CNT_FREE=$((CNT_FREE + 1)); else CNT_PAID=$((CNT_PAID + 1)); fi
-    i=$((i + 1))
+	F_IDX=()
+	F_ID=()
+	F_NAME=()
+	F_CAT=()
+	F_PKG=()
+	F_BIN=()
+	F_DESC=()
+	F_AUTH=()
+	F_STATUS=()
+	CNT_ALL=0
+	CNT_FREE=0
+	CNT_PAID=0
+	CNT_INS=0
+	NINST=0
+	local i=0 t id name cat pkg bin desc auth ins q hay nocase=0
+	# Bash 3.2 has no lowercase expansion; nocasematch gives the same
+	# case-insensitive search and is restored right after the loop.
+	q=$QUERY
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nocase=1
+	}
+	for t in "${TOOLS[@]}"; do
+		IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
+		ins=${INSTALLED[$i]:-0}
+		CNT_ALL=$((CNT_ALL + 1))
+		if ((ins)); then
+			CNT_INS=$((CNT_INS + 1))
+			NINST=$((NINST + 1))
+		fi
+		if [[ $cat == "free" ]]; then CNT_FREE=$((CNT_FREE + 1)); else CNT_PAID=$((CNT_PAID + 1)); fi
+		i=$((i + 1))
 
-    case "$MODE" in
-      free)      [[ $cat == "free" ]] || continue ;;
-      paid)      [[ $cat == "paid" ]] || continue ;;
-      installed) (( ins )) || continue ;;
-    esac
-    if [[ -n $q ]]; then
-      hay="${name} ${desc} ${auth} ${id} ${pkg}"
-      [[ $hay == *"$q"* ]] || continue
-    fi
-    F_IDX+=("$((i - 1))"); F_ID+=("$id"); F_NAME+=("$name"); F_CAT+=("$cat")
-    F_PKG+=("$pkg"); F_BIN+=("$bin"); F_DESC+=("$desc"); F_AUTH+=("$auth"); F_STATUS+=("$ins")
-  done
-  (( nocase )) && shopt -u nocasematch
-  COUNT=${#F_NAME[@]}
-  if (( COUNT == 0 )); then SEL=0; OFF=0
-  else
-    (( SEL >= COUNT )) && SEL=$((COUNT - 1))
-    (( SEL < 0 )) && SEL=0
-  fi
+		case "$MODE" in
+		free) [[ $cat == "free" ]] || continue ;;
+		paid) [[ $cat == "paid" ]] || continue ;;
+		installed) ((ins)) || continue ;;
+		esac
+		if [[ -n $q ]]; then
+			hay="${name} ${desc} ${auth} ${id} ${pkg}"
+			[[ $hay == *"$q"* ]] || continue
+		fi
+		F_IDX+=("$((i - 1))")
+		F_ID+=("$id")
+		F_NAME+=("$name")
+		F_CAT+=("$cat")
+		F_PKG+=("$pkg")
+		F_BIN+=("$bin")
+		F_DESC+=("$desc")
+		F_AUTH+=("$auth")
+		F_STATUS+=("$ins")
+	done
+	((nocase)) && shopt -u nocasematch
+	COUNT=${#F_NAME[@]}
+	if ((COUNT == 0)); then
+		SEL=0
+		OFF=0
+	else
+		((SEL >= COUNT)) && SEL=$((COUNT - 1))
+		((SEL < 0)) && SEL=0
+	fi
 }
 
 # --- Rendering --------------------------------------------------------------
 LR=""
 list_row() { # filtered index -> LR is exactly the left pane width
-  # width: 2 + dot + space + NAMEW + space + 10 (state) [+ space + 7 (size)]
-  local i=$1 gi=${F_IDX[$1]}
-  local name="${F_NAME[$i]}" cat="${F_CAT[$i]}" ins="${F_STATUS[$i]}"
-  local sel=0; (( i == SEL )) && sel=1
-  local nm st status sc dotc dot sz=""
-  fit_to nm "$name" "$NAMEW"
-  if (( ins )); then status="installed"; sc=$GR; else status="install"; sc=$DI; fi
-  printf -v st '%*s' 10 "$status"
-  dot="●"; dotc=$CY; [[ $cat == "paid" ]] && dotc=$A2
-  if (( SHOW_SIZE )); then footprint_kb "$gi"; human_kb "$FK"; sz=$HU; fi
-  if (( sel )); then
-    LR="${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${sc}${st}${R}"
-    (( SHOW_SIZE )) && LR+="${SB} ${DI}${sz}${R}"
-  else
-    LR="  ${dotc}${dot}${R} ${TX}${nm}${R} ${sc}${st}${R}"
-    (( SHOW_SIZE )) && LR+=" ${DI}${sz}${R}"
-  fi
+	# width: 2 + dot + space + NAMEW + space + 10 (state) [+ space + 7 (size)]
+	local i=$1 gi=${F_IDX[$1]}
+	local name="${F_NAME[$i]}" cat="${F_CAT[$i]}" ins="${F_STATUS[$i]}"
+	local sel=0
+	((i == SEL)) && sel=1
+	local nm st status sc dotc dot sz=""
+	fit_to nm "$name" "$NAMEW"
+	if ((ins)); then
+		status="installed"
+		sc=$GR
+	else
+		status="install"
+		sc=$DI
+	fi
+	printf -v st '%*s' 10 "$status"
+	dot="●"
+	dotc=$CY
+	[[ $cat == "paid" ]] && dotc=$A2
+	if ((SHOW_SIZE)); then
+		footprint_kb "$gi"
+		human_kb "$FK"
+		sz=$HU
+	fi
+	if ((sel)); then
+		LR="${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${sc}${st}${R}"
+		((SHOW_SIZE)) && LR+="${SB} ${DI}${sz}${R}"
+	else
+		LR="  ${dotc}${dot}${R} ${TX}${nm}${R} ${sc}${st}${R}"
+		((SHOW_SIZE)) && LR+=" ${DI}${sz}${R}"
+	fi
 }
 
 build_details() {
-  DL=()
-  if (( COUNT == 0 )); then
-    DL+=("${DI}nothing matches “${QUERY}”${R}")
-    DL+=("")
-    DL+=("${TX}Try another word, or press${R} ${B}Esc${R}")
-    DL+=("${TX}to clear the search.${R}")
-    return
-  fi
-  local idx=${F_IDX[$SEL]} id name cat pkg bin desc auth _r line word
-  IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
-  DL+=("${B}${A}${name}${R}")
-  rule_to _r "$DET_W"
-  DL+=("${RU}${_r}${R}")
-  line=""
-  for word in $desc; do
-    if (( ${#line} == 0 )); then
-      line="$word"
-    elif (( ${#line} + 1 + ${#word} <= DET_W )); then
-      line+=" $word"
-    else
-      DL+=("${TX}${line}${R}"); line="$word"
-    fi
-  done
-  [[ -n $line ]] && DL+=("${TX}${line}${R}")
-  DL+=("")
-  det_field category "$cat"
-  det_field auth "$auth"
-  det_field package "$pkg"
-  det_field binary "$bin"
-  local lbl
-  printf -v lbl '%-9s' "state"
-  if [[ ${F_STATUS[$SEL]} == 1 ]]; then
-    DL+=("${DI}${lbl}${R}${GR}● installed${R}")
-  else
-    DL+=("${DI}${lbl}${R}${YE}○ not installed${R}")
-  fi
-  if [[ ${F_STATUS[$SEL]} == 1 ]]; then
-    local psz csz tsz cpath n=0 first=""
-    human_kb "${SIZE_KB[$idx]:--1}"; psz=${HU#"${HU%%[! ]*}"}
-    human_kb "${CACHE_KB[$idx]:--1}"; csz=${HU#"${HU%%[! ]*}"}
-    footprint_kb "$idx"; human_kb "$FK"; tsz=${HU#"${HU%%[! ]*}"}
-    det_field size "$tsz (pkg $psz / cache $csz)"
-    while IFS= read -r cpath; do
-      [[ -n $cpath ]] || continue
-      (( n == 0 )) && first=$cpath
-      n=$((n + 1))
-    done <<<"${CACHE_DIRS[$idx]:-}"
-    if (( n )); then
-      det_field cache "$first"
-      (( n > 1 )) && det_field "" "(+$((n - 1)) more)"
-    else
-      det_field cache "none found"
-    fi
-  fi
-  DL+=("")
-  if [[ ${F_STATUS[$SEL]} == 1 ]]; then
-    DL+=("${GR}●${R}${TX} ready${R}  ${DI}·${R}  ${B}Enter${R}${DI} to launch${R}")
-    DL+=("${B}u${R}${TX} uninstall${R}  ${DI}·${R}  ${B}c${R}${DI} clear cache${R}")
-  else
-    DL+=("${YE}○${R}${TX} install${R}  ${DI}·${R}  ${B}Enter${R}${DI} to get + open${R}")
-  fi
+	DL=()
+	if ((COUNT == 0)); then
+		DL+=("${DI}nothing matches “${QUERY}”${R}")
+		DL+=("")
+		DL+=("${TX}Try another word, or press${R} ${B}Esc${R}")
+		DL+=("${TX}to clear the search.${R}")
+		return
+	fi
+	local idx=${F_IDX[$SEL]} id name cat pkg bin desc auth _r line word
+	IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
+	DL+=("${B}${A}${name}${R}")
+	rule_to _r "$DET_W"
+	DL+=("${RU}${_r}${R}")
+	line=""
+	for word in $desc; do
+		if ((${#line} == 0)); then
+			line="$word"
+		elif ((${#line} + 1 + ${#word} <= DET_W)); then
+			line+=" $word"
+		else
+			DL+=("${TX}${line}${R}")
+			line="$word"
+		fi
+	done
+	[[ -n $line ]] && DL+=("${TX}${line}${R}")
+	DL+=("")
+	det_field category "$cat"
+	det_field auth "$auth"
+	det_field package "$pkg"
+	det_field binary "$bin"
+	local lbl
+	printf -v lbl '%-9s' "state"
+	if [[ ${F_STATUS[$SEL]} == 1 ]]; then
+		DL+=("${DI}${lbl}${R}${GR}● installed${R}")
+	else
+		DL+=("${DI}${lbl}${R}${YE}○ not installed${R}")
+	fi
+	if [[ ${F_STATUS[$SEL]} == 1 ]]; then
+		local psz csz tsz cpath n=0 first=""
+		human_kb "${SIZE_KB[$idx]:--1}"
+		psz=${HU#"${HU%%[! ]*}"}
+		human_kb "${CACHE_KB[$idx]:--1}"
+		csz=${HU#"${HU%%[! ]*}"}
+		footprint_kb "$idx"
+		human_kb "$FK"
+		tsz=${HU#"${HU%%[! ]*}"}
+		det_field size "$tsz (pkg $psz / cache $csz)"
+		while IFS= read -r cpath; do
+			[[ -n $cpath ]] || continue
+			((n == 0)) && first=$cpath
+			n=$((n + 1))
+		done <<<"${CACHE_DIRS[$idx]:-}"
+		if ((n)); then
+			det_field cache "$first"
+			((n > 1)) && det_field "" "(+$((n - 1)) more)"
+		else
+			det_field cache "none found"
+		fi
+	fi
+	DL+=("")
+	if [[ ${F_STATUS[$SEL]} == 1 ]]; then
+		DL+=("${GR}●${R}${TX} ready${R}  ${DI}·${R}  ${B}Enter${R}${DI} to launch${R}")
+		DL+=("${B}u${R}${TX} uninstall${R}  ${DI}·${R}  ${B}c${R}${DI} clear cache${R}")
+	else
+		DL+=("${YE}○${R}${TX} install${R}  ${DI}·${R}  ${B}Enter${R}${DI} to get + open${R}")
+	fi
 }
 
 # Filter tabs, shared by both layouts. Sets TB (colored), TBP (plain),
@@ -336,683 +409,818 @@ build_details() {
 # While typing a search the prompt owns the whole row, so the query can never
 # be squeezed out by the tabs. Long queries keep their tail and the cursor.
 build_tabs() {
-  local -a full=(ALL FREE PAID INSTALLED) abbr=(ALL FREE PAID INST) mmode=(all free paid installed)
-  local -a mcnt=("$CNT_ALL" "$CNT_FREE" "$CNT_PAID" "$CNT_INS")
-  local style=counts i=0 label x=2
-  # Try roomy labels first, then abbreviations, then labels alone, so the tab
-  # row never overflows a narrow compact terminal.
-  for style in counts abbr bare; do
-    TB="  "; TBP="  "; TAB_HITS=(); x=2
-    for i in 0 1 2 3; do
-      case $style in
-        counts) label=" ${full[$i]} ${mcnt[$i]} " ;;
-        abbr)   label=" ${abbr[$i]} ${mcnt[$i]} " ;;
-        *)      label=" ${abbr[$i]} " ;;
-      esac
-      TBP+="$label"
-      if [[ $MODE == "${mmode[$i]}" ]]; then
-        TB+="${TABBG}${TABFG}${B}${label}${R}"
-      else
-        TB+="${DI}${label}${R}"
-      fi
-      TAB_HITS+=("$((x + 1)):$((x + ${#label})):${mmode[$i]}")
-      x=$((x + ${#label}))
-      if (( i < 3 )); then TB+=" "; TBP+=" "; x=$((x + 1)); fi
-    done
-    (( ${#TBP} <= COLS - 14 )) && return 0
-  done
+	local -a full=(ALL FREE PAID INSTALLED) abbr=(ALL FREE PAID INST) mmode=(all free paid installed)
+	local -a mcnt=("$CNT_ALL" "$CNT_FREE" "$CNT_PAID" "$CNT_INS")
+	local style=counts i=0 label x=2
+	# Try roomy labels first, then abbreviations, then labels alone, so the tab
+	# row never overflows a narrow compact terminal.
+	for style in counts abbr bare; do
+		TB="  "
+		TBP="  "
+		TAB_HITS=()
+		x=2
+		for i in 0 1 2 3; do
+			case $style in
+			counts) label=" ${full[$i]} ${mcnt[$i]} " ;;
+			abbr) label=" ${abbr[$i]} ${mcnt[$i]} " ;;
+			*) label=" ${abbr[$i]} " ;;
+			esac
+			TBP+="$label"
+			if [[ $MODE == "${mmode[$i]}" ]]; then
+				TB+="${TABBG}${TABFG}${B}${label}${R}"
+			else
+				TB+="${DI}${label}${R}"
+			fi
+			TAB_HITS+=("$((x + 1)):$((x + ${#label})):${mmode[$i]}")
+			x=$((x + ${#label}))
+			if ((i < 3)); then
+				TB+=" "
+				TBP+=" "
+				x=$((x + 1))
+			fi
+		done
+		((${#TBP} <= COLS - 14)) && return 0
+	done
 }
 
 # One line per agent: no detail pane, no subtitle. Used on terminals that
 # cannot host the two-pane layout, and when the user forces it.
 render_compact() {
-  get_size
-  local cols=$COLS rows=$ROWS
-  L=()
-  if (( cols < 40 || rows < 8 )); then
-    small_notice "compact mode needs 40×8 (now ${cols}×${rows})."
-    while (( ${#L[@]} < rows )); do L+=(""); done
-    draw_frame
-    return
-  fi
+	get_size
+	local cols=$COLS rows=$ROWS
+	L=()
+	if ((cols < 40 || rows < 8)); then
+		small_notice "compact mode needs 40×8 (now ${cols}×${rows})."
+		while ((${#L[@]} < rows)); do L+=(""); done
+		draw_frame
+		return
+	fi
 
-  local _r _s
-  spread_to _s "  ${TITLEG}${R}  ${DI}v${VERSION}${R}" "  AGENT LAUNCHER  v${VERSION}" \
-    "${DI}${OS_NAME}${R}" "${OS_NAME}" "$cols"
-  L+=("$_s")
-  rule_to _r "$cols"; L+=("${RU}${_r}${R}")
+	local _r _s
+	spread_to _s "  ${TITLEG}${R}  ${DI}v${VERSION}${R}" "  AGENT LAUNCHER  v${VERSION}" \
+		"${DI}${OS_NAME}${R}" "${OS_NAME}" "$cols"
+	L+=("$_s")
+	rule_to _r "$cols"
+	L+=("${RU}${_r}${R}")
 
-  TAB_Y=3
-  local vis=$((rows - 6))
-  (( vis < 1 )) && vis=1
-  (( SEL < OFF )) && OFF=$SEL
-  (( SEL >= OFF + vis )) && OFF=$((SEL - vis + 1))
-  (( OFF < 0 )) && OFF=0
+	TAB_Y=3
+	local vis=$((rows - 6))
+	((vis < 1)) && vis=1
+	((SEL < OFF)) && OFF=$SEL
+	((SEL >= OFF + vis)) && OFF=$((SEL - vis + 1))
+	((OFF < 0)) && OFF=0
 
-  if (( SEARCHING )); then
-    TAB_HITS=()
-    search_bar "$cols"
-    L+=("$S_BAR")
-  else
-    build_tabs
-    local first last tailc tailp
-    if (( COUNT == 0 )); then first=0; last=0
-    else
-      first=$((OFF + 1))
-      last=$((OFF + vis)); (( last > COUNT )) && last=$COUNT
-    fi
-    tailp=" ${first}-${last} / ${COUNT} "
-    tailc="${DI}${tailp}${R}"
-    spread_to _s "$TB" "$TBP" "$tailc" "$tailp" "$cols"
-    L+=("$_s")
-  fi
-  rule_to _r "$cols"; L+=("${RU}${_r}${R}")
+	if ((SEARCHING)); then
+		TAB_HITS=()
+		search_bar "$cols"
+		L+=("$S_BAR")
+	else
+		build_tabs
+		local first last tailc tailp
+		if ((COUNT == 0)); then
+			first=0
+			last=0
+		else
+			first=$((OFF + 1))
+			last=$((OFF + vis))
+			((last > COUNT)) && last=$COUNT
+		fi
+		tailp=" ${first}-${last} / ${COUNT} "
+		tailc="${DI}${tailp}${R}"
+		spread_to _s "$TB" "$TBP" "$tailc" "$tailp" "$cols"
+		L+=("$_s")
+	fi
+	rule_to _r "$cols"
+	L+=("${RU}${_r}${R}")
 
-  LIST_TOP=5; LIST_BOTTOM=$((rows - 2))
-  local k fi name cat ins nm st sc tier tierc dot dotc namew gi sz
-  SHOW_SIZE=0
-  namew=$((cols - 21))
-  if (( cols >= 76 )); then SHOW_SIZE=1; namew=$((cols - 29)); fi
-  (( namew < 8 )) && namew=8
-  for ((k = 0; k < vis; k++)); do
-    fi=$((OFF + k))
-    if (( fi >= COUNT )); then spaces_to _s "$cols"; L+=("$_s"); continue; fi
-    name="${F_NAME[$fi]}"; cat="${F_CAT[$fi]}"; ins="${F_STATUS[$fi]}"
-    fit_to nm "$name" "$namew"
-    if (( ins )); then st="installed"; sc=$GR; else st="install"; sc=$DI; fi
-    printf -v st '%*s' 10 "$st"
-    tier="$cat"; tierc=$CY; [[ $cat == paid ]] && tierc=$A2
-    dot="●"; dotc=$CY; [[ $cat == paid ]] && dotc=$A2
-    sz=""
-    if (( SHOW_SIZE )); then
-      footprint_kb "${F_IDX[$fi]}"; human_kb "$FK"; sz=" ${DI}${HU}${R}"
-    fi
-    if (( fi == SEL )); then
-      if (( SHOW_SIZE )); then
-        L+=("${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${tierc}${tier}${R}${SB} ${sc}${st}${R}${SB}${sz}${R}")
-      else
-        L+=("${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${tierc}${tier}${R}${SB} ${sc}${st}${R}")
-      fi
-    else
-      L+=("  ${dotc}${dot}${R} ${TX}${nm}${R} ${tierc}${tier}${R} ${sc}${st}${R}${sz}")
-    fi
-  done
+	LIST_TOP=5
+	LIST_BOTTOM=$((rows - 2))
+	local k fi name cat ins nm st sc tier tierc dot dotc namew gi sz
+	SHOW_SIZE=0
+	namew=$((cols - 21))
+	if ((cols >= 76)); then
+		SHOW_SIZE=1
+		namew=$((cols - 29))
+	fi
+	((namew < 8)) && namew=8
+	for ((k = 0; k < vis; k++)); do
+		fi=$((OFF + k))
+		if ((fi >= COUNT)); then
+			spaces_to _s "$cols"
+			L+=("$_s")
+			continue
+		fi
+		name="${F_NAME[$fi]}"
+		cat="${F_CAT[$fi]}"
+		ins="${F_STATUS[$fi]}"
+		fit_to nm "$name" "$namew"
+		if ((ins)); then
+			st="installed"
+			sc=$GR
+		else
+			st="install"
+			sc=$DI
+		fi
+		printf -v st '%*s' 10 "$st"
+		tier="$cat"
+		tierc=$CY
+		[[ $cat == paid ]] && tierc=$A2
+		dot="●"
+		dotc=$CY
+		[[ $cat == paid ]] && dotc=$A2
+		sz=""
+		if ((SHOW_SIZE)); then
+			footprint_kb "${F_IDX[$fi]}"
+			human_kb "$FK"
+			sz=" ${DI}${HU}${R}"
+		fi
+		if ((fi == SEL)); then
+			if ((SHOW_SIZE)); then
+				L+=("${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${tierc}${tier}${R}${SB} ${sc}${st}${R}${SB}${sz}${R}")
+			else
+				L+=("${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${tierc}${tier}${R}${SB} ${sc}${st}${R}")
+			fi
+		else
+			L+=("  ${dotc}${dot}${R} ${TX}${nm}${R} ${tierc}${tier}${R} ${sc}${st}${R}${sz}")
+		fi
+	done
 
-  rule_to _r "$cols"; L+=("${RU}${_r}${R}")
-  local keys kp
-  if (( cols >= 72 )); then
-    keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}i${R}${DI} install  ${R}${B}/${R}${DI} find  ${R}${B}s${R}${DI} settings  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
-    kp="  ↑↓ move  ⏎ open  i install  / find  s settings  ? help  q quit"
-  else
-    keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help${R}"
-    kp="  ↑↓ move  ⏎ open  / find  ? help"
-  fi
-  local rinf="" rinfp=""
-  if (( cols - ${#kp} >= 26 )); then
-    rinfp="${COUNT} shown"; rinf="${DI}${rinfp}${R}"
-  fi
-  spread_to _s "$keys" "$kp" "$rinf" "$rinfp" "$cols"
-  L+=("$_s")
+	rule_to _r "$cols"
+	L+=("${RU}${_r}${R}")
+	local keys kp
+	if ((cols >= 72)); then
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}i${R}${DI} install  ${R}${B}/${R}${DI} find  ${R}${B}s${R}${DI} settings  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
+		kp="  ↑↓ move  ⏎ open  i install  / find  s settings  ? help  q quit"
+	else
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help${R}"
+		kp="  ↑↓ move  ⏎ open  / find  ? help"
+	fi
+	local rinf="" rinfp=""
+	if ((cols - ${#kp} >= 26)); then
+		rinfp="${COUNT} shown"
+		rinf="${DI}${rinfp}${R}"
+	fi
+	spread_to _s "$keys" "$kp" "$rinf" "$rinfp" "$cols"
+	L+=("$_s")
 
-  while (( ${#L[@]} < rows )); do L+=(""); done
-  draw_frame
+	while ((${#L[@]} < rows)); do L+=(""); done
+	draw_frame
 }
 
 render() {
-  get_size
-  local cols=$COLS rows=$ROWS
-  L=()
-  local compact=0
-  [[ $DENSITY == compact ]] && compact=1
-  [[ $DENSITY == auto ]] && (( cols < 64 || rows < 16 )) && compact=1
-  if (( compact )); then render_compact; return; fi
-  if (( cols < 64 || rows < 16 )); then
-    small_notice "this UI needs at least 64×16 (now ${cols}×${rows})."
-    while (( ${#L[@]} < rows )); do L+=(""); done
-    draw_frame
-    return
-  fi
+	get_size
+	local cols=$COLS rows=$ROWS
+	L=()
+	local compact=0
+	[[ $DENSITY == compact ]] && compact=1
+	[[ $DENSITY == auto ]] && ((cols < 64 || rows < 16)) && compact=1
+	if ((compact)); then
+		render_compact
+		return
+	fi
+	if ((cols < 64 || rows < 16)); then
+		small_notice "this UI needs at least 64×16 (now ${cols}×${rows})."
+		while ((${#L[@]} < rows)); do L+=(""); done
+		draw_frame
+		return
+	fi
 
-  local lw=$((cols * 46 / 100))
-  (( lw < 36 )) && lw=36
-  (( lw > cols - 26 )) && lw=$((cols - 26))
-  local rw=$((cols - lw - 1))
-  # The size column needs 8 more cells; below that the name keeps the room and
-  # the numbers stay in the details pane only.
-  SHOW_SIZE=0
-  NAMEW=$((lw - 15))
-  if (( lw >= 46 )); then SHOW_SIZE=1; NAMEW=$((lw - 23)); fi
-  (( NAMEW < 10 )) && NAMEW=10
-  DET_W=$((rw - 1))
+	local lw=$((cols * 46 / 100))
+	((lw < 36)) && lw=36
+	((lw > cols - 26)) && lw=$((cols - 26))
+	local rw=$((cols - lw - 1))
+	# The size column needs 8 more cells; below that the name keeps the room and
+	# the numbers stay in the details pane only.
+	SHOW_SIZE=0
+	NAMEW=$((lw - 15))
+	if ((lw >= 46)); then
+		SHOW_SIZE=1
+		NAMEW=$((lw - 23))
+	fi
+	((NAMEW < 10)) && NAMEW=10
+	DET_W=$((rw - 1))
 
-  # 1 header ---------------------------------------------------------------
-  local _r _s
-  spread_to _s "  ${TITLEG}${R}  ${DI}v${VERSION}${R}" "  AGENT LAUNCHER  v${VERSION}" \
-    "${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${OS_NAME} · ${SHELL_NAME}" "$cols"
-  L+=("$_s")
-  local sub="free & paid CLI coding agents  ·  install, open, manage"
-  local rp2="node ${NODE_VER}  ·  npm ${NPM_VER}"
-  spread_to _s "  ${DI}${sub}${R}" "  ${sub}" "${DI}${rp2}${R}" "$rp2" "$cols"
-  L+=("$_s")
-  rule_to _r "$cols"; L+=("${RU}${_r}${R}")
+	# 1 header ---------------------------------------------------------------
+	local _r _s
+	spread_to _s "  ${TITLEG}${R}  ${DI}v${VERSION}${R}" "  AGENT LAUNCHER  v${VERSION}" \
+		"${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${OS_NAME} · ${SHELL_NAME}" "$cols"
+	L+=("$_s")
+	local sub="free & paid CLI coding agents  ·  install, open, manage"
+	local rp2="node ${NODE_VER}  ·  npm ${NPM_VER}"
+	spread_to _s "  ${DI}${sub}${R}" "  ${sub}" "${DI}${rp2}${R}" "$rp2" "$cols"
+	L+=("$_s")
+	rule_to _r "$cols"
+	L+=("${RU}${_r}${R}")
 
-  # 2 filter tabs ----------------------------------------------------------
-  local content_end=$((rows - 3))
-  TAB_Y=4; LIST_TOP=6; LIST_BOTTOM=$content_end
-  local vis=$((content_end - 6 + 1))
-  (( vis < 1 )) && vis=1
-  # Keep the selection inside the viewport before anything reads the range.
-  (( SEL < OFF )) && OFF=$SEL
-  (( SEL >= OFF + vis )) && OFF=$((SEL - vis + 1))
-  (( OFF < 0 )) && OFF=0
+	# 2 filter tabs ----------------------------------------------------------
+	local content_end=$((rows - 3))
+	TAB_Y=4
+	LIST_TOP=6
+	LIST_BOTTOM=$content_end
+	local vis=$((content_end - 6 + 1))
+	((vis < 1)) && vis=1
+	# Keep the selection inside the viewport before anything reads the range.
+	((SEL < OFF)) && OFF=$SEL
+	((SEL >= OFF + vis)) && OFF=$((SEL - vis + 1))
+	((OFF < 0)) && OFF=0
 
-  if (( SEARCHING )); then
-    TAB_HITS=()
-    search_bar "$cols"
-    L+=("$S_BAR")
-  else
-    build_tabs
-    local first last tailc tailp
-    if (( COUNT == 0 )); then first=0; last=0
-    else
-      first=$((OFF + 1))
-      last=$((OFF + vis)); (( last > COUNT )) && last=$COUNT
-    fi
-    tailp=" ${first}-${last} / ${COUNT} "
-    tailc="${DI}${tailp}${R}"
-    spread_to _s "$TB" "$TBP" "$tailc" "$tailp" "$cols"
-    L+=("$_s")
-  fi
-  rule_to _r "$cols"; L+=("${RU}${_r}${R}")
+	if ((SEARCHING)); then
+		TAB_HITS=()
+		search_bar "$cols"
+		L+=("$S_BAR")
+	else
+		build_tabs
+		local first last tailc tailp
+		if ((COUNT == 0)); then
+			first=0
+			last=0
+		else
+			first=$((OFF + 1))
+			last=$((OFF + vis))
+			((last > COUNT)) && last=$COUNT
+		fi
+		tailp=" ${first}-${last} / ${COUNT} "
+		tailc="${DI}${tailp}${R}"
+		spread_to _s "$TB" "$TBP" "$tailc" "$tailp" "$cols"
+		L+=("$_s")
+	fi
+	rule_to _r "$cols"
+	L+=("${RU}${_r}${R}")
 
-  # 3 content --------------------------------------------------------------
-  build_details
-  local k fi right
-  for ((k = 0; k < vis; k++)); do
-    fi=$((OFF + k))
-    if (( fi < COUNT )); then
-      list_row "$fi"
-    else
-      spaces_to LR "$lw"
-    fi
-    right="${DL[$k]:-}"
-    (( ${#right} > DET_W )) && clip_to right "$right" "$DET_W"
-    L+=("${LR}${RU}│${R}${right}")
-  done
+	# 3 content --------------------------------------------------------------
+	build_details
+	local k fi right
+	for ((k = 0; k < vis; k++)); do
+		fi=$((OFF + k))
+		if ((fi < COUNT)); then
+			list_row "$fi"
+		else
+			spaces_to LR "$lw"
+		fi
+		right="${DL[$k]:-}"
+		((${#right} > DET_W)) && clip_to right "$right" "$DET_W"
+		L+=("${LR}${RU}│${R}${right}")
+	done
 
-  # 4 footer ---------------------------------------------------------------
-  rule_to _r "$cols"; L+=("${RU}${_r}${R}")
-  local keys
-  if (( cols >= 108 )); then
-    keys="  ${B}↑↓${R}${DI} move   ${R}${B}←→${R}${DI} filter   ${R}${B}Enter${R}${DI} open   ${R}${B}i${R}${DI} install   ${R}${B}o${R}${DI} open   ${R}${B}/${R}${DI} search   ${R}${B}r${R}${DI} refresh   ${R}${B}?${R}${DI} help   ${R}${B}q${R}${DI} quit${R}"
-  else
-    keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}i${R}${DI} install  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
-  fi
-  L+=("$keys")
-  local status statusp
-  if [[ -n $TOAST ]]; then
-    status="${TOASTC}  ${TOAST}${R}"
-    statusp="  ${TOAST}"
-  elif (( cols >= 106 )); then
-    status="  ${DI}${CY}●${R}${DI} free  ${R}${A2}●${R}${DI} paid  ·  ${GR}●${R}${DI} installed  ·  click a row to select, click again to open${R}"
-    statusp="  ● free  ● paid  ·  ● installed  ·  click a row to select, click again to open"
-  else
-    status="  ${CY}●${R}${DI} free  ${R}${A2}●${R}${DI} paid  ·  ${GR}●${R}${DI} installed${R}"
-    statusp="  ● free  ● paid  ·  ● installed"
-  fi
-  local rinf="${DI}${COUNT} shown  ·  ${NINST} installed${R}"
-  local rinfp="${COUNT} shown  ·  ${NINST} installed"
-  # If the left text leaves no comfortable gap, drop the right-hand counters
-  # rather than letting the two run together.
-  if (( cols - ${#statusp} - ${#rinfp} < 4 )); then rinf=""; rinfp=""; fi
-  spread_to _s "$status" "$statusp" "$rinf" "$rinfp" "$cols"
-  L+=("$_s")
+	# 4 footer ---------------------------------------------------------------
+	rule_to _r "$cols"
+	L+=("${RU}${_r}${R}")
+	local keys
+	if ((cols >= 108)); then
+		keys="  ${B}↑↓${R}${DI} move   ${R}${B}←→${R}${DI} filter   ${R}${B}Enter${R}${DI} open   ${R}${B}i${R}${DI} install   ${R}${B}o${R}${DI} open   ${R}${B}/${R}${DI} search   ${R}${B}r${R}${DI} refresh   ${R}${B}?${R}${DI} help   ${R}${B}q${R}${DI} quit${R}"
+	else
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}i${R}${DI} install  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
+	fi
+	L+=("$keys")
+	local status statusp
+	if [[ -n $TOAST ]]; then
+		status="${TOASTC}  ${TOAST}${R}"
+		statusp="  ${TOAST}"
+	elif ((cols >= 106)); then
+		status="  ${DI}${CY}●${R}${DI} free  ${R}${A2}●${R}${DI} paid  ·  ${GR}●${R}${DI} installed  ·  click a row to select, click again to open${R}"
+		statusp="  ● free  ● paid  ·  ● installed  ·  click a row to select, click again to open"
+	else
+		status="  ${CY}●${R}${DI} free  ${R}${A2}●${R}${DI} paid  ·  ${GR}●${R}${DI} installed${R}"
+		statusp="  ● free  ● paid  ·  ● installed"
+	fi
+	local rinf="${DI}${COUNT} shown  ·  ${NINST} installed${R}"
+	local rinfp="${COUNT} shown  ·  ${NINST} installed"
+	# If the left text leaves no comfortable gap, drop the right-hand counters
+	# rather than letting the two run together.
+	if ((cols - ${#statusp} - ${#rinfp} < 4)); then
+		rinf=""
+		rinfp=""
+	fi
+	spread_to _s "$status" "$statusp" "$rinf" "$rinfp" "$cols"
+	L+=("$_s")
 
-  while (( ${#L[@]} < rows )); do L+=(""); done
-  draw_frame
+	while ((${#L[@]} < rows)); do L+=(""); done
+	draw_frame
 }
 
 draw_help() {
-  local -a hl=(
-    ""
-    "${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
-    "${B}PgUp PgDn${R}      jump one page"
-    "${B}g${R} / ${B}G${R}          first / last agent"
-    "${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch filter tab"
-    "${B}Enter${R}          open, or install then open"
-    "${B}i${R}              install selected agent"
-    "${B}u${R}              uninstall selected agent"
-    "${B}c${R}              clear its cache (regenerable only)"
-    "${B}o${R}              open selected agent"
-    "${B}/${R}              search the catalog"
-    "${B}s${R}              settings (accent, colors, layout)"
-    "${B}r${R}              refresh installed status"
-    "${B}?${R}              toggle this help"
-    "${B}q${R}              quit"
-    ""
-    "${DI}mouse${R}          click to select · click again to open"
-    "${DI}               wheel to scroll · click tabs to filter"
-    ""
-  )
-  local l
-  # Short terminals cannot fit the spaced-out list: fall back to a compact
-  # one (no blank separators) so the box never spills past the last row.
-  local -a body=("${hl[@]}")
-  if (( ${#body[@]} + 3 > ROWS )); then
-    local -a compact=()
-    for l in "${body[@]}"; do [[ -n $l ]] && compact+=("$l"); done
-    body=("${compact[@]}")
-  fi
-  # Even compact can be too tall on an 8-15 row terminal: truncate, don't spill.
-  if (( ${#body[@]} + 3 > ROWS )); then
-    local lim=$((ROWS - 3)) i2
-    (( lim < 2 )) && lim=2
-    local -a short=()
-    for ((i2 = 0; i2 < lim - 1 && i2 < ${#body[@]}; i2++)); do short+=("${body[$i2]}"); done
-    short+=("${DI}…${R}")
-    body=("${short[@]}")
-  fi
-  BOX=("${body[@]}")
-  BOX_TITLE=" HELP "
-  BOX_PAD=6
-  BOX_MINW=0
-  draw_box
+	local -a hl=(
+		""
+		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
+		"${B}PgUp PgDn${R}      jump one page"
+		"${B}g${R} / ${B}G${R}          first / last agent"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch filter tab"
+		"${B}Enter${R}          open, or install then open"
+		"${B}i${R}              install selected agent"
+		"${B}u${R}              uninstall selected agent"
+		"${B}c${R}              clear its cache (regenerable only)"
+		"${B}o${R}              open selected agent"
+		"${B}/${R}              search the catalog"
+		"${B}s${R}              settings (accent, colors, layout)"
+		"${B}r${R}              refresh installed status"
+		"${B}?${R}              toggle this help"
+		"${B}q${R}              quit"
+		""
+		"${DI}mouse${R}          click to select · click again to open"
+		"${DI}               wheel to scroll · click tabs to filter"
+		""
+	)
+	local l
+	# Short terminals cannot fit the spaced-out list: fall back to a compact
+	# one (no blank separators) so the box never spills past the last row.
+	local -a body=("${hl[@]}")
+	if ((${#body[@]} + 3 > ROWS)); then
+		local -a compact=()
+		for l in "${body[@]}"; do [[ -n $l ]] && compact+=("$l"); done
+		body=("${compact[@]}")
+	fi
+	# Even compact can be too tall on an 8-15 row terminal: truncate, don't spill.
+	if ((${#body[@]} + 3 > ROWS)); then
+		local lim=$((ROWS - 3)) i2
+		((lim < 2)) && lim=2
+		local -a short=()
+		for ((i2 = 0; i2 < lim - 1 && i2 < ${#body[@]}; i2++)); do short+=("${body[$i2]}"); done
+		short+=("${DI}…${R}")
+		body=("${short[@]}")
+	fi
+	BOX=("${body[@]}")
+	BOX_TITLE=" HELP "
+	BOX_PAD=6
+	BOX_MINW=0
+	draw_box
 }
 
 draw_settings() {
-  local -a labels=(Accent Colors Layout) vals=("$ACCENT" "$COLOR_MODE" "$DENSITY")
-  local -a body=()
-  local i mk lbl pad
-  for i in 0 1 2; do
-    mk=" "
-    lbl="${DI}"
-    if (( i == SET_ROW )); then mk="${A}▌${R}"; lbl="${B}${TX}"; fi
-    spaces_to pad $((9 - ${#labels[$i]}))
-    body+=("${mk}${lbl}${labels[$i]}${R}${pad} ${DI}◀${R} ${A}${vals[$i]}${R} ${DI}▶${R}")
-  done
-  body+=("${DI}←→ change   ·   Esc close${R}")
+	local -a labels=(Accent Colors Layout) vals=("$ACCENT" "$COLOR_MODE" "$DENSITY")
+	local -a body=()
+	local i mk lbl pad
+	for i in 0 1 2; do
+		mk=" "
+		lbl="${DI}"
+		if ((i == SET_ROW)); then
+			mk="${A}▌${R}"
+			lbl="${B}${TX}"
+		fi
+		spaces_to pad $((9 - ${#labels[$i]}))
+		body+=("${mk}${lbl}${labels[$i]}${R}${pad} ${DI}◀${R} ${A}${vals[$i]}${R} ${DI}▶${R}")
+	done
+	body+=("${DI}←→ change   ·   Esc close${R}")
 
-  BOX=("${body[@]}")
-  BOX_TITLE=" SETTINGS "
-  BOX_PAD=4
-  BOX_MINW=30
-  draw_box
+	BOX=("${body[@]}")
+	BOX_TITLE=" SETTINGS "
+	BOX_PAD=4
+	BOX_MINW=30
+	draw_box
 }
 
 # --- Actions ----------------------------------------------------------------
 set_mode() {
-  MODE="$1"; SEL=0; OFF=0
-  build_list
+	MODE="$1"
+	SEL=0
+	OFF=0
+	build_list
 }
 
 cycle_mode() {
-  local -a order=(all free paid installed) i
-  local cur=0
-  for i in 0 1 2 3; do [[ $MODE == "${order[$i]}" ]] && cur=$i; done
-  cur=$(( (cur + $1 + 4) % 4 ))
-  set_mode "${order[$cur]}"
+	local -a order=(all free paid installed) i
+	local cur=0
+	for i in 0 1 2 3; do [[ $MODE == "${order[$i]}" ]] && cur=$i; done
+	cur=$(((cur + $1 + 4) % 4))
+	set_mode "${order[$cur]}"
 }
 
 activate_selected() {
-  (( COUNT == 0 )) && { toast "nothing selected" "$YE"; return; }
-  local idx=${F_IDX[$SEL]}
-  if [[ ${INSTALLED[$idx]:-0} == 1 ]]; then do_open "$idx"; else do_install "$idx"; fi
+	((COUNT == 0)) && {
+		toast "nothing selected" "$YE"
+		return
+	}
+	local idx=${F_IDX[$SEL]}
+	if [[ ${INSTALLED[$idx]:-0} == 1 ]]; then do_open "$idx"; else do_install "$idx"; fi
 }
 
 do_install() {
-  local idx=$1
-  local id name cat pkg bin desc auth
-  IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
-  restore_term; printf '\n\n'
-  printf '  Installing %s  %s\n' "$name" "${DI}(package: $pkg)${R}"
-  printf '  %s\n\n' "──────────────────────────────────────────────"
-  local ok=0
-  if [[ $id == "aider" ]]; then
-    if has_pipx; then pipx install aider-chat && ok=1
-    elif command_exists pip3; then pip3 install --user aider-chat && ok=1
-    fi
-  fi
-  if (( !ok )) && [[ $id != "aider" ]]; then
-    if has_npm; then
-      npm install -g "$pkg" && ok=1
-      if (( !ok )); then
-        printf '\n  npm could not write globally — retrying with sudo...\n'
-        sudo npm install -g "$pkg" && ok=1
-      fi
-    fi
-  fi
-  printf '\n'
-  if (( ok )); then printf '  %s✔ %s installed.%s\n' "$GR" "$name" "$R"
-  else printf '  %s✖ Install failed.%s Check npm / network and try again.\n' "$RE" "$R"; fi
-  printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-  read -r _ || true
+	local idx=$1
+	local id name cat pkg bin desc auth
+	IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
+	restore_term
+	printf '\n\n'
+	printf '  Installing %s  %s\n' "$name" "${DI}(package: $pkg)${R}"
+	printf '  %s\n\n' "──────────────────────────────────────────────"
+	local ok=0
+	if [[ $id == "aider" ]]; then
+		if has_pipx; then
+			pipx install aider-chat && ok=1
+		elif command_exists pip3; then
+			pip3 install --user aider-chat && ok=1
+		fi
+	fi
+	if ((! ok)) && [[ $id != "aider" ]]; then
+		if has_npm; then
+			npm install -g "$pkg" && ok=1
+			if ((! ok)); then
+				printf '\n  npm could not write globally — retrying with sudo...\n'
+				sudo npm install -g "$pkg" && ok=1
+			fi
+		fi
+	fi
+	printf '\n'
+	if ((ok)); then
+		printf '  %s✔ %s installed.%s\n' "$GR" "$name" "$R"
+	else printf '  %s✖ Install failed.%s Check npm / network and try again.\n' "$RE" "$R"; fi
+	printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
+	read -r _ || true
 
-  init_term
-  toast "refreshing…" "$YE"
-  render
-  detect_installed
-  measure_sizes
-  build_list
-  if (( ok )); then toast "$name installed — press Enter to launch" "$GR"
-  else toast "install of $name failed" "$RE"; fi
+	init_term
+	toast "refreshing…" "$YE"
+	render
+	detect_installed
+	measure_sizes
+	build_list
+	if ((ok)); then
+		toast "$name installed — press Enter to launch" "$GR"
+	else toast "install of $name failed" "$RE"; fi
 }
 
 do_open() {
-  local idx=$1
-  local id name cat pkg bin desc auth
-  IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
-  if [[ ${INSTALLED[$idx]:-0} != 1 ]]; then
-    toast "$name is not installed — press i to install" "$YE"
-    return
-  fi
-  restore_term; printf '\n\n'
-  printf '  %sLaunching %s%s  %s(%s)%s\n' "$GR" "$B$name$R" "$R" "$DI" "$bin" "$R"
-  printf '  %s\n\n' "──────────────────────────────────────────────"
-  sleep 0.3
-  "$bin"
-  local rc=$?
-  printf '\n\n  %s exited (code %s).\n' "$name" "$rc"
-  printf '  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-  read -r _ || true
-  init_term
-  toast "$name closed" "$MU"
+	local idx=$1
+	local id name cat pkg bin desc auth
+	IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
+	if [[ ${INSTALLED[$idx]:-0} != 1 ]]; then
+		toast "$name is not installed — press i to install" "$YE"
+		return
+	fi
+	restore_term
+	printf '\n\n'
+	printf '  %sLaunching %s%s  %s(%s)%s\n' "$GR" "$B$name$R" "$R" "$DI" "$bin" "$R"
+	printf '  %s\n\n' "──────────────────────────────────────────────"
+	sleep 0.3
+	"$bin"
+	local rc=$?
+	printf '\n\n  %s exited (code %s).\n' "$name" "$rc"
+	printf '  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
+	read -r _ || true
+	init_term
+	toast "$name closed" "$MU"
 }
 
 confirm_yes() { # prompt -> 0 when the user answered yes
-  local a
-  printf '%s' "$1"
-  read -r a || { printf '\n'; return 1; }
-  printf '\n'
-  [[ $a == [yY]* ]]
+	local a
+	printf '%s' "$1"
+	read -r a || {
+		printf '\n'
+		return 1
+	}
+	printf '\n'
+	[[ $a == [yY]* ]]
 }
 
 safe_cache_dir() { # 0 when this path is a per-agent cache dir we may delete
-  local d=$1 rel
-  [[ -n $d && -d $d ]] || return 1
-  [[ $d == "$HOME"/* ]] || return 1
-  rel=${d#"$HOME"/}
-  case $rel in
-    .cache | .config | .local | .local/share | .local/state | .npm | "") return 1 ;;
-  esac
-  # At least two levels below $HOME: .foo/cache or .cache/foo, never a root.
-  [[ $rel == */* ]] || return 1
-  return 0
+	local d=$1 rel
+	[[ -n $d && -d $d ]] || return 1
+	[[ $d == "$HOME"/* ]] || return 1
+	rel=${d#"$HOME"/}
+	case $rel in
+	.cache | .config | .local | .local/share | .local/state | .npm | "") return 1 ;;
+	esac
+	# At least two levels below $HOME: .foo/cache or .cache/foo, never a root.
+	[[ $rel == */* ]] || return 1
+	return 0
 }
 
 do_uninstall() {
-  local idx=$1
-  local id name cat pkg bin desc auth
-  IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
-  if [[ ${INSTALLED[$idx]:-0} != 1 ]]; then
-    toast "$name is not installed" "$YE"; return
-  fi
-  restore_term; printf '\n\n'
-  printf '  %sUninstall %s%s\n' "$B" "$name" "$R"
-  printf '  %s\n\n' "──────────────────────────────────────────────"
-  printf '  package : %s\n' "$pkg"
-  printf '  removes : the CLI only — cache and config are kept\n\n'
-  local ok=0
-  if confirm_yes "  Remove $name? [y/N] "; then
-    if [[ $id == aider ]]; then
-      has_pipx && pipx uninstall aider-chat && ok=1
-    elif has_npm; then
-      npm uninstall -g "$pkg" && ok=1
-      if (( !ok )); then
-        printf '\n  npm could not write globally — retrying with sudo...\n'
-        sudo npm uninstall -g "$pkg" && ok=1
-      fi
-    fi
-    printf '\n'
-    if (( ok )); then printf '  %s✔ %s uninstalled.%s\n' "$GR" "$name" "$R"
-    else printf '  %s✖ Uninstall failed.%s Check npm / permissions and try again.\n' "$RE" "$R"; fi
-  else
-    printf '  cancelled — nothing removed.\n'
-  fi
-  printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-  read -r _ || true
-  init_term
-  toast "refreshing…" "$YE"
-  render
-  detect_installed; measure_sizes; build_list
-  if (( ok )); then toast "$name uninstalled" "$GR"; else toast "uninstall cancelled" "$MU"; fi
+	local idx=$1
+	local id name cat pkg bin desc auth
+	IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
+	if [[ ${INSTALLED[$idx]:-0} != 1 ]]; then
+		toast "$name is not installed" "$YE"
+		return
+	fi
+	restore_term
+	printf '\n\n'
+	printf '  %sUninstall %s%s\n' "$B" "$name" "$R"
+	printf '  %s\n\n' "──────────────────────────────────────────────"
+	printf '  package : %s\n' "$pkg"
+	printf '  removes : the CLI only — cache and config are kept\n\n'
+	local ok=0
+	if confirm_yes "  Remove $name? [y/N] "; then
+		if [[ $id == aider ]]; then
+			has_pipx && pipx uninstall aider-chat && ok=1
+		elif has_npm; then
+			npm uninstall -g "$pkg" && ok=1
+			if ((! ok)); then
+				printf '\n  npm could not write globally — retrying with sudo...\n'
+				sudo npm uninstall -g "$pkg" && ok=1
+			fi
+		fi
+		printf '\n'
+		if ((ok)); then
+			printf '  %s✔ %s uninstalled.%s\n' "$GR" "$name" "$R"
+		else printf '  %s✖ Uninstall failed.%s Check npm / permissions and try again.\n' "$RE" "$R"; fi
+	else
+		printf '  cancelled — nothing removed.\n'
+	fi
+	printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
+	read -r _ || true
+	init_term
+	toast "refreshing…" "$YE"
+	render
+	detect_installed
+	measure_sizes
+	build_list
+	if ((ok)); then toast "$name uninstalled" "$GR"; else toast "uninstall cancelled" "$MU"; fi
 }
 
 do_clear_cache() {
-  local idx=$1
-  local id name cat pkg bin desc auth
-  IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
-  local dirs=${CACHE_DIRS[$idx]:-}
-  if [[ -z $dirs ]]; then
-    toast "$name has no cache dirs to clear" "$YE"; return
-  fi
-  local d sz
-  restore_term; printf '\n\n'
-  printf '  %sClear cache — %s%s\n' "$B" "$name" "$R"
-  printf '  %s\n\n' "──────────────────────────────────────────────"
-  human_kb "${CACHE_KB[$idx]:--1}"; sz=${HU#"${HU%%[! ]*}"}
-  printf '  %s of regenerable data in:\n\n' "$sz"
-  while IFS= read -r d; do
-    [[ -n $d ]] && printf '    %s\n' "$d"
-  done <<<"$dirs"
-  printf '\n  %sCredentials, settings and sessions are not touched.%s\n\n' "$DI" "$R"
-  local ok=0 freed=0 kb
-  if confirm_yes "  Delete this cache? [y/N] "; then
-    while IFS= read -r d; do
-      [[ -n $d ]] || continue
-      safe_cache_dir "$d" || { printf '  %sskipped%s %s\n' "$YE" "$R" "$d"; continue; }
-      kb=$(dir_kb "$d")
-      if rm -rf -- "$d" 2>/dev/null; then
-        freed=$((freed + kb)); ok=1
-      else
-        printf '  %scould not remove%s %s\n' "$RE" "$R" "$d"
-      fi
-    done <<<"$dirs"
-  else
-    printf '  cancelled — nothing removed.\n'
-  fi
-  printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-  read -r _ || true
-  init_term
-  toast "refreshing…" "$YE"
-  render
-  detect_installed; measure_sizes; build_list
-  if (( ok )); then
-    human_kb "$freed"; sz=${HU#"${HU%%[! ]*}"}
-    toast "$sz freed" "$GR"
-  else
-    toast "cache not cleared" "$MU"
-  fi
+	local idx=$1
+	local id name cat pkg bin desc auth
+	IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
+	local dirs=${CACHE_DIRS[$idx]:-}
+	if [[ -z $dirs ]]; then
+		toast "$name has no cache dirs to clear" "$YE"
+		return
+	fi
+	local d sz
+	restore_term
+	printf '\n\n'
+	printf '  %sClear cache — %s%s\n' "$B" "$name" "$R"
+	printf '  %s\n\n' "──────────────────────────────────────────────"
+	human_kb "${CACHE_KB[$idx]:--1}"
+	sz=${HU#"${HU%%[! ]*}"}
+	printf '  %s of regenerable data in:\n\n' "$sz"
+	while IFS= read -r d; do
+		[[ -n $d ]] && printf '    %s\n' "$d"
+	done <<<"$dirs"
+	printf '\n  %sCredentials, settings and sessions are not touched.%s\n\n' "$DI" "$R"
+	local ok=0 freed=0 kb
+	if confirm_yes "  Delete this cache? [y/N] "; then
+		while IFS= read -r d; do
+			[[ -n $d ]] || continue
+			safe_cache_dir "$d" || {
+				printf '  %sskipped%s %s\n' "$YE" "$R" "$d"
+				continue
+			}
+			kb=$(dir_kb "$d")
+			if rm -rf -- "$d" 2>/dev/null; then
+				freed=$((freed + kb))
+				ok=1
+			else
+				printf '  %scould not remove%s %s\n' "$RE" "$R" "$d"
+			fi
+		done <<<"$dirs"
+	else
+		printf '  cancelled — nothing removed.\n'
+	fi
+	printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
+	read -r _ || true
+	init_term
+	toast "refreshing…" "$YE"
+	render
+	detect_installed
+	measure_sizes
+	build_list
+	if ((ok)); then
+		human_kb "$freed"
+		sz=${HU#"${HU%%[! ]*}"}
+		toast "$sz freed" "$GR"
+	else
+		toast "cache not cleared" "$MU"
+	fi
 }
 
 handle_mouse() {
-  (( SETTINGS )) && return
-  local b x y act
-  local s="$1"
-  act="${s: -1}"; s="${s%?}"
-  IFS=';' read -r b x y <<<"$s"
-  [[ $b =~ ^[0-9]+$ ]] || return
-  # wheel (bit 6 set)
-  if (( b >= 64 )); then
-    if (( b == 64 )); then move_sel -3; elif (( b == 65 )); then move_sel 3; fi
-    return
-  fi
-  (( b & 32 )) && return              # motion: ignore
-  (( (b & 3) != 0 )) && return         # left button only
-  [[ $act == "M" ]] || return         # press only
-  local h
-  for h in "${TAB_HITS[@]}"; do
-    local hs=${h%%:*} rest=${h#*:}
-    local he=${rest%%:*} hm=${rest#*:}
-    if (( y == TAB_Y && x >= hs && x <= he )); then set_mode "$hm"; return; fi
-  done
-  if (( y >= LIST_TOP && y <= LIST_BOTTOM )); then
-    local idx=$((OFF + y - LIST_TOP))
-    if (( idx < COUNT )); then
-      if (( idx == SEL )); then activate_selected; else SEL=$idx; fi
-    fi
-  fi
+	((SETTINGS)) && return
+	local b x y act
+	local s="$1"
+	act="${s: -1}"
+	s="${s%?}"
+	IFS=';' read -r b x y <<<"$s"
+	[[ $b =~ ^[0-9]+$ ]] || return
+	# wheel (bit 6 set)
+	if ((b >= 64)); then
+		if ((b == 64)); then move_sel -3; elif ((b == 65)); then move_sel 3; fi
+		return
+	fi
+	((b & 32)) && return        # motion: ignore
+	(((b & 3) != 0)) && return  # left button only
+	[[ $act == "M" ]] || return # press only
+	local h
+	for h in "${TAB_HITS[@]}"; do
+		local hs=${h%%:*} rest=${h#*:}
+		local he=${rest%%:*} hm=${rest#*:}
+		if ((y == TAB_Y && x >= hs && x <= he)); then
+			set_mode "$hm"
+			return
+		fi
+	done
+	if ((y >= LIST_TOP && y <= LIST_BOTTOM)); then
+		local idx=$((OFF + y - LIST_TOP))
+		if ((idx < COUNT)); then
+			if ((idx == SEL)); then activate_selected; else SEL=$idx; fi
+		fi
+	fi
 }
 
 handle_ev() {
-  EV="${1:-$EV}"
-  local k
-  if (( SEARCHING )); then
-    case "$EV" in
-      ENTER)     SEARCHING=0 ;;
-      ESC|CTRLC) SEARCHING=0; QUERY=""; SEL=0; OFF=0; build_list ;;
-      BACKSPACE) QUERY="${QUERY%?}"; SEL=0; OFF=0; build_list ;;
-      UP)        move_sel -1 ;;
-      DOWN)      move_sel 1 ;;
-      KEY:*)
-        k="${EV#KEY:}"
-        QUERY+="$k"; SEL=0; OFF=0; build_list
-        ;;
-    esac
-    return
-  fi
+	EV="${1:-$EV}"
+	local k
+	if ((SEARCHING)); then
+		case "$EV" in
+		ENTER) SEARCHING=0 ;;
+		ESC | CTRLC)
+			SEARCHING=0
+			QUERY=""
+			SEL=0
+			OFF=0
+			build_list
+			;;
+		BACKSPACE)
+			QUERY="${QUERY%?}"
+			SEL=0
+			OFF=0
+			build_list
+			;;
+		UP) move_sel -1 ;;
+		DOWN) move_sel 1 ;;
+		KEY:*)
+			k="${EV#KEY:}"
+			QUERY+="$k"
+			SEL=0
+			OFF=0
+			build_list
+			;;
+		esac
+		return
+	fi
 
-  if (( SETTINGS )); then
-    case "$EV" in
-      UP|KEY:k)   (( SET_ROW > 0 )) && SET_ROW=$((SET_ROW - 1)) || SET_ROW=2 ;;
-      DOWN|KEY:j) (( SET_ROW < 2 )) && SET_ROW=$((SET_ROW + 1)) || SET_ROW=0 ;;
-      LEFT|KEY:h) change_setting -1 ;;
-      RIGHT|KEY:l|TAB|ENTER) change_setting 1 ;;
-      KEY:s|ESC)  SETTINGS=0 ;;
-      EOF|CTRLC)  return 1 ;;
-      KEY:Q)      return 1 ;;
-    esac
-    return 0
-  fi
+	if ((SETTINGS)); then
+		case "$EV" in
+		UP | KEY:k) ((SET_ROW > 0)) && SET_ROW=$((SET_ROW - 1)) || SET_ROW=2 ;;
+		DOWN | KEY:j) ((SET_ROW < 2)) && SET_ROW=$((SET_ROW + 1)) || SET_ROW=0 ;;
+		LEFT | KEY:h) change_setting -1 ;;
+		RIGHT | KEY:l | TAB | ENTER) change_setting 1 ;;
+		KEY:s | ESC) SETTINGS=0 ;;
+		EOF | CTRLC) return 1 ;;
+		KEY:Q) return 1 ;;
+		esac
+		return 0
+	fi
 
-  case "$EV" in
-    RESIZE) refresh_size; return 0 ;;
-    NONE) return 0 ;;
-    EOF|CTRLC) return 1 ;;
-    KEY:q) return 1 ;;
-    ESC) HELP=0; SETTINGS=0 ;;
-    UP|KEY:k) move_sel -1 ;;
-    DOWN|KEY:j) move_sel 1 ;;
-    PGUP) move_sel -8 ;;
-    PGDN) move_sel 8 ;;
-    HOME|KEY:g) SEL=0 ;;
-    END|KEY:G) SEL=$((COUNT > 0 ? COUNT - 1 : 0)) ;;
-    LEFT|KEY:h) cycle_mode -1 ;;
-    RIGHT|KEY:l|TAB) cycle_mode 1 ;;
-    SHIFTTAB) cycle_mode -1 ;;
-    ENTER|KEY:o) activate_selected ;;
-    KEY:i) (( COUNT > 0 )) && do_install "${F_IDX[$SEL]}" ;;
-    KEY:u) (( COUNT > 0 )) && do_uninstall "${F_IDX[$SEL]}" ;;
-    KEY:c) (( COUNT > 0 )) && do_clear_cache "${F_IDX[$SEL]}" ;;
-    KEY:r)
-      toast "refreshing installed status…" "$YE"
-      render
-      detect_installed; measure_sizes; build_list
-      toast "status refreshed" "$GR"
-      ;;
-    KEY:/) SEARCHING=1 ;;
-    KEY:s) SETTINGS=1; HELP=0 ;;
-    KEY:\?) HELP=$((!HELP)); (( HELP )) && SETTINGS=0 ;;
-    KEY:Q) return 1 ;;
-    MOUSE:*) handle_mouse "${EV#MOUSE:}" ;;
-  esac
-  return 0
+	case "$EV" in
+	RESIZE)
+		refresh_size
+		return 0
+		;;
+	NONE) return 0 ;;
+	EOF | CTRLC) return 1 ;;
+	KEY:q) return 1 ;;
+	ESC)
+		HELP=0
+		SETTINGS=0
+		;;
+	UP | KEY:k) move_sel -1 ;;
+	DOWN | KEY:j) move_sel 1 ;;
+	PGUP) move_sel -8 ;;
+	PGDN) move_sel 8 ;;
+	HOME | KEY:g) SEL=0 ;;
+	END | KEY:G) SEL=$((COUNT > 0 ? COUNT - 1 : 0)) ;;
+	LEFT | KEY:h) cycle_mode -1 ;;
+	RIGHT | KEY:l | TAB) cycle_mode 1 ;;
+	SHIFTTAB) cycle_mode -1 ;;
+	ENTER | KEY:o) activate_selected ;;
+	KEY:i) ((COUNT > 0)) && do_install "${F_IDX[$SEL]}" ;;
+	KEY:u) ((COUNT > 0)) && do_uninstall "${F_IDX[$SEL]}" ;;
+	KEY:c) ((COUNT > 0)) && do_clear_cache "${F_IDX[$SEL]}" ;;
+	KEY:r)
+		toast "refreshing installed status…" "$YE"
+		render
+		detect_installed
+		measure_sizes
+		build_list
+		toast "status refreshed" "$GR"
+		;;
+	KEY:/) SEARCHING=1 ;;
+	KEY:s)
+		SETTINGS=1
+		HELP=0
+		;;
+	KEY:\?)
+		HELP=$((! HELP))
+		((HELP)) && SETTINGS=0
+		;;
+	KEY:Q) return 1 ;;
+	MOUSE:*) handle_mouse "${EV#MOUSE:}" ;;
+	esac
+	return 0
 }
 
 # --- Non-interactive fallback ----------------------------------------------
 print_plain() {
-  # No theme here: this path must also work when lib/tui.sh is not reachable.
-  local t id name cat pkg bin desc auth ins mark rule sz i=0
-  if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
-    make_blanks; rule_to rule 70
-  else
-    rule=$(printf '%70s' '' | tr ' ' '-')
-  fi
-  detect_installed
-  measure_sizes
-  printf '\n  %s %s\n' "AGENT LAUNCHER" "v$VERSION"
-  printf '  %s\n\n' "install / open CLI coding agents"
-  printf '  %-20s %-7s %-14s %6s  %s\n' "AGENT" "TIER" "STATE" "SIZE" "PACKAGE"
-  printf '  %s\n' "$rule"
-  for t in "${TOOLS[@]}"; do
-    IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
-    ins=${INSTALLED[$i]:-0}
-    if (( ins )); then mark="installed"; else mark="not installed"; fi
-    footprint_kb "$i"; human_kb "$FK"; sz=${HU#"${HU%%[! ]*}"}
-    printf '  %-20s %-7s %-14s %6s  %s\n' "$name" "$cat" "$mark" "$sz" "$pkg"
-    i=$((i + 1))
-  done
-  printf '\n  %s\n' "Run ./cli.sh agents in a terminal for the full interactive UI."
-  printf '  %s\n\n' "Non-interactive mode: showing status only."
+	# No theme here: this path must also work when lib/tui.sh is not reachable.
+	local t id name cat pkg bin desc auth ins mark rule sz i=0
+	if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+		make_blanks
+		rule_to rule 70
+	else
+		rule=$(printf '%70s' '' | tr ' ' '-')
+	fi
+	detect_installed
+	measure_sizes
+	printf '\n  %s %s\n' "AGENT LAUNCHER" "v$VERSION"
+	printf '  %s\n\n' "install / open CLI coding agents"
+	printf '  %-20s %-7s %-14s %6s  %s\n' "AGENT" "TIER" "STATE" "SIZE" "PACKAGE"
+	printf '  %s\n' "$rule"
+	for t in "${TOOLS[@]}"; do
+		IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
+		ins=${INSTALLED[$i]:-0}
+		if ((ins)); then mark="installed"; else mark="not installed"; fi
+		footprint_kb "$i"
+		human_kb "$FK"
+		sz=${HU#"${HU%%[! ]*}"}
+		printf '  %-20s %-7s %-14s %6s  %s\n' "$name" "$cat" "$mark" "$sz" "$pkg"
+		i=$((i + 1))
+	done
+	printf '\n  %s\n' "Run ./cli.sh agents in a terminal for the full interactive UI."
+	printf '  %s\n\n' "Non-interactive mode: showing status only."
 }
 
 usage() {
-  sed -n '5,20p' "$SELF" | sed 's/^# \{0,1\}//'
+	sed -n '5,20p' "$SELF" | sed 's/^# \{0,1\}//'
 }
 
 # --- Main -------------------------------------------------------------------
 main() {
-  if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
-    printf 'agents: missing shared UI library: %s\n' "$TUI_LIB" >&2
-    printf 'agents: the TUI needs the toolbox root (lib/tui.sh two levels up).\n' >&2
-    printf 'agents: ./cli.sh agents --list still works without it.\n' >&2
-    exit 1
-  fi
-  TUI_TITLE="AGENT LAUNCHER"
-  shopt -s checkwinsize 2>/dev/null
-  load_settings
-  detect_colors
-  make_blanks
-  refresh_size
+	if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
+		printf 'agents: missing shared UI library: %s\n' "$TUI_LIB" >&2
+		printf 'agents: the TUI needs the toolbox root (lib/tui.sh two levels up).\n' >&2
+		printf 'agents: ./cli.sh agents --list still works without it.\n' >&2
+		exit 1
+	fi
+	TUI_TITLE="AGENT LAUNCHER"
+	shopt -s checkwinsize 2>/dev/null
+	load_settings
+	detect_colors
+	make_blanks
+	refresh_size
 
-  case "${OSTYPE:-$(uname -s 2>/dev/null)}" in
-    darwin*) OSN="macOS" ;;
-    msys* | cygwin* | win32) OSN="Windows" ;;
-    linux*) OSN="Linux" ;;
-    *) OSN="$(uname -s 2>/dev/null || echo Unix)" ;;
-  esac
-  OS_NAME="$OSN"
-  shell_base="${SHELL##*/}"
-  SHELL_NAME="${shell_base:-bash}"
-  NODE_VER=$(node -v 2>/dev/null); NODE_VER="${NODE_VER#v}"; NODE_VER="${NODE_VER:-none}"
-  NPM_VER=$(npm -v 2>/dev/null); NPM_VER="${NPM_VER:-none}"
-  INSTALLED=()
-  local i
-  for ((i = 0; i < ${#TOOLS[@]}; i++)); do INSTALLED+=(0); done
-  build_list
+	case "${OSTYPE:-$(uname -s 2>/dev/null)}" in
+	darwin*) OSN="macOS" ;;
+	msys* | cygwin* | win32) OSN="Windows" ;;
+	linux*) OSN="Linux" ;;
+	*) OSN="$(uname -s 2>/dev/null || echo Unix)" ;;
+	esac
+	OS_NAME="$OSN"
+	shell_base="${SHELL##*/}"
+	SHELL_NAME="${shell_base:-bash}"
+	NODE_VER=$(node -v 2>/dev/null)
+	NODE_VER="${NODE_VER#v}"
+	NODE_VER="${NODE_VER:-none}"
+	NPM_VER=$(npm -v 2>/dev/null)
+	NPM_VER="${NPM_VER:-none}"
+	INSTALLED=()
+	local i
+	for ((i = 0; i < ${#TOOLS[@]}; i++)); do INSTALLED+=(0); done
+	build_list
 
-  init_term
-  refresh_size
-  trap 'restore_term' EXIT
-  trap 'restore_term; exit 130' INT TERM HUP
-  printf '\e[2J\e[H'
+	init_term
+	refresh_size
+	trap 'restore_term' EXIT
+	trap 'restore_term; exit 130' INT TERM HUP
+	printf '\e[2J\e[H'
 
-  toast "scanning installed agents…" "$YE"
-  render
-  detect_installed
-  measure_sizes
-  build_list
-  toast "" ""
+	toast "scanning installed agents…" "$YE"
+	render
+	detect_installed
+	measure_sizes
+	build_list
+	toast "" ""
 
-  while :; do
-    render
-    read_ev || break
-    handle_ev || break
-  done
+	while :; do
+		render
+		read_ev || break
+		handle_ev || break
+	done
 
-  restore_term
-  printf '\n  %sBye — happy coding.%s\n\n' "$A" "$R"
+	restore_term
+	printf '\n  %sBye — happy coding.%s\n\n' "$A" "$R"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-  case "${1:-}" in
-    -h | --help) usage; exit 0 ;;
-    -l | --list)
-      [[ -n ${_TUI_LIB_LOADED:-} ]] && { load_settings; detect_colors; }
-      print_plain; exit 0 ;;
-  esac
-  if [[ ! -t 0 || ! -t 1 ]]; then
-    [[ -n ${_TUI_LIB_LOADED:-} ]] && { load_settings; detect_colors; }
-    print_plain; exit 0
-  fi
-  main
+	case "${1:-}" in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	-l | --list)
+		[[ -n ${_TUI_LIB_LOADED:-} ]] && {
+			load_settings
+			detect_colors
+		}
+		print_plain
+		exit 0
+		;;
+	esac
+	if [[ ! -t 0 || ! -t 1 ]]; then
+		[[ -n ${_TUI_LIB_LOADED:-} ]] && {
+			load_settings
+			detect_colors
+		}
+		print_plain
+		exit 0
+	fi
+	main
 fi
