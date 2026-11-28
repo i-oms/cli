@@ -160,10 +160,13 @@ toolbox uninstall                   # the installed `toolbox` command
 ~/.local/share/cli-toolbox/cli.sh uninstall   # a bootstrap install
 ```
 
-That removes only the launcher command — it looks for the launcher on `PATH`
+That removes the launcher command — it looks for the launcher on `PATH`
 first, so a custom `--bin` directory works too — and it refuses to delete a
-file it did not write. The toolbox folder and your settings are left untouched;
-delete the folder yourself when you are done with it.
+file it did not write. When run through the installed `toolbox` command it also
+deletes the install folder (`~/.local/share/cli-toolbox`) and the `PATH` line
+the installer added, so nothing is left behind. Run as `./cli.sh uninstall`
+from a source checkout it removes only the command and keeps the folder (it may
+be your repo); the toolbox folder is never deleted from a checkout.
 
 ## Configuration
 

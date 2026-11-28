@@ -25,6 +25,9 @@ Notable user-facing changes. Format follows
 - `install` (and the bootstrap) adds its bin directory to your shell profile in
   a marked, idempotent block (`~/.zshrc`, `~/.bashrc`/`~/.bash_profile`, or a
   `fish_add_path` hint), so `toolbox` works in a new shell with nothing to edit.
+- `toolbox uninstall` now removes everything: the command, the install folder
+  and the PATH line (the folder is deleted only via the installed command, never
+  a source checkout). The TUI's `u` still removes only the command.
 - `toolbox update --force` (`-f`): resets hard to the target release when a
   normal update is blocked by local changes, divergence, or a shallow-clone git
   error, discarding local tracked changes but keeping git-ignored state such as

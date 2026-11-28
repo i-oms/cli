@@ -203,7 +203,7 @@ cli/
 | `./cli.sh help` / `-h` / `--help` | usage only | 0 |
 | `./cli.sh <tool> [args…]` | runs that tool, passing all args through | tool's status |
 | `./cli.sh install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH` and adds that directory to the shell profile; refuses when no `vX.Y.Z` release tag exists | 0 / 1 |
-| `./cli.sh uninstall [--name N] [--bin DIR]` | removes only a shim this script wrote (found on `PATH` first) | 0 / 1 |
+| `./cli.sh uninstall [--name N] [--bin DIR]` | removes the shim, its install folder and its PATH line (folder only via the installed command) | 0 / 1 |
 | `./cli.sh update [REF] [--check] [--force]` | fetches and fast-forwards to the newest version tag (or `REF`); `--force` resets hard over local changes | 0, 1 if update available (`--check`) or on failure |
 | `./cli.sh version` / `-v` / `--version` | prints `VERSION` plus git describe | 0 |
 | unknown tool | error + tool table on stderr | 2 |
@@ -290,7 +290,17 @@ otherwise, and a `fish_add_path` hint for fish (different syntax, not edited).
 The block is idempotent, so a re-install never duplicates the line; no profile
 file is created and `~/.profile` is never shadowed. With no `HOME`, or when
 nothing can be written, it falls back to printing the `export PATH=…` line.
-`uninstall` leaves the profile untouched (a `--bin` dir may hold other shims).
+`uninstall` removes that marked block again (only the lines it added).
+
+`uninstall` removes the launcher shim, the install folder and the marked PATH
+block — one meaning, remove everything. The folder is deleted only when run
+through the installed command (`TOOLBOX_SHIM` set and owned, i.e.
+`toolbox uninstall`): run as `./cli.sh uninstall` from a source checkout it
+removes the shim and refuses to delete the folder (it may be the repo). The
+folder is removed via an `EXIT` trap (`trap 'rm -rf "$ROOT"' EXIT`) so the
+running script is deleted only after bash has finished reading it. The TUI's
+`u` action removes only the command (the folder is kept, since the toolbox is
+running from it).
 
 `update` needs `git` and a real checkout — it prints the reason and exits 1 for
 a copied folder. It fetches `origin` (tags included), compares `HEAD` with the

@@ -400,6 +400,42 @@ ensure_on_path() { # bindir
 	return 0
 }
 
+# Strip our marked PATH block from a profile (pure bash, no temp awk). Returns 0
+# whether it removed the block or the file had none.
+remove_path_block() { # file
+	local f=$1 tmp l skip=0 found=0
+	[[ -r $f ]] || return 0
+	profile_has_block "$f" || return 0
+	tmp="$f.cli-toolbox.$$"
+	: >"$tmp" 2>/dev/null || return 1
+	while IFS= read -r l || [[ -n $l ]]; do
+		if [[ $l == "$PATH_MARK_BEGIN" ]]; then skip=1; found=1; continue; fi
+		if [[ $l == "$PATH_MARK_END" ]]; then skip=0; continue; fi
+		((skip)) || printf '%s\n' "$l" >>"$tmp"
+	done <"$f"
+	if ((found)); then
+		mv -f "$tmp" "$f" 2>/dev/null || { rm -f "$tmp"; return 1; }
+	else
+		rm -f "$tmp"
+	fi
+	return 0
+}
+
+# Remove our PATH block from the profiles `ensure_on_path` may have written.
+remove_on_path() {
+	local sh_name=""
+	[[ -n ${HOME:-} ]] || return 0
+	sh_name=${SHELL:-}
+	sh_name=${sh_name##*/}
+	if [[ $sh_name == zsh ]]; then
+		remove_path_block "$HOME/.zshrc"
+		return 0
+	fi
+	remove_path_block "$HOME/.bashrc"
+	[[ -f $HOME/.bash_profile ]] && remove_path_block "$HOME/.bash_profile"
+	return 0
+}
+
 cmd_install() {
 	local NAME BIN
 	if [[ ${1:-} == help || ${1:-} == -h || ${1:-} == --help ]]; then
@@ -447,6 +483,9 @@ cmd_uninstall() {
 	local NAME BIN
 	if [[ ${1:-} == help || ${1:-} == -h || ${1:-} == --help ]]; then
 		printf 'Usage: ./cli.sh uninstall [--name NAME] [--bin DIR]\n'
+		printf '  Removes the command, its install folder and its PATH line.\n'
+		printf '  The folder is only deleted via the installed command, never a\n'
+		printf '  source checkout (run ./cli.sh uninstall from one).\n'
 		return 0
 	fi
 	parse_install_args "$@" || return 2
@@ -460,8 +499,23 @@ cmd_uninstall() {
 		printf 'cli: %s was not written by this toolbox; leaving it alone\n' "$target" >&2
 		return 1
 	fi
+	# Capture "started through the installed shim" before the shim file is gone,
+	# so the folder is only deleted for the installed command, never a checkout.
+	local via_shim=0
+	if [[ -n ${TOOLBOX_SHIM:-} ]] && shim_owned "$TOOLBOX_SHIM"; then via_shim=1; fi
 	rm -f "$target" || return 1
-	printf '\n  Removed %s\n\n' "$target"
+	printf '\n  Removed %s\n' "$target"
+	if ((via_shim)); then
+		remove_on_path
+		printf '  Removing install folder %s\n' "$ROOT"
+		# Delete on exit, not now: the running bash still has to read the rest of
+		# this script, and the EXIT trap is already held in memory.
+		trap 'rm -rf "$ROOT"' EXIT
+	else
+		printf '  Not deleting %s (not started through the installed command).\n' "$ROOT"
+		printf '  Remove it yourself if it is a throwaway install.\n'
+	fi
+	printf '\n'
 	return 0
 }
 
@@ -1094,8 +1148,13 @@ remove_command() {
 
 	local rc=2
 	if confirm_yes "  Remove it? [y/N] "; then
+		# Keep the folder: the running toolbox lives in it. Hiding TOOLBOX_SHIM
+		# makes cmd_uninstall remove only the command (via_shim=0), not the dir.
+		local _saved_shim=${TOOLBOX_SHIM:-}
+		unset TOOLBOX_SHIM
 		cmd_uninstall --name "$name" --bin "$dir"
 		rc=$?
+		[[ -n $_saved_shim ]] && TOOLBOX_SHIM=$_saved_shim
 	else
 		printf '  cancelled — nothing removed.\n'
 	fi
