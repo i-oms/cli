@@ -36,6 +36,78 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | 9 | Plan-first workflow promoted to primary invariant 1 in `AGENTS.md` | done |
 | 10 | Enter does nothing in both TUIs when the terminal sends LF | done |
 | 11 | Single-command install + argument-based update (`install`/`uninstall`/`update`/`version`) | done |
+| 12 | `bootstrap.sh`: paste-and-run install with no manual clone | done |
+
+## Task 12 — Paste-and-run bootstrap (done)
+
+**Request** Install without cloning by hand: paste one command, get a working
+`toolbox` command.
+
+**Scope** A `bootstrap.sh` at the repo root, published as
+`curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash`.
+It fetches the toolbox and then calls `cli.sh install`.
+
+| Option | Effect |
+| --- | --- |
+| `--dir DIR` | where the checkout lives (default `~/.local/share/cli-toolbox`) |
+| `--name NAME` / `--bin DIR` | forwarded to `cli.sh install` |
+| `--ref REF` | branch or tag to install (default `main`) |
+| `--no-install` | fetch only, add no command |
+
+**Decisions**
+1. **git first, tarball second.** `git clone --depth 1` keeps `update`
+   working (verified: a shallow clone reports `up to date`). The
+   `codeload.github.com` tarball is the fallback when git is absent; it has no
+   `.git`, so the script says so and `update` will refuse by design.
+2. **Re-running is idempotent.** An existing `$DIR/cli.sh` is not re-cloned;
+   the script re-links the command and points at `cli.sh update`.
+3. **Plain bash, no build.** Same floor as everything else: `mktemp`, `curl`,
+   `tar`, `git`; no `wget`, no unzip, no array expansion that breaks on 3.2.
+4. **No `sed -n` usage text.** When piped into `bash`, `$0` is `bash` and the
+   file is not on disk, so `usage` is a heredoc.
+5. **Tag the release separately.** `v1.1` is tagged on the commit that already
+   contains install/update (this file's Task 11), so `--ref v1.1` works
+   immediately; bootstrap ships in the commit after it.
+
+**Steps**
+1. `bootstrap.sh`.
+2. README: one-line install section (both forms, review-before-run note).
+3. Verify the real network path, idempotent re-run, no-git fallback, bad ref,
+   `--no-install`, then `bash -n`.
+4. Tag `v1.1` locally (pushing stays with the user).
+
+**Result** `bootstrap.sh` (139 lines) installs with one paste. git path:
+`git clone --depth 1 --branch REF`, so `toolbox update` keeps working; no-git
+path: `codeload` archive for `refs/heads/REF` then `refs/tags/REF`, unpacked
+into a temp dir and copied (archive top folder detected by looking for
+`cli.sh`). Re-running on an existing folder only re-links the command. Local
+tag `v1.1` was created on `65fe4ca`; it is **not pushed** — until it is,
+`--ref v1.1` fails against GitHub because the remote has no such ref.
+
+**Verification**
+- `bash -n bootstrap.sh` clean; `--help` prints the heredoc (works when piped).
+- Real network, git path: `--dir /tmp/bs/tb --bin /tmp/bs/bin` → clone +
+  shim; `toolbox version`/`list` from `/tmp` show `v1.1 (65fe4ca)`.
+- Idempotent re-run: "already present", re-links, suggests `update`.
+- `--no-install` fetches without writing a command; `--ref nope` exits 1 with
+  git's message and leaves no directory; a directory that is not a toolbox is
+  refused (exit 1); `--wat` exits 2.
+- No-git path: a PATH without git but with a stub `curl` serving a prepared
+  `cli-main.tar.gz` → archive unpacked, top folder found, shim written,
+  `toolbox version` works, and `update --check` correctly refuses (rc 1) for
+  the archive copy.
+- `--ref v1.1` against a local bare remote that has the tag: installs at the
+  tag, `version` prints `v1.1 (v1.1)`.
+- `./check-theme.sh` still ok (bootstrap is not a TUI entry, so the guard
+  ignores it); `cli.sh list` unchanged.
+
+**Known limitations**
+- `curl` exists only next to git on this host, so the no-git branch was proven
+  with a stub `curl`, not a real download.
+- The GitHub tag path (`refs/tags/v1.1`) is untested until the tag is pushed;
+  the same code ran against a local bare remote.
+- `curl | bash` itself is untested as a pipeline (no TTY here); the script was
+  always run from a file, which is the same code path.
 
 ## Task 11 — Install as a command + update from git (done)
 
@@ -384,9 +456,10 @@ still be checked once in Windows Terminal or Git Bash.
 
 ## Next step
 
-Optionally cut the first release (`git tag v1.1 && git push --tags`) so
-`update` has a tag to land on, then run `./cli.sh install` on a real machine
-and use `toolbox` from an unrelated directory.
+Push the release tag (`git push origin v1.1`) — it exists only locally — then
+commit `bootstrap.sh` + the README/AGENTS edits so `curl …/bootstrap.sh | bash`
+works against `main`. After that, run the one-liner on a real machine and use
+`toolbox` from an unrelated directory.
 
 Then run `./cli.sh` in Windows Terminal or Git Bash: confirm mouse select/run,
 wheel, gradient, alt-screen restore, and that launching a tool then exiting it

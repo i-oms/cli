@@ -152,6 +152,7 @@ variable**.
 ```
 cli/
 ├── cli.sh                  dispatcher: TUI, usage, list, run a tool
+├── bootstrap.sh            paste-and-run installer (fetch, then `cli.sh install`)
 ├── check-theme.sh          guard: no entry script may redefine a theme function
 ├── lib/
 │   └── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
@@ -227,7 +228,13 @@ the tool's exit status is the dispatcher's; the TUI path runs it as a child
 `update`, `version`, `-v`, `--version`. A tool folder with one of these names
 can never be dispatched.
 
-**Install and update.** `install` writes a 3-line `exec` shim (default command
+**Install and update.** `bootstrap.sh` is the paste-and-run wrapper around
+these commands: `curl …/bootstrap.sh | bash` clones (`--depth 1`, so `update`
+keeps working) or downloads the tag archive when git is absent, then runs
+`cli.sh install`. Re-running it on an existing folder only re-links the
+command. Its usage text is a heredoc — a piped script has no `$0` to `sed`.
+
+`install` writes a 3-line `exec` shim (default command
 `toolbox`, default directory the first writable one already on `PATH`:
 `~/.local/bin`, `~/bin`, `/usr/local/bin`), not a symlink: symlinks need extra
 privileges on Windows and can point across drives. The shim carries a `#

@@ -6,6 +6,7 @@ removing or copying a tool never touches the dispatcher.
 
 ```
 cli.sh                     entry point (TUI + list + dispatch)
+bootstrap.sh               paste-and-run installer (fetch + add the command)
 check-theme.sh             guard: the theme stays shared, never copied
 lib/tui.sh                 the TUI runtime (theme, settings, input, boxes)
 PLAN.md                    project-wide plan and verification log
@@ -53,7 +54,43 @@ refreshed list and a toast showing how the tool exited. `./cli.sh <tool>` still
 replaces the process, so scripts and pipelines see the tool's own output and
 exit status.
 
-## Install as a command
+## Install with one command
+
+No manual clone, one paste:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash
+```
+
+Or read it first (recommended for anything you pipe into a shell):
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh
+less bootstrap.sh && bash bootstrap.sh
+```
+
+It keeps the toolbox in `~/.local/share/cli-toolbox` and uses
+`git clone --depth 1`, so `toolbox update` keeps working. Without git it
+falls back to the release archive and says that this copy updates by
+downloading again. Then `toolbox` works from any directory:
+
+```sh
+toolbox                    # the TUI
+toolbox agents --list
+toolbox update
+```
+
+Options: `--dir DIR` (where the toolbox lives), `--name NAME`, `--bin DIR`,
+`--ref REF` (pin a branch or tag, e.g. `v1.1`), `--no-install` (fetch only).
+They can be set once too: `TOOLBOX_DIR=… bash bootstrap.sh`.
+On Windows paste the line into **Git Bash**: `curl | bash` needs a bash, which
+PowerShell and `cmd` do not provide. The equivalent without the script:
+
+```sh
+git clone --depth 1 https://github.com/i-oms/cli.git "$HOME/.local/share/cli-toolbox" && "$HOME/.local/share/cli-toolbox/cli.sh" install
+```
+
+## Install from a checkout
 
 One command, from anywhere in the toolbox folder:
 
