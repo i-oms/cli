@@ -39,6 +39,7 @@ bit. If a fresh clone loses it, `bash cli.sh` works identically.
 ./cli.sh list         # just the tool table
 ./cli.sh agents       # run the agents tool
 ./cli.sh agents --list
+./cli.sh version      # toolbox version (plus the git tag, when it has one)
 ```
 
 Arguments after the tool name are passed straight through, and the tool's exit
@@ -51,6 +52,52 @@ back: its output stays readable, `Press Enter` returns to the toolbox with a
 refreshed list and a toast showing how the tool exited. `./cli.sh <tool>` still
 replaces the process, so scripts and pipelines see the tool's own output and
 exit status.
+
+## Install as a command
+
+One command, from anywhere in the toolbox folder:
+
+```sh
+./cli.sh install            # adds `toolbox` to a directory on PATH
+```
+
+It writes a 3-line launcher shim — not a symlink, so it works on Windows
+without extra privileges — to the first writable directory already on `PATH`
+(`~/.local/bin`, `~/bin`, then `/usr/local/bin`). After that:
+
+```sh
+toolbox                    # the TUI from any directory
+toolbox agents --list
+toolbox update
+```
+
+Options: `--name NAME` (default `toolbox`) and `--bin DIR` (force the
+directory). If no candidate directory is on `PATH`, the command tells you the
+exact `export PATH=…` line to add. `./cli.sh uninstall` removes the shim, and
+refuses to delete a file it did not write. A hand-made symlink to `cli.sh`
+works too: the dispatcher resolves its own real path.
+
+## Update
+
+```sh
+./cli.sh update --check    # is there a newer release?
+./cli.sh update            # fast-forward to it
+./cli.sh update v1.2.0     # or to a specific tag
+```
+
+`update` fetches `origin` (tags included) and fast-forwards only when no
+tracked file has local changes and no local commits diverge — a half-finished
+edit is never overwritten, and ignored state like `settings.conf` never blocks
+it. `--check` reports only and exits 1 when an update is available, which makes
+it usable in a script:
+
+```sh
+./cli.sh update --check >/dev/null && echo "up to date"
+```
+
+This needs `git` and a real checkout; a folder copied without `.git` reports
+that plainly and everything else keeps working. Restart the toolbox after an
+update.
 
 ## Add a tool
 
@@ -101,7 +148,8 @@ source `lib/tui.sh` (rule 3).
 
 ## Conventions
 
-- `list`, `ls`, `help`, `-h`, `--help` are reserved and cannot be tool names.
+- `list`, `ls`, `help`, `-h`, `--help`, `install`, `uninstall`, `update`,
+  `version`, `-v`, `--version` are reserved and cannot be tool names.
 - Keep each tool's config inside its own folder (`agents.conf` for the agents
   tool) so modules stay portable.
 - Per-user state such as `settings.conf` is git-ignored.

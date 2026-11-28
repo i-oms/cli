@@ -121,7 +121,9 @@ variable**.
    working and prints a clear error if the TUI cannot reach `lib/tui.sh`.
 7. **No new dependencies** for the dispatcher or the agents TUI: Bash builtins,
    `printf`, `stty`, `tput`, `command -v`, `npm` at runtime. Do not reach for
-   `jq`, `python`, `dialog`, `fzf`, etc.
+   `jq`, `python`, `dialog`, `fzf`, etc. The one exception is `git` in
+   `cli.sh update`, which must be optional: every other command keeps working
+   when git is absent or the folder is not a checkout.
 8. **The interactive render path must stay fork-free.** Drawing helpers write
    into variables with `printf -v`; never call `$(...)`, `wc`, `sed`, `awk` or
    similar while rendering. Forks inside `render` cause visible flicker
@@ -180,6 +182,10 @@ cli/
 | `./cli.sh list` / `ls` | tool table only | 0 |
 | `./cli.sh help` / `-h` / `--help` | usage only | 0 |
 | `./cli.sh <tool> [args…]` | runs that tool, passing all args through | tool's status |
+| `./cli.sh install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH` | 0 / 1 |
+| `./cli.sh uninstall [--name N] [--bin DIR]` | removes only a shim this script wrote | 0 / 1 |
+| `./cli.sh update [TAG] [--check]` | fetches and fast-forwards this checkout | 0, 1 if update available (`--check`) or on failure |
+| `./cli.sh version` / `-v` / `--version` | prints `VERSION` plus git describe | 0 |
 | unknown tool | error + tool table on stderr | 2 |
 
 The TUI follows `DESIGN.md`: header, a single `TOOLS n` section tab, tool list
@@ -217,8 +223,27 @@ fail with a message. Missing entry file also fails (status 1). Because
 the tool's exit status is the dispatcher's; the TUI path runs it as a child
 (see above).
 
-**Reserved names:** `list`, `ls`, `help`, `-h`, `--help`. A tool folder with
-one of these names can never be dispatched.
+**Reserved names:** `list`, `ls`, `help`, `-h`, `--help`, `install`, `uninstall`,
+`update`, `version`, `-v`, `--version`. A tool folder with one of these names
+can never be dispatched.
+
+**Install and update.** `install` writes a 3-line `exec` shim (default command
+`toolbox`, default directory the first writable one already on `PATH`:
+`~/.local/bin`, `~/bin`, `/usr/local/bin`), not a symlink: symlinks need extra
+privileges on Windows and can point across drives. The shim carries a `#
+toolbox-launcher` marker, so `install` never overwrites and `uninstall` never
+deletes a file it did not write. `ROOT` is resolved through `self_dir`, which
+follows a symlink chain by hand (`readlink -f` does not exist on macOS), so a
+hand-made symlink to `cli.sh` also works; every other path stays resolved from
+the script, never `$PWD`.
+
+`update` needs `git` and a real checkout — it prints the reason and exits 1 for
+a copied folder. It fetches `origin` (tags included), compares `HEAD` with the
+upstream branch (or the `TAG` argument), and fast-forwards only when the tree
+has no changes to tracked files (`--untracked-files=no`, so git-ignored
+`settings.conf` never blocks) and no local commits diverge. It never rewrites
+history and never touches ignored state. The core commands (`list`, `help`,
+`<tool>`, both TUIs) must keep working without git installed.
 
 ---
 

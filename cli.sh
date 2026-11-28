@@ -13,14 +13,30 @@
 #  Mouse  click row = select · click again = run · wheel = scroll
 #  Config tools/<name>/tool.conf · settings.conf (UI prefs, saved by s)
 #
+#  Install  cli.sh install [--name N] [--bin DIR]   add a `toolbox` command
+#  Update   cli.sh update [TAG] [--check]           from the git remote
+#
 #  The TUI follows DESIGN.md (shared theme: palette, glyphs, geometry).
 # ============================================================================
 set -u
 
-VERSION="1.0"
+VERSION="1.1"
 VERSION_SUFFIX="v${VERSION}"
 
-ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# Real directory of this script, following symlinks. `install` writes a shim
+# rather than a link, but a hand-made symlink must still work: dirname of the
+# link's path would point at the link's folder and find no tools/. macOS has no
+# `readlink -f`, so walk the chain by hand and normalise with `cd -P`.
+self_dir() {
+  local p=$1 d
+  while [[ -L $p ]]; do
+    d=$(cd -P -- "$(dirname -- "$p")" 2>/dev/null && pwd) || break
+    p=$(readlink -- "$p" 2>/dev/null) || break
+    [[ $p == /* ]] || p=$d/$p
+  done
+  cd -P -- "$(dirname -- "$p")" 2>/dev/null && pwd
+}
+ROOT=$(self_dir "${BASH_SOURCE[0]}") || ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 TOOLS_DIR="$ROOT/tools"
 SETTINGS_FILE="$ROOT/settings.conf"
 
@@ -99,6 +115,10 @@ Usage: ./cli.sh <command> [args...]
 
   list              list the available tools
   <tool> [args...]  run a tool, passing all arguments through
+  install           add a `toolbox` command to a directory on PATH
+  uninstall         remove that command
+  update [TAG]      fast-forward to the latest git release (--check: dry run)
+  version           print the version
   help              show this help
 
 With no arguments in a terminal, the interactive toolbox opens.
@@ -154,6 +174,205 @@ run_tool() {
   printf 'cli: unknown tool "%s"\n' "$want" >&2
   cmd_list >&2
   return 2
+}
+
+# --- Install / uninstall / update -------------------------------------------
+# The installer writes a tiny `exec` shim, not a symlink: symlinks need extra
+# privileges on Windows and a link can point across drives. The shim carries a
+# marker line so `uninstall` never deletes a file this script did not write.
+SHIM_MARK="# toolbox-launcher"
+COMMAND_NAME="toolbox"
+
+path_includes() { case ":${PATH:-}:" in *":$1:"*) return 0 ;; esac; return 1; }
+
+# First writable directory that is already on PATH, else a sane default.
+pick_bindir() {
+  local d
+  for d in "${HOME:-}/.local/bin" "${HOME:-}/bin" /usr/local/bin; do
+    [[ -n ${HOME:-} && -d $d && -w $d ]] || continue
+    path_includes "$d" && { printf '%s' "$d"; return 0; }
+  done
+  printf '%s' "${HOME:-/tmp}/.local/bin"
+}
+
+shim_owned() { # file -> 0 when it carries our marker
+  [[ -r $1 ]] || return 1
+  local l n=0
+  while IFS= read -r l; do
+    [[ $l == *"$SHIM_MARK"* ]] && return 0
+    (( n++ >= 5 )) && break
+  done <"$1"
+  return 1
+}
+
+parse_install_args() { # sets NAME and BIN; 0 ok, 1 error
+  NAME=$COMMAND_NAME; BIN=""
+  while (( $# )); do
+    case $1 in
+      --name | -n)
+        shift; NAME=${1:-}
+        [[ -n $NAME ]] || { printf 'cli: %s needs a value\n' "--name" >&2; return 1; }
+        ;;
+      --bin | -b)
+        shift; BIN=${1:-}
+        [[ -n $BIN ]] || { printf 'cli: %s needs a value\n' "--bin" >&2; return 1; }
+        ;;
+      *) printf 'cli: unknown option "%s"\n' "$1" >&2; return 1 ;;
+    esac
+    shift
+  done
+  case $NAME in
+    */* | '' ) printf 'cli: the command name must be a bare name\n' >&2; return 1 ;;
+  esac
+  return 0
+}
+
+cmd_install() {
+  local NAME BIN
+  if [[ ${1:-} == help || ${1:-} == -h || ${1:-} == --help ]]; then
+    printf 'Usage: ./cli.sh install [--name NAME] [--bin DIR]\n'
+    return 0
+  fi
+  parse_install_args "$@" || return 2
+  BIN=${BIN:-$(pick_bindir)}
+  mkdir -p "$BIN" 2>/dev/null || { printf 'cli: cannot create %s\n' "$BIN" >&2; return 1; }
+  local target="$BIN/$NAME" q
+  if [[ -e $target ]] && ! shim_owned "$target"; then
+    printf 'cli: %s already exists and was not written by this toolbox\n' "$target" >&2
+    printf 'cli: pick another name (--name) or remove that file yourself\n' >&2
+    return 1
+  fi
+  q=$(printf '%q' "$ROOT/cli.sh")
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf '%s - written by `cli.sh install`; remove with `cli.sh uninstall`.\n' "$SHIM_MARK"
+    printf 'exec %s "$@"\n' "$q"
+  } >"$target" 2>/dev/null || { printf 'cli: cannot write %s\n' "$target" >&2; return 1; }
+  chmod +x "$target" 2>/dev/null
+  printf '\n  Installed %s\n' "$target"
+  printf '  Runs: %s\n' "$ROOT/cli.sh"
+  if path_includes "$BIN"; then
+    printf '\n  Try: %s list\n\n' "$NAME"
+  else
+    printf '\n  %s is not on PATH yet. Add it (once) to your shell profile:\n' "$BIN"
+    printf '    export PATH="%s:$PATH"\n\n' "$BIN"
+  fi
+  return 0
+}
+
+cmd_uninstall() {
+  local NAME BIN
+  if [[ ${1:-} == help || ${1:-} == -h || ${1:-} == --help ]]; then
+    printf 'Usage: ./cli.sh uninstall [--name NAME] [--bin DIR]\n'
+    return 0
+  fi
+  parse_install_args "$@" || return 2
+  BIN=${BIN:-$(pick_bindir)}
+  local target="$BIN/$NAME"
+  if [[ ! -e $target ]]; then
+    printf '  Nothing to remove: %s does not exist.\n' "$target"
+    return 0
+  fi
+  if ! shim_owned "$target"; then
+    printf 'cli: %s was not written by this toolbox; leaving it alone\n' "$target" >&2
+    return 1
+  fi
+  rm -f "$target" || return 1
+  printf '\n  Removed %s\n\n' "$target"
+  return 0
+}
+
+cmd_version() {
+  local d=""
+  if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    d=$(git -C "$ROOT" describe --tags --always 2>/dev/null)
+  fi
+  if [[ -n $d ]]; then printf 'CLI TOOLBOX %s (%s)\n' "$VERSION_SUFFIX" "$d"
+  else printf 'CLI TOOLBOX %s\n' "$VERSION_SUFFIX"; fi
+}
+
+cmd_update() {
+  local check=0 tag=""
+  while (( $# )); do
+    case $1 in
+      --check | -n) check=1 ;;
+      --help | -h)
+        printf 'Usage: ./cli.sh update [TAG] [--check]\n\n'
+        printf '  Fast-forwards this checkout to origin (or to TAG).\n'
+        printf '  --check reports only: exit 0 up to date, 1 update available.\n'
+        return 0
+        ;;
+      -*) printf 'cli: unknown option "%s"\n' "$1" >&2; return 2 ;;
+      *) tag=$1 ;;
+    esac
+    shift
+  done
+
+  command -v git >/dev/null 2>&1 || { printf 'cli: update needs git\n' >&2; return 1; }
+  if ! git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    printf 'cli: %s is not a git checkout, so it cannot update itself\n' "$ROOT" >&2
+    printf 'cli: clone the repository instead of copying the folder.\n' >&2
+    return 1
+  fi
+
+  local ref refname old here behind ahead ferr dirty
+  if [[ -n $tag ]]; then
+    ref=$tag
+  else
+    ref=$(git -C "$ROOT" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) \
+      || { printf 'cli: no upstream branch configured (set one, or pass a TAG)\n' >&2; return 1; }
+  fi
+  refname=$ref
+  old=$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf '%s' "$VERSION_SUFFIX")
+  here=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)
+
+  printf '  %s\t%s\n' "fetching" "origin…"
+  if ! ferr=$(git -C "$ROOT" fetch --tags --prune origin 2>&1); then
+    printf 'cli: fetch failed\n%s\n' "$ferr" >&2
+    return 1
+  fi
+  if ! git -C "$ROOT" rev-parse --verify --quiet "$ref^{commit}" >/dev/null 2>&1; then
+    printf 'cli: unknown ref "%s" (no such branch or tag)\n' "$refname" >&2
+    return 1
+  fi
+
+  behind=$(git -C "$ROOT" rev-list --count "HEAD..$ref" 2>/dev/null || printf 0)
+  ahead=$(git -C "$ROOT" rev-list --count "$ref..HEAD" 2>/dev/null || printf 0)
+  if (( behind == 0 )); then
+    printf '  up to date  %s\n' "$old"
+    (( ahead > 0 )) && printf '  %s local commit(s) not on %s\n' "$ahead" "$refname"
+    return 0
+  fi
+
+  local new
+  new=$(git -C "$ROOT" describe --tags --always "$ref" 2>/dev/null || printf '%s' "$refname")
+  if (( check )); then
+    printf '\n  update available  %s -> %s  (%s commit(s) behind %s)\n\n' \
+      "$old" "$new" "$behind" "$refname"
+    git -C "$ROOT" log --oneline -n 10 "HEAD..$ref" 2>/dev/null
+    printf '\n  Run: ./cli.sh update\n\n'
+    return 1
+  fi
+
+  dirty=$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)
+  if [[ -n $dirty ]]; then
+    printf 'cli: local changes would be at risk; commit or stash them first:\n%s\n' "$dirty" >&2
+    return 1
+  fi
+  if (( ahead > 0 )); then
+    printf 'cli: %s local commit(s) diverge from %s; not fast-forwarding\n' "$ahead" "$refname" >&2
+    return 1
+  fi
+
+  printf '  %s\t%s -> %s\n' "updating" "$old" "$new"
+  if ! ferr=$(git -C "$ROOT" merge --ff-only "$ref" 2>&1); then
+    printf 'cli: fast-forward failed\n%s\n' "$ferr" >&2
+    return 1
+  fi
+  git -C "$ROOT" log --oneline "$here..HEAD" 2>/dev/null
+  printf '\n  Updated to %s. Restart the toolbox to use it.\n\n' \
+    "$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf '%s' "$new")"
+  return 0
 }
 
 # --- State ------------------------------------------------------------------
@@ -632,6 +851,22 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   case "${1:-}" in
     list | ls) cmd_list; exit 0 ;;
     help | -h | --help) usage; exit 0 ;;
+    version | -v | --version) cmd_version; exit 0 ;;
+    install)
+      shift
+      cmd_install "$@"
+      exit $?
+      ;;
+    uninstall)
+      shift
+      cmd_uninstall "$@"
+      exit $?
+      ;;
+    update)
+      shift
+      cmd_update "$@"
+      exit $?
+      ;;
     "") if [[ -t 0 && -t 1 ]]; then
           run_tui
           exit 0

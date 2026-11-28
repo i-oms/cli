@@ -35,6 +35,101 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | 8 | Reuse promoted to strict invariant 3 in `AGENTS.md` | done |
 | 9 | Plan-first workflow promoted to primary invariant 1 in `AGENTS.md` | done |
 | 10 | Enter does nothing in both TUIs when the terminal sends LF | done |
+| 11 | Single-command install + argument-based update (`install`/`uninstall`/`update`/`version`) | done |
+
+## Task 11 — Install as a command + update from git (done)
+
+**Request** A single command that installs the toolbox so it can be called from
+any directory, and an argument-driven update path that pulls new releases from
+the git remote.
+
+**Scope** Four new dispatcher subcommands, all non-interactive and plain-text:
+
+| Command | Behavior |
+| --- | --- |
+| `install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH` |
+| `uninstall [--name N] [--bin DIR]` | removes that shim, refuses anyone else's file |
+| `update [TAG] [--check]` | fetch, compare, ff-only merge; `--check` reports only |
+| `version` / `--version` | script `VERSION` plus the git tag/describe if any |
+
+**Decisions**
+
+1. **Shim, not symlink.** `ln -s` needs privileges on Windows and breaks on
+   cross-drive targets; a 4-line `exec` shim works everywhere and survives
+   `git pull` (the repo path does not change). A shim is also recognisable, so
+   `uninstall` can refuse to delete a file it did not write (marker line).
+2. **Symlinks still work.** `ROOT` is currently `dirname $BASH_SOURCE`, so a
+   symlink pointing at `cli.sh` resolves to the *link's* directory and prints
+   "No tools yet". A `self_dir` walker (no `readlink -f`; macOS lacks it) makes
+   a manually created symlink behave too.
+3. **Update tracks the upstream branch**, falling back to a tag when one is
+   given (`update v1.1.0`). The repo has no tags yet, so the branch is the
+   real path today; tags start working the moment the first release is cut.
+4. **Refuse a dirty tree.** `--untracked-files=no` so ignored files
+   (`settings.conf`) never block, but a half-finished edit does — a merge over
+   local edits is how users lose work.
+5. **git stays optional at runtime.** `list`, `help`, `<tool>` and both TUIs
+   keep working from a plain copied folder; only `update` needs `.git` and
+   says so plainly.
+
+**Steps**
+1. `self_dir` + `ROOT` resolution in `cli.sh`; same in `tools/agents/run.sh`
+   so a symlinked tool entry keeps finding `lib/tui.sh`.
+2. `cmd_install`, `cmd_uninstall`, `cmd_update`, `cmd_version`.
+3. Wire the commands into the entry `case`; extend `usage()`.
+4. Reserve the new names (`install`, `uninstall`, `update`, `version`).
+5. Docs: `AGENTS.md` §4 command table + §5 reserved names, `README.md`
+   install/update section, this file.
+6. Verify: plain commands unchanged, shim works from another directory with a
+   space in the repo path, symlink resolves, `update --check` and a real
+   ff-update against a scratch bare remote in `/tmp`, dirty-tree refusal,
+   `uninstall` refusing a foreign file, `bash -n` + `check-theme.sh` + frame
+   sweep.
+
+**Result** `cli.sh` v1.1 has `install`, `uninstall`, `update [TAG] [--check]`
+and `version`. `self_dir` resolves `ROOT` through a symlink chain before the
+library is sourced; `run.sh` keeps `dirname` because the dispatcher always
+`exec`s it by real path. `install` writes the marked shim with `printf '%q'`,
+so a repo path with spaces stays valid. `AGENTS.md` §4/§5/§6/§7 and
+`README.md` document the commands, the reserved names and the optional git
+dependency.
+
+**Verification**
+- Shim written to a scratch dir on `PATH`, then `toolbox version` and
+  `toolbox list` run from `/tmp`: correct, with the repo path containing a
+  space (`/c/Users/Sharafas OM/…`).
+- `install` refuses an existing foreign file (rc 1); `uninstall` refuses it
+  (rc 1), removes our shim (rc 0), and is idempotent when absent (rc 0).
+- Default directory with no PATH candidate: created `$HOME/.local/bin`, printed
+  the `export PATH=…` hint.
+- Symlink walker: native symlinks are **not permitted on this host** (MSYS `ln
+  -s` copies instead, `MSYS=winsymlinks:nativestrict` → "Operation not
+  permitted"), so a two-hop chain was simulated by substituting the link
+  primitive with a table; it resolved to the real directory. Unverified for a
+  real symlink — see limitations.
+- Update, against a throwaway bare remote in `/tmp` (user repo untouched):
+  `--check` behind 1 → listed commit, rc 1; `update` fast-forwarded, rc 0;
+  second `update` → `up to date`, rc 0; dirty tracked file → refused rc 1 with
+  `M NEWS.txt`; **untracked and ignored** files did not block (rc 0);
+  `update v0.9.0` followed a tag; unknown tag → rc 1; one local commit plus a
+  remote commit → `diverge`, rc 1, and the local commit was preserved.
+- A copy without `.git` → clear message, rc 1; `update --bogus` → rc 2.
+- Unchanged paths: `bash -n` clean, `./check-theme.sh` ok (26 functions, 2
+  entry scripts), portability grep prints nothing, `agents --list`/`--help`
+  and unknown-tool rc 2 unchanged.
+- Frames re-checked after the version bump and the new commands: 40×8, 64×16,
+  80×24, 120×40, 200×50, 50×10, 30×7 plus help/settings/search/toast/compact —
+  all rows within `COLS`, all addresses within `ROWS`.
+
+**Known limitations**
+- No real symlink and no real TTY here: symlink support is logic-verified only,
+  and the interactive flow after an update (`Restart the toolbox`) is untested.
+- `update` tracks: a branch, so "releases" only matter once tags exist; there
+  are none yet (the first `git tag v1.x` makes `update TAG` meaningful).
+- Network failure paths were exercised only as "no remote reachable" — the
+  fetch error branch prints the git output verbatim.
+- Stock macOS bash 3.2 still unverified (new code avoids 4.x-only constructs:
+  no `readlink -f`, `%q` and `${@:2}`-free positional handling).
 
 ## Task 4 — Toolbox TUI
 
@@ -289,7 +384,11 @@ still be checked once in Windows Terminal or Git Bash.
 
 ## Next step
 
-Run `./cli.sh` in Windows Terminal or Git Bash: confirm mouse select/run,
+Optionally cut the first release (`git tag v1.1 && git push --tags`) so
+`update` has a tag to land on, then run `./cli.sh install` on a real machine
+and use `toolbox` from an unrelated directory.
+
+Then run `./cli.sh` in Windows Terminal or Git Bash: confirm mouse select/run,
 wheel, gradient, alt-screen restore, and that launching a tool then exiting it
 returns cleanly to the shell. Then run `/bin/bash cli.sh` on a stock Mac to
 exercise the bash 3.2 path (search, Esc, arrow keys).
