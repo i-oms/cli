@@ -479,14 +479,35 @@ launch_selected() {
     toast "${F_NAMES[$SEL]}: entry file is missing" "$RE"; return
   fi
   local i=${F_IDX[$SEL]}
+  local name=${F_NAMES[$SEL]}
   local path="${T_DIRS[$i]}/${T_ENTRIES[$i]}"
   if [[ ! -x $path && $path != *.sh ]]; then
     toast "${F_NAMES[$SEL]}: not executable" "$RE"; return
   fi
+
+  # Hand the real terminal to the tool (DESIGN.md §6): leave the alternate
+  # screen, run it as a child so this loop survives, then come back. The tool
+  # owns stdin/stdout while it runs, so a prompt it leaves behind stays visible.
   restore_term
   printf '\n'
-  if [[ -x $path ]]; then exec "$path"; fi
-  exec bash "$path"
+  local rc=0
+  if [[ -x $path ]]; then "$path"; rc=$?; else bash "$path"; rc=$?; fi
+
+  printf '\n'
+  if (( rc == 0 )); then
+    printf '  %s%s returned%s\n' "$DI" "$name" "$R"
+  else
+    printf '  %s%s exited with code %s%s\n' "$RE" "$name" "$rc" "$R"
+  fi
+  printf '  %sPress Enter to return to the toolbox…%s' "$DI" "$R"
+  read -r _ || true
+
+  # Re-enter the UI and pick up anything the tool changed on disk.
+  init_term
+  printf '\e[2J\e[H'
+  refresh_size
+  build_list
+  if (( rc == 0 )); then toast "$name closed" "$MU"; else toast "$name failed (code $rc)" "$RE"; fi
 }
 
 handle_mouse() {

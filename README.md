@@ -46,6 +46,12 @@ status becomes the dispatcher's exit status. In the interactive toolbox:
 `↑↓` move, `Enter` run, `/` search, `s` settings, `?` help, `q` quit; mouse
 click selects and a second click runs.
 
+Launching a tool from the toolbox gives it the real screen and then brings you
+back: its output stays readable, `Press Enter` returns to the toolbox with a
+refreshed list and a toast showing how the tool exited. `./cli.sh <tool>` still
+replaces the process, so scripts and pipelines see the tool's own output and
+exit status.
+
 ## Add a tool
 
 1. Create `tools/<name>/` (the folder name is the command name).
@@ -90,7 +96,8 @@ entry script defines one of those functions itself.
 
 Bash tools must stay compatible with macOS's stock bash 3.2: no `${var,,}` /
 `${var^^}`, `declare -A`, `mapfile`, `${arr[-1]}` or fractional `read -t`.
-See [AGENTS.md](AGENTS.md) rule 1.
+See [AGENTS.md](AGENTS.md) rule 1. TUI code is never copied between tools —
+source `lib/tui.sh` (rule 2).
 
 ## Conventions
 

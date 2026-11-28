@@ -62,7 +62,22 @@ variable**.
      `uname`/`OS` branch somewhere else.
    - Report which platforms you could actually run and which you could not
      (§6). "It works on Windows" is not a portability claim.
-2. **Always keep a plan `.md` file — strictly required, no exceptions.** Any
+2. **Share the UI, never copy it — strictly required, no exceptions.** Every
+   TUI in this repository sources [`lib/tui.sh`](lib/tui.sh); nothing keeps a
+   private copy of the theme. Reuse is the default, not a preference:
+   - Shared appearance and behavior — palette, accent variants, gradient, text
+     and width helpers, settings parsing, key decoding, overlay box, frame
+     drawing, terminal setup/restore — lives in `lib/tui.sh` and nowhere else.
+   - New shared behavior goes into the library first, then into the tool. If
+     two tools need the same non-UI helper, extract it beside the library
+     instead of pasting it twice.
+   - A defect in shared code is fixed once, in `lib/tui.sh`. Never patch a copy
+     inside a tool, and never "temporarily" fork a helper.
+   - `./check-theme.sh` must pass: it fails when an entry script does not source
+     the library or redefines a function the library owns.
+   - If reuse genuinely cannot apply, record why in the plan file before
+     writing the duplicate.
+3. **Always keep a plan `.md` file — strictly required, no exceptions.** Any
    task beyond a trivial edit must be tracked in Markdown so that any coding
    agent can resume it at any point, after context loss, a crash, a timeout or
    a brand-new session.
@@ -76,7 +91,7 @@ variable**.
      lands — mark a step done before starting the next one — not at the end.
    - When you stop, for any reason, even mid-task, leave the plan accurate so
      the next agent can continue without re-deriving the work.
-3. **One visual language for every tool — strictly required.** All current and
+4. **One visual language for every tool — strictly required.** All current and
    future tools must reuse the Agent Launcher theme exactly as specified in
    [DESIGN.md](DESIGN.md): the palette tokens and accent variants, color-depth
    fallbacks, glyph set, 2-cell margins, header/tabs/content/footer structure,
@@ -85,31 +100,31 @@ variable**.
    system at full and compact sizes. Do not invent a second theme, a new color,
    emoji, custom borders or a different help/settings pattern. If the system
    genuinely lacks something, extend `DESIGN.md` first, then implement it.
-4. **Keep modules self-contained.** A tool's config and state live inside its
+5. **Keep modules self-contained.** A tool's config and state live inside its
    own folder and are resolved relative to its entry script, never relative to
    the caller's working directory. Do not add a central registry of tool paths.
    The single exception is `lib/tui.sh`, the shared TUI runtime: it belongs to
    the toolbox, not to any one tool, so a tool resolves it from its own location
    (`../../lib/tui.sh`) and never from `$PWD`. Never copy a theme helper into a
    script — `./check-theme.sh` fails when a function is defined twice.
-5. **Keep each tool entry directly runnable.** `tools/<name>/<entry>` must work
+6. **Keep each tool entry directly runnable.** `tools/<name>/<entry>` must work
    on its own (`./run.sh`), not only through `cli.sh`. A folder copied out of
    the toolbox keeps its non-interactive paths (`--list`, `--help`, non-TTY)
    working and prints a clear error if the TUI cannot reach `lib/tui.sh`.
-6. **No new dependencies** for the dispatcher or the agents TUI: Bash builtins,
+7. **No new dependencies** for the dispatcher or the agents TUI: Bash builtins,
    `printf`, `stty`, `tput`, `command -v`, `npm` at runtime. Do not reach for
    `jq`, `python`, `dialog`, `fzf`, etc.
-7. **The interactive render path must stay fork-free.** Drawing helpers write
+8. **The interactive render path must stay fork-free.** Drawing helpers write
    into variables with `printf -v`; never call `$(...)`, `wc`, `sed`, `awk` or
    similar while rendering. Forks inside `render` cause visible flicker
    (≈10 ms each on this host).
-8. **Measure widths in display cells, not bytes.** Bash `printf '%-*s'` and
+9. **Measure widths in display cells, not bytes.** Bash `printf '%-*s'` and
    `${#var}` count bytes/characters, not cells. Multi-byte or double-width
    characters in padded strings break column alignment. Use ASCII for anything
    that passes through `printf` field widths.
-9. **Do not change the config schemas** without updating the docs, the
+10. **Do not change the config schemas** without updating the docs, the
    fallback parser, and the plan file in the same change.
-10. **Never change anything with git — read-only history inspection only.** Do
+11. **Never change anything with git — read-only history inspection only.** Do
    not run `add`, `commit`, `push`, `pull`, `fetch`, `merge`, `rebase`, `reset`,
    `checkout`/`restore`, `stash`, `clean`, `tag`, `branch` deletions/renames,
    `remote` changes or `config` writes, not even to "tidy up" finished work.
@@ -117,7 +132,7 @@ variable**.
    at history and state: `git log`, `git show`, `git diff`, `git status`,
    `git blame`. Leave staging and commits to the user; act only if the user
    explicitly asks for that exact git action in the current conversation.
-11. **Keep `AGENTS.md`, `README.md`, `DESIGN.md` and the plan file accurate**
+12. **Keep `AGENTS.md`, `README.md`, `DESIGN.md` and the plan file accurate**
     when behavior or layout changes.
 
 ---
@@ -163,9 +178,12 @@ The TUI follows `DESIGN.md`: header, a single `TOOLS n` section tab, tool list
 with details pane, search, help and settings overlays, mouse select/run, compact
 mode below 64×16 and a clipped notice below 40×8. Its preferences live in
 `settings.conf` at the repo root (next to the dispatcher's entry). Launching a
-tool restores the terminal and `exec`s it, so it never returns to the TUI.
-Non-TTY output is unchanged, which is what keeps scripts and the frame harness
-working.
+tool from the TUI holds it in the dispatcher, not in place of it: the terminal is
+restored, the tool runs as a child with the real screen, its output (and any
+prompt it leaves) stays readable, and a `Press Enter` step returns to the
+toolbox with a refreshed list and a status toast. `./cli.sh <tool>` still
+`exec`s — only the interactive path owns the loop. Non-TTY output is unchanged,
+which is what keeps scripts and the frame harness working.
 
 **Discovery:** every `tools/<name>/` containing a `tool.conf` is a tool. The
 folder name is the command name (case-sensitive), order is glob order
@@ -184,10 +202,12 @@ entry=run.sh                                 # file inside this folder
 Missing `entry` defaults to `run.sh`. Comments and blank lines are ignored.
 Values may contain `=` (everything after the first `=` is the value).
 
-**Entry resolution:** if the entry file is executable, `exec` it. If it is not
-executable but ends in `.sh`, run it with `bash`. Otherwise fail with a message.
-Missing entry file also fails (status 1). Because the dispatcher `exec`s the
-tool, there is no post-tool hook; tool output goes straight to the terminal.
+**Entry resolution (command path):** if the entry file is executable, `exec`
+it. If it is not executable but ends in `.sh`, run it with `bash`. Otherwise
+fail with a message. Missing entry file also fails (status 1). Because
+`./cli.sh <tool>` `exec`s the tool, there is no post-tool hook on that path and
+the tool's exit status is the dispatcher's; the TUI path runs it as a child
+(see above).
 
 **Reserved names:** `list`, `ls`, `help`, `-h`, `--help`. A tool folder with
 one of these names can never be dispatched.
@@ -403,8 +423,11 @@ Do not "fix" it by clipping the line afterwards.
   script itself; keep the key map and config line inside that window.
 - **Mouse coordinates depend on layout.** A change to rows above the list must
   update `TAB_Y`, `LIST_TOP`/`LIST_BOTTOM`, or clicks land on the wrong row.
-- **`cli.sh` `exec`s the tool**, so the dispatcher is gone once a tool starts;
-  don't add cleanup code after the `run_tool` call and expect it to run.
+- **Two launch paths, different process models.** `./cli.sh <tool>` `exec`s
+  (exit status is the tool's, nothing runs afterwards); the TUI runs the tool
+  as a child so it can re-enter. Do not move cleanup code after `run_tool` and
+  expect it to run, and do not `exec` from `launch_selected` — that would kill
+  the toolbox again.
 - **A tool folder without `tool.conf` is invisible**, and a reserved name is
   unreachable. Check both when a new module "does not show up".
 - **`clip_to` and `fit_to` shadow locals named `s`/`w`.** Bash uses dynamic
@@ -452,14 +475,14 @@ Do not "fix" it by clipping the line afterwards.
 
 All planned work (agents TUI rewrite, alignment fixes, external catalog,
 settings overlay, compact mode, toolbox packaging, the shared design system,
-the dispatcher TUI, the macOS/Linux portability pass and the extraction of the
-shared runtime into `lib/tui.sh`) is complete — see `PLAN.md` and
-`tools/agents/PLAN.md`. The visual language is codified in `DESIGN.md` and
-implemented once in `lib/tui.sh`; every new tool sources it rather than copying
-it. The only outstanding item is a
-live-run check in a real terminal for both TUIs: mouse, truecolor, alt-screen
-restore, launching a tool back to the shell, and a stock-macOS (`/bin/bash`
-3.2) run.
+the dispatcher TUI, the macOS/Linux portability pass, the extraction of the
+shared runtime into `lib/tui.sh`, and the toolbox launch returning to the UI
+instead of `exec`-ing the tool) is complete — see `PLAN.md` and
+`tools/agents/PLAN.md`. The visual language is codified in `DESIGN.md`, and
+reuse is strict invariant 2: one implementation lives in `lib/tui.sh` and every
+tool sources it. The only outstanding item is a live-run check in a real
+terminal for both TUIs: mouse, truecolor, alt-screen restore, the round trip
+out to a tool and back, and a stock-macOS (`/bin/bash` 3.2) run.
 
 The plan files are the handoff contract. Before ending any turn that leaves
 work unfinished, write the current state and the next step into the relevant

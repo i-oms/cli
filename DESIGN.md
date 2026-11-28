@@ -259,7 +259,10 @@ line with aligned descriptions; closes with `?` or `Esc`.
   state on exit and on `INT`/`TERM`/`HUP`.
 - Every action that leaves the TUI (install, launch) restores the terminal
   first, prints plain output, waits for Enter, then re-enters the TUI and
-  refreshes.
+  refreshes. The action runs as a **child process**, never `exec`: the UI must
+  outlive whatever it started, and the tool's output has to stay readable on
+  the normal screen until the user acknowledges it. Report the child's exit
+  status (`returned` / `exited with code N`) before the prompt.
 
 ---
 
