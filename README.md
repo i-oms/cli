@@ -96,8 +96,8 @@ entry script defines one of those functions itself.
 
 Bash tools must stay compatible with macOS's stock bash 3.2: no `${var,,}` /
 `${var^^}`, `declare -A`, `mapfile`, `${arr[-1]}` or fractional `read -t`.
-See [AGENTS.md](AGENTS.md) rule 1. TUI code is never copied between tools —
-source `lib/tui.sh` (rule 2).
+See [AGENTS.md](AGENTS.md) rule 2. TUI code is never copied between tools —
+source `lib/tui.sh` (rule 3).
 
 ## Conventions
 

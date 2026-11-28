@@ -36,9 +36,31 @@ variable**.
 
 ## 2. Invariants — do not break these
 
-1. **Cross-platform is the first requirement — Windows, macOS and Linux must
-   all run — strictly required, no exceptions.** Verify portability before
-   style. Concretely:
+1. **Plan first, work second, mark it complete — the primary working rule, no
+   exceptions, no size threshold.** The plan file is the handoff contract: any
+   agent may be cut off at any moment, and a new one has only the repository to
+   go on. The order is fixed:
+   - **Before touching any file:** read the existing plan, add the task with its
+     goal, scope and the steps you intend to take, and mark it `active`.
+   - **While working:** mark each step `done` as it lands — before starting the
+     next one — never all at the end. The plan tracks reality, not history.
+   - **After finishing:** flip the task to `done`, record the exact verification
+     commands with their latest results, then state known limitations and the
+     next concrete step. Work is not finished until the plan says it is.
+   - **A one-line edit still gets a one-line entry.** "Too small" is not an
+     exemption; if it is genuinely trivial, say so in a single line.
+   - Store the plan next to the work it covers: project-wide work in `PLAN.md`
+     at the repo root, tool-specific work in `tools/<name>/PLAN.md` (the agents
+     tool's is `tools/agents/PLAN.md`).
+   - Required contents: goal and scope, decisions made, a status table
+     (done / active / blocked), the exact verification commands with their
+     latest results, known limitations, and the next concrete step.
+   - When you stop for any reason — context loss, crash, timeout, a brand-new
+     session — leave the plan accurate so the next agent continues without
+     re-deriving the work.
+2. **Cross-platform is the first technical requirement — Windows, macOS and
+   Linux must all run — strictly required, no exceptions.** Verify portability
+   before style. Concretely:
    - Target the lowest common shell: stock macOS `/bin/bash` 3.2, Linux bash
      4/5 and Git Bash. **No bash 4+ syntax:** `${var,,}` / `${var^^}`,
      `declare -A`, `mapfile`/`readarray`, `${var:1:-1}`, `${arr[-1]}`,
@@ -62,7 +84,7 @@ variable**.
      `uname`/`OS` branch somewhere else.
    - Report which platforms you could actually run and which you could not
      (§6). "It works on Windows" is not a portability claim.
-2. **Share the UI, never copy it — strictly required, no exceptions.** Every
+3. **Share the UI, never copy it — strictly required, no exceptions.** Every
    TUI in this repository sources [`lib/tui.sh`](lib/tui.sh); nothing keeps a
    private copy of the theme. Reuse is the default, not a preference:
    - Shared appearance and behavior — palette, accent variants, gradient, text
@@ -77,20 +99,6 @@ variable**.
      the library or redefines a function the library owns.
    - If reuse genuinely cannot apply, record why in the plan file before
      writing the duplicate.
-3. **Always keep a plan `.md` file — strictly required, no exceptions.** Any
-   task beyond a trivial edit must be tracked in Markdown so that any coding
-   agent can resume it at any point, after context loss, a crash, a timeout or
-   a brand-new session.
-   - Store the plan next to the work it covers: project-wide work in `PLAN.md`
-     at the repo root, tool-specific work in `tools/<name>/PLAN.md` (the agents
-     tool's is `tools/agents/PLAN.md`).
-   - The file must contain: the goal and scope, decisions made, a status table
-     (done / active / blocked), the exact verification commands with their
-     latest results, known limitations, and the next concrete step.
-   - Read the existing plan before starting work. Update it as each step
-     lands — mark a step done before starting the next one — not at the end.
-   - When you stop, for any reason, even mid-task, leave the plan accurate so
-     the next agent can continue without re-deriving the work.
 4. **One visual language for every tool — strictly required.** All current and
    future tools must reuse the Agent Launcher theme exactly as specified in
    [DESIGN.md](DESIGN.md): the palette tokens and accent variants, color-depth
@@ -479,7 +487,7 @@ the dispatcher TUI, the macOS/Linux portability pass, the extraction of the
 shared runtime into `lib/tui.sh`, and the toolbox launch returning to the UI
 instead of `exec`-ing the tool) is complete — see `PLAN.md` and
 `tools/agents/PLAN.md`. The visual language is codified in `DESIGN.md`, and
-reuse is strict invariant 2: one implementation lives in `lib/tui.sh` and every
+reuse is strict invariant 3: one implementation lives in `lib/tui.sh` and every
 tool sources it. The only outstanding item is a live-run check in a real
 terminal for both TUIs: mouse, truecolor, alt-screen restore, the round trip
 out to a tool and back, and a stock-macOS (`/bin/bash` 3.2) run.

@@ -4,7 +4,9 @@ For the agents tool inside this toolbox (`tools/agents/`). Toolbox layout and
 how to add other tools: [../../README.md](../../README.md).
 
 Carry this file into any new session. It is the single source of truth for
-what is done, what is left, and how it was verified.
+what is done, what is left, and how it was verified. Workflow, per
+[../../AGENTS.md](../../AGENTS.md) invariant 1: update this file first, then do
+the task, then mark it complete — no size threshold.
 
 **Files** (all in this folder)
 

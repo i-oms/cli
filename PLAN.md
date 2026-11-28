@@ -3,6 +3,19 @@
 Project-wide work plan. Tool plans stay inside their module
 (`tools/<name>/PLAN.md`). Follow [AGENTS.md](AGENTS.md) strictly.
 
+## Working rule (read first)
+
+This file is the primary working rule, [AGENTS.md](AGENTS.md) invariant 1:
+
+1. **Plan first** — read this file, add the task (goal, scope, steps) and mark
+   it `active` before touching any other file.
+2. **Do the work** — mark each step `done` as it lands, not at the end.
+3. **Mark it complete** — flip the row to `done`, record the verification
+   commands and their real results, then note limitations and the next step.
+
+No task is too small for an entry. When a session ends for any reason, this
+file must be accurate enough for a new agent to continue unaided.
+
 ## Goal
 
 One entry point for a growing set of terminal tools, with every tool (and the
@@ -19,7 +32,8 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | 5 | macOS / Linux portability pass (bash 3.2 floor, LF, exec bits) | done |
 | 6 | Shared TUI runtime in `lib/tui.sh` + `check-theme.sh` guard | done |
 | 7 | Toolbox launch returns to the UI instead of `exec`-ing the tool | done |
-| 8 | Reuse promoted to strict invariant 2 in `AGENTS.md` | done |
+| 8 | Reuse promoted to strict invariant 3 in `AGENTS.md` | done |
+| 9 | Plan-first workflow promoted to primary invariant 1 in `AGENTS.md` | done |
 
 ## Task 4 — Toolbox TUI
 
@@ -92,10 +106,40 @@ still resolves next to each entry script.
 needs `lib/tui.sh` two levels up. `--list`, `--help` and non-TTY output still
 work from a copied-out folder, and the TUI prints an explicit error if the
 library is unreachable. `AGENTS.md` invariants 5 and 6 were amended to state
-this instead of pretending otherwise, and reuse became strict invariant 2
-(see Task 8).
+this instead of pretending otherwise, and reuse became a strict invariant
+(now 3 — see Task 8).
 
 **Verification** see the log below.
+
+## Task 9 — Plan first is the primary working rule (done)
+
+**Request** The user made plan hygiene the project's primary working rule:
+update the plan **first**, do the task, then mark the plan **completed** — for
+every task, including small ones.
+
+**Plan of record**
+1. Promote the plan rule to `AGENTS.md` invariant 1 (primary), folding the
+existing plan-file contract into it so there is exactly one authoritative plan
+rule; delete the old invariant 3. Renumber cross-platform 1→2 and reuse 2→3;
+items 4–12 keep their numbers.
+2. Fix every cross-reference (`README.md` rule pointers, `PLAN.md` reuse
+mention, `AGENTS.md` §9).
+3. Record the ordering inside this file's own Status table so the next agent
+sees the flow.
+4. Mark this row done and log verification.
+
+**Result** `AGENTS.md` invariant 1 is now the plan-first rule (plan → work →
+mark complete, no size threshold), with the old plan-file contract folded into
+it so there is a single authoritative statement; the old invariant 3 was
+deleted. Cross-platform moved 1→2, reuse 2→3, items 4–12 unchanged. README
+pointers now say rule 2 (portability) and rule 3 (reuse); `AGENTS.md` §9 says
+invariant 3. This file gained a `Working rule` block at the top and its own
+Status table records row 9.
+
+**Verification** `grep -nE '^[0-9]+\. \*\*' AGENTS.md` lists 1–12 with no gaps
+or duplicates; `grep -rn 'invariant [0-9]\|rule [0-9]'` shows only the updated
+references; `./check-theme.sh` and `bash -n` on every script still pass; no
+script behavior changed, so no frame re-render was required.
 
 ## Task 7 — Launch returns to the toolbox (done)
 
@@ -120,11 +164,11 @@ toolbox) still needs a real terminal.
 
 ## Task 8 — Reuse is a strict rule (done)
 
-`AGENTS.md` gained invariant 2: every TUI sources `lib/tui.sh`, shared behavior
+`AGENTS.md` gained the reuse invariant: every TUI sources `lib/tui.sh`, shared behavior
 is added there first, a shared defect is fixed once, `./check-theme.sh` must
 pass, and any exception is recorded in the plan before the duplicate is
 written. Invariants 2–11 were renumbered to 3–12 and the cross-references
-updated (README rule 1 pointer unchanged, invariant 5/6 references fixed).
+updated (README pointers now rule 2 and rule 3, invariant 5/6 references kept).
 
 ## Verification
 
