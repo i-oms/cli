@@ -407,7 +407,10 @@ read_ev() { # -> EV: UP DOWN LEFT RIGHT HOME END PGUP PGDN TAB SHIFTTAB ENTER
   if (( rc > 128 )); then EV=RESIZE; return 0; fi  # interrupted (window resize)
   (( rc != 0 )) && { EV=EOF; return 1; }
   case "$c" in
-    $'\r' | $'\n') EV=ENTER; return 0 ;;
+    # CR is Enter in raw mode; some terminals (Windows/ConPTY) send LF instead,
+    # and `read -n1` swallows an LF as its delimiter, returning an empty string
+    # with status 0 -- so '' is Enter too, not an empty KEY:.
+    $'\r' | $'\n' | '') EV=ENTER; return 0 ;;
     $'\t')         EV=TAB; return 0 ;;
     $'\x7f' | $'\b') EV=BACKSPACE; return 0 ;;
     $'\x03')       EV=CTRLC; return 0 ;;

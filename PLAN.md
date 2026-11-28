@@ -34,6 +34,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | 7 | Toolbox launch returns to the UI instead of `exec`-ing the tool | done |
 | 8 | Reuse promoted to strict invariant 3 in `AGENTS.md` | done |
 | 9 | Plan-first workflow promoted to primary invariant 1 in `AGENTS.md` | done |
+| 10 | Enter does nothing in both TUIs when the terminal sends LF | done |
 
 ## Task 4 — Toolbox TUI
 
@@ -110,6 +111,44 @@ this instead of pretending otherwise, and reuse became a strict invariant
 (now 3 — see Task 8).
 
 **Verification** see the log below.
+
+## Task 10 — Enter is ignored when the terminal sends LF (done)
+
+**Symptom** Pressing Enter in the toolbox TUI does not run the selected tool;
+nothing happens at all. The `o` key still works, so the launch code is fine and
+the event never arrives.
+
+**Root cause** `read_ev` in `lib/tui.sh` decodes Enter with
+`$'\r' | $'\n'`, but `read -rsn1` consumes the newline as its *delimiter*: for a
+CR byte it returns `\r`, while for an LF byte it returns an **empty string with
+status 0**. That empty string falls through to `*) EV="KEY:${c}"`, producing
+`KEY:` with no key name, which `handle_ev` matches against nothing and drops.
+Both TUIs share the decoder, so both are affected. Confirmed:
+`printf '\r' | read_ev` → `ENTER`, `printf '\n' | read_ev` → `KEY:`.
+
+**Plan**
+1. Treat an empty successful read as `ENTER` in `read_ev` (LF Enter), keeping
+   the CR path unchanged.
+2. Verify both byte forms decode to `ENTER`, that `o`/`q`/ESC/search/arrows are
+   unaffected, and that `ENTER` really reaches `launch_selected`/
+   `activate_selected` end to end with a stub tool.
+
+**Fix** One line in `read_ev`: the Enter arm is now
+`$'\r' | $'\n' | ''` (with a comment explaining why the empty case exists). No
+tool code changed — invariant 3 paying off, since both TUIs share the decoder.
+
+**Verification**
+- Byte matrix through `read_ev` with a real pipe: `\r`→`ENTER`, `\n`→`ENTER`,
+  `o`→`KEY:o`, `j`→`KEY:j`, `q`→`KEY:q`, Tab→`TAB`, `\x7f`→`BACKSPACE`,
+  `\e[A`→`UP`, `\e`→`ESC`, `\x03`→`CTRLC`, `/`→`KEY:/`.
+- End to end, toolbox: `handle_ev ENTER` on a stub tool printed its output,
+  `demo returned`, the Enter prompt, and returned with toast `demo closed`.
+- End to end, agents: `ENTER` and `KEY:o` both reach `activate_selected`.
+- `bash -n` on `cli.sh`/`lib/tui.sh`/`tools/agents/run.sh`, `./check-theme.sh`
+  ok, `./cli.sh list`, `agents --list` (22 lines), unknown tool → 2.
+- Limitation: a pasted CRLF sends CR then LF, so it becomes two `ENTER`s; the
+  second only dismisses the return prompt, but it is untested on a live TTY.
+  The real fix still needs one live run on Windows Terminal / Git Bash.
 
 ## Task 9 — Plan first is the primary working rule (done)
 

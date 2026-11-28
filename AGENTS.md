@@ -423,6 +423,12 @@ Do not "fix" it by clipping the line afterwards.
   `cli.sh` use ASCII `----` for exactly this reason.
 - **CRLF:** files edited on Windows may carry `\r`; strip it when parsing config
   (`v=${v%$'\r'}`, `${line%$'\r'}`).
+- **Enter can arrive as CR or LF.** `read -rsn1` returns `\r` for CR but an
+  **empty string with status 0** for LF (it swallows the newline as its
+  delimiter). `read_ev` must map both — plus the empty read — to `ENTER`;
+  otherwise Windows terminals silently drop the key and no error is printed.
+  Test the decoder with bytes, not just `handle_ev "ENTER"`: the wiring was fine
+  while the byte path was not.
 - **Don't execute config files.** `tool.conf` and `settings.conf` are parsed,
   not sourced. Keep them non-executable and validate values.
 - **`HELP`, `SEARCHING`, `TOAST` and friends reset on source.** Any test

@@ -248,6 +248,10 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `?` | help |
 | `q`, `Q`, `Ctrl-C` | quit and restore the terminal |
 
+- Key decoding is shared (`read_ev` in `lib/tui.sh`) and must accept **both**
+  Enter encodings: CR (`\r`, usual in raw mode) and LF (`\n`, Windows/ConPTY).
+  `read -n1` consumes an LF as its delimiter and returns an *empty* string with
+  status 0, so an empty read is Enter — never an empty `KEY:` that gets dropped.
 - Mouse: SGR protocol (`?1000h`, `?1006h`), left button press only, motion
   ignored. Click a row to select, click the selected row again to activate;
   wheel scrolls 3 rows; tabs are live at their row and label span.
