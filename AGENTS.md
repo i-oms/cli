@@ -3,7 +3,9 @@
 Read this before changing anything. It describes what this repository is, the
 contracts that must not break, and how to verify work without a real terminal.
 
-Companion docs: [README.md](README.md) (user-facing layout),
+Companion docs: [README.md](README.md) (user guide: install, use, update),
+[CONTRIBUTING.md](CONTRIBUTING.md) (contributor rules and verification),
+[CHANGELOG.md](CHANGELOG.md) (released changes per tag),
 [DESIGN.md](DESIGN.md) (the shared TUI design system — mandatory for every
 tool), and [tools/agents/PLAN.md](tools/agents/PLAN.md) (the agents tool's task
 status, design notes and verification log).
@@ -157,7 +159,10 @@ cli/
 ├── lib/
 │   └── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
-├── README.md               user-facing: layout and how to add a tool
+├── README.md               user-facing: what it is, install, use, update
+├── CONTRIBUTING.md         contributor rules, add-a-tool, how to verify
+├── CHANGELOG.md            Keep a Changelog entries per tag
+├── LICENSE                 MIT
 ├── AGENTS.md               this file
 ├── DESIGN.md               shared TUI design system (mandatory)
 ├── .gitattributes          LF line endings for every text file (portability)

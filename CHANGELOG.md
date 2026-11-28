@@ -1,0 +1,49 @@
+# Changelog
+
+Notable user-facing changes. Format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow
+[semantic versioning](https://semver.org/). `./cli.sh version` and
+`./cli.sh update --check` read the same tags.
+
+## [Unreleased]
+
+### Added
+
+- `bootstrap.sh`: install with one command
+  (`curl -fsSL …/bootstrap.sh | bash`) — clones with git, falls back to the
+  release archive when git is missing, then adds the `toolbox` command.
+- `CONTRIBUTING.md`, `LICENSE` (MIT) and this changelog.
+
+## [1.1] — 2026-11-28
+
+### Added
+
+- `install` / `uninstall`: put a `toolbox` command on `PATH` and remove it
+  again, without touching a file the toolbox did not write.
+- `update [TAG] [--check]`: fast-forward to the newest release from git,
+  with a dry-run mode that exits non-zero when an update exists.
+- `version` (also `-v`, `--version`).
+- The dispatcher resolves its own real path, so a symlinked `cli.sh` finds its
+  tools instead of reporting "No tools yet".
+
+### Changed
+
+- `README.md` is a user guide; development rules moved to `CONTRIBUTING.md`.
+
+## 1.0 — 2026-11-27
+
+First tagged release; there is no earlier tag to compare against.
+
+### Added
+
+- Dispatcher TUI: tool list with details pane, search, help and settings
+  overlays, mouse select/run, compact layout, and a tool table for scripts.
+- Shared TUI runtime (`lib/tui.sh`) with one palette, key map and terminal
+  lifecycle for every tool; `check-theme.sh` guards against copies.
+- The `agents` tool: catalog of CLI coding agents, install/open, uninstall,
+  clear cache, disk-usage column and sizes in the details pane.
+- macOS/Linux portability: bash 3.2 floor, LF checkout, executable entries.
+- Launching a tool from the TUI returns to the toolbox instead of replacing it.
+
+[Unreleased]: https://github.com/i-oms/cli/compare/v1.1...HEAD
+[1.1]: https://github.com/i-oms/cli/releases/tag/v1.1

@@ -1,196 +1,217 @@
 # CLI Toolbox
 
-A home for small terminal tools, with one entry point. Each tool is a
-self-contained folder: its script, config and data live together, so adding,
-removing or copying a tool never touches the dispatcher.
+One command for a growing set of terminal tools. Every tool is a folder you can
+copy in or out; the dispatcher finds it, lists it, and opens it. The interactive
+screens share one look — same palette, keys, overlays and terminal handling.
 
 ```
-cli.sh                     entry point (TUI + list + dispatch)
-bootstrap.sh               paste-and-run installer (fetch + add the command)
-check-theme.sh             guard: the theme stays shared, never copied
-lib/tui.sh                 the TUI runtime (theme, settings, input, boxes)
-PLAN.md                    project-wide plan and verification log
-DESIGN.md                  shared theme + UI rules for every tool
-AGENTS.md                  working instructions for AI agents
-tools/
-  agents/                  one tool module
-    tool.conf              name, description, entry file
-    run.sh                 the tool (Agent Launcher TUI)
-    agents.conf            its catalog
-    PLAN.md                its work plan / design notes
+v1.1 · MIT licensed · Bash 3.2+ · no build step, no package manager
 ```
 
-## Requirements
+## What you get
 
-Bash only — no build step, package manager or runtime. It runs the same on:
+- **`toolbox`** — one command, from any directory: a picker for your tools,
+  plus `list`, `help`, `version`, `install`, `uninstall` and `update`.
+- **A tool table for scripts** — `toolbox list` works without a terminal.
+- **One visual language** — header, tabs, details pane, search, settings and
+  help overlays, compact mode on small terminals, mouse support.
+- **Tools stay portable** — copy `tools/<name>/` out and it still runs on its
+  own; nothing is registered centrally.
+- **The `agents` tool** — a catalog of CLI coding agents you can install, open,
+  uninstall and clear the cache of, with disk usage shown per agent.
 
-| Platform | Shell |
-| --- | --- |
-| Windows | Git Bash |
-| macOS | the stock `/bin/bash` 3.2 (no Homebrew bash needed) |
-| Linux | bash 4/5 |
+## Quick start
 
-Scripts are stored LF-only (`.gitattributes`) and should carry the executable
-bit. If a fresh clone loses it, `bash cli.sh` works identically.
-
-## Use
-
-```sh
-./cli.sh              # interactive toolbox (usage + table if not a TTY)
-./cli.sh list         # just the tool table
-./cli.sh agents       # run the agents tool
-./cli.sh agents --list
-./cli.sh version      # toolbox version (plus the git tag, when it has one)
-```
-
-Arguments after the tool name are passed straight through, and the tool's exit
-status becomes the dispatcher's exit status. In the interactive toolbox:
-`↑↓` move, `Enter` run, `/` search, `s` settings, `?` help, `q` quit; mouse
-click selects and a second click runs.
-
-Launching a tool from the toolbox gives it the real screen and then brings you
-back: its output stays readable, `Press Enter` returns to the toolbox with a
-refreshed list and a toast showing how the tool exited. `./cli.sh <tool>` still
-replaces the process, so scripts and pipelines see the tool's own output and
-exit status.
-
-## Install with one command
-
-No manual clone, one paste:
+One command, nothing to clone by hand:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash
 ```
 
-Or read it first (recommended for anything you pipe into a shell):
+Anything you pipe into a shell is worth reading first:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh
 less bootstrap.sh && bash bootstrap.sh
 ```
 
-It keeps the toolbox in `~/.local/share/cli-toolbox` and uses
-`git clone --depth 1`, so `toolbox update` keeps working. Without git it
-falls back to the release archive and says that this copy updates by
-downloading again. Then `toolbox` works from any directory:
+Already have a copy? Run the installer from inside it:
 
 ```sh
-toolbox                    # the TUI
-toolbox agents --list
-toolbox update
+./cli.sh install
 ```
 
-Options: `--dir DIR` (where the toolbox lives), `--name NAME`, `--bin DIR`,
-`--ref REF` (pin a branch or tag, e.g. `v1.1`), `--no-install` (fetch only).
-They can be set once too: `TOOLBOX_DIR=… bash bootstrap.sh`.
-On Windows paste the line into **Git Bash**: `curl | bash` needs a bash, which
-PowerShell and `cmd` do not provide. The equivalent without the script:
+Either way you end up with a `toolbox` command on your `PATH`:
 
 ```sh
-git clone --depth 1 https://github.com/i-oms/cli.git "$HOME/.local/share/cli-toolbox" && "$HOME/.local/share/cli-toolbox/cli.sh" install
+toolbox version
+toolbox
 ```
 
-## Install from a checkout
+Bootstrap options: `--dir DIR` (where the toolbox lives, default
+`~/.local/share/cli-toolbox`), `--ref REF` (branch or tag), `--name NAME`,
+`--bin DIR` and `--no-install` (fetch without adding a command).
+`./cli.sh install` takes just `--name` and `--bin`. If no directory on your
+`PATH` is writable, the installer prints the exact `export PATH=…` line to add.
 
-One command, from anywhere in the toolbox folder:
+## Requirements
+
+| Platform | Shell |
+| --- | --- |
+| Windows | **Git Bash** (not `cmd` or PowerShell — they have no bash or pty) |
+| macOS | the stock `/bin/bash` 3.2, no Homebrew needed |
+| Linux | bash 4 or 5 |
+
+- **bash 3.2 or newer.** The code avoids everything newer, so the macOS
+  built-in shell works.
+- **Optional: git** — only for `toolbox update`. Without it the toolbox runs
+  normally and installs from the release archive instead.
+- **Optional: curl + tar** — only for the one-command bootstrap when git is
+  absent.
+- **Optional: node + npm** — only if you use the `agents` tool to install
+  coding agents. The toolbox itself never needs Node.
+
+There is no build step, no runtime, and no package manager. The whole
+installation is a folder plus one small launcher command.
+
+## Use
 
 ```sh
-./cli.sh install            # adds `toolbox` to a directory on PATH
+toolbox                     # interactive toolbox (the default)
+toolbox list                # the tool table, no TUI
+toolbox agents              # run a tool
+toolbox agents --list       # pass arguments straight through
+toolbox help                # usage
+toolbox version             # v1.1 (v1.1) when installed from git
 ```
 
-It writes a 3-line launcher shim — not a symlink, so it works on Windows
-without extra privileges — to the first writable directory already on `PATH`
-(`~/.local/bin`, `~/bin`, then `/usr/local/bin`). After that:
+Arguments after a tool name go to that tool unchanged, and its exit status
+becomes `toolbox`'s exit status, so tools compose in scripts. An unknown tool
+name prints the table and exits `2`.
 
-```sh
-toolbox                    # the TUI from any directory
-toolbox agents --list
-toolbox update
-```
+In the interactive toolbox:
 
-Options: `--name NAME` (default `toolbox`) and `--bin DIR` (force the
-directory). If no candidate directory is on `PATH`, the command tells you the
-exact `export PATH=…` line to add. `./cli.sh uninstall` removes the shim, and
-refuses to delete a file it did not write. A hand-made symlink to `cli.sh`
-works too: the dispatcher resolves its own real path.
+| Key | Action |
+| --- | --- |
+| `↑` `↓` / `j` `k` | move |
+| `PgUp` `PgDn` | jump a page |
+| `Home` `End` / `g` `G` | first / last |
+| `Enter` / `o` | run the selected tool |
+| `/` | search (Enter keeps the query, Esc clears) |
+| `s` | settings |
+| `r` | rescan `tools/` |
+| `?` | help |
+| `q` / `Ctrl-C` | quit |
+
+Mouse: click a row to select, click it again to run, wheel to scroll. Running a
+tool from the toolbox gives it the real screen; when it exits, `Press Enter`
+brings you back to a refreshed list. Below 64×16 the UI switches to a compact
+one-line-per-tool layout, and below 40×8 it says the terminal is too small
+instead of drawing something broken.
 
 ## Update
 
 ```sh
-./cli.sh update --check    # is there a newer release?
-./cli.sh update            # fast-forward to it
-./cli.sh update v1.2.0     # or to a specific tag
+toolbox update --check       # any newer release?
+toolbox update               # fast-forward to it
+toolbox update v1.1          # or to a specific tag
 ```
 
-`update` fetches `origin` (tags included) and fast-forwards only when no
+`update` fetches `origin` including tags and fast-forwards **only** when no
 tracked file has local changes and no local commits diverge — a half-finished
-edit is never overwritten, and ignored state like `settings.conf` never blocks
-it. `--check` reports only and exits 1 when an update is available, which makes
-it usable in a script:
+edit is never overwritten, and local state such as `settings.conf` never blocks
+it. `--check` changes nothing and exits `1` when an update is available, which
+makes it scriptable:
 
 ```sh
-./cli.sh update --check >/dev/null && echo "up to date"
+toolbox update --check >/dev/null && echo "up to date"
 ```
 
-This needs `git` and a real checkout; a folder copied without `.git` reports
-that plainly and everything else keeps working. Restart the toolbox after an
-update.
+It needs `git` and a real checkout. A copy without `.git` (for example one
+fetched from the release archive) says so plainly and offers no update; install
+again with the bootstrap or a clone to get updates. Restart the toolbox after
+updating. See [CHANGELOG.md](CHANGELOG.md) for what changed between versions.
 
-## Add a tool
-
-1. Create `tools/<name>/` (the folder name is the command name).
-
-2. Add `tools/<name>/tool.conf`:
-
-   ```ini
-   name=My Tool
-   desc=One line shown in the tool table
-   entry=run.sh
-   ```
-
-3. Add the entry script and make it executable:
-
-   ```sh
-   #!/usr/bin/env bash
-   echo "hello from my tool: $*"
-   ```
-
-   ```sh
-   chmod +x tools/<name>/run.sh
-   ```
-
-4. `./cli.sh list` — the tool appears immediately. No registration file to edit.
-
-The entry can be any executable: bash, Python with a shebang, a compiled binary.
-If it is not marked executable but ends in `.sh`, the dispatcher runs it with
-bash.
-
-If the tool has a TUI, source the shared runtime instead of copying theme
-functions into it — resolve the path from the script, never from `$PWD`:
+## Uninstall
 
 ```sh
-TUI_LIB="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../../lib/tui.sh"
-[[ -r $TUI_LIB ]] && . "$TUI_LIB"
-TUI_TITLE="My Tool"          # wordmark; set before detect_colors
+./cli.sh uninstall                  # from the checkout
+~/.local/share/cli-toolbox/cli.sh uninstall   # a bootstrap install
 ```
 
-That gives the palette, accent variants, text helpers, settings contract,
-overlay box, key decoder and terminal lifecycle. `./check-theme.sh` fails if an
-entry script defines one of those functions itself.
+That removes only the launcher command — it refuses to delete a file it did not
+write — and leaves the toolbox folder and your settings untouched. Delete the
+folder yourself when you are done with it.
 
-Bash tools must stay compatible with macOS's stock bash 3.2: no `${var,,}` /
-`${var^^}`, `declare -A`, `mapfile`, `${arr[-1]}` or fractional `read -t`.
-See [AGENTS.md](AGENTS.md) rule 2. TUI code is never copied between tools —
-source `lib/tui.sh` (rule 3).
+## Configuration
 
-## Conventions
+Press `s` in any screen to change the look; the choice is saved and reused.
 
-- `list`, `ls`, `help`, `-h`, `--help`, `install`, `uninstall`, `update`,
-  `version`, `-v`, `--version` are reserved and cannot be tool names.
-- Keep each tool's config inside its own folder (`agents.conf` for the agents
-  tool) so modules stay portable.
-- Per-user state such as `settings.conf` is git-ignored.
-- Every tool's TUI follows [DESIGN.md](DESIGN.md) by sourcing `lib/tui.sh`;
-  copying its functions into a tool is a bug, not a shortcut.
-- `agents` tool notes: [tools/agents/PLAN.md](tools/agents/PLAN.md)
-- Working on this repo with an AI agent? Start at [AGENTS.md](AGENTS.md).
+| Setting | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `accent` | `blue` `violet` `cyan` `green` | `blue` | accent colour, gradient, selection tint |
+| `colors` | `auto` `truecolor` `256` `16` | `auto` | colour depth; `16` emits only basic colours |
+| `layout` | `auto` `comfortable` `compact` | `auto` | `auto` goes compact below 64×16 |
+
+Preferences live in `settings.conf` next to the entry script (the repo root for
+the dispatcher) and are git-ignored. Invalid values are ignored on load, so a
+damaged file cannot break startup. Tool state stays inside each tool's folder.
+
+## Tools
+
+### `agents` — install and open CLI coding agents
+
+```sh
+toolbox agents              # open the agent launcher
+toolbox agents --list       # plain table: agent, category, state, disk usage
+toolbox agents --help
+```
+
+The catalog is `tools/agents/agents.conf` (id, display name, category, npm
+package, binary, description, auth note) — `free` or `paid`. Inside the TUI:
+`i` installs, `o`/`Enter` opens, `u` uninstalls, `c` clears the agent's cache
+directories, `r` re-detects what is installed. Sizes come from the agent's
+package directory and its cache; credentials and settings are never touched.
+
+## Troubleshooting
+
+**`toolbox: command not found`** — the installer's directory is not on `PATH`;
+run `./cli.sh install` again and add the printed line to your shell profile
+(`~/.bashrc`, or `~/.bash_profile` on macOS).
+
+**`update` refuses to run** — it says why: no `.git` (archive install), tracked
+files modified (commit or stash), or local commits diverging from the remote
+(push them first). Nothing is overwritten either way.
+
+**`list` says "No tools yet"** — the folder is incomplete: `tools/<name>/` and
+`lib/tui.sh` must sit next to `cli.sh`. A single copied `cli.sh` is not an
+installation.
+
+**The agents tool cannot install an agent** — it shells out to `npm`, so Node
+and npm must be installed and on `PATH`. Auth notes for paid agents are printed
+by the tool.
+
+**The screen looks broken** — use a real terminal (Windows Terminal, Git Bash,
+iTerm, a modern Linux terminal) at 64×16 or larger. Below 40×8 the UI only
+prints a notice.
+
+## Contributing
+
+Bug reports, tools and improvements are welcome: [CONTRIBUTING.md](CONTRIBUTING.md)
+covers the rules (plan first, no dependencies, bash 3.2, one shared UI
+runtime), how to add a tool, and how to verify a change. Design decisions live
+in [DESIGN.md](DESIGN.md); project status in [PLAN.md](PLAN.md).
+
+## License
+
+[MIT](LICENSE) © 2026 Sharafas OM. Use it, change it, ship it.
+
+## Layout
+
+```
+cli.sh               entry point: picker, table, dispatch, install, update
+bootstrap.sh         one-command installer (fetch, then cli.sh install)
+lib/tui.sh           shared TUI runtime: palette, helpers, keys, terminal
+tools/<name>/        one folder per tool: tool.conf, entry script, its config
+settings.conf        your UI preferences (git-ignored, created on first change)
+```

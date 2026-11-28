@@ -37,6 +37,66 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | 10 | Enter does nothing in both TUIs when the terminal sends LF | done |
 | 11 | Single-command install + argument-based update (`install`/`uninstall`/`update`/`version`) | done |
 | 12 | `bootstrap.sh`: paste-and-run install with no manual clone | done |
+| 13 | README as a user guide + the open-source essentials (LICENSE, CONTRIBUTING, CHANGELOG) | done |
+
+## Task 13 — README as a user guide + open-source essentials (done)
+
+**Request** Keep the README to real use-case information (install, update, use)
+and add the files an open-source project is expected to ship.
+
+**Research** opensource.guide *Starting an Open Source Project* lists exactly
+four must-haves — license, README, contributing guidelines, code of conduct —
+and notes the license is what makes a repository open source at all
+(unlicensed code is "all rights reserved"). OSS best-practice guides add a
+changelog/release notes once versions exist, and say the README must answer
+what it does, who it is for, requirements, install, and usage.
+
+**Decision** README becomes the user-facing front door; development rules move
+to `CONTRIBUTING.md`, which points at `AGENTS.md` / `DESIGN.md` instead of
+restating them (restating would drift). Add `LICENSE` (MIT) because an
+unlicensed repo is not open source, and `CHANGELOG.md` because `update` makes
+version history user-visible. A code of conduct is boilerplate the maintainer
+must own; it is not added silently — noted as a next step instead.
+
+**Steps**
+1. `LICENSE` (MIT, copyright the repo author), `CONTRIBUTING.md`,
+   `CHANGELOG.md` (Keep a Changelog, matching the `v1.1` tag).
+2. Rewrite `README.md`: what it is, quick start, requirements, usage, update,
+   uninstall, configuration, agents tool, troubleshooting, contributing,
+   license, layout.
+3. `AGENTS.md` §3 map gains the three files; no invariant changes.
+4. Verify: every relative link resolves, commands quoted in the README are the
+   real ones, license/year/author correct, `check-theme.sh` and `bash -n`
+   unaffected.
+
+**Result** `README.md` is now organised by use case — what it is, quick start,
+requirements, use (commands, exit codes, key map, mouse, small terminals),
+update, uninstall, configuration, the agents tool, troubleshooting, then
+contributing/license/layout. Development material (add a tool, conventions,
+reserved names, verification) lives in `CONTRIBUTING.md`, which points at
+`AGENTS.md` and `DESIGN.md` as the authority rather than copying their rules.
+New files: `LICENSE` (MIT, © 2026 Sharafas OM), `CHANGELOG.md` (Keep a
+Changelog, `v1.1` entry matching the tag, bootstrap under Unreleased),
+`CONTRIBUTING.md`. `AGENTS.md` companion list and §3 map name all three.
+
+**Verification**
+- Every relative Markdown link in README/CONTRIBUTING/CHANGELOG resolves
+  (checked mechanically); external links are HTTPS only.
+- Commands quoted in the README exist with the flags shown: `install`
+  takes `--name`/`--bin` (no `--dir` — corrected after a first draft wrongly
+  claimed one), the agents TUI really binds `i`/`u`/`c`/`r`/`o`, `update`
+  takes `[TAG]`/`--check`, `uninstall` takes `--name`/`--bin`.
+- Claim audit against the code: compact below 64×16, notice below 40×8,
+  unknown tool exits 2, `--check` exits 1 when behind, sizes come from the
+  package dir plus cache dirs, `settings.conf` is git-ignored.
+- `bash -n cli.sh`/`bootstrap.sh`, `./check-theme.sh` ok, `./cli.sh version`,
+  `./cli.sh list` unchanged.
+
+**Known limitations**
+- A code of conduct is still missing: it is boilerplate only the maintainer
+  should adopt, so it was not added silently. Recommended next.
+- Markdown rendering itself was not viewed (no browser check requested);
+  tables and fenced blocks are conventional syntax.
 
 ## Task 12 — Paste-and-run bootstrap (done)
 
@@ -456,10 +516,10 @@ still be checked once in Windows Terminal or Git Bash.
 
 ## Next step
 
-Push the release tag (`git push origin v1.1`) — it exists only locally — then
-commit `bootstrap.sh` + the README/AGENTS edits so `curl …/bootstrap.sh | bash`
-works against `main`. After that, run the one-liner on a real machine and use
-`toolbox` from an unrelated directory.
+Commit the docs work (README, AGENTS, PLAN, LICENSE, CONTRIBUTING, CHANGELOG)
+and push the release tag (`git push origin v1.1`) — it still exists only
+locally. Then optionally add `CODE_OF_CONDUCT.md` and `.github/ISSUE_TEMPLATE/`
+to complete the GitHub community set, and run the one-liner on a real machine.
 
 Then run `./cli.sh` in Windows Terminal or Git Bash: confirm mouse select/run,
 wheel, gradient, alt-screen restore, and that launching a tool then exiting it
