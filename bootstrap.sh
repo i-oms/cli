@@ -233,6 +233,8 @@ else
   [[ -n $src ]] || { err "the downloaded archive does not contain cli.sh"; exit 1; }
 
   mkdir -p -- "$DIR" && cp -R "${src}." "$DIR/" || { err "cannot copy into $DIR"; exit 1; }
+  # A tarball has no .git, so prove it came from a release for `cli.sh install`.
+  printf '%s\n' "$REF" >"$DIR/.toolbox-release" 2>/dev/null
   say "  note: this copy has no .git, so 'update' needs a fresh download"
 fi
 

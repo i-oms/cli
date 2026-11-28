@@ -265,11 +265,34 @@ parse_install_args() { # sets NAME and BIN; 0 ok, 1 error
   return 0
 }
 
+# A release is mandatory: install must refuse when nothing is tagged. A git
+# checkout proves it with a local vX.Y.Z tag; a copied/tarball folder carries a
+# `.toolbox-release` marker written by bootstrap's no-git path (it fetched a tag).
+# Prints the tag and returns 0, or returns 1 when this is not a released copy.
+require_release() {
+  local t m="$ROOT/.toolbox-release"
+  if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    t=$(latest_tag) || return 1
+    printf '%s' "$t"; return 0
+  fi
+  [[ -r $m ]] || return 1
+  t=""
+  { IFS= read -r t || true; } <"$m"
+  t=${t%$'\r'}
+  [[ $t =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || return 1
+  printf '%s' "$t"
+}
+
 cmd_install() {
   local NAME BIN
   if [[ ${1:-} == help || ${1:-} == -h || ${1:-} == --help ]]; then
     printf 'Usage: ./cli.sh install [--name NAME] [--bin DIR]\n'
     return 0
+  fi
+  if ! require_release >/dev/null; then
+    printf 'cli: no release found — this copy has no version tag (vX.Y.Z)\n' >&2
+    printf 'cli: tag a release (git tag vX.Y.Z) and push it, then install from it.\n' >&2
+    return 1
   fi
   parse_install_args "$@" || return 2
   BIN=${BIN:-$(installed_bindir "$NAME" || pick_bindir)}

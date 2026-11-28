@@ -41,6 +41,11 @@ Already have a copy? Run the installer from inside it:
 ./cli.sh install
 ```
 
+Installing requires a released version: a git checkout must carry a `vX.Y.Z`
+tag, and a copied/tarball folder must carry the `.toolbox-release` marker the
+no-git bootstrap writes. With no release, `install` stops with a
+`no release found` error and writes nothing.
+
 Either way you end up with a `toolbox` command on your `PATH`:
 
 ```sh

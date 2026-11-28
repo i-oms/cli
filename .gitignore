@@ -1,6 +1,9 @@
 # Local UI preferences written by the launcher's settings screen
 settings.conf
 
+# Release marker written by bootstrap's no-git path (proves a tagged copy)
+.toolbox-release
+
 # Verification scratch space and rendered terminal frames
 .tui-test/
 *.bin

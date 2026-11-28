@@ -33,6 +33,9 @@ Notable user-facing changes. Format follows
   explicit branch or tag.
 - `toolbox update` follows the newest version tag by default (or a given
   `REF`); with no version tag on the remote it stops and says so.
+- `cli.sh install` now requires a release too: it refuses with a
+  `no release found` error when the checkout has no `vX.Y.Z` tag (a copied or
+  archive install proves it with the `.toolbox-release` marker bootstrap writes).
 
 ### Fixed
 

@@ -43,6 +43,69 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | 16 | Open-source community set: `CODE_OF_CONDUCT.md` + `.github/ISSUE_TEMPLATE/` | done |
 | 17 | Install and update target the latest version tag; abort when none is tagged | done |
 | 18 | Release workflow on tag push; strict `vX.Y.Z` tag format; `VERSION` 1.1.0 | done |
+| 19 | `cli.sh install` refuses when no `vX.Y.Z` release tag exists | done |
+
+## Task 19 — `cli.sh install` requires a released `vX.Y.Z` tag (done)
+
+**Request** No tag is released yet, but `./cli.sh install` still succeeds. If no
+release tag exists, nothing may be installed — fail with a "no release found"
+error. Applies to **every** install path.
+
+**Root cause** `bootstrap.sh` already aborts without a `vX.Y.Z` tag
+(`latest_tag_remote`), but `cmd_install` in `cli.sh` only writes the launcher
+shim and never checks for a release. Installing directly from a clone (or any
+folder with no tag) therefore bypassed the release requirement.
+
+**Scope / decisions**
+
+1. New helper `require_release` in `cli.sh`: resolves the checkout's release tag
+   and returns non-zero when there is none. A git checkout must carry a `vX.Y.Z`
+   tag (`latest_tag`); a non-git copy must carry a `.toolbox-release` marker
+   (written by `bootstrap.sh`'s no-git tarball path, which fetched a tag).
+2. `cmd_install` calls it first (after `--help`); on failure it prints a
+   "no release found" error + hint and returns 1. No shim is written.
+3. `bootstrap.sh` no-git path writes `$DIR/.toolbox-release` with the resolved
+   tag so the copied folder can prove it came from a release. The git clone path
+   already has the real tag, so it needs no marker.
+4. `uninstall`, `update`, the TUIs and all non-install commands are untouched.
+
+**Steps**
+
+1. `cli.sh`: add `require_release`, call it at the top of `cmd_install`.
+2. `bootstrap.sh`: write the marker in the no-git branch.
+3. Docs: AGENTS §4 install row, README install/troubleshooting, CHANGELOG.
+4. Verify: git clone with no tag → install fails (1); with a `vX.Y.Z` tag →
+   succeeds; no-git folder with/without marker; bootstrap no-git writes marker;
+   `bash -n`, `check-theme.sh`, list commands, portability greps.
+
+**Result** `cli.sh` gained `require_release`: a git checkout must carry a local
+`vX.Y.Z` tag (`latest_tag`); any other copy must carry a `.toolbox-release`
+marker whose first line is a `vX.Y.Z` tag. `cmd_install` calls it right after
+`--help` and, on failure, prints `no release found …` plus a tagging hint and
+returns 1 without writing a shim. `bootstrap.sh`'s no-git tarball branch now
+writes `$DIR/.toolbox-release` with the resolved tag so that copy can prove it
+came from a release; the git clone path already has the real tag. `.gitignore`
+ignores the marker. AGENTS §4 (install row + Install/update paragraph), README
+(install section) and CHANGELOG document the rule.
+
+**Verification**
+
+- `bash -n` clean for `cli.sh`, `bootstrap.sh`, `lib/tui.sh`,
+  `tools/agents/run.sh`; `./check-theme.sh` → ok (26 shared functions, 2
+  entries); `./cli.sh list`, `./cli.sh agents --list` unchanged.
+- Install gate, five cases: this repo (only the non-strict `v1.1` tag) → fails
+  rc 1; scratch git repo with no tag → fails rc 1; scratch git repo tagged
+  `v1.2.0` → installs rc 0; no-git copy with no marker → fails rc 1; no-git copy
+  with `.toolbox-release` = `v1.2.0` → installs rc 0.
+- Portability grep (bash-4 constructs) prints nothing; no CRLF in `cli.sh`,
+  `bootstrap.sh`, `.gitattributes`.
+
+**Known limitations**
+
+- `latest_tag` reads local tags; a checkout must have fetched the tag (the
+  bootstrap tag clone does). A copied folder with a hand-written marker is
+  trusted — the marker is not a cryptographic proof.
+- Stock macOS bash 3.2 and a live `curl | bash` run remain unverified here.
 
 ## Task 18 — Tag-push release workflow + strict `vX.Y.Z` tags (done)
 

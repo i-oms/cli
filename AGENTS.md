@@ -192,7 +192,7 @@ cli/
 | `./cli.sh list` / `ls` | tool table only | 0 |
 | `./cli.sh help` / `-h` / `--help` | usage only | 0 |
 | `./cli.sh <tool> [args…]` | runs that tool, passing all args through | tool's status |
-| `./cli.sh install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH` | 0 / 1 |
+| `./cli.sh install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH`; refuses when no `vX.Y.Z` release tag exists | 0 / 1 |
 | `./cli.sh uninstall [--name N] [--bin DIR]` | removes only a shim this script wrote (found on `PATH` first) | 0 / 1 |
 | `./cli.sh update [REF] [--check]` | fetches and fast-forwards to the newest version tag (or `REF`) | 0, 1 if update available (`--check`) or on failure |
 | `./cli.sh version` / `-v` / `--version` | prints `VERSION` plus git describe | 0 |
@@ -248,6 +248,12 @@ branch or tag. Without git, the tag list comes from the GitHub tags API (curl
 is already required on that path); a non-GitHub `TOOLBOX_REPO` with no git
 cannot list tags and aborts. Re-running it on an existing folder only re-links
 the command. Its usage text is a heredoc — a piped script has no `$0` to `sed`.
+
+`cli.sh install` itself also requires a release: `require_release` resolves the
+checkout's `vX.Y.Z` tag (a git checkout via `latest_tag`; a copied/tarball
+folder via the `.toolbox-release` marker bootstrap's no-git path writes) and
+refuses with a "no release found" error when there is none. So a plain clone
+with no tag cannot be installed until a release is tagged.
 
 `install` writes a 3-line shim whose last line is
 `TOOLBOX_SHIM="$0" exec <cli.sh> "$@"` (default command
