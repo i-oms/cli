@@ -249,6 +249,27 @@ id | display name | category | npm package | binary | description | auth note
   `TOOLS` array inside `run.sh` is used. The two lists are currently identical;
   edits normally go to `agents.conf`, but keep the fallback in mind.
 
+**Disk usage.** The list shows a right-aligned total footprint (`1.2M`, `-`
+when not installed) once the pane is wide enough (full layout `lw >= 46`,
+compact `cols >= 76`); the details pane always shows the package/cache split.
+The plain `--list` table has a `SIZE` column too.
+
+- **Size** = the installed package directory (`npm root -g`/<pkg>, or the pipx
+  venv for aider) plus the cache dirs below. Measured with `du -sk` once per
+  refresh into `SIZE_KB`/`CACHE_KB`/`CACHE_DIRS`; rendering only reads those
+  arrays, so the fork-free rule still holds. Only installed agents are
+  measured.
+- **"Cache" means regenerable data only**, derived from the agent's binary and
+  package: `~/.<bin>/{cache,Cache,tmp,log,logs,statsig}`, `~/.cache/<bin>`,
+  `~/.cache/<pkg>`, `~/.local/share/<bin>/{cache,log}`. Credentials, settings,
+  session history and project data are never counted and never deleted —
+  `~/.claude` itself is not a target, only e.g. `~/.claude/statsig`.
+- `u` runs `npm uninstall -g <pkg>` (`pipx uninstall aider-chat` for aider); `c`
+  removes only the measured dirs, each guarded by `safe_cache_dir`: exists, a
+  directory, under `$HOME/`, at least two levels deep, and not a shared root
+  (`~/.cache`, `~/.config`, `~/.local`, `~/.local/share`, `~/.local/state`,
+  `~/.npm`). Both restore the terminal, print what will change and require `y`.
+
 **Settings (`settings.conf`)** — `key=value` lines, written only when changed
 from the settings overlay. Invalid values are ignored on load, so a corrupt
 file cannot crash startup.
@@ -285,6 +306,8 @@ file cannot crash startup.
 | `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filter tabs |
 | `Enter`, `o` | open selected (install first if missing) |
 | `i` | install selected |
+| `u` | uninstall selected (confirms outside the TUI) |
+| `c` | clear the selected agent's cache (confirms outside the TUI) |
 | `r` | re-detect installed state |
 | `/` | search (typing edits the query, Enter keeps it, Esc clears) |
 | `s` | settings overlay |

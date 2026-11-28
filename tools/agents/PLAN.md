@@ -38,8 +38,74 @@ current directory.
 | 5 | Codify the shared TUI design system (`DESIGN.md`) | done |
 | 6 | macOS / Linux portability (bash 3.2 floor) | done |
 | 7 | Share the TUI runtime with the dispatcher (`lib/tui.sh`) | done |
+| 8 | Disk usage per agent: size column, uninstall (`u`), clear cache (`c`) | done |
 
 ---
+
+## Task 8 — Disk usage, uninstall, clear cache (done)
+
+**Request** Today the tool only installs and launches. The user wants uninstall,
+a clear-cache action, and cache/size numbers visible in the agent listing.
+
+**Decisions**
+- **"Cache" is defined narrowly and safely**: only regenerable subdirectories —
+  `~/.<bin>/{cache,Cache,tmp,log,logs,statsig}`, `~/.cache/<bin>`,
+  `~/.cache/<pkg>`, `~/.local/share/<bin>/cache|log`. Never credentials,
+  settings, session history or project data (so `~/.claude` itself is never a
+  target, only e.g. `~/.claude/statsig`). Nothing is hard-coded in the catalog,
+  so **no config-schema change** — the list is derived from the agent's binary
+  and package, and only existing directories count.
+- **Size** = installed package directory (`npm root -g`/<pkg>, or the pipx venv
+  for aider) **plus** those cache dirs, measured with `du -sk` once per refresh
+  and cached in arrays (`SIZE_KB`, `CACHE_KB`, `CACHE_DIRS`). Rendering stays
+  fork-free: the frame only reads the arrays.
+- **Listing** gains a 7-cell right-aligned human size (`1.2M`, `512K`, `-`),
+  only when the pane is wide enough (full layout `lw >= 46`, compact
+  `cols >= 76`); below that the name column keeps its width and the number moves
+  to the details pane only. Details show the breakdown and the cache paths.
+- **Destructive actions confirm outside the TUI**: `u` and `c` restore the
+  terminal, print exactly what will be removed, and require `y`.
+- `u` runs `npm uninstall -g <pkg>` (or `pipx uninstall aider-chat`), then
+  re-detects and re-measures. `c` deletes only the measured cache dirs, guarding
+  each with: non-empty, exists, a directory, under `$HOME/`, not `$HOME` and not
+  a shared root (`~/.cache`, `~/.config`, `~/.local/share`, `~/.npm`).
+
+**Plan**
+1. Measure helpers + arrays in `run.sh` (`measure_sizes`, `human_kb`,
+   `agent_cache_dirs`, `pkg_dir`).
+2. Size column in `list_row` (width math) and compact row; details breakdown.
+3. `do_uninstall` / `do_clear_cache` with confirmation.
+4. Keys `u` / `c` in `handle_ev`, help overlay, footer hint in details.
+5. Plain `--list` gains the same SIZE column.
+6. Docs: `AGENTS.md` §5 (keys, cache definition), `DESIGN.md` key map.
+7. Sweep frames 40–200 cols, verify no overflow and no fork in render.
+
+**Result** `run.sh` gained `measure_sizes`/`pkg_dir`/`agent_cache_dirs`/`dir_kb`/
+`human_kb`/`footprint_kb`, `safe_cache_dir`, `confirm_yes`, `do_uninstall` and
+`do_clear_cache`. The list gains a 7-cell size column (with the name column
+shrunk by 8, only when the pane can afford it), the details pane gains `size`
+and `cache` rows plus a `u uninstall · c clear cache` hint, keys `u`/`c` are
+wired, help lists them, and `--list` prints a `SIZE` column. No catalog or
+settings schema change: cache dirs are derived, not configured.
+
+**Verification**
+- Frames replayed at 40×8, 60×20, 72×24, 76×24, 80×24, 90×26, 100×30, 120×40,
+  160×45, 200×50: every row ≤ cols, divider on one column, no overflow (checked
+  with a code-point-accurate reader, not bytes).
+- Size column appears exactly where intended: full layout from `lw >= 46`
+  (100 cols), compact from 76 cols; below that the name keeps its width.
+- `do_clear_cache` with a real `$HOME/.cache/tui-test-demo` (296K): dir deleted,
+  `/tmp/outside-cache` skipped, toast `296K freed`.
+- `safe_cache_dir` unit checks: allows `~/.cache/<name>`, denies `$HOME`,
+  `~/.cache`, `~/.config`, `/tmp/x`, empty.
+- `do_uninstall` answered `n`: prints `cancelled — nothing removed`, toast
+  `uninstall cancelled`, no npm call.
+- `./cli.sh agents --list` shows real sizes (416.9M for opencode); `bash -n`,
+  `./check-theme.sh`, `./cli.sh list` and `agents --help` still clean.
+- Limitations: an actual uninstall (`y`) and the live TUI feel were not run —
+  no real TTY and no package was removed here. `safe_cache_dir` compares against
+  `$HOME` literally, so a path that mixes Windows (`C:/...`) and POSIX (`/c/...`)
+  forms is rejected rather than normalized — derived dirs never do.
 
 ## Task 0b — Alignment defects (done)
 

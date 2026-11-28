@@ -13,8 +13,8 @@
 #
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  filter
 #         Enter      open (installs first if needed)
-#         i install  o open      r refresh      / search
-#         ? help     s settings  q quit      PgUp PgDn
+#         i install  u uninstall  c clear cache   o open
+#         r refresh  / search    ? help  s settings  q quit  PgUp PgDn
 #  Mouse  click row = select · click again = open · wheel = scroll
 #         click a filter tab = switch
 #  Config agents.conf (catalog) · settings.conf (UI prefs, saved by s)
@@ -129,6 +129,88 @@ detect_installed() {
   done
 }
 
+# --- Disk usage -------------------------------------------------------------
+# "Cache" here means regenerable data only: subdirectories these CLIs rebuild
+# on the next run. Credentials, settings, session history and project data are
+# never listed as cache and never deleted.
+NPM_ROOT=""
+SIZE_KB=()
+CACHE_KB=()
+CACHE_DIRS=()
+SHOW_SIZE=0
+
+pkg_dir() { # package -> install dir on disk, empty when unknown
+  local pkg=$1
+  if [[ $pkg == aider-chat ]]; then
+    printf '%s' "$HOME/.local/pipx/venvs/aider-chat"; return
+  fi
+  [[ -n $NPM_ROOT ]] && printf '%s/%s' "$NPM_ROOT" "$pkg"
+}
+
+agent_cache_dirs() { # bin pkg -> newline-separated existing cache dirs
+  local bin=$1 pkg=$2 base=${2##*/} d out=""
+  for d in "$HOME/.$bin/cache" "$HOME/.$bin/Cache" "$HOME/.$bin/tmp" \
+           "$HOME/.$bin/log" "$HOME/.$bin/logs" "$HOME/.$bin/statsig" \
+           "$HOME/.cache/$bin" "$HOME/.cache/$base" \
+           "$HOME/.local/share/$bin/cache" "$HOME/.local/share/$bin/log"; do
+    [[ -d $d ]] || continue
+    case $'\n'"$out" in *$'\n'"$d"$'\n'*) continue ;; esac
+    out+="$d"$'\n'
+  done
+  printf '%s' "$out"
+}
+
+dir_kb() { # dir -> size in KB, 0 when it cannot be read
+  local out kb
+  [[ -d $1 ]] || { printf '0'; return; }
+  out=$(du -sk "$1" 2>/dev/null) || { printf '0'; return; }
+  kb=${out%%[!0-9]*}
+  printf '%s' "${kb:-0}"
+}
+
+# Sizes are measured once per refresh and read from the arrays while drawing,
+# so the render path stays fork-free.
+measure_sizes() {
+  SIZE_KB=(); CACHE_KB=(); CACHE_DIRS=()
+  NPM_ROOT=""
+  has_npm && NPM_ROOT=$(npm root -g 2>/dev/null)
+  local i=0 t id name cat pkg bin desc auth dir cdirs d kb tot
+  for t in "${TOOLS[@]}"; do
+    IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
+    if [[ ${INSTALLED[$i]:-0} == 1 ]]; then
+      dir=$(pkg_dir "$pkg"); kb=0
+      [[ -n $dir ]] && kb=$(dir_kb "$dir")
+      cdirs=$(agent_cache_dirs "$bin" "$pkg"); tot=0
+      while IFS= read -r d; do
+        [[ -n $d ]] && tot=$((tot + $(dir_kb "$d")))
+      done <<<"$cdirs"
+      SIZE_KB+=("$kb"); CACHE_KB+=("$tot"); CACHE_DIRS+=("$cdirs")
+    else
+      SIZE_KB+=(-1); CACHE_KB+=(-1); CACHE_DIRS+=("")
+    fi
+    i=$((i + 1))
+  done
+}
+
+human_kb() { # KB -> HU, right-aligned in 7 cells; -1 renders as "-"
+  local kb=$1 s
+  if (( kb < 0 )); then s="-"
+  elif (( kb < 1024 )); then s="${kb}K"
+  elif (( kb < 1048576 )); then
+    s="$((kb / 1024)).$(((kb % 1024) * 10 / 1024))M"
+  else
+    s="$((kb / 1048576)).$(((kb % 1048576) * 10 / 1048576))G"
+  fi
+  printf -v HU '%7s' "$s"
+}
+
+# Total footprint of one catalog entry (package + cache), -1 when not installed.
+footprint_kb() { # catalog index -> FK
+  local kb=${SIZE_KB[$1]:--1}
+  (( kb >= 0 )) && kb=$((kb + ${CACHE_KB[$1]:-0}))
+  FK=$kb
+}
+
 build_list() {
   F_IDX=(); F_ID=(); F_NAME=(); F_CAT=(); F_PKG=(); F_BIN=(); F_DESC=(); F_AUTH=(); F_STATUS=()
   CNT_ALL=0; CNT_FREE=0; CNT_PAID=0; CNT_INS=0; NINST=0
@@ -168,19 +250,23 @@ build_list() {
 
 # --- Rendering --------------------------------------------------------------
 LR=""
-list_row() { # index in filtered list -> LR is exactly $NAMEW+15 display cells
-  local i=$1
+list_row() { # filtered index -> LR is exactly the left pane width
+  # width: 2 + dot + space + NAMEW + space + 10 (state) [+ space + 7 (size)]
+  local i=$1 gi=${F_IDX[$1]}
   local name="${F_NAME[$i]}" cat="${F_CAT[$i]}" ins="${F_STATUS[$i]}"
   local sel=0; (( i == SEL )) && sel=1
-  local nm st status sc dotc dot
+  local nm st status sc dotc dot sz=""
   fit_to nm "$name" "$NAMEW"
   if (( ins )); then status="installed"; sc=$GR; else status="install"; sc=$DI; fi
   printf -v st '%*s' 10 "$status"
   dot="●"; dotc=$CY; [[ $cat == "paid" ]] && dotc=$A2
+  if (( SHOW_SIZE )); then footprint_kb "$gi"; human_kb "$FK"; sz=$HU; fi
   if (( sel )); then
     LR="${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${sc}${st}${R}"
+    (( SHOW_SIZE )) && LR+="${SB} ${DI}${sz}${R}"
   else
     LR="  ${dotc}${dot}${R} ${TX}${nm}${R} ${sc}${st}${R}"
+    (( SHOW_SIZE )) && LR+=" ${DI}${sz}${R}"
   fi
 }
 
@@ -221,9 +307,28 @@ build_details() {
   else
     DL+=("${DI}${lbl}${R}${YE}○ not installed${R}")
   fi
+  if [[ ${F_STATUS[$SEL]} == 1 ]]; then
+    local psz csz tsz cpath n=0 first=""
+    human_kb "${SIZE_KB[$idx]:--1}"; psz=${HU#"${HU%%[! ]*}"}
+    human_kb "${CACHE_KB[$idx]:--1}"; csz=${HU#"${HU%%[! ]*}"}
+    footprint_kb "$idx"; human_kb "$FK"; tsz=${HU#"${HU%%[! ]*}"}
+    det_field size "$tsz (pkg $psz / cache $csz)"
+    while IFS= read -r cpath; do
+      [[ -n $cpath ]] || continue
+      (( n == 0 )) && first=$cpath
+      n=$((n + 1))
+    done <<<"${CACHE_DIRS[$idx]:-}"
+    if (( n )); then
+      det_field cache "$first"
+      (( n > 1 )) && det_field "" "(+$((n - 1)) more)"
+    else
+      det_field cache "none found"
+    fi
+  fi
   DL+=("")
   if [[ ${F_STATUS[$SEL]} == 1 ]]; then
     DL+=("${GR}●${R}${TX} ready${R}  ${DI}·${R}  ${B}Enter${R}${DI} to launch${R}")
+    DL+=("${B}u${R}${TX} uninstall${R}  ${DI}·${R}  ${B}c${R}${DI} clear cache${R}")
   else
     DL+=("${YE}○${R}${TX} install${R}  ${DI}·${R}  ${B}Enter${R}${DI} to get + open${R}")
   fi
@@ -307,8 +412,11 @@ render_compact() {
   rule_to _r "$cols"; L+=("${RU}${_r}${R}")
 
   LIST_TOP=5; LIST_BOTTOM=$((rows - 2))
-  local k fi name cat ins nm st sc tier tierc dot dotc namew
-  namew=$((cols - 21)); (( namew < 8 )) && namew=8
+  local k fi name cat ins nm st sc tier tierc dot dotc namew gi sz
+  SHOW_SIZE=0
+  namew=$((cols - 21))
+  if (( cols >= 76 )); then SHOW_SIZE=1; namew=$((cols - 29)); fi
+  (( namew < 8 )) && namew=8
   for ((k = 0; k < vis; k++)); do
     fi=$((OFF + k))
     if (( fi >= COUNT )); then spaces_to _s "$cols"; L+=("$_s"); continue; fi
@@ -318,10 +426,18 @@ render_compact() {
     printf -v st '%*s' 10 "$st"
     tier="$cat"; tierc=$CY; [[ $cat == paid ]] && tierc=$A2
     dot="●"; dotc=$CY; [[ $cat == paid ]] && dotc=$A2
+    sz=""
+    if (( SHOW_SIZE )); then
+      footprint_kb "${F_IDX[$fi]}"; human_kb "$FK"; sz=" ${DI}${HU}${R}"
+    fi
     if (( fi == SEL )); then
-      L+=("${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${tierc}${tier}${R}${SB} ${sc}${st}${R}")
+      if (( SHOW_SIZE )); then
+        L+=("${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${tierc}${tier}${R}${SB} ${sc}${st}${R}${SB}${sz}${R}")
+      else
+        L+=("${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${tierc}${tier}${R}${SB} ${sc}${st}${R}")
+      fi
     else
-      L+=("  ${dotc}${dot}${R} ${TX}${nm}${R} ${tierc}${tier}${R} ${sc}${st}${R}")
+      L+=("  ${dotc}${dot}${R} ${TX}${nm}${R} ${tierc}${tier}${R} ${sc}${st}${R}${sz}")
     fi
   done
 
@@ -364,7 +480,11 @@ render() {
   (( lw < 36 )) && lw=36
   (( lw > cols - 26 )) && lw=$((cols - 26))
   local rw=$((cols - lw - 1))
+  # The size column needs 8 more cells; below that the name keeps the room and
+  # the numbers stay in the details pane only.
+  SHOW_SIZE=0
   NAMEW=$((lw - 15))
+  if (( lw >= 46 )); then SHOW_SIZE=1; NAMEW=$((lw - 23)); fi
   (( NAMEW < 10 )) && NAMEW=10
   DET_W=$((rw - 1))
 
@@ -464,6 +584,8 @@ draw_help() {
     "${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch filter tab"
     "${B}Enter${R}          open, or install then open"
     "${B}i${R}              install selected agent"
+    "${B}u${R}              uninstall selected agent"
+    "${B}c${R}              clear its cache (regenerable only)"
     "${B}o${R}              open selected agent"
     "${B}/${R}              search the catalog"
     "${B}s${R}              settings (accent, colors, layout)"
@@ -572,6 +694,7 @@ do_install() {
   toast "refreshing…" "$YE"
   render
   detect_installed
+  measure_sizes
   build_list
   if (( ok )); then toast "$name installed — press Enter to launch" "$GR"
   else toast "install of $name failed" "$RE"; fi
@@ -596,6 +719,112 @@ do_open() {
   read -r _ || true
   init_term
   toast "$name closed" "$MU"
+}
+
+confirm_yes() { # prompt -> 0 when the user answered yes
+  local a
+  printf '%s' "$1"
+  read -r a || { printf '\n'; return 1; }
+  printf '\n'
+  [[ $a == [yY]* ]]
+}
+
+safe_cache_dir() { # 0 when this path is a per-agent cache dir we may delete
+  local d=$1 rel
+  [[ -n $d && -d $d ]] || return 1
+  [[ $d == "$HOME"/* ]] || return 1
+  rel=${d#"$HOME"/}
+  case $rel in
+    .cache | .config | .local | .local/share | .local/state | .npm | "") return 1 ;;
+  esac
+  # At least two levels below $HOME: .foo/cache or .cache/foo, never a root.
+  [[ $rel == */* ]] || return 1
+  return 0
+}
+
+do_uninstall() {
+  local idx=$1
+  local id name cat pkg bin desc auth
+  IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
+  if [[ ${INSTALLED[$idx]:-0} != 1 ]]; then
+    toast "$name is not installed" "$YE"; return
+  fi
+  restore_term; printf '\n\n'
+  printf '  %sUninstall %s%s\n' "$B" "$name" "$R"
+  printf '  %s\n\n' "──────────────────────────────────────────────"
+  printf '  package : %s\n' "$pkg"
+  printf '  removes : the CLI only — cache and config are kept\n\n'
+  local ok=0
+  if confirm_yes "  Remove $name? [y/N] "; then
+    if [[ $id == aider ]]; then
+      has_pipx && pipx uninstall aider-chat && ok=1
+    elif has_npm; then
+      npm uninstall -g "$pkg" && ok=1
+      if (( !ok )); then
+        printf '\n  npm could not write globally — retrying with sudo...\n'
+        sudo npm uninstall -g "$pkg" && ok=1
+      fi
+    fi
+    printf '\n'
+    if (( ok )); then printf '  %s✔ %s uninstalled.%s\n' "$GR" "$name" "$R"
+    else printf '  %s✖ Uninstall failed.%s Check npm / permissions and try again.\n' "$RE" "$R"; fi
+  else
+    printf '  cancelled — nothing removed.\n'
+  fi
+  printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
+  read -r _ || true
+  init_term
+  toast "refreshing…" "$YE"
+  render
+  detect_installed; measure_sizes; build_list
+  if (( ok )); then toast "$name uninstalled" "$GR"; else toast "uninstall cancelled" "$MU"; fi
+}
+
+do_clear_cache() {
+  local idx=$1
+  local id name cat pkg bin desc auth
+  IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
+  local dirs=${CACHE_DIRS[$idx]:-}
+  if [[ -z $dirs ]]; then
+    toast "$name has no cache dirs to clear" "$YE"; return
+  fi
+  local d sz
+  restore_term; printf '\n\n'
+  printf '  %sClear cache — %s%s\n' "$B" "$name" "$R"
+  printf '  %s\n\n' "──────────────────────────────────────────────"
+  human_kb "${CACHE_KB[$idx]:--1}"; sz=${HU#"${HU%%[! ]*}"}
+  printf '  %s of regenerable data in:\n\n' "$sz"
+  while IFS= read -r d; do
+    [[ -n $d ]] && printf '    %s\n' "$d"
+  done <<<"$dirs"
+  printf '\n  %sCredentials, settings and sessions are not touched.%s\n\n' "$DI" "$R"
+  local ok=0 freed=0 kb
+  if confirm_yes "  Delete this cache? [y/N] "; then
+    while IFS= read -r d; do
+      [[ -n $d ]] || continue
+      safe_cache_dir "$d" || { printf '  %sskipped%s %s\n' "$YE" "$R" "$d"; continue; }
+      kb=$(dir_kb "$d")
+      if rm -rf -- "$d" 2>/dev/null; then
+        freed=$((freed + kb)); ok=1
+      else
+        printf '  %scould not remove%s %s\n' "$RE" "$R" "$d"
+      fi
+    done <<<"$dirs"
+  else
+    printf '  cancelled — nothing removed.\n'
+  fi
+  printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
+  read -r _ || true
+  init_term
+  toast "refreshing…" "$YE"
+  render
+  detect_installed; measure_sizes; build_list
+  if (( ok )); then
+    human_kb "$freed"; sz=${HU#"${HU%%[! ]*}"}
+    toast "$sz freed" "$GR"
+  else
+    toast "cache not cleared" "$MU"
+  fi
 }
 
 handle_mouse() {
@@ -675,10 +904,12 @@ handle_ev() {
     SHIFTTAB) cycle_mode -1 ;;
     ENTER|KEY:o) activate_selected ;;
     KEY:i) (( COUNT > 0 )) && do_install "${F_IDX[$SEL]}" ;;
+    KEY:u) (( COUNT > 0 )) && do_uninstall "${F_IDX[$SEL]}" ;;
+    KEY:c) (( COUNT > 0 )) && do_clear_cache "${F_IDX[$SEL]}" ;;
     KEY:r)
       toast "refreshing installed status…" "$YE"
       render
-      detect_installed; build_list
+      detect_installed; measure_sizes; build_list
       toast "status refreshed" "$GR"
       ;;
     KEY:/) SEARCHING=1 ;;
@@ -693,21 +924,25 @@ handle_ev() {
 # --- Non-interactive fallback ----------------------------------------------
 print_plain() {
   # No theme here: this path must also work when lib/tui.sh is not reachable.
-  local t id name cat pkg bin desc auth ins mark rule
+  local t id name cat pkg bin desc auth ins mark rule sz i=0
   if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
-    make_blanks; rule_to rule 62
+    make_blanks; rule_to rule 70
   else
-    rule=$(printf '%62s' '' | tr ' ' '-')
+    rule=$(printf '%70s' '' | tr ' ' '-')
   fi
+  detect_installed
+  measure_sizes
   printf '\n  %s %s\n' "AGENT LAUNCHER" "v$VERSION"
   printf '  %s\n\n' "install / open CLI coding agents"
-  printf '  %-20s %-7s %-12s %s\n' "AGENT" "TIER" "STATE" "PACKAGE"
+  printf '  %-20s %-7s %-14s %6s  %s\n' "AGENT" "TIER" "STATE" "SIZE" "PACKAGE"
   printf '  %s\n' "$rule"
   for t in "${TOOLS[@]}"; do
     IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
-    ins=0; command_exists "$bin" && ins=1
+    ins=${INSTALLED[$i]:-0}
     if (( ins )); then mark="installed"; else mark="not installed"; fi
-    printf '  %-20s %-7s %-14s %s\n' "$name" "$cat" "$mark" "$pkg"
+    footprint_kb "$i"; human_kb "$FK"; sz=${HU#"${HU%%[! ]*}"}
+    printf '  %-20s %-7s %-14s %6s  %s\n' "$name" "$cat" "$mark" "$sz" "$pkg"
+    i=$((i + 1))
   done
   printf '\n  %s\n' "Run ./cli.sh agents in a terminal for the full interactive UI."
   printf '  %s\n\n' "Non-interactive mode: showing status only."
@@ -757,6 +992,7 @@ main() {
   toast "scanning installed agents…" "$YE"
   render
   detect_installed
+  measure_sizes
   build_list
   toast "" ""
 
