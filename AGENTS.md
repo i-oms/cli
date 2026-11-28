@@ -26,15 +26,42 @@ There is no build step, no package manager, no test framework, and no runtime
 other than Bash (plus `node`/`npm` on the host for the agents tool's job, not
 for the script itself).
 
-Supported host: **Windows + Git Bash** (primary), plus Linux/macOS. Paths
-contain spaces (`C:/Users/Sharafas OM/Desktop/work/cli`), so **quote every
-path variable**.
+Supported hosts, all first-class: **Windows + Git Bash**, **macOS** (including
+stock `/bin/bash` 3.2, no Homebrew bash required) and **Linux**. Paths contain
+spaces (`C:/Users/Sharafas OM/Desktop/work/cli`), so **quote every path
+variable**.
 
 ---
 
 ## 2. Invariants — do not break these
 
-1. **Always keep a plan `.md` file — strictly required, no exceptions.** Any
+1. **Cross-platform is the first requirement — Windows, macOS and Linux must
+   all run — strictly required, no exceptions.** Verify portability before
+   style. Concretely:
+   - Target the lowest common shell: stock macOS `/bin/bash` 3.2, Linux bash
+     4/5 and Git Bash. **No bash 4+ syntax:** `${var,,}` / `${var^^}`,
+     `declare -A`, `mapfile`/`readarray`, `${var:1:-1}`, `${arr[-1]}`,
+     namerefs (`local -n`), `[[ -v x ]]`, globstar, `&>>`, `|&`. For
+     case-insensitive search use `shopt -s nocasematch` (restored after the
+     match), not `${var,,}`.
+   - **Fractional `read -t` timeouts are bash 4+.** On bash 3.2
+     (`BASH_VERSINFO[0] < 4`) use whole seconds via the `READ_TMO` global, and
+     never treat a `read -t` failure as EOF — bash 3.2 returns 1 there while
+     bash 4+ returns >128.
+   - **No GNU-only flags** for `sed`, `grep`, `tr`, `stty`, `tput`, `stat`,
+     `readlink`, `date`, `mktemp`, `sleep`. BSD userland must accept every
+     invocation (`stty size` is portable; `sed -i ''` is not).
+   - **Scripts are LF-only** (`.gitattributes` enforces it — a CRLF shebang
+     fails on macOS with `bad interpreter`), start with
+     `#!/usr/bin/env bash`, and are committed executable (`100755`). They must
+     also work when started as `bash cli.sh`, so a checkout never depends on
+     the executable bit.
+   - Platform specifics (OS label, terminal size, package manager, home paths)
+     go through the existing detection code; never add a hardcoded
+     `uname`/`OS` branch somewhere else.
+   - Report which platforms you could actually run and which you could not
+     (§6). "It works on Windows" is not a portability claim.
+2. **Always keep a plan `.md` file — strictly required, no exceptions.** Any
    task beyond a trivial edit must be tracked in Markdown so that any coding
    agent can resume it at any point, after context loss, a crash, a timeout or
    a brand-new session.
@@ -48,7 +75,7 @@ path variable**.
      lands — mark a step done before starting the next one — not at the end.
    - When you stop, for any reason, even mid-task, leave the plan accurate so
      the next agent can continue without re-deriving the work.
-2. **One visual language for every tool — strictly required.** All current and
+3. **One visual language for every tool — strictly required.** All current and
    future tools must reuse the Agent Launcher theme exactly as specified in
    [DESIGN.md](DESIGN.md): the palette tokens and accent variants, color-depth
    fallbacks, glyph set, 2-cell margins, header/tabs/content/footer structure,
@@ -57,25 +84,25 @@ path variable**.
    system at full and compact sizes. Do not invent a second theme, a new color,
    emoji, custom borders or a different help/settings pattern. If the system
    genuinely lacks something, extend `DESIGN.md` first, then implement it.
-3. **Keep modules self-contained.** A tool's config and state live inside its
+4. **Keep modules self-contained.** A tool's config and state live inside its
    own folder and are resolved relative to its entry script, never relative to
    the caller's working directory. Do not add a central registry of tool paths.
-4. **Keep each tool entry directly runnable.** `tools/<name>/<entry>` must work
+5. **Keep each tool entry directly runnable.** `tools/<name>/<entry>` must work
    on its own (`./run.sh`), not only through `cli.sh`.
-5. **No new dependencies** for the dispatcher or the agents TUI: Bash builtins,
+6. **No new dependencies** for the dispatcher or the agents TUI: Bash builtins,
    `printf`, `stty`, `tput`, `command -v`, `npm` at runtime. Do not reach for
    `jq`, `python`, `dialog`, `fzf`, etc.
-6. **The interactive render path must stay fork-free.** Drawing helpers write
+7. **The interactive render path must stay fork-free.** Drawing helpers write
    into variables with `printf -v`; never call `$(...)`, `wc`, `sed`, `awk` or
    similar while rendering. Forks inside `render` cause visible flicker
    (≈10 ms each on this host).
-7. **Measure widths in display cells, not bytes.** Bash `printf '%-*s'` and
+8. **Measure widths in display cells, not bytes.** Bash `printf '%-*s'` and
    `${#var}` count bytes/characters, not cells. Multi-byte or double-width
    characters in padded strings break column alignment. Use ASCII for anything
    that passes through `printf` field widths.
-8. **Do not change the config schemas** without updating the docs, the
+9. **Do not change the config schemas** without updating the docs, the
    fallback parser, and the plan file in the same change.
-9. **Never change anything with git — read-only history inspection only.** Do
+10. **Never change anything with git — read-only history inspection only.** Do
    not run `add`, `commit`, `push`, `pull`, `fetch`, `merge`, `rebase`, `reset`,
    `checkout`/`restore`, `stash`, `clean`, `tag`, `branch` deletions/renames,
    `remote` changes or `config` writes, not even to "tidy up" finished work.
@@ -83,7 +110,7 @@ path variable**.
    at history and state: `git log`, `git show`, `git diff`, `git status`,
    `git blame`. Leave staging and commits to the user; act only if the user
    explicitly asks for that exact git action in the current conversation.
-10. **Keep `AGENTS.md`, `README.md`, `DESIGN.md` and the plan file accurate**
+11. **Keep `AGENTS.md`, `README.md`, `DESIGN.md` and the plan file accurate**
     when behavior or layout changes.
 
 ---
@@ -97,6 +124,7 @@ cli/
 ├── README.md               user-facing: layout and how to add a tool
 ├── AGENTS.md               this file
 ├── DESIGN.md               shared TUI design system (mandatory)
+├── .gitattributes          LF line endings for every text file (portability)
 ├── .gitignore              settings, test scratch, OS/editor files
 └── tools/
     └── agents/
@@ -252,6 +280,19 @@ bash -n tools/agents/run.sh
 ./cli.sh does-not-exist     # exits 2, prints the tool table
 ```
 
+**Portability audit (always run; both must print nothing):**
+
+```sh
+# bash 4+ constructs that break stock macOS /bin/bash 3.2
+grep -nE '\$\{[A-Za-z_][A-Za-z0-9_]*(,,|\^\^)\}|declare -A|mapfile|readarray|local -n|\[\[ -v |-t [0-9]+\.[0-9]' \
+  cli.sh tools/agents/run.sh
+# CRLF must never reach a committed script
+grep -l $'\r' cli.sh tools/agents/run.sh .gitattributes
+```
+
+Then run the scripts with `bash cli.sh` as well as `./cli.sh`: a missing
+executable bit is a macOS/Linux failure that Git Bash hides.
+
 **Frame rendering** (the usual way to check layout changes):
 
 1. Source `tools/agents/run.sh` — safe because `main` is guarded by
@@ -281,8 +322,12 @@ the same way (`load_tools` runs at source time), so `source cli.sh`, set
 script.
 
 **Not verifiable here:** real mouse events, truecolor rendering, alternate
-screen and cursor restore, key repeat. State that explicitly in your report and
-ask the user to run `./cli.sh agents` in Windows Terminal or Git Bash.
+screen and cursor restore, key repeat — and stock macOS bash 3.2 itself. State
+that explicitly in your report and ask the user to run `./cli.sh agents` in
+Windows Terminal or Git Bash, and `./cli.sh` on a Mac with the system bash
+(`/bin/bash cli.sh` also proves the 3.2 path). Keep the 3.2-only paths
+(`READ_TMO=1`, `nocasematch` search) reviewed by reading, since they cannot be
+exercised in this environment.
 
 Test artifacts (frame dumps, `.tui-test/`, `settings.conf`) are git-ignored;
 delete them after use.
@@ -359,17 +404,35 @@ Do not "fix" it by clipping the line afterwards.
   the design system first and use it everywhere.
 - **Never "helpfully" stage or commit.** `git add -A` to make a tree look clean
   is a history change; report the state instead and let the user decide.
+- **Stock macOS bash is 3.2 and it is the floor.** `${var,,}` / `${var^^}` are
+  runtime `bad substitution` errors there (not syntax errors — `bash -n`
+  passes), `declare -A`, `mapfile` and `local -n` are missing, `${var:1:-1}`
+  and `${arr[-1]}` fail. Test the script mentally against 3.2 before shipping.
+- **Fractional `read -t` is bash 4+.** `read -t 0.04` prints `invalid timeout
+  specification` and fails on 3.2, which aborts the input loop (a bare Esc
+  ends the TUI). Use `$READ_TMO` and, on 3.2, remember a timeout returns
+  status 1 — the same as EOF — so never use it as the primary blocking read.
+- **The executable bit is part of the contract.** The index must record
+  `100755` for `cli.sh` and each tool entry; git on Windows does not track
+  mode changes, so a Windows-only commit can leave a Mac clone with
+  `permission denied`. Keep `bash cli.sh` working as the fallback.
+- **CRLF breaks more than parsing.** A `\r` on line 1 makes the kernel reject
+  the shebang (`bad interpreter: /usr/bin/env bash^M`) and shifts the
+  `sed -n '5,20p'` usage window. `.gitattributes` pins `eol=lf`; do not
+  remove it.
 
 ---
 
 ## 9. Current status
 
 All planned work (agents TUI rewrite, alignment fixes, external catalog,
-settings overlay, compact mode, toolbox packaging, the shared design system and
-the dispatcher TUI) is complete — see `PLAN.md` and `tools/agents/PLAN.md`. The
-visual language is codified in `DESIGN.md`; every new tool must match it. The
-only outstanding item is a live-run check in a real terminal for both TUIs:
-mouse, truecolor, alt-screen restore, and launching a tool back to the shell.
+settings overlay, compact mode, toolbox packaging, the shared design system,
+the dispatcher TUI and the macOS/Linux portability pass) is complete — see
+`PLAN.md` and `tools/agents/PLAN.md`. The visual language is codified in
+`DESIGN.md`; every new tool must match it. The only outstanding item is a
+live-run check in a real terminal for both TUIs: mouse, truecolor, alt-screen
+restore, launching a tool back to the shell, and a stock-macOS (`/bin/bash`
+3.2) run.
 
 The plan files are the handoff contract. Before ending any turn that leaves
 work unfinished, write the current state and the next step into the relevant

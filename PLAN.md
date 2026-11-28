@@ -16,6 +16,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | 2 | Agents module packaged under `tools/agents/` | done |
 | 3 | Shared design system (`DESIGN.md`) + binding rule | done |
 | 4 | Interactive toolbox TUI in `cli.sh` per DESIGN.md | done |
+| 5 | macOS / Linux portability pass (bash 3.2 floor, LF, exec bits) | done |
 
 ## Task 4 — Toolbox TUI
 
@@ -32,6 +33,27 @@ dependencies; render path fork-free.
 
 **Settings** `settings.conf` at the repo root (next to the entry script), same
 key schema as the agents tool.
+
+## Task 5 — macOS / Linux portability (done)
+
+**Symptom** `./cli.sh` failed on macOS. Found defects:
+
+| Defect | Effect on macOS | Fix |
+| --- | --- | --- |
+| `${QUERY,,}` / `${hay,,}` in both `build_list`s | runtime `bad substitution`; toolbox and agents TUI abort on the first search and on startup | `shopt -s nocasematch` around the match, restored immediately |
+| `read -rsn1 -t 0.04` in both `read_ev`s | `invalid timeout specification` on bash 3.2, so every Esc quit the UI | `READ_TMO` = `0.04` on bash 4+, `1` on bash 3.2 |
+| all tracked files mode `100644` | `./cli.sh` → permission denied on a fresh mac/Linux clone | scripts `chmod +x`; docs point at `bash cli.sh` as fallback |
+| no `.gitattributes`, `core.autocrlf=true` on Windows | CRLF checkout → `bad interpreter` and shifted `--help` lines | new `.gitattributes` with `eol=lf` |
+
+**Constraints** Stay dependency-free; the fork-free render path is untouched
+(the fixes are in `build_list` and `read_ev`, neither of which draws).
+
+**Verification** syntax checks, portability grep audit (no bash-4 construct,
+no CRLF), `./cli.sh list|agents --list|--help|does-not-exist`, and a frame
+sweep at 40/64/80/120 × 8/16/24/40 to prove rendering is unchanged.
+
+**Known limitation** Stock macOS bash 3.2 is not available here; its two code
+paths (`READ_TMO=1`, nocasematch search) were reviewed by reading only.
 
 ## Verification
 
@@ -67,8 +89,20 @@ still be checked once in Windows Terminal or Git Bash.
   and `clip_to msg "$msg"` was needed because the helper shadows a local named
   `s`.
 
+## Verification log (portability)
+
+- `bash -n cli.sh` and `bash -n tools/agents/run.sh`: clean.
+- Portability grep: no `${var,,}`/`${var^^}`, `declare -A`, `mapfile`,
+  `local -n`, `[[ -v` or fractional `read -t` left; no CRLF in scripts.
+- `./cli.sh list`, `./cli.sh agents --list` (16 rows), `./cli.sh agents
+  --help`, `./cli.sh does-not-exist` (exit 2) unchanged.
+- Frame sweep after the change: full and compact layouts at 40/64/80/120 ×
+  8/16/24/40, help/settings/search/toast states; all rows inside `COLS`, all
+  cursor addresses inside `ROWS`, one divider column.
+
 ## Next step
 
 Run `./cli.sh` in Windows Terminal or Git Bash: confirm mouse select/run,
 wheel, gradient, alt-screen restore, and that launching a tool then exiting it
-returns cleanly to the shell.
+returns cleanly to the shell. Then run `/bin/bash cli.sh` on a stock Mac to
+exercise the bash 3.2 path (search, Esc, arrow keys).

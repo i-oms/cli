@@ -25,6 +25,11 @@
 VERSION="2.0"
 SELF="${BASH_SOURCE[0]}"
 
+# macOS ships /bin/bash 3.2, which rejects fractional read timeouts. Whole
+# seconds are fine there: an escape sequence arrives in one write, so only a
+# bare Esc ever waits for the timeout.
+if (( BASH_VERSINFO[0] >= 4 )); then READ_TMO=0.04; else READ_TMO=1; fi
+
 # --- Tool Registry ----------------------------------------------------------
 # id|display|category|npm_package|binary|description|auth_note
 # category: free | paid
@@ -350,8 +355,11 @@ detect_installed() {
 build_list() {
   F_IDX=(); F_ID=(); F_NAME=(); F_CAT=(); F_PKG=(); F_BIN=(); F_DESC=(); F_AUTH=(); F_STATUS=()
   CNT_ALL=0; CNT_FREE=0; CNT_PAID=0; CNT_INS=0; NINST=0
-  local i=0 t id name cat pkg bin desc auth ins q hay
-  q="${QUERY,,}"
+  local i=0 t id name cat pkg bin desc auth ins q hay nocase=0
+  # Bash 3.2 has no lowercase expansion; nocasematch gives the same
+  # case-insensitive search and is restored right after the loop.
+  q=$QUERY
+  shopt -q nocasematch || { shopt -s nocasematch; nocase=1; }
   for t in "${TOOLS[@]}"; do
     IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
     ins=${INSTALLED[$i]:-0}
@@ -367,11 +375,12 @@ build_list() {
     esac
     if [[ -n $q ]]; then
       hay="${name} ${desc} ${auth} ${id} ${pkg}"
-      [[ ${hay,,} == *"$q"* ]] || continue
+      [[ $hay == *"$q"* ]] || continue
     fi
     F_IDX+=("$((i - 1))"); F_ID+=("$id"); F_NAME+=("$name"); F_CAT+=("$cat")
     F_PKG+=("$pkg"); F_BIN+=("$bin"); F_DESC+=("$desc"); F_AUTH+=("$auth"); F_STATUS+=("$ins")
   done
+  (( nocase )) && shopt -u nocasematch
   COUNT=${#F_NAME[@]}
   if (( COUNT == 0 )); then SEL=0; OFF=0
   else
@@ -838,10 +847,10 @@ read_ev() {
     $'\x7f' | $'\b') EV=BACKSPACE; return 0 ;;
     $'\x03')       EV=CTRLC; return 0 ;;
     $'\x1b')
-      if IFS= read -rsn1 -t 0.04 c2; then
+      if IFS= read -rsn1 -t "$READ_TMO" c2; then
         if [[ $c2 == '[' ]]; then
           seq=""
-          while IFS= read -rsn1 -t 0.04 ch; do
+          while IFS= read -rsn1 -t "$READ_TMO" ch; do
             seq+="$ch"
             [[ $ch == [A-Za-z~] ]] && break
           done
@@ -854,7 +863,7 @@ read_ev() {
           esac
           return 0
         elif [[ $c2 == 'O' ]]; then
-          IFS= read -rsn1 -t 0.04 ch
+          IFS= read -rsn1 -t "$READ_TMO" ch
           case "$ch" in
             A) EV=UP ;; B) EV=DOWN ;; C) EV=RIGHT ;; D) EV=LEFT ;;
             H) EV=HOME ;; F) EV=END ;; *) EV=NONE ;;

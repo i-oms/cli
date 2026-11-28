@@ -20,6 +20,11 @@ set -u
 VERSION="1.0"
 VERSION_SUFFIX="v${VERSION}"
 
+# macOS ships /bin/bash 3.2, which rejects fractional read timeouts. Whole
+# seconds are fine there: an escape sequence arrives in one write, so only a
+# bare Esc ever waits for the timeout.
+if (( BASH_VERSINFO[0] >= 4 )); then READ_TMO=0.04; else READ_TMO=1; fi
+
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 TOOLS_DIR="$ROOT/tools"
 SETTINGS_FILE="$ROOT/settings.conf"
@@ -57,13 +62,19 @@ load_tools
 
 build_list() {
   F_IDX=(); F_NAMES=(); F_LABELS=(); F_DESCS=(); F_OK=()
-  local i hay q="${QUERY,,}"
+  local i hay q=$QUERY nocase=0
+  # Bash 3.2 treats "${arr[@]}" on an empty array as unbound under set -u.
+  if (( TOTAL == 0 )); then COUNT=0; SEL=0; OFF=0; return 0; fi
+  # Bash 3.2 has no lowercase expansion; nocasematch gives the same
+  # case-insensitive search and is restored right after the loop.
+  shopt -q nocasematch || { shopt -s nocasematch; nocase=1; }
   for i in "${!T_NAMES[@]}"; do
     hay="${T_NAMES[$i]} ${T_LABELS[$i]} ${T_DESCS[$i]}"
-    [[ -n $q && ${hay,,} != *"$q"* ]] && continue
+    [[ -n $q && $hay != *"$q"* ]] && continue
     F_IDX+=("$i"); F_NAMES+=("${T_NAMES[$i]}"); F_LABELS+=("${T_LABELS[$i]}")
     F_DESCS+=("${T_DESCS[$i]}"); F_OK+=("${T_OK[$i]}")
   done
+  (( nocase )) && shopt -u nocasematch
   COUNT=${#F_NAMES[@]}
   if (( COUNT == 0 )); then SEL=0; OFF=0
   else
@@ -108,6 +119,12 @@ cmd_list() {
 run_tool() {
   local want=$1 i entry path
   shift
+  # Same empty-array guard: bash 3.2 errors on "${arr[@]}" under set -u.
+  if (( TOTAL == 0 )); then
+    printf 'cli: unknown tool "%s"\n' "$want" >&2
+    cmd_list >&2
+    return 2
+  fi
   for i in "${!T_NAMES[@]}"; do
     [[ ${T_NAMES[$i]} == "$want" ]] || continue
     entry=${T_ENTRIES[$i]:-run.sh}
@@ -768,10 +785,10 @@ read_ev() {
     $'\x7f' | $'\b') EV=BACKSPACE; return 0 ;;
     $'\x03')       EV=CTRLC; return 0 ;;
     $'\x1b')
-      if IFS= read -rsn1 -t 0.04 c2; then
+      if IFS= read -rsn1 -t "$READ_TMO" c2; then
         if [[ $c2 == '[' ]]; then
           seq=""
-          while IFS= read -rsn1 -t 0.04 ch; do
+          while IFS= read -rsn1 -t "$READ_TMO" ch; do
             seq+="$ch"
             [[ $ch == [A-Za-z~] ]] && break
           done
@@ -784,7 +801,7 @@ read_ev() {
           esac
           return 0
         elif [[ $c2 == 'O' ]]; then
-          IFS= read -rsn1 -t 0.04 ch
+          IFS= read -rsn1 -t "$READ_TMO" ch
           case "$ch" in
             A) EV=UP ;; B) EV=DOWN ;; C) EV=RIGHT ;; D) EV=LEFT ;;
             H) EV=HOME ;; F) EV=END ;; *) EV=NONE ;;

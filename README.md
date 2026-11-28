@@ -17,6 +17,19 @@ tools/
     PLAN.md                its work plan / design notes
 ```
 
+## Requirements
+
+Bash only — no build step, package manager or runtime. It runs the same on:
+
+| Platform | Shell |
+| --- | --- |
+| Windows | Git Bash |
+| macOS | the stock `/bin/bash` 3.2 (no Homebrew bash needed) |
+| Linux | bash 4/5 |
+
+Scripts are stored LF-only (`.gitattributes`) and should carry the executable
+bit. If a fresh clone loses it, `bash cli.sh` works identically.
+
 ## Use
 
 ```sh
@@ -59,6 +72,10 @@ click selects and a second click runs.
 The entry can be any executable: bash, Python with a shebang, a compiled binary.
 If it is not marked executable but ends in `.sh`, the dispatcher runs it with
 bash.
+
+Bash tools must stay compatible with macOS's stock bash 3.2: no `${var,,}` /
+`${var^^}`, `declare -A`, `mapfile`, `${arr[-1]}` or fractional `read -t`.
+See [AGENTS.md](AGENTS.md) rule 1.
 
 ## Conventions
 

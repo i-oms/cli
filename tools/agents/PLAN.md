@@ -34,6 +34,7 @@ current directory.
 | 3 | Add compact single-line mode for short/narrow terminals | done |
 | 4 | Package as a toolbox module with `tool.conf` | done |
 | 5 | Codify the shared TUI design system (`DESIGN.md`) | done |
+| 6 | macOS / Linux portability (bash 3.2 floor) | done |
 
 ---
 
@@ -199,6 +200,23 @@ still unverified; it needs one manual run in Windows Terminal or Git Bash.
 - Search: while typing, the prompt owns the tab row (tabs would otherwise
   squeeze the query out at 40 columns). Long queries keep their tail and
   cursor (`  / …tail▏`). Ends on Enter (tabs return) or Esc (query cleared).
+
+## Task 6 — macOS / Linux portability (done)
+
+- `build_list` used `${QUERY,,}` / `${hay,,}` — a bash 4-only expansion that
+  aborts with `bad substitution` on stock macOS bash 3.2. Replaced with
+  `shopt -s nocasematch` for the match, restored right after the loop.
+- `read_ev` used `read -t 0.04`; bash 3.2 rejects fractional timeouts, so any
+  Esc (and the arrow-key sequence start) failed. `READ_TMO` is now `0.04` on
+  bash 4+ and `1` on bash 3.2. A 3.2 timeout returns status 1, which is why it
+  is only used for the post-Esc continuation reads, never the blocking read.
+- `run.sh` is committed executable (mode 100755) and `.gitattributes` pins
+  `eol=lf`, so a mac/Linux clone can start it and the shebang survives.
+
+Verification: `bash -n`, the portability grep in `AGENTS.md` §6, `--list`
+(16 rows), `--help`, and a frame sweep at 40/64/80/120 × 8/16/24/40 in the
+full, compact, search, help and settings states. Not exercised here: real
+bash 3.2.
 
 ## Next step
 
