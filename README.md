@@ -56,8 +56,10 @@ toolbox
 Bootstrap options: `--dir DIR` (where the toolbox lives, default
 `~/.local/share/cli-toolbox`), `--ref REF` (branch or tag), `--name NAME`,
 `--bin DIR` and `--no-install` (fetch without adding a command).
-`./cli.sh install` takes just `--name` and `--bin`. If no directory on your
-`PATH` is writable, the installer prints the exact `export PATH=…` line to add.
+`./cli.sh install` takes just `--name` and `--bin`. The installer also adds its
+directory to your shell profile (a marked block in `~/.zshrc`, `~/.bashrc` or
+`~/.bash_profile`), so `toolbox` works in a new shell with nothing to edit by
+hand; if it cannot write a profile it prints the exact `export PATH=…` line.
 
 By default the bootstrap installs the **newest version tag** (for example
 `v1.1.0`), never the `main` branch. Only `vX.Y.Z` tags count as releases; if the
@@ -127,14 +129,18 @@ toolbox update --check       # any newer release?
 toolbox update               # fast-forward to the newest version tag
 toolbox update v1.1.0        # or to a specific tag
 toolbox update main          # a branch, only when you ask for it
+toolbox update --force       # discard local changes and reset to the target
 ```
 
 `update` fetches `origin` including tags and fast-forwards to the **newest
 version tag**, not to `main`; with no version tag on the remote it stops and
 says so. It fast-forwards **only** when no tracked file has local changes and
 no local commits diverge — a half-finished edit is never overwritten, and local
-state such as `settings.conf` never blocks it. `--check` changes nothing and
-exits `1` when an update is available, which makes it scriptable:
+state such as `settings.conf` never blocks it. When a normal update refuses (or
+a shallow tag clone hits a git error), `toolbox update --force` resets hard to
+the target commit: it discards local tracked changes and ignores divergence, but
+leaves git-ignored state like `settings.conf` in place. `--check` changes
+nothing and exits `1` when an update is available, which makes it scriptable:
 
 ```sh
 toolbox update --check >/dev/null && echo "up to date"
@@ -191,9 +197,11 @@ package directory and its cache; credentials and settings are never touched.
 
 ## Troubleshooting
 
-**`toolbox: command not found`** — the installer's directory is not on `PATH`;
-run `./cli.sh install` again and add the printed line to your shell profile
-(`~/.bashrc`, or `~/.bash_profile` on macOS).
+**`toolbox: command not found`** — the installer's directory is not on `PATH`
+yet. Re-run `./cli.sh install`: it adds the directory to your shell profile
+(`~/.bashrc`, `~/.zshrc`, or `~/.bash_profile`) automatically. Open a new shell,
+or `source` that file, to pick it up. If it could not edit a profile it prints
+the exact `export PATH=…` line to add yourself.
 
 **`update` refuses to run** — it says why: no `.git` (archive install), no
 version tag on the remote, tracked files modified (commit or stash), or local

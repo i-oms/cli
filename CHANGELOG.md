@@ -22,8 +22,18 @@ Notable user-facing changes. Format follows
   confirmation outside the TUI.
 - `toolbox install` / `toolbox uninstall` act on the shim they were started
   from, so a command installed with `--name` is found without repeating it.
+- `install` (and the bootstrap) adds its bin directory to your shell profile in
+  a marked, idempotent block (`~/.zshrc`, `~/.bashrc`/`~/.bash_profile`, or a
+  `fish_add_path` hint), so `toolbox` works in a new shell with nothing to edit.
+- `toolbox update --force` (`-f`): resets hard to the target release when a
+  normal update is blocked by local changes, divergence, or a shallow-clone git
+  error, discarding local tracked changes but keeping git-ignored state such as
+  `settings.conf`.
 
 ### Changed
+
+- `toolbox update` refusal messages (dirty tree, diverged commits) now point at
+  `toolbox update --force`.
 
 - Version tags are strictly `vX.Y.Z` (three numeric components, no leading
   zeros, no suffix). The embedded version is now `1.1.0`; the old `v1.1` tag

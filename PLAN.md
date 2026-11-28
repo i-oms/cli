@@ -44,6 +44,93 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | 17 | Install and update target the latest version tag; abort when none is tagged | done |
 | 18 | Release workflow on tag push; strict `vX.Y.Z` tag format; `VERSION` 1.1.0 | done |
 | 19 | `cli.sh install` refuses when no `vX.Y.Z` release tag exists | done |
+| 20 | Install auto-adds the bin dir to the shell profile; `update --force` | done |
+
+## Task 20 — Install adds the bin dir to PATH; `update --force` (done)
+
+**Request** (1) The installer only *prints* the `export PATH=…` line; the user
+must add it by hand, so `toolbox` is "command not found" right after a
+bootstrap. The install process must add the directory to the shell profile
+itself. (2) `toolbox update` sometimes fails with a git error; the user wants
+`update` to be able to force the update through.
+
+**Scope / decisions**
+
+1. `cmd_install` calls a new `ensure_on_path "$BIN"` after writing the shim. It
+   is idempotent (a marked block `# >>> cli-toolbox PATH >>>` … `# <<<`), so a
+   re-install never duplicates the line.
+2. Profile target by `$SHELL`: zsh → `~/.zshrc`; bash/unknown → `~/.bashrc`
+   (plus `~/.bash_profile` when it already exists, since a bash login shell
+   reads that, not `.bashrc`); fish → prints a `fish_add_path` hint (different
+   syntax, not edited). No new profile file is created and `.profile` is never
+   shadowed. With no `HOME`, or when nothing could be written, it falls back to
+   the current printed hint.
+3. `update` gains `--force` / `-f`: after resolving the target ref it compares
+   `HEAD` to the ref commit and, when they differ, runs `git reset --hard <ref>`
+   — discarding local tracked changes and ignoring divergence/detached HEAD.
+   This avoids `rev-list` on shallow tag clones (the bootstrap clone is
+   `--depth 1`). Without `--force` the safe ff-only path is unchanged; its
+   refusal messages now point at `update --force`. `settings.conf` is git-ignored
+   so `reset --hard` never touches it.
+4. Uninstall is left alone (no profile edit): a `--bin` dir may hold other
+   shims, so removing the shared PATH line is not safe. Docs updated.
+
+**Steps**
+
+1. `cli.sh`: add `PATH_MARK_*`, `profile_has_block`, `append_path_block`,
+   `ensure_on_path`; call it in `cmd_install` (replace the printed hint block).
+2. `cli.sh`: add `force` parsing + forced `reset --hard` branch in `cmd_update`;
+   update `update --help` and the dirty/diverge messages.
+3. Docs: AGENTS §4 install/update rows + paragraphs, README install/update/
+   troubleshooting, CHANGELOG.
+4. Verify: `bash -n`, `check-theme.sh`, list/help commands, portability greps;
+   install into a scratch HOME (profile gets one marked block, re-run does not
+   duplicate); forced update on a scratch clone with a dirty tracked file and a
+   diverged commit resets to the target and keeps the ignored file.
+
+**Result** `cmd_install` now calls `ensure_on_path "$BIN"` after writing the
+shim. `ensure_on_path` appends a marked block (`PATH_MARK_BEGIN`/`END`) to the
+shell profile chosen by `$SHELL` — `~/.zshrc` for zsh, `~/.bashrc` (plus
+`~/.bash_profile` when it exists) otherwise, a `fish_add_path` hint for fish —
+idempotently (`profile_has_block`/`append_path_block`), creating no new profile
+file and never shadowing `~/.profile`; it falls back to the printed
+`export PATH=…` line with no `HOME` or when nothing is writable. `cmd_update`
+gained `--force`/`-f` (and a `--check`+`--force` conflict guard, rc 2): after
+resolving the ref it compares `HEAD` to the ref commit with `rev-parse` (not
+`rev-list`, which is unreliable on the `--depth 1` tag clone) and runs
+`git reset --hard <commit>` when they differ, discarding local tracked changes
+and ignoring divergence while leaving git-ignored state (e.g. `settings.conf`)
+in place. The safe ff-only path is unchanged; its dirty/diverge refusals now
+say "or run `toolbox update --force`". AGENTS §4 (install/update rows + the
+Install-and-update paragraphs), README (quick start, Update, Troubleshooting)
+and CHANGELOG document both.
+
+**Verification**
+
+- `bash -n` clean for `cli.sh`, `bootstrap.sh`, `lib/tui.sh`,
+  `tools/agents/run.sh`; `./check-theme.sh` → ok (26 shared functions, 2
+  entries); `./cli.sh list` and `./cli.sh update --help` show the new text.
+- Portability grep (bash-4 constructs) and CRLF grep print nothing.
+- `ensure_on_path` in a scratch `HOME`: first call writes one marked block to
+  `.bashrc`, second call does not duplicate it (`grep -c` = 1); a dir already on
+  `PATH` prints "already on PATH" and writes nothing.
+- `update --force` on a scratch `--depth 1` tag clone (with `cli.sh`+`lib` copied
+  in so ROOT is the clone) that had a dirty tracked file, a local diverged
+  commit and a git-ignored `settings.conf`: normal `update` refused
+  (`diverge … not fast-forwarding` + the `--force` hint); `update --force`
+  reset to `v1.1.0`, `f.txt` returned to the committed value (dirty discarded),
+  and `settings.conf` survived with its content intact.
+- `update --check --force` → rc 2 with the cannot-combine message.
+
+**Known limitations**
+
+- The profile edit targets the file matching `$SHELL`; a bash login shell that
+  reads only `~/.profile` (no `~/.bashrc`/`~/.bash_profile`) is not covered and
+  falls back to the printed hint. fish gets a hint, not an automatic edit.
+- `uninstall` does not remove the PATH block (a `--bin` dir may hold other
+  shims); the leftover export is harmless.
+- Stock macOS bash 3.2 and a live `curl | bash` run remain unverified here; the
+  new code uses only POSIX-ish builtins and `printf`, no bash-4 syntax.
 
 ## Task 19 — `cli.sh install` requires a released `vX.Y.Z` tag (done)
 

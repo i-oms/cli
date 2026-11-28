@@ -192,9 +192,9 @@ cli/
 | `./cli.sh list` / `ls` | tool table only | 0 |
 | `./cli.sh help` / `-h` / `--help` | usage only | 0 |
 | `./cli.sh <tool> [args…]` | runs that tool, passing all args through | tool's status |
-| `./cli.sh install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH`; refuses when no `vX.Y.Z` release tag exists | 0 / 1 |
+| `./cli.sh install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH` and adds that directory to the shell profile; refuses when no `vX.Y.Z` release tag exists | 0 / 1 |
 | `./cli.sh uninstall [--name N] [--bin DIR]` | removes only a shim this script wrote (found on `PATH` first) | 0 / 1 |
-| `./cli.sh update [REF] [--check]` | fetches and fast-forwards to the newest version tag (or `REF`) | 0, 1 if update available (`--check`) or on failure |
+| `./cli.sh update [REF] [--check] [--force]` | fetches and fast-forwards to the newest version tag (or `REF`); `--force` resets hard over local changes | 0, 1 if update available (`--check`) or on failure |
 | `./cli.sh version` / `-v` / `--version` | prints `VERSION` plus git describe | 0 |
 | unknown tool | error + tool table on stderr | 2 |
 
@@ -272,13 +272,28 @@ follows a symlink chain by hand (`readlink -f` does not exist on macOS), so a
 hand-made symlink to `cli.sh` also works; every other path stays resolved from
 the script, never `$PWD`.
 
+After writing the shim, `install` also puts its directory on `PATH` via
+`ensure_on_path`: it appends a marked block (`# >>> cli-toolbox PATH >>>` …
+`# <<<`) to the user's profile — `~/.zshrc` for zsh, `~/.bashrc` (plus
+`~/.bash_profile` when it already exists, since a bash login shell reads that)
+otherwise, and a `fish_add_path` hint for fish (different syntax, not edited).
+The block is idempotent, so a re-install never duplicates the line; no profile
+file is created and `~/.profile` is never shadowed. With no `HOME`, or when
+nothing can be written, it falls back to printing the `export PATH=…` line.
+`uninstall` leaves the profile untouched (a `--bin` dir may hold other shims).
+
 `update` needs `git` and a real checkout — it prints the reason and exits 1 for
 a copied folder. It fetches `origin` (tags included), compares `HEAD` with the
 newest version tag (or the `REF` argument, branch or tag), and fast-forwards
 only when the tree has no changes to tracked files (`--untracked-files=no`, so
 git-ignored `settings.conf` never blocks) and no local commits diverge. With no
 version tag on the remote it stops and exits 1; it never rewrites history and
-never touches ignored state. The core commands (`list`, `help`, `<tool>`, both
+never touches ignored state. `--force` (`-f`) is the escape hatch for the git
+errors a shallow tag clone can hit: it compares `HEAD` to the target commit
+directly (not `rev-list`, unreliable on `--depth 1`) and runs `git reset --hard`
+to that commit, discarding local tracked changes and ignoring divergence while
+leaving ignored state (e.g. `settings.conf`) in place. `--check` and `--force`
+cannot be combined. The core commands (`list`, `help`, `<tool>`, both
 TUIs) must keep working without git installed.
 
 **Releases.** Pushing a tag runs `.github/workflows/release.yml`. Its `validate`

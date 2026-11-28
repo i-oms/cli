@@ -283,6 +283,71 @@ require_release() {
   printf '%s' "$t"
 }
 
+# --- PATH setup -------------------------------------------------------------
+# The install writes the shim, then makes sure its directory is on PATH so the
+# command works in a new shell without the user editing a profile by hand. The
+# block is marked, so a re-install never appends the line twice.
+PATH_MARK_BEGIN="# >>> cli-toolbox PATH >>>"
+PATH_MARK_END="# <<< cli-toolbox PATH <<<"
+
+profile_has_block() { # file -> 0 when our marked block is already present
+  [[ -r $1 ]] || return 1
+  local l
+  while IFS= read -r l; do
+    [[ $l == "$PATH_MARK_BEGIN" ]] && return 0
+  done <"$1"
+  return 1
+}
+
+append_path_block() { # file bindir -> 0 when written or already present
+  local f=$1 bin=$2
+  profile_has_block "$f" && return 0
+  {
+    printf '\n%s\n' "$PATH_MARK_BEGIN"
+    printf 'export PATH="%s:$PATH"\n' "$bin"
+    printf '%s\n' "$PATH_MARK_END"
+  } >>"$f" 2>/dev/null || return 1
+  return 0
+}
+
+# Add BIN to the user's shell profile (idempotent). Prints what it did, or the
+# manual line when it cannot edit a profile. Always returns 0.
+ensure_on_path() { # bindir
+  local bin=$1 prof="" sh_name="" updated=0
+  if path_includes "$bin"; then
+    printf '\n  %s is already on PATH.\n\n' "$bin"
+    return 0
+  fi
+  if [[ -z ${HOME:-} ]]; then
+    printf '\n  %s is not on PATH. Add this to your shell profile:\n' "$bin"
+    printf '    export PATH="%s:$PATH"\n\n' "$bin"
+    return 0
+  fi
+  sh_name=${SHELL:-}
+  sh_name=${sh_name##*/}
+  case $sh_name in
+    zsh) prof="$HOME/.zshrc" ;;
+    fish)
+      printf '\n  %s is not on PATH. Add it with: fish_add_path %s\n\n' "$bin" "$bin"
+      return 0
+      ;;
+    *) prof="$HOME/.bashrc" ;;
+  esac
+  append_path_block "$prof" "$bin" && updated=1
+  # A bash login shell reads .bash_profile, not .bashrc; cover it when present.
+  if [[ $sh_name != zsh && -f $HOME/.bash_profile ]]; then
+    append_path_block "$HOME/.bash_profile" "$bin" && updated=1
+  fi
+  if (( updated )); then
+    printf '\n  Configured PATH in %s\n' "$prof"
+    printf '  Open a new shell, or run: source %s\n\n' "$prof"
+  else
+    printf '\n  Could not edit %s. Add this to your shell profile:\n' "$prof"
+    printf '    export PATH="%s:$PATH"\n\n' "$bin"
+  fi
+  return 0
+}
+
 cmd_install() {
   local NAME BIN
   if [[ ${1:-} == help || ${1:-} == -h || ${1:-} == --help ]]; then
@@ -315,12 +380,8 @@ cmd_install() {
   chmod +x "$target" 2>/dev/null
   printf '\n  Installed %s\n' "$target"
   printf '  Runs: %s\n' "$ROOT/cli.sh"
-  if path_includes "$BIN"; then
-    printf '\n  Try: %s list\n\n' "$NAME"
-  else
-    printf '\n  %s is not on PATH yet. Add it (once) to your shell profile:\n' "$BIN"
-    printf '    export PATH="%s:$PATH"\n\n' "$BIN"
-  fi
+  ensure_on_path "$BIN"
+  if path_includes "$BIN"; then printf '  Try: %s list\n\n' "$NAME"; fi
   return 0
 }
 
@@ -388,16 +449,19 @@ EOF
 }
 
 cmd_update() {
-  local check=0 want="" have_want=0
+  local check=0 force=0 want="" have_want=0
   while (( $# )); do
     case $1 in
       --check | -n) check=1 ;;
+      --force | -f) force=1 ;;
       --help | -h)
-        printf 'Usage: ./cli.sh update [REF] [--check]\n\n'
+        printf 'Usage: ./cli.sh update [REF] [--check] [--force]\n\n'
         printf '  Fast-forwards this checkout to the latest version tag (or REF).\n'
         printf '  With no version tag it stops and says so.\n'
         printf '  --check fetches, then reports only: exit 0 up to date, 1 update\n'
         printf '  available. Nothing is changed with --check.\n'
+        printf '  --force discards local tracked changes and resets hard to REF,\n'
+        printf '  ignoring divergence (used when a normal update hits a git error).\n'
         return 0
         ;;
       -*) printf 'cli: unknown option "%s"\n' "$1" >&2; return 2 ;;
@@ -405,6 +469,10 @@ cmd_update() {
     esac
     shift
   done
+  if (( check && force )); then
+    printf 'cli: --check and --force cannot be combined\n' >&2
+    return 2
+  fi
 
   command -v git >/dev/null 2>&1 || { printf 'cli: update needs git\n' >&2; return 1; }
   if ! git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
@@ -446,6 +514,35 @@ cmd_update() {
 
   behind=$(git -C "$ROOT" rev-list --count "HEAD..$ref" 2>/dev/null || printf 0)
   ahead=$(git -C "$ROOT" rev-list --count "$ref..HEAD" 2>/dev/null || printf 0)
+
+  # Forced update: compare HEAD to the target commit directly (rev-list is
+  # unreliable on the --depth 1 tag clone bootstrap writes) and hard-reset when
+  # they differ. This discards local tracked changes and ignores divergence;
+  # git-ignored state such as settings.conf is untouched by reset --hard.
+  if (( force )); then
+    local target have
+    target=$(git -C "$ROOT" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || {
+      printf 'cli: cannot resolve "%s" to a commit\n' "$refname" >&2
+      return 1
+    }
+    have=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)
+    local newf
+    newf=$(git -C "$ROOT" describe --tags --always "$ref" 2>/dev/null || printf '%s' "$refname")
+    if [[ "$target" == "$have" ]]; then
+      printf '  up to date  %s\n' "$old"
+      return 0
+    fi
+    printf '  %s\t%s -> %s (forced)\n' "updating" "$old" "$newf"
+    if ! ferr=$(git -C "$ROOT" reset --hard "$target" 2>&1); then
+      printf 'cli: forced update failed\n%s\n' "$ferr" >&2
+      return 1
+    fi
+    git -C "$ROOT" log --oneline "$here..HEAD" 2>/dev/null
+    printf '\n  Updated to %s. Restart the toolbox to use it.\n\n' \
+      "$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf '%s' "$newf")"
+    return 0
+  fi
+
   if (( behind == 0 )); then
     printf '  up to date  %s\n' "$old"
     (( ahead > 0 )) && printf '  %s local commit(s) not on %s\n' "$ahead" "$refname"
@@ -465,10 +562,12 @@ cmd_update() {
   dirty=$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)
   if [[ -n $dirty ]]; then
     printf 'cli: local changes would be at risk; commit or stash them first:\n%s\n' "$dirty" >&2
+    printf 'cli: or run `toolbox update --force` to discard them and reset to %s\n' "$refname" >&2
     return 1
   fi
   if (( ahead > 0 )); then
     printf 'cli: %s local commit(s) diverge from %s; not fast-forwarding\n' "$ahead" "$refname" >&2
+    printf 'cli: or run `toolbox update --force` to reset to %s\n' "$refname" >&2
     return 1
   fi
 
