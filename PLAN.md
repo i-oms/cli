@@ -41,6 +41,172 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | 14 | `toolbox install` / `toolbox uninstall` act on the shim they were started from | done |
 | 15 | `u` in the toolbox TUI removes the launcher command; custom command names found | done |
 | 16 | Open-source community set: `CODE_OF_CONDUCT.md` + `.github/ISSUE_TEMPLATE/` | done |
+| 17 | Install and update target the latest version tag; abort when none is tagged | done |
+| 18 | Release workflow on tag push; strict `vX.Y.Z` tag format; `VERSION` 1.1.0 | done |
+
+## Task 18 — Tag-push release workflow + strict `vX.Y.Z` tags (done)
+
+**Request** Every pushed tag must run a GitHub Action that verifies the tag
+name and creates a GitHub release. Only `vX.Y.Z` is a valid version tag.
+Install/update must accept the same format, and the embedded version becomes
+`1.1.0`.
+
+**Decisions**
+
+1. The workflow triggers on **all** tags (`'**'`), so an invalid tag fails the
+   validation job loudly instead of being silently ignored.
+2. Validation is strict semver-style: `v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`
+   — three numeric components, no leading zeros, no prerelease/build suffix.
+3. The release job uses the runner's preinstalled `gh` CLI with the built-in
+   `GITHUB_TOKEN` (`contents: write`) and `--generate-notes`; no third-party
+   release action. It is idempotent (an existing release is left alone) and
+   runs the fast checks first (`bash -n`, `check-theme.sh`, list commands) using
+   `bash <script>` because the checkout may not carry executable bits.
+4. Automatic selection in `bootstrap.sh`/`update` uses the same strict regex;
+   an explicit `--ref`/`update REF` remains an escape hatch for branches or
+   arbitrary tags.
+5. `VERSION` becomes `1.1.0`; the existing `v1.1` tag no longer matches, so a
+   new `vX.Y.Z` tag must be pushed before install/update can resolve a release.
+
+**Steps**
+
+1. `.github/workflows/release.yml`: `validate` job (tag regex) → `release` job
+   (checkout, sanity checks, `gh release create --verify-tag --generate-notes`).
+2. Tighten the tag regex/comments in `bootstrap.sh` and `cli.sh`; bump
+   `VERSION` and the script header to `1.1.0`.
+3. Update README/AGENTS/CHANGELOG/PLAN examples and the release rules.
+4. Verify: YAML parse (`js-yaml` via `npx`, check only), tag regex against
+   valid/invalid names, `bash -n`, `check-theme.sh`, list commands, scratch
+   remotes with `vX.Y.Z` tags, and the no-tag abort path.
+
+**Result** `.github/workflows/release.yml` runs on every tag push. Its
+`validate` job accepts only `vX.Y.Z` (strict numeric components, no leading
+zeros, no suffix); invalid tags fail there and never reach the `release` job.
+A valid tag checks out the repo, runs the fast checks, then creates a GitHub
+release with generated notes through the preinstalled `gh` CLI and
+`GITHUB_TOKEN` (`contents: write`); an existing release is skipped. The tag
+regex in `bootstrap.sh` and `cli.sh` was tightened to the same format, the
+embedded `VERSION` is now `1.1.0` (header and README examples updated), and
+README/AGENTS/CONTRIBUTING/CHANGELOG describe the release rule.
+
+**Verification**
+
+- Workflow YAML parsed with `js-yaml` (fetched via `npx` for the check only,
+  not a project dependency); all three `run:` blocks pass `bash -n`.
+- Tag matrix: `v1.1.0`, `v1.0.0`, `v10.20.30`, `v0.0.0` accepted; `v1.1`,
+  `v1.1.0-rc1`, `v01.2.3`, `1.2.3`, `v1.2.3.4`, `v1.2.x` rejected. The
+  validation step wrote `tag=v1.2.0` to `GITHUB_OUTPUT` and failed `v1.2`.
+- `bash -n` clean for `cli.sh`, `bootstrap.sh`, `lib/tui.sh`,
+  `tools/agents/run.sh`, `check-theme.sh`; `bash check-theme.sh` → ok;
+  `bash cli.sh version` → `v1.1.0 (v1.1-3-g…)`; `list`, `agents --list`,
+  `update --help` unchanged except the new `REF`/`vX.Y.Z` wording.
+- Portability grep prints nothing; no CRLF in scripts or the workflow.
+- Scratch remote with `v1.0.0 v1.9.0 v1.10.0 v2.0.0` plus an invalid `v1.1`:
+  bootstrap auto-installed `v2.0.0`; a remote with only `v1.1` aborted (1);
+  `update` from a `v1.0.0` clone reported `v2.0.0` available and
+  fast-forwarded to it. The strict selector ignores the two-part tag.
+- No live GitHub Actions run (tags are not pushed here); GitHub validates the
+  workflow on first tag push.
+
+**Known limitations**
+
+- The workflow verifies the tag **name**, not that it matches `VERSION` in
+  `cli.sh`; bump both before tagging.
+- A failed validation leaves the pushed tag on the remote; delete it yourself
+  if it was a mistake.
+- The old `v1.1` tag is no longer a release under the strict rule; a new
+  `vX.Y.Z` tag (the embedded version is `1.1.0`) must be pushed.
+- Executable bits are still recorded as `100644` in this Windows checkout, so
+  the workflow calls `bash <script>` rather than `./<script>`; the index mode
+  is left for the user to fix.
+
+## Task 17 — Install/update the latest version tag, never a branch (done)
+
+**Request** `bootstrap.sh` installed `main`, which can be ahead of the last
+release. Installing must use the newest version tag; if the repository has no
+version tag, abort. `toolbox update` follows the same rule (a tag clone is a
+detached HEAD, so the old branch-based update would fail after a tag install).
+
+**Decisions**
+
+1. Version tags are `v?N(.N)*` (e.g. `v1.1`, `1.2.3`); prerelease/suffixed
+   tags are ignored. The newest is picked by numeric component comparison —
+   not `sort -V` (GNU-only) and not `git ls-remote --sort` (git 2.18+ only).
+   **Superseded by Task 18:** the accepted format is now strictly `vN.N.N`.
+2. `--ref` / `TOOLBOX_REF` still accept an explicit branch or tag and bypass
+   the lookup. No `--ref` means latest version tag; none found means exit 1
+   with a clear message.
+3. Without git, bootstrap resolves tags from the GitHub tags API (curl is
+   already required on that path). A non-GitHub `TOOLBOX_REPO` without git
+   cannot list tags, so it aborts and asks for `--ref`.
+4. `cli.sh update` fetches tags first, then fast-forwards to the newest
+   version tag unless a REF is given (`update main` still works).
+5. The small version selector is repeated in `bootstrap.sh` because the
+   bootstrap is downloaded and run standalone before any repo file exists
+   (invariant 3 exception recorded here before writing it); `cli.sh` keeps
+   its own copy next to `cmd_update`.
+
+**Steps**
+
+1. `bootstrap.sh`: `REF` defaults to empty; resolve the latest tag (git
+   `ls-remote` or GitHub API); abort when none; update header/usage text.
+2. `cli.sh update`: default to the newest fetched tag; abort when none;
+   update the help text.
+3. `README.md`, `AGENTS.md`, `CHANGELOG.md`: install/update now target
+   releases.
+4. Verify: tag selection (`v1.9` vs `v1.10`, no tags), bootstrap git and
+   no-git paths against a local bare remote, update from an older tag clone,
+   no-tag abort, explicit `--ref`/TAG still work, `bash -n`, `check-theme.sh`,
+   portability greps.
+
+**Result** `bootstrap.sh` now defaults to the newest version tag: with git it
+reads `git ls-remote --tags --refs`, without git it reads the GitHub tags API,
+and both feed the same numeric comparator (`v1.10` beats `v1.9`). No version
+tag prints a clear abort (exit 1); `--ref`/`TOOLBOX_REF` bypasses the lookup.
+The clone is still `--depth 1 --branch <tag>`, and its fetch refspec is reset
+to branches so a later `update main` also works; the no-git archive loop now
+tries tags first (no spurious 404 for the default path). `cli.sh update`
+fetches tags, picks the newest version tag unless a REF is given, aborts when
+there is none, and falls back to `origin/<ref>` for branches in a detached
+clone. README, AGENTS.md and CHANGELOG describe the new defaults.
+
+**Verification**
+
+- `bash -n` clean for `cli.sh`, `bootstrap.sh`, `lib/tui.sh`,
+  `tools/agents/run.sh`, `check-theme.sh`; `./check-theme.sh` → ok (26 shared
+  functions, 2 entries); `./cli.sh list`, `agents --list`, `agents --help`,
+  unknown tool → 2, `update --help` show the new `REF` text.
+- Portability grep (AGENTS.md §6, including `bootstrap.sh`/`lib/tui.sh`) prints
+  nothing; no CRLF in any script.
+- Scratch remote `/tmp/reltest`: tags `v1.0 v1.9 v1.10 v2.0`, `main` one
+  commit past `v2.0`. Auto bootstrap → `latest version tag: v2.0`, installed
+  `version` = `v2.0`; `--ref main` → `9.9-dev`; re-run says
+  `New versions: … update`; explicit re-run says `Switch it to v1.0`.
+- `update` from a `v1.0` shallow clone: `--check` listed `v1.0 -> v2.0`
+  (3 commits) and exited 1; `update` fast-forwarded to `v2.0`; a second
+  `update` said `up to date` (0); `update main` fast-forwarded to the branch
+  tip through the `origin/main` fallback.
+- No-tag bare remote: bootstrap aborted (1) with the tagging hint; `update`
+  fetched and aborted (1) with `no version tag found on origin`.
+- `/tmp/vsort`: only `v1.9`/`v1.10` → `v1.10`; only non-version tags
+  (`rel-1`, `latest`) → abort.
+- No-git path with a restricted `PATH` (git absent, curl/tar present): resolved
+  `v1.1` from the real GitHub tags API and installed the tag archive; a
+  non-GitHub `TOOLBOX_REPO` without git aborted as documented.
+- A checkout ahead of the newest tag (`v2.0-1-g…`) reports `up to date` plus
+  `1 local commit(s) not on v2.0` (0), never moving backwards.
+- Rendering is untouched, so no frame sweep was required.
+
+**Known limitations**
+
+- The no-git lookup reads the first 100 tags from the GitHub API; a repository
+  with more tags could miss the newest one.
+- `latest_tag` uses local tags after `fetch --tags`; a locally created,
+  unpushed tag could be selected.
+- A branch checkout ahead of the newest tag is reported as up to date (with
+  the extra commits noted); `update` never rewinds history to a release.
+- Stock macOS bash 3.2 and a live `curl | bash` pipeline remain unverified
+  here (the no-git path was exercised with a restricted `PATH`, not a pipe).
 
 ## Task 13 — README as a user guide + open-source essentials (done)
 
@@ -609,11 +775,14 @@ issues) for bugs and feature requests. `CONTRIBUTING.md` links both.
 ## Next step
 
 Commit the uncommitted set — `cli.sh`, `bootstrap.sh`, `README.md`,
-`AGENTS.md`, `DESIGN.md`, `CHANGELOG.md`, `PLAN.md` plus the new
-`CODE_OF_CONDUCT.md` and `.github/ISSUE_TEMPLATE/` — and push the release tag
-(`git push origin v1.1`) — it still exists only locally. Then run the one-liner
-on a real machine, press `u` in the live TUI, and let GitHub validate the issue
-forms on first push (no YAML parser here).
+`AGENTS.md`, `CONTRIBUTING.md`, `DESIGN.md`, `CHANGELOG.md`, `PLAN.md`, the new
+`.github/workflows/release.yml`, plus `CODE_OF_CONDUCT.md` and
+`.github/ISSUE_TEMPLATE/` — and push. Then push a valid tag (`v1.1.0` matches
+the embedded `VERSION`) to trigger the release workflow; the old `v1.1` tag is
+no longer recognized and is not a release under the strict rule. Watch the
+Action and confirm the GitHub release, then run the one-liner on a real
+machine, press `u` in the live TUI, and let GitHub validate the issue forms on
+first push (no YAML parser here).
 
 Then run `./cli.sh` in Windows Terminal or Git Bash: confirm mouse select/run,
 wheel, gradient, alt-screen restore, and that launching a tool then exiting it

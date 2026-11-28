@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  CLI TOOLBOX  v1.1
+#  CLI TOOLBOX  v1.1.0
 #  One entry point for every tool under tools/.
 #
 #  Adding a tool:
@@ -21,7 +21,7 @@
 # ============================================================================
 set -u
 
-VERSION="1.1"
+VERSION="1.1.0"
 VERSION_SUFFIX="v${VERSION}"
 
 # Real directory of this script, following symlinks. `install` writes a shim
@@ -118,7 +118,7 @@ Usage: ./cli.sh <command> [args...]
   <tool> [args...]  run a tool, passing all arguments through
   install           add a `toolbox` command to a directory on PATH
   uninstall         remove that command
-  update [TAG]      fast-forward to the latest git release (--check: dry run)
+  update [REF]      fast-forward to the latest version tag (--check: dry run)
   version           print the version
   help              show this help
 
@@ -332,20 +332,53 @@ cmd_version() {
   else printf 'CLI TOOLBOX %s\n' "$VERSION_SUFFIX"; fi
 }
 
+# Version tags are vN.N.N — numeric components compared one by one so this
+# works on bash 3.2 and BSD userland (no `sort -V`, no git ls-remote --sort).
+version_gt() { # a b -> 0 when a is newer than b
+  local a=${1#v} b=${2#v} i x y lim
+  local IFS=.
+  local -a av bv
+  av=($a)
+  bv=($b)
+  lim=${#av[@]}
+  (( ${#bv[@]} > lim )) && lim=${#bv[@]}
+  for ((i = 0; i < lim; i++)); do
+    x=${av[$i]:-0}
+    y=${bv[$i]:-0}
+    (( 10#$x > 10#$y )) && return 0
+    (( 10#$x < 10#$y )) && return 1
+  done
+  return 1
+}
+
+latest_tag() { # newest version tag in this checkout; 1 when there is none
+  local t best=""
+  while IFS= read -r t; do
+    t=${t%$'\r'}
+    [[ $t =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || continue
+    if [[ -z $best ]] || version_gt "$t" "$best"; then best=$t; fi
+  done <<EOF
+$(git -C "$ROOT" tag --list)
+EOF
+  [[ -n $best ]] || return 1
+  printf '%s' "$best"
+}
+
 cmd_update() {
-  local check=0 tag=""
+  local check=0 want="" have_want=0
   while (( $# )); do
     case $1 in
       --check | -n) check=1 ;;
       --help | -h)
-        printf 'Usage: ./cli.sh update [TAG] [--check]\n\n'
-        printf '  Fast-forwards this checkout to origin (or to TAG).\n'
+        printf 'Usage: ./cli.sh update [REF] [--check]\n\n'
+        printf '  Fast-forwards this checkout to the latest version tag (or REF).\n'
+        printf '  With no version tag it stops and says so.\n'
         printf '  --check fetches, then reports only: exit 0 up to date, 1 update\n'
         printf '  available. Nothing is changed with --check.\n'
         return 0
         ;;
       -*) printf 'cli: unknown option "%s"\n' "$1" >&2; return 2 ;;
-      *) tag=$1 ;;
+      *) want=$1; have_want=1 ;;
     esac
     shift
   done
@@ -358,13 +391,6 @@ cmd_update() {
   fi
 
   local ref refname old here behind ahead ferr dirty
-  if [[ -n $tag ]]; then
-    ref=$tag
-  else
-    ref=$(git -C "$ROOT" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) \
-      || { printf 'cli: no upstream branch configured (set one, or pass a TAG)\n' >&2; return 1; }
-  fi
-  refname=$ref
   old=$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf '%s' "$VERSION_SUFFIX")
   here=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)
 
@@ -373,9 +399,26 @@ cmd_update() {
     printf 'cli: fetch failed\n%s\n' "$ferr" >&2
     return 1
   fi
+
+  if (( have_want )); then
+    ref=$want
+  else
+    ref=$(latest_tag) || {
+      printf 'cli: no version tag found on origin\n' >&2
+      printf 'cli: tag a release (git tag vX.Y.Z) and push it, or pass a REF\n' >&2
+      return 1
+    }
+  fi
+  refname=$ref
   if ! git -C "$ROOT" rev-parse --verify --quiet "$ref^{commit}" >/dev/null 2>&1; then
-    printf 'cli: unknown ref "%s" (no such branch or tag)\n' "$refname" >&2
-    return 1
+    # A tag clone has no local branch; try the fetched remote branch instead.
+    if [[ $ref != origin/* ]] &&
+      git -C "$ROOT" rev-parse --verify --quiet "origin/$ref^{commit}" >/dev/null 2>&1; then
+      ref="origin/$ref"
+    else
+      printf 'cli: unknown ref "%s" (no such branch or tag)\n' "$refname" >&2
+      return 1
+    fi
   fi
 
   behind=$(git -C "$ROOT" rev-list --count "HEAD..$ref" 2>/dev/null || printf 0)

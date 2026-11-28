@@ -5,7 +5,7 @@ copy in or out; the dispatcher finds it, lists it, and opens it. The interactive
 screens share one look — same palette, keys, overlays and terminal handling.
 
 ```
-v1.1 · MIT licensed · Bash 3.2+ · no build step, no package manager
+v1.1.0 · MIT licensed · Bash 3.2+ · no build step, no package manager
 ```
 
 ## What you get
@@ -54,6 +54,11 @@ Bootstrap options: `--dir DIR` (where the toolbox lives, default
 `./cli.sh install` takes just `--name` and `--bin`. If no directory on your
 `PATH` is writable, the installer prints the exact `export PATH=…` line to add.
 
+By default the bootstrap installs the **newest version tag** (for example
+`v1.1.0`), never the `main` branch. Only `vX.Y.Z` tags count as releases; if the
+repository has no such tag it stops and says so. `--ref main` still installs a
+branch when you explicitly want it.
+
 ## Requirements
 
 | Platform | Shell |
@@ -82,7 +87,7 @@ toolbox list                # the tool table, no TUI
 toolbox agents              # run a tool
 toolbox agents --list       # pass arguments straight through
 toolbox help                # usage
-toolbox version             # v1.1 (v1.1) when installed from git
+toolbox version             # v1.1.0 (v1.1.0) when installed from git
 ```
 
 Arguments after a tool name go to that tool unchanged, and its exit status
@@ -114,15 +119,17 @@ instead of drawing something broken.
 
 ```sh
 toolbox update --check       # any newer release?
-toolbox update               # fast-forward to it
-toolbox update v1.1          # or to a specific tag
+toolbox update               # fast-forward to the newest version tag
+toolbox update v1.1.0        # or to a specific tag
+toolbox update main          # a branch, only when you ask for it
 ```
 
-`update` fetches `origin` including tags and fast-forwards **only** when no
-tracked file has local changes and no local commits diverge — a half-finished
-edit is never overwritten, and local state such as `settings.conf` never blocks
-it. `--check` changes nothing and exits `1` when an update is available, which
-makes it scriptable:
+`update` fetches `origin` including tags and fast-forwards to the **newest
+version tag**, not to `main`; with no version tag on the remote it stops and
+says so. It fast-forwards **only** when no tracked file has local changes and
+no local commits diverge — a half-finished edit is never overwritten, and local
+state such as `settings.conf` never blocks it. `--check` changes nothing and
+exits `1` when an update is available, which makes it scriptable:
 
 ```sh
 toolbox update --check >/dev/null && echo "up to date"
@@ -183,9 +190,10 @@ package directory and its cache; credentials and settings are never touched.
 run `./cli.sh install` again and add the printed line to your shell profile
 (`~/.bashrc`, or `~/.bash_profile` on macOS).
 
-**`update` refuses to run** — it says why: no `.git` (archive install), tracked
-files modified (commit or stash), or local commits diverging from the remote
-(push them first). Nothing is overwritten either way.
+**`update` refuses to run** — it says why: no `.git` (archive install), no
+version tag on the remote, tracked files modified (commit or stash), or local
+commits diverging from the remote (push them first). Nothing is overwritten
+either way.
 
 **`list` says "No tools yet"** — the folder is incomplete: `tools/<name>/` and
 `lib/tui.sh` must sit next to `cli.sh`. A single copied `cli.sh` is not an

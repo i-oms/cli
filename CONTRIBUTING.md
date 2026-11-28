@@ -89,6 +89,23 @@ terminal run by a human.
 
 Keep the file modes: scripts stay executable, text stays LF (`.gitattributes`).
 
+## Releasing
+
+Tags are the releases, and only `vX.Y.Z` is valid (three numeric components, no
+leading zeros, no prerelease/build suffix). Bump `VERSION` in `cli.sh` to the
+same number, then push the tag:
+
+```sh
+git tag v1.2.0
+git push origin v1.2.0
+```
+
+The tag push runs `.github/workflows/release.yml`: the `validate` job rejects
+any other tag name, and the `release` job runs the fast checks and creates a
+GitHub release with generated notes. `bootstrap.sh` and `toolbox update` select
+the newest `vX.Y.Z` tag, so a tag that fails validation is never installed
+automatically.
+
 ## Reporting a bug
 
 Include your platform and shell (`toolbox version` prints the version, and

@@ -9,6 +9,9 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- GitHub Actions release workflow (`.github/workflows/release.yml`): every
+  pushed tag is validated, and a valid tag creates a GitHub release with
+  generated notes.
 - `bootstrap.sh`: install with one command
   (`curl -fsSL …/bootstrap.sh | bash`) — clones with git, falls back to the
   release archive when git is missing, then adds the `toolbox` command.
@@ -19,6 +22,17 @@ Notable user-facing changes. Format follows
   confirmation outside the TUI.
 - `toolbox install` / `toolbox uninstall` act on the shim they were started
   from, so a command installed with `--name` is found without repeating it.
+
+### Changed
+
+- Version tags are strictly `vX.Y.Z` (three numeric components, no leading
+  zeros, no suffix). The embedded version is now `1.1.0`; the old `v1.1` tag
+  no longer counts as a release.
+- `bootstrap.sh` installs the newest version tag instead of the `main` branch,
+  and aborts when the repository has no version tag. `--ref` still selects an
+  explicit branch or tag.
+- `toolbox update` follows the newest version tag by default (or a given
+  `REF`); with no version tag on the remote it stops and says so.
 
 ### Fixed
 

@@ -170,6 +170,7 @@ cli/
 ├── .gitignore              settings, test scratch, OS/editor files
 ├── CODE_OF_CONDUCT.md      Contributor Covenant 2.1
 ├── .github/ISSUE_TEMPLATE/ bug report / feature request forms
+├── .github/workflows/      release.yml — tag validation + GitHub release
 └── tools/
     └── agents/
         ├── tool.conf       module metadata
@@ -193,7 +194,7 @@ cli/
 | `./cli.sh <tool> [args…]` | runs that tool, passing all args through | tool's status |
 | `./cli.sh install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH` | 0 / 1 |
 | `./cli.sh uninstall [--name N] [--bin DIR]` | removes only a shim this script wrote (found on `PATH` first) | 0 / 1 |
-| `./cli.sh update [TAG] [--check]` | fetches and fast-forwards this checkout | 0, 1 if update available (`--check`) or on failure |
+| `./cli.sh update [REF] [--check]` | fetches and fast-forwards to the newest version tag (or `REF`) | 0, 1 if update available (`--check`) or on failure |
 | `./cli.sh version` / `-v` / `--version` | prints `VERSION` plus git describe | 0 |
 | unknown tool | error + tool table on stderr | 2 |
 
@@ -238,10 +239,15 @@ the tool's exit status is the dispatcher's; the TUI path runs it as a child
 can never be dispatched.
 
 **Install and update.** `bootstrap.sh` is the paste-and-run wrapper around
-these commands: `curl …/bootstrap.sh | bash` clones (`--depth 1`, so `update`
-keeps working) or downloads the tag archive when git is absent, then runs
-`cli.sh install`. Re-running it on an existing folder only re-links the
-command. Its usage text is a heredoc — a piped script has no `$0` to `sed`.
+these commands: `curl …/bootstrap.sh | bash` resolves the newest version tag
+(`vN.N.N`, compared numerically — no `sort -V`/git 2.18-only flags), clones
+it with `--depth 1` (so `update` keeps working) or downloads the tag archive
+when git is absent, then runs `cli.sh install`. No version tag means exit 1
+with a clear message; `--ref REF` / `TOOLBOX_REF` still selects an explicit
+branch or tag. Without git, the tag list comes from the GitHub tags API (curl
+is already required on that path); a non-GitHub `TOOLBOX_REPO` with no git
+cannot list tags and aborts. Re-running it on an existing folder only re-links
+the command. Its usage text is a heredoc — a piped script has no `$0` to `sed`.
 
 `install` writes a 3-line shim whose last line is
 `TOOLBOX_SHIM="$0" exec <cli.sh> "$@"` (default command
@@ -262,11 +268,22 @@ the script, never `$PWD`.
 
 `update` needs `git` and a real checkout — it prints the reason and exits 1 for
 a copied folder. It fetches `origin` (tags included), compares `HEAD` with the
-upstream branch (or the `TAG` argument), and fast-forwards only when the tree
-has no changes to tracked files (`--untracked-files=no`, so git-ignored
-`settings.conf` never blocks) and no local commits diverge. It never rewrites
-history and never touches ignored state. The core commands (`list`, `help`,
-`<tool>`, both TUIs) must keep working without git installed.
+newest version tag (or the `REF` argument, branch or tag), and fast-forwards
+only when the tree has no changes to tracked files (`--untracked-files=no`, so
+git-ignored `settings.conf` never blocks) and no local commits diverge. With no
+version tag on the remote it stops and exits 1; it never rewrites history and
+never touches ignored state. The core commands (`list`, `help`, `<tool>`, both
+TUIs) must keep working without git installed.
+
+**Releases.** Pushing a tag runs `.github/workflows/release.yml`. Its `validate`
+job accepts only `vX.Y.Z` (three numeric components, no leading zeros, no
+prerelease/build suffix); any other tag fails and never reaches the `release`
+job. A valid tag runs the fast checks and creates a GitHub release with
+generated notes through the runner's `gh` CLI and `GITHUB_TOKEN` (idempotent: an
+existing release is left alone). The bootstrap and `update` selectors use the
+same regex, so an invalid tag can never be installed automatically. An explicit
+`--ref` / `update REF` still accepts a branch or arbitrary tag as an escape
+hatch.
 
 ---
 
