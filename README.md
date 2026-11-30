@@ -148,7 +148,8 @@ the table and exits `2`.
 
 **Mouse:** click a row to select, click again to run, scroll with the wheel.
 
-**Running a tool** hands it the real screen. Inside a tool started from here,
+**Running a tool** opens it inside the same full-screen app: no trip back to
+the shell on the way in or out. Inside a tool started from here,
 <kbd>q</kbd> or <kbd>b</kbd> goes straight back to this list and
 <kbd>Q</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd> quits the whole toolbox. When a
 tool exits on its own, <kbd>Enter</kbd> brings you back to a refreshed list.

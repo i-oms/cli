@@ -1086,11 +1086,12 @@ launch_selected() {
 		return
 	fi
 
-	# Hand the real terminal to the tool (DESIGN.md §6): leave the alternate
-	# screen, run it as a child so this loop survives, then come back. The tool
-	# owns stdin/stdout while it runs, so a prompt it leaves behind stays visible.
-	restore_term
-	printf '\n'
+	# Seamless hand-off (DESIGN.md §6): stay on the alternate screen, show the
+	# "opening <tool>…" frame, run the tool as a child so this loop survives,
+	# then come back. The shell never shows through in between. The tool owns
+	# stdin/stdout while it runs, so a prompt it leaves behind stays visible.
+	term_suspend
+	draw_handoff "$name"
 	local rc=0
 	# TOOLBOX_HOST tells the tool it can offer "back" / "quit all" (lib/tui.sh).
 	if [[ -x $path ]]; then
@@ -1106,7 +1107,8 @@ launch_selected() {
 		return
 	fi
 	if ((rc == HOST_RC_BACK)); then
-		# The tool asked for the list: no output to read, so no Enter step.
+		# The tool asked for the list: no output to read, so no Enter step. Its
+		# last frame stays up until ours replaces it.
 		init_term
 		printf '\e[2J\e[H'
 		refresh_size

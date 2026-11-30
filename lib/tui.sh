@@ -505,9 +505,12 @@ draw_frame() { # L -> one buffered write, then the active overlay on top
 	if ((HELP)); then draw_help; elif ((SETTINGS)); then draw_settings; fi
 }
 
-UI_ACTIVE=0
+UI_ACTIVE=0 # raw mode + mouse on
+ALT_ON=0    # this process switched to the alternate screen and must leave it
 TTY_STATE=""
 
+# Entering the alternate screen while already on it only clears it, so a
+# hosted tool (or the toolbox coming back from one) can always call this.
 init_term() {
 	((UI_ACTIVE)) && return
 	TTY_STATE=$(stty -g 2>/dev/null) || TTY_STATE=""
@@ -515,13 +518,51 @@ init_term() {
 	stty -ixon 2>/dev/null
 	printf '\e[?1049h\e[?25l\e[?1000h\e[?1006h'
 	UI_ACTIVE=1
+	ALT_ON=1
 }
 
 restore_term() {
-	((UI_ACTIVE)) || return
-	printf '\e[?1006l\e[?1000l\e[?25h\e[?1049l'
+	if ((UI_ACTIVE)); then
+		printf '\e[?1006l\e[?1000l'
+		if [[ -n $TTY_STATE ]]; then stty "$TTY_STATE" 2>/dev/null; else stty sane 2>/dev/null; fi
+		UI_ACTIVE=0
+	fi
+	if ((ALT_ON)); then
+		printf '\e[?25h\e[?1049l'
+		ALT_ON=0
+	fi
+	return 0
+}
+
+# Seamless hand-off (DESIGN.md §6): leave raw mode and mouse reporting but stay
+# on the alternate screen, so a hosted tool draws over this UI instead of the
+# shell showing through. restore_term still leaves the screen later.
+term_suspend() {
+	((UI_ACTIVE)) || return 0
+	printf '\e[?1006l\e[?1000l'
 	if [[ -n $TTY_STATE ]]; then stty "$TTY_STATE" 2>/dev/null; else stty sane 2>/dev/null; fi
 	UI_ACTIVE=0
+}
+
+# The frame shown between the toolbox and a tool it opens (DESIGN.md §6): the
+# header with a breadcrumb, a rule, and a busy line. A TUI tool paints over it
+# at once; a plain tool prints below it, cursor visible, still inside the app.
+draw_handoff() { # name
+	local _r
+	rule_to _r "$COLS"
+	printf '\e[2J\e[H  %s%s  %s› %s%s\n%s%s%s\n\n  %s%s opening %s…%s\n\n\e[?25h' \
+		"$TITLEG" "$R" "$DI" "$1" "$R" "$RU" "$_r" "$R" "$YE" "${SPIN_FRAMES[0]}" "$1" "$R"
+}
+
+# A tool's final exit. Hosted, the screen goes back to the toolbox as it is
+# (no flash of the shell); standalone, the terminal is fully restored.
+leave_term() {
+	if ((HOSTED)); then
+		term_suspend
+		ALT_ON=0 # the toolbox owns the alternate screen now
+	else
+		restore_term
+	fi
 }
 
 # ============================================================================

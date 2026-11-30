@@ -276,6 +276,14 @@ line with aligned descriptions; closes with `?` or `Esc`.
   the tool's output stays readable. The footer shows the leave keys from
   `host_keys` (`q back  Q quit` hosted, `q quit` standalone), and the help
   overlay lists them.
+- **One screen, no shell in between.** Opening a tool from the toolbox never
+  leaves the alternate screen: the toolbox calls `term_suspend` (raw mode and
+  mouse off, screen kept) and `draw_handoff` (`<title>  › <tool>`, a rule, and
+  a yellow `⠋ opening <tool>…` line), and the tool paints over it. A hosted
+  tool exits through `leave_term`, which keeps the screen for the toolbox to
+  repaint; standalone, `leave_term` is `restore_term`. Only actions that run
+  another program in the terminal (install, uninstall, opening an agent) still
+  leave the alternate screen, because that output belongs to the shell.
 
 - Key decoding is shared (`read_ev` in `lib/tui.sh`) and must accept **both**
   Enter encodings: CR (`\r`, usual in raw mode) and LF (`\n`, Windows/ConPTY).

@@ -1427,8 +1427,9 @@ main() {
 	done
 
 	bg_cleanup
-	restore_term
-	# Hosted, the toolbox takes over at once (its list, or its own goodbye).
+	# Hosted, the screen goes back to the toolbox as it is (no shell flash), and
+	# the toolbox takes over at once (its list, or its own goodbye).
+	leave_term
 	((HOSTED)) || printf '\n  %sBye — happy coding.%s\n\n' "$A" "$R"
 	exit "$EXIT_RC"
 }

@@ -213,10 +213,16 @@ with details pane, search, help and settings overlays, mouse select/run, a `u`
 action that removes the launcher command (confirmed outside the TUI, toast on
 return), compact mode below 64×16 and a clipped notice below 40×8. Its preferences live in
 `settings.conf` at the repo root (next to the dispatcher's entry). Launching a
-tool from the TUI holds it in the dispatcher, not in place of it: the terminal is
-restored, the tool runs as a child with the real screen, its output (and any
-prompt it leaves) stays readable, and a `Press Enter` step returns to the
-toolbox with a refreshed list and a status toast. The child gets
+tool from the TUI holds it in the dispatcher, not in place of it, and never
+drops to the shell screen: `term_suspend` leaves raw mode but keeps the
+alternate screen, `draw_handoff` shows `CLI TOOLBOX › <tool>` with an
+"opening <tool>…" line, and the tool runs as a child on that same screen. A
+hosted tool ends with `leave_term`, which hands the screen back as it is, so
+the round trip has no flash of the shell. A plain tool's output (and any
+prompt it leaves) prints under the hand-off header and stays readable, and a
+`Press Enter` step returns to the toolbox with a refreshed list and a status
+toast. `restore_term` leaves the alternate screen only when this process
+entered it (`ALT_ON`). The child gets
 `TOOLBOX_HOST=1`; a tool that exits with `HOST_RC_BACK` (200, its `q`/`b`) returns
 straight to the list without the Enter step, and `HOST_RC_QUIT` (201, its
 `Q`/`Ctrl-C`) quits the toolbox too (`QUIT_ALL`, DESIGN.md §6). Any other code

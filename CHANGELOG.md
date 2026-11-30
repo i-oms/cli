@@ -9,6 +9,11 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- Opening a tool from the toolbox no longer drops to the shell screen in
+  between. The toolbox stays on its full-screen view, shows
+  `CLI TOOLBOX › <tool>` with an "opening <tool>…" line while the tool starts,
+  and going back shows the toolbox again with no shell flash. Shared in
+  `lib/tui.sh` (`term_suspend`, `leave_term`, `draw_handoff`).
 - Back and quit-all from inside a tool. A tool opened from the toolbox shows
   `q back  Q quit` in its footer: `q` (or `b`) returns straight to the tool
   list with no "Press Enter" step, and `Q` (or `Ctrl-C`) quits the whole
