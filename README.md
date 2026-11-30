@@ -195,7 +195,8 @@ Cache cleanup only touches regenerable data such as caches, logs and temp
 files. Credentials, settings and session history are never counted and never
 deleted. The catalog lives in
 [`tools/agents/agents.conf`](tools/agents/agents.conf): one line per agent, no
-code changes needed to add one.
+code changes needed to add one. Agents install through npm, pipx, `uv` or the
+vendor's own install script (shown and confirmed before it runs).
 
 ### Add your own
 

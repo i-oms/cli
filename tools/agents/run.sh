@@ -31,19 +31,30 @@ SELF="${BASH_SOURCE[0]}"
 # id|display|category|npm_package|binary|description|auth_note
 # category: free | paid
 TOOLS=(
-	"opencode|OpenCode|free|opencode-ai|opencode|Open-source terminal agent; free models included, no account needed.|Free models / BYO key"
+	"opencode|OpenCode|free|@opencode/cli|opencode|Open-source terminal agent (v2); free models included, no account needed.|Free models / BYO key"
 	"copilot|GitHub Copilot CLI|free|@github/copilot|copilot|GitHub's terminal agent, included in the free Copilot plan.|Copilot Free / paid"
 	"crush|Crush|free|@charmland/crush|crush|Charm's polished terminal agent; free Hyper tier + BYO or local models.|Free tier / BYO key"
 	"kilocode|Kilo Code CLI|free|@kilocode/cli|kilo|Terminal agent over 500+ models; free credits plus your own keys.|Free credits / Kilo account"
 	"cline|Cline|free|cline|cline|Open-source autonomous CLI agent; free Cline billing or your own keys.|Free tier / BYO key"
 	"freebuff|FreeBuff|free|freebuff|freebuff|The 100% free, ad-supported terminal agent (built on Codebuff).|Free (ad-supported)"
+	"antigravity|Antigravity CLI|free|script:https://antigravity.google/cli/install.sh https://antigravity.google/cli/install.ps1|agy|Google's successor to Gemini CLI (Jun 2026); single binary, no Node.|Google account / AI Pro"
+	"kiro|Kiro CLI|free|script:https://cli.kiro.dev/install https://cli.kiro.dev/install.ps1|kiro-cli|AWS's spec-driven terminal agent; free plan with 50 credits a month.|Kiro Free / Pro"
+	"qoder|Qoder CLI|free|@qoder-ai/qodercli|qodercli|Alibaba's Qoder agent in the terminal; free plan credits, paid Pro.|Qoder Free / Pro"
+	"codebuddy|CodeBuddy Code|free|@tencent-ai/codebuddy-code|codebuddy|Tencent's terminal coding agent; free tier with a CodeBuddy account.|CodeBuddy Free / Pro"
 	"claude|Claude Code|paid|@anthropic-ai/claude-code|claude|Anthropic's flagship terminal agent; best for large refactors.|Claude Pro / Max / API"
 	"codex|Codex CLI|paid|@openai/codex|codex|OpenAI's terminal agent (GPT-6); free use is desktop-app only.|ChatGPT Plus / Pro / API"
-	"gemini|Gemini CLI|paid|@google/gemini-cli|gemini|Google's terminal agent; free tier moved to Antigravity in Jun 2026.|Gemini API / Code Assist"
+	"gemini|Gemini CLI|paid|@google/gemini-cli|gemini|Google's terminal agent; for free/AI Pro use Antigravity CLI (Jun 2026).|Gemini API / Code Assist"
 	"qwen|Qwen Code|paid|@qwen-code/qwen-code|qwen|Alibaba's Qwen terminal agent; free OAuth tier ended Apr 2026.|Qwen plan / API / local"
 	"amp|Amp|paid|@ampcode/cli|amp|Sourcegraph's frontier agent CLI; bring your own keys or credits.|Amp credits / API"
 	"factory|Factory Droid|paid|droid|droid|Factory's autonomous agent (Droid); the free plan is bring-your-own.|Factory plan / BYO"
 	"codebuff|Codebuff|paid|codebuff|codebuff|Fast agent built for deep codebase context.|Codebuff credits"
+	"cursor|Cursor CLI|paid|script:https://cursor.com/install https://cursor.com/install?win32=true|cursor-agent|Cursor's agent in the terminal; uses your Cursor plan and models.|Cursor plan"
+	"auggie|Auggie|paid|@augmentcode/auggie|auggie|Augment Code's terminal agent with its deep codebase context engine.|Augment plan"
+	"letta|Letta Code|paid|@letta-ai/letta-code|letta|Memory-first, stateful agent that learns across sessions (Letta).|Letta Cloud / BYO key"
+	"continue|Continue CLI|paid|@continuedev/cli|cn|Continue's open-source terminal agent; your own models and rules.|BYO key / Continue Hub"
+	"pi|Pi|paid|@mariozechner/pi-coding-agent|pi|Minimal, hackable open-source agent; any provider or local model.|BYO key / local"
+	"vibe|Mistral Vibe|paid|uv:mistral-vibe|vibe|Mistral's open-source CLI agent (Devstral); Python 3.12+ via uv.|Mistral plan / API"
+	"aider|Aider|paid|pipx:aider-chat|aider|Git-native pair programmer; every edit is a commit. Any model.|BYO key / local"
 )
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
@@ -128,9 +139,37 @@ L=()
 # fallback) runs in scan_job, a background job behind the busy spinner.
 NPM_ROOT=""
 
+on_windows() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+
+# Catalog field 4 says how an agent is installed. Fork-free; sets globals:
+#   <pkg>                        npm global package (the default)
+#   pipx:<pkg>  /  uv:<pkg>      Python tool via pipx / `uv tool`
+#   script:<sh-url> <ps1-url>    the vendor's install script; the PowerShell
+#                                one runs on Windows, the shell one elsewhere
+# -> PK_KIND (npm|pipx|uv|script), PK_NAME, PK_SH, PK_PS, PK_LABEL (for display)
+pkg_split() {
+	PK_SH="" PK_PS=""
+	case $1 in
+	pipx:*) PK_KIND=pipx PK_NAME=${1#pipx:} ;;
+	uv:*) PK_KIND=uv PK_NAME=${1#uv:} ;;
+	script:*)
+		PK_KIND=script PK_NAME=${1#script:}
+		PK_SH=${PK_NAME%% *}
+		PK_PS=${PK_NAME#* }
+		[[ $PK_PS == "$PK_NAME" ]] && PK_PS=""
+		;;
+	*) PK_KIND=npm PK_NAME=$1 ;;
+	esac
+	case $PK_KIND in
+	npm) PK_LABEL=$PK_NAME ;;
+	script) PK_LABEL="install script" ;;
+	*) PK_LABEL="$PK_KIND $PK_NAME" ;;
+	esac
+}
+
 npm_root_guess() { # -> NPM_ROOT from env, ~/.npmrc, APPDATA or node's path
 	local p=${npm_config_prefix:-${NPM_CONFIG_PREFIX:-}} line node="" win=0 root
-	case ${OSTYPE:-} in msys* | cygwin* | win32*) win=1 ;; esac
+	on_windows && win=1
 	if [[ -z $p && -n ${HOME:-} && -r $HOME/.npmrc ]]; then
 		while IFS= read -r line || [[ -n $line ]]; do
 			line=${line%$'\r'}
@@ -165,9 +204,10 @@ detect_installed() {
 	for t in "${TOOLS[@]}"; do
 		IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
 		ins=0
+		pkg_split "$pkg"
 		if command_exists "$bin"; then
 			ins=1
-		elif [[ -n $NPM_ROOT && -d $NPM_ROOT/$pkg ]]; then
+		elif [[ $PK_KIND == npm && -n $NPM_ROOT && -d $NPM_ROOT/$PK_NAME ]]; then
 			ins=1
 		fi
 		INSTALLED+=("$ins")
@@ -188,11 +228,19 @@ BUSY_MSG=""
 
 pkg_dir() { # package -> PD, its install dir on disk, empty when unknown
 	PD=""
-	if [[ $1 == aider-chat ]]; then
-		PD="$HOME/.local/pipx/venvs/aider-chat"
-		return
-	fi
-	[[ -n $NPM_ROOT ]] && PD="$NPM_ROOT/$1"
+	pkg_split "$1"
+	case $PK_KIND in
+	npm) [[ -n $NPM_ROOT ]] && PD="$NPM_ROOT/$PK_NAME" ;;
+	pipx) # pipx < 1.3 used ~/.local/pipx, newer releases ~/.local/share/pipx
+		PD="$HOME/.local/share/pipx/venvs/$PK_NAME"
+		[[ -d $PD ]] || PD="$HOME/.local/pipx/venvs/$PK_NAME"
+		;;
+	uv)
+		PD="$HOME/.local/share/uv/tools/$PK_NAME"
+		[[ ! -d $PD && -n ${APPDATA:-} ]] && PD="${APPDATA//\\//}/uv/tools/$PK_NAME"
+		;;
+	esac # script installs have no package dir we can know: cache only
+	[[ -n $PD && -d $PD ]] || PD=""
 }
 
 agent_cache_dirs() { # bin pkg -> CDIRS, newline-terminated existing cache dirs
@@ -280,8 +328,10 @@ scan_job() {
 		IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
 		own[i]=""
 		if [[ ${INSTALLED[$i]} == 1 ]]; then
-			pkg_dir "$pkg"
-			agent_cache_dirs "$bin" "$pkg"
+			pkg_dir "$pkg" # also sets PK_KIND / PK_NAME
+			if [[ $PK_KIND == script ]]; then
+				agent_cache_dirs "$bin" "$bin"
+			else agent_cache_dirs "$bin" "$PK_NAME"; fi
 			n=0
 			while IFS= read -r path; do
 				[[ -n $path && -d $path ]] || continue
@@ -557,7 +607,8 @@ build_details() {
 	DL+=("")
 	det_field category "$cat"
 	det_field auth "$auth"
-	det_field package "$pkg"
+	pkg_split "$pkg"
+	det_field package "$PK_LABEL"
 	det_field binary "$bin"
 	local lbl
 	printf -v lbl '%-9s' "state"
@@ -1024,31 +1075,63 @@ do_install() {
 	local idx=$1
 	local id name cat pkg bin desc auth
 	IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
+	pkg_split "$pkg"
 	restore_term
 	printf '\n\n'
-	printf '  Installing %s  %s\n' "$name" "${DI}(package: $pkg)${R}"
+	printf '  Installing %s  %s\n' "$name" "${DI}(package: $PK_LABEL)${R}"
 	printf '  %s\n\n' "──────────────────────────────────────────────"
-	local ok=0
-	if [[ $id == "aider" ]]; then
+	local ok=0 why="Check npm / network and try again." cmd
+	case $PK_KIND in
+	pipx)
+		why="Needs pipx (or pip3) and network."
 		if has_pipx; then
-			pipx install aider-chat && ok=1
+			pipx install "$PK_NAME" && ok=1
 		elif command_exists pip3; then
-			pip3 install --user aider-chat && ok=1
+			pip3 install --user "$PK_NAME" && ok=1
 		fi
-	fi
-	if ((! ok)) && [[ $id != "aider" ]]; then
+		;;
+	uv)
+		why="Needs uv (https://docs.astral.sh/uv/) and network."
+		command_exists uv && uv tool install "$PK_NAME" && ok=1
+		;;
+	script)
+		# A remote script runs with the user's rights: show it, ask first.
+		if on_windows && [[ -n $PK_PS ]]; then
+			cmd="irm '$PK_PS' | iex"
+			why="Needs PowerShell and network."
+		else
+			cmd="curl -fsSL '$PK_SH' | bash"
+			why="Needs curl, bash and network."
+		fi
+		printf '  This runs the vendor install script:\n\n    %s\n\n' "$cmd"
+		if confirm_yes "  Run it? [y/N] "; then
+			printf '\n'
+			if on_windows && [[ -n $PK_PS ]]; then
+				command_exists powershell.exe &&
+					powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$cmd" && ok=1
+			elif command_exists curl; then
+				curl -fsSL "$PK_SH" | bash && ok=1
+			fi
+		else
+			why="Cancelled — nothing installed."
+		fi
+		;;
+	*)
 		if has_npm; then
-			npm install -g "$pkg" && ok=1
-			if ((! ok)); then
+			npm install -g "$PK_NAME" && ok=1
+			if ((! ok)) && ! on_windows && command_exists sudo; then
 				printf '\n  npm could not write globally — retrying with sudo...\n'
-				sudo npm install -g "$pkg" && ok=1
+				sudo npm install -g "$PK_NAME" && ok=1
 			fi
 		fi
-	fi
+		;;
+	esac
 	printf '\n'
 	if ((ok)); then
 		printf '  %s✔ %s installed.%s\n' "$GR" "$name" "$R"
-	else printf '  %s✖ Install failed.%s Check npm / network and try again.\n' "$RE" "$R"; fi
+		[[ $PK_KIND == npm ]] || command_exists "$bin" ||
+			printf '  %s%s is not on PATH yet — open a new terminal if it does not show as installed.%s\n' "$DI" "$bin" "$R"
+	else printf '  %s✖ Install failed.%s %s\n' "$RE" "$R" "$why"; fi
 	printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
 	read -r _ || true
 
@@ -1114,23 +1197,40 @@ do_uninstall() {
 		toast "$name is not installed" "$YE"
 		return
 	fi
+	pkg_split "$pkg"
 	restore_term
 	printf '\n\n'
 	printf '  %sUninstall %s%s\n' "$B" "$name" "$R"
 	printf '  %s\n\n' "──────────────────────────────────────────────"
-	printf '  package : %s\n' "$pkg"
+	printf '  package : %s\n' "$PK_LABEL"
+	if [[ $PK_KIND == script ]]; then
+		# Vendor scripts put files in their own places and ship no common
+		# uninstaller; deleting guesses would be unsafe. Point at the binary.
+		printf '  %s was installed by its vendor script, which has no standard\n' "$name"
+		printf '  uninstaller. Remove it by hand or with the vendor'"'"'s instructions:\n\n'
+		printf '    binary : %s\n' "$(command -v "$bin" 2>/dev/null || printf '%s' "$bin")"
+		printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
+		read -r _ || true
+		init_term
+		toast "$name: remove it by hand (vendor install)" "$YE"
+		return
+	fi
 	printf '  removes : the CLI only — cache and config are kept\n\n'
 	local ok=0
 	if confirm_yes "  Remove $name? [y/N] "; then
-		if [[ $id == aider ]]; then
-			has_pipx && pipx uninstall aider-chat && ok=1
-		elif has_npm; then
-			npm uninstall -g "$pkg" && ok=1
-			if ((! ok)); then
-				printf '\n  npm could not write globally — retrying with sudo...\n'
-				sudo npm uninstall -g "$pkg" && ok=1
+		case $PK_KIND in
+		pipx) has_pipx && pipx uninstall "$PK_NAME" && ok=1 ;;
+		uv) command_exists uv && uv tool uninstall "$PK_NAME" && ok=1 ;;
+		*)
+			if has_npm; then
+				npm uninstall -g "$PK_NAME" && ok=1
+				if ((! ok)) && ! on_windows && command_exists sudo; then
+					printf '\n  npm could not write globally — retrying with sudo...\n'
+					sudo npm uninstall -g "$PK_NAME" && ok=1
+				fi
 			fi
-		fi
+			;;
+		esac
 		printf '\n'
 		if ((ok)); then
 			printf '  %s✔ %s uninstalled.%s\n' "$GR" "$name" "$R"
@@ -1369,7 +1469,8 @@ EOF
 		footprint_kb "$i"
 		human_kb "$FK"
 		sz=${HU#"${HU%%[! ]*}"}
-		printf '  %-20s %-7s %-14s %6s  %s\n' "$name" "$cat" "$mark" "$sz" "$pkg"
+		pkg_split "$pkg"
+		printf '  %-20s %-7s %-14s %6s  %s\n' "$name" "$cat" "$mark" "$sz" "$PK_LABEL"
 		i=$((i + 1))
 	done
 	printf '\n  %s\n' "Run ./cli.sh agents in a terminal for the full interactive UI."

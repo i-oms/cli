@@ -9,6 +9,18 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **11 more agents in the launcher (24 total), from a Nov 2026 survey.**
+  Antigravity CLI (Google's Gemini CLI successor), Kiro CLI, Qoder CLI and
+  CodeBuddy Code (free tier); Cursor CLI, Auggie, Letta Code, Continue CLI,
+  Pi, Mistral Vibe and Aider (paid / bring-your-own-key). The catalog's
+  package field now also takes `pipx:<pkg>`, `uv:<pkg>` and
+  `script:<sh-url> <ps1-url>` for agents not on npm; a vendor install script
+  is shown and needs `y` before it runs (PowerShell on Windows), and `u` on
+  one points at its binary instead of guessing what to delete. OpenCode now
+  installs v2 (`@opencode/cli`); an existing v1 (`opencode-ai`) still shows as
+  installed, but remove it with `npm uninstall -g opencode-ai`. npm's `sudo` retry is skipped on Windows and
+  where `sudo` is absent. Considered but left out: iFlow CLI and Neovate Code
+  (no release since mid-2026).
 - **One version for the whole project, taken from the release tag.** The
   toolbox showed `v1.1.0` (hard-coded), the agents launcher `v2.0`, and the
   release was `v1.1.4`. Now no script carries a version number: every screen

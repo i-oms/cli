@@ -369,12 +369,22 @@ Entry: `tools/agents/run.sh`, invoked as `./cli.sh agents` (or directly).
 **Catalog (`agents.conf`)** — one agent per line, seven `|`-separated fields:
 
 ```
-id | display name | category | npm package | binary | description | auth note
+id | display name | category | package | binary | description | auth note
 ```
 
 - `category` must be `free` or `paid` (drives tab grouping and color).
-- An agent is installed when `binary` is on `PATH` (`command -v`) or its
-  package directory exists under the global `node_modules`. That directory
+- `package` names the installer, parsed fork-free by `pkg_split`: a bare name
+  is an npm global package; `pipx:<pkg>` and `uv:<pkg>` are Python tools
+  (`pipx install`, falling back to `pip3 --user`; `uv tool install`);
+  `script:<sh-url> <ps1-url>` is the vendor's install script — on Windows the
+  PowerShell URL runs through `powershell.exe` (`irm … | iex`), elsewhere
+  `curl -fsSL … | bash`. A script install prints the exact command and needs
+  `y`. Script installs have no automated uninstall (vendors ship none and
+  their files live in vendor-specific places), so `u` shows the binary path
+  and leaves it to the user. Displays (`--list`, details pane) show
+  `PK_LABEL`: the npm name, `pipx <pkg>`, `uv <pkg>` or `install script`.
+- An agent is installed when `binary` is on `PATH` (`command -v`) or, for npm
+  packages, its package directory exists under the global `node_modules`. That directory
   comes from `npm_root_guess` without spawning npm (`npm_config_prefix`, a
   `prefix=` line in `~/.npmrc`, `%APPDATA%/npm` on Windows, else the prefix
   of `node`'s path); `npm root -g` is only a fallback inside the background
@@ -391,8 +401,9 @@ when not installed) once the pane is wide enough (full layout `lw >= 46`,
 compact `cols >= 76`); the details pane always shows the package/cache split.
 The plain `--list` table has a `SIZE` column too.
 
-- **Size** = the installed package directory (`<global node_modules>/<pkg>`, or
-  the pipx venv for aider) plus the cache dirs below. Only installed agents are
+- **Size** = the installed package directory (`<global node_modules>/<pkg>`,
+  the pipx venv, or the `uv tool` dir; none for script installs) plus the
+  cache dirs below. Only installed agents are
   measured, with **one** `du -sk` over all their dirs, in `scan_job`.
 - **Refresh is two-phase** (`start_scan`): installed state is detected at once
   and the list is drawn; then `scan_job` runs as a background job (`bg_start`
@@ -408,7 +419,8 @@ The plain `--list` table has a `SIZE` column too.
   `~/.cache/<pkg>`, `~/.local/share/<bin>/{cache,log}`. Credentials, settings,
   session history and project data are never counted and never deleted —
   `~/.claude` itself is not a target, only e.g. `~/.claude/statsig`.
-- `u` runs `npm uninstall -g <pkg>` (`pipx uninstall aider-chat` for aider); `c`
+- `u` runs `npm uninstall -g <pkg>` (`pipx uninstall` / `uv tool uninstall`
+  for Python tools; script installs: see above); `c`
   removes only the measured dirs, each guarded by `safe_cache_dir`: exists, a
   directory, under `$HOME/`, at least two levels deep, and not a shared root
   (`~/.cache`, `~/.config`, `~/.local`, `~/.local/share`, `~/.local/state`,
@@ -484,7 +496,7 @@ bash -n lib/tui.sh
 bash -n tools/agents/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
 ./cli.sh list
-./cli.sh agents --list      # 13 rows from agents.conf
+./cli.sh agents --list      # 24 rows from agents.conf
 ./cli.sh agents --help
 ./cli.sh does-not-exist     # exits 2, prints the tool table
 ```
@@ -554,8 +566,9 @@ delete them after use.
 ## 7. Cookbook
 
 **Add or remove an agent:** edit `tools/agents/agents.conf` (keep 7 fields,
-`free`/`paid` category). Optionally mirror the change in the built-in `TOOLS`
-fallback in `run.sh`. No code changes.
+`free`/`paid` category, a `package` in one of the forms in §5 — check the npm
+name and `bin` with `npm view <pkg> bin`). Optionally mirror the change in the
+built-in `TOOLS` fallback in `run.sh`. No code changes.
 
 **Add a tool:**
 
