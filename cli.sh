@@ -1284,10 +1284,7 @@ handle_ev() {
 	fi
 
 	case "$EV" in
-	RESIZE)
-		refresh_size
-		return 0
-		;;
+	RESIZE) return 0 ;; # read_ev already measured the new size (size_changed)
 	NONE) return 0 ;;
 	EOF | CTRLC) return 1 ;;
 	KEY:q) return 1 ;;

@@ -34,4 +34,6 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 Add the next task above (goal, scope, steps, `active`) before starting it.
 Completed tasks are cleared per the working rule, so this table stays short.
 The blueprint redesign (CHANGELOG "Changed") still needs one live look in a
-real terminal: truecolor, 256, and a light terminal theme.
+real terminal: truecolor, 256, and a light terminal theme. Live resize
+(CHANGELOG "Fixed") needs one drag-resize test in Windows Terminal, Git Bash
+(mintty) and macOS Terminal with `/bin/bash`.

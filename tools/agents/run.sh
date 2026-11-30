@@ -1399,10 +1399,7 @@ handle_ev() {
 	fi
 
 	case "$EV" in
-	RESIZE)
-		refresh_size
-		return 0
-		;;
+	RESIZE) return 0 ;; # read_ev already measured the new size (size_changed)
 	NONE) return 0 ;;
 	EOF) return 1 ;;
 	# Hosted by the toolbox: q / b go back to its tool list, Q / Ctrl-C quit

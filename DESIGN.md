@@ -316,6 +316,18 @@ line with aligned descriptions; closes with `?` or `Esc`.
   Enter encodings: CR (`\r`, usual in raw mode) and LF (`\n`, Windows/ConPTY).
   `read -n1` consumes an LF as its delimiter and returns an *empty* string with
   status 0, so an empty read is Enter — never an empty `KEY:` that gets dropped.
+- **Live resize.** Every layout is computed from `COLS`/`ROWS` on each render,
+  so resizing the window re-lays out the whole screen (full ↔ compact ↔ "too
+  small" included) without a key press. `init_term` traps `SIGWINCH`
+  (`on_winch` sets a flag). Bash does not interrupt a `read` for a trapped
+  signal, so `read_ev` waits with short timed reads (`IDLE_TMO`: 0.25 s, 1 s on
+  bash 3.2), and on each timeout `size_changed` measures the window only when
+  the flag is set. It returns `RESIZE` only if the size really changed, so an
+  idle screen never repaints. Terminals that never send `SIGWINCH` get an
+  `stty size` poll about once a second until the first real signal arrives.
+  The first frame after a resize clears the screen (`FRAME_CLEAR`) to wipe
+  text the terminal reflowed. Tools handle `RESIZE` with a plain re-render;
+  the size is already updated.
 - Mouse: SGR protocol (`?1000h`, `?1006h`), left button press only, motion
   ignored. Click a row to select, click the selected row again to activate;
   wheel scrolls 3 rows; tabs are live at their row and label span.

@@ -338,6 +338,43 @@ refresh_size() { # ask the terminal, fall back to 80×24
 	[[ $COLS =~ ^[0-9]+$ ]] || COLS=80
 }
 
+# ----------------------------------------------------------------------------
+#  Live resize (DESIGN.md §6). Every layout is computed from COLS/ROWS, so a
+#  resize only has to be noticed. Bash does not interrupt a `read` for a
+#  trapped signal (it restarts it; a blocking read even defers the trap), so
+#  the idle wait in read_ev is a short timed read that checks the WINCHED flag
+#  set by the trap. Terminals that never send SIGWINCH (some Windows consoles)
+#  are covered by an `stty size` poll about once a second, which stops for
+#  good as soon as one real SIGWINCH proves the signal works.
+# ----------------------------------------------------------------------------
+if ((BASH_VERSINFO[0] >= 4)); then IDLE_TMO=0.25 IDLE_POLL=4; else IDLE_TMO=1 IDLE_POLL=1; fi
+WINCHED=0     # a SIGWINCH arrived since the last check
+WINCH_SEEN=0  # the terminal delivers SIGWINCH, so polling is unnecessary
+IDLE_N=0      # idle timeouts since the last poll
+FRAME_CLEAR=0 # the next draw_frame clears the screen first (after a resize)
+
+on_winch() {
+	WINCHED=1
+	WINCH_SEEN=1
+}
+
+size_changed() { # 0 when COLS/ROWS changed (and were updated); forks only when due
+	local oc=$COLS or=$ROWS
+	if ((WINCHED)); then
+		WINCHED=0
+	elif ((!WINCH_SEEN)); then
+		IDLE_N=$((IDLE_N + 1))
+		((IDLE_N < IDLE_POLL)) && return 1
+	else
+		return 1
+	fi
+	IDLE_N=0
+	refresh_size
+	((COLS == oc && ROWS == or)) && return 1
+	FRAME_CLEAR=1
+	return 0
+}
+
 # Cached size: the loop must not fork just to learn the window shape.
 get_size() {
 	((COLS < 1)) && COLS=80
@@ -486,6 +523,11 @@ draw_box() {
 # ============================================================================
 draw_frame() { # L -> one buffered write, then the active overlay on top
 	local buf="" i
+	# After a resize the terminal may have reflowed the old frame: wipe it once.
+	if ((FRAME_CLEAR)); then
+		buf=$'\e[2J'
+		FRAME_CLEAR=0
+	fi
 	for ((i = 0; i < ${#L[@]}; i++)); do
 		buf+=$'\e['"$((i + 1));1H${L[$i]}"$'\e[K'
 	done
@@ -505,6 +547,7 @@ init_term() {
 	stty -echo -icanon min 1 time 0 2>/dev/null
 	stty -ixon 2>/dev/null
 	printf '\e[?1049h\e[?25l\e[?1000h\e[?1006h'
+	trap on_winch WINCH
 	UI_ACTIVE=1
 	ALT_ON=1
 }
@@ -513,6 +556,7 @@ restore_term() {
 	if ((UI_ACTIVE)); then
 		printf '\e[?1006l\e[?1000l'
 		if [[ -n $TTY_STATE ]]; then stty "$TTY_STATE" 2>/dev/null; else stty sane 2>/dev/null; fi
+		trap - WINCH
 		UI_ACTIVE=0
 	fi
 	if ((ALT_ON)); then
@@ -561,25 +605,36 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT HOME END PGUP PGDN TAB SHIFTTA
 	if [[ $EV_TICK != 0 ]]; then
 		# Timed read while busy. A timeout is >128 on bash 4+ but 1 on bash 3.2
 		# (the same status as EOF), so in tick mode any failure is a TICK; the
-		# idle blocking read below is what reports a real EOF.
+		# idle read below is what reports a real EOF.
 		IFS= read -rsn1 -t "$EV_TICK" c
 		rc=$?
 		if ((rc != 0)); then
-			EV=TICK
+			if size_changed; then EV=RESIZE; else EV=TICK; fi
 			return 0
 		fi
 	else
-		IFS= read -rsn1 c
-		rc=$?
+		# Idle: short timed reads, so a resize is noticed without a key press
+		# (see size_changed). Nothing is returned, and nothing repaints, until a
+		# key arrives or the size really changed.
+		local t0
+		while :; do
+			t0=$SECONDS
+			IFS= read -rsn1 -t "$IDLE_TMO" c
+			rc=$?
+			((rc == 0)) && break
+			# bash 4+: a timeout is >128, anything else is EOF. bash 3.2 returns 1
+			# for both, but a real timeout waited a whole second, so SECONDS moved.
+			if ((rc > 128 || (BASH_VERSINFO[0] < 4 && SECONDS != t0))); then
+				if size_changed; then
+					EV=RESIZE
+					return 0
+				fi
+				continue
+			fi
+			EV=EOF
+			return 1
+		done
 	fi
-	if ((rc > 128)); then
-		EV=RESIZE
-		return 0
-	fi # interrupted (window resize)
-	((rc != 0)) && {
-		EV=EOF
-		return 1
-	}
 	case "$c" in
 	# CR is Enter in raw mode; some terminals (Windows/ConPTY) send LF instead,
 	# and `read -n1` swallows an LF as its delimiter, returning an empty string

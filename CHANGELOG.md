@@ -116,6 +116,18 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **Both screens now follow a window resize live.** The layout was always
+  computed from the window size, but a resize was never noticed: there was no
+  `SIGWINCH` trap, and a trapped signal does not interrupt bash's `read`
+  anyway. So the old frame stayed until the next key press, and with help or
+  settings open the size was never re-read. The UI now traps `SIGWINCH`, waits
+  for keys with short timed reads, and re-lays out within about 0.25 s (1 s on
+  macOS bash 3.2). It falls back to a once-a-second size check on terminals
+  that send no signal, and clears the screen once to remove reflowed text.
+  An idle screen still does not repaint. Verified headlessly by driving
+  `read_ev` with a real `SIGWINCH`, the no-signal poll, an unchanged size,
+  a key and EOF. Not yet tried by dragging a real window.
+
 - Agent cache sizes were double-counted on case-insensitive filesystems
   (Windows, default macOS): `~/.<bin>/cache` and `~/.<bin>/Cache` are the same
   directory and were measured and listed twice.

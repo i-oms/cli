@@ -659,6 +659,13 @@ Do not "fix" it by clipping the line afterwards.
   exit code is the toolbox's only signal: 200 = back to the list, 201 = quit
   everything, anything else = "show the output, wait for Enter". A tool that
   exits 200/201 for other reasons is misread, so keep those codes reserved.
+- **A trapped signal does not interrupt `read`.** Bash restarts the read after
+  running the trap, and a plain blocking `read` even defers the trap until a
+  key arrives (measured on bash 5.3). That is why resize detection
+  (DESIGN.md §6 "Live resize") uses short timed idle reads plus the `WINCHED`
+  flag. Never switch the idle wait back to a blocking `read`, or resizes go
+  unnoticed until the next key. On bash 3.2 a timeout and EOF both return 1;
+  `read_ev` tells them apart by whether `$SECONDS` advanced, with no fork.
 - **Slow work never runs in front of the UI.** Anything that spawns npm,
   walks the disk or touches the network goes through `bg_start` with the busy
   spinner (DESIGN.md §5). Forks are expensive on Windows (~250 ms each here),
@@ -674,8 +681,11 @@ Do not "fix" it by clipping the line afterwards.
   and `${arr[-1]}` fail. Test the script mentally against 3.2 before shipping.
 - **Fractional `read -t` is bash 4+.** `read -t 0.04` prints `invalid timeout
   specification` and fails on 3.2, which aborts the input loop (a bare Esc
-  ends the TUI). Use `$READ_TMO` and, on 3.2, remember a timeout returns
-  status 1 — the same as EOF — so never use it as the primary blocking read.
+  ends the TUI). Use `$READ_TMO` / `$IDLE_TMO` and, on 3.2, remember a
+  timeout returns status 1, the same as EOF. The idle wait in `read_ev` is
+  a timed read only because it checks whether `$SECONDS` advanced, which a
+  real whole-second timeout always does. Keep that guard, or a closed stdin
+  spins forever.
 - **The executable bit is part of the contract.** The index must record
   `100755` for `cli.sh` and each tool entry; git on Windows does not track
   mode changes, so a Windows-only commit can leave a Mac clone with
