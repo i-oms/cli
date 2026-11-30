@@ -216,7 +216,11 @@ return), compact mode below 64×16 and a clipped notice below 40×8. Its prefere
 tool from the TUI holds it in the dispatcher, not in place of it: the terminal is
 restored, the tool runs as a child with the real screen, its output (and any
 prompt it leaves) stays readable, and a `Press Enter` step returns to the
-toolbox with a refreshed list and a status toast. `./cli.sh <tool>` still
+toolbox with a refreshed list and a status toast. The child gets
+`TOOLBOX_HOST=1`; a tool that exits with `HOST_RC_BACK` (200, its `q`/`b`) returns
+straight to the list without the Enter step, and `HOST_RC_QUIT` (201, its
+`Q`/`Ctrl-C`) quits the toolbox too (`QUIT_ALL`, DESIGN.md §6). Any other code
+keeps the Enter step. `./cli.sh <tool>` still
 `exec`s — only the interactive path owns the loop. Non-TTY output is unchanged,
 which is what keeps scripts and the frame harness working.
 
@@ -431,7 +435,9 @@ file cannot crash startup.
 | `/` | search (typing edits the query, Enter keeps it, Esc clears) |
 | `s` | settings overlay |
 | `?` | help overlay (closes settings) |
-| `q`, `Q`, `Ctrl-C` | quit |
+| `q`, `Q`, `Ctrl-C` | quit (standalone run) |
+| `q`, `b` | started from the toolbox: back to its tool list (exit 200) |
+| `Q`, `Ctrl-C` | started from the toolbox: quit the toolbox too (exit 201) |
 
 **Mouse** (SGR protocol, enabled only in the interactive TUI): click a row to
 select, click again to open, wheel scrolls, click a tab switches filter. Hit
@@ -614,6 +620,10 @@ Do not "fix" it by clipping the line afterwards.
   the design system first and use it everywhere.
 - **Never "helpfully" stage or commit.** `git add -A` to make a tree look clean
   is a history change; report the state instead and let the user decide.
+- **Leave a hosted tool through `host_exit`, never a bare `return 1`.** The
+  exit code is the toolbox's only signal: 200 = back to the list, 201 = quit
+  everything, anything else = "show the output, wait for Enter". A tool that
+  exits 200/201 for other reasons is misread, so keep those codes reserved.
 - **Slow work never runs in front of the UI.** Anything that spawns npm,
   walks the disk or touches the network goes through `bg_start` with the busy
   spinner (DESIGN.md §5). Forks are expensive on Windows (~250 ms each here),

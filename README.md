@@ -148,8 +148,10 @@ the table and exits `2`.
 
 **Mouse:** click a row to select, click again to run, scroll with the wheel.
 
-**Running a tool** hands it the real screen. When it exits, <kbd>Enter</kbd>
-brings you back to a refreshed list.
+**Running a tool** hands it the real screen. Inside a tool started from here,
+<kbd>q</kbd> or <kbd>b</kbd> goes straight back to this list and
+<kbd>Q</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd> quits the whole toolbox. When a
+tool exits on its own, <kbd>Enter</kbd> brings you back to a refreshed list.
 
 **Small terminals:** below 64×16 the UI switches to a compact
 one-line-per-item layout; below 40×8 it shows a "terminal too small" notice
@@ -182,8 +184,11 @@ while a spinner runs, and the keys keep working.
 | <kbd>r</kbd> | re-detect what is installed |
 | <kbd>←</kbd> <kbd>→</kbd> · <kbd>h</kbd> <kbd>l</kbd> · <kbd>Tab</kbd> <kbd>Shift</kbd>+<kbd>Tab</kbd> | switch tab |
 
-Moving, <kbd>/</kbd> search, <kbd>s</kbd> settings, <kbd>?</kbd> help and
-<kbd>q</kbd> quit work the same as in the toolbox.
+Moving, <kbd>/</kbd> search, <kbd>s</kbd> settings and <kbd>?</kbd> help
+work the same as in the toolbox. Opened from the toolbox, <kbd>q</kbd> /
+<kbd>b</kbd> go back to the tool list and <kbd>Q</kbd> /
+<kbd>Ctrl</kbd>+<kbd>C</kbd> quit everything; run on its own, <kbd>q</kbd>
+quits.
 
 Cache cleanup only touches regenerable data such as caches, logs and temp
 files. Credentials, settings and session history are never counted and never

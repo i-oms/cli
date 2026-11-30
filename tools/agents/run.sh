@@ -10,11 +10,11 @@
 #    · no painted background, so light and dark terminal themes both work
 #    · mouse and keyboard are equal citizens; 3-5 core keys always on screen
 #    · catalog is grouped behind filter tabs, details shown on demand
-#
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  filter
 #         Enter      open (installs first if needed)
 #         i install  u uninstall  c clear cache   o open
 #         r refresh  / search    ? help  s settings  q quit  PgUp PgDn
+#         from the toolbox: q / b back to its list, Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = open · wheel = scroll
 #         click a filter tab = switch
 #  Config agents.conf (catalog) · settings.conf (UI prefs, saved by s)
@@ -739,9 +739,17 @@ render_compact() {
 	rule_to _r "$cols"
 	L+=("${RU}${_r}${R}")
 	local keys kp
-	if ((cols >= 72)); then
-		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}i${R}${DI} install  ${R}${B}/${R}${DI} find  ${R}${B}s${R}${DI} settings  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
-		kp="  ↑↓ move  ⏎ open  i install  / find  s settings  ? help  q quit"
+	host_keys
+	if ((cols >= 80)); then
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}i${R}${DI} install  ${R}${B}/${R}${DI} find  ${R}${B}s${R}${DI} settings  ${R}${B}?${R}${DI} help  ${R}${HK}"
+		kp="  ↑↓ move  ⏎ open  i install  / find  s settings  ? help  ${HKP}"
+	elif ((cols >= 56)); then
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help  ${R}${HK}"
+		kp="  ↑↓ move  ⏎ open  / find  ? help  ${HKP}"
+	elif ((HOSTED)); then
+		# 40 cells: the leave keys matter more than search (? help lists it).
+		keys="  ${B}↑↓${R}  ${B}⏎${R}${DI} open  ${R}${B}?${R}${DI} help  ${R}${HK}"
+		kp="  ↑↓  ⏎ open  ? help  ${HKP}"
 	else
 		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help${R}"
 		kp="  ↑↓ move  ⏎ open  / find  ? help"
@@ -864,10 +872,11 @@ render() {
 	rule_to _r "$cols"
 	L+=("${RU}${_r}${R}")
 	local keys
+	host_keys
 	if ((cols >= 108)); then
-		keys="  ${B}↑↓${R}${DI} move   ${R}${B}←→${R}${DI} filter   ${R}${B}Enter${R}${DI} open   ${R}${B}i${R}${DI} install   ${R}${B}o${R}${DI} open   ${R}${B}/${R}${DI} search   ${R}${B}r${R}${DI} refresh   ${R}${B}?${R}${DI} help   ${R}${B}q${R}${DI} quit${R}"
+		keys="  ${B}↑↓${R}${DI} move   ${R}${B}←→${R}${DI} filter   ${R}${B}Enter${R}${DI} open   ${R}${B}i${R}${DI} install   ${R}${B}/${R}${DI} search   ${R}${B}r${R}${DI} refresh   ${R}${B}?${R}${DI} help   ${R}${HK}"
 	else
-		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}i${R}${DI} install  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}i${R}${DI} install  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help  ${R}${HK}"
 	fi
 	L+=("$keys")
 	local status statusp
@@ -906,6 +915,13 @@ render() {
 }
 
 draw_help() {
+	local -a HELP_LEAVE
+	if ((HOSTED)); then
+		HELP_LEAVE=("${B}q${R} / ${B}b${R}          back to the toolbox list"
+			"${B}Q${R} / ${B}Ctrl-C${R}     quit the toolbox")
+	else
+		HELP_LEAVE=("${B}q${R}              quit")
+	fi
 	local -a hl=(
 		""
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
@@ -921,7 +937,7 @@ draw_help() {
 		"${B}s${R}              settings (accent, colors, layout)"
 		"${B}r${R}              refresh installed status"
 		"${B}?${R}              toggle this help"
-		"${B}q${R}              quit"
+		"${HELP_LEAVE[@]}"
 		""
 		"${DI}mouse${R}          click to select · click again to open"
 		"${DI}               wheel to scroll · click tabs to filter"
@@ -1256,8 +1272,11 @@ handle_ev() {
 		LEFT | KEY:h) change_setting -1 ;;
 		RIGHT | KEY:l | TAB | ENTER) change_setting 1 ;;
 		KEY:s | ESC) SETTINGS=0 ;;
-		EOF | CTRLC) return 1 ;;
-		KEY:Q) return 1 ;;
+		EOF) return 1 ;;
+		CTRLC | KEY:Q)
+			host_exit quit
+			return 1
+			;;
 		esac
 		return 0
 	fi
@@ -1268,8 +1287,23 @@ handle_ev() {
 		return 0
 		;;
 	NONE) return 0 ;;
-	EOF | CTRLC) return 1 ;;
-	KEY:q) return 1 ;;
+	EOF) return 1 ;;
+	# Hosted by the toolbox: q / b go back to its tool list, Q / Ctrl-C quit
+	# the toolbox too. Standalone: q, Q and Ctrl-C all quit.
+	KEY:q)
+		host_exit back
+		return 1
+		;;
+	KEY:b)
+		if ((HOSTED)); then
+			host_exit back
+			return 1
+		fi
+		;;
+	CTRLC | KEY:Q)
+		host_exit quit
+		return 1
+		;;
 	ESC)
 		HELP=0
 		SETTINGS=0
@@ -1300,7 +1334,6 @@ handle_ev() {
 		HELP=$((! HELP))
 		((HELP)) && SETTINGS=0
 		;;
-	KEY:Q) return 1 ;;
 	MOUSE:*) handle_mouse "${EV#MOUSE:}" ;;
 	esac
 	return 0
@@ -1395,7 +1428,9 @@ main() {
 
 	bg_cleanup
 	restore_term
-	printf '\n  %sBye — happy coding.%s\n\n' "$A" "$R"
+	# Hosted, the toolbox takes over at once (its list, or its own goodbye).
+	((HOSTED)) || printf '\n  %sBye — happy coding.%s\n\n' "$A" "$R"
+	exit "$EXIT_RC"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

@@ -51,6 +51,16 @@ BG_SEQ=0
 BG_DIR=""
 BG_OUT=""
 
+# Hosted tools (DESIGN.md §6). The toolbox TUI starts a tool with
+# TOOLBOX_HOST=1; the tool then offers `b`/`q` = back to the tool list and
+# `Q`/Ctrl-C = quit the whole toolbox, and reports the choice with one of these
+# exit codes. A standalone run (HOSTED=0) keeps q/Q = quit, exit 0.
+HOST_RC_BACK=200
+HOST_RC_QUIT=201
+HOSTED=0
+[[ ${TOOLBOX_HOST:-} == 1 ]] && HOSTED=1
+EXIT_RC=0
+
 # Defaults live here, once. Settings may override them at startup.
 ACCENT=blue
 COLOR_MODE=auto
@@ -664,6 +674,28 @@ bg_cleanup() { # stop the job and remove its temp dir (call from the EXIT trap)
 	[[ -n $BG_DIR && -d $BG_DIR ]] && rm -rf -- "$BG_DIR" 2>/dev/null
 	BG_DIR=""
 	return 0
+}
+
+# ============================================================================
+#  Hosted exit (DESIGN.md §6): leave a tool started from the toolbox
+# ============================================================================
+host_exit() { # back|quit -> sets EXIT_RC, returns 1 so `handle_ev || break` ends the loop
+	if ((HOSTED)); then
+		if [[ $1 == back ]]; then EXIT_RC=$HOST_RC_BACK; else EXIT_RC=$HOST_RC_QUIT; fi
+	else
+		EXIT_RC=0
+	fi
+	return 1
+}
+
+host_keys() { # -> HK (colored) / HKP (plain): the footer's leave keys
+	if ((HOSTED)); then
+		HK="${B}q${R}${DI} back  ${R}${B}Q${R}${DI} quit${R}"
+		HKP="q back  Q quit"
+	else
+		HK="${B}q${R}${DI} quit${R}"
+		HKP="q quit"
+	fi
 }
 
 # Running this file directly is always a mistake: it defines names, it does

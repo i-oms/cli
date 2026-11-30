@@ -9,6 +9,11 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- Back and quit-all from inside a tool. A tool opened from the toolbox shows
+  `q back  Q quit` in its footer: `q` (or `b`) returns straight to the tool
+  list with no "Press Enter" step, and `Q` (or `Ctrl-C`) quits the whole
+  toolbox. Run on its own, a tool's `q` still just quits. Shared in
+  `lib/tui.sh` (`TOOLBOX_HOST`, `host_exit`, `host_keys`, exit codes 200/201).
 - GitHub Actions release workflow (`.github/workflows/release.yml`): every
   pushed tag is validated, and a valid tag creates a GitHub release with
   generated notes.

@@ -263,7 +263,19 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `/` | search |
 | `s` | settings |
 | `?` | help |
-| `q`, `Q`, `Ctrl-C` | quit and restore the terminal |
+| `q`, `Q`, `Ctrl-C` | quit and restore the terminal (standalone) |
+| `q`, `b` | hosted by the toolbox: back to the toolbox's tool list |
+| `Q`, `Ctrl-C` | hosted by the toolbox: quit the tool and the toolbox |
+
+- **Hosted tools.** The toolbox TUI starts a tool with `TOOLBOX_HOST=1`
+  (`HOSTED=1` in `lib/tui.sh`). The tool leaves through `host_exit back|quit`,
+  which sets `EXIT_RC` to `HOST_RC_BACK` (200) or `HOST_RC_QUIT` (201); `main`
+  ends with `exit "$EXIT_RC"` and skips its goodbye line when hosted. The
+  toolbox returns straight to its list on 200 (no "Press Enter" step, toast
+  `back from <tool>`) and quits on 201; any other code keeps the Enter step so
+  the tool's output stays readable. The footer shows the leave keys from
+  `host_keys` (`q back  Q quit` hosted, `q quit` standalone), and the help
+  overlay lists them.
 
 - Key decoding is shared (`read_ev` in `lib/tui.sh`) and must accept **both**
   Enter encodings: CR (`\r`, usual in raw mode) and LF (`\n`, Windows/ConPTY).

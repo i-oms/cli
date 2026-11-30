@@ -1092,12 +1092,27 @@ launch_selected() {
 	restore_term
 	printf '\n'
 	local rc=0
+	# TOOLBOX_HOST tells the tool it can offer "back" / "quit all" (lib/tui.sh).
 	if [[ -x $path ]]; then
-		"$path"
+		TOOLBOX_HOST=1 "$path"
 		rc=$?
 	else
-		bash "$path"
+		TOOLBOX_HOST=1 bash "$path"
 		rc=$?
+	fi
+
+	if ((rc == HOST_RC_QUIT)); then
+		QUIT_ALL=1
+		return
+	fi
+	if ((rc == HOST_RC_BACK)); then
+		# The tool asked for the list: no output to read, so no Enter step.
+		init_term
+		printf '\e[2J\e[H'
+		refresh_size
+		build_list
+		toast "back from $name" "$MU"
+		return
 	fi
 
 	printf '\n'
@@ -1302,6 +1317,7 @@ run_tui() {
 	shell_base="${shell_base##*/}"
 	SHELL_NAME="${shell_base:-bash}"
 
+	QUIT_ALL=0
 	init_term
 	trap 'restore_term' EXIT
 	trap 'restore_term; exit 130' INT TERM HUP
@@ -1311,6 +1327,7 @@ run_tui() {
 		render
 		read_ev || break
 		handle_ev || break
+		((QUIT_ALL)) && break # a hosted tool chose "quit all" (Q)
 	done
 
 	restore_term
