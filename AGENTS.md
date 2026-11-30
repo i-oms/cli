@@ -348,7 +348,13 @@ id | display name | category | npm package | binary | description | auth note
 ```
 
 - `category` must be `free` or `paid` (drives tab grouping and color).
-- `binary` is checked with `command -v` to decide installed/not installed.
+- An agent is installed when `binary` is on `PATH` (`command -v`) or its
+  package directory exists under the global `node_modules`. That directory
+  comes from `npm_root_guess` without spawning npm (`npm_config_prefix`, a
+  `prefix=` line in `~/.npmrc`, `%APPDATA%/npm` on Windows, else the prefix
+  of `node`'s path); `npm root -g` is only a fallback inside the background
+  scan. **Do not add `npm ls`/`npm root`/`npm -v` calls on the startup or
+  refresh path:** each one measured ~3 s on Windows and froze the UI.
 - Lines with fewer than 6 pipes are dropped; `#` comments and blanks skipped;
   leading whitespace and CR (`\r`) are stripped.
 - If the file is missing, unreadable, or yields no valid lines, the built-in
@@ -360,11 +366,18 @@ when not installed) once the pane is wide enough (full layout `lw >= 46`,
 compact `cols >= 76`); the details pane always shows the package/cache split.
 The plain `--list` table has a `SIZE` column too.
 
-- **Size** = the installed package directory (`npm root -g`/<pkg>, or the pipx
-  venv for aider) plus the cache dirs below. Measured with `du -sk` once per
-  refresh into `SIZE_KB`/`CACHE_KB`/`CACHE_DIRS`; rendering only reads those
-  arrays, so the fork-free rule still holds. Only installed agents are
-  measured.
+- **Size** = the installed package directory (`<global node_modules>/<pkg>`, or
+  the pipx venv for aider) plus the cache dirs below. Only installed agents are
+  measured, with **one** `du -sk` over all their dirs, in `scan_job`.
+- **Refresh is two-phase** (`start_scan`): installed state is detected at once
+  and the list is drawn; then `scan_job` runs as a background job (`bg_start`
+  in `lib/tui.sh`) that measures sizes and reads the node/npm versions.
+  Meanwhile the footer shows the busy spinner, installed rows show `…` for
+  size, the main loop reads input with `EV_TICK` so it stays responsive, and
+  `scan_collect` applies the result (`scan_apply`) when the job finishes.
+  `c` is refused with a toast until sizes are known. `--list` runs the same
+  `scan_job` in the foreground. Rendering only reads `SIZE_KB`/`CACHE_KB`/
+  `CACHE_DIRS`, so the fork-free rule still holds.
 - **"Cache" means regenerable data only**, derived from the agent's binary and
   package: `~/.<bin>/{cache,Cache,tmp,log,logs,statsig}`, `~/.cache/<bin>`,
   `~/.cache/<pkg>`, `~/.local/share/<bin>/{cache,log}`. Credentials, settings,
@@ -483,7 +496,13 @@ executable bit is a macOS/Linux failure that Git Bash hides.
    address ≤ `ROWS`. The divider must sit on the same column in every row of a
    frame (`lw = floor(cols*46/100)` clamped to `[36, cols-26]`).
 7. Sweep: widths 40–200, heights 8–50. Re-check after every state change
-   (help, settings, search, compact toggle, toast, long names).
+   (help, settings, search, compact toggle, toast, long names, busy).
+8. Busy state: set `SIZES_PENDING=1` and `BUSY_MSG` (and a non-zero `BG_PID`
+   if you want `bg_busy` true) to render the spinner and `…` sizes without a
+   job. For the real path, call `start_scan`, then loop `scan_collect` until
+   `bg_busy` fails, and `bg_cleanup` at the end. Time with `$EPOCHREALTIME`
+   (bash 5, harness only), not `$(date)`: a fork costs ~250 ms on this host
+   and swamps the measurement.
 
 **Event driving:** call `handle_ev` directly with `UP`, `DOWN`, `TAB`, `END`,
 `KEY:/`, `KEY:s`, `KEY:q`, `MOUSE:0;80;9M`, etc., then re-render and re-check
@@ -595,6 +614,15 @@ Do not "fix" it by clipping the line afterwards.
   the design system first and use it everywhere.
 - **Never "helpfully" stage or commit.** `git add -A` to make a tree look clean
   is a history change; report the state instead and let the user decide.
+- **Slow work never runs in front of the UI.** Anything that spawns npm,
+  walks the disk or touches the network goes through `bg_start` with the busy
+  spinner (DESIGN.md §5). Forks are expensive on Windows (~250 ms each here),
+  so draw the frame first and fork after (`start_scan` renders before
+  `bg_start`), and batch work into one fork (one `du` for all dirs).
+- **`cache` and `Cache` are the same directory on Windows and default macOS.**
+  Compare paths with `[[ $a -ef $b ]]`, not by spelling, or a dir is measured
+  and listed twice (this used to overstate Claude Code and Codex by ~1.4M
+  each).
 - **Stock macOS bash is 3.2 and it is the floor.** `${var,,}` / `${var^^}` are
   runtime `bad substitution` errors there (not syntax errors — `bash -n`
   passes), `declare -A`, `mapfile` and `local -n` are missing, `${var:1:-1}`

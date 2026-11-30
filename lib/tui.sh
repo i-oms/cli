@@ -37,6 +37,20 @@ _TUI_LIB_LOADED=1
 # bare Esc ever waits for the timeout.
 if ((BASH_VERSINFO[0] >= 4)); then READ_TMO=0.04; else READ_TMO=1; fi
 
+# Busy ticks (DESIGN.md §5 busy indicator). While a background job runs, a tool
+# sets EV_TICK to TICK_TMO so read_ev returns EV=TICK when no key arrives and
+# the spinner can advance. 0 means block until a key, the normal idle state.
+# Bash 3.2 only takes whole seconds, so its spinner ticks once a second.
+if ((BASH_VERSINFO[0] >= 4)); then TICK_TMO=0.12; else TICK_TMO=1; fi
+EV_TICK=0
+SPIN_FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+SPIN_I=0
+SPIN=${SPIN_FRAMES[0]}
+BG_PID=0
+BG_SEQ=0
+BG_DIR=""
+BG_OUT=""
+
 # Defaults live here, once. Settings may override them at startup.
 ACCENT=blue
 COLOR_MODE=auto
@@ -504,9 +518,21 @@ restore_term() {
 #  Input (DESIGN.md §6 key map)
 # ============================================================================
 read_ev() {           # -> EV: UP DOWN LEFT RIGHT HOME END PGUP PGDN TAB SHIFTTAB ENTER
-	local c c2 ch seq rc #    BACKSPACE ESC ALT CTRLC RESIZE EOF KEY:x MOUSE:...
-	IFS= read -rsn1 c
-	rc=$?
+	local c c2 ch seq rc #    BACKSPACE ESC ALT CTRLC RESIZE EOF TICK KEY:x MOUSE:...
+	if [[ $EV_TICK != 0 ]]; then
+		# Timed read while busy. A timeout is >128 on bash 4+ but 1 on bash 3.2
+		# (the same status as EOF), so in tick mode any failure is a TICK; the
+		# idle blocking read below is what reports a real EOF.
+		IFS= read -rsn1 -t "$EV_TICK" c
+		rc=$?
+		if ((rc != 0)); then
+			EV=TICK
+			return 0
+		fi
+	else
+		IFS= read -rsn1 c
+		rc=$?
+	fi
 	if ((rc > 128)); then
 		EV=RESIZE
 		return 0
@@ -571,6 +597,73 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT HOME END PGUP PGDN TAB SHIFTTA
 		return 0
 		;;
 	esac
+}
+
+# ============================================================================
+#  Busy work (DESIGN.md §5 busy indicator)
+# ============================================================================
+# Slow work runs as one background job so the UI never freezes. The job's
+# stdout lands in BG_OUT, which only appears (by rename) once the job has
+# finished, so a reader never sees half a result. Polling is fork-free:
+# a file test plus the `kill -0` builtin. A tool drives it like this:
+#   bg_start my_slow_fn arg   then EV_TICK=$TICK_TMO
+#   on each TICK: spin_next; bg_poll && apply "$BG_OUT"
+#   on exit:      bg_cleanup   (from the EXIT trap)
+
+spin_next() { # advance SPIN to the next frame
+	SPIN_I=$(((SPIN_I + 1) % ${#SPIN_FRAMES[@]}))
+	SPIN=${SPIN_FRAMES[$SPIN_I]}
+}
+
+bg_start() { # cmd [args...] -> run detached; 1 when no temp dir can be made
+	bg_stop
+	if [[ -z $BG_DIR || ! -d $BG_DIR ]]; then
+		BG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tui.XXXXXX" 2>/dev/null) || {
+			BG_DIR=""
+			return 1
+		}
+	fi
+	# A fresh name per job instead of deleting the last one: no `rm` fork, and
+	# a stale result can never be mistaken for this job's. bg_cleanup removes
+	# the whole directory. The temp dir itself is made once per process.
+	BG_SEQ=$((BG_SEQ + 1))
+	BG_OUT="$BG_DIR/out.$BG_SEQ"
+	(
+		"$@" >"$BG_OUT.part" 2>/dev/null
+		mv -f -- "$BG_OUT.part" "$BG_OUT"
+	) </dev/null >/dev/null 2>&1 &
+	BG_PID=$!
+	return 0
+}
+
+bg_busy() { ((BG_PID)); } # 0 while a job is running or not yet collected
+
+bg_poll() { # 0 when the job finished (output in BG_OUT); 1 running/idle; 2 died
+	((BG_PID)) || return 1
+	if [[ ! -e $BG_OUT ]]; then
+		kill -0 "$BG_PID" 2>/dev/null && return 1
+		[[ -e $BG_OUT ]] || {
+			BG_PID=0
+			return 2
+		}
+	fi
+	wait "$BG_PID" 2>/dev/null
+	BG_PID=0
+	return 0
+}
+
+bg_stop() { # cancel a running job; its partial output is discarded
+	((BG_PID)) || return 0
+	kill "$BG_PID" 2>/dev/null
+	wait "$BG_PID" 2>/dev/null
+	BG_PID=0
+}
+
+bg_cleanup() { # stop the job and remove its temp dir (call from the EXIT trap)
+	bg_stop
+	[[ -n $BG_DIR && -d $BG_DIR ]] && rm -rf -- "$BG_DIR" 2>/dev/null
+	BG_DIR=""
+	return 0
 }
 
 # Running this file directly is always a mistake: it defines names, it does

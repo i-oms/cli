@@ -170,7 +170,8 @@ It also runs on its own, without the dispatcher: `tools/agents/run.sh`.
 A catalog of free and paid coding agents (OpenCode, GitHub Copilot CLI, Crush,
 Kilo Code, Cline, Claude Code, Codex CLI, Gemini CLI, Qwen Code, Amp, Factory
 Droid and more), grouped into tabs, with installed state and disk usage per
-agent.
+agent. The list opens straight away; disk usage is measured in the background
+while a spinner runs, and the keys keep working.
 
 | Key | Action |
 | --- | --- |

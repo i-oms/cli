@@ -102,7 +102,8 @@ wordmark is bold accent, no gradient.
   spaces.
 - **Markers:** `▌` selection bar (accent), `●` tier/status dot, `○` not
   installed, `✔` success, `✖` failure, `◀ ▶` setting cyclers, `·` inline
-  separator, `▏` search cursor, `│` pane divider, `…` truncation.
+  separator, `▏` search cursor, `│` pane divider, `…` truncation or a value
+  still being computed, `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` busy spinner (§5).
 - **No emoji, no Nerd Font icons, no ASCII art** beyond the wordmark.
 - Labels: tabs UPPERCASE, settings rows Title case, statuses lowercase,
   key names as they appear on a keyboard (`↑↓`, `Enter` or `⏎`, `PgUp`).
@@ -218,6 +219,20 @@ both; drop the right side rather than crowding the left.
 (green success, yellow progress/attention, red failure, muted neutral). It
 replaces the legend and never overlaps counters; it stays until the next status
 message replaces it, so it must always state something still true.
+
+**Busy indicator** — slow work (anything that spawns `npm`, walks the disk with
+`du`, or touches the network) never freezes the screen. It runs as a
+background job (`bg_start`/`bg_poll`/`bg_stop` in `lib/tui.sh`) while the UI
+stays live, and the footer status line shows a yellow spinner frame followed
+by what is happening: `⠋ measuring disk usage…`. The frames are the braille
+set `⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏`, one cell each, advanced by `spin_next` on each
+input tick (`EV_TICK` seconds; whole seconds on bash 3.2). If a toast is set
+while the job runs, the spinner prefixes the toast text instead of replacing
+it. In compact layout the indicator takes the key legend's place on the last
+row. A value that is still being computed shows `…`, right-aligned in its
+field, never a stale number or `-`. Keys keep working while the job runs; an
+action that needs the pending data says so in a yellow toast instead of
+blocking.
 
 **Search** — activated with `/`; while active the prompt owns the whole tab
 row: `  / query▏`. Typing filters live; `Enter` keeps the filter, `Esc` clears

@@ -116,13 +116,46 @@ LIST_BOTTOM=21
 L=()
 
 # --- Catalog / install detection -------------------------------------------
-detect_installed() {
-	local npmout=""
-	if has_npm; then
-		npmout=$(npm ls -g --depth=0 --parseable 2>/dev/null)
-		npmout=$(printf '%s\n' "$npmout" | tr '\\' '/')
-		npmout+=$'\n'
+# Spawning npm is the slow part of this tool: `npm ls -g`, `npm root -g` and
+# `npm -v` each took ~3 s on Windows (and hundreds of ms elsewhere), and they
+# used to run before the first frame. So the global node_modules dir is derived
+# without npm (npm_root_guess), "installed" is a PATH lookup or a directory
+# test, and everything that still forks (du, node -v, the `npm root -g`
+# fallback) runs in scan_job, a background job behind the busy spinner.
+NPM_ROOT=""
+
+npm_root_guess() { # -> NPM_ROOT from env, ~/.npmrc, APPDATA or node's path
+	local p=${npm_config_prefix:-${NPM_CONFIG_PREFIX:-}} line node="" win=0 root
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) win=1 ;; esac
+	if [[ -z $p && -n ${HOME:-} && -r $HOME/.npmrc ]]; then
+		while IFS= read -r line || [[ -n $line ]]; do
+			line=${line%$'\r'}
+			line=${line// /}
+			[[ $line == prefix=* ]] || continue
+			p=${line#prefix=}
+			p=${p#\"}
+			p=${p%\"}
+			case $p in "~/"*) p="$HOME/${p#\~/}" ;; '${HOME}'/* | '$HOME'/*) p="$HOME/${p#*/}" ;; esac
+		done <"$HOME/.npmrc"
 	fi
+	# npm's built-in default on Windows is %APPDATA%\npm.
+	[[ -z $p && $win == 1 && -n ${APPDATA:-} ]] && p="$APPDATA/npm"
+	if [[ -z $p ]] && command_exists node; then
+		node=$(command -v node)
+		p=${node%/*}
+		((win)) || p=${p%/bin}
+	fi
+	[[ -n $p ]] || return 1
+	p=${p//\\//}
+	if ((win)); then root="$p/node_modules"; else root="$p/lib/node_modules"; fi
+	[[ -d $root ]] || return 1
+	NPM_ROOT=$root
+}
+
+# Fast and fork-free apart from the one-time npm_root_guess: a binary on PATH,
+# or the package directory under the global node_modules, means installed.
+detect_installed() {
+	[[ -n $NPM_ROOT ]] || npm_root_guess
 	INSTALLED=()
 	local t id name cat pkg bin desc auth ins
 	for t in "${TOOLS[@]}"; do
@@ -130,7 +163,7 @@ detect_installed() {
 		ins=0
 		if command_exists "$bin"; then
 			ins=1
-		elif [[ -n $npmout && $npmout == *"/${pkg}"$'\n'* ]]; then
+		elif [[ -n $NPM_ROOT && -d $NPM_ROOT/$pkg ]]; then
 			ins=1
 		fi
 		INSTALLED+=("$ins")
@@ -141,32 +174,43 @@ detect_installed() {
 # "Cache" here means regenerable data only: subdirectories these CLIs rebuild
 # on the next run. Credentials, settings, session history and project data are
 # never listed as cache and never deleted.
-NPM_ROOT=""
 SIZE_KB=()
 CACHE_KB=()
 CACHE_DIRS=()
 SHOW_SIZE=0
+SIZES_PENDING=0 # 1 while scan_job runs: installed rows show "…" for size
+SCAN_DONE_MSG=""
+BUSY_MSG=""
 
-pkg_dir() { # package -> install dir on disk, empty when unknown
-	local pkg=$1
-	if [[ $pkg == aider-chat ]]; then
-		printf '%s' "$HOME/.local/pipx/venvs/aider-chat"
+pkg_dir() { # package -> PD, its install dir on disk, empty when unknown
+	PD=""
+	if [[ $1 == aider-chat ]]; then
+		PD="$HOME/.local/pipx/venvs/aider-chat"
 		return
 	fi
-	[[ -n $NPM_ROOT ]] && printf '%s/%s' "$NPM_ROOT" "$pkg"
+	[[ -n $NPM_ROOT ]] && PD="$NPM_ROOT/$1"
 }
 
-agent_cache_dirs() { # bin pkg -> newline-separated existing cache dirs
-	local bin=$1 pkg=$2 base=${2##*/} d out=""
+agent_cache_dirs() { # bin pkg -> CDIRS, newline-terminated existing cache dirs
+	local bin=$1 base=${2##*/} d e dup
+	local -a seen=()
+	CDIRS=""
 	for d in "$HOME/.$bin/cache" "$HOME/.$bin/Cache" "$HOME/.$bin/tmp" \
 		"$HOME/.$bin/log" "$HOME/.$bin/logs" "$HOME/.$bin/statsig" \
 		"$HOME/.cache/$bin" "$HOME/.cache/$base" \
 		"$HOME/.local/share/$bin/cache" "$HOME/.local/share/$bin/log"; do
 		[[ -d $d ]] || continue
-		case $'\n'"$out" in *$'\n'"$d"$'\n'*) continue ;; esac
-		out+="$d"$'\n'
+		# `cache` and `Cache` are one directory on case-insensitive filesystems
+		# (Windows, default macOS): compare identity, not spelling, or it is
+		# measured and listed twice.
+		dup=0
+		for e in ${seen[@]+"${seen[@]}"}; do
+			[[ $d -ef $e ]] && dup=1 && break
+		done
+		((dup)) && continue
+		seen+=("$d")
+		CDIRS+="$d"$'\n'
 	done
-	printf '%s' "$out"
 }
 
 dir_kb() { # dir -> size in KB, 0 when it cannot be read
@@ -183,36 +227,182 @@ dir_kb() { # dir -> size in KB, 0 when it cannot be read
 	printf '%s' "${kb:-0}"
 }
 
-# Sizes are measured once per refresh and read from the arrays while drawing,
-# so the render path stays fork-free.
-measure_sizes() {
-	SIZE_KB=()
-	CACHE_KB=()
-	CACHE_DIRS=()
-	NPM_ROOT=""
-	has_npm && NPM_ROOT=$(npm root -g 2>/dev/null)
-	local i=0 t id name cat pkg bin desc auth dir cdirs d kb tot
+json_version() { # package.json -> JV, its first "version" value; fork-free
+	local line
+	JV=""
+	[[ -r $1 ]] || return 1
+	while IFS= read -r line; do
+		case $line in
+		*'"version"'*)
+			line=${line#*'"version"'}
+			line=${line#*'"'}
+			JV=${line%%'"'*}
+			return 0
+			;;
+		esac
+	done <"$1"
+	return 1
+}
+
+# The slow half of a refresh, run in the background (or captured once for
+# --list). It prints lines for scan_apply:
+#   V|node version|npm version
+#   R|global node_modules dir
+#   A|installed|package KB|cache KB|cache dirs, each ended by \037   (per agent)
+# Every directory of every installed agent is measured by a single `du`, not
+# one fork per directory.
+scan_job() {
+	local nv="" pv="" node="" t id name cat pkg bin desc auth i j k n line path kb
+	local -a paths=() kbs=() own=()
+	nv=$(node -v 2>/dev/null)
+	nv=${nv#v}
+	if [[ -z $NPM_ROOT ]] && has_npm; then
+		NPM_ROOT=$(npm root -g 2>/dev/null)
+		NPM_ROOT=${NPM_ROOT//\\//}
+		[[ -d $NPM_ROOT ]] || NPM_ROOT=""
+	fi
+	command_exists node && node=$(command -v node)
+	if json_version "$NPM_ROOT/npm/package.json" ||
+		{ [[ -n $node ]] && json_version "${node%/*}/node_modules/npm/package.json"; }; then
+		pv=$JV
+	elif has_npm; then
+		pv=$(npm -v 2>/dev/null)
+	fi
+	detect_installed
+
+	# Collect each installed agent's dirs once; own[i] lists its path indices.
+	i=0
 	for t in "${TOOLS[@]}"; do
 		IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
-		if [[ ${INSTALLED[$i]:-0} == 1 ]]; then
-			dir=$(pkg_dir "$pkg")
-			kb=0
-			[[ -n $dir ]] && kb=$(dir_kb "$dir")
-			cdirs=$(agent_cache_dirs "$bin" "$pkg")
-			tot=0
-			while IFS= read -r d; do
-				[[ -n $d ]] && tot=$((tot + $(dir_kb "$d")))
-			done <<<"$cdirs"
-			SIZE_KB+=("$kb")
-			CACHE_KB+=("$tot")
-			CACHE_DIRS+=("$cdirs")
-		else
-			SIZE_KB+=(-1)
-			CACHE_KB+=(-1)
-			CACHE_DIRS+=("")
+		own[i]=""
+		if [[ ${INSTALLED[$i]} == 1 ]]; then
+			pkg_dir "$pkg"
+			agent_cache_dirs "$bin" "$pkg"
+			n=0
+			while IFS= read -r path; do
+				[[ -n $path && -d $path ]] || continue
+				k=-1
+				for ((j = 0; j < ${#paths[@]}; j++)); do
+					[[ ${paths[$j]} == "$path" ]] && k=$j && break
+				done
+				if ((k < 0)); then
+					k=${#paths[@]}
+					paths+=("$path")
+					kbs+=(0)
+				fi
+				# The first entry is the package dir (or "-" when it has none).
+				((n == 0)) && [[ $path != "$PD" ]] && own[i]="- "
+				own[i]+="$k "
+				n=$((n + 1))
+			done <<<"${PD:+$PD$'\n'}${CDIRS}"
+			[[ -z ${own[$i]} ]] && own[i]="- "
 		fi
 		i=$((i + 1))
 	done
+
+	if ((${#paths[@]})); then
+		while IFS= read -r line; do
+			kb=${line%%[!0-9]*}
+			path=${line#*$'\t'}
+			for ((j = 0; j < ${#paths[@]}; j++)); do
+				[[ ${paths[$j]} == "$path" ]] && kbs[j]=${kb:-0} && break
+			done
+		done <<EOF
+$(du -sk -- "${paths[@]}" 2>/dev/null)
+EOF
+	fi
+
+	printf 'V|%s|%s\n' "$nv" "$pv"
+	printf 'R|%s\n' "$NPM_ROOT"
+	local pk ck dl first
+	i=0
+	for t in "${TOOLS[@]}"; do
+		if [[ ${INSTALLED[$i]} == 1 ]]; then
+			pk=0 ck=0 dl="" first=1
+			for k in ${own[$i]}; do
+				if ((first)); then
+					first=0
+					[[ $k == - ]] || pk=${kbs[$k]}
+					continue
+				fi
+				ck=$((ck + ${kbs[$k]}))
+				dl+="${paths[$k]}"$'\037'
+			done
+			printf 'A|1|%s|%s|%s\n' "$pk" "$ck" "$dl"
+		else
+			printf 'A|0|-1|-1|\n'
+		fi
+		i=$((i + 1))
+	done
+}
+
+scan_apply() { # stdin: scan_job output -> versions, NPM_ROOT, INSTALLED, sizes
+	local tag a b c d
+	local -a ins=() sk=() ck=() cdl=()
+	while IFS='|' read -r tag a b c d; do
+		case $tag in
+		V)
+			NODE_VER=${a:-none}
+			NPM_VER=${b:-none}
+			;;
+		R) [[ -n $a ]] && NPM_ROOT=$a ;;
+		A)
+			ins+=("$a")
+			sk+=("$b")
+			ck+=("$c")
+			cdl+=("${d//$'\037'/$'\n'}")
+			;;
+		esac
+	done
+	((${#ins[@]} == ${#TOOLS[@]})) || return 1
+	INSTALLED=("${ins[@]}")
+	SIZE_KB=("${sk[@]}")
+	CACHE_KB=("${ck[@]}")
+	CACHE_DIRS=("${cdl[@]}")
+	SIZES_PENDING=0
+	return 0
+}
+
+# Refresh: installed state now (fast), sizes and versions in the background.
+start_scan() { # [toast when finished] [busy label]
+	SCAN_DONE_MSG=${1:-}
+	BUSY_MSG=${2:-measuring disk usage…}
+	detect_installed
+	SIZES_PENDING=1
+	build_list
+	# Paint the fresh list before forking: a fork alone can take ~250 ms on
+	# Windows, and the user should see the list, not a blank or stale screen.
+	((UI_ACTIVE)) && render
+	bg_start scan_job && return 0
+	# No temp dir for the job: measure in the foreground instead.
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	build_list
+	[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
+}
+
+scan_collect() { # main loop: apply the job's result once it has finished
+	bg_busy || return 0
+	local rc=0
+	bg_poll || rc=$?
+	((rc == 1)) && return 0
+	if ((rc == 0)) && scan_apply <"$BG_OUT"; then
+		build_list
+		[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
+	else
+		SIZES_PENDING=0
+		toast "could not measure disk usage — press r to retry" "$RE"
+	fi
+}
+
+size_cell() { # catalog index -> HU, the 7-cell size column ("…" while pending)
+	if ((SIZES_PENDING)) && [[ ${INSTALLED[$1]:-0} == 1 ]]; then
+		HU="      …"
+		return
+	fi
+	footprint_kb "$1"
+	human_kb "$FK"
 }
 
 human_kb() { # KB -> HU, right-aligned in 7 cells; -1 renders as "-"
@@ -322,8 +512,7 @@ list_row() { # filtered index -> LR is exactly the left pane width
 	dotc=$CY
 	[[ $cat == "paid" ]] && dotc=$A2
 	if ((SHOW_SIZE)); then
-		footprint_kb "$gi"
-		human_kb "$FK"
+		size_cell "$gi"
 		sz=$HU
 	fi
 	if ((sel)); then
@@ -373,7 +562,10 @@ build_details() {
 	else
 		DL+=("${DI}${lbl}${R}${YE}○ not installed${R}")
 	fi
-	if [[ ${F_STATUS[$SEL]} == 1 ]]; then
+	if [[ ${F_STATUS[$SEL]} == 1 ]] && ((SIZES_PENDING)); then
+		det_field size "…"
+		det_field cache "…"
+	elif [[ ${F_STATUS[$SEL]} == 1 ]]; then
 		local psz csz tsz cpath n=0 first=""
 		human_kb "${SIZE_KB[$idx]:--1}"
 		psz=${HU#"${HU%%[! ]*}"}
@@ -530,8 +722,7 @@ render_compact() {
 		[[ $cat == paid ]] && dotc=$A2
 		sz=""
 		if ((SHOW_SIZE)); then
-			footprint_kb "${F_IDX[$fi]}"
-			human_kb "$FK"
+			size_cell "${F_IDX[$fi]}"
 			sz=" ${DI}${HU}${R}"
 		fi
 		if ((fi == SEL)); then
@@ -554,6 +745,13 @@ render_compact() {
 	else
 		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help${R}"
 		kp="  ↑↓ move  ⏎ open  / find  ? help"
+	fi
+	if ((SIZES_PENDING)); then
+		# Compact has no status line: the busy indicator takes the legend's place.
+		local bm=${TOAST:-$BUSY_MSG}
+		((${#bm} > cols - 6)) && clip_to bm "$bm" $((cols - 6))
+		keys="  ${YE}${SPIN}${R} ${YE}${bm}${R}"
+		kp="  ${SPIN} ${bm}"
 	fi
 	local rinf="" rinfp=""
 	if ((cols - ${#kp} >= 26)); then
@@ -673,7 +871,16 @@ render() {
 	fi
 	L+=("$keys")
 	local status statusp
-	if [[ -n $TOAST ]]; then
+	if ((SIZES_PENDING)); then
+		# Busy indicator (DESIGN.md §5): spinner, then the toast or the job label.
+		if [[ -n $TOAST ]]; then
+			status="  ${YE}${SPIN}${R} ${TOASTC}${TOAST}${R}"
+			statusp="  ${SPIN} ${TOAST}"
+		else
+			status="  ${YE}${SPIN} ${BUSY_MSG}${R}"
+			statusp="  ${SPIN} ${BUSY_MSG}"
+		fi
+	elif [[ -n $TOAST ]]; then
 		status="${TOASTC}  ${TOAST}${R}"
 		statusp="  ${TOAST}"
 	elif ((cols >= 106)); then
@@ -826,11 +1033,8 @@ do_install() {
 	read -r _ || true
 
 	init_term
-	toast "refreshing…" "$YE"
-	render
-	detect_installed
-	measure_sizes
-	build_list
+	toast "" ""
+	start_scan
 	if ((ok)); then
 		toast "$name installed — press Enter to launch" "$GR"
 	else toast "install of $name failed" "$RE"; fi
@@ -917,11 +1121,8 @@ do_uninstall() {
 	printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
 	read -r _ || true
 	init_term
-	toast "refreshing…" "$YE"
-	render
-	detect_installed
-	measure_sizes
-	build_list
+	toast "" ""
+	start_scan
 	if ((ok)); then toast "$name uninstalled" "$GR"; else toast "uninstall cancelled" "$MU"; fi
 }
 
@@ -929,6 +1130,10 @@ do_clear_cache() {
 	local idx=$1
 	local id name cat pkg bin desc auth
 	IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
+	if ((SIZES_PENDING)); then
+		toast "still measuring $name — press c again in a moment" "$YE"
+		return
+	fi
 	local dirs=${CACHE_DIRS[$idx]:-}
 	if [[ -z $dirs ]]; then
 		toast "$name has no cache dirs to clear" "$YE"
@@ -968,11 +1173,8 @@ do_clear_cache() {
 	printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
 	read -r _ || true
 	init_term
-	toast "refreshing…" "$YE"
-	render
-	detect_installed
-	measure_sizes
-	build_list
+	toast "" ""
+	start_scan
 	if ((ok)); then
 		human_kb "$freed"
 		sz=${HU#"${HU%%[! ]*}"}
@@ -1086,12 +1288,8 @@ handle_ev() {
 	KEY:u) ((COUNT > 0)) && do_uninstall "${F_IDX[$SEL]}" ;;
 	KEY:c) ((COUNT > 0)) && do_clear_cache "${F_IDX[$SEL]}" ;;
 	KEY:r)
-		toast "refreshing installed status…" "$YE"
-		render
-		detect_installed
-		measure_sizes
-		build_list
-		toast "status refreshed" "$GR"
+		toast "" ""
+		start_scan "status refreshed" "refreshing installed status…"
 		;;
 	KEY:/) SEARCHING=1 ;;
 	KEY:s)
@@ -1118,8 +1316,11 @@ print_plain() {
 	else
 		rule=$(printf '%70s' '' | tr ' ' '-')
 	fi
+	# No UI to keep alive here, so the scan runs in the foreground.
 	detect_installed
-	measure_sizes
+	scan_apply <<EOF
+$(scan_job)
+EOF
 	printf '\n  %s %s\n' "AGENT LAUNCHER" "v$VERSION"
 	printf '  %s\n\n' "install / open CLI coding agents"
 	printf '  %-20s %-7s %-14s %6s  %s\n' "AGENT" "TIER" "STATE" "SIZE" "PACKAGE"
@@ -1166,35 +1367,33 @@ main() {
 	OS_NAME="$OSN"
 	shell_base="${SHELL##*/}"
 	SHELL_NAME="${shell_base:-bash}"
-	NODE_VER=$(node -v 2>/dev/null)
-	NODE_VER="${NODE_VER#v}"
-	NODE_VER="${NODE_VER:-none}"
-	NPM_VER=$(npm -v 2>/dev/null)
-	NPM_VER="${NPM_VER:-none}"
-	INSTALLED=()
-	local i
-	for ((i = 0; i < ${#TOOLS[@]}; i++)); do INSTALLED+=(0); done
-	build_list
+	# `node -v` / `npm -v` cost seconds on Windows; scan_job fills them in.
+	NODE_VER="…"
+	NPM_VER="…"
 
 	init_term
 	refresh_size
-	trap 'restore_term' EXIT
-	trap 'restore_term; exit 130' INT TERM HUP
+	trap 'bg_cleanup; restore_term' EXIT
+	trap 'bg_cleanup; restore_term; exit 130' INT TERM HUP
 	printf '\e[2J\e[H'
 
-	toast "scanning installed agents…" "$YE"
-	render
-	detect_installed
-	measure_sizes
-	build_list
-	toast "" ""
+	# Installed state is known almost at once; sizes and versions follow from
+	# the background job while the list is already usable.
+	start_scan "" "scanning installed agents…"
 
 	while :; do
+		scan_collect
 		render
+		if bg_busy; then EV_TICK=$TICK_TMO; else EV_TICK=0; fi
 		read_ev || break
+		if [[ $EV == TICK ]]; then
+			spin_next
+			continue
+		fi
 		handle_ev || break
 	done
 
+	bg_cleanup
 	restore_term
 	printf '\n  %sBye — happy coding.%s\n\n' "$A" "$R"
 }

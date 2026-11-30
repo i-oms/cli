@@ -43,6 +43,18 @@ Notable user-facing changes. Format follows
   `tools/agents/run.sh`. Docs only, no behavior change.
 - `toolbox update` refusal messages (dirty tree, diverged commits) now point at
   `toolbox update --force`.
+- **The agents launcher no longer freezes while it scans.** The list appears as
+  soon as installed agents are detected. Disk usage and the node/npm versions
+  load in the background behind a spinner (`⠋ scanning installed agents…`),
+  sizes show `…` until they arrive, and keys keep working. Detection no longer
+  spawns npm (`npm ls -g`, `npm root -g` and `npm -v` each took ~3 s on
+  Windows); it derives the global `node_modules` from `npm_config_prefix`,
+  `~/.npmrc`, `%APPDATA%` or `node`'s location, and all sizes come from one
+  `du`. On Windows/Git Bash `agents --list` went from 22.7 s to about 2.9 s.
+  Refresh after `r`, install, uninstall and clear cache uses the same path.
+- `lib/tui.sh` gained the shared busy indicator (DESIGN.md §5): `spin_next`,
+  `bg_start`, `bg_poll`, `bg_busy`, `bg_stop`, `bg_cleanup`, and an `EV_TICK`
+  timed read that returns `EV=TICK`.
 
 - Version tags are strictly `vX.Y.Z` (three numeric components, no leading
   zeros, no suffix). The embedded version is now `1.1.0`; the old `v1.1` tag
@@ -58,6 +70,9 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- Agent cache sizes were double-counted on case-insensitive filesystems
+  (Windows, default macOS): `~/.<bin>/cache` and `~/.<bin>/Cache` are the same
+  directory and were measured and listed twice.
 - `install` / `uninstall` default to the `toolbox` shim already on `PATH`
 instead of re-guessing a directory, so `toolbox uninstall` also removes a
 command installed into a custom `--bin` folder.
