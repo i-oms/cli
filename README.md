@@ -124,7 +124,7 @@ toolbox list                # the tool table, no TUI, safe in scripts
 toolbox agents              # run a tool
 toolbox agents --list       # arguments pass straight through
 toolbox help                # usage
-toolbox version             # installed version
+toolbox version             # installed release (the same in every tool)
 ```
 
 Arguments after a tool name reach that tool unchanged, and its exit status

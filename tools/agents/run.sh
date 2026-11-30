@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  AGENT LAUNCHER  v2.0
+#  AGENT LAUNCHER  (part of CLI TOOLBOX; shows the toolbox release version)
 #  Install / open / manage free & paid CLI coding agents from one screen.
 #
 #  Design notes (per modern TUI practice — lazygit, btop, k9s, Charm apps):
@@ -25,7 +25,6 @@
 	exit 1
 }
 
-VERSION="2.0"
 SELF="${BASH_SOURCE[0]}"
 
 # --- Tool Registry ----------------------------------------------------------
@@ -58,6 +57,11 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+
+# The toolbox is one project with one version (the release tag): read it from
+# the toolbox root, the same way the dispatcher does. "dev" without the library.
+TOOLBOX_VERSION=dev
+[[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 
 # The catalog lives in agents.conf next to this script so it can be edited
 # without touching bash. The TOOLS list above is the fallback for a lone script.
@@ -649,7 +653,7 @@ render_compact() {
 	fi
 
 	local _r _s
-	spread_to _s "  ${TITLEG}${R}  ${DI}v${VERSION}${R}" "  AGENT LAUNCHER  v${VERSION}" \
+	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  AGENT LAUNCHER  ${TOOLBOX_VERSION}" \
 		"${DI}${OS_NAME}${R}" "${OS_NAME}" "$cols"
 	L+=("$_s")
 	rule_to _r "$cols"
@@ -808,7 +812,7 @@ render() {
 
 	# 1 header ---------------------------------------------------------------
 	local _r _s
-	spread_to _s "  ${TITLEG}${R}  ${DI}v${VERSION}${R}" "  AGENT LAUNCHER  v${VERSION}" \
+	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  AGENT LAUNCHER  ${TOOLBOX_VERSION}" \
 		"${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${OS_NAME} · ${SHELL_NAME}" "$cols"
 	L+=("$_s")
 	local sub="free & paid CLI coding agents  ·  install, open, manage"
@@ -1354,7 +1358,7 @@ print_plain() {
 	scan_apply <<EOF
 $(scan_job)
 EOF
-	printf '\n  %s %s\n' "AGENT LAUNCHER" "v$VERSION"
+	printf '\n  %s %s\n' "AGENT LAUNCHER" "$TOOLBOX_VERSION"
 	printf '  %s\n\n' "install / open CLI coding agents"
 	printf '  %-20s %-7s %-14s %6s  %s\n' "AGENT" "TIER" "STATE" "SIZE" "PACKAGE"
 	printf '  %s\n' "$rule"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  CLI TOOLBOX  v1.1.0
+#  CLI TOOLBOX  (version = the vX.Y.Z release tag, see resolve_version)
 #  One entry point for every tool under tools/.
 #
 #  Adding a tool:
@@ -21,8 +21,6 @@
 # ============================================================================
 set -u
 
-VERSION="1.1.0"
-VERSION_SUFFIX="v${VERSION}"
 
 # Real directory of this script, following symlinks. `install` writes a shim
 # rather than a link, but a hand-made symlink must still work: dirname of the
@@ -47,6 +45,11 @@ SETTINGS_FILE="$ROOT/settings.conf"
 TUI_LIB="$ROOT/lib/tui.sh"
 # shellcheck source=lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+
+# One project version for the toolbox and every tool: the release tag, read
+# from the `.toolbox-release` stamp without forking (resolve_version).
+TOOLBOX_VERSION=dev
+[[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "$ROOT"
 
 # The list/help commands work without the TUI; opening it needs the library.
 require_lib() {
@@ -519,14 +522,34 @@ cmd_uninstall() {
 	return 0
 }
 
+# Record which release this checkout is built on, for resolve_version: line 1
+# the nearest vX.Y.Z tag reachable from HEAD, line 2 the commit it points at.
+# Runs after install / update / version, where git is already being used, so
+# the TUIs never have to call git (≈1 s on Windows). A copy without .git keeps
+# the stamp bootstrap wrote; no git or no tag leaves the file untouched.
+stamp_release() {
+	command -v git >/dev/null 2>&1 || return 0
+	[[ -e $ROOT/.git ]] || return 0
+	local t c
+	t=$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null) || return 0
+	[[ $t =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || return 0
+	c=$(git -C "$ROOT" rev-parse --verify --quiet "$t^{commit}" 2>/dev/null) || return 0
+	printf '%s\n%s\n' "$t" "$c" >"$ROOT/.toolbox-release" 2>/dev/null || return 0
+	[[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "$ROOT"
+	return 0
+}
+
 cmd_version() {
+	stamp_release
 	local d=""
-	if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+	if command -v git >/dev/null 2>&1 && [[ -e $ROOT/.git ]]; then
 		d=$(git -C "$ROOT" describe --tags --always 2>/dev/null)
 	fi
-	if [[ -n $d ]]; then
-		printf 'CLI TOOLBOX %s (%s)\n' "$VERSION_SUFFIX" "$d"
-	else printf 'CLI TOOLBOX %s\n' "$VERSION_SUFFIX"; fi
+	# The describe string adds detail (commits past the tag, hash) only when
+	# it says more than the version itself.
+	if [[ -n $d && $d != "$TOOLBOX_VERSION" ]]; then
+		printf 'CLI TOOLBOX %s (%s)\n' "$TOOLBOX_VERSION" "$d"
+	else printf 'CLI TOOLBOX %s\n' "$TOOLBOX_VERSION"; fi
 }
 
 # Version tags are vN.N.N — numeric components compared one by one so this
@@ -604,7 +627,7 @@ cmd_update() {
 	fi
 
 	local ref refname old here behind ahead ferr dirty
-	old=$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf '%s' "$VERSION_SUFFIX")
+	old=$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf '%s' "$TOOLBOX_VERSION")
 	here=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)
 
 	printf '  %s\t%s\n' "fetching" "origin…"
@@ -808,7 +831,7 @@ render_full() {
 	DET_W=$((rw - 1))
 
 	local _r _s
-	spread_to _s "  ${TITLEG}${R}  ${DI}${VERSION_SUFFIX}${R}" "  CLI TOOLBOX  ${VERSION_SUFFIX}" \
+	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  CLI TOOLBOX  ${TOOLBOX_VERSION}" \
 		"${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${OS_NAME} · ${SHELL_NAME}" "$cols"
 	L+=("$_s")
 	local sub="one entry point for every terminal tool"
@@ -904,7 +927,7 @@ render_compact() {
 	fi
 
 	local _r _s
-	spread_to _s "  ${TITLEG}${R}  ${DI}${VERSION_SUFFIX}${R}" "  CLI TOOLBOX  ${VERSION_SUFFIX}" \
+	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  CLI TOOLBOX  ${TOOLBOX_VERSION}" \
 		"${DI}${OS_NAME}${R}" "${OS_NAME}" "$cols"
 	L+=("$_s")
 	rule_to _r "$cols"
@@ -1321,17 +1344,41 @@ run_tui() {
 
 	QUIT_ALL=0
 	init_term
-	trap 'restore_term' EXIT
-	trap 'restore_term; exit 130' INT TERM HUP
+	trap 'bg_cleanup; restore_term' EXIT
+	trap 'bg_cleanup; restore_term; exit 130' INT TERM HUP
 	printf '\e[2J\e[H'
 
+	# No stamp yet (an install from before stamping, a fresh clone) or HEAD has
+	# moved past it: re-stamp in the background, git never runs in front of the
+	# UI. The header picks the new version up when the job ends.
+	local stamping=0 want_stamp=0
+	if [[ $TOOLBOX_VERSION == dev || $TOOLBOX_VERSION == *+dev ]] && [[ -e $ROOT/.git ]] &&
+		command -v git >/dev/null 2>&1; then
+		want_stamp=1
+	fi
+
 	while :; do
+		if ((stamping)); then
+			bg_poll
+			if (($? != 1)); then # finished (0) or died (2): read whatever is on disk
+				stamping=0
+				resolve_version "$ROOT"
+			fi
+		fi
 		render
+		# Fork only after the first frame is up (forks cost ~250 ms here).
+		if ((want_stamp)); then
+			want_stamp=0
+			bg_start stamp_release && stamping=1
+		fi
+		if ((stamping)); then EV_TICK=$TICK_TMO; else EV_TICK=0; fi
 		read_ev || break
+		[[ $EV == TICK ]] && continue
 		handle_ev || break
 		((QUIT_ALL)) && break # a hosted tool chose "quit all" (Q)
 	done
 
+	bg_cleanup
 	restore_term
 	printf '\n  %sBye — happy building.%s\n\n' "$A" "$R"
 }
@@ -1354,7 +1401,9 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	install)
 		shift
 		cmd_install "$@"
-		exit $?
+		rc=$?
+		((rc == 0)) && stamp_release
+		exit $rc
 		;;
 	uninstall)
 		shift
@@ -1364,7 +1413,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	update)
 		shift
 		cmd_update "$@"
-		exit $?
+		rc=$?
+		# HEAD may have moved to a new release: re-stamp the version.
+		stamp_release
+		exit $rc
 		;;
 	"")
 		if [[ -t 0 && -t 1 ]]; then

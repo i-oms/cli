@@ -1,7 +1,8 @@
 # Local UI preferences written by the launcher's settings screen
 settings.conf
 
-# Release marker written by bootstrap's no-git path (proves a tagged copy)
+# Release stamp: the vX.Y.Z tag this copy is on (+ its commit). Written by
+# install/update/version and bootstrap; the project version is read from it.
 .toolbox-release
 
 # Verification scratch space and rendered terminal frames

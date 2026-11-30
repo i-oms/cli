@@ -9,6 +9,15 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **One version for the whole project, taken from the release tag.** The
+  toolbox showed `v1.1.0` (hard-coded), the agents launcher `v2.0`, and the
+  release was `v1.1.4`. Now no script carries a version number: every screen
+  and `toolbox version` show the tag the copy was installed or updated to
+  (`v1.1.4`, `v1.1.4+dev` for a checkout past it, `dev` before any stamp).
+  Tagging a release is the only bump. It is read from a git-ignored
+  `.toolbox-release` stamp without starting git (`git describe` takes ~1 s on
+  Windows); install, update and version write it, and the toolbox refreshes a
+  missing or stale one in the background.
 - Opening a tool from the toolbox no longer drops to the shell screen in
   between. The toolbox stays on its full-screen view, shows
   `CLI TOOLBOX › <tool>` with an "opening <tool>…" line while the tool starts,
@@ -19,6 +28,8 @@ Notable user-facing changes. Format follows
   list with no "Press Enter" step, and `Q` (or `Ctrl-C`) quits the whole
   toolbox. Run on its own, a tool's `q` still just quits. Shared in
   `lib/tui.sh` (`TOOLBOX_HOST`, `host_exit`, `host_keys`, exit codes 200/201).
+  `TOOLBOX_HOST` is dropped as soon as a tool reads it, so an agent started
+  from the launcher does not pass it on to a `toolbox` run inside it.
 - GitHub Actions release workflow (`.github/workflows/release.yml`): every
   pushed tag is validated, and a valid tag creates a GitHub release with
   generated notes.
@@ -67,8 +78,7 @@ Notable user-facing changes. Format follows
   timed read that returns `EV=TICK`.
 
 - Version tags are strictly `vX.Y.Z` (three numeric components, no leading
-  zeros, no suffix). The embedded version is now `1.1.0`; the old `v1.1` tag
-  no longer counts as a release.
+  zeros, no suffix). The old `v1.1` tag no longer counts as a release.
 - `bootstrap.sh` installs the newest version tag instead of the `main` branch,
   and aborts when the repository has no version tag. `--ref` still selects an
   explicit branch or tag.

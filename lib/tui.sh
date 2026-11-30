@@ -59,7 +59,13 @@ HOST_RC_BACK=200
 HOST_RC_QUIT=201
 HOSTED=0
 [[ ${TOOLBOX_HOST:-} == 1 ]] && HOSTED=1
+# Read once, then dropped: an agent this tool starts must not inherit it, or a
+# `toolbox agents` run inside that agent would think it is hosted.
+unset TOOLBOX_HOST
 EXIT_RC=0
+
+# One project version (see resolve_version below); "dev" until resolved.
+TOOLBOX_VERSION=dev
 
 # Defaults live here, once. Settings may override them at startup.
 ACCENT=blue
@@ -727,6 +733,68 @@ host_exit() { # back|quit -> sets EXIT_RC, returns 1 so `handle_ev || break` end
 		EXIT_RC=0
 	fi
 	return 1
+}
+
+# ============================================================================
+#  Project version: one number for the toolbox and every tool
+# ============================================================================
+# The version is the release tag, nothing else: there is no number to bump in
+# a file. `cli.sh install`, `update` and `version` (and bootstrap's no-git
+# path) stamp `.toolbox-release` in the root: line 1 the vX.Y.Z tag, line 2
+# the commit that tag points at. Reading it costs no fork (`git describe` takes
+# ~1 s on Windows), so every tool can call this at startup.
+git_head_sha() { # root -> HS = the checked-out commit, or 1 when unknown
+	local g="$1/.git" h="" l s n
+	HS=""
+	if [[ -f $g ]]; then # a worktree: ".git" names the real git dir
+		{ IFS= read -r l || true; } <"$g"
+		l=${l%$'\r'}
+		[[ $l == gitdir:\ * ]] || return 1
+		g=${l#gitdir: }
+		[[ $g == /* || $g == [A-Za-z]:* ]] || g="$1/$g"
+	fi
+	[[ -r $g/HEAD ]] || return 1
+	{ IFS= read -r h || true; } <"$g/HEAD"
+	h=${h%$'\r'}
+	if [[ $h == ref:\ * ]]; then
+		l=${h#ref: }
+		h=""
+		if [[ -r $g/$l ]]; then
+			{ IFS= read -r h || true; } <"$g/$l"
+			h=${h%$'\r'}
+		elif [[ -r $g/packed-refs ]]; then
+			while read -r s n; do
+				if [[ $n == "$l" ]]; then
+					h=$s
+					break
+				fi
+			done <"$g/packed-refs"
+		fi
+	fi
+	[[ $h =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || return 1
+	HS=$h
+}
+
+resolve_version() { # root -> TOOLBOX_VERSION: vX.Y.Z, vX.Y.Z+dev or dev
+	local m="$1/.toolbox-release" t="" c=""
+	if [[ -r $m ]]; then
+		{
+			IFS= read -r t || true
+			IFS= read -r c || true
+		} <"$m"
+		t=${t%$'\r'}
+		c=${c%$'\r'}
+	fi
+	if [[ ! $t =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+		TOOLBOX_VERSION=dev
+		return 0
+	fi
+	TOOLBOX_VERSION=$t
+	# A checkout that has moved past the stamped release is a development build.
+	if [[ -n $c && -e $1/.git ]] && git_head_sha "$1" && [[ $HS != "$c" ]]; then
+		TOOLBOX_VERSION="$t+dev"
+	fi
+	return 0
 }
 
 host_keys() { # -> HK (colored) / HKP (plain): the footer's leave keys

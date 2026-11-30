@@ -92,8 +92,10 @@ Keep the file modes: scripts stay executable, text stays LF (`.gitattributes`).
 ## Releasing
 
 Tags are the releases, and only `vX.Y.Z` is valid (three numeric components, no
-leading zeros, no prerelease/build suffix). Bump `VERSION` in `cli.sh` to the
-same number, then push the tag:
+leading zeros, no prerelease/build suffix). The tag is the version: no file
+carries a version number, so there is nothing to bump. The toolbox and every
+tool show the tag they were installed or updated to (`vX.Y.Z`, or
+`vX.Y.Z+dev` for a checkout past it). Tag and push:
 
 ```sh
 git tag v1.2.0

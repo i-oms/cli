@@ -205,7 +205,7 @@ cli/
 | `./cli.sh install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH` and adds that directory to the shell profile; refuses when no `vX.Y.Z` release tag exists | 0 / 1 |
 | `./cli.sh uninstall [--name N] [--bin DIR]` | removes the shim, its install folder and its PATH line (folder only via the installed command) | 0 / 1 |
 | `./cli.sh update [REF] [--check] [--force]` | fetches and fast-forwards to the newest version tag (or `REF`); `--force` resets hard over local changes | 0, 1 if update available (`--check`) or on failure |
-| `./cli.sh version` / `-v` / `--version` | prints `VERSION` plus git describe | 0 |
+| `./cli.sh version` / `-v` / `--version` | re-stamps and prints the project version, plus git describe when that adds detail | 0 |
 | unknown tool | error + tool table on stderr | 2 |
 
 The TUI follows `DESIGN.md`: header, a single `TOOLS n` section tab, tool list
@@ -274,6 +274,21 @@ checkout's `vX.Y.Z` tag (a git checkout via `latest_tag`; a copied/tarball
 folder via the `.toolbox-release` marker bootstrap's no-git path writes) and
 refuses with a "no release found" error when there is none. So a plain clone
 with no tag cannot be installed until a release is tagged.
+
+**One version for the whole project.** The version *is* the release tag; no
+script carries a version number (the old `VERSION="1.1.0"` in `cli.sh` and
+`VERSION="2.0"` in the agents tool are gone, so there is nothing to bump).
+Every screen shows `TOOLBOX_VERSION`, set by `resolve_version <root>` in
+`lib/tui.sh`, which reads the git-ignored `.toolbox-release` stamp (line 1 the
+`vX.Y.Z` tag, line 2 that tag's commit) and `.git/HEAD` (refs, `packed-refs`,
+detached HEAD and worktrees) **without forking**: `git describe` costs ~1 s on
+Windows. It yields `vX.Y.Z` (HEAD is the release), `vX.Y.Z+dev` (HEAD has moved
+past it) or `dev` (no valid stamp). `stamp_release` in `cli.sh` writes the stamp
+from git (nearest strict tag reachable from HEAD) after `install`, after every
+`update` and on `version`; bootstrap's no-git path writes the tag line only.
+The toolbox TUI re-stamps in the background (`bg_start stamp_release`, after
+the first frame) when it starts as `dev` or `+dev`, so a stale or missing stamp
+heals itself. Never reintroduce a version constant in a script.
 
 `install` writes a 3-line shim whose last line is
 `TOOLBOX_SHIM="$0" exec <cli.sh> "$@"` (default command
