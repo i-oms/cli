@@ -35,6 +35,12 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- `README.md` redesigned: centered header with release/license/platform
+  badges, a contents bar, a feature table, collapsible install options and
+  troubleshooting, key tables, an `agents` key map and an "add your own tool"
+  recipe. It no longer hard-codes a version number. Every command, flag and
+  default in it was checked against `cli.sh`, `bootstrap.sh` and
+  `tools/agents/run.sh`. Docs only, no behavior change.
 - `toolbox update` refusal messages (dirty tree, diverged commits) now point at
   `toolbox update --force`.
 
