@@ -432,7 +432,7 @@ file cannot crash startup.
 
 | Key | Values | Default | Effect |
 | --- | --- | --- | --- |
-| `accent` | `blue` `violet` `cyan` `green` | `blue` | accent + gradient + selection tint |
+| `accent` | `orange` `blue` `violet` `cyan` `green` | `orange` | accent + gradient + active tab (blueprint theme, DESIGN.md §2) |
 | `colors` | `auto` `truecolor` `256` `16` | `auto` | color depth; forced 16 emits only basic SGR |
 | `layout` | `auto` `comfortable` `compact` | `auto` | density |
 
@@ -520,8 +520,9 @@ executable bit is a macOS/Linux failure that Git Bash hides.
    by `[[ "${BASH_SOURCE[0]}" == "$0" ]]`. Note: sourcing runs `load_catalog`
    / `load_tools` and sources `lib/tui.sh`.
 2. Set `SETTINGS_FILE` **after** sourcing so the user's real settings are not
-   read (and never let a test write to it). Set `TUI_TITLE` and `COLOR_MODE`
-   yourself: the library has no way to know which tool is rendering.
+   read (and never let a test write to it). Set `TUI_TITLE`, `TUI_DWG` and
+   `COLOR_MODE` yourself: the library has no way to know which tool is
+   rendering (both are set in `main`/`run_tui`, which sourcing skips).
 3. Call `detect_colors`, then `make_blanks`.
 4. Set `COLS`, `ROWS`, `OS_NAME`, `SHELL_NAME`, `NODE_VER`, `NPM_VER`, seed
    `INSTALLED`, then `build_list`.
@@ -693,7 +694,8 @@ settings overlay, compact mode, toolbox packaging, the shared design system,
 the dispatcher TUI, the macOS/Linux portability pass, the extraction of the
 shared runtime into `lib/tui.sh`, the toolbox launch returning to the UI
 instead of `exec`-ing the tool, PATH auto-add on install, `update --force`, the
-force-refresh tag fetch, and the 2026 free/paid catalog refresh) is complete.
+force-refresh tag fetch, the 2026 free/paid catalog refresh, and the
+"blueprint" redesign after repad.dev — DESIGN.md §2/§5) is complete.
 Per invariant 13 the plan files hold **no** completed tasks — `PLAN.md` and
 `tools/agents/PLAN.md` are cleared to outstanding work only (currently none).
 The visual language is codified in `DESIGN.md`, and reuse is strict invariant 3:

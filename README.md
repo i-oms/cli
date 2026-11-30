@@ -269,7 +269,7 @@ reused.
 
 | Setting | Values | Default | Effect |
 | --- | --- | --- | --- |
-| `accent` | `blue` `violet` `cyan` `green` | `blue` | accent colour, gradient, selection tint |
+| `accent` | `orange` `blue` `violet` `cyan` `green` | `orange` | accent colour, gradient, active tab |
 | `colors` | `auto` `truecolor` `256` `16` | `auto` | colour depth; `16` emits only basic colours |
 | `layout` | `auto` `comfortable` `compact` | `auto` | `auto` goes compact below 64×16 |
 

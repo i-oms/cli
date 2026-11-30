@@ -783,9 +783,7 @@ build_details() {
 		return
 	fi
 	local i=${F_IDX[$SEL]} desc line word _r
-	DL+=("${B}${A}${F_LABELS[$SEL]}${R}")
-	rule_to _r "$DET_W"
-	DL+=("${RU}${_r}${R}")
+	det_head "${F_LABELS[$SEL]}"
 	desc=${F_DESCS[$SEL]}
 	line=""
 	for word in $desc; do
@@ -813,8 +811,9 @@ build_details() {
 }
 
 build_tabs() {
-	local label=" TOOLS ${TOTAL} "
-	((${#label} + 2 > COLS - 4)) && label=" TOOLS "
+	# One always-active section tab, sheet-numbered like the agents tool's tabs.
+	local label=" 01 TOOLS ${TOTAL} "
+	((${#label} + 2 > COLS - 4)) && label=" 01 TOOLS "
 	TB="  ${TABBG}${TABFG}${B}${label}${R}"
 	TBP="  ${label}"
 	TAB_HITS=()
@@ -831,8 +830,9 @@ render_full() {
 	DET_W=$((rw - 1))
 
 	local _r _s
+	dwg_tag
 	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  CLI TOOLBOX  ${TOOLBOX_VERSION}" \
-		"${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${OS_NAME} · ${SHELL_NAME}" "$cols"
+		"${DW}${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${DWP}${OS_NAME} · ${SHELL_NAME}" "$cols"
 	L+=("$_s")
 	local sub="one entry point for every terminal tool"
 	local rp2="${TOTAL} tools"
@@ -871,7 +871,7 @@ render_full() {
 		spread_to _s "$TB" "$TBP" "$tailc" "$tailp" "$cols"
 		L+=("$_s")
 	fi
-	rule_to _r "$cols"
+	joint_rule_to _r "$cols" "$lw" "┬"
 	L+=("${RU}${_r}${R}")
 
 	build_details
@@ -884,7 +884,7 @@ render_full() {
 		L+=("${LR}${RU}│${R}${right}")
 	done
 
-	rule_to _r "$cols"
+	joint_rule_to _r "$cols" "$lw" "┴"
 	L+=("${RU}${_r}${R}")
 	local keys
 	if ((cols >= 108)); then
@@ -904,8 +904,13 @@ render_full() {
 		status="  ${CY}●${R}${DI} ready  ·  Enter runs the selected tool${R}"
 		statusp="  ● ready  ·  Enter runs the selected tool"
 	fi
-	local rinf="${DI}${COUNT} shown  ·  ${TOTAL} tools${R}"
-	local rinfp="${COUNT} shown  ·  ${TOTAL} tools"
+	sheet_tag 1 1
+	local rinf="${DI}${COUNT} shown  ·  ${TOTAL} tools${R}  ${RU}│${R}  ${SH}"
+	local rinfp="${COUNT} shown  ·  ${TOTAL} tools  │  ${SHP}"
+	if ((cols - ${#statusp} - ${#rinfp} < 4)); then
+		rinf="${DI}${COUNT} shown  ·  ${TOTAL} tools${R}"
+		rinfp="${COUNT} shown  ·  ${TOTAL} tools"
+	fi
 	if ((cols - ${#statusp} - ${#rinfp} < 4)); then
 		rinf=""
 		rinfp=""
@@ -1324,6 +1329,7 @@ handle_ev() {
 run_tui() {
 	require_lib
 	TUI_TITLE="CLI TOOLBOX"
+	TUI_DWG="TBX-000"
 	shopt -s checkwinsize 2>/dev/null
 	load_settings
 	detect_colors

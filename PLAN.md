@@ -33,3 +33,5 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 
 Add the next task above (goal, scope, steps, `active`) before starting it.
 Completed tasks are cleared per the working rule, so this table stays short.
+The blueprint redesign (CHANGELOG "Changed") still needs one live look in a
+real terminal: truecolor, 256, and a light terminal theme.

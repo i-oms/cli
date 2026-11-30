@@ -68,16 +68,18 @@ EXIT_RC=0
 TOOLBOX_VERSION=dev
 
 # Defaults live here, once. Settings may override them at startup.
-ACCENT=blue
+ACCENT=orange
 COLOR_MODE=auto
 DENSITY=auto
 TUI_TITLE=${TUI_TITLE:-}
 
 # ============================================================================
-#  Palette (DESIGN.md §2)
+#  Palette (DESIGN.md §2) — "blueprint": an engineering drawing sheet
 # ============================================================================
-# Truecolor when available, then 256-color, then 16-color. Never paint a
-# background except on surfaces (selection, active tab, overlay box).
+# Ink-on-navy drafting colors: ice-white text, pale-blue construction lines,
+# navy surfaces and one redline accent (orange by default). Truecolor when
+# available, then 256-color, then 16-color. Never paint a full background:
+# only surfaces (selection, active tab, overlay box) get one.
 detect_colors() {
 	TC=0
 	C256=0
@@ -99,36 +101,28 @@ detect_colors() {
 	B=$'\e[1m'
 	D=$'\e[2m'
 	if ((TC)); then
-		A=$'\e[38;2;122;162;247m'  # accent blue
-		A2=$'\e[38;2;187;154;247m' # accent violet
-		CY=$'\e[38;2;125;207;255m' # cyan
-		GR=$'\e[38;2;158;206;106m' # green (ready)
-		YE=$'\e[38;2;224;175;104m' # yellow (needs action)
-		RE=$'\e[38;2;247;118;142m' # red
-		DI=$'\e[38;2;110;119;158m' # dim
-		TX=$'\e[38;2;200;208;240m' # body text
-		MU=$'\e[38;2;154;165;206m' # muted
-		RU=$'\e[38;2;60;68;100m'   # rules
-		SB=$'\e[48;2;39;44;66m'    # selection bg
-		TABBG=$'\e[48;2;122;162;247m'
-		TABFG=$'\e[38;2;23;25;38m'
+		CY=$'\e[38;2;143;211;255m' # sky: free tier, info
+		GR=$'\e[38;2;95;224;168m'  # mint: ready / installed
+		YE=$'\e[38;2;255;210;122m' # amber: needs action
+		RE=$'\e[38;2;255;147;136m' # coral: error
+		DI=$'\e[38;2;120;146;186m' # dim: labels, hints
+		TX=$'\e[38;2;222;233;250m' # ice: body text
+		MU=$'\e[38;2;185;204;232m' # muted: values
+		RU=$'\e[38;2;52;79;115m'   # construction line: rules, divider
+		SB=$'\e[48;2;20;54;95m'    # raised navy sheet: selection, overlay
+		TABFG=$'\e[38;2;10;35;66m' # navy ink on the active tab
 	elif ((C256)); then
-		A=$'\e[38;5;111m'
-		A2=$'\e[38;5;141m'
 		CY=$'\e[38;5;117m'
-		GR=$'\e[38;5;149m'
-		YE=$'\e[38;5;179m'
-		RE=$'\e[38;5;204m'
-		DI=$'\e[38;5;243m'
+		GR=$'\e[38;5;79m'
+		YE=$'\e[38;5;222m'
+		RE=$'\e[38;5;210m'
+		DI=$'\e[38;5;67m'
 		TX=$'\e[38;5;189m'
-		MU=$'\e[38;5;103m'
-		RU=$'\e[38;5;238m'
-		SB=$'\e[48;5;237m'
-		TABBG=$'\e[48;5;111m'
-		TABFG=$'\e[38;5;16m'
+		MU=$'\e[38;5;153m'
+		RU=$'\e[38;5;60m'
+		SB=$'\e[48;5;17m'
+		TABFG=$'\e[38;5;17m'
 	else
-		A=$'\e[36m'
-		A2=$'\e[35m'
 		CY=$'\e[36m'
 		GR=$'\e[32m'
 		YE=$'\e[33m'
@@ -136,95 +130,38 @@ detect_colors() {
 		DI=$'\e[90m'
 		TX=$'\e[37m'
 		MU=$'\e[37m'
-		RU=$'\e[90m'
+		RU=$'\e[34m'
 		SB=$'\e[44m'
-		TABBG=$'\e[46m'
 		TABFG=$'\e[30m'
 	fi
 	apply_accent
 }
 
-# Accent overrides the blue defaults above; TITLEG follows the accent and the
-# caller's TUI_TITLE (the gradient is per-character, so it needs the length).
+# The accent sets A (accent), A2 (secondary: paid tier), TABBG and the two
+# wordmark gradient stops; everything else is fixed. TITLEG follows the accent
+# and the caller's TUI_TITLE (the gradient is per-character).
 apply_accent() {
-	local g1="122 162 247" g2="187 154 247"
+	local tc a a2 c256 c2 c16 b16 g1 g2
+	case $ACCENT in
+	blue) tc="122;170;255" a2="185;168;255" c256=111 c2=147 c16=34 b16=44 g1="122 170 255" g2="143 211 255" ;;
+	violet) tc="185;168;255" a2="122;170;255" c256=147 c2=111 c16=35 b16=45 g1="185 168 255" g2="122 170 255" ;;
+	cyan) tc="143;211;255" a2="185;168;255" c256=117 c2=147 c16=36 b16=46 g1="143 211 255" g2="95 224 168" ;;
+	green) tc="95;224;168" a2="143;211;255" c256=79 c2=117 c16=32 b16=42 g1="95 224 168" g2="143 211 255" ;;
+	*) tc="255;122;89" a2="185;168;255" c256=209 c2=147 c16=91 b16=41 g1="255 122 89" g2="255 176 120" ;;
+	esac
 	if ((TC)); then
-		case $ACCENT in
-		violet)
-			A=$'\e[38;2;187;154;247m'
-			A2=$'\e[38;2;122;162;247m'
-			SB=$'\e[48;2;44;39;66m'
-			TABBG=$'\e[48;2;187;154;247m'
-			;;
-		cyan)
-			A=$'\e[38;2;125;207;255m'
-			A2=$'\e[38;2;122;162;247m'
-			SB=$'\e[48;2;30;43;61m'
-			TABBG=$'\e[48;2;125;207;255m'
-			g1="125 207 255"
-			g2="122 162 247"
-			;;
-		green)
-			A=$'\e[38;2;158;206;106m'
-			A2=$'\e[38;2;125;207;255m'
-			SB=$'\e[48;2;33;45;35m'
-			TABBG=$'\e[48;2;158;206;106m'
-			g1="158 206 106"
-			g2="125 207 255"
-			;;
-		*)
-			A=$'\e[38;2;122;162;247m'
-			A2=$'\e[38;2;187;154;247m'
-			SB=$'\e[48;2;39;44;66m'
-			TABBG=$'\e[48;2;122;162;247m'
-			;;
-		esac
+		A=$'\e[38;2;'"${tc}m"
+		A2=$'\e[38;2;'"${a2}m"
+		TABBG=$'\e[48;2;'"${tc}m"
 	elif ((C256)); then
-		case $ACCENT in
-		violet)
-			A=$'\e[38;5;141m'
-			A2=$'\e[38;5;111m'
-			TABBG=$'\e[48;5;141m'
-			;;
-		cyan)
-			A=$'\e[38;5;117m'
-			A2=$'\e[38;5;111m'
-			TABBG=$'\e[48;5;117m'
-			;;
-		green)
-			A=$'\e[38;5;149m'
-			A2=$'\e[38;5;117m'
-			TABBG=$'\e[48;5;149m'
-			;;
-		*)
-			A=$'\e[38;5;111m'
-			A2=$'\e[38;5;141m'
-			TABBG=$'\e[48;5;111m'
-			;;
-		esac
+		A=$'\e[38;5;'"${c256}m"
+		A2=$'\e[38;5;'"${c2}m"
+		TABBG=$'\e[48;5;'"${c256}m"
 	else
-		case $ACCENT in
-		violet)
-			A=$'\e[35m'
-			A2=$'\e[36m'
-			TABBG=$'\e[45m'
-			;;
-		cyan)
-			A=$'\e[36m'
-			A2=$'\e[35m'
-			TABBG=$'\e[46m'
-			;;
-		green)
-			A=$'\e[32m'
-			A2=$'\e[36m'
-			TABBG=$'\e[42m'
-			;;
-		*)
-			A=$'\e[36m'
-			A2=$'\e[35m'
-			TABBG=$'\e[46m'
-			;;
-		esac
+		A=$'\e['"${c16}m"
+		A2=$'\e[35m'
+		[[ $c16 == 35 ]] && A2=$'\e[34m'
+		TABBG=$'\e['"${b16}m"
 	fi
 	TITLEG=$(grad "$TUI_TITLE" $g1 $g2)
 }
@@ -244,6 +181,7 @@ grad() {
 	done
 	printf '%s%s' "$B" "$out"
 }
+
 
 # ============================================================================
 #  Text helpers (DESIGN.md §3)
@@ -349,7 +287,7 @@ load_settings() { # SETTINGS_FILE -> ACCENT, COLOR_MODE, DENSITY
 		k=${k%$'\r'}
 		v=${v%$'\r'}
 		case $k in
-		accent) [[ $v =~ ^(blue|violet|cyan|green)$ ]] && ACCENT=$v ;;
+		accent) [[ $v =~ ^(orange|blue|violet|cyan|green)$ ]] && ACCENT=$v ;;
 		colors) [[ $v =~ ^(auto|truecolor|256|16)$ ]] && COLOR_MODE=$v ;;
 		layout) [[ $v =~ ^(auto|comfortable|compact)$ ]] && DENSITY=$v ;;
 		esac
@@ -373,7 +311,7 @@ cycle_word() { # current direction items...
 change_setting() { # direction : applies and persists one settings row
 	local dir=$1
 	case $SET_ROW in
-	0) ACCENT=$(cycle_word "$ACCENT" "$dir" blue violet cyan green) ;;
+	0) ACCENT=$(cycle_word "$ACCENT" "$dir" orange blue violet cyan green) ;;
 	1) COLOR_MODE=$(cycle_word "$COLOR_MODE" "$dir" auto truecolor 256 16) ;;
 	2) DENSITY=$(cycle_word "$DENSITY" "$dir" auto comfortable compact) ;;
 	esac
@@ -423,6 +361,50 @@ det_field() { # label value : one aligned key/value row in the detail panel
 	printf -v lbl '%-9s' "$1"
 	fit_to v "$2" $((DET_W - 9))
 	DL+=("${DI}${lbl}${R}${MU}${v}${R}")
+}
+
+# ----------------------------------------------------------------------------
+#  Blueprint chrome (DESIGN.md §5): the screen reads as a drawing sheet.
+# ----------------------------------------------------------------------------
+# TUI_DWG is the tool's drawing number shown in the header ("DWG AGT-001");
+# empty means no tag.
+TUI_DWG=${TUI_DWG:-}
+
+det_head() { # name : the detail pane's caption "DETAIL A — name" and its rule
+	local _r
+	DL+=("${DI}DETAIL A${R} ${RU}—${R} ${B}${A}$1${R}")
+	rule_to _r "$DET_W"
+	DL+=("${RU}${_r}${R}")
+}
+
+joint_rule_to() { # var width col glyph : a rule with a junction glyph at col (0-based)
+	local _a _b
+	if (($3 < 0 || $3 >= $2)); then
+		rule_to _a "$2"
+		printf -v "$1" '%s' "$_a"
+		return
+	fi
+	rule_to _a "$3"
+	rule_to _b $(($2 - $3 - 1))
+	printf -v "$1" '%s%s%s' "$_a" "$4" "$_b"
+}
+
+sheet_tag() { # n total -> SH (colored) / SHP (plain): "SHEET 01/04"
+	local n t
+	printf -v n '%02d' "$1"
+	printf -v t '%02d' "$2"
+	SHP="SHEET ${n}/${t}"
+	SH="${DI}SHEET${R} ${A}${n}${R}${DI}/${t}${R}"
+}
+
+dwg_tag() { # -> DW (colored) / DWP (plain): "DWG AGT-001 · " or nothing
+	if [[ -n $TUI_DWG ]]; then
+		DWP="DWG ${TUI_DWG} · "
+		DW="${DI}DWG${R} ${A}${TUI_DWG}${R} ${RU}·${R} "
+	else
+		DWP=""
+		DW=""
+	fi
 }
 
 search_bar() { # cols -> S_BAR: the prompt replaces whatever row it sits on

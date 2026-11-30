@@ -11,6 +11,15 @@ Rule of thumb: a new tool should look like it was built by the same person on
 the same day as the agents tool. Same calm chrome, same accent, same glyphs,
 same keys, same overlays.
 
+**Theme: blueprint.** Since 2026-11 the system follows the engineering-drawing
+style of [repad.dev](https://repad.dev/): ice-white ink and pale-blue
+construction lines on navy surfaces, one orange "redline" accent, and a screen
+that reads like a drawing sheet. The header carries a drawing number
+(`DWG AGT-001`), tabs are numbered sheets (`01 ALL 24`), the detail pane is
+captioned `DETAIL A — <name>`, the pane divider joins the rules above and below
+it (`┬` … `┴`), and the footer ends in a title-block field (`SHEET 01/04`). The
+palette values come from repad.dev's dark-theme CSS custom properties.
+
 ---
 
 ## 1. Principles
@@ -18,8 +27,10 @@ same keys, same overlays.
 - **The terminal is the canvas.** Never paint a full-page background; the user's
   theme shows through. Background color only for surfaces: selection row, active
   tab, overlay box.
-- **Color is semantic.** Green = ready/installed, yellow = needs action, red =
-  failure, cyan = free tier, violet = paid tier, dim = secondary.
+- **Color is semantic.** Mint = ready/installed, amber = needs action, coral =
+  failure, sky = free tier, lavender = paid tier, dim = secondary. Token names
+  keep their historical letters (`GR` is mint, `YE` amber, `RE` coral, `CY`
+  sky, `A2` lavender) so code reads the same across themes.
 - **Nothing jumps.** Persistent header, content and footer; no layout shifts
   between states.
 - **Keyboard and mouse are equal.** Core keys are always visible; every mouse
@@ -30,6 +41,9 @@ same keys, same overlays.
   elements, markers and highlights. Never mix two accent hues in one screen.
 - **Quiet chrome.** Rules and dim labels separate regions; no heavy borders, no
   gradients except the wordmark, no emoji, no animation.
+- **Drafting, not decoration.** Blueprint touches (drawing number, sheet
+  numbers, detail caption, rule joints) must carry real information or real
+  structure, and every one of them is shed before content when space runs out.
 
 ---
 
@@ -40,41 +54,40 @@ Palette names used throughout the code: `A` accent, `A2` secondary accent,
 `MU` muted, `RU` rules, `SB` selection/overlay surface, `TABBG`/`TABFG` active
 tab, plus `R` reset, `B` bold, `D` dim attribute.
 
-### Base palette (accent = blue)
+### Base palette (accent = orange)
 
-| Token | Meaning | Truecolor | 256 | 16 |
-| --- | --- | --- | --- | --- |
-| `A` | accent, active, focus | `38;2;122;162;247` | `38;5;111` | `36` |
-| `A2` | secondary accent (paid) | `38;2;187;154;247` | `38;5;141` | `35` |
-| `CY` | free tier / info | `38;2;125;207;255` | `38;5;117` | `36` |
-| `GR` | installed / success | `38;2;158;206;106` | `38;5;149` | `32` |
-| `YE` | warning / action needed | `38;2;224;175;104` | `38;5;179` | `33` |
-| `RE` | error | `38;2;247;118;142` | `38;5;204` | `31` |
-| `DI` | secondary text, hints | `38;2;110;119;158` | `38;5;243` | `90` |
-| `TX` | body text | `38;2;200;208;240` | `38;5;189` | `37` |
-| `MU` | muted text (values) | `38;2;154;165;206` | `38;5;103` | `37` |
-| `RU` | rules, divider | `38;2;60;68;100` | `38;5;238` | `90` |
-| `SB` | selection / overlay surface | `48;2;39;44;66` | `48;5;237` | `44` |
-| `TABBG` | active tab background | `48;2;122;162;247` | `48;5;111` | `46` |
-| `TABFG` | active tab foreground | `38;2;23;25;38` | `38;5;16` | `30` |
+| Token | Meaning | Truecolor | 256 | 16 | repad.dev source |
+| --- | --- | --- | --- | --- | --- |
+| `A` | accent, active, focus (redline) | `38;2;255;122;89` | `38;5;209` | `91` | `--accent #ff7a59` |
+| `A2` | secondary accent (paid), lavender | `38;2;185;168;255` | `38;5;147` | `35` | — |
+| `CY` | free tier / info, sky | `38;2;143;211;255` | `38;5;117` | `36` | `--highlight #8fd3ff` |
+| `GR` | installed / success, mint | `38;2;95;224;168` | `38;5;79` | `32` | `--ok #5fe0a8` |
+| `YE` | warning / action needed, amber | `38;2;255;210;122` | `38;5;222` | `33` | — |
+| `RE` | error, coral | `38;2;255;147;136` | `38;5;210` | `31` | `--error #ff9388` |
+| `DI` | secondary text, hints | `38;2;120;146;186` | `38;5;67` | `90` | near `--foreground-dim` |
+| `TX` | body text, ice | `38;2;222;233;250` | `38;5;189` | `37` | near `--foreground #eaf2ff` |
+| `MU` | muted text (values) | `38;2;185;204;232` | `38;5;153` | `37` | `--foreground-muted #b9cce8` |
+| `RU` | rules, divider (construction line) | `38;2;52;79;115` | `38;5;60` | `34` | `--border` over navy |
+| `SB` | selection / overlay surface | `48;2;20;54;95` | `48;5;17` | `44` | `--surface-raised #14365f` |
+| `TABBG` | active tab background | = accent | = accent | per accent | `--accent` |
+| `TABFG` | active tab foreground, navy ink | `38;2;10;35;66` | `38;5;17` | `30` | `--background #0a2342` |
 
 ### Accent variants
 
-Only `A`, `A2`, `TABBG` and (in truecolor) `SB` change with the accent.
-`CY/GR/YE/RE/DI/TX/MU/RU` stay fixed. The 256-color and 16-color modes keep the
-default `SB`.
+Only `A`, `A2` and `TABBG` change with the accent; `SB` is the same navy sheet
+for every accent. `CY/GR/YE/RE/DI/TX/MU/RU/SB/TABFG` stay fixed.
 
-| Accent | `A` (TC / 256 / 16) | `A2` (TC / 256 / 16) | `SB` (TC only) | `TABBG` (TC / 256 / 16) |
-| --- | --- | --- | --- | --- |
-| blue (default) | 122,162,247 / 111 / 36 | 187,154,247 / 141 / 35 | 39,44,66 | 122,162,247 / 111 / 46 |
-| violet | 187,154,247 / 141 / 35 | 122,162,247 / 111 / 36 | 44,39,66 | 187,154,247 / 141 / 45 |
-| cyan | 125,207,255 / 117 / 36 | 122,162,247 / 111 / 35 | 30,43,61 | 125,207,255 / 117 / 46 |
-| green | 158,206,106 / 149 / 32 | 125,207,255 / 117 / 36 | 33,45,35 | 158,206,106 / 149 / 42 |
+| Accent | `A` = `TABBG` hue (TC / 256 / 16 fg / 16 bg) | `A2` (TC / 256) | Gradient `g1 → g2` |
+| --- | --- | --- | --- |
+| orange (default) | 255,122,89 / 209 / 91 / 41 | 185,168,255 / 147 | 255,122,89 → 255,176,120 |
+| blue | 122,170,255 / 111 / 34 / 44 | 185,168,255 / 147 | 122,170,255 → 143,211,255 |
+| violet | 185,168,255 / 147 / 35 / 45 | 122,170,255 / 111 | 185,168,255 → 122,170,255 |
+| cyan | 143,211,255 / 117 / 36 / 46 | 185,168,255 / 147 | 143,211,255 → 95,224,168 |
+| green | 95,224,168 / 79 / 32 / 42 | 143,211,255 / 117 | 95,224,168 → 143,211,255 |
 
-The wordmark gradient interpolates between the accent's two RGB stops
-(`g1`, `g2`): blue 122,162,247 → 187,154,247; violet reversed; cyan
-125,207,255 → 122,162,247; green 158,206,106 → 125,207,255. In 256/16 modes the
-wordmark is bold accent, no gradient.
+In 16-color mode `A2` is `35` (magenta), or `34` when the accent itself is
+violet. In 256/16 modes the wordmark is bold accent, no gradient. All of this
+lives in `apply_accent`'s one `case` table; add a variant there, nowhere else.
 
 ### Color-depth rules
 
@@ -102,7 +115,8 @@ wordmark is bold accent, no gradient.
   spaces.
 - **Markers:** `▌` selection bar (accent), `●` tier/status dot, `○` not
   installed, `✔` success, `✖` failure, `◀ ▶` setting cyclers, `·` inline
-  separator, `▏` search cursor, `│` pane divider, `…` truncation or a value
+  separator, `▏` search cursor, `│` pane divider, `┬`/`┴` divider joints in
+  the rules above and below the panes, `—` caption dash, `…` truncation or a value
   still being computed, `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` busy spinner (§5).
 - **No emoji, no Nerd Font icons, no ASCII art** beyond the wordmark.
 - Labels: tabs UPPERCASE, settings rows Title case, statuses lowercase,
@@ -123,15 +137,15 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 
 | Row | Content |
 | --- | --- |
-| 1 | wordmark + version left; OS · shell right |
+| 1 | wordmark + version left; `DWG <no> · OS · shell` right |
 | 2 | subtitle left; node · npm right |
 | 3 | rule |
-| 4 | filter tabs, or the search prompt while searching |
-| 5 | rule |
+| 4 | sheet-numbered tabs, or the search prompt while searching |
+| 5 | rule with `┬` on the divider column |
 | 6 … `rows-3` | two panes: list left, details right |
-| `rows-2` | rule |
+| `rows-2` | rule with `┴` on the divider column |
 | `rows-1` | key legend |
-| `rows` | status legend left, counters right (or toast) |
+| `rows` | status legend left, `counters │ SHEET nn/nn` right (or toast) |
 
 - Left pane width `lw = clamp(floor(cols * 0.46), 36, cols - 26)`; divider on
   column `lw+1` as `│`; right pane `rw = cols - lw - 1`; detail width
@@ -188,32 +202,45 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 
 ## 5. Components
 
-**Header** — wordmark gradient + dim version; right-aligned context (OS, shell,
-toolchain versions). Second line (full layout only) is the tool's one-line
-purpose.
+**Header** — wordmark gradient + dim version; right-aligned context, led by the
+tool's drawing number (`DWG AGT-001`, from `TUI_DWG` via `dwg_tag`: dim `DWG`,
+accent number), then OS and shell. Second line (full layout only) is the tool's
+one-line purpose and toolchain versions. Compact layout shows OS only. Each tool
+picks a unique `XXX-nnn` drawing number: agents `AGT-001`, toolbox `TBX-000`.
 
-**Tabs** — `ALL n`, `FREE n`, `PAID n`, `INSTALLED n`; 2-cell start margin,
-1-space gaps; active uses `TABBG`/`TABFG` bold, inactive is dim; counts are
-part of the label. Degrade in this order: full labels with counts →
-abbreviated labels with counts (`INSTALLED` → `INST`) → labels alone, so the
-row never overflows. Clicking a tab switches the filter.
+**Tabs** — numbered like drawing sheets: `01 ALL n`, `02 FREE n`,
+`03 PAID n`, `04 INSTALLED n`; 2-cell start margin, 1-space gaps; active uses
+`TABBG`/`TABFG` bold, inactive shows the sheet number in accent and the label
+dim. Counts are part of the label. Degrade in this order: full labels with
+counts → abbreviated labels with counts (`INSTALLED` → `INST`) → numbered
+labels alone → bare labels, so the row never overflows. Clicking a tab switches
+the filter.
 
 A tool whose list has no filter categories may show one always-active section
-tab (for example `TOOLS n`) instead of filter tabs; it keeps the tab row, the
+tab (for example `01 TOOLS n`) instead of filter tabs; it keeps the tab row, the
 search takeover and the same pill styling.
+
+**Rules and joints** — in the full layout the rule under the tabs carries `┬`
+and the rule above the footer carries `┴` on the divider column, so the pane
+divider reads as one continuous drawing line (`joint_rule_to`).
 
 **List row** — tier dot (cyan free / violet paid), name, 10-cell status word.
 Selected row: accent `▌`, `SB` surface, bold name. Status word is green when
 installed, dim when not. Never truncate the status word; truncate names with
 `…`.
 
-**Detail panel** (full layout only) — name, description, `category`, `auth`,
+**Detail panel** (full layout only) — caption `DETAIL A — <name>` (dim
+`DETAIL A`, rule-colored dash, bold accent name) and a rule, both from
+`det_head`; then description, `category`, `auth`,
 `package`, `binary`, `state`, then a ready/install call to action using
 `● ready · Enter to launch` or `○ install · Enter to get + open`.
 
 **Footer** — rule, key legend (`bold key` + dim action), then a status line:
-left = legend or transient toast, right = `N shown · M installed`. Use dim for
-both; drop the right side rather than crowding the left.
+left = legend or transient toast, right = the title block
+`N shown · M installed │ SHEET 01/04` (`sheet_tag`: the active tab's number
+over the tab count; a single-section tool is `SHEET 01/01`). Use dim for both,
+accent for the sheet number. Shed the sheet tag first, then the counters,
+rather than crowding the left.
 
 **Toast** — transient single-line status in the footer, colored by severity
 (green success, yellow progress/attention, red failure, muted neutral). It
@@ -317,7 +344,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
 
   | Key | Values | Default |
   | --- | --- | --- |
-  | `accent` | `blue` `violet` `cyan` `green` | `blue` |
+  | `accent` | `orange` `blue` `violet` `cyan` `green` | `orange` |
   | `colors` | `auto` `truecolor` `256` `16` | `auto` |
   | `layout` | `auto` `comfortable` `compact` | `auto` |
 
@@ -331,7 +358,9 @@ line with aligned descriptions; closes with `?` or `Esc`.
 ## 8. Checklist for a new tool's UI
 
 1. Source `lib/tui.sh` from the entry script (resolved from the script, never
-   `$PWD`) and set `TUI_TITLE` before `detect_colors`. Do not copy its helpers.
+   `$PWD`) and set `TUI_TITLE` and `TUI_DWG` before `detect_colors`. Do not
+   copy its helpers; use `det_head`, `joint_rule_to`, `sheet_tag` and `dwg_tag`
+   for the blueprint chrome.
 2. Reuse the palette tokens and accent overrides from §2 — no new hex values.
 3. 2-cell margins, header + rule, key legend, status line; 40×8 floor with a
    notice; compact variant if the content is a list.

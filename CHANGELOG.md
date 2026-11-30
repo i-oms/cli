@@ -68,6 +68,20 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- **New "blueprint" look for every screen, after [repad.dev](https://repad.dev/).**
+  The theme now reads like an engineering drawing: ice-white text and
+  pale-blue rules on navy surfaces, with an orange accent (the new default;
+  `blue`, `violet`, `cyan` and `green` remain under `s`, retuned to the same
+  palette). Mint marks installed/ready, amber needs action, coral is an error,
+  sky is free and lavender is paid. The header shows a drawing number
+  (`DWG AGT-001`), tabs are numbered sheets (`01 ALL 24`), the detail pane is
+  captioned `DETAIL A — <name>`, the pane divider joins the rules around it,
+  and the status line ends in `SHEET 01/04`. These extras drop out before any
+  content on narrow terminals. A saved `accent=blue` keeps working but now
+  shows the new blue. Verified headlessly: 3024 rendered frames (both TUIs,
+  40–200 columns × 8–50 rows, all states, truecolor/256/16) with no overflow,
+  joints on the divider column, and no extended color codes in 16-color mode.
+  Not yet seen in a real terminal.
 - `README.md` redesigned: centered header with release/license/platform
   badges, a contents bar, a feature table, collapsible install options and
   troubleshooting, key tables, an `agents` key map and an "add your own tool"

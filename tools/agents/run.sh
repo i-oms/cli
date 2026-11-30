@@ -589,9 +589,7 @@ build_details() {
 	fi
 	local idx=${F_IDX[$SEL]} id name cat pkg bin desc auth _r line word
 	IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
-	DL+=("${B}${A}${name}${R}")
-	rule_to _r "$DET_W"
-	DL+=("${RU}${_r}${R}")
+	det_head "$name"
 	line=""
 	for word in $desc; do
 		if ((${#line} == 0)); then
@@ -658,25 +656,30 @@ build_details() {
 build_tabs() {
 	local -a full=(ALL FREE PAID INSTALLED) abbr=(ALL FREE PAID INST) mmode=(all free paid installed)
 	local -a mcnt=("$CNT_ALL" "$CNT_FREE" "$CNT_PAID" "$CNT_INS")
-	local style=counts i=0 label x=2
-	# Try roomy labels first, then abbreviations, then labels alone, so the tab
-	# row never overflows a narrow compact terminal.
-	for style in counts abbr bare; do
+	local style=counts i=0 label x=2 no
+	# Sheet-numbered tabs (DESIGN.md §5: "01 ALL 24"). Try roomy labels first,
+	# then abbreviations, then numbered labels alone, then bare labels, so the
+	# tab row never overflows a narrow compact terminal.
+	for style in counts abbr numbered bare; do
 		TB="  "
 		TBP="  "
 		TAB_HITS=()
 		x=2
 		for i in 0 1 2 3; do
+			no="0$((i + 1))"
 			case $style in
-			counts) label=" ${full[$i]} ${mcnt[$i]} " ;;
-			abbr) label=" ${abbr[$i]} ${mcnt[$i]} " ;;
+			counts) label=" ${no} ${full[$i]} ${mcnt[$i]} " ;;
+			abbr) label=" ${no} ${abbr[$i]} ${mcnt[$i]} " ;;
+			numbered) label=" ${no} ${abbr[$i]} " ;;
 			*) label=" ${abbr[$i]} " ;;
 			esac
 			TBP+="$label"
 			if [[ $MODE == "${mmode[$i]}" ]]; then
 				TB+="${TABBG}${TABFG}${B}${label}${R}"
-			else
+			elif [[ $style == bare ]]; then
 				TB+="${DI}${label}${R}"
+			else
+				TB+=" ${A}${no}${R}${DI}${label:3}${R}"
 			fi
 			TAB_HITS+=("$((x + 1)):$((x + ${#label})):${mmode[$i]}")
 			x=$((x + ${#label}))
@@ -863,8 +866,9 @@ render() {
 
 	# 1 header ---------------------------------------------------------------
 	local _r _s
+	dwg_tag
 	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  AGENT LAUNCHER  ${TOOLBOX_VERSION}" \
-		"${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${OS_NAME} · ${SHELL_NAME}" "$cols"
+		"${DW}${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${DWP}${OS_NAME} · ${SHELL_NAME}" "$cols"
 	L+=("$_s")
 	local sub="free & paid CLI coding agents  ·  install, open, manage"
 	local rp2="node ${NODE_VER}  ·  npm ${NPM_VER}"
@@ -905,7 +909,8 @@ render() {
 		spread_to _s "$TB" "$TBP" "$tailc" "$tailp" "$cols"
 		L+=("$_s")
 	fi
-	rule_to _r "$cols"
+	# The pane divider joins the rules above and below it, like a drawing border.
+	joint_rule_to _r "$cols" "$lw" "┬"
 	L+=("${RU}${_r}${R}")
 
 	# 3 content --------------------------------------------------------------
@@ -924,7 +929,7 @@ render() {
 	done
 
 	# 4 footer ---------------------------------------------------------------
-	rule_to _r "$cols"
+	joint_rule_to _r "$cols" "$lw" "┴"
 	L+=("${RU}${_r}${R}")
 	local keys
 	host_keys
@@ -954,10 +959,18 @@ render() {
 		status="  ${CY}●${R}${DI} free  ${R}${A2}●${R}${DI} paid  ·  ${GR}●${R}${DI} installed${R}"
 		statusp="  ● free  ● paid  ·  ● installed"
 	fi
-	local rinf="${DI}${COUNT} shown  ·  ${NINST} installed${R}"
-	local rinfp="${COUNT} shown  ·  ${NINST} installed"
-	# If the left text leaves no comfortable gap, drop the right-hand counters
-	# rather than letting the two run together.
+	# Title block: counters, then the sheet number of the active tab.
+	local sn=1
+	case $MODE in free) sn=2 ;; paid) sn=3 ;; installed) sn=4 ;; esac
+	sheet_tag "$sn" 4
+	local rinf="${DI}${COUNT} shown  ·  ${NINST} installed${R}  ${RU}│${R}  ${SH}"
+	local rinfp="${COUNT} shown  ·  ${NINST} installed  │  ${SHP}"
+	# If the left text leaves no comfortable gap, shed the sheet tag, then the
+	# counters, rather than letting the two run together.
+	if ((cols - ${#statusp} - ${#rinfp} < 4)); then
+		rinf="${DI}${COUNT} shown  ·  ${NINST} installed${R}"
+		rinfp="${COUNT} shown  ·  ${NINST} installed"
+	fi
 	if ((cols - ${#statusp} - ${#rinfp} < 4)); then
 		rinf=""
 		rinfp=""
@@ -1490,6 +1503,7 @@ main() {
 		exit 1
 	fi
 	TUI_TITLE="AGENT LAUNCHER"
+	TUI_DWG="AGT-001"
 	shopt -s checkwinsize 2>/dev/null
 	load_settings
 	detect_colors
