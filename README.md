@@ -34,7 +34,7 @@ keypress away, all in one shared terminal UI.
 | 📦 **Tools stay portable** | Each tool is a self-contained folder. Copy it out and it still runs on its own; there is no central registry. |
 | 🪶 **Zero dependencies** | Pure Bash 3.2+. No build step, no runtime, no package manager. |
 | 🖥️ **Truly cross-platform** | Stock macOS `/bin/bash`, Linux bash 4/5 and Windows Git Bash are all first-class. |
-| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents. |
+| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, and `docker`, a full Docker manager. |
 
 ## 🚀 Quick start
 
@@ -115,6 +115,7 @@ curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash 
 - `git`: for `toolbox update`.
 - `curl` + `tar`: for the bootstrap when git is absent.
 - `node` + `npm`: for installing coding agents with the `agents` tool.
+- `docker` (and its compose plugin): for the `docker` tool.
 
 ## 🎮 Usage
 
@@ -197,6 +198,52 @@ deleted. The catalog lives in
 [`tools/agents/agents.conf`](tools/agents/agents.conf): one line per agent, no
 code changes needed to add one. Agents install through npm, pipx, `uv` or the
 vendor's own install script (shown and confirmed before it runs).
+
+### `docker`: manage containers, images, volumes, networks and compose
+
+```sh
+toolbox docker              # open the Docker manager
+toolbox docker --list       # plain tables of every sheet (exit 1 if the engine is down)
+toolbox docker --help       # usage and key map
+```
+
+It also runs on its own: `tools/docker/run.sh`. Needs the `docker` CLI and a
+running engine (Docker Desktop or Docker Engine); compose actions use
+`docker compose` (v2) or `docker-compose`.
+
+Six sheets: **containers** (state, ports, CPU and memory), **images** (size,
+which containers use them, dangling ones), **volumes** and **networks** (who
+uses them), **compose** projects (found from container labels, with per-service
+state), and **system** (disk usage and what can be reclaimed, plus container logs). The list stays
+usable while Docker is queried in the background; CPU, memory and disk usage
+follow a moment later.
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: shell into a running container or start a stopped one · run a container from an image · inspect a volume or network · `up -d` or logs for a compose project · prune a system row |
+| <kbd>t</kbd> | start / stop (compose: up / stop) |
+| <kbd>R</kbd> | restart |
+| <kbd>p</kbd> | pause / resume (compose: pull images) |
+| <kbd>e</kbd> · <kbd>L</kbd> | shell (bash if the image has it, else sh) · follow logs (<kbd>Ctrl</kbd>+<kbd>C</kbd> to stop) |
+| <kbd>v</kbd> | inspect (compose: resolved config; system: `docker info`) |
+| <kbd>i</kbd> | new: run a container (image, name, ports, env, options, command), pull an image, create a volume or network |
+| <kbd>K</kbd> · <kbd>d</kbd> | kill · remove (compose: `down`); both ask first |
+| <kbd>c</kbd> | prune what the sheet lists: asks first, asks separately before touching named volumes or all unused images, and takes a minimum age (`12h`, `7d`; anything else cancels) |
+| <kbd>x</kbd> | clear container logs: the selected or marked containers, or all of them from the system sheet; shows each log's size first |
+| <kbd>Space</kbd> · <kbd>a</kbd> · <kbd>Esc</kbd> | mark a row · mark all / none · drop the marks; <kbd>d</kbd> <kbd>t</kbd> <kbd>R</kbd> <kbd>K</kbd> <kbd>x</kbd> then act on every marked row with one confirmation |
+| <kbd>H</kbd> | image layer history |
+| <kbd>S</kbd> · <kbd>X</kbd> | live `docker stats` · switch docker context |
+| <kbd>1</kbd>–<kbd>6</kbd> | jump to a sheet |
+
+Quick changes (start, stop, restart, pause, compose up/stop/restart) run in
+the background with a spinner and report back in the footer. Anything
+interactive or destructive leaves the full-screen view, prints what it runs,
+and returns on <kbd>Enter</kbd>. Log cleanup runs a short-lived `alpine`
+container that mounts Docker's container directory (the only way to reach the
+files on Docker Desktop); it empties the live log and deletes rotated ones,
+and the containers keep running and logging. On Windows, a docker command can take a
+second or more to start from Git Bash, so a full refresh takes a few seconds
+there; the screen stays usable meanwhile.
 
 ### Add your own
 

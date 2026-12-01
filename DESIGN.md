@@ -116,7 +116,8 @@ lives in `apply_accent`'s one `case` table; add a variant there, nowhere else.
 - **Markers:** `▌` selection bar (accent), `●` tier/status dot, `○` not
   installed, `✔` success, `✖` failure, `◀ ▶` setting cyclers, `·` inline
   separator, `▏` search cursor, `│` pane divider, `┬`/`┴` divider joints in
-  the rules above and below the panes, `—` caption dash, `…` truncation or a value
+  the rules above and below the panes, `—` caption dash, `✔` (accent, in the
+  list's marker column) marked for a bulk action, `…` truncation or a value
   still being computed, `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` busy spinner (§5).
 - **No emoji, no Nerd Font icons, no ASCII art** beyond the wordmark.
 - Labels: tabs UPPERCASE, settings rows Title case, statuses lowercase,
@@ -158,7 +159,9 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
   ready/install call to action.
 - Footer keys use the long form at `cols ≥ 108`, the short form below; the mouse
   legend appears at `cols ≥ 106`; right-hand counters are dropped when the gap
-  would be under 4 cells.
+  would be under 4 cells. A tool whose keys depend on the active sheet may
+  fit the legend instead: list key pairs by priority and drop from the end until
+  the line fits; the leave keys (`host_keys`) always stay.
 
 ### Compact layout (< 64×16, or `layout=compact`)
 
@@ -173,7 +176,9 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 | `rows` | keys left, "N shown" right |
 
 - `namew = max(8, cols - 21)`; each row is `namew + 20` cells:
-  marker, dot, name, tier, right-aligned 10-cell status.
+  marker, dot, name, tier, right-aligned 10-cell status. A tool with no tier
+  column uses `namew = cols - 16` (`namew + 15` cells), plus an optional
+  7-cell right-aligned value column (`cols - 24`) from 76 columns.
 - Keys shorten below 72 columns; the "N shown" counter only appears if at least
   26 cells remain after the key legend.
 - Below 40×8: one yellow "Terminal too small — compact mode needs 40×8"
@@ -206,15 +211,17 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 tool's drawing number (`DWG AGT-001`, from `TUI_DWG` via `dwg_tag`: dim `DWG`,
 accent number), then OS and shell. Second line (full layout only) is the tool's
 one-line purpose and toolchain versions. Compact layout shows OS only. Each tool
-picks a unique `XXX-nnn` drawing number: agents `AGT-001`, toolbox `TBX-000`.
+picks a unique `XXX-nnn` drawing number: agents `AGT-001`, docker `DKR-002`, toolbox `TBX-000`.
 
 **Tabs** — numbered like drawing sheets: `01 ALL n`, `02 FREE n`,
 `03 PAID n`, `04 INSTALLED n`; 2-cell start margin, 1-space gaps; active uses
 `TABBG`/`TABFG` bold, inactive shows the sheet number in accent and the label
 dim. Counts are part of the label. Degrade in this order: full labels with
 counts → abbreviated labels with counts (`INSTALLED` → `INST`) → numbered
-labels alone → bare labels, so the row never overflows. Clicking a tab switches
-the filter.
+labels alone → bare labels → (tools with more than four sheets) the active
+tab keeps `NN LABEL` and the others show only their number (`01`), so the row
+never overflows. Clicking a tab switches the filter. A tool may also bind the
+digit keys `1`…`n` to its sheets.
 
 A tool whose list has no filter categories may show one always-active section
 tab (for example `01 TOOLS n`) instead of filter tabs; it keeps the tab row, the
@@ -233,7 +240,9 @@ installed, dim when not. Never truncate the status word; truncate names with
 `DETAIL A`, rule-colored dash, bold accent name) and a rule, both from
 `det_head`; then description, `category`, `auth`,
 `package`, `binary`, `state`, then a ready/install call to action using
-`● ready · Enter to launch` or `○ install · Enter to get + open`.
+`● ready · Enter to launch` or `○ install · Enter to get + open`. When the
+details are taller than the pane, drop fields from the middle: the caption and
+the call to action (with its key hints) always stay visible.
 
 **Footer** — rule, key legend (`bold key` + dim action), then a status line:
 left = legend or transient toast, right = the title block
@@ -294,6 +303,23 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `q`, `b` | hosted by the toolbox: back to the toolbox's tool list |
 | `Q`, `Ctrl-C` | hosted by the toolbox: quit the tool and the toolbox |
 
+- **Tool-specific keys** extend the table without reusing its letters for
+  something else. The docker tool keeps `i` = new (run / pull / create),
+  `u` unused, `c` = prune (its "clear cache"), `r` = refresh, and adds `t`
+  start/stop, `R` restart, `p` pause/resume (compose: pull), `K` kill, `d`
+  remove (compose: down), `e` shell, `L` logs, `x` clear logs, `v` inspect,
+  `H` image history, `S` live stats, `X` switch context, `1`–`6` sheets.
+- **Marks (multi-select).** `Space` marks the selected row and moves down,
+  `a` marks every shown row (or clears when all are marked), `Esc` on the
+  bare list drops the marks. A marked row shows an accent `✔` in the cell
+  between the selection bar and the dot (that cell is a space otherwise, so
+  nothing shifts). The status line reads `✔ N marked · Space toggle  a
+  all/none  d remove all`; in compact layout the counter becomes
+  `✔ N marked`. Bulk actions confirm once, list every item, and clear the
+  marks. Capitals are used where the lowercase
+  letter is taken (`r` refresh / `R` restart, `l` right / `L` logs, `s`
+  settings / `S` stats, `k` up / `K` kill). Destructive keys always confirm
+  outside the TUI.
 - **Hosted tools.** The toolbox TUI starts a tool with `TOOLBOX_HOST=1`
   (`HOSTED=1` in `lib/tui.sh`). The tool leaves through `host_exit back|quit`,
   which sets `EXIT_RC` to `HOST_RC_BACK` (200) or `HOST_RC_QUIT` (201); `main`
@@ -372,7 +398,9 @@ line with aligned descriptions; closes with `?` or `Esc`.
 1. Source `lib/tui.sh` from the entry script (resolved from the script, never
    `$PWD`) and set `TUI_TITLE` and `TUI_DWG` before `detect_colors`. Do not
    copy its helpers; use `det_head`, `joint_rule_to`, `sheet_tag` and `dwg_tag`
-   for the blueprint chrome.
+   for the blueprint chrome. The settings overlay (`draw_settings`), the help
+   box fitting (`help_box`: put the lines in `BOX`), `confirm_yes`,
+   `on_windows` and `detect_os` are shared too.
 2. Reuse the palette tokens and accent overrides from §2 — no new hex values.
 3. 2-cell margins, header + rule, key legend, status line; 40×8 floor with a
    notice; compact variant if the content is a list.

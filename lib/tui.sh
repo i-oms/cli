@@ -834,6 +834,88 @@ resolve_version() { # root -> TOOLBOX_VERSION: vX.Y.Z, vX.Y.Z+dev or dev
 	return 0
 }
 
+# ============================================================================
+#  Shared overlays and prompts (DESIGN.md §5, §6) — one copy for every tool
+# ============================================================================
+draw_settings() { # the settings overlay: Accent / Colors / Layout rows
+	local -a labels=(Accent Colors Layout) vals=("$ACCENT" "$COLOR_MODE" "$DENSITY")
+	local -a body=()
+	local i mk lbl pad
+	for i in 0 1 2; do
+		mk=" "
+		lbl="${DI}"
+		if ((i == SET_ROW)); then
+			mk="${A}▌${R}"
+			lbl="${B}${TX}"
+		fi
+		spaces_to pad $((9 - ${#labels[$i]}))
+		body+=("${mk}${lbl}${labels[$i]}${R}${pad} ${DI}◀${R} ${A}${vals[$i]}${R} ${DI}▶${R}")
+	done
+	body+=("${DI}←→ change   ·   Esc close${R}")
+
+	BOX=("${body[@]}")
+	BOX_TITLE=" SETTINGS "
+	BOX_PAD=4
+	BOX_MINW=30
+	draw_box
+}
+
+help_box() { # BOX = the tool's help lines -> the HELP overlay, fitted to ROWS
+	((${#BOX[@]} == 0)) && BOX=("")
+	local l
+	local -a body=("${BOX[@]}")
+	# Short terminals cannot fit the spaced-out list: drop the blank separators
+	# first, so the box never spills past the last row.
+	if ((${#body[@]} + 3 > ROWS)); then
+		local -a compact=()
+		for l in "${body[@]}"; do [[ -n $l ]] && compact+=("$l"); done
+		((${#compact[@]})) || compact=("")
+		body=("${compact[@]}")
+	fi
+	# Even that can be too tall on an 8-15 row terminal: truncate, don't spill.
+	if ((${#body[@]} + 3 > ROWS)); then
+		local lim=$((ROWS - 3)) i2
+		((lim < 2)) && lim=2
+		local -a short=()
+		for ((i2 = 0; i2 < lim - 1 && i2 < ${#body[@]}; i2++)); do short+=("${body[$i2]}"); done
+		short+=("${DI}…${R}")
+		body=("${short[@]}")
+	fi
+	BOX=("${body[@]}")
+	BOX_TITLE=" HELP "
+	BOX_PAD=6
+	BOX_MINW=0
+	draw_box
+}
+
+confirm_yes() { # prompt -> 0 when the user answered yes (plain, outside the TUI)
+	local a
+	printf '%s' "$1"
+	read -r a || {
+		printf '\n'
+		return 1
+	}
+	printf '\n'
+	[[ $a == [yY]* ]]
+}
+
+# ============================================================================
+#  Platform detection — the one place that names the host OS (AGENTS.md §2)
+# ============================================================================
+on_windows() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+
+detect_os() { # -> OS_NAME (macOS / Windows / Linux / uname) and SHELL_NAME
+	case "${OSTYPE:-$(uname -s 2>/dev/null)}" in
+	darwin*) OS_NAME="macOS" ;;
+	msys* | cygwin* | win32) OS_NAME="Windows" ;;
+	linux*) OS_NAME="Linux" ;;
+	*) OS_NAME="$(uname -s 2>/dev/null || echo Unix)" ;;
+	esac
+	local sb="${SHELL:-}"
+	sb="${sb##*/}"
+	SHELL_NAME="${sb:-bash}"
+}
+
 host_keys() { # -> HK (colored) / HKP (plain): the footer's leave keys
 	if ((HOSTED)); then
 		HK="${B}q${R}${DI} back  ${R}${B}Q${R}${DI} quit${R}"

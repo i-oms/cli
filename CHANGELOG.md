@@ -9,6 +9,28 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **New tool: `docker`, a full Docker manager** (`toolbox docker`). Six sheets
+  — containers, images, volumes, networks, compose projects and system disk
+  usage — in the same look and keys as the rest of the toolbox. Start, stop,
+  restart, pause and kill containers; open a shell (bash or sh) or follow
+  logs; inspect anything; run a new container with prompts for name, ports,
+  env and options; pull images; create and remove volumes and networks;
+  compose up / stop / restart / down / pull / logs / config per project;
+  prune per sheet or the whole system; live `docker stats`; switch context.
+  Removing, killing, `down` and pruning always ask first, with separate
+  questions before deleting named volumes or every unused image. CPU, memory
+  and reclaimable space appear as soon as Docker reports them; the list is
+  usable before that. `toolbox docker --list` prints every sheet as plain
+  tables. Verified against Docker 29.9 / compose 5.6 on Windows.
+- **Docker cleanup tools.** Clear container logs (`x`): see each container's
+  log size, then empty it; the container keeps running and logging. Works on
+  Docker Desktop through a short-lived `alpine` helper, for both the
+  `json-file` and `local` log drivers. Mark several rows with `Space` (`a`
+  for all, `Esc` to clear) and remove, start/stop, restart, kill or clear the
+  logs of all of them with one confirmation. Prunes now ask for a minimum age
+  (`12h`, `7d`) — an answer that isn't an age cancels instead of pruning
+  everything. Image layer history on `H`.
+
 - **11 more agents in the launcher (24 total), from a Nov 2026 survey.**
   Antigravity CLI (Google's Gemini CLI successor), Kiro CLI, Qoder CLI and
   CodeBuddy Code (free tier); Cursor CLI, Auggie, Letta Code, Continue CLI,
@@ -68,6 +90,10 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- The settings overlay, the help box's short-terminal fitting, the yes/no
+  prompt and the OS detection now live once in `lib/tui.sh` instead of being
+  copied into the toolbox and the agents tool (no visible change; tools
+  written against the library get them for free).
 - **New "blueprint" look for every screen, after [repad.dev](https://repad.dev/).**
   The theme now reads like an engineering drawing: ice-white text and
   pale-blue rules on navy surfaces, with an orange accent (the new default;

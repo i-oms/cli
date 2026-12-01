@@ -36,4 +36,5 @@ Completed tasks are cleared per the working rule, so this table stays short.
 The blueprint redesign (CHANGELOG "Changed") still needs one live look in a
 real terminal: truecolor, 256, and a light terminal theme. Live resize
 (CHANGELOG "Fixed") needs one drag-resize test in Windows Terminal, Git Bash
-(mintty) and macOS Terminal with `/bin/bash`.
+(mintty) and macOS Terminal with `/bin/bash`. The new `docker` tool needs the
+same live run; its checklist is in `tools/docker/PLAN.md` ("Next step").

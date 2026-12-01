@@ -139,7 +139,9 @@ L=()
 # fallback) runs in scan_job, a background job behind the busy spinner.
 NPM_ROOT=""
 
-on_windows() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+# on_windows lives in lib/tui.sh; this fallback only exists for a lone copy of
+# the folder, so `--list` still works without the library (AGENTS.md inv. 6).
+[[ -n ${_TUI_LIB_LOADED:-} ]] || on_windows() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
 
 # Catalog field 4 says how an agent is installed. Fork-free; sets globals:
 #   <pkg>                        npm global package (the default)
@@ -1012,52 +1014,10 @@ draw_help() {
 		"${DI}               wheel to scroll · click tabs to filter"
 		""
 	)
-	local l
-	# Short terminals cannot fit the spaced-out list: fall back to a compact
-	# one (no blank separators) so the box never spills past the last row.
-	local -a body=("${hl[@]}")
-	if ((${#body[@]} + 3 > ROWS)); then
-		local -a compact=()
-		for l in "${body[@]}"; do [[ -n $l ]] && compact+=("$l"); done
-		body=("${compact[@]}")
-	fi
-	# Even compact can be too tall on an 8-15 row terminal: truncate, don't spill.
-	if ((${#body[@]} + 3 > ROWS)); then
-		local lim=$((ROWS - 3)) i2
-		((lim < 2)) && lim=2
-		local -a short=()
-		for ((i2 = 0; i2 < lim - 1 && i2 < ${#body[@]}; i2++)); do short+=("${body[$i2]}"); done
-		short+=("${DI}…${R}")
-		body=("${short[@]}")
-	fi
-	BOX=("${body[@]}")
-	BOX_TITLE=" HELP "
-	BOX_PAD=6
-	BOX_MINW=0
-	draw_box
-}
-
-draw_settings() {
-	local -a labels=(Accent Colors Layout) vals=("$ACCENT" "$COLOR_MODE" "$DENSITY")
-	local -a body=()
-	local i mk lbl pad
-	for i in 0 1 2; do
-		mk=" "
-		lbl="${DI}"
-		if ((i == SET_ROW)); then
-			mk="${A}▌${R}"
-			lbl="${B}${TX}"
-		fi
-		spaces_to pad $((9 - ${#labels[$i]}))
-		body+=("${mk}${lbl}${labels[$i]}${R}${pad} ${DI}◀${R} ${A}${vals[$i]}${R} ${DI}▶${R}")
-	done
-	body+=("${DI}←→ change   ·   Esc close${R}")
-
-	BOX=("${body[@]}")
-	BOX_TITLE=" SETTINGS "
-	BOX_PAD=4
-	BOX_MINW=30
-	draw_box
+	# help_box (lib/tui.sh) fits the list to short terminals; draw_settings is
+	# shared as is.
+	BOX=("${hl[@]}")
+	help_box
 }
 
 # --- Actions ----------------------------------------------------------------
@@ -1177,17 +1137,6 @@ do_open() {
 	read -r _ || true
 	init_term
 	toast "$name closed" "$MU"
-}
-
-confirm_yes() { # prompt -> 0 when the user answered yes
-	local a
-	printf '%s' "$1"
-	read -r a || {
-		printf '\n'
-		return 1
-	}
-	printf '\n'
-	[[ $a == [yY]* ]]
 }
 
 safe_cache_dir() { # 0 when this path is a per-agent cache dir we may delete
@@ -1510,15 +1459,7 @@ main() {
 	make_blanks
 	refresh_size
 
-	case "${OSTYPE:-$(uname -s 2>/dev/null)}" in
-	darwin*) OSN="macOS" ;;
-	msys* | cygwin* | win32) OSN="Windows" ;;
-	linux*) OSN="Linux" ;;
-	*) OSN="$(uname -s 2>/dev/null || echo Unix)" ;;
-	esac
-	OS_NAME="$OSN"
-	shell_base="${SHELL##*/}"
-	SHELL_NAME="${shell_base:-bash}"
+	detect_os # OS_NAME, SHELL_NAME (lib/tui.sh)
 	# `node -v` / `npm -v` cost seconds on Windows; scan_job fills them in.
 	NODE_VER="…"
 	NPM_VER="…"

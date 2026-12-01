@@ -75,9 +75,11 @@ Reserved command names (a tool folder with one of these can never run):
 bash -n cli.sh
 bash -n lib/tui.sh
 bash -n tools/agents/run.sh
+bash -n tools/docker/run.sh
 ./check-theme.sh             # theme is still shared, not copied
 ./cli.sh list
 ./cli.sh agents --list
+./cli.sh docker --list       # read-only; needs a running Docker engine
 ./cli.sh does-not-exist      # exits 2
 ```
 

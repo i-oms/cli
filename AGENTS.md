@@ -8,8 +8,9 @@ Companion docs: [README.md](README.md) (user guide: install, use, update),
 [CHANGELOG.md](CHANGELOG.md) (released changes per tag),
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) (Contributor Covenant 2.1),
 [DESIGN.md](DESIGN.md) (the shared TUI design system — mandatory for every
-tool), and [tools/agents/PLAN.md](tools/agents/PLAN.md) (the agents tool's task
-status, design notes and verification log).
+tool), [tools/agents/PLAN.md](tools/agents/PLAN.md) (the agents tool's task
+status, design notes and verification log) and
+[tools/docker/PLAN.md](tools/docker/PLAN.md) (the same for the docker tool).
 
 ---
 
@@ -23,8 +24,10 @@ A dependency-free Bash **toolbox** for terminal utilities.
   metadata, entry script, config and data. Dropping the folder in is the only
   installation step; the one thing tools share is the TUI runtime in
   `lib/tui.sh`.
-- One tool exists today: `agents` (the Agent Launcher TUI), which installs,
-  opens and manages CLI coding agents.
+- Two tools exist today: `agents` (the Agent Launcher TUI), which installs,
+  opens and manages CLI coding agents, and `docker` (the Docker Manager TUI),
+  which manages containers, images, volumes, networks, compose projects and
+  disk usage through the `docker` CLI.
 
 There is no build step, no package manager, no test framework, and no runtime
 other than Bash (plus `node`/`npm` on the host for the agents tool's job, not
@@ -188,6 +191,11 @@ cli/
         ├── agents.conf     agent catalog (7 pipe-separated fields)
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, design notes, verification log
+    └── docker/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
 ```
 
 ---
@@ -483,6 +491,92 @@ active layout. Settings ignores mouse input.
 
 ---
 
+## 5b. The `docker` tool
+
+Entry: `tools/docker/run.sh` (`./cli.sh docker`, or directly). Drawing number
+`DKR-002`. Flags: `--list`/`-l` (plain tables of all six sheets; exit 1 when
+the engine is down or docker is missing), `--help`/`-h` (header lines 5–20,
+same rule as the agents tool). No TTY → `--list`.
+
+**Sheets** (tabs `01`–`06`, also keys `1`–`6`): containers, images, volumes,
+networks, compose, system. Compose projects are **derived from container
+labels** (`com.docker.compose.project`, `.working_dir`, `.config_files`,
+`.service`), so listing needs no compose plugin. Usage counts (image → its
+containers, volume/network → members) are computed in `derive`, fork-free.
+Each sheet remembers its own selection (`SEL_MEM`).
+
+**Data path — never call docker in front of the UI.** Every docker launch
+costs 1–6 s from Git Bash on Windows (≈0.5 s from PowerShell; `docker info`
+7 s), and in parallel they finish 2–3× sooner than in a row. So:
+
+- `scan_job` (background, `bg_start`) runs `ps -a`, `images`, `volume ls`,
+  `network ls` in parallel. `ps` doubles as the reachability check (its
+  exit code and first stderr line become `ENGINE=down` + `ENGINE_ERR`).
+  `docker version` and the compose probe only run on a **full** scan:
+  the first one, after the engine was down, or after a context switch
+  (`ENGINE_VER="…"` forces one). Do not add calls to this job casually —
+  each one is seconds on Windows.
+- `extra_job` follows: `system df` + `stats --no-stream`, filling the
+  system sheet, the CPU column and the memory/net/disk details (`…` until
+  then, `EXTRA_PENDING`).
+- `docker info` / `docker context show` are never on the refresh path; the
+  context is read from `DOCKER_CONTEXT`, `DOCKER_HOST`, or
+  `~/.docker/config.json` (`docker_context`).
+- Output is `|`-separated Go templates (`F_C`, `F_I`, …) with the free-form
+  command last, parsed by `IFS='|' read`.
+- `dk` wraps docker with `MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'`, so Git
+  Bash never rewrites `/bin/sh` or container paths. Always call `dk`, never a
+  bare `docker`. `dk_tty` adds `winpty` for `-it` under mintty.
+
+**Actions.** `JOB` is `scan`, `extra` or `act`; only one background job runs.
+Quick state changes (`t`, `R`, `p`, `Enter` on a stopped container, compose
+up/stop/restart) go through `quick` → `act_job` with the spinner and a
+`✔`/`✖` toast, then a rescan; while one runs, other actions and `r` are
+refused with a toast. Everything interactive or destructive (`e` shell, `L`
+logs, `v` inspect, `S` stats, `i` run/pull/create, `d` remove/down, `K` kill,
+`c` prune, `X` context) leaves the TUI via `term_open`/`term_close`: plain
+output, the exact command printed by `run_shown`, `confirm_yes` before
+anything destructive (named volumes and "all unused images" are separate
+questions), Enter to return. `term_open` traps INT to a no-op, so Ctrl-C ends
+`logs -f`/`stats`, not the tool. Compose commands run through `compose_in`,
+which `cd`s into the project's working dir and passes its existing config
+files, so a compose file in the caller's directory is never used. Built-in
+networks (`bridge`, `host`, `none`) cannot be removed.
+
+**Marks (multi-select).** `Space` marks, `a` marks all shown / none, `Esc`
+drops them; switching sheets drops them too. Marks are stored by identity in
+`MARKS` (`" key key "`, from `item_key`: full container id, image `repo:tag`
+or id, volume name, network id), so they survive a rescan and a search, and
+`NMARK` counts hidden marked rows too. With marks, `d` (all sheets 0–3), `t`,
+`R`, `K` and `x` (containers) act on every marked item with **one**
+confirmation and **one** docker command; built-in networks are skipped.
+Every bulk action ends with `clear_marks` (resets and recounts at once).
+
+**Age filter.** Container, image, network and build-cache prunes, and system
+prune without `--volumes`, ask for a minimum age: `12h`, `30m`, `7d` (days
+become hours, since Docker's `until` takes Go durations). An answer that does
+not parse **cancels** the prune, so a typo can never widen it to any age.
+Volume prune has no `until` in Docker and never asks.
+
+**Container logs (`x`, system row "Container logs").** On Docker Desktop the
+log files live inside the engine's VM, unreachable from the host. `log_helper`
+runs `alpine` (`DOCKER_TOOL_HELPER_IMAGE` overrides it) with
+`--rm --network none --log-driver none -v <DockerRootDir>/containers:/c` and
+the `LOG_SH` script: `size` sums `*-json.log*` (json-file driver) and
+`local-logs/` (local driver, Docker Desktop's default); `clear` empties the
+live file with `: >` and deletes rotated files. Verified on Docker 29 with
+both drivers: the engine keeps appending and `docker logs` keeps working.
+`DockerRootDir` comes from `docker info` once per session (`log_root`, slow,
+only on this path).
+
+**Footer keys** are fitted per sheet by `keys_fit` (drops lowest-priority
+pairs until the line fits; the leave keys always stay). In compact layout a
+fresh toast (`TOAST != TOAST_ACK`) takes the key row until the next key.
+The detail pane is trimmed from the middle when too tall (`cta_mark`), so the
+caption and the action hints always show.
+
+---
+
 ## 6. Verification
 
 This environment has **no real TTY**, so the interactive UI cannot be exercised
@@ -494,10 +588,13 @@ directly. Verify what you can, and say plainly what you could not.
 bash -n cli.sh
 bash -n lib/tui.sh
 bash -n tools/agents/run.sh
+bash -n tools/docker/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
 ./cli.sh list
 ./cli.sh agents --list      # 24 rows from agents.conf
 ./cli.sh agents --help
+./cli.sh docker --help
+./cli.sh docker --list      # read-only; exit 1 when the engine is down
 ./cli.sh does-not-exist     # exits 2, prints the tool table
 ```
 
@@ -506,9 +603,9 @@ bash -n tools/agents/run.sh
 ```sh
 # bash 4+ constructs that break stock macOS /bin/bash 3.2
 grep -nE '\$\{[A-Za-z_][A-Za-z0-9_]*(,,|\^\^)\}|declare -A|mapfile|readarray|local -n|\[\[ -v |-t [0-9]+\.[0-9]' \
-  cli.sh tools/agents/run.sh
+  cli.sh lib/tui.sh tools/*/run.sh
 # CRLF must never reach a committed script
-grep -l $'\r' cli.sh tools/agents/run.sh .gitattributes
+grep -l $'\r' cli.sh lib/tui.sh tools/*/run.sh .gitattributes
 ```
 
 Then run the scripts with `bash cli.sh` as well as `./cli.sh`: a missing
@@ -640,8 +737,12 @@ Do not "fix" it by clipping the line afterwards.
   it must stay next to the entry script (the dispatcher's entry is `cli.sh` at
   the repo root, so its settings belong there).
 - **The theme has exactly one home.** `lib/tui.sh` owns the palette, text
-  helpers, settings contract, `draw_box`, `draw_frame`, `read_ev` and the
-  terminal lifecycle. A tool sources it and sets `TUI_TITLE`; copying a helper
+  helpers, settings contract, `draw_box`, `draw_settings`, `help_box`,
+  `draw_frame`, `read_ev`, `confirm_yes`, `on_windows`, `detect_os` and the
+  terminal lifecycle. (The agents tool keeps an `on_windows` fallback that is
+  only defined when the library is missing, so its `--list` still works from
+  a lone folder; the line starts with `[[`, which `check-theme.sh` ignores on
+  purpose.) A tool sources it and sets `TUI_TITLE`; copying a helper
   back into a script is the drift `./check-theme.sh` exists to catch.
 - **`draw_box` takes its input through globals.** Bash 3.2 has no namerefs, so
   set `BOX` (an array of already-colored lines), `BOX_TITLE`, `BOX_PAD` and
@@ -704,14 +805,18 @@ settings overlay, compact mode, toolbox packaging, the shared design system,
 the dispatcher TUI, the macOS/Linux portability pass, the extraction of the
 shared runtime into `lib/tui.sh`, the toolbox launch returning to the UI
 instead of `exec`-ing the tool, PATH auto-add on install, `update --force`, the
-force-refresh tag fetch, the 2026 free/paid catalog refresh, and the
-"blueprint" redesign after repad.dev — DESIGN.md §2/§5) is complete.
-Per invariant 13 the plan files hold **no** completed tasks — `PLAN.md` and
-`tools/agents/PLAN.md` are cleared to outstanding work only (currently none).
+force-refresh tag fetch, the 2026 free/paid catalog refresh, the
+"blueprint" redesign after repad.dev — DESIGN.md §2/§5 — and the `docker`
+tool, §5b) is complete. Per invariant 13 the plan files hold **no** completed
+tasks — `PLAN.md`, `tools/agents/PLAN.md` and `tools/docker/PLAN.md` are
+cleared to outstanding work only.
 The visual language is codified in `DESIGN.md`, and reuse is strict invariant 3:
-one implementation lives in `lib/tui.sh` and every tool sources it. The only
-outstanding item is a live-run check in a real terminal for both TUIs: mouse,
-truecolor, alt-screen restore, the round trip out to a tool and back, and a
+one implementation lives in `lib/tui.sh` and every tool sources it (the
+settings overlay, help-box fitting, `confirm_yes`, `on_windows` and
+`detect_os` moved there when the docker tool became the third user). The only
+outstanding item is a live-run check in a real terminal for all three TUIs:
+mouse, truecolor, alt-screen restore, the round trip out to a tool and back
+(for docker: a shell, `logs -f` with Ctrl-C, and a confirm prompt), and a
 stock-macOS (`/bin/bash` 3.2) run.
 
 The plan files are the handoff contract. Before ending any turn that leaves

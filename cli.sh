@@ -1052,49 +1052,10 @@ draw_help() {
 		"${DI}               wheel to scroll"
 		""
 	)
-	local l
-	local -a body=("${hl[@]}")
-	if ((${#body[@]} + 3 > ROWS)); then
-		local -a compact=()
-		for l in "${body[@]}"; do [[ -n $l ]] && compact+=("$l"); done
-		body=("${compact[@]}")
-	fi
-	if ((${#body[@]} + 3 > ROWS)); then
-		local lim=$((ROWS - 3)) i2
-		((lim < 2)) && lim=2
-		local -a short=()
-		for ((i2 = 0; i2 < lim - 1 && i2 < ${#body[@]}; i2++)); do short+=("${body[$i2]}"); done
-		short+=("${DI}…${R}")
-		body=("${short[@]}")
-	fi
-	BOX=("${body[@]}")
-	BOX_TITLE=" HELP "
-	BOX_PAD=6
-	BOX_MINW=0
-	draw_box
-}
-
-draw_settings() {
-	local -a labels=(Accent Colors Layout) vals=("$ACCENT" "$COLOR_MODE" "$DENSITY")
-	local -a body=()
-	local i mk lbl pad
-	for i in 0 1 2; do
-		mk=" "
-		lbl="${DI}"
-		if ((i == SET_ROW)); then
-			mk="${A}▌${R}"
-			lbl="${B}${TX}"
-		fi
-		spaces_to pad $((9 - ${#labels[$i]}))
-		body+=("${mk}${lbl}${labels[$i]}${R}${pad} ${DI}◀${R} ${A}${vals[$i]}${R} ${DI}▶${R}")
-	done
-	body+=("${DI}←→ change   ·   Esc close${R}")
-
-	BOX=("${body[@]}")
-	BOX_TITLE=" SETTINGS "
-	BOX_PAD=4
-	BOX_MINW=30
-	draw_box
+	# help_box (lib/tui.sh) fits the list to short terminals; draw_settings is
+	# shared as is.
+	BOX=("${hl[@]}")
+	help_box
 }
 
 # --- Actions and input ------------------------------------------------------
@@ -1161,17 +1122,6 @@ launch_selected() {
 	refresh_size
 	build_list
 	if ((rc == 0)); then toast "$name closed" "$MU"; else toast "$name failed (code $rc)" "$RE"; fi
-}
-
-confirm_yes() { # prompt -> 0 when the user answered yes
-	local a
-	printf '%s' "$1"
-	read -r a || {
-		printf '\n'
-		return 1
-	}
-	printf '\n'
-	[[ $a == [yY]* ]]
 }
 
 # TUI `u`: remove the launcher command, in the same confirmed-outside-the-TUI
@@ -1337,16 +1287,7 @@ run_tui() {
 	refresh_size
 	build_list
 
-	case "${OSTYPE:-$(uname -s 2>/dev/null)}" in
-	darwin*) OSN="macOS" ;;
-	msys* | cygwin* | win32) OSN="Windows" ;;
-	linux*) OSN="Linux" ;;
-	*) OSN="$(uname -s 2>/dev/null || echo Unix)" ;;
-	esac
-	OS_NAME="$OSN"
-	local shell_base="${SHELL:-}"
-	shell_base="${shell_base##*/}"
-	SHELL_NAME="${shell_base:-bash}"
+	detect_os # OS_NAME, SHELL_NAME (lib/tui.sh)
 
 	QUIT_ALL=0
 	init_term
