@@ -116,6 +116,10 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **Typing in search no longer quits the TUI** (agents launcher and toolbox).
+  The search branch of `handle_ev` ended in a bare `return`, which handed on
+  `build_list`'s last test status (1), and the main loop read that as quit.
+  It now returns 0 explicitly, and `build_list` ends in `return 0`.
 - **Both screens now follow a window resize live.** The layout was always
   computed from the window size, but a resize was never noticed: there was no
   `SIGWINCH` trap, and a trapped signal does not interrupt bash's `read`

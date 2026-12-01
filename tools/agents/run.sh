@@ -542,6 +542,7 @@ build_list() {
 		((SEL >= COUNT)) && SEL=$((COUNT - 1))
 		((SEL < 0)) && SEL=0
 	fi
+	return 0
 }
 
 # --- Rendering --------------------------------------------------------------
@@ -1379,7 +1380,9 @@ handle_ev() {
 			build_list
 			;;
 		esac
-		return
+		# Explicit 0: a bare return would pass on build_list's last status
+		# (1 when its final ((SEL < 0)) test is false) and the loop would quit.
+		return 0
 	fi
 
 	if ((SETTINGS)); then
