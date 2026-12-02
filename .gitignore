@@ -1,6 +1,12 @@
 # Local UI preferences written by the launcher's settings screen
 settings.conf
 
+# ssl tool: private keys, CSRs and certificates it creates, and the user's
+# watch lists. Keys must never reach git.
+tools/ssl/certs/
+tools/ssl/hosts.conf
+tools/ssl/paths.conf
+
 # Release stamp: the vX.Y.Z tag this copy is on (+ its commit). Written by
 # install/update/version and bootstrap; the project version is read from it.
 .toolbox-release

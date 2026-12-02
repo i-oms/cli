@@ -93,7 +93,12 @@ SETTINGS=0
 SET_ROW=0
 TOAST=""
 TOASTC=""
-TOAST_ACK="" # compact layout: a toast differing from this is new and takes the key row
+TOAST_ACK=""
+TUI_NAME="Docker Manager"
+SUBTITLE="containers, images, volumes, networks, compose"
+SHEET_FULL=(CONTAINERS IMAGES VOLUMES NETWORKS COMPOSE SYSTEM)
+SHEET_ABBR=(CTRS IMGS VOLS NETS COMP SYS)
+SHEET_COUNTED=(1 1 1 1 1 0)
 COUNT=0
 COLS=80
 ROWS=24
@@ -267,12 +272,6 @@ extra_job() { # running-container count
 }
 
 # A quick action (start, stop, …) run behind the spinner: "R|rc", then output.
-act_job() { # cmd...
-	local out rc
-	out=$("$@" 2>&1)
-	rc=$?
-	printf 'R|%s\n%s\n' "$rc" "$out"
-}
 
 stop_paused() { # id : a paused container must be resumed before it can stop
 	dk unpause "$1" >/dev/null 2>&1
@@ -449,21 +448,6 @@ extra_apply() { # stdin: extra_job output -> disk usage rows and live stats
 	return 0
 }
 
-act_apply() { # BG_OUT of act_job -> a toast with the result
-	local rc="" line last="" tag
-	{
-		IFS='|' read -r tag rc
-		while IFS= read -r line || [[ -n $line ]]; do
-			line=${line%$'\r'}
-			[[ -n $line ]] && last=$line
-		done
-	} <"$BG_OUT"
-	if [[ $rc == 0 ]]; then
-		toast "✔ $ACT_OK" "$GR"
-	else
-		toast "✖ ${last:-failed (code ${rc:-?})}" "$RE"
-	fi
-}
 
 # --- Job control (main loop side) -----------------------------------------------
 start_scan() { # [toast when finished]
@@ -526,34 +510,9 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	return 0
 }
 
-action_busy() { # 0 (and a toast) while a quick action is still running
-	[[ $JOB == act ]] || return 1
-	toast "wait — ${BUSY_MSG}" "$YE"
-	return 0
-}
 
-quick() { # busy-label ok-toast cmd... : run a short action behind the spinner
-	action_busy && return 0
-	BUSY_MSG=$1
-	ACT_OK=$2
-	shift 2
-	JOB=act
-	toast "" ""
-	bg_start act_job "$@" || {
-		JOB=""
-		toast "cannot start a background job" "$RE"
-	}
-}
 
 # --- Lists ------------------------------------------------------------------
-dot_of() { # state code -> DC (color) and DG (glyph): g y r d
-	case $1 in
-	g) DC=$GR DG="●" ;;
-	y) DC=$YE DG="●" ;;
-	r) DC=$RE DG="●" ;;
-	*) DC=$DI DG="○" ;;
-	esac
-}
 
 ctr_code() { # container state -> SC (g y r d)
 	case $1 in
@@ -568,25 +527,6 @@ recl_short() { # "2.606GB (48%)" -> RS "2.606GB"
 	RS=${1%% (*}
 }
 
-add_row() { # index name status code aux hay
-	local mk=0
-	# Marks count even when the search hides the row: a bulk action acts on
-	# every marked item of the sheet, and the footer says how many that is.
-	item_key "$SHEET" "$1"
-	if [[ -n $IK && $MARKS == *" $IK "* ]]; then
-		mk=1
-		NMARK=$((NMARK + 1))
-	fi
-	if [[ -n $QUERY ]]; then
-		[[ $6 == *"$QUERY"* ]] || return 0
-	fi
-	F_MK+=("$mk")
-	F_IDX+=("$1")
-	F_NAME+=("$2")
-	F_ST+=("$3")
-	F_DC+=("$4")
-	F_AUX+=("$5")
-}
 
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
@@ -684,23 +624,8 @@ build_list() {
 	return 0
 }
 
-set_sheet() { # sheet number
-	SEL_MEM[SHEET]=$SEL
-	MARKS=" " # marks belong to one sheet; switching drops them
-	SHEET=$1
-	SEL=${SEL_MEM[$1]:-0}
-	OFF=0
-	build_list
-}
 
-cycle_sheet() { # +1 / -1
-	set_sheet $(((SHEET + $1 + SHEETS) % SHEETS))
-}
 
-sel_gi() { # -> GI, the selected item's index in its sheet's arrays; 1 when none
-	((COUNT > 0)) || return 1
-	GI=${F_IDX[$SEL]}
-}
 
 # --- Marks: multi-select for bulk actions ------------------------------------
 # Marks are kept by identity, not by row, so they survive a rescan and a
@@ -780,18 +705,6 @@ mark_all() { # a: mark every shown row, or clear the marks when all are marked
 	build_list
 }
 
-kb_human() { # KB -> KBH, e.g. 1.4M ("-" for a negative value)
-	local kb=$1
-	if ((kb < 0)); then
-		KBH="-"
-	elif ((kb < 1024)); then
-		KBH="${kb}K"
-	elif ((kb < 1048576)); then
-		KBH="$((kb / 1024)).$(((kb % 1024) * 10 / 1024))M"
-	else
-		KBH="$((kb / 1048576)).$(((kb % 1048576) * 10 / 1048576))G"
-	fi
-}
 
 name_of() { # full container id -> NM, its name (the id when unknown)
 	local i
@@ -839,35 +752,6 @@ log_helper() { # size|clear ids...|all -> "fullid kb" lines
 }
 
 # --- Rendering (fork-free) --------------------------------------------------
-ralign_to() { # var text width : right-align text (cells counted as characters)
-	local _t=$2 _w=$3 _p
-	((${#_t} > _w)) && _t="${_t:0:$((_w - 1))}…"
-	spaces_to _p $((_w - ${#_t}))
-	printf -v "$1" '%s%s' "$_p" "$_t"
-}
-
-LR=""
-list_row() { # filtered index -> LR, exactly the left pane width
-	local i=$1 nm st sz=""
-	fit_to nm "${F_NAME[$i]}" "$NAMEW"
-	ralign_to st "${F_ST[$i]}" 10
-	dot_of "${F_DC[$i]}"
-	local sc=$DC
-	[[ ${F_DC[$i]} == d ]] && sc=$DI
-	((SHOW_AUX)) && ralign_to sz "${F_AUX[$i]}" 7
-	local ms=" " mu=" " # the mark sits in the gap after the selection bar
-	if ((F_MK[i])); then
-		ms="${A}✔${R}${SB}"
-		mu="${A}✔${R}"
-	fi
-	if ((i == SEL)); then
-		LR="${SB}${A}▌${R}${SB}${ms}${DC}${DG}${R}${SB} ${B}${TX}${nm}${R}${SB} ${sc}${st}${R}"
-		((SHOW_AUX)) && LR+="${SB} ${DI}${sz}${R}"
-	else
-		LR=" ${mu}${DC}${DG}${R} ${TX}${nm}${R} ${sc}${st}${R}"
-		((SHOW_AUX)) && LR+=" ${DI}${sz}${R}"
-	fi
-}
 
 prim_label() { # -> PRIM, what Enter does for the selection
 	PRIM=open
@@ -900,74 +784,10 @@ prim_label() { # -> PRIM, what Enter does for the selection
 }
 
 # Detail pane helpers. det_field/det_head come from lib/tui.sh.
-dl_wrap() { # color text : word-wrap text into DL at DET_W
-	local line="" word
-	for word in $2; do
-		if ((${#line} == 0)); then
-			line=$word
-		elif ((${#line} + 1 + ${#word} <= DET_W)); then
-			line+=" $word"
-		else
-			DL+=("$1${line}${R}")
-			line=$word
-		fi
-	done
-	[[ -n $line ]] && DL+=("$1${line}${R}")
-}
 
-det_list() { # label list sep : one row per item, at most 3, then "(+n more)"
-	local lbl=$1 s=$2 sep=$3 item n=0 more=0
-	[[ -n $s ]] || {
-		det_field "$lbl" "-"
-		return
-	}
-	while [[ -n $s ]]; do
-		item=${s%%"$sep"*}
-		if [[ $item == "$s" ]]; then s=""; else s=${s#*"$sep"}; fi
-		[[ -n $item ]] || continue
-		if ((n < 3)); then
-			det_field "$lbl" "$item"
-			lbl=""
-		else
-			more=$((more + 1))
-		fi
-		n=$((n + 1))
-	done
-	((more)) && det_field "" "(+$more more)"
-	return 0
-}
 
-det_state() { # code text : the colored state row
-	local lbl
-	dot_of "$1"
-	printf -v lbl '%-9s' "state"
-	DL+=("${DI}${lbl}${R}${DC}${DG} $2${R}")
-}
 
-dl_keys() { # "k|action"... : key hints, wrapped to DET_W
-	local p k a line="" plain="" piece pp
-	for p in "$@"; do
-		k=${p%%|*}
-		a=${p#*|}
-		piece="${B}${k}${R}${DI} ${a}${R}"
-		pp="$k $a"
-		if [[ -z $plain ]]; then
-			line=$piece plain=$pp
-		elif ((${#plain} + 3 + ${#pp} <= DET_W)); then
-			line+="${DI} · ${R}${piece}"
-			plain+=" · $pp"
-		else
-			DL+=("$line")
-			line=$piece plain=$pp
-		fi
-	done
-	[[ -n $plain ]] && DL+=("$line")
-}
 
-dl_cta() { # code text action : the "● ready · Enter to …" line
-	dot_of "$1"
-	DL+=("${DC}${DG}${R}${TX} $2${R}  ${DI}·${R}  ${B}Enter${R}${DI} $3${R}")
-}
 
 ports_clean() { # ports -> PC, without IPv6 twins of IPv4 bindings
 	local s=$1 item out=""
@@ -1185,12 +1005,6 @@ det_system() {
 	dl_keys "x|clear all logs" "v|engine info" "S|live stats" "X|context"
 }
 
-CTA_AT=-1
-cta_mark() { # the action hints start here: a blank line, then the hints
-	CTA_AT=${#DL[@]}
-	DL+=("")
-}
-
 build_details() { # [visible rows]
 	DL=()
 	CTA_AT=-1
@@ -1210,158 +1024,69 @@ build_details() { # [visible rows]
 	4) det_compose "$GI" ;;
 	5) det_system "$GI" ;;
 	esac
-	# Too tall for the pane: drop fields from the middle, never the caption or
-	# the action hints at the bottom (they are what the user acts on).
-	local h=${1:-0} n=${#DL[@]} keep i
-	((h > 0 && n > h && CTA_AT > 0)) || return 0
-	keep=$((h - (n - CTA_AT)))
-	((keep < 3)) && keep=3
-	((keep >= CTA_AT)) && return 0
-	local -a out=()
-	for ((i = 0; i < keep; i++)); do out+=("${DL[$i]}"); done
-	for ((i = CTA_AT; i < n; i++)); do out+=("${DL[$i]}"); done
-	DL=("${out[@]}")
+	det_trim "${1:-0}"
 }
 
-# Sheet tabs (DESIGN.md §5), shared by both layouts: TB / TBP / TAB_HITS.
-# Six sheets need one more degrade step than the agents tool: at 40 columns
-# only the active tab keeps its label and the others show their number.
-build_tabs() {
-	local -a full=(CONTAINERS IMAGES VOLUMES NETWORKS COMPOSE SYSTEM) abbr=(CTRS IMGS VOLS NETS COMP SYS)
-	local style i label x no cnt
-	for style in counts abbr numbered bare active; do
-		TB="  "
-		TBP="  "
-		TAB_HITS=()
-		x=2
-		for ((i = 0; i < SHEETS; i++)); do
-			no="0$((i + 1))"
-			cnt=""
-			if ((i < 5)); then
-				cnt=${CNT[$i]}
-				((LOADED)) || cnt="…"
-			fi
-			case $style in
-			counts) label=" ${no} ${full[$i]}${cnt:+ $cnt} " ;;
-			abbr) label=" ${no} ${abbr[$i]}${cnt:+ $cnt} " ;;
-			numbered) label=" ${no} ${abbr[$i]} " ;;
-			bare) label=" ${abbr[$i]} " ;;
-			*) if ((i == SHEET)); then label=" ${no} ${abbr[$i]} "; else label=" ${no} "; fi ;;
-			esac
-			TBP+="$label"
-			if ((i == SHEET)); then
-				TB+="${TABBG}${TABFG}${B}${label}${R}"
-			elif [[ $style == bare ]]; then
-				TB+="${DI}${label}${R}"
-			else
-				TB+=" ${A}${no}${R}${DI}${label:3}${R}"
-			fi
-			TAB_HITS+=("$((x + 1)):$((x + ${#label})):$i")
-			x=$((x + ${#label}))
-			if ((i < SHEETS - 1)); then
-				TB+=" "
-				TBP+=" "
-				x=$((x + 1))
-			fi
-		done
-		((${#TBP} <= COLS - 14)) && return 0
-	done
-	return 0
-}
-
-range_tail() { # vis -> RT / RTP, the " first-last / count " counter
-	local first=0 last=0
-	if ((COUNT > 0)); then
-		first=$((OFF + 1))
-		last=$((OFF + $1))
-		((last > COUNT)) && last=$COUNT
-	fi
-	RTP=" ${first}-${last} / ${COUNT} "
-	RT="${DI}${RTP}${R}"
-}
-
-# Footer key legend: the sheet's own keys, as many as fit, leave keys last.
-keys_fit() { # width -> KEYS / KEYSP
-	local cols=$1 sep="  " ent="⏎" n i k a
-	((cols >= 108)) && sep="   " ent="Enter"
-	local -a kk=("↑↓|move" "$ent|$PRIM")
+# --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
+sheet_keys() { # -> KK, this sheet's footer keys by priority
 	case $SHEET in
-	0) kk+=("t|start/stop" "L|logs" "d|remove" "Space|mark" "x|clear logs" "i|run") ;;
-	1) kk+=("i|pull" "d|remove" "c|prune" "Space|mark" "H|history") ;;
-	2 | 3) kk+=("i|create" "d|remove" "c|prune" "Space|mark") ;;
-	4) kk+=("t|up/stop" "L|logs" "d|down") ;;
-	5) kk+=("x|clear logs" "v|info" "S|stats") ;;
+	0) KK=("t|start/stop" "L|logs" "d|remove" "Space|mark" "x|clear logs" "i|run") ;;
+	1) KK=("i|pull" "d|remove" "c|prune" "Space|mark" "H|history") ;;
+	2 | 3) KK=("i|create" "d|remove" "c|prune" "Space|mark") ;;
+	4) KK=("t|up/stop" "L|logs" "d|down") ;;
+	5) KK=("x|clear logs" "v|info" "S|stats") ;;
 	esac
-	kk+=("/|find" "?|help" "←→|sheet" "r|refresh")
-	host_keys
-	n=${#kk[@]}
-	while :; do
-		KEYS="" KEYSP=""
-		for ((i = 0; i < n; i++)); do
-			k=${kk[$i]%%|*}
-			a=${kk[$i]#*|}
-			KEYS+="${B}${k}${R}${DI} ${a}${sep}${R}"
-			KEYSP+="${k} ${a}${sep}"
-		done
-		KEYS="  ${KEYS}${HK}"
-		KEYSP="  ${KEYSP}${HKP}"
-		((${#KEYSP} <= cols - 1 || n == 0)) && break
-		n=$((n - 1))
-	done
 }
 
-# Status text for the footer: spinner while busy, else the toast, else legend.
-status_text() { # width -> ST_C / ST_P
-	local w=$1 t=$TOAST max
-	max=$((w - 6))
-	((max < 4)) && max=4
-	((${#t} > max)) && t="${t:0:$((max - 1))}…"
-	if bg_busy; then
-		local m=${t:-$BUSY_MSG}
-		((${#m} > max)) && m="${m:0:$((max - 1))}…"
-		if [[ -n $t ]]; then
-			ST_C="  ${YE}${SPIN}${R} ${TOASTC}${m}${R}"
-		else
-			ST_C="  ${YE}${SPIN} ${m}${R}"
-		fi
-		ST_P="  ${SPIN} ${m}"
-	elif [[ -n $t ]]; then
-		ST_C="  ${TOASTC}${t}${R}"
-		ST_P="  ${t}"
-	elif ((NMARK > 0)); then
-		ST_C="  ${A}✔${R} ${B}${TX}${NMARK} marked${R}${DI}  ·  ${R}${B}Space${R}${DI} toggle  ${R}${B}a${R}${DI} all/none  ${R}${B}d${R}${DI} remove all${R}"
-		ST_P="  ✔ ${NMARK} marked  ·  Space toggle  a all/none  d remove all"
-	else
-		case $SHEET in
-		0)
-			ST_C="  ${GR}●${R}${DI} running  ${R}${YE}●${R}${DI} paused  ${R}${DI}○ stopped${R}"
-			ST_P="  ● running  ● paused  ○ stopped"
-			;;
-		1)
-			ST_C="  ${GR}●${R}${DI} in use  ${R}${YE}●${R}${DI} dangling  ${R}${DI}○ unused${R}"
-			ST_P="  ● in use  ● dangling  ○ unused"
-			;;
-		4)
-			ST_C="  ${GR}●${R}${DI} running  ${R}${YE}●${R}${DI} partial  ${R}${DI}○ stopped${R}"
-			ST_P="  ● running  ● partial  ○ stopped"
-			;;
-		5)
-			ST_C="  ${YE}●${R}${DI} reclaimable  ${R}${DI}○ nothing to reclaim${R}"
-			ST_P="  ● reclaimable  ○ nothing to reclaim"
-			;;
-		*)
-			ST_C="  ${GR}●${R}${DI} in use  ${R}${DI}○ unused${R}"
-			ST_P="  ● in use  ○ unused"
-			;;
-		esac
-		if ((w >= 106)); then
-			ST_C+="${DI}  ·  click a row to select, click again for Enter${R}"
-			ST_P+="  ·  click a row to select, click again for Enter"
-		fi
-	fi
+sheet_legend() { # -> ST_C / ST_P, the dot legend of this sheet
+	case $SHEET in
+	0)
+		ST_C="  ${GR}●${R}${DI} running  ${R}${YE}●${R}${DI} paused  ${R}${DI}○ stopped${R}"
+		ST_P="  ● running  ● paused  ○ stopped"
+		;;
+	1)
+		ST_C="  ${GR}●${R}${DI} in use  ${R}${YE}●${R}${DI} dangling  ${R}${DI}○ unused${R}"
+		ST_P="  ● in use  ● dangling  ○ unused"
+		;;
+	4)
+		ST_C="  ${GR}●${R}${DI} running  ${R}${YE}●${R}${DI} partial  ${R}${DI}○ stopped${R}"
+		ST_P="  ● running  ● partial  ○ stopped"
+		;;
+	5)
+		ST_C="  ${YE}●${R}${DI} reclaimable  ${R}${DI}○ nothing to reclaim${R}"
+		ST_P="  ● reclaimable  ○ nothing to reclaim"
+		;;
+	*)
+		ST_C="  ${GR}●${R}${DI} in use  ${R}${DI}○ unused${R}"
+		ST_P="  ● in use  ○ unused"
+		;;
+	esac
 }
 
-header_right2() { # -> H2 / H2P: engine version and context
+sheet_counts() { CNP="${COUNT} shown  ·  ${NRUN} running"; }
+
+empty_msg() { # -> EMSG, the compact layout's empty-list line
+	case $ENGINE in
+	ok) if [[ -n $QUERY ]]; then EMSG="nothing matches “${QUERY}” — Esc clears"; else EMSG="nothing here"; fi ;;
+	pending) EMSG="reading Docker state…" ;;
+	missing) EMSG="docker CLI not found on PATH" ;;
+	*) EMSG="engine offline — start Docker, then press r" ;;
+	esac
+}
+
+on_return() { start_scan; }
+
+cmd_label() { # cmd... -> SHOWN, the command as the user would type it
+	case $1 in
+	dk | dk_tty) SHOWN="docker ${*:2}" ;;
+	compose_in) SHOWN="${COMPOSE_CMD:-docker compose} -p ${P_NAME[$2]} ${*:3}" ;;
+	*) SHOWN="$*" ;;
+	esac
+}
+
+render() { sheet_render; }
+
+header_right2() { # cols -> H2 / H2P: engine version and context
 	case $ENGINE in
 	ok)
 		H2P="engine ${ENGINE_VER}  ·  ${CTX}"
@@ -1380,208 +1105,11 @@ header_right2() { # -> H2 / H2P: engine version and context
 		H2="${RE}engine offline${R}${DI}  ·  ${CTX}${R}"
 		;;
 	esac
-}
-
-render_compact() {
-	get_size
-	local cols=$COLS rows=$ROWS
-	L=()
-	if ((cols < 40 || rows < 8)); then
-		small_notice "compact mode needs 40×8 (now ${cols}×${rows})."
-		while ((${#L[@]} < rows)); do L+=(""); done
-		draw_frame
-		return
-	fi
-	local _r _s
-	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  DOCKER MANAGER  ${TOOLBOX_VERSION}" \
-		"${DI}${OS_NAME}${R}" "${OS_NAME}" "$cols"
-	L+=("$_s")
-	rule_to _r "$cols"
-	L+=("${RU}${_r}${R}")
-
-	TAB_Y=3
-	local vis=$((rows - 6))
-	((vis < 1)) && vis=1
-	((SEL < OFF)) && OFF=$SEL
-	((SEL >= OFF + vis)) && OFF=$((SEL - vis + 1))
-	((OFF < 0)) && OFF=0
-	if ((SEARCHING)); then
-		TAB_HITS=()
-		search_bar "$cols"
-		L+=("$S_BAR")
-	else
-		build_tabs
-		range_tail "$vis"
-		spread_to _s "$TB" "$TBP" "$RT" "$RTP" "$cols"
-		L+=("$_s")
-	fi
-	L+=("${RU}${_r}${R}")
-
-	LIST_TOP=5
-	LIST_BOTTOM=$((rows - 2))
-	SHOW_AUX=0
-	NAMEW=$((cols - 16))
-	if ((cols >= 76)); then
-		SHOW_AUX=1
-		NAMEW=$((cols - 24))
-	fi
-	((NAMEW < 8)) && NAMEW=8
-	local k fi msg
-	for ((k = 0; k < vis; k++)); do
-		fi=$((OFF + k))
-		if ((fi < COUNT)); then
-			list_row "$fi"
-			L+=("$LR")
-		elif ((k == 0)); then
-			# No detail pane here: the empty state is the list's first line.
-			case $ENGINE in
-			ok) if [[ -n $QUERY ]]; then msg="nothing matches “${QUERY}” — Esc clears"; else msg="nothing here"; fi ;;
-			pending) msg="reading Docker state…" ;;
-			missing) msg="docker CLI not found on PATH" ;;
-			*) msg="engine offline — start Docker, then press r" ;;
-			esac
-			clip_to msg "  ${DI}${msg}${R}" $((cols - 1))
-			L+=("$msg")
-		else
-			L+=("")
-		fi
-	done
-
-	L+=("${RU}${_r}${R}")
-	local keys kp rinf="" rinfp=""
-	prim_label
-	if bg_busy || [[ -n $TOAST && $TOAST != "$TOAST_ACK" ]]; then
-		# Compact has no status line: busy work and fresh toasts take the key row.
-		status_text "$cols"
-		keys=$ST_C kp=$ST_P
-	else
-		keys_fit $((cols - 12))
-		keys=$KEYS kp=$KEYSP
-	fi
-	if ((cols - ${#kp} >= 14)); then
-		rinfp="${COUNT} shown"
-		rinf="${DI}${rinfp}${R}"
-		if ((NMARK > 0)); then
-			rinfp="✔ ${NMARK} marked"
-			rinf="${A}✔${R} ${B}${TX}${NMARK} marked${R}"
-		fi
-	fi
-	spread_to _s "$keys" "$kp" "$rinf" "$rinfp" "$cols"
-	L+=("$_s")
-	while ((${#L[@]} < rows)); do L+=(""); done
-	draw_frame
-}
-
-render() {
-	get_size
-	local cols=$COLS rows=$ROWS
-	L=()
-	local compact=0
-	[[ $DENSITY == compact ]] && compact=1
-	[[ $DENSITY == auto ]] && ((cols < 64 || rows < 16)) && compact=1
-	if ((compact)); then
-		render_compact
-		return
-	fi
-	if ((cols < 64 || rows < 16)); then
-		small_notice "this UI needs at least 64×16 (now ${cols}×${rows})."
-		while ((${#L[@]} < rows)); do L+=(""); done
-		draw_frame
-		return
-	fi
-
-	local lw=$((cols * 46 / 100))
-	((lw < 36)) && lw=36
-	((lw > cols - 26)) && lw=$((cols - 26))
-	local rw=$((cols - lw - 1))
-	SHOW_AUX=0
-	NAMEW=$((lw - 15))
-	if ((lw >= 46)); then
-		SHOW_AUX=1
-		NAMEW=$((lw - 23))
-	fi
-	((NAMEW < 10)) && NAMEW=10
-	DET_W=$((rw - 1))
-
-	# 1 header
-	local _r _s
-	dwg_tag
-	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  DOCKER MANAGER  ${TOOLBOX_VERSION}" \
-		"${DW}${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${DWP}${OS_NAME} · ${SHELL_NAME}" "$cols"
-	L+=("$_s")
-	local sub="containers, images, volumes, networks, compose"
-	header_right2
 	# Not enough room for "engine … · context": keep the engine part alone.
-	if ((${#sub} + 5 + ${#H2P} > cols)) && [[ $ENGINE == ok ]]; then
+	if ((${#SUBTITLE} + 5 + ${#H2P} > $1)) && [[ $ENGINE == ok ]]; then
 		H2P="engine ${ENGINE_VER}"
 		H2="${DI}${H2P}${R}"
 	fi
-	spread_to _s "  ${DI}${sub}${R}" "  ${sub}" "$H2" "$H2P" "$cols"
-	L+=("$_s")
-	rule_to _r "$cols"
-	L+=("${RU}${_r}${R}")
-
-	# 2 sheet tabs
-	local content_end=$((rows - 3))
-	TAB_Y=4
-	LIST_TOP=6
-	LIST_BOTTOM=$content_end
-	local vis=$((content_end - 6 + 1))
-	((vis < 1)) && vis=1
-	((SEL < OFF)) && OFF=$SEL
-	((SEL >= OFF + vis)) && OFF=$((SEL - vis + 1))
-	((OFF < 0)) && OFF=0
-	if ((SEARCHING)); then
-		TAB_HITS=()
-		search_bar "$cols"
-		L+=("$S_BAR")
-	else
-		build_tabs
-		range_tail "$vis"
-		spread_to _s "$TB" "$TBP" "$RT" "$RTP" "$cols"
-		L+=("$_s")
-	fi
-	joint_rule_to _r "$cols" "$lw" "┬"
-	L+=("${RU}${_r}${R}")
-
-	# 3 content
-	build_details "$vis"
-	local k fi right
-	for ((k = 0; k < vis; k++)); do
-		fi=$((OFF + k))
-		if ((fi < COUNT)); then
-			list_row "$fi"
-		else
-			spaces_to LR "$lw"
-		fi
-		right="${DL[$k]:-}"
-		((${#right} > DET_W)) && clip_to right "$right" "$DET_W"
-		L+=("${LR}${RU}│${R}${right}")
-	done
-
-	# 4 footer
-	joint_rule_to _r "$cols" "$lw" "┴"
-	L+=("${RU}${_r}${R}")
-	prim_label
-	keys_fit "$cols"
-	L+=("$KEYS")
-	status_text "$cols"
-	sheet_tag $((SHEET + 1)) "$SHEETS"
-	local rinf="${DI}${COUNT} shown  ·  ${NRUN} running${R}  ${RU}│${R}  ${SH}"
-	local rinfp="${COUNT} shown  ·  ${NRUN} running  │  ${SHP}"
-	if ((cols - ${#ST_P} - ${#rinfp} < 4)); then
-		rinf="${DI}${COUNT} shown  ·  ${NRUN} running${R}"
-		rinfp="${COUNT} shown  ·  ${NRUN} running"
-	fi
-	if ((cols - ${#ST_P} - ${#rinfp} < 4)); then
-		rinf=""
-		rinfp=""
-	fi
-	spread_to _s "$ST_C" "$ST_P" "$rinf" "$rinfp" "$cols"
-	L+=("$_s")
-
-	while ((${#L[@]} < rows)); do L+=(""); done
-	draw_frame
 }
 
 draw_help() {
@@ -1629,72 +1157,7 @@ draw_help() {
 	help_box
 }
 
-# --- Leaving the TUI for plain output (DESIGN.md §6) ------------------------
-# Shells, logs, prompts and anything destructive run on the normal screen as
-# a child process; the UI comes back after Enter and refreshes. Ctrl-C ends
-# the child (logs -f, stats), never this tool.
-on_signal() {
-	bg_cleanup
-	restore_term
-	exit 130
-}
-
-term_open() { # title
-	bg_stop
-	JOB=""
-	restore_term
-	printf '\n\n  %s%s%s\n  %s%s%s\n\n' "$B" "$1" "$R" "$RU" \
-		"──────────────────────────────────────────────" "$R"
-	trap ':' INT
-}
-
-term_close() { # [toast] [color]
-	printf '\n  %sPress Enter to return to Docker Manager…%s' "$DI" "$R"
-	read -r _ || true
-	trap on_signal INT
-	init_term
-	toast "${1:-}" "${2:-$MU}"
-	start_scan
-}
-
-run_shown() { # cmd... : print the command, run it, report the exit code -> RC
-	local shown
-	case $1 in
-	dk | dk_tty) shown="docker ${*:2}" ;;
-	compose_in) shown="${COMPOSE_CMD:-docker compose} -p ${P_NAME[$2]} ${*:3}" ;;
-	*) shown="$*" ;;
-	esac
-	printf '  %s$ %s%s\n\n' "$DI" "$shown" "$R"
-	"$@"
-	RC=$?
-	printf '\n'
-	if ((RC == 0)); then
-		printf '  %s✔ done%s\n' "$GR" "$R"
-	else
-		printf '  %s✖ exited with code %s%s\n' "$RE" "$RC" "$R"
-	fi
-	return "$RC"
-}
-
-ask() { # var prompt [default] : one line from the user, default when empty
-	local _ans
-	if [[ -n ${3:-} ]]; then
-		printf '%s%s[%s]%s ' "$2" "$DI" "$3" "$R"
-	else
-		printf '%s' "$2"
-	fi
-	IFS= read -r _ans || _ans=""
-	[[ -z $_ans ]] && _ans=${3:-}
-	printf -v "$1" '%s' "$_ans"
-}
-
-page() { # cmd... : long output through less when it exists
-	if command -v less >/dev/null 2>&1; then
-		"$@" 2>&1 | less -R
-	else
-		"$@" 2>&1
-	fi
-}
+# --- Leaving the TUI (term_open, term_close, run_shown in lib/tui.sh) ----------
 
 # Compose commands run from the project's own directory with its files, so a
 # compose file in the caller's directory can never be picked up instead.
@@ -1727,9 +1190,6 @@ need_engine() { # 0 when the engine is usable, else a toast
 	return 1
 }
 
-not_here() { # key what
-	toast "$1: $2" "$YE"
-}
 
 activate() { # Enter / o
 	if [[ $ENGINE == down ]]; then
@@ -2539,118 +1999,15 @@ start_engine() { # Enter while the engine is offline
 	term_close
 }
 
-handle_mouse() {
-	((SETTINGS)) && return
-	local b x y act s="$1" h hs rest he hm
-	act="${s: -1}"
-	s="${s%?}"
-	IFS=';' read -r b x y <<<"$s"
-	[[ $b =~ ^[0-9]+$ ]] || return
-	if ((b >= 64)); then
-		if ((b == 64)); then move_sel -3; elif ((b == 65)); then move_sel 3; fi
-		return
-	fi
-	((b & 32)) && return       # motion
-	(((b & 3) != 0)) && return # left button only
-	[[ $act == "M" ]] || return
-	for h in ${TAB_HITS[@]+"${TAB_HITS[@]}"}; do
-		hs=${h%%:*} rest=${h#*:}
-		he=${rest%%:*} hm=${rest#*:}
-		if ((y == TAB_Y && x >= hs && x <= he)); then
-			set_sheet "$hm"
-			return
-		fi
-	done
-	if ((y >= LIST_TOP && y <= LIST_BOTTOM)); then
-		local idx=$((OFF + y - LIST_TOP))
-		if ((idx < COUNT)); then
-			if ((idx == SEL)); then activate; else SEL=$idx; fi
-		fi
-	fi
-}
 
 handle_ev() {
 	EV="${1:-$EV}"
-	if ((SEARCHING)); then
-		case "$EV" in
-		ENTER) SEARCHING=0 ;;
-		ESC | CTRLC)
-			SEARCHING=0
-			QUERY=""
-			SEL=0
-			OFF=0
-			build_list
-			;;
-		BACKSPACE)
-			QUERY="${QUERY%?}"
-			SEL=0
-			OFF=0
-			build_list
-			;;
-		UP) move_sel -1 ;;
-		DOWN) move_sel 1 ;;
-		KEY:*)
-			QUERY+="${EV#KEY:}"
-			SEL=0
-			OFF=0
-			build_list
-			;;
-		esac
-		return 0 # explicit: build_list's last test must not end the loop
-	fi
-
-	if ((SETTINGS)); then
-		case "$EV" in
-		UP | KEY:k) ((SET_ROW > 0)) && SET_ROW=$((SET_ROW - 1)) || SET_ROW=2 ;;
-		DOWN | KEY:j) ((SET_ROW < 2)) && SET_ROW=$((SET_ROW + 1)) || SET_ROW=0 ;;
-		LEFT | KEY:h) change_setting -1 ;;
-		RIGHT | KEY:l | TAB | ENTER) change_setting 1 ;;
-		KEY:s | ESC) SETTINGS=0 ;;
-		EOF) return 1 ;;
-		CTRLC | KEY:Q)
-			host_exit quit
-			return 1
-			;;
-		esac
-		return 0
-	fi
-
+	sheet_ev
+	case $? in
+	0) return 0 ;;
+	1) return 1 ;;
+	esac
 	case "$EV" in
-	RESIZE | NONE) return 0 ;;
-	EOF) return 1 ;;
-	KEY:q)
-		host_exit back
-		return 1
-		;;
-	KEY:b)
-		if ((HOSTED)); then
-			host_exit back
-			return 1
-		fi
-		;;
-	CTRLC | KEY:Q)
-		host_exit quit
-		return 1
-		;;
-	ESC)
-		# Esc closes an overlay first; on the bare list it drops the marks.
-		if ((!HELP && !SETTINGS && NMARK > 0)); then
-			MARKS=" "
-			build_list
-		fi
-		HELP=0
-		SETTINGS=0
-		;;
-	UP | KEY:k) move_sel -1 ;;
-	DOWN | KEY:j) move_sel 1 ;;
-	PGUP) move_sel -8 ;;
-	PGDN) move_sel 8 ;;
-	HOME | KEY:g) SEL=0 ;;
-	END | KEY:G) SEL=$((COUNT > 0 ? COUNT - 1 : 0)) ;;
-	LEFT | KEY:h | SHIFTTAB) cycle_sheet -1 ;;
-	RIGHT | KEY:l | TAB) cycle_sheet 1 ;;
-	KEY:[1-6]) set_sheet $((${EV#KEY:} - 1)) ;;
-	ENTER | KEY:o) activate ;;
 	KEY:t) toggle ;;
 	KEY:R) restart ;;
 	KEY:p) pause_key ;;
@@ -2675,16 +2032,6 @@ handle_ev() {
 			start_scan "refreshed"
 		}
 		;;
-	KEY:/) SEARCHING=1 ;;
-	KEY:s)
-		SETTINGS=1
-		HELP=0
-		;;
-	KEY:\?)
-		HELP=$((!HELP))
-		((HELP)) && SETTINGS=0
-		;;
-	MOUSE:*) handle_mouse "${EV#MOUSE:}" ;;
 	esac
 	return 0
 }
@@ -2767,6 +2114,7 @@ usage() {
 }
 
 # --- Main -------------------------------------------------------------------
+
 main() {
 	if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
 		printf 'docker: missing shared UI library: %s\n' "$TUI_LIB" >&2
@@ -2792,18 +2140,7 @@ main() {
 	build_list
 	start_scan
 
-	while :; do
-		job_collect
-		render
-		if bg_busy; then EV_TICK=$TICK_TMO; else EV_TICK=0; fi
-		read_ev || break
-		if [[ $EV == TICK ]]; then
-			spin_next
-			continue
-		fi
-		TOAST_ACK=$TOAST # a key press has seen the current toast
-		handle_ev || break
-	done
+	sheet_loop
 
 	bg_cleanup
 	leave_term

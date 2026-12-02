@@ -211,7 +211,8 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 tool's drawing number (`DWG AGT-001`, from `TUI_DWG` via `dwg_tag`: dim `DWG`,
 accent number), then OS and shell. Second line (full layout only) is the tool's
 one-line purpose and toolchain versions. Compact layout shows OS only. Each tool
-picks a unique `XXX-nnn` drawing number: agents `AGT-001`, docker `DKR-002`, toolbox `TBX-000`.
+picks a unique `XXX-nnn` drawing number: agents `AGT-001`, docker `DKR-002`, nginx
+`NGX-003`, ssl `SSL-004`, toolbox `TBX-000`.
 
 **Tabs** — numbered like drawing sheets: `01 ALL n`, `02 FREE n`,
 `03 PAID n`, `04 INSTALLED n`; 2-cell start margin, 1-space gaps; active uses
@@ -276,6 +277,22 @@ it. If the query is too long, keep its tail and prefix `…`; the cursor is
 always visible. Zero results: empty state with the quoted query and an
 instruction to press `Esc`.
 
+**Sheet tools** — a tool with several numbered sheets, a list and a detail
+pane (docker, nginx, ssl) does not draw its own frame: the sheet layer in
+`lib/tui.sh` (`sheet_render`, `sheet_render_compact`, `sheet_tabs`,
+`sheet_row`, `sheet_keys_fit`, `sheet_status`, `sheet_mouse`, `sheet_ev`,
+`sheet_loop`) draws everything in this section from the tool's data and a
+few hooks (`build_list` via `add_row`, `build_details`, `prim_label`,
+`sheet_keys`, `sheet_legend`, `sheet_counts`, `header_right2`, `empty_msg`,
+`draw_help`, `activate`, `handle_ev`, `job_collect`, `on_return`). Detail
+panes are built with `det_head`, `det_field`, `det_state`, `det_list`,
+`dl_wrap`, then `cta_mark`, `dl_cta`, `dl_keys` and finally `det_trim`, which
+drops middle fields so the caption and action hints always show. Leaving the
+TUI goes through `term_open` / `run_shown` / `confirm_yes` / `term_close`,
+quick state changes through `quick` (spinner, then a `✔`/`✖` toast). The hook
+contract is documented at the top of that section of `lib/tui.sh`; a new
+multi-sheet tool starts from it, not from a copy of another tool.
+
 **Help overlay** — `?`; the complete key map plus mouse hints; one action per
 line with aligned descriptions; closes with `?` or `Esc`.
 
@@ -309,6 +326,13 @@ line with aligned descriptions; closes with `?` or `Esc`.
   start/stop, `R` restart, `p` pause/resume (compose: pull), `K` kill, `d`
   remove (compose: down), `e` shell, `L` logs, `x` clear logs, `v` inspect,
   `H` image history, `S` live stats, `X` switch context, `1`–`6` sheets.
+  The nginx tool keeps `t` = on/off (site enable/disable, service
+  start/stop), `e` edit, `v` view, `L` follow logs, `x` empty a log, `i` new
+  site, `d` remove a site, and adds `R` test + reload and `T` config test
+  (capital: `t` and `r` are taken), `1`–`4` sheets.
+  The ssl tool keeps `i` new, `d` remove (delete / unwatch / certbot delete),
+  `v` verify, and adds `R` renew / re-issue, `T` certbot dry run and `e`
+  export PFX (`e` is per-tool: docker shell, nginx edit), `1`–`4` sheets.
 - **Marks (multi-select).** `Space` marks the selected row and moves down,
   `a` marks every shown row (or clears when all are marked), `Esc` on the
   bare list drops the marks. A marked row shows an accent `✔` in the cell
@@ -398,7 +422,8 @@ line with aligned descriptions; closes with `?` or `Esc`.
 1. Source `lib/tui.sh` from the entry script (resolved from the script, never
    `$PWD`) and set `TUI_TITLE` and `TUI_DWG` before `detect_colors`. Do not
    copy its helpers; use `det_head`, `joint_rule_to`, `sheet_tag` and `dwg_tag`
-   for the blueprint chrome. The settings overlay (`draw_settings`), the help
+   for the blueprint chrome; a multi-sheet tool uses the sheet layer (§5
+   "Sheet tools"). The settings overlay (`draw_settings`), the help
    box fitting (`help_box`: put the lines in `BOX`), `confirm_yes`,
    `on_windows` and `detect_os` are shared too.
 2. Reuse the palette tokens and accent overrides from §2 — no new hex values.

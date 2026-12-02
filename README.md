@@ -34,7 +34,7 @@ keypress away, all in one shared terminal UI.
 | 📦 **Tools stay portable** | Each tool is a self-contained folder. Copy it out and it still runs on its own; there is no central registry. |
 | 🪶 **Zero dependencies** | Pure Bash 3.2+. No build step, no runtime, no package manager. |
 | 🖥️ **Truly cross-platform** | Stock macOS `/bin/bash`, Linux bash 4/5 and Windows Git Bash are all first-class. |
-| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, and `docker`, a full Docker manager. |
+| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, and `ssl` for certificates and HTTPS expiry. |
 
 ## 🚀 Quick start
 
@@ -116,6 +116,8 @@ curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash 
 - `curl` + `tar`: for the bootstrap when git is absent.
 - `node` + `npm`: for installing coding agents with the `agents` tool.
 - `docker` (and its compose plugin): for the `docker` tool.
+- `nginx` (and `sudo` for a system install): for the `nginx` tool.
+- `openssl` (and optionally `certbot`): for the `ssl` tool.
 
 ## 🎮 Usage
 
@@ -244,6 +246,74 @@ files on Docker Desktop); it empties the live log and deletes rotated ones,
 and the containers keep running and logging. On Windows, a docker command can take a
 second or more to start from Git Bash, so a full refresh takes a few seconds
 there; the screen stays usable meanwhile.
+
+### `nginx`: manage sites, config, logs and the service
+
+```sh
+toolbox nginx               # open the Nginx manager
+toolbox nginx --list        # plain tables: sites, config files, logs (exit 1 if nginx is not found)
+toolbox nginx --help        # usage and key map
+```
+
+It also runs on its own: `tools/nginx/run.sh`. Finds nginx on `PATH` or in
+`/usr/sbin` (set `NGINX_BIN` / `NGINX_CONF` to point elsewhere) and works with
+the Debian `sites-available` / `sites-enabled` layout, `conf.d`, Alpine's
+`http.d` and Homebrew's `servers`. System installs need `sudo`; it is used
+only for the step that needs it, and every such command is printed first.
+
+Four sheets: **sites** (enabled or disabled, server names, ports, TLS, proxy
+target or web root, log files), **config** (`nginx.conf`, includes, snippets,
+modules), **logs** (size of every access and error log) and **server**
+(service state, reload, config test, `nginx -T`, `nginx -V`).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: edit a site or config file · follow a log · run a server row |
+| <kbd>t</kbd> | enable / disable a site (symlink in `sites-enabled`, or rename to `*.disabled`) · start / stop the service |
+| <kbd>e</kbd> · <kbd>v</kbd> | edit in `$VISUAL` / `$EDITOR` (`sudo -e` for system files) · view in a pager |
+| <kbd>i</kbd> | new site from a template: static files, reverse proxy (with forwarded and websocket headers) or redirect; never overwrites a file |
+| <kbd>d</kbd> | remove a site (asks first) |
+| <kbd>L</kbd> · <kbd>x</kbd> | follow a site's or a log's file (<kbd>Ctrl</kbd>+<kbd>C</kbd> to stop) · empty a log in place (asks first) |
+| <kbd>R</kbd> · <kbd>T</kbd> | test the config, then reload only if it passed · run the config test |
+| <kbd>1</kbd>–<kbd>4</kbd> | jump to a sheet |
+
+Every change (enable, disable, new, edit, remove) runs `nginx -t` right away
+and offers a reload only when the test passes, so a typo never takes the
+running server down.
+
+### `ssl`: certificates, HTTPS expiry, certbot and openssl recipes
+
+```sh
+toolbox ssl                 # open the SSL manager
+toolbox ssl --list          # plain tables: cert files, watched hosts, certbot certs
+toolbox ssl --help          # usage and key map
+```
+
+It also runs on its own: `tools/ssl/run.sh`. Needs `openssl` (OpenSSL or
+macOS's LibreSSL; Git Bash ships one); `certbot` is optional.
+
+Four sheets: **files** (certificate files in the tool's own `certs/` folder,
+`/etc/letsencrypt/live`, `/etc/nginx/ssl`, `/etc/ssl/localcerts` and any
+folder listed in `tools/ssl/paths.conf`: days left, names, issuer, key,
+paired key file), **hosts** (live HTTPS endpoints you watch, checked in
+parallel with a 10 s limit each), **certbot** (Let's Encrypt certificates
+from `/etc/letsencrypt/renewal`) and **tools** (openssl recipes). Expiry
+shows as green, amber within 30 days, coral once expired.
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | main action: view the full certificate · show a host's chain · `certbot certificates` · run a tools row |
+| <kbd>i</kbd> | new: self-signed certificate or key + CSR (with SANs, RSA or EC) · watch a host · request a certbot certificate |
+| <kbd>v</kbd> · <kbd>e</kbd> | verify the key pair and chain · export a PFX (PKCS#12) |
+| <kbd>R</kbd> · <kbd>T</kbd> | re-issue a self-signed cert / `certbot renew` one · `certbot renew --dry-run` |
+| <kbd>d</kbd> | delete files this tool made (only inside `certs/`) · stop watching a host · `certbot delete` (all ask first) |
+| <kbd>1</kbd>–<kbd>4</kbd> | jump to a sheet |
+
+Keys, CSRs and certificates it creates go to `tools/ssl/certs/` (override
+with `SSL_TOOL_CERTS`); the folder, `hosts.conf` and `paths.conf` are
+git-ignored, so private keys never end up in a commit. Files elsewhere are
+read-only here. Certbot runs through `sudo` when needed, and every command is
+printed before it runs.
 
 ### Add your own
 

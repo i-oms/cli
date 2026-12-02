@@ -9,6 +9,31 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **New tool: `nginx`, an nginx manager** (`toolbox nginx`). Four sheets:
+  sites (enabled/disabled, server names, ports, TLS, proxy target or web root),
+  config files, logs (with sizes) and the server (service state, reload,
+  config test, `nginx -T`, `nginx -V`). Enable or disable a site (Debian
+  `sites-available`/`sites-enabled` links, or `*.disabled` in `conf.d`,
+  Alpine `http.d` and Homebrew `servers`), edit in your editor (`sudo -e`
+  for system files), create a site from a static / reverse-proxy / redirect
+  template, remove one, follow logs, empty a log in place, start/stop the
+  service (systemd, OpenRC, Homebrew, Windows or plain `nginx -s`). Every
+  change runs `nginx -t` and offers a reload only when the test passes; `R`
+  is always test-then-reload. `sudo` is used only for the steps that need it,
+  and every command is printed first. Verified live in the `nginx:alpine`
+  image: create, enable, a failing test that refuses to reload, disable,
+  edit, empty a log, remove, background reload.
+- **New tool: `ssl`, a certificate manager** (`toolbox ssl`). Four sheets:
+  certificate files (days left, names, issuer, key, paired key file) from its
+  own `certs/` folder, Let's Encrypt, `/etc/nginx/ssl` and folders you add;
+  live HTTPS endpoints you watch (checked in parallel, 10 s limit each);
+  certbot certificates; and openssl recipes — self-signed certificate or
+  key + CSR (SANs, RSA or EC), inspect a file, check a host, export a PFX,
+  DH parameters. Verify a key pair and chain, re-issue a self-signed cert,
+  `certbot renew` / dry run / delete / new. It only deletes files it created;
+  its keys and watch lists are git-ignored. Works with Git Bash's native
+  openssl and macOS LibreSSL; expiry math needs no GNU `date`.
+
 - **New tool: `docker`, a full Docker manager** (`toolbox docker`). Six sheets
   — containers, images, volumes, networks, compose projects and system disk
   usage — in the same look and keys as the rest of the toolbox. Start, stop,
@@ -90,6 +115,12 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- **One shared frame for multi-sheet tools.** The docker tool's tabs, list,
+  detail pane, footer, compact layout, mouse, shared keys, quick background
+  actions and leave-the-TUI helpers moved into `lib/tui.sh` (the "sheet
+  layer"), and docker, nginx and ssl all draw through it. Docker looks and
+  behaves exactly as before: 597 frames rendered before and after the move
+  are byte-identical.
 - The settings overlay, the help box's short-terminal fitting, the yes/no
   prompt and the OS detection now live once in `lib/tui.sh` instead of being
   copied into the toolbox and the agents tool (no visible change; tools

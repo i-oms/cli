@@ -10,7 +10,9 @@ Companion docs: [README.md](README.md) (user guide: install, use, update),
 [DESIGN.md](DESIGN.md) (the shared TUI design system — mandatory for every
 tool), [tools/agents/PLAN.md](tools/agents/PLAN.md) (the agents tool's task
 status, design notes and verification log) and
-[tools/docker/PLAN.md](tools/docker/PLAN.md) (the same for the docker tool).
+[tools/docker/PLAN.md](tools/docker/PLAN.md),
+[tools/nginx/PLAN.md](tools/nginx/PLAN.md) and [tools/ssl/PLAN.md](tools/ssl/PLAN.md) (the
+same for the docker, nginx and ssl tools).
 
 ---
 
@@ -24,10 +26,16 @@ A dependency-free Bash **toolbox** for terminal utilities.
   metadata, entry script, config and data. Dropping the folder in is the only
   installation step; the one thing tools share is the TUI runtime in
   `lib/tui.sh`.
-- Two tools exist today: `agents` (the Agent Launcher TUI), which installs,
-  opens and manages CLI coding agents, and `docker` (the Docker Manager TUI),
+- Four tools exist today: `agents` (the Agent Launcher TUI), which installs,
+  opens and manages CLI coding agents; `docker` (the Docker Manager TUI),
   which manages containers, images, volumes, networks, compose projects and
-  disk usage through the `docker` CLI.
+  disk usage through the `docker` CLI; `nginx` (the Nginx Manager TUI), which
+  manages sites, config files, logs and the nginx service; and `ssl` (the SSL
+  Manager TUI), which inspects certificate files and live endpoints, drives
+  certbot and creates keys, CSRs and self-signed certificates with `openssl`.
+  docker, nginx and ssl are "sheet tools" built on the sheet layer in
+  `lib/tui.sh` (DESIGN.md §5).
+
 
 There is no build step, no package manager, no test framework, and no runtime
 other than Bash (plus `node`/`npm` on the host for the agents tool's job, not
@@ -194,6 +202,19 @@ cli/
     └── docker/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
+    └── nginx/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
+    └── ssl/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── hosts.conf      watched endpoints; created on first add, git-ignored
+        ├── paths.conf      extra certificate folders (optional, git-ignored)
+        ├── certs/          keys/CSRs/certs the tool creates; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
 ```
@@ -569,13 +590,115 @@ both drivers: the engine keeps appending and `docker logs` keeps working.
 `DockerRootDir` comes from `docker info` once per session (`log_root`, slow,
 only on this path).
 
-**Footer keys** are fitted per sheet by `keys_fit` (drops lowest-priority
+**Footer keys** are fitted per sheet by `sheet_keys_fit` (lib; the tool lists
+its pairs in the `sheet_keys` hook) (drops lowest-priority
 pairs until the line fits; the leave keys always stay). In compact layout a
 fresh toast (`TOAST != TOAST_ACK`) takes the key row until the next key.
 The detail pane is trimmed from the middle when too tall (`cta_mark`), so the
 caption and the action hints always show.
 
 ---
+
+## 5c. The `nginx` tool
+
+Entry: `tools/nginx/run.sh` (`./cli.sh nginx`, or directly). Drawing number
+`NGX-003`. Flags: `--list`/`-l` (plain tables of sites, config files and
+logs; exit 1 when nginx is not found), `--help`/`-h` (header lines 5–20).
+No TTY → `--list`. Env overrides: `NGINX_BIN`, `NGINX_CONF`.
+
+**Sheets** (`1`–`4`): sites, config, logs, server (rows: Service, Reload,
+Config test, Full config, Version & modules).
+
+**Discovery runs only in `scan_job`** (background, one job): binary from
+`NGINX_BIN`, `PATH`, then `/usr/sbin`, `/usr/local/sbin`,
+`/usr/local/nginx/sbin`, `/opt/homebrew/bin`, `/usr/local/bin`; `nginx -V`
+for version, prefix, conf/log/pid paths; the config dir `CD` is the parent
+of `nginx.conf`. Sites come from `sites-available` (enabled = same name in
+`sites-enabled`; a regular file only in `sites-enabled` is `enabled-only`
+and cannot be toggled), `conf.d`, `http.d` and `servers` (enabled, or
+`*.disabled`), plus `nginx.conf` itself when it holds `server {}` blocks
+(`main`, not toggleable). `parse_conf` splits statements on `;` and braces
+(so one-line `server { … }` blocks parse) with `set -f` (server names are
+globs), and records names, ports, TLS, root, proxy target, certificate and
+log paths; `|` in a value becomes `!` so the `|`-separated scan lines stay
+intact. Logs: directive paths (relative → prefix; variables, `syslog:`,
+`stderr`, `off` skipped), `-V` defaults, and the usual log folders; entries
+that exist but are not regular files (Docker images link to `/dev/stdout`)
+are dropped. One `du -k` measures config files and logs. The config test in
+the scan runs without sudo and reports `ok`, `failed` or `no access`
+(permission errors only).
+
+**Service manager** (`SVC`): `systemd`, `openrc`, `brew`, `windows` (nginx.exe
+started via `cmd /c start` from its folder, `-p <prefix>/`), else `direct`
+(`nginx`, `nginx -s quit|reload`). Running state: `systemctl is-active`, then
+the pid file + `/proc`/`ps -p`, then `tasklist` on Windows.
+
+**Root.** `pick_sudo` sets `SUDO=sudo` only when not root, not on Windows,
+and sudo exists. `as_root` always elevates (with `SUDO`), `w_root target …`
+only when the target is not writable, `r_root file …` only when the file is
+not readable; `cmd_label` prints the real command (with `sudo` when it will
+apply, quoting arguments with spaces or shell characters). Anything that may
+prompt for a password runs outside the TUI; `quick` (background) is used only
+when no root is needed (`svc_needs_root`).
+
+**Every config change is guarded.** Enable/disable, new site, edit (only
+when the file's `cksum` changed) and remove end in `apply_flow`: `nginx -t`
+(with sudo when the scan's test was not `ok`), and only when it passes and
+nginx is running, "Reload nginx now? [Y/n]". `R` is test-then-reload
+(`test_reload` in the background when no root is needed). A failing test
+never reloads. New sites never overwrite an existing file (or its
+`.disabled` twin); templates are static, reverse proxy, redirect.
+
+Verified live in `nginx:alpine` (busybox userland) with the repo mounted
+read-only: `--list`, new proxy/static site, enable with a failing test (no
+reload), disable, conf.d rename toggle, edit unchanged/changed (stub
+`EDITOR`), empty a log, remove, background test+reload, `T`. Not verified:
+systemd/OpenRC/Homebrew/Windows service paths, `sudo -e`, and a real TTY.
+
+## 5d. The `ssl` tool
+
+Entry: `tools/ssl/run.sh` (`./cli.sh ssl`, or directly). Drawing number
+`SSL-004`. Flags: `--list`/`-l` (plain tables of files, hosts and certbot
+certs; it checks the watched hosts over the network), `--help`/`-h` (header
+lines 5–20). No TTY → `--list`. Env: `SSL_TOOL_CERTS` (the certs folder),
+`CERTBOT_DIR` (default `/etc/letsencrypt`), `HOST_TMO` (endpoint timeout,
+default 10 s).
+
+**Sheets** (`1`–`4`): files, hosts, certbot, tools. User data lives in the
+tool folder and is git-ignored: `certs/` (keys, CSRs, certs, their `.cnf`),
+`hosts.conf` (`host[:port]` per line), `paths.conf` (extra folders).
+
+**openssl on Git Bash.** `openssl` there is the native
+`/mingw64/bin/openssl.exe`: it cannot open `/c/...` paths and MSYS rewrites
+`/CN=…` arguments. So every call goes through `ossl` (MSYS conversion off),
+inputs are fed on **stdin**, outputs are written by `cd`-ing into the folder
+(`in_dir`) and using **bare file names**, and subjects/SANs go into a
+`<name>.cnf` instead of `-subj`. Keep all three rules for new openssl calls.
+
+**Parsing.** One `x509 -noout -fingerprint -sha256 -text` per certificate,
+parsed by markers shared by OpenSSL 1.1/3.x and LibreSSL (CN from `CN = x`
+or `/CN=x`). Days left come from a pure-bash days-from-civil calculation;
+"today" is one `date -u` call inside the scan job (no GNU `date -d`). Codes:
+coral expired, amber ≤ 30 days, mint otherwise. The same certificate under
+two names (`cert.pem` / `fullchain.pem`) is listed once (by fingerprint).
+
+**Jobs.** `scan_job` (files + certbot renewal confs, local) then `host_job`
+(every watched host in parallel: `s_client -connect h:p -servername h
+</dev/null`, each under a `HOST_TMO` watchdog, since macOS has no
+`timeout`). Hosts show `…` until checked.
+
+**Safety.** `d` and `R` on the files sheet act only on files inside
+`certs/` (`in_certs`); everything else is read-only. Deletes list every file
+first and confirm; the PFX password travels in an environment variable, not
+argv; the PFX export's short-lived cert+key file is `umask 077` and removed
+right after. Certbot runs through `as_root` (sudo only when not root and
+sudo exists), outside the TUI.
+
+Limitations: endpoints are `host[:port]` only (no IPv6 literals); on Windows
+a native `openssl.exe` stuck on a dead host can outlive the watchdog; the
+live Let's Encrypt files are usually root-only (the certbot sheet then says
+`root only` — watch the domain on the hosts sheet instead); `v` uses
+openssl's default trust store, which native Windows openssl may lack.
 
 ## 6. Verification
 
@@ -589,12 +712,18 @@ bash -n cli.sh
 bash -n lib/tui.sh
 bash -n tools/agents/run.sh
 bash -n tools/docker/run.sh
+bash -n tools/nginx/run.sh
+bash -n tools/ssl/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
 ./cli.sh list
 ./cli.sh agents --list      # 24 rows from agents.conf
 ./cli.sh agents --help
 ./cli.sh docker --help
 ./cli.sh docker --list      # read-only; exit 1 when the engine is down
+./cli.sh nginx --help
+./cli.sh nginx --list       # read-only; exit 1 when nginx is not found
+./cli.sh ssl --help
+./cli.sh ssl --list         # read-only; checks the watched hosts over the network
 ./cli.sh does-not-exist     # exits 2, prints the tool table
 ```
 
@@ -683,6 +812,11 @@ The entry can be any executable with a shebang, or a non-executable `.sh`.
 **Build a UI for a new tool:** follow the checklist in `DESIGN.md` §8, reuse
 its palette tokens and geometry (the reference is `tools/agents/run.sh`), and
 verify at 40/64/80/100/120/200 columns in all three color depths.
+A tool with several sheets, a list and a detail pane is a **sheet tool**: set
+the globals and define the hooks listed at the top of the "Sheet layer"
+section of `lib/tui.sh` (the smallest complete example is
+`tools/nginx/run.sh`), call `sheet_ev` first in `handle_ev` and `sheet_loop`
+in `main`. Do not copy another tool's `render`.
 
 **Change a default:** edit the globals near the top of `run.sh`
 (`ACCENT`, `COLOR_MODE`, `DENSITY`) and the fallback values in
@@ -738,8 +872,9 @@ Do not "fix" it by clipping the line afterwards.
   the repo root, so its settings belong there).
 - **The theme has exactly one home.** `lib/tui.sh` owns the palette, text
   helpers, settings contract, `draw_box`, `draw_settings`, `help_box`,
-  `draw_frame`, `read_ev`, `confirm_yes`, `on_windows`, `detect_os` and the
-  terminal lifecycle. (The agents tool keeps an `on_windows` fallback that is
+  `draw_frame`, `read_ev`, `confirm_yes`, `on_windows`, `detect_os`, the
+  terminal lifecycle and the sheet layer (`sheet_*`, `add_row`, `det_*`,
+  `dl_*`, `term_open`/`term_close`, `run_shown`, `ask`, `page`, `quick`). (The agents tool keeps an `on_windows` fallback that is
   only defined when the library is missing, so its `--list` still works from
   a lone folder; the line starts with `[[`, which `check-theme.sh` ignores on
   purpose.) A tool sources it and sets `TUI_TITLE`; copying a helper
@@ -756,6 +891,15 @@ Do not "fix" it by clipping the line afterwards.
   the design system first and use it everywhere.
 - **Never "helpfully" stage or commit.** `git add -A` to make a tree look clean
   is a history change; report the state instead and let the user decide.
+- **`--list` must not need the library.** It runs from a lone tool folder
+  (invariant 6), so the helpers it calls (`cell`, `emit`, a scratch-dir
+  helper) stay tool-local and must not share a name with a `lib/tui.sh`
+  function (`check-theme.sh` would fail). Everything on the TUI path comes
+  from the library.
+- **Sheet-layer changes are checked against docker's frames.** Moving the
+  sheet layer into the library was verified by rendering 597 docker frames
+  before and after and comparing them byte for byte; do the same when
+  changing `sheet_*` (it now draws three tools).
 - **Leave a hosted tool through `host_exit`, never a bare `return 1`.** The
   exit code is the toolbox's only signal: 200 = back to the list, 201 = quit
   everything, anything else = "show the output, wait for Enter". A tool that
@@ -806,18 +950,20 @@ the dispatcher TUI, the macOS/Linux portability pass, the extraction of the
 shared runtime into `lib/tui.sh`, the toolbox launch returning to the UI
 instead of `exec`-ing the tool, PATH auto-add on install, `update --force`, the
 force-refresh tag fetch, the 2026 free/paid catalog refresh, the
-"blueprint" redesign after repad.dev — DESIGN.md §2/§5 — and the `docker`
-tool, §5b) is complete. Per invariant 13 the plan files hold **no** completed
-tasks — `PLAN.md`, `tools/agents/PLAN.md` and `tools/docker/PLAN.md` are
-cleared to outstanding work only.
+"blueprint" redesign after repad.dev — DESIGN.md §2/§5 — the `docker`
+tool, §5b, the sheet layer extracted from it into `lib/tui.sh`, and the `nginx`
+and `ssl` tools, §5c/§5d) is complete. Per invariant 13 the plan files hold
+**no** completed tasks — `PLAN.md` and every `tools/*/PLAN.md` are cleared to
+outstanding work only.
 The visual language is codified in `DESIGN.md`, and reuse is strict invariant 3:
 one implementation lives in `lib/tui.sh` and every tool sources it (the
 settings overlay, help-box fitting, `confirm_yes`, `on_windows` and
 `detect_os` moved there when the docker tool became the third user). The only
-outstanding item is a live-run check in a real terminal for all three TUIs:
+outstanding item is a live-run check in a real terminal for all five TUIs:
 mouse, truecolor, alt-screen restore, the round trip out to a tool and back
-(for docker: a shell, `logs -f` with Ctrl-C, and a confirm prompt), and a
-stock-macOS (`/bin/bash` 3.2) run.
+(for docker: a shell, `logs -f` with Ctrl-C, and a confirm prompt; for nginx:
+`sudo -e`, a systemd reload and `tail -f` with Ctrl-C; for ssl: `less`, a
+certbot run, LibreSSL on macOS), and a stock-macOS (`/bin/bash` 3.2) run.
 
 The plan files are the handoff contract. Before ending any turn that leaves
 work unfinished, write the current state and the next step into the relevant
