@@ -8,12 +8,12 @@
 #         Enter  view: certificate · host chain · certbot details · run tool
 #         i new: self-signed cert · watch a host · certbot certificate
 #         d delete (certs/ only) · unwatch host · certbot delete
-#         R re-issue / renew  T certbot dry run  v verify  e export PFX
+#         R re-issue / renew  A auto-renew on/off  T dry run  v verify  e PFX
 #         r refresh  / find  ? help  s settings  1-4 sheets
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
-#  Flags  -l / --list   plain tables of every sheet (also used without a TTY)
-#         -h / --help   this text
+#  Flags  -l / --list  plain tables (also without a TTY) · -h / --help  this
+#         --renew-due [dir]  re-issue due auto-renew certs (the daily job runs it)
 #  Needs  openssl (OpenSSL or LibreSSL); certbot for sheet 03 (sudo if not root)
 #  Files  hosts.conf, paths.conf, certs/ and settings.conf next to this script
 #  Env    SSL_TOOL_CERTS (certs dir)  CERTBOT_DIR (default /etc/letsencrypt)
@@ -104,8 +104,8 @@ CNT=(0 0 0 0)
 FL_PATH=() FL_KEY=() FL_REC=() FL_ALSO=()
 HO_HOST=() HO_PORT=() HO_ST=() HO_ERR=() HO_REC=()
 CB_NAME=() CB_AUTH=() CB_INST=() CB_CERT=() CB_DOMS=() CB_ST=() CB_REC=()
-TL_NAME=("Self-signed certificate" "Private key + CSR" "Inspect a file" "Check a host now" "Export to PFX (PKCS#12)" "DH parameters")
-TL_SHORT=(x509 csr inspect check pfx dh)
+TL_NAME=("Self-signed certificate" "Private key + CSR" "Inspect a file" "Check a host now" "Export to PFX (PKCS#12)" "DH parameters" "Renew due certificates now")
+TL_SHORT=(x509 csr inspect check pfx dh renew)
 
 DL=()
 L=()
@@ -304,7 +304,7 @@ read_hosts() { # -> HT, "host:port" targets from hosts.conf
 #   L|host|port          one line per watched endpoint (checked by host_job)
 #   C|name|auth|installer|cert|domains|ok/noread/missing|<record>
 scan_job() {
-	local have=1 v d f k t nm cert auth inst doms line inmap st
+	local have=1 v d f k t nm cert auth inst doms line inmap st auto
 	if ! command -v openssl >/dev/null 2>&1; then
 		have=0
 		printf 'E|openssl not found on PATH\n'
@@ -347,7 +347,7 @@ EOF
 		[[ -r $f ]] || continue
 		nm=${f##*/}
 		nm=${nm%.conf}
-		cert="" auth="" inst="" doms="" inmap=0
+		cert="" auth="" inst="" doms="" inmap=0 auto=1
 		while IFS= read -r line || [[ -n $line ]]; do
 			line=${line%$'\r'}
 			case $line in
@@ -363,6 +363,7 @@ EOF
 					cert) cert=$v ;;
 					authenticator) auth=$v ;;
 					installer) inst=$v ;;
+					autorenew) case $v in [Ff]alse | 0 | [Nn]o | [Oo]ff) auto=0 ;; esac ;;
 					esac
 				fi
 				;;
@@ -377,8 +378,18 @@ EOF
 			st=noread
 		fi
 		printf 'C|%s|%s|%s|%s|%s|%s|%s\n' "$nm" "$auth" "${inst//None/}" "$cert" "$doms" "$st" "$CF"
+		printf 'R|%s\n' "$auto"
 	done
 	((restore)) && shopt -u nullglob
+	# Auto-renew: this tool's list and daily job, and certbot's scheduler.
+	ar_read
+	for ((k = 0; k < ${#AR_N[@]}; k++)); do printf 'A|%s|%s\n' "${AR_N[$k]}" "${AR_D[$k]}"; done
+	job_state
+	printf 'J|%s\n' "$JOBST"
+	if [[ -d $LE_DIR/renewal ]]; then
+		cb_sched
+		printf 'S|%s|%s\n' "$SCHED" "$SCHED_UNIT"
+	fi
 	return 0
 }
 
@@ -460,7 +471,8 @@ scan_apply() { # stdin: scan_job output
 	done
 	FL_PATH=() FL_KEY=() FL_REC=() FL_ALSO=()
 	HO_HOST=() HO_PORT=() HO_ST=() HO_ERR=() HO_REC=()
-	CB_NAME=() CB_AUTH=() CB_INST=() CB_CERT=() CB_DOMS=() CB_ST=() CB_REC=()
+	CB_NAME=() CB_AUTH=() CB_INST=() CB_CERT=() CB_DOMS=() CB_ST=() CB_REC=() CB_AUTO=()
+	AR_N=() AR_D=() JOBST=off SCHED="" SCHED_UNIT=""
 	OSSL=ok CERTBOT=0
 	while IFS= read -r line; do
 		tag=${line%%|*}
@@ -536,6 +548,17 @@ EOF
 			CB_DOMS+=("$e")
 			CB_ST+=("$f")
 			CB_REC+=("$g")
+			CB_AUTO+=(1)
+			;;
+		R) ((${#CB_AUTO[@]})) && CB_AUTO[${#CB_AUTO[@]} - 1]=$line ;;
+		A)
+			AR_N+=("${line%%|*}")
+			AR_D+=("${line#*|}")
+			;;
+		J) JOBST=$line ;;
+		S)
+			SCHED=${line%%|*}
+			SCHED_UNIT=${line#*|}
 			;;
 		esac
 	done
@@ -865,9 +888,24 @@ det_empty() {
 }
 
 det_file() {
-	local i=$1
+	local i=$1 b
 	rec_split "${FL_REC[$i]}"
 	det_cert "${CUR_CN:-${FL_PATH[$i]##*/}}"
+	# Renewal right after the dates: det_trim drops the fields below it first.
+	if in_certs "${FL_PATH[$i]}"; then
+		b=${FL_PATH[$i]##*/}
+		b=${b%.*}
+		if ar_find "$b"; then
+			det_field renew "auto · ${AR_D[$ARI]} days, at ${RENEW_BEFORE} left"
+			case $JOBST in
+			on) det_field "" "daily job installed" ;;
+			na) DL+=("${YE}no cron here — run --renew-due daily${R}") ;;
+			*) DL+=("${YE}daily job missing — A off/on installs it${R}") ;;
+			esac
+		else
+			det_field renew "manual (A: auto)"
+		fi
+	fi
 	det_field path "${FL_PATH[$i]}"
 	[[ -n ${FL_ALSO[$i]} ]] && det_list "also at" "${FL_ALSO[$i]}" ","
 	det_field "key file" "${FL_KEY[$i]:-none found}"
@@ -875,7 +913,7 @@ det_file() {
 	days_txt "$CUR_DAYS"
 	dl_cta "$DCODE" "$DT" "view the certificate"
 	if in_certs "${FL_PATH[$i]}"; then
-		dl_keys "v|verify" "R|re-issue" "e|export PFX" "d|delete" "i|new"
+		dl_keys "v|verify" "R|re-issue" "A|auto-renew" "e|export PFX" "d|delete" "i|new"
 	else
 		dl_keys "v|verify" "e|export PFX" "i|new self-signed"
 	fi
@@ -925,13 +963,15 @@ det_certbot() {
 	fi
 	det_field method "${CB_AUTH[$i]:--}${CB_INST[$i]:+ · installs into ${CB_INST[$i]}}"
 	det_field cert "${CB_CERT[$i]}"
+	if [[ ${CB_AUTO[$i]:-1} == 0 ]]; then det_field renew "manual (autorenew = False)"; else det_field renew "auto"; fi
+	[[ -n $SCHED ]] && det_field schedule "$SCHED"
 	cta_mark
 	if ((!CERTBOT)); then
 		DL+=("${YE}certbot not found${R}${DI} — install it first${R}")
 		return
 	fi
 	dl_cta g certbot "details"
-	dl_keys "R|renew" "T|dry run" "d|delete" "i|new"
+	dl_keys "R|renew" "A|auto-renew" "T|dry run" "d|delete" "i|new"
 }
 
 det_tool() {
@@ -944,6 +984,7 @@ det_tool() {
 	3) dl_wrap "$TX" "Connect to host[:port] once and show who issued its certificate and when it expires; then optionally watch it." ;;
 	4) dl_wrap "$TX" "Bundle a certificate and its key into a password-protected .pfx for Windows, IIS or Java. Uses the selected file on sheet 01 when started there (e)." ;;
 	5) dl_wrap "$TX" "Diffie-Hellman parameters (dhparam.pem) for older nginx ssl_dhparam setups. Takes a minute or more." ;;
+	6) dl_wrap "$TX" "Runs the auto-renew pass the daily job runs: every certificate with auto-renew on (A on sheet 01) and ${RENEW_BEFORE} days or fewer left is re-issued with its own key and settings. Log: certs/autorenew.log." ;;
 	esac
 	DL+=("")
 	det_field output "$CERTS_DIR"
@@ -975,9 +1016,9 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() { # -> KK, this sheet's footer keys by priority
 	case $SHEET in
-	0) KK=("i|new" "v|verify" "d|delete" "R|re-issue" "e|pfx") ;;
+	0) KK=("i|new" "v|verify" "d|delete" "R|re-issue" "A|auto" "e|pfx") ;;
 	1) KK=("i|add" "d|unwatch") ;;
-	2) KK=("i|new" "R|renew" "T|dry run" "d|delete") ;;
+	2) KK=("i|new" "R|renew" "A|auto" "T|dry run" "d|delete") ;;
 	3) KK=() ;;
 	esac
 }
@@ -1057,6 +1098,16 @@ cmd_label() { # cmd... -> SHOWN, the command as the user would type it
 	case $1 in
 	ossl) SHOWN="${pre}openssl ${*:2}" ;;
 	verify_cert) SHOWN="${pre}openssl verify < \"$2\"" ;;
+	job_install)
+		if is_win; then
+			SHOWN="schtasks /Create /SC DAILY /ST 03:17 /TN $AR_TASK /TR \"bash run.sh --renew-due\""
+		else
+			SHOWN="crontab: add \"17 3 * * * bash $SCRIPT_DIR/run.sh --renew-due …  $AR_MARK\""
+		fi
+		;;
+	job_remove)
+		if is_win; then SHOWN="schtasks /Delete /F /TN $AR_TASK"; else SHOWN="crontab: remove the line marked $AR_MARK"; fi
+		;;
 	*) SHOWN="${pre}$*" ;;
 	esac
 }
@@ -1084,9 +1135,10 @@ draw_help() {
 		"${A}files${R}          ${B}Enter${R} view ${DI}·${R} ${B}v${R} verify key + chain"
 		"               ${B}i${R} new self-signed ${DI}·${R} ${B}e${R} export PFX"
 		"               ${B}R${R} re-issue ${DI}·${R} ${B}d${R} delete ${DI}(certs/ only)${R}"
+		"               ${B}A${R} auto-renew on/off ${DI}(daily job re-issues near expiry)${R}"
 		"${A}hosts${R}          ${B}Enter${R} view chain ${DI}·${R} ${B}i${R} add ${DI}·${R} ${B}d${R} unwatch"
 		"${A}certbot${R}        ${B}Enter${R} details ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}R${R} renew"
-		"               ${B}T${R} dry run ${DI}·${R} ${B}d${R} delete"
+		"               ${B}A${R} auto-renew on/off ${DI}·${R} ${B}T${R} dry run ${DI}·${R} ${B}d${R} delete"
 		"${A}tools${R}          ${B}Enter${R} run the recipe"
 		"${A}status${R}         ${GR}●${R} valid  ${YE}●${R} ≤ 30 days  ${RE}●${R} expired"
 		""
@@ -1206,6 +1258,7 @@ run_tool() { # tools row
 	3) tool_check ;;
 	4) do_pfx tool ;;
 	5) tool_dh ;;
+	6) tool_renew_now ;;
 	esac
 }
 
@@ -1238,7 +1291,14 @@ make_cert() { # x509 | csr
 		term_close "cancelled — invalid file name" "$RE"
 		return
 	fi
-	ask sans "  more names (SANs, space-separated)  "
+	local apex=""
+	if [[ $cn == "*."* ]]; then
+		apex=${cn#\*.}
+		printf '  %sA wildcard covers one level (a.%s, b.%s) but not %s itself,\n  so %s is offered below. Type - for no extra names.%s\n' \
+			"$DI" "$apex" "$apex" "$apex" "$apex" "$R"
+	fi
+	ask sans "  more names (SANs, space-separated)  " "$apex"
+	[[ $sans == - ]] && sans=""
 	days=365
 	[[ $mode == x509 ]] && ask days "  valid for (days)                   " 365
 	if [[ ! $days =~ ^[0-9]+$ ]] || ((days < 1 || days > 36500)); then
@@ -1347,6 +1407,403 @@ reissue() { # R on a file this tool made: same key and config, new dates
 		printf '  cancelled — nothing changed.\n'
 		term_close "cancelled"
 	fi
+}
+
+# --- Auto-renew: self-signed certificates in certs/ ---------------------------
+# certs/autorenew.conf lists "name days" per line. `run.sh --renew-due` (no
+# TTY, no lib/tui.sh needed) re-issues every listed <name>.crt with
+# ≤ RENEW_BEFORE days left from its own .key and .cnf, logs to
+# certs/autorenew.log and then runs certs/renew-hook.sh <names…> when it
+# exists (e.g. to reload nginx). A daily job runs it: a marked crontab line on
+# Linux/macOS, a Task Scheduler task on Windows.
+AR_FILE=autorenew.conf
+AR_MARK="# cli-toolbox-ssl-autorenew"
+AR_TASK=cli-toolbox-ssl-autorenew
+RENEW_BEFORE=${SSL_RENEW_BEFORE:-30}
+AR_N=() AR_D=()
+JOBST=off # on | off | na (no cron / schtasks here)
+
+is_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+
+ar_read() { # -> AR_N / AR_D from certs/autorenew.conf
+	local line n d
+	AR_N=() AR_D=()
+	[[ -r $CERTS_DIR/$AR_FILE ]] || return 0
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		line=${line%%#*}
+		n="" d=""
+		read -r n d _ <<EOF
+$line
+EOF
+		[[ -n $n && $d =~ ^[0-9]+$ ]] || continue
+		AR_N+=("$n")
+		AR_D+=("$d")
+	done <"$CERTS_DIR/$AR_FILE"
+}
+
+ar_write() { # AR_N / AR_D -> certs/autorenew.conf
+	local i
+	mkdir -p -- "$CERTS_DIR" || return 1
+	{
+		printf '# Self-signed certificates re-issued by `run.sh --renew-due`: name days\n'
+		for ((i = 0; i < ${#AR_N[@]}; i++)); do printf '%s %s\n' "${AR_N[$i]}" "${AR_D[$i]}"; done
+	} >"$CERTS_DIR/$AR_FILE"
+}
+
+ar_find() { # name -> ARI (index in AR_N) ; 1 when not listed
+	local i
+	for ((i = 0; i < ${#AR_N[@]}; i++)); do
+		[[ ${AR_N[$i]} == "$1" ]] && ARI=$i && return 0
+	done
+	return 1
+}
+
+ar_drop() { # name : remove it from AR_N / AR_D
+	local i
+	local -a n=() d=()
+	for ((i = 0; i < ${#AR_N[@]}; i++)); do
+		[[ ${AR_N[$i]} == "$1" ]] && continue
+		n+=("${AR_N[$i]}")
+		d+=("${AR_D[$i]}")
+	done
+	AR_N=(${n[@]+"${n[@]}"})
+	AR_D=(${d[@]+"${d[@]}"})
+}
+
+ar_log() { # message : timestamped, to stdout and certs/autorenew.log
+	local s
+	s=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+	printf '%s  %s\n' "$s" "$1"
+	printf '%s  %s\n' "$s" "$1" >>"$CERTS_DIR/autorenew.log" 2>/dev/null
+}
+
+renew_due() { # [certs dir] : re-issue the listed certificates that are due; 1 on any failure
+	[[ -n ${1:-} ]] && CERTS_DIR=${1%/}
+	# A scheduled task on Windows may start bash with a bare PATH.
+	if is_win && ! command -v openssl >/dev/null 2>&1; then PATH="/mingw64/bin:/usr/bin:$PATH"; fi
+	local i n d rc=0
+	local -a done=()
+	if ! command -v openssl >/dev/null 2>&1; then
+		ar_log "openssl not found — nothing renewed"
+		return 1
+	fi
+	today_days
+	ar_read
+	if ((${#AR_N[@]} == 0)); then
+		ar_log "no certificates have auto-renew on"
+		return 0
+	fi
+	for ((i = 0; i < ${#AR_N[@]}; i++)); do
+		n=${AR_N[$i]} d=${AR_D[$i]}
+		if [[ ! -r $CERTS_DIR/$n.crt || ! -r $CERTS_DIR/$n.key || ! -r $CERTS_DIR/$n.cnf ]]; then
+			ar_log "$n: $n.crt, .key or .cnf missing — skipped"
+			rc=1
+			continue
+		fi
+		if ! cert_fields "$CERTS_DIR/$n.crt" "$TODAY"; then
+			ar_log "$n: $n.crt is not readable as a certificate — skipped"
+			rc=1
+			continue
+		fi
+		rec_split "$CF"
+		if [[ -n $CUR_DAYS ]] && ((CUR_DAYS > RENEW_BEFORE)); then
+			ar_log "$n: $CUR_DAYS days left — not due (renews at $RENEW_BEFORE)"
+			continue
+		fi
+		if in_dir "$CERTS_DIR" ossl req -new -x509 -sha256 -key "$n.key" -config "$n.cnf" \
+			-days "$d" -out "$n.crt" >/dev/null 2>>"$CERTS_DIR/autorenew.log"; then
+			ar_log "$n: renewed for $d days"
+			done+=("$n")
+		else
+			ar_log "$n: renewal FAILED (openssl output above in this log)"
+			rc=1
+		fi
+	done
+	if ((${#done[@]})) && [[ -f $CERTS_DIR/renew-hook.sh ]]; then
+		if sh "$CERTS_DIR/renew-hook.sh" "${done[@]}" >>"$CERTS_DIR/autorenew.log" 2>&1; then
+			ar_log "renew-hook.sh ran for: ${done[*]}"
+		else
+			ar_log "renew-hook.sh FAILED"
+			rc=1
+		fi
+	fi
+	return "$rc"
+}
+
+sq() { # text -> SQ, single-quoted for sh (crontab lines)
+	SQ="'${1//\'/\'\\\'\'}'"
+}
+
+job_state() { # -> JOBST: on | off | na
+	if is_win; then
+		command -v schtasks.exe >/dev/null 2>&1 || {
+			JOBST=na
+			return 0
+		}
+		if MSYS_NO_PATHCONV=1 schtasks.exe /Query /TN "$AR_TASK" >/dev/null 2>&1; then JOBST=on; else JOBST=off; fi
+		return 0
+	fi
+	command -v crontab >/dev/null 2>&1 || {
+		JOBST=na
+		return 0
+	}
+	case $(crontab -l 2>/dev/null) in *"$AR_MARK"*) JOBST=on ;; *) JOBST=off ;; esac
+	return 0
+}
+
+job_install() { # the daily job that runs --renew-due (03:17 local time)
+	if is_win; then
+		local root bw sw cw
+		root=$(cygpath -m / 2>/dev/null)
+		bw="${root%/}/bin/bash.exe"
+		[[ -f $bw ]] || bw=$BASH
+		bw=$(cygpath -w "$bw")
+		sw=$(cygpath -m "$SCRIPT_DIR/run.sh")
+		cw=$(cygpath -m "$CERTS_DIR")
+		MSYS_NO_PATHCONV=1 schtasks.exe /Create /F /SC DAILY /ST 03:17 /TN "$AR_TASK" \
+			/TR "\"$bw\" \"$sw\" --renew-due \"$cw\""
+		return
+	fi
+	local b cur line s c
+	b=$(command -v bash)
+	sq "$b"
+	b=$SQ
+	sq "$SCRIPT_DIR/run.sh"
+	s=$SQ
+	sq "$CERTS_DIR"
+	c=$SQ
+	line="17 3 * * * $b $s --renew-due $c >/dev/null 2>&1 $AR_MARK"
+	cur=$(crontab -l 2>/dev/null | grep -v -F "$AR_MARK")
+	{
+		[[ -n $cur ]] && printf '%s\n' "$cur"
+		printf '%s\n' "$line"
+	} | crontab -
+}
+
+job_remove() {
+	if is_win; then
+		MSYS_NO_PATHCONV=1 schtasks.exe /Delete /F /TN "$AR_TASK"
+		return
+	fi
+	crontab -l 2>/dev/null | grep -v -F "$AR_MARK" | crontab -
+}
+
+job_where() { # -> JW, where the daily job lives, in words
+	if is_win; then JW="Task Scheduler task $AR_TASK"; else JW="your crontab (line marked $AR_MARK)"; fi
+}
+
+iso_days() { # 2027-01-02 -> CIV ; 1 when not a date
+	[[ $1 =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]] || return 1
+	civil "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+}
+
+file_autorenew() { # A on sheet 01: auto-renew on/off for a certificate this tool made
+	need_ossl || return
+	sel_gi || return
+	action_busy && return
+	local p=${FL_PATH[$GI]} b a days def=365 f t
+	if ! in_certs "$p"; then
+		toast "A: auto-renew works on certificates this tool made (certs/) — certbot ones on sheet 03" "$YE"
+		return
+	fi
+	b=${p##*/}
+	b=${b%.*}
+	if [[ ${p##*/} != "$b.crt" || ! -r $CERTS_DIR/$b.cnf || ! -r $CERTS_DIR/$b.key ]]; then
+		toast "A: needs $b.crt with its $b.key and $b.cnf (made with i)" "$YE"
+		return
+	fi
+	ar_read
+	job_where
+	if ar_find "$b"; then
+		term_open "Auto-renew off — $b"
+		ar_drop "$b"
+		if ! ar_write; then
+			term_close "cannot write $AR_FILE" "$RE"
+			return
+		fi
+		printf '  %s✔ %s will no longer be re-issued automatically.%s\n' "$GR" "$b" "$R"
+		if ((${#AR_N[@]} == 0)) && [[ $JOBST == on ]]; then
+			printf '\n  No certificate uses auto-renew any more. The daily job is in %s.\n' "$JW"
+			ask a "  Remove the daily job too? [Y/n] "
+			if [[ $a != [nN]* ]]; then
+				printf '\n'
+				run_shown job_remove
+			fi
+		fi
+		term_close "auto-renew off — $b" "$GR"
+		return
+	fi
+	# Default validity: what this certificate was issued for.
+	rec_split "${FL_REC[$GI]}"
+	if iso_days "$CUR_FROM"; then
+		f=$CIV
+		iso_days "$CUR_UNTIL" && t=$CIV && ((t > f)) && def=$((t - f))
+	fi
+	term_open "Auto-renew on — $b"
+	printf '  When %s has %s days or fewer left, a daily job signs a new one with the\n' "$b.crt" "$RENEW_BEFORE"
+	printf '  same key, names and settings. A script at certs/renew-hook.sh, if you add\n'
+	printf '  one, runs afterwards with the renewed names (e.g. to reload nginx).\n\n'
+	ask days "  re-issue for (days) " "$def"
+	if [[ ! $days =~ ^[0-9]+$ ]] || ((days <= RENEW_BEFORE || days > 36500)); then
+		printf '\n  %s✖ days must be a number above %s (the renewal window) and at most 36500.%s\n' "$RE" "$RENEW_BEFORE" "$R"
+		term_close "cancelled — invalid days" "$RE"
+		return
+	fi
+	AR_N+=("$b")
+	AR_D+=("$days")
+	if ! ar_write; then
+		term_close "cannot write $AR_FILE" "$RE"
+		return
+	fi
+	printf '\n  %s✔ auto-renew on for %s (%s days).%s\n' "$GR" "$b" "$days" "$R"
+	case $JOBST in
+	on) printf '  The daily job is already set up (%s).\n' "$JW" ;;
+	na)
+		printf '\n  %sNo cron or Task Scheduler here: run this once a day yourself:%s\n' "$YE" "$R"
+		printf '    bash %s --renew-due\n' "$SCRIPT_DIR/run.sh"
+		;;
+	*)
+		printf '\n  Nothing runs the renewal yet. It needs a daily job in %s.\n' "$JW"
+		ask a "  Install it now? [Y/n] "
+		if [[ $a != [nN]* ]]; then
+			printf '\n'
+			if ! run_shown job_install; then
+				term_close "auto-renew on, but the daily job failed — see the output" "$RE"
+				return
+			fi
+		else
+			printf '  %sWithout the job nothing renews; R still re-issues by hand.%s\n' "$YE" "$R"
+		fi
+		;;
+	esac
+	term_close "auto-renew on — $b" "$GR"
+}
+
+tool_renew_now() { # tools row: run the auto-renew pass now, output shown
+	need_ossl || return
+	action_busy && return
+	term_open "Renew due certificates now"
+	printf '  %sThe same pass the daily job runs (certificates with auto-renew on).%s\n\n' "$DI" "$R"
+	if renew_due; then term_close "auto-renew pass done" "$GR"; else term_close "auto-renew pass had problems — see the output" "$RE"; fi
+}
+
+# --- Auto-renew: certbot -------------------------------------------------------
+# certbot itself skips a certificate whose renewal conf says
+# `autorenew = False` under [renewalparams]; that is the switch used here.
+# The scheduler (certbot.timer, its snap twin, or cron) is reported, and a
+# disabled timer can be enabled when auto-renew is turned on.
+cb_sched() { # -> SCHED (words) and SCHED_UNIT (a disabled systemd timer, or "")
+	local u s
+	SCHED="none found" SCHED_UNIT=""
+	if command -v systemctl >/dev/null 2>&1; then
+		for u in certbot.timer snap.certbot.renew.timer; do
+			s=$(systemctl is-enabled "$u" 2>/dev/null)
+			case $s in
+			enabled)
+				SCHED="$u enabled"
+				SCHED_UNIT=""
+				return 0
+				;;
+			disabled)
+				SCHED="$u disabled"
+				SCHED_UNIT=$u
+				;;
+			esac
+		done
+		[[ -n $SCHED_UNIT ]] && return 0
+	fi
+	if [[ -e /etc/cron.d/certbot ]]; then
+		SCHED="cron (/etc/cron.d/certbot)"
+	else
+		case $(crontab -l 2>/dev/null) in *"certbot renew"*) SCHED="cron (your crontab)" ;; esac
+	fi
+	return 0
+}
+
+cb_conf_set() { # file True|False -> the renewal conf with autorenew set, on stdout
+	local line in=0 set=0
+	local -a lines=()
+	if [[ -r $1 ]]; then
+		while IFS= read -r line || [[ -n $line ]]; do lines+=("${line%$'\r'}"); done <"$1"
+	else
+		while IFS= read -r line || [[ -n $line ]]; do lines+=("${line%$'\r'}"); done < <(as_root cat -- "$1")
+	fi
+	((${#lines[@]})) || return 1
+	for line in "${lines[@]}"; do
+		case $line in
+		"[renewalparams]")
+			printf '%s\nautorenew = %s\n' "$line" "$2"
+			in=1 set=1
+			continue
+			;;
+		"["*) in=0 ;;
+		esac
+		if ((in)) && [[ $line =~ ^autorenew[[:space:]]*= ]]; then continue; fi
+		printf '%s\n' "$line"
+	done
+	((set)) || printf '\n[renewalparams]\nautorenew = %s\n' "$2"
+	return 0
+}
+
+cb_autorenew() { # A on sheet 03
+	need_certbot || return
+	sel_gi || return
+	action_busy && return
+	local nm=${CB_NAME[$GI]} conf to=False word=off tmp a
+	conf="$LE_DIR/renewal/$nm.conf"
+	if [[ ${CB_AUTO[$GI]:-1} == 0 ]]; then
+		to=True word=on
+	fi
+	term_open "Auto-renew $word — $nm"
+	if [[ $to == False ]]; then
+		printf '  certbot renew (and its timer) will skip %s; it expires unless you\n  renew it by hand (R). Its files stay.\n\n' "$nm"
+	else
+		printf '  certbot renew (and its timer) will renew %s again when it is due.\n\n' "$nm"
+	fi
+	printf '  Sets %sautorenew = %s%s in [renewalparams] of\n  %s\n\n' "$B" "$to" "$R" "$conf"
+	if ! confirm_yes "  Change it? [y/N] "; then
+		printf '  cancelled — nothing changed.\n'
+		term_close "cancelled"
+		return
+	fi
+	tmp="${TMPDIR:-/tmp}/sslm-renewal.$$"
+	if ! cb_conf_set "$conf" "$to" >"$tmp"; then
+		rm -f -- "$tmp"
+		printf '  %s✖ could not read %s%s\n' "$RE" "$conf" "$R"
+		term_close "could not read the renewal conf" "$RE"
+		return
+	fi
+	printf '\n'
+	if ! run_shown as_root cp -- "$tmp" "$conf"; then
+		rm -f -- "$tmp"
+		term_close "could not change the renewal conf" "$RE"
+		return
+	fi
+	rm -f -- "$tmp"
+	if [[ $to == True ]]; then
+		if [[ -n $SCHED_UNIT ]]; then
+			printf '\n  %sThe renewal timer %s is disabled, so nothing renews on its own.%s\n' "$YE" "$SCHED_UNIT" "$R"
+			ask a "  Enable it now? [Y/n] "
+			[[ $a == [nN]* ]] || run_shown as_root systemctl enable --now "$SCHED_UNIT"
+		elif [[ $SCHED == "none found" ]]; then
+			printf '\n  %sNo certbot timer or cron job was found. Add a daily one as root, e.g.:%s\n' "$YE" "$R"
+			printf '    0 3 * * * certbot renew -q\n'
+			ask a "  Add that line to root's crontab now? [y/N] "
+			if [[ $a == [yY]* ]]; then
+				run_shown as_root sh -c '(crontab -l 2>/dev/null; echo "0 3 * * * certbot renew -q") | crontab -'
+			fi
+		fi
+	fi
+	term_close "auto-renew $word — $nm" "$GR"
+}
+
+do_autorenew() { # A
+	case $SHEET in
+	0) file_autorenew ;;
+	2) cb_autorenew ;;
+	*) not_here A "auto-renew works on files (certs/) and certbot certificates" ;;
+	esac
 }
 
 do_verify() { # v : key pair match and chain of the selected file
@@ -1587,9 +2044,25 @@ file_remove() { # d on sheet 01: only files this tool created
 	term_open "Delete — $b"
 	for f in "${gone[@]}"; do printf '    %s\n' "$f"; done
 	printf '\n  %sThe private key is deleted for good.%s\n\n' "$YE" "$R"
+	ar_read
+	ar_find "$b" && printf '  %sAuto-renew is on for it; that entry goes too.%s\n\n' "$DI" "$R"
 	if confirm_yes "  Delete these ${#gone[@]} file(s)? [y/N] "; then
 		printf '\n'
-		if run_shown rm -f -- "${gone[@]}"; then term_close "$b deleted" "$GR"; else term_close "delete failed" "$RE"; fi
+		if ! run_shown rm -f -- "${gone[@]}"; then
+			term_close "delete failed" "$RE"
+			return
+		fi
+		if ar_find "$b"; then
+			ar_drop "$b"
+			ar_write && printf '  %s✔ removed from %s%s\n' "$GR" "$AR_FILE" "$R"
+			if ((${#AR_N[@]} == 0)) && [[ $JOBST == on ]]; then
+				local a
+				job_where
+				ask a "  No certificate uses auto-renew now. Remove the daily job ($JW)? [Y/n] "
+				[[ $a == [nN]* ]] || run_shown job_remove
+			fi
+		fi
+		term_close "$b deleted" "$GR"
 	else
 		printf '  cancelled — nothing deleted.\n'
 		term_close "delete cancelled"
@@ -1599,18 +2072,32 @@ file_remove() { # d on sheet 01: only files this tool created
 cb_new() {
 	need_certbot || return
 	action_busy && return
-	local doms m w d def=standalone
-	local -a args=()
+	local doms m w d p cred def=standalone wild=0
+	local -a args=() dl=()
 	command -v nginx >/dev/null 2>&1 && def=nginx
 	term_open "Request a Let's Encrypt certificate"
-	printf '  %sThe domains must point at this machine; port 80 must be reachable.%s\n\n' "$DI" "$R"
-	ask doms "  domains (space-separated) "
-	if [[ -z ${doms// /} ]]; then
+	printf '  %sThe domains must point at this machine (port 80 reachable), except with the\n  dns method, which proves ownership with a DNS TXT record instead.%s\n\n' "$DI" "$R"
+	ask doms "  domains (space-separated, *.example.com for a wildcard) "
+	# read -a splits without globbing: "*.example.com" stays a name.
+	read -ra dl <<EOF2
+${doms//,/ }
+EOF2
+	if ((${#dl[@]} == 0)); then
 		printf '\n  cancelled — no domain given.\n'
 		term_close "cancelled"
 		return
 	fi
-	ask m "  method: nginx, standalone or webroot " "$def"
+	for d in "${dl[@]}"; do [[ $d == "*."* ]] && wild=1; done
+	if ((wild)); then
+		def=dns
+		printf '\n  %sWildcards can only be proven over DNS (Let'"'"'s Encrypt rule), so the\n  method is dns. A wildcard does not cover the bare domain: list it too.%s\n' "$YE" "$R"
+	fi
+	ask m "  method: nginx, standalone, webroot or dns " "$def"
+	if ((wild)) && [[ $m != dns ]]; then
+		printf '\n  %s✖ a wildcard needs the dns method.%s\n' "$RE" "$R"
+		term_close "cancelled — wildcard needs dns" "$RE"
+		return
+	fi
 	case $m in
 	nginx) args=(--nginx) ;;
 	standalone) args=(certonly --standalone) ;;
@@ -1618,15 +2105,38 @@ cb_new() {
 		ask w "  webroot folder " /var/www/html
 		args=(certonly --webroot -w "$w")
 		;;
+	dns)
+		printf '\n  %sDNS: "manual" shows TXT records for you to add by hand (cannot renew on\n  its own). A provider plugin (cloudflare, digitalocean, route53, google,\n  linode, ovh, …) adds them itself and renews automatically; it needs the\n  certbot-dns-<provider> plugin and an API credentials file.%s\n\n' "$DI" "$R"
+		ask p "  provider (manual or a plugin name) " manual
+		if [[ $p == manual ]]; then
+			args=(certonly --manual --preferred-challenges dns)
+		elif [[ $p =~ ^[a-z0-9-]+$ ]]; then
+			args=(certonly "--dns-$p")
+			# route53 reads AWS credentials from the environment / ~/.aws.
+			if [[ $p != route53 ]]; then
+				ask cred "  credentials file (.ini, chmod 600) " "/etc/letsencrypt/$p.ini"
+				args+=("--dns-$p-credentials" "$cred")
+			fi
+		else
+			printf '\n  cancelled — unknown provider.\n'
+			term_close "cancelled"
+			return
+		fi
+		;;
 	*)
 		printf '\n  cancelled — unknown method.\n'
 		term_close "cancelled"
 		return
 		;;
 	esac
-	for d in ${doms//,/ }; do args+=(-d "$d"); done
+	for d in "${dl[@]}"; do args+=(-d "$d"); done
 	printf '\n'
-	if run_shown as_root certbot "${args[@]}"; then term_close "certificate issued" "$GR"; else term_close "certbot failed (code $RC)" "$RE"; fi
+	if run_shown as_root certbot "${args[@]}"; then
+		[[ ${p:-} == manual ]] && printf '\n  %sManual DNS certificates do not renew on their own; R renews by hand.%s\n' "$YE" "$R"
+		term_close "certificate issued" "$GR"
+	else
+		term_close "certbot failed (code $RC)" "$RE"
+	fi
 }
 
 cb_renew() { # R
@@ -1711,6 +2221,7 @@ handle_ev() {
 	KEY:d) do_remove ;;
 	KEY:R) do_renew ;;
 	KEY:T) cb_dry ;;
+	KEY:A) do_autorenew ;;
 	KEY:v) do_verify ;;
 	KEY:e) do_pfx ;;
 	KEY:r)
@@ -1850,6 +2361,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-h | --help)
 		usage
 		exit 0
+		;;
+	--renew-due)
+		renew_due "${2:-}"
+		exit $?
 		;;
 	-l | --list)
 		print_plain

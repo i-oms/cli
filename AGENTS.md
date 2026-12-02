@@ -694,6 +694,42 @@ argv; the PFX export's short-lived cert+key file is `umask 077` and removed
 right after. Certbot runs through `as_root` (sudo only when not root and
 sudo exists), outside the TUI.
 
+**Auto-renew.** Self-signed: `certs/autorenew.conf` (`name days` per line)
+lists what `run.sh --renew-due [certs-dir]` re-issues (from the cert's own
+`.key` and `.cnf`) once ≤ `SSL_RENEW_BEFORE` (30) days are left; it logs to
+`certs/autorenew.log` and then runs `sh certs/renew-hook.sh <names…>` when
+present. `--renew-due` needs neither a TTY nor `lib/tui.sh` (it runs from the
+scheduler) and, on Windows, puts `/mingw64/bin` on a bare `PATH`. The daily
+job (03:17) is a crontab line tagged `# cli-toolbox-ssl-autorenew` (install
+rewrites the crontab without the old tagged line, so it never duplicates and
+keeps the user's lines) or the Task Scheduler task `cli-toolbox-ssl-autorenew`
+(`schtasks`, running Git's `bin/bash.exe` with `cygpath -m` paths).
+`job_state` (`on`/`off`/`na`) is read in the scan. `A` toggles a cert; the
+first enable offers to install the job, the last disable (or `d` on the last
+listed cert) offers to remove it. Certbot: `A` writes `autorenew =
+True|False` into the renewal conf's `[renewalparams]` (certbot's own switch)
+through a temp file and `as_root cp`; the scan reports the scheduler
+(`certbot.timer` / `snap.certbot.renew.timer` / cron / none) and enabling
+offers `systemctl enable --now` for a disabled timer, or a root crontab line
+when there is none.
+
+**Wildcards.** Self-signed `*.x` offers `x` as a SAN (a wildcard does not
+cover the apex; `-` declines). Certbot wildcards must use DNS-01: a wildcard
+domain forces the `dns` method — `manual` (`--manual --preferred-challenges
+dns`, no automatic renewal) or `--dns-<plugin>` with a credentials file
+(`route53` uses AWS credentials instead). Domain lists are split with
+`read -ra`, never an unquoted expansion, so `*` cannot glob.
+
+Verified (2026-12-02): real openssl renew-due (due cert renewed, not-due
+skipped, hook run, the flag from a lone copy), A on/off, bad days refused,
+delete drops the entry; Windows Task Scheduler create → `/Run` → the task
+renewed through Git's bash with a space in the path → delete; crontab in
+`nginx:alpine` (busybox) install twice = one line, user line kept, the job's
+command renewed a 5-day cert, remove; certbot conf rewrite with and without
+an existing `[renewalparams]`; wildcard/cloudflare/manual/route53 command
+lines; 1,764 frames, 0 failures. Not verified: a real certbot, systemd timer
+enabling, macOS cron (may need Full Disk Access for `crontab`).
+
 Limitations: endpoints are `host[:port]` only (no IPv6 literals); on Windows
 a native `openssl.exe` stuck on a dead host can outlive the watchdog; the
 live Let's Encrypt files are usually root-only (the certbot sheet then says

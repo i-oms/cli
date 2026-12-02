@@ -303,11 +303,32 @@ shows as green, amber within 30 days, coral once expired.
 | Key | Action |
 | --- | --- |
 | <kbd>Enter</kbd> · <kbd>o</kbd> | main action: view the full certificate · show a host's chain · `certbot certificates` · run a tools row |
-| <kbd>i</kbd> | new: self-signed certificate or key + CSR (with SANs, RSA or EC) · watch a host · request a certbot certificate |
+| <kbd>i</kbd> | new: self-signed certificate or key + CSR (with SANs, RSA or EC; wildcards like `*.example.com` too) · watch a host · request a certbot certificate (wildcards through a DNS challenge) |
 | <kbd>v</kbd> · <kbd>e</kbd> | verify the key pair and chain · export a PFX (PKCS#12) |
 | <kbd>R</kbd> · <kbd>T</kbd> | re-issue a self-signed cert / `certbot renew` one · `certbot renew --dry-run` |
+| <kbd>A</kbd> | auto-renew on / off: for a self-signed cert, a daily job re-issues it when 30 days or fewer are left; for a certbot cert, sets its `autorenew` switch (and offers to enable a disabled certbot timer) |
 | <kbd>d</kbd> | delete files this tool made (only inside `certs/`) · stop watching a host · `certbot delete` (all ask first) |
 | <kbd>1</kbd>–<kbd>4</kbd> | jump to a sheet |
+
+**Auto-renew for self-signed certificates.** <kbd>A</kbd> puts a certificate
+on the list in `certs/autorenew.conf` and, the first time, offers to install
+one daily job: a crontab line on Linux and macOS, a Task Scheduler task
+(`cli-toolbox-ssl-autorenew`) on Windows. The job runs
+`tools/ssl/run.sh --renew-due`, which signs a fresh certificate with the same
+key, names and settings when 30 days or fewer are left (`SSL_RENEW_BEFORE`
+changes that), logs to `certs/autorenew.log`, and then runs
+`certs/renew-hook.sh <names…>` if you create one, for example to reload nginx.
+Turning the last one off, or deleting it, offers to remove the job. The
+**Renew due certificates now** row on the tools sheet runs the same pass by
+hand.
+
+**Wildcards.** A self-signed `*.example.com` works out of the box; the tool
+also suggests `example.com` as an extra name, because a wildcard does not
+cover the bare domain. Let's Encrypt only issues wildcards through a DNS
+challenge, so a wildcard request uses the `dns` method: `manual` (certbot shows
+the TXT record to add; it cannot renew on its own) or a DNS-provider plugin
+such as `cloudflare` or `route53` (needs the `certbot-dns-<provider>` plugin and
+an API credentials file; renews automatically).
 
 Keys, CSRs and certificates it creates go to `tools/ssl/certs/` (override
 with `SSL_TOOL_CERTS`); the folder, `hosts.conf` and `paths.conf` are

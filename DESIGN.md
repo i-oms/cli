@@ -331,8 +331,8 @@ line with aligned descriptions; closes with `?` or `Esc`.
   site, `d` remove a site, and adds `R` test + reload and `T` config test
   (capital: `t` and `r` are taken), `1`–`4` sheets.
   The ssl tool keeps `i` new, `d` remove (delete / unwatch / certbot delete),
-  `v` verify, and adds `R` renew / re-issue, `T` certbot dry run and `e`
-  export PFX (`e` is per-tool: docker shell, nginx edit), `1`–`4` sheets.
+  `v` verify, and adds `R` renew / re-issue, `A` auto-renew on/off, `T`
+  certbot dry run and `e` export PFX (`e` is per-tool: docker shell, nginx edit), `1`–`4` sheets.
 - **Marks (multi-select).** `Space` marks the selected row and moves down,
   `a` marks every shown row (or clears when all are marked), `Esc` on the
   bare list drops the marks. A marked row shows an accent `✔` in the cell

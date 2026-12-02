@@ -34,7 +34,9 @@ and mintty, a Linux host with certbot, and macOS (LibreSSL, `/bin/bash`
 3.2). Check mouse and tab clicks, Enter → `less` and back, `i` self-signed
 with SANs, `v`, `e` PFX (password prompt), `d` answered `n`, adding a host
 and watching the spinner until it resolves, a certbot `R` with a sudo prompt,
-and resize between full and compact.
+and resize between full and compact. Auto-renew: `A` on a self-signed cert
+installing the job (macOS cron may need Full Disk Access), and `A` on a real
+certbot cert with a disabled `certbot.timer`.
 
 ---
 
@@ -83,6 +85,12 @@ TLS on this port", blackhole 10.255.255.1 → "no answer within 3s"
 
 ## Known limitations
 
+- Auto-renew of self-signed certs only re-signs the files; a server keeps the
+  old one until reloaded — add `certs/renew-hook.sh`. The daily job runs
+  as the user who installed it, so it cannot reload a root-owned nginx
+  without passwordless sudo in the hook.
+- Manual DNS (`certbot --manual`) certificates cannot renew on their own;
+  use a DNS-provider plugin for unattended wildcard renewals.
 - Not verified headlessly: mouse, truecolor look, alt-screen restore, real
   `less`, sudo prompts, a live certbot (none on this host), macOS LibreSSL
   and stock bash 3.2 (reviewed by reading only).

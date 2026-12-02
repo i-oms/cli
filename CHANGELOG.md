@@ -9,6 +9,20 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **ssl: auto-renew on/off, and wildcard certificates.** Press `A` on a
+  self-signed certificate the tool made and a daily job (crontab on Linux and
+  macOS, Task Scheduler on Windows; offered the first time) re-issues it with
+  the same key and names once 30 days or fewer are left, then runs
+  `certs/renew-hook.sh` if you add one (e.g. to reload nginx). `A` on a
+  certbot certificate flips certbot's own `autorenew` switch and offers to
+  turn on a disabled certbot timer. `toolbox ssl --renew-due` runs the
+  renewal pass by hand; so does the new "Renew due certificates now" row.
+  Deleting a certificate also takes it off the auto-renew list. Wildcards:
+  a self-signed `*.example.com` now suggests `example.com` as an extra name,
+  and Let's Encrypt wildcards can be requested through a DNS challenge
+  (manual TXT record, or a DNS-provider plugin such as Cloudflare or Route 53).
+  A `*` in the certbot domain list can no longer match local file names.
+
 - **New tool: `nginx`, an nginx manager** (`toolbox nginx`). Four sheets:
   sites (enabled/disabled, server names, ports, TLS, proxy target or web root),
   config files, logs (with sizes) and the server (service state, reload,
