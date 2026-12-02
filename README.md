@@ -271,15 +271,28 @@ modules), **logs** (size of every access and error log) and **server**
 | <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: edit a site or config file · follow a log · run a server row |
 | <kbd>t</kbd> | enable / disable a site (symlink in `sites-enabled`, or rename to `*.disabled`) · start / stop the service |
 | <kbd>e</kbd> · <kbd>v</kbd> | edit in `$VISUAL` / `$EDITOR` (`sudo -e` for system files) · view in a pager |
-| <kbd>i</kbd> | new site from a template: static files, reverse proxy (with forwarded and websocket headers) or redirect; never overwrites a file |
-| <kbd>d</kbd> | remove a site (asks first) |
+| <kbd>i</kbd> | new site from a template: static files, reverse proxy (with forwarded and websocket headers) or redirect, with the option to edit it before it is tested; never overwrites a file |
+| <kbd>I</kbd> | import a config file you already have (any path): copy it in, or link to it so your file stays the one you edit; enable now or later |
+| <kbd>C</kbd> · <kbd>n</kbd> | copy a site under a new name (written disabled, opens the editor) · rename a site (its `sites-enabled` link follows) |
+| <kbd>d</kbd> | remove a site (asks first; for a linked file only the link goes) |
 | <kbd>L</kbd> · <kbd>x</kbd> | follow a site's or a log's file (<kbd>Ctrl</kbd>+<kbd>C</kbd> to stop) · empty a log in place (asks first) |
 | <kbd>R</kbd> · <kbd>T</kbd> | test the config, then reload only if it passed · run the config test |
 | <kbd>1</kbd>–<kbd>4</kbd> | jump to a sheet |
 
-Every change (enable, disable, new, edit, remove) runs `nginx -t` right away
-and offers a reload only when the test passes, so a typo never takes the
-running server down.
+Every change (enable, disable, new, import, copy, rename, edit, remove) runs
+`nginx -t` right away and offers a reload only when the test passes, so a typo
+never takes the running server down.
+
+**Bringing your own config.** `I` on the sites sheet asks for the path of a
+file you already have (a project's `nginx/site.conf`, say), a site name, and
+whether to **copy** it (nginx gets its own copy) or **link** to it (nginx
+reads your file in place, so your edits go live on the next reload; Windows
+always copies). It refuses a whole `nginx.conf` (one with `http {}` or
+`events {}`, which would break nginx inside the sites folder) and asks before
+importing a file with no `server {}` block. If the config test fails after
+the import, it offers to undo it, so nginx is left as it was. A link whose
+file was later deleted shows as **broken** (coral); `Enter` or `d` removes it.
+Links someone made by hand in `sites-enabled` show up as **linked**.
 
 ### `ssl`: certificates, HTTPS expiry, certbot and openssl recipes
 

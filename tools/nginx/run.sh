@@ -7,7 +7,7 @@
 #         Enter  main action: edit · follow log · run the server row
 #         t enable/disable a site · start/stop the service
 #         e edit  v view  L follow logs  x empty a log file
-#         i new site (static / reverse proxy / redirect)  d remove a site
+#         i new site  I import your config file  C copy  n rename  d remove
 #         R test + reload  T config test  r refresh  / find  ? help  s set
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
@@ -93,7 +93,7 @@ LAYOUT=""    # sites-available | conf.d | http.d | servers | main
 SITE_DIR=""  # where `i` writes a new site
 
 S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
-S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=()
+S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=()
 C_KIND=() C_PATH=() C_NAME=() C_KB=()
 G_KIND=() G_PATH=() G_KB=()
 V_ROWS=("Service" "Reload" "Config test" "Full config" "Version & modules")
@@ -407,9 +407,12 @@ scan_job() {
 	# Sites: name, state and what the file says.
 	local -a logs=()
 	emit_site() { # kind state path name
+		local lt=""
 		parse_conf "$3"
-		printf 'F|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" \
-			"$P_NAMES" "$P_LISTEN" "$P_SSL" "$P_ROOT" "$P_PROXY" "$P_CERT" "$P_ALOG" "$P_ELOG" "$P_BLOCKS"
+		# A symlinked site (an imported file kept where it was): show its target.
+		[[ -L $3 ]] && lt=$(readlink "$3" 2>/dev/null)
+		printf 'F|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" \
+			"$P_NAMES" "$P_LISTEN" "$P_SSL" "$P_ROOT" "$P_PROXY" "$P_CERT" "$P_ALOG" "$P_ELOG" "$P_BLOCKS" "${lt//|/!}"
 		[[ -n $P_ALOG ]] && logs+=("access|$P_ALOG")
 		[[ -n $P_ELOG ]] && logs+=("error|$P_ELOG")
 	}
@@ -420,29 +423,41 @@ scan_job() {
 	[[ -n ${mainrow[7]} ]] && logs+=("error|${mainrow[7]}")
 	if [[ -d $cd/sites-available ]]; then
 		for f in "$cd"/sites-available/*; do
-			[[ -f $f ]] || continue
+			[[ -f $f || -L $f ]] || continue
 			n=${f##*/}
 			st=disabled
-			[[ -e $cd/sites-enabled/$n ]] && st=enabled
+			[[ -e $cd/sites-enabled/$n || -L $cd/sites-enabled/$n ]] && st=enabled
+			[[ -e $f ]] || st=broken # a link whose file is gone: nginx -t fails
 			emit_site avail "$st" "$f" "$n"
 		done
 	fi
 	if [[ -d $cd/sites-enabled ]]; then
 		for f in "$cd"/sites-enabled/*; do
-			[[ -e $f && ! -L $f ]] || continue
+			[[ -e $f || -L $f ]] || continue
 			n=${f##*/}
-			[[ -e $cd/sites-available/$n ]] && continue
-			emit_site enabled-only enabled "$f" "$n"
+			[[ -e $cd/sites-available/$n || -L $cd/sites-available/$n ]] && continue
+			if [[ -L $f && -e $f ]]; then
+				emit_site linked enabled "$f" "$n" # a link to a file elsewhere
+			elif [[ -L $f ]]; then
+				emit_site linked broken "$f" "$n"
+			else
+				emit_site enabled-only enabled "$f" "$n"
+			fi
 		done
 	fi
 	for kind in conf.d http.d servers; do
 		[[ -d $cd/$kind ]] || continue
 		for f in "$cd/$kind"/*; do
-			[[ -f $f ]] || continue
+			[[ -f $f || -L $f ]] || continue
 			n=${f##*/}
+			st=enabled
+			[[ -e $f ]] || st=broken
 			case $n in
-			*.disabled) emit_site "$kind" disabled "$f" "${n%.disabled}" ;;
-			*.conf) emit_site "$kind" enabled "$f" "$n" ;;
+			*.disabled)
+				[[ $st == enabled ]] && st=disabled
+				emit_site "$kind" "$st" "$f" "${n%.disabled}"
+				;;
+			*.conf) emit_site "$kind" "$st" "$f" "$n" ;;
 			*) [[ $kind == servers ]] && emit_site "$kind" enabled "$f" "$n" ;;
 			esac
 		done
@@ -508,14 +523,14 @@ scan_job() {
 
 # --- Applying the scan (fork-free) ----------------------------------------------
 scan_apply() { # stdin: scan_job output
-	local tag a b c d e f g h i j k l m got=0
+	local tag a b c d e f g h i j k l m n got=0
 	S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
-	S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=()
+	S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=()
 	C_KIND=() C_PATH=() C_NAME=() C_KB=()
 	G_KIND=() G_PATH=() G_KB=()
 	TEST="" TEST_MSG="" RUNNING="" NPID=""
 	NGX=ok NGX_ERR=""
-	while IFS='|' read -r tag a b c d e f g h i j k l m; do
+	while IFS="|" read -r tag a b c d e f g h i j k l m n; do
 		case $tag in
 		E) NGX=$a NGX_ERR=$b got=1 ;;
 		B)
@@ -539,6 +554,7 @@ scan_apply() { # stdin: scan_job output
 			S_ALOG+=("$k")
 			S_ELOG+=("$l")
 			S_BLOCKS+=("${m:-0}")
+			S_LINK+=("$n")
 			;;
 		C)
 			C_KIND+=("$a")
@@ -614,6 +630,7 @@ build_list() {
 			for ((i = 0; i < ${#S_NAME[@]}; i++)); do
 				code=d
 				[[ ${S_STATE[$i]} == enabled ]] && code=g
+				[[ ${S_STATE[$i]} == broken ]] && code=r
 				aux=http
 				((S_SSL[i])) && aux=https
 				add_row "$i" "${S_NAME[$i]}" "${S_STATE[$i]}" "$code" "$aux" \
@@ -706,6 +723,7 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		return
 	fi
 	case $SHEET in
+	0) [[ ${S_STATE[$GI]} == broken ]] && PRIM="remove the link" ;;
 	2) PRIM=follow ;;
 	3)
 		case $GI in
@@ -749,7 +767,7 @@ det_empty() {
 		if [[ -n $SITE_DIR ]]; then
 			dl_wrap "$TX" "New sites go to ${SITE_DIR}."
 			DL+=("")
-			dl_keys "i|new site"
+			dl_keys "i|new site" "I|import a file"
 		else
 			dl_wrap "$TX" "This setup keeps its servers in ${CONF##*/} itself (no sites-available or conf.d folder). Edit it on the CONFIG sheet."
 		fi
@@ -764,10 +782,20 @@ det_empty() {
 }
 
 det_site() {
-	local i=$1 code=d st=${S_STATE[$1]}
+	local i=$1 code=d st=${S_STATE[$1]} act=edit
 	det_head "${S_NAME[$i]}"
 	[[ $st == enabled ]] && code=g
+	[[ $st == broken ]] && code=r
 	det_state "$code" "$st"
+	if [[ $st == broken ]]; then
+		det_field link "${S_LINK[$i]:--}"
+		det_field file "${S_PATH[$i]}"
+		DL+=("${RE}the linked file is gone — nginx -t fails while it is listed${R}")
+		cta_mark
+		dl_cta "$code" "$st" "remove the link"
+		dl_keys "d|remove link" "I|import" "R|reload"
+		return
+	fi
 	det_list names "${S_NAMES[$i]}" " "
 	det_field listen "${S_LISTEN[$i]:--}"
 	if ((S_SSL[i])); then
@@ -779,18 +807,20 @@ det_site() {
 	[[ -n ${S_ROOT[$i]} ]] && det_field root "${S_ROOT[$i]}"
 	((S_BLOCKS[i] > 1)) && det_field servers "${S_BLOCKS[$i]} server blocks"
 	det_field file "${S_PATH[$i]}"
+	[[ -n ${S_LINK[$i]} ]] && det_field link "${S_LINK[$i]}"
 	[[ -n ${S_ALOG[$i]} ]] && det_field access "${S_ALOG[$i]}"
 	[[ -n ${S_ELOG[$i]} ]] && det_field errors "${S_ELOG[$i]}"
 	[[ -r ${S_PATH[$i]} ]] || DL+=("${YE}not readable — values need root${R}")
 	cta_mark
-	dl_cta "$code" "$st" "edit"
+	dl_cta "$code" "$st" "$act"
 	case ${S_KIND[$i]} in
 	main | enabled-only) dl_keys "v|view" "L|logs" "R|reload" "T|test" ;;
+	linked) dl_keys "v|view" "L|logs" "d|remove link" "C|copy" "R|reload" ;;
 	*)
 		if [[ $st == enabled ]]; then
-			dl_keys "t|disable" "v|view" "L|logs" "d|remove" "R|reload"
+			dl_keys "t|disable" "v|view" "L|logs" "C|copy" "n|rename" "d|remove" "R|reload"
 		else
-			dl_keys "t|enable" "v|view" "d|remove" "R|reload"
+			dl_keys "t|enable" "v|view" "C|copy" "n|rename" "d|remove" "R|reload"
 		fi
 		;;
 	esac
@@ -890,7 +920,7 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("t|on/off" "i|new" "d|remove" "R|reload" "L|logs" "v|view" "T|test") ;;
+	0) KK=("t|on/off" "i|new" "I|import" "d|remove" "R|reload" "C|copy" "n|rename" "L|logs" "v|view" "T|test") ;;
 	1) KK=("v|view" "R|reload" "T|test") ;;
 	2) KK=("x|empty" "v|view" "R|reload") ;;
 	3) KK=("t|start/stop" "R|reload" "T|test") ;;
@@ -900,8 +930,8 @@ sheet_keys() {
 sheet_legend() {
 	case $SHEET in
 	0)
-		ST_C="  ${GR}●${R}${DI} enabled  ${R}${DI}○ disabled${R}"
-		ST_P="  ● enabled  ○ disabled"
+		ST_C="  ${GR}●${R}${DI} enabled  ${R}${DI}○ disabled  ${R}${RE}●${R}${DI} broken link${R}"
+		ST_P="  ● enabled  ○ disabled  ● broken link"
 		;;
 	1)
 		ST_C="  ${GR}●${R}${DI} main config  ${R}${DI}○ included file${R}"
@@ -1004,7 +1034,8 @@ draw_help() {
 		"${B}r${R}              refresh"
 		""
 		"${A}sites${R}          ${B}t${R} enable/disable ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
-		"               ${B}i${R} new site ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}L${R} follow logs"
+		"               ${B}i${R} new site ${DI}·${R} ${B}I${R} import a file you have"
+		"               ${B}C${R} copy ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}L${R} logs"
 		"${A}config${R}         ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
 		"${A}logs${R}           ${B}Enter${R} follow ${DI}·${R} ${B}v${R} view ${DI}·${R} ${B}x${R} empty the file"
 		"${A}server${R}         ${B}t${R} start/stop ${DI}·${R} ${B}Enter${R} run the row"
@@ -1149,6 +1180,40 @@ sel_file() { # -> SF, the file behind the selection; 1 when none
 	esac
 }
 
+edit_file() { # file : open it in the editor -> 0 changed, 1 unchanged, 2 could not open
+	local f=$1 before="" after="" t
+	# A symlinked site is edited at its target (sudo -e refuses symlinks).
+	if [[ -L $f ]]; then
+		t=$(readlink "$f" 2>/dev/null)
+		[[ $t == /* ]] || t="${f%/*}/$t"
+		f=$t
+	fi
+	pick_editor
+	[[ -r $f ]] && before=$(cksum <"$f" 2>/dev/null)
+	if writable "$f"; then
+		printf '  %s$ %s %s%s
+' "$DI" "$ED" "$f" "$R"
+		# The editor may carry flags ("code --wait"), so it is split on spaces.
+		# shellcheck disable=SC2086
+		$ED "$f"
+	elif [[ -n $SUDO ]]; then
+		printf '  %s$ sudo -e %s%s
+' "$DI" "$f" "$R"
+		SUDO_EDITOR=$ED sudo -e "$f"
+	else
+		printf '  %s%s is not writable and sudo is missing.%s
+' "$RE" "$f" "$R"
+		return 2
+	fi
+	if [[ -r $f ]]; then
+		after=$(cksum <"$f" 2>/dev/null)
+	elif [[ -n $SUDO ]]; then
+		after=changed # unreadable without sudo: assume it changed and test
+	fi
+	[[ -n $before && $before == "$after" ]] && return 1
+	return 0
+}
+
 do_edit() { # e / Enter on sites and config
 	need_ngx || return
 	action_busy && return
@@ -1157,33 +1222,25 @@ do_edit() { # e / Enter on sites and config
 		return
 	}
 	sel_file || return
-	local before="" after=""
-	pick_editor
-	term_open "Edit — ${SF##*/}"
-	[[ -r $SF ]] && before=$(cksum <"$SF" 2>/dev/null)
-	if writable "$SF"; then
-		printf '  %s$ %s %s%s\n' "$DI" "$ED" "$SF" "$R"
-		# The editor may carry flags ("code --wait"), so it is split on spaces.
-		# shellcheck disable=SC2086
-		$ED "$SF"
-	elif [[ -n $SUDO ]]; then
-		printf '  %s$ sudo -e %s%s\n' "$DI" "$SF" "$R"
-		SUDO_EDITOR=$ED sudo -e "$SF"
-	else
-		printf '  %s%s is not writable and sudo is missing.%s\n' "$RE" "$SF" "$R"
-		term_close "not writable: ${SF##*/}" "$RE"
+	if [[ -L $SF && ! -e $SF ]]; then
+		toast "${SF##*/} links to a file that is gone — d removes the link" "$YE"
 		return
 	fi
-	if [[ -r $SF ]]; then
-		after=$(cksum <"$SF" 2>/dev/null)
-	elif [[ -n $SUDO ]]; then
-		after=changed # unreadable without sudo: assume it changed and test
-	fi
-	if [[ -n $before && $before == "$after" ]]; then
-		printf '\n  unchanged — nothing to test.\n'
+	term_open "Edit — ${SF##*/}"
+	edit_file "$SF"
+	case $? in
+	1)
+		printf '
+  unchanged — nothing to test.
+'
 		term_close "${SF##*/} unchanged"
 		return
-	fi
+		;;
+	2)
+		term_close "not writable: ${SF##*/}" "$RE"
+		return
+		;;
+	esac
 	apply_flow
 	applied_close "${SF##*/} saved"
 }
@@ -1283,7 +1340,15 @@ do_toggle() { # t : enable/disable a site, start/stop the service
 site_toggle() { # site index
 	local i=$1 n=${S_NAME[$1]} f=${S_PATH[$1]} st=${S_STATE[$1]} link
 	local -a cmd=()
+	if [[ $st == broken ]]; then
+		toast "$n links to a file that is gone — d removes the link" "$YE"
+		return
+	fi
 	case ${S_KIND[$i]} in
+	linked)
+		toast "$n links to a file elsewhere — d removes the link, I imports it again" "$YE"
+		return
+		;;
 	main)
 		toast "$n is the main config — edit its server blocks instead" "$YE"
 		return
@@ -1496,6 +1561,11 @@ do_new() { # i : a new site from a template
 		return
 	fi
 	rm -f -- "$tmp"
+	ask a "  Edit it before it is tested? [y/N] "
+	if [[ $a == [yY]* ]]; then
+		edit_file "$file"
+		printf '\n'
+	fi
 	if [[ $LAYOUT == sites-available ]]; then
 		ask a "  Enable it now (link into sites-enabled)? [Y/n] "
 		if [[ $a == [nN]* ]]; then
@@ -1528,7 +1598,11 @@ do_remove() { # d : remove a site's file (and its sites-enabled link)
 	esac
 	term_open "Remove site — $n"
 	printf '  file : %s\n  names: %s\n\n' "$f" "${S_NAMES[$i]:--}"
-	printf '  %sThe file is deleted. Keep a copy first if you may want it back.%s\n\n' "$YE" "$R"
+	if [[ -L $f ]]; then
+		printf '  %sOnly the link is removed — %s itself is kept.%s\n\n' "$DI" "${S_LINK[$i]:-its target}" "$R"
+	else
+		printf '  %sThe file is deleted. Keep a copy first if you may want it back.%s\n\n' "$YE" "$R"
+	fi
 	if ! confirm_yes "  Remove $n? [y/N] "; then
 		printf '  cancelled — nothing removed.\n'
 		term_close "remove cancelled"
@@ -1548,12 +1622,317 @@ do_remove() { # d : remove a site's file (and its sites-enabled link)
 		term_close "could not remove $n" "$RE"
 		return
 	}
-	[[ ${S_STATE[$i]} == enabled ]] || {
+	[[ ${S_STATE[$i]} == disabled ]] && {
 		term_close "$n removed" "$GR"
 		return
 	}
 	apply_flow
 	applied_close "$n removed"
+}
+
+# --- Site management: import, copy, rename ---------------------------------
+ok_name() { # name : 0 when it is a plain file name
+	[[ -n $1 && $1 != */* && $1 != .* && $1 != *[[:space:]]* && $1 != *\\* ]]
+}
+
+site_file() { # name -> SFN, that site's file in SITE_DIR; 1 when the name is taken
+	SFN="$SITE_DIR/$1"
+	[[ $LAYOUT == sites-available || $1 == *.conf ]] || SFN="$SFN.conf"
+	[[ -e $SFN || -L $SFN || -e $SFN.disabled || -L $SFN.disabled ]] && return 1
+	if [[ $LAYOUT == sites-available ]]; then
+		[[ -e $CD/sites-enabled/$1 || -L $CD/sites-enabled/$1 ]] && return 1
+	fi
+	return 0
+}
+
+opens_block() { # line word : 0 when the line starts a `word {` block
+	local r
+	[[ $1 == "$2" || $1 == "$2"[[:space:]{]* ]] || return 1
+	r=${1#"$2"}
+	r=${r#"${r%%[![:space:]]*}"}
+	[[ -z $r || $r == \{* ]]
+}
+
+conf_kind() { # file -> CK: whole (an nginx.conf), server (has server blocks), none
+	local line t
+	CK=none
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		line=${line%%#*}
+		t=${line#"${line%%[![:space:]]*}"}
+		if opens_block "$t" http || opens_block "$t" events; then
+			CK=whole
+			return 0
+		fi
+		opens_block "$t" server && CK=server
+	done <"$1"
+	return 0
+}
+
+enable_link() { # file : link a sites-available file into sites-enabled
+	local l="$CD/sites-enabled/${1##*/}"
+	run_shown w_root "$l" ln -s "$1" "$l"
+}
+
+undo_added() { # file... : remove what an import added (links first)
+	local f
+	for f in "$@"; do
+		[[ -n $f ]] && [[ -e $f || -L $f ]] || continue
+		run_shown w_root "$f" rm -f -- "$f"
+	done
+}
+
+do_import() { # I : add a config file you already have as a site
+	need_ngx || return
+	action_busy && return
+	((SHEET == 0)) || {
+		not_here I "import works on the SITES sheet"
+		return
+	}
+	if [[ -z $SITE_DIR ]]; then
+		toast "no sites folder — add an include line for your file to ${CONF##*/}" "$YE"
+		return
+	fi
+	local src name how a en=1 dest link=""
+	term_open "Import a config file"
+	printf '  %sAdds a server config you already have to nginx (%s).%s\n' "$DI" "$SITE_DIR" "$R"
+	printf '  %scopy: nginx gets its own copy.  link: nginx reads your file in place,%s\n' "$DI" "$R"
+	printf '  %sso later edits to it go live on the next reload. Empty path cancels.%s\n\n' "$DI" "$R"
+	ask src "  config file  (path) "
+	# Terminals quote dropped paths; Windows users may paste C:\ paths.
+	src=${src#[\"\']}
+	src=${src%[\"\']}
+	[[ $src == "~/"* ]] && src="$HOME/${src#\~/}"
+	if on_win && [[ $src == *\\* || $src == [A-Za-z]:* ]] && command -v cygpath >/dev/null 2>&1; then
+		src=$(cygpath -u "$src")
+	fi
+	if [[ -z $src ]]; then
+		printf '\n  cancelled.\n'
+		term_close "import cancelled"
+		return
+	fi
+	[[ $src == /* ]] || src="$PWD/$src"
+	if [[ ! -f $src || ! -r $src ]]; then
+		printf '\n  %s%s is not a readable file — nothing imported.%s\n' "$YE" "$src" "$R"
+		term_close "not a readable file: ${src##*/}" "$YE"
+		return
+	fi
+	case $src in "$SITE_DIR"/* | "$CD/sites-enabled"/*)
+		printf '\n  %sThat file is already a site here — select it and press t.%s\n' "$YE" "$R"
+		term_close "${src##*/} is already a site" "$YE"
+		return
+		;;
+	esac
+	conf_kind "$src"
+	case $CK in
+	whole)
+		printf '\n  %sThis is a whole nginx.conf (it has an http or events block).%s\n' "$YE" "$R"
+		printf '  Files in %s are included inside http { }, so it would break nginx.\n' "$SITE_DIR"
+		printf '  Put its server { } blocks in a file of their own and import that.\n'
+		term_close "not imported — a whole nginx.conf" "$YE"
+		return
+		;;
+	none)
+		printf '\n  %sNo server { } block found in it.%s\n' "$YE" "$R"
+		if ! confirm_yes "  Import it anyway (e.g. upstream or map blocks)? [y/N] "; then
+			term_close "import cancelled"
+			return
+		fi
+		;;
+	esac
+	printf '\n'
+	name=${src##*/}
+	[[ $LAYOUT == sites-available ]] && name=${name%.conf}
+	ask name "  site name    " "$name"
+	if ! ok_name "$name"; then
+		printf '\n  %s"%s" is not a plain file name — cancelled.%s\n' "$YE" "$name" "$R"
+		term_close "import cancelled"
+		return
+	fi
+	if ! site_file "$name"; then
+		printf '\n  %s%s is taken — nothing imported.%s\n' "$YE" "$SFN" "$R"
+		term_close "${SFN##*/} exists" "$YE"
+		return
+	fi
+	how=copy
+	if on_win; then
+		printf '  %s(copied: links need extra rights on Windows)%s\n' "$DI" "$R"
+	else
+		ask how "  (c)opy or (l)ink? " c
+		case $how in [lL]*) how=link ;; *) how=copy ;; esac
+	fi
+	ask a "  Enable it now? [Y/n] "
+	[[ $a == [nN]* ]] && en=0
+	dest=$SFN
+	[[ $LAYOUT != sites-available ]] && ((!en)) && dest="$SFN.disabled"
+	[[ $LAYOUT == sites-available ]] && ((en)) && link="$CD/sites-enabled/${SFN##*/}"
+	printf '\n'
+	if [[ $how == link ]]; then
+		run_shown w_root "$dest" ln -s "$src" "$dest" || {
+			term_close "could not link $dest" "$RE"
+			return
+		}
+		printf '  %snginx must be able to read %s (and its folders).%s\n' "$DI" "$src" "$R"
+	else
+		run_shown w_root "$dest" cp -- "$src" "$dest" || {
+			term_close "could not write $dest" "$RE"
+			return
+		}
+	fi
+	if [[ -n $link ]]; then
+		enable_link "$dest" || {
+			term_close "imported, but the link failed" "$RE"
+			return
+		}
+	fi
+	if ((!en)); then
+		term_close "$name imported (disabled — t enables it)" "$GR"
+		return
+	fi
+	if apply_flow; then
+		applied_close "$name imported"
+		return
+	fi
+	ask a "  Undo the import (remove what was added)? [Y/n] "
+	if [[ $a == [nN]* ]]; then
+		term_close "$name imported — config test failed" "$RE"
+		return
+	fi
+	undo_added "$link" "$dest"
+	term_close "import undone — the config test failed" "$YE"
+}
+
+do_copy() { # C : a site under a new name, written disabled
+	need_ngx || return
+	action_busy && return
+	((SHEET == 0)) || {
+		not_here C "copy works on sites"
+		return
+	}
+	sel_gi || return
+	local i=$GI n=${S_NAME[$GI]} f=${S_PATH[$GI]} name dest a
+	case ${S_KIND[$i]} in main)
+		toast "$n is the main config — copy its server blocks by hand" "$YE"
+		return
+		;;
+	esac
+	if [[ ${S_STATE[$i]} == broken ]]; then
+		toast "$n links to a file that is gone" "$YE"
+		return
+	fi
+	[[ -n $SITE_DIR ]] || return
+	term_open "Copy site — $n"
+	printf '  %sThe copy is written disabled: it still answers to %s.%s\n\n' "$DI" "${S_NAMES[$i]:-the same names}" "$R"
+	name=${n%.conf}-copy
+	[[ $n == *.conf ]] && name+=.conf
+	ask name "  new name     " "$name"
+	if ! ok_name "$name"; then
+		printf '\n  %s"%s" is not a plain file name — cancelled.%s\n' "$YE" "$name" "$R"
+		term_close "copy cancelled"
+		return
+	fi
+	if ! site_file "$name"; then
+		printf '\n  %s%s is taken — nothing copied.%s\n' "$YE" "$SFN" "$R"
+		term_close "${SFN##*/} exists" "$YE"
+		return
+	fi
+	dest=$SFN
+	[[ $LAYOUT != sites-available ]] && dest="$SFN.disabled"
+	printf '\n'
+	if [[ -r $f ]]; then
+		run_shown w_root "$dest" cp -- "$f" "$dest"
+	else
+		run_shown as_root cp -- "$f" "$dest"
+	fi || {
+		term_close "could not write $dest" "$RE"
+		return
+	}
+	ask a "  Edit it now (server_name, ports)? [Y/n] "
+	if [[ $a != [nN]* ]]; then
+		edit_file "$dest"
+		printf '\n'
+	fi
+	ask a "  Enable it now? [y/N] "
+	if [[ $a != [yY]* ]]; then
+		term_close "${dest##*/} created (disabled)" "$GR"
+		return
+	fi
+	if [[ $LAYOUT == sites-available ]]; then
+		enable_link "$dest" || {
+			term_close "copied, but the link failed" "$RE"
+			return
+		}
+	else
+		run_shown w_root "$dest" mv -- "$dest" "$SFN" || {
+			term_close "copied, but enabling failed" "$RE"
+			return
+		}
+	fi
+	apply_flow
+	applied_close "$name created"
+}
+
+do_rename() { # n : rename a site's file (its sites-enabled link follows)
+	need_ngx || return
+	action_busy && return
+	((SHEET == 0)) || {
+		not_here n "rename works on sites"
+		return
+	}
+	sel_gi || return
+	local i=$GI n=${S_NAME[$GI]} f=${S_PATH[$GI]} st=${S_STATE[$GI]} name dest old new
+	case ${S_KIND[$i]} in
+	main | enabled-only | linked)
+		toast "$n is not in ${SITE_DIR##*/} — rename it by hand" "$YE"
+		return
+		;;
+	esac
+	if [[ $st == broken ]]; then
+		toast "$n links to a file that is gone — d removes it" "$YE"
+		return
+	fi
+	old="$CD/sites-enabled/$n"
+	if [[ ${S_KIND[$i]} == avail && $st == enabled && ! -L $old ]]; then
+		toast "sites-enabled/$n is a copy, not a link — rename it by hand" "$YE"
+		return
+	fi
+	term_open "Rename site — $n"
+	ask name "  new name     " "$n"
+	if [[ $name == "$n" || -z $name ]]; then
+		printf '\n  unchanged.\n'
+		term_close "rename cancelled"
+		return
+	fi
+	if ! ok_name "$name"; then
+		printf '\n  %s"%s" is not a plain file name — cancelled.%s\n' "$YE" "$name" "$R"
+		term_close "rename cancelled"
+		return
+	fi
+	if ! site_file "$name"; then
+		printf '\n  %s%s is taken — nothing renamed.%s\n' "$YE" "$SFN" "$R"
+		term_close "${SFN##*/} exists" "$YE"
+		return
+	fi
+	dest=$SFN
+	[[ $LAYOUT != sites-available && $st == disabled ]] && dest="$SFN.disabled"
+	printf '\n'
+	run_shown w_root "$f" mv -- "$f" "$dest" || {
+		term_close "could not rename $n" "$RE"
+		return
+	}
+	if [[ ${S_KIND[$i]} == avail && $st == enabled ]]; then
+		new="$CD/sites-enabled/${dest##*/}"
+		if ! run_shown w_root "$old" rm -f -- "$old" || ! run_shown w_root "$new" ln -s "$dest" "$new"; then
+			term_close "renamed, but relinking failed — check sites-enabled" "$RE"
+			return
+		fi
+	fi
+	if [[ $st != enabled ]]; then
+		term_close "$n renamed to ${dest##*/}" "$GR"
+		return
+	fi
+	apply_flow
+	applied_close "$n renamed to ${dest##*/}"
 }
 
 activate() { # Enter / o / second click
@@ -1566,7 +1945,8 @@ activate() { # Enter / o / second click
 		return
 	fi
 	case $SHEET in
-	0 | 1) do_edit ;;
+	0) if [[ ${S_STATE[$GI]} == broken ]]; then do_remove; else do_edit; fi ;;
+	1) do_edit ;;
 	2) do_follow ;;
 	3)
 		case $GI in
@@ -1595,6 +1975,9 @@ handle_ev() {
 	KEY:x) do_clear_log ;;
 	KEY:i) do_new ;;
 	KEY:d) do_remove ;;
+	KEY:I) do_import ;;
+	KEY:C) do_copy ;;
+	KEY:n) do_rename ;;
 	KEY:R) do_reload ;;
 	KEY:T) do_test ;;
 	KEY:r)

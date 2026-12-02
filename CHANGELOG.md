@@ -9,6 +9,17 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **nginx: import your own config, copy and rename sites.** `I` adds a
+  config file you already have (any path) as a site, either copied in or
+  linked so your file stays the one you edit, enabled now or later. A whole
+  `nginx.conf` is refused, a file without a `server` block asks first, and
+  if the config test fails the import can be undone in one answer. `C`
+  copies a site under a new name (written disabled, opens the editor), `n`
+  renames one (its `sites-enabled` link follows), and `i` offers to edit a
+  new site before it is tested. Links whose file is gone show as `broken`
+  and `Enter` removes them; hand-made links in `sites-enabled` show as
+  `linked`.
+
 - **ssl: auto-renew on/off, and wildcard certificates.** Press `A` on a
   self-signed certificate the tool made and a daily job (crontab on Linux and
   macOS, Task Scheduler on Windows; offered the first time) re-issues it with

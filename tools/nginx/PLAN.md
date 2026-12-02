@@ -32,6 +32,9 @@ under `/bin/bash` 3.2. Check mouse and tab clicks, `e` with `sudo -e` on a
 system file, `L` follow then Ctrl-C back to the TUI, `t` on a site and on the
 service (systemd: `sudo systemctl`), `R` with a sudo prompt, a failing `nginx
 -t` after an edit (must not reload), and resize between full and compact.
+Site management on a real host: `I` with a path typed/pasted/dropped (quoted)
+in copy and link mode, `C` and `n` on a systemd/Debian layout with sudo, and
+`I` on Windows (copy only; `C:\` paths through `cygpath`).
 
 ---
 
@@ -55,6 +58,10 @@ service (systemd: `sudo systemctl`), `R` with a sudo prompt, a failing `nginx
    synchronous rescan, and answers fed with `< <(printf …)` (a pipe would run
    the action in a subshell and lose its toast). Stopping nginx ends the
    container (nginx is PID 1 there).
+
+**Site management (2026-12-02, `nginx:alpine`, bash 5.3):** 41/41 live
+checks (see AGENTS.md §5c "Site management"); frames re-run with a broken
+and a linked site plus a `mid` selection state: 7,788 frames, 0 failures.
 
 **Latest results (2026-12-01, Windows 11 Git Bash bash 5.3 for frames;
 `nginx:alpine` 1.31.10, busybox userland, bash 5.3 for live):** syntax,
@@ -81,6 +88,8 @@ nginx reloaded"; `T`; `not_here` toasts on the wrong sheets.
   Values only inform the detail pane; nginx itself is the judge (`nginx -t`).
 - The scan's config test runs without sudo; on a system install it usually
   reports `no access` (pid file, logs, keys) — `T` reruns it with sudo.
+- Import keeps one file per site; a config that spans several files (its own
+  `include`s) must be imported file by file or included by hand.
 - `include` lines are not followed: sites are found by folder, so a site file
   in a folder nginx.conf does not include still shows as enabled.
 - Windows: nginx.exe is started with `cmd /c start` from its folder; not

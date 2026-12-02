@@ -649,6 +649,29 @@ nginx is running, "Reload nginx now? [Y/n]". `R` is test-then-reload
 never reloads. New sites never overwrite an existing file (or its
 `.disabled` twin); templates are static, reverse proxy, redirect.
 
+**Site management.** `i` new (then an optional edit before the test), `I`
+import, `C` copy, `n` rename, `d` remove; names are plain file names
+(`ok_name`) and `site_file` refuses a taken one (including its `.disabled`
+twin and a `sites-enabled` entry). `I` takes any readable file: copy (`cp`)
+or link (`ln -s`, not offered on Windows); `conf_kind` refuses a whole
+`nginx.conf` (`http`/`events` block) and asks when there is no `server`
+block; "enable now?" decides between the `sites-enabled` link or the plain
+name vs `*.disabled`; a failed test offers `undo_added` (remove the link,
+then the file). `C` writes the copy disabled (same server names) and offers
+the editor, then enabling. `n` moves the file and re-creates an enabled
+site's link. Scan: a symlink whose target is gone is `broken` (coral, `Enter`
+= `d` removes only the link, `t` refused), a symlink in `sites-enabled`
+without a `sites-available` twin is kind `linked` (removable, not
+toggleable); the link target travels as the 14th `F|` field (`S_LINK`).
+`edit_file` (shared by `e`, `i`, `C`) edits a symlink's target, because
+`sudo -e` refuses symlinks. Verified live in `nginx:alpine` (41/41: copy and
+link imports serving, whole-conf refused, failing import undone while nginx
+kept serving, no-server-block both answers, taken/missing/bad names, copy +
+edit + enable serving on the new port, rename relinking, broken link removed,
+hand-made link removed with its file kept, new + edit, and the `conf.d`
+layout: import disabled, rename keeping `.disabled`, enable, link import,
+copy) and 7,788 frames with broken/linked fixtures.
+
 Verified live in `nginx:alpine` (busybox userland) with the repo mounted
 read-only: `--list`, new proxy/static site, enable with a failing test (no
 reload), disable, conf.d rename toggle, edit unchanged/changed (stub

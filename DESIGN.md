@@ -328,8 +328,11 @@ line with aligned descriptions; closes with `?` or `Esc`.
   `H` image history, `S` live stats, `X` switch context, `1`–`6` sheets.
   The nginx tool keeps `t` = on/off (site enable/disable, service
   start/stop), `e` edit, `v` view, `L` follow logs, `x` empty a log, `i` new
-  site, `d` remove a site, and adds `R` test + reload and `T` config test
-  (capital: `t` and `r` are taken), `1`–`4` sheets.
+  site, `d` remove a site, and adds `I` import an existing config file (the
+  capital of `i`, like `R`/`T`), `C` copy a site (`c` stays "clear"), `n`
+  rename, `R` test + reload and `T` config test (capital: `t` and `r` are
+  taken), `1`–`4` sheets. A site row whose symlinked file is gone uses the
+  coral dot (`broken`), the same token as a failed state.
   The ssl tool keeps `i` new, `d` remove (delete / unwatch / certbot delete),
   `v` verify, and adds `R` renew / re-issue, `A` auto-renew on/off, `T`
   certbot dry run and `e` export PFX (`e` is per-tool: docker shell, nginx edit), `1`–`4` sheets.
