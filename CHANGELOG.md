@@ -9,6 +9,114 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **New tool: `cron`, a scheduled-jobs manager** (`toolbox cron`). Four
+  sheets: your crontab, system cron (`/etc/crontab`, `cron.d`, the
+  `cron.daily`-style scripts), systemd timers (system and user, disabled
+  ones included) and launchd agents, and Windows Task Scheduler. Every job
+  shows its schedule in words and its next runs (a pure-bash cron
+  evaluator), plus checks for the classic mistakes: an unescaped `%`, a
+  program not on cron's minimal PATH, a missing script, day-of-month and
+  weekday both set, `cron.d` files cron ignores, and a stopped cron daemon.
+  New jobs from presets (every N minutes, daily, weekdays, …) or any
+  expression, with an optional log file; edit, pause/resume without losing
+  the line, duplicate, remove, edit the whole crontab with validation, run
+  now with cron's own environment, follow the log, a next-run calculator,
+  and restore from automatic backups. Timers: new (OnCalendar validated),
+  run, on/off, logs, remove your own. Task Scheduler: new (a program or a
+  Git Bash command), run, enable/disable, change command and start time,
+  delete your own.
+- **Shared scheduler helpers (`lib/sched.sh`).** The ssl tool's auto-renew
+  job (a tagged crontab line or Task Scheduler task) now uses a shared
+  library that the cron and backup tools reuse; behaviour is unchanged.
+
+- **New tool: `disk`, a disk-space manager** (`toolbox disk`). Five sheets:
+  volumes (size, used, free, a usage meter, type, options, inodes), explore
+  (any folder, biggest first, folders measured in the background and filled
+  in live, remembered when you come back), caches (npm, pnpm, Yarn, Bun,
+  pip, uv, Poetry, Cargo, Go, Gradle, Maven, Composer, NuGet, Deno,
+  Playwright, Hugging Face, VS Code, browsers, Homebrew, Xcode, Android, apt,
+  dnf, apk, pacman, the journal, Docker's build cache, the trash and old
+  temp files — whichever exist), large files over a size you choose, and
+  duplicates (same size and checksum, hard links not counted). Delete goes
+  to the trash first (Recycle Bin on Windows) and never touches `/`, mount
+  points, your home or main folders, `~/.ssh`, system folders or the
+  toolbox; caches are cleaned with their own tools and the freed size is
+  reported; duplicates are compared byte by byte before one is removed;
+  folders can be excluded from listings and searches. A shared **Meter**
+  component (usage bar) joins the design system.
+
+- **New tool: `hosts`, the hosts file manager** (`toolbox hosts`). Four
+  sheets: entries (one row per name, with duplicates and conflicts — the
+  same name at two addresses, where the first line wins), groups (marked
+  blocks switched on and off as a whole), profiles (saved copies of the whole
+  file) and system (the file, the DNS cache, the default `localhost` entries
+  and every backup). Add (the address defaults to `127.0.0.1`, and a name
+  that already points elsewhere offers to switch the old line off), edit a
+  line or the whole file (checked before it is written), on/off, remove,
+  move to a group, split a line, import a hosts file or block list from a
+  file or URL into a group, resolve a name now, apply a profile or restore a
+  backup (both show the diff first), and flush the DNS cache on Windows,
+  macOS and Linux (systemd-resolved, nscd, dnsmasq). The file is never
+  reformatted: comments, spacing, CRLF and a byte-order mark come back byte
+  for byte. Every write is backed up first (newest 10 kept) and refused if
+  the file changed since it was read; Windows says up front that the system
+  file needs an elevated Git Bash. Big groups and long block-list runs fold
+  into one row, so a 50,000-line file opens as fast as a short one. The
+  DNS-flush, resolver and elevation helpers are a new shared library,
+  `lib/net.sh`, for the coming `net` tool.
+
+- **New tool: `ports`, what is listening and who owns it** (`toolbox
+  ports`). Three sheets: listening ports (process, pid, user, uptime,
+  command line, bound addresses, the systemd unit, the Docker container that
+  published the port, the Windows services inside a `svchost`, clients
+  connected now, and an exposure warning for databases and other usually
+  local services listening on every interface), live connections grouped by
+  process and remote address (close-wait leaks in amber), and watched ports
+  (is my local port up or free, can I reach `host:port`). `K` kills the
+  owner with TERM first and KILL only after a second yes; `t` stops it the
+  proper way (`docker stop`, `systemctl stop`, `brew services stop`,
+  `sc stop`); `f` finds free ports; `S` rescans through sudo to see every
+  owner; the list refreshes itself every 5 s (`A` changes it). System
+  processes and the SSH server carrying your session need their pid typed
+  back. Works with `ss`/`netstat` (Linux), `lsof` (macOS) and `netstat` +
+  `tasklist` (Windows). The parser is a shared library, `lib/ports.sh`, for
+  the firewall and process tools to come; sheet tools can now refresh
+  themselves on idle ticks (`IDLE_EVERY`, `sheet_idle`).
+
+- **New tool: `services`, a service manager** (`toolbox services`) for
+  systemd (system and user), OpenRC, launchd and Windows services, with a
+  read-only SysV fallback. Four sheets: services (failed first; state, start
+  at boot, PID, memory, CPU time, restarts, unit file and drop-ins), failed
+  (with their last log lines), timers and boot time. Start, stop, restart,
+  reload, start at boot on/off (Windows start types too), mask, clear a
+  failed state, follow logs, view the unit and its dependencies, verify the
+  unit file, edit an override that survives package updates (or the full
+  unit), create a service from a template and remove the ones you made.
+  Core services ask before they are stopped; over SSH, sshd is tested with
+  `sshd -t` before a restart. Changes that need no password run in the
+  background; Windows changes need an elevated Git Bash and say so.
+- **lib: `edit_file`** (open a file in the editor, `sudo -e` when it is not
+  writable, report whether it changed) moved from the nginx tool to
+  `lib/tui.sh` for the services tool.
+
+- **New tool: `ssh`, an SSH manager** (`toolbox ssh`). Five sheets: hosts
+  from `~/.ssh/config` (and its `Include` files), key pairs, the agent,
+  `known_hosts` and tunnels. Add, edit, duplicate, rename and remove hosts
+  (only that block is rewritten, checked with `ssh -G`, with a backup);
+  connect with Enter; test one or every login in the background without
+  prompts; copy a key to a server; generate ed25519 / hardware-key / ecdsa /
+  rsa keys, change passphrases and comments, rename (hosts follow), fix
+  permissions (also NTFS rights on Windows), move keys to a trash folder;
+  start an agent, add keys with a lifetime, clear it, add an autostart
+  block to your shell; add host keys after seeing their fingerprints, remove
+  or hash `known_hosts` lines; run local, remote and SOCKS tunnels that keep
+  going after you leave and stop cleanly. Weak keys, loose permissions,
+  missing key files and changed host keys are flagged.
+- **lib: shared privilege helpers.** `pick_sudo`, `as_root`, `w_root`,
+  `r_root` and `pick_editor` now live in `lib/tui.sh` for every tool
+  (nginx and ssl had their own copies); on Windows nothing is run through
+  a `sudo` command any more.
+
 - **nginx: import your own config, copy and rename sites.** `I` adds a
   config file you already have (any path) as a site, either copied in or
   linked so your file stays the one you edit, enabled now or later. A whole

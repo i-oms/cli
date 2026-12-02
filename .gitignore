@@ -7,6 +7,20 @@ tools/ssl/certs/
 tools/ssl/hosts.conf
 tools/ssl/paths.conf
 
+# ssh tool: the user's saved tunnels (hosts and ports).
+tools/ssh/tunnels.conf
+
+# ports tool: the user's watched ports and hosts.
+tools/ports/watch.conf
+
+# hosts tool: backups of the hosts file and saved profiles (whole copies).
+tools/hosts/backups/
+tools/hosts/profiles/
+
+# disk tool: the user's excluded paths and extra cache entries.
+tools/disk/excludes.conf
+tools/disk/caches.local.conf
+
 # Release stamp: the vX.Y.Z tag this copy is on (+ its commit). Written by
 # install/update/version and bootstrap; the project version is read from it.
 .toolbox-release

@@ -34,7 +34,7 @@ keypress away, all in one shared terminal UI.
 | 📦 **Tools stay portable** | Each tool is a self-contained folder. Copy it out and it still runs on its own; there is no central registry. |
 | 🪶 **Zero dependencies** | Pure Bash 3.2+. No build step, no runtime, no package manager. |
 | 🖥️ **Truly cross-platform** | Stock macOS `/bin/bash`, Linux bash 4/5 and Windows Git Bash are all first-class. |
-| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, and `ssl` for certificates and HTTPS expiry. |
+| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for certificates and HTTPS expiry, `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, and `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler. |
 
 ## 🚀 Quick start
 
@@ -118,6 +118,12 @@ curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash 
 - `docker` (and its compose plugin): for the `docker` tool.
 - `nginx` (and `sudo` for a system install): for the `nginx` tool.
 - `openssl` (and optionally `certbot`): for the `ssl` tool.
+- The OpenSSH client (`ssh`, `ssh-keygen`, `ssh-add`): for the `ssh` tool.
+- `systemctl`, `rc-service`, `launchctl` or `sc.exe` (and `sudo` for system services): for the `services` tool.
+- `ss`, `netstat` or `lsof` (Windows: the built-in `netstat` and `tasklist`; `sudo` to see other users' sockets): for the `ports` tool.
+- `awk` (every system has one; `sudo` on Linux and macOS, an elevated Git Bash on Windows, to write the system file): for the `hosts` tool.
+- `df`, `du`, `find`, `ls`, `cksum` and `cmp` (every system has them; `gio`, `trash-put`, `trash` or PowerShell for the trash): for the `disk` tool.
+- `crontab` (cronie, cron or busybox crond), `systemctl` for timers, or Windows `schtasks` (built in): for the `cron` tool.
 
 ## 🎮 Usage
 
@@ -343,11 +349,277 @@ the TXT record to add; it cannot renew on its own) or a DNS-provider plugin
 such as `cloudflare` or `route53` (needs the `certbot-dns-<provider>` plugin and
 an API credentials file; renews automatically).
 
+To open a self-signed site by name on this machine, point the name at
+`127.0.0.1` with the [`hosts`](#hosts-the-hosts-file-entries-groups-profiles-and-the-dns-cache)
+tool (`i`, the address defaults to `127.0.0.1`).
+
 Keys, CSRs and certificates it creates go to `tools/ssl/certs/` (override
 with `SSL_TOOL_CERTS`); the folder, `hosts.conf` and `paths.conf` are
 git-ignored, so private keys never end up in a commit. Files elsewhere are
 read-only here. Certbot runs through `sudo` when needed, and every command is
 printed before it runs.
+
+### `ssh`: hosts, keys, agent, known hosts and tunnels
+
+```sh
+toolbox ssh                 # open the SSH manager
+toolbox ssh --list          # plain tables: hosts, keys, agent, known hosts, tunnels
+toolbox ssh --help          # usage and key map
+```
+
+It also runs on its own: `tools/ssh/run.sh`. Needs the OpenSSH client (`ssh`,
+`ssh-keygen`, `ssh-add`; Git for Windows ships them). Everything it changes
+lives in `~/.ssh` (`SSH_TOOL_DIR` points it at another folder).
+
+Five sheets: **hosts** (every `Host` block in `~/.ssh/config` and the files it
+`Include`s: address, key, ProxyJump chain, forwards, other options, and the
+result of the last login test), **keys** (key pairs with type, size,
+fingerprint, passphrase yes/no, permissions, which hosts use them and whether
+the agent holds them; weak RSA, DSA, loose permissions and missing `.pub`
+files are flagged), **agent** (what `ssh-agent` holds), **known** (each
+`known_hosts` line; duplicates and hosts whose key changed are flagged) and
+**tunnels** (local `-L`, remote `-R` and SOCKS `-D` forwards that keep running
+after you leave the tool).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | connect to the host · show a key (fingerprints, random art) · add/remove a key in the agent · start/stop a tunnel |
+| <kbd>i</kbd> | new host (address, user, port, key picker, ProxyJump, agent forwarding, keep-alive, any extra option) · generate a key (ed25519, ed25519-sk hardware key, ecdsa, rsa 4096) · add a host key (`ssh-keyscan`, fingerprints shown first) · new tunnel |
+| <kbd>e</kbd> · <kbd>C</kbd> · <kbd>n</kbd> | edit a host block in your editor · duplicate it · rename it (ProxyJump lines that hop through it follow); on keys: change the comment · rename (IdentityFile lines follow) |
+| <kbd>T</kbd> · <kbd>R</kbd> | test the login of one host (or a tunnel's port) · test every host at once, in parallel |
+| <kbd>K</kbd> | copy a public key to the host's `authorized_keys` (`ssh-copy-id`, or a portable fallback) |
+| <kbd>P</kbd> · <kbd>x</kbd> | change or remove a key's passphrase · fix permissions (`700`/`600`/`644`; on Windows also NTFS rights with `icacls`) |
+| <kbd>a</kbd> · <kbd>c</kbd> · <kbd>A</kbd> | start an agent / add every key (optional lifetime) · clear the agent · agent autostart in your shell profile, or `AddKeysToAgent yes` |
+| <kbd>H</kbd> | hash `known_hosts` |
+| <kbd>v</kbd> · <kbd>y</kbd> | view (a host's effective settings from `ssh -G`) · copy the `ssh <alias>` command or a public key to the clipboard |
+| <kbd>d</kbd> | remove a host block (and optionally its host key) · move a key pair to `~/.ssh/.trash-<time>/` · remove a known host line · stop and forget a tunnel (all ask first) |
+| <kbd>1</kbd>–<kbd>5</kbd> | jump to a sheet |
+
+**Config edits are safe.** Only the lines of the block you change are
+rewritten: comments, other hosts, odd spacing and Windows line endings stay
+as they were. The result is checked with `ssh -G` before it replaces the
+file, and the old file is kept as `config.bak-<time>` (the newest 10). New
+hosts go above any `Host *` block, because ssh uses the first value it finds.
+
+**Tunnels** run as `ssh -f -N` with a control socket, so they survive the
+tool and Enter stops them cleanly; saved ones (in `tools/ssh/tunnels.conf`,
+git-ignored) can be restarted later. `LocalForward`/`DynamicForward` lines
+in the config show up as tunnels too.
+
+**Login tests never prompt or change anything:** they use `BatchMode`,
+strict host key checking and a time limit, and report "logs in", "key not
+accepted", "host key unknown", "host key changed" or "down".
+
+### `services`: start, stop, enable and inspect system services
+
+```sh
+toolbox services            # open the Services manager
+toolbox services --list     # plain tables: services, failed, timers, boot time
+toolbox services --help     # usage and key map
+```
+
+It also runs on its own: `tools/services/run.sh`. It uses the service
+manager the host actually has: **systemd** (system and `--user` services),
+**OpenRC** (Alpine, Gentoo), **launchd** (macOS) or **Windows services**
+(`sc.exe`); plain SysV `service` is listed read-only. System services need
+`sudo`, used only for the step that needs it; on Windows, changes need Git
+Bash started as administrator (it says so instead of failing halfway).
+
+Four sheets: **services** (failed first, then running; state, start at
+boot, PID, memory, CPU time, restarts, restart policy, unit file and
+drop-ins), **failed** (failed and crash-looping services with their last log
+lines), **timers** (systemd timers and launchd interval jobs: next and last
+run, schedule, what they start) and **boot** (the slowest units from
+`systemd-analyze blame`).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | status plus an actions menu (start, stop, restart, reload, boot on/off, logs, view) · on a timer: run it now · on the boot sheet: the unit's critical chain |
+| <kbd>t</kbd> · <kbd>R</kbd> | start / stop · restart (in the background when no password is needed) |
+| <kbd>b</kbd> | start at boot on / off (Windows: pick automatic, delayed, manual or disabled) |
+| <kbd>L</kbd> | follow the logs (`journalctl -f`, the service's log file, `log stream`, or the Windows event log) |
+| <kbd>v</kbd> · <kbd>D</kbd> | view the unit file and its drop-ins · dependencies, both ways |
+| <kbd>e</kbd> · <kbd>E</kbd> | edit an override that survives package updates (`systemctl edit`, `/etc/conf.d/<name>`, your own plist) · edit the full unit (asks first) |
+| <kbd>M</kbd> · <kbd>c</kbd> | mask / unmask (asks first) · clear a failed state (`reset-failed`, OpenRC `zap`) |
+| <kbd>T</kbd> | verify the unit file (`systemd-analyze verify`, `sh -n`, `plutil -lint`) |
+| <kbd>i</kbd> · <kbd>d</kbd> | new service from a template (command, user, working folder, restart policy, type, environment, wait for the network) · remove a service you created (never one a package installed) |
+| <kbd>S</kbd> | switch between system and user services (systemd, launchd) |
+
+**Safety.** Stopping, masking or disabling a core service (dbus, journald,
+logind, networking, sshd, …) asks first. Over SSH, restarting `sshd` runs
+`sshd -t` first and is refused when the config test fails; stopping or
+masking it asks you to type its name. Template units (`name@.service`)
+appear once, with their running instances; Enter starts a new one.
+
+### `ports`: what is listening, who owns it, and live connections
+
+```sh
+toolbox ports               # open the Ports manager
+toolbox ports --list        # plain tables: listeners, connections, watched ports
+toolbox ports --help        # usage and key map
+```
+
+It also runs on its own: `tools/ports/run.sh`. One call per refresh reads
+the whole socket table: `ss` on Linux (`netstat` on busybox and older
+systems), `lsof` on macOS, and `netstat -ano` plus `tasklist` on Windows
+(which also names the Windows services inside each `svchost`). Without root,
+Linux and macOS only show the owners of your own sockets; `S` rescans
+through `sudo`. The parser lives in `lib/ports.sh`, so the tool needs the
+toolbox folder (a lone copy of `tools/ports` says so and exits).
+
+Three sheets: **listening** (one row per port and owner: bound addresses,
+IPv4/IPv6, process, pid, user, uptime, command line, systemd unit, Docker
+container that published the port, Windows services, clients connected now),
+**connections** (grouped by process and remote address: established,
+close-wait and other states, remote and local ports) and **check** (ports
+you watch: a local port is listening or free; a remote `host:port` is
+probed only when you ask). The list refreshes itself every 5 seconds on
+the first two sheets (`A` changes it).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | listening: what it is plus an actions menu · connections: details with reverse DNS · check: probe it now |
+| <kbd>K</kbd> | kill the owner: TERM first, KILL only if it is still running after 3 s and you say so (Windows: `taskkill`, then `/F`) |
+| <kbd>t</kbd> | stop the owner the proper way: `docker stop` for a published container port, `systemctl stop` for a unit, `brew services stop`, or `sc stop` for a Windows service (pick one when a `svchost` hosts several) |
+| <kbd>v</kbd> | the full process view: command line, status, open network files (`lsof -p`) or `tasklist /V` |
+| <kbd>i</kbd> · <kbd>d</kbd> | watch a port or `host:port` (saved in `tools/ports/watch.conf`) · stop watching it |
+| <kbd>R</kbd> | probe every watched port in parallel (3 s timeout each) |
+| <kbd>f</kbd> | find the next free ports from a number, and offer to watch the first |
+| <kbd>p</kbd> · <kbd>S</kbd> · <kbd>A</kbd> | hide loopback-only rows · rescan as root (every owner) · auto-refresh off / 2 / 5 / 10 s |
+
+**Exposure.** A listener on every interface that is usually local-only
+(databases, Redis, Elasticsearch, RDP, SMB, …) is amber `exposed`; the
+Docker API on 2375, telnet and memcached are coral. **Safety.** pid 0/1/4
+and the toolbox itself are never killed; system processes (sshd, systemd,
+dockerd, svchost, lsass, …) and the SSH server carrying your session need
+their pid typed back.
+
+### `hosts`: the hosts file, entries, groups, profiles and the DNS cache
+
+```sh
+toolbox hosts               # open the Hosts manager
+toolbox hosts --list        # plain tables: entries, groups and runs, problems
+toolbox hosts --help        # usage and key map
+```
+
+It also runs on its own: `tools/hosts/run.sh`. It manages `/etc/hosts`
+(`C:\Windows\System32\drivers\etc\hosts` on Windows; `HOSTS_FILE` picks
+another file) without ever reformatting it: comments, blank lines, odd
+spacing, CRLF line endings and a byte-order mark all come back byte for byte,
+and only the lines you change differ. Writing the system file needs `sudo`
+on Linux and macOS (used only for the final copy, and shown first) and an
+elevated Git Bash on Windows (the tool says so up front instead of failing).
+
+Four sheets: **entries** (one row per host name: address, group, on/off,
+duplicates and conflicts — the same name pointing at two addresses, where the
+first line wins), **groups** (marked blocks you switch on and off at once),
+**profiles** (saved copies of the whole file, such as `dev` and `staging`) and
+**system** (the file, the DNS cache, the default `localhost` entries, and
+every backup).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | edit an entry · expand a folded group · show a group's entries · apply a profile · restore a backup |
+| <kbd>i</kbd> | add an entry (address defaults to `127.0.0.1`; warns when the name already points elsewhere and offers to switch the old line off) · new group |
+| <kbd>e</kbd> · <kbd>E</kbd> | edit the line (address, names, comment) · edit the whole file in your editor (checked before it is written) |
+| <kbd>t</kbd> | switch an entry or a whole group on / off (a disabled line starts with `#~`) |
+| <kbd>d</kbd> | remove a name, a line, a group (keep its entries or delete them), a profile or a backup (asks first) |
+| <kbd>m</kbd> · <kbd>x</kbd> | move an entry into a group (a new name makes one; `-` takes it out) · split a line into one name per line |
+| <kbd>I</kbd> | import a hosts file or block list (file or URL) into a group: replace, append or new, with a preview and a size guard |
+| <kbd>T</kbd> | resolve the name now through the system resolver |
+| <kbd>p</kbd> · <kbd>v</kbd> | save the file as a profile · view the file, or the diff against a profile or backup |
+| <kbd>n</kbd> · <kbd>f</kbd> | rename a group · fold / unfold a big group |
+| <kbd>F</kbd> | flush the DNS cache (`ipconfig /flushdns`, `dscacheutil` + `mDNSResponder`, `resolvectl`, `nscd` or `dnsmasq`) |
+
+**Safety.** Every write backs the file up first (`tools/hosts/backups/`,
+newest 10 kept) and is refused when the file changed since the tool read it.
+Hosts files have no wildcards, so `*.example.com` is refused with that
+explanation. **Big lists.** A group of more than 300 names, or a long run of
+lines pointing at one address (a pasted block list), folds into one row so a
+50,000-line file opens as fast as a short one; <kbd>Enter</kbd> expands it.
+
+### `disk`: where the space went, and getting it back safely
+
+```sh
+toolbox disk                # open the Disk manager
+toolbox disk --list         # plain tables: volumes and the size of every known cache
+toolbox disk --help         # usage and key map
+```
+
+It also runs on its own: `tools/disk/run.sh` (`--list` works even from a copy
+of the folder alone). Five sheets: **volumes** (size, used, free, a usage
+meter, filesystem type, mount options and, on Linux, inode use), **explore**
+(the folder you are in, biggest first; folders are measured in the
+background a few at a time and fill in as they finish, and a folder you
+already measured opens instantly), **caches** (the caches of npm, Yarn,
+pnpm, Bun, pip, uv, Poetry, Cargo, Go, Gradle, Maven, Composer, NuGet, Deno,
+Playwright, Hugging Face, VS Code, Chrome, Edge, Firefox, Homebrew, Xcode,
+Android, apt, dnf, apk, pacman, the systemd journal, Docker's build cache,
+the trash and old temp files, whichever exist here), **large** (the biggest
+files over a size you choose) and **dupes** (identical files: same size,
+then the same checksum; hard links are not counted as waste).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | explore a volume · open a folder · view a file · clean a cache · list a duplicate group |
+| <kbd>Backspace</kbd> · <kbd>J</kbd> | up one folder (the folder you came from stays selected) · jump to any path (`~`, relative, or a Windows `C:\` path) |
+| <kbd>d</kbd> | delete: the trash first (`gio`, `trash-put`, macOS `trash` / Finder, the Windows Recycle Bin), or permanently (more than 1 GB, or a folder not measured yet, needs `yes` typed); on DUPES, keep one copy and remove the others |
+| <kbd>c</kbd> | clean a cache with its own tool (`npm cache clean --force`, `go clean -cache`, `brew cleanup`, `apt-get clean`, `docker builder prune`, `journalctl --vacuum-time`…), or by emptying its folder when that tool is missing; the freed size is reported |
+| <kbd>x</kbd> · <kbd>X</kbd> | exclude a folder from listings and searches (saved in `excludes.conf`) · show excluded rows again |
+| <kbd>S</kbd> · <kbd>R</kbd> | minimum size for LARGE / DUPES · measure or search again |
+| <kbd>O</kbd> · <kbd>v</kbd> | open the folder in Explorer / Finder / your file manager · view a file (its start, with control characters shown) or a folder listing |
+| <kbd>p</kbd> | show system filesystems too (tmpfs, snaps, macOS system volumes) |
+
+LARGE and DUPES search the folder that is open on EXPLORE (the header says
+which). **Safety.** `d` never removes `/`, a drive or mount point, your home
+folder or anything above it, your main folders (Documents, Downloads, …),
+`~/.ssh`, system folders (`/usr`, `/etc`, `C:\Windows`, `Program Files`, …)
+or this toolbox. A cache is only emptied when it is at least two levels
+inside your home folder (never `~/.cache` itself) or a system cache under
+`/var/cache`. Before a duplicate is removed it is compared byte by byte with
+the copy you keep. Add your own caches in `tools/disk/caches.local.conf`, one
+line each in the format documented above the table in `run.sh`.
+
+### `cron`: scheduled jobs on every system
+
+```sh
+toolbox cron                # open the Cron manager
+toolbox cron --list         # plain tables: your crontab, system jobs, timers, Task Scheduler
+toolbox cron --help         # usage and key map
+```
+
+It also runs on its own: `tools/cron/run.sh` (`--list` works even from a copy
+of the folder alone). Four sheets: **crontab** (your jobs, with the schedule
+in words, the next three runs and what each line is waiting for: paused,
+invalid, or a warning), **system** (`/etc/crontab`, `/etc/cron.d` and the
+`cron.hourly/daily/weekly/monthly` scripts), **timers** (systemd timers,
+system and user, including disabled ones; launchd agents on macOS) and
+**windows** (Task Scheduler; your tasks, `p` adds the Windows system ones).
+On Windows it opens on the Task Scheduler sheet.
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>e</kbd> | edit a job (schedule presets or any expression, the next runs shown before saving) · edit a system file, a timer unit or a task's command and start time |
+| <kbd>i</kbd> | new job: every N minutes, hourly, daily, weekdays, weekly, monthly, at boot, or any cron expression; optional working folder and log file; a new `cron.d` file, systemd timer (OnCalendar checked by `systemd-analyze`) or Task Scheduler task (a program, or a bash command through Git Bash) |
+| <kbd>E</kbd> | edit the whole crontab in your editor; every line is checked before it is installed |
+| <kbd>t</kbd> | pause / resume a job (a `#~ ` marker, so it comes back exactly as it was) · a run-parts script's execute bit · a timer on/off · a task enabled/disabled |
+| <kbd>x</kbd> | run it now; crontab jobs can run with cron's own environment (`env -i`, the crontab's `PATH`/`SHELL`, `%` as stdin) to find "works in my shell, not in cron" problems |
+| <kbd>d</kbd> · <kbd>C</kbd> | remove (with the comment above it, if you like) · duplicate a job, paused by default |
+| <kbd>L</kbd> · <kbd>v</kbd> | follow the job's log file, or cron's own log / the timer's journal · view the line, the next 10 runs, its environment and checks |
+| <kbd>N</kbd> | next-run calculator: type any cron expression and see it in words with its next 10 runs |
+| <kbd>U</kbd> | restore a crontab backup (shows the diff first) |
+
+**Checks on every job:** an unescaped `%` (cron cuts the command there), a
+program that is not on cron's minimal `PATH`, a missing or non-executable
+script, day-of-month and weekday both set (cron then runs on *either*),
+`cron.d` files cron ignores (a dot in the name, no final newline), and
+whether the cron daemon is running at all. **Safety:** every crontab and
+system-file write is backed up first (newest 10 kept, in
+`~/.local/state/cli-toolbox-cron`), and a write is refused if the crontab
+changed since it was read. Package-owned timers and run-parts scripts are
+switched off rather than deleted; Windows system tasks are never deleted
+here. Windows asks for the account password when a task is changed;
+"Interactive only" tasks are changed without one.
 
 ### Add your own
 
@@ -481,6 +753,9 @@ cli.sh               entry point: picker, table, dispatch, install, update
 bootstrap.sh         one-command installer (fetch, then cli.sh install)
 check-theme.sh       guard: no tool may redefine a shared UI function
 lib/tui.sh           shared TUI runtime: palette, helpers, keys, terminal
+lib/ports.sh         shared socket-table parser (ports tool)
+lib/net.sh           shared DNS-flush, resolver and elevation helpers (hosts tool)
+lib/sched.sh         shared tagged crontab line / Task Scheduler job helpers (ssl, cron)
 tools/<name>/        one folder per tool: tool.conf, entry script, its config
 settings.conf        your UI preferences (git-ignored, created on first change)
 .github/             issue templates and the release workflow

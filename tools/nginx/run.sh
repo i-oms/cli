@@ -110,38 +110,8 @@ LIST_BOTTOM=21
 # System installs (/etc/nginx, /var/log/nginx, the service) need root.
 # SUDO is "sudo" only when we are not root and sudo exists; on Windows and
 # for Homebrew everything belongs to the user.
-SUDO=""
-pick_sudo() {
-	SUDO=""
-	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
-	((${EUID:-0} == 0)) && return 0
-	command -v sudo >/dev/null 2>&1 && SUDO=sudo
-	return 0
-}
-
-as_root() { # cmd... : through sudo when that is needed and possible
-	if [[ -n $SUDO ]]; then sudo "$@"; else "$@"; fi
-}
-
-writable() { # path : 0 when we may change it (or create it in its folder)
-	[[ -e $1 ]] && {
-		[[ -w $1 ]]
-		return
-	}
-	[[ -w ${1%/*} ]]
-}
-
-w_root() { # target cmd... : as root only when target is not writable
-	local t=$1
-	shift
-	if writable "$t"; then "$@"; else as_root "$@"; fi
-}
-
-r_root() { # file cmd... : as root only when file is not readable
-	local t=$1
-	shift
-	if [[ -r $t ]]; then "$@"; else as_root "$@"; fi
-}
+# pick_sudo, as_root, writable, w_root and r_root come from lib/tui.sh
+# ("Privilege helpers").
 
 svc_needs_root() { # 0 when service commands need root (so they run in the open)
 	[[ -n $SUDO ]] || return 1
@@ -1163,13 +1133,6 @@ applied_close() { # prefix
 	esac
 }
 
-pick_editor() { # -> ED
-	ED=${VISUAL:-${EDITOR:-}}
-	[[ -n $ED ]] && return 0
-	for ED in nano vim vi; do command -v "$ED" >/dev/null 2>&1 && return 0; done
-	ED=vi
-}
-
 sel_file() { # -> SF, the file behind the selection; 1 when none
 	sel_gi || return 1
 	case $SHEET in
@@ -1178,40 +1141,6 @@ sel_file() { # -> SF, the file behind the selection; 1 when none
 	2) SF=${G_PATH[$GI]} ;;
 	*) return 1 ;;
 	esac
-}
-
-edit_file() { # file : open it in the editor -> 0 changed, 1 unchanged, 2 could not open
-	local f=$1 before="" after="" t
-	# A symlinked site is edited at its target (sudo -e refuses symlinks).
-	if [[ -L $f ]]; then
-		t=$(readlink "$f" 2>/dev/null)
-		[[ $t == /* ]] || t="${f%/*}/$t"
-		f=$t
-	fi
-	pick_editor
-	[[ -r $f ]] && before=$(cksum <"$f" 2>/dev/null)
-	if writable "$f"; then
-		printf '  %s$ %s %s%s
-' "$DI" "$ED" "$f" "$R"
-		# The editor may carry flags ("code --wait"), so it is split on spaces.
-		# shellcheck disable=SC2086
-		$ED "$f"
-	elif [[ -n $SUDO ]]; then
-		printf '  %s$ sudo -e %s%s
-' "$DI" "$f" "$R"
-		SUDO_EDITOR=$ED sudo -e "$f"
-	else
-		printf '  %s%s is not writable and sudo is missing.%s
-' "$RE" "$f" "$R"
-		return 2
-	fi
-	if [[ -r $f ]]; then
-		after=$(cksum <"$f" 2>/dev/null)
-	elif [[ -n $SUDO ]]; then
-		after=changed # unreadable without sudo: assume it changed and test
-	fi
-	[[ -n $before && $before == "$after" ]] && return 1
-	return 0
 }
 
 do_edit() { # e / Enter on sites and config

@@ -927,8 +927,93 @@ host_keys() { # -> HK (colored) / HKP (plain): the footer's leave keys
 }
 
 # ============================================================================
+#  Privilege helpers — root for the one step that needs it (sheet tools)
+# ============================================================================
+# SUDO is "sudo" only when we are not root, not on Windows (Git Bash runs as
+# the user; Windows 11's own sudo.exe is not this) and sudo exists. A tool
+# calls pick_sudo once in main; until then SUDO is empty (nothing elevates).
+# These run only on action paths: never from --list or another path that
+# must work without this library.
+SUDO=""
+pick_sudo() {
+	SUDO=""
+	on_windows && return 0
+	((${EUID:-0} == 0)) && return 0
+	command -v sudo >/dev/null 2>&1 && SUDO=sudo
+	return 0
+}
+
+needs_sudo() { [[ -n $SUDO ]]; }
+
+as_root() { # cmd... : through sudo when that is needed and possible
+	if [[ -n $SUDO ]]; then sudo "$@"; else "$@"; fi
+}
+
+writable() { # path : 0 when we may change it (or create it in its folder)
+	[[ -e $1 || -L $1 ]] && {
+		[[ -w $1 ]]
+		return
+	}
+	[[ -w ${1%/*} ]]
+}
+
+w_root() { # target cmd... : as root only when target is not writable
+	local t=$1
+	shift
+	if writable "$t"; then "$@"; else as_root "$@"; fi
+}
+
+r_root() { # file cmd... : as root only when file is not readable
+	local t=$1
+	shift
+	if [[ -r $t ]]; then "$@"; else as_root "$@"; fi
+}
+
+pick_editor() { # -> ED, the user's editor ($VISUAL, $EDITOR, nano, vim, vi)
+	ED=${VISUAL:-${EDITOR:-}}
+	[[ -n $ED ]] && return 0
+	for ED in nano vim vi; do command -v "$ED" >/dev/null 2>&1 && return 0; done
+	ED=vi
+}
+
+edit_file() { # file : open it in the editor (sudo -e when not writable)
+	# -> 0 changed, 1 unchanged, 2 could not open. Used by nginx and services.
+	local f=$1 before="" after="" t
+	# A symlinked site is edited at its target (sudo -e refuses symlinks).
+	if [[ -L $f ]]; then
+		t=$(readlink "$f" 2>/dev/null)
+		[[ $t == /* ]] || t="${f%/*}/$t"
+		f=$t
+	fi
+	pick_editor
+	[[ -r $f ]] && before=$(cksum <"$f" 2>/dev/null)
+	if writable "$f"; then
+		printf '  %s$ %s %s%s
+' "$DI" "$ED" "$f" "$R"
+		# The editor may carry flags ("code --wait"), so it is split on spaces.
+		# shellcheck disable=SC2086
+		$ED "$f"
+	elif [[ -n $SUDO ]]; then
+		printf '  %s$ sudo -e %s%s
+' "$DI" "$f" "$R"
+		SUDO_EDITOR=$ED sudo -e "$f"
+	else
+		printf '  %s%s is not writable and sudo is missing.%s
+' "$RE" "$f" "$R"
+		return 2
+	fi
+	if [[ -r $f ]]; then
+		after=$(cksum <"$f" 2>/dev/null)
+	elif [[ -n $SUDO ]]; then
+		after=changed # unreadable without sudo: assume it changed and test
+	fi
+	[[ -n $before && $before == "$after" ]] && return 1
+	return 0
+}
+
+# ============================================================================
 #  Sheet layer (DESIGN.md §5 "Sheet tools") — the multi-sheet list + detail
-#  frame shared by the docker, nginx and ssl tools
+#  frame shared by the docker, nginx, ssl and ssh tools
 # ============================================================================
 # A sheet tool shows numbered sheets (tabs), a list on the left and a detail
 # pane on the right, and leaves the TUI for anything interactive. Everything
@@ -991,6 +1076,18 @@ kb_human() { # KB -> KBH, e.g. 1.4M ("-" for a negative value)
 	else
 		KBH="$((kb / 1048576)).$(((kb % 1048576) * 10 / 1048576))G"
 	fi
+}
+
+meter_to() { # var width pct : a usage bar (DESIGN.md §5 "Meter"), colored by level
+	local _w=$2 _p=$3 _f _i _c _a="" _b=""
+	((_p < 0)) && _p=0
+	((_p > 100)) && _p=100
+	_f=$(((_p * _w + 50) / 100))
+	((_p > 0 && _f == 0)) && _f=1
+	for ((_i = 0; _i < _f; _i++)); do _a+="█"; done
+	for ((_i = _f; _i < _w; _i++)); do _b+="░"; done
+	if ((_p >= 90)); then _c=$RE; elif ((_p >= 75)); then _c=$YE; else _c=$GR; fi
+	printf -v "$1" '%s%s%s%s%s%s' "$_c" "$_a" "$R" "$DI" "$_b" "$R"
 }
 
 sel_gi() { # -> GI, the selected item's index in its sheet's arrays; 1 when none
@@ -1256,7 +1353,8 @@ sheet_status() { # width -> ST_C / ST_P
 		ST_P="  ✔ ${NMARK} marked  ·  Space toggle  a all/none  ${MARK_ACT}"
 	else
 		sheet_legend
-		if ((w >= 106)); then
+		# The mouse hint only when it fits next to the legend (49 cells).
+		if ((w >= 106 && ${#ST_P} + 49 < w)); then
 			ST_C+="${DI}  ·  click a row to select, click again for Enter${R}"
 			ST_P+="  ·  click a row to select, click again for Enter"
 		fi
@@ -1589,16 +1687,46 @@ sheet_ev() {
 	return 0
 }
 
+# Idle ticks (auto-refresh). A tool that sets IDLE_EVERY=1 gets EV=TICK about
+# once a second while idle and its optional hook `sheet_idle` is called; it
+# returns 0 when it changed something (e.g. started a rescan) and the frame is
+# redrawn, 1 to leave the screen alone. 0 (the default) keeps the plain idle
+# read, so tools without auto-refresh behave exactly as before. In tick mode a
+# closed stdin also reads as TICK, but it returns at once: several instant
+# ticks in a row end the loop like EOF does.
+IDLE_EVERY=0
+
 sheet_loop() { # the main loop: collect jobs, draw, read one event, act
+	local draw=1 t0 fast=0
 	while :; do
-		job_collect
-		render
-		if bg_busy; then EV_TICK=$TICK_TMO; else EV_TICK=0; fi
+		job_collect && draw=1
+		((draw)) && render
+		draw=1
+		if bg_busy; then
+			EV_TICK=$TICK_TMO
+		elif ((IDLE_EVERY > 0)); then
+			EV_TICK=$IDLE_EVERY
+		else
+			EV_TICK=0
+		fi
+		t0=$SECONDS
 		read_ev || break
 		if [[ $EV == TICK ]]; then
-			spin_next
+			if bg_busy; then
+				spin_next
+			else
+				if ((SECONDS == t0)); then
+					fast=$((fast + 1))
+					((fast > 3)) && break
+				else
+					fast=0
+				fi
+				draw=0
+				declare -F sheet_idle >/dev/null && sheet_idle && draw=1
+			fi
 			continue
 		fi
+		fast=0
 		TOAST_ACK=$TOAST # a key press has seen the current toast
 		handle_ev || break
 	done

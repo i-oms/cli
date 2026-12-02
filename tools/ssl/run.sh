@@ -41,6 +41,10 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
 
 TOOLBOX_VERSION=dev
+# Scheduler helpers for the auto-renew job (lib/sched.sh, no UI, no tui.sh).
+SC_LIB="${SCRIPT_DIR}/../../lib/sched.sh"
+# shellcheck source=../../lib/sched.sh
+[[ -r $SC_LIB ]] && . "$SC_LIB"
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 
 # --- openssl access ---------------------------------------------------------
@@ -54,8 +58,8 @@ in_dir() { # dir cmd... : run cmd inside dir (bare output names stay portable)
 	shift
 	(cd -- "$d" && "$@")
 }
-needs_sudo() { ((EUID != 0)) && command -v sudo >/dev/null 2>&1; }
-as_root() { if needs_sudo; then sudo "$@"; else "$@"; fi; }
+# needs_sudo / as_root come from lib/tui.sh ("Privilege helpers"); main
+# calls pick_sudo. Nothing on the --list / --renew-due paths elevates.
 
 # --- State ------------------------------------------------------------------
 SHEETS=4 # 0 files  1 hosts  2 certbot  3 tools
@@ -1531,66 +1535,37 @@ renew_due() { # [certs dir] : re-issue the listed certificates that are due; 1 o
 	return "$rc"
 }
 
-sq() { # text -> SQ, single-quoted for sh (crontab lines)
-	SQ="'${1//\'/\'\\\'\'}'"
-}
-
+# The daily job itself (crontab line or Task Scheduler task, tagged $AR_TASK)
+# is lib/sched.sh's, shared with the cron and backup tools. It is a data
+# library that needs no lib/tui.sh; without it (a lone copy of this folder)
+# the job shows as "na" and cannot be installed.
 job_state() { # -> JOBST: on | off | na
-	if is_win; then
-		command -v schtasks.exe >/dev/null 2>&1 || {
-			JOBST=na
-			return 0
-		}
-		if MSYS_NO_PATHCONV=1 schtasks.exe /Query /TN "$AR_TASK" >/dev/null 2>&1; then JOBST=on; else JOBST=off; fi
-		return 0
-	fi
-	command -v crontab >/dev/null 2>&1 || {
+	if ! declare -F sc_state >/dev/null; then
 		JOBST=na
 		return 0
-	}
-	case $(crontab -l 2>/dev/null) in *"$AR_MARK"*) JOBST=on ;; *) JOBST=off ;; esac
+	fi
+	sc_state "$AR_TASK"
+	JOBST=$SC_ST
 	return 0
 }
 
 job_install() { # the daily job that runs --renew-due (03:17 local time)
-	if is_win; then
-		local root bw sw cw
-		root=$(cygpath -m / 2>/dev/null)
-		bw="${root%/}/bin/bash.exe"
-		[[ -f $bw ]] || bw=$BASH
-		bw=$(cygpath -w "$bw")
-		sw=$(cygpath -m "$SCRIPT_DIR/run.sh")
-		cw=$(cygpath -m "$CERTS_DIR")
-		MSYS_NO_PATHCONV=1 schtasks.exe /Create /F /SC DAILY /ST 03:17 /TN "$AR_TASK" \
-			/TR "\"$bw\" \"$sw\" --renew-due \"$cw\""
-		return
-	fi
-	local b cur line s c
-	b=$(command -v bash)
-	sq "$b"
-	b=$SQ
-	sq "$SCRIPT_DIR/run.sh"
-	s=$SQ
-	sq "$CERTS_DIR"
-	c=$SQ
-	line="17 3 * * * $b $s --renew-due $c >/dev/null 2>&1 $AR_MARK"
-	cur=$(crontab -l 2>/dev/null | grep -v -F "$AR_MARK")
-	{
-		[[ -n $cur ]] && printf '%s\n' "$cur"
-		printf '%s\n' "$line"
-	} | crontab -
+	declare -F sc_daily >/dev/null || return 1
+	sc_daily "$AR_TASK" 03 17 "$SCRIPT_DIR/run.sh" --renew-due "$CERTS_DIR"
 }
 
 job_remove() {
-	if is_win; then
-		MSYS_NO_PATHCONV=1 schtasks.exe /Delete /F /TN "$AR_TASK"
-		return
-	fi
-	crontab -l 2>/dev/null | grep -v -F "$AR_MARK" | crontab -
+	declare -F sc_remove >/dev/null || return 1
+	sc_remove "$AR_TASK"
 }
 
 job_where() { # -> JW, where the daily job lives, in words
-	if is_win; then JW="Task Scheduler task $AR_TASK"; else JW="your crontab (line marked $AR_MARK)"; fi
+	if declare -F sc_where >/dev/null; then
+		sc_where "$AR_TASK"
+		JW=$SC_WHERE
+	else
+		JW="(scheduler helpers missing: lib/sched.sh)"
+	fi
 }
 
 iso_days() { # 2027-01-02 -> CIV ; 1 when not a date
@@ -2339,6 +2314,7 @@ main() {
 	make_blanks
 	refresh_size
 	detect_os
+	pick_sudo
 
 	init_term
 	refresh_size

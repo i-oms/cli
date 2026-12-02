@@ -212,7 +212,10 @@ tool's drawing number (`DWG AGT-001`, from `TUI_DWG` via `dwg_tag`: dim `DWG`,
 accent number), then OS and shell. Second line (full layout only) is the tool's
 one-line purpose and toolchain versions. Compact layout shows OS only. Each tool
 picks a unique `XXX-nnn` drawing number: agents `AGT-001`, docker `DKR-002`, nginx
-`NGX-003`, ssl `SSL-004`, toolbox `TBX-000`.
+`NGX-003`, ssl `SSL-004`, ssh `SSH-005`, services `SVC-006`, ports
+`PRT-007`, hosts `HST-008`, disk `DSK-009`, cron `CRN-010`, toolbox
+`TBX-000`. Queued tools have theirs reserved in `PLAN.md` (firewall
+`FWL-011` … users `USR-018`).
 
 **Tabs** — numbered like drawing sheets: `01 ALL n`, `02 FREE n`,
 `03 PAID n`, `04 INSTALLED n`; 2-cell start margin, 1-space gaps; active uses
@@ -271,6 +274,27 @@ field, never a stale number or `-`. Keys keep working while the job runs; an
 action that needs the pending data says so in a yellow toast instead of
 blocking.
 
+**Live refresh** — a sheet whose data changes on its own (sockets,
+processes) may refresh itself: the tool sets `IDLE_EVERY=1` and an
+optional `sheet_idle` hook, and `sheet_loop` calls it about once a second
+while idle. The rescan is the same background job with the short label
+`live` (`⠋ live` in the status line), the selection stays on the same item
+(by identity, not by row number), and the header says how often
+(`auto 5s`, or `off`). The interval is cycled with `A` (off / 2 / 5 /
+10 s). Live refresh never contacts another host on its own: network probes
+run only when the user asks. Tools without it leave `IDLE_EVERY=0` and keep
+the plain idle read. The footer's mouse hint is only appended when it fits
+next to the legend.
+
+**Meter** — a usage bar for "how full" values (a disk, a quota):
+`meter_to var width pct` in `lib/tui.sh` draws `width` cells of `█` for the
+used part and `░` for the rest, colored by level: mint below 75 %, amber from
+75 %, coral from 90 %, the rest dim. The glyphs are single-cell but
+multi-byte, so a meter is never passed through a `printf` field width; it is
+built cell by cell and placed after a padded label (`det_field`-style rows
+add it as the value). It always comes with the number next to it
+(`████░░░░ 52 %`); color alone never carries the value.
+
 **Search** — activated with `/`; while active the prompt owns the whole tab
 row: `  / query▏`. Typing filters live; `Enter` keeps the filter, `Esc` clears
 it. If the query is too long, keep its tail and prefix `…`; the cursor is
@@ -278,7 +302,7 @@ always visible. Zero results: empty state with the quoted query and an
 instruction to press `Esc`.
 
 **Sheet tools** — a tool with several numbered sheets, a list and a detail
-pane (docker, nginx, ssl) does not draw its own frame: the sheet layer in
+pane (docker, nginx, ssl, ssh, services) does not draw its own frame: the sheet layer in
 `lib/tui.sh` (`sheet_render`, `sheet_render_compact`, `sheet_tabs`,
 `sheet_row`, `sheet_keys_fit`, `sheet_status`, `sheet_mouse`, `sheet_ev`,
 `sheet_loop`) draws everything in this section from the tool's data and a
@@ -336,6 +360,64 @@ line with aligned descriptions; closes with `?` or `Esc`.
   The ssl tool keeps `i` new, `d` remove (delete / unwatch / certbot delete),
   `v` verify, and adds `R` renew / re-issue, `A` auto-renew on/off, `T`
   certbot dry run and `e` export PFX (`e` is per-tool: docker shell, nginx edit), `1`–`4` sheets.
+  The ssh tool keeps `i` new (host / key / host key / tunnel), `e` edit (a
+  host block; a key's comment), `d` remove, `v` view, `c` clear (the agent),
+  `n` rename and `C` duplicate (as in nginx), and adds `T` test a login, `R`
+  test every host, `K` copy a key to the host, `P` passphrase, `x` fix
+  permissions, `a` start the agent / add all keys, `A` agent autostart,
+  `H` hash `known_hosts`, `y` copy to the clipboard ("yank"), `1`–`5` sheets.
+  The services tool keeps `t` = start/stop (as docker and nginx), `R`
+  restart, `L` follow logs, `v` view the unit, `e` edit (an override, never
+  the vendor file), `i` new from a template, `d` remove (own units only),
+  `c` clear (the failed state), `D` dependencies and `T` test (verify the
+  unit file), and adds `b` start at boot on/off, `M` mask, `E` edit the
+  full unit and `S` system/user scope (`u` stays "uninstall"), `1`–`4`
+  sheets. Boot times use the state dots by threshold: mint under 5 s,
+  amber under 30 s, coral slower.
+  The ports tool keeps `K` kill (as docker), `t` stop (the owner, through
+  its unit / container / service — the same "on/off" key), `v` view (the
+  process), `i` add and `d` remove (a watched port), `R` the capital "do it
+  for all" (probe every watched port), `S` scope-like switch (the scan as
+  root, as services' system/user) and `A` auto (as ssl's auto-renew: here
+  auto-refresh), and adds `f` find a free port and `p` hide loopback,
+  `1`–`3` sheets. Listener dots: mint listening, amber `exposed` (a
+  usually-local service on every interface), coral for services that must
+  never be public (Docker API 2375, telnet, memcached); connections: amber
+  for close-wait and half-open states.
+  The hosts tool keeps `i` add, `e` edit (`E` the whole file, the capital
+  "bigger" variant), `t` on/off (an entry or a whole group), `d` remove,
+  `v` view (or the diff against a profile / backup), `n` rename (a group),
+  `p` save (a profile, as in "snapshot"), `I` import (as nginx's), `T`
+  test (resolve the name) and `F` flush (the DNS cache), and adds `m` move
+  to a group, `x` split a line and `f` fold / unfold a big group, `1`–`4`
+  sheets. `g`, `l` and `b` keep their shared meanings (first row,
+  navigation, back to the toolbox), which is why "group" is `m` and
+  restoring a backup is `Enter` on its row. Entry dots: mint on, dim off,
+  amber duplicate or invalid name, coral conflict (the same name pointing
+  at two addresses) and problem lines; a big group or a long same-address
+  run folds into one `[+] name` row (ASCII, so it pads like any name).
+  The disk tool keeps `d` delete (trash first; on DUPES "keep one copy"),
+  `c` clean (a cache, with its own tool), `v` view, `x` exclude (`X` shows
+  excluded rows), `p` show every filesystem, `S` the size threshold, `R`
+  measure / search again and `O` open in the file manager, `1`–`5` sheets.
+  `o` stays the Enter alias and `u` "uninstall", so "go to a path" is `J`
+  (jump) and "up one folder" is `Backspace` (or `Enter` on the `..` row).
+  Dots: volumes mint / amber from 85 % / coral from 95 %; explore folders
+  mint, files dim, amber when part of a folder could not be read; caches
+  and files amber from 1 GB. Volumes and shares use the Meter (§5).
+  The cron tool keeps `i` new, `e` edit (Enter on a crontab job), `t`
+  pause/resume (a crontab job keeps its text behind a `#~ ` marker; a
+  run-parts script its execute bit; a timer or task on/off), `d` remove,
+  `v` view, `L` log, `C` duplicate, `p` show Windows system tasks, and adds
+  `E` edit the whole crontab, `x` run now, `N` the next-run calculator and
+  `U` restore a backup, `1`–`4` sheets. `c` stays "clean" (unused here) and
+  `u` "uninstall", hence `U`. The list's status column is the next run in
+  the shortest form that is still exact: `14:05` today, `Thu 03:17` this
+  week, `31 Dec` later, else `paused` / `invalid` / `at boot`; the narrow
+  column is the interval (`15m`, `1d`, `1w`, `1mo`, `boot`). Dots: mint
+  active, amber "check" (a warning about the job), dim paused, coral broken
+  (invalid line, missing program, failed timer); Task Scheduler amber when
+  the last run failed.
 - **Marks (multi-select).** `Space` marks the selected row and moves down,
   `a` marks every shown row (or clears when all are marked), `Esc` on the
   bare list drops the marks. A marked row shows an accent `✔` in the cell
