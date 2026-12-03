@@ -39,11 +39,14 @@ TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 
 # --- Docker access ----------------------------------------------------------
-# Git Bash rewrites arguments that look like POSIX paths (/bin/sh becomes
-# C:/Program Files/Git/usr/bin/sh) before docker.exe sees them. Container
-# paths and commands must reach the engine untouched; elsewhere the two
-# variables mean nothing.
-dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
+# dk / dk_tty (docker with Git Bash's path conversion off; winpty under
+# mintty) live in lib/docker.sh, shared with the db tool. A lone copy of this
+# folder has no lib/: --list then gets the one-line dk below (dk_tty is only
+# used by the TUI, which needs the toolbox anyway).
+DK_LIB="${SCRIPT_DIR}/../../lib/docker.sh"
+# shellcheck source=../../lib/docker.sh
+[[ -r $DK_LIB ]] && . "$DK_LIB"
+[[ -n ${_DK_LIB_LOADED:-} ]] || dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
 
 # Compose: the v2 plugin (`docker compose`), or the standalone docker-compose.
 COMPOSE_CMD=""
@@ -53,20 +56,6 @@ dkc() {
 		MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker-compose "$@"
 	else
 		dk compose "$@"
-	fi
-}
-
-# `docker exec -it` / `run -it` need a real console. mintty (the default Git
-# Bash window) is not one to docker.exe, and winpty bridges it.
-needs_winpty() {
-	[[ -n ${_TUI_LIB_LOADED:-} ]] && on_windows && [[ ${TERM_PROGRAM:-} == mintty ]] &&
-		command -v winpty >/dev/null 2>&1
-}
-dk_tty() {
-	if needs_winpty; then
-		MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' winpty docker "$@"
-	else
-		dk "$@"
 	fi
 }
 

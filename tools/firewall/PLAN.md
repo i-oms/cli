@@ -103,6 +103,15 @@ timer, SSH session, 608-rule list), 0 failures. Live: ufw 0.36 (Debian 12)
 real firewall read only, 14 recorded change commands). Details: AGENTS.md
 §5k.
 
+**Shared-helper extraction (2026-12-03, root PLAN Task 2, group A).** The
+MSYS-off wrapper `wcmd` is now `lib/net.sh`'s `nt_nopc` (every call and the
+`cmd_label` case renamed). A lone copy keeps reading the Windows firewall:
+`run.sh` defines the same one-liner `[[`-guarded when `lib/net.sh` is
+missing. Verified: frames 4,440 (reduced sizes) byte-identical before and
+after; `--list` rc 0 in the repo and from a lone copy; the Windows recording
+suite (`lt_win.sh`) 19/19 before and after, with the same recorded `netsh`
+commands (only the timestamped backup file names differ).
+
 ## Known limitations
 
 - Not verified: a real macOS (application firewall and pf by fixtures

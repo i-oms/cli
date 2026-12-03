@@ -12,7 +12,6 @@ keys) is AGENTS.md §5l once `HANDOFF.md` is merged.
 | `run.sh` | The TUI (`./cli.sh proc`), `--list`, `--help` |
 | `tool.conf` | name=Processes, desc=Processes, CPU and memory, trees, signals and priorities |
 | `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `HANDOFF.md` | Doc text for the coordinator to merge into the shared docs (then deleted) |
 | `PLAN.md` | This file |
 
 ---
@@ -21,7 +20,7 @@ keys) is AGENTS.md §5l once `HANDOFF.md` is merged.
 
 | # | Task | Status |
 | --- | --- | --- |
-| — | No outstanding tasks (merging `HANDOFF.md` into the shared docs is the coordinator's step) | — |
+| — | No outstanding tasks | — |
 
 ## Decisions (2026-12-03)
 
@@ -104,6 +103,25 @@ process table (441 processes) and 588 on the macOS fixture (widths 40, 64,
 (only processes the test started; none left running). macOS: `PR_AWK_BSD`
 on a recorded-format fixture (cores, memory, swap, load, uptime, states,
 `ucomm` with spaces) — it found a greedy `kern.boottime` match, fixed.
+
+**Task 2 — shared helpers (2026-12-03, root PLAN.md Task 2, group B).**
+Moved out of this tool: the process-ending helpers to `lib/procs.sh`
+(shared with the ports tool: `pk_alive_many`, `pk_wait_gone`, `pk_signal_argv`,
+`pk_sys_pid`, `pk_critical` with one `PK_CRITICAL` list, `pk_typed`, and
+the TERM → 3 s → offer KILL → 3 s escalation `pk_escalate`; the tool sets
+`PK_WIN_FN=pr_wbk` and keeps its own guard order, messages, sudo choice and
+toasts); the detail rows `pr_long`, `pr_spark_row`, `pr_meter_row` became `det_long`, `det_spark_row`, `det_meter_row` in `lib/tui.sh`. Verified: `bash -n`, `check-theme`, portability/CRLF greps
+clean; `--help` 16 lines; `--list` rc 0 (also from a lone copy, no ports column); frames before vs after
+on a snapshot copy byte-identical — docker 597, nginx 7,788, proc 4,620,
+ports 10,424 (`lib/tui.sh` changed); live: ports 48/48 (alpine, as a sudo
+user), proc 36/36 alpine and 36/36 debian+procps as root (containers need
+`--cap-add SYS_NICE` for the negative renice checks), Windows proc 10/10 and
+ports 13/13 (only processes the tests started). Intended differences: the
+"Still running after 3 s" line now lists the pids in both tools; on Windows a
+refused graceful `taskkill` skips the 3 s wait in proc too (ports already
+did); ports' typed-pid list grew to the shared `PK_CRITICAL` (adds e.g.
+`explorer.exe`, `dbus-daemon`, `kernel_task`), proc's gained
+`com.docker.backend.exe`.
 
 ## Known limitations
 

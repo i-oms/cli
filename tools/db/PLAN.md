@@ -106,6 +106,22 @@ mariadb tables and `mariadb-dump` with the session password, redis keys and
 `--rdb`, new/duplicate/bad connection, sqlite probe, exact rows, DDL,
 integrity check, `.backup`, drop table, remove connection (comments kept).
 
+**Shared-helper extraction (2026-12-03, root PLAN Task 2, group C).**
+`db_dk` / `db_dk_tty` / `db_needs_winpty` / `db_on_win` are gone: the tool
+uses `dk` / `dk_tty` from `lib/docker.sh` (shared with docker), and
+`db_tmo` became `ut_tmo` in `lib/util.sh` (shared with net). A lone copy
+gets one-line fallbacks: `dk` as in the library, and `ut_tmo` without a
+watchdog. Not moved: `db_human`, `db_dur`, `db_count` — no second tool
+uses those formats today (net's `nk_bytes` prints "1.4 GB", lib's
+`kb_human` takes KB), so moving them would only add lone-copy fallbacks.
+Results: frames byte-identical (1,200, `frames_small.sh`); live through
+`docker exec` against throwaway `cli-t2c-*` postgres 16 / redis 7: 15/15
+(scan finds both, probe, databases, tables, create/drop typed, session
+cancel, plain dump, redis keyspace, RDB dump through the raw pipe,
+`ut_tmo` cuts a 30 s query at `DB_TMO=4` with 124 and returns at once on
+a fast one) + 3/3 `dk_tty`/`dk` checks with a fake docker/winpty;
+`--help` 16 lines; `--list` rc 0 here and from a lone copy.
+
 ## Known limitations
 
 - Not verified: macOS (BSD userland, bash 3.2 read only), a real TTY (mouse,

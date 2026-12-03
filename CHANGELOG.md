@@ -415,8 +415,40 @@ Notable user-facing changes. Format follows
 - `cli.sh install` now requires a release too: it refuses with a
   `no release found` error when the checkout has no `vX.Y.Z` tag (a copied or
   archive install proves it with the `.toolbox-release` marker bootstrap writes).
+- **Helpers the tools had copied now live once, in shared libraries.**
+  Screens are unchanged (frames byte-identical before and after for every
+  tool touched); a tool folder copied out on its own still runs `--list`
+  (and ssl's `--renew-due`, backup's `--run`), with less detail where a
+  library is missing.
+  - **SSH keys, dates, Windows commands.** The users and ssh tools share one
+    key-line parser, key type table, weak-key rule and batch fingerprinting
+    (`lib/sshkeys.sh`); ssl and users share the pure-bash date arithmetic
+    (`lib/dates.sh`); users and firewall share the Windows `net.exe` /
+    `netsh` wrappers and parsers (`lib/net.sh`). A lone copy of the users
+    folder lists without fingerprints and with raw expiry days.
+  - **Ending a process.** proc and ports share `lib/procs.sh`: the same
+    liveness check, TERM → 3 s → KILL escalation, system-pid rules and one
+    list of critical processes that need the pid typed back (ports now also
+    protects e.g. `explorer.exe`, `dbus-daemon`, `kernel_task`; proc
+    `com.docker.backend.exe`). The "still running" line lists the pids, and
+    on Windows proc no longer waits 3 s after a refused graceful close. The
+    long-value and meter/sparkline detail rows moved to `lib/tui.sh`
+    (`det_long`, `det_meter_row`, `det_spark_row`).
+  - **Docker wrappers and command watchdog.** `dk`/`dk_tty` live once in
+    `lib/docker.sh` (docker and db tools) and the command watchdog once in
+    `lib/util.sh` (db, and net's certificate check).
+  - **One cron evaluator.** The pure-bash cron expression evaluator, the
+    cron → Task Scheduler schedule mapping, the long-command launcher for
+    Task Scheduler and the Windows path conversion live once, in
+    `lib/sched.sh`, for the cron and backup tools. Backup schedules whose
+    day-of-month or weekday starts with `*/` (for example `0 0 */2 * 1`)
+    now get the same next-run times real cron uses.
 
 ### Fixed
+
+- **net: certificate days on the first check.** The first HTTPS check
+  after starting the tool reported 0 days left; it now shows the real
+  number.
 
 - **Typing in search no longer quits the TUI** (agents launcher and toolbox).
   The search branch of `handle_ev` ended in a bare `return`, which handed on

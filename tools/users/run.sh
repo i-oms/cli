@@ -29,14 +29,36 @@ SELF="${BASH_SOURCE[0]}"
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 
-# Shared TUI runtime and the network helpers (Windows elevation), resolved
-# from this script. --list needs neither.
+# Shared TUI runtime and the network helpers (Windows elevation, net.exe),
+# resolved from this script. --list needs lib/net.sh only on Windows.
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 NT_LIB="${SCRIPT_DIR}/../../lib/net.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
 # shellcheck source=../../lib/net.sh
 [[ -r $NT_LIB ]] && . "$NT_LIB"
+# Key-line parsing and fingerprints, calendar dates: dependency-free data
+# libraries the scan (and so --list) uses.
+SK_LIB="${SCRIPT_DIR}/../../lib/sshkeys.sh"
+DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
+# shellcheck source=../../lib/sshkeys.sh
+[[ -r $SK_LIB ]] && . "$SK_LIB"
+# shellcheck source=../../lib/dates.sh
+[[ -r $DT_LIB ]] && . "$DT_LIB"
+# A lone copy of this folder has no lib/ (invariant 6): these one-line
+# stand-ins keep --list running, reduced — no fingerprints or key sizes, no
+# weak-RSA rule, expiry shown as raw epoch days, Windows group members split
+# at spaces. The libraries above hold the real code.
+[[ -n ${_SK_LIB_LOADED:-} ]] || sk_ktype() { case $1 in ssh-* | ecdsa-* | sk-*) return 0 ;; esac; return 1; }
+[[ -n ${_SK_LIB_LOADED:-} ]] || sk_ksplit() { KO=""; read -r KT KB KC <<<"$1"; sk_ktype "$KT" || { KO=$KT; read -r KT KB KC <<<"$KB $KC"; }; }
+[[ -n ${_SK_LIB_LOADED:-} ]] || sk_kshort() { KS=${1#ssh-}; }
+[[ -n ${_SK_LIB_LOADED:-} ]] || sk_kweak() { case $1 in ssh-dss | DSA) return 0 ;; esac; return 2; }
+[[ -n ${_SK_LIB_LOADED:-} ]] || sk_fp_batch() { SK_BITS=() SK_FPS=(); }
+[[ -n ${_DT_LIB_LOADED:-} ]] || dt_to_iso() { DT="epoch+${1}d"; }
+[[ -n ${_DT_LIB_LOADED:-} ]] || dt_from_iso() { return 1; }
+[[ -n ${_NT_LIB_LOADED:-} ]] || nt_net() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' net "$@"; }
+[[ -n ${_NT_LIB_LOADED:-} ]] || nt_win_cols() { sed -n '/^---/,/^The command/p' | sed '1d;$d' | tr -s ' \r' '\n\n' | grep -v '^$'; }
+[[ -n ${_NT_LIB_LOADED:-} ]] || nt_win_val() { local l; WV=""; while IFS= read -r l; do [[ $l == "$1 "* ]] && { read -r WV <<<"${l:29}"; WV=${WV%$'\r'}; return 0; }; done <<<"$2"; return 1; }
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -139,10 +161,6 @@ us_os() { # -> UOS
 
 us_win() { [[ $UOS == windows ]]; }
 
-us_net() { # net.exe with MSYS argument conversion off (/add, /delete stay as typed)
-	MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' net "$@"
-}
-
 us_rd() { # file : print it; through sudo -n when unreadable and S was used
 	if [[ -r $1 ]]; then
 		cat -- "$1" 2>/dev/null
@@ -151,68 +169,6 @@ us_rd() { # file : print it; through sudo -n when unreadable and S was used
 	else
 		return 1
 	fi
-}
-
-us_ktype() { # token : 0 when it is an SSH public key type
-	case $1 in
-	ssh-ed25519 | ssh-rsa | ssh-dss | ecdsa-sha2-nistp256 | ecdsa-sha2-nistp384 | ecdsa-sha2-nistp521 | \
-		sk-ssh-ed25519@openssh.com | sk-ecdsa-sha2-nistp256@openssh.com | *-cert-v01@openssh.com) return 0 ;;
-	esac
-	return 1
-}
-
-us_ksplit() { # authorized_keys line (no marker) -> KO options, KT type, KB key, KC comment
-	local l=${1//$'\t'/ } rest i n q=0 ch
-	KO="" KT="" KB="" KC=""
-	l=${l#"${l%%[! ]*}"}
-	if us_ktype "${l%% *}"; then
-		rest=$l
-	else
-		# Options come first; quoted values may hold spaces.
-		n=${#l}
-		for ((i = 0; i < n; i++)); do
-			ch=${l:i:1}
-			if [[ $ch == '"' ]]; then
-				q=$((1 - q))
-			elif [[ $ch == ' ' ]] && ((q == 0)); then
-				break
-			fi
-		done
-		KO=${l:0:i}
-		rest=${l:i}
-		rest=${rest#"${rest%%[! ]*}"}
-	fi
-	KT=${rest%% *}
-	rest=${rest#"$KT"}
-	rest=${rest#"${rest%%[! ]*}"}
-	KB=${rest%% *}
-	KC=${rest#"$KB"}
-	KC=${KC#"${KC%%[! ]*}"}
-}
-
-us_kshort() { # type bits -> KS, e.g. "ed25519", "rsa 4096"
-	case $1 in
-	ssh-ed25519) KS=ed25519 ;;
-	sk-ssh-ed25519*) KS=sk-ed25519 ;;
-	sk-ecdsa*) KS=sk-ecdsa ;;
-	ssh-rsa) KS="rsa${2:+ $2}" ;;
-	ssh-dss) KS="dsa${2:+ $2}" ;;
-	ecdsa-*) KS="ecdsa${2:+ $2}" ;;
-	*-cert-v01*) KS=cert ;;
-	*) KS=${1:-?} ;;
-	esac
-}
-
-us_kweak() { # type bits -> 0 bad (dsa, rsa < 2048), 1 weak (rsa < 3072), 2 ok
-	case $1 in
-	ssh-dss) return 0 ;;
-	ssh-rsa)
-		[[ $2 =~ ^[0-9]+$ ]] || return 2
-		(($2 < 2048)) && return 0
-		(($2 < 3072)) && return 1
-		;;
-	esac
-	return 2
 }
 
 # --- Scan (background job; --list runs it in the foreground) ----------------
@@ -477,34 +433,24 @@ us_keys_emit() { # dump ("@@user@@file" headers, then the file) -> K lines
 			line=${line#'#~ '}
 		fi
 		[[ -z ${line//[[:space:]]/} || $line == \#* ]] && continue
-		us_ksplit "$line"
-		us_ktype "$KT" || continue
+		sk_ksplit "$line"
+		sk_ktype "$KT" || continue
 		ku+=("$user") kf+=("$file") kl+=("$ln") ko+=("$off") kopt+=("$KO")
 		kt+=("$KT") kb+=("$KB") kc+=("$KC") kr+=("$raw")
 	done <<<"$dump"
 	n=${#ku[@]}
 	((n)) || return 0
-	# Fingerprints: one ssh-keygen for every key; per key only on a mismatch.
+	# Fingerprints: one ssh-keygen for every key; per key only on a mismatch
+	# (lib/sshkeys.sh).
 	local -a bits=() fps=()
 	if command -v ssh-keygen >/dev/null 2>&1; then
 		tmp=$(mktemp "${TMPDIR:-/tmp}/us-keys.XXXXXX" 2>/dev/null) || tmp=""
 		if [[ -n $tmp ]]; then
 			: >"$tmp"
 			for ((i = 0; i < n; i++)); do printf '%s %s\n' "${kt[$i]}" "${kb[$i]}" >>"$tmp"; done
-			while read -r v f _; do
-				bits+=("$v")
-				fps+=("$f")
-			done < <(ssh-keygen -l -f "$tmp" 2>/dev/null)
-			if ((${#fps[@]} != n)); then
-				bits=() fps=()
-				for ((i = 0; i < n; i++)); do
-					printf '%s %s\n' "${kt[$i]}" "${kb[$i]}" >"$tmp"
-					v="" f=""
-					read -r v f _ < <(ssh-keygen -l -f "$tmp" 2>/dev/null)
-					bits+=("$v")
-					fps+=("$f")
-				done
-			fi
+			sk_fp_batch "$tmp" "$n"
+			bits=(${SK_BITS[@]+"${SK_BITS[@]}"})
+			fps=(${SK_FPS[@]+"${SK_FPS[@]}"})
 			rm -f -- "$tmp"
 		fi
 	fi
@@ -640,73 +586,37 @@ us_mac_groups() { # dscacheutil -> group-format lines
 }
 
 # Windows: net user / net localgroup (English output; see the limitations).
-us_win_cols() { # net's name table on stdin -> one name per line (25-cell columns)
-	local line on=0 c
-	while IFS= read -r line; do
-		line=${line%$'\r'}
-		case $line in
-		---*)
-			on=1
-			continue
-			;;
-		"The command completed"*) on=0 ;;
-		esac
-		((on)) || continue
-		while [[ -n $line ]]; do
-			c=${line:0:25}
-			line=${line:25}
-			c=${c%"${c##*[![:space:]]}"}
-			[[ -n $c ]] && printf '%s\n' "$c"
-		done
-	done
-}
-
-us_win_val() { # label text -> WV (the value after the 29-cell label column)
-	local line
-	WV=""
-	while IFS= read -r line; do
-		line=${line%$'\r'}
-		if [[ $line == "$1 "* ]]; then
-			WV=${line:29}
-			WV=${WV#"${WV%%[![:space:]]*}"}
-			WV=${WV%"${WV##*[![:space:]]}"}
-			return 0
-		fi
-	done <<<"$2"
-	return 1
-}
-
 us_scan_win() {
 	local me=${USERNAME:-${USER:-?}} adm=0 d n i t names=() groups=() line
 	if declare -F nt_is_admin >/dev/null && nt_is_admin; then adm=1; fi
 	printf 'O|windows|net|%s|%s|1|0|0|0|1|windows|1000|0|Administrators|%s\n' "$me" "$me" "$adm"
 	d=$(mktemp -d "${TMPDIR:-/tmp}/us-win.XXXXXX" 2>/dev/null) || return 0
-	while IFS= read -r n; do names+=("$n"); done < <(us_net user 2>/dev/null | us_win_cols)
+	while IFS= read -r n; do names+=("$n"); done < <(nt_net user 2>/dev/null | nt_win_cols)
 	while IFS= read -r line; do
 		line=${line%$'\r'}
 		[[ $line == \** ]] && groups+=("${line#\*}")
-	done < <(us_net localgroup 2>/dev/null)
+	done < <(nt_net localgroup 2>/dev/null)
 	# One net call per user and per group, in parallel (each costs ~1 s here).
-	for ((i = 0; i < ${#names[@]}; i++)); do us_net user "${names[$i]}" >"$d/u.$i" 2>/dev/null & done
-	for ((i = 0; i < ${#groups[@]}; i++)); do us_net localgroup "${groups[$i]}" >"$d/g.$i" 2>/dev/null & done
+	for ((i = 0; i < ${#names[@]}; i++)); do nt_net user "${names[$i]}" >"$d/u.$i" 2>/dev/null & done
+	for ((i = 0; i < ${#groups[@]}; i++)); do nt_net localgroup "${groups[$i]}" >"$d/g.$i" 2>/dev/null & done
 	wait
 	local txt act full cmt pls pexp last aexp grp nm g
 	for ((i = 0; i < ${#names[@]}; i++)); do
 		txt=$(cat "$d/u.$i" 2>/dev/null)
 		nm=${names[$i]}
-		us_win_val "Account active" "$txt" && act=$WV || act="?"
-		us_win_val "Full Name" "$txt" && full=$WV || full=""
-		us_win_val "Password last set" "$txt" && pls=$WV || pls=""
-		us_win_val "Password expires" "$txt" && pexp=$WV || pexp=""
-		us_win_val "Last logon" "$txt" && last=$WV || last=""
-		us_win_val "Account expires" "$txt" && aexp=$WV || aexp=""
+		nt_win_val "Account active" "$txt" && act=$WV || act="?"
+		nt_win_val "Full Name" "$txt" && full=$WV || full=""
+		nt_win_val "Password last set" "$txt" && pls=$WV || pls=""
+		nt_win_val "Password expires" "$txt" && pexp=$WV || pexp=""
+		nt_win_val "Last logon" "$txt" && last=$WV || last=""
+		nt_win_val "Account expires" "$txt" && aexp=$WV || aexp=""
 		us_clean full "$full"
 		printf 'U|%s|-|-|%s|%s|-|1|win|||||%s\n' "$nm" "$full" "C:/Users/$nm" \
 			"active=$act;pwset=$pls;pwexp=$pexp;last=$last;exp=$aexp"
 	done
 	for ((i = 0; i < ${#groups[@]}; i++)); do
 		g=${groups[$i]}
-		n=$(us_win_cols <"$d/g.$i" | tr '\n' ',')
+		n=$(nt_win_cols <"$d/g.$i" | tr '\n' ',')
 		n=${n%,}
 		printf 'G|%s|-|%s\n' "$g" "$n"
 		if [[ $g == Administrators ]]; then
@@ -819,33 +729,6 @@ us_in() { # word "list" : 0 when word is one of the space-separated items
 	[[ " $2 " == *" $1 "* ]]
 }
 
-us_days_txt() { # days-since-epoch -> DT ("2026-12-03"), pure bash (civil from days)
-	local z=$(($1 + 719468)) era doe yoe y doy mp dd mm
-	era=$(((z >= 0 ? z : z - 146096) / 146097))
-	doe=$((z - era * 146097))
-	yoe=$(((doe - doe / 1460 + doe / 36524 - doe / 146096) / 365))
-	y=$((yoe + era * 400))
-	doy=$((doe - (365 * yoe + yoe / 4 - yoe / 100)))
-	mp=$(((5 * doy + 2) / 153))
-	dd=$((doy - (153 * mp + 2) / 5 + 1))
-	mm=$((mp < 10 ? mp + 3 : mp - 9))
-	((mm <= 2)) && y=$((y + 1))
-	printf -v DT '%04d-%02d-%02d' "$y" "$mm" "$dd"
-}
-
-us_civil() { # YYYY-MM-DD -> CD (days since the epoch); 1 when not a date
-	local y m d era yoe doy doe
-	[[ $1 =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]] || return 1
-	y=$((10#${BASH_REMATCH[1]})) m=$((10#${BASH_REMATCH[2]})) d=$((10#${BASH_REMATCH[3]}))
-	((m >= 1 && m <= 12 && d >= 1 && d <= 31)) || return 1
-	((m <= 2)) && y=$((y - 1))
-	era=$(((y >= 0 ? y : y - 399) / 400))
-	yoe=$((y - era * 400))
-	doy=$(((153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1))
-	doe=$((yoe * 365 + yoe / 4 - yoe / 100 + doy))
-	CD=$((era * 146097 + doe - 719468))
-}
-
 us_wfield() { # key "k=v;k=v" -> WF
 	local s=";$2;"
 	WF=""
@@ -944,7 +827,7 @@ derive() { # per-user state, groups, sudo, keys; per-group primaries and sudo
 			[[ ${K_USER[$j]} == "$u" ]] || continue
 			nk=$((nk + 1))
 			((K_OFF[j])) && off=$((off + 1))
-			us_kweak "${K_TYPE[$j]}" "${K_BITS[$j]}"
+			sk_kweak "${K_TYPE[$j]}" "${K_BITS[$j]}"
 			(($? < 2)) && weak=$((weak + 1))
 		done
 		U_KEYS+=("$nk") U_WEAK+=("$weak") U_OFF+=("$off")
@@ -1019,7 +902,7 @@ us_user_state() { # index active-keys -> UST / UCODE / UPW / UEX
 		return
 	fi
 	if [[ -n $ex && $ex =~ ^[0-9]+$ ]]; then
-		us_days_txt "$ex"
+		dt_to_iso "$ex"
 		UEX=$DT
 		((ex <= TODAY)) && acc=expired
 	fi
@@ -1128,9 +1011,9 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 # --- Lists --------------------------------------------------------------------
 key_state() { # key index -> KYS (word) / KYC (code)
 	local j=$1
-	us_kshort "${K_TYPE[$j]}" "${K_BITS[$j]}"
+	sk_kshort "${K_TYPE[$j]}" "${K_BITS[$j]}"
 	KYS=$KS KYC=g
-	us_kweak "${K_TYPE[$j]}" "${K_BITS[$j]}"
+	sk_kweak "${K_TYPE[$j]}" "${K_BITS[$j]}"
 	case $? in 0) KYC=r ;; 1) KYC=y ;; esac
 	((K_OFF[j])) && KYC=d
 }
@@ -1365,7 +1248,7 @@ det_key() {
 	det_field sha256 "${K_FP[$i]#SHA256:}"
 	[[ -n ${K_OPTS[$i]} ]] && det_field options "${K_OPTS[$i]}"
 	det_field file "${K_FILE[$i]}:${K_LINE[$i]}"
-	us_kweak "${K_TYPE[$i]}" "${K_BITS[$i]}"
+	sk_kweak "${K_TYPE[$i]}" "${K_BITS[$i]}"
 	case $? in
 	0) DL+=("${RE}weak: DSA or RSA under 2048 bits — replace it${R}") ;;
 	1) DL+=("${YE}RSA under 3072 bits — consider ed25519${R}") ;;
@@ -1559,7 +1442,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 		pre=${SUDO:+sudo }
 		shift
 		;;
-	us_net)
+	nt_net)
 		shift
 		set -- net "$@"
 		;;
@@ -1792,8 +1675,8 @@ us_key_input() { # -> KLINE (type key comment), KFP; 1 with a message when not a
 		done <"$a"
 	fi
 	[[ -n $a ]] || return 1
-	us_ksplit "$a"
-	if ! us_ktype "$KT" || [[ -z $KB ]]; then
+	sk_ksplit "$a"
+	if ! sk_ktype "$KT" || [[ -z $KB ]]; then
 		printf '\n  %sThat is not an SSH public key (expected e.g. "ssh-ed25519 AAAA… comment").%s\n' "$YE" "$R"
 		return 1
 	fi
@@ -1826,7 +1709,7 @@ us_key_opts() { # -> KOPTS: optional restrictions for a new key
 	case $a in [rRbB]*) KOPTS="${KOPTS:+$KOPTS,}restrict" ;; esac
 	ask v "  expires on  (YYYY-MM-DD, empty = never; OpenSSH 8.2+) "
 	if [[ -n $v ]]; then
-		if us_civil "$v"; then
+		if dt_from_iso "$v"; then
 			KOPTS="${KOPTS:+$KOPTS,}expiry-time=\"${v//-/}\""
 		else
 			printf '  %s"%s" is not a date — no expiry set.%s\n' "$YE" "$v" "$R"
@@ -1840,10 +1723,10 @@ us_ak_add() { # user line : append a key line to the account's file
 	us_ak_path "$u" || return 1
 	us_key_gid "$u" || us_win || return 1
 	us_ak_read "$AKP"
-	us_ksplit "$line"
+	sk_ksplit "$line"
 	local b=$KB
 	for l in ${AKL[@]+"${AKL[@]}"}; do
-		us_ksplit "${l#'#~ '}"
+		sk_ksplit "${l#'#~ '}"
 		if [[ $KB == "$b" ]]; then
 			printf '\n  %sThat key is already in %s.%s\n' "$YE" "$AKP" "$R"
 			return 2
@@ -1972,17 +1855,17 @@ user_new() {
 			return
 		fi
 		if [[ -n $gec ]]; then
-			us_x us_net user "$name" '*' /add "/fullname:$gec" || {
+			us_x nt_net user "$name" '*' /add "/fullname:$gec" || {
 				term_close "could not create $name" "$RE"
 				return
 			}
 		else
-			us_x us_net user "$name" '*' /add || {
+			us_x nt_net user "$name" '*' /add || {
 				term_close "could not create $name" "$RE"
 				return
 			}
 		fi
-		((sudo)) && us_x us_net localgroup Administrators "$name" /add
+		((sudo)) && us_x nt_net localgroup Administrators "$name" /add
 		term_close "$name created" "$GR"
 		return
 	fi
@@ -2106,7 +1989,7 @@ user_edit() {
 		ask v "  full name    " "${U_GECOS[$i]%%,*}"
 		v=${v//[:,]/ }
 		if us_win; then
-			us_x us_net user "$u" "/fullname:$v"
+			us_x nt_net user "$u" "/fullname:$v"
 		elif [[ $UOS == macos ]]; then
 			us_x dscl . -create "/Users/$u" RealName "$v"
 		else
@@ -2164,7 +2047,7 @@ us_grp_add() { # user group
 	shadow) us_x usermod -aG "$2" "$1" ;;
 	busybox) us_x addgroup "$1" "$2" ;;
 	dscl) us_x dseditgroup -o edit -a "$1" -t user "$2" ;;
-	net) us_x us_net localgroup "$2" "$1" /add ;;
+	net) us_x nt_net localgroup "$2" "$1" /add ;;
 	esac
 }
 
@@ -2175,7 +2058,7 @@ us_grp_del() { # user group
 		;;
 	busybox) us_x delgroup "$1" "$2" ;;
 	dscl) us_x dseditgroup -o edit -d "$1" -t user "$2" ;;
-	net) us_x us_net localgroup "$2" "$1" /delete ;;
+	net) us_x nt_net localgroup "$2" "$1" /delete ;;
 	esac
 }
 
@@ -2206,7 +2089,7 @@ user_delete() {
 		us_x deluser "$u" && ((rmh)) && case $h in /home/?* | /var/home/?*) us_x rm -rf -- "$h" ;; *) printf '  %shome %s left in place (not under /home)%s\n' "$YE" "$h" "$R" ;; esac
 		;;
 	dscl) if ((rmh)); then us_x sysadminctl -deleteUser "$u"; else us_x sysadminctl -deleteUser "$u" -keepHome; fi ;;
-	net) us_x us_net user "$u" /delete ;;
+	net) us_x nt_net user "$u" /delete ;;
 	esac
 	if ((RC)); then
 		term_close "could not delete $u" "$RE"
@@ -2226,7 +2109,7 @@ user_lock() { # t : lock / unlock (Windows: disable / enable)
 		us_can_change || return
 		term_open "Unlock — $u"
 		case $TOOLSET in
-		net) us_x us_net user "$u" /active:yes ;;
+		net) us_x nt_net user "$u" /active:yes ;;
 		dscl) us_x pwpolicy -u "$u" -enableuser ;;
 		busybox) us_x passwd -u "$u" ;;
 		*)
@@ -2247,7 +2130,7 @@ user_lock() { # t : lock / unlock (Windows: disable / enable)
 	us_can_change || return
 	term_open "Lock — $u"
 	case $TOOLSET in
-	net) us_x us_net user "$u" /active:no ;;
+	net) us_x nt_net user "$u" /active:no ;;
 	dscl) us_x pwpolicy -u "$u" -disableuser ;;
 	busybox)
 		us_x passwd -l "$u"
@@ -2276,8 +2159,8 @@ us_keys_all_off() { # user : every active key of the account gets the #~ marker
 	[[ -n $f ]] || return 0
 	us_ak_read "$f"
 	for ((n = 0; n < ${#AKL[@]}; n++)); do
-		us_ksplit "${AKL[$n]}"
-		us_ktype "$KT" && AKL[n]="#~ ${AKL[$n]}"
+		sk_ksplit "${AKL[$n]}"
+		sk_ktype "$KT" && AKL[n]="#~ ${AKL[$n]}"
 	done
 	us_key_gid "$u"
 	us_ak_write "$u" "$KG" "$f"
@@ -2287,7 +2170,7 @@ us_grant() { # user [quick] : sudo / admin rights
 	local u=$1 a g=$ADMIN_GRP
 	case $UOS in
 	windows)
-		us_x us_net localgroup Administrators "$u" /add
+		us_x nt_net localgroup Administrators "$u" /add
 		return
 		;;
 	macos)
@@ -2347,7 +2230,7 @@ user_sudo() { # A : grant or revoke sudo / admin
 		return
 	}
 	case $UOS in
-	windows) us_x us_net localgroup Administrators "$u" /delete ;;
+	windows) us_x nt_net localgroup Administrators "$u" /delete ;;
 	macos) us_x dseditgroup -o edit -d "$u" -t user admin ;;
 	*)
 		for g in ${U_GROUPS[$i]}; do
@@ -2372,7 +2255,7 @@ user_password() { # w
 	[[ $u == "$ME" ]] || us_can_change || return
 	term_open "Set password — $u"
 	case $TOOLSET in
-	net) us_x us_net user "$u" '*' ;;
+	net) us_x nt_net user "$u" '*' ;;
 	dscl) us_x dscl . -passwd "/Users/$u" ;;
 	*) if [[ $u == "$ME" ]]; then run_shown passwd; else us_x passwd "$u"; fi ;;
 	esac
@@ -2389,7 +2272,7 @@ user_force() { # P : must change the password at the next login
 	fi
 	term_open "Must change password — $u"
 	case $TOOLSET in
-	net) us_x us_net user "$u" /logonpasswordchg:yes ;;
+	net) us_x nt_net user "$u" /logonpasswordchg:yes ;;
 	dscl) us_x pwpolicy -u "$u" -setpolicy "newPasswordRequired=1" ;;
 	*) if command -v chage >/dev/null 2>&1; then us_x chage -d 0 "$u"; else us_x passwd -e "$u"; fi ;;
 	esac
@@ -2408,21 +2291,21 @@ user_expiry() { # E : account expiry date
 	printf '  now: %s\n' "${U_EXPTXT[$UI]}"
 	ask v "  expires on  (YYYY-MM-DD, or never) " never
 	if [[ $v == never ]]; then
-		if us_win; then us_x us_net user "$u" /expires:never; else us_x usermod -e '' "$u"; fi
+		if us_win; then us_x nt_net user "$u" /expires:never; else us_x usermod -e '' "$u"; fi
 		term_close "$u never expires" "$GR"
 		return
 	fi
-	if ! us_civil "$v"; then
+	if ! dt_from_iso "$v"; then
 		us_cancel "\"$v\" is not a date." "expiry unchanged"
 		return
 	fi
-	if ((CD <= TODAY)) && ! us_guard "$u" expire; then
+	if ((CIV <= TODAY)) && ! us_guard "$u" expire; then
 		us_cancel "refused: $GW" "refused: $GW"
 		return
 	fi
 	if us_win; then
 		printf '  %snet takes the date in this system'"'"'s format; MM/DD/YYYY is used.%s\n' "$DI" "$R"
-		us_x us_net user "$u" "/expires:${v:5:2}/${v:8:2}/${v:0:4}"
+		us_x nt_net user "$u" "/expires:${v:5:2}/${v:8:2}/${v:0:4}"
 	else
 		us_x usermod -e "$v" "$u"
 	fi
@@ -2483,7 +2366,7 @@ user_view() { # v
 us_view_user() { # user : everything worth knowing, for the pager
 	local u=$1
 	if us_win; then
-		us_net user "$u" 2>&1
+		nt_net user "$u" 2>&1
 		return
 	fi
 	printf '$ id %s\n' "$u"
@@ -2531,7 +2414,7 @@ group_new() {
 		;;
 	busybox) us_x addgroup "$name" ;;
 	dscl) us_x dseditgroup -o create "$name" ;;
-	net) us_x us_net localgroup "$name" /add ;;
+	net) us_x nt_net localgroup "$name" /add ;;
 	esac
 	if ((RC)); then term_close "could not create $name" "$RE"; else term_close "group $name created" "$GR"; fi
 }
@@ -2595,7 +2478,7 @@ group_delete() {
 	shadow) us_x groupdel "$g" ;;
 	busybox) us_x delgroup "$g" ;;
 	dscl) us_x dseditgroup -o delete "$g" ;;
-	net) us_x us_net localgroup "$g" /delete ;;
+	net) us_x nt_net localgroup "$g" /delete ;;
 	esac
 	if ((RC)); then term_close "could not delete $g" "$RE"; else term_close "group $g deleted" "$GR"; fi
 }
@@ -2640,7 +2523,7 @@ group_view() {
 	local g=${G_NAME[$GI]}
 	term_open "Group — $g"
 	if us_win; then
-		page us_net localgroup "$g"
+		page nt_net localgroup "$g"
 	else
 		page us_view_group "$g"
 	fi
@@ -2993,7 +2876,7 @@ sudo_view() {
 	local f=${R_FILE[$GI]}
 	if us_win; then
 		term_open "Administrators"
-		page us_net localgroup Administrators
+		page nt_net localgroup Administrators
 		term_close
 		return
 	fi
@@ -3124,6 +3007,10 @@ us_cut() { # var text width : text cut to width with a trailing ~
 
 print_plain() {
 	local i n st aux nm k
+	# A lone copy of this folder has no lib/: the stand-ins near the top
+	# keep the scan running with less detail; say so once.
+	[[ -n ${_SK_LIB_LOADED:-} && -n ${_DT_LIB_LOADED:-} && -n ${_NT_LIB_LOADED:-} ]] ||
+		printf 'users: lib/ not found (lone folder): no key fingerprints or sizes, expiry as raw epoch days.\n' >&2
 	scan_apply <<EOF
 $(scan_job)
 EOF
@@ -3165,7 +3052,7 @@ EOF
 	printf '\n  SSH KEYS (%s)\n' "${#K_USER[@]}"
 	printf '  %-14s %-11s %-4s %-50s %s\n' USER TYPE ON SHA256 COMMENT
 	for ((i = 0; i < ${#K_USER[@]}; i++)); do
-		us_kshort "${K_TYPE[$i]}" "${K_BITS[$i]}"
+		sk_kshort "${K_TYPE[$i]}" "${K_BITS[$i]}"
 		k=yes
 		((K_OFF[i])) && k=no
 		us_cut nm "${K_USER[$i]}" 14

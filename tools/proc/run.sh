@@ -29,14 +29,21 @@ SELF="${BASH_SOURCE[0]}"
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 
-# Shared TUI runtime and the shared socket parser (ports of a process), both
-# resolved from this script. --list works without either (no ports then).
+# Shared TUI runtime, the shared socket parser (ports of a process) and the
+# shared process-ending helpers (lib/procs.sh, with the ports tool), all
+# resolved from this script. --list works without any of them (no ports
+# then); the TUI needs lib/tui.sh and lib/procs.sh.
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 PT_LIB="${SCRIPT_DIR}/../../lib/ports.sh"
+PK_LIB="${SCRIPT_DIR}/../../lib/procs.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
 # shellcheck source=../../lib/ports.sh
 [[ -r $PT_LIB ]] && . "$PT_LIB"
+# shellcheck source=../../lib/procs.sh
+[[ -r $PK_LIB ]] && . "$PK_LIB"
+# lib/procs.sh asks this backend whether the Windows process table is in use.
+PK_WIN_FN=pr_wbk
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -125,10 +132,6 @@ TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
 SHEET_JUMP=""
-
-# Processes whose loss takes the system (or this session) down: acting on
-# them needs the pid typed back.
-CRITICAL=" init systemd launchd kernel_task sshd dockerd containerd dbus-daemon systemd-journald systemd-logind WindowServer loginwindow System Registry smss.exe csrss.exe wininit.exe winlogon.exe services.exe lsass.exe svchost.exe explorer.exe dwm.exe "
 
 # --- Small helpers (tool-local: --list runs without lib/tui.sh) ---------------
 pr_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
@@ -1106,32 +1109,6 @@ prim_label() { # -> PRIM, what Enter does for the selection
 }
 
 # --- Detail pane ------------------------------------------------------------
-pr_spark_row() { # label histvar value max : "label   ▂▃▅▇ value"
-	local lbl w sp hv=$2
-	printf -v lbl '%-9s' "$1"
-	w=$((DET_W - 10 - ${#3}))
-	((w > 24)) && w=24
-	if ((w < 4)); then
-		det_field "$1" "$3"
-		return
-	fi
-	spark_to sp "$w" "${!hv:-}" "$4"
-	DL+=("${DI}${lbl}${R}${sp} ${MU}${3}${R}")
-}
-
-pr_meter_row() { # label pct text
-	local lbl w mt
-	printf -v lbl '%-9s' "$1"
-	w=$((DET_W - 10 - ${#3}))
-	((w > 20)) && w=20
-	if ((w < 4)); then
-		det_field "$1" "$3"
-		return
-	fi
-	meter_to mt "$w" "$2"
-	DL+=("${DI}${lbl}${R}${mt} ${MU}${3}${R}")
-}
-
 pr_prio() { # nice field -> PRW (words)
 	local v=$1
 	case $v in
@@ -1168,7 +1145,7 @@ det_proc() {
 	det_head "$SN"
 	det_state "$SC" "$SW · pid $p"
 	pr_pct "${X_CPU[i]}"
-	pr_spark_row cpu "_H_$p" "$PCT" 100
+	det_spark_row cpu "_H_$p" "$PCT" 100
 	kb_human "${X_RSS[i]}"
 	pr_pct "${X_MEM[i]}"
 	det_field memory "$KBH · $PCT"
@@ -1206,7 +1183,7 @@ det_proc() {
 	fi
 	v="_PQ_$p"
 	[[ -n ${!v:-} ]] && det_field ports "${!v}"
-	pr_long command "${X_ARGS[i]}" 3
+	det_long command "${X_ARGS[i]}" 3
 	cta_mark
 	dl_cta "$SC" "$SW" "actions"
 	if pr_wbk; then
@@ -1218,22 +1195,6 @@ det_proc() {
 	fi
 }
 
-pr_long() { # label text rows : a long value over up to N rows
-	local lbl=$1 t=$2 max=${3:-3} w=$((DET_W - 9)) n=0
-	((w < 8)) && w=8
-	while [[ -n $t ]] && ((n < max)); do
-		if ((n == max - 1)); then
-			det_field "$lbl" "$t"
-			return 0
-		fi
-		det_field "$lbl" "${t:0:w}"
-		t=${t:w}
-		lbl=""
-		n=$((n + 1))
-	done
-	return 0
-}
-
 det_app() {
 	local a=$1 code=d p v lst="" n=0
 	pr_short "${A_NAME[a]}"
@@ -1242,7 +1203,7 @@ det_app() {
 	det_state "$code" "${A_N[a]} process(es)"
 	pr_pct "${A_CPU[a]}"
 	pr_safe "${A_NAME[a]}"
-	pr_spark_row cpu "_H_a_$SK" "$PCT" 100
+	det_spark_row cpu "_H_a_$SK" "$PCT" 100
 	kb_human "${A_RSS[a]}"
 	pr_pct "${A_MEM[a]}"
 	det_field memory "$KBH · $PCT"
@@ -1276,15 +1237,15 @@ det_sys() {
 	case $r in
 	0)
 		pr_pct "$SY_CPU"
-		pr_meter_row usage $((SY_CPU / 10)) "$PCT"
-		pr_spark_row history H_SCPU "$PCT" 100
+		det_meter_row usage $((SY_CPU / 10)) "$PCT"
+		det_spark_row history H_SCPU "$PCT" 100
 		det_field cores "$SY_NCPU"
 		[[ -n $SY_LOAD && $SY_LOAD != - ]] && det_field load "$SY_LOAD"
 		;;
 	1)
 		((SY_MT > 0)) && p=$(((SY_MT - SY_MA) * 100 / SY_MT))
-		pr_meter_row used "$p" "${p}%"
-		pr_spark_row history H_SMEM "${p}%" 100
+		det_meter_row used "$p" "${p}%"
+		det_spark_row history H_SMEM "${p}%" 100
 		kb_human $((SY_MT - SY_MA))
 		t=$KBH
 		kb_human "$SY_MT"
@@ -1295,7 +1256,7 @@ det_sys() {
 	2)
 		if ((SY_ST > 0)); then
 			p=$(((SY_ST - SY_SF) * 100 / SY_ST))
-			pr_meter_row used "$p" "${p}%"
+			det_meter_row used "$p" "${p}%"
 			kb_human $((SY_ST - SY_SF))
 			t=$KBH
 			kb_human "$SY_ST"
@@ -1595,7 +1556,9 @@ pr_own_sets() { # -> OWNS (this toolbox and its children) ANCS (its ancestors)
 pr_guard() { # idx -> GL (0 ok, 1 refused, 2 pid must be typed) and GMSG
 	local i=$1 p=${X_PID[$1]} n=${X_COMM[$1]}
 	GL=0 GMSG=""
-	if [[ $p == 0 ]] || { ! pr_wbk && [[ $p == 1 || ($p == 2 && $BK == linux) ]]; } || { pr_wbk && [[ $p == 4 ]]; }; then
+	local mode=bsd
+	if pr_wbk; then mode=win; elif [[ $BK == linux ]]; then mode=linux; fi
+	if pk_sys_pid "$p" "$mode"; then
 		GL=1 GMSG="pid $p is the system itself"
 	elif ((X_K[i] == 1)); then
 		GL=1 GMSG="$n is a kernel thread"
@@ -1603,7 +1566,7 @@ pr_guard() { # idx -> GL (0 ok, 1 refused, 2 pid must be typed) and GMSG
 		GL=1 GMSG="that is this toolbox"
 	elif [[ $ANCS == *" $i "* ]]; then
 		GL=2 GMSG="$n ($p) carries this session (your shell, terminal or SSH login)"
-	elif [[ $CRITICAL == *" $n "* ]]; then
+	elif pk_critical "$n"; then
 		GL=2 GMSG="$n is a system process; losing it can take the machine down"
 	fi
 }
@@ -1630,15 +1593,14 @@ pr_check() { # destructive? -> filters TGT through the guards (open terminal)
 }
 
 pr_go() { # verb : the confirmation (typed pid / count when TYPED) -> 0 to go ahead
-	local a want
+	local want
 	if ((TYPED)); then
 		if ((${#TGT[@]} == 1)); then want=${X_PID[${TGT[0]}]}; else want=${#TGT[@]}; fi
 		if ((${#TGT[@]} == 1)); then
-			ask a "  Type the pid ($want) to $1 it: "
+			pk_typed "$want" "  Type the pid ($want) to $1 it: "
 		else
-			ask a "  Type the number of processes ($want) to $1 them: "
+			pk_typed "$want" "  Type the number of processes ($want) to $1 them: "
 		fi
-		[[ $a == "$want" ]]
 		return
 	fi
 	if ((${#TGT[@]} == 1)); then
@@ -1673,18 +1635,18 @@ pr_send() { # SIGNAL idx... : one command per owner group (sudo for other users)
 		if pr_wbk || [[ ${EUID:-1} == 0 || ${X_USER[i]} == "$ME" ]]; then mine+=("$p"); else other+=("$p"); fi
 	done
 	if pr_wbk; then
-		local -a tk=(wcmd taskkill.exe)
-		[[ $sig == KILL ]] && tk+=(/F)
-		[[ $sig == TREE || $sig == TREEKILL ]] && tk+=(/T)
-		[[ $sig == TREEKILL ]] && tk+=(/F)
-		for p in ${mine[@]+"${mine[@]}"}; do tk+=(/PID "$p"); done
-		run_shown "${tk[@]}" || rc=1
+		pk_signal_argv "$sig" ${mine[@]+"${mine[@]}"}
+		run_shown "${PKC[@]}" || rc=1
 		return $rc
 	fi
-	((${#mine[@]})) && { run_shown kill -s "$sig" "${mine[@]}" || rc=1; }
+	if ((${#mine[@]})); then
+		pk_signal_argv "$sig" "${mine[@]}"
+		run_shown "${PKC[@]}" || rc=1
+	fi
 	if ((${#other[@]})); then
 		if [[ -n $SUDO ]]; then
-			run_shown as_root kill -s "$sig" "${other[@]}" || rc=1
+			pk_signal_argv "$sig" "${other[@]}"
+			run_shown as_root "${PKC[@]}" || rc=1
 		else
 			printf '  %sno sudo: cannot signal other users'"'"' processes (%s).%s\n' "$RE" "${other[*]}" "$R"
 			rc=1
@@ -1693,46 +1655,22 @@ pr_send() { # SIGNAL idx... : one command per owner group (sudo for other users)
 	return $rc
 }
 
-pr_alive_many() { # "pid pid" -> SURV (still running, zombies count as gone)
-	local p o l
-	SURV=""
-	if pr_wbk; then
-		o=$(wcmd tasklist.exe /FO CSV /NH 2>/dev/null)
-		for p in $1; do [[ $o == *"\",\"$p\",\""* ]] && SURV+="$p "; done
-		return 0
-	fi
-	for p in $1; do
-		if [[ -d /proc/self ]]; then
-			[[ -r /proc/$p/stat ]] || continue
-			read -r l <"/proc/$p/stat" 2>/dev/null || continue
-			l=${l##*) }
-			[[ ${l:0:1} == Z ]] && continue
-			SURV+="$p "
-		else
-			o=$(ps -o state= -p "$p" 2>/dev/null)
-			[[ -n $o && $o != Z* ]] && SURV+="$p "
-		fi
-	done
-}
-
-pr_wait_gone() { # "pids" seconds -> SURV after waiting up to that long
-	local t0=$SECONDS
-	while :; do
-		pr_alive_many "$1"
-		[[ -z $SURV ]] && return 0
-		((SECONDS - t0 >= $2)) && return 1
-		sleep 0.3
-	done
-}
-
 pr_pids_of() { # idx... -> PIDS ("p p p")
 	local i
 	PIDS=""
 	for i in "$@"; do PIDS+="${X_PID[i]} "; done
 }
 
+pr_send_pids() { # SIGNAL pid... : pr_send for pids (pk_escalate's sender)
+	local sig=$1 p
+	local -a ix=()
+	shift
+	for p in "$@"; do pr_idx "$p" && ix+=("$PI"); done
+	((${#ix[@]})) || return 0
+	pr_send "$sig" "${ix[@]}"
+}
+
 kill_body() { # (open terminal, TGT set) TERM, wait, offer KILL, close
-	local i n
 	pr_check || {
 		term_close "nothing to kill" "$YE"
 		return
@@ -1744,26 +1682,14 @@ kill_body() { # (open terminal, TGT set) TERM, wait, offer KILL, close
 	fi
 	printf '\n'
 	pr_pids_of "${TGT[@]}"
-	pr_send TERM "${TGT[@]}"
 	MARKS=" "
-	if pr_wait_gone "$PIDS" 3; then
-		term_close "✔ ${#TGT[@]} process(es) ended" "$GR"
-		return
-	fi
-	printf '  %sStill running after 3 s: %s%s\n' "$YE" "$SURV" "$R"
-	if ! confirm_yes "  Force them (KILL — no cleanup)? [y/N] "; then
-		term_close "still running: $SURV" "$YE"
-		return
-	fi
-	local -a again=()
-	for i in "${TGT[@]}"; do [[ " $SURV " == *" ${X_PID[i]} "* ]] && again+=("$i"); done
-	pr_send KILL "${again[@]}"
-	if pr_wait_gone "$SURV" 3; then
-		n=${#TGT[@]}
-		term_close "✔ $n process(es) ended (forced)" "$GR"
-	else
-		term_close "✖ survived KILL: $SURV" "$RE"
-	fi
+	pk_escalate pr_send_pids "$PIDS"
+	case $PK_RES in
+	ended) term_close "✔ ${#TGT[@]} process(es) ended" "$GR" ;;
+	forced) term_close "✔ ${#TGT[@]} process(es) ended (forced)" "$GR" ;;
+	kept) term_close "still running: $SURV" "$YE" ;;
+	*) term_close "✖ survived KILL: $SURV" "$RE" ;;
+	esac
 }
 
 do_kill() { # K
@@ -2005,24 +1931,24 @@ tree_body() { # (open terminal, GI = the root) TERM the subtree, then KILL
 	if pr_wbk; then
 		pr_send TREE "$root"
 		pr_pids_of "${TGT[@]}"
-		if ! pr_wait_gone "$PIDS" 3; then
+		if ! pk_wait_gone "$PIDS" 3; then
 			printf '  %sStill running: %s%s\n' "$YE" "$SURV" "$R"
 			if confirm_yes "  Force the tree (taskkill /F /T)? [y/N] "; then pr_send TREEKILL "$root"; fi
 		fi
-		pr_alive_many "$PIDS"
+		pk_alive_many "$PIDS"
 	else
 		# Children first, so a parent cannot respawn them in between.
 		local -a rev=()
 		for ((i = ${#TGT[@]} - 1; i >= 0; i--)); do rev+=("${TGT[i]}"); done
 		pr_send TERM "${rev[@]}"
 		pr_pids_of "${TGT[@]}"
-		if ! pr_wait_gone "$PIDS" 3; then
+		if ! pk_wait_gone "$PIDS" 3; then
 			printf '  %sStill running after 3 s: %s%s\n' "$YE" "$SURV" "$R"
 			if confirm_yes "  Force them (KILL)? [y/N] "; then
 				local -a again=()
 				for i in "${rev[@]}"; do [[ " $SURV " == *" ${X_PID[i]} "* ]] && again+=("$i"); done
 				pr_send KILL "${again[@]}"
-				pr_wait_gone "$SURV" 3
+				pk_wait_gone "$SURV" 3
 			fi
 		fi
 	fi
@@ -2459,8 +2385,8 @@ usage() {
 
 # --- Main -------------------------------------------------------------------
 main() {
-	if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
-		printf 'proc: missing shared UI library: %s\n' "$TUI_LIB" >&2
+	if [[ -z ${_TUI_LIB_LOADED:-} || -z ${_PK_LIB_LOADED:-} ]]; then
+		printf 'proc: missing shared library: %s\n' "$TUI_LIB / $PK_LIB" >&2
 		printf 'proc: the TUI needs the toolbox root (lib/tui.sh two levels up).\n' >&2
 		printf 'proc: ./cli.sh proc --list still works without it.\n' >&2
 		exit 1

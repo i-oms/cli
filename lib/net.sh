@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  lib/net.sh — name resolution helpers shared by the hosts and net tools
+#  lib/net.sh — name resolution and Windows command helpers
+#  shared by the hosts, net, users and firewall tools
 #
 #  A data library (no UI): sourcing it only defines `nt_*` functions and a
 #  few globals; it never draws, reads input or writes files, and it does not
@@ -13,6 +14,16 @@
 #    nt_is_admin     0 when root (Unix) or an elevated shell (Windows)
 #    nt_resolve NAME -> NT_RES (space-separated addresses the system resolver
 #                       returns, hosts file included), NT_VIA (how); 1 = none
+#
+#    nt_nopc CMD...  run CMD with Git Bash's MSYS path/argument conversion
+#                       off (netsh, tasklist, /add style flags stay as typed;
+#                       a no-op wrapper elsewhere) — used by firewall, users
+#    nt_net ARGS...  net.exe with the same conversion off
+#    nt_win_cols     net.exe's name table on stdin -> one name per line
+#                       (the 25-cell columns between the dashes and "The
+#                       command completed"; English output)
+#    nt_win_val LABEL TEXT -> WV, the value after net.exe's 29-cell label
+#                       column ("Full Name", "Account active", …); 1 = absent
 #
 #  Bash 3.2-safe; BSD and busybox userland.
 # ============================================================================
@@ -110,4 +121,47 @@ nt_resolve() { # name -> NT_RES / NT_VIA through the system resolver (hosts file
 		NT_VIA="none"
 	fi
 	[[ -n $NT_RES ]]
+}
+
+# --- Windows command helpers (net.exe, netsh.exe) -------------------------------
+nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
+
+nt_net() { # net.exe with MSYS argument conversion off (/add, /delete stay as typed)
+	MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' net "$@"
+}
+
+nt_win_cols() { # net's name table on stdin -> one name per line (25-cell columns)
+	local line on=0 c
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		case $line in
+		---*)
+			on=1
+			continue
+			;;
+		"The command completed"*) on=0 ;;
+		esac
+		((on)) || continue
+		while [[ -n $line ]]; do
+			c=${line:0:25}
+			line=${line:25}
+			c=${c%"${c##*[![:space:]]}"}
+			[[ -n $c ]] && printf '%s\n' "$c"
+		done
+	done
+}
+
+nt_win_val() { # label text -> WV (the value after the 29-cell label column)
+	local line
+	WV=""
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		if [[ $line == "$1 "* ]]; then
+			WV=${line:29}
+			WV=${WV#"${WV%%[![:space:]]*}"}
+			WV=${WV%"${WV##*[![:space:]]}"}
+			return 0
+		fi
+	done <<<"$2"
+	return 1
 }

@@ -10,7 +10,7 @@ in DESIGN.md §6.
 
 | File | Role |
 | --- | --- |
-| `run.sh` | The TUI (`./cli.sh cron`), `--list`, `--help`; the cron evaluator and parsers |
+| `run.sh` | The TUI (`./cli.sh cron`), `--list`, `--help`; the crontab/timer/Task Scheduler parsers (the cron evaluator is in `lib/sched.sh`) |
 | `tool.conf` | Module metadata: name, description, entry |
 | `settings.conf` | UI preferences (created on first change, git-ignored) |
 | `PLAN.md` | This file |
@@ -28,9 +28,23 @@ Backups and job logs live outside the repo, in `CRON_TOOL_STATE`
 
 ## Decisions
 
-- The evaluator and parsers are tool-local, so `--list` works from a lone
-  folder; the shared piece is `lib/sched.sh` (tagged crontab line / Task
-  Scheduler task), extracted from the ssl tool for ssl, cron and backup.
+- The cron expression evaluator (`ce_*`) lives in `lib/sched.sh` since root
+  PLAN Task 2 (2026-12-03), shared with the backup tool, beside the tagged
+  crontab line / Task Scheduler helpers (extracted from the ssl tool). The
+  tool sources it and sets `CE_OK`; a lone copy (no library) still runs
+  `--list`, with schedules as written, no next runs and no expression
+  validation. The Task Scheduler wizard keeps its own preset menu, so it
+  does not use the library's `sc_win_sched` (cron expression → `/SC` args).
+- Task 2 verification (2026-12-03): evaluator table 47/47 against the
+  library copy (and the words table byte-identical to the old tool copy);
+  5,377 frames before vs after byte-identical (0 failures; same lib/tui.sh
+  snapshot for both); `--list` before/after differs only in version and
+  live task times, lone copy rc 0 with the note line; Alpine busybox crond
+  33/33 and Debian cron 40/40 live checks (incl. ssl's `sc_*` job via the
+  library), both daemons fired an every-minute job the tool wrote;
+  Windows Task Scheduler round trip with a `\cli-toolbox-t2d-TEST` task
+  15/15 (created, ran, disabled/enabled, start time changed, deleted —
+  none left); `--help` 16 lines.
 - Pausing a crontab job prefixes `#~ ` (the line comes back byte for byte);
   a job behind a plain `#` is recognised as "commented" and can be resumed.
 - Crontab writes start from the scanned lines and are refused when

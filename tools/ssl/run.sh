@@ -45,6 +45,22 @@ TOOLBOX_VERSION=dev
 SC_LIB="${SCRIPT_DIR}/../../lib/sched.sh"
 # shellcheck source=../../lib/sched.sh
 [[ -r $SC_LIB ]] && . "$SC_LIB"
+# Calendar arithmetic (lib/dates.sh, shared with the users tool). The scan and
+# the unattended --renew-due need it even in a lone copy of this folder, so a
+# copy of dt_civil is defined only when the library is missing (the `[[`
+# prefix keeps check-theme from counting it, like the agents tool's
+# on_windows fallback).
+DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
+# shellcheck source=../../lib/dates.sh
+[[ -r $DT_LIB ]] && . "$DT_LIB"
+[[ -n ${_DT_LIB_LOADED:-} ]] || dt_civil() { # y m d -> CIV (lone-folder fallback; lib/dates.sh is the source)
+	local y=$((10#$1)) m=$((10#$2)) d=$((10#$3)) era yoe doy
+	((m <= 2)) && y=$((y - 1))
+	if ((y >= 0)); then era=$((y / 400)); else era=$(((y - 399) / 400)); fi
+	yoe=$((y - era * 400))
+	if ((m > 2)); then doy=$(((153 * (m - 3) + 2) / 5 + d - 1)); else doy=$(((153 * (m + 9) + 2) / 5 + d - 1)); fi
+	CIV=$((era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468))
+}
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 
 # --- openssl access ---------------------------------------------------------
@@ -119,15 +135,6 @@ LIST_TOP=6
 LIST_BOTTOM=21
 
 # --- Parsing (job side; forks are fine here) ------------------------------------
-civil() { # y m d -> CIV, days since 1970-01-01 (proleptic Gregorian)
-	local y=$((10#$1)) m=$((10#$2)) d=$((10#$3)) era yoe doy
-	((m <= 2)) && y=$((y - 1))
-	if ((y >= 0)); then era=$((y / 400)); else era=$(((y - 399) / 400)); fi
-	yoe=$((y - era * 400))
-	if ((m > 2)); then doy=$(((153 * (m - 3) + 2) / 5 + d - 1)); else doy=$(((153 * (m + 9) + 2) / 5 + d - 1)); fi
-	CIV=$((era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468))
-}
-
 month_no() { # Jan..Dec -> MN; 1 when unknown
 	case $1 in
 	Jan) MN=1 ;; Feb) MN=2 ;; Mar) MN=3 ;; Apr) MN=4 ;; May) MN=5 ;; Jun) MN=6 ;;
@@ -141,7 +148,7 @@ cert_date() { # "Jan  2 03:04:05 2027 GMT" -> DAYN (epoch days), ISO (2027-01-02
 	read -r mon day t yr _ <<<"$1"
 	month_no "$mon" || return 1
 	[[ $day =~ ^[0-9]+$ && $yr =~ ^[0-9][0-9][0-9][0-9]$ ]] || return 1
-	civil "$yr" "$MN" "$day"
+	dt_civil "$yr" "$MN" "$day"
 	DAYN=$CIV
 	printf -v ISO '%04d-%02d-%02d' "$((10#$yr))" "$MN" "$((10#$day))"
 }
@@ -237,7 +244,7 @@ $(date -u '+%Y %m %d' 2>/dev/null)
 EOF
 	TODAY=""
 	[[ $y =~ ^[0-9]+$ ]] || return 1
-	civil "$y" "$m" "$d"
+	dt_civil "$y" "$m" "$d"
 	TODAY=$CIV
 }
 
@@ -1570,7 +1577,7 @@ job_where() { # -> JW, where the daily job lives, in words
 
 iso_days() { # 2027-01-02 -> CIV ; 1 when not a date
 	[[ $1 =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]] || return 1
-	civil "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+	dt_civil "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
 }
 
 file_autorenew() { # A on sheet 01: auto-renew on/off for a certificate this tool made

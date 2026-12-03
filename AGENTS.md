@@ -58,10 +58,19 @@ A dependency-free Bash **toolbox** for terminal utilities.
   Postgres, MySQL/MariaDB, Redis and SQLite; and `users` (the Users Manager
   TUI), with accounts, groups, sudo, `authorized_keys` and logins behind
   lockout guards. Every tool except agents is a "sheet tool" built on the sheet layer in
-  `lib/tui.sh` (DESIGN.md §5). `lib/ports.sh` (the socket-table parser),
-  `lib/net.sh` (DNS flush, resolver check, Windows elevation) and
-  `lib/sched.sh` (tagged crontab lines / Task Scheduler tasks) are shared
-  data libraries next to it.
+  `lib/tui.sh` (DESIGN.md §5). Shared data libraries sit next to it — no
+  UI, no `lib/tui.sh` needed, one name prefix each: `lib/ports.sh` (the
+  socket-table parser), `lib/net.sh` (DNS flush, resolver check, Windows
+  elevation, the `net.exe` / `netsh` wrappers and parsers), `lib/sched.sh`
+  (tagged crontab lines / Task Scheduler tasks, the cron expression
+  evaluator, cron → schtasks schedules), `lib/sshkeys.sh` (SSH key lines,
+  type names, the weak-key rule and batch fingerprints, `sk_*`),
+  `lib/dates.sh` (pure-bash civil dates, `dt_*`), `lib/procs.sh` (ending
+  processes: liveness, waiting, the signal command per OS, guard lists,
+  TERM → KILL escalation; proc and ports), `lib/docker.sh` (`dk` /
+  `dk_tty`: docker with Git Bash's path conversion off, winpty under
+  mintty) and `lib/util.sh` (`ut_tmo`, a watchdog for commands, since
+  macOS has no `timeout`).
 
 
 There is no build step, no package manager, no test framework, and no runtime
@@ -208,8 +217,13 @@ cli/
 ├── lib/
 │   ├── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
 │   ├── ports.sh            shared socket-table parser (ports; firewall, proc)
-│   ├── net.sh              shared DNS flush / resolver / elevation (hosts; net)
-│   └── sched.sh            shared tagged crontab line / schtasks job (ssl, cron; backup)
+│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers (hosts, net, users, firewall)
+│   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users)
+│   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users)
+│   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
+│   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db
+│   ├── util.sh             ut_tmo command watchdog — db, net
+│   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (ssl, cron, backup)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: what it is, install, use, update
 ├── CONTRIBUTING.md         contributor rules, add-a-tool, how to verify
@@ -231,7 +245,7 @@ cli/
         └── PLAN.md         work plan, design notes, verification log
     └── docker/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
     └── nginx/
@@ -241,7 +255,7 @@ cli/
         └── PLAN.md         work plan, decisions, verification log
     └── ssl/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh, lib/dates.sh)
         ├── hosts.conf      watched endpoints; created on first add, git-ignored
         ├── paths.conf      extra certificate folders (optional, git-ignored)
         ├── certs/          keys/CSRs/certs the tool creates; git-ignored
@@ -249,7 +263,7 @@ cli/
         └── PLAN.md         work plan, decisions, verification log
     └── ssh/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sshkeys.sh)
         ├── tunnels.conf    saved tunnels; created on first add, git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
@@ -260,7 +274,7 @@ cli/
         └── PLAN.md         work plan, decisions, verification log
     └── ports/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh and lib/ports.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/ports.sh, lib/procs.sh)
         ├── watch.conf      watched ports / host:port; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
@@ -280,7 +294,7 @@ cli/
         └── PLAN.md         work plan, decisions, verification log
     └── cron/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh); cron evaluator inside
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
     └── firewall/
@@ -293,17 +307,17 @@ cli/
         └── PLAN.md         work plan, decisions, verification log
     └── users/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, ../../lib/net.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/sshkeys.sh, lib/dates.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
     └── proc/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh and lib/ports.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/ports.sh, lib/procs.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
     └── net/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/ports.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/ports.sh, lib/util.sh)
         ├── watch.conf      watched checks; created on first add, git-ignored
         ├── net.conf        auto interval, public IP, resolvers; git-ignored
         ├── state.conf      check results/history, DNS lookups; git-ignored
@@ -331,7 +345,7 @@ cli/
         └── PLAN.md         work plan, decisions, verification log
     └── db/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh, lib/util.sh)
         ├── connections.conf saved connections, no passwords; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
@@ -665,7 +679,9 @@ costs 1–6 s from Git Bash on Windows (≈0.5 s from PowerShell; `docker info`
   command last, parsed by `IFS='|' read`.
 - `dk` wraps docker with `MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'`, so Git
   Bash never rewrites `/bin/sh` or container paths. Always call `dk`, never a
-  bare `docker`. `dk_tty` adds `winpty` for `-it` under mintty.
+  bare `docker`. `dk_tty` adds `winpty` for `-it` under mintty. Both live
+  in `lib/docker.sh` (shared with the db tool); a lone copy of the folder
+  gets a one-line `dk` fallback for `--list`.
 
 **Actions.** `JOB` is `scan`, `extra` or `act`; only one background job runs.
 Quick state changes (`t`, `R`, `p`, `Enter` on a stopped container, compose
@@ -818,8 +834,12 @@ inputs are fed on **stdin**, outputs are written by `cd`-ing into the folder
 
 **Parsing.** One `x509 -noout -fingerprint -sha256 -text` per certificate,
 parsed by markers shared by OpenSSL 1.1/3.x and LibreSSL (CN from `CN = x`
-or `/CN=x`). Days left come from a pure-bash days-from-civil calculation;
-"today" is one `date -u` call inside the scan job (no GNU `date -d`). Codes:
+or `/CN=x`). Days left come from a pure-bash days-from-civil calculation
+(`dt_civil`, `lib/dates.sh`); "today" is one `date -u` call inside the scan
+job (no GNU `date -d`). Because the scan and the scheduler path
+`--renew-due` must work in a lone copy of the folder, `run.sh` defines a
+`[[`-guarded copy of `dt_civil` only when the library is missing
+(check-theme ignores lines that start with `[[`). Codes:
 coral expired, amber ≤ 30 days, mint otherwise. The same certificate under
 two names (`cert.pem` / `fullchain.pem`) is listed once (by fingerprint).
 
@@ -894,6 +914,10 @@ row per `Host`/`Match` block plus the file's top options; keys are files
 whose first line says `PRIVATE KEY` (plus `.pub` files without a private
 twin); passphrase state is read from the key file itself (OpenSSH format:
 cipher `none` in the base64 header; PEM: `ENCRYPTED`), never by trying.
+Key type names (`sk_short`) and the weak-key rule (`sk_kweak`: RSA under
+3072 bits) come from `lib/sshkeys.sh`; only the TUI uses them, so `--list`
+works from a lone folder. The scan's fingerprint batch stays in the tool (it
+runs in the background beside the per-private-key calls).
 
 **Scan** (`scan_job`, background): `ssh -V` (first scan only), `ssh -G -F
 config` (config error in the header), `ssh-add -l`, `sc.exe query
@@ -1124,6 +1148,19 @@ ports. Frame sweep: see `tools/ports/PLAN.md`. Not verified: macOS (`lsof`
 parser tested with Linux `lsof -F` output only), `brew services`, a real
 systemd unit stop, an elevated Windows `sc stop`, a real TTY.
 
+**Ending a process: `lib/procs.sh`** (shared with proc, §5l).
+`pk_escalate SENDFN "pids"` sends TERM, waits 3 s (`pk_wait_gone`), offers
+KILL and waits again; on Windows a refused graceful `taskkill` skips the
+first wait. `SENDFN` is the tool's own sender (proc: `pr_send_pids` →
+`pr_send`, which splits mine / other users' pids and uses `as_root`; ports:
+`pt_send` → `pt_kill_argv`), so sudo and the shown command stay the tool's.
+`pk_sys_pid pid linux|bsd|win|any` and `pk_critical` (one `PK_CRITICAL`
+list) feed the guards; `pk_typed` is the typed-pid confirmation. The tool
+sets `PK_WIN_FN` (proc: `pr_wbk`, its backend; ports: `pt_on_win`) and
+defines `wcmd`, which the Windows argv starts with. The TUI refuses to
+start without `lib/procs.sh`; `--list` does not use it. The long-value
+detail row is the sheet layer's `det_long` (`lib/tui.sh`).
+
 ## 5h. The `hosts` tool
 
 Entry: `tools/hosts/run.sh` (`./cli.sh hosts`, or directly). Drawing number
@@ -1299,8 +1336,9 @@ Debian: real `apt-get clean` (7.7M freed and reported) and a stub
 
 Entry: `tools/cron/run.sh` (`./cli.sh cron`, or directly). Drawing number
 `CRN-010`. Flags: `--list`/`-l` (crontab, system jobs, timers, Task
-Scheduler; works from a lone folder — the evaluator and the parsers are
-tool-local), `--help`/`-h` (header lines 5–20). No TTY → `--list`. Env:
+Scheduler; works from a lone folder: without `lib/sched.sh` the tables
+show schedules as written, with no next runs and no expression
+validation — `CE_OK=0`), `--help`/`-h` (header lines 5–20). No TTY → `--list`. Env:
 `CRON_ETC` (default `/etc`, for the system sheet), `CRON_TOOL_STATE` (backups
 and job logs, default `~/.local/state/cli-toolbox-cron`). On Windows the TUI
 opens on sheet 04.
@@ -1363,7 +1401,22 @@ Task-Scheduler-task logic moved out of the ssl tool: `sc_state`,
 (` # TAG`), so `x-1` never matches `x-10`. It is a data library (no UI, no
 `lib/tui.sh`): ssl sources it next to the TUI library, and a lone copy of
 the ssl folder shows the job as `na` while `--renew-due` keeps working. The
-backup tool will reuse it.
+backup tool reuses it (§5p).
+
+Since Task 2 the library also holds the **cron expression evaluator**
+(`ce_parse`, `ce_next`, `ce_runs`, `ce_words`, `ce_freq`, `ce_rel`,
+`ce_days`, `ce_num` … — moved verbatim from this tool, still fork-free and
+`date`-free), **`sc_win_sched EXPR`** (→ `SC_WARGS`, the `schtasks /SC`
+arguments for every-N-minutes / hourly / daily / weekly-on-days /
+monthly-on-a-day, else `SC_WERR`), **`sc_win_tr FILE NOTE SCRIPT ARGS…`**
+(→ `SC_WIN`; a `/TR` over 255 characters becomes a launcher script
+`FILE` that runs `exec bash 'SCRIPT' 'ARG'…`, `SC_LAUNCHER` set) and
+**`sc_unwin PATH`** (→ `SC_UW`, `C:\x`/`C:/x` as `/c/x` on Windows,
+fork-free). The cron and backup tools share this one implementation; the
+cron tool sources the library and checks `declare -F ce_parse` (`CE_OK`)
+for its lone-copy fallback. The tool's own Task Scheduler wizard keeps its
+preset menu (it never took cron expressions), so it does not use
+`sc_win_sched`.
 
 Verified (2026-12-02): evaluator 47/47 against an independent brute-force
 reference (36 expressions × 5 runs, 11 invalid ones rejected); Debian 12
@@ -1404,7 +1457,9 @@ iptables (`X` cycles through every one present). macOS: the application
 firewall (`socketfilterfw`: global state, stealth, block-all, logging,
 per-app allow/block) and pf read-only. Windows: `netsh advfirewall` (all
 profiles + the active one, `show rule name=all verbose` — one call, ~1 s for
-650 rules). Rules are read as root: root, `sudo -n` when it works without a
+650 rules). The MSYS-off wrapper is `lib/net.sh`'s `nt_nopc` (was the
+tool-local `wcmd`); a lone copy defines the same one-liner `[[`-guarded so
+`--list` still reads `netsh` on Windows. Rules are read as root: root, `sudo -n` when it works without a
 password, else `S` (`sudo -v` in the open terminal, then `sudo -n`);
 without it the scan reports "needs root" (`NEED_ROOT`) and edits are
 refused. ufw rules come from `ufw show added` (works while inactive, keeps
@@ -1575,6 +1630,13 @@ synthetic Linux + 588 on a captured Windows table + 588 on the macOS
 fixture), 0 failures. Not verified: a real Mac, a real TTY (mouse, `less`,
 the sparkline glyphs in a real font).
 
+Ending a process goes through `lib/procs.sh`, shared with ports — see
+§5g "Ending a process" (`pk_escalate`, guards, `PK_WIN_FN` = `pr_wbk`,
+sender `pr_send_pids`). The TUI refuses to start without `lib/procs.sh`;
+`--list` does not use it. The detail rows are the sheet layer's
+`det_long`, `det_meter_row` and `det_spark_row` (`lib/tui.sh`,
+DESIGN.md §5).
+
 ## 5m. The `net` tool
 
 Entry: `tools/net/run.sh` (`./cli.sh net`, or directly). Drawing number
@@ -1630,8 +1692,9 @@ header written into a new file); invalid lines and a second line with the
 same `kind:target` are skipped and counted (`WATCH_BAD`). `check_job` runs
 every target at once; HTTP uses `curl -w` timings (cumulative times turned
 into DNS/connect/TLS/TTFB), `-D` headers for the redirect chain and status
-text, `grep -F` for `contains`, and `openssl s_client | x509 -enddate` (6 s
-watchdog) plus the pure-bash days-from-civil for the certificate. Native
+text, `grep -F` for `contains`, and `openssl s_client | x509 -enddate`
+(under `ut_tmo 6`, `lib/util.sh`; a lone copy runs it without a watchdog)
+plus the pure-bash days-from-civil for the certificate. Native
 `curl.exe` cannot open `/tmp/...`, so the job `cd`s into its temp dir and
 passes bare file names (same rule as the ssl tool's openssl). TCP uses
 `pt_tcp_probe` (`lib/ports.sh`); ping parses Linux, busybox, macOS and
@@ -1876,14 +1939,23 @@ container, else the `PGDMP` header; `-- Dump completed` tail; sqlite
 `integrity_check`; `REDIS` magic; rsync = every manifest path exists).
 Results append to `state/verify.list` (`name|ok|bad|epoch|msg`, last wins).
 
-**Schedules.** A tool-local cron evaluator (`bk_cparse`/`bk_cnext`/
-`bk_cwords`, the cron tool's rules incl. Vixie DOM/DOW OR) gives words and
-the next run in the scan. Install goes through `lib/sched.sh`: crontab
-`sc_cron_put cli-toolbox-backup-<id> "<expr>" "<bash run.sh --run id …>"`;
-Windows `bk_winargs` maps every-N-minutes / hourly / daily / weekly-on-days /
-monthly-on-a-day to `schtasks` args (anything else is refused with the
-reason), and a `/TR` over 255 characters (long `--jobs`/`--state` paths) is
-replaced by a launcher `state/sched-<id>.sh`. The scan reads `crontab -l`
+**Schedules.** `lib/sched.sh`'s cron evaluator (the cron tool's, Vixie
+rules: a day-of-month or weekday field that starts with `*` — also `*/N` —
+counts as unrestricted, so DOM and DOW are AND-ed; only two explicit
+lists are OR-ed) gives the next run in the scan; `bk_cparse`/`bk_cnext`
+are thin wrappers that keep this tool's outputs (`BC_EXPR`, `BC_NEXT`,
+`BC_NMIN`) and messages ("bad minute \"61\"" …, mapped from `CE_ERR`).
+`bk_cwords` stays here: it is this tool's short phrasing ("daily at
+02:30", "weekdays at 02:30"), not an evaluator. Install goes through
+`lib/sched.sh`: crontab `sc_cron_put cli-toolbox-backup-<id> "<expr>"
+"<bash run.sh --run id …>"`; Windows `sc_win_sched` maps the expression to
+`schtasks` args (anything else is refused with the reason) and
+`sc_win_tr` swaps a `/TR` over 255 characters (long `--jobs`/`--state`
+paths) for a launcher `state/sched-<id>.sh`. Paths in `jobs.conf` go
+through `sc_unwin` (via `bk_unwin`). A lone copy (no `lib/sched.sh`)
+still runs `--run`, `--verify` and `--list`: schedules are then only
+checked for their shape (5 fields, `manual`, an `@` keyword), show no next
+run, and Windows `C:\` paths stay as written. The scan reads `crontab -l`
 once (and compares the installed schedule → `stale`) or `schtasks /Query
 /FO CSV` once.
 
@@ -1947,13 +2019,14 @@ stored: `~/.pgpass`/`~/.my.cnf`/`REDISCLI_AUTH`, or `A` (memory only;
 tabs, `redis-cli`, `sqlite3 -batch -separator '|'`), `s` = statements shown
 to the user (stops at the first error), `i` = the interactive shell. SQL and
 Redis commands always travel on **stdin**, never in argv. Containers go
-through `docker exec -i` with `MSYS_NO_PATHCONV=1` (`db_dk`, docker tool
-rules) and fixed `sh -c` bodies that read the container's own
+through `docker exec -i` with `MSYS_NO_PATHCONV=1` (`dk`/`dk_tty` from
+`lib/docker.sh`, shared with the docker tool; a lone copy gets a one-line
+`dk` fallback) and fixed `sh -c` bodies that read the container's own
 `POSTGRES_USER`, `MYSQL_ROOT_PASSWORD`/`MARIADB_ROOT_PASSWORD` (+ `_FILE`),
 `REDIS_PASSWORD` — credentials stay inside the container. `db_tool` runs
 `pg_dump`/`pg_restore`/`pg_dumpall`/`mysqldump`/`mysql` the same way.
-`db_tmo` is a watchdog (macOS has no `timeout`) whose sleeper holds no
-output fd — a `$(…)` around it would otherwise always wait the full
+`ut_tmo` (`lib/util.sh`, shared with net) is a watchdog (macOS has no
+`timeout`) whose sleeper holds no output fd — a `$(…)` around it would otherwise always wait the full
 timeout.
 
 **Data path.** `scan_job full` (background): connections + discovery, then
@@ -2005,9 +2078,20 @@ must-change and expiry are refused with a toast), `dscl` (macOS:
 `dscacheutil -q user|group` to read; `sysadminctl`, `dseditgroup`,
 `pwpolicy`, `dscl . -passwd`, `chsh` to change), `net` (Windows: `net user`,
 `net user NAME` and `net localgroup NAME` in parallel — about 1 s per call
-on Git Bash — parsed by the English 29-cell label column; `us_net` turns MSYS
-argument conversion off so `/add` is not rewritten; changes need an
+on Git Bash — parsed by the English 29-cell label column; changes need an
 elevated shell, `nt_is_admin` from `lib/net.sh`).
+
+**Shared helpers.** `authorized_keys` lines are parsed with
+`lib/sshkeys.sh` (`sk_ksplit`, `sk_ktype`, `sk_kshort`, `sk_kweak`, and
+`sk_fp_batch`: one `ssh-keygen -l` for all keys, per key only on a count
+mismatch); dates with `lib/dates.sh` (`dt_from_iso`, `dt_to_iso`); Windows
+`net.exe` with `lib/net.sh` (`nt_net` — MSYS conversion off so `/add`
+survives — and the parsers `nt_win_cols`, `nt_win_val`). A lone copy of
+the folder has none of them: `run.sh` then defines `[[`-guarded one-line
+stand-ins and `--list` degrades instead of failing — no fingerprints or
+key sizes, no weak-RSA flag, expiry as raw epoch days (`epoch+Nd`),
+Windows group members split at spaces — with one note on stderr, exit 0.
+The TUI still needs the toolbox's `lib/`.
 
 **Scan** (`scan_job`, background): `getent passwd/group` (fallback the
 files), `/etc/shadow` read directly (password field, last change, max,
@@ -2087,7 +2171,12 @@ directly. Verify what you can, and say plainly what you could not.
 bash -n cli.sh
 bash -n lib/tui.sh
 bash -n lib/ports.sh
+bash -n lib/procs.sh
 bash -n lib/net.sh
+bash -n lib/sshkeys.sh
+bash -n lib/dates.sh
+bash -n lib/docker.sh
+bash -n lib/util.sh
 bash -n tools/agents/run.sh
 bash -n tools/docker/run.sh
 bash -n tools/nginx/run.sh
@@ -2362,11 +2451,36 @@ Do not "fix" it by clipping the line afterwards.
   the shebang (`bad interpreter: /usr/bin/env bash^M`) and shifts the
   `sed -n '5,20p'` usage window. `.gitattributes` pins `eol=lf`; do not
   remove it.
-- **Data libraries live next to the theme.** `lib/ports.sh` (and any later
-  `lib/<name>.sh`) holds shared non-UI helpers; `check-theme.sh` reads the
-  function names of every `lib/*.sh`, so a tool cannot paste a copy. A tool
-  that needs one for `--list` says so clearly when run from a lone folder
-  (the ports tool's choice, §5g) rather than carrying a second copy.
+- **Data libraries live next to the theme.** `lib/ports.sh` and the other
+  `lib/<name>.sh` files hold shared non-UI helpers; `check-theme.sh` reads
+  the function names of every `lib/*.sh`, so a tool cannot paste a copy.
+- **A lone tool folder has no `lib/` — fall back in one line, not a
+  copy.** When a helper a non-interactive path needs (`--list`, ssl's
+  `--renew-due`, backup's `--run`) moves into a data library, the tool
+  sources the library if it is there and otherwise defines a stand-in
+  behind `[[ -n ${_XX_LIB_LOADED:-} ]] || name() { …; }` — each library
+  sets its own `_XX_LIB_LOADED` flag, and `check-theme.sh` ignores lines
+  that start with `[[` (the agents tool's `on_windows` is the original).
+  Keep the stand-in a one-liner; degraded output is fine (`ut_tmo` without
+  a watchdog, users' keys without fingerprints, cron without next runs), a
+  second full copy is not. Only when nothing sensible can be shown does
+  `--list` stop with a clear "needs lib/…" message (ports, §5g). Do not
+  move a helper that only one tool uses.
+- **Shared helpers need tool-free names.** A lib function's name may not
+  exist in any entry script (`check-theme.sh`). Before moving a helper,
+  grep every `tools/*/run.sh` for the name: the proc detail rows became
+  `det_meter_row` / `det_spark_row` because disk and net already define
+  their own `det_meter` / `det_spark`. When a lib file must ask the tool
+  something (proc's backend vs the host OS), pass a function name
+  (`PK_WIN_FN`) rather than a value that can go stale.
+- **One cron evaluator, in `lib/sched.sh`.** The cron and backup tools
+  both call `ce_*`; do not grow a second copy in a tool. The Vixie
+  DOM/DOW rule is easy to get wrong: a field is "star" when it *starts*
+  with `*` (so `*/2` is star too), and only then are DOM and DOW AND-ed —
+  backup's old copy only treated `*` and `*/1` as star and OR-ed
+  `0 0 */2 * 1`. Any change to the evaluator re-runs the 47-case table
+  against the brute-force reference (cron PLAN.md) and both tools'
+  frame sweeps.
 - **`read` is slow on big input; `$(<file)` is not.** Bash's `read` works
   per character (~2 s for a 1.4 MB line on Git Bash, `read -a` ~1.4 s),
   while `$(<file)` slurps it in ~17 ms and word splitting with a one-char

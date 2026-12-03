@@ -45,6 +45,12 @@ PT_LIB="${SCRIPT_DIR}/../../lib/ports.sh"
 [[ -r $NT_LIB ]] && . "$NT_LIB"
 # shellcheck source=../../lib/ports.sh
 [[ -r $PT_LIB ]] && . "$PT_LIB"
+# The watchdog ut_tmo (lib/util.sh, shared with the db tool). A lone copy of
+# this folder has no lib/: the fallback runs the command without one.
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
+[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() { shift; "$@"; }
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -1545,21 +1551,19 @@ nk_today() { # -> TODAY_D (days since epoch, from one `date -u`)
 	fi
 }
 
+nk_cert_fetch() { # host port file : the certificate's notAfter line into file
+	printf '' | nk_w openssl s_client -connect "$1:$2" -servername "$1" 2>/dev/null |
+		nk_w openssl x509 -noout -enddate >"$3" 2>/dev/null
+}
+
 nk_cert_days() { # host port -> CD (days until the certificate expires, "" unknown)
-	local h=$1 p=$2 f="$TD/cert.$RANDOM" pid s0=$SECONDS line mo dd tt yy
+	local h=$1 p=$2 f="$TD/cert.$RANDOM" line mo dd tt yy
 	CD=""
 	command -v openssl >/dev/null 2>&1 || return 0
 	[[ -n ${NET_FIXTURES:-} ]] && return 0
-	(printf '' | nk_w openssl s_client -connect "$h:$p" -servername "$h" 2>/dev/null |
-		nk_w openssl x509 -noout -enddate >"$f" 2>/dev/null) &
-	pid=$!
-	while kill -0 "$pid" 2>/dev/null && ((SECONDS - s0 < 6)); do sleep 0.2; done
-	if kill -0 "$pid" 2>/dev/null; then
-		kill "$pid" 2>/dev/null
-		wait "$pid" 2>/dev/null
-		return 0
-	fi
-	wait "$pid" 2>/dev/null
+	# 6 s watchdog (ut_tmo, lib/util.sh); a timeout leaves CD unknown.
+	ut_tmo 6 nk_cert_fetch "$h" "$p" "$f" 2>/dev/null
+	(($? == 124)) && return 0
 	[[ -r $f ]] || return 0
 	IFS= read -r line <"$f"
 	line=${line%$'\r'}
@@ -1567,8 +1571,9 @@ nk_cert_days() { # host port -> CD (days until the certificate expires, "" unkno
 	read -r mo dd tt yy _ <<<"${line#notAfter=}"
 	nk_mon "$mo"
 	((MN)) && [[ $dd =~ ^[0-9]+$ && $yy =~ ^[0-9]{4}$ ]] || return 0
-	nk_civil "$yy" "$MN" "$dd"
+	# nk_today first: it uses nk_civil too, and would overwrite CV.
 	nk_today
+	nk_civil "$yy" "$MN" "$dd"
 	((TODAY_D > 0)) && CD=$((CV - TODAY_D))
 }
 

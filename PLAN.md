@@ -27,37 +27,35 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 
 | # | Task | Status |
 | --- | --- | --- |
-| 2 | Extract helpers the parallel build kept tool-local | queued |
+| 3 | Deferred helper moves (follow-up to Task 2) | queued |
 
-### Task 2 — shared-helper extraction (follow-up to the tool-suite expansion)
+### Task 3 — deferred helper moves (queued)
 
-The tool-suite expansion (14 tools, CHANGELOG "Added"; AGENTS.md §5e–§5r)
-is complete. The last seven tools (proc, net, env, git, backup, db, users)
-were built by parallel agents that were not allowed to touch `lib/`, so
-each kept share-worthy helpers tool-local under its own prefix. Invariant 3
-says a helper needed by two tools belongs beside the library. Candidates
-(move one at a time; after each move run the affected tools' frame sweeps
-and action tests, and keep every `--list` / scheduler path working without
-`lib/tui.sh`):
+Task 2 (shared-helper extraction into `lib/sshkeys.sh`, `lib/dates.sh`,
+`lib/net.sh`, `lib/procs.sh`, `lib/tui.sh` detail rows, `lib/docker.sh`,
+`lib/util.sh`, `lib/sched.sh`) is complete; see CHANGELOG "Changed" and
+AGENTS.md §1/§8. These moves were deferred because they crossed the four
+agents' file sets or had no second user yet. Move one at a time; after each
+move run the affected tools' frame sweeps and action tests, and keep every
+`--list` / scheduler path working from a lone folder (`[[`-guarded one-line
+fallback, AGENTS.md §8).
 
-- **SSH key lines and fingerprints** — `us_ktype`/`us_ksplit`/`us_kweak`
-  and batch `ssh-keygen -l` (users) vs the ssh tool's own parsing →
-  `lib/sshkeys.sh`.
-- **Civil dates** — `us_civil`/`us_days_txt` (users), ssl's `civil()`.
-- **Windows command wrappers** — `us_net` (net.exe), firewall's netsh
-  wrapper, `net.exe` table/label parsers → `lib/net.sh`.
-- **Process kill / wait / guard** — proc and ports both implement TERM →
-  wait → KILL with guards → `lib/procs.sh`; also `det_long` (ports, proc)
-  and the detail rows `det_spark`/`det_meter` (proc) → `lib/tui.sh`.
-- **Docker exec wrappers** — `db_dk`/`db_dk_tty` duplicate docker's
-  `dk`/`dk_tty`.
-- **Timeout watchdog** — `db_tmo`, ssl's host watchdog, net's check runner.
-- **Cron expression evaluator and cron → schtasks mapping** — cron's
-  evaluator and backup's `bk_` copy, backup's long-`/TR` launcher and
-  Windows path normalizer → `lib/sched.sh`.
-- **Small formatters** — `db_human`/`db_dur`, `gt_age`, `gt_mask`
-  (credential masking), net's clipboard helper vs ssh's, net's DNS client
-  and ping parser (for hosts/ssl reuse), `gt_par_run` (parallel runner).
+- **Clipboard** — net's clipboard helper vs ssh's (`clip.exe`, `pbcopy`,
+  `wl-copy`, `xclip`/`xsel`, OSC 52) → one shared helper.
+- **DNS client and ping parser** — net's, for reuse by hosts and ssl.
+- **Detail rows** — disk's tool-local `det_meter` and net's `det_spark`
+  adopting `det_meter_row` / `det_spark_row` from `lib/tui.sh`.
+- **Formatters with no second user yet** — `db_human`, `db_dur`,
+  `db_count`, `gt_age`, `gt_mask`, `gt_par_run`: move each the day a second
+  tool needs the same output (moving earlier removes no duplication and
+  costs every lone `--list` a fallback).
+- **ssh's scan fingerprint batch** — runs in the background beside the
+  per-private-key `ssh-keygen -l` calls and falls back per `.pub` path; a
+  different shape from `sk_fp_batch`, so it stayed in the tool.
+- **`nt_win_cols` long names** (found while verifying users' lone
+  `--list`): the 25-cell column split breaks a member name longer than the
+  column (`NT AUTHORITY\Authenticated Users` shows as `…Authenticate d
+  Users` in the users tool's group list). Fix once in `lib/net.sh`.
 
 Also open from the expansion: each new `run.sh` was created on Windows and
 must be committed as `100755` (`git update-index --chmod=+x
@@ -73,4 +71,4 @@ real terminal: truecolor, 256, and a light terminal theme. Live resize
 (mintty) and macOS Terminal with `/bin/bash`. Every sheet tool (docker
 through users) needs the same live run, plus a real Mac for the macOS
 backends that were only tested with recorded output; each checklist is in
-`tools/<name>/PLAN.md` ("Next step"). Then Task 2, one helper at a time.
+`tools/<name>/PLAN.md` ("Next step"). Then Task 3, one helper at a time.

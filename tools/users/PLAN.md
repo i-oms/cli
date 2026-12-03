@@ -3,7 +3,7 @@
 For the `users` tool (`tools/users/`), drawing number `USR-018`. Workflow per
 [../../AGENTS.md](../../AGENTS.md) invariant 1; shared rules in the root
 [PLAN.md](../../PLAN.md) Task 1. The tool's contract (backends, scan, state
-words, guards, writes) is AGENTS.md §5r once `HANDOFF.md` is merged.
+words, guards, writes) is AGENTS.md §5r.
 
 **Files** (all in this folder)
 
@@ -12,7 +12,6 @@ words, guards, writes) is AGENTS.md §5r once `HANDOFF.md` is merged.
 | `run.sh` | The TUI (`./cli.sh users`), `--list`, `--help` |
 | `tool.conf` | name=Users, desc=Users, groups, sudo rights, SSH keys and logins |
 | `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `HANDOFF.md` | Doc text for the coordinator to merge (deleted after the merge) |
 | `PLAN.md` | This file |
 
 ---
@@ -49,8 +48,8 @@ words, guards, writes) is AGENTS.md §5r once `HANDOFF.md` is merged.
 - Sudoers drop-ins are checked with `visudo -cf` before install (0440
   root), then the whole config with `visudo -c`; a failure removes the file.
 - `USERS_BACKEND` (linux|macos|windows) and `USERS_AUTHLOG` override
-  detection for tests. Tool-local helpers use the `us_` prefix; candidates
-  for `lib/` are listed in `HANDOFF.md`.
+  detection for tests. Tool-local helpers use the `us_` prefix; key lines,
+  dates and `net.exe` come from `lib/` (see below).
 
 ## Next step
 
@@ -60,7 +59,7 @@ grant on a throwaway account), a Linux server over SSH with sudo (the
 session-key guard against a real `auth.log`, `w` password prompt through
 sudo, `L` follow then Ctrl-C back, `e` on a sudo file with `visudo`), and
 macOS `/bin/bash` 3.2 (dscacheutil read, `sysadminctl -addUser`,
-`dseditgroup` admin). Then the coordinator merges `HANDOFF.md`.
+`dseditgroup` admin).
 
 ---
 
@@ -100,6 +99,34 @@ root: 8/8; Alpine: 20/20; Windows/macOS stubbed command lines: 28/28.
 Found and fixed by the live runs: unlocking a locked *and* expired account
 left the `!` in place (Debian's PAM sshd hid it); a locked key-only account
 (`!*`) read as "no password", which made the last-admin guard count it.
+
+**Shared-helper extraction (2026-12-03, root PLAN Task 2, group A).** Key
+lines, key type names, the weak-key rule and batch fingerprinting now come
+from `lib/sshkeys.sh` (`sk_ktype`, `sk_ksplit`, `sk_kshort`, `sk_kweak`,
+`sk_fp_batch`), dates from `lib/dates.sh` (`dt_from_iso` → `CIV`,
+`dt_to_iso` → `DT`), and `net.exe` from `lib/net.sh` (`nt_net`,
+`nt_win_cols`, `nt_win_val`); the `us_*` copies are gone. Verified:
+old-vs-new equivalence 243/243 (users/ssh/ssl helpers on edge inputs,
+including a rejected key in the fingerprint batch); frames 3,264 (quick
+sweep) byte-identical before and after; live Debian 12 as op 81/81 and as
+root 8/8, Alpine 20/20; Windows and macOS recording stubs 28/28 with
+identical recorded commands.
+
+**Decision: lone-folder `--list` degrades, it does not fail (invariant 6).**
+A lone copy of this folder has no `lib/`; `run.sh` then defines
+`[[ -n ${_XX_LIB_LOADED:-} ]] || name() { …; }` one-line stand-ins
+(ignored by `check-theme.sh`) for `sk_ktype`, `sk_ksplit`, `sk_kshort`,
+`sk_kweak`, `sk_fp_batch`, `dt_to_iso`, `dt_from_iso`, `nt_net`,
+`nt_win_cols`, `nt_win_val`. Reduced output: no fingerprints or key sizes
+(so no weak-RSA flag), expiry as `epoch+Nd`, Windows group members split
+at spaces; one note on stderr. The TUI still needs `lib/`. Verified
+(2026-12-03, Windows Git Bash): in the repo `--list` output identical
+before/after the change (diff empty, rc 0); lone copy under `%TEMP%` rc 0,
+same tables except the version (`dev`), the stderr note and one group
+member line; stand-ins checked against the libs (`nt_win_val` on real
+`net user` output identical; `sk_ksplit` with and without options);
+`bash -n` and `./check-theme.sh` ok. Not run: the lone path on Linux/macOS
+(the key stand-ins are only exercised there).
 
 ## Known limitations
 

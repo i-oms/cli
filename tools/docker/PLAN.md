@@ -70,6 +70,15 @@ cancels, `7d` → `until=168h`, volumes never ask) and log clearing; live:
 `x` on a throwaway container measured 30.8M, cleared it, and `docker logs`
 kept working; `docker history` format and prune `until` checked on 29.9.
 
+**Shared-helper extraction (2026-12-03, root PLAN Task 2, group C).**
+`dk` / `dk_tty` (and the winpty check) moved to `lib/docker.sh`, shared
+with the db tool; `dkc` stays here. A lone copy of the folder gets a
+one-line `dk` fallback (the line starts with `[[`, so check-theme passes);
+`dk_tty` is TUI-only. Results: frames byte-identical before/after (597,
+`dk_frames.sh`), event suite byte-identical (`dk_events.sh`), `--help` 16
+lines, `--list` rc 0 here and from a lone copy, `dk_tty` with a fake
+docker/winpty: winpty under mintty, plain otherwise.
+
 ## Known limitations
 
 - **Slow docker launches on Windows.** Each `docker.exe` start from Git Bash

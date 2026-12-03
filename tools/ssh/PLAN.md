@@ -75,6 +75,16 @@ sheets with a config error, pending and missing): 0 failures. Live Linux:
 66/66. Live Windows: 9/9. Scan time on the Windows dev host ~5 s in the
 background (mostly `sc.exe`); the first frame draws before it.
 
+**Shared-helper extraction (2026-12-03, root PLAN Task 2, group A).**
+`short_type` moved to `lib/sshkeys.sh` as `sk_short` (unchanged table), and
+the weak-key rule in `key_state` is `sk_kweak` (RSA under 3072 bits = weak;
+DSA is handled before it, as before). Only the TUI uses them, so `--list`
+from a lone copy still works (rc 0). The scan's fingerprint batch stays
+here: it runs in the background in parallel with the per-private-key calls
+and falls back to each `.pub` file by path, a different shape from
+`sk_fp_batch`. Verified: old-vs-new table/rule equivalence (part of 243/243),
+frames 1,392 (reduced widths) byte-identical before and after.
+
 ## Known limitations
 
 - Windows: Git Bash's agent and the Windows OpenSSH agent service are

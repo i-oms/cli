@@ -123,6 +123,20 @@ Windows, busybox PTR, the trace stop leaving the tracer running, a
 negative array index in the add-check form skipping the duplicate guard,
 and a `\<` in a regex (a GNU word anchor) in the hop parser.
 
+**Shared-helper extraction (2026-12-03, root PLAN Task 2, group C).**
+The certificate check's 6 s watchdog (a `kill -0` poll loop) is now
+`ut_tmo` from `lib/util.sh` (shared with db) around `nk_cert_fetch`; a
+lone copy gets a one-line fallback without a watchdog. Not moved: net's
+trace streamer (a poll loop that emits hops while it waits — a different
+pattern). Fixed on the way: `nk_cert_days` called `nk_today` after
+`nk_civil`, and `nk_today` (when today is not cached yet) uses
+`nk_civil` too, overwriting the expiry, so the first check after start
+reported 0 days. Results: frames identical apart from the harness's
+wall-clock "Ns ago" (300, quick mode); in an Alpine container, old vs
+new code side by side: a 30-day cert reads 30 (was 0), a blackhole stops
+at 6 s, a refused port returns at once; `--help` 16 lines; `--list` rc 0
+here and from a lone copy.
+
 ## Known limitations
 
 - Not verified: a real macOS host (parsers tested on captured-format

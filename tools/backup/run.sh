@@ -152,16 +152,11 @@ bk_abs() { # path -> BA, absolute, ~ expanded, Windows C:\ forms converted
 	BA=$p
 }
 
-bk_unwin() { # path -> BU ; on Windows C:\x or C:/x becomes /c/x (fork-free)
-	local p=$1 d up=ABCDEFGHIJKLMNOPQRSTUVWXYZ lo=abcdefghijklmnopqrstuvwxyz pre
-	BU=$p
-	bk_win || return 0
-	[[ $p == [A-Za-z]:[\\/]* || $p == [A-Za-z]: ]] || return 0
-	d=${p:0:1}
-	pre=${up%%"$d"*}
-	[[ $pre != "$up" ]] && d=${lo:${#pre}:1}
-	p=${p:2}
-	BU="/$d${p//\\//}"
+bk_unwin() { # path -> BU ; C:\x or C:/x as /c/x on Windows (lib/sched.sh sc_unwin)
+	BU=$1
+	declare -F sc_unwin >/dev/null || return 0 # a lone copy: paths as written
+	sc_unwin "$1"
+	BU=$SC_UW
 }
 
 bk_ok_id() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && ${#1} -le 40 ]]; }
@@ -277,6 +272,7 @@ BK_HEADER='# Backup jobs for the CLI Toolbox backup tool (tools/backup/run.sh).
 
 bk_write_jobs() { # op line-no new-raw expected-raw : set | del | add -> rewrites the jobs file
 	local op=$1 no=$2 new=$3 want=$4 raw n=0 tmp hit=0
+	BW_ERR=""
 	tmp="${BK_JOBS}.tmp.$$"
 	{
 		if [[ ! -s $BK_JOBS ]]; then
@@ -312,71 +308,11 @@ bk_line_of() { # id type src dest sched keep excl opt -> BL
 	BL=${BL%" | "}
 }
 
-# --- Schedules: a small cron evaluator (bk_ prefix; see the cron tool) ----------
-bk_dnum() { # token kind -> BN ; 1 when not a value
-	local t=$1
-	if [[ $t =~ ^[0-9]+$ ]]; then
-		BN=$((10#$t))
-		return 0
-	fi
-	case $2 in
-	mon)
-		case $t in
-		[Jj][Aa][Nn]) BN=1 ;; [Ff][Ee][Bb]) BN=2 ;; [Mm][Aa][Rr]) BN=3 ;; [Aa][Pp][Rr]) BN=4 ;;
-		[Mm][Aa][Yy]) BN=5 ;; [Jj][Uu][Nn]) BN=6 ;; [Jj][Uu][Ll]) BN=7 ;; [Aa][Uu][Gg]) BN=8 ;;
-		[Ss][Ee][Pp]) BN=9 ;; [Oo][Cc][Tt]) BN=10 ;; [Nn][Oo][Vv]) BN=11 ;; [Dd][Ee][Cc]) BN=12 ;;
-		*) return 1 ;;
-		esac
-		;;
-	dow)
-		case $t in
-		[Ss][Uu][Nn]) BN=0 ;; [Mm][Oo][Nn]) BN=1 ;; [Tt][Uu][Ee]) BN=2 ;; [Ww][Ee][Dd]) BN=3 ;;
-		[Tt][Hh][Uu]) BN=4 ;; [Ff][Rr][Ii]) BN=5 ;; [Ss][Aa][Tt]) BN=6 ;;
-		*) return 1 ;;
-		esac
-		;;
-	*) return 1 ;;
-	esac
-}
-
-bk_cfield() { # text kind lo hi -> BF (" a b c "), BF_STAR ; 1 when invalid
-	local txt=$1 k=$2 lo=$3 hi=$4 tok a b st v x
-	local -a toks=()
-	BF=" " BF_STAR=0
-	[[ $txt == "*" || $txt == "*/1" ]] && BF_STAR=1
-	IFS=, read -r -a toks <<<"$txt"
-	((${#toks[@]})) || return 1
-	for tok in "${toks[@]}"; do
-		st=1
-		if [[ $tok == */* ]]; then
-			st=${tok#*/}
-			tok=${tok%%/*}
-			[[ $st =~ ^[0-9]+$ ]] && ((10#$st > 0)) || return 1
-			st=$((10#$st))
-		fi
-		if [[ $tok == "*" ]]; then
-			a=$lo b=$hi
-		elif [[ $tok == ?*-?* ]]; then
-			bk_dnum "${tok%%-*}" "$k" || return 1
-			a=$BN
-			bk_dnum "${tok#*-}" "$k" || return 1
-			b=$BN
-		else
-			bk_dnum "$tok" "$k" || return 1
-			a=$BN b=$BN
-			((st > 1)) && b=$hi
-		fi
-		((a < lo || b > hi || a > b)) && return 1
-		for ((v = a; v <= b; v += st)); do
-			x=$v
-			[[ $k == dow ]] && x=$((v % 7))
-			[[ $BF == *" $x "* ]] || BF+="$x "
-		done
-	done
-	return 0
-}
-
-bk_cparse() { # expr -> BC_MI BC_H BC_DOM BC_MON BC_DOW (+ _STAR) ; 1 + BC_ERR
+# --- Schedules: lib/sched.sh's cron evaluator (ce_*, shared with cron) ---------
+# bk_cparse / bk_cnext keep this tool's names, messages and outputs (BC_EXPR,
+# BC_NEXT, BC_NMIN). Without lib/sched.sh (a lone copy) a schedule is only
+# checked for its shape and has no next run; --run does not need either.
+bk_cparse() { # expr -> BC_EXPR (5 fields, keywords expanded) ; 1 + BC_ERR
 	local e=$1
 	local -a f=()
 	BC_ERR="" BC_EXPR=""
@@ -395,75 +331,29 @@ bk_cparse() { # expr -> BC_MI BC_H BC_DOM BC_MON BC_DOW (+ _STAR) ; 1 + BC_ERR
 		BC_ERR="needs 5 fields (m h dom mon dow), or manual / @daily"
 		return 1
 	}
-	bk_cfield "${f[0]}" min 0 59 || { BC_ERR="bad minute \"${f[0]}\"" && return 1; }
-	BC_MI=$BF
-	bk_cfield "${f[1]}" hour 0 23 || { BC_ERR="bad hour \"${f[1]}\"" && return 1; }
-	BC_H=$BF
-	bk_cfield "${f[2]}" dom 1 31 || { BC_ERR="bad day of month \"${f[2]}\"" && return 1; }
-	BC_DOM=$BF BC_DOMSTAR=$BF_STAR
-	bk_cfield "${f[3]}" mon 1 12 || { BC_ERR="bad month \"${f[3]}\"" && return 1; }
-	BC_MON=$BF
-	bk_cfield "${f[4]}" dow 0 7 || { BC_ERR="bad weekday \"${f[4]}\"" && return 1; }
-	BC_DOW=$BF BC_DOWSTAR=$BF_STAR
+	if declare -F ce_parse >/dev/null && ! ce_parse "${f[*]}"; then
+		# This tool's wording: which field, as written.
+		case $CE_ERR in
+		*"dom field"* | *"dom value"*) BC_ERR="bad day of month \"${f[2]}\"" ;;
+		*"dow field"* | *"dow value"*) BC_ERR="bad weekday \"${f[4]}\"" ;;
+		*"mon field"* | *"mon value"*) BC_ERR="bad month \"${f[3]}\"" ;;
+		*"hour field"* | *"hour value"*) BC_ERR="bad hour \"${f[1]}\"" ;;
+		*) BC_ERR="bad minute \"${f[0]}\"" ;;
+		esac
+		return 1
+	fi
 	BC_EXPR="${f[*]}"
 	return 0
 }
 
-bk_days() { # y m d -> BD, days since 1970-01-01 (days-from-civil)
-	local y=$1 m=$2 d=$3 era yoe doy doe
-	((m <= 2)) && y=$((y - 1))
-	era=$(((y >= 0 ? y : y - 399) / 400))
-	yoe=$((y - era * 400))
-	doy=$(((153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1))
-	doe=$((yoe * 365 + yoe / 4 - yoe / 100 + doy))
-	BD=$((era * 146097 + doe - 719468))
-}
-
-bk_dim() { # y m -> BM, days in that month
-	case $2 in
-	4 | 6 | 9 | 11) BM=30 ;;
-	2) if (($1 % 4 == 0 && ($1 % 100 != 0 || $1 % 400 == 0))); then BM=29; else BM=28; fi ;;
-	*) BM=31 ;;
-	esac
-}
-
-bk_cnext() { # "Y M D h m" (now) -> BC_NEXT "YYYY-MM-DD HH:MM", BC_NMIN ; uses BC_* ; 1 = none
-	local y mo d h mi first=1 n hh mm dow ok
+bk_cnext() { # "Y M D h m" (now) -> BC_NEXT "YYYY-MM-DD HH:MM", BC_NMIN ; after bk_cparse ; 1 = none
+	local y mo d h mi
+	declare -F ce_next >/dev/null || return 1
 	read -r y mo d h mi <<<"$1"
-	y=$((10#$y)) mo=$((10#$mo)) d=$((10#$d)) h=$((10#$h)) mi=$((10#$mi))
-	for ((n = 0; n < 1500; n++)); do
-		if [[ $BC_MON == *" $mo "* ]]; then
-			bk_days "$y" "$mo" "$d"
-			dow=$(((BD + 4) % 7))
-			if ((BC_DOMSTAR || BC_DOWSTAR)); then
-				ok=0
-				[[ $BC_DOM == *" $d "* && $BC_DOW == *" $dow "* ]] && ok=1
-			else
-				ok=0
-				[[ $BC_DOM == *" $d "* || $BC_DOW == *" $dow "* ]] && ok=1
-			fi
-			if ((ok)); then
-				for ((hh = (first ? h : 0); hh < 24; hh++)); do
-					[[ $BC_H == *" $hh "* ]] || continue
-					for ((mm = ((first && hh == h) ? mi + 1 : 0); mm < 60; mm++)); do
-						[[ $BC_MI == *" $mm "* ]] || continue
-						printf -v BC_NEXT '%04d-%02d-%02d %02d:%02d' "$y" "$mo" "$d" "$hh" "$mm"
-						BC_NMIN=$((BD * 1440 + hh * 60 + mm))
-						return 0
-					done
-				done
-			fi
-		fi
-		first=0
-		d=$((d + 1))
-		bk_dim "$y" "$mo"
-		if ((d > BM)); then
-			d=1
-			mo=$((mo + 1))
-			((mo > 12)) && mo=1 && y=$((y + 1))
-		fi
-	done
-	return 1
+	ce_next "$((10#$y))" "$mo" "$d" "$h" "$mi" || return 1
+	printf -v BC_NEXT '%04d-%02d-%02d %02d:%02d' "$CE_Y" "$CE_MO" "$CE_D" "$CE_H" "$CE_MI"
+	ce_days "$CE_Y" "$CE_MO" "$CE_D"
+	BC_NMIN=$((CE_DAYS * 1440 + CE_H * 60 + CE_MI))
 }
 
 bk_dayname() { # 0-6 -> BDN
@@ -532,59 +422,6 @@ bk_ago() { # seconds -> BAGO ("3h ago")
 	else
 		BAGO="$((s / 86400))d ago"
 	fi
-}
-
-bk_winargs() { # expr -> BW (schtasks schedule args) ; 1 + BW_ERR when Task Scheduler cannot express it
-	local e=$1 m h dom mon dow x out=""
-	local -a ds=()
-	BW=() BW_ERR=""
-	case $e in
-	@hourly) e="0 * * * *" ;;
-	@daily | @midnight) e="0 0 * * *" ;;
-	@weekly) e="0 0 * * 0" ;;
-	@monthly) e="0 0 1 * *" ;;
-	esac
-	read -r m h dom mon dow <<<"$e"
-	if [[ $mon != "*" ]]; then
-		BW_ERR="Task Scheduler cannot limit months here — use * for the month"
-		return 1
-	fi
-	if [[ $h == "*" && $dom == "*" && $dow == "*" ]]; then
-		if [[ $m =~ ^\*/([0-9]+)$ ]]; then
-			BW=(/SC MINUTE /MO "${BASH_REMATCH[1]}")
-			return 0
-		elif [[ $m =~ ^[0-9]+$ ]]; then
-			printf -v x '00:%02d' "$((10#$m))"
-			BW=(/SC HOURLY /MO 1 /ST "$x")
-			return 0
-		fi
-	fi
-	if [[ $m =~ ^[0-9]+$ && $h =~ ^[0-9]+$ ]]; then
-		printf -v x '%02d:%02d' "$((10#$h))" "$((10#$m))"
-		if [[ $dom == "*" && $dow == "*" ]]; then
-			BW=(/SC DAILY /ST "$x")
-			return 0
-		elif [[ $dom == "*" ]]; then
-			[[ $dow == 1-5 ]] && dow=1,2,3,4,5
-			IFS=, read -r -a ds <<<"$dow"
-			for e in "${ds[@]}"; do
-				if bk_dnum "$e" dow; then
-					case $((BN % 7)) in 0) out+="${out:+,}SUN" ;; 1) out+="${out:+,}MON" ;; 2) out+="${out:+,}TUE" ;;
-					3) out+="${out:+,}WED" ;; 4) out+="${out:+,}THU" ;; 5) out+="${out:+,}FRI" ;; 6) out+="${out:+,}SAT" ;; esac
-				else
-					BW_ERR="weekday \"$e\" is not a single day"
-					return 1
-				fi
-			done
-			BW=(/SC WEEKLY /D "$out" /ST "$x")
-			return 0
-		elif [[ $dow == "*" && $dom =~ ^[0-9]+$ ]]; then
-			BW=(/SC MONTHLY /D "$((10#$dom))" /ST "$x")
-			return 0
-		fi
-	fi
-	BW_ERR="Task Scheduler takes every N minutes, hourly, daily, weekly on days, or monthly on a day"
-	return 1
 }
 
 # --- Snapshots --------------------------------------------------------------------
@@ -1250,8 +1087,11 @@ scan_job() {
 	}
 	read -r y mo d h mi ep <<<"$(date '+%Y %m %d %H %M %s')"
 	printf 'N|%s-%s-%s %s:%s\n' "$y" "$mo" "$d" "$h" "$mi"
-	bk_days "$((10#$y))" "$((10#$mo))" "$((10#$d))"
-	now_min=$((BD * 1440 + 10#$h * 60 + 10#$mi))
+	now_min=0
+	if declare -F ce_days >/dev/null; then
+		ce_days "$((10#$y))" "$((10#$mo))" "$((10#$d))"
+		now_min=$((CE_DAYS * 1440 + 10#$h * 60 + 10#$mi))
+	fi
 
 	# Which jobs have a scheduler entry (one crontab -l / one schtasks query).
 	if bk_win; then
@@ -2219,33 +2059,24 @@ sched_install() { # job index -> 0 installed ; prints what it does
 		run_shown sc_cron_put "$BK_TAG-$id" "$expr" "$SC_CRON >/dev/null 2>&1"
 		;;
 	schtasks)
-		if ! bk_winargs "$expr"; then
-			printf '  %s%s%s\n' "$YE" "$BW_ERR" "$R"
+		if ! sc_win_sched "$expr"; then
+			printf '  %s%s%s\n' "$YE" "$SC_WERR" "$R"
 			return 1
 		fi
 		# Task Scheduler refuses a /TR longer than 261 characters: long
 		# --jobs / --state paths go into a launcher script in the state dir.
-		if ((${#SC_WIN} > 255)); then
-			local ln="$BK_STATE/sched-$id.sh"
-			mkdir -p -- "$BK_STATE"
-			sc_sq "$SELF_ABS"
-			{
-				printf '#!/usr/bin/env bash\n# written by the backup tool for its Task Scheduler entry\n'
-				printf 'exec bash %s --run %s' "$SC_SQ" "$id"
-				for a in ${extra[@]+"${extra[@]}"}; do
-					sc_sq "$a"
-					printf ' %s' "$SC_SQ"
-				done
-				printf '\n'
-			} >"$ln" || return 1
-			printf '  %s(command too long for Task Scheduler — using %s)%s\n' "$DI" "$ln" "$R"
-			sc_cmd "$ln"
-			if ((${#SC_WIN} > 255)); then
+		if ! sc_win_tr "$BK_STATE/sched-$id.sh" "written by the backup tool for its Task Scheduler entry" \
+			"$SELF_ABS" --run "$id" ${extra[@]+"${extra[@]}"}; then
+			if [[ -n $SC_LAUNCHER ]]; then
 				printf '  %sthe state folder path is too long for Task Scheduler (261 characters)%s\n' "$RE" "$R"
-				return 1
+			else
+				printf '  %scould not write the launcher in %s%s\n' "$RE" "$BK_STATE" "$R"
 			fi
+			return 1
 		fi
-		run_shown sc_win_put "$BK_TAG-$id" "$SC_WIN" "${BW[@]}"
+		[[ -n $SC_LAUNCHER ]] &&
+			printf '  %s(command too long for Task Scheduler — using %s)%s\n' "$DI" "$SC_LAUNCHER" "$R"
+		run_shown sc_win_put "$BK_TAG-$id" "$SC_WIN" "${SC_WARGS[@]}"
 		;;
 	*)
 		printf '  %sno scheduler on this host (no crontab, no schtasks).%s\n' "$RE" "$R"
@@ -2278,8 +2109,8 @@ preview_sched() { # expr : words + next 3 runs
 		printf '    next: %s\n' "$BC_NEXT"
 		read -r y mo d h mi <<<"${BC_NEXT//[-:]/ }"
 	done
-	if bk_win && ! bk_winargs "$1"; then
-		printf '  %sTask Scheduler cannot run this: %s%s\n' "$YE" "$BW_ERR" "$R"
+	if bk_win && ! sc_win_sched "$1"; then
+		printf '  %sTask Scheduler cannot run this: %s%s\n' "$YE" "$SC_WERR" "$R"
 		return 1
 	fi
 	return 0
@@ -2309,7 +2140,7 @@ ask_sched() { # [current] -> SCHED ; 1 when cancelled
 		3) ask_time mh "  at (HH:MM) " "02:30" && SCHED="$mh * * 1-5" ;;
 		4)
 			ask d "  day (mon … sun) " sun
-			bk_dnum "$d" dow && d=$((BN % 7)) && ask_time mh "  at (HH:MM) " "03:00" && SCHED="$mh * * $d"
+			ce_num "$d" dow && d=$((CE_N % 7)) && ask_time mh "  at (HH:MM) " "03:00" && SCHED="$mh * * $d"
 			;;
 		5)
 			ask d "  day of the month (1-28) " 1

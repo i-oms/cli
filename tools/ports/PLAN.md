@@ -123,6 +123,25 @@ overflowing next to a long legend at 106 columns, fixed in `lib/tui.sh`
 long enough to change). Linux live: 48/48 (see AGENTS.md §5g). Windows
 live: 13/13.
 
+**Task 2 — shared helpers (2026-12-03, root PLAN.md Task 2, group B).**
+Moved out of this tool: the process-ending helpers to `lib/procs.sh`
+(shared with the proc tool: `pk_alive_many`, `pk_wait_gone`, `pk_signal_argv`,
+`pk_sys_pid`, `pk_critical` with one `PK_CRITICAL` list, `pk_typed`, and
+the TERM → 3 s → offer KILL → 3 s escalation `pk_escalate`; the tool sets
+`PK_WIN_FN=pt_on_win` and keeps its own guard order, messages, sudo choice and
+toasts); `det_long` moved to `lib/tui.sh`; `proc_alive`, `wait_gone` and `kill_cmd` are gone (`pt_kill_argv` builds the command, with `as_root` for another user's process). Verified: `bash -n`, `check-theme`, portability/CRLF greps
+clean; `--help` 16 lines; `--list` rc 0 (a lone copy still exits 1 with "needs lib/ports.sh"; the TUI now also needs `lib/procs.sh`); frames before vs after
+on a snapshot copy byte-identical — docker 597, nginx 7,788, proc 4,620,
+ports 10,424 (`lib/tui.sh` changed); live: ports 48/48 (alpine, as a sudo
+user), proc 36/36 alpine and 36/36 debian+procps as root (containers need
+`--cap-add SYS_NICE` for the negative renice checks), Windows proc 10/10 and
+ports 13/13 (only processes the tests started). Intended differences: the
+"Still running after 3 s" line now lists the pids in both tools; on Windows a
+refused graceful `taskkill` skips the 3 s wait in proc too (ports already
+did); ports' typed-pid list grew to the shared `PK_CRITICAL` (adds e.g.
+`explorer.exe`, `dbus-daemon`, `kernel_task`), proc's gained
+`com.docker.backend.exe`.
+
 ## Known limitations
 
 - Not verified: macOS itself (the `lsof -F` parser ran on Linux `lsof`

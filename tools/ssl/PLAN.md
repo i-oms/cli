@@ -83,6 +83,17 @@ crt/key/cnf. Endpoints: github.com:443 ok (EC 256, 57 d), unknown host →
 TLS on this port", blackhole 10.255.255.1 → "no answer within 3s"
 (`HOST_TMO=3`).
 
+**Shared-helper extraction (2026-12-03, root PLAN Task 2, group A).**
+`civil()` moved to `lib/dates.sh` as `dt_civil` (same formula, same `CIV`
+output). The scan and the unattended `--renew-due` need it even in a lone
+copy of this folder, so `run.sh` defines a `[[`-guarded copy of `dt_civil`
+only when the library is missing (the agents tool's `on_windows` pattern;
+check-theme ignores it). `iso_days` stays here (ssl-only, no range check).
+Verified: equivalence (part of 243/243), frames 630 byte-identical before and
+after, `--renew-due` 8/8 with real openssl in the repo and from a lone copy
+(due cert renewed for 90 days, a 200-day cert left alone, both logged), lone
+`--list` rc 0.
+
 ## Known limitations
 
 - Auto-renew of self-signed certs only re-signs the files; a server keeps the

@@ -45,11 +45,31 @@ compact.
   `EXIT` trap releases the lock.
 - Everything above the "The TUI" banner in `run.sh` is library-free
   (`bk_*`), so `--run`/`--verify`/`--list` work from cron, Task Scheduler and a
-  lone copy. The cron evaluator is a small tool-local copy (`bk_c*`), proposed
-  for a shared `lib/cronexpr.sh` in `HANDOFF.md`.
+  lone copy. Since root PLAN Task 2 (2026-12-03) the cron evaluator is the
+  shared one in `lib/sched.sh` (`ce_*`, the cron tool's); `bk_cparse` /
+  `bk_cnext` are thin wrappers keeping this tool's outputs and messages, and
+  `bk_cwords` stays as this tool's short phrasing. A lone copy checks a
+  schedule's shape only and shows no next run; Windows `C:\` paths then stay
+  as written (`bk_unwin` → the library's `sc_unwin`).
 - Windows: Task Scheduler can express every-N-minutes, hourly, daily,
-  weekly-on-days and monthly-on-a-day; other expressions are refused with the
-  reason. A `/TR` over 255 characters goes through `state/sched-<id>.sh`.
+  weekly-on-days and monthly-on-a-day (`sc_win_sched` in `lib/sched.sh`);
+  other expressions are refused with the reason. A `/TR` over 255
+  characters goes through `state/sched-<id>.sh` (`sc_win_tr`; the launcher
+  now quotes every argument).
+- Task 2 behaviour change: the old local evaluator treated only `*` and
+  `*/1` as an unrestricted day field, so `0 0 */2 * 1` ran on odd days OR
+  Mondays; the shared one follows Vixie cron (odd days AND Mondays), which
+  the brute-force reference confirms. 83 of 85 cases (next runs, errors,
+  Task Scheduler args, path conversion) are unchanged; those two changed.
+- Task 2 verification (2026-12-03): 3,288 frames before vs after
+  byte-identical (0 failures); runner suite 24/24 before and after; TUI
+  suite 25/26 before and after (the one miss is the same timing check —
+  the `cli-toolbox-t2d-TEST1` task did run the backup, logged ok, but
+  after the 150 s wait on a heavily loaded host; the task was removed);
+  Alpine with busybox tools, rsync, local postgres/mariadb/redis clients
+  and a real crond 26/26 (scheduled backup fired, stale schedule
+  detected, lone `--list` / `--run`); lone copy on Windows `--list` and
+  `--run` rc 0.
 - Database passwords are never stored; `docker:` sources read them from the
   container's environment inside the container.
 

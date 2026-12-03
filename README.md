@@ -1154,8 +1154,13 @@ bootstrap.sh         one-command installer (fetch, then cli.sh install)
 check-theme.sh       guard: no tool may redefine a shared UI function
 lib/tui.sh           shared TUI runtime: palette, helpers, keys, terminal
 lib/ports.sh         shared socket-table parser (ports, firewall, proc)
-lib/net.sh           shared DNS-flush, resolver and elevation helpers (hosts, net, users)
-lib/sched.sh         shared tagged crontab line / Task Scheduler job helpers (ssl, cron, backup)
+lib/net.sh           shared DNS-flush, resolver, elevation and Windows net.exe / netsh helpers (hosts, net, users, firewall)
+lib/sched.sh         shared scheduler helpers: tagged crontab line / Task Scheduler job, cron expression evaluator (ssl, cron, backup)
+lib/sshkeys.sh       shared SSH key-line parsing, key type names, weak-key rule, batch fingerprints (ssh, users)
+lib/dates.sh         shared pure-bash calendar arithmetic (ssl, users)
+lib/procs.sh         shared process-ending helpers: liveness, kill command, guards (proc, ports)
+lib/docker.sh        shared docker CLI wrappers: path conversion off, winpty (docker, db)
+lib/util.sh          shared command watchdog for systems without `timeout` (db, net)
 tools/<name>/        one folder per tool: tool.conf, entry script, its config
 settings.conf        your UI preferences (git-ignored, created on first change)
 .github/             issue templates and the release workflow

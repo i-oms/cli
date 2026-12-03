@@ -1116,6 +1116,49 @@ spark_to() { # var width "v1 v2 …" [max] : a history line (DESIGN.md §5 "Spar
 	printf -v "$1" '%s%s%s%s%s%s' "$DI" "$_pad" "$R" "$_c" "$_s" "$R"
 }
 
+det_meter_row() { # label pct text : a detail row "label   ████░░ text" (Meter)
+	local lbl w mt
+	printf -v lbl '%-9s' "$1"
+	w=$((DET_W - 10 - ${#3}))
+	((w > 20)) && w=20
+	if ((w < 4)); then
+		det_field "$1" "$3"
+		return
+	fi
+	meter_to mt "$w" "$2"
+	DL+=("${DI}${lbl}${R}${mt} ${MU}${3}${R}")
+}
+
+det_spark_row() { # label histvar value max : a detail row "label   ▂▃▅▇ value"
+	# histvar names a variable holding the history ("v1 v2 …", oldest first).
+	local lbl w sp hv=$2
+	printf -v lbl '%-9s' "$1"
+	w=$((DET_W - 10 - ${#3}))
+	((w > 24)) && w=24
+	if ((w < 4)); then
+		det_field "$1" "$3"
+		return
+	fi
+	spark_to sp "$w" "${!hv:-}" "$4"
+	DL+=("${DI}${lbl}${R}${sp} ${MU}${3}${R}")
+}
+
+det_long() { # label text [rows] : a long value over up to N rows (default 3)
+	local lbl=$1 t=$2 max=${3:-3} w=$((DET_W - 9)) n=0
+	((w < 8)) && w=8
+	while [[ -n $t ]] && ((n < max)); do
+		if ((n == max - 1)); then
+			det_field "$lbl" "$t"
+			return 0
+		fi
+		det_field "$lbl" "${t:0:w}"
+		t=${t:w}
+		lbl=""
+		n=$((n + 1))
+	done
+	return 0
+}
+
 sel_gi() { # -> GI, the selected item's index in its sheet's arrays; 1 when none
 	((COUNT > 0)) || return 1
 	GI=${F_IDX[$SEL]}

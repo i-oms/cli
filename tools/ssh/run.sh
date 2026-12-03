@@ -34,6 +34,11 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+# Key type names and the weak-key rule (lib/sshkeys.sh, shared with the users
+# tool). Only the TUI uses them; --list works without it.
+SK_LIB="${SCRIPT_DIR}/../../lib/sshkeys.sh"
+# shellcheck source=../../lib/sshkeys.sh
+[[ -r $SK_LIB ]] && . "$SK_LIB"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -116,18 +121,6 @@ trim_to() { # var text : text without leading/trailing blanks
 	_t=${_t#"${_t%%[![:space:]]*}"}
 	_t=${_t%"${_t##*[![:space:]]}"}
 	printf -v "$1" '%s' "$_t"
-}
-
-short_type() { # ssh key type -> ST (fits the 7-cell aux column)
-	case $1 in
-	ssh-ed25519 | ED25519) ST=ed25519 ;;
-	sk-ssh-ed25519* | ED25519-SK) ST=ed-sk ;;
-	ssh-rsa | rsa-sha2-* | RSA) ST=rsa ;;
-	ecdsa-sha2-* | ECDSA) ST=ecdsa ;;
-	sk-ecdsa-* | ECDSA-SK) ST=ec-sk ;;
-	ssh-dss | DSA) ST=dsa ;;
-	*) ST=${1:0:7} ;;
-	esac
 }
 
 exp_home() { # path -> EP with ~ expanded
@@ -736,7 +729,8 @@ key_state() { # key index -> KS / KC (the most important problem wins)
 		KS=perms KC=r
 		return
 	fi
-	if [[ ${K_TYPE[$i]} == RSA && ${K_BITS[$i]:-0} -lt 3072 ]]; then
+	sk_kweak "${K_TYPE[$i]}" "${K_BITS[$i]:-0}" # lib/sshkeys.sh: RSA < 3072
+	if (($? < 2)); then
 		KS=weak KC=y
 		return
 	fi
@@ -791,13 +785,13 @@ build_list() {
 		1)
 			for ((i = 0; i < ${#K_NAME[@]}; i++)); do
 				key_state "$i"
-				short_type "${K_TYPE[$i]}"
+				sk_short "${K_TYPE[$i]}"
 				add_row "$i" "${K_NAME[$i]}" "$KS" "$KC" "$ST" "${K_NAME[$i]} ${K_CMT[$i]} ${K_TYPE[$i]} $KS ${K_USED[$i]}"
 			done
 			;;
 		2)
 			for ((i = 0; i < ${#G_NAME[@]}; i++)); do
-				short_type "${G_TYPE[$i]}"
+				sk_short "${G_TYPE[$i]}"
 				if ((G_ON[i])); then
 					add_row "$i" "${G_NAME[$i]}" loaded g "$ST" "${G_NAME[$i]} ${G_TYPE[$i]} loaded"
 				else
@@ -809,7 +803,7 @@ build_list() {
 			for ((i = 0; i < ${#N_LINE[@]}; i++)); do
 				known_state "$i"
 				known_label "$i"
-				short_type "${N_TYPE[$i]}"
+				sk_short "${N_TYPE[$i]}"
 				add_row "$i" "$NL" "$NS" "$NC" "$ST" "${N_HOSTS[$i]} ${N_TYPE[$i]} $NS"
 			done
 			;;
@@ -1465,7 +1459,7 @@ pick_key() { # prompt default-index -> PK (private key path) ; PKN its list numb
 	for ((i = 0; i < ${#K_NAME[@]}; i++)); do
 		[[ -n ${K_PRIV[$i]} ]] || continue
 		n=$((n + 1))
-		short_type "${K_TYPE[$i]}"
+		sk_short "${K_TYPE[$i]}"
 		printf '    %s%2d)%s %-24s %s%s%s\n' "$B" "$n" "$R" "${K_NAME[$i]}" "$DI" "$ST${K_CMT[$i]:+  ${K_CMT[$i]}}" "$R"
 	done
 	((n)) || printf '    %s(no keys yet — i on the KEYS sheet makes one)%s\n' "$DI" "$R"

@@ -305,6 +305,13 @@ color of its newest value like the Meter (mint, amber from 75 %, coral from
 multi-byte glyphs, built cell by cell, never through a `printf` field width,
 and always next to the current number (`▂▃▅▇ 71 %`).
 
+Detail rows for both: `det_meter_row label pct text` and `det_spark_row
+label histvar value max` (`lib/tui.sh`) put the bar or line after the
+padded label and the number after it, capped at 20 / 24 cells and falling
+back to a plain `det_field` row when the pane is too narrow (< 4 cells
+for the graphic). `det_long label text [rows]` wraps a long value (a
+command line) over up to `rows` rows (default 3), the last row clipped.
+
 **Search** — activated with `/`; while active the prompt owns the whole tab
 row: `  / query▏`. Typing filters live; `Enter` keeps the filter, `Esc` clears
 it. If the query is too long, keep its tail and prefix `…`; the cursor is

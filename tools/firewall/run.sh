@@ -202,7 +202,10 @@ lc_to() { # var text : ASCII lower case without a fork (bash 3.2 has no lower-ca
 	done
 	printf -v "$1" '%s' "$_o"
 }
-wcmd() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
+# nt_nopc (MSYS conversion off for netsh.exe / tasklist.exe) is lib/net.sh's;
+# a lone copy of this folder gets the same one-liner so --list still reads
+# the Windows firewall (the `[[` prefix keeps check-theme from counting it).
+[[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
 trim_to() { # var text : leading/trailing whitespace removed
 	local _t=$2
 	_t=${_t#"${_t%%[![:space:]]*}"}
@@ -891,7 +894,7 @@ scan_fwd() {
 scan_netsh() {
 	local out line k v st pol log cur="" name="" en dir prof grp lip rip proto lport act prf=""
 	local on=0 off=0
-	out=$(wcmd netsh.exe advfirewall show currentprofile 2>/dev/null)
+	out=$(nt_nopc netsh.exe advfirewall show currentprofile 2>/dev/null)
 	while IFS= read -r line; do
 		line=${line%$'\r'}
 		case $line in *"Profile Settings:"*)
@@ -900,7 +903,7 @@ scan_netsh() {
 			;;
 		esac
 	done <<<"$out"
-	out=$(wcmd netsh.exe advfirewall show allprofiles 2>&1)
+	out=$(nt_nopc netsh.exe advfirewall show allprofiles 2>&1)
 	if [[ $out != *"Profile Settings"* ]]; then
 		printf 'S|unknown||||\n'
 		printf 'N|%s\n' "${out%%$'\n'*}"
@@ -934,7 +937,7 @@ scan_netsh() {
 	((off > 0)) && s=partial
 	((on == 0)) && s=off
 	printf 'S|%s|%s|%s|%s|%s\n' "$s" "$pin" "$pout" "${lg:-off}" "$cur"
-	out=$(wcmd netsh.exe advfirewall firewall show rule name=all verbose 2>/dev/null)
+	out=$(nt_nopc netsh.exe advfirewall firewall show rule name=all verbose 2>/dev/null)
 	name=""
 	local prog="" svc=""
 	flush_rule() {
@@ -2249,7 +2252,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 		;;
 	esac
 	case $1 in
-	wcmd) set -- "${@:2}" ;;
+	nt_nopc) set -- "${@:2}" ;;
 	esac
 	set -- "${1%.exe}" "${@:2}"
 	set -- "${1##*/}" "${@:2}"
@@ -2312,7 +2315,7 @@ pl() {
 plan_argv() { # mode args… -> PX
 	case $1 in
 	R) PX=(as_root "${@:2}") ;;
-	W) PX=(wcmd "${@:2}") ;;
+	W) PX=(nt_nopc "${@:2}") ;;
 	*) PX=("${@:2}") ;;
 	esac
 }
@@ -3683,7 +3686,7 @@ raw_status() { # stdout: the backend's own full listing
 		}
 		;;
 	netsh)
-		wcmd netsh.exe advfirewall show allprofiles
+		nt_nopc netsh.exe advfirewall show allprofiles
 		;;
 	macos)
 		bin_of alf
@@ -3707,7 +3710,7 @@ do_view() { # v
 		{
 			printf '  %s\n\n' "${U_RAW[$i]}"
 			case $BK in
-			netsh) wcmd netsh.exe advfirewall firewall show rule "name=${U_ID[$i]}" verbose ;;
+			netsh) nt_nopc netsh.exe advfirewall firewall show rule "name=${U_ID[$i]}" verbose ;;
 			nft)
 				local -a w
 				read -r -a w <<<"${U_GRP[$i]}"
@@ -3733,7 +3736,7 @@ do_view() { # v
 		}
 		term_open "Process $p — ${X_NAME[$x]}"
 		if fw_win; then
-			wcmd tasklist.exe /V /FI "PID eq $p"
+			nt_nopc tasklist.exe /V /FI "PID eq $p"
 		else
 			ps -o pid,user,etime,args -p "$p" 2>/dev/null || ps -p "$p"
 		fi

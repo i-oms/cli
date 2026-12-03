@@ -30,14 +30,20 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 WATCH_FILE=${PORTS_WATCH:-"${SCRIPT_DIR}/watch.conf"}
 
-# Shared TUI runtime and the shared socket parser (lib/ports.sh, also meant
-# for the firewall and proc tools), both resolved from this script.
+# Shared TUI runtime, the shared socket parser (lib/ports.sh, also used by
+# the firewall and proc tools) and the shared process-ending helpers
+# (lib/procs.sh, with the proc tool), all resolved from this script.
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 PT_LIB="${SCRIPT_DIR}/../../lib/ports.sh"
+PK_LIB="${SCRIPT_DIR}/../../lib/procs.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
 # shellcheck source=../../lib/ports.sh
 [[ -r $PT_LIB ]] && . "$PT_LIB"
+# shellcheck source=../../lib/procs.sh
+[[ -r $PK_LIB ]] && . "$PK_LIB"
+# lib/procs.sh: the Windows process table is in use on a Windows host.
+PK_WIN_FN=pt_on_win
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -112,10 +118,6 @@ TAB_HITS=()
 TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
-
-# Processes whose loss takes the system (or this session) down: killing them
-# needs the pid typed back.
-CRITICAL=" init systemd launchd sshd dockerd containerd System svchost.exe lsass.exe csrss.exe wininit.exe winlogon.exe services.exe smss.exe com.docker.backend.exe "
 
 # --- Small helpers (tool-local) -----------------------------------------------
 wcmd() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
@@ -817,22 +819,6 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	esac
 }
 
-det_long() { # label text [rows] : a long value over up to N rows
-	local lbl=$1 t=$2 max=${3:-3} w=$((DET_W - 9)) n=0
-	((w < 8)) && w=8
-	while [[ -n $t ]] && ((n < max)); do
-		if ((n == max - 1)); then
-			det_field "$lbl" "$t"
-			return 0
-		fi
-		det_field "$lbl" "${t:0:w}"
-		t=${t:w}
-		lbl=""
-		n=$((n + 1))
-	done
-	return 0
-}
-
 det_missing() {
 	DL=()
 	if [[ $BK == pending ]]; then
@@ -1186,63 +1172,36 @@ owner_of_sel() { # -> OP (pid) ON (name) OU (user) OPORT (listener port, "" on c
 	return 0
 }
 
-proc_alive() { # pid -> 0 while it runs
-	local o
-	if pt_on_win; then
-		o=$(wcmd tasklist.exe /FI "PID eq $1" /NH 2>/dev/null)
-		[[ $o == *" $1 "* ]]
-	elif [[ -d /proc/self ]]; then
-		[[ -r /proc/$1/status ]] || return 1
-		# A zombie has let go of its sockets: it is gone for our purposes
-		# (its parent just has not reaped it yet).
-		while IFS= read -r o || [[ -n $o ]]; do
-			case $o in State:*Z*) return 1 ;; State:*) return 0 ;; esac
-		done <"/proc/$1/status"
-		return 0
-	else
-		ps -p "$1" >/dev/null 2>&1
+pt_kill_argv() { # SIGNAL pid -> PKC (sudo for another user's process)
+	pk_signal_argv "$1" "$2"
+	if ! pt_on_win && [[ -n $OU && $OU != "$ME" && ${EUID:-1} != 0 ]]; then
+		PKC=(as_root "${PKC[@]}")
 	fi
 }
 
-kill_cmd() { # TERM|KILL pid -> KC (array)
-	if pt_on_win; then
-		if [[ $1 == KILL ]]; then KC=(wcmd taskkill.exe /F /PID "$2"); else KC=(wcmd taskkill.exe /PID "$2"); fi
-	elif [[ -n $OU && $OU != "$ME" && ${EUID:-1} != 0 ]]; then
-		KC=(as_root kill -s "$1" "$2")
-	else
-		KC=(kill -s "$1" "$2")
-	fi
-}
-
-wait_gone() { # pid seconds -> 0 once it is gone (time-based: a check may cost a fork)
-	local t0=$SECONDS
-	while ((SECONDS - t0 < $2)); do
-		proc_alive "$1" || return 0
-		sleep 0.2
-	done
-	! proc_alive "$1"
+pt_send() { # SIGNAL pid : pk_escalate's sender
+	pt_kill_argv "$1" "$2"
+	run_shown "${PKC[@]}"
 }
 
 pid_guard() { # pid name port (open terminal) -> 0 to go ahead
-	local pid=$1 name=$2 port=$3 a sp=""
-	case $pid in 0 | 1 | 4)
+	local pid=$1 name=$2 port=$3 sp=""
+	if pk_sys_pid "$pid" any; then
 		printf '  %spid %s is the system itself — not killed.%s\n' "$RE" "$pid" "$R"
 		return 1
-		;;
-	esac
+	fi
 	if [[ $pid == "$$" || $pid == "${PPID:-}" ]]; then
 		printf '  %sthat is this toolbox — not killed.%s\n' "$RE" "$R"
 		return 1
 	fi
 	[[ -n ${SSH_CONNECTION:-} ]] && sp=${SSH_CONNECTION##* }
-	if [[ -n $sp && $port == "$sp" ]] || [[ $CRITICAL == *" $name "* ]]; then
+	if [[ -n $sp && $port == "$sp" ]] || pk_critical "$name"; then
 		if [[ -n $sp && $port == "$sp" ]]; then
 			printf '  %sThis is the SSH server carrying your current session (port %s).%s\n' "$RE" "$sp" "$R"
 		else
 			printf '  %s%s is a system process; killing it can take the machine or your session down.%s\n' "$YE" "$name" "$R"
 		fi
-		ask a "  Type the pid ($pid) to go ahead: "
-		[[ $a == "$pid" ]]
+		pk_typed "$pid" "  Type the pid ($pid) to go ahead: "
 		return
 	fi
 	confirm_yes "  Send TERM to $name (pid $pid)? [y/N] "
@@ -1289,28 +1248,13 @@ kill_body() { # (open terminal, owner_of_sel done) TERM, wait, offer KILL, close
 		return
 	fi
 	printf '\n'
-	kill_cmd TERM "$OP"
-	# taskkill without /F refuses console programs at once: no point waiting.
-	if run_shown "${KC[@]}" || ! pt_on_win; then
-		if wait_gone "$OP" 3; then
-			term_close "✔ ${ON:-pid $OP} ($OP) ended" "$GR"
-			return
-		fi
-		printf '  %sStill running after 3 s.%s\n' "$YE" "$R"
-	else
-		printf '  %sIt did not accept a graceful close.%s\n' "$YE" "$R"
-	fi
-	if ! confirm_yes "  Force it (KILL — no cleanup)? [y/N] "; then
-		term_close "${ON:-pid $OP} is still running" "$YE"
-		return
-	fi
-	kill_cmd KILL "$OP"
-	run_shown "${KC[@]}"
-	if wait_gone "$OP" 3; then
-		term_close "✔ ${ON:-pid $OP} ($OP) killed" "$GR"
-	else
-		term_close "✖ ${ON:-pid $OP} ($OP) survived KILL" "$RE"
-	fi
+	pk_escalate pt_send "$OP"
+	case $PK_RES in
+	ended) term_close "✔ ${ON:-pid $OP} ($OP) ended" "$GR" ;;
+	forced) term_close "✔ ${ON:-pid $OP} ($OP) killed" "$GR" ;;
+	kept) term_close "${ON:-pid $OP} is still running" "$YE" ;;
+	*) term_close "✖ ${ON:-pid $OP} ($OP) survived KILL" "$RE" ;;
+	esac
 }
 
 owner_kind() { # -> OK_KIND (docker | unit | winsvc | brew) and OK_NAME; 1 when none
@@ -1885,8 +1829,8 @@ usage() {
 
 # --- Main -------------------------------------------------------------------
 main() {
-	if [[ -z ${_TUI_LIB_LOADED:-} || -z ${_PT_LIB_LOADED:-} ]]; then
-		printf 'ports: missing shared library: %s\n' "$TUI_LIB / $PT_LIB" >&2
+	if [[ -z ${_TUI_LIB_LOADED:-} || -z ${_PT_LIB_LOADED:-} || -z ${_PK_LIB_LOADED:-} ]]; then
+		printf 'ports: missing shared library: %s\n' "$TUI_LIB / $PT_LIB / $PK_LIB" >&2
 		printf 'ports: the TUI needs the toolbox root (lib/ two levels up).\n' >&2
 		exit 1
 	fi

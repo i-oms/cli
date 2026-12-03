@@ -42,6 +42,19 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 
+# docker with Git Bash's path conversion off (dk / dk_tty, lib/docker.sh,
+# shared with the docker tool) and the watchdog (ut_tmo, lib/util.sh). A lone
+# copy of this folder has no lib/: --list then gets one-line fallbacks (dk as
+# in the library; ut_tmo without a watchdog). dk_tty is TUI-only.
+DK_LIB="${SCRIPT_DIR}/../../lib/docker.sh"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/docker.sh
+[[ -r $DK_LIB ]] && . "$DK_LIB"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
+[[ -n ${_DK_LIB_LOADED:-} ]] || dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
+[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() { shift; "$@"; }
+
 # --- State ------------------------------------------------------------------
 SHEETS=5 # 0 servers  1 databases  2 tables  3 sessions  4 users
 SHEET=0
@@ -108,19 +121,6 @@ LIST_TOP=6
 LIST_BOTTOM=21
 
 # --- Small helpers (tool-local: --list runs without lib/tui.sh) ----------------
-db_on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
-db_dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
-db_needs_winpty() {
-	db_on_win && [[ ${TERM_PROGRAM:-} == mintty ]] && command -v winpty >/dev/null 2>&1
-}
-db_dk_tty() {
-	if db_needs_winpty; then
-		MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' winpty docker "$@"
-	else
-		db_dk "$@"
-	fi
-}
-
 db_human() { # bytes -> HB: 512B 1.4K 3.2M 1.1G ("-" when unknown/negative)
 	local b=${1:-}
 	[[ $b =~ ^[0-9]+$ ]] || {
@@ -294,7 +294,7 @@ db_discover() { # saved-names -> "C|…" lines
 			esac
 			case $saved in *" docker:$n "*) continue ;; esac
 			printf 'C|docker:%s|%s|%s||||container=%s|docker\n' "$n" "$eng" "${img//|/!}" "$n"
-		done < <(db_dk ps --format '{{.Names}}|{{.Image}}|{{.Ports}}|{{.Status}}' 2>/dev/null)
+		done < <(dk ps --format '{{.Names}}|{{.Image}}|{{.Ports}}|{{.Status}}' 2>/dev/null)
 	fi
 	local p c e
 	for p in postgres:5432:psql mysql:3306:mysql redis:6379:redis-cli; do
@@ -312,29 +312,6 @@ db_discover() { # saved-names -> "C|…" lines
 }
 
 # --- Running a client ---------------------------------------------------------------
-db_tmo() { # secs cmd... : run with a watchdog (macOS has no timeout); 124 on timeout
-	local t=$1 p w rc
-	shift
-	"$@" 0<&0 &
-	p=$!
-	# The watchdog must not hold stdout/stderr: a $(…) around db_tmo would
-	# otherwise wait for its sleep to end, i.e. always the full timeout.
-	(
-		sleep "$t"
-		kill "$p"
-	) >/dev/null 2>&1 &
-	w=$!
-	wait "$p"
-	rc=$?
-	kill "$w" 2>/dev/null
-	wait "$w" 2>/dev/null
-	if ((rc == 143)); then
-		echo "timed out after ${t}s" >&2
-		return 124
-	fi
-	return $rc
-}
-
 # The sh -c bodies used inside a container. Credentials stay inside the
 # container (its own environment), never on the host's command line.
 DB_SH_PG='u=${2:-${POSTGRES_USER:-postgres}}; d=${1:-${POSTGRES_DB:-$u}}; shift 2; exec psql -X -U "$u" -d "$d" "$@"'
@@ -365,24 +342,24 @@ db_client() { # idx db mode args... : run the engine client; stdin/stdout pass t
 		postgres)
 			case $mode in q) a=(-q -A -t "-F|" -v ON_ERROR_STOP=0) ;; s) a=(-v ON_ERROR_STOP=1) ;; esac
 			if [[ $mode == i ]]; then
-				db_dk_tty "${x[@]}" "$ctr" sh -c "$DB_SH_PG" sh "$db" "$u" ${a[@]+"${a[@]}"} "$@"
+				dk_tty "${x[@]}" "$ctr" sh -c "$DB_SH_PG" sh "$db" "$u" ${a[@]+"${a[@]}"} "$@"
 			else
-				db_dk "${x[@]}" "$ctr" sh -c "$DB_SH_PG" sh "$db" "$u" ${a[@]+"${a[@]}"} "$@"
+				dk "${x[@]}" "$ctr" sh -c "$DB_SH_PG" sh "$db" "$u" ${a[@]+"${a[@]}"} "$@"
 			fi
 			;;
 		mysql | mariadb)
 			case $mode in q) a=(-N -B --force) ;; esac
 			if [[ $mode == i ]]; then
-				db_dk_tty "${x[@]}" "$ctr" sh -c "$DB_SH_MY" sh "$db" "$u" ${a[@]+"${a[@]}"} "$@"
+				dk_tty "${x[@]}" "$ctr" sh -c "$DB_SH_MY" sh "$db" "$u" ${a[@]+"${a[@]}"} "$@"
 			else
-				db_dk "${x[@]}" "$ctr" sh -c "$DB_SH_MY" sh "$db" "$u" ${a[@]+"${a[@]}"} "$@"
+				dk "${x[@]}" "$ctr" sh -c "$DB_SH_MY" sh "$db" "$u" ${a[@]+"${a[@]}"} "$@"
 			fi
 			;;
 		redis)
 			if [[ $mode == i ]]; then
-				db_dk_tty "${x[@]}" "$ctr" sh -c "$DB_SH_RD" sh "${db:-0}" "" "$@"
+				dk_tty "${x[@]}" "$ctr" sh -c "$DB_SH_RD" sh "${db:-0}" "" "$@"
 			else
-				db_dk "${x[@]}" "$ctr" sh -c "$DB_SH_RD" sh "${db:-0}" "" "$@"
+				dk "${x[@]}" "$ctr" sh -c "$DB_SH_RD" sh "${db:-0}" "" "$@"
 			fi
 			;;
 		*) return 127 ;;
@@ -473,7 +450,7 @@ db_client() { # idx db mode args... : run the engine client; stdin/stdout pass t
 }
 
 db_q() { # idx db : stdin = SQL / redis commands -> rows on stdout, under DB_TMO
-	db_tmo "$DB_TMO" db_client "$1" "$2" q "${@:3}"
+	ut_tmo "$DB_TMO" db_client "$1" "$2" q "${@:3}"
 }
 
 db_qz() { # idx db sql -> QZ (rows; mysql tabs already `|`), QZE (stderr), rc
@@ -1551,8 +1528,8 @@ db_tool() { # idx prog args... : a server tool (pg_dump, pg_restore, psql, mysql
 	shift 2
 	if db_opt "$o" container; then
 		case $e in
-		postgres) db_dk exec -i "$OV" sh -c "$DB_SH_PGTOOL" sh "$u" "$prog" "$@" ;;
-		mysql | mariadb) db_dk exec -i "$OV" sh -c "$DB_SH_MYTOOL" sh "$u" "$prog" "$@" ;;
+		postgres) dk exec -i "$OV" sh -c "$DB_SH_PGTOOL" sh "$u" "$prog" "$@" ;;
+		mysql | mariadb) dk exec -i "$OV" sh -c "$DB_SH_MYTOOL" sh "$u" "$prog" "$@" ;;
 		*) return 127 ;;
 		esac
 		return
@@ -2557,7 +2534,7 @@ do_dump() { # D
 	redis)
 		DB_SHOW="redis-cli --rdb $f"
 		if db_is_docker "$CI"; then
-			run_shown db_pipe_to "$part" raw db_dk exec -i "$OV" sh -c "$DB_SH_RDB"
+			run_shown db_pipe_to "$part" raw dk exec -i "$OV" sh -c "$DB_SH_RDB"
 		else
 			run_shown db_client "$CI" 0 q --rdb "$part"
 		fi
