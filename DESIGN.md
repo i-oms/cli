@@ -213,9 +213,9 @@ accent number), then OS and shell. Second line (full layout only) is the tool's
 one-line purpose and toolchain versions. Compact layout shows OS only. Each tool
 picks a unique `XXX-nnn` drawing number: agents `AGT-001`, docker `DKR-002`, nginx
 `NGX-003`, ssl `SSL-004`, ssh `SSH-005`, services `SVC-006`, ports
-`PRT-007`, hosts `HST-008`, disk `DSK-009`, cron `CRN-010`, toolbox
-`TBX-000`. Queued tools have theirs reserved in `PLAN.md` (firewall
-`FWL-011` … users `USR-018`).
+`PRT-007`, hosts `HST-008`, disk `DSK-009`, cron `CRN-010`, firewall
+`FWL-011`, proc `PRC-012`, net `NET-013`, env `ENV-014`, git `GIT-015`,
+backup `BAK-016`, db `DBS-017`, users `USR-018`, toolbox `TBX-000`.
 
 **Tabs** — numbered like drawing sheets: `01 ALL n`, `02 FREE n`,
 `03 PAID n`, `04 INSTALLED n`; 2-cell start margin, 1-space gaps; active uses
@@ -294,6 +294,16 @@ multi-byte, so a meter is never passed through a `printf` field width; it is
 built cell by cell and placed after a padded label (`det_field`-style rows
 add it as the value). It always comes with the number next to it
 (`████░░░░ 52 %`); color alone never carries the value.
+
+**Sparkline** — a short history of one number (CPU %, latency):
+`spark_to var width "v1 v2 …" [max]` in `lib/tui.sh` draws the newest
+`width` values (integers, oldest first) as `▁▂▃▄▅▆▇█`, scaled to `max` (or,
+without it, to the largest value shown; all-zero draws `▁`). Missing history
+on the left is dim `·`. With a `max` (a percentage) the line takes the level
+color of its newest value like the Meter (mint, amber from 75 %, coral from
+90 %); without one it is mint. Same width rule as the Meter: single-cell but
+multi-byte glyphs, built cell by cell, never through a `printf` field width,
+and always next to the current number (`▂▃▅▇ 71 %`).
 
 **Search** — activated with `/`; while active the prompt owns the whole tab
 row: `  / query▏`. Typing filters live; `Enter` keeps the filter, `Esc` clears
@@ -418,6 +428,89 @@ line with aligned descriptions; closes with `?` or `Esc`.
   active, amber "check" (a warning about the job), dim paused, coral broken
   (invalid line, missing program, failed timer); Task Scheduler amber when
   the last run failed.
+  The firewall tool keeps `i` add (a rule; a preset on the presets sheet),
+  `e` edit, `d` delete, `t` on/off (a rule on Windows, an app's allow/block
+  on macOS, the firewall itself on the status sheet), `v` view, `L` follow
+  the log, `p` show every rule, `S` rescan as root, `X` switch backend
+  (as docker's context), `U` restore (as cron), and adds `B` back up. `c`
+  stays "clean" (unused here). Status rows put the value in the name column
+  and a one-word state on the right (`on`, `deny`, `armed`, `saved`, …);
+  rule rows show the port/protocol (and `← source`, `# comment`) with the
+  action as the state and the direction as the narrow column. Dots: status
+  mint ok / amber attention / coral risk (firewall off, incoming allow, SSH
+  blocked); rules mint allow, coral deny/reject, dim off or non-terminal;
+  exposure mint open by a rule, dim blocked or loopback-only, amber
+  unfiltered or "idle" (allowed, nothing listens), coral exposed (a
+  usually-local service reachable with no rule); presets mint applied,
+  amber partly. The keep prompt of a risky change shows its countdown in
+  the prompt itself (`Keep it? [y/N] (undo in 60s)`).
+  The users tool keeps `i` new (user / group / key / sudo rule), `e` edit,
+  `d` delete, `n` rename, `v` view, `t` on/off (lock/unlock a user, a key
+  on/off), `L` follow (the auth log) and `S` rescan as root (as in ports and
+  firewall), and adds `A` sudo/admin grant/revoke (`S` was taken), `K` add an
+  SSH key to the selected user, `w` set the password, `P` must change it,
+  `E` account expiry, `T` check sudoers, `p` system accounts, `1`–`5` sheets.
+  The proc tool keeps `K` kill (as docker and ports: TERM, then KILL after a
+  second yes), `t` on/off (pause / resume: STOP / CONT), `T` the capital
+  "all of it" (kill the whole tree), `v` view, `S` sort cycle (`s` stays
+  settings), `A` auto-refresh (as ports), `p` show the hidden kind (kernel
+  threads), `Space`/`a`/`Esc` marks on top and apps, and adds `x` any
+  signal, `N` nice / priority, `f` follow a subtree and `m` only mine,
+  `1`–`4` sheets. On the tree sheet `Space` folds a subtree (`[+n]` after
+  the name) and `a` unfolds all. Tree lines are ASCII (`|- `, `` `- ``,
+  `|  `) because they pass through the padded name field. Process dots:
+  mint active, amber heavy (≥ 25 % of a core) or stopped, coral hot
+  (≥ 80 %) or zombie, dim idle; the detail pane's CPU row is a Sparkline
+  (max 100 = one core).
+  The net tool keeps `i` new (lookup / check / trace), `e` edit, `d`
+  remove, `c` clear (lookups, a check's history), `t` on/off (pause a
+  check, stop a trace), `v` raw output, `r` refresh, and adds `E` edit
+  watch.conf, `R` run all checks / probe every hop, `m` compare resolvers,
+  `A` auto-check interval, `p` ping, `T` trace, `w` whois, `W` watch the
+  selection, `y` copy, `D` flush the DNS cache, `P` public IP, `1`–`5`
+  sheets. Its check and hop histories use the Sparkline (§5); the Wi-Fi
+  signal uses the Meter showing what is missing (100 − signal %), next to
+  the number.
+  The env tool keeps `i` install / add, `d` remove (uninstall a version,
+  remove a PATH entry or variable), `e` edit, `v` view, `r` refresh, and adds
+  `p` pin a version for a project, `K` / `J` move a PATH entry up / down
+  (capitals: `k`/`j` are movement), `x` fix (dedupe PATH, the selected doctor
+  issue), `E` edit the profile, `1`–`5` sheets. Secret-looking variable
+  values (KEY, TOKEN, SECRET, PASS, AUTH, CREDENTIAL, PRIVATE) are masked in
+  the detail pane and `--list`; `v` shows them on request.
+  The git tool (Repos) keeps `t` = on/off (stage/unstage a file; a
+  stash: apply/pop), `d` remove (discard a file, delete a branch, drop a
+  stash), `v` view (status + log, a diff, a branch log, a stash), `L` log
+  (the whole graph), `e` edit (VS Code or `$EDITOR`; a file), `i` add (a
+  folder, or clone a URL), `E` the "bigger" edit (`roots.conf`), `S` sort
+  (as proc), `x` (prune gone branches, as "clean up"), and adds `F` fetch,
+  `P` pull (capitals: `f`/`p` stay free for filters), `w` switch branch,
+  `1`–`4` sheets. `Space`/`a` marks work on 01 only; `F`/`P` act on the
+  marks. Repo dots: mint clean and in sync, amber attention (dirty,
+  ahead/behind, detached, gone or missing upstream, no remote), coral
+  blocked (conflict, rebase/merge in progress, unsafe owner, unreadable),
+  dim not probed yet or empty. The narrow column is the sync with the
+  upstream: `=`, `+2`, `-1`, `+2/-1`, `gone`. Changes: mint staged, amber
+  changed/new, coral conflict; branches: mint current/synced, amber
+  ahead/local/gone, dim merged/behind; the narrow column is the age.
+  The backup tool keeps `i` new job, `e` edit (`E` jobs.conf in the editor),
+  `C` duplicate, `d` delete (job or snapshot), `t` schedule on/off, `v`
+  view, `L` log, `r` refresh, and adds `R` run in the open terminal (Enter
+  runs in the background), `V` verify, `U` restore (`u` stays "uninstall")
+  and `x` apply retention (its "clean": `c` is not used), `1`–`3` sheets.
+  Snapshot rows use the verify state for their dot: mint verified, coral
+  damaged, dim unchecked; job rows: mint ok, amber running or warnings, coral
+  failed or a bad line, dim never run.
+  The db tool keeps `i` new (connection / database / user), `d` remove
+  (connection / drop with the typed name / delete a key), `e` the engine
+  shell (as docker's `e` shell), `v` view, `t` lock/unlock a user, `r`
+  refresh, and adds `D` dump and `U` restore (cron's `U` = restore too), `x`
+  maintenance (vacuum / analyze / optimize), `K` cancel a query (twice: end
+  the session — docker's `K` kill), `P` set a password, `A` a session-only
+  password, `T` test the servers, `1`–`5` sheets. `Enter` drills down
+  servers → databases → tables. Session rows: mint active, amber over 1 min
+  (or waiting on a lock / idle in a transaction), coral over 10 min, dim
+  idle.
 - **Marks (multi-select).** `Space` marks the selected row and moves down,
   `a` marks every shown row (or clears when all are marked), `Esc` on the
   bare list drops the marks. A marked row shows an accent `✔` in the cell

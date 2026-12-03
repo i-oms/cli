@@ -2,10 +2,18 @@
 
 For the `users` tool (`tools/users/`), drawing number `USR-018`. Workflow per
 [../../AGENTS.md](../../AGENTS.md) invariant 1; shared rules in the root
-[PLAN.md](../../PLAN.md) Task 1.
+[PLAN.md](../../PLAN.md) Task 1. The tool's contract (backends, scan, state
+words, guards, writes) is AGENTS.md §5r once `HANDOFF.md` is merged.
 
-**Files:** `run.sh`, `tool.conf` (name=Users, desc=Users, groups, sudo
-rights, SSH keys and logins), `settings.conf`, `PLAN.md`.
+**Files** (all in this folder)
+
+| File | Role |
+| --- | --- |
+| `run.sh` | The TUI (`./cli.sh users`), `--list`, `--help` |
+| `tool.conf` | name=Users, desc=Users, groups, sudo rights, SSH keys and logins |
+| `settings.conf` | UI preferences (created on first change, git-ignored) |
+| `HANDOFF.md` | Doc text for the coordinator to merge (deleted after the merge) |
+| `PLAN.md` | This file |
 
 ---
 
@@ -13,71 +21,96 @@ rights, SSH keys and logins), `settings.conf`, `PLAN.md`.
 
 | # | Task | Status |
 | --- | --- | --- |
-| 1 | Build the users tool | queued |
+| — | No outstanding tasks | — |
 
-## Goal
+## Decisions (2026-12-03)
 
-Server account administration: users and groups, sudo/admin rights, each
-user's `authorized_keys`, password/lock state and expiry, recent logins and
-failed attempts — with the guards needed to never lock out the operator.
-
-## Backends
-
-Linux (`getent passwd/group`, `useradd/usermod/userdel/gpasswd`, `chage
--l`, `passwd -S`, `lastlog`/`last`, `journalctl -u ssh*` or
-`/var/log/auth.log` for failures; busybox `adduser/deluser` on Alpine),
-macOS (`dscl . -list /Users UniqueID`, `dseditgroup`, `sysadminctl`;
-read-mostly), Windows (`net user`, `net localgroup Administrators`; read
-+ enable/disable with elevation).
-
-## Sheets
-
-| # | Sheet | Rows | Detail |
-| --- | --- | --- | --- |
-| 01 | USERS | human users (UID ≥ 1000 / 500 macOS) first, system accounts behind `p` | uid/gid, home, shell, groups, sudo (direct or via group), locked?, password age/expiry, last login, keys count |
-| 02 | GROUPS | groups with member counts | members, gid |
-| 03 | KEYS | `authorized_keys` of the selected user | type, fingerprint, comment, options (`from=`, `command=`), weak keys amber |
-| 04 | LOGINS | recent logins and failed attempts (top sources) | |
-| 05 | SUDO | `/etc/sudoers` + `/etc/sudoers.d/*` rules (read; `visudo -c` status) | |
-
-## Keys
-
-`i` new user (name validated, shell picker, home, groups, optional sudo,
-optional SSH key paste), `e` edit (shell, groups, comment), `d` delete
-(keep/remove home asked separately; refuses root, the current user, the
-last sudo-capable user), `t` lock/unlock, `S` grant/revoke sudo (group
-membership `sudo`/`wheel`/`admin`, or a `sudoers.d` drop-in validated with
-`visudo -cf` before install), `K` add an authorized key (paste or from the
-ssh tool's keys; validated with `ssh-keygen -lf`), `d` on KEYS remove a key,
-`P` force password change at next login (`chage -d 0`), `v`, `r`, `/`.
-
-## Advanced — lockout guards
-
-- Never remove the operator's own sudo, last admin, or the key the current
-  SSH session authenticated with (matched via `SSH_CONNECTION` + `auth.log`
-  fingerprint when readable; otherwise a typed confirmation).
-- `authorized_keys` writes keep perms (`700`/`600`, owner) and back up the
-  file first.
-
-## Steps
-
-- [ ] 1. Linux read side (users, groups, sudo detection, keys, logins).
-- [ ] 2. Actions with guards (create, edit, lock, sudo, keys, delete).
-- [ ] 3. macOS + Windows read side and basic actions.
-- [ ] 4. Verify + docs, clear task.
-
-## How to verify
-
-Debian and Alpine containers: create/edit/lock/sudo/keys/delete users,
-guards against removing the last admin; an sshd container login to prove a
-key added by the tool works; Windows `net user` read-only on this host;
-frame sweep.
-
-## Known limitations (expected)
-
-LDAP/AD users are listed from `getent` but not editable; macOS and Windows
-are read-mostly.
+- Keys follow DESIGN.md §6 and the other sheet tools: `S` is "rescan as
+  root" (as in ports/firewall), so sudo grant/revoke is `A` (admin). Extra
+  keys: `w` set password, `E` account expiry, `n` rename, `T` sudoers check
+  (`visudo -c`), `L` follow the auth log, `p` system accounts.
+- KEYS lists every readable `authorized_keys` entry of every account (one
+  row per key, user in the aux column); `t` disables a key with the toolbox
+  marker `#~ ` (reversible).
+- Password state comes from `/etc/shadow` directly (glibc and BusyBox
+  alike; no `chage`/`passwd -S`, which BusyBox lacks); unreadable → `?`
+  until `S`.
+- Key-only accounts get `*` instead of `!` so sshd without PAM (Alpine)
+  does not treat them as locked. `!*` (a locked key-only account) reads as
+  locked.
+- Guards: root, the operator (`$SUDO_USER`/`$USER`), the last admin who can
+  log in, and the key the current SSH session used (from the auth log's
+  `Accepted publickey … from <ip> port <port>`; unknown → typed name). An
+  admin with no password and no key does not count, except the operator;
+  root counts only with a password or a key.
+- Lock offers to expire the account too (shadow) or to turn its keys off
+  (BusyBox), because a locked password does not stop key logins; unlock
+  clears both.
+- Sudoers drop-ins are checked with `visudo -cf` before install (0440
+  root), then the whole config with `visudo -c`; a failure removes the file.
+- `USERS_BACKEND` (linux|macos|windows) and `USERS_AUTHLOG` override
+  detection for tests. Tool-local helpers use the `us_` prefix; candidates
+  for `lib/` are listed in `HANDOFF.md`.
 
 ## Next step
 
-Queued after `db` (last in the suite).
+One live run in a real terminal (cannot be done headlessly): Windows
+Terminal / mintty with an elevated Git Bash (create, disable/enable, admin
+grant on a throwaway account), a Linux server over SSH with sudo (the
+session-key guard against a real `auth.log`, `w` password prompt through
+sudo, `L` follow then Ctrl-C back, `e` on a sudo file with `visudo`), and
+macOS `/bin/bash` 3.2 (dscacheutil read, `sysadminctl -addUser`,
+`dseditgroup` admin). Then the coordinator merges `HANDOFF.md`.
+
+---
+
+## How to verify (repeatable)
+
+1. Fast checks + portability audit (AGENTS.md §6), `--help` (16 lines),
+   `--list` (also from a lone copy of the folder, and with stdin not a TTY).
+2. Frame sweep: source `run.sh`, feed fixture lines (`O|`, `U|`, `G|`, `K|`,
+   `R|`, `H|`, `W|`, `A|`, `X|`, `S|`, `N|` in `scan_job`'s field order) to
+   `scan_apply`, `LOADED=1`, then per sheet `build_list` + `render`; fixtures
+   for Linux glibc, BusyBox, macOS and Windows; replay the escape stream (no
+   write past `COLS`, no row past `ROWS`, divider on column `lw+1`, no
+   256/truecolor SGR in 16 colors).
+3. Live, in throwaway containers named `cli-users-*` (never on a real host):
+   Debian 12 with `sudo openssh-server`, an operator `op` with a NOPASSWD
+   drop-in and `sshd` running; source `run.sh`, stub `init_term`,
+   `restore_term`, `page`, set `on_return` to a synchronous rescan, and feed
+   answers on stdin with `< <(printf '%s\n' …)` (a pipe would lose the
+   toast). Run once as `op` and once as root (last-admin guards). Alpine
+   with `bash sudo openssh` (BusyBox userland, sshd without PAM).
+4. Windows / macOS command lines: shadow `net`, `sysadminctl`,
+   `dseditgroup`, `pwpolicy`, `dscl`, `chsh`, `passwd` with recording
+   functions, load the Windows/macOS fixtures, drive every action; `HOME`
+   pointed at a scratch folder for key writes. Never change a real account
+   on the dev host.
+
+**Latest results (2026-12-03, Windows 11 Git Bash bash 5.3 for frames and
+stubs; Debian 12 and Alpine containers for live):** `bash -n`,
+`./check-theme.sh`, portability and CRLF greps clean; render path fork-free
+(only `$((…))`); `--help` 16 lines; `--list` rc 0 on this Windows host
+(read-only), from a lone copy and with no TTY. Frames: 21,741 (widths 40,
+52, 63, 64, 72, 80, 100, 120, 160, 200 × heights 8/16/24/40 × 5 sheets ×
+truecolor/256/16 × plain/help/settings/search/no-results/toast/busy/last/
+system-accounts × 4 fixtures, plus every row's detail pane and the
+pending/error states): 0 failures. Live Debian as operator `op`: 81/81; as
+root: 8/8; Alpine: 20/20; Windows/macOS stubbed command lines: 28/28.
+Found and fixed by the live runs: unlocking a locked *and* expired account
+left the `!` in place (Debian's PAM sshd hid it); a locked key-only account
+(`!*`) read as "no password", which made the last-admin guard count it.
+
+## Known limitations
+
+- Windows: `net` output is parsed in English; account names with spaces
+  split in group member lists; changes need an elevated Git Bash; `net user
+  /expires:` takes the system's date format (MM/DD/YYYY is sent).
+- macOS: lock state and login history are not read (per-user `pwpolicy`,
+  `log show` are too slow for the scan); actions verified with stubs only.
+- BusyBox has no usermod/chage: shell/comment edits, rename, must-change and
+  expiry are refused with a toast; locking offers to turn the keys off.
+- The session-key guard needs a readable auth log; otherwise removing your
+  own key over SSH asks for your account name.
+- `L` (tail -f / journalctl -f), password prompts and `visudo` need a real
+  terminal; LDAP/AD accounts are listed but belong to the directory.

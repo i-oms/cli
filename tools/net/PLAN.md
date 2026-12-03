@@ -2,11 +2,21 @@
 
 For the `net` tool (`tools/net/`), drawing number `NET-013`. Workflow per
 [../../AGENTS.md](../../AGENTS.md) invariant 1; shared rules in the root
-[PLAN.md](../../PLAN.md) Task 1.
+[PLAN.md](../../PLAN.md) Task 1. The tool's contract (data path, privacy,
+DNS/checks/trace, keys) is AGENTS.md §5m once `HANDOFF.md` is merged.
 
-**Files:** `run.sh`, `tool.conf` (name=Network, desc=Interfaces, DNS,
-ping, trace, HTTP checks and watched endpoints), `watch.conf`
-(git-ignored), `settings.conf`, `PLAN.md`.
+**Files** (all in this folder)
+
+| File | Role |
+| --- | --- |
+| `run.sh` | The TUI (`./cli.sh net`), `--list`, `--help` |
+| `tool.conf` | Module metadata: name, description, entry |
+| `watch.conf` | Watched checks, `kind|target|label|options` (created on first add, git-ignored) |
+| `net.conf` | Auto-check interval, public-IP lookup, resolvers to compare (git-ignored) |
+| `state.conf` | Check results and history, DNS lookups, last public IP (git-ignored) |
+| `settings.conf` | UI preferences (created on first change, git-ignored) |
+| `HANDOFF.md` | Doc text for the coordinator to merge (parallel build); deleted after the merge |
+| `PLAN.md` | This file |
 
 ---
 
@@ -14,62 +24,119 @@ ping, trace, HTTP checks and watched endpoints), `watch.conf`
 
 | # | Task | Status |
 | --- | --- | --- |
-| 1 | Build the net tool | queued |
-
-## Goal
-
-Diagnose connectivity from one screen: interfaces and addresses, routes and
-gateway, DNS servers and lookups (all record types), public IP, ping /
-traceroute / MTR-style path, TCP port checks, HTTP(S) checks with timing
-breakdown, and a watch list with status history.
-
-## Sheets
-
-| # | Sheet | Rows | Detail |
-| --- | --- | --- | --- |
-| 01 | INTERFACES | `ip -o addr` / `ifconfig` / `ipconfig /all` (parsed) | addresses v4/v6, MAC, MTU, state, gateway, DNS servers, DHCP lease (Windows/`nmcli` when present) |
-| 02 | DNS | a lookup console: last queries as rows | A/AAAA/CNAME/MX/TXT/NS/SOA/CAA via `dig +short` → `nslookup -type=` fallback (Git Bash has nslookup), resolver used, TTL, compare across resolvers (system, 1.1.1.1, 8.8.8.8) to spot propagation issues |
-| 03 | CHECKS | watched targets from `watch.conf`: `ping host`, `tcp host:port`, `http(s)://url` | last result, latency, history of last 20 results (sparkline component from the proc tool), for HTTP: status, `curl -w` timings (dns, connect, tls, ttfb, total), redirect chain, cert expiry days (links to ssl) |
-| 04 | PATH | traceroute to a target (`traceroute -n -q 1 -w 2` / `tracert -d -w 1000`) streamed hop by hop in the background | hop, ip, rtt |
-| 05 | INFO | public IP v4/v6 (`curl -s https://api.ipify.org`, opt-in setting since it contacts an outside service), routes (`ip route` / `netstat -rn` / `route print`), ARP/neighbours, Wi-Fi SSID/signal where available | |
-
-## Keys
-
-`i` add a watched target / new DNS query / new trace, `Enter` run it now,
-`d` remove, `R` run all checks (parallel, watchdog per target like ssl's
-`HOST_TMO`), `t` pause auto-checking (setting `interval=off|30|60|300`),
-`v` raw command output, `D` flush DNS (shared with the hosts tool's helper),
-`w` whois (when `whois` exists), `r`, `/`.
-
-## Advanced
-
-- No outside traffic unless the user triggers it or enables public IP /
-  auto-checks (privacy rule in AGENTS.md); the header shows "offline mode".
-- HTTP checks: method, expected status, body contains, header, timeout,
-  follow redirects — stored per target in `watch.conf` (`|`-separated,
-  documented schema, invariant 10).
-- Speed test is out of scope (needs a third-party endpoint).
-
-## Steps
-
-- [ ] 1. INTERFACES + INFO parsers for Linux/macOS/Windows.
-- [ ] 2. DNS console with fallbacks and multi-resolver compare.
-- [ ] 3. CHECKS with watch.conf, parallel runner, history.
-- [ ] 4. PATH streaming traceroute.
-- [ ] 5. Verify + docs, clear task.
-
-## How to verify
-
-Fixture outputs per OS; live on this host (ipconfig, nslookup, tracert)
-and in a container (ip, dig, traceroute); HTTP checks against a local
-`python -m http.server`/nginx container (status, timing, redirect); frame
-sweep.
-
-## Known limitations (expected)
-
-Raw ICMP may need root on some Linux setups (ping is usually setuid/caps);
-Wi-Fi details only where a CLI exists.
+| — | No outstanding tasks | — |
 
 ## Next step
 
-Queued after `proc`.
+The coordinator merges `HANDOFF.md` into README / AGENTS §5m / DESIGN §6 /
+CHANGELOG / .gitignore and deletes it. Then one live run in a real terminal
+(cannot be done headlessly): Windows Terminal and mintty, a Linux host with
+NetworkManager (Wi-Fi via `nmcli`) and macOS with `/bin/bash` 3.2. Check
+mouse and tab clicks, a trace filling in live on PATH and `t` stopping it,
+`A` auto-checks raising a "down" toast when a target stops, `y` copy,
+`P` asking before contacting the IP service, `D` with a sudo prompt
+(systemd-resolved) and from an elevated Git Bash, and resize between full
+and compact.
+
+## Decisions (2026-12-03)
+
+- Helper prefix is `nk_`: `lib/net.sh` already owns `nt_*`.
+- One background job at a time (`JOB`): scan, check, dns, trace, hops,
+  public; a second request gets a toast. A running trace blocks other jobs
+  (`t` on PATH stops it) — tracert can take a minute.
+- Streaming trace without a pipe: the tracer runs as a plain background
+  command writing a file (`$!` is the tracer, so `t` can kill it), the job
+  re-reads that file every 0.5 s, and `job_collect` reads the job's
+  `$BG_OUT.part` on every tick.
+- `NET_FIXTURES` + `NET_OS` replay captured command output through `nk_cap`
+  (scan), `nk_cap_dns` (dns.<tool>.<type>, ping.<os>, trace.<os>, http.*):
+  one host tests all three systems' parsers and renders.
+- HTTP checks `cd` into the job's temp dir and pass bare file names to
+  `curl` (Git Bash's curl.exe is native, like openssl in the ssl tool).
+- A second `watch.conf` line with the same `kind:target` is skipped and
+  counted, because results and history are kept per target.
+- Windows `nslookup` answers an unknown type (CAA) with address records;
+  that is reported as "type not supported by this nslookup (dig can ask
+  it)", never as the answer. Busybox nslookup needs the `in-addr.arpa`
+  name for PTR.
+- `t` keeps its DESIGN.md meaning (on/off): pause a check / stop a trace;
+  the auto-check interval moved to `A`. `C` (duplicate) was not needed.
+- The Wi-Fi signal uses the Meter on the *missing* part (100 − signal),
+  so a weak signal turns amber/coral like a full disk does.
+
+## How to verify (repeatable)
+
+1. Fast checks and the portability audit from AGENTS.md §6, plus
+   `bash tools/net/run.sh --help` (16 lines) and `--list` (also from a lone
+   copy of the folder: rc 0, the flush label and TCP checks degrade).
+2. Fixtures: synthetic (documentation-range addresses, no real host data)
+   `ipconfig /all`, `netsh` subinterfaces/wlan/proxy, `netstat -rn`,
+   `arp -a`; Linux `ip addr|route|-6 route|neigh`, `resolv.conf` with the
+   systemd-resolved stub and `resolvectl dns`; macOS `ifconfig -a` (hex
+   masks), `netstat -rn -f inet|inet6`, `arp -an`, `scutil --dns`,
+   `networksetup`. `NET_OS=<os> NET_FIXTURES=<dir> scan_job` → `scan_apply`.
+3. Render harness: source `run.sh` with `NET_WATCH`/`NET_STATE`/`NET_CONF`
+   pointing at scratch files, set `SETTINGS_FILE`, `TUI_TITLE`,
+   `TUI_DWG`, `COLOR_MODE`, `detect_colors`, `make_blanks`, apply the scan
+   fixture plus `dns_apply` / `check_apply` / `trace_apply_line` /
+   `hops_apply` lines, then per sheet `build_list` + `render`; replay with
+   the shared `check_frames.py`.
+4. Events: stub `bg_start` (record args), `term_open`/`term_close`,
+   `run_shown`, `page`, `clip.exe`; drive `handle_ev` with scripted stdin.
+5. Live: a local `python -m http.server` on 127.0.0.1 for HTTP/TCP checks
+   on Windows; a private docker network with `nginx:alpine` (a 301 → 302
+   → 200 chain), an alpine client with dig/curl/iproute2/iputils/
+   traceroute/openssl and a busybox-only alpine client, all named
+   `cli-net-*` and removed afterwards.
+
+**Latest results (2026-12-03, Windows 11 Git Bash, bash 5.3; alpine
+containers, bash 5.3, busybox 1.37):** `bash -n`, `check-theme` (ok, 128
+shared functions, 19 entries), portability and CRLF greps clean.
+Frames: 8,145 — Windows fixtures 7,545 (widths 40, 52, 63, 64, 72, 80,
+100, 106, 120, 160, 200 × heights 8/12/16/24/40 × 5 sheets ×
+truecolor/256/16 × plain/help/settings/search/no-results/toast/busy/last/
+mid, plus empty, pending, missing and tracing states), Linux and macOS
+fixtures 300 each: 0 writes past `COLS`, 0 rows past `ROWS`, divider on
+`lw+1`, no 256/truecolor SGR in forced 16 colors. Windows live (read-only;
+local targets plus a few public DNS lookups): 36/36 — scan (adapters,
+loopback, default route, resolvers, routes), A / NXDOMAIN / MX, TXT via
+1.1.1.1 / NS / 4-resolver compare / re-run replacing its row / CAA refused
+with a reason / system-resolver column, HTTP status + timings + body text +
+size, 404, body-text miss, refused port, TCP open / closed /
+`expect=closed`, ping, history, state reload, the "down" transition,
+tracert + hop probe to 127.0.0.1. Linux: full tools 27/27, busybox 23/23
+(scan, A/NX/MX/TXT/SOA/CAA/PTR, redirect chain 301 → 302 → 200 with the
+final URL, `follow=0` expecting 301, 404, slow warning, TCP, ping, DNS
+check, trace + hop probe, trace stop kills the tracer, `--list`; busybox
+HTTP checks say "curl is not installed"). Events: 38/38 plus 2 duplicate
+checks (lookups with type normalising and PTR default, compare, busy
+refusal, remove, copy, watch twice, trace from DNS and stop, add/edit/
+pause/resume/run/remove a check, `-` clearing an option, history clear,
+`A` cycle and the auto tick, flush refused without elevation and run with
+it, public IP asking first / "always" / offline mode, routes pager, ping
+gateway, not_here toasts). Measured on this host while other agents were
+running: scan ~40 s (forks cost seconds), a DNS lookup 5–20 s.
+
+Bugs the tests found and fixed: curl writing to `/tmp` paths on Windows,
+duplicate targets sharing one result, CAA answered with addresses on
+Windows, busybox PTR, the trace stop leaving the tracer running, a
+negative array index in the add-check form skipping the duplicate guard,
+and a `\<` in a regex (a GNU word anchor) in the hop parser.
+
+## Known limitations
+
+- Not verified: a real macOS host (parsers tested on captured-format
+  fixtures), `nmcli`/`iw` Wi-Fi on real hardware, the systemd-resolved /
+  nscd / dnsmasq flush, an elevated Windows flush, a real TTY (mouse,
+  truecolor, alt-screen restore), stock `/bin/bash` 3.2 (reviewed by
+  reading).
+- HTTP checks need `curl` (busybox `wget` is not used); certificate days
+  need `openssl` (no certificate row otherwise).
+- Windows output is parsed in English (`ipconfig`, `netsh`, `ping`,
+  `tracert`); other display languages may lose fields.
+- Latency on a loaded Windows host includes process start-up (forks cost
+  ~1 s there), so `slow` thresholds can fire falsely under load.
+- `tracert` always sends 3 probes per hop (`-q` does not exist); a trace
+  through many silent routers takes up to a minute (capped at 3 minutes).
+- No speed test and no Wi-Fi scanning (needs third-party endpoints or
+  privileges).

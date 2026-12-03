@@ -9,6 +9,118 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **New tool: `db`, a database manager** (`toolbox db`) for Postgres,
+  MySQL/MariaDB, Redis and SQLite. Database containers are found in
+  `docker ps` and used through `docker exec` (no client install, their own
+  credentials); other servers and SQLite files are added with `i` and saved
+  without passwords. Sheets: servers (version, uptime, sessions used/max,
+  size, role, why one is down), databases, tables (sizes, row estimates,
+  dead tuples; Redis keys with type/TTL/memory), live sessions (refreshing
+  every 5 s, cancel a query with `K`, end the session with `K` twice) and
+  users. Create and drop databases, tables and users (drops need the typed
+  name; system databases and built-in accounts are refused), lock/unlock
+  users and set passwords (shown as `***`), dump a server/database/table and
+  restore into a new or existing database, vacuum/analyze/optimize, view DDL
+  and grants, and open `psql`/`mysql`/`redis-cli`/`sqlite3` on the
+  selection. User input never reaches SQL unquoted.
+
+- **New tool: `backup`, a backup manager** (`toolbox backup`). Jobs back up a
+  folder (tar.gz archives with excludes, or rsync snapshots where unchanged
+  files are hard links) or a database (postgres `pg_dump -Fc`, mysql/mariadb
+  `mysqldump`, sqlite `.backup`, redis RDB — also straight from a docker
+  container) into a folder, by hand or on a schedule (crontab line or Task
+  Scheduler task), keeping the newest N. Every snapshot has a manifest with a
+  checksum; `V` verifies it, `U` restores a whole snapshot or files matching
+  a pattern (into a new folder or database by default; writing over the
+  original needs its path or name typed). Runs are locked against overlap,
+  check free space first, write to a temporary file and log every step.
+  `toolbox backup --run ID` is what the scheduler calls; `--verify ID` checks
+  the newest snapshot.
+
+- **New tool: `git` (Repos)** (`toolbox git`). Every git repository under
+  the folders you list (`i` adds one, or clones a URL into one): state
+  (dirty, ahead/behind, detached, conflict, rebase/merge in progress),
+  branch and upstream, last commit, remote (credentials masked), default
+  branch, stashes and when it was last fetched — attention first. Sheets
+  for the picked repository's changes (stage/unstage, diff, discard),
+  branches (switch, delete — unmerged only after typing the name — and
+  prune branches whose upstream is gone) and stashes (apply, pop, show,
+  drop). `F` fetch and `P` fast-forward pull work on one repository or on
+  every marked one, side by side, without prompts; pulls are refused on
+  uncommitted changes. Scans never lock a repository or touch the network.
+
+- **New tool: `env`, a dev-environment manager** (`toolbox env`). Five
+  sheets: runtimes (every copy of node, python, go, java, ruby, rust and 11
+  more on PATH, which one wins and who installed it), versions (what nvm,
+  fnm, volta, nvm-windows, pyenv, uv, conda, goenv, sdkman, jenv, rbenv,
+  rvm and rustup hold, the default and the one in use), PATH (order,
+  missing folders, duplicates, hidden programs and where each entry comes
+  from), variables (profiles and the Windows user registry, secrets masked)
+  and a doctor with one-key fixes. Install, use, uninstall and pin versions
+  (`.nvmrc`, `.python-version`, `rust-toolchain.toml`, `.tool-versions`, …),
+  move and dedupe PATH entries, and add, edit or remove variables. Every
+  profile change goes into one marked block, shown as a diff and backed up
+  first; your own lines are never rewritten.
+
+- **New tool: `net`, a network toolkit** (`toolbox net`). Five sheets:
+  interfaces (addresses, gateway, resolvers, MAC, MTU, DHCP lease, traffic,
+  Wi-Fi signal), a DNS lookup console (A, AAAA, CNAME, MX, TXT, NS, SOA,
+  CAA, SRV, PTR; any resolver; `m` compares the answer across 1.1.1.1,
+  8.8.8.8 and 9.9.9.9 and flags a hosts-file or cache override), watched
+  checks (ping, TCP, HTTP with status, redirect chain, timing breakdown,
+  body text and certificate days, DNS answers) with latency history and
+  sparklines, trace route that fills in hop by hop and then pings every hop
+  to find packet loss, and an info sheet (default route, public IP on
+  request, routes, neighbours, proxy, DNS cache flush). Offline by default:
+  nothing leaves the machine until you ask, and the header shows when
+  auto-checks or the public-IP lookup are on. Works with iproute2, busybox,
+  net-tools, macOS and Windows (`ipconfig`, `netsh`, `nslookup`, `tracert`).
+
+- **New tool: `proc`, a process manager** (`toolbox proc`). Four sheets:
+  top (sorted by CPU, memory, pid, name or CPU time), a foldable process
+  tree, apps grouped by name, and the system (CPU and memory with history,
+  swap, load, uptime, the top consumers). CPU is measured between scans
+  like `top`, with a per-process sparkline. Kill (TERM, then KILL only if
+  needed and confirmed), any signal, pause/resume, renice (Windows:
+  priority class), kill a whole tree, follow a subtree, show only your
+  processes, and mark several processes or whole apps for one bulk action.
+  Guards: pid 1, kernel threads and the toolbox itself are refused; your
+  session's shell, terminal and SSH login and system processes need their
+  pid typed back; other users' processes go through `sudo`. Linux (busybox
+  too), macOS and Windows (PowerShell).
+
+- **New tool: `users`, an accounts manager** (`toolbox users`). Five
+  sheets: users (who can log in, locked, expired, empty password; sudo
+  and how it is granted; password age; last login; keys; what sshd's
+  AllowUsers/AllowGroups say), groups, every `authorized_keys` line of
+  every account (fingerprints, options, weak keys), logins (failed
+  attempts per source from the auth log, recent sessions) and sudo rules.
+  Create users key-only or with a password, edit shell/groups/home, lock
+  (and expire, so SSH keys stop too), sudo through the admin group or a
+  `visudo`-checked rule file, add keys with `from=`/`restrict`/expiry,
+  turn keys off and on, rename, set expiry, delete. Guards keep you from
+  locking yourself out: root, your own account, the last admin who can log
+  in and the key your SSH session used are protected. Works with the
+  shadow tools and BusyBox on Linux, `dscl` on macOS and `net user` on
+  Windows (elevated). Verified live in Debian and Alpine containers.
+
+- **New tool: `firewall`, a firewall manager** (`toolbox firewall`). One
+  view over ufw, firewalld, nftables, iptables, the macOS application
+  firewall (pf read-only) and Windows Defender Firewall: status (on/off,
+  default policies, logging, profiles or zones), every rule in one format,
+  an **exposure** check of every listening port against the rules (open,
+  blocked, unfiltered, exposed, or allowed with nothing listening) and
+  **presets** (web, ssh, mail, dns, keep databases local, Docker Swarm,
+  Kubernetes node, WireGuard, RDP from the LAN, plus your own). Add, edit,
+  delete and switch rules, set policies and logging, back up and restore
+  every rule, and save nft/iptables rules for boot. **Lockout protection:**
+  over SSH, a change that would block your own session needs the port typed
+  back, and turning the firewall on offers to allow your SSH port first.
+  **Undo timer:** risky changes take a snapshot and undo themselves after
+  60 s unless you answer "keep" — also when the connection drops. Verified
+  live in containers (ufw, nftables, iptables, firewalld, a sudo user); on
+  Windows the real firewall was only read.
+
 - **New tool: `cron`, a scheduled-jobs manager** (`toolbox cron`). Four
   sheets: your crontab, system cron (`/etc/crontab`, `cron.d`, the
   `cron.daily`-style scripts), systemd timers (system and user, disabled

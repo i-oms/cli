@@ -34,7 +34,7 @@ keypress away, all in one shared terminal UI.
 | 📦 **Tools stay portable** | Each tool is a self-contained folder. Copy it out and it still runs on its own; there is no central registry. |
 | 🪶 **Zero dependencies** | Pure Bash 3.2+. No build step, no runtime, no package manager. |
 | 🖥️ **Truly cross-platform** | Stock macOS `/bin/bash`, Linux bash 4/5 and Windows Git Bash are all first-class. |
-| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for certificates and HTTPS expiry, `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, and `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler. |
+| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for certificates and HTTPS expiry, `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, and `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards. |
 
 ## 🚀 Quick start
 
@@ -124,6 +124,24 @@ curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash 
 - `awk` (every system has one; `sudo` on Linux and macOS, an elevated Git Bash on Windows, to write the system file): for the `hosts` tool.
 - `df`, `du`, `find`, `ls`, `cksum` and `cmp` (every system has them; `gio`, `trash-put`, `trash` or PowerShell for the trash): for the `disk` tool.
 - `crontab` (cronie, cron or busybox crond), `systemctl` for timers, or Windows `schtasks` (built in): for the `cron` tool.
+- `ufw`, `firewall-cmd`, `nft` or `iptables` (`sudo` to read and change the rules; macOS and Windows: built in, an elevated Git Bash for Windows changes): for the `firewall` tool.
+- `useradd`/`usermod` (shadow) or BusyBox `adduser`, `sudo` and `visudo` (Linux); `dscl`/`sysadminctl` (macOS); `net.exe` (Windows): for the `users` tool. Changes need root (sudo) or an elevated Git Bash.
+- `ps` and `/proc` (Linux), `ps`, `sysctl` and `vm_stat` (macOS), or
+  `powershell.exe` (Windows; `tasklist.exe` alone gives a reduced view):
+  for the `proc` tool. `sudo` to act on other users' processes.
+- `ping` and `nslookup` (or `dig`), `traceroute`/`tracepath` (`tracert` on Windows) and `curl` for HTTP checks: for the `net` tool. Nothing else is needed; `ip` or `ifconfig` reads the interfaces (`ipconfig` on Windows).
+- Nothing extra for `env`. It uses whatever version managers it finds (nvm, fnm, volta,
+  nvm-windows, pyenv, pyenv-win, uv, conda, goenv, sdkman, jenv, rbenv, rvm,
+  rustup) and the OS package manager (winget, brew, apt-get, dnf, apk) for
+  runtime installs. On Windows it reads the user and system PATH with `reg`.
+- `git`: for the `git` (Repos) tool.
+- `tar` and `gzip` for the `backup` tool; `rsync` for its snapshot mode, and
+  `pg_dump`/`pg_restore`, `mysqldump`, `sqlite3`, `redis-cli` (or `docker`,
+  for databases in containers) for database jobs.
+- `psql` / `mysql` (or `mariadb`) / `redis-cli` / `sqlite3` for the `db` tool —
+  or just `docker` for database containers (it talks to them through
+  `docker exec`, no client needed); `pg_dump`/`mysqldump` for dumps of
+  non-container servers.
 
 ## 🎮 Usage
 
@@ -621,6 +639,388 @@ switched off rather than deleted; Windows system tasks are never deleted
 here. Windows asks for the account password when a task is changed;
 "Interactive only" tasks are changed without one.
 
+### `firewall`: rules, exposure, presets and lockout protection
+
+```sh
+toolbox firewall            # open the Firewall manager
+toolbox firewall --list     # plain tables: status, rules, exposure, presets
+toolbox firewall --help     # usage and key map
+```
+
+It also runs on its own: `tools/firewall/run.sh` (`--list` works from a
+copy of the folder alone; the exposure table then needs the toolbox's
+`lib/ports.sh` and is skipped). It finds the firewall the host uses:
+**ufw**, **firewalld**, **nftables**, **iptables** (Linux), the
+**application firewall** (macOS, with pf shown read-only) or **Windows
+Defender Firewall**; `X` switches when several are installed. Reading the
+rules needs root on Linux: the tool uses `sudo -n` when that works without
+a password, otherwise `S` asks for sudo once.
+
+Four sheets: **status** (on/off, default policies, logging, profiles or
+zones, your SSH session, other backends, backups, a running undo timer),
+**rules** (normalized: action, direction, protocol, ports, source, comment;
+`p` adds outbound, disabled and non-input-chain rules), **exposure** (every
+listening port × the rules: *open* by a rule, *blocked*, *unfiltered*,
+*exposed* when a database-like service is reachable with no rule, *idle*
+when a rule allows a port nothing listens on, *local* for loopback) and
+**presets** (web, ssh, mail, dns, keep-databases-local, Docker Swarm,
+Kubernetes node, WireGuard, RDP-from-LAN, plus your own in `presets.conf`).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> | status: turn on/off, set a default policy, logging, a profile or zone target, save for boot, restore a backup · rules: view · exposure: allow (anywhere or from a source) or deny that port · presets: apply (only the missing rules) |
+| <kbd>i</kbd> | add a rule: allow / deny / reject (ufw: limit), in / out, tcp / udp / any (any becomes a TCP and a UDP rule), a port, list or range, from anywhere or an address or network, a comment (Windows: the rule name) · presets sheet: a new preset |
+| <kbd>e</kbd> · <kbd>d</kbd> · <kbd>t</kbd> | edit a rule (Windows: in place; elsewhere delete + add, shown together) · delete a rule, a backup or your preset · turn a rule on/off (Windows; macOS: allow/block an app) or the firewall itself |
+| <kbd>B</kbd> · <kbd>U</kbd> | back up every rule (backend-native: `/etc/ufw` or `/etc/firewalld` archive, `nft list ruleset`, `iptables-save`, `netsh advfirewall export`) · restore a backup, or undo the last change now |
+| <kbd>v</kbd> · <kbd>L</kbd> | the backend's own listing (a rule's chain, a Windows rule in full, the process behind an exposed port) · follow the firewall log (Ctrl-C returns) |
+| <kbd>X</kbd> · <kbd>S</kbd> · <kbd>p</kbd> | switch backend · rescan as root · every rule, not only inbound |
+
+**Lockout protection.** Before a change runs, the tool works out whether
+new connections would still get in. Over SSH it checks *your* session
+(`SSH_CONNECTION`): a change that would block it (turning the firewall on
+with no allow for your port, a stricter default, deleting the rule that
+lets you in, a deny that matches you) is refused unless you type the port
+number. Turning the firewall on offers to allow your SSH port first. Locally
+it warns when sshd would become unreachable.
+
+**Undo timer.** Risky changes (on/off, default policies, deletes of allow
+rules, denies, edits, restores, and every change made over SSH) take a
+snapshot first and start a root timer (`FW_ROLLBACK`, default 60 s). Answer
+`y` at "Keep it?" to keep the change; `n`, no answer or a dropped
+connection puts the snapshot back. New rules are inserted above a
+catch-all drop (nft, iptables) so they take effect. nft and iptables rules
+can be saved for the next boot from the status sheet.
+
+### `proc`: processes, CPU and memory, trees, signals and priorities
+
+```sh
+toolbox proc                # open the Process manager
+toolbox proc --list         # system summary, top processes by CPU, apps by memory
+toolbox proc --help         # usage and key map
+```
+
+It also runs on its own: `tools/proc/run.sh`, and `--list` works from a lone
+copy of the folder. One background scan per refresh reads the whole process
+table: `ps` plus `/proc/<pid>/stat` on Linux (busybox too), `ps` and
+`sysctl` on macOS, and one PowerShell call (`Win32_Process`) on Windows.
+CPU % is measured between two scans, like `top`: per core, so a busy
+multi-threaded process can pass 100 %. The list refreshes itself every
+5 seconds (10 on Windows; `A` changes it).
+
+Four sheets: **top** (every process, sorted by CPU, memory, pid, name or CPU
+time), **tree** (parents and children, foldable), **apps** (processes
+grouped by name: count, total CPU and memory) and **system** (CPU and memory
+with history, swap, load, uptime, process counts, the top consumers). The
+detail pane shows a CPU sparkline per process, memory, user, threads,
+priority, start time, CPU time, the parent chain, children, the systemd
+unit or container (Linux), the Windows services inside a `svchost`, the
+ports it listens on and the full command line.
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | top / tree: what it is plus an actions menu · apps: show its processes · system: open the row |
+| <kbd>K</kbd> | kill: TERM first, KILL only if it is still running after 3 s and you say so (Windows: `taskkill`, then `/F`); on apps, every process of the app |
+| <kbd>x</kbd> | send any signal: HUP, INT, TERM, KILL, STOP, CONT, USR1, USR2, QUIT |
+| <kbd>t</kbd> | pause / resume (STOP / CONT; not on Windows) |
+| <kbd>N</kbd> | nice value (-20 to 19; lowering it uses `sudo`) · Windows: priority class |
+| <kbd>T</kbd> | kill the whole tree, children first (Windows: `taskkill /T`) |
+| <kbd>f</kbd> | follow: show only the selection and its descendants (again: all) |
+| <kbd>Space</kbd> · <kbd>a</kbd> | mark / mark all for one bulk kill, signal, pause or nice (top, apps) · fold / unfold all (tree) |
+| <kbd>S</kbd> · <kbd>m</kbd> · <kbd>p</kbd> | sort · only my processes · show kernel threads (Windows: the idle process) |
+| <kbd>v</kbd> · <kbd>A</kbd> | everything about the process (`/proc` status, cwd, open files, limits, cgroup; `lsof -p`; `tasklist /V`) · auto-refresh off / 2 / 5 / 10 s |
+
+**Safety.** pid 0, 1 (and 2 on Linux, 4 on Windows), kernel threads and the
+toolbox itself are never signalled. The processes carrying your session
+(your shell, terminal, SSH login) and system processes (sshd, systemd,
+dockerd, svchost, lsass, explorer, …) need their pid typed back — or, for
+several at once, their count. Other users' processes go through `sudo`, and
+the exact command is printed first.
+
+### `net`: interfaces, DNS, checks and trace route
+
+```sh
+toolbox net                 # open the Network Toolkit
+toolbox net --list          # plain tables: interfaces, routes, DNS servers, watched checks
+toolbox net --help          # usage and key map
+```
+
+It also runs on its own: `tools/net/run.sh`. It reads the interfaces with
+`ip` (or `ifconfig`, `ipconfig /all` on Windows), and asks DNS with `dig`
+when it is installed, otherwise with `nslookup` (Windows, macOS and busybox
+all have one). **Nothing leaves this machine until you ask**: lookups,
+checks and traces run when you press a key, and the header says `offline`
+until you switch on auto-checks (`A`) or the public-IP lookup (`P`).
+
+Five sheets: **interfaces** (addresses, gateway, DNS, MAC, MTU, DHCP lease,
+traffic, Wi-Fi network and signal), **dns** (a lookup console: A, AAAA,
+CNAME, MX, TXT, NS, SOA, CAA, SRV, PTR from the system resolver or a server
+you name, with the answer compared across 1.1.1.1, 8.8.8.8 and 9.9.9.9 and
+a warning when the hosts file or a cache answers differently), **checks**
+(watched targets with status, latency history and a sparkline), **path**
+(trace route, hop by hop as the routers answer, then 5 pings per hop to see
+where packets are lost) and **info** (hostname, default route, resolvers,
+public IP, Wi-Fi, routes, neighbours, proxy, DNS cache).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: raw interface view · ask again · check now · probe every hop · the info row's action |
+| <kbd>i</kbd> | new DNS lookup (DNS) · add a check (CHECKS) · new trace (PATH) |
+| <kbd>e</kbd> · <kbd>E</kbd> | edit a check (a form; Enter keeps a value, `-` clears it) · open `watch.conf` in your editor |
+| <kbd>d</kbd> · <kbd>c</kbd> | remove a lookup, a check (asks) or the trace · clear the lookups / a check's history |
+| <kbd>t</kbd> | pause / resume a check · stop a running trace |
+| <kbd>R</kbd> | run every check (CHECKS) · ping every hop 5 times (PATH) |
+| <kbd>m</kbd> | compare a lookup across the system resolver and 1.1.1.1, 8.8.8.8, 9.9.9.9 |
+| <kbd>A</kbd> | auto-checks off / every 30 / 60 / 300 s (a toast names a target that goes down or comes back) |
+| <kbd>p</kbd> · <kbd>T</kbd> · <kbd>w</kbd> | ping · trace route · whois the selection (gateway, name, target or hop) |
+| <kbd>W</kbd> · <kbd>y</kbd> | watch the selection (a gateway, a lookup, a hop) · copy it to the clipboard |
+| <kbd>v</kbd> | raw output: the interface, the lookup, a verbose `curl -v`, the route or neighbour table |
+| <kbd>D</kbd> · <kbd>P</kbd> | flush the DNS cache (asks; needs root or an elevated shell) · look up the public IP (asks first, or "always") |
+| <kbd>1</kbd>–<kbd>5</kbd> | jump to a sheet |
+
+**Checks** live in `watch.conf` next to the tool, one per line:
+`kind|target|label|options`, kind `ping`, `tcp` (`host:port`), `http`
+(`http(s)://…`) or `dns` (a name). Options are `key=value` pairs separated
+by `;`: `timeout`, `slow` (ms before it counts as slow), `paused=1`; HTTP
+`expect=200,3xx`, `contains=TEXT`, `method`, `header=Name: value`,
+`follow=0`, `insecure=1`, `cert=DAYS` (warn when the certificate expires
+sooner); DNS `type`, `server`, `expect=ANSWER`; ping `count`; TCP
+`expect=closed`. An HTTP check records status, final URL and the redirect
+chain, DNS/connect/TLS/first-byte/total times, size, server address and
+days until the certificate expires. Results and the last 30 samples per
+check are kept in `state.conf`, options (auto interval, public IP,
+resolvers to compare) in `net.conf`; all three files are git-ignored.
+
+### `env`: runtimes, version managers, PATH and variables
+
+​```sh
+toolbox env                 # open the Dev Environment manager
+toolbox env --list          # plain tables: runtimes, versions, PATH, variables, doctor
+toolbox env --help          # usage and key map
+​```
+
+It also runs on its own: `tools/env/run.sh`. Five sheets: **runtimes** (every
+copy of node, python, go, java, ruby, rust, php, .NET, deno, bun, git, docker,
+kubectl, terraform and the cloud CLIs on PATH, with its version, which copy
+wins and who put it there: a version manager, brew, winget, the system),
+**versions** (what each version manager holds, the default and the one in
+use, the project's pin files), **path** (every PATH entry in order: missing
+folders, duplicates, programs hidden by an earlier entry, and the profile
+line or registry key it comes from), **vars** (variables from your shell
+profiles, the Windows user registry and the usual `*_HOME` ones, secrets
+masked) and **doctor** (everything that looks wrong, most with a one-key
+fix).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: a runtime's versions · use a version as the default · list a PATH folder · edit a variable · go to the issue |
+| <kbd>i</kbd> | install a version through its manager (`nvm install --lts`, `pyenv install 3.13`, …), or the runtime itself through winget / brew / apt-get / dnf / apk · add a PATH folder · add a variable |
+| <kbd>d</kbd> | uninstall a version (asks first) · remove a PATH entry · remove a variable |
+| <kbd>p</kbd> | pin a version for a project folder (`.nvmrc`, `.python-version`, `.ruby-version`, `.go-version`, `.java-version` / `.sdkmanrc`, `rust-toolchain.toml`, or the line in `.tool-versions`) |
+| <kbd>K</kbd> · <kbd>J</kbd> | move a PATH entry up / down (anything else can be put first) |
+| <kbd>x</kbd> | fix: dedupe PATH · the selected doctor issue (set up a manager, install a pinned version, …) |
+| <kbd>e</kbd> · <kbd>E</kbd> | edit a variable, or the profile line a PATH entry comes from · edit the profile |
+| <kbd>v</kbd> | every copy with its full version output · versions a manager can install · a folder's programs · a masked value |
+| <kbd>1</kbd>–<kbd>5</kbd> | jump to a sheet |
+
+**Your profile is safe.** Everything the tool writes goes into one marked
+block (`# >>> cli-toolbox env >>>` … `# <<< cli-toolbox env <<<`) in
+`~/.bashrc` (`~/.zshrc` for zsh, or `ENV_PROFILE`), shown as a diff first and
+backed up to `tools/env/backups/` (newest 10 kept). Removing the last thing
+in it removes the block and leaves the file as it was. Your own lines are
+never rewritten; removing one comments it out after showing the diff. On
+Windows, PATH entries and variables can also go to the user registry (every
+program sees them), written with `reg` and announced to running programs.
+
+### `git`: every repository under your folders
+
+```sh
+toolbox git                 # open Repos
+toolbox git --list          # plain table: state, sync, branch, last commit, changes
+toolbox git --help          # usage and key map
+```
+
+It also runs on its own: `tools/git/run.sh`. Tell it where your projects
+live with `i` (or edit `tools/git/roots.conf`: one `path|depth` per line,
+depth = folder levels searched, default 3; `~` is your home). Every
+repository below those folders shows up — worktrees and nested repos too;
+`node_modules`, `vendor`, virtualenvs and caches are skipped.
+
+Four sheets: **repos** (state, ahead/behind, branch, last commit, remote,
+default branch, stashes, when it was last fetched, and what needs
+attention), then **changes**, **branches** and **stashes** of the repository
+selected on the first sheet.
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | repos: a shell in the repository · changes: diff · branches: log · stashes: show |
+| <kbd>F</kbd> · <kbd>P</kbd> | fetch (`--all --prune`) · pull, fast-forward only; with marks (<kbd>Space</kbd>, <kbd>a</kbd>) on every marked repository. A pull is refused on uncommitted changes, conflicts, a rebase/merge in progress, a detached HEAD or a missing upstream |
+| <kbd>t</kbd> | changes: stage / unstage (a conflict: mark resolved) · stashes: apply or pop |
+| <kbd>d</kbd> | changes: discard (untracked folders need their name typed) · branches: delete (unmerged ones need the name typed) · stashes: drop |
+| <kbd>w</kbd> · <kbd>x</kbd> | switch to a branch · delete branches whose upstream is gone |
+| <kbd>v</kbd> · <kbd>L</kbd> · <kbd>e</kbd> | status + log / diff · the whole graph · open in VS Code or `$EDITOR` |
+| <kbd>i</kbd> · <kbd>E</kbd> · <kbd>S</kbd> | add a folder or clone a URL into one · edit `roots.conf` · sort (attention / name / last commit) |
+
+The scan never takes a lock (`GIT_OPTIONAL_LOCKS=0`) and never touches the
+network: ahead/behind is as fresh as your last fetch, and the detail pane
+says when that was. Fetches and pulls run without prompts in the
+background (`GIT_TERMINAL_PROMPT=0`, ssh in batch mode); a repository that
+needs a password reports it — press `Enter` for a shell there. Remote URLs
+are shown with any credentials masked. A repository owned by another user
+("dubious ownership") shows as `unsafe`; `Enter` offers to add it to git's
+`safe.directory`.
+
+### `backup`: backup jobs for folders and databases
+
+```sh
+toolbox backup                      # open the Backup manager
+toolbox backup --list               # plain tables: jobs and snapshots
+toolbox backup --run home-docs -v   # run one job now (what the scheduler calls)
+toolbox backup --verify home-docs   # check the newest snapshot of a job
+toolbox backup --help               # usage and key map
+```
+
+It also runs on its own: `tools/backup/run.sh` (`--list`, `--run` and
+`--verify` work from a copy of the folder alone). A **job** backs up a folder
+or a database into a destination folder, by hand or on a schedule, and keeps
+the newest N snapshots. Three sheets: **jobs** (type, source, destination and
+its free space, schedule in words with the next run, whether the scheduler
+entry is installed or out of date, the last run's size, time and result),
+**snapshots** of the selected job (newest first, verified / damaged /
+unchecked) and the **log** of every run, verify, restore and retention step.
+
+Snapshots are plain, standard files, usable without this tool:
+
+| Type | Snapshot |
+| --- | --- |
+| folder | `<id>-YYYYmmdd-HHMMSS.tar.gz` (excludes like `node_modules;.cache;*.tmp`), or with `mode=rsync` a folder snapshot where unchanged files are hard links to the previous one (`rsync --link-dest`) |
+| postgres | `pg_dump -Fc` → `.dump` |
+| mysql / mariadb | `mysqldump --single-transaction --routines --triggers` → `.sql.gz` |
+| sqlite | `sqlite3 .backup` (safe while the database is in use) → `.sqlite.gz` |
+| redis | `redis-cli --rdb` → `.rdb.gz` |
+
+Each snapshot gets a `.manifest` next to it (source, time, checksum, file
+list). Database sources are `dbname`, `[user@]host[:port]/dbname`, or
+`docker:CONTAINER/dbname` (runs the dump inside the container, so no client
+is needed on the host; the password comes from the container's own
+environment). Passwords are never stored: use `~/.pgpass`, `~/.my.cnf`,
+`REDISCLI_AUTH` or the container's environment.
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> | run the job now in the background (spinner, then a toast) · list a snapshot's contents · read a log entry |
+| <kbd>R</kbd> | run in the open terminal with progress |
+| <kbd>i</kbd> · <kbd>e</kbd> · <kbd>C</kbd> | new job (wizard: type, source, destination, excludes, tar or rsync, schedule preset or cron expression with the next runs shown, keep N, optional compression level, database user, free-space margin, pre/post hook scripts) · edit · duplicate |
+| <kbd>E</kbd> | edit `jobs.conf` in your editor; bad lines show in coral with the reason |
+| <kbd>t</kbd> | schedule on / off: a crontab line, or a Task Scheduler task on Windows (`cli-toolbox-backup-<id>`); an entry that no longer matches the job shows "out of date" |
+| <kbd>V</kbd> | verify: checksum against the manifest, then `gzip -t` + a full `tar` read, `pg_restore -l`, the dump's "completed" line, sqlite `integrity_check`, the RDB header, or every file of an rsync snapshot |
+| <kbd>U</kbd> | restore: verifies first; a whole snapshot or only files matching a pattern, into a new folder (default) — writing over the original source needs its path typed; databases restore into a new database (default `<db>_restore`), the live one only with its name typed |
+| <kbd>x</kbd> | apply retention now (lists what goes first) |
+| <kbd>d</kbd> | delete a job (its scheduler entry too; its snapshots only if you type the job id) · delete one snapshot |
+| <kbd>v</kbd> · <kbd>L</kbd> | the job's line and recent log · a snapshot's manifest · the whole log · this job's log |
+
+**Safety:** a job never runs twice at once (a lock per job; a stale lock
+from a crashed run is cleared), a run checks free space at the destination
+first (the last snapshot's size + 25 %, plus `min_free` MB), writes to a
+hidden `.part` file and renames it only when complete, and deletes old
+snapshots only after a successful run. A destination inside the source is
+refused. Scheduled runs log to `tools/backup/state/backup.log`.
+
+### `db`: Postgres, MySQL/MariaDB, Redis and SQLite
+
+```sh
+toolbox db                  # open the Database Manager
+toolbox db --list           # plain table of every server it can see (read-only)
+toolbox db --help           # usage and key map
+```
+
+It also runs on its own: `tools/db/run.sh`. It finds database containers in
+`docker ps` (postgres, mysql, mariadb, redis/valkey images) and talks to them
+through `docker exec` — the container's own credentials are used and nothing
+needs installing. Servers on the default local ports show up when their
+client is installed, and you add any other server (or a SQLite file) with
+`i`; those go to `tools/db/connections.conf` (git-ignored) **without
+passwords**: use `~/.pgpass`, `~/.my.cnf`, `REDISCLI_AUTH`, or `A`, which
+keeps a password in memory for the session only (it never reaches a command
+line or a file — MySQL gets a 0600 defaults file that is deleted at once).
+
+Five sheets: **servers** (engine, version, uptime, sessions used of max,
+total size, replication role, the error when one is down or needs a
+password), **databases** (size, owner, encoding, tables; Redis keyspaces with
+key counts), **tables** (row estimate, data and index size, last
+vacuum/analyze and dead tuples for Postgres; Redis keys with type, TTL and
+memory), **sessions** (who runs what for how long, waiting on what — amber
+over a minute, coral over ten; refreshes itself every 5 s) and **users**
+(roles and rights, membership, lock state).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> | servers → databases → tables; view a key's value, a query, a user's grants |
+| <kbd>i</kbd> | new connection · create a database · new user (password asked twice, hidden; optional grant) |
+| <kbd>d</kbd> | remove a saved connection · drop a database / table / user — you type the name; system databases and built-in or in-use accounts are refused; a Postgres table other objects depend on can be dropped with `CASCADE` after a second yes · delete a Redis key · flush a keyspace |
+| <kbd>e</kbd> | open the engine's own shell (`psql`, `mysql`, `redis-cli`, `sqlite3`) on the selection |
+| <kbd>v</kbd> | server settings · database info · table DDL (`pg_dump -s`, `SHOW CREATE`) · key value · full query · grants |
+| <kbd>D</kbd> · <kbd>U</kbd> | dump a server, database or table (`pg_dump` custom or plain, `mysqldump`, Redis RDB, SQLite `.backup`) to `~/db-dumps` · restore a `.dump`/`.sql`/`.sql.gz` into a new database or (typed name) an existing one |
+| <kbd>x</kbd> | maintenance: Postgres analyze / vacuum / full vacuum / reindex, MySQL analyze / optimize / check, SQLite vacuum / analyze / integrity check |
+| <kbd>K</kbd> | cancel the selected session's query; <kbd>K</kbd> again within 10 s ends the session (Redis: disconnect the client) |
+| <kbd>t</kbd> · <kbd>P</kbd> | lock / unlock a user · set a user's password |
+| <kbd>A</kbd> · <kbd>T</kbd> | password for this session · test the servers again |
+| <kbd>1</kbd>–<kbd>5</kbd> | jump to a sheet |
+
+Every change is printed as the statement or command it runs (passwords as
+`***`) before it runs. Names you type for new databases and users must be
+plain identifiers; names from the server's catalog are quoted, so nothing you
+type is ever pasted into SQL as-is.
+
+### `users`: accounts, groups, sudo, SSH keys and logins
+
+```sh
+toolbox users               # open the Users manager
+toolbox users --list        # plain tables: users, groups, keys, sudo rules, failed logins
+toolbox users --help        # usage and key map
+```
+
+It also runs on its own: `tools/users/run.sh`. Works with the shadow tools
+(`useradd`, `usermod`, `gpasswd`, `chage`) and BusyBox (`adduser`,
+`addgroup`, `passwd`) on Linux, `dscl`/`sysadminctl`/`dseditgroup` on macOS,
+and `net user` / `net localgroup` on Windows. Reading other accounts'
+password state, the sudoers files, their `authorized_keys` and the auth log
+needs root: press <kbd>S</kbd> once to read everything through `sudo`.
+
+Five sheets: **users** (state: can log in, keys only, locked, expired, empty
+password, must change; uid, groups, sudo and how it is granted, password age,
+account expiry, last login, keys, what sshd's `AllowUsers`/`AllowGroups`/
+`PermitRootLogin` say about it), **groups** (members, primary group of,
+grants sudo), **keys** (every `authorized_keys` line of every account:
+type and size, SHA256 fingerprint, options such as `from=`, `restrict`,
+`expiry-time=`; weak RSA/DSA flagged), **logins** (failed attempts per
+source address from the auth log, then recent sessions from `last`) and
+**sudo** (every sudoers rule, `NOPASSWD` flagged, drop-ins this tool wrote).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | edit a user · a group's members · view a key, a login source or a sudo file |
+| <kbd>i</kbd> | new user (shell, home, groups, sudo, key-only or password, an SSH key) · group · key · sudo rule |
+| <kbd>e</kbd> · <kbd>n</kbd> | edit (shell, full name, groups, home; key options; `visudo` on a sudo file) · rename user or group |
+| <kbd>t</kbd> | lock / unlock a user (and expire it, so SSH keys stop too) · turn a key off/on (`#~`, reversible) |
+| <kbd>A</kbd> | sudo for a user: join the admin group, or a checked rule file in `/etc/sudoers.d` (with or without NOPASSWD); again revokes |
+| <kbd>K</kbd> | add an SSH key to the selected user (paste or a `.pub` file; `from=`, `restrict`, an expiry date) |
+| <kbd>w</kbd> · <kbd>P</kbd> · <kbd>E</kbd> | set the password · must change it at next login · account expiry date |
+| <kbd>d</kbd> | delete a user (typed name; home folder optional) · group · key · sudo drop-in |
+| <kbd>v</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | view details (`id`, `chage -l`, `sudo -l -U`) · check sudoers (`visudo -c`) · follow the auth log |
+| <kbd>S</kbd> · <kbd>p</kbd> | rescan as root · show system accounts |
+
+**Guards.** Root, the account you are using (`$SUDO_USER` or `$USER`) and
+the last admin who can still log in cannot be deleted, locked, expired or
+lose sudo, and the key your current SSH session logged in with (found in the
+auth log) cannot be removed or turned off; when that key cannot be known,
+removing one of your own keys over SSH asks you to type your account name.
+`authorized_keys` writes keep a backup (newest 5), the owner and `0600`
+(`.ssh` `0700`), and refuse when the file changed since the scan. A sudo
+rule is checked with `visudo -cf` before it is installed (`0440`, root),
+then the whole configuration with `visudo -c`; a failure removes it again.
+New key-only accounts get `*` as password (not `!`), so sshd without PAM
+(Alpine) does not treat them as locked.
+
 ### Add your own
 
 From the toolbox folder (your checkout, or `~/.local/share/cli-toolbox`):
@@ -753,9 +1153,9 @@ cli.sh               entry point: picker, table, dispatch, install, update
 bootstrap.sh         one-command installer (fetch, then cli.sh install)
 check-theme.sh       guard: no tool may redefine a shared UI function
 lib/tui.sh           shared TUI runtime: palette, helpers, keys, terminal
-lib/ports.sh         shared socket-table parser (ports tool)
-lib/net.sh           shared DNS-flush, resolver and elevation helpers (hosts tool)
-lib/sched.sh         shared tagged crontab line / Task Scheduler job helpers (ssl, cron)
+lib/ports.sh         shared socket-table parser (ports, firewall, proc)
+lib/net.sh           shared DNS-flush, resolver and elevation helpers (hosts, net, users)
+lib/sched.sh         shared tagged crontab line / Task Scheduler job helpers (ssl, cron, backup)
 tools/<name>/        one folder per tool: tool.conf, entry script, its config
 settings.conf        your UI preferences (git-ignored, created on first change)
 .github/             issue templates and the release workflow

@@ -1,11 +1,22 @@
-# Scheduler (cron) — Work Plan
+# Cron Manager — Work Plan
 
 For the `cron` tool (`tools/cron/`), drawing number `CRN-010`. Workflow per
 [../../AGENTS.md](../../AGENTS.md) invariant 1; shared rules in the root
-[PLAN.md](../../PLAN.md) Task 1.
+[PLAN.md](../../PLAN.md) Task 1. The tool's contract (sheets, evaluator,
+writes, scheduler helpers) is AGENTS.md §5j; keys and list conventions are
+in DESIGN.md §6.
 
-**Files:** `run.sh`, `tool.conf` (name=Cron, desc=Scheduled jobs: crontab,
-timers, launchd and Task Scheduler), `settings.conf`, `PLAN.md`.
+**Files** (all in this folder)
+
+| File | Role |
+| --- | --- |
+| `run.sh` | The TUI (`./cli.sh cron`), `--list`, `--help`; the cron evaluator and parsers |
+| `tool.conf` | Module metadata: name, description, entry |
+| `settings.conf` | UI preferences (created on first change, git-ignored) |
+| `PLAN.md` | This file |
+
+Backups and job logs live outside the repo, in `CRON_TOOL_STATE`
+(default `~/.local/state/cli-toolbox-cron`).
 
 ---
 
@@ -13,73 +24,75 @@ timers, launchd and Task Scheduler), `settings.conf`, `PLAN.md`.
 
 | # | Task | Status |
 | --- | --- | --- |
-| 1 | Shared scheduler helpers out of `tools/ssl/run.sh` into `lib/` | active |
-| 2 | Build the cron tool | active |
+| — | No outstanding tasks | — |
 
-## Goal
+## Decisions
 
-List, create, edit, pause, run now and inspect every scheduled job the user
-owns (and system ones read-only, or with sudo), across crontab (user +
-`/etc/crontab` + `/etc/cron.d`), systemd timers, launchd agents and Windows
-Task Scheduler, with human-readable schedules and next-run times.
-
-## Sheets
-
-| # | Sheet | Rows | Detail |
-| --- | --- | --- | --- |
-| 01 | CRONTAB | user crontab lines (jobs, `@reboot`, env lines shown in the detail) | schedule in words ("every day at 03:17"), next 3 runs (pure-bash cron expression evaluator: minute/hour/dom/month/dow, ranges, steps, lists, names, `@daily` etc.), command, enabled (commented with the tool marker `#~ `), tag/comment, last output if logged |
-| 02 | SYSTEM | `/etc/crontab`, `/etc/cron.d/*`, `/etc/cron.{hourly,daily,weekly,monthly}` | owner user, file, read-only unless `S` (sudo edit) |
-| 03 | TIMERS | systemd timers (`list-timers --all`), launchd jobs with `StartCalendarInterval`/`StartInterval` in user dirs | next/last, unit, result |
-| 04 | WINDOWS | Task Scheduler (`schtasks /Query /FO CSV /V`), user tasks first, `\Microsoft\` hidden by default (`p` shows) | trigger, next run, last result code + meaning, action |
-
-## Keys
-
-`i` new job (wizard: preset — every N minutes / hourly / daily at / weekly
-on / monthly / on reboot / custom expression — then command, working dir,
-log-to-file option `>> ~/.local/state/cron-toolbox/<id>.log 2>&1`, tag),
-`e` edit (form, or raw line in `$EDITOR`, validated), `t` pause/resume,
-`d` remove, `x` run now (in the open terminal with the job's env: `SHELL`,
-`PATH` from crontab, `cd`), `L` view the job's log, `C` duplicate, `v`
-view raw, `S` sudo mode for SYSTEM, `r`, `/`.
-
-## Advanced
-
-- Expression validator + preview of the next 5 run times before saving;
-  warnings: `%` unescaped in crontab, relative paths, missing executable,
-  no `PATH` line (cron's PATH is minimal), DOM+DOW both set (OR semantics).
-- Crontab writes: read with `crontab -l`, edit lines, write through
-  `crontab <tempfile>`, backup copy in the tool's state dir, never `crontab
-  -r`.
-- Windows: create with `schtasks /Create` (same quoting as ssl's job, Git
-  bash wrapper via `bash.exe -lc`), enable/disable `/Change /ENABLE|/DISABLE`,
-  run `/Run`, delete `/Delete /F`.
-- macOS: crontab may need Full Disk Access — detect the "Operation not
-  permitted" error and explain; offer a launchd agent instead.
-
-## Steps
-
-- [x] 1. Extract ssl's crontab/schtasks install/remove into shared helpers
-      (`lib/sched.sh`, sourced only on paths that need it; ssl `--renew-due`
-      must keep working without the library — keep its minimal copy if
-      needed and record why, per invariant 3).
-- [x] 2. Cron expression parser + next-run evaluator (pure bash, tested
-      against a table of expressions).
-- [ ] 3. CRONTAB sheet + wizard + edits.
-- [ ] 4. SYSTEM, TIMERS, WINDOWS sheets.
-- [ ] 5. Verify + docs, clear task.
-
-## How to verify
-
-Evaluator table test (30+ expressions vs precomputed times); crontab
-round-trip in an alpine container (busybox crond); schtasks create/run/
-disable/delete with a `cli-toolbox-cron-TEST` task on this host (deleted
-after); frame sweep.
-
-## Known limitations (expected)
-
-Next-run times are computed in local time without DST edge handling;
-launchd jobs verified by reading.
+- The evaluator and parsers are tool-local, so `--list` works from a lone
+  folder; the shared piece is `lib/sched.sh` (tagged crontab line / Task
+  Scheduler task), extracted from the ssl tool for ssl, cron and backup.
+- Pausing a crontab job prefixes `#~ ` (the line comes back byte for byte);
+  a job behind a plain `#` is recognised as "commented" and can be resumed.
+- Crontab writes start from the scanned lines and are refused when
+  `crontab -l` changed since; every write is backed up (10 kept, identical
+  consecutive backups collapsed); never `crontab -r`.
+- Disabled systemd timers are unloaded, so the scan also reads
+  `list-unit-files`; static timers are started/stopped, not enabled.
+- Windows `/Change` asks for a password; "Interactive only" tasks get `/IT`
+  and an empty answer (verified: logon mode stays interactive).
+- Keys: `U` (restore) because `u` is "uninstall"; `x` run now; `N` next-run
+  calculator; `E` the whole crontab.
 
 ## Next step
 
-Start with step 1 (`disk` is done; root PLAN.md Task 1 order).
+One live run in a real terminal (cannot be done headlessly): Windows
+Terminal and mintty (Task Scheduler sheet: `i` with a password-protected
+account task, `e`, `x`), a Linux host with systemd (user timers with a
+real user manager, `L` journal follow and Ctrl-C back, `E` with the real
+editor), and macOS (`/bin/bash` 3.2, crontab with and without Full Disk
+Access, launchd agents load/unload/kickstart).
+
+---
+
+## How to verify (repeatable)
+
+1. Fast checks and the portability audit from AGENTS.md §6, plus
+   `./cli.sh cron --help` and `./cli.sh cron --list` (also from a lone
+   copy of the folder: rc 0).
+2. Evaluator: compare `ce_runs EXPR 5 "2026 12 02 14 37"` for 36
+   expressions with an independent brute-force reference (a Python
+   minute-stepper), and check 11 invalid expressions are refused.
+3. Frames: source `run.sh`, set `SETTINGS_FILE`, `TUI_TITLE`/`TUI_DWG`/
+   `COLOR_MODE`, `detect_colors`, `make_blanks`; build fixture lines with
+   `jl` (N, K, D, E, X, V, J, S, T, W) and `cl_parse`/`cl_warn`/
+   `cl_sched_info`, `scan_apply`, `LOADED=1`; per sheet `build_list` +
+   `render`; widths 40–200 × heights 8/16/24/40 × 4 sheets × 3 color
+   depths × plain/help/settings/search/no-results/toast/busy/last/mid/
+   system tasks, plus the win/none/denied/empty/loading states; replay.
+4. Live (throwaway containers only, never this machine's crontab): source
+   `run.sh`, stub `init_term`/`restore_term`, `on_return` = synchronous
+   scan, feed answers with `< <(printf …)`; Debian (`cron`), Alpine
+   (`busybox crond`), `jrei/systemd-debian:12` (`--privileged
+   --cgroupns=host`) for timers. Windows: only a task named
+   `\cli-toolbox-cron-TEST`, deleted at the end.
+
+**Latest results (2026-12-02, Windows 11 Git Bash bash 5.3; Debian 12
+cron 3.0; Alpine 3 busybox; systemd 252):** syntax, `check-theme` (127
+shared functions, 11 entries), portability and CRLF greps clean; evaluator
+47/47; frames 5,377, 0 failures; Debian 40/40, Alpine 33/33, both daemons
+fired an every-minute job written by the tool; systemd 14/14; Windows Task
+Scheduler 15/15; ssl after the `lib/sched.sh` move: 1,764 frames, 8/8 job
+checks in Alpine (real openssl renewal by the job's own command), a TEST
+task on Windows.
+
+## Known limitations
+
+- Next runs are local time; `CRON_TZ` and DST jumps are not modelled.
+- launchd agents are only listed by reading the plists (`StartInterval` /
+  `StartCalendarInterval`); never run on a Mac.
+- systemd user timers were not exercised (no user manager in the test
+  container); the code path is the same with `--user`.
+- Windows: changing another account's task needs that account's password;
+  system tasks are listed and can be run/disabled, never deleted.
+- System cron files are edited as root through `sudo -e`; the tool checks
+  them afterwards but does not stop an invalid save.

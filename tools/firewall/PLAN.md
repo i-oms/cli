@@ -2,10 +2,21 @@
 
 For the `firewall` tool (`tools/firewall/`), drawing number `FWL-011`.
 Workflow per [../../AGENTS.md](../../AGENTS.md) invariant 1; shared rules in
-the root [PLAN.md](../../PLAN.md) Task 1.
+the root [PLAN.md](../../PLAN.md) Task 1. The tool's contract (backends,
+evaluator, plans, guard, undo timer) is AGENTS.md §5k; keys and list
+conventions are in DESIGN.md §6.
 
-**Files:** `run.sh`, `tool.conf` (name=Firewall, desc=Firewall rules, open
-ports, presets and lockout protection), `settings.conf`, `PLAN.md`.
+**Files** (all in this folder)
+
+| File | Role |
+| --- | --- |
+| `run.sh` | The TUI (`./cli.sh firewall`), `--list`, `--help` |
+| `tool.conf` | name=Firewall, desc=Firewall rules, open ports, presets and lockout protection |
+| `presets.conf` | Your presets, `name|description|rules` (created by `i` on the presets sheet; git-ignored) |
+| `backups/` | Rule backups, `<backend>-<stamp>.<ext>` (git-ignored) |
+| `state/` | Undo-timer snapshots, scripts, tokens and `rollback.log` (git-ignored) |
+| `settings.conf` | UI preferences (created on first change, git-ignored) |
+| `PLAN.md` | This file |
 
 ---
 
@@ -13,78 +24,102 @@ ports, presets and lockout protection), `settings.conf`, `PLAN.md`.
 
 | # | Task | Status |
 | --- | --- | --- |
-| 1 | Build the firewall tool | queued |
+| — | No outstanding tasks | — |
 
-## Goal
+## Decisions
 
-One view and editor over whichever firewall the host uses — ufw,
-firewalld, nftables, iptables (legacy, read + basic add/delete), macOS pf /
-Application Firewall, Windows Defender Firewall — with presets, a
-cross-check against listening ports, and **lockout protection** so a remote
-admin never cuts off their own SSH session.
-
-## Backends
-
-| Backend | Status / list | Change |
-| --- | --- | --- |
-| ufw | `ufw status numbered verbose` | `ufw allow/deny/limit/delete N/enable/disable/default` |
-| firewalld | `firewall-cmd --list-all-zones`, `--get-active-zones` | `--add-port/--add-service/--remove-*` + `--permanent` then `--reload` |
-| nftables | `nft -a list ruleset` (read; rules shown by table/chain/handle) | `nft add rule … / delete rule … handle N` on an `inet filter input` chain only |
-| iptables | `iptables -S`, `ip6tables -S` | `-A/-D INPUT` only |
-| macOS | `/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate --listapps`, `pfctl -sr` (read) | app allow/block, stealth mode |
-| Windows | `netsh advfirewall show allprofiles`, `netsh advfirewall firewall show rule name=all dir=in` (parsed; large — background) | `add rule name=… dir=in action=allow protocol=TCP localport=…`, `delete rule`, `set rule … new enable=no` (needs elevation; detected) |
-
-## Sheets
-
-| # | Sheet | Rows | Detail |
-| --- | --- | --- | --- |
-| 01 | STATUS | backend, enabled, default policies (in/out), logging, profiles/zones | warnings: disabled, default allow incoming |
-| 02 | RULES | normalized rules: action, direction, proto, port(s), source, comment | raw rule text, backend id (number/handle/name), enabled |
-| 03 | EXPOSURE | listening ports (same parsers as the ports tool — shared helper) × rules: open+listening (mint), listening but blocked (dim), allowed but nothing listens (amber), listening on 0.0.0.0 with no rule and policy allow (coral) | the process |
-| 04 | PRESETS | web (80, 443), ssh (22 or the detected sshd port), mail, databases (local only), docker-swarm, k8s node, custom sets saved in `presets.conf` | the rules it would add |
-
-## Keys
-
-`i` add rule (form: allow/deny/limit, port or range, proto, from CIDR,
-comment), `d` delete, `t` enable/disable rule (where the backend supports
-it) or the firewall itself on STATUS, `Enter` apply a preset (preview →
-confirm), `e` edit (= delete + add, previewed as both commands), `v` raw
-backend output, `L` firewall log (ufw `/var/log/ufw.log`, journal), `B`
-backup rules (ufw files / `nft list ruleset > file` / `netsh advfirewall
-export`), `U` restore a backup, `r`, `/`.
-
-## Advanced — lockout protection
-
-- Detect a remote session (`$SSH_CONNECTION`) and the sshd port; any change
-  that would block it (enabling with default deny and no allow for that
-  port, deleting that allow rule) is refused unless the user types the port
-  number to confirm.
-- "Safe apply" for risky changes (enable, default policy, nft rules):
-  schedule an automatic rollback in N seconds (`(sleep 60; restore) &`
-  detached with `nohup`), apply, then ask "still connected? keep it?"; no
-  answer → rollback runs.
-
-## Steps
-
-- [ ] 1. Detection + read-only parse for ufw, firewalld, nft, iptables,
-      Windows, macOS.
-- [ ] 2. EXPOSURE using a shared listeners helper (extracted with `ports`).
-- [ ] 3. Add/delete/toggle per backend + presets.
-- [ ] 4. Lockout guard + timed rollback; backup/restore.
-- [ ] 5. Verify + docs, clear task.
-
-## How to verify
-
-Fixture outputs per backend; live in containers with `NET_ADMIN`
-(ufw on ubuntu, nft on alpine, firewalld on fedora where feasible): add,
-delete, preset, rollback timer firing; Windows `netsh` read-only on this
-host; frame sweep.
-
-## Known limitations (expected)
-
-nft/iptables editing is limited to the INPUT chain; macOS pf is read-only;
-Windows needs an elevated shell for changes.
+- **Backend order** (Linux): firewalld when running, ufw when installed,
+  nft, iptables, firewalld when stopped; `X` cycles the ones present,
+  `FW_BACKEND` forces one. Rules are read as root: root, `sudo -n` when it
+  needs no password, else `S` (sudo once, then `sudo -n`), as in ports.
+- **ufw rules come from `ufw show added`** (works while inactive, keeps
+  the user's order, one spec for v4+v6) and are deleted by that spec,
+  never by number (numbers shift).
+- **One evaluator** (`fw_eval`, fork-free) for exposure, presets, the
+  shadowed-rule hint and the lockout guard; the guard models the pending
+  change with `EVO_ON` / `EVO_POL` / `EVO_SKIP` / `EVO_DENY` + `EVO_POS`.
+- **Changes are plans** (argv per command, `\x1f`-joined, mode R/W/U),
+  previewed with `cmd_label`, run with `run_shown`; no `eval`.
+- **Undo timer:** one script and token per change
+  (`state/rollback-<stamp>.{sh,token,at}`), the snapshot must be non-empty,
+  the timer runs as root through `nohup`, the keep prompt is `read -t`.
+  Found during testing: a shared script/token let a second change rewrite a
+  sleeping timer's script — hence one per change.
+- **Windows:** `show rule name=all verbose` (program and service per rule);
+  rules without program, protocol and port are app-package / per-user
+  rules (netsh hides the scope) and never count for a listener; rules
+  outside the active profile do not count; SSH is evaluated as `sshd.exe`.
+- `--list` needs neither library; the exposure table needs `lib/ports.sh`
+  and is skipped (with a note) from a lone copy.
 
 ## Next step
 
-Queued after `cron`.
+One live run in a real terminal (cannot be done headlessly): Windows
+Terminal and mintty (an elevated Git Bash for the change paths — on a test
+machine, not a production one), a Linux host with ufw or firewalld under
+systemd (`t` on/off through `systemctl`), and macOS with the application
+firewall under `/bin/bash` 3.2. Check mouse and tab clicks, the keep prompt
+countdown, `L` follow then Ctrl-C back to the TUI, `less` for `v`, an SSH
+session from another machine (guard prompt, "allow 22 first", a dropped
+connection undone by the timer), and resize between full and compact.
+
+---
+
+## How to verify (repeatable)
+
+1. Fast checks and the portability audit from AGENTS.md §6, plus
+   `./cli.sh firewall --help` and `./cli.sh firewall --list` (also from a
+   lone copy of the folder: rc 0, exposure skipped).
+2. Fixtures: stub `ufw`, `nft`, `iptables`, `ip6tables`, `firewall-cmd`,
+   `socketfilterfw` (`FW_ALF`), `pfctl` and `netsh.exe` print synthetic
+   outputs (a 608-rule Windows list too); source `run.sh`, override
+   `root_pre` and `pt_collect`, set `OSTYPE`/`PICK` and run `scan_job` per
+   backend. (Keep the fixture dir out of a variable named `FX` — `findx`
+   sets it — and use `/c/...` paths in `PATH`.)
+3. Render harness: source `run.sh`, scratch `SETTINGS_FILE`, `BACKUP_DIR`,
+   `STATE_DIR`; `scan_apply` a fixture, `rebuild`, then per sheet
+   `build_list` + `render`; replay with the frame checker. An armed timer
+   is a `state/rollback-<stamp>.token` (+ `.at`) file.
+4. Live (throwaway containers only, `--cap-add NET_ADMIN`, repo mounted
+   read-only): source `run.sh` with `init_term`/`restore_term` stubbed,
+   `on_return` = a synchronous rescan, answers on `< <(printf …)`;
+   `SSH_CONNECTION` + `ssh_session` simulates a remote session; the timer
+   test runs the action in a background subshell, kills it at the keep
+   prompt (the process first, its stdin after) and checks the restore.
+   firewalld without systemd: `dbus-daemon --system --fork` then
+   `firewalld --nofork --nopid &` (Fedora).
+5. Windows: the real firewall read only (never elevated, never changed); a
+   recording `netsh.exe` stub first on `PATH` and `nt_is_admin` overridden
+   for the change commands.
+
+**Latest results (2026-12-02, Windows 11 Git Bash bash 5.3; containers on
+Docker Desktop):** syntax, `check-theme` (127 shared functions, 12
+entries), portability and CRLF greps clean; `--help` 16 lines; `--list`
+rc 0 on Windows (~16 s: netsh + tasklist), from a lone copy, and in every
+container. Frames: 11,808 (full sweep) + 2,384 on the final code (armed
+timer, SSH session, 608-rule list), 0 failures. Live: ufw 0.36 (Debian 12)
+38/38, nftables 1.1.6 + iptables 1.8 nf_tables (Alpine) 36/36, firewalld
+(Fedora, by hand) 21/21, NOPASSWD sudo user 9/9, Windows 19/19 (5 on the
+real firewall read only, 14 recorded change commands). Details: AGENTS.md
+§5k.
+
+## Known limitations
+
+- Not verified: a real macOS (application firewall and pf by fixtures
+  only), an elevated Windows shell changing the real firewall, firewalld
+  and nftables on/off through a running systemd, and a real TTY.
+- Windows filters also have user / app-package scopes that netsh does not
+  show; such rules are treated as scoped. Exposure there is by port and
+  program, approximate for everything else.
+- firewalld evaluation approximates rich-rule priorities (deny wins);
+  firewalld zones filter incoming traffic only (no out rules).
+- nft / iptables editing targets the input and output chains; forward,
+  nat and custom chains are listed (`p`) and read-only. ufw `limit` maps to
+  allow elsewhere.
+- macOS pf is read-only; the application firewall works per app, not per
+  port.
+- The Windows undo timer is a detached Git Bash process; closing the
+  console may end it (the in-process prompt still undoes on "n" or no
+  answer).
+- `stamp` has one-second resolution: two risky changes in the same second
+  would share snapshot names (not reachable through the prompts).

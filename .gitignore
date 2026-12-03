@@ -48,3 +48,20 @@ desktop.ini
 *.swp
 *.swo
 *~
+# firewall tool: your presets, rule backups and undo-timer state.
+tools/firewall/presets.conf
+tools/firewall/backups/
+tools/firewall/state/
+# net tool: watched checks, check state and options.
+tools/net/watch.conf
+tools/net/net.conf
+tools/net/state.conf
+# env tool: profile backups.
+tools/env/backups/
+# git tool (Repos): the folders it scans.
+tools/git/roots.conf
+# backup tool: job definitions and run state.
+tools/backup/jobs.conf
+tools/backup/state/
+# db tool: saved connections (never passwords).
+tools/db/connections.conf

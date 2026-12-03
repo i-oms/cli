@@ -1,0 +1,2926 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  DATABASE MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
+#  Postgres, MySQL/MariaDB, Redis and SQLite through their own clients.
+#  Sheets 01 servers 02 databases 03 tables 04 sessions 05 users
+#  Keys   ↑↓ / j k  move    ←→ / Tab / h l  switch sheet    1–5  a sheet
+#         Enter  servers → databases → tables · view a query or a grant
+#         i new connection / database / user   d remove / drop (typed name)
+#         e engine shell   v settings · DDL · value · query · grants
+#         D dump   U restore   x vacuum / analyze / optimize   T test
+#         K cancel a query (twice: end the session)   t lock/unlock a user
+#         P set a password   A password for this session   r refresh  / find
+#         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
+#  Flags  -l / --list   servers table (also used without a TTY)
+#         -h / --help   this text
+#  Env    DB_CONF (connections file)  DB_TMO (query timeout, s)  DB_DUMP_DIR
+#         DB_DOCKER_FILTER (container glob)  DB_NO_DOCKER=1  DB_AUTO (s)
+#  Needs  psql / mysql / redis-cli / sqlite3, or docker for containers
+#         (docker exec, no client needed). Passwords are never stored.
+#  Config settings.conf, connections.conf next to this script
+# ============================================================================
+
+[[ -n "${BASH_VERSION:-}" ]] || {
+	echo "Database Manager needs bash."
+	exit 1
+}
+
+SELF="${BASH_SOURCE[0]}"
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
+DB_CONF=${DB_CONF:-"${SCRIPT_DIR}/connections.conf"}
+DB_TMO=${DB_TMO:-20}
+DB_AUTO=${DB_AUTO:-5}
+DB_DUMP_DIR=${DB_DUMP_DIR:-"${HOME:-.}/db-dumps"}
+
+# Shared TUI runtime, resolved from this script (never $PWD). A lone copy of
+# this folder still prints its table with --list; only the TUI needs it.
+TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
+# shellcheck source=../../lib/tui.sh
+[[ -r $TUI_LIB ]] && . "$TUI_LIB"
+
+TOOLBOX_VERSION=dev
+[[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+
+# --- State ------------------------------------------------------------------
+SHEETS=5 # 0 servers  1 databases  2 tables  3 sessions  4 users
+SHEET=0
+SEL_MEM=(0 0 0 0 0)
+SEL=0
+OFF=0
+QUERY=""
+SEARCHING=0
+HELP=0
+SETTINGS=0
+SET_ROW=0
+TOAST=""
+TOASTC=""
+TOAST_ACK=""
+TUI_NAME="Database Manager"
+SUBTITLE="servers, databases, sessions, dumps"
+SHEET_FULL=(SERVERS DATABASES TABLES SESSIONS USERS)
+SHEET_ABBR=(SRV DB TBL SESS USR)
+SHEET_COUNTED=(1 1 1 1 1)
+COUNT=0
+COLS=80
+ROWS=24
+DET_W=30
+NAMEW=20
+SHOW_AUX=0
+PRIM="open"
+MARKS=" " # no multi-select in this tool
+NMARK=0
+F_MK=()
+IDLE_EVERY=1 # SESSIONS refreshes itself every DB_AUTO seconds
+
+LOADED=0
+JOB=""     # scan | act
+BUSY_MSG=""
+SCAN_DONE_MSG=""
+ACT_OK=""
+CNT=(0 0 0 0 0)
+LAST_SCAN=0
+LASTK_ID="" # K twice on the same session within 10 s = terminate
+LASTK_AT=0
+
+# Connections (scan "C|" + "P|" lines)
+C_NAME=() C_ENG=() C_HOST=() C_PORT=() C_USER=() C_DB=() C_OPT=() C_SRC=()
+C_ST=() C_VER=() C_UP=() C_CONN=() C_MAX=() C_SIZE=() C_ROLE=() C_ERR=() C_CDB=() C_CUSR=()
+# Details of the current server (CURN) and database (CURDB)
+CURN=""
+CURDB=""
+DET_FOR=""
+DET_ERR=""
+D_NAME=() D_SIZE=() D_OWNER=() D_ENC=() D_TBL=() D_FLAG=()
+T_SCH=() T_NAME=() T_ROWS=() T_DATA=() T_IDX=() T_EXTRA=() T_KIND=() T_DEAD=()
+X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=()
+U_NAME=() U_SUPER=() U_LOGIN=() U_CDB=() U_CROLE=() U_REPL=() U_MEMBER=() U_VALID=()
+
+# Passwords typed with A live only in this process (never on disk or argv).
+DB_PWN=() DB_PWV=()
+
+F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=()
+DL=()
+L=()
+TAB_HITS=()
+TAB_Y=4
+LIST_TOP=6
+LIST_BOTTOM=21
+
+# --- Small helpers (tool-local: --list runs without lib/tui.sh) ----------------
+db_on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+db_dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
+db_needs_winpty() {
+	db_on_win && [[ ${TERM_PROGRAM:-} == mintty ]] && command -v winpty >/dev/null 2>&1
+}
+db_dk_tty() {
+	if db_needs_winpty; then
+		MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' winpty docker "$@"
+	else
+		db_dk "$@"
+	fi
+}
+
+db_human() { # bytes -> HB: 512B 1.4K 3.2M 1.1G ("-" when unknown/negative)
+	local b=${1:-}
+	[[ $b =~ ^[0-9]+$ ]] || {
+		HB="-"
+		return
+	}
+	if ((b < 1024)); then
+		HB="${b}B"
+	elif ((b < 1048576)); then
+		HB="$((b / 1024)).$(((b % 1024) * 10 / 1024))K"
+	elif ((b < 1073741824)); then
+		HB="$((b / 1048576)).$(((b % 1048576) * 10 / 1048576))M"
+	else
+		HB="$((b / 1073741824)).$(((b % 1073741824) * 10 / 1073741824))G"
+	fi
+}
+
+db_count() { # n -> HN: 950  12k  3.4M rows
+	local n=${1:-}
+	[[ $n =~ ^[0-9]+$ ]] || {
+		HN="-"
+		return
+	}
+	if ((n < 10000)); then
+		HN=$n
+	elif ((n < 1000000)); then
+		HN="$((n / 1000))k"
+	else
+		HN="$((n / 1000000)).$(((n % 1000000) / 100000))M"
+	fi
+}
+
+db_dur() { # seconds -> HD: 45s 12m 3h 2d
+	local s=${1:-0}
+	[[ $s =~ ^[0-9]+$ ]] || s=0
+	if ((s < 60)); then
+		HD="${s}s"
+	elif ((s < 3600)); then
+		HD="$((s / 60))m"
+	elif ((s < 86400)); then
+		HD="$((s / 3600))h$(((s % 3600) / 60))m"
+	else
+		HD="$((s / 86400))d$(((s % 86400) / 3600))h"
+	fi
+}
+
+db_eng_label() { # engine -> EL: pg / mysql / maria / redis / sqlite
+	case $1 in
+	postgres) EL=pg ;;
+	mariadb) EL=maria ;;
+	*) EL=$1 ;;
+	esac
+}
+
+db_default_port() { # engine -> DP
+	case $1 in
+	postgres) DP=5432 ;;
+	mysql | mariadb) DP=3306 ;;
+	redis) DP=6379 ;;
+	*) DP="" ;;
+	esac
+}
+
+db_opt() { # options-string key -> OV (value, "" when absent); 1 when absent
+	local o=",$1," k=$2
+	OV=""
+	case $o in *",$k="*) ;; *",$k,"*)
+		OV=1
+		return 0
+		;;
+	*) return 1 ;; esac
+	OV=${o#*",$k="}
+	OV=${OV%%,*}
+}
+
+# Identifiers and literals. User input never reaches SQL unquoted: names a
+# user types for something new must match db_ok_name; names that come from
+# the server's own catalog are quoted with the engine's rules.
+db_ok_name() { [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]]; }
+db_qi() { # engine name -> QI, a quoted identifier
+	case $1 in
+	mysql | mariadb) QI="\`${2//\`/\`\`}\`" ;;
+	*) QI="\"${2//\"/\"\"}\"" ;;
+	esac
+}
+db_ql() { # engine text -> QL, a quoted string literal
+	local s=$2
+	case $1 in mysql | mariadb) s=${s//\\/\\\\} ;; esac
+	QL="'${s//\'/\'\'}'"
+}
+db_qr() { # text -> QR, a redis-cli argument in double quotes
+	local s=${1//\\/\\\\}
+	s=${s//\"/\\\"}
+	QR="\"$s\""
+}
+
+db_pw() { # connection name -> PWV, the session password ("" when none)
+	local i
+	PWV=""
+	for ((i = 0; i < ${#DB_PWN[@]}; i++)); do
+		[[ ${DB_PWN[$i]} == "$1" ]] && PWV=${DB_PWV[$i]} && return 0
+	done
+	return 1
+}
+
+db_idx() { # connection name -> CI (index), 1 when not listed
+	local i
+	for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+		[[ ${C_NAME[$i]} == "$1" ]] && CI=$i && return 0
+	done
+	CI=-1
+	return 1
+}
+
+db_is_docker() { db_opt "${C_OPT[$1]}" container; }
+
+# --- Connections file -----------------------------------------------------------
+# connections.conf (git-ignored), one connection per line, `|`-separated:
+#   name | engine | host | port | user | database | options
+# engine: postgres | mysql | mariadb | redis | sqlite.  host: a name, an IP,
+# a socket dir (postgres) / socket file (mysql, also options socket=), or the
+# database FILE for sqlite.  options: comma-separated key=value — sslmode=
+# (postgres: disable|require|verify-full …), ssl=1 (mysql/redis TLS),
+# container=NAME (talk to that docker container through `docker exec`).
+# Passwords are never written here: ~/.pgpass, ~/.my.cnf, REDISCLI_AUTH, or
+# A in the TUI (kept in memory for the session only).
+DB_CONF_HEAD='# Database Manager connections (tools/db). One per line:
+#   name | engine | host | port | user | database | options
+# engine: postgres | mysql | mariadb | redis | sqlite (host = the .db file)
+# options: sslmode=require, ssl=1, socket=/path, container=NAME (docker exec)
+# Passwords are never stored here (use ~/.pgpass, ~/.my.cnf or REDISCLI_AUTH).'
+
+db_read_conf() { # -> "C|…" lines for the saved connections on stdout
+	local line n e h p u d o
+	[[ -r $DB_CONF ]] || return 0
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		case $line in "" | "#"* | [[:space:]]"#"*) continue ;; esac
+		IFS='|' read -r n e h p u d o <<<"$line"
+		n=$(db_trim_s "$n")
+		[[ -n $n ]] || continue
+		e=$(db_trim_s "$e")
+		case $e in postgres | postgresql | pg) e=postgres ;; mysql | mariadb | redis | sqlite) ;; sqlite3) e=sqlite ;; *) continue ;; esac
+		printf 'C|%s|%s|%s|%s|%s|%s|%s|saved\n' "$n" "$e" "$(db_trim_s "$h")" "$(db_trim_s "$p")" \
+			"$(db_trim_s "$u")" "$(db_trim_s "$d")" "$(db_trim_s "$o")"
+	done <"$DB_CONF"
+}
+db_trim_s() { # text -> stdout without surrounding blanks (scan path only)
+	local s=$1
+	s=${s#"${s%%[![:space:]]*}"}
+	s=${s%"${s##*[![:space:]]}"}
+	printf '%s' "$s"
+}
+
+# --- Discovery ------------------------------------------------------------------
+# Database containers (docker ps) and local servers on default ports when the
+# matching client is installed. Discovered rows are not saved.
+db_discover() { # saved-names -> "C|…" lines
+	local saved=" $1 " line n img ports st eng
+	if [[ ${DB_NO_DOCKER:-0} != 1 ]] && command -v docker >/dev/null 2>&1; then
+		while IFS='|' read -r n img ports st; do
+			[[ -n $n ]] || continue
+			# shellcheck disable=SC2053
+			[[ $n == ${DB_DOCKER_FILTER:-*} ]] || continue
+			case ${img##*/} in
+			postgres* | postgis* | timescale* | *pgvector*) eng=postgres ;;
+			mariadb*) eng=mariadb ;;
+			mysql* | percona*) eng=mysql ;;
+			redis* | valkey* | keydb*) eng=redis ;;
+			*) continue ;;
+			esac
+			case $saved in *" docker:$n "*) continue ;; esac
+			printf 'C|docker:%s|%s|%s||||container=%s|docker\n' "$n" "$eng" "${img//|/!}" "$n"
+		done < <(db_dk ps --format '{{.Names}}|{{.Image}}|{{.Ports}}|{{.Status}}' 2>/dev/null)
+	fi
+	local p c e
+	for p in postgres:5432:psql mysql:3306:mysql redis:6379:redis-cli; do
+		e=${p%%:*}
+		c=${p##*:}
+		p=${p#*:}
+		p=${p%%:*}
+		command -v "$c" >/dev/null 2>&1 || {
+			[[ $e == mysql ]] && command -v mariadb >/dev/null 2>&1 || continue
+		}
+		case $saved in *" local:$e "*) continue ;; esac
+		(exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null || continue
+		printf 'C|local:%s|%s|127.0.0.1|%s||||local\n' "$e" "$e" "$p"
+	done
+}
+
+# --- Running a client ---------------------------------------------------------------
+db_tmo() { # secs cmd... : run with a watchdog (macOS has no timeout); 124 on timeout
+	local t=$1 p w rc
+	shift
+	"$@" 0<&0 &
+	p=$!
+	# The watchdog must not hold stdout/stderr: a $(…) around db_tmo would
+	# otherwise wait for its sleep to end, i.e. always the full timeout.
+	(
+		sleep "$t"
+		kill "$p"
+	) >/dev/null 2>&1 &
+	w=$!
+	wait "$p"
+	rc=$?
+	kill "$w" 2>/dev/null
+	wait "$w" 2>/dev/null
+	if ((rc == 143)); then
+		echo "timed out after ${t}s" >&2
+		return 124
+	fi
+	return $rc
+}
+
+# The sh -c bodies used inside a container. Credentials stay inside the
+# container (its own environment), never on the host's command line.
+DB_SH_PG='u=${2:-${POSTGRES_USER:-postgres}}; d=${1:-${POSTGRES_DB:-$u}}; shift 2; exec psql -X -U "$u" -d "$d" "$@"'
+DB_SH_MY='d=$1; u=${2:-root}; shift 2
+c=mysql; command -v mysql >/dev/null 2>&1 || c=mariadb
+p=${MYSQL_ROOT_PASSWORD:-${MARIADB_ROOT_PASSWORD:-}}
+f=${MYSQL_ROOT_PASSWORD_FILE:-${MARIADB_ROOT_PASSWORD_FILE:-}}
+[ -z "$p" ] && [ -n "$f" ] && [ -r "$f" ] && p=$(cat "$f")
+[ "$u" != root ] && p=${MYSQL_PASSWORD:-${MARIADB_PASSWORD:-}}
+t=/tmp/.dbtool.$$; umask 077; printf "[client]\nuser=%s\npassword=%s\n" "$u" "$p" >"$t"
+"$c" --defaults-extra-file="$t" ${d:+"--database=$d"} "$@"; r=$?; rm -f "$t"; exit $r'
+DB_SH_RD='n=${1:-0}; shift 2
+[ -n "${REDIS_PASSWORD:-}" ] && export REDISCLI_AUTH="$REDIS_PASSWORD"
+c=redis-cli; command -v redis-cli >/dev/null 2>&1 || c=valkey-cli
+exec "$c" --no-auth-warning -n "$n" "$@"'
+DB_SH_DUMP_PG='u=${2:-${POSTGRES_USER:-postgres}}; d=$1; shift 2; exec "$@" -U "$u" ${d:+"$d"}'
+
+db_client() { # idx db mode args... : run the engine client; stdin/stdout pass through
+	# mode: q = batch (rows on stdout, never prompts)   i = interactive shell
+	local i=$1 db=$2 mode=$3 e=${C_ENG[$1]} o=${C_OPT[$1]} h=${C_HOST[$1]} p=${C_PORT[$1]} u=${C_USER[$1]}
+	shift 3
+	local -a a=()
+	if db_opt "$o" container; then
+		local ctr=$OV
+		local -a x=(exec -i)
+		[[ $mode == i ]] && x=(exec -it)
+		case $e in
+		postgres)
+			case $mode in q) a=(-q -A -t "-F|" -v ON_ERROR_STOP=0) ;; s) a=(-v ON_ERROR_STOP=1) ;; esac
+			if [[ $mode == i ]]; then
+				db_dk_tty "${x[@]}" "$ctr" sh -c "$DB_SH_PG" sh "$db" "$u" ${a[@]+"${a[@]}"} "$@"
+			else
+				db_dk "${x[@]}" "$ctr" sh -c "$DB_SH_PG" sh "$db" "$u" ${a[@]+"${a[@]}"} "$@"
+			fi
+			;;
+		mysql | mariadb)
+			case $mode in q) a=(-N -B --force) ;; esac
+			if [[ $mode == i ]]; then
+				db_dk_tty "${x[@]}" "$ctr" sh -c "$DB_SH_MY" sh "$db" "$u" ${a[@]+"${a[@]}"} "$@"
+			else
+				db_dk "${x[@]}" "$ctr" sh -c "$DB_SH_MY" sh "$db" "$u" ${a[@]+"${a[@]}"} "$@"
+			fi
+			;;
+		redis)
+			if [[ $mode == i ]]; then
+				db_dk_tty "${x[@]}" "$ctr" sh -c "$DB_SH_RD" sh "${db:-0}" "" "$@"
+			else
+				db_dk "${x[@]}" "$ctr" sh -c "$DB_SH_RD" sh "${db:-0}" "" "$@"
+			fi
+			;;
+		*) return 127 ;;
+		esac
+		return
+	fi
+	db_pw "${C_NAME[$i]}"
+	case $e in
+	postgres)
+		command -v psql >/dev/null 2>&1 || {
+			echo "psql: command not found" >&2
+			return 127
+		}
+		a=(-X)
+		[[ -n $h ]] && a+=(-h "$h")
+		[[ -n $p ]] && a+=(-p "$p")
+		[[ -n $u ]] && a+=(-U "$u")
+		[[ -n $db ]] && a+=(-d "$db")
+		case $mode in q) a+=(-w -q -A -t "-F|" -v ON_ERROR_STOP=0) ;; s) a+=(-v ON_ERROR_STOP=1) ;; esac
+		(
+			[[ -n $PWV ]] && export PGPASSWORD=$PWV
+			db_opt "$o" sslmode && export PGSSLMODE=$OV
+			export PGCONNECT_TIMEOUT=${PGCONNECT_TIMEOUT:-5}
+			exec psql "${a[@]}" "$@"
+		)
+		;;
+	mysql | mariadb)
+		local c=mysql
+		command -v mysql >/dev/null 2>&1 || c=mariadb
+		command -v "$c" >/dev/null 2>&1 || {
+			echo "mysql: command not found" >&2
+			return 127
+		}
+		(
+			# The password goes through a 0600 defaults file, never argv.
+			local t=""
+			if [[ -n $PWV ]]; then
+				t=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
+				chmod 600 "$t"
+				printf '[client]\npassword=%s\n' "$PWV" >"$t"
+				a=("--defaults-extra-file=$t")
+			fi
+			if db_opt "$o" socket; then
+				a+=("--socket=$OV")
+			elif [[ $h == /* ]]; then
+				a+=("--socket=$h")
+			else
+				[[ -n $h ]] && a+=(-h "$h" --protocol=TCP)
+				[[ -n $p ]] && a+=(-P "$p")
+			fi
+			[[ -n $u ]] && a+=(-u "$u")
+			db_opt "$o" ssl && a+=(--ssl)
+			a+=(--connect-timeout=5)
+			[[ -n $db ]] && a+=("--database=$db")
+			case $mode in q) a+=(-N -B --force) ;; esac
+			"$c" "${a[@]}" "$@"
+			r=$?
+			[[ -n $t ]] && rm -f "$t"
+			exit $r
+		)
+		;;
+	redis)
+		command -v redis-cli >/dev/null 2>&1 || {
+			echo "redis-cli: command not found" >&2
+			return 127
+		}
+		a=(--no-auth-warning)
+		[[ -n $h ]] && a+=(-h "$h")
+		[[ -n $p ]] && a+=(-p "$p")
+		[[ -n $u ]] && a+=(--user "$u")
+		db_opt "$o" ssl && a+=(--tls)
+		a+=(-n "${db:-0}")
+		(
+			[[ -n $PWV ]] && export REDISCLI_AUTH=$PWV
+			exec redis-cli "${a[@]}" "$@"
+		)
+		;;
+	sqlite)
+		command -v sqlite3 >/dev/null 2>&1 || {
+			echo "sqlite3: command not found" >&2
+			return 127
+		}
+		a=()
+		case $mode in q) a=(-batch -noheader -separator "|") ;; s) a=(-bail -header -column) ;; esac
+		sqlite3 ${a[@]+"${a[@]}"} "$h" "$@"
+		;;
+	esac
+}
+
+db_q() { # idx db : stdin = SQL / redis commands -> rows on stdout, under DB_TMO
+	db_tmo "$DB_TMO" db_client "$1" "$2" q "${@:3}"
+}
+
+db_qz() { # idx db sql -> QZ (rows; mysql tabs already `|`), QZE (stderr), rc
+	# The script ends with a marker row; when it is missing the answer was cut
+	# short (docker exec on Windows can lose piped stdin under load) and the
+	# query runs once more. Refusals (auth, down, no client) are not retried.
+	local e=${C_ENG[$1]} n rc=1 f
+	f=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX" 2>/dev/null) || f=""
+	for n in 1 2; do
+		if [[ -n $f ]]; then
+			QZ=$(printf '%s\n%s\n' "$3" "select 'Z';" | db_q "$1" "$2" 2>"$f")
+			rc=$?
+			QZE=$(<"$f")
+		else
+			QZ=$(printf '%s\n%s\n' "$3" "select 'Z';" | db_q "$1" "$2" 2>/dev/null)
+			rc=$?
+			QZE=""
+		fi
+		case $e in mysql | mariadb) QZ=$(printf '%s\n' "$QZ" | db_tab2bar) ;; esac
+		if [[ $'\n'$QZ$'\n' == *$'\n'Z$'\n'* ]]; then
+			rc=0
+			break
+		fi
+		((rc == 0)) && rc=1
+		[[ -n $QZE ]] || QZE="incomplete answer from the server"
+		db_errclass "$QZE"
+		[[ $EC == error ]] || break
+	done
+	[[ -n $f ]] && rm -f "$f"
+	return $rc
+}
+
+db_errclass() { # stderr text -> EC: auth | down | noclient | denied | error
+	case $1 in
+	*"command not found"* | *"not found"*"exec"* | *"executable file not found"*) EC=noclient ;;
+	*"password authentication failed"* | *"no password supplied"* | *"Access denied"* | *"NOAUTH"* | *"WRONGPASS"* | *"authentication failed"*) EC=auth ;;
+	*"Connection refused"* | *"could not connect"* | *"Can't connect"* | *"timed out"* | *"No such container"* | *"is not running"* | *"Could not connect"* | *"Name or service not known"* | *"could not translate host"* | *"unable to open database"*) EC=down ;;
+	*"permission denied"* | *"Permission denied"*) EC=denied ;;
+	*) EC=error ;;
+	esac
+}
+
+db_tab2bar() { # stdin (mysql -B rows) -> `|` rows (a `|` inside a value becomes !)
+	local line
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		line=${line//|/!}
+		printf '%s\n' "${line//$'\t'/|}"
+	done
+}
+
+# --- Fixed catalog queries ----------------------------------------------------------
+SQL_PG_PROBE="select 'P', current_setting('server_version'), extract(epoch from now()-pg_postmaster_start_time())::bigint, (select count(*) from pg_stat_activity where backend_type='client backend'), current_setting('max_connections'), (select coalesce(sum(pg_database_size(datname)),0) from pg_database where has_database_privilege(datname,'CONNECT')), case when pg_is_in_recovery() then 'replica' else 'primary' end, current_database(), current_user;"
+SQL_PG_DET="select 'D', datname, case when has_database_privilege(datname,'CONNECT') then pg_database_size(datname) else -1 end, pg_get_userbyid(datdba), pg_encoding_to_char(encoding)||' '||datcollate, '', (case when datistemplate then 't' else '' end)||(case when not datallowconn then 'n' else '' end)||(case when datname in ('postgres','template0','template1') then 's' else '' end) from pg_database order by 3 desc;
+select 'X', pid, coalesce(usename,''), coalesce(datname,''), coalesce(host(client_addr),'local'), coalesce(state,''), coalesce(extract(epoch from now()-coalesce(query_start,backend_start))::bigint,0), coalesce(wait_event_type||':'||wait_event,''), replace(coalesce(application_name,''),'|','!'), replace(replace(replace(coalesce(query,''),chr(10),' '),chr(13),' '),'|','!') from pg_stat_activity where pid<>pg_backend_pid() and backend_type='client backend' order by 7 desc;
+select 'U', rolname, rolsuper::int, rolcanlogin::int, rolcreatedb::int, rolcreaterole::int, rolreplication::int, coalesce((select string_agg(b.rolname,' ') from pg_auth_members m join pg_roles b on b.oid=m.roleid where m.member=r.oid),''), coalesce(rolvaliduntil::text,'') from pg_roles r where rolname !~ '^pg_' order by 1;"
+SQL_PG_TBL="select 'T', n.nspname, c.relname, greatest(c.reltuples,0)::bigint, pg_table_size(c.oid), pg_indexes_size(c.oid), coalesce(to_char(greatest(s.last_vacuum,s.last_autovacuum),'YYYY-MM-DD HH24:MI'),'never')||' / '||coalesce(to_char(greatest(s.last_analyze,s.last_autoanalyze),'YYYY-MM-DD HH24:MI'),'never'), c.relkind, coalesce(s.n_dead_tup,0) from pg_class c join pg_namespace n on n.oid=c.relnamespace left join pg_stat_user_tables s on s.relid=c.oid where c.relkind in ('r','p','m') and n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_toast' order by pg_total_relation_size(c.oid) desc limit 500;"
+SQL_MY_PROBE="SELECT 'P', VERSION(), @@max_connections, @@read_only, IFNULL(DATABASE(),''), CURRENT_USER();
+SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected');
+SELECT 'S', IFNULL(SUM(DATA_LENGTH+INDEX_LENGTH),0) FROM information_schema.TABLES;
+SELECT 'R';
+SHOW REPLICA STATUS;"
+SQL_MY_DET="SELECT 'D', s.SCHEMA_NAME, IFNULL(SUM(t.DATA_LENGTH+t.INDEX_LENGTH),0), '', CONCAT(s.DEFAULT_CHARACTER_SET_NAME,' ',s.DEFAULT_COLLATION_NAME), COUNT(t.TABLE_NAME), IF(s.SCHEMA_NAME IN ('mysql','sys','information_schema','performance_schema'),'s','') FROM information_schema.SCHEMATA s LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA=s.SCHEMA_NAME GROUP BY s.SCHEMA_NAME, s.DEFAULT_CHARACTER_SET_NAME, s.DEFAULT_COLLATION_NAME ORDER BY 3 DESC;
+SELECT 'X', ID, IFNULL(USER,''), IFNULL(DB,''), IFNULL(HOST,''), IFNULL(COMMAND,''), IFNULL(TIME,0), IFNULL(STATE,''), '', IFNULL(REPLACE(REPLACE(REPLACE(INFO,CHAR(10),' '),CHAR(13),' '),'|','!'),'') FROM information_schema.PROCESSLIST WHERE ID<>CONNECTION_ID() ORDER BY TIME DESC;
+SELECT 'U', CONCAT(User,'@',Host), IF(Super_priv='Y',1,0), 1, IF(Create_priv='Y',1,0), IF(Grant_priv='Y',1,0), IF(Repl_slave_priv='Y',1,0), '', '' FROM mysql.user ORDER BY 2;"
+
+db_sql_my_tbl() { # db -> SQLT
+	db_ql mysql "$1"
+	SQLT="SELECT 'T', TABLE_SCHEMA, TABLE_NAME, IFNULL(TABLE_ROWS,0), IFNULL(DATA_LENGTH,0), IFNULL(INDEX_LENGTH,0), CONCAT(IFNULL(ENGINE,'view'),' · ',IFNULL(TABLE_COLLATION,'')), IF(TABLE_TYPE='VIEW','v','r'), IFNULL(DATA_FREE,0) FROM information_schema.TABLES WHERE TABLE_SCHEMA=$QL ORDER BY IFNULL(DATA_LENGTH,0)+IFNULL(INDEX_LENGTH,0) DESC LIMIT 500;"
+}
+
+# --- Probing one server (scan job) ------------------------------------------------
+db_probe() { # idx -> one "P|name|st|ver|up|conn|max|size|role|err|curdb|curuser" line
+	local i=$1 e=${C_ENG[$1]} out err rc st=ok ver="" up="" conn="" mx="" size="" role="" msg="" cdb="" cu="" line k v f tmp
+	tmp=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX" 2>/dev/null) || tmp=/dev/null
+	case $e in
+	postgres | mysql | mariadb)
+		local q=$SQL_PG_PROBE
+		[[ $e == postgres ]] || q=$SQL_MY_PROBE
+		db_qz "$i" "${C_DB[$i]}" "$q"
+		rc=$?
+		out=$QZ
+		printf '%s' "$QZE" >"$tmp"
+		;;
+	redis) out=$(printf 'INFO\n' | db_q "$i" 0 2>"$tmp") ;;
+	sqlite)
+		if [[ ! -e ${C_HOST[$i]} ]]; then
+			printf 'P|%s|down||||||||file not found\n' "${C_NAME[$i]}"
+			rm -f "$tmp"
+			return
+		fi
+		out=$(printf "select 'P', sqlite_version(), (select count(*) from sqlite_master where type='table');\n" | db_q "$i" "" 2>"$tmp")
+		;;
+	esac
+	[[ $e == postgres || $e == mysql || $e == mariadb ]] || rc=$?
+	[[ $tmp != /dev/null ]] && { err=$(<"$tmp"); rm -f "$tmp"; }
+	err=${err//$'\r'/}
+	case $e in
+	postgres)
+		IFS='|' read -r k ver up conn mx size role cdb cu <<<"${out%%$'\n'*}"
+		[[ $k == P ]] || st=down
+		;;
+	mysql | mariadb)
+		local rep=0 seen=0
+		while IFS= read -r line; do
+			case $line in
+			P\|*) IFS='|' read -r k ver mx role cdb cu <<<"$line"
+				seen=1
+				if [[ $role == 1 ]]; then role="read-only"; else role=primary; fi
+				[[ $ver == *MariaDB* ]] && C_ENG[i]=mariadb ;;
+			Uptime\|*) up=${line#*|} ;;
+			Threads_connected\|*) conn=${line#*|} ;;
+			S\|*) size=${line#*|} ;;
+			R) rep=1 ;;
+			*) ((rep)) && [[ -n $line ]] && role=replica ;;
+			esac
+		done <<<"$out"
+		((seen)) || st=down
+		ver=${ver%%-*}
+		;;
+	redis)
+		while IFS=: read -r k v; do
+			v=${v%$'\r'}
+			case $k in
+			redis_version | valkey_version) [[ -z $ver ]] && ver=$v ;;
+			uptime_in_seconds) up=$v ;;
+			connected_clients) conn=$v ;;
+			maxclients) mx=$v ;;
+			used_memory) size=$v ;;
+			role) role=$v ;;
+			esac
+		done <<<"$out"
+		[[ -n $ver ]] || st=down
+		cdb=0
+		;;
+	sqlite)
+		IFS='|' read -r k ver f <<<"${out%%$'\n'*}"
+		[[ $k == P ]] || st=down
+		size=$(wc -c <"${C_HOST[$i]}" 2>/dev/null)
+		size=${size//[!0-9]/}
+		role="$f tables"
+		cdb=main
+		;;
+	esac
+	if [[ $st != ok ]]; then
+		db_errclass "$err"
+		st=$EC
+		((rc == 124)) || [[ $err == *"timed out"* ]] && st=down
+		msg=${err%%$'\n'*}
+		[[ -z $msg ]] && msg="no answer (exit $rc)"
+	fi
+	msg=${msg//|/!}
+	printf 'P|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "${C_NAME[$i]}" "$st" "${ver//|/!}" "$up" "$conn" "$mx" "$size" "$role" "$msg" "$cdb" "$cu"
+}
+
+# --- Details of the current server --------------------------------------------------
+db_details() { # idx db mode(full|sess) -> D/T/X/U lines (E|msg on failure)
+	local i=$1 db=$2 mode=$3 e=${C_ENG[$1]} out line k
+	case $e in
+	postgres)
+		if [[ $mode == sess ]]; then
+			db_qz "$i" "${C_DB[$i]}" "$SQL_PG_DET"
+			printf '%s\n' "$QZ" | while IFS= read -r line; do [[ $line == X\|* ]] && printf '%s\n' "$line"; done
+			return
+		fi
+		db_qz "$i" "${C_DB[$i]}" "$SQL_PG_DET"
+		db_emit "$QZ"$'\n'"$QZE" $?
+		[[ -n $db ]] || return 0
+		db_qz "$i" "$db" "$SQL_PG_TBL"
+		db_emit "$QZ"$'\n'"$QZE" $?
+		;;
+	mysql | mariadb)
+		if [[ $mode == sess ]]; then
+			db_qz "$i" "" "$SQL_MY_DET"
+			printf '%s\n' "$QZ" | while IFS= read -r line; do [[ $line == X\|* ]] && printf '%s\n' "$line"; done
+			return
+		fi
+		local sql=$SQL_MY_DET
+		if [[ -n $db ]]; then
+			db_sql_my_tbl "$db"
+			sql+=$'\n'$SQLT
+		fi
+		db_qz "$i" "" "$sql"
+		db_emit "$QZ"$'\n'"$QZE" $?
+		;;
+	redis) db_redis_details "$i" "${db#db}" "$mode" ;;
+	sqlite)
+		[[ $mode == sess ]] && return 0
+		db_sqlite_details "$i"
+		;;
+	esac
+}
+
+db_emit() { # client output -> the tagged rows; the first error line as E|
+	local line err="" first="" rows=0
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		case $line in
+		[DTXU]\|*)
+			printf '%s\n' "$line"
+			rows=$((rows + 1))
+			;;
+		*ERROR* | *error* | *denied* | *refused*) [[ -z $err ]] && err=${line//|/!} ;;
+		*) [[ -z $first && -n $line ]] && first=${line//|/!} ;;
+		esac
+	done <<<"$1"
+	# A failed client with no rows and no ERROR line: what it said is the reason.
+	((rows == 0 && ${2:-0} != 0)) && [[ -z $err ]] && err=${first:-no answer from the server (exit ${2:-?})}
+	[[ -n $err ]] && printf 'E|%s\n' "$err"
+	return 0
+}
+
+db_redis_details() { # idx db mode
+	local i=$1 n=${2:-0} mode=$3 out line k v id addr name age idle cmd usr db f
+	if [[ $mode != sess ]]; then
+		# Keyspaces: db0…dbN from INFO keyspace (db0 always listed).
+		out=$(printf 'INFO keyspace\nCONFIG GET databases\n' | db_q "$i" 0 2>/dev/null)
+		local seen0=0 ndb=16 prev=""
+		while IFS= read -r line; do
+			line=${line%$'\r'}
+			case $line in
+			db[0-9]*:keys=*)
+				k=${line%%:*}
+				v=${line#*:}
+				[[ $k == db0 ]] && seen0=1
+				local keys=${v#keys=}
+				keys=${keys%%,*}
+				local exp=${v#*expires=}
+				exp=${exp%%,*}
+				printf 'D|%s|-1||keys %s · expires %s|%s|\n' "$k" "$keys" "$exp" "$keys"
+				;;
+			*) [[ $prev == databases && $line =~ ^[0-9]+$ ]] && ndb=$line ;;
+			esac
+			prev=$line
+		done <<<"$out"
+		((seen0)) || printf 'D|db0|-1||empty|0|\n'
+		printf 'M|dbs|%s\n' "$ndb"
+		# Keys of the current keyspace: the first 300 names, then type/ttl/memory.
+		local -a keys=()
+		while IFS= read -r line; do
+			line=${line%$'\r'}
+			[[ -n $line ]] && keys+=("$line")
+			((${#keys[@]} >= 300)) && break
+		done < <(db_q "$i" "$n" --scan </dev/null 2>/dev/null)
+		if ((${#keys[@]})); then
+			local cmds="" kk
+			for kk in "${keys[@]}"; do
+				db_qr "$kk"
+				cmds+="TYPE $QR"$'\n'"TTL $QR"$'\n'"MEMORY USAGE $QR"$'\n'
+			done
+			local -a res=()
+			while IFS= read -r line; do res+=("${line%$'\r'}"); done < <(printf '%s' "$cmds" | db_q "$i" "$n" 2>/dev/null)
+			local j=0 t ttl mem
+			for kk in "${keys[@]}"; do
+				t=${res[j]:-?} ttl=${res[j + 1]:--1} mem=${res[j + 2]:-0}
+				j=$((j + 3))
+				[[ $mem =~ ^[0-9]+$ ]] || mem=0
+				printf 'T|db%s|%s|0|%s|0|%s|%s|%s\n' "$n" "${kk//|/!}" "$mem" "ttl $ttl" "$t" "$ttl"
+			done
+		fi
+		# ACL users (Redis 6+).
+		out=$(printf 'ACL LIST\n' | db_q "$i" 0 2>/dev/null)
+		while IFS= read -r line; do
+			line=${line%$'\r'}
+			case $line in user\ *)
+				name=${line#user }
+				name=${name%% *}
+				local on=0 su=0
+				[[ " $line " == *" on "* ]] && on=1
+				[[ $line == *"+@all"* ]] && su=1
+				printf 'U|%s|%s|%s|0|0|0||%s\n' "$name" "$su" "$on" "${line#user "$name" }"
+				;;
+			esac
+		done <<<"$out"
+	fi
+	out=$(printf 'CLIENT LIST\n' | db_q "$i" 0 2>/dev/null)
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		[[ $line == id=* ]] || continue
+		id="" addr="" name="" age=0 idle=0 cmd="" usr="" db=""
+		for f in $line; do
+			case $f in
+			id=*) id=${f#id=} ;;
+			addr=*) addr=${f#addr=} ;;
+			name=*) name=${f#name=} ;;
+			age=*) age=${f#age=} ;;
+			idle=*) idle=${f#idle=} ;;
+			cmd=*) cmd=${f#cmd=} ;;
+			user=*) usr=${f#user=} ;;
+			db=*) db=${f#db=} ;;
+			esac
+		done
+		[[ $cmd == client* ]] && continue # this very client
+		local stt=idle
+		((idle < 2)) && stt=active
+		printf 'X|%s|%s|db%s|%s|%s|%s||%s|%s\n' "$id" "${usr:-default}" "$db" "$addr" "$stt" "$idle" "${name//|/!}" "${cmd//|/!} (connected $age s)"
+	done <<<"$out"
+}
+
+db_sqlite_details() { # idx
+	local i=$1 out line k n t sz=""
+	sz=$(wc -c <"${C_HOST[$i]}" 2>/dev/null)
+	sz=${sz//[!0-9]/}
+	out=$(printf "select 'D', name, file from pragma_database_list;\nselect 'N', type, name from sqlite_master where type in ('table','view') and name not like 'sqlite_%%' order by name;\n" | db_q "$i" "" 2>&1)
+	local -a tn=() tt=()
+	while IFS='|' read -r k n t; do
+		case $k in
+		D) printf 'D|%s|%s||%s|||\n' "$n" "$([[ $n == main ]] && printf '%s' "${sz:--1}" || printf -- -1)" "${t:-in memory}" ;;
+		N)
+			tt+=("$n")
+			tn+=("$t")
+			;;
+		esac
+	done <<<"$out"
+	((${#tn[@]})) || return 0
+	# Row counts (exact; capped at 200 tables) and sizes from dbstat when built in.
+	local sql="" j q
+	for ((j = 0; j < ${#tn[@]} && j < 200; j++)); do
+		db_qi sqlite "${tn[$j]}"
+		db_ql sqlite "${tn[$j]}"
+		sql+="select 'C', $QL, count(*) from $QI;"$'\n'
+	done
+	local -a cn=() cc=()
+	while IFS='|' read -r k n q; do
+		[[ $k == C ]] && cn+=("$n") && cc+=("$q")
+	done < <(printf '%s' "$sql" | db_q "$i" "" 2>/dev/null)
+	local -a sn=() ss=()
+	while IFS='|' read -r k n q; do
+		[[ $k == S ]] && sn+=("$n") && ss+=("$q")
+	done < <(printf "select 'S', name, sum(pgsize) from dbstat group by name;\n" | db_q "$i" "" 2>/dev/null)
+	for ((j = 0; j < ${#tn[@]}; j++)); do
+		local rows=0 size=0 m
+		for ((m = 0; m < ${#cn[@]}; m++)); do [[ ${cn[$m]} == "${tn[$j]}" ]] && rows=${cc[$m]}; done
+		for ((m = 0; m < ${#sn[@]}; m++)); do [[ ${sn[$m]} == "${tn[$j]}" ]] && size=${ss[$m]}; done
+		local kind=r
+		[[ ${tt[$j]} == view ]] && kind=v
+		printf 'T|main|%s|%s|%s|0|%s|%s|0\n' "${tn[$j]//|/!}" "$rows" "$size" "${tt[$j]}" "$kind"
+	done
+}
+
+# --- The scan job -----------------------------------------------------------------
+# Output (`|`-separated; a `|` inside a value is replaced, values never carry one):
+#   C|name|engine|host|port|user|db|options|src     a connection (saved/docker/local)
+#   P|name|st|ver|up|conn|max|size|role|err|curdb|curuser   its probe
+#   K|curname|curdb                                 whose details follow
+#   D|name|size|owner|enc|tables|flags              databases / keyspaces
+#   T|schema|name|rows|data|index|extra|kind|dead   tables / keys
+#   X|id|user|db|client|state|secs|wait|app|query   sessions
+#   U|name|super|login|createdb|createrole|repl|memberof|valid   users / roles
+#   M|mode|…   E|message
+scan_job() { # mode: full | det | sess
+	local mode=${1:-full} line names="" i
+	if [[ $mode == full ]]; then
+		local saved
+		saved=$(db_read_conf)
+		C_NAME=() C_ENG=() C_HOST=() C_PORT=() C_USER=() C_DB=() C_OPT=() C_SRC=()
+		local tag n e h p u d o s
+		while IFS='|' read -r tag n e h p u d o s; do
+			[[ $tag == C ]] || continue
+			names+="$n "
+		done <<<"$saved"
+		local all
+		all=$saved$'\n'$(db_discover "$names")
+		while IFS='|' read -r tag n e h p u d o s; do
+			[[ $tag == C ]] || continue
+			C_NAME+=("$n") C_ENG+=("$e") C_HOST+=("$h") C_PORT+=("$p") C_USER+=("$u") C_DB+=("$d") C_OPT+=("$o") C_SRC+=("$s")
+			printf 'C|%s|%s|%s|%s|%s|%s|%s|%s\n' "$n" "$e" "$h" "$p" "$u" "$d" "$o" "$s"
+		done <<<"$all"
+		# Probe every server in parallel (each under DB_TMO).
+		local tmpd
+		tmpd=$(mktemp -d "${TMPDIR:-/tmp}/dbscan.XXXXXX" 2>/dev/null) || tmpd=""
+		if [[ -n $tmpd ]]; then
+			for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+				db_probe "$i" >"$tmpd/$i" 2>/dev/null </dev/null &
+			done
+			wait
+			for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+				[[ -r $tmpd/$i ]] && cat "$tmpd/$i"
+			done
+			rm -rf "$tmpd"
+		else
+			for ((i = 0; i < ${#C_NAME[@]}; i++)); do db_probe "$i" </dev/null; done
+		fi
+	fi
+	[[ -n $CURN ]] || return 0
+	db_idx "$CURN" || return 0
+	printf 'K|%s|%s\n' "$CURN" "$CURDB"
+	[[ $mode == sess ]] && printf 'M|sess\n'
+	db_details "$CI" "$CURDB" "$mode" </dev/null
+	return 0
+}
+
+scan_apply() { # [mode] ; stdin: scan_job output
+	local mode=${1:-full} tag a b c d e f g h i j k got=0
+	if [[ $mode == full ]]; then
+		C_NAME=() C_ENG=() C_HOST=() C_PORT=() C_USER=() C_DB=() C_OPT=() C_SRC=()
+		C_ST=() C_VER=() C_UP=() C_CONN=() C_MAX=() C_SIZE=() C_ROLE=() C_ERR=() C_CDB=() C_CUSR=()
+	fi
+	if [[ $mode == sess ]]; then
+		X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=()
+	else
+		D_NAME=() D_SIZE=() D_OWNER=() D_ENC=() D_TBL=() D_FLAG=()
+		T_SCH=() T_NAME=() T_ROWS=() T_DATA=() T_IDX=() T_EXTRA=() T_KIND=() T_DEAD=()
+		X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=()
+		U_NAME=() U_SUPER=() U_LOGIN=() U_CDB=() U_CROLE=() U_REPL=() U_MEMBER=() U_VALID=()
+		DET_ERR=""
+		DET_FOR=""
+	fi
+	REDIS_DBS=16
+	while IFS='|' read -r tag a b c d e f g h i j k; do
+		case $tag in
+		C)
+			C_NAME+=("$a") C_ENG+=("$b") C_HOST+=("$c") C_PORT+=("$d") C_USER+=("$e") C_DB+=("$f") C_OPT+=("$g") C_SRC+=("$h")
+			C_ST+=(pending) C_VER+=("") C_UP+=("") C_CONN+=("") C_MAX+=("") C_SIZE+=("") C_ROLE+=("") C_ERR+=("") C_CDB+=("") C_CUSR+=("")
+			got=1
+			;;
+		P)
+			if db_idx "$a"; then
+				C_ST[CI]=$b C_VER[CI]=$c C_UP[CI]=$d C_CONN[CI]=$e C_MAX[CI]=$f C_SIZE[CI]=$g C_ROLE[CI]=$h C_ERR[CI]=$i C_CDB[CI]=$j C_CUSR[CI]=$k
+				[[ $c == *MariaDB* || $c == 1[0-9].*-MariaDB* ]] && C_ENG[CI]=mariadb
+			fi
+			;;
+		K)
+			[[ $mode == sess ]] || DET_FOR="$a|$b"
+			got=1
+			;;
+		D) D_NAME+=("$a") D_SIZE+=("$b") D_OWNER+=("$c") D_ENC+=("$d") D_TBL+=("$e") D_FLAG+=("$f") ;;
+		T) T_SCH+=("$a") T_NAME+=("$b") T_ROWS+=("$c") T_DATA+=("$d") T_IDX+=("$e") T_EXTRA+=("$f") T_KIND+=("$g") T_DEAD+=("${h:-0}") ;;
+		X) X_ID+=("$a") X_USER+=("$b") X_DB+=("$c") X_CLI+=("$d") X_STATE+=("$e") X_SECS+=("${f:-0}") X_WAIT+=("$g") X_APP+=("$h") X_QUERY+=("$i") ;;
+		U) U_NAME+=("$a") U_SUPER+=("$b") U_LOGIN+=("$c") U_CDB+=("$d") U_CROLE+=("$e") U_REPL+=("$f") U_MEMBER+=("$g") U_VALID+=("$h") ;;
+		M) [[ $a == dbs ]] && REDIS_DBS=$b ;;
+		E) [[ -z $DET_ERR ]] && DET_ERR=$a ;;
+		esac
+	done
+	[[ $mode == full ]] && return 0 # an empty list is still a result
+	return 0
+}
+REDIS_DBS=16
+
+# --- Job control ----------------------------------------------------------------
+start_scan() { # [toast when finished] [mode: full | det | sess]
+	SCAN_DONE_MSG=${1:-}
+	SCAN_MODE=${2:-full}
+	case $SCAN_MODE in
+	sess) BUSY_MSG="" ;;
+	det) BUSY_MSG="reading ${CURN}…" ;;
+	*) BUSY_MSG="probing database servers…" ;;
+	esac
+	JOB=scan
+	LAST_SCAN=$SECONDS
+	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	bg_start scan_job "$SCAN_MODE" && return 0
+	JOB=""
+	scan_apply "$SCAN_MODE" <<EOS
+$(scan_job "$SCAN_MODE")
+EOS
+	LOADED=1
+	after_scan
+	build_list
+}
+SCAN_MODE=full
+
+after_scan() { # after a full scan: keep CURN valid, default CURDB
+	if [[ -n $CURN ]] && ! db_idx "$CURN"; then
+		CURN="" CURDB=""
+	fi
+	if [[ -z $CURN ]] && ((${#C_NAME[@]})); then
+		local i
+		for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+			[[ ${C_ST[$i]} == ok ]] && CURN=${C_NAME[$i]} && break
+		done
+	fi
+	if [[ -n $CURN && -z $CURDB ]] && db_idx "$CURN"; then
+		CURDB=${C_DB[$CI]:-${C_CDB[$CI]}}
+	fi
+}
+
+job_collect() { # apply a finished job's result; 0 when the screen changed
+	bg_busy || return 1
+	local rc=0 j m
+	bg_poll || rc=$?
+	((rc == 1)) && return 1
+	j=$JOB
+	JOB=""
+	case $j in
+	scan)
+		LOADED=1
+		m=$SCAN_MODE
+		if ((rc == 0)) && scan_apply "$m" <"$BG_OUT"; then
+			if [[ $m == full ]]; then
+				after_scan
+				# The first full scan picked a server: read its details now.
+				if [[ -n $CURN && $DET_FOR != "$CURN|$CURDB" ]] && db_idx "$CURN" && [[ ${C_ST[$CI]} == ok ]]; then
+					build_list
+					start_scan "$SCAN_DONE_MSG" det
+					return 0
+				fi
+			fi
+			build_list
+			[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
+		else
+			build_list
+			toast "could not read the servers — press r to retry" "$RE"
+		fi
+		;;
+	act)
+		if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
+		start_scan "" det
+		;;
+	esac
+	return 0
+}
+
+sheet_idle() { # SESSIONS refreshes itself every DB_AUTO seconds (lib idle tick)
+	((SHEET == 3 && DB_AUTO > 0)) || return 1
+	((HELP || SETTINGS || SEARCHING)) && return 1
+	[[ -z $JOB && -n $CURN ]] || return 1
+	((SECONDS - LAST_SCAN >= DB_AUTO)) || return 1
+	start_scan "" sess
+	return 0
+}
+
+cur_ok() { # 0 when a reachable current server is selected (CI set)
+	[[ -n $CURN ]] && db_idx "$CURN" && [[ ${C_ST[$CI]} == ok ]]
+}
+
+# --- Lists ------------------------------------------------------------------
+srv_state() { # idx -> SS / SC: status word and dot code
+	case ${C_ST[$1]} in
+	ok) SS=up SC=g ;;
+	pending) SS="…" SC=d ;;
+	auth) SS=auth SC=y ;;
+	noclient) SS="no client" SC=y ;;
+	denied) SS=denied SC=y ;;
+	down) SS=down SC=r ;;
+	*) SS=error SC=r ;;
+	esac
+}
+
+sess_state() { # idx -> SS / SC
+	local s=${X_SECS[$1]:-0} st=${X_STATE[$1]}
+	db_dur "$s"
+	SS=$HD
+	case $st in
+	idle | Sleep | "") SC=d ;;
+	*)
+		if ((s >= 600)); then
+			SC=r
+		elif ((s >= 60)); then
+			SC=y
+		else
+			SC=g
+		fi
+		[[ -n ${X_WAIT[$1]} && ${X_WAIT[$1]} == Lock* ]] && [[ $SC == g ]] && SC=y
+		;;
+	esac
+	[[ $st == "idle in transaction"* ]] && ((s >= 60)) && SC=y
+}
+
+is_redis() { cur_ok && [[ ${C_ENG[$CI]} == redis ]]; }
+
+build_list() {
+	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
+	NMARK=0
+	local i st code aux nocase=0 s
+	CNT=("${#C_NAME[@]}" "${#D_NAME[@]}" "${#T_NAME[@]}" "${#X_ID[@]}" "${#U_NAME[@]}")
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nocase=1
+	}
+	case $SHEET in
+	0)
+		for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+			srv_state "$i"
+			db_eng_label "${C_ENG[$i]}"
+			add_row "$i" "${C_NAME[$i]}" "$SS" "$SC" "$EL" \
+				"${C_NAME[$i]} ${C_ENG[$i]} ${C_HOST[$i]} ${C_SRC[$i]} ${C_VER[$i]} $SS"
+		done
+		;;
+	1)
+		for ((i = 0; i < ${#D_NAME[@]}; i++)); do
+			code=g
+			[[ ${D_FLAG[$i]} == *[tns]* ]] && code=d
+			[[ ${D_NAME[$i]} == "$CURDB" ]] && code=g
+			if [[ ${D_SIZE[$i]} == -1 ]]; then st="${D_TBL[$i]:-0} keys"; else db_human "${D_SIZE[$i]}" && st=$HB; fi
+			aux=""
+			[[ -n ${D_TBL[$i]} && ${D_SIZE[$i]} != -1 ]] && aux="${D_TBL[$i]} tbl"
+			add_row "$i" "${D_NAME[$i]}" "$st" "$code" "$aux" "${D_NAME[$i]} ${D_OWNER[$i]} ${D_ENC[$i]}"
+		done
+		;;
+	2)
+		local eng=""
+		cur_ok && eng=${C_ENG[$CI]}
+		for ((i = 0; i < ${#T_NAME[@]}; i++)); do
+			code=g
+			s=$((T_DATA[i] + T_IDX[i]))
+			db_human "$s"
+			st=$HB
+			if [[ ${T_SCH[$i]} == db* && ${T_KIND[$i]} != [rvmp] ]]; then
+				aux=${T_KIND[$i]} # redis: the key's type
+				[[ ${T_DEAD[$i]} == -2 ]] && code=d
+			else
+				db_count "${T_ROWS[$i]}"
+				aux="$HN rows"
+				[[ ${T_KIND[$i]} == v ]] && code=d aux=view
+				# Vacuum candidate: dead tuples over 20 % of the live ones.
+				[[ $eng == postgres ]] && ((T_DEAD[i] > 1000 && T_DEAD[i] * 5 > T_ROWS[i])) && code=y
+			fi
+			local nm=${T_NAME[$i]}
+			[[ -n ${T_SCH[$i]} && ${T_SCH[$i]} != public && ${T_SCH[$i]} != main && ${T_SCH[$i]} != db* && ${T_SCH[$i]} != "$CURDB" ]] && nm="${T_SCH[$i]}.$nm"
+			add_row "$i" "$nm" "$st" "$code" "$aux" "${T_SCH[$i]} ${T_NAME[$i]} ${T_KIND[$i]}"
+		done
+		;;
+	3)
+		for ((i = 0; i < ${#X_ID[@]}; i++)); do
+			sess_state "$i"
+			add_row "$i" "${X_ID[$i]} ${X_USER[$i]}" "$SS" "$SC" "${X_STATE[$i]:0:10}" \
+				"${X_ID[$i]} ${X_USER[$i]} ${X_DB[$i]} ${X_CLI[$i]} ${X_STATE[$i]} ${X_QUERY[$i]} ${X_APP[$i]}"
+		done
+		;;
+	4)
+		for ((i = 0; i < ${#U_NAME[@]}; i++)); do
+			if ((U_SUPER[i])); then
+				st=super code=y
+			elif ((U_LOGIN[i])); then
+				st=login code=g
+			else
+				st="no login" code=d
+			fi
+			((U_LOGIN[i])) || code=d
+			aux=""
+			((U_REPL[i])) && aux=repl
+			((U_CDB[i])) && aux="${aux:+$aux }createdb"
+			add_row "$i" "${U_NAME[$i]}" "$st" "$code" "$aux" "${U_NAME[$i]} ${U_MEMBER[$i]} $st"
+		done
+		;;
+	esac
+	((nocase)) && shopt -u nocasematch
+	COUNT=${#F_IDX[@]}
+	if ((COUNT == 0)); then
+		SEL=0
+		OFF=0
+	else
+		((SEL >= COUNT)) && SEL=$((COUNT - 1))
+		((SEL < 0)) && SEL=0
+	fi
+	return 0
+}
+
+prim_label() { # -> PRIM, what Enter does for the selection
+	PRIM=refresh
+	if ! sel_gi; then
+		((SHEET == 0)) && PRIM="new connection"
+		return
+	fi
+	case $SHEET in
+	0) if [[ ${C_ST[$GI]} == ok ]]; then PRIM="open databases"; elif [[ ${C_ST[$GI]} == auth ]]; then PRIM="enter password"; else PRIM="test again"; fi ;;
+	1) PRIM="open tables" ;;
+	2) if is_redis; then PRIM="view value"; else PRIM="view DDL"; fi ;;
+	3) PRIM="view query" ;;
+	4) PRIM="view grants" ;;
+	esac
+}
+
+# --- Details ------------------------------------------------------------------
+det_need_server() {
+	det_head "no server"
+	DL+=("${DI}no server selected${R}")
+	DL+=("")
+	dl_wrap "$TX" "Pick a server on SERVERS and press Enter. Its databases, tables, sessions and users show here."
+	DL+=("")
+	dl_keys "1|servers"
+}
+
+det_empty() {
+	if [[ -n $QUERY ]]; then
+		DL+=("${DI}nothing matches “${QUERY}”${R}")
+		DL+=("")
+		DL+=("${TX}Try another word, or press${R} ${B}Esc${R}")
+		DL+=("${TX}to clear the search.${R}")
+		return
+	fi
+	if ((SHEET > 0)) && ! cur_ok; then
+		det_need_server
+		return
+	fi
+	case $SHEET in
+	0)
+		DL+=("${DI}no servers${R}")
+		DL+=("")
+		dl_wrap "$TX" "Add one with i (postgres, mysql, mariadb, redis or a sqlite file). Database containers in docker ps and servers on the default local ports appear by themselves."
+		DL+=("")
+		dl_keys "i|new connection" "r|refresh"
+		;;
+	1) DL+=("${DI}no databases${R}") ;;
+	2)
+		DL+=("${DI}no tables in ${CURDB:-this database}${R}")
+		DL+=("")
+		dl_wrap "$TX" "Pick a database on DATABASES (Enter) to list its tables."
+		;;
+	3) DL+=("${DI}no other sessions${R}") ;;
+	4) DL+=("${DI}no users${R}") ;;
+	esac
+	[[ -n $DET_ERR ]] && {
+		DL+=("")
+		dl_wrap "$RE" "$DET_ERR"
+	}
+}
+
+det_server() {
+	local i=$1 m pct e=${C_ENG[$1]}
+	det_head "${C_NAME[$i]}"
+	srv_state "$i"
+	det_state "$SC" "$SS"
+	local ver=${C_VER[$i]%%-*}
+	det_field engine "${e}${ver:+ $ver}"
+	if db_opt "${C_OPT[$i]}" container; then
+		det_field via "docker exec $OV"
+	elif [[ $e == sqlite ]]; then
+		det_field file "${C_HOST[$i]}"
+	else
+		det_field host "${C_HOST[$i]:-local socket}${C_PORT[$i]:+:${C_PORT[$i]}}"
+	fi
+	[[ -n ${C_USER[$i]}${C_CUSR[$i]} ]] && det_field user "${C_CUSR[$i]:-${C_USER[$i]}}"
+	[[ -n ${C_DB[$i]}${C_CDB[$i]} ]] && det_field database "${C_DB[$i]:-${C_CDB[$i]}}"
+	if [[ ${C_ST[$i]} == ok ]]; then
+		[[ -n ${C_UP[$i]} ]] && db_dur "${C_UP[$i]}" && det_field uptime "$HD"
+		if [[ ${C_MAX[$i]} =~ ^[0-9]+$ && ${C_MAX[$i]} -gt 0 && ${C_CONN[$i]} =~ ^[0-9]+$ ]]; then
+			pct=$((C_CONN[i] * 100 / C_MAX[i]))
+			meter_to m 10 "$pct"
+			DL+=("${DI}sessions ${R}${m} ${MU}${C_CONN[$i]}/${C_MAX[$i]}${R}")
+		elif [[ -n ${C_CONN[$i]} ]]; then
+			det_field sessions "${C_CONN[$i]}"
+		fi
+		if [[ -n ${C_SIZE[$i]} ]]; then
+			db_human "${C_SIZE[$i]}"
+			[[ $e == redis ]] && HB+=" memory"
+			det_field size "$HB"
+		fi
+		[[ -n ${C_ROLE[$i]} ]] && det_field role "${C_ROLE[$i]}"
+	fi
+	[[ -n ${C_OPT[$i]} ]] && det_field options "${C_OPT[$i]}"
+	det_field source "${C_SRC[$i]}"
+	if [[ -n ${C_ERR[$i]} ]]; then
+		DL+=("")
+		dl_wrap "$RE" "${C_ERR[$i]}"
+		case ${C_ST[$i]} in
+		auth) dl_wrap "$TX" "A asks for the password for this session (never saved), or use ~/.pgpass / ~/.my.cnf / REDISCLI_AUTH." ;;
+		noclient) dl_wrap "$TX" "Install the client, or point options at a container (container=NAME)." ;;
+		esac
+	fi
+	cta_mark
+	prim_label
+	dl_cta "$SC" "$SS" "$PRIM"
+	if [[ ${C_ST[$i]} == ok ]]; then
+		dl_keys "e|shell" "v|settings" "D|dump all" "T|test" "i|new" "d|remove"
+	else
+		dl_keys "A|password" "T|test" "e|shell" "i|new" "d|remove"
+	fi
+}
+
+det_database() {
+	local i=$1 e=${C_ENG[$CI]}
+	det_head "${D_NAME[$i]}"
+	local code=g st=database
+	[[ ${D_FLAG[$i]} == *t* ]] && st=template code=d
+	[[ ${D_FLAG[$i]} == *s* ]] && st=system code=d
+	[[ ${D_FLAG[$i]} == *n* ]] && st="no connections" code=d
+	[[ ${D_NAME[$i]} == "$CURDB" ]] && st="$st · current"
+	det_state "$code" "$st"
+	if [[ ${D_SIZE[$i]} == -1 ]]; then
+		det_field keys "${D_TBL[$i]:-0}"
+	else
+		db_human "${D_SIZE[$i]}"
+		det_field size "$HB"
+		[[ -n ${D_TBL[$i]} ]] && det_field tables "${D_TBL[$i]}"
+	fi
+	[[ -n ${D_OWNER[$i]} ]] && det_field owner "${D_OWNER[$i]}"
+	if [[ -n ${D_ENC[$i]} ]]; then
+		local lbl=encoding
+		[[ $e == redis ]] && lbl=keyspace
+		[[ $e == sqlite ]] && lbl=file
+		det_field "$lbl" "${D_ENC[$i]}"
+	fi
+	det_field server "$CURN"
+	cta_mark
+	dl_cta "$code" "${D_NAME[$i]}" "open tables"
+	case $e in
+	redis) dl_keys "e|shell" "D|dump" "d|flush" ;;
+	sqlite) dl_keys "e|shell" "D|backup" "x|vacuum" "v|info" ;;
+	*) dl_keys "e|shell" "D|dump" "U|restore" "x|maintain" "v|info" "i|new" "d|drop" ;;
+	esac
+}
+
+det_table() {
+	local i=$1 e=${C_ENG[$CI]} s
+	det_head "${T_NAME[$i]}"
+	if [[ $e == redis ]]; then
+		det_state g "${T_KIND[$i]}"
+		det_field keyspace "${T_SCH[$i]}"
+		db_human "${T_DATA[$i]}"
+		det_field memory "$HB"
+		case ${T_DEAD[$i]} in -1) det_field ttl "none" ;; -2) det_field ttl "expired" ;; *) det_field ttl "${T_DEAD[$i]} s" ;; esac
+		cta_mark
+		dl_cta g "${T_KIND[$i]}" "view value"
+		dl_keys "v|value" "d|delete" "e|shell"
+		return
+	fi
+	local code=g st=table
+	[[ ${T_KIND[$i]} == v ]] && st=view code=d
+	[[ ${T_KIND[$i]} == m ]] && st="materialized view"
+	[[ ${T_KIND[$i]} == p ]] && st="partitioned table"
+	[[ $e == postgres ]] && ((T_DEAD[i] > 1000 && T_DEAD[i] * 5 > T_ROWS[i])) && code=y st="$st · needs vacuum"
+	det_state "$code" "$st"
+	[[ -n ${T_SCH[$i]} ]] && det_field schema "${T_SCH[$i]}"
+	db_count "${T_ROWS[$i]}"
+	[[ $e != sqlite ]] && HN+=" (estimate)"
+	det_field rows "$HN"
+	db_human "${T_DATA[$i]}"
+	det_field data "$HB"
+	db_human "${T_IDX[$i]}"
+	det_field indexes "$HB"
+	s=$((T_DATA[i] + T_IDX[i]))
+	db_human "$s"
+	det_field total "$HB"
+	case $e in
+	postgres)
+		det_field dead "${T_DEAD[$i]} tuples"
+		det_field "vac/anl" "${T_EXTRA[$i]}"
+		;;
+	mysql | mariadb)
+		det_field engine "${T_EXTRA[$i]}"
+		db_human "${T_DEAD[$i]}"
+		det_field free "$HB"
+		;;
+	esac
+	cta_mark
+	dl_cta "$code" "$st" "view DDL"
+	dl_keys "v|DDL" "x|maintain" "D|dump" "d|drop" "e|shell"
+}
+
+det_session() {
+	local i=$1
+	det_head "${C_ENG[$CI]} session ${X_ID[$i]}"
+	sess_state "$i"
+	det_state "$SC" "${X_STATE[$i]:-?} · $SS"
+	det_field user "${X_USER[$i]:--}"
+	[[ -n ${X_DB[$i]} ]] && det_field database "${X_DB[$i]}"
+	det_field client "${X_CLI[$i]:--}"
+	[[ -n ${X_APP[$i]} ]] && det_field app "${X_APP[$i]}"
+	[[ -n ${X_WAIT[$i]} ]] && det_field waiting "${X_WAIT[$i]}"
+	if [[ -n ${X_QUERY[$i]} ]]; then
+		DL+=("")
+		DL+=("${DI}query${R}")
+		dl_wrap "$MU" "${X_QUERY[$i]:0:400}"
+	fi
+	cta_mark
+	dl_cta "$SC" "$SS" "view query"
+	dl_keys "K|cancel" "K K|end session" "v|query"
+}
+
+det_user() {
+	local i=$1 e=${C_ENG[$CI]} f=""
+	det_head "${U_NAME[$i]}"
+	local code=g st=login
+	((U_SUPER[i])) && st=superuser code=y
+	((U_LOGIN[i])) || st="locked / no login" code=d
+	det_state "$code" "$st"
+	((U_SUPER[i])) && f+="superuser "
+	((U_CDB[i])) && f+="createdb "
+	if ((U_CROLE[i])); then
+		if [[ $e == postgres ]]; then f+="createrole "; else f+="grant "; fi
+	fi
+	((U_REPL[i])) && f+="replication "
+	det_field rights "${f:-none}"
+	[[ -n ${U_MEMBER[$i]} ]] && det_list "member" "${U_MEMBER[$i]}" " "
+	if [[ -n ${U_VALID[$i]} ]]; then
+		if [[ $e == redis ]]; then det_field acl "${U_VALID[$i]}"; else det_field valid "${U_VALID[$i]}"; fi
+	fi
+	[[ ${U_NAME[$i]} == "${C_CUSR[$CI]}" || ${U_NAME[$i]} == "${C_CUSR[$CI]%%@*}" ]] && DL+=("${YE}this is the user the tool connects as${R}")
+	cta_mark
+	dl_cta "$code" "$st" "view grants"
+	dl_keys "v|grants" "t|lock" "P|password" "i|new" "d|drop"
+}
+
+build_details() { # [visible rows]
+	DL=()
+	CTA_AT=-1
+	if ! sel_gi; then
+		det_empty
+		return
+	fi
+	if ((SHEET > 0)) && ! cur_ok; then
+		det_need_server
+		return
+	fi
+	case $SHEET in
+	0) det_server "$GI" ;;
+	1) det_database "$GI" ;;
+	2) det_table "$GI" ;;
+	3) det_session "$GI" ;;
+	4) det_user "$GI" ;;
+	esac
+	det_trim "${1:-0}"
+}
+
+# --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
+sheet_keys() {
+	case $SHEET in
+	0) KK=("i|new" "e|shell" "T|test" "D|dump" "A|password" "v|settings" "d|remove") ;;
+	1) KK=("e|shell" "D|dump" "U|restore" "x|maintain" "i|new" "d|drop" "v|info") ;;
+	2) if is_redis; then KK=("v|value" "d|delete" "e|shell"); else KK=("v|DDL" "x|maintain" "D|dump" "d|drop" "e|shell"); fi ;;
+	3) KK=("K|cancel" "v|query" "e|shell") ;;
+	4) KK=("i|new" "t|lock" "P|password" "v|grants" "d|drop") ;;
+	esac
+}
+
+sheet_legend() {
+	case $SHEET in
+	0)
+		ST_C="  ${GR}●${R}${DI} up  ${R}${YE}●${R}${DI} auth / no client  ${R}${RE}●${R}${DI} down${R}"
+		ST_P="  ● up  ● auth / no client  ● down"
+		;;
+	2)
+		ST_C="  ${GR}●${R}${DI} table  ${R}${YE}●${R}${DI} needs vacuum  ${R}${DI}○ view${R}"
+		ST_P="  ● table  ● needs vacuum  ○ view"
+		;;
+	3)
+		ST_C="  ${GR}●${R}${DI} active  ${R}${YE}●${R}${DI} > 1 min  ${R}${RE}●${R}${DI} > 10 min  ${R}${DI}○ idle${R}"
+		ST_P="  ● active  ● > 1 min  ● > 10 min  ○ idle"
+		;;
+	4)
+		ST_C="  ${GR}●${R}${DI} login  ${R}${YE}●${R}${DI} superuser  ${R}${DI}○ no login${R}"
+		ST_P="  ● login  ● superuser  ○ no login"
+		;;
+	*)
+		ST_C="  ${GR}●${R}${DI} database  ${R}${DI}○ system / template${R}"
+		ST_P="  ● database  ○ system / template"
+		;;
+	esac
+}
+
+sheet_counts() {
+	local n=0 i
+	case $SHEET in
+	0)
+		for ((i = 0; i < ${#C_ST[@]}; i++)); do [[ ${C_ST[$i]} == ok ]] && n=$((n + 1)); done
+		CNP="${COUNT} shown  ·  ${n} up"
+		;;
+	3)
+		for ((i = 0; i < ${#X_STATE[@]}; i++)); do case ${X_STATE[$i]} in idle | Sleep | "") ;; *) n=$((n + 1)) ;; esac; done
+		CNP="${COUNT} shown  ·  ${n} active"
+		;;
+	*) CNP="${COUNT} shown" ;;
+	esac
+}
+
+header_right2() { # cols -> H2 / H2P
+	if [[ -n $CURN ]]; then
+		H2P="${CURN}${CURDB:+ · $CURDB}"
+		((${#H2P} > $1 / 2)) && H2P="…${H2P: -$(($1 / 2 - 1))}"
+		H2="${DI}${H2P}${R}"
+	elif ((LOADED)); then
+		H2P="no server selected"
+		H2="${DI}${H2P}${R}"
+	else
+		H2P="probing…"
+		H2="${DI}${H2P}${R}"
+	fi
+}
+
+empty_msg() {
+	if [[ -n $QUERY ]]; then
+		EMSG="nothing matches “${QUERY}” — Esc clears"
+	elif ((!LOADED)); then
+		EMSG="probing database servers…"
+	elif ((SHEET > 0)) && ! cur_ok; then
+		EMSG="pick a server on SERVERS (Enter)"
+	else
+		EMSG="nothing here"
+	fi
+}
+
+on_return() { # after term_close: rescan what the action may have changed
+	local m=${RETURN_SCAN:-det}
+	RETURN_SCAN=""
+	if [[ $m == none ]]; then
+		build_list
+	elif [[ $m == det ]] && ! cur_ok; then
+		start_scan "" full
+	else
+		start_scan "" "$m"
+	fi
+}
+RETURN_SCAN=""
+
+cmd_label() { # cmd... -> SHOWN, as the user would type it
+	local w
+	case $1 in
+	db_sql)
+		SHOWN="${DB_SHOW_PREFIX}${DB_SHOW:-$4}"
+		return
+		;;
+	db_pipe_redis)
+		# Never echo the command itself: ACL SETUSER carries >password.
+		SHOWN="${DB_SHOW_PREFIX}${DB_SHOW:-redis command}"
+		return
+		;;
+	db_pipe_to)
+		SHOWN="${DB_SHOW:-$*}"
+		return
+		;;
+	esac
+	SHOWN=""
+	for w in "$@"; do
+		case $w in
+		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*) SHOWN+="$w " ;;
+		esac
+	done
+	SHOWN=${SHOWN% }
+}
+
+render() { sheet_render; }
+
+draw_help() {
+	local -a leave
+	if ((HOSTED)); then
+		leave=("${B}q${R} / ${B}b${R}          back to the toolbox list"
+			"${B}Q${R} / ${B}Ctrl-C${R}     quit the toolbox")
+	else
+		leave=("${B}q${R}              quit")
+	fi
+	BOX=(
+		""
+		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}5${R})"
+		"${B}Enter${R}          servers → databases → tables"
+		"${B}/${R}  ${B}r${R}           search · refresh"
+		""
+		"${A}servers${R}        ${B}i${R} new ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}T${R} test ${DI}·${R} ${B}A${R} password"
+		"${A}databases${R}      ${B}i${R} create ${DI}·${R} ${B}d${R} drop ${DI}·${R} ${B}U${R} restore ${DI}·${R} ${B}x${R} maintain"
+		"${A}tables${R}         ${B}v${R} DDL / value ${DI}·${R} ${B}x${R} maintain ${DI}·${R} ${B}d${R} drop"
+		"${A}sessions${R}       ${B}K${R} cancel query ${DI}·${R} ${B}K K${R} end session"
+		"${A}users${R}          ${B}i${R} new ${DI}·${R} ${B}t${R} lock ${DI}·${R} ${B}P${R} password ${DI}·${R} ${B}d${R} drop"
+		"${A}anywhere${R}       ${B}e${R} engine shell ${DI}·${R} ${B}D${R} dump ${DI}·${R} ${B}v${R} view"
+		"${A}safety${R}         drops need the typed name; system DBs refused"
+		""
+		"${B}s${R}              settings (accent, colors, layout)"
+		"${B}?${R}              toggle this help"
+		"${leave[@]}"
+		""
+	)
+	help_box
+}
+
+# --- Running tools for actions (outside the TUI) -----------------------------------
+DB_SH_PGTOOL='u=${1:-${POSTGRES_USER:-postgres}}; shift; p=$1; shift; exec "$p" -U "$u" "$@"'
+DB_SH_MYTOOL='u=${1:-root}; shift; p=$1; shift
+case $p in mysqldump) command -v mysqldump >/dev/null 2>&1 || p=mariadb-dump ;; mysql) command -v mysql >/dev/null 2>&1 || p=mariadb ;; esac
+w=${MYSQL_ROOT_PASSWORD:-${MARIADB_ROOT_PASSWORD:-}}
+f=${MYSQL_ROOT_PASSWORD_FILE:-${MARIADB_ROOT_PASSWORD_FILE:-}}
+[ -z "$w" ] && [ -n "$f" ] && [ -r "$f" ] && w=$(cat "$f")
+[ "$u" != root ] && w=${MYSQL_PASSWORD:-${MARIADB_PASSWORD:-}}
+t=/tmp/.dbtool.$$; umask 077; printf "[client]\nuser=%s\npassword=%s\n" "$u" "$w" >"$t"
+"$p" --defaults-extra-file="$t" "$@"; r=$?; rm -f "$t"; exit $r'
+DB_SH_RDB='f=/tmp/.dbtool.$$.rdb
+[ -n "${REDIS_PASSWORD:-}" ] && export REDISCLI_AUTH="$REDIS_PASSWORD"
+c=redis-cli; command -v redis-cli >/dev/null 2>&1 || c=valkey-cli
+"$c" --no-auth-warning --rdb "$f" >&2 && cat "$f"; r=$?; rm -f "$f"; exit $r'
+
+db_tool() { # idx prog args... : a server tool (pg_dump, pg_restore, psql, mysqldump, mysql)
+	# with the connection's host/port/user; stdin/stdout pass through.
+	local i=$1 prog=$2 e=${C_ENG[$1]} o=${C_OPT[$1]} h=${C_HOST[$1]} p=${C_PORT[$1]} u=${C_USER[$1]}
+	shift 2
+	if db_opt "$o" container; then
+		case $e in
+		postgres) db_dk exec -i "$OV" sh -c "$DB_SH_PGTOOL" sh "$u" "$prog" "$@" ;;
+		mysql | mariadb) db_dk exec -i "$OV" sh -c "$DB_SH_MYTOOL" sh "$u" "$prog" "$@" ;;
+		*) return 127 ;;
+		esac
+		return
+	fi
+	command -v "$prog" >/dev/null 2>&1 || {
+		case $prog in mysqldump) command -v mariadb-dump >/dev/null 2>&1 && prog=mariadb-dump ;; mysql) command -v mariadb >/dev/null 2>&1 && prog=mariadb ;; esac
+	}
+	command -v "$prog" >/dev/null 2>&1 || {
+		echo "$prog: command not found — install the $e client tools" >&2
+		return 127
+	}
+	db_pw "${C_NAME[$i]}"
+	case $e in
+	postgres)
+		local -a a=()
+		[[ -n $h ]] && a+=(-h "$h")
+		[[ -n $p ]] && a+=(-p "$p")
+		[[ -n $u ]] && a+=(-U "$u")
+		(
+			[[ -n $PWV ]] && export PGPASSWORD=$PWV
+			db_opt "$o" sslmode && export PGSSLMODE=$OV
+			exec "$prog" "${a[@]}" "$@"
+		)
+		;;
+	mysql | mariadb)
+		(
+			local t="" r
+			local -a a=()
+			if [[ -n $PWV ]]; then
+				t=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
+				chmod 600 "$t"
+				printf '[client]\npassword=%s\n' "$PWV" >"$t"
+				a=("--defaults-extra-file=$t")
+			fi
+			if db_opt "$o" socket; then a+=("--socket=$OV"); elif [[ $h == /* ]]; then a+=("--socket=$h"); else
+				[[ -n $h ]] && a+=(-h "$h" --protocol=TCP)
+				[[ -n $p ]] && a+=(-P "$p")
+			fi
+			[[ -n $u ]] && a+=(-u "$u")
+			"$prog" "${a[@]}" "$@"
+			r=$?
+			[[ -n $t ]] && rm -f "$t"
+			exit $r
+		)
+		;;
+	*) return 127 ;;
+	esac
+}
+
+db_sql() { # idx db sql : run statements in the open terminal (stops at the first error)
+	# An end marker proves the whole script reached the server: a cut-short
+	# stdin (docker exec under load) must not be reported as success.
+	local end="" f rc=0 seen=0 line
+	case ${C_ENG[$1]} in
+	postgres) end='\echo __END__' ;;
+	mysql | mariadb) end="SELECT '__END__' AS __END__;" ;;
+	sqlite) end=".print __END__" ;;
+	esac
+	f=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX" 2>/dev/null) || f=/dev/null
+	{
+		printf '%s\n%s\n' "$3" "$end" | db_client "$1" "$2" s 2>&1
+		echo "__RC__ $?"
+	} | while IFS= read -r line; do
+		case $line in
+		"__RC__ "*) printf '%s %s\n' "${line#__RC__ }" "$seen" >"$f" ;;
+		*__END__*) seen=1 ;;
+		*) printf '%s\n' "$line" ;;
+		esac
+	done
+	[[ $f != /dev/null ]] && {
+		read -r rc seen <"$f"
+		rm -f "$f"
+	}
+	rc=${rc:-1}
+	if ((rc == 0 && !seen)) && [[ -n $end ]]; then
+		printf '  %sno complete answer from the server — the statements may not have run; check and retry.%s\n' "$YE" "$R"
+		return 1
+	fi
+	return "$rc"
+}
+
+db_sql_q() { # idx db sql : batch, for quick actions -> rows
+	printf '%s\n' "$3" | db_q "$1" "$2"
+}
+
+db_feed() { # file -> its content on stdout (gunzip for .gz)
+	case $1 in *.gz) gzip -dc -- "$1" ;; *) cat -- "$1" ;; esac
+}
+
+db_show() { # idx db [display] -> DB_SHOW_PREFIX (and DB_SHOW) for cmd_label
+	local e=${C_ENG[$1]} c
+	case $e in postgres) c=psql ;; mysql | mariadb) c=mysql ;; redis) c=redis-cli ;; *) c=sqlite3 ;; esac
+	DB_SHOW_PREFIX="$c ${C_NAME[$1]}${2:+/$2}> "
+	DB_SHOW=${3:-}
+}
+DB_SHOW_PREFIX=""
+DB_SHOW=""
+
+db_read_pw() { # var prompt : a password typed twice, hidden; 1 when empty/mismatch
+	local _a _b
+	printf '%s' "$2"
+	IFS= read -rs _a || _a=""
+	printf '\n'
+	[[ -n $_a ]] || return 1
+	printf '  again: '
+	IFS= read -rs _b || _b=""
+	printf '\n'
+	[[ $_a == "$_b" ]] || {
+		printf '  %sThe two entries differ.%s\n' "$YE" "$R"
+		return 1
+	}
+	printf -v "$1" '%s' "$_a"
+}
+
+db_typed() { # what name : 0 when the user types the name back exactly
+	local a
+	printf '  %sThis cannot be undone.%s\n' "$YE" "$R"
+	ask a "  Type the $1 name to confirm ($2): "
+	[[ -n $a && $a == "$2" ]]
+}
+
+need_cur() { # 0 with CI set when a reachable server is current, else a toast
+	cur_ok && return 0
+	toast "pick a reachable server on SERVERS first (Enter)" "$YE"
+	return 1
+}
+
+sel_server() { # the server an action works on -> CI (sheet 0: the selection)
+	if ((SHEET == 0)); then
+		sel_gi || return 1
+		CI=$GI
+		[[ ${C_ST[$CI]} == ok ]] || {
+			toast "${C_NAME[$CI]} is ${C_ST[$CI]} — T tests again, A takes a password" "$YE"
+			return 1
+		}
+		return 0
+	fi
+	need_cur
+}
+
+pg_major() { # idx -> PM (server major version, 0 when unknown)
+	PM=${C_VER[$1]%%.*}
+	[[ $PM =~ ^[0-9]+$ ]] || PM=0
+}
+
+my_split() { # "user@host" -> MU_N / MU_H (split at the last @)
+	MU_N=${1%@*}
+	MU_H=${1##*@}
+}
+
+db_sys_db() { # engine name : 0 for a database that must not be dropped
+	case $1 in
+	postgres) case $2 in postgres | template0 | template1) return 0 ;; esac ;;
+	mysql | mariadb) case $2 in mysql | sys | information_schema | performance_schema) return 0 ;; esac ;;
+	esac
+	return 1
+}
+
+db_sys_user() { # engine name : 0 for an account that must not be dropped/locked
+	case $1 in
+	postgres) [[ $2 == postgres ]] && return 0 ;;
+	mysql | mariadb)
+		case $2 in root@* | mysql.sys@* | mysql.session@* | mysql.infoschema@* | mariadb.sys@* | "@"*) return 0 ;; esac
+		;;
+	redis) [[ $2 == default ]] && return 0 ;;
+	esac
+	return 1
+}
+
+# --- Actions: connections -------------------------------------------------------------
+do_new_conn() {
+	local name eng h p u d o a
+	term_open "New connection"
+	printf '  %sSaved to %s (no passwords). Empty name cancels.%s\n\n' "$DI" "${DB_CONF##*/}" "$R"
+	ask name "  name                       "
+	if [[ -z $name ]]; then
+		term_close "cancelled"
+		return
+	fi
+	if [[ ! $name =~ ^[A-Za-z0-9._@-]+$ || $name == docker* || $name == local* ]]; then
+		printf '\n  %s"%s": use letters, digits, . _ @ - (not docker…/local…).%s\n' "$YE" "$name" "$R"
+		term_close "cancelled" "$YE"
+		return
+	fi
+	if db_idx "$name"; then
+		printf '\n  %s%s exists already.%s\n' "$YE" "$name" "$R"
+		term_close "$name exists" "$YE"
+		return
+	fi
+	ask eng "  engine (p)ostgres (m)ysql m(a)riadb (r)edis (s)qlite " p
+	case $eng in [pP]*) eng=postgres ;; [mM]*) eng=mysql ;; [aA]*) eng=mariadb ;; [rR]*) eng=redis ;; [sS]*) eng=sqlite ;; *)
+		term_close "cancelled" "$YE"
+		return
+		;;
+	esac
+	if [[ $eng == sqlite ]]; then
+		ask h "  database file              "
+		[[ $h == "~/"* ]] && h="$HOME/${h#\~/}"
+		[[ $h == /* || $h == [A-Za-z]:* ]] || h="$PWD/$h"
+		p="" u="" d=""
+		[[ -e $h ]] || printf '  %s%s does not exist yet — sqlite3 creates it on first use.%s\n' "$DI" "$h" "$R"
+	else
+		db_default_port "$eng"
+		ask h "  host (or socket path)      " 127.0.0.1
+		ask p "  port                       " "$DP"
+		[[ $p =~ ^[0-9]*$ ]] || {
+			term_close "\"$p\" is not a port" "$YE"
+			return
+		}
+		ask u "  user (empty: client default) "
+		[[ $eng == redis ]] && d=0 || ask d "  database (empty: default)  "
+	fi
+	ask o "  options (sslmode=require, ssl=1, container=NAME) "
+	for a in "$name" "$h" "$p" "$u" "$d" "$o"; do
+		[[ $a == *"|"* ]] && {
+			term_close "no | allowed in a field" "$YE"
+			return
+		}
+	done
+	if [[ ! -e $DB_CONF ]]; then
+		printf '%s\n' "$DB_CONF_HEAD" >"$DB_CONF" || {
+			term_close "cannot write ${DB_CONF}" "$RE"
+			return
+		}
+	fi
+	printf '%s | %s | %s | %s | %s | %s | %s\n' "$name" "$eng" "$h" "$p" "$u" "$d" "$o" >>"$DB_CONF"
+	printf '\n  %s✔ saved%s — testing it now.\n' "$GR" "$R"
+	RETURN_SCAN=full
+	term_close "$name added" "$GR"
+}
+
+do_remove_conn() {
+	sel_gi || return
+	local n=${C_NAME[$GI]} line f tmp
+	if [[ ${C_SRC[$GI]} != saved ]]; then
+		toast "$n was discovered (${C_SRC[$GI]}), not saved — nothing to remove" "$YE"
+		return
+	fi
+	term_open "Remove connection — $n"
+	printf '  Only the line in %s goes; the server and its data are untouched.\n\n' "${DB_CONF##*/}"
+	if ! confirm_yes "  Remove $n? [y/N] "; then
+		term_close "cancelled"
+		return
+	fi
+	tmp="$DB_CONF.tmp.$$"
+	: >"$tmp" || {
+		term_close "cannot write ${DB_CONF}" "$RE"
+		return
+	}
+	while IFS= read -r line || [[ -n $line ]]; do
+		f=${line%%|*}
+		f=${f%$'\r'}
+		f=${f#"${f%%[![:space:]]*}"}
+		f=${f%"${f##*[![:space:]]}"}
+		case $line in "#"* | "") ;; *) [[ $f == "$n" ]] && continue ;; esac
+		printf '%s\n' "$line" >>"$tmp"
+	done <"$DB_CONF"
+	mv -f -- "$tmp" "$DB_CONF"
+	[[ $CURN == "$n" ]] && CURN="" CURDB=""
+	RETURN_SCAN=full
+	term_close "$n removed" "$GR"
+}
+
+do_auth() { # A : a password for this session only
+	sel_gi || return
+	((SHEET == 0)) || {
+		not_here A "passwords are per server — use it on SERVERS"
+		return
+	}
+	local n=${C_NAME[$GI]} pw i
+	if db_is_docker "$GI"; then
+		toast "$n goes through docker exec — the container's own credentials are used" "$YE"
+		return
+	fi
+	term_open "Password — $n"
+	printf '  %sKept in memory for this session only: never written, never on a command line.%s\n\n' "$DI" "$R"
+	printf '  password: '
+	IFS= read -rs pw || pw=""
+	printf '\n'
+	if [[ -z $pw ]]; then
+		term_close "cancelled"
+		return
+	fi
+	for ((i = 0; i < ${#DB_PWN[@]}; i++)); do
+		[[ ${DB_PWN[$i]} == "$n" ]] && DB_PWV[i]=$pw && pw="" && break
+	done
+	[[ -n $pw ]] && DB_PWN+=("$n") && DB_PWV+=("$pw")
+	RETURN_SCAN=full
+	term_close "password set for $n — testing" "$GR"
+}
+
+do_test() { # T
+	((SHEET == 0)) || {
+		not_here T "test works on SERVERS"
+		return
+	}
+	action_busy && return
+	start_scan "servers tested" full
+}
+
+# --- Actions: shell, views -----------------------------------------------------------
+do_shell() { # e
+	local db=""
+	sel_server || return
+	if ((SHEET == 0)); then db=${C_DB[$CI]}; else db=$CURDB; fi
+	((SHEET == 1)) && sel_gi && db=${D_NAME[$GI]}
+	[[ ${C_ENG[$CI]} == redis ]] && db=${db#db}
+	term_open "Shell — ${C_NAME[$CI]}${db:+ / $db}"
+	printf '  %sLeave the client (\\q, exit or Ctrl-D) to come back.%s\n\n' "$DI" "$R"
+	db_client "$CI" "$db" i
+	RETURN_SCAN=det
+	term_close
+}
+
+db_settings_out() { # idx
+	case ${C_ENG[$1]} in
+	postgres) db_sql "$1" "${C_DB[$1]}" "select name, setting, unit, source from pg_settings order by name;" ;;
+	mysql | mariadb) db_sql "$1" "" "SHOW GLOBAL VARIABLES;" ;;
+	redis) printf 'INFO everything\n' | db_client "$1" 0 s ;;
+	sqlite) db_sql "$1" "" "pragma page_size; pragma page_count; pragma journal_mode; pragma user_version; pragma compile_options;" ;;
+	esac
+}
+
+db_info_out() { # idx db
+	local i=$1 d=$2
+	case ${C_ENG[$i]} in
+	postgres) db_sql "$i" "$d" "select nspname as schema, pg_get_userbyid(nspowner) as owner from pg_namespace where nspname !~ '^pg_' and nspname <> 'information_schema' order by 1;
+select extname as extension, extversion as version from pg_extension order by 1;
+select pg_size_pretty(pg_database_size(current_database())) as size, current_setting('server_encoding') as encoding;" ;;
+	mysql | mariadb)
+		db_qi mysql "$d"
+		db_sql "$i" "" "SHOW CREATE DATABASE $QI;"
+		;;
+	redis) printf 'INFO keyspace\nDBSIZE\n' | db_client "$i" "${d#db}" s ;;
+	sqlite) printf '.schema\n' | db_client "$i" "" s ;;
+	esac
+}
+
+db_ddl_out() { # idx table-index
+	local i=$1 t=$2 e=${C_ENG[$1]} q1 q2
+	case $e in
+	postgres)
+		db_qi postgres "${T_SCH[$t]}"
+		q1=$QI
+		db_qi postgres "${T_NAME[$t]}"
+		db_tool "$i" pg_dump -s -t "$q1.$QI" -d "$CURDB"
+		;;
+	mysql | mariadb)
+		db_qi mysql "${T_SCH[$t]}"
+		q1=$QI
+		db_qi mysql "${T_NAME[$t]}"
+		if [[ ${T_KIND[$t]} == v ]]; then q2="SHOW CREATE VIEW $q1.$QI\\G"; else q2="SHOW CREATE TABLE $q1.$QI\\G"; fi
+		printf '%s\n' "$q2" | db_client "$i" "" x
+		;;
+	sqlite)
+		db_ql sqlite "${T_NAME[$t]}"
+		db_sql "$i" "" "select sql from sqlite_master where name=$QL;"
+		;;
+	redis)
+		local n=${T_SCH[$t]#db} c
+		db_qr "${T_NAME[$t]}"
+		case ${T_KIND[$t]} in
+		string) c="GET $QR" ;;
+		hash) c="HGETALL $QR" ;;
+		list) c="LRANGE $QR 0 199" ;;
+		set) c="SRANDMEMBER $QR 200" ;;
+		zset) c="ZRANGE $QR 0 199 WITHSCORES" ;;
+		stream) c="XRANGE $QR - + COUNT 50" ;;
+		*) c="TYPE $QR" ;;
+		esac
+		printf '  %s (%s, first items)\n\n' "${T_NAME[$t]}" "${T_KIND[$t]}"
+		printf '%s\n' "$c" | db_client "$i" "$n" s
+		;;
+	esac
+}
+
+db_grants_out() { # idx user-index
+	local i=$1 u=${U_NAME[$2]}
+	case ${C_ENG[$i]} in
+	postgres)
+		db_ql postgres "$u"
+		db_sql "$i" "$CURDB" "\\du+ $u
+select table_schema, table_name, string_agg(privilege_type, ', ' order by privilege_type) as privileges from information_schema.role_table_grants where grantee=$QL group by 1,2 order by 1,2 limit 300;
+select datname as database, has_database_privilege($QL, datname, 'CONNECT') as can_connect, has_database_privilege($QL, datname, 'CREATE') as can_create from pg_database where not datistemplate order by 1;"
+		;;
+	mysql | mariadb)
+		my_split "$u"
+		local a b
+		db_ql mysql "$MU_N"
+		a=$QL
+		db_ql mysql "$MU_H"
+		b=$QL
+		db_sql "$i" "" "SHOW GRANTS FOR $a@$b;"
+		;;
+	redis)
+		db_qr "$u"
+		printf 'ACL GETUSER %s\n' "$QR" | db_client "$i" 0 s
+		;;
+	esac
+}
+
+db_query_out() { # session index
+	local x=$1
+	printf '  session  %s\n  user     %s\n  database %s\n  client   %s\n  state    %s\n  running  %ss\n  waiting  %s\n  app      %s\n\n' \
+		"${X_ID[$x]}" "${X_USER[$x]}" "${X_DB[$x]:--}" "${X_CLI[$x]}" "${X_STATE[$x]:--}" "${X_SECS[$x]}" "${X_WAIT[$x]:--}" "${X_APP[$x]:--}"
+	printf '%s\n' "${X_QUERY[$x]:-(no query text)}" | fold -s -w 100
+}
+
+do_view() { # v / Enter on tables, sessions, users
+	local title
+	if ((SHEET == 0)); then
+		sel_server || return
+		term_open "Settings — ${C_NAME[$CI]}"
+		page db_settings_out "$CI"
+		RETURN_SCAN=none
+		term_close
+		return
+	fi
+	need_cur || return
+	sel_gi || return
+	case $SHEET in
+	1) title="Database — ${D_NAME[$GI]}" ;;
+	2) title="${T_NAME[$GI]}" ;;
+	3) title="Session ${X_ID[$GI]}" ;;
+	4) title="Grants — ${U_NAME[$GI]}" ;;
+	esac
+	term_open "$title"
+	case $SHEET in
+	1) page db_info_out "$CI" "${D_NAME[$GI]}" ;;
+	2) page db_ddl_out "$CI" "$GI" ;;
+	3) page db_query_out "$GI" ;;
+	4) page db_grants_out "$CI" "$GI" ;;
+	esac
+	RETURN_SCAN=none
+	term_close
+}
+
+# --- Actions: create / drop -------------------------------------------------------------
+do_new() { # i
+	case $SHEET in
+	0) do_new_conn ;;
+	1) do_new_db ;;
+	4) do_new_user ;;
+	*) not_here i "new works on servers, databases and users" ;;
+	esac
+}
+
+do_new_db() {
+	need_cur || return
+	local e=${C_ENG[$CI]} n o sql
+	case $e in
+	redis)
+		toast "redis keyspaces db0…db$((REDIS_DBS - 1)) always exist" "$YE"
+		return
+		;;
+	sqlite)
+		toast "a sqlite database is a file — add it as a new connection on SERVERS" "$YE"
+		return
+		;;
+	esac
+	term_open "New database — $CURN"
+	ask n "  name (letters, digits, _)   "
+	if ! db_ok_name "$n"; then
+		printf '\n  %s"%s" is not a plain identifier — nothing created.%s\n' "$YE" "$n" "$R"
+		term_close "cancelled" "$YE"
+		return
+	fi
+	db_qi "$e" "$n"
+	sql="CREATE DATABASE $QI"
+	case $e in
+	postgres)
+		ask o "  owner (empty: ${C_CUSR[$CI]:-you}) "
+		if [[ -n $o ]]; then
+			db_ok_name "$o" || {
+				term_close "owner \"$o\" is not a plain identifier" "$YE"
+				return
+			}
+			db_qi postgres "$o"
+			sql+=" OWNER $QI"
+		fi
+		;;
+	*) sql+=" CHARACTER SET utf8mb4" ;;
+	esac
+	sql+=";"
+	printf '\n'
+	db_show "$CI" ""
+	if run_shown db_sql "$CI" "${C_DB[$CI]}" "$sql"; then
+		term_close "$n created" "$GR"
+	else
+		term_close "could not create $n" "$RE"
+	fi
+}
+
+do_new_user() {
+	need_cur || return
+	local e=${C_ENG[$CI]} n h pw a sql shown g
+	[[ $e == sqlite ]] && {
+		toast "sqlite has no users" "$YE"
+		return
+	}
+	term_open "New user — $CURN"
+	ask n "  user name                  "
+	if [[ ! $n =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,62}$ ]]; then
+		printf '\n  %s"%s" is not a plain name — nothing created.%s\n' "$YE" "$n" "$R"
+		term_close "cancelled" "$YE"
+		return
+	fi
+	if [[ $e == mysql || $e == mariadb ]]; then
+		ask h "  connects from host (% = any) " "%"
+		[[ $h =~ ^[A-Za-z0-9.%_:-]+$ ]] || {
+			term_close "\"$h\" is not a host pattern" "$YE"
+			return
+		}
+	fi
+	db_read_pw pw "  password: " || {
+		term_close "cancelled — no password" "$YE"
+		return
+	}
+	case $e in
+	postgres)
+		db_qi postgres "$n"
+		local qn=$QI opts="LOGIN"
+		ask a "  may create databases? [y/N] "
+		[[ $a == [yY]* ]] && opts+=" CREATEDB"
+		ask a "  superuser? [y/N] "
+		[[ $a == [yY]* ]] && opts+=" SUPERUSER"
+		db_ql postgres "$pw"
+		sql="CREATE ROLE $qn WITH $opts PASSWORD $QL;"
+		shown="CREATE ROLE $qn WITH $opts PASSWORD '***';"
+		;;
+	mysql | mariadb)
+		local qa qb
+		db_ql mysql "$n"
+		qa=$QL
+		db_ql mysql "$h"
+		qb=$QL
+		db_ql mysql "$pw"
+		sql="CREATE USER $qa@$qb IDENTIFIED BY $QL;"
+		shown="CREATE USER $qa@$qb IDENTIFIED BY '***';"
+		ask g "  grant on ${CURDB:-?}: (n)othing (r)ead (w)rite (a)ll " n
+		if [[ -n $CURDB && $g == [rwa]* ]]; then
+			db_qi mysql "$CURDB"
+			case $g in r*) g="SELECT" ;; w*) g="SELECT, INSERT, UPDATE, DELETE" ;; a*) g="ALL PRIVILEGES" ;; esac
+			sql+=" GRANT $g ON $QI.* TO $qa@$qb;"
+			shown+=" GRANT $g ON $QI.* TO $qa@$qb;"
+		fi
+		;;
+	redis)
+		ask g "  rights: (r)ead-only (w)rite (no admin) (a)ll " r
+		case $g in w*) g="~* &* +@all -@dangerous" ;; a*) g="~* &* +@all" ;; *) g="~* &* +@read +ping +info" ;; esac
+		db_qr "$n"
+		sql="ACL SETUSER $QR on >$pw $g"
+		shown="ACL SETUSER $QR on >*** $g"
+		;;
+	esac
+	printf '\n'
+	db_show "$CI" "" "$shown"
+	if [[ $e == redis ]]; then
+		run_shown db_pipe_redis "$CI" "$sql"
+	else
+		run_shown db_sql "$CI" "${C_DB[$CI]}" "$sql"
+	fi
+	if ((RC == 0)); then term_close "user $n created" "$GR"; else term_close "could not create $n" "$RE"; fi
+}
+
+db_pipe_redis() { # idx command [db] : one redis command from stdin, error = rc 1
+	local out n
+	for n in 1 2; do
+		out=$(printf '%s\nECHO __END__\n' "$2" | db_client "$1" "${3:-0}" q 2>&1)
+		[[ $out == *__END__* ]] && break
+	done
+	[[ $out == *__END__* ]] || {
+		printf '%s\nno complete answer from the server\n' "$out"
+		return 1
+	}
+	out=${out%__END__*}
+	printf '%s\n' "$out"
+	[[ $out != *ERR* && $out != *NOPERM* && $out != *WRONGTYPE* ]]
+}
+
+do_remove() { # d
+	case $SHEET in
+	0) do_remove_conn ;;
+	1) do_drop_db ;;
+	2) do_drop_table ;;
+	3) not_here d "use K to cancel or end a session" ;;
+	4) do_drop_user ;;
+	esac
+}
+
+do_drop_db() {
+	need_cur || return
+	sel_gi || return
+	local e=${C_ENG[$CI]} n=${D_NAME[$GI]} sql n2=0 x pg=0
+	case $e in
+	sqlite)
+		toast "sqlite: delete the file itself (or remove the connection)" "$YE"
+		return
+		;;
+	redis)
+		term_open "Flush keyspace — $n on $CURN"
+		printf '  Deletes every key in %s (%s keys).\n\n' "$n" "${D_TBL[$GI]:-?}"
+		if ! db_typed keyspace "$n"; then
+			term_close "cancelled"
+			return
+		fi
+		db_show "$CI" "$n" "FLUSHDB"
+		run_shown db_pipe_redis "$CI" "FLUSHDB" "${n#db}"
+		if ((RC == 0)); then term_close "$n flushed" "$GR"; else term_close "flush failed" "$RE"; fi
+		return
+		;;
+	esac
+	if db_sys_db "$e" "$n"; then
+		toast "$n is a system database — not dropped" "$YE"
+		return
+	fi
+	if [[ $n == "${C_CDB[$CI]}" || $n == "${C_DB[$CI]}" ]]; then
+		toast "$n is the database the tool connects to — connect elsewhere first" "$YE"
+		return
+	fi
+	for ((x = 0; x < ${#X_DB[@]}; x++)); do [[ ${X_DB[$x]} == "$n" ]] && n2=$((n2 + 1)); done
+	term_open "Drop database — $n on $CURN"
+	db_human "${D_SIZE[$GI]}"
+	printf '  %s · %s tables · %s open sessions\n\n' "$HB" "${D_TBL[$GI]:-?}" "$n2"
+	if ! db_typed database "$n"; then
+		term_close "cancelled"
+		return
+	fi
+	db_qi "$e" "$n"
+	sql="DROP DATABASE $QI;"
+	if [[ $e == postgres ]] && ((n2 > 0)); then
+		pg_major "$CI"
+		if ((PM >= 13)) && confirm_yes "  End its $n2 sessions and drop (WITH (FORCE))? [y/N] "; then
+			sql="DROP DATABASE $QI WITH (FORCE);"
+		fi
+	fi
+	printf '\n'
+	db_show "$CI" ""
+	if run_shown db_sql "$CI" "${C_DB[$CI]}" "$sql"; then
+		[[ $CURDB == "$n" ]] && CURDB=${C_DB[$CI]:-${C_CDB[$CI]}}
+		term_close "$n dropped" "$GR"
+	else
+		term_close "could not drop $n" "$RE"
+	fi
+}
+
+db_tbl_ref() { # table index -> TR, the qualified, quoted name; TK the object kind word
+	local t=$1 e=${C_ENG[$CI]}
+	case $e in
+	sqlite) db_qi sqlite "${T_NAME[$t]}" && TR=$QI ;;
+	*)
+		db_qi "$e" "${T_SCH[$t]}"
+		TR=$QI
+		db_qi "$e" "${T_NAME[$t]}"
+		TR+=".$QI"
+		;;
+	esac
+	case ${T_KIND[$t]} in v) TK=VIEW TKW=view ;; m) TK="MATERIALIZED VIEW" TKW="materialized view" ;; *) TK=TABLE TKW=table ;; esac
+}
+
+do_drop_table() {
+	need_cur || return
+	sel_gi || return
+	local e=${C_ENG[$CI]} n=${T_NAME[$GI]}
+	if [[ $e == redis ]]; then
+		term_open "Delete key — $n"
+		printf '  %s · %s · in %s\n\n' "${T_KIND[$GI]}" "${T_EXTRA[$GI]}" "${T_SCH[$GI]}"
+		if ! confirm_yes "  Delete this key? [y/N] "; then
+			term_close "cancelled"
+			return
+		fi
+		db_qr "$n"
+		db_show "$CI" "${T_SCH[$GI]}" "UNLINK $QR"
+		run_shown db_pipe_redis "$CI" "UNLINK $QR" "${T_SCH[$GI]#db}"
+		if ((RC == 0)); then term_close "key deleted" "$GR"; else term_close "delete failed" "$RE"; fi
+		return
+	fi
+	db_tbl_ref "$GI"
+	term_open "Drop $TKW — $n"
+	db_count "${T_ROWS[$GI]}"
+	db_human "$((T_DATA[GI] + T_IDX[GI]))"
+	printf '  %s · about %s rows · %s\n\n' "$TR" "$HN" "$HB"
+	if ! db_typed "$TKW" "$n"; then
+		term_close "cancelled"
+		return
+	fi
+	printf '\n'
+	db_show "$CI" "$CURDB"
+	if run_shown db_sql "$CI" "$CURDB" "DROP $TK $TR;"; then
+		term_close "$n dropped" "$GR"
+		return
+	fi
+	# Postgres refuses while views or foreign keys depend on it: offer CASCADE.
+	if [[ $e == postgres ]] && confirm_yes "  Drop with CASCADE (the objects listed above go too)? [y/N] "; then
+		printf '\n'
+		if run_shown db_sql "$CI" "$CURDB" "DROP $TK $TR CASCADE;"; then
+			term_close "$n dropped (cascade)" "$GR"
+			return
+		fi
+	fi
+	term_close "could not drop $n" "$RE"
+}
+
+do_drop_user() {
+	need_cur || return
+	sel_gi || return
+	local e=${C_ENG[$CI]} n=${U_NAME[$GI]} sql a
+	if db_sys_user "$e" "$n"; then
+		toast "$n is a built-in account — not dropped" "$YE"
+		return
+	fi
+	if [[ $n == "${C_CUSR[$CI]}" || ($e == postgres && $n == "${C_USER[$CI]}") ]]; then
+		toast "$n is the account the tool connects as — not dropped" "$YE"
+		return
+	fi
+	term_open "Drop user — $n on $CURN"
+	if ! db_typed user "$n"; then
+		term_close "cancelled"
+		return
+	fi
+	case $e in
+	postgres)
+		db_qi postgres "$n"
+		sql="DROP ROLE $QI;"
+		if confirm_yes "  First move what $n owns in ${CURDB:-this database} to ${C_CUSR[$CI]:-you} and drop its grants? [y/N] "; then
+			sql="REASSIGN OWNED BY $QI TO CURRENT_USER; DROP OWNED BY $QI; $sql"
+		fi
+		;;
+	mysql | mariadb)
+		my_split "$n"
+		db_ql mysql "$MU_N"
+		a=$QL
+		db_ql mysql "$MU_H"
+		sql="DROP USER $a@$QL;"
+		;;
+	redis)
+		db_qr "$n"
+		db_show "$CI" "" "ACL DELUSER $QR"
+		run_shown db_pipe_redis "$CI" "ACL DELUSER $QR"
+		if ((RC == 0)); then term_close "$n dropped" "$GR"; else term_close "could not drop $n" "$RE"; fi
+		return
+		;;
+	esac
+	printf '\n'
+	db_show "$CI" "$CURDB"
+	if run_shown db_sql "$CI" "${CURDB:-${C_DB[$CI]}}" "$sql"; then
+		term_close "$n dropped" "$GR"
+	else
+		term_close "could not drop $n" "$RE"
+	fi
+}
+
+# --- Actions: users ----------------------------------------------------------------------
+do_lock() { # t : lock / unlock a user
+	((SHEET == 4)) || {
+		not_here t "lock/unlock works on USERS"
+		return
+	}
+	need_cur || return
+	sel_gi || return
+	local e=${C_ENG[$CI]} n=${U_NAME[$GI]} on=${U_LOGIN[$GI]} sql verb a
+	if db_sys_user "$e" "$n" || [[ $n == "${C_CUSR[$CI]}" ]]; then
+		toast "$n is built in or the account in use — not locked" "$YE"
+		return
+	fi
+	case $e in
+	postgres)
+		db_qi postgres "$n"
+		if ((on)); then sql="ALTER ROLE $QI NOLOGIN;" verb=locked; else sql="ALTER ROLE $QI LOGIN;" verb=unlocked; fi
+		;;
+	mysql | mariadb)
+		my_split "$n"
+		db_ql mysql "$MU_N"
+		a=$QL
+		db_ql mysql "$MU_H"
+		term_open "Lock / unlock — $n"
+		ask verb "  (l)ock or (u)nlock? " l
+		if [[ $verb == [uU]* ]]; then sql="ALTER USER $a@$QL ACCOUNT UNLOCK;" verb=unlocked; else sql="ALTER USER $a@$QL ACCOUNT LOCK;" verb=locked; fi
+		db_show "$CI" ""
+		if run_shown db_sql "$CI" "" "$sql"; then term_close "$n $verb" "$GR"; else term_close "could not change $n" "$RE"; fi
+		return
+		;;
+	redis)
+		db_qr "$n"
+		if ((on)); then sql="ACL SETUSER $QR off" verb=locked; else sql="ACL SETUSER $QR on" verb=unlocked; fi
+		quick "changing $n…" "$n $verb" db_pipe_redis "$CI" "$sql"
+		return
+		;;
+	esac
+	quick "changing $n…" "$n $verb" db_sql_check "$CI" "${C_DB[$CI]}" "$sql"
+}
+
+db_sql_check() { # idx db sql : batch run for quick actions; rc 1 on an ERROR line
+	db_qz "$1" "$2" "$3"
+	local rc=$?
+	printf '%s\n%s\n' "${QZ%Z}" "$QZE"
+	((rc == 0)) && [[ $QZE != *ERROR* ]]
+}
+
+do_passwd() { # P
+	((SHEET == 4)) || {
+		not_here P "passwords are set on USERS"
+		return
+	}
+	need_cur || return
+	sel_gi || return
+	local e=${C_ENG[$CI]} n=${U_NAME[$GI]} pw sql shown a
+	term_open "Set password — $n on $CURN"
+	db_read_pw pw "  new password: " || {
+		term_close "cancelled"
+		return
+	}
+	case $e in
+	postgres)
+		db_qi postgres "$n"
+		db_ql postgres "$pw"
+		sql="ALTER ROLE $QI PASSWORD $QL;"
+		shown="ALTER ROLE $QI PASSWORD '***';"
+		;;
+	mysql | mariadb)
+		my_split "$n"
+		db_ql mysql "$MU_N"
+		a=$QL
+		db_ql mysql "$MU_H"
+		local b=$QL
+		db_ql mysql "$pw"
+		sql="ALTER USER $a@$b IDENTIFIED BY $QL;"
+		shown="ALTER USER $a@$b IDENTIFIED BY '***';"
+		;;
+	redis)
+		db_qr "$n"
+		db_show "$CI" "" "ACL SETUSER $QR resetpass >***"
+		run_shown db_pipe_redis "$CI" "ACL SETUSER $QR resetpass >$pw"
+		if ((RC == 0)); then term_close "password set for $n" "$GR"; else term_close "could not set it" "$RE"; fi
+		return
+		;;
+	*)
+		term_close "not available" "$YE"
+		return
+		;;
+	esac
+	printf '\n'
+	db_show "$CI" "" "$shown"
+	if run_shown db_sql "$CI" "${C_DB[$CI]}" "$sql"; then term_close "password set for $n" "$GR"; else term_close "could not set it" "$RE"; fi
+}
+
+# --- Actions: sessions -----------------------------------------------------------------------
+do_kill() { # K : cancel the query; K again within 10 s ends the session
+	((SHEET == 3)) || {
+		not_here K "K works on SESSIONS"
+		return
+	}
+	need_cur || return
+	sel_gi || return
+	action_busy && return
+	local e=${C_ENG[$CI]} id=${X_ID[$GI]} u=${X_USER[$GI]} hard=0 sql
+	case $u in "system user" | event_scheduler | rdsadmin)
+		toast "$u is a server thread — not touched" "$YE"
+		return
+		;;
+	esac
+	[[ $LASTK_ID == "$CURN:$id" ]] && ((SECONDS - LASTK_AT <= 10)) && hard=1
+	LASTK_ID="$CURN:$id"
+	LASTK_AT=$SECONDS
+	[[ $e == redis ]] && hard=1
+	case $e in
+	postgres)
+		if ((hard)); then sql="select pg_terminate_backend($id);"; else sql="select pg_cancel_backend($id);"; fi
+		[[ $id =~ ^[0-9]+$ ]] || return
+		;;
+	mysql | mariadb)
+		[[ $id =~ ^[0-9]+$ ]] || return
+		if ((hard)); then sql="KILL $id;"; else sql="KILL QUERY $id;"; fi
+		;;
+	redis)
+		[[ $id =~ ^[0-9]+$ ]] || return
+		quick "disconnecting client $id…" "client $id disconnected" db_pipe_redis "$CI" "CLIENT KILL ID $id"
+		return
+		;;
+	*) return ;;
+	esac
+	if ((hard)); then
+		quick "ending session $id…" "session $id ended" db_kill_job "$CI" "$sql"
+	else
+		quick "cancelling the query of $id…" "query of $id cancelled — K again within 10 s ends the session" db_kill_job "$CI" "$sql"
+	fi
+}
+
+db_kill_job() { # idx sql -> rc 0 when the server says done
+	db_qz "$1" "${C_DB[$1]}" "$2" || {
+		printf '%s\n' "${QZE:-no answer}"
+		return 1
+	}
+	[[ $QZE == *ERROR* ]] && {
+		printf '%s\n' "$QZE"
+		return 1
+	}
+	# pg_cancel/terminate_backend answer t or f (f: the session was gone).
+	[[ $'\n'$QZ$'\n' == *$'\n'f$'\n'* ]] && {
+		printf 'the session had already ended\n'
+		return 1
+	}
+	printf 'done\n'
+	return 0
+}
+
+# --- Actions: dump, restore, maintenance ----------------------------------------------------
+db_safe_file() { local s=${1//[^A-Za-z0-9._-]/_}; SF=${s#.}; }
+
+db_stamp() { # -> STAMP YYYYmmdd-HHMMSS (one date call, action path only)
+	STAMP=$(date +%Y%m%d-%H%M%S 2>/dev/null)
+	[[ -n $STAMP ]] || STAMP=$SECONDS
+}
+
+do_dump() { # D
+	local e scope="" db="" tbl="" dir f fmt=plain ext part rc a
+	sel_server || return
+	e=${C_ENG[$CI]}
+	case $SHEET in
+	0) scope=all ;;
+	1)
+		sel_gi || return
+		scope=db db=${D_NAME[$GI]}
+		;;
+	2)
+		sel_gi || return
+		[[ $e == redis ]] && {
+			toast "redis dumps the whole server — use D on SERVERS or DATABASES" "$YE"
+			return
+		}
+		scope=table db=$CURDB tbl=$GI
+		;;
+	*)
+		not_here D "dump works on servers, databases and tables"
+		return
+		;;
+	esac
+	[[ $e == redis ]] && scope=all
+	term_open "Dump — ${C_NAME[$CI]}${db:+ / $db}${tbl:+ / ${T_NAME[$tbl]}}"
+	ask dir "  save to folder " "$DB_DUMP_DIR"
+	[[ $dir == "~/"* ]] && dir="$HOME/${dir#\~/}"
+	mkdir -p -- "$dir" 2>/dev/null || {
+		term_close "cannot create $dir" "$RE"
+		return
+	}
+	db_safe_file "${C_NAME[$CI]}"
+	f=$SF
+	[[ -n $db ]] && db_safe_file "$db" && f+="-$SF"
+	[[ -n $tbl ]] && db_safe_file "${T_NAME[$tbl]}" && f+="-$SF"
+	db_stamp
+	f+="-$STAMP"
+	case $e in
+	postgres)
+		if [[ $scope != all ]]; then
+			ask a "  format: (c)ustom for pg_restore, (p)lain SQL.gz " c
+			[[ $a == [pP]* ]] || fmt=custom
+		fi
+		;;
+	esac
+	case $e:$fmt in
+	postgres:custom) ext=dump ;;
+	redis:*) ext=rdb ;;
+	sqlite:*) ext=sqlite ;;
+	*) ext=sql.gz ;;
+	esac
+	f="$dir/$f.$ext"
+	part="$f.part"
+	printf '\n  %s→ %s%s\n\n' "$DI" "$f" "$R"
+	case $e in
+	postgres)
+		local -a args=()
+		if [[ $scope == all ]]; then
+			DB_SHOW="pg_dumpall | gzip > $f"
+			run_shown db_pipe_to "$part" gz db_tool "$CI" pg_dumpall
+		else
+			args=(pg_dump)
+			[[ $fmt == custom ]] && args+=(-Fc)
+			if [[ -n $tbl ]]; then
+				db_tbl_ref "$tbl"
+				args+=(-t "$TR")
+			fi
+			args+=(-d "$db")
+			DB_SHOW="${args[*]} > $f"
+			if [[ $fmt == custom ]]; then
+				run_shown db_pipe_to "$part" raw db_tool "$CI" "${args[@]}"
+			else
+				run_shown db_pipe_to "$part" gz db_tool "$CI" "${args[@]}"
+			fi
+		fi
+		;;
+	mysql | mariadb)
+		local -a args=(mysqldump --single-transaction --routines --triggers --events)
+		if [[ $scope == all ]]; then
+			args+=(--all-databases)
+		else
+			args+=("$db")
+			[[ -n $tbl ]] && args+=("${T_NAME[$tbl]}")
+		fi
+		DB_SHOW="${args[*]} | gzip > $f"
+		run_shown db_pipe_to "$part" gz db_tool "$CI" "${args[@]}"
+		;;
+	redis)
+		DB_SHOW="redis-cli --rdb $f"
+		if db_is_docker "$CI"; then
+			run_shown db_pipe_to "$part" raw db_dk exec -i "$OV" sh -c "$DB_SH_RDB"
+		else
+			run_shown db_client "$CI" 0 q --rdb "$part"
+		fi
+		;;
+	sqlite)
+		case $part in *"'"*)
+			term_close "the path holds a quote — pick another folder" "$YE"
+			return
+			;;
+		esac
+		DB_SHOW="sqlite3 ${C_HOST[$CI]} .backup $f"
+		run_shown db_client "$CI" "" x ".backup '$part'"
+		;;
+	esac
+	rc=$RC
+	if ((rc == 0)) && [[ -s $part ]]; then
+		mv -f -- "$part" "$f"
+		db_human "$(wc -c <"$f" | tr -dc 0-9)"
+		printf '  %s✔ %s (%s)%s\n' "$GR" "$f" "$HB" "$R"
+		RETURN_SCAN=none
+		term_close "dump saved: ${f##*/} ($HB)" "$GR"
+	else
+		rm -f -- "$part"
+		RETURN_SCAN=none
+		term_close "dump failed — nothing kept" "$RE"
+	fi
+}
+
+db_pipe_to() { # file raw|gz cmd... : cmd's stdout into file (gzipped when gz)
+	local f=$1 how=$2 rc
+	shift 2
+	if [[ $how == gz ]]; then
+		set -o pipefail
+		"$@" </dev/null | gzip -c >"$f"
+		rc=$?
+		set +o pipefail
+	else
+		"$@" </dev/null >"$f"
+		rc=$?
+	fi
+	return $rc
+}
+
+do_restore() { # U : a dump file into a database (new or the selected one)
+	need_cur || return
+	local e=${C_ENG[$CI]} f target a kind new=0
+	case $e in
+	redis)
+		toast "redis restores by replacing dump.rdb while the server is stopped — not done from here" "$YE"
+		return
+		;;
+	sqlite)
+		toast "sqlite: restore a .sql dump with e (shell) and .read, or copy the .sqlite backup" "$YE"
+		return
+		;;
+	esac
+	((SHEET == 1)) || {
+		not_here U "restore works on DATABASES"
+		return
+	}
+	sel_gi || return
+	term_open "Restore — $CURN"
+	ask f "  dump file (.dump .sql .sql.gz) "
+	[[ $f == "~/"* ]] && f="$HOME/${f#\~/}"
+	f=${f#[\"\']}
+	f=${f%[\"\']}
+	[[ -r $f && -f $f ]] || {
+		term_close "not a readable file: ${f:-nothing}" "$YE"
+		return
+	}
+	case $f in
+	*.dump | *.backup | *.pgdump) kind=custom ;;
+	*.sql | *.sql.gz) kind=sql ;;
+	*)
+		term_close "unknown dump type (.dump, .sql or .sql.gz)" "$YE"
+		return
+		;;
+	esac
+	[[ $kind == custom && $e != postgres ]] && {
+		term_close "a .dump file is a postgres custom dump" "$YE"
+		return
+	}
+	ask a "  into (n)ew database or (s)elected ${D_NAME[$GI]} " n
+	if [[ $a == [sS]* ]]; then
+		target=${D_NAME[$GI]}
+		if db_sys_db "$e" "$target"; then
+			term_close "$target is a system database — not restored into" "$YE"
+			return
+		fi
+		printf '  %sObjects in the dump replace or collide with what is in %s.%s\n' "$YE" "$target" "$R"
+		db_typed database "$target" || {
+			term_close "cancelled"
+			return
+		}
+	else
+		ask target "  new database name          "
+		db_ok_name "$target" || {
+			term_close "\"$target\" is not a plain identifier" "$YE"
+			return
+		}
+		new=1
+	fi
+	printf '\n'
+	if ((new)); then
+		db_qi "$e" "$target"
+		db_show "$CI" ""
+		run_shown db_sql "$CI" "${C_DB[$CI]}" "CREATE DATABASE $QI;" || {
+			term_close "could not create $target" "$RE"
+			return
+		}
+	fi
+	case $e:$kind in
+	postgres:custom)
+		DB_SHOW="pg_restore --no-owner --no-privileges -d $target < $f"
+		run_shown db_feed_to "$f" db_tool "$CI" pg_restore --no-owner --no-privileges -d "$target"
+		;;
+	postgres:sql)
+		DB_SHOW="psql -v ON_ERROR_STOP=1 -d $target < $f"
+		run_shown db_feed_to "$f" db_tool "$CI" psql -X -q -v ON_ERROR_STOP=1 -d "$target"
+		;;
+	*)
+		DB_SHOW="mysql $target < $f"
+		run_shown db_feed_to "$f" db_tool "$CI" mysql "$target"
+		;;
+	esac
+	if ((RC == 0)); then term_close "restored into $target" "$GR"; else term_close "restore reported errors — check the output" "$RE"; fi
+}
+
+db_feed_to() { # file cmd... : the file (gunzipped) on cmd's stdin
+	local f=$1 rc
+	shift
+	set -o pipefail
+	db_feed "$f" | "$@"
+	rc=$?
+	set +o pipefail
+	return $rc
+}
+
+do_maint() { # x : vacuum / analyze / optimize
+	need_cur || return
+	local e=${C_ENG[$CI]} a sql db=$CURDB what
+	case $SHEET in
+	1)
+		sel_gi || return
+		db=${D_NAME[$GI]}
+		what="database $db"
+		;;
+	2)
+		sel_gi || return
+		db_tbl_ref "$GI"
+		what="$TKW ${T_NAME[$GI]}"
+		[[ $TK == VIEW ]] && {
+			toast "a view holds no data to maintain" "$YE"
+			return
+		}
+		;;
+	*)
+		not_here x "maintenance works on databases and tables"
+		return
+		;;
+	esac
+	[[ $e == redis ]] && {
+		toast "redis needs no vacuum" "$YE"
+		return
+	}
+	term_open "Maintenance — $what"
+	case $e in
+	postgres)
+		ask a "  (a)nalyze, (v)acuum + analyze, (f)ull vacuum (locks), (r)eindex " v
+		local obj=""
+		((SHEET == 2)) && obj=" $TR"
+		case $a in
+		a*) sql="ANALYZE VERBOSE$obj;" ;;
+		f*)
+			confirm_yes "  VACUUM FULL rewrites and locks ${obj:- every table}. Go on? [y/N] " || {
+				term_close "cancelled"
+				return
+			}
+			sql="VACUUM (FULL, ANALYZE, VERBOSE)$obj;"
+			;;
+		r*)
+			if ((SHEET == 2)); then sql="REINDEX TABLE$obj;"; else
+				db_qi postgres "$db"
+				sql="REINDEX DATABASE $QI;"
+			fi
+			;;
+		*) sql="VACUUM (ANALYZE, VERBOSE)$obj;" ;;
+		esac
+		;;
+	mysql | mariadb)
+		ask a "  (a)nalyze, (o)ptimize (rebuilds), (c)heck " a
+		local op=ANALYZE
+		case $a in o*) op=OPTIMIZE ;; c*) op=CHECK ;; esac
+		if ((SHEET == 2)); then
+			sql="$op TABLE $TR;"
+		else
+			db_ql mysql "$db"
+			local t list="" q
+			while IFS= read -r t; do
+				t=${t%$'\r'}
+				[[ -n $t ]] || continue
+				db_qi mysql "$db"
+				q=$QI
+				db_qi mysql "$t"
+				list+="${list:+, }$q.$QI"
+			done < <(printf '%s\n' "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=$QL AND TABLE_TYPE='BASE TABLE';" | db_q "$CI" "" 2>/dev/null)
+			[[ -n $list ]] || {
+				term_close "no tables in $db" "$YE"
+				return
+			}
+			sql="$op TABLE $list;"
+		fi
+		db=""
+		;;
+	sqlite)
+		ask a "  (v)acuum, (a)nalyze, (i)ntegrity check " v
+		case $a in a*) sql="ANALYZE;" ;; i*) sql="PRAGMA integrity_check;" ;; *) sql="VACUUM;" ;; esac
+		db=""
+		;;
+	esac
+	printf '\n'
+	db_show "$CI" "$db"
+	if run_shown db_sql "$CI" "$db" "$sql"; then term_close "$what: done" "$GR"; else term_close "$what: failed" "$RE"; fi
+}
+
+# --- Enter, keys -----------------------------------------------------------------------------
+activate() { # Enter / o / second click
+	if ! sel_gi; then
+		if ((SHEET == 0)); then do_new_conn; else start_scan "refreshed" det; fi
+		return
+	fi
+	case $SHEET in
+	0)
+		case ${C_ST[$GI]} in
+		ok)
+			CURN=${C_NAME[$GI]}
+			CURDB=${C_DB[$GI]:-${C_CDB[$GI]}}
+			[[ ${C_ENG[$GI]} == redis ]] && CURDB=db${C_DB[$GI]:-0}
+			set_sheet 1
+			action_busy || start_scan "" det
+			;;
+		auth) do_auth ;;
+		pending) ;;
+		*) action_busy || start_scan "tested" full ;;
+		esac
+		;;
+	1)
+		CURDB=${D_NAME[$GI]}
+		set_sheet 2
+		action_busy || start_scan "" det
+		;;
+	*) do_view ;;
+	esac
+}
+
+handle_ev() {
+	EV="${1:-$EV}"
+	sheet_ev
+	case $? in
+	0) return 0 ;;
+	1) return 1 ;;
+	esac
+	case "$EV" in
+	KEY:i) do_new ;;
+	KEY:d) do_remove ;;
+	KEY:e) do_shell ;;
+	KEY:v) do_view ;;
+	KEY:D) do_dump ;;
+	KEY:U) do_restore ;;
+	KEY:x) do_maint ;;
+	KEY:K) do_kill ;;
+	KEY:t) do_lock ;;
+	KEY:P) do_passwd ;;
+	KEY:A) do_auth ;;
+	KEY:T) do_test ;;
+	KEY:r)
+		action_busy || {
+			toast "" ""
+			if ((SHEET == 0)); then start_scan "refreshed" full; else start_scan "refreshed" det; fi
+		}
+		;;
+	esac
+	return 0
+}
+
+# --- Non-interactive table (works without lib/tui.sh) ---------------------------------
+print_plain() {
+	local i n st ver HB
+	scan_apply full <<EOS
+$(scan_job full)
+EOS
+	printf '\n  %s %s\n' "DATABASE MANAGER" "$TOOLBOX_VERSION"
+	printf '\n  SERVERS (%s)\n' "${#C_NAME[@]}"
+	printf '  %-24s %-8s %-10s %-9s %-11s %-8s %s\n' NAME ENGINE STATE VERSION SESSIONS SIZE WHERE
+	for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+		n=${C_NAME[$i]}
+		((${#n} > 24)) && n="${n:0:23}~"
+		ver=${C_VER[$i]%%-*}
+		ver=${ver%% *}
+		db_human "${C_SIZE[$i]}"
+		st=${C_ST[$i]}
+		local where=${C_HOST[$i]}${C_PORT[$i]:+:${C_PORT[$i]}}
+		db_opt "${C_OPT[$i]}" container && where="docker exec $OV"
+		printf '  %-24s %-8s %-10s %-9s %-11s %-8s %s\n' "$n" "${C_ENG[$i]}" "$st" "${ver:--}" \
+			"${C_CONN[$i]:--}${C_MAX[$i]:+/${C_MAX[$i]}}" "$HB" "$where"
+		[[ $st != ok && -n ${C_ERR[$i]} ]] && printf '  %-24s %s\n' "" "${C_ERR[$i]:0:90}"
+	done
+	((${#C_NAME[@]})) || printf '  none — add one in %s or start a database container\n' "${DB_CONF##*/}"
+	printf '\n  %s\n\n' "Run ./cli.sh db in a terminal for databases, tables, sessions, users and dumps."
+	return 0
+}
+
+usage() {
+	sed -n '5,20p' "$SELF" | sed 's/^# \{0,1\}//'
+}
+
+# --- Main -------------------------------------------------------------------
+main() {
+	if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
+		printf 'db: missing shared UI library: %s\n' "$TUI_LIB" >&2
+		printf 'db: the TUI needs the toolbox root (lib/tui.sh two levels up).\n' >&2
+		printf 'db: ./cli.sh db --list still works without it.\n' >&2
+		exit 1
+	fi
+	TUI_TITLE="DATABASE MANAGER"
+	TUI_DWG="DBS-017"
+	shopt -s checkwinsize 2>/dev/null
+	load_settings
+	detect_colors
+	make_blanks
+	refresh_size
+	detect_os
+
+	init_term
+	refresh_size
+	trap 'bg_cleanup; restore_term' EXIT
+	trap on_signal INT TERM HUP
+	printf '\e[2J\e[H'
+	build_list
+	start_scan
+
+	sheet_loop
+
+	bg_cleanup
+	leave_term
+	((HOSTED)) || printf '\n  %sBye.%s\n\n' "$A" "$R"
+	exit "$EXIT_RC"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+	case "${1:-}" in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	-l | --list)
+		print_plain
+		exit $?
+		;;
+	esac
+	if [[ ! -t 0 || ! -t 1 ]]; then
+		print_plain
+		exit $?
+	fi
+	main
+fi

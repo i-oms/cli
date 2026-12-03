@@ -1,0 +1,2367 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  REPOS  (part of CLI TOOLBOX; shows the toolbox release version)
+#  Every git repository under your folders: status, branches, stashes, sync.
+#  Sheets 01 repos  02 changes  03 branches  04 stashes (of the picked repo)
+#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–4  a sheet
+#         Enter  shell in the repo · diff a file · log a branch · show stash
+#         F fetch  P pull --ff-only  (Space marks, a all: both act on marks)
+#         t stage/unstage a file · apply/pop a stash   w switch branch
+#         d discard a file · delete a branch · drop a stash   x prune gone
+#         v view (status + log / diff)  L log graph  e editor  S sort
+#         i add a folder or clone a URL  E edit roots.conf  r refresh
+#         / find  ? help  s settings  q quit (toolbox: q/b back, Q quit all)
+#  Mouse  click row = select · click again = Enter · wheel = scroll
+#  Flags  -l / --list   plain table of every repo (also used without a TTY)
+#         -h / --help   this text
+#  Env    GIT_TOOL_ROOTS (roots file), GIT_TOOL_DEPTH (3), GIT_TOOL_JOBS (8)
+#  Needs  git. Scans never take locks and never touch the network; only
+#         F / P / i (clone) do, and only when you press them.
+#  Config roots.conf ("path|depth" per line) and settings.conf next to this
+# ============================================================================
+
+[[ -n "${BASH_VERSION:-}" ]] || {
+	echo "Repos needs bash."
+	exit 1
+}
+
+SELF="${BASH_SOURCE[0]}"
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
+ROOTS_FILE=${GIT_TOOL_ROOTS:-"${SCRIPT_DIR}/roots.conf"}
+DEF_DEPTH=${GIT_TOOL_DEPTH:-3}
+[[ $DEF_DEPTH =~ ^[0-9]+$ ]] || DEF_DEPTH=3
+PAR=${GIT_TOOL_JOBS:-8}
+[[ $PAR =~ ^[1-9][0-9]*$ ]] || PAR=8
+
+# Shared TUI runtime, resolved from this script (never $PWD). A lone copy of
+# this folder still prints its table with --list; only the TUI needs it.
+TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
+# shellcheck source=../../lib/tui.sh
+[[ -r $TUI_LIB ]] && . "$TUI_LIB"
+
+TOOLBOX_VERSION=dev
+[[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+
+# Scans read only: no index refresh writes, no lock files, English messages.
+export GIT_OPTIONAL_LOCKS=0
+
+# --- State ------------------------------------------------------------------
+SHEETS=4 # 0 repos  1 changes  2 branches  3 stashes
+SHEET=0
+SEL_MEM=(0 0 0 0)
+SEL=0
+OFF=0
+QUERY=""
+SEARCHING=0
+HELP=0
+SETTINGS=0
+SET_ROW=0
+TOAST=""
+TOASTC=""
+TOAST_ACK=""
+TUI_NAME="Repos"
+SUBTITLE="git repositories: status, branches, sync"
+SHEET_FULL=(REPOS CHANGES BRANCHES STASHES)
+SHEET_ABBR=(REPO CHNG BRCH STSH)
+SHEET_COUNTED=(1 1 1 1)
+COUNT=0
+COLS=80
+ROWS=24
+DET_W=30
+NAMEW=20
+SHOW_AUX=0
+PRIM="shell"
+MARKS=" "
+NMARK=0
+MARK_ACT="F fetch all"
+F_MK=()
+MG=()
+
+GITOK=pending # pending | ok | missing
+LOADED=0
+JOB="" # find | scan | detail | act
+BUSY_MSG=""
+SCAN_DONE_MSG=""
+ACT_OK=""
+ACT_PATHS=() # repos an action touched: only these are probed again
+CNT=(0 0 0 0)
+NOW=0
+SORT=state # state | name | recent
+
+ROOT_PATH=() ROOT_DEPTH=()
+MISSING_ROOTS=()
+
+# One row per repository (scan_apply). R_ST: pending | ok | unsafe | error
+R_PATH=() R_NAME=() R_ST=() R_BR=() R_DET=() R_OID=() R_UP=() R_AH=() R_BH=()
+R_GONE=() R_STG=() R_UNS=() R_UNT=() R_CON=() R_STASH=() R_OP=() R_CT=()
+R_AU=() R_SUB=() R_URL=() R_NREM=() R_DEF=() R_NBR=() R_NGONE=() R_ERR=()
+R_FETCH=() R_CODE=() R_WORD=() R_SYNC=()
+ORD=() # display order of R_* (by SORT)
+
+# The picked repo (sheets 02-04) and what the detail job found in it
+CUR=""   # its path
+CURI=-1  # its R_* index
+DCUR=""  # the path the detail arrays belong to
+DSTATE="" # "" | pending | ok
+D_GITKB=""
+C_XY=() C_PATH=() C_ORIG=() C_KIND=() C_ADD=() C_DEL=()
+B_NAME=() B_OID=() B_CT=() B_UP=() B_TRACK=() B_AU=() B_SUB=() B_HEAD=() B_MERGED=()
+S_REF=() S_CT=() S_MSG=()
+
+F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=()
+DL=()
+L=()
+TAB_HITS=()
+TAB_Y=4
+LIST_TOP=6
+LIST_BOTTOM=21
+
+# Folders never searched for repositories (dependencies, caches, OS dirs).
+PRUNE_NAMES="node_modules vendor .venv venv .tox .cache bower_components Library AppData \$RECYCLE.BIN .Trash"
+
+# --- Plain helpers (no lib: --list and the background jobs use these) ------
+gt_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+
+gt_trim() { # var text : strip surrounding whitespace and a CR
+	local _t=${2%$'\r'}
+	_t=${_t#"${_t%%[![:space:]]*}"}
+	_t=${_t%"${_t##*[![:space:]]}"}
+	printf -v "$1" '%s' "$_t"
+}
+
+gt_roots_load() { # ROOTS_FILE -> ROOT_PATH / ROOT_DEPTH
+	ROOT_PATH=() ROOT_DEPTH=()
+	[[ -r $ROOTS_FILE ]] || return 0
+	local line p d
+	while IFS= read -r line || [[ -n $line ]]; do
+		gt_trim line "$line"
+		[[ -z $line || $line == \#* ]] && continue
+		p=${line%%|*}
+		d=$DEF_DEPTH
+		[[ $line == *"|"* ]] && d=${line#*|}
+		gt_trim p "$p"
+		gt_trim d "$d"
+		[[ $d =~ ^[0-9]+$ ]] || d=$DEF_DEPTH
+		[[ $p == "~" ]] && p=$HOME
+		[[ $p == "~/"* ]] && p="$HOME/${p#\~/}"
+		p=${p%/}
+		[[ -n $p ]] || p=/
+		ROOT_PATH+=("$p")
+		ROOT_DEPTH+=("$d")
+	done <"$ROOTS_FILE"
+}
+
+gt_gitdir() { # repo -> GD (its git dir) and GC (the common dir); 1 when not a repo
+	local l
+	GD="$1/.git" GC=""
+	if [[ -f $GD ]]; then # a worktree or submodule: ".git" names the real dir
+		l=""
+		{ IFS= read -r l || true; } <"$GD"
+		l=${l%$'\r'}
+		[[ $l == gitdir:\ * ]] || return 1
+		l=${l#gitdir: }
+		[[ $l == /* || $l == [A-Za-z]:* ]] || l="$1/$l"
+		GD=$l
+	fi
+	[[ -d $GD ]] || return 1
+	GC=$GD
+	if [[ -f $GD/commondir ]]; then
+		l=""
+		{ IFS= read -r l || true; } <"$GD/commondir"
+		l=${l%$'\r'}
+		[[ $l == /* || $l == [A-Za-z]:* ]] || l="$GD/$l"
+		GC=$l
+	fi
+	return 0
+}
+
+gt_mask() { # url -> MURL: credentials in the URL replaced by ***
+	local u=$1 pre rest
+	MURL=$u
+	case $u in
+	*://*@*)
+		pre=${u%%://*}
+		rest=${u#*://}
+		[[ ${rest%%/*} == *@* ]] || return 0
+		MURL="${pre}://***@${rest#*@}"
+		;;
+	esac
+}
+
+gt_remotes() { # common dir -> RM_URL (origin's, else the first remote's), RM_N, RM_NAME
+	local line sect="" name first="" furl="" ourl=""
+	RM_URL="" RM_N=0 RM_NAME=""
+	[[ -r $1/config ]] || return 0
+	while IFS= read -r line || [[ -n $line ]]; do
+		gt_trim line "$line"
+		case $line in
+		\[remote\ \"*\"\]*)
+			name=${line#*\"}
+			name=${name%%\"*}
+			sect=$name
+			RM_N=$((RM_N + 1))
+			[[ -z $first ]] && first=$name
+			;;
+		\[*) sect="" ;;
+		url\ =* | url=*)
+			[[ -n $sect ]] || continue
+			line=${line#url}
+			line=${line#*=}
+			gt_trim line "$line"
+			[[ $sect == origin && -z $ourl ]] && ourl=$line
+			[[ $sect == "$first" && -z $furl ]] && furl=$line
+			;;
+		esac
+	done <"$1/config"
+	if [[ -n $ourl ]]; then
+		RM_URL=$ourl RM_NAME=origin
+	else
+		RM_URL=$furl RM_NAME=$first
+	fi
+	gt_mask "$RM_URL"
+	RM_URL=$MURL
+}
+
+gt_has_ref() { # common dir, full ref name -> 0 when it exists (loose or packed)
+	[[ -f $1/$2 ]] && return 0
+	[[ -r $1/packed-refs ]] || return 1
+	local sha ref
+	while read -r sha ref; do
+		[[ $ref == "$2" ]] && return 0
+	done <"$1/packed-refs"
+	return 1
+}
+
+gt_default() { # common dir, remote name -> DB, the default branch name ("" unknown)
+	local l=""
+	DB=""
+	if [[ -n $2 && -f $1/refs/remotes/$2/HEAD ]]; then
+		{ IFS= read -r l || true; } <"$1/refs/remotes/$2/HEAD"
+		l=${l%$'\r'}
+		[[ $l == "ref: refs/remotes/$2/"* ]] && DB=${l#"ref: refs/remotes/$2/"} && return 0
+	fi
+	local b
+	for b in main master trunk develop; do
+		gt_has_ref "$1" "refs/heads/$b" && DB=$b && return 0
+	done
+	return 0
+}
+
+gt_op() { # git dir -> OP, an operation in progress ("" none)
+	OP=""
+	if [[ -d $1/rebase-merge || -d $1/rebase-apply ]]; then
+		OP=rebase
+		[[ -f $1/rebase-apply/applying ]] && OP=am
+	elif [[ -f $1/MERGE_HEAD ]]; then
+		OP=merge
+	elif [[ -f $1/CHERRY_PICK_HEAD ]]; then
+		OP=cherry-pick
+	elif [[ -f $1/REVERT_HEAD ]]; then
+		OP=revert
+	elif [[ -f $1/BISECT_LOG ]]; then
+		OP=bisect
+	fi
+}
+
+gt_stashes() { # common dir -> NS, the number of stash entries
+	NS=0
+	[[ -r $1/logs/refs/stash ]] || return 0
+	local l
+	while IFS= read -r l || [[ -n $l ]]; do NS=$((NS + 1)); done <"$1/logs/refs/stash"
+}
+
+# --- Discovery (background job "find") -----------------------------------------
+gt_find_job() { # -> D|path|name for every repo under every root, X|root for missing roots
+	local i j dup r d p n seen="|" args a
+	gt_roots_load
+	for ((i = 0; i < ${#ROOT_PATH[@]}; i++)); do
+		r=${ROOT_PATH[$i]}
+		d=${ROOT_DEPTH[$i]}
+		if [[ ! -d $r ]]; then
+			printf 'X|%s\n' "$r"
+			continue
+		fi
+		# The same folder spelled twice (C:/… and /c/…) is searched once.
+		dup=0
+		for ((j = 0; j < i; j++)); do [[ $r -ef ${ROOT_PATH[$j]} ]] && dup=1; done
+		((dup)) && continue
+		args=()
+		set -f
+		for a in $PRUNE_NAMES; do
+			((${#args[@]})) && args+=(-o)
+			args+=(-name "$a")
+		done
+		set +f
+		while IFS= read -r p; do
+			p=${p%$'\r'}
+			p=${p%/.git}
+			[[ -n $p ]] || continue
+			case $seen in *"|$p|"*) continue ;; esac
+			seen+="$p|"
+			if [[ $p == "$r" ]]; then
+				n=${r##*/}
+				[[ -n $n ]] || n=$r
+			else
+				n=${p#"$r"/}
+			fi
+			printf 'D|%s|%s\n' "${p//|/!}" "${n//|/!}"
+		done < <(find "$r" -maxdepth "$((d + 1))" \( "${args[@]}" \) -prune -o -name .git -print -prune 2>/dev/null | LC_ALL=C sort)
+	done
+	return 0
+}
+
+# --- Probing (background job "scan") -------------------------------------------
+gt_probe() { # repo -> one R| line (two git processes, run side by side)
+	local r=$1 t=$2 line k xy head="" oid="" up="" ab="" ah=0 bh=0 gone=0
+	local stg=0 uns=0 unt=0 con=0 st=ok err="" det=0 ct="" au="" sub="" nbr=0 ngone=0
+	local ref c tr a s
+	if ! gt_gitdir "$r"; then
+		printf 'R|%s|error||||||||||||||||||||||not a git directory\n' "$r"
+		return 0
+	fi
+	LC_ALL=C git -C "$r" -c core.quotePath=false status --porcelain=v2 --branch >"$t.s" 2>&1 &
+	local p1=$!
+	LC_ALL=C git -C "$r" for-each-ref --format='%(refname:short)%1f%(committerdate:unix)%1f%(upstream:track)%1f%(authorname)%1f%(subject)' refs/heads >"$t.r" 2>/dev/null &
+	local p2=$!
+	local src=0
+	wait "$p1" || src=$?
+	wait "$p2"
+	if ((src != 0)); then
+		while IFS= read -r line || [[ -n $line ]]; do
+			line=${line%$'\r'}
+			[[ -n $line ]] || continue
+			case $line in hint:* | *"To add an exception"* | *"git config --global"*) continue ;; esac
+			err=${line#fatal: }
+			break
+		done <"$t.s"
+		st=error
+		case $err in *dubious* | *"unsafe repository"*) st=unsafe err="owned by another user (git safe.directory)" ;; esac
+		printf 'R|%s|%s||||||||||||||||||||||%s\n' "$r" "$st" "${err//|/!}"
+		return 0
+	fi
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		case $line in
+		"# branch.oid "*) oid=${line#"# branch.oid "} ;;
+		"# branch.head "*) head=${line#"# branch.head "} ;;
+		"# branch.upstream "*) up=${line#"# branch.upstream "} ;;
+		"# branch.ab "*) ab=${line#"# branch.ab "} ;;
+		"1 "* | "2 "*)
+			xy=${line:2:2}
+			[[ ${xy:0:1} != . ]] && stg=$((stg + 1))
+			[[ ${xy:1:1} != . ]] && uns=$((uns + 1))
+			;;
+		"u "*) con=$((con + 1)) ;;
+		"? "*) unt=$((unt + 1)) ;;
+		esac
+	done <"$t.s"
+	if [[ $head == "(detached)" ]]; then
+		det=1
+		head=""
+	fi
+	if [[ -n $ab ]]; then
+		a=${ab%% *}
+		s=${ab#* }
+		ah=${a#+}
+		bh=${s#-}
+	elif [[ -n $up ]]; then
+		gone=1
+	fi
+	[[ $oid == "(initial)" ]] && oid=""
+	while IFS=$'\037' read -r ref c tr k s || [[ -n $ref ]]; do
+		ref=${ref%$'\r'}
+		[[ -n $ref ]] || continue
+		nbr=$((nbr + 1))
+		[[ $tr == "[gone]" ]] && ngone=$((ngone + 1))
+		if [[ $ref == "$head" ]]; then
+			ct=$c au=$k sub=${s%$'\r'}
+		fi
+	done <"$t.r"
+	if ((det)) && [[ -n $oid ]]; then
+		# A detached HEAD is not a branch tip: one more process, only here.
+		IFS=$'\037' read -r ct au sub < <(git -C "$r" log -1 --format='%ct%x1f%an%x1f%s' 2>/dev/null)
+	fi
+	gt_op "$GD"
+	gt_stashes "$GC"
+	gt_remotes "$GC"
+	gt_default "$GC" "$RM_NAME"
+	printf 'R|%s|ok|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|\n' \
+		"$r" "${head//|/!}" "$det" "${oid:0:7}" "${up//|/!}" "$ah" "$bh" "$gone" \
+		"$stg" "$uns" "$unt" "$con" "$NS" "$OP" "$ct" "${au//|/!}" "${sub//|/!}" \
+		"${RM_URL//|/!}" "$RM_N" "${DB//|/!}" "$nbr" "$ngone"
+}
+
+gt_par_run() { # tmpdir fn item... : fn item tmpdir/N >tmpdir/N.out, PAR at a time
+	local tmp=$1 fn=$2 i=0 item
+	shift 2
+	local -a q=()
+	for item in "$@"; do
+		"$fn" "$item" "$tmp/$i" >"$tmp/$i.out" 2>/dev/null &
+		q+=($!)
+		i=$((i + 1))
+		if ((${#q[@]} >= PAR)); then
+			wait "${q[0]}"
+			q=("${q[@]:1}")
+		fi
+	done
+	wait
+	return 0
+}
+
+gt_tmpdir() { # -> TMPD, a fresh temp dir (1 when none)
+	TMPD=$(mktemp -d "${TMPDIR:-/tmp}/repos.XXXXXX" 2>/dev/null) || return 1
+}
+
+gt_scan_job() { # repo... -> T|now, R| per repo, A|repo|fetched bucket
+	local i n=$# line f b
+	printf 'T|%s\n' "$(date +%s 2>/dev/null)"
+	((n)) || return 0
+	gt_tmpdir || return 1
+	gt_par_run "$TMPD" gt_probe "$@"
+	for ((i = 0; i < n; i++)); do
+		while IFS= read -r line || [[ -n $line ]]; do printf '%s\n' "$line"; done <"$TMPD/$i.out"
+	done
+	# Fetch age: FETCH_HEAD against four ages, four finds for all repos.
+	local -a fh=() fr=()
+	local p
+	for p in "$@"; do
+		gt_gitdir "$p" || continue
+		if [[ -f $GD/FETCH_HEAD ]]; then
+			fh+=("$GD/FETCH_HEAD")
+			fr+=("$p")
+		elif [[ -f $GC/FETCH_HEAD ]]; then
+			fh+=("$GC/FETCH_HEAD")
+			fr+=("$p")
+		else
+			printf 'A|%s|never\n' "$p"
+		fi
+	done
+	if ((${#fh[@]})); then
+		find "${fh[@]}" -maxdepth 0 -mmin -60 >"$TMPD/f1" 2>/dev/null &
+		find "${fh[@]}" -maxdepth 0 -mmin -1440 >"$TMPD/f2" 2>/dev/null &
+		find "${fh[@]}" -maxdepth 0 -mmin -10080 >"$TMPD/f3" 2>/dev/null &
+		find "${fh[@]}" -maxdepth 0 -mmin -43200 >"$TMPD/f4" 2>/dev/null &
+		wait
+		local s1="|" s2="|" s3="|" s4="|"
+		while IFS= read -r line; do s1+="${line%$'\r'}|"; done <"$TMPD/f1"
+		while IFS= read -r line; do s2+="${line%$'\r'}|"; done <"$TMPD/f2"
+		while IFS= read -r line; do s3+="${line%$'\r'}|"; done <"$TMPD/f3"
+		while IFS= read -r line; do s4+="${line%$'\r'}|"; done <"$TMPD/f4"
+		for ((i = 0; i < ${#fh[@]}; i++)); do
+			f=${fh[$i]}
+			b=old
+			if [[ $s1 == *"|$f|"* ]]; then
+				b=1h
+			elif [[ $s2 == *"|$f|"* ]]; then
+				b=1d
+			elif [[ $s3 == *"|$f|"* ]]; then
+				b=7d
+			elif [[ $s4 == *"|$f|"* ]]; then
+				b=30d
+			fi
+			printf 'A|%s|%s\n' "${fr[$i]}" "$b"
+		done
+	fi
+	rm -rf -- "$TMPD" 2>/dev/null
+	return 0
+}
+
+# --- Applying results (fork-free) ----------------------------------------------
+gt_find_idx() { # path -> FI, its R_* index (-1 when unknown)
+	local i
+	FI=-1
+	for ((i = 0; i < ${#R_PATH[@]}; i++)); do
+		[[ ${R_PATH[$i]} == "$1" ]] && FI=$i && return 0
+	done
+	return 1
+}
+
+gt_row_reset() { # index : an unprobed row
+	local i=$1
+	R_ST[i]=pending R_BR[i]="" R_DET[i]=0 R_OID[i]="" R_UP[i]="" R_AH[i]=0 R_BH[i]=0
+	R_GONE[i]=0 R_STG[i]=0 R_UNS[i]=0 R_UNT[i]=0 R_CON[i]=0 R_STASH[i]=0 R_OP[i]=""
+	R_CT[i]="" R_AU[i]="" R_SUB[i]="" R_URL[i]="" R_NREM[i]=0 R_DEF[i]="" R_NBR[i]=0
+	R_NGONE[i]=0 R_ERR[i]="" R_FETCH[i]=""
+}
+
+find_apply() { # stdin: gt_find_job output -> R_PATH / R_NAME (known rows keep their data)
+	local tag a b i j=0
+	local -a op=("${R_PATH[@]}") on=("${R_NAME[@]}") ost=("${R_ST[@]}") obr=("${R_BR[@]}")
+	local -a odet=("${R_DET[@]}") ooid=("${R_OID[@]}") oup=("${R_UP[@]}") oah=("${R_AH[@]}")
+	local -a obh=("${R_BH[@]}") ogone=("${R_GONE[@]}") ostg=("${R_STG[@]}") ouns=("${R_UNS[@]}")
+	local -a ount=("${R_UNT[@]}") ocon=("${R_CON[@]}") ostash=("${R_STASH[@]}") oop=("${R_OP[@]}")
+	local -a oct=("${R_CT[@]}") oau=("${R_AU[@]}") osub=("${R_SUB[@]}") ourl=("${R_URL[@]}")
+	local -a onrem=("${R_NREM[@]}") odef=("${R_DEF[@]}") onbr=("${R_NBR[@]}") ongone=("${R_NGONE[@]}")
+	local -a oerr=("${R_ERR[@]}") ofetch=("${R_FETCH[@]}")
+	R_PATH=() R_NAME=()
+	MISSING_ROOTS=()
+	local n=0
+	while IFS='|' read -r tag a b; do
+		case $tag in
+		X) MISSING_ROOTS+=("$a") ;;
+		D)
+			R_PATH[n]=$a
+			R_NAME[n]=$b
+			j=-1
+			for ((i = 0; i < ${#op[@]}; i++)); do
+				[[ ${op[$i]} == "$a" ]] && j=$i && break
+			done
+			if ((j < 0)); then
+				gt_row_reset "$n"
+			else
+				R_ST[n]=${ost[$j]} R_BR[n]=${obr[$j]} R_DET[n]=${odet[$j]} R_OID[n]=${ooid[$j]}
+				R_UP[n]=${oup[$j]} R_AH[n]=${oah[$j]} R_BH[n]=${obh[$j]} R_GONE[n]=${ogone[$j]}
+				R_STG[n]=${ostg[$j]} R_UNS[n]=${ouns[$j]} R_UNT[n]=${ount[$j]} R_CON[n]=${ocon[$j]}
+				R_STASH[n]=${ostash[$j]} R_OP[n]=${oop[$j]} R_CT[n]=${oct[$j]} R_AU[n]=${oau[$j]}
+				R_SUB[n]=${osub[$j]} R_URL[n]=${ourl[$j]} R_NREM[n]=${onrem[$j]} R_DEF[n]=${odef[$j]}
+				R_NBR[n]=${onbr[$j]} R_NGONE[n]=${ongone[$j]} R_ERR[n]=${oerr[$j]} R_FETCH[n]=${ofetch[$j]}
+			fi
+			n=$((n + 1))
+			;;
+		esac
+	done
+	# Drop leftovers beyond the new count.
+	local k
+	for k in R_ST R_BR R_DET R_OID R_UP R_AH R_BH R_GONE R_STG R_UNS R_UNT R_CON R_STASH \
+		R_OP R_CT R_AU R_SUB R_URL R_NREM R_DEF R_NBR R_NGONE R_ERR R_FETCH; do
+		eval "$k=(\"\${$k[@]:0:$n}\")"
+	done
+	gt_derive
+	return 0
+}
+
+scan_apply() { # stdin: gt_scan_job output -> merged into R_*
+	local line i
+	local -a f
+	while IFS= read -r line || [[ -n $line ]]; do
+		case $line in
+		T\|*) NOW=${line#T|} ;;
+		A\|*)
+			line=${line#A|}
+			gt_find_idx "${line%|*}" && R_FETCH[FI]=${line##*|}
+			;;
+		R\|*)
+			IFS='|' read -r -a f <<<"$line"
+			gt_find_idx "${f[1]}" || continue
+			i=$FI
+			R_ST[i]=${f[2]:-error}
+			R_BR[i]=${f[3]:-} R_DET[i]=${f[4]:-0} R_OID[i]=${f[5]:-} R_UP[i]=${f[6]:-}
+			R_AH[i]=${f[7]:-0} R_BH[i]=${f[8]:-0} R_GONE[i]=${f[9]:-0} R_STG[i]=${f[10]:-0}
+			R_UNS[i]=${f[11]:-0} R_UNT[i]=${f[12]:-0} R_CON[i]=${f[13]:-0} R_STASH[i]=${f[14]:-0}
+			R_OP[i]=${f[15]:-} R_CT[i]=${f[16]:-} R_AU[i]=${f[17]:-} R_SUB[i]=${f[18]:-}
+			R_URL[i]=${f[19]:-} R_NREM[i]=${f[20]:-0} R_DEF[i]=${f[21]:-} R_NBR[i]=${f[22]:-0}
+			R_NGONE[i]=${f[23]:-0} R_ERR[i]=${f[24]:-}
+			;;
+		esac
+	done
+	[[ $NOW =~ ^[0-9]+$ ]] || NOW=0
+	gt_derive
+	return 0
+}
+
+gt_classify() { # index -> R_CODE / R_WORD / R_SYNC for that row
+	local i=$1 w=clean c=g s=""
+	case ${R_ST[$i]} in
+	pending) w="…" c=d ;;
+	error) w=error c=r ;;
+	unsafe) w=unsafe c=r ;;
+	*)
+		if ((R_CON[i] > 0)); then
+			w=conflict c=r
+		elif [[ -n ${R_OP[$i]} ]]; then
+			w=${R_OP[$i]} c=r
+			[[ $w == cherry-pick ]] && w=picking
+			[[ $w == bisect ]] && c=y
+		elif ((R_DET[i])); then
+			w=detached c=y
+		elif ((R_STG[i] + R_UNS[i] + R_UNT[i] > 0)); then
+			w=dirty c=y
+		elif ((R_GONE[i])); then
+			w=gone c=y
+		elif ((R_AH[i] > 0 && R_BH[i] > 0)); then
+			w=diverged c=y
+		elif ((R_BH[i] > 0)); then
+			w=behind c=y
+		elif ((R_AH[i] > 0)); then
+			w=ahead c=y
+		elif [[ -z ${R_OID[$i]} ]]; then
+			w=empty c=d
+		elif ((R_NREM[i] == 0)); then
+			w="no remote" c=y
+		elif [[ -z ${R_UP[$i]} ]]; then
+			w=local c=y
+		fi
+		if ((R_GONE[i])); then
+			s=gone
+		elif [[ -n ${R_UP[$i]} ]]; then
+			if ((R_AH[i] > 0 && R_BH[i] > 0)); then
+				s="+${R_AH[$i]}/-${R_BH[$i]}"
+			elif ((R_AH[i] > 0)); then
+				s="+${R_AH[$i]}"
+			elif ((R_BH[i] > 0)); then
+				s="-${R_BH[$i]}"
+			else
+				s="="
+			fi
+		fi
+		;;
+	esac
+	R_CODE[i]=$c R_WORD[i]=$w R_SYNC[i]=$s
+}
+
+gt_rank() { # code -> RK (r first)
+	case $1 in r) RK=0 ;; y) RK=1 ;; g) RK=3 ;; *) RK=2 ;; esac
+}
+
+gt_derive() { # classify every row and order them by SORT (insertion sort, no forks)
+	local i j n=${#R_PATH[@]} k ki kj
+	for ((i = 0; i < n; i++)); do gt_classify "$i"; done
+	ORD=()
+	for ((i = 0; i < n; i++)); do
+		j=${#ORD[@]}
+		while ((j > 0)); do
+			kj=${ORD[$((j - 1))]}
+			if gt_before "$i" "$kj"; then
+				ORD[j]=$kj
+				j=$((j - 1))
+			else
+				break
+			fi
+		done
+		ORD[j]=$i
+	done
+	return 0
+}
+
+gt_before() { # a b -> 0 when row a sorts before row b
+	local ra rb
+	case $SORT in
+	state)
+		gt_rank "${R_CODE[$1]}"
+		ra=$RK
+		gt_rank "${R_CODE[$2]}"
+		rb=$RK
+		((ra != rb)) && { ((ra < rb)); return; }
+		;;
+	recent)
+		ra=${R_CT[$1]:-0} rb=${R_CT[$2]:-0}
+		((ra != rb)) && { ((ra > rb)); return; }
+		;;
+	esac
+	[[ ${R_NAME[$1]} < "${R_NAME[$2]}" ]]
+}
+
+gt_age() { # epoch -> AGE, e.g. 5m 3h 2d 3w 4mo 2y ("-" unknown)
+	local t=$1 d
+	AGE="-"
+	[[ $t =~ ^[0-9]+$ ]] && ((NOW > 0)) || return 0
+	d=$((NOW - t))
+	((d < 0)) && d=0
+	if ((d < 3600)); then
+		AGE="$((d / 60))m"
+	elif ((d < 86400)); then
+		AGE="$((d / 3600))h"
+	elif ((d < 1209600)); then
+		AGE="$((d / 86400))d"
+	elif ((d < 5184000)); then
+		AGE="$((d / 604800))w"
+	elif ((d < 63072000)); then
+		AGE="$((d / 2592000))mo"
+	else
+		AGE="$((d / 31536000))y"
+	fi
+}
+
+gt_fetch_word() { # bucket -> FW
+	case $1 in
+	1h) FW="within the hour" ;;
+	1d) FW="today" ;;
+	7d) FW="this week" ;;
+	30d) FW="this month" ;;
+	old) FW="over a month ago" ;;
+	never) FW="never" ;;
+	*) FW="-" ;;
+	esac
+}
+
+# --- The picked repo in depth (background job "detail") ----------------------
+gt_detail_job() { # repo default-branch upstream-of-default -> C| N| B| M| S| K| lines
+	local r=$1 def=$2 base=$3 line xy rest a b c d e f g h p o
+	gt_tmpdir || return 1
+	gt_gitdir "$r" || return 1
+	LC_ALL=C git -C "$r" -c core.quotePath=false status --porcelain=v2 >"$TMPD/s" 2>/dev/null &
+	LC_ALL=C git -C "$r" -c core.quotePath=false diff --numstat --no-renames >"$TMPD/w" 2>/dev/null &
+	LC_ALL=C git -C "$r" -c core.quotePath=false diff --cached --numstat --no-renames >"$TMPD/i" 2>/dev/null &
+	LC_ALL=C git -C "$r" for-each-ref --format='%(refname:short)%1f%(objectname:short)%1f%(committerdate:unix)%1f%(upstream:short)%1f%(upstream:track)%1f%(authorname)%1f%(subject)%1f%(HEAD)' refs/heads >"$TMPD/b" 2>/dev/null &
+	if [[ -n $base ]]; then
+		LC_ALL=C git -C "$r" branch --merged "$base" --format='%(refname:short)' >"$TMPD/m" 2>/dev/null &
+	fi
+	if [[ -r $GC/logs/refs/stash ]]; then
+		LC_ALL=C git -C "$r" stash list --format='%gd%x1f%ct%x1f%gs' >"$TMPD/t" 2>/dev/null &
+	fi
+	du -sk "$GC" >"$TMPD/k" 2>/dev/null &
+	wait
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		case $line in
+		"1 "*)
+			read -r a xy b c d e f g p <<<"$line"
+			# The path is everything after the 8 fixed fields (spaces allowed).
+			rest=${line#* * * * * * * * }
+			printf 'C|%s|%s||1\n' "$xy" "${rest//|/!}"
+			;;
+		"2 "*)
+			read -r a xy b c d e f g h p <<<"$line"
+			rest=${line#* * * * * * * * * }
+			o=${rest#*$'\t'}
+			p=${rest%%$'\t'*}
+			printf 'C|%s|%s|%s|2\n' "$xy" "${p//|/!}" "${o//|/!}"
+			;;
+		"u "*)
+			read -r a xy <<<"$line"
+			rest=${line#* * * * * * * * * * }
+			printf 'C|%s|%s||u\n' "$xy" "${rest//|/!}"
+			;;
+		"? "*) printf 'C|??|%s||?\n' "${line#? }" ;;
+		esac
+	done <"$TMPD/s"
+	for f in w i; do
+		while IFS=$'\t' read -r a b p || [[ -n $a ]]; do
+			[[ -n $p ]] || continue
+			printf 'N|%s|%s|%s|%s\n' "$f" "$a" "$b" "${p%$'\r'}"
+		done <"$TMPD/$f"
+	done
+	while IFS=$'\037' read -r a b c d e f g h || [[ -n $a ]]; do
+		[[ -n $a ]] || continue
+		printf 'B|%s|%s|%s|%s|%s|%s|%s|%s\n' "${a//|/!}" "$b" "$c" "${d//|/!}" "$e" "${f//|/!}" "${g//|/!}" "${h%$'\r'}"
+	done <"$TMPD/b"
+	if [[ -r $TMPD/m ]]; then
+		while IFS= read -r line || [[ -n $line ]]; do
+			line=${line%$'\r'}
+			line=${line#\* }
+			gt_trim line "$line"
+			[[ -n $line ]] && printf 'M|%s\n' "${line//|/!}"
+		done <"$TMPD/m"
+	fi
+	if [[ -r $TMPD/t ]]; then
+		while IFS=$'\037' read -r a b c || [[ -n $a ]]; do
+			[[ -n $a ]] && printf 'S|%s|%s|%s\n' "$a" "$b" "${c%$'\r'}"
+		done <"$TMPD/t"
+	fi
+	read -r a b <"$TMPD/k" 2>/dev/null && printf 'K|%s\n' "$a"
+	rm -rf -- "$TMPD" 2>/dev/null
+	return 0
+}
+
+detail_apply() { # stdin: gt_detail_job output
+	local tag a b c d e f g h i
+	C_XY=() C_PATH=() C_ORIG=() C_KIND=() C_ADD=() C_DEL=()
+	B_NAME=() B_OID=() B_CT=() B_UP=() B_TRACK=() B_AU=() B_SUB=() B_HEAD=() B_MERGED=()
+	S_REF=() S_CT=() S_MSG=()
+	D_GITKB=""
+	local merged="|"
+	local -a nw=() ni=()
+	while IFS='|' read -r tag a b c d e f g h; do
+		case $tag in
+		C)
+			C_XY+=("$a") C_PATH+=("$b") C_ORIG+=("$c") C_KIND+=("$d") C_ADD+=("") C_DEL+=("")
+			;;
+		N) nw+=("$a|$b|$c|$d") ;;
+		B)
+			B_NAME+=("$a") B_OID+=("$b") B_CT+=("$c") B_UP+=("$d") B_TRACK+=("$e")
+			B_AU+=("$f") B_SUB+=("$g") B_HEAD+=("$h") B_MERGED+=(0)
+			;;
+		M) merged+="$a|" ;;
+		S) S_REF+=("$a") S_CT+=("$b") S_MSG+=("$c") ;;
+		K) D_GITKB=$a ;;
+		esac
+	done
+	# Line counts per file: working tree + index, summed; "-" for binary.
+	local e2 k p ad de
+	for e2 in ${nw[@]+"${nw[@]}"}; do
+		IFS='|' read -r k ad de p <<<"$e2"
+		for ((i = 0; i < ${#C_PATH[@]}; i++)); do
+			[[ ${C_PATH[$i]} == "$p" ]] || continue
+			if [[ $ad == - || ${C_ADD[$i]} == - ]]; then
+				C_ADD[i]=- C_DEL[i]=-
+			else
+				C_ADD[i]=$((${C_ADD[$i]:-0} + ad))
+				C_DEL[i]=$((${C_DEL[$i]:-0} + de))
+			fi
+			break
+		done
+	done
+	for ((i = 0; i < ${#B_NAME[@]}; i++)); do
+		[[ $merged == *"|${B_NAME[$i]}|"* ]] && B_MERGED[i]=1
+	done
+	return 0
+}
+
+# --- Job control ------------------------------------------------------------------
+start_scan() { # [toast when finished] : discovery, then every repo is probed
+	SCAN_DONE_MSG=${1:-}
+	command -v git >/dev/null 2>&1 || {
+		GITOK=missing
+		LOADED=1
+		build_list
+		return
+	}
+	GITOK=ok
+	BUSY_MSG="looking for repositories…"
+	JOB=find
+	((UI_ACTIVE)) && render # paint before forking: a fork is ~1 s on Windows
+	bg_start gt_find_job && return 0
+	JOB=""
+	find_apply < <(gt_find_job)
+	LOADED=1
+	build_list
+	((${#R_PATH[@]})) && start_probe
+}
+
+start_probe() { # repo... : probe these (all when none given)
+	local -a ps=("$@")
+	((${#ps[@]})) || ps=(${R_PATH[@]+"${R_PATH[@]}"})
+	BUSY_MSG="reading ${#ps[@]} repositories…"
+	((${#ps[@]} == 1)) && BUSY_MSG="reading ${ps[0]##*/}…"
+	JOB=scan
+	bg_start gt_scan_job ${ps[@]+"${ps[@]}"} && return 0
+	JOB=""
+	scan_apply < <(gt_scan_job ${ps[@]+"${ps[@]}"})
+	build_list
+}
+
+start_detail() { # the picked repo's files, branches and stashes
+	gt_cur || return 1
+	local base=""
+	local def=${R_DEF[$CURI]}
+	if [[ -n $def ]]; then
+		gt_gitdir "$CUR"
+		gt_remotes "$GC"
+		if [[ -n $RM_NAME ]] && gt_has_ref "$GC" "refs/remotes/$RM_NAME/$def"; then
+			base="$RM_NAME/$def"
+		elif gt_has_ref "$GC" "refs/heads/$def"; then
+			base=$def
+		fi
+	fi
+	DSTATE=pending
+	DCUR=$CUR
+	BUSY_MSG="reading ${R_NAME[$CURI]}…"
+	JOB=detail
+	bg_start gt_detail_job "$CUR" "$def" "$base" && return 0
+	JOB=""
+	detail_apply < <(gt_detail_job "$CUR" "$def" "$base")
+	DSTATE=ok
+	build_list
+}
+
+gt_cur() { # CUR -> CURI, its row; 1 when the picked repo is gone
+	if [[ -z $CUR ]] || ! gt_find_idx "$CUR"; then
+		CURI=-1
+		return 1
+	fi
+	CURI=$FI
+	[[ ${R_ST[$CURI]} == ok ]]
+}
+
+job_collect() { # apply a finished job's result; 0 when the screen changed
+	bg_busy || return 1
+	local rc=0 j
+	bg_poll || rc=$?
+	((rc == 1)) && return 1
+	j=$JOB
+	JOB=""
+	case $j in
+	find)
+		if ((rc == 0)); then find_apply <"$BG_OUT"; fi
+		gt_cur || true
+		LOADED=1
+		build_list
+		if ((${#R_PATH[@]})); then
+			start_probe
+		else
+			[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
+		fi
+		;;
+	scan)
+		if ((rc == 0)) && scan_apply <"$BG_OUT"; then
+			gt_cur || true
+			build_list
+			[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
+			SCAN_DONE_MSG=""
+		else
+			build_list
+			toast "could not read the repositories — press r to retry" "$RE"
+		fi
+		((SHEET > 0)) && [[ $DCUR != "$CUR" || $DSTATE != ok ]] && start_detail
+		;;
+	detail)
+		if ((rc == 0)); then detail_apply <"$BG_OUT"; fi
+		DSTATE=ok
+		build_list
+		;;
+	act)
+		if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
+		after_change ${ACT_PATHS[@]+"${ACT_PATHS[@]}"}
+		;;
+	esac
+	return 0
+}
+
+after_change() { # repo... : probe them again (and the picked repo's detail after)
+	DSTATE=""
+	start_probe "$@"
+}
+
+# --- Lists ------------------------------------------------------------------
+build_list() {
+	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
+	NMARK=0
+	local i k st code aux nocase=0 nm
+	CNT=("${#R_PATH[@]}" "${#C_PATH[@]}" "${#B_NAME[@]}" "${#S_REF[@]}")
+	if [[ $DCUR != "$CUR" || -z $CUR ]]; then CNT[1]="" CNT[2]="" CNT[3]=""; fi
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nocase=1
+	}
+	if [[ $GITOK == ok ]]; then
+		case $SHEET in
+		0)
+			for k in ${ORD[@]+"${ORD[@]}"}; do
+				add_row "$k" "${R_NAME[$k]}" "${R_WORD[$k]}" "${R_CODE[$k]}" "${R_SYNC[$k]}" \
+					"${R_NAME[$k]} ${R_PATH[$k]} ${R_BR[$k]} ${R_WORD[$k]} ${R_URL[$k]} ${R_SUB[$k]}"
+			done
+			;;
+		1)
+			if [[ $DCUR == "$CUR" && -n $CUR ]]; then
+				for ((i = 0; i < ${#C_PATH[@]}; i++)); do
+					gt_change_word "$i"
+					aux=""
+					if [[ ${C_ADD[$i]} == - ]]; then
+						aux=bin
+					elif [[ -n ${C_ADD[$i]} ]]; then
+						aux="+${C_ADD[$i]}-${C_DEL[$i]}"
+					fi
+					add_row "$i" "${C_PATH[$i]}" "$CW" "$CC" "$aux" "${C_PATH[$i]} $CW"
+				done
+			fi
+			;;
+		2)
+			if [[ $DCUR == "$CUR" && -n $CUR ]]; then
+				for ((i = 0; i < ${#B_NAME[@]}; i++)); do
+					gt_branch_word "$i"
+					gt_age "${B_CT[$i]}"
+					add_row "$i" "${B_NAME[$i]}" "$BW" "$BC" "$AGE" "${B_NAME[$i]} $BW ${B_SUB[$i]}"
+				done
+			fi
+			;;
+		3)
+			if [[ $DCUR == "$CUR" && -n $CUR ]]; then
+				for ((i = 0; i < ${#S_REF[@]}; i++)); do
+					gt_age "${S_CT[$i]}"
+					nm=${S_MSG[$i]}
+					add_row "$i" "$nm" "$AGE" d "${S_REF[$i]#stash}" "$nm ${S_REF[$i]}"
+				done
+			fi
+			;;
+		esac
+	fi
+	((nocase)) && shopt -u nocasematch
+	COUNT=${#F_IDX[@]}
+	if ((COUNT == 0)); then
+		SEL=0
+		OFF=0
+	else
+		((SEL >= COUNT)) && SEL=$((COUNT - 1))
+		((SEL < 0)) && SEL=0
+	fi
+	return 0
+}
+
+gt_change_word() { # change index -> CW (word) / CC (code)
+	local xy=${C_XY[$1]} x y
+	x=${xy:0:1} y=${xy:1:1}
+	case ${C_KIND[$1]} in
+	u) CW=conflict CC=r ;;
+	\?) CW=new CC=y ;;
+	*)
+		if [[ $x != . && $y != . ]]; then
+			CW=partly CC=y
+		elif [[ $x != . ]]; then
+			CW=staged CC=g
+			[[ $x == D ]] && CW="staged del"
+			[[ $x == A ]] && CW="staged new"
+			[[ $x == R ]] && CW=renamed
+		else
+			CW=modified CC=y
+			[[ $y == D ]] && CW=deleted
+		fi
+		;;
+	esac
+}
+
+gt_track_ab() { # "[ahead 1, behind 2]" -> TA / TB
+	local t=$1
+	TA=0 TB=0
+	[[ $t == *ahead\ * ]] && { TA=${t#*ahead }; TA=${TA%%[!0-9]*}; }
+	[[ $t == *behind\ * ]] && { TB=${t#*behind }; TB=${TB%%[!0-9]*}; }
+	[[ $TA =~ ^[0-9]+$ ]] || TA=0
+	[[ $TB =~ ^[0-9]+$ ]] || TB=0
+}
+
+gt_branch_word() { # branch index -> BW / BC
+	local i=$1
+	gt_track_ab "${B_TRACK[$i]}"
+	if [[ ${B_HEAD[$i]} == "*" ]]; then
+		BW=current BC=g
+	elif [[ ${B_TRACK[$i]} == "[gone]" ]]; then
+		BW=gone BC=y
+	elif ((TA > 0 && TB > 0)); then
+		BW="+$TA/-$TB" BC=y
+	elif ((TA > 0)); then
+		BW="+$TA" BC=y
+	elif ((TB > 0)); then
+		BW="-$TB" BC=d
+	elif ((B_MERGED[i])); then
+		BW=merged BC=d
+	elif [[ -z ${B_UP[$i]} ]]; then
+		BW=local BC=y
+	else
+		BW=synced BC=g
+	fi
+}
+
+prim_label() { # -> PRIM
+	PRIM=shell
+	case $GITOK in missing) PRIM=retry && return ;; esac
+	if ! sel_gi; then
+		PRIM=refresh
+		((SHEET == 0)) && PRIM="add folder"
+		return
+	fi
+	case $SHEET in
+	0) [[ ${R_ST[$GI]} == unsafe ]] && PRIM=trust ;;
+	1) PRIM=diff ;;
+	2) PRIM=log ;;
+	3) PRIM=show ;;
+	esac
+}
+
+# --- Detail pane --------------------------------------------------------------
+gt_xy_word() { # one status letter -> XW
+	case $1 in
+	M) XW=modified ;;
+	A) XW=added ;;
+	D) XW=deleted ;;
+	R) XW=renamed ;;
+	C) XW=copied ;;
+	T) XW="type changed" ;;
+	U) XW=unmerged ;;
+	\?) XW=untracked ;;
+	*) XW=unchanged ;;
+	esac
+}
+
+det_missing() {
+	det_head "git not found"
+	DL+=("")
+	dl_wrap "$TX" "Repos needs the git command on PATH. Install Git (git-scm.com, brew install git, apt install git), then press r."
+	cta_mark
+	dl_keys "r|retry"
+}
+
+det_empty() {
+	if [[ -n $QUERY ]]; then
+		DL+=("${DI}nothing matches “${QUERY}”${R}")
+		DL+=("")
+		DL+=("${TX}Try another word, or press${R} ${B}Esc${R}")
+		return
+	fi
+	case $SHEET in
+	0)
+		if ((${#ROOT_PATH[@]} == 0)); then
+			DL+=("${DI}no folders to scan yet${R}")
+			DL+=("")
+			dl_wrap "$TX" "Tell Repos where your projects live: add a folder (it is searched ${DEF_DEPTH} levels deep) or clone a repository into one."
+			DL+=("")
+			dl_keys "i|add a folder or clone" "E|edit roots.conf"
+		elif ((LOADED == 0)); then
+			DL+=("${DI}looking for repositories…${R}")
+		else
+			DL+=("${DI}no repositories found${R}")
+			DL+=("")
+			dl_wrap "$TX" "Searched ${#ROOT_PATH[@]} folder(s). Raise the depth or add another folder."
+			local m
+			for m in ${MISSING_ROOTS[@]+"${MISSING_ROOTS[@]}"}; do DL+=("${YE}missing: ${m}${R}"); done
+			DL+=("")
+			dl_keys "i|add a folder" "E|edit roots.conf"
+		fi
+		;;
+	*)
+		if [[ -z $CUR ]]; then
+			DL+=("${DI}no repository picked${R}")
+			DL+=("")
+			local what=changes
+			((SHEET == 2)) && what=branches
+			((SHEET == 3)) && what=stashes
+			dl_wrap "$TX" "Select a repository on 01 REPOS, then come back to see its ${what}."
+		elif ! gt_cur; then
+			DL+=("${DI}${CUR##*/} cannot be read${R}")
+		elif [[ $DCUR != "$CUR" || $DSTATE == pending ]]; then
+			DL+=("${DI}reading ${R_NAME[$CURI]}…${R}")
+		else
+			case $SHEET in
+			1) DL+=("${GR}●${R}${TX} working tree clean${R}") ;;
+			2) DL+=("${DI}no local branches${R}") ;;
+			3) DL+=("${DI}no stashes${R}") ;;
+			esac
+		fi
+		;;
+	esac
+}
+
+det_repo() {
+	local i=$1 code=${R_CODE[$1]} t w
+	det_head "${R_NAME[$i]}"
+	case ${R_ST[$i]} in
+	pending)
+		det_state d "reading…"
+		det_field path "${R_PATH[$i]}"
+		return
+		;;
+	error)
+		det_state r "error"
+		det_field path "${R_PATH[$i]}"
+		dl_wrap "$RE" "${R_ERR[$i]:-git could not read it}"
+		cta_mark
+		dl_keys "v|view" "r|refresh"
+		return
+		;;
+	unsafe)
+		det_state r "unsafe owner"
+		det_field path "${R_PATH[$i]}"
+		dl_wrap "$YE" "Git refuses to read a repository owned by another user until you trust it (safe.directory)."
+		cta_mark
+		dl_cta r "unsafe" "trust it"
+		return
+		;;
+	esac
+	det_state "$code" "${R_WORD[$i]}"
+	det_field path "${R_PATH[$i]}"
+	if ((R_DET[i])); then
+		det_field branch "detached at ${R_OID[$i]}"
+	else
+		det_field branch "${R_BR[$i]:-?}"
+	fi
+	if ((R_GONE[i])); then
+		det_field upstream "${R_UP[$i]} (gone)"
+	elif [[ -n ${R_UP[$i]} ]]; then
+		t="in sync"
+		if ((R_AH[i] > 0 && R_BH[i] > 0)); then
+			t="${R_AH[$i]} ahead, ${R_BH[$i]} behind"
+		elif ((R_AH[i] > 0)); then
+			t="${R_AH[$i]} ahead"
+		elif ((R_BH[i] > 0)); then
+			t="${R_BH[$i]} behind"
+		fi
+		det_field upstream "${R_UP[$i]} · $t"
+	else
+		det_field upstream "none"
+	fi
+	t=""
+	((R_STG[i])) && t+="${R_STG[$i]} staged · "
+	((R_UNS[i])) && t+="${R_UNS[$i]} changed · "
+	((R_UNT[i])) && t+="${R_UNT[$i]} new · "
+	((R_CON[i])) && t+="${R_CON[$i]} conflicts · "
+	t=${t% · }
+	det_field changes "${t:-clean}"
+	((R_STASH[i])) && det_field stashes "${R_STASH[$i]}"
+	if [[ -n ${R_CT[$i]} ]]; then
+		gt_age "${R_CT[$i]}"
+		det_field commit "$AGE ago · ${R_AU[$i]}"
+		det_field "" "${R_SUB[$i]}"
+	else
+		det_field commit "none yet"
+	fi
+	if ((R_NREM[i] > 1)); then
+		det_field remote "${R_URL[$i]} (+$((R_NREM[i] - 1)))"
+	else
+		det_field remote "${R_URL[$i]:-none}"
+	fi
+	[[ -n ${R_DEF[$i]} ]] && det_field default "${R_DEF[$i]}"
+	t="${R_NBR[$i]} local"
+	((R_NGONE[i])) && t+=" · ${R_NGONE[$i]} gone"
+	det_field branches "$t"
+	if [[ $DCUR == "${R_PATH[$i]}" && -n $D_GITKB ]]; then
+		kb_human "$D_GITKB"
+		det_field ".git" "$KBH"
+	fi
+	gt_fetch_word "${R_FETCH[$i]}"
+	((R_NREM[i])) && det_field fetched "$FW"
+	# What needs attention, worst first.
+	[[ -n ${R_OP[$i]} ]] && dl_wrap "$RE" "${R_OP[$i]} in progress — finish or abort it in a shell (Enter)."
+	((R_CON[i])) && dl_wrap "$RE" "${R_CON[$i]} conflicted file(s) — resolve, then t on 02 CHANGES."
+	((R_DET[i])) && dl_wrap "$YE" "Detached HEAD: new commits here belong to no branch."
+	((R_GONE[i])) && dl_wrap "$YE" "The upstream branch was deleted on the remote."
+	((R_NREM[i] == 0)) && [[ -n ${R_OID[$i]} ]] && dl_wrap "$YE" "No remote: nothing here is backed up anywhere."
+	((R_NREM[i] > 0 && R_DET[i] == 0 && R_GONE[i] == 0)) && [[ -z ${R_UP[$i]} && -n ${R_OID[$i]} ]] &&
+		dl_wrap "$YE" "Branch has no upstream: its commits are only local (push -u)."
+	((R_UNT[i] > 200)) && dl_wrap "$YE" "${R_UNT[$i]} untracked entries — a .gitignore may be missing."
+	[[ ${R_FETCH[$i]} == old || ${R_FETCH[$i]} == never ]] && ((R_NREM[i])) && dl_wrap "$DI" "Ahead/behind is from the last fetch — F fetches."
+	cta_mark
+	dl_cta "$code" "${R_WORD[$i]}" "shell here"
+	dl_keys "F|fetch" "P|pull" "v|status+log" "L|graph" "e|editor" "2|changes" "Space|mark"
+}
+
+det_change() {
+	local i=$1 xy=${C_XY[$1]}
+	gt_change_word "$i"
+	det_head "${C_PATH[$i]##*/}"
+	det_state "$CC" "$CW"
+	det_field file "${C_PATH[$i]}"
+	if [[ ${C_KIND[$i]} == \? ]]; then
+		det_field status "untracked (not in git yet)"
+	else
+		gt_xy_word "${xy:0:1}"
+		det_field index "$XW"
+		gt_xy_word "${xy:1:1}"
+		det_field worktree "$XW"
+	fi
+	[[ -n ${C_ORIG[$i]} ]] && det_field from "${C_ORIG[$i]}"
+	if [[ ${C_ADD[$i]} == - ]]; then
+		det_field lines "binary"
+	elif [[ -n ${C_ADD[$i]} ]]; then
+		det_field lines "+${C_ADD[$i]} -${C_DEL[$i]}"
+	fi
+	det_field repo "${R_NAME[$CURI]:-${CUR##*/}}"
+	cta_mark
+	dl_cta "$CC" "$CW" "diff"
+	case ${C_KIND[$i]} in
+	u) dl_keys "e|edit" "t|mark resolved" "v|diff" ;;
+	*)
+		if [[ ${xy:0:1} != . && ${xy:1:1} == . && ${C_KIND[$i]} != \? ]]; then
+			dl_keys "t|unstage" "v|diff" "e|edit" "d|discard"
+		else
+			dl_keys "t|stage" "v|diff" "e|edit" "d|discard"
+		fi
+		;;
+	esac
+}
+
+det_branch() {
+	local i=$1
+	gt_branch_word "$i"
+	det_head "${B_NAME[$i]}"
+	det_state "$BC" "$BW"
+	if [[ -n ${B_UP[$i]} ]]; then
+		det_field upstream "${B_UP[$i]}${B_TRACK[$i]:+ ${B_TRACK[$i]}}"
+	else
+		det_field upstream "none"
+	fi
+	gt_age "${B_CT[$i]}"
+	det_field commit "$AGE ago · ${B_AU[$i]}"
+	det_field "" "${B_SUB[$i]}"
+	det_field tip "${B_OID[$i]}"
+	if [[ -n ${R_DEF[$CURI]:-} ]]; then
+		if ((B_MERGED[i])); then
+			det_field merged "yes, into ${R_DEF[$CURI]}"
+		else
+			det_field merged "no (not in ${R_DEF[$CURI]})"
+		fi
+	fi
+	cta_mark
+	dl_cta "$BC" "$BW" "log"
+	if [[ ${B_HEAD[$i]} == "*" ]]; then
+		dl_keys "v|log" "x|prune gone"
+	else
+		dl_keys "w|switch" "v|log" "d|delete" "x|prune gone"
+	fi
+}
+
+det_stash() {
+	local i=$1 m=${S_MSG[$1]} b=""
+	det_head "${S_REF[$i]}"
+	gt_age "${S_CT[$i]}"
+	det_state d "$AGE old"
+	case $m in
+	"WIP on "*:*) b=${m#WIP on } b=${b%%:*} ;;
+	"On "*:*) b=${m#On } b=${b%%:*} ;;
+	esac
+	[[ -n $b ]] && det_field branch "$b"
+	det_field message ""
+	dl_wrap "$TX" "$m"
+	cta_mark
+	dl_cta d "stash" "show"
+	dl_keys "t|apply / pop" "v|show" "d|drop"
+}
+
+build_details() { # [visible rows]
+	DL=()
+	CTA_AT=-1
+	if [[ $GITOK == missing ]]; then
+		det_missing
+	elif ! sel_gi; then
+		det_empty
+	else
+		case $SHEET in
+		0) det_repo "$GI" ;;
+		1) det_change "$GI" ;;
+		2) det_branch "$GI" ;;
+		3) det_stash "$GI" ;;
+		esac
+	fi
+	det_trim "${1:-0}"
+}
+
+# --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
+sheet_keys() {
+	case $SHEET in
+	0) KK=("F|fetch" "P|pull" "v|view" "L|graph" "e|editor" "i|add" "S|sort" "E|roots") ;;
+	1) KK=("t|stage" "v|diff" "e|edit" "d|discard" "L|graph") ;;
+	2) KK=("w|switch" "v|log" "d|delete" "x|prune gone" "L|graph") ;;
+	3) KK=("t|apply/pop" "v|show" "d|drop" "L|graph") ;;
+	esac
+}
+
+sheet_legend() {
+	case $SHEET in
+	0)
+		ST_C="  ${GR}●${R}${DI} clean  ${R}${YE}●${R}${DI} attention  ${R}${RE}●${R}${DI} blocked${R}"
+		ST_P="  ● clean  ● attention  ● blocked"
+		;;
+	1)
+		ST_C="  ${GR}●${R}${DI} staged  ${R}${YE}●${R}${DI} changed  ${R}${RE}●${R}${DI} conflict${R}"
+		ST_P="  ● staged  ● changed  ● conflict"
+		;;
+	2)
+		ST_C="  ${GR}●${R}${DI} current/synced  ${R}${YE}●${R}${DI} ahead/local/gone  ${R}${DI}○ merged/behind${R}"
+		ST_P="  ● current/synced  ● ahead/local/gone  ○ merged/behind"
+		;;
+	*)
+		ST_C="  ${DI}○ stash · newest first${R}"
+		ST_P="  ○ stash · newest first"
+		;;
+	esac
+}
+
+sheet_counts() {
+	local i a=0 b=0
+	case $SHEET in
+	0)
+		for ((i = 0; i < ${#R_PATH[@]}; i++)); do
+			[[ ${R_WORD[$i]} == dirty ]] && a=$((a + 1))
+			((R_BH[i] > 0)) && b=$((b + 1))
+		done
+		CNP="${COUNT} shown  ·  ${a} dirty  ·  ${b} behind"
+		;;
+	1)
+		for ((i = 0; i < ${#C_XY[@]}; i++)); do
+			[[ ${C_KIND[$i]} != \? && ${C_XY[$i]:0:1} != . ]] && a=$((a + 1))
+		done
+		CNP="${COUNT} files  ·  ${a} staged"
+		;;
+	2)
+		for ((i = 0; i < ${#B_TRACK[@]}; i++)); do [[ ${B_TRACK[$i]} == "[gone]" ]] && a=$((a + 1)); done
+		CNP="${COUNT} branches  ·  ${a} gone"
+		;;
+	*) CNP="${COUNT} stashes" ;;
+	esac
+}
+
+header_right2() { # cols -> H2 / H2P
+	local i n=0
+	case $GITOK in
+	missing)
+		H2P="git not found"
+		H2="${RE}${H2P}${R}"
+		return
+		;;
+	esac
+	if ((SHEET == 0)); then
+		for ((i = 0; i < ${#R_CODE[@]}; i++)); do [[ ${R_CODE[$i]} == [ry] ]] && n=$((n + 1)); done
+		H2P="${#R_PATH[@]} repos  ·  ${n} need attention"
+		H2="${DI}${#R_PATH[@]} repos  ·  ${R}"
+		if ((n)); then H2+="${YE}${n} need attention${R}"; else H2+="${GR}all clean${R}" H2P="${#R_PATH[@]} repos  ·  all clean"; fi
+	elif ((CURI >= 0)) && [[ -n $CUR ]]; then
+		H2P="${R_NAME[$CURI]}  ·  ${R_BR[$CURI]:-detached}"
+		((${#H2P} > $1 / 2)) && H2P="${H2P:0:$(($1 / 2 - 1))}…"
+		H2="${A}${H2P}${R}"
+	else
+		H2P="no repository picked"
+		H2="${DI}${H2P}${R}"
+	fi
+}
+
+empty_msg() {
+	if [[ -n $QUERY ]]; then
+		EMSG="nothing matches “${QUERY}” — Esc clears"
+	elif [[ $GITOK == missing ]]; then
+		EMSG="git not found — install it, then press r"
+	elif ((SHEET == 0)); then
+		if ((${#ROOT_PATH[@]} == 0)); then EMSG="no folders yet — i adds one"; else EMSG="no repositories found"; fi
+	elif [[ -z $CUR ]]; then
+		EMSG="pick a repository on 01 REPOS"
+	elif [[ $DCUR != "$CUR" || $DSTATE == pending ]]; then
+		EMSG="reading…"
+	else
+		EMSG="nothing here"
+	fi
+}
+
+cmd_label() { # cmd... -> SHOWN, as the user would type it
+	local w
+	SHOWN=""
+	for w in "$@"; do
+		case $w in
+		*[[:space:]\"\'\$\>\<\|\;\&\*\?]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*) SHOWN+="$w " ;;
+		esac
+	done
+	SHOWN=${SHOWN% }
+}
+
+render() { sheet_render; }
+
+draw_help() {
+	local -a leave
+	if ((HOSTED)); then
+		leave=("${B}q${R} / ${B}b${R}          back to the toolbox list"
+			"${B}Q${R} / ${B}Ctrl-C${R}     quit the toolbox")
+	else
+		leave=("${B}q${R}              quit")
+	fi
+	BOX=(
+		""
+		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}4${R})"
+		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
+		"${B}/${R}              search  ${DI}·${R}  ${B}r${R} rescan  ${DI}·${R}  ${B}S${R} sort"
+		""
+		"${A}repos${R}          ${B}Enter${R} shell ${DI}·${R} ${B}F${R} fetch ${DI}·${R} ${B}P${R} pull --ff-only"
+		"               ${B}Space${R} mark ${DI}·${R} ${B}a${R} all ${DI}(F / P act on marks)${R}"
+		"               ${B}v${R} status + log ${DI}·${R} ${B}L${R} graph ${DI}·${R} ${B}e${R} editor"
+		"               ${B}i${R} add a folder / clone ${DI}·${R} ${B}E${R} roots.conf"
+		"${A}changes${R}        ${B}t${R} stage/unstage ${DI}·${R} ${B}v${R} diff ${DI}·${R} ${B}d${R} discard"
+		"${A}branches${R}       ${B}w${R} switch ${DI}·${R} ${B}d${R} delete ${DI}·${R} ${B}x${R} prune gone"
+		"${A}stashes${R}        ${B}t${R} apply / pop ${DI}·${R} ${B}v${R} show ${DI}·${R} ${B}d${R} drop"
+		"${A}safety${R}         scans never lock or fetch; pulls are fast-forward only"
+		""
+		"${B}s${R}              settings ${DI}·${R} ${B}?${R} toggle this help"
+		"${leave[@]}"
+		""
+	)
+	help_box
+}
+
+# --- Marks (01 REPOS only): F and P act on every marked repo ----------------
+item_key() { # sheet index -> IK
+	IK=""
+	(($1 == 0)) && IK=${R_PATH[$2]:-}
+	IK=${IK// /%20} # marks are space-separated
+}
+
+marked_list() { # -> MG, R_* indices of marked repos; 1 when none
+	MG=()
+	[[ $MARKS == " " ]] && return 1
+	local i
+	for ((i = 0; i < ${#R_PATH[@]}; i++)); do
+		item_key 0 "$i"
+		[[ -n $IK && $MARKS == *" $IK "* ]] && MG+=("$i")
+	done
+	((${#MG[@]} > 0))
+}
+
+toggle_mark() { # Space
+	((SHEET == 0)) || {
+		not_here Space "marking works on 01 REPOS"
+		return
+	}
+	sel_gi || return
+	item_key 0 "$GI"
+	if [[ $MARKS == *" $IK "* ]]; then MARKS=${MARKS/ $IK / }; else MARKS+="$IK "; fi
+	move_sel 1
+	build_list
+}
+
+mark_all() { # a : every shown repo, or none when all are marked
+	((SHEET == 0)) || {
+		not_here a "marking works on 01 REPOS"
+		return
+	}
+	local k all=1
+	for ((k = 0; k < COUNT; k++)); do
+		item_key 0 "${F_IDX[$k]}"
+		[[ $MARKS == *" $IK "* ]] || {
+			all=0
+			break
+		}
+	done
+	if ((all)); then
+		MARKS=" "
+	else
+		for ((k = 0; k < COUNT; k++)); do
+			item_key 0 "${F_IDX[$k]}"
+			[[ $MARKS == *" $IK "* ]] || MARKS+="$IK "
+		done
+	fi
+	build_list
+}
+
+# --- Actions ----------------------------------------------------------------
+RET_MODE=probe # what term_close's rescan does: probe (ACT_PATHS) | all | none
+
+on_return() {
+	local m=$RET_MODE
+	RET_MODE=probe
+	case $m in
+	none) return 0 ;;
+	all) start_scan ;;
+	*) after_change ${ACT_PATHS[@]+"${ACT_PATHS[@]}"} ;;
+	esac
+}
+
+need_git() {
+	[[ $GITOK == ok ]] && return 0
+	toast "git not found — install it, then press r" "$RE"
+	return 1
+}
+
+gt_targets() { # -> TG, R_* indices to act on: the marks, else the selected / picked repo
+	TG=()
+	if ((SHEET == 0)) && marked_list; then
+		TG=("${MG[@]}")
+		return 0
+	fi
+	if ((SHEET == 0)); then
+		sel_gi || return 1
+		TG=("$GI")
+		return 0
+	fi
+	gt_cur || {
+		toast "pick a readable repository on 01 REPOS first" "$YE"
+		return 1
+	}
+	TG=("$CURI")
+}
+
+gt_net_one() { # repo tmpbase : NET_OP (fetch | pull) without prompts -> $t.rc
+	local r=$1 t=$2 cfg rc
+	export GIT_TERMINAL_PROMPT=0
+	if [[ -z ${GIT_SSH_COMMAND:-} && -z ${GIT_SSH:-} ]]; then
+		# Never let ssh ask for a passphrase in the background: it would
+		# read from the TUI's terminal.
+		cfg=$(git -C "$r" config core.sshCommand 2>/dev/null)
+		export GIT_SSH_COMMAND="${cfg:-ssh} -o BatchMode=yes"
+	fi
+	if [[ $NET_OP == pull ]]; then
+		LC_ALL=C git -C "$r" pull --ff-only --quiet 2>&1
+	else
+		LC_ALL=C git -C "$r" fetch --all --prune --quiet 2>&1
+	fi
+	rc=$?
+	printf '%s\n' "$rc" >"$t.rc"
+}
+
+gt_net_many() { # fetch|pull repo... : side by side; a summary line last
+	NET_OP=$1
+	shift
+	local i n=$# bad=0 first="" line last rc
+	gt_tmpdir || return 1
+	gt_par_run "$TMPD" gt_net_one "$@"
+	local -a ps=("$@")
+	for ((i = 0; i < n; i++)); do
+		rc=1
+		[[ -r $TMPD/$i.rc ]] && read -r rc <"$TMPD/$i.rc"
+		[[ $rc == 0 ]] && continue
+		bad=$((bad + 1))
+		last=""
+		while IFS= read -r line || [[ -n $line ]]; do
+			line=${line%$'\r'}
+			[[ -n $line ]] && last=${line#fatal: }
+		done <"$TMPD/$i.out"
+		printf '%s: %s\n' "${ps[$i]##*/}" "${last:-failed}"
+		[[ -z $first ]] && first="${ps[$i]##*/}: ${last:-failed}"
+	done
+	rm -rf -- "$TMPD" 2>/dev/null
+	if ((bad)); then
+		if ((n == 1)); then
+			printf '%s\n' "$first"
+		else
+			printf '%s of %s failed — %s\n' "$bad" "$n" "$first"
+		fi
+		return 1
+	fi
+	return 0
+}
+
+do_fetch() { # F
+	need_git || return
+	action_busy && return
+	gt_targets || return
+	local i skip=0
+	local -a ps=()
+	for i in "${TG[@]}"; do
+		if [[ ${R_ST[$i]} == ok ]] && ((R_NREM[i] > 0)); then ps+=("${R_PATH[$i]}"); else skip=$((skip + 1)); fi
+	done
+	if ((${#ps[@]} == 0)); then
+		toast "nothing to fetch — no remote (or not readable)" "$YE"
+		return
+	fi
+	ACT_PATHS=("${ps[@]}")
+	local ok="fetched ${ps[0]##*/}"
+	((${#ps[@]} > 1)) && ok="fetched ${#ps[@]} repositories"
+	((skip)) && ok+=" · skipped $skip without a remote"
+	quick "fetching ${#ps[@]}…" "$ok" gt_net_many fetch "${ps[@]}"
+	MARKS=" "
+	build_list
+}
+
+gt_pull_block() { # index -> PB, why a fast-forward pull is refused ("" = allowed)
+	local i=$1
+	PB=""
+	if [[ ${R_ST[$i]} != ok ]]; then
+		PB="not readable"
+	elif ((R_CON[i])) || [[ -n ${R_OP[$i]} ]]; then
+		PB="${R_OP[$i]:-conflicts} in progress"
+	elif ((R_DET[i])); then
+		PB="detached HEAD"
+	elif ((R_STG[i] + R_UNS[i] > 0)); then
+		PB="uncommitted changes"
+	elif [[ -z ${R_UP[$i]} ]]; then
+		PB="no upstream"
+	elif ((R_GONE[i])); then
+		PB="upstream is gone"
+	elif ((R_AH[i] > 0 && R_BH[i] > 0)); then
+		PB="diverged — merge or rebase it in a shell"
+	fi
+}
+
+do_pull() { # P : fast-forward only, never on a dirty tree
+	need_git || return
+	action_busy && return
+	gt_targets || return
+	local i skip=0 why=""
+	local -a ps=()
+	for i in "${TG[@]}"; do
+		gt_pull_block "$i"
+		if [[ -z $PB ]]; then
+			ps+=("${R_PATH[$i]}")
+		else
+			skip=$((skip + 1))
+			[[ -z $why ]] && why="${R_NAME[$i]}: $PB"
+		fi
+	done
+	if ((${#ps[@]} == 0)); then
+		toast "not pulled — $why" "$YE"
+		return
+	fi
+	ACT_PATHS=("${ps[@]}")
+	local ok="pulled ${ps[0]##*/} (fast-forward)"
+	((${#ps[@]} > 1)) && ok="pulled ${#ps[@]} repositories"
+	((skip)) && ok+=" · skipped $skip ($why)"
+	quick "pulling ${#ps[@]}…" "$ok" gt_net_many pull "${ps[@]}"
+	MARKS=" "
+	build_list
+}
+
+do_shell() { # Enter on 01 : a shell in the repo
+	local p=${R_PATH[$1]} sh=${SHELL:-bash}
+	command -v "$sh" >/dev/null 2>&1 || sh=bash
+	ACT_PATHS=("$p")
+	term_open "Shell — ${R_NAME[$1]}"
+	printf '  %s%s · type exit to return to Repos%s\n\n' "$DI" "$p" "$R"
+	(cd -- "$p" && "$sh" -i)
+	printf '\n'
+	term_close
+}
+
+do_trust() { # Enter on an unsafe repo : git config --global --add safe.directory
+	local p=${R_PATH[$1]} sp
+	sp=$p
+	gt_win && command -v cygpath >/dev/null 2>&1 && sp=$(cygpath -m "$p")
+	ACT_PATHS=("$p")
+	term_open "Trust — ${R_NAME[$1]}"
+	printf '  Git will not read a repository owned by another user (CVE-2022-24765)\n'
+	printf '  until you list it in safe.directory. Only trust folders you know.\n\n'
+	if ! confirm_yes "  Trust $sp? [y/N] "; then
+		term_close "not trusted"
+		return
+	fi
+	if run_shown git config --global --add safe.directory "$sp"; then
+		term_close "${R_NAME[$1]} trusted" "$GR"
+	else
+		term_close "could not change the git config" "$RE"
+	fi
+}
+
+gt_view_repo() { # repo : status and recent history (for the pager)
+	git -C "$1" -c color.ui=always status 2>&1
+	printf '\n'
+	git -C "$1" log --color=always --oneline --graph --decorate -40 2>&1
+}
+
+gt_view_file() { # repo path kind : the file's diff against HEAD (or its text)
+	if [[ $3 == \? ]]; then
+		if [[ -d $1/$2 ]]; then
+			ls -la -- "$1/$2"
+		else
+			git -C "$1" diff --color=always --no-index -- /dev/null "$2" 2>&1
+		fi
+	elif git -C "$1" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+		git -C "$1" diff --color=always HEAD -- "$2" 2>&1
+	else
+		git -C "$1" diff --color=always --cached -- "$2" 2>&1
+	fi
+}
+
+gt_base() { # -> BASE, the default branch the picked repo compares against
+	BASE=""
+	local def=${R_DEF[$CURI]:-}
+	[[ -n $def ]] || return 1
+	gt_gitdir "$CUR" || return 1
+	gt_remotes "$GC"
+	if [[ -n $RM_NAME ]] && gt_has_ref "$GC" "refs/remotes/$RM_NAME/$def"; then
+		BASE="$RM_NAME/$def"
+	elif gt_has_ref "$GC" "refs/heads/$def"; then
+		BASE=$def
+	fi
+	[[ -n $BASE ]]
+}
+
+do_view() { # v / Enter on 02-04
+	need_git || return
+	action_busy && return
+	sel_gi || return
+	RET_MODE=none
+	case $SHEET in
+	0)
+		[[ ${R_ST[$GI]} == ok ]] || {
+			toast "${R_NAME[$GI]}: ${R_ERR[$GI]:-not readable}" "$YE"
+			return
+		}
+		term_open "Status and log — ${R_NAME[$GI]}"
+		page gt_view_repo "${R_PATH[$GI]}"
+		;;
+	1)
+		term_open "Diff — ${C_PATH[$GI]}"
+		page gt_view_file "$CUR" "${C_PATH[$GI]}" "${C_KIND[$GI]}"
+		;;
+	2)
+		term_open "Log — ${B_NAME[$GI]}"
+		if gt_base && [[ ${B_NAME[$GI]} != "${R_DEF[$CURI]}" ]]; then
+			printf '  %scommits on %s that are not in %s:%s\n\n' "$DI" "${B_NAME[$GI]}" "$BASE" "$R"
+			page git -C "$CUR" log --color=always --oneline --graph --decorate -60 "$BASE..${B_NAME[$GI]}" --
+		else
+			page git -C "$CUR" log --color=always --oneline --graph --decorate -60 "${B_NAME[$GI]}" --
+		fi
+		;;
+	3)
+		term_open "Stash — ${S_REF[$GI]}"
+		page git -C "$CUR" stash show -p --stat --color=always "${S_REF[$GI]}"
+		;;
+	esac
+	term_close
+}
+
+do_log() { # L : the whole graph
+	need_git || return
+	action_busy && return
+	local p
+	if ((SHEET == 0)); then
+		sel_gi || return
+		[[ ${R_ST[$GI]} == ok ]] || return
+		p=${R_PATH[$GI]}
+	else
+		gt_cur || return
+		p=$CUR
+	fi
+	RET_MODE=none
+	term_open "Graph — ${p##*/}"
+	page git -C "$p" log --color=always --graph --oneline --decorate --all -150
+	term_close
+}
+
+do_edit() { # e : the repo in VS Code / $EDITOR, or one changed file
+	need_git || return
+	action_busy && return
+	sel_gi || return
+	if ((SHEET == 1)); then
+		local f="$CUR/${C_PATH[$GI]}"
+		[[ -d $f ]] && {
+			toast "${C_PATH[$GI]} is a folder" "$YE"
+			return
+		}
+		ACT_PATHS=("$CUR")
+		term_open "Edit — ${C_PATH[$GI]}"
+		edit_file "$f"
+		term_close
+		return
+	fi
+	local p
+	if ((SHEET == 0)); then p=${R_PATH[$GI]}; else p=$CUR; fi
+	[[ -n $p ]] || return
+	if command -v code >/dev/null 2>&1; then
+		code "$p" >/dev/null 2>&1 &
+		toast "opened ${p##*/} in VS Code" "$GR"
+		return
+	fi
+	pick_editor
+	RET_MODE=probe
+	ACT_PATHS=("$p")
+	term_open "Editor — ${p##*/}"
+	# The editor may carry flags ("subl -w"), so it is split on spaces.
+	# shellcheck disable=SC2086
+	(cd -- "$p" && $ED .)
+	term_close
+}
+
+do_toggle() { # t : stage / unstage a file, apply / pop a stash
+	need_git || return
+	action_busy && return
+	case $SHEET in
+	1) gt_stage ;;
+	3) gt_stash_apply ;;
+	*) not_here t "stage/unstage on 02 CHANGES, apply/pop on 04 STASHES" ;;
+	esac
+}
+
+gt_stage() {
+	sel_gi || return
+	local f=${C_PATH[$GI]} xy=${C_XY[$GI]} k=${C_KIND[$GI]}
+	ACT_PATHS=("$CUR")
+	if [[ $k == u ]]; then
+		quick "marking ${f##*/} resolved…" "${f##*/} marked resolved" git -C "$CUR" add -- "$f"
+	elif [[ $k != \? && ${xy:0:1} != . && ${xy:1:1} == . ]]; then
+		if [[ -z ${R_OID[$CURI]} ]]; then
+			quick "unstaging…" "${f##*/} unstaged" git -C "$CUR" rm -q --cached -- "$f"
+		elif [[ -n ${C_ORIG[$GI]} ]]; then # a rename: both sides
+			quick "unstaging…" "${f##*/} unstaged" git -C "$CUR" reset -q -- "$f" "${C_ORIG[$GI]}"
+		else
+			quick "unstaging…" "${f##*/} unstaged" git -C "$CUR" reset -q -- "$f"
+		fi
+	else
+		quick "staging…" "${f##*/} staged" git -C "$CUR" add -A -- "$f"
+	fi
+}
+
+gt_stash_apply() {
+	sel_gi || return
+	local ref=${S_REF[$GI]} a
+	if ((R_CON[CURI])) || [[ -n ${R_OP[$CURI]} ]]; then
+		toast "finish the ${R_OP[$CURI]:-conflict resolution} first" "$YE"
+		return
+	fi
+	ACT_PATHS=("$CUR")
+	term_open "Stash — $ref"
+	printf '  %s%s%s\n\n' "$DI" "${S_MSG[$GI]}" "$R"
+	ask a "  (a)pply and keep it, (p)op it, or Enter to cancel: "
+	case $a in
+	[aA]*) run_shown git -C "$CUR" stash apply "$ref" ;;
+	[pP]*) run_shown git -C "$CUR" stash pop "$ref" ;;
+	*)
+		term_close "cancelled"
+		return
+		;;
+	esac
+	if ((RC == 0)); then term_close "$ref applied" "$GR"; else term_close "stash did not apply cleanly — see 02 CHANGES" "$YE"; fi
+}
+
+do_remove() { # d : discard a file, delete a branch, drop a stash
+	need_git || return
+	action_busy && return
+	case $SHEET in
+	1) gt_discard ;;
+	2) gt_branch_delete ;;
+	3) gt_stash_drop ;;
+	*) not_here d "discard / delete / drop work on sheets 02-04" ;;
+	esac
+}
+
+gt_discard() {
+	sel_gi || return
+	local f=${C_PATH[$GI]} xy=${C_XY[$GI]} k=${C_KIND[$GI]} a
+	case $k in
+	u)
+		toast "${f##*/} is in conflict — resolve it (e) instead" "$YE"
+		return
+		;;
+	2)
+		toast "${f##*/} was renamed — undo that in a shell (Enter on 01)" "$YE"
+		return
+		;;
+	esac
+	ACT_PATHS=("$CUR")
+	term_open "Discard — $f"
+	if [[ $k == \? ]]; then
+		printf '  %s is untracked: git has no copy of it. Deleting it is final.\n\n' "$f"
+		if [[ $f == */ || -d $CUR/$f ]]; then
+			ls -la -- "$CUR/$f" 2>/dev/null | head -n 12
+			printf '\n'
+			ask a "  Type the folder name (${f%/}) to delete it: "
+			if [[ $a != "${f%/}" ]]; then
+				term_close "not deleted"
+				return
+			fi
+		elif ! confirm_yes "  Delete $f? [y/N] "; then
+			term_close "not deleted"
+			return
+		fi
+		run_shown rm -rf -- "$CUR/${f%/}"
+		if ((RC == 0)); then term_close "${f##*/} deleted" "$GR"; else term_close "could not delete $f" "$RE"; fi
+		return
+	fi
+	if [[ ${xy:0:1} == A ]]; then
+		printf '  %s is new in the index: it is unstaged, the file itself is kept.\n\n' "$f"
+		confirm_yes "  Unstage $f? [y/N] " || {
+			term_close "nothing changed"
+			return
+		}
+		run_shown git -C "$CUR" rm -q --cached -- "$f"
+		if ((RC == 0)); then term_close "${f##*/} unstaged" "$GR"; else term_close "could not unstage $f" "$RE"; fi
+		return
+	fi
+	git -C "$CUR" --no-pager diff --stat HEAD -- "$f" 2>/dev/null
+	printf '\n  %sThe staged and unstaged changes to this file are lost for good.%s\n\n' "$YE" "$R"
+	confirm_yes "  Discard every change to $f? [y/N] " || {
+		term_close "nothing discarded"
+		return
+	}
+	run_shown git -C "$CUR" checkout HEAD -- "$f"
+	if ((RC == 0)); then term_close "${f##*/} restored to HEAD" "$GR"; else term_close "could not restore $f" "$RE"; fi
+}
+
+gt_branch_delete() {
+	sel_gi || return
+	local b=${B_NAME[$GI]} a
+	if [[ ${B_HEAD[$GI]} == "*" ]]; then
+		toast "$b is checked out — switch to another branch first (w)" "$YE"
+		return
+	fi
+	if [[ $b == "${R_DEF[$CURI]:-}" ]]; then
+		toast "$b is the default branch — not deleted here" "$YE"
+		return
+	fi
+	ACT_PATHS=("$CUR")
+	term_open "Delete branch — $b"
+	gt_age "${B_CT[$GI]}"
+	printf '  last commit %s ago: %s\n' "$AGE" "${B_SUB[$GI]}"
+	printf '  upstream   %s\n\n' "${B_UP[$GI]:-none}${B_TRACK[$GI]:+ ${B_TRACK[$GI]}}"
+	if ((B_MERGED[GI])); then
+		printf '  %sMerged into %s: nothing is lost.%s\n\n' "$GR" "${R_DEF[$CURI]}" "$R"
+		confirm_yes "  Delete $b? [y/N] " || {
+			term_close "not deleted"
+			return
+		}
+		run_shown git -C "$CUR" branch -d -- "$b"
+	else
+		printf '  %sNot merged into %s. Its unmerged commits survive only in the reflog.%s\n\n' "$YE" "${R_DEF[$CURI]:-the default branch}" "$R"
+		ask a "  Type the branch name ($b) to force-delete it: "
+		if [[ $a != "$b" ]]; then
+			term_close "not deleted"
+			return
+		fi
+		run_shown git -C "$CUR" branch -D -- "$b"
+	fi
+	if ((RC == 0)); then term_close "branch $b deleted" "$GR"; else term_close "could not delete $b" "$RE"; fi
+}
+
+gt_stash_drop() {
+	sel_gi || return
+	local ref=${S_REF[$GI]}
+	ACT_PATHS=("$CUR")
+	term_open "Drop stash — $ref"
+	printf '  %s\n\n' "${S_MSG[$GI]}"
+	git -C "$CUR" --no-pager stash show --stat "$ref" 2>/dev/null
+	printf '\n'
+	confirm_yes "  Drop $ref? It can only be recovered by its hash. [y/N] " || {
+		term_close "kept"
+		return
+	}
+	run_shown git -C "$CUR" stash drop "$ref"
+	if ((RC == 0)); then term_close "$ref dropped" "$GR"; else term_close "could not drop $ref" "$RE"; fi
+}
+
+do_switch() { # w : check out another local branch
+	need_git || return
+	action_busy && return
+	((SHEET == 2)) || {
+		not_here w "switch works on 03 BRANCHES"
+		return
+	}
+	sel_gi || return
+	local b=${B_NAME[$GI]}
+	if [[ -n ${R_OP[$CURI]} ]] || ((R_CON[CURI])); then
+		toast "finish the ${R_OP[$CURI]:-conflict resolution} first" "$YE"
+		return
+	fi
+	if [[ ${B_HEAD[$GI]} == "*" ]]; then
+		toast "$b is already checked out" "$MU"
+		return
+	fi
+	ACT_PATHS=("$CUR")
+	term_open "Switch — $b"
+	((R_STG[CURI] + R_UNS[CURI] > 0)) &&
+		printf '  %sUncommitted changes come along; git stops if they would be overwritten.%s\n\n' "$YE" "$R"
+	run_shown git -C "$CUR" checkout "$b" --
+	if ((RC == 0)); then term_close "on $b" "$GR"; else term_close "could not switch to $b" "$RE"; fi
+}
+
+do_prune() { # x : delete local branches whose upstream is gone
+	need_git || return
+	action_busy && return
+	((SHEET == 2)) || {
+		not_here x "prune gone branches works on 03 BRANCHES"
+		return
+	}
+	local i a
+	local -a gone=() failed=()
+	for ((i = 0; i < ${#B_NAME[@]}; i++)); do
+		[[ ${B_TRACK[$i]} == "[gone]" && ${B_HEAD[$i]} != "*" ]] && gone+=("${B_NAME[$i]}")
+	done
+	if ((${#gone[@]} == 0)); then
+		toast "no branches with a gone upstream (F fetches first)" "$MU"
+		return
+	fi
+	ACT_PATHS=("$CUR")
+	term_open "Prune gone branches — ${CUR##*/}"
+	printf '  Their upstream was deleted on the remote:\n\n'
+	for a in "${gone[@]}"; do printf '    %s\n' "$a"; done
+	printf '\n'
+	confirm_yes "  Delete these ${#gone[@]} branch(es) (merged ones only)? [y/N] " || {
+		term_close "nothing pruned"
+		return
+	}
+	for a in "${gone[@]}"; do
+		run_shown git -C "$CUR" branch -d -- "$a" || failed+=("$a")
+	done
+	if ((${#failed[@]})); then
+		printf '\n  %sNot merged, kept: %s%s\n' "$YE" "${failed[*]}" "$R"
+		ask a "  Type force to delete them anyway: "
+		if [[ $a == force ]]; then
+			for a in "${failed[@]}"; do run_shown git -C "$CUR" branch -D -- "$a"; done
+			failed=()
+		fi
+	fi
+	if ((${#failed[@]})); then
+		term_close "pruned $((${#gone[@]} - ${#failed[@]})), kept ${#failed[@]} unmerged" "$YE"
+	else
+		term_close "pruned ${#gone[@]} branch(es)" "$GR"
+	fi
+}
+
+gt_abs() { # var path : ~ expanded, Windows backslashes converted, made absolute
+	local _p=$2
+	[[ $_p == "~" ]] && _p=$HOME
+	[[ $_p == "~/"* ]] && _p="$HOME/${_p#\~/}"
+	if gt_win && [[ $_p == *\\* ]] && command -v cygpath >/dev/null 2>&1; then
+		_p=$(cygpath -u "$_p")
+	fi
+	[[ $_p == /* || $_p == [A-Za-z]:[\\/]* ]] || _p="$PWD/$_p"
+	[[ $_p == / ]] || _p=${_p%/}
+	printf -v "$1" '%s' "$_p"
+}
+
+gt_under() { # dir root : 0 when dir is root or inside it (any spelling of root)
+	local d=$1
+	while [[ -n $d ]]; do
+		[[ $d -ef $2 ]] && return 0
+		[[ $d == */* ]] || return 1
+		d=${d%/*}
+	done
+	return 1
+}
+
+gt_is_url() { # text -> 0 when it looks like something git can clone
+	case $1 in
+	[A-Za-z]:[\\/]*) return 1 ;; # C:\ or C:/ is a Windows path
+	*://* | git@*:* | *@*:*) return 0 ;;
+	esac
+	return 1
+}
+
+gt_roots_header() { # make roots.conf with its schema comment when missing
+	[[ -e $ROOTS_FILE ]] && return 0
+	printf '%s\n' "# Repos — folders searched for git repositories, one per line:" \
+		"#   path|depth     (depth = folder levels searched, default ${DEF_DEPTH})" \
+		"# ~ means your home folder. Lines starting with # are ignored." >"$ROOTS_FILE"
+}
+
+gt_add_root() { # path depth : append to roots.conf (0 when added)
+	local i
+	gt_roots_load
+	for ((i = 0; i < ${#ROOT_PATH[@]}; i++)); do
+		if [[ ${ROOT_PATH[$i]} == "$1" || ${ROOT_PATH[$i]} -ef $1 ]]; then
+			printf '  %s%s is already listed.%s\n' "$YE" "$1" "$R"
+			return 1
+		fi
+	done
+	gt_roots_header || return 1
+	printf '%s|%s\n' "$1" "$2" >>"$ROOTS_FILE" || return 1
+	printf '  %s✔ added to %s%s\n' "$GR" "$ROOTS_FILE" "$R"
+}
+
+do_add() { # i : add a folder to scan, or clone a URL into one
+	need_git || return
+	action_busy && return
+	local v d dest name folder a i
+	RET_MODE=all
+	term_open "Add a folder or clone a repository"
+	printf '  %sA folder is searched for repositories; a URL is cloned. Empty cancels.%s\n\n' "$DI" "$R"
+	ask v "  folder or URL: "
+	v=${v#[\"\']}
+	v=${v%[\"\']}
+	if [[ -z $v ]]; then
+		RET_MODE=none
+		term_close "cancelled"
+		return
+	fi
+	if gt_is_url "$v"; then
+		gt_mask "$v"
+		name=${v%/}
+		name=${name##*/}
+		name=${name##*:}
+		name=${name%.git}
+		gt_roots_load
+		if ((${#ROOT_PATH[@]})); then
+			printf '\n  Clone into:\n'
+			for ((i = 0; i < ${#ROOT_PATH[@]}; i++)); do printf '    %s) %s\n' "$((i + 1))" "${ROOT_PATH[$i]}"; done
+			ask folder "  number or another folder " 1
+			[[ $folder =~ ^[0-9]+$ ]] && ((folder >= 1 && folder <= ${#ROOT_PATH[@]})) && folder=${ROOT_PATH[$((folder - 1))]}
+		else
+			ask folder "  clone into folder " "$HOME/src"
+		fi
+		gt_abs folder "$folder"
+		ask name "  folder name " "$name"
+		if [[ -z $name || $name == */* || $name == .* ]]; then
+			term_close "clone cancelled — bad name" "$YE"
+			return
+		fi
+		dest="${folder%/}/$name"
+		if [[ -e $dest ]]; then
+			printf '\n  %s%s already exists.%s\n' "$YE" "$dest" "$R"
+			term_close "$name exists" "$YE"
+			return
+		fi
+		mkdir -p -- "$folder" 2>/dev/null
+		printf '\n'
+		if ! run_shown git clone -- "$v" "$dest"; then
+			term_close "clone failed — $MURL" "$RE"
+			return
+		fi
+		local inside=0
+		gt_roots_load
+		for ((i = 0; i < ${#ROOT_PATH[@]}; i++)); do
+			gt_under "$folder" "${ROOT_PATH[$i]}" && inside=1
+		done
+		if ((!inside)); then
+			ask a "  Add ${folder%/} to the scanned folders? [Y/n] "
+			[[ $a == [nN]* ]] || gt_add_root "${folder%/}" "$DEF_DEPTH"
+		fi
+		term_close "cloned $name" "$GR"
+		return
+	fi
+	gt_abs v "$v"
+	if [[ ! -d $v ]]; then
+		printf '\n  %s%s is not a folder.%s\n' "$YE" "$v" "$R"
+		RET_MODE=none
+		term_close "not a folder" "$YE"
+		return
+	fi
+	ask d "  search depth " "$DEF_DEPTH"
+	[[ $d =~ ^[0-9]+$ ]] || d=$DEF_DEPTH
+	if gt_add_root "$v" "$d"; then
+		term_close "added ${v##*/}" "$GR"
+	else
+		RET_MODE=none
+		term_close "not added" "$YE"
+	fi
+}
+
+do_roots() { # E : roots.conf in the editor
+	action_busy && return
+	gt_roots_header
+	RET_MODE=all
+	term_open "Edit — roots.conf"
+	edit_file "$ROOTS_FILE"
+	term_close "roots.conf saved"
+}
+
+do_sort() { # S : state -> name -> recent
+	case $SORT in
+	state) SORT=name ;;
+	name) SORT=recent ;;
+	*) SORT=state ;;
+	esac
+	gt_derive
+	build_list
+	case $SORT in
+	state) toast "sorted: needs attention first" "$MU" ;;
+	name) toast "sorted by name" "$MU" ;;
+	*) toast "sorted by last commit" "$MU" ;;
+	esac
+}
+
+activate() { # Enter / o / a second click
+	if [[ $GITOK != ok ]]; then
+		start_scan
+		return
+	fi
+	if ! sel_gi; then
+		if ((SHEET == 0)); then do_add; else start_scan "refreshed"; fi
+		return
+	fi
+	case $SHEET in
+	0)
+		case ${R_ST[$GI]} in
+		unsafe) do_trust "$GI" ;;
+		ok) action_busy || do_shell "$GI" ;;
+		pending) toast "still reading ${R_NAME[$GI]}…" "$MU" ;;
+		*) toast "${R_NAME[$GI]}: ${R_ERR[$GI]:-not readable}" "$YE" ;;
+		esac
+		;;
+	*) do_view ;;
+	esac
+}
+
+gt_need_detail() { # sheets 02-04 show the picked repo: read it when needed
+	((SHEET > 0)) || return 0
+	[[ -n $CUR ]] || return 0
+	[[ $DCUR == "$CUR" && -n $DSTATE ]] && return 0
+	if bg_busy && [[ $JOB != detail ]]; then return 0; fi
+	gt_cur || return 0
+	start_detail
+}
+
+handle_ev() {
+	EV="${1:-$EV}"
+	# The repo selected on 01 is the one sheets 02-04 show.
+	if ((SHEET == 0)) && sel_gi; then
+		CUR=${R_PATH[$GI]}
+		CURI=$GI
+	fi
+	local rc=0
+	sheet_ev || rc=$?
+	((rc == 1)) && return 1
+	if ((rc == 2)); then
+		case "$EV" in
+		KEY:F) do_fetch ;;
+		KEY:P) do_pull ;;
+		KEY:t) do_toggle ;;
+		KEY:w) do_switch ;;
+		KEY:d) do_remove ;;
+		KEY:x) do_prune ;;
+		KEY:v) do_view ;;
+		KEY:L) do_log ;;
+		KEY:e) do_edit ;;
+		KEY:S) do_sort ;;
+		KEY:i) do_add ;;
+		KEY:E) do_roots ;;
+		"KEY: ") toggle_mark ;;
+		KEY:a) mark_all ;;
+		KEY:r)
+			action_busy || {
+				toast "" ""
+				DSTATE=""
+				start_scan "refreshed"
+			}
+			;;
+		esac
+	fi
+	gt_need_detail
+	return 0
+}
+
+# --- Non-interactive table (works without lib/tui.sh) ----------------------------
+print_plain() {
+	local i k nm ch t
+	printf '\n  %s %s\n' "REPOS" "$TOOLBOX_VERSION"
+	if ! command -v git >/dev/null 2>&1; then
+		printf '  git not found\n\n'
+		return 1
+	fi
+	gt_roots_load
+	if ((${#ROOT_PATH[@]} == 0)); then
+		printf '  No folders to scan. Add one per line to %s\n' "$ROOTS_FILE"
+		printf '  ("path|depth", e.g. ~/src|3), or press i in the interactive UI.\n\n'
+		return 0
+	fi
+	SORT=name
+	find_apply < <(gt_find_job)
+	((${#R_PATH[@]})) && scan_apply < <(gt_scan_job "${R_PATH[@]}")
+	printf '  %s repositories under %s folder(s)\n' "${#R_PATH[@]}" "${#ROOT_PATH[@]}"
+	for nm in ${MISSING_ROOTS[@]+"${MISSING_ROOTS[@]}"}; do printf '  missing folder: %s\n' "$nm"; done
+	printf '\n  %-32s %-10s %-7s %-20s %-5s %-14s\n' NAME STATE SYNC BRANCH LAST CHANGES
+	for k in ${ORD[@]+"${ORD[@]}"}; do
+		nm=${R_NAME[$k]}
+		((${#nm} > 32)) && nm="~${nm:$((${#nm} - 31))}"
+		t=${R_BR[$k]:--}
+		((R_DET[k])) && t="(${R_OID[$k]})"
+		((${#t} > 20)) && t="${t:0:19}~"
+		ch="-"
+		if [[ ${R_ST[$k]} == ok ]]; then
+			ch="${R_STG[$k]}s ${R_UNS[$k]}m ${R_UNT[$k]}n"
+			((R_CON[k])) && ch+=" ${R_CON[$k]}c"
+		fi
+		gt_age "${R_CT[$k]}"
+		printf '  %-32s %-10s %-7s %-20s %-5s %-14s\n' "$nm" "${R_WORD[$k]}" "${R_SYNC[$k]:--}" "$t" "$AGE" "$ch"
+		[[ -n ${R_ERR[$k]} ]] && printf '  %-32s %s\n' "" "${R_ERR[$k]}"
+	done
+	printf '\n  %s\n\n' "Run ./cli.sh git in a terminal for the interactive UI."
+	return 0
+}
+
+usage() {
+	sed -n '5,20p' "$SELF" | sed 's/^# \{0,1\}//'
+}
+
+# --- Main -------------------------------------------------------------------
+main() {
+	if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
+		printf 'git: missing shared UI library: %s\n' "$TUI_LIB" >&2
+		printf 'git: the TUI needs the toolbox root (lib/tui.sh two levels up).\n' >&2
+		printf 'git: ./cli.sh git --list still works without it.\n' >&2
+		exit 1
+	fi
+	TUI_TITLE="REPOS"
+	TUI_DWG="GIT-015"
+	shopt -s checkwinsize 2>/dev/null
+	load_settings
+	detect_colors
+	make_blanks
+	refresh_size
+	detect_os
+	gt_roots_load
+
+	init_term
+	refresh_size
+	trap 'bg_cleanup; restore_term' EXIT
+	trap on_signal INT TERM HUP
+	printf '\e[2J\e[H'
+	build_list
+	start_scan
+
+	sheet_loop
+
+	bg_cleanup
+	leave_term
+	((HOSTED)) || printf '\n  %sBye.%s\n\n' "$A" "$R"
+	exit "$EXIT_RC"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+	case "${1:-}" in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	-l | --list)
+		print_plain
+		exit $?
+		;;
+	esac
+	if [[ ! -t 0 || ! -t 1 ]]; then
+		print_plain
+		exit $?
+	fi
+	main
+fi

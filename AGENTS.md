@@ -13,7 +13,7 @@ status, design notes and verification log) and
 [tools/docker/PLAN.md](tools/docker/PLAN.md),
 [tools/nginx/PLAN.md](tools/nginx/PLAN.md), [tools/ssl/PLAN.md](tools/ssl/PLAN.md) and
 [tools/ssh/PLAN.md](tools/ssh/PLAN.md) (the same for the docker, nginx, ssl
-and ssh tools; the queued tools have their plans in their own folders).
+and ssh tools; every other tool keeps its plan at `tools/<name>/PLAN.md`).
 
 ---
 
@@ -27,7 +27,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   metadata, entry script, config and data. Dropping the folder in is the only
   installation step; the one thing tools share is the TUI runtime in
   `lib/tui.sh`.
-- Eleven tools exist today: `agents` (the Agent Launcher TUI), which installs,
+- Eighteen tools exist today: `agents` (the Agent Launcher TUI), which installs,
   opens and manages CLI coding agents; `docker` (the Docker Manager TUI),
   which manages containers, images, volumes, networks, compose projects and
   disk usage through the `docker` CLI; `nginx` (the Nginx Manager TUI), which
@@ -42,10 +42,22 @@ A dependency-free Bash **toolbox** for terminal utilities.
   Manager TUI), which edits the hosts file losslessly with groups, profiles,
   backups and a DNS-cache flush; `disk` (the Disk Manager TUI), which
   shows volumes, folders by size, caches, large files and duplicates and
-  cleans up safely; and `cron` (the Cron Manager TUI), which manages the
+  cleans up safely; `cron` (the Cron Manager TUI), which manages the
   crontab, system cron, systemd timers, launchd agents and Task Scheduler
-  with a pure-bash cron evaluator. docker, nginx, ssl, ssh, services, ports,
-  hosts, disk and cron are "sheet tools" built on the sheet layer in
+  with a pure-bash cron evaluator; and `firewall` (the Firewall Manager
+  TUI), which drives ufw, firewalld, nftables, iptables and the macOS and
+  Windows firewalls with presets, an exposure check, a lockout guard and a
+  timed rollback; `proc` (the Process Manager TUI), with live CPU/memory,
+  a process tree, signals, priorities and guarded kills; `net` (the Network
+  Toolkit TUI), with interfaces, a DNS console, watched ping/TCP/HTTP checks
+  and trace route; `env` (the Dev Environment TUI), with runtimes, version
+  managers, PATH analysis and profile variables; `git` (the Repos TUI),
+  with every repository under configured folders, fetch and fast-forward
+  pull; `backup` (the Backup Manager TUI), with folder and database backup
+  jobs, schedules, verify and restore; `db` (the Database Manager TUI), with
+  Postgres, MySQL/MariaDB, Redis and SQLite; and `users` (the Users Manager
+  TUI), with accounts, groups, sudo, `authorized_keys` and logins behind
+  lockout guards. Every tool except agents is a "sheet tool" built on the sheet layer in
   `lib/tui.sh` (DESIGN.md §5). `lib/ports.sh` (the socket-table parser),
   `lib/net.sh` (DNS flush, resolver check, Windows elevation) and
   `lib/sched.sh` (tagged crontab lines / Task Scheduler tasks) are shared
@@ -271,9 +283,58 @@ cli/
         ├── run.sh          the TUI (sources ../../lib/tui.sh); cron evaluator inside
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
-    └── firewall/ proc/ net/ env/ git/ backup/ db/
-        users/              queued tools: PLAN.md only (no tool.conf yet, so
-                            the dispatcher does not list them)
+    └── firewall/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/ports.sh, lib/net.sh)
+        ├── presets.conf    your presets (name|description|rules); git-ignored
+        ├── backups/        rule backups per backend; git-ignored
+        ├── state/          undo-timer snapshots, scripts, tokens, log; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
+    └── users/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, ../../lib/net.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
+    └── proc/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh and lib/ports.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
+    └── net/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/ports.sh)
+        ├── watch.conf      watched checks; created on first add, git-ignored
+        ├── net.conf        auto interval, public IP, resolvers; git-ignored
+        ├── state.conf      check results/history, DNS lookups; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
+    └── env/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── runtimes.conf   runtime catalog (6 |-separated fields; built-in fallback)
+        ├── backups/        profile backups before each write; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
+    └── git/
+        ├── tool.conf       module metadata (name=Repos)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── roots.conf      folders to scan, "path|depth"; created by i, git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
+    └── backup/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh); --run / --verify runner
+        ├── jobs.conf       backup jobs; created on first save, git-ignored
+        ├── state/          logs, last-run records, locks, verify results; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
+    └── db/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── connections.conf saved connections, no passwords; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
 ```
 
 ---
@@ -1326,6 +1387,695 @@ Windows. Frames: 5,377, 0 failures. Not verified: launchd (macOS), systemd
 user timers (no user manager in the container), elevated Windows changes of
 other accounts' tasks, and a real TTY.
 
+## 5k. The `firewall` tool
+
+Entry: `tools/firewall/run.sh` (`./cli.sh firewall`, or directly). Drawing
+number `FWL-011`. Flags: `--list`/`-l` (status, rules, exposure, presets;
+works from a lone folder, the exposure table needs `lib/ports.sh` and is
+skipped there), `--help`/`-h` (header lines 5–20). No TTY → `--list`. Env:
+`FW_BACKEND` (force one), `FW_ROLLBACK` (undo-timer seconds, 10–900,
+default 60), `FW_PRESETS`, `FW_BACKUPS`, `FW_STATE` (files next to the
+script by default), `FW_ALF` (the macOS socketfilterfw path, for tests),
+`FW_SSHD_CONFIG`, `FW_SYSTEMD_DIR`.
+
+**Backends** (`scan_job`, one batch in the background): Linux picks
+firewalld when it is running, else ufw when installed, else nft, else
+iptables (`X` cycles through every one present). macOS: the application
+firewall (`socketfilterfw`: global state, stealth, block-all, logging,
+per-app allow/block) and pf read-only. Windows: `netsh advfirewall` (all
+profiles + the active one, `show rule name=all verbose` — one call, ~1 s for
+650 rules). Rules are read as root: root, `sudo -n` when it works without a
+password, else `S` (`sudo -v` in the open terminal, then `sudo -n`);
+without it the scan reports "needs root" (`NEED_ROOT`) and edits are
+refused. ufw rules come from `ufw show added` (works while inactive, keeps
+the user's order, one spec for v4 and v6) and are deleted by that spec,
+never by number. nft: `nft -a list ruleset`, every base chain with its hook
+and policy (`H|` lines), handles as ids, a catch-all drop/reject detected
+(new rules are `insert … position <handle>` above it); new input rules go to
+the first input chain (inet preferred), and the first rule on an empty
+ruleset creates `inet filter input`. iptables: `-S` for v4 and v6, rules
+numbered per chain (`-D CHAIN N`), adds go to both families when the source
+is "any", above a catch-all (`-I`). firewalld: `--list-all` per active and
+default zone; services map to ports through a small table; changes are
+`--permanent` + `--reload`, a source or a deny becomes a rich rule; zone
+targets are the policy. Windows rules carry their program and service; a
+rule with no program, protocol or port is an app-package (or per-user)
+rule whose scope netsh does not show, so it never counts for a listener;
+rules outside the active profile do not count either.
+
+**One evaluator** (`fw_eval proto port src`, fork-free) answers "would a new
+connection get in": first match then policy (ufw, iptables), every input
+base chain of a matching family must accept (nft), block wins (Windows,
+firewalld rich rules approximated), block-all (macOS). Interface and
+connection-state rules never match a new packet from outside. The exposure
+sheet evaluates each listener (`lib/ports.sh`) as its own program (Windows
+program/service rules), shadowed rules are flagged ("never reached: an
+earlier rule decides first"), and the lockout guard evaluates the pending
+change through overrides: `EVO_ON` (on/off), `EVO_POL` (policy), `EVO_SKIP`
+(a deleted rule), `EVO_DENY` + `EVO_POS` (a deny being added, at the
+position it will land).
+
+**Changes are plans.** Each action fills `PLAN` (one argv per command,
+`\x1f`-joined, mode `R` as root / `W` a Windows program / `U` the user),
+previews it with `cmd_label` (sudo shown when it applies), confirms, then
+runs it with `run_shown`. No `eval`. "any" protocol with ports becomes a TCP
+and a UDP rule. Windows edits use `set rule … new …`; elsewhere an edit is
+delete + add, previewed together.
+
+**Lockout guard and timed rollback.** `guard` compares "SSH reachable now"
+with "after the change" for the session in `SSH_CONNECTION` (Windows: as
+`sshd.exe`); a change that would cut it needs the port typed back. Turning
+the firewall on offers to add an allow for the SSH port first. Risky changes
+— on/off, policies, profile/zone targets, deny/reject adds, deletes of
+allow rules, edits, restores, and every change made over SSH — arm a
+rollback first: a backend-native snapshot (`tar` of `/etc/ufw` or
+`/etc/firewalld`, `nft list ruleset` with `flush ruleset`, `iptables-save`
+v4+v6, `netsh advfirewall export`, ALF global state), checked to be
+non-empty, then `nohup sh state/rollback-<stamp>.sh` started as root; it
+sleeps `FW_ROLLBACK`+5 s and restores unless its own
+`rollback-<stamp>.token` is gone (one script and token per change, so an
+older timer never runs a newer script). The keep prompt is `read -t`; "y"
+removes the token, "n" / no answer / EOF restores at once, and a killed
+session leaves the timer to do it. The status sheet shows an armed timer
+(Enter keeps, `U` undoes now). nft and iptables can save the live rules for
+boot (`/etc/nftables.conf` with a `.bak`; `netfilter-persistent save` or
+`/etc/iptables/rules.v4`/`.v6`). Service on/off needs a running systemd
+(`/run/systemd/system`), else it is refused with a reason.
+
+Verified (2026-12-02): frames 11,808 (ufw full sweep, a 608-rule Windows
+fixture, nft, iptables, firewalld, macOS, small Windows, SSH-session
+variants, pending/none), 0 failures. Live in throwaway containers with
+`NET_ADMIN`: ufw 0.36 on Debian 12 38/38 (add allow / deny range with the
+undo kept / declined, enable refused over SSH without an allow, enable with
+"allow 22 first", delete-22 refused, **timer fired after the session was
+killed and restored the policy**, backup/restore, preset, exposure
+blocked → allowed, edit, logging, custom presets, disable, delete while
+inactive, `--list` as root and "needs root" as a plain user); nftables
+1.1.6 + iptables 1.8 (nf_tables) on Alpine 36/36 (first rule creates the
+table, sets and sources, insert above the catch-all, policy drop over SSH,
+delete-22 refused / allowed with the port typed then undone, harmless deny
+below the 22 accept passes, timer restore, delete by handle,
+backup/restore, save for boot, edit, exposure, preset; iptables v4+v6,
+multiport above DROP, guard on a deny with policy accept, `-D` by number,
+policies, save/restore, persist, no-off-switch); firewalld (Fedora, dbus +
+firewalld by hand) 21/21 (ports, rich rules with a source and a drop,
+remove service / rich rule, zone target, guard, log-denied, timer restore,
+backup/restore, preset, exposure blocked/idle, no-systemd refusal); a
+NOPASSWD sudo user 9/9 (rules read through `sudo -n`, commands shown with
+`sudo`, the root timer started through sudo restored the policy, the user
+deletes a root-made backup). Windows (Git Bash): the real firewall read only
+and not elevated (653 rules, changes refused with a toast) and every change
+command against a recording `netsh.exe` stub. Not verified: a real macOS
+(ALF and pf by fixtures only), an elevated Windows shell changing the real
+firewall (never done here by design), firewalld under systemd (`systemctl`
+on/off), and a real TTY.
+
+Limitations: Windows filters also have user/package scopes netsh does not
+show (those rules are treated as scoped); firewalld evaluation approximates
+rich-rule priorities; nft/iptables editing targets the input/output chains
+only (forward and custom chains are read-only, `v` shows them); macOS pf is
+read-only; the Windows undo timer is a detached Git Bash process (closing
+the console may end it — the in-process prompt still undoes on "n" or no
+answer).
+
+## 5l. The `proc` tool
+
+Entry: `tools/proc/run.sh` (`./cli.sh proc`, or directly). Drawing number
+`PRC-012`. Flags: `--list`/`-l` (system summary, top 25 by CPU, top 10 apps
+by memory; two samples 1 s apart so CPU is current; exit 1 when no process
+table can be read), `--help`/`-h` (header lines 5–20). No TTY → `--list`.
+Env: `PROC_BACKEND` (`linux`, `bsd`, `win`, `winlite`) forces a backend,
+`PROC_REFRESH` (`0`, `2`, `5`, `10`; default 5, 10 on Windows).
+
+**Sheets** (`1`–`4`): top, tree, apps, system. Marks (`Space`, `a`, `Esc`)
+on top and apps; on the tree `Space` folds and `a` unfolds all.
+
+**Data path.** One background `scan_job` per refresh, in two awk stages and
+one `sort`:
+
+- *Stage 1 (per backend)* prints raw `R|pid|ppid|user|cputime_cs|pct10|rss|
+  elapsed|state|nice|threads|kernel|name|args` records plus `Y|…` (cores,
+  memory, swap, load, uptime, `/proc/stat` CPU counters) and `N|now` (a
+  centisecond clock). Linux: `ps -ww -eo pid,user:32,args` (busybox: `ps -o
+  pid,user,args`) for user and args, everything else from one
+  `cat /proc/[0-9]*/stat` (comm is everything between the first `(` and the
+  last `)`); `CLK_TCK`/`PAGESIZE` cached in the state dir. macOS: `ps -axo
+  …,ucomm=` + `ps -axww -o pid=,args=`, `sysctl` and `vm_stat`; `%cpu` is
+  used as is (`pct10 ≥ 0`). Windows: one `powershell.exe -Command -` with
+  the script on stdin (`Win32_Process`: parent, kernel+user time, working
+  set, session, threads, base priority, creation; `Win32_OperatingSystem`);
+  the user is `$USERNAME` for the PowerShell's own session, `SYSTEM` for
+  session 0. `winlite` (no PowerShell): `tasklist /FO CSV` only (no parent,
+  no CPU).
+- *Stage 2 (`PR_AWK_MAIN`)* turns CPU time into CPU % against the previous
+  snapshot (`$STATE_DIR/prev`: `pid cputime`, the clock and the
+  `/proc/stat` totals; first sight of a pid = its lifetime average), groups
+  apps by name and emits fixed-width sort keys `K|c|m|p|n|t|ac|am|an|ak`,
+  so one `LC_ALL=C sort` orders every view; the parent never sorts.
+- *Extras on a full scan* (the first, `r`, and every 30 s): ports per pid
+  via `lib/ports.sh` (`pt_collect`; skipped from a lone copy), Linux
+  systemd unit / container id from one `grep -H '' /proc/[0-9]*/cgroup`
+  (container names from `docker ps` with a 5 s watchdog), Windows services
+  from `tasklist /SVC`.
+
+`scan_apply` is fork-free: arrays `X_*` (per index), `A_*` (apps), the order
+strings, `_PX_<pid>` (pid → index), `_PC_<pid>` (children, pid order),
+`_H_<pid>`/`_HN_<pid>` sparkline history (30 samples; dead pids are
+unset), and the tree (`T_ORD`/`T_PFX`/`T_NF`, recursive walk with a visited
+set — Windows reuses pids, so a stale parent link can form a loop; leftover
+rows become roots). The first scan is followed by a quick one after 1 s
+(real CPU numbers); then `sheet_idle` rescans every `AUTO` seconds.
+
+**Actions.** Every target list goes through `pr_guard`: refused — pid 0/1
+(2 on Linux, 4 on Windows), kernel threads, this toolbox and its children
+(from the table: `$$`, Windows: `/proc/$$/winpid`); typed pid (or count) —
+ancestors of the toolbox (shell, terminal, SSH session) and the `CRITICAL`
+names. `pr_send` groups pids into one `kill -s SIG` for the user's own and
+one `sudo kill` for other users' (no sudo → printed, not sent); Windows
+uses one `taskkill` (`/F`, `/T`). `K`: TERM, wait 3 s (`/proc` reads, no
+fork; one `tasklist` per round on Windows), KILL the survivors only after a
+second yes. `T`: the subtree children first. `t` is a background `quick`
+action when nothing needs root or a typed pid. `N`: `renice V -p …`, the
+absolute form that means the same on util-linux, busybox and BSD; lowering
+it, or another user's process, goes through sudo. Windows `N` sets the
+priority class through PowerShell (`Idle` … `High`, never `RealTime`).
+
+Verified (2026-12-03): live in `alpine` (busybox, `--init --cap-add
+SYS_NICE`) 36/36 and `debian:12-slim` + procps 37/37 as root (parser, CPU
+delta of a busy loop, K with TERM, TERM ignored → KILL, signal menu
+STOP/CONT, `t` quick pause/resume, renice up/down/out of range, tree kill,
+follow, fold, marks bulk kill, apps kill, guards: pid 1, the toolbox, a
+session ancestor needing the pid, a process named `sshd` needing the pid,
+mine filter, sort cycle), a non-root user with NOPASSWD sudo 5/5 (own nice
+without sudo, lowering via `sudo renice`, root's process via `sudo kill`);
+Windows 11 Git Bash 10/10 on processes the test started (`taskkill` then
+`/F`, `taskkill /T` tree, priority class, guard, `t` refused); macOS parser
+on a recorded-format fixture; event driving 37/37; frames 5,820 (4,644
+synthetic Linux + 588 on a captured Windows table + 588 on the macOS
+fixture), 0 failures. Not verified: a real Mac, a real TTY (mouse, `less`,
+the sparkline glyphs in a real font).
+
+## 5m. The `net` tool
+
+Entry: `tools/net/run.sh` (`./cli.sh net`, or directly). Drawing number
+`NET-013`. Flags: `--list`/`-l` (interfaces, routes, resolvers, Wi-Fi,
+proxy, then every unpaused watched check — it runs them — and the last DNS
+lookups; exit 1 when the interfaces cannot be read), `--help`/`-h` (header
+lines 5–20). No TTY → `--list`. Env: `NET_WATCH`, `NET_CONF`, `NET_STATE`
+(file overrides, used by every test), `NET_TIMEOUT` (default 5 s),
+`NET_IP4_URL` / `NET_IP6_URL` (public-IP services, default ipify),
+`NET_OS` + `NET_FIXTURES` (replay captured command output: tests only),
+`NET_DNS_TOOL=nslookup` (skip dig).
+
+**Sheets** (`1`–`5`): interfaces, dns, checks, path, info (10 fixed rows).
+
+**Privacy.** Offline by default (AGENTS.md "private"): nothing contacts
+another host until the user asks (a lookup, a check, a trace, `P`). `A`
+(auto-checks every 30/60/300 s) and the public-IP "always" answer are the
+only things that run on their own; both are in `net.conf`, both show in the
+header (`auto 60s · public ip`, amber) and INFO row 10 turns both off.
+
+**Data path — one background job at a time** (`JOB` = scan | check | dns |
+trace | hops | public; others are refused with a toast). `scan_job` runs the
+OS's commands in parallel into a private temp dir, then pure-bash parsers
+print `|` lines: Windows `ipconfig /all` (blocks per adapter, dot-leader
+keys, continuation lines for DNS/gateways/IPv6), `netsh interface ipv4 show
+subinterfaces` (MTU, bytes in/out, loopback), `netstat -rn` (IPv4 and the
+wrapped IPv6 table), `arp -a`, `netsh wlan show interfaces`, `netsh winhttp
+show proxy`; Linux `ip addr`/`ip route`/`ip -6 route`/`ip neigh` (iproute2
+and busybox) or `ifconfig -a` + `netstat -rn`/`route -n`, `/etc/resolv.conf`
+(+ `resolvectl dns` behind the 127.0.0.53 stub), `nmcli`/`iw` for Wi-Fi,
+`/sys/class/net` counters; macOS `ifconfig -a` (hex netmasks),
+`netstat -rn -f inet|inet6`, `arp -an`, `scutil --dns`, `networksetup`
+(Wi-Fi device and SSID). Every command goes through `nk_cap`, which replays
+`$NET_FIXTURES/<name>` instead when set — that is how the parsers and the
+frame sweep are tested for all three systems on one host.
+
+**DNS.** `nk_dns name type server` uses `dig +noall +answer +comments
++stats` when present (status from the header, TTL, query time, server),
+else `nslookup -type= -timeout= -retry=1` (retried without the flags for
+old busybox), parsed for Windows, BIND and busybox formats; else `getent`
+(A/AAAA). Answers are `TYPE data` joined by `^`. Status: ok, nodata, nx,
+fail, timeout. An IPv4 PTR through nslookup asks the `in-addr.arpa` name
+(busybox takes the address literally). A type the local nslookup does not
+know (CAA on Windows) is a failure with that reason — Windows otherwise
+falls back to an address lookup, which must never be shown as the answer.
+For A/AAAA from the system resolver the job also calls `nt_resolve`
+(`lib/net.sh`, hosts file included) and the row turns amber `override` when
+it disagrees. `m` asks every resolver in `net.conf` plus the system one in
+parallel (`Q_CMP`, `server#status#answers#ms` joined by `~`).
+
+**Checks.** `watch.conf` schema in the comment above `load_watch` (and the
+header written into a new file); invalid lines and a second line with the
+same `kind:target` are skipped and counted (`WATCH_BAD`). `check_job` runs
+every target at once; HTTP uses `curl -w` timings (cumulative times turned
+into DNS/connect/TLS/TTFB), `-D` headers for the redirect chain and status
+text, `grep -F` for `contains`, and `openssl s_client | x509 -enddate` (6 s
+watchdog) plus the pure-bash days-from-civil for the certificate. Native
+`curl.exe` cannot open `/tmp/...`, so the job `cd`s into its temp dir and
+passes bare file names (same rule as the ssl tool's openssl). TCP uses
+`pt_tcp_probe` (`lib/ports.sh`); ping parses Linux, busybox, macOS and
+Windows summaries and counts only real replies (Windows counts
+"unreachable" answers as received). Results: ok / warn (slow, loss,
+certificate within `cert` days) / fail; history keeps `hist` (30) samples
+(fail = -1) for the sparkline and min/avg/max/failure rate; a check that
+goes down or comes back raises a toast even from an auto run.
+
+**Trace.** `trace_job` starts `tracert -d -w 1000 -h 30` (Windows),
+`traceroute -n -q 1 -w 2 -m 30` or `tracepath -n -m 30` as a plain
+background command (so `$!` is the tracer and `t` can kill it — through a
+function it would survive in a subshell), writes its pid to a file, and
+re-reads its output file every 0.5 s, printing `P|hop|ip|ms` as hops
+arrive; `job_collect` reads `$BG_OUT.part` on every tick, so the PATH sheet
+fills in live. `R` pings every answering hop 5 times in parallel (loss,
+avg, a per-hop sparkline across runs). A 3-minute cap ends a stuck trace.
+
+**Actions.** Interactive or root steps (`D` flush, `p` ping, `w` whois, `v`
+raw output, forms) leave the TUI through `term_open`/`term_close`; the
+flush uses `nt_flush_plan` (`lib/net.sh`), `as_root` on Unix and refuses on
+Windows unless `nt_is_admin` (with the "Run as administrator" hint).
+`y` copies with `clip.exe`, `pbcopy`, `wl-copy`, `xclip`/`xsel`, else OSC 52.
+
+Verified (2026-12-03): Windows 11 Git Bash read-only (ipconfig, netsh,
+nslookup incl. NXDOMAIN, MX/TXT/NS via 1.1.1.1, CAA refused correctly,
+4-resolver compare, tracert + hop probe to 127.0.0.1, HTTP/TCP/ping checks
+against a local `python -m http.server`: status, timings, body text, 404,
+refused, expect=closed, history, state reload, down transition) 36/36;
+Linux containers on a private docker network — alpine with dig, curl,
+iproute2, iputils, traceroute (27/27: scan, A/NX/MX/TXT/SOA/CAA/PTR, HTTP
+redirect chain 301 → 302 → 200, follow=0 expect 301, 404, slow warn, TCP,
+ping, DNS check, trace + hop probe, trace stop, `--list`) and busybox-only
+alpine (23/23, HTTP checks report "curl is not installed"); event driving
+with stubs 38/38 + 2; 8,145 frames (Windows fixtures 7,545, Linux and
+macOS 300 each), 0 failures. Not verified: a real macOS host (parsers tested on
+captured-format fixtures), `nmcli`/`iw` Wi-Fi on real hardware, the
+systemd-resolved flush, an elevated Windows flush, and a real TTY.
+
+## 5n. The `env` tool
+
+Entry: `tools/env/run.sh` (`./cli.sh env`, or directly). Drawing number
+`ENV-014`. Flags: `--list`/`-l` (plain tables of all five sheets),
+`--help`/`-h` (header lines 5–20). No TTY → `--list`. Env: `ENV_PROFILE`
+(the profile file to manage; default `~/.zshrc` for zsh, else `~/.bashrc`),
+`ENV_PROJECT` (project folder for pins; default `$PWD`), `ENV_TMO` (version
+probe watchdog, default 12 s), `ENV_CATALOG` (the catalog file).
+
+**Catalog (`runtimes.conf`)** — `id | name | binaries | version args |
+managers | install`, `|`-separated; `install` is `key=value` words
+(`winget= brew= brewcask= apt= dnf= apk=`). Comments/blank lines skipped,
+CR stripped; a missing or empty file falls back to the built-in
+`EV_BUILTIN` copy (same list), like the agents catalog.
+
+**Sheets** (`1`–`5`): runtimes, versions, path, vars, doctor.
+
+**Scan (one background job).** PATH is split once and every folder is
+indexed with one glob (`ev_index`, a readdir — `stat` per file is slow on
+Windows); copies are looked up in that index. Every copy of a runtime
+binary is probed in parallel (`exec <bin> <version args>`, at most 3 per
+runtime) under one `ENV_TMO` watchdog; versions of plain binaries are cached
+in `${TMPDIR}/cli-toolbox-env.<user>.cache` until the binary is newer than
+the cache (`-nt`, no fork); copies a version manager owns (shims, nvm links,
+rustup proxies) are always asked again. Version managers list what they
+hold in the same parallel batch (`fnm list`, `pyenv versions`, `rustup
+toolchain list`, `uv python list --only-installed --python-preference
+only-managed`, `conda env list`; nvm, nvm-windows, sdkman and rvm are read
+from their folders). Windows `reg query` (user env + system PATH) runs in
+the batch too. The shadow map (names an earlier PATH entry already
+provides; on Windows by `.exe/.cmd/.bat/.com`, case-insensitive) is one
+`awk`. macOS `/usr/bin` stubs (git, python3, java without a JDK) are never
+run — they open an install dialog. Owners come from the path
+(`ev_owner`: nvm, fnm, volta, pyenv(-win), uv, conda, goenv, sdkman, jenv,
+rbenv, rvm, rustup, brew, scoop, winget, choco, store, system).
+
+**Doctor** (`derive`, fork-free): broken copies (no version within the
+timeout), Store aliases ahead of a real copy, a manager's copy hidden by
+another (`shadow`), managers installed but not set up (fix: add their init
+lines to the block) or set up but inactive in this shell, project pins not
+installed (fix: install through the manager), missing/duplicate/empty PATH
+entries (fix: dedupe), `*_HOME/*_ROOT/*_DIR/GOPATH` pointing at a missing
+folder, and `~/.bash_profile` not reading `~/.bashrc` (fix: a marked block
+there).
+
+**Writes.** Only the marked block in the managed profile
+(`# >>> cli-toolbox env >>>` … `# <<< cli-toolbox env <<<`), regenerated
+from parsed state (`block_read` ↔ `block_text` must stay in step): vars
+(`export N="v"`, `"`/`\`/backtick escaped, `$` live), `# init: <mgr>` …
+`# end init` sections, one `export PATH="a:b:$PATH"` front line, and
+`# dedupe PATH` + a POSIX snippet (checked with `dash -n`; drops repeats and
+empty entries, keeps order). Unknown lines inside the block are kept. The
+block is replaced where it stands (new: appended after one blank line);
+removing it entirely also drops that blank line, so add + remove is
+byte-identical. Every write: diff (`diff -u`), `confirm_yes`, backup to
+`tools/env/backups/<file>.<ts>` (newest 10), then `cat > file` (owner and
+mode kept). User lines are never edited — removing one comments it out
+(`# (disabled by toolbox env) …`) after the same diff. PATH moves: block
+entries move within the block, Windows user-registry entries within the
+user PATH (`reg add … /t <original type>`, then `setx` on a throwaway name
++ `reg delete` to broadcast the change); anything else can only be put
+first through the block. Windows variables: block or user registry
+(`reg add`/`reg delete`, type kept). Version actions go through the
+manager in the open terminal (`mgr_cmd`); nvm, sdkman and rvm are shell
+functions, called via `bash -c '. <init>; <fn> "$@"'` (`ev_sh_mgr`).
+
+Verified (2026-12-03): scratch-HOME action suite 65/65 on Windows Git Bash
+(fake managers and fake `reg`/`setx` record their arguments), Debian
+container with apt's `rbenv` 19/19 (fix → init section, interactive shell
+gets the shims, `rbenv global`, `.ruby-version`, version in use, dedupe
+snippet under `dash`), frame sweep 4,848 frames / 0 failures, `--list` on
+Windows, from a lone copy (built-in catalog) and in the container. Not verified: macOS (`/bin/bash` 3.2, BSD `ls`/`sed`, the stub
+guard), zsh profiles, real nvm/pyenv/sdkman/rustup installs (network
+installers were not run), an elevated Windows shell, a real TTY.
+
+## 5o. The `git` tool (Repos)
+
+Entry: `tools/git/run.sh` (`./cli.sh git`, or directly). Drawing number
+`GIT-015`, display name **Repos**. Flags: `--list`/`-l` (plain table of every
+repository; works from a lone copy of the folder, no library needed),
+`--help`/`-h` (header lines 5–20). No TTY → `--list`. Env:
+`GIT_TOOL_ROOTS` (the roots file), `GIT_TOOL_DEPTH` (default 3),
+`GIT_TOOL_JOBS` (probes side by side, default 8).
+
+**Invariant 11 and this tool.** Invariant 11 binds agents, not the user:
+Repos runs mutating git commands (fetch, pull, stage, discard, branch
+delete, switch, stash apply/pop/drop, clone, `safe.directory`) only when the
+user presses the key and confirms. Agents test those paths only on scratch
+repositories they created, with `GIT_CONFIG_GLOBAL` pointing at a scratch
+file — never on this checkout.
+
+**Roots.** `roots.conf` (git-ignored): one `path|depth` per line, `#`
+comments, `~` expanded, CR stripped; missing folders are listed, not fatal.
+Discovery is one `find -maxdepth depth+1 … -name .git -print -prune` per
+root (so worktrees and submodules, whose `.git` is a file, are found),
+pruning `node_modules`, `vendor`, `.venv`/`venv`, `.tox`, `.cache`,
+`bower_components`, `Library`, `AppData`, the recycle bin and `.Trash`,
+sorted with `LC_ALL=C sort` and de-duplicated across overlapping roots.
+
+**Data path — two git processes per repository.** Forks cost ~1 s each on
+the Windows host, so a probe runs exactly `git status --porcelain=v2
+--branch` and one `for-each-ref refs/heads` (side by side), and reads the
+rest from the git dir in bash: `.git` files (`gitdir:`) and `commondir` for
+worktrees, the remote URL and count from `config`, the default branch from
+`refs/remotes/<remote>/HEAD` (else `main`/`master`/`trunk`/`develop`, loose
+or packed), the stash count from `logs/refs/stash`, an operation in
+progress from `rebase-merge`/`rebase-apply`/`MERGE_HEAD`/
+`CHERRY_PICK_HEAD`/`REVERT_HEAD`/`BISECT_LOG`. A detached HEAD costs one
+extra `git log -1`. Probes run `GIT_TOOL_JOBS` at a time (a pid queue;
+bash 3.2 has no `wait -n`). "Fetched" is bucketed (hour / day / week /
+month / older / never) by four `find FETCH_HEAD… -mmin -N` calls for all
+repositories at once — never one `date -r` per repository. Scans export
+`GIT_OPTIONAL_LOCKS=0` and use `LC_ALL=C` (English messages to parse).
+`dubious ownership` → state `unsafe`. Discovery (job `find`) and probing
+(job `scan`) are separate background jobs, so rows appear (`…`) before they
+are probed; after an action only the repositories it touched are probed
+again and merged in (`scan_apply` matches by path), and known rows keep
+their data across a rediscovery.
+
+**Sheets 02–04** show the repository that was selected on 01 (`CUR`). The
+detail job runs `status --porcelain=v2`, `diff --numstat` (worktree and
+`--cached`, `--no-renames`), `for-each-ref` (with `%(HEAD)` and
+`upstream:track`), `branch --merged <remote>/<default>`, `stash list` (only
+when a stash exists) and `du -sk` of the git dir, side by side. It starts
+when one of those sheets opens and the data belongs to another repository.
+
+**Guards.** `P` (pull) is `--ff-only` and refused on staged/unstaged
+changes, conflicts, an operation in progress, a detached HEAD, no
+upstream, or a gone upstream (marks: those are skipped and counted).
+Fetch/pull run in the background with `GIT_TERMINAL_PROMPT=0` and, unless
+`GIT_SSH_COMMAND`/`GIT_SSH` is set, `GIT_SSH_COMMAND="<core.sshCommand or
+ssh> -o BatchMode=yes` — a passphrase prompt would otherwise read the TUI's
+terminal. Branch delete refuses the checked-out and the default branch;
+`-d` for merged branches, `-D` only after the branch name is typed. Prune
+gone (`x`) deletes with `-d`, then offers `-D` for the unmerged ones after
+the word `force`. Discard: tracked files `checkout HEAD --` (confirmed),
+new staged files only unstaged (`rm --cached`), untracked files deleted
+(confirmed; folders need their name typed), conflicts and renames refused
+(the toast says why). Stash apply/pop refused during conflicts or an
+operation. Credentials in remote URLs are masked (`https://***@host/…`)
+before they reach any array, toast or table.
+
+Verified (2026-12-03, Windows 11 Git Bash, git 2.55): frames, scratch-repo
+actions and Linux (`alpine` busybox find) — see `tools/git/PLAN.md`.
+Not verified: macOS (BSD `find -mmin`, `/bin/bash` 3.2 by reading only), a
+real TTY, VS Code opening, ssh fetches with a passphrase-protected key.
+
+## 5p. The `backup` tool
+
+Entry: `tools/backup/run.sh` (`./cli.sh backup`, or directly). Drawing number
+`BAK-016`. Flags: `--list`/`-l`, `--run ID [-v]` (the runner the scheduler
+calls), `--verify ID [FILE]`, `--jobs FILE` / `--state DIR` (also
+`BACKUP_JOBS` / `BACKUP_STATE`), `--help`/`-h` (header lines 5–20). No TTY →
+`--list`. `--list`, `--run` and `--verify` need neither a TTY nor
+`lib/tui.sh`: everything above the "The TUI" banner in `run.sh` is
+library-free (`bk_*`), so a lone copy of the folder and the scheduler both
+work. `BACKUP_MIN_FREE_MB` (default 10) is the default free-space margin.
+
+**jobs.conf** (one job per line, `|`-separated, blank lines and `#`
+comments ignored, CR stripped; the tool writes a commented schema header
+when it creates the file): `id | type | source | destination | schedule |
+keep | excludes | options`. `id` = `[A-Za-z0-9][A-Za-z0-9._-]*` (≤ 40,
+unique); `type` = `folder|postgres|mysql|sqlite|redis`; `destination`
+absolute (Windows `C:\x` / `C:/x` are normalized fork-free to `/c/x`);
+`schedule` = `manual`, 5 cron fields or `@hourly|@daily|@midnight|@weekly|
+@monthly|@yearly` (`@reboot` refused); `keep` = count, 0 = all; `excludes`
+`;`-separated tar/rsync patterns; `options` `;`-separated `mode=tar|rsync`,
+`level=1-9`, `min_free=MB`, `user=NAME`, `pre=PATH`, `post=PATH` (hooks get
+`id snapshot`). A bad line is kept and listed with its reason (coral), never
+dropped. Writes rewrite only the job's line, through a temp file + `mv`, and
+are refused when that line changed since it was read.
+
+**Runner** (`bk_run`): path fix for cron/Task Scheduler (`/usr/local/bin`,
+`/opt/homebrew/bin`, `/usr/bin`, `/bin`, `/mingw64/bin` appended) → lock
+(`state/locks/<id>.lock`, `mkdir`-atomic, pid inside, stale = pid gone) →
+source checks (missing source, destination inside source) → free space (`df
+-kP` of the nearest existing folder ≥ last snapshot × 1.25, or ½ the
+source's `du -sk` the first time, + `min_free`) → `pre` hook → write
+`.<id>-<ts><ext>.part` → rename → manifest → retention (oldest beyond
+`keep`, only after success) → `post` hook → `state/<id>.last`
+(`rc|epoch|when|secs|kb|path|msg`, rc 0 ok / 10 warnings / else failed) +
+`state/backup.log` (`when|id|status|msg`). Exit 0 ok/warnings, 1 failed, 2
+unknown id or bad line, 3 already running, 4 not enough space. Snapshot
+names have one-second resolution; a clash waits for the next second.
+Folder: `tar -C parent -cf - [--exclude…] base | gzip -N` (GNU, bsdtar and
+busybox tar), tar rc 1 = warnings; then the archive is read back (`gzip -dc
+| tar -tf -`) for the manifest. `mode=rsync`: `rsync -a --delete
+--link-dest=<newest snapshot dir>`; rc 23/24 = warnings. Postgres `pg_dump
+-Fc -w`; MySQL `mysqldump|mariadb-dump --single-transaction --routines
+--triggers` (no `--databases`, so a restore can target any name); SQLite
+`sqlite3 .backup` (never `cp` of a live file); Redis `redis-cli --rdb`.
+`docker:CONTAINER/db` sources run the client inside the container through
+`bk_dk` (MSYS path conversion off); MySQL reads the password from the
+container's `MYSQL_ROOT_PASSWORD`/`MARIADB_*` env into `MYSQL_PWD`, never
+argv.
+
+**Manifest** (`<snapshot>.manifest`): `# cli-toolbox backup manifest v1`,
+`id=`, `type=`, `mode=`, `source=`, `created=`, `cksum=<crc> <size>`
+(archives), `files=N`, `--`, then one stored path per line. **Verify**
+(`bk_verify_file`): cksum vs manifest first, then per kind (gzip -t + full
+tar listing with the count compared; `pg_restore -l` locally or in the
+container, else the `PGDMP` header; `-- Dump completed` tail; sqlite
+`integrity_check`; `REDIS` magic; rsync = every manifest path exists).
+Results append to `state/verify.list` (`name|ok|bad|epoch|msg`, last wins).
+
+**Schedules.** A tool-local cron evaluator (`bk_cparse`/`bk_cnext`/
+`bk_cwords`, the cron tool's rules incl. Vixie DOM/DOW OR) gives words and
+the next run in the scan. Install goes through `lib/sched.sh`: crontab
+`sc_cron_put cli-toolbox-backup-<id> "<expr>" "<bash run.sh --run id …>"`;
+Windows `bk_winargs` maps every-N-minutes / hourly / daily / weekly-on-days /
+monthly-on-a-day to `schtasks` args (anything else is refused with the
+reason), and a `/TR` over 255 characters (long `--jobs`/`--state` paths) is
+replaced by a launcher `state/sched-<id>.sh`. The scan reads `crontab -l`
+once (and compares the installed schedule → `stale`) or `schtasks /Query
+/FO CSV` once.
+
+**TUI.** Sheets jobs / snapshots (of `SJ`, the job last selected on sheet
+01) / log. `IDLE_EVERY=1` + `sheet_idle`: while any job's lock is held, a
+rescan every 5 s shows its end. `Enter` runs through `quick` (background,
+spinner); `R`, restores, deletes, retention and the wizard run in the open.
+Restore verifies first; folder restores default to
+`<dest>/restore-<id>-<ts>`, pattern restores use the manifest + `tar -T`;
+`guard_source` demands the source path typed when the target is the source,
+inside it, or a parent of it. Database restores default to `<db>_restore`
+(names `[A-Za-z0-9_]`), the live name needs typing.
+
+Verified (2026-12-03): Windows Git Bash — scratch runner suite 24/24
+(run, manifest, excludes, verify, truncated + flipped-byte detection,
+retention, lock refusal rc 3 + stale lock, free-space refusal rc 4 with no
+partial left, destination-in-source refusal, unknown id, whole restore
+byte-identical, `--list`), TUI action suite (wizard, guards, edit +
+freshness refusal, pattern restore byte-identical, restore-over-source
+guard, damaged snapshot caught before restore, delete, prune, duplicate,
+job delete with typed id, bad line), a Task Scheduler task
+`cli-toolbox-backup-TEST1` created → `/Run` → backup made → removed;
+docker: sources against throwaway postgres 16 / mariadb 11 / redis 7
+containers — dump, verify, damaged-dump detection, restore round trips (500
+/ 300 rows, RDB file), live-db guard. Alpine (busybox tar/gzip/df/du, bash
+5): 26/26 — rsync link-dest (same inode for unchanged files), rsync verify
+catches a missing file, local pg/mariadb/redis/sqlite clients, sqlite
+restore, crontab install keeps the user's line, a real `crond` fired the
+job, stale-schedule detection + reinstall, lone-folder `--list`/`--run`.
+Frames: 3,288 + 48, 0 failures. Not verified: macOS (bsdtar, BSD `df`,
+launchd-less cron with Full Disk Access), a real TTY, `pg_dump` over TCP with
+`~/.pgpass` from Windows, very large trees (timing).
+
+## 5q. The `db` tool
+
+Entry: `tools/db/run.sh` (`./cli.sh db`, or directly). Drawing number
+`DBS-017`. Flags: `--list`/`-l` (plain servers table; probes every server
+read-only; rc 0), `--help`/`-h` (header lines 5–20). No TTY → `--list`.
+Env: `DB_CONF` (connections file), `DB_TMO` (per-query watchdog, default
+20 s), `DB_DUMP_DIR` (default `~/db-dumps`), `DB_DOCKER_FILTER` (container
+name glob, default `*`), `DB_NO_DOCKER=1`, `DB_AUTO` (sessions refresh,
+default 5 s).
+
+**Sheets** (`1`–`5`): servers, databases, tables, sessions, users. Sheets
+2–5 belong to the current server/database (`CURN`/`CURDB`, shown in the
+header): `Enter` on a server opens its databases, `Enter` on a database its
+tables. Each sheet keeps its selection (`SEL_MEM`).
+
+**Connections.** `connections.conf` (git-ignored), `name | engine | host |
+port | user | database | options`; engine `postgres|mysql|mariadb|redis|
+sqlite` (sqlite: host = the file); options `sslmode=…`, `ssl=1`,
+`socket=…`, `container=NAME`. Discovered rows (`docker:<name>` from
+`docker ps` by image, `local:<engine>` when the client exists and the
+default port answers on 127.0.0.1) are never saved. Passwords are never
+stored: `~/.pgpass`/`~/.my.cnf`/`REDISCLI_AUTH`, or `A` (memory only;
+`PGPASSWORD`/`REDISCLI_AUTH` exported in a subshell, MySQL through a 0600
+`--defaults-extra-file` deleted right after).
+
+**Clients.** `db_client idx db mode` is the one way to talk to a server:
+`q` = batch rows (`psql -At -F'|' -w`, `mysql -N -B --force` converted from
+tabs, `redis-cli`, `sqlite3 -batch -separator '|'`), `s` = statements shown
+to the user (stops at the first error), `i` = the interactive shell. SQL and
+Redis commands always travel on **stdin**, never in argv. Containers go
+through `docker exec -i` with `MSYS_NO_PATHCONV=1` (`db_dk`, docker tool
+rules) and fixed `sh -c` bodies that read the container's own
+`POSTGRES_USER`, `MYSQL_ROOT_PASSWORD`/`MARIADB_ROOT_PASSWORD` (+ `_FILE`),
+`REDIS_PASSWORD` — credentials stay inside the container. `db_tool` runs
+`pg_dump`/`pg_restore`/`pg_dumpall`/`mysqldump`/`mysql` the same way.
+`db_tmo` is a watchdog (macOS has no `timeout`) whose sleeper holds no
+output fd — a `$(…)` around it would otherwise always wait the full
+timeout.
+
+**Data path.** `scan_job full` (background): connections + discovery, then
+every server probed in parallel (version, uptime, sessions/max, size, role,
+current db/user; errors classified `auth|down|noclient|denied|error`), then
+the current server's details. `det` re-reads only the details (after
+`Enter`, actions), `sess` only the sessions (the idle tick on SESSIONS every
+`DB_AUTO` s). Catalog queries are fixed (`SQL_PG_*`, `SQL_MY_*`); tables are
+capped at 500, Redis keys at the first 300 of `--scan` (type, TTL and
+`MEMORY USAGE` in one pipeline). Render reads arrays only.
+
+**Safety.** Names typed for new objects must match `db_ok_name`
+(`[A-Za-z_][A-Za-z0-9_]{0,62}`); catalog names are quoted (`db_qi`: `"…"`
+or backticks with doubling; `db_ql`: `'…'`, plus backslashes for MySQL;
+`db_qr` for redis-cli). Drops need the typed name (`db_typed`); system
+databases (`postgres`, `template0/1`, `mysql`, `sys`, `information_schema`,
+`performance_schema`), built-in accounts (`postgres`, `root@*`,
+`mysql.*`/`mariadb.sys`, Redis `default`), the account in use and the
+database the tool connects to are refused. Postgres drop with open sessions
+offers `WITH (FORCE)` (13+); drop role offers `REASSIGN OWNED`/`DROP OWNED`
+first; a table drop refused because of dependents offers `CASCADE` (default
+no). Every batch query ends with a marker row (`db_qz`, retried once when
+missing) and every statement script with an end marker (`db_sql`), because
+`docker exec -i` on a loaded Windows host can lose piped stdin and answer
+nothing with exit 0 — a lost script is reported, never shown as done. `K` cancels (`pg_cancel_backend`, `KILL QUERY`), a second `K` within
+10 s terminates; server threads are refused. Passwords are shown as `***`
+(`DB_SHOW` → `cmd_label`). Dumps are written to `*.part` and renamed only on
+success; a restore into an existing database needs its typed name.
+
+Verified (2026-12-03, Windows 11 Git Bash + Docker Desktop, containers
+postgres 18, mariadb 11.8, mysql 8.4, redis 7.4, and a Debian 12 client
+container with psql 15, mariadb 10.11, redis-cli 7.0, sqlite3 3.40): see
+`tools/db/PLAN.md` "Latest results". Not verified: macOS, a real TTY,
+`pg_dump` against a newer server from an older local client (pg_dump
+refuses; use the container path), remote TLS servers.
+
+## 5r. The `users` tool
+
+Entry: `tools/users/run.sh` (`./cli.sh users`, or directly). Drawing number
+`USR-018`. Flags: `--list`/`-l` (plain tables: users, groups with members,
+keys, sudo rules, top failed-login sources; works from a lone folder),
+`--help`/`-h` (header lines 5–20). No TTY → `--list`. Env: `USERS_BACKEND`
+(`linux`|`macos`|`windows`, for tests), `USERS_AUTHLOG` (auth log file).
+
+**Backends** (`TOOLSET`): `shadow` (`useradd`/`usermod`/`groupadd`/
+`gpasswd`/`chage`), `busybox` (`adduser`/`addgroup`/`delgroup`/`deluser`/
+`passwd -l|-u`, `chpasswd -e`; no usermod: shell/comment edits, rename,
+must-change and expiry are refused with a toast), `dscl` (macOS:
+`dscacheutil -q user|group` to read; `sysadminctl`, `dseditgroup`,
+`pwpolicy`, `dscl . -passwd`, `chsh` to change), `net` (Windows: `net user`,
+`net user NAME` and `net localgroup NAME` in parallel — about 1 s per call
+on Git Bash — parsed by the English 29-cell label column; `us_net` turns MSYS
+argument conversion off so `/add` is not rewritten; changes need an
+elevated shell, `nt_is_admin` from `lib/net.sh`).
+
+**Scan** (`scan_job`, background): `getent passwd/group` (fallback the
+files), `/etc/shadow` read directly (password field, last change, max,
+expire; glibc and BusyBox alike, no `chage`/`passwd -S`), the sudoers file
+and `/etc/sudoers.d/*` (continuation lines joined; `Defaults`, aliases and
+includes kept as rows; drop-ins with a dot or `~` skipped like sudo does),
+sshd's `PermitRootLogin`, `PasswordAuthentication`, `Allow/Deny Users/Groups`
+and `AuthorizedKeysFile` (first value wins, `%h`/`%u` expanded), every human
+account's `authorized_keys` (one `ssh-keygen -l` for all keys; per key only
+when the counts differ), `last` and the auth log (`/var/log/auth.log`,
+`/var/log/secure`, else sshd's journal; last 20,000 lines through one awk:
+accepted logins with method and key fingerprint, failures per source). What
+is not readable as the user is read through `sudo -n` after `S` (`sudo -v`
+in the open terminal sets `SUDO_SCAN`). The current SSH session's key is
+the `Accepted publickey … from <ip> port <port>` line matching
+`$SSH_CONNECTION`.
+
+**State words** (from the shadow fields): `expired` (account), `locked`
+(`!hash` or `!*`), `empty pw` (coral), `no login` (nologin/false shell),
+`must chg` (last change 0), `pw expired`, `keys only` / `no passwd` (`*`,
+`!`, `!!` with / without active keys), else `active`. Human = root, uid ≥
+`UID_MIN` (login.defs) except 65534; macOS uid ≥ 500 without `_`; every
+Windows account.
+
+**Admins and guards.** `U_SUDO` says how sudo is granted (uid 0, a direct
+rule, `%group`, `User_Alias`, `ALL`; without readable sudoers, membership of
+sudo/wheel/admin is "assumed"). An admin "can log in" unless locked,
+expired, disabled, empty-password, no-login, or `no passwd` without keys
+(the operator always counts: they are logged in now; root only with a
+password or a key). `us_guard user verb` refuses delete/lock/rename/
+revoke/expire for root, the operator (`$SUDO_USER`, else `$USER`) and the
+last admin who can log in; group edits that drop a sudo-granting group, and
+`d` on a sudoers drop-in, go through the same check (`us_sudo_without_file`).
+Locking also offers to expire the account (`usermod -e 1`), since a locked
+password does not stop key logins; BusyBox cannot expire, so it offers to
+turn the account's keys off instead. Unlock clears both the `!` and the
+expiry.
+
+**Writes.** `authorized_keys`: read (through `as_root` when needed), the
+scanned line must still be there (else "changed — press r"), edited in
+memory, written through a temp file with a timestamped backup (newest 5),
+`chown user:gid`, `0600`, `.ssh` `0700`; the operator's own file is written
+without sudo. Keys are turned off with the marker `#~ ` (reversible).
+`us_sudo_install` writes `/etc/sudoers.d/<name>` only after `visudo -cf`,
+sets `0440 0:0`, runs `visudo -c` and removes the file on failure; names
+with a dot or `~` are refused (sudo would ignore them).
+
+Verified (2026-12-03): Debian 12 (shadow, sudo, OpenSSH with PAM) as a
+NOPASSWD sudo operator 81/81 and as root 8/8 — create key-only/password
+users, sshd key logins, lock+expire blocks keys and unlock restores them,
+key add/options/off/on/remove with backup/owner/changed-file detection,
+`from=` honoured by sshd, session-key and unknown-session guards, failures
+parsed, sudo via group and rule files, invalid rules never installed,
+self/root/last-admin guards, edit shell/comment/groups/home, must change,
+expiry, rename with home and group, group create/members/rename/delete
+guards, password, delete with home; Alpine (BusyBox, sshd without PAM)
+20/20 — `*` key-only login, `%wheel` absent warning, lock + keys off,
+unlock, wheel revoke, delete; Windows and macOS command lines 28/28 with
+recording stubs (nothing changed on the host); Windows read-only scan of
+this host; 21,741 frames (Linux glibc/BusyBox/macOS/Windows fixtures),
+0 failures.
+
+Limitations: Windows parsing expects English `net` output, and account
+names with spaces split in group member lists; macOS lock state and logins
+are not read (`pwpolicy` per user would cost a fork each); `log_follow`
+(`tail -f`) and the sudo password prompt need a real terminal; LDAP/AD
+accounts appear through `getent` but their changes belong to the directory.
+
 ## 6. Verification
 
 This environment has **no real TTY**, so the interactive UI cannot be exercised
@@ -1349,6 +2099,14 @@ bash -n tools/hosts/run.sh
 bash -n tools/disk/run.sh
 bash -n lib/sched.sh
 bash -n tools/cron/run.sh
+bash -n tools/firewall/run.sh
+bash -n tools/users/run.sh
+bash -n tools/proc/run.sh
+bash -n tools/net/run.sh
+bash -n tools/env/run.sh
+bash -n tools/git/run.sh
+bash -n tools/backup/run.sh
+bash -n tools/db/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
 ./cli.sh list
 ./cli.sh agents --list      # 24 rows from agents.conf
@@ -1371,6 +2129,22 @@ bash -n tools/cron/run.sh
 ./cli.sh disk --list        # read-only; measures caches (minutes on a big temp dir)
 ./cli.sh cron --help
 ./cli.sh cron --list        # read-only; crontab, system cron, timers, Task Scheduler
+./cli.sh firewall --help
+./cli.sh firewall --list    # read-only; rules need root on Linux (sudo -n when allowed)
+./cli.sh users --help
+./cli.sh users --list       # read-only; full detail needs root
+./cli.sh proc --help
+./cli.sh proc --list        # read-only; two samples 1 s apart
+./cli.sh net --help
+./cli.sh net --list         # reads interfaces; runs the watched checks (none by default)
+./cli.sh env --help
+./cli.sh env --list         # read-only; asks every runtime on PATH for its version
+./cli.sh git --help
+./cli.sh git --list         # read-only; scans the folders in tools/git/roots.conf
+./cli.sh backup --help
+./cli.sh backup --list      # read-only; jobs and snapshots (exit 0 with no jobs)
+./cli.sh db --help
+./cli.sh db --list          # read-only; probes the servers it can see
 ./cli.sh does-not-exist     # exits 2, prints the tool table
 ```
 
@@ -1620,8 +2394,10 @@ force-refresh tag fetch, the 2026 free/paid catalog refresh, the
 "blueprint" redesign after repad.dev — DESIGN.md §2/§5 — the `docker`
 tool, §5b, the sheet layer extracted from it into `lib/tui.sh`, the `nginx`
 and `ssl` tools, §5c/§5d, and the `ssh`, `services`, `ports`, `hosts`,
-`disk` and `cron` tools, §5e–§5j, the first six of the tool-suite expansion
-in `PLAN.md`) is
+`disk`, `cron` and `firewall` tools, §5e–§5k, and the `proc`, `net`,
+`env`, `git`, `backup`, `db` and `users` tools, §5l–§5r — the whole
+tool-suite expansion in `PLAN.md`, the last seven built by parallel agents
+under an isolation contract and merged one at a time) is
 complete. Per invariant 13 the plan files hold
 **no** completed tasks — `PLAN.md` and every `tools/*/PLAN.md` are cleared to
 outstanding work only.
