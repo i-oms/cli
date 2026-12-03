@@ -57,7 +57,7 @@ DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
 [[ -n ${_DT_LIB_LOADED:-} ]] || dt_to_iso() { DT="epoch+${1}d"; }
 [[ -n ${_DT_LIB_LOADED:-} ]] || dt_from_iso() { return 1; }
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_net() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' net "$@"; }
-[[ -n ${_NT_LIB_LOADED:-} ]] || nt_win_cols() { sed -n '/^---/,/^The command/p' | sed '1d;$d' | tr -s ' \r' '\n\n' | grep -v '^$'; }
+[[ -n ${_NT_LIB_LOADED:-} ]] || nt_win_cols() { awk '/^---/{o=1;next} /^The command/{o=0} o{sub(/\r$/,"");l=$0;r=l;c=1;while(length(r)>25){if(substr(r,24,2)!="  "){c=0;break};r=substr(r,26)};if(!c){sub(/[ \t]+$/,"",l);if(l!="")print l;next};while(l!=""){x=substr(l,1,25);l=substr(l,26);sub(/[ \t]+$/,"",x);if(x!="")print x}}'; }
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_win_val() { local l; WV=""; while IFS= read -r l; do [[ $l == "$1 "* ]] && { read -r WV <<<"${l:29}"; WV=${WV%$'\r'}; return 0; }; done <<<"$2"; return 1; }
 
 TOOLBOX_VERSION=dev

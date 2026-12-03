@@ -131,7 +131,12 @@ nt_net() { # net.exe with MSYS argument conversion off (/add, /delete stay as ty
 }
 
 nt_win_cols() { # net's name table on stdin -> one name per line (25-cell columns)
-	local line on=0 c
+	# `net user` packs names (20 chars at most) into 25-cell columns, so every
+	# full cell ends in padding; `net localgroup NAME` prints one member per
+	# line, and a member such as "NT AUTHORITY\Authenticated Users" is longer
+	# than a cell. A line whose full cells do not all end in two spaces is
+	# one name.
+	local line on=0 c r cols
 	while IFS= read -r line; do
 		line=${line%$'\r'}
 		case $line in
@@ -142,6 +147,19 @@ nt_win_cols() { # net's name table on stdin -> one name per line (25-cell column
 		"The command completed"*) on=0 ;;
 		esac
 		((on)) || continue
+		cols=1 r=$line
+		while ((${#r} > 25)); do
+			[[ ${r:0:25} == *"  " ]] || {
+				cols=0
+				break
+			}
+			r=${r:25}
+		done
+		if ((!cols)); then
+			line=${line%"${line##*[![:space:]]}"}
+			[[ -n $line ]] && printf '%s\n' "$line"
+			continue
+		fi
 		while [[ -n $line ]]; do
 			c=${line:0:25}
 			line=${line:25}

@@ -137,6 +137,14 @@ new code side by side: a 30-day cert reads 30 (was 0), a blackhole stops
 at 6 s, a refused port returns at once; `--help` 16 lines; `--list` rc 0
 here and from a lone copy.
 
+**Task 3 (2026-12-03):** `y` now uses `ut_clip` (`lib/util.sh`, shared with
+ssh) and says "no clipboard tool found" when nothing took the text (it used
+to claim an OSC 52 copy even when the write failed); the checks sheet's
+history row is `det_spark_row` (`lib/tui.sh`), capped at 24 cells with the
+run count in the muted color. Frames (quick sweep, Windows/Linux/macOS
+fixtures): 300 each, only the history rows (and the clock-based "checked …
+ago" rows) differ, 0 layout failures; clipboard stub suite 12/12.
+
 ## Known limitations
 
 - Not verified: a real macOS host (parsers tested on captured-format

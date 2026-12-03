@@ -2857,14 +2857,10 @@ hist_stats() { # "samples" -> HS_N HS_FAIL HS_MIN HS_AVG HS_MAX (of the good one
 }
 
 det_spark() { # samples : the history row (sparkline + numbers)
-	local sp w=$((DET_W - 9 - 12)) lbl
-	((w < 6)) && w=6
-	((w > 30)) && w=30
+	local nk_hist=$1 # det_spark_row (lib/tui.sh) reads the history by name
 	hist_stats "$1"
 	((HS_N)) || return 0
-	spark_to sp "$w" "$1"
-	printf -v lbl '%-9s' history
-	DL+=("${DI}${lbl}${R}${sp}${DI} ${HS_N} runs${R}")
+	det_spark_row history nk_hist "$HS_N runs" 0
 	if [[ -n $HS_AVG ]]; then
 		det_field latency "min $HS_MIN · avg $HS_AVG · max $HS_MAX ms"
 	fi
@@ -3372,23 +3368,11 @@ do_copy() { # y
 		toast "nothing to copy here" "$YE"
 		return
 	}
-	local -a c=()
-	if command -v clip.exe >/dev/null 2>&1; then
-		c=(clip.exe)
-	elif command -v pbcopy >/dev/null 2>&1; then
-		c=(pbcopy)
-	elif [[ -n ${WAYLAND_DISPLAY:-} ]] && command -v wl-copy >/dev/null 2>&1; then
-		c=(wl-copy)
-	elif [[ -n ${DISPLAY:-} ]] && command -v xclip >/dev/null 2>&1; then
-		c=(xclip -selection clipboard)
-	elif [[ -n ${DISPLAY:-} ]] && command -v xsel >/dev/null 2>&1; then
-		c=(xsel -b -i)
-	fi
-	if ((${#c[@]})) && printf '%s' "$SY" | "${c[@]}" 2>/dev/null; then
+	if ! ut_clip "$SY"; then
+		toast "no clipboard tool found" "$YE"
+	elif [[ $UT_CLIPW == clipboard ]]; then
 		toast "✔ copied: $SY" "$GR"
 	else
-		# OSC 52: most terminals put this on the clipboard themselves.
-		printf '\e]52;c;%s\a' "$(printf '%s' "$SY" | base64 2>/dev/null | tr -d '\n')" >/dev/tty 2>/dev/null
 		toast "copied through the terminal: $SY" "$MU"
 	fi
 }

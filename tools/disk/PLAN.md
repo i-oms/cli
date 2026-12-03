@@ -104,6 +104,12 @@ live Debian 9/9 (apt 7.7M freed and reported, journal vacuum with the asked
 span, bad span cancelled); frames 7,260 (and 440 more on the final code), 0 failures; render 33–62 ms per
 frame at 120×40 (no forks).
 
+**Task 3 (2026-12-03):** the volume "used" and folder "share" rows use
+`det_meter_row` (`lib/tui.sh`, as proc does): the meter is at most 20 cells
+(was 24) and the number is in the muted color (was the text color); the
+local `det_meter` is gone. Frames (quick sweep): 440, 33 differ — only
+those two rows — 0 layout failures.
+
 ## Known limitations
 
 - `du` on Windows is slow on big trees (forks cost ~1 s there); `--list`

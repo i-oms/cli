@@ -1322,19 +1322,6 @@ x_parent() { # -> XPA, the explore folder's parent
 }
 
 # --- Detail pane ---------------------------------------------------------------
-det_meter() { # label pct : a meter row (DESIGN.md §5 "Meter")
-	local lbl w m
-	printf -v lbl '%-9s' "$1"
-	w=$((DET_W - 15))
-	((w > 24)) && w=24
-	if ((w < 4)); then
-		det_field "$1" "$2 %"
-		return
-	fi
-	meter_to m "$w" "$2"
-	DL+=("${DI}${lbl}${R}${m} ${TX}$2 %${R}")
-}
-
 x_path() { # child index -> XP, its full path
 	if [[ $X_DIR == / ]]; then XP="/${X_NAME[$1]}"; else XP="${X_DIR}/${X_NAME[$1]}"; fi
 }
@@ -1345,7 +1332,7 @@ det_volume() {
 	((V_PCT[i] >= 95)) && code=r
 	det_head "${V_SHOW[$i]}"
 	det_state "$code" "${V_PCT[$i]}% used"
-	det_meter used "${V_PCT[$i]}"
+	det_meter_row used "${V_PCT[$i]}" "${V_PCT[$i]} %"
 	kb_human "${V_KB[$i]}"
 	det_field size "$KBH"
 	kb_human "${V_USED[$i]}"
@@ -1381,7 +1368,7 @@ det_child() {
 	det_head "${X_NAME[$i]}"
 	det_state "$XC" "$what · $XS"
 	if [[ -n ${X_KB[$i]} ]] && ((X_KB[i] >= 0 && X_TOTAL > 0)); then
-		det_meter share $((X_KB[i] * 100 / X_TOTAL))
+		det_meter_row share $((X_KB[i] * 100 / X_TOTAL)) "$((X_KB[i] * 100 / X_TOTAL)) %"
 	fi
 	[[ ${X_TYPE[$i]} != d ]] && det_field bytes "${X_BYTES[$i]}"
 	det_field modified "${X_MT[$i]}"

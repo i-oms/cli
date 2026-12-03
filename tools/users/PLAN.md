@@ -128,6 +128,15 @@ member line; stand-ins checked against the libs (`nt_win_val` on real
 `bash -n` and `./check-theme.sh` ok. Not run: the lone path on Linux/macOS
 (the key stand-ins are only exercised there).
 
+**Task 3 (2026-12-03):** `nt_win_cols` (`lib/net.sh`) no longer splits a
+member longer than the 25-cell column (`net localgroup` prints one member
+per line; `net user` packs names of at most 20 characters into 25-cell
+columns whose full cells end in padding). The lone-copy stand-in is now an
+`awk` one-liner with the same rule (it used to split at every space). Real
+`net localgroup Users` / `net user` on this host and synthetic captures with
+long and spaced names: library and stand-in agree on all 4. Frames 3,264
+byte-identical before/after; Windows/macOS stub suite 28/28.
+
 ## Known limitations
 
 - Windows: `net` output is parsed in English; account names with spaces

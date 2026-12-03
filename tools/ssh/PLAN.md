@@ -85,6 +85,12 @@ and falls back to each `.pub` file by path, a different shape from
 `sk_fp_batch`. Verified: old-vs-new table/rule equivalence (part of 243/243),
 frames 1,392 (reduced widths) byte-identical before and after.
 
+**Task 3 (2026-12-03):** `y` now uses `ut_clip` (`lib/util.sh`, shared with
+net; the tool sources `lib/util.sh` for the TUI). Differences from the old
+`clip_copy`: `clip.exe` is used wherever it exists (also WSL), and a failing
+clipboard command falls back to OSC 52. Stub suite (no real clipboard
+touched): 12/12, including `do_yank`'s toast.
+
 ## Known limitations
 
 - Windows: Git Bash's agent and the Windows OpenSSH agent service are

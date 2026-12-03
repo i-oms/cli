@@ -39,6 +39,10 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 SK_LIB="${SCRIPT_DIR}/../../lib/sshkeys.sh"
 # shellcheck source=../../lib/sshkeys.sh
 [[ -r $SK_LIB ]] && . "$SK_LIB"
+# ut_clip, the clipboard helper (lib/util.sh, shared with the net tool).
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -2581,27 +2585,6 @@ tun_view() { # index
 }
 
 # --- Clipboard ----------------------------------------------------------------------
-clip_copy() { # text -> CLIPW (where it went); 1 when there is no way
-	CLIPW=clipboard
-	if on_win && command -v clip.exe >/dev/null 2>&1; then
-		printf '%s' "$1" | clip.exe
-	elif command -v pbcopy >/dev/null 2>&1; then
-		printf '%s' "$1" | pbcopy
-	elif [[ -n ${WAYLAND_DISPLAY:-} ]] && command -v wl-copy >/dev/null 2>&1; then
-		printf '%s' "$1" | wl-copy
-	elif [[ -n ${DISPLAY:-} ]] && command -v xclip >/dev/null 2>&1; then
-		printf '%s' "$1" | xclip -selection clipboard
-	elif [[ -n ${DISPLAY:-} ]] && command -v xsel >/dev/null 2>&1; then
-		printf '%s' "$1" | xsel -b
-	elif command -v base64 >/dev/null 2>&1; then
-		# OSC 52: the terminal itself takes it (works over ssh too).
-		{ printf '\e]52;c;%s\a' "$(printf '%s' "$1" | base64 | tr -d '\r\n')" >/dev/tty; } 2>/dev/null || return 1
-		CLIPW="terminal clipboard (OSC 52)"
-	else
-		return 1
-	fi
-}
-
 # --- Dispatch -------------------------------------------------------------------------
 need_ssh() {
 	[[ $SSHOK == ok ]] && return 0
@@ -2720,7 +2703,7 @@ do_yank() {
 		return
 		;;
 	esac
-	if clip_copy "$text"; then toast "✔ $what copied to the $CLIPW" "$GR"; else toast "no clipboard tool found" "$YE"; fi
+	if ut_clip "$text"; then toast "✔ $what copied to the $UT_CLIPW" "$GR"; else toast "no clipboard tool found" "$YE"; fi
 }
 
 do_test() {

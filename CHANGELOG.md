@@ -360,6 +360,15 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- **One clipboard helper, shared detail rows.** `y` in the ssh and net
+  tools now goes through `ut_clip` (`lib/util.sh`): both fall back to OSC
+  52 when a clipboard command fails, and net says "no clipboard tool found"
+  instead of claiming a copy when nothing took it. disk's usage meters and
+  net's check history use the shared `det_meter_row` / `det_spark_row`
+  (`lib/tui.sh`), so they look like proc's: the meter is at most 20 cells
+  with the number in the muted text color, and the history is at most 24
+  cells.
+
 - **One shared frame for multi-sheet tools.** The docker tool's tabs, list,
   detail pane, footer, compact layout, mouse, shared keys, quick background
   actions and leave-the-TUI helpers moved into `lib/tui.sh` (the "sheet
@@ -445,6 +454,12 @@ Notable user-facing changes. Format follows
     now get the same next-run times real cron uses.
 
 ### Fixed
+
+- **users: long Windows group members.** A member longer than the 25-cell
+  column of `net` output (`NT AUTHORITY\Authenticated Users`) was split
+  into two names; `nt_win_cols` (`lib/net.sh`) now tells `net user`'s
+  columns from `net localgroup`'s one member per line. A lone copy of the
+  users folder no longer splits member names at spaces either.
 
 - **net: certificate days on the first check.** The first HTTPS check
   after starting the tool reported 0 days left; it now shows the real

@@ -70,7 +70,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   TERM → KILL escalation; proc and ports), `lib/docker.sh` (`dk` /
   `dk_tty`: docker with Git Bash's path conversion off, winpty under
   mintty) and `lib/util.sh` (`ut_tmo`, a watchdog for commands, since
-  macOS has no `timeout`).
+  macOS has no `timeout`; `ut_clip`, the clipboard helper of ssh and net).
 
 
 There is no build step, no package manager, no test framework, and no runtime
@@ -222,7 +222,7 @@ cli/
 │   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users)
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
 │   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db
-│   ├── util.sh             ut_tmo command watchdog — db, net
+│   ├── util.sh             ut_tmo command watchdog (db, net), ut_clip clipboard (ssh, net)
 │   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (ssl, cron, backup)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: what it is, install, use, update
@@ -263,7 +263,7 @@ cli/
         └── PLAN.md         work plan, decisions, verification log
     └── ssh/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sshkeys.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sshkeys.sh, lib/util.sh)
         ├── tunnels.conf    saved tunnels; created on first add, git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
@@ -951,8 +951,9 @@ Starting runs in the open terminal (a passphrase or password may be asked).
 in argv). `K` uses `ssh-copy-id` unless `SSH_TOOL_DIR` is set or it is
 missing, then a portable `sh -c` append that skips an existing line.
 `ssh-keyscan` output is filtered to key lines (newer versions print `#`
-banners on stdout). `y` copies through `clip.exe`, `pbcopy`, `wl-copy`,
-`xclip`/`xsel`, else OSC 52 when a terminal is attached. `x` on Windows can
+banners on stdout). `y` copies with `ut_clip` (`lib/util.sh`, shared with
+net): `clip.exe`, `pbcopy`, `wl-copy`, `xclip`/`xsel`, else — or when that
+command fails — OSC 52 to the terminal. `x` on Windows can
 also run `icacls /inheritance:r /grant:r %USERNAME%:F` (for the Windows
 OpenSSH client). `a` starts an agent for the session and writes
 `~/.ssh/agent.env`; `A` adds/removes a marked autostart block
@@ -1717,7 +1718,10 @@ avg, a per-hop sparkline across runs). A 3-minute cap ends a stuck trace.
 raw output, forms) leave the TUI through `term_open`/`term_close`; the
 flush uses `nt_flush_plan` (`lib/net.sh`), `as_root` on Unix and refuses on
 Windows unless `nt_is_admin` (with the "Run as administrator" hint).
-`y` copies with `clip.exe`, `pbcopy`, `wl-copy`, `xclip`/`xsel`, else OSC 52.
+`y` copies with `ut_clip` (`lib/util.sh`, shared with ssh): `clip.exe`,
+`pbcopy`, `wl-copy`, `xclip`/`xsel`, else OSC 52; "no clipboard tool found"
+when nothing took it. The checks sheet's history row is `det_spark_row`
+(`lib/tui.sh`).
 
 Verified (2026-12-03): Windows 11 Git Bash read-only (ipconfig, netsh,
 nslookup incl. NXDOMAIN, MX/TXT/NS via 1.1.1.1, CAA refused correctly,
@@ -2089,8 +2093,12 @@ mismatch); dates with `lib/dates.sh` (`dt_from_iso`, `dt_to_iso`); Windows
 survives — and the parsers `nt_win_cols`, `nt_win_val`). A lone copy of
 the folder has none of them: `run.sh` then defines `[[`-guarded one-line
 stand-ins and `--list` degrades instead of failing — no fingerprints or
-key sizes, no weak-RSA flag, expiry as raw epoch days (`epoch+Nd`),
-Windows group members split at spaces — with one note on stderr, exit 0.
+key sizes, no weak-RSA flag, expiry as raw epoch days (`epoch+Nd`) —
+with one note on stderr, exit 0 (the `nt_win_cols` stand-in is an `awk`
+one-liner with the library's rule, so member names keep their spaces).
+`nt_win_cols` tells `net user`'s 25-cell columns (every full cell ends in
+padding; names are at most 20 characters) from `net localgroup`'s one
+member per line, so `NT AUTHORITY\Authenticated Users` stays one name.
 The TUI still needs the toolbox's `lib/`.
 
 **Scan** (`scan_job`, background): `getent passwd/group` (fallback the
@@ -2154,8 +2162,7 @@ recording stubs (nothing changed on the host); Windows read-only scan of
 this host; 21,741 frames (Linux glibc/BusyBox/macOS/Windows fixtures),
 0 failures.
 
-Limitations: Windows parsing expects English `net` output, and account
-names with spaces split in group member lists; macOS lock state and logins
+Limitations: Windows parsing expects English `net` output; macOS lock state and logins
 are not read (`pwpolicy` per user would cost a fork each); `log_follow`
 (`tail -f`) and the sudo password prompt need a real terminal; LDAP/AD
 accounts appear through `getent` but their changes belong to the directory.
@@ -2469,8 +2476,9 @@ Do not "fix" it by clipping the line afterwards.
 - **Shared helpers need tool-free names.** A lib function's name may not
   exist in any entry script (`check-theme.sh`). Before moving a helper,
   grep every `tools/*/run.sh` for the name: the proc detail rows became
-  `det_meter_row` / `det_spark_row` because disk and net already define
-  their own `det_meter` / `det_spark`. When a lib file must ask the tool
+  `det_meter_row` / `det_spark_row` because disk and net then had their
+  own `det_meter` / `det_spark` (both now use the lib rows). When a lib
+  file must ask the tool
   something (proc's backend vs the host OS), pass a function name
   (`PK_WIN_FN`) rather than a value that can go stale.
 - **One cron evaluator, in `lib/sched.sh`.** The cron and backup tools
