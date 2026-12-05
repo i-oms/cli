@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: How to use the toolbox
+    url: https://github.com/i-oms/cli/blob/main/README.md
+    about: Install, update, uninstall, keys and troubleshooting.
+  - name: Contributing and verification
+    url: https://github.com/i-oms/cli/blob/main/CONTRIBUTING.md
+    about: Rules, how to add a tool, and how to check a change.
+  - name: Code of conduct report
+    url: https://github.com/i-oms/cli/security/advisories/new
+    about: Report harassment or other conduct problems privately, not in a public issue.

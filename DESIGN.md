@@ -1,0 +1,641 @@
+# Design System — the CLI Toolbox TUI theme
+
+This is the single visual and interaction language for **every** tool in this
+repository, current and future. Its one implementation is
+[`lib/tui.sh`](lib/tui.sh): the palette function `detect_colors` and the accent
+function `apply_accent` there define the exact values below. Tools **source**
+that file and set `TUI_TITLE`; they never keep their own copy of a theme
+helper, and `./check-theme.sh` fails if one reappears.
+
+Rule of thumb: a new tool should look like it was built by the same person on
+the same day as the agents tool. Same calm chrome, same accent, same glyphs,
+same keys, same overlays.
+
+**Theme: blueprint.** Since 2026-11 the system follows the engineering-drawing
+style of [repad.dev](https://repad.dev/): ice-white ink and pale-blue
+construction lines on navy surfaces, one orange "redline" accent, and a screen
+that reads like a drawing sheet. The header carries a drawing number
+(`DWG AGT-001`), tabs are numbered sheets (`01 ALL 24`), the detail pane is
+captioned `DETAIL A — <name>`, the pane divider joins the rules above and below
+it (`┬` … `┴`), and the footer ends in a title-block field (`SHEET 01/04`). The
+palette values come from repad.dev's dark-theme CSS custom properties.
+
+---
+
+## 1. Principles
+
+- **The terminal is the canvas.** Never paint a full-page background; the user's
+  theme shows through. Background color only for surfaces: selection row, active
+  tab, overlay box.
+- **Color is semantic.** Mint = ready/installed, amber = needs action, coral =
+  failure, sky = free tier, lavender = paid tier, dim = secondary. Token names
+  keep their historical letters (`GR` is mint, `YE` amber, `RE` coral, `CY`
+  sky, `A2` lavender) so code reads the same across themes.
+- **Nothing jumps.** Persistent header, content and footer; no layout shifts
+  between states.
+- **Keyboard and mouse are equal.** Core keys are always visible; every mouse
+  action has a key equivalent.
+- **Degrade, don't break.** Truecolor → 256 → 16 colors; full → compact →
+  "terminal too small" notice. Never overflow the viewport.
+- **One accent.** A single user-selectable accent hue drives wordmark, active
+  elements, markers and highlights. Never mix two accent hues in one screen.
+- **Quiet chrome.** Rules and dim labels separate regions; no heavy borders, no
+  gradients except the wordmark, no emoji, no animation.
+- **Drafting, not decoration.** Blueprint touches (drawing number, sheet
+  numbers, detail caption, rule joints) must carry real information or real
+  structure, and every one of them is shed before content when space runs out.
+
+---
+
+## 2. Color tokens
+
+Palette names used throughout the code: `A` accent, `A2` secondary accent,
+`CY` cyan, `GR` green, `YE` yellow, `RE` red, `DI` dim, `TX` body text,
+`MU` muted, `RU` rules, `SB` selection/overlay surface, `TABBG`/`TABFG` active
+tab, plus `R` reset, `B` bold, `D` dim attribute.
+
+### Base palette (accent = orange)
+
+| Token | Meaning | Truecolor | 256 | 16 | repad.dev source |
+| --- | --- | --- | --- | --- | --- |
+| `A` | accent, active, focus (redline) | `38;2;255;122;89` | `38;5;209` | `91` | `--accent #ff7a59` |
+| `A2` | secondary accent (paid), lavender | `38;2;185;168;255` | `38;5;147` | `35` | — |
+| `CY` | free tier / info, sky | `38;2;143;211;255` | `38;5;117` | `36` | `--highlight #8fd3ff` |
+| `GR` | installed / success, mint | `38;2;95;224;168` | `38;5;79` | `32` | `--ok #5fe0a8` |
+| `YE` | warning / action needed, amber | `38;2;255;210;122` | `38;5;222` | `33` | — |
+| `RE` | error, coral | `38;2;255;147;136` | `38;5;210` | `31` | `--error #ff9388` |
+| `DI` | secondary text, hints | `38;2;120;146;186` | `38;5;67` | `90` | near `--foreground-dim` |
+| `TX` | body text, ice | `38;2;222;233;250` | `38;5;189` | `37` | near `--foreground #eaf2ff` |
+| `MU` | muted text (values) | `38;2;185;204;232` | `38;5;153` | `37` | `--foreground-muted #b9cce8` |
+| `RU` | rules, divider (construction line) | `38;2;52;79;115` | `38;5;60` | `34` | `--border` over navy |
+| `SB` | selection / overlay surface | `48;2;20;54;95` | `48;5;17` | `44` | `--surface-raised #14365f` |
+| `TABBG` | active tab background | = accent | = accent | per accent | `--accent` |
+| `TABFG` | active tab foreground, navy ink | `38;2;10;35;66` | `38;5;17` | `30` | `--background #0a2342` |
+
+### Accent variants
+
+Only `A`, `A2` and `TABBG` change with the accent; `SB` is the same navy sheet
+for every accent. `CY/GR/YE/RE/DI/TX/MU/RU/SB/TABFG` stay fixed.
+
+| Accent | `A` = `TABBG` hue (TC / 256 / 16 fg / 16 bg) | `A2` (TC / 256) | Gradient `g1 → g2` |
+| --- | --- | --- | --- |
+| orange (default) | 255,122,89 / 209 / 91 / 41 | 185,168,255 / 147 | 255,122,89 → 255,176,120 |
+| blue | 122,170,255 / 111 / 34 / 44 | 185,168,255 / 147 | 122,170,255 → 143,211,255 |
+| violet | 185,168,255 / 147 / 35 / 45 | 122,170,255 / 111 | 185,168,255 → 122,170,255 |
+| cyan | 143,211,255 / 117 / 36 / 46 | 185,168,255 / 147 | 143,211,255 → 95,224,168 |
+| green | 95,224,168 / 79 / 32 / 42 | 143,211,255 / 117 | 95,224,168 → 143,211,255 |
+
+In 16-color mode `A2` is `35` (magenta), or `34` when the accent itself is
+violet. In 256/16 modes the wordmark is bold accent, no gradient. All of this
+lives in `apply_accent`'s one `case` table; add a variant there, nowhere else.
+
+### Color-depth rules
+
+- Default `colors=auto`: truecolor if `COLORTERM` contains `truecolor` or
+  `24bit`; else `tput colors` ≥ 256 → 256; else 16.
+- Forced modes exist for testing and hostile terminals: `truecolor`, `256`, `16`.
+- Forced 16 must emit **no** `38;2`/`48;2`/`38;5`/`48;5` sequences.
+- Never use pure black or pure white; the palette is deliberately soft so both
+  dark and light terminal themes stay readable.
+- Never rely on color alone: pair the dot with a word (`installed` / `install`,
+  `free` / `paid`) or an accessible label.
+
+---
+
+## 3. Typography and glyphs
+
+- Font is the terminal's; do not hardcode fonts. Bold (`B`) for key names,
+  titles, the selected row's name and the wordmark. Dim (`DI`) for secondary
+  text, labels and hints.
+- **Wordmark:** uppercase product name, bold, horizontal RGB gradient; one space
+  after, then dim `v<version>`.
+- **Rules:** `─` (U+2500) repeated to the region width. No `=` or `-` rules.
+- **Overlay box:** rounded corners `╭ ╮ ╰ ╯`, edges `─ │`, accent border, `SB`
+  fill behind content, title as `" HELP "` / `" SETTINGS "` bold, padded with
+  spaces.
+- **Markers:** `▌` selection bar (accent), `●` tier/status dot, `○` not
+  installed, `✔` success, `✖` failure, `◀ ▶` setting cyclers, `·` inline
+  separator, `▏` search cursor, `│` pane divider, `┬`/`┴` divider joints in
+  the rules above and below the panes, `—` caption dash, `✔` (accent, in the
+  list's marker column) marked for a bulk action, `…` truncation or a value
+  still being computed, `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` busy spinner (§5).
+- **No emoji, no Nerd Font icons, no ASCII art** beyond the wordmark.
+- Labels: tabs UPPERCASE, settings rows Title case, statuses lowercase,
+  key names as they appear on a keyboard (`↑↓`, `Enter` or `⏎`, `PgUp`).
+- Do not use double-width or combining characters inside padded fields: Bash
+  pads by bytes, so columns drift. Box-drawing glyphs are only safe where they
+  are not passed through `printf '%-*s'`.
+
+---
+
+## 4. Layout metrics
+
+Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
+`cols - 2` where possible. Rules span the full width. Minimum supported size:
+**40×8** (compact) and **64×16** (full).
+
+### Full layout (≥ 64×16, or `layout=comfortable`)
+
+| Row | Content |
+| --- | --- |
+| 1 | wordmark + version left; `DWG <no> · OS · shell` right |
+| 2 | subtitle left; node · npm right |
+| 3 | rule |
+| 4 | sheet-numbered tabs, or the search prompt while searching |
+| 5 | rule with `┬` on the divider column |
+| 6 … `rows-3` | two panes: list left, details right |
+| `rows-2` | rule with `┴` on the divider column |
+| `rows-1` | key legend |
+| `rows` | status legend left, `counters │ SHEET nn/nn` right (or toast) |
+
+- Left pane width `lw = clamp(floor(cols * 0.46), 36, cols - 26)`; divider on
+  column `lw+1` as `│`; right pane `rw = cols - lw - 1`; detail width
+  `DET_W = rw - 1`; name column `NAMEW = max(10, lw - 15)`.
+- Every list row is exactly `NAMEW + 15` cells:
+  `▌ ● name(NAMEW) status(10)` selected (with `SB` across the row), or
+  `  ● name(NAMEW) status(10)` unselected. Status is right-aligned to 10.
+- Details: bold accent name, accent-tinted rule, wrapped description, then
+  label/value rows with a 9-cell dim label column, blank line before the
+  ready/install call to action.
+- Footer keys use the long form at `cols ≥ 108`, the short form below; the mouse
+  legend appears at `cols ≥ 106`; right-hand counters are dropped when the gap
+  would be under 4 cells. A tool whose keys depend on the active sheet may
+  fit the legend instead: list key pairs by priority and drop from the end until
+  the line fits; the leave keys (`host_keys`) always stay.
+
+### Compact layout (< 64×16, or `layout=compact`)
+
+| Row | Content |
+| --- | --- |
+| 1 | wordmark + version left, OS right |
+| 2 | rule |
+| 3 | tabs, or search prompt |
+| 4 | rule |
+| 5 … `rows-2` | one line per item |
+| `rows-1` | rule |
+| `rows` | keys left, "N shown" right |
+
+- `namew = max(8, cols - 21)`; each row is `namew + 20` cells:
+  marker, dot, name, tier, right-aligned 10-cell status. A tool with no tier
+  column uses `namew = cols - 16` (`namew + 15` cells), plus an optional
+  7-cell right-aligned value column (`cols - 24`) from 76 columns.
+- Keys shorten below 72 columns; the "N shown" counter only appears if at least
+  26 cells remain after the key legend.
+- Below 40×8: one yellow "Terminal too small — compact mode needs 40×8"
+  line, padded with blanks to the viewport height. Same idea for the full
+  layout below 64×16.
+
+### Overlays
+
+- Centered, at least 2 cells from every edge, `SB` surface, accent border,
+  bold title, content clipped with `…` rather than overflowing.
+- Help: drop blank separator lines when the terminal is short, then truncate
+  with a final `…` row, so the box never crosses the last row.
+- Settings: 3 rows (Accent, Colors, Layout) plus a dim hint row; active row gets
+  a `▌` marker and bold label; values shown as `◀ value ▶`; width
+  `max(30, longest line + 4)` clamped to `cols - 4`.
+
+### Rules for width math
+
+- Build colored and plain twins for anything measured, and keep them the exact
+  same display width; `spread_to` relies on it.
+- Clamp/scroll before formatting a range label.
+- Never let a line exceed `cols`, and never address a row past `rows`.
+- Pad rows with blanks up to `rows` before drawing.
+
+---
+
+## 5. Components
+
+**Header** — wordmark gradient + dim version; right-aligned context, led by the
+tool's drawing number (`DWG AGT-001`, from `TUI_DWG` via `dwg_tag`: dim `DWG`,
+accent number), then OS and shell. Second line (full layout only) is the tool's
+one-line purpose and toolchain versions. Compact layout shows OS only. Each tool
+picks a unique `XXX-nnn` drawing number: agents `AGT-001`, docker `DKR-002`, nginx
+`NGX-003`, ssl `SSL-004`, ssh `SSH-005`, services `SVC-006`, ports
+`PRT-007`, hosts `HST-008`, disk `DSK-009`, cron `CRN-010`, firewall
+`FWL-011`, proc `PRC-012`, net `NET-013`, env `ENV-014`, git `GIT-015`,
+backup `BAK-016`, db `DBS-017`, users `USR-018`, toolbox `TBX-000`.
+
+**Tabs** — numbered like drawing sheets: `01 ALL n`, `02 FREE n`,
+`03 PAID n`, `04 INSTALLED n`; 2-cell start margin, 1-space gaps; active uses
+`TABBG`/`TABFG` bold, inactive shows the sheet number in accent and the label
+dim. Counts are part of the label. Degrade in this order: full labels with
+counts → abbreviated labels with counts (`INSTALLED` → `INST`) → numbered
+labels alone → bare labels → (tools with more than four sheets) the active
+tab keeps `NN LABEL` and the others show only their number (`01`), so the row
+never overflows. Clicking a tab switches the filter. A tool may also bind the
+digit keys `1`…`n` to its sheets.
+
+A tool whose list has no filter categories may show one always-active section
+tab (for example `01 TOOLS n`) instead of filter tabs; it keeps the tab row, the
+search takeover and the same pill styling.
+
+**Rules and joints** — in the full layout the rule under the tabs carries `┬`
+and the rule above the footer carries `┴` on the divider column, so the pane
+divider reads as one continuous drawing line (`joint_rule_to`).
+
+**List row** — tier dot (cyan free / violet paid), name, 10-cell status word.
+Selected row: accent `▌`, `SB` surface, bold name. Status word is green when
+installed, dim when not. Never truncate the status word; truncate names with
+`…`.
+
+**Detail panel** (full layout only) — caption `DETAIL A — <name>` (dim
+`DETAIL A`, rule-colored dash, bold accent name) and a rule, both from
+`det_head`; then description, `category`, `auth`,
+`package`, `binary`, `state`, then a ready/install call to action using
+`● ready · Enter to launch` or `○ install · Enter to get + open`. When the
+details are taller than the pane, drop fields from the middle: the caption and
+the call to action (with its key hints) always stay visible.
+
+**Footer** — rule, key legend (`bold key` + dim action), then a status line:
+left = legend or transient toast, right = the title block
+`N shown · M installed │ SHEET 01/04` (`sheet_tag`: the active tab's number
+over the tab count; a single-section tool is `SHEET 01/01`). Use dim for both,
+accent for the sheet number. Shed the sheet tag first, then the counters,
+rather than crowding the left.
+
+**Toast** — transient single-line status in the footer, colored by severity
+(green success, yellow progress/attention, red failure, muted neutral). It
+replaces the legend and never overlaps counters; it stays until the next status
+message replaces it, so it must always state something still true.
+
+**Busy indicator** — slow work (anything that spawns `npm`, walks the disk with
+`du`, or touches the network) never freezes the screen. It runs as a
+background job (`bg_start`/`bg_poll`/`bg_stop` in `lib/tui.sh`) while the UI
+stays live, and the footer status line shows a yellow spinner frame followed
+by what is happening: `⠋ measuring disk usage…`. The frames are the braille
+set `⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏`, one cell each, advanced by `spin_next` on each
+input tick (`EV_TICK` seconds; whole seconds on bash 3.2). If a toast is set
+while the job runs, the spinner prefixes the toast text instead of replacing
+it. In compact layout the indicator takes the key legend's place on the last
+row. A value that is still being computed shows `…`, right-aligned in its
+field, never a stale number or `-`. Keys keep working while the job runs; an
+action that needs the pending data says so in a yellow toast instead of
+blocking.
+
+**Live refresh** — a sheet whose data changes on its own (sockets,
+processes) may refresh itself: the tool sets `IDLE_EVERY=1` and an
+optional `sheet_idle` hook, and `sheet_loop` calls it about once a second
+while idle. The rescan is the same background job with the short label
+`live` (`⠋ live` in the status line), the selection stays on the same item
+(by identity, not by row number), and the header says how often
+(`auto 5s`, or `off`). The interval is cycled with `A` (off / 2 / 5 /
+10 s). Live refresh never contacts another host on its own: network probes
+run only when the user asks. Tools without it leave `IDLE_EVERY=0` and keep
+the plain idle read. The footer's mouse hint is only appended when it fits
+next to the legend.
+
+**Meter** — a usage bar for "how full" values (a disk, a quota):
+`meter_to var width pct` in `lib/tui.sh` draws `width` cells of `█` for the
+used part and `░` for the rest, colored by level: mint below 75 %, amber from
+75 %, coral from 90 %, the rest dim. The glyphs are single-cell but
+multi-byte, so a meter is never passed through a `printf` field width; it is
+built cell by cell and placed after a padded label (`det_field`-style rows
+add it as the value). It always comes with the number next to it
+(`████░░░░ 52 %`); color alone never carries the value.
+
+**Sparkline** — a short history of one number (CPU %, latency):
+`spark_to var width "v1 v2 …" [max]` in `lib/tui.sh` draws the newest
+`width` values (integers, oldest first) as `▁▂▃▄▅▆▇█`, scaled to `max` (or,
+without it, to the largest value shown; all-zero draws `▁`). Missing history
+on the left is dim `·`. With a `max` (a percentage) the line takes the level
+color of its newest value like the Meter (mint, amber from 75 %, coral from
+90 %); without one it is mint. Same width rule as the Meter: single-cell but
+multi-byte glyphs, built cell by cell, never through a `printf` field width,
+and always next to the current number (`▂▃▅▇ 71 %`).
+
+Detail rows for both: `det_meter_row label pct text` and `det_spark_row
+label histvar value max` (`lib/tui.sh`) put the bar or line after the
+padded label and the number after it, capped at 20 / 24 cells and falling
+back to a plain `det_field` row when the pane is too narrow (< 4 cells
+for the graphic). `det_long label text [rows]` wraps a long value (a
+command line) over up to `rows` rows (default 3), the last row clipped.
+
+**Search** — activated with `/`; while active the prompt owns the whole tab
+row: `  / query▏`. Typing filters live; `Enter` keeps the filter, `Esc` clears
+it. If the query is too long, keep its tail and prefix `…`; the cursor is
+always visible. Zero results: empty state with the quoted query and an
+instruction to press `Esc`.
+
+**Sheet tools** — a tool with several numbered sheets, a list and a detail
+pane (docker, nginx, ssl, ssh, services) does not draw its own frame: the sheet layer in
+`lib/tui.sh` (`sheet_render`, `sheet_render_compact`, `sheet_tabs`,
+`sheet_row`, `sheet_keys_fit`, `sheet_status`, `sheet_mouse`, `sheet_ev`,
+`sheet_loop`) draws everything in this section from the tool's data and a
+few hooks (`build_list` via `add_row`, `build_details`, `prim_label`,
+`sheet_keys`, `sheet_legend`, `sheet_counts`, `header_right2`, `empty_msg`,
+`draw_help`, `activate`, `handle_ev`, `job_collect`, `on_return`). Detail
+panes are built with `det_head`, `det_field`, `det_state`, `det_list`,
+`dl_wrap`, then `cta_mark`, `dl_cta`, `dl_keys` and finally `det_trim`, which
+drops middle fields so the caption and action hints always show. Leaving the
+TUI goes through `term_open` / `run_shown` / `confirm_yes` / `term_close`,
+quick state changes through `quick` (spinner, then a `✔`/`✖` toast). The hook
+contract is documented at the top of that section of `lib/tui.sh`; a new
+multi-sheet tool starts from it, not from a copy of another tool.
+
+**Help overlay** — `?`; the complete key map plus mouse hints; one action per
+line with aligned descriptions; closes with `?` or `Esc`.
+
+**Settings overlay** — `s`; same box language; see §6.
+
+---
+
+## 6. Interaction conventions
+
+| Key | Action |
+| --- | --- |
+| `↑`/`↓`, `j`/`k` | move |
+| `PgUp`/`PgDn` | move one page (8 rows) |
+| `Home`/`g`, `End`/`G` | first / last |
+| `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filters |
+| `Enter`, `o` | activate (open; install first if needed) |
+| `i` | install |
+| `u` | uninstall (confirmed) — the dispatcher uses it for its own launcher command |
+| `c` | clear cache (confirmed) |
+| `r` | refresh state |
+| `/` | search |
+| `s` | settings |
+| `?` | help |
+| `q`, `Q`, `Ctrl-C` | quit and restore the terminal (standalone) |
+| `q`, `b` | hosted by the toolbox: back to the toolbox's tool list |
+| `Q`, `Ctrl-C` | hosted by the toolbox: quit the tool and the toolbox |
+
+- **Tool-specific keys** extend the table without reusing its letters for
+  something else. The docker tool keeps `i` = new (run / pull / create),
+  `u` unused, `c` = prune (its "clear cache"), `r` = refresh, and adds `t`
+  start/stop, `R` restart, `p` pause/resume (compose: pull), `K` kill, `d`
+  remove (compose: down), `e` shell, `L` logs, `x` clear logs, `v` inspect,
+  `H` image history, `S` live stats, `X` switch context, `1`–`6` sheets.
+  The nginx tool keeps `t` = on/off (site enable/disable, service
+  start/stop), `e` edit, `v` view, `L` follow logs, `x` empty a log, `i` new
+  site, `d` remove a site, and adds `I` import an existing config file (the
+  capital of `i`, like `R`/`T`), `C` copy a site (`c` stays "clear"), `n`
+  rename, `R` test + reload and `T` config test (capital: `t` and `r` are
+  taken), `1`–`4` sheets. A site row whose symlinked file is gone uses the
+  coral dot (`broken`), the same token as a failed state.
+  The ssl tool keeps `i` new, `d` remove (delete / unwatch / certbot delete),
+  `v` verify, and adds `R` renew / re-issue, `A` auto-renew on/off, `T`
+  certbot dry run and `e` export PFX (`e` is per-tool: docker shell, nginx edit), `1`–`4` sheets.
+  The ssh tool keeps `i` new (host / key / host key / tunnel), `e` edit (a
+  host block; a key's comment), `d` remove, `v` view, `c` clear (the agent),
+  `n` rename and `C` duplicate (as in nginx), and adds `T` test a login, `R`
+  test every host, `K` copy a key to the host, `P` passphrase, `x` fix
+  permissions, `a` start the agent / add all keys, `A` agent autostart,
+  `H` hash `known_hosts`, `y` copy to the clipboard ("yank"), `1`–`5` sheets.
+  The services tool keeps `t` = start/stop (as docker and nginx), `R`
+  restart, `L` follow logs, `v` view the unit, `e` edit (an override, never
+  the vendor file), `i` new from a template, `d` remove (own units only),
+  `c` clear (the failed state), `D` dependencies and `T` test (verify the
+  unit file), and adds `b` start at boot on/off, `M` mask, `E` edit the
+  full unit and `S` system/user scope (`u` stays "uninstall"), `1`–`4`
+  sheets. Boot times use the state dots by threshold: mint under 5 s,
+  amber under 30 s, coral slower.
+  The ports tool keeps `K` kill (as docker), `t` stop (the owner, through
+  its unit / container / service — the same "on/off" key), `v` view (the
+  process), `i` add and `d` remove (a watched port), `R` the capital "do it
+  for all" (probe every watched port), `S` scope-like switch (the scan as
+  root, as services' system/user) and `A` auto (as ssl's auto-renew: here
+  auto-refresh), and adds `f` find a free port and `p` hide loopback,
+  `1`–`3` sheets. Listener dots: mint listening, amber `exposed` (a
+  usually-local service on every interface), coral for services that must
+  never be public (Docker API 2375, telnet, memcached); connections: amber
+  for close-wait and half-open states.
+  The hosts tool keeps `i` add, `e` edit (`E` the whole file, the capital
+  "bigger" variant), `t` on/off (an entry or a whole group), `d` remove,
+  `v` view (or the diff against a profile / backup), `n` rename (a group),
+  `p` save (a profile, as in "snapshot"), `I` import (as nginx's), `T`
+  test (resolve the name) and `F` flush (the DNS cache), and adds `m` move
+  to a group, `x` split a line and `f` fold / unfold a big group, `1`–`4`
+  sheets. `g`, `l` and `b` keep their shared meanings (first row,
+  navigation, back to the toolbox), which is why "group" is `m` and
+  restoring a backup is `Enter` on its row. Entry dots: mint on, dim off,
+  amber duplicate or invalid name, coral conflict (the same name pointing
+  at two addresses) and problem lines; a big group or a long same-address
+  run folds into one `[+] name` row (ASCII, so it pads like any name).
+  The disk tool keeps `d` delete (trash first; on DUPES "keep one copy"),
+  `c` clean (a cache, with its own tool), `v` view, `x` exclude (`X` shows
+  excluded rows), `p` show every filesystem, `S` the size threshold, `R`
+  measure / search again and `O` open in the file manager, `1`–`5` sheets.
+  `o` stays the Enter alias and `u` "uninstall", so "go to a path" is `J`
+  (jump) and "up one folder" is `Backspace` (or `Enter` on the `..` row).
+  Dots: volumes mint / amber from 85 % / coral from 95 %; explore folders
+  mint, files dim, amber when part of a folder could not be read; caches
+  and files amber from 1 GB. Volumes and shares use the Meter (§5).
+  The cron tool keeps `i` new, `e` edit (Enter on a crontab job), `t`
+  pause/resume (a crontab job keeps its text behind a `#~ ` marker; a
+  run-parts script its execute bit; a timer or task on/off), `d` remove,
+  `v` view, `L` log, `C` duplicate, `p` show Windows system tasks, and adds
+  `E` edit the whole crontab, `x` run now, `N` the next-run calculator and
+  `U` restore a backup, `1`–`4` sheets. `c` stays "clean" (unused here) and
+  `u` "uninstall", hence `U`. The list's status column is the next run in
+  the shortest form that is still exact: `14:05` today, `Thu 03:17` this
+  week, `31 Dec` later, else `paused` / `invalid` / `at boot`; the narrow
+  column is the interval (`15m`, `1d`, `1w`, `1mo`, `boot`). Dots: mint
+  active, amber "check" (a warning about the job), dim paused, coral broken
+  (invalid line, missing program, failed timer); Task Scheduler amber when
+  the last run failed.
+  The firewall tool keeps `i` add (a rule; a preset on the presets sheet),
+  `e` edit, `d` delete, `t` on/off (a rule on Windows, an app's allow/block
+  on macOS, the firewall itself on the status sheet), `v` view, `L` follow
+  the log, `p` show every rule, `S` rescan as root, `X` switch backend
+  (as docker's context), `U` restore (as cron), and adds `B` back up. `c`
+  stays "clean" (unused here). Status rows put the value in the name column
+  and a one-word state on the right (`on`, `deny`, `armed`, `saved`, …);
+  rule rows show the port/protocol (and `← source`, `# comment`) with the
+  action as the state and the direction as the narrow column. Dots: status
+  mint ok / amber attention / coral risk (firewall off, incoming allow, SSH
+  blocked); rules mint allow, coral deny/reject, dim off or non-terminal;
+  exposure mint open by a rule, dim blocked or loopback-only, amber
+  unfiltered or "idle" (allowed, nothing listens), coral exposed (a
+  usually-local service reachable with no rule); presets mint applied,
+  amber partly. The keep prompt of a risky change shows its countdown in
+  the prompt itself (`Keep it? [y/N] (undo in 60s)`).
+  The users tool keeps `i` new (user / group / key / sudo rule), `e` edit,
+  `d` delete, `n` rename, `v` view, `t` on/off (lock/unlock a user, a key
+  on/off), `L` follow (the auth log) and `S` rescan as root (as in ports and
+  firewall), and adds `A` sudo/admin grant/revoke (`S` was taken), `K` add an
+  SSH key to the selected user, `w` set the password, `P` must change it,
+  `E` account expiry, `T` check sudoers, `p` system accounts, `1`–`5` sheets.
+  The proc tool keeps `K` kill (as docker and ports: TERM, then KILL after a
+  second yes), `t` on/off (pause / resume: STOP / CONT), `T` the capital
+  "all of it" (kill the whole tree), `v` view, `S` sort cycle (`s` stays
+  settings), `A` auto-refresh (as ports), `p` show the hidden kind (kernel
+  threads), `Space`/`a`/`Esc` marks on top and apps, and adds `x` any
+  signal, `N` nice / priority, `f` follow a subtree and `m` only mine,
+  `1`–`4` sheets. On the tree sheet `Space` folds a subtree (`[+n]` after
+  the name) and `a` unfolds all. Tree lines are ASCII (`|- `, `` `- ``,
+  `|  `) because they pass through the padded name field. Process dots:
+  mint active, amber heavy (≥ 25 % of a core) or stopped, coral hot
+  (≥ 80 %) or zombie, dim idle; the detail pane's CPU row is a Sparkline
+  (max 100 = one core).
+  The net tool keeps `i` new (lookup / check / trace), `e` edit, `d`
+  remove, `c` clear (lookups, a check's history), `t` on/off (pause a
+  check, stop a trace), `v` raw output, `r` refresh, and adds `E` edit
+  watch.conf, `R` run all checks / probe every hop, `m` compare resolvers,
+  `A` auto-check interval, `p` ping, `T` trace, `w` whois, `W` watch the
+  selection, `y` copy, `D` flush the DNS cache, `P` public IP, `1`–`5`
+  sheets. Its check and hop histories use the Sparkline (§5); the Wi-Fi
+  signal uses the Meter showing what is missing (100 − signal %), next to
+  the number.
+  The env tool keeps `i` install / add, `d` remove (uninstall a version,
+  remove a PATH entry or variable), `e` edit, `v` view, `r` refresh, and adds
+  `p` pin a version for a project, `K` / `J` move a PATH entry up / down
+  (capitals: `k`/`j` are movement), `x` fix (dedupe PATH, the selected doctor
+  issue), `E` edit the profile, `1`–`5` sheets. Secret-looking variable
+  values (KEY, TOKEN, SECRET, PASS, AUTH, CREDENTIAL, PRIVATE) are masked in
+  the detail pane and `--list`; `v` shows them on request.
+  The git tool (Repos) keeps `t` = on/off (stage/unstage a file; a
+  stash: apply/pop), `d` remove (discard a file, delete a branch, drop a
+  stash), `v` view (status + log, a diff, a branch log, a stash), `L` log
+  (the whole graph), `e` edit (VS Code or `$EDITOR`; a file), `i` add (a
+  folder, or clone a URL), `E` the "bigger" edit (`roots.conf`), `S` sort
+  (as proc), `x` (prune gone branches, as "clean up"), and adds `F` fetch,
+  `P` pull (capitals: `f`/`p` stay free for filters), `w` switch branch,
+  `1`–`4` sheets. `Space`/`a` marks work on 01 only; `F`/`P` act on the
+  marks. Repo dots: mint clean and in sync, amber attention (dirty,
+  ahead/behind, detached, gone or missing upstream, no remote), coral
+  blocked (conflict, rebase/merge in progress, unsafe owner, unreadable),
+  dim not probed yet or empty. The narrow column is the sync with the
+  upstream: `=`, `+2`, `-1`, `+2/-1`, `gone`. Changes: mint staged, amber
+  changed/new, coral conflict; branches: mint current/synced, amber
+  ahead/local/gone, dim merged/behind; the narrow column is the age.
+  The backup tool keeps `i` new job, `e` edit (`E` jobs.conf in the editor),
+  `C` duplicate, `d` delete (job or snapshot), `t` schedule on/off, `v`
+  view, `L` log, `r` refresh, and adds `R` run in the open terminal (Enter
+  runs in the background), `V` verify, `U` restore (`u` stays "uninstall")
+  and `x` apply retention (its "clean": `c` is not used), `1`–`3` sheets.
+  Snapshot rows use the verify state for their dot: mint verified, coral
+  damaged, dim unchecked; job rows: mint ok, amber running or warnings, coral
+  failed or a bad line, dim never run.
+  The db tool keeps `i` new (connection / database / user), `d` remove
+  (connection / drop with the typed name / delete a key), `e` the engine
+  shell (as docker's `e` shell), `v` view, `t` lock/unlock a user, `r`
+  refresh, and adds `D` dump and `U` restore (cron's `U` = restore too), `x`
+  maintenance (vacuum / analyze / optimize), `K` cancel a query (twice: end
+  the session — docker's `K` kill), `P` set a password, `A` a session-only
+  password, `T` test the servers, `1`–`5` sheets. `Enter` drills down
+  servers → databases → tables. Session rows: mint active, amber over 1 min
+  (or waiting on a lock / idle in a transaction), coral over 10 min, dim
+  idle.
+- **Marks (multi-select).** `Space` marks the selected row and moves down,
+  `a` marks every shown row (or clears when all are marked), `Esc` on the
+  bare list drops the marks. A marked row shows an accent `✔` in the cell
+  between the selection bar and the dot (that cell is a space otherwise, so
+  nothing shifts). The status line reads `✔ N marked · Space toggle  a
+  all/none  d remove all`; in compact layout the counter becomes
+  `✔ N marked`. Bulk actions confirm once, list every item, and clear the
+  marks. Capitals are used where the lowercase
+  letter is taken (`r` refresh / `R` restart, `l` right / `L` logs, `s`
+  settings / `S` stats, `k` up / `K` kill). Destructive keys always confirm
+  outside the TUI.
+- **Hosted tools.** The toolbox TUI starts a tool with `TOOLBOX_HOST=1`
+  (`HOSTED=1` in `lib/tui.sh`). The tool leaves through `host_exit back|quit`,
+  which sets `EXIT_RC` to `HOST_RC_BACK` (200) or `HOST_RC_QUIT` (201); `main`
+  ends with `exit "$EXIT_RC"` and skips its goodbye line when hosted. The
+  toolbox returns straight to its list on 200 (no "Press Enter" step, toast
+  `back from <tool>`) and quits on 201; any other code keeps the Enter step so
+  the tool's output stays readable. The footer shows the leave keys from
+  `host_keys` (`q back  Q quit` hosted, `q quit` standalone), and the help
+  overlay lists them.
+- **One screen, no shell in between.** Opening a tool from the toolbox never
+  leaves the alternate screen: the toolbox calls `term_suspend` (raw mode and
+  mouse off, screen kept) and `draw_handoff` (`<title>  › <tool>`, a rule, and
+  a yellow `⠋ opening <tool>…` line), and the tool paints over it. A hosted
+  tool exits through `leave_term`, which keeps the screen for the toolbox to
+  repaint; standalone, `leave_term` is `restore_term`. Only actions that run
+  another program in the terminal (install, uninstall, opening an agent) still
+  leave the alternate screen, because that output belongs to the shell.
+
+- Key decoding is shared (`read_ev` in `lib/tui.sh`) and must accept **both**
+  Enter encodings: CR (`\r`, usual in raw mode) and LF (`\n`, Windows/ConPTY).
+  `read -n1` consumes an LF as its delimiter and returns an *empty* string with
+  status 0, so an empty read is Enter — never an empty `KEY:` that gets dropped.
+- **Live resize.** Every layout is computed from `COLS`/`ROWS` on each render,
+  so resizing the window re-lays out the whole screen (full ↔ compact ↔ "too
+  small" included) without a key press. `init_term` traps `SIGWINCH`
+  (`on_winch` sets a flag). Bash does not interrupt a `read` for a trapped
+  signal, so `read_ev` waits with short timed reads (`IDLE_TMO`: 0.25 s, 1 s on
+  bash 3.2), and on each timeout `size_changed` measures the window only when
+  the flag is set. It returns `RESIZE` only if the size really changed, so an
+  idle screen never repaints. Terminals that never send `SIGWINCH` get an
+  `stty size` poll about once a second until the first real signal arrives.
+  The first frame after a resize clears the screen (`FRAME_CLEAR`) to wipe
+  text the terminal reflowed. Tools handle `RESIZE` with a plain re-render;
+  the size is already updated.
+- Mouse: SGR protocol (`?1000h`, `?1006h`), left button press only, motion
+  ignored. Click a row to select, click the selected row again to activate;
+  wheel scrolls 3 rows; tabs are live at their row and label span.
+- Settings: `↑↓` move between rows, `←→`/`Tab`/`Enter` cycle the value, `Esc`
+  or `s` closes. Changes apply live and are persisted immediately. Mouse is
+  ignored in settings.
+- One overlay at a time; `?` closes settings, `s` closes help.
+- Always restore the alternate screen, cursor, mouse reporting and `stty`
+  state on exit and on `INT`/`TERM`/`HUP`.
+- Every action that leaves the TUI (install, launch) restores the terminal
+  first, prints plain output, waits for Enter, then re-enters the TUI and
+  refreshes. The action runs as a **child process**, never `exec`: the UI must
+  outlive whatever it started, and the tool's output has to stay readable on
+  the normal screen until the user acknowledges it. Report the child's exit
+  status (`returned` / `exited with code N`) before the prompt.
+
+---
+
+## 7. Settings contract
+
+- Each tool stores its own `settings.conf` next to its entry script; never in
+  `$PWD` and never shared between tools.
+- Format: one `key=value` per line; unknown keys and invalid values are ignored.
+- Keys used by the agents tool (reuse these names for new tools where the
+  concept exists):
+
+  | Key | Values | Default |
+  | --- | --- | --- |
+  | `accent` | `orange` `blue` `violet` `cyan` `green` | `orange` |
+  | `colors` | `auto` `truecolor` `256` `16` | `auto` |
+  | `layout` | `auto` `comfortable` `compact` | `auto` |
+
+- Write the file only when something actually changes; tolerate a read-only
+  directory (silently skip persistence, keep the live change).
+- Layout `auto` picks compact below 64×16; forced `comfortable` below that
+  shows the "too small" notice instead of a broken frame.
+
+---
+
+## 8. Checklist for a new tool's UI
+
+1. Source `lib/tui.sh` from the entry script (resolved from the script, never
+   `$PWD`) and set `TUI_TITLE` and `TUI_DWG` before `detect_colors`. Do not
+   copy its helpers; use `det_head`, `joint_rule_to`, `sheet_tag` and `dwg_tag`
+   for the blueprint chrome; a multi-sheet tool uses the sheet layer (§5
+   "Sheet tools"). The settings overlay (`draw_settings`), the help
+   box fitting (`help_box`: put the lines in `BOX`), `confirm_yes`,
+   `on_windows` and `detect_os` are shared too.
+2. Reuse the palette tokens and accent overrides from §2 — no new hex values.
+3. 2-cell margins, header + rule, key legend, status line; 40×8 floor with a
+   notice; compact variant if the content is a list.
+4. Same glyph set, same dot semantics, same `…` truncation.
+5. Full keyboard control + mouse select/activate/wheel; `?` help and `s`
+   settings overlays in the shared box style (`draw_box`).
+6. `settings.conf` next to the entry script; live apply; persistence.
+7. Alternate screen, cursor hide, mouse enable; restore on every exit path.
+8. Verify at 40, 64, 80, 100, 120 and 200 columns and 8, 16, 24, 40 rows; force
+   `colors=16`, `256` and `truecolor`; confirm no line exceeds the width and no
+   cursor leaves the viewport.
+9. Run in a real terminal once for mouse/truecolor/restore before calling it
+   done (this cannot be checked headlessly).
+
+---
+
+## 9. Don'ts
+
+- No second theme, no per-tool color scheme, no emoji or icon fonts.
+- No full-page background, no gradients outside the wordmark, no animation.
+- No new dependencies (including `tput` beyond color detection).
+- No repainting everything on every keypress if it can be a single buffered
+  frame.
+- No ad-hoc colors in a tool's output; map meaning to the tokens above.
+- No local copy of a `lib/tui.sh` function inside a tool — source it instead
+  (`./check-theme.sh` fails otherwise).
+- No overlay wider than `cols - 4` or taller than the viewport.
+- No key binding that conflicts with the table in §6 unless documented.

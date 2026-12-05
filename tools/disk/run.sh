@@ -1,0 +1,2709 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  DISK MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
+#  Where the space went, and getting it back safely.
+#  Sheets 01 volumes  02 explore (folders by size)  03 caches  04 large  05 dupes
+#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–5  a sheet
+#         Enter  explore a volume · open a folder · clean a cache · view
+#         Backspace  up one folder    J jump to a path    O file manager
+#         d delete (trash first)  c clean a cache  x exclude  X show excluded
+#         S size threshold (large / dupes)  R re-measure  p all filesystems
+#         v view  r refresh  / find  ? help  s settings
+#         q quit (toolbox: q / b back, Q / Ctrl-C quit all)
+#  Mouse  click row = select · click again = Enter · wheel = scroll
+#  Flags  -l / --list   volumes and caches as plain tables (also without a TTY)
+#         -h / --help   this text
+#  Env    DISK_ROOT (start folder, default ~)  DISK_LARGE (100M)
+#         DISK_DUPE_MIN (1M)  DISK_JOBS (parallel du runs, 4)
+#  Needs  df, du, find, ls; trash: gio, trash-put, trash or PowerShell
+#  Safety never deletes /, ~, mount points, system folders or this toolbox
+#  Config settings.conf, excludes.conf, caches.local.conf next to this script
+# ============================================================================
+
+[[ -n "${BASH_VERSION:-}" ]] || {
+	echo "Disk Manager needs bash."
+	exit 1
+}
+
+SELF="${BASH_SOURCE[0]}"
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
+EXCL_FILE=${DISK_EXCLUDES:-"${SCRIPT_DIR}/excludes.conf"}
+LOCAL_CAT="${SCRIPT_DIR}/caches.local.conf"
+TOOLBOX_ROOT=$(cd -- "${SCRIPT_DIR}/../.." 2>/dev/null && pwd -P)
+
+TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
+# shellcheck source=../../lib/tui.sh
+[[ -r $TUI_LIB ]] && . "$TUI_LIB"
+
+TOOLBOX_VERSION=dev
+[[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+
+# --- State ------------------------------------------------------------------
+SHEETS=5 # 0 volumes  1 explore  2 caches  3 large  4 dupes
+SHEET=0
+SEL_MEM=(0 0 0 0 0)
+SEL=0
+OFF=0
+QUERY=""
+SEARCHING=0
+HELP=0
+SETTINGS=0
+SET_ROW=0
+TOAST=""
+TOASTC=""
+TOAST_ACK=""
+TUI_NAME="Disk Manager"
+SUBTITLE="volumes, folders, caches, cleanup"
+SHEET_FULL=(VOLUMES EXPLORE CACHES LARGE DUPES)
+SHEET_ABBR=(VOL DIR CACHE BIG DUP)
+SHEET_COUNTED=(1 1 1 1 1)
+COUNT=0
+COLS=80
+ROWS=24
+DET_W=30
+NAMEW=20
+SHOW_AUX=0
+PRIM="open"
+MARKS=" " # no multi-select in this tool
+NMARK=0
+F_MK=()
+F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=()
+DL=()
+L=()
+TAB_HITS=()
+TAB_Y=4
+LIST_TOP=6
+LIST_BOTTOM=21
+CNT=("" "" "" "" "")
+LOADED=0
+JOB=""      # scan | explore | large | dupes | act
+JOBQ=" "    # queued jobs, run in order when the current one ends
+BUSY_MSG=""
+ACT_OK=""
+PROG_N=0    # lines of the running job's output already applied
+RET_JOB=""  # what to rerun after term_close (on_return)
+IDLE_EVERY=0
+
+OSK=unix # win | mac | linux | unix (tool-local: --list runs without the library)
+case ${OSTYPE:-} in
+msys* | cygwin* | win32*) OSK=win ;;
+darwin*) OSK=mac ;;
+linux*) OSK=linux ;;
+esac
+
+case ${DISK_JOBS:-4} in [1-9] | [1-9][0-9]) PAR=${DISK_JOBS:-4} ;; *) PAR=4 ;; esac
+SHOW_PSEUDO=0 # p: list pseudo / system filesystems too
+SHOW_EX=0     # X: show excluded rows (dim) so x can bring them back
+
+# Volumes
+V_DEV=() V_MNT=() V_GO=() V_SHOW=() V_KB=() V_USED=() V_FREE=() V_PCT=()
+V_FS=() V_OPT=() V_INO=() V_PSEUDO=()
+# Explore: the children of X_DIR
+X_DIR=""
+X_NAME=() X_TYPE=() X_BYTES=() X_MT=() X_LINK=() X_KB=() X_PART=() X_EXCL=()
+X_ORD=()
+X_STATE=none # none | listing | measuring | done | error
+X_ERR=""
+X_TOTAL=-1
+X_WANT="" # select this child once it is listed (after going up)
+# Caches (only the entries that exist here)
+K_ID=() K_LABEL=() K_KIND=() K_CLEAN=() K_PATHS=() K_KB=() K_PKB=() K_NOTE=()
+CP_PATH=() CP_K=() # every existing cache path and its entry
+CLEAN_ID="" CLEAN_BEFORE=-1
+# Large files
+G_PATH=() G_BYTES=() G_MT=() G_GONE=()
+LG_ROOT="" LG_STATE=none LG_FOUND=0 # none | running | done
+# Duplicate groups (paths joined by US)
+D_BYTES=() D_N=() D_PATHS=() D_WASTE=() D_GONE=()
+DP_ROOT="" DP_STATE=none DP_STAGE=""
+US=$'\x1f'
+
+EX_LIST=() # excluded paths (excludes.conf)
+
+# --- Small helpers (tool-local: the --list path runs without lib/tui.sh) -------
+wcmd() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
+
+LOWER="abcdefghijklmnopqrstuvwxyz"
+UPPER="ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+upath() { # path -> UP: a Windows path (C:\x) as Git Bash sees it (/c/x); others unchanged
+	local p=$1 d i
+	UP=$p
+	[[ $OSK == win ]] || return 0
+	p=${p//\\//}
+	if [[ $p == [A-Za-z]:* ]]; then
+		d=${p:0:1}
+		for ((i = 0; i < 26; i++)); do
+			[[ ${UPPER:$i:1} == "$d" ]] && d=${LOWER:$i:1} && break
+		done
+		p="/$d${p:2}"
+	fi
+	UP=$p
+}
+
+hsize_kb() { # "1.2GB" / "24.0M" / "512kB" / "0B" -> HK (KB), 1 when unreadable
+	local s=${1// /} n f u m=0 i=0 fr=0 d=1
+	HK=0
+	[[ $s =~ ^([0-9]+)(\.([0-9]+))?([KkMGTPkB]*)$ ]] || return 1
+	n=${BASH_REMATCH[1]}
+	f=${BASH_REMATCH[3]}
+	u=${BASH_REMATCH[4]}
+	case $u in
+	"" | B) m=0 ;;
+	[Kk]*) m=1 ;;
+	M*) m=1024 ;;
+	G*) m=1048576 ;;
+	T*) m=1073741824 ;;
+	P*) m=1099511627776 ;;
+	esac
+	if [[ -n $f ]]; then
+		f=${f:0:3}
+		fr=$((10#$f))
+		for ((i = 0; i < ${#f}; i++)); do d=$((d * 10)); done
+	fi
+	if ((m == 0)); then
+		HK=$(((n + 1023) / 1024))
+	else
+		HK=$((n * m + fr * m / d))
+	fi
+	return 0
+}
+
+hum() { # KB -> HU, e.g. 1.4G (tool-local twin of the lib's kb_human for --list)
+	local kb=$1
+	if ((kb < 0)); then
+		HU="?"
+	elif ((kb < 1024)); then
+		HU="${kb}K"
+	elif ((kb < 1048576)); then
+		HU="$((kb / 1024)).$(((kb % 1024) * 10 / 1024))M"
+	elif ((kb < 1073741824)); then
+		HU="$((kb / 1048576)).$(((kb % 1048576) * 10 / 1048576))G"
+	else
+		HU="$((kb / 1073741824)).$(((kb % 1073741824) * 10 / 1073741824))T"
+	fi
+}
+
+size_arg() { # "100M" / "1G" / "500k" / "250" (MB) -> SA (KB); 1 when invalid
+	local s=$1 n u
+	SA=0
+	[[ $s =~ ^([0-9]+)([kKmMgGtT]?)[bB]?$ ]] || return 1
+	n=${BASH_REMATCH[1]}
+	u=${BASH_REMATCH[2]}
+	case $u in
+	k | K) SA=$n ;;
+	"" | m | M) SA=$((n * 1024)) ;;
+	g | G) SA=$((n * 1048576)) ;;
+	t | T) SA=$((n * 1073741824)) ;;
+	esac
+	((SA > 0))
+}
+
+size_arg "${DISK_LARGE:-100M}" || SA=102400
+LARGE_KB=$SA
+size_arg "${DISK_DUPE_MIN:-1M}" || SA=1024
+DUPE_KB=$SA
+
+home_short() { # path -> HSP (~ for the home folder)
+	HSP=$1
+	[[ -n ${HOME:-} && ( $1 == "$HOME" || $1 == "$HOME"/* ) ]] && HSP="~${1#"$HOME"}"
+}
+
+mkey() { # path -> MK, the memo variable name of that folder's measured size
+	MK="DM_${1//[^A-Za-z0-9]/_}"
+}
+
+memo_get() { # path -> MKB (KB) and MPART (1 = some of it was unreadable); 1 when unknown
+	local v
+	mkey "$1"
+	v=${!MK:-}
+	[[ -n $v && ${v#*|*|} == "$1" ]] || return 1
+	MKB=${v%%|*}
+	v=${v#*|}
+	MPART=${v%%|*}
+	return 0
+}
+
+memo_set() { # path kb part
+	mkey "$1"
+	printf -v "$MK" '%s|%s|%s' "$2" "$3" "$1"
+}
+
+memo_drop_up() { # path : forget it and every folder above it (their sizes changed)
+	local p=$1
+	while [[ -n $p ]]; do
+		mkey "$p"
+		unset "$MK"
+		[[ $p == / || $p != */* ]] && break
+		p=${p%/*}
+		[[ -z $p ]] && p=/
+	done
+}
+
+memo_drop_down() { # path : forget it and everything measured below it (R)
+	local v
+	local val
+	for v in $(compgen -v DM_ 2>/dev/null); do
+		val=${!v}
+		val=${val#*|*|}
+		[[ $val == "$1" || $val == "$1"/* ]] && unset "$v"
+	done
+}
+
+load_excludes() {
+	local l
+	EX_LIST=()
+	[[ -r $EXCL_FILE ]] || return 0
+	while IFS= read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		[[ -z $l || $l == \#* ]] && continue
+		EX_LIST+=("${l%/}")
+	done <"$EXCL_FILE"
+}
+
+is_excluded() { # path -> 0 when it (or a folder above it) is excluded
+	local e
+	for e in ${EX_LIST[@]+"${EX_LIST[@]}"}; do
+		[[ $1 == "$e" || $1 == "$e"/* ]] && return 0
+	done
+	return 1
+}
+
+# --- Cache catalog (data-driven) -------------------------------------------------
+# id | label | os | kind | paths | clean
+#   os     all, unix (linux + mac), linux, mac, win
+#   kind   cache (regenerated on demand) · dl (downloaded again when needed)
+#          sys (system cache, needs root) · trash · temp · browser · docker · journal
+#   paths  ;-separated. ~ = home, @cache = $XDG_CACHE_HOME or ~/.cache,
+#          @libc = ~/Library/Caches, @lapp = %LOCALAPPDATA%, @app = %APPDATA%,
+#          @temp = %TEMP% / $TMPDIR / /tmp. @docker, @journal and @recycle are
+#          measured by their own commands.
+#   clean  cmd:<command line> (the tool's own cleaner; contents are removed
+#          instead when its binary is missing) · rm (remove the contents of
+#          each path) · old:N (entries older than N days) · none
+# caches.local.conf (git-ignored) adds lines in the same format.
+catalog() {
+	cat <<'EOF'
+npm|npm cache|all|cache|~/.npm/_cacache;@lapp/npm-cache/_cacache|cmd:npm cache clean --force
+yarn|Yarn cache|all|cache|@cache/yarn;@libc/Yarn;@lapp/Yarn/Cache|cmd:yarn cache clean
+pnpm|pnpm store|all|cache|~/.local/share/pnpm/store;~/Library/pnpm/store;@lapp/pnpm/store|cmd:pnpm store prune
+bun|Bun install cache|all|cache|~/.bun/install/cache|cmd:bun pm cache rm
+pip|pip cache|all|cache|@cache/pip;@libc/pip;@lapp/pip/Cache|cmd:pip cache purge
+uv|uv cache|all|cache|@cache/uv;@lapp/uv/cache|cmd:uv cache clean
+poetry|Poetry cache|all|cache|@cache/pypoetry;@libc/pypoetry;@lapp/pypoetry/Cache|rm
+cargo|Cargo registry|all|cache|~/.cargo/registry/cache;~/.cargo/registry/src|rm
+gobuild|Go build cache|all|cache|@cache/go-build;@libc/go-build;@lapp/go-build|cmd:go clean -cache
+gomod|Go module cache|all|dl|~/go/pkg/mod|cmd:go clean -modcache
+gradle|Gradle caches|all|cache|~/.gradle/caches|rm
+maven|Maven repository|all|dl|~/.m2/repository|rm
+composer|Composer cache|all|cache|@cache/composer;@libc/composer;@lapp/Composer|cmd:composer clear-cache
+nuget|NuGet packages|all|dl|~/.nuget/packages|cmd:dotnet nuget locals all --clear
+deno|Deno cache|all|cache|@cache/deno;@libc/deno;@lapp/deno|rm
+playwright|Playwright browsers|all|dl|@cache/ms-playwright;@libc/ms-playwright;@lapp/ms-playwright|rm
+hf|Hugging Face models|all|dl|@cache/huggingface|rm
+vscode|VS Code caches|all|cache|~/.config/Code/Cache;~/.config/Code/CachedData;~/Library/Application Support/Code/Cache;~/Library/Application Support/Code/CachedData;@app/Code/Cache;@app/Code/CachedData|rm
+chrome|Chrome cache|all|browser|@cache/google-chrome;@libc/Google/Chrome;@lapp/Google/Chrome/User Data/Default/Cache|rm
+edge|Edge cache|all|browser|@cache/microsoft-edge;@libc/Microsoft Edge;@lapp/Microsoft/Edge/User Data/Default/Cache|rm
+firefox|Firefox cache|all|browser|@cache/mozilla/firefox;@libc/Firefox;@lapp/Mozilla/Firefox/Profiles|rm
+thumbs|Thumbnails|linux|cache|@cache/thumbnails|rm
+brew|Homebrew downloads|unix|cache|@libc/Homebrew;@cache/Homebrew|cmd:brew cleanup --prune=all
+xcode|Xcode DerivedData|mac|cache|~/Library/Developer/Xcode/DerivedData|rm
+iosds|iOS DeviceSupport|mac|dl|~/Library/Developer/Xcode/iOS DeviceSupport|rm
+android|Android system images|all|dl|~/Library/Android/sdk/system-images;~/Android/Sdk/system-images;@lapp/Android/Sdk/system-images|rm
+apt|apt package cache|linux|sys|/var/cache/apt/archives|cmd:apt-get clean
+dnf|dnf cache|linux|sys|/var/cache/dnf|cmd:dnf clean all
+apk|apk cache|linux|sys|/var/cache/apk|cmd:apk cache clean
+pacman|pacman cache|linux|sys|/var/cache/pacman/pkg|cmd:pacman -Sc --noconfirm
+journal|systemd journal|linux|journal|@journal|cmd:journalctl --vacuum-time=7d
+docker|Docker build cache|all|docker|@docker|cmd:docker builder prune -f
+trash|Trash|linux|trash|~/.local/share/Trash|rm
+mactrash|Trash|mac|trash|~/.Trash|rm
+recycle|Recycle Bin|win|trash|@recycle|cmd:powershell.exe -NoProfile -NonInteractive -Command Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+temp|Temp files (older than 7 days)|all|temp|@temp|old:7
+EOF
+	[[ -r $LOCAL_CAT ]] && cat -- "$LOCAL_CAT"
+}
+
+os_ok() { # catalog os field -> 0 when it applies here
+	case $1 in
+	all) return 0 ;;
+	unix) [[ $OSK != win ]] ;;
+	*) [[ $1 == "$OSK" ]] ;;
+	esac
+}
+
+expand_path() { # catalog path -> EP ("" when the token has no value here)
+	local p=$1 v
+	EP=""
+	case $p in
+	"~/"*) p="$HOME/${p#\~/}" ;;
+	"@cache/"*) p="${XDG_CACHE_HOME:-$HOME/.cache}/${p#@cache/}" ;;
+	"@libc/"*)
+		[[ $OSK == mac ]] || return 0
+		p="$HOME/Library/Caches/${p#@libc/}"
+		;;
+	"@lapp/"*)
+		v=${LOCALAPPDATA:-}
+		[[ $OSK == win && -n $v ]] || return 0
+		upath "$v"
+		p="$UP/${p#@lapp/}"
+		;;
+	"@app/"*)
+		v=${APPDATA:-}
+		[[ $OSK == win && -n $v ]] || return 0
+		upath "$v"
+		p="$UP/${p#@app/}"
+		;;
+	@temp)
+		if [[ $OSK == win ]]; then
+			v=${TEMP:-${TMP:-}}
+			[[ -n $v ]] || return 0
+			upath "$v"
+			p=$UP
+		else
+			p=${TMPDIR:-/tmp}
+			p=${p%/}
+		fi
+		;;
+	@*) EP=$p && return 0 ;;
+	esac
+	EP=$p
+}
+
+load_catalog() { # -> K_* and CP_* for the entries that exist on this host
+	local id label os kind paths clean p rest got
+	K_ID=() K_LABEL=() K_KIND=() K_CLEAN=() K_PATHS=() K_KB=() K_PKB=() K_NOTE=()
+	CP_PATH=() CP_K=()
+	while IFS='|' read -r id label os kind paths clean; do
+		id=${id%$'\r'}
+		clean=${clean%$'\r'}
+		[[ -z $id || $id == \#* || -z $paths ]] && continue
+		os_ok "$os" || continue
+		got=""
+		rest=$paths
+		while [[ -n $rest ]]; do
+			p=${rest%%;*}
+			if [[ $p == "$rest" ]]; then rest=""; else rest=${rest#*;}; fi
+			expand_path "$p"
+			[[ -n $EP ]] || continue
+			case $EP in
+			@docker) command -v docker >/dev/null 2>&1 || continue ;;
+			@journal) command -v journalctl >/dev/null 2>&1 || continue ;;
+			@recycle) [[ $OSK == win ]] && command -v powershell.exe >/dev/null 2>&1 || continue ;;
+			*) [[ -d $EP && ! -L $EP ]] || continue ;;
+			esac
+			case ";$got;" in *";$EP;"*) continue ;; esac
+			got+="${got:+;}$EP"
+			CP_PATH+=("$EP")
+			CP_K+=("${#K_ID[@]}")
+		done
+		[[ -n $got ]] || continue
+		K_ID+=("$id")
+		K_LABEL+=("$label")
+		K_KIND+=("$kind")
+		K_CLEAN+=("$clean")
+		K_PATHS+=("$got")
+		K_KB+=("")
+		K_PKB+=("")
+		K_NOTE+=("")
+	done <<EOF
+$(catalog)
+EOF
+}
+
+# --- Background jobs ----------------------------------------------------------------
+# All output is |-separated lines; a path is always the last field, so a | in
+# a file name survives (`read` gives the rest of the line to the last name).
+
+watch_run() { # seconds outfile cmd... : run cmd with a watchdog (macOS has no timeout)
+	local t=$1 out=$2 pid n=0
+	shift 2
+	"$@" >"$out" 2>/dev/null &
+	pid=$!
+	while kill -0 "$pid" 2>/dev/null; do
+		((n >= t)) && {
+			kill "$pid" 2>/dev/null
+			break
+		}
+		sleep 1
+		n=$((n + 1))
+	done
+	wait "$pid" 2>/dev/null
+}
+
+DF_RE='^(.*[^ ]) +([0-9]+) +([0-9]+) +([0-9]+) +([0-9]+)% +(/.*)$'
+
+scan_job() { # volumes (df, mount, inodes) and the size of every cache
+	local line tmp v i kb p
+	tmp="${BG_OUT:-${TMPDIR:-/tmp}/disk-scan.$$}"
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		[[ $line =~ $DF_RE ]] || continue
+		printf 'V|%s|%s|%s|%s|%s|%s\n' "${BASH_REMATCH[1]//|/!}" "${BASH_REMATCH[2]}" \
+			"${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" "${BASH_REMATCH[5]}" "${BASH_REMATCH[6]}"
+	done <<EOF
+$(LC_ALL=C df -kP 2>/dev/null)
+EOF
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		if [[ $line =~ ^(.*)\ on\ (/.*)\ type\ ([^ ]+)\ \((.*)\)$ ]]; then
+			printf 'M|%s|%s|%s\n' "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]//|/!}" "${BASH_REMATCH[2]}"
+		elif [[ $line =~ ^(.*)\ on\ (/.*)\ \(([^,]+),?\ ?(.*)\)$ ]]; then
+			printf 'M|%s|%s|%s\n' "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]//|/!}" "${BASH_REMATCH[2]}"
+		fi
+	done <<EOF
+$(LC_ALL=C mount 2>/dev/null)
+EOF
+	if [[ $OSK == linux ]]; then
+		while IFS= read -r line; do
+			[[ $line =~ $DF_RE ]] || continue
+			printf 'I|%s|%s\n' "${BASH_REMATCH[5]}" "${BASH_REMATCH[6]}"
+		done <<EOF
+$(LC_ALL=C df -iP 2>/dev/null)
+EOF
+	fi
+	printf 'Q|volumes\n'
+	# Caches: one du for every path that exists, the specials by their own tools.
+	local -a dirs=()
+	for p in ${CP_PATH[@]+"${CP_PATH[@]}"}; do [[ $p == @* ]] || dirs+=("$p"); done
+	if ((${#dirs[@]})); then
+		while IFS= read -r line; do
+			line=${line%$'\r'}
+			kb=${line%%[[:space:]]*}
+			p=${line#*[[:space:]]}
+			[[ $kb =~ ^[0-9]+$ ]] || continue
+			for ((i = 0; i < ${#CP_PATH[@]}; i++)); do
+				[[ ${CP_PATH[$i]} == "$p" ]] && printf 'P|%s|%s\n' "$i" "$kb" && break
+			done
+		done <<EOF
+$(du -sk -- "${dirs[@]}" 2>/dev/null)
+EOF
+	fi
+	for ((i = 0; i < ${#CP_PATH[@]}; i++)); do
+		case ${CP_PATH[$i]} in
+		@docker)
+			watch_run 12 "$tmp.dk" wcmd docker system df --format '{{.Type}}|{{.Size}}|{{.Reclaimable}}'
+			v=""
+			while IFS='|' read -r line p kb; do
+				[[ $line == "Build Cache" ]] || continue
+				kb=${kb%% *}
+				hsize_kb "$kb" && v=$HK
+			done <"$tmp.dk"
+			rm -f -- "$tmp.dk"
+			printf 'P|%s|%s\n' "$i" "${v:--1}"
+			;;
+		@journal)
+			v=$(journalctl --disk-usage 2>/dev/null)
+			kb=-1
+			if [[ $v =~ take\ up\ ([0-9.]+[KMGTB]?) ]]; then
+				hsize_kb "${BASH_REMATCH[1]}" && kb=$HK
+			fi
+			printf 'P|%s|%s\n' "$i" "$kb"
+			;;
+		@recycle) printf 'P|%s|-1\n' "$i" ;;
+		esac
+	done
+	return 0
+}
+
+LS_RE='^ *([0-9]+) +([^ ]+) +[0-9]+ +[^ ]+ +[^ ]+ +([0-9]+),? +([A-Za-z]+ +[0-9]+ +[0-9:]+) (.*)$'
+
+explore_job() { # dir : list it, then measure every child folder (PAR at a time)
+	local dir=$1 line n=0 ty name lk zf i run=0 kb rc
+	local -a dn=() di=()
+	zf="${BG_OUT:-${TMPDIR:-/tmp}/disk-x.$$}.z"
+	: >"$zf"
+	[[ -d $dir && -r $dir ]] || {
+		printf 'X|cannot read this folder\n'
+		return 0
+	}
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		[[ $line =~ $LS_RE ]] || continue
+		ty=${BASH_REMATCH[2]:0:1}
+		name=${BASH_REMATCH[5]}
+		lk=""
+		if [[ $ty == l && $name == *" -> "* ]]; then
+			lk=${name#* -> }
+			name=${name%% -> *}
+		fi
+		[[ $name == . || $name == .. ]] && continue
+		case $ty in -) ty=f ;; d | l) ;; *) ty=o ;; esac
+		printf 'E|%s|%s|%s|%s|%s\n' "$ty" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" "${lk//|/!}" "$name"
+		if [[ $ty == d ]]; then
+			dn+=("$name")
+			di+=("$n")
+		else
+			printf '%s|%s\n' "$(((${BASH_REMATCH[3]} + 1023) / 1024))" "$n" >>"$zf"
+		fi
+		n=$((n + 1))
+	done <<EOF
+$(LC_ALL=C ls -lniA -- "$dir" 2>/dev/null)
+EOF
+	printf 'N|%s\n' "${#dn[@]}"
+	local p
+	for ((i = 0; i < ${#dn[@]}; i++)); do
+		p="${dir%/}/${dn[$i]}"
+		if is_excluded "$p"; then
+			printf 'Z|%s|-2|0\n' "${di[$i]}"
+			printf '%s|%s\n' -1 "${di[$i]}" >>"$zf"
+			continue
+		fi
+		if memo_get "$p"; then
+			printf 'Z|%s|%s|%s\n' "${di[$i]}" "$MKB" "$MPART"
+			printf '%s|%s\n' "$MKB" "${di[$i]}" >>"$zf"
+			continue
+		fi
+		(
+			line=$(du -skx -- "$p" 2>/dev/null)
+			rc=$?
+			kb=${line%%[[:space:]]*}
+			[[ $kb =~ ^[0-9]+$ ]] || kb=0
+			((rc)) && rc=1
+			printf 'Z|%s|%s|%s\n' "${di[$i]}" "$kb" "$rc"
+			printf '%s|%s\n' "$kb" "${di[$i]}" >>"$zf"
+		) &
+		run=$((run + 1))
+		if ((run >= PAR)); then
+			wait
+			run=0
+		fi
+	done
+	wait
+	# The order by size comes from sort here, never from a bash sort in the UI.
+	line=""
+	while IFS='|' read -r kb i; do line+="$i "; done <<EOF
+$(sort -t'|' -k1,1nr -- "$zf" 2>/dev/null)
+EOF
+	rm -f -- "$zf"
+	printf 'O|%s\n' "$line"
+	return 0
+}
+
+prune_args() { # -> PA: find arguments that skip excluded folders
+	local e
+	PA=()
+	((${#EX_LIST[@]})) || return 0
+	PA=("(")
+	for e in "${EX_LIST[@]}"; do
+		((${#PA[@]} > 1)) && PA+=(-o)
+		PA+=(-path "$e")
+	done
+	PA+=(")" -prune -o)
+}
+
+large_job() { # root minkb : files over the threshold, biggest first (top 500)
+	local root=$1 min=$2 line tmp b
+	tmp="${BG_OUT:-${TMPDIR:-/tmp}/disk-l.$$}.l"
+	: >"$tmp"
+	prune_args
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		[[ $line =~ $LS_RE ]] || continue
+		b=${BASH_REMATCH[3]}
+		printf 'H\n'
+		printf '%s|%s|%s\n' "$b" "${BASH_REMATCH[4]}" "${BASH_REMATCH[5]}" >>"$tmp"
+	done < <(LC_ALL=C find "$root" -xdev ${PA[@]+"${PA[@]}"} -type f -size +"${min}k" -exec ls -lnid -- {} + 2>/dev/null)
+	while IFS= read -r line; do
+		printf 'F|%s\n' "$line"
+	done <<EOF
+$(sort -t'|' -k1,1nr -- "$tmp" 2>/dev/null | head -n 500)
+EOF
+	rm -f -- "$tmp"
+	return 0
+}
+
+dupes_job() { # root minkb : same size, then same cksum; hard links are not waste
+	local root=$1 min=$2 line tmp ino b p prev="" cnt=0 crc sz k pk="" grp=""
+	local -a batch=()
+	tmp="${BG_OUT:-${TMPDIR:-/tmp}/disk-d.$$}.d"
+	prune_args
+	printf 'S|listing files\n'
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		[[ $line =~ $LS_RE ]] || continue
+		printf '%s|%s|%s\n' "${BASH_REMATCH[3]}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[5]}"
+	done < <(LC_ALL=C find "$root" -xdev ${PA[@]+"${PA[@]}"} -type f -size +"${min}k" -exec ls -lnid -- {} + 2>/dev/null) >"$tmp.a"
+	# Keep only sizes seen more than once, one path per inode (hard links).
+	sort -t'|' -k1,1n -k2,2n -- "$tmp.a" >"$tmp.b" 2>/dev/null
+	: >"$tmp.c"
+	local -a gl=()
+	flush_size() {
+		local x
+		((${#gl[@]} > 1)) || return 0
+		for x in "${gl[@]}"; do printf '%s\n' "$x" >>"$tmp.c"; done
+	}
+	local lastino=""
+	while IFS='|' read -r b ino p; do
+		if [[ $b != "$prev" ]]; then
+			flush_size
+			gl=()
+			prev=$b
+			lastino=""
+		fi
+		[[ $ino == "$lastino" ]] && continue
+		lastino=$ino
+		gl+=("$p")
+	done <"$tmp.b"
+	flush_size
+	cnt=0
+	while IFS= read -r p; do cnt=$((cnt + 1)); done <"$tmp.c"
+	printf 'S|comparing %s files\n' "$cnt"
+	# cksum in batches: "crc size path"
+	: >"$tmp.k"
+	batch=()
+	while IFS= read -r p; do
+		batch+=("$p")
+		if ((${#batch[@]} >= 100)); then
+			cksum -- "${batch[@]}" 2>/dev/null >>"$tmp.k"
+			batch=()
+			printf 'H\n'
+		fi
+	done <"$tmp.c"
+	((${#batch[@]})) && cksum -- "${batch[@]}" 2>/dev/null >>"$tmp.k"
+	while IFS= read -r line; do
+		crc=${line%% *}
+		line=${line#* }
+		sz=${line%% *}
+		p=${line#* }
+		printf '%s:%s|%s\n' "$sz" "$crc" "$p"
+	done <"$tmp.k" | sort -t'|' -k1,1 >"$tmp.s" 2>/dev/null
+	: >"$tmp.g"
+	cnt=0
+	emit_grp() {
+		((cnt > 1)) || return 0
+		sz=${pk%%:*}
+		printf '%s|%s|%s|%s\n' "$((((sz + 1023) / 1024) * (cnt - 1)))" "$sz" "$cnt" "$grp" >>"$tmp.g"
+	}
+	while IFS='|' read -r k p; do
+		if [[ $k != "$pk" ]]; then
+			emit_grp
+			pk=$k
+			cnt=0
+			grp=""
+		fi
+		cnt=$((cnt + 1))
+		grp+="${grp:+$US}$p"
+	done <"$tmp.s"
+	emit_grp
+	while IFS= read -r line; do
+		printf 'D|%s\n' "$line"
+	done <<EOF
+$(sort -t'|' -k1,1nr -- "$tmp.g" 2>/dev/null | head -n 300)
+EOF
+	rm -f -- "$tmp.a" "$tmp.b" "$tmp.c" "$tmp.k" "$tmp.s" "$tmp.g"
+	return 0
+}
+
+# --- Applying job output (fork-free) -------------------------------------------
+scan_apply() { # stdin: scan_job output
+	local tag a b c d e f i j k got=0 n
+	local -a mfs=() mopt=() mmp=() ip=() imp=()
+	V_DEV=() V_MNT=() V_GO=() V_SHOW=() V_KB=() V_USED=() V_FREE=() V_PCT=()
+	V_FS=() V_OPT=() V_INO=() V_PSEUDO=()
+	for ((i = 0; i < ${#K_ID[@]}; i++)); do
+		K_KB[i]=""
+		K_PKB[i]=""
+	done
+	local -a pkb=()
+	while IFS='|' read -r tag a b c d e f; do
+		case $tag in
+		V)
+			V_DEV+=("$a")
+			V_KB+=("$b")
+			V_USED+=("$c")
+			V_FREE+=("$d")
+			V_PCT+=("$e")
+			V_MNT+=("$f")
+			got=1
+			;;
+		M)
+			mfs+=("$a")
+			mopt+=("$b")
+			mmp+=("$c")
+			;;
+		I)
+			ip+=("$a")
+			imp+=("$b")
+			;;
+		Q) got=1 ;;
+		P) pkb[a]=$b ;;
+		esac
+	done
+	# Filesystem type, options and inodes per mount; Windows drive letters.
+	for ((i = 0; i < ${#V_MNT[@]}; i++)); do
+		V_FS[i]=""
+		V_OPT[i]=""
+		V_INO[i]=""
+		for ((j = 0; j < ${#mmp[@]}; j++)); do
+			[[ ${mmp[$j]} == "${V_MNT[$i]}" ]] && V_FS[i]=${mfs[$j]} && V_OPT[i]=${mopt[$j]}
+		done
+		for ((j = 0; j < ${#imp[@]}; j++)); do
+			[[ ${imp[$j]} == "${V_MNT[$i]}" ]] && V_INO[i]=${ip[$j]}
+		done
+		V_GO[i]=${V_MNT[$i]}
+		V_SHOW[i]=${V_MNT[$i]}
+		if [[ $OSK == win && ${V_DEV[$i]} == [A-Za-z]:* ]]; then
+			upath "${V_DEV[$i]:0:2}"
+			V_SHOW[i]="${V_DEV[$i]:0:2} $UP"
+			[[ -d $UP ]] && V_GO[i]=$UP
+		fi
+		V_PSEUDO[i]=0
+		# Git Bash lists C: twice ("C:/Program Files/Git" on / and "C:" on /c).
+		if [[ $OSK == win && ${V_DEV[$i]} == [A-Za-z]:/* ]]; then
+			for ((j = 0; j < ${#V_DEV[@]}; j++)); do
+				[[ ${V_DEV[$j]} == "${V_DEV[$i]:0:2}" ]] && V_PSEUDO[i]=1
+			done
+		fi
+		case ${V_FS[$i]} in
+		proc | sysfs | devtmpfs | devpts | tmpfs | cgroup | cgroup2 | securityfs | pstore | bpf | \
+			tracefs | debugfs | configfs | fusectl | mqueue | hugetlbfs | autofs | squashfs | nsfs | \
+			devfs | map | efivarfs | ramfs | binfmt_misc | nullfs) V_PSEUDO[i]=1 ;;
+		esac
+		((V_KB[i] == 0)) && V_PSEUDO[i]=1
+		[[ -d ${V_MNT[$i]} ]] || V_PSEUDO[i]=1 # a file bind-mounted by docker (/etc/hosts)
+		case ${V_MNT[$i]} in
+		/System/Volumes/Data) ;;
+		/System/Volumes/* | /private/var/vm | /dev | /dev/* | /run | /run/* | /sys/* | /proc/* | /snap/*) V_PSEUDO[i]=1 ;;
+		esac
+	done
+	# Caches: per-path sizes into each entry (-1 = unknown size).
+	for ((i = 0; i < ${#CP_PATH[@]}; i++)); do
+		k=${CP_K[$i]}
+		n=${pkb[$i]:-}
+		[[ -n $n ]] || n=-1
+		K_PKB[k]+="${K_PKB[$k]:+;}$n"
+		if ((n >= 0)); then
+			[[ ${K_KB[$k]} == "" || ${K_KB[$k]} == -1 ]] && K_KB[k]=0
+			K_KB[k]=$((K_KB[k] + n))
+		elif [[ -z ${K_KB[$k]} ]]; then
+			K_KB[k]=-1
+		fi
+	done
+	((got)) || return 1
+	return 0
+}
+
+x_reset() { # dir : forget the listing (a new folder is being read)
+	X_DIR=$1
+	X_NAME=() X_TYPE=() X_BYTES=() X_MT=() X_LINK=() X_KB=() X_PART=() X_EXCL=()
+	X_ORD=()
+	X_STATE=listing
+	X_ERR=""
+	X_TOTAL=-1
+	X_DIRS=0
+	X_DONE=0
+}
+
+x_line() { # one explore_job line -> X_* (0 when it changed something)
+	local tag a b c d e
+	IFS='|' read -r tag a b c d e <<<"$1"
+	case $tag in
+	E)
+		X_TYPE+=("$a")
+		X_BYTES+=("$b")
+		X_MT+=("$c")
+		X_LINK+=("$d")
+		X_NAME+=("$e")
+		if [[ $a == d ]]; then
+			X_KB+=("")
+		else
+			X_KB+=("$(((b + 1023) / 1024))")
+		fi
+		X_PART+=(0)
+		if is_excluded "${X_DIR%/}/$e"; then X_EXCL+=(1); else X_EXCL+=(0); fi
+		;;
+	N)
+		X_DIRS=$a
+		X_STATE=measuring
+		;;
+	Z)
+		if ((b == -2)); then
+			X_KB[a]=-2
+		else
+			X_KB[a]=$b
+			X_PART[a]=$c
+			memo_set "${X_DIR%/}/${X_NAME[$a]}" "$b" "$c"
+		fi
+		X_DONE=$((X_DONE + 1))
+		;;
+	O)
+		read -ra X_ORD <<<"$a"
+		x_total
+		X_STATE=done
+		;;
+	X)
+		X_STATE=error
+		X_ERR=$a
+		;;
+	*) return 1 ;;
+	esac
+	return 0
+}
+
+x_total() { # -> X_TOTAL (all known sizes, excluded ones left out) and the folder's memo
+	local i t=0 part=0
+	for ((i = 0; i < ${#X_NAME[@]}; i++)); do
+		[[ ${X_KB[$i]} == "" ]] && {
+			X_TOTAL=-1
+			return
+		}
+		((X_KB[i] >= 0)) && t=$((t + X_KB[i]))
+		((X_PART[i])) && part=1
+	done
+	X_TOTAL=$t
+	# A du of this folder (from its parent's listing) is kept: it counts disk
+	# blocks, this sum counts file bytes, and the parent should stay consistent.
+	memo_get "$X_DIR" || memo_set "$X_DIR" "$t" "$part"
+}
+
+large_apply() { # stdin: large_job output (final)
+	local tag b m p
+	G_PATH=() G_BYTES=() G_MT=() G_GONE=()
+	while IFS='|' read -r tag b m p; do
+		[[ $tag == F ]] || continue
+		G_BYTES+=("$b")
+		G_MT+=("$m")
+		G_PATH+=("$p")
+		G_GONE+=(0)
+	done
+	LG_STATE=done
+}
+
+dupes_apply() { # stdin: dupes_job output (final)
+	local tag w b n p
+	D_BYTES=() D_N=() D_PATHS=() D_WASTE=() D_GONE=()
+	while IFS='|' read -r tag w b n p; do
+		[[ $tag == D ]] || continue
+		D_WASTE+=("$w")
+		D_BYTES+=("$b")
+		D_N+=("$n")
+		D_PATHS+=("$p")
+		D_GONE+=(0)
+	done
+	DP_STATE=done
+}
+
+# --- Job control (one background job at a time, the rest queued) ----------------
+START_DIR=${DISK_ROOT:-${HOME:-/}}
+upath "$START_DIR"
+START_DIR=${UP%/}
+[[ -n $START_DIR && -d $START_DIR ]] || START_DIR=${HOME:-/}
+X_TARGET=$START_DIR
+
+q_add() { # job [front]
+	case $JOBQ in *" $1 "*) return 0 ;; esac
+	if [[ ${2:-} == front ]]; then JOBQ=" $1${JOBQ}"; else JOBQ+="$1 "; fi
+}
+
+run_job() { # job : start it now (nothing else may be running)
+	local j=$1
+	PROG_N=0
+	JOB=$j
+	case $j in
+	scan)
+		BUSY_MSG="measuring volumes and caches…"
+		;;
+	explore)
+		x_reset "$X_TARGET"
+		home_short "$X_DIR"
+		BUSY_MSG="reading $HSP…"
+		;;
+	large)
+		LG_ROOT=$X_TARGET
+		LG_STATE=running
+		LG_FOUND=0
+		G_PATH=() G_BYTES=() G_MT=() G_GONE=()
+		hum "$LARGE_KB"
+		BUSY_MSG="looking for files over $HU…"
+		;;
+	dupes)
+		DP_ROOT=$X_TARGET
+		DP_STATE=running
+		DP_STAGE="listing files"
+		D_BYTES=() D_N=() D_PATHS=() D_WASTE=() D_GONE=()
+		BUSY_MSG="duplicates: listing files…"
+		;;
+	esac
+	if ((UI_ACTIVE)); then # paint before forking (a fork is slow on Windows)
+		build_list
+		render
+	fi
+	case $j in
+	scan) bg_start scan_job ;;
+	explore) bg_start explore_job "$X_DIR" ;;
+	large) bg_start large_job "$LG_ROOT" "$LARGE_KB" ;;
+	dupes) bg_start dupes_job "$DP_ROOT" "$DUPE_KB" ;;
+	esac && return 0
+	# No temp dir for a background job: run it in the foreground.
+	BG_OUT="${TMPDIR:-/tmp}/disk-fg.$$"
+	case $j in
+	scan) scan_job >"$BG_OUT" ;;
+	explore) explore_job "$X_DIR" >"$BG_OUT" ;;
+	large) large_job "$LG_ROOT" "$LARGE_KB" >"$BG_OUT" ;;
+	dupes) dupes_job "$DP_ROOT" "$DUPE_KB" >"$BG_OUT" ;;
+	esac
+	JOB=""
+	sel_key
+	job_finish "$j" "$BG_OUT"
+	rm -f -- "$BG_OUT"
+	BG_OUT=""
+	job_after "$j" "$SK2"
+	return 0
+}
+
+job_after() { # job key : rebuild the list and put the selection back
+	build_list
+	restore_sel "$2"
+	if [[ $1 == explore && -n $X_WANT ]]; then
+		restore_sel "$X_WANT"
+		X_WANT=""
+	fi
+}
+
+want_job() { # job : run it now, or after the current one
+	local j=$1 cur=$JOB
+	if [[ -z $cur ]]; then
+		run_job "$j"
+		return 0
+	fi
+	[[ $cur == "$j" && $j != explore ]] && return 0
+	# The job the user just asked for pre-empts a background one; a new folder
+	# pre-empts everything. The interrupted job is queued to start over.
+	if [[ $cur != act ]] && [[ $j == explore || $cur != explore ]]; then
+		bg_stop
+		JOB=""
+		case $cur in
+		large) LG_STATE=none ;;
+		dupes) DP_STATE=none ;;
+		scan) q_add scan front ;;
+		esac
+		run_job "$j"
+	else
+		q_add "$j"
+	fi
+	return 0
+}
+
+next_job() { # start the first queued job; 1 when none
+	local j q
+	[[ -z $JOB ]] || return 1
+	q=${JOBQ# }
+	[[ -n $q ]] || return 1
+	j=${q%% *}
+	JOBQ=" ${q#* }"
+	run_job "$j"
+	return 0
+}
+
+lazy_job() { # the visible sheet needs data nobody asked for yet; 1 when not
+	[[ -z $JOB ]] || return 1
+	case $SHEET in
+	1) [[ $X_STATE == none ]] || return 1 ;;
+	3) [[ $LG_STATE == none ]] || return 1 ;;
+	4) [[ $DP_STATE == none ]] || return 1 ;;
+	*) return 1 ;;
+	esac
+	case $SHEET in
+	1) run_job explore ;;
+	3) run_job large ;;
+	4) run_job dupes ;;
+	esac
+	return 0
+}
+
+feed() { # job line : one line of progress -> 0 when it changed something
+	case $1 in
+	explore)
+		x_line "$2" || return 1
+		[[ $X_STATE == measuring ]] && BUSY_MSG="measuring ${X_DONE}/${X_DIRS} folders…"
+		;;
+	large)
+		[[ $2 == H ]] || return 1
+		LG_FOUND=$((LG_FOUND + 1))
+		BUSY_MSG="found ${LG_FOUND} large file(s)…"
+		;;
+	dupes)
+		[[ $2 == "S|"* ]] || return 1
+		DP_STAGE=${2#S|}
+		BUSY_MSG="duplicates: ${DP_STAGE}…"
+		;;
+	*) return 1 ;;
+	esac
+	return 0
+}
+
+progress() { # apply the new complete lines of the running job's output
+	local f="$BG_OUT.part" n=0 line ch=1 k
+	[[ -r $f ]] || return 1
+	while IFS= read -r line; do
+		n=$((n + 1))
+		((n <= PROG_N)) && continue
+		feed "$JOB" "$line" && ch=0
+	done <"$f"
+	PROG_N=$n
+	if ((ch == 0)) && [[ $JOB == explore ]]; then
+		sel_key
+		k=$SK2
+		build_list
+		restore_sel "$k"
+	fi
+	return $ch
+}
+
+sel_key() { # -> SK2, the selection's identity on its sheet (kept across rebuilds)
+	SK2=""
+	sel_gi || return 1
+	case $SHEET in
+	0) SK2=${V_MNT[$GI]} ;;
+	1) if ((GI < 0)); then SK2=".."; else SK2=${X_NAME[$GI]}; fi ;;
+	2) SK2=${K_ID[$GI]} ;;
+	3) SK2=${G_PATH[$GI]} ;;
+	4) SK2=${D_PATHS[$GI]%%"$US"*} ;;
+	esac
+	return 0
+}
+
+restore_sel() { # key : select the row with that identity again
+	local k=$1 r i
+	[[ -n $k ]] || return 0
+	for ((r = 0; r < COUNT; r++)); do
+		i=${F_IDX[$r]}
+		case $SHEET in
+		0) [[ ${V_MNT[$i]} == "$k" ]] ;;
+		1) if ((i < 0)); then [[ $k == ".." ]]; else [[ ${X_NAME[$i]} == "$k" ]]; fi ;;
+		2) [[ ${K_ID[$i]} == "$k" ]] ;;
+		3) [[ ${G_PATH[$i]} == "$k" ]] ;;
+		*) [[ ${D_PATHS[$i]%%"$US"*} == "$k" ]] ;;
+		esac && {
+			SEL=$r
+			return 0
+		}
+	done
+	return 0
+}
+
+job_finish() { # job file : apply a finished job's output
+	local j=$1 f=$2 line n=0 i
+	case $j in
+	scan)
+		LOADED=1
+		if scan_apply <"$f"; then
+			[[ -n $CLEAN_ID ]] && clean_report
+		else
+			toast "could not read the volumes — press r to retry" "$RE"
+		fi
+		;;
+	explore)
+		while IFS= read -r line; do
+			n=$((n + 1))
+			((n <= PROG_N)) && continue
+			x_line "$line"
+		done <"$f"
+		if [[ $X_STATE != error ]]; then
+			X_STATE=done
+			x_total
+		fi
+		;;
+	large) large_apply <"$f" ;;
+	dupes) dupes_apply <"$f" ;;
+	act) act_apply ;;
+	esac
+	return 0
+}
+
+clean_report() { # after the rescan that follows a clean: how much it freed
+	local i n
+	for ((i = 0; i < ${#K_ID[@]}; i++)); do
+		[[ ${K_ID[$i]} == "$CLEAN_ID" ]] || continue
+		n=${K_KB[$i]:--1}
+		((n < 0)) && n=0
+		if ((CLEAN_BEFORE > n)); then
+			hum $((CLEAN_BEFORE - n))
+			toast "✔ ${K_LABEL[$i]}: freed $HU" "$GR"
+		else
+			toast "${K_LABEL[$i]}: nothing freed" "$YE"
+		fi
+	done
+	CLEAN_ID=""
+}
+
+job_collect() { # apply a finished job (or new progress); 0 when the screen changed
+	local rc=0 j k
+	if bg_busy; then
+		bg_poll || rc=$?
+		if ((rc == 1)); then
+			progress && return 0
+			return 1
+		fi
+		j=$JOB
+		JOB=""
+		sel_key
+		k=$SK2
+		if ((rc == 0)); then
+			job_finish "$j" "$BG_OUT"
+		else
+			toast "✖ the $j job stopped unexpectedly — press R to retry" "$RE"
+			case $j in large) LG_STATE=done ;; dupes) DP_STATE=done ;; explore) X_STATE=done ;; esac
+		fi
+		job_after "$j" "$k"
+		next_job || lazy_job
+		return 0
+	fi
+	next_job && return 0
+	lazy_job && return 0
+	return 1
+}
+
+# --- Lists ------------------------------------------------------------------
+kind_short() { # kind -> KS (7 cells at most)
+	case $1 in
+	cache) KS=regen ;;
+	dl) KS=re-dl ;;
+	sys) KS=root ;;
+	browser) KS=browser ;;
+	journal) KS=logs ;;
+	*) KS=$1 ;;
+	esac
+}
+
+ext_of() { # path -> EXT (".iso", at most 7 cells, "" when none)
+	local b=${1##*/}
+	EXT=""
+	[[ $b == *.* && $b != .* ]] || return 0
+	EXT=".${b##*.}"
+	((${#EXT} > 7)) && EXT=""
+	return 0
+}
+
+x_row() { # child index -> XS (status) XC (dot code) XA (aux)
+	local i=$1 kb=${X_KB[$1]}
+	XA=""
+	XC=d
+	if ((X_EXCL[i])) || [[ $kb == -2 ]]; then
+		XS=excluded
+		return 0
+	fi
+	[[ ${X_TYPE[$i]} == d ]] && XC=g
+	if [[ -z $kb ]]; then
+		XS="…"
+		return 0
+	fi
+	kb_human "$kb"
+	XS=$KBH
+	((X_PART[i])) && XS="≥$KBH" XC=y
+	if ((X_TOTAL > 0)); then
+		if ((kb * 100 < X_TOTAL)); then XA="<1%"; else XA="$((kb * 100 / X_TOTAL))%"; fi
+	fi
+	[[ ${X_TYPE[$i]} == l ]] && XA=link
+	return 0
+}
+
+build_list() {
+	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
+	NMARK=0
+	local i n code st nocase=0 nm
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nocase=1
+	}
+	# Tab counts ("" before a sheet's first search, … while it runs)
+	n=0
+	for ((i = 0; i < ${#V_MNT[@]}; i++)); do ((V_PSEUDO[i] && !SHOW_PSEUDO)) || n=$((n + 1)); done
+	CNT[0]=$n
+	CNT[1]=""
+	[[ $X_STATE == none ]] || CNT[1]=${#X_NAME[@]}
+	CNT[2]=${#K_ID[@]}
+	n=0
+	for ((i = 0; i < ${#G_PATH[@]}; i++)); do ((G_GONE[i])) || n=$((n + 1)); done
+	CNT[3]=""
+	[[ $LG_STATE == done ]] && CNT[3]=$n
+	[[ $LG_STATE == running ]] && CNT[3]="…"
+	n=0
+	for ((i = 0; i < ${#D_N[@]}; i++)); do ((D_GONE[i])) || n=$((n + 1)); done
+	CNT[4]=""
+	[[ $DP_STATE == done ]] && CNT[4]=$n
+	[[ $DP_STATE == running ]] && CNT[4]="…"
+	case $SHEET in
+	0)
+		for ((i = 0; i < ${#V_MNT[@]}; i++)); do
+			((V_PSEUDO[i] && !SHOW_PSEUDO)) && continue
+			code=g
+			((V_PCT[i] >= 85)) && code=y
+			((V_PCT[i] >= 95)) && code=r
+			kb_human "${V_FREE[$i]}"
+			add_row "$i" "${V_SHOW[$i]}" "${V_PCT[$i]}% used" "$code" "$KBH" \
+				"${V_SHOW[$i]} ${V_MNT[$i]} ${V_DEV[$i]} ${V_FS[$i]}"
+		done
+		;;
+	1)
+		if [[ $X_STATE != none ]] && x_has_up; then
+			add_row -1 ".." up d "" ".."
+		fi
+		local -a ord=() seen=()
+		if [[ $X_STATE == done ]]; then
+			ord=(${X_ORD[@]+"${X_ORD[@]}"})
+			for i in ${ord[@]+"${ord[@]}"}; do seen[i]=1; done
+		fi
+		for ((i = 0; i < ${#X_NAME[@]}; i++)); do ((${seen[i]:-0})) || ord+=("$i"); done
+		for i in ${ord[@]+"${ord[@]}"}; do
+			((i < ${#X_NAME[@]})) || continue
+			if ((!SHOW_EX)); then
+				((X_EXCL[i])) && continue
+				[[ ${X_KB[$i]} == -2 ]] && continue
+			fi
+			x_row "$i"
+			nm=${X_NAME[$i]}
+			[[ ${X_TYPE[$i]} == d ]] && nm+=/
+			add_row "$i" "$nm" "$XS" "$XC" "$XA" "${X_NAME[$i]}"
+		done
+		;;
+	2)
+		for ((i = 0; i < ${#K_ID[@]}; i++)); do
+			n=${K_KB[$i]}
+			if [[ -z $n ]]; then
+				st="…" code=d
+			elif ((n < 0)); then
+				st="?" code=d
+			else
+				kb_human "$n"
+				st=$KBH code=d
+				((n > 0)) && code=g
+				((n >= 1048576)) && code=y
+			fi
+			kind_short "${K_KIND[$i]}"
+			add_row "$i" "${K_LABEL[$i]}" "$st" "$code" "$KS" "${K_LABEL[$i]} ${K_ID[$i]} ${K_KIND[$i]} ${K_PATHS[$i]}"
+		done
+		;;
+	3)
+		for ((i = 0; i < ${#G_PATH[@]}; i++)); do
+			((G_GONE[i])) && continue
+			is_excluded "${G_PATH[$i]}" && continue
+			n=$(((G_BYTES[i] + 1023) / 1024))
+			kb_human "$n"
+			code=g
+			((n >= 1048576)) && code=y
+			ext_of "${G_PATH[$i]}"
+			add_row "$i" "${G_PATH[$i]##*/}" "$KBH" "$code" "$EXT" "${G_PATH[$i]}"
+		done
+		;;
+	4)
+		for ((i = 0; i < ${#D_N[@]}; i++)); do
+			((D_GONE[i])) && continue
+			kb_human "${D_WASTE[$i]}"
+			code=g
+			((D_WASTE[i] >= 1048576)) && code=y
+			nm=${D_PATHS[$i]%%"$US"*}
+			add_row "$i" "${nm##*/}" "$KBH" "$code" "x${D_N[$i]}" "${D_PATHS[$i]//$US/ }"
+		done
+		;;
+	esac
+	((nocase)) && shopt -u nocasematch
+	COUNT=${#F_IDX[@]}
+	if ((COUNT == 0)); then
+		SEL=0
+		OFF=0
+	else
+		((SEL >= COUNT)) && SEL=$((COUNT - 1))
+		((SEL < 0)) && SEL=0
+	fi
+	return 0
+}
+
+x_has_up() { # 0 when the explore folder has a parent worth showing
+	[[ $X_DIR == / ]] && return 1
+	[[ $OSK == win && $X_DIR =~ ^/[a-z]$ ]] && return 1
+	return 0
+}
+
+x_parent() { # -> XPA, the explore folder's parent
+	XPA=${X_DIR%/*}
+	[[ -z $XPA ]] && XPA=/
+}
+
+# --- Detail pane ---------------------------------------------------------------
+x_path() { # child index -> XP, its full path
+	if [[ $X_DIR == / ]]; then XP="/${X_NAME[$1]}"; else XP="${X_DIR}/${X_NAME[$1]}"; fi
+}
+
+det_volume() {
+	local i=$1 code=g
+	((V_PCT[i] >= 85)) && code=y
+	((V_PCT[i] >= 95)) && code=r
+	det_head "${V_SHOW[$i]}"
+	det_state "$code" "${V_PCT[$i]}% used"
+	det_meter_row used "${V_PCT[$i]}" "${V_PCT[$i]} %"
+	kb_human "${V_KB[$i]}"
+	det_field size "$KBH"
+	kb_human "${V_USED[$i]}"
+	det_field used "$KBH"
+	kb_human "${V_FREE[$i]}"
+	det_field free "$KBH"
+	[[ -n ${V_FS[$i]} ]] && det_field type "${V_FS[$i]}"
+	det_field device "${V_DEV[$i]}"
+	det_field mount "${V_MNT[$i]}"
+	[[ -n ${V_INO[$i]} ]] && det_field inodes "${V_INO[$i]}% used"
+	[[ -n ${V_OPT[$i]} ]] && det_field options "${V_OPT[$i]}"
+	((V_PCT[i] >= 95)) && DL+=("${RE}almost full — see CACHES and LARGE${R}")
+	cta_mark
+	dl_cta "$code" "${V_PCT[$i]}% used" "explore"
+	dl_keys "p|all filesystems" "J|jump" "R|re-measure"
+}
+
+det_child() {
+	local i=$1 what
+	if ((i < 0)); then
+		x_parent
+		home_short "$XPA"
+		det_head ".."
+		dl_wrap "$TX" "Up to $HSP"
+		cta_mark
+		dl_cta d "parent" "go up"
+		dl_keys "Bksp|up" "J|jump"
+		return
+	fi
+	x_row "$i"
+	x_path "$i"
+	case ${X_TYPE[$i]} in d) what=folder ;; f) what=file ;; l) what=link ;; *) what=other ;; esac
+	det_head "${X_NAME[$i]}"
+	det_state "$XC" "$what · $XS"
+	if [[ -n ${X_KB[$i]} ]] && ((X_KB[i] >= 0 && X_TOTAL > 0)); then
+		det_meter_row share $((X_KB[i] * 100 / X_TOTAL)) "$((X_KB[i] * 100 / X_TOTAL)) %"
+	fi
+	[[ ${X_TYPE[$i]} != d ]] && det_field bytes "${X_BYTES[$i]}"
+	det_field modified "${X_MT[$i]}"
+	[[ -n ${X_LINK[$i]} ]] && det_field target "${X_LINK[$i]}"
+	home_short "$XP"
+	det_field path "$HSP"
+	((X_PART[i])) && DL+=("${YE}some folders inside could not be read${R}")
+	if ((X_EXCL[i])) || [[ ${X_KB[$i]} == -2 ]]; then
+		DL+=("${DI}excluded — x includes it again${R}")
+	fi
+	cta_mark
+	if [[ ${X_TYPE[$i]} == d ]]; then
+		dl_cta "$XC" "$what" "open"
+	else
+		dl_cta "$XC" "$what" "view"
+	fi
+	dl_keys "d|delete" "x|exclude" "O|file manager" "Bksp|up"
+}
+
+det_cache() {
+	local i=$1 n=${K_KB[$1]} code=d st rest p pk sz lbl=path
+	if [[ -z $n ]]; then
+		st="measuring…"
+	elif ((n < 0)); then
+		st="size unknown"
+	else
+		kb_human "$n"
+		st=$KBH
+		((n > 0)) && code=g
+		((n >= 1048576)) && code=y
+	fi
+	det_head "${K_LABEL[$i]}"
+	det_state "$code" "$st"
+	case ${K_KIND[$i]} in
+	cache) dl_wrap "$TX" "Regenerated on demand: safe to clear." ;;
+	dl) dl_wrap "$TX" "Downloaded again when needed (can be large and slow)." ;;
+	sys) dl_wrap "$TX" "System package cache: cleaning needs root." ;;
+	browser) dl_wrap "$TX" "Close the browser first; it rebuilds its cache." ;;
+	trash) dl_wrap "$TX" "Emptying the trash cannot be undone." ;;
+	temp) dl_wrap "$TX" "Only entries older than 7 days are removed." ;;
+	docker) dl_wrap "$TX" "Build cache only; images and volumes stay (docker tool)." ;;
+	journal) dl_wrap "$TX" "Old journal files are vacuumed; recent logs stay." ;;
+	esac
+	rest=${K_PATHS[$i]}
+	pk=${K_PKB[$i]}
+	while [[ -n $rest ]]; do
+		p=${rest%%;*}
+		if [[ $p == "$rest" ]]; then rest=""; else rest=${rest#*;}; fi
+		sz=${pk%%;*}
+		if [[ $pk == *";"* ]]; then pk=${pk#*;}; else pk=""; fi
+		[[ $p == @* ]] && continue
+		if [[ -n $sz && $sz != -1 ]]; then kb_human "$sz"; else KBH="…"; fi
+		home_short "$p"
+		det_field "$lbl" "$KBH  $HSP"
+		lbl=""
+	done
+	clean_plan "$i"
+	det_field clean "${CPT:-—}"
+	cta_mark
+	dl_cta "$code" "$st" "clean"
+	dl_keys "c|clean" "v|view" "R|re-measure"
+}
+
+det_large() {
+	local i=$1 kb code=g
+	kb=$(((G_BYTES[i] + 1023) / 1024))
+	((kb >= 1048576)) && code=y
+	kb_human "$kb"
+	det_head "${G_PATH[$i]##*/}"
+	det_state "$code" "$KBH"
+	det_field bytes "${G_BYTES[$i]}"
+	det_field modified "${G_MT[$i]}"
+	home_short "${G_PATH[$i]%/*}"
+	det_field folder "$HSP"
+	cta_mark
+	dl_cta "$code" "$KBH" "view"
+	dl_keys "d|delete" "x|exclude" "O|file manager" "S|min size"
+}
+
+det_dupe() {
+	local i=$1 code=g rest p k=0 kb
+	((D_WASTE[i] >= 1048576)) && code=y
+	p=${D_PATHS[$i]%%"$US"*}
+	det_head "${p##*/}"
+	kb_human "${D_WASTE[$i]}"
+	det_state "$code" "${D_N[$i]} copies · $KBH wasted"
+	kb=$(((D_BYTES[i] + 1023) / 1024))
+	kb_human "$kb"
+	det_field each "$KBH (${D_BYTES[$i]} bytes)"
+	rest=${D_PATHS[$i]}
+	while [[ -n $rest ]]; do
+		p=${rest%%"$US"*}
+		if [[ $p == "$rest" ]]; then rest=""; else rest=${rest#*"$US"}; fi
+		k=$((k + 1))
+		home_short "$p"
+		det_field "copy $k" "$HSP"
+	done
+	dl_wrap "$DI" "Same size and checksum; compared byte by byte before one is removed."
+	cta_mark
+	dl_cta "$code" "${D_N[$i]} copies" "list"
+	dl_keys "d|keep one" "S|min size" "R|search again"
+}
+
+det_empty() {
+	if [[ -n $QUERY ]]; then
+		DL+=("${DI}nothing matches “${QUERY}”${R}")
+		DL+=("")
+		DL+=("${TX}Try another word, or press${R} ${B}Esc${R}")
+		DL+=("${TX}to clear the search.${R}")
+		return
+	fi
+	local t
+	case $SHEET in
+	0) if ((LOADED)); then DL+=("${DI}no volumes${R}"); else DL+=("${DI}reading volumes…${R}"); fi ;;
+	1)
+		home_short "$X_TARGET"
+		case $X_STATE in
+		none | listing) DL+=("${DI}reading $HSP…${R}") ;;
+		error) dl_wrap "$RE" "$X_ERR: $HSP" ;;
+		*) DL+=("${DI}empty folder${R}") ;;
+		esac
+		DL+=("")
+		dl_keys "J|jump" "Bksp|up"
+		;;
+	2)
+		DL+=("${DI}no known caches here${R}")
+		DL+=("")
+		dl_wrap "$TX" "Add your own in caches.local.conf (same format as the table in run.sh)."
+		;;
+	3)
+		hum "$LARGE_KB"
+		home_short "${LG_ROOT:-$X_TARGET}"
+		t=$HSP
+		case $LG_STATE in
+		running) dl_wrap "$TX" "Searching $t for files over $HU… found $LG_FOUND so far." ;;
+		*) dl_wrap "$TX" "No files over $HU under $t." ;;
+		esac
+		DL+=("")
+		dl_keys "S|min size" "R|search again" "J|other folder"
+		;;
+	4)
+		hum "$DUPE_KB"
+		home_short "${DP_ROOT:-$X_TARGET}"
+		t=$HSP
+		case $DP_STATE in
+		running) dl_wrap "$TX" "Looking for duplicates over $HU under $t: $DP_STAGE…" ;;
+		*) dl_wrap "$TX" "No duplicate files over $HU under $t." ;;
+		esac
+		DL+=("")
+		dl_keys "S|min size" "R|search again" "J|other folder"
+		;;
+	esac
+}
+
+build_details() { # [visible rows]
+	DL=()
+	CTA_AT=-1
+	if ! sel_gi; then
+		det_empty
+		return
+	fi
+	case $SHEET in
+	0) det_volume "$GI" ;;
+	1) det_child "$GI" ;;
+	2) det_cache "$GI" ;;
+	3) det_large "$GI" ;;
+	4) det_dupe "$GI" ;;
+	esac
+	det_trim "${1:-0}"
+}
+
+prim_label() { # -> PRIM, what Enter does for the selection
+	PRIM=open
+	if ! sel_gi; then
+		PRIM=refresh
+		return
+	fi
+	case $SHEET in
+	0) PRIM=explore ;;
+	1)
+		if ((GI < 0)); then
+			PRIM=up
+		elif [[ ${X_TYPE[$GI]} == d ]]; then
+			PRIM=open
+		else
+			PRIM=view
+		fi
+		;;
+	2) PRIM=clean ;;
+	3) PRIM=view ;;
+	4) PRIM="list copies" ;;
+	esac
+}
+
+# --- Sheet-layer hooks ----------------------------------------------------------
+sheet_keys() {
+	case $SHEET in
+	0) KK=("p|all fs" "J|jump" "R|re-measure") ;;
+	1) KK=("d|delete" "Bksp|up" "J|jump" "x|exclude" "O|open" "v|view" "R|re-measure" "X|excluded") ;;
+	2) KK=("c|clean" "v|view" "R|re-measure") ;;
+	3) KK=("d|delete" "S|min size" "x|exclude" "R|search" "O|open" "v|view") ;;
+	4) KK=("d|keep one" "S|min size" "R|search" "v|view") ;;
+	esac
+}
+
+sheet_legend() {
+	case $SHEET in
+	0)
+		ST_C="  ${GR}●${R}${DI} ok  ${R}${YE}●${R}${DI} over 85%  ${R}${RE}●${R}${DI} over 95%${R}"
+		ST_P="  ● ok  ● over 85%  ● over 95%"
+		;;
+	1)
+		ST_C="  ${GR}●${R}${DI} folder  ${R}${DI}○ file  ${R}${YE}●${R}${DI} partly unreadable${R}"
+		ST_P="  ● folder  ○ file  ● partly unreadable"
+		;;
+	2)
+		ST_C="  ${GR}●${R}${DI} cache  ${R}${YE}●${R}${DI} over 1G  ${R}${DI}○ empty / unknown${R}"
+		ST_P="  ● cache  ● over 1G  ○ empty / unknown"
+		;;
+	*)
+		ST_C="  ${GR}●${R}${DI} file  ${R}${YE}●${R}${DI} over 1G${R}"
+		ST_P="  ● file  ● over 1G"
+		;;
+	esac
+}
+
+sheet_counts() {
+	local i t=0
+	case $SHEET in
+	0)
+		for ((i = 0; i < ${#V_MNT[@]}; i++)); do
+			((V_PSEUDO[i] && !SHOW_PSEUDO)) || t=$((t + V_FREE[i]))
+		done
+		kb_human "$t"
+		CNP="${COUNT} volumes  ·  ${KBH} free"
+		;;
+	1)
+		if ((X_TOTAL >= 0)); then kb_human "$X_TOTAL"; else KBH="…"; fi
+		CNP="${#X_NAME[@]} items  ·  ${KBH}"
+		;;
+	2)
+		for ((i = 0; i < ${#K_KB[@]}; i++)); do
+			[[ -n ${K_KB[$i]} ]] && ((K_KB[i] > 0)) && t=$((t + K_KB[i]))
+		done
+		kb_human "$t"
+		CNP="${#K_ID[@]} caches  ·  ${KBH} reclaimable"
+		;;
+	3)
+		for ((i = 0; i < ${#G_PATH[@]}; i++)); do
+			((G_GONE[i])) || t=$((t + (G_BYTES[i] + 1023) / 1024))
+		done
+		kb_human "$t"
+		CNP="${COUNT} files  ·  ${KBH}"
+		;;
+	4)
+		for ((i = 0; i < ${#D_N[@]}; i++)); do ((D_GONE[i])) || t=$((t + D_WASTE[i])); done
+		kb_human "$t"
+		CNP="${COUNT} groups  ·  ${KBH} wasted"
+		;;
+	esac
+}
+
+header_right2() { # cols -> H2 / H2P
+	local p=$X_TARGET m
+	case $SHEET in
+	3) p=${LG_ROOT:-$X_TARGET} ;;
+	4) p=${DP_ROOT:-$X_TARGET} ;;
+	esac
+	home_short "$p"
+	p=$HSP
+	m=$(($1 / 2 - 6))
+	((m < 8)) && m=8
+	((${#p} > m)) && p="…${p:$((${#p} - m + 1))}"
+	H2P="in $p"
+	H2="${DI}in ${R}${TX}${p}${R}"
+}
+
+empty_msg() {
+	if [[ -n $QUERY ]]; then
+		EMSG="nothing matches “${QUERY}” — Esc clears"
+		return
+	fi
+	case $SHEET in
+	0) EMSG="reading volumes…" ;;
+	1) if [[ $X_STATE == done ]]; then EMSG="empty folder — Bksp goes up"; else EMSG="reading the folder…"; fi ;;
+	2) EMSG="no known caches here" ;;
+	3) if [[ $LG_STATE == running ]]; then EMSG="searching for large files…"; else EMSG="no large files — S lowers the bar"; fi ;;
+	4) if [[ $DP_STATE == running ]]; then EMSG="looking for duplicates…"; else EMSG="no duplicates found"; fi ;;
+	esac
+}
+
+NEXT_DIR=""
+on_return() { # after term_close: open a folder, or rerun what an action changed
+	local d j
+	if [[ -n $NEXT_DIR ]]; then
+		d=$NEXT_DIR
+		NEXT_DIR=""
+		((SHEET == 1)) || set_sheet 1
+		go_dir "$d"
+	fi
+	if [[ -n $RET_JOB ]]; then
+		j=$RET_JOB
+		RET_JOB=""
+		want_job "$j"
+	fi
+	build_list
+}
+
+RMC='rm -rf -- "$1"/* "$1"/.[!.]* "$1"/..?*'
+
+cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies)
+	local pre="" w
+	case $1 in
+	as_root)
+		pre=${SUDO:+sudo }
+		shift
+		;;
+	w_root)
+		writable "$2" || pre=${SUDO:+sudo }
+		shift 2
+		;;
+	esac
+	if [[ $1 == sh && $2 == -c && $3 == "$RMC" ]]; then
+		SHOWN="${pre}rm -rf -- '$5'/* (everything inside)"
+		return
+	fi
+	SHOWN=$pre
+	for w in "$@"; do
+		case $w in
+		*[[:space:]\"\'\$\>\<\|\;\&\(\)]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*) SHOWN+="$w " ;;
+		esac
+	done
+	SHOWN=${SHOWN% }
+}
+
+render() { sheet_render; }
+
+draw_help() {
+	local -a leave
+	if ((HOSTED)); then
+		leave=("${B}q${R} / ${B}b${R}          back to the toolbox list"
+			"${B}Q${R} / ${B}Ctrl-C${R}     quit the toolbox")
+	else
+		leave=("${B}q${R}              quit")
+	fi
+	BOX=(
+		""
+		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}5${R})"
+		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
+		"${B}/${R}              search this sheet"
+		"${B}r${R} ${DI}/${R} ${B}R${R}          refresh / measure again"
+		""
+		"${A}volumes${R}        ${B}Enter${R} explore ${DI}·${R} ${B}p${R} all filesystems"
+		"${A}explore${R}        ${B}Enter${R} open ${DI}·${R} ${B}Bksp${R} up ${DI}·${R} ${B}J${R} jump to a path"
+		"               ${B}d${R} delete ${DI}(trash first)${R} ${DI}·${R} ${B}x${R} exclude ${DI}·${R} ${B}X${R} show excluded"
+		"               ${B}O${R} file manager ${DI}·${R} ${B}v${R} view"
+		"${A}caches${R}         ${B}c${R} ${DI}/${R} ${B}Enter${R} clean with the tool's own command"
+		"${A}large${R} ${DI}·${R} ${A}dupes${R}  search the EXPLORE folder ${DI}·${R} ${B}S${R} minimum size"
+		"               ${B}d${R} delete ${DI}/${R} keep one copy (checked with cmp)"
+		"${A}never${R}          /, ~, mount points, system folders, this toolbox"
+		""
+		"${B}s${R}              settings (accent, colors, layout)"
+		"${B}?${R}              toggle this help"
+		"${leave[@]}"
+		""
+		"${DI}mouse${R}          click to select · click again for Enter"
+		"${DI}               wheel to scroll · click a tab to switch"
+		""
+	)
+	help_box
+}
+
+# --- Safety ---------------------------------------------------------------------
+real_dir() { # folder -> RD, its physical path; 1 when it cannot be resolved
+	RD=$(cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+	[[ -n $RD ]]
+}
+
+guard_path() { # path -> 0 when d may delete it, else GUARD_WHY
+	local p=$1 r d b h e i
+	GUARD_WHY=""
+	[[ $p == /* ]] || {
+		GUARD_WHY="not an absolute path"
+		return 1
+	}
+	[[ -e $p || -L $p ]] || {
+		GUARD_WHY="${p##*/} no longer exists"
+		return 1
+	}
+	d=${p%/*}
+	b=${p##*/}
+	[[ -z $d ]] && d=/
+	real_dir "$d" || {
+		GUARD_WHY="cannot resolve ${d}"
+		return 1
+	}
+	d=$RD
+	if [[ -d $p && ! -L $p ]]; then
+		real_dir "$p" || return 1
+		r=$RD
+	else
+		r="${d%/}/$b"
+	fi
+	h=""
+	[[ -n ${HOME:-} ]] && real_dir "$HOME" && h=$RD
+	if [[ $r == / || $r =~ ^/[A-Za-z]$ || $r =~ ^/cygdrive(/[A-Za-z])?$ ]]; then
+		GUARD_WHY="$r is a filesystem root"
+		return 1
+	fi
+	for ((i = 0; i < ${#V_MNT[@]}; i++)); do
+		if [[ $r == "${V_MNT[$i]}" || $r == "${V_GO[$i]}" ]]; then
+			GUARD_WHY="$r is a mount point"
+			return 1
+		fi
+	done
+	if [[ -n $h ]] && [[ $r == "$h" || $h == "$r"/* ]]; then
+		GUARD_WHY="that is your home folder (or above it)"
+		return 1
+	fi
+	if [[ -n $TOOLBOX_ROOT ]] && [[ $r == "$TOOLBOX_ROOT" || $r == "$TOOLBOX_ROOT"/* || $TOOLBOX_ROOT == "$r"/* ]]; then
+		GUARD_WHY="that is (or holds) this toolbox"
+		return 1
+	fi
+	if [[ -n $h ]]; then
+		for e in Desktop Documents Downloads Pictures Music Videos Movies Library AppData OneDrive \
+			Applications Public .config .local .cache; do
+			if [[ $r == "$h/$e" ]]; then
+				GUARD_WHY="~/$e is one of your main folders — delete inside it instead"
+				return 1
+			fi
+		done
+		for e in .ssh .gnupg; do
+			if [[ $r == "$h/$e" || $r == "$h/$e"/* ]]; then
+				GUARD_WHY="~/$e holds keys and is never deleted here"
+				return 1
+			fi
+		done
+	fi
+	# Temp folders are fair game below their top (the checks above still apply).
+	case $r in
+	/tmp/?* | /var/tmp/?* | /private/tmp/?* | /private/var/tmp/?* | /private/var/folders/*/*/?*) return 0 ;;
+	esac
+	for e in /bin /boot /dev /etc /lib /lib32 /lib64 /libx32 /proc /root /run /sbin /sys /usr /snap \
+		/var /System /Library /private /mingw32 /mingw64 /cygdrive/c/Windows; do
+		if [[ $r == "$e" || $r == "$e"/* ]]; then
+			GUARD_WHY="$e is a system folder"
+			return 1
+		fi
+	done
+	if [[ $OSK == win ]]; then
+		case $r in
+		/[A-Za-z]/Windows | /[A-Za-z]/Windows/* | "/"[A-Za-z]"/Program Files"* | /[A-Za-z]/ProgramData | \
+			/[A-Za-z]/ProgramData/* | '/'[A-Za-z]'/$Recycle.Bin'* | "/"[A-Za-z]"/System Volume Information"* | \
+			/[A-Za-z]/Recovery | /[A-Za-z]/Recovery/* | /[A-Za-z]/Users | /[A-Za-z]/Users/Public | /[A-Za-z]/Users/Default)
+			GUARD_WHY="$r is a Windows system folder"
+			return 1
+			;;
+		esac
+	fi
+	for e in /home /Users /Applications /Volumes /mnt /media /opt /srv /tmp; do
+		if [[ $r == "$e" ]]; then
+			GUARD_WHY="$e itself is shared — delete inside it instead"
+			return 1
+		fi
+	done
+	return 0
+}
+
+safe_clean_path() { # folder -> 0 when its contents may be removed as a cache
+	local r h e t=""
+	[[ -d $1 && ! -L $1 ]] || return 1
+	real_dir "$1" || return 1
+	r=$RD
+	h=""
+	[[ -n ${HOME:-} ]] && real_dir "$HOME" && h=$RD
+	if [[ $OSK == win ]]; then
+		[[ -n ${TEMP:-} ]] && upath "$TEMP" && real_dir "$UP" && t=$RD
+	else
+		real_dir "${TMPDIR:-/tmp}" && t=$RD
+	fi
+	[[ -n $t && $r == "$t" ]] && return 0
+	case $r in
+	/tmp | /var/tmp | /var/cache/?*) return 0 ;;
+	esac
+	[[ -n $h && $r == "$h"/*/* ]] || return 1
+	for e in .cache .local/share .config Library/Caches "Library/Application Support" \
+		AppData/Local AppData/Roaming AppData/LocalLow; do
+		[[ $r == "$h/$e" ]] && return 1
+	done
+	return 0
+}
+
+trash_cmd() { # path -> TC (array) and TN (where it goes); 1 when there is no trash
+	local p=$1 w k e
+	TC=()
+	TN=""
+	case $OSK in
+	win)
+		command -v powershell.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1 || return 1
+		w=$(cygpath -w -- "$p" 2>/dev/null) || return 1
+		w=${w//\'/\'\'}
+		k=File
+		[[ -d $p && ! -L $p ]] && k=Directory
+		TC=(powershell.exe -NoProfile -NonInteractive -Command
+			"Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::Delete$k('$w','OnlyErrorDialogs','SendToRecycleBin')")
+		TN="the Recycle Bin"
+		;;
+	mac)
+		if command -v trash >/dev/null 2>&1; then
+			TC=(trash "$p")
+		elif command -v osascript >/dev/null 2>&1; then
+			e=${p//\\/\\\\}
+			e=${e//\"/\\\"}
+			TC=(osascript -e "tell application \"Finder\" to delete POSIX file \"$e\"")
+		else
+			return 1
+		fi
+		TN="the Trash"
+		;;
+	*)
+		if command -v gio >/dev/null 2>&1; then
+			TC=(gio trash -- "$p")
+		elif command -v trash-put >/dev/null 2>&1; then
+			TC=(trash-put -- "$p")
+		elif command -v trash >/dev/null 2>&1; then
+			TC=(trash -- "$p")
+		else
+			return 1
+		fi
+		TN="the Trash"
+		;;
+	esac
+	return 0
+}
+
+choose_removal() { # path big : (open terminal) -> CH t (trash) or D (delete); 1 = cancelled
+	local p=$1 big=$2 a
+	CH=""
+	if trash_cmd "$p" && writable "${p%/*}"; then
+		printf '  %sThe trash keeps it recoverable (%s).%s\n\n' "$DI" "$TN" "$R"
+		ask a "  (t)rash it, (D)elete permanently, or (n)o? " n
+		case $a in
+		t | T) CH=t ;;
+		D) CH=D ;;
+		*) return 1 ;;
+		esac
+	else
+		if writable "${p%/*}"; then
+			printf '  %sNo trash command here (gio, trash-put, trash) — removal is permanent.%s\n\n' "$YE" "$R"
+		else
+			printf '  %sThe folder is not writable — removal is permanent and needs root.%s\n\n' "$YE" "$R"
+		fi
+		ask a "  Delete it permanently? [y/N] "
+		[[ $a == [yY]* ]] || return 1
+		CH=D
+	fi
+	if [[ $CH == D ]] && ((big)); then
+		ask a "  It is large or not measured. Type yes to delete it for good: "
+		[[ $a == yes ]] || return 1
+	fi
+	return 0
+}
+
+remove_path() { # path mode(t|D) : (open terminal) trash or delete -> 0 when it is gone
+	local p=$1
+	if [[ $2 == t ]]; then
+		trash_cmd "$p" || return 1
+		run_shown "${TC[@]}"
+	else
+		run_shown w_root "${p%/*}" rm -rf -- "$p"
+	fi
+	[[ -e $p || -L $p ]] && return 1
+	return 0
+}
+
+# --- Actions ----------------------------------------------------------------------
+t_open() { # title : leave the TUI (term_open stops the job: queue it to run again)
+	case $JOB in
+	scan) q_add scan front ;;
+	explore) q_add explore front ;;
+	large) LG_STATE=none ;;
+	dupes) DP_STATE=none ;;
+	esac
+	term_open "$1"
+}
+
+go_dir() { # folder : list it on EXPLORE
+	local d=$1
+	[[ $d != / ]] && d=${d%/}
+	X_TARGET=$d
+	SEL=0
+	OFF=0
+	want_job explore
+	build_list
+}
+
+go_up() {
+	x_has_up || {
+		toast "top of this drive — sheet 1 lists the volumes" "$YE"
+		return
+	}
+	x_parent
+	X_WANT=${X_DIR##*/}
+	go_dir "$XPA"
+}
+
+view_file() { # file : what it is, then its start (control characters made visible)
+	ls -l -- "$1"
+	command -v file >/dev/null 2>&1 && file -- "$1"
+	printf '\n'
+	head -c 65536 -- "$1" 2>/dev/null | cat -v
+}
+
+vol_info() { # volume index
+	local i=$1
+	printf '%s\n\n' "${V_SHOW[$i]}"
+	printf 'device   %s\nmount    %s\ntype     %s\noptions  %s\n\n' "${V_DEV[$i]}" "${V_MNT[$i]}" "${V_FS[$i]:--}" "${V_OPT[$i]:--}"
+	df -k -- "${V_MNT[$i]}" 2>&1
+}
+
+cache_info() { # cache index
+	local i=$1 rest p
+	clean_plan "$i"
+	printf '%s\n\nclean: %s\n' "${K_LABEL[$i]}" "$CPT"
+	rest=${K_PATHS[$i]}
+	while [[ -n $rest ]]; do
+		p=${rest%%;*}
+		if [[ $p == "$rest" ]]; then rest=""; else rest=${rest#*;}; fi
+		[[ $p == @* ]] && continue
+		printf '\n%s\n' "$p"
+		ls -la -- "$p" 2>&1 | head -n 200
+	done
+}
+
+dupe_info() { # group index
+	local rest=${D_PATHS[$1]} p
+	printf 'Same size (%s bytes) and checksum:\n\n' "${D_BYTES[$1]}"
+	while [[ -n $rest ]]; do
+		p=${rest%%"$US"*}
+		if [[ $p == "$rest" ]]; then rest=""; else rest=${rest#*"$US"}; fi
+		ls -l -- "$p" 2>&1
+	done
+}
+
+do_view() { # v (and Enter on files, large files and duplicate groups)
+	sel_gi || return
+	case $SHEET in
+	0)
+		t_open "Volume — ${V_SHOW[$GI]}"
+		page vol_info "$GI"
+		;;
+	1)
+		((GI < 0)) && return
+		x_path "$GI"
+		t_open "View — ${X_NAME[$GI]}"
+		if [[ -d $XP ]]; then page ls -la -- "$XP"; else page view_file "$XP"; fi
+		;;
+	2)
+		t_open "Cache — ${K_LABEL[$GI]}"
+		page cache_info "$GI"
+		;;
+	3)
+		t_open "View — ${G_PATH[$GI]##*/}"
+		page view_file "${G_PATH[$GI]}"
+		;;
+	4)
+		t_open "Duplicates — ${D_N[$GI]} copies"
+		page dupe_info "$GI"
+		;;
+	esac
+	term_close
+}
+
+sel_folder() { # -> SFD, the folder that belongs to the selection
+	SFD=$X_DIR
+	sel_gi || return 0
+	case $SHEET in
+	0) SFD=${V_GO[$GI]} ;;
+	1) if ((GI >= 0)); then
+		x_path "$GI"
+		[[ -d $XP ]] && SFD=$XP
+	fi ;;
+	2) SFD=${K_PATHS[$GI]%%;*} ;;
+	3) SFD=${G_PATH[$GI]%/*} ;;
+	4)
+		SFD=${D_PATHS[$GI]%%"$US"*}
+		SFD=${SFD%/*}
+		;;
+	esac
+	[[ -z $SFD || $SFD == @* ]] && SFD=$X_DIR
+	return 0
+}
+
+do_open_fm() { # O : show the folder in the system file manager
+	local w
+	sel_folder
+	[[ -d $SFD ]] || {
+		toast "no folder to open" "$YE"
+		return
+	}
+	home_short "$SFD"
+	case $OSK in
+	win)
+		w=$(cygpath -w -- "$SFD" 2>/dev/null) || w=$SFD
+		(wcmd explorer.exe "$w" >/dev/null 2>&1 &)
+		;;
+	mac) (open "$SFD" >/dev/null 2>&1 &) ;;
+	*)
+		if command -v xdg-open >/dev/null 2>&1 && [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
+			(xdg-open "$SFD" >/dev/null 2>&1 &)
+		else
+			toast "no desktop session here — no file manager to open" "$YE"
+			return
+		fi
+		;;
+	esac
+	toast "opened $HSP in the file manager" "$GR"
+}
+
+do_jump() { # J : list any folder
+	local p
+	home_short "$X_TARGET"
+	t_open "Jump to a folder"
+	printf '  %s~, a full path, or a path relative to %s. Windows paths work too.%s\n\n' "$DI" "$HSP" "$R"
+	ask p "  folder " "$HSP"
+	p=${p#[\"\']}
+	p=${p%[\"\']}
+	[[ $p == "~" ]] && p=$HOME
+	[[ $p == "~/"* ]] && p="$HOME/${p#\~/}"
+	upath "$p"
+	p=$UP
+	[[ $p == /* ]] || p="${X_TARGET%/}/$p"
+	if [[ -d $p ]] && p=$(cd -- "$p" 2>/dev/null && pwd); then
+		NEXT_DIR=$p
+		home_short "$p"
+		term_close "→ $HSP"
+	else
+		printf '\n  %s%s is not a folder.%s\n' "$YE" "$p" "$R"
+		term_close "not a folder: $p" "$YE"
+	fi
+}
+
+do_delete() { # d on EXPLORE and LARGE (DUPES: keep one copy)
+	local p kb gi what=file big=0
+	sel_gi || return
+	gi=$GI
+	case $SHEET in
+	1)
+		((GI < 0)) && {
+			toast "d: select a file or folder (not ..)" "$YE"
+			return
+		}
+		x_path "$GI"
+		p=$XP
+		kb=${X_KB[$GI]}
+		;;
+	3)
+		p=${G_PATH[$GI]}
+		kb=$(((G_BYTES[GI] + 1023) / 1024))
+		;;
+	4)
+		do_keep_one
+		return
+		;;
+	*)
+		not_here d "delete works on EXPLORE and LARGE (DUPES: keep one copy)"
+		return
+		;;
+	esac
+	if ! guard_path "$p"; then
+		toast "refused: $GUARD_WHY" "$RE"
+		return
+	fi
+	[[ -d $p && ! -L $p ]] && what=folder
+	[[ -L $p ]] && what="link (only the link goes)"
+	if [[ -z $kb || $kb == -2 ]] || ((kb < 0)); then
+		[[ $what == folder ]] && big=1
+		KBH="not measured"
+	else
+		kb_human "$kb"
+		((kb >= 1048576)) && big=1
+	fi
+	t_open "Delete — ${p##*/}"
+	home_short "$p"
+	printf '  path : %s\n  what : %s\n  size : %s\n\n' "$HSP" "$what" "$KBH"
+	if ! choose_removal "$p" "$big"; then
+		printf '\n  cancelled — nothing removed.\n'
+		term_close "delete cancelled"
+		return
+	fi
+	printf '\n'
+	if ! remove_path "$p" "$CH"; then
+		term_close "could not remove ${p##*/}" "$RE"
+		return
+	fi
+	memo_drop_down "$p"
+	memo_drop_up "${p%/*}"
+	if ((SHEET == 1)); then
+		X_TARGET=$X_DIR
+		RET_JOB=explore
+	else
+		G_GONE[gi]=1
+	fi
+	if [[ $CH == t ]]; then term_close "✔ ${p##*/} moved to $TN ($KBH)" "$GR"; else term_close "✔ ${p##*/} deleted ($KBH)" "$GR"; fi
+}
+
+do_keep_one() { # d on DUPES : keep one copy, trash or delete the others
+	local i=$GI rest p k a keep n=0 gone=0 kb big=0 left="" skipped=0
+	local -a arr=()
+	sel_gi || return
+	i=$GI
+	rest=${D_PATHS[$i]}
+	while [[ -n $rest ]]; do
+		p=${rest%%"$US"*}
+		if [[ $p == "$rest" ]]; then rest=""; else rest=${rest#*"$US"}; fi
+		arr+=("$p")
+	done
+	command -v cmp >/dev/null 2>&1 || {
+		toast "cmp is missing — duplicates cannot be verified, nothing removed" "$RE"
+		return
+	}
+	((D_WASTE[i] >= 1048576)) && big=1
+	t_open "Keep one copy — ${arr[0]##*/}"
+	kb_human "${D_WASTE[$i]}"
+	printf '  %s identical copies; removing all but one frees %s.\n\n' "${#arr[@]}" "$KBH"
+	for ((k = 0; k < ${#arr[@]}; k++)); do
+		home_short "${arr[$k]}"
+		printf '  %s%2d%s  %s\n' "$B" "$((k + 1))" "$R" "$HSP"
+	done
+	printf '\n'
+	ask a "  Keep which copy? " 1
+	if ! [[ $a =~ ^[0-9]+$ ]] || ((a < 1 || a > ${#arr[@]})); then
+		printf '\n  cancelled.\n'
+		term_close "nothing removed"
+		return
+	fi
+	keep=${arr[$((a - 1))]}
+	if ! choose_removal "${arr[$((a == 1 ? 1 : 0))]}" "$big"; then
+		printf '\n  cancelled — nothing removed.\n'
+		term_close "nothing removed"
+		return
+	fi
+	printf '\n'
+	for ((k = 0; k < ${#arr[@]}; k++)); do
+		p=${arr[$k]}
+		if [[ $p == "$keep" ]]; then
+			left+="${left:+$US}$p"
+			continue
+		fi
+		if ! guard_path "$p"; then
+			printf '  %sskipped %s: %s%s\n' "$YE" "$p" "$GUARD_WHY" "$R"
+			left+="${left:+$US}$p"
+			skipped=$((skipped + 1))
+			continue
+		fi
+		if ! cmp -s -- "$keep" "$p"; then
+			printf '  %sskipped %s: its bytes differ from the kept copy%s\n' "$YE" "$p" "$R"
+			left+="${left:+$US}$p"
+			skipped=$((skipped + 1))
+			continue
+		fi
+		if remove_path "$p" "$CH"; then
+			gone=$((gone + 1))
+			memo_drop_up "${p%/*}"
+		else
+			left+="${left:+$US}$p"
+			skipped=$((skipped + 1))
+		fi
+	done
+	n=1
+	rest=$left
+	while [[ $rest == *"$US"* ]]; do
+		rest=${rest#*"$US"}
+		n=$((n + 1))
+	done
+	kb=$(((D_BYTES[i] + 1023) / 1024))
+	D_PATHS[i]=$left
+	D_N[i]=$n
+	D_WASTE[i]=$((kb * (n - 1)))
+	((n <= 1)) && D_GONE[i]=1
+	kb_human $((kb * gone))
+	if ((skipped)); then
+		term_close "removed $gone copies ($KBH), $skipped skipped" "$YE"
+	else
+		term_close "✔ removed $gone copies ($KBH)" "$GR"
+	fi
+}
+
+clean_plan() { # cache index -> CP_MODE (cmd rm old none missing), CP_CMD, CPT, CP_ROOT, CP_DAYS
+	local i=$1 spec=${K_CLEAN[$1]} bin
+	CP_MODE=none
+	CPT=""
+	CP_ROOT=0
+	CP_DAYS=0
+	CP_CMD=()
+	case ${K_KIND[$i]} in sys | journal) CP_ROOT=1 ;; esac
+	case $spec in
+	cmd:*)
+		read -ra CP_CMD <<<"${spec#cmd:}"
+		bin=${CP_CMD[0]}
+		if command -v "$bin" >/dev/null 2>&1; then
+			CP_MODE=cmd
+			CPT=${spec#cmd:}
+			((CP_ROOT)) && [[ -n ${SUDO:-} ]] && CPT="sudo $CPT"
+		else
+			case ${K_KIND[$i]} in
+			docker | journal | trash | sys)
+				CP_MODE=missing
+				CPT="needs $bin"
+				;;
+			*)
+				CP_MODE=rm
+				CPT="remove everything inside ($bin not found)"
+				;;
+			esac
+		fi
+		;;
+	rm)
+		CP_MODE=rm
+		CPT="remove everything inside"
+		;;
+	old:*)
+		CP_MODE=old
+		CP_DAYS=${spec#old:}
+		[[ $CP_DAYS =~ ^[0-9]+$ ]] || CP_DAYS=7
+		CPT="remove entries older than $CP_DAYS days"
+		;;
+	*) CPT="measure only" ;;
+	esac
+	return 0
+}
+
+do_clean() { # c / Enter on CACHES
+	((SHEET == 2)) || {
+		not_here c "clean works on the CACHES sheet"
+		return
+	}
+	action_busy && return
+	sel_gi || return
+	local i=$GI p rest t a n=${K_KB[$GI]} uid=""
+	local -a paths=() args=()
+	clean_plan "$i"
+	case $CP_MODE in
+	none | missing)
+		toast "${K_LABEL[$i]}: ${CPT}" "$YE"
+		return
+		;;
+	esac
+	rest=${K_PATHS[$i]}
+	while [[ -n $rest ]]; do
+		p=${rest%%;*}
+		if [[ $p == "$rest" ]]; then rest=""; else rest=${rest#*;}; fi
+		[[ $p == @* ]] && continue
+		paths+=("$p")
+		if [[ $CP_MODE != cmd ]] && ! safe_clean_path "$p"; then
+			home_short "$p"
+			toast "refused: $HSP is not a cache folder this tool may empty" "$RE"
+			return
+		fi
+	done
+	t_open "Clean — ${K_LABEL[$i]}"
+	if [[ -n $n && $n != -1 ]]; then kb_human "$n"; else KBH="unknown"; fi
+	printf '  size : %s\n' "$KBH"
+	for p in ${paths[@]+"${paths[@]}"}; do
+		home_short "$p"
+		printf '  path : %s\n' "$HSP"
+	done
+	printf '\n'
+	case ${K_KIND[$i]} in
+	browser) printf '  %sClose the browser first, or it may keep files in use.%s\n' "$YE" "$R" ;;
+	dl) printf '  %sThese are downloaded again the next time they are needed.%s\n' "$YE" "$R" ;;
+	trash) printf '  %sEmptying the trash cannot be undone.%s\n' "$YE" "$R" ;;
+	esac
+	if [[ ${K_ID[$i]} == journal && $CP_MODE == cmd ]]; then
+		ask t "  Keep how much of the journal (e.g. 7d, 2w, 12h)? " 7d
+		[[ $t =~ ^[0-9]+[hdw]$ ]] || {
+			printf '\n  %s"%s" is not a time span — cancelled.%s\n' "$YE" "$t" "$R"
+			term_close "clean cancelled"
+			return
+		}
+		CP_CMD=(journalctl "--vacuum-time=$t")
+	fi
+	printf '  %sWill run:%s\n' "$DI" "$R"
+	case $CP_MODE in
+	cmd)
+		if ((CP_ROOT)); then cmd_label as_root "${CP_CMD[@]}"; else cmd_label "${CP_CMD[@]}"; fi
+		printf '    %s\n' "$SHOWN"
+		;;
+	rm)
+		for p in "${paths[@]}"; do
+			cmd_label w_root "$p" sh -c "$RMC" sh "$p"
+			printf '    %s\n' "$SHOWN"
+		done
+		;;
+	old)
+		[[ $OSK != win ]] && uid=$(id -u 2>/dev/null)
+		for p in "${paths[@]}"; do
+			args=(find "$p" -mindepth 1 -maxdepth 1 -mtime +"$CP_DAYS")
+			[[ -n $uid ]] && args+=(-user "$uid")
+			args+=(-exec rm -rf {} +)
+			cmd_label "${args[@]}"
+			printf '    %s\n' "$SHOWN"
+		done
+		;;
+	esac
+	printf '\n'
+	if ! confirm_yes "  Clean ${K_LABEL[$i]}? [y/N] "; then
+		printf '  cancelled — nothing removed.\n'
+		term_close "clean cancelled"
+		return
+	fi
+	CLEAN_BEFORE=-1
+	[[ -n $n ]] && ((n >= 0)) && CLEAN_BEFORE=$n
+	case $CP_MODE in
+	cmd)
+		if ((CP_ROOT)); then run_shown as_root "${CP_CMD[@]}"; else run_shown "${CP_CMD[@]}"; fi
+		;;
+	rm)
+		for p in "${paths[@]}"; do run_shown w_root "$p" sh -c "$RMC" sh "$p"; done
+		;;
+	old)
+		for p in "${paths[@]}"; do
+			args=(find "$p" -mindepth 1 -maxdepth 1 -mtime +"$CP_DAYS")
+			[[ -n $uid ]] && args+=(-user "$uid")
+			args+=(-exec rm -rf {} +)
+			run_shown "${args[@]}"
+		done
+		((RC)) && printf '  %sSome entries were in use or not yours; they stay.%s\n' "$DI" "$R"
+		;;
+	esac
+	for p in ${paths[@]+"${paths[@]}"}; do memo_drop_up "$p"; done
+	CLEAN_ID=${K_ID[$i]}
+	RET_JOB=scan
+	term_close "measuring ${K_LABEL[$i]} again…"
+}
+
+save_excludes() {
+	local e
+	{
+		printf '# Paths the disk tool skips (EXPLORE hides them, LARGE and DUPES do not search them).\n'
+		for e in ${EX_LIST[@]+"${EX_LIST[@]}"}; do printf '%s\n' "$e"; done
+	} >"$EXCL_FILE"
+}
+
+do_exclude() { # x : exclude a path from listings and searches, or include it again
+	local p e i found=0
+	local -a keep=()
+	sel_gi || return
+	case $SHEET in
+	1)
+		((GI < 0)) && return
+		x_path "$GI"
+		p=$XP
+		;;
+	3) p=${G_PATH[$GI]} ;;
+	*)
+		not_here x "exclude works on EXPLORE and LARGE"
+		return
+		;;
+	esac
+	for e in ${EX_LIST[@]+"${EX_LIST[@]}"}; do
+		if [[ $e == "$p" ]]; then found=1; else keep+=("$e"); fi
+	done
+	if ((found)); then
+		EX_LIST=(${keep[@]+"${keep[@]}"})
+	else
+		EX_LIST+=("$p")
+	fi
+	if ! save_excludes 2>/dev/null; then
+		load_excludes
+		toast "cannot write $EXCL_FILE" "$RE"
+		return
+	fi
+	home_short "$p"
+	if ((SHEET == 1)); then
+		for ((i = 0; i < ${#X_NAME[@]}; i++)); do
+			if is_excluded "${X_DIR%/}/${X_NAME[$i]}"; then X_EXCL[i]=1; else X_EXCL[i]=0; fi
+		done
+		if ((found)); then
+			[[ ${X_KB[$GI]} == -2 ]] && X_KB[GI]=""
+			memo_drop_up "$X_DIR"
+			X_TARGET=$X_DIR
+			want_job explore
+		fi
+	fi
+	build_list
+	if ((found)); then
+		toast "$HSP included again" "$GR"
+	else
+		toast "$HSP excluded — X shows excluded rows" "$GR"
+	fi
+}
+
+do_size() { # S : the minimum size on LARGE / DUPES
+	local v cur what
+	case $SHEET in
+	3)
+		cur=$LARGE_KB
+		what="Large files: list files over"
+		;;
+	4)
+		cur=$DUPE_KB
+		what="Duplicates: compare files over"
+		;;
+	*)
+		not_here S "the size threshold is for LARGE and DUPES"
+		return
+		;;
+	esac
+	hum "$cur"
+	t_open "Minimum size"
+	printf '  %sSizes like 500M, 2G, 100k (a bare number is MB).%s\n\n' "$DI" "$R"
+	ask v "  $what " "$HU"
+	if ! size_arg "$v"; then
+		printf '\n  %s"%s" is not a size — unchanged.%s\n' "$YE" "$v" "$R"
+		term_close "size unchanged" "$YE"
+		return
+	fi
+	hum "$SA"
+	if ((SHEET == 3)); then
+		LARGE_KB=$SA
+		LG_STATE=none
+	else
+		DUPE_KB=$SA
+		DP_STATE=none
+	fi
+	term_close "searching again: over $HU"
+}
+
+do_remeasure() { # R : measure the visible sheet again (memoised sizes dropped)
+	case $SHEET in
+	0 | 2) want_job scan ;;
+	1)
+		memo_drop_down "$X_DIR"
+		memo_drop_up "$X_DIR"
+		X_TARGET=$X_DIR
+		want_job explore
+		;;
+	3 | 4)
+		if [[ $JOB == large || $JOB == dupes ]]; then
+			bg_stop
+			JOB=""
+		fi
+		if ((SHEET == 3)); then
+			LG_STATE=none
+			want_job large
+		else
+			DP_STATE=none
+			want_job dupes
+		fi
+		;;
+	esac
+	build_list
+}
+
+do_refresh() { # r : volumes and caches again; the open folder from memory
+	want_job scan
+	if ((SHEET == 1)); then
+		X_TARGET=$X_DIR
+		want_job explore
+	fi
+	build_list
+}
+
+activate() { # Enter / o / second click
+	if ! sel_gi; then
+		do_refresh
+		return
+	fi
+	case $SHEET in
+	0)
+		X_WANT=""
+		set_sheet 1
+		go_dir "${V_GO[$GI]}"
+		;;
+	1)
+		if ((GI < 0)); then
+			go_up
+			return
+		fi
+		x_path "$GI"
+		if [[ -d $XP ]]; then go_dir "$XP"; else do_view; fi
+		;;
+	2) do_clean ;;
+	*) do_view ;;
+	esac
+}
+
+handle_ev() {
+	EV="${1:-$EV}"
+	sheet_ev
+	case $? in
+	0) return 0 ;;
+	1) return 1 ;;
+	esac
+	case "$EV" in
+	BACKSPACE)
+		if ((SHEET == 1)); then go_up; else not_here Bksp "up one folder works on EXPLORE"; fi
+		;;
+	KEY:d) do_delete ;;
+	KEY:c) do_clean ;;
+	KEY:v) do_view ;;
+	KEY:x) do_exclude ;;
+	KEY:X)
+		SHOW_EX=$((!SHOW_EX))
+		build_list
+		if ((SHOW_EX)); then toast "showing excluded rows (dim)"; else toast "excluded rows hidden"; fi
+		;;
+	KEY:J) do_jump ;;
+	KEY:O) do_open_fm ;;
+	KEY:S) do_size ;;
+	KEY:R) do_remeasure ;;
+	KEY:r) do_refresh ;;
+	KEY:p)
+		if ((SHEET == 0)); then
+			SHOW_PSEUDO=$((!SHOW_PSEUDO))
+			build_list
+			if ((SHOW_PSEUDO)); then toast "showing every filesystem"; else toast "system filesystems hidden"; fi
+		else
+			not_here p "all filesystems is a VOLUMES option"
+		fi
+		;;
+	esac
+	return 0
+}
+
+# --- Non-interactive tables (work without lib/tui.sh) ---------------------------
+print_plain() {
+	local i n t=0 nm rest p more
+	load_catalog
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	printf '\n  %s %s\n' "DISK MANAGER" "$TOOLBOX_VERSION"
+	printf '\n  VOLUMES\n'
+	printf '  %-26s %-8s %8s %8s %8s %5s\n' MOUNT TYPE SIZE USED FREE USE%
+	for ((i = 0; i < ${#V_MNT[@]}; i++)); do
+		((V_PSEUDO[i])) && continue
+		nm=${V_SHOW[$i]}
+		((${#nm} > 26)) && nm="${nm:0:25}~"
+		hum "${V_KB[$i]}"
+		n=$HU
+		hum "${V_USED[$i]}"
+		p=$HU
+		hum "${V_FREE[$i]}"
+		printf '  %-26s %-8s %8s %8s %8s %4s%%\n' "$nm" "${V_FS[$i]:--}" "$n" "$p" "$HU" "${V_PCT[$i]}"
+	done
+	printf '\n  CACHES\n'
+	printf '  %-28s %8s %-8s %s\n' NAME SIZE KIND PATH
+	for ((i = 0; i < ${#K_ID[@]}; i++)); do
+		n=${K_KB[$i]:--1}
+		if ((n >= 0)); then
+			hum "$n"
+			t=$((t + n))
+		else
+			HU="?"
+		fi
+		kind_short "${K_KIND[$i]}"
+		rest=${K_PATHS[$i]}
+		p=${rest%%;*}
+		more=""
+		[[ $rest == *";"* ]] && more=" (+more)"
+		case $p in
+		@docker) HSP="(docker system df)" ;;
+		@journal) HSP="(journalctl --disk-usage)" ;;
+		@recycle) HSP="(size not readable)" ;;
+		*) home_short "$p" ;;
+		esac
+		nm=${K_LABEL[$i]}
+		((${#nm} > 28)) && nm="${nm:0:27}~"
+		printf '  %-28s %8s %-8s %s%s\n' "$nm" "$HU" "$KS" "$HSP" "$more"
+	done
+	hum "$t"
+	printf '\n  up to %s in %s caches can be reclaimed (toolbox disk, sheet 3).\n\n' "$HU" "${#K_ID[@]}"
+	return 0
+}
+
+usage() {
+	sed -n '5,20p' "$SELF" | sed 's/^# \{0,1\}//'
+}
+
+# --- Main -------------------------------------------------------------------
+main() {
+	if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
+		printf 'disk: missing shared UI library: %s\n' "$TUI_LIB" >&2
+		printf 'disk: the TUI needs the toolbox root (lib/tui.sh two levels up).\n' >&2
+		printf 'disk: ./cli.sh disk --list still works without it.\n' >&2
+		exit 1
+	fi
+	TUI_TITLE="DISK MANAGER"
+	TUI_DWG="DSK-009"
+	shopt -s checkwinsize 2>/dev/null
+	load_settings
+	detect_colors
+	make_blanks
+	refresh_size
+	detect_os
+	pick_sudo
+	load_excludes
+	load_catalog
+
+	init_term
+	refresh_size
+	trap 'bg_cleanup; restore_term' EXIT
+	trap on_signal INT TERM HUP
+	printf '\e[2J\e[H'
+	build_list
+	run_job scan
+
+	sheet_loop
+
+	bg_cleanup
+	leave_term
+	((HOSTED)) || printf '\n  %sBye.%s\n\n' "$A" "$R"
+	exit "$EXIT_RC"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+	case "${1:-}" in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	-l | --list)
+		load_excludes
+		print_plain
+		exit $?
+		;;
+	esac
+	if [[ ! -t 0 || ! -t 1 ]]; then
+		load_excludes
+		print_plain
+		exit $?
+	fi
+	main
+fi

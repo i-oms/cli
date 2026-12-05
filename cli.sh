@@ -1,0 +1,1380 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  CLI TOOLBOX  (version = the vX.Y.Z release tag, see resolve_version)
+#  One entry point for every tool under tools/.
+#
+#  Adding a tool:
+#    tools/<name>/tool.conf   name=…  desc=…  entry=run.sh
+#    tools/<name>/<entry>     executable (any language)
+#  It then shows up in `./cli.sh list` and runs as `./cli.sh <name> [args…]`.
+#
+#  Keys   ↑↓ / j k  move      Enter / o  run      /  search
+#         s settings        ? help             q  quit
+#  Mouse  click row = select · click again = run · wheel = scroll
+#  Config tools/<name>/tool.conf · settings.conf (UI prefs, saved by s)
+#
+#  Install  cli.sh install [--name N] [--bin DIR]   add a `toolbox` command
+#  Remove   cli.sh uninstall [--name N] [--bin DIR]  and take it away again
+#  Update   cli.sh update [TAG] [--check]           from the git remote
+#
+#  The TUI follows DESIGN.md (shared theme: palette, glyphs, geometry).
+# ============================================================================
+set -u
+
+
+# Real directory of this script, following symlinks. `install` writes a shim
+# rather than a link, but a hand-made symlink must still work: dirname of the
+# link's path would point at the link's folder and find no tools/. macOS has no
+# `readlink -f`, so walk the chain by hand and normalise with `cd -P`.
+self_dir() {
+	local p=$1 d
+	while [[ -L $p ]]; do
+		d=$(cd -P -- "$(dirname -- "$p")" 2>/dev/null && pwd) || break
+		p=$(readlink -- "$p" 2>/dev/null) || break
+		[[ $p == /* ]] || p=$d/$p
+	done
+	cd -P -- "$(dirname -- "$p")" 2>/dev/null && pwd
+}
+ROOT=$(self_dir "${BASH_SOURCE[0]}") || ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+TOOLS_DIR="$ROOT/tools"
+SETTINGS_FILE="$ROOT/settings.conf"
+
+# Shared TUI runtime: palette, text helpers, settings, overlay box, key
+# decoder and terminal lifecycle. Resolved from this script, never $PWD.
+# See lib/tui.sh and DESIGN.md; nothing here may redefine its functions.
+TUI_LIB="$ROOT/lib/tui.sh"
+# shellcheck source=lib/tui.sh
+[[ -r $TUI_LIB ]] && . "$TUI_LIB"
+
+# One project version for the toolbox and every tool: the release tag, read
+# from the `.toolbox-release` stamp without forking (resolve_version).
+TOOLBOX_VERSION=dev
+[[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "$ROOT"
+
+# The list/help commands work without the TUI; opening it needs the library.
+require_lib() {
+	[[ -n ${_TUI_LIB_LOADED:-} ]] && return 0
+	printf 'cli: missing shared UI library: %s\n' "$TUI_LIB" >&2
+	printf 'cli: the TUI needs the whole toolbox folder (lib/ next to cli.sh).\n' >&2
+	exit 1
+}
+
+# --- Module metadata --------------------------------------------------------
+# Read one key from a tool.conf without executing it.
+conf_get() { # file key
+	local f=$1 key=$2 k v
+	[[ -r $f ]] || return 0
+	while IFS='=' read -r k v || [[ -n ${k:-} ]]; do
+		k=${k%$'\r'}
+		v=${v%$'\r'}
+		if [[ $k == "$key" ]]; then
+			printf '%s' "$v"
+			return 0
+		fi
+	done <"$f"
+}
+
+load_tools() {
+	T_NAMES=()
+	T_LABELS=()
+	T_DESCS=()
+	T_DIRS=()
+	T_ENTRIES=()
+	T_OK=()
+	local d n entry
+	for d in "$TOOLS_DIR"/*/; do
+		[[ -f ${d}tool.conf ]] || continue
+		d=${d%/}
+		n=$(basename "$d")
+		entry=$(conf_get "$d/tool.conf" entry)
+		entry=${entry:-run.sh}
+		T_NAMES+=("$n")
+		T_DIRS+=("$d")
+		T_LABELS+=("$(conf_get "$d/tool.conf" name)")
+		T_DESCS+=("$(conf_get "$d/tool.conf" desc)")
+		T_ENTRIES+=("$entry")
+		if [[ -f $d/$entry ]]; then T_OK+=(1); else T_OK+=(0); fi
+	done
+	TOTAL=${#T_NAMES[@]}
+}
+load_tools
+
+build_list() {
+	F_IDX=()
+	F_NAMES=()
+	F_LABELS=()
+	F_DESCS=()
+	F_OK=()
+	local i hay q=$QUERY nocase=0
+	# Bash 3.2 treats "${arr[@]}" on an empty array as unbound under set -u.
+	if ((TOTAL == 0)); then
+		COUNT=0
+		SEL=0
+		OFF=0
+		return 0
+	fi
+	# Bash 3.2 has no lowercase expansion; nocasematch gives the same
+	# case-insensitive search and is restored right after the loop.
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nocase=1
+	}
+	for i in "${!T_NAMES[@]}"; do
+		hay="${T_NAMES[$i]} ${T_LABELS[$i]} ${T_DESCS[$i]}"
+		[[ -n $q && $hay != *"$q"* ]] && continue
+		F_IDX+=("$i")
+		F_NAMES+=("${T_NAMES[$i]}")
+		F_LABELS+=("${T_LABELS[$i]}")
+		F_DESCS+=("${T_DESCS[$i]}")
+		F_OK+=("${T_OK[$i]}")
+	done
+	((nocase)) && shopt -u nocasematch
+	COUNT=${#F_NAMES[@]}
+	if ((COUNT == 0)); then
+		SEL=0
+		OFF=0
+	else
+		((SEL >= COUNT)) && SEL=$((COUNT - 1))
+		((SEL < 0)) && SEL=0
+	fi
+	return 0
+}
+
+usage() {
+	cat <<'EOF'
+Usage: ./cli.sh <command> [args...]
+
+  list              list the available tools
+  <tool> [args...]  run a tool, passing all arguments through
+  install           add a `toolbox` command to a directory on PATH
+  uninstall         remove that command
+  update [REF]      fast-forward to the latest version tag (--check: dry run)
+  version           print the version
+  help              show this help
+
+With no arguments in a terminal, the interactive toolbox opens.
+Tools live in tools/<name>/ and are described by tool.conf.
+EOF
+}
+
+cmd_list() {
+	local i nw=4 lw=4
+	if ((${#T_NAMES[@]} == 0)); then
+		printf '\n  No tools yet.\n'
+		printf '  Create tools/<name>/tool.conf (name, desc, entry) and its entry script.\n\n'
+		return 0
+	fi
+	for i in "${!T_NAMES[@]}"; do
+		((${#T_NAMES[$i]} > nw)) && nw=${#T_NAMES[$i]}
+		((${#T_LABELS[$i]} > lw)) && lw=${#T_LABELS[$i]}
+	done
+	printf '\n  CLI TOOLBOX   %s\n\n' "$ROOT"
+	printf '  %-*s  %-*s  %s\n' "$nw" "TOOL" "$lw" "NAME" "DESCRIPTION"
+	printf '  %-*s  %-*s  %s\n' "$nw" "----" "$lw" "----" "-----------"
+	for i in "${!T_NAMES[@]}"; do
+		printf '  %-*s  %-*s  %s\n' "$nw" "${T_NAMES[$i]}" "$lw" "${T_LABELS[$i]}" "${T_DESCS[$i]}"
+	done
+	printf '\n  Run one with: ./cli.sh <tool> [args...]\n\n'
+}
+
+run_tool() {
+	local want=$1 i entry path
+	shift
+	# Same empty-array guard: bash 3.2 errors on "${arr[@]}" under set -u.
+	if ((TOTAL == 0)); then
+		printf 'cli: unknown tool "%s"\n' "$want" >&2
+		cmd_list >&2
+		return 2
+	fi
+	for i in "${!T_NAMES[@]}"; do
+		[[ ${T_NAMES[$i]} == "$want" ]] || continue
+		entry=${T_ENTRIES[$i]:-run.sh}
+		path="${T_DIRS[$i]}/$entry"
+		if [[ ! -f $path ]]; then
+			printf 'cli: tool "%s" has no entry file: %s\n' "$want" "$entry" >&2
+			return 1
+		fi
+		if [[ -x $path ]]; then
+			exec "$path" "$@"
+		fi
+		case $path in
+		*.sh) exec bash "$path" "$@" ;;
+		*)
+			printf 'cli: %s is not executable: %s\n' "$want" "$path" >&2
+			return 1
+			;;
+		esac
+	done
+	printf 'cli: unknown tool "%s"\n' "$want" >&2
+	cmd_list >&2
+	return 2
+}
+
+# --- Install / uninstall / update -------------------------------------------
+# The installer writes a tiny `exec` shim, not a symlink: symlinks need extra
+# privileges on Windows and a link can point across drives. The shim carries a
+# marker line so `uninstall` never deletes a file this script did not write.
+SHIM_MARK="# toolbox-launcher"
+COMMAND_NAME="toolbox"
+
+path_includes() {
+	case ":${PATH:-}:" in *":$1:"*) return 0 ;; esac
+	return 1
+}
+
+# First writable directory that is already on PATH, else a sane default.
+pick_bindir() {
+	local d
+	for d in "${HOME:-}/.local/bin" "${HOME:-}/bin" /usr/local/bin; do
+		[[ -n ${HOME:-} && -d $d && -w $d ]] || continue
+		path_includes "$d" && {
+			printf '%s' "$d"
+			return 0
+		}
+	done
+	printf '%s' "${HOME:-/tmp}/.local/bin"
+}
+
+shim_owned() { # file -> 0 when it carries our marker
+	[[ -r $1 ]] || return 1
+	local l n=0
+	while IFS= read -r l; do
+		[[ $l == *"$SHIM_MARK"* ]] && return 0
+		((n++ >= 5)) && break
+	done <"$1"
+	return 1
+}
+
+# The shim already on PATH is the authoritative location: `toolbox uninstall`
+# must remove the very file it was started from, not re-guess with pick_bindir
+# (which picks ~/.local/bin even when the command lives elsewhere).
+# Path of the shim this process was started from, else the default command on
+# PATH. `u` and a bare `uninstall` must act on the shim the user actually ran.
+current_shim() { # -> shim path; 1 when this is not a launcher session
+	if [[ -n ${TOOLBOX_SHIM:-} ]] && shim_owned "$TOOLBOX_SHIM"; then
+		printf '%s' "$TOOLBOX_SHIM"
+		return 0
+	fi
+	local d
+	d=$(installed_bindir "$COMMAND_NAME") || return 1
+	printf '%s/%s' "$d" "$COMMAND_NAME"
+}
+
+installed_bindir() { # name -> dir of an owned shim on PATH; 1 when none
+	local p d
+	p=$(command -v "$1" 2>/dev/null) || return 1
+	[[ -n $p && -f $p ]] || return 1
+	shim_owned "$p" || return 1
+	d=${p%/*}
+	[[ $d == "$p" ]] && return 1
+	printf '%s' "$d"
+}
+
+parse_install_args() { # sets NAME and BIN; 0 ok, 1 error
+	NAME=$COMMAND_NAME
+	BIN=""
+	local nset=0 bset=0
+	while (($#)); do
+		case $1 in
+		--name | -n)
+			nset=1
+			shift
+			NAME=${1:-}
+			[[ -n $NAME ]] || {
+				printf 'cli: %s needs a value\n' "--name" >&2
+				return 1
+			}
+			;;
+		--bin | -b)
+			bset=1
+			shift
+			BIN=${1:-}
+			[[ -n $BIN ]] || {
+				printf 'cli: %s needs a value\n' "--bin" >&2
+				return 1
+			}
+			;;
+		*)
+			printf 'cli: unknown option "%s"\n' "$1" >&2
+			return 1
+			;;
+		esac
+		shift
+	done
+	# Started through a shim? Then that shim supplies the defaults, so a bare
+	# `toolbox uninstall` (or any custom --name) targets the real command.
+	if [[ -n ${TOOLBOX_SHIM:-} ]] && shim_owned "$TOOLBOX_SHIM"; then
+		local cur=${TOOLBOX_SHIM##*/} curd=.
+		case $TOOLBOX_SHIM in */*) curd=${TOOLBOX_SHIM%/*} ;; esac
+		if ((! nset)); then
+			NAME=$cur
+			((bset)) || BIN=$curd
+		fi
+	fi
+	case $NAME in
+	*/* | '')
+		printf 'cli: the command name must be a bare name\n' >&2
+		return 1
+		;;
+	esac
+	return 0
+}
+
+# A release is mandatory: install must refuse when nothing is tagged. A git
+# checkout proves it with a local vX.Y.Z tag; a copied/tarball folder carries a
+# `.toolbox-release` marker written by bootstrap's no-git path (it fetched a tag).
+# Prints the tag and returns 0, or returns 1 when this is not a released copy.
+require_release() {
+	local t m="$ROOT/.toolbox-release"
+	if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+		t=$(latest_tag) || return 1
+		printf '%s' "$t"
+		return 0
+	fi
+	[[ -r $m ]] || return 1
+	t=""
+	{ IFS= read -r t || true; } <"$m"
+	t=${t%$'\r'}
+	[[ $t =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || return 1
+	printf '%s' "$t"
+}
+
+# --- PATH setup -------------------------------------------------------------
+# The install writes the shim, then makes sure its directory is on PATH so the
+# command works in a new shell without the user editing a profile by hand. The
+# block is marked, so a re-install never appends the line twice.
+PATH_MARK_BEGIN="# >>> cli-toolbox PATH >>>"
+PATH_MARK_END="# <<< cli-toolbox PATH <<<"
+
+profile_has_block() { # file -> 0 when our marked block is already present
+	[[ -r $1 ]] || return 1
+	local l
+	while IFS= read -r l; do
+		[[ $l == "$PATH_MARK_BEGIN" ]] && return 0
+	done <"$1"
+	return 1
+}
+
+append_path_block() { # file bindir -> 0 when written or already present
+	local f=$1 bin=$2
+	profile_has_block "$f" && return 0
+	{
+		printf '\n%s\n' "$PATH_MARK_BEGIN"
+		printf 'export PATH="%s:$PATH"\n' "$bin"
+		printf '%s\n' "$PATH_MARK_END"
+	} >>"$f" 2>/dev/null || return 1
+	return 0
+}
+
+# Add BIN to the user's shell profile (idempotent). Prints what it did, or the
+# manual line when it cannot edit a profile. Always returns 0.
+ensure_on_path() { # bindir
+	local bin=$1 prof="" sh_name="" updated=0
+	if path_includes "$bin"; then
+		printf '\n  %s is already on PATH.\n\n' "$bin"
+		return 0
+	fi
+	if [[ -z ${HOME:-} ]]; then
+		printf '\n  %s is not on PATH. Add this to your shell profile:\n' "$bin"
+		printf '    export PATH="%s:$PATH"\n\n' "$bin"
+		return 0
+	fi
+	sh_name=${SHELL:-}
+	sh_name=${sh_name##*/}
+	case $sh_name in
+	zsh) prof="$HOME/.zshrc" ;;
+	fish)
+		printf '\n  %s is not on PATH. Add it with: fish_add_path %s\n\n' "$bin" "$bin"
+		return 0
+		;;
+	*) prof="$HOME/.bashrc" ;;
+	esac
+	append_path_block "$prof" "$bin" && updated=1
+	# A bash login shell reads .bash_profile, not .bashrc; cover it when present.
+	if [[ $sh_name != zsh && -f $HOME/.bash_profile ]]; then
+		append_path_block "$HOME/.bash_profile" "$bin" && updated=1
+	fi
+	if ((updated)); then
+		printf '\n  Configured PATH in %s\n' "$prof"
+		printf '  Open a new shell, or run: source %s\n\n' "$prof"
+	else
+		printf '\n  Could not edit %s. Add this to your shell profile:\n' "$prof"
+		printf '    export PATH="%s:$PATH"\n\n' "$bin"
+	fi
+	return 0
+}
+
+# Strip our marked PATH block from a profile (pure bash, no temp awk). Returns 0
+# whether it removed the block or the file had none.
+remove_path_block() { # file
+	local f=$1 tmp l skip=0 found=0
+	[[ -r $f ]] || return 0
+	profile_has_block "$f" || return 0
+	tmp="$f.cli-toolbox.$$"
+	: >"$tmp" 2>/dev/null || return 1
+	while IFS= read -r l || [[ -n $l ]]; do
+		if [[ $l == "$PATH_MARK_BEGIN" ]]; then skip=1; found=1; continue; fi
+		if [[ $l == "$PATH_MARK_END" ]]; then skip=0; continue; fi
+		((skip)) || printf '%s\n' "$l" >>"$tmp"
+	done <"$f"
+	if ((found)); then
+		mv -f "$tmp" "$f" 2>/dev/null || { rm -f "$tmp"; return 1; }
+	else
+		rm -f "$tmp"
+	fi
+	return 0
+}
+
+# Remove our PATH block from the profiles `ensure_on_path` may have written.
+remove_on_path() {
+	local sh_name=""
+	[[ -n ${HOME:-} ]] || return 0
+	sh_name=${SHELL:-}
+	sh_name=${sh_name##*/}
+	if [[ $sh_name == zsh ]]; then
+		remove_path_block "$HOME/.zshrc"
+		return 0
+	fi
+	remove_path_block "$HOME/.bashrc"
+	[[ -f $HOME/.bash_profile ]] && remove_path_block "$HOME/.bash_profile"
+	return 0
+}
+
+cmd_install() {
+	local NAME BIN
+	if [[ ${1:-} == help || ${1:-} == -h || ${1:-} == --help ]]; then
+		printf 'Usage: ./cli.sh install [--name NAME] [--bin DIR]\n'
+		return 0
+	fi
+	if ! require_release >/dev/null; then
+		printf 'cli: no release found — this copy has no version tag (vX.Y.Z)\n' >&2
+		printf 'cli: tag a release (git tag vX.Y.Z) and push it, then install from it.\n' >&2
+		return 1
+	fi
+	parse_install_args "$@" || return 2
+	BIN=${BIN:-$(installed_bindir "$NAME" || pick_bindir)}
+	mkdir -p "$BIN" 2>/dev/null || {
+		printf 'cli: cannot create %s\n' "$BIN" >&2
+		return 1
+	}
+	local target="$BIN/$NAME" q
+	if [[ -e $target ]] && ! shim_owned "$target"; then
+		printf 'cli: %s already exists and was not written by this toolbox\n' "$target" >&2
+		printf 'cli: pick another name (--name) or remove that file yourself\n' >&2
+		return 1
+	fi
+	q=$(printf '%q' "$ROOT/cli.sh")
+	{
+		printf '#!/usr/bin/env bash\n'
+		printf '%s - written by `cli.sh install`; remove with `cli.sh uninstall`.\n' "$SHIM_MARK"
+		# Line 3 is both the exec and the shim's own identity: `toolbox uninstall`
+		# (or the TUI's `u`) then removes the very command it was started from,
+		# even when it was installed under a custom --name.
+		printf 'TOOLBOX_SHIM="$0" exec %s "$@"\n' "$q"
+	} >"$target" 2>/dev/null || {
+		printf 'cli: cannot write %s\n' "$target" >&2
+		return 1
+	}
+	chmod +x "$target" 2>/dev/null
+	printf '\n  Installed %s\n' "$target"
+	printf '  Runs: %s\n' "$ROOT/cli.sh"
+	ensure_on_path "$BIN"
+	if path_includes "$BIN"; then printf '  Try: %s list\n\n' "$NAME"; fi
+	return 0
+}
+
+cmd_uninstall() {
+	local NAME BIN
+	if [[ ${1:-} == help || ${1:-} == -h || ${1:-} == --help ]]; then
+		printf 'Usage: ./cli.sh uninstall [--name NAME] [--bin DIR]\n'
+		printf '  Removes the command, its install folder and its PATH line.\n'
+		printf '  The folder is only deleted via the installed command, never a\n'
+		printf '  source checkout (run ./cli.sh uninstall from one).\n'
+		return 0
+	fi
+	parse_install_args "$@" || return 2
+	BIN=${BIN:-$(installed_bindir "$NAME" || pick_bindir)}
+	local target="$BIN/$NAME"
+	if [[ ! -e $target ]]; then
+		printf '  Nothing to remove: %s does not exist.\n' "$target"
+		return 0
+	fi
+	if ! shim_owned "$target"; then
+		printf 'cli: %s was not written by this toolbox; leaving it alone\n' "$target" >&2
+		return 1
+	fi
+	# Capture "started through the installed shim" before the shim file is gone,
+	# so the folder is only deleted for the installed command, never a checkout.
+	local via_shim=0
+	if [[ -n ${TOOLBOX_SHIM:-} ]] && shim_owned "$TOOLBOX_SHIM"; then via_shim=1; fi
+	rm -f "$target" || return 1
+	printf '\n  Removed %s\n' "$target"
+	if ((via_shim)); then
+		remove_on_path
+		printf '  Removing install folder %s\n' "$ROOT"
+		# Delete on exit, not now: the running bash still has to read the rest of
+		# this script, and the EXIT trap is already held in memory.
+		trap 'rm -rf "$ROOT"' EXIT
+	else
+		printf '  Not deleting %s (not started through the installed command).\n' "$ROOT"
+		printf '  Remove it yourself if it is a throwaway install.\n'
+	fi
+	printf '\n'
+	return 0
+}
+
+# Record which release this checkout is built on, for resolve_version: line 1
+# the nearest vX.Y.Z tag reachable from HEAD, line 2 the commit it points at.
+# Runs after install / update / version, where git is already being used, so
+# the TUIs never have to call git (≈1 s on Windows). A copy without .git keeps
+# the stamp bootstrap wrote; no git or no tag leaves the file untouched.
+stamp_release() {
+	command -v git >/dev/null 2>&1 || return 0
+	[[ -e $ROOT/.git ]] || return 0
+	local t c
+	t=$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null) || return 0
+	[[ $t =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || return 0
+	c=$(git -C "$ROOT" rev-parse --verify --quiet "$t^{commit}" 2>/dev/null) || return 0
+	printf '%s\n%s\n' "$t" "$c" >"$ROOT/.toolbox-release" 2>/dev/null || return 0
+	[[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "$ROOT"
+	return 0
+}
+
+cmd_version() {
+	stamp_release
+	local d=""
+	if command -v git >/dev/null 2>&1 && [[ -e $ROOT/.git ]]; then
+		d=$(git -C "$ROOT" describe --tags --always 2>/dev/null)
+	fi
+	# The describe string adds detail (commits past the tag, hash) only when
+	# it says more than the version itself.
+	if [[ -n $d && $d != "$TOOLBOX_VERSION" ]]; then
+		printf 'CLI TOOLBOX %s (%s)\n' "$TOOLBOX_VERSION" "$d"
+	else printf 'CLI TOOLBOX %s\n' "$TOOLBOX_VERSION"; fi
+}
+
+# Version tags are vN.N.N — numeric components compared one by one so this
+# works on bash 3.2 and BSD userland (no `sort -V`, no git ls-remote --sort).
+version_gt() { # a b -> 0 when a is newer than b
+	local a=${1#v} b=${2#v} i x y lim
+	local IFS=.
+	local -a av bv
+	av=($a)
+	bv=($b)
+	lim=${#av[@]}
+	((${#bv[@]} > lim)) && lim=${#bv[@]}
+	for ((i = 0; i < lim; i++)); do
+		x=${av[$i]:-0}
+		y=${bv[$i]:-0}
+		((10#$x > 10#$y)) && return 0
+		((10#$x < 10#$y)) && return 1
+	done
+	return 1
+}
+
+latest_tag() { # newest version tag in this checkout; 1 when there is none
+	local t best=""
+	while IFS= read -r t; do
+		t=${t%$'\r'}
+		[[ $t =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || continue
+		if [[ -z $best ]] || version_gt "$t" "$best"; then best=$t; fi
+	done <<EOF
+$(git -C "$ROOT" tag --list)
+EOF
+	[[ -n $best ]] || return 1
+	printf '%s' "$best"
+}
+
+cmd_update() {
+	local check=0 force=0 want="" have_want=0
+	while (($#)); do
+		case $1 in
+		--check | -n) check=1 ;;
+		--force | -f) force=1 ;;
+		--help | -h)
+			printf 'Usage: ./cli.sh update [REF] [--check] [--force]\n\n'
+			printf '  Fast-forwards this checkout to the latest version tag (or REF).\n'
+			printf '  With no version tag it stops and says so.\n'
+			printf '  --check fetches, then reports only: exit 0 up to date, 1 update\n'
+			printf '  available. Nothing is changed with --check.\n'
+			printf '  --force discards local tracked changes and resets hard to REF,\n'
+			printf '  ignoring divergence (used when a normal update hits a git error).\n'
+			return 0
+			;;
+		-*)
+			printf 'cli: unknown option "%s"\n' "$1" >&2
+			return 2
+			;;
+		*)
+			want=$1
+			have_want=1
+			;;
+		esac
+		shift
+	done
+	if ((check && force)); then
+		printf 'cli: --check and --force cannot be combined\n' >&2
+		return 2
+	fi
+
+	command -v git >/dev/null 2>&1 || {
+		printf 'cli: update needs git\n' >&2
+		return 1
+	}
+	if ! git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+		printf 'cli: %s is not a git checkout, so it cannot update itself\n' "$ROOT" >&2
+		printf 'cli: clone the repository instead of copying the folder.\n' >&2
+		return 1
+	fi
+
+	local ref refname old here behind ahead ferr dirty
+	old=$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf '%s' "$TOOLBOX_VERSION")
+	here=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)
+
+	printf '  %s\t%s\n' "fetching" "origin…"
+	if ! ferr=$(git -C "$ROOT" fetch --tags --force --prune origin 2>&1); then
+		printf 'cli: fetch failed\n%s\n' "$ferr" >&2
+		return 1
+	fi
+
+	if ((have_want)); then
+		ref=$want
+	else
+		ref=$(latest_tag) || {
+			printf 'cli: no version tag found on origin\n' >&2
+			printf 'cli: tag a release (git tag vX.Y.Z) and push it, or pass a REF\n' >&2
+			return 1
+		}
+	fi
+	refname=$ref
+	if ! git -C "$ROOT" rev-parse --verify --quiet "$ref^{commit}" >/dev/null 2>&1; then
+		# A tag clone has no local branch; try the fetched remote branch instead.
+		if [[ $ref != origin/* ]] &&
+			git -C "$ROOT" rev-parse --verify --quiet "origin/$ref^{commit}" >/dev/null 2>&1; then
+			ref="origin/$ref"
+		else
+			printf 'cli: unknown ref "%s" (no such branch or tag)\n' "$refname" >&2
+			return 1
+		fi
+	fi
+
+	behind=$(git -C "$ROOT" rev-list --count "HEAD..$ref" 2>/dev/null || printf 0)
+	ahead=$(git -C "$ROOT" rev-list --count "$ref..HEAD" 2>/dev/null || printf 0)
+
+	# Forced update: compare HEAD to the target commit directly (rev-list is
+	# unreliable on the --depth 1 tag clone bootstrap writes) and hard-reset when
+	# they differ. This discards local tracked changes and ignores divergence;
+	# git-ignored state such as settings.conf is untouched by reset --hard.
+	if ((force)); then
+		local target have
+		target=$(git -C "$ROOT" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || {
+			printf 'cli: cannot resolve "%s" to a commit\n' "$refname" >&2
+			return 1
+		}
+		have=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)
+		local newf
+		newf=$(git -C "$ROOT" describe --tags --always "$ref" 2>/dev/null || printf '%s' "$refname")
+		if [[ "$target" == "$have" ]]; then
+			printf '  up to date  %s\n' "$old"
+			return 0
+		fi
+		printf '  %s\t%s -> %s (forced)\n' "updating" "$old" "$newf"
+		if ! ferr=$(git -C "$ROOT" reset --hard "$target" 2>&1); then
+			printf 'cli: forced update failed\n%s\n' "$ferr" >&2
+			return 1
+		fi
+		git -C "$ROOT" log --oneline "$here..HEAD" 2>/dev/null
+		printf '\n  Updated to %s. Restart the toolbox to use it.\n\n' \
+			"$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf '%s' "$newf")"
+		return 0
+	fi
+
+	if ((behind == 0)); then
+		printf '  up to date  %s\n' "$old"
+		((ahead > 0)) && printf '  %s local commit(s) not on %s\n' "$ahead" "$refname"
+		return 0
+	fi
+
+	local new
+	new=$(git -C "$ROOT" describe --tags --always "$ref" 2>/dev/null || printf '%s' "$refname")
+	if ((check)); then
+		printf '\n  update available  %s -> %s  (%s commit(s) behind %s)\n\n' \
+			"$old" "$new" "$behind" "$refname"
+		git -C "$ROOT" log --oneline -n 10 "HEAD..$ref" 2>/dev/null
+		printf '\n  Run: ./cli.sh update\n\n'
+		return 1
+	fi
+
+	dirty=$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)
+	if [[ -n $dirty ]]; then
+		printf 'cli: local changes would be at risk; commit or stash them first:\n%s\n' "$dirty" >&2
+		printf 'cli: or run `toolbox update --force` to discard them and reset to %s\n' "$refname" >&2
+		return 1
+	fi
+	if ((ahead > 0)); then
+		printf 'cli: %s local commit(s) diverge from %s; not fast-forwarding\n' "$ahead" "$refname" >&2
+		printf 'cli: or run `toolbox update --force` to reset to %s\n' "$refname" >&2
+		return 1
+	fi
+
+	printf '  %s\t%s -> %s\n' "updating" "$old" "$new"
+	if ! ferr=$(git -C "$ROOT" merge --ff-only "$ref" 2>&1); then
+		printf 'cli: fast-forward failed\n%s\n' "$ferr" >&2
+		return 1
+	fi
+	git -C "$ROOT" log --oneline "$here..HEAD" 2>/dev/null
+	printf '\n  Updated to %s. Restart the toolbox to use it.\n\n' \
+		"$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf '%s' "$new")"
+	return 0
+}
+
+# --- State ------------------------------------------------------------------
+SEL=0
+OFF=0
+QUERY=""
+SEARCHING=0
+HELP=0
+SETTINGS=0
+SET_ROW=0
+TOAST=""
+TOASTC=""
+COUNT=0
+COLS=80
+ROWS=24
+NAMEW=18
+DET_W=30
+TAB_Y=4
+LIST_TOP=6
+LIST_BOTTOM=21
+L=()
+TB=""
+TBP=""
+TAB_HITS=()
+S_BAR=""
+DL=()
+
+# --- Render pieces ----------------------------------------------------------
+list_row() { # filtered index -> LR is exactly NAMEW+15 cells
+	local i=$1 nm st sc dotc
+	fit_to nm "${F_NAMES[$i]}" "$NAMEW"
+	if ((F_OK[$i])); then
+		st="ready"
+		sc=$GR
+		dotc=$CY
+	else
+		st="missing"
+		sc=$RE
+		dotc=$RE
+	fi
+	printf -v st '%*s' 10 "$st"
+	if ((i == SEL)); then
+		LR="${SB}${A}▌${R}${SB} ${dotc}●${R}${SB} ${B}${TX}${nm}${R}${SB} ${sc}${st}${R}"
+	else
+		LR="  ${dotc}●${R} ${TX}${nm}${R} ${sc}${st}${R}"
+	fi
+}
+
+build_details() {
+	DL=()
+	if ((COUNT == 0)); then
+		DL+=("${DI}nothing matches “${QUERY}”${R}")
+		DL+=("")
+		DL+=("${TX}Try another word, or press${R} ${B}Esc${R}")
+		DL+=("${TX}to clear the search.${R}")
+		return
+	fi
+	local i=${F_IDX[$SEL]} desc line word _r
+	det_head "${F_LABELS[$SEL]}"
+	desc=${F_DESCS[$SEL]}
+	line=""
+	for word in $desc; do
+		if ((${#line} == 0)); then
+			line="$word"
+		elif ((${#line} + 1 + ${#word} <= DET_W)); then
+			line+=" $word"
+		else
+			DL+=("${TX}${line}${R}")
+			line="$word"
+		fi
+	done
+	[[ -n $line ]] && DL+=("${TX}${line}${R}")
+	DL+=("")
+	det_field command "./cli.sh ${F_NAMES[$SEL]}"
+	det_field folder "tools/${F_NAMES[$SEL]}"
+	det_field entry "${T_ENTRIES[$i]}"
+	if ((F_OK[$SEL])); then det_field state "ready"; else det_field state "missing entry"; fi
+	DL+=("")
+	if ((F_OK[$SEL])); then
+		DL+=("${GR}●${R}${TX} ready${R}  ${DI}·${R}  ${B}Enter${R}${DI} to run${R}")
+	else
+		DL+=("${RE}○${R}${TX} missing entry${R}  ${DI}·${R}  ${TX}check ${B}tool.conf${R}")
+	fi
+}
+
+build_tabs() {
+	# One always-active section tab, sheet-numbered like the agents tool's tabs.
+	local label=" 01 TOOLS ${TOTAL} "
+	((${#label} + 2 > COLS - 4)) && label=" 01 TOOLS "
+	TB="  ${TABBG}${TABFG}${B}${label}${R}"
+	TBP="  ${label}"
+	TAB_HITS=()
+}
+
+render_full() {
+	local cols=$COLS rows=$ROWS
+	local lw=$((cols * 46 / 100))
+	((lw < 36)) && lw=36
+	((lw > cols - 26)) && lw=$((cols - 26))
+	local rw=$((cols - lw - 1))
+	NAMEW=$((lw - 15))
+	((NAMEW < 10)) && NAMEW=10
+	DET_W=$((rw - 1))
+
+	local _r _s
+	dwg_tag
+	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  CLI TOOLBOX  ${TOOLBOX_VERSION}" \
+		"${DW}${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${DWP}${OS_NAME} · ${SHELL_NAME}" "$cols"
+	L+=("$_s")
+	local sub="one entry point for every terminal tool"
+	local rp2="${TOTAL} tools"
+	spread_to _s "  ${DI}${sub}${R}" "  ${sub}" "${DI}${rp2}${R}" "$rp2" "$cols"
+	L+=("$_s")
+	rule_to _r "$cols"
+	L+=("${RU}${_r}${R}")
+
+	local content_end=$((rows - 3))
+	TAB_Y=4
+	LIST_TOP=6
+	LIST_BOTTOM=$content_end
+	local vis=$((content_end - 6 + 1))
+	((vis < 1)) && vis=1
+	((SEL < OFF)) && OFF=$SEL
+	((SEL >= OFF + vis)) && OFF=$((SEL - vis + 1))
+	((OFF < 0)) && OFF=0
+
+	if ((SEARCHING)); then
+		TAB_HITS=()
+		search_bar "$cols"
+		L+=("$S_BAR")
+	else
+		build_tabs
+		local first last tailc tailp
+		if ((COUNT == 0)); then
+			first=0
+			last=0
+		else
+			first=$((OFF + 1))
+			last=$((OFF + vis))
+			((last > COUNT)) && last=$COUNT
+		fi
+		tailp=" ${first}-${last} / ${COUNT} "
+		tailc="${DI}${tailp}${R}"
+		spread_to _s "$TB" "$TBP" "$tailc" "$tailp" "$cols"
+		L+=("$_s")
+	fi
+	joint_rule_to _r "$cols" "$lw" "┬"
+	L+=("${RU}${_r}${R}")
+
+	build_details
+	local k fi right
+	for ((k = 0; k < vis; k++)); do
+		fi=$((OFF + k))
+		if ((fi < COUNT)); then list_row "$fi"; else spaces_to LR "$lw"; fi
+		right="${DL[$k]:-}"
+		((${#right} > DET_W)) && clip_to right "$right" "$DET_W"
+		L+=("${LR}${RU}│${R}${right}")
+	done
+
+	joint_rule_to _r "$cols" "$lw" "┴"
+	L+=("${RU}${_r}${R}")
+	local keys
+	if ((cols >= 108)); then
+		keys="  ${B}↑↓${R}${DI} move   ${R}${B}Enter${R}${DI} run   ${R}${B}/${R}${DI} search   ${R}${B}r${R}${DI} rescan   ${R}${B}s${R}${DI} settings   ${R}${B}?${R}${DI} help   ${R}${B}q${R}${DI} quit${R}"
+	else
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} run  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
+	fi
+	L+=("$keys")
+	local status statusp
+	if [[ -n $TOAST ]]; then
+		status="${TOASTC}  ${TOAST}${R}"
+		statusp="  ${TOAST}"
+	elif ((cols >= 106)); then
+		status="  ${CY}●${R}${DI} ready  ·  click a row to select, click again to run${R}"
+		statusp="  ● ready  ·  click a row to select, click again to run"
+	else
+		status="  ${CY}●${R}${DI} ready  ·  Enter runs the selected tool${R}"
+		statusp="  ● ready  ·  Enter runs the selected tool"
+	fi
+	sheet_tag 1 1
+	local rinf="${DI}${COUNT} shown  ·  ${TOTAL} tools${R}  ${RU}│${R}  ${SH}"
+	local rinfp="${COUNT} shown  ·  ${TOTAL} tools  │  ${SHP}"
+	if ((cols - ${#statusp} - ${#rinfp} < 4)); then
+		rinf="${DI}${COUNT} shown  ·  ${TOTAL} tools${R}"
+		rinfp="${COUNT} shown  ·  ${TOTAL} tools"
+	fi
+	if ((cols - ${#statusp} - ${#rinfp} < 4)); then
+		rinf=""
+		rinfp=""
+	fi
+	spread_to _s "$status" "$statusp" "$rinf" "$rinfp" "$cols"
+	L+=("$_s")
+
+	while ((${#L[@]} < rows)); do L+=(""); done
+	draw_frame
+}
+
+render_compact() {
+	local cols=$COLS rows=$ROWS
+	if ((cols < 40 || rows < 8)); then
+		small_notice "the toolbox needs at least 40×8 (now ${cols}×${rows})."
+		while ((${#L[@]} < rows)); do L+=(""); done
+		draw_frame
+		return
+	fi
+
+	local _r _s
+	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  CLI TOOLBOX  ${TOOLBOX_VERSION}" \
+		"${DI}${OS_NAME}${R}" "${OS_NAME}" "$cols"
+	L+=("$_s")
+	rule_to _r "$cols"
+	L+=("${RU}${_r}${R}")
+
+	TAB_Y=3
+	local vis=$((rows - 6))
+	((vis < 1)) && vis=1
+	((SEL < OFF)) && OFF=$SEL
+	((SEL >= OFF + vis)) && OFF=$((SEL - vis + 1))
+	((OFF < 0)) && OFF=0
+
+	if ((SEARCHING)); then
+		TAB_HITS=()
+		search_bar "$cols"
+		L+=("$S_BAR")
+	else
+		build_tabs
+		local first last tailc tailp
+		if ((COUNT == 0)); then
+			first=0
+			last=0
+		else
+			first=$((OFF + 1))
+			last=$((OFF + vis))
+			((last > COUNT)) && last=$COUNT
+		fi
+		tailp=" ${first}-${last} / ${COUNT} "
+		tailc="${DI}${tailp}${R}"
+		spread_to _s "$TB" "$TBP" "$tailc" "$tailp" "$cols"
+		L+=("$_s")
+	fi
+	rule_to _r "$cols"
+	L+=("${RU}${_r}${R}")
+
+	LIST_TOP=5
+	LIST_BOTTOM=$((rows - 2))
+	local k fi namew name label labelw dotc
+	namew=$((cols / 3))
+	((namew < 8)) && namew=8
+	((namew > 20)) && namew=20
+	labelw=$((cols - namew - 6))
+	((labelw < 6)) && labelw=6
+	for ((k = 0; k < vis; k++)); do
+		fi=$((OFF + k))
+		if ((fi >= COUNT)); then
+			spaces_to _s "$cols"
+			L+=("$_s")
+			continue
+		fi
+		fit_to name "${F_NAMES[$fi]}" "$namew"
+		fit_to label "${F_LABELS[$fi]}" "$labelw"
+		if ((F_OK[$fi])); then dotc=$CY; else dotc=$RE; fi
+		if ((fi == SEL)); then
+			L+=("${SB}${A}▌${R}${SB} ${dotc}●${R}${SB} ${B}${TX}${name}${R}${SB} ${DI}${label}${R}")
+		else
+			L+=("  ${dotc}●${R} ${TX}${name}${R} ${DI}${label}${R}")
+		fi
+	done
+
+	rule_to _r "$cols"
+	L+=("${RU}${_r}${R}")
+	local keys kp rinf="" rinfp=""
+	if ((cols >= 72)); then
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} run  ${R}${B}/${R}${DI} find  ${R}${B}s${R}${DI} settings  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
+		kp="  ↑↓ move  ⏎ run  / find  s settings  ? help  q quit"
+	else
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} run  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help${R}"
+		kp="  ↑↓ move  ⏎ run  / find  ? help"
+	fi
+	if ((cols - ${#kp} >= 26)); then
+		rinfp="${COUNT} shown"
+		rinf="${DI}${rinfp}${R}"
+	fi
+	spread_to _s "$keys" "$kp" "$rinf" "$rinfp" "$cols"
+	L+=("$_s")
+
+	while ((${#L[@]} < rows)); do L+=(""); done
+	draw_frame
+}
+
+render() {
+	get_size
+	L=()
+	local compact=0
+	[[ $DENSITY == compact ]] && compact=1
+	[[ $DENSITY == auto ]] && ((COLS < 64 || ROWS < 16)) && compact=1
+	if ((compact)); then
+		render_compact
+		return
+	fi
+	if ((COLS < 64 || ROWS < 16)); then
+		small_notice "this UI needs at least 64×16 (now ${COLS}×${ROWS})."
+		while ((${#L[@]} < ROWS)); do L+=(""); done
+		draw_frame
+		return
+	fi
+	render_full
+}
+
+draw_help() {
+	local -a hl=(
+		""
+		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
+		"${B}PgUp PgDn${R}      jump one page"
+		"${B}g${R} / ${B}G${R}          first / last tool"
+		"${B}Enter${R} ${DI}/${R} ${B}o${R}      run the selected tool"
+		"${B}/${R}              search tools"
+		"${B}s${R}              settings (accent, colors, layout)"
+		"${B}r${R}              rescan tools/"
+		"${B}u${R}              remove the ${COMMAND_NAME} command"
+		"${B}?${R}              toggle this help"
+		"${B}q${R}              quit"
+		""
+		"${DI}mouse${R}          click to select · click again to run"
+		"${DI}               wheel to scroll"
+		""
+	)
+	# help_box (lib/tui.sh) fits the list to short terminals; draw_settings is
+	# shared as is.
+	BOX=("${hl[@]}")
+	help_box
+}
+
+# --- Actions and input ------------------------------------------------------
+launch_selected() {
+	((COUNT == 0)) && {
+		toast "nothing selected" "$YE"
+		return
+	}
+	if ((! F_OK[$SEL])); then
+		toast "${F_NAMES[$SEL]}: entry file is missing" "$RE"
+		return
+	fi
+	local i=${F_IDX[$SEL]}
+	local name=${F_NAMES[$SEL]}
+	local path="${T_DIRS[$i]}/${T_ENTRIES[$i]}"
+	if [[ ! -x $path && $path != *.sh ]]; then
+		toast "${F_NAMES[$SEL]}: not executable" "$RE"
+		return
+	fi
+
+	# Seamless hand-off (DESIGN.md §6): stay on the alternate screen, show the
+	# "opening <tool>…" frame, run the tool as a child so this loop survives,
+	# then come back. The shell never shows through in between. The tool owns
+	# stdin/stdout while it runs, so a prompt it leaves behind stays visible.
+	term_suspend
+	draw_handoff "$name"
+	local rc=0
+	# TOOLBOX_HOST tells the tool it can offer "back" / "quit all" (lib/tui.sh).
+	if [[ -x $path ]]; then
+		TOOLBOX_HOST=1 "$path"
+		rc=$?
+	else
+		TOOLBOX_HOST=1 bash "$path"
+		rc=$?
+	fi
+
+	if ((rc == HOST_RC_QUIT)); then
+		QUIT_ALL=1
+		return
+	fi
+	if ((rc == HOST_RC_BACK)); then
+		# The tool asked for the list: no output to read, so no Enter step. Its
+		# last frame stays up until ours replaces it.
+		init_term
+		printf '\e[2J\e[H'
+		refresh_size
+		build_list
+		toast "back from $name" "$MU"
+		return
+	fi
+
+	printf '\n'
+	if ((rc == 0)); then
+		printf '  %s%s returned%s\n' "$DI" "$name" "$R"
+	else
+		printf '  %s%s exited with code %s%s\n' "$RE" "$name" "$rc" "$R"
+	fi
+	printf '  %sPress Enter to return to the toolbox…%s' "$DI" "$R"
+	read -r _ || true
+
+	# Re-enter the UI and pick up anything the tool changed on disk.
+	init_term
+	printf '\e[2J\e[H'
+	refresh_size
+	build_list
+	if ((rc == 0)); then toast "$name closed" "$MU"; else toast "$name failed (code $rc)" "$RE"; fi
+}
+
+# TUI `u`: remove the launcher command, in the same confirmed-outside-the-TUI
+# style as the agents tool's uninstall (DESIGN.md §6).
+remove_command() {
+	local shim
+	if ! shim=$(current_shim); then
+		toast "no ${COMMAND_NAME} command on PATH to remove" "$YE"
+		return
+	fi
+	local name=${shim##*/} dir=.
+	case $shim in */*) dir=${shim%/*} ;; esac
+
+	restore_term
+	printf '\n\n'
+	printf '  %sRemove the %s command%s\n' "$B" "$name" "$R"
+	printf '  %s\n\n' "──────────────────────────────────────────────"
+	printf '  command : %s\n' "$shim"
+	printf '  keeps   : this folder, your settings and every tool\n\n'
+
+	local rc=2
+	if confirm_yes "  Remove it? [y/N] "; then
+		# Keep the folder: the running toolbox lives in it. Hiding TOOLBOX_SHIM
+		# makes cmd_uninstall remove only the command (via_shim=0), not the dir.
+		local _saved_shim=${TOOLBOX_SHIM:-}
+		unset TOOLBOX_SHIM
+		cmd_uninstall --name "$name" --bin "$dir"
+		rc=$?
+		[[ -n $_saved_shim ]] && TOOLBOX_SHIM=$_saved_shim
+	else
+		printf '  cancelled — nothing removed.\n'
+	fi
+	printf '\n  %sPress Enter to return to the toolbox…%s' "$DI" "$R"
+	read -r _ || true
+
+	init_term
+	printf '\e[2J\e[H'
+	refresh_size
+	if ((rc == 0)); then
+		toast "$name command removed" "$GR"
+	elif ((rc == 2)); then
+		toast "uninstall cancelled" "$MU"
+	else toast "could not remove $name" "$RE"; fi
+}
+
+handle_mouse() {
+	((SETTINGS)) && return
+	local b x y act s="$1"
+	act="${s: -1}"
+	s="${s%?}"
+	IFS=';' read -r b x y <<<"$s"
+	[[ $b =~ ^[0-9]+$ ]] || return
+	if ((b >= 64)); then
+		if ((b == 64)); then move_sel -3; elif ((b == 65)); then move_sel 3; fi
+		return
+	fi
+	((b & 32)) && return
+	(((b & 3) != 0)) && return
+	[[ $act == "M" ]] || return
+	if ((y >= LIST_TOP && y <= LIST_BOTTOM)); then
+		local idx=$((OFF + y - LIST_TOP))
+		if ((idx < COUNT)); then
+			if ((idx == SEL)); then launch_selected; else SEL=$idx; fi
+		fi
+	fi
+}
+
+handle_ev() {
+	EV="${1:-${EV:-}}"
+	local k
+	if ((SEARCHING)); then
+		case "$EV" in
+		ENTER) SEARCHING=0 ;;
+		ESC | CTRLC)
+			SEARCHING=0
+			QUERY=""
+			SEL=0
+			OFF=0
+			build_list
+			;;
+		BACKSPACE)
+			QUERY="${QUERY%?}"
+			SEL=0
+			OFF=0
+			build_list
+			;;
+		UP) move_sel -1 ;;
+		DOWN) move_sel 1 ;;
+		KEY:*)
+			k="${EV#KEY:}"
+			QUERY+="$k"
+			SEL=0
+			OFF=0
+			build_list
+			;;
+		esac
+		# Explicit 0: a bare return would pass on build_list's last status
+		# (1 when its final ((SEL < 0)) test is false) and the loop would quit.
+		return 0
+	fi
+
+	if ((SETTINGS)); then
+		case "$EV" in
+		UP | KEY:k) ((SET_ROW > 0)) && SET_ROW=$((SET_ROW - 1)) || SET_ROW=2 ;;
+		DOWN | KEY:j) ((SET_ROW < 2)) && SET_ROW=$((SET_ROW + 1)) || SET_ROW=0 ;;
+		LEFT | KEY:h) change_setting -1 ;;
+		RIGHT | KEY:l | TAB | ENTER) change_setting 1 ;;
+		KEY:s | ESC) SETTINGS=0 ;;
+		EOF | CTRLC) return 1 ;;
+		KEY:Q) return 1 ;;
+		esac
+		return 0
+	fi
+
+	case "$EV" in
+	RESIZE) return 0 ;; # read_ev already measured the new size (size_changed)
+	NONE) return 0 ;;
+	EOF | CTRLC) return 1 ;;
+	KEY:q) return 1 ;;
+	ESC)
+		HELP=0
+		SETTINGS=0
+		;;
+	UP | KEY:k) move_sel -1 ;;
+	DOWN | KEY:j) move_sel 1 ;;
+	PGUP) move_sel -8 ;;
+	PGDN) move_sel 8 ;;
+	HOME | KEY:g) SEL=0 ;;
+	END | KEY:G) SEL=$((COUNT > 0 ? COUNT - 1 : 0)) ;;
+	ENTER | KEY:o) launch_selected ;;
+	KEY:/) SEARCHING=1 ;;
+	KEY:u) remove_command ;;
+	KEY:s)
+		SETTINGS=1
+		HELP=0
+		;;
+	KEY:\?)
+		HELP=$((! HELP))
+		((HELP)) && SETTINGS=0
+		;;
+	KEY:r)
+		toast "rescanning tools…" "$YE"
+		render
+		load_tools
+		build_list
+		toast "tools rescanned" "$GR"
+		;;
+	KEY:Q) return 1 ;;
+	MOUSE:*) handle_mouse "${EV#MOUSE:}" ;;
+	esac
+	return 0
+}
+
+# --- Interactive loop -------------------------------------------------------
+run_tui() {
+	require_lib
+	TUI_TITLE="CLI TOOLBOX"
+	TUI_DWG="TBX-000"
+	shopt -s checkwinsize 2>/dev/null
+	load_settings
+	detect_colors
+	make_blanks
+	refresh_size
+	build_list
+
+	detect_os # OS_NAME, SHELL_NAME (lib/tui.sh)
+
+	QUIT_ALL=0
+	init_term
+	trap 'bg_cleanup; restore_term' EXIT
+	trap 'bg_cleanup; restore_term; exit 130' INT TERM HUP
+	printf '\e[2J\e[H'
+
+	# No stamp yet (an install from before stamping, a fresh clone) or HEAD has
+	# moved past it: re-stamp in the background, git never runs in front of the
+	# UI. The header picks the new version up when the job ends.
+	local stamping=0 want_stamp=0
+	if [[ $TOOLBOX_VERSION == dev || $TOOLBOX_VERSION == *+dev ]] && [[ -e $ROOT/.git ]] &&
+		command -v git >/dev/null 2>&1; then
+		want_stamp=1
+	fi
+
+	while :; do
+		if ((stamping)); then
+			bg_poll
+			if (($? != 1)); then # finished (0) or died (2): read whatever is on disk
+				stamping=0
+				resolve_version "$ROOT"
+			fi
+		fi
+		render
+		# Fork only after the first frame is up (forks cost ~250 ms here).
+		if ((want_stamp)); then
+			want_stamp=0
+			bg_start stamp_release && stamping=1
+		fi
+		if ((stamping)); then EV_TICK=$TICK_TMO; else EV_TICK=0; fi
+		read_ev || break
+		[[ $EV == TICK ]] && continue
+		handle_ev || break
+		((QUIT_ALL)) && break # a hosted tool chose "quit all" (Q)
+	done
+
+	bg_cleanup
+	restore_term
+	printf '\n  %sBye — happy building.%s\n\n' "$A" "$R"
+}
+
+# --- Entry ------------------------------------------------------------------
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+	case "${1:-}" in
+	list | ls)
+		cmd_list
+		exit 0
+		;;
+	help | -h | --help)
+		usage
+		exit 0
+		;;
+	version | -v | --version)
+		cmd_version
+		exit 0
+		;;
+	install)
+		shift
+		cmd_install "$@"
+		rc=$?
+		((rc == 0)) && stamp_release
+		exit $rc
+		;;
+	uninstall)
+		shift
+		cmd_uninstall "$@"
+		exit $?
+		;;
+	update)
+		shift
+		cmd_update "$@"
+		rc=$?
+		# HEAD may have moved to a new release: re-stamp the version.
+		stamp_release
+		exit $rc
+		;;
+	"")
+		if [[ -t 0 && -t 1 ]]; then
+			run_tui
+			exit 0
+		fi
+		usage
+		cmd_list
+		exit 0
+		;;
+	esac
+	run_tool "$@"
+	exit $?
+fi

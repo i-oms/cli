@@ -1,0 +1,534 @@
+# Changelog
+
+Notable user-facing changes. Format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow
+[semantic versioning](https://semver.org/). `./cli.sh version` and
+`./cli.sh update --check` read the same tags.
+
+## [Unreleased]
+
+### Added
+
+- **New tool: `db`, a database manager** (`toolbox db`) for Postgres,
+  MySQL/MariaDB, Redis and SQLite. Database containers are found in
+  `docker ps` and used through `docker exec` (no client install, their own
+  credentials); other servers and SQLite files are added with `i` and saved
+  without passwords. Sheets: servers (version, uptime, sessions used/max,
+  size, role, why one is down), databases, tables (sizes, row estimates,
+  dead tuples; Redis keys with type/TTL/memory), live sessions (refreshing
+  every 5 s, cancel a query with `K`, end the session with `K` twice) and
+  users. Create and drop databases, tables and users (drops need the typed
+  name; system databases and built-in accounts are refused), lock/unlock
+  users and set passwords (shown as `***`), dump a server/database/table and
+  restore into a new or existing database, vacuum/analyze/optimize, view DDL
+  and grants, and open `psql`/`mysql`/`redis-cli`/`sqlite3` on the
+  selection. User input never reaches SQL unquoted.
+
+- **New tool: `backup`, a backup manager** (`toolbox backup`). Jobs back up a
+  folder (tar.gz archives with excludes, or rsync snapshots where unchanged
+  files are hard links) or a database (postgres `pg_dump -Fc`, mysql/mariadb
+  `mysqldump`, sqlite `.backup`, redis RDB — also straight from a docker
+  container) into a folder, by hand or on a schedule (crontab line or Task
+  Scheduler task), keeping the newest N. Every snapshot has a manifest with a
+  checksum; `V` verifies it, `U` restores a whole snapshot or files matching
+  a pattern (into a new folder or database by default; writing over the
+  original needs its path or name typed). Runs are locked against overlap,
+  check free space first, write to a temporary file and log every step.
+  `toolbox backup --run ID` is what the scheduler calls; `--verify ID` checks
+  the newest snapshot.
+
+- **New tool: `git` (Repos)** (`toolbox git`). Every git repository under
+  the folders you list (`i` adds one, or clones a URL into one): state
+  (dirty, ahead/behind, detached, conflict, rebase/merge in progress),
+  branch and upstream, last commit, remote (credentials masked), default
+  branch, stashes and when it was last fetched — attention first. Sheets
+  for the picked repository's changes (stage/unstage, diff, discard),
+  branches (switch, delete — unmerged only after typing the name — and
+  prune branches whose upstream is gone) and stashes (apply, pop, show,
+  drop). `F` fetch and `P` fast-forward pull work on one repository or on
+  every marked one, side by side, without prompts; pulls are refused on
+  uncommitted changes. Scans never lock a repository or touch the network.
+
+- **New tool: `env`, a dev-environment manager** (`toolbox env`). Five
+  sheets: runtimes (every copy of node, python, go, java, ruby, rust and 11
+  more on PATH, which one wins and who installed it), versions (what nvm,
+  fnm, volta, nvm-windows, pyenv, uv, conda, goenv, sdkman, jenv, rbenv,
+  rvm and rustup hold, the default and the one in use), PATH (order,
+  missing folders, duplicates, hidden programs and where each entry comes
+  from), variables (profiles and the Windows user registry, secrets masked)
+  and a doctor with one-key fixes. Install, use, uninstall and pin versions
+  (`.nvmrc`, `.python-version`, `rust-toolchain.toml`, `.tool-versions`, …),
+  move and dedupe PATH entries, and add, edit or remove variables. Every
+  profile change goes into one marked block, shown as a diff and backed up
+  first; your own lines are never rewritten.
+
+- **New tool: `net`, a network toolkit** (`toolbox net`). Five sheets:
+  interfaces (addresses, gateway, resolvers, MAC, MTU, DHCP lease, traffic,
+  Wi-Fi signal), a DNS lookup console (A, AAAA, CNAME, MX, TXT, NS, SOA,
+  CAA, SRV, PTR; any resolver; `m` compares the answer across 1.1.1.1,
+  8.8.8.8 and 9.9.9.9 and flags a hosts-file or cache override), watched
+  checks (ping, TCP, HTTP with status, redirect chain, timing breakdown,
+  body text and certificate days, DNS answers) with latency history and
+  sparklines, trace route that fills in hop by hop and then pings every hop
+  to find packet loss, and an info sheet (default route, public IP on
+  request, routes, neighbours, proxy, DNS cache flush). Offline by default:
+  nothing leaves the machine until you ask, and the header shows when
+  auto-checks or the public-IP lookup are on. Works with iproute2, busybox,
+  net-tools, macOS and Windows (`ipconfig`, `netsh`, `nslookup`, `tracert`).
+
+- **New tool: `proc`, a process manager** (`toolbox proc`). Four sheets:
+  top (sorted by CPU, memory, pid, name or CPU time), a foldable process
+  tree, apps grouped by name, and the system (CPU and memory with history,
+  swap, load, uptime, the top consumers). CPU is measured between scans
+  like `top`, with a per-process sparkline. Kill (TERM, then KILL only if
+  needed and confirmed), any signal, pause/resume, renice (Windows:
+  priority class), kill a whole tree, follow a subtree, show only your
+  processes, and mark several processes or whole apps for one bulk action.
+  Guards: pid 1, kernel threads and the toolbox itself are refused; your
+  session's shell, terminal and SSH login and system processes need their
+  pid typed back; other users' processes go through `sudo`. Linux (busybox
+  too), macOS and Windows (PowerShell).
+
+- **New tool: `users`, an accounts manager** (`toolbox users`). Five
+  sheets: users (who can log in, locked, expired, empty password; sudo
+  and how it is granted; password age; last login; keys; what sshd's
+  AllowUsers/AllowGroups say), groups, every `authorized_keys` line of
+  every account (fingerprints, options, weak keys), logins (failed
+  attempts per source from the auth log, recent sessions) and sudo rules.
+  Create users key-only or with a password, edit shell/groups/home, lock
+  (and expire, so SSH keys stop too), sudo through the admin group or a
+  `visudo`-checked rule file, add keys with `from=`/`restrict`/expiry,
+  turn keys off and on, rename, set expiry, delete. Guards keep you from
+  locking yourself out: root, your own account, the last admin who can log
+  in and the key your SSH session used are protected. Works with the
+  shadow tools and BusyBox on Linux, `dscl` on macOS and `net user` on
+  Windows (elevated). Verified live in Debian and Alpine containers.
+
+- **New tool: `firewall`, a firewall manager** (`toolbox firewall`). One
+  view over ufw, firewalld, nftables, iptables, the macOS application
+  firewall (pf read-only) and Windows Defender Firewall: status (on/off,
+  default policies, logging, profiles or zones), every rule in one format,
+  an **exposure** check of every listening port against the rules (open,
+  blocked, unfiltered, exposed, or allowed with nothing listening) and
+  **presets** (web, ssh, mail, dns, keep databases local, Docker Swarm,
+  Kubernetes node, WireGuard, RDP from the LAN, plus your own). Add, edit,
+  delete and switch rules, set policies and logging, back up and restore
+  every rule, and save nft/iptables rules for boot. **Lockout protection:**
+  over SSH, a change that would block your own session needs the port typed
+  back, and turning the firewall on offers to allow your SSH port first.
+  **Undo timer:** risky changes take a snapshot and undo themselves after
+  60 s unless you answer "keep" — also when the connection drops. Verified
+  live in containers (ufw, nftables, iptables, firewalld, a sudo user); on
+  Windows the real firewall was only read.
+
+- **New tool: `cron`, a scheduled-jobs manager** (`toolbox cron`). Four
+  sheets: your crontab, system cron (`/etc/crontab`, `cron.d`, the
+  `cron.daily`-style scripts), systemd timers (system and user, disabled
+  ones included) and launchd agents, and Windows Task Scheduler. Every job
+  shows its schedule in words and its next runs (a pure-bash cron
+  evaluator), plus checks for the classic mistakes: an unescaped `%`, a
+  program not on cron's minimal PATH, a missing script, day-of-month and
+  weekday both set, `cron.d` files cron ignores, and a stopped cron daemon.
+  New jobs from presets (every N minutes, daily, weekdays, …) or any
+  expression, with an optional log file; edit, pause/resume without losing
+  the line, duplicate, remove, edit the whole crontab with validation, run
+  now with cron's own environment, follow the log, a next-run calculator,
+  and restore from automatic backups. Timers: new (OnCalendar validated),
+  run, on/off, logs, remove your own. Task Scheduler: new (a program or a
+  Git Bash command), run, enable/disable, change command and start time,
+  delete your own.
+- **Shared scheduler helpers (`lib/sched.sh`).** The ssl tool's auto-renew
+  job (a tagged crontab line or Task Scheduler task) now uses a shared
+  library that the cron and backup tools reuse; behaviour is unchanged.
+
+- **New tool: `disk`, a disk-space manager** (`toolbox disk`). Five sheets:
+  volumes (size, used, free, a usage meter, type, options, inodes), explore
+  (any folder, biggest first, folders measured in the background and filled
+  in live, remembered when you come back), caches (npm, pnpm, Yarn, Bun,
+  pip, uv, Poetry, Cargo, Go, Gradle, Maven, Composer, NuGet, Deno,
+  Playwright, Hugging Face, VS Code, browsers, Homebrew, Xcode, Android, apt,
+  dnf, apk, pacman, the journal, Docker's build cache, the trash and old
+  temp files — whichever exist), large files over a size you choose, and
+  duplicates (same size and checksum, hard links not counted). Delete goes
+  to the trash first (Recycle Bin on Windows) and never touches `/`, mount
+  points, your home or main folders, `~/.ssh`, system folders or the
+  toolbox; caches are cleaned with their own tools and the freed size is
+  reported; duplicates are compared byte by byte before one is removed;
+  folders can be excluded from listings and searches. A shared **Meter**
+  component (usage bar) joins the design system.
+
+- **New tool: `hosts`, the hosts file manager** (`toolbox hosts`). Four
+  sheets: entries (one row per name, with duplicates and conflicts — the
+  same name at two addresses, where the first line wins), groups (marked
+  blocks switched on and off as a whole), profiles (saved copies of the whole
+  file) and system (the file, the DNS cache, the default `localhost` entries
+  and every backup). Add (the address defaults to `127.0.0.1`, and a name
+  that already points elsewhere offers to switch the old line off), edit a
+  line or the whole file (checked before it is written), on/off, remove,
+  move to a group, split a line, import a hosts file or block list from a
+  file or URL into a group, resolve a name now, apply a profile or restore a
+  backup (both show the diff first), and flush the DNS cache on Windows,
+  macOS and Linux (systemd-resolved, nscd, dnsmasq). The file is never
+  reformatted: comments, spacing, CRLF and a byte-order mark come back byte
+  for byte. Every write is backed up first (newest 10 kept) and refused if
+  the file changed since it was read; Windows says up front that the system
+  file needs an elevated Git Bash. Big groups and long block-list runs fold
+  into one row, so a 50,000-line file opens as fast as a short one. The
+  DNS-flush, resolver and elevation helpers are a new shared library,
+  `lib/net.sh`, for the coming `net` tool.
+
+- **New tool: `ports`, what is listening and who owns it** (`toolbox
+  ports`). Three sheets: listening ports (process, pid, user, uptime,
+  command line, bound addresses, the systemd unit, the Docker container that
+  published the port, the Windows services inside a `svchost`, clients
+  connected now, and an exposure warning for databases and other usually
+  local services listening on every interface), live connections grouped by
+  process and remote address (close-wait leaks in amber), and watched ports
+  (is my local port up or free, can I reach `host:port`). `K` kills the
+  owner with TERM first and KILL only after a second yes; `t` stops it the
+  proper way (`docker stop`, `systemctl stop`, `brew services stop`,
+  `sc stop`); `f` finds free ports; `S` rescans through sudo to see every
+  owner; the list refreshes itself every 5 s (`A` changes it). System
+  processes and the SSH server carrying your session need their pid typed
+  back. Works with `ss`/`netstat` (Linux), `lsof` (macOS) and `netstat` +
+  `tasklist` (Windows). The parser is a shared library, `lib/ports.sh`, for
+  the firewall and process tools to come; sheet tools can now refresh
+  themselves on idle ticks (`IDLE_EVERY`, `sheet_idle`).
+
+- **New tool: `services`, a service manager** (`toolbox services`) for
+  systemd (system and user), OpenRC, launchd and Windows services, with a
+  read-only SysV fallback. Four sheets: services (failed first; state, start
+  at boot, PID, memory, CPU time, restarts, unit file and drop-ins), failed
+  (with their last log lines), timers and boot time. Start, stop, restart,
+  reload, start at boot on/off (Windows start types too), mask, clear a
+  failed state, follow logs, view the unit and its dependencies, verify the
+  unit file, edit an override that survives package updates (or the full
+  unit), create a service from a template and remove the ones you made.
+  Core services ask before they are stopped; over SSH, sshd is tested with
+  `sshd -t` before a restart. Changes that need no password run in the
+  background; Windows changes need an elevated Git Bash and say so.
+- **lib: `edit_file`** (open a file in the editor, `sudo -e` when it is not
+  writable, report whether it changed) moved from the nginx tool to
+  `lib/tui.sh` for the services tool.
+
+- **New tool: `ssh`, an SSH manager** (`toolbox ssh`). Five sheets: hosts
+  from `~/.ssh/config` (and its `Include` files), key pairs, the agent,
+  `known_hosts` and tunnels. Add, edit, duplicate, rename and remove hosts
+  (only that block is rewritten, checked with `ssh -G`, with a backup);
+  connect with Enter; test one or every login in the background without
+  prompts; copy a key to a server; generate ed25519 / hardware-key / ecdsa /
+  rsa keys, change passphrases and comments, rename (hosts follow), fix
+  permissions (also NTFS rights on Windows), move keys to a trash folder;
+  start an agent, add keys with a lifetime, clear it, add an autostart
+  block to your shell; add host keys after seeing their fingerprints, remove
+  or hash `known_hosts` lines; run local, remote and SOCKS tunnels that keep
+  going after you leave and stop cleanly. Weak keys, loose permissions,
+  missing key files and changed host keys are flagged.
+- **lib: shared privilege helpers.** `pick_sudo`, `as_root`, `w_root`,
+  `r_root` and `pick_editor` now live in `lib/tui.sh` for every tool
+  (nginx and ssl had their own copies); on Windows nothing is run through
+  a `sudo` command any more.
+
+- **nginx: import your own config, copy and rename sites.** `I` adds a
+  config file you already have (any path) as a site, either copied in or
+  linked so your file stays the one you edit, enabled now or later. A whole
+  `nginx.conf` is refused, a file without a `server` block asks first, and
+  if the config test fails the import can be undone in one answer. `C`
+  copies a site under a new name (written disabled, opens the editor), `n`
+  renames one (its `sites-enabled` link follows), and `i` offers to edit a
+  new site before it is tested. Links whose file is gone show as `broken`
+  and `Enter` removes them; hand-made links in `sites-enabled` show as
+  `linked`.
+
+- **ssl: auto-renew on/off, and wildcard certificates.** Press `A` on a
+  self-signed certificate the tool made and a daily job (crontab on Linux and
+  macOS, Task Scheduler on Windows; offered the first time) re-issues it with
+  the same key and names once 30 days or fewer are left, then runs
+  `certs/renew-hook.sh` if you add one (e.g. to reload nginx). `A` on a
+  certbot certificate flips certbot's own `autorenew` switch and offers to
+  turn on a disabled certbot timer. `toolbox ssl --renew-due` runs the
+  renewal pass by hand; so does the new "Renew due certificates now" row.
+  Deleting a certificate also takes it off the auto-renew list. Wildcards:
+  a self-signed `*.example.com` now suggests `example.com` as an extra name,
+  and Let's Encrypt wildcards can be requested through a DNS challenge
+  (manual TXT record, or a DNS-provider plugin such as Cloudflare or Route 53).
+  A `*` in the certbot domain list can no longer match local file names.
+
+- **New tool: `nginx`, an nginx manager** (`toolbox nginx`). Four sheets:
+  sites (enabled/disabled, server names, ports, TLS, proxy target or web root),
+  config files, logs (with sizes) and the server (service state, reload,
+  config test, `nginx -T`, `nginx -V`). Enable or disable a site (Debian
+  `sites-available`/`sites-enabled` links, or `*.disabled` in `conf.d`,
+  Alpine `http.d` and Homebrew `servers`), edit in your editor (`sudo -e`
+  for system files), create a site from a static / reverse-proxy / redirect
+  template, remove one, follow logs, empty a log in place, start/stop the
+  service (systemd, OpenRC, Homebrew, Windows or plain `nginx -s`). Every
+  change runs `nginx -t` and offers a reload only when the test passes; `R`
+  is always test-then-reload. `sudo` is used only for the steps that need it,
+  and every command is printed first. Verified live in the `nginx:alpine`
+  image: create, enable, a failing test that refuses to reload, disable,
+  edit, empty a log, remove, background reload.
+- **New tool: `ssl`, a certificate manager** (`toolbox ssl`). Four sheets:
+  certificate files (days left, names, issuer, key, paired key file) from its
+  own `certs/` folder, Let's Encrypt, `/etc/nginx/ssl` and folders you add;
+  live HTTPS endpoints you watch (checked in parallel, 10 s limit each);
+  certbot certificates; and openssl recipes — self-signed certificate or
+  key + CSR (SANs, RSA or EC), inspect a file, check a host, export a PFX,
+  DH parameters. Verify a key pair and chain, re-issue a self-signed cert,
+  `certbot renew` / dry run / delete / new. It only deletes files it created;
+  its keys and watch lists are git-ignored. Works with Git Bash's native
+  openssl and macOS LibreSSL; expiry math needs no GNU `date`.
+
+- **New tool: `docker`, a full Docker manager** (`toolbox docker`). Six sheets
+  — containers, images, volumes, networks, compose projects and system disk
+  usage — in the same look and keys as the rest of the toolbox. Start, stop,
+  restart, pause and kill containers; open a shell (bash or sh) or follow
+  logs; inspect anything; run a new container with prompts for name, ports,
+  env and options; pull images; create and remove volumes and networks;
+  compose up / stop / restart / down / pull / logs / config per project;
+  prune per sheet or the whole system; live `docker stats`; switch context.
+  Removing, killing, `down` and pruning always ask first, with separate
+  questions before deleting named volumes or every unused image. CPU, memory
+  and reclaimable space appear as soon as Docker reports them; the list is
+  usable before that. `toolbox docker --list` prints every sheet as plain
+  tables. Verified against Docker 29.9 / compose 5.6 on Windows.
+- **Docker cleanup tools.** Clear container logs (`x`): see each container's
+  log size, then empty it; the container keeps running and logging. Works on
+  Docker Desktop through a short-lived `alpine` helper, for both the
+  `json-file` and `local` log drivers. Mark several rows with `Space` (`a`
+  for all, `Esc` to clear) and remove, start/stop, restart, kill or clear the
+  logs of all of them with one confirmation. Prunes now ask for a minimum age
+  (`12h`, `7d`) — an answer that isn't an age cancels instead of pruning
+  everything. Image layer history on `H`.
+
+- **11 more agents in the launcher (24 total), from a Nov 2026 survey.**
+  Antigravity CLI (Google's Gemini CLI successor), Kiro CLI, Qoder CLI and
+  CodeBuddy Code (free tier); Cursor CLI, Auggie, Letta Code, Continue CLI,
+  Pi, Mistral Vibe and Aider (paid / bring-your-own-key). The catalog's
+  package field now also takes `pipx:<pkg>`, `uv:<pkg>` and
+  `script:<sh-url> <ps1-url>` for agents not on npm; a vendor install script
+  is shown and needs `y` before it runs (PowerShell on Windows), and `u` on
+  one points at its binary instead of guessing what to delete. OpenCode now
+  installs v2 (`@opencode/cli`); an existing v1 (`opencode-ai`) still shows as
+  installed, but remove it with `npm uninstall -g opencode-ai`. npm's `sudo` retry is skipped on Windows and
+  where `sudo` is absent. Considered but left out: iFlow CLI and Neovate Code
+  (no release since mid-2026).
+- **One version for the whole project, taken from the release tag.** The
+  toolbox showed `v1.1.0` (hard-coded), the agents launcher `v2.0`, and the
+  release was `v1.1.4`. Now no script carries a version number: every screen
+  and `toolbox version` show the tag the copy was installed or updated to
+  (`v1.1.4`, `v1.1.4+dev` for a checkout past it, `dev` before any stamp).
+  Tagging a release is the only bump. It is read from a git-ignored
+  `.toolbox-release` stamp without starting git (`git describe` takes ~1 s on
+  Windows); install, update and version write it, and the toolbox refreshes a
+  missing or stale one in the background.
+- Opening a tool from the toolbox no longer drops to the shell screen in
+  between. The toolbox stays on its full-screen view, shows
+  `CLI TOOLBOX › <tool>` with an "opening <tool>…" line while the tool starts,
+  and going back shows the toolbox again with no shell flash. Shared in
+  `lib/tui.sh` (`term_suspend`, `leave_term`, `draw_handoff`).
+- Back and quit-all from inside a tool. A tool opened from the toolbox shows
+  `q back  Q quit` in its footer: `q` (or `b`) returns straight to the tool
+  list with no "Press Enter" step, and `Q` (or `Ctrl-C`) quits the whole
+  toolbox. Run on its own, a tool's `q` still just quits. Shared in
+  `lib/tui.sh` (`TOOLBOX_HOST`, `host_exit`, `host_keys`, exit codes 200/201).
+  `TOOLBOX_HOST` is dropped as soon as a tool reads it, so an agent started
+  from the launcher does not pass it on to a `toolbox` run inside it.
+- GitHub Actions release workflow (`.github/workflows/release.yml`): every
+  pushed tag is validated, and a valid tag creates a GitHub release with
+  generated notes.
+- `bootstrap.sh`: install with one command
+  (`curl -fsSL …/bootstrap.sh | bash`) — clones with git, falls back to the
+  release archive when git is missing, then adds the `toolbox` command.
+- `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1),
+  `.github/ISSUE_TEMPLATE/` bug and feature forms, `LICENSE` (MIT) and this
+  changelog.
+- `u` in the interactive toolbox removes the launcher command, after a
+  confirmation outside the TUI.
+- `toolbox install` / `toolbox uninstall` act on the shim they were started
+  from, so a command installed with `--name` is found without repeating it.
+- `install` (and the bootstrap) adds its bin directory to your shell profile in
+  a marked, idempotent block (`~/.zshrc`, `~/.bashrc`/`~/.bash_profile`, or a
+  `fish_add_path` hint), so `toolbox` works in a new shell with nothing to edit.
+- `toolbox uninstall` now removes everything: the command, the install folder
+  and the PATH line (the folder is deleted only via the installed command, never
+  a source checkout). The TUI's `u` still removes only the command.
+- `toolbox update --force` (`-f`): resets hard to the target release when a
+  normal update is blocked by local changes, divergence, or a shallow-clone git
+  error, discarding local tracked changes but keeping git-ignored state such as
+  `settings.conf`.
+
+### Changed
+
+- **`services` now manages SysV init and Windows services fully.** SysV
+  (`/etc/init.d`, or `SERVICES_INITD`) is no longer read-only: start, stop,
+  restart, reload, boot on/off, edit the init script, follow logs, view,
+  dependencies and verify all work, and `i` writes an LSB-tagged init script
+  while `d` removes only a script the tool wrote (a package/admin script is
+  kept). Boot changes use `update-rc.d`, `chkconfig` or the `rcN.d` links.
+  On Windows, `e` edits the SCM record (`sc config`: display name, binary
+  path, dependencies, description), `i` is `sc create`, `T` checks the
+  record and the image path, and `d` saves the SCM record to
+  `tools/services/backups/` before `sc delete` (the binary stays).
+
+- **One clipboard helper, shared detail rows.** `y` in the ssh and net
+  tools now goes through `ut_clip` (`lib/util.sh`): both fall back to OSC
+  52 when a clipboard command fails, and net says "no clipboard tool found"
+  instead of claiming a copy when nothing took it. disk's usage meters and
+  net's check history use the shared `det_meter_row` / `det_spark_row`
+  (`lib/tui.sh`), so they look like proc's: the meter is at most 20 cells
+  with the number in the muted text color, and the history is at most 24
+  cells.
+
+- **One shared frame for multi-sheet tools.** The docker tool's tabs, list,
+  detail pane, footer, compact layout, mouse, shared keys, quick background
+  actions and leave-the-TUI helpers moved into `lib/tui.sh` (the "sheet
+  layer"), and docker, nginx and ssl all draw through it. Docker looks and
+  behaves exactly as before: 597 frames rendered before and after the move
+  are byte-identical.
+- The settings overlay, the help box's short-terminal fitting, the yes/no
+  prompt and the OS detection now live once in `lib/tui.sh` instead of being
+  copied into the toolbox and the agents tool (no visible change; tools
+  written against the library get them for free).
+- **New "blueprint" look for every screen, after [repad.dev](https://repad.dev/).**
+  The theme now reads like an engineering drawing: ice-white text and
+  pale-blue rules on navy surfaces, with an orange accent (the new default;
+  `blue`, `violet`, `cyan` and `green` remain under `s`, retuned to the same
+  palette). Mint marks installed/ready, amber needs action, coral is an error,
+  sky is free and lavender is paid. The header shows a drawing number
+  (`DWG AGT-001`), tabs are numbered sheets (`01 ALL 24`), the detail pane is
+  captioned `DETAIL A — <name>`, the pane divider joins the rules around it,
+  and the status line ends in `SHEET 01/04`. These extras drop out before any
+  content on narrow terminals. A saved `accent=blue` keeps working but now
+  shows the new blue. Verified headlessly: 3024 rendered frames (both TUIs,
+  40–200 columns × 8–50 rows, all states, truecolor/256/16) with no overflow,
+  joints on the divider column, and no extended color codes in 16-color mode.
+  Not yet seen in a real terminal.
+- `README.md` redesigned: centered header with release/license/platform
+  badges, a contents bar, a feature table, collapsible install options and
+  troubleshooting, key tables, an `agents` key map and an "add your own tool"
+  recipe. It no longer hard-codes a version number. Every command, flag and
+  default in it was checked against `cli.sh`, `bootstrap.sh` and
+  `tools/agents/run.sh`. Docs only, no behavior change.
+- `toolbox update` refusal messages (dirty tree, diverged commits) now point at
+  `toolbox update --force`.
+- **The agents launcher no longer freezes while it scans.** The list appears as
+  soon as installed agents are detected. Disk usage and the node/npm versions
+  load in the background behind a spinner (`⠋ scanning installed agents…`),
+  sizes show `…` until they arrive, and keys keep working. Detection no longer
+  spawns npm (`npm ls -g`, `npm root -g` and `npm -v` each took ~3 s on
+  Windows); it derives the global `node_modules` from `npm_config_prefix`,
+  `~/.npmrc`, `%APPDATA%` or `node`'s location, and all sizes come from one
+  `du`. On Windows/Git Bash `agents --list` went from 22.7 s to about 2.9 s.
+  Refresh after `r`, install, uninstall and clear cache uses the same path.
+- `lib/tui.sh` gained the shared busy indicator (DESIGN.md §5): `spin_next`,
+  `bg_start`, `bg_poll`, `bg_busy`, `bg_stop`, `bg_cleanup`, and an `EV_TICK`
+  timed read that returns `EV=TICK`.
+
+- Version tags are strictly `vX.Y.Z` (three numeric components, no leading
+  zeros, no suffix). The old `v1.1` tag no longer counts as a release.
+- `bootstrap.sh` installs the newest version tag instead of the `main` branch,
+  and aborts when the repository has no version tag. `--ref` still selects an
+  explicit branch or tag.
+- `toolbox update` follows the newest version tag by default (or a given
+  `REF`); with no version tag on the remote it stops and says so.
+- `cli.sh install` now requires a release too: it refuses with a
+  `no release found` error when the checkout has no `vX.Y.Z` tag (a copied or
+  archive install proves it with the `.toolbox-release` marker bootstrap writes).
+- **Helpers the tools had copied now live once, in shared libraries.**
+  Screens are unchanged (frames byte-identical before and after for every
+  tool touched); a tool folder copied out on its own still runs `--list`
+  (and ssl's `--renew-due`, backup's `--run`), with less detail where a
+  library is missing.
+  - **SSH keys, dates, Windows commands.** The users and ssh tools share one
+    key-line parser, key type table, weak-key rule and batch fingerprinting
+    (`lib/sshkeys.sh`); ssl and users share the pure-bash date arithmetic
+    (`lib/dates.sh`); users and firewall share the Windows `net.exe` /
+    `netsh` wrappers and parsers (`lib/net.sh`). A lone copy of the users
+    folder lists without fingerprints and with raw expiry days.
+  - **Ending a process.** proc and ports share `lib/procs.sh`: the same
+    liveness check, TERM → 3 s → KILL escalation, system-pid rules and one
+    list of critical processes that need the pid typed back (ports now also
+    protects e.g. `explorer.exe`, `dbus-daemon`, `kernel_task`; proc
+    `com.docker.backend.exe`). The "still running" line lists the pids, and
+    on Windows proc no longer waits 3 s after a refused graceful close. The
+    long-value and meter/sparkline detail rows moved to `lib/tui.sh`
+    (`det_long`, `det_meter_row`, `det_spark_row`).
+  - **Docker wrappers and command watchdog.** `dk`/`dk_tty` live once in
+    `lib/docker.sh` (docker and db tools) and the command watchdog once in
+    `lib/util.sh` (db, and net's certificate check).
+  - **One cron evaluator.** The pure-bash cron expression evaluator, the
+    cron → Task Scheduler schedule mapping, the long-command launcher for
+    Task Scheduler and the Windows path conversion live once, in
+    `lib/sched.sh`, for the cron and backup tools. Backup schedules whose
+    day-of-month or weekday starts with `*/` (for example `0 0 */2 * 1`)
+    now get the same next-run times real cron uses.
+
+### Fixed
+
+- **users: long Windows group members.** A member longer than the 25-cell
+  column of `net` output (`NT AUTHORITY\Authenticated Users`) was split
+  into two names; `nt_win_cols` (`lib/net.sh`) now tells `net user`'s
+  columns from `net localgroup`'s one member per line. A lone copy of the
+  users folder no longer splits member names at spaces either.
+
+- **net: certificate days on the first check.** The first HTTPS check
+  after starting the tool reported 0 days left; it now shows the real
+  number.
+
+- **Typing in search no longer quits the TUI** (agents launcher and toolbox).
+  The search branch of `handle_ev` ended in a bare `return`, which handed on
+  `build_list`'s last test status (1), and the main loop read that as quit.
+  It now returns 0 explicitly, and `build_list` ends in `return 0`.
+- **Both screens now follow a window resize live.** The layout was always
+  computed from the window size, but a resize was never noticed: there was no
+  `SIGWINCH` trap, and a trapped signal does not interrupt bash's `read`
+  anyway. So the old frame stayed until the next key press, and with help or
+  settings open the size was never re-read. The UI now traps `SIGWINCH`, waits
+  for keys with short timed reads, and re-lays out within about 0.25 s (1 s on
+  macOS bash 3.2). It falls back to a once-a-second size check on terminals
+  that send no signal, and clears the screen once to remove reflowed text.
+  An idle screen still does not repaint. Verified headlessly by driving
+  `read_ev` with a real `SIGWINCH`, the no-signal poll, an unchanged size,
+  a key and EOF. Not yet tried by dragging a real window.
+
+- Agent cache sizes were double-counted on case-insensitive filesystems
+  (Windows, default macOS): `~/.<bin>/cache` and `~/.<bin>/Cache` are the same
+  directory and were measured and listed twice.
+- `install` / `uninstall` default to the `toolbox` shim already on `PATH`
+instead of re-guessing a directory, so `toolbox uninstall` also removes a
+command installed into a custom `--bin` folder.
+
+## [1.1] — 2026-11-28
+
+### Added
+
+- `install` / `uninstall`: put a `toolbox` command on `PATH` and remove it
+  again, without touching a file the toolbox did not write.
+- `update [TAG] [--check]`: fast-forward to the newest release from git,
+  with a dry-run mode that exits non-zero when an update exists.
+- `version` (also `-v`, `--version`).
+- The dispatcher resolves its own real path, so a symlinked `cli.sh` finds its
+  tools instead of reporting "No tools yet".
+
+### Changed
+
+- `README.md` is a user guide; development rules moved to `CONTRIBUTING.md`.
+
+## 1.0 — 2026-11-27
+
+First tagged release; there is no earlier tag to compare against.
+
+### Added
+
+- Dispatcher TUI: tool list with details pane, search, help and settings
+  overlays, mouse select/run, compact layout, and a tool table for scripts.
+- Shared TUI runtime (`lib/tui.sh`) with one palette, key map and terminal
+  lifecycle for every tool; `check-theme.sh` guards against copies.
+- The `agents` tool: catalog of CLI coding agents, install/open, uninstall,
+  clear cache, disk-usage column and sizes in the details pane.
+- macOS/Linux portability: bash 3.2 floor, LF checkout, executable entries.
+- Launching a tool from the TUI returns to the toolbox instead of replacing it.
+
+[Unreleased]: https://github.com/i-oms/cli/compare/v1.1...HEAD
+[1.1]: https://github.com/i-oms/cli/releases/tag/v1.1

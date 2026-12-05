@@ -1,0 +1,69 @@
+# Local UI preferences written by the launcher's settings screen
+settings.conf
+
+# ssl tool: private keys, CSRs and certificates it creates, and the user's
+# watch lists. Keys must never reach git.
+tools/ssl/certs/
+tools/ssl/hosts.conf
+tools/ssl/paths.conf
+
+# ssh tool: the user's saved tunnels (hosts and ports).
+tools/ssh/tunnels.conf
+
+# ports tool: the user's watched ports and hosts.
+tools/ports/watch.conf
+
+# hosts tool: backups of the hosts file and saved profiles (whole copies).
+tools/hosts/backups/
+tools/hosts/profiles/
+
+# disk tool: the user's excluded paths and extra cache entries.
+tools/disk/excludes.conf
+tools/disk/caches.local.conf
+
+# Release stamp: the vX.Y.Z tag this copy is on (+ its commit). Written by
+# install/update/version and bootstrap; the project version is read from it.
+.toolbox-release
+
+# Verification scratch space and rendered terminal frames
+.tui-test/
+*.bin
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Python bytecode (tools may be written in any language)
+__pycache__/
+*.pyc
+
+# OS clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+# firewall tool: your presets, rule backups and undo-timer state.
+tools/firewall/presets.conf
+tools/firewall/backups/
+tools/firewall/state/
+# net tool: watched checks, check state and options.
+tools/net/watch.conf
+tools/net/net.conf
+tools/net/state.conf
+# env tool: profile backups.
+tools/env/backups/
+# git tool (Repos): the folders it scans.
+tools/git/roots.conf
+# backup tool: job definitions and run state.
+tools/backup/jobs.conf
+tools/backup/state/
+# db tool: saved connections (never passwords).
+tools/db/connections.conf
+# services tool: SCM records saved before a Windows service is deleted.
+tools/services/backups/
