@@ -514,10 +514,19 @@ line with aligned descriptions; closes with `?` or `Esc`.
   refresh, and adds `D` dump and `U` restore (cron's `U` = restore too), `x`
   maintenance (vacuum / analyze / optimize), `K` cancel a query (twice: end
   the session — docker's `K` kill), `P` set a password, `A` a session-only
-  password, `T` test the servers, `1`–`5` sheets. `Enter` drills down
-  servers → databases → tables. Session rows: mint active, amber over 1 min
-  (or waiting on a lock / idle in a transaction), coral over 10 min, dim
-  idle.
+  password, `T` test the servers, `1`–`6` sheets, `S` the schema filter
+  (other tools' `S` is also a scope switch: sudo scan, user scope), `f` the
+  object-kind filter (disk's `f` folds) and `c` an exact row count in the
+  background (it cleans nothing here). `Enter` drills down servers →
+  databases (schemas are indented rows under the current database) → tables
+  → rows. Session rows: mint active, amber over 1 min (or waiting on a lock
+  / idle in a transaction), coral over 10 min, dim idle. Object rows: mint,
+  amber for an index never scanned, coral for an invalid one, dim disabled.
+  The row browser is a loop in the open terminal that ends on its own `q`,
+  so it sets `TERM_NOWAIT=1` and `term_close` skips the "Press Enter" step
+  once; its pages go through `page` with `PAGE_FLAGS=-RSFX` (wide rows
+  scroll sideways, a short page stays on screen). Both are in `lib/tui.sh`
+  for any tool with the same need.
 - **Marks (multi-select).** `Space` marks the selected row and moves down,
   `a` marks every shown row (or clears when all are marked), `Esc` on the
   bare list drops the marks. A marked row shows an accent `✔` in the cell

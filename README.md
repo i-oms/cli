@@ -945,28 +945,36 @@ passwords**: use `~/.pgpass`, `~/.my.cnf`, `REDISCLI_AUTH`, or `A`, which
 keeps a password in memory for the session only (it never reaches a command
 line or a file — MySQL gets a 0600 defaults file that is deleted at once).
 
-Five sheets: **servers** (engine, version, uptime, sessions used of max,
+Six sheets: **servers** (engine, version, uptime, sessions used of max,
 total size, replication role, the error when one is down or needs a
-password), **databases** (size, owner, encoding, tables; Redis keyspaces with
-key counts), **tables** (row estimate, data and index size, last
-vacuum/analyze and dead tuples for Postgres; Redis keys with type, TTL and
-memory), **sessions** (who runs what for how long, waiting on what — amber
+password), **databases** (size, owner, encoding, tables; for Postgres the
+current database's schemas as rows under it; Redis keyspaces with key
+counts), **tables** (tables and views: row estimate, data and index size, the
+table's indexes, last vacuum/analyze and dead tuples for Postgres; Redis keys
+with type, TTL and memory), **objects** (indexes with their columns, size and
+scan count — amber when Postgres has never used one, coral when invalid —,
+functions and procedures with arguments, return type and language,
+aggregates, triggers, sequences (Postgres and MariaDB) and MySQL events;
+index sizes also for MySQL/MariaDB InnoDB and SQLite), **sessions** (who runs what for how long, waiting on what — amber
 over a minute, coral over ten; refreshes itself every 5 s) and **users**
 (roles and rights, membership, lock state).
 
 | Key | Action |
 | --- | --- |
-| <kbd>Enter</kbd> | servers → databases → tables; view a key's value, a query, a user's grants |
-| <kbd>i</kbd> | new connection · create a database · new user (password asked twice, hidden; optional grant) |
-| <kbd>d</kbd> | remove a saved connection · drop a database / table / user — you type the name; system databases and built-in or in-use accounts are refused; a Postgres table other objects depend on can be dropped with `CASCADE` after a second yes · delete a Redis key · flush a keyspace |
+| <kbd>Enter</kbd> | servers → databases (or one schema) → tables → **rows**: a table's data a page at a time (`DB_ROWS`, default 100) with next / previous / first, a `WHERE` condition, an `ORDER BY`, one-field-per-line view and a count — it says when a page is the last one; an object's definition; a key's value, a query, a user's grants |
+| <kbd>S</kbd> | schema filter on tables and objects (Postgres): the next schema, then all again — or press <kbd>Enter</kbd> on a schema row under its database |
+| <kbd>f</kbd> | objects: show one kind — indexes, functions, procedures, aggregates, triggers, sequences, events — then all again |
+| <kbd>v</kbd> | server settings · database or schema info · table **structure** (columns, indexes, constraints, foreign keys, then the DDL) · an object's definition (`CREATE INDEX`, the function or procedure source, the trigger and its function, sequence settings) · key value · full query · grants |
+| <kbd>c</kbd> | exact row count of the selected table, in the background (the list shows the catalog's estimate) |
+| <kbd>i</kbd> | new connection · create a database or, for Postgres, a schema in the current one · new user (password asked twice, hidden; optional grant) |
+| <kbd>d</kbd> | remove a saved connection · drop a database / schema / table / index / function / procedure / trigger / sequence / event / user — you type the name; system databases, the `public` schema, primary keys and built-in or in-use accounts are refused; a Postgres table or schema other objects depend on can be dropped with `CASCADE` after a second yes · delete a Redis key · flush a keyspace |
 | <kbd>e</kbd> | open the engine's own shell (`psql`, `mysql`, `redis-cli`, `sqlite3`) on the selection |
-| <kbd>v</kbd> | server settings · database info · table DDL (`pg_dump -s`, `SHOW CREATE`) · key value · full query · grants |
-| <kbd>D</kbd> · <kbd>U</kbd> | dump a server, database or table (`pg_dump` custom or plain, `mysqldump`, Redis RDB, SQLite `.backup`) to `~/db-dumps` · restore a `.dump`/`.sql`/`.sql.gz` into a new database or (typed name) an existing one |
-| <kbd>x</kbd> | maintenance: Postgres analyze / vacuum / full vacuum / reindex, MySQL analyze / optimize / check, SQLite vacuum / analyze / integrity check |
+| <kbd>D</kbd> · <kbd>U</kbd> | dump a server, database, schema or table (`pg_dump` custom or plain, `mysqldump`, Redis RDB, SQLite `.backup`) to `~/db-dumps`, or only a table's rows as CSV (MySQL: tab-separated) · restore a `.dump`/`.sql`/`.sql.gz` into a new database or (typed name) an existing one |
+| <kbd>x</kbd> | maintenance: Postgres analyze / vacuum / full vacuum / reindex (on objects: rebuild one index, concurrently on 12+), MySQL analyze / optimize / check, SQLite vacuum / analyze / integrity check |
 | <kbd>K</kbd> | cancel the selected session's query; <kbd>K</kbd> again within 10 s ends the session (Redis: disconnect the client) |
 | <kbd>t</kbd> · <kbd>P</kbd> | lock / unlock a user · set a user's password |
 | <kbd>A</kbd> · <kbd>T</kbd> | password for this session · test the servers again |
-| <kbd>1</kbd>–<kbd>5</kbd> | jump to a sheet |
+| <kbd>1</kbd>–<kbd>6</kbd> | jump to a sheet |
 
 Every change is printed as the statement or command it runs (passwords as
 `***`) before it runs. Names you type for new databases and users must be

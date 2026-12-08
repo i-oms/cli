@@ -2026,10 +2026,55 @@ Env: `DB_CONF` (connections file), `DB_TMO` (per-query watchdog, default
 name glob, default `*`), `DB_NO_DOCKER=1`, `DB_AUTO` (sessions refresh,
 default 5 s).
 
-**Sheets** (`1`–`5`): servers, databases, tables, sessions, users. Sheets
-2–5 belong to the current server/database (`CURN`/`CURDB`, shown in the
-header): `Enter` on a server opens its databases, `Enter` on a database its
-tables. Each sheet keeps its selection (`SEL_MEM`).
+**Sheets** (`1`–`6`): servers, databases, tables, objects, sessions, users.
+Sheets 2–6 belong to the current server/database (`CURN`/`CURDB`, plus the
+schema filter `CURSCH`, all shown in the header): `Enter` on a server opens
+its databases, `Enter` on a database its tables, `Enter` on a table its rows.
+Each sheet keeps its selection (`SEL_MEM`). `DB_ROWS` (default 100) is the
+row browser's page size.
+
+**Schemas and objects.** Postgres schemas arrive as `N|` rows and are listed
+as indented rows under the current database on DATABASES; their list index
+is `SCH_BASE + n`, so every DATABASES action goes through `sel_db` (a
+database row, else a toast) or `sel_schema` (→ `NI`). `S` cycles `CURSCH` on
+TABLES / OBJECTS; `build_list` applies it, and `sch_reload` asks the server
+again only when a list hit its cap (`LIST_CAPPED`) or was read for another
+schema (`LOADED_SCH`, the scan's `M|sch|` row) — the queries then carry the
+filter, so the 500-row caps apply inside that schema. OBJECTS rows are
+`O|kind|schema|name|table|size|info|info2|flags|id` (kinds `i f p a t s e`,
+field meanings in the comment above `scan_job`); `f` cycles `OKIND` over the
+kinds present. Postgres leaves out functions an extension owns; the routine
+kind is read as `to_jsonb(p)->>'prokind'` with `proisagg` as the fallback,
+because naming a column the server lacks is an error (`prokind` is 11+);
+sequences come from `pg_sequences` (10+). MariaDB sequences are
+`information_schema.TABLES` rows of type `SEQUENCE` (kept out of TABLES).
+Index sizes that the index query cannot give arrive as `I|schema|table|
+index|bytes` rows after the `O` rows — MySQL/MariaDB from
+`mysql.innodb_index_stats` (an account without `SELECT` on `mysql.*` only
+loses the sizes: `db_emit` drops that one error), SQLite from `dbstat` —
+and `scan_apply` matches them with a cursor, since both lists share an
+order. Functions, procedures and aggregates are
+dropped by oid (`DO … EXECUTE 'DROP FUNCTION ' || <oid>::regprocedure`), so
+no argument list is pasted into SQL; the shown command is the readable form.
+MySQL has no schema level (a schema is a database) and SQLite's automatic
+`sqlite_autoindex_*` are skipped.
+
+**Rows.** `do_data` is a loop in the open terminal: `SELECT * … LIMIT
+DB_ROWS OFFSET n` through `db_rows_out` (psql aligned / `-x`, mysql
+`--table` = client mode `t` / `\G`, sqlite `-column` / `.mode line`), with
+the user's own `WHERE` / `ORDER BY` text (one statement: a `;` is refused).
+Each page query is followed by a marker row `__PAGE__ n` (the page's
+row count, from `SELECT 1 … LIMIT … OFFSET …` without the `ORDER BY`);
+`db_page_filter` removes it from the output and the loop uses it to
+announce the last page and to refuse "next" there. No marker means the
+statement failed or the answer was cut short.
+It ends on `q`, so it sets `TERM_NOWAIT=1` (lib: `term_close` skips its
+Enter step once) and pages with `PAGE_FLAGS=-RSFX`. `c` on TABLES is its own
+background job (`JOB=count`, `db_count_job`), not `quick`, because the
+answer is the toast. CSV export (`D` on a table) is `COPY … TO STDOUT`
+(postgres), `mysql -B` (tab-separated, `.tsv`) or sqlite `.mode csv`;
+mysql prints no header for an empty table, so `db_tsv_head` writes the
+column names then.
 
 **Connections.** `connections.conf` (git-ignored), `name | engine | host |
 port | user | database | options`; engine `postgres|mysql|mariadb|redis|
@@ -2061,7 +2106,9 @@ every server probed in parallel (version, uptime, sessions/max, size, role,
 current db/user; errors classified `auth|down|noclient|denied|error`), then
 the current server's details. `det` re-reads only the details (after
 `Enter`, actions), `sess` only the sessions (the idle tick on SESSIONS every
-`DB_AUTO` s). Catalog queries are fixed (`SQL_PG_*`, `SQL_MY_*`); tables are
+`DB_AUTO` s). Catalog queries are fixed (`SQL_PG_*`, `SQL_MY_*`,
+`db_sql_pg_obj`, `db_sql_my_tbl`: one client run reads schemas, tables and
+objects); tables and each object kind are
 capped at 500, Redis keys at the first 300 of `--scan` (type, TTL and
 `MEMORY USAGE` in one pipeline). Render reads arrays only.
 
@@ -2086,7 +2133,15 @@ success; a restore into an existing database needs its typed name.
 Verified (2026-12-03, Windows 11 Git Bash + Docker Desktop, containers
 postgres 18, mariadb 11.8, mysql 8.4, redis 7.4, and a Debian 12 client
 container with psql 15, mariadb 10.11, redis-cli 7.0, sqlite3 3.40): see
-`tools/db/PLAN.md` "Latest results". Not verified: macOS, a real TTY,
+`tools/db/PLAN.md` "Latest results". Schemas, objects, rows and structure
+(2026-12-08, throwaway postgres 16, mariadb 11.8, mysql 8.4, redis 7.4
+through `docker exec`, sqlite 3.53 in Alpine): scan rows of every kind,
+definitions, structure, row browser, CSV/TSV, exact count, schema
+create/drop (CASCADE only after a yes), object drops, primary-key refusal,
+concurrent reindex, schema dump; 14,436 frames, 0 failures; then postgres
+10.23 (routines without `prokind`), MariaDB sequences, InnoDB and SQLite
+index sizes, the last-page marker on every engine and the header-only TSV,
+8,064 more frames — details in the same file. Not verified: macOS, a real TTY,
 `pg_dump` against a newer server from an older local client (pg_dump
 refuses; use the container path), remote TLS servers.
 

@@ -31,7 +31,11 @@ and mintty (Git Bash), a Linux host with local `psql`/`mysql`, and macOS with
 `/bin/bash` 3.2. Check mouse and tab clicks, `e` into `psql`/`mariadb`/
 `redis-cli` through `docker exec -it` (mintty → winpty) and back, `v` in
 `less`, `A` hidden password entry, the SESSIONS sheet refreshing on its own,
-`K` then `K` again within 10 s, and resize between full and compact.
+`K` then `K` again within 10 s, and resize between full and compact. Since
+2026-12-08 also: `Enter` on a table (the row browser in `less -RSFX`: a wide
+table scrolling sideways, a short page staying on screen, `q` returning to
+the TUI without a second Enter), `S` / `f` on TABLES and OBJECTS, and `c`
+with the spinner.
 
 ---
 
@@ -67,6 +71,29 @@ and mintty (Git Bash), a Linux host with local `psql`/`mysql`, and macOS with
   only after an explicit yes (default no).
 - `C` duplicate / `n` rename were left out on purpose: renaming databases
   is engine-specific and rarely safe; the plan did not ask for them.
+
+## Decisions (2026-12-08: schemas, objects, rows)
+
+- **OBJECTS is sheet 04** (sessions 05, users 06): one list for indexes,
+  functions, procedures, aggregates, triggers, sequences and events, with
+  `f` as the kind filter, instead of a sheet per kind (the tab row has no
+  room at 64 columns).
+- **Schemas are rows, not a sheet.** Postgres schemas sit indented under the
+  current database (list index `SCH_BASE + n`); `sel_db` / `sel_schema`
+  keep database actions and schema actions apart. `S` cycles the filter.
+- **Filter locally, ask the server only when needed.** `build_list` applies
+  `CURSCH`; `sch_reload` rescans only when a list was capped or was read for
+  another schema. A filter on a schema that is gone is dropped, and lists
+  read for it are read again (`job_collect`).
+- **Enter on a table browses rows**; the old Enter (DDL) is `v`, which now
+  shows structure first. `WHERE` / `ORDER BY` are the user's own SQL on
+  their own database (as in `e`), limited to one statement (no `;`).
+- **Postgres routines are dropped by oid** through `regprocedure`; index
+  drops refuse primary keys and leave constraint-backed unique indexes to
+  the server's own error.
+- **Two lib additions** (`lib/tui.sh`): `TERM_NOWAIT` (skip `term_close`'s
+  Enter step once) and `PAGE_FLAGS` (less flags for one `page` call). No
+  rendering code changed.
 
 ## How to verify (repeatable)
 
@@ -122,7 +149,68 @@ cancel, plain dump, redis keyspace, RDB dump through the raw pipe,
 a fast one) + 3/3 `dk_tty`/`dk` checks with a fake docker/winpty;
 `--help` 16 lines; `--list` rc 0 here and from a lone copy.
 
+**Schemas, objects, rows (2026-12-08, Windows 11 Git Bash bash 5.3, Docker
+Desktop; throwaway `cli-db-*` containers with `--network none`: postgres
+16.16, mariadb 11.8, mysql 8.4, redis 7.4; sqlite 3.53 + bash 5 in an
+`alpine:3` container with the repo mounted read-only).** Harness: source
+`run.sh`, stub `init_term`/`restore_term`/`render`/`page`, `bg_start`
+returning 1 for synchronous scans, answers fed with `< <(printf …)`; a
+second harness keeps the real `bg_start` and loops `job_collect`.
+- Scan (all pass): postgres N rows (3 schemas incl. a quoted `"Odd Name"`),
+  T rows with a view, O rows — 5 indexes (partial, unique, primary), 2
+  functions, 1 procedure, 1 aggregate, 1 trigger, 3 sequences; mysql and
+  mariadb — 4 indexes, function, procedure with IN/OUT, trigger, event;
+  sqlite — index and trigger.
+- Views: structure (`\d+` + `pg_dump -s`; `SHOW FULL COLUMNS` / `SHOW
+  INDEX` / foreign keys / `SHOW CREATE`; sqlite pragmas + DDL), definitions
+  of every kind on each engine, schema info, rows plain and expanded with
+  NULLs and a `|` in a value, CSV / TSV, exact count.
+- Actions on postgres: `S` and `f` cycles, Enter on a schema row, schema
+  create (bad name refused), `public` refused, drop empty schema, drop of a
+  schema in use refused without the CASCADE yes, drops of function /
+  trigger / index / sequence / aggregate / procedure, primary key refused,
+  wrong typed name cancels, constraint-backed index left to the server's
+  error, `REINDEX INDEX CONCURRENTLY`, `x` on a function refused, schema
+  dump (`pg_dump -n`, 14 `sales.` lines, none of `public`), table CSV.
+  MySQL + MariaDB: drops of function / procedure / trigger / event, an index
+  a foreign key needs refused by the server, PRIMARY refused, `S` toast,
+  TSV. SQLite: drop index, CSV. Key dispatch `1`–`6`, `S`, `f`, `c`, `K`,
+  `t` on the right sheets only. Real background jobs: full + det scan,
+  exact count (1200, list updated), stale schema filter dropped and reread.
+- Frames: 14,436 (postgres truecolor / 256 / 16, mysql, redis; widths
+  40–200 × heights 8/16/24/40 × 6 sheets × plain / schema filter / kind
+  filter × every selection, help, settings, search, no results, toast):
+  0 layout failures. `--help` 16 lines; `--list` rc 0 here and from a lone
+  copy; `check-theme` and both portability greps clean.
+
+**Gaps closed the same day** (throwaway postgres 16.16 and 10.23, mariadb
+11.8, mysql 8.4; sqlite 3.53 in Alpine): postgres 10 lists index /
+aggregate / functions / trigger / sequence with no error and shows a
+function's source (16 unchanged, procedure included); MariaDB sequence
+listed (not among the tables), definition shown, dropped; index sizes on
+MariaDB, MySQL and SQLite; a MySQL account without `mysql.*` still gets
+tables and indexes, minus sizes; empty MySQL/MariaDB table → `id<TAB>label`
+header-only `.tsv`; row browser on all four engines — "last page" on a
+short page, "no rows after N" after an exactly full one, next refused
+there, expanded view keeps the count, an empty table and an empty filter
+say so, a failing `WHERE` shows the server's error. Frames: 8,064 more
+(postgres, mariadb truecolor + 16), 0 failures.
+
 ## Known limitations
+
+- Not verified for the 2026-12-08 work: a real TTY (the row browser in
+  `less`, `TERM_NOWAIT`), macOS / bash 3.2 (read only), Postgres 9.x
+  (sequences need `pg_sequences`, 10+: OBJECTS then shows that one error
+  and lists the rest).
+- OBJECTS is capped at 500 rows per kind (indexes: largest first; 1000 on
+  MySQL); with a schema filter the cap applies inside that schema.
+- Index sizes: InnoDB only on MySQL/MariaDB and only with `SELECT` on
+  `mysql.innodb_index_stats`; SQLite needs `dbstat` compiled in. Without
+  them the list shows the index kind. "Never used" is a Postgres flag and
+  only as old as its statistics. MariaDB sequences show no last value in
+  the list (`v` does).
+- The row browser runs the page's count as a second statement (at most one
+  page of rows, without the sort).
 
 - Not verified: macOS (BSD userland, bash 3.2 read only), a real TTY (mouse,
   `less`, `docker exec -it`, hidden password entry), remote TLS servers,

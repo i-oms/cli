@@ -1889,9 +1889,17 @@ term_open() { # title
 	trap ':' INT
 }
 
+# TERM_NOWAIT=1 (set by the tool just before) skips the Enter step once: for a
+# screen the user has already left with a key of its own (the db tool's row
+# browser ends on "q"), where a second prompt would only be in the way.
+TERM_NOWAIT=0
 term_close() { # [toast] [color]
-	printf '\n  %sPress Enter to return to %s…%s' "$DI" "$TUI_NAME" "$R"
-	read -r _ || true
+	if ((TERM_NOWAIT)); then
+		TERM_NOWAIT=0
+	else
+		printf '\n  %sPress Enter to return to %s…%s' "$DI" "$TUI_NAME" "$R"
+		read -r _ || true
+	fi
 	trap on_signal INT
 	init_term
 	toast "${1:-}" "${2:-$MU}"
@@ -1925,8 +1933,10 @@ ask() { # var prompt [default] : one line from the user, default when empty
 }
 
 page() { # cmd... : long output through less when it exists
+	# PAGE_FLAGS replaces the default -R for one call, e.g. -RSFX for tables:
+	# long lines scroll sideways and a short answer stays on the screen.
 	if command -v less >/dev/null 2>&1; then
-		"$@" 2>&1 | less -R
+		"$@" 2>&1 | less "${PAGE_FLAGS:--R}"
 	else
 		"$@" 2>&1
 	fi

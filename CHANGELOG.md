@@ -9,6 +9,28 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`db`: schemas, objects, table rows and structure.** A sixth sheet,
+  **objects**, lists indexes (columns, size, scans; amber when Postgres has
+  never used one, coral when invalid), functions, procedures, aggregates,
+  triggers, sequences and MySQL events; `f` shows one kind at a time,
+  `Enter`/`v` shows the definition (`CREATE INDEX`, the routine's source,
+  the trigger with its function), `d` drops one (typed name; primary keys
+  refused) and `x` rebuilds a Postgres index, concurrently on 12+. Postgres
+  **schemas** appear as rows under the current database (`Enter` opens that
+  schema's tables, `v` what it holds, `D` dumps it, `i` creates one, `d`
+  drops it — `public` refused, `CASCADE` only after a second yes) and `S`
+  cycles a schema filter on tables and objects. `Enter` on a table now
+  **browses its rows** a page at a time (next / previous / first, a `WHERE`
+  condition, an `ORDER BY`, one field per line, count; `DB_ROWS` sets the
+  page size), `v` shows its **structure** (columns, indexes, constraints,
+  foreign keys) before the DDL, `c` counts its rows exactly in the
+  background, and `D` can export just its rows as CSV (MySQL:
+  tab-separated; an empty table gives a header-only file). The browser
+  says when a page is the last one. MariaDB sequences are listed, index
+  sizes are shown for MySQL/MariaDB (InnoDB) and SQLite too, and routines
+  are read on Postgres 10 and older. Postgres views are listed with the
+  tables. Sessions and users moved to sheets 5 and 6.
+
 - **New tool: `db`, a database manager** (`toolbox db`) for Postgres,
   MySQL/MariaDB, Redis and SQLite. Database containers are found in
   `docker ps` and used through `docker exec` (no client install, their own
