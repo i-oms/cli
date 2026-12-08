@@ -387,6 +387,24 @@ Notable user-facing changes. Format follows
   Not verified: a real TTY (resize back-off, the hand-off round trip) and
   macOS `/bin/bash` 3.2 (reviewed by reading: `$(<f)` simply forks there).
 
+- **Follow-ups to the faster start-up (2026-12-08).** `--help` of every tool
+  reads its header with a bash loop instead of `sed | sed` (output
+  byte-identical for all 18 tools; a tool's `--help` 2.7 s → 0.45 s on the
+  slow Windows host). The `users` Windows scan is one PowerShell run
+  (`Get-LocalUser`, `Get-LocalGroup`, `Get-LocalGroupMember`) instead of
+  about 25 `net` launches: `users --list` 52 s → 6 s, the listing identical;
+  `net` remains the fallback (no PowerShell, a group PowerShell cannot
+  read, `USERS_WIN_SCAN=net`) and a never-set password now reads `Never`
+  (`net` printed the current time). The fork-free folder lookup no longer
+  leaves a starting directory it could not return to (deleted or closed):
+  tools then use the path as written, `cli.sh` and the disk tool resolve it
+  in a subshell. The scripts are recorded executable (`100755`) in git —
+  they were `100644`, so `./cli.sh` failed with "permission denied" on a
+  macOS/Linux clone. Not verified: the deleted-directory path after the
+  guard (read only), the PowerShell scan on a domain-joined or non-English
+  Windows, the `net` fallback for a single unreadable group (no such group
+  here), macOS and a real TTY.
+
 - **`services` now manages SysV init and Windows services fully.** SysV
   (`/etc/init.d`, or `SERVICES_INITD`) is no longer read-only: start, stop,
   restart, reload, boot on/off, edit the init script, follow logs, view,

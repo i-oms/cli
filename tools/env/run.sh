@@ -31,9 +31,13 @@ SELF="${BASH_SOURCE[0]}"
 SCRIPT_DIR=${BASH_SOURCE[0]%/*}
 [[ $SCRIPT_DIR == "${BASH_SOURCE[0]}" ]] && SCRIPT_DIR=.
 [[ -n $SCRIPT_DIR ]] || SCRIPT_DIR=/
-if CDPATH='' cd -- "$SCRIPT_DIR" 2>/dev/null; then
+# Only when the way back exists: from a deleted or closed starting folder the
+# shell could not return, so the path is then used as written.
+if [[ -d $PWD && -x $PWD ]] && CDPATH='' cd -- "$SCRIPT_DIR" 2>/dev/null; then
 	SCRIPT_DIR=$PWD
 	CDPATH='' cd -- "$OLDPWD" 2>/dev/null
+elif [[ $SCRIPT_DIR != /* ]]; then
+	SCRIPT_DIR=$PWD/$SCRIPT_DIR
 fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 CATALOG_FILE=${ENV_CATALOG:-"${SCRIPT_DIR}/runtimes.conf"}
@@ -3110,8 +3114,15 @@ EOF
 	return 0
 }
 
-usage() {
-	sed -n '5,20p' "$SELF" | sed 's/^# \{0,1\}//'
+usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
+	local l n=0
+	while IFS= read -r l; do
+		n=$((n + 1))
+		((n < 5)) && continue
+		((n > 20)) && break
+		[[ $l == \#* ]] && l=${l#\#} l=${l# }
+		printf '%s\n' "$l"
+	done <"$SELF"
 }
 
 load_catalog

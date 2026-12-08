@@ -47,6 +47,10 @@ words, guards, writes) is AGENTS.md §5r.
   clears both.
 - Sudoers drop-ins are checked with `visudo -cf` before install (0440
   root), then the whole config with `visudo -c`; a failure removes the file.
+- Windows scan (2026-12-08): one PowerShell run instead of ~25 `net`
+  launches (52 s → 6 s for `--list` on a host where a process start costs
+  ~0.65 s); `net` stays the fallback and the way every change is made.
+  `USERS_WIN_SCAN=net` forces the fallback (tests with a stub `net`).
 - `USERS_BACKEND` (linux|macos|windows) and `USERS_AUTHLOG` override
   detection for tests. Tool-local helpers use the `us_` prefix; key lines,
   dates and `net.exe` come from `lib/` (see below).

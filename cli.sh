@@ -42,6 +42,9 @@ self_dir() { # path -> SELF_DIR; 1 when its folder cannot be entered
 	d=${p%/*}
 	[[ $d == "$p" ]] && d=.
 	[[ -n $d ]] || d=/
+	# No way back into a deleted or closed starting folder: let the caller's
+	# subshell fallback resolve it instead of leaving that folder for good.
+	[[ -d $here && -x $here ]] || return 1
 	CDPATH='' cd -P -- "$d" 2>/dev/null || return 1
 	SELF_DIR=$PWD
 	CDPATH='' cd -- "$here" 2>/dev/null

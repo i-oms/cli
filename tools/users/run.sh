@@ -31,9 +31,13 @@ SELF="${BASH_SOURCE[0]}"
 SCRIPT_DIR=${BASH_SOURCE[0]%/*}
 [[ $SCRIPT_DIR == "${BASH_SOURCE[0]}" ]] && SCRIPT_DIR=.
 [[ -n $SCRIPT_DIR ]] || SCRIPT_DIR=/
-if CDPATH='' cd -- "$SCRIPT_DIR" 2>/dev/null; then
+# Only when the way back exists: from a deleted or closed starting folder the
+# shell could not return, so the path is then used as written.
+if [[ -d $PWD && -x $PWD ]] && CDPATH='' cd -- "$SCRIPT_DIR" 2>/dev/null; then
 	SCRIPT_DIR=$PWD
 	CDPATH='' cd -- "$OLDPWD" 2>/dev/null
+elif [[ $SCRIPT_DIR != /* ]]; then
+	SCRIPT_DIR=$PWD/$SCRIPT_DIR
 fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 
@@ -594,42 +598,101 @@ us_mac_groups() { # dscacheutil -> group-format lines
 		printf '\n')
 }
 
-# Windows: net user / net localgroup (English output; see the limitations).
+# One PowerShell process answers the whole Windows scan. Starting a process
+# is the slow part on Windows (from 0.05 s to over half a second each, with
+# an antivirus watching), and the `net` way needs one `net user NAME` /
+# `net localgroup NAME` per account and per group — two processes each,
+# since net.exe starts net1.exe. Lines: U|name|active|full name|password
+# set|password expires|last logon|account expires, G|group|a,b,c, X|group
+# (members not readable this way: asked through net), E|what on a failure,
+# Z|ok last. Dates are written like net's (short date + long time), "Never"
+# when unset. `-Command -` reads one statement per line.
+IFS= read -r -d '' US_PS <<'EOF' || :
+$ErrorActionPreference = 'Stop'
+function D($x) { if ($x) { $x.ToString('d') + ' ' + $x.ToString('T') } else { 'Never' } }
+try { Get-LocalUser | Sort-Object Name | ForEach-Object { 'U|' + $_.Name + '|' + $(if ($_.Enabled) { 'Yes' } else { 'No' }) + '|' + ('' + $_.FullName).Replace('|', '!') + '|' + (D $_.PasswordLastSet) + '|' + (D $_.PasswordExpires) + '|' + (D $_.LastLogon) + '|' + (D $_.AccountExpires) } } catch { 'E|users' }
+$pc = $env:COMPUTERNAME + '\'
+try { $gs = @(Get-LocalGroup | Sort-Object Name) } catch { $gs = @(); 'E|groups' }
+foreach ($x in $gs) { $g = $x.Name; try { $m = @(Get-LocalGroupMember -Name $g | ForEach-Object { $n = '' + $_.Name; if ($n.StartsWith($pc, [StringComparison]::OrdinalIgnoreCase)) { $n.Substring($pc.Length) } else { $n } }); 'G|' + $g + '|' + ($m -join ',') } catch { 'X|' + $g } }
+'Z|ok'
+EOF
+
+us_win_ps() { # dir -> dir/ps; 0 when PowerShell answered completely
+	[[ ${USERS_WIN_SCAN:-} != net ]] || return 1 # USERS_WIN_SCAN=net: tests with a stub `net`
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) ;; *) return 1 ;; esac
+	command -v powershell.exe >/dev/null 2>&1 || return 1
+	printf '%s' "$US_PS" >"$1/q" || return 1
+	powershell.exe -NoProfile -NonInteractive -Command - <"$1/q" >"$1/ps" 2>/dev/null
+	local l end=""
+	while IFS= read -r l; do
+		l=${l%$'\r'}
+		[[ $l == E\|* ]] && return 1
+		[[ -n $l ]] && end=$l
+	done <"$1/ps"
+	[[ $end == "Z|ok" ]]
+}
+
+# Windows: PowerShell's LocalAccounts cmdlets, else net user / net localgroup
+# (English output; see the limitations).
 us_scan_win() {
-	local me=${USERNAME:-${USER:-?}} adm=0 d n i t names=() groups=() line
+	local me=${USERNAME:-${USER:-?}} adm=0 d n i t names=() groups=() gmem=() gok=() line
 	if declare -F nt_is_admin >/dev/null && nt_is_admin; then adm=1; fi
 	printf 'O|windows|net|%s|%s|1|0|0|0|1|windows|1000|0|Administrators|%s\n' "$me" "$me" "$adm"
 	d=$(mktemp -d "${TMPDIR:-/tmp}/us-win.XXXXXX" 2>/dev/null) || return 0
-	while IFS= read -r n; do names+=("$n"); done < <(nt_net user 2>/dev/null | nt_win_cols)
-	while IFS= read -r line; do
-		line=${line%$'\r'}
-		[[ $line == \** ]] && groups+=("${line#\*}")
-	done < <(nt_net localgroup 2>/dev/null)
-	# One net call per user and per group, in parallel (each costs ~1 s here).
-	for ((i = 0; i < ${#names[@]}; i++)); do nt_net user "${names[$i]}" >"$d/u.$i" 2>/dev/null & done
-	for ((i = 0; i < ${#groups[@]}; i++)); do nt_net localgroup "${groups[$i]}" >"$d/g.$i" 2>/dev/null & done
-	wait
 	local txt act full cmt pls pexp last aexp grp nm g
-	for ((i = 0; i < ${#names[@]}; i++)); do
-		txt=""
-		[[ -r $d/u.$i ]] && txt=$(<"$d/u.$i")
-		nm=${names[$i]}
-		nt_win_val "Account active" "$txt" && act=$WV || act="?"
-		nt_win_val "Full Name" "$txt" && full=$WV || full=""
-		nt_win_val "Password last set" "$txt" && pls=$WV || pls=""
-		nt_win_val "Password expires" "$txt" && pexp=$WV || pexp=""
-		nt_win_val "Last logon" "$txt" && last=$WV || last=""
-		nt_win_val "Account expires" "$txt" && aexp=$WV || aexp=""
-		us_clean full "$full"
-		printf 'U|%s|-|-|%s|%s|-|1|win|||||%s\n' "$nm" "$full" "C:/Users/$nm" \
-			"active=$act;pwset=$pls;pwexp=$pexp;last=$last;exp=$aexp"
-	done
+	if us_win_ps "$d"; then
+		while IFS= read -r line; do
+			line=${line%$'\r'}
+			IFS='|' read -r t nm act full pls pexp last aexp <<<"$line"
+			case $t in
+			U)
+				us_clean full "$full"
+				printf 'U|%s|-|-|%s|%s|-|1|win|||||%s\n' "$nm" "$full" "C:/Users/$nm" \
+					"active=$act;pwset=$pls;pwexp=$pexp;last=$last;exp=$aexp"
+				;;
+			G) groups+=("$nm") gmem+=("$act") gok+=(1) ;;
+			X) # members through net, in parallel with the other such groups
+				nt_net localgroup "$nm" >"$d/g.${#groups[@]}" 2>/dev/null &
+				groups+=("$nm") gmem+=("") gok+=(0)
+				;;
+			esac
+		done <"$d/ps"
+		wait
+	else
+		while IFS= read -r n; do names+=("$n"); done < <(nt_net user 2>/dev/null | nt_win_cols)
+		while IFS= read -r line; do
+			line=${line%$'\r'}
+			[[ $line == \** ]] && groups+=("${line#\*}")
+		done < <(nt_net localgroup 2>/dev/null)
+		# One net call per user and per group, in parallel.
+		for ((i = 0; i < ${#names[@]}; i++)); do nt_net user "${names[$i]}" >"$d/u.$i" 2>/dev/null & done
+		for ((i = 0; i < ${#groups[@]}; i++)); do nt_net localgroup "${groups[$i]}" >"$d/g.$i" 2>/dev/null & done
+		wait
+		for ((i = 0; i < ${#names[@]}; i++)); do
+			txt=""
+			[[ -r $d/u.$i ]] && txt=$(<"$d/u.$i")
+			nm=${names[$i]}
+			nt_win_val "Account active" "$txt" && act=$WV || act="?"
+			nt_win_val "Full Name" "$txt" && full=$WV || full=""
+			nt_win_val "Password last set" "$txt" && pls=$WV || pls=""
+			nt_win_val "Password expires" "$txt" && pexp=$WV || pexp=""
+			nt_win_val "Last logon" "$txt" && last=$WV || last=""
+			nt_win_val "Account expires" "$txt" && aexp=$WV || aexp=""
+			us_clean full "$full"
+			printf 'U|%s|-|-|%s|%s|-|1|win|||||%s\n' "$nm" "$full" "C:/Users/$nm" \
+				"active=$act;pwset=$pls;pwexp=$pexp;last=$last;exp=$aexp"
+		done
+	fi
 	for ((i = 0; i < ${#groups[@]}; i++)); do
 		g=${groups[$i]}
-		# no pipeline: two forks per group cost seconds on Windows
-		nt_win_cols <"$d/g.$i" >"$d/gc.$i"
-		n=""
-		while IFS= read -r t; do n+="${n:+,}$t"; done <"$d/gc.$i"
+		if [[ ${gok[$i]:-0} == 1 ]]; then
+			n=${gmem[$i]}
+		else
+			# no pipeline: two forks per group cost seconds on Windows
+			nt_win_cols <"$d/g.$i" >"$d/gc.$i"
+			n=""
+			while IFS= read -r t; do n+="${n:+,}$t"; done <"$d/gc.$i"
+		fi
 		printf 'G|%s|-|%s\n' "$g" "$n"
 		if [[ $g == Administrators ]]; then
 			local IFS=,
@@ -3098,8 +3161,15 @@ EOF
 	return 0
 }
 
-usage() {
-	sed -n '5,20p' "$SELF" | sed 's/^# \{0,1\}//'
+usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
+	local l n=0
+	while IFS= read -r l; do
+		n=$((n + 1))
+		((n < 5)) && continue
+		((n > 20)) && break
+		[[ $l == \#* ]] && l=${l#\#} l=${l# }
+		printf '%s\n' "$l"
+	done <"$SELF"
 }
 
 # --- Main -------------------------------------------------------------------
