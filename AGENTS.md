@@ -2458,6 +2458,18 @@ Do not "fix" it by clipping the line afterwards.
   spinner (DESIGN.md §5). Forks are expensive on Windows (~250 ms each here),
   so draw the frame first and fork after (`start_scan` renders before
   `bg_start`), and batch work into one fork (one `du` for all dirs).
+- **Count forks on every path that runs per start, per job or per item.**
+  A busy Windows host was measured at ~1.2 s per fork (and a `$(func)`
+  subshell is a fork too), so: write results into variables (`printf -v`,
+  a global like `CW`/`SELF_DIR`/`CF_*`) instead of `$(func)`; use `${p##*/}`
+  and `${p%/*}` for basename/dirname, `$(<file)` for a file (no fork on bash
+  5.2+), `${EPOCHSECONDS:-$(date +%s)}` for the clock, and redirect a
+  function's output to a file rather than piping it into `tr`/`sed`. Find
+  the script's folder with `cd` in the running shell (`SCRIPT_DIR`, cli.sh
+  `self_dir`), never `$(cd "$(dirname …)" && pwd)`. `bg_start` jobs end with
+  a `.ok` marker, not an `mv`; `bg_poll` then sets `BG_OUT` to the finished
+  `.part` file, so read `$BG_OUT` only after a successful poll and
+  `$BG_OUT.part` only while the job runs.
 - **`cache` and `Cache` are the same directory on Windows and default macOS.**
   Compare paths with `[[ $a -ef $b ]]`, not by spelling, or a dir is measured
   and listed twice (this used to overstate Claude Code and Codex by ~1.4M

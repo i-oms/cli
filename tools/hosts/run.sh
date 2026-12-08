@@ -26,7 +26,15 @@
 }
 
 SELF="${BASH_SOURCE[0]}"
-SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+# This script's folder without forking (a `$(cd "$(dirname …)" && pwd)` costs
+# two forks on every start, about a second each on a busy Windows host).
+SCRIPT_DIR=${BASH_SOURCE[0]%/*}
+[[ $SCRIPT_DIR == "${BASH_SOURCE[0]}" ]] && SCRIPT_DIR=.
+[[ -n $SCRIPT_DIR ]] || SCRIPT_DIR=/
+if CDPATH='' cd -- "$SCRIPT_DIR" 2>/dev/null; then
+	SCRIPT_DIR=$PWD
+	CDPATH='' cd -- "$OLDPWD" 2>/dev/null
+fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 BACKUP_DIR=${HOSTS_BACKUPS:-"${SCRIPT_DIR}/backups"}
 PROFILE_DIR=${HOSTS_PROFILES:-"${SCRIPT_DIR}/profiles"}
@@ -128,7 +136,13 @@ hosts_default() { # -> HF, the hosts file of this system (HOSTS_FILE overrides)
 		drv=${d%%:*}
 		rest=${d#*:}
 		rest=${rest//\\//}
-		drv=$(printf '%s' "$drv" | tr 'A-Z' 'a-z')
+		# lower-case the drive letter without a `tr` pipeline (no case
+		# conversion expansion on bash 3.2)
+		local up=ABCDEFGHIJKLMNOPQRSTUVWXYZ lo=abcdefghijklmnopqrstuvwxyz pre
+		if [[ ${#drv} == 1 && $up == *"$drv"* ]]; then
+			pre=${up%%"$drv"*}
+			drv=${lo:${#pre}:1}
+		fi
 		HF="/$drv$rest/System32/drivers/etc/hosts"
 	else
 		HF=/etc/hosts
@@ -498,7 +512,7 @@ scan_job() {
 		[[ -w ${dir:-/} ]] && w=1
 	fi
 	printf 'F|%s|%s|%s|%s|%s|%s|%s\n' "$HF" "$st" "$bytes" "$w" "$adm" "$sys" "$ck"
-	printf 'N|%s\n' "$(date +%s 2>/dev/null)"
+	printf 'N|%s\n' "${EPOCHSECONDS:-$(date +%s 2>/dev/null)}"
 	if declare -F nt_flush_plan >/dev/null; then
 		nt_flush_plan
 		printf 'D|%s|%s\n' "$NT_FL_LABEL" "$NT_FL_ROOT"
@@ -2353,7 +2367,7 @@ do_profile_save() { # p
 		term_close "could not copy the hosts file" "$RE"
 		return
 	}
-	at=$(date +%s)
+	at=${EPOCHSECONDS:-$(date +%s)}
 	when=$(date '+%Y-%m-%d %H:%M')
 	idx="$PROFILE_DIR/index.conf"
 	tmp="$idx.tmp"
@@ -2641,7 +2655,6 @@ main() {
 	load_settings
 	detect_colors
 	make_blanks
-	refresh_size
 	detect_os
 	pick_sudo
 	hosts_default

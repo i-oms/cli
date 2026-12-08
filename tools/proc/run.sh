@@ -26,7 +26,15 @@
 }
 
 SELF="${BASH_SOURCE[0]}"
-SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+# This script's folder without forking (a `$(cd "$(dirname …)" && pwd)` costs
+# two forks on every start, about a second each on a busy Windows host).
+SCRIPT_DIR=${BASH_SOURCE[0]%/*}
+[[ $SCRIPT_DIR == "${BASH_SOURCE[0]}" ]] && SCRIPT_DIR=.
+[[ -n $SCRIPT_DIR ]] || SCRIPT_DIR=/
+if CDPATH='' cd -- "$SCRIPT_DIR" 2>/dev/null; then
+	SCRIPT_DIR=$PWD
+	CDPATH='' cd -- "$OLDPWD" 2>/dev/null
+fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 
 # Shared TUI runtime, the shared socket parser (ports of a process) and the
@@ -2398,7 +2406,6 @@ main() {
 	load_settings
 	detect_colors
 	make_blanks
-	refresh_size
 	detect_os
 	pick_sudo
 	[[ -n $ME ]] || ME=$(id -un 2>/dev/null)

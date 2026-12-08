@@ -360,6 +360,33 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- **Faster start-up and fewer stalls on Windows (every tool).** Each process
+  launch costs from tens of milliseconds to over a second on Git Bash, so the
+  hot paths no longer fork: the toolbox reads every `tool.conf` in one pass
+  (it ran `basename` plus three `$(…)` per tool — about 70 forks — on every
+  start, including before `./cli.sh <tool>` hands over); `cli.sh` and every
+  tool find their own folder with `cd` in the running shell instead of
+  `$(cd "$(dirname …)" && pwd)`; the duplicate `stty size` in every tool's
+  start-up is gone; `tput colors` is asked once (not at all for a
+  `*256color` `TERM`); the title gradient and the settings keys no longer run
+  a subshell; returning from an action reuses the saved terminal state and
+  sets raw mode in one `stty`. Every background job (scans, quick actions)
+  finishes with a marker file instead of an `mv`, one fork less per job.
+  Terminals that do not send `SIGWINCH` are polled for their size every 1, 2,
+  then 4 s while it stays the same (was every second idle and about twice a
+  second while a scan ran), so a key press no longer waits behind the poll.
+  Scans: `$EPOCHSECONDS` instead of `date +%s` (git, hosts, users, backup),
+  `$(<file)` instead of `$(cat file)` (users), no `tr` pipeline per Windows
+  group (users) or for the hosts-file drive letter (hosts), and the disk
+  cache catalog loads without a subshell. Measured on a Windows 11 host
+  while forks cost ~1.2 s each: `./cli.sh list` 102 s → 3.5 s,
+  `services --help` 9.7 s → 6.3 s. Verified: syntax, `check-theme`, both
+  portability audits, the gradient title byte-identical in all 15 color/
+  accent combinations, a `bg_start`/`bg_poll` round trip (finished and
+  died jobs) and the settings keys, `hosts`/`users`/`git --list` unchanged.
+  Not verified: a real TTY (resize back-off, the hand-off round trip) and
+  macOS `/bin/bash` 3.2 (reviewed by reading: `$(<f)` simply forks there).
+
 - **`services` now manages SysV init and Windows services fully.** SysV
   (`/etc/init.d`, or `SERVICES_INITD`) is no longer read-only: start, stop,
   restart, reload, boot on/off, edit the init script, follow logs, view,

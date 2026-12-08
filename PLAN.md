@@ -36,7 +36,9 @@ Completed tasks are cleared per the working rule, so this table stays short.
 The blueprint redesign (CHANGELOG "Changed") still needs one live look in a
 real terminal: truecolor, 256, and a light terminal theme. Live resize
 (CHANGELOG "Fixed") needs one drag-resize test in Windows Terminal, Git Bash
-(mintty) and macOS Terminal with `/bin/bash`. Every sheet tool (docker
+(mintty) and macOS Terminal with `/bin/bash` — including a terminal that
+sends no `SIGWINCH`, where the size poll now backs off to every 4 s
+(CHANGELOG "Faster start-up"). Every sheet tool (docker
 through users) needs the same live run, plus a real Mac for the macOS
 backends that were only tested with recorded output; each checklist is in
 `tools/<name>/PLAN.md` ("Next step").

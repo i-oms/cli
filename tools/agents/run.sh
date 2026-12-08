@@ -26,6 +26,15 @@
 }
 
 SELF="${BASH_SOURCE[0]}"
+# This script's folder without forking (a `$(cd "$(dirname …)" && pwd)` costs
+# two forks on every start, about a second each on a busy Windows host).
+SCRIPT_DIR=${BASH_SOURCE[0]%/*}
+[[ $SCRIPT_DIR == "${BASH_SOURCE[0]}" ]] && SCRIPT_DIR=.
+[[ -n $SCRIPT_DIR ]] || SCRIPT_DIR=/
+if CDPATH='' cd -- "$SCRIPT_DIR" 2>/dev/null; then
+	SCRIPT_DIR=$PWD
+	CDPATH='' cd -- "$OLDPWD" 2>/dev/null
+fi
 
 # --- Tool Registry ----------------------------------------------------------
 # id|display|category|npm_package|binary|description|auth_note
@@ -57,7 +66,6 @@ TOOLS=(
 	"aider|Aider|paid|pipx:aider-chat|aider|Git-native pair programmer; every edit is a commit. Any model.|BYO key / local"
 )
 
-SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
 CATALOG_FILE="${SCRIPT_DIR}/agents.conf"
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 
@@ -1457,7 +1465,6 @@ main() {
 	load_settings
 	detect_colors
 	make_blanks
-	refresh_size
 
 	detect_os # OS_NAME, SHELL_NAME (lib/tui.sh)
 	# `node -v` / `npm -v` cost seconds on Windows; scan_job fills them in.

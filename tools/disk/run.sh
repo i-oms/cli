@@ -26,11 +26,23 @@
 }
 
 SELF="${BASH_SOURCE[0]}"
-SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+# This script's folder without forking (a `$(cd "$(dirname …)" && pwd)` costs
+# two forks on every start, about a second each on a busy Windows host).
+SCRIPT_DIR=${BASH_SOURCE[0]%/*}
+[[ $SCRIPT_DIR == "${BASH_SOURCE[0]}" ]] && SCRIPT_DIR=.
+[[ -n $SCRIPT_DIR ]] || SCRIPT_DIR=/
+if CDPATH='' cd -- "$SCRIPT_DIR" 2>/dev/null; then
+	SCRIPT_DIR=$PWD
+	CDPATH='' cd -- "$OLDPWD" 2>/dev/null
+fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 EXCL_FILE=${DISK_EXCLUDES:-"${SCRIPT_DIR}/excludes.conf"}
 LOCAL_CAT="${SCRIPT_DIR}/caches.local.conf"
-TOOLBOX_ROOT=$(cd -- "${SCRIPT_DIR}/../.." 2>/dev/null && pwd -P)
+TOOLBOX_ROOT="" # physical path of the toolbox (guard_path); no fork either
+if CDPATH='' cd -P -- "${SCRIPT_DIR}/../.." 2>/dev/null; then
+	TOOLBOX_ROOT=$PWD
+	CDPATH='' cd -- "$OLDPWD" 2>/dev/null
+fi
 
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
@@ -282,8 +294,8 @@ is_excluded() { # path -> 0 when it (or a folder above it) is excluded
 #          instead when its binary is missing) · rm (remove the contents of
 #          each path) · old:N (entries older than N days) · none
 # caches.local.conf (git-ignored) adds lines in the same format.
-catalog() {
-	cat <<'EOF'
+catalog() { # -> CAT_TXT: the built-in table plus caches.local.conf (no fork)
+	IFS= read -r -d '' CAT_TXT <<'EOF' || :
 npm|npm cache|all|cache|~/.npm/_cacache;@lapp/npm-cache/_cacache|cmd:npm cache clean --force
 yarn|Yarn cache|all|cache|@cache/yarn;@libc/Yarn;@lapp/Yarn/Cache|cmd:yarn cache clean
 pnpm|pnpm store|all|cache|~/.local/share/pnpm/store;~/Library/pnpm/store;@lapp/pnpm/store|cmd:pnpm store prune
@@ -321,7 +333,8 @@ mactrash|Trash|mac|trash|~/.Trash|rm
 recycle|Recycle Bin|win|trash|@recycle|cmd:powershell.exe -NoProfile -NonInteractive -Command Clear-RecycleBin -Force -ErrorAction SilentlyContinue
 temp|Temp files (older than 7 days)|all|temp|@temp|old:7
 EOF
-	[[ -r $LOCAL_CAT ]] && cat -- "$LOCAL_CAT"
+	[[ -r $LOCAL_CAT ]] && CAT_TXT+=$(<"$LOCAL_CAT")
+	return 0
 }
 
 os_ok() { # catalog os field -> 0 when it applies here
@@ -371,9 +384,10 @@ expand_path() { # catalog path -> EP ("" when the token has no value here)
 }
 
 load_catalog() { # -> K_* and CP_* for the entries that exist on this host
-	local id label os kind paths clean p rest got
+	local id label os kind paths clean p rest got CAT_TXT=""
 	K_ID=() K_LABEL=() K_KIND=() K_CLEAN=() K_PATHS=() K_KB=() K_PKB=() K_NOTE=()
 	CP_PATH=() CP_K=()
+	catalog
 	while IFS='|' read -r id label os kind paths clean; do
 		id=${id%$'\r'}
 		clean=${clean%$'\r'}
@@ -406,9 +420,7 @@ load_catalog() { # -> K_* and CP_* for the entries that exist on this host
 		K_KB+=("")
 		K_PKB+=("")
 		K_NOTE+=("")
-	done <<EOF
-$(catalog)
-EOF
+	done <<<"$CAT_TXT"
 }
 
 # --- Background jobs ----------------------------------------------------------------
@@ -2666,7 +2678,6 @@ main() {
 	load_settings
 	detect_colors
 	make_blanks
-	refresh_size
 	detect_os
 	pick_sudo
 	load_excludes

@@ -26,16 +26,29 @@ set -u
 # rather than a link, but a hand-made symlink must still work: dirname of the
 # link's path would point at the link's folder and find no tools/. macOS has no
 # `readlink -f`, so walk the chain by hand and normalise with `cd -P`.
-self_dir() {
-	local p=$1 d
+# Fork-free unless the path is a symlink (only `readlink` forks): every start
+# paid three forks here before, about a second each on a busy Windows host.
+self_dir() { # path -> SELF_DIR; 1 when its folder cannot be entered
+	local p=$1 d t here=$PWD
 	while [[ -L $p ]]; do
-		d=$(cd -P -- "$(dirname -- "$p")" 2>/dev/null && pwd) || break
-		p=$(readlink -- "$p" 2>/dev/null) || break
-		[[ $p == /* ]] || p=$d/$p
+		t=$(readlink -- "$p" 2>/dev/null) || break
+		if [[ $t != /* ]]; then
+			d=${p%/*}
+			[[ $d == "$p" ]] && d=.
+			t=$d/$t
+		fi
+		p=$t
 	done
-	cd -P -- "$(dirname -- "$p")" 2>/dev/null && pwd
+	d=${p%/*}
+	[[ $d == "$p" ]] && d=.
+	[[ -n $d ]] || d=/
+	CDPATH='' cd -P -- "$d" 2>/dev/null || return 1
+	SELF_DIR=$PWD
+	CDPATH='' cd -- "$here" 2>/dev/null
+	return 0
 }
-ROOT=$(self_dir "${BASH_SOURCE[0]}") || ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+SELF_DIR=""
+if self_dir "${BASH_SOURCE[0]}"; then ROOT=$SELF_DIR; else ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd); fi
 TOOLS_DIR="$ROOT/tools"
 SETTINGS_FILE="$ROOT/settings.conf"
 
@@ -60,18 +73,25 @@ require_lib() {
 }
 
 # --- Module metadata --------------------------------------------------------
-# Read one key from a tool.conf without executing it.
-conf_get() { # file key
-	local f=$1 key=$2 k v
+# Read a tool.conf without executing it: name, desc and entry in one pass,
+# into CF_NAME / CF_DESC / CF_ENTRY (the first line of each key wins). No
+# subshells: the list is loaded on every start, also before `./cli.sh <tool>`
+# dispatches, and a `$(…)` per key per tool was ~70 forks there.
+conf_read() { # file
+	local f=$1 k v
+	CF_NAME="" CF_DESC="" CF_ENTRY=""
+	local hn=0 hd=0 he=0
 	[[ -r $f ]] || return 0
 	while IFS='=' read -r k v || [[ -n ${k:-} ]]; do
 		k=${k%$'\r'}
 		v=${v%$'\r'}
-		if [[ $k == "$key" ]]; then
-			printf '%s' "$v"
-			return 0
-		fi
+		case $k in
+		name) ((hn)) || CF_NAME=$v hn=1 ;;
+		desc) ((hd)) || CF_DESC=$v hd=1 ;;
+		entry) ((he)) || CF_ENTRY=$v he=1 ;;
+		esac
 	done <"$f"
+	return 0
 }
 
 load_tools() {
@@ -85,13 +105,13 @@ load_tools() {
 	for d in "$TOOLS_DIR"/*/; do
 		[[ -f ${d}tool.conf ]] || continue
 		d=${d%/}
-		n=$(basename "$d")
-		entry=$(conf_get "$d/tool.conf" entry)
-		entry=${entry:-run.sh}
+		n=${d##*/}
+		conf_read "$d/tool.conf"
+		entry=${CF_ENTRY:-run.sh}
 		T_NAMES+=("$n")
 		T_DIRS+=("$d")
-		T_LABELS+=("$(conf_get "$d/tool.conf" name)")
-		T_DESCS+=("$(conf_get "$d/tool.conf" desc)")
+		T_LABELS+=("$CF_NAME")
+		T_DESCS+=("$CF_DESC")
 		T_ENTRIES+=("$entry")
 		if [[ -f $d/$entry ]]; then T_OK+=(1); else T_OK+=(0); fi
 	done

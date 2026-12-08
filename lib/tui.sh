@@ -11,8 +11,8 @@
 #  Callers do that.
 #
 #  Usage, from an entry script (resolve relative to itself, never $PWD):
-#     TUI_LIB="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)/lib/tui.sh"
-#     [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+#     TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"   # SCRIPT_DIR found without a
+#     [[ -r $TUI_LIB ]] && . "$TUI_LIB"          # fork (see any tools/*/run.sh)
 #  Then check `_TUI_LIB_LOADED` before entering the TUI.
 #
 #  The caller provides (set before calling into the library):
@@ -90,10 +90,16 @@ detect_colors() {
 	*)
 		[[ "${COLORTERM:-}" == *truecolor* || "${COLORTERM:-}" == *24bit* ]] && TC=1
 		if ((! TC)); then
-			local n
-			n=$(tput colors 2>/dev/null || echo 8)
-			[[ $n =~ ^[0-9]+$ ]] || n=8
-			((n >= 256)) && C256=1
+			# `tput colors` is a fork: ask it once per process, and not at all
+			# when TERM already says it (terminfo answers 256 for *256color).
+			if [[ -z ${TERM_COLORS:-} ]]; then
+				case ${TERM:-} in
+				*256col*) TERM_COLORS=256 ;;
+				*) TERM_COLORS=$(tput colors 2>/dev/null || echo 8) ;;
+				esac
+				[[ $TERM_COLORS =~ ^[0-9]+$ ]] || TERM_COLORS=8
+			fi
+			((TERM_COLORS >= 256)) && C256=1
 		fi
 		;;
 	esac
@@ -163,14 +169,17 @@ apply_accent() {
 		[[ $c16 == 35 ]] && A2=$'\e[34m'
 		TABBG=$'\e['"${b16}m"
 	fi
-	TITLEG=$(grad "$TUI_TITLE" $g1 $g2)
+	grad TITLEG "$TUI_TITLE" $g1 $g2
 }
 
-# Horizontal gradient string used for the wordmark.
-grad() {
+# Horizontal gradient string used for the wordmark, written into a variable
+# (a `$(grad …)` subshell is a fork on every start and settings change).
+grad() { # var text r1 g1 b1 r2 g2 b2
+	local _v=$1
+	shift
 	local s="$1" r1=$2 g1=$3 b1=$4 r2=$5 g2=$6 b2=$7
 	if ((! TC)); then
-		printf '%s%s%s' "$B" "$A" "$s"
+		printf -v "$_v" '%s%s%s' "$B" "$A" "$s"
 		return
 	fi
 	local n=${#s} i ch t out=""
@@ -179,7 +188,7 @@ grad() {
 		((n > 1)) && t=$((i * 100 / (n - 1))) || t=0
 		out+=$'\e[38;2;'"$((r1 + (r2 - r1) * t / 100));$((g1 + (g2 - g1) * t / 100));$((b1 + (b2 - b1) * t / 100))m$ch"
 	done
-	printf '%s%s' "$B" "$out"
+	printf -v "$_v" '%s%s' "$B" "$out"
 }
 
 
@@ -305,15 +314,15 @@ cycle_word() { # current direction items...
 	local -a items=("$@") i idx=0
 	for i in "${!items[@]}"; do [[ ${items[$i]} == "$cur" ]] && idx=$i; done
 	idx=$(((idx + dir + ${#items[@]}) % ${#items[@]}))
-	printf '%s' "${items[$idx]}"
+	CW=${items[$idx]} # a global, not stdout: no subshell per settings key
 }
 
 change_setting() { # direction : applies and persists one settings row
-	local dir=$1
+	local dir=$1 CW=""
 	case $SET_ROW in
-	0) ACCENT=$(cycle_word "$ACCENT" "$dir" orange blue violet cyan green) ;;
-	1) COLOR_MODE=$(cycle_word "$COLOR_MODE" "$dir" auto truecolor 256 16) ;;
-	2) DENSITY=$(cycle_word "$DENSITY" "$dir" auto comfortable compact) ;;
+	0) cycle_word "$ACCENT" "$dir" orange blue violet cyan green && ACCENT=$CW ;;
+	1) cycle_word "$COLOR_MODE" "$dir" auto truecolor 256 16 && COLOR_MODE=$CW ;;
+	2) cycle_word "$DENSITY" "$dir" auto comfortable compact && DENSITY=$CW ;;
 	esac
 	detect_colors
 	save_settings
@@ -344,13 +353,17 @@ refresh_size() { # ask the terminal, fall back to 80×24
 #  trapped signal (it restarts it; a blocking read even defers the trap), so
 #  the idle wait in read_ev is a short timed read that checks the WINCHED flag
 #  set by the trap. Terminals that never send SIGWINCH (some Windows consoles)
-#  are covered by an `stty size` poll about once a second, which stops for
-#  good as soon as one real SIGWINCH proves the signal works.
+#  are covered by an `stty size` poll, which stops for good as soon as one
+#  real SIGWINCH proves the signal works. The poll is a fork (up to a second
+#  on a busy Windows host, and a key pressed meanwhile waits for it), so it
+#  backs off while the size stays put: about 1 s, 2 s, then every 4 s, and
+#  back to 1 s right after a change (a drag-resize is caught quickly).
 # ----------------------------------------------------------------------------
-if ((BASH_VERSINFO[0] >= 4)); then IDLE_TMO=0.25 IDLE_POLL=4; else IDLE_TMO=1 IDLE_POLL=1; fi
+if ((BASH_VERSINFO[0] >= 4)); then IDLE_TMO=0.25; else IDLE_TMO=1; fi
 WINCHED=0     # a SIGWINCH arrived since the last check
 WINCH_SEEN=0  # the terminal delivers SIGWINCH, so polling is unnecessary
-IDLE_N=0      # idle timeouts since the last poll
+POLL_GAP=1    # seconds between polls now (1, 2, 4); by the clock, so the
+POLL_AT=0     # busy tick (0.12 s) polls no more often than the idle wait
 FRAME_CLEAR=0 # the next draw_frame clears the screen first (after a resize)
 
 on_winch() {
@@ -363,14 +376,18 @@ size_changed() { # 0 when COLS/ROWS changed (and were updated); forks only when 
 	if ((WINCHED)); then
 		WINCHED=0
 	elif ((!WINCH_SEEN)); then
-		IDLE_N=$((IDLE_N + 1))
-		((IDLE_N < IDLE_POLL)) && return 1
+		((SECONDS < POLL_AT)) && return 1
 	else
 		return 1
 	fi
-	IDLE_N=0
 	refresh_size
-	((COLS == oc && ROWS == or)) && return 1
+	if ((COLS == oc && ROWS == or)); then
+		((POLL_GAP < 4)) && POLL_GAP=$((POLL_GAP * 2))
+		POLL_AT=$((SECONDS + POLL_GAP))
+		return 1
+	fi
+	POLL_GAP=1
+	POLL_AT=$((SECONDS + 1))
 	FRAME_CLEAR=1
 	return 0
 }
@@ -543,9 +560,13 @@ TTY_STATE=""
 # hosted tool (or the toolbox coming back from one) can always call this.
 init_term() {
 	((UI_ACTIVE)) && return
-	TTY_STATE=$(stty -g 2>/dev/null) || TTY_STATE=""
-	stty -echo -icanon min 1 time 0 2>/dev/null
-	stty -ixon 2>/dev/null
+	# Every stty is a fork (about a second on a busy Windows host), so the
+	# cooked state is saved once per process — restore_term/term_suspend put it
+	# back, so it stays valid across term_open/term_close round trips — and raw
+	# mode is one call (the fallback is for an stty that refuses -ixon).
+	[[ -n $TTY_STATE ]] || TTY_STATE=$(stty -g 2>/dev/null) || TTY_STATE=""
+	stty -echo -icanon min 1 time 0 -ixon 2>/dev/null ||
+		stty -echo -icanon min 1 time 0 2>/dev/null
 	printf '\e[?1049h\e[?25l\e[?1000h\e[?1006h'
 	trap on_winch WINCH
 	UI_ACTIVE=1
@@ -697,8 +718,8 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT HOME END PGUP PGDN TAB SHIFTTA
 #  Busy work (DESIGN.md §5 busy indicator)
 # ============================================================================
 # Slow work runs as one background job so the UI never freezes. The job's
-# stdout lands in BG_OUT, which only appears (by rename) once the job has
-# finished, so a reader never sees half a result. Polling is fork-free:
+# stdout is only handed over as BG_OUT (by bg_poll, after the job's done
+# marker appears), so a reader never sees half a result. Polling is fork-free:
 # a file test plus the `kill -0` builtin. A tool drives it like this:
 #   bg_start my_slow_fn arg   then EV_TICK=$TICK_TMO
 #   on each TICK: spin_next; bg_poll && apply "$BG_OUT"
@@ -722,9 +743,13 @@ bg_start() { # cmd [args...] -> run detached; 1 when no temp dir can be made
 	# the whole directory. The temp dir itself is made once per process.
 	BG_SEQ=$((BG_SEQ + 1))
 	BG_OUT="$BG_DIR/out.$BG_SEQ"
+	# The job writes BG_OUT.part (progress readers tail it) and then creates
+	# BG_OUT.ok with a builtin redirection — no `mv` fork per job (about a
+	# second each on a busy Windows host). bg_poll points BG_OUT at the
+	# finished .part file once the marker is there.
 	(
 		"$@" >"$BG_OUT.part" 2>/dev/null
-		mv -f -- "$BG_OUT.part" "$BG_OUT"
+		: >"$BG_OUT.ok"
 	) </dev/null >/dev/null 2>&1 &
 	BG_PID=$!
 	return 0
@@ -734,15 +759,16 @@ bg_busy() { ((BG_PID)); } # 0 while a job is running or not yet collected
 
 bg_poll() { # 0 when the job finished (output in BG_OUT); 1 running/idle; 2 died
 	((BG_PID)) || return 1
-	if [[ ! -e $BG_OUT ]]; then
+	if [[ ! -e $BG_OUT.ok ]]; then
 		kill -0 "$BG_PID" 2>/dev/null && return 1
-		[[ -e $BG_OUT ]] || {
+		[[ -e $BG_OUT.ok ]] || {
 			BG_PID=0
 			return 2
 		}
 	fi
 	wait "$BG_PID" 2>/dev/null
 	BG_PID=0
+	BG_OUT="$BG_OUT.part" # the finished output, read as BG_OUT by every tool
 	return 0
 }
 

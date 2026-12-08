@@ -559,7 +559,9 @@ line with aligned descriptions; closes with `?` or `Esc`.
   bash 3.2), and on each timeout `size_changed` measures the window only when
   the flag is set. It returns `RESIZE` only if the size really changed, so an
   idle screen never repaints. Terminals that never send `SIGWINCH` get an
-  `stty size` poll about once a second until the first real signal arrives.
+  `stty size` poll until the first real signal arrives; the poll is a fork, so
+  it backs off while the size stays put (about every 1 s, 2 s, then 4 s —
+  `POLL_GAP`) and returns to every second right after a change.
   The first frame after a resize clears the screen (`FRAME_CLEAR`) to wipe
   text the terminal reflowed. Tools handle `RESIZE` with a plain re-render;
   the size is already updated.

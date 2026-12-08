@@ -26,7 +26,15 @@
 }
 
 SELF="${BASH_SOURCE[0]}"
-SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+# This script's folder without forking (a `$(cd "$(dirname …)" && pwd)` costs
+# two forks on every start, about a second each on a busy Windows host).
+SCRIPT_DIR=${BASH_SOURCE[0]%/*}
+[[ $SCRIPT_DIR == "${BASH_SOURCE[0]}" ]] && SCRIPT_DIR=.
+[[ -n $SCRIPT_DIR ]] || SCRIPT_DIR=/
+if CDPATH='' cd -- "$SCRIPT_DIR" 2>/dev/null; then
+	SCRIPT_DIR=$PWD
+	CDPATH='' cd -- "$OLDPWD" 2>/dev/null
+fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 
 # Shared TUI runtime and the network helpers (Windows elevation, net.exe),
@@ -214,7 +222,7 @@ us_scan_unix() { # linux | macos
 	elif command -v adduser >/dev/null 2>&1; then
 		ts=busybox
 	fi
-	today=$(($(date +%s) / 86400))
+	today=$((${EPOCHSECONDS:-$(date +%s)} / 86400))
 	if [[ $os == linux && -r /etc/login.defs ]]; then
 		while read -r k v _; do
 			[[ $k == UID_MIN && $v =~ ^[0-9]+$ ]] && umin=$v
@@ -232,8 +240,9 @@ us_scan_unix() { # linux | macos
 			passwd_txt=$(getent passwd 2>/dev/null)
 			group_txt=$(getent group 2>/dev/null)
 		fi
-		[[ -n $passwd_txt ]] || passwd_txt=$(cat /etc/passwd 2>/dev/null)
-		[[ -n $group_txt ]] || group_txt=$(cat /etc/group 2>/dev/null)
+		# $(<f) needs no fork on bash 5.2+ ($(cat f) always forks twice)
+		[[ -n $passwd_txt || ! -r /etc/passwd ]] || passwd_txt=$(</etc/passwd)
+		[[ -n $group_txt || ! -r /etc/group ]] || group_txt=$(</etc/group)
 		shadow_txt=$(us_rd /etc/shadow) && [[ -n $shadow_txt ]] && sok=1
 	fi
 	if [[ -z $admin ]]; then
@@ -272,7 +281,7 @@ us_scan_unix() { # linux | macos
 	# sshd policy (the first value wins, as in sshd; Match blocks end it).
 	local sconf="" akf=".ssh/authorized_keys .ssh/authorized_keys2"
 	for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
-		[[ -r $f ]] && sconf+=$(cat -- "$f" 2>/dev/null)$'\n'
+		[[ -r $f ]] && sconf+=$(<"$f")$'\n'
 	done
 	local seen=" "
 	while IFS= read -r line; do
@@ -397,7 +406,7 @@ us_scan_unix() { # linux | macos
 	for ((i = 0; i < ${#keyfiles[@]}; i++)); do
 		f=${keyfiles[$i]}
 		if [[ -r $f ]]; then
-			dump+="@@${keyusers[$i]}@@$f"$'\n'$(cat -- "$f" 2>/dev/null)$'\n'
+			dump+="@@${keyusers[$i]}@@$f"$'\n'$(<"$f")$'\n'
 		elif ((SUDO_SCAN && sb)); then
 			need+=("${keyusers[$i]}" "$f")
 		fi
@@ -602,7 +611,8 @@ us_scan_win() {
 	wait
 	local txt act full cmt pls pexp last aexp grp nm g
 	for ((i = 0; i < ${#names[@]}; i++)); do
-		txt=$(cat "$d/u.$i" 2>/dev/null)
+		txt=""
+		[[ -r $d/u.$i ]] && txt=$(<"$d/u.$i")
 		nm=${names[$i]}
 		nt_win_val "Account active" "$txt" && act=$WV || act="?"
 		nt_win_val "Full Name" "$txt" && full=$WV || full=""
@@ -616,8 +626,10 @@ us_scan_win() {
 	done
 	for ((i = 0; i < ${#groups[@]}; i++)); do
 		g=${groups[$i]}
-		n=$(nt_win_cols <"$d/g.$i" | tr '\n' ',')
-		n=${n%,}
+		# no pipeline: two forks per group cost seconds on Windows
+		nt_win_cols <"$d/g.$i" >"$d/gc.$i"
+		n=""
+		while IFS= read -r t; do n+="${n:+,}$t"; done <"$d/gc.$i"
 		printf 'G|%s|-|%s\n' "$g" "$n"
 		if [[ $g == Administrators ]]; then
 			local IFS=,
@@ -632,7 +644,7 @@ us_scan_win() {
 		[[ -r $t ]] || continue
 		n=$me
 		[[ $t == *administrators_authorized_keys ]] && n=Administrators
-		dump+="@@$n@@$t"$'\n'$(cat -- "$t" 2>/dev/null)$'\n'
+		dump+="@@$n@@$t"$'\n'$(<"$t")$'\n'
 	done
 	us_keys_emit "$dump"
 	return 0
@@ -1606,7 +1618,7 @@ us_ak_read() { # file -> AKL (its lines; empty when it does not exist)
 	local c line
 	AKL=()
 	if [[ -r $1 ]]; then
-		c=$(cat -- "$1" 2>/dev/null)
+		c=$(<"$1")
 	elif ! us_win; then
 		c=$(as_root cat -- "$1" 2>/dev/null)
 	fi
@@ -3104,7 +3116,6 @@ main() {
 	load_settings
 	detect_colors
 	make_blanks
-	refresh_size
 	detect_os
 	pick_sudo
 	us_os

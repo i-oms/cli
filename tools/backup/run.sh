@@ -26,7 +26,15 @@
 }
 
 SELF="${BASH_SOURCE[0]}"
-SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+# This script's folder without forking (a `$(cd "$(dirname …)" && pwd)` costs
+# two forks on every start, about a second each on a busy Windows host).
+SCRIPT_DIR=${BASH_SOURCE[0]%/*}
+[[ $SCRIPT_DIR == "${BASH_SOURCE[0]}" ]] && SCRIPT_DIR=.
+[[ -n $SCRIPT_DIR ]] || SCRIPT_DIR=/
+if CDPATH='' cd -- "$SCRIPT_DIR" 2>/dev/null; then
+	SCRIPT_DIR=$PWD
+	CDPATH='' cd -- "$OLDPWD" 2>/dev/null
+fi
 SELF_ABS="${SCRIPT_DIR}/${SELF##*/}"
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 
@@ -872,7 +880,7 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 	bk_opt "$opts" post && { bk_hook post "$BO" "$1" "$snap" || warn="${warn:+$warn; }$BR_MSG"; }
 
 	local end dur
-	end=$(date +%s)
+	end=${EPOCHSECONDS:-$(date +%s)}
 	dur=$((end - t0))
 	bk_kbh "$kb"
 	rc=0
@@ -2820,7 +2828,6 @@ main() {
 	load_settings
 	detect_colors
 	make_blanks
-	refresh_size
 	detect_os
 	IDLE_EVERY=1 # ticks: rescan while a job runs (sheet_idle)
 

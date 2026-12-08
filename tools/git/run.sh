@@ -26,7 +26,15 @@
 }
 
 SELF="${BASH_SOURCE[0]}"
-SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+# This script's folder without forking (a `$(cd "$(dirname …)" && pwd)` costs
+# two forks on every start, about a second each on a busy Windows host).
+SCRIPT_DIR=${BASH_SOURCE[0]%/*}
+[[ $SCRIPT_DIR == "${BASH_SOURCE[0]}" ]] && SCRIPT_DIR=.
+[[ -n $SCRIPT_DIR ]] || SCRIPT_DIR=/
+if CDPATH='' cd -- "$SCRIPT_DIR" 2>/dev/null; then
+	SCRIPT_DIR=$PWD
+	CDPATH='' cd -- "$OLDPWD" 2>/dev/null
+fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 ROOTS_FILE=${GIT_TOOL_ROOTS:-"${SCRIPT_DIR}/roots.conf"}
 DEF_DEPTH=${GIT_TOOL_DEPTH:-3}
@@ -415,7 +423,7 @@ gt_tmpdir() { # -> TMPD, a fresh temp dir (1 when none)
 
 gt_scan_job() { # repo... -> T|now, R| per repo, A|repo|fetched bucket
 	local i n=$# line f b
-	printf 'T|%s\n' "$(date +%s 2>/dev/null)"
+	printf 'T|%s\n' "${EPOCHSECONDS:-$(date +%s 2>/dev/null)}"
 	((n)) || return 0
 	gt_tmpdir || return 1
 	gt_par_run "$TMPD" gt_probe "$@"
@@ -2328,7 +2336,6 @@ main() {
 	load_settings
 	detect_colors
 	make_blanks
-	refresh_size
 	detect_os
 	gt_roots_load
 
