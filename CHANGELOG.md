@@ -15,6 +15,18 @@ Notable user-facing changes. Format follows
   now scroll the name column 8 cells at a time, up to the longest name on
   screen; a scrolled name starts with `…`, short names and the status and
   size columns stay where they are. Switching sheets or searching resets it.
+- **`nginx`: `I` (import) lists files to pick from.** Instead of asking for
+  a path, it shows the folders and files of the folder the toolbox was
+  opened in, numbered (`*.conf` first): a number opens a folder or picks
+  the file, `0` goes up, `/text` filters, `.` shows hidden entries, `n`/`p`
+  page. Typing or pasting a path still works. The picker is the shared
+  `pick_file` in `lib/tui.sh`, for any tool that needs a file.
+- **`git` (Repos): the folder you open the toolbox in is scanned.** No
+  `roots.conf` needed: the current folder is searched for repositories
+  every time (3 levels deep), and when you stand inside a repository its
+  top folder is used, so that repository is always listed. It is not
+  saved; `i` can still add the folder to `roots.conf`. Skipped for `/` and
+  drive roots; `GIT_TOOL_HERE=0` turns it off.
 
 ### Fixed
 

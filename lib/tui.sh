@@ -2046,6 +2046,117 @@ ask() { # var prompt [default] : one line from the user, default when empty
 	printf -v "$1" '%s' "$_ans"
 }
 
+# pick_file var [start-dir] [glob] : choose a file in the open terminal (after
+# term_open) from numbered folder listings, starting where the toolbox was
+# opened ($PWD). A number opens a folder or picks a file, 0 goes up; a typed
+# path (quoted, ~, or C:\ on Windows) opens that folder or picks that file;
+# n / p page, /text filters (/ alone clears), . shows hidden entries, Enter
+# alone cancels. Files matching glob (e.g. *.conf) are listed before the
+# rest. Sets var to the file's absolute path; returns 1 when cancelled.
+pick_file() {
+	local _pv=$1 _pd=${2:-$PWD} _pg=${3:-} _ph=0 _pq="" _pp=0 _pin _pf _pb _pi _pn _per _pt _px
+	local _pnoglob=0 _pnc=0
+	local -a _pe _pk _pdd _pfm _pfo
+	[[ $- == *f* ]] && _pnoglob=1
+	[[ -d $_pd ]] || _pd=$HOME
+	_per=$((${ROWS:-24} - 9))
+	((_per < 8)) && _per=8
+	while :; do
+		_pd=${_pd%/}
+		_pdd=() _pfm=() _pfo=()
+		set +f
+		shopt -q nocasematch && _pnc=1
+		shopt -s nocasematch
+		for _pf in "$_pd"/* "$_pd"/.[!.]* "$_pd"/..?*; do
+			[[ -e $_pf || -L $_pf ]] || continue
+			_pb=${_pf##*/}
+			((_ph)) || [[ $_pb != .* ]] || continue
+			[[ -z $_pq || $_pb == *"$_pq"* ]] || continue
+			if [[ -d $_pf ]]; then
+				_pdd+=("$_pb")
+			elif [[ -n $_pg && $_pb == $_pg ]]; then
+				_pfm+=("$_pb")
+			else
+				_pfo+=("$_pb")
+			fi
+		done
+		((_pnc)) || shopt -u nocasematch
+		((_pnoglob)) && set -f
+		_pe=() _pk=()
+		for _pb in ${_pdd[@]+"${_pdd[@]}"}; do _pe+=("$_pb") _pk+=(d); done
+		for _pb in ${_pfm[@]+"${_pfm[@]}"}; do _pe+=("$_pb") _pk+=(m); done
+		for _pb in ${_pfo[@]+"${_pfo[@]}"}; do _pe+=("$_pb") _pk+=(f); done
+		_pn=${#_pe[@]}
+		_pt=$(((_pn + _per - 1) / _per))
+		((_pt < 1)) && _pt=1
+		((_pp >= _pt)) && _pp=$((_pt - 1))
+		printf '\n  %s%s/%s  %s%s folders · %s files%s%s\n' "$B" "$_pd" "$R" "$DI" \
+			"${#_pdd[@]}" "$((${#_pfm[@]} + ${#_pfo[@]}))" "${_pq:+ · matching \"$_pq\"}" "$R"
+		printf '  %s%4s%s  ..\n' "$DI" 0 "$R"
+		for ((_pi = _pp * _per; _pi < _pn && _pi < (_pp + 1) * _per; _pi++)); do
+			case ${_pk[_pi]} in
+			d) printf '  %s%4s%s  %s%s/%s\n' "$DI" "$((_pi + 1))" "$R" "$B" "${_pe[_pi]}" "$R" ;;
+			m) printf '  %s%4s%s  %s%s%s\n' "$DI" "$((_pi + 1))" "$R" "$GR" "${_pe[_pi]}" "$R" ;;
+			*) printf '  %s%4s  %s%s\n' "$DI" "$((_pi + 1))" "${_pe[_pi]}" "$R" ;;
+			esac
+		done
+		((_pn)) || printf '  %s      (nothing here%s)%s\n' "$DI" "${_pq:+ matching \"$_pq\"}" "$R"
+		((_pt > 1)) && printf '  %spage %s/%s — n next · p previous%s\n' "$DI" "$((_pp + 1))" "$_pt" "$R"
+		printf '  %snumber = open / pick · type a path · /text filter · . hidden · Enter = cancel%s\n' "$DI" "$R"
+		ask _pin "  > "
+		_pin=${_pin#"${_pin%%[![:space:]]*}"}
+		_pin=${_pin%"${_pin##*[![:space:]]}"}
+		case $_pin in
+		"") return 1 ;;
+		n) ((_pp + 1 < _pt)) && _pp=$((_pp + 1)); continue ;;
+		p) ((_pp > 0)) && _pp=$((_pp - 1)); continue ;;
+		.) _ph=$((1 - _ph)) _pp=0; continue ;;
+		/*)
+			# /text filters; /a/b (or anything that exists) is a path.
+			if [[ ! -e $_pin && ${_pin#/} != */* ]]; then
+				_pq=${_pin#/} _pp=0
+				continue
+			fi
+			;;
+		esac
+		if [[ $_pin == *[!0-9]* ]]; then
+			# A typed path. Terminals quote dropped paths; Windows users paste C:\.
+			_pin=${_pin#[\"\']}
+			_pin=${_pin%[\"\']}
+			[[ $_pin == "~" ]] && _pin=$HOME
+			[[ $_pin == "~/"* ]] && _pin="$HOME/${_pin#\~/}"
+			if on_windows && [[ $_pin == *\\* || $_pin == [A-Za-z]:* ]] && command -v cygpath >/dev/null 2>&1; then
+				_pin=$(cygpath -u "$_pin")
+			fi
+			[[ $_pin == /* ]] || _pin="$_pd/$_pin"
+		elif ((10#$_pin == 0)); then
+			_pin=${_pd%/*}
+			[[ -n $_pin ]] || _pin=/
+		elif ((10#$_pin <= _pn)); then
+			_pin="$_pd/${_pe[10#$_pin - 1]}"
+		else
+			printf '  %sno entry %s%s\n' "$YE" "$_pin" "$R"
+			continue
+		fi
+		if [[ -d $_pin ]]; then
+			# The real path (.. and links resolved) without a fork.
+			_px=$PWD
+			if CDPATH='' cd -P -- "$_pin" 2>/dev/null; then
+				_pd=$PWD
+				CDPATH='' cd -- "$_px" 2>/dev/null
+			else
+				printf '  %scannot open %s%s\n' "$YE" "$_pin" "$R"
+			fi
+			_pq="" _pp=0
+		elif [[ -f $_pin && -r $_pin ]]; then
+			printf -v "$_pv" '%s' "$_pin"
+			return 0
+		else
+			printf '  %s%s is not a readable file%s\n' "$YE" "$_pin" "$R"
+		fi
+	done
+}
+
 page() { # cmd... : long output through less when it exists
 	# PAGE_FLAGS replaces the default -R for one call, e.g. -RSFX for tables:
 	# long lines scroll sideways and a short answer stays on the screen.

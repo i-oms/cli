@@ -852,8 +852,11 @@ toolbox git --list          # plain table: state, sync, branch, last commit, cha
 toolbox git --help          # usage and key map
 ```
 
-It also runs on its own: `tools/git/run.sh`. Tell it where your projects
-live with `i` (or edit `tools/git/roots.conf`: one `path|depth` per line,
+It also runs on its own: `tools/git/run.sh`. The folder you open it in is
+always searched (or, inside a repository, that repository's top folder;
+not for `/` or a drive root; `GIT_TOOL_HERE=0` turns it off), so `cd
+~/projects && toolbox git` needs no setup. To keep other folders, add them
+with `i` (or edit `tools/git/roots.conf`: one `path|depth` per line,
 depth = folder levels searched, default 3; `~` is your home). Every
 repository below those folders shows up — worktrees and nested repos too;
 `node_modules`, `vendor`, virtualenvs and caches are skipped.

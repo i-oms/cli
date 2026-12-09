@@ -14,10 +14,10 @@
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list   plain table of every repo (also used without a TTY)
 #         -h / --help   this text
-#  Env    GIT_TOOL_ROOTS (roots file), GIT_TOOL_DEPTH (3), GIT_TOOL_JOBS (8)
+#  Env    GIT_TOOL_ROOTS, GIT_TOOL_DEPTH (3), GIT_TOOL_JOBS (8), GIT_TOOL_HERE=0
 #  Needs  git. Scans never take locks and never touch the network; only
 #         F / P / i (clone) do, and only when you press them.
-#  Config roots.conf ("path|depth" per line) and settings.conf next to this
+#  Roots  the folder it is opened in (its repo's top) + roots.conf (path|depth)
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || {
@@ -101,7 +101,7 @@ CNT=(0 0 0 0)
 NOW=0
 SORT=state # state | name | recent
 
-ROOT_PATH=() ROOT_DEPTH=()
+ROOT_PATH=() ROOT_DEPTH=() ROOT_HERE=0 HERE=""
 MISSING_ROOTS=()
 
 # One row per repository (scan_apply). R_ST: pending | ok | unsafe | error
@@ -142,8 +142,33 @@ gt_trim() { # var text : strip surrounding whitespace and a CR
 	printf -v "$1" '%s' "$_t"
 }
 
-gt_roots_load() { # ROOTS_FILE -> ROOT_PATH / ROOT_DEPTH
-	ROOT_PATH=() ROOT_DEPTH=()
+gt_here() { # -> HERE: the folder the toolbox was opened in, as a root ("" = none)
+	# cli.sh and this script return to the caller's folder after finding
+	# their own, so $PWD is where the user stood. Inside a repository (a .git
+	# in $PWD or a parent) its top folder is used, so that repository is
+	# always listed. / and drive roots (/c) would search a whole disk: skipped.
+	local d=${PWD%/}
+	HERE=""
+	[[ ${GIT_TOOL_HERE:-1} == 0 || -z $d || ! -d $PWD ]] && return 0
+	while [[ -n $d ]]; do
+		if [[ -e $d/.git ]]; then
+			HERE=$d
+			break
+		fi
+		[[ $d == */* ]] || break
+		d=${d%/*}
+	done
+	[[ -n $HERE ]] || HERE=${PWD%/}
+	case $HERE in "" | /[A-Za-z] | [A-Za-z]: | /cygdrive | /cygdrive/[A-Za-z] | /mnt/[A-Za-z]) HERE="" ;; esac
+	return 0
+}
+
+gt_roots_load() { # [here] ROOTS_FILE -> ROOT_PATH / ROOT_DEPTH; ROOT_HERE=1 when [0] is HERE
+	ROOT_PATH=() ROOT_DEPTH=() ROOT_HERE=0
+	gt_here
+	if [[ -n $HERE ]]; then
+		ROOT_PATH=("$HERE") ROOT_DEPTH=("$DEF_DEPTH") ROOT_HERE=1
+	fi
 	[[ -r $ROOTS_FILE ]] || return 0
 	local line p d
 	while IFS= read -r line || [[ -n $line ]]; do
@@ -1103,6 +1128,7 @@ det_empty() {
 			DL+=("${DI}no repositories found${R}")
 			DL+=("")
 			dl_wrap "$TX" "Searched ${#ROOT_PATH[@]} folder(s). Raise the depth or add another folder."
+			((ROOT_HERE)) && dl_wrap "$MU" "Opened in: ${ROOT_PATH[0]} (searched ${DEF_DEPTH} levels deep)"
 			local m
 			for m in ${MISSING_ROOTS[@]+"${MISSING_ROOTS[@]}"}; do DL+=("${YE}missing: ${m}${R}"); done
 			DL+=("")
@@ -2101,7 +2127,9 @@ gt_roots_header() { # make roots.conf with its schema comment when missing
 gt_add_root() { # path depth : append to roots.conf (0 when added)
 	local i
 	gt_roots_load
-	for ((i = 0; i < ${#ROOT_PATH[@]}; i++)); do
+	# The opened-in folder (ROOT_PATH[0] when ROOT_HERE) is not saved, so it
+	# may still be added to roots.conf for later sessions.
+	for ((i = ROOT_HERE; i < ${#ROOT_PATH[@]}; i++)); do
 		if [[ ${ROOT_PATH[$i]} == "$1" || ${ROOT_PATH[$i]} -ef $1 ]]; then
 			printf '  %s%s is already listed.%s\n' "$YE" "$1" "$R"
 			return 1
@@ -2301,6 +2329,7 @@ print_plain() {
 	find_apply < <(gt_find_job)
 	((${#R_PATH[@]})) && scan_apply < <(gt_scan_job "${R_PATH[@]}")
 	printf '  %s repositories under %s folder(s)\n' "${#R_PATH[@]}" "${#ROOT_PATH[@]}"
+	((ROOT_HERE)) && printf '  opened in: %s (not saved; GIT_TOOL_HERE=0 turns it off)\n' "${ROOT_PATH[0]}"
 	for nm in ${MISSING_ROOTS[@]+"${MISSING_ROOTS[@]}"}; do printf '  missing folder: %s\n' "$nm"; done
 	printf '\n  %-32s %-10s %-7s %-20s %-5s %-14s\n' NAME STATE SYNC BRANCH LAST CHANGES
 	for k in ${ORD[@]+"${ORD[@]}"}; do

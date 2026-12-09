@@ -96,6 +96,14 @@ this description if it is gone.
    `handle_ev` with scripted stdin and drain the real background jobs.
    Test variables must not be named `R`, `A`, `B`, … (lib color tokens).
 
+**Opened-in folder as a root (2026-12-09, Windows Git Bash):** `--list`
+with a missing `GIT_TOOL_ROOTS` file — from `tools/nginx` → root is this
+checkout's top (1 repo, "opened in" line); from a plain scratch folder → 0
+repos under 1 folder; from `/` and with `GIT_TOOL_HERE=0` → "No folders to
+scan". `--help` still 16 lines; syntax, `check-theme`, portability greps
+clean. The frame sweep was not re-run (the only render change is one
+`dl_wrap` line in the "no repositories found" detail).
+
 **Latest results (2026-12-03, Windows 11 Git Bash, bash 5.3, git 2.55; the
 host was shared with three other build agents):** `bash -n`,
 `check-theme` (ok), portability and CRLF greps clean; `--help` 16 lines;

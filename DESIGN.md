@@ -347,8 +347,11 @@ few hooks (`build_list` via `add_row`, `build_details`, `prim_label`,
 panes are built with `det_head`, `det_field`, `det_state`, `det_list`,
 `dl_wrap`, then `cta_mark`, `dl_cta`, `dl_keys` and finally `det_trim`, which
 drops middle fields so the caption and action hints always show. Leaving the
-TUI goes through `term_open` / `run_shown` / `confirm_yes` / `term_close`,
-quick state changes through `quick` (spinner, then a `✔`/`✖` toast). The hook
+TUI goes through `term_open` / `run_shown` / `confirm_yes` / `term_close`
+(a file to choose there: `pick_file var [dir] [glob]`, numbered folder
+listings from `$PWD` — number opens or picks, `0` up, a typed path, `n`/`p`
+pages, `/text` filters, `.` hidden, Enter cancels — never a bare path
+prompt), quick state changes through `quick` (spinner, then a `✔`/`✖` toast). The hook
 contract is documented at the top of that section of `lib/tui.sh`; a new
 multi-sheet tool starts from it, not from a copy of another tool.
 

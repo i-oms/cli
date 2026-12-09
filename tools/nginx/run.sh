@@ -1638,21 +1638,16 @@ do_import() { # I : add a config file you already have as a site
 	term_open "Import a config file"
 	printf '  %sAdds a server config you already have to nginx (%s).%s\n' "$DI" "$SITE_DIR" "$R"
 	printf '  %scopy: nginx gets its own copy.  link: nginx reads your file in place,%s\n' "$DI" "$R"
-	printf '  %sso later edits to it go live on the next reload. Empty path cancels.%s\n\n' "$DI" "$R"
-	ask src "  config file  (path) "
-	# Terminals quote dropped paths; Windows users may paste C:\ paths.
-	src=${src#[\"\']}
-	src=${src%[\"\']}
-	[[ $src == "~/"* ]] && src="$HOME/${src#\~/}"
-	if on_win && [[ $src == *\\* || $src == [A-Za-z]:* ]] && command -v cygpath >/dev/null 2>&1; then
-		src=$(cygpath -u "$src")
-	fi
-	if [[ -z $src ]]; then
+	printf '  %sso later edits to it go live on the next reload.%s\n' "$DI" "$R"
+	printf '  %sPick the file below (*.conf first), starting where the toolbox was opened.%s\n' "$DI" "$R"
+	# The shared picker lists $PWD (the caller's folder: the scripts return to
+	# it after finding their own) and also takes a typed or pasted path.
+	if ! pick_file src "$PWD" '*.conf'; then
 		printf '\n  cancelled.\n'
 		term_close "import cancelled"
 		return
 	fi
-	[[ $src == /* ]] || src="$PWD/$src"
+	printf '\n  %sconfig file%s  %s\n' "$DI" "$R" "$src"
 	if [[ ! -f $src || ! -r $src ]]; then
 		printf '\n  %s%s is not a readable file — nothing imported.%s\n' "$YE" "$src" "$R"
 		term_close "not a readable file: ${src##*/}" "$YE"

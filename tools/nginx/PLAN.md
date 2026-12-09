@@ -32,8 +32,8 @@ under `/bin/bash` 3.2. Check mouse and tab clicks, `e` with `sudo -e` on a
 system file, `L` follow then Ctrl-C back to the TUI, `t` on a site and on the
 service (systemd: `sudo systemctl`), `R` with a sudo prompt, a failing `nginx
 -t` after an edit (must not reload), and resize between full and compact.
-Site management on a real host: `I` with a path typed/pasted/dropped (quoted)
-in copy and link mode, `C` and `n` on a systemd/Debian layout with sudo, and
+Site management on a real host: `I` through the file picker (numbers,
+`0` up, `/text`, a typed/pasted/dropped quoted path) in copy and link mode, `C` and `n` on a systemd/Debian layout with sudo, and
 `I` on Windows (copy only; `C:\` paths through `cygpath`).
 
 ---
@@ -58,6 +58,15 @@ in copy and link mode, `C` and `n` on a systemd/Debian layout with sudo, and
    synchronous rescan, and answers fed with `< <(printf …)` (a pipe would run
    the action in a subshell and lose its toast). Stopping nginx ends the
    container (nginx is PID 1 there).
+
+**File picker for `I` (2026-12-09, Windows Git Bash, bash 5.3):**
+`pick_file` (lib/tui.sh) driven on a scratch tree with `< <(printf …)`
+answers: pick by number, into folders and back up, a relative typed path, a
+quoted folder with spaces, `/text` filter, `.` hidden, out-of-range and
+leading-zero numbers, paging, `~`, a missing absolute path (reported, not a
+filter), EOF / empty = cancel; the caller's `$PWD` is unchanged. Syntax,
+`check-theme` and portability greps clean. `do_import` after the picker is
+unchanged and was not re-run live.
 
 **Site management (2026-12-02, `nginx:alpine`, bash 5.3):** 41/41 live
 checks (see AGENTS.md §5c "Site management"); frames re-run with a broken

@@ -783,7 +783,10 @@ never reloads. New sites never overwrite an existing file (or its
 **Site management.** `i` new (then an optional edit before the test), `I`
 import, `C` copy, `n` rename, `d` remove; names are plain file names
 (`ok_name`) and `site_file` refuses a taken one (including its `.disabled`
-twin and a `sites-enabled` entry). `I` takes any readable file: copy (`cp`)
+twin and a `sites-enabled` entry). `I` picks the file with the shared
+`pick_file` (`lib/tui.sh`): numbered listings starting in the folder the
+toolbox was opened in (`$PWD`), `*.conf` files first, a typed/pasted path
+still accepted. It takes any readable file: copy (`cp`)
 or link (`ln -s`, not offered on Windows); `conf_kind` refuses a whole
 `nginx.conf` (`http`/`events` block) and asks when there is no `server`
 block; "enable now?" decides between the `sites-enabled` link or the plain
@@ -1854,7 +1857,13 @@ user presses the key and confirms. Agents test those paths only on scratch
 repositories they created, with `GIT_CONFIG_GLOBAL` pointing at a scratch
 file — never on this checkout.
 
-**Roots.** `roots.conf` (git-ignored): one `path|depth` per line, `#`
+**Roots.** First the folder the toolbox was opened in (`gt_here`, every
+session, never saved): `$PWD`, or the top folder of the repository `$PWD` is
+inside (a `.git` in it or a parent), searched `GIT_TOOL_DEPTH` deep;
+skipped for `/` and drive roots (`/c`, `C:`, `/mnt/c`) and with
+`GIT_TOOL_HERE=0`. `ROOT_HERE=1` marks `ROOT_PATH[0]` as that folder, so
+`i` can still save it. Then `roots.conf` (git-ignored): one `path|depth`
+per line, `#`
 comments, `~` expanded, CR stripped; missing folders are listed, not fatal.
 Discovery is one `find -maxdepth depth+1 … -name .git -print -prune` per
 root (so worktrees and submodules, whose `.git` is a file, are found),
