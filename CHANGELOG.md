@@ -7,6 +7,16 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **`db`: objects are grouped by kind.** The objects sheet no longer mixes
+  indexes, functions, procedures, aggregates, triggers, sequences and events
+  in one list: each kind has its own heading (`INDEXES 3 ───`,
+  `FUNCTIONS 2 ───`, …) and the selection skips the headings. Indexes and
+  triggers show their table in the right-hand column; `f` still narrows the
+  list to one kind, and a search keeps only the groups that match. The
+  shared sheet layer gained these group headings (DESIGN.md §5).
+
 ### Added
 
 - **`db`: schemas, objects, table rows and structure.** A sixth sheet,

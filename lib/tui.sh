@@ -408,6 +408,31 @@ move_sel() { # rows to move, clamped to the filtered list
 	SEL=$((SEL + $1))
 	((SEL < 0)) && SEL=0
 	((SEL >= COUNT)) && SEL=$((COUNT - 1))
+	sel_skip $(($1 < 0 ? -1 : 1))
+}
+
+sel_skip() { # direction : step SEL off group heading rows (add_head), in the list
+	# Headings are never selected; at an end of the list the step turns round.
+	local d=${1:-1} n=0
+	while ((COUNT > 0 && n < COUNT)) && [[ ${F_DC[SEL]:-} == h ]]; do
+		SEL=$((SEL + d))
+		if ((SEL < 0)); then
+			SEL=0 d=1
+		elif ((SEL >= COUNT)); then
+			SEL=$((COUNT - 1)) d=-1
+		fi
+		n=$((n + 1))
+	done
+}
+
+sel_view() { # visible rows : keep SEL off headings and on screen (OFF), its heading too
+	sel_skip 1
+	((SEL < OFF)) && OFF=$SEL
+	((SEL >= OFF + $1)) && OFF=$((SEL - $1 + 1))
+	# The first row of a group brings its heading into view.
+	((SEL == OFF && OFF > 0 && $1 > 1)) && [[ ${F_DC[OFF - 1]:-} == h ]] && OFF=$((OFF - 1))
+	((OFF < 0)) && OFF=0
+	return 0
 }
 
 det_field() { # label value : one aligned key/value row in the detail panel
@@ -1045,7 +1070,8 @@ edit_file() { # file : open it in the editor (sudo -e when not writable)
 # pane on the right, and leaves the TUI for anything interactive. Everything
 # generic about that lives here; the tool supplies data and these hooks:
 #
-#   build_list          fill F_IDX/F_NAME/F_ST/F_DC/F_AUX/F_MK (add_row), COUNT
+#   build_list          fill F_IDX/F_NAME/F_ST/F_DC/F_AUX/F_MK (add_row), COUNT;
+#                       a grouped list adds add_head rows (reset NHEAD to 0)
 #   build_details VIS   fill DL for the selection (det_head, det_field, …,
 #                       cta_mark before the action hints, then det_trim VIS)
 #   prim_label          PRIM = what Enter does for the selection
@@ -1187,6 +1213,7 @@ det_long() { # label text [rows] : a long value over up to N rows (default 3)
 
 sel_gi() { # -> GI, the selected item's index in its sheet's arrays; 1 when none
 	((COUNT > 0)) || return 1
+	[[ ${F_DC[SEL]:-} == h ]] && return 1 # a group heading is no item
 	GI=${F_IDX[$SEL]}
 }
 
@@ -1214,6 +1241,36 @@ add_row() { # index name status code aux hay : one list row, if the search match
 	F_ST+=("$3")
 	F_DC+=("$4")
 	F_AUX+=("$5")
+}
+
+# Group headings: a list may split its rows into groups (DESIGN.md §5
+# "Group headings"). add_head opens a group; add_head_end drops it again when
+# the search left it empty, else writes its count. Heading rows have code h
+# and index -1, are never selected (sel_skip) and are counted in NHEAD, so
+# "shown" counters use COUNT - NHEAD.
+NHEAD=0
+HEAD_AT=-1
+add_head() { # label : a heading row; its rows follow (add_row), then add_head_end
+	HEAD_AT=${#F_IDX[@]}
+	F_MK+=(0)
+	F_IDX+=(-1)
+	F_NAME+=("$1")
+	F_ST+=("")
+	F_DC+=(h)
+	F_AUX+=("")
+}
+
+add_head_end() { # the group opened by add_head: its count, or gone when empty
+	local n=$((${#F_IDX[@]} - HEAD_AT - 1))
+	((HEAD_AT >= 0)) || return 0
+	if ((n == 0)); then
+		unset "F_MK[$HEAD_AT]" "F_IDX[$HEAD_AT]" "F_NAME[$HEAD_AT]" "F_ST[$HEAD_AT]" "F_DC[$HEAD_AT]" "F_AUX[$HEAD_AT]"
+	else
+		F_ST[HEAD_AT]=$n
+		NHEAD=$((NHEAD + 1))
+	fi
+	HEAD_AT=-1
+	return 0
 }
 
 set_sheet() { # sheet number
@@ -1322,6 +1379,17 @@ det_trim() { # visible rows : too tall for the pane -> drop fields from the midd
 LR=""
 sheet_row() { # filtered index -> LR, exactly the left pane width
 	local i=$1 nm st sz=""
+	if [[ ${F_DC[$i]} == h ]]; then
+		# A group heading: "  INDEXES 12 ──────" in the accent, never selected.
+		local hw=$((NAMEW + 15)) hl ht
+		((SHOW_AUX)) && hw=$((hw + 8))
+		ht="${F_NAME[$i]} ${F_ST[$i]}"
+		((${#ht} > hw - 4)) && ht="${ht:0:$((hw - 5))}…"
+		rule_to hl $((hw - ${#ht} - 4))
+		LR="  ${A}${B}${F_NAME[$i]}${R} ${DI}${F_ST[$i]}${R} ${RU}${hl}${R} "
+		((${#F_NAME[$i]} + 1 + ${#F_ST[$i]} > hw - 4)) && LR="  ${A}${B}${ht}${R}${RU}${hl}${R}  "
+		return
+	fi
 	fit_to nm "${F_NAME[$i]}" "$NAMEW"
 	ralign_to st "${F_ST[$i]}" 10
 	dot_of "${F_DC[$i]}"
@@ -1388,13 +1456,23 @@ sheet_tabs() {
 }
 
 range_tail() { # vis -> RT / RTP, the " first-last / count " counter
-	local first=0 last=0
+	local first=0 last=0 i hb=0 hw=0
 	if ((COUNT > 0)); then
 		first=$((OFF + 1))
 		last=$((OFF + $1))
 		((last > COUNT)) && last=$COUNT
 	fi
-	RTP=" ${first}-${last} / ${COUNT} "
+	if ((NHEAD > 0)); then
+		# Items, not rows: group headings above and inside the window drop out.
+		for ((i = 0; i < last; i++)); do
+			[[ ${F_DC[i]} == h ]] || continue
+			if ((i < OFF)); then hb=$((hb + 1)); else hw=$((hw + 1)); fi
+		done
+		first=$((first - hb))
+		last=$((last - hb - hw))
+		((first > last)) && first=$last
+	fi
+	RTP=" ${first}-${last} / $((COUNT - NHEAD)) "
 	RT="${DI}${RTP}${R}"
 }
 
@@ -1476,9 +1554,7 @@ sheet_render_compact() {
 	TAB_Y=3
 	local vis=$((rows - 6))
 	((vis < 1)) && vis=1
-	((SEL < OFF)) && OFF=$SEL
-	((SEL >= OFF + vis)) && OFF=$((SEL - vis + 1))
-	((OFF < 0)) && OFF=0
+	sel_view "$vis"
 	if ((SEARCHING)); then
 		TAB_HITS=()
 		search_bar "$cols"
@@ -1528,7 +1604,7 @@ sheet_render_compact() {
 		keys=$KEYS kp=$KEYSP
 	fi
 	if ((cols - ${#kp} >= 14)); then
-		rinfp="${COUNT} shown"
+		rinfp="$((COUNT - NHEAD)) shown"
 		rinf="${DI}${rinfp}${R}"
 		if ((NMARK > 0)); then
 			rinfp="✔ ${NMARK} marked"
@@ -1591,9 +1667,7 @@ sheet_render() {
 	LIST_BOTTOM=$content_end
 	local vis=$((content_end - 6 + 1))
 	((vis < 1)) && vis=1
-	((SEL < OFF)) && OFF=$SEL
-	((SEL >= OFF + vis)) && OFF=$((SEL - vis + 1))
-	((OFF < 0)) && OFF=0
+	sel_view "$vis"
 	if ((SEARCHING)); then
 		TAB_HITS=()
 		search_bar "$cols"
@@ -1673,7 +1747,7 @@ sheet_mouse() { # SGR payload : wheel scrolls, click a tab, click (again) a row
 	done
 	if ((y >= LIST_TOP && y <= LIST_BOTTOM)); then
 		local idx=$((OFF + y - LIST_TOP))
-		if ((idx < COUNT)); then
+		if ((idx < COUNT)) && [[ ${F_DC[idx]} != h ]]; then
 			if ((idx == SEL)); then activate; else SEL=$idx; fi
 		fi
 	fi

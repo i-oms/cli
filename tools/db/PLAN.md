@@ -77,7 +77,11 @@ with the spinner.
 - **OBJECTS is sheet 04** (sessions 05, users 06): one list for indexes,
   functions, procedures, aggregates, triggers, sequences and events, with
   `f` as the kind filter, instead of a sheet per kind (the tab row has no
-  room at 64 columns).
+  room at 64 columns). Since 2026-12-09 the list is grouped by kind under
+  heading rows (lib `add_head`), because one mixed column was hard to read;
+  verified with 175 + 440 frames (0 failures; SERVERS/TABLES frames
+  byte-identical to before) and 21 event checks (arrows, Home/End, PgUp,
+  heading click ignored, `f`, search, schema filter, counters).
 - **Schemas are rows, not a sheet.** Postgres schemas sit indented under the
   current database (list index `SCH_BASE + n`); `sel_db` / `sel_schema`
   keep database actions and schema actions apart. `S` cycles the filter.

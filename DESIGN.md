@@ -286,6 +286,18 @@ run only when the user asks. Tools without it leave `IDLE_EVERY=0` and keep
 the plain idle read. The footer's mouse hint is only appended when it fits
 next to the legend.
 
+**Group headings** — a sheet whose rows are of several kinds (the db
+tool's OBJECTS: indexes, functions, procedures, …) groups them under one
+heading row per kind, in a fixed order: `  INDEXES 3 ────────`, the label
+in bold accent, the count dim, a rule to the pane edge. `build_list` calls
+`add_head LABEL`, adds the group's rows, then `add_head_end`, which writes
+the count or drops the heading when the search left the group empty. A
+heading has code `h` and index -1: it is never selected (`sel_skip` steps
+over it, a click on it does nothing, `sel_gi` refuses it), the first row of
+a group scrolls its heading into view (`sel_view`), and counters count
+items, not headings (`NHEAD`: "10 shown", the `1-3 / 10` range). A filter
+that shows one kind shows no heading. Tools without groups are unchanged.
+
 **Meter** — a usage bar for "how full" values (a disk, a quota):
 `meter_to var width pct` in `lib/tui.sh` draws `width` cells of `█` for the
 used part and `░` for the rest, colored by level: mint below 75 %, amber from

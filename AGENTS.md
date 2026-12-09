@@ -2042,8 +2042,11 @@ again only when a list hit its cap (`LIST_CAPPED`) or was read for another
 schema (`LOADED_SCH`, the scan's `M|sch|` row) — the queries then carry the
 filter, so the 500-row caps apply inside that schema. OBJECTS rows are
 `O|kind|schema|name|table|size|info|info2|flags|id` (kinds `i f p a t s e`,
-field meanings in the comment above `scan_job`); `f` cycles `OKIND` over the
-kinds present. Postgres leaves out functions an extension owns; the routine
+field meanings in the comment above `scan_job`); the list is grouped by
+kind under heading rows (`add_head`/`add_head_end`, DESIGN.md §5 "Group
+headings"; order `i f p a t s e`, the aux column shows the table of an
+index or trigger) and `f` cycles `OKIND` over the kinds present (one kind,
+no heading). Postgres leaves out functions an extension owns; the routine
 kind is read as `to_jsonb(p)->>'prokind'` with `proisagg` as the fallback,
 because naming a column the server lacks is an error (`prokind` is 11+);
 sequences come from `pg_sequences` (10+). MariaDB sequences are

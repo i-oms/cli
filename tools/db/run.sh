@@ -1149,16 +1149,16 @@ sess_state() { # idx -> SS / SC
 
 is_redis() { cur_ok && [[ ${C_ENG[$CI]} == redis ]]; }
 
-db_kind_word() { # object kind -> KW (word) KWP (plural) KWS (short, list column)
+db_kind_word() { # object kind -> KW (word) KWP (plural) KWS (short) KWU (heading)
 	case $1 in
-	i) KW=index KWP=indexes KWS=index ;;
-	f) KW=function KWP=functions KWS=func ;;
-	p) KW=procedure KWP=procedures KWS=proc ;;
-	a) KW=aggregate KWP=aggregates KWS=agg ;;
-	t) KW=trigger KWP=triggers KWS=trigger ;;
-	s) KW=sequence KWP=sequences KWS=seq ;;
-	e) KW=event KWP=events KWS=event ;;
-	*) KW=object KWP="all objects" KWS=obj ;;
+	i) KW=index KWP=indexes KWS=index KWU=INDEXES ;;
+	f) KW=function KWP=functions KWS=func KWU=FUNCTIONS ;;
+	p) KW=procedure KWP=procedures KWS=proc KWU=PROCEDURES ;;
+	a) KW=aggregate KWP=aggregates KWS=agg KWU=AGGREGATES ;;
+	t) KW=trigger KWP=triggers KWS=trigger KWU=TRIGGERS ;;
+	s) KW=sequence KWP=sequences KWS=seq KWU=SEQUENCES ;;
+	e) KW=event KWP=events KWS=event KWU=EVENTS ;;
+	*) KW=object KWP="all objects" KWS=obj KWU=OBJECTS ;;
 	esac
 }
 
@@ -1206,7 +1206,7 @@ sel_db() { # DATABASES: the selected database -> GI; a schema row is refused
 
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
-	NMARK=0
+	NMARK=0 NHEAD=0
 	local i j st code aux nocase=0 s
 	CNT=("${#C_NAME[@]}" "${#D_NAME[@]}" "${#T_NAME[@]}" "${#O_NAME[@]}" "${#X_ID[@]}" "${#U_NAME[@]}")
 	shopt -q nocasematch || {
@@ -1266,28 +1266,41 @@ build_list() {
 		done
 		;;
 	3)
-		local oeng=""
+		# One group per kind, under a heading (INDEXES 12 ───), in a fixed
+		# order; the kind filter (f) shows one group without its heading.
+		local oeng="" ok kinds="i f p a t s e"
 		cur_ok && oeng=${C_ENG[$CI]}
-		for ((i = 0; i < ${#O_NAME[@]}; i++)); do
-			[[ -n $OKIND && ${O_KIND[$i]} != "$OKIND" ]] && continue
-			[[ -n $CURSCH && ${O_SCH[$i]} != "$CURSCH" ]] && continue
-			obj_state "$i" "$oeng"
-			db_kind_word "${O_KIND[$i]}"
-			case ${O_KIND[$i]} in
-			i)
-				if [[ $oeng == postgres || ${O_SIZE[$i]} != 0 ]]; then db_human "${O_SIZE[$i]}" && st=$HB; else
-					st=idx
-					[[ ${O_FLAG[$i]} == *u* ]] && st=unique
-					[[ ${O_FLAG[$i]} == *p* ]] && st=primary
-				fi
-				;;
-			f | p | a) st=${O_FLAG[$i]:--} ;;
-			t | e) if [[ ${O_FLAG[$i]} == *x* ]]; then st=off; else st=on; fi ;;
-			*) st=${O_INFO2[$i]:--} ;;
-			esac
-			local nm=${O_NAME[$i]}
-			[[ -z $CURSCH && -n ${O_SCH[$i]} && ${O_SCH[$i]} != public && ${O_SCH[$i]} != main && ${O_SCH[$i]} != "$CURDB" ]] && nm="${O_SCH[$i]}.$nm"
-			add_row "$i" "$nm" "$st" "$OC" "$KWS" "${O_SCH[$i]} ${O_NAME[$i]} ${O_TBL[$i]} $KW ${O_INFO[$i]}"
+		[[ -n $OKIND ]] && kinds=$OKIND
+		for ok in $kinds; do
+			if [[ -z $OKIND ]]; then
+				db_kind_word "$ok"
+				add_head "$KWU"
+			fi
+			for ((i = 0; i < ${#O_NAME[@]}; i++)); do
+				[[ ${O_KIND[$i]} == "$ok" ]] || continue
+				[[ -n $CURSCH && ${O_SCH[$i]} != "$CURSCH" ]] && continue
+				obj_state "$i" "$oeng"
+				db_kind_word "${O_KIND[$i]}"
+				case ${O_KIND[$i]} in
+				i)
+					if [[ $oeng == postgres || ${O_SIZE[$i]} != 0 ]]; then db_human "${O_SIZE[$i]}" && st=$HB; else
+						st=idx
+						[[ ${O_FLAG[$i]} == *u* ]] && st=unique
+						[[ ${O_FLAG[$i]} == *p* ]] && st=primary
+					fi
+					;;
+				f | p | a) st=${O_FLAG[$i]:--} ;;
+				t | e) if [[ ${O_FLAG[$i]} == *x* ]]; then st=off; else st=on; fi ;;
+				*) st=${O_INFO2[$i]:--} ;;
+				esac
+				local nm=${O_NAME[$i]}
+				[[ -z $CURSCH && -n ${O_SCH[$i]} && ${O_SCH[$i]} != public && ${O_SCH[$i]} != main && ${O_SCH[$i]} != "$CURDB" ]] && nm="${O_SCH[$i]}.$nm"
+				# The group says the kind; the aux column says what it belongs to.
+				aux=$KWS
+				[[ ${O_KIND[$i]} == [it] && -n ${O_TBL[$i]} ]] && aux=${O_TBL[$i]}
+				add_row "$i" "$nm" "$st" "$OC" "$aux" "${O_SCH[$i]} ${O_NAME[$i]} ${O_TBL[$i]} $KW ${KWP} ${O_INFO[$i]}"
+			done
+			[[ -z $OKIND ]] && add_head_end
 		done
 		;;
 	4)
@@ -1322,6 +1335,7 @@ build_list() {
 	else
 		((SEL >= COUNT)) && SEL=$((COUNT - 1))
 		((SEL < 0)) && SEL=0
+		sel_skip 1 # never on a group heading (OBJECTS)
 	fi
 	return 0
 }
@@ -1725,7 +1739,7 @@ sheet_counts() {
 		;;
 	3)
 		db_kind_word "$OKIND"
-		CNP="${COUNT} shown  ·  ${KWP}"
+		CNP="$((COUNT - NHEAD)) shown  ·  ${KWP}"
 		;;
 	4)
 		for ((i = 0; i < ${#X_STATE[@]}; i++)); do case ${X_STATE[$i]} in idle | Sleep | "") ;; *) n=$((n + 1)) ;; esac; done
