@@ -646,7 +646,7 @@ leave_term() {
 # ============================================================================
 #  Input (DESIGN.md §6 key map)
 # ============================================================================
-read_ev() {           # -> EV: UP DOWN LEFT RIGHT HOME END PGUP PGDN TAB SHIFTTAB ENTER
+read_ev() {           # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGDN TAB SHIFTTAB ENTER
 	local c c2 ch seq rc #    BACKSPACE ESC ALT CTRLC RESIZE EOF TICK KEY:x MOUSE:...
 	if [[ $EV_TICK != 0 ]]; then
 		# Timed read while busy. A timeout is >128 on bash 4+ but 1 on bash 3.2
@@ -711,6 +711,7 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT HOME END PGUP PGDN TAB SHIFTTA
 				done
 				case "$seq" in
 				A) EV=UP ;; B) EV=DOWN ;; C) EV=RIGHT ;; D) EV=LEFT ;;
+				"1;2C") EV=SRIGHT ;; "1;2D") EV=SLEFT ;;
 				H | 1~ | 7~) EV=HOME ;; F | 4~ | 8~) EV=END ;;
 				5~) EV=PGUP ;; 6~) EV=PGDN ;; Z) EV=SHIFTTAB ;;
 				"<"*) EV="MOUSE:${seq#<}" ;;
@@ -1279,6 +1280,7 @@ set_sheet() { # sheet number
 	SHEET=$1
 	SEL=${SEL_MEM[$1]:-0}
 	OFF=0
+	HOFF=0
 	build_list
 }
 
@@ -1376,6 +1378,27 @@ det_trim() { # visible rows : too tall for the pane -> drop fields from the midd
 }
 
 # --- Frame pieces ---------------------------------------------------------------
+# Horizontal scroll of the list's name column (DESIGN.md §6): `<`/`>`,
+# Shift-←/→ and the sideways mouse wheel move it by HSTEP cells. HOFF is
+# clamped to the longest name in view (the rows on screen, so a 50k-row list
+# costs nothing more) and resets on a sheet switch or a new search.
+HOFF=0
+HSTEP=8
+hscroll() { # +1 / -1 : scroll the name column one step, clamped
+	local k max=0 n fi top=${LIST_TOP:-0} bot=${LIST_BOTTOM:-0}
+	for ((k = 0; k <= bot - top; k++)); do
+		fi=$((OFF + k))
+		((fi < COUNT)) || break
+		[[ ${F_DC[fi]} == h ]] && continue
+		n=$((${#F_NAME[fi]} - NAMEW + 1))
+		((n > max)) && max=$n
+	done
+	HOFF=$((HOFF + $1 * HSTEP))
+	((HOFF > max)) && HOFF=$max
+	((HOFF < 0)) && HOFF=0
+	return 0
+}
+
 LR=""
 sheet_row() { # filtered index -> LR, exactly the left pane width
 	local i=$1 nm st sz=""
@@ -1390,7 +1413,15 @@ sheet_row() { # filtered index -> LR, exactly the left pane width
 		((${#F_NAME[$i]} + 1 + ${#F_ST[$i]} > hw - 4)) && LR="  ${A}${B}${ht}${R}${RU}${hl}${R}  "
 		return
 	fi
-	fit_to nm "${F_NAME[$i]}" "$NAMEW"
+	nm=${F_NAME[$i]}
+	if ((HOFF > 0 && ${#nm} > NAMEW)); then
+		# Scrolled sideways (hscroll): a long name moves until its end shows;
+		# names that fit stay put, so every row keeps something to read.
+		local sh=$((${#nm} - NAMEW + 1))
+		((sh > HOFF)) && sh=$HOFF
+		nm="…${nm:sh}"
+	fi
+	fit_to nm "$nm" "$NAMEW"
 	ralign_to st "${F_ST[$i]}" 10
 	dot_of "${F_DC[$i]}"
 	local sc=$DC
@@ -1731,7 +1762,11 @@ sheet_mouse() { # SGR payload : wheel scrolls, click a tab, click (again) a row
 	IFS=';' read -r b x y <<<"$s"
 	[[ $b =~ ^[0-9]+$ ]] || return
 	if ((b >= 64)); then
-		if ((b == 64)); then move_sel -3; elif ((b == 65)); then move_sel 3; fi
+		# 64/65 up/down; 66/67 (and Shift + wheel, 68/69) scroll sideways.
+		case $b in
+		64) move_sel -3 ;; 65) move_sel 3 ;;
+		66 | 68) hscroll -1 ;; 67 | 69) hscroll 1 ;;
+		esac
 		return
 	fi
 	((b & 32)) && return       # motion
@@ -1764,12 +1799,14 @@ sheet_ev() {
 			QUERY=""
 			SEL=0
 			OFF=0
+			HOFF=0
 			build_list
 			;;
 		BACKSPACE)
 			QUERY="${QUERY%?}"
 			SEL=0
 			OFF=0
+			HOFF=0
 			build_list
 			;;
 		UP) move_sel -1 ;;
@@ -1778,6 +1815,7 @@ sheet_ev() {
 			QUERY+="${EV#KEY:}"
 			SEL=0
 			OFF=0
+			HOFF=0
 			build_list
 			;;
 		esac
@@ -1835,6 +1873,8 @@ sheet_ev() {
 	END | KEY:G) SEL=$((COUNT > 0 ? COUNT - 1 : 0)) ;;
 	LEFT | KEY:h | SHIFTTAB) cycle_sheet -1 ;;
 	RIGHT | KEY:l | TAB) cycle_sheet 1 ;;
+	SLEFT | "KEY:<") hscroll -1 ;;
+	SRIGHT | "KEY:>") hscroll 1 ;;
 	KEY:[1-9])
 		local n=${EV#KEY:}
 		((n <= SHEETS)) || return 2
@@ -2009,11 +2049,36 @@ ask() { # var prompt [default] : one line from the user, default when empty
 page() { # cmd... : long output through less when it exists
 	# PAGE_FLAGS replaces the default -R for one call, e.g. -RSFX for tables:
 	# long lines scroll sideways and a short answer stays on the screen.
-	if command -v less >/dev/null 2>&1; then
-		"$@" 2>&1 | less "${PAGE_FLAGS:--R}"
-	else
+	local fl=${PAGE_FLAGS:--R}
+	if ! command -v less >/dev/null 2>&1; then
 		"$@" 2>&1
+		return
 	fi
+	if [[ $fl == -*S* && $fl == -*F* ]]; then
+		# -F quits when the text fits the screen's height, even when its lines
+		# are wider than the screen: -S then leaves the columns cut off with no
+		# way to scroll. So look at both sizes first; only output that fits
+		# both is printed, anything wider opens less without -F (←/→ scroll).
+		local tf line n=0 big=0 h=$((ROWS - 1))
+		tf=$(mktemp "${TMPDIR:-/tmp}/tui-page.XXXXXX" 2>/dev/null) || {
+			"$@" 2>&1 | less "$fl"
+			return
+		}
+		("$@") >"$tf" 2>&1
+		while IFS= read -r line || [[ -n $line ]]; do
+			n=$((n + 1))
+			line=${line%$'\r'}
+			((${#line} > COLS || n > h)) && big=1 && break
+		done <"$tf"
+		if ((big)); then
+			less "${fl//F/}" "$tf"
+		else
+			cat -- "$tf"
+		fi
+		rm -f -- "$tf"
+		return 0
+	fi
+	"$@" 2>&1 | less "$fl"
 }
 
 # Running this file directly is always a mistake: it defines names, it does

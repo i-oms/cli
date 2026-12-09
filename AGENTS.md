@@ -2072,7 +2072,11 @@ row count, from `SELECT 1 … LIMIT … OFFSET …` without the `ORDER BY`);
 announce the last page and to refuse "next" there. No marker means the
 statement failed or the answer was cut short.
 It ends on `q`, so it sets `TERM_NOWAIT=1` (lib: `term_close` skips its
-Enter step once) and pages with `PAGE_FLAGS=-RSFX`. `c` on TABLES is its own
+Enter step once) and pages with `PAGE_FLAGS=-RSFX`. With `-S` and `-F`
+together, `page` writes the output to a temp file first and prints it only
+when it fits the screen's height **and** width; otherwise it opens `less`
+without `-F` (`-F` alone would quit on a short but wide page and leave the
+columns cut off). `c` on TABLES is its own
 background job (`JOB=count`, `db_count_job`), not `quick`, because the
 answer is the toast. CSV export (`D` on a table) is `COPY … TO STDOUT`
 (postgres), `mysql -B` (tab-separated, `.tsv`) or sqlite `.mode csv`;

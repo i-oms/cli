@@ -7,6 +7,25 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Sideways scroll in every sheet tool's list.** Names too long for the
+  left pane used to end in `…` with no way to read the rest there. `>` and
+  `<` (also `Shift-→`/`Shift-←` and a sideways mouse wheel or Shift + wheel)
+  now scroll the name column 8 cells at a time, up to the longest name on
+  screen; a scrolled name starts with `…`, short names and the status and
+  size columns stay where they are. Switching sheets or searching resets it.
+
+### Fixed
+
+- **`db`: wide table rows could not be scrolled sideways.** A page of rows
+  short enough to fit on the screen but wider than it was printed cut off at
+  the right edge (`less -F` quits as soon as the height fits), so columns
+  past the edge were unreachable. Such a page now opens in `less` without
+  `-F`: `←`/`→` scroll the columns, `q` returns to the row prompt. Pages
+  that fit both ways are still printed directly. The fix is in the shared
+  `page` helper (`lib/tui.sh`), so any table output paged with `-S` gets it.
+
 ### Changed
 
 - **`db`: objects are grouped by kind.** The objects sheet no longer mixes

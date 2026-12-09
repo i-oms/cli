@@ -154,6 +154,12 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 - Every list row is exactly `NAMEW + 15` cells:
   `▌ ● name(NAMEW) status(10)` selected (with `SB` across the row), or
   `  ● name(NAMEW) status(10)` unselected. Status is right-aligned to 10.
+  A name longer than `NAMEW` ends in `…`; in sheet tools `<`/`>` (also
+  `Shift-←`/`Shift-→` and the sideways wheel) scroll the name column by 8
+  cells (`HOFF`, `hscroll`): each long name shifts until its end shows and
+  then starts with `…`, names that fit stay put, headings, status and aux do
+  not move. The limit is the longest name on screen; a sheet switch or a new
+  search resets it.
 - Details: bold accent name, accent-tinted rule, wrapped description, then
   label/value rows with a 9-cell dim label column, blank line before the
   ready/install call to action.
@@ -361,6 +367,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `PgUp`/`PgDn` | move one page (8 rows) |
 | `Home`/`g`, `End`/`G` | first / last |
 | `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filters |
+| `<`/`>`, `Shift-←`/`Shift-→` | sheet tools: scroll long names in the list sideways |
 | `Enter`, `o` | activate (open; install first if needed) |
 | `i` | install |
 | `u` | uninstall (confirmed) — the dispatcher uses it for its own launcher command |
