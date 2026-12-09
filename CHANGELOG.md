@@ -26,7 +26,33 @@ Notable user-facing changes. Format follows
   that fit both ways are still printed directly. The fix is in the shared
   `page` helper (`lib/tui.sh`), so any table output paged with `-S` gets it.
 
+### Removed
+
+- **`ssl`: self-signed certificates, CSRs, PFX export, the files and hosts
+  sheets and the openssl tools.** Self-signed certificates are no use in
+  production; the tool now covers Let's Encrypt only. Files already in
+  `tools/ssl/certs/` are left alone, `--renew-due` only prints a notice
+  (exit 0) so an old daily job does not fail, and the setup sheet offers to
+  remove that job.
+
 ### Changed
+
+- **`ssl` is now a Let's Encrypt manager, with acme.sh beside certbot and
+  automatic wildcards from DNS API keys.** New **dns** sheet: save a
+  provider's API key once (GoDaddy, Cloudflare, DigitalOcean, Route 53,
+  Namecheap, Linode, OVH, Porkbun, NameSilo, Vultr, DuckDNS, or any other
+  acme.sh DNS API by name) and request `*.example.com` with method `api`; the
+  engine adds the TXT record itself and renews on its own. `T` tests a
+  GoDaddy or Cloudflare key and explains GoDaddy's 403 (its API is closed to
+  some accounts). Keys are typed without echo, stored only where the engines
+  read them (`~/.acme.sh/account.conf`, `/etc/letsencrypt/<provider>.ini`,
+  mode 0600) and never put on a command line. **Manual** wildcards show the
+  TXT records to add, can check they are visible, then verify. New keys:
+  `E` change a certificate's domains, `I` install (acme.sh copies the files
+  and reloads your server after every renewal; certbot gets a deploy hook),
+  `X` revoke. New **setup** sheet: install acme.sh (no root) or see how to
+  install certbot, and turn either renewal job on. acme.sh is always asked
+  for Let's Encrypt, not its default CA.
 
 - **`db`: objects are grouped by kind.** The objects sheet no longer mixes
   indexes, functions, procedures, aggregates, triggers, sequences and events

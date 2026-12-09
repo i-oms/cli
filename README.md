@@ -34,7 +34,7 @@ keypress away, all in one shared terminal UI.
 | 📦 **Tools stay portable** | Each tool is a self-contained folder. Copy it out and it still runs on its own; there is no central registry. |
 | 🪶 **Zero dependencies** | Pure Bash 3.2+. No build step, no runtime, no package manager. |
 | 🖥️ **Truly cross-platform** | Stock macOS `/bin/bash`, Linux bash 4/5 and Windows Git Bash are all first-class. |
-| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for certificates and HTTPS expiry, `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, and `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards. |
+| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for Let's Encrypt certificates through certbot or acme.sh, wildcards included (GoDaddy and other DNS API keys, or manual TXT records), `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, and `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards. |
 
 ## 🚀 Quick start
 
@@ -117,7 +117,7 @@ curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash 
 - `node` + `npm`: for installing coding agents with the `agents` tool.
 - `docker` (and its compose plugin): for the `docker` tool.
 - `nginx` (and `sudo` for a system install): for the `nginx` tool.
-- `openssl` (and optionally `certbot`): for the `ssl` tool.
+- `certbot` or `acme.sh` (the `ssl` tool can install acme.sh), plus `openssl` for expiry dates: for the `ssl` tool.
 - The OpenSSH client (`ssh`, `ssh-keygen`, `ssh-add`): for the `ssh` tool.
 - `systemctl`, `rc-service`, `launchctl` or `sc.exe` (and `sudo` for system services): for the `services` tool.
 - `ss`, `netstat` or `lsof` (Windows: the built-in `netstat` and `tasklist`; `sudo` to see other users' sockets): for the `ports` tool.
@@ -318,64 +318,75 @@ the import, it offers to undo it, so nginx is left as it was. A link whose
 file was later deleted shows as **broken** (coral); `Enter` or `d` removes it.
 Links someone made by hand in `sites-enabled` show up as **linked**.
 
-### `ssl`: certificates, HTTPS expiry, certbot and openssl recipes
+### `ssl`: Let's Encrypt certificates (certbot and acme.sh), wildcards included
 
 ```sh
 toolbox ssl                 # open the SSL manager
-toolbox ssl --list          # plain tables: cert files, watched hosts, certbot certs
+toolbox ssl --list          # plain tables: certificates, DNS API keys, renewal jobs
 toolbox ssl --help          # usage and key map
 ```
 
-It also runs on its own: `tools/ssl/run.sh`. Needs `openssl` (OpenSSL or
-macOS's LibreSSL; Git Bash ships one); `certbot` is optional.
+It also runs on its own: `tools/ssl/run.sh`. It manages **Let's Encrypt
+certificates only**, through either of two engines:
 
-Four sheets: **files** (certificate files in the tool's own `certs/` folder,
-`/etc/letsencrypt/live`, `/etc/nginx/ssl`, `/etc/ssl/localcerts` and any
-folder listed in `tools/ssl/paths.conf`: days left, names, issuer, key,
-paired key file), **hosts** (live HTTPS endpoints you watch, checked in
-parallel with a 10 s limit each), **certbot** (Let's Encrypt certificates
-from `/etc/letsencrypt/renewal`) and **tools** (openssl recipes). Expiry
-shows as green, amber within 30 days, coral once expired.
+- **certbot** (Linux, macOS; runs through `sudo` when you are not root), and
+- **acme.sh** (a shell script, no Python, runs as you; about 150 DNS
+  providers built in, GoDaddy included). The tool always asks it for
+  Let's Encrypt (`--server letsencrypt`), not acme.sh's default CA.
+
+`openssl` is only used to read expiry dates, `curl` to install acme.sh and
+to test an API key.
+
+Three sheets: **certs** (every Let's Encrypt certificate from both engines:
+days left, names, method, how it renews, where it is installed), **dns** (API
+keys per DNS provider: GoDaddy, Cloudflare, DigitalOcean, Route 53,
+Namecheap, Linode, OVH, Porkbun, NameSilo, Vultr, DuckDNS) and **setup**
+(install certbot or acme.sh, turn their renewal job on). Expiry shows as
+green, amber within 30 days, coral once expired.
 
 | Key | Action |
 | --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | main action: view the full certificate · show a host's chain · `certbot certificates` · run a tools row |
-| <kbd>i</kbd> | new: self-signed certificate or key + CSR (with SANs, RSA or EC; wildcards like `*.example.com` too) · watch a host · request a certbot certificate (wildcards through a DNS challenge) |
-| <kbd>v</kbd> · <kbd>e</kbd> | verify the key pair and chain · export a PFX (PKCS#12) |
-| <kbd>R</kbd> · <kbd>T</kbd> | re-issue a self-signed cert / `certbot renew` one · `certbot renew --dry-run` |
-| <kbd>A</kbd> | auto-renew on / off: for a self-signed cert, a daily job re-issues it when 30 days or fewer are left; for a certbot cert, sets its `autorenew` switch (and offers to enable a disabled certbot timer) |
-| <kbd>d</kbd> | delete files this tool made (only inside `certs/`) · stop watching a host · `certbot delete` (all ask first) |
-| <kbd>1</kbd>–<kbd>4</kbd> | jump to a sheet |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | certs: details · dns: set the provider's API key · setup: run that step |
+| <kbd>i</kbd> | request a new certificate (single names, several names, wildcards) |
+| <kbd>R</kbd> | renew now (optionally forced); a manual-DNS certificate walks through its TXT records again |
+| <kbd>E</kbd> | change a certificate's domains (requested again with the same engine and key) |
+| <kbd>I</kbd> | install: acme.sh copies key + full chain into a folder and runs a reload command after every renewal; certbot gets a deploy hook (e.g. `systemctl reload nginx`) |
+| <kbd>A</kbd> | certbot auto-renew on/off (its `autorenew` switch; offers to enable a disabled timer) |
+| <kbd>T</kbd> | certs: `certbot renew --dry-run` · dns: test the API key (GoDaddy, Cloudflare) |
+| <kbd>X</kbd> | revoke (you type the name to confirm), optionally deleting it |
+| <kbd>d</kbd> | delete a certificate · forget a saved API key |
+| <kbd>1</kbd>–<kbd>3</kbd> | jump to a sheet |
 
-**Auto-renew for self-signed certificates.** <kbd>A</kbd> puts a certificate
-on the list in `certs/autorenew.conf` and, the first time, offers to install
-one daily job: a crontab line on Linux and macOS, a Task Scheduler task
-(`cli-toolbox-ssl-autorenew`) on Windows. The job runs
-`tools/ssl/run.sh --renew-due`, which signs a fresh certificate with the same
-key, names and settings when 30 days or fewer are left (`SSL_RENEW_BEFORE`
-changes that), logs to `certs/autorenew.log`, and then runs
-`certs/renew-hook.sh <names…>` if you create one, for example to reload nginx.
-Turning the last one off, or deleting it, offers to remove the job. The
-**Renew due certificates now** row on the tools sheet runs the same pass by
-hand.
+**Wildcards, automatic (API key).** Let's Encrypt proves a wildcard
+(`*.example.com`) only through a DNS TXT record. Put the provider's key on
+the **dns** sheet once (for GoDaddy: a *Production* key and secret from
+developer.godaddy.com/keys; <kbd>T</kbd> tests it), then <kbd>i</kbd> →
+`example.com *.example.com` → method `api` → provider `godaddy`. acme.sh
+(`--dns dns_gd`) or certbot (the `certbot-dns-godaddy` plugin) adds the TXT
+record itself, and every renewal does the same without you. Keys are kept
+where the engines read them: acme.sh's `~/.acme.sh/account.conf` and
+certbot's `/etc/letsencrypt/godaddy.ini` (both mode 0600). They are typed
+without echo, never shown again, and passed to acme.sh as environment
+variables, never on the command line.
 
-**Wildcards.** A self-signed `*.example.com` works out of the box; the tool
-also suggests `example.com` as an extra name, because a wildcard does not
-cover the bare domain. Let's Encrypt only issues wildcards through a DNS
-challenge, so a wildcard request uses the `dns` method: `manual` (certbot shows
-the TXT record to add; it cannot renew on its own) or a DNS-provider plugin
-such as `cloudflare` or `route53` (needs the `certbot-dns-<provider>` plugin and
-an API credentials file; renews automatically).
+> GoDaddy only lets some accounts use its DNS API (it has asked for 10 or
+> more domains or a paid plan). If <kbd>T</kbd> answers "403 — refuses DNS API
+> access", use the manual method, or move the domain's DNS to a provider with
+> an open API (Cloudflare is free) while the domain stays at GoDaddy.
 
-To open a self-signed site by name on this machine, point the name at
-`127.0.0.1` with the [`hosts`](#hosts-the-hosts-file-entries-groups-profiles-and-the-dns-cache)
-tool (`i`, the address defaults to `127.0.0.1`).
+**Wildcards, manual (TXT by hand).** Method `manual`: the tool shows the TXT
+records to add (`_acme-challenge.example.com`, sometimes two values for the
+same name — add both), can check that they are visible (<kbd>c</kbd>), and
+then asks Let's Encrypt to verify. A manual certificate cannot renew on its
+own: <kbd>R</kbd> repeats the steps about every 60 days.
 
-Keys, CSRs and certificates it creates go to `tools/ssl/certs/` (override
-with `SSL_TOOL_CERTS`); the folder, `hosts.conf` and `paths.conf` are
-git-ignored, so private keys never end up in a commit. Files elsewhere are
-read-only here. Certbot runs through `sudo` when needed, and every command is
-printed before it runs.
+HTTP methods (`nginx`, `webroot`, `standalone`) work for names that point at
+this machine.
+
+Earlier versions also made self-signed certificates and watched HTTPS
+hosts. That is gone; files in `tools/ssl/certs/` are left untouched, and if
+the old daily self-signed renewal job is still installed the **setup** sheet
+offers to remove it.
 
 ### `ssh`: hosts, keys, agent, known hosts and tunnels
 
@@ -1165,7 +1176,7 @@ check-theme.sh       guard: no tool may redefine a shared UI function
 lib/tui.sh           shared TUI runtime: palette, helpers, keys, terminal
 lib/ports.sh         shared socket-table parser (ports, firewall, proc)
 lib/net.sh           shared DNS-flush, resolver, elevation and Windows net.exe / netsh helpers (hosts, net, users, firewall)
-lib/sched.sh         shared scheduler helpers: tagged crontab line / Task Scheduler job, cron expression evaluator (ssl, cron, backup)
+lib/sched.sh         shared scheduler helpers: tagged crontab line / Task Scheduler job, cron expression evaluator (cron, backup)
 lib/sshkeys.sh       shared SSH key-line parsing, key type names, weak-key rule, batch fingerprints (ssh, users)
 lib/dates.sh         shared pure-bash calendar arithmetic (ssl, users)
 lib/procs.sh         shared process-ending helpers: liveness, kill command, guards (proc, ports)

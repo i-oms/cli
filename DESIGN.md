@@ -393,9 +393,10 @@ line with aligned descriptions; closes with `?` or `Esc`.
   rename, `R` test + reload and `T` config test (capital: `t` and `r` are
   taken), `1`–`4` sheets. A site row whose symlinked file is gone uses the
   coral dot (`broken`), the same token as a failed state.
-  The ssl tool keeps `i` new, `d` remove (delete / unwatch / certbot delete),
-  `v` verify, and adds `R` renew / re-issue, `A` auto-renew on/off, `T`
-  certbot dry run and `e` export PFX (`e` is per-tool: docker shell, nginx edit), `1`–`4` sheets.
+  The ssl tool keeps `i` new, `d` remove (delete a certificate / forget an
+  API key), and adds `R` renew, `E` change domains (capital: `e` is per-tool),
+  `I` install + reload hook, `A` auto-renew on/off, `T` dry run / test the
+  API key and `X` revoke, `1`–`3` sheets.
   The ssh tool keeps `i` new (host / key / host key / tunnel), `e` edit (a
   host block; a key's comment), `d` remove, `v` view, `c` clear (the agent),
   `n` rename and `C` duplicate (as in nginx), and adds `T` test a login, `R`

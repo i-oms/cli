@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 # ============================================================================
 #  SSL MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
-#  Certificates on disk, live HTTPS endpoints and Let's Encrypt in one screen.
-#  Sheets 01 files (certificate files)   02 hosts (live endpoints)
-#         03 certbot (Let's Encrypt)     04 tools (openssl recipes)
+#  Let's Encrypt certificates through certbot and acme.sh, wildcards included.
+#  Sheets 01 certs (every Let's Encrypt certificate)  02 dns (provider API keys)
+#         03 setup (certbot, acme.sh, their renewal jobs)
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
-#         Enter  view: certificate · host chain · certbot details · run tool
-#         i new: self-signed cert · watch a host · certbot certificate
-#         d delete (certs/ only) · unwatch host · certbot delete
-#         R re-issue / renew  A auto-renew on/off  T dry run  v verify  e PFX
-#         r refresh  / find  ? help  s settings  1-4 sheets
+#         Enter  details · set the key · run the setup step
+#         i new certificate (wildcard: DNS API key or manual TXT records)
+#         R renew  E change domains  I install + reload hook  A auto-renew
+#         T dry run / test the API key  X revoke  d delete / forget the key
+#         r refresh  / find  ? help  s settings  1-3 sheets
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list  plain tables (also without a TTY) · -h / --help  this
-#         --renew-due [dir]  re-issue due auto-renew certs (the daily job runs it)
-#  Needs  openssl (OpenSSL or LibreSSL); certbot for sheet 03 (sudo if not root)
-#  Files  hosts.conf, paths.conf, certs/ and settings.conf next to this script
-#  Env    SSL_TOOL_CERTS (certs dir)  CERTBOT_DIR (default /etc/letsencrypt)
-#         Deletes and certbot changes always ask first.
+#  Needs  certbot (via sudo) or acme.sh (as you); openssl for dates; curl
+#  Store  API keys: ~/.acme.sh/account.conf, /etc/letsencrypt/<provider>.ini
+#  CA     always Let's Encrypt (acme.sh gets --server letsencrypt); staging on request
+#  Env    CERTBOT_DIR (default /etc/letsencrypt)  ACME_HOME (default ~/.acme.sh)
+#         Deletes, revokes and every certbot / acme.sh change ask first.
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || {
@@ -40,11 +40,10 @@ elif [[ $SCRIPT_DIR != /* ]]; then
 	SCRIPT_DIR=$PWD/$SCRIPT_DIR
 fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
-HOSTS_FILE="${SCRIPT_DIR}/hosts.conf"
-PATHS_FILE="${SCRIPT_DIR}/paths.conf"
-CERTS_DIR=${SSL_TOOL_CERTS:-${SCRIPT_DIR}/certs}
 LE_DIR=${CERTBOT_DIR:-/etc/letsencrypt}
-HOST_TMO=10 # seconds before an endpoint check gives up
+ACME_HOME=${ACME_HOME:-${LE_WORKING_DIR:-${HOME:-}/.acme.sh}}
+ACME_HOME=${ACME_HOME%/}
+ACCT="$ACME_HOME/account.conf"
 
 # Shared TUI runtime, resolved from this script (never $PWD). A lone copy of
 # this folder still prints its tables with --list; only the TUI needs it.
@@ -53,15 +52,15 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
 
 TOOLBOX_VERSION=dev
-# Scheduler helpers for the auto-renew job (lib/sched.sh, no UI, no tui.sh).
+# Scheduler helpers (lib/sched.sh): only to find and remove the daily job the
+# old self-signed auto-renew installed (SETUP sheet).
 SC_LIB="${SCRIPT_DIR}/../../lib/sched.sh"
 # shellcheck source=../../lib/sched.sh
 [[ -r $SC_LIB ]] && . "$SC_LIB"
-# Calendar arithmetic (lib/dates.sh, shared with the users tool). The scan and
-# the unattended --renew-due need it even in a lone copy of this folder, so a
-# copy of dt_civil is defined only when the library is missing (the `[[`
-# prefix keeps check-theme from counting it, like the agents tool's
-# on_windows fallback).
+# Calendar arithmetic (lib/dates.sh, shared with the users tool). The scan
+# needs it even in a lone copy of this folder, so a copy of dt_civil is
+# defined only when the library is missing (the `[[` prefix keeps
+# check-theme from counting it, like the agents tool's on_windows fallback).
 DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
 # shellcheck source=../../lib/dates.sh
 [[ -r $DT_LIB ]] && . "$DT_LIB"
@@ -75,24 +74,45 @@ DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
 }
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 
-# --- openssl access ---------------------------------------------------------
+# --- openssl access (expiry dates only) --------------------------------------
 # In Git Bash `openssl` is usually the native /mingw64/bin/openssl.exe: it
-# cannot read /c/... paths, and MSYS would rewrite "/CN=x" into a path. So
-# path conversion is off, input files go in on stdin, and output files are
-# written by cd-ing into their directory and naming them bare.
+# cannot read /c/... paths, so path conversion is off and files go in on stdin.
 ossl() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' openssl "$@"; }
-in_dir() { # dir cmd... : run cmd inside dir (bare output names stay portable)
-	local d=$1
-	shift
-	(cd -- "$d" && "$@")
-}
 # needs_sudo / as_root come from lib/tui.sh ("Privilege helpers"); main
-# calls pick_sudo. Nothing on the --list / --renew-due paths elevates.
+# calls pick_sudo. Nothing on the --list path elevates.
+
+# --- DNS providers -------------------------------------------------------------
+# One provider per line:
+#   id | name | acme.sh dnsapi | acme.sh variables | certbot plugin | certbot ini | test | how to get a key
+# Variables: a leading + = not secret (typed visibly), a trailing ? = optional.
+# certbot ini: "ini_key=VARIABLE …" (the same values, certbot's names); "-" =
+# no credentials file (route53 reads the AWS credentials of root). certbot
+# plugin "-" = this tool knows no certbot plugin for it (acme.sh only).
+# test: gd / cf = T can check the key with one HTTPS request.
+PV_ID=() PV_NAME=() PV_API=() PV_VARS=() PV_CB=() PV_INI=() PV_TEST=() PV_HELP=()
+while IFS='|' read -r _a _b _c _d _e _f _g _h; do
+	[[ -z $_a || $_a == \#* ]] && continue
+	PV_ID+=("$_a") PV_NAME+=("$_b") PV_API+=("$_c") PV_VARS+=("$_d")
+	PV_CB+=("$_e") PV_INI+=("$_f") PV_TEST+=("$_g") PV_HELP+=("$_h")
+done <<'EOF_PROVIDERS'
+godaddy|GoDaddy|dns_gd|GD_Key GD_Secret|dns-godaddy|dns_godaddy_key=GD_Key dns_godaddy_secret=GD_Secret|gd|developer.godaddy.com/keys: create a Production key (not Test). GoDaddy limits who may use its DNS API (it has asked for 10 or more domains or a Domain Pro plan); T tests the key. certbot needs the third-party certbot-dns-godaddy plugin.
+cloudflare|Cloudflare|dns_cf|CF_Token +CF_Account_ID? +CF_Zone_ID?|dns-cloudflare|dns_cloudflare_api_token=CF_Token|cf|dash.cloudflare.com, My Profile, API Tokens: a token with Zone DNS Edit for the zone. Account or zone id only when the token is limited to one zone.
+digitalocean|DigitalOcean|dns_dgon|DO_API_KEY|dns-digitalocean|dns_digitalocean_token=DO_API_KEY||cloud.digitalocean.com, API: a personal access token with write scope.
+route53|AWS Route 53|dns_aws|+AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY|dns-route53|-||An IAM user allowed route53:ListHostedZones, GetChange and ChangeResourceRecordSets. certbot reads root's AWS credentials (/root/.aws), not a file from here.
+namecheap|Namecheap|dns_namecheap|+NAMECHEAP_USERNAME NAMECHEAP_API_KEY +NAMECHEAP_SOURCEIP|-|-||Profile, Tools, API Access: enable it and whitelist this server's public IP (the source IP asked here).
+linode|Linode / Akamai|dns_linode_v4|LINODE_V4_API_KEY|dns-linode|dns_linode_key=LINODE_V4_API_KEY||cloud.linode.com, API Tokens: Domains read/write.
+ovh|OVH|dns_ovh|+OVH_END_POINT OVH_AK OVH_AS OVH_CK|dns-ovh|dns_ovh_endpoint=OVH_END_POINT dns_ovh_application_key=OVH_AK dns_ovh_application_secret=OVH_AS dns_ovh_consumer_key=OVH_CK||Create an application token at the endpoint's /createToken page; end point e.g. ovh-eu.
+porkbun|Porkbun|dns_porkbun|PORKBUN_API_KEY PORKBUN_SECRET_API_KEY|-|-||porkbun.com/account/api, then turn on API access for the domain.
+namesilo|NameSilo|dns_namesilo|Namesilo_Key|-|-||namesilo.com, API Manager.
+vultr|Vultr|dns_vultr|VULTR_API_KEY|-|-||my.vultr.com, Account, API.
+duckdns|DuckDNS|dns_duckdns|DuckDNS_Token|-|-||The token shown on duckdns.org after signing in.
+EOF_PROVIDERS
+unset _a _b _c _d _e _f _g _h
 
 # --- State ------------------------------------------------------------------
-SHEETS=4 # 0 files  1 hosts  2 certbot  3 tools
+SHEETS=3 # 0 certs  1 dns  2 setup
 SHEET=0
-SEL_MEM=(0 0 0 0)
+SEL_MEM=(0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -104,10 +124,10 @@ TOAST=""
 TOASTC=""
 TOAST_ACK=""
 TUI_NAME="SSL Manager"
-SUBTITLE="certificates, endpoints, certbot, openssl"
-SHEET_FULL=(FILES HOSTS CERTBOT TOOLS)
-SHEET_ABBR=(FILE HOST CBOT TOOL)
-SHEET_COUNTED=(1 1 1 0)
+SUBTITLE="Let's Encrypt: certbot, acme.sh, DNS API keys"
+SHEET_FULL=(CERTS DNS SETUP)
+SHEET_ABBR=(CERT DNS SET)
+SHEET_COUNTED=(1 1 0)
 MARKS=" "
 NMARK=0
 COUNT=0
@@ -116,28 +136,35 @@ ROWS=24
 DET_W=30
 NAMEW=20
 SHOW_AUX=0
-PRIM="view"
+PRIM="details"
 
-OSSL=pending # pending | ok | missing
-OSSL_VER="…"
-CERTBOT=0
 LOADED=0
-HOSTS_PENDING=0
-TODAY_UI="" # epoch days, from the scan job (no date fork in the UI process)
-JOB="" # scan | hosts | act
+OSSL=pending # pending | ok | missing
+OSSL_VER=""
+CB_VER=""      # certbot version; "" = not installed
+AC_BIN=""      # acme.sh path; "" = not installed
+AC_VER=""
+TODAY_UI=""
+JOB="" # scan | act
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
 NEXP=0
-CNT=(0 0 0 0)
+CNT=(0 0 0)
+SCHED="" SCHED_UNIT="" # certbot's renewal scheduler
+AC_CRON=off            # acme.sh's cron job: on | off | na
+LEGACY=off             # the old self-signed daily job: on | off
+AR_TASK=cli-toolbox-ssl-autorenew
+LE_WORD="Let's Encrypt"
 
 # One certificate record = 11 fields joined by "|":
 #   cn | issuer cn | from | until | days left | key alg | bits | self | ca | sha256 | sans
-FL_PATH=() FL_KEY=() FL_REC=() FL_ALSO=()
-HO_HOST=() HO_PORT=() HO_ST=() HO_ERR=() HO_REC=()
-CB_NAME=() CB_AUTH=() CB_INST=() CB_CERT=() CB_DOMS=() CB_ST=() CB_REC=()
-TL_NAME=("Self-signed certificate" "Private key + CSR" "Inspect a file" "Check a host now" "Export to PFX (PKCS#12)" "DH parameters" "Renew due certificates now")
-TL_SHORT=(x509 csr inspect check pfx dh renew)
+# One certificate row (both engines):
+LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
+LE_DOMS=() LE_ST=() LE_AUTO=() LE_CA=() LE_NEXT=() LE_HOOK=() LE_KEYF=() LE_REC=()
+PV_SAVED=() # per provider: 2 all required variables saved for acme.sh, 1 some, 0 none
+PV_HASINI=() # per provider: 1 when the certbot credentials file exists
+SU_ID=()     # setup rows: certbot cbsched acme accron legacy
 
 DL=()
 L=()
@@ -243,12 +270,6 @@ $out
 EOF
 }
 
-first_line() { # file -> FL, its first line without CR
-	FL=""
-	{ IFS= read -r FL || true; } <"$1" 2>/dev/null
-	FL=${FL%$'\r'}
-}
-
 today_days() { # -> TODAY (epoch days, UTC)
 	local y m d
 	read -r y m d <<EOF
@@ -260,77 +281,77 @@ EOF
 	TODAY=$CIV
 }
 
-work_dir() { # -> WD, a scratch dir for one job (inside the lib's BG_DIR when set)
-	if [[ -n ${BG_OUT:-} ]]; then
-		WD="$BG_OUT.w"
-		mkdir -p -- "$WD" 2>/dev/null && return 0
-	fi
-	WD=$(mktemp -d "${TMPDIR:-/tmp}/sslm.XXXXXX" 2>/dev/null) || return 1
-}
+is_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
 
-key_for() { # cert path -> KEYF, the private key beside it (or "")
-	local d=${1%/*} b=${1##*/}
-	b=${b%.*}
-	KEYF=""
-	if [[ -e $d/$b.key ]]; then
-		KEYF="$d/$b.key"
-	elif [[ ($b == cert || $b == fullchain) && -e $d/privkey.pem ]]; then
-		KEYF="$d/privkey.pem"
-	elif [[ -e $d/privkey.pem && -e $d/$b.pem && $b != chain ]]; then
-		KEYF="$d/privkey.pem"
+acme_find() { # -> AC_BIN ("" when acme.sh is not installed)
+	AC_BIN=""
+	if [[ -f $ACME_HOME/acme.sh ]]; then
+		AC_BIN="$ACME_HOME/acme.sh"
+	elif command -v acme.sh >/dev/null 2>&1; then
+		AC_BIN=$(command -v acme.sh)
 	fi
 }
 
-cert_dirs() { # -> DIRS, the directories searched for certificate files
-	local d line
-	DIRS=("$CERTS_DIR")
-	for d in "$LE_DIR"/live/*/; do [[ -d $d ]] && DIRS+=("${d%/}"); done
-	for d in /etc/nginx/ssl /etc/ssl/localcerts; do
-		[[ -d $d ]] && DIRS+=("$d")
-		for line in "$d"/*/; do [[ -d $line ]] && DIRS+=("${line%/}"); done
+pv_of_api() { # acme.sh dnsapi (dns_gd) -> PVI (provider index) ; 1 when unknown
+	local i
+	for ((i = 0; i < ${#PV_ID[@]}; i++)); do
+		[[ ${PV_API[$i]} == "$1" ]] && PVI=$i && return 0
 	done
-	if [[ -r $PATHS_FILE ]]; then
-		while IFS= read -r line || [[ -n $line ]]; do
-			line=${line%$'\r'}
-			while [[ $line == " "* || $line == $'\t'* ]]; do line=${line#?}; done
-			[[ -z $line || $line == \#* ]] && continue
-			[[ $line == "~/"* ]] && line="${HOME:-}/${line#\~/}"
-			line=${line%/}
-			[[ -d $line ]] || continue
-			DIRS+=("$line")
-			for d in "$line"/*/; do [[ -d $d ]] && DIRS+=("${d%/}"); done
-		done <"$PATHS_FILE"
+	return 1
+}
+
+pv_of_id() { # id or number (1-based) -> PVI ; 1 when unknown
+	local i
+	if [[ $1 =~ ^[0-9]+$ ]] && (($1 >= 1 && $1 <= ${#PV_ID[@]})); then
+		PVI=$(($1 - 1))
+		return 0
 	fi
+	for ((i = 0; i < ${#PV_ID[@]}; i++)); do
+		[[ ${PV_ID[$i]} == "$1" ]] && PVI=$i && return 0
+	done
+	return 1
 }
 
-read_hosts() { # -> HT, "host:port" targets from hosts.conf
-	local line h p
-	HT=()
-	[[ -r $HOSTS_FILE ]] || return 0
-	while IFS= read -r line || [[ -n $line ]]; do
-		line=${line%$'\r'}
-		line=${line%%#*}
-		line=${line//[[:space:]]/}
-		[[ -z $line ]] && continue
-		h=${line%%:*}
-		p=443
-		[[ $line == *:* ]] && p=${line#*:}
-		[[ $p =~ ^[0-9]+$ ]] || continue
-		HT+=("$h:$p")
-	done <"$HOSTS_FILE"
+meth_acme() { # Le_Webroot value -> MT (method words)
+	local w=${1%%,*}
+	case $w in
+	dns) MT="dns:manual" ;;
+	dns_*)
+		if pv_of_api "$w"; then MT="dns:${PV_ID[$PVI]}"; else MT="dns:${w#dns_}"; fi
+		;;
+	no) MT=standalone ;;
+	nginx*) MT=nginx ;;
+	apache*) MT=apache ;;
+	"") MT="?" ;;
+	*) MT=webroot ;;
+	esac
 }
 
-# Phase 1 (local, quick). Prints for scan_apply:
-#   E|message            openssl missing (files are not parsed then)
-#   O|OpenSSL 3.5.7      openssl version     B|1  certbot on PATH
-#   F|path|key|<record>  one line per distinct certificate file
-#   L|host|port          one line per watched endpoint (checked by host_job)
-#   C|name|auth|installer|cert|domains|ok/noread/missing|<record>
+b64_dec() { # acme.sh's __ACME_BASE64__START_…_END_ -> B64 (plain when not encoded)
+	B64=$1
+	case $1 in
+	__ACME_BASE64__START_*__ACME_BASE64__END_)
+		B64=${1#__ACME_BASE64__START_}
+		B64=${B64%__ACME_BASE64__END_}
+		B64=$(printf '%s' "$B64" | ossl base64 -d -A 2>/dev/null)
+		;;
+	esac
+}
+
+# Phase 1 (one background job). Prints for scan_apply:
+#   O|OpenSSL 3.5.7  or  E|        openssl (only for expiry dates)
+#   B|2.11.0                       certbot found
+#   Z|/path/acme.sh|v3.1.1         acme.sh found
+#   T|<epoch days>
+#   X|eng|name|dir|ecc|method|installed|cert|domains|st|auto|ca|next|hook|keyfile|<record>
+#   P|index|saved|ini              provider credentials (no values)
+#   S|sched|unit  Y|on/off/na  J|on/off
 scan_job() {
-	local have=1 v d f k t nm cert auth inst doms line inmap st auto
+	local have=1 v t nm f k line inmap st auto cert auth inst doms pref srv hook ecc d base
+	local w alt api keyl nxt rk rf rl
 	if ! command -v openssl >/dev/null 2>&1; then
 		have=0
-		printf 'E|openssl not found on PATH\n'
+		printf 'E|\n'
 	else
 		v=$(ossl version 2>/dev/null)
 		v=${v%$'\r'}
@@ -339,7 +360,23 @@ $v
 EOF
 		printf 'O|%s %s\n' "${nm:-openssl}" "$t"
 	fi
-	command -v certbot >/dev/null 2>&1 && printf 'B|1\n'
+	if command -v certbot >/dev/null 2>&1; then
+		v=$(certbot --version 2>&1)
+		v=${v%%$'\n'*}
+		v=${v%$'\r'}
+		printf 'B|%s\n' "${v##* }"
+	fi
+	acme_find
+	if [[ -n $AC_BIN ]]; then
+		v=""
+		while IFS= read -r line; do
+			line=${line%$'\r'}
+			[[ $line == v[0-9]* ]] && v=$line
+		done <<EOF
+$("$AC_BIN" --version 2>/dev/null)
+EOF
+		printf 'Z|%s|%s\n' "$AC_BIN" "${v:-?}"
+	fi
 	today_days
 	printf 'T|%s\n' "$TODAY"
 	local restore=0
@@ -347,30 +384,12 @@ EOF
 		shopt -s nullglob
 		restore=1
 	}
-	if ((have)); then
-		cert_dirs
-		local seen=" "
-		for d in "${DIRS[@]}"; do
-			[[ $seen == *" $d "* ]] && continue
-			seen+="$d "
-			for f in "$d"/*.pem "$d"/*.crt "$d"/*.cer; do
-				[[ -f $f && -r $f ]] || continue
-				[[ $d == "$LE_DIR"/live/* && ${f##*/} == chain.pem ]] && continue
-				first_line "$f"
-				[[ $FL == "-----BEGIN CERTIFICATE-----" ]] || continue
-				cert_fields "$f" "$TODAY" || continue
-				key_for "$f"
-				printf 'F|%s|%s|%s\n' "$f" "$KEYF" "$CF"
-			done
-		done
-	fi
-	read_hosts
-	for t in ${HT[@]+"${HT[@]}"}; do printf 'L|%s|%s\n' "${t%:*}" "${t##*:}"; done
+	# certbot: one renewal conf per certificate.
 	for f in "$LE_DIR"/renewal/*.conf; do
 		[[ -r $f ]] || continue
 		nm=${f##*/}
 		nm=${nm%.conf}
-		cert="" auth="" inst="" doms="" inmap=0 auto=1
+		cert="" auth="" inst="" doms="" inmap=0 auto=1 pref="" srv="" hook=""
 		while IFS= read -r line || [[ -n $line ]]; do
 			line=${line%$'\r'}
 			case $line in
@@ -386,12 +405,27 @@ EOF
 					cert) cert=$v ;;
 					authenticator) auth=$v ;;
 					installer) inst=$v ;;
+					pref_challs) pref=$v ;;
+					server) srv=$v ;;
+					renew_hook) hook=$v ;;
 					autorenew) case $v in [Ff]alse | 0 | [Nn]o | [Oo]ff) auto=0 ;; esac ;;
 					esac
 				fi
 				;;
 			esac
 		done <"$f"
+		case $auth in
+		manual) if [[ $pref == *http* ]]; then MT="manual http"; else MT="dns:manual"; fi ;;
+		dns-*) MT="dns:${auth#dns-}" ;;
+		"") MT="?" ;;
+		*) MT=$auth ;;
+		esac
+		[[ $MT == "dns:manual" || $MT == "manual http" ]] && ((auto)) && auto=2
+		case $srv in
+		*staging*) srv=staging ;;
+		"" | *letsencrypt*) srv="Let's Encrypt" ;;
+		*) srv=${srv#*://} srv=${srv%%/*} ;;
+		esac
 		[[ -z $cert ]] && cert="$LE_DIR/live/$nm/cert.pem"
 		st=missing CF=""
 		if [[ -r $cert ]]; then
@@ -400,1293 +434,109 @@ EOF
 		elif [[ -e $cert || -d ${cert%/*} || -d $LE_DIR/live ]]; then
 			st=noread
 		fi
-		printf 'C|%s|%s|%s|%s|%s|%s|%s\n' "$nm" "$auth" "${inst//None/}" "$cert" "$doms" "$st" "$CF"
-		printf 'R|%s\n' "$auto"
+		[[ $inst == None ]] && inst=""
+		[[ -n $inst ]] && inst="$inst (certbot)"
+		printf 'X|certbot|%s||0|%s|%s|%s|%s|%s|%s|%s||%s|%s|%s\n' "$nm" "$MT" "${inst//|/!}" "${cert//|/!}" \
+			"$doms" "$st" "$auto" "$srv" "${hook//|/!}" "${cert%/*}/privkey.pem" "$CF"
+	done
+	# acme.sh: <home>/<domain>[_ecc]/<domain>.conf per certificate.
+	if [[ -n $ACME_HOME && -d $ACME_HOME ]]; then
+		for d in "$ACME_HOME"/*/; do
+			base=${d%/}
+			base=${base##*/}
+			case $base in ca | deploy | dnsapi | notify | http.header) continue ;; esac
+			ecc=0
+			nm=$base
+			if [[ $nm == *_ecc ]]; then
+				ecc=1
+				nm=${nm%_ecc}
+			fi
+			f="$d$nm.conf"
+			[[ -f $f && -r $f ]] || continue
+			w="" alt="" api="" keyl="" nxt="" rk="" rf="" rl=""
+			while IFS= read -r line || [[ -n $line ]]; do
+				line=${line%$'\r'}
+				[[ $line == Le_*=* ]] || continue
+				k=${line%%=*}
+				v=${line#*=}
+				v=${v#\'}
+				v=${v%\'}
+				case $k in
+				Le_Alt) alt=$v ;;
+				Le_Webroot) w=$v ;;
+				Le_API) api=$v ;;
+				Le_Keylength) keyl=$v ;;
+				Le_NextRenewTimeStr) nxt=$v ;;
+				Le_RealFullChainPath) rf=$v ;;
+				Le_RealKeyPath) rk=$v ;;
+				Le_ReloadCmd) rl=$v ;;
+				esac
+			done <"$f"
+			[[ $keyl == ec-* ]] && ecc=1
+			meth_acme "$w"
+			auto=1
+			[[ $MT == "dns:manual" ]] && auto=2
+			doms=$nm
+			[[ -n $alt && $alt != no ]] && doms+=",$alt"
+			case $api in
+			*staging*) api=staging ;;
+			"" | *letsencrypt*) api="Let's Encrypt" ;;
+			*) api=${api#*://} api=${api%%/*} ;;
+			esac
+			[[ -n $rl ]] && b64_dec "$rl" && rl=$B64
+			[[ $nxt == *T* ]] && nxt=${nxt%%T*}
+			cert="$d$nm.cer"
+			st=missing CF=""
+			if [[ -r $cert ]]; then
+				st=noread
+				((have)) && cert_fields "$cert" "$TODAY" && st=ok
+			fi
+			printf 'X|acme|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$nm" "$base" "$ecc" "$MT" "${rf//|/!}" \
+				"${cert//|/!}" "$doms" "$st" "$auto" "$api" "$nxt" "${rl//|/!}" "${rk:-$d$nm.key}" "$CF"
+		done
+	fi
+	# Provider credentials: names only, never values.
+	local i n req got ini x
+	for ((i = 0; i < ${#PV_ID[@]}; i++)); do
+		req=0 got=0
+		for x in ${PV_VARS[$i]}; do
+			[[ $x == *\? ]] && continue
+			x=${x#+}
+			req=$((req + 1))
+			acct_get "$x" && got=$((got + 1))
+		done
+		for x in ${PV_VARS[$i]}; do
+			x=${x#+}
+			x=${x%\?}
+			acct_get "$x" && printf 'N|%s\n' "$x"
+		done
+		n=0
+		((got > 0)) && n=1
+		((req > 0 && got == req)) && n=2
+		ini=0
+		[[ ${PV_CB[$i]} != - && -e $LE_DIR/${PV_ID[$i]}.ini ]] && ini=1
+		printf 'P|%s|%s|%s\n' "$i" "$n" "$ini"
 	done
 	((restore)) && shopt -u nullglob
-	# Auto-renew: this tool's list and daily job, and certbot's scheduler.
-	ar_read
-	for ((k = 0; k < ${#AR_N[@]}; k++)); do printf 'A|%s|%s\n' "${AR_N[$k]}" "${AR_D[$k]}"; done
-	job_state
-	printf 'J|%s\n' "$JOBST"
-	if [[ -d $LE_DIR/renewal ]]; then
+	# Renewal schedulers.
+	if command -v certbot >/dev/null 2>&1; then
 		cb_sched
 		printf 'S|%s|%s\n' "$SCHED" "$SCHED_UNIT"
 	fi
-	return 0
-}
-
-host_check() { # host port outfile : one H| line, under a watchdog
-	local h=$1 p=$2 o=$3 pid w rc line msg=""
-	ossl s_client -connect "$h:$p" -servername "$h" </dev/null >"$o.raw" 2>"$o.err" &
-	pid=$!
-	(
-		sleep "$HOST_TMO"
-		kill "$pid" 2>/dev/null
-	) >/dev/null 2>&1 &
-	w=$!
-	wait "$pid"
-	rc=$?
-	kill "$w" 2>/dev/null
-	local out=""
-	[[ -s $o.raw ]] && out=$(ossl x509 -noout -fingerprint -sha256 -text <"$o.raw" 2>/dev/null)
-	if [[ -n $out ]] && parse_x509 "$TODAY" <<EOF
-$out
-EOF
-	then
-		printf 'H|%s|%s|ok|%s\n' "$h" "$p" "$CF" >"$o"
-		return 0
-	fi
-	if ((rc > 128)); then
-		msg="no answer within ${HOST_TMO}s"
-	elif [[ -r $o.err ]]; then
-		while IFS= read -r line || [[ -n $line ]]; do
-			line=${line%$'\r'}
-			case $line in
-			*"Connection refused"* | *BIO_connect*) msg="connection refused" ;;
-			*"unexpected eof"*) msg="no TLS on this port" ;;
-			*"timed out"* | *"Timed out"*) msg="connection timed out" ;;
-			*"not known"* | *"nodename nor servname"* | *"No such host"* | *"getaddrinfo"* | *"BIO_lookup"*) msg="host not found" ;;
-			*"wrong version number"* | *"packet length too long"*) msg="no TLS on this port" ;;
-			*"alert"*) msg="TLS handshake failed" ;;
-			*[Ee]rror* | *errno*)
-				if [[ -z $msg ]]; then
-					msg=${line#*:error:*:}
-					msg=${msg:0:70}
-				fi
-				;;
-			esac
-		done <"$o.err"
-	fi
-	printf 'H|%s|%s|err|%s\n' "$h" "$p" "${msg:-no certificate received}" >"$o"
-}
-
-# Phase 2 (network): every endpoint in parallel. Prints H| lines.
-host_job() { # today host:port...
-	local i=0 j t made=0
-	TODAY=$1
-	shift
-	work_dir || return 0
-	[[ $WD == */sslm.* ]] && made=1
-	for t in "$@"; do
-		host_check "${t%:*}" "${t##*:}" "$WD/h.$i" &
-		i=$((i + 1))
-	done
-	wait
-	for ((j = 0; j < i; j++)); do
-		[[ -r $WD/h.$j ]] || continue
-		IFS= read -r t <"$WD/h.$j"
-		printf '%s\n' "$t"
-	done
-	((made)) && rm -rf -- "$WD"
-	return 0
-}
-
-# --- Applying job output (fork-free, no lib calls: --list uses it too) ---------
-scan_apply() { # stdin: scan_job output
-	local tag a b c d e f g h got=0 i k
-	local -a oh=() orec=() ost=() oerr=()
-	for ((i = 0; i < ${#HO_HOST[@]}; i++)); do
-		oh+=("${HO_HOST[$i]}:${HO_PORT[$i]}")
-		orec+=("${HO_REC[$i]}")
-		ost+=("${HO_ST[$i]}")
-		oerr+=("${HO_ERR[$i]}")
-	done
-	FL_PATH=() FL_KEY=() FL_REC=() FL_ALSO=()
-	HO_HOST=() HO_PORT=() HO_ST=() HO_ERR=() HO_REC=()
-	CB_NAME=() CB_AUTH=() CB_INST=() CB_CERT=() CB_DOMS=() CB_ST=() CB_REC=() CB_AUTO=()
-	AR_N=() AR_D=() JOBST=off SCHED="" SCHED_UNIT=""
-	OSSL=ok CERTBOT=0
-	while IFS= read -r line; do
-		tag=${line%%|*}
-		[[ $tag == "$line" ]] && continue
-		line=${line#*|}
-		case $tag in
-		E)
-			OSSL=missing OSSL_VER=""
-			got=1
-			;;
-		O)
-			OSSL_VER=$line
-			got=1
-			;;
-		B) CERTBOT=1 ;;
-		T) TODAY_UI=$line ;;
-		F)
-			a=${line%%|*}
-			line=${line#*|}
-			b=${line%%|*}
-			line=${line#*|}
-			# One row per certificate: the same one under several names
-			# (cert.pem / fullchain.pem) is listed once.
-			k=-1
-			for ((i = 0; i < ${#FL_REC[@]}; i++)); do
-				rec_fp "${FL_REC[$i]}"
-				g=$FP
-				rec_fp "$line"
-				if [[ -n $FP && $g == "$FP" ]]; then
-					k=$i
-					break
-				fi
-			done
-			if ((k >= 0)); then
-				FL_ALSO[k]="${FL_ALSO[$k]}${FL_ALSO[$k]:+,}$a"
-				[[ -z ${FL_KEY[$k]} ]] && FL_KEY[k]=$b
-			else
-				FL_PATH+=("$a")
-				FL_KEY+=("$b")
-				FL_REC+=("$line")
-				FL_ALSO+=("")
-			fi
-			;;
-		L)
-			a=${line%%|*}
-			b=${line#*|}
-			HO_HOST+=("$a")
-			HO_PORT+=("$b")
-			k=-1
-			for ((i = 0; i < ${#oh[@]}; i++)); do
-				[[ ${oh[$i]} == "$a:$b" ]] && k=$i && break
-			done
-			if ((k >= 0)); then
-				HO_ST+=("${ost[$k]}")
-				HO_ERR+=("${oerr[$k]}")
-				HO_REC+=("${orec[$k]}")
-			else
-				HO_ST+=(pending)
-				HO_ERR+=("")
-				HO_REC+=("")
-			fi
-			;;
-		C)
-			IFS='|' read -r a b c d e f h <<EOF
-$line
-EOF
-			# h is only the first record field; the record is whatever follows f.
-			g=${line#*|*|*|*|*|*|}
-			CB_NAME+=("$a")
-			CB_AUTH+=("$b")
-			CB_INST+=("$c")
-			CB_CERT+=("$d")
-			CB_DOMS+=("$e")
-			CB_ST+=("$f")
-			CB_REC+=("$g")
-			CB_AUTO+=(1)
-			;;
-		R) ((${#CB_AUTO[@]})) && CB_AUTO[${#CB_AUTO[@]} - 1]=$line ;;
-		A)
-			AR_N+=("${line%%|*}")
-			AR_D+=("${line#*|}")
-			;;
-		J) JOBST=$line ;;
-		S)
-			SCHED=${line%%|*}
-			SCHED_UNIT=${line#*|}
-			;;
-		esac
-	done
-	((got)) || return 1
-	recount
-	return 0
-}
-
-host_apply() { # stdin: host_job output
-	local line h p st rest i
-	while IFS= read -r line; do
-		[[ $line == H\|* ]] || continue
-		line=${line#H|}
-		h=${line%%|*}
-		line=${line#*|}
-		p=${line%%|*}
-		line=${line#*|}
-		st=${line%%|*}
-		rest=${line#*|}
-		for ((i = 0; i < ${#HO_HOST[@]}; i++)); do
-			[[ ${HO_HOST[$i]} == "$h" && ${HO_PORT[$i]} == "$p" ]] || continue
-			if [[ $st == ok ]]; then
-				HO_ST[i]=ok HO_REC[i]=$rest HO_ERR[i]=""
-			else
-				HO_ST[i]=err HO_ERR[i]=$rest
-			fi
-		done
-	done
-	recount
-	return 0
-}
-
-rec_fp() { # record -> FP, its fingerprint field
-	local s=$1
-	s=${s#*|*|*|*|*|*|*|*|*|}
-	FP=${s%%|*}
-}
-
-rec_split() { # record -> CUR_CN CUR_ISS CUR_FROM CUR_UNTIL CUR_DAYS CUR_ALG CUR_BITS CUR_SELF CUR_CA CUR_FP CUR_SANS
-	local s=$1 i v
-	local -a f=()
-	for ((i = 0; i < 11; i++)); do
-		v=${s%%|*}
-		f[i]=$v
-		if [[ $v == "$s" ]]; then s=""; else s=${s#*|}; fi
-	done
-	CUR_CN=${f[0]} CUR_ISS=${f[1]} CUR_FROM=${f[2]} CUR_UNTIL=${f[3]} CUR_DAYS=${f[4]}
-	CUR_ALG=${f[5]} CUR_BITS=${f[6]} CUR_SELF=${f[7]:-0} CUR_CA=${f[8]:-0} CUR_FP=${f[9]} CUR_SANS=${f[10]}
-}
-
-recount() { # -> CNT per sheet, NEXP (known certificates with ≤ 30 days left)
-	local i
-	NEXP=0
-	for ((i = 0; i < ${#FL_REC[@]}; i++)); do
-		rec_split "${FL_REC[$i]}"
-		[[ -n $CUR_DAYS ]] && ((CUR_DAYS <= 30)) && NEXP=$((NEXP + 1))
-	done
-	for ((i = 0; i < ${#HO_REC[@]}; i++)); do
-		[[ ${HO_ST[$i]} == ok ]] || continue
-		rec_split "${HO_REC[$i]}"
-		[[ -n $CUR_DAYS ]] && ((CUR_DAYS <= 30)) && NEXP=$((NEXP + 1))
-	done
-	for ((i = 0; i < ${#CB_REC[@]}; i++)); do
-		[[ ${CB_ST[$i]} == ok ]] || continue
-		rec_split "${CB_REC[$i]}"
-		[[ -n $CUR_DAYS ]] && ((CUR_DAYS <= 30)) && NEXP=$((NEXP + 1))
-	done
-	CNT=("${#FL_PATH[@]}" "${#HO_HOST[@]}" "${#CB_NAME[@]}" "${#TL_NAME[@]}")
-}
-
-days_txt() { # days -> DT (10-cell status), DCODE (g y r d), DLONG
-	local d=$1
-	if [[ -z $d ]]; then
-		DT="?" DCODE=d DLONG="expiry unknown"
-	elif ((d < 0)); then
-		DT=expired DCODE=r DLONG="expired $((-d)) days ago"
-	elif ((d == 0)); then
-		DT="0d" DCODE=r DLONG="expires today"
-	elif ((d <= 30)); then
-		DT="${d}d" DCODE=y DLONG="expires in $d days"
-	else
-		DT="${d}d" DCODE=g DLONG="valid · $d days left"
-	fi
-}
-
-# --- Job control (main loop side) -----------------------------------------------
-start_scan() { # [toast when finished]
-	SCAN_DONE_MSG=${1:-}
-	BUSY_MSG="reading certificates…"
-	JOB=scan
-	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
-	bg_start scan_job && return 0
-	JOB="" # no temp dir for a job: read in the foreground instead
-	scan_apply <<EOF
-$(scan_job)
-EOF
-	LOADED=1
-	build_list
-}
-
-start_hosts() {
-	local i
-	local -a t=()
-	((${#HO_HOST[@]} > 0)) && [[ $OSSL == ok ]] || return 0
-	for ((i = 0; i < ${#HO_HOST[@]}; i++)); do t+=("${HO_HOST[$i]}:${HO_PORT[$i]}"); done
-	HOSTS_PENDING=1
-	BUSY_MSG="checking ${#t[@]} endpoint(s)…"
-	JOB=hosts
-	bg_start host_job "$TODAY_UI" "${t[@]}" || {
-		JOB=""
-		HOSTS_PENDING=0
-	}
-}
-
-job_collect() { # apply a finished job's result; 0 when the screen changed
-	bg_busy || return 1
-	local rc=0 j
-	bg_poll || rc=$?
-	((rc == 1)) && return 1
-	j=$JOB
-	JOB=""
-	case $j in
-	scan)
-		if ((rc == 0)) && scan_apply <"$BG_OUT"; then
-			LOADED=1
-			build_list
-			[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
-			start_hosts
+	if [[ -n $AC_BIN ]]; then
+		if is_win || ! command -v crontab >/dev/null 2>&1; then
+			printf 'Y|na\n'
 		else
-			LOADED=1
-			build_list
-			toast "could not read certificates — press r to retry" "$RE"
+			case $(crontab -l 2>/dev/null) in *acme.sh*--cron*) printf 'Y|on\n' ;; *) printf 'Y|off\n' ;; esac
 		fi
-		;;
-	hosts)
-		((rc == 0)) && host_apply <"$BG_OUT"
-		HOSTS_PENDING=0
-		build_list
-		;;
-	act)
-		if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
-		start_scan
-		;;
-	esac
-	return 0
-}
-
-# --- Lists ------------------------------------------------------------------
-issuer_short() { # -> AUXV for a record already split into CUR_*
-	if ((CUR_CA)) && ((CUR_SELF)); then
-		AUXV=root
-	elif ((CUR_SELF)); then
-		AUXV=self
-	elif ((CUR_CA)); then
-		AUXV=CA
-	else
-		AUXV=$CUR_ISS
 	fi
-}
-
-build_list() {
-	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
-	NMARK=0
-	local i nm st code nocase=0
-	shopt -q nocasematch || {
-		shopt -s nocasematch
-		nocase=1
-	}
-	case $SHEET in
-	0)
-		for ((i = 0; i < ${#FL_PATH[@]}; i++)); do
-			rec_split "${FL_REC[$i]}"
-			days_txt "$CUR_DAYS"
-			issuer_short
-			nm=${CUR_CN:-${FL_PATH[$i]##*/}}
-			add_row "$i" "$nm" "$DT" "$DCODE" "$AUXV" \
-				"$nm ${FL_PATH[$i]} ${CUR_SANS} ${CUR_ISS} $DT"
-		done
-		;;
-	1)
-		for ((i = 0; i < ${#HO_HOST[@]}; i++)); do
-			case ${HO_ST[$i]} in
-			ok)
-				rec_split "${HO_REC[$i]}"
-				days_txt "$CUR_DAYS"
-				st=$DT code=$DCODE
-				;;
-			err) st=error code=r ;;
-			*) st="…" code=d ;;
-			esac
-			# A re-check keeps the last answer on screen; only new rows wait.
-			add_row "$i" "${HO_HOST[$i]}" "$st" "$code" "${HO_PORT[$i]}" \
-				"${HO_HOST[$i]}:${HO_PORT[$i]} $st"
-		done
-		;;
-	2)
-		for ((i = 0; i < ${#CB_NAME[@]}; i++)); do
-			case ${CB_ST[$i]} in
-			ok)
-				rec_split "${CB_REC[$i]}"
-				days_txt "$CUR_DAYS"
-				st=$DT code=$DCODE
-				;;
-			noread) st="root only" code=d ;;
-			*) st=missing code=r ;;
-			esac
-			add_row "$i" "${CB_NAME[$i]}" "$st" "$code" "${CB_AUTH[$i]:--}" \
-				"${CB_NAME[$i]} ${CB_DOMS[$i]} ${CB_AUTH[$i]} $st"
-		done
-		;;
-	3)
-		for ((i = 0; i < ${#TL_NAME[@]}; i++)); do
-			if [[ $OSSL == ok ]]; then st=ready code=g; else st="no openssl" code=d; fi
-			add_row "$i" "${TL_NAME[$i]}" "$st" "$code" "" "${TL_NAME[$i]} ${TL_SHORT[$i]}"
-		done
-		;;
-	esac
-	((nocase)) && shopt -u nocasematch
-	COUNT=${#F_IDX[@]}
-	if ((COUNT == 0)); then
-		SEL=0
-		OFF=0
-	else
-		((SEL >= COUNT)) && SEL=$((COUNT - 1))
-		((SEL < 0)) && SEL=0
+	if declare -F sc_state >/dev/null; then
+		sc_state "$AR_TASK"
+		[[ $SC_ST == on ]] && printf 'J|on\n'
 	fi
 	return 0
 }
 
-in_certs() { [[ $1 == "$CERTS_DIR"/* ]]; } # path : 0 when this tool made it
-
-# --- Rendering hooks (fork-free) ---------------------------------------------
-prim_label() { # -> PRIM, what Enter does for the selection
-	if [[ $OSSL == missing && $SHEET != 2 ]]; then
-		PRIM=retry
-		return
-	fi
-	if ! sel_gi; then
-		case $SHEET in
-		0) PRIM="new cert" ;;
-		1) PRIM="add host" ;;
-		2) PRIM="new cert" ;;
-		*) PRIM=refresh ;;
-		esac
-		return
-	fi
-	case $SHEET in
-	0) PRIM=view ;;
-	1) PRIM="view chain" ;;
-	2) PRIM=details ;;
-	3) PRIM=run ;;
-	esac
-}
-
-det_cert() { # name : the shared certificate fields from CUR_*
-	local kind
-	det_head "$1"
-	det_list names "$CUR_SANS" ","
-	det_field issuer "${CUR_ISS:--}"
-	det_field from "${CUR_FROM:--}"
-	det_field until "${CUR_UNTIL:--}"
-	days_txt "$CUR_DAYS"
-	det_state "$DCODE" "$DLONG"
-	det_field key "${CUR_ALG:-?}${CUR_BITS:+ $CUR_BITS bit}"
-	if ((CUR_CA && CUR_SELF)); then
-		kind="root CA (self-signed)"
-	elif ((CUR_SELF)); then
-		kind="self-signed"
-	elif ((CUR_CA)); then
-		kind="CA certificate"
-	else
-		kind="issued by a CA"
-	fi
-	det_field type "$kind"
-	if ((${#CUR_FP} > 23)); then det_field sha256 "${CUR_FP:0:23}…"; else det_field sha256 "${CUR_FP:--}"; fi
-}
-
-det_missing() {
-	if [[ $OSSL == pending ]]; then
-		det_head "SSL"
-		DL+=("${TX}Reading certificates…${R}")
-		return
-	fi
-	det_head "openssl not found"
-	dl_wrap "$TX" "This tool reads and creates certificates with openssl. Install OpenSSL (or use the LibreSSL that ships with macOS), open a new terminal, then press r."
-	DL+=("")
-	DL+=("${DI}Git Bash includes openssl; on Linux: apt/dnf install openssl${R}")
-}
-
-det_empty() {
-	if [[ -n $QUERY ]]; then
-		DL+=("${DI}nothing matches “${QUERY}”${R}")
-		DL+=("")
-		DL+=("${TX}Try another word, or press${R} ${B}Esc${R}")
-		DL+=("${TX}to clear the search.${R}")
-		return
-	fi
-	case $SHEET in
-	0)
-		DL+=("${DI}no certificate files found${R}")
-		DL+=("")
-		dl_wrap "$TX" "Searched certs/ next to this tool, /etc/letsencrypt/live, /etc/nginx/ssl, /etc/ssl/localcerts and the folders in paths.conf."
-		DL+=("")
-		dl_keys "i|create a self-signed one"
-		;;
-	1)
-		DL+=("${DI}no hosts watched${R}")
-		DL+=("")
-		dl_wrap "$TX" "Add a host (example.com or example.com:8443) and its certificate expiry is checked on every refresh."
-		DL+=("")
-		dl_keys "i|add a host"
-		;;
-	2)
-		if ((!CERTBOT)); then
-			DL+=("${DI}certbot not found${R}")
-			DL+=("")
-			dl_wrap "$TX" "Let's Encrypt certificates are issued and renewed by certbot (Linux and macOS). Install it from certbot.eff.org, then press r."
-		else
-			DL+=("${DI}no certbot certificates${R}")
-			DL+=("")
-			dl_wrap "$TX" "Nothing in ${LE_DIR}/renewal yet."
-			DL+=("")
-			dl_keys "i|request a certificate"
-		fi
-		;;
-	esac
-}
-
-det_file() {
-	local i=$1 b
-	rec_split "${FL_REC[$i]}"
-	det_cert "${CUR_CN:-${FL_PATH[$i]##*/}}"
-	# Renewal right after the dates: det_trim drops the fields below it first.
-	if in_certs "${FL_PATH[$i]}"; then
-		b=${FL_PATH[$i]##*/}
-		b=${b%.*}
-		if ar_find "$b"; then
-			det_field renew "auto · ${AR_D[$ARI]} days, at ${RENEW_BEFORE} left"
-			case $JOBST in
-			on) det_field "" "daily job installed" ;;
-			na) DL+=("${YE}no cron here — run --renew-due daily${R}") ;;
-			*) DL+=("${YE}daily job missing — A off/on installs it${R}") ;;
-			esac
-		else
-			det_field renew "manual (A: auto)"
-		fi
-	fi
-	det_field path "${FL_PATH[$i]}"
-	[[ -n ${FL_ALSO[$i]} ]] && det_list "also at" "${FL_ALSO[$i]}" ","
-	det_field "key file" "${FL_KEY[$i]:-none found}"
-	cta_mark
-	days_txt "$CUR_DAYS"
-	dl_cta "$DCODE" "$DT" "view the certificate"
-	if in_certs "${FL_PATH[$i]}"; then
-		dl_keys "v|verify" "R|re-issue" "A|auto-renew" "e|export PFX" "d|delete" "i|new"
-	else
-		dl_keys "v|verify" "e|export PFX" "i|new self-signed"
-	fi
-}
-
-det_host() {
-	local i=$1 hp="${HO_HOST[$i]}:${HO_PORT[$i]}"
-	case ${HO_ST[$i]} in
-	ok)
-		rec_split "${HO_REC[$i]}"
-		det_cert "$hp"
-		det_field subject "${CUR_CN:--}"
-		cta_mark
-		days_txt "$CUR_DAYS"
-		dl_cta "$DCODE" "$DT" "view the chain"
-		;;
-	err)
-		det_head "$hp"
-		det_state r "error"
-		dl_wrap "$TX" "${HO_ERR[$i]}"
-		cta_mark
-		dl_cta r error "try the handshake"
-		;;
-	*)
-		det_head "$hp"
-		DL+=("${TX}checking…${R}")
-		cta_mark
-		dl_cta d pending "view the chain"
-		;;
-	esac
-	dl_keys "i|add host" "d|unwatch" "r|re-check"
-}
-
-det_certbot() {
-	local i=$1
-	if [[ ${CB_ST[$i]} == ok ]]; then
-		rec_split "${CB_REC[$i]}"
-		det_cert "${CB_NAME[$i]}"
-	else
-		det_head "${CB_NAME[$i]}"
-		det_list domains "${CB_DOMS[$i]}" ","
-		if [[ ${CB_ST[$i]} == noread ]]; then
-			det_state d "certificate readable by root only"
-		else
-			det_state r "certificate file missing"
-		fi
-	fi
-	det_field method "${CB_AUTH[$i]:--}${CB_INST[$i]:+ · installs into ${CB_INST[$i]}}"
-	det_field cert "${CB_CERT[$i]}"
-	if [[ ${CB_AUTO[$i]:-1} == 0 ]]; then det_field renew "manual (autorenew = False)"; else det_field renew "auto"; fi
-	[[ -n $SCHED ]] && det_field schedule "$SCHED"
-	cta_mark
-	if ((!CERTBOT)); then
-		DL+=("${YE}certbot not found${R}${DI} — install it first${R}")
-		return
-	fi
-	dl_cta g certbot "details"
-	dl_keys "R|renew" "A|auto-renew" "T|dry run" "d|delete" "i|new"
-}
-
-det_tool() {
-	local i=$1
-	det_head "${TL_NAME[$i]}"
-	case $i in
-	0) dl_wrap "$TX" "A key and a certificate signed by itself, for local HTTPS and testing. Asks for the name, other names (SANs), validity and key type. The openssl config is kept beside it, so R can re-issue it later." ;;
-	1) dl_wrap "$TX" "A private key and a certificate signing request (CSR) to send to a certificate authority. Same questions as the self-signed one." ;;
-	2) dl_wrap "$TX" "Show any PEM file in full: certificate, CSR or private key (only its public part)." ;;
-	3) dl_wrap "$TX" "Connect to host[:port] once and show who issued its certificate and when it expires; then optionally watch it." ;;
-	4) dl_wrap "$TX" "Bundle a certificate and its key into a password-protected .pfx for Windows, IIS or Java. Uses the selected file on sheet 01 when started there (e)." ;;
-	5) dl_wrap "$TX" "Diffie-Hellman parameters (dhparam.pem) for older nginx ssl_dhparam setups. Takes a minute or more." ;;
-	6) dl_wrap "$TX" "Runs the auto-renew pass the daily job runs: every certificate with auto-renew on (A on sheet 01) and ${RENEW_BEFORE} days or fewer left is re-issued with its own key and settings. Log: certs/autorenew.log." ;;
-	esac
-	DL+=("")
-	det_field output "$CERTS_DIR"
-	det_field openssl "${OSSL_VER:-not found}"
-	cta_mark
-	if [[ $OSSL == ok ]]; then dl_cta g ready "start"; else dl_cta d "no openssl" "start"; fi
-}
-
-build_details() { # [visible rows]
-	DL=()
-	CTA_AT=-1
-	if [[ $OSSL != ok && $SHEET != 2 ]]; then
-		det_missing
-		return
-	fi
-	if ! sel_gi; then
-		det_empty
-		return
-	fi
-	case $SHEET in
-	0) det_file "$GI" ;;
-	1) det_host "$GI" ;;
-	2) det_certbot "$GI" ;;
-	3) det_tool "$GI" ;;
-	esac
-	det_trim "${1:-0}"
-}
-
-# --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
-sheet_keys() { # -> KK, this sheet's footer keys by priority
-	case $SHEET in
-	0) KK=("i|new" "v|verify" "d|delete" "R|re-issue" "A|auto" "e|pfx") ;;
-	1) KK=("i|add" "d|unwatch") ;;
-	2) KK=("i|new" "R|renew" "A|auto" "T|dry run" "d|delete") ;;
-	3) KK=() ;;
-	esac
-}
-
-sheet_legend() { # -> ST_C / ST_P
-	case $SHEET in
-	3)
-		ST_C="  ${GR}●${R}${DI} ready  ${R}${DI}○ needs openssl${R}"
-		ST_P="  ● ready  ○ needs openssl"
-		;;
-	*)
-		ST_C="  ${GR}●${R}${DI} valid  ${R}${YE}●${R}${DI} ≤ 30 days  ${R}${RE}●${R}${DI} expired${R}"
-		ST_P="  ● valid  ● ≤ 30 days  ● expired"
-		;;
-	esac
-}
-
-sheet_counts() { CNP="${COUNT} shown  ·  ${NEXP} expiring"; }
-
-empty_msg() { # -> EMSG
-	if [[ $OSSL == pending ]]; then
-		EMSG="reading certificates…"
-	elif [[ $OSSL == missing && $SHEET != 2 ]]; then
-		EMSG="openssl not found on PATH"
-	elif [[ -n $QUERY ]]; then
-		EMSG="nothing matches “${QUERY}” — Esc clears"
-	else
-		case $SHEET in
-		0) EMSG="no certificate files — i creates one" ;;
-		1) EMSG="no hosts watched — i adds one" ;;
-		2) if ((CERTBOT)); then EMSG="no certbot certificates"; else EMSG="certbot not found"; fi ;;
-		*) EMSG="nothing here" ;;
-		esac
-	fi
-}
-
-header_right2() { # cols -> H2 / H2P
-	local cb="certbot"
-	((CERTBOT)) || cb="no certbot"
-	case $OSSL in
-	ok)
-		H2P="${OSSL_VER}  ·  ${cb}"
-		H2="${DI}${H2P}${R}"
-		;;
-	pending)
-		H2P="openssl …"
-		H2="${DI}${H2P}${R}"
-		;;
-	*)
-		H2P="openssl not found"
-		H2="${RE}${H2P}${R}"
-		;;
-	esac
-	if ((${#SUBTITLE} + 5 + ${#H2P} > $1)) && [[ $OSSL == ok ]]; then
-		H2P=$OSSL_VER
-		H2="${DI}${H2P}${R}"
-	fi
-}
-
-on_return() { start_scan; }
-
-cmd_label() { # cmd... -> SHOWN, the command as the user would type it
-	local pre=""
-	while (($#)); do
-		case $1 in
-		in_dir)
-			pre+="cd \"$2\" && "
-			shift 2
-			;;
-		as_root)
-			needs_sudo && pre+="sudo "
-			shift
-			;;
-		*) break ;;
-		esac
-	done
-	case $1 in
-	ossl) SHOWN="${pre}openssl ${*:2}" ;;
-	verify_cert) SHOWN="${pre}openssl verify < \"$2\"" ;;
-	job_install)
-		if is_win; then
-			SHOWN="schtasks /Create /SC DAILY /ST 03:17 /TN $AR_TASK /TR \"bash run.sh --renew-due\""
-		else
-			SHOWN="crontab: add \"17 3 * * * bash $SCRIPT_DIR/run.sh --renew-due …  $AR_MARK\""
-		fi
-		;;
-	job_remove)
-		if is_win; then SHOWN="schtasks /Delete /F /TN $AR_TASK"; else SHOWN="crontab: remove the line marked $AR_MARK"; fi
-		;;
-	*) SHOWN="${pre}$*" ;;
-	esac
-}
-
-render() { sheet_render; }
-
-draw_help() {
-	local -a leave
-	if ((HOSTED)); then
-		leave=("${B}q${R} / ${B}b${R}          back to the toolbox list"
-			"${B}Q${R} / ${B}Ctrl-C${R}     quit the toolbox")
-	else
-		leave=("${B}q${R}              quit")
-	fi
-	BOX=(
-		""
-		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
-		"${B}PgUp PgDn${R}      jump one page"
-		"${B}g${R} / ${B}G${R}          first / last"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}-${B}4${R})"
-		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
-		"${B}/${R}              search this sheet"
-		"${B}r${R}              re-read files, re-check hosts"
-		""
-		"${A}files${R}          ${B}Enter${R} view ${DI}·${R} ${B}v${R} verify key + chain"
-		"               ${B}i${R} new self-signed ${DI}·${R} ${B}e${R} export PFX"
-		"               ${B}R${R} re-issue ${DI}·${R} ${B}d${R} delete ${DI}(certs/ only)${R}"
-		"               ${B}A${R} auto-renew on/off ${DI}(daily job re-issues near expiry)${R}"
-		"${A}hosts${R}          ${B}Enter${R} view chain ${DI}·${R} ${B}i${R} add ${DI}·${R} ${B}d${R} unwatch"
-		"${A}certbot${R}        ${B}Enter${R} details ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}R${R} renew"
-		"               ${B}A${R} auto-renew on/off ${DI}·${R} ${B}T${R} dry run ${DI}·${R} ${B}d${R} delete"
-		"${A}tools${R}          ${B}Enter${R} run the recipe"
-		"${A}status${R}         ${GR}●${R} valid  ${YE}●${R} ≤ 30 days  ${RE}●${R} expired"
-		""
-		"${B}s${R}              settings (accent, colors, layout)"
-		"${B}?${R}              toggle this help"
-		"${leave[@]}"
-		""
-		"${DI}mouse${R}          click to select · click again for Enter"
-		"${DI}               wheel to scroll · click a tab to switch"
-		""
-	)
-	help_box
-}
-
-# --- Actions ----------------------------------------------------------------
-need_ossl() { # 0 when openssl is usable, else a toast
-	[[ $OSSL == ok ]] && return 0
-	if [[ $OSSL == pending ]]; then
-		toast "still reading certificates…" "$YE"
-	else
-		toast "openssl not found — install OpenSSL first" "$RE"
-	fi
-	return 1
-}
-
-need_certbot() {
-	((CERTBOT)) && return 0
-	toast "certbot not found — see certbot.eff.org" "$RE"
-	return 1
-}
-
-cert_text() { ossl x509 -noout -text -fingerprint -sha256 <"$1"; }
-verify_cert() { ossl verify <"$1"; }
-host_chain() { ossl s_client -connect "$1:$2" -servername "$1" -showcerts </dev/null; }
-
-ask_secret() { # var prompt : a line read without echo
-	local _ans
-	printf '%s' "$2"
-	IFS= read -rs _ans || _ans=""
-	printf '\n'
-	printf -v "$1" '%s' "$_ans"
-}
-
-expand_path() { # path -> EP, with a leading ~ expanded
-	EP=$1
-	[[ $EP == "~/"* ]] && EP="${HOME:-}/${EP#\~/}"
-	[[ $EP == "~" ]] && EP=${HOME:-}
-}
-
-view_pem() { # file : the right openssl view for its PEM type
-	first_line "$1"
-	case $FL in
-	*"BEGIN CERTIFICATE REQUEST"* | *"BEGIN NEW CERTIFICATE REQUEST"*) page in_stdin "$1" ossl req -noout -text ;;
-	*"BEGIN CERTIFICATE"*) page cert_text "$1" ;;
-	*"PRIVATE KEY"*)
-		printf '  %sShowing the public part only.%s\n\n' "$DI" "$R"
-		in_stdin "$1" ossl pkey -pubout
-		;;
-	*)
-		printf '  %s✖ not a PEM certificate, CSR or key (first line: %s)%s\n' "$RE" "${FL:0:40}" "$R"
-		return 1
-		;;
-	esac
-}
-
-in_stdin() { # file cmd... : run cmd with file on stdin
-	local f=$1
-	shift
-	"$@" <"$f"
-}
-
-activate() { # Enter / o
-	if [[ $OSSL == missing && $SHEET != 2 ]]; then
-		start_scan "refreshed"
-		return
-	fi
-	[[ $SHEET == 2 ]] || need_ossl || return
-	if ! sel_gi; then
-		case $SHEET in
-		0) make_cert x509 ;;
-		1) host_add ;;
-		2) cb_new ;;
-		*) start_scan "refreshed" ;;
-		esac
-		return
-	fi
-	action_busy && return
-	case $SHEET in
-	0)
-		term_open "Certificate — ${FL_PATH[$GI]}"
-		page cert_text "${FL_PATH[$GI]}"
-		term_close
-		;;
-	1)
-		term_open "Chain — ${HO_HOST[$GI]}:${HO_PORT[$GI]}"
-		printf '  %s$ openssl s_client -connect %s:%s -servername %s -showcerts%s\n' \
-			"$DI" "${HO_HOST[$GI]}" "${HO_PORT[$GI]}" "${HO_HOST[$GI]}" "$R"
-		printf '  %s(Ctrl-C stops a host that does not answer)%s\n\n' "$DI" "$R"
-		page host_chain "${HO_HOST[$GI]}" "${HO_PORT[$GI]}"
-		term_close
-		;;
-	2)
-		need_certbot || return
-		term_open "certbot — ${CB_NAME[$GI]}"
-		run_shown as_root certbot certificates --cert-name "${CB_NAME[$GI]}"
-		term_close
-		;;
-	3) run_tool "$GI" ;;
-	esac
-}
-
-run_tool() { # tools row
-	case $1 in
-	0) make_cert x509 ;;
-	1) make_cert csr ;;
-	2) tool_inspect ;;
-	3) tool_check ;;
-	4) do_pfx tool ;;
-	5) tool_dh ;;
-	6) tool_renew_now ;;
-	esac
-}
-
-# A key plus a self-signed certificate (x509) or a CSR (csr) in CERTS_DIR.
-# The answers go into <name>.cnf (prompt = no), so no -subj argument ever
-# passes through MSYS path conversion, and R can re-issue from it later.
-make_cert() { # x509 | csr
-	need_ossl || return
-	action_busy && return
-	local mode=$1 cn name sans days kt def s re_n='^[-A-Za-z0-9._]+$' re_cn='^[-A-Za-z0-9*._ ]+$'
-	local re_s='^[-A-Za-z0-9*.:_]+$' re_ip='^[0-9.]+$' san="" seen=" "
-	if [[ $mode == x509 ]]; then term_open "New self-signed certificate"; else term_open "New private key + CSR"; fi
-	printf '  %sFiles are written to %s%s\n\n' "$DI" "$CERTS_DIR" "$R"
-	ask cn "  common name (CN, e.g. localhost)  "
-	if [[ -z $cn ]]; then
-		printf '\n  cancelled — no name given.\n'
-		term_close "cancelled"
-		return
-	fi
-	if [[ ! $cn =~ $re_cn ]]; then
-		printf '\n  %s✖ use letters, digits, * . - _ and spaces only.%s\n' "$RE" "$R"
-		term_close "cancelled — invalid name" "$RE"
-		return
-	fi
-	def=${cn//\*/wildcard}
-	def=${def// /_}
-	ask name "  file name (no extension)           " "$def"
-	if [[ ! $name =~ $re_n ]]; then
-		printf '\n  %s✖ a file name uses letters, digits, . - _ only.%s\n' "$RE" "$R"
-		term_close "cancelled — invalid file name" "$RE"
-		return
-	fi
-	local apex=""
-	if [[ $cn == "*."* ]]; then
-		apex=${cn#\*.}
-		printf '  %sA wildcard covers one level (a.%s, b.%s) but not %s itself,\n  so %s is offered below. Type - for no extra names.%s\n' \
-			"$DI" "$apex" "$apex" "$apex" "$apex" "$R"
-	fi
-	ask sans "  more names (SANs, space-separated)  " "$apex"
-	[[ $sans == - ]] && sans=""
-	days=365
-	[[ $mode == x509 ]] && ask days "  valid for (days)                   " 365
-	if [[ ! $days =~ ^[0-9]+$ ]] || ((days < 1 || days > 36500)); then
-		printf '\n  %s✖ days must be a number from 1 to 36500.%s\n' "$RE" "$R"
-		term_close "cancelled — invalid days" "$RE"
-		return
-	fi
-	ask kt "  key type (rsa / ec)                " rsa
-	case $kt in rsa | RSA) kt=rsa ;; ec | EC) kt=ec ;; *)
-		printf '\n  %s✖ key type is rsa or ec.%s\n' "$RE" "$R"
-		term_close "cancelled — invalid key type" "$RE"
-		return
-		;;
-	esac
-	# read -a splits without globbing, so "*.example.com" stays a name.
-	local -a parts=()
-	read -ra parts <<EOF
-${cn// /_} ${sans//,/ }
-EOF
-	for s in ${parts[@]+"${parts[@]}"}; do
-		[[ $s =~ $re_s ]] || continue
-		[[ $seen == *" $s "* ]] && continue
-		seen+="$s "
-		if [[ $s =~ $re_ip || $s == *:* ]]; then san+="${san:+,}IP:$s"; else san+="${san:+,}DNS:$s"; fi
-	done
-	local out=crt
-	[[ $mode == csr ]] && out=csr
-	if [[ -e $CERTS_DIR/$name.key || -e $CERTS_DIR/$name.$out ]]; then
-		printf '\n  %s%s.key or %s.%s already exists.%s\n' "$YE" "$name" "$name" "$out" "$R"
-		if ! confirm_yes "  Replace them? [y/N] "; then
-			printf '  cancelled — nothing written.\n'
-			term_close "cancelled"
-			return
-		fi
-	fi
-	mkdir -p -- "$CERTS_DIR" || {
-		term_close "cannot create $CERTS_DIR" "$RE"
-		return
-	}
-	local ku="digitalSignature, keyEncipherment"
-	[[ $kt == ec ]] && ku="digitalSignature"
-	{
-		printf '[req]\nprompt = no\ndistinguished_name = dn\nx509_extensions = v3\nreq_extensions = v3\n\n'
-		printf '[dn]\nCN = %s\n\n[v3]\n' "$cn"
-		[[ -n $san ]] && printf 'subjectAltName = %s\n' "$san"
-		printf 'basicConstraints = critical, CA:FALSE\nkeyUsage = critical, %s\nextendedKeyUsage = serverAuth\n' "$ku"
-	} >"$CERTS_DIR/$name.cnf" || {
-		term_close "cannot write $name.cnf" "$RE"
-		return
-	}
-	printf '\n'
-	if [[ $kt == rsa ]]; then
-		run_shown in_dir "$CERTS_DIR" ossl genrsa -out "$name.key" 2048
-	else
-		run_shown in_dir "$CERTS_DIR" ossl ecparam -name prime256v1 -genkey -noout -out "$name.key"
-	fi
-	if ((RC != 0)); then
-		term_close "key generation failed" "$RE"
-		return
-	fi
-	chmod 600 "$CERTS_DIR/$name.key" 2>/dev/null
-	if [[ $mode == x509 ]]; then
-		run_shown in_dir "$CERTS_DIR" ossl req -new -x509 -sha256 -key "$name.key" -config "$name.cnf" -days "$days" -out "$name.crt"
-	else
-		run_shown in_dir "$CERTS_DIR" ossl req -new -sha256 -key "$name.key" -config "$name.cnf" -out "$name.csr"
-	fi
-	if ((RC == 0)); then
-		term_close "created $name.$out and $name.key" "$GR"
-	else
-		term_close "openssl req failed (code $RC)" "$RE"
-	fi
-}
-
-reissue() { # R on a file this tool made: same key and config, new dates
-	need_ossl || return
-	sel_gi || return
-	action_busy && return
-	local p=${FL_PATH[$GI]} d b days
-	if ! in_certs "$p"; then
-		toast "R: only certificates in certs/ can be re-issued here" "$YE"
-		return
-	fi
-	d=${p%/*}
-	b=${p##*/}
-	b=${b%.*}
-	if [[ ! -r $d/$b.cnf || ! -r $d/$b.key ]]; then
-		toast "R: $b.cnf or $b.key is missing — create a new one with i" "$YE"
-		return
-	fi
-	term_open "Re-issue — ${p##*/}"
-	printf '  Signs a new certificate with the same key, names and settings.\n\n'
-	ask days "  valid for (days) " 365
-	if [[ ! $days =~ ^[0-9]+$ ]] || ((days < 1 || days > 36500)); then
-		printf '\n  %s✖ days must be a number from 1 to 36500.%s\n' "$RE" "$R"
-		term_close "cancelled — invalid days" "$RE"
-		return
-	fi
-	if confirm_yes "  Replace ${p##*/}? [y/N] "; then
-		printf '\n'
-		if run_shown in_dir "$d" ossl req -new -x509 -sha256 -key "$b.key" -config "$b.cnf" -days "$days" -out "${p##*/}"; then
-			term_close "${p##*/} re-issued for $days days" "$GR"
-		else
-			term_close "re-issue failed" "$RE"
-		fi
-	else
-		printf '  cancelled — nothing changed.\n'
-		term_close "cancelled"
-	fi
-}
-
-# --- Auto-renew: self-signed certificates in certs/ ---------------------------
-# certs/autorenew.conf lists "name days" per line. `run.sh --renew-due` (no
-# TTY, no lib/tui.sh needed) re-issues every listed <name>.crt with
-# ≤ RENEW_BEFORE days left from its own .key and .cnf, logs to
-# certs/autorenew.log and then runs certs/renew-hook.sh <names…> when it
-# exists (e.g. to reload nginx). A daily job runs it: a marked crontab line on
-# Linux/macOS, a Task Scheduler task on Windows.
-AR_FILE=autorenew.conf
-AR_MARK="# cli-toolbox-ssl-autorenew"
-AR_TASK=cli-toolbox-ssl-autorenew
-RENEW_BEFORE=${SSL_RENEW_BEFORE:-30}
-AR_N=() AR_D=()
-JOBST=off # on | off | na (no cron / schtasks here)
-
-is_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
-
-ar_read() { # -> AR_N / AR_D from certs/autorenew.conf
-	local line n d
-	AR_N=() AR_D=()
-	[[ -r $CERTS_DIR/$AR_FILE ]] || return 0
-	while IFS= read -r line || [[ -n $line ]]; do
-		line=${line%$'\r'}
-		line=${line%%#*}
-		n="" d=""
-		read -r n d _ <<EOF
-$line
-EOF
-		[[ -n $n && $d =~ ^[0-9]+$ ]] || continue
-		AR_N+=("$n")
-		AR_D+=("$d")
-	done <"$CERTS_DIR/$AR_FILE"
-}
-
-ar_write() { # AR_N / AR_D -> certs/autorenew.conf
-	local i
-	mkdir -p -- "$CERTS_DIR" || return 1
-	{
-		printf '# Self-signed certificates re-issued by `run.sh --renew-due`: name days\n'
-		for ((i = 0; i < ${#AR_N[@]}; i++)); do printf '%s %s\n' "${AR_N[$i]}" "${AR_D[$i]}"; done
-	} >"$CERTS_DIR/$AR_FILE"
-}
-
-ar_find() { # name -> ARI (index in AR_N) ; 1 when not listed
-	local i
-	for ((i = 0; i < ${#AR_N[@]}; i++)); do
-		[[ ${AR_N[$i]} == "$1" ]] && ARI=$i && return 0
-	done
-	return 1
-}
-
-ar_drop() { # name : remove it from AR_N / AR_D
-	local i
-	local -a n=() d=()
-	for ((i = 0; i < ${#AR_N[@]}; i++)); do
-		[[ ${AR_N[$i]} == "$1" ]] && continue
-		n+=("${AR_N[$i]}")
-		d+=("${AR_D[$i]}")
-	done
-	AR_N=(${n[@]+"${n[@]}"})
-	AR_D=(${d[@]+"${d[@]}"})
-}
-
-ar_log() { # message : timestamped, to stdout and certs/autorenew.log
-	local s
-	s=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
-	printf '%s  %s\n' "$s" "$1"
-	printf '%s  %s\n' "$s" "$1" >>"$CERTS_DIR/autorenew.log" 2>/dev/null
-}
-
-renew_due() { # [certs dir] : re-issue the listed certificates that are due; 1 on any failure
-	[[ -n ${1:-} ]] && CERTS_DIR=${1%/}
-	# A scheduled task on Windows may start bash with a bare PATH.
-	if is_win && ! command -v openssl >/dev/null 2>&1; then PATH="/mingw64/bin:/usr/bin:$PATH"; fi
-	local i n d rc=0
-	local -a done=()
-	if ! command -v openssl >/dev/null 2>&1; then
-		ar_log "openssl not found — nothing renewed"
-		return 1
-	fi
-	today_days
-	ar_read
-	if ((${#AR_N[@]} == 0)); then
-		ar_log "no certificates have auto-renew on"
-		return 0
-	fi
-	for ((i = 0; i < ${#AR_N[@]}; i++)); do
-		n=${AR_N[$i]} d=${AR_D[$i]}
-		if [[ ! -r $CERTS_DIR/$n.crt || ! -r $CERTS_DIR/$n.key || ! -r $CERTS_DIR/$n.cnf ]]; then
-			ar_log "$n: $n.crt, .key or .cnf missing — skipped"
-			rc=1
-			continue
-		fi
-		if ! cert_fields "$CERTS_DIR/$n.crt" "$TODAY"; then
-			ar_log "$n: $n.crt is not readable as a certificate — skipped"
-			rc=1
-			continue
-		fi
-		rec_split "$CF"
-		if [[ -n $CUR_DAYS ]] && ((CUR_DAYS > RENEW_BEFORE)); then
-			ar_log "$n: $CUR_DAYS days left — not due (renews at $RENEW_BEFORE)"
-			continue
-		fi
-		if in_dir "$CERTS_DIR" ossl req -new -x509 -sha256 -key "$n.key" -config "$n.cnf" \
-			-days "$d" -out "$n.crt" >/dev/null 2>>"$CERTS_DIR/autorenew.log"; then
-			ar_log "$n: renewed for $d days"
-			done+=("$n")
-		else
-			ar_log "$n: renewal FAILED (openssl output above in this log)"
-			rc=1
-		fi
-	done
-	if ((${#done[@]})) && [[ -f $CERTS_DIR/renew-hook.sh ]]; then
-		if sh "$CERTS_DIR/renew-hook.sh" "${done[@]}" >>"$CERTS_DIR/autorenew.log" 2>&1; then
-			ar_log "renew-hook.sh ran for: ${done[*]}"
-		else
-			ar_log "renew-hook.sh FAILED"
-			rc=1
-		fi
-	fi
-	return "$rc"
-}
-
-# The daily job itself (crontab line or Task Scheduler task, tagged $AR_TASK)
-# is lib/sched.sh's, shared with the cron and backup tools. It is a data
-# library that needs no lib/tui.sh; without it (a lone copy of this folder)
-# the job shows as "na" and cannot be installed.
-job_state() { # -> JOBST: on | off | na
-	if ! declare -F sc_state >/dev/null; then
-		JOBST=na
-		return 0
-	fi
-	sc_state "$AR_TASK"
-	JOBST=$SC_ST
-	return 0
-}
-
-job_install() { # the daily job that runs --renew-due (03:17 local time)
-	declare -F sc_daily >/dev/null || return 1
-	sc_daily "$AR_TASK" 03 17 "$SCRIPT_DIR/run.sh" --renew-due "$CERTS_DIR"
-}
-
-job_remove() {
-	declare -F sc_remove >/dev/null || return 1
-	sc_remove "$AR_TASK"
-}
-
-job_where() { # -> JW, where the daily job lives, in words
-	if declare -F sc_where >/dev/null; then
-		sc_where "$AR_TASK"
-		JW=$SC_WHERE
-	else
-		JW="(scheduler helpers missing: lib/sched.sh)"
-	fi
-}
-
-iso_days() { # 2027-01-02 -> CIV ; 1 when not a date
-	[[ $1 =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]] || return 1
-	dt_civil "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
-}
-
-file_autorenew() { # A on sheet 01: auto-renew on/off for a certificate this tool made
-	need_ossl || return
-	sel_gi || return
-	action_busy && return
-	local p=${FL_PATH[$GI]} b a days def=365 f t
-	if ! in_certs "$p"; then
-		toast "A: auto-renew works on certificates this tool made (certs/) — certbot ones on sheet 03" "$YE"
-		return
-	fi
-	b=${p##*/}
-	b=${b%.*}
-	if [[ ${p##*/} != "$b.crt" || ! -r $CERTS_DIR/$b.cnf || ! -r $CERTS_DIR/$b.key ]]; then
-		toast "A: needs $b.crt with its $b.key and $b.cnf (made with i)" "$YE"
-		return
-	fi
-	ar_read
-	job_where
-	if ar_find "$b"; then
-		term_open "Auto-renew off — $b"
-		ar_drop "$b"
-		if ! ar_write; then
-			term_close "cannot write $AR_FILE" "$RE"
-			return
-		fi
-		printf '  %s✔ %s will no longer be re-issued automatically.%s\n' "$GR" "$b" "$R"
-		if ((${#AR_N[@]} == 0)) && [[ $JOBST == on ]]; then
-			printf '\n  No certificate uses auto-renew any more. The daily job is in %s.\n' "$JW"
-			ask a "  Remove the daily job too? [Y/n] "
-			if [[ $a != [nN]* ]]; then
-				printf '\n'
-				run_shown job_remove
-			fi
-		fi
-		term_close "auto-renew off — $b" "$GR"
-		return
-	fi
-	# Default validity: what this certificate was issued for.
-	rec_split "${FL_REC[$GI]}"
-	if iso_days "$CUR_FROM"; then
-		f=$CIV
-		iso_days "$CUR_UNTIL" && t=$CIV && ((t > f)) && def=$((t - f))
-	fi
-	term_open "Auto-renew on — $b"
-	printf '  When %s has %s days or fewer left, a daily job signs a new one with the\n' "$b.crt" "$RENEW_BEFORE"
-	printf '  same key, names and settings. A script at certs/renew-hook.sh, if you add\n'
-	printf '  one, runs afterwards with the renewed names (e.g. to reload nginx).\n\n'
-	ask days "  re-issue for (days) " "$def"
-	if [[ ! $days =~ ^[0-9]+$ ]] || ((days <= RENEW_BEFORE || days > 36500)); then
-		printf '\n  %s✖ days must be a number above %s (the renewal window) and at most 36500.%s\n' "$RE" "$RENEW_BEFORE" "$R"
-		term_close "cancelled — invalid days" "$RE"
-		return
-	fi
-	AR_N+=("$b")
-	AR_D+=("$days")
-	if ! ar_write; then
-		term_close "cannot write $AR_FILE" "$RE"
-		return
-	fi
-	printf '\n  %s✔ auto-renew on for %s (%s days).%s\n' "$GR" "$b" "$days" "$R"
-	case $JOBST in
-	on) printf '  The daily job is already set up (%s).\n' "$JW" ;;
-	na)
-		printf '\n  %sNo cron or Task Scheduler here: run this once a day yourself:%s\n' "$YE" "$R"
-		printf '    bash %s --renew-due\n' "$SCRIPT_DIR/run.sh"
-		;;
-	*)
-		printf '\n  Nothing runs the renewal yet. It needs a daily job in %s.\n' "$JW"
-		ask a "  Install it now? [Y/n] "
-		if [[ $a != [nN]* ]]; then
-			printf '\n'
-			if ! run_shown job_install; then
-				term_close "auto-renew on, but the daily job failed — see the output" "$RE"
-				return
-			fi
-		else
-			printf '  %sWithout the job nothing renews; R still re-issues by hand.%s\n' "$YE" "$R"
-		fi
-		;;
-	esac
-	term_close "auto-renew on — $b" "$GR"
-}
-
-tool_renew_now() { # tools row: run the auto-renew pass now, output shown
-	need_ossl || return
-	action_busy && return
-	term_open "Renew due certificates now"
-	printf '  %sThe same pass the daily job runs (certificates with auto-renew on).%s\n\n' "$DI" "$R"
-	if renew_due; then term_close "auto-renew pass done" "$GR"; else term_close "auto-renew pass had problems — see the output" "$RE"; fi
-}
-
-# --- Auto-renew: certbot -------------------------------------------------------
-# certbot itself skips a certificate whose renewal conf says
-# `autorenew = False` under [renewalparams]; that is the switch used here.
-# The scheduler (certbot.timer, its snap twin, or cron) is reported, and a
-# disabled timer can be enabled when auto-renew is turned on.
 cb_sched() { # -> SCHED (words) and SCHED_UNIT (a disabled systemd timer, or "")
 	local u s
 	SCHED="none found" SCHED_UNIT=""
@@ -1715,6 +565,1497 @@ cb_sched() { # -> SCHED (words) and SCHED_UNIT (a disabled systemd timer, or "")
 	return 0
 }
 
+# --- acme.sh account.conf (credentials) ---------------------------------------
+# acme.sh keeps DNS API credentials in account.conf: SAVED_<VAR>='value'
+# (older providers: <VAR>='value'). Values are read only when the tool runs
+# acme.sh or certbot's ini is written; they are never shown or put in argv.
+acct_get() { # VAR -> AGV ; 1 when unset or empty
+	local line s="" p=""
+	AGV=""
+	[[ -r $ACCT ]] || return 1
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		line=${line#export }
+		case $line in
+		"SAVED_$1="*) s=${line#*=} ;;
+		"$1="*) p=${line#*=} ;;
+		esac
+	done <"$ACCT"
+	AGV=${s:-$p}
+	AGV=${AGV#\'}
+	AGV=${AGV%\'}
+	AGV=${AGV#\"}
+	AGV=${AGV%\"}
+	[[ -n $AGV ]]
+}
+
+acct_put() { # VAR VALUE : SAVED_VAR='VALUE' in account.conf ("" removes both forms)
+	local n=$1 v=$2 line x put=0 tmp
+	mkdir -p -- "$ACME_HOME" 2>/dev/null || return 1
+	tmp="$ACCT.tmp.$$"
+	(umask 077 && : >"$tmp") || return 1
+	if [[ -r $ACCT ]]; then
+		while IFS= read -r line || [[ -n $line ]]; do
+			x=${line%$'\r'}
+			x=${x#export }
+			case $x in
+			"SAVED_$n="*)
+				if [[ -n $v ]] && ((!put)); then
+					printf "SAVED_%s='%s'\n" "$n" "$v" >>"$tmp"
+					put=1
+				fi
+				continue
+				;;
+			"$n="*)
+				# An older provider reads the plain name: keep it in step.
+				[[ -n $v ]] && printf "%s='%s'\n" "$n" "$v" >>"$tmp"
+				continue
+				;;
+			esac
+			printf '%s\n' "$line" >>"$tmp"
+		done <"$ACCT"
+	fi
+	[[ -n $v ]] && ((!put)) && printf "SAVED_%s='%s'\n" "$n" "$v" >>"$tmp"
+	if [[ -e $ACCT ]]; then
+		cat -- "$tmp" >"$ACCT" && rm -f -- "$tmp"
+	else
+		mv -f -- "$tmp" "$ACCT"
+	fi
+}
+
+cred_ok() { # value : 0 when it can be stored (no quote, no newline, not empty)
+	[[ -n $1 && $1 != *"'"* && $1 != *$'\n'* && $1 != *'"'* && $1 != *'\'* ]]
+}
+
+# --- Applying job output (fork-free, no lib calls: --list uses it too) ---------
+scan_apply() { # stdin: scan_job output
+	local tag line i got=0
+	local -a f=()
+	LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
+	LE_DOMS=() LE_ST=() LE_AUTO=() LE_CA=() LE_NEXT=() LE_HOOK=() LE_KEYF=() LE_REC=()
+	PV_SAVED=() PV_HASINI=() ACCT_NAMES=" "
+	for ((i = 0; i < ${#PV_ID[@]}; i++)); do PV_SAVED+=(0) PV_HASINI+=(0); done
+	OSSL=ok OSSL_VER="" CB_VER="" AC_BIN="" AC_VER="" SCHED="" SCHED_UNIT="" AC_CRON=off LEGACY=off
+	while IFS= read -r line; do
+		tag=${line%%|*}
+		[[ $tag == "$line" ]] && continue
+		line=${line#*|}
+		case $tag in
+		E) OSSL=missing got=1 ;;
+		O) OSSL_VER=$line got=1 ;;
+		B) CB_VER=${line:-?} ;;
+		Z)
+			AC_BIN=${line%|*}
+			AC_VER=${line##*|}
+			;;
+		T) TODAY_UI=$line ;;
+		X)
+			f=()
+			for ((i = 0; i < 14; i++)); do
+				f[i]=${line%%|*}
+				line=${line#*|}
+			done
+			LE_ENG+=("${f[0]}") LE_NAME+=("${f[1]}") LE_DIRN+=("${f[2]}") LE_ECC+=("${f[3]}")
+			LE_METH+=("${f[4]}") LE_INST+=("${f[5]}") LE_CERT+=("${f[6]}") LE_DOMS+=("${f[7]}")
+			LE_ST+=("${f[8]}") LE_AUTO+=("${f[9]}") LE_CA+=("${f[10]}") LE_NEXT+=("${f[11]}")
+			LE_HOOK+=("${f[12]}") LE_KEYF+=("${f[13]}") LE_REC+=("$line")
+			;;
+		P)
+			IFS='|' read -r i f[0] f[1] <<EOF
+$line
+EOF
+			PV_SAVED[i]=${f[0]}
+			PV_HASINI[i]=${f[1]}
+			;;
+		S)
+			SCHED=${line%%|*}
+			SCHED_UNIT=${line#*|}
+			;;
+		Y) AC_CRON=$line ;;
+		J) LEGACY=$line ;;
+		N) ACCT_NAMES+="$line " ;;
+		esac
+	done
+	((got)) || return 1
+	recount
+	return 0
+}
+
+rec_split() { # record -> CUR_CN CUR_ISS CUR_FROM CUR_UNTIL CUR_DAYS CUR_ALG CUR_BITS CUR_SELF CUR_CA CUR_FP CUR_SANS
+	local s=$1 i v
+	local -a f=()
+	for ((i = 0; i < 11; i++)); do
+		v=${s%%|*}
+		f[i]=$v
+		if [[ $v == "$s" ]]; then s=""; else s=${s#*|}; fi
+	done
+	CUR_CN=${f[0]} CUR_ISS=${f[1]} CUR_FROM=${f[2]} CUR_UNTIL=${f[3]} CUR_DAYS=${f[4]}
+	CUR_ALG=${f[5]} CUR_BITS=${f[6]} CUR_SELF=${f[7]:-0} CUR_CA=${f[8]:-0} CUR_FP=${f[9]} CUR_SANS=${f[10]}
+}
+
+recount() { # -> CNT per sheet, NEXP (certificates with ≤ 30 days left)
+	local i
+	NEXP=0
+	for ((i = 0; i < ${#LE_REC[@]}; i++)); do
+		[[ ${LE_ST[$i]} == ok ]] || continue
+		rec_split "${LE_REC[$i]}"
+		[[ -n $CUR_DAYS ]] && ((CUR_DAYS <= 30)) && NEXP=$((NEXP + 1))
+	done
+	CNT=("${#LE_NAME[@]}" "${#PV_ID[@]}" 0)
+}
+
+days_txt() { # days -> DT (10-cell status), DCODE (g y r d), DLONG
+	local d=$1
+	if [[ -z $d ]]; then
+		DT="?" DCODE=d DLONG="expiry unknown"
+	elif ((d < 0)); then
+		DT=expired DCODE=r DLONG="expired $((-d)) days ago"
+	elif ((d == 0)); then
+		DT="0d" DCODE=r DLONG="expires today"
+	elif ((d <= 30)); then
+		DT="${d}d" DCODE=y DLONG="expires in $d days"
+	else
+		DT="${d}d" DCODE=g DLONG="valid · $d days left"
+	fi
+}
+
+meth_short() { # method -> MS, the list's aux column
+	case $1 in
+	dns:manual) MS="manual dns" ;;
+	dns:*) MS=${1#dns:} ;;
+	*) MS=$1 ;;
+	esac
+}
+
+# --- Job control (main loop side) -----------------------------------------------
+start_scan() { # [toast when finished]
+	SCAN_DONE_MSG=${1:-}
+	BUSY_MSG="reading certificates…"
+	JOB=scan
+	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	bg_start scan_job && return 0
+	JOB="" # no temp dir for a job: read in the foreground instead
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	LOADED=1
+	build_list
+}
+
+job_collect() { # apply a finished job's result; 0 when the screen changed
+	bg_busy || return 1
+	local rc=0 j
+	bg_poll || rc=$?
+	((rc == 1)) && return 1
+	j=$JOB
+	JOB=""
+	case $j in
+	scan)
+		LOADED=1
+		if ((rc == 0)) && scan_apply <"$BG_OUT"; then
+			build_list
+			[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
+		else
+			build_list
+			toast "could not read certificates — press r to retry" "$RE"
+		fi
+		;;
+	act)
+		if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
+		start_scan
+		;;
+	esac
+	return 0
+}
+
+# --- Lists ------------------------------------------------------------------
+setup_rows() { # -> SU_ID, the SETUP sheet's rows
+	SU_ID=(certbot cbsched acme accron)
+	[[ $LEGACY == on ]] && SU_ID+=(legacy)
+	CNT[2]=${#SU_ID[@]}
+}
+
+su_state() { # row id -> SUN (name) SUS (status) SUC (code) SUA (aux)
+	SUA=""
+	case $1 in
+	certbot)
+		SUN="certbot"
+		if [[ -n $CB_VER ]]; then SUS=$CB_VER SUC=g SUA="sudo"; else SUS=missing SUC=d; fi
+		;;
+	cbsched)
+		SUN="certbot renewal"
+		if [[ -z $CB_VER ]]; then
+			SUS="-" SUC=d
+		else
+			case $SCHED in
+			*enabled | cron*) SUS=on SUC=g ;;
+			*disabled) SUS=off SUC=y ;;
+			*) SUS=none SUC=y ;;
+			esac
+			[[ $SUS != none ]] && SUA=${SCHED%% *}
+		fi
+		;;
+	acme)
+		SUN="acme.sh"
+		if [[ -n $AC_BIN ]]; then SUS=$AC_VER SUC=g SUA="you"; else SUS=missing SUC=d; fi
+		;;
+	accron)
+		SUN="acme.sh renewal"
+		if [[ -z $AC_BIN ]]; then
+			SUS="-" SUC=d
+		else
+			case $AC_CRON in on) SUS=on SUC=g SUA=cron ;; na) SUS="no cron" SUC=y ;; *) SUS=off SUC=y SUA=cron ;; esac
+		fi
+		;;
+	legacy)
+		SUN="old self-signed job"
+		SUS=installed SUC=y SUA=remove
+		;;
+	esac
+}
+
+build_list() {
+	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
+	NMARK=0
+	local i st code nocase=0 eng aux
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nocase=1
+	}
+	setup_rows
+	case $SHEET in
+	0)
+		for ((i = 0; i < ${#LE_NAME[@]}; i++)); do
+			case ${LE_ST[$i]} in
+			ok)
+				rec_split "${LE_REC[$i]}"
+				days_txt "$CUR_DAYS"
+				st=$DT code=$DCODE
+				;;
+			noread) st="root only" code=d ;;
+			*) st=missing code=r ;;
+			esac
+			meth_short "${LE_METH[$i]}"
+			eng=${LE_ENG[$i]}
+			[[ $eng == acme ]] && eng=acme.sh
+			add_row "$i" "${LE_NAME[$i]}" "$st" "$code" "$MS" \
+				"${LE_NAME[$i]} ${LE_DOMS[$i]} ${LE_METH[$i]} $eng ${LE_CA[$i]} $st"
+		done
+		;;
+	1)
+		for ((i = 0; i < ${#PV_ID[@]}; i++)); do
+			case ${PV_SAVED[$i]:-0}${PV_HASINI[$i]:-0} in
+			2?) st=saved code=g ;;
+			?1) st=saved code=g ;;
+			1?) st=partial code=y ;;
+			*) st="not set" code=d ;;
+			esac
+			aux=""
+			[[ ${PV_SAVED[$i]:-0} != 0 ]] && aux=acme
+			((${PV_HASINI[$i]:-0})) && aux+="${aux:++}cb"
+			add_row "$i" "${PV_NAME[$i]}" "$st" "$code" "$aux" \
+				"${PV_NAME[$i]} ${PV_ID[$i]} ${PV_API[$i]} ${PV_CB[$i]} $st"
+		done
+		;;
+	2)
+		for ((i = 0; i < ${#SU_ID[@]}; i++)); do
+			su_state "${SU_ID[$i]}"
+			add_row "$i" "$SUN" "$SUS" "$SUC" "$SUA" "$SUN $SUS $SUA"
+		done
+		;;
+	esac
+	((nocase)) && shopt -u nocasematch
+	COUNT=${#F_IDX[@]}
+	if ((COUNT == 0)); then
+		SEL=0
+		OFF=0
+	else
+		((SEL >= COUNT)) && SEL=$((COUNT - 1))
+		((SEL < 0)) && SEL=0
+	fi
+	return 0
+}
+
+# --- Rendering hooks (fork-free) ---------------------------------------------
+prim_label() { # -> PRIM, what Enter does for the selection
+	if ! sel_gi; then
+		case $SHEET in
+		0) PRIM="new cert" ;;
+		*) PRIM=refresh ;;
+		esac
+		return
+	fi
+	case $SHEET in
+	0) PRIM=details ;;
+	1) PRIM="set key" ;;
+	2)
+		case ${SU_ID[$GI]} in
+		certbot) if [[ -n $CB_VER ]]; then PRIM=plugins; else PRIM="how to install"; fi ;;
+		acme) if [[ -n $AC_BIN ]]; then PRIM=upgrade; else PRIM=install; fi ;;
+		legacy) PRIM=remove ;;
+		*) PRIM="on / off" ;;
+		esac
+		;;
+	esac
+}
+
+eng_word() { # eng -> EW
+	if [[ $1 == acme ]]; then EW=acme.sh; else EW=certbot; fi
+}
+
+auto_word() { # index -> AW (renewal in words), AWC (code)
+	local i=$1
+	case ${LE_AUTO[$i]} in
+	2) AW="by hand (manual DNS: R)" AWC=y ;;
+	0) AW="off (autorenew = False)" AWC=y ;;
+	*)
+		if [[ ${LE_ENG[$i]} == acme ]]; then
+			case $AC_CRON in on) AW="auto (acme.sh cron)" AWC=g ;; *) AW="auto, but no acme.sh cron job" AWC=y ;; esac
+		else
+			case $SCHED in
+			*enabled | cron*) AW="auto (${SCHED%% *})" AWC=g ;;
+			"") AW=auto AWC=g ;;
+			*) AW="auto, but no timer (${SCHED})" AWC=y ;;
+			esac
+		fi
+		;;
+	esac
+}
+
+det_le() {
+	local i=$1
+	eng_word "${LE_ENG[$i]}"
+	if [[ ${LE_ST[$i]} == ok ]]; then
+		rec_split "${LE_REC[$i]}"
+		det_head "${LE_NAME[$i]}"
+		det_list names "${CUR_SANS:-${LE_DOMS[$i]}}" ","
+		det_field until "${CUR_UNTIL:--}"
+		days_txt "$CUR_DAYS"
+		det_state "$DCODE" "$DLONG"
+	else
+		det_head "${LE_NAME[$i]}"
+		det_list names "${LE_DOMS[$i]}" ","
+		if [[ ${LE_ST[$i]} == noread ]]; then
+			det_state d "certificate readable by root only"
+		else
+			det_state r "certificate file missing"
+		fi
+	fi
+	auto_word "$i"
+	det_field renew "$AW"
+	[[ -n ${LE_NEXT[$i]} ]] && det_field next "${LE_NEXT[$i]}"
+	det_field engine "$EW"
+	meth_short "${LE_METH[$i]}"
+	case ${LE_METH[$i]} in
+	dns:manual) det_field method "DNS, TXT records by hand" ;;
+	dns:*) det_field method "DNS API · $MS" ;;
+	*) det_field method "HTTP · $MS" ;;
+	esac
+	det_field CA "${LE_CA[$i]:-$LE_WORD}"
+	[[ ${LE_ST[$i]} == ok ]] && det_field key "${CUR_ALG:-?}${CUR_BITS:+ $CUR_BITS bit}"
+	det_field "used at" "${LE_INST[$i]:-not installed (I)}"
+	[[ -n ${LE_HOOK[$i]} ]] && det_long reload "${LE_HOOK[$i]}" 2
+	det_long cert "${LE_CERT[$i]}" 2
+	cta_mark
+	if [[ ${LE_ENG[$i]} == acme && -z $AC_BIN ]] || [[ ${LE_ENG[$i]} == certbot && -z $CB_VER ]]; then
+		DL+=("${YE}${EW} not found${R}${DI} — SETUP (3)${R}")
+		return
+	fi
+	auto_word "$i"
+	dl_cta "$AWC" "$EW" "details"
+	if [[ ${LE_ENG[$i]} == certbot ]]; then
+		dl_keys "R|renew" "E|domains" "I|install" "A|auto" "T|dry run" "X|revoke" "d|delete" "i|new"
+	else
+		dl_keys "R|renew" "E|domains" "I|install" "X|revoke" "d|delete" "i|new"
+	fi
+}
+
+det_pv() {
+	local i=$1 x n plain opt
+	det_head "${PV_NAME[$i]}"
+	case ${PV_SAVED[$i]} in
+	2) det_state g "saved for acme.sh" ;;
+	1) det_state y "partly saved for acme.sh" ;;
+	*) det_state d "no key saved for acme.sh" ;;
+	esac
+	for x in ${PV_VARS[$i]}; do
+		n=${x#+}
+		n=${n%\?}
+		opt=""
+		[[ $x == *\? ]] && opt=" (optional)"
+		if acct_saved "$n"; then det_field "" "✔ $n$opt"; else det_field "" "· $n$opt"; fi
+	done
+	det_field acme.sh "--dns ${PV_API[$i]}"
+	if [[ ${PV_CB[$i]} == - ]]; then
+		det_field certbot "no plugin known here"
+	else
+		det_field certbot "${PV_CB[$i]}"
+		if [[ ${PV_INI[$i]} == - ]]; then
+			det_field "" "root's AWS credentials"
+		elif ((PV_HASINI[i])); then
+			det_field "" "✔ ${LE_DIR}/${PV_ID[$i]}.ini"
+		else
+			det_field "" "· ${PV_ID[$i]}.ini not written"
+		fi
+	fi
+	DL+=("")
+	dl_wrap "$TX" "${PV_HELP[$i]}"
+	cta_mark
+	if [[ ${PV_SAVED[$i]} == 2 ]] || ((PV_HASINI[i])); then dl_cta g saved "change the key"; else dl_cta d "not set" "set the key"; fi
+	if [[ -n ${PV_TEST[$i]} ]]; then
+		dl_keys "T|test the key" "d|forget it" "i|new cert"
+	else
+		dl_keys "d|forget it" "i|new cert"
+	fi
+}
+
+acct_saved() { [[ $ACCT_NAMES == *" $1 "* ]]; } # VAR : saved in account.conf (the scan's N| lines)
+ACCT_NAMES=" "
+
+det_setup() {
+	local id=${SU_ID[$1]}
+	prim_label
+	su_state "$id"
+	det_head "$SUN"
+	case $id in
+	certbot)
+		if [[ -n $CB_VER ]]; then
+			det_state g "certbot $CB_VER"
+			det_field folder "$LE_DIR"
+			det_field runs "as root (sudo)"
+			DL+=("")
+			dl_wrap "$TX" "Enter lists the installed plugins: nginx, webroot, and DNS plugins such as dns-cloudflare or dns-godaddy."
+		else
+			det_state d "not installed"
+			DL+=("")
+			dl_wrap "$TX" "Linux: apt install certbot python3-certbot-nginx (or snap install --classic certbot). macOS: brew install certbot. Windows: use acme.sh."
+		fi
+		;;
+	cbsched)
+		det_state "$SUC" "${SCHED:-certbot not installed}"
+		DL+=("")
+		dl_wrap "$TX" "certbot renews from a systemd timer (certbot.timer) or a cron line running certbot renew twice a day. Enter turns a disabled timer on, or adds a root cron line when there is none."
+		;;
+	acme)
+		if [[ -n $AC_BIN ]]; then
+			det_state g "acme.sh $AC_VER"
+			det_field path "$AC_BIN"
+			det_field home "$ACME_HOME"
+			det_field CA "Let's Encrypt (--server letsencrypt)"
+			det_field runs "as you (no sudo)"
+		else
+			det_state d "not installed"
+			det_field home "$ACME_HOME"
+			DL+=("")
+			dl_wrap "$TX" "A shell script (no Python) with ~150 DNS APIs, GoDaddy included. Enter installs it from get.acme.sh into your home folder and adds its daily cron job."
+		fi
+		;;
+	accron)
+		det_state "$SUC" "$SUS"
+		DL+=("")
+		dl_wrap "$TX" "acme.sh renews every certificate it holds from one daily cron line (acme.sh --cron). Enter installs or removes that line."
+		;;
+	legacy)
+		det_state y "still installed"
+		DL+=("")
+		dl_wrap "$TX" "The old self-signed auto-renew job ($AR_TASK) is no longer needed: self-signed certificates were removed from this tool. Enter removes the job; files in tools/ssl/certs stay."
+		;;
+	esac
+	cta_mark
+	dl_cta "$SUC" "$SUS" "$PRIM"
+}
+
+det_empty() {
+	if [[ -n $QUERY ]]; then
+		DL+=("${DI}nothing matches “${QUERY}”${R}")
+		DL+=("")
+		DL+=("${TX}Try another word, or press${R} ${B}Esc${R}")
+		DL+=("${TX}to clear the search.${R}")
+		return
+	fi
+	if ((!LOADED)); then
+		DL+=("${TX}Reading certificates…${R}")
+		return
+	fi
+	if [[ -z $CB_VER && -z $AC_BIN ]]; then
+		DL+=("${DI}no certbot and no acme.sh${R}")
+		DL+=("")
+		dl_wrap "$TX" "Let's Encrypt certificates are issued by certbot or acme.sh. Open SETUP (3) to install one; acme.sh needs no root and has GoDaddy built in."
+		return
+	fi
+	DL+=("${DI}no Let's Encrypt certificates yet${R}")
+	DL+=("")
+	dl_wrap "$TX" "i requests one. A wildcard (*.example.com) is proven over DNS: with a provider API key (DNS sheet, renews on its own) or with TXT records you add by hand."
+	DL+=("")
+	dl_keys "i|new certificate"
+}
+
+build_details() { # [visible rows]
+	DL=()
+	CTA_AT=-1
+	if ! sel_gi; then
+		det_empty
+		return
+	fi
+	case $SHEET in
+	0) det_le "$GI" ;;
+	1) det_pv "$GI" ;;
+	2) det_setup "$GI" ;;
+	esac
+	det_trim "${1:-0}"
+}
+
+# --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
+sheet_keys() { # -> KK, this sheet's footer keys by priority
+	case $SHEET in
+	0) KK=("i|new" "R|renew" "E|domains" "I|install" "d|delete" "A|auto" "X|revoke" "T|dry run") ;;
+	1) KK=("T|test" "d|forget" "i|new cert") ;;
+	2) KK=() ;;
+	esac
+}
+
+sheet_legend() { # -> ST_C / ST_P
+	case $SHEET in
+	1)
+		ST_C="  ${GR}●${R}${DI} saved  ${R}${YE}●${R}${DI} partial  ${R}${DI}○ not set${R}"
+		ST_P="  ● saved  ● partial  ○ not set"
+		;;
+	2)
+		ST_C="  ${GR}●${R}${DI} ready  ${R}${YE}●${R}${DI} needs a step  ${R}${DI}○ missing${R}"
+		ST_P="  ● ready  ● needs a step  ○ missing"
+		;;
+	*)
+		ST_C="  ${GR}●${R}${DI} valid  ${R}${YE}●${R}${DI} ≤ 30 days  ${R}${RE}●${R}${DI} expired${R}"
+		ST_P="  ● valid  ● ≤ 30 days  ● expired"
+		;;
+	esac
+}
+
+sheet_counts() { CNP="${COUNT} shown  ·  ${NEXP} expiring"; }
+
+empty_msg() { # -> EMSG
+	if ((!LOADED)); then
+		EMSG="reading certificates…"
+	elif [[ -n $QUERY ]]; then
+		EMSG="nothing matches “${QUERY}” — Esc clears"
+	elif [[ -z $CB_VER && -z $AC_BIN ]]; then
+		EMSG="no certbot or acme.sh — see SETUP (3)"
+	else
+		EMSG="no certificates — i requests one"
+	fi
+}
+
+header_right2() { # cols -> H2 / H2P
+	local a b
+	if ((!LOADED)); then
+		H2P="reading…"
+		H2="${DI}${H2P}${R}"
+		return
+	fi
+	if [[ -n $CB_VER ]]; then a="certbot $CB_VER"; else a="no certbot"; fi
+	if [[ -n $AC_BIN ]]; then b="acme.sh $AC_VER"; else b="no acme.sh"; fi
+	H2P="$a  ·  $b"
+	((${#SUBTITLE} + 5 + ${#H2P} > $1)) && H2P="$a · $b"
+	((${#SUBTITLE} + 5 + ${#H2P} > $1)) && H2P=""
+	if [[ -z $CB_VER && -z $AC_BIN ]]; then H2="${YE}${H2P}${R}"; else H2="${DI}${H2P}${R}"; fi
+}
+
+on_return() { start_scan; }
+
+q_arg() { # word -> QA, quoted for display when it needs it
+	if [[ $1 =~ ^[-A-Za-z0-9_./:=@%+,]+$ ]]; then
+		QA=$1
+	else
+		QA="'${1//\'/\'\\\'\'}'"
+	fi
+}
+
+cmd_label() { # cmd... -> SHOWN, the command as the user would type it
+	local pre="" a out=""
+	while (($#)); do
+		case $1 in
+		as_root)
+			needs_sudo && pre+="sudo "
+			shift
+			;;
+		*) break ;;
+		esac
+	done
+	case $1 in
+	acme_cmd | acme_tee | acme_env)
+		[[ $1 == acme_tee ]] && shift
+		if [[ $1 == acme_env ]]; then
+			local i
+			for ((i = 0; i < ${#EXP_N[@]}; i++)); do pre+="${EXP_N[$i]}=*** "; done
+		fi
+		shift
+		set -- acme.sh "$@"
+		;;
+	ini_write)
+		SHOWN="${pre}write $3 (mode 0600, the values are not shown)"
+		return
+		;;
+	esac
+	for a in "$@"; do
+		q_arg "$a"
+		out+="${out:+ }$QA"
+	done
+	SHOWN="${pre}${out}"
+}
+
+render() { sheet_render; }
+
+draw_help() {
+	local -a leave
+	if ((HOSTED)); then
+		leave=("${B}q${R} / ${B}b${R}          back to the toolbox list"
+			"${B}Q${R} / ${B}Ctrl-C${R}     quit the toolbox")
+	else
+		leave=("${B}q${R}              quit")
+	fi
+	BOX=(
+		""
+		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
+		"${B}PgUp PgDn${R}      jump one page"
+		"${B}g${R} / ${B}G${R}          first / last"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}-${B}3${R})"
+		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
+		"${B}/${R}              search this sheet"
+		"${B}r${R}              re-read everything"
+		""
+		"${A}certs${R}          ${B}Enter${R} details ${DI}·${R} ${B}i${R} new ${DI}(wildcards too)${R}"
+		"               ${B}R${R} renew ${DI}·${R} ${B}E${R} change domains ${DI}·${R} ${B}I${R} install + reload"
+		"               ${B}A${R} auto-renew ${DI}·${R} ${B}T${R} dry run ${DI}·${R} ${B}X${R} revoke ${DI}·${R} ${B}d${R} delete"
+		"${A}dns${R}            ${B}Enter${R} set the API key ${DI}·${R} ${B}T${R} test ${DI}·${R} ${B}d${R} forget"
+		"${A}setup${R}          ${B}Enter${R} install / upgrade / renewal job on-off"
+		"${A}status${R}         ${GR}●${R} valid  ${YE}●${R} ≤ 30 days  ${RE}●${R} expired"
+		""
+		"${B}s${R}              settings (accent, colors, layout)"
+		"${B}?${R}              toggle this help"
+		"${leave[@]}"
+		""
+		"${DI}mouse${R}          click to select · click again for Enter"
+		"${DI}               wheel to scroll · click a tab to switch"
+		""
+	)
+	help_box
+}
+
+# --- Engines ----------------------------------------------------------------
+acme_cmd() { "$AC_BIN" --home "$ACME_HOME" "$@"; }
+acme_tee() { # file args... : acme.sh, its output also kept in file
+	local f=$1
+	shift
+	acme_cmd "$@" 2>&1 | tee "$f"
+	return "${PIPESTATUS[0]}"
+}
+EXP_N=() EXP_V=()
+acme_env() { # args... : acme.sh with EXP_N/EXP_V exported (a subshell: never in argv)
+	(
+		local i
+		for ((i = 0; i < ${#EXP_N[@]}; i++)); do export "${EXP_N[$i]}=${EXP_V[$i]}"; done
+		acme_cmd "$@"
+	)
+}
+
+ini_write() { # tmpfile target : root-owned 0600 copy of a credentials file
+	as_root sh -c 'umask 077 && cat > "$1" && chmod 600 "$1"' sh "$2" <"$1"
+}
+
+need_engine() {
+	[[ -n $CB_VER || -n $AC_BIN ]] && return 0
+	if ((!LOADED)); then
+		toast "still reading…" "$YE"
+	else
+		toast "no certbot or acme.sh — install one on SETUP (3)" "$RE"
+	fi
+	return 1
+}
+
+need_eng_of() { # index : 0 when the certificate's engine is installed
+	if [[ ${LE_ENG[$1]} == acme ]]; then
+		[[ -n $AC_BIN ]] && return 0
+		toast "acme.sh not found — SETUP (3)" "$RE"
+	else
+		[[ -n $CB_VER ]] && return 0
+		toast "certbot not found — SETUP (3)" "$RE"
+	fi
+	return 1
+}
+
+ecc_flag() { # index -> ECCF (array: --ecc or nothing)
+	ECCF=()
+	[[ ${LE_ECC[$1]} == 1 ]] && ECCF=(--ecc)
+}
+
+cert_text() { ossl x509 -noout -text -fingerprint -sha256 <"$1"; }
+
+ask_secret() { # var prompt : a line read without echo
+	local _ans
+	printf '%s' "$2"
+	IFS= read -rs _ans || _ans=""
+	printf '\n'
+	printf -v "$1" '%s' "$_ans"
+}
+
+# --- Credentials ---------------------------------------------------------------
+cred_collect() { # provider-index mode : fill EXP_N/EXP_V; mode ask = type them now
+	# mode keep: saved values only, missing ones asked. Typed values are
+	# offered for saving. 1 when a required value is missing.
+	local i=$1 x n v opt plain hint
+	EXP_N=() EXP_V=() CRED_TYPED=0
+	for x in ${PV_VARS[$i]}; do
+		n=${x#+}
+		n=${n%\?}
+		opt=0 plain=0
+		[[ $x == *\? ]] && opt=1
+		[[ $x == +* ]] && plain=1
+		v=""
+		acct_get "$n" && v=$AGV
+		if [[ $2 == ask || -z $v ]]; then
+			hint=""
+			[[ -n $v ]] && hint=" ${DI}(Enter keeps the saved one)${R}"
+			((opt)) && hint=" ${DI}(optional, Enter skips)${R}"
+			local typed
+			if ((plain)); then
+				ask typed "  $n$hint " "$v"
+			else
+				ask_secret typed "  $n$hint "
+				[[ -z $typed ]] && typed=$v
+			fi
+			[[ $typed != "$v" ]] && CRED_TYPED=1
+			v=$typed
+		fi
+		if [[ -z $v ]]; then
+			((opt)) && continue
+			printf '\n  %s✖ %s is required.%s\n' "$RE" "$n" "$R"
+			return 1
+		fi
+		if ! cred_ok "$v"; then
+			printf '\n  %s✖ %s contains a quote, backslash or newline; this tool cannot store it.%s\n' "$RE" "$n" "$R"
+			return 1
+		fi
+		EXP_N+=("$n")
+		EXP_V+=("$v")
+	done
+	return 0
+}
+
+cred_save_acme() { # EXP_N/EXP_V -> account.conf
+	local i
+	for ((i = 0; i < ${#EXP_N[@]}; i++)); do
+		acct_put "${EXP_N[$i]}" "${EXP_V[$i]}" || return 1
+	done
+	chmod 600 "$ACCT" 2>/dev/null
+	return 0
+}
+
+cred_save_ini() { # provider-index : EXP_N/EXP_V -> /etc/letsencrypt/<id>.ini (0600, root)
+	local i=$1 tmp p k vn j v ini="$LE_DIR/${PV_ID[$1]}.ini"
+	tmp=$(mktemp "${TMPDIR:-/tmp}/sslm-ini.XXXXXX") || return 1
+	chmod 600 "$tmp"
+	{
+		printf '# %s API credentials for certbot (%s), written by the toolbox SSL manager\n' "${PV_NAME[$i]}" "${PV_CB[$i]}"
+		for p in ${PV_INI[$i]}; do
+			k=${p%%=*}
+			vn=${p#*=}
+			v=""
+			for ((j = 0; j < ${#EXP_N[@]}; j++)); do [[ ${EXP_N[$j]} == "$vn" ]] && v=${EXP_V[$j]}; done
+			[[ -n $v ]] && printf '%s = %s\n' "$k" "$v"
+		done
+	} >"$tmp"
+	run_shown ini_write "$tmp" "$ini"
+	local rc=$RC
+	rm -f -- "$tmp"
+	return "$rc"
+}
+
+pv_set() { # Enter / i on the DNS sheet
+	sel_gi || return
+	action_busy && return
+	local i=$GI a
+	if [[ -z $AC_BIN && ( -z $CB_VER || ${PV_CB[$i]} == - ) ]]; then
+		toast "install acme.sh (or certbot with a ${PV_ID[$i]} plugin) first — SETUP (3)" "$YE"
+		return
+	fi
+	term_open "API key — ${PV_NAME[$i]}"
+	dl_plain_wrap "${PV_HELP[$i]}"
+	printf '\n  %sTyped secrets are not shown. They are stored for renewals only:\n  acme.sh: %s (SAVED_<NAME> lines, mode 0600)%s\n\n' "$DI" "$ACCT" "$R"
+	if ! cred_collect "$i" ask; then
+		term_close "nothing saved" "$RE"
+		return
+	fi
+	if ((${#EXP_N[@]} == 0)); then
+		term_close "nothing to save"
+		return
+	fi
+	printf '\n'
+	if [[ -n $AC_BIN ]]; then
+		if cred_save_acme; then
+			printf '  %s✔ saved for acme.sh%s\n' "$GR" "$R"
+		else
+			printf '  %s✖ could not write %s%s\n' "$RE" "$ACCT" "$R"
+		fi
+	fi
+	if [[ -n $CB_VER && ${PV_CB[$i]} != - && ${PV_INI[$i]} != - ]]; then
+		ask a "  Also write certbot's ${LE_DIR}/${PV_ID[$i]}.ini? [Y/n] "
+		[[ $a == [nN]* ]] || cred_save_ini "$i"
+	fi
+	if [[ -n ${PV_TEST[$i]} ]]; then
+		ask a "  Test the key now? [Y/n] "
+		[[ $a == [nN]* ]] || pv_test_run "${PV_TEST[$i]}"
+	fi
+	term_close "${PV_NAME[$i]} key saved" "$GR"
+}
+
+dl_plain_wrap() { # text : printed wrapped to the terminal (outside the TUI)
+	local t=$1 w=$((COLS - 6)) line="" word
+	((w < 30)) && w=30
+	for word in $t; do
+		if ((${#line} + 1 + ${#word} > w)) && [[ -n $line ]]; then
+			printf '  %s%s%s\n' "$DI" "$line" "$R"
+			line=$word
+		else
+			line+="${line:+ }$word"
+		fi
+	done
+	[[ -n $line ]] && printf '  %s%s%s\n' "$DI" "$line" "$R"
+}
+
+pv_forget() { # d on the DNS sheet
+	sel_gi || return
+	action_busy && return
+	local i=$GI x n a any=0
+	term_open "Forget the key — ${PV_NAME[$i]}"
+	printf '  Removes the saved values from %s' "$ACCT"
+	((PV_HASINI[i])) && printf '\n  and %s' "$LE_DIR/${PV_ID[$i]}.ini"
+	printf '.\n  %sCertificates that use %s then cannot renew on their own.%s\n\n' "$YE" "${PV_NAME[$i]}" "$R"
+	if ! confirm_yes "  Forget it? [y/N] "; then
+		printf '  cancelled — nothing changed.\n'
+		term_close "cancelled"
+		return
+	fi
+	for x in ${PV_VARS[$i]}; do
+		n=${x#+}
+		n=${n%\?}
+		if acct_get "$n"; then
+			acct_put "$n" "" && any=1
+		fi
+	done
+	((any)) && printf '  %s✔ removed from account.conf%s\n' "$GR" "$R"
+	if ((PV_HASINI[i])); then
+		printf '\n'
+		run_shown as_root rm -f -- "$LE_DIR/${PV_ID[$i]}.ini"
+	fi
+	term_close "${PV_NAME[$i]} key forgotten" "$GR"
+}
+
+# A key check without the secret in argv: the header goes in a 0600 file
+# that curl reads with -H @file (curl 7.55+).
+pv_test_run() { # gd | cf : uses EXP_N/EXP_V
+	local kind=$1 hdr body code url j k="" s="" t=""
+	if ! command -v curl >/dev/null 2>&1; then
+		printf '  %scurl is not installed — cannot test.%s\n' "$YE" "$R"
+		return 1
+	fi
+	for ((j = 0; j < ${#EXP_N[@]}; j++)); do
+		case ${EXP_N[$j]} in
+		GD_Key) k=${EXP_V[$j]} ;;
+		GD_Secret) s=${EXP_V[$j]} ;;
+		CF_Token) t=${EXP_V[$j]} ;;
+		esac
+	done
+	hdr=$(mktemp "${TMPDIR:-/tmp}/sslm-h.XXXXXX") || return 1
+	body="$hdr.body"
+	chmod 600 "$hdr"
+	if [[ $kind == gd ]]; then
+		printf 'Authorization: sso-key %s:%s\nAccept: application/json\n' "$k" "$s" >"$hdr"
+		url="https://api.godaddy.com/v1/domains?limit=20"
+	else
+		printf 'Authorization: Bearer %s\n' "$t" >"$hdr"
+		url="https://api.cloudflare.com/client/v4/user/tokens/verify"
+	fi
+	printf '\n  %s$ curl -H @<header file> %s%s\n' "$DI" "$url" "$R"
+	code=$(curl -sS -m 20 -o "$body" -w '%{http_code}' -H "@$hdr" "$url" 2>&1)
+	rm -f -- "$hdr"
+	local txt=""
+	[[ -r $body ]] && txt=$(<"$body")
+	rm -f -- "$body"
+	case $kind:$code in
+	gd:200)
+		local n=0 rest=$txt
+		while [[ $rest == *'"domain":'* ]]; do
+			rest=${rest#*'"domain":'}
+			n=$((n + 1))
+		done
+		printf '  %s✔ the key works — %s domain(s) visible to it.%s\n' "$GR" "$n" "$R"
+		;;
+	gd:401) printf '  %s✖ 401: the key or secret is wrong (or a Test key: use a Production key).%s\n' "$RE" "$R" ;;
+	gd:403)
+		printf '  %s✖ 403: GoDaddy refuses DNS API access for this account.%s\n' "$RE" "$R"
+		printf '  %sGoDaddy restricts its API (it has required 10+ domains or a Domain Pro\n  plan). Use manual DNS, or move the DNS to a provider with an open API\n  (e.g. Cloudflare) while keeping the domain at GoDaddy.%s\n' "$YE" "$R"
+		;;
+	cf:200)
+		if [[ $txt == *'"active"'* ]]; then
+			printf '  %s✔ the token is valid and active.%s\n' "$GR" "$R"
+		else
+			printf '  %s● the token answered, but is not active.%s\n' "$YE" "$R"
+		fi
+		;;
+	*)
+		printf '  %s✖ HTTP %s%s\n' "$RE" "${code:-no answer}" "$R"
+		[[ -n $txt ]] && printf '  %s%s%s\n' "$DI" "${txt:0:200}" "$R"
+		;;
+	esac
+}
+
+pv_test() { # T on the DNS sheet
+	sel_gi || return
+	action_busy && return
+	local i=$GI
+	if [[ -z ${PV_TEST[$i]} ]]; then
+		toast "T: no key test for ${PV_NAME[$i]} — a real request (i) will tell" "$YE"
+		return
+	fi
+	term_open "Test the key — ${PV_NAME[$i]}"
+	if ! cred_collect "$i" keep; then
+		term_close "test cancelled" "$RE"
+		return
+	fi
+	if pv_test_run "${PV_TEST[$i]}"; then term_close "test done"; else term_close "test failed" "$RE"; fi
+}
+
+# --- New certificate (also E: change the domains of one) ------------------------
+dom_ok() { [[ $1 =~ ^(\*\.)?([A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?\.)+[A-Za-z0-9][-A-Za-z0-9]*$ ]]; }
+
+le_new() { # [index to change] : the request wizard
+	local ei=${1:--} eng="" doms="" d wild=0 m mdef p pdef w kt="" st a cname="" oecc=0 srv=letsencrypt
+	local -a dl=() args=()
+	[[ $ei != - ]] && oecc=${LE_ECC[$ei]}
+	need_engine || return
+	action_busy && return
+	if [[ $ei != - ]]; then
+		eng=${LE_ENG[$ei]}
+		cname=${LE_NAME[$ei]}
+		doms=${LE_DOMS[$ei]}
+		[[ ${LE_ST[$ei]} == ok ]] && rec_split "${LE_REC[$ei]}" && [[ -n $CUR_SANS ]] && doms=$CUR_SANS
+		doms=${doms//,/ }
+		term_open "Change domains — $cname"
+		printf '  %sRequests the certificate again with the new list (same engine and key).%s\n\n' "$DI" "$R"
+	else
+		term_open "New Let's Encrypt certificate"
+		printf '  %sHTTP methods need the names pointing at this machine (port 80 open).\n  A wildcard (*.example.com) is proven over DNS: with an API key (renews\n  on its own) or with TXT records you add by hand.%s\n\n' "$DI" "$R"
+	fi
+	ask doms "  domains (space-separated, e.g. example.com *.example.com) " "$doms"
+	# read -a splits without globbing: "*.example.com" stays a name.
+	read -ra dl <<EOF2
+${doms//,/ }
+EOF2
+	if ((${#dl[@]} == 0)); then
+		printf '\n  cancelled — no domain given.\n'
+		term_close "cancelled"
+		return
+	fi
+	for d in "${dl[@]}"; do
+		if ! dom_ok "$d"; then
+			printf '\n  %s✖ "%s" is not a domain name.%s\n' "$RE" "$d" "$R"
+			term_close "cancelled — invalid domain" "$RE"
+			return
+		fi
+		[[ $d == "*."* ]] && wild=1
+	done
+	# acme.sh names the certificate after its first domain: keep it first.
+	if [[ $ei != - && $eng == acme && ${dl[0]} != "$cname" ]]; then
+		local -a re=("$cname")
+		for d in "${dl[@]}"; do [[ $d == "$cname" ]] || re+=("$d"); done
+		dl=("${re[@]}")
+		printf '  %s(%s stays first: acme.sh names the certificate after it)%s\n' "$DI" "$cname" "$R"
+	fi
+	if ((wild)); then
+		local apex
+		for d in "${dl[@]}"; do
+			[[ $d == "*."* ]] || continue
+			apex=${d#\*.}
+			case " ${dl[*]} " in *" $apex "*) ;; *)
+				printf '  %sNote: %s does not cover %s itself — add it to the list if needed.%s\n' "$YE" "$d" "$apex" "$R"
+				;;
+			esac
+		done
+	fi
+	# Engine.
+	if [[ -z $eng ]]; then
+		if [[ -n $AC_BIN && -n $CB_VER ]]; then
+			ask eng "  engine: acme.sh or certbot " acme.sh
+		elif [[ -n $AC_BIN ]]; then
+			eng=acme.sh
+		else
+			eng=certbot
+		fi
+		case $eng in acme | acme.sh) eng=acme ;; certbot) ;; *)
+			printf '\n  cancelled — engine is acme.sh or certbot.\n'
+			term_close "cancelled"
+			return
+			;;
+		esac
+		printf '  %sengine: %s%s\n' "$DI" "${eng/acme/acme.sh}" "$R"
+	fi
+	# Method.
+	mdef=standalone
+	command -v nginx >/dev/null 2>&1 && mdef=nginx
+	((wild)) && mdef=manual
+	for ((p = 0; p < ${#PV_ID[@]}; p++)); do
+		if ((wild)) && { [[ $eng == acme && ${PV_SAVED[$p]} == 2 ]] || [[ $eng == certbot && ${PV_HASINI[$p]} == 1 ]]; }; then
+			mdef=api
+			break
+		fi
+	done
+	if [[ $ei != - ]]; then
+		case ${LE_METH[$ei]} in
+		dns:manual) mdef=manual ;;
+		dns:*) mdef=api ;;
+		nginx | webroot | standalone) mdef=${LE_METH[$ei]} ;;
+		esac
+	fi
+	printf '\n  %sHow to prove the domains are yours:\n    api        DNS, automatic with a provider API key (GoDaddy, Cloudflare, …)\n    manual     DNS, you add TXT records by hand (renewal by hand too)\n    nginx      HTTP, through the nginx running here\n    webroot    HTTP, a file in the site'"'"'s folder\n    standalone HTTP, a short-lived server on port 80%s\n' "$DI" "$R"
+	ask m "  method " "$mdef"
+	case $m in
+	api | manual | nginx | webroot | standalone) ;;
+	*)
+		printf '\n  cancelled — unknown method.\n'
+		term_close "cancelled"
+		return
+		;;
+	esac
+	if ((wild)) && [[ $m != api && $m != manual ]]; then
+		printf '\n  %s✖ a wildcard can only be proven over DNS: api or manual.%s\n' "$RE" "$R"
+		term_close "cancelled — wildcard needs DNS" "$RE"
+		return
+	fi
+	local pvi=-1 api="" ini=""
+	if [[ $m == api ]]; then
+		pdef=""
+		if [[ $ei != - && ${LE_METH[$ei]} == dns:* ]]; then pdef=${LE_METH[$ei]#dns:}; fi
+		printf '\n'
+		for ((p = 0; p < ${#PV_ID[@]}; p++)); do
+			a="  "
+			if [[ $eng == acme && ${PV_SAVED[$p]} == 2 ]] || [[ $eng == certbot && ${PV_HASINI[$p]} == 1 ]]; then
+				a="${GR}✔${R} "
+				[[ -z $pdef ]] && pdef=${PV_ID[$p]}
+			fi
+			[[ $eng == certbot && ${PV_CB[$p]} == - ]] && continue
+			printf '   %s%2d %-12s %s%s%s\n' "$a" "$((p + 1))" "${PV_ID[$p]}" "$DI" "${PV_NAME[$p]}" "$R"
+		done
+		[[ $eng == acme ]] && printf '      %sor another acme.sh DNS API by its name (dns_xxx)%s\n' "$DI" "$R"
+		ask p "  provider (number or name) " "${pdef:-godaddy}"
+		if pv_of_id "$p"; then
+			pvi=$PVI
+			api=${PV_API[$pvi]}
+		elif [[ $eng == acme && $p =~ ^dns_[a-z0-9_]+$ ]]; then
+			api=$p
+		else
+			printf '\n  cancelled — unknown provider.\n'
+			term_close "cancelled"
+			return
+		fi
+		if [[ $eng == certbot ]]; then
+			if ((pvi < 0)) || [[ ${PV_CB[$pvi]} == - ]]; then
+				printf '\n  %s✖ no certbot plugin known for %s here — use acme.sh.%s\n' "$RE" "$p" "$R"
+				term_close "cancelled" "$RE"
+				return
+			fi
+			[[ ${PV_ID[$pvi]} == godaddy ]] && printf '  %scertbot needs the third-party plugin: pip install certbot-dns-godaddy\n  (in certbot'"'"'s own Python; SETUP → certbot lists the installed plugins).%s\n' "$DI" "$R"
+			if [[ ${PV_INI[$pvi]} != - ]]; then
+				ini="$LE_DIR/${PV_ID[$pvi]}.ini"
+				if ((!PV_HASINI[pvi])); then
+					printf '\n  %s%s has no credentials file yet; type the key now.%s\n' "$DI" "${PV_NAME[$pvi]}" "$R"
+					if ! cred_collect "$pvi" keep || ! cred_save_ini "$pvi"; then
+						term_close "cancelled — no credentials" "$RE"
+						return
+					fi
+				fi
+			fi
+		else
+			EXP_N=() EXP_V=()
+			if ((pvi >= 0)); then
+				if [[ ${PV_SAVED[$pvi]} != 2 ]]; then
+					printf '\n  %sType the %s API key (Enter on a saved one keeps it).%s\n' "$DI" "${PV_NAME[$pvi]}" "$R"
+				fi
+				if ! cred_collect "$pvi" keep; then
+					term_close "cancelled — no credentials" "$RE"
+					return
+				fi
+				if ((CRED_TYPED)); then
+					ask a "  Save it for renewals (account.conf)? [Y/n] "
+					[[ $a == [nN]* ]] || { cred_save_acme && printf '  %s✔ saved%s\n' "$GR" "$R"; }
+				fi
+			else
+				local names nm v
+				printf '\n  %sThe variables %s needs are listed in the acme.sh wiki (dnsapi).%s\n' "$DI" "$api" "$R"
+				ask names "  variable names (space-separated) "
+				for nm in $names; do
+					if [[ ! $nm =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+						printf '\n  %s✖ "%s" is not a variable name.%s\n' "$RE" "$nm" "$R"
+						term_close "cancelled" "$RE"
+						return
+					fi
+					ask_secret v "  $nm "
+					EXP_N+=("$nm")
+					EXP_V+=("$v")
+				done
+				printf '  %sacme.sh saves them in account.conf after the first success.%s\n' "$DI" "$R"
+			fi
+		fi
+	fi
+	if [[ $m == webroot ]]; then
+		ask w "  site folder (webroot) " /var/www/html
+		if [[ $w != /* ]]; then
+			printf '\n  cancelled — the folder must be an absolute path.\n'
+			term_close "cancelled"
+			return
+		fi
+	fi
+	if [[ $ei == - ]]; then
+		ask kt "  key type: ec or rsa " ec
+		case $kt in ec | EC | ecdsa) kt=ec ;; rsa | RSA) kt=rsa ;; *)
+			printf '\n  cancelled — key type is ec or rsa.\n'
+			term_close "cancelled"
+			return
+			;;
+		esac
+	fi
+	ask st "  test against the staging CA first (no rate limits, untrusted cert)? [y/N] "
+	if [[ $st == [yY]* ]]; then st=1 srv=letsencrypt_test; else st=0; fi
+
+	# The command.
+	if [[ $eng == certbot ]]; then
+		case $m in
+		nginx) args=(--nginx) ;;
+		standalone) args=(certonly --standalone) ;;
+		webroot) args=(certonly --webroot -w "$w") ;;
+		manual) args=(certonly --manual --preferred-challenges dns) ;;
+		api)
+			args=(certonly --authenticator "${PV_CB[$pvi]}")
+			[[ -n $ini ]] && args+=("--${PV_CB[$pvi]}-credentials" "$ini")
+			;;
+		esac
+		[[ -n $kt ]] && { if [[ $kt == ec ]]; then args+=(--key-type ecdsa); else args+=(--key-type rsa); fi; }
+		((st)) && args+=(--staging)
+		[[ -n $cname ]] && args+=(--cert-name "$cname")
+		for d in "${dl[@]}"; do args+=(-d "$d"); done
+		printf '\n'
+		cmd_label as_root certbot "${args[@]}"
+		printf '  %s\n\n' "$SHOWN"
+		if ! confirm_yes "  Request it? [y/N] "; then
+			printf '  cancelled — nothing requested.\n'
+			term_close "cancelled"
+			return
+		fi
+		[[ $m == manual ]] && printf '\n  %scertbot shows each TXT record and waits: add it at your DNS provider,\n  wait a minute, then press Enter in certbot.%s\n' "$YE" "$R"
+		printf '\n'
+		if ! run_shown as_root certbot "${args[@]}"; then
+			term_close "certbot failed (code $RC)" "$RE"
+			return
+		fi
+		[[ $m == manual ]] && printf '\n  %sManual DNS certificates do not renew on their own: R repeats the TXT steps.%s\n' "$YE" "$R"
+		if [[ $m != nginx ]]; then
+			ask a "  Set a command to run after each renewal (e.g. reload nginx)? [y/N] "
+			[[ $a == [yY]* ]] && cb_hook_body "${cname:-${dl[0]#\*.}}"
+		fi
+		term_close "certificate issued" "$GR"
+		return
+	fi
+	# acme.sh
+	args=(--issue --server "$srv")
+	for d in "${dl[@]}"; do args+=(-d "$d"); done
+	case $m in
+	nginx) args+=(--nginx) ;;
+	standalone) args+=(--standalone) ;;
+	webroot) args+=(-w "$w") ;;
+	manual) args+=(--dns --yes-I-know-dns-manual-mode-enough-go-ahead-please) ;;
+	api) args+=(--dns "$api") ;;
+	esac
+	if [[ -n $kt ]]; then
+		if [[ $kt == ec ]]; then args+=(--keylength ec-256); else args+=(--keylength 2048); fi
+	elif ((oecc)); then
+		args+=(--keylength ec-256)
+	fi
+	[[ $ei != - ]] && args+=(--force)
+	printf '\n'
+	if [[ $m == api ]]; then cmd_label acme_env "${args[@]}"; else cmd_label acme_cmd "${args[@]}"; fi
+	printf '  %s\n\n' "$SHOWN"
+	if ! confirm_yes "  Request it? [y/N] "; then
+		printf '  cancelled — nothing requested.\n'
+		term_close "cancelled"
+		return
+	fi
+	printf '\n'
+	local ecc=0
+	[[ $kt == ec ]] && ecc=1
+	((oecc)) && ecc=1
+	if [[ $m == manual ]]; then
+		acme_manual "${dl[0]}" "$ecc" "$st" "${args[@]}"
+		return
+	fi
+	if [[ $m == api ]]; then run_shown acme_env "${args[@]}"; else run_shown acme_cmd "${args[@]}"; fi
+	if ((RC != 0 && RC != 2)); then
+		term_close "acme.sh failed (code $RC)" "$RE"
+		return
+	fi
+	ask a "  Install it now (copy to a folder + reload command)? [Y/n] "
+	[[ $a == [nN]* ]] || acme_install_body "${dl[0]}" "$ecc" "" ""
+	term_close "certificate issued" "$GR"
+}
+
+# Manual DNS on acme.sh is two runs: the first prints the TXT records and
+# stops, the second (--renew) asks Let's Encrypt to check them.
+acme_manual() { # main-domain ecc staging issue-args... (prints; ends with term_close)
+	local main=$1 ecc=$2 st=$3 out a n=0 line dom="" val
+	shift 3
+	local -a tn=() tv=() rargs=(--renew -d "$main" --force --yes-I-know-dns-manual-mode-enough-go-ahead-please)
+	((ecc)) && rargs+=(--ecc)
+	out=$(mktemp "${TMPDIR:-/tmp}/sslm-acme.XXXXXX") || {
+		term_close "no temp file" "$RE"
+		return
+	}
+	run_shown acme_tee "$out" "$@"
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		case $line in
+		*"Domain: '"*)
+			dom=${line#*Domain: \'}
+			dom=${dom%%\'*}
+			;;
+		*"TXT value: '"*)
+			val=${line#*TXT value: \'}
+			val=${val%%\'*}
+			[[ -n $dom ]] && tn+=("$dom") tv+=("$val")
+			dom=""
+			;;
+		esac
+	done <"$out"
+	rm -f -- "$out"
+	if ((${#tn[@]} == 0)); then
+		if ((RC == 0)); then
+			ask a "  Install it now (copy to a folder + reload command)? [Y/n] "
+			[[ $a == [nN]* ]] || acme_install_body "$main" "$ecc" "" ""
+			term_close "certificate issued" "$GR"
+		else
+			term_close "acme.sh failed (code $RC) — no TXT records were given" "$RE"
+		fi
+		return
+	fi
+	((RC != 0)) && printf '  %s(acme.sh stops here on purpose in manual mode: the records come next)%s\n' "$DI" "$R"
+	printf '\n  %sAdd these TXT records at your DNS provider (GoDaddy: Domain → DNS →\n  Add record, type TXT, name without the domain part):%s\n\n' "$B" "$R"
+	for ((n = 0; n < ${#tn[@]}; n++)); do
+		printf '    %s%-40s%s TXT  %s%s%s\n' "$A" "${tn[$n]}" "$R" "$GR" "${tv[$n]}" "$R"
+	done
+	((${#tn[@]} > 1)) && printf '\n  %sThe same name can need two values (wildcard + bare domain): add both,\n  do not replace one with the other.%s\n' "$DI" "$R"
+	while :; do
+		printf '\n'
+		ask a "  Enter = verify now · c = check DNS first · q = stop (records stay valid for a while) "
+		case $a in
+		q | Q)
+			printf '\n  %sLater: the same R on this certificate continues where this stopped.%s\n' "$DI" "$R"
+			term_close "stopped — TXT records pending" "$YE"
+			return
+			;;
+		c | C)
+			for ((n = 0; n < ${#tn[@]}; n++)); do txt_check "${tn[$n]}" "${tv[$n]}"; done
+			;;
+		*) break ;;
+		esac
+	done
+	printf '\n'
+	if run_shown acme_cmd "${rargs[@]}"; then
+		printf '\n  %sYou can delete the TXT records now. Renewal is by hand: R in ~60 days.%s\n' "$DI" "$R"
+		ask a "  Install it now (copy to a folder + reload command)? [Y/n] "
+		[[ $a == [nN]* ]] || acme_install_body "$main" "$ecc" "" ""
+		term_close "certificate issued" "$GR"
+	else
+		printf '\n  %sThe DNS may not have spread yet: wait a few minutes, then R on this\n  certificate tries again with the same records.%s\n' "$YE" "$R"
+		term_close "verification failed (code $RC)" "$RE"
+	fi
+}
+
+txt_check() { # name value : is the TXT record visible at a public resolver?
+	local out=""
+	if command -v dig >/dev/null 2>&1; then
+		out=$(dig +short TXT "$1" @8.8.8.8 2>/dev/null)
+	elif command -v nslookup >/dev/null 2>&1; then
+		out=$(MSYS_NO_PATHCONV=1 nslookup -type=TXT "$1" 8.8.8.8 2>/dev/null)
+	else
+		printf '  %sno dig or nslookup here — cannot check.%s\n' "$YE" "$R"
+		return
+	fi
+	if [[ $out == *"$2"* ]]; then
+		printf '  %s✔ %s has the value%s\n' "$GR" "$1" "$R"
+	else
+		printf '  %s● %s: not visible yet at 8.8.8.8%s\n' "$YE" "$1" "$R"
+	fi
+}
+
+# --- Certificate actions -------------------------------------------------------
+activate() { # Enter / o
+	if ! sel_gi; then
+		case $SHEET in
+		0) le_new ;;
+		*) start_scan "refreshed" ;;
+		esac
+		return
+	fi
+	action_busy && return
+	case $SHEET in
+	0) le_view "$GI" ;;
+	1) pv_set ;;
+	2) setup_run "${SU_ID[$GI]}" ;;
+	esac
+}
+
+le_view() {
+	local i=$1
+	need_eng_of "$i" || return
+	term_open "${LE_NAME[$i]}"
+	if [[ ${LE_ENG[$i]} == certbot ]]; then
+		run_shown as_root certbot certificates --cert-name "${LE_NAME[$i]}"
+	else
+		ecc_flag "$i"
+		run_shown acme_cmd --info -d "${LE_NAME[$i]}" ${ECCF[@]+"${ECCF[@]}"}
+		if [[ $OSSL == ok && -r ${LE_CERT[$i]} ]] && confirm_yes "  Show the certificate itself? [y/N] "; then
+			page cert_text "${LE_CERT[$i]}"
+		fi
+	fi
+	term_close
+}
+
+le_renew() { # R
+	((SHEET == 0)) || {
+		not_here R "renew works on the certs sheet"
+		return
+	}
+	sel_gi || return
+	action_busy && return
+	local i=$GI a f=0 nm=${LE_NAME[$GI]}
+	need_eng_of "$i" || return
+	term_open "Renew — $nm"
+	if [[ ${LE_METH[$i]} == dns:manual ]]; then
+		if [[ ${LE_ENG[$i]} == acme ]]; then
+			printf '  %sManual DNS: acme.sh prints new TXT records, you add them, then it\n  checks them.%s\n\n' "$DI" "$R"
+			ecc_flag "$i"
+			local ecc=0
+			((${#ECCF[@]})) && ecc=1
+			local -a args=(--renew -d "$nm" --force --yes-I-know-dns-manual-mode-enough-go-ahead-please ${ECCF[@]+"${ECCF[@]}"})
+			acme_manual "$nm" "$ecc" 0 "${args[@]}"
+			return
+		fi
+		# certbot renew cannot answer a manual challenge: request it again.
+		local doms=${LE_DOMS[$i]} d
+		[[ ${LE_ST[$i]} == ok ]] && rec_split "${LE_REC[$i]}" && [[ -n $CUR_SANS ]] && doms=$CUR_SANS
+		printf '  %sManual DNS: certbot asks for the TXT records again and waits for you.%s\n\n' "$DI" "$R"
+		ask doms "  domains " "${doms//,/ }"
+		local -a dl=() args=(certonly --manual --preferred-challenges dns --cert-name "$nm" --force-renewal)
+		read -ra dl <<EOF2
+${doms//,/ }
+EOF2
+		for d in "${dl[@]}"; do args+=(-d "$d"); done
+		printf '\n'
+		if run_shown as_root certbot "${args[@]}"; then term_close "$nm renewed" "$GR"; else term_close "renew failed" "$RE"; fi
+		return
+	fi
+	ask a "  Force it even when it is not due yet? [y/N] "
+	[[ $a == [yY]* ]] && f=1
+	printf '\n'
+	if [[ ${LE_ENG[$i]} == certbot ]]; then
+		local -a args=(renew --cert-name "$nm")
+		((f)) && args+=(--force-renewal)
+		if run_shown as_root certbot "${args[@]}"; then term_close "$nm renewed (or not yet due)" "$GR"; else term_close "renew failed" "$RE"; fi
+	else
+		ecc_flag "$i"
+		local -a args=(--renew -d "$nm" ${ECCF[@]+"${ECCF[@]}"})
+		((f)) && args+=(--force)
+		run_shown acme_cmd "${args[@]}"
+		if ((RC == 0 || RC == 2)); then term_close "$nm renewed (or not yet due)" "$GR"; else term_close "renew failed" "$RE"; fi
+	fi
+}
+
+le_domains() { # E
+	((SHEET == 0)) || {
+		not_here E "change domains works on the certs sheet"
+		return
+	}
+	sel_gi || return
+	need_eng_of "$GI" || return
+	le_new "$GI"
+}
+
+cb_hook_body() { # cert-name : certbot reconfigure --deploy-hook (prints)
+	local nm=$1 h def="systemctl reload nginx"
+	command -v nginx >/dev/null 2>&1 || def=""
+	ask h "  command after each renewal " "$def"
+	[[ -n $h ]] || return 0
+	printf '\n'
+	run_shown as_root certbot reconfigure --cert-name "$nm" --deploy-hook "$h" ||
+		printf '  %scertbot older than 2.3 has no reconfigure: add  renew_hook = %s\n  under [renewalparams] in %s/renewal/%s.conf%s\n' "$YE" "$h" "$LE_DIR" "$nm" "$R"
+}
+
+acme_install_body() { # main ecc dir reload : acme.sh --install-cert (prints)
+	local nm=$1 ecc=$2 dir=$3 rl=$4 def rdef
+	local -a args=()
+	def="${HOME:-}/certs/${nm#\*.}"
+	[[ ${EUID:-1} == 0 ]] && def="/etc/ssl/${nm#\*.}"
+	[[ -n $dir ]] && def=$dir
+	rdef=""
+	if command -v nginx >/dev/null 2>&1; then
+		if [[ ${EUID:-1} == 0 ]]; then rdef="systemctl reload nginx"; else rdef="sudo systemctl reload nginx"; fi
+	fi
+	[[ -n $rl ]] && rdef=$rl
+	printf '\n  %sacme.sh copies the key and full chain there now and after every renewal,\n  then runs the reload command. The folder must be writable by you.%s\n' "$DI" "$R"
+	ask dir "  folder " "$def"
+	if [[ $dir != /* ]]; then
+		printf '  cancelled — the folder must be an absolute path.\n'
+		return 1
+	fi
+	ask rl "  reload command (empty: none) " "$rdef"
+	mkdir -p -- "$dir" 2>/dev/null || {
+		printf '  %s✖ cannot create %s (run as root, or pick a folder of yours)%s\n' "$RE" "$dir" "$R"
+		return 1
+	}
+	args=(--install-cert -d "$nm" --key-file "$dir/privkey.pem" --fullchain-file "$dir/fullchain.pem" --cert-file "$dir/cert.pem")
+	((ecc)) && args+=(--ecc)
+	[[ -n $rl ]] && args+=(--reloadcmd "$rl")
+	printf '\n'
+	run_shown acme_cmd "${args[@]}" || return 1
+	printf '\n  %snginx:%s\n    ssl_certificate     %s/fullchain.pem;\n    ssl_certificate_key %s/privkey.pem;\n' "$DI" "$R" "$dir" "$dir"
+}
+
+le_install() { # I
+	((SHEET == 0)) || {
+		not_here I "install works on the certs sheet"
+		return
+	}
+	sel_gi || return
+	action_busy && return
+	local i=$GI nm=${LE_NAME[$GI]} dir=""
+	need_eng_of "$i" || return
+	term_open "Install — $nm"
+	if [[ ${LE_ENG[$i]} == certbot ]]; then
+		printf '  certbot keeps the current files here (they follow every renewal):\n'
+		printf '    %s/live/%s/fullchain.pem\n    %s/live/%s/privkey.pem\n\n' "$LE_DIR" "$nm" "$LE_DIR" "$nm"
+		printf '  %snginx:%s\n    ssl_certificate     %s/live/%s/fullchain.pem;\n    ssl_certificate_key %s/live/%s/privkey.pem;\n\n' "$DI" "$R" "$LE_DIR" "$nm" "$LE_DIR" "$nm"
+		[[ ${LE_INST[$i]} == nginx* ]] && printf '  %sAlready installed into nginx by certbot (it reloads nginx itself).%s\n\n' "$DI" "$R"
+		[[ -n ${LE_HOOK[$i]} ]] && printf '  current command after renewal: %s\n\n' "${LE_HOOK[$i]}"
+		cb_hook_body "$nm"
+		term_close "install settings done" "$GR"
+		return
+	fi
+	ecc_flag "$i"
+	[[ -n ${LE_INST[$i]} ]] && dir=${LE_INST[$i]%/*}
+	if acme_install_body "$nm" "${#ECCF[@]}" "$dir" "${LE_HOOK[$i]}"; then
+		term_close "$nm installed" "$GR"
+	else
+		term_close "install failed" "$RE"
+	fi
+}
+
 cb_conf_set() { # file True|False -> the renewal conf with autorenew set, on stdout
 	local line in=0 set=0
 	local -a lines=()
@@ -1740,15 +2081,25 @@ cb_conf_set() { # file True|False -> the renewal conf with autorenew set, on std
 	return 0
 }
 
-cb_autorenew() { # A on sheet 03
-	need_certbot || return
+le_auto() { # A
+	((SHEET == 0)) || {
+		not_here A "auto-renew works on the certs sheet"
+		return
+	}
 	sel_gi || return
 	action_busy && return
-	local nm=${CB_NAME[$GI]} conf to=False word=off tmp a
-	conf="$LE_DIR/renewal/$nm.conf"
-	if [[ ${CB_AUTO[$GI]:-1} == 0 ]]; then
-		to=True word=on
+	local i=$GI nm=${LE_NAME[$GI]} conf to=False word=off tmp a
+	need_eng_of "$i" || return
+	if [[ ${LE_AUTO[$i]} == 2 ]]; then
+		toast "A: manual DNS cannot renew on its own — R renews it, or request it again with an API key (E)" "$YE"
+		return
 	fi
+	if [[ ${LE_ENG[$i]} == acme ]]; then
+		toast "A: acme.sh renews all its certificates from one cron job — SETUP (3) turns it on/off" "$YE"
+		return
+	fi
+	conf="$LE_DIR/renewal/$nm.conf"
+	[[ ${LE_AUTO[$i]} == 0 ]] && to=True word=on
 	term_open "Auto-renew $word — $nm"
 	if [[ $to == False ]]; then
 		printf '  certbot renew (and its timer) will skip %s; it expires unless you\n  renew it by hand (R). Its files stay.\n\n' "$nm"
@@ -1781,425 +2132,246 @@ cb_autorenew() { # A on sheet 03
 			ask a "  Enable it now? [Y/n] "
 			[[ $a == [nN]* ]] || run_shown as_root systemctl enable --now "$SCHED_UNIT"
 		elif [[ $SCHED == "none found" ]]; then
-			printf '\n  %sNo certbot timer or cron job was found. Add a daily one as root, e.g.:%s\n' "$YE" "$R"
-			printf '    0 3 * * * certbot renew -q\n'
-			ask a "  Add that line to root's crontab now? [y/N] "
-			if [[ $a == [yY]* ]]; then
-				run_shown as_root sh -c '(crontab -l 2>/dev/null; echo "0 3 * * * certbot renew -q") | crontab -'
-			fi
+			cb_cron_add
 		fi
 	fi
 	term_close "auto-renew $word — $nm" "$GR"
 }
 
-do_autorenew() { # A
+cb_cron_add() { # offer root's crontab line for certbot renew (prints)
+	local a
+	printf '\n  %sNo certbot timer or cron job was found. A daily one as root:%s\n' "$YE" "$R"
+	printf '    17 3 * * * certbot renew -q\n'
+	ask a "  Add that line to root's crontab now? [y/N] "
+	if [[ $a == [yY]* ]]; then
+		run_shown as_root sh -c '(crontab -l 2>/dev/null; echo "17 3 * * * certbot renew -q") | crontab -'
+	fi
+}
+
+le_dry() { # T
 	case $SHEET in
-	0) file_autorenew ;;
-	2) cb_autorenew ;;
-	*) not_here A "auto-renew works on files (certs/) and certbot certificates" ;;
+	1)
+		pv_test
+		return
+		;;
+	0) ;;
+	*)
+		not_here T "dry run is on the certs sheet, key test on the dns sheet"
+		return
+		;;
 	esac
+	sel_gi || return
+	action_busy && return
+	if [[ ${LE_ENG[$GI]} == acme ]]; then
+		toast "T: acme.sh has no dry run — request with staging (i, staging y) to test" "$YE"
+		return
+	fi
+	need_eng_of "$GI" || return
+	term_open "Renewal dry run — ${LE_NAME[$GI]}"
+	if run_shown as_root certbot renew --dry-run --cert-name "${LE_NAME[$GI]}"; then
+		term_close "dry run passed" "$GR"
+	else
+		term_close "dry run failed" "$RE"
+	fi
 }
 
-do_verify() { # v : key pair match and chain of the selected file
+typed_name() { # name : 0 when the user types it back
+	local t
+	ask t "  Type ${B}$1${R} to confirm: "
+	[[ $t == "$1" ]]
+}
+
+le_revoke() { # X
 	((SHEET == 0)) || {
-		not_here v "verify works on certificate files"
+		not_here X "revoke works on the certs sheet"
 		return
 	}
-	need_ossl || return
 	sel_gi || return
 	action_busy && return
-	local p=${FL_PATH[$GI]} k=${FL_KEY[$GI]} a b
-	term_open "Verify — $p"
-	if [[ -z $k ]]; then
-		printf '  key   : no key file found beside it\n'
-	elif [[ ! -r $k ]]; then
-		printf '  key   : %s is not readable (try as root)\n' "$k"
-	else
-		a=$(ossl x509 -noout -pubkey <"$p" 2>/dev/null)
-		b=$(ossl pkey -pubout <"$k" 2>/dev/null)
-		if [[ -n $a && $a == "$b" ]]; then
-			printf '  %s✔ key   : %s matches%s\n' "$GR" "${k##*/}" "$R"
-		else
-			printf '  %s✖ key   : %s does NOT match this certificate%s\n' "$RE" "${k##*/}" "$R"
-		fi
-	fi
-	printf '\n  Chain against the system trust store:\n\n'
-	run_shown verify_cert "$p"
-	rec_split "${FL_REC[$GI]}"
-	((CUR_SELF)) && printf '  %s(self-signed: "unable to get local issuer" / "self-signed" is expected)%s\n' "$DI" "$R"
-	term_close
-}
-
-do_pfx() { # [tool] : export cert + key as PKCS#12
-	need_ossl || return
-	action_busy && return
-	local c="" k="" n pw pw2
-	if [[ ${1:-} != tool ]]; then
-		((SHEET == 0)) || {
-			not_here e "export works on certificate files (or tools → PFX)"
-			return
-		}
-		sel_gi || return
-		c=${FL_PATH[$GI]}
-		k=${FL_KEY[$GI]}
-	fi
-	term_open "Export to PFX (PKCS#12)"
-	if [[ -z $c ]]; then
-		ask c "  certificate file "
-		expand_path "$c"
-		c=$EP
-	fi
-	if [[ -z $k ]]; then
-		ask k "  private key file "
-		expand_path "$k"
-		k=$EP
-	fi
-	if [[ ! -r $c || ! -r $k ]]; then
-		printf '\n  %s✖ need a readable certificate and key (%s, %s).%s\n' "$RE" "${c:-?}" "${k:-?}" "$R"
-		term_close "export cancelled" "$RE"
-		return
-	fi
-	n=${c##*/}
-	n=${n%.*}
-	ask n "  output name      " "$n"
-	[[ $n =~ ^[-A-Za-z0-9._]+$ ]] || {
-		printf '\n  %s✖ a file name uses letters, digits, . - _ only.%s\n' "$RE" "$R"
-		term_close "export cancelled" "$RE"
-		return
-	}
-	ask_secret pw "  export password  "
-	ask_secret pw2 "  again            "
-	if [[ $pw != "$pw2" ]]; then
-		printf '\n  %s✖ the passwords differ — nothing written.%s\n' "$RE" "$R"
-		term_close "export cancelled" "$RE"
-		return
-	fi
-	mkdir -p -- "$CERTS_DIR"
-	# pkcs12 reads its input twice (key, then certificates), so stdin will
-	# not do: cert + key go into a private scratch file under a bare name.
-	local tmp=".pfx-in.$$.pem" ok=1
-	(umask 077 && { cat -- "$c" && printf '\n' && cat -- "$k"; } >"$CERTS_DIR/$tmp") || ok=0
-	printf '\n  %s$ openssl pkcs12 -export -in <cert+key> -out %s.pfx -passout env:PFX_PASS%s\n\n' "$DI" "$n" "$R"
-	((ok)) && (cd -- "$CERTS_DIR" && export PFX_PASS="$pw" && ossl pkcs12 -export -in "$tmp" -out "$n.pfx" -passout env:PFX_PASS) || ok=0
-	rm -f -- "$CERTS_DIR/$tmp"
-	if ((ok)); then
-		printf '  %s✔ %s/%s.pfx%s\n' "$GR" "$CERTS_DIR" "$n" "$R"
-		term_close "exported $n.pfx" "$GR"
-	else
-		printf '  %s✖ export failed%s\n' "$RE" "$R"
-		term_close "export failed" "$RE"
-	fi
-}
-
-tool_inspect() {
-	need_ossl || return
-	local f
-	term_open "Inspect a file"
-	ask f "  file (PEM certificate, CSR or key) "
-	expand_path "$f"
-	f=$EP
-	if [[ -z $f || ! -r $f ]]; then
-		printf '\n  %s✖ not a readable file.%s\n' "$RE" "$R"
-		term_close "inspect cancelled" "$RE"
-		return
-	fi
-	printf '\n'
-	view_pem "$f"
-	term_close
-}
-
-tool_check() {
-	need_ossl || return
-	local t h p
-	term_open "Check a host"
-	ask t "  host[:port] "
-	t=${t//[[:space:]]/}
-	h=${t%%:*}
-	p=443
-	[[ $t == *:* ]] && p=${t#*:}
-	if [[ -z $h || ! $p =~ ^[0-9]+$ ]]; then
-		printf '\n  cancelled.\n'
-		term_close "check cancelled"
-		return
-	fi
-	printf '\n  %s$ openssl s_client -connect %s:%s -servername %s | openssl x509 -noout -subject -issuer -dates%s\n' "$DI" "$h" "$p" "$h" "$R"
-	printf '  %s(Ctrl-C stops a host that does not answer)%s\n\n' "$DI" "$R"
-	host_chain "$h" "$p" 2>/dev/null | ossl x509 -noout -subject -issuer -dates
-	printf '\n'
-	read_hosts
-	case " ${HT[*]-} " in *" $h:$p "*) ;; *)
-		if confirm_yes "  Watch $h:$p on the hosts sheet? [y/N] "; then
-			t="$h:$p"
-			[[ $p == 443 ]] && t=$h
-			printf '%s\n' "$t" >>"$HOSTS_FILE" &&
-				printf '  %s✔ added to hosts.conf%s\n' "$GR" "$R"
-		fi
-		;;
-	esac
-	term_close
-}
-
-tool_dh() {
-	need_ossl || return
-	local bits
-	term_open "DH parameters"
-	ask bits "  bits (2048 or 4096) " 2048
-	case $bits in 2048 | 3072 | 4096) ;; *)
-		printf '\n  cancelled — use 2048, 3072 or 4096.\n'
-		term_close "cancelled"
-		return
-		;;
-	esac
-	if [[ -e $CERTS_DIR/dhparam.pem ]] && ! confirm_yes "  Replace dhparam.pem? [y/N] "; then
-		printf '  cancelled — nothing written.\n'
+	local i=$GI nm=${LE_NAME[$GI]} a del=0
+	need_eng_of "$i" || return
+	term_open "Revoke — $nm"
+	printf '  %sRevoking tells Let'"'"'s Encrypt the certificate must no longer be trusted\n  (e.g. the private key leaked). Browsers then refuse it: a site still\n  using it breaks. This cannot be undone.%s\n\n' "$YE" "$R"
+	if ! typed_name "$nm"; then
+		printf '  cancelled — nothing revoked.\n'
 		term_close "cancelled"
 		return
 	fi
-	mkdir -p -- "$CERTS_DIR"
+	ask a "  Also delete its files and renewal settings afterwards? [y/N] "
+	[[ $a == [yY]* ]] && del=1
 	printf '\n'
-	if run_shown in_dir "$CERTS_DIR" ossl dhparam -out dhparam.pem "$bits"; then
-		term_close "dhparam.pem written" "$GR"
-	else
-		term_close "dhparam failed" "$RE"
-	fi
-}
-
-host_add() {
-	local t h p re='^[A-Za-z0-9.-]+$'
-	term_open "Watch a host"
-	printf '  %sIts certificate expiry is checked on every refresh.%s\n\n' "$DI" "$R"
-	ask t "  host[:port] (e.g. example.com or example.com:8443) "
-	t=${t//[[:space:]]/}
-	t=${t#https://}
-	t=${t%%/*}
-	h=${t%%:*}
-	p=443
-	[[ $t == *:* ]] && p=${t#*:}
-	if [[ -z $h || ! $h =~ $re || ! $p =~ ^[0-9]+$ ]]; then
-		printf '\n  cancelled — not a host name.\n'
-		term_close "add cancelled"
+	if [[ ${LE_ENG[$i]} == certbot ]]; then
+		local -a args=(revoke --cert-name "$nm" --non-interactive)
+		if ((del)); then args+=(--delete-after-revoke); else args+=(--no-delete-after-revoke); fi
+		if run_shown as_root certbot "${args[@]}"; then term_close "$nm revoked" "$GR"; else term_close "revoke failed" "$RE"; fi
 		return
 	fi
-	read_hosts
-	case " ${HT[*]-} " in *" $h:$p "*)
-		term_close "$h:$p is already watched" "$YE"
+	ecc_flag "$i"
+	if ! run_shown acme_cmd --revoke -d "$nm" ${ECCF[@]+"${ECCF[@]}"}; then
+		term_close "revoke failed" "$RE"
 		return
-		;;
-	esac
-	if [[ $p == 443 ]]; then t=$h; else t="$h:$p"; fi
-	if printf '%s\n' "$t" >>"$HOSTS_FILE"; then
-		term_close "watching $t" "$GR"
-	else
-		term_close "cannot write hosts.conf" "$RE"
 	fi
+	((del)) && acme_delete_body "$i"
+	term_close "$nm revoked" "$GR"
 }
 
-host_remove() {
+acme_delete_body() { # index : stop renewing, then remove the folder (prints)
+	local i=$1 a
+	ecc_flag "$i"
+	run_shown acme_cmd --remove -d "${LE_NAME[$i]}" ${ECCF[@]+"${ECCF[@]}"} || return 1
+	if [[ -n ${LE_DIRN[$i]} && -d $ACME_HOME/${LE_DIRN[$i]} ]]; then
+		ask a "  Delete the folder $ACME_HOME/${LE_DIRN[$i]} too (key and certificate)? [y/N] "
+		[[ $a == [yY]* ]] && run_shown rm -rf -- "$ACME_HOME/${LE_DIRN[$i]}"
+	fi
+	[[ -n ${LE_INST[$i]} ]] && printf '  %sThe installed copies (%s) are left alone.%s\n' "$DI" "${LE_INST[$i]%/*}" "$R"
+	return 0
+}
+
+le_delete() { # d on the certs sheet
 	sel_gi || return
-	local h=${HO_HOST[$GI]} p=${HO_PORT[$GI]} line x xh xp tmp="$HOSTS_FILE.tmp"
-	term_open "Unwatch — $h:$p"
-	if ! confirm_yes "  Stop watching $h:$p? [y/N] "; then
-		printf '  cancelled.\n'
-		term_close "cancelled"
-		return
-	fi
-	: >"$tmp" || {
-		term_close "cannot write hosts.conf" "$RE"
-		return
-	}
-	while IFS= read -r line || [[ -n $line ]]; do
-		x=${line%$'\r'}
-		x=${x%%#*}
-		x=${x//[[:space:]]/}
-		xh=${x%%:*}
-		xp=443
-		[[ $x == *:* ]] && xp=${x#*:}
-		[[ -n $x && $xh == "$h" && $xp == "$p" ]] && continue
-		printf '%s\n' "${line%$'\r'}" >>"$tmp"
-	done <"$HOSTS_FILE"
-	mv -f -- "$tmp" "$HOSTS_FILE"
-	term_close "stopped watching $h:$p" "$GR"
-}
-
-file_remove() { # d on sheet 01: only files this tool created
-	sel_gi || return
-	local p=${FL_PATH[$GI]} d b e f
-	local -a gone=()
-	if ! in_certs "$p"; then
-		toast "d: only files in certs/ are deleted here — ${p%/*} is not this tool's" "$YE"
-		return
-	fi
-	d=${p%/*}
-	b=${p##*/}
-	b=${b%.*}
-	for e in crt pem cer key csr cnf pfx; do
-		[[ -e $d/$b.$e ]] && gone+=("$d/$b.$e")
-	done
-	term_open "Delete — $b"
-	for f in "${gone[@]}"; do printf '    %s\n' "$f"; done
-	printf '\n  %sThe private key is deleted for good.%s\n\n' "$YE" "$R"
-	ar_read
-	ar_find "$b" && printf '  %sAuto-renew is on for it; that entry goes too.%s\n\n' "$DI" "$R"
-	if confirm_yes "  Delete these ${#gone[@]} file(s)? [y/N] "; then
-		printf '\n'
-		if ! run_shown rm -f -- "${gone[@]}"; then
-			term_close "delete failed" "$RE"
-			return
-		fi
-		if ar_find "$b"; then
-			ar_drop "$b"
-			ar_write && printf '  %s✔ removed from %s%s\n' "$GR" "$AR_FILE" "$R"
-			if ((${#AR_N[@]} == 0)) && [[ $JOBST == on ]]; then
-				local a
-				job_where
-				ask a "  No certificate uses auto-renew now. Remove the daily job ($JW)? [Y/n] "
-				[[ $a == [nN]* ]] || run_shown job_remove
-			fi
-		fi
-		term_close "$b deleted" "$GR"
-	else
+	local i=$GI nm=${LE_NAME[$GI]}
+	need_eng_of "$i" || return
+	term_open "Delete — $nm"
+	printf '  Stops renewing %s and removes it from %s.\n  A site still pointing at its files stops loading when they go.\n\n' "$nm" "${LE_ENG[$i]/acme/acme.sh}"
+	if ! confirm_yes "  Delete $nm? [y/N] "; then
 		printf '  cancelled — nothing deleted.\n'
 		term_close "delete cancelled"
+		return
+	fi
+	printf '\n'
+	if [[ ${LE_ENG[$i]} == certbot ]]; then
+		if run_shown as_root certbot delete --cert-name "$nm" --non-interactive; then term_close "$nm deleted" "$GR"; else term_close "delete failed" "$RE"; fi
+	else
+		if acme_delete_body "$i"; then term_close "$nm deleted" "$GR"; else term_close "delete failed" "$RE"; fi
 	fi
 }
 
-cb_new() {
-	need_certbot || return
-	action_busy && return
-	local doms m w d p cred def=standalone wild=0
-	local -a args=() dl=()
-	command -v nginx >/dev/null 2>&1 && def=nginx
-	term_open "Request a Let's Encrypt certificate"
-	printf '  %sThe domains must point at this machine (port 80 reachable), except with the\n  dns method, which proves ownership with a DNS TXT record instead.%s\n\n' "$DI" "$R"
-	ask doms "  domains (space-separated, *.example.com for a wildcard) "
-	# read -a splits without globbing: "*.example.com" stays a name.
-	read -ra dl <<EOF2
-${doms//,/ }
-EOF2
-	if ((${#dl[@]} == 0)); then
-		printf '\n  cancelled — no domain given.\n'
-		term_close "cancelled"
-		return
-	fi
-	for d in "${dl[@]}"; do [[ $d == "*."* ]] && wild=1; done
-	if ((wild)); then
-		def=dns
-		printf '\n  %sWildcards can only be proven over DNS (Let'"'"'s Encrypt rule), so the\n  method is dns. A wildcard does not cover the bare domain: list it too.%s\n' "$YE" "$R"
-	fi
-	ask m "  method: nginx, standalone, webroot or dns " "$def"
-	if ((wild)) && [[ $m != dns ]]; then
-		printf '\n  %s✖ a wildcard needs the dns method.%s\n' "$RE" "$R"
-		term_close "cancelled — wildcard needs dns" "$RE"
-		return
-	fi
-	case $m in
-	nginx) args=(--nginx) ;;
-	standalone) args=(certonly --standalone) ;;
-	webroot)
-		ask w "  webroot folder " /var/www/html
-		args=(certonly --webroot -w "$w")
-		;;
-	dns)
-		printf '\n  %sDNS: "manual" shows TXT records for you to add by hand (cannot renew on\n  its own). A provider plugin (cloudflare, digitalocean, route53, google,\n  linode, ovh, …) adds them itself and renews automatically; it needs the\n  certbot-dns-<provider> plugin and an API credentials file.%s\n\n' "$DI" "$R"
-		ask p "  provider (manual or a plugin name) " manual
-		if [[ $p == manual ]]; then
-			args=(certonly --manual --preferred-challenges dns)
-		elif [[ $p =~ ^[a-z0-9-]+$ ]]; then
-			args=(certonly "--dns-$p")
-			# route53 reads AWS credentials from the environment / ~/.aws.
-			if [[ $p != route53 ]]; then
-				ask cred "  credentials file (.ini, chmod 600) " "/etc/letsencrypt/$p.ini"
-				args+=("--dns-$p-credentials" "$cred")
-			fi
+# --- Setup sheet ---------------------------------------------------------------
+setup_run() { # row id
+	local a email
+	case $1 in
+	certbot)
+		term_open "certbot"
+		if [[ -n $CB_VER ]]; then
+			run_shown as_root certbot plugins
+			printf '  %sGoDaddy for certbot: pip install certbot-dns-godaddy (into certbot'"'"'s\n  Python). acme.sh has GoDaddy built in.%s\n' "$DI" "$R"
 		else
-			printf '\n  cancelled — unknown provider.\n'
+			printf '  certbot is not installed. Install it with the system'"'"'s packages:\n\n'
+			printf '    Debian/Ubuntu  sudo apt install certbot python3-certbot-nginx\n'
+			printf '    Fedora/RHEL    sudo dnf install certbot python3-certbot-nginx\n'
+			printf '    Alpine         sudo apk add certbot certbot-nginx\n'
+			printf '    snap           sudo snap install --classic certbot\n'
+			printf '    macOS          brew install certbot\n\n'
+			printf '  %sOr use acme.sh (next rows): no root, GoDaddy built in.%s\n' "$DI" "$R"
+		fi
+		term_close
+		;;
+	cbsched)
+		if [[ -z $CB_VER ]]; then
+			toast "certbot is not installed" "$YE"
+			return
+		fi
+		term_open "certbot renewal"
+		printf '  now: %s\n\n' "${SCHED:-unknown}"
+		if [[ -n $SCHED_UNIT ]]; then
+			ask a "  Enable $SCHED_UNIT now? [Y/n] "
+			[[ $a == [nN]* ]] || run_shown as_root systemctl enable --now "$SCHED_UNIT"
+		elif [[ $SCHED == "none found" ]]; then
+			cb_cron_add
+		else
+			printf '  %sRenewal is scheduled; T on a certificate tests it.%s\n' "$GR" "$R"
+		fi
+		term_close
+		;;
+	acme)
+		if [[ -n $AC_BIN ]]; then
+			term_open "acme.sh"
+			if confirm_yes "  Upgrade acme.sh to its newest version? [y/N] "; then
+				printf '\n'
+				run_shown acme_cmd --upgrade
+			fi
+			term_close
+			return
+		fi
+		term_open "Install acme.sh"
+		if ! command -v curl >/dev/null 2>&1; then
+			printf '  %scurl is needed to download it.%s\n' "$RE" "$R"
+			term_close "install cancelled" "$RE"
+			return
+		fi
+		printf '  Downloads the official installer from get.acme.sh and installs into\n  %s, with a daily cron job for renewals. No root needed.\n\n' "$ACME_HOME"
+		ask email "  e-mail for Let's Encrypt notices (optional) "
+		if [[ -n $email && ! $email =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then
+			printf '\n  cancelled — not an e-mail address.\n'
 			term_close "cancelled"
 			return
 		fi
+		if ! confirm_yes "  Install it? [y/N] "; then
+			printf '  cancelled.\n'
+			term_close "cancelled"
+			return
+		fi
+		printf '\n'
+		local -a sa=(sh -s)
+		[[ -n $email ]] && sa+=("email=$email")
+		[[ $ACME_HOME != "${HOME:-}/.acme.sh" ]] && printf '  %sThe installer always uses ~/.acme.sh; ACME_HOME (%s) is not used by it.%s\n\n' "$YE" "$ACME_HOME" "$R"
+		if run_shown sh -c 'curl -fsSL https://get.acme.sh | "$@"' sh "${sa[@]}"; then
+			acme_find
+			[[ -n $AC_BIN ]] && run_shown acme_cmd --set-default-ca --server letsencrypt
+			term_close "acme.sh installed" "$GR"
+		else
+			term_close "install failed" "$RE"
+		fi
 		;;
-	*)
-		printf '\n  cancelled — unknown method.\n'
-		term_close "cancelled"
-		return
+	accron)
+		if [[ -z $AC_BIN ]]; then
+			toast "acme.sh is not installed" "$YE"
+			return
+		fi
+		if [[ $AC_CRON == na ]]; then
+			toast "no cron here — run acme.sh --cron daily from your scheduler" "$YE"
+			return
+		fi
+		term_open "acme.sh renewal job"
+		if [[ $AC_CRON == on ]]; then
+			printf '  %sWithout it no acme.sh certificate renews on its own.%s\n\n' "$YE" "$R"
+			confirm_yes "  Remove the daily acme.sh cron job? [y/N] " && run_shown acme_cmd --uninstall-cronjob
+		else
+			ask a "  Install the daily acme.sh cron job? [Y/n] "
+			[[ $a == [nN]* ]] || run_shown acme_cmd --install-cronjob
+		fi
+		term_close
+		;;
+	legacy)
+		term_open "Old self-signed renewal job"
+		if ! declare -F sc_remove >/dev/null; then
+			term_close "lib/sched.sh is missing" "$RE"
+			return
+		fi
+		if confirm_yes "  Remove the job $AR_TASK? [y/N] "; then
+			printf '\n'
+			run_shown sc_remove "$AR_TASK"
+			term_close "old job removed" "$GR"
+		else
+			term_close "cancelled"
+		fi
 		;;
 	esac
-	for d in "${dl[@]}"; do args+=(-d "$d"); done
-	printf '\n'
-	if run_shown as_root certbot "${args[@]}"; then
-		[[ ${p:-} == manual ]] && printf '\n  %sManual DNS certificates do not renew on their own; R renews by hand.%s\n' "$YE" "$R"
-		term_close "certificate issued" "$GR"
-	else
-		term_close "certbot failed (code $RC)" "$RE"
-	fi
-}
-
-cb_renew() { # R
-	need_certbot || return
-	sel_gi || return
-	action_busy && return
-	term_open "Renew — ${CB_NAME[$GI]}"
-	if run_shown as_root certbot renew --cert-name "${CB_NAME[$GI]}"; then
-		term_close "${CB_NAME[$GI]} renewed (or not yet due)" "$GR"
-	else
-		term_close "renew failed" "$RE"
-	fi
-}
-
-cb_dry() { # T
-	((SHEET == 2)) || {
-		not_here T "the renewal dry run is on the certbot sheet"
-		return
-	}
-	need_certbot || return
-	action_busy && return
-	term_open "Renewal dry run"
-	local -a args=(renew --dry-run)
-	sel_gi && args+=(--cert-name "${CB_NAME[$GI]}")
-	if run_shown as_root certbot "${args[@]}"; then term_close "dry run passed" "$GR"; else term_close "dry run failed" "$RE"; fi
-}
-
-cb_delete() {
-	need_certbot || return
-	sel_gi || return
-	local nm=${CB_NAME[$GI]}
-	term_open "Delete certbot certificate — $nm"
-	printf '  Removes its live, archive and renewal files. A site still pointing at\n  them will stop loading until it is reconfigured.\n\n'
-	if confirm_yes "  Delete $nm? [y/N] "; then
-		printf '\n'
-		if run_shown as_root certbot delete --cert-name "$nm" --non-interactive; then term_close "$nm deleted" "$GR"; else term_close "delete failed" "$RE"; fi
-	else
-		printf '  cancelled — nothing deleted.\n'
-		term_close "delete cancelled"
-	fi
 }
 
 new_item() { # i
 	case $SHEET in
-	0) make_cert x509 ;;
-	1)
-		action_busy && return
-		host_add
-		;;
-	2) cb_new ;;
-	3) sel_gi && run_tool "$GI" ;;
+	0 | 1) le_new ;;
+	2) sel_gi && setup_run "${SU_ID[$GI]}" ;;
 	esac
 }
 
 do_remove() { # d
 	action_busy && return
 	case $SHEET in
-	0) file_remove ;;
-	1) host_remove ;;
-	2) cb_delete ;;
-	*) not_here d "delete works on files, hosts and certbot" ;;
-	esac
-}
-
-do_renew() { # R
-	case $SHEET in
-	0) reissue ;;
-	2) cb_renew ;;
-	*) not_here R "re-issue works on files in certs/, renew on certbot" ;;
+	0) le_delete ;;
+	1) pv_forget ;;
+	*) not_here d "delete works on certificates and saved keys" ;;
 	esac
 }
 
@@ -2213,11 +2385,12 @@ handle_ev() {
 	case "$EV" in
 	KEY:i) new_item ;;
 	KEY:d) do_remove ;;
-	KEY:R) do_renew ;;
-	KEY:T) cb_dry ;;
-	KEY:A) do_autorenew ;;
-	KEY:v) do_verify ;;
-	KEY:e) do_pfx ;;
+	KEY:R) le_renew ;;
+	KEY:E) le_domains ;;
+	KEY:I) le_install ;;
+	KEY:A) le_auto ;;
+	KEY:T) le_dry ;;
+	KEY:X) le_revoke ;;
 	KEY:r)
 		action_busy || {
 			toast "" ""
@@ -2246,60 +2419,24 @@ plain_days() { # days -> PD
 }
 
 print_plain() {
-	local i a b c d rc=0
+	local i a b c d e e2
 	scan_apply <<EOF
 $(scan_job)
 EOF
-	if ((${#HO_HOST[@]})) && [[ $OSSL == ok ]]; then
-		local -a t=()
-		for ((i = 0; i < ${#HO_HOST[@]}; i++)); do t+=("${HO_HOST[$i]}:${HO_PORT[$i]}"); done
-		today_days
-		host_apply <<EOF
-$(host_job "$TODAY" "${t[@]}")
-EOF
-	fi
 	printf '\n  %s %s\n' "SSL MANAGER" "$TOOLBOX_VERSION"
-	if [[ $OSSL != ok ]]; then
-		printf '  openssl not found on PATH — install OpenSSL first.\n\n'
-		return 1
-	fi
-	if ((CERTBOT)); then a=found; else a="not found"; fi
-	printf '  %s · certbot %s · %s expiring within 30 days\n' "$OSSL_VER" "$a" "$NEXP"
+	if [[ -n $CB_VER ]]; then a="certbot $CB_VER"; else a="certbot not found"; fi
+	if [[ -n $AC_BIN ]]; then b="acme.sh $AC_VER"; else b="acme.sh not found"; fi
+	printf '  %s · %s · %s expiring within 30 days\n' "$a" "$b" "$NEXP"
+	[[ $OSSL == ok ]] || printf '  openssl not found: expiry dates unknown\n'
 
-	printf '\n  FILES (%s)\n' "${#FL_PATH[@]}"
-	printf '  %-30s %-8s %-11s %-18s %s\n' NAME LEFT UNTIL ISSUER PATH
-	for ((i = 0; i < ${#FL_PATH[@]}; i++)); do
-		rec_split "${FL_REC[$i]}"
-		plain_days "$CUR_DAYS"
-		cell a "${CUR_CN:-${FL_PATH[$i]##*/}}" 30
-		cell b "$PD" 8
-		cell c "$CUR_ISS" 18
-		((CUR_SELF)) && cell c "(self-signed)" 18
-		printf '  %s %s %-11s %s %s\n' "$a" "$b" "${CUR_UNTIL:--}" "$c" "${FL_PATH[$i]}"
-	done
-
-	printf '\n  HOSTS (%s)\n' "${#HO_HOST[@]}"
-	printf '  %-36s %-8s %-11s %s\n' HOST LEFT UNTIL ISSUER
-	for ((i = 0; i < ${#HO_HOST[@]}; i++)); do
-		cell a "${HO_HOST[$i]}:${HO_PORT[$i]}" 36
-		if [[ ${HO_ST[$i]} == ok ]]; then
-			rec_split "${HO_REC[$i]}"
-			plain_days "$CUR_DAYS"
-			cell b "$PD" 8
-			printf '  %s %s %-11s %s\n' "$a" "$b" "${CUR_UNTIL:--}" "$CUR_ISS"
-		else
-			printf '  %s %-8s %-11s %s\n' "$a" error - "${HO_ERR[$i]:-not checked}"
-		fi
-	done
-
-	printf '\n  CERTBOT (%s)\n' "${#CB_NAME[@]}"
-	printf '  %-30s %-10s %-11s %s\n' NAME LEFT UNTIL METHOD
-	for ((i = 0; i < ${#CB_NAME[@]}; i++)); do
-		cell a "${CB_NAME[$i]}" 30
+	printf '\n  CERTIFICATES (%s)\n' "${#LE_NAME[@]}"
+	printf '  %-30s %-10s %-11s %-8s %-14s %s\n' NAME LEFT UNTIL ENGINE METHOD RENEW
+	for ((i = 0; i < ${#LE_NAME[@]}; i++)); do
+		cell a "${LE_NAME[$i]}" 30
 		d="-"
-		case ${CB_ST[$i]} in
+		case ${LE_ST[$i]} in
 		ok)
-			rec_split "${CB_REC[$i]}"
+			rec_split "${LE_REC[$i]}"
 			plain_days "$CUR_DAYS"
 			b=$PD d=${CUR_UNTIL:--}
 			;;
@@ -2307,10 +2444,30 @@ EOF
 		*) b=missing ;;
 		esac
 		cell b "$b" 10
-		printf '  %s %s %-11s %s\n' "$a" "$b" "$d" "${CB_AUTH[$i]:--}"
+		e=${LE_ENG[$i]/acme/acme.sh}
+		meth_short "${LE_METH[$i]}"
+		cell c "$MS" 14
+		case ${LE_AUTO[$i]} in 2) e2="by hand" ;; 0) e2=off ;; *) e2=auto ;; esac
+		printf '  %s %s %-11s %-8s %s %s\n' "$a" "$b" "$d" "$e" "$c" "$e2"
 	done
+
+	printf '\n  DNS API KEYS\n'
+	printf '  %-18s %-14s %-10s %s\n' PROVIDER ACME.SH CERTBOT PLUGIN
+	for ((i = 0; i < ${#PV_ID[@]}; i++)); do
+		case ${PV_SAVED[$i]} in 2) a=saved ;; 1) a=partial ;; *) a="-" ;; esac
+		b="-"
+		((PV_HASINI[i])) && b=saved
+		[[ ${PV_CB[$i]} == - ]] && b="n/a"
+		c=${PV_CB[$i]}
+		[[ $c == - ]] && c=""
+		printf '  %-18s %-14s %-10s %s\n' "${PV_NAME[$i]}" "$a" "$b" "$c"
+	done
+	printf '\n  RENEWAL\n'
+	[[ -n $CB_VER ]] && printf '  certbot: %s\n' "${SCHED:-unknown}"
+	[[ -n $AC_BIN ]] && printf '  acme.sh: cron %s\n' "$AC_CRON"
+	[[ $LEGACY == on ]] && printf '  old self-signed job %s still installed (SETUP removes it)\n' "$AR_TASK"
 	printf '\n  %s\n\n' "Run ./cli.sh ssl in a terminal for the interactive UI."
-	return "$rc"
+	return 0
 }
 
 usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
@@ -2364,8 +2521,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		exit 0
 		;;
 	--renew-due)
-		renew_due "${2:-}"
-		exit $?
+		# The old self-signed auto-renew job calls this; it was removed.
+		printf 'ssl: self-signed auto-renew was removed (Let'"'"'s Encrypt only now).\n'
+		printf 'ssl: remove this job on the SETUP sheet of ./cli.sh ssl.\n'
+		exit 0
 		;;
 	-l | --list)
 		print_plain

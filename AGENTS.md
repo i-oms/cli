@@ -32,8 +32,8 @@ A dependency-free Bash **toolbox** for terminal utilities.
   which manages containers, images, volumes, networks, compose projects and
   disk usage through the `docker` CLI; `nginx` (the Nginx Manager TUI), which
   manages sites, config files, logs and the nginx service; and `ssl` (the SSL
-  Manager TUI), which inspects certificate files and live endpoints, drives
-  certbot and creates keys, CSRs and self-signed certificates with `openssl`;
+  Manager TUI), which manages Let's Encrypt certificates through certbot and
+  acme.sh, wildcards included (DNS API keys such as GoDaddy, or manual TXT);
   `ssh` (the SSH Manager TUI), which manages `~/.ssh`: config hosts, key
   pairs, the agent, `known_hosts` and tunnels; `services` (the Services
   Manager TUI), which drives systemd, OpenRC, launchd and Windows services;
@@ -223,7 +223,7 @@ cli/
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
 │   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db
 │   ├── util.sh             ut_tmo command watchdog (db, net), ut_clip clipboard (ssh, net)
-│   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (ssl, cron, backup)
+│   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (cron, backup; ssl removes its old job)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: what it is, install, use, update
 ├── CONTRIBUTING.md         contributor rules, add-a-tool, how to verify
@@ -256,9 +256,6 @@ cli/
     └── ssl/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh, lib/dates.sh)
-        ├── hosts.conf      watched endpoints; created on first add, git-ignored
-        ├── paths.conf      extra certificate folders (optional, git-ignored)
-        ├── certs/          keys/CSRs/certs the tool creates; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
     └── ssh/
@@ -815,89 +812,94 @@ systemd/OpenRC/Homebrew/Windows service paths, `sudo -e`, and a real TTY.
 ## 5d. The `ssl` tool
 
 Entry: `tools/ssl/run.sh` (`./cli.sh ssl`, or directly). Drawing number
-`SSL-004`. Flags: `--list`/`-l` (plain tables of files, hosts and certbot
-certs; it checks the watched hosts over the network), `--help`/`-h` (header
-lines 5–20). No TTY → `--list`. Env: `SSL_TOOL_CERTS` (the certs folder),
-`CERTBOT_DIR` (default `/etc/letsencrypt`), `HOST_TMO` (endpoint timeout,
-default 10 s).
+`SSL-004`. **Let's Encrypt only** (since 2026-12-09: self-signed
+certificates, the files/hosts/openssl-tools sheets and `certs/` were
+removed). Flags: `--list`/`-l` (certificates, DNS API keys, renewal jobs;
+read-only, no network, works from a lone folder), `--help`/`-h` (header lines
+5–20), `--renew-due` (kept only so the old self-signed daily job does not
+fail: prints a notice, exit 0). No TTY → `--list`. Env: `CERTBOT_DIR`
+(default `/etc/letsencrypt`), `ACME_HOME` (default `$LE_WORKING_DIR`, else
+`~/.acme.sh`).
 
-**Sheets** (`1`–`4`): files, hosts, certbot, tools. User data lives in the
-tool folder and is git-ignored: `certs/` (keys, CSRs, certs, their `.cnf`),
-`hosts.conf` (`host[:port]` per line), `paths.conf` (extra folders).
+**Two engines, one row model.** certbot (runs through `as_root`, as before)
+and acme.sh (runs **as the user**, `"$AC_BIN" --home "$ACME_HOME" …`, never
+sudo). acme.sh's own default CA is ZeroSSL, so every issue passes
+`--server letsencrypt` (`letsencrypt_test` for staging); the installer row
+also runs `--set-default-ca --server letsencrypt`. `scan_job` prints one
+`X|eng|name|dir|ecc|method|installed|cert|domains|st|auto|ca|next|hook|keyfile|<record>`
+line per certificate: certbot from `renewal/*.conf` (authenticator,
+installer, `pref_challs`, `server`, `renew_hook` = the deploy hook,
+`autorenew`), acme.sh from `<home>/<domain>[_ecc]/<domain>.conf` (`Le_Alt`,
+`Le_Webroot` = the method: `dns` manual, `dns_xx` API, `no` standalone,
+`nginx`, a path = webroot; `Le_Keylength`, `Le_API`, `Le_NextRenewTimeStr`,
+`Le_RealFullChainPath`, `Le_ReloadCmd`, base64-decoded with `openssl base64`).
+Methods are normalized to `dns:<provider>`, `dns:manual`, `nginx`,
+`webroot`, `standalone`. `auto` is 1, 0 (certbot `autorenew = False`) or 2
+(manual DNS: renewal by hand). openssl is only needed for days left (same
+`x509 -text` parser and `dt_civil` as before; a lone copy defines the
+`[[`-guarded `dt_civil`).
 
-**openssl on Git Bash.** `openssl` there is the native
-`/mingw64/bin/openssl.exe`: it cannot open `/c/...` paths and MSYS rewrites
-`/CN=…` arguments. So every call goes through `ossl` (MSYS conversion off),
-inputs are fed on **stdin**, outputs are written by `cd`-ing into the folder
-(`in_dir`) and using **bare file names**, and subjects/SANs go into a
-`<name>.cnf` instead of `-subj`. Keep all three rules for new openssl calls.
+**Sheets** (`1`–`3`): certs, dns (one row per provider in the
+`EOF_PROVIDERS` heredoc: `id|name|acme dnsapi|variables|certbot plugin|ini
+map|test|help`; `+VAR` = not secret, `VAR?` = optional), setup (certbot,
+certbot renewal, acme.sh, acme.sh renewal cron, and the old self-signed job
+while it is still installed — `lib/sched.sh`'s `sc_state`/`sc_remove` find
+and remove `cli-toolbox-ssl-autorenew`).
 
-**Parsing.** One `x509 -noout -fingerprint -sha256 -text` per certificate,
-parsed by markers shared by OpenSSL 1.1/3.x and LibreSSL (CN from `CN = x`
-or `/CN=x`). Days left come from a pure-bash days-from-civil calculation
-(`dt_civil`, `lib/dates.sh`); "today" is one `date -u` call inside the scan
-job (no GNU `date -d`). Because the scan and the scheduler path
-`--renew-due` must work in a lone copy of the folder, `run.sh` defines a
-`[[`-guarded copy of `dt_civil` only when the library is missing
-(check-theme ignores lines that start with `[[`). Codes:
-coral expired, amber ≤ 30 days, mint otherwise. The same certificate under
-two names (`cert.pem` / `fullchain.pem`) is listed once (by fingerprint).
+**Credentials.** acme.sh: `account.conf` `SAVED_<VAR>='…'` (what acme.sh's
+`_saveaccountconf_mutable` writes; a plain `VAR=` line of an older provider is
+read too and kept in step). `acct_get`/`acct_put` read and rewrite it (temp
+file, `cat >` keeps the mode, 0600). Before acme.sh runs, the provider's
+values are exported in a subshell (`acme_env`) — never argv; `cmd_label`
+shows `VAR=***`. certbot: `/etc/letsencrypt/<id>.ini` written by
+`ini_write` (0600 temp file → `as_root sh -c 'umask 077 && cat > "$1"'`).
+DNS plugins run as `--authenticator dns-<id> --dns-<id>-credentials <ini>`,
+which works for official plugins and third-party ones (`certbot-dns-godaddy`;
+the `--dns-<id>` shorthand exists only for official plugins). The scan
+prints provider state (`P|i|saved|ini`) and saved variable **names**
+(`N|VAR`), never values. `T` tests GoDaddy (`/v1/domains`, `sso-key`) and
+Cloudflare (`/user/tokens/verify`) keys with `curl -H @<0600 header file>`;
+GoDaddy 403 = the account is not allowed to use the DNS API (GoDaddy's
+policy), explained on screen.
 
-**Jobs.** `scan_job` (files + certbot renewal confs, local) then `host_job`
-(every watched host in parallel: `s_client -connect h:p -servername h
-</dev/null`, each under a `HOST_TMO` watchdog, since macOS has no
-`timeout`). Hosts show `…` until checked.
+**Requests (`i`, `E`).** `le_new [index]`: domains (validated, split with
+`read -ra` so `*` never globs), engine (asked when both exist), method
+(`api`, `manual`, `nginx`, `webroot`, `standalone`; a wildcard allows only
+`api`/`manual`), provider (numbered list, ✔ = saved), key type (new only),
+staging, then the shown command and a confirmation. `E` re-runs it for one
+certificate: same engine and key type, certbot `--cert-name`, acme.sh
+`--force` with the main domain kept first (acme.sh names the cert after
+it). **Manual DNS on acme.sh** is two runs (`acme_manual`): the first
+(`--issue … --dns --yes-I-know-dns-manual-mode-enough-go-ahead-please`,
+output kept by `acme_tee`) prints `Domain:` / `TXT value:` pairs, which are
+shown as a table; `c` checks them at 8.8.8.8 (`dig`, else `nslookup`), Enter
+runs `--renew --force …` to verify. certbot manual is certbot's own
+interactive prompt; its `R` re-runs `certonly --manual --force-renewal`
+because `certbot renew` cannot answer a manual challenge.
 
-**Safety.** `d` and `R` on the files sheet act only on files inside
-`certs/` (`in_certs`); everything else is read-only. Deletes list every file
-first and confirm; the PFX password travels in an environment variable, not
-argv; the PFX export's short-lived cert+key file is `umask 077` and removed
-right after. Certbot runs through `as_root` (sudo only when not root and
-sudo exists), outside the TUI.
+**Other actions.** `R` renew (optional force), `I` install: acme.sh
+`--install-cert` (key/fullchain/cert into a folder + `--reloadcmd`), certbot
+shows the `live/` paths and sets `--deploy-hook` through `certbot
+reconfigure` (certbot ≥ 2.3; older: the `renew_hook` line is printed). `A`
+certbot `autorenew` switch (as before; acme.sh renews everything from its
+one cron job → SETUP). `T` certbot `renew --dry-run` (acme.sh has none).
+`X` revoke after the name is typed (certbot `--non-interactive
+--[no-]delete-after-revoke`; acme.sh `--revoke`, then optionally `--remove`).
+`d` certbot `delete`; acme.sh `--remove`, then the folder only after a
+second yes. SETUP: certbot plugins / install hints, the certbot timer or a
+root cron line, acme.sh install from `get.acme.sh` (curl, as the user,
+optional e-mail) or `--upgrade`, `--install-cronjob`/`--uninstall-cronjob`.
 
-**Auto-renew.** Self-signed: `certs/autorenew.conf` (`name days` per line)
-lists what `run.sh --renew-due [certs-dir]` re-issues (from the cert's own
-`.key` and `.cnf`) once ≤ `SSL_RENEW_BEFORE` (30) days are left; it logs to
-`certs/autorenew.log` and then runs `sh certs/renew-hook.sh <names…>` when
-present. `--renew-due` needs neither a TTY nor `lib/tui.sh` (it runs from the
-scheduler) and, on Windows, puts `/mingw64/bin` on a bare `PATH`. The daily
-job (03:17) is a crontab line tagged `# cli-toolbox-ssl-autorenew` (install
-rewrites the crontab without the old tagged line, so it never duplicates and
-keeps the user's lines) or the Task Scheduler task `cli-toolbox-ssl-autorenew`
-(`schtasks`, running Git's `bin/bash.exe` with `cygpath -m` paths).
-`job_state` (`on`/`off`/`na`) is read in the scan. The job code itself is
-`lib/sched.sh`'s (§5j), which ssl sources beside the TUI library; without it
-(a lone copy of the folder) the job shows as `na`. `A` toggles a cert; the
-first enable offers to install the job, the last disable (or `d` on the last
-listed cert) offers to remove it. Certbot: `A` writes `autorenew =
-True|False` into the renewal conf's `[renewalparams]` (certbot's own switch)
-through a temp file and `as_root cp`; the scan reports the scheduler
-(`certbot.timer` / `snap.certbot.renew.timer` / cron / none) and enabling
-offers `systemctl enable --now` for a disabled timer, or a root crontab line
-when there is none.
+Verified (2026-12-09, Windows Git Bash with stub `certbot`, `acme.sh` and
+`curl` and real openssl certificates): see `tools/ssl/PLAN.md`. Not verified:
+a real certbot or acme.sh issuing against Let's Encrypt, a real GoDaddy key
+(the 401/403/200 handling is stub-tested), `certbot reconfigure`, macOS.
 
-**Wildcards.** Self-signed `*.x` offers `x` as a SAN (a wildcard does not
-cover the apex; `-` declines). Certbot wildcards must use DNS-01: a wildcard
-domain forces the `dns` method — `manual` (`--manual --preferred-challenges
-dns`, no automatic renewal) or `--dns-<plugin>` with a credentials file
-(`route53` uses AWS credentials instead). Domain lists are split with
-`read -ra`, never an unquoted expansion, so `*` cannot glob.
-
-Verified (2026-12-02): real openssl renew-due (due cert renewed, not-due
-skipped, hook run, the flag from a lone copy), A on/off, bad days refused,
-delete drops the entry; Windows Task Scheduler create → `/Run` → the task
-renewed through Git's bash with a space in the path → delete; crontab in
-`nginx:alpine` (busybox) install twice = one line, user line kept, the job's
-command renewed a 5-day cert, remove; certbot conf rewrite with and without
-an existing `[renewalparams]`; wildcard/cloudflare/manual/route53 command
-lines; 1,764 frames, 0 failures. Not verified: a real certbot, systemd timer
-enabling, macOS cron (may need Full Disk Access for `crontab`).
-
-Limitations: endpoints are `host[:port]` only (no IPv6 literals); on Windows
-a native `openssl.exe` stuck on a dead host can outlive the watchdog; the
-live Let's Encrypt files are usually root-only (the certbot sheet then says
-`root only` — watch the domain on the hosts sheet instead); `v` uses
-openssl's default trust store, which native Windows openssl may lack.
+Limitations: acme.sh is read from one home (`ACME_HOME`); certificates made
+by root's acme.sh (`/root/.acme.sh`) are not listed for another user.
+`/etc/letsencrypt/live` is root-only, so certbot rows then say `root only`
+without days left. GoDaddy's DNS API is restricted by GoDaddy for some
+accounts — manual DNS still works there.
 
 ## 5e. The `ssh` tool
 
@@ -1423,9 +1425,9 @@ Task-Scheduler-task logic moved out of the ssl tool: `sc_state`,
 (a `bash 'script' 'args'` line for cron and the `/TR` string with Git's
 `bash.exe` and `cygpath -m` paths). A tag matches only at the end of a line
 (` # TAG`), so `x-1` never matches `x-10`. It is a data library (no UI, no
-`lib/tui.sh`): ssl sources it next to the TUI library, and a lone copy of
-the ssl folder shows the job as `na` while `--renew-due` keeps working. The
-backup tool reuses it (§5p).
+`lib/tui.sh`). The ssl tool used it for its self-signed auto-renew job;
+since that was removed it only uses `sc_state`/`sc_remove` to find and
+remove the old job. The backup tool reuses it (§5p).
 
 Since Task 2 the library also holds the **cron expression evaluator**
 (`ce_parse`, `ce_next`, `ce_runs`, `ce_words`, `ce_freq`, `ce_rel`,
@@ -2304,7 +2306,7 @@ bash -n tools/db/run.sh
 ./cli.sh nginx --help
 ./cli.sh nginx --list       # read-only; exit 1 when nginx is not found
 ./cli.sh ssl --help
-./cli.sh ssl --list         # read-only; checks the watched hosts over the network
+./cli.sh ssl --list         # read-only; Let's Encrypt certs (certbot, acme.sh), DNS keys
 ./cli.sh ssh --help
 ./cli.sh ssh --list         # read-only; reads ~/.ssh (no network)
 ./cli.sh services --help
@@ -2570,8 +2572,8 @@ Do not "fix" it by clipping the line afterwards.
   `lib/<name>.sh` files hold shared non-UI helpers; `check-theme.sh` reads
   the function names of every `lib/*.sh`, so a tool cannot paste a copy.
 - **A lone tool folder has no `lib/` — fall back in one line, not a
-  copy.** When a helper a non-interactive path needs (`--list`, ssl's
-  `--renew-due`, backup's `--run`) moves into a data library, the tool
+  copy.** When a helper a non-interactive path needs (`--list`, backup's
+  `--run`) moves into a data library, the tool
   sources the library if it is there and otherwise defines a stand-in
   behind `[[ -n ${_XX_LIB_LOADED:-} ]] || name() { …; }` — each library
   sets its own `_XX_LIB_LOADED` flag, and `check-theme.sh` ignores lines
@@ -2638,8 +2640,8 @@ settings overlay, help-box fitting, `confirm_yes`, `on_windows` and
 outstanding item is a live-run check in a real terminal for all the TUIs:
 mouse, truecolor, alt-screen restore, the round trip out to a tool and back
 (for docker: a shell, `logs -f` with Ctrl-C, and a confirm prompt; for nginx:
-`sudo -e`, a systemd reload and `tail -f` with Ctrl-C; for ssl: `less`, a
-certbot run, LibreSSL on macOS), and a stock-macOS (`/bin/bash` 3.2) run.
+`sudo -e`, a systemd reload and `tail -f` with Ctrl-C; for ssl: a real
+certbot and acme.sh request, the manual DNS TXT flow, a GoDaddy key), and a stock-macOS (`/bin/bash` 3.2) run.
 
 The plan files are the handoff contract. Before ending any turn that leaves
 work unfinished, write the current state and the next step into the relevant
