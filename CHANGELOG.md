@@ -9,6 +9,22 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`disk`: a file manager (sheet 06 FILES).** Browse any folder without
+  waiting for sizes (one `ls`, folders first, sort by name / size / date /
+  type with `S`, hidden entries on `.`), mark entries with `Space`, and
+  manage them: `i` new folder or file, `n` rename, `e` edit, `C`
+  duplicate, `y` / `m` / `P` copy, cut and paste (keep both, overwrite a
+  file, merge a folder or skip on a name clash; a folder is never pasted
+  into itself; copies show their progress and Ctrl-C stops one), `d` delete (trash first), `A` chmod, `z` / `Z` pack and
+  unpack `.tar.gz`, `.tar`, `.zip` (`zip`/`unzip`, else bsdtar — Windows'
+  `tar.exe`) and `.gz`, `O` open with its app, `Y` copy the path. Owners
+  show by name and Windows hidden files stay hidden until `.`. Names with
+  line breaks, control or (on busybox) non-ASCII characters are listed
+  correctly on EXPLORE, FILES, LARGE and DUPES. Moves, renames and deletes pass the same guard as EXPLORE
+  (never `/`, `~`, mount points, system folders or the toolbox). New on
+  EXPLORE too: `B` bookmarks the folder (`bookmarks.conf`, git-ignored)
+  and `J` lists bookmarks by number; `M` opens the same folder on the
+  other sheet.
 - **Sideways scroll in every sheet tool's list.** Names too long for the
   left pane used to end in `…` with no way to read the rest there. `>` and
   `<` (also `Shift-→`/`Shift-←` and a sideways mouse wheel or Shift + wheel)

@@ -439,7 +439,15 @@ line with aligned descriptions; closes with `?` or `Esc`.
   The disk tool keeps `d` delete (trash first; on DUPES "keep one copy"),
   `c` clean (a cache, with its own tool), `v` view, `x` exclude (`X` shows
   excluded rows), `p` show every filesystem, `S` the size threshold, `R`
-  measure / search again and `O` open in the file manager, `1`–`5` sheets.
+  measure / search again and `O` open in the file manager, `1`–`6` sheets.
+  Its FILES sheet (a file manager) keeps `i` new, `n` rename, `e` edit,
+  `C` duplicate (as nginx and ssh), `y` copy ("yank", as ssh) and `S` sort
+  (as proc and git — the size threshold does not apply there), and adds `m`
+  move (cut), `P` paste, `A` permissions, `z` / `Z` pack / unpack, `.`
+  hidden entries, `Y` copy the path; `Space` / `a` / `Esc` mark. `B`
+  bookmarks a folder and `M` opens the same folder on the other sheet
+  (EXPLORE ↔ FILES). File dots: folders mint, files dim, executables amber;
+  a cut entry shows `cut` in the narrow column until it is pasted.
   `o` stays the Enter alias and `u` "uninstall", so "go to a path" is `J`
   (jump) and "up one folder" is `Backspace` (or `Enter` on the `..` row).
   Dots: volumes mint / amber from 85 % / coral from 95 %; explore folders

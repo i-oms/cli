@@ -20,6 +20,7 @@ tools/hosts/profiles/
 # disk tool: the user's excluded paths and extra cache entries.
 tools/disk/excludes.conf
 tools/disk/caches.local.conf
+tools/disk/bookmarks.conf
 
 # Release stamp: the vX.Y.Z tag this copy is on (+ its commit). Written by
 # install/update/version and bootstrap; the project version is read from it.

@@ -2,22 +2,22 @@
 # ============================================================================
 #  DISK MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
 #  Where the space went, and getting it back safely.
-#  Sheets 01 volumes  02 explore (folders by size)  03 caches  04 large  05 dupes
-#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–5  a sheet
+#  Sheets 01 volumes 02 explore (by size) 03 caches 04 large 05 dupes 06 files
+#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–6  a sheet
 #         Enter  explore a volume · open a folder · clean a cache · view
-#         Backspace  up one folder    J jump to a path    O file manager
+#         Bksp up  J jump (bookmarks)  B bookmark  M files/sizes  O open
 #         d delete (trash first)  c clean a cache  x exclude  X show excluded
-#         S size threshold (large / dupes)  R re-measure  p all filesystems
-#         v view  r refresh  / find  ? help  s settings
-#         q quit (toolbox: q / b back, Q / Ctrl-C quit all)
+#         S size threshold (large / dupes; files: sort)  R re-measure  p all fs
+#  Files  i new  n rename  e edit  C duplicate  y copy  m move  P paste
+#         Space mark  a all  A chmod  z/Z archive/extract  . hidden  Y path
+#         v view  r refresh  / find  ? help  s settings  q quit (toolbox: q b Q)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
-#  Flags  -l / --list   volumes and caches as plain tables (also without a TTY)
-#         -h / --help   this text
-#  Env    DISK_ROOT (start folder, default ~)  DISK_LARGE (100M)
-#         DISK_DUPE_MIN (1M)  DISK_JOBS (parallel du runs, 4)
-#  Needs  df, du, find, ls; trash: gio, trash-put, trash or PowerShell
+#  Flags  -l / --list  volumes and caches as tables (also no TTY)   -h / --help
+#  Env    DISK_ROOT (start folder, ~)  DISK_LARGE (100M)  DISK_DUPE_MIN (1M)
+#         DISK_JOBS (parallel du runs, 4)  DISK_BOOKMARKS (bookmarks file)
+#  Needs  df, du, find, ls, tar; trash: gio, trash-put, trash or PowerShell
 #  Safety never deletes /, ~, mount points, system folders or this toolbox
-#  Config settings.conf, excludes.conf, caches.local.conf next to this script
+#  Config settings.conf, excludes.conf, caches.local.conf, bookmarks.conf here
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || {
@@ -53,14 +53,18 @@ fi
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+# ut_clip for Y, the clipboard helper (lib/util.sh, shared with ssh and net).
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 
 # --- State ------------------------------------------------------------------
-SHEETS=5 # 0 volumes  1 explore  2 caches  3 large  4 dupes
+SHEETS=6 # 0 volumes  1 explore  2 caches  3 large  4 dupes  5 files
 SHEET=0
-SEL_MEM=(0 0 0 0 0)
+SEL_MEM=(0 0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -72,10 +76,10 @@ TOAST=""
 TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Disk Manager"
-SUBTITLE="volumes, folders, caches, cleanup"
-SHEET_FULL=(VOLUMES EXPLORE CACHES LARGE DUPES)
-SHEET_ABBR=(VOL DIR CACHE BIG DUP)
-SHEET_COUNTED=(1 1 1 1 1)
+SUBTITLE="volumes, folders, caches, files, cleanup"
+SHEET_FULL=(VOLUMES EXPLORE CACHES LARGE DUPES FILES)
+SHEET_ABBR=(VOL DIR CACHE BIG DUP FILE)
+SHEET_COUNTED=(1 1 1 1 1 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -83,8 +87,9 @@ DET_W=30
 NAMEW=20
 SHOW_AUX=0
 PRIM="open"
-MARKS=" " # no multi-select in this tool
+MARKS=" " # marks: FILES only (item_key)
 NMARK=0
+MARK_ACT="d delete all"
 F_MK=()
 F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=()
 DL=()
@@ -93,9 +98,9 @@ TAB_HITS=()
 TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
-CNT=("" "" "" "" "")
+CNT=("" "" "" "" "" "")
 LOADED=0
-JOB=""      # scan | explore | large | dupes | act
+JOB=""      # scan | explore | files | large | dupes | act
 JOBQ=" "    # queued jobs, run in order when the current one ends
 BUSY_MSG=""
 ACT_OK=""
@@ -136,6 +141,22 @@ LG_ROOT="" LG_STATE=none LG_FOUND=0 # none | running | done
 D_BYTES=() D_N=() D_PATHS=() D_WASTE=() D_GONE=()
 DP_ROOT="" DP_STATE=none DP_STAGE=""
 US=$'\x1f'
+
+# Files (sheet 06): the entries of FM_DIR, read by one ls (no du)
+FM_DIR="" FM_TARGET=""
+FM_NAME=() FM_TYPE=() FM_MODE=() FM_UID=() FM_GID=() FM_BYTES=() FM_MT=() FM_LINK=() FM_ISDIR=()
+FM_HID=() # Windows hidden / system attribute (hidden like dot names until .)
+FM_ORD=()
+FM_STATE=none # none | listing | done | error
+FM_ERR=""
+FM_WANT=""  # select this entry once it is listed (after going up, a rename, a new file)
+FM_SORT=0   # S: 0 name  1 size  2 modified  3 type
+FM_SORTS=(name size modified type)
+FM_HIDDEN=0 # .: show entries whose name starts with a dot
+CLIP=()     # the file clipboard: absolute paths (y copy / m move; P pastes)
+CLIP_MODE="" # copy | move
+BOOK=()     # bookmarked folders (bookmarks.conf)
+BOOK_FILE=${DISK_BOOKMARKS:-"${SCRIPT_DIR}/bookmarks.conf"}
 
 EX_LIST=() # excluded paths (excludes.conf)
 
@@ -524,10 +545,140 @@ EOF
 	return 0
 }
 
-LS_RE='^ *([0-9]+) +([^ ]+) +[0-9]+ +[^ ]+ +[^ ]+ +([0-9]+),? +([A-Za-z]+ +[0-9]+ +[0-9:]+) (.*)$'
+# --- Reading `ls -l` output (EXPLORE, FILES, LARGE and DUPES) --------------------
+# GNU and BSD ls print a name as it is when their output is not a terminal, so
+# a line break inside a name continues the entry on the next line: ls_read
+# joins such a line back. Busybox ls prints control characters, and under
+# LC_ALL=C every non-ASCII byte, as "?": a name holding "?" is matched back to
+# the real one on disk (ls_real; by inode when several names look alike).
+# Records written by the jobs escape line breaks (nm_enc), the UI undoes it
+# (nm_dec), and names are drawn with control characters shown as "?" (vis_name).
+LS_RE='^ *([0-9]+) +([^ ]+) +[0-9]+ +([^ ]+) +([^ ]+) +([0-9]+),?( +[0-9]+)? +([A-Za-z]+ +[0-9]+ +[0-9:]+) (.*)$'
+
+ls_read() { # base callback : ls -l lines on stdin, the callback once per entry (LE_*); base "" = paths
+	local _rl _rh=0
+	while IFS= read -r _rl; do
+		[[ $OSK == win ]] && _rl=${_rl%$'\r'}
+		if [[ $_rl =~ $LS_RE ]]; then
+			((_rh)) && ls_entry "$1" "$2"
+			_rh=1
+			LE_INO=${BASH_REMATCH[1]}
+			LE_MODE=${BASH_REMATCH[2]}
+			LE_UID=${BASH_REMATCH[3]}
+			LE_GID=${BASH_REMATCH[4]}
+			LE_SIZE=${BASH_REMATCH[5]}
+			LE_DATE=${BASH_REMATCH[7]}
+			LE_NAME=${BASH_REMATCH[8]}
+		elif ((_rh)); then
+			LE_NAME+=$'\n'$_rl # the rest of a name that holds a line break
+		fi
+	done
+	((_rh)) && ls_entry "$1" "$2"
+	return 0
+}
+
+ls_entry() { # base callback : finish the entry ls_read holds -> LE_TYPE LE_NAME LE_LINK
+	local _en=$LE_NAME _ep _et=${LE_MODE:0:1} # _names: the callback sees these (dynamic scope)
+	LE_LINK=""
+	if [[ $_et == l && $_en == *" -> "* ]]; then
+		LE_LINK=${_en#* -> }
+		_en=${_en%% -> *}
+	fi
+	[[ $_en == . || $_en == .. || -z $_en ]] && return 0
+	if [[ $_en == *\?* ]]; then
+		if [[ -n $1 ]]; then _ep="${1%/}/$_en"; else _ep=$_en; fi
+		ls_real "$_ep" "$LE_INO"
+		if [[ -n $1 ]]; then _en=${LN##*/}; else _en=$LN; fi
+	fi
+	case $_et in -) _et=f ;; d | l) ;; *) _et=o ;; esac
+	LE_TYPE=$_et
+	LE_NAME=$_en
+	"$2"
+}
+
+ls_real() { # path inode -> LN, the path on disk ls printed with "?" for some bytes
+	local p=$1 pat="" i c ino dg=0 ng=0 nf=0 IFS=
+	local LC_ALL=C # busybox masks bytes, so match bytes
+	local -a m=()
+	LN=$p
+	for ((i = 0; i < ${#p}; i++)); do
+		c=${p:i:1}
+		case $c in
+		'?') pat+='?' ;;
+		/) pat+=/ ;;
+		*) pat+="\\$c" ;;
+		esac
+	done
+	shopt -q dotglob && dg=1
+	shopt -q nullglob && ng=1
+	[[ $- == *f* ]] && nf=1
+	shopt -s dotglob nullglob
+	set +f
+	# shellcheck disable=SC2206
+	m=($pat)
+	((dg)) || shopt -u dotglob
+	((ng)) || shopt -u nullglob
+	((nf)) && set -f
+	if ((${#m[@]} == 1)); then
+		LN=${m[0]}
+		return 0
+	fi
+	for c in ${m[@]+"${m[@]}"}; do # several look alike: the inode decides (rare)
+		ino=$(ls -di -- "$c" 2>/dev/null)
+		ino=${ino#"${ino%%[! ]*}"}
+		if [[ ${ino%% *} == "$2" ]]; then
+			LN=$c
+			return 0
+		fi
+	done
+	return 0
+}
+
+nm_enc() { # text -> NE, with \ and line breaks escaped (one record per line)
+	NE=$1
+	[[ $NE == *[\\$'\n\r']* ]] || return 0
+	NE=${NE//\\/\\\\}
+	NE=${NE//$'\n'/\\n}
+	NE=${NE//$'\r'/\\r}
+}
+
+nm_dec() { # text -> ND, nm_enc undone
+	local t=$1 i c o=""
+	ND=$t
+	[[ $t == *\\* ]] || return 0
+	for ((i = 0; i < ${#t}; i++)); do
+		c=${t:i:1}
+		if [[ $c == \\ ]]; then
+			i=$((i + 1))
+			case ${t:i:1} in n) o+=$'\n' ;; r) o+=$'\r' ;; *) o+=${t:i:1} ;; esac
+		else
+			o+=$c
+		fi
+	done
+	ND=$o
+}
+
+vis_name() { # text -> VN, control characters shown as "?" (a line break must not reach the screen)
+	VN=${1//[[:cntrl:]]/?}
+}
+
+x_entry() { # ls_read callback of explore_job (uses its n, dn, di, zf)
+	local e
+	nm_enc "$LE_NAME"
+	e=$NE
+	nm_enc "$LE_LINK"
+	printf 'E|%s|%s|%s|%s|%s\n' "$LE_TYPE" "$LE_SIZE" "$LE_DATE" "${NE//|/!}" "$e"
+	if [[ $LE_TYPE == d ]]; then
+		dn+=("$LE_NAME")
+		di+=("$n")
+	else
+		printf '%s|%s\n' "$(((LE_SIZE + 1023) / 1024))" "$n" >>"$zf"
+	fi
+	n=$((n + 1))
+}
 
 explore_job() { # dir : list it, then measure every child folder (PAR at a time)
-	local dir=$1 line n=0 ty name lk zf i run=0 kb rc
+	local dir=$1 line n=0 zf i run=0 kb rc
 	local -a dn=() di=()
 	zf="${BG_OUT:-${TMPDIR:-/tmp}/disk-x.$$}.z"
 	: >"$zf"
@@ -535,27 +686,7 @@ explore_job() { # dir : list it, then measure every child folder (PAR at a time)
 		printf 'X|cannot read this folder\n'
 		return 0
 	}
-	while IFS= read -r line; do
-		line=${line%$'\r'}
-		[[ $line =~ $LS_RE ]] || continue
-		ty=${BASH_REMATCH[2]:0:1}
-		name=${BASH_REMATCH[5]}
-		lk=""
-		if [[ $ty == l && $name == *" -> "* ]]; then
-			lk=${name#* -> }
-			name=${name%% -> *}
-		fi
-		[[ $name == . || $name == .. ]] && continue
-		case $ty in -) ty=f ;; d | l) ;; *) ty=o ;; esac
-		printf 'E|%s|%s|%s|%s|%s\n' "$ty" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" "${lk//|/!}" "$name"
-		if [[ $ty == d ]]; then
-			dn+=("$name")
-			di+=("$n")
-		else
-			printf '%s|%s\n' "$(((${BASH_REMATCH[3]} + 1023) / 1024))" "$n" >>"$zf"
-		fi
-		n=$((n + 1))
-	done <<EOF
+	ls_read "$dir" x_entry <<EOF
 $(LC_ALL=C ls -lniA -- "$dir" 2>/dev/null)
 EOF
 	printf 'N|%s\n' "${#dn[@]}"
@@ -598,6 +729,250 @@ EOF
 	return 0
 }
 
+f_entry() { # ls_read callback of files_job (uses its n, s, sf, hs, hp, ids_u, ids_g)
+	local e k=""
+	nm_enc "$LE_NAME"
+	e=$NE
+	nm_enc "$LE_LINK"
+	local hid=0
+	[[ -n $hs && $hs == *"$US$LE_NAME$US"* ]] && hid=1
+	if ((!hid && ${#hp[@]})) && [[ $LE_NAME == *[![:print:]]* || $LE_NAME == *[!\ -~]* ]]; then
+		local LC_ALL=C pt
+		for pt in "${hp[@]}"; do
+			# shellcheck disable=SC2053
+			[[ $LE_NAME == $pt ]] && hid=1 && break
+		done
+	fi
+	printf 'F|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$LE_TYPE" "$LE_MODE" "$LE_UID" "$LE_GID" \
+		"$LE_SIZE" "$LE_DATE" "${NE//|/!}" "$hid" "$e"
+	# Sort keys (a "/" cannot be part of a name, so it separates safely)
+	case $s in
+	1) printf '%s/%s\n' "$LE_SIZE" "$n" ;;
+	3)
+		[[ $LE_NAME == ?*.* ]] && k=${LE_NAME##*.}
+		nm_enc "$k"
+		printf '%s/%s/%s\n' "$NE" "$e" "$n"
+		;;
+	*) printf '%s/%s\n' "$e" "$n" ;;
+	esac >>"$sf"
+	[[ $ids_u == *" $LE_UID "* ]] || ids_u+="$LE_UID "
+	[[ $ids_g == *" $LE_GID "* ]] || ids_g+="$LE_GID "
+	n=$((n + 1))
+}
+
+winpath() { # path -> WP, as Windows writes it (/c/x -> c:\x); "" when unknown
+	if [[ $1 =~ ^/([A-Za-z])(/.*)?$ ]]; then
+		WP="${BASH_REMATCH[1]}:${BASH_REMATCH[2]:-/}"
+		WP=${WP//\//\\}
+		return 0
+	fi
+	WP=$(cygpath -w -- "$1" 2>/dev/null) || WP=""
+}
+
+win_attrib() { # dir : names in it marked hidden or system (Windows): N|name or P|pattern
+	local line a rest n pat i c star=0
+	local LC_ALL=C
+	winpath "$1"
+	[[ -n $WP ]] || return 0
+	local bs='\' arg
+	arg="${WP%"$bs"}$bs*" # c:\x\*  (built here: a heredoc would eat the backslashes)
+	# attrib writes names in the ANSI code page, not UTF-8: a name with other
+	# than ASCII becomes a pattern, each run of such bytes a "*" (P| lines).
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		rest=${line#*:"$bs"}
+		[[ $rest == "$line" ]] && continue
+		a=${line%%:"$bs"*}
+		a=${a%?} # the drive letter
+		[[ $a == *[HS]* ]] || continue
+		n=${rest##*"$bs"}
+		if [[ $n != *[!\ -~]* ]]; then
+			printf 'N|%s\n' "$n"
+			continue
+		fi
+		pat=""
+		star=0
+		for ((i = 0; i < ${#n}; i++)); do
+			c=${n:i:1}
+			if [[ $c == [\ -~] ]]; then
+				pat+="$bs$c"
+				star=0
+			elif ((!star)); then
+				pat+='*'
+				star=1
+			fi
+		done
+		printf 'P|%s\n' "$pat"
+	done <<EOF
+$(wcmd attrib /d "$arg" 2>/dev/null)
+EOF
+}
+
+fm_ids() { # "uids" "gids" : U| / W| lines naming the ids the UI does not know yet
+	local u g k nm id want_u="" want_g="" found=" " n=0 rest
+	for u in $1; do
+		k=_UN_$u
+		[[ -n ${!k:-} ]] || want_u+=" $u"
+	done
+	for g in $2; do
+		k=_GN_$g
+		[[ -n ${!k:-} ]] || want_g+=" $g"
+	done
+	if [[ -n $want_u ]]; then
+		nm=${USER:-${USERNAME:-${LOGNAME:-}}}
+		if [[ -n $nm && " $want_u " == *" ${UID:-x} "* ]]; then
+			printf 'U|%s|%s\n' "$UID" "$nm"
+			found+="$UID "
+		fi
+		rest=""
+		if command -v getent >/dev/null 2>&1; then
+			# shellcheck disable=SC2086
+			rest=$(getent passwd $want_u 2>/dev/null)
+		elif [[ -r /etc/passwd ]]; then
+			rest=$(<"/etc/passwd")
+		fi
+		while IFS=: read -r nm k id k; do
+			[[ -n $id && " $want_u " == *" $id "* && $found != *" $id "* ]] || continue
+			printf 'U|%s|%s\n' "$id" "$nm"
+			found+="$id "
+		done <<EOF
+$rest
+EOF
+		for u in $want_u; do # macOS directory users, Git Bash accounts: id asks the system
+			[[ $found == *" $u "* ]] && continue
+			n=$((n + 1))
+			((n > 6)) && break
+			nm=$(id -un "$u" 2>/dev/null) && [[ -n $nm ]] && printf 'U|%s|%s\n' "$u" "$nm"
+		done
+	fi
+	if [[ -n $want_g ]]; then
+		found=" "
+		rest=""
+		if command -v getent >/dev/null 2>&1; then
+			# shellcheck disable=SC2086
+			rest=$(getent group $want_g 2>/dev/null)
+		elif [[ -r /etc/group ]]; then
+			rest=$(<"/etc/group")
+		fi
+		while IFS=: read -r nm k id k; do
+			[[ -n $id && " $want_g " == *" $id "* && $found != *" $id "* ]] || continue
+			printf 'W|%s|%s\n' "$id" "$nm"
+			found+="$id "
+		done <<EOF
+$rest
+EOF
+		if [[ $OSK == win ]] && command -v mkgroup >/dev/null 2>&1; then # Git Bash: no /etc/group
+			while IFS=: read -r nm k id k; do
+				[[ -n $id && " $want_g " == *" $id "* && $found != *" $id "* ]] || continue
+				printf 'W|%s|%s\n' "$id" "$nm"
+				found+="$id "
+			done <<EOF
+$(mkgroup -c 2>/dev/null)
+EOF
+		fi
+		g=${GROUPS[0]:-x}
+		if [[ " $want_g " == *" $g "* && $found != *" $g "* ]]; then
+			nm=$(id -gn 2>/dev/null) && [[ -n $nm && $nm != *[!A-Za-z0-9._\ -]* ]] && printf 'W|%s|%s\n' "$g" "$nm"
+		fi
+	fi
+	return 0
+}
+
+files_job() { # dir sort : one ls of the folder (no du); O| is the order for the sort
+	local dir=$1 s=$2 line n=0 sf fl=-lniA k i out hs="" apid="" ids_u=" " ids_g=" "
+	local -a hp=()
+	[[ -d $dir && -r $dir ]] || {
+		printf 'X|cannot read this folder\n'
+		return 0
+	}
+	sf="${BG_OUT:-${TMPDIR:-/tmp}/disk-f.$$}.s"
+	: >"$sf"
+	((s == 2)) && fl=-lniAt # newest first: ls orders it, no date parsing here
+	if [[ $OSK == win ]]; then # hidden / system attributes, read beside ls
+		win_attrib "$dir" >"$sf.a" 2>/dev/null &
+		apid=$!
+	fi
+	out=$(LC_ALL=C ls $fl -- "$dir" 2>/dev/null)
+	if [[ -n $apid ]]; then
+		wait "$apid"
+		while IFS= read -r line; do
+			case $line in
+			N\|*) hs+="$US${line#N|}" ;;
+			P\|*) hp+=("${line#P|}") ;;
+			esac
+		done <"$sf.a"
+		[[ -n $hs ]] && hs+=$US
+		rm -f -- "$sf.a"
+	fi
+	ls_read "$dir" f_entry <<EOF
+$out
+EOF
+	line=""
+	case $s in
+	2) for ((i = 0; i < n; i++)); do line+="$i "; done ;;
+	1) while IFS= read -r k; do line+="${k##*/} "; done <<EOF
+$(LC_ALL=C sort -t/ -k1,1nr -- "$sf" 2>/dev/null)
+EOF
+	;;
+	*) while IFS= read -r k; do line+="${k##*/} "; done <<EOF
+$(LC_ALL=C sort -f -- "$sf" 2>/dev/null)
+EOF
+	;;
+	esac
+	rm -f -- "$sf"
+	printf 'O|%s\n' "$line"
+	fm_ids "$ids_u" "$ids_g"
+	return 0
+}
+
+fm_reset() { # dir : forget the listing (a new folder is being read)
+	FM_DIR=$1
+	FM_NAME=() FM_TYPE=() FM_MODE=() FM_UID=() FM_GID=() FM_BYTES=() FM_MT=() FM_LINK=() FM_ISDIR=()
+	FM_HID=()
+	FM_ORD=()
+	FM_STATE=listing
+	FM_ERR=""
+}
+
+fm_apply() { # stdin: files_job output
+	local tag a b c d e f g x h p
+	while IFS='|' read -r tag a b c d e f g x h; do
+		case $tag in
+		F)
+			FM_TYPE+=("$a")
+			FM_MODE+=("$b")
+			FM_UID+=("$c")
+			FM_GID+=("$d")
+			FM_BYTES+=("$e")
+			FM_MT+=("$f")
+			nm_dec "$g"
+			FM_LINK+=("$ND")
+			FM_HID+=("$x")
+			nm_dec "$h"
+			h=$ND
+			FM_NAME+=("$h")
+			if [[ $a == d ]]; then
+				FM_ISDIR+=(1)
+			elif [[ $a == l ]]; then # a link to a folder opens like one
+				if [[ $FM_DIR == / ]]; then p="/$h"; else p="$FM_DIR/$h"; fi
+				if [[ -d $p ]]; then FM_ISDIR+=(1); else FM_ISDIR+=(0); fi
+			else
+				FM_ISDIR+=(0)
+			fi
+			;;
+		O) read -ra FM_ORD <<<"$a" ;;
+		U) [[ $a =~ ^[0-9]+$ ]] && printf -v "_UN_$a" '%s' "$b" ;;
+		W) [[ $a =~ ^[0-9]+$ ]] && printf -v "_GN_$a" '%s' "$b" ;;
+		X)
+			FM_STATE=error
+			FM_ERR=$a
+			;;
+		esac
+	done
+	[[ $FM_STATE == error ]] || FM_STATE=done
+	return 0
+}
+
 prune_args() { # -> PA: find arguments that skip excluded folders
 	local e
 	PA=()
@@ -610,18 +985,23 @@ prune_args() { # -> PA: find arguments that skip excluded folders
 	PA+=(")" -prune -o)
 }
 
+large_entry() { # ls_read callback of large_job (uses its tmp)
+	nm_enc "$LE_NAME"
+	printf 'H\n'
+	printf '%s|%s|%s\n' "$LE_SIZE" "$LE_DATE" "$NE" >>"$tmp"
+}
+
+dupes_entry() { # ls_read callback of dupes_job
+	nm_enc "$LE_NAME"
+	printf '%s|%s|%s\n' "$LE_SIZE" "$LE_INO" "$NE"
+}
+
 large_job() { # root minkb : files over the threshold, biggest first (top 500)
 	local root=$1 min=$2 line tmp b
 	tmp="${BG_OUT:-${TMPDIR:-/tmp}/disk-l.$$}.l"
 	: >"$tmp"
 	prune_args
-	while IFS= read -r line; do
-		line=${line%$'\r'}
-		[[ $line =~ $LS_RE ]] || continue
-		b=${BASH_REMATCH[3]}
-		printf 'H\n'
-		printf '%s|%s|%s\n' "$b" "${BASH_REMATCH[4]}" "${BASH_REMATCH[5]}" >>"$tmp"
-	done < <(LC_ALL=C find "$root" -xdev ${PA[@]+"${PA[@]}"} -type f -size +"${min}k" -exec ls -lnid -- {} + 2>/dev/null)
+	ls_read "" large_entry < <(LC_ALL=C find "$root" -xdev ${PA[@]+"${PA[@]}"} -type f -size +"${min}k" -exec ls -lnid -- {} + 2>/dev/null)
 	while IFS= read -r line; do
 		printf 'F|%s\n' "$line"
 	done <<EOF
@@ -637,11 +1017,7 @@ dupes_job() { # root minkb : same size, then same cksum; hard links are not wast
 	tmp="${BG_OUT:-${TMPDIR:-/tmp}/disk-d.$$}.d"
 	prune_args
 	printf 'S|listing files\n'
-	while IFS= read -r line; do
-		line=${line%$'\r'}
-		[[ $line =~ $LS_RE ]] || continue
-		printf '%s|%s|%s\n' "${BASH_REMATCH[3]}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[5]}"
-	done < <(LC_ALL=C find "$root" -xdev ${PA[@]+"${PA[@]}"} -type f -size +"${min}k" -exec ls -lnid -- {} + 2>/dev/null) >"$tmp.a"
+	ls_read "" dupes_entry < <(LC_ALL=C find "$root" -xdev ${PA[@]+"${PA[@]}"} -type f -size +"${min}k" -exec ls -lnid -- {} + 2>/dev/null) >"$tmp.a"
 	# Keep only sizes seen more than once, one path per inode (hard links).
 	sort -t'|' -k1,1n -k2,2n -- "$tmp.a" >"$tmp.b" 2>/dev/null
 	: >"$tmp.c"
@@ -670,15 +1046,30 @@ dupes_job() { # root minkb : same size, then same cksum; hard links are not wast
 	# cksum in batches: "crc size path"
 	: >"$tmp.k"
 	batch=()
+	# "crc size path" lines, paths escaped like the rest (nm_enc). A path that
+	# holds a line break is summed on its own (its cksum line would break).
+	dupe_sums() {
+		local l
+		((${#batch[@]})) || return 0
+		while IFS= read -r l; do
+			nm_enc "${l#* * }"
+			printf '%s%s\n' "${l%"${l#* * }"}" "$NE"
+		done < <(cksum -- "${batch[@]}" 2>/dev/null) >>"$tmp.k"
+		batch=()
+	}
 	while IFS= read -r p; do
-		batch+=("$p")
+		nm_dec "$p"
+		if [[ $ND == *$'\n'* ]]; then
+			line=$(cksum <"$ND" 2>/dev/null) && printf '%s %s\n' "$line" "$p" >>"$tmp.k"
+			continue
+		fi
+		batch+=("$ND")
 		if ((${#batch[@]} >= 100)); then
-			cksum -- "${batch[@]}" 2>/dev/null >>"$tmp.k"
-			batch=()
+			dupe_sums
 			printf 'H\n'
 		fi
 	done <"$tmp.c"
-	((${#batch[@]})) && cksum -- "${batch[@]}" 2>/dev/null >>"$tmp.k"
+	dupe_sums
 	while IFS= read -r line; do
 		crc=${line%% *}
 		line=${line#* }
@@ -818,10 +1209,13 @@ x_line() { # one explore_job line -> X_* (0 when it changed something)
 	IFS='|' read -r tag a b c d e <<<"$1"
 	case $tag in
 	E)
+		nm_dec "$e"
+		e=$ND
+		nm_dec "$d"
 		X_TYPE+=("$a")
 		X_BYTES+=("$b")
 		X_MT+=("$c")
-		X_LINK+=("$d")
+		X_LINK+=("$ND")
 		X_NAME+=("$e")
 		if [[ $a == d ]]; then
 			X_KB+=("")
@@ -879,10 +1273,11 @@ large_apply() { # stdin: large_job output (final)
 	local tag b m p
 	G_PATH=() G_BYTES=() G_MT=() G_GONE=()
 	while IFS='|' read -r tag b m p; do
-		[[ $tag == F ]] || continue
+		[[ $tag == F && -n $p ]] || continue # (no result: one empty record)
+		nm_dec "$p"
 		G_BYTES+=("$b")
 		G_MT+=("$m")
-		G_PATH+=("$p")
+		G_PATH+=("$ND")
 		G_GONE+=(0)
 	done
 	LG_STATE=done
@@ -892,11 +1287,12 @@ dupes_apply() { # stdin: dupes_job output (final)
 	local tag w b n p
 	D_BYTES=() D_N=() D_PATHS=() D_WASTE=() D_GONE=()
 	while IFS='|' read -r tag w b n p; do
-		[[ $tag == D ]] || continue
+		[[ $tag == D && -n $p ]] || continue
 		D_WASTE+=("$w")
 		D_BYTES+=("$b")
 		D_N+=("$n")
-		D_PATHS+=("$p")
+		nm_dec "$p"
+		D_PATHS+=("$ND")
 		D_GONE+=(0)
 	done
 	DP_STATE=done
@@ -927,6 +1323,11 @@ run_job() { # job : start it now (nothing else may be running)
 		home_short "$X_DIR"
 		BUSY_MSG="reading $HSP…"
 		;;
+	files)
+		fm_reset "$FM_TARGET"
+		home_short "$FM_DIR"
+		BUSY_MSG="listing $HSP…"
+		;;
 	large)
 		LG_ROOT=$X_TARGET
 		LG_STATE=running
@@ -950,6 +1351,7 @@ run_job() { # job : start it now (nothing else may be running)
 	case $j in
 	scan) bg_start scan_job ;;
 	explore) bg_start explore_job "$X_DIR" ;;
+	files) bg_start files_job "$FM_DIR" "$FM_SORT" ;;
 	large) bg_start large_job "$LG_ROOT" "$LARGE_KB" ;;
 	dupes) bg_start dupes_job "$DP_ROOT" "$DUPE_KB" ;;
 	esac && return 0
@@ -958,6 +1360,7 @@ run_job() { # job : start it now (nothing else may be running)
 	case $j in
 	scan) scan_job >"$BG_OUT" ;;
 	explore) explore_job "$X_DIR" >"$BG_OUT" ;;
+	files) files_job "$FM_DIR" "$FM_SORT" >"$BG_OUT" ;;
 	large) large_job "$LG_ROOT" "$LARGE_KB" >"$BG_OUT" ;;
 	dupes) dupes_job "$DP_ROOT" "$DUPE_KB" >"$BG_OUT" ;;
 	esac
@@ -977,6 +1380,10 @@ job_after() { # job key : rebuild the list and put the selection back
 		restore_sel "$X_WANT"
 		X_WANT=""
 	fi
+	if [[ $1 == files && -n $FM_WANT ]]; then
+		((SHEET == 5)) && restore_sel "$FM_WANT"
+		FM_WANT=""
+	fi
 }
 
 want_job() { # job : run it now, or after the current one
@@ -985,16 +1392,24 @@ want_job() { # job : run it now, or after the current one
 		run_job "$j"
 		return 0
 	fi
-	[[ $cur == "$j" && $j != explore ]] && return 0
+	[[ $cur == "$j" && $j != explore && $j != files ]] && return 0
 	# The job the user just asked for pre-empts a background one; a new folder
-	# pre-empts everything. The interrupted job is queued to start over.
-	if [[ $cur != act ]] && [[ $j == explore || $cur != explore ]]; then
+	# (explore, files) pre-empts everything. The interrupted job is queued to
+	# start over.
+	if [[ $cur != act ]] && [[ $j == explore || $j == files || ($cur != explore && $cur != files) ]]; then
 		bg_stop
 		JOB=""
 		case $cur in
 		large) LG_STATE=none ;;
 		dupes) DP_STATE=none ;;
 		scan) q_add scan front ;;
+		explore) [[ $j == explore ]] || q_add explore front ;;
+		files)
+			if [[ $j == files ]]; then :; else
+				FM_TARGET=$FM_DIR
+				q_add files front
+			fi
+			;;
 		esac
 		run_job "$j"
 	else
@@ -1020,10 +1435,15 @@ lazy_job() { # the visible sheet needs data nobody asked for yet; 1 when not
 	1) [[ $X_STATE == none ]] || return 1 ;;
 	3) [[ $LG_STATE == none ]] || return 1 ;;
 	4) [[ $DP_STATE == none ]] || return 1 ;;
+	5)
+		[[ $FM_STATE == none ]] || return 1
+		[[ -n $FM_TARGET ]] || FM_TARGET=${X_DIR:-$X_TARGET}
+		;;
 	*) return 1 ;;
 	esac
 	case $SHEET in
 	1) run_job explore ;;
+	5) run_job files ;;
 	3) run_job large ;;
 	4) run_job dupes ;;
 	esac
@@ -1078,6 +1498,7 @@ sel_key() { # -> SK2, the selection's identity on its sheet (kept across rebuild
 	2) SK2=${K_ID[$GI]} ;;
 	3) SK2=${G_PATH[$GI]} ;;
 	4) SK2=${D_PATHS[$GI]%%"$US"*} ;;
+	5) if ((GI < 0)); then SK2=".."; else SK2=${FM_NAME[$GI]}; fi ;;
 	esac
 	return 0
 }
@@ -1092,6 +1513,7 @@ restore_sel() { # key : select the row with that identity again
 		1) if ((i < 0)); then [[ $k == ".." ]]; else [[ ${X_NAME[$i]} == "$k" ]]; fi ;;
 		2) [[ ${K_ID[$i]} == "$k" ]] ;;
 		3) [[ ${G_PATH[$i]} == "$k" ]] ;;
+		5) if ((i < 0)); then [[ $k == ".." ]]; else [[ ${FM_NAME[$i]} == "$k" ]]; fi ;;
 		*) [[ ${D_PATHS[$i]%%"$US"*} == "$k" ]] ;;
 		esac && {
 			SEL=$r
@@ -1123,6 +1545,7 @@ job_finish() { # job file : apply a finished job's output
 			x_total
 		fi
 		;;
+	files) fm_apply <"$f" ;;
 	large) large_apply <"$f" ;;
 	dupes) dupes_apply <"$f" ;;
 	act) act_apply ;;
@@ -1162,7 +1585,7 @@ job_collect() { # apply a finished job (or new progress); 0 when the screen chan
 			job_finish "$j" "$BG_OUT"
 		else
 			toast "✖ the $j job stopped unexpectedly — press R to retry" "$RE"
-			case $j in large) LG_STATE=done ;; dupes) DP_STATE=done ;; explore) X_STATE=done ;; esac
+			case $j in large) LG_STATE=done ;; dupes) DP_STATE=done ;; explore) X_STATE=done ;; files) FM_STATE=done ;; esac
 		fi
 		job_after "$j" "$k"
 		next_job || lazy_job
@@ -1242,6 +1665,8 @@ build_list() {
 	CNT[4]=""
 	[[ $DP_STATE == done ]] && CNT[4]=$n
 	[[ $DP_STATE == running ]] && CNT[4]="…"
+	CNT[5]=""
+	[[ $FM_STATE == none ]] || CNT[5]=${#FM_NAME[@]}
 	case $SHEET in
 	0)
 		for ((i = 0; i < ${#V_MNT[@]}; i++)); do
@@ -1271,7 +1696,8 @@ build_list() {
 				[[ ${X_KB[$i]} == -2 ]] && continue
 			fi
 			x_row "$i"
-			nm=${X_NAME[$i]}
+			vis_name "${X_NAME[$i]}"
+			nm=$VN
 			[[ ${X_TYPE[$i]} == d ]] && nm+=/
 			add_row "$i" "$nm" "$XS" "$XC" "$XA" "${X_NAME[$i]}"
 		done
@@ -1302,7 +1728,8 @@ build_list() {
 			code=g
 			((n >= 1048576)) && code=y
 			ext_of "${G_PATH[$i]}"
-			add_row "$i" "${G_PATH[$i]##*/}" "$KBH" "$code" "$EXT" "${G_PATH[$i]}"
+			vis_name "${G_PATH[$i]##*/}"
+			add_row "$i" "$VN" "$KBH" "$code" "$EXT" "${G_PATH[$i]}"
 		done
 		;;
 	4)
@@ -1312,7 +1739,28 @@ build_list() {
 			code=g
 			((D_WASTE[i] >= 1048576)) && code=y
 			nm=${D_PATHS[$i]%%"$US"*}
-			add_row "$i" "${nm##*/}" "$KBH" "$code" "x${D_N[$i]}" "${D_PATHS[$i]//$US/ }"
+			vis_name "${nm##*/}"
+			add_row "$i" "$VN" "$KBH" "$code" "x${D_N[$i]}" "${D_PATHS[$i]//$US/ }"
+		done
+		;;
+	5)
+		if [[ $FM_STATE != none ]] && fm_has_up; then
+			add_row -1 ".." up d "" ".."
+		fi
+		# Folders first, each group in the order of the sort (FM_ORD).
+		local pass
+		for pass in 1 0; do
+			for i in ${FM_ORD[@]+"${FM_ORD[@]}"}; do
+				((i < ${#FM_NAME[@]})) || continue
+				((FM_ISDIR[i] == pass)) || continue
+				nm=${FM_NAME[$i]}
+				((FM_HIDDEN)) || [[ $nm != .* && ${FM_HID[$i]:-0} != 1 ]] || continue
+				vis_name "$nm"
+				nm=$VN
+				fm_row "$i"
+				((FM_ISDIR[i])) && nm+=/
+				add_row "$i" "$nm" "$XS" "$XC" "$XA" "${FM_NAME[$i]}"
+			done
 		done
 		;;
 	esac
@@ -1339,7 +1787,58 @@ x_parent() { # -> XPA, the explore folder's parent
 	[[ -z $XPA ]] && XPA=/
 }
 
+fm_has_up() { # 0 when the files folder has a parent worth showing
+	[[ $FM_DIR == / ]] && return 1
+	[[ $OSK == win && $FM_DIR =~ ^/[a-z]$ ]] && return 1
+	return 0
+}
+
+fm_path() { # entry index -> FP, its full path
+	if [[ $FM_DIR == / ]]; then FP="/${FM_NAME[$1]}"; else FP="${FM_DIR}/${FM_NAME[$1]}"; fi
+}
+
+fm_row() { # entry index -> XS (status) XC (dot code) XA (aux)
+	local i=$1
+	XA=""
+	XC=d
+	if ((FM_ISDIR[i])); then
+		XS=dir
+		XC=g
+		[[ ${FM_TYPE[$i]} == l ]] && XS="dir →"
+	else
+		kb_human $(((FM_BYTES[i] + 1023) / 1024))
+		XS=$KBH
+		((FM_BYTES[i] < 1024)) && XS="${FM_BYTES[$i]}B"
+		[[ ${FM_TYPE[$i]} == l ]] && XS="link"
+		[[ ${FM_TYPE[$i]} == o ]] && XS="special"
+		[[ ${FM_MODE[$i]} == -??x* ]] && XC=y # executable
+		ext_of "${FM_NAME[$i]}"
+		XA=$EXT
+	fi
+	if [[ ${CLIP_MODE} == move ]] && clip_has "${FM_NAME[$i]}"; then XA=cut; fi
+	return 0
+}
+
+clip_has() { # name : 0 when FM_DIR/name is on the clipboard
+	local p c
+	if [[ $FM_DIR == / ]]; then p="/$1"; else p="$FM_DIR/$1"; fi
+	for c in ${CLIP[@]+"${CLIP[@]}"}; do [[ $c == "$p" ]] && return 0; done
+	return 1
+}
+
+item_key() { # sheet index -> IK, the item's identity for marks (FILES only)
+	IK=""
+	(($1 == 5 && $2 >= 0)) || return 0
+	IK=${FM_NAME[$2]:-}
+	IK=${IK// /$US} # marks are kept space-separated
+}
+
 # --- Detail pane ---------------------------------------------------------------
+fm_parent() { # -> FPA, the files folder's parent
+	FPA=${FM_DIR%/*}
+	[[ -z $FPA ]] && FPA=/
+}
+
 x_path() { # child index -> XP, its full path
 	if [[ $X_DIR == / ]]; then XP="/${X_NAME[$1]}"; else XP="${X_DIR}/${X_NAME[$1]}"; fi
 }
@@ -1383,16 +1882,19 @@ det_child() {
 	x_row "$i"
 	x_path "$i"
 	case ${X_TYPE[$i]} in d) what=folder ;; f) what=file ;; l) what=link ;; *) what=other ;; esac
-	det_head "${X_NAME[$i]}"
+	vis_name "${X_NAME[$i]}"
+	det_head "$VN"
 	det_state "$XC" "$what · $XS"
 	if [[ -n ${X_KB[$i]} ]] && ((X_KB[i] >= 0 && X_TOTAL > 0)); then
 		det_meter_row share $((X_KB[i] * 100 / X_TOTAL)) "$((X_KB[i] * 100 / X_TOTAL)) %"
 	fi
 	[[ ${X_TYPE[$i]} != d ]] && det_field bytes "${X_BYTES[$i]}"
 	det_field modified "${X_MT[$i]}"
-	[[ -n ${X_LINK[$i]} ]] && det_field target "${X_LINK[$i]}"
+	vis_name "${X_LINK[$i]}"
+	[[ -n $VN ]] && det_field target "$VN"
 	home_short "$XP"
-	det_field path "$HSP"
+	vis_name "$HSP"
+	det_field path "$VN"
 	((X_PART[i])) && DL+=("${YE}some folders inside could not be read${R}")
 	if ((X_EXCL[i])) || [[ ${X_KB[$i]} == -2 ]]; then
 		DL+=("${DI}excluded — x includes it again${R}")
@@ -1403,7 +1905,65 @@ det_child() {
 	else
 		dl_cta "$XC" "$what" "view"
 	fi
-	dl_keys "d|delete" "x|exclude" "O|file manager" "Bksp|up"
+	dl_keys "d|delete" "x|exclude" "M|files" "O|file manager" "Bksp|up"
+}
+
+is_archive() { # name -> 0 for a format Z can extract (AK = tgz tar zip gz)
+	AK=""
+	case $1 in
+	*.tar.gz | *.tgz | *.TAR.GZ | *.TGZ) AK=tgz ;;
+	*.tar | *.TAR) AK=tar ;;
+	*.zip | *.ZIP) AK=zip ;;
+	*.gz | *.GZ) AK=gz ;;
+	*) return 1 ;;
+	esac
+	return 0
+}
+
+det_file() {
+	local i=$1 what
+	if ((i < 0)); then
+		fm_parent
+		home_short "$FPA"
+		det_head ".."
+		dl_wrap "$TX" "Up to $HSP"
+		cta_mark
+		dl_cta d "parent" "go up"
+		dl_keys "Bksp|up" "J|jump" "i|new"
+		return
+	fi
+	fm_row "$i"
+	fm_path "$i"
+	case ${FM_TYPE[$i]} in d) what=folder ;; f) what=file ;; l) what=link ;; *) what=special ;; esac
+	[[ ${FM_TYPE[$i]} == l ]] && ((FM_ISDIR[i])) && what="link to a folder"
+	vis_name "${FM_NAME[$i]}"
+	det_head "$VN"
+	det_state "$XC" "$what"
+	((FM_ISDIR[i])) || det_field size "${FM_BYTES[$i]} bytes"
+	det_field modified "${FM_MT[$i]}"
+	det_field mode "${FM_MODE[$i]}"
+	local un=_UN_${FM_UID[$i]} gn=_GN_${FM_GID[$i]}
+	det_field owner "${!un:-uid ${FM_UID[$i]}} · ${!gn:-gid ${FM_GID[$i]}}"
+	((${FM_HID[$i]:-0})) && det_field attrib "hidden (Windows)"
+	vis_name "${FM_LINK[$i]}"
+	[[ -n $VN ]] && det_field target "$VN"
+	home_short "$FP"
+	vis_name "$HSP"
+	det_long path "$VN" 2
+	if ((${#CLIP[@]})); then
+		DL+=("${DI}clipboard: ${#CLIP[@]} to ${CLIP_MODE} — P pastes here${R}")
+	fi
+	cta_mark
+	if ((FM_ISDIR[i])); then
+		dl_cta "$XC" "$what" "open"
+		dl_keys "n|rename" "y|copy" "m|move" "d|delete" "z|archive" "M|sizes"
+	elif is_archive "${FM_NAME[$i]}"; then
+		dl_cta "$XC" "archive" "list"
+		dl_keys "Z|extract" "n|rename" "y|copy" "m|move" "d|delete"
+	else
+		dl_cta "$XC" "$what" "view"
+		dl_keys "e|edit" "n|rename" "y|copy" "m|move" "d|delete" "O|open"
+	fi
 }
 
 det_cache() {
@@ -1538,6 +2098,23 @@ det_empty() {
 		DL+=("")
 		dl_keys "S|min size" "R|search again" "J|other folder"
 		;;
+	5)
+		home_short "${FM_TARGET:-$X_TARGET}"
+		case $FM_STATE in
+		none | listing) DL+=("${DI}listing $HSP…${R}") ;;
+		error) dl_wrap "$RE" "$FM_ERR: $HSP" ;;
+		*)
+			if ((${#FM_NAME[@]})); then
+				DL+=("${DI}only hidden entries — . shows them${R}")
+			else
+				DL+=("${DI}empty folder${R}")
+			fi
+			;;
+		esac
+		DL+=("")
+		((${#CLIP[@]})) && DL+=("${DI}clipboard: ${#CLIP[@]} to ${CLIP_MODE} — P pastes here${R}")
+		dl_keys "i|new" "P|paste" "J|jump" "Bksp|up"
+		;;
 	esac
 }
 
@@ -1554,6 +2131,7 @@ build_details() { # [visible rows]
 	2) det_cache "$GI" ;;
 	3) det_large "$GI" ;;
 	4) det_dupe "$GI" ;;
+	5) det_file "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -1578,6 +2156,17 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	2) PRIM=clean ;;
 	3) PRIM=view ;;
 	4) PRIM="list copies" ;;
+	5)
+		if ((GI < 0)); then
+			PRIM=up
+		elif ((FM_ISDIR[GI])); then
+			PRIM=open
+		elif is_archive "${FM_NAME[$GI]}"; then
+			PRIM=list
+		else
+			PRIM=view
+		fi
+		;;
 	esac
 }
 
@@ -1585,10 +2174,16 @@ prim_label() { # -> PRIM, what Enter does for the selection
 sheet_keys() {
 	case $SHEET in
 	0) KK=("p|all fs" "J|jump" "R|re-measure") ;;
-	1) KK=("d|delete" "Bksp|up" "J|jump" "x|exclude" "O|open" "v|view" "R|re-measure" "X|excluded") ;;
+	1) KK=("d|delete" "Bksp|up" "J|jump" "M|files" "x|exclude" "O|open" "v|view" "B|bookmark" "R|re-measure" "X|excluded") ;;
 	2) KK=("c|clean" "v|view" "R|re-measure") ;;
 	3) KK=("d|delete" "S|min size" "x|exclude" "R|search" "O|open" "v|view") ;;
 	4) KK=("d|keep one" "S|min size" "R|search" "v|view") ;;
+	5)
+		KK=()
+		((${#CLIP[@]})) && KK=("P|paste")
+		KK+=("Bksp|up" "i|new" "n|rename" "d|delete" "y|copy" "m|move" "e|edit" "Space|mark"
+			"S|sort" ".|hidden" "J|jump" "z|archive" "M|sizes" "C|duplicate" "A|mode" "O|open")
+		;;
 	esac
 }
 
@@ -1601,6 +2196,10 @@ sheet_legend() {
 	1)
 		ST_C="  ${GR}●${R}${DI} folder  ${R}${DI}○ file  ${R}${YE}●${R}${DI} partly unreadable${R}"
 		ST_P="  ● folder  ○ file  ● partly unreadable"
+		;;
+	5)
+		ST_C="  ${GR}●${R}${DI} folder  ${R}${DI}○ file  ${R}${YE}●${R}${DI} executable${R}"
+		ST_P="  ● folder  ○ file  ● executable"
 		;;
 	2)
 		ST_C="  ${GR}●${R}${DI} cache  ${R}${YE}●${R}${DI} over 1G  ${R}${DI}○ empty / unknown${R}"
@@ -1646,6 +2245,11 @@ sheet_counts() {
 		kb_human "$t"
 		CNP="${COUNT} groups  ·  ${KBH} wasted"
 		;;
+	5)
+		CNP="${#FM_NAME[@]} items  ·  by ${FM_SORTS[$FM_SORT]}"
+		((FM_HIDDEN)) && CNP+=" + hidden"
+		((${#CLIP[@]})) && CNP+="  ·  ${#CLIP[@]} to ${CLIP_MODE}"
+		;;
 	esac
 }
 
@@ -1654,6 +2258,7 @@ header_right2() { # cols -> H2 / H2P
 	case $SHEET in
 	3) p=${LG_ROOT:-$X_TARGET} ;;
 	4) p=${DP_ROOT:-$X_TARGET} ;;
+	5) p=${FM_DIR:-${FM_TARGET:-$X_TARGET}} ;;
 	esac
 	home_short "$p"
 	p=$HSP
@@ -1675,6 +2280,7 @@ empty_msg() {
 	2) EMSG="no known caches here" ;;
 	3) if [[ $LG_STATE == running ]]; then EMSG="searching for large files…"; else EMSG="no large files — S lowers the bar"; fi ;;
 	4) if [[ $DP_STATE == running ]]; then EMSG="looking for duplicates…"; else EMSG="no duplicates found"; fi ;;
+	5) if [[ $FM_STATE == done ]]; then EMSG="empty folder — i new · Bksp up"; else EMSG="listing the folder…"; fi ;;
 	esac
 }
 
@@ -1684,8 +2290,12 @@ on_return() { # after term_close: open a folder, or rerun what an action changed
 	if [[ -n $NEXT_DIR ]]; then
 		d=$NEXT_DIR
 		NEXT_DIR=""
-		((SHEET == 1)) || set_sheet 1
-		go_dir "$d"
+		if ((SHEET == 5)); then
+			fm_go "$d"
+		else
+			((SHEET == 1)) || set_sheet 1
+			go_dir "$d"
+		fi
 	fi
 	if [[ -n $RET_JOB ]]; then
 		j=$RET_JOB
@@ -1708,9 +2318,25 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 		writable "$2" || pre=${SUDO:+sudo }
 		shift 2
 		;;
+	wcmd) shift ;; # MSYS path conversion off: not part of the command
 	esac
 	if [[ $1 == sh && $2 == -c && $3 == "$RMC" ]]; then
 		SHOWN="${pre}rm -rf -- '$5'/* (everything inside)"
+		return
+	fi
+	if [[ $1 == sh && $2 == -c && $3 == "$ZIPC" ]]; then
+		cmd_label cd "$5"
+		w=$SHOWN
+		shift 5
+		cmd_label zip -qr "$@"
+		SHOWN="${pre}${w} && ${SHOWN}"
+		return
+	fi
+	if [[ $1 == sh && $2 == -c && $3 == *'gzip -dc'* ]]; then
+		cmd_label gzip -dc -- "$5"
+		w=$SHOWN
+		cmd_label x "$6"
+		SHOWN="${pre}${w} > ${SHOWN#x }"
 		return
 	fi
 	SHOWN=$pre
@@ -1736,7 +2362,7 @@ draw_help() {
 	BOX=(
 		""
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}5${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}6${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
 		"${B}/${R}              search this sheet"
 		"${B}r${R} ${DI}/${R} ${B}R${R}          refresh / measure again"
@@ -1748,6 +2374,11 @@ draw_help() {
 		"${A}caches${R}         ${B}c${R} ${DI}/${R} ${B}Enter${R} clean with the tool's own command"
 		"${A}large${R} ${DI}·${R} ${A}dupes${R}  search the EXPLORE folder ${DI}·${R} ${B}S${R} minimum size"
 		"               ${B}d${R} delete ${DI}/${R} keep one copy (checked with cmp)"
+		"${A}files${R}          ${B}Enter${R} open ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}C${R} duplicate"
+		"               ${B}Space${R} mark ${DI}·${R} ${B}a${R} all ${DI}·${R} ${B}y${R} copy ${DI}·${R} ${B}m${R} move ${DI}·${R} ${B}P${R} paste here"
+		"               ${B}d${R} delete ${DI}·${R} ${B}A${R} chmod ${DI}·${R} ${B}z${R} archive ${DI}·${R} ${B}Z${R} extract"
+		"               ${B}S${R} sort ${DI}·${R} ${B}.${R} hidden ${DI}·${R} ${B}O${R} open with app ${DI}·${R} ${B}Y${R} copy path"
+		"${A}folders${R}        ${B}J${R} jump ${DI}(bookmark numbers)${R} ${DI}·${R} ${B}B${R} bookmark ${DI}·${R} ${B}M${R} explore ${DI}↔${R} files"
 		"${A}never${R}          /, ~, mount points, system folders, this toolbox"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -1964,11 +2595,767 @@ remove_path() { # path mode(t|D) : (open terminal) trash or delete -> 0 when it 
 	return 0
 }
 
+# --- FILES: file operations (sheet 06) ---------------------------------------------
+# Every change runs in the open terminal: the command is shown (run_shown), root
+# is used only when the folder is not writable (w_root / as_root), and paths a
+# change removes or moves away pass guard_path first.
+fm_need() { # key : 0 when FILES is showing a listed folder
+	if ((SHEET != 5)); then
+		not_here "$1" "file operations work on FILES (sheet 6)"
+		return 1
+	fi
+	[[ $FM_STATE == done && -n $FM_DIR ]] && return 0
+	toast "$1: the folder is still being read" "$YE"
+	return 1
+}
+
+ok_fname() { # name -> 0 when it can be one file name, else FNW (why not)
+	FNW=""
+	case $1 in
+	"") FNW="the name is empty" ;;
+	. | ..) FNW="$1 is not a name" ;;
+	*/*) FNW="a name cannot hold /" ;;
+	*$'\n'* | *$'\r'*) FNW="a name cannot hold a line break" ;;
+	esac
+	if [[ -z $FNW && $OSK == win ]]; then
+		case $1 in
+		*[\\:\*\?\"\<\>\|]*) FNW='Windows names cannot hold \ : * ? " < > |' ;;
+		*. | *" ") FNW="Windows names cannot end in a dot or a space" ;;
+		esac
+	fi
+	[[ -z $FNW ]]
+}
+
+keep_both() { # dir name -> KBN, a free name next to it: "name (copy).ext", "name (copy 2).ext"
+	local d=$1 n=$2 b e="" i=1
+	[[ $d == / ]] && d=""
+	b=$n
+	if [[ $n == ?*.* && ! -d $d/$n ]]; then
+		b=${n%.*}
+		e=".${n##*.}"
+		if [[ $b == ?*.tar ]]; then
+			e=".tar$e"
+			b=${b%.tar}
+		fi
+	fi
+	KBN="$b (copy)$e"
+	while [[ -e $d/$KBN || -L $d/$KBN ]]; do
+		i=$((i + 1))
+		KBN="$b (copy $i)$e"
+	done
+}
+
+dir_changed() { # folder : its size and listings are stale now
+	memo_drop_up "$1"
+	if [[ $X_DIR == "$1" && $JOB != explore ]]; then # EXPLORE reads it again when shown
+		X_TARGET=$X_DIR
+		X_STATE=none
+	fi
+}
+
+fm_done() { # [name to select] : after a change, read FILES again
+	dir_changed "$FM_DIR"
+	FM_WANT=${1:-}
+	[[ -z $FM_WANT ]] && sel_key && FM_WANT=$SK2
+	FM_TARGET=$FM_DIR
+	MARKS=" "
+	RET_JOB=files
+}
+
+fm_join() { # dir name -> FJ
+	if [[ $1 == / ]]; then FJ="/$2"; else FJ="$1/$2"; fi
+}
+
+do_new() { # i : a new folder or an empty file here
+	local k n p
+	fm_need i || return
+	home_short "$FM_DIR"
+	t_open "New — in $HSP"
+	ask k "  (d)irectory or (f)ile? " d
+	case $k in
+	d | D) k=folder ;;
+	f | F) k=file ;;
+	*)
+		term_close "nothing created"
+		return
+		;;
+	esac
+	ask n "  $k name: "
+	if ! ok_fname "$n"; then
+		printf '\n  %s%s — nothing created.%s\n' "$YE" "$FNW" "$R"
+		term_close "nothing created: $FNW" "$YE"
+		return
+	fi
+	fm_join "$FM_DIR" "$n"
+	p=$FJ
+	if [[ -e $p || -L $p ]]; then
+		printf '\n  %s%s already exists — nothing created.%s\n' "$YE" "$n" "$R"
+		term_close "$n already exists" "$YE"
+		return
+	fi
+	printf '\n'
+	if [[ $k == folder ]]; then
+		run_shown w_root "$FM_DIR" mkdir -- "$p"
+	else
+		run_shown w_root "$FM_DIR" touch -- "$p"
+	fi
+	fm_done "$n"
+	if [[ ! -e $p ]]; then
+		term_close "could not create $n" "$RE"
+		return
+	fi
+	if [[ $k == file ]]; then
+		ask k "  Open it in the editor? [y/N] "
+		[[ $k == [yY]* ]] && edit_file "$p"
+	fi
+	term_close "✔ created $k $n" "$GR"
+}
+
+do_rename() { # n : rename the selected entry
+	local old new p q
+	fm_need n || return
+	sel_gi && ((GI >= 0)) || return
+	old=${FM_NAME[$GI]}
+	fm_path "$GI"
+	p=$FP
+	if ! guard_path "$p"; then
+		toast "refused: $GUARD_WHY" "$RE"
+		return
+	fi
+	t_open "Rename — $old"
+	ask new "  new name " "$old"
+	if [[ $new == "$old" ]]; then
+		term_close "name unchanged"
+		return
+	fi
+	if ! ok_fname "$new"; then
+		printf '\n  %s%s — not renamed.%s\n' "$YE" "$FNW" "$R"
+		term_close "not renamed: $FNW" "$YE"
+		return
+	fi
+	fm_join "$FM_DIR" "$new"
+	q=$FJ
+	# On a case-insensitive disk "a" -> "A" is the same file: that rename is fine.
+	if [[ -e $q || -L $q ]] && ! [[ $q -ef $p ]]; then
+		printf '\n  %s%s already exists — not renamed.%s\n' "$YE" "$new" "$R"
+		term_close "$new already exists" "$YE"
+		return
+	fi
+	printf '\n'
+	run_shown w_root "$FM_DIR" mv -- "$p" "$q"
+	memo_drop_down "$p"
+	if [[ -e $q || -L $q ]] && ((RC == 0)); then
+		fm_done "$new"
+		term_close "✔ renamed to $new" "$GR"
+	else
+		fm_done "$old"
+		term_close "could not rename $old" "$RE"
+	fi
+}
+
+do_edit() { # e : open the selected file in the editor
+	local p a
+	fm_need e || return
+	sel_gi && ((GI >= 0)) || return
+	if ((FM_ISDIR[GI])); then
+		toast "e edits files — Enter opens a folder" "$YE"
+		return
+	fi
+	fm_path "$GI"
+	p=$FP
+	t_open "Edit — ${FM_NAME[$GI]}"
+	if ((FM_BYTES[GI] > 10485760)); then
+		kb_human $((FM_BYTES[GI] / 1024))
+		ask a "  It is $KBH — open it in the editor anyway? [y/N] "
+		if [[ $a != [yY]* ]]; then
+			term_close "not opened"
+			return
+		fi
+	fi
+	edit_file "$p"
+	case $? in
+	0)
+		fm_done "${FM_NAME[$GI]}"
+		term_close "✔ ${FM_NAME[$GI]} saved" "$GR"
+		;;
+	1) term_close "${FM_NAME[$GI]} unchanged" ;;
+	*) term_close "could not open ${FM_NAME[$GI]}" "$RE" ;;
+	esac
+}
+
+do_duplicate() { # C : a copy next to each target ("name (copy).ext")
+	local i n=0 bad=0 last=""
+	fm_need C || return
+	fm_targets || return
+	home_short "$FM_DIR"
+	t_open "Duplicate — ${#FT[@]} item(s) in $HSP"
+	for i in "${FT[@]}"; do
+		fm_path "$i"
+		keep_both "$FM_DIR" "${FM_NAME[$i]}"
+		fm_join "$FM_DIR" "$KBN"
+		if fm_xfer cp "$FP" "$FJ" 0; then
+			n=$((n + 1))
+			last=$KBN
+		else
+			bad=$((bad + 1))
+		fi
+	done
+	fm_done "$last"
+	if ((bad)); then term_close "$n copied, $bad failed" "$RE"; else term_close "✔ $n copied" "$GR"; fi
+}
+
+do_clip() { # copy|move : put the targets on the file clipboard
+	local i mode=$1 bad="" w=y
+	[[ $mode == move ]] && w=m
+	fm_need "$w" || return
+	fm_targets || return
+	CLIP=()
+	for i in "${FT[@]}"; do
+		fm_path "$i"
+		if [[ $mode == move ]] && ! guard_path "$FP"; then
+			bad="${FM_NAME[$i]}: $GUARD_WHY"
+			continue
+		fi
+		CLIP+=("$FP")
+	done
+	if ((${#CLIP[@]} == 0)); then
+		CLIP_MODE=""
+		toast "refused — $bad" "$RE"
+		build_list
+		return
+	fi
+	CLIP_MODE=$mode
+	MARKS=" "
+	build_list
+	w="copied"
+	[[ $mode == move ]] && w="cut"
+	if [[ -n $bad ]]; then
+		toast "${#CLIP[@]} $w, skipped $bad" "$YE"
+	else
+		toast "${#CLIP[@]} item(s) $w — open a folder and press P" "$GR"
+	fi
+}
+
+fm_xfer() { # cp|mv src dst merge(0|1) : copy or move with a progress line -> RC
+	# merge=1: dst is an existing folder and src's contents go into it (a move
+	# then removes src after a complete copy). Without root the command runs in
+	# the background and the size written so far is shown each second; Ctrl-C
+	# stops it, and a new copy that was cut short is removed again. When root
+	# is needed the command runs as is (sudo may ask for a password).
+	local op=$1 src=$2 dst=$3 merge=${4:-0} sd line tot=0 base=0 now pid stop=0 pct
+	local -a cmd
+	sd=${src%/*}
+	[[ -z $sd ]] && sd=/
+	if ((merge)); then cmd=(cp -Rp -- "$src/." "$dst"); elif [[ $op == mv ]]; then cmd=(mv -- "$src" "$dst"); else cmd=(cp -Rp -- "$src" "$dst"); fi
+	if ! writable "$FM_DIR" || { [[ $op == mv ]] && ! writable "$sd"; } || { ((merge)) && ! writable "$dst"; }; then
+		run_shown as_root "${cmd[@]}"
+		if ((RC == 0 && merge)) && [[ $op == mv ]]; then run_shown as_root rm -rf -- "$src"; fi
+		return "$RC"
+	fi
+	cmd_label "${cmd[@]}"
+	printf '  %s$ %s%s\n\n' "$DI" "$SHOWN" "$R"
+	line=$(du -sk -- "$src" 2>/dev/null)
+	tot=${line%%[[:space:]]*}
+	[[ $tot =~ ^[0-9]+$ ]] || tot=0
+	if ((merge)); then
+		line=$(du -sk -- "$dst" 2>/dev/null)
+		base=${line%%[[:space:]]*}
+		[[ $base =~ ^[0-9]+$ ]] || base=0
+	fi
+	"${cmd[@]}" &
+	pid=$!
+	trap 'stop=1; kill "$pid" 2>/dev/null' INT
+	while kill -0 "$pid" 2>/dev/null; do
+		sleep 1
+		kill -0 "$pid" 2>/dev/null || break
+		line=$(du -sk -- "$dst" 2>/dev/null)
+		now=${line%%[[:space:]]*}
+		[[ $now =~ ^[0-9]+$ ]] || now=0
+		now=$((now - base))
+		((now < 0)) && now=0
+		kb_human "$now"
+		line=$KBH
+		kb_human "$tot"
+		pct=0
+		((tot > 0)) && pct=$((now * 100 / tot))
+		((pct > 100)) && pct=100
+		printf '\r  %s%s of %s  (%d%%)  · Ctrl-C stops%s   ' "$DI" "$line" "$KBH" "$pct" "$R"
+	done
+	wait "$pid"
+	RC=$?
+	trap ':' INT
+	printf '\r%60s\r' ''
+	if ((stop)); then
+		RC=130
+		printf '  %s✖ stopped%s\n' "$YE" "$R"
+		if ((!merge)) && [[ -e $src || -L $src ]] && [[ -e $dst || -L $dst ]]; then
+			rm -rf -- "$dst" 2>/dev/null # only the new, unfinished copy (src is still whole)
+			printf '  %sthe unfinished copy was removed%s\n' "$DI" "$R"
+		fi
+		((merge)) && printf '  %sthe folder was partly merged%s\n' "$YE" "$R"
+		return "$RC"
+	fi
+	if ((RC == 0 && merge)) && [[ $op == mv ]]; then
+		run_shown rm -rf -- "$src"
+		return "$RC"
+	fi
+	if ((RC == 0)); then
+		printf '  %s✔ done%s\n' "$GR" "$R"
+	else
+		printf '  %s✖ exited with code %s%s\n' "$RE" "$RC" "$R"
+	fi
+	return "$RC"
+}
+
+do_paste() { # P : copy or move the clipboard into this folder
+	local src name dst all="" a n=0 bad=0 skip=0 last="" rs rd sd merge sdir ddir
+	fm_need P || return
+	if ((${#CLIP[@]} == 0)); then
+		toast "the clipboard is empty — y copies, m moves" "$YE"
+		return
+	fi
+	home_short "$FM_DIR"
+	t_open "Paste — ${#CLIP[@]} item(s) to ${CLIP_MODE} into $HSP"
+	real_dir "$FM_DIR" && rd=$RD || rd=$FM_DIR
+	for src in "${CLIP[@]}"; do
+		name=${src##*/}
+		fm_join "$FM_DIR" "$name"
+		dst=$FJ
+		printf '  %s%s%s\n' "$B" "$name" "$R"
+		if [[ ! -e $src && ! -L $src ]]; then
+			printf '  %sno longer exists — skipped%s\n\n' "$YE" "$R"
+			skip=$((skip + 1))
+			continue
+		fi
+		if [[ -d $src && ! -L $src ]] && real_dir "$src"; then
+			rs=$RD
+			if [[ $rd == "$rs" || $rd == "$rs"/* ]]; then
+				printf '  %sa folder cannot go inside itself — skipped%s\n\n' "$YE" "$R"
+				skip=$((skip + 1))
+				continue
+			fi
+		fi
+		if [[ $CLIP_MODE == move ]] && ! guard_path "$src"; then
+			printf '  %srefused: %s%s\n\n' "$RE" "$GUARD_WHY" "$R"
+			skip=$((skip + 1))
+			continue
+		fi
+		merge=0
+		if [[ -e $dst || -L $dst ]]; then
+			sdir=0 ddir=0
+			[[ -d $src && ! -L $src ]] && sdir=1
+			[[ -d $dst && ! -L $dst ]] && ddir=1
+			if [[ $dst -ef $src ]]; then
+				if [[ $CLIP_MODE == move ]]; then
+					printf '  %salready here — skipped%s\n\n' "$DI" "$R"
+					skip=$((skip + 1))
+					continue
+				fi
+				a=k # a copy onto itself: always a second copy
+			elif ((sdir != ddir)); then
+				printf '  %sa file and a folder share the name — keeping both%s\n' "$YE" "$R"
+				a=k
+			elif [[ -n $all ]]; then
+				a=$all
+			elif ((sdir)); then
+				printf '  %sfolder already here — merge copies its contents in; files with the same name are replaced%s\n' "$DI" "$R"
+				ask a "  (m)erge, (k)eep both, (s)kip — capital = all the rest " k
+			else
+				ask a "  already here: (o)verwrite, (k)eep both, (s)kip — capital = all the rest " k
+			fi
+			case $a in
+			K | O | S | M) all=$a ;;
+			esac
+			case $a in
+			s | S)
+				printf '  %sskipped%s\n\n' "$DI" "$R"
+				skip=$((skip + 1))
+				continue
+				;;
+			o | O | m | M)
+				# "replace what has the same name": a folder is merged, a file replaced
+				if ! guard_path "$dst"; then
+					printf '  %srefused: %s%s\n\n' "$RE" "$GUARD_WHY" "$R"
+					skip=$((skip + 1))
+					continue
+				fi
+				if ((sdir)); then
+					merge=1
+				else
+					run_shown w_root "$FM_DIR" rm -f -- "$dst" || {
+						bad=$((bad + 1))
+						continue
+					}
+				fi
+				;;
+			*)
+				keep_both "$FM_DIR" "$name"
+				fm_join "$FM_DIR" "$KBN"
+				dst=$FJ
+				;;
+			esac
+		fi
+		if [[ $CLIP_MODE == move ]]; then
+			sd=${src%/*}
+			[[ -z $sd ]] && sd=/
+			fm_xfer mv "$src" "$dst" "$merge"
+			memo_drop_down "$src"
+			dir_changed "$sd"
+		else
+			fm_xfer cp "$src" "$dst" "$merge"
+		fi
+		if ((RC == 0)); then
+			n=$((n + 1))
+			last=${dst##*/}
+		else
+			bad=$((bad + 1))
+		fi
+		printf '\n'
+	done
+	[[ $CLIP_MODE == move ]] && CLIP=() CLIP_MODE=""
+	fm_done "$last"
+	if ((bad)); then
+		term_close "$n pasted, $bad failed, $skip skipped" "$RE"
+	elif ((skip)); then
+		term_close "$n pasted, $skip skipped" "$YE"
+	else
+		term_close "✔ $n pasted" "$GR"
+	fi
+}
+
+fm_delete() { # d on FILES : the marks or the selection (trash first)
+	local i p big=0 kb=0 n=0 bad=0 refused=0
+	local -a ok=()
+	fm_need d || return
+	fm_targets || return
+	if ((${#FT[@]} == 1)); then
+		i=${FT[0]}
+		fm_path "$i"
+		guard_path "$FP" || {
+			toast "refused: $GUARD_WHY" "$RE"
+			return
+		}
+	fi
+	home_short "$FM_DIR"
+	t_open "Delete — ${#FT[@]} item(s) in $HSP"
+	for i in "${FT[@]}"; do
+		fm_path "$i"
+		p=$FP
+		if ! guard_path "$p"; then
+			printf '  %s✖ %s — %s%s\n' "$RE" "${FM_NAME[$i]}" "$GUARD_WHY" "$R"
+			refused=$((refused + 1))
+			continue
+		fi
+		ok+=("$p")
+		if ((FM_ISDIR[i])) && [[ ${FM_TYPE[$i]} != l ]]; then
+			big=1 # a folder is not measured here
+			printf '  %s/\n' "${FM_NAME[$i]}"
+		else
+			kb=$((kb + (FM_BYTES[i] + 1023) / 1024))
+			kb_human $(((FM_BYTES[i] + 1023) / 1024))
+			printf '  %s  %s(%s)%s\n' "${FM_NAME[$i]}" "$DI" "$KBH" "$R"
+		fi
+	done
+	((kb >= 1048576)) && big=1
+	printf '\n'
+	if ((${#ok[@]} == 0)); then
+		term_close "refused: nothing here may be deleted" "$RE"
+		return
+	fi
+	if ! choose_removal "${ok[0]}" "$big"; then
+		printf '\n  cancelled — nothing removed.\n'
+		term_close "delete cancelled"
+		return
+	fi
+	printf '\n'
+	for p in "${ok[@]}"; do
+		if remove_path "$p" "$CH"; then
+			n=$((n + 1))
+			memo_drop_down "$p"
+			CLIP_drop "$p"
+		else
+			bad=$((bad + 1))
+		fi
+	done
+	fm_done ""
+	FM_WANT=""
+	if ((bad)); then
+		term_close "$n removed, $bad failed" "$RE"
+	elif [[ $CH == t ]]; then
+		term_close "✔ $n moved to $TN" "$GR"
+	else
+		term_close "✔ $n deleted" "$GR"
+	fi
+}
+
+CLIP_drop() { # path : forget it on the clipboard (it is gone)
+	local c
+	local -a keep=()
+	for c in ${CLIP[@]+"${CLIP[@]}"}; do [[ $c == "$1" ]] || keep+=("$c"); done
+	CLIP=(${keep[@]+"${keep[@]}"})
+	((${#CLIP[@]})) || CLIP_MODE=""
+}
+
+ok_mode() { # chmod mode -> 0 when it is octal or symbolic
+	[[ $1 =~ ^[0-7]{3,4}$ ]] && return 0
+	[[ $1 =~ ^[ugoa]*[-+=][rwxXst]*(,[ugoa]*[-+=][rwxXst]*)*$ ]]
+}
+
+do_mode() { # A : permissions (chmod) of the targets
+	local i m r="" dirs=0 n=0 bad=0 a
+	fm_need A || return
+	if [[ $OSK == win ]]; then
+		toast "Windows keeps permissions in ACLs — chmod does not change them here" "$YE"
+		return
+	fi
+	fm_targets || return
+	t_open "Permissions — ${#FT[@]} item(s)"
+	for i in "${FT[@]}"; do
+		printf '  %s  %s\n' "${FM_MODE[$i]}" "${FM_NAME[$i]}"
+		((FM_ISDIR[i])) && [[ ${FM_TYPE[$i]} != l ]] && dirs=1
+	done
+	printf '\n  %sOctal (644, 755) or symbolic (u+x, go-w, a=r).%s\n\n' "$DI" "$R"
+	ask m "  new mode: "
+	if ! ok_mode "$m"; then
+		printf '\n  %s"%s" is not a mode — unchanged.%s\n' "$YE" "$m" "$R"
+		term_close "permissions unchanged" "$YE"
+		return
+	fi
+	if ((dirs)); then
+		ask a "  Change everything inside the folders too (-R)? [y/N] "
+		[[ $a == [yY]* ]] && r=-R
+	fi
+	printf '\n'
+	for i in "${FT[@]}"; do
+		fm_path "$i"
+		if [[ -n $r ]] && ! guard_path "$FP"; then
+			printf '  %s✖ %s — %s%s\n' "$RE" "${FM_NAME[$i]}" "$GUARD_WHY" "$R"
+			bad=$((bad + 1))
+			continue
+		fi
+		if [[ -O $FP ]]; then
+			run_shown chmod $r "$m" -- "$FP"
+		else
+			run_shown as_root chmod $r "$m" -- "$FP"
+		fi
+		if ((RC == 0)); then n=$((n + 1)); else bad=$((bad + 1)); fi
+	done
+	fm_done ""
+	if ((bad)); then term_close "$n changed, $bad failed or refused" "$RE"; else term_close "✔ mode $m on $n item(s)" "$GR"; fi
+}
+
+ZIPC='cd "$1" && shift && exec zip -qr "$@"'
+
+bt_find() { # -> BT, a bsdtar that reads and writes .zip ("" when none); BTW=1: a Windows program
+	local t
+	BT="" BTW=0
+	if command -v bsdtar >/dev/null 2>&1; then
+		BT=bsdtar
+	elif [[ $OSK == win ]]; then # Windows 10 and later ship bsdtar as System32/tar.exe
+		t=${SYSTEMROOT:-}
+		if [[ -n $t ]]; then
+			upath "$t"
+			t=$UP
+		else
+			t=/c/Windows
+		fi
+		[[ -f $t/System32/tar.exe ]] && BT=$t/System32/tar.exe BTW=1
+	else
+		t=$(tar --version 2>/dev/null) # macOS and the BSDs: tar is bsdtar
+		[[ $t == *bsdtar* ]] && BT=tar
+	fi
+	[[ -n $BT ]]
+}
+
+bt_run() { # args… : run bsdtar (BT, after bt_find); for the Windows tar.exe, absolute paths become Windows paths
+	local a
+	local -a v=()
+	if ((BTW)); then
+		for a in "$@"; do
+			if [[ $a == /* ]]; then
+				winpath "$a"
+				v+=("$WP")
+			else
+				v+=("$a")
+			fi
+		done
+		run_shown wcmd "$BT" ${v[@]+"${v[@]}"}
+	else
+		run_shown w_root "$FM_DIR" "$BT" "$@"
+	fi
+}
+
+do_archive() { # z : pack the targets into one archive here
+	local i n def out p kind
+	local -a names=()
+	fm_need z || return
+	fm_targets || return
+	for i in "${FT[@]}"; do names+=("./${FM_NAME[$i]}"); done
+	if ((${#FT[@]} == 1)); then
+		def="${FM_NAME[${FT[0]}]}.tar.gz"
+	else
+		def="${FM_DIR##*/}.tar.gz"
+		[[ $def == .tar.gz ]] && def="archive.tar.gz"
+	fi
+	t_open "Archive — ${#FT[@]} item(s)"
+	printf '  %sThe ending picks the format: .tar.gz / .tgz, .tar, .zip (zip or bsdtar).%s\n\n' "$DI" "$R"
+	ask n "  archive name " "$def"
+	if ! ok_fname "$n"; then
+		printf '\n  %s%s — nothing packed.%s\n' "$YE" "$FNW" "$R"
+		term_close "nothing packed: $FNW" "$YE"
+		return
+	fi
+	case $n in
+	*.tar.gz | *.tgz) kind=tgz ;;
+	*.tar) kind=tar ;;
+	*.zip) kind=zip ;;
+	*)
+		printf '\n  %sEnd the name in .tar.gz, .tgz, .tar or .zip — nothing packed.%s\n' "$YE" "$R"
+		term_close "nothing packed: unknown ending" "$YE"
+		return
+		;;
+	esac
+	fm_join "$FM_DIR" "$n"
+	out=$FJ
+	if [[ -e $out || -L $out ]]; then
+		printf '\n  %s%s already exists — nothing packed.%s\n' "$YE" "$n" "$R"
+		term_close "$n already exists" "$YE"
+		return
+	fi
+	printf '\n'
+	case $kind in
+	tgz) run_shown w_root "$FM_DIR" tar -czf "$out" -C "$FM_DIR" "${names[@]}" ;;
+	tar) run_shown w_root "$FM_DIR" tar -cf "$out" -C "$FM_DIR" "${names[@]}" ;;
+	zip)
+		if ! command -v zip >/dev/null 2>&1; then
+			if bt_find; then
+				bt_run -a -cf "$out" -C "$FM_DIR" "${names[@]}"
+			else
+				printf '  %sNeither zip nor bsdtar is installed — use .tar.gz instead.%s\n' "$YE" "$R"
+				term_close "no zip tool" "$YE"
+				return
+			fi
+		elif ! writable "$FM_DIR"; then
+			printf '  %sThis folder is not writable — a zip is made only where you can write.%s\n' "$YE" "$R"
+			term_close "not writable" "$YE"
+			return
+		else
+			run_shown sh -c "$ZIPC" sh "$FM_DIR" "$out" "${names[@]}"
+		fi
+		;;
+	esac
+	p=$RC
+	if ((p)); then
+		[[ -f $out ]] && rm -f -- "$out" 2>/dev/null # no half archive left behind
+		fm_done ""
+		term_close "could not pack $n" "$RE"
+		return
+	fi
+	fm_done "$n"
+	term_close "✔ packed ${#FT[@]} item(s) into $n" "$GR"
+}
+
+do_extract() { # Z : unpack the selected archive into a new folder (or file, for .gz)
+	local p n base dest a
+	fm_need Z || return
+	sel_gi && ((GI >= 0)) || return
+	fm_path "$GI"
+	p=$FP
+	n=${FM_NAME[$GI]}
+	if ! is_archive "$n" || ((FM_ISDIR[GI])); then
+		toast "Z extracts .tar.gz, .tgz, .tar, .zip and .gz files" "$YE"
+		return
+	fi
+	case $AK in
+	tgz) base=${n%.*}; [[ $base == *.tar || $base == *.TAR ]] && base=${base%.*} ;;
+	*) base=${n%.*} ;;
+	esac
+	[[ -n $base ]] || base="$n.out"
+	fm_join "$FM_DIR" "$base"
+	if [[ -e $FJ || -L $FJ ]]; then
+		keep_both "$FM_DIR" "$base"
+		base=$KBN
+	fi
+	t_open "Extract — $n"
+	if [[ $AK == gz ]]; then
+		ask dest "  unpack into the file " "$base"
+	else
+		ask dest "  unpack into the new folder " "$base"
+	fi
+	if ! ok_fname "$dest"; then
+		printf '\n  %s%s — nothing unpacked.%s\n' "$YE" "$FNW" "$R"
+		term_close "nothing unpacked: $FNW" "$YE"
+		return
+	fi
+	fm_join "$FM_DIR" "$dest"
+	dest=$FJ
+	if [[ -e $dest || -L $dest ]]; then
+		printf '\n  %s%s already exists — nothing unpacked.%s\n' "$YE" "${dest##*/}" "$R"
+		term_close "${dest##*/} already exists" "$YE"
+		return
+	fi
+	if [[ $AK == zip ]] && ! command -v unzip >/dev/null 2>&1 && ! bt_find; then
+		printf '\n  %sNeither unzip nor bsdtar is installed.%s\n' "$YE" "$R"
+		term_close "no unzip tool" "$YE"
+		return
+	fi
+	printf '\n'
+	if [[ $AK == gz ]]; then
+		if writable "$FM_DIR"; then
+			run_shown sh -c 'gzip -dc -- "$1" > "$2"' sh "$p" "$dest"
+		else
+			run_shown as_root sh -c 'gzip -dc -- "$1" > "$2"' sh "$p" "$dest"
+		fi
+	else
+		run_shown w_root "$FM_DIR" mkdir -- "$dest" && case $AK in
+		tgz) run_shown w_root "$FM_DIR" tar -xzf "$p" -C "$dest" ;;
+		tar) run_shown w_root "$FM_DIR" tar -xf "$p" -C "$dest" ;;
+		zip)
+			if command -v unzip >/dev/null 2>&1; then
+				run_shown w_root "$FM_DIR" unzip -q "$p" -d "$dest"
+			else
+				bt_find && bt_run -xf "$p" -C "$dest"
+			fi
+			;;
+		esac
+	fi
+	a=$RC
+	fm_done "${dest##*/}"
+	if ((a)); then
+		term_close "unpacking ${n} failed (exit $a)" "$RE"
+	else
+		term_close "✔ unpacked into ${dest##*/}" "$GR"
+	fi
+}
+
+do_copy_path() { # Y : the selected entry's path on the clipboard
+	local p
+	if ((SHEET == 5)); then
+		sel_gi && ((GI >= 0)) || return
+		fm_path "$GI"
+		p=$FP
+	else
+		sel_folder
+		p=$SFD
+	fi
+	if ! declare -F ut_clip >/dev/null; then
+		toast "copying needs lib/util.sh from the toolbox" "$YE"
+		return
+	fi
+	if ut_clip "$p"; then
+		home_short "$p"
+		toast "copied $HSP ($UT_CLIPW)" "$GR"
+	else
+		toast "no clipboard tool found" "$YE"
+	fi
+}
+
 # --- Actions ----------------------------------------------------------------------
 t_open() { # title : leave the TUI (term_open stops the job: queue it to run again)
 	case $JOB in
 	scan) q_add scan front ;;
 	explore) q_add explore front ;;
+	files) q_add files front ;;
 	large) LG_STATE=none ;;
 	dupes) DP_STATE=none ;;
 	esac
@@ -1993,6 +3380,169 @@ go_up() {
 	x_parent
 	X_WANT=${X_DIR##*/}
 	go_dir "$XPA"
+}
+
+fm_go() { # folder : list it on FILES
+	local d=$1
+	[[ $d != / ]] && d=${d%/}
+	FM_TARGET=$d
+	SEL=0
+	OFF=0
+	MARKS=" "
+	want_job files
+	build_list
+}
+
+fm_up() {
+	fm_has_up || {
+		toast "top of this drive — J jumps anywhere" "$YE"
+		return
+	}
+	fm_parent
+	FM_WANT=${FM_DIR##*/}
+	fm_go "$FPA"
+}
+
+fm_reload() { # [name] : read the files folder again, keeping (or moving) the selection
+	local k=${1:-}
+	if [[ -z $k ]]; then
+		sel_key
+		k=$SK2
+	fi
+	FM_WANT=$k
+	FM_TARGET=$FM_DIR
+	want_job files
+}
+
+cur_dir() { # -> CD_, the folder the visible sheet is in (EXPLORE or FILES)
+	if ((SHEET == 5)); then CD_=${FM_DIR:-${FM_TARGET:-$X_TARGET}}; else CD_=${X_DIR:-$X_TARGET}; fi
+}
+
+load_bookmarks() {
+	local l
+	BOOK=()
+	[[ -r $BOOK_FILE ]] || return 0
+	while IFS= read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		[[ -z $l || $l == \#* ]] && continue
+		BOOK+=("$l")
+	done <"$BOOK_FILE"
+}
+
+save_bookmarks() {
+	local b
+	{
+		printf '# Folders bookmarked in the disk tool (B adds / removes, J lists them).\n'
+		for b in ${BOOK[@]+"${BOOK[@]}"}; do printf '%s\n' "$b"; done
+	} >"$BOOK_FILE"
+}
+
+do_bookmark() { # B : bookmark the current folder, or forget it
+	local b found=0
+	local -a keep=()
+	((SHEET == 1 || SHEET == 5)) || {
+		not_here B "bookmarks are for EXPLORE and FILES folders"
+		return
+	}
+	cur_dir
+	[[ -n $CD_ ]] || return
+	for b in ${BOOK[@]+"${BOOK[@]}"}; do
+		if [[ $b == "$CD_" ]]; then found=1; else keep+=("$b"); fi
+	done
+	if ((found)); then BOOK=(${keep[@]+"${keep[@]}"}); else BOOK+=("$CD_"); fi
+	if ! save_bookmarks 2>/dev/null; then
+		load_bookmarks
+		toast "cannot write $BOOK_FILE" "$RE"
+		return
+	fi
+	home_short "$CD_"
+	if ((found)); then toast "bookmark removed: $HSP" "$GR"; else toast "bookmarked $HSP — J lists bookmarks" "$GR"; fi
+}
+
+do_other_sheet() { # M : the same folder on the other sheet (FILES <-> EXPLORE)
+	case $SHEET in
+	5)
+		[[ -n $FM_DIR ]] || return
+		X_WANT=""
+		sel_gi && ((GI >= 0)) && X_WANT=${FM_NAME[$GI]}
+		set_sheet 1
+		go_dir "$FM_DIR"
+		;;
+	1)
+		FM_WANT=""
+		sel_gi && ((GI >= 0)) && FM_WANT=${X_NAME[$GI]}
+		set_sheet 5
+		fm_go "${X_DIR:-$X_TARGET}"
+		;;
+	*) not_here M "M switches a folder between EXPLORE (sizes) and FILES" ;;
+	esac
+}
+
+do_sort() { # S on FILES : name -> size -> modified -> type
+	FM_SORT=$(((FM_SORT + 1) % 4))
+	fm_reload
+	toast "sorted by ${FM_SORTS[$FM_SORT]} (folders first)"
+}
+
+do_hidden() { # . on FILES
+	((SHEET == 5)) || {
+		not_here . "hidden entries are a FILES option"
+		return
+	}
+	FM_HIDDEN=$((!FM_HIDDEN))
+	build_list
+	if ((FM_HIDDEN)); then toast "showing hidden entries"; else toast "hidden entries hidden"; fi
+}
+
+toggle_mark() { # Space : mark / unmark the selection, then move down
+	((SHEET == 5)) || {
+		not_here Space "marking works on FILES"
+		return
+	}
+	sel_gi && ((GI >= 0)) || return
+	item_key 5 "$GI"
+	if [[ $MARKS == *" $IK "* ]]; then MARKS=${MARKS/" $IK "/ }; else MARKS+="$IK "; fi
+	move_sel 1
+	build_list
+}
+
+mark_all() { # a : mark every shown entry, or none when all are marked
+	local k all=1
+	((SHEET == 5)) || {
+		not_here a "marking works on FILES"
+		return
+	}
+	for ((k = 0; k < COUNT; k++)); do
+		item_key 5 "${F_IDX[$k]}"
+		[[ -z $IK || $MARKS == *" $IK "* ]] || {
+			all=0
+			break
+		}
+	done
+	if ((all)); then
+		MARKS=" "
+	else
+		for ((k = 0; k < COUNT; k++)); do
+			item_key 5 "${F_IDX[$k]}"
+			[[ -z $IK || $MARKS == *" $IK "* ]] || MARKS+="$IK "
+		done
+	fi
+	build_list
+}
+
+fm_targets() { # -> FT (indices): the marked entries, else the selection; 1 when none
+	local i
+	FT=()
+	if [[ $MARKS != " " ]]; then
+		for ((i = 0; i < ${#FM_NAME[@]}; i++)); do
+			item_key 5 "$i"
+			[[ $MARKS == *" $IK "* ]] && FT+=("$i")
+		done
+	fi
+	if ((${#FT[@]} == 0)); then
+		sel_gi && ((GI >= 0)) && FT=("$GI")
+	fi
+	((${#FT[@]} > 0))
 }
 
 view_file() { # file : what it is, then its start (control characters made visible)
@@ -2058,8 +3608,45 @@ do_view() { # v (and Enter on files, large files and duplicate groups)
 		t_open "Duplicates — ${D_N[$GI]} copies"
 		page dupe_info "$GI"
 		;;
+	5)
+		((GI < 0)) && return
+		fm_path "$GI"
+		t_open "View — ${FM_NAME[$GI]}"
+		if [[ -d $FP ]]; then
+			page ls -la -- "$FP"
+		elif is_archive "$FP"; then
+			page archive_list "$FP"
+		else
+			page view_file "$FP"
+		fi
+		;;
 	esac
 	term_close
+}
+
+archive_list() { # file : what is inside an archive
+	is_archive "$1" || return 1
+	ls -l -- "$1"
+	printf '\n'
+	case $AK in
+	tgz) tar -tvzf "$1" 2>&1 ;;
+	tar) tar -tvf "$1" 2>&1 ;;
+	zip)
+		if command -v unzip >/dev/null 2>&1; then
+			unzip -l "$1" 2>&1
+		elif bt_find; then
+			if ((BTW)); then
+				winpath "$1"
+				wcmd "$BT" -tvf "$WP" 2>&1
+			else
+				"$BT" -tvf "$1" 2>&1
+			fi
+		else
+			printf '(neither unzip nor bsdtar is installed)\n'
+		fi
+		;;
+	gz) gzip -l "$1" 2>&1 ;;
+	esac
 }
 
 sel_folder() { # -> SFD, the folder that belongs to the selection
@@ -2077,15 +3664,26 @@ sel_folder() { # -> SFD, the folder that belongs to the selection
 		SFD=${D_PATHS[$GI]%%"$US"*}
 		SFD=${SFD%/*}
 		;;
+	5)
+		SFD=$FM_DIR
+		if ((GI >= 0)); then
+			fm_path "$GI"
+			[[ -d $FP ]] && SFD=$FP
+		fi
+		;;
 	esac
 	[[ -z $SFD || $SFD == @* ]] && SFD=$X_DIR
 	return 0
 }
 
-do_open_fm() { # O : show the folder in the system file manager
+do_open_fm() { # O : show the folder in the system file manager (FILES: open a file too)
 	local w
 	sel_folder
-	[[ -d $SFD ]] || {
+	if ((SHEET == 5)) && sel_gi && ((GI >= 0)); then
+		fm_path "$GI"
+		[[ -f $FP ]] && SFD=$FP
+	fi
+	[[ -d $SFD || -f $SFD ]] || {
 		toast "no folder to open" "$YE"
 		return
 	}
@@ -2105,22 +3703,35 @@ do_open_fm() { # O : show the folder in the system file manager
 		fi
 		;;
 	esac
-	toast "opened $HSP in the file manager" "$GR"
+	if [[ -f $SFD ]]; then toast "opened $HSP with its app" "$GR"; else toast "opened $HSP in the file manager" "$GR"; fi
 }
 
-do_jump() { # J : list any folder
-	local p
-	home_short "$X_TARGET"
+do_jump() { # J : list any folder (a bookmark by its number)
+	local p base i
+	cur_dir
+	base=$CD_
 	t_open "Jump to a folder"
-	printf '  %s~, a full path, or a path relative to %s. Windows paths work too.%s\n\n' "$DI" "$HSP" "$R"
+	if ((${#BOOK[@]})); then
+		printf '  %sBookmarks%s %s(B adds or removes the folder you are in)%s\n' "$B" "$R" "$DI" "$R"
+		for ((i = 0; i < ${#BOOK[@]}; i++)); do
+			home_short "${BOOK[$i]}"
+			printf '  %s%3d%s  %s\n' "$A" $((i + 1)) "$R" "$HSP"
+		done
+		printf '\n'
+	fi
+	home_short "$base"
+	printf '  %sA bookmark number, ~, a full path, or a path relative to %s. Windows paths work too.%s\n\n' "$DI" "$HSP" "$R"
 	ask p "  folder " "$HSP"
+	if [[ $p =~ ^[0-9]+$ ]] && ((p >= 1 && p <= ${#BOOK[@]})); then
+		p=${BOOK[$((p - 1))]}
+	fi
 	p=${p#[\"\']}
 	p=${p%[\"\']}
 	[[ $p == "~" ]] && p=$HOME
 	[[ $p == "~/"* ]] && p="$HOME/${p#\~/}"
 	upath "$p"
 	p=$UP
-	[[ $p == /* ]] || p="${X_TARGET%/}/$p"
+	[[ $p == /* ]] || p="${base%/}/$p"
 	if [[ -d $p ]] && p=$(cd -- "$p" 2>/dev/null && pwd); then
 		NEXT_DIR=$p
 		home_short "$p"
@@ -2153,8 +3764,12 @@ do_delete() { # d on EXPLORE and LARGE (DUPES: keep one copy)
 		do_keep_one
 		return
 		;;
+	5)
+		fm_delete
+		return
+		;;
 	*)
-		not_here d "delete works on EXPLORE and LARGE (DUPES: keep one copy)"
+		not_here d "delete works on EXPLORE, LARGE and FILES (DUPES: keep one copy)"
 		return
 		;;
 	esac
@@ -2520,6 +4135,7 @@ do_size() { # S : the minimum size on LARGE / DUPES
 
 do_remeasure() { # R : measure the visible sheet again (memoised sizes dropped)
 	case $SHEET in
+	5) fm_reload ;;
 	0 | 2) want_job scan ;;
 	1)
 		memo_drop_down "$X_DIR"
@@ -2550,6 +4166,7 @@ do_refresh() { # r : volumes and caches again; the open folder from memory
 		X_TARGET=$X_DIR
 		want_job explore
 	fi
+	((SHEET == 5)) && [[ -n $FM_DIR ]] && fm_reload
 	build_list
 }
 
@@ -2572,6 +4189,14 @@ activate() { # Enter / o / second click
 		x_path "$GI"
 		if [[ -d $XP ]]; then go_dir "$XP"; else do_view; fi
 		;;
+	5)
+		if ((GI < 0)); then
+			fm_up
+			return
+		fi
+		fm_path "$GI"
+		if ((FM_ISDIR[GI])); then fm_go "$FP"; else do_view; fi
+		;;
 	2) do_clean ;;
 	*) do_view ;;
 	esac
@@ -2586,8 +4211,28 @@ handle_ev() {
 	esac
 	case "$EV" in
 	BACKSPACE)
-		if ((SHEET == 1)); then go_up; else not_here Bksp "up one folder works on EXPLORE"; fi
+		case $SHEET in
+		1) go_up ;;
+		5) fm_up ;;
+		*) not_here Bksp "up one folder works on EXPLORE and FILES" ;;
+		esac
 		;;
+	"KEY: ") toggle_mark ;;
+	KEY:a) mark_all ;;
+	KEY:.) do_hidden ;;
+	KEY:B) do_bookmark ;;
+	KEY:M) do_other_sheet ;;
+	KEY:i) do_new ;;
+	KEY:n) do_rename ;;
+	KEY:e) do_edit ;;
+	KEY:C) do_duplicate ;;
+	KEY:y) do_clip copy ;;
+	KEY:m) do_clip move ;;
+	KEY:P) do_paste ;;
+	KEY:A) do_mode ;;
+	KEY:z) do_archive ;;
+	KEY:Z) do_extract ;;
+	KEY:Y) do_copy_path ;;
 	KEY:d) do_delete ;;
 	KEY:c) do_clean ;;
 	KEY:v) do_view ;;
@@ -2599,7 +4244,7 @@ handle_ev() {
 		;;
 	KEY:J) do_jump ;;
 	KEY:O) do_open_fm ;;
-	KEY:S) do_size ;;
+	KEY:S) if ((SHEET == 5)); then do_sort; else do_size; fi ;;
 	KEY:R) do_remeasure ;;
 	KEY:r) do_refresh ;;
 	KEY:p)
@@ -2694,6 +4339,7 @@ main() {
 	detect_os
 	pick_sudo
 	load_excludes
+	load_bookmarks
 	load_catalog
 
 	init_term

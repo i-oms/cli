@@ -34,7 +34,7 @@ keypress away, all in one shared terminal UI.
 | 📦 **Tools stay portable** | Each tool is a self-contained folder. Copy it out and it still runs on its own; there is no central registry. |
 | 🪶 **Zero dependencies** | Pure Bash 3.2+. No build step, no runtime, no package manager. |
 | 🖥️ **Truly cross-platform** | Stock macOS `/bin/bash`, Linux bash 4/5 and Windows Git Bash are all first-class. |
-| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for Let's Encrypt certificates through certbot or acme.sh, wildcards included (GoDaddy and other DNS API keys, or manual TXT records), `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, and `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards. |
+| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for Let's Encrypt certificates through certbot or acme.sh, wildcards included (GoDaddy and other DNS API keys, or manual TXT records), `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, plus a file manager (copy, move, rename, archive, permissions), `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, and `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards. |
 
 ## 🚀 Quick start
 
@@ -122,7 +122,7 @@ curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash 
 - `systemctl`, `rc-service`, `launchctl` or `sc.exe` (and `sudo` for system services): for the `services` tool.
 - `ss`, `netstat` or `lsof` (Windows: the built-in `netstat` and `tasklist`; `sudo` to see other users' sockets): for the `ports` tool.
 - `awk` (every system has one; `sudo` on Linux and macOS, an elevated Git Bash on Windows, to write the system file): for the `hosts` tool.
-- `df`, `du`, `find`, `ls`, `cksum` and `cmp` (every system has them; `gio`, `trash-put`, `trash` or PowerShell for the trash): for the `disk` tool.
+- `df`, `du`, `find`, `ls`, `cksum`, `cmp` and `tar` (every system has them; `gio`, `trash-put`, `trash` or PowerShell for the trash; `zip` / `unzip` or bsdtar — Windows' own `tar.exe`, macOS `tar` — for `.zip` archives): for the `disk` tool.
 - `crontab` (cronie, cron or busybox crond), `systemctl` for timers, or Windows `schtasks` (built in): for the `cron` tool.
 - `ufw`, `firewall-cmd`, `nft` or `iptables` (`sudo` to read and change the rules; macOS and Windows: built in, an elevated Git Bash for Windows changes): for the `firewall` tool.
 - `useradd`/`usermod` (shadow) or BusyBox `adduser`, `sudo` and `visudo` (Linux); `dscl`/`sysadminctl` (macOS); `net.exe` (Windows): for the `users` tool. Changes need root (sudo) or an elevated Git Bash.
@@ -578,7 +578,7 @@ toolbox disk --help         # usage and key map
 ```
 
 It also runs on its own: `tools/disk/run.sh` (`--list` works even from a copy
-of the folder alone). Five sheets: **volumes** (size, used, free, a usage
+of the folder alone). Six sheets: **volumes** (size, used, free, a usage
 meter, filesystem type, mount options and, on Linux, inode use), **explore**
 (the folder you are in, biggest first; folders are measured in the
 background a few at a time and fill in as they finish, and a folder you
@@ -588,7 +588,8 @@ Playwright, Hugging Face, VS Code, Chrome, Edge, Firefox, Homebrew, Xcode,
 Android, apt, dnf, apk, pacman, the systemd journal, Docker's build cache,
 the trash and old temp files, whichever exist here), **large** (the biggest
 files over a size you choose) and **dupes** (identical files: same size,
-then the same checksum; hard links are not counted as waste).
+then the same checksum; hard links are not counted as waste) and **files**, a
+file manager (below).
 
 | Key | Action |
 | --- | --- |
@@ -600,12 +601,34 @@ then the same checksum; hard links are not counted as waste).
 | <kbd>S</kbd> · <kbd>R</kbd> | minimum size for LARGE / DUPES · measure or search again |
 | <kbd>O</kbd> · <kbd>v</kbd> | open the folder in Explorer / Finder / your file manager · view a file (its start, with control characters shown) or a folder listing |
 | <kbd>p</kbd> | show system filesystems too (tmpfs, snaps, macOS system volumes) |
+| <kbd>B</kbd> · <kbd>M</kbd> | bookmark the folder you are in (`J` then lists bookmarks by number; saved in `bookmarks.conf`) · the same folder on the other sheet (EXPLORE sizes ↔ FILES) |
+
+**FILES** lists a folder at once (one `ls`, nothing is measured): folders
+first, then files, sorted by name, size, date or type (`S`), hidden entries
+(dot names, and on Windows the hidden attribute) on `.`. Owners show by
+name; names with odd characters are listed, control characters drawn as
+`?`. `Space` marks entries (`a` all, `Esc` none); the actions below take
+the marks, or the selected entry when nothing is marked.
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>Backspace</kbd> | open a folder, view a file, list an archive · up one folder |
+| <kbd>i</kbd> · <kbd>n</kbd> · <kbd>e</kbd> | new folder or empty file · rename · edit in `$VISUAL` / `$EDITOR` (`sudo -e` when the file is not yours) |
+| <kbd>y</kbd> · <kbd>m</kbd> · <kbd>P</kbd> | copy · cut · paste here; a name that is already there asks: overwrite a file, merge a folder into the one there, keep both (`name (copy).ext`) or skip, a capital answer for all the rest; a folder is never pasted into itself. Copies and moves show their progress; Ctrl-C stops one |
+| <kbd>C</kbd> | duplicate next to the original (`name (copy).ext`, `name (copy 2).ext`, …) |
+| <kbd>d</kbd> | delete: trash first, or permanently (a folder needs `yes` typed); each entry passes the same safety rules as EXPLORE |
+| <kbd>z</kbd> · <kbd>Z</kbd> | pack into a `.tar.gz`, `.tgz`, `.tar` or `.zip` · unpack an archive (or a `.gz`) into a new folder next to it |
+| <kbd>A</kbd> | permissions (`chmod`: `644`, `u+x`, …; optionally inside folders too); not on Windows, where ACLs apply |
+| <kbd>O</kbd> · <kbd>Y</kbd> | open with its app (a folder: the file manager) · copy the path to the clipboard |
+
+Every change runs on the plain terminal with the command shown, and uses
+`sudo` only when the folder is not writable.
 
 LARGE and DUPES search the folder that is open on EXPLORE (the header says
 which). **Safety.** `d` never removes `/`, a drive or mount point, your home
 folder or anything above it, your main folders (Documents, Downloads, …),
 `~/.ssh`, system folders (`/usr`, `/etc`, `C:\Windows`, `Program Files`, …)
-or this toolbox. A cache is only emptied when it is at least two levels
+or this toolbox — FILES' move, rename and delete follow the same rules. A cache is only emptied when it is at least two levels
 inside your home folder (never `~/.cache` itself) or a system cache under
 `/var/cache`. Before a duplicate is removed it is compared byte by byte with
 the copy you keep. Add your own caches in `tools/disk/caches.local.conf`, one
