@@ -42,7 +42,9 @@ acme.sh install from SETUP, a GoDaddy key on the DNS sheet with `T` (expect
 `I` install with `sudo systemctl reload nginx`; `R` forced; the manual
 method end to end (TXT records at the registrar, `c` check, verify);
 certbot with `certbot-dns-godaddy` (`pip install` into certbot's Python)
-and `certbot reconfigure --deploy-hook`; revoke a staging certificate.
+and `certbot reconfigure --deploy-hook`; revoke a staging certificate; one
+request through "more options" (e-mail, RSA 4096, a DNS wait with the API
+method, an acme.sh DNS alias) — only its argv was checked, with stubs.
 Also a real TTY (mouse, resize) and macOS (`/bin/bash` 3.2).
 
 ---

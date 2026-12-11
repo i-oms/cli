@@ -196,6 +196,9 @@ variable**.
    at history and state: `git log`, `git show`, `git diff`, `git status`,
    `git blame`. Leave staging and commits to the user; act only if the user
    explicitly asks for that exact git action in the current conversation.
+   **A commit made on such a request never carries a co-author line** — no
+   `Co-Authored-By:` trailer and no "generated with" note, whatever the
+   agent's own defaults say (owner's rule, 2026-12-11).
 12. **Keep `AGENTS.md`, `README.md`, `DESIGN.md` and the plan file accurate**
     when behavior or layout changes.
 13. **The plan holds outstanding work only — clear completed tasks.** A done
@@ -878,7 +881,18 @@ policy), explained on screen.
 `read -ra` so `*` never globs), engine (asked when both exist), method
 (`api`, `manual`, `nginx`, `webroot`, `standalone`; a wildcard allows only
 `api`/`manual`), provider (numbered list, ✔ = saved), key type (new only),
-staging, then the shown command and a confirmation. `E` re-runs it for one
+staging (default no = production), "more options? [y/N]", then the shown
+command and a confirmation. The optional step (Enter skips it, every answer
+validated, empty = default): account e-mail (certbot `--email`, which only
+counts when certbot registers its account; acme.sh keeps it on the CA
+account, so `--register-account -m` then `--update-account -m` run before
+the issue), key size (`--rsa-key-size` / `--elliptic-curve secp<N>r1`;
+acme.sh `--keylength 2048|3072|4096|ec-256|ec-384`, new only), certbot
+`--cert-name` (new only), DNS wait for `api` (`--dnssleep`;
+`--<plugin>-propagation-seconds`), acme.sh `--challenge-alias` for the DNS
+methods, `--preferred-chain`. Deliberately absent: organization fields
+(Let's Encrypt is domain-validated and drops them) and OCSP must-staple
+(Let's Encrypt no longer issues it). `E` re-runs it for one
 certificate: same engine and key type, certbot `--cert-name`, acme.sh
 `--force` with the main domain kept first (acme.sh names the cert after
 it). **Manual DNS on acme.sh** is two runs (`acme_manual`): the first

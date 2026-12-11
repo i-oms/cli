@@ -357,6 +357,15 @@ green, amber within 30 days, coral once expired.
 | <kbd>d</kbd> | delete a certificate · forget a saved API key |
 | <kbd>1</kbd>–<kbd>3</kbd> | jump to a sheet |
 
+**What a request asks.** Domains, engine, method, key type (`ec` or `rsa`)
+and "staging first? [y/N]" — Enter means a real, trusted (production)
+certificate. Then "more options? [y/N]": Enter skips it; `y` asks for the
+account e-mail, the key size (RSA 2048/3072/4096) or curve (256/384), a
+certificate name (certbot), how long to wait for DNS (API method), a DNS
+alias domain (acme.sh) and a preferred chain. There is no company or
+organization field: Let's Encrypt certifies domain names only and leaves
+every other subject field out.
+
 **Wildcards, automatic (API key).** Let's Encrypt proves a wildcard
 (`*.example.com`) only through a DNS TXT record. Put the provider's key on
 the **dns** sheet once (for GoDaddy: a *Production* key and secret from

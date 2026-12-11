@@ -1726,6 +1726,71 @@ EOF2
 	ask st "  test against the staging CA first (no rate limits, untrusted cert)? [y/N] "
 	if [[ $st == [yY]* ]]; then st=1 srv=letsencrypt_test; else st=0; fi
 
+	# Optional extras: Enter skips them all and nothing above changes. There
+	# is no company / organization field on purpose: Let's Encrypt certifies
+	# domain names only and drops every other subject field.
+	local em="" ks="" dw="" al="" pc=""
+	ask a "  more options (e-mail, key size, DNS wait, chain)? [y/N] "
+	if [[ $a == [yY]* ]]; then
+		printf '  %sEmpty answers keep the default.%s\n' "$DI" "$R"
+		ask em "  account e-mail for Let's Encrypt (empty: keep the current one) "
+		if [[ -n $em && ! $em =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+			printf '\n  %s✖ "%s" is not an e-mail address.%s\n' "$RE" "$em" "$R"
+			term_close "cancelled — invalid e-mail" "$RE"
+			return
+		fi
+		if [[ $kt == ec ]]; then
+			ask ks "  curve: 256 or 384 " 256
+			case $ks in 256 | 384) ;; *)
+				printf '\n  cancelled — the curve is 256 or 384.\n'
+				term_close "cancelled"
+				return
+				;;
+			esac
+		elif [[ $kt == rsa ]]; then
+			ask ks "  RSA key size: 2048, 3072 or 4096 " 2048
+			case $ks in 2048 | 3072 | 4096) ;; *)
+				printf '\n  cancelled — the key size is 2048, 3072 or 4096.\n'
+				term_close "cancelled"
+				return
+				;;
+			esac
+		fi
+		if [[ $eng == certbot && $ei == - ]]; then
+			ask cname "  certificate name (empty: the first domain) "
+			if [[ -n $cname && ! $cname =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+				printf '\n  cancelled — a name is letters, digits, dot, dash and underscore.\n'
+				term_close "cancelled"
+				return
+			fi
+		fi
+		if [[ $m == api ]]; then
+			ask dw "  seconds to wait for the DNS record to spread (empty: the default) "
+			if [[ -n $dw ]] && { [[ ! $dw =~ ^[0-9]{1,4}$ ]] || ((10#$dw > 3600)); }; then
+				printf '\n  cancelled — the wait is a number of seconds up to 3600.\n'
+				term_close "cancelled"
+				return
+			fi
+			[[ -n $dw ]] && dw=$((10#$dw))
+		fi
+		if [[ $eng == acme && ($m == api || $m == manual) ]]; then
+			printf '  %sDNS alias: prove the names through another domain whose DNS you can\n  change (a CNAME _acme-challenge.<name> → _acme-challenge.<alias> must exist).%s\n' "$DI" "$R"
+			ask al "  alias domain (empty: none) "
+			if [[ -n $al ]] && { [[ $al == "*."* ]] || ! dom_ok "$al"; }; then
+				printf '\n  %s✖ "%s" is not a domain name.%s\n' "$RE" "$al" "$R"
+				term_close "cancelled — invalid alias" "$RE"
+				return
+			fi
+		fi
+		ask pc "  preferred chain, by its root's name (empty: Let's Encrypt's default) "
+		local pcre='^[A-Za-z0-9][A-Za-z0-9 ._-]*$' # in a variable: a space in an inline regex needs quoting bash 3.2 reads differently
+		if [[ -n $pc && ! $pc =~ $pcre ]]; then
+			printf '\n  cancelled — a chain name is letters, digits, spaces, dot and dash.\n'
+			term_close "cancelled"
+			return
+		fi
+	fi
+
 	# The command.
 	if [[ $eng == certbot ]]; then
 		case $m in
@@ -1739,12 +1804,21 @@ EOF2
 			;;
 		esac
 		[[ -n $kt ]] && { if [[ $kt == ec ]]; then args+=(--key-type ecdsa); else args+=(--key-type rsa); fi; }
+		if [[ -n $ks ]]; then
+			if [[ $kt == ec ]]; then args+=(--elliptic-curve "secp${ks}r1"); else args+=(--rsa-key-size "$ks"); fi
+		fi
 		((st)) && args+=(--staging)
 		[[ -n $cname ]] && args+=(--cert-name "$cname")
+		# --email is used when certbot registers its account (the first
+		# request); a registered account keeps its address.
+		[[ -n $em ]] && args+=(--email "$em")
+		[[ -n $dw && $m == api ]] && args+=("--${PV_CB[$pvi]}-propagation-seconds" "$dw")
+		[[ -n $pc ]] && args+=(--preferred-chain "$pc")
 		for d in "${dl[@]}"; do args+=(-d "$d"); done
 		printf '\n'
 		cmd_label as_root certbot "${args[@]}"
 		printf '  %s\n\n' "$SHOWN"
+		[[ -n $em ]] && printf '  %sAn account certbot already registered keeps its e-mail; change that one\n  with: certbot update_account --email %s%s\n\n' "$DI" "$em" "$R"
 		if ! confirm_yes "  Request it? [y/N] "; then
 			printf '  cancelled — nothing requested.\n'
 			term_close "cancelled"
@@ -1775,12 +1849,23 @@ EOF2
 	api) args+=(--dns "$api") ;;
 	esac
 	if [[ -n $kt ]]; then
-		if [[ $kt == ec ]]; then args+=(--keylength ec-256); else args+=(--keylength 2048); fi
+		if [[ $kt == ec ]]; then args+=(--keylength "ec-${ks:-256}"); else args+=(--keylength "${ks:-2048}"); fi
 	elif ((oecc)); then
 		args+=(--keylength ec-256)
 	fi
+	[[ -n $dw && $m == api ]] && args+=(--dnssleep "$dw")
+	[[ -n $al ]] && args+=(--challenge-alias "$al")
+	[[ -n $pc ]] && args+=(--preferred-chain "$pc")
 	[[ $ei != - ]] && args+=(--force)
 	printf '\n'
+	# acme.sh keeps the e-mail on its CA account, not on a request: it is
+	# registered (a new account) and updated (an existing one) first.
+	if [[ -n $em ]]; then
+		cmd_label acme_cmd --register-account -m "$em" --server "$srv"
+		printf '  %s\n' "$SHOWN"
+		cmd_label acme_cmd --update-account -m "$em" --server "$srv"
+		printf '  %s\n' "$SHOWN"
+	fi
 	if [[ $m == api ]]; then cmd_label acme_env "${args[@]}"; else cmd_label acme_cmd "${args[@]}"; fi
 	printf '  %s\n\n' "$SHOWN"
 	if ! confirm_yes "  Request it? [y/N] "; then
@@ -1789,6 +1874,15 @@ EOF2
 		return
 	fi
 	printf '\n'
+	if [[ -n $em ]]; then
+		if ! run_shown acme_cmd --register-account -m "$em" --server "$srv"; then
+			term_close "acme.sh could not register the account (code $RC)" "$RE"
+			return
+		fi
+		run_shown acme_cmd --update-account -m "$em" --server "$srv" ||
+			printf '  %s(the e-mail of the existing account was not changed — the request goes on)%s\n' "$YE" "$R"
+		printf '\n'
+	fi
 	local ecc=0
 	[[ $kt == ec ]] && ecc=1
 	((oecc)) && ecc=1

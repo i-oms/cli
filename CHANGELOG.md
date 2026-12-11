@@ -62,6 +62,14 @@ on macOS or Linux.
 
 ### Changed
 
+- **`ssl`: optional "more options" step in the request wizard (`i`, `E`).**
+  After the staging question (still default no, so a request is a production
+  certificate unless you say otherwise) `y` asks for the account e-mail, the
+  key size or curve, a certbot certificate name, the DNS wait for the API
+  method, an acme.sh DNS alias domain and a preferred chain; Enter skips the
+  step and the request is exactly what it was. Checked with stub `certbot`
+  and `acme.sh` (argv for both engines, bad e-mail and key size refused);
+  the DNS-wait flag and a real request were not run.
 - **Repos: a `?` after ahead/behind** (`=?`, `-3?`) in the table and
   `--list` when the last fetch is over a month old or there was none.
 - README: the `env` examples render as a code block again (two zero-width
