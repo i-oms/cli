@@ -828,11 +828,11 @@ resolvers to compare) in `net.conf`; all three files are git-ignored.
 
 ### `env`: runtimes, version managers, PATH and variables
 
-​```sh
+```sh
 toolbox env                 # open the Dev Environment manager
 toolbox env --list          # plain tables: runtimes, versions, PATH, variables, doctor
 toolbox env --help          # usage and key map
-​```
+```
 
 It also runs on its own: `tools/env/run.sh`. Five sheets: **runtimes** (every
 copy of node, python, go, java, ruby, rust, php, .NET, deno, bun, git, docker,
@@ -1124,8 +1124,11 @@ toolbox uninstall           # remove the command, its folder and its PATH line
 Through the installed command, this removes **everything**: the launcher, the
 install folder it runs from (`~/.local/share/cli-toolbox` for a bootstrap
 install) and the `PATH` line the installer added. It finds the command it was
-started from, so a custom `--name` or `--bin` needs no flags, and it never
-deletes a file it did not write.
+started from, so a custom `--name` or `--bin` needs no flags. The launcher and
+the `PATH` line are only removed when the toolbox wrote them; the folder is
+named and deleted only after you answer `y` (it also holds your settings and
+any tool you added). In a script, `toolbox uninstall --yes` answers for you;
+without a terminal and without `--yes` the folder is kept.
 
 > [!TIP]
 > Run from a source checkout as `./cli.sh uninstall`, it removes only the

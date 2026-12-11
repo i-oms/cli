@@ -7,6 +7,66 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Security
+
+Fixes from a source check of an outside audit (2026-12-11). Verified on
+Windows Git Bash with scratch files and throwaway processes only; not run
+on macOS or Linux.
+
+- **`uninstall` asks before it deletes the install folder.** It names the
+  folder (and says when it is a git checkout) and wants `y`; without a
+  terminal the folder is kept unless `--yes` is given. The folder is also
+  only considered when the launcher that started the command points at this
+  very folder — `TOOLBOX_SHIM` is inherited by shells opened from a toolbox
+  session, so another checkout could be taken for the install. Before, a
+  `./cli.sh install` from a clone you work in followed by `toolbox
+  uninstall` removed the clone without a question.
+- **PATH block removal** leaves a profile alone when the block's end
+  marker is missing (it used to drop everything below the start marker)
+  and writes the file in place, so a symlinked profile stays a link.
+- **`disk`: the delete guard ignores case on Windows and macOS.**
+  `/c/windows/System32`, `/c/users/<you>/.ssh` or the toolbox folder typed
+  in another case passed the guard (`cd -P` keeps the typed case). The
+  cache-cleaning guard got the same rule, and a folder that holds a mount
+  point is refused (`rm -rf` does not stop at a filesystem boundary).
+- **`proc`, `ports`: a signal only goes to the process you saw.** The
+  table is as old as the last scan and a pid can be reused: before a
+  signal the pid's current name is compared with the listed one
+  (`pk_keep_same`, `lib/procs.sh`), and across the "Force it (KILL)?"
+  question the start time is compared (`pk_stamp`; on Windows the image
+  name), so a pid that became another program is left alone. `proc`'s
+  background pause and renice check too. `systemd-journald` now gets the
+  typed-pid guard on Linux (its 15-character name never matched the list).
+- **`services`: a SysV script made by the tool stops only what it
+  started.** It keeps the process's start time beside the pid
+  (`/run/<name>.start`) and checks it before every signal; a stale pid file
+  no longer gets an unrelated process killed (as root, with `kill -9`).
+  Scripts made earlier keep the old behaviour until recreated.
+- **`backup`: "destination inside the source" is checked on resolved
+  paths** (symlinks, `..`, and case on Windows/macOS), in the runner and in
+  the restore guard. An interrupted run removes its unfinished `.part` and
+  temp files.
+- **`env`: a folder whose name holds `"`, a backtick, `\`, `$` or `:` is
+  refused for the block's PATH line** — it would break the profile or run
+  as code in every new shell.
+- **Control characters in names are drawn as `?` in every sheet tool.**
+  List names, status and aux cells, detail values and wrapped text go
+  through `ctl_clean` (`lib/tui.sh`), so an escape sequence in a process
+  name, folder name, key comment or config line cannot move the cursor or
+  fake a prompt. Only the disk tool did this before. Not covered: the
+  hosts tool's bulk-copied rows.
+- **`nginx`: enable / disable by rename refuses when the other name
+  already exists** instead of overwriting that file.
+- **`firewall`: the rollback timer logs a failed restore as
+  `ROLLBACK FAILED`**, not as "rolled back".
+
+### Changed
+
+- **Repos: a `?` after ahead/behind** (`=?`, `-3?`) in the table and
+  `--list` when the last fetch is over a month old or there was none.
+- README: the `env` examples render as a code block again (two zero-width
+  spaces broke the fence).
+
 ### Added
 
 - **`disk`: a file manager (sheet 06 FILES).** Browse any folder without

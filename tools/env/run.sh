@@ -2426,6 +2426,16 @@ front_has() { # dir -> 0 when it is in B_FRONT
 	return 1
 }
 
+front_ok() { # dir -> 0 when it can be written into the block's PATH line
+	# The entry lands inside export PATH="…:$PATH": a quote, backtick,
+	# backslash or $ would break that line or run as code in every new
+	# shell, and a colon would split the entry.
+	case $1 in
+	*[\"\`\\\$:]* | *$'\n'* | *$'\r'*) return 1 ;;
+	esac
+	return 0
+}
+
 front_form() { # dir -> FF, the dir as the block writes it ($HOME for the home folder)
 	FF=$1
 	[[ -n ${HOME:-} && $FF == "$HOME"/* ]] && FF="\$HOME${FF#"$HOME"}"
@@ -2552,6 +2562,10 @@ path_move() { # -1 up / +1 down
 		toast "the system PATH needs an administrator — add it to the block instead (i)" "$YE"
 		return
 	fi
+	front_ok "$d" || {
+		toast "that folder name holds a quote, backtick, backslash, \$ or : — it cannot go into the block" "$YE"
+		return
+	}
 	term_open "Put first — $d"
 	printf '  %s%s comes from %s. It can be put ahead of everything through the%s\n' "$DI" "$d" "$src" "$R"
 	printf '  %stoolbox block in %s.%s\n\n' "$DI" "$PF" "$R"
@@ -2576,6 +2590,11 @@ path_add() {
 		term_close "add cancelled"
 		return
 	fi
+	front_ok "$d" || {
+		printf '\n  %sA PATH entry cannot hold " ` \\ $ or : here — nothing was added.%s\n' "$YE" "$R"
+		term_close "that folder name cannot go on PATH" "$YE"
+		return
+	}
 	if [[ ! -d $d ]]; then
 		printf '  %s%s does not exist.%s\n' "$YE" "$d" "$R"
 		confirm_yes "  Add it anyway? [y/N] " || {

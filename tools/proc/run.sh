@@ -1641,12 +1641,22 @@ pr_print_targets() { # (open terminal) up to 12 rows of what is about to be acte
 pr_send() { # SIGNAL idx... : one command per owner group (sudo for other users)
 	local sig=$1 i rc=0 p
 	shift
-	local -a mine=() other=()
+	local -a mine=() other=() pairs=()
+	# The table is as old as the last scan: signal a pid only while it is
+	# still that program (lib/procs.sh, pid reuse).
+	for i in "$@"; do pairs+=("${X_PID[i]}" "${X_COMM[i]}"); done
+	pk_keep_same ${pairs[@]+"${pairs[@]}"}
+	if [[ -n $PK_GONE ]]; then
+		printf '  %sskipped pid %s— ended or another process now (r scans again).%s\n' "$YE" "$PK_GONE" "$R"
+		rc=1
+	fi
 	for i in "$@"; do
 		p=${X_PID[i]}
+		[[ " $PK_GONE" == *" $p "* ]] && continue
 		if pr_wbk || [[ ${EUID:-1} == 0 || ${X_USER[i]} == "$ME" ]]; then mine+=("$p"); else other+=("$p"); fi
 	done
 	if pr_wbk; then
+		((${#mine[@]})) || return $rc
 		pk_signal_argv "$sig" ${mine[@]+"${mine[@]}"}
 		run_shown "${PKC[@]}" || rc=1
 		return $rc
@@ -1665,6 +1675,18 @@ pr_send() { # SIGNAL idx... : one command per owner group (sudo for other users)
 		fi
 	fi
 	return $rc
+}
+
+pr_fresh() { # TGT -> TGT without rows whose pid ended or is another program now; 1 when none is left
+	local i
+	local -a pairs=() keep=()
+	for i in ${TGT[@]+"${TGT[@]}"}; do pairs+=("${X_PID[i]}" "${X_COMM[i]}"); done
+	pk_keep_same ${pairs[@]+"${pairs[@]}"}
+	for i in ${TGT[@]+"${TGT[@]}"}; do
+		[[ " $PK_GONE" == *" ${X_PID[i]} "* ]] || keep+=("$i")
+	done
+	TGT=(${keep[@]+"${keep[@]}"})
+	((${#TGT[@]}))
 }
 
 pr_pids_of() { # idx... -> PIDS ("p p p")
@@ -1805,6 +1827,10 @@ do_pause() { # t : STOP / CONT
 		[[ ${EUID:-1} == 0 || ${X_USER[i]} == "$ME" ]] || quiet=0
 	done
 	if ((quiet)); then
+		pr_fresh || {
+			toast "that process has ended — r scans again" "$YE"
+			return
+		}
 		pr_pids_of "${TGT[@]}"
 		MARKS=" "
 		local w=paused
@@ -1875,6 +1901,11 @@ nice_body() { # (open terminal, TGT set) new nice / Windows priority class
 		term_close "nice unchanged"
 		return
 	fi
+	pr_fresh || {
+		printf '  %sThat process has ended or its pid is another program now — unchanged.%s\n' "$YE" "$R"
+		term_close "nice unchanged — r scans again" "$YE"
+		return
+	}
 	pr_pids_of "${TGT[@]}"
 	printf '\n'
 	MARKS=" "

@@ -164,6 +164,43 @@ bk_abs() { # path -> BA, absolute, ~ expanded, Windows C:\ forms converted
 	BA=$p
 }
 
+bk_real() { # path -> BRL, its physical path: links and .. resolved (a part that does not exist yet stays as written)
+	local p=$1 tail="" d
+	BRL=$p
+	[[ $p == /* ]] || return 0
+	while [[ ! -d $p && -n ${p%/*} ]]; do
+		tail="/${p##*/}$tail"
+		p=${p%/*}
+	done
+	if [[ ! -d $p ]]; then
+		tail="/${p##*/}$tail"
+		p=/
+	fi
+	d=$(cd -P -- "$p" 2>/dev/null && pwd -P) || return 0
+	[[ $d == / ]] && d=""
+	BRL="$d$tail"
+	[[ -n $BRL ]] || BRL=/
+}
+
+bk_inside() { # a b : 0 when a is b or lies inside b
+	# Compared on resolved paths, so a symlink or a/../a spelling cannot hide
+	# it; Windows and macOS ignore case in names, so the comparison does too.
+	local a b nc=0 rc=1
+	bk_real "$1"
+	a=$BRL
+	bk_real "$2"
+	b=$BRL
+	case ${OSTYPE:-} in
+	msys* | cygwin* | win32* | darwin*)
+		shopt -q nocasematch || nc=1
+		shopt -s nocasematch
+		;;
+	esac
+	[[ $a == "$b" || $a == "${b%/}"/* ]] && rc=0
+	((nc)) && shopt -u nocasematch
+	return $rc
+}
+
 bk_unwin() { # path -> BU ; C:\x or C:/x as /c/x on Windows (lib/sched.sh sc_unwin)
 	BU=$1
 	declare -F sc_unwin >/dev/null || return 0 # a lone copy: paths as written
@@ -653,7 +690,9 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 		return 3
 	fi
 	trap 'bk_unlock' EXIT
-	trap 'bk_unlock; exit 130' INT TERM HUP
+	# A run that is interrupted takes its unfinished files with it.
+	BK_PART="" BK_RAW=""
+	trap 'rm -rf -- ${BK_PART:+"$BK_PART"} ${BK_RAW:+"$BK_RAW"} 2>/dev/null; bk_unlock; exit 130' INT TERM HUP
 	t0=$BK_EPOCH
 	bk_opt "$opts" level && [[ $BO =~ ^[1-9]$ ]] && lvl=$BO
 	if [[ $type == folder ]]; then
@@ -670,6 +709,7 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 	done
 	snap="$dest/$1-$BK_TS$BX"
 	part="$dest/.$1-$BK_TS$BX.part"
+	BK_PART=$part
 	err="$BK_STATE/.err.$1.$$"
 	names="$BK_STATE/.names.$1.$$"
 	: >"$err"
@@ -686,7 +726,7 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 			return 1
 		}
 	fi
-	if [[ $type == folder && ($dest == "$src" || $dest == "$src"/*) ]]; then
+	if [[ $type == folder ]] && bk_inside "$dest" "$src"; then
 		BR_MSG="destination is inside the source — the backup would contain itself"
 		bk_fail "$1" "$err" "$names"
 		return 1
@@ -824,6 +864,7 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 			return 1
 		}
 		local raw="$dest/.$1-$BK_TS.sqlite.tmp"
+		BK_RAW=$raw
 		bk_say "writing  sqlite3 .backup | gzip -$lvl …"
 		if (cd -- "$dest" && sqlite3 "$src" ".backup '${raw##*/}'") 2>"$err"; then
 			gzip -"$lvl" -c "$raw" >"$part" 2>>"$err" || BR_MSG="gzip failed"
@@ -846,6 +887,7 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 				return 1
 			}
 			local raw="$dest/.$1-$BK_TS.rdb.tmp"
+			BK_RAW=$raw
 			cmd=(redis-cli)
 			[[ -n $BD_HOST ]] && cmd+=(-h "$BD_HOST")
 			[[ -n $BD_PORT ]] && cmd+=(-p "$BD_PORT")
@@ -2561,7 +2603,7 @@ do_raw() { # E : jobs.conf in the editor
 
 # --- Restore ------------------------------------------------------------------------
 inside() { # a b : 0 when a is b or inside b
-	[[ $1 == "$2" || $1 == "$2"/* || $2 == / ]]
+	bk_inside "$1" "$2"
 }
 
 guard_source() { # target source : 0 when allowed (the user typed the source path when needed)

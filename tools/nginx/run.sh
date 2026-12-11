@@ -1311,11 +1311,14 @@ site_toggle() { # site index
 		fi
 		;;
 	*)
-		if [[ $st == enabled ]]; then
-			cmd=(w_root "$f" mv -- "$f" "$f.disabled")
-		else
-			cmd=(w_root "$f" mv -- "$f" "${f%.disabled}")
+		# mv would silently replace a file that already has the other name.
+		local to="$f.disabled"
+		[[ $st == enabled ]] || to=${f%.disabled}
+		if [[ -e $to || -L $to ]]; then
+			toast "${to##*/} already exists — rename or remove one of the two first" "$YE"
+			return
 		fi
+		cmd=(w_root "$f" mv -- "$f" "$to")
 		;;
 	esac
 	local verb=enable

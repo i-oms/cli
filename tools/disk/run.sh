@@ -2399,6 +2399,21 @@ real_dir() { # folder -> RD, its physical path; 1 when it cannot be resolved
 }
 
 guard_path() { # path -> 0 when d may delete it, else GUARD_WHY
+	# Windows and (by default) macOS ignore case in file names, and `cd -P`
+	# keeps the case that was typed: /c/windows is C:\Windows. So every
+	# comparison in the guard ignores case there.
+	local rc nc=0
+	if [[ $OSK == win || $OSK == mac ]]; then
+		shopt -q nocasematch || nc=1
+		shopt -s nocasematch
+	fi
+	guard_path_in "$1"
+	rc=$?
+	((nc)) && shopt -u nocasematch
+	return $rc
+}
+
+guard_path_in() { # guard_path's checks (case rules set by the caller)
 	local p=$1 r d b h e i
 	GUARD_WHY=""
 	[[ $p == /* ]] || {
@@ -2432,6 +2447,11 @@ guard_path() { # path -> 0 when d may delete it, else GUARD_WHY
 	for ((i = 0; i < ${#V_MNT[@]}; i++)); do
 		if [[ $r == "${V_MNT[$i]}" || $r == "${V_GO[$i]}" ]]; then
 			GUARD_WHY="$r is a mount point"
+			return 1
+		fi
+		# rm -rf does not stop at a filesystem boundary.
+		if [[ ${V_MNT[$i]} == "$r"/* || ${V_GO[$i]} == "$r"/* ]]; then
+			GUARD_WHY="${r##*/} holds a mount point (${V_MNT[$i]})"
 			return 1
 		fi
 	done
@@ -2489,6 +2509,18 @@ guard_path() { # path -> 0 when d may delete it, else GUARD_WHY
 }
 
 safe_clean_path() { # folder -> 0 when its contents may be removed as a cache
+	local rc nc=0 # case rules as in guard_path
+	if [[ $OSK == win || $OSK == mac ]]; then
+		shopt -q nocasematch || nc=1
+		shopt -s nocasematch
+	fi
+	safe_clean_in "$1"
+	rc=$?
+	((nc)) && shopt -u nocasematch
+	return $rc
+}
+
+safe_clean_in() { # safe_clean_path's checks
 	local r h e t=""
 	[[ -d $1 && ! -L $1 ]] || return 1
 	real_dir "$1" || return 1

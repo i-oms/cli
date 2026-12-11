@@ -2747,8 +2747,12 @@ arm_rollback() { # -> ARMED=1 and REST; 1 when no safety net could be set up
 		printf 'sleep %s\n' "$((ROLLBACK + 5))"
 		printf '[ -e %s ] || exit 0\n' "$SQ"
 		printf 'rm -f %s\n' "$SQ"
-		printf '%s\n' "$REST_T"
-		printf 'echo "$(date) rolled back by the timer (armed %s)"\n' "$at"
+		# The log must not claim an undo that failed.
+		printf 'if (\n%s\n); then\n' "$REST_T"
+		printf '\techo "$(date) rolled back by the timer (armed %s)"\n' "$at"
+		printf 'else\n'
+		printf '\techo "$(date) ROLLBACK FAILED (armed %s): the restore command returned an error — check the firewall by hand"\n' "$at"
+		printf 'fi\n'
 	} >"$sc" || return 1
 	printf 'armed %s · undo after %ss\n' "$at" "$ROLLBACK" >"$STATE_DIR/rollback-$STAMP.at"
 	if ! as_root sh -c 'nohup sh "$1" >>"$2" 2>&1 </dev/null &' _ "$sc" "$log"; then

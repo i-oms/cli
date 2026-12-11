@@ -2599,13 +2599,25 @@ sysv_text() { # -> an LSB-tagged /etc/init.d script on stdout
 	printf '### END INIT INFO\n'
 	printf '# CLI Toolbox services (sysv) — created by the services tool.\n'
 	printf '# It starts the command in the background and stops the pid it wrote;\n'
-	printf '# a program that daemonizes itself needs start-stop-daemon instead.\n\n'
+	printf '# a program that daemonizes itself needs start-stop-daemon instead.\n'
+	printf '# A pid can be handed to another program after ours has gone, so the\n'
+	printf '# start time of the process is kept beside the pid and checked before\n'
+	printf '# any signal: a stale pid file never gets a stranger killed.\n\n'
 	printf 'NAME=%s\n' "$N_NAME"
 	printf 'PIDFILE=/run/%s.pid\n' "$N_NAME"
+	printf 'STARTFILE=/run/%s.start\n' "$N_NAME"
 	[[ -n $N_WD ]] && printf 'WORKDIR=%s\n' "$(shq "$N_WD")"
 	[[ -n $N_USER ]] && printf 'RUNAS=%s\n' "$(shq "$N_USER")"
 	printf '\n'
-	printf 'running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }\n\n'
+	# Field 22 of /proc/<pid>/stat (20th after the name) is the start time.
+	printf 'born() { [ -r "/proc/$1/stat" ] && sed '"'"'s/^.*) //'"'"' "/proc/$1/stat" 2>/dev/null | cut -d" " -f20; }\n'
+	printf 'running() {\n'
+	printf '\t[ -f "$PIDFILE" ] || return 1\n'
+	printf '\tpid=$(cat "$PIDFILE" 2>/dev/null)\n'
+	printf '\tcase $pid in "" | *[!0-9]*) return 1 ;; esac\n'
+	printf '\tkill -0 "$pid" 2>/dev/null || return 1\n'
+	printf '\t[ "$(born "$pid")" = "$(cat "$STARTFILE" 2>/dev/null)" ]\n'
+	printf '}\n\n'
 	printf 'start() {\n'
 	printf '\tif running; then echo "%s is already running"; return 0; fi\n' "$N_NAME"
 	printf '\t[ -n "${WORKDIR:-}" ] && cd "$WORKDIR" 2>/dev/null\n'
@@ -2615,14 +2627,15 @@ sysv_text() { # -> an LSB-tagged /etc/init.d script on stdout
 	printf '\t\tsh -c %s >/dev/null 2>&1 &\n' "$el"
 	printf '\tfi\n'
 	printf '\techo $! >"$PIDFILE"\n'
+	printf '\tborn $! >"$STARTFILE"\n'
 	printf '\techo "%s started"\n}\n\n' "$N_NAME"
 	printf 'stop() {\n'
-	printf '\tif ! running; then echo "%s is not running"; rm -f "$PIDFILE"; return 0; fi\n' "$N_NAME"
-	printf '\tpid=$(cat "$PIDFILE") i=0\n'
+	printf '\tif ! running; then echo "%s is not running"; rm -f "$PIDFILE" "$STARTFILE"; return 0; fi\n' "$N_NAME"
+	printf '\ti=0\n'
 	printf '\tkill "$pid" 2>/dev/null\n'
-	printf '\twhile kill -0 "$pid" 2>/dev/null && [ "$i" -lt 10 ]; do i=$((i + 1)); sleep 1; done\n'
-	printf '\tkill -9 "$pid" 2>/dev/null\n'
-	printf '\trm -f "$PIDFILE"\n'
+	printf '\twhile running && [ "$i" -lt 10 ]; do i=$((i + 1)); sleep 1; done\n'
+	printf '\tif running; then kill -9 "$pid" 2>/dev/null; fi\n'
+	printf '\trm -f "$PIDFILE" "$STARTFILE"\n'
 	printf '\techo "%s stopped"\n}\n\n' "$N_NAME"
 	printf 'case "$1" in\n'
 	printf '\tstart) start ;;\n'

@@ -363,7 +363,7 @@ cli/
 | `./cli.sh help` / `-h` / `--help` | usage only | 0 |
 | `./cli.sh <tool> [args…]` | runs that tool, passing all args through | tool's status |
 | `./cli.sh install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH` and adds that directory to the shell profile; refuses when no `vX.Y.Z` release tag exists | 0 / 1 |
-| `./cli.sh uninstall [--name N] [--bin DIR]` | removes the shim, its install folder and its PATH line (folder only via the installed command) | 0 / 1 |
+| `./cli.sh uninstall [--name N] [--bin DIR] [--yes]` | removes the shim, its install folder and its PATH line (folder only via the installed command, and only after a `y` or `--yes`) | 0 / 1 |
 | `./cli.sh update [REF] [--check] [--force]` | fetches and fast-forwards to the newest version tag (or `REF`); `--force` resets hard over local changes | 0, 1 if update available (`--check`) or on failure |
 | `./cli.sh version` / `-v` / `--version` | re-stamps and prints the project version, plus git describe when that adds detail | 0 |
 | unknown tool | error + tool table on stderr | 2 |
@@ -479,9 +479,16 @@ nothing can be written, it falls back to printing the `export PATH=…` line.
 
 `uninstall` removes the launcher shim, the install folder and the marked PATH
 block — one meaning, remove everything. The folder is deleted only when run
-through the installed command (`TOOLBOX_SHIM` set and owned, i.e.
-`toolbox uninstall`): run as `./cli.sh uninstall` from a source checkout it
-removes the shim and refuses to delete the folder (it may be the repo). The
+through the installed command (`TOOLBOX_SHIM` set, owned, and — `shim_runs_here`
+— a shim whose exec line starts this very folder's `cli.sh`; the variable is
+inherited by any shell opened from a toolbox session, so it alone proves
+nothing), and only after the folder was named and `y` answered (`--yes` for
+scripts; with no terminal and no `--yes` the folder is kept): an install made
+from a working clone is a git checkout too, so nothing in the folder tells
+the two apart. Run as `./cli.sh uninstall` from a source checkout it
+removes the shim and refuses to delete the folder (it may be the repo).
+`remove_path_block` leaves a profile whose end marker is missing untouched
+and writes in place (`cat >`), so a symlinked profile stays a link. The
 folder is removed via an `EXIT` trap (`trap 'rm -rf "$ROOT"' EXIT`) so the
 running script is deleted only after bash has finished reading it. The TUI's
 `u` action removes only the command (the folder is kept, since the toolbox is
@@ -1047,7 +1054,9 @@ a vendor file: `systemctl edit` (drop-in, `SYSTEMD_EDITOR` passed through
 the shared `edit_file`, or the user's own plist (then `plutil -lint` and a
 reload). `E` = `systemctl edit --full`, confirmed. `i` writes a unit /
 OpenRC script (supervise-daemon, respawn) / plist / SysV init script
-(marker, `/run/<name>.pid`, a background start and a TERM→KILL stop) from a
+(marker, `/run/<name>.pid` plus the process's start time in
+`/run/<name>.start`, checked before every signal so a stale pid file never
+hits a stranger; a background start and a TERM→KILL stop) from a
 form (absolute command required, KEY=VALUE environment validated, preview,
 confirm), then verify + optional enable --now. `d` removes only non-vendor
 units (stop, disable, file, drop-in dir, daemon-reload, reset-failed); on
@@ -1186,7 +1195,18 @@ first wait. `SENDFN` is the tool's own sender (proc: `pr_send_pids` →
 `pr_send`, which splits mine / other users' pids and uses `as_root`; ports:
 `pt_send` → `pt_kill_argv`), so sudo and the shown command stay the tool's.
 `pk_sys_pid pid linux|bsd|win|any` and `pk_critical` (one `PK_CRITICAL`
-list) feed the guards; `pk_typed` is the typed-pid confirmation. The tool
+list; Linux names are cut to 15 characters, so `systemd-journal` is listed
+beside `systemd-journald`) feed the guards; `pk_typed` is the typed-pid
+confirmation. **A pid is not an identity** — the table is as old as the last
+scan and the system reuses pids — so no signal is sent on a bare pid:
+`pk_keep_same pid name…` (→ `PK_OK` / `PK_GONE`; `/proc/<pid>/stat` comm,
+`ps -o ucomm=`, one `tasklist` on Windows; a name cut short matches as a
+prefix) runs right before the first signal (ports `kill_body`, proc
+`pr_send` and `pr_fresh` for the background pause and renice), and
+`pk_escalate` takes `pk_stamp` (start time from `/proc`, `ps -o lstart=`,
+the image name on Windows) before the KILL question and drops every pid
+whose stamp changed while it waited. Keep both when adding a new action
+that signals. The tool
 sets `PK_WIN_FN` (proc: `pr_wbk`, its backend; ports: `pt_on_win`) and
 defines `wcmd`, which the Windows argv starts with. The TUI refuses to
 start without `lib/procs.sh`; `--list` does not use it. The long-value
@@ -1332,7 +1352,9 @@ the freed size. The journal asks for the time span to keep (`7d`, `2w`,
 `12h`; anything else cancels).
 
 **Deleting** (`d`, EXPLORE and LARGE): `guard_path` resolves the folder part
-physically (`cd -P`) and refuses `/`, drive roots, mount points, the home
+physically (`cd -P`), compares with `nocasematch` on Windows and macOS
+(`cd -P` keeps the typed case, so `/c/windows` is `C:\Windows`; the same in
+`safe_clean_path`), refuses a folder that holds a mount point, and refuses `/`, drive roots, mount points, the home
 folder and its ancestors, the toolbox (and inside / above it), the main home
 folders (Desktop … `.config`, `.local`, `.cache`), anything in `~/.ssh` or
 `~/.gnupg`, system folders (`/usr`, `/etc`, `/var` except temp, `/System`,
@@ -1882,7 +1904,9 @@ there).
 (`# >>> cli-toolbox env >>>` … `# <<< cli-toolbox env <<<`), regenerated
 from parsed state (`block_read` ↔ `block_text` must stay in step): vars
 (`export N="v"`, `"`/`\`/backtick escaped, `$` live), `# init: <mgr>` …
-`# end init` sections, one `export PATH="a:b:$PATH"` front line, and
+`# end init` sections, one `export PATH="a:b:$PATH"` front line (entries are
+written raw, so `front_ok` refuses a folder name with `"`, a backtick, `\`,
+`$` or `:` before it gets there), and
 `# dedupe PATH` + a POSIX snippet (checked with `dash -n`; drops repeats and
 empty entries, keeps order). Unknown lines inside the block are kept. The
 block is replaced where it stands (new: appended after one blank line);
@@ -2014,7 +2038,9 @@ are refused when that line changed since it was read.
 **Runner** (`bk_run`): path fix for cron/Task Scheduler (`/usr/local/bin`,
 `/opt/homebrew/bin`, `/usr/bin`, `/bin`, `/mingw64/bin` appended) → lock
 (`state/locks/<id>.lock`, `mkdir`-atomic, pid inside, stale = pid gone) →
-source checks (missing source, destination inside source) → free space (`df
+source checks (missing source, destination inside source — `bk_inside`, on
+paths resolved by `bk_real`, case ignored on Windows/macOS; the restore
+guard's `inside` uses it too) → free space (`df
 -kP` of the nearest existing folder ≥ last snapshot × 1.25, or ½ the
 source's `du -sk` the first time, + `min_free`) → `pre` hook → write
 `.<id>-<ts><ext>.part` → rename → manifest → retention (oldest beyond
@@ -2560,7 +2586,10 @@ Do not "fix" it by clipping the line afterwards.
 - **The theme has exactly one home.** `lib/tui.sh` owns the palette, text
   helpers, settings contract, `draw_box`, `draw_settings`, `help_box`,
   `draw_frame`, `read_ev`, `confirm_yes`, `on_windows`, `detect_os`, the
-  terminal lifecycle and the sheet layer (`sheet_*`, `add_row`, `det_*`,
+  terminal lifecycle, `ctl_clean` (control characters in outside text drawn
+  as `?`: `add_row`, `det_field` and `dl_wrap` apply it, so pass them plain
+  text and the color code separately — an escape sequence inside a name or
+  value is shown as `?[…`, never run) and the sheet layer (`sheet_*`, `add_row`, `det_*`,
   `dl_*`, `term_open`/`term_close`, `run_shown`, `ask`, `page`, `quick`) and
   the privilege helpers (`pick_sudo`, `needs_sudo`, `as_root`, `writable`,
   `w_root`, `r_root`) plus `pick_editor` and `edit_file`. (The agents tool keeps an `on_windows` fallback that is

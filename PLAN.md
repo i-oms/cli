@@ -29,6 +29,46 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | --- | --- | --- |
 | — | No outstanding tasks | — |
 
+### Backlog — from the 2026-12-11 audit check (not started)
+
+The confirmed defects of that audit are fixed (CHANGELOG "Security"). These
+smaller, confirmed items were left; each is a task of its own when taken up:
+
+- agents: a failed `npm install -g` retries under `sudo` without asking.
+- docker: helper image `alpine` is unpinned and the size pass mounts
+  read-write; compose up/stop/restart run from label-derived files without
+  showing them; no prune lists what it will delete.
+- nginx: no backup before edit, toggle, rename or remove.
+- ssl: the revoke prompt shows only the name; delete is a plain y/N.
+- ssh: a ProxyJump hop `user@host` whose user contains the old host name
+  gets the user rewritten; hops in other Include files are not followed; an
+  existing tunnel directory is not checked for owner and mode.
+- services: restart of a `CRITICAL` unit other than ssh is not guarded;
+  the list has Linux names only.
+- firewall: presets and restores skip the lockout guard (the rollback timer
+  covers them); without `SSH_CONNECTION` the guard only warns; the timer's
+  sleep starts before the plan runs, so a plan slower than 5 s can be undone
+  while the keep prompt is still open.
+- env: the Windows user PATH is rebuilt from the scan (an entry added since
+  is dropped), with no backup of the old value; `line_disable` comments out
+  a line number without re-checking the line.
+- backup: a Postgres restore into an existing database other than the
+  job's own runs `--clean` without a typed name; the destination is created
+  before the inside-the-source refusal.
+- db: the MySQL defaults file is left behind when the client subshell is
+  killed; no free-space check before a dump.
+- users: admin detection over-counts (unreadable sudoers = "assumed", a
+  command-limited rule counts as admin, `!user` is ignored); a NOPASSWD rule
+  is installed without a final confirmation.
+- hosts: bulk-copied rows bypass `ctl_clean`; `http://` imports allowed.
+- `bootstrap.sh` has no `main` wrapper (a cut-off `curl | bash` can run a
+  partial script); CI syntax-checks 3 of 27 scripts, on tags only.
+
+Not verified for the fixes: macOS and Linux runs (the `/proc` and `ps`
+branches of `pk_keep_same` / `pk_stamp` beyond Git Bash's `/proc`), an
+interrupted backup actually removing its `.part`, a frame sweep after the
+`ctl_clean` change (helpers tested directly, no sweep run), and a real TTY.
+
 ## Next step
 
 Add the next task above (goal, scope, steps, `active`) before starting it.

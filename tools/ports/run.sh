@@ -1260,6 +1260,14 @@ kill_body() { # (open terminal, owner_of_sel done) TERM, wait, offer KILL, close
 		return
 	fi
 	printf '\n'
+	# The pid was read at the last scan: signal it only while it is still
+	# that program (lib/procs.sh, pid reuse).
+	pk_keep_same "$OP" "$ON"
+	if [[ -n $PK_GONE ]]; then
+		printf '  %spid %s is no longer %s — nothing was sent. Press r to scan again.%s\n' "$YE" "$OP" "${ON:-that process}" "$R"
+		term_close "pid $OP is no longer ${ON:-that process}" "$YE"
+		return
+	fi
 	pk_escalate pt_send "$OP"
 	case $PK_RES in
 	ended) term_close "✔ ${ON:-pid $OP} ($OP) ended" "$GR" ;;

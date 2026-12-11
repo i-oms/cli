@@ -268,6 +268,15 @@ shim_owned() { # file -> 0 when it carries our marker
 	return 1
 }
 
+shim_runs_here() { # shim file -> 0 when it starts this folder's cli.sh
+	local l q
+	q=$(printf '%q' "$ROOT/cli.sh")
+	while IFS= read -r l || [[ -n $l ]]; do
+		[[ $l == *" exec $q "* ]] && return 0
+	done <"$1"
+	return 1
+}
+
 # The shim already on PATH is the authoritative location: `toolbox uninstall`
 # must remove the very file it was started from, not re-guess with pick_bindir
 # (which picks ~/.local/bin even when the command lives elsewhere).
@@ -440,11 +449,19 @@ remove_path_block() { # file
 		if [[ $l == "$PATH_MARK_END" ]]; then skip=0; continue; fi
 		((skip)) || printf '%s\n' "$l" >>"$tmp"
 	done <"$f"
-	if ((found)); then
-		mv -f "$tmp" "$f" 2>/dev/null || { rm -f "$tmp"; return 1; }
-	else
+	# A block whose end marker is gone (hand-edited) would take the rest of
+	# the profile with it: leave such a file alone.
+	if ((skip)); then
 		rm -f "$tmp"
+		printf '  %s: the PATH block has no end marker — left as it is.\n' "$f" >&2
+		return 1
 	fi
+	if ((found)); then
+		# Written in place (not moved over): a symlinked profile stays a link
+		# and the file keeps its mode.
+		cat "$tmp" >"$f" 2>/dev/null || { rm -f "$tmp"; return 1; }
+	fi
+	rm -f "$tmp"
 	return 0
 }
 
@@ -507,15 +524,20 @@ cmd_install() {
 }
 
 cmd_uninstall() {
-	local NAME BIN
+	local NAME BIN yes=0 a
+	local -a rest=()
 	if [[ ${1:-} == help || ${1:-} == -h || ${1:-} == --help ]]; then
-		printf 'Usage: ./cli.sh uninstall [--name NAME] [--bin DIR]\n'
+		printf 'Usage: ./cli.sh uninstall [--name NAME] [--bin DIR] [--yes]\n'
 		printf '  Removes the command, its install folder and its PATH line.\n'
 		printf '  The folder is only deleted via the installed command, never a\n'
-		printf '  source checkout (run ./cli.sh uninstall from one).\n'
+		printf '  source checkout (run ./cli.sh uninstall from one), and only\n'
+		printf '  after you confirm it (--yes answers for a script).\n'
 		return 0
 	fi
-	parse_install_args "$@" || return 2
+	for a in "$@"; do
+		if [[ $a == --yes || $a == -y ]]; then yes=1; else rest+=("$a"); fi
+	done
+	parse_install_args ${rest[@]+"${rest[@]}"} || return 2
 	BIN=${BIN:-$(installed_bindir "$NAME" || pick_bindir)}
 	local target="$BIN/$NAME"
 	if [[ ! -e $target ]]; then
@@ -528,16 +550,37 @@ cmd_uninstall() {
 	fi
 	# Capture "started through the installed shim" before the shim file is gone,
 	# so the folder is only deleted for the installed command, never a checkout.
-	local via_shim=0
-	if [[ -n ${TOOLBOX_SHIM:-} ]] && shim_owned "$TOOLBOX_SHIM"; then via_shim=1; fi
+	# TOOLBOX_SHIM is inherited by every shell opened from a toolbox session, so
+	# the shim must also be the one that starts *this* folder's cli.sh.
+	local via_shim=0 ans=""
+	if [[ -n ${TOOLBOX_SHIM:-} ]] && shim_owned "$TOOLBOX_SHIM" && shim_runs_here "$TOOLBOX_SHIM"; then via_shim=1; fi
 	rm -f "$target" || return 1
 	printf '\n  Removed %s\n' "$target"
 	if ((via_shim)); then
 		remove_on_path
-		printf '  Removing install folder %s\n' "$ROOT"
-		# Delete on exit, not now: the running bash still has to read the rest of
-		# this script, and the EXIT trap is already held in memory.
-		trap 'rm -rf "$ROOT"' EXIT
+		# The folder may hold more than the install: settings, your own tools,
+		# or — after `./cli.sh install` from a clone you work in — the work
+		# itself. So it is named and asked for; without a terminal it stays
+		# unless --yes was given.
+		if ((!yes)); then
+			if [[ -t 0 ]]; then
+				printf '  Install folder: %s\n' "$ROOT"
+				[[ -e $ROOT/.git ]] && printf '  It is a git checkout: local commits and changes in it go too.\n'
+				printf '  Delete this folder and everything in it? [y/N] '
+				read -r ans || ans=""
+				[[ $ans == y || $ans == Y || $ans == yes ]] && yes=1
+			else
+				printf '  No terminal to ask on: the install folder is kept.\n'
+			fi
+		fi
+		if ((yes)); then
+			printf '  Removing install folder %s\n' "$ROOT"
+			# Delete on exit, not now: the running bash still has to read the rest of
+			# this script, and the EXIT trap is already held in memory.
+			trap 'rm -rf "$ROOT"' EXIT
+		else
+			printf '  Kept %s — delete it yourself, or run uninstall --yes next time.\n' "$ROOT"
+		fi
 	else
 		printf '  Not deleting %s (not started through the installed command).\n' "$ROOT"
 		printf '  Remove it yourself if it is a throwaway install.\n'

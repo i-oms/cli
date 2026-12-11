@@ -641,6 +641,9 @@ gt_classify() { # index -> R_CODE / R_WORD / R_SYNC for that row
 			else
 				s="="
 			fi
+			# Ahead/behind is only as fresh as the last fetch: a count from a
+			# fetch over a month old (or none at all) is marked as a guess.
+			[[ ${R_FETCH[$i]:-} == old || ${R_FETCH[$i]:-} == never ]] && s+="?"
 		fi
 		;;
 	esac
@@ -1245,7 +1248,7 @@ det_repo() {
 	((R_NREM[i] > 0 && R_DET[i] == 0 && R_GONE[i] == 0)) && [[ -z ${R_UP[$i]} && -n ${R_OID[$i]} ]] &&
 		dl_wrap "$YE" "Branch has no upstream: its commits are only local (push -u)."
 	((R_UNT[i] > 200)) && dl_wrap "$YE" "${R_UNT[$i]} untracked entries — a .gitignore may be missing."
-	[[ ${R_FETCH[$i]} == old || ${R_FETCH[$i]} == never ]] && ((R_NREM[i])) && dl_wrap "$DI" "Ahead/behind is from the last fetch — F fetches."
+	[[ ${R_FETCH[$i]} == old || ${R_FETCH[$i]} == never ]] && ((R_NREM[i])) && dl_wrap "$DI" "Ahead/behind is from the last fetch (the ? in the list) — F fetches."
 	cta_mark
 	dl_cta "$code" "${R_WORD[$i]}" "shell here"
 	dl_keys "F|fetch" "P|pull" "v|status+log" "L|graph" "e|editor" "2|changes" "Space|mark"
@@ -2347,7 +2350,8 @@ print_plain() {
 		printf '  %-32s %-10s %-7s %-20s %-5s %-14s\n' "$nm" "${R_WORD[$k]}" "${R_SYNC[$k]:--}" "$t" "$AGE" "$ch"
 		[[ -n ${R_ERR[$k]} ]] && printf '  %-32s %s\n' "" "${R_ERR[$k]}"
 	done
-	printf '\n  %s\n\n' "Run ./cli.sh git in a terminal for the interactive UI."
+	printf '\n  %s\n' "A ? after ahead/behind: the last fetch is over a month old (or there was none)."
+	printf '  %s\n\n' "Run ./cli.sh git in a terminal for the interactive UI."
 	return 0
 }
 

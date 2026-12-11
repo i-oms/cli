@@ -435,10 +435,24 @@ sel_view() { # visible rows : keep SEL off headings and on screen (OFF), its hea
 	return 0
 }
 
+# Names and values that come from outside the toolbox (process names, file
+# and folder names, key comments, config lines, DNS answers) may hold escape
+# sequences or other control characters. Drawn raw they could move the
+# cursor, recolor the screen or fake a prompt, so the sheet layer draws
+# every control character as "?" (add_row, det_field, dl_wrap).
+ctl_clean() { # var text : text with control characters as "?" (fork-free; only rewritten when needed)
+	if [[ $2 == *[[:cntrl:]]* ]]; then
+		printf -v "$1" '%s' "${2//[[:cntrl:]]/?}"
+	else
+		printf -v "$1" '%s' "$2"
+	fi
+}
+
 det_field() { # label value : one aligned key/value row in the detail panel
-	local lbl v
+	local lbl v dfv
 	printf -v lbl '%-9s' "$1"
-	fit_to v "$2" $((DET_W - 9))
+	ctl_clean dfv "$2"
+	fit_to v "$dfv" $((DET_W - 9))
 	DL+=("${DI}${lbl}${R}${MU}${v}${R}")
 }
 
@@ -1238,10 +1252,20 @@ add_row() { # index name status code aux hay : one list row, if the search match
 	fi
 	F_MK+=("$mk")
 	F_IDX+=("$1")
-	F_NAME+=("$2")
-	F_ST+=("$3")
+	if [[ $2$3$5 == *[[:cntrl:]]* ]]; then
+		local arn ars ara
+		ctl_clean arn "$2"
+		ctl_clean ars "$3"
+		ctl_clean ara "$5"
+		F_NAME+=("$arn")
+		F_ST+=("$ars")
+		F_AUX+=("$ara")
+	else
+		F_NAME+=("$2")
+		F_ST+=("$3")
+		F_AUX+=("$5")
+	fi
 	F_DC+=("$4")
-	F_AUX+=("$5")
 }
 
 # Group headings: a list may split its rows into groups (DESIGN.md §5
@@ -1290,8 +1314,9 @@ cycle_sheet() { # +1 / -1
 
 # --- Detail pane helpers (det_field / det_head are above) ---------------------
 dl_wrap() { # color text : word-wrap text into DL at DET_W
-	local line="" word
-	for word in $2; do
+	local line="" word dwt dws=$'\t\n\r'
+	ctl_clean dwt "${2//[$dws]/ }"
+	for word in $dwt; do
 		if ((${#line} == 0)); then
 			line=$word
 		elif ((${#line} + 1 + ${#word} <= DET_W)); then
