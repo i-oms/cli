@@ -558,6 +558,17 @@ line with aligned descriptions; closes with `?` or `Esc`.
   once; its pages go through `page` with `PAGE_FLAGS=-RSFX` (wide rows
   scroll sideways, a short page stays on screen). Both are in `lib/tui.sh`
   for any tool with the same need.
+  The runners tool keeps `i` new (a runner: download, register, service),
+  `I` adopt an existing folder (nginx's `I` import), `t` start/stop, `R`
+  restart, `L` follow logs, `v` view, `e` edit (the runner's `.env`), `c`
+  clean (the work folder), `d` remove (unregister a runner; delete a
+  registration on the github sheet), and adds `S` service install / remove
+  (services' `S` is a scope switch; here it switches how the runner is
+  started) and `E` labels (ssl's `E`: change what is registered), `1`–`4`
+  sheets. Runner dots: mint running, amber busy or not set up, dim stopped,
+  coral failed or broken; registrations: mint online, amber busy, dim
+  offline, coral for a scope that could not be read; jobs: mint succeeded,
+  amber running / canceled, coral failed.
 - **Marks (multi-select).** `Space` marks the selected row and moves down,
   `a` marks every shown row (or clears when all are marked), `Esc` on the
   bare list drops the marks. A marked row shows an accent `✔` in the cell

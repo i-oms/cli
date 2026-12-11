@@ -34,7 +34,7 @@ keypress away, all in one shared terminal UI.
 | 📦 **Tools stay portable** | Each tool is a self-contained folder. Copy it out and it still runs on its own; there is no central registry. |
 | 🪶 **Zero dependencies** | Pure Bash 3.2+. No build step, no runtime, no package manager. |
 | 🖥️ **Truly cross-platform** | Stock macOS `/bin/bash`, Linux bash 4/5 and Windows Git Bash are all first-class. |
-| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for Let's Encrypt certificates through certbot or acme.sh, wildcards included (GoDaddy and other DNS API keys, or manual TXT records), `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, plus a file manager (copy, move, rename, archive, permissions), `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards, `logs` for reading, following, searching and cleaning logs (files, journald, docker, the Windows event log), and `health`, one status sheet for the machine with thresholds, custom checks and a `--check` for cron. |
+| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for Let's Encrypt certificates through certbot or acme.sh, wildcards included (GoDaddy and other DNS API keys, or manual TXT records), `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, plus a file manager (copy, move, rename, archive, permissions), `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards, `logs` for reading, following, searching and cleaning logs (files, journald, docker, the Windows event log), `health`, one status sheet for the machine with thresholds, custom checks and a `--check` for cron, and `runners` for GitHub Actions self-hosted runners: download, register, run as a service, watch jobs and remove. |
 
 ## 🚀 Quick start
 
@@ -1176,6 +1176,40 @@ failed logins and expiring accounts — and shows them worst first.
 Nothing contacts another host until you turn network checks on (`N`):
 DNS, outbound reachability and the HTTP / TCP / TLS custom checks. Settings
 live in `tools/health/checks.conf` and `custom.conf` (git-ignored).
+
+### `runners`: GitHub Actions self-hosted runners
+
+```sh
+toolbox runners                   # open the Runners sheet
+toolbox runners --list            # runners on this machine and their jobs, plain
+toolbox runners --help            # usage and key map
+```
+
+Create and manage self-hosted runners for GitHub Actions on Windows, macOS
+and Linux.
+
+- **01 RUNNERS** — every runner folder on this machine: running, busy,
+  stopped or not set up. `i` creates one: it asks for the repository or
+  organization, a name and labels, downloads the newest runner release
+  (SHA-256 checked), registers it and installs it as a service or starts it
+  in the background. `t` start/stop, `R` restart, `S` service on/off, `L`
+  follow the log, `e` edit its `.env`, `E` labels, `c` empty the work
+  folder, `d` remove (unregister, then optionally delete the folder), `I`
+  adopt a runner folder you already have.
+- **02 GITHUB** — the runners GitHub has registered for your repositories
+  and organizations: online, busy, offline, with labels. `d` deletes a
+  registration that is left over from another machine.
+- **03 JOBS** — recent jobs with their result, read from the runners' own
+  logs; `Enter` opens the job's log.
+- **04 SETUP** — GitHub access, the latest runner release, the download
+  cache, extra repositories to list.
+
+For tokens the tool uses the GitHub CLI (`gh auth login`) or `GH_TOKEN`;
+without either it asks you to paste the registration token from the
+repository's *Settings › Actions › Runners* page. Tokens are never stored
+and never put on a command line. Nothing contacts GitHub until you open
+sheet 02 or run an action. New runners go to `~/actions-runners`
+(`RUNNERS_HOME`).
 
 ### Add your own
 

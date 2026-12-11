@@ -75,3 +75,7 @@ tools/logs/searches.conf
 tools/health/checks.conf
 tools/health/custom.conf
 tools/health/state/
+# runners tool: adopted folders, watched scopes and downloaded packages.
+tools/runners/runners.conf
+tools/runners/targets.conf
+tools/runners/cache/

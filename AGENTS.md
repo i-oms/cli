@@ -27,7 +27,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   metadata, entry script, config and data. Dropping the folder in is the only
   installation step; the one thing tools share is the TUI runtime in
   `lib/tui.sh`.
-- Twenty tools exist today: `agents` (the Agent Launcher TUI), which installs,
+- Twenty-one tools exist today: `agents` (the Agent Launcher TUI), which installs,
   opens and manages CLI coding agents; `docker` (the Docker Manager TUI),
   which manages containers, images, volumes, networks, compose projects and
   disk usage through the `docker` CLI; `nginx` (the Nginx Manager TUI), which
@@ -63,7 +63,10 @@ A dependency-free Bash **toolbox** for terminal utilities.
   docker containers, Windows event log channels and the macOS unified log,
   with error counts, saved searches and a `--check` for monitoring; and
   `health` (the Health TUI), one status sheet for the machine: checks with
-  thresholds and mutes, custom checks, history and a scheduled `--check`.
+  thresholds and mutes, custom checks, history and a scheduled `--check`;
+  and `runners` (the Runners TUI), which creates and manages GitHub
+  Actions self-hosted runners: download, register, service, jobs, labels
+  and removal.
   Every tool except agents is a "sheet tool" built on the sheet layer in
   `lib/tui.sh` (DESIGN.md §5). Shared data libraries sit next to it — no
   UI, no `lib/tui.sh` needed, one name prefix each: `lib/ports.sh` (the
@@ -227,7 +230,7 @@ cli/
 ├── lib/
 │   ├── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
 │   ├── ports.sh            shared socket-table parser (ports; firewall, proc, health)
-│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers (hosts, net, users, firewall, logs)
+│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers (hosts, net, users, firewall, logs, runners)
 │   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users)
 │   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health)
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
@@ -370,6 +373,14 @@ cli/
         ├── checks.conf     settings, thresholds, overrides, mutes; created on first change, git-ignored
         ├── custom.conf     your own checks + the notify hook; created on first save, git-ignored
         ├── state/          history, last run, custom.conf trust, schedule launcher; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
+    └── runners/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh)
+        ├── runners.conf    adopted runner folders, one path per line; git-ignored
+        ├── targets.conf    extra GitHub scopes to list; git-ignored
+        ├── cache/          downloaded runner packages; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
 ```
@@ -2728,6 +2739,163 @@ of the disk checks; `open_tool` repeats the core of `cli.sh`'s
 `launch_selected` (a shared lib helper would remove the twin); the rest is
 in `tools/health/PLAN.md`.
 
+## 5u. The `runners` tool
+
+Entry: `tools/runners/run.sh` (`./cli.sh runners`, or directly). Drawing
+number `RUN-021`. GitHub Actions **self-hosted runners**: create, register,
+run, watch and remove them. Flags: `--list`/`-l` (plain tables of the
+runners on this machine and their recent jobs; local only, no network;
+exit 0), `--help`/`-h` (header lines 5–20). No TTY → `--list`. Both work
+from a lone copy of the folder: everything above the "The TUI" banner is
+library-free (`rn_*`), with a `[[`-guarded one-line `nt_nopc`. Env:
+`RUNNERS_HOME` (where new runners go, default `~/actions-runners`),
+`RUNNERS_CONF`, `RUNNERS_TARGETS`, `RUNNERS_CACHE` (file overrides, used by
+every test), `GH_TOKEN` / `GITHUB_TOKEN`, `GH_HOST` (default host for a
+bare `owner/repo`), `RUNNERS_OS` (`linux`|`macos`|`windows`, tests).
+
+**Facts about GitHub's runner the tool relies on** (read from the
+`actions/runner` source, 2026-12-11): the config script takes any argument
+from the environment as `ACTIONS_RUNNER_INPUT_<ARG>`, so the token is
+passed as `ACTIONS_RUNNER_INPUT_TOKEN` and never appears in an argument
+list; `config.sh` refuses root unless `RUNNER_ALLOW_RUNASROOT` is set;
+`svc.sh` does not exist until the runner is registered (it is written from
+`bin/systemd.svc.sh.template` / the darwin one), needs root on Linux
+(`install [user]`, `start`, `stop`, `status`, `uninstall`) and refuses root
+on macOS; the `.service` file holds the systemd unit name (Linux), the
+plist path (macOS) or the service name (Windows, only with
+`--runasservice` at registration, elevated); `.runner` is JSON (`agentId`,
+`agentName`, `poolName`, `gitHubUrl`, `workFolder`, `ephemeral`; read with
+the key case ignored); logs are `_diag/Runner_YYYYMMDD-HHMMSS-utc.log`
+and `Worker_…`, and the listener log carries `…Z: Running job: NAME` and
+`…Z: Job NAME completed with result: RESULT` lines.
+
+**Sheets** (`1`–`4`): runners (the folders: `running`, `busy`, `stopped`,
+`failed`, `not set up` = unpacked but not registered, `broken` = no config
+script), github (the registrations GitHub has for each scope, grouped under
+headings: `online`, `busy`, `offline`; an unreadable scope is one coral
+row with the API's reason), jobs (recent jobs from the runners' own logs,
+newest first, at most 300), setup (five rows: GitHub access, latest runner
+release, runners folder, download cache, watched scopes).
+
+**Where runners are.** `rn_dirs`: the lines of `runners.conf` (adopted
+folders, `I`), every folder in `RUNNERS_HOME` that holds `config.sh` /
+`config.cmd`, and `~/actions-runner` (the folder GitHub's own instructions
+use); duplicates are dropped with `-ef`. A **scope** is where a runner
+registers: `rn_scope` accepts a URL, `owner/repo`, `org` or
+`enterprises/name` and gives the API path (`repos/o/r`, `orgs/o`,
+`enterprises/e`) and host (GitHub Enterprise Server: `https://HOST/api/v3`,
+`gh --hostname`).
+
+**Data path.** `rn_scan` (background, `JOB=scan`) starts everything that
+is a process at once and reads it after one `wait`: `uname -m`, one `ps`
+(Windows: one PowerShell `Win32_Process` query for `Runner.*`), `launchctl
+list` (macOS), and per runner `bin/Runner.Listener --version` and its
+service state (`systemctl is-active`, `sc.exe query`). A runner is
+`running` when a listener process started from its folder exists or its
+service is active, `busy` when a `Runner.Worker` from its folder exists.
+The scan's own `--version` probes are skipped when the process list is
+read (they once showed up as the listener's pid). Jobs come from one awk
+(`RN_JOBS_AWK`, POSIX) over the newest four listener logs of every runner,
+then one `sort`. Two follow-up jobs run one at a time (`next_job`): `remote`
+(`rn_remote`, one API call per scope side by side, parsed by the generic
+JSON flattener `RN_FLAT_AWK` — no `jq`; first 100 runners per scope) and
+`sizes` (`du -sk` of every runner folder, every work folder and the cache;
+`…` until then). Render reads arrays only.
+
+**Network.** The start-up scan is local. GitHub is contacted only when the
+GITHUB sheet is first shown (`want_remote`; after that a rescan refreshes
+it), by `Enter` on "Latest runner", and by the actions that say so (a
+token for register / remove, labels, deleting a registration, the package
+download). `--list` never does.
+
+**GitHub access** (`rn_api METHOD HOST PATH [JSON]`): `gh api` when gh is
+installed (its own login), else `curl` with `GH_TOKEN` / `GITHUB_TOKEN` —
+header, method and body go to curl as a config on **stdin** (`-K -`), never
+argv, never a file. Neither → `i` and `d` ask the user to paste the
+registration / removal token from the repository's settings page (read
+hidden). Tokens are never stored and never printed; `cmd_label` shows
+`(token in the environment)`.
+
+**New runner (`i`)**: questions first (scope, name `[A-Za-z0-9._-]{1,64}`,
+extra labels, runner group for an organization / enterprise, ephemeral,
+replace an existing registration of that name, service), the registration
+token, a summary and one confirmation; then `pkg_get` (newest release from
+`api.github.com/repos/actions/runner/releases/latest`, its SHA-256 for this
+platform from the `BEGIN SHA <platform>` marks, download to
+`cache/<file>.part`, compared with `sha256sum` / `shasum -a 256` — a
+mismatch deletes the file and nothing is unpacked; no checksum tool or no
+published sum asks first; a checked package gets an `.ok` marker and is
+reused, also offline), unpack (`tar -xzf`; Windows `unzip`, else System32
+`tar.exe`), `rn_cfg` (`./config.sh --unattended --url … --name … --work
+_work [--labels] [--runnergroup] [--ephemeral] [--replace]
+[--runasservice]`; Windows `cmd.exe /c .\config.cmd`, the `.\` is needed).
+A failed registration on Linux offers `bin/installdependencies.sh` (root)
+and one retry, then offers to delete the new folder. Service: Linux with a
+running systemd `svc.sh install <user>` + `start` (through `sudo sh -c 'cd
+… && exec ./svc.sh …'`, since `as_root` cannot `cd`); macOS the same
+without root; Windows only from an elevated shell (`nt_is_admin`), chosen
+at registration. Without a service the runner is started in the background
+(`nohup <dir>/run.sh`, output in `_diag/toolbox-run.log`). `Enter` on a
+`not set up` row runs the same questions for the existing folder
+(`do_register`).
+
+**Other actions.** `t` / `Enter` start/stop and `R` restart (`rn_ctl`:
+`svc.sh` / `sc.exe` for a service, else `rn_bg_start` / `rn_bg_stop`);
+background `quick` when no password and no question is needed, in the open
+terminal when sudo may ask or a job is running (stopping fails that job:
+confirmed). Stopping a hand-started runner re-checks that the pid still is
+a process of that folder (`rn_pid_here`: `/proc/<pid>/cmdline`, `ps -p`,
+`tasklist` on Windows), ends the `run.sh` wrappers first, sends TERM and
+waits 15 s. `S` installs or removes the service. `L` follows the newest
+listener log (and the worker's while a job runs), `v` pages a report,
+`Enter` on a job pages its worker log (the last `Worker_*` file started
+before the job ended); every log line goes through `rn_clean`, so control
+characters show as `?`. `e` edits the runner's `.env`. `E` sets the custom
+labels through `PUT …/actions/runners/ID/labels`. `c` empties the work
+folder of a stopped runner. `d` removes a runner — its name typed, then
+stop, `svc.sh uninstall`, `config.sh remove` with a removal token
+(`--local` after a second yes when no token can be had: GitHub then keeps
+an offline entry), then optionally the folder — or, on the GITHUB sheet,
+deletes a registration that lives elsewhere (name typed; a local one is
+refused with a pointer to sheet 01). `I` adopts a folder.
+
+**Guards.** `guard_dir` (work folder, runner folder): a real directory,
+not a symlink, resolved with `cd -P`, at least two levels below `/` (three
+on Windows: `/c/x/y`), not the home folder or above it, not the toolbox,
+inside it or above it; compared ignoring case on Windows and macOS.
+`guard_runner_dir` also wants `config.sh` / `config.cmd` and `bin/`.
+
+Verified (2026-12-11): action suite 64/64 in an offline Linux container
+(`postgres:18` image: bash 5.2, mawk, procps; stub runner package, stub
+`gh` and `curl`, scratch HOME, non-root) — new runner with the token from
+the API and with a pasted one, token only in the environment and never
+printed, checksum match / mismatch / cached package, wrong token with the
+folder removed again, bad names and scopes, organization options, stop /
+start / restart of a real process with a new pid, a stale pid refused,
+work-folder clean and its refusals, every guard, service install / remove
+through `svc.sh`, the GitHub list with labels, `PUT` labels, `DELETE` of a
+registration and the refusal for a local one, watched scopes, adopt,
+remove with an API token / `--local` / folder delete / forget, the job's
+worker log and the report free of escape sequences. Windows Git Bash:
+events 23/23 (sheet switch asks GitHub once, search, refusals, mouse,
+every detail pane) including the real `cmd.exe /c .\config.cmd` path with
+a stub batch file (arguments with commas intact, token from the
+environment) and the guards on `/c`, `C:\Windows` and the home folder;
+`--list` on fixtures and from this host. Frames: 8,970 (13 widths 40–200 × 10 heights 8–50 × 23 states × 3 color depths), 0 failures.
+Not verified: a real registration against GitHub (no runner was downloaded
+or registered: the real package was never run here), a real `svc.sh`
+(systemd and launchd), a Windows service, the real `gh` and a real token,
+`installdependencies.sh`, macOS and `/bin/bash` 3.2, a real TTY.
+
+Limitations: no manual upgrade (a registered runner updates itself); the
+first 100 runners per scope; a Windows service can only be chosen when the
+runner is registered and from an elevated shell; a runner started by hand
+on Windows may end when its console closes; jobs are read from the newest
+four listener logs (the runner deletes logs after 30 days) and their times
+are UTC; a service that runs as another user leaves files `c` and `d` need
+sudo for; just-in-time (`--jitconfig`) runners and runner-group management
+are out of scope.
+
 ## 6. Verification
 
 This environment has **no real TTY**, so the interactive UI cannot be exercised
@@ -2766,6 +2934,7 @@ bash -n tools/backup/run.sh
 bash -n tools/db/run.sh
 bash -n tools/logs/run.sh
 bash -n tools/health/run.sh
+bash -n tools/runners/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
 ./cli.sh list
 ./cli.sh agents --list      # 24 rows from agents.conf
@@ -2810,6 +2979,8 @@ bash -n tools/health/run.sh
 ./cli.sh health --help
 ./cli.sh health --list      # read-only; runs every check once (about a minute on Windows)
 ./cli.sh health --check     # exit 0 ok / 1 warning / 2 critical; records tools/health/state/
+./cli.sh runners --help
+./cli.sh runners --list     # read-only, local only; runner folders and their recent jobs
 ./cli.sh does-not-exist     # exits 2, prints the tool table
 ```
 
@@ -3106,7 +3277,7 @@ tool, §5b, the sheet layer extracted from it into `lib/tui.sh`, the `nginx`
 and `ssl` tools, §5c/§5d, and the `ssh`, `services`, `ports`, `hosts`,
 `disk`, `cron` and `firewall` tools, §5e–§5k, and the `proc`, `net`,
 `env`, `git`, `backup`, `db` and `users` tools, §5l–§5r, and the `logs`
-and `health` tools, §5s/§5t — the whole
+and `health` tools, §5s/§5t, and the `runners` tool, §5u — the whole
 tool-suite expansion in `PLAN.md`, the last seven built by parallel agents
 under an isolation contract and merged one at a time) is
 complete. Per invariant 13 the plan files hold

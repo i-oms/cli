@@ -77,6 +77,22 @@ on macOS or Linux.
 
 ### Added
 
+- **`runners`: GitHub Actions self-hosted runners (`RUN-021`).** Create a
+  runner in one flow — repository or organization, name, labels, group,
+  ephemeral — with the newest runner release downloaded and checked against
+  its published SHA-256, registered, and installed as a service (systemd,
+  launchd, a Windows service from an elevated shell) or started in the
+  background. Sheets for the runners on this machine (start/stop, restart,
+  service on/off, follow logs, `.env`, labels, clean the work folder,
+  remove), the registrations GitHub has for the same repositories and
+  organizations (delete a leftover one), recent jobs with their logs, and
+  setup. Tokens come from `gh` or `GH_TOKEN`, or are pasted; they are never
+  stored and reach the runner through the environment, not a command line.
+  Nothing contacts GitHub until sheet 02 is opened or an action needs it.
+  Verified with a stub runner package and stub `gh` / `curl` in a Linux
+  container (64 action checks) and on Windows Git Bash; **not** verified
+  against GitHub itself: no real runner was downloaded or registered.
+
 - **`logs`: a Logs Manager (`LOG-019`).** One list for log files (rotated
   copies folded in, `.gz`/`.bz2`/`.xz`/`.zst` read on the fly), journald
   units, docker containers, Windows event log channels and the macOS
