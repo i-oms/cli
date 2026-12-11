@@ -68,3 +68,10 @@ tools/backup/state/
 tools/db/connections.conf
 # services tool: SCM records saved before a Windows service is deleted.
 tools/services/backups/
+# logs tool: watched paths and saved searches.
+tools/logs/watch.conf
+tools/logs/searches.conf
+# health tool: thresholds, custom checks and run state.
+tools/health/checks.conf
+tools/health/custom.conf
+tools/health/state/

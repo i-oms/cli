@@ -27,7 +27,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   metadata, entry script, config and data. Dropping the folder in is the only
   installation step; the one thing tools share is the TUI runtime in
   `lib/tui.sh`.
-- Eighteen tools exist today: `agents` (the Agent Launcher TUI), which installs,
+- Twenty tools exist today: `agents` (the Agent Launcher TUI), which installs,
   opens and manages CLI coding agents; `docker` (the Docker Manager TUI),
   which manages containers, images, volumes, networks, compose projects and
   disk usage through the `docker` CLI; `nginx` (the Nginx Manager TUI), which
@@ -58,7 +58,13 @@ A dependency-free Bash **toolbox** for terminal utilities.
   jobs, schedules, verify and restore; `db` (the Database Manager TUI), with
   Postgres, MySQL/MariaDB, Redis and SQLite; and `users` (the Users Manager
   TUI), with accounts, groups, sudo, `authorized_keys` and logins behind
-  lockout guards. Every tool except agents is a "sheet tool" built on the sheet layer in
+  lockout guards; `logs` (the Logs Manager TUI), which reads, follows,
+  searches and cleans log files with their rotated copies, journald units,
+  docker containers, Windows event log channels and the macOS unified log,
+  with error counts, saved searches and a `--check` for monitoring; and
+  `health` (the Health TUI), one status sheet for the machine: checks with
+  thresholds and mutes, custom checks, history and a scheduled `--check`.
+  Every tool except agents is a "sheet tool" built on the sheet layer in
   `lib/tui.sh` (DESIGN.md §5). Shared data libraries sit next to it — no
   UI, no `lib/tui.sh` needed, one name prefix each: `lib/ports.sh` (the
   socket-table parser), `lib/net.sh` (DNS flush, resolver check, Windows
@@ -220,14 +226,14 @@ cli/
 ├── check-theme.sh          guard: no entry script may redefine a theme function
 ├── lib/
 │   ├── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
-│   ├── ports.sh            shared socket-table parser (ports; firewall, proc)
-│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers (hosts, net, users, firewall)
+│   ├── ports.sh            shared socket-table parser (ports; firewall, proc, health)
+│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers (hosts, net, users, firewall, logs)
 │   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users)
-│   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users)
+│   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health)
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
-│   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db
-│   ├── util.sh             ut_tmo command watchdog (db, net), ut_clip clipboard (ssh, net)
-│   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (cron, backup; ssl removes its old job)
+│   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db, logs, health
+│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health), ut_clip clipboard (ssh, net, logs)
+│   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (cron, backup, health; ssl removes its old job)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: what it is, install, use, update
 ├── CONTRIBUTING.md         contributor rules, add-a-tool, how to verify
@@ -349,6 +355,21 @@ cli/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh, lib/util.sh)
         ├── connections.conf saved connections, no passwords; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
+    └── logs/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/dates.sh, lib/docker.sh, lib/util.sh, lib/net.sh); --check runner
+        ├── watch.conf      watched files / folders, "path|label"; created by i, git-ignored
+        ├── searches.conf   saved searches (7 |-separated fields); git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        └── PLAN.md         work plan, decisions, verification log
+    └── health/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/dates.sh, lib/ports.sh, lib/sched.sh, lib/docker.sh); --check / --report runner
+        ├── checks.conf     settings, thresholds, overrides, mutes; created on first change, git-ignored
+        ├── custom.conf     your own checks + the notify hook; created on first save, git-ignored
+        ├── state/          history, last run, custom.conf trust, schedule launcher; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
         └── PLAN.md         work plan, decisions, verification log
 ```
@@ -2377,6 +2398,336 @@ are not read (`pwpolicy` per user would cost a fork each); `log_follow`
 (`tail -f`) and the sudo password prompt need a real terminal; LDAP/AD
 accounts appear through `getent` but their changes belong to the directory.
 
+## 5s. The `logs` tool
+
+Entry: `tools/logs/run.sh` (`./cli.sh logs`, or directly). Drawing number
+`LOG-019`. Flags: `--list`/`-l` (plain tables: every source with size,
+rotated copies, last write and error counts, the most repeated error and
+warning messages, logrotate stanzas, journald limits, saved searches; exit 1
+when no source is found), `--check [NAME]` (counts one or every saved search
+without a terminal, one line each `NAME: N matches in WINDOW (threshold T)
+ok|OVER`; exit 1 when a count is over its threshold, else 2 for an unknown
+name or a bad line, 3 when a search had no usable source, 0), `--help`/`-h`
+(header lines 5–20). No TTY → `--list`. All three work from a lone copy of
+the folder: everything above the "The TUI" banner in `run.sh` is
+library-free (`lg_*`), with `[[`-guarded one-line stand-ins for `dt_civil`,
+`dk`, `ut_tmo` (no watchdog) and `nt_nopc`. Env: `LOGS_DIRS` (`:`-separated
+folders to scan instead of the defaults; `C:/x` and `C:\x` accepted on
+Windows), `LOGS_WATCH`, `LOGS_SEARCHES` (the two conf files),
+`LOGS_TAIL` (lines Enter shows, 500), `LOGS_SCAN_MB` (how much of the end of
+each file the error scan reads, 16), `LOGS_DEPTH` (folder depth, 3),
+`LOGS_BIG_MB` (amber size and the typed-word threshold, 100),
+`LOGS_EXPORT_DIR` (default `~/log-exports`), `LOGS_CHANNELS` (Windows
+channels, default `Application,System,Security,Setup`), `LOGS_JOURNAL_MAX` /
+`LOGS_EVENT_MAX` (entries read per error scan, 20000 / 5000),
+`LOGS_NO_DOCKER`, `LOGS_NO_JOURNAL`, `LOGS_BACKEND` (`linux`|`macos`|
+`windows`), `LOGS_ROTATE_CONF` / `LOGS_ROTATE_D` / `LOGS_JOURNALD_CONF`
+(config paths), and for tests `LOGS_FIXTURES` (a folder of recorded command
+output, `has-<cmd>` files say which commands "exist"), `LOGS_NOW`
+(`YYYY-MM-DD HH:MM:SS`) and `LOGS_TZ` (`+0530`).
+
+**Sources** (one row model, `S_*` arrays; `S_KEY` = `kind:id` is also the
+key saved searches store): `file:/path` — every file below the roots
+(`/var/log`; macOS also `/Library/Logs`, `~/Library/Logs`; Windows
+`%SYSTEMROOT%\Logs`) and the `watch.conf` entries (`path|label`, a file or a
+folder; a watched file is listed even before it exists), rotated copies
+folded into their live file (`name.N`, `name-YYYYMMDD[-N]`,
+`name.YYYY-MM-DD`, `.old`/`.prev`/`.bak`, each optionally `.gz .bz2 .xz .zst
+.Z`; a live file may be missing while its rotated copies remain); binary
+names (`wtmp`, `*.journal`, `*.evtx`, `*.etl`, `*.db`, `*.xml`, …) and
+`journal/` folders are skipped. `journal:` (all units) and `journal:UNIT`
+(from `journalctl -F _SYSTEMD_UNIT`, at most 400; the journal counts as
+present when it reports its disk usage, since entries written without a unit
+name none). `docker:NAME` (from one `docker ps -a` + one `docker inspect`
+for log driver, `max-size`/`max-file` and the log path). `event:CHANNEL`
+(`wevtutil gl`/`gli`; a channel that answers "Access is denied" is listed as
+`no access`). `oslog:` (macOS `log show` / `log stream`).
+
+**Data path — two background jobs, chained.** `scan_job` lists everything
+(lines with `\037` as the field separator, documented above `lg_channels`):
+one `find … -exec ls -lnLd {} +` per root through one awk (`LG_LS_AWK`:
+size and mtime from `ls` — no `stat`, whose flags differ per OS — rotated
+siblings grouped, a `sort` for the order), the journal/docker/wevtutil
+probes side by side, the logrotate config (`logrotate.conf` + its
+`include`s: per-stanza frequency, `rotate`, `compress`, `size`, `maxage`,
+`dateext`, with the file's defaults inherited), journald's
+`SystemMaxUse`/`SystemKeepFree`/`MaxRetentionSec`/`Storage` (conf + drop-ins)
+and the size order of the SPACE sheet (`o|` line: the UI never sorts). Then
+`errs_job` counts errors and warnings of the last hour and 24 h for every
+source in **one awk** (`LG_AWK`, `op=scan`): the last `LOGS_SCAN_MB` of each
+file (small readable files through one `awk` reader for all of them —
+`LG_CAT_AWK`, a fork per file was ~1 s each on the busy Windows host; big
+ones `tail -c`; plus a sibling rotated within the day), `journalctl -p
+warning --since "24 hours ago" -o json` once for all units (`LG_MAP` maps a
+unit to its row), `docker logs --since 24h --tail 20000` per running
+container (at most 16) and one `wevtutil qe … /f:RenderedXml` per readable
+channel, all in parallel. Sources are separated in the stream by marker
+lines carrying a per-run random nonce (`lg_mark`), so a log line can never
+switch the source. The awk reads syslog, ISO, nginx/apache access and error,
+bracketed-epoch, JSON lines (`time`/`ts`/`@timestamp`, `level`/`severity`,
+`msg`/`message`), journald JSON, wevtutil XML and macOS compact lines; a
+line without a time stamp inherits the previous line's, else counts as
+"undated" (kept in searches, counted as 24 h, flag `u`). Severity comes from
+the format's own field, else from keywords; access-log 5xx = error, 4xx =
+warning. Messages are normalised (numbers, hex, uuids, addresses → `N`,
+`<hex>`, `<id>`, `<ip>`) and grouped; output `C|` (counts per source) and
+`T|` (count, source, level, first/last seen, the message and two examples),
+sorted by `sort` so the most repeated message comes first. POSIX awk only
+(verified on gawk, mawk and busybox awk). Render reads arrays only.
+
+**Untrusted text.** Log lines are other programs' input. The awk's `clean()`
+turns every control character into `?` before a line reaches a job result,
+and everything printed in the open terminal goes through `lg_clean` (`tr`),
+so an escape sequence in a log cannot move the cursor, set the title or fake
+a prompt. A plain readable file opens in `less` directly (`LESS=`
+`LESSSECURE=1`, no `-R`: less shows control bytes as `^X` and cannot run
+shell commands). `watch.conf` and `searches.conf` are parsed and validated,
+never executed; a bad line stays listed with its reason and is never run.
+
+**Sheets** (`1`–`4`): sources (grouped: WATCHED, FILES, JOURNAL, DOCKER,
+EVENT LOG, UNIFIED LOG; status = size or state, aux = errors / warnings of
+the last hour, `…` while counting), errors (BY SOURCE, then TOP MESSAGES —
+`Enter` on a source pages its warnings and errors of the last 24 h, on a
+message shows count, first/last seen and two examples), space (every source
+by size including rotated copies; amber over `LOGS_BIG_MB` or a `json-file`
+container without `max-size`, coral over 1 GiB), searches (saved searches
+with their last count). Marks (`Space`, `a`, `Esc`) on sources only, by
+`S_KEY`.
+
+**Reading.** `Enter` view (file: `less +G`; journal `journalctl -n`,
+`docker logs --tail`, the newest events, `log show --last 10m`), `f`/`L`
+follow (`tail -F` — several marked files at once —, `journalctl -f`,
+`docker logs -f`, `log stream`; the event log has no follow, so
+`follow_events` asks every 2 s for records after the last `EventRecordID`),
+`F` search and `D` export over the marked sources or the selected one: text
+or regex (awk ERE, checked with bash `=~` first), case, a time window
+(`30m 1h 2d 1w`, `today`, `yesterday`, a date, `2026-12-10 10:00..11:00` —
+an end without seconds includes that minute — or `all`), a severity floor
+(`any info notice warn err crit`). One `lg_find_run` feeds every source
+(rotated copies too, unpacked by suffix; a copy last written more than a day
+before the window is skipped; journald and docker get `--since`/`--until`,
+the event log an XPath time and level filter) through the same awk; with
+several sources each line is prefixed `name: `. The result is paged
+(`less -S`) and can be saved; an export is written to `<file>.part` and
+renamed, never over an existing file. `F` then offers to keep the search.
+
+**Saved searches** (`searches.conf`, git-ignored):
+`name|sources|mode|window|severity|threshold|pattern` — pattern last, so it
+may hold `|`; sources `;`-separated keys; mode `text|text-cs|regex|
+regex-cs`; window relative only (`N[mhdw]`, `today`, `all`). `Enter` runs
+and pages, `T` counts in the background (`JOB=count`), `i`/`e`/`d` write
+through `conf_put` (a temp file + `mv`; an edit or delete is refused when
+the line changed since it was read). Counts survive a reload by name.
+
+**Changes are guarded.** Every one runs in the open terminal through
+`run_shown` (the exact command, `sudo` shown when `w_root` will add it) after
+a confirmation. `lg_guard` allows a path only when it is a regular file (not
+a symlink — container images link logs to `/dev/stdout`) whose folder,
+resolved physically with `cd -P`, lies inside a scanned root or a watched
+folder, or is a watched file or one of its rotated copies (case-insensitive
+on Windows and macOS). `x` empties a live file in place (`sh -c ': > "$1"'`,
+so the writer keeps its handle and owner/mode stay; the word `empty` over
+`LOGS_BIG_MB`). `d` on SPACE deletes rotated copies last written more than N
+days ago (a fresh listing, never the live file; the word `delete` for 1 GiB
+or more than 20 files). `z` gzips one rotated copy (warns when it was
+written within the hour). `R` runs `logrotate -f` on the config file whose
+stanza covers the file. `c` is `journalctl --vacuum-time=` (`12h 7d 2w`) or
+`--vacuum-size=` (`500M 2G`): anything that does not parse cancels, and the
+word `vacuum` is always required. Docker container logs are not emptied
+here (the docker tool's `x` does that inside the engine's VM); the sheet
+flags the missing limits instead. `S` (`sudo -v` in the open terminal, then
+`sudo -n` for listings and reads, as in ports) shows root-only folders and
+every unit's journal; `S` again goes back. On Windows the Security channel
+needs an elevated shell.
+
+Verified (2026-12-11): fixture suite (syslog, nginx access/error, JSON
+lines, CRLF, escape sequences, undated lines, rotated `.1`/`.gz`/dated
+copies, journald JSON, docker, logrotate, a forged marker line) 156/156 on
+Debian 12 (mawk, bash 5.2) and Alpine (busybox, bash 5.3) and on Windows Git
+Bash (gawk); actions on scratch files 121/121 on both Linux images (empty,
+typed-word thresholds, delete rotated by age, compress, export `.part` →
+rename and no overwrite, searches over marks, saved-search add / edit /
+delete / stale-file refusal, `--check` exit codes 0/1/2/3, watch add /
+unwatch, the guard: symlink, outside folder, `..`, a look-alike name,
+vacuum and logrotate command lines through recording stubs, view / follow /
+details output free of escape sequences); events 80/80 (real background
+scan → error scan → count chain, sheets, headings never selected, search,
+marks, refusals, mouse); a real journald in a Debian container 18/18
+(`-o json` counts, `--since @epoch`, `-p`, `--check`, a real
+`--vacuum-size` and `--vacuum-time`); a NOPASSWD sudo user 28/28 (root-only
+file listed unread → `S` → counted, searched and viewed through `sudo -n`,
+emptied with owner and mode kept, a real `logrotate -f`, compress, delete);
+Windows 11 Git Bash 34/34 (the real event log read-only: 4 channels,
+Security `no access`, newest events, level and time filters, the follow
+step; scratch files: `C:\` paths, case-insensitive guard, empty, delete,
+export); macOS backend on recorded-format fixtures 15/15. Frames: 15,280
+(86 widths 40–200 × 13 heights 8–50 × 4 sheets × states × 3 color depths),
+0 failures. Not verified: a real Mac (`log show`, BSD `ls`/`find`/`tail`,
+`/bin/bash` 3.2), a journal under a real systemd (units, the user-only
+"limited" view, `sudo` for other units), `docker logs` time filters against
+a Linux engine with the json-file path readable, an elevated Windows shell
+(Security channel), `wevtutil` in a non-English Windows (the XML is
+language-neutral, the rendered message is not parsed), a real TTY (`less`,
+`tail -F` with Ctrl-C, the 2 s event follow loop).
+
+Limitations: the error scan reads the end of each file (`LOGS_SCAN_MB`) and
+the newest 20000 journal / 5000 event entries, so counts on a very busy
+source are a lower bound for 24 h; syslog lines carry no year and no zone
+(the current year, local time; a date in the future is taken as last
+year); severity of free-form lines is a keyword guess; a file search with a
+window still reads the whole live file (only rotated copies are skipped by
+age); the first scan takes 10–40 s on a loaded Windows host (about 25
+process starts, in the background); docker sizes are known only where the
+engine's log file is readable from the host (not on Docker Desktop);
+`logrotate -f` on one included file does not apply `logrotate.conf`'s
+defaults (said on screen).
+
+## 5t. The `health` tool
+
+Entry: `tools/health/run.sh` (`./cli.sh health`, or directly). Drawing number
+`HLT-020`. Flags: `--list`/`-l` (plain table of every finding, worst first;
+read-only, records nothing; exit 0), `--check [NAME…]` (one line per finding
+and a summary; exit 0 ok / 1 warning / 2 critical / 3 usage or cut short;
+`--quiet` prints only warnings and criticals; a full run appends
+`state/history`, rewrites `state/last` and feeds the notify hook; a run for
+named checks records nothing), `--report [--md]` (the last recorded run,
+plain or Markdown), `--trust` (confirm `custom.conf` from a terminal),
+`--conf FILE` / `--custom FILE` / `--state DIR`, `--help`/`-h` (header lines
+5–20). No TTY → `--list`. Env: `HEALTH_CONF`, `HEALTH_CUSTOM`,
+`HEALTH_STATE`, `HEALTH_TMO` (seconds per probe, default 12; 60 on Windows),
+`HEALTH_TAG` (the schedule's tag, tests), `HEALTH_BACKUP_STATE`,
+`CERTBOT_DIR`, `ACME_HOME`, and for tests `HEALTH_OS` +
+`HEALTH_FIXTURES=DIR` (replay captured command output), `HEALTH_NOW`,
+`HEALTH_EUID`.
+
+**Lib-free core.** Everything above the "The TUI" banner needs no library
+(`hl_*` functions), so `--list`, `--check`, `--report` and the scheduler work
+from a lone copy of the folder. `lib/util.sh`, `lib/dates.sh`, `lib/docker.sh`
+have one-line `[[`-guarded stand-ins (`ut_tmo` without a watchdog, `dk`,
+`dt_civil`, `dt_to_iso`); without `lib/ports.sh` the risky-ports check is
+skipped with a note; without `lib/sched.sh` the SCHEDULE sheet explains.
+
+**Sheets** (`1`–`5`): overview (one row per finding, worst first: critical,
+warning, unknown, ok, muted; `p` adds rows that are off, hidden or not
+applicable), checks (the catalog with its thresholds, and under each check
+its overrides `>` and mutes `x`; bad lines of `checks.conf` at the end),
+custom (your checks and the notify hook; bad lines), history (state changes,
+newest first), schedule (six fixed rows: scheduled check, interval, notify
+hook, last recorded run, run now, last report).
+
+**Data path.** `hl_collect [ids] [custom names]` is the one collector: the
+start phase launches every probe at once through `hl_cap NAME cmd…` (output
+in a temp file, status in `NAME.rc`, each under `ut_tmo`), one `wait`, then
+pure-bash parsers print `M|id|instance|value|text|note|floor` lines between
+`B|epoch|os|ids|names` and `Z|done` (plus `X` trust, `Y` OS name and kernel,
+`S` schedule state and the `HN`/`HS`/`HE` history digest, one `awk` over
+`state/history`). The TUI runs it with `bg_start` (`JOB=scan`), `--list` and
+`--check` in the foreground. `hl_apply` reads it (a partial run replaces only
+its checks; without `Z|done` the run counts as cut short), `hl_eval` applies
+thresholds, overrides and mutes fork-free — so `e`, `m`, `t` re-evaluate at
+once without a rescan. `floor` forces a state where a number cannot say it
+(`w`, `c`, `u` unknown, `n` not applicable). `R` re-runs one check, `r` all;
+`IDLE_EVERY=1` + `sheet_idle` rescan every `auto` seconds (`A`: off / 30 /
+60 / 300) — never the network checks. Linux: `/proc` files read in bash, one
+`cat /proc/[0-9]*/stat` twice a second apart (zombies, top memory, CPU now),
+`df -kP`, `df -iP`, `systemctl list-units --state=failed` or `rc-status`,
+`timedatectl`/`chronyc`, the package manager's cached lists (`apt-get -s`,
+`dnf -C`, `apk version`, `pacman -Qu` — never a refresh), `/etc/shadow`,
+the auth log or sshd's journal. macOS: `sysctl`, `vm_stat`, `df`, `ps`,
+`launchctl list`, `brew outdated`, `socketfilterfw`. Windows: **one**
+`powershell.exe` run with the script on stdin (memory, page file, disks,
+failed auto-start services, top process, reboot flags, local accounts), plus
+`w32tm`, `netsh advfirewall`, `schtasks /Query /FO CSV /V`. Everywhere:
+`pt_collect` + `pt_risk` (`lib/ports.sh`), `docker ps -a` through `dk`,
+certbot `live/*/cert.pem` and acme.sh certificates through two `openssl`
+starts for all of them, `sshd_config`, and the backup tool's
+`state/*.last` (read only — the backup tool is never run).
+
+**Checks** (id: warn / crit, owner tool): `load` 100 / 200 % of the cores
+(Windows: CPU busy now, 95 / -; proc), `memory` 85 / 95 %, `swap` 60 / 90 % (proc),
+`disk`, `inodes` 85 / 95 % per volume (disk), `mounts` (fstab says
+read-write but it is read-only, or not mounted; disk), `services` 1 / 5
+failed (services), `zombies` 5 / 50, `hog_mem` 50 / 80 % of RAM, `hog_cpu`
+90 % of a core (proc), `timesync`, `updates` 50, `updates_sec` 1 / 20,
+`reboot`, `uptime` 180 days, `certs` 21 / 7 days left per certificate (ssl),
+`firewall` off (firewall), `sshd` weak settings (users), `ports` risky
+listeners on every interface (ports), `docker` restarting / unhealthy /
+exited with an error 1 / 5 (docker), `backup` 48 / 168 hours since each
+job's last run, failed = critical (backup), `tasks` failed timers / tasks
+(cron), `logins` 20 / 200 failed logins (users), `accounts` 14 / 3 days to
+a password or account expiry (users), and — only with network checks on —
+`dns` and `outbound` (net). Pseudo filesystems (tmpfs, overlay, squashfs,
+macOS system volumes) are left out. `Enter` on a finding opens its owner
+tool as a hosted child (`TOOLBOX_HOST=1 bash cli.sh <tool>`, the
+dispatcher's hand-off: 200 = back to Health, 201 = quit everything).
+
+**`checks.conf`** (git-ignored, parsed never sourced; `|`-separated, `#`
+comments; the tool writes a commented header):
+`set|KEY|VALUE` (`network on|off`, `auto 0|10|30|60|300`, `history
+100-20000` lines, `every MINUTES`, `dns_name HOST`, `outbound HOST:PORT`),
+`check|ID|on/off|WARN|CRIT` (empty = built-in, `-` = never),
+`over|ID|INSTANCE|WARN|CRIT` (one volume / certificate / job; WARN `off`
+hides it), `mute|ID|INSTANCE or *|YYYY-MM-DD or forever|NOTE`. Durations
+take `14d`, `2w`, `36h`. A line that does not parse is kept, listed (sheet
+02, `--list`) and never applied. Writes go through a temp file + `mv` and are
+refused when the file changed since it was read. A muted finding stays
+visible, dimmed, and counts neither for the worst state, the exit code nor
+the notify hook; an expired mute is shown as `expired`.
+
+**`custom.conf`** (git-ignored): `NAME | KIND | EXPECT | TIMEOUT | SEVERITY |
+TARGET` — the target is last, so a command may hold `|`. Kinds: `cmd`
+(`exit=N`, `out=TEXT`, `re=REGEX`), `http` (`status=ok` = 2xx/3xx,
+`status=N`, `out=TEXT`; curl), `tcp` (`open`/`closed`; bash `/dev/tcp`),
+`tls` (`days=N`; openssl), `notify` (the hook). `#~ ` in front = off.
+Commands run as `ut_tmo TIMEOUT bash -c TARGET`. **Trust:** the file's
+`cksum` is kept in `state/custom.trust`; the tool's own saves refresh it,
+and any other change turns every custom check and the hook off (rows say
+`not run`) until `T` on sheet 03 or `--trust` shows every command and gets a
+yes. A new or edited check is shown in full before it is saved. `http`,
+`tcp` and `tls` kinds only run while network checks are on.
+
+**History.** Each full `--check`, each manual `r` and each state change
+seen by the TUI appends `epoch|source|worst|key=state:value;…` to
+`state/history` (a quiet refresh with no change writes at most one line per
+five minutes); the file is trimmed to `history` lines once it is 10 % over.
+The digest gives each finding its "since", a 30-value sparkline
+(`det_spark_row`) and the state-change events of sheet 04.
+
+**Schedule.** `t` installs / removes a cron line (Windows: a Task Scheduler
+task) tagged `cli-toolbox-health-check` through `lib/sched.sh`
+(`sc_cron_put`, `sc_win_put`, `sc_win_tr` for a `/TR` over 255 characters,
+`sc_remove`): `bash run.sh --check --quiet [--conf … --custom … --state …]`
+every 1–59 minutes or every 1, 2, 3, 4, 6, 8, 12 or 24 hours. The notify
+hook (`custom.conf`, kind `notify`, trusted like the rest) gets the plain
+report on stdin with `HEALTH_WORST`, `HEALTH_NEW`, `HEALTH_NEW_NAMES` only
+when a full `--check` finds a problem that was not one in the previous run
+(warning → critical counts; a muted finding does not).
+
+**Network.** Off by default. `N` lists what would be contacted (the
+resolver for `dns_name`, a TCP connect to `outbound`, the custom network
+kinds, macOS `sntp`) and asks; the header shows `net on` / `net off`.
+
+Verified (2026-12-11, Windows 11 Git Bash + Docker Desktop): Windows
+read-only CLI paths and a lone copy 26/26; Task Scheduler with a
+`cli-toolbox-health-TEST` task only 6/6; parser fixtures (Linux systemd and
+OpenRC, dnf, firewall variants, macOS formats, Windows, DNS/outbound) 83/83;
+live `debian:12-slim` 79/79 and `alpine:3` (busybox) 78/78 — problems,
+thresholds, overrides, mutes, bad lines, custom trust, history cap, report,
+hook, a real crontab install/remove; event driving 157/157; frames 12,520,
+0 failures. Not verified: a real TTY (the round trip into an owner tool
+through `open_tool` has never run), a real Mac and `/bin/bash` 3.2, a host
+with a running systemd or OpenRC, real certbot/acme.sh trees, an elevated
+Windows shell, custom `http`/`tls` checks against a real server.
+
+Limitations: the Windows scan takes about a minute (one PowerShell start;
+without `powershell.exe` those checks are `unknown`; `schtasks`/`w32tm`
+output is parsed in English); failed logins from a log file count matches in
+its last 5,000 lines (a volume, not a rate); pending updates come from the
+cached package lists (never refreshed); tmpfs/overlay/squashfs are left out
+of the disk checks; `open_tool` repeats the core of `cli.sh`'s
+`launch_selected` (a shared lib helper would remove the twin); the rest is
+in `tools/health/PLAN.md`.
+
 ## 6. Verification
 
 This environment has **no real TTY**, so the interactive UI cannot be exercised
@@ -2413,6 +2764,8 @@ bash -n tools/env/run.sh
 bash -n tools/git/run.sh
 bash -n tools/backup/run.sh
 bash -n tools/db/run.sh
+bash -n tools/logs/run.sh
+bash -n tools/health/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
 ./cli.sh list
 ./cli.sh agents --list      # 24 rows from agents.conf
@@ -2451,6 +2804,12 @@ bash -n tools/db/run.sh
 ./cli.sh backup --list      # read-only; jobs and snapshots (exit 0 with no jobs)
 ./cli.sh db --help
 ./cli.sh db --list          # read-only; probes the servers it can see
+./cli.sh logs --help
+./cli.sh logs --list        # read-only; lists sources and counts errors (10-60 s on Windows)
+./cli.sh logs --check       # read-only; exit 2 with no saved searches
+./cli.sh health --help
+./cli.sh health --list      # read-only; runs every check once (about a minute on Windows)
+./cli.sh health --check     # exit 0 ok / 1 warning / 2 critical; records tools/health/state/
 ./cli.sh does-not-exist     # exits 2, prints the tool table
 ```
 
@@ -2746,7 +3105,8 @@ force-refresh tag fetch, the 2026 free/paid catalog refresh, the
 tool, §5b, the sheet layer extracted from it into `lib/tui.sh`, the `nginx`
 and `ssl` tools, §5c/§5d, and the `ssh`, `services`, `ports`, `hosts`,
 `disk`, `cron` and `firewall` tools, §5e–§5k, and the `proc`, `net`,
-`env`, `git`, `backup`, `db` and `users` tools, §5l–§5r — the whole
+`env`, `git`, `backup`, `db` and `users` tools, §5l–§5r, and the `logs`
+and `health` tools, §5s/§5t — the whole
 tool-suite expansion in `PLAN.md`, the last seven built by parallel agents
 under an isolation contract and merged one at a time) is
 complete. Per invariant 13 the plan files hold

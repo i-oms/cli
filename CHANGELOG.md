@@ -77,6 +77,38 @@ on macOS or Linux.
 
 ### Added
 
+- **`logs`: a Logs Manager (`LOG-019`).** One list for log files (rotated
+  copies folded in, `.gz`/`.bz2`/`.xz`/`.zst` read on the fly), journald
+  units, docker containers, Windows event log channels and the macOS
+  unified log, plus your own watched files and folders (`i`). `Enter`
+  views, `f` follows, `F` searches the marked sources by text or regex,
+  time window (`1h`, `today`, `2026-12-10 10:00..11:00`) and severity, `D`
+  exports a window to a file. The **errors** sheet counts errors and
+  warnings of the last hour and day per source in one background pass and
+  lists the most repeated messages with numbers collapsed. The **space**
+  sheet shows what the logs cost (rotated copies, logrotate rules, journald
+  limits, containers without `max-size`) and cleans up behind
+  confirmations: `x` empty in place, `d` delete rotated copies older than N
+  days, `z` compress, `R` force logrotate, `c` journal vacuum. Searches can
+  be saved with a threshold: `toolbox logs --check NAME` prints the count
+  and exits 1 when it is over, for cron or monitoring. Root-only logs are
+  read through `sudo` only after `S`; changes are refused outside the log
+  folders and on symlinks; control characters in log lines never reach the
+  terminal. Verified on Windows Git Bash (real event log, read-only),
+  Debian (mawk, a real journald, logrotate, sudo) and Alpine (busybox);
+  the macOS backend only against recorded-format fixtures.
+- **health** (`HLT-020`): a new Health tool — one status sheet for the
+  machine. About two dozen read-only checks (load, memory, swap, disk and
+  inodes, mounts, failed services, zombies, top processes, time sync,
+  updates, reboot, uptime, TLS certificates, firewall, sshd, risky ports,
+  Docker, backup results, failed timers / tasks, failed logins, expiring
+  accounts; DNS and outbound only with network checks on) on Linux, macOS
+  and Windows; thresholds, per-volume overrides and mutes in
+  `checks.conf`; custom command / HTTP / TCP / TLS checks that only run
+  from a confirmed `custom.conf`; a history with sparklines and state
+  changes; `--check` (exit 0 / 1 / 2) for cron, `--report [--md]`, and a
+  scheduled check with a notify hook through `lib/sched.sh`. `Enter` on a
+  finding opens the tool that owns it.
 - **`disk`: a file manager (sheet 06 FILES).** Browse any folder without
   waiting for sizes (one `ls`, folders first, sort by name / size / date /
   type with `S`, hidden entries on `.`), mark entries with `Space`, and

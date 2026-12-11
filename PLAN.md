@@ -29,6 +29,14 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | --- | --- | --- |
 | — | No outstanding tasks | — |
 
+### Possible next tools (suggested 2026-12-11, not started, not decided)
+
+`updates` (pending OS / security updates per package manager, apply, hold,
+reboot needed) and `deploy` (release folders with a `current` link, hooks,
+health check, one-key rollback). Smaller: run one command on several ssh
+hosts; a shared `host_tool NAME` in `lib/tui.sh` so health's `open_tool` and
+`cli.sh`'s `launch_selected` stop being twins; a clip for `sheet_legend`.
+
 ### Backlog — from the 2026-12-11 audit check (not started)
 
 The confirmed defects of that audit are fixed (CHANGELOG "Security"). These

@@ -34,7 +34,7 @@ keypress away, all in one shared terminal UI.
 | 📦 **Tools stay portable** | Each tool is a self-contained folder. Copy it out and it still runs on its own; there is no central registry. |
 | 🪶 **Zero dependencies** | Pure Bash 3.2+. No build step, no runtime, no package manager. |
 | 🖥️ **Truly cross-platform** | Stock macOS `/bin/bash`, Linux bash 4/5 and Windows Git Bash are all first-class. |
-| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for Let's Encrypt certificates through certbot or acme.sh, wildcards included (GoDaddy and other DNS API keys, or manual TXT records), `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, plus a file manager (copy, move, rename, archive, permissions), `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, and `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards. |
+| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for Let's Encrypt certificates through certbot or acme.sh, wildcards included (GoDaddy and other DNS API keys, or manual TXT records), `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, plus a file manager (copy, move, rename, archive, permissions), `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards, `logs` for reading, following, searching and cleaning logs (files, journald, docker, the Windows event log), and `health`, one status sheet for the machine with thresholds, custom checks and a `--check` for cron. |
 
 ## 🚀 Quick start
 
@@ -1077,6 +1077,106 @@ then the whole configuration with `visudo -c`; a failure removes it again.
 New key-only accounts get `*` as password (not `!`), so sshd without PAM
 (Alpine) does not treat them as locked.
 
+### `logs`: read, follow, search and clean logs
+
+```sh
+toolbox logs                # open the Logs manager
+toolbox logs --list         # plain tables: sources, error counts, top messages, rotation
+toolbox logs --check        # count every saved search; exit 1 when one is over its threshold
+toolbox logs --check NAME   # one saved search (for cron or monitoring)
+toolbox logs --help         # usage and key map
+```
+
+It also runs on its own: `tools/logs/run.sh`. One list for every kind of
+log on the machine: files under `/var/log` (macOS: also `/Library/Logs` and
+`~/Library/Logs`; Windows: `C:\Windows\Logs`) with their rotated copies
+folded in, journald (the whole journal and each unit), docker containers,
+Windows event log channels and the macOS unified log — plus any file or
+folder you add with <kbd>i</kbd>. Nothing is changed without a
+confirmation, and root-only logs are read only after you press
+<kbd>S</kbd>.
+
+Four sheets: **sources** (size or state, errors and warnings of the last
+hour), **errors** (counts per source for the last hour and 24 hours, then
+the most repeated messages with numbers and addresses collapsed, so "the
+same error 3,000 times" is one row), **space** (everything by size with
+rotated copies, the logrotate rule that covers a file, journald usage and
+limits, a container's log driver and `max-size`) and **searches** (saved
+searches with a threshold).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | view a log at its end · a source's errors · a message's examples · run a saved search |
+| <kbd>f</kbd> · <kbd>L</kbd> | follow live (<kbd>Ctrl-C</kbd> returns) |
+| <kbd>F</kbd> | search in the logs: text or regex, time window, severity floor; over every marked source |
+| <kbd>D</kbd> | export a time window to a file |
+| <kbd>Space</kbd> · <kbd>a</kbd> | mark sources · all / none |
+| <kbd>x</kbd> | empty a log file in place (the program writing it keeps going) |
+| <kbd>d</kbd> | delete rotated copies older than N days · stop watching a path · delete a saved search |
+| <kbd>z</kbd> · <kbd>R</kbd> · <kbd>c</kbd> | compress a rotated copy · force logrotate · journal vacuum (by age or size) |
+| <kbd>i</kbd> · <kbd>e</kbd> · <kbd>E</kbd> | watch a path / new saved search · edit a search · open the conf file |
+| <kbd>T</kbd> | count a saved search in the background |
+| <kbd>v</kbd> · <kbd>y</kbd> · <kbd>S</kbd> | details (rotated copies, rotation rule) · copy the path · scan as root |
+
+**Search windows.** `30m`, `1h`, `2d`, `1w`, `today`, `yesterday`, a date
+(`2026-12-10`), a range (`2026-12-10 10:00..11:00`) or `all`. Rotated
+copies are searched too (`.gz`, `.bz2`, `.xz`, `.zst` unpacked on the fly);
+with several sources every line is prefixed with its source.
+
+**Saved searches and monitoring.** After a search, answer `y` to keep it:
+it gets a name and a threshold. `toolbox logs --check NAME` prints
+`NAME: 12 matches in 1h (threshold 5) OVER` and exits 1 when the count is
+over the threshold (0 when not, 2 for an unknown name or a bad line, 3 when
+no source could be read), so one cron line can alert on it. Searches live
+in `tools/logs/searches.conf` (`name|sources|mode|window|severity|
+threshold|pattern`), watched paths in `tools/logs/watch.conf`
+(`path|label`); both are plain text, validated on load and never executed.
+
+**Guards.** A file is only emptied, deleted or compressed when it is a
+regular file (not a symlink) inside a scanned log folder or a watched path;
+emptying more than 100 MB wants the word `empty`, deleting more than 1 GB
+or 20 files the word `delete`, a journal vacuum always the word `vacuum`
+and a span or size that parses (`7d`, `2w`, `500M`). Control characters in
+log lines are shown as `?`, so a log cannot send escape sequences to your
+terminal. Settings: `LOGS_DIRS`, `LOGS_TAIL`, `LOGS_SCAN_MB`,
+`LOGS_EXPORT_DIR` (see `--help`).
+
+### `health`: one status sheet for the machine
+
+```sh
+toolbox health                    # open the Health sheet
+toolbox health --list             # everything, plain
+toolbox health --check --quiet    # for cron: only problems; exit 0 / 1 / 2
+toolbox health --report --md      # the last recorded run as Markdown
+toolbox health --help             # usage and key map
+```
+
+One status sheet for the machine. Health runs about two dozen read-only
+checks — load, memory and swap, disk and inode fill, read-only or missing
+mounts, failed services, zombies, the top memory and CPU process, time sync,
+pending and security updates, a pending reboot, uptime, TLS certificates
+(certbot, acme.sh), the firewall, sshd settings, risky public ports, Docker
+containers, the last result of every backup job, failed timers and tasks,
+failed logins and expiring accounts — and shows them worst first.
+
+- **01 OVERVIEW** — a row per finding; the detail pane says what was found,
+  the threshold, what to do, and `Enter` opens the tool that owns it (disk,
+  services, ssl, firewall, ports, docker, backup, …). `R` re-runs one check,
+  `m` mutes it until a date (or forever) with a note.
+- **02 CHECKS** — switch checks on and off, edit warning / critical
+  thresholds, override them for one volume, certificate or job, or hide it.
+- **03 CUSTOM** — your own checks: a command, an HTTP status, a TCP port or
+  a certificate's days left. Commands are shown before they are saved, and a
+  `custom.conf` edited outside the tool does not run until you confirm it.
+- **04 HISTORY** — every state change with its time; sparklines per check.
+- **05 SCHEDULE** — a cron line or Task Scheduler task that runs
+  `--check` every N minutes, and an optional notify hook that gets the report
+  when something gets worse.
+
+Nothing contacts another host until you turn network checks on (`N`):
+DNS, outbound reachability and the HTTP / TCP / TLS custom checks. Settings
+live in `tools/health/checks.conf` and `custom.conf` (git-ignored).
+
 ### Add your own
 
 From the toolbox folder (your checkout, or `~/.local/share/cli-toolbox`):
@@ -1214,7 +1314,7 @@ check-theme.sh       guard: no tool may redefine a shared UI function
 lib/tui.sh           shared TUI runtime: palette, helpers, keys, terminal
 lib/ports.sh         shared socket-table parser (ports, firewall, proc)
 lib/net.sh           shared DNS-flush, resolver, elevation and Windows net.exe / netsh helpers (hosts, net, users, firewall)
-lib/sched.sh         shared scheduler helpers: tagged crontab line / Task Scheduler job, cron expression evaluator (cron, backup)
+lib/sched.sh         shared scheduler helpers: tagged crontab line / Task Scheduler job, cron expression evaluator (cron, backup, health)
 lib/sshkeys.sh       shared SSH key-line parsing, key type names, weak-key rule, batch fingerprints (ssh, users)
 lib/dates.sh         shared pure-bash calendar arithmetic (ssl, users)
 lib/procs.sh         shared process-ending helpers: liveness, kill command, guards (proc, ports)
