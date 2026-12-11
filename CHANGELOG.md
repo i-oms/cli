@@ -162,6 +162,17 @@ on macOS or Linux.
 
 ### Fixed
 
+- **`disk`: start-up no longer measures every cache, and a long measurement
+  no longer glitches the list.** Opening the tool measured every cache path
+  (including `%TEMP%`, 30 s+ on Windows) before the first frame; now only the
+  volumes are scanned at start, and the caches are measured in the background
+  when the CACHES sheet is opened (again on `R`/`r`, after a clean, or when an
+  interrupted job is queued again), one path per `du`, so sizes fill in entry
+  by entry. The progress reader re-read the whole job file from byte 0 every
+  tick and parsed a half-written last line, which cost O(n²) reads and left a
+  truncated row on screen; it now reads only what was appended (a persistent
+  file position) and carries a partial line to the next tick. `--list` still
+  measures everything in the foreground.
 - **`db`: wide table rows could not be scrolled sideways.** A page of rows
   short enough to fit on the screen but wider than it was printed cut off at
   the right edge (`less -F` quits as soon as the height fits), so columns

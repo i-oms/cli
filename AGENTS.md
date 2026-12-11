@@ -1364,28 +1364,40 @@ partial, `excluded`) / aux (share of the folder, cache kind, extension,
 **One job at a time, queued.** `bg_start` cancels the running job, so jobs
 go through `want_job`: a folder the user opens (`explore`) pre-empts
 anything, the job the visible sheet needs pre-empts a hidden one, and the
-interrupted job is queued (`JOBQ`) to start over; `lazy_job` starts LARGE
-and DUPES the first time their sheet is shown. `term_open` also stops the
-job, so the tool leaves the TUI through `t_open`, which re-queues it.
-EXPLORE streams: `explore_job` prints the `ls -lniA` listing (`E|` lines),
-then runs `du -skx` for every child folder, `PAR` at a time, each printing
-`Z|idx|kb|partial` when it ends; `job_collect` reads only the new complete
-lines of `$BG_OUT.part` on each tick (`progress`, fork-free; a half-written
-last line is read again next tick), so sizes fill in live. The order by size
-is `sort`ed inside the job (`O|` line), never sorted in bash on the UI
-thread. Measured folder sizes are memoised per path (`DM_<path>` variables
-holding `kb|partial|path`, checked on read), so going back up — or into a
-folder measured as a child — is instant; `R` drops the memo below and above
-the folder, a delete drops it above. `x_total` keeps a `du` value over the
-children's sum (blocks vs bytes).
+interrupted job is queued (`JOBQ`) to start over; `lazy_job` starts CACHES,
+LARGE and DUPES the first time their sheet is shown. `term_open` also stops
+the job, so the tool leaves the TUI through `t_open`, which re-queues it.
+Job output is read incrementally: `progress` keeps a persistent read
+position on fd 9 (`read -u 9`) and carries a half-written last line
+(`PROG_PART`) to the next tick, so each tick costs only the new bytes and a
+partial record is never parsed (the old reader re-read the whole file from
+byte 0, O(n²), and counted a partial line). `prog_reset` starts a job's
+reader over, `prog_close` closes it; `job_finish` reopens the file and skips
+the `PROG_N` complete lines already applied. EXPLORE streams: `explore_job`
+prints the `ls -lniA` listing (`E|` lines), then runs `du -skx` for every
+child folder, `PAR` at a time, each printing `Z|idx|kb|partial` when it
+ends, so sizes fill in live. The order by size is `sort`ed inside the job
+(`O|` line), never sorted in bash on the UI thread. Measured folder sizes
+are memoised per path (`DM_<path>` variables holding `kb|partial|path`,
+checked on read), so going back up — or into a folder measured as a child —
+is instant; `R` drops the memo below and above the folder, a delete drops it
+above. `x_total` keeps a `du` value over the children's sum (blocks vs
+bytes).
 
 **Caches** are a heredoc table in `run.sh` (`id|label|os|kind|paths|clean`,
 documented above it; `caches.local.conf`, git-ignored, adds lines). Path
 tokens: `~`, `@cache` (XDG), `@libc` (macOS `~/Library/Caches`), `@lapp` /
 `@app` / `@temp` (Windows env paths through `upath`, fork-free), and
 `@docker` / `@journal` / `@recycle` measured by `docker system df` (12 s
-watchdog), `journalctl --disk-usage`, or not at all. One `du -sk` measures
-every existing cache path. Cleaning prefers the tool's own command
+watchdog), `journalctl --disk-usage`, or not at all. `scan_job` measures
+only volumes: caches are their own job (`cache_job [id]`), started lazily
+when CACHES is first shown and again on `R`/`r` there, after a clean, or
+when a job was interrupted there. It runs one `du -sk` per path, `PAR` at a
+time, and prints `P|cp-index|kb` as each finishes (`CACHES_STATE`, `K_KB`
+`…` until then), so the sheet fills in live; `kb_add`/`cache_clear`/
+`caches_apply` fold the sizes in, and `--list` runs the same job in the
+foreground (a long wait on Windows, where `%TEMP%` alone is 30 s+).
+Cleaning prefers the tool's own command
 (`cmd:`, root for `sys`/`journal` kinds); a missing binary falls back to
 emptying the folder (`rm`, via `sh -c 'rm -rf -- "$1"/* …'`, shown as
 `rm -rf -- '<path>'/*`) except for docker/journal/trash/system kinds;
@@ -1393,8 +1405,10 @@ emptying the folder (`rm`, via `sh -c 'rm -rf -- "$1"/* …'`, shown as
 Windows). Folders are emptied only when `safe_clean_path` allows it: a real
 directory (no symlink), at least two levels below home (never `~/.cache`,
 `~/.local/share`, `~/Library/Caches`, `AppData/Local` themselves), a temp
-dir, or `/var/cache/*`. After a clean the scan reruns and the toast reports
-the freed size. The journal asks for the time span to keep (`7d`, `2w`,
+dir, or `/var/cache/*`. After a clean `caches` runs with `CACHE_ONLY` set,
+so only that entry is measured again (the toast appears as soon as it
+finishes, not after every other cache) and the toast reports the freed size.
+The journal asks for the time span to keep (`7d`, `2w`,
 `12h`; anything else cancels).
 
 **Deleting** (`d`, EXPLORE and LARGE): `guard_path` resolves the folder part

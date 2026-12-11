@@ -100,11 +100,13 @@ LIST_TOP=6
 LIST_BOTTOM=21
 CNT=("" "" "" "" "" "")
 LOADED=0
-JOB=""      # scan | explore | files | large | dupes | act
+JOB=""      # scan | caches | explore | files | large | dupes | act
 JOBQ=" "    # queued jobs, run in order when the current one ends
 BUSY_MSG=""
 ACT_OK=""
-PROG_N=0    # lines of the running job's output already applied
+PROG_N=0    # complete lines of the running job's output already applied
+PROG_FD=0   # 1 while fd 9 reads the running job's .part file
+PROG_FILE="" PROG_PART="" # the file fd 9 is on, and a half-written last line
 RET_JOB=""  # what to rerun after term_close (on_return)
 IDLE_EVERY=0
 
@@ -133,6 +135,8 @@ X_WANT="" # select this child once it is listed (after going up)
 # Caches (only the entries that exist here)
 K_ID=() K_LABEL=() K_KIND=() K_CLEAN=() K_PATHS=() K_KB=() K_PKB=() K_NOTE=()
 CP_PATH=() CP_K=() # every existing cache path and its entry
+CACHES_STATE=none # none | done (measured lazily, on the CACHES sheet)
+CACHE_ONLY=""     # measure only this cache entry (after a clean)
 CLEAN_ID="" CLEAN_BEFORE=-1
 # Large files
 G_PATH=() G_BYTES=() G_MT=() G_GONE=()
@@ -414,6 +418,7 @@ load_catalog() { # -> K_* and CP_* for the entries that exist on this host
 	local id label os kind paths clean p rest got CAT_TXT=""
 	K_ID=() K_LABEL=() K_KIND=() K_CLEAN=() K_PATHS=() K_KB=() K_PKB=() K_NOTE=()
 	CP_PATH=() CP_K=()
+	CACHES_STATE=none
 	catalog
 	while IFS='|' read -r id label os kind paths clean; do
 		id=${id%$'\r'}
@@ -472,9 +477,8 @@ watch_run() { # seconds outfile cmd... : run cmd with a watchdog (macOS has no t
 
 DF_RE='^(.*[^ ]) +([0-9]+) +([0-9]+) +([0-9]+) +([0-9]+)% +(/.*)$'
 
-scan_job() { # volumes (df, mount, inodes) and the size of every cache
-	local line tmp v i kb p
-	tmp="${BG_OUT:-${TMPDIR:-/tmp}/disk-scan.$$}"
+scan_job() { # volumes: df, mount and inodes. Fast; caches are measured by cache_job.
+	local line
 	while IFS= read -r line; do
 		line=${line%$'\r'}
 		[[ $line =~ $DF_RE ]] || continue
@@ -502,27 +506,21 @@ $(LC_ALL=C df -iP 2>/dev/null)
 EOF
 	fi
 	printf 'Q|volumes\n'
-	# Caches: one du for every path that exists, the specials by their own tools.
-	local -a dirs=()
-	for p in ${CP_PATH[@]+"${CP_PATH[@]}"}; do [[ $p == @* ]] || dirs+=("$p"); done
-	if ((${#dirs[@]})); then
-		while IFS= read -r line; do
-			line=${line%$'\r'}
-			kb=${line%%[[:space:]]*}
-			p=${line#*[[:space:]]}
-			[[ $kb =~ ^[0-9]+$ ]] || continue
-			for ((i = 0; i < ${#CP_PATH[@]}; i++)); do
-				[[ ${CP_PATH[$i]} == "$p" ]] && printf 'P|%s|%s\n' "$i" "$kb" && break
-			done
-		done <<EOF
-$(du -sk -- "${dirs[@]}" 2>/dev/null)
-EOF
-	fi
+	return 0
+}
+
+cache_job() { # [id] : the size of every cache (or of one entry), one du per path,
+	# PAR at a time; each path prints P|cp-index|kb when it finishes, so the
+	# sheet fills in live.
+	local i p line kb v run=0 only=${1:-}
+	local tmp="${BG_OUT:-${TMPDIR:-/tmp}/disk-c.$$}"
 	for ((i = 0; i < ${#CP_PATH[@]}; i++)); do
-		case ${CP_PATH[$i]} in
+		[[ -n $only ]] && [[ ${K_ID[${CP_K[$i]}]} != "$only" ]] && continue
+		p=${CP_PATH[$i]}
+		case $p in
 		@docker)
-			watch_run 12 "$tmp.dk" wcmd docker system df --format '{{.Type}}|{{.Size}}|{{.Reclaimable}}'
 			v=""
+			watch_run 12 "$tmp.dk" wcmd docker system df --format '{{.Type}}|{{.Size}}|{{.Reclaimable}}'
 			while IFS='|' read -r line p kb; do
 				[[ $line == "Build Cache" ]] || continue
 				kb=${kb%% *}
@@ -540,8 +538,22 @@ EOF
 			printf 'P|%s|%s\n' "$i" "$kb"
 			;;
 		@recycle) printf 'P|%s|-1\n' "$i" ;;
+		*)
+			(
+				line=$(du -sk -- "$p" 2>/dev/null)
+				kb=${line%%[[:space:]]*}
+				[[ $kb =~ ^[0-9]+$ ]] || kb=0
+				printf 'P|%s|%s\n' "$i" "$kb"
+			) &
+			run=$((run + 1))
+			if ((run >= PAR)); then
+				wait
+				run=0
+			fi
+			;;
 		esac
 	done
+	wait
 	return 0
 }
 
@@ -1105,16 +1117,53 @@ EOF
 }
 
 # --- Applying job output (fork-free) -------------------------------------------
-scan_apply() { # stdin: scan_job output
-	local tag a b c d e f i j k got=0 n
-	local -a mfs=() mopt=() mmp=() ip=() imp=()
-	V_DEV=() V_MNT=() V_GO=() V_SHOW=() V_KB=() V_USED=() V_FREE=() V_PCT=()
-	V_FS=() V_OPT=() V_INO=() V_PSEUDO=()
+kb_add() { # cp-index kb : fold one cache path's size into its entry (-1 = unknown)
+	local k n
+	[[ $1 =~ ^[0-9]+$ ]] && (($1 < ${#CP_PATH[@]})) || return 1
+	k=${CP_K[$1]:-}
+	[[ -n $k ]] || return 1
+	n=$2
+	[[ $n =~ ^-?[0-9]+$ ]] || n=-1
+	K_PKB[k]+="${K_PKB[$k]:+;}$n"
+	if ((n >= 0)); then
+		[[ -z ${K_KB[$k]:-} || ${K_KB[$k]:-} == -1 ]] && K_KB[k]=0
+		K_KB[k]=$((K_KB[k] + n))
+	elif [[ -z ${K_KB[$k]:-} ]]; then
+		K_KB[k]=-1
+	fi
+	return 0
+}
+
+cache_clear() { # forget the measured sizes (all, or only the entry in CACHE_ONLY)
+	local i
 	for ((i = 0; i < ${#K_ID[@]}; i++)); do
+		[[ -n $CACHE_ONLY && ${K_ID[$i]} != "$CACHE_ONLY" ]] && continue
 		K_KB[i]=""
 		K_PKB[i]=""
 	done
-	local -a pkb=()
+	return 0
+}
+
+caches_apply() { # stdin: cache_job output (P| lines); PROG_N were applied live
+	local tag a b n=0
+	while IFS='|' read -r tag a b; do
+		n=$((n + 1))
+		((n <= PROG_N)) && continue
+		[[ $tag == P ]] || continue
+		[[ $a =~ ^[0-9]+$ ]] || continue
+		kb_add "$a" "$b"
+	done
+	((n > PROG_N)) && PROG_N=$n
+	CACHES_STATE=done
+	CACHE_ONLY=""
+	return 0
+}
+
+scan_apply() { # stdin: scan_job output (volumes only; caches come from cache_job)
+	local tag a b c d e f i j k got=0
+	local -a mfs=() mopt=() mmp=() ip=() imp=()
+	V_DEV=() V_MNT=() V_GO=() V_SHOW=() V_KB=() V_USED=() V_FREE=() V_PCT=()
+	V_FS=() V_OPT=() V_INO=() V_PSEUDO=()
 	while IFS='|' read -r tag a b c d e f; do
 		case $tag in
 		V)
@@ -1136,7 +1185,6 @@ scan_apply() { # stdin: scan_job output
 			imp+=("$b")
 			;;
 		Q) got=1 ;;
-		P) pkb[a]=$b ;;
 		esac
 	done
 	# Filesystem type, options and inodes per mount; Windows drive letters.
@@ -1175,19 +1223,6 @@ scan_apply() { # stdin: scan_job output
 		/System/Volumes/Data) ;;
 		/System/Volumes/* | /private/var/vm | /dev | /dev/* | /run | /run/* | /sys/* | /proc/* | /snap/*) V_PSEUDO[i]=1 ;;
 		esac
-	done
-	# Caches: per-path sizes into each entry (-1 = unknown size).
-	for ((i = 0; i < ${#CP_PATH[@]}; i++)); do
-		k=${CP_K[$i]}
-		n=${pkb[$i]:-}
-		[[ -n $n ]] || n=-1
-		K_PKB[k]+="${K_PKB[$k]:+;}$n"
-		if ((n >= 0)); then
-			[[ ${K_KB[$k]} == "" || ${K_KB[$k]} == -1 ]] && K_KB[k]=0
-			K_KB[k]=$((K_KB[k] + n))
-		elif [[ -z ${K_KB[$k]} ]]; then
-			K_KB[k]=-1
-		fi
 	done
 	((got)) || return 1
 	return 0
@@ -1312,11 +1347,16 @@ q_add() { # job [front]
 
 run_job() { # job : start it now (nothing else may be running)
 	local j=$1
-	PROG_N=0
+	prog_reset
 	JOB=$j
 	case $j in
 	scan)
-		BUSY_MSG="measuring volumes and caches…"
+		BUSY_MSG="measuring volumes…"
+		;;
+	caches)
+		if [[ -z $CACHE_ONLY ]]; then CACHES_STATE=running; fi
+		cache_clear
+		BUSY_MSG="measuring caches…"
 		;;
 	explore)
 		x_reset "$X_TARGET"
@@ -1350,6 +1390,7 @@ run_job() { # job : start it now (nothing else may be running)
 	fi
 	case $j in
 	scan) bg_start scan_job ;;
+	caches) bg_start cache_job "$CACHE_ONLY" ;;
 	explore) bg_start explore_job "$X_DIR" ;;
 	files) bg_start files_job "$FM_DIR" "$FM_SORT" ;;
 	large) bg_start large_job "$LG_ROOT" "$LARGE_KB" ;;
@@ -1359,6 +1400,7 @@ run_job() { # job : start it now (nothing else may be running)
 	BG_OUT="${TMPDIR:-/tmp}/disk-fg.$$"
 	case $j in
 	scan) scan_job >"$BG_OUT" ;;
+	caches) cache_job "$CACHE_ONLY" >"$BG_OUT" ;;
 	explore) explore_job "$X_DIR" >"$BG_OUT" ;;
 	files) files_job "$FM_DIR" "$FM_SORT" >"$BG_OUT" ;;
 	large) large_job "$LG_ROOT" "$LARGE_KB" >"$BG_OUT" ;;
@@ -1403,6 +1445,11 @@ want_job() { # job : run it now, or after the current one
 		large) LG_STATE=none ;;
 		dupes) DP_STATE=none ;;
 		scan) q_add scan front ;;
+		caches)
+			CACHES_STATE=none
+			CACHE_ONLY=""
+			q_add caches front
+			;;
 		explore) [[ $j == explore ]] || q_add explore front ;;
 		files)
 			if [[ $j == files ]]; then :; else
@@ -1433,6 +1480,7 @@ lazy_job() { # the visible sheet needs data nobody asked for yet; 1 when not
 	[[ -z $JOB ]] || return 1
 	case $SHEET in
 	1) [[ $X_STATE == none ]] || return 1 ;;
+	2) [[ $CACHES_STATE == none ]] || return 1 ;;
 	3) [[ $LG_STATE == none ]] || return 1 ;;
 	4) [[ $DP_STATE == none ]] || return 1 ;;
 	5)
@@ -1443,6 +1491,7 @@ lazy_job() { # the visible sheet needs data nobody asked for yet; 1 when not
 	esac
 	case $SHEET in
 	1) run_job explore ;;
+	2) run_job caches ;;
 	5) run_job files ;;
 	3) run_job large ;;
 	4) run_job dupes ;;
@@ -1452,6 +1501,13 @@ lazy_job() { # the visible sheet needs data nobody asked for yet; 1 when not
 
 feed() { # job line : one line of progress -> 0 when it changed something
 	case $1 in
+	caches)
+		[[ $2 == P\|* ]] || return 1
+		local rest=${2#P|}
+		local i=${rest%%|*}
+		[[ $i =~ ^[0-9]+$ ]] || return 1
+		kb_add "$i" "${rest#*|}"
+		;;
 	explore)
 		x_line "$2" || return 1
 		[[ $X_STATE == measuring ]] && BUSY_MSG="measuring ${X_DONE}/${X_DIRS} folders…"
@@ -1471,16 +1527,40 @@ feed() { # job line : one line of progress -> 0 when it changed something
 	return 0
 }
 
+prog_close() { # close the incremental reader; PROG_N stays for job_finish
+	((PROG_FD)) && exec 9<&-
+	PROG_FD=0
+	PROG_FILE="" PROG_PART=""
+	return 0
+}
+
+prog_reset() { # a new job starts: forget the old read position
+	prog_close
+	PROG_N=0
+	return 0
+}
+
 progress() { # apply the new complete lines of the running job's output
-	local f="$BG_OUT.part" n=0 line ch=1 k
-	[[ -r $f ]] || return 1
-	while IFS= read -r line; do
-		n=$((n + 1))
-		((n <= PROG_N)) && continue
+	local f="$BG_OUT.part" line ch=1 k
+	[[ -n $BG_OUT && -r $f ]] || return 1
+	if ((!PROG_FD)) || [[ $PROG_FILE != "$f" ]]; then
+		((PROG_FD)) && exec 9<&-
+		exec 9<"$f" || {
+			PROG_FD=0
+			return 1
+		}
+		PROG_FD=1 PROG_FILE=$f PROG_PART="" PROG_N=0
+	fi
+	# One pass over only what was appended since the last tick: the fd keeps its
+	# position. A last line without its newline is not a record yet, so it is
+	# kept (the read consumed it) and joined with the rest on the next tick.
+	while IFS= read -r -u 9 line; do
+		[[ -n $PROG_PART ]] && line="$PROG_PART$line" && PROG_PART=""
+		PROG_N=$((PROG_N + 1))
 		feed "$JOB" "$line" && ch=0
-	done <"$f"
-	PROG_N=$n
-	if ((ch == 0)) && [[ $JOB == explore ]]; then
+	done
+	[[ -n $line ]] && PROG_PART="$PROG_PART$line"
+	if ((ch == 0)) && [[ $JOB == explore || $JOB == caches ]]; then
 		sel_key
 		k=$SK2
 		build_list
@@ -1525,14 +1605,19 @@ restore_sel() { # key : select the row with that identity again
 
 job_finish() { # job file : apply a finished job's output
 	local j=$1 f=$2 line n=0 i
+	prog_close
 	case $j in
 	scan)
 		LOADED=1
 		if scan_apply <"$f"; then
-			[[ -n $CLEAN_ID ]] && clean_report
+			:
 		else
 			toast "could not read the volumes — press r to retry" "$RE"
 		fi
+		;;
+	caches)
+		caches_apply <"$f"
+		[[ -n $CLEAN_ID ]] && clean_report
 		;;
 	explore)
 		while IFS= read -r line; do
@@ -1559,7 +1644,9 @@ clean_report() { # after the rescan that follows a clean: how much it freed
 		[[ ${K_ID[$i]} == "$CLEAN_ID" ]] || continue
 		n=${K_KB[$i]:--1}
 		((n < 0)) && n=0
-		if ((CLEAN_BEFORE > n)); then
+		if ((CLEAN_BEFORE < 0)); then
+			toast "✔ ${K_LABEL[$i]}: cleaned (size was not measured before)" "$GR"
+		elif ((CLEAN_BEFORE > n)); then
 			hum $((CLEAN_BEFORE - n))
 			toast "✔ ${K_LABEL[$i]}: freed $HU" "$GR"
 		else
@@ -1584,8 +1671,9 @@ job_collect() { # apply a finished job (or new progress); 0 when the screen chan
 		if ((rc == 0)); then
 			job_finish "$j" "$BG_OUT"
 		else
+			prog_close
 			toast "✖ the $j job stopped unexpectedly — press R to retry" "$RE"
-			case $j in large) LG_STATE=done ;; dupes) DP_STATE=done ;; explore) X_STATE=done ;; files) FM_STATE=done ;; esac
+			case $j in large) LG_STATE=done ;; dupes) DP_STATE=done ;; explore) X_STATE=done ;; files) FM_STATE=done ;; caches) CACHES_STATE=done CLEAN_ID="" ;; esac
 		fi
 		job_after "$j" "$k"
 		next_job || lazy_job
@@ -2227,11 +2315,15 @@ sheet_counts() {
 		CNP="${#X_NAME[@]} items  ·  ${KBH}"
 		;;
 	2)
-		for ((i = 0; i < ${#K_KB[@]}; i++)); do
-			[[ -n ${K_KB[$i]} ]] && ((K_KB[i] > 0)) && t=$((t + K_KB[i]))
-		done
-		kb_human "$t"
-		CNP="${#K_ID[@]} caches  ·  ${KBH} reclaimable"
+		if [[ $CACHES_STATE == done ]]; then
+			for ((i = 0; i < ${#K_KB[@]}; i++)); do
+				[[ -n ${K_KB[$i]} ]] && ((K_KB[i] > 0)) && t=$((t + K_KB[i]))
+			done
+			kb_human "$t"
+			CNP="${#K_ID[@]} caches  ·  ${KBH} reclaimable"
+		else
+			CNP="${#K_ID[@]} caches  ·  measuring…"
+		fi
 		;;
 	3)
 		for ((i = 0; i < ${#G_PATH[@]}; i++)); do
@@ -3384,8 +3476,14 @@ do_copy_path() { # Y : the selected entry's path on the clipboard
 
 # --- Actions ----------------------------------------------------------------------
 t_open() { # title : leave the TUI (term_open stops the job: queue it to run again)
+	prog_close
 	case $JOB in
 	scan) q_add scan front ;;
+	caches)
+		CACHES_STATE=none
+		CACHE_ONLY=""
+		q_add caches front
+		;;
 	explore) q_add explore front ;;
 	files) q_add files front ;;
 	large) LG_STATE=none ;;
@@ -4068,7 +4166,8 @@ do_clean() { # c / Enter on CACHES
 	esac
 	for p in ${paths[@]+"${paths[@]}"}; do memo_drop_up "$p"; done
 	CLEAN_ID=${K_ID[$i]}
-	RET_JOB=scan
+	CACHE_ONLY=$CLEAN_ID
+	RET_JOB=caches
 	term_close "measuring ${K_LABEL[$i]} again…"
 }
 
@@ -4168,7 +4267,14 @@ do_size() { # S : the minimum size on LARGE / DUPES
 do_remeasure() { # R : measure the visible sheet again (memoised sizes dropped)
 	case $SHEET in
 	5) fm_reload ;;
-	0 | 2) want_job scan ;;
+	0) want_job scan ;;
+	2)
+		CACHES_STATE=none
+		CACHE_ONLY=""
+		# A running caches job asked only for one entry after a clean; queue a
+		# full one (want_job would call it the same job and keep the old run).
+		if [[ $JOB == caches ]]; then q_add caches; else want_job caches; fi
+		;;
 	1)
 		memo_drop_down "$X_DIR"
 		memo_drop_up "$X_DIR"
@@ -4192,8 +4298,13 @@ do_remeasure() { # R : measure the visible sheet again (memoised sizes dropped)
 	build_list
 }
 
-do_refresh() { # r : volumes and caches again; the open folder from memory
+do_refresh() { # r : volumes again; caches on their sheet; the open folder from memory
 	want_job scan
+	if ((SHEET == 2)); then
+		CACHES_STATE=none
+		CACHE_ONLY=""
+		if [[ $JOB == caches ]]; then q_add caches; else want_job caches; fi
+	fi
 	if ((SHEET == 1)); then
 		X_TARGET=$X_DIR
 		want_job explore
@@ -4299,6 +4410,11 @@ print_plain() {
 	scan_apply <<EOF
 $(scan_job)
 EOF
+	# Caches are measured separately in the TUI; --list wants all of them.
+	PROG_N=0
+	caches_apply <<EOF
+$(cache_job)
+EOF
 	printf '\n  %s %s\n' "DISK MANAGER" "$TOOLBOX_VERSION"
 	printf '\n  VOLUMES\n'
 	printf '  %-26s %-8s %8s %8s %8s %5s\n' MOUNT TYPE SIZE USED FREE USE%
@@ -4376,7 +4492,7 @@ main() {
 
 	init_term
 	refresh_size
-	trap 'bg_cleanup; restore_term' EXIT
+	trap 'prog_close; bg_cleanup; restore_term' EXIT
 	trap on_signal INT TERM HUP
 	printf '\e[2J\e[H'
 	build_list

@@ -1,8 +1,8 @@
 # Disk Manager — Work Plan
 
 For the `disk` tool (`tools/disk/`), drawing number `DSK-009`. Workflow per
-[../../AGENTS.md](../../AGENTS.md) invariant 1; shared rules in the root
-[PLAN.md](../../PLAN.md) Task 1.
+[../../AGENTS.md](../../AGENTS.md) invariant 1; the project plan is the root
+[PLAN.md](../../PLAN.md).
 
 **Files:** `run.sh`, `tool.conf` (name=Disk, desc=Disk space, big folders,
 caches and safe cleanup), `settings.conf`, `PLAN.md`.
@@ -13,7 +13,7 @@ caches and safe cleanup), `settings.conf`, `PLAN.md`.
 
 | # | Task | Status |
 | --- | --- | --- |
-| — | no open task (live-run check below) | — |
+| — | No outstanding tasks | — |
 
 ## Goal
 
@@ -147,10 +147,29 @@ zip and 75/75 with zip/unzip, Debian 12 as a NOPASSWD sudo user 79/79
 zip tool (refused, nothing left). Frames 1,680 (adds odd names, a Windows
 hidden file, an EXPLORE line-break name), 0 failures.
 
+**2026-12-12, Windows startup slowness and glitching (cache job split,
+incremental reads):** `scan_job` now measures only volumes, so the first
+frame no longer waits for caches; `cache_job [id]` measures them lazily
+(CACHES first shown, `R`/`r` there, after a clean, or when an interrupted job
+is queued again) and prints `P|cp-index|kb` per finished path, `PAR` at a
+time. `progress()` keeps a read position on fd 9 and carries a half-written
+last line in `PROG_PART`, so a tick costs only the new bytes and a partial
+record is never applied. Verification: `bash -n`, `check-theme` (184 shared
+functions, 22 entry scripts), fixture suite `diskfix.sh` 25/25, queueing unit
+test 14/14 (a running single-entry measure is not dropped: a full caches job
+is queued, `CACHE_ONLY` cleared before requeue, `t_open`/`want_job` likewise),
+live partial-line writer test (3 s, `alpha=5 beta=7`, `state=done`),
+portability and CRLF greps clean, `--list` rc 0 from the repo and from a lone
+copy (`--help` 16 lines). Frames: 15,276 (6 sheets × 40–200 × 8–50 × 3 depths
+× plain/help/settings/search/toast/busy/progressive/empty), 0 failures; the
+HEAD-vs-new byte compare differs only in 96 busy CACHES frames, where the
+footer now says `measuring…` instead of `0K reclaimable` until sizes exist.
+
 ## Known limitations
 
 - `du` on Windows is slow on big trees (forks cost ~1 s there); `--list`
-  measures every cache in the foreground, so it can take minutes.
+  measures every cache in the foreground, so it can take minutes (the TUI
+  measures CACHES lazily, in the background, as its sheet is opened).
 - File sizes on EXPLORE are bytes; folder sizes are `du` blocks. A folder's
   total is the sum of its children, so it can differ a little from the
   parent's `du` of it (the parent keeps its own number).
@@ -179,3 +198,7 @@ file; `Y` into the clipboard; `A` on a Mac. Drill into a big folder and watch si
 (the folder stays selected), `d` a scratch file to the Recycle Bin / Trash,
 clean a small cache (npm or pip) and check the freed toast, `O` on a
 folder, LARGE and DUPES on a small folder, resize between full and compact.
+Open CACHES on a cold start and watch sizes fill in entry by entry (the
+footer reads `measuring…` until the job ends), press `r` while it runs and
+confirm nothing is dropped, then clean one cache and watch only that entry be
+re-measured.
