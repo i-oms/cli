@@ -913,6 +913,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	((rc == 1)) && return 1
 	j=$JOB
 	JOB=""
+	prog_end
 	case $j in
 	find)
 		if ((rc == 0)); then find_apply <"$BG_OUT"; fi

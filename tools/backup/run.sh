@@ -54,6 +54,8 @@ SC_LIB="${SCRIPT_DIR}/../../lib/sched.sh"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- Where things live ----------------------------------------------------------
 BK_JOBS=${BACKUP_JOBS:-$SCRIPT_DIR/jobs.conf}
@@ -1174,6 +1176,7 @@ EOF
 
 	local -a dests=() dfree=()
 	n=${#J_ID[@]}
+	prog_total "$n"
 	for ((i = 0; i < n; i++)); do
 		id=${J_ID[$i]}
 		printf 'J|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "${J_LINE[$i]}" "$id" "${J_TYPE[$i]}" "${J_SRC[$i]}" \
@@ -1218,6 +1221,7 @@ EOF
 		p=""
 		[[ -r $BK_STATE/locks/$id.lock/pid ]] && read -r p <"$BK_STATE/locks/$id.lock/pid"
 		[[ $p =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && printf 'K|%s|%s\n' "$i" "$p"
+		prog_step
 		# Snapshots.
 		[[ -z ${J_BAD[$i]} ]] || continue
 		bk_snaps "$id" "${J_DEST[$i]}"
@@ -1425,11 +1429,13 @@ start_scan() { # [toast when finished]
 	BUSY_MSG="reading backup jobs…"
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking
+	prog_begin
 	bg_start scan_job && return 0
 	JOB=""
 	scan_apply <<EOF
 $(scan_job)
 EOF
+	prog_end
 	LOADED=1
 	LAST_SCAN=$SECONDS
 	build_list
@@ -1444,6 +1450,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	JOB=""
 	case $j in
 	scan)
+		prog_end
 		LOADED=1
 		LAST_SCAN=$SECONDS
 		if ((rc == 0)) && scan_apply <"$BG_OUT"; then

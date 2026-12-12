@@ -79,3 +79,5 @@ tools/health/state/
 tools/runners/runners.conf
 tools/runners/targets.conf
 tools/runners/cache/
+# Local session context (handoff between agent sessions; not project docs).
+context.md

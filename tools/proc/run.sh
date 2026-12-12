@@ -59,6 +59,8 @@ PK_WIN_FN=pr_wbk
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- State ------------------------------------------------------------------
 SHEETS=4 # 0 top  1 tree  2 apps  3 system
@@ -609,6 +611,7 @@ pr_dk_names() { # D|id12|name from docker ps, given up after 5 s
 }
 
 scan_job() { # [full|quick] -> F, P/A/K/S, then Q/U/D on a full scan
+	prog_total 2
 	local mode=${1:-quick} prev nprev
 	printf 'F|%s\n' "$mode"
 	pr_state_dir || {
@@ -618,6 +621,7 @@ scan_job() { # [full|quick] -> F, P/A/K/S, then Q/U/D on a full scan
 	prev="$STATE_DIR/prev"
 	nprev="$STATE_DIR/prev.new"
 	[[ -e $prev ]] || : >"$prev"
+	prog_step
 	case $BK in
 	linux) pr_raw_linux ;;
 	bsd) pr_raw_bsd ;;
@@ -630,6 +634,7 @@ scan_job() { # [full|quick] -> F, P/A/K/S, then Q/U/D on a full scan
 	esac | awk -v prev="$prev" -v nprev="$nprev" "$PR_AWK_MAIN" | LC_ALL=C sort -t'|' -k1,1 -k2,2 -k3,3 -k4,4n
 	[[ -s $nprev ]] && mv -f -- "$nprev" "$prev" 2>/dev/null
 	[[ $mode == full ]] && pr_extras
+	prog_step
 	return 0
 }
 
@@ -846,12 +851,14 @@ start_scan() { # [toast when finished] [full|quick]
 	if [[ $mode == quick ]]; then BUSY_MSG="live"; else BUSY_MSG="reading processes…"; fi
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	prog_begin
 	[[ $mode == full ]] && LAST_FULL=$SECONDS
 	bg_start scan_job "$mode" && return 0
 	JOB=""
 	scan_apply <<EOF
 $(scan_job "$mode")
 EOF
+	prog_end
 	LOADED=1
 	LAST_SCAN=$SECONDS
 	build_list
@@ -890,6 +897,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	((rc == 1)) && return 1
 	j=$JOB
 	JOB=""
+	prog_end
 	sel_key
 	k=$SK2
 	case $j in

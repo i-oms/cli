@@ -51,6 +51,8 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- State ------------------------------------------------------------------
 SHEETS=5 # 0 runtimes  1 versions  2 path  3 vars  4 doctor
@@ -744,6 +746,7 @@ ev_reg_parse() { # one `reg query` value line -> RQN RQT RQV (1 when not a value
 }
 
 scan_job() {
+	prog_total 3
 	local os=linux sh T n i j k d f b c v m line w kind owner first ok nb dup src pl_seen_list=""
 	ev_win && os=windows
 	case ${OSTYPE:-} in darwin*) os=macos ;; esac
@@ -924,6 +927,7 @@ scan_job() {
 		done <"${T}rs"
 	fi
 
+	prog_step
 	# Shadow map: names that an earlier PATH entry already provides.
 	local -a s_shd=() s_shs=() s_ex=()
 	if [[ -n $T && -s ${T}names ]]; then
@@ -940,6 +944,7 @@ scan_job() {
 			      for (i in shs) if (!(i in shd)) printf "%s\t0\t%d\t\n", i, shs[i] }' "${T}names")
 	fi
 
+	prog_step
 	# Where each PATH entry comes from: profile lines, the block, the registry.
 	local -a pl_file=() pl_no=() pl_text=() pl_blk=()
 	local pfile ln inb hpre="${HOME:-/nonexistent}"
@@ -1214,6 +1219,7 @@ scan_job() {
 
 	((wn)) && shopt -u nocasematch
 	[[ -n $T ]] && rm -f -- "$T"*
+	prog_step
 	return 0
 }
 
@@ -1423,6 +1429,7 @@ xadd() { # sev text sheet key fix
 start_scan() { # [toast when finished]
 	SCAN_DONE_MSG=${1:-}
 	BUSY_MSG="probing runtimes…"
+	prog_begin
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
 	bg_start scan_job && return 0
@@ -1430,6 +1437,7 @@ start_scan() { # [toast when finished]
 	scan_apply <<EOF
 $(scan_job)
 EOF
+	prog_end
 	LOADED=1
 	build_list
 }
@@ -1441,6 +1449,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	((rc == 1)) && return 1
 	j=$JOB
 	JOB=""
+	prog_end
 	case $j in
 	scan)
 		LOADED=1

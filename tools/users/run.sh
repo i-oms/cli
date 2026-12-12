@@ -74,6 +74,8 @@ DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- State ------------------------------------------------------------------
 SHEETS=5 # 0 users  1 groups  2 keys  3 logins  4 sudo
@@ -197,12 +199,15 @@ us_rd() { # file : print it; through sudo -n when unreadable and S was used
 #   S|fp|user                              the current SSH session's key
 #   N|note
 scan_job() {
+	prog_total 2
 	us_os
+	prog_step
 	case $UOS in
 	windows) us_scan_win ;;
 	macos) us_scan_unix macos ;;
 	*) us_scan_unix linux ;;
 	esac
+	prog_step
 	return 0
 }
 
@@ -1047,11 +1052,13 @@ start_scan() { # [toast when finished]
 	BUSY_MSG="reading accounts…"
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	prog_begin
 	bg_start scan_job && return 0
 	JOB=""
 	scan_apply <<EOF
 $(scan_job)
 EOF
+	prog_end
 	LOADED=1
 	build_list
 }
@@ -1063,6 +1070,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	((rc == 1)) && return 1
 	j=$JOB
 	JOB=""
+	prog_end
 	case $j in
 	scan)
 		LOADED=1

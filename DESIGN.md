@@ -293,6 +293,19 @@ cursor-addressed write, `sheet_spin_draw` in `lib/tui.sh`, `agents_spin_draw`
 in the agents tool) and skips the full frame, so the frame above it does not
 redraw while the job runs.
 
+**Determinate progress (prog protocol)** — a job whose units can be counted
+exposes them through a progress file in `$TMPDIR`: the parent calls
+`prog_begin [TOTAL]` before `bg_start` (an empty total defers; the job
+sets the real total with `prog_total N`), workers call `prog_step` as
+each unit finishes (append a `.` line to the file; builtin only, no fork),
+and the busy tick calls `prog_poll`, which turns the file into a
+monotonic `BUSY_PCT` (capped at 99 while the job runs). `prog_total N`
+sets/adjusts the total (last `T N` line wins). `prog_end` drops the
+file; the parent calls it at the top of `job_collect` (after
+capturing `j=$JOB`), and a foreground `start_scan` path calls it
+after `$(scan_job)`. A job that cannot count never calls these and
+keeps the plain spinner.
+
 **Live refresh** — a sheet whose data changes on its own (sockets,
 processes) may refresh itself: the tool sets `IDLE_EVERY=1` and an
 optional `sheet_idle` hook, and `sheet_loop` calls it about once a second

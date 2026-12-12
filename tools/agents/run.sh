@@ -158,6 +158,9 @@ NPM_ROOT=""
 # on_windows lives in lib/tui.sh; this fallback only exists for a lone copy of
 # the folder, so `--list` still works without the library (AGENTS.md inv. 6).
 [[ -n ${_TUI_LIB_LOADED:-} ]] || on_windows() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+# Progress counting for the busy bar (lib/tui.sh prog_*), no-ops in a lone copy.
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # Catalog field 4 says how an agent is installed. Fork-free; sets globals:
 #   <pkg>                        npm global package (the default)
@@ -373,12 +376,14 @@ scan_job() {
 	done
 
 	if ((${#paths[@]})); then
+		prog_total "${#paths[@]}"
 		while IFS= read -r line; do
 			kb=${line%%[!0-9]*}
 			path=${line#*$'\t'}
 			for ((j = 0; j < ${#paths[@]}; j++)); do
 				[[ ${paths[$j]} == "$path" ]] && kbs[j]=${kb:-0} && break
 			done
+			prog_step
 		done <<EOF
 $(du -sk -- "${paths[@]}" 2>/dev/null)
 EOF
@@ -445,11 +450,13 @@ start_scan() { # [toast when finished] [busy label]
 	# Paint the fresh list before forking: a fork alone can take ~250 ms on
 	# Windows, and the user should see the list, not a blank or stale screen.
 	((UI_ACTIVE)) && render
+	prog_begin
 	bg_start scan_job && return 0
 	# No temp dir for the job: measure in the foreground instead.
 	scan_apply <<EOF
 $(scan_job)
 EOF
+	prog_end
 	build_list
 	[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
 }
@@ -460,6 +467,7 @@ scan_collect() { # main loop: apply the job's result once it has finished
 	bg_poll || rc=$?
 	((rc == 1)) && return 0
 	if ((rc == 0)) && scan_apply <"$BG_OUT"; then
+		prog_end
 		build_list
 		[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
 	else

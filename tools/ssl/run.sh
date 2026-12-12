@@ -73,6 +73,8 @@ DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
 	CIV=$((era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468))
 }
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- openssl access (expiry dates only) --------------------------------------
 # In Git Bash `openssl` is usually the native /mingw64/bin/openssl.exe: it
@@ -347,6 +349,7 @@ b64_dec() { # acme.sh's __ACME_BASE64__START_…_END_ -> B64 (plain when not enc
 #   P|index|saved|ini              provider credentials (no values)
 #   S|sched|unit  Y|on/off/na  J|on/off
 scan_job() {
+	prog_total 3
 	local have=1 v t nm f k line inmap st auto cert auth inst doms pref srv hook ecc d base
 	local w alt api keyl nxt rk rf rl
 	if ! command -v openssl >/dev/null 2>&1; then
@@ -385,6 +388,7 @@ EOF
 		restore=1
 	}
 	# certbot: one renewal conf per certificate.
+	prog_step
 	for f in "$LE_DIR"/renewal/*.conf; do
 		[[ -r $f ]] || continue
 		nm=${f##*/}
@@ -440,6 +444,7 @@ EOF
 			"$doms" "$st" "$auto" "$srv" "${hook//|/!}" "${cert%/*}/privkey.pem" "$CF"
 	done
 	# acme.sh: <home>/<domain>[_ecc]/<domain>.conf per certificate.
+	prog_step
 	if [[ -n $ACME_HOME && -d $ACME_HOME ]]; then
 		for d in "$ACME_HOME"/*/; do
 			base=${d%/}
@@ -534,6 +539,7 @@ EOF
 		sc_state "$AR_TASK"
 		[[ $SC_ST == on ]] && printf 'J|on\n'
 	fi
+	prog_step
 	return 0
 }
 
@@ -733,11 +739,13 @@ start_scan() { # [toast when finished]
 	BUSY_MSG="reading certificates…"
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	prog_begin
 	bg_start scan_job && return 0
 	JOB="" # no temp dir for a job: read in the foreground instead
 	scan_apply <<EOF
 $(scan_job)
 EOF
+	prog_end
 	LOADED=1
 	build_list
 }
@@ -749,6 +757,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	((rc == 1)) && return 1
 	j=$JOB
 	JOB=""
+	prog_end
 	case $j in
 	scan)
 		LOADED=1

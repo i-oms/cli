@@ -58,6 +58,8 @@ NT_LIB="${SCRIPT_DIR}/../../lib/net.sh"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- State ------------------------------------------------------------------
 SHEETS=4 # 0 entries  1 groups  2 profiles  3 system
@@ -494,6 +496,7 @@ is_sys_hosts() { # 0 when HF is the system file (Windows needs elevation for it)
 }
 
 scan_job() {
+	prog_total 3
 	local st=ok ck="" bytes=0 w=0 adm=0 sys=0 f c dir
 	[[ -n $HF ]] || hosts_default
 	if [[ ! -e $HF ]]; then
@@ -527,6 +530,7 @@ scan_job() {
 	for f in "$BACKUP_DIR"/hosts-*; do
 		[[ -f $f ]] && printf 'B|%s\n' "$f"
 	done
+	prog_step
 	if [[ -r $PROFILE_DIR/index.conf ]]; then
 		local -a pf=()
 		local line pn
@@ -545,10 +549,12 @@ scan_job() {
 			done < <(cksum "${pf[@]}" 2>/dev/null)
 		fi
 	fi
+	prog_step
 	if [[ $st == ok ]]; then
 		mkdir -p "$SCAN_DIR" 2>/dev/null || SCAN_DIR=""
 		scan_file "$HF" "$FOLD_AT" "$EXPANDED" "$SCAN_DIR"
 	fi
+	prog_step
 	return 0
 }
 
@@ -649,11 +655,13 @@ start_scan() { # [toast when finished]
 	BUSY_MSG="reading the hosts file…"
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	prog_begin
 	bg_start scan_job && return 0
 	JOB=""
 	scan_apply <<EOF
 $(scan_job)
 EOF
+	prog_end
 	LOADED=1
 	build_list
 }
@@ -673,6 +681,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	((rc == 1)) && return 1
 	j=$JOB
 	JOB=""
+	prog_end
 	case $j in
 	scan)
 		LOADED=1

@@ -58,6 +58,10 @@ unset _lg_l
 [[ -n ${_DK_LIB_LOADED:-} ]] || dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
 [[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() { shift; "$@"; }
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
+# Progress counting for the busy bar (lib/tui.sh prog_*), no-ops in a lone
+# copy: scan_job/errs_job also run under --list with no library and no bar.
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -1603,6 +1607,40 @@ scan_job() {
 	lg_ls_roots | LC_ALL=C awk -v cy="$CY" -v cm="$CM" -v cd="$CD" -v only="" "$LG_LS_AWK" | LC_ALL=C sort >"$T/src"
 	wait
 
+	# Determinate progress: one step per source. The listing is done, so the
+	# file count is known; the rest is counted from the probe output. Runs
+	# only while a busy bar is up (prog_begin in start_scan set BUSY_PFILE);
+	# --list pays nothing for it.
+	if [[ -n ${BUSY_PFILE:-} ]]; then
+		local pgfc=0 pgx=0 pgn
+		pgfc=$(LC_ALL=C awk -F "$US" '$1 == "f" && $4 == 0 { n++ } END { print n + 0 }' "$T/src" 2>/dev/null)
+		case $pgfc in "" | *[!0-9]*) pgfc=0 ;; esac
+		if [[ -s $T/ju ]] || { [[ -s $T/jd ]] && [[ $(<"$T/jd") =~ $re_u ]]; }; then
+			pgx=1
+			if [[ -s $T/ju ]]; then
+				pgn=$(LC_ALL=C awk 'NF && !seen[$0]++ { n++ } END { print n + 0 }' "$T/ju" 2>/dev/null)
+				case $pgn in "" | *[!0-9]*) pgn=0 ;; esac
+				((pgn > 400)) && pgn=400
+				pgx=$((pgx + pgn))
+			fi
+		fi
+		if [[ -e $T/dp ]]; then
+			pgn=$(LC_ALL=C awk -F '|' '$1 != "" && $2 != "" { n++ } END { print n + 0 }' "$T/dp" 2>/dev/null)
+			case $pgn in "" | *[!0-9]*) pgn=0 ;; esac
+			pgx=$((pgx + pgn))
+		fi
+		if [[ $BK == windows ]]; then
+			pgn=0
+			for ch in ${CHANNELS[@]+"${CHANNELS[@]}"}; do
+				[[ -s $T/wg.$pgn ]] && pgx=$((pgx + 1))
+				pgn=$((pgn + 1))
+			done
+		fi
+		[[ $BK == macos ]] && lg_has log && pgx=$((pgx + 1))
+		prog_total $((pgfc + pgx))
+		for ((i = 0; i < pgfc; i++)); do prog_step; done
+	fi
+
 	# journald: the whole journal, then one source per unit it holds.
 	# A journal exists when it reports its disk usage or names a unit (entries
 	# written without a unit field, e.g. by systemd-cat, name none).
@@ -1620,6 +1658,7 @@ scan_job() {
 			esac
 		fi
 		printf 'j%s%s%s\n' "$US" "$US" "$use" >>"$T/src"
+		prog_step
 		[[ -e $T/ju ]] || : >"$T/ju"
 		LC_ALL=C sort -u "$T/ju" >"$T/jus"
 		n=0
@@ -1627,6 +1666,7 @@ scan_job() {
 			line=${line%$'\r'}
 			[[ -n $line && $line != *[[:cntrl:]]* ]] || continue
 			printf 'j%s%s%s0\n' "$US" "$line" "$US" >>"$T/src"
+			prog_step
 			n=$((n + 1))
 			((n >= 400)) && break
 		done <"$T/jus"
@@ -1655,6 +1695,7 @@ scan_job() {
 				[[ -n $lp && -r $lp ]] && i=$(wc -c <"$lp" 2>/dev/null) && i=${i//[!0-9]/}
 				printf 'd%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' "$US" "$a" "$US" "${b:0:12}" "$US" "$c" "$US" "$e" "$US" "$f" \
 					"$US" "$g" "$US" "$h" "$US" "$lp" "$US" "${i:--1}" >>"$T/src"
+				prog_step
 			done <"$T/dp"
 		elif [[ -s $T/dpe ]]; then
 			dst=down
@@ -1694,12 +1735,16 @@ scan_job() {
 					done <"$T/wi.$n"
 				fi
 				printf 'w%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' "$US" "$ch" "$US" "$a" "$US" "$b" "$US" "$c" "$US" "$e" "$US" "$f" "$US" "$g" "$US" "$h" >>"$T/src"
+				prog_step
 			fi
 			n=$((n + 1))
 		done
 	fi
 
-	[[ $BK == macos ]] && lg_has log && printf 'm%sunified log\n' "$US" >>"$T/src"
+	if [[ $BK == macos ]] && lg_has log; then
+		printf 'm%sunified log\n' "$US" >>"$T/src"
+		prog_step
+	fi
 
 	printf '%s\n' "$(<"$T/src")"
 	# The size order for the SPACE sheet (sorting is a job for sort, not the UI).
@@ -1824,7 +1869,7 @@ FNR == 1 { while (k < ARGC && ARGV[++k] != FILENAME) ; print ""; print M[k] }
 { print }'
 
 errs_job() {
-	local i n=0 T map="" cut rot rt line a b c d bm=""
+	local i n=0 pgd=0 T map="" cut rot rt line a b c d bm=""
 	local -a bf=()
 	lg_now
 	lg_tmpdir || return 1
@@ -1835,7 +1880,9 @@ errs_job() {
 		journal)
 			if [[ -n ${S_ID[$i]} ]]; then
 				map+="${S_ID[$i]}${US}${i}"$'\n'
+				prog_step
 			else
+				pgd=$((pgd + 1))
 				{
 					lg_mark "$i" journal j 0 ""
 					lg_cap journal-json lg_el journalctl -p warning --since "24 hours ago" -o json --no-pager -q -n "${LOGS_JOURNAL_MAX:-20000}"
@@ -1843,16 +1890,17 @@ errs_job() {
 			fi
 			;;
 		docker)
-			[[ ${S_ST[$i]} == running ]] || continue
-			((n >= 16)) && continue
-			n=$((n + 1))
+			[[ ${S_ST[$i]} == running ]] || { prog_step; continue; }
+			((n >= 16)) && { prog_step; continue; }
+			n=$((n + 1)) pgd=$((pgd + 1))
 			{
 				lg_mark "$i" "${S_NAME[$i]}" t 0 ""
 				lg_cap "docker-logs-${S_ID[$i]}" ut_tmo 30 dk logs --since 24h --timestamps --tail 20000 "${S_ID[$i]}" 2>&1
 			} >"$T/s.$i" 2>/dev/null &
 			;;
 		event)
-			[[ ${S_P5[$i]} == ok ]] || continue
+			[[ ${S_P5[$i]} == ok ]] || { prog_step; continue; }
+			pgd=$((pgd + 1))
 			{
 				lg_mark "$i" "${S_NAME[$i]}" w 0 ""
 				lg_cap "wevt-qe-${S_ID[$i]}" nt_nopc wevtutil qe "${S_ID[$i]}" \
@@ -1861,6 +1909,7 @@ errs_job() {
 			} >"$T/s.$i" 2>/dev/null &
 			;;
 		oslog)
+			pgd=$((pgd + 1))
 			{
 				lg_mark "$i" "${S_NAME[$i]}" t 0 3
 				lg_cap oslog-errors ut_tmo 60 log show --last 1h --style compact --predicate 'messageType == error OR messageType == fault'
@@ -1869,14 +1918,17 @@ errs_job() {
 		esac
 	done
 	wait
+	# The launched non-file sources ran in parallel; count them in bulk now
+	# (skipped and map-only ones already stepped above).
+	for ((i = 0; i < pgd; i++)); do prog_step; done
 	{
 		for ((i = 0; i < NSRC; i++)); do
 			if [[ ${S_KIND[$i]} != file ]]; then
 				[[ -r $T/s.$i ]] && cat "$T/s.$i"
 				continue
 			fi
-			[[ ${S_BY[$i]} == -1 ]] && continue
-			[[ -r ${S_ID[$i]} ]] || ((SUDO_SCAN)) || continue
+			[[ ${S_BY[$i]} == -1 ]] && { prog_step; continue; }
+			[[ -r ${S_ID[$i]} ]] || ((SUDO_SCAN)) || { prog_step; continue; }
 			# The newest sibling when it was rotated within the day.
 			rot="" rt=0
 			if [[ -n ${S_ROT[$i]} ]]; then
@@ -1900,6 +1952,7 @@ EOF
 				printf -v a '\001%s\037%s\037%s\037t\0370\037' "$LG_NONCE" "$i" "${S_NAME[$i]}"
 				if ((S_BY[i] == 0)); then
 					printf '\n%s\n' "$a"
+					prog_step
 					continue
 				fi
 				bf+=("${S_ID[$i]}")
@@ -1908,10 +1961,12 @@ EOF
 					LG_BM=$bm LC_ALL=C awk "$LG_CAT_AWK" "${bf[@]}"
 					bf=() bm=""
 				fi
+				prog_step
 				continue
 			fi
 			lg_mark "$i" "${S_NAME[$i]}" t "$cut" ""
 			lg_el tail -c "$SCAN_MAX" "${S_ID[$i]}"
+			prog_step
 		done
 		((${#bf[@]})) && LG_BM=$bm LC_ALL=C awk "$LG_CAT_AWK" "${bf[@]}"
 	} 2>/dev/null | LG_NONCE=$LG_NONCE LG_PAT="" LG_MAP=$map LC_ALL=C awk -v op=scan -v now="$NOWL" -v tzm="$TZOFF" \
@@ -2081,12 +2136,15 @@ start_scan() { # [toast when finished]
 	RESUME=""
 	load_watch
 	load_searches
+	prog_end
+	prog_begin
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
 	bg_start scan_job && return 0
 	JOB=""
 	scan_apply <<EOF
 $(scan_job)
 EOF
+	prog_end
 	LOADED=1
 	src_groups
 	build_list
@@ -2100,9 +2158,12 @@ start_errs() { # count errors and warnings of every source (background)
 	BUSY_MSG="counting errors…"
 	JOB=errs
 	ERR_STATE=pending
+	prog_end
+	prog_begin "$NSRC"
 	bg_start errs_job && return 0
 	JOB=""
 	ERR_STATE=""
+	prog_end
 }
 
 count_job() { # saved search index : its match count ("count undated sources")
@@ -2141,6 +2202,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	((rc == 1)) && return 1
 	j=$JOB
 	JOB=""
+	prog_end
 	case $j in
 	scan)
 		LOADED=1

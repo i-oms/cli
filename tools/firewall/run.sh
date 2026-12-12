@@ -58,6 +58,8 @@ NT_LIB="${SCRIPT_DIR}/../../lib/net.sh"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- State ------------------------------------------------------------------
 SHEETS=4 # 0 status  1 rules  2 exposure  3 presets
@@ -1063,6 +1065,7 @@ scan_macos() {
 }
 
 scan_job() { # -> B, S/T/U/H/Z/Q, L, P lines
+	prog_total 3
 	local note=""
 	FWD_RUN=0
 	detect_bins
@@ -1078,6 +1081,7 @@ scan_job() { # -> B, S/T/U/H/Z/Q, L, P lines
 		ROOTOK=$adm
 	fi
 	printf 'B|%s|%s|%s|%s|%s\n' "$BKC" "$AVAIL" "$ROOTOK" "$BINS" "$note"
+	prog_step
 	case $BKC in
 	ufw) scan_ufw ;;
 	firewalld) scan_fwd ;;
@@ -1087,6 +1091,7 @@ scan_job() { # -> B, S/T/U/H/Z/Q, L, P lines
 	macos) scan_macos ;;
 	*) printf 'E|no firewall tool found (ufw, firewalld, nft, iptables)\n' ;;
 	esac
+	prog_step
 	sshd_ports
 	if [[ -n ${_PT_LIB_LOADED:-} ]]; then
 		local out line
@@ -1096,6 +1101,7 @@ scan_job() { # -> B, S/T/U/H/Z/Q, L, P lines
 			done <<<"$out"
 		fi
 	fi
+	prog_step
 	return 0
 }
 
@@ -1794,11 +1800,13 @@ start_scan() { # [toast when finished]
 	BUSY_MSG="reading the firewall…"
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	prog_begin
 	bg_start scan_job && return 0
 	JOB=""
 	scan_apply <<EOF
 $(scan_job)
 EOF
+	prog_end
 	LOADED=1
 	rebuild
 }
@@ -1836,7 +1844,9 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	local rc=0 k
 	bg_poll || rc=$?
 	((rc == 1)) && return 1
+	j=$JOB
 	JOB=""
+	prog_end
 	sel_key
 	k=$SK2
 	LOADED=1

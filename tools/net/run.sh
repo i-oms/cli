@@ -2393,6 +2393,7 @@ job_collect() { # apply a finished job (or a trace's new hops); 0 when the scree
 	fi
 	j=$JOB
 	JOB=""
+	prog_end
 	sel_key
 	k=$SK2
 	case $j in

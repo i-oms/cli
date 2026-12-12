@@ -3105,6 +3105,16 @@ section of `lib/tui.sh` (the smallest complete example is
 `tools/nginx/run.sh`), call `sheet_ev` first in `handle_ev` and `sheet_loop`
 in `main`. Do not copy another tool's `render`.
 
+A background job whose units can be counted exposes them through the
+generic `prog_*` protocol in `lib/tui.sh`: the parent calls
+`prog_begin [TOTAL]` before `bg_start` (an empty total defers; the job
+sets the real total with `prog_total N`), workers call `prog_step` as
+each unit finishes, the busy tick calls `prog_poll` to turn the
+progress file into a monotonic `BUSY_PCT`, and `prog_end` drops the
+file when the job is collected (at the top of `job_collect`,
+after `j=$JOB; JOB=""`). A job that cannot count never calls these and
+keeps the plain spinner.
+
 **Change a default:** edit the globals near the top of `run.sh`
 (`ACCENT`, `COLOR_MODE`, `DENSITY`) and the fallback values in
 `load_settings`/`save_settings` handling. Update the settings table in this
@@ -3122,6 +3132,11 @@ Do not "fix" it by clipping the line afterwards.
 
 ## 8. Pitfalls (learned the hard way)
 
+- **A progress job's `prog_end` belongs at the top of `job_collect`,
+  after `j=$JOB; JOB=""`, not in the per-branch `case` arms — a branch
+  may start a new job (`prog_begin` for it instead). And `prog_step`
+  may only count once a total line exists: set `prog_total N` at
+  the top of the job's `scan_job` when the count is only known there.
 - **Colored/plain twin strings must have identical display width.** The footer
   and rows are built by pairing a colored string with a plain one for length
   math (`spread_to`). If they diverge, lines overflow silently at narrow widths.

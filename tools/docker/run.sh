@@ -49,6 +49,8 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- Docker access ----------------------------------------------------------
 # dk / dk_tty (docker with Git Bash's path conversion off; winpty under
@@ -219,6 +221,7 @@ scan_job() { # full (1/0)
 		return 0
 	}
 	o="$JD/s"
+	prog_total 6
 	(
 		dk ps -a --no-trunc --format "$F_C" >"$o.c" 2>"$o.e"
 		printf '%s\n' "$?" >"$o.r"
@@ -246,11 +249,17 @@ scan_job() { # full (1/0)
 			printf 'F|\n'
 			emit I "$o.v"
 			emit P "$o.p"
+			prog_step
+			prog_step
 		fi
 		emit C "$o.c"
 		emit M "$o.i"
 		emit V "$o.l"
 		emit N "$o.n"
+		prog_step
+		prog_step
+		prog_step
+		prog_step
 	fi
 	[[ $JD == */dkm.* ]] && rm -rf -- "$JD"
 	return 0
@@ -261,6 +270,7 @@ extra_job() { # running-container count
 	local o
 	job_dir || return 0
 	o="$JD/x"
+	prog_total 2
 	dk system df --format "$F_D" >"$o.d" 2>/dev/null &
 	if ((${1:-0} > 0)); then
 		dk stats --no-stream --no-trunc --format "$F_S" >"$o.s" 2>/dev/null &
@@ -268,6 +278,8 @@ extra_job() { # running-container count
 	wait
 	emit D "$o.d"
 	emit S "$o.s"
+	prog_step
+	prog_step
 	[[ $JD == */dkm.* ]] && rm -rf -- "$JD"
 	return 0
 }
@@ -458,11 +470,13 @@ start_scan() { # [toast when finished]
 	BUSY_MSG="reading Docker state…"
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	prog_begin
 	bg_start scan_job "$full" && return 0
 	JOB="" # no temp dir for a job: read in the foreground instead
 	scan_apply <<EOF
 $(scan_job "$full")
 EOF
+	prog_end
 	LOADED=1
 	build_list
 }
@@ -471,9 +485,11 @@ start_extra() {
 	EXTRA_PENDING=1
 	BUSY_MSG="measuring disk usage and stats…"
 	JOB=extra
+	prog_begin
 	bg_start extra_job "$NRUN" || {
 		JOB=""
 		EXTRA_PENDING=0
+		prog_end
 	}
 }
 
@@ -484,6 +500,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	((rc == 1)) && return 1
 	j=$JOB
 	JOB=""
+	prog_end
 	case $j in
 	scan)
 		if ((rc == 0)) && scan_apply <"$BG_OUT"; then

@@ -9,6 +9,15 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **Determinate progress bar for every background job that can count
+  its steps.** A generic `prog_*` protocol in `lib/tui.sh`
+  (`prog_begin [TOTAL]` before `bg_start`, `prog_step` per finished
+  unit inside the job, `prog_total N` to set the total when it is only
+  known there, `prog_poll` on the busy tick, `prog_end` when the job
+  is collected) now covers every sheet tool: disk, net, runners, cron,
+  db, git, logs, agents, backup, docker and the sheet tools env,
+  firewall, hosts, nginx, ports, proc, services, ssh, ssl and users.
+  Jobs with no countable steps (a single command) keep the spinner.
 - **`health`: the footer shows scan progress.** While a scan runs, the busy
   line gains a bar and a percent (`running the checks… ████░░░░░░ 42 %`)
   counting the probes that have finished, so the roughly minute-long

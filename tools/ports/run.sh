@@ -59,6 +59,8 @@ PK_WIN_FN=pt_on_win
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- State ------------------------------------------------------------------
 SHEETS=3 # 0 listening  1 connections  2 check
@@ -211,6 +213,7 @@ docker_map() { # -> K| lines from docker ps (watchdog 8 s)
 }
 
 scan_job() { # [full|quick] -> B/E, L/N, O, K lines
+	prog_total 3
 	local mode=${1:-full} out adm=0 note="" pids=" " line f p u e a cl unit t ps_out sud=0
 	local -a pre=()
 	pt_detect
@@ -243,6 +246,7 @@ scan_job() { # [full|quick] -> B/E, L/N, O, K lines
 	printf 'B|%s|%s|%s|%s|%s\n' "$PT_BK" "$adm" "$mode" "$sud" "$note"
 	printf '%s\n' "$out"
 	# Owners: one ps for every pid we saw (Unix; Windows names come from tasklist).
+	prog_step
 	while IFS='|' read -r t a b c d e f g h line; do
 		case $t in
 		L) p=$e ;;
@@ -271,9 +275,11 @@ scan_job() { # [full|quick] -> B/E, L/N, O, K lines
 			printf 'O|%s|%s|%s|%s|%s\n' "$p" "$u" "$e" "$unit" "${a//|/!}"
 		done <<<"$ps_out"
 	fi
+	prog_step
 	if [[ $mode == full ]] && command -v docker >/dev/null 2>&1; then
 		docker_map
 	fi
+	prog_step
 	return 0
 }
 
@@ -543,11 +549,13 @@ start_scan() { # [toast when finished] [full|quick]
 	if [[ $mode == quick ]]; then BUSY_MSG="live"; else BUSY_MSG="reading sockets…"; fi
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	prog_begin
 	bg_start scan_job "$mode" && return 0
 	JOB=""
 	scan_apply <<EOF
 $(scan_job "$mode")
 EOF
+	prog_end
 	LOADED=1
 	LAST_SCAN=$SECONDS
 	build_list
@@ -597,6 +605,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	((rc == 1)) && return 1
 	j=$JOB
 	JOB=""
+	prog_end
 	sel_key
 	k=$SK2
 	case $j in

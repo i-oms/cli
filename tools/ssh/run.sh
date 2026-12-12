@@ -58,6 +58,8 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- Where things live ----------------------------------------------------------
 # ssh itself reads ~/.ssh of the account (the passwd home, not $HOME, in Git
@@ -241,6 +243,7 @@ key_pass() { # private key file -> KP: yes | no | ?
 }
 
 scan_job() {
+	prog_total 3
 	local ver="" err="" agent=none wina="" dperm="" cperm="" line f n d rc
 	if ! command -v ssh >/dev/null 2>&1; then
 		printf 'E|missing\n'
@@ -265,6 +268,7 @@ scan_job() {
 	# Key pairs: private keys by their first line, public keys by .pub.
 	local -a kn=() kp=() kq=() ks=()
 	local priv pub st first i=0
+	prog_step
 	for f in "$SSH_DIR"/*; do
 		[[ -f $f ]] || continue
 		n=${f##*/}
@@ -403,6 +407,7 @@ scan_job() {
 	rm -f -- "$d".* 2>/dev/null
 
 	# known_hosts: one row per line; same host + type with another key = changed.
+	prog_step
 	if [[ -r $KNOWN_FILE ]]; then
 		local -a kh=() kt=() kk=()
 		local mk hs kty key flag j
@@ -443,6 +448,7 @@ scan_job() {
 			printf 'T|%s|%s|%s|%s|%s|%s|saved|%s\n' "$tn" "$tk" "$ts" "$th" "$alive" "$pid" "$since"
 		done <"$TUN_FILE"
 	fi
+	prog_step
 	return 0
 }
 
@@ -575,11 +581,13 @@ start_scan() { # [toast when finished]
 	BUSY_MSG="reading ~/.ssh…"
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	prog_begin
 	bg_start scan_job && return 0
 	JOB=""
 	scan_apply <<EOF
 $(scan_job)
 EOF
+	prog_end
 	LOADED=1
 	build_list
 }
@@ -675,6 +683,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	((rc == 1)) && return 1
 	j=$JOB
 	JOB=""
+	prog_end
 	case $j in
 	scan)
 		LOADED=1

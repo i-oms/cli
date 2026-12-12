@@ -49,6 +49,8 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- State ------------------------------------------------------------------
 SHEETS=4 # 0 sites  1 config  2 logs  3 server
@@ -260,6 +262,7 @@ find_bin() { # -> NB
 on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
 
 scan_job() {
+	prog_total 3
 	local nb v line opt ver="" prefix="" conf="" elog="" alog="" pidp="" cd svc=direct
 	local layout="" sitedir="" f n st kind
 	find_bin
@@ -386,6 +389,7 @@ scan_job() {
 		printf 'T|%s|%s\n' "$st2" "${msg//|/!}"
 	fi
 
+	prog_step
 	# Sites: name, state and what the file says.
 	local -a logs=()
 	emit_site() { # kind state path name
@@ -445,6 +449,7 @@ scan_job() {
 		done
 	done
 
+	prog_step
 	# Config files: the top level of the config dir, snippets, modules.
 	local -a cfiles=() ckind=()
 	for f in "$cd"/*; do
@@ -479,6 +484,7 @@ scan_job() {
 		lkind+=("${e%%|*}")
 	done
 
+	prog_step
 	# One du for every config file and log that exists.
 	local -a ex=()
 	for f in ${cfiles[@]+"${cfiles[@]}"} ${lpath[@]+"${lpath[@]}"}; do [[ -e $f ]] && ex+=("$f"); done
@@ -561,11 +567,13 @@ start_scan() { # [toast when finished]
 	BUSY_MSG="reading nginx config…"
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	prog_begin
 	bg_start scan_job && return 0
 	JOB=""
 	scan_apply <<EOF
 $(scan_job)
 EOF
+	prog_end
 	LOADED=1
 	build_list
 }
@@ -577,6 +585,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	((rc == 1)) && return 1
 	j=$JOB
 	JOB=""
+	prog_end
 	case $j in
 	scan)
 		LOADED=1
