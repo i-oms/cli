@@ -278,7 +278,10 @@ it. In compact layout the indicator takes the key legend's place on the last
 row. A value that is still being computed shows `…`, right-aligned in its
 field, never a stale number or `-`. Keys keep working while the job runs; an
 action that needs the pending data says so in a yellow toast instead of
-blocking.
+blocking. A tick while the job runs rewrites only that status line (one
+cursor-addressed write, `sheet_spin_draw` in `lib/tui.sh`, `agents_spin_draw`
+in the agents tool) and skips the full frame, so the frame above it does not
+redraw while the job runs.
 
 **Live refresh** — a sheet whose data changes on its own (sockets,
 processes) may refresh itself: the tool sets `IDLE_EVERY=1` and an

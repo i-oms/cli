@@ -2204,6 +2204,9 @@ trace_apply_line() { # one trace_job line
 	esac
 }
 
+# The whole file is re-read each poll, but the trace is capped at 30 hops
+# (the traceroute -m/-w options), so the file stays tiny and this re-read is
+# bounded by microseconds: left as is, deliberately.
 trace_progress() { # read the hops a running trace has written so far; 0 when new ones came
 	local f="$BG_OUT.part" line k=0 got=0
 	[[ -r $f ]] || return 1

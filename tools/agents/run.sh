@@ -142,6 +142,10 @@ LIST_TOP=6
 LIST_BOTTOM=21
 L=()
 
+# The footer's last line (the status line: busy spinner, toast or counters),
+# built in one place so a busy tick rewrites only that line (AGENTS.md §8).
+AG_SL_ROW=0 AG_SL_COLS=0 AG_SL_COMPACT=0
+
 # --- Catalog / install detection -------------------------------------------
 # Spawning npm is the slow part of this tool: `npm ls -g`, `npm root -g` and
 # `npm -v` each took ~3 s on Windows (and hundreds of ms elsewhere), and they
@@ -839,11 +843,101 @@ render_compact() {
 		rinfp="${COUNT} shown"
 		rinf="${DI}${rinfp}${R}"
 	fi
-	spread_to _s "$keys" "$kp" "$rinf" "$rinfp" "$cols"
-	L+=("$_s")
+	spread_to SL "$keys" "$kp" "$rinf" "$rinfp" "$cols"
+	L+=("$SL")
+	AG_SL_ROW=$(( ${#L[@]} ))
+	AG_SL_COLS=$cols
+	AG_SL_COMPACT=1
 
 	while ((${#L[@]} < rows)); do L+=(""); done
 	draw_frame
+}
+
+# The full footer's last line (busy spinner, toast or the counters).
+agents_status_line() { # cols -> SL
+	local cols=$1 status statusp sn rinf rinfp
+	if ((SIZES_PENDING)); then
+		# Busy indicator (DESIGN.md §5): spinner, then the toast or the job label.
+		if [[ -n $TOAST ]]; then
+			status="  ${YE}${SPIN}${R} ${TOASTC}${TOAST}${R}"
+			statusp="  ${SPIN} ${TOAST}"
+		else
+			status="  ${YE}${SPIN} ${BUSY_MSG}${R}"
+			statusp="  ${SPIN} ${BUSY_MSG}"
+		fi
+	elif [[ -n $TOAST ]]; then
+		status="${TOASTC}  ${TOAST}${R}"
+		statusp="  ${TOAST}"
+	elif ((cols >= 106)); then
+		status="  ${DI}${CY}●${R}${DI} free  ${R}${A2}●${R}${DI} paid  ·  ${GR}●${R}${DI} installed  ·  click a row to select, click again to open${R}"
+		statusp="  ● free  ● paid  ·  ● installed  ·  click a row to select, click again to open"
+	else
+		status="  ${CY}●${R}${DI} free  ${R}${A2}●${R}${DI} paid  ·  ${GR}●${R}${DI} installed${R}"
+		statusp="  ● free  ● paid  ·  ● installed"
+	fi
+	# Title block: counters, then the sheet number of the active tab.
+	local sn=1
+	case $MODE in free) sn=2 ;; paid) sn=3 ;; installed) sn=4 ;; esac
+	sheet_tag "$sn" 4
+	local rinf="${DI}${COUNT} shown  ·  ${NINST} installed${R}  ${RU}│${R}  ${SH}"
+	local rinfp="${COUNT} shown  ·  ${NINST} installed  │  ${SHP}"
+	# If the left text leaves no comfortable gap, shed the sheet tag, then the
+	# counters, rather than letting the two run together.
+	if ((cols - ${#statusp} - ${#rinfp} < 4)); then
+		rinf="${DI}${COUNT} shown  ·  ${NINST} installed${R}"
+		rinfp="${COUNT} shown  ·  ${NINST} installed"
+	fi
+	if ((cols - ${#statusp} - ${#rinfp} < 4)); then
+		rinf=""
+		rinfp=""
+	fi
+	spread_to SL "$status" "$statusp" "$rinf" "$rinfp" "$cols"
+}
+
+# The compact footer's last line (the key row; a busy indicator replaces it).
+agents_status_line_compact() { # cols -> SL
+	local cols=$1 keys kp rinf="" rinfp=""
+	host_keys
+	if ((cols >= 80)); then
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}i${R}${DI} install  ${R}${B}/${R}${DI} find  ${R}${B}s${R}${DI} settings  ${R}${B}?${R}${DI} help  ${R}${HK}"
+		kp="  ↑↓ move  ⏎ open  i install  / find  s settings  ? help  ${HKP}"
+	elif ((cols >= 56)); then
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help  ${R}${HK}"
+		kp="  ↑↓ move  ⏎ open  / find  ? help  ${HKP}"
+	elif ((HOSTED)); then
+		# 40 cells: the leave keys matter more than search (? help lists it).
+		keys="  ${B}↑↓${R}  ${B}⏎${R}${DI} open  ${R}${B}?${R}${DI} help  ${R}${HK}"
+		kp="  ↑↓  ⏎ open  ? help  ${HKP}"
+	else
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help${R}"
+		kp="  ↑↓ move  ⏎ open  / find  ? help"
+	fi
+	if ((SIZES_PENDING)); then
+		# Compact has no status line: the busy indicator takes the legend's place.
+		local bm=${TOAST:-$BUSY_MSG}
+		((${#bm} > cols - 6)) && clip_to bm "$bm" $((cols - 6))
+		keys="  ${YE}${SPIN}${R} ${YE}${bm}${R}"
+		kp="  ${SPIN} ${bm}"
+	fi
+	if ((cols - ${#kp} >= 26)); then
+		rinfp="${COUNT} shown"
+		rinf="${DI}${rinfp}${R}"
+	fi
+	spread_to SL "$keys" "$kp" "$rinf" "$rinfp" "$cols"
+}
+
+# A busy tick only advances one spinner glyph; the frame above the status line
+# did not change, so rewriting it would cost 5-30 ms (measured) per tick for
+# nothing. One cursor-addressed line replaces render for that tick.
+agents_spin_draw() { # rewrite the footer's status line; 1 when it should not
+	((AG_SL_ROW > 0 && AG_SL_COLS > 0)) || return 1
+	((HELP || SETTINGS)) && return 1 # an overlay hides the line: do not animate
+	if ((AG_SL_COMPACT)); then
+		agents_status_line_compact "$AG_SL_COLS"
+	else
+		agents_status_line "$AG_SL_COLS"
+	fi
+	printf '\e[%d;1H%s\e[K' "$AG_SL_ROW" "$SL"
 }
 
 render() {
@@ -954,44 +1048,12 @@ render() {
 		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}i${R}${DI} install  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help  ${R}${HK}"
 	fi
 	L+=("$keys")
-	local status statusp
-	if ((SIZES_PENDING)); then
-		# Busy indicator (DESIGN.md §5): spinner, then the toast or the job label.
-		if [[ -n $TOAST ]]; then
-			status="  ${YE}${SPIN}${R} ${TOASTC}${TOAST}${R}"
-			statusp="  ${SPIN} ${TOAST}"
-		else
-			status="  ${YE}${SPIN} ${BUSY_MSG}${R}"
-			statusp="  ${SPIN} ${BUSY_MSG}"
-		fi
-	elif [[ -n $TOAST ]]; then
-		status="${TOASTC}  ${TOAST}${R}"
-		statusp="  ${TOAST}"
-	elif ((cols >= 106)); then
-		status="  ${DI}${CY}●${R}${DI} free  ${R}${A2}●${R}${DI} paid  ·  ${GR}●${R}${DI} installed  ·  click a row to select, click again to open${R}"
-		statusp="  ● free  ● paid  ·  ● installed  ·  click a row to select, click again to open"
-	else
-		status="  ${CY}●${R}${DI} free  ${R}${A2}●${R}${DI} paid  ·  ${GR}●${R}${DI} installed${R}"
-		statusp="  ● free  ● paid  ·  ● installed"
-	fi
-	# Title block: counters, then the sheet number of the active tab.
-	local sn=1
-	case $MODE in free) sn=2 ;; paid) sn=3 ;; installed) sn=4 ;; esac
-	sheet_tag "$sn" 4
-	local rinf="${DI}${COUNT} shown  ·  ${NINST} installed${R}  ${RU}│${R}  ${SH}"
-	local rinfp="${COUNT} shown  ·  ${NINST} installed  │  ${SHP}"
-	# If the left text leaves no comfortable gap, shed the sheet tag, then the
-	# counters, rather than letting the two run together.
-	if ((cols - ${#statusp} - ${#rinfp} < 4)); then
-		rinf="${DI}${COUNT} shown  ·  ${NINST} installed${R}"
-		rinfp="${COUNT} shown  ·  ${NINST} installed"
-	fi
-	if ((cols - ${#statusp} - ${#rinfp} < 4)); then
-		rinf=""
-		rinfp=""
-	fi
-	spread_to _s "$status" "$statusp" "$rinf" "$rinfp" "$cols"
-	L+=("$_s")
+	agents_status_line "$cols"
+	L+=("$SL")
+	AG_SL_ROW=$(( ${#L[@]} ))
+	AG_SL_COLS=$cols
+	AG_SL_COMPACT=0
+
 
 	while ((${#L[@]} < rows)); do L+=(""); done
 	draw_frame
@@ -1492,13 +1554,21 @@ main() {
 	# the background job while the list is already usable.
 	start_scan "" "scanning installed agents…"
 
+	local draw=1
 	while :; do
-		scan_collect
-		render
+		scan_collect && draw=1
+		((draw)) && render
+		draw=1
 		if bg_busy; then EV_TICK=$TICK_TMO; else EV_TICK=0; fi
 		read_ev || break
 		if [[ $EV == TICK ]]; then
-			spin_next
+			if bg_busy; then
+				spin_next
+				# The frame above the status line did not change; rewrite only
+				# that line (agents_spin_draw) and skip the full render.
+				agents_spin_draw
+				draw=0
+			fi
 			continue
 		fi
 		handle_ev || break

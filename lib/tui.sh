@@ -1590,6 +1590,64 @@ sheet_status() { # width -> ST_C / ST_P
 	fi
 }
 
+# The footer's last line, built in one place so the busy tick can rewrite just
+# that line (sheet_spin_draw) instead of the whole frame.
+SL_ROW=0 SL_COLS=0 SL_COMPACT=0
+
+sheet_status_line() { # width -> SL (full layout: status left, counters+tag right)
+	local cols=$1 rinf rinfp
+	prim_label
+	sheet_status "$cols"
+	sheet_tag $((SHEET + 1)) "$SHEETS"
+	sheet_counts
+	local rinf="${DI}${CNP}${R}  ${RU}│${R}  ${SH}"
+	local rinfp="${CNP}  │  ${SHP}"
+	if ((cols - ${#ST_P} - ${#rinfp} < 4)); then
+		rinf="${DI}${CNP}${R}"
+		rinfp="${CNP}"
+	fi
+	if ((cols - ${#ST_P} - ${#rinfp} < 4)); then
+		rinf=""
+		rinfp=""
+	fi
+	spread_to SL "$ST_C" "$ST_P" "$rinf" "$rinfp" "$cols"
+}
+
+sheet_status_line_compact() { # width -> SL (busy work and fresh toasts take the key row)
+	local cols=$1 keys kp rinf="" rinfp=""
+	prim_label
+	if bg_busy || [[ -n $TOAST && $TOAST != "$TOAST_ACK" ]]; then
+		sheet_status "$cols"
+		keys=$ST_C kp=$ST_P
+	else
+		sheet_keys_fit $((cols - 12))
+		keys=$KEYS kp=$KEYSP
+	fi
+	if ((cols - ${#kp} >= 14)); then
+		rinfp="$((COUNT - NHEAD)) shown"
+		rinf="${DI}${rinfp}${R}"
+		if ((NMARK > 0)); then
+			rinfp="✔ ${NMARK} marked"
+			rinf="${A}✔${R} ${B}${TX}${NMARK} marked${R}"
+		fi
+	fi
+	spread_to SL "$keys" "$kp" "$rinf" "$rinfp" "$cols"
+}
+
+# A busy tick only advances one spinner glyph; the frame above the status line
+# did not change, so rewriting it would cost 5-30 ms (measured) per tick for
+# nothing. One cursor-addressed line replaces render for that tick.
+sheet_spin_draw() { # rewrite the footer status line; 1 when it should not
+	((SL_ROW > 0 && SL_COLS > 0)) || return 1
+	((HELP || SETTINGS)) && return 1 # an overlay hides the line: do not animate
+	if ((SL_COMPACT)); then
+		sheet_status_line_compact "$SL_COLS"
+	else
+		sheet_status_line "$SL_COLS"
+	fi
+	printf '\e[%d;1H%s\e[K' "$SL_ROW" "$SL"
+}
+
 sheet_render_compact() {
 	get_size
 	local cols=$COLS rows=$ROWS
@@ -1649,26 +1707,11 @@ sheet_render_compact() {
 	done
 
 	L+=("${RU}${_r}${R}")
-	local keys kp rinf="" rinfp=""
-	prim_label
-	if bg_busy || [[ -n $TOAST && $TOAST != "$TOAST_ACK" ]]; then
-		# Compact has no status line: busy work and fresh toasts take the key row.
-		sheet_status "$cols"
-		keys=$ST_C kp=$ST_P
-	else
-		sheet_keys_fit $((cols - 12))
-		keys=$KEYS kp=$KEYSP
-	fi
-	if ((cols - ${#kp} >= 14)); then
-		rinfp="$((COUNT - NHEAD)) shown"
-		rinf="${DI}${rinfp}${R}"
-		if ((NMARK > 0)); then
-			rinfp="✔ ${NMARK} marked"
-			rinf="${A}✔${R} ${B}${TX}${NMARK} marked${R}"
-		fi
-	fi
-	spread_to _s "$keys" "$kp" "$rinf" "$rinfp" "$cols"
-	L+=("$_s")
+	sheet_status_line_compact "$cols"
+	L+=("$SL")
+	SL_ROW=$(( ${#L[@]} ))
+	SL_COLS=$cols
+	SL_COMPACT=1
 	while ((${#L[@]} < rows)); do L+=(""); done
 	draw_frame
 }
@@ -1758,21 +1801,11 @@ sheet_render() {
 	prim_label
 	sheet_keys_fit "$cols"
 	L+=("$KEYS")
-	sheet_status "$cols"
-	sheet_tag $((SHEET + 1)) "$SHEETS"
-	sheet_counts
-	local rinf="${DI}${CNP}${R}  ${RU}│${R}  ${SH}"
-	local rinfp="${CNP}  │  ${SHP}"
-	if ((cols - ${#ST_P} - ${#rinfp} < 4)); then
-		rinf="${DI}${CNP}${R}"
-		rinfp="${CNP}"
-	fi
-	if ((cols - ${#ST_P} - ${#rinfp} < 4)); then
-		rinf=""
-		rinfp=""
-	fi
-	spread_to _s "$ST_C" "$ST_P" "$rinf" "$rinfp" "$cols"
-	L+=("$_s")
+	sheet_status_line "$cols"
+	L+=("$SL")
+	SL_ROW=$(( ${#L[@]} ))
+	SL_COLS=$cols
+	SL_COMPACT=0
 
 	while ((${#L[@]} < rows)); do L+=(""); done
 	draw_frame
@@ -1948,6 +1981,10 @@ sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 		if [[ $EV == TICK ]]; then
 			if bg_busy; then
 				spin_next
+				# The frame above the status line did not change; rewrite only
+				# that line (sheet_spin_draw) and skip the full render.
+				sheet_spin_draw
+				draw=0
 			else
 				if ((SECONDS == t0)); then
 					fast=$((fast + 1))

@@ -3192,6 +3192,12 @@ Do not "fix" it by clipping the line afterwards.
   spinner (DESIGN.md §5). Forks are expensive on Windows (~250 ms each here),
   so draw the frame first and fork after (`start_scan` renders before
   `bg_start`), and batch work into one fork (one `du` for all dirs).
+- **A busy tick must not redraw the frame.** While a background job runs,
+  a tick advances only the spinner glyph: `sheet_spin_draw` (lib/tui.sh)
+  / `agents_spin_draw` rewrite the footer status line with one
+  cursor-addressed write; the frame above it did not change. Full
+  renders stay byte-identical, so a frame dump may not differ between
+  ticks.
 - **Count forks on every path that runs per start, per job or per item.**
   A busy Windows host was measured at ~1.2 s per fork (and a `$(func)`
   subshell is a fork too), so: write results into variables (`printf -v`,

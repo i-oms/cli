@@ -62,6 +62,12 @@ on macOS or Linux.
 
 ### Changed
 
+- **A busy tick repaints only the footer status line.** While a background
+  job runs, a spinner tick rewrites just that line (`sheet_spin_draw` in
+  `lib/tui.sh`, `agents_spin_draw` in the agents tool) instead of the
+  whole frame; the frame above it does not redraw. Frames stay
+  byte-identical. `trace_progress` in the net tool documents why its
+  whole-file re-read is bounded by the trace hop cap and left as is.
 - **`ssl`: optional "more options" step in the request wizard (`i`, `E`).**
   After the staging question (still default no, so a request is a production
   certificate unless you say otherwise) `y` asks for the account e-mail, the
