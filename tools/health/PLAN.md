@@ -32,14 +32,42 @@ the sheet layer in `lib/tui.sh` (DESIGN.md §5 "Sheet tools").
 
 - **One collector, lib-free.** Everything above the "The TUI" banner in
   `run.sh` needs no library: `hl_collect` starts every probe at once
-  (`hl_cap NAME cmd…` → a temp file + `.rc`), waits, then pure-bash parsers
-  print `M|id|instance|value|text|note|floor` lines. The TUI runs it through
+  (`hl_cap NAME cmd…` → a temp file + `.rc`), and pure-bash parsers print
+  `M|id|instance|value|text|note|floor` lines as each capture lands (see the
+  streaming decision below). The TUI runs it through
   `bg_start`; `--list` / `--check` call it in the foreground. So the scheduler
   and a lone copy of the folder use the same code as the UI.
 - **Evaluation is separate from collection** (`hl_eval`, fork-free): a
   threshold, override or mute edit re-evaluates the stored values at once,
   with no rescan. `floor` lets a parser force a state (`w`, `c`, `u` unknown,
   `n` not applicable) when a number alone cannot say it.
+- **Determinate scan progress.** The TUI's footer shows finished probes /
+  probes started (`BUSY_PCT`, DESIGN.md §5): the collector child rewrites a
+  small prog file (capture prefix + count, `hl_prog_add`, one builtin per
+  probe) and the busy tick counts the `.rc` files beside the captures
+  (`hl_prog_update`, builtins only). Monotonic within a scan, capped at 99
+  until the job finishes; skipped under fixtures and on the foreground
+  `--list` / `--check` paths, where the prog file is never written.
+- **Scan results stream in (the stuck-at-99% fix).** Measured on this host:
+  the busy tick is cheap (~1.7 ms/tick idle: prog-file read 0.31 ms, `.rc`
+  glob count 1.4 ms) and 7 of 8 Windows probes finish within ~1.3 s, but
+  `hl_collect` used to `wait` for **every** probe before printing anything,
+  so one slow `win_ps` (15–40 s on a busy host) made the whole scan look
+  frozen at 99%. Now `hl_out` waits only for its own capture's pid
+  (`hl_cap_pid`/`hl_cap_wait`, recorded in `hl_cap` and in every custom
+  branch; the one remaining global `wait` runs after all parsers, only so
+  unread probes finish before the capture folder is deleted), the Windows
+  fast parsers run before `hl_p_windows`, and the TUI applies complete
+  collector lines as they appear: `hl_scan_progress` keeps an fd 9 reader
+  on `$BG_OUT.part` (the disk tool's `progress()` pattern — persistent
+  position, half-written last line carried in `HL_SCAN_PART`), feeds lines
+  through `hl_apply_line` (split out of `hl_apply`), and re-evaluates for
+  display only. History is still written once, from the final result in
+  `job_collect` (`tui_record`). Verified 2026-12-12 on this host: collector
+  output now starts with the fast checks (`timesync`, `firewall`, `tasks`)
+  while `win_ps` is still running; feed unit test (partial line held, then
+  applied; drain on finish); `--list` and `--check --quiet` unchanged
+  (5 warnings, rc 1).
 - **Fixtures.** `HEALTH_OS` + `HEALTH_FIXTURES=DIR` replay captured output:
   `hl_cap` becomes a no-op, `hl_out NAME` reads `DIR/NAME` (+ `NAME.rc`),
   `hl_path NAME` maps `/proc`, `/etc` files to `DIR/NAME`, `hl_have` asks

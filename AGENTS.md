@@ -2642,12 +2642,28 @@ hook, last recorded run, run now, last report).
 
 **Data path.** `hl_collect [ids] [custom names]` is the one collector: the
 start phase launches every probe at once through `hl_cap NAME cmd…` (output
-in a temp file, status in `NAME.rc`, each under `ut_tmo`), one `wait`, then
-pure-bash parsers print `M|id|instance|value|text|note|floor` lines between
+in a temp file, status in `NAME.rc`, each under `ut_tmo`), and pure-bash
+parsers print `M|id|instance|value|text|note|floor` lines between
 `B|epoch|os|ids|names` and `Z|done` (plus `X` trust, `Y` OS name and kernel,
 `S` schedule state and the `HN`/`HS`/`HE` history digest, one `awk` over
 `state/history`). The TUI runs it with `bg_start` (`JOB=scan`), `--list` and
-`--check` in the foreground. `hl_apply` reads it (a partial run replaces only
+`--check` in the foreground. While a TUI scan runs, the footer shows
+determinate progress (`BUSY_PCT`, DESIGN.md §5): the collector rewrites a
+prog file (`HL_PROG`, inherited path, capture prefix + probes started) once
+per probe, and the busy tick (`sheet_busy_tick` → `hl_prog_update`) counts
+the finished `.rc` captures with builtins only — monotonic, capped at 99 %
+until the job ends; the foreground paths never write the file. Results
+stream: `hl_out` waits only for its own capture's pid (`hl_cap_pid` /
+`hl_cap_wait`, recorded in `hl_cap` and in every custom branch) instead of
+one global wait — the one remaining `wait` runs after all parsers, only so
+probes no parser read finish before the capture folder is deleted — and on
+Windows the fast parsers (`hl_p_misc_windows`) run before `hl_p_windows`.
+The TUI's busy tick (`hl_scan_progress`, an fd 9 reader on `$BG_OUT.part`
+with the disk tool's `progress()` pattern: persistent position, a
+half-written last line carried over) applies each complete collector line
+through `hl_apply_line` as it appears and re-evaluates for display;
+history (`tui_record`) is still written once, from the final result.
+`hl_apply` reads it (a partial run replaces only
 its checks; without `Z|done` the run counts as cut short), `hl_eval` applies
 thresholds, overrides and mutes fork-free — so `e`, `m`, `t` re-evaluate at
 once without a rescan. `floor` forces a state where a number cannot say it

@@ -274,7 +274,17 @@ by what is happening: `⠋ measuring disk usage…`. The frames are the braille
 set `⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏`, one cell each, advanced by `spin_next` on each
 input tick (`EV_TICK` seconds; whole seconds on bash 3.2). If a toast is set
 while the job runs, the spinner prefixes the toast text instead of replacing
-it. In compact layout the indicator takes the key legend's place on the last
+it. A job that knows how far along it is publishes `BUSY_PCT` instead of only
+spinning: the tool sets it on each busy tick (0–100; `-1`, the default, means
+unknown) with builtins only — counting finished captures is a file test and a
+glob, never a fork — and the footer shows the bar after the label, with its
+number: `⠋ running the checks… ████░░░░░░ 42 %`. The bar is accent-filled,
+never level-colored (completion is not a level, however full it gets), always
+next to the number, and capped below 100 % while the job still runs.
+`sheet_loop` calls the optional `sheet_busy_tick` hook on each busy tick
+before advancing the spinner, and the bar ships with an ASCII plain twin of
+the same cell count (`####------`) because `spread_to` measures width on the
+plain string. A tool that cannot count keeps the plain spinner. In compact layout the indicator takes the key legend's place on the last
 row. A value that is still being computed shows `…`, right-aligned in its
 field, never a stale number or `-`. Keys keep working while the job runs; an
 action that needs the pending data says so in a yellow toast instead of

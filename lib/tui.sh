@@ -50,6 +50,10 @@ BG_PID=0
 BG_SEQ=0
 BG_DIR=""
 BG_OUT=""
+# Determinate busy progress (DESIGN.md §5 "Busy indicator"): a tool that can
+# count its job's steps sets BUSY_PCT (0-100) on each busy tick, builtins
+# only; -1 (the default, reset by every bg_start) shows the plain spinner.
+BUSY_PCT=-1
 
 # Hosted tools (DESIGN.md §6). The toolbox TUI starts a tool with
 # TOOLBOX_HOST=1; the tool then offers `b`/`q` = back to the tool list and
@@ -782,6 +786,7 @@ bg_start() { # cmd [args...] -> run detached; 1 when no temp dir can be made
 	# a stale result can never be mistaken for this job's. bg_cleanup removes
 	# the whole directory. The temp dir itself is made once per process.
 	BG_SEQ=$((BG_SEQ + 1))
+	BUSY_PCT=-1
 	BG_OUT="$BG_DIR/out.$BG_SEQ"
 	# The job writes BG_OUT.part (progress readers tail it) and then creates
 	# BG_OUT.ok with a builtin redirection — no `mv` fork per job (about a
@@ -1565,14 +1570,27 @@ sheet_status() { # width -> ST_C / ST_P
 	((max < 4)) && max=4
 	((${#t} > max)) && t="${t:0:$((max - 1))}…"
 	if bg_busy; then
-		local m=${t:-$BUSY_MSG}
+		local m=${t:-$BUSY_MSG} bp="" bpp=""
+		if ((BUSY_PCT >= 0)); then
+			local bw=10 filled pct=$BUSY_PCT bar="" tarp="" i
+			((pct > 100)) && pct=100
+			if ((w >= 80)); then bw=12; elif ((w < 56)); then bw=6; fi
+			max=$((max - bw - ${#pct} - 5))
+			((max < 4)) && max=4
+			filled=$(((pct * bw + 50) / 100))
+			((pct > 0 && filled == 0)) && filled=1
+			for ((i = 0; i < filled; i++)); do bar+="█"; tarp+="#"; done
+			for ((i = filled; i < bw; i++)); do bar+="░"; tarp+="-"; done
+			bp="  ${A}${bar}${R} ${DI}${pct} %${R}"
+			bpp="  ${tarp} ${pct} %"
+		fi
 		((${#m} > max)) && m="${m:0:$((max - 1))}…"
 		if [[ -n $t ]]; then
-			ST_C="  ${YE}${SPIN}${R} ${TOASTC}${m}${R}"
+			ST_C="  ${YE}${SPIN}${R} ${TOASTC}${m}${R}${bp}"
 		else
-			ST_C="  ${YE}${SPIN} ${m}${R}"
+			ST_C="  ${YE}${SPIN} ${m}${R}${bp}"
 		fi
-		ST_P="  ${SPIN} ${m}"
+		ST_P="  ${SPIN} ${m}${bpp}"
 	elif [[ -n $t ]]; then
 		ST_C="  ${TOASTC}${t}${R}"
 		ST_P="  ${t}"
@@ -1980,6 +1998,9 @@ sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 		read_ev || break
 		if [[ $EV == TICK ]]; then
 			if bg_busy; then
+				# A tool that can count its job (BUSY_PCT) refreshes the
+				# number here, before the spinner advances: builtins only.
+				declare -F sheet_busy_tick >/dev/null && sheet_busy_tick
 				spin_next
 				# The frame above the status line did not change; rewrite only
 				# that line (sheet_spin_draw) and skip the full render.
@@ -2020,6 +2041,7 @@ act_job() { # cmd... : a quick action's job body -> "R|rc", then its output
 quick() { # busy-label ok-toast cmd... : run a short action behind the spinner
 	action_busy && return 0
 	BUSY_MSG=$1
+	BUSY_PCT=-1
 	ACT_OK=$2
 	shift 2
 	JOB=act

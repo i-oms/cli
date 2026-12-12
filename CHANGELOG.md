@@ -7,6 +7,27 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`health`: the footer shows scan progress.** While a scan runs, the busy
+  line gains a bar and a percent (`running the checks… ████░░░░░░ 42 %`)
+  counting the probes that have finished, so the roughly minute-long
+  Windows scan reads as progress instead of a hang. The count is read from
+  the collector's own capture files on the busy tick — builtins only, no
+  extra processes on the render path. Generic `BUSY_PCT` support also works
+  for any sheet tool that can count its job's steps (DESIGN.md §5); tools
+  that cannot keep the plain spinner.
+
+### Fixed
+
+- **`health`: a scan no longer looks stuck.** Findings stream in as each
+  probe finishes instead of arriving all at once after the slowest one —
+  on a busy Windows host the fast checks (time sync, firewall, scheduled
+  jobs) now appear within about a second while the PowerShell probe is
+  still running, instead of the sheet sitting at 99 % until it ends. The
+  footer progress bar is unchanged; the foreground `--list` / `--check`
+  output is identical.
+
 ### Security
 
 Fixes from a source check of an outside audit (2026-12-11). Verified on

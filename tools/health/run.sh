@@ -664,17 +664,50 @@ hl_want() { # id : 0 when this run probes the check
 	[[ -z $HL_ONLY || $HL_ONLY == *" $1 "* ]]
 }
 
+HL_PROG_N=0
+hl_prog_add() { # one more probe started: rewrite the prog file (TD + count)
+	# for the TUI's busy tick. Collector child only, one builtin printf per
+	# probe; $HL_PROG is set by start_scan and inherited through bg_start,
+	# never set on the foreground --check/--list paths (then this is a no-op).
+	[[ -n ${HL_PROG:-} && -n ${TD:-} && -z $HL_FX ]] || return 0
+	HL_PROG_N=$((HL_PROG_N + 1))
+	printf '%s\n%s\n' "$TD" "$HL_PROG_N" >"$HL_PROG" 2>/dev/null
+}
+
+HL_CAP_N=() HL_CAP_P=() # capture name -> pid of the probe writing it
+hl_cap_pid() { # name pid : remember it, so hl_out can wait just that probe
+	[[ -n ${2:-} ]] || return 0
+	HL_CAP_N+=("$1") HL_CAP_P+=("$2")
+}
+
+hl_cap_wait() { # name : wait for that capture's probe only (once)
+	local i
+	for ((i = 0; i < ${#HL_CAP_N[@]}; i++)); do
+		if [[ ${HL_CAP_N[$i]} == "$1" ]]; then
+			wait "${HL_CAP_P[$i]}" 2>/dev/null
+			HL_CAP_N[$i]="" HL_CAP_P[$i]=0
+			return 0
+		fi
+	done
+	return 0
+}
+
 hl_cap() { # name cmd... : start it in the background; output -> ${TD}name, status -> .rc
 	local n=$1
 	shift
 	[[ -n $HL_FX ]] && return 0
+	hl_prog_add "$n"
 	(
 		ut_tmo "$HL_TMO" "$@" >"${TD}$n" 2>/dev/null
 		printf '%s\n' "$?" >"${TD}$n.rc"
 	) 2>/dev/null &
+	hl_cap_pid "$n" "$!"
 }
 
 hl_out() { # name -> HO (the capture; /dev/null and status 1 when none), HRC (its exit status)
+	# Wait only for this capture: parsers then stream out as their probe
+	# finishes instead of after the slowest probe of the whole scan.
+	[[ -z $HL_FX ]] && hl_cap_wait "$1"
 	local f="${TD}$1"
 	[[ -n $HL_FX ]] && f="$HL_FX/$1"
 	HRC=""
@@ -901,14 +934,17 @@ hl_custom_start() {
 		[[ -z $HL_ONLYC || $HL_ONLYC == *" $n "* ]] || continue
 		case ${U_KIND[$i]} in
 		cmd)
+			hl_prog_add "cu.$n"
 			(
 				ut_tmo "$t" bash -c "${U_TGT[$i]}" >"${TD}cu.$n" 2>&1 </dev/null
 				printf '%s\n' "$?" >"${TD}cu.$n.rc"
 			) 2>/dev/null &
+			hl_cap_pid "cu.$n" "$!"
 			;;
 		http)
 			((HL_NET)) || continue
 			command -v curl >/dev/null 2>&1 || continue
+			hl_prog_add "cu.$n"
 			(
 				# Bare file names from inside the temp folder: a native curl.exe
 				# cannot open /tmp/… (same rule as the net tool).
@@ -916,23 +952,28 @@ hl_custom_start() {
 				ut_tmo "$((t + 2))" curl -s -o "${TD##*/}cu.$n.body" -w '%{http_code} %{time_total}' -m "$t" "${U_TGT[$i]}" >"${TD##*/}cu.$n" 2>/dev/null
 				printf '%s\n' "$?" >"${TD##*/}cu.$n.rc"
 			) 2>/dev/null &
+			hl_cap_pid "cu.$n" "$!"
 			;;
 		tcp)
 			((HL_NET)) || continue
+			hl_prog_add "cu.$n"
 			h=${U_TGT[$i]}
 			(
 				hl_tcp "${h%:*}" "${h##*:}" "$t" >"${TD}cu.$n"
 				printf '0\n' >"${TD}cu.$n.rc"
 			) 2>/dev/null &
+			hl_cap_pid "cu.$n" "$!"
 			;;
 		tls)
 			((HL_NET)) || continue
 			command -v openssl >/dev/null 2>&1 || continue
+			hl_prog_add "cu.$n"
 			h=${U_TGT[$i]}
 			(
 				ut_tmo "$t" sh -c 'openssl s_client -connect "$1" -servername "$2" </dev/null 2>/dev/null | openssl x509 -noout -enddate' sh "$h" "${h%:*}" >"${TD}cu.$n" 2>/dev/null
 				printf '%s\n' "$?" >"${TD}cu.$n.rc"
 			) 2>/dev/null &
+			hl_cap_pid "cu.$n" "$!"
 			;;
 		esac
 	done
@@ -2177,6 +2218,9 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 	HL_ONLYC=${2:+ $2 }
 	hl_now
 	TD="${TMPDIR:-/tmp}/hl.$$.$RANDOM."
+	HL_PROG_N=0
+	HL_CAP_N=() HL_CAP_P=()
+	[[ -n ${HL_PROG:-} && -z $HL_FX ]] && printf '%s\n0\n' "$TD" >"$HL_PROG" 2>/dev/null
 	[[ -z $HL_ONLY ]] && hl_trust_read
 	printf 'B|%s|%s|%s|%s\n' "$HL_NOW" "$HL_OS" "${1:-}" "${2:-}"
 	[[ -z $HL_ONLY ]] && printf 'X|%s\n' "$HL_TRUST"
@@ -2186,7 +2230,9 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 	windows) hl_start_windows ;;
 	esac
 	hl_start_common
-	wait
+	# No global wait any more: every hl_out waits only for its own probe, so
+	# a parser prints as soon as its capture is ready and the TUI shows the
+	# finding while a slow probe (Windows win_ps) is still running.
 	case $HL_OS in
 	linux)
 		hl_p_sys_linux
@@ -2211,8 +2257,8 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 		hl_p_misc_macos
 		;;
 	windows)
-		hl_p_windows
 		hl_p_misc_windows
+		hl_p_windows
 		;;
 	esac
 	hl_want certs && hl_p_certs
@@ -2232,6 +2278,10 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 			while IFS= read -r line; do printf '%s\n' "$line"; done <"$HO"
 		fi
 	fi
+	# Probes no parser read (a skipped check) still finish before the
+	# capture folder is deleted below; the results are already printed.
+	wait 2>/dev/null
+	[[ -n ${HL_PROG:-} && -z $HL_FX ]] && rm -f -- "$HL_PROG" 2>/dev/null
 	[[ -z $HL_FX && -n $TD ]] && rm -f -- "$TD"* 2>/dev/null
 	printf 'Z|done\n'
 }
@@ -2251,46 +2301,55 @@ H_N=0
 H_KEY=() H_SINCE=() H_ST=() H_VALS=()
 E_T=() E_KEY=() E_FROM=() E_TO=() E_VAL=()
 
-hl_apply() { # collector output on stdin -> M_* (a partial run replaces only its checks); 1 when cut short
-	local tag a b c d e f only="" onlyc="" i ok=0
+HL_APPLY_ONLY="" HL_APPLY_ONLYC="" HL_APPLY_OK=0 # the B line's ids, and Z seen
+hl_apply_line() { # one collector line -> M_* (shared by hl_apply and the TUI's live reader)
+	local tag a b c d e f i
 	local -a ki=() kn=() kv=() kt=() ko=() kf=()
-	while IFS='|' read -r tag a b c d e f; do
-		case $tag in
-		B)
-			only=${c:+ $c } onlyc=${d:+ $d }
-			if [[ -z $only ]]; then
-				HL_RUN_AT=$a
-				M_ID=() M_INST=() M_VAL=() M_TXT=() M_NOTE=() M_FLOOR=()
-			else
-				for ((i = 0; i < ${#M_ID[@]}; i++)); do
-					if [[ $only == *" ${M_ID[$i]} "* ]]; then
-						[[ ${M_ID[$i]} != custom || -z $onlyc || $onlyc == *" ${M_INST[$i]} "* ]] && continue
-					fi
-					ki+=("${M_ID[$i]}") kn+=("${M_INST[$i]}") kv+=("${M_VAL[$i]}")
-					kt+=("${M_TXT[$i]}") ko+=("${M_NOTE[$i]}") kf+=("${M_FLOOR[$i]}")
-				done
-				M_ID=(${ki[@]+"${ki[@]}"}) M_INST=(${kn[@]+"${kn[@]}"}) M_VAL=(${kv[@]+"${kv[@]}"})
-				M_TXT=(${kt[@]+"${kt[@]}"}) M_NOTE=(${ko[@]+"${ko[@]}"}) M_FLOOR=(${kf[@]+"${kf[@]}"})
-			fi
-			;;
-		M)
-			[[ $c =~ ^-?[0-9]+$ ]] || c=""
-			M_ID+=("$a") M_INST+=("$b") M_VAL+=("$c") M_TXT+=("$d") M_NOTE+=("$e") M_FLOOR+=("$f")
-			;;
-		Y) HL_OSNAME=$a HL_KERNEL=$b ;;
-		X) HL_TRUST=$a ;;
-		S) SCHED_ST=$a ;;
-		HN)
-			H_N=$a
-			H_KEY=() H_SINCE=() H_ST=() H_VALS=()
-			E_T=() E_KEY=() E_FROM=() E_TO=() E_VAL=()
-			;;
-		HS) H_KEY+=("$a") H_SINCE+=("$b") H_ST+=("$c") H_VALS+=("$d") ;;
-		HE) E_T+=("$a") E_KEY+=("$b") E_FROM+=("$c") E_TO+=("$d") E_VAL+=("$e") ;;
-		Z) ok=1 ;;
-		esac
+	IFS='|' read -r tag a b c d e f <<<"$1"
+	case $tag in
+	B)
+		HL_APPLY_ONLY=${c:+ $c } HL_APPLY_ONLYC=${d:+ $d }
+		if [[ -z $HL_APPLY_ONLY ]]; then
+			HL_RUN_AT=$a
+			M_ID=() M_INST=() M_VAL=() M_TXT=() M_NOTE=() M_FLOOR=()
+		else
+			for ((i = 0; i < ${#M_ID[@]}; i++)); do
+				if [[ $HL_APPLY_ONLY == *" ${M_ID[$i]} "* ]]; then
+					[[ ${M_ID[$i]} != custom || -z $HL_APPLY_ONLYC || $HL_APPLY_ONLYC == *" ${M_INST[$i]} "* ]] && continue
+				fi
+				ki+=("${M_ID[$i]}") kn+=("${M_INST[$i]}") kv+=("${M_VAL[$i]}")
+				kt+=("${M_TXT[$i]}") ko+=("${M_NOTE[$i]}") kf+=("${M_FLOOR[$i]}")
+			done
+			M_ID=(${ki[@]+"${ki[@]}"}) M_INST=(${kn[@]+"${kn[@]}"}) M_VAL=(${kv[@]+"${kv[@]}"})
+			M_TXT=(${kt[@]+"${kt[@]}"}) M_NOTE=(${ko[@]+"${ko[@]}"}) M_FLOOR=(${kf[@]+"${kf[@]}"})
+		fi
+		;;
+	M)
+		[[ $c =~ ^-?[0-9]+$ ]] || c=""
+		M_ID+=("$a") M_INST+=("$b") M_VAL+=("$c") M_TXT+=("$d") M_NOTE+=("$e") M_FLOOR+=("$f")
+		;;
+	Y) HL_OSNAME=$a HL_KERNEL=$b ;;
+	X) HL_TRUST=$a ;;
+	S) SCHED_ST=$a ;;
+	HN)
+		H_N=$a
+		H_KEY=() H_SINCE=() H_ST=() H_VALS=()
+		E_T=() E_KEY=() E_FROM=() E_TO=() E_VAL=()
+		;;
+	HS) H_KEY+=("$a") H_SINCE+=("$b") H_ST+=("$c") H_VALS+=("$d") ;;
+	HE) E_T+=("$a") E_KEY+=("$b") E_FROM+=("$c") E_TO+=("$d") E_VAL+=("$e") ;;
+	Z) HL_APPLY_OK=1 ;;
+	esac
+	return 0
+}
+
+hl_apply() { # collector output on stdin -> M_* (a partial run replaces only its checks); 1 when cut short
+	local line
+	HL_APPLY_OK=0
+	while IFS= read -r line; do
+		hl_apply_line "$line"
 	done
-	((ok))
+	((HL_APPLY_OK))
 }
 
 hl_key() { # id inst -> HKEY (the history key: no '|' or ';')
@@ -2790,6 +2849,9 @@ F_MK=()
 LOADED=0
 JOB="" # scan | act
 BUSY_MSG=""
+HL_PROG=""      # determinate scan progress: prog file shared with the collector job
+HL_PROG_TD=""   # the collector's capture prefix (line 1 of the prog file)
+HL_PROG_LAST=-1 # last percent shown (never goes backwards within one scan)
 SCAN_DONE_MSG=""
 ACT_OK=""
 CNT=(0 0 0 0 0)
@@ -2819,14 +2881,86 @@ IX_BAD=3000
 IX_CAT=10000
 
 # --- Job control ----------------------------------------------------------------
+HL_SCAN_FD=0 HL_SCAN_FILE="" HL_SCAN_PART=""
+HL_SCAN_N=0 HL_SCAN_APPLIED=0 # the live reader's fd 9 position over $BG_OUT.part
+
+hl_scan_close() { # close the live reader of the running collector's output
+	((HL_SCAN_FD)) && exec 9<&-
+	HL_SCAN_FD=0 HL_SCAN_PART=""
+	return 0
+}
+
+hl_scan_feed() { # apply the complete lines appended since the last tick; 0 when new ones came
+	# One pass over only the new bytes: the fd keeps its position, and a
+	# last line without its newline is carried to the next tick (disk's
+	# progress() pattern). A read at EOF of a regular file returns at once.
+	local line ch=1
+	while IFS= read -r -u 9 line; do
+		[[ -n $HL_SCAN_PART ]] && line="$HL_SCAN_PART$line" && HL_SCAN_PART=""
+		HL_SCAN_N=$((HL_SCAN_N + 1))
+		HL_SCAN_APPLIED=1
+		hl_apply_line "$line"
+		ch=0
+	done
+	[[ -n $line ]] && HL_SCAN_PART="$HL_SCAN_PART$line"
+	return $ch
+}
+
+hl_scan_progress() { # a scan is running: show each finding as its parser prints it
+	local f="$BG_OUT.part"
+	[[ $JOB == scan && -n $BG_OUT && -r $f ]] || return 1
+	if ((!HL_SCAN_FD)) || [[ $HL_SCAN_FILE != "$f" ]]; then
+		((HL_SCAN_FD)) && exec 9<&-
+		exec 9<"$f" || {
+			HL_SCAN_FD=0
+			return 1
+		}
+		HL_SCAN_FD=1 HL_SCAN_FILE=$f HL_SCAN_PART="" HL_SCAN_N=0
+		HL_SCAN_APPLIED=0 HL_APPLY_OK=0 HL_APPLY_ONLY="" HL_APPLY_ONLYC=""
+	fi
+	hl_scan_feed || return 1
+	# Evaluate for display only: tui_record (history) waits for the final
+	# result in job_collect, so a half-arrived scan writes no history.
+	hl_now
+	hl_eval
+	sel_key
+	build_list
+	sel_restore
+	LOADED=1
+	return 0
+}
+
+hl_scan_finish() { # the scan job ended: drain the live reader, or apply the file whole
+	if ((HL_SCAN_APPLIED)); then
+		((HL_SCAN_FD)) && hl_scan_feed
+		hl_scan_close
+		((HL_APPLY_OK))
+		return
+	fi
+	hl_scan_close
+	hl_apply <"$BG_OUT"
+}
+
 start_scan() { # [toast when finished] [check ids] [custom names] [busy label]
 	SCAN_DONE_MSG=${1:-}
 	BUSY_MSG=${4:-running the checks…}
 	JOB=scan
 	LAST_SCAN=$SECONDS
+	# The collector child inherits HL_PROG's path and reports its capture
+	# prefix + probe count there (hl_prog_add); the busy tick counts the
+	# finished .rc files below it. Predetermined path: the child's own TD
+	# is created inside hl_collect, so the parent cannot know it up front.
+	HL_PROG="${TMPDIR:-/tmp}/cli-toolbox-health.$$.prog"
+	HL_PROG_TD=""
+	HL_PROG_LAST=-1
+	BUSY_PCT=-1
+	hl_scan_close
+	HL_SCAN_FILE="" HL_SCAN_APPLIED=0
+	: >"$HL_PROG" 2>/dev/null
 	((UI_ACTIVE)) && render # paint before forking
 	bg_start hl_collect "${2:-}" "${3:-}" && return 0
 	JOB=""
+	HL_PROG=""
 	toast "cannot start a background job" "$RE"
 }
 
@@ -2849,6 +2983,31 @@ sheet_idle() { # lib idle tick: a quiet rescan every HL_AUTO seconds
 	((SECONDS - LAST_SCAN >= HL_AUTO)) || return 1
 	live_scan
 	return 0
+}
+
+hl_prog_update() { # busy tick: percent of this scan's probes that have finished
+	# Builtins only (file read + glob + arithmetic): the collector writes
+	# "TD\nprobes-started\n" to HL_PROG as it launches each probe, and every
+	# probe leaves a .rc file when done. Monotonic within one scan (a fast
+	# probe can finish before a later one is even started) and capped at 99
+	# until the job itself finishes, so parsing never shows a full bar.
+	local l1 l2 f done=0 tot pct
+	[[ -n $HL_PROG && $JOB == scan && -r $HL_PROG ]] || return 0
+	{ IFS= read -r l1; IFS= read -r l2; } <"$HL_PROG" 2>/dev/null || return 0
+	[[ -n $l1 && $l2 == *[0-9]* ]] || return 0
+	l2=${l2//[!0-9]/}
+	((l2 > 0)) || return 0
+	[[ $l1 == "$HL_PROG_TD" ]] || HL_PROG_TD=$l1
+	for f in "$HL_PROG_TD"*.rc; do [[ -e $f ]] && done=$((done + 1)); done
+	pct=$((done * 100 / l2))
+	((pct > 99)) && pct=99
+	((pct < HL_PROG_LAST)) && pct=$HL_PROG_LAST
+	HL_PROG_LAST=$pct
+	BUSY_PCT=$pct
+}
+
+sheet_busy_tick() { # lib busy tick: refresh the determinate footer progress
+	[[ $JOB == scan ]] && hl_prog_update
 }
 
 sel_key() { # remember the selected finding by identity (rows reorder by state)
@@ -2914,19 +3073,26 @@ tui_record() { # after an evaluation: state changes become events, values join t
 	fi
 	REC_FORCE=0
 }
-
 job_collect() { # apply a finished job's result; 0 when the screen changed
 	bg_busy || return 1
 	local rc=0 j
 	bg_poll || rc=$?
-	((rc == 1)) && return 1
+	if ((rc == 1)); then
+		# Still running: show each finding as its parser prints it, so a
+		# slow probe no longer leaves the sheet frozen at the first frame.
+		[[ $JOB == scan ]] && hl_scan_progress && return 0
+		return 1
+	fi
 	j=$JOB
 	JOB=""
 	case $j in
 	scan)
+		HL_PROG=""
+		HL_PROG_TD=""
+		BUSY_PCT=-1
 		sel_key
 		LOADED=1
-		if ((rc == 0)) && hl_apply <"$BG_OUT"; then
+		if ((rc == 0)) && hl_scan_finish; then
 			hl_now
 			hl_eval
 			tui_record
@@ -2934,6 +3100,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 			sel_restore
 			[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
 		else
+			hl_scan_close
 			hl_now
 			hl_eval
 			build_list
@@ -4935,7 +5102,7 @@ main() {
 
 	init_term
 	refresh_size
-	trap 'bg_cleanup; restore_term' EXIT
+	trap 'bg_cleanup; [[ -n ${HL_PROG:-} ]] && rm -f -- "$HL_PROG" 2>/dev/null; restore_term' EXIT
 	trap on_signal INT TERM HUP
 	printf '\e[2J\e[H'
 	hl_eval
