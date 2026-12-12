@@ -455,9 +455,11 @@ gt_scan_job() { # repo... -> T|now, R| per repo, A|repo|fetched bucket
 	printf 'T|%s\n' "${EPOCHSECONDS:-$(date +%s 2>/dev/null)}"
 	((n)) || return 0
 	gt_tmpdir || return 1
+	prog_begin "$n"
 	gt_par_run "$TMPD" gt_probe "$@"
 	for ((i = 0; i < n; i++)); do
 		while IFS= read -r line || [[ -n $line ]]; do printf '%s\n' "$line"; done <"$TMPD/$i.out"
+		prog_step
 	done
 	# Fetch age: FETCH_HEAD against four ages, four finds for all repos.
 	local -a fh=() fr=()

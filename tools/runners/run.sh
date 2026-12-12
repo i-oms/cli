@@ -247,6 +247,7 @@ rn_scan() {
 	rn_dirs
 	rn_tmp
 	n=${#RN_DIRS[@]}
+	prog_begin "$n"
 	# Everything that starts a program runs side by side and is read after one
 	# wait: a process start is the slow part, most of all on Windows.
 	if rn_win; then
@@ -380,6 +381,7 @@ rn_scan() {
 			((k < 0)) && k=0
 			jargs+=("idx=$i" "${files[@]:$k}")
 		fi
+		prog_step
 	done
 	if ((${#jargs[@]})); then
 		LC_ALL=C awk "$RN_JOBS_AWK" "${jargs[@]}" 2>/dev/null >"$RT_DIR/jobs"
@@ -397,6 +399,7 @@ rn_sizes() { # "idx|dir|workdir"...
 	local e i d w kb p
 	local -a all=() works=()
 	rn_tmp
+	prog_begin "$#"
 	for e in "$@"; do
 		IFS='|' read -r i d w <<<"$e"
 		all+=("$d")
@@ -416,6 +419,7 @@ rn_sizes() { # "idx|dir|workdir"...
 			while IFS=$'\t' read -r kb p; do [[ $p == "$w" ]] && kw=$kb; done <"$RT_DIR/w"
 		fi
 		printf 'Z|%s|%s|%s\n' "$i" "$ka" "$kw"
+		prog_step
 	done
 	kb=0
 	[[ -r $RT_DIR/c ]] && IFS=$'\t' read -r kb p <"$RT_DIR/c"
@@ -512,6 +516,7 @@ END {
 rn_remote() { # scope-url...
 	local u i=0
 	rn_tmp
+	prog_begin "$#"
 	for u in "$@"; do
 		rn_scope "$u" || {
 			i=$((i + 1))
@@ -547,6 +552,7 @@ rn_remote() { # scope-url...
 			why=${why//|/!}
 			printf 'X|%s|%s\n' "${u//|/!}" "${why:-no answer}"
 		fi
+		prog_step
 		i=$((i + 1))
 	done
 	rm -rf "$RT_DIR"

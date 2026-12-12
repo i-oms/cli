@@ -27,7 +27,99 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 
 | # | Task | Status |
 | --- | --- | --- |
-| — | No outstanding tasks | — |
+| P1 | Determinate progress bar for every background activity, all tools | active |
+
+### P1 — Progress bar everywhere (started 2026-12-12)
+
+Goal: every background job in every tool shows the determinate footer bar
+(`BUSY_PCT`, DESIGN.md §5) whenever its steps can be counted, so the user
+sees what is happening and how much is left; jobs with no countable steps
+keep the spinner + `BUSY_MSG` (unchanged). Foreground terminal actions
+(`run_shown`, `term_open`) already print the live command — out of scope.
+
+Decisions:
+
+- One generic mechanism in `lib/tui.sh`, not per-tool IPC (invariant 3).
+  The health tool's file counter (`hl_prog_add`/`hl_prog_update`) and the
+  disk tool's streamed records are the two patterns being generalized.
+- Contract: the parent calls `prog_begin [TOTAL]` before `bg_start`
+  (writes the total into `$BUSY_PFILE`, exports it; no total = the job
+  sets it later with `prog_total`); workers inside the
+  job — sequential loop or parallel subshells alike — call `prog_step`
+  when one unit finishes (`printf` append, builtin only, no fork).
+  `prog_total N` lets a job set/adjust the total from inside when the
+  count is only known there (last `T` line wins). The lib's busy tick
+  (`sheet_loop` TICK branch, before the tool's `sheet_busy_tick` hook)
+  calls `prog_poll`: builtins only, monotonic, capped at 99 while the
+  job runs, `-1` (spinner) when no total/`PROG_FILE` is known.
+  `prog_set DONE TOTAL` covers tools whose tick/apply already runs in
+  the parent and can count directly. `prog_end` removes the file;
+  `bg_start`/`quick` reset.
+- Name-clash check first: `check-theme.sh` fails if a tool defines a
+  `lib/*.sh` function. Grep for the new names across all entry scripts
+  before adding them (disk already owns `progress`/`prog_reset`/
+  `prog_close` — different names, no change needed there).
+- Rollout order by background-job count (survey 2026-12-12): disk (6),
+  net (6), runners (6), cron, db, git, logs, then the rest. Agents has
+  its own loop (no sheet layer): its `EV_TICK`/`scan_collect` calls
+  `prog_poll` directly. `cli.sh`'s only job (`stamp_release`) has no
+  countable steps — no change.
+- Health keeps its `.rc`-counting tick (finished-file count ≈ `prog_step`
+  per probe); migrating it to the generic file is optional, only if the
+  generic poll proves cheaper. Do not touch it otherwise.
+
+Steps:
+
+1. [x] Grep new names for clashes (only disk's `PROG_FILE` variable — the
+   lib file is `BUSY_PFILE`); implement `prog_begin` / `prog_step`
+   / `prog_total` / `prog_poll` / `prog_set` / `prog_end` in
+   `lib/tui.sh`; wire `prog_poll` into the `sheet_loop` TICK branch and
+   resets into `bg_start`/`quick`. `bash -n` + `./check-theme.sh` pass
+   (193 shared functions); smoke test (parallel workers, mid-job total
+   change, monotonic + 99 cap, `prog_end`, bad args) passes.
+2. [x] disk: caches (one step per path, `prog_total` counts the
+   `CACHE_ONLY` filter in `cache_job`), explore (one per child folder:
+   excluded and memoised folders step inline, `du` subshells step on
+   finish), dupes (the cksum stage: total = candidate count, one step per
+   confirmed line). `large` is one `find`+`sort` — spinner. `run_job`
+   calls `prog_begin` for caches/explore/dupes; `job_finish` and the
+   `job_collect` error branch call `prog_end`. `prog_step`/`prog_total`
+   get `[[`-guarded no-op stand-ins after the library source, because
+   `cache_job` also runs under `--list` from a lone folder. Verified:
+   `bash -n`, `./check-theme.sh`, and a harness sourcing `run.sh`
+   (scratch catalog of 3 paths + a 3-folder explore): lib mode
+   `pct=99 n=3 t=3` for both jobs, `prog_end` clears the file; lone mode
+   (folder copied alone) runs both jobs with no stderr. Full
+   `./cli.sh disk --list` not re-run (it measures every real cache).
+3. [x] net: `check_job` (one per target), dns compare (one per server),
+   trace (one per hop, total grows via `prog_total`).
+4. [x] runners: scan (one per runner folder), remote (one per scope),
+   sizes (one per `du`).
+5. [x] cron, db, git: one step per item in each `*_job` loop.
+6. [ ] logs: progress in `scan_job`/`errs_job` (one per source).
+7. [ ] agents: progress in size measurement (one per path).
+8. [ ] backup: progress in `scan_job` (one per job).
+9. [ ] docker: progress in `scan_job`/`extra_job`.
+10. [ ] env: progress in runtime probing.
+11. [ ] firewall: progress in `scan_job`.
+12. [ ] hosts: progress in scan.
+13. [ ] ports: progress in `scan_job`.
+14. [ ] proc: progress in `scan_job`.
+15. [ ] services: progress in `scan_job`.
+16. [ ] ssh: progress in `scan_job`.
+17. [ ] ssl: progress in `scan_job`.
+18. [ ] users: progress in `scan_job`.
+19. [ ] nginx: progress in `scan_job`.
+   where a job is a single command.
+7. [ ] Verify: `bash -n` all, `./check-theme.sh`, §6 portability greps,
+   a `--list`/smoke run per touched tool, tick cost measured (must stay
+   fork-free, ≪ frame cost). macOS 3.2 by reading only.
+8. [ ] Docs: AGENTS.md (sheet-layer paragraph + §8 pitfall), DESIGN.md §5
+   if the contract text changes, CHANGELOG `[Unreleased]`; clear P1.
+
+Limitations: a single long command (one `docker ps`, one `git fetch`)
+has no countable steps and stays a spinner — the command's own output
+is the progress when it streams. Next step: step 3 (net).
 
 ## Roadmap (written 2026-12-11, nothing started)
 

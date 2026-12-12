@@ -712,11 +712,17 @@ scan_job() {
 	now=$(date '+%Y %m %d %H %M' 2>/dev/null)
 	jl N "$now"
 	NOW_YMDHM=$now
+	prog_begin 5
 	scan_crontab
+	prog_step
 	scan_crond
+	prog_step
 	scan_system
+	prog_step
 	scan_timers
+	prog_step
 	scan_windows
+	prog_step
 	return 0
 }
 

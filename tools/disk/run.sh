@@ -57,6 +57,11 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 # shellcheck source=../../lib/util.sh
 [[ -r $UT_LIB ]] && . "$UT_LIB"
+# prog_step/prog_total count a background job's units for the busy bar
+# (lib/tui.sh); cache_job also runs under --list without the library, where
+# counting is a no-op (there is no busy bar outside the TUI).
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -512,8 +517,13 @@ EOF
 cache_job() { # [id] : the size of every cache (or of one entry), one du per path,
 	# PAR at a time; each path prints P|cp-index|kb when it finishes, so the
 	# sheet fills in live.
-	local i p line kb v run=0 only=${1:-}
+	local i p line kb v run=0 only=${1:-} total=0
 	local tmp="${BG_OUT:-${TMPDIR:-/tmp}/disk-c.$$}"
+	for ((i = 0; i < ${#CP_PATH[@]}; i++)); do
+		[[ -n $only && ${K_ID[${CP_K[$i]}]} != "$only" ]] && continue
+		total=$((total + 1))
+	done
+	prog_total "$total"
 	for ((i = 0; i < ${#CP_PATH[@]}; i++)); do
 		[[ -n $only ]] && [[ ${K_ID[${CP_K[$i]}]} != "$only" ]] && continue
 		p=${CP_PATH[$i]}
@@ -528,6 +538,7 @@ cache_job() { # [id] : the size of every cache (or of one entry), one du per pat
 			done <"$tmp.dk"
 			rm -f -- "$tmp.dk"
 			printf 'P|%s|%s\n' "$i" "${v:--1}"
+			prog_step
 			;;
 		@journal)
 			v=$(journalctl --disk-usage 2>/dev/null)
@@ -536,14 +547,16 @@ cache_job() { # [id] : the size of every cache (or of one entry), one du per pat
 				hsize_kb "${BASH_REMATCH[1]}" && kb=$HK
 			fi
 			printf 'P|%s|%s\n' "$i" "$kb"
+			prog_step
 			;;
-		@recycle) printf 'P|%s|-1\n' "$i" ;;
+		@recycle) printf 'P|%s|-1\n' "$i"; prog_step ;;
 		*)
 			(
 				line=$(du -sk -- "$p" 2>/dev/null)
 				kb=${line%%[[:space:]]*}
 				[[ $kb =~ ^[0-9]+$ ]] || kb=0
 				printf 'P|%s|%s\n' "$i" "$kb"
+				prog_step
 			) &
 			run=$((run + 1))
 			if ((run >= PAR)); then
@@ -702,17 +715,20 @@ explore_job() { # dir : list it, then measure every child folder (PAR at a time)
 $(LC_ALL=C ls -lniA -- "$dir" 2>/dev/null)
 EOF
 	printf 'N|%s\n' "${#dn[@]}"
+	prog_total "${#dn[@]}"
 	local p
 	for ((i = 0; i < ${#dn[@]}; i++)); do
 		p="${dir%/}/${dn[$i]}"
 		if is_excluded "$p"; then
 			printf 'Z|%s|-2|0\n' "${di[$i]}"
 			printf '%s|%s\n' -1 "${di[$i]}" >>"$zf"
+			prog_step
 			continue
 		fi
 		if memo_get "$p"; then
 			printf 'Z|%s|%s|%s\n' "${di[$i]}" "$MKB" "$MPART"
 			printf '%s|%s\n' "$MKB" "${di[$i]}" >>"$zf"
+			prog_step
 			continue
 		fi
 		(
@@ -723,6 +739,7 @@ EOF
 			((rc)) && rc=1
 			printf 'Z|%s|%s|%s\n' "${di[$i]}" "$kb" "$rc"
 			printf '%s|%s\n' "$kb" "${di[$i]}" >>"$zf"
+			prog_step
 		) &
 		run=$((run + 1))
 		if ((run >= PAR)); then
@@ -1055,6 +1072,7 @@ dupes_job() { # root minkb : same size, then same cksum; hard links are not wast
 	cnt=0
 	while IFS= read -r p; do cnt=$((cnt + 1)); done <"$tmp.c"
 	printf 'S|comparing %s files\n' "$cnt"
+	prog_total "$cnt"
 	# cksum in batches: "crc size path"
 	: >"$tmp.k"
 	batch=()
@@ -1066,6 +1084,7 @@ dupes_job() { # root minkb : same size, then same cksum; hard links are not wast
 		while IFS= read -r l; do
 			nm_enc "${l#* * }"
 			printf '%s%s\n' "${l%"${l#* * }"}" "$NE"
+			prog_step
 		done < <(cksum -- "${batch[@]}" 2>/dev/null) >>"$tmp.k"
 		batch=()
 	}
@@ -1073,6 +1092,7 @@ dupes_job() { # root minkb : same size, then same cksum; hard links are not wast
 		nm_dec "$p"
 		if [[ $ND == *$'\n'* ]]; then
 			line=$(cksum <"$ND" 2>/dev/null) && printf '%s %s\n' "$line" "$p" >>"$tmp.k"
+			prog_step
 			continue
 		fi
 		batch+=("$ND")
@@ -1348,6 +1368,7 @@ q_add() { # job [front]
 run_job() { # job : start it now (nothing else may be running)
 	local j=$1
 	prog_reset
+	prog_end # clear a cancelled job's progress file before this job's own
 	JOB=$j
 	case $j in
 	scan)
@@ -1357,11 +1378,13 @@ run_job() { # job : start it now (nothing else may be running)
 		if [[ -z $CACHE_ONLY ]]; then CACHES_STATE=running; fi
 		cache_clear
 		BUSY_MSG="measuring caches…"
+		prog_begin # cache_job sets the total (it knows the only-filter count)
 		;;
 	explore)
 		x_reset "$X_TARGET"
 		home_short "$X_DIR"
 		BUSY_MSG="reading $HSP…"
+		prog_begin # explore_job sets the total once the folder is listed
 		;;
 	files)
 		fm_reset "$FM_TARGET"
@@ -1382,6 +1405,7 @@ run_job() { # job : start it now (nothing else may be running)
 		DP_STAGE="listing files"
 		D_BYTES=() D_N=() D_PATHS=() D_WASTE=() D_GONE=()
 		BUSY_MSG="duplicates: listing files…"
+		prog_begin # dupes_job sets the total when the comparing stage starts
 		;;
 	esac
 	if ((UI_ACTIVE)); then # paint before forking (a fork is slow on Windows)
@@ -1606,6 +1630,7 @@ restore_sel() { # key : select the row with that identity again
 job_finish() { # job file : apply a finished job's output
 	local j=$1 f=$2 line n=0 i
 	prog_close
+	prog_end
 	case $j in
 	scan)
 		LOADED=1
@@ -1672,6 +1697,7 @@ job_collect() { # apply a finished job (or new progress); 0 when the screen chan
 			job_finish "$j" "$BG_OUT"
 		else
 			prog_close
+			prog_end
 			toast "✖ the $j job stopped unexpectedly — press R to retry" "$RE"
 			case $j in large) LG_STATE=done ;; dupes) DP_STATE=done ;; explore) X_STATE=done ;; files) FM_STATE=done ;; caches) CACHES_STATE=done CLEAN_ID="" ;; esac
 		fi

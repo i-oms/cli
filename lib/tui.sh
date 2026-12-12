@@ -54,6 +54,14 @@ BG_OUT=""
 # count its job's steps sets BUSY_PCT (0-100) on each busy tick, builtins
 # only; -1 (the default, reset by every bg_start) shows the plain spinner.
 BUSY_PCT=-1
+# Generic step counting for background jobs (prog_begin/prog_step/prog_poll
+# below). BUSY_PFILE is the job's progress file: the parent writes the
+# total, workers append one line per finished step. Named BUSY_* because
+# the disk tool already owns PROG_FILE for its fd-9 job reader.
+BUSY_PFILE=""
+BUSY_PSEQ=0
+BUSY_PN=0
+BUSY_PT=0
 
 # Hosted tools (DESIGN.md §6). The toolbox TUI starts a tool with
 # TOOLBOX_HOST=1; the tool then offers `b`/`q` = back to the tool list and
@@ -774,6 +782,83 @@ spin_next() { # advance SPIN to the next frame
 	SPIN=${SPIN_FRAMES[$SPIN_I]}
 }
 
+# --- Counting a background job's steps (BUSY_PCT above) ----------------------
+# Contract: the parent calls prog_begin [TOTAL] before bg_start; workers inside
+# the job (a sequential loop or parallel subshells) call prog_step as each
+# unit finishes; prog_poll on the busy tick turns the file into BUSY_PCT —
+# builtins only, monotonic, capped at 99 while the job runs, spinner (-1)
+# when no total is known. A job that is a single command never calls these
+# and keeps the spinner, which is its honest progress. prog_end removes the
+# file (call it when the job is collected); bg_cleanup removes it too.
+
+prog_begin() { # [total] : parent side, before bg_start
+	# No total (or 0): create the file only — the job sets the real total
+	# with prog_total once it knows it. A non-numeric total is a no-op.
+	local total=${1:-}
+	if [[ -n $total && ! $total =~ ^[0-9]+$ ]]; then return 0; fi
+	BUSY_PSEQ=$((BUSY_PSEQ + 1))
+	BUSY_PFILE="${TMPDIR:-/tmp}/cli-toolbox-prog.$$.${BUSY_PSEQ}"
+	BUSY_PN=0
+	BUSY_PT=0
+	BUSY_PCT=-1
+	: >"$BUSY_PFILE" 2>/dev/null || {
+		BUSY_PFILE=""
+		return 0
+	}
+	if [[ -n $total ]] && ((total > 0)); then
+		printf 'T %s\n' "$total" >>"$BUSY_PFILE" 2>/dev/null
+	fi
+	export BUSY_PFILE
+}
+
+prog_step() { # worker side: one unit of the job finished (builtin append)
+	[[ -n ${BUSY_PFILE:-} ]] || return 0
+	printf '.\n' >>"$BUSY_PFILE" 2>/dev/null
+}
+
+prog_total() { # n : worker side — set/adjust the total (last T line wins)
+	[[ -n ${BUSY_PFILE:-} && ${1:-} =~ ^[0-9]+$ ]] || return 0
+	printf 'T %s\n' "$1" >>"$BUSY_PFILE" 2>/dev/null
+}
+
+prog_poll() { # parent busy tick: BUSY_PFILE -> BUSY_PCT, builtins only
+	[[ -n ${BUSY_PFILE:-} && -f $BUSY_PFILE ]] || return 0
+	local line n=0 t=0 p
+	while IFS= read -r line || [[ -n $line ]]; do
+		case $line in
+		'T '*) t=${line#T } ;;
+		'.') n=$((n + 1)) ;;
+		esac
+	done <"$BUSY_PFILE"
+	[[ $t =~ ^[0-9]+$ ]] && ((t > 0)) || return 0
+	BUSY_PN=$n
+	BUSY_PT=$t
+	p=$((n * 100 / t))
+	((p > 99)) && p=99
+	((p > BUSY_PCT)) && BUSY_PCT=$p
+}
+
+prog_set() { # done total : parent-side counting (tick/apply in the parent)
+	local t=${2:-0} p
+	if [[ $t =~ ^[0-9]+$ ]] && ((t > 0)); then
+		p=$(( ${1:-0} * 100 / t ))
+		((p > 99)) && p=99
+		((p > BUSY_PCT)) && BUSY_PCT=$p
+	else
+		BUSY_PCT=-1
+	fi
+}
+
+prog_end() { # the job is collected/stopped: drop its progress file
+	if [[ -n ${BUSY_PFILE:-} ]]; then
+		rm -f -- "$BUSY_PFILE" 2>/dev/null
+		BUSY_PFILE=""
+	fi
+	BUSY_PN=0
+	BUSY_PT=0
+	BUSY_PCT=-1
+}
+
 bg_start() { # cmd [args...] -> run detached; 1 when no temp dir can be made
 	bg_stop
 	if [[ -z $BG_DIR || ! -d $BG_DIR ]]; then
@@ -826,6 +911,10 @@ bg_stop() { # cancel a running job; its partial output is discarded
 
 bg_cleanup() { # stop the job and remove its temp dir (call from the EXIT trap)
 	bg_stop
+	if [[ -n ${BUSY_PFILE:-} ]]; then
+		rm -f -- "$BUSY_PFILE" 2>/dev/null
+		BUSY_PFILE=""
+	fi
 	[[ -n $BG_DIR && -d $BG_DIR ]] && rm -rf -- "$BG_DIR" 2>/dev/null
 	BG_DIR=""
 	return 0
@@ -2000,6 +2089,9 @@ sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 			if bg_busy; then
 				# A tool that can count its job (BUSY_PCT) refreshes the
 				# number here, before the spinner advances: builtins only.
+				# prog_poll is the generic counter (prog_begin/prog_step);
+				# a tool's own sheet_busy_tick may still override it.
+				prog_poll
 				declare -F sheet_busy_tick >/dev/null && sheet_busy_tick
 				spin_next
 				# The frame above the status line did not change; rewrite only
@@ -2042,6 +2134,7 @@ quick() { # busy-label ok-toast cmd... : run a short action behind the spinner
 	action_busy && return 0
 	BUSY_MSG=$1
 	BUSY_PCT=-1
+	BUSY_PFILE=""
 	ACT_OK=$2
 	shift 2
 	JOB=act

@@ -63,6 +63,11 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 # shellcheck source=../../lib/util.sh
 [[ -r $UT_LIB ]] && . "$UT_LIB"
 [[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() { shift; "$@"; }
+# prog_step/prog_total count a background job's units for the busy bar
+# (lib/tui.sh). check_job/dns_job also run under --list / foreground from a
+# lone folder without the library: there they are no-ops.
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -1459,15 +1464,19 @@ nk_now_job() { # wall clock inside a job (one date fork, then SECONDS)
 }
 
 dns_job() { # name type server [compare] -> Q| line (with the resolver comparison)
-	local n=$1 t=$2 s=$3 cmp="" sys="" r i=0 f
+	local n=$1 t=$2 s=$3 cmp="" sys="" r i=0 f nres
 	nk_os
 	nk_tmpd || return 0
 	if [[ ${4:-} == compare ]]; then
+		set -- $RESOLVERS
+		nres=$(( $# + 1 ))
+		prog_begin "$nres"
 		# Every resolver at once, plus the system one; then the query itself.
 		for r in "" $RESOLVERS; do
 			(
 				nk_dns "$n" "$t" "$r" "$TD/c$i.raw"
 				printf '%s#%s#%s#%s\n' "${r:-system}" "$DQ_ST" "${DQ_ANS//#/!}" "$DQ_MS" >"$TD/c$i"
+				prog_step
 			) &
 			i=$((i + 1))
 		done
@@ -1477,6 +1486,8 @@ dns_job() { # name type server [compare] -> Q| line (with the resolver compariso
 			IFS= read -r f <"$TD/c$r"
 			cmp+="${cmp:+~}$f"
 		done
+	else
+		prog_begin 1
 	fi
 	nk_dns "$n" "$t" "$s" "$TD/q.raw"
 	local keep_st=$DQ_ST keep_ans=$DQ_ANS keep_ttl=$DQ_TTL keep_ms=$DQ_MS keep_used=$DQ_USED keep_tool=$DQ_TOOL keep_err=$DQ_ERR
@@ -1488,6 +1499,7 @@ dns_job() { # name type server [compare] -> Q| line (with the resolver compariso
 	DQ_ST=$keep_st DQ_ANS=$keep_ans DQ_TTL=$keep_ttl DQ_MS=$keep_ms DQ_USED=$keep_used DQ_TOOL=$keep_tool DQ_ERR=$keep_err
 	nk_safe "$cmp"
 	dns_line "$n" "$t" "$s" "$sys" "$SV"
+	prog_step
 	rm -rf -- "$TD"
 }
 
@@ -1839,9 +1851,13 @@ check_job() { # index… -> K| lines (all targets at once)
 	local i f l
 	nk_os
 	nk_tmpd || return 0
+	prog_begin "$#"
 	nk_now_job
 	for i in "$@"; do
-		check_one "$i" >"$TD/k$i" 2>/dev/null &
+		(
+			check_one "$i" >"$TD/k$i" 2>/dev/null
+			prog_step
+		) &
 	done
 	wait
 	for i in "$@"; do
@@ -1907,6 +1923,7 @@ trace_job() { # target pidfile -> streamed D/P lines, then F|done|… or F|fail|
 		printf 'F|fail|no temporary folder\n'
 		return 0
 	}
+	prog_begin 30
 	raw="$TD/trace"
 	case $NOS in
 	win)
@@ -1930,7 +1947,7 @@ trace_job() { # target pidfile -> streamed D/P lines, then F|done|… or F|fail|
 	printf 'S|%s\n' "$tool"
 	if [[ -n ${NET_FIXTURES:-} ]]; then
 		nk_cap_dns "$raw" trace "$NOS"
-		while IFS= read -r line || [[ -n $line ]]; do nk_trace_line "$line"; done <"$raw"
+		while IFS= read -r line || [[ -n $line ]]; do nk_trace_line "$line"; prog_step; done <"$raw"
 		printf 'F|done|\n'
 		rm -rf -- "$TD"
 		return 0
@@ -1952,6 +1969,7 @@ trace_job() { # target pidfile -> streamed D/P lines, then F|done|… or F|fail|
 			((k > n)) || continue
 			n=$k
 			nk_trace_line "$line"
+			prog_step
 		done <"$raw"
 		((done)) && break
 		((SECONDS - s0 > 180)) && {
@@ -1967,7 +1985,7 @@ trace_job() { # target pidfile -> streamed D/P lines, then F|done|… or F|fail|
 	k=0
 	while IFS= read -r line || [[ -n $line ]]; do
 		k=$((k + 1))
-		((k > n)) && nk_trace_line "$line"
+		((k > n)) && { nk_trace_line "$line"; prog_step; }
 	done <"$raw"
 	if grep -q -i -e 'unable to resolve' -e 'unknown host' -e 'Name or service not known' -e 'bad address' "$raw" 2>/dev/null; then
 		printf 'F|fail|cannot resolve %s\n' "$tg"
