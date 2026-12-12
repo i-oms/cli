@@ -14,10 +14,12 @@ Read, in this order:
 
 The rules that surprise people:
 
-- **Plan first.** Any change beyond a trivial edit gets an entry in `PLAN.md`
-  (or `tools/<name>/PLAN.md`) before code: goal, steps, decisions. Mark it
-  active, then done with the real verification results. A new agent may pick up
-  your work with only the repository to go on.
+- **Plan first, with permission.** Any change beyond a trivial edit gets an
+  entry in `PLAN.md` (or `tools/<name>/PLAN.md`) before code: goal, steps,
+  decisions. `PLAN.md` is sacred — show the exact edit and wait for the user's
+  approval before adding, ticking or removing a task. Record the real
+  verification results when you propose the completion edit. A new agent may
+  pick up your work with only the repository to go on.
 - **Never duplicate TUI code.** Every interactive tool sources `lib/tui.sh`.
   Add shared behavior there; `./check-theme.sh` fails if an entry script
   redefines one of its functions.

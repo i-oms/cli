@@ -5,18 +5,25 @@ Project-wide work plan. Tool plans stay inside their module
 
 ## Working rule (read first)
 
-This file is the primary working rule, [AGENTS.md](AGENTS.md) invariant 1:
+This file is the project blueprint. Per [AGENTS.md](AGENTS.md) invariant 1,
+it changes only with the user's explicit permission for that specific change:
+show the exact edit, then wait.
 
-1. **Plan first** — read this file, add the task (goal, scope, steps) and mark
-   it `active` before touching any other file.
-2. **Do the work** — mark each step `done` as it lands, not at the end.
-3. **Mark it complete — then clear it** — record the verification results,
-   limitations and decisions in the durable doc they belong to
-   (`CHANGELOG.md`, code comments, `AGENTS.md`/`DESIGN.md`), then remove the
-   task from this file. Completed tasks do not stay in the plan (invariant 13).
+1. **Propose first** — before work, read this file and propose the task (goal,
+   scope, steps) plus the exact edit that adds it. Work starts only after the
+   user approves that edit.
+2. **Do the work** — follow the approved task and stay in scope. Report
+   progress in the conversation; tick the plan's steps only when the user
+   permits that edit.
+3. **Close it** — record the verification results, limitations and decisions in
+   the durable doc they belong to (`CHANGELOG.md`, code comments,
+   `AGENTS.md`/`DESIGN.md`), then propose the exact edit that removes the task
+   from this file (invariant 13) and wait. Completed tasks do not stay in the
+   plan.
 
-No task is too small for an entry. When a session ends for any reason, this
-file must be accurate enough for a new agent to continue unaided.
+No task is too small for an entry. If a session ends before an approved edit
+lands, state the current state and the exact next step in the response so the
+next agent can ask for it.
 
 ## Goal
 
@@ -32,9 +39,9 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 
 Tasks in the order to take them: R1 and R2 make every later task cheaper to
 verify, R3–R6 are small and independent, R7–R8 are larger, R9–R12 are new
-tools, S1–S5 are small additions. One task at a time: move its row into the
-Status table as `active`, tick its steps here as they land, then clear it
-(working rule above). Every step is sized to be one sitting.
+tools, S1–S5 are small additions. One task at a time: ask permission to move
+its row into the Status table as `active`, ask before ticking its steps, then
+clear it (working rule above). Every step is sized to be one sitting.
 
 **Done means, for every task:** the fast checks and the portability audit of
 AGENTS.md §6 pass (`check.sh` once R1 exists); frames swept for any UI
@@ -478,8 +485,9 @@ interrupted backup actually removing its `.part`, a frame sweep after the
 
 ## Next step
 
-Add the next task above (goal, scope, steps, `active`) before starting it.
-Completed tasks are cleared per the working rule, so this table stays short.
+Propose the next task above (goal, scope, steps, `active`) and wait for
+permission to add it before starting it. Completed tasks are cleared per the
+working rule, so this table stays short.
 The blueprint redesign (CHANGELOG "Changed") still needs one live look in a
 real terminal: truecolor, 256, and a light terminal theme. Live resize
 (CHANGELOG "Fixed") needs one drag-resize test in Windows Terminal, Git Bash
