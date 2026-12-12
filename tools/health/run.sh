@@ -3383,7 +3383,7 @@ det_since() { # history key -> a "since" row and the series for the sparkline
 }
 
 det_finding() { # metric index
-	local k=$1 id=${M_ID[$1]} max=0 own u=""
+	local k=$1 id=${M_ID[$1]} max=0 u=""
 	hl_label "$id" "${M_INST[$k]}"
 	det_head "$HLB"
 	hl_word "${R_ST[$k]}" "${R_MUTE[$k]}"
@@ -3422,10 +3422,11 @@ det_finding() { # metric index
 		custom_idx "${M_INST[$k]}" && det_long "${U_KIND[$CI2]}" "${U_TGT[$CI2]}" 2
 	else
 		DL+=("")
-		dl_wrap "$DI" "${K_WHAT[$KI]}"
-		[[ ${R_ST[$k]} == [wcu] ]] && dl_wrap "$MU" "${K_ADV[$KI]}"
+		if [[ -n $u ]]; then
+			dl_wrap "$DI" "${K_WHAT[$KI]}"
+			[[ ${R_ST[$k]} == [wcu] ]] && dl_wrap "$MU" "${K_ADV[$KI]}"
+		fi
 	fi
-	own=${K_OWNER[$KI]}
 	cta_mark
 	prim_label
 	dl_cta "$SC2" "$SW" "$PRIM"
@@ -3605,7 +3606,9 @@ det_event() { # event index
 		for ((j = 0; j < ${#M_ID[@]}; j++)); do
 			[[ ${M_ID[$j]} == "$id" && ( -z $inst || ${M_INST[$j]} == "$inst" ) ]] && { w=${R_W[$j]:--}; c=${R_C[$j]:--}; break; }
 		done
-		case $u in %) et+="%" ;; d) et+="d" ;; h) et+="h" ;; esac
+		if [[ -n $ev ]]; then
+			case $u in %) et+="%" ;; d) et+="d" ;; h) et+="h" ;; esac
+		fi
 		[[ $u != f && ( $w != - || $c != - ) ]] && okr=1
 	fi
 	if ((okr)) && [[ -n $ev ]]; then

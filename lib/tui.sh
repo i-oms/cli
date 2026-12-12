@@ -1286,7 +1286,7 @@ spark_to() { # var width "v1 v2 …" [max] : a history line (DESIGN.md §5 "Spar
 ruler_to() { # var width value warn crit max [code] : a warn/crit scale (DESIGN.md §5 "Threshold ruler")
 	local _w=$2 _v=${3:-} _lw=${4:--} _lc=${5:--} _max=${6:-0} _code=${7:-}
 	local _i _p=-1 _pw=-1 _pc=-1 _valc _s="" _ch
-	((_w > 0)) || { printf -v "$1" ''; return; }
+	((_w > 0)) || { printf -v "$1" '%s' ''; return; }
 	((_max > 0)) || _max=1
 	if [[ $_v =~ ^[0-9]+$ ]]; then
 		_v=$((10#$_v))
