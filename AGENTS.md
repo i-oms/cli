@@ -2742,6 +2742,26 @@ certbot `live/*/cert.pem` and acme.sh certificates through two `openssl`
 starts for all of them, `sshd_config`, and the backup tool's
 `state/*.last` (read only — the backup tool is never run).
 
+**Detail panes.** Every sheet's inner pane pairs its numbers with one shared
+graphic from `lib/tui.sh` (DESIGN.md §5 "Meter" / "Threshold ruler" /
+"Sparkline"); the plain `--list` / `--check` / `--report` output stays text.
+A finding whose check is measured in `%` gets a Meter (`det_meter_row usage
+VALUE TEXT STATE`), colored by the finding's own state (the caller's
+thresholds decide, not the bar's 75 / 90 levels); days, hours and counts get
+a Threshold ruler (`det_ruler_row scale VALUE WARN CRIT MAX TEXT STATE`) with
+the limits as ticks and the value as a dot, its right end carrying headroom
+(`hl_ruler_max`: 125 % of the largest of value / warn / crit, +1); a flag
+check has no number to place and keeps its state row. The CHECKS sheet draws
+the same ruler as a pure scale (`"85 / 95"` beside it, or the live value
+when the check has exactly one instance); an unknown id (a stale history
+key) shows neither. CUSTOM findings add the `since` row and a 0/1 pass/fail
+sparkline in the last result's color. A HISTORY event draws the ruler
+against today's limits under a `today: warn …` line (the historic value can
+sit anywhere on the scale), and plain `value` when the id is unknown or the
+check has no numeric limit; the value text gains its unit suffix.
+SCHEDULE rows 0 and 3 show elapsed time against `every` as a Meter only when
+a run is recorded.
+
 **Checks** (id: warn / crit, owner tool): `load` 100 / 200 % of the cores
 (Windows: CPU busy now, 95 / -; proc), `memory` 85 / 95 %, `swap` 60 / 90 % (proc),
 `disk`, `inodes` 85 / 95 % per volume (disk), `mounts` (fstab says
@@ -2812,8 +2832,11 @@ read-only CLI paths and a lone copy 26/26; Task Scheduler with a
 OpenRC, dnf, firewall variants, macOS formats, Windows, DNS/outbound) 83/83;
 live `debian:12-slim` 79/79 and `alpine:3` (busybox) 78/78 — problems,
 thresholds, overrides, mutes, bad lines, custom trust, history cap, report,
-hook, a real crontab install/remove; event driving 157/157; frames 12,520,
-0 failures. Not verified: a real TTY (the round trip into an owner tool
+hook, a real crontab install/remove; event driving 157/157; frames 12,520
+(the sheets) plus 7,290 with the detail-pane graphics (15 widths × 9
+heights × 3 color depths, every finding / catalog / custom / history /
+schedule pane and its narrow fallback), 0 failures. Not verified: a real
+TTY (the round trip into an owner tool
 through `open_tool` has never run), a real Mac and `/bin/bash` 3.2, a host
 with a running systemd or OpenRC, real certbot/acme.sh trees, an elevated
 Windows shell, custom `http`/`tls` checks against a real server.

@@ -331,9 +331,12 @@ items, not headings (`NHEAD`: "10 shown", the `1-3 / 10` range). A filter
 that shows one kind shows no heading. Tools without groups are unchanged.
 
 **Meter** — a usage bar for "how full" values (a disk, a quota):
-`meter_to var width pct` in `lib/tui.sh` draws `width` cells of `█` for the
-used part and `░` for the rest, colored by level: mint below 75 %, amber from
-75 %, coral from 90 %, the rest dim. The glyphs are single-cell but
+`meter_to var width pct [code]` in `lib/tui.sh` draws `width` cells of `█`
+for the used part and `░` for the rest, colored by level: mint below 75 %,
+amber from 75 %, coral from 90 %, the rest dim. A fourth argument (`g`, `y`,
+`r`, `d`) overrides that level with an explicit state color, for a caller
+whose own thresholds decide what is green (the health tool's checks). The
+glyphs are single-cell but
 multi-byte, so a meter is never passed through a `printf` field width; it is
 built cell by cell and placed after a padded label (`det_field`-style rows
 add it as the value). It always comes with the number next to it
@@ -349,9 +352,22 @@ color of its newest value like the Meter (mint, amber from 75 %, coral from
 multi-byte glyphs, built cell by cell, never through a `printf` field width,
 and always next to the current number (`▂▃▅▇ 71 %`).
 
-Detail rows for both: `det_meter_row label pct text` and `det_spark_row
-label histvar value max` (`lib/tui.sh`) put the bar or line after the
-padded label and the number after it, capped at 20 / 24 cells and falling
+**Threshold ruler** — where a value sits between two limits (failed services,
+days left on a certificate, hours since a backup):
+`ruler_to var width value warn crit max [code]` in `lib/tui.sh` draws
+`width` cells of a dim `─` baseline, an amber `┼` at the warn limit, a coral
+`┼` at the crit limit, and the current value as a `●` in its state color
+(`g` mint, `y` amber, `r` coral, `d` dim). A limit of `-` is left out, an
+empty `value` draws the limits alone (a static scale), and a value outside
+the scale is clamped to an end; the exact number always sits beside the line
+(`──┼──●── 82 %`). Same width rules as the Meter: single-cell but multi-byte
+glyphs, built cell by cell, never through a `printf` field width, capped at
+24 cells and falling back to a plain `det_field` row below 4 cells.
+
+Detail rows for the three: `det_meter_row label pct text [code]`,
+`det_ruler_row label value warn crit max text [code]` and `det_spark_row
+label histvar value max` (`lib/tui.sh`) put the bar, ruler or line after the
+padded label and the number after it, capped at 20 / 24 / 24 cells and falling
 back to a plain `det_field` row when the pane is too narrow (< 4 cells
 for the graphic). `det_long label text [rows]` wraps a long value (a
 command line) over up to `rows` rows (default 3), the last row clipped.

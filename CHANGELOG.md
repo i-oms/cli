@@ -26,6 +26,20 @@ Notable user-facing changes. Format follows
   extra processes on the render path. Generic `BUSY_PCT` support also works
   for any sheet tool that can count its job's steps (DESIGN.md §5); tools
   that cannot keep the plain spinner.
+- **`health`: every detail pane explains its numbers with a graphic, and
+  the theme gains a Threshold ruler.** The inner pane of all five sheets
+  now pairs the value with a shared component from `lib/tui.sh`: a
+  percentage finding is a **Meter** bar colored by its own state (the new
+  optional code argument; the check's thresholds decide, not the bar's
+  75 / 90 levels), a days / hours / count finding is a **Threshold ruler**
+  (`──┼──●── 5d`) with the warn and crit limits as ticks, the CHECKS sheet
+  shows the same ruler as a threshold scale (`85 / 95`, or the live value
+  when the check has exactly one instance), CUSTOM findings get a
+  pass/fail sparkline, a HISTORY event draws its value against today's
+  limits (`today: warn >= 85 %`), and SCHEDULE rows show elapsed time
+  against the interval (`██████░░░ 12m of every 15 min`). `--list`,
+  `--check` and `--report` output is unchanged; the ruler appears in
+  DESIGN.md §5 for every tool.
 
 ### Fixed
 

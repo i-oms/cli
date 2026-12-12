@@ -2458,15 +2458,11 @@ hl_word() { # state muted -> SW
 	esac
 }
 
-hl_limits() { # metric index -> HLM ("warn 85 · crit 95", in the check's unit)
-	local u="" w=${R_W[$1]:--} c=${R_C[$1]:--} op=">="
-	hl_kidx "${M_ID[$1]}" || {
-		HLM=""
-		return
-	}
-	case ${K_UNIT[$KI]} in %) u="%" ;; d) u=" days" ;; h) u=" h" ;; esac
-	[[ ${K_DIR[$KI]} == lo ]] && op="<="
-	if [[ ${K_UNIT[$KI]} == f ]]; then
+hl_lim_text() { # warn crit unit dir -> HLM ("warn >= 85%, crit >= 95%")
+	local u="" w=$1 c=$2 op=">="
+	case $3 in %) u="%" ;; d) u=" days" ;; h) u=" h" ;; esac
+	[[ $4 == lo ]] && op="<="
+	if [[ $3 == f ]]; then
 		HLM="warn" # a yes/no check: its level is what a "bad" answer means
 		[[ $c != - ]] && HLM="critical"
 		[[ $w == - && $c == - ]] && HLM="never (thresholds are -)"
@@ -2476,6 +2472,24 @@ hl_limits() { # metric index -> HLM ("warn 85 · crit 95", in the check's unit)
 	[[ $w != - ]] && HLM="warn $op $w$u"
 	[[ $c != - ]] && HLM+="${HLM:+, }crit $op $c$u"
 	[[ -n $HLM ]] || HLM="none (thresholds are -)"
+}
+
+hl_limits() { # metric index -> HLM ("warn 85 · crit 95", in the check's unit)
+	local w=${R_W[$1]:--} c=${R_C[$1]:--}
+	hl_kidx "${M_ID[$1]}" || {
+		HLM=""
+		return
+	}
+	hl_lim_text "$w" "$c" "${K_UNIT[$KI]}" "${K_DIR[$KI]}"
+}
+
+hl_ruler_max() { # value warn crit -> RM (the ruler's right end, with headroom)
+	local v=$1 w=$2 c=$3 m=0
+	[[ $v =~ ^[0-9]+$ ]] && ((v > m)) && m=$v
+	[[ $w =~ ^[0-9]+$ ]] && ((w > m)) && m=$w
+	[[ $c =~ ^[0-9]+$ ]] && ((c > m)) && m=$c
+	((m > 0)) || m=1
+	RM=$((m + m / 4 + 1))
 }
 
 # --- state/: history and the last run -----------------------------------------------
@@ -3369,22 +3383,33 @@ det_since() { # history key -> a "since" row and the series for the sparkline
 }
 
 det_finding() { # metric index
-	local k=$1 id=${M_ID[$1]} max=0 own
+	local k=$1 id=${M_ID[$1]} max=0 own u=""
 	hl_label "$id" "${M_INST[$k]}"
 	det_head "$HLB"
 	hl_word "${R_ST[$k]}" "${R_MUTE[$k]}"
 	st_code "${R_ST[$k]}" "${R_MUTE[$k]}"
 	det_state "$SC2" "$SW${M_TXT[$k]:+ · ${M_TXT[$k]}}"
-	hl_kidx "$id"
-	if [[ ${R_ST[$k]} == [owc] ]]; then
+	hl_kidx "$id" && u=${K_UNIT[$KI]}
+	row_aux "$k"
+	if [[ -n $u && -n ${M_VAL[$k]} && ${R_ST[$k]} != n ]]; then
+		case $u in
+		%) det_meter_row usage "${M_VAL[$k]}" "$RA" "$SC2" ;;
+		d | h | n)
+			if [[ ${R_W[$k]:--} != - || ${R_C[$k]:--} != - ]]; then
+				hl_ruler_max "${M_VAL[$k]}" "${R_W[$k]:--}" "${R_C[$k]:--}"
+				det_ruler_row scale "${M_VAL[$k]}" "${R_W[$k]:--}" "${R_C[$k]:--}" "$RM" "$RA" "$SC2"
+			fi
+			;;
+		esac
+	fi
+	if [[ -n $u && ${R_ST[$k]} == [owc] ]]; then
 		hl_limits "$k"
 		det_field limits "$HLM"
 	fi
 	hl_key "$id" "${M_INST[$k]}"
 	det_since "$HKEY"
-	if [[ -n $SPARK_VALS && ${K_UNIT[$KI]} != f ]]; then
-		[[ ${K_UNIT[$KI]} == % ]] && max=100
-		row_aux "$k"
+	if [[ -n $SPARK_VALS && $u != f ]]; then
+		[[ $u == % ]] && max=100
 		[[ $SPARK_VALS == *-* ]] || det_spark_row history SPARK_VALS "$RA" "$max"
 	fi
 	if ((R_MUTE[k])) && hl_muted "$id" "${M_INST[$k]}"; then
@@ -3421,6 +3446,7 @@ custom_idx() { # name -> CI2 (index in U_*); 1 when gone
 
 det_check2() { # catalog index (fork-free)
 	local i=$1 k n=0 u="" dir=high dw=${K_WARN[$1]} dc=${K_CRIT[$1]}
+	local w c v m=0 mx="" dt
 	det_head "${K_TITLE[$i]}"
 	cat_state "$i"
 	det_state "$CS2" "$CS"
@@ -3431,6 +3457,28 @@ det_check2() { # catalog index (fork-free)
 	[[ $HL_OS == windows && ${K_ID[$i]} == load ]] && dw=95 dc=-
 	det_field warn "${C_WARN[$i]}  (built-in $dw)"
 	det_field crit "${C_CRIT[$i]}  (built-in $dc)"
+	if [[ ${K_UNIT[$i]} != f ]]; then
+		w=${C_WARN[$i]} c=${C_CRIT[$i]}
+		if [[ $w != - || $c != - ]]; then
+			v=""
+			for ((k = 0; k < ${#M_ID[@]}; k++)); do
+				[[ ${M_ID[$k]} == "${K_ID[$i]}" ]] && { v=${M_VAL[$k]}; m=$((m + 1)); }
+			done
+			((m == 1)) || v=""
+			if [[ ${K_UNIT[$i]} == % ]]; then mx=100; else hl_ruler_max "$v" "$w" "$c"; mx=$RM; fi
+			if [[ -n $v ]]; then
+				case ${K_UNIT[$i]} in
+				%) dt="$v%" ;;
+				d) dt="${v}d" ;;
+				h) dt="${v}h" ;;
+				*) dt="$v" ;;
+				esac
+			else
+				dt="$w / $c"
+			fi
+			det_ruler_row scale "$v" "$w" "$c" "$mx" "$dt" d
+		fi
+	fi
 	[[ ${K_OWNER[$i]} != - ]] && det_field owner "the ${K_OWNER[$i]} tool"
 	for ((k = 0; k < ${#O_ID[@]}; k++)); do [[ ${O_ID[$k]} == "${K_ID[$i]}" ]] && n=$((n + 1)); done
 	((n)) && det_field overrides "$n"
@@ -3507,6 +3555,9 @@ det_custom() { # custom index
 	else
 		det_state d "not run yet"
 	fi
+	if custom_metric "$i" && hl_key custom "${U_NAME[$i]}" && det_since "$HKEY" >/dev/null; then
+		[[ -n $SPARK_VALS && $SPARK_VALS != *-* ]] && det_spark_row history SPARK_VALS "${SPARK_VALS##* }" 1
+	fi
 	det_field kind "${U_KIND[$i]}"
 	det_long target "${U_TGT[$i]}" 3
 	if [[ ${U_KIND[$i]} != notify ]]; then
@@ -3533,28 +3584,47 @@ det_custom() { # custom index
 }
 
 det_event() { # event index
-	local i=$1 key=${E_KEY[$1]} w
+	local i=$1 key=${E_KEY[$1]} id=${E_KEY[$1]%%:*} inst="" j w c u="" mx="" ev et sw dir=hi okr=0
+	[[ $key == *:* ]] && inst=${key#*:}
 	if [[ $key == *:* ]]; then hl_label "${key%%:*}" "${key#*:}"; else hl_label "$key" ""; fi
 	det_head "$HLB"
 	hl_word "${E_TO[$i]}" 0
-	w=$SW
+	sw=$SW
 	st_code "${E_TO[$i]}" 0
-	det_state "$SC2" "$w"
+	det_state "$SC2" "$sw"
 	hl_word "${E_FROM[$i]}" 0
 	det_field was "$SW"
 	hl_when "${E_T[$i]}"
 	hl_ago $((HL_NOW - ${E_T[$i]:-0}))
 	det_field when "${HW:-?} ($HA ago)"
-	det_field value "${E_VAL[$i]:--}"
+	ev=${E_VAL[$i]}
+	et=$ev
+	if hl_kidx "$id"; then
+		u=${K_UNIT[$KI]} dir=${K_DIR[$KI]}
+		w=${C_WARN[$KI]} c=${C_CRIT[$KI]}
+		for ((j = 0; j < ${#M_ID[@]}; j++)); do
+			[[ ${M_ID[$j]} == "$id" && ( -z $inst || ${M_INST[$j]} == "$inst" ) ]] && { w=${R_W[$j]:--}; c=${R_C[$j]:--}; break; }
+		done
+		case $u in %) et+="%" ;; d) et+="d" ;; h) et+="h" ;; esac
+		[[ $u != f && ( $w != - || $c != - ) ]] && okr=1
+	fi
+	if ((okr)) && [[ -n $ev ]]; then
+		hl_lim_text "$w" "$c" "$u" "$dir"
+		det_field limits "today: $HLM"
+		if [[ $u == % ]]; then mx=100; else hl_ruler_max "$ev" "$w" "$c"; mx=$RM; fi
+		det_ruler_row value "$ev" "$w" "$c" "$mx" "$et" "$SC2"
+	else
+		det_field value "${et:--}"
+	fi
 	det_since "$key" >/dev/null
 	[[ -n $SPARK_VALS && $SPARK_VALS != *-* ]] && det_spark_row history SPARK_VALS "${SPARK_VALS##* }" 0
 	cta_mark
-	dl_cta "$SC2" "$w" "show this check's timeline"
+	dl_cta "$SC2" "$sw" "show this check's timeline"
 	dl_keys "v|the last report" "c|clear the history"
 }
 
 det_sched() { # schedule row
-	local i=$1
+	local i=$1 el per pct
 	det_head "${V_ROWS[$i]}"
 	sched_row "$i"
 	det_state "$SR_C" "${SR_ST:--}"
@@ -3562,6 +3632,16 @@ det_sched() { # schedule row
 	0)
 		det_field tag "$HL_TAG"
 		det_field every "$HL_EVERY min"
+		if [[ $SCHED_ST == on && ${HL_RUN_AT:-0} -gt 0 && ${HL_EVERY:-0} -gt 0 ]]; then
+			el=$((HL_NOW - HL_RUN_AT))
+			((el < 0)) && el=0
+			per=$((HL_EVERY * 60))
+			pct=$((el * 100 / per))
+			hl_ago "$el"
+			det_meter_row since "$pct" "$HA of every $HL_EVERY min"
+		elif [[ $SCHED_ST == on ]]; then
+			det_field since "no run recorded yet"
+		fi
 		DL+=("")
 		case $SCHED_ST in
 		nolib) dl_wrap "$YE" "Scheduling needs lib/sched.sh: run Health from the toolbox, not from a copy of this folder. You can still put \"run.sh --check --quiet\" into cron yourself." ;;
@@ -3580,6 +3660,14 @@ det_sched() { # schedule row
 		det_field result "$HSUM"
 		hl_when "$HL_RUN_AT"
 		det_field when "${HW:--}"
+		if [[ ${HL_RUN_AT:-0} -gt 0 && ${HL_EVERY:-0} -gt 0 ]]; then
+			el=$((HL_NOW - HL_RUN_AT))
+			((el < 0)) && el=0
+			per=$((HL_EVERY * 60))
+			pct=$((el * 100 / per))
+			hl_ago "$el"
+			det_meter_row since "$pct" "$HA of every $HL_EVERY min"
+		fi
 		det_field runs "$H_N recorded (keeps $HL_HCAP)"
 		;;
 	4) dl_wrap "$TX" "Runs --check in the open terminal, exactly as the scheduler would (exit 0 ok, 1 warning, 2 critical)." ;;

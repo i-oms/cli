@@ -1239,7 +1239,7 @@ kb_human() { # KB -> KBH, e.g. 1.4M ("-" for a negative value)
 	fi
 }
 
-meter_to() { # var width pct : a usage bar (DESIGN.md §5 "Meter"), colored by level
+meter_to() { # var width pct [code] : a usage bar (DESIGN.md §5 "Meter"), colored by level or code
 	local _w=$2 _p=$3 _f _i _c _a="" _b=""
 	((_p < 0)) && _p=0
 	((_p > 100)) && _p=100
@@ -1247,7 +1247,13 @@ meter_to() { # var width pct : a usage bar (DESIGN.md §5 "Meter"), colored by l
 	((_p > 0 && _f == 0)) && _f=1
 	for ((_i = 0; _i < _f; _i++)); do _a+="█"; done
 	for ((_i = _f; _i < _w; _i++)); do _b+="░"; done
-	if ((_p >= 90)); then _c=$RE; elif ((_p >= 75)); then _c=$YE; else _c=$GR; fi
+	case ${4:-} in
+	g) _c=$GR ;;
+	y) _c=$YE ;;
+	r) _c=$RE ;;
+	d) _c=$DI ;;
+	*) if ((_p >= 90)); then _c=$RE; elif ((_p >= 75)); then _c=$YE; else _c=$GR; fi ;;
+	esac
 	printf -v "$1" '%s%s%s%s%s%s' "$_c" "$_a" "$R" "$DI" "$_b" "$R"
 }
 
@@ -1277,7 +1283,49 @@ spark_to() { # var width "v1 v2 …" [max] : a history line (DESIGN.md §5 "Spar
 	printf -v "$1" '%s%s%s%s%s%s' "$DI" "$_pad" "$R" "$_c" "$_s" "$R"
 }
 
-det_meter_row() { # label pct text : a detail row "label   ████░░ text" (Meter)
+ruler_to() { # var width value warn crit max [code] : a warn/crit scale (DESIGN.md §5 "Threshold ruler")
+	local _w=$2 _v=${3:-} _lw=${4:--} _lc=${5:--} _max=${6:-0} _code=${7:-}
+	local _i _p=-1 _pw=-1 _pc=-1 _valc _s="" _ch
+	((_w > 0)) || { printf -v "$1" ''; return; }
+	((_max > 0)) || _max=1
+	if [[ $_v =~ ^[0-9]+$ ]]; then
+		_v=$((10#$_v))
+		_p=$(((_v * (_w - 1) + _max / 2) / _max))
+		((_p > _w - 1)) && _p=$((_w - 1))
+	fi
+	if [[ $_lw =~ ^[0-9]+$ ]]; then
+		_lw=$((10#$_lw))
+		_pw=$(((_lw * (_w - 1) + _max / 2) / _max))
+		((_pw > _w - 1)) && _pw=$((_w - 1))
+	fi
+	if [[ $_lc =~ ^[0-9]+$ ]]; then
+		_lc=$((10#$_lc))
+		_pc=$(((_lc * (_w - 1) + _max / 2) / _max))
+		((_pc > _w - 1)) && _pc=$((_w - 1))
+	fi
+	case $_code in
+	g) _valc=$GR ;;
+	y) _valc=$YE ;;
+	r) _valc=$RE ;;
+	d) _valc=$DI ;;
+	*) _valc=$MU ;;
+	esac
+	for ((_i = 0; _i < _w; _i++)); do
+		if ((_i == _p)); then
+			_ch="${_valc}●${R}"
+		elif ((_i == _pc)); then
+			_ch="${RE}┼${R}"
+		elif ((_i == _pw)); then
+			_ch="${YE}┼${R}"
+		else
+			_ch="${RU}─${R}"
+		fi
+		_s+=$_ch
+	done
+	printf -v "$1" '%s' "$_s"
+}
+
+det_meter_row() { # label pct text [code] : a detail row "label   ████░░ text" (Meter)
 	local lbl w mt
 	printf -v lbl '%-9s' "$1"
 	w=$((DET_W - 10 - ${#3}))
@@ -1286,8 +1334,22 @@ det_meter_row() { # label pct text : a detail row "label   ████░░ te
 		det_field "$1" "$3"
 		return
 	fi
-	meter_to mt "$w" "$2"
+	meter_to mt "$w" "$2" "${4:-}"
 	DL+=("${DI}${lbl}${R}${mt} ${MU}${3}${R}")
+}
+
+det_ruler_row() { # label value warn crit max text [code] : a detail row "label   ──┼──●── text" (ruler)
+	local lbl txt w rl
+	printf -v lbl '%-9s' "$1"
+	txt=${6:-$2}
+	w=$((DET_W - 10 - ${#txt}))
+	((w > 24)) && w=24
+	if ((w < 4)); then
+		det_field "$1" "$txt"
+		return
+	fi
+	ruler_to rl "$w" "$2" "$3" "$4" "$5" "${7:-}"
+	DL+=("${DI}${lbl}${R}${rl} ${MU}${txt}${R}")
 }
 
 det_spark_row() { # label histvar value max : a detail row "label   ▂▃▅▇ value"

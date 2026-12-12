@@ -93,6 +93,15 @@ the sheet layer in `lib/tui.sh` (DESIGN.md §5 "Sheet tools").
 - **Names.** Every lib-free function is `hl_*`; result globals avoid the
   libraries' names (`THW`/`THC`, not `TW`/`TC`: `TC` is the theme's
   truecolor flag; `CRT_*`, not `CE_*`).
+- **Detail-pane graphics are shared, not tool-local.** The findings use the
+  Meter (`%`) or the new Threshold ruler (`n` / `d` / `h`); the catalog shows
+  the ruler with the live value when the check has one instance; custom
+  checks show their pass/fail history sparkline (no numeric scale); history
+  events show the ruler against today's limits, labelled; the schedule shows
+  an elapsed-vs-interval Meter. `ruler_to` / `det_ruler_row` live in
+  `lib/tui.sh` (DESIGN.md §5: dim `─` baseline, amber/coral `┼` ticks,
+  state-colored `●` value, number always beside it), fork-free, and the
+  non-interactive output stays text-only.
 
 ## Verification (latest results in AGENTS.md §5t)
 
