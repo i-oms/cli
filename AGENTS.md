@@ -804,6 +804,14 @@ costs 1–6 s from Git Bash on Windows (≈0.5 s from PowerShell; `docker info`
 - `extra_job` follows: `system df` + `stats --no-stream`, filling the
   system sheet, the CPU column and the memory/net/disk details (`…` until
   then, `EXTRA_PENDING`).
+- `inspect_job` follows the selection: one `docker inspect --size
+--format <F_X>` call for the shown container (state, config, env, labels,
+  mounts, networks, published ports, HostConfig limits), started by
+  `sheet_idle` (`IDLE_EVERY=1`) only when no scan/extra/act job runs, and
+  chained from `job_collect` when the selection moved meanwhile — so
+  fast arrowing never queues a call per keypress. Results land in the
+  `X_*` cache (parallel to `C_*`, cleared by every scan); a failed fetch
+  marks the id attempted so the idle tick does not retry it every second.
 - `docker info` / `docker context show` are never on the refresh path; the
   context is read from `DOCKER_CONTEXT`, `DOCKER_HOST`, or
   `~/.docker/config.json` (`docker_context`).
@@ -815,12 +823,14 @@ costs 1–6 s from Git Bash on Windows (≈0.5 s from PowerShell; `docker info`
   in `lib/docker.sh` (shared with the db tool); a lone copy of the folder
   gets a one-line `dk` fallback for `--list`.
 
-**Actions.** `JOB` is `scan`, `extra` or `act`; only one background job runs.
+**Actions.** `JOB` is `scan`, `extra`, `act` or `inspect`; only one
+background job runs, and `inspect` is the lowest priority (it starts only
+when the other three are idle).
 Quick state changes (`t`, `R`, `p`, `Enter` on a stopped container, compose
 up/stop/restart) go through `quick` → `act_job` with the spinner and a
 `✔`/`✖` toast, then a rescan; while one runs, other actions and `r` are
 refused with a toast. Everything interactive or destructive (`e` shell, `L`
-logs, `v` inspect, `S` stats, `i` run/pull/create, `d` remove/down, `K` kill,
+logs, `v` raw inspect, `S` stats, `i` run/pull/create, `d` remove/down, `K` kill,
 `c` prune, `X` context) leaves the TUI via `term_open`/`term_close`: plain
 output, the exact command printed by `run_shown`, `confirm_yes` before
 anything destructive (named volumes and "all unused images" are separate
@@ -855,6 +865,25 @@ live file with `: >` and deletes rotated files. Verified on Docker 29 with
 both drivers: the engine keeps appending and `docker logs` keeps working.
 `DockerRootDir` comes from `docker info` once per session (`log_root`, slow,
 only on this path).
+
+**Details and the inspect screen.** The container pane draws CPU and memory
+as Disk-style meters (`det_meter_row`, pct parsed from the scanned
+`C_CPU`/`C_MEMP`; the System sheet's reclaimable likewise), then, once the
+inspect fetch landed, health/restarts/exit/OOM, started time, IPs, image id,
+writable size, memory/CPU limits (only when set), restart policy, network
+mode, log driver, privileged, user, detailed mounts (`dest <- source
+(type, rw · name)`, tmpfs included via `HostConfig.Tmpfs`) and an env
+**count** (`N vars · I inspect`) — values
+never appear in the pane or in `--list`. `I` opens the structured inspect
+screen (`insp_render`, DESIGN.md §5 "Inspect sub-view"): scrollable sections
+State / Config / Environment (full `KEY=value`) / Labels / Mounts /
+Networks / Ports / Host / Size, every line `ctl_clean`ed; `v` there (and
+`v` on the list) still pages the raw `docker inspect` JSON. The `F_X`
+template guards every optional map key with `with (index …)` — a missing
+key (`Health` without a healthcheck, `IPv6Address` with IPv6 off, a bind
+mount's `Name`) is a template **error**, not an empty value — prints the
+bool fields with `%v` (`%s` gives `%!s(bool=…)`), and puts the free-form
+fields last (State error, workdir, entrypoint/cmd, env, labels).
 
 **Footer keys** are fitted per sheet by `sheet_keys_fit` (lib; the tool lists
 its pairs in the `sheet_keys` hook) (drops lowest-priority

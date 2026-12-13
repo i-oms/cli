@@ -397,6 +397,21 @@ prompt), quick state changes through `quick` (spinner, then a `✔`/`✖` toast)
 contract is documented at the top of that section of `lib/tui.sh`; a new
 multi-sheet tool starts from it, not from a copy of another tool.
 
+**Inspect sub-view** — a tool may open a full-screen, scrollable read-only
+view of one object's complete record (the docker tool's `I` screen: state,
+config, environment with values, labels, mounts, networks, limits). It
+reuses the sheet frame (header, tabs, rules, footer) and replaces the
+list/pane content with section lines under its own scroll offset
+(`↑`/`↓` and `j`/`k` move one line, `PgUp`/`PgDn` a page, `g`/`G` first/last,
+the wheel scrolls); `Esc`/`q`/`b` return to the list, `Q`/`Ctrl-C` quit
+everything (hosted semantics), and a tool key may leave to the raw form
+(plain output, e.g. `docker inspect` JSON). Compact layout shows the same
+lines single-column; the too-small notice is inherited. Lines are outside
+text (values can be secrets or hostile), so each one passes `ctl_clean`
+before it is drawn, and a secret value appears only in this view (and in
+the raw form), never in the detail pane or a plain table — a count stands
+in there.
+
 **Help overlay** — `?`; the complete key map plus mouse hints; one action per
 line with aligned descriptions; closes with `?` or `Esc`.
 

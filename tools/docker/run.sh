@@ -7,7 +7,7 @@
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
 #         Enter  main action: shell/start · run · inspect · up/logs · prune
 #         t start/stop  R restart  p pause/resume  K kill  d remove / down
-#         e shell  L logs  x clear logs  v inspect  H history  S stats  X context
+#         e shell  L logs  x clear logs  v raw  I details  H history  S stats  X context
 #         i new: run a container · pull an image · create volume/network
 #         c prune (min. age)  Space mark  a all  r refresh  / find  ? help  s set
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
@@ -82,6 +82,13 @@ F_V='{{.Name}}|{{.Driver}}|{{.Mountpoint}}|{{.Label "com.docker.compose.project"
 F_N='{{.ID}}|{{.Name}}|{{.Driver}}|{{.Scope}}|{{.Internal}}'
 F_D='{{.Type}}|{{.TotalCount}}|{{.Active}}|{{.Size}}|{{.Reclaimable}}'
 F_S='{{.ID}}|{{.CPUPerc}}|{{.MemUsage}}|{{.MemPerc}}|{{.NetIO}}|{{.BlockIO}}|{{.PIDs}}'
+# One inspect call for the selected container (the background inspect job):
+# header lines H/S/C/G/L (the last field of S and C takes the rest, so a "|"
+# in an error or a workdir cannot shift the others), N entrypoint and D cmd
+# as rest-of-line, then E env and B labels (also rest-of-line: values may
+# hold "|"), M mounts (source last), T tmpfs mounts, W networks and P
+# published ports, one per line.
+F_X='{{printf "H|%s|%s|%s|%s|%s|%s|%s|%s|%s\n" .Id .Created .Image .Driver .Platform .RestartCount .SizeRw .SizeRootFs .Name}}{{printf "S|%s|%s|%s|%s|%v|%s|%s\n" .State.Status .State.StartedAt .State.FinishedAt .State.ExitCode .State.OOMKilled .State.Pid .State.Error}}{{printf "C|%s|%s|%s\n" .Config.User .Config.Hostname .Config.WorkingDir}}{{printf "N|"}}{{range $i,$e := .Config.Entrypoint}}{{if $i}} {{end}}{{$e}}{{end}}{{printf "\n"}}{{printf "D|"}}{{range $i,$e := .Config.Cmd}}{{if $i}} {{end}}{{$e}}{{end}}{{printf "\n"}}{{printf "G|%s|%s|%s|%s|%v|%s|%s|%s|%s|%s\n" .HostConfig.Memory .HostConfig.NanoCpus .HostConfig.RestartPolicy.Name .HostConfig.RestartPolicy.MaximumRetryCount .HostConfig.Privileged .HostConfig.NetworkMode .HostConfig.LogConfig.Type .HostConfig.PidMode .HostConfig.IpcMode .HostConfig.CpuShares}}{{with index .State "Health"}}{{printf "L|%s\n" .Status}}{{end}}{{range .Config.Env}}{{printf "E|%s\n" .}}{{end}}{{range $k,$v := .Config.Labels}}{{printf "B|%s=%s\n" $k $v}}{{end}}{{range .Mounts}}{{printf "M|%s|%s|" .Type .Destination}}{{with index . "Mode"}}{{.}}{{end}}{{printf "|"}}{{with index . "RW"}}{{.}}{{end}}{{printf "|"}}{{with index . "Name"}}{{.}}{{end}}{{printf "|%s\n" .Source}}{{end}}{{with index .HostConfig "Tmpfs"}}{{range $d,$o := .}}{{printf "T|%s|%s\n" $d $o}}{{end}}{{end}}{{range $n,$w := .NetworkSettings.Networks}}{{printf "W|%s|" $n}}{{with index $w "IPAddress"}}{{.}}{{end}}{{printf "|"}}{{with index $w "IPv6Address"}}{{.}}{{end}}{{printf "|"}}{{with index $w "MacAddress"}}{{.}}{{end}}{{printf "|"}}{{with index $w "Aliases"}}{{range $i,$a := .}}{{if $i}},{{end}}{{$a}}{{end}}{{end}}{{printf "\n"}}{{end}}{{range $p,$bs := .HostConfig.PortBindings}}{{range $bs}}{{printf "P|%s|%s|%s\n" $p .HostIp .HostPort}}{{end}}{{end}}'
 
 # --- State ------------------------------------------------------------------
 SHEETS=6 # 0 containers  1 images  2 volumes  3 networks  4 compose  5 system
@@ -117,7 +124,7 @@ ENGINE_OS=""
 CTX=""
 LOADED=0        # 1 once the first scan has been applied
 EXTRA_PENDING=0 # 1 while disk usage and stats are being measured
-JOB=""          # the running background job: scan | extra | act
+JOB=""          # the running background job: scan | extra | act | inspect
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
@@ -133,6 +140,26 @@ N_ID=() N_NAME=() N_DRV=() N_SCOPE=() N_INT=() N_USED=() N_USERS=()
 P_NAME=() P_WDIR=() P_CFG=() P_RUN=() P_TOT=() P_SVCS=()
 D_TYPE=(Images Containers "Local Volumes" "Build Cache")
 D_TOTAL=() D_ACTIVE=() D_SIZE=() D_RECL=()
+
+# Per-container inspect cache, parallel to C_* (filled by the background
+# inspect job for the selected container only; every scan clears it).
+# X_ID[i] is the full id the row belongs to ("" = not fetched; fetched but
+# unreadable leaves X_CREATED empty). List values (env, labels, mounts,
+# networks, ports) are US-joined display strings.
+US=$'\037'
+X_ID=() X_CREATED=() X_IMGID=() X_DRIVER=() X_PLATFORM=() X_RSTART=()
+X_SRW=() X_SROOT=() X_STATUS=() X_STARTED=() X_FINISHED=() X_EXIT=()
+X_ERR=() X_OOM=() X_PID=() X_HEALTH=() X_USER=() X_HOST=()
+X_WDIR=() X_ENTRY=() X_CMD=() X_MEMLIM=() X_NANO=() X_RESTART=()
+X_RESTARTN=() X_PRIV=() X_NETMODE=() X_LOGDRV=() X_PIDMODE=() X_IPCMODE=()
+X_SHARES=() X_ENV=() X_ENVN=() X_LABS=() X_LABN=() X_MNTS=() X_NETS=()
+X_IP=() X_PORTS=()
+INSP=0        # 1 while the structured inspect screen (I) is open
+INSP_OFF=0    # its scroll offset
+INSP_ID=""    # full id of the container it shows
+INSP_WANT=""  # full id a running inspect job is fetching
+INSP_LINES=()
+IDLE_EVERY=1 # idle ticks: sheet_idle starts the per-selection inspect job
 
 F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=()
 DL=()
@@ -284,6 +311,15 @@ extra_job() { # running-container count
 	return 0
 }
 
+# The per-selection inspect fetch: one `docker inspect` call (with sizes)
+# for one container, printed in the F_X template above. Runs only when no
+# scan/extra/act job is active (sheet_idle / job_collect start it).
+inspect_job() { # full-id
+	prog_total 1
+	dk inspect --size --format "$F_X" "$1" 2>/dev/null
+	prog_step
+}
+
 # A quick action (start, stop, …) run behind the spinner: "R|rc", then output.
 
 stop_paused() { # id : a paused container must be resumed before it can stop
@@ -296,6 +332,13 @@ scan_apply() { # stdin: scan_job output -> every list, then the derived counts
 	local tag a b c d e f g h i j k l m n got=0
 	C_ID=() C_FULL=() C_NAME=() C_STATE=() C_IMAGE=() C_STATUS=() C_PORTS=()
 	C_PROJ=() C_WDIR=() C_CFG=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
+	X_ID=() X_CREATED=() X_IMGID=() X_DRIVER=() X_PLATFORM=() X_RSTART=()
+	X_SRW=() X_SROOT=() X_STATUS=() X_STARTED=() X_FINISHED=() X_EXIT=()
+	X_ERR=() X_OOM=() X_PID=() X_HEALTH=() X_USER=() X_HOST=()
+	X_WDIR=() X_ENTRY=() X_CMD=() X_MEMLIM=() X_NANO=() X_RESTART=()
+	X_RESTARTN=() X_PRIV=() X_NETMODE=() X_LOGDRV=() X_PIDMODE=() X_IPCMODE=()
+	X_SHARES=() X_ENV=() X_ENVN=() X_LABS=() X_LABN=() X_MNTS=() X_NETS=()
+	X_IP=() X_PORTS=()
 	I_ID=() I_REPO=() I_TAG=() I_SIZE=() I_AGE=()
 	V_NAME=() V_DRV=() V_MP=() V_PROJ=()
 	N_ID=() N_NAME=() N_DRV=() N_SCOPE=() N_INT=()
@@ -372,6 +415,13 @@ derive() {
 	for ((i = 0; i < n; i++)); do
 		[[ ${C_STATE[$i]} == running ]] && NRUN=$((NRUN + 1))
 		C_CPU[i]="" C_MEM[i]="" C_MEMP[i]="" C_NETIO[i]="" C_BLK[i]="" C_PIDS[i]=""
+		X_ID[i]="" X_CREATED[i]="" X_IMGID[i]="" X_DRIVER[i]="" X_PLATFORM[i]="" X_RSTART[i]=""
+		X_SRW[i]="" X_SROOT[i]="" X_STATUS[i]="" X_STARTED[i]="" X_FINISHED[i]="" X_EXIT[i]=""
+		X_ERR[i]="" X_OOM[i]="" X_PID[i]="" X_HEALTH[i]="" X_USER[i]="" X_HOST[i]=""
+		X_WDIR[i]="" X_ENTRY[i]="" X_CMD[i]="" X_MEMLIM[i]="" X_NANO[i]="" X_RESTART[i]=""
+		X_RESTARTN[i]="" X_PRIV[i]="" X_NETMODE[i]="" X_LOGDRV[i]="" X_PIDMODE[i]="" X_IPCMODE[i]=""
+		X_SHARES[i]="" X_ENV[i]="" X_ENVN[i]=0 X_LABS[i]="" X_LABN[i]=0 X_MNTS[i]="" X_NETS[i]=""
+		X_IP[i]="" X_PORTS[i]=""
 	done
 
 	I_USED=() I_USERS=()
@@ -462,6 +512,155 @@ extra_apply() { # stdin: extra_job output -> disk usage rows and live stats
 }
 
 
+us_count() { # string -> UCNT (entries in a US-joined list; 0 when empty)
+	local s=$1
+	UCNT=0
+	[[ -n $s ]] || return 0
+	UCNT=1
+	while [[ $s == *"$US"* ]]; do
+		s=${s#*"$US"}
+		UCNT=$((UCNT + 1))
+	done
+}
+
+inspect_apply() { # stdin: inspect_job output -> the X_* row of its container
+	local line tag rest a b c d e f g h i j idx=-1 env="" labs="" mnts="" nets="" ips="" ports="" nw="" m=""
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		[[ -n $line ]] || continue
+		tag=${line%%|*}
+		rest=${line#*|}
+		case $tag in
+		E)
+			# A US inside a value would corrupt the split/count: show it as ?
+			rest=${rest//$US/?}
+			((idx >= 0)) && env+="${env:+$US}$rest"
+			continue
+			;;
+		B)
+			rest=${rest//$US/?}
+			((idx >= 0)) && labs+="${labs:+$US}$rest"
+			continue
+			;;
+		N) ((idx >= 0)) && X_ENTRY[idx]=$rest; continue ;;
+		D) ((idx >= 0)) && X_CMD[idx]=$rest; continue ;;
+		esac
+		# Per-tag arity: the last variable keeps the rest of the line, so a
+		# "|" in an error/workdir/source cannot shift the earlier fields.
+		case $tag in
+		H)
+			IFS='|' read -r _ a b c d e f g h i <<<"$line"
+			for ((i = 0; i < ${#C_FULL[@]}; i++)); do
+				[[ ${C_FULL[$i]} == "$a" ]] && idx=$i && break
+			done
+			((idx >= 0)) || continue
+			X_ID[idx]=$a X_CREATED[idx]=$b X_IMGID[idx]=${c#sha256:}
+			X_DRIVER[idx]=$d X_PLATFORM[idx]=$e X_RSTART[idx]=$f
+			X_SRW[idx]=$g X_SROOT[idx]=$h
+			X_STATUS[idx]="" X_STARTED[idx]="" X_FINISHED[idx]="" X_EXIT[idx]=""
+			X_ERR[idx]="" X_OOM[idx]="" X_PID[idx]="" X_HEALTH[idx]=""
+			X_USER[idx]="" X_HOST[idx]="" X_WDIR[idx]=""
+			X_ENTRY[idx]="" X_CMD[idx]="" X_MEMLIM[idx]="" X_NANO[idx]=""
+			X_RESTART[idx]="" X_RESTARTN[idx]="" X_PRIV[idx]="" X_NETMODE[idx]=""
+			X_LOGDRV[idx]="" X_PIDMODE[idx]="" X_IPCMODE[idx]="" X_SHARES[idx]=""
+			X_ENV[idx]="" X_ENVN[idx]=0 X_LABS[idx]="" X_LABN[idx]=0
+			X_MNTS[idx]="" X_NETS[idx]="" X_IP[idx]="" X_PORTS[idx]=""
+			env="" labs="" mnts="" nets="" ips="" ports=""
+			;;
+		S)
+			IFS='|' read -r _ a b c d e f g <<<"$line"
+			((idx >= 0)) && {
+				X_STATUS[idx]=$a X_STARTED[idx]=$b X_FINISHED[idx]=$c
+				X_EXIT[idx]=$d X_OOM[idx]=$e X_PID[idx]=$f X_ERR[idx]=$g
+			}
+			;;
+		C)
+			IFS='|' read -r _ a b c <<<"$line"
+			((idx >= 0)) && {
+				X_USER[idx]=$a X_HOST[idx]=$b X_WDIR[idx]=$c
+			}
+			;;
+		G)
+			IFS='|' read -r _ a b c d e f g h i j <<<"$line"
+			((idx >= 0)) && {
+				X_MEMLIM[idx]=$a X_NANO[idx]=$b X_RESTART[idx]=$c X_RESTARTN[idx]=$d
+				X_PRIV[idx]=$e X_NETMODE[idx]=$f X_LOGDRV[idx]=$g X_PIDMODE[idx]=$h
+				X_IPCMODE[idx]=$i X_SHARES[idx]=$j
+			}
+			;;
+		L)
+			IFS='|' read -r _ a <<<"$line"
+			((idx >= 0)) && X_HEALTH[idx]=$a
+			;;
+		M)
+			((idx >= 0)) || continue
+			IFS='|' read -r _ a b c d e f <<<"$line"
+			# a=type b=dest c=mode d=rw e=name f=source(rest)
+			m="$b <- $f ($a"
+			[[ $d == true ]] && m+=", rw" || m+=", ro"
+			[[ -n $e ]] && m+=" · $e"
+			m+=")"
+			m=${m//$US/?}
+			mnts+="${mnts:+$US}$m"
+			;;
+		T)
+			((idx >= 0)) || continue
+			IFS='|' read -r _ a b <<<"$line"
+			# a=dest b=options(rest): tmpfs mounts are not in .Mounts
+			m="$a <- tmpfs"
+			[[ -n $b ]] && m+=" ($b)"
+			m=${m//$US/?}
+			mnts+="${mnts:+$US}$m"
+			;;
+		W)
+			((idx >= 0)) || continue
+			IFS='|' read -r _ a b c d e <<<"$line"
+			# a=name b=ip c=ipv6 d=mac e=aliases(rest)
+			nw="$a"
+			[[ -n $b ]] && nw+=" $b"
+			[[ -n $c ]] && nw+=" $c"
+			[[ -n $d ]] && nw+=" $d"
+			[[ -n $e ]] && nw+=" (aliases: $e)"
+			nw=${nw//$US/?}
+			nets+="${nets:+$US}$nw"
+			if [[ -n $b ]]; then
+				[[ -n $ips ]] && ips+=","
+				ips+="$b"
+			fi
+			if [[ -n $c ]]; then
+				[[ -n $ips ]] && ips+=","
+				ips+="$c"
+			fi
+			;;
+		P)
+			((idx >= 0)) || continue
+			IFS='|' read -r _ a b c <<<"$line"
+			# a=containerport b=hostip c=hostport
+			if [[ -n $b ]]; then m="$b:$c -> $a"; else m="$c -> $a"; fi
+			m=${m//$US/?}
+			ports+="${ports:+$US}$m"
+			;;
+		esac
+	done
+	if ((idx < 0)); then
+		# no H line: the container vanished or inspect failed. Mark the
+		# attempted id so the idle tick does not retry every second; the
+		# next scan clears the mark.
+		[[ -n $INSP_WANT ]] || return 0
+		for ((i = 0; i < ${#C_FULL[@]}; i++)); do
+			[[ ${C_FULL[$i]} == "$INSP_WANT" ]] && X_ID[i]=$INSP_WANT
+		done
+		return 0
+	fi
+	X_ENV[idx]=$env X_LABS[idx]=$labs X_MNTS[idx]=$mnts X_NETS[idx]=$nets
+	X_IP[idx]=$ips X_PORTS[idx]=$ports
+	us_count "$env"
+	X_ENVN[idx]=$UCNT
+	us_count "$labs"
+	X_LABN[idx]=$UCNT
+	return 0
+}
+
 # --- Job control (main loop side) -----------------------------------------------
 start_scan() { # [toast when finished]
 	SCAN_DONE_MSG=${1:-}
@@ -491,6 +690,53 @@ start_extra() {
 		EXTRA_PENDING=0
 		prog_end
 	}
+}
+
+want_inspect() { # -> WANT_ID when the shown container's inspect data is due
+	WANT_ID=""
+	[[ $ENGINE == ok ]] || return 1
+	local tgt="" i
+	if ((INSP)); then
+		tgt=$INSP_ID
+	else
+		((SHEET == 0)) || return 1
+		sel_gi || return 1
+		tgt=${C_FULL[$GI]}
+	fi
+	[[ -n $tgt ]] || return 1
+	for ((i = 0; i < ${#C_FULL[@]}; i++)); do
+		[[ ${C_FULL[$i]} == "$tgt" ]] || continue
+		[[ ${X_ID[$i]:-} == "$tgt" ]] && return 1 # fetched (or failed) already
+		WANT_ID=$tgt
+		return 0
+	done
+	return 1
+}
+
+start_inspect() { # full id
+	[[ -n $1 ]] || return 1
+	INSP_WANT=$1
+	JOB=inspect
+	BUSY_MSG="reading container details…"
+	prog_begin
+	if bg_start inspect_job "$1"; then
+		return 0
+	fi
+	JOB=""
+	INSP_WANT=""
+	prog_end
+	# No background job possible: mark attempted so the idle tick does not
+	# retry every second (the next scan clears the mark).
+	local i
+	for ((i = 0; i < ${#C_FULL[@]}; i++)); do
+		[[ ${C_FULL[$i]} == "$1" ]] && X_ID[i]=$1
+	done
+	return 0
+}
+
+sheet_idle() { # EV=TICK while idle: fetch inspect data for the selection
+	want_inspect || return 1
+	start_inspect "$WANT_ID"
 }
 
 job_collect() { # apply a finished job's result; 0 when the screen changed
@@ -523,6 +769,13 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	act)
 		if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
 		start_scan
+		;;
+	inspect)
+		((rc == 0)) && inspect_apply <"$BG_OUT"
+		INSP_WANT=""
+		# The selection may have moved on while this ran: fetch the new
+		# container now instead of one call per keypress.
+		want_inspect && start_inspect "$WANT_ID"
 		;;
 	esac
 	return 0
@@ -863,13 +1116,21 @@ det_empty() {
 }
 
 det_container() {
-	local i=$1 st=${C_STATE[$1]}
+	local i=$1 st=${C_STATE[$1]} p s n
 	det_head "${C_NAME[$i]}"
 	det_field image "${C_IMAGE[$i]}"
 	det_field id "${C_ID[$i]}"
 	ctr_code "$st"
 	det_state "$SC" "$st"
 	det_field status "${C_STATUS[$i]}"
+	# Inspect-derived state (only once the background fetch landed).
+	if [[ ${X_ID[$i]:-} == "${C_FULL[$i]}" && -n ${X_CREATED[$i]:-} ]]; then
+		[[ -n ${X_HEALTH[$i]} ]] && det_field health "${X_HEALTH[$i]}"
+		[[ ${X_RSTART[$i]:-} =~ ^[0-9]+$ && ${X_RSTART[$i]} != 0 ]] && det_field restarts "${X_RSTART[$i]}"
+		[[ ${X_EXIT[$i]:-} =~ ^[0-9]+$ && ${X_EXIT[$i]} != 0 ]] && det_field exit "${X_EXIT[$i]}"
+		[[ ${X_OOM[$i]:-} == true ]] && det_field oom "killed"
+		[[ -n ${X_ERR[$i]} ]] && det_field error "${X_ERR[$i]}"
+	fi
 	ports_clean "${C_PORTS[$i]}"
 	det_list ports "$PC" ", "
 	[[ -n ${C_PROJ[$i]} ]] && det_field compose "${C_PROJ[$i]}${C_SVC[$i]:+ / ${C_SVC[$i]}}"
@@ -879,28 +1140,81 @@ det_container() {
 			det_field cpu "…"
 			det_field memory "…"
 		elif [[ -n ${C_CPU[$i]} ]]; then
-			det_field cpu "${C_CPU[$i]} · ${C_PIDS[$i]} pids"
-			det_field memory "${C_MEM[$i]} (${C_MEMP[$i]})"
+			p=${C_CPU[$i]%%.*}
+			if [[ $p =~ ^[0-9]+$ ]]; then
+				det_meter_row cpu "$p" "${C_CPU[$i]} · ${C_PIDS[$i]} pids"
+			else
+				det_field cpu "${C_CPU[$i]} · ${C_PIDS[$i]} pids"
+			fi
+			p=${C_MEMP[$i]%%.*}
+			if [[ $p =~ ^[0-9]+$ ]]; then
+				det_meter_row memory "$p" "${C_MEM[$i]} (${C_MEMP[$i]})"
+			elif [[ -n ${C_MEMP[$i]} ]]; then
+				det_field memory "${C_MEM[$i]} (${C_MEMP[$i]})"
+			fi
 			det_field net "${C_NETIO[$i]}"
 			det_field disk "${C_BLK[$i]}"
 		fi
 	fi
+	# The rest of the inspect record. Env values stay out of the pane (a
+	# count stands in); the full data is on the I screen and in v.
+	if [[ ${X_ID[$i]:-} == "${C_FULL[$i]}" && -n ${X_CREATED[$i]:-} ]]; then
+		s=${X_STARTED[$i]}
+		[[ -n $s && $s != 0001-* ]] && det_field started "${s:0:10} ${s:11:5}"
+		[[ -n ${X_IP[$i]:-} ]] && det_list ip "${X_IP[$i]}" ","
+		[[ -n ${X_IMGID[$i]} ]] && det_field "image id" "${X_IMGID[$i]:0:12}"
+		if [[ ${X_SRW[$i]:-} =~ ^[0-9]+$ && ${X_SRW[$i]} != 0 ]]; then
+			kb_human $((X_SRW[i] / 1024))
+			det_field writable "$KBH"
+		fi
+		if [[ ${X_MEMLIM[$i]:-} =~ ^[0-9]+$ && ${X_MEMLIM[$i]} != 0 ]]; then
+			kb_human $((X_MEMLIM[i] / 1024))
+			det_field "mem limit" "$KBH"
+		fi
+		n=${X_NANO[$i]:-}
+		if [[ $n =~ ^[0-9]+$ && $n != 0 ]]; then
+			det_field "cpu limit" "$((n / 1000000000)).$((n % 1000000000 / 100000000)) CPU"
+		fi
+		if [[ -n ${X_RESTART[$i]} ]]; then
+			s=${X_RESTART[$i]}
+			[[ ${X_RESTARTN[$i]:-} =~ ^[0-9]+$ && ${X_RESTARTN[$i]} != 0 ]] && s+=" (max ${X_RESTARTN[$i]})"
+			det_field restart "$s"
+		fi
+		[[ -n ${X_NETMODE[$i]} && ${X_NETMODE[$i]} != default ]] && det_field "net mode" "${X_NETMODE[$i]}"
+		[[ -n ${X_LOGDRV[$i]} && ${X_LOGDRV[$i]} != json-file ]] && det_field log "${X_LOGDRV[$i]}"
+		[[ ${X_PRIV[$i]:-} == true ]] && det_field privileged "yes"
+		[[ -n ${X_USER[$i]} ]] && det_field user "${X_USER[$i]}"
+	fi
 	det_list network "${C_NETS[$i]}" ","
-	det_list mounts "${C_MNT[$i]}" ","
+	if [[ ${X_ID[$i]:-} == "${C_FULL[$i]}" && -n ${X_MNTS[$i]:-} ]]; then
+		det_list mounts "${X_MNTS[$i]}" "$US"
+	else
+		det_list mounts "${C_MNT[$i]}" ","
+	fi
+	if [[ ${X_ID[$i]:-} == "${C_FULL[$i]}" ]]; then
+		if [[ -n ${X_CREATED[$i]:-} ]]; then
+			det_field env "${X_ENVN[$i]:-0} vars · I inspect"
+			(( ${X_LABN[$i]:-0} > 0 )) && det_field labels "${X_LABN[$i]}"
+		else
+			det_field env "… · I inspect"
+		fi
+	elif [[ $JOB == inspect && $INSP_WANT == "${C_FULL[$i]}" ]]; then
+		det_field env "… · I inspect"
+	fi
 	det_field command "${C_CMD[$i]}"
 	cta_mark
 	case $st in
 	running)
 		dl_cta g running "shell"
-		dl_keys "t|stop" "R|restart" "p|pause" "L|logs" "x|clear logs" "v|inspect" "K|kill" "d|remove" "Space|mark"
+		dl_keys "t|stop" "R|restart" "p|pause" "L|logs" "x|clear logs" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark"
 		;;
 	paused)
 		dl_cta y paused "resume"
-		dl_keys "t|stop" "L|logs" "x|clear logs" "v|inspect" "K|kill" "d|remove" "Space|mark"
+		dl_keys "t|stop" "L|logs" "x|clear logs" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark"
 		;;
 	*)
 		dl_cta d "$st" "start"
-		dl_keys "L|logs" "x|clear logs" "v|inspect" "d|remove" "Space|mark"
+		dl_keys "L|logs" "x|clear logs" "I|inspect" "v|raw JSON" "d|remove" "Space|mark"
 		;;
 	esac
 }
@@ -994,7 +1308,7 @@ det_compose() {
 }
 
 det_system() {
-	local i=$1 n=${#D_TYPE[@]} act=prune
+	local i=$1 n=${#D_TYPE[@]} act=prune p rp
 	if ((i == n)); then
 		det_head "Container logs"
 		dl_wrap "$TX" "The log files Docker keeps for every container (json-file and local drivers). Sizes are measured on demand by a short-lived alpine container, then you confirm before anything is emptied."
@@ -1011,7 +1325,15 @@ det_system() {
 			det_field total "${D_TOTAL[$i]:--}"
 			det_field active "${D_ACTIVE[$i]:--}"
 			det_field size "${D_SIZE[$i]:--}"
-			det_field reclaim "${D_RECL[$i]:--}"
+			rp=${D_RECL[$i]:--}
+			p=${rp##*(}
+			p=${p%%)*}
+			p=${p%%%}
+			if [[ $p =~ ^[0-9]+$ ]]; then
+				det_meter_row reclaim "$p" "$rp"
+			else
+				det_field reclaim "$rp"
+			fi
 		fi
 	fi
 	DL+=("")
@@ -1045,10 +1367,325 @@ build_details() { # [visible rows]
 	det_trim "${1:-0}"
 }
 
+# --- Structured inspect screen (I): the full record of one container --------
+# A scrollable full-screen view (DESIGN.md §5 "Inspect sub-view") built from
+# the X_* cache the background inspect job filled. Env values are shown in
+# full here (and in the raw v pager) and nowhere else. Every line passes
+# ctl_clean: env values and labels are other programs' text.
+insp_head() { # text : a section heading line
+	INSP_LINES+=("")
+	INSP_LINES+=("${B}${A}$1${R}")
+}
+
+insp_f() { # label value : one aligned field line
+	local lbl v
+	printf -v lbl '%-14s' "$1"
+	ctl_clean v "$2"
+	INSP_LINES+=("${DI}${lbl}${R}${MU}${v}${R}")
+}
+
+insp_raw() { # text : a full-width line (an env/label/mount/network entry)
+	local v
+	ctl_clean v "$1"
+	INSP_LINES+=("  ${TX}${v}${R}")
+}
+
+insp_us_list() { # US-joined list : one insp_raw per entry ("(none)" if empty)
+	local s=$1 v n=0
+	while [[ -n $s ]]; do
+		v=${s%%"$US"*}
+		if [[ $v == "$s" ]]; then s=""; else s=${s#*"$US"}; fi
+		insp_raw "$v"
+		n=$((n + 1))
+	done
+	((n > 0)) || insp_raw "(none)"
+}
+
+insp_when() { # ISO timestamp -> "YYYY-MM-DD HH:MM:SS" ("" for the zero time)
+	local s=$1
+	[[ -n $s && $s != 0001-* ]] || { printf -v "$2" '%s' ''; return; }
+	printf -v "$2" '%s %s' "${s:0:10}" "${s:11:8}"
+}
+
+insp_build() { # -> INSP_LINES for INSP_ID
+	INSP_LINES=()
+	local i=-1 j s t tn ti
+	for ((j = 0; j < ${#C_FULL[@]}; j++)); do
+		[[ ${C_FULL[$j]} == "$INSP_ID" ]] && i=$j && break
+	done
+	if ((i < 0)); then
+		INSP_LINES+=("${DI}container not in the list any more${R}")
+		INSP_LINES+=("${TX}Esc${R}${DI} back — ${R}${B}r${R}${DI} rescans after returning${R}")
+		return
+	fi
+	ctl_clean tn "${C_NAME[$i]}"
+	ctl_clean ti "${C_IMAGE[$i]}"
+	INSP_LINES+=("${B}${A}${tn}${R}${DI} · ${C_ID[$i]} · ${ti}${R}")
+	if [[ ${X_ID[$i]:-} != "${C_FULL[$i]}" ]]; then
+		if [[ $JOB == inspect && $INSP_WANT == "$INSP_ID" ]]; then
+			INSP_LINES+=("${DI}reading container details…${R}")
+		else
+			INSP_LINES+=("${DI}no inspect data yet — it loads for the selected container; ${R}${B}v${R}${DI} shows the raw inspect${R}")
+		fi
+		return
+	fi
+	if [[ -z ${X_CREATED[$i]:-} ]]; then
+		INSP_LINES+=("${DI}could not read the details — ${R}${B}v${R}${DI} shows the raw inspect; ${R}${B}r${R}${DI} tries again after a rescan${R}")
+		return
+	fi
+	insp_head "STATE"
+	insp_f status "${X_STATUS[$i]}"
+	insp_when "${X_STARTED[$i]}" t
+	[[ -n $t ]] && insp_f started "$t"
+	insp_when "${X_FINISHED[$i]}" t
+	[[ -n $t ]] && insp_f finished "$t"
+	insp_f "exit code" "${X_EXIT[$i]:--}"
+	insp_f "oom killed" "${X_OOM[$i]:--}"
+	[[ -n ${X_HEALTH[$i]} ]] && insp_f health "${X_HEALTH[$i]}"
+	[[ -n ${X_PID[$i]} && ${X_PID[$i]} != 0 ]] && insp_f pid "${X_PID[$i]}"
+	insp_f restarts "${X_RSTART[$i]:--}"
+	[[ -n ${X_ERR[$i]} ]] && insp_f error "${X_ERR[$i]}"
+	insp_head "CONFIG"
+	insp_f image "${C_IMAGE[$i]}"
+	insp_f "image id" "${X_IMGID[$i]:--}"
+	insp_when "${X_CREATED[$i]}" t
+	insp_f created "$t"
+	insp_f platform "${X_PLATFORM[$i]:--}"
+	insp_f driver "${X_DRIVER[$i]:--}"
+	insp_f user "${X_USER[$i]:--}"
+	insp_f hostname "${X_HOST[$i]:--}"
+	insp_f workdir "${X_WDIR[$i]:--}"
+	insp_f entrypoint "${X_ENTRY[$i]:--}"
+	insp_f cmd "${X_CMD[$i]:--}"
+	insp_head "ENVIRONMENT (${X_ENVN[$i]:-0})"
+	insp_us_list "${X_ENV[$i]:-}"
+	insp_head "LABELS (${X_LABN[$i]:-0})"
+	insp_us_list "${X_LABS[$i]:-}"
+	insp_head "MOUNTS"
+	insp_us_list "${X_MNTS[$i]:-}"
+	insp_head "NETWORKS"
+	insp_us_list "${X_NETS[$i]:-}"
+	insp_head "PORTS"
+	insp_us_list "${X_PORTS[$i]:-}"
+	insp_head "HOST"
+	if [[ ${X_MEMLIM[$i]:-} =~ ^[0-9]+$ && ${X_MEMLIM[$i]} != 0 ]]; then
+		kb_human $((X_MEMLIM[i] / 1024))
+		insp_f "memory limit" "$KBH"
+	else
+		insp_f "memory limit" "unlimited"
+	fi
+	s=${X_NANO[$i]:-}
+	if [[ $s =~ ^[0-9]+$ && $s != 0 ]]; then
+		insp_f "cpu limit" "$((s / 1000000000)).$((s % 1000000000 / 100000000)) CPU"
+	else
+		insp_f "cpu limit" "unlimited"
+	fi
+	insp_f "cpu shares" "${X_SHARES[$i]:--}"
+	s=${X_RESTART[$i]:-}
+	[[ ${X_RESTARTN[$i]:-} =~ ^[0-9]+$ && ${X_RESTARTN[$i]} != 0 ]] && s+=" (max ${X_RESTARTN[$i]})"
+	insp_f "restart policy" "${s:--}"
+	insp_f privileged "${X_PRIV[$i]:--}"
+	insp_f "network mode" "${X_NETMODE[$i]:--}"
+	insp_f "pid mode" "${X_PIDMODE[$i]:--}"
+	insp_f "ipc mode" "${X_IPCMODE[$i]:--}"
+	insp_f "log driver" "${X_LOGDRV[$i]:--}"
+	if [[ ${X_SRW[$i]:-} =~ ^[0-9]+$ && ${X_SRW[$i]} != 0 ]] || [[ ${X_SROOT[$i]:-} =~ ^[0-9]+$ && ${X_SROOT[$i]} != 0 ]]; then
+		insp_head "SIZE"
+		if [[ ${X_SRW[$i]:-} =~ ^[0-9]+$ && ${X_SRW[$i]} != 0 ]]; then
+			kb_human $((X_SRW[i] / 1024))
+			insp_f writable "$KBH"
+		fi
+		if [[ ${X_SROOT[$i]:-} =~ ^[0-9]+$ && ${X_SROOT[$i]} != 0 ]]; then
+			kb_human $((X_SROOT[i] / 1024))
+			insp_f rootfs "$KBH"
+		fi
+	fi
+}
+
+insp_legend() { # width -> KEYS: the inspect screen's footer keys, fitted
+	local cols=$1 p k a pl plain="" out=""
+	local -a pp=("↑↓|scroll" "PgUp/PgDn|page" "v|raw inspect" "Esc|back" "g/G|top/bottom" "Q|quit all")
+	for p in "${pp[@]}"; do
+		k=${p%%|*}
+		a=${p#*|}
+		pl="$k $a"
+		if [[ -z $plain ]]; then
+			plain=$pl
+			out="${B}${k}${R}${DI} ${a}${R}"
+		elif ((${#plain} + 2 + ${#pl} <= cols - 3)); then
+			plain+="  $pl"
+			out+="${DI}  ·  ${R}${B}${k}${R}${DI} ${a}${R}"
+		else
+			break
+		fi
+	done
+	KEYS="  $out"
+}
+
+insp_render() {
+	get_size
+	local cols=$COLS rows=$ROWS compact=0
+	[[ $DENSITY == compact ]] && compact=1
+	[[ $DENSITY == auto ]] && ((cols < 64 || rows < 16)) && compact=1
+	L=()
+	if ((compact)); then
+		if ((cols < 40 || rows < 8)); then
+			small_notice "compact mode needs 40×8 (now ${cols}×${rows})."
+			while ((${#L[@]} < rows)); do L+=(""); done
+			draw_frame
+			return
+		fi
+	else
+		if ((cols < 64 || rows < 16)); then
+			small_notice "this UI needs at least 64×16 (now ${cols}×${rows})."
+			while ((${#L[@]} < rows)); do L+=(""); done
+			draw_frame
+			return
+		fi
+	fi
+	local _r _s txt k vis maxoff
+	insp_build
+	if ((compact)); then
+		spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  ${TUI_TITLE}  ${TOOLBOX_VERSION}" \
+			"${DI}${OS_NAME}${R}" "${OS_NAME}" "$cols"
+		L+=("$_s")
+		rule_to _r "$cols"
+		L+=("${RU}${_r}${R}")
+		TAB_Y=3
+		sheet_tabs
+		spread_to _s "$TB" "$TBP" "" "" "$cols"
+		L+=("$_s")
+		L+=("${RU}${_r}${R}")
+		vis=$((rows - 6))
+		((vis < 1)) && vis=1
+		maxoff=$((${#INSP_LINES[@]} - vis))
+		((maxoff < 0)) && maxoff=0
+		((INSP_OFF > maxoff)) && INSP_OFF=$maxoff
+		((INSP_OFF < 0)) && INSP_OFF=0
+		for ((k = INSP_OFF; k < INSP_OFF + vis; k++)); do
+			if ((k < ${#INSP_LINES[@]})); then
+				clip_to txt "${INSP_LINES[$k]}" $((cols - 3))
+				L+=("  ${txt}")
+			else
+				L+=("")
+			fi
+		done
+		L+=("${RU}${_r}${R}")
+		if bg_busy || [[ -n $TOAST && $TOAST != "$TOAST_ACK" ]]; then
+			sheet_status "$cols"
+			clip_to txt "$ST_C" $((cols - 1))
+			L+=("$txt")
+		else
+			insp_legend "$cols"
+			clip_to txt "$KEYS" $((cols - 1))
+			L+=("$txt")
+		fi
+		SL_ROW=${#L[@]}
+		SL_COLS=$cols
+		SL_COMPACT=1
+	else
+		local lw=$((cols * 46 / 100))
+		((lw < 36)) && lw=36
+		((lw > cols - 26)) && lw=$((cols - 26))
+		dwg_tag
+		spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  ${TUI_TITLE}  ${TOOLBOX_VERSION}" \
+			"${DW}${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${DWP}${OS_NAME} · ${SHELL_NAME}" "$cols"
+		L+=("$_s")
+		header_right2 "$cols"
+		spread_to _s "  ${DI}${SUBTITLE}${R}" "  ${SUBTITLE}" "$H2" "$H2P" "$cols"
+		L+=("$_s")
+		rule_to _r "$cols"
+		L+=("${RU}${_r}${R}")
+		local content_end=$((rows - 3))
+		TAB_Y=4
+		LIST_TOP=6
+		LIST_BOTTOM=$content_end
+		sheet_tabs
+		spread_to _s "$TB" "$TBP" "" "" "$cols"
+		L+=("$_s")
+		joint_rule_to _r "$cols" "$lw" "┬"
+		L+=("${RU}${_r}${R}")
+		vis=$((content_end - 6 + 1))
+		((vis < 1)) && vis=1
+		maxoff=$((${#INSP_LINES[@]} - vis))
+		((maxoff < 0)) && maxoff=0
+		((INSP_OFF > maxoff)) && INSP_OFF=$maxoff
+		((INSP_OFF < 0)) && INSP_OFF=0
+		for ((k = INSP_OFF; k < INSP_OFF + vis; k++)); do
+			if ((k < ${#INSP_LINES[@]})); then
+				clip_to txt "${INSP_LINES[$k]}" $((cols - 3))
+				L+=("  ${txt}")
+			else
+				L+=("")
+			fi
+		done
+		joint_rule_to _r "$cols" "$lw" "┴"
+		L+=("${RU}${_r}${R}")
+		insp_legend "$cols"
+		clip_to txt "$KEYS" $((cols - 1))
+		L+=("$txt")
+		sheet_status_line "$cols"
+		L+=("$SL")
+		SL_ROW=${#L[@]}
+		SL_COLS=$cols
+		SL_COMPACT=0
+	fi
+	while ((${#L[@]} < rows)); do L+=(""); done
+	draw_frame
+}
+
+insp_open() { # I : open the structured inspect screen for the container
+	need_engine || return
+	if ((SHEET != 0)); then
+		not_here I "the inspect screen works on containers — v shows the raw inspect"
+		return
+	fi
+	sel_gi || return
+	INSP=1
+	INSP_OFF=0
+	INSP_ID=${C_FULL[$GI]}
+	[[ -z $JOB ]] && want_inspect && start_inspect "$WANT_ID"
+}
+
+insp_ev() { # keys while the inspect screen is open (checked before sheet_ev)
+	case "$EV" in
+	UP | KEY:k) INSP_OFF=$((INSP_OFF - 1)) ;;
+	DOWN | KEY:j) INSP_OFF=$((INSP_OFF + 1)) ;;
+	PGUP) INSP_OFF=$((INSP_OFF - 8)) ;;
+	PGDN) INSP_OFF=$((INSP_OFF + 8)) ;;
+	HOME | KEY:g) INSP_OFF=0 ;;
+	END | KEY:G) INSP_OFF=1000000 ;;
+	ESC | KEY:q | KEY:b | KEY:I) INSP=0; INSP_OFF=0 ;;
+	KEY:Q | CTRLC)
+		host_exit quit
+		return 1
+		;;
+	EOF) return 1 ;;
+	KEY:v)
+		if sel_gi && [[ ${C_FULL[$GI]} == "$INSP_ID" ]]; then
+			do_inspect
+		else
+			toast "container changed — Esc back to the list" "$YE"
+		fi
+		;;
+	MOUSE:*)
+		local p=${EV#MOUSE:} b=${p%%;*}
+		case $b in
+		64) INSP_OFF=$((INSP_OFF - 3)) ;;
+		65) INSP_OFF=$((INSP_OFF + 3)) ;;
+		esac
+		;;
+	RESIZE | NONE) ;;
+	*) ;;
+	esac
+	((INSP_OFF < 0)) && INSP_OFF=0
+	return 0
+}
+
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() { # -> KK, this sheet's footer keys by priority
 	case $SHEET in
-	0) KK=("t|start/stop" "L|logs" "d|remove" "Space|mark" "x|clear logs" "i|run") ;;
+	0) KK=("t|start/stop" "L|logs" "d|remove" "Space|mark" "x|clear logs" "i|run" "I|inspect") ;; 
 	1) KK=("i|pull" "d|remove" "c|prune" "Space|mark" "H|history") ;;
 	2 | 3) KK=("i|create" "d|remove" "c|prune" "Space|mark") ;;
 	4) KK=("t|up/stop" "L|logs" "d|down") ;;
@@ -1102,7 +1739,9 @@ cmd_label() { # cmd... -> SHOWN, the command as the user would type it
 	esac
 }
 
-render() { sheet_render; }
+render() { # the sheet frame, or the inspect screen while it is open
+	if ((INSP)); then insp_render; else sheet_render; fi
+}
 
 header_right2() { # cols -> H2 / H2P: engine version and context
 	case $ENGINE in
@@ -1150,7 +1789,7 @@ draw_help() {
 		""
 		"${A}containers${R}     ${B}t${R} start/stop ${DI}·${R} ${B}R${R} restart ${DI}·${R} ${B}p${R} pause"
 		"               ${B}e${R} shell ${DI}·${R} ${B}L${R} logs ${DI}·${R} ${B}K${R} kill ${DI}·${R} ${B}d${R} remove"
-		"               ${B}x${R} clear logs ${DI}·${R} ${B}i${R} run a new container"
+		"               ${B}x${R} clear logs ${DI}·${R} ${B}i${R} run a new container ${DI}·${R} ${B}I${R} inspect screen"
 		"${A}images${R}         ${B}Enter${R} run ${DI}·${R} ${B}i${R} pull ${DI}·${R} ${B}d${R} remove"
 		"               ${B}H${R} layer history"
 		"${A}volumes${R}        ${B}i${R} create ${DI}·${R} ${B}d${R} remove"
@@ -1158,7 +1797,7 @@ draw_help() {
 		"${A}compose${R}        ${B}t${R} up/stop ${DI}·${R} ${B}R${R} restart ${DI}·${R} ${B}L${R} logs"
 		"               ${B}p${R} pull ${DI}·${R} ${B}v${R} config ${DI}·${R} ${B}d${R} down"
 		"${A}system${R}         ${B}Enter${R} prune the row ${DI}·${R} ${B}x${R} clear all logs"
-		"${A}any sheet${R}      ${B}v${R} inspect ${DI}·${R} ${B}c${R} prune ${DI}·${R} ${B}S${R} live stats"
+		"${A}any sheet${R}      ${B}v${R} raw inspect ${DI}·${R} ${B}c${R} prune ${DI}·${R} ${B}S${R} live stats"
 		"               ${B}X${R} switch docker context"
 		"${A}bulk${R}           ${B}Space${R} mark ${DI}·${R} ${B}a${R} all/none ${DI}·${R} ${B}Esc${R} clear marks"
 		"               ${B}d t R K x${R} act on every marked row"
@@ -2020,6 +2659,10 @@ start_engine() { # Enter while the engine is offline
 
 handle_ev() {
 	EV="${1:-$EV}"
+	if ((INSP)); then
+		insp_ev
+		return $?
+	fi
 	sheet_ev
 	case $? in
 	0) return 0 ;;
@@ -2039,6 +2682,7 @@ handle_ev() {
 	"KEY: ") toggle_mark ;;
 	KEY:a) mark_all ;;
 	KEY:v) do_inspect ;;
+	KEY:I) insp_open ;;
 	KEY:S) do_stats ;;
 	KEY:X) do_context ;;
 	KEY:i) new_item ;;

@@ -9,6 +9,16 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`docker`: graphical container details and a structured inspect screen.**
+  The container detail pane now draws CPU and memory as Disk-style meter
+  bars (the System sheet's reclaimable space likewise) and, from a
+  background per-selection `docker inspect` fetch, shows health, restarts,
+  started time, IPs, image id, writable size, memory/CPU limits, restart
+  policy, network mode, log driver, privileged/user and detailed mounts.
+  Environment variables appear in the pane only as a count; `I` opens a
+  scrollable inspect screen (State / Config / Environment with values /
+  Labels / Mounts / Networks / Ports / Host / Size), and `v` keeps paging
+  the raw `docker inspect` JSON. `--list` is unchanged.
 - **`check-frames.sh`: the frame-layout sweep is a committed harness.**
   `./check-frames.sh [--quick|--full] [target]` renders every tool's
   fixture states (`frames.sh` next to each entry, and at the root for the
