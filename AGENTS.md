@@ -2288,11 +2288,21 @@ its databases, `Enter` on a database its tables, `Enter` on a table its rows.
 Each sheet keeps its selection (`SEL_MEM`). `DB_ROWS` (default 100) is the
 row browser's page size.
 
-**Schemas and objects.** Postgres schemas arrive as `N|` rows and are listed
-as indented rows under the current database on DATABASES; their list index
-is `SCH_BASE + n`, so every DATABASES action goes through `sel_db` (a
-database row, else a toast) or `sel_schema` (→ `NI`). `S` cycles `CURSCH` on
-TABLES / OBJECTS; `build_list` applies it, and `sch_reload` asks the server
+**Schemas and objects.** Postgres schemas arrive as
+`N|db|name|owner|tables|size` rows — one query per connectable database,
+run in parallel inside the background `det` scan — and are listed as
+indented rows under their own database on DATABASES (`N_DB` names it);
+their list index is `SCH_BASE + n`, so every DATABASES action goes through
+`sel_db` (a database row, else a toast) or `sel_schema` (→ `NI`). Moving
+the selection on DATABASES to another database (or one of its schema rows)
+switches `CURDB` there and queues a background `det` reload (`job_collect`
+re-runs `det` when `DET_FOR` no longer matches `CURDB`, so arrowing never
+queues a scan per keystroke); schema actions (view, drop, dump) use the
+schema's own database, and a stale `CURSCH` is judged only against
+`CURDB`'s schemas. The same selection switch applies to MySQL/MariaDB
+databases and Redis keyspaces; SQLite stays on its `main` database.
+`S` cycles `CURSCH` on TABLES / OBJECTS; `build_list` applies it, and
+`sch_reload` asks the server
 again only when a list hit its cap (`LIST_CAPPED`) or was read for another
 schema (`LOADED_SCH`, the scan's `M|sch|` row) — the queries then carry the
 filter, so the 500-row caps apply inside that schema. OBJECTS rows are
@@ -2369,10 +2379,21 @@ current db/user; errors classified `auth|down|noclient|denied|error`), then
 the current server's details. `det` re-reads only the details (after
 `Enter`, actions), `sess` only the sessions (the idle tick on SESSIONS every
 `DB_AUTO` s). Catalog queries are fixed (`SQL_PG_*`, `SQL_MY_*`,
-`db_sql_pg_obj`, `db_sql_my_tbl`: one client run reads schemas, tables and
-objects); tables and each object kind are
+`db_sql_pg_obj`, `db_sql_my_tbl`): Postgres runs one schema query per
+database in parallel plus one run for the current database's tables and
+objects, MySQL/MariaDB one run for its databases plus the current one's
+tables and objects; tables and each object kind are
 capped at 500, Redis keys at the first 300 of `--scan` (type, TTL and
-`MEMORY USAGE` in one pipeline). Render reads arrays only.
+`MEMORY USAGE` in one pipeline). Render reads arrays only. No server read
+runs on the TUI thread: scans, counts and quick actions are background
+jobs, interactive steps run in the open terminal, and `start_scan`'s
+synchronous fallback runs only when no temp dir can be made for a job.
+The USERS detail pane shows a scan-fed grants summary (`G` rows:
+MySQL/MariaDB user- and schema-level privileges with a table-level
+count, Postgres connectable databases plus per-schema grants in the
+current database, Redis/Valkey ACL keys/commands/channels with
+password hashes dropped), capped per schema/database by construction;
+`v` remains the full grants view.
 
 **Safety.** Names typed for new objects must match `db_ok_name`
 (`[A-Za-z_][A-Za-z0-9_]{0,62}`); catalog names are quoted (`db_qi`: `"…"`
@@ -2403,9 +2424,54 @@ create/drop (CASCADE only after a yes), object drops, primary-key refusal,
 concurrent reindex, schema dump; 14,436 frames, 0 failures; then postgres
 10.23 (routines without `prokind`), MariaDB sequences, InnoDB and SQLite
 index sizes, the last-page marker on every engine and the header-only TSV,
-8,064 more frames — details in the same file. Not verified: macOS, a real TTY,
-`pg_dump` against a newer server from an older local client (pg_dump
-refuses; use the container path), remote TLS servers.
+8,064 more frames — details in the same file. All-database schemas,
+selection switch and live users (2026-12-13, Windows 11 Git Bash,
+throwaway containers postgres:16-alpine 16.16, mysql 8.4.13, mariadb
+11.8.10, redis:7-alpine 7.4.12 through `docker exec`, seeded sqlite
+file): live harness 73/73 — both Postgres databases' schemas listed
+(template0 skipped as no-connect), tables/objects/users per engine,
+live selection switch to the second database/keyspace, Enter on
+analytics.marts showing only its table, pg_sleep matched in the
+session text and a populated MySQL sessions sheet while a SLEEP(30)
+ran, and user create/drop driven through the tool's own TUI forms
+(`do_new_user`/`do_drop_user` with fed answers, terminal stubbed) on
+all four server engines plus the postgres-superuser guard; a second
+harness (12 assertions) for the real background path: switch during a
+running det, coalesced rerun. `--list` rc 0 with all five servers ok. The
+host has no sqlite3 binary, so the SQLite client was a Python-sqlite3
+shim on the harness PATH (same engine; a real sqlite3 binary is
+untested). Full-feature live pass (2026-12-13, same host; throwaway
+`cli-db-d4-*` containers postgres:16-alpine, mysql:8.4.13, mariadb
+11.8.10, redis:7-alpine, valkey:8-alpine (shown as redis 7.2.4) and a
+seeded sqlite file; the user's own postgres container filtered out
+and untouched): rich seeds per engine — PG shopdb+analytics with
+schemas public/app/sales and public/marts/reports, populated tables
+(120/80/45 and 200/90/30 rows) with index, view, sequence, function
+and procedure per schema and roles app_rw/analyst_ro/d3seed; MySQL
+shop/analytics/logs with FUNCTION+PROCEDURE+EVENT per database and
+users app_rw/analyst/d3; MariaDB the same plus SEQUENCEs; Redis
+db0/db1/db2 string/hash/list/set/zset keys and ACL users
+app_rw/ro_user/d3seed, Valkey db0/db1 keys + vuser. Live harness
+115/116 (the one failure was the harness's own bare `docker exec`
+path conversion in the pg_restore -l check, re-verified passing with
+conversion off; the dump restore itself passed): scans, objects by
+kind, seeded users, exact-count primitive (120), CSV/TSV exports with
+seeded values, structure and function/procedure/sequence definitions,
+the analytics dump validated by pg_restore -l and restored into a
+fresh database (tables verified, then dropped), the MySQL dump
+gzip-valid with orders DDL, the Redis RDB dump (REDIS magic), the
+SQLite .backup dump (50 orders verified in the copy), the PG role
+NOLOGIN flip visible in USERS, a pg_sleep session cancelled via
+db_kill_job, user create/drop through the TUI forms on
+pg/mysql/mariadb/redis/valkey, selection switches to second/third
+databases and keyspaces, Enter on the reports schema. Real-background
+harness (12 assertions): full/det collects, live do_count (T_EXACT,
+120), switch-during-det coalescing. `--list` rc 0, six servers ok.
+MongoDB: a seeded mongo:7 container (shop/analytics documents) was
+correctly absent from the scan — still no Mongo engine (see
+limitations). Not verified: macOS, a real TTY, a real `sqlite3` client
+binary, `pg_dump` against a newer server from an older local client
+(pg_dump refuses; use the container path), remote TLS servers.
 
 ## 5r. The `users` tool
 

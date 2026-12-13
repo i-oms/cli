@@ -69,8 +69,25 @@ Notable user-facing changes. Format follows
   details pane shows the group, and `./cli.sh list` gains a `GROUP`
   column. Command names and the alphabetical `ALL` order are unchanged.
 
+- **`db`: the USERS detail pane shows permissions.** Selecting a user now
+  shows a summary in the right pane without leaving the TUI: MySQL/MariaDB
+  schema and global privileges (plus a table-level grant count), Postgres
+  databases the role can connect to and its per-schema grants in the
+  current database, and Redis/Valkey ACL keys/commands/channels.
+  Summaries are aggregated per schema/database while scanning (capped by
+  construction); `v` still pages the full grants.
+
 ### Fixed
 
+- **`db`: every Postgres database lists its own schemas.** DATABASES showed
+  only the current database's schemas, so a server with several databases
+  never showed the others' schemas without entering each one first. The
+  background scan now reads one schema query per connectable database (in
+  parallel) and lists each database's schemas under its own row; moving
+  the selection to another database — or one of its schemas — switches the
+  current database there (MySQL/MariaDB databases and Redis keyspaces
+  too), with tables and objects reloading in the background, and schema
+  view/drop/dump act in the schema's own database.
 - **`fit_to` overflowed rows under a C locale.** After truncating with `…` it
   padded by `${BLANKS:0:$((w - ${#s}))}`; with byte-counted lengths (CI's Git
   Bash has no UTF-8 locale) the length went negative and bash emitted 598
