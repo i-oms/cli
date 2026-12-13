@@ -63,6 +63,12 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **`fit_to` overflowed rows under a C locale.** After truncating with `…` it
+  padded by `${BLANKS:0:$((w - ${#s}))}`; with byte-counted lengths (CI's Git
+  Bash has no UTF-8 locale) the length went negative and bash emitted 598
+  spaces, so `check-frames.sh --quick` failed on Windows with rows reaching
+  column 615. The pad is now set by branch and never negative; output under
+  UTF-8 is unchanged.
 - **`dl_wrap` no longer glob-expands the text it wraps.** Word splitting
   ran unquoted, so a `*` or `[...]` in outside text (a SQL query in the db
   tool's session pane) expanded against the caller's directory; the

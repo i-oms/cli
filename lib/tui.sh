@@ -230,13 +230,20 @@ rule_to() { # var width
 }
 
 fit_to() { # var text width : truncate with an ellipsis, then pad to width
-	local s="$2" w=$3
+	# The pad is set by branch, never w - ${#s} after truncating: under a C
+	# locale ${#s} counts bytes, … is 3, and ${BLANKS:0:-2} is 598 spaces.
+	local s="$2" w=$3 pad
 	((w < 1)) && {
 		printf -v "$1" '%s' ''
 		return
 	}
-	((${#s} > w)) && s="${s:0:$((w - 1))}…"
-	printf -v "$1" '%s%s' "$s" "${BLANKS:0:$((w - ${#s}))}"
+	if ((${#s} > w)); then
+		s="${s:0:$((w - 1))}…"
+		pad=0
+	else
+		pad=$((w - ${#s}))
+	fi
+	printf -v "$1" '%s%s' "$s" "${BLANKS:0:$pad}"
 }
 
 clip_to() { # var colored_text width : clip to display width, keep escape codes
