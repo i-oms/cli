@@ -87,6 +87,47 @@ fr_docker_fixture() {
 	C_NETIO=(1.2kB 800B "" 0B "" "" "" 0B 0B)
 	C_BLK=(0B 12.3MB "" 0B "" "" "" 0B 0B)
 	C_PIDS=(5 8 "" 7 "" "" "" 5 4)
+
+	# Inspect cache (D1): containers 0 and 1 loaded, the rest not fetched.
+	X_ID=("${C_FULL[0]}" "${C_FULL[1]}")
+	X_CREATED=("2026-12-10T09:31:04.123456789Z" "2026-12-10T09:31:05Z")
+	X_IMGID=("5c4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3" "8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0")
+	X_DRIVER=(overlay2 overlay2)
+	X_PLATFORM=(linux/amd64 linux/amd64)
+	X_RSTART=(0 1)
+	X_SRW=(24576 1048576)
+	X_SROOT=(0 0)
+	X_STATUS=(running running)
+	X_STARTED=("2026-12-13T08:02:11.500000000Z" "2026-12-13T08:02:12Z")
+	X_FINISHED=("0001-01-01T00:00:00Z" "0001-01-01T00:00:00Z")
+	X_EXIT=(0 0)
+	X_ERR=("" "")
+	X_OOM=(false false)
+	X_PID=(12345 12346)
+	X_HEALTH=(healthy "")
+	X_USER=("" postgres)
+	X_HOST=(a1b2c3d4e5f6 d4e5f6a1b2c3)
+	X_WDIR=("" /var/lib/postgresql/data)
+	X_ENTRY=(/docker-entrypoint.sh docker-entrypoint.sh)
+	X_CMD=("nginx -g 'daemon off;'" postgres)
+	X_MEMLIM=(0 268435456)
+	X_NANO=(0 0)
+	X_RESTART=(unless-stopped always)
+	X_RESTARTN=(0 0)
+	X_PRIV=(false false)
+	X_NETMODE=(default default)
+	X_LOGDRV=(json-file json-file)
+	X_PIDMODE=("" "")
+	X_IPCMODE=("" "")
+	X_SHARES=(0 512)
+	X_ENV=("PATH=/usr/local/sbin:/usr/local/bin"$'\037'"MODE=production"$'\037'"DB_PASSWORD=fixture-secret" "POSTGRES_USER=postgres"$'\037'"POSTGRES_DB=shop")
+	X_ENVN=(3 2)
+	X_LABS=("com.docker.compose.project=shop"$'\037'"com.docker.compose.service=web" "")
+	X_LABN=(2 0)
+	X_MNTS=("/usr/share/nginx/html <- /var/lib/docker/volumes/shop_data/_data (volume, rw · shop_data)"$'\037'"/tmpfsdir <- tmpfs (size=1m)" "/var/lib/postgresql/data <- /var/lib/docker/volumes/pgdata/_data (volume, rw · pgdata)")
+	X_NETS=("shop_default 172.18.0.2 aa:bb:cc:dd:ee:ff (aliases: web)" "shop_default 172.18.0.3 aa:bb:cc:dd:ee:01 (aliases: db)")
+	X_IP=("172.18.0.2" "172.18.0.3")
+	X_PORTS=("0.0.0.0:80 -> 80/tcp" "127.0.0.1:5432 -> 5432/tcp")
 	return 0
 }
 
@@ -95,6 +136,14 @@ fr_docker_empty() {
 	C_ID=() C_FULL=() C_NAME=() C_STATE=() C_IMAGE=() C_STATUS=() C_PORTS=()
 	C_PROJ=() C_WDIR=() C_CFG=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
 	C_CPU=() C_MEM=() C_MEMP=() C_NETIO=() C_BLK=() C_PIDS=()
+	X_ID=() X_CREATED=() X_IMGID=() X_DRIVER=() X_PLATFORM=() X_RSTART=()
+	X_SRW=() X_SROOT=() X_STATUS=() X_STARTED=() X_FINISHED=() X_EXIT=()
+	X_ERR=() X_OOM=() X_PID=() X_HEALTH=() X_USER=() X_HOST=()
+	X_WDIR=() X_ENTRY=() X_CMD=() X_MEMLIM=() X_NANO=() X_RESTART=()
+	X_RESTARTN=() X_PRIV=() X_NETMODE=() X_LOGDRV=() X_PIDMODE=() X_IPCMODE=()
+	X_SHARES=() X_ENV=() X_ENVN=() X_LABS=() X_LABN=() X_MNTS=() X_NETS=()
+	X_IP=() X_PORTS=()
+	INSP_ID="" INSP_WANT=""
 	I_ID=() I_REPO=() I_TAG=() I_SIZE=() I_AGE=() I_USED=() I_USERS=()
 	V_NAME=() V_DRV=() V_MP=() V_PROJ=() V_USED=() V_USERS=()
 	N_ID=() N_NAME=() N_DRV=() N_SCOPE=() N_INT=() N_USED=() N_USERS=()
@@ -104,7 +153,7 @@ fr_docker_empty() {
 }
 
 frames_states() {
-	printf '%s\n' containers images volumes networks compose system search noresults help settings measuring pending missing offline empty toast busy marked compact smallfull tiny
+	printf '%s\n' containers images volumes networks compose system search noresults help settings measuring pending missing offline empty toast busy marked compact smallfull tiny insp inspwait
 	((FR_QUICK)) && return 0
 	printf '%s\n' longname cjk end dangling stoppedcompose nocompose emptycompose
 }
@@ -135,6 +184,10 @@ frames_apply() { # STATE
 	FR_ROWS=""
 	BG_PID=0
 	BUSY_MSG=""
+	INSP=0
+	INSP_OFF=0
+	INSP_ID=""
+	INSP_WANT=""
 	fr_docker_fixture
 
 	case $st in
@@ -234,6 +287,17 @@ frames_apply() { # STATE
 	emptycompose)
 		SHEET=4
 		P_NAME=() P_WDIR=() P_CFG=() P_RUN=() P_TOT=() P_SVCS=()
+		;;
+	insp)
+		INSP=1
+		INSP_ID=${C_FULL[0]}
+		;;
+	inspwait)
+		INSP=1
+		INSP_ID=${C_FULL[3]}
+		JOB=inspect
+		INSP_WANT=${C_FULL[3]}
+		BUSY_MSG="reading container details…"
 		;;
 	esac
 

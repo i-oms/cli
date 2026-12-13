@@ -9,6 +9,16 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`docker`: graphical container details and a structured inspect screen.**
+  The container detail pane now draws CPU and memory as Disk-style meter
+  bars (the System sheet's reclaimable space likewise) and, from a
+  background per-selection `docker inspect` fetch, shows health, restarts,
+  started time, IPs, image id, writable size, memory/CPU limits, restart
+  policy, network mode, log driver, privileged/user and detailed mounts.
+  Environment variables appear in the pane only as a count; `I` opens a
+  scrollable inspect screen (State / Config / Environment with values /
+  Labels / Mounts / Networks / Ports / Host / Size), and `v` keeps paging
+  the raw `docker inspect` JSON. `--list` is unchanged.
 - **`check-frames.sh`: the frame-layout sweep is a committed harness.**
   `./check-frames.sh [--quick|--full] [target]` renders every tool's
   fixture states (`frames.sh` next to each entry, and at the root for the
@@ -62,9 +72,32 @@ Notable user-facing changes. Format follows
   against the interval (`██████░░░ 12m of every 15 min`). `--list`,
   `--check` and `--report` output is unchanged; the ruler appears in
   DESIGN.md §5 for every tool.
+- **Tool groups in the dispatcher.** `tool.conf` takes an optional
+  `group=` (`system`, `network`, `dev`, `data`; missing or unknown means
+  `other`): the toolbox TUI gains group tabs beside `ALL` (←/→,
+  Tab/Shift-Tab, `h`/`l` or a click; search still spans all groups), the
+  details pane shows the group, and `./cli.sh list` gains a `GROUP`
+  column. Command names and the alphabetical `ALL` order are unchanged.
+
+- **`db`: the USERS detail pane shows permissions.** Selecting a user now
+  shows a summary in the right pane without leaving the TUI: MySQL/MariaDB
+  schema and global privileges (plus a table-level grant count), Postgres
+  databases the role can connect to and its per-schema grants in the
+  current database, and Redis/Valkey ACL keys/commands/channels.
+  Summaries are aggregated per schema/database while scanning (capped by
+  construction); `v` still pages the full grants.
 
 ### Fixed
 
+- **`db`: every Postgres database lists its own schemas.** DATABASES showed
+  only the current database's schemas, so a server with several databases
+  never showed the others' schemas without entering each one first. The
+  background scan now reads one schema query per connectable database (in
+  parallel) and lists each database's schemas under its own row; moving
+  the selection to another database — or one of its schemas — switches the
+  current database there (MySQL/MariaDB databases and Redis keyspaces
+  too), with tables and objects reloading in the background, and schema
+  view/drop/dump act in the schema's own database.
 - **`fit_to` overflowed rows under a C locale.** After truncating with `…` it
   padded by `${BLANKS:0:$((w - ${#s}))}`; with byte-counted lengths (CI's Git
   Bash has no UTF-8 locale) the length went negative and bash emitted 598

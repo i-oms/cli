@@ -22,7 +22,8 @@ fr_db_reset() {
 	T_SCH=() T_NAME=() T_ROWS=() T_DATA=() T_IDX=() T_EXTRA=() T_KIND=() T_DEAD=() T_EXACT=()
 	X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=()
 	U_NAME=() U_SUPER=() U_LOGIN=() U_CDB=() U_CROLE=() U_REPL=() U_MEMBER=() U_VALID=()
-	N_NAME=() N_OWNER=() N_TBL=() N_SIZE=()
+	U_GRANT=()
+	N_DB=() N_NAME=() N_OWNER=() N_TBL=() N_SIZE=()
 	O_KIND=() O_SCH=() O_NAME=() O_TBL=() O_SIZE=() O_INFO=() O_INFO2=() O_FLAG=() O_ID=()
 	CURN="" CURDB="" CURSCH=""
 	OKIND=""
@@ -67,12 +68,12 @@ fr_x_add() { # id user db cli state secs wait app query
 fr_u_add() { # name super login cdb crole repl member valid
 	local i=${#U_NAME[@]}
 	U_NAME[i]=$1 U_SUPER[i]=$2 U_LOGIN[i]=$3 U_CDB[i]=$4 U_CROLE[i]=$5 U_REPL[i]=$6
-	U_MEMBER[i]=$7 U_VALID[i]=$8
+	U_MEMBER[i]=$7 U_VALID[i]=$8 U_GRANT[i]=""
 }
 
-fr_n_add() { # name owner tbl size
+fr_n_add() { # db name owner tbl size
 	local i=${#N_NAME[@]}
-	N_NAME[i]=$1 N_OWNER[i]=$2 N_TBL[i]=$3 N_SIZE[i]=$4
+	N_DB[i]=$1 N_NAME[i]=$2 N_OWNER[i]=$3 N_TBL[i]=$4 N_SIZE[i]=$5
 }
 
 fr_o_add() { # kind sch name tbl size info info2 flag id
@@ -110,9 +111,11 @@ fr_db_linux() {
 	fr_d_add template1 7340032 postgres UTF8 0 t
 	fr_d_add archive_2024 23068672000 app UTF8 31 n
 
-	fr_n_add public app 30 42949672960
-	fr_n_add app app 9 6442450944
-	fr_n_add audit dev 3 2040109465
+	fr_n_add shopdb public app 30 42949672960
+	fr_n_add shopdb app app 9 6442450944
+	fr_n_add shopdb audit dev 3 2040109465
+	fr_n_add analytics public dev 12 8589934592
+	fr_n_add analytics marts dev 6 4294967296
 
 	fr_t_add public orders 1523400 2254857830 966367641 "12-13 08:00" r 120 0
 	fr_t_add app order_items 890120 1288490188 429496729 "12-13 07:45" r 300 0
@@ -145,6 +148,8 @@ fr_db_linux() {
 	fr_u_add postgres 1 1 1 1 1 "" ""
 	fr_u_add reporter 0 1 0 0 0 "pg_read_all_data analytics_ro" ""
 	fr_u_add legacy_sync 0 0 0 0 0 "" ""
+	U_GRANT[0]="connects: analytics shopdb · in shopdb: app INSERT,SELECT (9 tbl) · public SELECT (42 tbl) · sales USAGE"
+	U_GRANT[2]="connects: analytics shopdb · in analytics: public SELECT (18 tbl)"
 
 	CURN=prod-pg
 	CURDB=shopdb
@@ -170,6 +175,7 @@ fr_db_redis() {
 	fr_x_add 12 default db0 "127.0.0.1:51234" "" 0 "" "" ""
 
 	fr_u_add default 0 1 0 0 0 "" "on ~* +@all"
+	U_GRANT[0]="keys: ~* · commands: +@all · channels: &*"
 
 	CURN=redis-cache
 	CURDB=db0
