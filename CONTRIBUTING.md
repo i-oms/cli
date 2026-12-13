@@ -74,22 +74,53 @@ Reserved command names (a tool folder with one of these can never run):
 ## Check your change
 
 ```sh
-bash -n cli.sh
-bash -n lib/tui.sh
-bash -n tools/agents/run.sh
-bash -n tools/docker/run.sh
-./check-theme.sh             # theme is still shared, not copied
-./cli.sh list
-./cli.sh agents --list
-./cli.sh docker --list       # read-only; needs a running Docker engine
-./cli.sh does-not-exist      # exits 2
+./check.sh                   # every fast check: syntax, portability, theme, tools
+./check.sh --quick           # skips the slow --list runs (disk, logs, health)
 ```
 
-There is no test framework. Layout changes must be checked by rendering frames
-and replaying the escape stream — the procedure is in [AGENTS.md](AGENTS.md)
-§6. Say plainly what you could not verify: this project is developed without a
-real TTY, so mouse, truecolor and alternate-screen restore need a live
-terminal run by a human.
+It runs on every branch push and pull request on Linux, macOS and Windows Git
+Bash (`.github/workflows/ci.yml`), and on macOS again with the stock
+`/bin/bash` 3.2, the oldest shell the project supports.
+
+There is no test framework. Layout changes are checked by rendering frames
+and replaying the escape stream:
+
+```sh
+./check-frames.sh                 # every target with frames.sh, full sweep
+./check-frames.sh --quick         # the grid CI runs
+./check-frames.sh toolbox agents  # one or more targets
+./check-frames.sh --selftest      # the replay checker itself
+```
+
+A target is `toolbox` (the dispatcher) or a tool folder name. The harness
+sources the target's entry script, then its `frames.sh` (`frames.sh` at the
+repo root for the dispatcher) and calls:
+
+- `frames_seed` — fill the tool's arrays with fixture values, once. Nothing
+  may run a command or write outside the harness scratch folder.
+- `frames_states` — print one state name per line.
+- `frames_apply STATE` — set the tool's globals for that state. Call
+  `build_list` yourself when the tool needs it; the harness calls `render`
+  next and restores `COLS`/`ROWS` from `FR_COLS`/`FR_ROWS` when set.
+- `frames_deep` (optional) — the states for the full 40–200 × 8–50 geometry
+  sweep; the first state is the default.
+
+Every state renders at the boundary grid (widths 40 64 80 120 200, heights
+8 16 24 50) in truecolor, 256 and 16 colors. The deep states also render at
+every width and height from 40–200 × 8–50, in truecolor (color depth changes
+bytes, not geometry). A state that fixes its own size with `FR_COLS` /
+`FR_ROWS` — the "too small" notices — renders once per depth. A frame passes
+when every row stays inside the width, every cursor address inside the
+height, and every escape is one `draw_frame` emits. The checker counts UTF-8
+lead bytes, so it matches the library's `${#}` width contract; double-width
+glyphs are not measured.
+
+Give every UI tool a `frames.sh` next to its entry: fixtures with a long
+name, a wide-character name and an empty list, plus the states that can
+change the layout (list, search, help, settings, toast, busy, compact, too
+small). Say plainly what you could not verify: this project is developed
+without a real TTY, so mouse, truecolor and alternate-screen restore need a
+live terminal run by a human.
 
 Keep the file modes: scripts stay executable, text stays LF (`.gitattributes`).
 
@@ -107,10 +138,10 @@ git push origin v1.2.0
 ```
 
 The tag push runs `.github/workflows/release.yml`: the `validate` job rejects
-any other tag name, and the `release` job runs the fast checks and creates a
-GitHub release with generated notes. `bootstrap.sh` and `toolbox update` select
-the newest `vX.Y.Z` tag, so a tag that fails validation is never installed
-automatically.
+any other tag name, and the `release` job runs `bash check.sh --quick` and
+creates a GitHub release with generated notes. `bootstrap.sh` and `toolbox
+update` select the newest `vX.Y.Z` tag, so a tag that fails validation is never
+installed automatically.
 
 ## Reporting a bug
 

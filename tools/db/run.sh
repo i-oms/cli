@@ -2701,11 +2701,11 @@ do_lock() { # t : lock / unlock a user
 	redis)
 		db_qr "$n"
 		if ((on)); then sql="ACL SETUSER $QR off" verb=locked; else sql="ACL SETUSER $QR on" verb=unlocked; fi
-		quick "changing $n…" "$n $verb" db_pipe_redis "$CI" "$sql"
+		quick "changing ${n}…" "$n $verb" db_pipe_redis "$CI" "$sql"
 		return
 		;;
 	esac
-	quick "changing $n…" "$n $verb" db_sql_check "$CI" "${C_DB[$CI]}" "$sql"
+	quick "changing ${n}…" "$n $verb" db_sql_check "$CI" "${C_DB[$CI]}" "$sql"
 }
 
 db_sql_check() { # idx db sql : batch run for quick actions; rc 1 on an ERROR line
@@ -2792,15 +2792,15 @@ do_kill() { # K : cancel the query; K again within 10 s ends the session
 		;;
 	redis)
 		[[ $id =~ ^[0-9]+$ ]] || return
-		quick "disconnecting client $id…" "client $id disconnected" db_pipe_redis "$CI" "CLIENT KILL ID $id"
+		quick "disconnecting client ${id}…" "client $id disconnected" db_pipe_redis "$CI" "CLIENT KILL ID $id"
 		return
 		;;
 	*) return ;;
 	esac
 	if ((hard)); then
-		quick "ending session $id…" "session $id ended" db_kill_job "$CI" "$sql"
+		quick "ending session ${id}…" "session $id ended" db_kill_job "$CI" "$sql"
 	else
-		quick "cancelling the query of $id…" "query of $id cancelled — K again within 10 s ends the session" db_kill_job "$CI" "$sql"
+		quick "cancelling the query of ${id}…" "query of $id cancelled — K again within 10 s ends the session" db_kill_job "$CI" "$sql"
 	fi
 }
 

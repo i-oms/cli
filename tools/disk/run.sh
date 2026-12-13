@@ -1383,13 +1383,13 @@ run_job() { # job : start it now (nothing else may be running)
 	explore)
 		x_reset "$X_TARGET"
 		home_short "$X_DIR"
-		BUSY_MSG="reading $HSP…"
+		BUSY_MSG="reading ${HSP}…"
 		prog_begin # explore_job sets the total once the folder is listed
 		;;
 	files)
 		fm_reset "$FM_TARGET"
 		home_short "$FM_DIR"
-		BUSY_MSG="listing $HSP…"
+		BUSY_MSG="listing ${HSP}…"
 		;;
 	large)
 		LG_ROOT=$X_TARGET
@@ -1397,7 +1397,7 @@ run_job() { # job : start it now (nothing else may be running)
 		LG_FOUND=0
 		G_PATH=() G_BYTES=() G_MT=() G_GONE=()
 		hum "$LARGE_KB"
-		BUSY_MSG="looking for files over $HU…"
+		BUSY_MSG="looking for files over ${HU}…"
 		;;
 	dupes)
 		DP_ROOT=$X_TARGET
@@ -2178,7 +2178,7 @@ det_empty() {
 	1)
 		home_short "$X_TARGET"
 		case $X_STATE in
-		none | listing) DL+=("${DI}reading $HSP…${R}") ;;
+		none | listing) DL+=("${DI}reading ${HSP}…${R}") ;;
 		error) dl_wrap "$RE" "$X_ERR: $HSP" ;;
 		*) DL+=("${DI}empty folder${R}") ;;
 		esac
@@ -2195,7 +2195,7 @@ det_empty() {
 		home_short "${LG_ROOT:-$X_TARGET}"
 		t=$HSP
 		case $LG_STATE in
-		running) dl_wrap "$TX" "Searching $t for files over $HU… found $LG_FOUND so far." ;;
+		running) dl_wrap "$TX" "Searching $t for files over ${HU}… found $LG_FOUND so far." ;;
 		*) dl_wrap "$TX" "No files over $HU under $t." ;;
 		esac
 		DL+=("")
@@ -2206,7 +2206,7 @@ det_empty() {
 		home_short "${DP_ROOT:-$X_TARGET}"
 		t=$HSP
 		case $DP_STATE in
-		running) dl_wrap "$TX" "Looking for duplicates over $HU under $t: $DP_STAGE…" ;;
+		running) dl_wrap "$TX" "Looking for duplicates over $HU under $t: ${DP_STAGE}…" ;;
 		*) dl_wrap "$TX" "No duplicate files over $HU under $t." ;;
 		esac
 		DL+=("")
@@ -2215,7 +2215,7 @@ det_empty() {
 	5)
 		home_short "${FM_TARGET:-$X_TARGET}"
 		case $FM_STATE in
-		none | listing) DL+=("${DI}listing $HSP…${R}") ;;
+		none | listing) DL+=("${DI}listing ${HSP}…${R}") ;;
 		error) dl_wrap "$RE" "$FM_ERR: $HSP" ;;
 		*)
 			if ((${#FM_NAME[@]})); then

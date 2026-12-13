@@ -1470,8 +1470,11 @@ cycle_sheet() { # +1 / -1
 
 # --- Detail pane helpers (det_field / det_head are above) ---------------------
 dl_wrap() { # color text : word-wrap text into DL at DET_W
-	local line="" word dwt dws=$'\t\n\r'
+	local line="" word dwt dws=$'\t\n\r' noglob=0
 	ctl_clean dwt "${2//[$dws]/ }"
+	# The split below must not glob: a '*' or '[...]' in outside text (a
+	# query, a path) would expand against the caller's directory.
+	case $- in *f*) ;; *) set -f; noglob=1 ;; esac
 	for word in $dwt; do
 		if ((${#line} == 0)); then
 			line=$word
@@ -1482,6 +1485,7 @@ dl_wrap() { # color text : word-wrap text into DL at DET_W
 			line=$word
 		fi
 	done
+	((noglob)) && set +f
 	[[ -n $line ]] && DL+=("$1${line}${R}")
 }
 

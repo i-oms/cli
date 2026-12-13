@@ -9,6 +9,26 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`check-frames.sh`: the frame-layout sweep is a committed harness.**
+  `./check-frames.sh [--quick|--full] [target]` renders every tool's
+  fixture states (`frames.sh` next to each entry, and at the root for the
+  dispatcher) through the real `render` at the boundary grid
+  (40/64/80/120/200 × 8/16/24/50, all three color depths) and fails when
+  any frame draws outside its viewport or emits an unknown escape;
+  `--full` adds the 40–200 × 8–50 geometry sweep. `check.sh` runs
+  `--quick all` (skip with `--no-frames`), so CI checks the layout of
+  every screen on all three hosts, including stock macOS bash 3.2.
+- **`check.sh`: every fast check in one command, and CI on Linux, macOS and
+  Windows.** `./check.sh` runs `bash -n` over every script, the two
+  portability greps (bash 4+ syntax and CRLF), `check-theme.sh`, the
+  dispatcher's `list` / `help` / `version` and the unknown-tool exit code,
+  every tool's `--help` (at least 5 lines) and `--list` with the exit codes
+  each tool documents, and the committed `100755` mode of every script;
+  `--quick` skips the slow `--list` runs (disk, logs, health). Every child
+  runs with `$BASH`, so `/bin/bash check.sh` proves the stock macOS 3.2 path.
+  The new `.github/workflows/ci.yml` runs it on Ubuntu, macOS and Windows Git
+  Bash on every branch push and pull request (macOS also with `/bin/bash`),
+  and the release workflow's sanity step is now `bash check.sh --quick`.
 - **Determinate progress bar for every background job that can count
   its steps.** A generic `prog_*` protocol in `lib/tui.sh`
   (`prog_begin [TOTAL]` before `bg_start`, `prog_step` per finished
@@ -43,6 +63,17 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **`dl_wrap` no longer glob-expands the text it wraps.** Word splitting
+  ran unquoted, so a `*` or `[...]` in outside text (a SQL query in the db
+  tool's session pane) expanded against the caller's directory; the
+  library now disables globbing while it splits.
+- **Variables directly followed by a multibyte character lost their value
+  on stock macOS bash 3.2.** `$VAR…` (and `$VAR–`) swallowed the ellipsis
+  or dash into the name under a UTF-8 locale, in cron, db, disk, docker,
+  health, hosts and proc; every such expansion is now braced.
+- **cron: `@reboot` in `cl_sched_info` expanded an empty array.** Zero
+  next runs are now joined explicitly, which also keeps `set -u` shells
+  alive.
 - **`health`: a scan no longer looks stuck.** Findings stream in as each
   probe finishes instead of arriving all at once after the slowest one —
   on a busy Windows host the fast checks (time sync, firewall, scheduled

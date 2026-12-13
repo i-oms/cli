@@ -1254,9 +1254,9 @@ toggle() { # t : start/stop a container, up/stop a compose project
 	0)
 		local id=${C_ID[$GI]} nm=${C_NAME[$GI]}
 		case ${C_STATE[$GI]} in
-		running | restarting) quick "stopping $nm…" "$nm stopped" dk stop "$id" ;;
-		paused) quick "stopping $nm…" "$nm stopped" stop_paused "$id" ;;
-		*) quick "starting $nm…" "$nm started" dk start "$id" ;;
+		running | restarting) quick "stopping ${nm}…" "$nm stopped" dk stop "$id" ;;
+		paused) quick "stopping ${nm}…" "$nm stopped" stop_paused "$id" ;;
+		*) quick "starting ${nm}…" "$nm started" dk start "$id" ;;
 		esac
 		;;
 	4) if ((P_RUN[GI] > 0)); then compose_quick stop; else compose_quick up; fi ;;
@@ -1499,9 +1499,9 @@ compose_quick() { # up | stop | restart
 	}
 	local nm=${P_NAME[$GI]}
 	case $1 in
-	up) quick "starting $nm…" "$nm is up" compose_in "$GI" up -d ;;
-	stop) quick "stopping $nm…" "$nm stopped" compose_in "$GI" stop ;;
-	restart) quick "restarting $nm…" "$nm restarted" compose_in "$GI" restart ;;
+	up) quick "starting ${nm}…" "$nm is up" compose_in "$GI" up -d ;;
+	stop) quick "stopping ${nm}…" "$nm stopped" compose_in "$GI" stop ;;
+	restart) quick "restarting ${nm}…" "$nm restarted" compose_in "$GI" restart ;;
 	esac
 }
 

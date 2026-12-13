@@ -1,0 +1,35 @@
+name: CI
+
+# Every branch push and pull request runs the fast checks on the three
+# supported hosts. macOS also runs them with stock /bin/bash (3.2), the floor.
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Run check.sh
+        shell: bash
+        run: bash check.sh
+
+      - name: Run check.sh with the stock macOS bash
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          /bin/bash --version
+          /bin/bash check.sh

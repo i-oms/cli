@@ -1,0 +1,252 @@
+# frames.sh — the firewall tool's frame states for check-frames.sh.
+#
+# Sourced by ../../check-frames.sh after run.sh. Fixtures only: three hosts
+# fed through scan_apply exactly as scan_job output would be (ufw with
+# rules, listeners and presets; a netsh and a macOS mini-set for their
+# detail branches), then rebuild() derives the status rows, the exposure
+# verdicts (the real fw_eval) and preset states. Nothing here runs ufw,
+# netsh, socketfilterfw or writes a file.
+# See CONTRIBUTING.md "Frame check".
+
+frames_seed() {
+	[[ -n ${_FR_SEEDED:-} ]] && return 0
+	_FR_SEEDED=1
+	TUI_TITLE="FIREWALL MANAGER"
+	TUI_DWG="FWL-011"
+	SUDO=""
+	return 0
+}
+
+fr_fw_reset() {
+	for v in $VARS; do unset "$v"; done
+	VARS=""
+	T_KEY=() T_LBL=() T_VAL=() T_CODE=() T_HINT=()
+	U_ID=() U_ACT=() U_DIR=() U_PROTO=() U_PORTS=() U_SRC=() U_IF=() U_CMT=()
+	U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=()
+	H_KEY=() H_HOOK=() H_POL=()
+	X_PROTO=() X_PORT=() X_ADDRS=() X_NAME=() X_PID=() X_SC=() X_LC=() X_SVCS=()
+	E_PORT=() E_PROTO=() E_NAME=() E_VERD=() E_CODE=() E_RULE=() E_LI=() E_WHY=()
+	S_KEY=() S_LBL=() S_VAL=() S_CODE=() S_HINT=() S_WORD=()
+	PR_NAME=() PR_DESC=() PR_RULES=() PR_OWN=() PR_HAVE=() PR_TOT=()
+	K_FILE=()
+	BK=pending AVAIL="" ROOTOK=0 BINS=""
+	ADMIN=0
+	FW_ON="" POL_IN="" POL_OUT="" LOGV="" BK_NOTE="" NEED_ROOT=0
+	ZONE="" NFT_T="" NFT_TO="" PROFILE=""
+	SSHD_PORTS=22
+	SSH_REMOTE=0 SSH_FROM="" SSH_PORT=""
+	SHOW_ALL=0
+	ROLLBACK=60
+	PRESETS_FILE=/nonexistent-fw-presets.conf
+	BACKUP_DIR=/home/dev/.fw-backups
+	STATE_DIR=/home/dev/.fw-state
+	LOADED=1
+	JOB=""
+	BUSY_MSG=""
+	SCAN_DONE_MSG=""
+	return 0
+}
+
+# A ufw host: ssh allowed and rate-limited (the limit is shadowed), web
+# open, postgres denied, grafana from the LAN only, wireguard open with
+# nothing listening, a disabled 8080 rule and the catch-all policy row.
+# Listeners: postgres (blocked), nginx (open), grafana, redis and ollama
+# (loopback), sshd (open).
+fr_fw_ufw() {
+	fr_fw_reset
+	scan_apply <<'EOF'
+B|ufw|ufw nft iptables|1|/usr/sbin/ufw
+S|on|deny|allow|low
+T|version|ufw version|0.36.2|d|
+T|rules|User rules|10|g|Enter views them (2)
+P|22
+U|allow 22/tcp|allow|in|tcp|22|any||OpenSSH|1|0||0|1||allow 22/tcp comment OpenSSH||
+U|limit 22/tcp|limit|in|tcp|22|any|||1|0||0|1||limit 22/tcp||
+U|allow 80,443/tcp|allow|in|tcp|80,443|any||web|1|0||0|1||allow 80,443/tcp comment web||
+U|deny 5432/tcp|deny|in|tcp|5432|any||postgres blocked|1|0||0|1||deny 5432/tcp comment postgres blocked||
+U|allow from 192.168.0.0/16 to any port 3000 proto tcp|allow|in|tcp|3000|192.168.0.0/16||grafana lan|1|0||0|1||allow from 192.168.0.0/16 to any port 3000 proto tcp comment grafana lan||
+U|allow 51820/udp|allow|in|udp|51820|any||wireguard|1|0||0|1||allow 51820/udp comment wireguard||
+U|allow 8080/tcp|allow|in|tcp|8080|any||old api|0|0||0|1||allow 8080/tcp comment old api||
+U|allow out 443/tcp|allow|out|tcp|443|any|||1|0||0|1||allow out 443/tcp||
+U|(default deny incoming)|deny|in|any||any|||1|0||1|1||(default deny incoming)||
+U|allow 53/udp|allow|in|udp|53|any||dns udp|1|0||0|1||allow 53/udp comment dns udp||
+L|tcp|4|0.0.0.0|5432|2345|postgres|postgresql
+L|tcp|4|0.0.0.0|80|1234|nginx|www-data
+L|tcp|4|0.0.0.0|443|1234|nginx|www-data
+L|tcp|4|192.168.1.20|3000|3456|grafana|grafana
+L|tcp|4|127.0.0.1|6379|4567|redis-server|redis
+L|tcp|4|0.0.0.0|22|900|sshd|root
+L|tcp|4|127.0.0.1|11434|7890|ollama|dev
+EOF
+	load_presets
+	rebuild
+	return 0
+}
+
+# Windows (netsh): one program rule for nginx.exe, the profile is Domain.
+fr_fw_win() {
+	fr_fw_reset
+	scan_apply <<'EOF'
+B|netsh|netsh|1|C:\Windows\System32\netsh.exe
+S|on|deny|allow|low|Domain
+U|Nginx HTTP|Allow|in|TCP|80|any|||1|0||0|1|Domain,Private|Nginx HTTP|C:\Program Files\nginx\nginx.exe|
+U|Block SMB|Block|in|TCP|445|any|||1|0||0|1|Domain|Block SMB|Any|
+L|tcp|4|0.0.0.0|80|1234|nginx.exe|www-data
+EOF
+	load_presets
+	rebuild
+	return 0
+}
+
+# macOS application firewall: only the status sheet has rows.
+fr_fw_mac() {
+	fr_fw_reset
+	scan_apply <<'EOF'
+B|macos|macos|0|/usr/libexec/socketfilterfw
+S|on|allow||low
+T|globalstate|Application firewall|enabled|g|t turns it on or off
+T|stealth|Stealth mode|disabled|d|drops probes that the firewall does not answer
+T|blockall|Block all incoming|disabled|y|blocks everything not explicitly allowed
+EOF
+	load_presets
+	rebuild
+	return 0
+}
+
+frames_states() {
+	printf '%s\n' status rules exposure presets search noresults help settings \
+		pending empty toast busy compact smallfull tiny
+	((FR_QUICK)) && return 0
+	printf '%s\n' rulelimit ruledb rulecatch ruledis expopub expoidle \
+		presetweb presetpart presetno sshrisk winfw macfw end
+}
+
+frames_deep() {
+	# The full 40-200 x 8-50 geometry sweep covers these states; every other
+	# state gets the boundary grid. status carries both layouts (auto
+	# switches at 64x16), the help overlay has to fit at every size.
+	printf '%s\n' status help
+}
+
+fr_fw_pick() { # f_idx value : select the row holding it
+	local k
+	for ((k = 0; k < COUNT; k++)); do
+		[[ ${F_IDX[$k]} == "$1" ]] && {
+			SEL=$k
+			return 0
+		}
+	done
+	return 1
+}
+
+frames_apply() { # STATE
+	local st=$1
+	SHEET=0
+	SEL=0
+	OFF=0
+	QUERY=""
+	SEARCHING=0
+	HELP=0
+	SETTINGS=0
+	SET_ROW=0
+	TOAST=""
+	TOASTC=""
+	TOAST_ACK=""
+	DENSITY=auto
+	FRAME_CLEAR=0
+	FR_COLS=""
+	FR_ROWS=""
+	BG_PID=0
+	BUSY_MSG=""
+	BUSY_PCT=-1
+	MARKS=" "
+	NMARK=0
+	fr_fw_ufw
+
+	case $st in
+	status | sshrisk) SHEET=0 ;;
+	rules | rulelimit | ruledb | rulecatch | ruledis) SHEET=1 ;;
+	exposure | expopub | expoidle) SHEET=2 ;;
+	presets | presetweb | presetpart | presetno) SHEET=3 ;;
+	search)
+		SHEET=1
+		SEARCHING=1
+		QUERY="ssh"
+		;;
+	noresults)
+		SHEET=1
+		SEARCHING=1
+		QUERY="zzzz-no-rule"
+		;;
+	help) HELP=1 ;;
+	settings)
+		SETTINGS=1
+		SET_ROW=1
+		;;
+	pending)
+		fr_fw_reset
+		BK=pending
+		LOADED=0
+		;;
+	empty)
+		SHEET=1
+		U_ID=() U_ACT=() U_DIR=() U_PROTO=() U_PORTS=() U_SRC=() U_IF=() U_CMT=()
+		U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=()
+		build_presets
+		;;
+	toast)
+		TOAST="✔ added: allow 8080/tcp"
+		TOASTC=$GR
+		;;
+	busy)
+		BG_PID=$$
+		JOB=scan
+		BUSY_MSG="reading the firewall…"
+		;;
+	compact) DENSITY=compact ;;
+	smallfull)
+		DENSITY=comfortable
+		FR_COLS=50
+		FR_ROWS=10
+		;;
+	tiny)
+		FR_COLS=32
+		FR_ROWS=6
+		;;
+	sshrisk)
+		SSH_REMOTE=1
+		SSH_FROM=203.0.113.9
+		SSH_PORT=2222
+		build_status
+		;;
+	winfw)
+		SHEET=1
+		fr_fw_win
+		;;
+	macfw)
+		SHEET=0
+		fr_fw_mac
+		;;
+	end) SHEET=3 ;;
+	esac
+
+	build_list
+
+	case $st in
+	rulelimit) fr_fw_pick 1 ;;
+	ruledb) fr_fw_pick 3 ;;
+	rulecatch) fr_fw_pick 8 ;;
+	ruledis) fr_fw_pick 6 ;;
+	expopub) fr_fw_pick 1 ;;
+	expoidle) fr_fw_pick 7 ;;
+	presetweb) fr_fw_pick 0 ;;
+	presetpart) fr_fw_pick 3 ;;
+	presetno) fr_fw_pick 2 ;;
+	sshrisk) fr_fw_pick 6 ;;
+	winfw) fr_fw_pick 0 ;;
+	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
+	esac
+	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))
+	((SEL < 0)) && SEL=0
+	return 0
+}

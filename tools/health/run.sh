@@ -4426,7 +4426,7 @@ do_toggle() { # t : a check on/off, a custom check on/off, the schedule
 	if ((C_ON[SKI])); then
 		save_conf_toast "$id is on" || return 0
 		build_list
-		[[ -z $JOB ]] && start_scan "" "$id" "" "running $id…"
+		[[ -z $JOB ]] && start_scan "" "$id" "" "running ${id}…"
 	else
 		save_conf_toast "$id is off" || return 0
 		drop_metrics "$id"

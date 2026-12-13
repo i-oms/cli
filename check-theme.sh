@@ -55,6 +55,9 @@ check_entry() { # path
 entries=0
 for s in "$ROOT/cli.sh" "$ROOT"/tools/*/*.sh; do
 	[[ -f $s ]] || continue
+	# frames.sh is the frame harness's fixture: check-frames.sh sources it
+	# after the entry script. It is not an entry and draws no theme itself.
+	[[ ${s##*/} == frames.sh ]] && continue
 	entries=$((entries + 1))
 	check_entry "$s"
 done

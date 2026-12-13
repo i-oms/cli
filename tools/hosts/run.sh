@@ -1979,7 +1979,7 @@ remove_group() { # group index : markers only, or the whole block
 	if [[ ${G_KIND[$g]} == run ]]; then
 		term_open "Remove ${G_NAME[$g]}"
 		printf '  lines %s–%s · %s names (comments between them go too)\n\n' "$s" "$e" "${G_N[$g]}"
-		confirm_yes "  Delete lines $s–$e? [y/N] " || {
+		confirm_yes "  Delete lines ${s}–$e? [y/N] " || {
 			term_close "nothing removed"
 			return
 		}
@@ -1987,7 +1987,7 @@ remove_group() { # group index : markers only, or the whole block
 		HL=("${HL[@]:0:s-1}" "${HL[@]:e}")
 		mk_tmp
 		hf_emit "$TMPF"
-		if commit_open "$TMPF"; then term_close "✔ lines $s–$e removed" "$GR"; else term_close "✖ not written" "$RE"; fi
+		if commit_open "$TMPF"; then term_close "✔ lines ${s}–$e removed" "$GR"; else term_close "✖ not written" "$RE"; fi
 		return
 	fi
 	term_open "Remove group ${G_NAME[$g]}"
