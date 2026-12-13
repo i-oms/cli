@@ -35,24 +35,21 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | # | Task | Status |
 | --- | --- | --- |
 | R1 | `check.sh` + CI on Linux, macOS, Windows | blocked — step 8 waits for the owner's first push, then the three CI logs |
-| F1 | `fit_to` C-locale frame overflow (CI row reaches col 615) | active |
+| C1 | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active |
 
-### F1 — `fit_to` overflow under a C locale (2026-12-13, from the CI log)
+### C1 — CI triggers (2026-12-13)
 
-Goal: `check-frames.sh --quick all` passes under `LC_ALL=C` as it does under
-UTF-8, so the Windows CI job goes green.
+Goal: CI runs on pull requests targeting `main` and on direct pushes to
+`main` only; a push to `main` produced by merging a PR whose CI passed is
+skipped (no second run of the same code).
 
-Root cause (verified): `fit_to` in `lib/tui.sh` pads with
-`${BLANKS:0:$((w - ${#s}))}` after truncating with `…`. Under a C locale bash
-counts bytes: `…` is 3, so `${#s}` = w+2, the length is negative, and
-`${BLANKS:0:-2}` yields 598 spaces. Reproduced with `LC_ALL=C` (toolbox and
-docker fail identically, col 615/626); passes under UTF-8.
-
-1. [ ] `fit_to`: pad is 0 when truncated, computed from the branch — never
-   negative. Bash 3.2-safe, fork-free, byte-identical output under UTF-8.
-2. [ ] Verify: `--quick` frames under `LC_ALL=C` and UTF-8 (toolbox, docker,
-   agents + full `--quick all` under C), `bash -n`, portability greps.
-3. [ ] CHANGELOG `[Unreleased]` Fixed entry; remove F1 once green in CI.
+1. [ ] `.github/workflows/ci.yml`: triggers restricted to `main`; a `gate`
+   job sets `run=false` for merge-commit (`Merge pull request #N`) and
+   squash (`... (#N)`) subjects on push events; the check matrix needs it.
+   Limitation: rebase merges carry no marker and still re-run.
+2. [ ] Docs: CONTRIBUTING.md CI paragraph, CHANGELOG `[Unreleased]`.
+3. [ ] Verify: YAML parses; gate logic tested on sample commit messages;
+   first real proof is the next PR + merge on GitHub.
 
 ## Roadmap (written 2026-12-11, nothing started)
 

@@ -1,19 +1,45 @@
 name: CI
 
-# Every branch push and pull request runs the fast checks on the three
-# supported hosts. macOS also runs them with stock /bin/bash (3.2), the floor.
+# CI runs on pull requests targeting main and on direct pushes to main;
+# a push to main produced by merging a PR is skipped (the PR run already
+# checked it). macOS also runs with stock /bin/bash (3.2), the floor.
 on:
   push:
     branches:
-      - '**'
+      - main
   pull_request:
+    branches:
+      - main
 
 permissions:
   contents: read
 
 jobs:
+  gate:
+    name: Decide whether to run
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - name: Skip the re-run of a merged pull request
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          run=true
+          if [[ "$EVENT" == "push" ]]; then
+            subject=${MESSAGE%%$'\n'*}
+            if [[ $subject =~ ^Merge\ pull\ request\ \#[0-9]+ || $subject =~ \(\#[0-9]+\)$ ]]; then
+              run=false
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   check:
     name: Check (${{ matrix.os }})
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

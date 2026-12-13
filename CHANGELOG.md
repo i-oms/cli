@@ -27,8 +27,10 @@ Notable user-facing changes. Format follows
   `--quick` skips the slow `--list` runs (disk, logs, health). Every child
   runs with `$BASH`, so `/bin/bash check.sh` proves the stock macOS 3.2 path.
   The new `.github/workflows/ci.yml` runs it on Ubuntu, macOS and Windows Git
-  Bash on every branch push and pull request (macOS also with `/bin/bash`),
-  and the release workflow's sanity step is now `bash check.sh --quick`.
+  Bash on pull requests targeting `main` and on direct pushes to `main`
+  (macOS also with `/bin/bash`); a PR merge landing on `main` is skipped —
+  its PR run already checked the code. The release workflow's sanity step
+  is now `bash check.sh --quick`.
 - **Determinate progress bar for every background job that can count
   its steps.** A generic `prog_*` protocol in `lib/tui.sh`
   (`prog_begin [TOTAL]` before `bg_start`, `prog_step` per finished

@@ -78,9 +78,11 @@ Reserved command names (a tool folder with one of these can never run):
 ./check.sh --quick           # skips the slow --list runs (disk, logs, health)
 ```
 
-It runs on every branch push and pull request on Linux, macOS and Windows Git
-Bash (`.github/workflows/ci.yml`), and on macOS again with the stock
-`/bin/bash` 3.2, the oldest shell the project supports.
+It runs on pull requests targeting `main` and on direct pushes to `main` on
+Linux, macOS and Windows Git Bash (`.github/workflows/ci.yml`) — a PR merge
+landing on `main` is skipped, its PR run already checked the code — and on
+macOS again with the stock `/bin/bash` 3.2, the oldest shell the project
+supports.
 
 There is no test framework. Layout changes are checked by rendering frames
 and replaying the escape stream:
