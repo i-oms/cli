@@ -40,7 +40,11 @@ The rules that surprise people:
    name=My Tool
    desc=One line shown in the tool table
    entry=run.sh
+   group=dev
    ```
+
+   `group` picks the dispatcher's tab: one of `system`, `network`, `dev`,
+   `data` (missing or anything else means `other`).
 
 3. Add the entry script and make it executable:
 

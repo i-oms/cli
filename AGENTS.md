@@ -486,8 +486,11 @@ cli/
 | `./cli.sh version` / `-v` / `--version` | re-stamps and prints the project version, plus git describe when that adds detail | 0 |
 | unknown tool | error + tool table on stderr | 2 |
 
-The TUI follows `DESIGN.md`: header, a single `TOOLS n` section tab, tool list
-with details pane, search, help and settings overlays, mouse select/run, a `u`
+The TUI follows `DESIGN.md`: header, group tabs (`ALL n` plus one per
+non-empty `group=` from `tool.conf`), tool list with details pane (command,
+folder, entry, group, state), search that spans all groups, help and
+settings overlays, mouse select/run and tab clicks, `←`/`→`, `Tab`/
+`Shift-Tab` and `h`/`l` to cycle groups, a `u`
 action that removes the launcher command (confirmed outside the TUI, toast on
 return), compact mode below 64×16 and a clipped notice below 40×8. Its preferences live in
 `settings.conf` at the repo root (next to the dispatcher's entry). Launching a
@@ -520,9 +523,14 @@ the file):
 name=Agents                                  # display name
 desc=Install, open and manage ... agents     # one line for the table
 entry=run.sh                                 # file inside this folder
+group=dev                                    # optional: system|network|dev|data
 ```
 
-Missing `entry` defaults to `run.sh`. Comments and blank lines are ignored.
+Missing `entry` defaults to `run.sh`. `group` is optional: `system`,
+`network`, `dev` or `data`; missing or any other value means `other`. It
+drives only the TUI group tabs and the `GROUP` column of `./cli.sh list` —
+the command name (the folder) and the alphabetical `ALL` order never
+change. Comments and blank lines are ignored.
 Values may contain `=` (everything after the first `=` is the value).
 
 **Entry resolution (command path):** if the entry file is executable, `exec`

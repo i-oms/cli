@@ -69,7 +69,6 @@ said plainly; the task is removed from this file.
 | --- | --- | --- | --- |
 | R3 | Shared action log | S | — |
 | R4 | `host_tool` in the library + jumps between tools | S | — |
-| R5 | Dispatcher: groups, favourites, recents | M | R2 |
 | R6 | Shell completions | S | — |
 | R7 | `--json` for the plain tables | L | R1 |
 | R8 | Remote mode (`toolbox @host <tool>`) | L | R4 |
@@ -184,38 +183,6 @@ Goal: `tools/health/run.sh:3750` (`open_tool`) and `cli.sh:1128`
    task — it needs an argument contract).
 5. [ ] Docs: AGENTS.md §4, §5t (drop the "twin" limitation), §8 pitfalls
    list of library-owned names, DESIGN.md §6, CHANGELOG.
-
-### R5 — Dispatcher: groups, favourites, recents
-
-Goal: 21 tools stop being one flat list.
-
-Decisions: a new optional `tool.conf` key `group=` (schema change:
-invariant 10 — docs, `conf_read`, this plan together). Fixed set `system`,
-`network`, `dev`, `data`; missing or unknown → `other`. Proposed: system =
-services proc disk cron users logs health; network = net ports hosts
-firewall ssh ssl nginx; dev = agents env git docker runners; data = db
-backup. Favourites and recents are state, not settings: `favorites.conf`
-and `recent.conf` at the root, git-ignored, one tool name per line, parsed
-and validated, never sourced.
-
-1. [ ] `conf_read` reads `group` (`CF_GROUP`); `load_tools` fills
-   `T_GROUPS`. Add `group=` to the 21 `tool.conf` files. `cli.sh list`
-   gains a GROUP column (ASCII, padded — invariant 9).
-2. [ ] Tabs: `ALL n`, then one per non-empty group; `build_list` filters by
-   the active tab; `←/→`, `Tab`, `h/l`, tab clicks as in the agents tool
-   (reuse its `build_tabs` degrade steps: full label → short → no count).
-   Search still spans all groups.
-3. [ ] Favourites: a key toggles the selected tool; a `★`-free marker (use
-   an existing glyph from DESIGN.md §3) in the row; a `FAV n` tab shown
-   only when there is at least one.
-4. [ ] Recents: `launch_selected` moves the tool to the top of
-   `recent.conf` (newest 5); on `ALL` the list order is recents first, then
-   alphabetical — behind a setting only if it turns out to be confusing.
-5. [ ] Mouse hit tests (`TAB_Y`), compact layout, the too-small notice,
-   help overlay, footer keys. Frames: full sweep via R2 with 0, 1 and 21
-   tools, each tab, search inside a tab.
-6. [ ] Docs: AGENTS.md §4 (metadata format, TUI paragraph), CONTRIBUTING.md
-   (add-a-tool), README, DESIGN.md if a glyph or tab rule is new, CHANGELOG.
 
 ### R6 — Shell completions
 

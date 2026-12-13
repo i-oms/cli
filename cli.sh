@@ -4,7 +4,7 @@
 #  One entry point for every tool under tools/.
 #
 #  Adding a tool:
-#    tools/<name>/tool.conf   name=…  desc=…  entry=run.sh
+#    tools/<name>/tool.conf   name=…  desc=…  entry=run.sh  [group=…]
 #    tools/<name>/<entry>     executable (any language)
 #  It then shows up in `./cli.sh list` and runs as `./cli.sh <name> [args…]`.
 #
@@ -76,14 +76,16 @@ require_lib() {
 }
 
 # --- Module metadata --------------------------------------------------------
-# Read a tool.conf without executing it: name, desc and entry in one pass,
-# into CF_NAME / CF_DESC / CF_ENTRY (the first line of each key wins). No
-# subshells: the list is loaded on every start, also before `./cli.sh <tool>`
-# dispatches, and a `$(…)` per key per tool was ~70 forks there.
+# Read a tool.conf without executing it: name, desc, entry and group in one
+# pass, into CF_NAME / CF_DESC / CF_ENTRY / CF_GROUP (the first line of each
+# key wins). group is normalized to the fixed set (system, network, dev,
+# data) or `other` when missing or unknown. No subshells: the list is
+# loaded on every start, also before `./cli.sh <tool>` dispatches, and a
+# `$(…)` per key per tool was ~70 forks there.
 conf_read() { # file
 	local f=$1 k v
-	CF_NAME="" CF_DESC="" CF_ENTRY=""
-	local hn=0 hd=0 he=0
+	CF_NAME="" CF_DESC="" CF_ENTRY="" CF_GROUP=other
+	local hn=0 hd=0 he=0 hg=0
 	[[ -r $f ]] || return 0
 	while IFS='=' read -r k v || [[ -n ${k:-} ]]; do
 		k=${k%$'\r'}
@@ -92,6 +94,15 @@ conf_read() { # file
 		name) ((hn)) || CF_NAME=$v hn=1 ;;
 		desc) ((hd)) || CF_DESC=$v hd=1 ;;
 		entry) ((he)) || CF_ENTRY=$v he=1 ;;
+		group)
+			((hg)) || {
+				hg=1
+				case $v in
+				system | network | dev | data) CF_GROUP=$v ;;
+				*) CF_GROUP=other ;;
+				esac
+			}
+			;;
 		esac
 	done <"$f"
 	return 0
@@ -103,6 +114,7 @@ load_tools() {
 	T_DESCS=()
 	T_DIRS=()
 	T_ENTRIES=()
+	T_GROUPS=()
 	T_OK=()
 	local d n entry
 	for d in "$TOOLS_DIR"/*/; do
@@ -116,6 +128,7 @@ load_tools() {
 		T_LABELS+=("$CF_NAME")
 		T_DESCS+=("$CF_DESC")
 		T_ENTRIES+=("$entry")
+		T_GROUPS+=("${CF_GROUP:-other}")
 		if [[ -f $d/$entry ]]; then T_OK+=(1); else T_OK+=(0); fi
 	done
 	TOTAL=${#T_NAMES[@]}
@@ -145,6 +158,7 @@ build_list() {
 	for i in "${!T_NAMES[@]}"; do
 		hay="${T_NAMES[$i]} ${T_LABELS[$i]} ${T_DESCS[$i]}"
 		[[ -n $q && $hay != *"$q"* ]] && continue
+		if [[ -z $q && $GTAB != all && ${T_GROUPS[$i]:-other} != "$GTAB" ]]; then continue; fi
 		F_IDX+=("$i")
 		F_NAMES+=("${T_NAMES[$i]}")
 		F_LABELS+=("${T_LABELS[$i]}")
@@ -181,21 +195,23 @@ EOF
 }
 
 cmd_list() {
-	local i nw=4 lw=4
+	local i nw=4 lw=4 gw=5 g
 	if ((${#T_NAMES[@]} == 0)); then
 		printf '\n  No tools yet.\n'
-		printf '  Create tools/<name>/tool.conf (name, desc, entry) and its entry script.\n\n'
+		printf '  Create tools/<name>/tool.conf (name, desc, entry[, group]) and its entry script.\n\n'
 		return 0
 	fi
 	for i in "${!T_NAMES[@]}"; do
 		((${#T_NAMES[$i]} > nw)) && nw=${#T_NAMES[$i]}
 		((${#T_LABELS[$i]} > lw)) && lw=${#T_LABELS[$i]}
+		g=${T_GROUPS[$i]:-other}
+		((${#g} > gw)) && gw=${#g}
 	done
 	printf '\n  CLI TOOLBOX   %s\n\n' "$ROOT"
-	printf '  %-*s  %-*s  %s\n' "$nw" "TOOL" "$lw" "NAME" "DESCRIPTION"
-	printf '  %-*s  %-*s  %s\n' "$nw" "----" "$lw" "----" "-----------"
+	printf '  %-*s  %-*s  %-*s  %s\n' "$nw" "TOOL" "$lw" "NAME" "$gw" "GROUP" "DESCRIPTION"
+	printf '  %-*s  %-*s  %-*s  %s\n' "$nw" "----" "$lw" "----" "$gw" "-----" "-----------"
 	for i in "${!T_NAMES[@]}"; do
-		printf '  %-*s  %-*s  %s\n' "$nw" "${T_NAMES[$i]}" "$lw" "${T_LABELS[$i]}" "${T_DESCS[$i]}"
+		printf '  %-*s  %-*s  %-*s  %s\n' "$nw" "${T_NAMES[$i]}" "$lw" "${T_LABELS[$i]}" "$gw" "${T_GROUPS[$i]:-other}" "${T_DESCS[$i]}"
 	done
 	printf '\n  Run one with: ./cli.sh <tool> [args...]\n\n'
 }
@@ -797,6 +813,8 @@ cmd_update() {
 # --- State ------------------------------------------------------------------
 SEL=0
 OFF=0
+GTAB=all
+GTAB_LIST=()
 QUERY=""
 SEARCHING=0
 HELP=0
@@ -868,6 +886,7 @@ build_details() {
 	det_field command "./cli.sh ${F_NAMES[$SEL]}"
 	det_field folder "tools/${F_NAMES[$SEL]}"
 	det_field entry "${T_ENTRIES[$i]}"
+	det_field group "${T_GROUPS[$i]:-other}"
 	if ((F_OK[$SEL])); then det_field state "ready"; else det_field state "missing entry"; fi
 	DL+=("")
 	if ((F_OK[$SEL])); then
@@ -878,12 +897,69 @@ build_details() {
 }
 
 build_tabs() {
-	# One always-active section tab, sheet-numbered like the agents tool's tabs.
-	local label=" 01 TOOLS ${TOTAL} "
-	((${#label} + 2 > COLS - 4)) && label=" 01 TOOLS "
-	TB="  ${TABBG}${TABFG}${B}${label}${R}"
-	TBP="  ${label}"
-	TAB_HITS=()
+	# Group tabs: ALL plus each non-empty group (fixed order, `other` only
+	# when a tool has no valid group). Fills the sheet-tab arrays and calls
+	# the lib's sheet_tabs for the DESIGN.md §5 degrade order, so the
+	# dispatcher keeps no second copy of the tab-row logic. GTAB_LIST maps
+	# a TAB_HITS index back to its group name; an active group that no
+	# longer exists falls back to ALL.
+	local -a gnames=(system network dev data other)
+	local -a gfull=(SYSTEM NETWORK DEV DATA OTHER)
+	local -a gabbr=(SYS NET DEV DATA OTHER)
+	local gi i cnt
+	GTAB_LIST=(all)
+	SHEET_FULL=(ALL)
+	SHEET_ABBR=(ALL)
+	SHEET_COUNTED=(1)
+	CNT=("$TOTAL")
+	for ((gi = 0; gi < 5; gi++)); do
+		cnt=0
+		for ((i = 0; i < TOTAL; i++)); do
+			[[ ${T_GROUPS[$i]:-other} == "${gnames[$gi]}" ]] && cnt=$((cnt + 1))
+		done
+		if ((cnt > 0)); then
+			GTAB_LIST+=("${gnames[$gi]}")
+			SHEET_FULL+=("${gfull[$gi]}")
+			SHEET_ABBR+=("${gabbr[$gi]}")
+			SHEET_COUNTED+=(1)
+			CNT+=("$cnt")
+		fi
+	done
+	SHEETS=${#GTAB_LIST[@]}
+	SHEET=0
+	for ((i = 0; i < SHEETS; i++)); do
+		[[ ${GTAB_LIST[$i]} == "$GTAB" ]] && SHEET=$i
+	done
+	((SHEET == 0)) && GTAB=all
+	LOADED=1
+	sheet_tabs
+}
+
+cycle_tab() { # +1 / -1: next/previous group tab (wraps)
+	build_tabs
+	local n=${#GTAB_LIST[@]} i di=0
+	((n < 2)) && return 0
+	for ((i = 0; i < n; i++)); do
+		[[ ${GTAB_LIST[$i]} == "$GTAB" ]] && di=$i
+	done
+	di=$((di + $1))
+	((di < 0)) && di=$((n - 1))
+	((di >= n)) && di=0
+	GTAB=${GTAB_LIST[$di]}
+	QUERY=""
+	SEL=0
+	OFF=0
+	build_list
+}
+
+set_tab_idx() { # mouse: TAB_HITS sheet index -> that group tab
+	local i=$1
+	((i < 0 || i >= ${#GTAB_LIST[@]})) && return 0
+	GTAB=${GTAB_LIST[$i]}
+	QUERY=""
+	SEL=0
+	OFF=0
+	build_list
 }
 
 render_full() {
@@ -955,7 +1031,7 @@ render_full() {
 	L+=("${RU}${_r}${R}")
 	local keys
 	if ((cols >= 108)); then
-		keys="  ${B}↑↓${R}${DI} move   ${R}${B}Enter${R}${DI} run   ${R}${B}/${R}${DI} search   ${R}${B}r${R}${DI} rescan   ${R}${B}s${R}${DI} settings   ${R}${B}?${R}${DI} help   ${R}${B}q${R}${DI} quit${R}"
+		keys="  ${B}↑↓${R}${DI} move   ${R}${B}Enter${R}${DI} run   ${R}${B}←→${R}${DI} tabs   ${R}${B}/${R}${DI} search   ${R}${B}r${R}${DI} rescan   ${R}${B}s${R}${DI} settings   ${R}${B}?${R}${DI} help   ${R}${B}q${R}${DI} quit${R}"
 	else
 		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} run  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
 	fi
@@ -1064,8 +1140,11 @@ render_compact() {
 	L+=("${RU}${_r}${R}")
 	local keys kp rinf="" rinfp=""
 	if ((cols >= 72)); then
-		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} run  ${R}${B}/${R}${DI} find  ${R}${B}s${R}${DI} settings  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
-		kp="  ↑↓ move  ⏎ run  / find  s settings  ? help  q quit"
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} run  ${R}${B}←→${R}${DI} tabs  ${R}${B}/${R}${DI} find  ${R}${B}s${R}${DI} settings  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
+		kp="  ↑↓ move  ⏎ run  ←→ tabs  / find  s settings  ? help  q quit"
+	elif ((cols >= 56)); then
+		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} run  ${R}${B}←→${R}${DI} tabs  ${R}${B}?${R}${DI} help${R}"
+		kp="  ↑↓ move  ⏎ run  ←→ tabs  ? help"
 	else
 		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} run  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help${R}"
 		kp="  ↑↓ move  ⏎ run  / find  ? help"
@@ -1107,6 +1186,7 @@ draw_help() {
 		"${B}PgUp PgDn${R}      jump one page"
 		"${B}g${R} / ${B}G${R}          first / last tool"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      run the selected tool"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}    switch tool group"
 		"${B}/${R}              search tools"
 		"${B}s${R}              settings (accent, colors, layout)"
 		"${B}r${R}              rescan tools/"
@@ -1247,6 +1327,17 @@ handle_mouse() {
 	((b & 32)) && return
 	(((b & 3) != 0)) && return
 	[[ $act == "M" ]] || return
+	local h hs rest he hm
+	for h in ${TAB_HITS[@]+"${TAB_HITS[@]}"}; do
+		rest=${h#*:}
+		hs=${h%%:*}
+		he=${rest%%:*}
+		hm=${rest#*:}
+		if ((y == TAB_Y && x >= hs && x <= he)); then
+			set_tab_idx "$hm"
+			return
+		fi
+	done
 	if ((y >= LIST_TOP && y <= LIST_BOTTOM)); then
 		local idx=$((OFF + y - LIST_TOP))
 		if ((idx < COUNT)); then
@@ -1313,6 +1404,8 @@ handle_ev() {
 		;;
 	UP | KEY:k) move_sel -1 ;;
 	DOWN | KEY:j) move_sel 1 ;;
+	LEFT | KEY:h | SHIFTTAB) cycle_tab -1 ;;
+	RIGHT | KEY:l | TAB) cycle_tab 1 ;;
 	PGUP) move_sel -8 ;;
 	PGDN) move_sel 8 ;;
 	HOME | KEY:g) SEL=0 ;;

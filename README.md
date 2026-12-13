@@ -169,6 +169,7 @@ the table and exits `2`.
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>j</kbd> <kbd>k</kbd> | move |
 | <kbd>PgUp</kbd> <kbd>PgDn</kbd> | jump a page |
 | <kbd>Home</kbd> <kbd>End</kbd> · <kbd>g</kbd> <kbd>G</kbd> | first / last |
+| <kbd>←</kbd> <kbd>→</kbd> · <kbd>Tab</kbd> · <kbd>h</kbd> <kbd>l</kbd> | switch tool group |
 | <kbd>Enter</kbd> · <kbd>o</kbd> | run the selected tool |
 | <kbd>/</kbd> | search (<kbd>Enter</kbd> keeps the query, <kbd>Esc</kbd> clears) |
 | <kbd>s</kbd> | settings |
@@ -177,7 +178,8 @@ the table and exits `2`.
 | <kbd>?</kbd> | help |
 | <kbd>q</kbd> · <kbd>Ctrl</kbd>+<kbd>C</kbd> | quit |
 
-**Mouse:** click a row to select, click again to run, scroll with the wheel.
+**Mouse:** click a row to select, click again to run, click a group tab to
+switch to it, scroll with the wheel.
 
 **Running a tool** opens it inside the same full-screen app: no trip back to
 the shell on the way in or out. Inside a tool started from here,
@@ -1221,7 +1223,7 @@ From the toolbox folder (your checkout, or `~/.local/share/cli-toolbox`):
 
 ```sh
 mkdir -p tools/mytool
-printf 'name=My Tool\ndesc=What it does\nentry=run.sh\n' > tools/mytool/tool.conf
+printf 'name=My Tool\ndesc=What it does\nentry=run.sh\ngroup=dev\n' > tools/mytool/tool.conf
 # write tools/mytool/run.sh, then:
 chmod +x tools/mytool/run.sh
 ./cli.sh list               # it appears immediately

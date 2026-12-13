@@ -62,6 +62,12 @@ Notable user-facing changes. Format follows
   against the interval (`██████░░░ 12m of every 15 min`). `--list`,
   `--check` and `--report` output is unchanged; the ruler appears in
   DESIGN.md §5 for every tool.
+- **Tool groups in the dispatcher.** `tool.conf` takes an optional
+  `group=` (`system`, `network`, `dev`, `data`; missing or unknown means
+  `other`): the toolbox TUI gains group tabs beside `ALL` (←/→,
+  Tab/Shift-Tab, `h`/`l` or a click; search still spans all groups), the
+  details pane shows the group, and `./cli.sh list` gains a `GROUP`
+  column. Command names and the alphabetical `ALL` order are unchanged.
 
 ### Fixed
 
