@@ -1,0 +1,350 @@
+# frames.sh — the db tool's frame states for check-frames.sh.
+#
+# Sourced by ../../check-frames.sh after run.sh. Fixtures only: the arrays
+# below are filled exactly as scan_apply fills them from a scan_job run
+# (C/P/D/T/X/U/N/O lines) and nothing here runs a database client, docker
+# or writes a file. Two hosts: a postgres shop cluster (the main set) and
+# a small redis (its own branches). See CONTRIBUTING.md "Frame check".
+
+frames_seed() {
+	[[ -n ${_FR_SEEDED:-} ]] && return 0
+	_FR_SEEDED=1
+	TUI_TITLE="DB MANAGER"
+	TUI_DWG="DBS-017"
+	SUDO=""
+	return 0
+}
+
+fr_db_reset() {
+	C_NAME=() C_ENG=() C_HOST=() C_PORT=() C_USER=() C_DB=() C_OPT=() C_SRC=()
+	C_ST=() C_VER=() C_UP=() C_CONN=() C_MAX=() C_SIZE=() C_ROLE=() C_ERR=() C_CDB=() C_CUSR=()
+	D_NAME=() D_SIZE=() D_OWNER=() D_ENC=() D_TBL=() D_FLAG=()
+	T_SCH=() T_NAME=() T_ROWS=() T_DATA=() T_IDX=() T_EXTRA=() T_KIND=() T_DEAD=() T_EXACT=()
+	X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=()
+	U_NAME=() U_SUPER=() U_LOGIN=() U_CDB=() U_CROLE=() U_REPL=() U_MEMBER=() U_VALID=()
+	N_NAME=() N_OWNER=() N_TBL=() N_SIZE=()
+	O_KIND=() O_SCH=() O_NAME=() O_TBL=() O_SIZE=() O_INFO=() O_INFO2=() O_FLAG=() O_ID=()
+	CURN="" CURDB="" CURSCH=""
+	OKIND=""
+	DET_ERR="" DET_FOR=""
+	LOADED=1
+	LOADED_SCH=""
+	LIST_CAPPED=0
+	CI=-1
+	CNT_FOR=-1
+	REDIS_DBS=16
+	JOB=""
+	BUSY_MSG=""
+	SCAN_DONE_MSG=""
+	return 0
+}
+
+# name eng host port user db opt src st ver up conn max size role err cdb cusr
+fr_c_add() {
+	local i=${#C_NAME[@]}
+	C_NAME[i]=$1 C_ENG[i]=$2 C_HOST[i]=$3 C_PORT[i]=$4 C_USER[i]=$5 C_DB[i]=$6
+	C_OPT[i]=$7 C_SRC[i]=$8 C_ST[i]=$9 C_VER[i]=${10} C_UP[i]=${11} C_CONN[i]=${12}
+	C_MAX[i]=${13} C_SIZE[i]=${14} C_ROLE[i]=${15} C_ERR[i]=${16} C_CDB[i]=${17} C_CUSR[i]=${18}
+}
+
+fr_d_add() { # name size owner enc tbl flag
+	local i=${#D_NAME[@]}
+	D_NAME[i]=$1 D_SIZE[i]=$2 D_OWNER[i]=$3 D_ENC[i]=$4 D_TBL[i]=$5 D_FLAG[i]=$6
+}
+
+fr_t_add() { # sch name rows data idx extra kind dead exact
+	local i=${#T_NAME[@]}
+	T_SCH[i]=$1 T_NAME[i]=$2 T_ROWS[i]=$3 T_DATA[i]=$4 T_IDX[i]=$5 T_EXTRA[i]=$6
+	T_KIND[i]=$7 T_DEAD[i]=$8 T_EXACT[i]=$9
+}
+
+fr_x_add() { # id user db cli state secs wait app query
+	local i=${#X_ID[@]}
+	X_ID[i]=$1 X_USER[i]=$2 X_DB[i]=$3 X_CLI[i]=$4 X_STATE[i]=$5 X_SECS[i]=$6
+	X_WAIT[i]=$7 X_APP[i]=$8 X_QUERY[i]=$9
+}
+
+fr_u_add() { # name super login cdb crole repl member valid
+	local i=${#U_NAME[@]}
+	U_NAME[i]=$1 U_SUPER[i]=$2 U_LOGIN[i]=$3 U_CDB[i]=$4 U_CROLE[i]=$5 U_REPL[i]=$6
+	U_MEMBER[i]=$7 U_VALID[i]=$8
+}
+
+fr_n_add() { # name owner tbl size
+	local i=${#N_NAME[@]}
+	N_NAME[i]=$1 N_OWNER[i]=$2 N_TBL[i]=$3 N_SIZE[i]=$4
+}
+
+fr_o_add() { # kind sch name tbl size info info2 flag id
+	local i=${#O_NAME[@]}
+	O_KIND[i]=$1 O_SCH[i]=$2 O_NAME[i]=$3 O_TBL[i]=$4 O_SIZE[i]=$5 O_INFO[i]=$6
+	O_INFO2[i]=$7 O_FLAG[i]=$8 O_ID[i]=$9
+}
+
+# The shop cluster: prod postgres (current), a local mysql, a redis cache,
+# a docker postgres, an auth-failed mariadb, a sqlite file, a dead redis
+# and one long-named server still being probed.
+fr_db_linux() {
+	fr_db_reset
+
+	fr_c_add prod-pg postgres db.internal 5432 app shopdb "sslmode=require" conf \
+		ok 16.4 864000 23 100 51539607552 primary "" shopdb app
+	fr_c_add local-mysql mysql 127.0.0.1 3306 root "" "" "local:mysql" \
+		ok 8.4.2 18000 7 151 2254857830 "" "" shop root
+	fr_c_add redis-cache redis 127.0.0.1 6379 "" 0 "" conf \
+		ok 7.4.0 7200 3 "" 1288490188 "" "" "" ""
+	fr_c_add docker-pg16 postgres "" "" "" "" "container=agentic-pg" "docker:agentic-pg" \
+		ok 16.4 259200 2 100 1073741824 primary "" postgres postgres
+	fr_c_add staging-maria mariadb 127.0.0.1 3307 app "" "" conf \
+		auth "" "" "" "" "" "" "password authentication failed for user \"app\"" "" ""
+	fr_c_add old-sqlite sqlite /home/dev/data/app.db "" "" "" "" conf \
+		ok 3.45.0 "" "" "" 419430400 "" "" main ""
+	fr_c_add dead-redis redis 127.0.0.1 6380 "" 0 "" "local:redis" \
+		down "" "" "" "" "" "" "connection refused" "" ""
+	fr_c_add prod-cluster-eu-west-1-primary-replica-very-long postgres db2.internal 5432 app shopdb "" conf \
+		pending "" "" "" "" "" "" "" "" ""
+
+	fr_d_add postgres 9437184 postgres UTF8 8 ""
+	fr_d_add shopdb 51539607552 app UTF8 42 ""
+	fr_d_add analytics 12884901888 dev UTF8 18 ""
+	fr_d_add template1 7340032 postgres UTF8 0 t
+	fr_d_add archive_2024 23068672000 app UTF8 31 n
+
+	fr_n_add public app 30 42949672960
+	fr_n_add app app 9 6442450944
+	fr_n_add audit dev 3 2040109465
+
+	fr_t_add public orders 1523400 2254857830 966367641 "12-13 08:00" r 120 0
+	fr_t_add app order_items 890120 1288490188 429496729 "12-13 07:45" r 300 0
+	fr_t_add public products 48210 314572800 125829120 "12-13 06:10" r 40 1
+	fr_t_add public order_totals 0 0 0 "" v 0 0
+	fr_t_add app audit_log 4500000 6442450944 1073741824 "12-12 23:00" r 1200000 0
+	fr_t_add audit sessions_archive 99000 268435456 67108864 "12-01 02:00" m 12 0
+	fr_t_add public very-long-table-name-that-must-clip-in-the-row-2026 12 12288 0 "" r 0 0
+
+	fr_o_add i public orders_pkey orders 47185920 id 88210 p 16384
+	fr_o_add i public orders_customer_idx orders 12582912 customer_id 0 "" 16385
+	fr_o_add i public idx_products_sku products 8388608 sku 1204 u 16386
+	fr_o_add i app broken_idx order_items 0 "item_id" 0 x 16387
+	fr_o_add f public calculate_total "" 0 "amount numeric, tax numeric" numeric sql 16400
+	fr_o_add f public format_order_id "" 0 "order_id bigint" text plpgsql 16401
+	fr_o_add p app cleanup_old_orders "" 0 "" void plpgsql 16402
+	fr_o_add t public orders_ai orders 0 "BEFORE INSERT" "" "" 16410
+	fr_o_add t public orders_bd orders 0 "AFTER DELETE" "" x 16411
+	fr_o_add s public order_seq "" 0 1048576 bigint c 16420
+	fr_o_add s audit audit_seq "" 0 42 bigint "" 16421
+	fr_o_add e "" nightly_event "" 0 "EVERY 1 DAY" enabled "" 16430
+
+	fr_x_add 8821 app shopdb "10.0.0.14:54321" active 45 "" api "SELECT * FROM orders WHERE id = 8821"
+	fr_x_add 8822 app shopdb "10.0.0.15:12345" idle 300 "" worker ""
+	fr_x_add 8823 dev analytics "10.0.0.20:22222" "idle in transaction" 900 "Lock: transactionid" psql \
+		"UPDATE products SET price = price * 1.1 WHERE sku LIKE 'A%' AND discontinued = false RETURNING id, sku, price"
+	fr_x_add 8824 app shopdb "10.0.0.14:54399" active 720 "" api "SELECT pg_sleep(60)"
+
+	fr_u_add app 0 1 1 0 0 "pg_read_all_data" ""
+	fr_u_add postgres 1 1 1 1 1 "" ""
+	fr_u_add reporter 0 1 0 0 0 "pg_read_all_data analytics_ro" ""
+	fr_u_add legacy_sync 0 0 0 0 0 "" ""
+
+	CURN=prod-pg
+	CURDB=shopdb
+	CI=0
+	return 0
+}
+
+# A redis cache: CLIENT LIST has one row, the ACL user is 'default', keys
+# are the TABLES rows (db0) with their TTL in T_DEAD.
+fr_db_redis() {
+	fr_db_reset
+
+	fr_c_add redis-cache redis 127.0.0.1 6379 "" 0 "" conf \
+		ok 7.4.0 7200 3 "" 1288490188 "" "" "" ""
+
+	fr_d_add db0 -1 "" "" 15230 ""
+
+	fr_t_add db0 "session:8821" "" 2048 0 "" string 3600 0
+	fr_t_add db0 "cart:42" "" 18342 0 "" hash -1 0
+	fr_t_add db0 "cache:products" "" 524288 0 "" list -2 0
+	fr_t_add db0 "leaderboard:2026" "" 65536 0 "" zset 86400 0
+
+	fr_x_add 12 default db0 "127.0.0.1:51234" "" 0 "" "" ""
+
+	fr_u_add default 0 1 0 0 0 "" "on ~* +@all"
+
+	CURN=redis-cache
+	CURDB=db0
+	CI=0
+	return 0
+}
+
+frames_states() {
+	printf '%s\n' servers databases tables objects sessions users search \
+		noresults help settings pending empty toast busy compact smallfull tiny
+	((FR_QUICK)) && return 0
+	printf '%s\n' srauth srdocker srdown srsqlite srpend dbtpl schrow schon \
+		tblvac tblview tblexact tbllong schfilter objidx objinv objfunc \
+		objproc objtrig objseq objevent objkind sessrun sesslong usrsuper \
+		usrlogin usrsel noserver dberr redis redisdb redissrv end
+}
+
+frames_deep() {
+	# The full 40-200 x 8-50 geometry sweep covers these states; every other
+	# state gets the boundary grid. servers carries both layouts (auto
+	# switches at 64x16), the help overlay has to fit at every size.
+	printf '%s\n' servers help
+}
+
+fr_db_pick() { # f_idx value : select the row holding it
+	local k
+	for ((k = 0; k < COUNT; k++)); do
+		[[ ${F_IDX[$k]} == "$1" ]] && {
+			SEL=$k
+			return 0
+		}
+	done
+	return 1
+}
+
+frames_apply() { # STATE
+	local st=$1
+	SHEET=0
+	SEL=0
+	OFF=0
+	QUERY=""
+	SEARCHING=0
+	HELP=0
+	SETTINGS=0
+	SET_ROW=0
+	TOAST=""
+	TOASTC=""
+	TOAST_ACK=""
+	DENSITY=auto
+	FRAME_CLEAR=0
+	FR_COLS=""
+	FR_ROWS=""
+	BG_PID=0
+	BUSY_MSG=""
+	BUSY_PCT=-1
+	MARKS=" "
+	NMARK=0
+	fr_db_linux
+
+	case $st in
+	servers | srauth | srdocker | srdown | srsqlite | srpend) SHEET=0 ;;
+	databases | dbtpl | schrow) SHEET=1 ;;
+	schon)
+		SHEET=1
+		CURSCH=app
+		;;
+	tables | tblvac | tblview | tblexact | tbllong) SHEET=2 ;;
+	schfilter)
+		SHEET=2
+		CURSCH=app
+		;;
+	objects | objidx | objinv | objfunc | objproc | objtrig | objseq | objevent) SHEET=3 ;;
+	objkind)
+		SHEET=3
+		OKIND=t
+		;;
+	sessions | sessrun | sesslong) SHEET=4 ;;
+	users | usrsuper | usrlogin | usrsel) SHEET=5 ;;
+	noserver)
+		SHEET=2
+		CURN=""
+		CURDB=""
+		;;
+	dberr)
+		SHEET=1
+		D_NAME=() D_SIZE=() D_OWNER=() D_ENC=() D_TBL=() D_FLAG=()
+		DET_ERR="permission denied for database shopdb"
+		;;
+	search)
+		SHEET=2
+		SEARCHING=1
+		QUERY="order"
+		;;
+	noresults)
+		SHEET=0
+		SEARCHING=1
+		QUERY="zzzz-no-db"
+		;;
+	help) HELP=1 ;;
+	settings)
+		SETTINGS=1
+		SET_ROW=1
+		;;
+	pending)
+		fr_db_reset
+		LOADED=0
+		;;
+	empty)
+		fr_db_reset
+		;;
+	toast)
+		TOAST="✔ connected to prod-pg (16.4)"
+		TOASTC=$GR
+		;;
+	busy)
+		BG_PID=$$
+		JOB=scan
+		BUSY_MSG="probing database servers…"
+		;;
+	compact) DENSITY=compact ;;
+	smallfull)
+		DENSITY=comfortable
+		FR_COLS=50
+		FR_ROWS=10
+		;;
+	tiny)
+		FR_COLS=32
+		FR_ROWS=6
+		;;
+	redis)
+		SHEET=2
+		fr_db_redis
+		;;
+	redisdb)
+		SHEET=1
+		fr_db_redis
+		;;
+	redissrv)
+		fr_db_redis
+		;;
+	end) SHEET=5 ;;
+	esac
+
+	build_list
+
+	case $st in
+	srauth) fr_db_pick 4 ;;
+	srdocker) fr_db_pick 3 ;;
+	srdown) fr_db_pick 6 ;;
+	srsqlite) fr_db_pick 5 ;;
+	srpend) fr_db_pick 7 ;;
+	dbtpl) fr_db_pick 3 ;;
+	schrow) fr_db_pick $((SCH_BASE + 1)) ;;
+	schon) fr_db_pick $((SCH_BASE + 1)) ;;
+	tblvac) fr_db_pick 4 ;;
+	tblview) fr_db_pick 3 ;;
+	tblexact) fr_db_pick 2 ;;
+	tbllong) fr_db_pick 6 ;;
+	objidx) fr_db_pick 1 ;;
+	objinv) fr_db_pick 3 ;;
+	objfunc) fr_db_pick 4 ;;
+	objproc) fr_db_pick 6 ;;
+	objtrig) fr_db_pick 8 ;;
+	objseq) fr_db_pick 9 ;;
+	objevent) fr_db_pick 11 ;;
+	objkind) fr_db_pick 8 ;;
+	sessrun) fr_db_pick 2 ;;
+	sesslong) fr_db_pick 3 ;;
+	usrsuper) fr_db_pick 1 ;;
+	usrlogin) fr_db_pick 3 ;;
+	usrsel) fr_db_pick 0 ;;
+	redis) fr_db_pick 1 ;;
+	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
+	esac
+	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))
+	((SEL < 0)) && SEL=0
+	return 0
+}

@@ -285,6 +285,10 @@ cli/
 ├── cli.sh                  dispatcher: TUI, usage, list, run a tool
 ├── bootstrap.sh            paste-and-run installer (fetch, then `cli.sh install`)
 ├── check-theme.sh          guard: no entry script may redefine a theme function
+├── check.sh                one command for every fast check (also runs in CI)
+├── check-frames.sh       frame-layout checker: renders every tool's fixture states
+│                         at many sizes and fails on any overflow (see §6)
+├── frames.sh             the dispatcher's frame fixtures for check-frames.sh
 ├── lib/
 │   ├── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
 │   ├── ports.sh            shared socket-table parser (ports; firewall, proc, health)
@@ -306,45 +310,52 @@ cli/
 ├── .gitignore              settings, test scratch, OS/editor files
 ├── CODE_OF_CONDUCT.md      Contributor Covenant 2.1
 ├── .github/ISSUE_TEMPLATE/ bug report / feature request forms
-├── .github/workflows/      release.yml — tag validation + GitHub release
+├── .github/workflows/      ci.yml (fast checks on Linux/macOS/Windows), release.yml (tag validation + GitHub release)
 └── tools/
     └── agents/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh)
         ├── agents.conf     agent catalog (7 pipe-separated fields)
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, design notes, verification log
     └── docker/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── nginx/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── ssl/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh, lib/dates.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── ssh/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sshkeys.sh, lib/util.sh)
         ├── tunnels.conf    saved tunnels; created on first add, git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── services/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── ports/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/ports.sh, lib/procs.sh)
         ├── watch.conf      watched ports / host:port; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── hosts/
         ├── tool.conf       module metadata
@@ -352,6 +363,7 @@ cli/
         ├── backups/        hosts-file backups (newest 10); git-ignored
         ├── profiles/       saved copies + index.conf; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── disk/
         ├── tool.conf       module metadata
@@ -360,11 +372,13 @@ cli/
         ├── bookmarks.conf  bookmarked folders (B / J); git-ignored
         ├── caches.local.conf  your extra cache entries (optional, git-ignored)
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── cron/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── firewall/
         ├── tool.conf       module metadata
@@ -373,16 +387,19 @@ cli/
         ├── backups/        rule backups per backend; git-ignored
         ├── state/          undo-timer snapshots, scripts, tokens, log; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── users/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/sshkeys.sh, lib/dates.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── proc/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/ports.sh, lib/procs.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── net/
         ├── tool.conf       module metadata
@@ -391,6 +408,7 @@ cli/
         ├── net.conf        auto interval, public IP, resolvers; git-ignored
         ├── state.conf      check results/history, DNS lookups; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── env/
         ├── tool.conf       module metadata
@@ -398,12 +416,14 @@ cli/
         ├── runtimes.conf   runtime catalog (6 |-separated fields; built-in fallback)
         ├── backups/        profile backups before each write; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── git/
         ├── tool.conf       module metadata (name=Repos)
         ├── run.sh          the TUI (sources ../../lib/tui.sh)
         ├── roots.conf      folders to scan, "path|depth"; created by i, git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── backup/
         ├── tool.conf       module metadata
@@ -411,12 +431,14 @@ cli/
         ├── jobs.conf       backup jobs; created on first save, git-ignored
         ├── state/          logs, last-run records, locks, verify results; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── db/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh, lib/util.sh)
         ├── connections.conf saved connections, no passwords; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── logs/
         ├── tool.conf       module metadata
@@ -424,6 +446,7 @@ cli/
         ├── watch.conf      watched files / folders, "path|label"; created by i, git-ignored
         ├── searches.conf   saved searches (7 |-separated fields); git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── health/
         ├── tool.conf       module metadata
@@ -432,6 +455,7 @@ cli/
         ├── custom.conf     your own checks + the notify hook; created on first save, git-ignored
         ├── state/          history, last run, custom.conf trust, schedule launcher; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── runners/
         ├── tool.conf       module metadata
@@ -440,6 +464,7 @@ cli/
         ├── targets.conf    extra GitHub scopes to list; git-ignored
         ├── cache/          downloaded runner packages; git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
 ```
 
@@ -604,7 +629,7 @@ TUIs) must keep working without git installed.
 **Releases.** Pushing a tag runs `.github/workflows/release.yml`. Its `validate`
 job accepts only `vX.Y.Z` (three numeric components, no leading zeros, no
 prerelease/build suffix); any other tag fails and never reaches the `release`
-job. A valid tag runs the fast checks and creates a GitHub release with
+job. A valid tag runs `bash check.sh --quick` and creates a GitHub release with
 generated notes through the runner's `gh` CLI and `GITHUB_TOKEN` (idempotent: an
 existing release is left alone). The bootstrap and `update` selectors use the
 same regex, so an invalid tag can never be installed automatically. An explicit
@@ -3015,6 +3040,20 @@ directly. Verify what you can, and say plainly what you could not.
 **Fast checks (always run):**
 
 ```sh
+./check.sh                  # --quick skips the slow --list runs (disk, logs, health)
+```
+
+It covers, in sections: `bash -n` over every script; the two portability
+greps below; `check-theme.sh`; `cli.sh list`, `help` and `version`;
+`does-not-exist` exiting 2; every tool's `--help` (exit 0, at least 5 lines)
+and `--list` with the exit codes §5 documents as acceptable (docker, nginx,
+services, ports, hosts, logs: 0 or 1; `logs --check`: 0 or 2; the rest 0);
+and `git ls-files -s` recording `100755` for every script. It points the
+tools' watch / saved-search / threshold / roots overrides at a scratch folder,
+so a run never contacts a watched host, reads the developer's saved searches
+or writes state into the checkout. The commands it runs:
+
+```sh
 bash -n cli.sh
 bash -n lib/tui.sh
 bash -n lib/ports.sh
@@ -3095,20 +3134,31 @@ bash -n tools/runners/run.sh
 ./cli.sh does-not-exist     # exits 2, prints the tool table
 ```
 
-**Portability audit (always run; both must print nothing):**
+**Portability audit (`check.sh` runs both; each must print nothing):**
 
 ```sh
 # bash 4+ constructs that break stock macOS /bin/bash 3.2
 grep -nE '\$\{[A-Za-z_][A-Za-z0-9_]*(,,|\^\^)\}|declare -A|mapfile|readarray|local -n|\[\[ -v |-t [0-9]+\.[0-9]' \
-  cli.sh lib/*.sh tools/*/run.sh
+  cli.sh bootstrap.sh check*.sh lib/*.sh tools/*/run.sh
 # CRLF must never reach a committed script
-grep -l $'\r' cli.sh lib/*.sh tools/*/run.sh .gitattributes
+grep -l $'\r' cli.sh bootstrap.sh check*.sh lib/*.sh tools/*/run.sh .gitattributes .github/workflows/*.yml
 ```
+
+`check.sh` scans the same files minus itself: its own source carries the
+patterns as text and would match. It runs with `$BASH` for every child, so
+`/bin/bash check.sh` (stock macOS 3.2) is the real test; CI does exactly that.
 
 Then run the scripts with `bash cli.sh` as well as `./cli.sh`: a missing
 executable bit is a macOS/Linux failure that Git Bash hides.
 
-**Frame rendering** (the usual way to check layout changes):
+**Frame rendering** (the usual way to check layout changes): the committed harness
+`./check-frames.sh [--quick|--full] [target]` does this sweep for every tool —
+`frames.sh` next to each entry (and at the root for the dispatcher) seeds fixture
+states, the driver renders them at the boundary grid in all three color depths,
+and `--full` adds the 40–200 × 8–50 geometry sweep for the states its `frames_deep`
+hook names. `check.sh` runs `--quick all` (skip with `--no-frames`). The contract
+is in CONTRIBUTING.md ("Frame check"); the manual recipe below is what the harness
+automates, and still the way to inspect one frame by hand:
 
 1. Source `tools/agents/run.sh` (or `cli.sh`) — safe because `main` is guarded
    by `[[ "${BASH_SOURCE[0]}" == "$0" ]]`. Note: sourcing runs `load_catalog`
@@ -3213,6 +3263,10 @@ Do not "fix" it by clipping the line afterwards.
 
 ## 8. Pitfalls (learned the hard way)
 
+- **`check.sh` is not scanned by its own portability grep.** Its source
+  contains the forbidden forms as the search pattern, so the grep would match
+  itself; the script skips that one file and the mode check still covers it.
+  `/bin/bash check.sh` on the stock macOS floor is the real test.
 - **A progress job's `prog_end` belongs at the top of `job_collect`,
   after `j=$JOB; JOB=""`, not in the per-branch `case` arms — a branch
   may start a new job (`prog_begin` for it instead). And `prog_step`

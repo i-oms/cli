@@ -714,9 +714,12 @@ line with aligned descriptions; closes with `?` or `Esc`.
    settings overlays in the shared box style (`draw_box`).
 6. `settings.conf` next to the entry script; live apply; persistence.
 7. Alternate screen, cursor hide, mouse enable; restore on every exit path.
-8. Verify at 40, 64, 80, 100, 120 and 200 columns and 8, 16, 24, 40 rows; force
-   `colors=16`, `256` and `truecolor`; confirm no line exceeds the width and no
-   cursor leaves the viewport.
+8. Add a `frames.sh` next to the entry (contract: CONTRIBUTING.md "Frame
+   check") and run `./check-frames.sh <name>`: every state at 40, 64, 80,
+   120 and 200 columns × 8, 16, 24 and 50 rows in all three color depths,
+   then the `frames_deep` states at every size from 40–200 × 8–50. Include a
+   long name, a wide-character name and an empty list. Fix every failure; no
+   line may exceed the width and no cursor may leave the viewport.
 9. Run in a real terminal once for mouse/truecolor/restore before calling it
    done (this cannot be checked headlessly).
 

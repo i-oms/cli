@@ -1844,7 +1844,7 @@ do_pause() { # t : STOP / CONT
 		local w=paused
 		[[ $PSIG == CONT ]] && w=resumed
 		# shellcheck disable=SC2086
-		quick "sending $PSIG…" "$w ${#TGT[@]} process(es)" kill -s "$PSIG" $PIDS
+		quick "sending ${PSIG}…" "$w ${#TGT[@]} process(es)" kill -s "$PSIG" $PIDS
 		return
 	fi
 	term_open "$PSIG — ${#TGT[@]} process(es)"

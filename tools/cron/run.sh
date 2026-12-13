@@ -315,7 +315,10 @@ cl_sched_info() { # sched -> CI_WORDS CI_NEXT ("a;b;c") CI_FREQ (needs NOW_YMDHM
 	CI_WORDS=$CE_WORDS
 	if ce_runs "$1" 3 "$NOW_YMDHM"; then
 		local IFS=';'
-		CI_NEXT="${CE_RUNS[*]}"
+		# @reboot "runs" zero times: CE_RUNS is empty (and expanding an
+		# empty array is fatal under set -u on bash 3.2).
+		CI_NEXT=""
+		((${#CE_RUNS[@]})) && CI_NEXT="${CE_RUNS[*]}"
 		ce_freq
 		CI_FREQ=$CE_FREQ
 		[[ $1 == @reboot ]] && CI_FREQ=boot
@@ -2469,9 +2472,9 @@ tm_toggle() {
 	local i=$1 u=${T_UNIT[$1]} s=${T_SCOPE[$1]} off on what
 	if [[ $s == launchd ]]; then
 		if [[ ${T_ST[$i]} == active ]]; then
-			quick "unloading $u…" "$u unloaded" launchctl unload -w "${T_FILE[$i]}"
+			quick "unloading ${u}…" "$u unloaded" launchctl unload -w "${T_FILE[$i]}"
 		else
-			quick "loading $u…" "$u loaded" launchctl load -w "${T_FILE[$i]}"
+			quick "loading ${u}…" "$u loaded" launchctl load -w "${T_FILE[$i]}"
 		fi
 		return
 	fi
@@ -2493,9 +2496,9 @@ tm_toggle() {
 	fi
 	if [[ $s == user || -z $SUDO ]]; then
 		if [[ ${T_ST[$i]} == active ]]; then
-			quick "stopping $u…" "$u off${what:+ (this boot)}" tm_ctl "$s" "${cmd[@]}" "$u"
+			quick "stopping ${u}…" "$u off${what:+ (this boot)}" tm_ctl "$s" "${cmd[@]}" "$u"
 		else
-			quick "starting $u…" "$u on${what:+ (this boot)}" tm_ctl "$s" "${cmd[@]}" "$u"
+			quick "starting ${u}…" "$u on${what:+ (this boot)}" tm_ctl "$s" "${cmd[@]}" "$u"
 		fi
 		return
 	fi
@@ -2507,9 +2510,9 @@ tm_toggle() {
 tm_run() {
 	local i=$1 s=${T_SCOPE[$1]} a=${T_ACT[$1]}
 	if [[ $s == launchd ]]; then
-		quick "starting $a…" "started $a" launchctl start "$a"
+		quick "starting ${a}…" "started $a" launchctl start "$a"
 	elif [[ $s == user || -z $SUDO ]]; then
-		quick "starting $a…" "started $a" tm_ctl "$s" start "$a"
+		quick "starting ${a}…" "started $a" tm_ctl "$s" start "$a"
 	else
 		term_open "Run now — $a"
 		run_shown as_root systemctl start "$a"

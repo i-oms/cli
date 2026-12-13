@@ -34,6 +34,22 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 
 | # | Task | Status |
 | --- | --- | --- |
+| R1 | `check.sh` + CI on Linux, macOS, Windows | blocked — step 8 waits for the owner's first push, then the three CI logs |
+| C1 | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active |
+
+### C1 — CI triggers (2026-12-13)
+
+Goal: CI runs on pull requests targeting `main` and on direct pushes to
+`main` only; a push to `main` produced by merging a PR whose CI passed is
+skipped (no second run of the same code).
+
+1. [ ] `.github/workflows/ci.yml`: triggers restricted to `main`; a `gate`
+   job sets `run=false` for merge-commit (`Merge pull request #N`) and
+   squash (`... (#N)`) subjects on push events; the check matrix needs it.
+   Limitation: rebase merges carry no marker and still re-run.
+2. [ ] Docs: CONTRIBUTING.md CI paragraph, CHANGELOG `[Unreleased]`.
+3. [ ] Verify: YAML parses; gate logic tested on sample commit messages;
+   first real proof is the next PR + merge on GitHub.
 
 ## Roadmap (written 2026-12-11, nothing started)
 
@@ -51,8 +67,6 @@ said plainly; the task is removed from this file.
 
 | # | Task | Size | Needs |
 | --- | --- | --- | --- |
-| R1 | `check.sh` + CI on Linux, macOS, Windows | S | — |
-| R2 | `check-frames.sh`, a committed frame harness | M | R1 |
 | R3 | Shared action log | S | — |
 | R4 | `host_tool` in the library + jumps between tools | S | — |
 | R5 | Dispatcher: groups, favourites, recents | M | R2 |
@@ -104,42 +118,6 @@ verified: macOS" notes for the non-interactive paths.
 8. [ ] After the first push by the owner: read the three job logs, fix
    macOS / Linux failures as their own plan entries (expect some: BSD `ls`,
    `find`, `stat`-free paths have only been read, never run).
-
-### R2 — `check-frames.sh`, a committed frame harness
-
-Goal: the frame sweep of §6 stops being rebuilt and deleted each time.
-
-1. [ ] Write the replay checker as one POSIX `awk` program inside
-   `check-frames.sh`: input a captured `render` stream, `COLS`, `ROWS`;
-   split on `ESC[<row>;<col>H`, strip SGR, measure cells (count UTF-8 lead
-   bytes, not bytes), fail on a row longer than `COLS`, a cursor row above
-   `ROWS`, or a leftover unknown escape. Test it on three hand-made streams
-   (good, too wide, too tall).
-2. [ ] Define the per-target contract: an optional `tools/<name>/frames.sh`
-   (and `frames.sh` at the root for the dispatcher) that the harness sources
-   **after** the entry script. It defines `frames_seed` (fill the tool's
-   arrays with fixture data — no command runs) and `frames_states` (print
-   one state name per line) and `frames_apply STATE`. Document it in
-   CONTRIBUTING.md and DESIGN.md §8.
-3. [ ] Write the driver: for each width × height × color depth × state, set
-   `SETTINGS_FILE` to a scratch path, `detect_colors`, `make_blanks`,
-   `frames_apply`, `render > file`, check. Grids: `--quick` (widths 40 64 80
-   120 200, heights 8 16 24 50, 3 depths) for CI; default the full sweep of
-   §6 (40–200 × 8–50). Scratch under `${TMPDIR:-/tmp}`, removed on exit.
-   One `awk` per frame is ~1 s on Windows: batch a whole width × height row
-   into one `awk` run (frames separated by a marker line).
-4. [ ] `frames.sh` for the dispatcher and for `agents` (states: list, help,
-   settings, search, toast, busy, compact, too small).
-5. [ ] `frames.sh` for `nginx` (the smallest sheet tool); confirm the
-   contract fits the sheet layer, adjust once here rather than 19 times.
-6. [ ] The other sheet tools, one step each, in this order (most-changed
-   first): docker, health, logs, runners, disk, db, then the rest. Each
-   step: seed fixtures (include a long name, a wide-character name, an
-   empty list), list its states, run the full sweep.
-7. [ ] Wire `check-frames.sh --quick all` into `check.sh` (skippable with
-   `--no-frames`) and so into CI.
-8. [ ] Docs: AGENTS.md §3 and §6 "Frame rendering" (points at the script;
-   the manual recipe stays as the explanation), CHANGELOG.
 
 ### R3 — Shared action log
 

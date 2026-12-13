@@ -1,0 +1,251 @@
+# frames.sh — the docker tool's frame states for check-frames.sh.
+#
+# Sourced by ../../check-frames.sh after run.sh. Fixtures only: nothing here
+# may run docker, compose or any other command, and nothing may write outside
+# the harness scratch folder. See CONTRIBUTING.md "Frame check".
+
+frames_seed() {
+	[[ -n ${_FR_SEEDED:-} ]] && return 0
+	_FR_SEEDED=1
+	TUI_TITLE="DOCKER MANAGER"
+	TUI_DWG="DKR-002"
+	SUDO=""
+	return 0
+}
+
+# The fixture data set: every state starts from it, because a few states
+# (empty, pending, missing, offline, emptycompose) deliberately clear or
+# replace parts of it. `derive` fills the usage counts and compose projects
+# from the container list, exactly as a real scan does.
+fr_docker_fixture() {
+	local i
+	ENGINE=ok
+	ENGINE_ERR=""
+	ENGINE_VER=27.4.0
+	ENGINE_OS=linux/amd64
+	CTX=default
+	COMPOSE_CMD="docker compose"
+	COMPOSE_VER=2.31.0
+	LOADED=1
+	JOB=""
+	EXTRA_PENDING=0
+	BUSY_MSG=""
+	SCAN_DONE_MSG=""
+	MARKS=" "
+	NMARK=0
+	SEL_MEM=(0 0 0 0 0 0)
+	CNT=(0 0 0 0 0 0)
+
+	C_ID=(a1b2c3d4e5f6 b2c3d4e5f6a1 c3d4e5f6a1b2 d4e5f6a1b2c3 e5f6a1b2c3d4 f6a1b2c3d4e5 0a1b2c3d4e5f 1b2c3d4e5f6a 2c3d4e5f6a1b)
+	C_FULL=()
+	for i in 0 1 2 3 4 5 6 7 8; do
+		C_FULL+=("${C_ID[$i]}0123456789abcdef0123456789abcdef0123456789abcdef0123")
+	done
+	C_NAME=(web db worker api cache old legacy frame-fixture-a-very-long-container-name-that-must-clip 日本語-web)
+	C_STATE=(running running exited running paused dead exited running running)
+	C_IMAGE=(nginx:1.27 postgres:16 node:22 node:22 redis:7 hello-world:latest httpd:2.4 node:22 nginx:1.27)
+	C_STATUS=("Up 2 hours" "Up 2 hours (healthy)" "Exited (1) 2 hours ago" "Up About an hour" "Up About an hour (Paused)" Dead "Exited (0) 2 days ago" "Up 5 minutes" "Up 3 minutes")
+	C_PORTS=("0.0.0.0:80->80/tcp, [::]:80->80/tcp" "0.0.0.0:5432->5432/tcp, [::]:5432->5432/tcp" "" "127.0.0.1:3000->3000/tcp" "6379/tcp" "" "" "" "8080/tcp")
+	C_PROJ=(shop shop shop blog "" "" legacy "" "")
+	C_SVC=(web db worker api "" "" legacy "" "")
+	C_WDIR=(/home/dev/shop /home/dev/shop /home/dev/shop /home/dev/blog "" "" /srv/legacy "" "")
+	C_CFG=(/home/dev/shop/compose.yaml /home/dev/shop/compose.yaml /home/dev/shop/compose.yaml /home/dev/blog/docker-compose.yml "" "" /srv/legacy/docker-compose.yml "" "")
+	C_AGE=("2 hours ago" "2 hours ago" "3 hours ago" "About an hour ago" "About an hour ago" "1 month ago" "3 days ago" "5 minutes ago" "3 minutes ago")
+	C_NETS=(shop_default shop_default shop_default blog_default "" "" legacy_default "" "")
+	C_MNT=(shop_data shop_data "" "" "" "" legacy_www "" "")
+	C_CMD=("nginx -g 'daemon off;'" "postgres" "node worker.js" "node server.js" redis-server /hello httpd-foreground "node app.js" "nginx -g 'daemon off;'")
+
+	I_ID=(3a4b5c6d7e8f 4b5c6d7e8f9a 5c6d7e8f9a0b 6d7e8f9a0b1c 7e8f9a0b1c2d 8f9a0b1c2d3e 9a0b1c2d3e4f 0b1c2d3e4f5a 1c2d3e4f5a6b)
+	I_REPO=(nginx postgres node redis hello-world httpd "<none>" frame-fixture-a-very-long-image-repository-name-that-must-clip 日本語)
+	I_TAG=(1.27 16 22 7 latest 2.4 "<none>" tagname latest)
+	I_SIZE=(192MB 432MB 1.09GB 117MB 13.3kB 148MB 52.1MB 1.02GB 187MB)
+	I_AGE=("2 weeks ago" "3 weeks ago" "5 days ago" "2 weeks ago" "1 month ago" "6 days ago" "2 months ago" "1 minute ago" "4 days ago")
+
+	V_NAME=(shop_data app_cache legacy_www frame-fixture-a-very-long-volume-name-that-must-clip 日本語-data)
+	V_DRV=(local local local local local)
+	V_MP=(/var/lib/docker/volumes/shop_data/_data /var/lib/docker/volumes/app_cache/_data /var/lib/docker/volumes/legacy_www/_data /var/lib/docker/volumes/frame-fixture-a-very-long-volume-name-that-must-clip/_data /var/lib/docker/volumes/日本語-data/_data)
+	V_PROJ=(shop "" legacy "" "")
+
+	N_ID=(0b1c2d3e4f5a 1c2d3e4f5a6b 2d3e4f5a6b7c 3e4f5a6b7c8d 4f5a6b7c8d9e 5a6b7c8d9e0f 6b7c8d9e0f1a 7c8d9e0f1a2b)
+	N_NAME=(bridge host none shop_default blog_default legacy_default frame-fixture-a-very-long-network-name-that-must-clip 日本語-net)
+	N_DRV=(bridge host null bridge bridge bridge bridge bridge)
+	N_SCOPE=(local local local local local local local local)
+	N_INT=(0 0 0 0 0 0 0 0)
+
+	D_TYPE=(Images Containers "Local Volumes" "Build Cache")
+	D_TOTAL=(12 9 5 0)
+	D_ACTIVE=(8 3 4 0)
+	D_SIZE=(1.94GB 1.95GB 30.9MB 218MB)
+	D_RECL=("1.02GB (52%)" "1.95GB (99%)" "0B (0%)" "218MB (100%)")
+
+	# Usage counts and the compose projects come from the container list.
+	derive
+
+	C_CPU=(0.09% 0.21% "" 0.00% "" "" "" 0.04% 0.01%)
+	C_MEM=(24.5MiB 48.2MiB "" 31MiB "" "" "" 22.1MiB 18.7MiB)
+	C_MEMP=(0.32% 0.63% "" 0.41% "" "" "" 0.29% 0.24%)
+	C_NETIO=(1.2kB 800B "" 0B "" "" "" 0B 0B)
+	C_BLK=(0B 12.3MB "" 0B "" "" "" 0B 0B)
+	C_PIDS=(5 8 "" 7 "" "" "" 5 4)
+	return 0
+}
+
+# The empty data set: no containers, images, volumes, networks or projects.
+fr_docker_empty() {
+	C_ID=() C_FULL=() C_NAME=() C_STATE=() C_IMAGE=() C_STATUS=() C_PORTS=()
+	C_PROJ=() C_WDIR=() C_CFG=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
+	C_CPU=() C_MEM=() C_MEMP=() C_NETIO=() C_BLK=() C_PIDS=()
+	I_ID=() I_REPO=() I_TAG=() I_SIZE=() I_AGE=() I_USED=() I_USERS=()
+	V_NAME=() V_DRV=() V_MP=() V_PROJ=() V_USED=() V_USERS=()
+	N_ID=() N_NAME=() N_DRV=() N_SCOPE=() N_INT=() N_USED=() N_USERS=()
+	P_NAME=() P_WDIR=() P_CFG=() P_RUN=() P_TOT=() P_SVCS=()
+	D_TYPE=() D_TOTAL=() D_ACTIVE=() D_SIZE=() D_RECL=()
+	NRUN=0
+}
+
+frames_states() {
+	printf '%s\n' containers images volumes networks compose system search noresults help settings measuring pending missing offline empty toast busy marked compact smallfull tiny
+	((FR_QUICK)) && return 0
+	printf '%s\n' longname cjk end dangling stoppedcompose nocompose emptycompose
+}
+
+frames_deep() {
+	# The full 40-200 x 8-50 geometry sweep covers these states; every other
+	# state gets the boundary grid. containers carries both layouts (auto
+	# switches at 64x16), the help overlay has to fit at every size.
+	printf '%s\n' containers help
+}
+
+frames_apply() { # STATE
+	local st=$1
+	SHEET=0
+	SEL=0
+	OFF=0
+	QUERY=""
+	SEARCHING=0
+	HELP=0
+	SETTINGS=0
+	SET_ROW=0
+	TOAST=""
+	TOASTC=""
+	TOAST_ACK=""
+	DENSITY=auto
+	FRAME_CLEAR=0
+	FR_COLS=""
+	FR_ROWS=""
+	BG_PID=0
+	BUSY_MSG=""
+	fr_docker_fixture
+
+	case $st in
+	containers) SHEET=0 ;;
+	images) SHEET=1 ;;
+	volumes) SHEET=2 ;;
+	networks) SHEET=3 ;;
+	compose) SHEET=4 ;;
+	system) SHEET=5 ;;
+	search)
+		SHEET=0
+		SEARCHING=1
+		QUERY="shop"
+		;;
+	noresults)
+		SHEET=0
+		SEARCHING=1
+		QUERY="zzzz-no-container"
+		;;
+	help) HELP=1 ;;
+	settings)
+		SETTINGS=1
+		SET_ROW=2
+		;;
+	measuring)
+		SHEET=0
+		EXTRA_PENDING=1
+		;;
+	pending)
+		ENGINE=pending
+		ENGINE_VER="…"
+		LOADED=0
+		fr_docker_empty
+		;;
+	missing)
+		ENGINE=missing
+		ENGINE_VER="?"
+		fr_docker_empty
+		;;
+	offline)
+		ENGINE=down
+		ENGINE_VER="?"
+		ENGINE_ERR="Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
+		fr_docker_empty
+		;;
+	empty)
+		fr_docker_empty
+		;;
+	toast)
+		TOAST="✔ removed web"
+		TOASTC=$GR
+		;;
+	busy)
+		BG_PID=$$
+		BUSY_MSG="reading Docker state…"
+		JOB=scan
+		;;
+	marked)
+		SHEET=0
+		MARKS=" ${C_FULL[0]} ${C_FULL[1]} "
+		;;
+	compact) DENSITY=compact ;;
+	smallfull)
+		# Comfortable at a size below 64x16: the full-layout notice.
+		DENSITY=comfortable
+		FR_COLS=50
+		FR_ROWS=10
+		;;
+	tiny)
+		FR_COLS=32
+		FR_ROWS=6
+		;;
+	longname)
+		SHEET=0
+		SEL=7
+		;;
+	cjk)
+		SHEET=0
+		SEL=8
+		;;
+	end)
+		SHEET=0
+		;;
+	dangling)
+		SHEET=1
+		SEL=6
+		;;
+	stoppedcompose)
+		SHEET=4
+		SEL=2
+		;;
+	nocompose)
+		SHEET=4
+		COMPOSE_CMD=""
+		COMPOSE_VER=""
+		;;
+	emptycompose)
+		SHEET=4
+		P_NAME=() P_WDIR=() P_CFG=() P_RUN=() P_TOT=() P_SVCS=()
+		;;
+	esac
+
+	build_list
+	case $st in
+	longname) SEL=7 ;;
+	cjk) SEL=8 ;;
+	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
+	dangling) SEL=6 ;;
+	stoppedcompose) SEL=2 ;;
+	esac
+	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))
+	((SEL < 0)) && SEL=0
+	return 0
+}

@@ -44,13 +44,7 @@ jobs:
           fetch-depth: 0
 
       - name: Sanity checks
-        run: |
-          bash -n cli.sh
-          bash -n lib/tui.sh
-          bash -n tools/agents/run.sh
-          bash check-theme.sh
-          bash cli.sh list >/dev/null
-          bash cli.sh agents --list >/dev/null
+        run: bash check.sh --quick
 
       - name: Create GitHub release
         env:

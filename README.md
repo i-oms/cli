@@ -1349,6 +1349,7 @@ terminal) at 64×16 or larger. Below 40×8 the UI only prints a notice.
 cli.sh               entry point: picker, table, dispatch, install, update
 bootstrap.sh         one-command installer (fetch, then cli.sh install)
 check-theme.sh       guard: no tool may redefine a shared UI function
+check.sh             one command for every fast check (also runs in CI)
 lib/tui.sh           shared TUI runtime: palette, helpers, keys, terminal
 lib/ports.sh         shared socket-table parser (ports, firewall, proc)
 lib/net.sh           shared DNS-flush, resolver, elevation and Windows net.exe / netsh helpers (hosts, net, users, firewall)
@@ -1360,7 +1361,7 @@ lib/docker.sh        shared docker CLI wrappers: path conversion off, winpty (do
 lib/util.sh          shared command watchdog for systems without `timeout` (db, net)
 tools/<name>/        one folder per tool: tool.conf, entry script, its config
 settings.conf        your UI preferences (git-ignored, created on first change)
-.github/             issue templates and the release workflow
+.github/             issue templates, the CI checks and the release workflow
 ```
 
 ## 🤝 Contributing
