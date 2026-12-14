@@ -88,6 +88,18 @@ Windows unless `nt_is_admin` (with the "Run as administrator" hint).
 when nothing took it. The checks sheet's history row is `det_spark_row`
 (`lib/tui.sh`).
 
+**Detail pane (U1).** A watched check's history (the stored samples,
+`R_HIST`) is a "history" section: the latency sparkline, min / avg / max
+and a `det_strip` of results (mint answered, coral failed) with the
+failure share. An HTTP check's curl timings (cumulative) become one
+`det_stack` of dns / connect / tls / wait / transfer. A hop shows every
+hop's trace time as `det_bars` (the hop accented); hop history keeps the
+sparkline only, since a probe round counts as failed only when no reply
+came back. An interface adds in + out traffic of every interface as bars
+(already read by the scan). DNS lookups show all answers (40 max) and the
+resolver comparison under `det_sub` sections; routes and neighbours list
+40 rows instead of 8. Nothing new is gathered.
+
 Verified (2026-12-03): Windows 11 Git Bash read-only (ipconfig, netsh,
 nslookup incl. NXDOMAIN, MX/TXT/NS via 1.1.1.1, CAA refused correctly,
 4-resolver compare, tracert + hop probe to 127.0.0.1, HTTP/TCP/ping checks

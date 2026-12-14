@@ -88,6 +88,19 @@ without sudo. Keys are turned off with the marker `#~ ` (reversible).
 sets `0440 0:0`, runs `visudo -c` and removes the file on failure; names
 with a dot or `~` are refused (sudo would ignore them).
 
+**Detail pane.** No new data; render reads the scan arrays only. A user is
+grouped (`det_sub` access / password / logins / ssh keys): every group,
+sudo and ssh policy; the password state plus a `pw age` ruler (days since
+the last change against the shadow maximum, amber inside the warn days,
+coral past it; Linux with a real maximum only); the last login, the
+user's other recorded sessions (newest 8, the one already shown as "last"
+skipped) and how many failing sources tried the name; one row per
+authorized key (type/bits word, off, comment — never key material) with
+the key-state dot. A group stacks its accounts (members and primary) by
+the USERS state colors. A key lists the user's other keys. A failed-login
+source shows the worst six sources as bars (selection in accent); a session
+lists the user's other sessions.
+
 Verified (2026-12-03): Debian 12 (shadow, sudo, OpenSSH with PAM) as a
 NOPASSWD sudo operator 81/81 and as root 8/8 — create key-only/password
 users, sshd key logins, lock+expire blocks keys and unlock restores them,

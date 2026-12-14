@@ -89,6 +89,17 @@ for its lone-copy fallback. The tool's own Task Scheduler wizard keeps its
 preset menu (it never took cron expressions), so it does not use
 `sc_win_sched`.
 
+**Detail pane (U1).** The next runs of a crontab / system job are a
+`det_bars` timeline under a `det_sub` "next runs": one bar per run, the
+time from now to it on the scale of the last one (so weekend or month-end
+gaps show as jumps), weekday + date as the name, the soonest accented. The
+scan now computes 5 runs per job (`cl_sched_info`, was 3; pure bash, in
+the background scan, no new fork). Every sheet ends with a `det_stack` of
+its items by state (jobs active / warning / problem / off, timers active /
+failed / inactive, tasks ready / last fail / disabled), counted once in
+`build_list` (`cn_count` → `CN_G/Y/R/D`), never per frame. No run
+history exists for cron jobs (cron keeps none), so there is no strip.
+
 Verified (2026-12-02): evaluator 47/47 against an independent brute-force
 reference (36 expressions × 5 runs, 11 invalid ones rejected); Debian 12
 (cron) 40/40 and Alpine (busybox crond) 33/33 live action checks (new with

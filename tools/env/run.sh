@@ -102,7 +102,7 @@ W_RT=() W_NAME=() W_PATH=() W_VER=() W_KIND=() W_OWNER=()        # every copy
 M_ID=() M_RT=() M_PATH=() M_INIT=() M_PROF=()                    # managers
 V_RT=() V_MGR=() V_VER=() V_DEF=() V_CUR=() V_PATH=()            # versions
 Q_RT=() Q_FILE=() Q_VAL=()                                       # project pins
-P_DIR=() P_OK=() P_NBIN=() P_DUP=() P_SRC=() P_SHD=() P_SHS=() P_EX=()
+P_DIR=() P_OK=() P_NBIN=() P_DUP=() P_SRC=() P_SHD=() P_SHS=() P_EX=() P_BY=() P_OV=()
 E_NAME=() E_VAL=() E_SRC=() E_LINE=() E_KIND=() E_ISSUE=() E_TYPE=() # variables
 X_SEV=() X_TEXT=() X_SHEET=() X_KEY=() X_FIX=()                  # doctor
 U_RAW=() U_UNIX=() U_TYPE=""                                     # Windows user PATH
@@ -929,19 +929,27 @@ scan_job() {
 
 	prog_step
 	# Shadow map: names that an earlier PATH entry already provides.
-	local -a s_shd=() s_shs=() s_ex=()
+	# Per entry also: up to 24 hidden names, the entries that win over it
+	# ("by", 1-based) and the later entries it wins over ("over"). Tabs are
+	# whitespace to read, so an empty field travels as "-".
+	local -a s_shd=() s_shs=() s_ex=() s_by=() s_ov=()
 	if [[ -n $T && -s ${T}names ]]; then
-		while IFS=$'\t' read -r k i j v; do
+		while IFS=$'\t' read -r k i j v w x; do
 			s_shd[k]=$i
 			s_shs[k]=$j
-			s_ex[k]=$v
+			s_ex[k]=${v#-}
+			s_by[k]=${w#-}
+			s_ov[k]=${x#-}
 		done < <(awk -F'\t' -v win=$wn '
 			{ n = $2; if (win) { n = tolower(n); sub(/\.(exe|cmd|bat|com)$/, "", n) }
-			  if (n in first) { if (first[n] != $1) { shd[$1]++; shs[first[n]]++
-			      if (cnt[$1] < 4) { ex[$1] = ex[$1] (cnt[$1] ? " " : "") n; cnt[$1]++ } } }
+			  if (n in first) { if (first[n] != $1) { f = first[n]; shd[$1]++; shs[f]++
+			      if (cnt[$1] < 24) { ex[$1] = ex[$1] (cnt[$1] ? " " : "") n; cnt[$1]++ }
+			      if (!((f, $1) in pr)) { pr[f, $1] = 1
+			          by[$1] = by[$1] (by[$1] == "" ? "" : " ") (f + 1)
+			          ov[f] = ov[f] (ov[f] == "" ? "" : " ") ($1 + 1) } } }
 			  else first[n] = $1 }
-			END { for (i in shd) printf "%s\t%d\t%d\t%s\n", i, shd[i], shs[i] + 0, ex[i]
-			      for (i in shs) if (!(i in shd)) printf "%s\t0\t%d\t\n", i, shs[i] }' "${T}names")
+			END { for (i in shd) printf "%s\t%d\t%d\t%s\t%s\t%s\n", i, shd[i], shs[i] + 0, ex[i], by[i], (i in ov) ? ov[i] : "-"
+			      for (i in shs) if (!(i in shd)) printf "%s\t0\t%d\t-\t-\t%s\n", i, shs[i], ov[i] }' "${T}names")
 	fi
 
 	prog_step
@@ -1049,8 +1057,8 @@ scan_job() {
 			fi
 		fi
 		v=${s_ex[$n]:-}
-		printf 'P|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$((n + 1))" "${path_e[$n]//|/!}" "${p_ok[$n]}" "${p_nb[$n]}" \
-			"${p_dup[$n]}" "$src" "${s_shd[$n]:-0}" "${s_shs[$n]:-0}" "$v"
+		printf 'P|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$((n + 1))" "${path_e[$n]//|/!}" "${p_ok[$n]}" "${p_nb[$n]}" \
+			"${p_dup[$n]}" "$src" "${s_shd[$n]:-0}" "${s_shs[$n]:-0}" "$v" "${s_by[$n]:-}" "${s_ov[$n]:-}"
 	done
 
 	# Managers: initialised in this shell? set up in a profile?
@@ -1225,14 +1233,14 @@ scan_job() {
 
 # --- Applying the scan (fork-free) ----------------------------------------------
 scan_apply() { # stdin: scan_job output
-	local tag a b c d e f g h i got=0 n
+	local tag a b c d e f g h i xb xo got=0 n
 	local -a rt_ver=()
 	R_STATE=() R_VER=() R_PATH=() R_OWNER=() R_NOTE=()
 	W_RT=() W_NAME=() W_PATH=() W_VER=() W_KIND=() W_OWNER=()
 	M_ID=() M_RT=() M_PATH=() M_INIT=() M_PROF=()
 	V_RT=() V_MGR=() V_VER=() V_DEF=() V_CUR=() V_PATH=()
 	Q_RT=() Q_FILE=() Q_VAL=()
-	P_DIR=() P_OK=() P_NBIN=() P_DUP=() P_SRC=() P_SHD=() P_SHS=() P_EX=()
+	P_DIR=() P_OK=() P_NBIN=() P_DUP=() P_SRC=() P_SHD=() P_SHS=() P_EX=() P_BY=() P_OV=()
 	E_NAME=() E_VAL=() E_SRC=() E_LINE=() E_KIND=() E_ISSUE=() E_TYPE=()
 	X_SEV=() X_TEXT=() X_SHEET=() X_KEY=() X_FIX=()
 	U_RAW=() U_UNIX=() U_TYPE=""
@@ -1244,7 +1252,7 @@ scan_apply() { # stdin: scan_job output
 		R_OWNER+=("")
 		R_NOTE+=("")
 	done
-	while IFS='|' read -r tag a b c d e f g h i; do
+	while IFS='|' read -r tag a b c d e f g h i xb xo; do
 		case $tag in
 		H) H_OS=$a H_SHELL=$b H_PROFILE=$c H_PM=$d got=1 ;;
 		R) R_STATE[a]=$b R_VER[a]=$c R_PATH[a]=$d R_OWNER[a]=$e R_NOTE[a]=$f ;;
@@ -1285,6 +1293,8 @@ scan_apply() { # stdin: scan_job output
 			P_SHD+=("${g:-0}")
 			P_SHS+=("${h:-0}")
 			P_EX+=("$i")
+			P_BY+=("$xb")
+			P_OV+=("$xo")
 			;;
 		E)
 			E_NAME+=("$a")
@@ -1670,7 +1680,12 @@ det_runtime() {
 		[[ ${W_RT[$k]} == "$i" ]] || continue
 		n=$((n + 1))
 	done
+	for ((k = 0; k < ${#Q_RT[@]}; k++)); do
+		[[ ${Q_RT[$k]} == "$rt" ]] && det_field pinned "${Q_VAL[$k]} (${Q_FILE[$k]})"
+	done
 	if ((n > 1)); then
+		# Every copy on PATH, in PATH order: the first one runs.
+		det_sub "copies on PATH ($n)"
 		line=""
 		for ((k = 0; k < ${#W_RT[@]}; k++)); do
 			[[ ${W_RT[$k]} == "$i" ]] || continue
@@ -1679,14 +1694,15 @@ det_runtime() {
 			[[ ${W_KIND[$k]} != bin ]] && v=${W_KIND[$k]}
 			line+="$v ${ETL}|"
 		done
-		det_list copies "${line%|}" "|"
+		det_list "" "${line%|}" "|"
 	fi
 	rt_mgrs "$rt"
 	rt_versions "$rt"
-	[[ -n $RMG ]] && det_field managers "$RMG ($RVN versions)"
-	for ((k = 0; k < ${#Q_RT[@]}; k++)); do
-		[[ ${Q_RT[$k]} == "$rt" ]] && det_field pinned "${Q_VAL[$k]} (${Q_FILE[$k]})"
-	done
+	if [[ -n $RMG ]]; then
+		det_sub "versions ($RVN)"
+		det_field managers "$RMG"
+		ev_ver_rows "$rt" -1
+	fi
 	if [[ ${R_STATE[$i]} == missing ]]; then
 		if ev_pkg_cmd "$i"; then
 			line="${PKC[*]}"
@@ -1702,6 +1718,26 @@ det_runtime() {
 		dl_cta "$RC" "${RS}" "install"
 		dl_keys "i|install" "v|copies"
 	fi
+}
+
+ev_ver_rows() { # runtime id, selected version row (-1 none) : one row per version a manager holds
+	local j lbl v n=0 more=0
+	for ((j = 0; j < ${#V_VER[@]}; j++)); do
+		[[ ${V_RT[$j]} == "$1" ]] || continue
+		n=$((n + 1))
+		if ((n > DET_LIST_MAX)); then
+			more=$((more + 1))
+			continue
+		fi
+		lbl=""
+		((V_DEF[j])) && lbl=default
+		((V_CUR[j])) && lbl="in use"
+		v="${V_VER[$j]}  ${V_MGR[$j]}"
+		((j == $2)) && v+="  < this"
+		det_field "$lbl" "$v"
+	done
+	((more)) && det_field "" "(+$more more)"
+	return 0
 }
 
 det_version() {
@@ -1728,6 +1764,11 @@ det_version() {
 	done
 	ev_tilde "$EV_PROJ"
 	det_field project "$ETL"
+	rt_versions "${V_RT[$i]}"
+	if ((RVN > 1)); then
+		det_sub "all ${V_RT[$i]} versions ($RVN)"
+		ev_ver_rows "${V_RT[$i]}" "$i"
+	fi
 	cta_mark
 	dl_cta "$code" "${V_MGR[$i]}" "use as default"
 	dl_keys "p|pin here" "i|install" "d|uninstall" "v|available"
@@ -1748,18 +1789,72 @@ det_path() {
 	det_field source "${P_SRC[$i]:-unknown}"
 	if ((P_OK[i] == 1)) && [[ -z ${P_DUP[$i]} ]]; then
 		det_field programs "${P_NBIN[$i]}"
-		if ((P_SHD[i] > 0)); then
-			det_field hidden "${P_SHD[$i]} (an earlier entry wins)"
-			det_list e.g. "${P_EX[$i]}" " "
+		if ((P_SHD[i] > 0 || P_SHS[i] > 0)); then
+			det_sub "shadowing"
+			if ((P_SHD[i] > 0)); then
+				det_field hidden "${P_SHD[$i]} (an earlier entry wins)"
+				[[ -n ${P_BY[$i]:-} ]] && det_field "by" "#${P_BY[$i]// / #}"
+				[[ -n ${P_EX[$i]} ]] && dl_wrap "$MU" "${P_EX[$i]}"
+			fi
+			if ((P_SHS[i] > 0)); then
+				det_field hides "${P_SHS[$i]} in later entries"
+				[[ -n ${P_OV[$i]:-} ]] && det_field "in" "#${P_OV[$i]// / #}"
+			fi
 		fi
-		((P_SHS[i] > 0)) && det_field hides "${P_SHS[$i]} in later entries"
 	fi
+	det_path_all "$i"
 	cta_mark
 	local code=g
 	st=ok
 	case ${P_OK[$i]} in 0) st=missing code=y ;; 2) st=empty code=y ;; esac
 	dl_cta "$code" "$st" "list files"
 	dl_keys "K|up" "J|down" "d|remove" "x|dedupe" "i|add" "e|source"
+}
+
+det_path_all() { # selected entry : the whole PATH — entry states, and the folders with most programs
+	local k nok=0 nmiss=0 ndup=0 nemp=0 nshd=0 j b t m
+	local -a top=()
+	((${#P_DIR[@]} > 1)) || return 0
+	for ((k = 0; k < ${#P_DIR[@]}; k++)); do
+		if [[ -n ${P_DUP[$k]} ]]; then
+			ndup=$((ndup + 1))
+		else
+			case ${P_OK[$k]} in
+			0) nmiss=$((nmiss + 1)) ;;
+			2) nemp=$((nemp + 1)) ;;
+			*) if ((P_SHD[k] > 0)); then nshd=$((nshd + 1)); else nok=$((nok + 1)); fi ;;
+			esac
+		fi
+	done
+	det_sub "whole PATH (${#P_DIR[@]})"
+	det_stack entries "ok|$nok|g|$nok" "shadowed|$nshd|c|$nshd" "missing|$nmiss|y|$nmiss" \
+		"duplicate|$ndup|y|$ndup" "empty|$nemp|r|$nemp"
+	# The five folders with the most programs (PATH is short: a scan per
+	# frame is a few dozen compares), plus the selected one when not among them.
+	for ((m = 0; m < 5; m++)); do
+		b=-1
+		for ((k = 0; k < ${#P_DIR[@]}; k++)); do
+			((P_OK[k] == 1)) && [[ -z ${P_DUP[$k]} ]] || continue
+			case " ${top[*]} " in *" $k "*) continue ;; esac
+			((b < 0 || P_NBIN[k] > P_NBIN[b])) && b=$k
+		done
+		((b < 0 || P_NBIN[b] == 0)) && break
+		top+=("$b")
+	done
+	((${#top[@]})) || return 0
+	case " ${top[*]} " in *" $1 "*) ;; *) ((P_OK[$1] == 1)) && [[ -z ${P_DUP[$1]} ]] && top+=("$1") ;; esac
+	local -a bars=()
+	for k in "${top[@]}"; do
+		ev_tilde "${P_DIR[$k]}"
+		t=${ETL%/*}
+		t="${t##*/}/${ETL##*/}" # the last two folders tell entries apart
+		[[ $ETL == */* ]] || t=$ETL
+		j=""
+		((k == $1)) && j=a
+		bars+=("#$((k + 1)) $t|${P_NBIN[$k]}|${P_NBIN[$k]}|$j")
+	done
+	det_sub "most programs"
+	det_bars 0 "${bars[@]}"
 }
 
 det_var() {
@@ -1780,6 +1875,15 @@ det_var() {
 		det_field source "${E_SRC[$i]}"
 	fi
 	[[ -n ${E_ISSUE[$i]} ]] && DL+=("${RE}${E_ISSUE[$i]}${R}")
+	# A PATH-like value (PYTHONPATH, MANPATH, CLASSPATH …): one row per entry.
+	if [[ ${E_NAME[$i]} == *PATH* || ${E_NAME[$i]} == *Path* ]] && ! ev_secret "${E_NAME[$i]}"; then
+		local sep=":"
+		[[ ${E_VAL[$i]} == *";"* ]] && sep=";"
+		if [[ ${E_VAL[$i]} == *"$sep"* ]] && ! [[ $sep == ":" && ${E_VAL[$i]} == [A-Za-z]:[\\/]* ]]; then
+			det_sub "entries"
+			det_list "" "${E_VAL[$i]}" "$sep"
+		fi
+	fi
 	cta_mark
 	dl_cta "$code" "${E_KIND[$i]}" "edit"
 	dl_keys "e|edit" "d|remove" "v|reveal" "i|add"
@@ -1800,6 +1904,14 @@ det_doctor() {
 	bashprofile) det_field fix "make ~/.bash_profile read ~/.bashrc" ;;
 	*) det_field fix "by hand (Enter shows it)" ;;
 	esac
+	if ((${#X_SEV[@]} > 1)); then
+		local k np=0 nw=0
+		for ((k = 0; k < ${#X_SEV[@]}; k++)); do
+			if [[ ${X_SEV[$k]} == r ]]; then np=$((np + 1)); else nw=$((nw + 1)); fi
+		done
+		DL+=("")
+		det_stack all "problems|$np|r|$np" "warnings|$nw|y|$nw"
+	fi
 	cta_mark
 	dl_cta "${X_SEV[$i]}" "${X_TEXT[$i]%%:*}" "go to it"
 	if [[ -n ${X_FIX[$i]} ]]; then dl_keys "x|fix it"; else dl_keys "Enter|show"; fi

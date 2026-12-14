@@ -69,6 +69,15 @@ again. 50k-line file: folded scan ~4 s in the background (mostly forks:
 folder:** `--list` works without `lib/` (it only says the flush method is
 unknown); the TUI needs `lib/tui.sh`, `T` and `F` need `lib/net.sh`.
 
+**Detail pane** (U1). On / off names are a stack (all one way: a plain
+row) for a group, a folded group or run, and the whole file on SYSTEM. A
+group lists its entries (`ip name`, `(off)` marked, 40 max) found by a
+binary search on `E_LN` from the block's first line, so it costs the
+same at 50k lines; folded groups are not expanded. The largest groups
+(`G_TOP`, ranked once per scan in `hs_rank_groups`) are bars on a group
+(selection in the accent) and on the hosts-file row; a profile shows the
+names per saved profile. No new data or forks.
+
 Verified (2026-12-02): round trips above; 64/64 action checks on scratch
 files (toggle with the rest byte-identical, BOM and missing final newline
 kept, add / conflict add disabling the old line / add into a group and a new

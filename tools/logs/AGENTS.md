@@ -99,6 +99,19 @@ container without `max-size`, coral over 1 GiB), searches (saved searches
 with their last count). Marks (`Space`, `a`, `Esc`) on sources only, by
 `S_KEY`.
 
+**Detail pane graphs.** The scan awk also returns, per source, the lines
+of the last 24 h and the errors and warnings per hour of it (`C|` fields
+9–11 → `S_L24`, `S_HE`, `S_HW`: 24 counts, oldest first, empty when the
+day had none; same pass, no extra fork). The errors block (`det_sub`)
+draws `errors/h` and `warn/h` sparklines and, when the source sends more
+than problems, a `by level` stack (error / warning / other). A file shows
+its live file and rotated copies as bars on one scale (accent = live,
+"gz" when compressed; from `S_ROT`, at most 12 rows); the SPACE sheet
+shows the six largest sources (live + rotated) with the selection in
+accent. A top message shows its share of the source's errors (or
+warnings) of the day, the message, and the first and newest examples. A
+saved search puts its last count on a ruler against its threshold.
+
 **Reading.** `Enter` view (file: `less +G`; journal `journalctl -n`,
 `docker logs --tail`, the newest events, `log show --last 10m`), `f`/`L`
 follow (`tail -F` — several marked files at once —, `journalctl -f`,

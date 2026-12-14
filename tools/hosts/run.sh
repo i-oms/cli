@@ -109,6 +109,7 @@ FL_LABEL="" FL_ROOT=0
 FL_CMDS=()
 E_LN=() E_IP=() E_NM=() E_ON=() E_G=() E_NN=() E_POS=() E_FL=() E_OT=() E_FIRST=() E_CM=()
 G_NAME=() G_S=() G_E=() G_N=() G_ON=() G_CF=() G_DUP=() G_FOLD=() G_KIND=()
+G_TOP="" # the 8 largest groups (indices, largest first), once per scan
 R_IDX=() R_NM=() R_ST=() R_DC=() R_AUX=() R_HAY=()
 X_LN=() X_KIND=() X_TXT=()
 M_IP=() M_NM=()
@@ -645,8 +646,25 @@ scan_apply() { # stdin: scan_job output
 	for ((i = 0; i < ${#P_NAME[@]}; i++)); do
 		case $cur in *" ${P_NAME[$i]}.hosts "*) P_CUR+=(1) ;; *) P_CUR+=(0) ;; esac
 	done
+	hs_rank_groups
 	((got)) || return 1
 	return 0
+}
+
+hs_rank_groups() { # -> G_TOP, the panes' "groups by size" bars (once per scan)
+	# A selection pass per place, no sort; runs are not groups.
+	local n i bi bv
+	G_TOP=""
+	for ((n = 0; n < 8; n++)); do
+		bi=-1 bv=0
+		for ((i = 0; i < ${#G_NAME[@]}; i++)); do
+			[[ ${G_KIND[$i]} == group ]] && ((G_N[i] > bv)) || continue
+			[[ " $G_TOP " == *" $i "* ]] && continue
+			bi=$i bv=${G_N[$i]}
+		done
+		((bi < 0)) && break
+		G_TOP+="${G_TOP:+ }$bi"
+	done
 }
 
 # --- Job control ----------------------------------------------------------------
@@ -903,12 +921,70 @@ det_entry() {
 	fi
 }
 
+hs_onoff() { # on total : the names as an on/off stack (all one way: one row)
+	if (($1 > 0 && $1 < $2)); then
+		count_h "$1"
+		local a=$CH
+		count_h $(($2 - $1))
+		det_stack names "on|$1|g|$a" "off|$(($2 - $1))|d|$CH"
+	else
+		count_h "$2"
+		if (($1 > 0)); then det_field names "$CH (all on)"; else det_field names "$CH (all off)"; fi
+	fi
+}
+
+hs_groupbars() { # [selected group] : the largest groups as bars, the selection in the accent
+	local me=${1:--1} x on=0
+	local -a bars=()
+	for x in $G_TOP; do
+		count_h "${G_N[$x]}"
+		if ((x == me)); then
+			bars+=("${G_NAME[$x]}|${G_N[$x]}|$CH|a")
+			on=1
+		else
+			bars+=("${G_NAME[$x]}|${G_N[$x]}|$CH")
+		fi
+	done
+	if ((me >= 0 && !on)); then
+		count_h "${G_N[$me]}"
+		bars+=("${G_NAME[$me]}|${G_N[$me]}|$CH|a")
+	fi
+	((${#bars[@]} > 1)) || return 0
+	det_sub "groups by size"
+	det_bars 0 "${bars[@]}"
+}
+
+hs_members() { # group : its entries, from the first line of the block
+	# E_* is in file order, so a binary search finds the block's first
+	# entry and the walk stops after DET_LIST_MAX (fork-free, any size).
+	local g=$1 lo=0 hi=${#E_LN[@]} mid k n=0 more=0 lst="" us=$'\037'
+	while ((lo < hi)); do
+		mid=$(((lo + hi) / 2))
+		if ((E_LN[mid] < G_S[g])); then lo=$((mid + 1)); else hi=$mid; fi
+	done
+	for ((k = lo; k < ${#E_LN[@]}; k++)); do
+		((G_E[g] > 0 && E_LN[k] > G_E[g])) && break
+		((E_G[k] == g)) || continue
+		if ((n < DET_LIST_MAX)); then
+			if ((E_ON[k])); then lst+="${E_IP[$k]} ${E_NM[$k]}$us"; else lst+="${E_IP[$k]} ${E_NM[$k]} (off)$us"; fi
+		else
+			more=$((more + 1))
+		fi
+		n=$((n + 1))
+	done
+	((n)) || return 0
+	det_sub "entries"
+	det_list "" "$lst" "$us"
+	((more)) && det_field "" "(+$more more)"
+	return 0
+}
+
 det_folded() {
 	local g=$1
 	group_code "$g"
 	det_head "${G_NAME[$g]}"
 	det_state "$GC" "$GST"
-	det_field names "${G_N[$g]} (${G_ON[$g]} on)"
+	hs_onoff "${G_ON[$g]}" "${G_N[$g]}"
 	det_field lines "${G_S[$g]}–${G_E[$g]}"
 	((G_CF[g] > 0)) && det_field conflict "${G_CF[$g]} names"
 	((G_DUP[g] > 0)) && det_field dups "${G_DUP[$g]} names"
@@ -951,7 +1027,7 @@ det_group() {
 	group_code "$g"
 	det_head "${G_NAME[$g]}"
 	det_state "$GC" "$GST"
-	det_field names "${G_N[$g]} (${G_ON[$g]} on)"
+	hs_onoff "${G_ON[$g]}" "${G_N[$g]}"
 	if ((G_E[g])); then det_field lines "${G_S[$g]}–${G_E[$g]}"; else det_field lines "${G_S[$g]}– (no end marker)"; fi
 	((G_CF[g] > 0)) && det_field conflict "${G_CF[$g]} names"
 	((G_DUP[g] > 0)) && det_field dups "${G_DUP[$g]} names"
@@ -959,6 +1035,8 @@ det_group() {
 	1) det_field view "folded (f unfolds)" ;;
 	2) det_field view "expanded (f folds)" ;;
 	esac
+	((G_FOLD[g] == 1)) || hs_members "$g"
+	hs_groupbars "$g"
 	cta_mark
 	dl_cta "$GC" "$GST" "show its entries"
 	dl_keys "t|all on/off" "n|rename" "d|delete" "I|import into it"
@@ -973,6 +1051,17 @@ det_profile() {
 	det_field names "${P_N[$i]}"
 	[[ -n ${P_NOTE[$i]} ]] && det_field note "${P_NOTE[$i]}"
 	det_field file "$PROFILE_DIR/${P_NAME[$i]}.hosts"
+	if ((${#P_NAME[@]} > 1)); then
+		# Names per saved profile, this one in the accent (profiles are few).
+		local k
+		local -a bars=()
+		for ((k = 0; k < ${#P_NAME[@]}; k++)); do
+			count_h "${P_N[$k]}"
+			if ((k == i)); then bars+=("${P_NAME[$k]}|${P_N[$k]}|$CH|a"); else bars+=("${P_NAME[$k]}|${P_N[$k]}|$CH"); fi
+		done
+		det_sub "names per profile"
+		det_bars 0 "${bars[@]}"
+	fi
 	cta_mark
 	dl_cta "$code" "$st" "apply (diff first)"
 	dl_keys "v|diff" "d|delete" "p|save another"
@@ -990,7 +1079,8 @@ det_system() {
 		det_field path "$HF"
 		if [[ $HF_STATE == ok ]]; then
 			det_field size "$HF_BYTES bytes · $T_LINES lines"
-			det_field names "$T_NE ($T_ON on) · ${#G_NAME[@]} groups"
+			det_field groups "$T_NG"
+			hs_onoff "$T_ON" "$T_NE"
 			c=LF
 			((T_CR * 2 > T_LINES)) && c=CRLF
 			((T_BOM)) && c+=" + BOM"
@@ -1007,6 +1097,7 @@ det_system() {
 			det_field write "no (read-only)"
 		fi
 		det_field backups "$BACKUP_DIR (${#B_FILE[@]})"
+		[[ $HF_STATE == ok ]] && hs_groupbars
 		cta_mark
 		dl_cta g "$HF_STATE" "view"
 		dl_keys "E|edit the file" "p|save as profile" "F|flush DNS"

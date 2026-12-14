@@ -148,7 +148,17 @@ seen by the TUI appends `epoch|source|worst|key=state:value;…` to
 `state/history` (a quiet refresh with no change writes at most one line per
 five minutes); the file is trimmed to `history` lines once it is 10 % over.
 The digest gives each finding its "since", a 30-value sparkline
-(`det_spark_row`) and the state-change events of sheet 04.
+(`det_spark_row`) and the state-change events of sheet 04. The same awk
+pass also emits a state strip per finding (`HS`'s sixth field, the last
+`HL_SKEEP` = 60 runs as `g y r d` codes) and `HW|codes`, each run's worst
+state; `tui_record` grows both by one cell per recorded line. They draw
+as `det_strip` rows: `states` on a finding, a custom check (in place of
+its 0/1 sparkline) and a HISTORY event, `worst` on SCHEDULE "Last
+recorded run" (with `b/n not ok` beside it), which also gets the last
+run's checks by state as a `det_stack`. A multi-instance check with a
+scale (disk, inodes, certs, backup, …) lists every instance as
+`det_bars` under `instances` on the finding (the selection in the accent,
+the rest in their state's color) and on the CHECKS row.
 
 **Schedule.** `t` installs / removes a cron line (Windows: a Task Scheduler
 task) tagged `cli-toolbox-health-check` through `lib/sched.sh`

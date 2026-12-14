@@ -1257,6 +1257,64 @@ us_keyword() { # n word -> KW, "1 key" / "3 keys"
 	if (($1 == 1)); then KW="1 $2"; else KW="$1 ${2}s"; fi
 }
 
+us_dot_row() { # label code text : a detail row "label   ● text", the dot in the state color
+	local lbl t v
+	printf -v lbl '%-9s' "$1"
+	dot_of "$2"
+	ctl_clean t "$3"
+	fit_to v "$t" $((DET_W - 11))
+	DL+=("${DI}${lbl}${R}${DC}${DG}${R} ${MU}${v}${R}")
+}
+
+us_user_keys() { # user [key index to skip] : one row per authorized key of the user
+	local j n=0 lbl=keys t
+	for ((j = 0; j < ${#K_USER[@]}; j++)); do
+		[[ ${K_USER[$j]} == "$1" && $j != "${2:--1}" ]] || continue
+		key_state "$j"
+		t=$KYS
+		((K_OFF[j])) && t+=" off"
+		t+=" · ${K_CMT[$j]:-line ${K_LINE[$j]}}"
+		us_dot_row "$lbl" "$KYC" "$t"
+		lbl=""
+		n=$((n + 1))
+		((n >= 40)) && break
+	done
+	return 0
+}
+
+us_user_logins() { # user [login index to skip] [last] : the user's sessions, newest first, and failed tries
+	# A session whose time starts the "last" text is already on screen.
+	local j n=0 lbl=recent nf=0
+	for ((j = 0; j < ${#L_KIND[@]}; j++)); do
+		[[ $j != "${2:--1}" ]] || continue
+		if [[ ${L_KIND[$j]} == fail ]]; then
+			[[ " ${L_USER[$j]} " == *" $1 "* ]] && nf=$((nf + 1))
+			continue
+		fi
+		[[ ${L_USER[$j]} == "$1" ]] || continue
+		[[ -n ${3:-} && -n ${L_WHEN[$j]} && $3 == "${L_WHEN[$j]}"* ]] && continue
+		((n < 8)) && det_field "$lbl" "${L_WHEN[$j]} · ${L_FROM[$j]:-local}"
+		lbl=""
+		n=$((n + 1))
+	done
+	((n > 8)) && det_field "" "(+$((n - 8)) more)"
+	((nf)) && us_dot_row failed y "tried from $nf source(s)"
+	return 0
+}
+
+us_pw_age() { # index : password age against its maximum (shadow), as a ruler
+	local i=$1 lc=${U_LASTCHG[$1]} mx=${U_MAX[$1]} wn=${U_WIN[$1]} age c=""
+	[[ $UOS != windows && $lc =~ ^[0-9]+$ && $mx =~ ^[0-9]+$ ]] || return 0
+	((lc > 0 && mx > 0 && mx < 99999 && TODAY > 0)) || return 0
+	[[ $wn =~ ^[0-9]+$ ]] || wn=7
+	((wn >= mx)) && wn=0
+	age=$((TODAY - lc))
+	((age < 0)) && age=0
+	((age >= mx - wn)) && c=y
+	((age > mx)) && c=r
+	det_ruler_row "pw age" "$age" $((mx - wn)) "$mx" $((mx + mx / 4)) "$age of $mx d" "$c"
+}
+
 det_user() {
 	local i=$1 v
 	det_head "${U_NAME[$i]}"
@@ -1269,24 +1327,31 @@ det_user() {
 	((U_HOMEOK[i])) || v+=" (missing)"
 	det_field home "$v"
 	[[ $UOS != windows ]] && det_field shell "${U_SHELL[$i]:--}"
+	det_sub "access"
 	det_list groups "${U_GROUPS[$i]}" " "
 	v=${U_SUDO[$i]:-no}
 	((U_NOPW[i])) && v+=" · NOPASSWD"
 	det_field sudo "$v"
-	det_field password "${U_PWTXT[$i]:--}"
+	[[ -n ${U_SSH[$i]} ]] && det_field ssh "${U_SSH[$i]}"
+	det_sub "password"
+	det_long status "${U_PWTXT[$i]:--}" 2
+	us_pw_age "$i"
 	det_field expires "${U_EXPTXT[$i]}"
+	det_sub "logins"
 	if [[ $UOS == windows ]]; then
 		us_wfield last "${U_WIN[$i]}"
-		det_field login "${WF:--}"
+		det_field last "${WF:--}"
 	else
-		det_field login "${U_LAST[$i]:--}"
+		det_field last "${U_LAST[$i]:--}"
 	fi
+	us_user_logins "${U_NAME[$i]}" -1 "${U_LAST[$i]:-}"
 	us_keyword "${U_KEYS[$i]}" key
 	v=$KW
 	((U_WEAK[i])) && v+=" · ${U_WEAK[$i]} weak"
 	((U_OFF[i])) && v+=" · ${U_OFF[$i]} off"
-	det_field keys "$v"
-	[[ -n ${U_SSH[$i]} ]] && det_field ssh "${U_SSH[$i]}"
+	det_sub "ssh keys"
+	det_field count "$v"
+	us_user_keys "${U_NAME[$i]}"
 	# Notes worth acting on.
 	[[ ${U_NAME[$i]} == "$OP" ]] && DL+=("${A}this is you — delete, lock and revoke are refused${R}")
 	if ((U_ADMIN[i])); then
@@ -1314,6 +1379,16 @@ det_group() {
 	det_list members "${G_MEM[$i]}" " "
 	det_list primary "${G_PRIM[$i]}" " "
 	[[ -n ${G_SUDO[$i]} ]] && det_field sudo "${G_SUDO[$i]}"
+	# The accounts in it (members and primary) by the state the USERS list shows.
+	local u ng=0 ny=0 nr=0 nd=0
+	for u in ${G_MEM[$i]} ${G_PRIM[$i]}; do
+		us_uidx "$u" || continue
+		case ${U_CODE[$UI]} in g) ng=$((ng + 1)) ;; y) ny=$((ny + 1)) ;; r) nr=$((nr + 1)) ;; *) nd=$((nd + 1)) ;; esac
+	done
+	if ((ng + ny + nr + nd > 1)); then
+		det_sub "accounts"
+		det_stack states "can log in|$ng|g|$ng" "locked / expired|$ny|y|$ny" "empty pw|$nr|r|$nr" "no login|$nd|d|$nd"
+	fi
 	[[ ${G_GID[$i]} =~ ^[0-9]+$ ]] && ((G_GID[i] < UID_MIN)) && DL+=("${DI}system group${R}")
 	cta_mark
 	dl_cta d "${G_NAME[$i]}" "edit members"
@@ -1337,6 +1412,12 @@ det_key() {
 	1) DL+=("${YE}RSA under 3072 bits — consider ed25519${R}") ;;
 	esac
 	[[ -n $SESS_FP && ${K_FP[$i]} == "$SESS_FP" ]] && DL+=("${A}your current SSH session logged in with it${R}")
+	local j m=0
+	for ((j = 0; j < ${#K_USER[@]}; j++)); do [[ ${K_USER[$j]} == "${K_USER[$i]}" && $j != "$i" ]] && m=$((m + 1)); done
+	if ((m)); then
+		det_sub "other keys of ${K_USER[$i]}"
+		us_user_keys "${K_USER[$i]}" "$i"
+	fi
 	cta_mark
 	dl_cta "$KYC" "$KYS" "view"
 	if ((K_OFF[i])); then
@@ -1356,6 +1437,21 @@ det_login() {
 		det_list tried "${L_USER[$i]}" " "
 		det_field last "${L_WHEN[$i]}"
 		det_field source "${AUTHSRC:--}"
+		# Failures are listed by count: the first rows are the worst sources.
+		local j n=0 code
+		local -a bars=()
+		for ((j = 0; j < ${#L_KIND[@]} && n < 6; j++)); do
+			[[ ${L_KIND[$j]} == fail ]] || continue
+			((n == 5 && j < i)) && j=$i # the selection takes the last bar
+			code=y
+			((j == i)) && code=a
+			bars+=("${L_FROM[$j]//|//}|${L_N[$j]}|${L_N[$j]}|$code")
+			n=$((n + 1))
+		done
+		if ((n > 1)); then
+			det_sub "failed attempts by source"
+			det_bars 0 "${bars[@]}"
+		fi
 		DL+=("")
 		dl_wrap "$DI" "To block it: the firewall tool, i, deny from ${L_FROM[$i]}."
 		cta_mark
@@ -1367,6 +1463,10 @@ det_login() {
 		det_field from "${L_FROM[$i]:-local}"
 		det_field when "${L_WHEN[$i]}"
 		det_field via "${L_EXTRA[$i]:--}"
+		local j m=0
+		for ((j = 0; j < ${#L_KIND[@]}; j++)); do [[ ${L_KIND[$j]} == ok && ${L_USER[$j]} == "${L_USER[$i]}" && $j != "$i" ]] && m=$((m + 1)); done
+		((m)) && det_sub "other logins of ${L_USER[$i]}"
+		us_user_logins "${L_USER[$i]}" "$i"
 		cta_mark
 		dl_cta g "ok" "view log lines"
 		dl_keys "v|log lines" "L|follow log"

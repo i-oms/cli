@@ -60,6 +60,19 @@ detail job runs `status --porcelain=v2`, `diff --numstat` (worktree and
 when a stash exists) and `du -sk` of the git dir, side by side. It starts
 when one of those sheets opens and the data belongs to another repository.
 
+**Detail pane** (scrolls, `det_trim`). Repos: `det_sub` sections sync
+(upstream, ahead/behind — `det_bars` when diverged, else one row — fetched),
+working tree (a `det_stack` of staged / changed / new / conflict counts from
+the probe), remote; when the detail job has already read this repository
+(`DCUR`), every local branch (state word as the label) and every stash (age
+as the label). Changes: the repo's change kinds as a stack and the five
+files with the most changed lines (`det_bars`, selected file accent).
+Branches: ahead/behind of the branch and a stack of all branch states.
+Stashes: "n of N". The tallies and the top-5 ranking (`gt_tally`) are cached
+per detail data set (`D_GEN`, bumped by `detail_apply`), not per frame. No
+extra git calls; a commits-per-week sparkline would need a `git log` per
+repository and was left out.
+
 **Guards.** `P` (pull) is `--ff-only` and refused on staged/unstaged
 changes, conflicts, an operation in progress, a detached HEAD, no
 upstream, or a gone upstream (marks: those are skipped and counted).

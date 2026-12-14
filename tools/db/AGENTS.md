@@ -126,6 +126,18 @@ count, Postgres connectable databases plus per-schema grants in the
 current database, Redis/Valkey ACL keys/commands/channels with
 password hashes dropped), capped per schema/database by construction;
 `v` remains the full grants view.
+Graphs in the detail pane (no new data, render reads arrays only): the
+server pane draws sessions as a meter against `max_connections` (amber
+from 80 %, coral from 95 %), the full version string when the engine row
+shortens it, and — for the open server — its largest databases as bars;
+databases, schemas (of the same database), tables and Redis keys show the
+largest six of their list as bars with the selection in accent (it takes
+the last bar when it is not among them; `db_size_bars`, the ranking cached
+in `DBV`/`DBR_ORD` while `DBR_KEY` — the list and its sizes — is
+unchanged). A table splits data vs indexes as a `det_stack` and, on
+Postgres, puts its dead tuples on a ruler against live rows (amber from the
+20 % "needs vacuum" mark). A session shows its query (first 2000 chars) and
+every session of the server by state (active / > 1 min / > 10 min / idle).
 
 **Safety.** Names typed for new objects must match `db_ok_name`
 (`[A-Za-z_][A-Za-z0-9_]{0,62}`); catalog names are quoted (`db_qi`: `"…"`

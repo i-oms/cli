@@ -55,6 +55,7 @@ V|very-long-service-name-that-must-clip-in-the-row.service|very-long-service-nam
 V|slow-start.service|slow-start|svc|activating|start|enabled|Slow starter|6789|4096|5000000000|Sat 2026-12-13 11:59:40 UTC|0|/etc/systemd/system/slow-start.service||on-failure|0||
 V|db.service|db|svc|active|paused|enabled|Database (paused by hand)|7890|1048576|172800000000000|Mon 2026-12-07 09:16:00 UTC|0|/usr/lib/systemd/system/db.service|||1||
 V|silent|silent|svc|active|running|||7891|8192|3600000000000|Mon 2026-12-07 09:14:30 UTC|0|/etc/systemd/system/silent.service||no|0||
+V|logrotate.service|logrotate|svc|inactive|dead|static|Rotate log files|||||0|/usr/lib/systemd/system/logrotate.service||no|1||success
 G|failed-web.service|Dec 13 11:58:01 app[8123]: bind: address already in use (Address in use)
 G|failed-web.service|Dec 13 11:58:02 app[8123]: FATAL: could not bind to 0.0.0.0:8080, exiting
 G|looping-svc.service|Dec 13 11:41:33 app[4567]: upstream connect failed, restarting
@@ -62,7 +63,7 @@ M|logrotate.timer|logrotate.timer|active|enabled|Sun 2026-12-14 00:00:00 UTC|Sat
 M|apt-daily.timer|apt-daily.timer|active|enabled|Sun 2026-12-14 06:12:44 UTC|Sat 2026-12-13 06:10:02 UTC|OnCalendar|daily|Daily apt download activities
 M|backup-toolbox.timer|backup-toolbox.timer|inactive|disabled|||OnCalendar|*-*-* 02:30:00|Nightly backup of the shop database
 M|failed-timer.timer|failed-timer.timer|failed|enabled|Sun 2026-12-14 00:05:00 UTC||OnUnitActiveSec|5min|Flapping job that runs every 5 minutes
-Z|24.531s
+Z|24.531s|Startup finished in 2.101s (kernel) + 3.400s (initrd) + 19.030s (userspace)
 A|450ms|network-pre.target
 A|3.210s|systemd-udevd.service
 A|12.345s|nginx.service

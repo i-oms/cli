@@ -93,6 +93,16 @@ Restore verifies first; folder restores default to
 inside it, or a parent of it. Database restores default to `<db>_restore`
 (names `[A-Za-z0-9_]`), the live name needs typing.
 
+**Detail pane** (scrolls, `det_trim`). Jobs: `det_sub` sections schedule /
+runs / snapshots; `room` (free space at the destination ÷ the last
+snapshot's size), a `det_strip` of the job's runs from `backup.log` (ok
+mint, warn amber, failed coral, skipped dim; `J_STRIP`, built once in
+`scan_apply` from the 300 log rows it already reads), retention as a meter
+(snapshots / keep, amber when over), and a size sparkline over the
+snapshots (`J_HIST`, oldest first). Snapshots: the change against the one
+before and `det_bars` of up to seven of the job's snapshots around the
+selected one (accent). Log: the job's run strip. No new reads or forks.
+
 Verified (2026-12-03): Windows Git Bash — scratch runner suite 24/24
 (run, manifest, excludes, verify, truncated + flipped-byte detection,
 retention, lock refusal rc 3 + stale lock, free-space refusal rc 4 with no

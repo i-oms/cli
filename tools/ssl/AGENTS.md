@@ -105,3 +105,17 @@ by root's acme.sh (`/root/.acme.sh`) are not listed for another user.
 `/etc/letsencrypt/live` is root-only, so certbot rows then say `root only`
 without days left. GoDaddy's DNS API is restricted by GoDaddy for some
 accounts — manual DNS still works there.
+
+**Detail pane** (U1). CERTS: `det_sub` sections (names (n) / validity /
+renewal / files): the full SAN list, issued and until dates, a
+`det_ruler_row` of days left on the certificate's own lifetime (until −
+issued, 90 when unknown; amber ┼ at 30 days, coral ┼ at 0 — the
+thresholds of `days_txt`), the issuer next to the ACME CA, the key file and
+the SHA-256 fingerprint (`det_long`), and `det_expiry_bars`: every readable
+cert's days left, soonest first, this one in accent. DNS: the certificates
+issued with that provider ("used by", `LE_METH == dns:<id>`). SETUP:
+`det_eng_certs` stacks an engine's certificates by expiry (valid / soon /
+expired / unknown) on the certbot and acme.sh rows, and by renewal (auto /
+by hand / off) on the two renewal rows. All from the existing scan; no new
+data. Renewal history is not read (certbot's log is root-only, acme.sh's
+create time is not parsed).

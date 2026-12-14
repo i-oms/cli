@@ -60,6 +60,7 @@ L|tcp|4|0.0.0.0|9090||||
 L|tcp|4|127.0.0.1|11434|7890|ollama|dev|
 L|tcp|4|0.0.0.0|8081|8888|docker-proxy|root|
 L|tcp|4|127.0.0.1|4321|9999|very-long-process-name-that-clips|dev|
+L|tcp|4|127.0.0.1|9229|1234|node|dev|
 N|tcp|4|127.0.0.1|8080|10.0.0.14|51234|ESTABLISHED|1234|node|dev
 N|tcp|4|127.0.0.1|8080|10.0.0.14|51235|ESTABLISHED|1234|node|dev
 N|tcp|4|127.0.0.1|8080|10.0.0.14|51236|ESTABLISHED|1234|node|dev

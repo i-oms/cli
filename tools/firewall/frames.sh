@@ -98,6 +98,29 @@ EOF
 	return 0
 }
 
+# nftables: two base chains, rules with counters (the hit bars), a
+# catch-all drop at the end of input.
+fr_fw_nft() {
+	fr_fw_reset
+	scan_apply <<'EOF'
+B|nft|nft iptables|1|/usr/sbin/nft
+S|on|deny||log rules|inet filter input
+H|inet filter input|input|drop
+H|inet filter output|output|accept
+U|inet filter input 4|allow|in|any||any|ct|connection state|1|0|inet filter input|0|1||ct state established,related counter packets 981234 bytes 812345678 accept||
+U|inet filter input 5|allow|in|tcp|22|any|||1|0|inet filter input|0|1||tcp dport 22 counter packets 4120 bytes 301233 accept||
+U|inet filter input 6|allow|in|tcp|80-443|any|||1|0|inet filter input|0|1||tcp dport { 80, 443 } counter packets 51234 bytes 9912345 accept||
+U|inet filter input 7|deny|in|tcp|5432|any|||1|0|inet filter input|0|1||tcp dport 5432 counter packets 37 bytes 2220 drop||
+U|inet filter input 8|deny|in|any||any|||1|0|inet filter input|1|1||counter packets 1290 bytes 88000 drop||
+U|inet filter output 9|allow|out|tcp|443|any|||1|0|inet filter output|0|0||tcp dport 443 accept||
+L|tcp|4|0.0.0.0|22|900|sshd|root
+L|tcp|4|0.0.0.0|80|1234|nginx|www-data
+EOF
+	load_presets
+	rebuild
+	return 0
+}
+
 # macOS application firewall: only the status sheet has rows.
 fr_fw_mac() {
 	fr_fw_reset
@@ -118,7 +141,7 @@ frames_states() {
 		pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' rulelimit ruledb rulecatch ruledis expopub expoidle \
-		presetweb presetpart presetno sshrisk winfw macfw end
+		presetweb presetpart presetno sshrisk winfw macfw nftstatus nftrule end
 }
 
 frames_deep() {
@@ -227,6 +250,14 @@ frames_apply() { # STATE
 		SHEET=0
 		fr_fw_mac
 		;;
+	nftstatus)
+		SHEET=0
+		fr_fw_nft
+		;;
+	nftrule)
+		SHEET=1
+		fr_fw_nft
+		;;
 	end) SHEET=3 ;;
 	esac
 
@@ -244,6 +275,7 @@ frames_apply() { # STATE
 	presetno) fr_fw_pick 2 ;;
 	sshrisk) fr_fw_pick 6 ;;
 	winfw) fr_fw_pick 0 ;;
+	nftrule) fr_fw_pick 2 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))

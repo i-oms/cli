@@ -84,3 +84,16 @@ read-only: `--list`, new proxy/static site, enable with a failing test (no
 reload), disable, conf.d rename toggle, edit unchanged/changed (stub
 `EDITOR`), empty a log, remove, background test+reload, `T`. Not verified:
 systemd/OpenRC/Homebrew/Windows service paths, `sudo -e`, and a real TTY.
+
+**Detail pane** (U1). Sites group into `det_sub` sections (server / serves
+/ files): every `listen` port, every `root` and `proxy_pass` target in the
+file (`parse_stmt` keeps them all with `add_word`, not only the first), the
+`location` block count, the first `return 30x` target, and the size of the
+site's access/error log when the LOGS sheet has it (`log_kb`). Two scan
+fields were added to the `F|` line (16: locations, 17: return target; no
+new forks). LOGS: the sites writing to the file (`det_log_users`) and the
+largest logs as `det_bars` with the selection in accent (`det_log_sizes`,
+a short list ranked per frame). SERVER → Service: `det_overview` stacks the
+site states (enabled / disabled / broken) and http vs https, plus the total
+log size. Status-code and requests-per-hour graphs would need the access
+log read in the scan and are not built.

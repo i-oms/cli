@@ -1791,7 +1791,67 @@ rebuild() { # derived views after a scan or a filter change
 	build_status
 	[[ -n ${_PT_LIB_LOADED:-} ]] && build_expo
 	build_presets
+	fw_tally
 	build_list
+}
+
+# --- Tallies for the detail pane (once per rebuild, never per frame) ----------
+TA_ALLOW=0 TA_LIMIT=0 TA_DENY=0 TA_REJ=0 TA_OTH=0 TA_OFF=0
+TG_NAME=() TG_N=() TG_HL=() U_GI=() U_POS=() U_HIT=()
+TE_R=0 TE_U=0 TE_O=0 TE_B=0 TE_L=0 TE_I=0
+fw_tally() {
+	local i g n h t
+	TA_ALLOW=0 TA_LIMIT=0 TA_DENY=0 TA_REJ=0 TA_OTH=0 TA_OFF=0
+	TG_NAME=() TG_N=() TG_HL=() U_GI=() U_POS=() U_HIT=()
+	for ((i = 0; i < ${#U_ID[@]}; i++)); do
+		if ((!U_EN[i])); then
+			TA_OFF=$((TA_OFF + 1))
+		else
+			act_norm "${U_ACT[$i]}"
+			case $AN in
+			allow) TA_ALLOW=$((TA_ALLOW + 1)) ;;
+			limit) TA_LIMIT=$((TA_LIMIT + 1)) ;;
+			deny) TA_DENY=$((TA_DENY + 1)) ;;
+			reject) TA_REJ=$((TA_REJ + 1)) ;;
+			*) TA_OTH=$((TA_OTH + 1)) ;;
+			esac
+		fi
+		# Its chain / zone (a short list: linear search), its place there.
+		for ((g = 0; g < ${#TG_NAME[@]}; g++)); do
+			[[ ${TG_NAME[$g]} == "${U_GRP[$i]}" ]] && break
+		done
+		if ((g == ${#TG_NAME[@]})); then
+			TG_NAME+=("${U_GRP[$i]}") TG_N+=(0) TG_HL+=("")
+		fi
+		TG_N[g]=$((TG_N[g] + 1))
+		U_GI+=("$g") U_POS+=("${TG_N[$g]}")
+		# nft prints "counter packets N bytes M" for rules that count.
+		h=""
+		t=${U_RAW[$i]}
+		if [[ $BK == nft && $t == *"counter packets "* ]]; then
+			t=${t#*counter packets }
+			t=${t%% *}
+			[[ $t =~ ^[0-9]+$ ]] && h=$t
+		fi
+		U_HIT+=("$h")
+		if [[ -n $h ]]; then
+			n=0
+			for t in ${TG_HL[$g]}; do n=$((n + 1)); done
+			((n < 24)) && TG_HL[g]+="${TG_HL[$g]:+ }$i"
+		fi
+	done
+	TE_R=0 TE_U=0 TE_O=0 TE_B=0 TE_L=0 TE_I=0
+	for ((i = 0; i < ${#E_VERD[@]}; i++)); do
+		case ${E_VERD[$i]} in
+		exposed) TE_R=$((TE_R + 1)) ;;
+		unfiltered) TE_U=$((TE_U + 1)) ;;
+		open) TE_O=$((TE_O + 1)) ;;
+		blocked) TE_B=$((TE_B + 1)) ;;
+		local) TE_L=$((TE_L + 1)) ;;
+		*) TE_I=$((TE_I + 1)) ;;
+		esac
+	done
+	return 0
 }
 
 # --- Job control -------------------------------------------------------------
@@ -1905,19 +1965,38 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	esac
 }
 
-det_wrapf() { # label text [rows] : a long value over up to N rows
-	local lbl=$1 t=$2 max=${3:-3} w=$((DET_W - 9)) n=0
-	((w < 8)) && w=8
-	while [[ -n $t ]] && ((n < max)); do
-		if ((n == max - 1)); then
-			det_field "$lbl" "$t"
-			return 0
-		fi
-		det_field "$lbl" "${t:0:w}"
-		t=${t:w}
-		lbl=""
-		n=$((n + 1))
+fw_num() { # n -> FN, a short count ("812", "12.4k", "3.1M")
+	local n=$1
+	if ((n < 10000)); then
+		FN=$n
+	elif ((n < 1000000)); then
+		FN="$((n / 1000)).$((n % 1000 / 100))k"
+	else
+		FN="$((n / 1000000)).$((n % 1000000 / 100000))M"
+	fi
+}
+
+det_fw_rules() { # the rule set: actions as one bar, rules per chain / zone
+	local g w=chain
+	local -a bars=()
+	((${#U_ID[@]} > 1)) || return 0
+	det_sub "rules"
+	det_stack actions "allow|$TA_ALLOW|g|$TA_ALLOW" "limit|$TA_LIMIT|c|$TA_LIMIT" \
+		"deny|$TA_DENY|r|$TA_DENY" "reject|$TA_REJ|y|$TA_REJ" "other|$TA_OTH|d|$TA_OTH" "off|$TA_OFF|d|$TA_OFF"
+	((${#TG_NAME[@]} > 1)) || return 0
+	[[ $BK == firewalld ]] && w=zone
+	for ((g = 0; g < ${#TG_NAME[@]} && g < 24; g++)); do
+		bars+=("${TG_NAME[$g]:-(none)}|${TG_N[$g]}|${TG_N[$g]}")
 	done
+	det_sub "rules per $w"
+	det_bars 0 "${bars[@]}"
+}
+
+det_fw_expo() { # the exposure check as one bar
+	((${#E_VERD[@]} > 1)) || return 0
+	det_sub "exposure check"
+	det_stack ports "exposed|$TE_R|r|$TE_R" "unfiltered|$TE_U|y|$TE_U" "open|$TE_O|g|$TE_O" \
+		"blocked|$TE_B|c|$TE_B" "local|$TE_L|d|$TE_L" "idle|$TE_I|y|$TE_I"
 }
 
 det_missing() {
@@ -1992,15 +2071,19 @@ det_status() {
 		;;
 	backup:*)
 		det_field file "${K_FILE[${k#backup:}]##*/}"
-		det_wrapf folder "$BACKUP_DIR" 2
+		det_long folder "$BACKUP_DIR" 2
 		;;
 	rollback)
-		det_wrapf state "$STATE_DIR" 2
+		det_long state "$STATE_DIR" 2
 		;;
 	esac
 	if [[ -n ${S_HINT[$i]} ]]; then
 		DL+=("")
 		dl_wrap "$DI" "${S_HINT[$i]}"
+	fi
+	if [[ $k == fw ]]; then
+		det_fw_rules
+		det_fw_expo
 	fi
 	cta_mark
 	prim_label
@@ -2046,7 +2129,7 @@ det_rule() {
 	det_field ports "$v"
 	det_field from "${U_SRC[$i]}"
 	[[ -n ${U_IF[$i]} && ${U_IF[$i]} != ct ]] && det_field iface "${U_IF[$i]}"
-	[[ -n ${U_CMT[$i]} ]] && det_wrapf note "${U_CMT[$i]}" 2
+	[[ -n ${U_CMT[$i]} ]] && det_long note "${U_CMT[$i]}" 2
 	case $BK in
 	netsh)
 		v=no
@@ -2071,7 +2154,8 @@ det_rule() {
 		rule_label "$i"
 	fi
 	((U_CATCH[i])) && dl_wrap "$DI" "catch-all: new rules are inserted above it"
-	det_wrapf raw "${U_RAW[$i]}" 3
+	det_long raw "${U_RAW[$i]}" 3
+	det_fw_place "$i"
 	cta_mark
 	dl_cta "$RC" "$RS" "view"
 	case $BK in
@@ -2079,6 +2163,49 @@ det_rule() {
 	macos) dl_keys "t|allow/block" "d|remove" "i|add app" ;;
 	*) dl_keys "e|edit" "d|delete" "i|add" "p|all rules" ;;
 	esac
+}
+
+det_fw_place() { # rule index : its place in the chain, the policy after it, hit counters
+	local i=$1 g=${U_GI[$1]:-0} v="" k x w=chain
+	local -a bars=()
+	[[ $BK == macos ]] && return 0
+	det_sub "evaluation"
+	[[ $BK == firewalld ]] && w=zone
+	# Order decides only where the first match wins (ufw, iptables, nft);
+	# netsh and firewalld rules are not ordered.
+	if [[ $BK == netsh || $BK == firewalld ]]; then
+		:
+	elif [[ -n ${U_GRP[$i]} ]]; then
+		det_field order "${U_POS[$i]:-?} of ${TG_N[$g]:-?} in this $w"
+	else
+		det_field order "${U_POS[$i]:-?} of ${TG_N[$g]:-?}"
+	fi
+	if [[ $BK == nft ]]; then
+		for ((k = 0; k < ${#H_KEY[@]}; k++)); do
+			[[ ${H_KEY[$k]} == "${U_GRP[$i]}" ]] && v="${H_POL[$k]} (${H_HOOK[$k]} hook)"
+		done
+	elif [[ ${U_DIR[$i]} == out ]]; then
+		v=$POL_OUT
+	else
+		v=$POL_IN
+	fi
+	[[ -n $v ]] && det_field policy "$v when no rule matches"
+	if [[ -n ${U_HIT[$i]:-} ]]; then
+		fw_num "${U_HIT[$i]}"
+		det_field hits "$FN packets"
+		for x in ${TG_HL[$g]}; do
+			rule_label "$x"
+			fw_num "${U_HIT[$x]}"
+			k=""
+			((x == i)) && k=a
+			bars+=("$RL|${U_HIT[$x]}|$FN|$k")
+		done
+		if ((${#bars[@]} > 1)); then
+			det_sub "hits in this chain"
+			det_bars 0 "${bars[@]}"
+		fi
+		rule_label "$i"
+	fi
 }
 
 det_expo() {
@@ -2099,6 +2226,7 @@ det_expo() {
 	fi
 	dl_wrap "$TX" "${E_WHY[$i]}"
 	[[ $BK == netsh ]] && dl_wrap "$DI" "Program and service rules count only for the program that listens."
+	det_fw_expo
 	cta_mark
 	dl_cta "${E_CODE[$i]}" "${E_VERD[$i]}" "allow / deny"
 	dl_keys "i|add rule" "v|process" "2|rules"
@@ -2111,18 +2239,23 @@ det_preset() {
 	det_head "${PR_NAME[$i]}"
 	det_state "$code" "$st"
 	dl_wrap "$TX" "${PR_DESC[$i]}"
-	DL+=("")
+	((PR_TOT[i] > 0)) && det_meter_row applied $((PR_HAVE[i] * 100 / PR_TOT[i])) "${PR_HAVE[$i]} of ${PR_TOT[$i]} rules"
+	det_sub "rules"
 	IFS=';' read -r -a parts <<<"${PR_RULES[$i]}"
 	for r in "${parts[@]}"; do
 		trim_to r "$r"
 		[[ -n $r ]] || continue
 		preset_rule "$r"
 		t=""
-		any_src "$PS" || t=" ${DI}← $PS${R}"
+		if ! any_src "$PS"; then
+			ctl_clean t "$PS"
+			t=" ${DI}← $t${R}"
+		fi
+		ctl_clean r "$PA $PPORTS/$PP"
 		if rule_present "$PA" "$PP" "$PPORTS" "$PS"; then
-			DL+=("${GR}✔${R} ${MU}$PA $PPORTS/$PP${R}$t")
+			DL+=("${GR}✔${R} ${MU}$r${R}$t")
 		else
-			DL+=("${DI}·${R} ${MU}$PA $PPORTS/$PP${R}$t")
+			DL+=("${DI}·${R} ${MU}$r${R}$t")
 		fi
 	done
 	((PR_OWN[i])) && det_field source "presets.conf"

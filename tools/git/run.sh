@@ -123,6 +123,10 @@ D_GITKB=""
 C_XY=() C_PATH=() C_ORIG=() C_KIND=() C_ADD=() C_DEL=()
 B_NAME=() B_OID=() B_CT=() B_UP=() B_TRACK=() B_AU=() B_SUB=() B_HEAD=() B_MERGED=()
 S_REF=() S_CT=() S_MSG=()
+D_GEN=0  # bumped by detail_apply: the pane's cached tallies (gt_tally) follow it
+GT_TK="" # the data set GT_* below were counted for
+GT_CS=0 GT_CM=0 GT_CN=0 GT_CU=0 GT_TOP=()
+GT_BC=0 GT_BS=0 GT_BA=0 GT_BB=0 GT_BG=0 GT_BM=0 GT_BL=0
 
 F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=()
 DL=()
@@ -805,6 +809,7 @@ detail_apply() { # stdin: gt_detail_job output
 	B_NAME=() B_OID=() B_CT=() B_UP=() B_TRACK=() B_AU=() B_SUB=() B_HEAD=() B_MERGED=()
 	S_REF=() S_CT=() S_MSG=()
 	D_GITKB=""
+	D_GEN=$((D_GEN + 1))
 	local merged="|"
 	local -a nw=() ni=()
 	while IFS='|' read -r tag a b c d e f g h; do
@@ -1109,6 +1114,61 @@ gt_xy_word() { # one status letter -> XW
 	esac
 }
 
+gt_tally() { # -> GT_* for the detail arrays: change kinds, the 5 biggest changes, branch states
+	# Cached per data set: a repo can have thousands of changed files and the
+	# pane is drawn every frame.
+	local k="$D_GEN:$DCUR:${#C_PATH[@]}:${#B_NAME[@]}" i j n b t
+	[[ $k == "$GT_TK" ]] && return 0
+	GT_TK=$k
+	GT_CS=0 GT_CM=0 GT_CN=0 GT_CU=0 GT_TOP=()
+	for ((i = 0; i < ${#C_PATH[@]}; i++)); do
+		gt_change_word "$i"
+		case $CW in
+		conflict) GT_CU=$((GT_CU + 1)) ;;
+		new) GT_CN=$((GT_CN + 1)) ;;
+		staged* | renamed) GT_CS=$((GT_CS + 1)) ;;
+		*) GT_CM=$((GT_CM + 1)) ;;
+		esac
+	done
+	for ((n = 0; n < 5; n++)); do
+		b=-1 t=0
+		for ((i = 0; i < ${#C_PATH[@]}; i++)); do
+			[[ ${C_ADD[$i]} =~ ^[0-9]+$ ]] || continue
+			j=$((C_ADD[i] + C_DEL[i]))
+			((j > t)) || continue
+			case " ${GT_TOP[*]-} " in *" $i "*) continue ;; esac
+			b=$i t=$j
+		done
+		((b < 0)) && break
+		GT_TOP+=("$b")
+	done
+	GT_BC=0 GT_BS=0 GT_BA=0 GT_BB=0 GT_BG=0 GT_BM=0 GT_BL=0
+	for ((i = 0; i < ${#B_NAME[@]}; i++)); do
+		gt_branch_word "$i"
+		case $BW in
+		current) GT_BC=$((GT_BC + 1)) ;;
+		synced) GT_BS=$((GT_BS + 1)) ;;
+		gone) GT_BG=$((GT_BG + 1)) ;;
+		merged) GT_BM=$((GT_BM + 1)) ;;
+		local) GT_BL=$((GT_BL + 1)) ;;
+		-*) GT_BB=$((GT_BB + 1)) ;;
+		*) GT_BA=$((GT_BA + 1)) ;;
+		esac
+	done
+	return 0
+}
+
+det_ab_bars() { # ahead behind : the counts against an upstream (bars when diverged)
+	if (($1 > 0 && $2 > 0)); then
+		det_bars 0 "ahead|$1|$1 to push|y" "behind|$2|$2 to pull|c"
+	elif (($1 > 0)); then
+		det_field ahead "$1 to push"
+	elif (($2 > 0)); then
+		det_field behind "$2 to pull"
+	fi
+	return 0
+}
+
 det_missing() {
 	det_head "git not found"
 	DL+=("")
@@ -1201,29 +1261,6 @@ det_repo() {
 	else
 		det_field branch "${R_BR[$i]:-?}"
 	fi
-	if ((R_GONE[i])); then
-		det_field upstream "${R_UP[$i]} (gone)"
-	elif [[ -n ${R_UP[$i]} ]]; then
-		t="in sync"
-		if ((R_AH[i] > 0 && R_BH[i] > 0)); then
-			t="${R_AH[$i]} ahead, ${R_BH[$i]} behind"
-		elif ((R_AH[i] > 0)); then
-			t="${R_AH[$i]} ahead"
-		elif ((R_BH[i] > 0)); then
-			t="${R_BH[$i]} behind"
-		fi
-		det_field upstream "${R_UP[$i]} · $t"
-	else
-		det_field upstream "none"
-	fi
-	t=""
-	((R_STG[i])) && t+="${R_STG[$i]} staged · "
-	((R_UNS[i])) && t+="${R_UNS[$i]} changed · "
-	((R_UNT[i])) && t+="${R_UNT[$i]} new · "
-	((R_CON[i])) && t+="${R_CON[$i]} conflicts · "
-	t=${t% · }
-	det_field changes "${t:-clean}"
-	((R_STASH[i])) && det_field stashes "${R_STASH[$i]}"
 	if [[ -n ${R_CT[$i]} ]]; then
 		gt_age "${R_CT[$i]}"
 		det_field commit "$AGE ago · ${R_AU[$i]}"
@@ -1231,6 +1268,28 @@ det_repo() {
 	else
 		det_field commit "none yet"
 	fi
+	det_sub "sync"
+	if ((R_GONE[i])); then
+		det_field upstream "${R_UP[$i]} (gone)"
+	elif [[ -n ${R_UP[$i]} ]]; then
+		t=""
+		((R_AH[i] + R_BH[i] == 0)) && t=" · in sync"
+		det_field upstream "${R_UP[$i]}$t"
+		det_ab_bars "${R_AH[$i]}" "${R_BH[$i]}"
+	else
+		det_field upstream "none"
+	fi
+	gt_fetch_word "${R_FETCH[$i]}"
+	((R_NREM[i])) && det_field fetched "$FW"
+	det_sub "working tree"
+	if ((R_STG[i] + R_UNS[i] + R_UNT[i] + R_CON[i] > 0)); then
+		det_stack files "staged|${R_STG[$i]}|g|${R_STG[$i]}" "changed|${R_UNS[$i]}|y|${R_UNS[$i]}" \
+			"new|${R_UNT[$i]}|c|${R_UNT[$i]}" "conflict|${R_CON[$i]}|r|${R_CON[$i]}"
+	else
+		det_field changes "clean"
+	fi
+	((R_STASH[i])) && det_field stashes "${R_STASH[$i]}"
+	det_sub "remote"
 	if ((R_NREM[i] > 1)); then
 		det_field remote "${R_URL[$i]} (+$((R_NREM[i] - 1)))"
 	else
@@ -1244,8 +1303,26 @@ det_repo() {
 		kb_human "$D_GITKB"
 		det_field ".git" "$KBH"
 	fi
-	gt_fetch_word "${R_FETCH[$i]}"
-	((R_NREM[i])) && det_field fetched "$FW"
+	# Read on 02-04 for this repo already: every branch and stash.
+	if [[ $DCUR == "${R_PATH[$i]}" && $DSTATE != pending ]]; then
+		local k
+		if ((${#B_NAME[@]})); then
+			det_sub "branches (${#B_NAME[@]})"
+			for ((k = 0; k < ${#B_NAME[@]} && k < DET_LIST_MAX; k++)); do
+				gt_branch_word "$k"
+				det_field "$BW" "${B_NAME[$k]}"
+			done
+			((k < ${#B_NAME[@]})) && det_field "" "(+$((${#B_NAME[@]} - k)) more)"
+		fi
+		if ((${#S_REF[@]})); then
+			det_sub "stashes (${#S_REF[@]})"
+			for ((k = 0; k < ${#S_REF[@]} && k < DET_LIST_MAX; k++)); do
+				gt_age "${S_CT[$k]}"
+				det_field "$AGE" "${S_MSG[$k]}"
+			done
+			((k < ${#S_REF[@]})) && det_field "" "(+$((${#S_REF[@]} - k)) more)"
+		fi
+	fi
 	# What needs attention, worst first.
 	[[ -n ${R_OP[$i]} ]] && dl_wrap "$RE" "${R_OP[$i]} in progress — finish or abort it in a shell (Enter)."
 	((R_CON[i])) && dl_wrap "$RE" "${R_CON[$i]} conflicted file(s) — resolve, then t on 02 CHANGES."
@@ -1282,6 +1359,23 @@ det_change() {
 		det_field lines "+${C_ADD[$i]} -${C_DEL[$i]}"
 	fi
 	det_field repo "${R_NAME[$CURI]:-${CUR##*/}}"
+	if ((${#C_PATH[@]} > 1)); then
+		local cw=$CW cc=$CC k c
+		local -a bars=()
+		gt_tally
+		det_sub "all changes (${#C_PATH[@]})"
+		det_stack files "staged|$GT_CS|g|$GT_CS" "modified|$GT_CM|y|$GT_CM" "new|$GT_CN|c|$GT_CN" "conflict|$GT_CU|r|$GT_CU"
+		if ((${#GT_TOP[@]} > 1)); then
+			for k in "${GT_TOP[@]}"; do
+				c=""
+				((k == i)) && c=a
+				bars+=("${C_PATH[$k]##*/}|$((C_ADD[k] + C_DEL[k]))|+${C_ADD[$k]} -${C_DEL[$k]}|$c")
+			done
+			det_sub "most lines changed"
+			det_bars 0 "${bars[@]}"
+		fi
+		CW=$cw CC=$cc
+	fi
 	cta_mark
 	dl_cta "$CC" "$CW" "diff"
 	case ${C_KIND[$i]} in
@@ -1317,6 +1411,16 @@ det_branch() {
 			det_field merged "no (not in ${R_DEF[$CURI]})"
 		fi
 	fi
+	gt_track_ab "${B_TRACK[$i]}"
+	det_ab_bars "$TA" "$TB"
+	if ((${#B_NAME[@]} > 1)); then
+		local bw=$BW bc=$BC
+		gt_tally
+		det_sub "all branches (${#B_NAME[@]})"
+		det_stack states "current|$GT_BC|g|$GT_BC" "synced|$GT_BS|g|$GT_BS" "ahead|$GT_BA|y|$GT_BA" \
+			"behind|$GT_BB|c|$GT_BB" "local|$GT_BL|y|$GT_BL" "gone|$GT_BG|r|$GT_BG" "merged|$GT_BM|d|$GT_BM"
+		BW=$bw BC=$bc
+	fi
 	cta_mark
 	dl_cta "$BC" "$BW" "log"
 	if [[ ${B_HEAD[$i]} == "*" ]]; then
@@ -1336,6 +1440,7 @@ det_stash() {
 	"On "*:*) b=${m#On } b=${b%%:*} ;;
 	esac
 	[[ -n $b ]] && det_field branch "$b"
+	det_field stash "$((i + 1)) of ${#S_REF[@]}"
 	det_field message ""
 	dl_wrap "$TX" "$m"
 	cta_mark

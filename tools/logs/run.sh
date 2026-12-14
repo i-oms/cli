@@ -145,6 +145,7 @@ EXPORT_DIR=${LOGS_EXPORT_DIR:-$HOME/log-exports}
 S_KIND=() S_ID=() S_NAME=() S_KEY=() S_ORG=() S_ROOT=() S_LABEL=() S_BY=() S_MT=() S_MTS=()
 S_RN=() S_RBY=() S_ROT=() S_RD=() S_ST=() S_P1=() S_P2=() S_P3=() S_P4=() S_P5=() S_LR=()
 S_E1=() S_W1=() S_E24=() S_W24=() S_EFL=() S_LN=()
+S_L24=() S_HE=() S_HW=() # lines in 24 h, and errors / warnings per hour of it ("n n …", oldest first)
 SP_ORD=()     # source indices by size, largest first (SPACE sheet)
 NSRC=0
 # Top repeated error / warning messages (errs_apply), most frequent first.
@@ -370,7 +371,8 @@ lg_floor() { # word -> FL (the weakest level that still passes; 9 = any); 1 when
 # t = text, j = `journalctl -o json`, w = `wevtutil /f:RenderedXml`; cut = 1
 # drops the first line (a tail that starts mid-line); force = a level for
 # every line, or p = "already filtered by level".
-#   op=scan   C|idx|err 1h|warn 1h|err 24h|warn 24h|flags|lines   per source
+#   op=scan   C|idx|err 1h|warn 1h|err 24h|warn 24h|flags|lines|lines 24h|err/h|warn/h
+#             per source (err/h, warn/h: 24 counts per hour, oldest first)
 #             T|count|idx|e/w|count 1h|first|last|message|example|example
 #   op=find   the matching lines (control characters as "?"), a source prefix
 #             when multi=1; the summary "count undated sources" goes to `sum`
@@ -613,9 +615,10 @@ function norm(l,    m, v) { # the message of a line with numbers, ids and addres
 	m = clean(substr(m, 1, 160))
 	return (m == "" ? "(empty)" : m)
 }
-function handle(line, low, t, lv, i, nm, notop,    k, key, msg) {
+function handle(line, low, t, lv, i, nm, notop,    k, key, msg, hh) {
 	if (op == "scan") {
 		lines[i]++
+		if (t < 0 || t >= now - 86400) l24[i]++
 		if (lv > 4) return
 		if (t > now + 300) t = now
 		k = (lv <= 3 ? "e" : "w")
@@ -625,6 +628,8 @@ function handle(line, low, t, lv, i, nm, notop,    k, key, msg) {
 		} else if (t >= now - 86400) {
 			c24[i, k]++
 			if (t >= now - 3600) c1[i, k]++
+			hh = int((now - t) / 3600)
+			hb[i, k, (hh < 0 ? 0 : (hh > 23 ? 23 : hh))]++
 		} else return
 		if (notop) return
 		msg = norm(line)
@@ -792,8 +797,16 @@ END {
 	flushw()
 	if (ridf != "") print ridmax > ridf
 	if (op == "scan") {
-		for (i in seen)
-			printf "C%s%s%s%d%s%d%s%d%s%d%s%s%s%d\n", US, i, US, c1[i, "e"], US, c1[i, "w"], US, c24[i, "e"], US, c24[i, "w"], US, (und[i] ? "u" : ""), US, lines[i]
+		for (i in seen) {
+			# per hour of the last 24 h, oldest first ("" when there is nothing)
+			he = hw = ""
+			if (c24[i, "e"] + c24[i, "w"] > 0)
+				for (hh = 23; hh >= 0; hh--) {
+					he = he (hh < 23 ? " " : "") (hb[i, "e", hh] + 0)
+					hw = hw (hh < 23 ? " " : "") (hb[i, "w", hh] + 0)
+				}
+			printf "C%s%s%s%d%s%d%s%d%s%d%s%s%s%d%s%d%s%s%s%s\n", US, i, US, c1[i, "e"], US, c1[i, "w"], US, c24[i, "e"], US, c24[i, "w"], US, (und[i] ? "u" : ""), US, lines[i], US, l24[i], US, he, US, hw
+		}
 		for (key in mc) {
 			split(key, kp, SUBSEP)
 			printf "T%s%d%s%s%s%s%s%d%s%d%s%d%s%s%s%s%s%s\n", US, mc[key], US, kp[1], US, kp[2], US, m1[key], US, mfirst[key], US, mlast[key], US, kp[3], US, mex1[key], US, clean(substr(mex2[key], 1, 300))
@@ -1778,7 +1791,7 @@ src_add() { # kind id name : a new source at index NSRC with empty fields
 	S_KIND[n]=$1 S_ID[n]=$2 S_NAME[n]=$3 S_KEY[n]="$1:$2"
 	S_ORG[n]="" S_ROOT[n]="" S_LABEL[n]="" S_BY[n]=-1 S_MT[n]=0 S_MTS[n]="" S_RN[n]=0 S_RBY[n]=0 S_ROT[n]=""
 	S_RD[n]=1 S_ST[n]="" S_P1[n]="" S_P2[n]="" S_P3[n]="" S_P4[n]="" S_P5[n]="" S_LR[n]=""
-	S_E1[n]="" S_W1[n]="" S_E24[n]="" S_W24[n]="" S_EFL[n]="" S_LN[n]=""
+	S_E1[n]="" S_W1[n]="" S_E24[n]="" S_W24[n]="" S_EFL[n]="" S_LN[n]="" S_L24[n]="" S_HE[n]="" S_HW[n]=""
 	NSRC=$((n + 1))
 }
 
@@ -1786,7 +1799,7 @@ scan_apply() { # stdin: scan_job output -> S_*, G_*, J_*; 1 when the job said no
 	local tag a b c d e f g h i j k l got=0 n nm
 	S_KIND=() S_ID=() S_NAME=() S_KEY=() S_ORG=() S_ROOT=() S_LABEL=() S_BY=() S_MT=() S_MTS=()
 	S_RN=() S_RBY=() S_ROT=() S_RD=() S_ST=() S_P1=() S_P2=() S_P3=() S_P4=() S_P5=() S_LR=()
-	S_E1=() S_W1=() S_E24=() S_W24=() S_EFL=() S_LN=()
+	S_E1=() S_W1=() S_E24=() S_W24=() S_EFL=() S_LN=() S_L24=() S_HE=() S_HW=()
 	SP_ORD=() NSRC=0
 	G_FILE=() G_PATS=() G_FREQ=() G_ROT=() G_COMP=() G_SIZE=() G_AGE=() G_DEXT=()
 	J_STATE=none J_NOTE="" J_USE=-1 J_MAXUSE="" J_KEEP="" J_RET="" J_STORE="" D_STATE=none
@@ -1975,16 +1988,17 @@ EOF
 	return 0
 }
 
-errs_apply() { # stdin: errs_job output -> S_E1 … S_LN and T_*
-	local tag a b c d e f g h i n=0 k
+errs_apply() { # stdin: errs_job output -> S_E1 … S_HW and T_*
+	local tag a b c d e f g h i j n=0 k
 	T_CNT=() T_SRC=() T_LVL=() T_C1=() T_FIRST=() T_LAST=() T_MSG=() T_EX1=() T_EX2=()
-	for ((k = 0; k < NSRC; k++)); do S_E1[k]="" S_W1[k]="" S_E24[k]="" S_W24[k]="" S_EFL[k]="" S_LN[k]=""; done
-	while IFS=$US read -r tag a b c d e f g h i; do
+	for ((k = 0; k < NSRC; k++)); do S_E1[k]="" S_W1[k]="" S_E24[k]="" S_W24[k]="" S_EFL[k]="" S_LN[k]="" S_L24[k]="" S_HE[k]="" S_HW[k]=""; done
+	while IFS=$US read -r tag a b c d e f g h i j; do
 		case $tag in
 		C)
 			case $a in "" | *[!0-9]*) continue ;; esac
 			((a < NSRC)) || continue
 			S_E1[a]=$b S_W1[a]=$c S_E24[a]=$d S_W24[a]=$e S_EFL[a]=$f S_LN[a]=$g
+			S_L24[a]=$h S_HE[a]=$i S_HW[a]=$j
 			;;
 		T)
 			((n < 300)) || continue
@@ -2510,9 +2524,69 @@ det_when() { # label local-seconds text : "text · 3h ago"
 	fi
 }
 
+lg_rot_bars() { # source index : the live file and its rotated copies on one scale (accent = live)
+	local i=$1 r=${S_ROT[$1]} ln by c p n=0 more=0 hm
+	local -a bars=()
+	lg_hum hm "${S_BY[$i]}"
+	by=${S_BY[$i]}
+	((by < 0)) && by=0
+	bars+=("${S_NAME[$i]//|//}|$by|$hm|a")
+	while [[ -n $r ]]; do
+		ln=${r%%$'\n'*}
+		if [[ $ln == "$r" ]]; then r=""; else r=${r#*$'\n'}; fi
+		[[ -n $ln ]] || continue
+		by=${ln%%"$US"*}
+		p=${ln##*"$US"}
+		c=${ln#*"$US"}
+		c=${c#*"$US"}
+		c=${c%%"$US"*}
+		[[ $by =~ ^[0-9]+$ ]] || by=0
+		if ((n >= 11)); then
+			more=$((more + 1))
+			continue
+		fi
+		lg_hum hm "$by"
+		[[ $c == 1 ]] && hm+=" gz"
+		p=${p##*/}
+		bars+=("${p//|//}|$by|$hm|c")
+		n=$((n + 1))
+	done
+	((n)) || return 0
+	det_sub "live and rotated"
+	det_bars 0 "${bars[@]}"
+	((more)) && det_field "" "(+$more more)"
+	return 0
+}
+
+lg_space_bars() { # source index : the largest sources (live + rotated), the selection in accent
+	local i=$1 k n=0 in=0 tot hm code
+	local -a ord=() bars=()
+	for k in ${SP_ORD[@]+"${SP_ORD[@]}"}; do
+		((k < NSRC)) || continue
+		((n < 6)) || break
+		ord+=("$k")
+		((k == i)) && in=1
+		n=$((n + 1))
+	done
+	((n > 1)) || return 0
+	((in)) || ord[n - 1]=$i
+	for k in "${ord[@]}"; do
+		tot=${S_BY[$k]}
+		((tot < 0)) && tot=0
+		tot=$((tot + S_RBY[k]))
+		lg_hum hm "$tot"
+		code=c
+		((k == i)) && code=a
+		bars+=("${S_NAME[$k]//|//}|$tot|$hm|$code")
+	done
+	det_sub "largest sources"
+	det_bars 0 "${bars[@]}"
+}
+
 det_errs() { # source index : the error rows of a detail pane
 	local i=$1 hm hw
 	if [[ -n ${S_E1[$i]} ]]; then
+		det_sub "errors and warnings"
 		lg_n hm "${S_E1[$i]}" error
 		lg_n hw "${S_W1[$i]}" warning
 		det_field "last 1h" "$hm · $hw"
@@ -2524,6 +2598,16 @@ det_errs() { # source index : the error rows of a detail pane
 			det_field "" "(the last $hm were read)"
 		fi
 		[[ ${S_EFL[$i]} == *u* ]] && det_field "" "(lines without a time count as 24h)"
+		# Per hour of the last day (oldest left), each on its own scale.
+		if [[ -n ${S_HE[$i]} ]]; then
+			det_spark_row "errors/h" "S_HE[$i]" "${S_E1[$i]}" 0
+			det_spark_row "warn/h" "S_HW[$i]" "${S_W1[$i]}" 0
+		fi
+		# The day's lines by level, when the source sends more than problems.
+		local o=$((${S_L24[$i]:-0} - S_E24[i] - S_W24[i]))
+		if ((o > 0)); then
+			det_stack "by level" "error|${S_E24[$i]}|r" "warning|${S_W24[$i]}|y" "other|$o|d"
+		fi
 	elif ((S_RD[i])); then
 		if [[ $ERR_STATE == pending ]]; then det_field errors "counting…"; else det_field errors "not counted"; fi
 	fi
@@ -2554,6 +2638,7 @@ det_source() { # source index [space-sheet view]
 			det_field rotated "none"
 		fi
 		det_when written "${S_MT[$i]}" "${S_MTS[$i]}"
+		((S_RN[i] > 0)) && lg_rot_bars "$i"
 		if lr_of "$i"; then
 			lr_text "$LRI"
 			det_field rotation "$LRT"
@@ -2561,7 +2646,7 @@ det_source() { # source index [space-sheet view]
 		elif [[ $BK != windows ]]; then
 			det_field rotation "no logrotate rule covers it"
 		fi
-		((!sp)) && det_errs "$i"
+		if ((sp)); then lg_space_bars "$i"; else det_errs "$i"; fi
 		tot=${S_BY[$i]}
 		((tot < 0)) && tot=0
 		if ((sp && tot + S_RBY[i] >= LOGS_BIG_MB * 1048576)); then
@@ -2594,7 +2679,7 @@ det_source() { # source index [space-sheet view]
 			det_field kind "systemd journal · one unit"
 			det_long unit "${S_ID[$i]}" 2
 		fi
-		((!sp)) && det_errs "$i"
+		if ((sp)); then lg_space_bars "$i"; else det_errs "$i"; fi
 		cta_mark
 		if ((sp)); then
 			dl_cta "$SC" "$SW" "details"
@@ -2621,7 +2706,7 @@ det_source() { # source index [space-sheet view]
 			lg_hum hm "${S_BY[$i]}"
 			det_field size "$hm"
 		fi
-		((!sp)) && det_errs "$i"
+		if ((sp)); then lg_space_bars "$i"; else det_errs "$i"; fi
 		((sp)) && [[ ${S_P2[$i]} == json-file && -z ${S_P3[$i]} ]] &&
 			dl_wrap "$YE" "Set max-size / max-file in daemon.json or the compose file; the docker tool's x empties container logs."
 		cta_mark
@@ -2642,7 +2727,7 @@ det_source() { # source index [space-sheet view]
 			dl_wrap "$YE" "Reading this channel needs an elevated shell (Run as administrator)."
 		fi
 		det_field "when full" "${S_P3[$i]:--}"
-		((!sp)) && det_errs "$i"
+		if ((sp)); then lg_space_bars "$i"; else det_errs "$i"; fi
 		cta_mark
 		dl_cta "$SC" "$SW" "${act:-view the last $LOGS_TAIL events}"
 		dl_keys "f|follow" "F|search" "D|export" "v|channel config"
@@ -2650,7 +2735,7 @@ det_source() { # source index [space-sheet view]
 	*)
 		det_field kind "macOS unified log"
 		dl_wrap "$TX" "Read with log show; without a window a search covers the last hour."
-		((!sp)) && det_errs "$i"
+		if ((sp)); then lg_space_bars "$i"; else det_errs "$i"; fi
 		cta_mark
 		dl_cta "$SC" "$SW" "${act:-view the last 10 minutes}"
 		dl_keys "f|stream" "F|search" "D|export"
@@ -2672,10 +2757,19 @@ det_msg() { # top-message index
 		lg_age ag $((SCAN_NOW - T_LAST[t]))
 		det_field last "$ag ago"
 	fi
-	DL+=("")
+	# Its part of the source's errors (or warnings) of the day.
+	local all=${S_W24[$s]:-0}
+	[[ $code == r ]] && all=${S_E24[$s]:-0}
+	if [[ $all =~ ^[0-9]+$ ]] && ((all > 0 && T_CNT[t] <= all)); then
+		det_meter_row share $((T_CNT[t] * 100 / all)) "$((T_CNT[t] * 100 / all))% of ${all} ${lv}s" "$code"
+	fi
+	det_sub "message"
 	dl_wrap "$TX" "${T_MSG[$t]}"
-	DL+=("")
-	DL+=("${DI}newest example${R}")
+	if [[ -n ${T_EX1[$t]} && ${T_EX1[$t]} != "${T_EX2[$t]}" ]]; then
+		det_sub "first example"
+		det_long "" "${T_EX1[$t]}" 4
+	fi
+	det_sub "newest example"
 	det_long "" "${T_EX2[$t]}" 4
 	cta_mark
 	dl_cta "$code" "$lv" "examples"
@@ -2703,6 +2797,13 @@ det_search() { # saved-search index
 	det_field window "${Q_WIN[$q]}"
 	det_field severity "${Q_SEV[$q]} or worse"
 	det_field threshold "${Q_THR[$q]}"
+	# The last count against the threshold (over it from the second mark).
+	if [[ ${Q_LAST[$q]} =~ ^[0-9]+$ && ${Q_THR[$q]} =~ ^[0-9]+$ ]] && ((Q_THR[q] > 0)); then
+		local qc=g qm=$((Q_THR[q] * 2))
+		((Q_LAST[q] > Q_THR[q])) && qc=r
+		((Q_LAST[q] > qm)) && qm=${Q_LAST[$q]}
+		det_ruler_row "last run" "${Q_LAST[$q]}" $((Q_THR[q] * 8 / 10)) "${Q_THR[$q]}" "$qm" "${Q_LAST[$q]} of ${Q_THR[$q]}" "$qc"
+	fi
 	det_list sources "${Q_SRC[$q]}" ";"
 	det_long check "logs --check ${Q_NAME[$q]}" 2
 	cta_mark

@@ -17,7 +17,7 @@ Notable user-facing changes. Format follows
 
 ### Added
 
-- **Scrollable detail panes with graphs (sheet tools).** A detail pane
+- **Scrollable detail panes with graphs (every sheet tool).** A detail pane
   taller than the screen now scrolls instead of dropping fields from the
   middle: `]` or a click focuses it (`↑`/`↓`, `PgUp`/`PgDn`, `g`/`G`),
   `Esc` / `[` return to the list, `Shift-↑`/`Shift-↓` and the wheel over
@@ -32,6 +32,61 @@ Notable user-facing changes. Format follows
   large files with the selection highlighted, kept vs wasted for
   duplicates) and `proc` (memory meters, CPU per process of an app, top
   CPU / memory as bars, process states, the full child list).
+  Then every other sheet tool:
+  - `nginx`: every listen port, root and proxy target of a site, its
+    location count, redirect target and log sizes; which sites write a log
+    and the largest logs; site states and http/https as stacks.
+  - `ssl`: days left as a ruler on the certificate's own lifetime, the full
+    SAN list, issuer, key file and fingerprint, every certificate ranked by
+    expiry; DNS providers list their certificates; engines stack theirs by
+    expiry and renewal mode.
+  - `ssh`: each key a host offers with its type and state, the hosts that
+    jump through it, its forwards and live tunnels, options in full;
+    known_hosts stacked by line state and key type.
+  - `services`: restarts on a looping ruler, memory against the largest
+    services, full journal lines, a host-wide state stack, the service a
+    timer runs, and on BOOT the unit's share, the boot phases and the
+    slowest units.
+  - `ports`: connection states as a stack and the busiest remote addresses
+    as bars per listener and process, and the other ports the owner listens
+    on (a service name no longer shows as a stray remote port).
+  - `hosts`: enabled vs disabled names, a group's entries, groups and
+    profiles compared by size.
+  - `cron`: the next five runs as a timeline (gaps visible) and each sheet's
+    jobs, timers and tasks by state.
+  - `firewall`: rules by action and per chain or zone, the exposure check
+    as a stack, each rule's order and fallback policy, nftables hit
+    counters with the rule highlighted, an applied meter for presets.
+  - `net`: check history as a latency sparkline and a results strip, HTTP
+    timings split into dns / connect / tls / wait / transfer, hop latency
+    and per-interface traffic as bars, DNS answers and resolvers in full.
+  - `env`: every copy and managed version of a runtime, which PATH entries
+    hide or are hidden by the selection (with the hidden names), a PATH
+    health stack and the folders with the most programs.
+  - `git`: ahead / behind bars, a working-tree stack, full branch and stash
+    lists, change kinds and the largest diffs, branch states.
+  - `backup`: a run-history strip, a retention meter, a size sparkline, how
+    many more snapshots fit at the destination, and snapshot sizes as bars.
+  - `db`: the largest databases, schemas, tables and Redis keys as bars,
+    sessions against `max_connections`, a table's data / index split and
+    Postgres dead-tuple ruler, the full session query, sessions by state.
+  - `users`: the user pane grouped into access, password, logins and SSH
+    keys, with a password-age ruler, recent sessions and one row per
+    authorized key; groups stack their accounts by state; failed logins
+    compare the worst sources.
+  - `logs`: errors and warnings per hour over the last day as sparklines
+    (counted in the existing scan pass), the day's lines by level, live and
+    rotated copies as size bars, the largest sources, a top message's
+    share, a saved search's last count against its threshold.
+  - `health`: a per-run state strip on findings, custom checks and history
+    events, each run's worst state and the last run's checks by state, and
+    multi-instance checks charted on one scale.
+  - `runners`: a job result strip and duration sparkline, the runner folder
+    as program vs work with every runner's size, labels in full, the
+    scope's runners by state.
+  - `wsl`: the host drive split into this `.vhdx`, other and free, every
+    `.vhdx` on one scale, a drive meter per distro, and config panes
+    grouped by section (their text now cleaned of control characters).
 - **New tool `wsl`: WSL Manager (Windows).** Distros (state, version,
   default, the app that manages them), their `.vhdx` disks (size, free
   space on the drive) and `.wslconfig` / `wsl.conf`. Open a shell, start

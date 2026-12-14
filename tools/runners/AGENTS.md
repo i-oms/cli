@@ -123,6 +123,20 @@ an offline entry), then optionally the folder — or, on the GITHUB sheet,
 deletes a registration that lives elsewhere (name typed; a local one is
 refused with a pointer to sheet 01). `I` adopts a folder.
 
+**Detail graphs** (from the scan's `J` and `Z` rows, no extra fork). A
+runner pane has a `jobs` section — the last job, a result strip
+(`det_strip`, one cell per job in its `_diag` log, oldest first: green
+succeeded, coral failed, amber running / canceled) and a duration
+sparkline of the finished jobs (`job_dur`: end − start from the log's
+UTC stamps, a job past midnight adds a day) — and a `disk` section: the
+folder as runner program vs work folder (`det_stack`) and every runner's
+size as `det_bars`, this one in the accent (it replaces the `size` row;
+the row stays when there is nothing to chart). Labels show in full (up to
+6 rows). A job pane adds `took` and, when the runner ran that job name
+before, the same strip and sparkline for that job only. A GITHUB
+registration adds its scope's runners as idle / busy / offline
+(`det_stack`) when the scope has more than one.
+
 **Guards.** `guard_dir` (work folder, runner folder): a real directory,
 not a symlink, resolved with `cd -P`, at least two levels below `/` (three
 on Windows: `/c/x/y`), not the home folder or above it, not the toolbox,

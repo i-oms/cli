@@ -112,6 +112,8 @@ V_ORD=() FAIL_ORD=()
 G_UNIT=() G_TEXT=()                                                     # recent log lines of failed units
 T_UNIT=() T_NAME=() T_ACT=() T_BOOT=() T_NEXT=() T_LAST=() T_TRIG=() T_CAL=() T_DESC=() # timers
 A_TIME=() A_UNIT=() A_MS=()                                             # boot blame
+BOOT_PARTS=() BOOT_MS=0 BOOT_TOP="" MEM_TOP=""                          # svc_summary, per scan
+SUM_RUN=0 SUM_FAIL=0 SUM_STOP=0 SUM_MID=0
 
 F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=()
 DL=()
@@ -173,7 +175,7 @@ strip_wday() { # "Tue 2026-12-02 06:03:28 UTC" -> SW "2026-12-02 06:03:28 UTC"
 # B|backend|scope|version|admin|note
 # V|unit|name|kind|active|sub|boot|desc|pid|memKB|cpuNs|since|restarts|path|dropins|policy|vendor|extra|result
 # G|unit|log line      M|unit|name|active|boot|next|last|triggers|schedule|desc
-# Z|boot total         A|time|unit       E|none|message
+# Z|boot total|parts   A|time|unit       E|none|message
 SD_PROPS=Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,MemoryCurrent,CPUUsageNSec,ActiveEnterTimestamp,NRestarts,FragmentPath,DropInPaths,Restart,Result,ExecMainStatus
 
 scan_job() {
@@ -275,7 +277,7 @@ sd_scan() {
 	if command -v systemd-analyze >/dev/null 2>&1; then
 		v=$(sda time 2>/dev/null)
 		v=${v%%$'\n'*}
-		[[ $v == *"= "* ]] && printf 'Z|%s\n' "${v##*= }"
+		[[ $v == *"= "* ]] && printf 'Z|%s|%s\n' "${v##*= }" "${v%% = *}"
 		n=0
 		while IFS= read -r v; do
 			v=${v#"${v%%[![:space:]]*}"}
@@ -868,7 +870,7 @@ scan_apply() { # stdin: scan_job output
 	G_UNIT=() G_TEXT=()
 	T_UNIT=() T_NAME=() T_ACT=() T_BOOT=() T_NEXT=() T_LAST=() T_TRIG=() T_CAL=() T_DESC=()
 	A_TIME=() A_UNIT=() A_MS=()
-	BOOT_TOTAL="" BK_NOTE=""
+	BOOT_TOTAL="" BK_NOTE="" BOOT_PARTS=()
 	while IFS='|' read -r tag a b c d e f g h i j k l m n o p q r; do
 		case $tag in
 		E)
@@ -912,7 +914,10 @@ scan_apply() { # stdin: scan_job output
 			T_CAL+=("$h")
 			T_DESC+=("$i")
 			;;
-		Z) BOOT_TOTAL=$a ;;
+		Z)
+			BOOT_TOTAL=$a
+			svc_boot_parts "$b"
+			;;
 		A)
 			A_TIME+=("$a")
 			A_UNIT+=("$b")
@@ -941,6 +946,76 @@ scan_apply() { # stdin: scan_job output
 			FAIL_ORD+=("$x")
 		fi
 	done
+	svc_summary
+	return 0
+}
+
+svc_boot_parts() { # "Startup finished in 2.1s (kernel) + 5.3s (userspace)" -> BOOT_PARTS
+	# One "name|ms|code|time" part per phase, for the boot sheet's stack.
+	local s=$1 p t nm c
+	BOOT_PARTS=()
+	s=${s#*" in "}
+	[[ $s == *"("* ]] || return 0
+	while [[ -n $s ]]; do
+		p=${s%%" + "*}
+		if [[ $p == "$s" ]]; then s=""; else s=${s#*" + "}; fi
+		[[ $p == *" ("*")" ]] || continue
+		t=${p%% (*}
+		nm=${p##* (}
+		nm=${nm%)}
+		dur_ms "$t"
+		case $nm in
+		kernel) c=c ;;
+		userspace) c=a ;;
+		initrd) c=y ;;
+		*) c=d ;;
+		esac
+		BOOT_PARTS+=("$nm|$DM|$c|$t")
+	done
+	return 0
+}
+
+svc_summary() { # once per scan: state counts, the memory and boot rankings
+	# The panes read these per frame; a ranking over all units is not
+	# recomputed per frame (hundreds of units on Windows).
+	local x k b n bv
+	SUM_RUN=0 SUM_FAIL=0 SUM_STOP=0 SUM_MID=0 MEM_TOP="" BOOT_TOP="" BOOT_MS=0
+	for ((x = 0; x < ${#V_UNIT[@]}; x++)); do
+		[[ ${V_KIND[$x]} == tpl ]] && continue
+		svc_state "$x"
+		case $SC2 in
+		g) SUM_RUN=$((SUM_RUN + 1)) ;;
+		r) SUM_FAIL=$((SUM_FAIL + 1)) ;;
+		y) SUM_MID=$((SUM_MID + 1)) ;;
+		*) SUM_STOP=$((SUM_STOP + 1)) ;;
+		esac
+	done
+	# Top 6 by memory, then the 8 slowest boot units (the blame list is at
+	# most 40 rows): a selection pass per place, no sort.
+	for ((n = 0; n < 6; n++)); do
+		b=-1 bv=0
+		for ((x = 0; x < ${#V_UNIT[@]}; x++)); do
+			[[ ${V_MEM[$x]} =~ ^[0-9]+$ ]] && ((10#${V_MEM[$x]} > bv)) || continue
+			[[ " $MEM_TOP " == *" $x "* ]] && continue
+			b=$x bv=$((10#${V_MEM[$x]}))
+		done
+		((b < 0)) && break
+		MEM_TOP+="${MEM_TOP:+ }$b"
+	done
+	for ((n = 0; n < 8; n++)); do
+		b=-1 bv=-1
+		for ((x = 0; x < ${#A_MS[@]}; x++)); do
+			((A_MS[x] > bv)) || continue
+			[[ " $BOOT_TOP " == *" $x "* ]] && continue
+			b=$x bv=${A_MS[$x]}
+		done
+		((b < 0)) && break
+		BOOT_TOP+="${BOOT_TOP:+ }$b"
+	done
+	if [[ -n $BOOT_TOTAL ]]; then
+		dur_ms "$BOOT_TOTAL"
+		BOOT_MS=$DM
+	fi
 	return 0
 }
 
@@ -1190,6 +1265,7 @@ det_empty() {
 		DL+=("${GR}✔ nothing has failed${R}")
 		DL+=("")
 		dl_wrap "$TX" "Failed services and services that keep restarting (more than 3 restarts) show up here, with their last log lines."
+		svc_states_stack
 		;;
 	2)
 		DL+=("${DI}no timers${R}")
@@ -1233,18 +1309,48 @@ det_svc() {
 	[[ -n ${V_SINCE[$i]} ]] && det_field since "${V_SINCE[$i]}"
 	det_field boot "${V_BOOT[$i]:--}"
 	[[ -n ${V_DESC[$i]} && ${V_DESC[$i]} != "${V_NAME[$i]}" ]] && det_field about "${V_DESC[$i]}"
+	[[ -n ${V_PID[$i]}${V_CPU[$i]}${V_RES[$i]} || ${V_RST[$i]:-0} != 0 ]] && det_sub "process"
 	[[ -n ${V_PID[$i]} ]] && det_field pid "${V_PID[$i]}"
-	if [[ -n ${V_MEM[$i]} ]]; then
-		kb_human "${V_MEM[$i]}"
-		det_field memory "$KBH"
-	fi
 	if [[ -n ${V_CPU[$i]} ]]; then
 		fmt_ns "${V_CPU[$i]}"
 		det_field cpu "$FT"
 	fi
-	[[ -n ${V_RST[$i]} && ${V_RST[$i]} != 0 ]] && det_field restarts "${V_RST[$i]}"
+	if [[ ${V_RST[$i]} =~ ^[0-9]+$ ]] && ((V_RST[i] > 0)); then
+		# More than 3 restarts is "looping" (the failed sheet's rule).
+		local rc=g rmx=12
+		((V_RST[i] > 3)) && rc=y
+		((V_RST[i] > rmx)) && rmx=${V_RST[$i]}
+		det_ruler_row restarts "${V_RST[$i]}" 3 10 "$rmx" "${V_RST[$i]}" "$rc"
+	fi
 	[[ -n ${V_POL[$i]} ]] && det_field policy "Restart=${V_POL[$i]}"
 	[[ -n ${V_RES[$i]} ]] && det_field result "${V_RES[$i]}"
+	if [[ ${V_MEM[$i]} =~ ^[0-9]+$ ]]; then
+		# Its memory against the services that use the most (the scan's
+		# ranking), this one in the accent; alone it is a plain row.
+		local -a bars=()
+		local x on=0
+		for x in $MEM_TOP; do
+			kb_human "${V_MEM[$x]}"
+			if ((x == i)); then
+				bars+=("${V_NAME[$x]}|${V_MEM[$x]}|$KBH|a")
+				on=1
+			else
+				bars+=("${V_NAME[$x]}|${V_MEM[$x]}|$KBH")
+			fi
+		done
+		if ((!on)); then
+			kb_human "${V_MEM[$i]}"
+			bars+=("${V_NAME[$i]}|${V_MEM[$i]}|$KBH|a")
+		fi
+		if ((${#bars[@]} > 1)); then
+			det_sub "memory vs largest"
+			det_bars 0 "${bars[@]}"
+		else
+			kb_human "${V_MEM[$i]}"
+			det_field memory "$KBH"
+		fi
+	fi
+	det_sub "files"
 	case $BK in
 	systemd)
 		det_field unit "${V_PATH[$i]:--}"
@@ -1271,11 +1377,12 @@ det_svc() {
 	esac
 	for ((k = 0; k < ${#G_UNIT[@]}; k++)); do
 		[[ ${G_UNIT[$k]} == "${V_UNIT[$i]}" ]] || continue
-		((n == 0)) && DL+=("")
-		fit_to lbl "${G_TEXT[$k]}" "$DET_W"
-		DL+=("${DI}${lbl}${R}")
+		((n == 0)) && det_sub "recent log"
+		ctl_clean lbl "${G_TEXT[$k]}"
+		dl_wrap "$DI" "$lbl"
 		n=$((n + 1))
 	done
+	((SHEET == 1)) && svc_states_stack
 	cta_mark
 	prim_label
 	dl_cta "$SC2" "$SS" "$PRIM"
@@ -1319,6 +1426,19 @@ det_timer() {
 	det_field triggers "${T_TRIG[$i]:--}"
 	det_field boot "${T_BOOT[$i]:--}"
 	[[ -n ${T_DESC[$i]} ]] && det_field about "${T_DESC[$i]}"
+	# The service it runs (foo.timer -> foo.service, the systemd default),
+	# when the scan has it: its state and how the last run ended.
+	local k u=${T_UNIT[$i]%.timer}.service
+	for ((k = 0; k < ${#V_UNIT[@]}; k++)); do
+		[[ ${V_UNIT[$k]} == "$u" ]] || continue
+		det_sub "runs"
+		svc_state "$k"
+		det_field unit "$u"
+		det_field state "$SS"
+		[[ -n ${V_RES[$k]} ]] && det_field result "${V_RES[$k]}"
+		timer_state "$i"
+		break
+	done
 	cta_mark
 	prim_label
 	dl_cta "$SC2" "$SS" "$PRIM"
@@ -1331,7 +1451,15 @@ det_boot() {
 	boot_code "${A_MS[$i]}"
 	det_head "${u%.service}"
 	det_field time "${A_TIME[$i]}"
-	[[ -n $BOOT_TOTAL ]] && det_field total "$BOOT_TOTAL"
+	if ((BOOT_MS > 0)); then
+		# Its start time as a share of the whole boot (units start in
+		# parallel, so the shares do not add up to 100 %).
+		local pc=$((A_MS[i] * 100 / BOOT_MS))
+		((pc > 100)) && pc=100
+		det_meter_row share "$pc" "$pc% of $BOOT_TOTAL" "$SC2"
+	elif [[ -n $BOOT_TOTAL ]]; then
+		det_field total "$BOOT_TOTAL"
+	fi
 	for ((k = 0; k < ${#V_UNIT[@]}; k++)); do
 		[[ ${V_UNIT[$k]} == "$u" ]] || continue
 		svc_state "$k"
@@ -1339,11 +1467,38 @@ det_boot() {
 		[[ -n ${V_DESC[$k]} ]] && det_field about "${V_DESC[$k]}"
 		break
 	done
+	if ((${#BOOT_PARTS[@]})); then
+		det_sub "boot phases"
+		det_stack "$BOOT_TOTAL" "${BOOT_PARTS[@]}"
+	fi
+	local -a bars=()
+	local x on=0
+	for x in $BOOT_TOP; do
+		if ((x == i)); then
+			bars+=("${A_UNIT[$x]%.service}|${A_MS[$x]}|${A_TIME[$x]}|a")
+			on=1
+		else
+			boot_code "${A_MS[$x]}"
+			bars+=("${A_UNIT[$x]%.service}|${A_MS[$x]}|${A_TIME[$x]}|$SC2")
+		fi
+	done
+	((on)) || bars+=("${A_UNIT[$i]%.service}|${A_MS[$i]}|${A_TIME[$i]}|a")
+	if ((${#bars[@]} > 1)); then
+		det_sub "slowest units"
+		det_bars 0 "${bars[@]}"
+	fi
+	boot_code "${A_MS[$i]}"
 	DL+=("")
 	dl_wrap "$DI" "Time the unit spent starting. A slow unit may simply wait on another one: Enter shows its critical chain."
 	cta_mark
 	dl_cta "$SC2" "$BW" "critical chain"
 	dl_keys "v|full blame"
+}
+
+svc_states_stack() { # the whole host's services as one state stack (failed sheet)
+	det_sub "all services"
+	det_stack states "running|$SUM_RUN|g|$SUM_RUN" "failed|$SUM_FAIL|r|$SUM_FAIL" \
+		"other|$SUM_MID|y|$SUM_MID" "stopped|$SUM_STOP|d|$SUM_STOP"
 }
 
 build_details() { # [visible rows]

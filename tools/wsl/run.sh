@@ -690,6 +690,12 @@ det_distro() {
 			st+=" · $KBH"
 		fi
 		det_field disk "$st"
+		if [[ ${D_FREE[$i]} =~ ^[0-9]+$ && ${D_TOT[$i]} =~ ^[0-9]+$ ]] && ((D_TOT[i] > 0 && D_FREE[i] <= D_TOT[i])); then
+			kb_human "${D_FREE[$i]}"
+			st=y
+			((D_FREE[i] * 10 < D_TOT[i])) || st=""
+			det_meter_row drive $(((D_TOT[i] - D_FREE[i]) * 100 / D_TOT[i])) "$KBH free" "$st"
+		fi
 	fi
 	if [[ -n ${D_UID[$i]} ]]; then
 		st=${D_UID[$i]}
@@ -707,6 +713,36 @@ det_distro() {
 	fi
 }
 
+det_drive() { # distro index : the host drive as this .vhdx, the rest in use and free
+	local i=$1 kb=${D_KB[$1]} fr=${D_FREE[$1]} tt=${D_TOT[$1]} oth b c
+	[[ $fr =~ ^[0-9]+$ && $tt =~ ^[0-9]+$ ]] && ((tt > 0 && fr <= tt)) || return 0
+	[[ $kb =~ ^[0-9]+$ ]] || kb=0
+	oth=$((tt - fr - kb))
+	((oth < 0)) && oth=0 kb=$((tt - fr))
+	kb_human "$oth"
+	b=$KBH
+	kb_human "$fr"
+	c=$KBH
+	((fr * 10 < tt)) && c+=" (low)"
+	det_stack drive "this disk|$kb|a" "other|$oth|d|$b" "free|$fr|g|$c"
+}
+
+det_all_disks() { # distro index : every .vhdx on one scale, the selected one in the accent
+	local i=$1 k c n=0
+	local -a it=()
+	for ((k = 0; k < ${#D_NAME[@]}; k++)); do
+		[[ -n ${D_VHD[$k]} && ${D_KB[$k]:-} =~ ^[0-9]+$ ]] || continue
+		c=c
+		((k == i)) && c=a
+		kb_human "${D_KB[$k]}"
+		it+=("${D_NAME[$k]}|${D_KB[$k]}|$KBH|$c")
+		n=$((n + 1))
+	done
+	((n > 1)) || return 0
+	det_sub "all disks"
+	det_bars 0 "${it[@]}"
+}
+
 det_disk() {
 	local i=$1 st run=stopped
 	det_head "${D_VHD[$i]##*/} · ${D_NAME[$i]}"
@@ -718,14 +754,15 @@ det_disk() {
 		det_state d "size unknown"
 	fi
 	det_field file "${D_VHD[$i]}"
-	if [[ -n ${D_FREE[$i]} ]]; then
-		kb_human "${D_FREE[$i]}"
-		st=$KBH
-		kb_human "${D_TOT[$i]:-0}"
-		det_field free "$st of $KBH on that drive"
-	fi
 	((D_RUN[i])) && run=running
 	det_field distro "${D_NAME[$i]} ($run)"
+	if [[ -n ${D_FREE[$i]} ]]; then
+		kb_human "${D_TOT[$i]:-0}"
+		det_sub "host drive · $KBH"
+		det_drive "$i"
+	fi
+	det_all_disks "$i"
+	DL+=("")
 	dl_wrap "$DI" "A .vhdx grows as files are written and does not shrink on its own; c compacts it (elevated shell, WSL shut down first)."
 	cta_mark
 	dl_cta "$SC" "${D_NAME[$i]}" "open the folder"
@@ -749,9 +786,19 @@ det_config() {
 	fi
 	if [[ -n ${K_BODY[$i]} ]]; then
 		DL+=("")
+		# Each [section] becomes a section rule, its keys the rows under it;
+		# comments are dim. The file is outside text: cleaned and fitted.
 		while IFS= read -r l; do
+			l=${l%$'\r'}
 			[[ -n $l ]] || continue
-			if [[ $l == \[* ]]; then DL+=("${A}${l}${R}"); else DL+=("${TX}${l}${R}"); fi
+			ctl_clean l "$l"
+			if [[ $l == \[* ]]; then
+				fit_to l "$l" $((DET_W - 3))
+				det_sub "${l%"${l##*[! ]}"}"
+				continue
+			fi
+			fit_to l "$l" "$DET_W"
+			if [[ $l == [\#\;]* ]]; then DL+=("${DI}${l}${R}"); else DL+=("${TX}${l}${R}"); fi
 		done <<<"${K_BODY[$i]}"
 	fi
 	cta_mark

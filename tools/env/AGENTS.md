@@ -48,6 +48,20 @@ entries (fix: dedupe), `*_HOME/*_ROOT/*_DIR/GOPATH` pointing at a missing
 folder, and `~/.bash_profile` not reading `~/.bashrc` (fix: a marked block
 there).
 
+**Detail pane** (scrolls, `det_trim`). Runtimes: `det_sub` sections "copies
+on PATH" (every copy, PATH order) and "versions" (every version a manager
+holds, `in use` / `default` as the row label; `ev_ver_rows`). Versions: the
+same list for the runtime with the selected row marked `< this`. PATH: a
+"shadowing" section (hidden count, `by #n` — the entries that win — up to
+24 hidden names, and `hides … in #n` for the later entries it beats), then
+"whole PATH": a `det_stack` of entry states (ok / shadowed / missing /
+duplicate / empty) and `det_bars` of the five folders with the most programs
+(plus the selected one, accent; a pass over P_* per frame — PATH is short).
+Vars: a PATH-like value (`*PATH*`, not secret) listed one entry per row.
+Doctor: a problems / warnings stack. The `by` / `over` lists and the 24-name
+cap come from the existing shadow-map `awk` (two more `P|` fields, no extra
+process; empty awk fields travel as `-`, since `read` collapses tabs).
+
 **Writes.** Only the marked block in the managed profile
 (`# >>> cli-toolbox env >>>` … `# <<< cli-toolbox env <<<`), regenerated
 from parsed state (`block_read` ↔ `block_text` must stay in step): vars

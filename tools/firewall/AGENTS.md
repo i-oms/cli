@@ -80,6 +80,20 @@ boot (`/etc/nftables.conf` with a `.bak`; `netfilter-persistent save` or
 `/etc/iptables/rules.v4`/`.v6`). Service on/off needs a running systemd
 (`/run/systemd/system`), else it is refused with a reason.
 
+**Detail pane (U1).** `fw_tally` runs once per `rebuild` (never per
+frame) and counts the rules by action (`TA_*`), by chain / zone (`TG_*`,
+each rule's place `U_POS`), the exposure verdicts (`TE_*`) and, for nft,
+the packet counters already in each rule's text (`counter packets N`,
+`U_HIT`; no new command). The status pane's firewall row adds the action
+`det_stack`, rules per chain / zone as `det_bars` (when there are two or
+more) and the exposure check as a stack; a rule adds an "evaluation"
+section (its order in the chain — not for netsh / firewalld, which are
+unordered — the policy that applies after it and, for nft, its hits plus
+the hits of every counting rule in the chain as bars, the rule accented);
+an exposure row repeats the exposure stack; a preset shows an "applied"
+meter. `det_wrapf` was a copy of the library's `det_long` and is gone.
+iptables counters need `-v` (not read) and netsh has none.
+
 Verified (2026-12-02): frames 11,808 (ufw full sweep, a 608-rule Windows
 fixture, nft, iptables, firewalld, macOS, small Windows, SSH-session
 variants, pending/none), 0 failures. Live in throwaway containers with

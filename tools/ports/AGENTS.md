@@ -82,6 +82,17 @@ offers to watch the first. `S` runs `sudo -v` in the open terminal, then
 scans with `sudo -n` (S again goes back; an expired sudo falls back with a
 note). `p` hides loopback-only rows, `A` cycles off/2/5/10 s.
 
+**Detail pane** (U1). Sections `owner` / `socket` / `clients`. A
+listener's clients are a state stack (established / close-wait / other;
+one state stays a plain row — `TIME_WAIT` is dropped by the parser) and
+its six busiest remote addresses as bars; the owner block lists the other
+ports the same pid listens on. A connection row shows its states the same
+way and the six busiest remotes of that pid, the selection in the
+accent. `scan_apply` counts the per-listener states and remotes
+(`P_EST`/`P_CW`/`P_OTH`, `RR_*` through `_PRR_*` lookups) and ranks the
+top remotes per listener (`P_TOPR`) and per pid (`_PQT_<pid>`) once per
+scan; no new forks or scan work.
+
 Verified (2026-12-02): parsers on real captures (Windows 11 `netstat -ano`
 + `tasklist /SVC`, alpine `ss`, busybox `netstat`, `lsof -F`); live in
 `alpine` (`--init --cap-add SYS_PTRACE`, user `tester` with sudo, `bob`

@@ -84,6 +84,20 @@ then `sc stop` + `sc delete` (the binary stays); `e` edits display name,
 binary path, dependencies and description with `sc config`; `i` is
 `sc create`; `T` checks the SCM record and that the image path exists.
 
+**Detail pane** (U1). A service groups its rows with `det_sub` (process /
+memory / files / recent log): restarts are a `det_ruler_row` against the
+looping rule (warn 3, crit 10), memory is a `det_bars` of the six services
+using the most with the selection in the accent, and the failed units'
+journal lines wrap in full. The FAILED sheet adds the whole host as one
+state stack (running / failed / other / stopped). A timer shows the
+service it runs (`foo.timer` → `foo.service`) with its state and last
+result. A BOOT row has a meter for its share of the boot total, the boot
+phases (kernel / initrd / userspace, parsed from the `systemd-analyze
+time` line the scan already read; the `Z|` record now carries it as a
+second field) as a stack and the eight slowest units as bars. The counts
+and both rankings are made once per scan in `svc_summary` (~35 ms for 303
+Windows services), never per frame; no new forks.
+
 Verified (2026-12-02): systemd 252 in a `jrei/systemd-debian:12` container
 (`--privileged --cgroupns=host`): 43/43 (new from template incl.
 refusals, t stop/start, R restart with a new pid, b off/on, M refused on

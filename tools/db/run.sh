@@ -138,6 +138,10 @@ OKIND=""       # object-kind filter of OBJECTS ("" = every kind)
 SCH_BASE=100000 # DATABASES rows from this index up are schemas (N_* index + base)
 CNT_FOR=-1     # the table a running exact count belongs to
 CNT_NAME=""
+# The detail pane's "largest" bars: DBV holds one size per row of the ranked
+# list and DBR_ORD its largest indexes; both are kept while DBR_KEY (the list
+# and its sizes) is unchanged, so a frame never re-ranks thousands of tables.
+DBV=() DBR_ORD=() DBR_KEY=""
 
 # Passwords typed with A live only in this process (never on disk or argv).
 DB_PWN=() DB_PWV=()
@@ -1526,6 +1530,88 @@ det_empty() {
 	}
 }
 
+db_rank() { # key n : DBV sizes -> DBR_ORD, the indexes of the n largest (> 0), largest first
+	local n=$2 k j v cnt=0 m=${#DBV[@]}
+	local -a tv=() ti=()
+	for ((k = 0; k < m; k++)); do
+		v=${DBV[k]}
+		((v > 0)) || continue
+		((cnt == n && v <= tv[cnt - 1])) && continue
+		j=$cnt
+		((cnt < n)) && cnt=$((cnt + 1))
+		((j >= n)) && j=$((n - 1))
+		while ((j > 0 && tv[j - 1] < v)); do
+			tv[j]=${tv[j - 1]}
+			ti[j]=${ti[j - 1]}
+			j=$((j - 1))
+		done
+		tv[j]=$v
+		ti[j]=$k
+	done
+	DBR_KEY=$1
+	DBR_ORD=(${ti[@]+"${ti[@]:0:cnt}"})
+}
+
+db_size_bars() { # kind sel : bars of the 6 largest databases (d), schemas (n) or tables / keys (t)
+	# The selection (sel, -1 = none) is drawn in accent and takes the last
+	# bar when it is not among the largest. The ranking is cached (DBR_KEY).
+	local kind=$1 sel=$2 k n key v nm t code in=0
+	local -a items=() ord=()
+	case $kind in
+	d) n=${#D_NAME[@]} key="d|$CURN|${D_NAME[*]-}|${D_SIZE[*]-}|${D_TBL[*]-}" ;;
+	n) n=${#N_NAME[@]} key="n|$CURN|${N_DB[$sel]-}|${N_DB[*]-}|${N_NAME[*]-}|${N_SIZE[*]-}" ;;
+	*) n=${#T_NAME[@]} key="t|$CURN|$DET_FOR|${T_NAME[*]-}|${T_DATA[*]-}|${T_IDX[*]-}" ;;
+	esac
+	((n > 1)) || return 0
+	if [[ $key != "$DBR_KEY" ]]; then
+		DBV=()
+		for ((k = 0; k < n; k++)); do
+			case $kind in
+			d)
+				v=${D_SIZE[$k]}
+				[[ $v == -1 ]] && v=${D_TBL[$k]:-0}
+				;;
+			n) # only the schemas of the selection's database
+				v=${N_SIZE[$k]}
+				[[ ${N_DB[$k]} == "${N_DB[$sel]}" ]] || v=0
+				;;
+			*)
+				v=${T_DATA[$k]:-0} t=${T_IDX[$k]:-0}
+				[[ $t =~ ^[0-9]+$ ]] || t=0
+				[[ $v =~ ^[0-9]+$ ]] && v=$((10#$v + 10#$t))
+				;;
+			esac
+			[[ $v =~ ^[0-9]+$ ]] || v=0
+			DBV[k]=$v
+		done
+		db_rank "$key" 6
+	fi
+	ord=(${DBR_ORD[@]+"${DBR_ORD[@]}"})
+	((${#ord[@]} > 1)) || return 0
+	if ((sel >= 0)); then
+		for k in "${ord[@]}"; do ((k == sel)) && in=1; done
+		((in)) || ord[${#ord[@]} - 1]=$sel
+	fi
+	for k in "${ord[@]}"; do
+		v=${DBV[$k]:-0}
+		case $kind in
+		d) nm=${D_NAME[$k]} ;;
+		n) nm=${N_NAME[$k]} ;;
+		*) nm=${T_NAME[$k]} ;;
+		esac
+		if [[ $kind == d && ${D_SIZE[$k]} == -1 ]]; then
+			t="$v keys"
+		else
+			db_human "$v"
+			t=$HB
+		fi
+		code=c
+		((k == sel)) && code=a
+		items+=("${nm//|//}|$v|$t|$code")
+	done
+	det_bars 0 "${items[@]}"
+}
+
 det_server() {
 	local i=$1 m pct e=${C_ENG[$1]}
 	det_head "${C_NAME[$i]}"
@@ -1540,14 +1626,18 @@ det_server() {
 	else
 		det_field host "${C_HOST[$i]:-local socket}${C_PORT[$i]:+:${C_PORT[$i]}}"
 	fi
+	# The full version string when the engine row had to shorten it.
+	[[ ${C_VER[$i]} == *-* ]] && det_long version "${C_VER[$i]}" 2
 	[[ -n ${C_USER[$i]}${C_CUSR[$i]} ]] && det_field user "${C_CUSR[$i]:-${C_USER[$i]}}"
 	[[ -n ${C_DB[$i]}${C_CDB[$i]} ]] && det_field database "${C_DB[$i]:-${C_CDB[$i]}}"
 	if [[ ${C_ST[$i]} == ok ]]; then
 		[[ -n ${C_UP[$i]} ]] && db_dur "${C_UP[$i]}" && det_field uptime "$HD"
 		if [[ ${C_MAX[$i]} =~ ^[0-9]+$ && ${C_MAX[$i]} -gt 0 && ${C_CONN[$i]} =~ ^[0-9]+$ ]]; then
 			pct=$((C_CONN[i] * 100 / C_MAX[i]))
-			meter_to m 10 "$pct"
-			DL+=("${DI}sessions ${R}${m} ${MU}${C_CONN[$i]}/${C_MAX[$i]}${R}")
+			m=""
+			((pct >= 80)) && m=y
+			((pct >= 95)) && m=r
+			det_meter_row sessions "$pct" "${C_CONN[$i]}/${C_MAX[$i]} max" "$m"
 		elif [[ -n ${C_CONN[$i]} ]]; then
 			det_field sessions "${C_CONN[$i]}"
 		fi
@@ -1560,6 +1650,11 @@ det_server() {
 	fi
 	[[ -n ${C_OPT[$i]} ]] && det_field options "${C_OPT[$i]}"
 	det_field source "${C_SRC[$i]}"
+	# The open server's databases are loaded: show how its size splits.
+	if [[ ${C_ST[$i]} == ok && ${C_NAME[$i]} == "$CURN" ]] && ((${#D_NAME[@]} > 1)); then
+		det_sub "largest databases"
+		db_size_bars d -1
+	fi
 	if [[ -n ${C_ERR[$i]} ]]; then
 		DL+=("")
 		dl_wrap "$RE" "${C_ERR[$i]}"
@@ -1602,6 +1697,10 @@ det_database() {
 		det_field "$lbl" "${D_ENC[$i]}"
 	fi
 	det_field server "$CURN"
+	if ((${#D_NAME[@]} > 1)); then
+		det_sub "largest databases"
+		db_size_bars d "$i"
+	fi
 	cta_mark
 	dl_cta "$code" "${D_NAME[$i]}" "open tables"
 	case $e in
@@ -1621,6 +1720,10 @@ det_schema() { # N_* index
 	db_human "${N_SIZE[$i]}"
 	det_field size "$HB"
 	det_field server "$CURN"
+	if ((${#N_NAME[@]} > 1)); then
+		det_sub "largest schemas"
+		db_size_bars n "$i"
+	fi
 	cta_mark
 	dl_cta g "${N_NAME[$i]}" "open its tables"
 	dl_keys "v|info" "D|dump" "i|new" "d|drop" "e|shell"
@@ -1680,6 +1783,10 @@ det_table() {
 		db_human "${T_DATA[$i]}"
 		det_field memory "$HB"
 		case ${T_DEAD[$i]} in -1) det_field ttl "none" ;; -2) det_field ttl "expired" ;; *) det_field ttl "${T_DEAD[$i]} s" ;; esac
+		if ((${#T_NAME[@]} > 1)); then
+			det_sub "largest keys"
+			db_size_bars t "$i"
+		fi
 		cta_mark
 		dl_cta g "${T_KIND[$i]}" "view value"
 		dl_keys "v|value" "d|delete" "e|shell"
@@ -1699,16 +1806,29 @@ det_table() {
 		[[ $e != sqlite ]] && HN+=" (estimate)"
 	fi
 	det_field rows "$HN"
-	db_human "${T_DATA[$i]}"
-	det_field data "$HB"
-	db_human "${T_IDX[$i]}"
-	det_field indexes "$HB"
 	s=$((T_DATA[i] + T_IDX[i]))
 	db_human "$s"
 	det_field total "$HB"
+	# Data vs indexes as one bar, the sizes in the legend.
+	local hd
+	db_human "${T_DATA[$i]}"
+	hd=$HB
+	db_human "${T_IDX[$i]}"
+	if ((s > 0)); then
+		det_stack split "data|${T_DATA[$i]}|c|$hd" "indexes|${T_IDX[$i]}|a|$HB"
+	else
+		det_field data "$hd"
+		det_field indexes "$HB"
+	fi
 	case $e in
 	postgres)
-		det_field dead "${T_DEAD[$i]} tuples"
+		# Dead tuples against live rows; "needs vacuum" starts at 20 %.
+		local dp=0 dc=""
+		((T_ROWS[i] > 0)) && dp=$((T_DEAD[i] * 100 / T_ROWS[i]))
+		((dp > 100)) && dp=100
+		((dp >= 20 && T_DEAD[i] > 1000)) && dc=y
+		db_count "${T_DEAD[$i]}"
+		det_ruler_row dead "$dp" 20 50 100 "$HN tuples · ${dp}%" "$dc"
 		det_field "vac/anl" "${T_EXTRA[$i]}"
 		;;
 	mysql | mariadb)
@@ -1725,6 +1845,10 @@ det_table() {
 		ix+="${ix:+,}${O_NAME[$j]}"
 	done
 	((nix)) && det_list "index" "$ix" ","
+	if ((${#T_NAME[@]} > 1)); then
+		det_sub "largest tables"
+		db_size_bars t "$i"
+	fi
 	cta_mark
 	dl_cta "$code" "$st" "browse rows"
 	dl_keys "v|structure" "c|count" "x|maintain" "D|dump / CSV" "S|schema" "d|drop" "e|shell"
@@ -1741,9 +1865,24 @@ det_session() {
 	[[ -n ${X_APP[$i]} ]] && det_field app "${X_APP[$i]}"
 	[[ -n ${X_WAIT[$i]} ]] && det_field waiting "${X_WAIT[$i]}"
 	if [[ -n ${X_QUERY[$i]} ]]; then
-		DL+=("")
-		DL+=("${DI}query${R}")
-		dl_wrap "$MU" "${X_QUERY[$i]:0:400}"
+		det_sub "query"
+		dl_wrap "$MU" "${X_QUERY[$i]:0:2000}"
+	fi
+	# Every session of the server by state, as the list colors them.
+	local k na=0 ns=0 nl=0 ni=0
+	for ((k = 0; k < ${#X_ID[@]}; k++)); do
+		sess_state "$k"
+		case $SC in
+		g) na=$((na + 1)) ;;
+		y) ns=$((ns + 1)) ;;
+		r) nl=$((nl + 1)) ;;
+		*) ni=$((ni + 1)) ;;
+		esac
+	done
+	sess_state "$i"
+	if ((${#X_ID[@]} > 1)); then
+		det_sub "all sessions"
+		det_stack states "active|$na|g|$na" "> 1 min|$ns|y|$ns" "> 10 min|$nl|r|$nl" "idle|$ni|d|$ni"
 	fi
 	cta_mark
 	dl_cta "$SC" "$SS" "view query"

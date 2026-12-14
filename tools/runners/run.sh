@@ -1214,6 +1214,88 @@ last_job() { # runner index -> LJ (index into J_*) ; 1 when none
 	return 1
 }
 
+job_dur() { # job index -> JD (seconds from start to end; "" while open or unreadable)
+	# The log's "YYYY-MM-DD HH:MM:SS" stamps; a job past midnight adds a day
+	# (a job longer than a day is not told apart, the runner's limit is 6 h).
+	local a=${J_START[$1]} b=${J_END[$1]} x y
+	JD=""
+	[[ ${#a} -ge 19 && ${#b} -ge 19 ]] || return 1
+	[[ ${a:11:8} =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}$ && ${b:11:8} =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] || return 1
+	x=$((10#${a:11:2} * 3600 + 10#${a:14:2} * 60 + 10#${a:17:2}))
+	y=$((10#${b:11:2} * 3600 + 10#${b:14:2} * 60 + 10#${b:17:2}))
+	[[ ${a:0:10} != "${b:0:10}" ]] && y=$((y + 86400))
+	((y >= x)) || return 1
+	JD=$((y - x))
+}
+
+dur_txt() { # seconds -> DUR ("42s", "3m 48s", "1h 05m")
+	local t=$1
+	if ((t < 60)); then
+		DUR="${t}s"
+	elif ((t < 3600)); then
+		DUR="$((t / 60))m $((t % 60))s"
+	else
+		printf -v DUR '%dh %02dm' $((t / 3600)) $((t % 3600 / 60))
+	fi
+}
+
+rn_hist() { # runner index, job name ("" = every job) -> RH_CODES, RH_DUR, RH_N, RH_BAD, RH_ND
+	# The runner's jobs oldest first (J_* is newest first): one strip code per
+	# job (job_code) and the finished ones' durations for a sparkline.
+	local k
+	RH_CODES="" RH_DUR="" RH_N=0 RH_BAD=0 RH_ND=0
+	for ((k = ${#J_U[@]} - 1; k >= 0; k--)); do
+		[[ ${J_U[$k]} == "$1" ]] || continue
+		[[ -z $2 || ${J_NAME[$k]} == "$2" ]] || continue
+		job_code "${J_RES[$k]}"
+		RH_CODES+=$JC
+		RH_N=$((RH_N + 1))
+		[[ ${J_RES[$k]} == Failed ]] && RH_BAD=$((RH_BAD + 1))
+		if job_dur "$k"; then
+			RH_DUR+="${RH_DUR:+ }$JD"
+			RH_ND=$((RH_ND + 1))
+		fi
+	done
+}
+
+det_rn_jobs() { # runner index, job name ("" = every job) : the result strip and the durations
+	local lbl=results dl=duration
+	rn_hist "$1" "$2"
+	((RH_N)) || return 0
+	[[ -n $2 ]] && lbl=runs
+	det_strip "$lbl" "$RH_CODES" "$RH_N, $RH_BAD failed"
+	if ((RH_ND > 1)); then
+		dur_txt "${RH_DUR##* }"
+		det_spark_row "$dl" RH_DUR "$DUR" 0
+	fi
+}
+
+det_rn_disk() { # runner index : program vs work folder, and every runner's size (this one in the accent)
+	local i=$1 k n=0 c t w
+	local -a it=()
+	[[ ${U_KB[$i]} =~ ^[0-9]+$ ]] || return 0
+	for ((k = 0; k < ${#U_DIR[@]}; k++)); do
+		[[ ${U_KB[$k]:-} =~ ^[0-9]+$ ]] || continue
+		c=c
+		((k == i)) && c=a
+		kb_human "${U_KB[$k]}"
+		it+=("${U_NAME[$k]:-${U_DIR[$k]##*/}}|${U_KB[$k]}|$KBH|$c")
+		n=$((n + 1))
+	done
+	w=${U_WKB[$i]:-}
+	[[ $w =~ ^[0-9]+$ ]] && ((w <= U_KB[i] && U_KB[i] > 0)) || w=""
+	[[ -n $w ]] || ((n > 1)) || return 1 # nothing to draw: the caller keeps its size row
+	det_sub "disk"
+	if [[ -n $w ]]; then
+		kb_human $((U_KB[i] - w))
+		t=$KBH
+		kb_human "$w"
+		det_stack space "runner|$((U_KB[i] - w))|c|$t" "work|$w|y|$KBH"
+	fi
+	((n > 1)) && det_bars 0 "${it[@]}"
+	return 0
+}
+
 det_runner() {
 	local i=$1 st=${U_STATE[$1]} extra=""
 	det_head "${U_NAME[$i]}"
@@ -1244,7 +1326,7 @@ det_runner() {
 		extra=${G_ST[$RG]}
 		[[ ${G_BUSY[$RG]} == true ]] && extra="busy"
 		det_field github "$extra"
-		det_long labels "${G_LABELS[$RG]//,/, }" 2
+		det_long labels "${G_LABELS[$RG]//,/, }" 6
 	elif [[ $REMOTE == loaded ]]; then
 		det_field github "not registered there"
 	fi
@@ -1259,7 +1341,12 @@ det_runner() {
 	det_field version "$extra"
 	((${U_EPH[$i]:-0})) && det_field kind "ephemeral · one job, then gone"
 	det_field folder "${U_DIR[$i]}"
-	if [[ -n ${U_KB[$i]} ]]; then
+	if last_job "$i"; then
+		det_sub "jobs"
+		det_field "last job" "${J_RES[$LJ]} · ${J_NAME[$LJ]}"
+		det_rn_jobs "$i" ""
+	fi
+	if ! det_rn_disk "$i" && [[ -n ${U_KB[$i]} ]]; then
 		kb_human "${U_KB[$i]}"
 		extra=$KBH
 		if [[ -n ${U_WKB[$i]} ]]; then
@@ -1267,9 +1354,6 @@ det_runner() {
 			extra+=" · work $KBH"
 		fi
 		det_field size "$extra"
-	fi
-	if last_job "$i"; then
-		det_field "last job" "${J_RES[$LJ]} · ${J_NAME[$LJ]}"
 	fi
 	[[ ${U_SVST[$i]} == missing ]] && dl_wrap "$YE" "The service file names a service the system does not know. S installs it again."
 	cta_mark
@@ -1313,15 +1397,34 @@ det_github() {
 	det_field scope "$SC_SHORT"
 	det_field id "${G_ID[$i]}"
 	det_field os "${G_OS[$i]:--}"
-	det_long labels "${G_LABELS[$i]//,/, }" 3
+	det_long labels "${G_LABELS[$i]//,/, }" 6
 	if local_of "$i"; then
 		det_field here "${U_DIR[$LG]}"
 	else
 		det_field here "no · another machine (or removed)"
 	fi
+	det_gh_scope "$i"
+
 	cta_mark
 	dl_cta "$code" "${G_ST[$i]}" "view"
 	dl_keys "E|labels" "d|delete the registration"
+}
+
+det_gh_scope() { # registration index : the scope's runners by state (online, busy, offline)
+	local k on=0 busy=0 off=0
+	for ((k = 0; k < ${#G_KIND[@]}; k++)); do
+		[[ ${G_KIND[$k]} == runner && ${G_SCOPE[$k]} == "${G_SCOPE[$1]}" ]] || continue
+		if [[ ${G_BUSY[$k]} == true ]]; then
+			busy=$((busy + 1))
+		elif [[ ${G_ST[$k]} == online ]]; then
+			on=$((on + 1))
+		else
+			off=$((off + 1))
+		fi
+	done
+	((on + busy + off > 1)) || return 0
+	det_sub "this scope"
+	det_stack runners "idle|$on|g|$on" "busy|$busy|y|$busy" "offline|$off|d|$off"
 }
 
 det_job() {
@@ -1332,6 +1435,15 @@ det_job() {
 	det_field runner "${U_NAME[${J_U[$i]}]:-?}"
 	det_field started "${J_START[$i]:--}${J_START[$i]:+ UTC}"
 	det_field ended "${J_END[$i]:--}${J_END[$i]:+ UTC}"
+	if job_dur "$i"; then
+		dur_txt "$JD"
+		det_field took "$DUR"
+	fi
+	rn_hist "${J_U[$i]}" "${J_NAME[$i]}"
+	if ((RH_N > 1)); then
+		det_sub "this job on the runner"
+		det_rn_jobs "${J_U[$i]}" "${J_NAME[$i]}"
+	fi
 	[[ ${J_RES[$i]} == unknown ]] && dl_wrap "$DI" "The log has no result for it: the runner stopped while the job ran."
 	cta_mark
 	dl_cta "$JC" "${J_RES[$i]}" "open the job's log"

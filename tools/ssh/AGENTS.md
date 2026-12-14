@@ -78,3 +78,18 @@ carrying the sshd banner, test, stop, restart, remove; SOCKS; config
 forwards; clipboard; view). Windows Git Bash: 9/9 (host new, `ssh -G -F`,
 session, test, ControlMaster tunnel up/down, `clip.exe`, `icacls` lock,
 remove). 5,442 frames, 0 failures.
+
+**Detail pane** (U1). `derive` (fork-free, once per scan) adds three cross
+references: `H_KEYS` (the key indexes each host's `IdentityFile` lines
+match), `H_VIA` (hosts that `ProxyJump` through a host) and the
+known_hosts counts `NK_*` (by state and by key type). HOSTS: sections auth
+/ forwards / options / source; each matched key as a state-dot row
+(`dot_line`: name · type bits · key state; raw paths only when a file did
+not match a key), "hop for", config forwards plus the saved tunnels through
+the host with their state. KEYS: sections key / used by, the private and
+public file paths, and the tunnels through hosts that use the key. AGENT:
+comment and hosts of the key. KNOWN: the whole file as two `det_stack`s
+(lines ok / hashed / dup / bad / CA; types ed25519 / ecdsa / rsa / other).
+TUNNELS: the host's address and its last test state. Key age is not shown:
+`K_DATE` is `ls` text (a time instead of a year for recent files), not a
+date.

@@ -45,6 +45,15 @@ read). Distros managed by an app (Docker Desktop by the registry value or
 the `docker-desktop*` name, `rancher-desktop*`, `podman-machine*`) carry a
 `managed` field and a warning.
 
+**Detail graphs** (from the scan's `Z` / `F` rows, no extra fork): a
+distro with a `.vhdx` gets a `drive` Meter (host drive used, free beside
+it, amber under 10 % free). A disk row gets a `host drive · SIZE` section
+with a `det_stack` (this `.vhdx` as a share, the rest in use, free) and
+an `all disks` section, every `.vhdx` as `det_bars` on one scale with the
+selected one in the accent. A config row draws each `[section]` as a
+`det_sub` rule with its keys under it, comments dim; every line goes
+through `ctl_clean` and is fitted to the pane.
+
 **Keys.** `Enter` open a shell (`wsl.exe -d NAME --cd ~`, through winpty
 under mintty when present) / open the folder in Explorer (disks) / edit
 (config) · `t` start (`wsl.exe -d NAME -e true`, a quick job; WSL stops

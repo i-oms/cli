@@ -80,7 +80,7 @@ K|ping:8.8.8.8|fail||no reply||1797160600
 EOF
 
 	dns_apply <<'EOF'
-Q|example.com|A|system|cloudflare|ok|A 93.184.216.34|300|12|1797163200|dig|||1.1.1.1#ok#A 93.184.216.34#15~8.8.8.8#ok#A 93.184.216.34#22~9.9.9.9#timeout##5000|
+Q|example.com|A|system|cloudflare|ok|A 93.184.216.34|300|12|1797163200|dig||1.1.1.1#ok#A 93.184.216.34#15~8.8.8.8#ok#A 93.184.216.34#22~9.9.9.9#timeout##5000|
 Q|example.com|MX|1.1.1.1|1.1.1.1|ok|MX 0 mail.example.com^MX 10 mail2.example.com|300|45|1797163100|dig|MX 0 other.example.com||
 Q|no-such-host-xyz.example|A|8.8.8.8|8.8.8.8|nx||0|30|1797163000|dig|||NXDOMAIN
 Q|very-long-subdomain-name-that-must-clip-in-the-row.example.com|AAAA|system|system|nodata||0|9|1797162900|dig|||

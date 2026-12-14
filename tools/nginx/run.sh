@@ -107,7 +107,7 @@ LAYOUT=""    # sites-available | conf.d | http.d | servers | main
 SITE_DIR=""  # where `i` writes a new site
 
 S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
-S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=()
+S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
 C_KIND=() C_PATH=() C_NAME=() C_KB=()
 G_KIND=() G_PATH=() G_KB=()
 V_ROWS=("Service" "Reload" "Config test" "Full config" "Version & modules")
@@ -147,9 +147,9 @@ ngx_cmd() {
 #   E|missing|message                  nothing found
 #   B|bin|version|conf|prefix|pidfile|svc|layout|sitedir
 #   T|ok/failed/no access|message      S|running/stopped/|pid
-#   F|kind|state|path|name|names|listen|ssl|root|proxy|cert|alog|elog|blocks
+#   F|kind|state|path|name|names|listen|ssl|roots|proxies|cert|alog|elog|blocks|link|locs|return
 #   C|kind|path|name|kb               G|kind|path|kb
-P_NAMES="" P_LISTEN="" P_SSL=0 P_ROOT="" P_PROXY="" P_CERT="" P_ALOG="" P_ELOG="" P_BLOCKS=0 P_PID=""
+P_NAMES="" P_LISTEN="" P_SSL=0 P_ROOT="" P_PROXY="" P_CERT="" P_ALOG="" P_ELOG="" P_BLOCKS=0 P_PID="" P_LOCS=0 P_RET=""
 
 add_word() { # var word : append word to the space-separated list var once
 	local cur
@@ -163,9 +163,9 @@ first_word() { # text -> FW, its first whitespace-separated word
 	FW=${FW%%[[:space:]]*}
 }
 
-parse_conf() { # file -> P_* (server names, ports, ssl, root, proxy, cert, logs)
+parse_conf() { # file -> P_* (server names, ports, ssl, roots, proxies, cert, logs, locations)
 	local line st
-	P_NAMES="" P_LISTEN="" P_SSL=0 P_ROOT="" P_PROXY="" P_CERT="" P_ALOG="" P_ELOG="" P_BLOCKS=0 P_PID=""
+	P_NAMES="" P_LISTEN="" P_SSL=0 P_ROOT="" P_PROXY="" P_CERT="" P_ALOG="" P_ELOG="" P_BLOCKS=0 P_PID="" P_LOCS=0 P_RET=""
 	[[ -r $1 ]] || return 1
 	set -f # server_name *.example.com must not glob
 	while IFS= read -r line || [[ -n $line ]]; do
@@ -206,11 +206,23 @@ parse_stmt() { # one statement without its `;` -> updates P_*
 		;;
 	root[[:space:]]*)
 		first_word "${1#root}"
-		[[ -z $P_ROOT ]] && P_ROOT=$FW
+		[[ -n $FW ]] && add_word P_ROOT "$FW"
 		;;
 	proxy_pass[[:space:]]*)
 		first_word "${1#proxy_pass}"
-		[[ -z $P_PROXY ]] && P_PROXY=$FW
+		[[ -n $FW ]] && add_word P_PROXY "$FW"
+		;;
+	location[[:space:]]*) P_LOCS=$((P_LOCS + 1)) ;;
+	return[[:space:]]*)
+		# The first redirect target (return 301 https://…), for the pane.
+		v=${1#return}
+		first_word "$v"
+		case $FW in 30[1278])
+			v=${v#*"$FW"}
+			first_word "$v"
+			[[ -z $P_RET && -n $FW ]] && P_RET="$FW"
+			;;
+		esac
 		;;
 	ssl_certificate[[:space:]]*)
 		first_word "${1#ssl_certificate}"
@@ -323,7 +335,7 @@ scan_job() {
 	cd=${conf%/*}
 	parse_conf "$conf"
 	local mainpid=$P_PID mainblocks=$P_BLOCKS
-	local -a mainrow=("$P_NAMES" "$P_LISTEN" "$P_SSL" "$P_ROOT" "$P_PROXY" "$P_CERT" "$P_ALOG" "$P_ELOG" "$P_BLOCKS")
+	local -a mainrow=("$P_NAMES" "$P_LISTEN" "$P_SSL" "$P_ROOT" "$P_PROXY" "$P_CERT" "$P_ALOG" "$P_ELOG" "$P_BLOCKS" "" "$P_LOCS" "$P_RET")
 	[[ -n $mainpid ]] && pidp=$mainpid
 	[[ -z $pidp ]] && pidp=/run/nginx.pid
 	[[ $pidp == /* || $pidp == [A-Za-z]:* ]] || pidp="${prefix%/}/$pidp"
@@ -397,13 +409,14 @@ scan_job() {
 		parse_conf "$3"
 		# A symlinked site (an imported file kept where it was): show its target.
 		[[ -L $3 ]] && lt=$(readlink "$3" 2>/dev/null)
-		printf 'F|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" \
-			"$P_NAMES" "$P_LISTEN" "$P_SSL" "$P_ROOT" "$P_PROXY" "$P_CERT" "$P_ALOG" "$P_ELOG" "$P_BLOCKS" "${lt//|/!}"
+		printf 'F|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" \
+			"$P_NAMES" "$P_LISTEN" "$P_SSL" "$P_ROOT" "$P_PROXY" "$P_CERT" "$P_ALOG" "$P_ELOG" "$P_BLOCKS" "${lt//|/!}" \
+			"$P_LOCS" "$P_RET"
 		[[ -n $P_ALOG ]] && logs+=("access|$P_ALOG")
 		[[ -n $P_ELOG ]] && logs+=("error|$P_ELOG")
 	}
 	if ((mainblocks > 0)); then
-		printf 'F|main|enabled|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$conf" "${conf##*/}" "${mainrow[@]}"
+		printf 'F|main|enabled|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$conf" "${conf##*/}" "${mainrow[@]}"
 	fi
 	[[ -n ${mainrow[6]} ]] && logs+=("access|${mainrow[6]}")
 	[[ -n ${mainrow[7]} ]] && logs+=("error|${mainrow[7]}")
@@ -511,14 +524,14 @@ scan_job() {
 
 # --- Applying the scan (fork-free) ----------------------------------------------
 scan_apply() { # stdin: scan_job output
-	local tag a b c d e f g h i j k l m n got=0
+	local tag a b c d e f g h i j k l m n o p got=0
 	S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
-	S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=()
+	S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
 	C_KIND=() C_PATH=() C_NAME=() C_KB=()
 	G_KIND=() G_PATH=() G_KB=()
 	TEST="" TEST_MSG="" RUNNING="" NPID=""
 	NGX=ok NGX_ERR=""
-	while IFS="|" read -r tag a b c d e f g h i j k l m n; do
+	while IFS="|" read -r tag a b c d e f g h i j k l m n o p; do
 		case $tag in
 		E) NGX=$a NGX_ERR=$b got=1 ;;
 		B)
@@ -543,6 +556,8 @@ scan_apply() { # stdin: scan_job output
 			S_ELOG+=("$l")
 			S_BLOCKS+=("${m:-0}")
 			S_LINK+=("$n")
+			S_LOCS+=("${o:-0}")
+			S_RET+=("$p")
 			;;
 		C)
 			C_KIND+=("$a")
@@ -787,20 +802,36 @@ det_site() {
 		dl_keys "d|remove link" "I|import" "R|reload"
 		return
 	fi
+	det_sub "server"
 	det_list names "${S_NAMES[$i]}" " "
-	det_field listen "${S_LISTEN[$i]:--}"
+	det_list listen "${S_LISTEN[$i]}" " "
 	if ((S_SSL[i])); then
-		det_field tls "yes${S_CERT[$i]:+ · ${S_CERT[$i]}}"
+		det_field tls "yes"
+		[[ -n ${S_CERT[$i]} ]] && det_field cert "${S_CERT[$i]}"
 	else
 		det_field tls "no"
 	fi
-	[[ -n ${S_PROXY[$i]} ]] && det_field proxy "${S_PROXY[$i]}"
-	[[ -n ${S_ROOT[$i]} ]] && det_field root "${S_ROOT[$i]}"
 	((S_BLOCKS[i] > 1)) && det_field servers "${S_BLOCKS[$i]} server blocks"
+	((${S_LOCS[i]:-0})) && det_field location "${S_LOCS[$i]} block(s)"
+	# Every root and proxy target in the file, not only the first.
+	if [[ -n ${S_PROXY[$i]}${S_ROOT[$i]}${S_RET[$i]:-} ]]; then
+		det_sub "serves"
+		[[ -n ${S_PROXY[$i]} ]] && det_list proxy "${S_PROXY[$i]}" " "
+		[[ -n ${S_ROOT[$i]} ]] && det_list root "${S_ROOT[$i]}" " "
+		[[ -n ${S_RET[$i]:-} ]] && det_field redirect "${S_RET[$i]}"
+	fi
+	det_sub "files"
 	det_field file "${S_PATH[$i]}"
 	[[ -n ${S_LINK[$i]} ]] && det_field link "${S_LINK[$i]}"
-	[[ -n ${S_ALOG[$i]} ]] && det_field access "${S_ALOG[$i]}"
-	[[ -n ${S_ELOG[$i]} ]] && det_field errors "${S_ELOG[$i]}"
+	local lk
+	if [[ -n ${S_ALOG[$i]} ]]; then
+		det_field access "${S_ALOG[$i]}"
+		log_kb "${S_ALOG[$i]}" && lk=$LKB && kb_human "$lk" && det_field "" "$KBH on disk"
+	fi
+	if [[ -n ${S_ELOG[$i]} ]]; then
+		det_field errors "${S_ELOG[$i]}"
+		log_kb "${S_ELOG[$i]}" && lk=$LKB && kb_human "$lk" && det_field "" "$KBH on disk"
+	fi
 	[[ -r ${S_PATH[$i]} ]] || DL+=("${YE}not readable — values need root${R}")
 	cta_mark
 	dl_cta "$code" "$st" "$act"
@@ -834,6 +865,66 @@ det_config() {
 	dl_keys "v|view" "T|test" "R|reload"
 }
 
+log_kb() { # directive path -> LKB, the size of that log on the LOGS sheet; 1 when unknown
+	local k
+	LKB=""
+	log_path "$1"
+	[[ -n $LP ]] || return 1
+	for ((k = 0; k < ${#G_PATH[@]}; k++)); do
+		[[ ${G_PATH[$k]} == "$LP" ]] || continue
+		[[ ${G_KB[$k]} =~ ^[0-9]+$ ]] || return 1
+		LKB=${G_KB[$k]}
+		return 0
+	done
+	return 1
+}
+
+det_log_users() { # log index : the sites whose access_log / error_log is this file
+	local i=$1 k list="" NL=$'\n'
+	for ((k = 0; k < ${#S_NAME[@]}; k++)); do
+		log_path "${S_ALOG[$k]}"
+		if [[ -n $LP && $LP == "${G_PATH[$i]}" ]]; then
+			list+="${list:+$NL}${S_NAME[$k]}"
+			continue
+		fi
+		log_path "${S_ELOG[$k]}"
+		[[ -n $LP && $LP == "${G_PATH[$i]}" ]] && list+="${list:+$NL}${S_NAME[$k]}"
+	done
+	[[ -n $list ]] && det_list "written by" "$list" "$NL"
+	return 0
+}
+
+det_log_sizes() { # log index : this log among the largest logs (one scale, selection in accent)
+	# Logs are a short list (tens), so the ranking is cheap per frame.
+	local i=$1 k j top n=${#G_PATH[@]} have=0 code
+	local -a order=() items=()
+	for ((k = 0; k < n; k++)); do
+		[[ ${G_KB[$k]} =~ ^[0-9]+$ ]] && have=$((have + 1))
+	done
+	((have > 1)) || return 0
+	for ((j = 0; j < 6 && j < have; j++)); do
+		top=-1
+		for ((k = 0; k < n; k++)); do
+			[[ ${G_KB[$k]} =~ ^[0-9]+$ ]] || continue
+			[[ " ${order[*]-} " == *" $k "* ]] && continue
+			((top < 0 || G_KB[k] > G_KB[top])) && top=$k
+		done
+		order+=("$top")
+	done
+	if [[ ${G_KB[$i]} =~ ^[0-9]+$ && " ${order[*]} " != *" $i "* ]]; then
+		order[${#order[@]} - 1]=$i
+	fi
+	det_sub "largest logs"
+	for k in "${order[@]}"; do
+		kb_human "${G_KB[$k]}"
+		code=c
+		((G_KB[k] >= 102400)) && code=y
+		((k == i)) && code=a
+		items+=("${G_PATH[$k]##*/}|${G_KB[$k]}|$KBH|$code")
+	done
+	det_bars 0 "${items[@]}"
+}
+
 det_log() {
 	local i=$1 code=g st
 	det_head "${G_PATH[$i]##*/}"
@@ -853,9 +944,36 @@ det_log() {
 		det_state "$code" "$st"
 		((${G_KB[i]:-0} >= 102400)) && dl_wrap "$DI" "Large: x empties it (nginx keeps writing to the same file)."
 	fi
+	det_log_users "$i"
+	det_log_sizes "$i"
 	cta_mark
 	dl_cta "$code" "${G_KIND[$i]}" "follow (tail -f)"
 	dl_keys "v|view" "x|empty file"
+}
+
+det_overview() { # the whole setup at a glance: site states, TLS share, log space
+	local k ne=0 nd=0 nb=0 nt=0 lt=0 ln=0
+	((${#S_NAME[@]})) || return 0
+	for ((k = 0; k < ${#S_NAME[@]}; k++)); do
+		case ${S_STATE[$k]} in
+		broken) nb=$((nb + 1)) ;;
+		disabled) nd=$((nd + 1)) ;;
+		*) ne=$((ne + 1)) ;;
+		esac
+		((S_SSL[k])) && nt=$((nt + 1))
+	done
+	for ((k = 0; k < ${#G_PATH[@]}; k++)); do
+		[[ ${G_KB[$k]} =~ ^[0-9]+$ ]] || continue
+		lt=$((lt + G_KB[k]))
+		ln=$((ln + 1))
+	done
+	det_sub "setup"
+	det_stack sites "enabled|$ne|g|$ne" "disabled|$nd|d|$nd" "broken|$nb|r|$nb"
+	det_stack tls "https|$nt|c|$nt" "http|$((${#S_NAME[@]} - nt))|d|$((${#S_NAME[@]} - nt))"
+	if ((ln)); then
+		kb_human "$lt"
+		det_field logs "$KBH in $ln file(s)"
+	fi
 }
 
 det_server() {
@@ -866,6 +984,7 @@ det_server() {
 	0)
 		det_state "$SR_C" "$SR_ST${NPID:+ · pid $NPID}"
 		det_field manager "$SVC"
+		det_overview
 		;;
 	1) dl_wrap "$TX" "Tests the config first and reloads only when the test passes: workers pick up the new config, open connections finish on the old one." ;;
 	2)

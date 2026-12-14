@@ -931,16 +931,80 @@ auto_word() { # index -> AW (renewal in words), AWC (code)
 	esac
 }
 
+iso_days() { # YYYY-MM-DD -> ISD (epoch days); 1 when not a date
+	ISD=""
+	[[ $1 =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]] || return 1
+	dt_civil "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+	ISD=$CIV
+}
+
+det_life() { # the selected cert's validity: a ruler of days left on its lifetime
+	# Uses CUR_* (rec_split) and DCODE/DLONG (days_txt). The scale runs from
+	# expiry (left) to the full lifetime (right); amber ┼ at 30 days (when
+	# the row turns amber and certbot renews), coral ┼ at 0.
+	local life=90 d=${CUR_DAYS:-} f
+	if iso_days "$CUR_FROM"; then
+		f=$ISD
+		iso_days "$CUR_UNTIL" && ((ISD > f)) && life=$((ISD - f))
+	fi
+	det_sub "validity"
+	det_field issued "${CUR_FROM:--}"
+	det_field until "${CUR_UNTIL:--}"
+	if [[ $d =~ ^-?[0-9]+$ ]]; then
+		((d < 0)) && d=0
+		det_ruler_row left "$d" 30 0 "$life" "${CUR_DAYS}d of ${life}d" "$DCODE"
+	fi
+}
+
+det_expiry_bars() { # index : days left of every readable cert, soonest first, this one in accent
+	# A short list (one row per certificate), ranked per frame. rec_split
+	# rewrites CUR_*: call this after the pane is done with them.
+	local i=$1 k j top n=${#LE_REC[@]} have=0 v
+	local -a dd=() order=() items=()
+	for ((k = 0; k < n; k++)); do
+		dd[k]=""
+		[[ ${LE_ST[$k]} == ok ]] || continue
+		rec_split "${LE_REC[$k]}"
+		[[ $CUR_DAYS =~ ^-?[0-9]+$ ]] || continue
+		dd[k]=$CUR_DAYS
+		have=$((have + 1))
+	done
+	((have > 1)) && [[ -n ${dd[i]} ]] || return 0
+	for ((j = 0; j < 6 && j < have; j++)); do
+		top=-1
+		for ((k = 0; k < n; k++)); do
+			[[ -n ${dd[k]} ]] || continue
+			[[ " ${order[*]-} " == *" $k "* ]] && continue
+			((top < 0 || dd[k] < dd[top])) && top=$k
+		done
+		order+=("$top")
+	done
+	[[ " ${order[*]} " == *" $i "* ]] || order[${#order[@]} - 1]=$i
+	det_sub "expiry order"
+	for k in "${order[@]}"; do
+		days_txt "${dd[k]}"
+		v=${dd[k]}
+		((v < 0)) && v=0
+		((k == i)) && DCODE=a
+		items+=("${LE_NAME[$k]//|/}|$v|$DT|$DCODE")
+	done
+	det_bars 0 "${items[@]}"
+}
+
 det_le() {
-	local i=$1
+	local i=$1 nn=0 x
 	eng_word "${LE_ENG[$i]}"
 	if [[ ${LE_ST[$i]} == ok ]]; then
 		rec_split "${LE_REC[$i]}"
 		det_head "${LE_NAME[$i]}"
-		det_list names "${CUR_SANS:-${LE_DOMS[$i]}}" ","
-		det_field until "${CUR_UNTIL:--}"
 		days_txt "$CUR_DAYS"
 		det_state "$DCODE" "$DLONG"
+		x=${CUR_SANS:-${LE_DOMS[$i]}}
+		x=${x//[!,]/}
+		nn=$((${#x} + 1))
+		det_sub "names ($nn)"
+		det_list "" "${CUR_SANS:-${LE_DOMS[$i]}}" ","
+		det_life
 	else
 		det_head "${LE_NAME[$i]}"
 		det_list names "${LE_DOMS[$i]}" ","
@@ -950,6 +1014,7 @@ det_le() {
 			det_state r "certificate file missing"
 		fi
 	fi
+	det_sub "renewal"
 	auto_word "$i"
 	det_field renew "$AW"
 	[[ -n ${LE_NEXT[$i]} ]] && det_field next "${LE_NEXT[$i]}"
@@ -961,10 +1026,17 @@ det_le() {
 	*) det_field method "HTTP · $MS" ;;
 	esac
 	det_field CA "${LE_CA[$i]:-$LE_WORD}"
-	[[ ${LE_ST[$i]} == ok ]] && det_field key "${CUR_ALG:-?}${CUR_BITS:+ $CUR_BITS bit}"
+	if [[ ${LE_ST[$i]} == ok ]]; then
+		[[ -n $CUR_ISS ]] && det_field issuer "$CUR_ISS"
+		det_field key "${CUR_ALG:-?}${CUR_BITS:+ $CUR_BITS bit}"
+	fi
+	det_sub "files"
 	det_field "used at" "${LE_INST[$i]:-not installed (I)}"
 	[[ -n ${LE_HOOK[$i]} ]] && det_long reload "${LE_HOOK[$i]}" 2
 	det_long cert "${LE_CERT[$i]}" 2
+	[[ -n ${LE_KEYF[$i]} ]] && det_long "key file" "${LE_KEYF[$i]}" 2
+	[[ ${LE_ST[$i]} == ok && -n $CUR_FP ]] && det_long sha256 "$CUR_FP" 3
+	[[ ${LE_ST[$i]} == ok ]] && det_expiry_bars "$i"
 	cta_mark
 	if [[ ${LE_ENG[$i]} == acme && -z $AC_BIN ]] || [[ ${LE_ENG[$i]} == certbot && -z $CB_VER ]]; then
 		DL+=("${YE}${EW} not found${R}${DI} — SETUP (3)${R}")
@@ -1007,6 +1079,14 @@ det_pv() {
 			det_field "" "· ${PV_ID[$i]}.ini not written"
 		fi
 	fi
+	local k used="" nl=$'\n'
+	for ((k = 0; k < ${#LE_METH[@]}; k++)); do
+		[[ ${LE_METH[$k]} == "dns:${PV_ID[$i]}" ]] && used+="${used:+$nl}${LE_NAME[$k]}"
+	done
+	if [[ -n $used ]]; then
+		det_sub "used by"
+		det_list "" "$used" "$nl"
+	fi
 	DL+=("")
 	dl_wrap "$TX" "${PV_HELP[$i]}"
 	cta_mark
@@ -1015,6 +1095,28 @@ det_pv() {
 		dl_keys "T|test the key" "d|forget it" "i|new cert"
 	else
 		dl_keys "d|forget it" "i|new cert"
+	fi
+}
+
+det_eng_certs() { # eng [auto] : that engine's certificates as one state stack (auto: renewal split)
+	local k ok=0 soon=0 bad=0 unk=0 on=0 hand=0 off=0
+	for ((k = 0; k < ${#LE_ENG[@]}; k++)); do
+		[[ ${LE_ENG[$k]} == "$1" ]] || continue
+		case ${LE_AUTO[$k]} in 2) hand=$((hand + 1)) ;; 0) off=$((off + 1)) ;; *) on=$((on + 1)) ;; esac
+		if [[ ${LE_ST[$k]} != ok ]]; then
+			unk=$((unk + 1))
+			continue
+		fi
+		rec_split "${LE_REC[$k]}"
+		days_txt "$CUR_DAYS"
+		case $DCODE in g) ok=$((ok + 1)) ;; y) soon=$((soon + 1)) ;; r) bad=$((bad + 1)) ;; *) unk=$((unk + 1)) ;; esac
+	done
+	((ok + soon + bad + unk)) || return 0
+	det_sub "certificates"
+	if [[ -n ${2:-} ]]; then
+		det_stack renews "auto|$on|g|$on" "by hand|$hand|y|$hand" "off|$off|d|$off"
+	else
+		det_stack expiry "valid|$ok|g|$ok" "soon|$soon|y|$soon" "expired|$bad|r|$bad" "unknown|$unk|d|$unk"
 	fi
 }
 
@@ -1032,6 +1134,7 @@ det_setup() {
 			det_state g "certbot $CB_VER"
 			det_field folder "$LE_DIR"
 			det_field runs "as root (sudo)"
+			det_eng_certs certbot
 			DL+=("")
 			dl_wrap "$TX" "Enter lists the installed plugins: nginx, webroot, and DNS plugins such as dns-cloudflare or dns-godaddy."
 		else
@@ -1042,6 +1145,7 @@ det_setup() {
 		;;
 	cbsched)
 		det_state "$SUC" "${SCHED:-certbot not installed}"
+		det_eng_certs certbot auto
 		DL+=("")
 		dl_wrap "$TX" "certbot renews from a systemd timer (certbot.timer) or a cron line running certbot renew twice a day. Enter turns a disabled timer on, or adds a root cron line when there is none."
 		;;
@@ -1052,6 +1156,7 @@ det_setup() {
 			det_field home "$ACME_HOME"
 			det_field CA "Let's Encrypt (--server letsencrypt)"
 			det_field runs "as you (no sudo)"
+			det_eng_certs acme
 		else
 			det_state d "not installed"
 			det_field home "$ACME_HOME"
@@ -1061,6 +1166,7 @@ det_setup() {
 		;;
 	accron)
 		det_state "$SUC" "$SUS"
+		det_eng_certs acme auto
 		DL+=("")
 		dl_wrap "$TX" "acme.sh renews every certificate it holds from one daily cron line (acme.sh --cron). Enter installs or removes that line."
 		;;
