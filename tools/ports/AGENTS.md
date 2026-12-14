@@ -1,0 +1,124 @@
+# AGENTS.md: the `ports` tool
+
+Moved unchanged from the root [AGENTS.md](../../AGENTS.md) (section 5g). The root
+file's working agreement, invariants, verification and pitfalls apply here.
+
+## 5g. The `ports` tool
+
+Entry: `tools/ports/run.sh` (`./cli.sh ports`, or directly). Drawing number
+`PRT-007`. Flags: `--list`/`-l` (plain tables of listeners, connections and
+watched ports; probes the watched remote `host:port`s; exit 1 when no socket
+table can be read), `--help`/`-h` (header lines 5–20). No TTY → `--list`.
+Env: `PORTS_BACKEND` (`ss`, `netstat`, `lsof`, `win`) forces a collector,
+`PORTS_REFRESH` (`0`, `2`, `5`, `10`; default 5) the auto-refresh interval,
+`PORTS_WATCH` the watch file (tests).
+
+**Shared parser: `lib/ports.sh`.** The socket table is data, not UI, and the
+`firewall` (EXPOSURE) and `proc` (ports of a process) tools will need it, so
+it lives in its own library next to `lib/tui.sh`: `pt_*` functions only,
+inert when sourced, no dependency on `lib/tui.sh`. One collector call per
+refresh — `ss -Htuanp` (Linux), `netstat -tuanp` (busybox/old Linux; `-tuan`
+when `-p` is refused), `lsof -nP -iTCP -iUDP -F pcLftPnT` (macOS; the `-F`
+field format, because command names contain spaces), `netstat -ano` +
+`tasklist /SVC /FO CSV /NH` in parallel (Windows; pid → image and hosted
+services kept as one `PTW_<pid>`/`PTS_<pid>` variable each, bash 3.2 has
+no associative arrays) — and a parser per format that reads **stdin**, so
+fixtures test it directly. Output: `L|proto|fam|addr|port|pid|name|user|services`
+and `N|proto|fam|laddr|lport|raddr|rport|state|pid|name|user`; states
+normalized (`ESTABLISHED`, `CLOSE_WAIT`, `FIN_WAIT`, …), `TIME_WAIT` dropped,
+`|` in values becomes `!`. Also `pt_scope` (loopback / lan / public / any),
+`pt_wellknown`, `pt_risk` (2 = never public: 2375, telnet, memcached;
+1 = usually local-only: databases, Redis, Elasticsearch, RDP, SMB, …) and
+`pt_tcp_probe` (bash `/dev/tcp` under a time-based watchdog; no `nc`).
+`check-theme.sh` now collects function names from every `lib/*.sh`, so a
+tool cannot redefine a `pt_*` function either. **Decision (invariants 3 vs
+6):** `--list` needs `lib/ports.sh`; a lone copy of `tools/ports` prints
+"needs lib/ports.sh from the toolbox" and exits 1 instead of carrying a
+second parser. `--help` still works alone.
+
+**Sheets** (`1`–`3`): listening, connections, check. `scan_job [full|quick]`
+(background) prints `B|backend|admin|mode|sudo|note`, the `L|`/`N|` lines,
+`O|pid|user|etime|unit|cmd` from **one** `ps -eo pid=,user=,etime=,args=`
+(busybox: `ps -o …` with a header) plus the systemd unit read from
+`/proc/<pid>/cgroup` (no fork), and on full scans `K|proto|hostport|name|cport`
+from `docker ps` (8 s watchdog; port ranges expanded up to 200). `scan_apply`
+aggregates listeners per proto + port + pid (addresses merged, broadest
+scope wins, family `46` when both) and connections per pid + remote
+address (established / close-wait / other counts), counts clients per
+listener, and sorts (insertion sort, no forks). Lookups use indirect
+variables (`_PL_*`, `_PC_*`, `_PO_<pid>`, `_PK_<proto>_<port>`, `_PP_*`)
+listed in `VARS` and unset on the next apply. The selection is kept by
+identity across rescans (`sel_key`/`restore_sel`).
+
+**Auto-refresh** uses a lib addition: `IDLE_EVERY` (0 = off, the default —
+docker, nginx, ssl, ssh and services are unchanged) makes `sheet_loop` read
+with a 1 s tick while idle and call the optional `sheet_idle` hook; four
+instant ticks in a row are treated as EOF (a closed stdin no longer looks
+like a key-less wait). The ports tool rescans quietly ("live") every
+`AUTO` seconds on LISTENING and CONNECTIONS only; CHECK never probes on its
+own (no outside traffic unless asked).
+
+**Actions.** `K` kill: `pid_guard` refuses pid 0/1/4 and the toolbox
+itself, and wants the pid typed back for `CRITICAL` names (sshd, systemd,
+dockerd, svchost, lsass, …) and for the port of `$SSH_CONNECTION`; TERM
+(`kill -s TERM`, through `as_root` for another user's process;
+`taskkill /PID` on Windows, which refuses console programs at once), a
+time-based 3 s wait (`proc_alive` treats a zombie as gone), then KILL /
+`taskkill /F` only after a second yes. `t` stops the owner through its
+manager (`owner_kind`: docker published port → `docker stop`, systemd
+unit → `systemctl stop`, Homebrew Cellar path → `brew services stop`,
+Windows services from `tasklist /SVC` → `sc stop`, picking one when a
+`svchost` hosts several; refused without an elevated shell and for the
+ssh unit carrying the session). `Enter` on a listener opens the same
+screen with a one-key menu that runs these bodies in place (`kill_body`,
+`stop_body`, `watch_body`). `v` = `view_proc` (ps/`/proc` status/`lsof -p`,
+or `tasklist /V` + the PowerShell CIM command line); on connections it adds
+reverse DNS. `i`/`d` edit `watch.conf` (`target|label`, target = `port`
+or `host:port`, `[v6]:port`; `localhost:N` is stored as `N`; git-ignored),
+`Enter`/`R` probe in parallel (`probe_job`, 3 s each, waits only for its
+own children). `f` lists the next five free TCP ports (the table; plus a
+local connect on lsof without root, where the table is incomplete) and
+offers to watch the first. `S` runs `sudo -v` in the open terminal, then
+scans with `sudo -n` (S again goes back; an expired sudo falls back with a
+note). `p` hides loopback-only rows, `A` cycles off/2/5/10 s.
+
+Verified (2026-12-02): parsers on real captures (Windows 11 `netstat -ano`
++ `tasklist /SVC`, alpine `ss`, busybox `netstat`, `lsof -F`); live in
+`alpine` (`--init --cap-add SYS_PTRACE`, user `tester` with sudo, `bob`
+owning a hidden socket, a stub `docker`): 48/48 — owners hidden then
+visible after `S`, exposure codes, docker map + range, unit owner, client
+counts, close-wait, `p`, kill through sudo, TERM-ignoring process killed
+after the second yes, cancel keeps it, guards (pid 1, typed pid for sshd
+and the session port), `t` → `docker stop`, menu `v`, watch add/dup/bad/
+localhost, probes open/timeout, unwatch, free-port finder, `A`, idle tick
+due/not due/not on CHECK, `sheet_loop` EOF in tick mode; `--list` with each
+backend. Windows 11 (Git Bash, only a listener the test started): 13/13 —
+Windows pids and names, svchost services as owner, stop refused without
+elevation, `taskkill` then `/F`, `v` with the command line, probe, free
+ports. Frame sweep: see `tools/ports/PLAN.md`. Not verified: macOS (`lsof`
+parser tested with Linux `lsof -F` output only), `brew services`, a real
+systemd unit stop, an elevated Windows `sc stop`, a real TTY.
+
+**Ending a process: `lib/procs.sh`** (shared with proc, §5l).
+`pk_escalate SENDFN "pids"` sends TERM, waits 3 s (`pk_wait_gone`), offers
+KILL and waits again; on Windows a refused graceful `taskkill` skips the
+first wait. `SENDFN` is the tool's own sender (proc: `pr_send_pids` →
+`pr_send`, which splits mine / other users' pids and uses `as_root`; ports:
+`pt_send` → `pt_kill_argv`), so sudo and the shown command stay the tool's.
+`pk_sys_pid pid linux|bsd|win|any` and `pk_critical` (one `PK_CRITICAL`
+list; Linux names are cut to 15 characters, so `systemd-journal` is listed
+beside `systemd-journald`) feed the guards; `pk_typed` is the typed-pid
+confirmation. **A pid is not an identity** — the table is as old as the last
+scan and the system reuses pids — so no signal is sent on a bare pid:
+`pk_keep_same pid name…` (→ `PK_OK` / `PK_GONE`; `/proc/<pid>/stat` comm,
+`ps -o ucomm=`, one `tasklist` on Windows; a name cut short matches as a
+prefix) runs right before the first signal (ports `kill_body`, proc
+`pr_send` and `pr_fresh` for the background pause and renice), and
+`pk_escalate` takes `pk_stamp` (start time from `/proc`, `ps -o lstart=`,
+the image name on Windows) before the KILL question and drops every pid
+whose stamp changed while it waited. Keep both when adding a new action
+that signals. The tool
+sets `PK_WIN_FN` (proc: `pr_wbk`, its backend; ports: `pt_on_win`) and
+defines `wcmd`, which the Windows argv starts with. The TUI refuses to
+start without `lib/procs.sh`; `--list` does not use it. The long-value
+detail row is the sheet layer's `det_long` (`lib/tui.sh`).
