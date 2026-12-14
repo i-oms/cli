@@ -43,8 +43,13 @@ release, runners folder, download cache, watched scopes).
 
 **Where runners are.** `rn_dirs`: the lines of `runners.conf` (adopted
 folders, `I`), every folder in `RUNNERS_HOME` that holds `config.sh` /
-`config.cmd`, and `~/actions-runner` (the folder GitHub's own instructions
-use); duplicates are dropped with `-ef`. A **scope** is where a runner
+`config.cmd`, the `WorkingDirectory=` folder of every
+`actions.runner.*.service` in `RUNNERS_UNITS` (default
+`/etc/systemd/system`, Linux only; the unit `svc.sh install` writes from
+`actions.runner.service.template`, so runners installed anywhere, such as
+`/opt/actions-runners/runner-N`, are found without adopting them), and
+`~/actions-runner` (the folder GitHub's own instructions use); duplicates
+are dropped with `-ef`. A **scope** is where a runner
 registers: `rn_scope` accepts a URL, `owner/repo`, `org` or
 `enterprises/name` and gives the API path (`repos/o/r`, `orgs/o`,
 `enterprises/e`) and host (GitHub Enterprise Server: `https://HOST/api/v3`,

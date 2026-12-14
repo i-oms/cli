@@ -13,7 +13,7 @@
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list   plain tables, local only (also used without a TTY)
 #         -h / --help   this text
-#  Env    RUNNERS_HOME (default ~/actions-runners), RUNNERS_CONF,
+#  Env    RUNNERS_HOME (~/actions-runners), RUNNERS_CONF, RUNNERS_UNITS,
 #         RUNNERS_TARGETS, RUNNERS_CACHE, GH_TOKEN / GITHUB_TOKEN, GH_HOST
 #  Needs  curl + tar (unzip on Windows); gh or a token for the GitHub API.
 #         Nothing contacts GitHub until you open sheet 02 or run an action.
@@ -62,6 +62,7 @@ RUNNERS_HOME=${RUNNERS_HOME:-${HOME:-/}/actions-runners}
 CONF_FILE=${RUNNERS_CONF:-${SCRIPT_DIR}/runners.conf}
 TARGETS_FILE=${RUNNERS_TARGETS:-${SCRIPT_DIR}/targets.conf}
 CACHE_DIR=${RUNNERS_CACHE:-${SCRIPT_DIR}/cache}
+UNIT_DIR=${RUNNERS_UNITS:-/etc/systemd/system} # svc.sh writes actions.runner.*.service here
 GH_DEFAULT_HOST=${GH_HOST:-github.com}
 
 RN_OS=linux # linux | macos | windows (RUNNERS_OS overrides it, for tests)
@@ -87,8 +88,10 @@ rn_expand() { # path -> RP: ~ expanded, CR and a trailing slash dropped
 }
 
 # Runner folders: the adopted ones (runners.conf, one path per line), every
-# folder in RUNNERS_HOME that holds the runner's config script, and the
-# folder GitHub's own instructions use (~/actions-runner).
+# folder in RUNNERS_HOME that holds the runner's config script, the folder of
+# every systemd unit svc.sh installed (WorkingDirectory=, wherever it lives,
+# e.g. /opt/actions-runners/runner-1) and the folder GitHub's own
+# instructions use (~/actions-runner).
 RN_DIRS=() RN_SRC=()
 rn_add_dir() { # dir source
 	local d
@@ -100,7 +103,7 @@ rn_add_dir() { # dir source
 }
 
 rn_dirs() {
-	local line d
+	local line d f
 	RN_DIRS=() RN_SRC=()
 	if [[ -r $CONF_FILE ]]; then
 		while IFS= read -r line || [[ -n $line ]]; do
@@ -113,6 +116,17 @@ rn_dirs() {
 		for d in "$RUNNERS_HOME"/*/; do
 			d=${d%/}
 			[[ -e $d/config.sh || -e $d/config.cmd ]] && rn_add_dir "$d" home
+		done
+	fi
+	if [[ $RN_OS == linux ]]; then
+		for f in "$UNIT_DIR"/actions.runner.*.service; do
+			[[ -r $f ]] || continue
+			d=""
+			while IFS= read -r line || [[ -n $line ]]; do
+				line=${line%$'\r'}
+				[[ $line == WorkingDirectory=* ]] && d=${line#WorkingDirectory=}
+			done <"$f"
+			[[ -n $d && -e $d/config.sh ]] && rn_add_dir "$d" unit
 		done
 	fi
 	d=${HOME:-/}/actions-runner

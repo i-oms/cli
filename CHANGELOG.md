@@ -7,6 +7,15 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **runners finds service-installed runners anywhere.** Runners installed as
+  systemd services outside `~/actions-runners` (for example
+  `/opt/actions-runners/runner-N` from a provisioning script) were not
+  listed. The tool now also reads `/etc/systemd/system/actions.runner.*.service`
+  and lists each unit's `WorkingDirectory=` folder (`RUNNERS_UNITS` overrides
+  the unit folder, for tests).
+
 ### Changed
 
 - **CI finishes in minutes.** `.github/workflows/ci.yml` runs
