@@ -111,6 +111,8 @@ JOBS_ERR=""   # the jobs file could not be read
 J_LINE=() J_RAW=() J_ID=() J_TYPE=() J_SRC=() J_DEST=() J_SCHED=() J_KEEP=() J_EXCL=() J_OPT=() J_BAD=()
 J_FREE=() J_RC=() J_WHEN=() J_AGO=() J_DUR=() J_LKB=() J_LARCH=() J_LMSG=() J_PID=()
 J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=()
+J_STRIP=() J_HIST=() # per job: run results oldest first (g y r d), snapshot sizes in KB
+BK_HV="" # the size history det_spark_row reads
 P_JOB=() P_PATH=() P_KB=() P_FILES=() P_VER=() P_VMSG=()
 G_WHEN=() G_ID=() G_ST=() G_MSG=()
 
@@ -1288,7 +1290,7 @@ scan_apply() { # stdin: scan_job output (fork-free)
 	local tag a b c d e f g h i j k got=0 rest
 	J_LINE=() J_RAW=() J_ID=() J_TYPE=() J_SRC=() J_DEST=() J_SCHED=() J_KEEP=() J_EXCL=() J_OPT=() J_BAD=()
 	J_FREE=() J_RC=() J_WHEN=() J_AGO=() J_DUR=() J_LKB=() J_LARCH=() J_LMSG=() J_PID=()
-	J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=()
+	J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=() J_STRIP=() J_HIST=()
 	P_JOB=() P_PATH=() P_KB=() P_FILES=() P_VER=() P_VMSG=()
 	G_WHEN=() G_ID=() G_ST=() G_MSG=()
 	JOBS_ERR=""
@@ -1305,6 +1307,7 @@ scan_apply() { # stdin: scan_job output (fork-free)
 			J_KEEP+=("$g") J_EXCL+=("$h") J_OPT+=("$i") J_BAD+=("$j") J_RAW+=("${k//¦/|}")
 			J_FREE+=("") J_RC+=("") J_WHEN+=("") J_AGO+=("") J_DUR+=("") J_LKB+=("") J_LARCH+=("") J_LMSG+=("")
 			J_PID+=("") J_WORDS+=("") J_NEXT+=("") J_INST+=("na") J_ISCHED+=("") J_NSNAP+=(0) J_TOT+=(0)
+			J_STRIP+=("") J_HIST+=("")
 			;;
 		X)
 			IFS='|' read -r a b c <<<"$rest"
@@ -1330,7 +1333,7 @@ scan_apply() { # stdin: scan_job output (fork-free)
 			IFS='|' read -r a b c d e f <<<"$rest"
 			P_JOB+=("$a") P_PATH+=("$b") P_KB+=("$c") P_FILES+=("$d") P_VER+=("$e") P_VMSG+=("$f")
 			J_NSNAP[a]=$((J_NSNAP[a] + 1))
-			[[ $c =~ ^[0-9]+$ ]] && J_TOT[a]=$((J_TOT[a] + c))
+			[[ $c =~ ^[0-9]+$ ]] && J_TOT[a]=$((J_TOT[a] + c)) && J_HIST[a]+="$c "
 			;;
 		G)
 			IFS='|' read -r a b c d <<<"$rest"
@@ -1339,6 +1342,15 @@ scan_apply() { # stdin: scan_job output (fork-free)
 		esac
 	done
 	((got)) || return 1
+	# Run history per job for the detail strip: the log is newest first, so
+	# prepending leaves it oldest first. Only run results count.
+	local r cd
+	for ((r = 0; r < ${#G_ID[@]}; r++)); do
+		case ${G_ST[$r]} in ok) cd=g ;; warn) cd=y ;; failed) cd=r ;; skipped) cd=d ;; *) continue ;; esac
+		for ((i = 0; i < ${#J_ID[@]}; i++)); do
+			[[ ${J_ID[$i]} == "${G_ID[$r]}" ]] && J_STRIP[i]="$cd${J_STRIP[$i]}" && break
+		done
+	done
 	((SJ >= ${#J_ID[@]})) && SJ=0
 	return 0
 }
@@ -1591,6 +1603,16 @@ det_job() {
 		v+=" · $KBH free"
 	fi
 	det_field dest "$v"
+	# How many more snapshots of the last size the destination still holds.
+	if [[ ${J_FREE[$i]} =~ ^[0-9]+$ && ${J_LKB[$i]} =~ ^[0-9]+$ ]] && ((J_LKB[i] > 0)); then
+		k=$((J_FREE[i] / J_LKB[i]))
+		if ((k < 3)); then
+			det_field room "$k more of the last size" # tight: the runner refuses below 1.25x
+		else
+			det_field room "~$k more of the last size"
+		fi
+	fi
+	det_sub "schedule"
 	det_field schedule "${J_WORDS[$i]:-${J_SCHED[$i]}}"
 	[[ -n ${J_NEXT[$i]} ]] && det_field next "${J_NEXT[$i]}"
 	case ${J_INST[$i]} in
@@ -1599,8 +1621,13 @@ det_job() {
 	off) if [[ ${J_SCHED[$i]} == manual ]]; then det_field timer "-"; else det_field timer "not installed (t)"; fi ;;
 	*) det_field timer "no scheduler here" ;;
 	esac
+	det_sub "runs"
 	if [[ -n ${J_PID[$i]} ]]; then
 		det_field running "pid ${J_PID[$i]}"
+	fi
+	if [[ -n ${J_STRIP[$i]} ]]; then
+		v=${J_STRIP[$i]//[!g]/}
+		det_strip history "${J_STRIP[$i]}" "${#v}/${#J_STRIP[$i]} ok"
 	fi
 	if [[ -n ${J_RC[$i]} ]]; then
 		det_field last "${J_WHEN[$i]}"
@@ -1611,14 +1638,34 @@ det_job() {
 			dl_wrap "$RE" "${J_LMSG[$i]}"
 			DL+=("")
 		fi
+	elif [[ -z ${J_PID[$i]} ]]; then
+		det_field last "never ran"
 	fi
-	v="${J_NSNAP[$i]}"
+	det_sub "snapshots"
+	v=""
 	if [[ ${J_NSNAP[$i]} != 0 ]]; then
 		kb_human "${J_TOT[$i]}"
-		v+=" · $KBH"
+		v=" · $KBH"
 	fi
-	[[ ${J_KEEP[$i]} == 0 ]] && v+=" · keep all" || v+=" · keep ${J_KEEP[$i]}"
-	det_field snaps "$v"
+	if [[ ${J_KEEP[$i]} == 0 ]]; then
+		det_field snaps "${J_NSNAP[$i]}$v · keep all"
+	elif [[ ${J_KEEP[$i]} =~ ^[0-9]+$ ]]; then
+		# Retention as a meter: full means the next run removes the oldest;
+		# amber when more are on disk than the job keeps (x prunes).
+		k=$((J_NSNAP[i] * 100 / J_KEEP[i]))
+		local mc=c
+		((J_NSNAP[i] > J_KEEP[i])) && mc=y
+		det_meter_row snaps "$k" "${J_NSNAP[$i]}/${J_KEEP[$i]}$v" "$mc"
+	else
+		det_field snaps "${J_NSNAP[$i]}$v"
+	fi
+	if ((J_NSNAP[i] > 1)); then
+		local nk=${J_HIST[$i]% }
+		nk=${nk##* }
+		kb_human "${nk:-0}"
+		BK_HV=${J_HIST[$i]}
+		det_spark_row sizes BK_HV "$KBH" 0
+	fi
 	for ((k = ${#P_JOB[@]} - 1; k >= 0; k--)); do
 		[[ ${P_JOB[$k]} == "$i" ]] && newest=$k && break
 	done
@@ -1651,9 +1698,47 @@ det_snap() {
 		DL+=("")
 		if [[ ${P_VER[$k]} == bad ]]; then dl_wrap "$RE" "${P_VMSG[$k]}"; else dl_wrap "$MU" "${P_VMSG[$k]}"; fi
 	fi
+	det_snap_sizes "$k"
 	cta_mark
 	dl_cta "$VC" "$VS" "contents"
 	dl_keys "V|verify" "U|restore" "d|delete" "v|manifest"
+}
+
+det_snap_sizes() { # snapshot index : its size among the job's snapshots (7 around it)
+	local k=$1 j=${P_JOB[$1]} m n=0 pos=-1 a b c t prev=""
+	local -a ix=() bars=()
+	for ((m = 0; m < ${#P_JOB[@]}; m++)); do
+		[[ ${P_JOB[$m]} == "$j" ]] || continue
+		((m == k)) && pos=$n
+		ix+=("$m")
+		n=$((n + 1))
+	done
+	((n > 1 && pos >= 0)) || return 0
+	# The change against the snapshot before it (oldest first).
+	if ((pos > 0)); then
+		prev=${P_KB[${ix[pos - 1]}]}
+		if [[ $prev =~ ^[0-9]+$ && ${P_KB[$k]} =~ ^[0-9]+$ ]] && ((prev > 0)); then
+			a=$(((P_KB[k] - prev) * 1000 / prev))
+			t="+"
+			((a < 0)) && t="-" a=$((-a))
+			det_field change "$t$((a / 10)).$((a % 10))% vs the one before"
+		fi
+	fi
+	a=$((pos - 3))
+	((a + 7 > n)) && a=$((n - 7))
+	((a < 0)) && a=0
+	b=$((a + 7))
+	((b > n)) && b=$n
+	for ((m = a; m < b; m++)); do
+		c=""
+		((ix[m] == k)) && c=a
+		bk_snap_time "${P_PATH[${ix[m]}]##*/}" "${J_ID[$j]}"
+		t=${BST:5:11} # MM-DD HH:MM
+		kb_human "${P_KB[${ix[m]}]:--1}"
+		bars+=("$t|${P_KB[${ix[m]}]:-0}|$KBH|$c")
+	done
+	det_sub "$((pos + 1)) of $n snapshots"
+	det_bars 0 "${bars[@]}"
 }
 
 det_log() {
@@ -1665,6 +1750,14 @@ det_log() {
 	det_field job "${G_ID[$i]}"
 	DL+=("")
 	dl_wrap "$TX" "${G_MSG[$i]}"
+	local k v
+	for ((k = 0; k < ${#J_ID[@]}; k++)); do
+		[[ ${J_ID[$k]} == "${G_ID[$i]}" && -n ${J_STRIP[$k]} ]] || continue
+		DL+=("")
+		v=${J_STRIP[$k]//[!g]/}
+		det_strip "job runs" "${J_STRIP[$k]}" "${#v}/${#J_STRIP[$k]} ok"
+		break
+	done
 	cta_mark
 	dl_cta "$code" "${G_ST[$i]}" "read"
 	dl_keys "v|whole log" "L|this job's log"

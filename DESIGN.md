@@ -251,8 +251,28 @@ installed, dim when not. Never truncate the status word; truncate names with
 `det_head`; then description, `category`, `auth`,
 `package`, `binary`, `state`, then a ready/install call to action using
 `● ready · Enter to launch` or `○ install · Enter to get + open`. When the
-details are taller than the pane, drop fields from the middle: the caption and
-the call to action (with its key hints) always stay visible.
+details are taller than the pane, the rows between the caption and the call
+to action **scroll** (sheet tools; `det_trim`): the caption and the call to
+action (with its key hints) always stay visible, the caption's rule becomes
+`──── ] scroll ▲ 4-12/31 ▼` (the arrow toward hidden rows muted, the other
+dim; `] scroll` dropped when the pane is narrow or focused), and the divider
+column shows a thumb `┃` (muted, accent while focused) beside the visible
+window. A new selection or sheet starts at the top. Long lists (`det_list`)
+show up to 40 items before `(+n more)`, since they can scroll. Group the
+fields of a tall pane with `det_sub title` (dim title + rule) section lines.
+The agents tool and the dispatcher keep the older rule: drop fields from the
+middle.
+
+**Detail focus** — the list owns the moving keys until the details are
+focused: `]` or a click on a scrollable pane focuses them (`DETAIL A` turns
+accent, the key legend becomes `↑↓ scroll details · PgUp PgDn page · g G top
+/ end · Esc [ back to the list`); `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn` (a window
+less one row), `g`/`G`, `Home`/`End` then scroll the pane; `Esc`, `[`, `]` or
+a click on the list return to the list. `Shift-↑`/`Shift-↓` scroll the
+details whichever side has the focus, and the wheel scrolls the pane under
+the pointer. A pane that fits never takes the focus (`]` says so in a toast);
+one that stops scrolling (resize, rescan) hands it back on the next key. The
+help overlay lists these keys under the moving keys of every sheet tool.
 
 **Footer** — rule, key legend (`bold key` + dim action), then a status line:
 left = legend or transient toast, right = the title block
@@ -372,6 +392,33 @@ back to a plain `det_field` row when the pane is too narrow (< 4 cells
 for the graphic). `det_long label text [rows]` wraps a long value (a
 command line) over up to `rows` rows (default 3), the last row clipped.
 
+**Bar chart** — several values on one scale (the largest folders, images or
+caches; CPU per process): `det_bars max "name|value|text[|code]"…` in
+`lib/tui.sh`, one row per item: the name in muted (clipped to a third of the
+pane, at most 18 cells), the bar (`█` plus an eighth glyph `▏▎▍▌▋▊▉`, at
+most 24 cells, padded so the texts align), then the text in ice. `max` 0
+scales to the largest value; a value above 0 always shows a sliver. Bars are
+sky; a code (below) overrides one bar — the selected item is accent, so the
+chart shows where it stands among the others. A tool ranking a long list
+caches the ranking per data set (disk's `top_n`), never per frame.
+
+**Proportion bar** — the parts of one whole (used/free, container states,
+docker disk usage): `det_stack label "name|value|code[|text]"…` draws one
+row of `█` cells (at most 32) split by share, each part in its code's color,
+then a legend `● name text` wrapped under it (text defaults to the share in
+%); a part of 0 has no cell and no legend entry, and an all-zero whole is a
+plain `-` row.
+
+**History strip** — pass/fail over time (backup runs, checks, jobs):
+`det_strip label codes [text]` draws one colored `▌` per run, oldest first
+(the newest that fit, at most 30), missing history as dim `·`.
+
+Codes for the three (`code_color` → `CC`): `g` mint, `y` amber, `r` coral,
+`c` sky, `a` accent, `d` dim, anything else muted. Same width rules as the
+Meter: single-cell multi-byte glyphs built cell by cell, never through a
+`printf` field width, and a number next to every bar. A bar chart or strip
+too narrow for 4 cells falls back to plain `det_field` rows.
+
 **Search** — activated with `/`; while active the prompt owns the whole tab
 row: `  / query▏`. Typing filters live; `Enter` keeps the filter, `Esc` clears
 it. If the query is too long, keep its tail and prefix `…`; the cursor is
@@ -387,8 +434,9 @@ few hooks (`build_list` via `add_row`, `build_details`, `prim_label`,
 `sheet_keys`, `sheet_legend`, `sheet_counts`, `header_right2`, `empty_msg`,
 `draw_help`, `activate`, `handle_ev`, `job_collect`, `on_return`). Detail
 panes are built with `det_head`, `det_field`, `det_state`, `det_list`,
-`dl_wrap`, then `cta_mark`, `dl_cta`, `dl_keys` and finally `det_trim`, which
-drops middle fields so the caption and action hints always show. Leaving the
+`dl_wrap` (`det_sub` section lines and the graphs above), then `cta_mark`,
+`dl_cta`, `dl_keys` and finally `det_trim`, which turns the middle into the
+scroll window so the caption and action hints always show. Leaving the
 TUI goes through `term_open` / `run_shown` / `confirm_yes` / `term_close`
 (a file to choose there: `pick_file var [dir] [glob]`, numbered folder
 listings from `$PWD` — number opens or picks, `0` up, a typed path, `n`/`p`
@@ -428,6 +476,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `Home`/`g`, `End`/`G` | first / last |
 | `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filters |
 | `<`/`>`, `Shift-←`/`Shift-→` | sheet tools: scroll long names in the list sideways |
+| `]` / `[`, `Shift-↑`/`Shift-↓` | sheet tools: focus the detail pane (then `↑`/`↓`, `PgUp`/`PgDn`, `g`/`G` scroll it) / back to the list; scroll it from either side |
 | `Enter`, `o` | activate (open; install first if needed) |
 | `i` | install |
 | `u` | uninstall (confirmed) — the dispatcher uses it for its own launcher command |
@@ -675,7 +724,10 @@ line with aligned descriptions; closes with `?` or `Esc`.
   the size is already updated.
 - Mouse: SGR protocol (`?1000h`, `?1006h`), left button press only, motion
   ignored. Click a row to select, click the selected row again to activate;
-  wheel scrolls 3 rows; tabs are live at their row and label span.
+  wheel scrolls 3 rows; tabs are live at their row and label span. In sheet
+  tools the wheel scrolls the pane under the pointer (the details when they
+  overflow), and a click on a scrollable detail pane focuses it instead of
+  selecting the list row beside it.
 - Settings: `↑↓` move between rows, `←→`/`Tab`/`Enter` cycle the value, `Esc`
   or `s` closes. Changes apply live and are persisted immediately. Mouse is
   ignored in settings.

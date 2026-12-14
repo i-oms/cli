@@ -1,0 +1,218 @@
+# AGENTS.md: the `db` tool
+
+Moved unchanged from the root [AGENTS.md](../../AGENTS.md) (section 5q). The root
+file's working agreement, invariants, verification and pitfalls apply here.
+
+## 5q. The `db` tool
+
+Entry: `tools/db/run.sh` (`./cli.sh db`, or directly). Drawing number
+`DBS-017`. Flags: `--list`/`-l` (plain servers table; probes every server
+read-only; rc 0), `--help`/`-h` (header lines 5–20). No TTY → `--list`.
+Env: `DB_CONF` (connections file), `DB_TMO` (per-query watchdog, default
+20 s), `DB_DUMP_DIR` (default `~/db-dumps`), `DB_DOCKER_FILTER` (container
+name glob, default `*`), `DB_NO_DOCKER=1`, `DB_AUTO` (sessions refresh,
+default 5 s).
+
+**Sheets** (`1`–`6`): servers, databases, tables, objects, sessions, users.
+Sheets 2–6 belong to the current server/database (`CURN`/`CURDB`, plus the
+schema filter `CURSCH`, all shown in the header): `Enter` on a server opens
+its databases, `Enter` on a database its tables, `Enter` on a table its rows.
+Each sheet keeps its selection (`SEL_MEM`). `DB_ROWS` (default 100) is the
+row browser's page size.
+
+**Schemas and objects.** Postgres schemas arrive as
+`N|db|name|owner|tables|size` rows — one query per connectable database,
+run in parallel inside the background `det` scan — and are listed as
+indented rows under their own database on DATABASES (`N_DB` names it);
+their list index is `SCH_BASE + n`, so every DATABASES action goes through
+`sel_db` (a database row, else a toast) or `sel_schema` (→ `NI`). Moving
+the selection on DATABASES to another database (or one of its schema rows)
+switches `CURDB` there and queues a background `det` reload (`job_collect`
+re-runs `det` when `DET_FOR` no longer matches `CURDB`, so arrowing never
+queues a scan per keystroke); schema actions (view, drop, dump) use the
+schema's own database, and a stale `CURSCH` is judged only against
+`CURDB`'s schemas. The same selection switch applies to MySQL/MariaDB
+databases and Redis keyspaces; SQLite stays on its `main` database.
+`S` cycles `CURSCH` on TABLES / OBJECTS; `build_list` applies it, and
+`sch_reload` asks the server
+again only when a list hit its cap (`LIST_CAPPED`) or was read for another
+schema (`LOADED_SCH`, the scan's `M|sch|` row) — the queries then carry the
+filter, so the 500-row caps apply inside that schema. OBJECTS rows are
+`O|kind|schema|name|table|size|info|info2|flags|id` (kinds `i f p a t s e`,
+field meanings in the comment above `scan_job`); the list is grouped by
+kind under heading rows (`add_head`/`add_head_end`, DESIGN.md §5 "Group
+headings"; order `i f p a t s e`, the aux column shows the table of an
+index or trigger) and `f` cycles `OKIND` over the kinds present (one kind,
+no heading). Postgres leaves out functions an extension owns; the routine
+kind is read as `to_jsonb(p)->>'prokind'` with `proisagg` as the fallback,
+because naming a column the server lacks is an error (`prokind` is 11+);
+sequences come from `pg_sequences` (10+). MariaDB sequences are
+`information_schema.TABLES` rows of type `SEQUENCE` (kept out of TABLES).
+Index sizes that the index query cannot give arrive as `I|schema|table|
+index|bytes` rows after the `O` rows — MySQL/MariaDB from
+`mysql.innodb_index_stats` (an account without `SELECT` on `mysql.*` only
+loses the sizes: `db_emit` drops that one error), SQLite from `dbstat` —
+and `scan_apply` matches them with a cursor, since both lists share an
+order. Functions, procedures and aggregates are
+dropped by oid (`DO … EXECUTE 'DROP FUNCTION ' || <oid>::regprocedure`), so
+no argument list is pasted into SQL; the shown command is the readable form.
+MySQL has no schema level (a schema is a database) and SQLite's automatic
+`sqlite_autoindex_*` are skipped.
+
+**Rows.** `do_data` is a loop in the open terminal: `SELECT * … LIMIT
+DB_ROWS OFFSET n` through `db_rows_out` (psql aligned / `-x`, mysql
+`--table` = client mode `t` / `\G`, sqlite `-column` / `.mode line`), with
+the user's own `WHERE` / `ORDER BY` text (one statement: a `;` is refused).
+Each page query is followed by a marker row `__PAGE__ n` (the page's
+row count, from `SELECT 1 … LIMIT … OFFSET …` without the `ORDER BY`);
+`db_page_filter` removes it from the output and the loop uses it to
+announce the last page and to refuse "next" there. No marker means the
+statement failed or the answer was cut short.
+It ends on `q`, so it sets `TERM_NOWAIT=1` (lib: `term_close` skips its
+Enter step once) and pages with `PAGE_FLAGS=-RSFX`. With `-S` and `-F`
+together, `page` writes the output to a temp file first and prints it only
+when it fits the screen's height **and** width; otherwise it opens `less`
+without `-F` (`-F` alone would quit on a short but wide page and leave the
+columns cut off). `c` on TABLES is its own
+background job (`JOB=count`, `db_count_job`), not `quick`, because the
+answer is the toast. CSV export (`D` on a table) is `COPY … TO STDOUT`
+(postgres), `mysql -B` (tab-separated, `.tsv`) or sqlite `.mode csv`;
+mysql prints no header for an empty table, so `db_tsv_head` writes the
+column names then.
+
+**Connections.** `connections.conf` (git-ignored), `name | engine | host |
+port | user | database | options`; engine `postgres|mysql|mariadb|redis|
+sqlite` (sqlite: host = the file); options `sslmode=…`, `ssl=1`,
+`socket=…`, `container=NAME`. Discovered rows (`docker:<name>` from
+`docker ps` by image, `local:<engine>` when the client exists and the
+default port answers on 127.0.0.1) are never saved. Passwords are never
+stored: `~/.pgpass`/`~/.my.cnf`/`REDISCLI_AUTH`, or `A` (memory only;
+`PGPASSWORD`/`REDISCLI_AUTH` exported in a subshell, MySQL through a 0600
+`--defaults-extra-file` deleted right after).
+
+**Clients.** `db_client idx db mode` is the one way to talk to a server:
+`q` = batch rows (`psql -At -F'|' -w`, `mysql -N -B --force` converted from
+tabs, `redis-cli`, `sqlite3 -batch -separator '|'`), `s` = statements shown
+to the user (stops at the first error), `i` = the interactive shell. SQL and
+Redis commands always travel on **stdin**, never in argv. Containers go
+through `docker exec -i` with `MSYS_NO_PATHCONV=1` (`dk`/`dk_tty` from
+`lib/docker.sh`, shared with the docker tool; a lone copy gets a one-line
+`dk` fallback) and fixed `sh -c` bodies that read the container's own
+`POSTGRES_USER`, `MYSQL_ROOT_PASSWORD`/`MARIADB_ROOT_PASSWORD` (+ `_FILE`),
+`REDIS_PASSWORD` — credentials stay inside the container. `db_tool` runs
+`pg_dump`/`pg_restore`/`pg_dumpall`/`mysqldump`/`mysql` the same way.
+`ut_tmo` (`lib/util.sh`, shared with net) is a watchdog (macOS has no
+`timeout`) whose sleeper holds no output fd — a `$(…)` around it would otherwise always wait the full
+timeout.
+
+**Data path.** `scan_job full` (background): connections + discovery, then
+every server probed in parallel (version, uptime, sessions/max, size, role,
+current db/user; errors classified `auth|down|noclient|denied|error`), then
+the current server's details. `det` re-reads only the details (after
+`Enter`, actions), `sess` only the sessions (the idle tick on SESSIONS every
+`DB_AUTO` s). Catalog queries are fixed (`SQL_PG_*`, `SQL_MY_*`,
+`db_sql_pg_obj`, `db_sql_my_tbl`): Postgres runs one schema query per
+database in parallel plus one run for the current database's tables and
+objects, MySQL/MariaDB one run for its databases plus the current one's
+tables and objects; tables and each object kind are
+capped at 500, Redis keys at the first 300 of `--scan` (type, TTL and
+`MEMORY USAGE` in one pipeline). Render reads arrays only. No server read
+runs on the TUI thread: scans, counts and quick actions are background
+jobs, interactive steps run in the open terminal, and `start_scan`'s
+synchronous fallback runs only when no temp dir can be made for a job.
+The USERS detail pane shows a scan-fed grants summary (`G` rows:
+MySQL/MariaDB user- and schema-level privileges with a table-level
+count, Postgres connectable databases plus per-schema grants in the
+current database, Redis/Valkey ACL keys/commands/channels with
+password hashes dropped), capped per schema/database by construction;
+`v` remains the full grants view.
+Graphs in the detail pane (no new data, render reads arrays only): the
+server pane draws sessions as a meter against `max_connections` (amber
+from 80 %, coral from 95 %), the full version string when the engine row
+shortens it, and — for the open server — its largest databases as bars;
+databases, schemas (of the same database), tables and Redis keys show the
+largest six of their list as bars with the selection in accent (it takes
+the last bar when it is not among them; `db_size_bars`, the ranking cached
+in `DBV`/`DBR_ORD` while `DBR_KEY` — the list and its sizes — is
+unchanged). A table splits data vs indexes as a `det_stack` and, on
+Postgres, puts its dead tuples on a ruler against live rows (amber from the
+20 % "needs vacuum" mark). A session shows its query (first 2000 chars) and
+every session of the server by state (active / > 1 min / > 10 min / idle).
+
+**Safety.** Names typed for new objects must match `db_ok_name`
+(`[A-Za-z_][A-Za-z0-9_]{0,62}`); catalog names are quoted (`db_qi`: `"…"`
+or backticks with doubling; `db_ql`: `'…'`, plus backslashes for MySQL;
+`db_qr` for redis-cli). Drops need the typed name (`db_typed`); system
+databases (`postgres`, `template0/1`, `mysql`, `sys`, `information_schema`,
+`performance_schema`), built-in accounts (`postgres`, `root@*`,
+`mysql.*`/`mariadb.sys`, Redis `default`), the account in use and the
+database the tool connects to are refused. Postgres drop with open sessions
+offers `WITH (FORCE)` (13+); drop role offers `REASSIGN OWNED`/`DROP OWNED`
+first; a table drop refused because of dependents offers `CASCADE` (default
+no). Every batch query ends with a marker row (`db_qz`, retried once when
+missing) and every statement script with an end marker (`db_sql`), because
+`docker exec -i` on a loaded Windows host can lose piped stdin and answer
+nothing with exit 0 — a lost script is reported, never shown as done. `K` cancels (`pg_cancel_backend`, `KILL QUERY`), a second `K` within
+10 s terminates; server threads are refused. Passwords are shown as `***`
+(`DB_SHOW` → `cmd_label`). Dumps are written to `*.part` and renamed only on
+success; a restore into an existing database needs its typed name.
+
+Verified (2026-12-03, Windows 11 Git Bash + Docker Desktop, containers
+postgres 18, mariadb 11.8, mysql 8.4, redis 7.4, and a Debian 12 client
+container with psql 15, mariadb 10.11, redis-cli 7.0, sqlite3 3.40): see
+`tools/db/PLAN.md` "Latest results". Schemas, objects, rows and structure
+(2026-12-08, throwaway postgres 16, mariadb 11.8, mysql 8.4, redis 7.4
+through `docker exec`, sqlite 3.53 in Alpine): scan rows of every kind,
+definitions, structure, row browser, CSV/TSV, exact count, schema
+create/drop (CASCADE only after a yes), object drops, primary-key refusal,
+concurrent reindex, schema dump; 14,436 frames, 0 failures; then postgres
+10.23 (routines without `prokind`), MariaDB sequences, InnoDB and SQLite
+index sizes, the last-page marker on every engine and the header-only TSV,
+8,064 more frames — details in the same file. All-database schemas,
+selection switch and live users (2026-12-13, Windows 11 Git Bash,
+throwaway containers postgres:16-alpine 16.16, mysql 8.4.13, mariadb
+11.8.10, redis:7-alpine 7.4.12 through `docker exec`, seeded sqlite
+file): live harness 73/73 — both Postgres databases' schemas listed
+(template0 skipped as no-connect), tables/objects/users per engine,
+live selection switch to the second database/keyspace, Enter on
+analytics.marts showing only its table, pg_sleep matched in the
+session text and a populated MySQL sessions sheet while a SLEEP(30)
+ran, and user create/drop driven through the tool's own TUI forms
+(`do_new_user`/`do_drop_user` with fed answers, terminal stubbed) on
+all four server engines plus the postgres-superuser guard; a second
+harness (12 assertions) for the real background path: switch during a
+running det, coalesced rerun. `--list` rc 0 with all five servers ok. The
+host has no sqlite3 binary, so the SQLite client was a Python-sqlite3
+shim on the harness PATH (same engine; a real sqlite3 binary is
+untested). Full-feature live pass (2026-12-13, same host; throwaway
+`cli-db-d4-*` containers postgres:16-alpine, mysql:8.4.13, mariadb
+11.8.10, redis:7-alpine, valkey:8-alpine (shown as redis 7.2.4) and a
+seeded sqlite file; the user's own postgres container filtered out
+and untouched): rich seeds per engine — PG shopdb+analytics with
+schemas public/app/sales and public/marts/reports, populated tables
+(120/80/45 and 200/90/30 rows) with index, view, sequence, function
+and procedure per schema and roles app_rw/analyst_ro/d3seed; MySQL
+shop/analytics/logs with FUNCTION+PROCEDURE+EVENT per database and
+users app_rw/analyst/d3; MariaDB the same plus SEQUENCEs; Redis
+db0/db1/db2 string/hash/list/set/zset keys and ACL users
+app_rw/ro_user/d3seed, Valkey db0/db1 keys + vuser. Live harness
+115/116 (the one failure was the harness's own bare `docker exec`
+path conversion in the pg_restore -l check, re-verified passing with
+conversion off; the dump restore itself passed): scans, objects by
+kind, seeded users, exact-count primitive (120), CSV/TSV exports with
+seeded values, structure and function/procedure/sequence definitions,
+the analytics dump validated by pg_restore -l and restored into a
+fresh database (tables verified, then dropped), the MySQL dump
+gzip-valid with orders DDL, the Redis RDB dump (REDIS magic), the
+SQLite .backup dump (50 orders verified in the copy), the PG role
+NOLOGIN flip visible in USERS, a pg_sleep session cancelled via
+db_kill_job, user create/drop through the TUI forms on
+pg/mysql/mariadb/redis/valkey, selection switches to second/third
+databases and keyspaces, Enter on the reports schema. Real-background
+harness (12 assertions): full/det collects, live do_count (T_EXACT,
+120), switch-during-det coalescing. `--list` rc 0, six servers ok.
+MongoDB: a seeded mongo:7 container (shop/analytics documents) was
+correctly absent from the scan — still no Mongo engine (see
+limitations). Not verified: macOS, a real TTY, a real `sqlite3` client
+binary, `pg_dump` against a newer server from an older local client
+(pg_dump refuses; use the container path), remote TLS servers.

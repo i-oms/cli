@@ -86,7 +86,9 @@ It runs on pull requests targeting `main` and on direct pushes to `main` on
 Linux, macOS and Windows Git Bash (`.github/workflows/ci.yml`) — a PR merge
 landing on `main` is skipped, its PR run already checked the code — and on
 macOS again with the stock `/bin/bash` 3.2, the oldest shell the project
-supports.
+supports. CI runs `--quick` so a run takes minutes: the frame check runs on
+Linux only (`--no-frames` elsewhere), and each job stops after 15 minutes.
+Run the full `./check.sh` locally before a release.
 
 There is no test framework. Layout changes are checked by rendering frames
 and replaying the escape stream:

@@ -23,7 +23,7 @@ fr_logs_reset() {
 	NSRC=0
 	S_KIND=() S_ID=() S_NAME=() S_KEY=() S_ORG=() S_ROOT=() S_LABEL=() S_BY=() S_MT=() S_MTS=()
 	S_RN=() S_RBY=() S_ROT=() S_RD=() S_ST=() S_P1=() S_P2=() S_P3=() S_P4=() S_P5=() S_LR=()
-	S_E1=() S_W1=() S_E24=() S_W24=() S_EFL=() S_LN=()
+	S_E1=() S_W1=() S_E24=() S_W24=() S_EFL=() S_LN=() S_L24=() S_HE=() S_HW=()
 	SP_ORD=()
 	SG_WATCH=() SG_FILE=() SG_JOUR=() SG_DOCK=() SG_EVT=() SG_OS=()
 	T_CNT=() T_SRC=() T_LVL=() T_C1=() T_FIRST=() T_LAST=() T_MSG=() T_EX1=() T_EX2=()
@@ -72,7 +72,11 @@ fr_logs_linux() {
 	S_ORG[i]=watchfile S_LABEL[i]=api
 	fr_logs_file "$i" /home/dev/app/logs/api.log api watchfile "" api \
 		8808038 $((now - 120)) "Dec 13 11:58" 2 1048576
-	S_E1[i]=0 S_W1[i]=2 S_E24[i]=1 S_W24[i]=18
+	S_E1[i]=0 S_W1[i]=2 S_E24[i]=1 S_W24[i]=18 S_L24[i]=4200
+	S_HE[i]="0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0"
+	S_HW[i]="0 1 0 0 2 0 0 1 0 0 3 0 1 0 0 2 1 0 0 1 0 2 2 2"
+	S_ROT[i]="524288${US}$((now - 86400))${US}0${US}/home/dev/app/logs/api.log.1"$'\n'
+	S_ROT[i]+="524288${US}$((now - 172800))${US}1${US}/home/dev/app/logs/api.log.2.gz"$'\n'
 
 	fr_logs_push file /srv/www/logs/app.log app.log
 	i=$FR_I
@@ -86,7 +90,9 @@ fr_logs_linux() {
 	i=$FR_I
 	fr_logs_file "$i" /var/log/syslog syslog "" "" "" \
 		13002342 $((now - 180)) "Dec 13 11:57" 3 8493465
-	S_E1[i]=2 S_W1[i]=4 S_E24[i]=90 S_W24[i]=210 S_LN[i]=500000
+	S_E1[i]=2 S_W1[i]=4 S_E24[i]=90 S_W24[i]=210 S_LN[i]=500000 S_L24[i]=48000
+	S_HE[i]="2 1 0 3 5 4 2 8 12 9 4 3 2 1 0 1 6 9 7 4 3 2 0 2"
+	S_HW[i]="8 6 5 9 12 10 8 14 20 18 9 8 7 6 5 6 11 13 10 8 7 5 0 4"
 
 	fr_logs_push file /var/log/auth.log auth.log
 	i=$FR_I
@@ -135,6 +141,10 @@ fr_logs_linux() {
 	fr_logs_file "$i" /var/log/app.log app.log "" "" "" \
 		-1 0 "" 4 5662310
 	S_E1[i]="" S_W1[i]=""
+	S_ROT[i]="2097152${US}$((now - 86400))${US}0${US}/var/log/app.log.1"$'\n'
+	S_ROT[i]+="1572864${US}$((now - 172800))${US}1${US}/var/log/app.log.2.gz"$'\n'
+	S_ROT[i]+="1048576${US}$((now - 259200))${US}1${US}/var/log/app.log.3.gz"$'\n'
+	S_ROT[i]+="943718${US}$((now - 345600))${US}1${US}/var/log/app.log.4.gz"$'\n'
 
 	# Root only: a plain user sees the size but not the file.
 	fr_logs_push file /var/log/secure secure

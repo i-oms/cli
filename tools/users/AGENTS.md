@@ -1,0 +1,124 @@
+# AGENTS.md: the `users` tool
+
+Moved unchanged from the root [AGENTS.md](../../AGENTS.md) (section 5r). The root
+file's working agreement, invariants, verification and pitfalls apply here.
+
+## 5r. The `users` tool
+
+Entry: `tools/users/run.sh` (`./cli.sh users`, or directly). Drawing number
+`USR-018`. Flags: `--list`/`-l` (plain tables: users, groups with members,
+keys, sudo rules, top failed-login sources; works from a lone folder),
+`--help`/`-h` (header lines 5–20). No TTY → `--list`. Env: `USERS_BACKEND`
+(`linux`|`macos`|`windows`, for tests), `USERS_AUTHLOG` (auth log file).
+
+**Backends** (`TOOLSET`): `shadow` (`useradd`/`usermod`/`groupadd`/
+`gpasswd`/`chage`), `busybox` (`adduser`/`addgroup`/`delgroup`/`deluser`/
+`passwd -l|-u`, `chpasswd -e`; no usermod: shell/comment edits, rename,
+must-change and expiry are refused with a toast), `dscl` (macOS:
+`dscacheutil -q user|group` to read; `sysadminctl`, `dseditgroup`,
+`pwpolicy`, `dscl . -passwd`, `chsh` to change), `net` (Windows: the scan is **one** `powershell.exe` run — `Get-LocalUser`,
+`Get-LocalGroup`, `Get-LocalGroupMember`, the script `US_PS` on stdin,
+dates written in net's format — because every process start is slow there
+and the `net` way needs two per account and per group. A group whose
+members PowerShell cannot read, a missing or failing PowerShell, and
+`USERS_WIN_SCAN=net` (tests with a stub `net`) fall back to `net user`,
+`net user NAME` and `net localgroup NAME` in parallel, parsed by the
+English 29-cell label column. Changes always go through `net`; they need
+an elevated shell, `nt_is_admin` from `lib/net.sh`).
+
+**Shared helpers.** `authorized_keys` lines are parsed with
+`lib/sshkeys.sh` (`sk_ksplit`, `sk_ktype`, `sk_kshort`, `sk_kweak`, and
+`sk_fp_batch`: one `ssh-keygen -l` for all keys, per key only on a count
+mismatch); dates with `lib/dates.sh` (`dt_from_iso`, `dt_to_iso`); Windows
+`net.exe` with `lib/net.sh` (`nt_net` — MSYS conversion off so `/add`
+survives — and the parsers `nt_win_cols`, `nt_win_val`). A lone copy of
+the folder has none of them: `run.sh` then defines `[[`-guarded one-line
+stand-ins and `--list` degrades instead of failing — no fingerprints or
+key sizes, no weak-RSA flag, expiry as raw epoch days (`epoch+Nd`) —
+with one note on stderr, exit 0 (the `nt_win_cols` stand-in is an `awk`
+one-liner with the library's rule, so member names keep their spaces).
+`nt_win_cols` tells `net user`'s 25-cell columns (every full cell ends in
+padding; names are at most 20 characters) from `net localgroup`'s one
+member per line, so `NT AUTHORITY\Authenticated Users` stays one name.
+The TUI still needs the toolbox's `lib/`.
+
+**Scan** (`scan_job`, background): `getent passwd/group` (fallback the
+files), `/etc/shadow` read directly (password field, last change, max,
+expire; glibc and BusyBox alike, no `chage`/`passwd -S`), the sudoers file
+and `/etc/sudoers.d/*` (continuation lines joined; `Defaults`, aliases and
+includes kept as rows; drop-ins with a dot or `~` skipped like sudo does),
+sshd's `PermitRootLogin`, `PasswordAuthentication`, `Allow/Deny Users/Groups`
+and `AuthorizedKeysFile` (first value wins, `%h`/`%u` expanded), every human
+account's `authorized_keys` (one `ssh-keygen -l` for all keys; per key only
+when the counts differ), `last` and the auth log (`/var/log/auth.log`,
+`/var/log/secure`, else sshd's journal; last 20,000 lines through one awk:
+accepted logins with method and key fingerprint, failures per source). What
+is not readable as the user is read through `sudo -n` after `S` (`sudo -v`
+in the open terminal sets `SUDO_SCAN`). The current SSH session's key is
+the `Accepted publickey … from <ip> port <port>` line matching
+`$SSH_CONNECTION`.
+
+**State words** (from the shadow fields): `expired` (account), `locked`
+(`!hash` or `!*`), `empty pw` (coral), `no login` (nologin/false shell),
+`must chg` (last change 0), `pw expired`, `keys only` / `no passwd` (`*`,
+`!`, `!!` with / without active keys), else `active`. Human = root, uid ≥
+`UID_MIN` (login.defs) except 65534; macOS uid ≥ 500 without `_`; every
+Windows account.
+
+**Admins and guards.** `U_SUDO` says how sudo is granted (uid 0, a direct
+rule, `%group`, `User_Alias`, `ALL`; without readable sudoers, membership of
+sudo/wheel/admin is "assumed"). An admin "can log in" unless locked,
+expired, disabled, empty-password, no-login, or `no passwd` without keys
+(the operator always counts: they are logged in now; root only with a
+password or a key). `us_guard user verb` refuses delete/lock/rename/
+revoke/expire for root, the operator (`$SUDO_USER`, else `$USER`) and the
+last admin who can log in; group edits that drop a sudo-granting group, and
+`d` on a sudoers drop-in, go through the same check (`us_sudo_without_file`).
+Locking also offers to expire the account (`usermod -e 1`), since a locked
+password does not stop key logins; BusyBox cannot expire, so it offers to
+turn the account's keys off instead. Unlock clears both the `!` and the
+expiry.
+
+**Writes.** `authorized_keys`: read (through `as_root` when needed), the
+scanned line must still be there (else "changed — press r"), edited in
+memory, written through a temp file with a timestamped backup (newest 5),
+`chown user:gid`, `0600`, `.ssh` `0700`; the operator's own file is written
+without sudo. Keys are turned off with the marker `#~ ` (reversible).
+`us_sudo_install` writes `/etc/sudoers.d/<name>` only after `visudo -cf`,
+sets `0440 0:0`, runs `visudo -c` and removes the file on failure; names
+with a dot or `~` are refused (sudo would ignore them).
+
+**Detail pane.** No new data; render reads the scan arrays only. A user is
+grouped (`det_sub` access / password / logins / ssh keys): every group,
+sudo and ssh policy; the password state plus a `pw age` ruler (days since
+the last change against the shadow maximum, amber inside the warn days,
+coral past it; Linux with a real maximum only); the last login, the
+user's other recorded sessions (newest 8, the one already shown as "last"
+skipped) and how many failing sources tried the name; one row per
+authorized key (type/bits word, off, comment — never key material) with
+the key-state dot. A group stacks its accounts (members and primary) by
+the USERS state colors. A key lists the user's other keys. A failed-login
+source shows the worst six sources as bars (selection in accent); a session
+lists the user's other sessions.
+
+Verified (2026-12-03): Debian 12 (shadow, sudo, OpenSSH with PAM) as a
+NOPASSWD sudo operator 81/81 and as root 8/8 — create key-only/password
+users, sshd key logins, lock+expire blocks keys and unlock restores them,
+key add/options/off/on/remove with backup/owner/changed-file detection,
+`from=` honoured by sshd, session-key and unknown-session guards, failures
+parsed, sudo via group and rule files, invalid rules never installed,
+self/root/last-admin guards, edit shell/comment/groups/home, must change,
+expiry, rename with home and group, group create/members/rename/delete
+guards, password, delete with home; Alpine (BusyBox, sshd without PAM)
+20/20 — `*` key-only login, `%wheel` absent warning, lock + keys off,
+unlock, wheel revoke, delete; Windows and macOS command lines 28/28 with
+recording stubs (nothing changed on the host); Windows read-only scan of
+this host; 21,741 frames (Linux glibc/BusyBox/macOS/Windows fixtures),
+0 failures.
+
+Limitations: the Windows `net` fallback expects English `net` output (the
+PowerShell scan does not; a never-set password reads `Never` there, where
+`net` prints the current time); macOS lock state and logins
+are not read (`pwpolicy` per user would cost a fork each); `log_follow`
+(`tail -f`) and the sudo password prompt need a real terminal; LDAP/AD
+accounts appear through `getent` but their changes belong to the directory.

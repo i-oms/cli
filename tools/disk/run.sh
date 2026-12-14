@@ -1957,6 +1957,66 @@ x_path() { # child index -> XP, its full path
 	if [[ $X_DIR == / ]]; then XP="/${X_NAME[$1]}"; else XP="${X_DIR}/${X_NAME[$1]}"; fi
 }
 
+# --- Detail graphs ------------------------------------------------------------
+# top_n ARRAY N -> TOP_ORD: indexes of the N largest positive values, largest
+# first. One pass with a short insertion list; the result is cached per data
+# set (TOP_KEY), so a folder of thousands of rows is ranked once per change,
+# not once per frame.
+TOP_KEY=""
+TOP_ORD=()
+top_n() {
+	local ref="$1[@]" n=$2 k j m v cnt=0 key
+	local -a vals=("${!ref}") tv=() ti=()
+	key="$1:$n:${vals[*]-}"
+	[[ $key == "$TOP_KEY" ]] && return 0
+	m=${#vals[@]}
+	for ((k = 0; k < m; k++)); do
+		v=${vals[k]}
+		[[ -n $v && $v != -* ]] || continue
+		((v > 0)) || continue
+		((cnt == n && v <= tv[cnt - 1])) && continue
+		j=$cnt
+		((cnt < n)) && cnt=$((cnt + 1))
+		((j >= n)) && j=$((n - 1))
+		while ((j > 0 && tv[j - 1] < v)); do
+			tv[j]=${tv[j - 1]}
+			ti[j]=${ti[j - 1]}
+			j=$((j - 1))
+		done
+		tv[j]=$v
+		ti[j]=$k
+	done
+	TOP_KEY=$key
+	TOP_ORD=(${ti[@]+"${ti[@]:0:cnt}"})
+}
+
+top_bars() { # title array sel kind : bars of the 6 largest (kind x/k/g), the selection in accent
+	# x = folder entries (X_KB, KB), k = caches (K_KB, KB), g = large files
+	# (G_BYTES, bytes). The selection takes the last bar when it is not
+	# among the largest, so the pane always shows where it stands.
+	local k kb nm code in=0
+	local -a items=() ord
+	top_n "$2" 6
+	ord=(${TOP_ORD[@]+"${TOP_ORD[@]}"})
+	((${#ord[@]} > 1)) || return 0
+	for k in "${ord[@]}"; do ((k == $3)) && in=1; done
+	((in)) || ord[${#ord[@]} - 1]=$3
+	for k in "${ord[@]}"; do
+		case $4 in
+		x) kb=${X_KB[$k]:-0} nm=${X_NAME[$k]} ;;
+		k) kb=${K_KB[$k]:-0} nm=${K_LABEL[$k]} ;;
+		g) kb=$(((G_BYTES[k] + 1023) / 1024)) nm=${G_PATH[$k]##*/} ;;
+		esac
+		[[ $kb == -* || -z $kb ]] && kb=0
+		kb_human "$kb"
+		code=c
+		((k == $3)) && code=a
+		items+=("$nm|$kb|$KBH|$code")
+	done
+	det_sub "$1"
+	det_bars 0 "${items[@]}"
+}
+
 det_volume() {
 	local i=$1 code=g
 	((V_PCT[i] >= 85)) && code=y
@@ -1976,6 +2036,24 @@ det_volume() {
 	[[ -n ${V_INO[$i]} ]] && det_field inodes "${V_INO[$i]}% used"
 	[[ -n ${V_OPT[$i]} ]] && det_field options "${V_OPT[$i]}"
 	((V_PCT[i] >= 95)) && DL+=("${RE}almost full — see CACHES and LARGE${R}")
+	local uh fh k vc
+	kb_human "${V_USED[$i]}"
+	uh=$KBH
+	kb_human "${V_FREE[$i]}"
+	fh=$KBH
+	det_stack space "used|${V_USED[$i]}|$code|$uh" "free|${V_FREE[$i]}|d|$fh"
+	if ((${#V_PCT[@]} > 1)); then
+		local -a items=()
+		for ((k = 0; k < ${#V_PCT[@]} && k < 12; k++)); do
+			vc=g
+			((V_PCT[k] >= 85)) && vc=y
+			((V_PCT[k] >= 95)) && vc=r
+			((k == i)) && vc=a
+			items+=("${V_SHOW[$k]}|${V_PCT[$k]}|${V_PCT[$k]} %|$vc")
+		done
+		det_sub "all volumes"
+		det_bars 100 "${items[@]}"
+	fi
 	cta_mark
 	dl_cta "$code" "${V_PCT[$i]}% used" "explore"
 	dl_keys "p|all filesystems" "J|jump" "R|re-measure"
@@ -2013,6 +2091,7 @@ det_child() {
 	if ((X_EXCL[i])) || [[ ${X_KB[$i]} == -2 ]]; then
 		DL+=("${DI}excluded — x includes it again${R}")
 	fi
+	top_bars "largest here" X_KB "$i" x
 	cta_mark
 	if [[ ${X_TYPE[$i]} == d ]]; then
 		dl_cta "$XC" "$what" "open"
@@ -2119,6 +2198,7 @@ det_cache() {
 	done
 	clean_plan "$i"
 	det_field clean "${CPT:-—}"
+	top_bars "largest caches" K_KB "$i" k
 	cta_mark
 	dl_cta "$code" "$st" "clean"
 	dl_keys "c|clean" "v|view" "R|re-measure"
@@ -2135,8 +2215,10 @@ det_large() {
 	det_field modified "${G_MT[$i]}"
 	home_short "${G_PATH[$i]%/*}"
 	det_field folder "$HSP"
+	local sz=$KBH
+	top_bars "largest files" G_BYTES "$i" g
 	cta_mark
-	dl_cta "$code" "$KBH" "view"
+	dl_cta "$code" "$sz" "view"
 	dl_keys "d|delete" "x|exclude" "O|file manager" "S|min size"
 }
 
@@ -2158,6 +2240,10 @@ det_dupe() {
 		home_short "$p"
 		det_field "copy $k" "$HSP"
 	done
+	kb_human $(((D_BYTES[i] + 1023) / 1024))
+	local need=$KBH
+	kb_human "${D_WASTE[$i]}"
+	det_stack space "kept|$(((D_BYTES[i] + 1023) / 1024))|g|$need" "wasted|${D_WASTE[$i]}|y|$KBH"
 	dl_wrap "$DI" "Same size and checksum; compared byte by byte before one is removed."
 	cta_mark
 	dl_cta "$code" "${D_N[$i]} copies" "list"
@@ -2512,7 +2598,19 @@ draw_help() {
 
 # --- Safety ---------------------------------------------------------------------
 real_dir() { # folder -> RD, its physical path; 1 when it cannot be resolved
-	RD=$(cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+	# `cd -P` in this shell and back, like TOOLBOX_ROOT above: guard_path calls
+	# this 2-3 times per item, and a $(...) subshell is a fork (0.25-1.2 s on
+	# Windows), so a 10-item move used to freeze the UI for seconds.
+	local here=$PWD back=$OLDPWD
+	RD=""
+	if [[ -d $here && -x $here ]]; then
+		CDPATH='' cd -P -- "$1" 2>/dev/null || return 1
+		RD=$PWD
+		CDPATH='' cd -- "$here" 2>/dev/null
+		OLDPWD=$back
+	else # no way back from here: resolve it in a subshell (one fork)
+		RD=$(CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+	fi
 	[[ -n $RD ]]
 }
 
@@ -3492,8 +3590,9 @@ do_copy_path() { # Y : the selected entry's path on the clipboard
 		toast "copying needs lib/util.sh from the toolbox" "$YE"
 		return
 	fi
+	home_short "$p"
+	busy_note "copying $HSP…"
 	if ut_clip "$p"; then
-		home_short "$p"
 		toast "copied $HSP ($UT_CLIPW)" "$GR"
 	else
 		toast "no clipboard tool found" "$YE"
@@ -3846,7 +3945,8 @@ do_open_fm() { # O : show the folder in the system file manager (FILES: open a f
 	home_short "$SFD"
 	case $OSK in
 	win)
-		w=$(cygpath -w -- "$SFD" 2>/dev/null) || w=$SFD
+		winpath "$SFD" # builtin for /c/... paths; cygpath only as its fallback
+		w=${WP:-$SFD}
 		(wcmd explorer.exe "$w" >/dev/null 2>&1 &)
 		;;
 	mac) (open "$SFD" >/dev/null 2>&1 &) ;;

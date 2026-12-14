@@ -71,16 +71,27 @@ D|0|512000000
 D|1|104857600
 D|2|204800000
 P|0|/mnt/backup/shop/shop-folders-20261206-023001.tgz|470000|510|ok|
-P|0|/mnt/backup/shop/shop-folders-20261213-023004.tgz|482344|512|bad|checksum mismatch: manifest says crc 9f2c41aa, archive has 77aa10c9
+P|0|/mnt/backup/shop/shop-folders-20261207-023003.tgz|471200|510|ok|
+P|0|/mnt/backup/shop/shop-folders-20261208-023001.tgz|468900|509||
+P|0|/mnt/backup/shop/shop-folders-20261209-023002.tgz|474100|510||
+P|0|/mnt/backup/shop/shop-folders-20261210-023004.tgz|476800|511||
+P|0|/mnt/backup/shop/shop-folders-20261211-023001.tgz|477500|511||
 P|0|/mnt/backup/shop/shop-folders-20261212-023002.tgz|479000|511|ok|
-P|1|/mnt/backup/db/pg-main-20261212-220511.dump|12582912||ok|
+P|0|/mnt/backup/shop/shop-folders-20261213-023004.tgz|482344|512|bad|checksum mismatch: manifest says crc 9f2c41aa, archive has 77aa10c9
 P|1|/mnt/backup/db/pg-main-20261211-220509.dump|12000000||nomanifest|
+P|1|/mnt/backup/db/pg-main-20261212-220511.dump|12582912||ok|
 P|2|/mnt/backup/sqlite/doorbell-sqlite-20261212-030001.db.gz|2048|||
 G|2026-12-13 11:58:01|shop-folders|ok|snapshot ok (512 files, 470.9M in 42s)
 G|2026-12-13 03:00:02|doorbell-sqlite|failed|error: unable to open database file (exit 1)
 G|2026-12-12 22:05:11|pg-main|warn|completed with warnings (2 tables skipped)
 G|2026-12-12 02:30:00|shop-folders|skipped|destination /mnt/backup/shop is inside the source
 G|2026-12-11 22:09:00|pg-main|ok|snapshot ok (12.0M in 3m 02s)
+G|2026-12-11 02:30:01|shop-folders|ok|snapshot ok (511 files, 466.3M in 41s)
+G|2026-12-10 02:30:04|shop-folders|warn|tar: 2 files changed while reading
+G|2026-12-09 02:30:02|shop-folders|ok|snapshot ok (510 files, 463.0M in 40s)
+G|2026-12-09 02:30:03|shop-folders|retain|removed 1 old snapshot(s), keep 7
+G|2026-12-08 02:30:01|shop-folders|failed|destination not writable: /mnt/backup/shop
+G|2026-12-07 02:30:03|shop-folders|ok|snapshot ok (510 files, 460.2M in 40s)
 EOF
 	return 0
 }

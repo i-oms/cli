@@ -107,6 +107,9 @@ EOF
 	H_SINCE=($((HL_NOW - 7200)) $((HL_NOW - 86400)) $((HL_NOW - 3600)) $((HL_NOW - 172800)) $((HL_NOW - 600)))
 	H_ST=(w c c w o)
 	H_VALS=("101 98 104 110 106 118 124" "86 87 88 89 90 91" "71 72 73 74 72" "14 13 12" "0 0 1 0 0")
+	# State strips (one cell per recorded run) and the runs' worst state.
+	H_STR=(ggggyyy gggyyrrr ggyyrr yyyy ggggygg)
+	HL_WSTR=gggyggyyyryyrrrr
 
 	# State changes, newest first.
 	E_T=($((HL_NOW - 600)) $((HL_NOW - 3600)) $((HL_NOW - 7200)) $((HL_NOW - 86400)))
@@ -122,7 +125,7 @@ fr_health_clear() {
 	R_ST=() R_MUTE=() R_W=() R_C=() ORD=()
 	N_OK=0 N_WARN=0 N_CRIT=0 N_UNK=0 N_MUTED=0
 	HL_WORST=o
-	H_KEY=() H_SINCE=() H_ST=() H_VALS=()
+	H_KEY=() H_SINCE=() H_ST=() H_VALS=() H_STR=() HL_WSTR=""
 	E_T=() E_KEY=() E_FROM=() E_TO=() E_VAL=()
 }
 

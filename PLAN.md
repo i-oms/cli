@@ -36,6 +36,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | --- | --- | --- |
 | R1 | `check.sh` + CI on Linux, macOS, Windows | blocked — step 8 waits for the owner's first push, then the three CI logs |
 | C1 | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active |
+| C2 | CI speed: quick checks, frames on Linux only, 15-min job timeout | active |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -50,6 +51,21 @@ skipped (no second run of the same code).
 2. [ ] Docs: CONTRIBUTING.md CI paragraph, CHANGELOG `[Unreleased]`.
 3. [ ] Verify: YAML parses; gate logic tested on sample commit messages;
    first real proof is the next PR + merge on GitHub.
+
+### C2 — CI speed (2026-12-14)
+
+Goal: a CI run finishes in minutes. Measured on Windows: `check.sh --quick
+--no-frames` 53 s, `check-frames.sh --quick all` > 10 min, `disk --list`
+> 45 min (unbounded `du` over every cache folder).
+
+1. [x] `.github/workflows/ci.yml`: ubuntu runs `check.sh --quick`; macOS and
+   Windows (and macOS `/bin/bash`) run `check.sh --quick --no-frames`;
+   `timeout-minutes: 15` on the check job.
+2. [x] Docs: CONTRIBUTING.md CI paragraph, CHANGELOG `[Unreleased]`.
+3. [ ] Verify: YAML parses; `bash check.sh --quick --no-frames` passes here;
+   first real proof is the next PR run on GitHub.
+   Follow-up (not in C2): bound each cache `du` in `disk --list` with `ut_tmo`.
+
 
 ## Roadmap (written 2026-12-11, nothing started)
 
@@ -75,7 +91,6 @@ said plainly; the task is removed from this file.
 | R9 | New tool `updates` | L | R2 |
 | R10 | New tool `k8s` | L | R2 |
 | R11 | New tool `vpn` | M | R2 |
-| R12 | New tool `wsl` | M | R2 |
 | S1–S5 | Small additions to existing tools | S each | — |
 
 ### R1 — `check.sh` and CI on three systems
@@ -354,16 +369,6 @@ rotate a key, `d` remove a peer. Guards: bringing down the interface the
 SSH session arrives through wants the name typed (reuse the firewall
 tool's `SSH_CONNECTION` test). Root via `as_root` / `S` as in ports.
 
-**R12 `wsl`** (`WSL-025`) — Windows only; elsewhere `--list` says so and
-exits 0, and the TUI shows one explained sheet. `wsl.exe` prints UTF-16:
-decode with `tr -d '\0'` (or set `WSL_UTF8=1`), through `nt_nopc`.
-Sheets: distros (state, version, default), disks (the `ext4.vhdx` of each,
-size on the host → jump to disk), config (`.wslconfig`, per-distro
-`wsl.conf`). Keys: `Enter` open a shell, `t` start / terminate, `D` set
-default, `E` export (`.tar`, to `*.part` then renamed), `I` import, `c`
-compact the disk (shutdown first, confirmed), `K` `wsl --shutdown` (names
-what is running), `d` unregister (name typed; says the disk is deleted).
-
 ### S1–S5 — Small additions (each its own short task)
 
 - **S1 health: ready-made notify hooks.** `n` on SCHEDULE offers ntfy,
@@ -420,6 +425,16 @@ smaller, confirmed items were left; each is a task of its own when taken up:
   command-limited rule counts as admin, `!user` is ignored); a NOPASSWD rule
   is installed without a final confirmation.
 - hosts: bulk-copied rows bypass `ctl_clean`; `http://` imports allowed.
+- Detail panes (U1 follow-ups, each needs data the scans do not gather
+  yet): nginx HTTP status-code stack and requests per hour (read the access
+  log in the scan); ssl renewal history (acme.sh `Le_CertCreateTime`); ssh
+  key age (an ISO date from the scan); git commits per week (a `git log`
+  per repo); firewall iptables hit counters (`iptables -v -S`); net
+  interface throughput history; wsl `.wslconfig` limits vs host RAM / CPU;
+  services: read a timer's `Unit=` instead of assuming `<name>.service`.
+- Library (U1 follow-ups): an optional color code for `spark_to` /
+  `det_spark_row` (errors coral, warnings amber; logs asks); a `det_strip`
+  option without the left `·` padding (an hour / weekday map for cron).
 - `bootstrap.sh` has no `main` wrapper (a cut-off `curl | bash` can run a
   partial script); CI syntax-checks 3 of 27 scripts, on tags only.
 

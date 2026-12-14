@@ -34,7 +34,7 @@ keypress away, all in one shared terminal UI.
 | 📦 **Tools stay portable** | Each tool is a self-contained folder. Copy it out and it still runs on its own; there is no central registry. |
 | 🪶 **Zero dependencies** | Pure Bash 3.2+. No build step, no runtime, no package manager. |
 | 🖥️ **Truly cross-platform** | Stock macOS `/bin/bash`, Linux bash 4/5 and Windows Git Bash are all first-class. |
-| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for Let's Encrypt certificates through certbot or acme.sh, wildcards included (GoDaddy and other DNS API keys, or manual TXT records), `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, plus a file manager (copy, move, rename, archive, permissions), `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards, `logs` for reading, following, searching and cleaning logs (files, journald, docker, the Windows event log), `health`, one status sheet for the machine with thresholds, custom checks and a `--check` for cron, and `runners` for GitHub Actions self-hosted runners: download, register, run as a service, watch jobs and remove. |
+| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for Let's Encrypt certificates through certbot or acme.sh, wildcards included (GoDaddy and other DNS API keys, or manual TXT records), `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, plus a file manager (copy, move, rename, archive, permissions), `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards, `logs` for reading, following, searching and cleaning logs (files, journald, docker, the Windows event log), `health`, one status sheet for the machine with thresholds, custom checks and a `--check` for cron, `runners` for GitHub Actions self-hosted runners: download, register, run as a service, watch jobs and remove, and `wsl` (Windows) for WSL distros: shell, start and stop, default, export and import, disk compaction and unregister. |
 
 <p align="center">
   <a href="https://www.buymeacoffee.com/sharafas.om"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="50"></a>
@@ -180,6 +180,14 @@ the table and exits `2`.
 
 **Mouse:** click a row to select, click again to run, click a group tab to
 switch to it, scroll with the wheel.
+
+**Detail pane (every tool but `agents`):** when the details on the right are
+longer than the screen they scroll. Press <kbd>]</kbd> (or click the pane)
+and <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>PgUp</kbd> <kbd>PgDn</kbd>,
+<kbd>g</kbd> <kbd>G</kbd> scroll it; <kbd>Esc</kbd> or <kbd>[</kbd> go back
+to the list. <kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> and the mouse wheel
+over the pane scroll it at any time. The pane shows `▲ 4-12/31 ▼` and a
+scroll thumb on the divider when there is more.
 
 **Running a tool** opens it inside the same full-screen app: no trip back to
 the shell on the way in or out. Inside a tool started from here,
@@ -1216,6 +1224,29 @@ repository's *Settings › Actions › Runners* page. Tokens are never stored
 and never put on a command line. Nothing contacts GitHub until you open
 sheet 02 or run an action. New runners go to `~/actions-runners`
 (`RUNNERS_HOME`).
+
+### `wsl`: WSL distros (Windows)
+
+```sh
+toolbox wsl                       # open the WSL sheet
+toolbox wsl --list                # distros, disks and config, plain
+toolbox wsl --help                # usage and key map
+```
+
+Manage the Windows Subsystem for Linux from Git Bash. On macOS and Linux
+it says "Windows only" and exits.
+
+- **01 DISTROS** — every distro: running or stopped, WSL 1 or 2, the
+  default, and the app that manages it (Docker Desktop, Rancher Desktop,
+  Podman). `Enter` opens a shell, `t` starts or terminates it, `D` makes it
+  the default, `E` exports it to a `.tar`, `I` imports one, `d`
+  unregisters it (you type the name; its disk is deleted), `K` shuts WSL
+  down.
+- **02 DISKS** — each distro's `ext4.vhdx`: size on the host and free
+  space on that drive. `c` compacts it (in an elevated Git Bash; WSL is
+  shut down first).
+- **03 CONFIG** — `.wslconfig` and each running distro's `/etc/wsl.conf`.
+  `e` edits them (`wsl.conf` as root inside the distro).
 
 ### Add your own
 

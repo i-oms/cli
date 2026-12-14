@@ -94,6 +94,7 @@ fr_hosts_linux() {
 
 	fr_g_add dev-block 12 14 3 2 0 0 0 group
 	fr_g_add "203.0.113.0 list" 16 18 400 380 2 1 1 run
+	fr_g_add ads-blocklist 20 38 1200 1200 0 0 1 group
 
 	fr_x_add 40 unclosed "# >>> group broken-link"
 	fr_x_add 44 bad "this line is not valid at all"
@@ -116,8 +117,9 @@ fr_hosts_linux() {
 	fr_r_add 15 queue.local on g dev-block "queue.local 10.0.0.21 dev-block"
 	fr_r_add 16 intranet.local off d dev-block "intranet.local 10.0.0.30 dev-block"
 	fr_r_add 18 "203.0.113.0 list" mixed y "400 names" "203.0.113.0 list folded"
-	fr_r_add 19 "line 40" unclosed r "" "line 40 broken-link unclosed"
-	fr_r_add 20 "line 44" bad r "" "line 44 not valid bad"
+	fr_r_add 19 ads-blocklist on g "1.2k names" "ads-blocklist folded"
+	fr_r_add 20 "line 40" unclosed r "" "line 40 broken-link unclosed"
+	fr_r_add 21 "line 44" bad r "" "line 44 not valid bad"
 
 	M_IP=(::1)
 	M_NM=(localhost)
@@ -130,7 +132,8 @@ fr_hosts_linux() {
 		"$BACKUP_DIR/hosts-20261201-080000")
 	FL_CMDS=("resolvectl flush-caches")
 
-	T_LINES=48 T_NE=17 T_ON=15 T_CM=6 T_BL=5 T_BAD=2 T_NG=2 T_CR=0 T_BOM=0
+	T_LINES=48 T_NE=17 T_ON=15 T_CM=6 T_BL=5 T_BAD=2 T_NG=3 T_CR=0 T_BOM=0
+	hs_rank_groups
 	return 0
 }
 
@@ -263,8 +266,8 @@ frames_apply() { # STATE
 	enbad) fr_hosts_pick 13 ;;
 	engroup) fr_hosts_pick 14 ;;
 	enfold) fr_hosts_pick 18 ;;
-	enprob) fr_hosts_pick 19 ;;
-	enunclosed) fr_hosts_pick 20 ;;
+	enprob) fr_hosts_pick 20 ;;
+	enunclosed) fr_hosts_pick 21 ;;
 	profold) fr_hosts_pick 2 ;;
 	sysdns) fr_hosts_pick 1 ;;
 	sysdefs) fr_hosts_pick 2 ;;

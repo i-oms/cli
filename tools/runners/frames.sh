@@ -124,6 +124,13 @@ fr_runners_linux() {
 	fr_job_add 7 "2026-12-13 09:12:00" "2026-12-13 09:12:30" Canceled lint
 	fr_job_add 6 "2026-12-12 23:00:00" "" unknown "nightly-backup"
 	fr_job_add 2 "2026-12-12 18:20:00" "2026-12-12 18:22:05" Succeeded "docs-build"
+	# Older runs of ci-linux-1, so its result strip and duration sparkline
+	# (and the job pane's "this job on the runner") have a history.
+	fr_job_add 0 "2026-12-12 16:30:00" "2026-12-12 16:36:12" Succeeded "build-and-test"
+	fr_job_add 0 "2026-12-12 14:02:00" "2026-12-12 14:09:40" Failed "build-and-test"
+	fr_job_add 0 "2026-12-12 11:15:00" "2026-12-12 11:20:05" Succeeded "build-and-test"
+	fr_job_add 0 "2026-12-11 23:58:30" "2026-12-12 00:03:10" Succeeded "build-and-test"
+	fr_job_add 0 "2026-12-11 17:40:00" "2026-12-11 17:41:30" Succeeded "deploy-staging"
 	return 0
 }
 

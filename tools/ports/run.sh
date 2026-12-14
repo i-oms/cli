@@ -113,6 +113,9 @@ IDLE_EVERY=0
 # Listeners (aggregated: one per proto + port + owner pid)
 P_PROTO=() P_FAM=() P_PORT=() P_ADDRS=() P_PID=() P_NAME=() P_USER=() P_SVC=()
 P_SC=() P_CL=() P_ORD=()
+# Per listener, from its clients: state counts, remote-address lists (RR_*)
+# and the top remotes (indices into RR_*, best first)
+P_EST=() P_CW=() P_OTH=() P_RL=() P_TOPR=() RR_RA=() RR_N=()
 # Connections (aggregated: one per owner pid + remote address)
 C_PROTO=() C_PID=() C_NAME=() C_USER=() C_RA=() C_RPS=() C_LPS=() C_N=()
 C_EST=() C_CW=() C_OTH=() C_ST=() C_ORD=()
@@ -290,6 +293,7 @@ scan_apply() { # stdin: scan_job output
 	VARS=""
 	P_PROTO=() P_FAM=() P_PORT=() P_ADDRS=() P_PID=() P_NAME=() P_USER=() P_SVC=()
 	P_SC=() P_CL=() P_ORD=()
+	P_EST=() P_CW=() P_OTH=() P_RL=() P_TOPR=() RR_RA=() RR_N=()
 	C_PROTO=() C_PID=() C_NAME=() C_USER=() C_RA=() C_RPS=() C_LPS=() C_N=()
 	C_EST=() C_CW=() C_OTH=() C_ST=() C_ORD=()
 	O_PID=() O_USER=() O_ET=() O_UNIT=() O_CMD=()
@@ -329,6 +333,11 @@ scan_apply() { # stdin: scan_job output
 				P_SVC+=("$h")
 				P_SC+=("")
 				P_CL+=(0)
+				P_EST+=(0)
+				P_CW+=(0)
+				P_OTH+=(0)
+				P_RL+=("")
+				P_TOPR+=("")
 			fi
 			pt_scope "$c"
 			case ${P_SC[$x]}/$PT_SC in
@@ -377,14 +386,30 @@ scan_apply() { # stdin: scan_job output
 		VARS+=" $v"
 	done
 	# Connections: aggregate per owner + remote address; count clients per listener.
-	local line pr fam la lp ra rp st pid nm us
+	local line pr fam la lp ra rp st pid nm us li
 	for line in ${nl[@]+"${nl[@]}"}; do
 		IFS='|' read -r pr fam la lp ra rp st pid nm us <<<"$line"
 		safe_key "${pr}_${lp}_${pid:-x}"
 		v="_PL_$SK"
 		if [[ -n ${!v:-} ]]; then
-			x=${!v}
-			P_CL[x]=$((P_CL[x] + 1))
+			li=${!v}
+			P_CL[li]=$((P_CL[li] + 1))
+			case $st in
+			ESTABLISHED) P_EST[li]=$((P_EST[li] + 1)) ;;
+			CLOSE_WAIT) P_CW[li]=$((P_CW[li] + 1)) ;;
+			*) P_OTH[li]=$((P_OTH[li] + 1)) ;;
+			esac
+			safe_key "${li}_${ra}"
+			v="_PRR_$SK"
+			if [[ -n ${!v:-} ]]; then
+				RR_N[${!v}]=$((RR_N[${!v}] + 1))
+			else
+				printf -v "$v" '%s' "${#RR_RA[@]}"
+				VARS+=" $v"
+				P_RL[li]+=" ${#RR_RA[@]}"
+				RR_RA+=("$ra")
+				RR_N+=(1)
+			fi
 		fi
 		safe_key "${pid:-x}_${ra}"
 		v="_PC_$SK"
@@ -442,6 +467,33 @@ scan_apply() { # stdin: scan_job output
 			fi
 		done
 		C_ORD=(${C_ORD[@]+"${C_ORD[@]:0:ins}"} "$x" ${C_ORD[@]+"${C_ORD[@]:ins}"})
+	done
+	# The panes' rankings, once per scan (a busy server has thousands of
+	# clients): the 6 busiest remotes per listener, and per owner pid its
+	# 6 busiest connection rows (C_ORD is by name, then count, so each
+	# pid's own rows already come busiest first).
+	local b bv n
+	for ((li = 0; li < ${#P_PORT[@]}; li++)); do
+		[[ -n ${P_RL[$li]} ]] || continue
+		for ((n = 0; n < 6; n++)); do
+			b=-1 bv=0
+			for y in ${P_RL[$li]}; do
+				((RR_N[y] > bv)) || continue
+				[[ " ${P_TOPR[$li]} " == *" $y "* ]] && continue
+				b=$y bv=${RR_N[$y]}
+			done
+			((b < 0)) && break
+			P_TOPR[li]+="${P_TOPR[$li]:+ }$b"
+		done
+	done
+	for x in ${C_ORD[@]+"${C_ORD[@]}"}; do
+		safe_key "${C_PID[$x]:-x}"
+		v="_PQT_$SK"
+		n=0
+		for y in ${!v:-}; do n=$((n + 1)); done
+		((n < 6)) || continue
+		[[ -n ${!v:-} ]] || VARS+=" $v"
+		printf -v "$v" '%s' "${!v:-}${!v:+ }$x"
 	done
 	return 0
 }
@@ -883,8 +935,9 @@ det_empty() {
 	esac
 }
 
-det_owner() { # pid name user : process, owner and service rows
-	local pid=$1 name=$2 user=$3 v oi
+det_owner() { # pid name user [listener index] : process, owner and service rows
+	local pid=$1 name=$2 user=$3 me=${4:--1} v oi x ls=""
+	det_sub "owner"
 	det_field process "${name:-? (S: rescan as root)}"
 	det_field pid "${pid:--}"
 	v="_PO_${pid:-x}"
@@ -893,9 +946,35 @@ det_owner() { # pid name user : process, owner and service rows
 		det_field user "${O_USER[$oi]:-${user:--}}"
 		det_field uptime "${O_ET[$oi]:--}"
 		[[ -n ${O_UNIT[$oi]} ]] && det_field unit "${O_UNIT[$oi]}"
-		det_long command "${O_CMD[$oi]}" 3
+		det_long command "${O_CMD[$oi]}" 6
 	elif [[ -n $user ]]; then
 		det_field user "$user"
+	fi
+	# Every other port the same process listens on (listeners are few).
+	if [[ -n $pid ]]; then
+		for x in ${P_ORD[@]+"${P_ORD[@]}"}; do
+			((x == me)) && continue
+			[[ ${P_PID[$x]} == "$pid" ]] && ls+="${ls:+ }${P_PORT[$x]}/${P_PROTO[$x]}"
+		done
+		v=listens
+		((me >= 0)) && v="also on"
+		[[ -n $ls ]] && det_list "$v" "$ls" " "
+	fi
+}
+
+conn_states() { # established close-wait other other-word : a state stack (one state: a row)
+	local n=0
+	(($1 > 0)) && n=$((n + 1))
+	(($2 > 0)) && n=$((n + 1))
+	(($3 > 0)) && n=$((n + 1))
+	if ((n > 1)); then
+		det_stack states "established|$1|g|$1" "close-wait|$2|y|$2" "$4|$3|d|$3"
+	elif (($1 > 0)); then
+		det_field states "$1 established"
+	elif (($2 > 0)); then
+		det_field states "$2 close-wait"
+	elif (($3 > 0)); then
+		det_field states "$3 $4"
 	fi
 }
 
@@ -905,7 +984,8 @@ det_listen() {
 	pt_wellknown "${P_PORT[$i]}"
 	det_head "${P_PORT[$i]}/${P_PROTO[$i]}${PT_WK:+ · $PT_WK}"
 	det_state "$SC2" "$SS"
-	det_owner "${P_PID[$i]}" "${P_NAME[$i]}" "${P_USER[$i]}"
+	det_owner "${P_PID[$i]}" "${P_NAME[$i]}" "${P_USER[$i]}" "$i"
+	det_sub "socket"
 	[[ -n ${P_SVC[$i]} ]] && det_list service "${P_SVC[$i]}" " "
 	v="_PK_${P_PROTO[$i]}_${P_PORT[$i]}"
 	if [[ -n ${!v:-} ]]; then
@@ -915,7 +995,19 @@ det_listen() {
 	det_list bind "${P_ADDRS[$i]}" " "
 	case ${P_FAM[$i]} in 46) fam="IPv4 + IPv6" ;; 6) fam=IPv6 ;; *) fam=IPv4 ;; esac
 	det_field family "$fam"
-	((P_CL[i] > 0)) && det_field clients "${P_CL[$i]} connected now"
+	if ((P_CL[i] > 0)); then
+		# Its clients right now (TIME_WAIT is not in the table): states,
+		# then the busiest remote addresses.
+		det_sub "clients · ${P_CL[$i]}"
+		conn_states "${P_EST[$i]:-0}" "${P_CW[$i]:-0}" "${P_OTH[$i]:-0}" other
+		local -a bars=()
+		for k in ${P_TOPR[$i]:-}; do bars+=("${RR_RA[$k]}|${RR_N[$k]}|${RR_N[$k]}"); done
+		if ((${#bars[@]} > 1)); then
+			det_bars 0 "${bars[@]}"
+		elif ((${#bars[@]})); then
+			det_field remote "${RR_RA[${P_TOPR[$i]}]}"
+		fi
+	fi
 	sc=${P_SC[$i]}
 	if [[ $SC2 == r ]]; then
 		dl_wrap "$RE" "${PT_WK:-This port} is reachable from the network and has no authentication by default — bind it to 127.0.0.1 or firewall it."
@@ -937,16 +1029,42 @@ det_conn() {
 	det_head "$SN → ${C_RA[$i]}"
 	det_state "$SC2" "$SS"
 	det_owner "${C_PID[$i]}" "${C_NAME[$i]}" "${C_USER[$i]}"
+	det_sub "socket"
 	pt_scope "${C_RA[$i]}"
 	det_field remote "${C_RA[$i]} ($PT_SC)"
 	pt_wellknown "${C_RPS[$i]# }"
-	det_list "r-port" "${C_RPS[$i]# }${PT_WK:+ ($PT_WK)}" " "
+	det_list "r-port" "${C_RPS[$i]# }" " "
+	[[ -n $PT_WK ]] && det_field service "$PT_WK"
 	det_list "l-port" "${C_LPS[$i]# }" " "
-	v="${C_N[$i]}: ${C_EST[$i]} established"
-	((C_CW[i] > 0)) && v+=", ${C_CW[$i]} close-wait"
-	((C_OTH[i] > 0)) && v+=", ${C_OTH[$i]} ${C_ST[$i]:-other}"
-	det_field count "$v"
+	det_sub "connections · ${C_N[$i]}"
+	case ${C_ST[$i]} in
+	SYN_SENT) v=syn-sent ;;
+	SYN_RECV) v=syn-recv ;;
+	FIN_WAIT) v=fin-wait ;;
+	LAST_ACK) v=last-ack ;;
+	CLOSING | CLOSED) v=closing ;;
+	*) v=other ;;
+	esac
+	conn_states "${C_EST[$i]}" "${C_CW[$i]}" "${C_OTH[$i]}" "$v"
 	((C_CW[i] > 0)) && dl_wrap "$YE" "close-wait: the remote side closed and this process has not — a sign of a connection leak when it keeps growing."
+	# This process's busiest remotes (cached per scan), this one in the accent.
+	local x on=0
+	local -a bars=()
+	safe_key "${C_PID[$i]:-x}"
+	v="_PQT_$SK"
+	for x in ${!v:-}; do
+		if ((x == i)); then
+			bars+=("${C_RA[$x]}|${C_N[$x]}|${C_N[$x]}|a")
+			on=1
+		else
+			bars+=("${C_RA[$x]}|${C_N[$x]}|${C_N[$x]}")
+		fi
+	done
+	((on)) || bars+=("${C_RA[$i]}|${C_N[$i]}|${C_N[$i]}|a")
+	if ((${#bars[@]} > 1)); then
+		det_sub "busiest remotes of $SN"
+		det_bars 0 "${bars[@]}"
+	fi
 	cta_mark
 	dl_cta "$SC2" "$SS" "details"
 	dl_keys "v|view + reverse DNS" "K|kill" "t|stop owner"

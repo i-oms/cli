@@ -81,15 +81,16 @@ V|rust|rustup|1.81.0-x86_64-unknown-linux-gnu|1|/home/dev/.rustup/toolchains/1.8
 Q|node|.nvmrc|v20.18.0
 Q|python|.python-version|3.11.9
 Q|rust|rust-toolchain|1.81.0
-P|x|/opt/homebrew/bin|1|214||PATH|2|1|node python3
+P|x|/opt/homebrew/bin|1|214||PATH|0|2|||6
 P|x|/home/dev/bin|1|3||PATH|0|0|
 P|x|/opt/homebrew/bin|1|214|1|PATH|0|0|
 P|x|/nonexistent-dir-xyz|0|0||PATH|0|0|
 P|x||2|0||PATH|0|0|
-P|x|/usr/local/bin|1|89||profile block|0|0|
+P|x|/usr/local/bin|1|89||profile block|2|0|node python3|1|
 E|JAVA_HOME|/|environment|0|inherited|
 E|CARGO_HOME|/home/dev/.cargo|/home/dev/.bashrc|12|profile|
 E|EDITOR|vim|environment|0|inherited|
+E|PYTHONPATH|/home/dev/lib:/opt/py/site|/home/dev/.bashrc|14|profile|
 E|MY_TOKEN|secret123|/home/dev/.bashrc|30|block|
 E|GRADLE_USER_HOME|/definitely/missing/gradle|/home/dev/.bashrc|8|profile|
 B|/home/dev/.bashrc|1|1|0|/opt/homebrew/bin|nvm pyenv

@@ -1001,13 +1001,17 @@ hl_hist_trim() { # keep the newest HL_HCAP lines once the file is 10 % over
 
 # History file: one line per run, "epoch|source|worst|key=s:value;key=s:value…"
 # (key = id or id:instance, s = o w c u). The digest is one awk over it:
-#   HN|lines   HS|key|since|state|v1 v2 …(last 30)   HE|epoch|key|from|to|value
+#   HN|lines   HS|key|since|state|v1 v2 …(last 30)|codes   HE|epoch|key|from|to|value
+#   HW|codes   (codes: one strip cell per run, g ok y warn r crit d unknown,
+#   oldest first, the last HL_SKEEP; HS per finding, HW the run's worst)
 hl_hist_digest() {
 	[[ -r $HL_STATE/history ]] || return 0
 	hl_hist_trim
-	awk -F'|' '
+	awk -F'|' -v keep="$HL_SKEEP" '
+	function cd(s) { return s == "o" ? "g" : s == "w" ? "y" : s == "c" ? "r" : "d" }
 	{
 		t = $1; n = split($4, it, ";"); lines++
+		wr = wr cd($3); if (length(wr) > keep) wr = substr(wr, 2)
 		for (i = 1; i <= n; i++) {
 			p = it[i]; if (p == "") continue
 			e = 0
@@ -1017,6 +1021,7 @@ hl_hist_digest() {
 			if (!(k in st)) { since[k] = t; order[++nk] = k }
 			else if (st[k] != s) { ne++; ev[ne] = t "|" k "|" st[k] "|" s "|" v; since[k] = t }
 			st[k] = s
+			cs[k] = cs[k] cd(s); if (length(cs[k]) > keep) cs[k] = substr(cs[k], 2)
 			if (v != "") {
 				c[k]++; vals[k] = vals[k] " " v
 				if (c[k] > 30) { sub(/^ [^ ]+/, "", vals[k]); c[k]-- }
@@ -1025,7 +1030,8 @@ hl_hist_digest() {
 	}
 	END {
 		printf "HN|%d\n", lines
-		for (i = 1; i <= nk; i++) { k = order[i]; printf "HS|%s|%s|%s|%s\n", k, since[k], st[k], substr(vals[k], 2) }
+		printf "HW|%s\n", wr
+		for (i = 1; i <= nk; i++) { k = order[i]; printf "HS|%s|%s|%s|%s|%s\n", k, since[k], st[k], substr(vals[k], 2), cs[k] }
 		lo = ne - 299; if (lo < 1) lo = 1
 		for (i = ne; i >= lo; i--) print "HE|" ev[i]
 	}' "$HL_STATE/history" 2>/dev/null
@@ -2298,7 +2304,9 @@ HL_RUN_AT=0
 HL_OSNAME="" HL_KERNEL=""
 SCHED_ST=""
 H_N=0
-H_KEY=() H_SINCE=() H_ST=() H_VALS=()
+H_KEY=() H_SINCE=() H_ST=() H_VALS=() H_STR=()
+HL_WSTR=""  # the worst state of each recorded run, as strip codes (HW)
+HL_SKEEP=60 # strip cells kept per finding and for the runs
 E_T=() E_KEY=() E_FROM=() E_TO=() E_VAL=()
 
 HL_APPLY_ONLY="" HL_APPLY_ONLYC="" HL_APPLY_OK=0 # the B line's ids, and Z seen
@@ -2332,11 +2340,12 @@ hl_apply_line() { # one collector line -> M_* (shared by hl_apply and the TUI's 
 	X) HL_TRUST=$a ;;
 	S) SCHED_ST=$a ;;
 	HN)
-		H_N=$a
-		H_KEY=() H_SINCE=() H_ST=() H_VALS=()
+		H_N=$a HL_WSTR=""
+		H_KEY=() H_SINCE=() H_ST=() H_VALS=() H_STR=()
 		E_T=() E_KEY=() E_FROM=() E_TO=() E_VAL=()
 		;;
-	HS) H_KEY+=("$a") H_SINCE+=("$b") H_ST+=("$c") H_VALS+=("$d") ;;
+	HS) H_KEY+=("$a") H_SINCE+=("$b") H_ST+=("$c") H_VALS+=("$d") H_STR+=("$e") ;;
+	HW) HL_WSTR=$a ;;
 	HE) E_T+=("$a") E_KEY+=("$b") E_FROM+=("$c") E_TO+=("$d") E_VAL+=("$e") ;;
 	Z) HL_APPLY_OK=1 ;;
 	esac
@@ -3044,7 +3053,8 @@ sel_restore() {
 }
 
 tui_record() { # after an evaluation: state changes become events, values join the series
-	local i j st found changed=0 v
+	local i j st found changed=0 v sc
+	local -a hit=() hcode=() # history slot and strip code of each recorded finding
 	for ((i = 0; i < ${#M_ID[@]}; i++)); do
 		st=${R_ST[$i]}
 		[[ $st == [owcu] ]] || continue
@@ -3053,11 +3063,14 @@ tui_record() { # after an evaluation: state changes become events, values join t
 		for ((j = 0; j < ${#H_KEY[@]}; j++)); do
 			[[ ${H_KEY[$j]} == "$HKEY" ]] && found=$j && break
 		done
+		case $st in o) sc=g ;; w) sc=y ;; c) sc=r ;; *) sc=d ;; esac
 		if ((found < 0)); then
-			H_KEY+=("$HKEY") H_SINCE+=("$HL_NOW") H_ST+=("$st") H_VALS+=("${M_VAL[$i]}")
+			hit+=("${#H_KEY[@]}") hcode+=("$sc")
+			H_KEY+=("$HKEY") H_SINCE+=("$HL_NOW") H_ST+=("$st") H_VALS+=("${M_VAL[$i]}") H_STR+=("")
 			changed=1
 			continue
 		fi
+		hit+=("$found") hcode+=("$sc")
 		if [[ ${H_ST[$found]} != "$st" ]]; then
 			E_T=("$HL_NOW" ${E_T[@]+"${E_T[@]}"})
 			E_KEY=("$HKEY" ${E_KEY[@]+"${E_KEY[@]}"})
@@ -3082,6 +3095,16 @@ tui_record() { # after an evaluation: state changes become events, values join t
 		if hl_hist_append tui; then
 			hl_write_last tui direct
 			H_N=$((H_N + 1))
+			# The strips grow by one cell per recorded run, as the digest builds them.
+			case $HL_WORST in o) sc=g ;; w) sc=y ;; c) sc=r ;; *) sc=d ;; esac
+			HL_WSTR+=$sc
+			((${#HL_WSTR} > HL_SKEEP)) && HL_WSTR=${HL_WSTR:${#HL_WSTR}-HL_SKEEP}
+			for ((i = 0; i < ${#hit[@]}; i++)); do
+				j=${hit[$i]}
+				v=${H_STR[$j]:-}${hcode[$i]}
+				((${#v} > HL_SKEEP)) && v=${v:${#v}-HL_SKEEP}
+				H_STR[j]=$v
+			done
 		fi
 		LAST_REC=$HL_NOW
 	fi
@@ -3369,17 +3392,51 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	esac
 }
 
-det_since() { # history key -> a "since" row and the series for the sparkline
+det_since() { # history key -> a "since" row, the series for the sparkline and the state strip (HSTR)
 	local j
-	SPARK_VALS=""
+	SPARK_VALS="" HSTR=""
 	for ((j = 0; j < ${#H_KEY[@]}; j++)); do
 		[[ ${H_KEY[$j]} == "$1" ]] || continue
-		SPARK_VALS=${H_VALS[$j]}
+		SPARK_VALS=${H_VALS[$j]} HSTR=${H_STR[$j]:-}
 		hl_ago $((HL_NOW - ${H_SINCE[$j]:-$HL_NOW}))
 		det_field since "$HA in this state"
 		return 0
 	done
 	return 1
+}
+
+det_hstrip() { # label codes : a state strip with "b/n not ok" beside it (nothing for an empty strip)
+	local c=$2 b=0 i
+	[[ -n $c ]] || return 0
+	for ((i = 0; i < ${#c}; i++)); do
+		[[ ${c:i:1} == [yr] ]] && b=$((b + 1))
+	done
+	det_strip "$1" "$c" "$b/${#c} not ok"
+}
+
+det_inst_bars() { # check id, selected metric index (-1: none) : every instance on one scale
+	# The selected instance is drawn in the accent, the others in their state's
+	# color; %-checks share a 0-100 scale, the rest the largest value.
+	# RA and SC2 are the caller's (det_finding draws its hints with them): kept.
+	local id=$1 sel=$2 j mx=0 c v ora=${RA:-} osc=${SC2:-}
+	local -a it=()
+	hl_kidx "$id" || return 0
+	((K_MULTI[KI])) && [[ ${K_UNIT[$KI]} != f ]] || return 0 # a flag (custom) has no scale
+	[[ ${K_UNIT[$KI]} == % ]] && mx=100
+	for ((j = 0; j < ${#M_ID[@]}; j++)); do
+		[[ ${M_ID[$j]} == "$id" && ${R_ST[$j]} != [nx] ]] || continue
+		v=${M_VAL[$j]}
+		[[ $v =~ ^[0-9]+$ ]] || v=0
+		row_aux "$j"
+		st_code "${R_ST[$j]}" "${R_MUTE[$j]}"
+		c=$SC2
+		((j == sel)) && c=a
+		it+=("${M_INST[$j]:-$id}|$v|$RA|$c")
+	done
+	RA=$ora SC2=$osc
+	((${#it[@]} > 1)) || return 0
+	det_sub "instances"
+	det_bars "$mx" "${it[@]}"
 }
 
 det_finding() { # metric index
@@ -3412,10 +3469,12 @@ det_finding() { # metric index
 		[[ $u == % ]] && max=100
 		[[ $SPARK_VALS == *-* ]] || det_spark_row history SPARK_VALS "$RA" "$max"
 	fi
+	det_hstrip states "$HSTR"
 	if ((R_MUTE[k])) && hl_muted "$id" "${M_INST[$k]}"; then
 		hl_word "${R_ST[$k]}" 0
 		det_field muted "until ${MU_UNTIL[$MN]} (is: $SW)${MU_NOTE[$MN]:+ — ${MU_NOTE[$MN]}}"
 	fi
+	det_inst_bars "$id" "$k"
 	DL+=("")
 	dl_wrap "$TX" "${M_NOTE[$k]}"
 	if [[ $id == custom ]]; then
@@ -3483,6 +3542,7 @@ det_check2() { # catalog index (fork-free)
 	[[ ${K_OWNER[$i]} != - ]] && det_field owner "the ${K_OWNER[$i]} tool"
 	for ((k = 0; k < ${#O_ID[@]}; k++)); do [[ ${O_ID[$k]} == "${K_ID[$i]}" ]] && n=$((n + 1)); done
 	((n)) && det_field overrides "$n"
+	det_inst_bars "${K_ID[$i]}" -1
 	DL+=("")
 	dl_wrap "$TX" "${K_WHAT[$i]}"
 	dl_wrap "$DI" "${K_ADV[$i]}"
@@ -3557,7 +3617,12 @@ det_custom() { # custom index
 		det_state d "not run yet"
 	fi
 	if custom_metric "$i" && hl_key custom "${U_NAME[$i]}" && det_since "$HKEY" >/dev/null; then
-		[[ -n $SPARK_VALS && $SPARK_VALS != *-* ]] && det_spark_row history SPARK_VALS "${SPARK_VALS##* }" 1
+		# The state strip says pass / fail per run; the 0/1 sparkline only stands in without one.
+		if [[ -n $HSTR ]]; then
+			det_hstrip states "$HSTR"
+		elif [[ -n $SPARK_VALS && $SPARK_VALS != *-* ]]; then
+			det_spark_row history SPARK_VALS "${SPARK_VALS##* }" 1
+		fi
 	fi
 	det_field kind "${U_KIND[$i]}"
 	det_long target "${U_TGT[$i]}" 3
@@ -3621,6 +3686,7 @@ det_event() { # event index
 	fi
 	det_since "$key" >/dev/null
 	[[ -n $SPARK_VALS && $SPARK_VALS != *-* ]] && det_spark_row history SPARK_VALS "${SPARK_VALS##* }" 0
+	det_hstrip states "$HSTR"
 	cta_mark
 	dl_cta "$SC2" "$sw" "show this check's timeline"
 	dl_keys "v|the last report" "c|clear the history"
@@ -3672,6 +3738,9 @@ det_sched() { # schedule row
 			det_meter_row since "$pct" "$HA of every $HL_EVERY min"
 		fi
 		det_field runs "$H_N recorded (keeps $HL_HCAP)"
+		det_hstrip worst "$HL_WSTR"
+		det_sub "last run"
+		det_stack checks "ok|$N_OK|g" "warning|$N_WARN|y" "critical|$N_CRIT|r" "unknown|$N_UNK|d" "muted|$N_MUTED|c"
 		;;
 	4) dl_wrap "$TX" "Runs --check in the open terminal, exactly as the scheduler would (exit 0 ok, 1 warning, 2 critical)." ;;
 	5) dl_wrap "$TX" "The report of the last recorded run, as --report prints it (add --md for Markdown)." ;;
@@ -4399,8 +4468,11 @@ do_toggle() { # t : a check on/off, a custom check on/off, the schedule
 			return 0
 		}
 		U_ON[GI]=$((1 - U_ON[GI]))
+		local onoff=off
+		((U_ON[GI])) && onoff=on
+		busy_note "saving custom.conf…" # mv + cksum: forks
 		if hl_save_custom; then
-			toast "✔ ${U_NAME[$GI]} is $( ((U_ON[GI])) && printf on || printf off)" "$GR"
+			toast "✔ ${U_NAME[$GI]} is $onoff" "$GR"
 		else
 			toast "✖ $HB" "$RE"
 			hl_load_custom
@@ -4718,8 +4790,10 @@ do_trust() { # T : confirm a custom.conf this tool did not write
 		not_here T "confirms custom.conf (sheet 03)"
 		return 0
 	}
+	busy_note "reading custom.conf…" # hl_trust_read runs cksum: a fork
 	hl_load_custom
 	hl_trust_read
+	toast "" ""
 	case $HL_TRUST in
 	none)
 		toast "there is no custom.conf yet — i adds a check" "$YE"
@@ -4874,8 +4948,8 @@ do_clear() { # c : forget the history
 	printf '\n'
 	if confirm_yes "  Clear it? [y/N] "; then
 		: >"$HL_STATE/history" 2>/dev/null
-		H_N=0
-		H_KEY=() H_SINCE=() H_ST=() H_VALS=()
+		H_N=0 HL_WSTR=""
+		H_KEY=() H_SINCE=() H_ST=() H_VALS=() H_STR=()
 		E_T=() E_KEY=() E_FROM=() E_TO=() E_VAL=()
 		term_close "history cleared" "$GR"
 	else

@@ -50,6 +50,12 @@ BG_PID=0
 BG_SEQ=0
 BG_DIR=""
 BG_OUT=""
+# 1 only while bg_start is forking: bg_busy is already true then, so the busy
+# line drawn by SPIN_DRAW shows the spinner during the fork itself (0.25-1.2 s
+# on Windows), not after it. SPIN_DRAW names the function that rewrites just
+# the footer status line (agents sets its own; a no-op before the first frame).
+BG_STARTING=0
+SPIN_DRAW=sheet_spin_draw
 # Determinate busy progress (DESIGN.md §5 "Busy indicator"): a tool that can
 # count its job's steps sets BUSY_PCT (0-100) on each busy tick, builtins
 # only; -1 (the default, reset by every bg_start) shows the plain spinner.
@@ -483,10 +489,14 @@ det_field() { # label value : one aligned key/value row in the detail panel
 TUI_DWG=${TUI_DWG:-}
 
 det_head() { # name : the detail pane's caption "DETAIL A — name" and its rule
-	local _r
-	DL+=("${DI}DETAIL A${R} ${RU}—${R} ${B}${A}$1${R}")
+	# The caption turns accent while the pane has the focus (DET_FOCUS); the
+	# rows after the rule are the part that scrolls (DET_BODY, det_trim).
+	local _r _c=$DI
+	((DET_FOCUS)) && _c="${B}${A}"
+	DL+=("${_c}DETAIL A${R} ${RU}—${R} ${B}${A}$1${R}")
 	rule_to _r "$DET_W"
 	DL+=("${RU}${_r}${R}")
+	DET_BODY=${#DL[@]}
 }
 
 joint_rule_to() { # var width col glyph : a rule with a junction glyph at col (0-based)
@@ -745,6 +755,7 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGD
 				case "$seq" in
 				A) EV=UP ;; B) EV=DOWN ;; C) EV=RIGHT ;; D) EV=LEFT ;;
 				"1;2C") EV=SRIGHT ;; "1;2D") EV=SLEFT ;;
+				"1;2A") EV=SUP ;; "1;2B") EV=SDOWN ;;
 				H | 1~ | 7~) EV=HOME ;; F | 4~ | 8~) EV=END ;;
 				5~) EV=PGUP ;; 6~) EV=PGDN ;; Z) EV=SHIFTTAB ;;
 				"<"*) EV="MOUSE:${seq#<}" ;;
@@ -801,10 +812,15 @@ spin_next() { # advance SPIN to the next frame
 prog_begin() { # [total] : parent side, before bg_start
 	# No total (or 0): create the file only — the job sets the real total
 	# with prog_total once it knows it. A non-numeric total is a no-op.
+	# The file lives in BG_DIR under a fresh name (a cancelled job's workers
+	# can never count into the next one), so prog_end needs no `rm` fork:
+	# bg_cleanup removes the whole directory.
 	local total=${1:-}
 	if [[ -n $total && ! $total =~ ^[0-9]+$ ]]; then return 0; fi
+	BUSY_PFILE=""
+	bg_dir || return 0
 	BUSY_PSEQ=$((BUSY_PSEQ + 1))
-	BUSY_PFILE="${TMPDIR:-/tmp}/cli-toolbox-prog.$$.${BUSY_PSEQ}"
+	BUSY_PFILE="$BG_DIR/prog.${BUSY_PSEQ}"
 	BUSY_PN=0
 	BUSY_PT=0
 	BUSY_PCT=-1
@@ -856,24 +872,24 @@ prog_set() { # done total : parent-side counting (tick/apply in the parent)
 	fi
 }
 
-prog_end() { # the job is collected/stopped: drop its progress file
-	if [[ -n ${BUSY_PFILE:-} ]]; then
-		rm -f -- "$BUSY_PFILE" 2>/dev/null
-		BUSY_PFILE=""
-	fi
+prog_end() { # the job is collected/stopped: forget its progress file (no fork)
+	BUSY_PFILE=""
 	BUSY_PN=0
 	BUSY_PT=0
 	BUSY_PCT=-1
 }
 
+bg_dir() { # make BG_DIR once per process; 1 when no temp dir can be made
+	[[ -n $BG_DIR && -d $BG_DIR ]] && return 0
+	BG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tui.XXXXXX" 2>/dev/null) || {
+		BG_DIR=""
+		return 1
+	}
+}
+
 bg_start() { # cmd [args...] -> run detached; 1 when no temp dir can be made
 	bg_stop
-	if [[ -z $BG_DIR || ! -d $BG_DIR ]]; then
-		BG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tui.XXXXXX" 2>/dev/null) || {
-			BG_DIR=""
-			return 1
-		}
-	fi
+	bg_dir || return 1
 	# A fresh name per job instead of deleting the last one: no `rm` fork, and
 	# a stale result can never be mistaken for this job's. bg_cleanup removes
 	# the whole directory. The temp dir itself is made once per process.
@@ -884,15 +900,19 @@ bg_start() { # cmd [args...] -> run detached; 1 when no temp dir can be made
 	# BG_OUT.ok with a builtin redirection — no `mv` fork per job (about a
 	# second each on a busy Windows host). bg_poll points BG_OUT at the
 	# finished .part file once the marker is there.
+	# The busy line goes up before the fork, so the key press shows at once.
+	BG_STARTING=1
+	((UI_ACTIVE)) && [[ -n $SPIN_DRAW ]] && "$SPIN_DRAW"
 	(
 		"$@" >"$BG_OUT.part" 2>/dev/null
 		: >"$BG_OUT.ok"
 	) </dev/null >/dev/null 2>&1 &
 	BG_PID=$!
+	BG_STARTING=0
 	return 0
 }
 
-bg_busy() { ((BG_PID)); } # 0 while a job is running or not yet collected
+bg_busy() { ((BG_PID || BG_STARTING)); } # 0 while a job is starting, running or not yet collected
 
 bg_poll() { # 0 when the job finished (output in BG_OUT); 1 running/idle; 2 died
 	((BG_PID)) || return 1
@@ -918,10 +938,7 @@ bg_stop() { # cancel a running job; its partial output is discarded
 
 bg_cleanup() { # stop the job and remove its temp dir (call from the EXIT trap)
 	bg_stop
-	if [[ -n ${BUSY_PFILE:-} ]]; then
-		rm -f -- "$BUSY_PFILE" 2>/dev/null
-		BUSY_PFILE=""
-	fi
+	BUSY_PFILE=""
 	[[ -n $BG_DIR && -d $BG_DIR ]] && rm -rf -- "$BG_DIR" 2>/dev/null
 	BG_DIR=""
 	return 0
@@ -1027,8 +1044,26 @@ draw_settings() { # the settings overlay: Accent / Colors / Layout rows
 	draw_box
 }
 
+help_det_lines() { # sheet tools: the detail-scroll keys, under the moving keys in BOX
+	((SHEET_TOOL)) || return 0
+	local k n=${#BOX[@]} at
+	local l1="${B}]${R} ${DI}/${R} ${B}[${R}          details: scroll with ${B}↑ ↓${R} ${DI}/${R} back to the list"
+	local l2="${B}Shift-↑ ↓${R}      scroll the details ${DI}(or the wheel over them)${R}"
+	at=$n
+	for ((k = 0; k < n; k++)); do
+		[[ ${BOX[k]} == *PgUp* ]] && at=$((k + 1)) && break
+	done
+	if ((at == n)); then
+		for ((k = 0; k < n; k++)); do
+			[[ ${BOX[k]} == *"move selection"* ]] && at=$((k + 1)) && break
+		done
+	fi
+	BOX=(${BOX[@]+"${BOX[@]:0:at}"} "$l1" "$l2" ${BOX[@]+"${BOX[@]:at}"})
+}
+
 help_box() { # BOX = the tool's help lines -> the HELP overlay, fitted to ROWS
 	((${#BOX[@]} == 0)) && BOX=("")
+	help_det_lines
 	local l
 	local -a body=("${BOX[@]}")
 	# Short terminals cannot fit the spaced-out list: drop the blank separators
@@ -1216,6 +1251,21 @@ SUBTITLE=""
 TOAST_ACK="" # compact layout: a toast differing from this is new and takes the key row
 CTA_AT=-1
 KK=()
+# Detail scroll (DESIGN.md §5 "Detail panel"): the rows between the caption
+# (DET_BODY) and the action hints (CTA_AT) scroll. det_trim sets DET_MAX (0 =
+# everything fits), DET_PAGE and the thumb rows on the divider; sheet_render
+# resets DET_OFF when the selection changes (DET_KEY). DET_FOCUS = the keys
+# scroll the pane; DET_X0 = its first screen column (0 = no pane on screen).
+DET_OFF=0
+DET_MAX=0
+DET_PAGE=1
+DET_FOCUS=0
+DET_BODY=0
+DET_KEY=""
+DET_X0=0
+DET_THUMB_A=-1
+DET_THUMB_B=-1
+SHEET_TOOL=0
 
 dot_of() { # state code -> DC (color) and DG (glyph): g y r d
 	case $1 in
@@ -1496,7 +1546,9 @@ dl_wrap() { # color text : word-wrap text into DL at DET_W
 	[[ -n $line ]] && DL+=("$1${line}${R}")
 }
 
-det_list() { # label list sep : one row per item, at most 3, then "(+n more)"
+DET_LIST_MAX=40
+det_list() { # label list sep : one row per item, at most DET_LIST_MAX, then "(+n more)"
+	# The pane scrolls (det_trim), so long lists show in full up to the cap.
 	local lbl=$1 s=$2 sep=$3 item n=0 more=0
 	[[ -n $s ]] || {
 		det_field "$lbl" "-"
@@ -1506,7 +1558,7 @@ det_list() { # label list sep : one row per item, at most 3, then "(+n more)"
 		item=${s%%"$sep"*}
 		if [[ $item == "$s" ]]; then s=""; else s=${s#*"$sep"}; fi
 		[[ -n $item ]] || continue
-		if ((n < 3)); then
+		if ((n < DET_LIST_MAX)); then
 			det_field "$lbl" "$item"
 			lbl=""
 		else
@@ -1555,18 +1607,232 @@ cta_mark() { # the action hints start here: a blank line, then the hints
 	DL+=("")
 }
 
-det_trim() { # visible rows : too tall for the pane -> drop fields from the middle
-	# Never the caption or the action hints at the bottom (they are what the
-	# user acts on).
-	local h=${1:-0} n=${#DL[@]} keep i
-	((h > 0 && n > h && CTA_AT > 0)) || return 0
-	keep=$((h - (n - CTA_AT)))
-	((keep < 3)) && keep=3
-	((keep >= CTA_AT)) && return 0
+det_trim() { # visible rows : too tall for the pane -> scroll the body (DESIGN.md §5)
+	# The caption (rows before DET_BODY) and the action hints (from CTA_AT)
+	# stay put; the rows between them are a window DET_OFF rows down. A pane
+	# without hints scrolls to its end. Sets DET_MAX (0 = all of it fits),
+	# DET_PAGE, the divider's thumb rows and the "▲ 3-20/48 ▼" rule.
+	local h=${1:-0} n=${#DL[@]} b0=${DET_BODY:-0} ft=$CTA_AT bh blen i ts tp
+	DET_MAX=0 DET_THUMB_A=-1 DET_THUMB_B=-1
+	((h > 0 && n > h)) || return 0
+	((ft > 0 && ft <= n)) || ft=$n
+	((b0 > ft)) && b0=0
+	bh=$((h - b0 - (n - ft)))
+	((bh < 1)) && bh=1 # as before: the caption, its rule and at least one row
+	((bh > h - b0)) && bh=$((h - b0))
+	blen=$((ft - b0))
+	((bh > 0 && blen > bh)) || return 0
+	DET_MAX=$((blen - bh))
+	((DET_OFF > DET_MAX)) && DET_OFF=$DET_MAX
+	((DET_OFF < 0)) && DET_OFF=0
+	DET_PAGE=$((bh > 2 ? bh - 1 : 1))
 	local -a out=()
-	for ((i = 0; i < keep; i++)); do out+=("${DL[$i]}"); done
-	for ((i = CTA_AT; i < n; i++)); do out+=("${DL[$i]}"); done
+	for ((i = 0; i < b0; i++)); do out+=("${DL[$i]}"); done
+	for ((i = b0 + DET_OFF; i < b0 + DET_OFF + bh; i++)); do out+=("${DL[$i]}"); done
+	for ((i = ft; i < n; i++)); do out+=("${DL[$i]}"); done
 	DL=("${out[@]}")
+	ts=$((bh * bh / blen))
+	((ts < 1)) && ts=1
+	tp=$(((DET_OFF * (bh - ts) + DET_MAX / 2) / DET_MAX))
+	DET_THUMB_A=$((b0 + tp))
+	DET_THUMB_B=$((DET_THUMB_A + ts - 1))
+	((b0 >= 1)) && det_scroll_rule $((b0 - 1)) "$((DET_OFF + 1))-$((DET_OFF + bh))/$blen"
+	return 0
+}
+
+det_scroll_rule() { # row range : rewrite the caption rule as "──── ] scroll ▲ 3-20/48 ▼"
+	local up=$DI dn=$DI c=$MU hint="" hp="" w _r
+	((DET_FOCUS)) && c=$A
+	((DET_OFF > 0)) && up=$c
+	((DET_OFF < DET_MAX)) && dn=$c
+	if ((!DET_FOCUS)); then
+		hint="${B}]${R}${DI} scroll${R} "
+		hp="] scroll "
+	fi
+	# cells: the rule (w), a space, the hint, then "▲ range ▼" (range + 4)
+	w=$((DET_W - ${#2} - ${#hp} - 5))
+	if ((w < 3)); then
+		hint="" hp=""
+		w=$((DET_W - ${#2} - 5))
+	fi
+	((w < 3)) && return 0
+	rule_to _r "$w"
+	DL[$1]="${RU}${_r}${R} ${hint}${up}▲${R} ${DI}$2${R} ${dn}▼${R}"
+}
+
+det_scroll() { # rows (+ down, - up) : move the detail window, clamped
+	DET_OFF=$((DET_OFF + $1))
+	((DET_OFF > DET_MAX)) && DET_OFF=$DET_MAX
+	((DET_OFF < 0)) && DET_OFF=0
+	return 0
+}
+
+# --- Detail graphs (DESIGN.md §5 "Bar chart", "Proportion bar", "History strip")
+# Items are "name|value|…" strings; values are integers. Like the Meter, the
+# glyphs are single-cell but multi-byte, so they are built cell by cell and
+# never pass through a printf field width; the number always sits beside them.
+code_color() { # code -> CC: g mint, y amber, r coral, c sky, a accent, d dim, else muted
+	case $1 in
+	g) CC=$GR ;;
+	y) CC=$YE ;;
+	r) CC=$RE ;;
+	c) CC=$CY ;;
+	a) CC=$A ;;
+	d) CC=$DI ;;
+	*) CC=$MU ;;
+	esac
+}
+
+det_sub() { # title : a section line "title ─────" that groups the rows below it
+	local _r w=$((DET_W - ${#1} - 1))
+	if ((w < 2)); then
+		DL+=("${DI}$1${R}")
+		return 0
+	fi
+	rule_to _r "$w"
+	DL+=("${DI}$1${R} ${RU}${_r}${R}")
+}
+
+det_bars() { # max "name|value|text[|code]"... : a bar chart, one row per item
+	# All bars share one scale: max, or the largest value when max is 0.
+	# Eighth-cell precision; a value above 0 always shows a sliver. The
+	# default color is sky; a code (code_color) overrides it per bar.
+	local max=$1 mx=0 it nm v t c nw=0 tw=0 bw e f i bar nmv cap
+	local -a gl=("" "▏" "▎" "▍" "▌" "▋" "▊" "▉")
+	shift
+	(($# > 0)) || return 0
+	for it in "$@"; do
+		nm=${it%%|*} it=${it#*|}
+		v=${it%%|*} it=${it#*|}
+		t=${it%%|*}
+		((${#nm} > nw)) && nw=${#nm}
+		((${#t} > tw)) && tw=${#t}
+		[[ $v =~ ^[0-9]+$ ]] && ((10#$v > mx)) && mx=$((10#$v))
+	done
+	((max > 0)) || max=$mx
+	cap=$((DET_W / 3))
+	((cap > 18)) && cap=18
+	((cap < 6)) && cap=6
+	((nw > cap)) && nw=$cap
+	bw=$((DET_W - nw - tw - 2))
+	((bw > 24)) && bw=24
+	for it in "$@"; do
+		nm=${it%%|*} it=${it#*|}
+		v=${it%%|*} it=${it#*|}
+		t=${it%%|*}
+		c=""
+		[[ $it == *"|"* ]] && c=${it#*|}
+		if ((bw < 4)); then
+			det_field "$nm" "$t"
+			continue
+		fi
+		[[ $v =~ ^[0-9]+$ ]] || v=0
+		v=$((10#$v))
+		e=0
+		((max > 0)) && e=$((v * bw * 8 / max))
+		((e > bw * 8)) && e=$((bw * 8))
+		((v > 0 && e == 0)) && e=1
+		bar=""
+		f=$((e / 8))
+		for ((i = 0; i < f; i++)); do bar+="█"; done
+		if ((e % 8)); then
+			bar+=${gl[e % 8]}
+			f=$((f + 1))
+		fi
+		for ((i = f; i < bw; i++)); do bar+=" "; done
+		ctl_clean nmv "$nm"
+		fit_to nmv "$nmv" "$nw"
+		code_color "${c:-c}"
+		DL+=("${MU}${nmv}${R} ${CC}${bar}${R} ${TX}${t}${R}")
+	done
+	return 0
+}
+
+det_stack() { # label "name|value|code[|text]"... : one proportion bar and its legend
+	# The bar is the whole (the sum of the values) split by share, then the
+	# legend names every part with its text (default: its share in %),
+	# wrapped under the bar. Nothing to split: a plain "-" row.
+	local lbl=$1 tot=0 it nm v c t w seg cum=0 end prev=0 i bar="" line="" plain="" piece pp ind
+	local -a leg=()
+	shift
+	for it in "$@"; do
+		v=${it#*|}
+		v=${v%%|*}
+		[[ $v =~ ^[0-9]+$ ]] && tot=$((tot + 10#$v))
+	done
+	if ((tot == 0)); then
+		det_field "$lbl" "-"
+		return 0
+	fi
+	w=$((DET_W - 9))
+	((w > 32)) && w=32
+	printf -v ind '%9s' ""
+	for it in "$@"; do
+		nm=${it%%|*} it=${it#*|}
+		v=${it%%|*} it=${it#*|}
+		c=${it%%|*}
+		t=""
+		[[ $it == *"|"* ]] && t=${it#*|}
+		[[ $v =~ ^[0-9]+$ ]] || v=0
+		v=$((10#$v))
+		if [[ -z $t ]]; then
+			t="$((v * 100 / tot))%"
+			((v > 0 && v * 100 < tot)) && t="<1%"
+		fi
+		code_color "$c"
+		cum=$((cum + v))
+		end=$(((cum * w + tot / 2) / tot))
+		seg=""
+		for ((i = prev; i < end; i++)); do seg+="█"; done
+		[[ -n $seg ]] && bar+="${CC}${seg}${R}"
+		prev=$end
+		((v > 0)) || continue # an empty part has no cell and no legend entry
+		ctl_clean nm "$nm"
+		piece="${CC}●${R} ${MU}${nm}${R} ${DI}${t}${R}"
+		pp="● $nm $t"
+		if [[ -z $plain ]]; then
+			line=$piece plain=$pp
+		elif ((${#plain} + 3 + ${#pp} <= DET_W - 9)); then
+			line+="   $piece"
+			plain+="   $pp"
+		else
+			leg+=("${ind}${line}")
+			line=$piece plain=$pp
+		fi
+	done
+	[[ -n $plain ]] && leg+=("${ind}${line}")
+	if ((w >= 4)); then
+		local lb
+		printf -v lb '%-9s' "$lbl"
+		DL+=("${DI}${lb}${R}${bar}")
+	fi
+	DL+=("${leg[@]}")
+	return 0
+}
+
+det_strip() { # label codes [text] : a history strip, one cell per run, oldest first
+	# codes is a string of state codes (code_color: g ok, y warn, r failed,
+	# d skipped/unknown); the newest that fit are drawn as colored "▌" cells,
+	# missing history on the left as dim "·" (like the Sparkline).
+	local lbl codes=$2 t=${3:-} w n i s="" pad=""
+	printf -v lbl '%-9s' "$1"
+	w=$((DET_W - 10 - ${#t}))
+	((w > 30)) && w=30
+	if ((w < 4)); then
+		det_field "$1" "${t:--}"
+		return 0
+	fi
+	n=${#codes}
+	if ((n > w)); then
+		codes=${codes:n-w}
+		n=$w
+	fi
+	for ((i = n; i < w; i++)); do pad+="·"; done
+	for ((i = 0; i < n; i++)); do
+		code_color "${codes:i:1}"
+		s+="${CC}▌${R}"
+	done
+	DL+=("${DI}${lbl}${R}${DI}${pad}${R}${s} ${MU}${t}${R}")
 }
 
 # --- Frame pieces ---------------------------------------------------------------
@@ -1705,8 +1971,14 @@ sheet_keys_fit() { # width -> KEYS / KEYSP
 	local cols=$1 sep="  " ent="⏎" n i k a
 	((cols >= 108)) && sep="   " ent="Enter"
 	KK=()
-	sheet_keys
-	local -a kk=("↑↓|move" "$ent|$PRIM" ${KK[@]+"${KK[@]}"} "/|find" "?|help" "←→|sheet" "r|refresh")
+	local -a kk
+	if ((DET_FOCUS)); then
+		# The details have the focus: the legend is about scrolling them.
+		kk=("↑↓|scroll details" "PgUp PgDn|page" "g G|top / end" "Esc [|back to the list")
+	else
+		sheet_keys
+		kk=("↑↓|move" "$ent|$PRIM" ${KK[@]+"${KK[@]}"} "/|find" "?|help" "←→|sheet" "r|refresh")
+	fi
 	host_keys
 	n=${#kk[@]}
 	while :; do
@@ -1901,9 +2173,12 @@ sheet_render() {
 	local cols=$COLS rows=$ROWS
 	L=()
 	local compact=0
+	SHEET_TOOL=1
+	DET_X0=0 DET_MAX=0 DET_THUMB_A=-1 DET_THUMB_B=-1 # no pane until step 3 below
 	[[ $DENSITY == compact ]] && compact=1
 	[[ $DENSITY == auto ]] && ((cols < 64 || rows < 16)) && compact=1
 	if ((compact)); then
+		DET_FOCUS=0
 		sheet_render_compact
 		return
 	fi
@@ -1961,8 +2236,17 @@ sheet_render() {
 	L+=("${RU}${_r}${R}")
 
 	# 3 content
+	# A new selection (or sheet) starts its details at the top.
+	local dk="$SHEET:$SEL:${F_NAME[SEL]:-}"
+	if [[ $dk != "$DET_KEY" ]]; then
+		DET_KEY=$dk
+		DET_OFF=0
+	fi
+	DET_X0=$((lw + 2))
+	DET_BODY=0
 	build_details "$vis"
-	local k fi right
+	local k fi right dv thc=$MU
+	((DET_FOCUS)) && thc=$A
 	for ((k = 0; k < vis; k++)); do
 		fi=$((OFF + k))
 		if ((fi < COUNT)); then
@@ -1972,7 +2256,9 @@ sheet_render() {
 		fi
 		right="${DL[$k]:-}"
 		((${#right} > DET_W)) && clip_to right "$right" "$DET_W"
-		L+=("${LR}${RU}│${R}${right}")
+		dv="${RU}│${R}"
+		((k >= DET_THUMB_A && k <= DET_THUMB_B)) && dv="${thc}┃${R}"
+		L+=("${LR}${dv}${right}")
 	done
 
 	# 4 footer
@@ -2001,6 +2287,12 @@ sheet_mouse() { # SGR payload : wheel scrolls, click a tab, click (again) a row
 	[[ $b =~ ^[0-9]+$ ]] || return
 	if ((b >= 64)); then
 		# 64/65 up/down; 66/67 (and Shift + wheel, 68/69) scroll sideways.
+		# The wheel scrolls the pane under the pointer: the details when they
+		# can scroll and the pointer is over them, else the list.
+		if ((DET_X0 > 0 && x >= DET_X0 && DET_MAX > 0 && (b == 64 || b == 65))); then
+			((b == 64)) && det_scroll -3 || det_scroll 3
+			return
+		fi
 		case $b in
 		64) move_sel -3 ;; 65) move_sel 3 ;;
 		66 | 68) hscroll -1 ;; 67 | 69) hscroll 1 ;;
@@ -2019,6 +2311,13 @@ sheet_mouse() { # SGR payload : wheel scrolls, click a tab, click (again) a row
 		fi
 	done
 	if ((y >= LIST_TOP && y <= LIST_BOTTOM)); then
+		# A click on a scrollable detail pane gives it the focus; a click on
+		# the list takes it back (and selects, as always).
+		if ((DET_X0 > 0 && x >= DET_X0 && DET_MAX > 0)); then
+			DET_FOCUS=1
+			return
+		fi
+		DET_FOCUS=0
 		local idx=$((OFF + y - LIST_TOP))
 		if ((idx < COUNT)) && [[ ${F_DC[idx]} != h ]]; then
 			if ((idx == SEL)); then activate; else SEL=$idx; fi
@@ -2076,9 +2375,38 @@ sheet_ev() {
 		return 0
 	fi
 
+	# The detail pane has the focus: the moving keys scroll it. Once it no
+	# longer scrolls (a resize, a rescan) the focus goes back to the list.
+	if ((DET_FOCUS && !HELP)); then
+		if ((DET_MAX == 0)); then
+			DET_FOCUS=0
+		else
+			case "$EV" in
+			UP | KEY:k | SUP) det_scroll -1 ; return 0 ;;
+			DOWN | KEY:j | SDOWN) det_scroll 1 ; return 0 ;;
+			PGUP) det_scroll -"$DET_PAGE" ; return 0 ;;
+			PGDN) det_scroll "$DET_PAGE" ; return 0 ;;
+			HOME | KEY:g) DET_OFF=0 ; return 0 ;;
+			END | KEY:G) DET_OFF=$DET_MAX ; return 0 ;;
+			ESC | "KEY:[" | "KEY:]") DET_FOCUS=0 ; return 0 ;;
+			esac
+		fi
+	fi
+
 	case "$EV" in
 	RESIZE | NONE) return 0 ;;
 	EOF) return 1 ;;
+	SUP) det_scroll -1 ;;
+	SDOWN) det_scroll 1 ;;
+	"KEY:]")
+		if ((DET_MAX > 0)); then
+			DET_FOCUS=1
+			HELP=0
+		elif ((DET_X0 > 0)); then
+			toast "the details fit the pane — nothing to scroll" "$DI"
+		fi
+		;;
+	"KEY:[") ;;
 	KEY:q)
 		host_exit back
 		return 1
@@ -2190,6 +2518,14 @@ sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 }
 
 # --- Quick actions behind the spinner -----------------------------------------
+busy_note() { # text : show it now, before a short foreground step (a fork or two)
+	# For work too short for a job, or that must not stop the running one
+	# (quick/bg_start cancel it): the toast is on screen before the UI waits.
+	toast "${SPIN} $1" "$MU"
+	((UI_ACTIVE)) && render
+	return 0
+}
+
 action_busy() { # 0 (and a toast) while a quick action is still running
 	[[ $JOB == act ]] || return 1
 	toast "wait — ${BUSY_MSG}" "$YE"

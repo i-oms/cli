@@ -7,8 +7,103 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **runners finds service-installed runners anywhere.** Runners installed as
+  systemd services outside `~/actions-runners` (for example
+  `/opt/actions-runners/runner-N` from a provisioning script) were not
+  listed. The tool now also reads `/etc/systemd/system/actions.runner.*.service`
+  and lists each unit's `WorkingDirectory=` folder (`RUNNERS_UNITS` overrides
+  the unit folder, for tests).
+
+### Changed
+
+- **CI finishes in minutes.** `.github/workflows/ci.yml` runs
+  `check.sh --quick` (the slow `disk`, `logs` and `health --list` runs are
+  skipped; `disk --list` alone took over 45 minutes on a Windows host), the
+  frame check on Ubuntu only (`--no-frames` on macOS and Windows, where it
+  took over 10 minutes), and each check job times out after 15 minutes.
+
 ### Added
 
+- **Scrollable detail panes with graphs (every sheet tool).** A detail pane
+  taller than the screen now scrolls instead of dropping fields from the
+  middle: `]` or a click focuses it (`↑`/`↓`, `PgUp`/`PgDn`, `g`/`G`),
+  `Esc` / `[` return to the list, `Shift-↑`/`Shift-↓` and the wheel over
+  the pane scroll it from anywhere. The caption rule shows `▲ 4-12/31 ▼`,
+  the divider a scroll thumb, and lists show up to 40 entries. New detail
+  graphs in `lib/tui.sh`: bar charts (`det_bars`), proportion bars
+  (`det_stack`), history strips (`det_strip`) and section lines
+  (`det_sub`). First tools to use them: `docker` (each image's share and
+  the largest images, compose service states, disk usage and reclaimable
+  space, CPU / memory history per container across refreshes), `disk`
+  (used / free, all volumes, the largest entries in the folder, caches and
+  large files with the selection highlighted, kept vs wasted for
+  duplicates) and `proc` (memory meters, CPU per process of an app, top
+  CPU / memory as bars, process states, the full child list).
+  Then every other sheet tool:
+  - `nginx`: every listen port, root and proxy target of a site, its
+    location count, redirect target and log sizes; which sites write a log
+    and the largest logs; site states and http/https as stacks.
+  - `ssl`: days left as a ruler on the certificate's own lifetime, the full
+    SAN list, issuer, key file and fingerprint, every certificate ranked by
+    expiry; DNS providers list their certificates; engines stack theirs by
+    expiry and renewal mode.
+  - `ssh`: each key a host offers with its type and state, the hosts that
+    jump through it, its forwards and live tunnels, options in full;
+    known_hosts stacked by line state and key type.
+  - `services`: restarts on a looping ruler, memory against the largest
+    services, full journal lines, a host-wide state stack, the service a
+    timer runs, and on BOOT the unit's share, the boot phases and the
+    slowest units.
+  - `ports`: connection states as a stack and the busiest remote addresses
+    as bars per listener and process, and the other ports the owner listens
+    on (a service name no longer shows as a stray remote port).
+  - `hosts`: enabled vs disabled names, a group's entries, groups and
+    profiles compared by size.
+  - `cron`: the next five runs as a timeline (gaps visible) and each sheet's
+    jobs, timers and tasks by state.
+  - `firewall`: rules by action and per chain or zone, the exposure check
+    as a stack, each rule's order and fallback policy, nftables hit
+    counters with the rule highlighted, an applied meter for presets.
+  - `net`: check history as a latency sparkline and a results strip, HTTP
+    timings split into dns / connect / tls / wait / transfer, hop latency
+    and per-interface traffic as bars, DNS answers and resolvers in full.
+  - `env`: every copy and managed version of a runtime, which PATH entries
+    hide or are hidden by the selection (with the hidden names), a PATH
+    health stack and the folders with the most programs.
+  - `git`: ahead / behind bars, a working-tree stack, full branch and stash
+    lists, change kinds and the largest diffs, branch states.
+  - `backup`: a run-history strip, a retention meter, a size sparkline, how
+    many more snapshots fit at the destination, and snapshot sizes as bars.
+  - `db`: the largest databases, schemas, tables and Redis keys as bars,
+    sessions against `max_connections`, a table's data / index split and
+    Postgres dead-tuple ruler, the full session query, sessions by state.
+  - `users`: the user pane grouped into access, password, logins and SSH
+    keys, with a password-age ruler, recent sessions and one row per
+    authorized key; groups stack their accounts by state; failed logins
+    compare the worst sources.
+  - `logs`: errors and warnings per hour over the last day as sparklines
+    (counted in the existing scan pass), the day's lines by level, live and
+    rotated copies as size bars, the largest sources, a top message's
+    share, a saved search's last count against its threshold.
+  - `health`: a per-run state strip on findings, custom checks and history
+    events, each run's worst state and the last run's checks by state, and
+    multi-instance checks charted on one scale.
+  - `runners`: a job result strip and duration sparkline, the runner folder
+    as program vs work with every runner's size, labels in full, the
+    scope's runners by state.
+  - `wsl`: the host drive split into this `.vhdx`, other and free, every
+    `.vhdx` on one scale, a drive meter per distro, and config panes
+    grouped by section (their text now cleaned of control characters).
+- **New tool `wsl`: WSL Manager (Windows).** Distros (state, version,
+  default, the app that manages them), their `.vhdx` disks (size, free
+  space on the drive) and `.wslconfig` / `wsl.conf`. Open a shell, start
+  or terminate, set the default, `wsl --shutdown`, export to `.tar`
+  (written as `.part`, never over a file), import a `.tar`, compact a disk
+  (elevated shell; `diskpart`), unregister behind a typed name, edit the
+  config. `./cli.sh wsl --list` prints the tables; off Windows it says
+  "Windows only" and exits 0.
 - **`docker`: graphical container details and a structured inspect screen.**
   The container detail pane now draws CPU and memory as Disk-style meter
   bars (the System sheet's reclaimable space likewise) and, from a
@@ -27,7 +122,7 @@ Notable user-facing changes. Format follows
   any frame draws outside its viewport or emits an unknown escape;
   `--full` adds the 40–200 × 8–50 geometry sweep. `check.sh` runs
   `--quick all` (skip with `--no-frames`), so CI checks the layout of
-  every screen on all three hosts, including stock macOS bash 3.2.
+  every screen (on Ubuntu; see "CI finishes in minutes").
 - **`check.sh`: every fast check in one command, and CI on Linux, macOS and
   Windows.** `./check.sh` runs `bash -n` over every script, the two
   portability greps (bash 4+ syntax and CRLF), `check-theme.sh`, the
@@ -89,6 +184,23 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **No more silent freezes: slow steps show a busy state first.** Every
+  background job now draws its spinner line *before* it forks (`bg_start`
+  marks itself busy while starting and calls `SPIN_DRAW`), so a key press
+  answers at once instead of after 0.25–1.2 s on Windows — this covers
+  every `quick` action and job starter in all tools. Short foreground
+  steps that must not cancel a running job show a `busy_note` toast first
+  (clipboard copies, starting ssh-agent, saving health's custom.conf, the
+  runners admin check, now asked once per run). `prog_end` no longer forks
+  `rm` after every scan (progress files live in the job's temp folder),
+  which removes a hitch on each proc/ports auto-refresh. git, runners and
+  net now show their step progress bars (the count was started inside the
+  job, where the screen never saw it). disk resolves paths without a
+  subshell, so moving, cleaning, renaming or deleting marked items no
+  longer freezes for seconds; hosts writes a toggle behind the spinner;
+  hosts `E`, firewall `B`, db rows and git trust open their screen before
+  any fork; the toolbox paints "opening <tool>…" before leaving raw mode
+  and keeps the tool's last screen until its own frame is ready.
 - **`db`: every Postgres database lists its own schemas.** DATABASES showed
   only the current database's schemas, so a server with several databases
   never showed the others' schemas without entering each one first. The

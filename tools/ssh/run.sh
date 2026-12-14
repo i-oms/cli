@@ -127,6 +127,10 @@ A_BITS=() A_FP=() A_CMT=() A_TYPE=()
 G_NAME=() G_KEY=() G_FP=() G_TYPE=() G_ON=() # agent sheet rows
 N_LINE=() N_MARK=() N_HOSTS=() N_TYPE=() N_FLAG=() N_TAIL=()
 T_NAME=() T_KIND=() T_SPEC=() T_HOST=() T_ALIVE=() T_PID=() T_SRC=() T_SINCE=()
+# derive's cross references for the detail pane: key indexes per host, hosts
+# that jump through a host, and known_hosts line counts by state and key type.
+H_KEYS=() H_VIA=()
+NK_OK=0 NK_HASH=0 NK_DUP=0 NK_BAD=0 NK_CA=0 NK_ED=0 NK_RSA=0 NK_EC=0 NK_OTHER=0
 # Reachability results survive rescans (keyed by alias).
 RC_A=() RC_S=() RC_M=()
 
@@ -514,14 +518,18 @@ scan_apply() { # stdin: scan_job output
 }
 
 derive() { # cross references: key ↔ hosts, key ↔ agent, config forwards → tunnels
-	local i j id used ok any
+	local i j id used ok any hop k
+	H_KEYS=() H_VIA=()
+	for ((j = 0; j < ${#H_ALIAS[@]}; j++)); do H_KEYS[j]="" H_VIA[j]=""; done
 	for ((i = 0; i < ${#K_NAME[@]}; i++)); do
 		used="" any=0
 		for ((j = 0; j < ${#H_ALIAS[@]}; j++)); do
 			for id in ${H_ID[$j]}; do
 				exp_home "$id"
-				[[ $EP == "${K_PRIV[$i]}" || $EP == "${K_PUB[$i]}" || $EP == "$SSH_DIR/${K_NAME[$i]}" ]] &&
+				if [[ $EP == "${K_PRIV[$i]}" || $EP == "${K_PUB[$i]}" || $EP == "$SSH_DIR/${K_NAME[$i]}" ]]; then
 					used+="${used:+ }${H_ALIAS[$j]%% *}"
+					H_KEYS[j]+="${H_KEYS[j]:+ }$i"
+				fi
 			done
 		done
 		K_USED[i]=$used
@@ -541,6 +549,36 @@ derive() { # cross references: key ↔ hosts, key ↔ agent, config forwards →
 			done
 		fi
 		H_IDOK[j]=$ok
+		# ProxyJump hops: each named host learns who jumps through it.
+		for hop in ${H_JUMP[$j]//,/ }; do
+			hop=${hop#*@}
+			hop=${hop%%:*}
+			for ((k = 0; k < ${#H_ALIAS[@]}; k++)); do
+				((k != j)) && [[ " ${H_ALIAS[$k]} " == *" $hop "* ]] || continue
+				H_VIA[k]+="${H_VIA[k]:+ }${H_ALIAS[$j]%% *}"
+				break
+			done
+		done
+	done
+	NK_OK=0 NK_HASH=0 NK_DUP=0 NK_BAD=0 NK_CA=0 NK_ED=0 NK_RSA=0 NK_EC=0 NK_OTHER=0
+	for ((i = 0; i < ${#N_LINE[@]}; i++)); do
+		case ${N_FLAG[$i]} in
+		changed | revoked) NK_BAD=$((NK_BAD + 1)) ;;
+		dup) NK_DUP=$((NK_DUP + 1)) ;;
+		ca) NK_CA=$((NK_CA + 1)) ;;
+		*)
+			case ${N_HOSTS[$i]} in
+			"|1|"* | "¦1¦"*) NK_HASH=$((NK_HASH + 1)) ;;
+			*) NK_OK=$((NK_OK + 1)) ;;
+			esac
+			;;
+		esac
+		case ${N_TYPE[$i]} in
+		*ed25519*) NK_ED=$((NK_ED + 1)) ;;
+		*rsa*) NK_RSA=$((NK_RSA + 1)) ;;
+		*ecdsa*) NK_EC=$((NK_EC + 1)) ;;
+		*) NK_OTHER=$((NK_OTHER + 1)) ;;
+		esac
 	done
 	# Agent sheet: every key file, then identities the agent holds from elsewhere.
 	G_NAME=() G_KEY=() G_FP=() G_TYPE=() G_ON=()
@@ -965,6 +1003,49 @@ jump_chain() { # host index -> JC, "a → b → target"
 	done
 }
 
+dot_line() { # label code text : "label    ● text", the dot in the state color (text fitted)
+	local lbl v dlv
+	printf -v lbl '%-9s' "$1"
+	dot_of "$2"
+	ctl_clean dlv "$3"
+	fit_to v "$dlv" $((DET_W - 11))
+	DL+=("${DI}${lbl}${R}${DC}${DG}${R} ${MU}${v}${R}")
+}
+
+det_host_keys() { # host index : each key file it offers, with its type and state
+	# Keys found in ~/.ssh get a state dot; when an IdentityFile matched
+	# none (or not all) of them, the raw paths are listed as well.
+	local k lbl=key nid=0 nk=0 id
+	for id in ${H_ID[$1]}; do nid=$((nid + 1)); done
+	for k in ${H_KEYS[$1]:-}; do
+		key_state "$k"
+		sk_short "${K_TYPE[$k]}"
+		dot_line "$lbl" "$KC" "${K_NAME[$k]} · $ST${K_BITS[$k]:+ ${K_BITS[$k]}} · $KS"
+		lbl=""
+		nk=$((nk + 1))
+	done
+	((nk < nid)) && det_list "${lbl:-file}" "${H_ID[$1]}" " "
+	return 0
+}
+
+det_host_tunnels() { # host index : its config forwards and the saved tunnels through it
+	local i=$1 k a=${H_ALIAS[$1]%% *} c lbl=tunnel
+	[[ -n ${H_FWD[$i]} ]] || {
+		for ((k = 0; k < ${#T_NAME[@]}; k++)); do [[ ${T_HOST[$k]} == "$a" && ${T_KIND[$k]} != cfg ]] && break; done
+		((k < ${#T_NAME[@]})) || return 0
+	}
+	det_sub "forwards"
+	[[ -n ${H_FWD[$i]} ]] && det_list config "${H_FWD[$i]%"$SEP"}" "$SEP"
+	for ((k = 0; k < ${#T_NAME[@]}; k++)); do
+		[[ ${T_HOST[$k]} == "$a" && ${T_KIND[$k]} != cfg ]] || continue
+		c=d
+		[[ ${T_ALIVE[$k]} == alive ]] && c=g
+		dot_line "$lbl" "$c" "${T_NAME[$k]} · -${T_KIND[$k]} ${T_SPEC[$k]}"
+		lbl=""
+	done
+	return 0
+}
+
 det_host() {
 	local i=$1 v
 	host_state "$i"
@@ -979,15 +1060,23 @@ det_host() {
 	else
 		dl_wrap "$DI" "Applies to every host it matches. The first value wins, so keep it below specific hosts."
 	fi
-	[[ -n ${H_ID[$i]} ]] && det_list key "${H_ID[$i]}" " "
-	((H_IDOK[i])) || DL+=("${RE}key file missing${R}")
 	if [[ -n ${H_JUMP[$i]} ]]; then
 		jump_chain "$i"
 		det_field via "$JC"
 	fi
-	[[ -n ${H_FA[$i]} ]] && det_field agent "forward ${H_FA[$i]}"
-	[[ -n ${H_FWD[$i]} ]] && det_list forward "${H_FWD[$i]%"$SEP"}" "$SEP"
-	[[ -n ${H_OPTS[$i]} ]] && det_list options "${H_OPTS[$i]%"$SEP"}" "$SEP"
+	[[ -n ${H_VIA[i]:-} ]] && det_list "hop for" "${H_VIA[$i]}" " "
+	if [[ -n ${H_ID[$i]}${H_FA[$i]} ]]; then
+		det_sub "auth"
+		det_host_keys "$i"
+		((H_IDOK[i])) || DL+=("${RE}key file missing${R}")
+		[[ -n ${H_FA[$i]} ]] && det_field agent "forward ${H_FA[$i]}"
+	fi
+	det_host_tunnels "$i"
+	if [[ -n ${H_OPTS[$i]} ]]; then
+		det_sub "options"
+		det_list "" "${H_OPTS[$i]%"$SEP"}" "$SEP"
+	fi
+	det_sub "source"
 	v=${H_FILE[$i]}
 	[[ $v == "$SSH_DIR/"* ]] && v="~/.ssh/${v#"$SSH_DIR"/}"
 	det_field file "$v:${H_LINE[$i]}"
@@ -1002,11 +1091,24 @@ det_host() {
 	fi
 }
 
+det_key_tunnels() { # key index : saved tunnels that run through a host using this key
+	local k h list=""
+	[[ -n ${K_USED[$1]} ]] || return 0
+	for ((k = 0; k < ${#T_NAME[@]}; k++)); do
+		for h in ${K_USED[$1]}; do
+			[[ ${T_HOST[$k]} == "$h" ]] && list+="${list:+ }${T_NAME[$k]}" && break
+		done
+	done
+	[[ -n $list ]] && det_list tunnels "$list" " "
+	return 0
+}
+
 det_key() {
 	local i=$1
 	key_state "$i"
 	det_head "${K_NAME[$i]}"
 	det_state "$KC" "$KS"
+	det_sub "key"
 	det_field type "${K_TYPE[$i]:-?}${K_BITS[$i]:+ ${K_BITS[$i]} bits}"
 	[[ -n ${K_FP[$i]} ]] && det_field sha256 "${K_FP[$i]#SHA256:}"
 	[[ -n ${K_CMT[$i]} ]] && det_field comment "${K_CMT[$i]}"
@@ -1019,9 +1121,13 @@ det_key() {
 	elif [[ -n ${K_PERM[$i]} ]]; then
 		det_field perms "${K_PERM[$i]}"
 	fi
+	[[ -n ${K_DATE[$i]} ]] && det_field changed "${K_DATE[$i]}"
+	[[ -n ${K_PRIV[$i]} ]] && det_field file "${K_PRIV[$i]}"
+	[[ -n ${K_PUB[$i]} ]] && det_field public "${K_PUB[$i]}"
+	det_sub "used by"
 	if ((K_LOADED[i])); then det_field agent "loaded"; else det_field agent "not loaded"; fi
 	det_list hosts "${K_USED[$i]}" " "
-	[[ -n ${K_DATE[$i]} ]] && det_field changed "${K_DATE[$i]}"
+	det_key_tunnels "$i"
 	case $KS in
 	weak) DL+=("${YE}RSA under 3072 bits: make a new ed25519 key${R}") ;;
 	dsa) DL+=("${RE}DSA keys are no longer accepted by OpenSSH${R}") ;;
@@ -1072,6 +1178,8 @@ det_agentrow() {
 	if ((k >= 0)); then
 		det_field file "${K_PRIV[$k]}"
 		[[ ${K_PASS[$k]} == yes ]] && det_field secret "passphrase (asked once)"
+		[[ -n ${K_CMT[$k]} ]] && det_field comment "${K_CMT[$k]}"
+		det_list hosts "${K_USED[$k]}" " "
 	else
 		det_field file "not in ~/.ssh (added from elsewhere)"
 	fi
@@ -1107,6 +1215,14 @@ det_known() {
 	changed) DL+=("${RE}same host, another key: the host changed or a line is stale${R}") ;;
 	dup) DL+=("${YE}duplicate line: safe to remove${R}") ;;
 	esac
+	# The whole file at a glance (counted once per scan in derive).
+	if ((${#N_LINE[@]} > 1)); then
+		det_sub "${KNOWN_FILE##*/} · ${#N_LINE[@]} lines"
+		det_stack lines "ok|$NK_OK|g|$NK_OK" "hashed|$NK_HASH|c|$NK_HASH" "dup|$NK_DUP|y|$NK_DUP" \
+			"bad|$NK_BAD|r|$NK_BAD" "CA|$NK_CA|d|$NK_CA"
+		det_stack types "ed25519|$NK_ED|g|$NK_ED" "ecdsa|$NK_EC|c|$NK_EC" "rsa|$NK_RSA|y|$NK_RSA" \
+			"other|$NK_OTHER|d|$NK_OTHER"
+	fi
 	cta_mark
 	dl_cta "$NC" "$NS" "view"
 	dl_keys "d|remove" "i|add" "H|hash all" "v|view"
@@ -1124,6 +1240,14 @@ det_tunnel() {
 	esac
 	det_field spec "${T_SPEC[$i]}"
 	det_field via "${T_HOST[$i]}"
+	local k
+	for ((k = 0; k < ${#H_ALIAS[@]}; k++)); do
+		[[ " ${H_ALIAS[$k]} " == *" ${T_HOST[$i]} "* && ${H_WILD[$k]} == 0 ]] || continue
+		det_field address "${H_USER[$k]:+${H_USER[$k]}@}${H_HN[$k]:-${T_HOST[$i]}}:${H_PORT[$k]:-22}"
+		host_state "$k"
+		dot_line host "$HC" "$HS"
+		break
+	done
 	[[ -n ${T_PID[$i]} && ${T_ALIVE[$i]} == alive ]] && det_field pid "${T_PID[$i]}"
 	[[ -n ${T_SINCE[$i]} && ${T_ALIVE[$i]} == alive ]] && det_field since "${T_SINCE[$i]}"
 	det_field saved "${T_SRC[$i]}"
@@ -2148,6 +2272,7 @@ win_lock() { # file : only the current Windows user keeps access
 # --- Agent -----------------------------------------------------------------------
 agent_start() { # this session's agent; also written to ~/.ssh/agent.env
 	local out line sock="" pid=""
+	busy_note "starting ssh-agent…" # ssh-agent, mkdir, chmod, umask: ~4 forks
 	out=$(ssh-agent -s 2>&1) || {
 		toast "ssh-agent failed: ${out%%$'\n'*}" "$RE"
 		return 1
@@ -2724,6 +2849,7 @@ do_yank() {
 		return
 		;;
 	esac
+	busy_note "copying $what…"
 	if ut_clip "$text"; then toast "✔ $what copied to the $UT_CLIPW" "$GR"; else toast "no clipboard tool found" "$YE"; fi
 }
 

@@ -243,7 +243,7 @@ for d in tools/*/; do
 	# §5 documents these codes: 0 or 1 where the engine/manager may be absent,
 	# 0 elsewhere.
 	case $name in
-	docker | nginx | services | ports | hosts | logs) allowed="0 1" ;;
+	docker | nginx | services | ports | hosts | logs | wsl) allowed="0 1" ;;
 	*) allowed="0" ;;
 	esac
 	"$BASH_BIN" ./cli.sh "$name" --list >"$SCRATCH/out" 2>&1 </dev/null

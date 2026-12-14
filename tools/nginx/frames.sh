@@ -41,22 +41,24 @@ fr_nginx_fixture() {
 	S_NAMES=("example.com www.example.com" "api.example.com" "old.example.com" "legacy.example.com" "nginx.conf" "static.example.com static2.example.com" "frame-fixture-a-very-long-domain-name-that-must-clip.example.com www.frame-fixture-a-very-long-domain-name-that-must-clip.example.com" "日本語.example www.日本語.example")
 	S_LISTEN=("80 443" "80" "80" "80" "-" "443 ssl" "80 443" "80")
 	S_SSL=(1 0 0 0 0 1 1 0)
-	S_ROOT=(/var/www/example /var/www/api /var/www/old "" "" /var/www/static /var/www/frame /var/www/cjk)
-	S_PROXY=("" "http://127.0.0.1:3000" "" "" "" "" "" "")
+	S_ROOT=("/var/www/example /var/www/example/static" /var/www/api /var/www/old "" "" /var/www/static /var/www/frame /var/www/cjk)
+	S_PROXY=("http://127.0.0.1:8080 http://127.0.0.1:8081" "http://127.0.0.1:3000" "" "" "" "" "" "")
 	S_CERT=(/etc/letsencrypt/live/example.com/fullchain.pem "" "" "" "" /etc/letsencrypt/live/static.example.com/fullchain.pem /etc/letsencrypt/live/frame.example.com/fullchain.pem "")
 	S_ALOG=(/var/log/nginx/example.access.log /var/log/nginx/api.access.log "" "" "" /var/log/nginx/static.access.log /var/log/nginx/example.access.log "")
 	S_ELOG=(/var/log/nginx/example.error.log "" "" "" "" "/var/log/nginx/static.error.log" "" "")
 	S_BLOCKS=(2 1 1 1 1 1 2 1)
 	S_LINK=("" "" "/etc/nginx/sites-available/gone.conf" "" "" "" "" "")
+	S_LOCS=(4 2 0 1 0 1 3 1)
+	S_RET=("" "" "" "https://legacy.example.com\$request_uri" "" "" "" "")
 
 	C_KIND=(main included included)
 	C_PATH=(/etc/nginx/nginx.conf /etc/nginx/conf.d/upstream.conf /etc/nginx/snippets/ssl.conf)
 	C_NAME=(nginx.conf upstream.conf ssl.conf)
 	C_KB=(4096 512 128)
 
-	G_KIND=(access error access)
-	G_PATH=(/var/log/nginx/access.log /var/log/nginx/error.log /var/log/nginx/old.access.log)
-	G_KB=(204800 -1 "")
+	G_KIND=(access error access access error)
+	G_PATH=(/var/log/nginx/access.log /var/log/nginx/error.log /var/log/nginx/old.access.log /var/log/nginx/example.access.log /var/log/nginx/example.error.log)
+	G_KB=(204800 -1 "" 51200 900)
 
 	return 0
 }
@@ -121,7 +123,7 @@ frames_apply() { # STATE
 		NGX=pending
 		LOADED=0
 		S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
-		S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=()
+		S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
 		C_KIND=() C_PATH=() C_NAME=() C_KB=()
 		G_KIND=() G_PATH=() G_KB=()
 		;;
@@ -130,13 +132,13 @@ frames_apply() { # STATE
 		NGX_ERR="nginx is not installed"
 		LOADED=1
 		S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
-		S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=()
+		S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
 		C_KIND=() C_PATH=() C_NAME=() C_KB=()
 		G_KIND=() G_PATH=() G_KB=()
 		;;
 	empty)
 		S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
-		S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=()
+		S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
 		C_KIND=() C_PATH=() C_NAME=() C_KB=()
 		G_KIND=() G_PATH=() G_KB=()
 		;;

@@ -13,7 +13,7 @@
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list   plain tables, local only (also used without a TTY)
 #         -h / --help   this text
-#  Env    RUNNERS_HOME (default ~/actions-runners), RUNNERS_CONF,
+#  Env    RUNNERS_HOME (~/actions-runners), RUNNERS_CONF, RUNNERS_UNITS,
 #         RUNNERS_TARGETS, RUNNERS_CACHE, GH_TOKEN / GITHUB_TOKEN, GH_HOST
 #  Needs  curl + tar (unzip on Windows); gh or a token for the GitHub API.
 #         Nothing contacts GitHub until you open sheet 02 or run an action.
@@ -44,6 +44,9 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+# prog_step/prog_total count the scan jobs for the busy bar; no-ops without lib/.
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 # shellcheck source=../../lib/net.sh
 [[ -r ${SCRIPT_DIR}/../../lib/net.sh ]] && . "${SCRIPT_DIR}/../../lib/net.sh"
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
@@ -59,6 +62,7 @@ RUNNERS_HOME=${RUNNERS_HOME:-${HOME:-/}/actions-runners}
 CONF_FILE=${RUNNERS_CONF:-${SCRIPT_DIR}/runners.conf}
 TARGETS_FILE=${RUNNERS_TARGETS:-${SCRIPT_DIR}/targets.conf}
 CACHE_DIR=${RUNNERS_CACHE:-${SCRIPT_DIR}/cache}
+UNIT_DIR=${RUNNERS_UNITS:-/etc/systemd/system} # svc.sh writes actions.runner.*.service here
 GH_DEFAULT_HOST=${GH_HOST:-github.com}
 
 RN_OS=linux # linux | macos | windows (RUNNERS_OS overrides it, for tests)
@@ -84,8 +88,10 @@ rn_expand() { # path -> RP: ~ expanded, CR and a trailing slash dropped
 }
 
 # Runner folders: the adopted ones (runners.conf, one path per line), every
-# folder in RUNNERS_HOME that holds the runner's config script, and the
-# folder GitHub's own instructions use (~/actions-runner).
+# folder in RUNNERS_HOME that holds the runner's config script, the folder of
+# every systemd unit svc.sh installed (WorkingDirectory=, wherever it lives,
+# e.g. /opt/actions-runners/runner-1) and the folder GitHub's own
+# instructions use (~/actions-runner).
 RN_DIRS=() RN_SRC=()
 rn_add_dir() { # dir source
 	local d
@@ -97,7 +103,7 @@ rn_add_dir() { # dir source
 }
 
 rn_dirs() {
-	local line d
+	local line d f
 	RN_DIRS=() RN_SRC=()
 	if [[ -r $CONF_FILE ]]; then
 		while IFS= read -r line || [[ -n $line ]]; do
@@ -110,6 +116,17 @@ rn_dirs() {
 		for d in "$RUNNERS_HOME"/*/; do
 			d=${d%/}
 			[[ -e $d/config.sh || -e $d/config.cmd ]] && rn_add_dir "$d" home
+		done
+	fi
+	if [[ $RN_OS == linux ]]; then
+		for f in "$UNIT_DIR"/actions.runner.*.service; do
+			[[ -r $f ]] || continue
+			d=""
+			while IFS= read -r line || [[ -n $line ]]; do
+				line=${line%$'\r'}
+				[[ $line == WorkingDirectory=* ]] && d=${line#WorkingDirectory=}
+			done <"$f"
+			[[ -n $d && -e $d/config.sh ]] && rn_add_dir "$d" unit
 		done
 	fi
 	d=${HOME:-/}/actions-runner
@@ -247,7 +264,7 @@ rn_scan() {
 	rn_dirs
 	rn_tmp
 	n=${#RN_DIRS[@]}
-	prog_begin "$n"
+	prog_total "$n"
 	# Everything that starts a program runs side by side and is read after one
 	# wait: a process start is the slow part, most of all on Windows.
 	if rn_win; then
@@ -399,7 +416,7 @@ rn_sizes() { # "idx|dir|workdir"...
 	local e i d w kb p
 	local -a all=() works=()
 	rn_tmp
-	prog_begin "$#"
+	prog_total "$#"
 	for e in "$@"; do
 		IFS='|' read -r i d w <<<"$e"
 		all+=("$d")
@@ -516,7 +533,7 @@ END {
 rn_remote() { # scope-url...
 	local u i=0
 	rn_tmp
-	prog_begin "$#"
+	prog_total "$#"
 	for u in "$@"; do
 		rn_scope "$u" || {
 			i=$((i + 1))
@@ -879,6 +896,7 @@ start_scan() { # [toast when finished]
 	BUSY_MSG="looking for runners…"
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	prog_begin
 	bg_start rn_scan && return 0
 	JOB=""
 	scan_apply <<EOF
@@ -903,6 +921,7 @@ next_job() { # the follow-up jobs, one at a time: GitHub first, then sizes
 			REMOTE=pending
 			JOB=remote
 			BUSY_MSG="asking GitHub…"
+			prog_begin
 			bg_start rn_remote "${SCOPES[@]}" || JOB=""
 			return 0
 		fi
@@ -917,6 +936,7 @@ next_job() { # the follow-up jobs, one at a time: GitHub first, then sizes
 		done
 		JOB=sizes
 		BUSY_MSG="measuring folders…"
+		prog_begin
 		bg_start rn_sizes "${a[@]}" || JOB=""
 	fi
 	return 0
@@ -1208,6 +1228,88 @@ last_job() { # runner index -> LJ (index into J_*) ; 1 when none
 	return 1
 }
 
+job_dur() { # job index -> JD (seconds from start to end; "" while open or unreadable)
+	# The log's "YYYY-MM-DD HH:MM:SS" stamps; a job past midnight adds a day
+	# (a job longer than a day is not told apart, the runner's limit is 6 h).
+	local a=${J_START[$1]} b=${J_END[$1]} x y
+	JD=""
+	[[ ${#a} -ge 19 && ${#b} -ge 19 ]] || return 1
+	[[ ${a:11:8} =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}$ && ${b:11:8} =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] || return 1
+	x=$((10#${a:11:2} * 3600 + 10#${a:14:2} * 60 + 10#${a:17:2}))
+	y=$((10#${b:11:2} * 3600 + 10#${b:14:2} * 60 + 10#${b:17:2}))
+	[[ ${a:0:10} != "${b:0:10}" ]] && y=$((y + 86400))
+	((y >= x)) || return 1
+	JD=$((y - x))
+}
+
+dur_txt() { # seconds -> DUR ("42s", "3m 48s", "1h 05m")
+	local t=$1
+	if ((t < 60)); then
+		DUR="${t}s"
+	elif ((t < 3600)); then
+		DUR="$((t / 60))m $((t % 60))s"
+	else
+		printf -v DUR '%dh %02dm' $((t / 3600)) $((t % 3600 / 60))
+	fi
+}
+
+rn_hist() { # runner index, job name ("" = every job) -> RH_CODES, RH_DUR, RH_N, RH_BAD, RH_ND
+	# The runner's jobs oldest first (J_* is newest first): one strip code per
+	# job (job_code) and the finished ones' durations for a sparkline.
+	local k
+	RH_CODES="" RH_DUR="" RH_N=0 RH_BAD=0 RH_ND=0
+	for ((k = ${#J_U[@]} - 1; k >= 0; k--)); do
+		[[ ${J_U[$k]} == "$1" ]] || continue
+		[[ -z $2 || ${J_NAME[$k]} == "$2" ]] || continue
+		job_code "${J_RES[$k]}"
+		RH_CODES+=$JC
+		RH_N=$((RH_N + 1))
+		[[ ${J_RES[$k]} == Failed ]] && RH_BAD=$((RH_BAD + 1))
+		if job_dur "$k"; then
+			RH_DUR+="${RH_DUR:+ }$JD"
+			RH_ND=$((RH_ND + 1))
+		fi
+	done
+}
+
+det_rn_jobs() { # runner index, job name ("" = every job) : the result strip and the durations
+	local lbl=results dl=duration
+	rn_hist "$1" "$2"
+	((RH_N)) || return 0
+	[[ -n $2 ]] && lbl=runs
+	det_strip "$lbl" "$RH_CODES" "$RH_N, $RH_BAD failed"
+	if ((RH_ND > 1)); then
+		dur_txt "${RH_DUR##* }"
+		det_spark_row "$dl" RH_DUR "$DUR" 0
+	fi
+}
+
+det_rn_disk() { # runner index : program vs work folder, and every runner's size (this one in the accent)
+	local i=$1 k n=0 c t w
+	local -a it=()
+	[[ ${U_KB[$i]} =~ ^[0-9]+$ ]] || return 0
+	for ((k = 0; k < ${#U_DIR[@]}; k++)); do
+		[[ ${U_KB[$k]:-} =~ ^[0-9]+$ ]] || continue
+		c=c
+		((k == i)) && c=a
+		kb_human "${U_KB[$k]}"
+		it+=("${U_NAME[$k]:-${U_DIR[$k]##*/}}|${U_KB[$k]}|$KBH|$c")
+		n=$((n + 1))
+	done
+	w=${U_WKB[$i]:-}
+	[[ $w =~ ^[0-9]+$ ]] && ((w <= U_KB[i] && U_KB[i] > 0)) || w=""
+	[[ -n $w ]] || ((n > 1)) || return 1 # nothing to draw: the caller keeps its size row
+	det_sub "disk"
+	if [[ -n $w ]]; then
+		kb_human $((U_KB[i] - w))
+		t=$KBH
+		kb_human "$w"
+		det_stack space "runner|$((U_KB[i] - w))|c|$t" "work|$w|y|$KBH"
+	fi
+	((n > 1)) && det_bars 0 "${it[@]}"
+	return 0
+}
+
 det_runner() {
 	local i=$1 st=${U_STATE[$1]} extra=""
 	det_head "${U_NAME[$i]}"
@@ -1238,7 +1340,7 @@ det_runner() {
 		extra=${G_ST[$RG]}
 		[[ ${G_BUSY[$RG]} == true ]] && extra="busy"
 		det_field github "$extra"
-		det_long labels "${G_LABELS[$RG]//,/, }" 2
+		det_long labels "${G_LABELS[$RG]//,/, }" 6
 	elif [[ $REMOTE == loaded ]]; then
 		det_field github "not registered there"
 	fi
@@ -1253,7 +1355,12 @@ det_runner() {
 	det_field version "$extra"
 	((${U_EPH[$i]:-0})) && det_field kind "ephemeral · one job, then gone"
 	det_field folder "${U_DIR[$i]}"
-	if [[ -n ${U_KB[$i]} ]]; then
+	if last_job "$i"; then
+		det_sub "jobs"
+		det_field "last job" "${J_RES[$LJ]} · ${J_NAME[$LJ]}"
+		det_rn_jobs "$i" ""
+	fi
+	if ! det_rn_disk "$i" && [[ -n ${U_KB[$i]} ]]; then
 		kb_human "${U_KB[$i]}"
 		extra=$KBH
 		if [[ -n ${U_WKB[$i]} ]]; then
@@ -1261,9 +1368,6 @@ det_runner() {
 			extra+=" · work $KBH"
 		fi
 		det_field size "$extra"
-	fi
-	if last_job "$i"; then
-		det_field "last job" "${J_RES[$LJ]} · ${J_NAME[$LJ]}"
 	fi
 	[[ ${U_SVST[$i]} == missing ]] && dl_wrap "$YE" "The service file names a service the system does not know. S installs it again."
 	cta_mark
@@ -1307,15 +1411,34 @@ det_github() {
 	det_field scope "$SC_SHORT"
 	det_field id "${G_ID[$i]}"
 	det_field os "${G_OS[$i]:--}"
-	det_long labels "${G_LABELS[$i]//,/, }" 3
+	det_long labels "${G_LABELS[$i]//,/, }" 6
 	if local_of "$i"; then
 		det_field here "${U_DIR[$LG]}"
 	else
 		det_field here "no · another machine (or removed)"
 	fi
+	det_gh_scope "$i"
+
 	cta_mark
 	dl_cta "$code" "${G_ST[$i]}" "view"
 	dl_keys "E|labels" "d|delete the registration"
+}
+
+det_gh_scope() { # registration index : the scope's runners by state (online, busy, offline)
+	local k on=0 busy=0 off=0
+	for ((k = 0; k < ${#G_KIND[@]}; k++)); do
+		[[ ${G_KIND[$k]} == runner && ${G_SCOPE[$k]} == "${G_SCOPE[$1]}" ]] || continue
+		if [[ ${G_BUSY[$k]} == true ]]; then
+			busy=$((busy + 1))
+		elif [[ ${G_ST[$k]} == online ]]; then
+			on=$((on + 1))
+		else
+			off=$((off + 1))
+		fi
+	done
+	((on + busy + off > 1)) || return 0
+	det_sub "this scope"
+	det_stack runners "idle|$on|g|$on" "busy|$busy|y|$busy" "offline|$off|d|$off"
 }
 
 det_job() {
@@ -1326,6 +1449,15 @@ det_job() {
 	det_field runner "${U_NAME[${J_U[$i]}]:-?}"
 	det_field started "${J_START[$i]:--}${J_START[$i]:+ UTC}"
 	det_field ended "${J_END[$i]:--}${J_END[$i]:+ UTC}"
+	if job_dur "$i"; then
+		dur_txt "$JD"
+		det_field took "$DUR"
+	fi
+	rn_hist "${J_U[$i]}" "${J_NAME[$i]}"
+	if ((RH_N > 1)); then
+		det_sub "this job on the runner"
+		det_rn_jobs "${J_U[$i]}" "${J_NAME[$i]}"
+	fi
 	[[ ${J_RES[$i]} == unknown ]] && dl_wrap "$DI" "The log has no result for it: the runner stopped while the job ran."
 	cta_mark
 	dl_cta "$JC" "${J_RES[$i]}" "open the job's log"
@@ -1771,9 +1903,16 @@ configured() { # runner index : 0 when registered, else a toast
 	return 1
 }
 
+RN_ADMIN="" # elevation never changes within a process: `net session` asked once
 win_admin() { # Windows services need an elevated shell; 0 when fine
 	rn_win || return 0
-	nt_is_admin && return 0
+	if [[ -z $RN_ADMIN ]]; then
+		busy_note "checking for an elevated shell…"
+		RN_ADMIN=0
+		nt_is_admin && RN_ADMIN=1
+		toast "" ""
+	fi
+	((RN_ADMIN)) && return 0
 	toast "a Windows service needs an elevated shell — run Git Bash as administrator" "$RE"
 	return 1
 }

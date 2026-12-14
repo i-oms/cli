@@ -1470,7 +1470,7 @@ dns_job() { # name type server [compare] -> Q| line (with the resolver compariso
 	if [[ ${4:-} == compare ]]; then
 		set -- $RESOLVERS
 		nres=$(( $# + 1 ))
-		prog_begin "$nres"
+		prog_total "$nres"
 		# Every resolver at once, plus the system one; then the query itself.
 		for r in "" $RESOLVERS; do
 			(
@@ -1487,7 +1487,7 @@ dns_job() { # name type server [compare] -> Q| line (with the resolver compariso
 			cmp+="${cmp:+~}$f"
 		done
 	else
-		prog_begin 1
+		prog_total 1
 	fi
 	nk_dns "$n" "$t" "$s" "$TD/q.raw"
 	local keep_st=$DQ_ST keep_ans=$DQ_ANS keep_ttl=$DQ_TTL keep_ms=$DQ_MS keep_used=$DQ_USED keep_tool=$DQ_TOOL keep_err=$DQ_ERR
@@ -1851,7 +1851,7 @@ check_job() { # index… -> K| lines (all targets at once)
 	local i f l
 	nk_os
 	nk_tmpd || return 0
-	prog_begin "$#"
+	prog_total "$#"
 	nk_now_job
 	for i in "$@"; do
 		(
@@ -1923,7 +1923,7 @@ trace_job() { # target pidfile -> streamed D/P lines, then F|done|… or F|fail|
 		printf 'F|fail|no temporary folder\n'
 		return 0
 	}
-	prog_begin 30
+	prog_total 30
 	raw="$TD/trace"
 	case $NOS in
 	win)
@@ -2286,6 +2286,7 @@ start_checks() { # [focus key] index…
 	(($#)) || return 0
 	BUSY_MSG="checking $# target(s)…"
 	JOB=check
+	prog_begin
 	bg_start check_job "$@" || {
 		JOB=""
 		toast "cannot start a background job" "$RE"
@@ -2298,6 +2299,7 @@ start_dns() { # name type server [compare]
 	BUSY_MSG="asking DNS for $1…"
 	[[ ${4:-} == compare ]] && BUSY_MSG="comparing resolvers for $1…"
 	JOB=dns
+	prog_begin
 	bg_start dns_job "$@" || {
 		JOB=""
 		toast "cannot start a background job" "$RE"
@@ -2312,7 +2314,8 @@ start_trace() { # target
 	H_N=() H_IP=() H_MS=() H_SENT=() H_RECV=() H_AVG=() H_HIST=()
 	BUSY_MSG="tracing $1…"
 	JOB=trace
-	rm -f -- "$TR_PIDF" 2>/dev/null
+	: >"$TR_PIDF" 2>/dev/null # truncate: a builtin, no rm fork
+	prog_begin
 	bg_start trace_job "$1" "$TR_PIDF" || {
 		JOB=""
 		TR_ST=fail TR_MSG="cannot start a background job"
@@ -2324,7 +2327,8 @@ stop_trace() {
 	[[ -r $TR_PIDF ]] && IFS= read -r p <"$TR_PIDF"
 	[[ $p =~ ^[0-9]+$ ]] && kill "$p" 2>/dev/null
 	bg_stop
-	rm -f -- "$TR_PIDF" 2>/dev/null
+	prog_end
+	: >"$TR_PIDF" 2>/dev/null
 	JOB=""
 	TR_ST=stopped TR_MSG="stopped"
 }
@@ -2425,7 +2429,7 @@ job_collect() { # apply a finished job (or a trace's new hops); 0 when the scree
 		fi
 		TR_SEEN=0
 		[[ $TR_ST == running ]] && TR_ST=fail TR_MSG=${TR_MSG:-"the trace stopped unexpectedly"}
-		rm -f -- "$TR_PIDF" 2>/dev/null
+		: >"$TR_PIDF" 2>/dev/null
 		trace_toast
 		;;
 	hops)
@@ -2782,6 +2786,7 @@ det_iface() {
 		[[ -n $WIFI_SIG ]] && det_field signal "$WIFI_SIG${WIFI_RATE:+ · $WIFI_RATE}"
 		[[ -n $WIFI_BAND$WIFI_RADIO ]] && det_field band "${WIFI_BAND}${WIFI_RADIO:+ · $WIFI_RADIO}${WIFI_CH:+ · ch $WIFI_CH}"
 	fi
+	det_if_traffic "$i"
 	cta_mark
 	dl_cta "$SC2" "$SS" "view raw"
 	if [[ -n ${I_GW[$i]} ]]; then
@@ -2789,6 +2794,23 @@ det_iface() {
 	else
 		dl_keys "y|copy ip" "v|raw" "D|flush dns"
 	fi
+}
+
+det_if_traffic() { # index : in + out of every interface that counts, the selection accented
+	local i=$1 x t c
+	local -a bars=()
+	for ((x = 0; x < ${#I_NAME[@]} && ${#bars[@]} < 24; x++)); do
+		[[ ${I_RX[$x]} =~ ^[0-9]+$ && ${I_TX[$x]} =~ ^[0-9]+$ ]] || continue
+		t=$((I_RX[x] + I_TX[x]))
+		((t > 0 || x == i)) || continue
+		nk_bytes "$t"
+		c=""
+		((x == i)) && c=a
+		bars+=("${I_NAME[$x]}|$t|$NB|$c")
+	done
+	((${#bars[@]} > 1)) || return 0
+	det_sub "traffic by interface"
+	det_bars 0 "${bars[@]}"
 }
 
 det_query() {
@@ -2799,15 +2821,16 @@ det_query() {
 	det_field type "${Q_TYPE[$i]}"
 	det_field asked "${Q_SRV[$i]:-system resolver}${Q_USED[$i]:+ · answered by ${Q_USED[$i]}}"
 	rest=${Q_ANS[$i]}
+	[[ -n $rest ]] && det_sub "answers"
 	while [[ -n $rest ]]; do
 		a=${rest%%^*}
 		if [[ $a == "$rest" ]]; then rest=""; else rest=${rest#*^}; fi
 		ty=${a%% *}
 		da=${a#* }
-		if ((n < 6)); then det_field "$ty" "$da"; fi
+		if ((n < 40)); then det_field "$ty" "$da"; fi
 		n=$((n + 1))
 	done
-	((n > 6)) && det_field "" "(+$((n - 6)) more)"
+	((n > 40)) && det_field "" "(+$((n - 40)) more)"
 	[[ ${Q_ST[$i]} == fail && -n ${Q_ERR[$i]} ]] && det_field error "${Q_ERR[$i]}"
 	[[ -n ${Q_TTL[$i]} ]] && det_field ttl "${Q_TTL[$i]} s"
 	[[ -n ${Q_MS[$i]} ]] && det_field time "${Q_MS[$i]} ms · ${Q_TOOL[$i]}"
@@ -2820,7 +2843,7 @@ det_query() {
 		fi
 	fi
 	if [[ -n ${Q_CMP[$i]} ]]; then
-		DL+=("")
+		det_sub "resolvers"
 		rest=${Q_CMP[$i]}
 		while [[ -n $rest ]]; do
 			ent=${rest%%~*}
@@ -2834,8 +2857,10 @@ det_query() {
 			a=$PA
 			[[ $st != ok ]] && a=$st
 			local lbl col
-			printf -v lbl '%-9s' "${srv:0:8}"
-			fit_to a "$a${ms:+ · ${ms} ms}" $((DET_W - 11))
+			ctl_clean lbl "${srv:0:8}"
+			printf -v lbl '%-9s' "$lbl"
+			ctl_clean a "$a${ms:+ · ${ms} ms}"
+			fit_to a "$a" $((DET_W - 11))
 			if ((ok)); then col=$GR; else col=$YE; fi
 			DL+=("${DI}${lbl}${R}${col}● ${R}${MU}${a}${R}")
 		done
@@ -2875,13 +2900,15 @@ nk_same_set() { # "T a^T b" "T a^T b" -> 0 when both hold the same data values
 
 hist_stats() { # "samples" -> HS_N HS_FAIL HS_MIN HS_AVG HS_MAX (of the good ones)
 	local s sum=0
-	HS_N=0 HS_FAIL=0 HS_MIN="" HS_AVG="" HS_MAX=""
+	HS_N=0 HS_FAIL=0 HS_MIN="" HS_AVG="" HS_MAX="" HS_CODES=""
 	for s in $1; do
 		HS_N=$((HS_N + 1))
 		if ((s < 0)); then
 			HS_FAIL=$((HS_FAIL + 1))
+			HS_CODES+=r
 			continue
 		fi
+		HS_CODES+=g
 		sum=$((sum + s))
 		[[ -z $HS_MIN || $s -lt $HS_MIN ]] && HS_MIN=$s
 		[[ -z $HS_MAX || $s -gt $HS_MAX ]] && HS_MAX=$s
@@ -2890,15 +2917,42 @@ hist_stats() { # "samples" -> HS_N HS_FAIL HS_MIN HS_AVG HS_MAX (of the good one
 	return 0
 }
 
-det_spark() { # samples : the history row (sparkline + numbers)
+det_spark() { # samples [nostrip] : the history rows (sparkline, numbers, replies strip)
 	local nk_hist=$1 # det_spark_row (lib/tui.sh) reads the history by name
 	hist_stats "$1"
 	((HS_N)) || return 0
-	det_spark_row history nk_hist "$HS_N runs" 0
+	det_sub "history"
+	det_spark_row latency nk_hist "$HS_N runs" 0
 	if [[ -n $HS_AVG ]]; then
-		det_field latency "min $HS_MIN · avg $HS_AVG · max $HS_MAX ms"
+		det_field "" "min $HS_MIN · avg $HS_AVG · max $HS_MAX ms"
 	fi
-	((HS_FAIL)) && det_field failed "$HS_FAIL of $HS_N ($((HS_FAIL * 100 / HS_N))%)"
+	# one cell per run: answered (mint) or failed (coral)
+	if [[ -n ${2:-} ]]; then
+		:
+	elif ((HS_FAIL)); then
+		det_strip results "$HS_CODES" "$HS_FAIL failed ($((HS_FAIL * 100 / HS_N))%)"
+	else
+		det_strip results "$HS_CODES" "none failed"
+	fi
+}
+
+det_http_time() { # dns connect tls ttfb total (cumulative ms, curl) : where the time went
+	local dn=$1 co=$2 tl=$3 tf=$4 tt=$5 a b c d e
+	[[ $dn =~ ^[0-9]+$ && $co =~ ^[0-9]+$ && $tf =~ ^[0-9]+$ && $tt =~ ^[0-9]+$ ]] || return 1
+	[[ $tl =~ ^[0-9]+$ ]] || tl=0
+	((tt > 0)) || return 1
+	a=$dn
+	b=$((co - dn))
+	c=0
+	((tl > co)) && c=$((tl - co))
+	d=$((tf - co - c))
+	e=$((tt - tf))
+	((b < 0)) && b=0
+	((d < 0)) && d=0
+	((e < 0)) && e=0
+	det_stack timing "dns|$a|c|${a}ms" "connect|$b|a|${b}ms" "tls|$c|y|${c}ms" \
+		"wait|$d|g|${d}ms" "transfer|$e|d|${e}ms"
+	return 0
 }
 
 det_check() {
@@ -2913,7 +2967,6 @@ det_check() {
 		[[ -n ${R_MS[$RI]} ]] && det_field time "${R_MS[$RI]} ms"
 		nk_ago "${R_AT[$RI]}"
 		det_field checked "$AGO"
-		det_spark "${R_HIST[$RI]}"
 		info=${R_INFO[$RI]}
 		case $k in
 		http)
@@ -2921,11 +2974,13 @@ det_check() {
 			[[ -n $code && $code != 000 ]] && det_field status "$code (want $exp)"
 			[[ -n $fin && $fin != "${W_TGT[$i]}" ]] && det_field final "$fin"
 			[[ -n $nr && $nr != 0 ]] && det_field redirs "$nr: $chain"
-			[[ -n $dn ]] && det_field dns "$dn ms"
-			[[ -n $co ]] && det_field connect "$co ms"
-			[[ -n $tl ]] && det_field tls "$tl ms"
-			[[ -n $tf ]] && det_field ttfb "$tf ms"
-			[[ -n $tt ]] && det_field total "$tt ms"
+			if ! det_http_time "$dn" "$co" "$tl" "$tf" "$tt"; then
+				[[ -n $dn ]] && det_field dns "$dn ms"
+				[[ -n $co ]] && det_field connect "$co ms"
+				[[ -n $tl ]] && det_field tls "$tl ms"
+				[[ -n $tf ]] && det_field ttfb "$tf ms"
+				[[ -n $tt ]] && det_field total "$tt ms"
+			fi
 			if [[ -n $sz && $sz != 0 ]]; then
 				nk_bytes "$sz"
 				det_field size "$NB"
@@ -2943,6 +2998,7 @@ det_check() {
 			[[ -n $info ]] && det_list answer "${info//^/ · }" " · "
 			;;
 		esac
+		det_spark "${R_HIST[$RI]}"
 	else
 		dl_wrap "$DI" "Not checked yet — Enter runs it once."
 	fi
@@ -2960,10 +3016,11 @@ det_hop() {
 	[[ ${H_MS[$i]} =~ ^[0-9]+$ ]] && det_field trace "${H_MS[$i]} ms"
 	if [[ -n ${H_RECV[$i]} ]]; then
 		det_field probe "${H_RECV[$i]} of ${H_SENT[$i]} replies${H_AVG[$i]:+ · avg ${H_AVG[$i]} ms}"
-		det_spark "${H_HIST[$i]}"
+		det_spark "${H_HIST[$i]}" nostrip # a round counts as lost only when no probe came back
 	fi
 	[[ ${H_IP[$i]} == "*" ]] && dl_wrap "$DI" "This router does not answer probes — common, and harmless when the hops after it answer."
-	DL+=("")
+	det_hop_bars "$i"
+	det_sub "trace"
 	det_field target "$TR_TGT${TR_IP:+ ($TR_IP)}"
 	det_field trace "${TR_ST}${TR_TOOL:+ · $TR_TOOL}${TR_MSG:+ · $TR_MSG}"
 	cta_mark
@@ -2973,6 +3030,24 @@ det_hop() {
 	else
 		dl_keys "R|probe" "i|new trace" "p|ping" "W|watch" "w|whois" "y|copy"
 	fi
+}
+
+det_hop_bars() { # index : the trace time of every hop, the selection accented
+	local i=$1 x v t c
+	local -a bars=()
+	((${#H_N[@]} > 1)) || return 0
+	for ((x = 0; x < ${#H_N[@]} && x < 40; x++)); do
+		v=0 t="*"
+		if [[ ${H_MS[$x]} =~ ^[0-9]+$ ]]; then
+			v=${H_MS[$x]}
+			t="$v ms"
+		fi
+		c=""
+		((x == i)) && c=a
+		bars+=("${H_N[$x]} ${H_IP[$x]}|$v|$t|$c")
+	done
+	det_sub "hops"
+	det_bars 0 "${bars[@]}"
 }
 
 det_info() {
@@ -3046,13 +3121,13 @@ det_info() {
 	5 | 6)
 		det_state "$SC2" "$SS"
 		if ((r == 5)); then
-			for ((x = 0; x < ${#RT_DST[@]} && n < 8; x++)); do
+			for ((x = 0; x < ${#RT_DST[@]} && n < 40; x++)); do
 				v="${RT_GW[$x]:-link} · ${RT_IF[$x]}"
 				det_field "ipv${RT_FAM[$x]}" "${RT_DST[$x]} → $v"
 				n=$((n + 1))
 			done
 		else
-			for ((x = 0; x < ${#NB_IP[@]} && n < 8; x++)); do
+			for ((x = 0; x < ${#NB_IP[@]} && n < 40; x++)); do
 				det_field "${NB_ST[$x]:0:8}" "${NB_IP[$x]} · ${NB_MAC[$x]:-?}"
 				n=$((n + 1))
 			done
@@ -3402,6 +3477,7 @@ do_copy() { # y
 		toast "nothing to copy here" "$YE"
 		return
 	}
+	busy_note "copying…"
 	if ! ut_clip "$SY"; then
 		toast "no clipboard tool found" "$YE"
 	elif [[ $UT_CLIPW == clipboard ]]; then

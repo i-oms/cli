@@ -113,6 +113,8 @@ TM_BE="" # systemd | launchd | ""
 WIN=0    # Task Scheduler available
 CT_RAW=() # the user crontab, line by line (writes start from this)
 CT_ENV=() # "line<TAB>NAME=value" for every environment line
+CN_G=0 CN_Y=0 CN_R=0 CN_D=0 # states of the sheet's items (build_list)
+CM_KEY="" CM_HRS="" CM_DOW="" CM_MON="" # det_map's cache: one parsed schedule
 J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
 J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=()
 S_FILE=() S_LN=() S_USER=() S_SCHED=() S_CMD=() S_ST=() S_KIND=() S_WORDS=()
@@ -305,7 +307,7 @@ cl_warn() { # sched command has-PATH-line -> CL_WARN ("a;b"), CL_CODE g|y|r
 	CL_WARN=${CL_WARN%;}
 }
 
-cl_sched_info() { # sched -> CI_WORDS CI_NEXT ("a;b;c") CI_FREQ (needs NOW_YMDHM)
+cl_sched_info() { # sched -> CI_WORDS CI_NEXT ("a;b;c;d;e", 5 runs) CI_FREQ (needs NOW_YMDHM)
 	CI_WORDS="" CI_NEXT="" CI_FREQ=""
 	if ((!CE_OK)); then
 		CI_WORDS=$1 # a lone copy: no evaluator
@@ -313,7 +315,7 @@ cl_sched_info() { # sched -> CI_WORDS CI_NEXT ("a;b;c") CI_FREQ (needs NOW_YMDHM
 	fi
 	ce_words "$1"
 	CI_WORDS=$CE_WORDS
-	if ce_runs "$1" 3 "$NOW_YMDHM"; then
+	if ce_runs "$1" 5 "$NOW_YMDHM"; then
 		local IFS=';'
 		# @reboot "runs" zero times: CE_RUNS is empty (and expanding an
 		# empty array is fatal under set -u on bash 3.2).
@@ -878,6 +880,15 @@ win_ok_res() { # last-result code -> 0 when it is not a failure
 	return 1
 }
 
+cn_count() { # code : one more item in that state (build_list)
+	case $1 in
+	g) CN_G=$((CN_G + 1)) ;;
+	y) CN_Y=$((CN_Y + 1)) ;;
+	r) CN_R=$((CN_R + 1)) ;;
+	*) CN_D=$((CN_D + 1)) ;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -886,6 +897,7 @@ build_list() {
 		((SHOW_MS || !W_SYS[i])) && nw=$((nw + 1))
 	done
 	CNT=("${#J_LN[@]}" "${#S_FILE[@]}" "${#T_UNIT[@]}" "$nw")
+	CN_G=0 CN_Y=0 CN_R=0 CN_D=0 # the sheet's states, for the pane's stack
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
@@ -907,6 +919,7 @@ build_list() {
 				fi
 				;;
 			esac
+			case ${J_ST[$i]} in off) cn_count d ;; bad) cn_count r ;; *) cn_count "$code" ;; esac
 			job_name "${J_TAG[$i]}" "${J_DESC[$i]}" "${J_CMD[$i]}"
 			add_row "$i" "$JN" "$st" "$code" "${J_FREQ[$i]}" \
 				"$JN ${J_CMD[$i]} ${J_TAG[$i]} ${J_DESC[$i]} ${J_SCHED[$i]} ${J_WORDS[$i]} $st"
@@ -926,6 +939,7 @@ build_list() {
 				[[ ${S_SCHED[$i]} == @reboot ]] && st="at boot"
 				;;
 			esac
+			case ${S_ST[$i]} in off) cn_count d ;; bad | noread) cn_count r ;; *) cn_count "$code" ;; esac
 			if [[ ${S_KIND[$i]} == script ]]; then
 				job_name "" "" "${S_FILE[$i]#"$CRON_ETC"/}"
 			else
@@ -944,6 +958,7 @@ build_list() {
 				when_short "${T_NEXT[$i]}"
 				st=${WS:-$st}
 			fi
+			cn_count "$code"
 			aux=${T_SCOPE[$i]}
 			[[ $aux == system ]] && aux=sys
 			add_row "$i" "${T_UNIT[$i]%.timer}" "$st" "$code" "$aux" \
@@ -960,6 +975,7 @@ build_list() {
 			elif ! win_ok_res "${W_RES[$i]}"; then
 				code=y st="last fail"
 			fi
+			cn_count "$code"
 			win_short "${W_SCHED[$i]}"
 			add_row "$i" "${W_NAME[$i]#\\}" "$st" "$code" "$WSH" \
 				"${W_NAME[$i]} ${W_RUN[$i]} ${W_AUTHOR[$i]} ${W_SCHED[$i]} $st"
@@ -995,23 +1011,39 @@ prim_label() { # -> PRIM, what Enter does for the selection
 }
 
 # --- Details ----------------------------------------------------------------
-det_runs() { # "a;b;c" : next runs, the first with "in 3h 12m"
-	local s=$1 r lbl=next
+det_runs() { # "a;b;c" : the next runs as a timeline, one bar per run
+	# Each bar is the time from now to that run, on the scale of the last
+	# one, so gaps in the cadence (weekends, month ends) show as jumps; the
+	# soonest run is accented.
+	local s=$1 r g d c=a
+	local -a bars=()
 	[[ -n $s ]] || {
 		det_field next "-"
 		return
 	}
+	det_sub "next runs"
 	while [[ -n $s ]]; do
 		r=${s%%;*}
 		if [[ $r == "$s" ]]; then s=""; else s=${s#*;}; fi
-		if [[ $lbl == next ]]; then
-			ce_rel "$r" "$NOW_MIN"
-			det_field "$lbl" "$r ($CE_REL)"
-		else
-			det_field "$lbl" "$r"
-		fi
-		lbl=""
+		ce_rel "$r" "$NOW_MIN"
+		g=$((CE_N - NOW_MIN))
+		((g < 0)) && g=0
+		d=$(((CE_N / 1440 + 4) % 7)) # 1970-01-01 was a Thursday
+		bars+=("${CE_DNAME[d]} ${r:5:5}|$g|${r:11:5} · $CE_REL|$c")
+		c=""
 	done
+	det_bars 0 "${bars[@]}"
+}
+
+det_cn_stack() { # title : the sheet's items by state (counted in build_list)
+	local t=$((CN_G + CN_Y + CN_R + CN_D))
+	((t > 1)) || return 0
+	det_sub "$1"
+	case $SHEET in
+	0 | 1) det_stack jobs "active|$CN_G|g|$CN_G" "warning|$CN_Y|y|$CN_Y" "problem|$CN_R|r|$CN_R" "off|$CN_D|d|$CN_D" ;;
+	2) det_stack timers "active|$CN_G|g|$CN_G" "failed|$CN_R|r|$CN_R" "inactive|$CN_D|d|$CN_D" ;;
+	3) det_stack tasks "ready|$CN_G|g|$CN_G" "last fail|$CN_Y|y|$CN_Y" "disabled|$CN_D|d|$CN_D" ;;
+	esac
 }
 
 det_warns() { # "a;b" : warnings, one wrapped paragraph each
@@ -1043,7 +1075,6 @@ det_job() {
 	det_state "$code" "$st"
 	det_field schedule "${J_SCHED[$i]:--}"
 	det_field when "${J_WORDS[$i]}"
-	[[ ${J_ST[$i]} == bad ]] || det_runs "${J_NEXT[$i]}"
 	det_cmd "${J_CMD[$i]}"
 	[[ -n ${J_TAG[$i]} ]] && det_field tag "${J_TAG[$i]}"
 	[[ -n ${J_DESC[$i]} ]] && det_field note "${J_DESC[$i]}"
@@ -1059,6 +1090,8 @@ det_job() {
 	done
 	det_field line "crontab line $((J_LN[i] + 1))"
 	[[ -n ${J_WARN[$i]} ]] && det_warns "${J_WARN[$i]}" "$code"
+	[[ ${J_ST[$i]} == bad ]] || det_runs "${J_NEXT[$i]}"
+	det_cn_stack crontab
 	cta_mark
 	case ${J_ST[$i]} in
 	off)
@@ -1094,12 +1127,13 @@ det_sys() {
 	[[ -n ${S_USER[$i]} ]] && det_field user "${S_USER[$i]}"
 	[[ -n ${S_SCHED[$i]} ]] && det_field schedule "${S_SCHED[$i]}"
 	[[ -n ${S_WORDS[$i]} ]] && det_field when "${S_WORDS[$i]}"
-	[[ -n ${S_NEXT[$i]} ]] && det_runs "${S_NEXT[$i]}"
 	[[ ${S_KIND[$i]} == line ]] && det_cmd "${S_CMD[$i]}"
 	[[ ${S_ST[$i]} == warn ]] && dl_wrap "$YE" "${S_CMD[$i]}"
 	[[ -n ${S_WARN[$i]} ]] && det_warns "${S_WARN[$i]}" "$code"
+	[[ -n ${S_NEXT[$i]} ]] && det_runs "${S_NEXT[$i]}"
+	det_cn_stack "system cron"
 	cta_mark
-	dl_cta "$code" "${S_ST[$i]}" "view"
+	dl_cta "$code" "${S_ST[$i]:-active}" "view"
 	if [[ ${S_KIND[$i]} == script ]]; then
 		dl_keys "t|exec on/off" "x|run" "e|edit" "v|view"
 	else
@@ -1125,6 +1159,7 @@ det_timer() {
 	[[ -n ${T_BOOT[$i]:-} ]] && det_field boot "${T_BOOT[$i]}"
 	[[ -n ${T_RES[$i]} ]] && det_field result "${T_RES[$i]}"
 	[[ -n ${T_FILE[$i]} ]] && det_field file "${T_FILE[$i]}"
+	det_cn_stack "all timers"
 	cta_mark
 	dl_cta "$code" "${T_ST[$i]}" "view"
 	if [[ ${T_SCOPE[$i]} == launchd ]]; then
@@ -1187,6 +1222,7 @@ det_win() {
 	[[ -n ${W_AUTHOR[$i]} && ${W_AUTHOR[$i]} != N/A ]] && det_field author "${W_AUTHOR[$i]}"
 	[[ -n ${W_CMT[$i]} && ${W_CMT[$i]} != N/A ]] && dl_wrap "$MU" "${W_CMT[$i]}"
 	((W_SYS[i])) && dl_wrap "$YE" "▲ a Windows system task — changes usually need an elevated shell"
+	det_cn_stack "all tasks"
 	cta_mark
 	dl_cta "$code" "$st" "view"
 	if [[ ${W_STATE[$i]} == Disabled ]]; then
@@ -1585,9 +1621,13 @@ preview_sched() { # expr [count] : words + next runs, printed
 	done
 }
 
-now_refresh() { # NOW_YMDHM / NOW_MIN from the clock (actions only; one fork)
+now_refresh() { # NOW_YMDHM / NOW_MIN from the clock (builtin on bash 4.2+, else one fork)
 	local y mo d h mi
-	NOW_YMDHM=$(date '+%Y %m %d %H %M')
+	if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2))); then
+		printf -v NOW_YMDHM '%(%Y %m %d %H %M)T' -1
+	else
+		NOW_YMDHM=$(date '+%Y %m %d %H %M')
+	fi
 	read -r y mo d h mi <<<"$NOW_YMDHM"
 	ce_days "$y" "$mo" "$d"
 	NOW_MIN=$((CE_DAYS * 1440 + 10#$h * 60 + 10#$mi))
@@ -1953,7 +1993,9 @@ ct_toggle() {
 		new=${t#"${t%%[![:space:]]*}"}
 		;;
 	esac
-	term_open "$([[ ${J_ST[$i]} == on ]] && printf Pause || printf Resume) cron job"
+	local verb=Resume
+	[[ ${J_ST[$i]} == on ]] && verb=Pause
+	term_open "$verb cron job"
 	show_change "$old" "$new"
 	ct_new_from set "${J_LN[$i]}" "$new"
 	if [[ ${J_ST[$i]} == on ]]; then ct_commit "job paused"; else ct_commit "job resumed"; fi
@@ -2328,7 +2370,9 @@ sys_toggle() {
 	local i=$1 f=${S_FILE[$1]} old new t
 	case ${S_KIND[$i]} in
 	script)
-		term_open "$([[ ${S_ST[$i]} == on ]] && printf 'Turn off' || printf 'Turn on') — ${f#"$CRON_ETC"/}"
+		local verb="Turn on"
+		[[ ${S_ST[$i]} == on ]] && verb="Turn off"
+		term_open "$verb — ${f#"$CRON_ETC"/}"
 		printf '  %srun-parts only runs executable files.%s\n\n' "$DI" "$R"
 		if [[ ${S_ST[$i]} == on ]]; then
 			run_shown w_root "$f" chmod a-x "$f" && term_close "${f##*/} off" "$GR" || term_close "could not change ${f##*/}" "$RE"
