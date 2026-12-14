@@ -90,7 +90,6 @@ said plainly; the task is removed from this file.
 | R9 | New tool `updates` | L | R2 |
 | R10 | New tool `k8s` | L | R2 |
 | R11 | New tool `vpn` | M | R2 |
-| R12 | New tool `wsl` | M | R2 |
 | S1–S5 | Small additions to existing tools | S each | — |
 
 ### R1 — `check.sh` and CI on three systems
@@ -368,16 +367,6 @@ config + a QR-less text block to copy), `e` edit through `edit_file`, `K`
 rotate a key, `d` remove a peer. Guards: bringing down the interface the
 SSH session arrives through wants the name typed (reuse the firewall
 tool's `SSH_CONNECTION` test). Root via `as_root` / `S` as in ports.
-
-**R12 `wsl`** (`WSL-025`) — Windows only; elsewhere `--list` says so and
-exits 0, and the TUI shows one explained sheet. `wsl.exe` prints UTF-16:
-decode with `tr -d '\0'` (or set `WSL_UTF8=1`), through `nt_nopc`.
-Sheets: distros (state, version, default), disks (the `ext4.vhdx` of each,
-size on the host → jump to disk), config (`.wslconfig`, per-distro
-`wsl.conf`). Keys: `Enter` open a shell, `t` start / terminate, `D` set
-default, `E` export (`.tar`, to `*.part` then renamed), `I` import, `c`
-compact the disk (shutdown first, confirmed), `K` `wsl --shutdown` (names
-what is running), `d` unregister (name typed; says the disk is deleted).
 
 ### S1–S5 — Small additions (each its own short task)
 

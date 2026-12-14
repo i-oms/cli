@@ -17,6 +17,14 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **New tool `wsl`: WSL Manager (Windows).** Distros (state, version,
+  default, the app that manages them), their `.vhdx` disks (size, free
+  space on the drive) and `.wslconfig` / `wsl.conf`. Open a shell, start
+  or terminate, set the default, `wsl --shutdown`, export to `.tar`
+  (written as `.part`, never over a file), import a `.tar`, compact a disk
+  (elevated shell; `diskpart`), unregister behind a typed name, edit the
+  config. `./cli.sh wsl --list` prints the tables; off Windows it says
+  "Windows only" and exits 0.
 - **`docker`: graphical container details and a structured inspect screen.**
   The container detail pane now draws CPU and memory as Disk-style meter
   bars (the System sheet's reclaimable space likewise) and, from a

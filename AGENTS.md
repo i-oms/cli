@@ -124,7 +124,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   metadata, entry script, config and data. Dropping the folder in is the only
   installation step; the one thing tools share is the TUI runtime in
   `lib/tui.sh`.
-- Twenty-one tools exist today: `agents` (the Agent Launcher TUI), which installs,
+- Twenty-two tools exist today: `agents` (the Agent Launcher TUI), which installs,
   opens and manages CLI coding agents; `docker` (the Docker Manager TUI),
   which manages containers, images, volumes, networks, compose projects and
   disk usage through the `docker` CLI; `nginx` (the Nginx Manager TUI), which
@@ -163,7 +163,10 @@ A dependency-free Bash **toolbox** for terminal utilities.
   thresholds and mutes, custom checks, history and a scheduled `--check`;
   and `runners` (the Runners TUI), which creates and manages GitHub
   Actions self-hosted runners: download, register, service, jobs, labels
-  and removal.
+  and removal; and `wsl` (the WSL Manager TUI, Windows only), which
+  manages WSL distros, their `.vhdx` disks and `.wslconfig` / `wsl.conf`:
+  shell, start / terminate, default, export / import, compact and
+  unregister behind typed-name guards.
   Every tool except agents is a "sheet tool" built on the sheet layer in
   `lib/tui.sh` (DESIGN.md §5). Shared data libraries sit next to it — no
   UI, no `lib/tui.sh` needed, one name prefix each: `lib/ports.sh` (the
@@ -337,7 +340,7 @@ cli/
 ├── lib/
 │   ├── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
 │   ├── ports.sh            shared socket-table parser (ports; firewall, proc, health)
-│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers (hosts, net, users, firewall, logs, runners)
+│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers (hosts, net, users, firewall, logs, runners, wsl)
 │   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users)
 │   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health)
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
@@ -508,6 +511,12 @@ cli/
         ├── runners.conf    adopted runner folders, one path per line; git-ignored
         ├── targets.conf    extra GitHub scopes to list; git-ignored
         ├── cache/          downloaded runner packages; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── wsl/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
@@ -726,6 +735,7 @@ library sit with the tool that introduced it (`lib/ports.sh` and
 - §5s `logs`: [tools/logs/AGENTS.md](tools/logs/AGENTS.md)
 - §5t `health`: [tools/health/AGENTS.md](tools/health/AGENTS.md)
 - §5u `runners`: [tools/runners/AGENTS.md](tools/runners/AGENTS.md)
+- §5v `wsl`: [tools/wsl/AGENTS.md](tools/wsl/AGENTS.md)
 
 ---
 
@@ -744,7 +754,7 @@ It covers, in sections: `bash -n` over every script; the two portability
 greps below; `check-theme.sh`; `cli.sh list`, `help` and `version`;
 `does-not-exist` exiting 2; every tool's `--help` (exit 0, at least 5 lines)
 and `--list` with the exit codes §5 documents as acceptable (docker, nginx,
-services, ports, hosts, logs: 0 or 1; `logs --check`: 0 or 2; the rest 0);
+services, ports, hosts, logs, wsl: 0 or 1; `logs --check`: 0 or 2; the rest 0);
 and `git ls-files -s` recording `100755` for every script. It points the
 tools' watch / saved-search / threshold / roots overrides at a scratch folder,
 so a run never contacts a watched host, reads the developer's saved searches
@@ -782,6 +792,7 @@ bash -n tools/db/run.sh
 bash -n tools/logs/run.sh
 bash -n tools/health/run.sh
 bash -n tools/runners/run.sh
+bash -n tools/wsl/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
 ./cli.sh list
 ./cli.sh agents --list      # 24 rows from agents.conf
@@ -828,6 +839,8 @@ bash -n tools/runners/run.sh
 ./cli.sh health --check     # exit 0 ok / 1 warning / 2 critical; records tools/health/state/
 ./cli.sh runners --help
 ./cli.sh runners --list     # read-only, local only; runner folders and their recent jobs
+./cli.sh wsl --help
+./cli.sh wsl --list         # read-only; exit 0 off Windows, 1 when wsl.exe is missing
 ./cli.sh does-not-exist     # exits 2, prints the tool table
 ```
 
