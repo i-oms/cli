@@ -89,6 +89,23 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **No more silent freezes: slow steps show a busy state first.** Every
+  background job now draws its spinner line *before* it forks (`bg_start`
+  marks itself busy while starting and calls `SPIN_DRAW`), so a key press
+  answers at once instead of after 0.25–1.2 s on Windows — this covers
+  every `quick` action and job starter in all tools. Short foreground
+  steps that must not cancel a running job show a `busy_note` toast first
+  (clipboard copies, starting ssh-agent, saving health's custom.conf, the
+  runners admin check, now asked once per run). `prog_end` no longer forks
+  `rm` after every scan (progress files live in the job's temp folder),
+  which removes a hitch on each proc/ports auto-refresh. git, runners and
+  net now show their step progress bars (the count was started inside the
+  job, where the screen never saw it). disk resolves paths without a
+  subshell, so moving, cleaning, renaming or deleting marked items no
+  longer freezes for seconds; hosts writes a toggle behind the spinner;
+  hosts `E`, firewall `B`, db rows and git trust open their screen before
+  any fork; the toolbox paints "opening <tool>…" before leaving raw mode
+  and keeps the tool's last screen until its own frame is ready.
 - **`db`: every Postgres database lists its own schemas.** DATABASES showed
   only the current database's schemas, so a server with several databases
   never showed the others' schemas without entering each one first. The

@@ -2148,6 +2148,7 @@ win_lock() { # file : only the current Windows user keeps access
 # --- Agent -----------------------------------------------------------------------
 agent_start() { # this session's agent; also written to ~/.ssh/agent.env
 	local out line sock="" pid=""
+	busy_note "starting ssh-agent…" # ssh-agent, mkdir, chmod, umask: ~4 forks
 	out=$(ssh-agent -s 2>&1) || {
 		toast "ssh-agent failed: ${out%%$'\n'*}" "$RE"
 		return 1
@@ -2724,6 +2725,7 @@ do_yank() {
 		return
 		;;
 	esac
+	busy_note "copying $what…"
 	if ut_clip "$text"; then toast "✔ $what copied to the $UT_CLIPW" "$GR"; else toast "no clipboard tool found" "$YE"; fi
 }
 

@@ -1551,6 +1551,7 @@ main() {
 	# `node -v` / `npm -v` cost seconds on Windows; scan_job fills them in.
 	NODE_VER="…"
 	NPM_VER="…"
+	SPIN_DRAW=agents_spin_draw # bg_start shows the busy line before forking
 
 	init_term
 	refresh_size

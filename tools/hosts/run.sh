@@ -1497,24 +1497,28 @@ commit_open() { # tmp : in the open terminal — backup, write (sudo when needed
 	return 0
 }
 
+commit_job() { # tmp : the quick write as a job body (fresh check, backup, copy)
+	local tmp=$1 rc=0
+	if ! hf_fresh; then
+		echo "the hosts file changed since the scan — refreshed, try again"
+		rc=1
+	elif ! hf_backup || ! cp -- "$tmp" "$HF" 2>/dev/null; then
+		echo "could not write $HF"
+		rc=1
+	fi
+	rm -f -- "$tmp"
+	return $rc
+}
+
 commit_quick() { # tmp message : write without leaving the TUI when no root is needed
 	local tmp=$1 msg=$2 tip=""
-	if ! hf_fresh; then
-		rm -f -- "$tmp"
-		start_scan
-		toast "the hosts file changed since the scan — refreshed, try again" "$YE"
-		return 1
-	fi
 	if can_write; then
-		if hf_backup && cp -- "$tmp" "$HF" 2>/dev/null; then
-			rm -f -- "$tmp"
-			((${#FL_CMDS[@]})) && tip="  ·  F flushes the DNS cache"
-			start_scan "✔ ${msg}${tip}"
-			return 0
-		fi
-		rm -f -- "$tmp"
-		toast "✖ could not write $HF" "$RE"
-		return 1
+		# cksum, mkdir, date, cp, rm: 6-8 forks, seconds on Windows — so the
+		# whole write runs behind the spinner; job_collect's act branch toasts
+		# the result and rescans.
+		((${#FL_CMDS[@]})) && tip="  ·  F flushes the DNS cache"
+		quick "writing the hosts file…" "${msg}${tip}" commit_job "$tmp"
+		return 0
 	fi
 	if ! write_gate; then
 		rm -f -- "$tmp"
@@ -1803,17 +1807,19 @@ problems_of() { # file -> PB (count of bad / marker problems), PBL (first lines)
 do_raw() { # E : the whole file in $EDITOR, validated before it is written
 	need_file || return
 	ready || return
+	local before a rc
+	# The terminal screen first: the freshness check, the copy and the
+	# validation below are 4-5 forks, seconds on Windows.
+	term_open "Edit the hosts file"
 	hf_fresh || {
-		start_scan
-		toast "the hosts file changed since the scan — refreshed, try again" "$YE"
+		printf '  %sThe hosts file changed since the scan — nothing opened. Retry after the refresh.%s\n' "$YE" "$R"
+		term_close "the hosts file changed since the scan — refreshed, try again" "$YE"
 		return
 	}
-	local before a rc
 	mk_tmp
 	cp -- "$HF" "$TMPF" 2>/dev/null || r_root "$HF" cat -- "$HF" >"$TMPF"
 	problems_of "$TMPF"
 	before=$PB
-	term_open "Edit the hosts file"
 	printf '  %sYou edit a copy; it is checked, then written with a backup.%s\n\n' "$DI" "$R"
 	while :; do
 		edit_file "$TMPF"

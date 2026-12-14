@@ -1056,6 +1056,12 @@ Do not "fix" it by clipping the line afterwards.
   spinner (DESIGN.md §5). Forks are expensive on Windows (~250 ms each here),
   so draw the frame first and fork after (`start_scan` renders before
   `bg_start`), and batch work into one fork (one `du` for all dirs).
+- **`bg_start` draws the busy line itself, before it forks.** It marks the
+  job busy (`BG_STARTING`) and calls `SPIN_DRAW` (`sheet_spin_draw`; the
+  agents tool sets its own), so set `BUSY_MSG` first. Use `busy_note` for a
+  short foreground step that must not cancel the running job (`quick` and
+  `bg_start` stop it). Start a job's progress with `prog_begin` in the
+  parent; inside the job use only `prog_total` / `prog_step`.
 - **A busy tick must not redraw the frame.** While a background job runs,
   a tick advances only the spinner glyph: `sheet_spin_draw` (lib/tui.sh)
   / `agents_spin_draw` rewrite the footer status line with one

@@ -2524,16 +2524,19 @@ path_remove() {
 path_move() { # -1 up / +1 down
 	need_loaded || return
 	((SHEET == 2)) || {
-		not_here "$([[ $1 == -1 ]] && printf K || printf J)" "moving works on the PATH sheet"
+		local key=J
+		[[ $1 == -1 ]] && key=K
+		not_here "$key" "moving works on the PATH sheet"
 		return
 	}
 	sel_gi || return
-	local d=${P_DIR[$GI]} src=${P_SRC[$GI]} k t
+	local d=${P_DIR[$GI]} src=${P_SRC[$GI]} k t end=last
+	(($1 < 0)) && end=first
 	if [[ $src == "user registry" ]]; then
 		user_index "$d" || return
 		k=$((UI + $1))
 		if ((k < 0 || k >= ${#U_RAW[@]})); then
-			toast "already the $( (($1 < 0)) && printf first || printf last) user PATH entry" "$YE"
+			toast "already the $end user PATH entry" "$YE"
 			return
 		fi
 		term_open "Move in the user PATH — $d"
@@ -2552,7 +2555,7 @@ path_move() { # -1 up / +1 down
 	if [[ $src == block ]] && front_index "$d"; then
 		k=$((FI + $1))
 		if ((k < 0 || k >= ${#FL[@]})); then
-			toast "already the $( (($1 < 0)) && printf first || printf last) entry of the block" "$YE"
+			toast "already the $end entry of the block" "$YE"
 			return
 		fi
 		term_open "Move in PATH — $d"

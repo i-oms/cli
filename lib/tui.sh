@@ -50,6 +50,12 @@ BG_PID=0
 BG_SEQ=0
 BG_DIR=""
 BG_OUT=""
+# 1 only while bg_start is forking: bg_busy is already true then, so the busy
+# line drawn by SPIN_DRAW shows the spinner during the fork itself (0.25-1.2 s
+# on Windows), not after it. SPIN_DRAW names the function that rewrites just
+# the footer status line (agents sets its own; a no-op before the first frame).
+BG_STARTING=0
+SPIN_DRAW=sheet_spin_draw
 # Determinate busy progress (DESIGN.md §5 "Busy indicator"): a tool that can
 # count its job's steps sets BUSY_PCT (0-100) on each busy tick, builtins
 # only; -1 (the default, reset by every bg_start) shows the plain spinner.
@@ -801,10 +807,15 @@ spin_next() { # advance SPIN to the next frame
 prog_begin() { # [total] : parent side, before bg_start
 	# No total (or 0): create the file only — the job sets the real total
 	# with prog_total once it knows it. A non-numeric total is a no-op.
+	# The file lives in BG_DIR under a fresh name (a cancelled job's workers
+	# can never count into the next one), so prog_end needs no `rm` fork:
+	# bg_cleanup removes the whole directory.
 	local total=${1:-}
 	if [[ -n $total && ! $total =~ ^[0-9]+$ ]]; then return 0; fi
+	BUSY_PFILE=""
+	bg_dir || return 0
 	BUSY_PSEQ=$((BUSY_PSEQ + 1))
-	BUSY_PFILE="${TMPDIR:-/tmp}/cli-toolbox-prog.$$.${BUSY_PSEQ}"
+	BUSY_PFILE="$BG_DIR/prog.${BUSY_PSEQ}"
 	BUSY_PN=0
 	BUSY_PT=0
 	BUSY_PCT=-1
@@ -856,24 +867,24 @@ prog_set() { # done total : parent-side counting (tick/apply in the parent)
 	fi
 }
 
-prog_end() { # the job is collected/stopped: drop its progress file
-	if [[ -n ${BUSY_PFILE:-} ]]; then
-		rm -f -- "$BUSY_PFILE" 2>/dev/null
-		BUSY_PFILE=""
-	fi
+prog_end() { # the job is collected/stopped: forget its progress file (no fork)
+	BUSY_PFILE=""
 	BUSY_PN=0
 	BUSY_PT=0
 	BUSY_PCT=-1
 }
 
+bg_dir() { # make BG_DIR once per process; 1 when no temp dir can be made
+	[[ -n $BG_DIR && -d $BG_DIR ]] && return 0
+	BG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tui.XXXXXX" 2>/dev/null) || {
+		BG_DIR=""
+		return 1
+	}
+}
+
 bg_start() { # cmd [args...] -> run detached; 1 when no temp dir can be made
 	bg_stop
-	if [[ -z $BG_DIR || ! -d $BG_DIR ]]; then
-		BG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tui.XXXXXX" 2>/dev/null) || {
-			BG_DIR=""
-			return 1
-		}
-	fi
+	bg_dir || return 1
 	# A fresh name per job instead of deleting the last one: no `rm` fork, and
 	# a stale result can never be mistaken for this job's. bg_cleanup removes
 	# the whole directory. The temp dir itself is made once per process.
@@ -884,15 +895,19 @@ bg_start() { # cmd [args...] -> run detached; 1 when no temp dir can be made
 	# BG_OUT.ok with a builtin redirection — no `mv` fork per job (about a
 	# second each on a busy Windows host). bg_poll points BG_OUT at the
 	# finished .part file once the marker is there.
+	# The busy line goes up before the fork, so the key press shows at once.
+	BG_STARTING=1
+	((UI_ACTIVE)) && [[ -n $SPIN_DRAW ]] && "$SPIN_DRAW"
 	(
 		"$@" >"$BG_OUT.part" 2>/dev/null
 		: >"$BG_OUT.ok"
 	) </dev/null >/dev/null 2>&1 &
 	BG_PID=$!
+	BG_STARTING=0
 	return 0
 }
 
-bg_busy() { ((BG_PID)); } # 0 while a job is running or not yet collected
+bg_busy() { ((BG_PID || BG_STARTING)); } # 0 while a job is starting, running or not yet collected
 
 bg_poll() { # 0 when the job finished (output in BG_OUT); 1 running/idle; 2 died
 	((BG_PID)) || return 1
@@ -918,10 +933,7 @@ bg_stop() { # cancel a running job; its partial output is discarded
 
 bg_cleanup() { # stop the job and remove its temp dir (call from the EXIT trap)
 	bg_stop
-	if [[ -n ${BUSY_PFILE:-} ]]; then
-		rm -f -- "$BUSY_PFILE" 2>/dev/null
-		BUSY_PFILE=""
-	fi
+	BUSY_PFILE=""
 	[[ -n $BG_DIR && -d $BG_DIR ]] && rm -rf -- "$BG_DIR" 2>/dev/null
 	BG_DIR=""
 	return 0
@@ -2190,6 +2202,14 @@ sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 }
 
 # --- Quick actions behind the spinner -----------------------------------------
+busy_note() { # text : show it now, before a short foreground step (a fork or two)
+	# For work too short for a job, or that must not stop the running one
+	# (quick/bg_start cancel it): the toast is on screen before the UI waits.
+	toast "${SPIN} $1" "$MU"
+	((UI_ACTIVE)) && render
+	return 0
+}
+
 action_busy() { # 0 (and a toast) while a quick action is still running
 	[[ $JOB == act ]] || return 1
 	toast "wait — ${BUSY_MSG}" "$YE"

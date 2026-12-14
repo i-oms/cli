@@ -3464,8 +3464,8 @@ do_data() { # Enter on TABLES : the table's rows, a page at a time
 	db_tbl_ref "$GI"
 	ref=$TR
 	[[ $e == postgres ]] || db=""
+	term_open "Rows — $name" # first: mktemp is a fork
 	nf=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX" 2>/dev/null) || nf=/dev/null
-	term_open "Rows — $name"
 	printf '  %s%s rows a page (DB_ROWS). A long or wide page opens in less: arrows scroll, q leaves it.%s\n' "$DI" "$DB_ROWS" "$R"
 	while :; do
 		if ((show)); then

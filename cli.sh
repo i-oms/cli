@@ -1226,8 +1226,8 @@ launch_selected() {
 	# "opening <tool>…" frame, run the tool as a child so this loop survives,
 	# then come back. The shell never shows through in between. The tool owns
 	# stdin/stdout while it runs, so a prompt it leaves behind stays visible.
+	draw_handoff "$name" # first: term_suspend's stty is a fork (up to a second)
 	term_suspend
-	draw_handoff "$name"
 	local rc=0
 	# TOOLBOX_HOST tells the tool it can offer "back" / "quit all" (lib/tui.sh).
 	if [[ -x $path ]]; then
@@ -1244,11 +1244,12 @@ launch_selected() {
 	fi
 	if ((rc == HOST_RC_BACK)); then
 		# The tool asked for the list: no output to read, so no Enter step. Its
-		# last frame stays up until ours replaces it.
-		init_term
-		printf '\e[2J\e[H'
+		# last frame stays up until ours replaces it: the stty forks run first,
+		# and init_term (which clears the screen) is the last step before render.
 		refresh_size
 		build_list
+		init_term
+		printf '\e[2J\e[H'
 		toast "back from $name" "$MU"
 		return
 	fi
@@ -1262,11 +1263,12 @@ launch_selected() {
 	printf '  %sPress Enter to return to the toolbox…%s' "$DI" "$R"
 	read -r _ || true
 
-	# Re-enter the UI and pick up anything the tool changed on disk.
-	init_term
-	printf '\e[2J\e[H'
+	# Re-enter the UI and pick up anything the tool changed on disk (forks
+	# first, while the tool's output is still on screen; then clear and draw).
 	refresh_size
 	build_list
+	init_term
+	printf '\e[2J\e[H'
 	if ((rc == 0)); then toast "$name closed" "$MU"; else toast "$name failed (code $rc)" "$RE"; fi
 }
 

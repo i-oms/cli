@@ -3939,6 +3939,7 @@ do_copy() { # y : the path / unit / message to the clipboard
 		toast "copying needs lib/util.sh from the toolbox" "$YE"
 		return
 	fi
+	busy_note "copying…"
 	if ut_clip "$t"; then
 		toast "copied to the $UT_CLIPW" "$GR"
 	else

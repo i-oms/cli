@@ -51,6 +51,9 @@ PAR=${GIT_TOOL_JOBS:-8}
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+# prog_step/prog_total count the scan job for the busy bar; no-ops without lib/.
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -455,7 +458,7 @@ gt_scan_job() { # repo... -> T|now, R| per repo, A|repo|fetched bucket
 	printf 'T|%s\n' "${EPOCHSECONDS:-$(date +%s 2>/dev/null)}"
 	((n)) || return 0
 	gt_tmpdir || return 1
-	prog_begin "$n"
+	prog_total "$n"
 	gt_par_run "$TMPD" gt_probe "$@"
 	for ((i = 0; i < n; i++)); do
 		while IFS= read -r line || [[ -n $line ]]; do printf '%s\n' "$line"; done <"$TMPD/$i.out"
@@ -867,6 +870,7 @@ start_probe() { # repo... : probe these (all when none given)
 	BUSY_MSG="reading ${#ps[@]} repositories…"
 	((${#ps[@]} == 1)) && BUSY_MSG="reading ${ps[0]##*/}…"
 	JOB=scan
+	prog_begin
 	bg_start gt_scan_job ${ps[@]+"${ps[@]}"} && return 0
 	JOB=""
 	scan_apply < <(gt_scan_job ${ps[@]+"${ps[@]}"})
@@ -1722,9 +1726,9 @@ do_shell() { # Enter on 01 : a shell in the repo
 do_trust() { # Enter on an unsafe repo : git config --global --add safe.directory
 	local p=${R_PATH[$1]} sp
 	sp=$p
-	gt_win && command -v cygpath >/dev/null 2>&1 && sp=$(cygpath -m "$p")
 	ACT_PATHS=("$p")
-	term_open "Trust — ${R_NAME[$1]}"
+	term_open "Trust — ${R_NAME[$1]}" # first: cygpath is a fork
+	gt_win && command -v cygpath >/dev/null 2>&1 && sp=$(cygpath -m "$p")
 	printf '  Git will not read a repository owned by another user (CVE-2022-24765)\n'
 	printf '  until you list it in safe.directory. Only trust folders you know.\n\n'
 	if ! confirm_yes "  Trust $sp? [y/N] "; then

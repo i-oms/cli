@@ -4399,8 +4399,11 @@ do_toggle() { # t : a check on/off, a custom check on/off, the schedule
 			return 0
 		}
 		U_ON[GI]=$((1 - U_ON[GI]))
+		local onoff=off
+		((U_ON[GI])) && onoff=on
+		busy_note "saving custom.conf…" # mv + cksum: forks
 		if hl_save_custom; then
-			toast "✔ ${U_NAME[$GI]} is $( ((U_ON[GI])) && printf on || printf off)" "$GR"
+			toast "✔ ${U_NAME[$GI]} is $onoff" "$GR"
 		else
 			toast "✖ $HB" "$RE"
 			hl_load_custom
@@ -4718,8 +4721,10 @@ do_trust() { # T : confirm a custom.conf this tool did not write
 		not_here T "confirms custom.conf (sheet 03)"
 		return 0
 	}
+	busy_note "reading custom.conf…" # hl_trust_read runs cksum: a fork
 	hl_load_custom
 	hl_trust_read
+	toast "" ""
 	case $HL_TRUST in
 	none)
 		toast "there is no custom.conf yet — i adds a check" "$YE"

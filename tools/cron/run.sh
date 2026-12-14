@@ -1585,9 +1585,13 @@ preview_sched() { # expr [count] : words + next runs, printed
 	done
 }
 
-now_refresh() { # NOW_YMDHM / NOW_MIN from the clock (actions only; one fork)
+now_refresh() { # NOW_YMDHM / NOW_MIN from the clock (builtin on bash 4.2+, else one fork)
 	local y mo d h mi
-	NOW_YMDHM=$(date '+%Y %m %d %H %M')
+	if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2))); then
+		printf -v NOW_YMDHM '%(%Y %m %d %H %M)T' -1
+	else
+		NOW_YMDHM=$(date '+%Y %m %d %H %M')
+	fi
 	read -r y mo d h mi <<<"$NOW_YMDHM"
 	ce_days "$y" "$mo" "$d"
 	NOW_MIN=$((CE_DAYS * 1440 + 10#$h * 60 + 10#$mi))
@@ -1953,7 +1957,9 @@ ct_toggle() {
 		new=${t#"${t%%[![:space:]]*}"}
 		;;
 	esac
-	term_open "$([[ ${J_ST[$i]} == on ]] && printf Pause || printf Resume) cron job"
+	local verb=Resume
+	[[ ${J_ST[$i]} == on ]] && verb=Pause
+	term_open "$verb cron job"
 	show_change "$old" "$new"
 	ct_new_from set "${J_LN[$i]}" "$new"
 	if [[ ${J_ST[$i]} == on ]]; then ct_commit "job paused"; else ct_commit "job resumed"; fi
@@ -2328,7 +2334,9 @@ sys_toggle() {
 	local i=$1 f=${S_FILE[$1]} old new t
 	case ${S_KIND[$i]} in
 	script)
-		term_open "$([[ ${S_ST[$i]} == on ]] && printf 'Turn off' || printf 'Turn on') — ${f#"$CRON_ETC"/}"
+		local verb="Turn on"
+		[[ ${S_ST[$i]} == on ]] && verb="Turn off"
+		term_open "$verb — ${f#"$CRON_ETC"/}"
 		printf '  %srun-parts only runs executable files.%s\n\n' "$DI" "$R"
 		if [[ ${S_ST[$i]} == on ]]; then
 			run_shown w_root "$f" chmod a-x "$f" && term_close "${f##*/} off" "$GR" || term_close "could not change ${f##*/}" "$RE"

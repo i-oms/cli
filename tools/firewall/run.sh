@@ -3470,18 +3470,20 @@ do_backup() { # B
 	need_write || return
 	local f
 	[[ -n $EXT ]] || return
+	bk_label
+	term_open "Back up — $BKL" # first: mkdir, date and cygpath below are forks
 	mkdir -p "$BACKUP_DIR" 2>/dev/null || {
-		toast "cannot create $BACKUP_DIR" "$RE"
+		printf '  %sCannot create %s%s\n' "$RE" "$BACKUP_DIR" "$R"
+		term_close "cannot create $BACKUP_DIR" "$RE"
 		return
 	}
 	stamp
 	f="$BACKUP_DIR/$BK-$STAMP.$EXT"
 	snap_text "$f" || {
-		toast "backups are not supported here" "$YE"
+		printf '  %sBackups are not supported here.%s\n' "$YE" "$R"
+		term_close "backups are not supported here" "$YE"
 		return
 	}
-	bk_label
-	term_open "Back up — $BKL"
 	if run_shown as_root sh -c "$SNAP_T" && [[ -s $f ]]; then
 		printf '  %sSaved %s%s\n' "$DI" "$f" "$R"
 		term_close "✔ backup saved: ${f##*/}" "$GR"

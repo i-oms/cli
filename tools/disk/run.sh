@@ -2512,7 +2512,19 @@ draw_help() {
 
 # --- Safety ---------------------------------------------------------------------
 real_dir() { # folder -> RD, its physical path; 1 when it cannot be resolved
-	RD=$(cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+	# `cd -P` in this shell and back, like TOOLBOX_ROOT above: guard_path calls
+	# this 2-3 times per item, and a $(...) subshell is a fork (0.25-1.2 s on
+	# Windows), so a 10-item move used to freeze the UI for seconds.
+	local here=$PWD back=$OLDPWD
+	RD=""
+	if [[ -d $here && -x $here ]]; then
+		CDPATH='' cd -P -- "$1" 2>/dev/null || return 1
+		RD=$PWD
+		CDPATH='' cd -- "$here" 2>/dev/null
+		OLDPWD=$back
+	else # no way back from here: resolve it in a subshell (one fork)
+		RD=$(CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+	fi
 	[[ -n $RD ]]
 }
 
@@ -3492,8 +3504,9 @@ do_copy_path() { # Y : the selected entry's path on the clipboard
 		toast "copying needs lib/util.sh from the toolbox" "$YE"
 		return
 	fi
+	home_short "$p"
+	busy_note "copying $HSP…"
 	if ut_clip "$p"; then
-		home_short "$p"
 		toast "copied $HSP ($UT_CLIPW)" "$GR"
 	else
 		toast "no clipboard tool found" "$YE"
@@ -3846,7 +3859,8 @@ do_open_fm() { # O : show the folder in the system file manager (FILES: open a f
 	home_short "$SFD"
 	case $OSK in
 	win)
-		w=$(cygpath -w -- "$SFD" 2>/dev/null) || w=$SFD
+		winpath "$SFD" # builtin for /c/... paths; cygpath only as its fallback
+		w=${WP:-$SFD}
 		(wcmd explorer.exe "$w" >/dev/null 2>&1 &)
 		;;
 	mac) (open "$SFD" >/dev/null 2>&1 &) ;;

@@ -1470,7 +1470,7 @@ dns_job() { # name type server [compare] -> Q| line (with the resolver compariso
 	if [[ ${4:-} == compare ]]; then
 		set -- $RESOLVERS
 		nres=$(( $# + 1 ))
-		prog_begin "$nres"
+		prog_total "$nres"
 		# Every resolver at once, plus the system one; then the query itself.
 		for r in "" $RESOLVERS; do
 			(
@@ -1487,7 +1487,7 @@ dns_job() { # name type server [compare] -> Q| line (with the resolver compariso
 			cmp+="${cmp:+~}$f"
 		done
 	else
-		prog_begin 1
+		prog_total 1
 	fi
 	nk_dns "$n" "$t" "$s" "$TD/q.raw"
 	local keep_st=$DQ_ST keep_ans=$DQ_ANS keep_ttl=$DQ_TTL keep_ms=$DQ_MS keep_used=$DQ_USED keep_tool=$DQ_TOOL keep_err=$DQ_ERR
@@ -1851,7 +1851,7 @@ check_job() { # index… -> K| lines (all targets at once)
 	local i f l
 	nk_os
 	nk_tmpd || return 0
-	prog_begin "$#"
+	prog_total "$#"
 	nk_now_job
 	for i in "$@"; do
 		(
@@ -1923,7 +1923,7 @@ trace_job() { # target pidfile -> streamed D/P lines, then F|done|… or F|fail|
 		printf 'F|fail|no temporary folder\n'
 		return 0
 	}
-	prog_begin 30
+	prog_total 30
 	raw="$TD/trace"
 	case $NOS in
 	win)
@@ -2286,6 +2286,7 @@ start_checks() { # [focus key] index…
 	(($#)) || return 0
 	BUSY_MSG="checking $# target(s)…"
 	JOB=check
+	prog_begin
 	bg_start check_job "$@" || {
 		JOB=""
 		toast "cannot start a background job" "$RE"
@@ -2298,6 +2299,7 @@ start_dns() { # name type server [compare]
 	BUSY_MSG="asking DNS for $1…"
 	[[ ${4:-} == compare ]] && BUSY_MSG="comparing resolvers for $1…"
 	JOB=dns
+	prog_begin
 	bg_start dns_job "$@" || {
 		JOB=""
 		toast "cannot start a background job" "$RE"
@@ -2312,7 +2314,8 @@ start_trace() { # target
 	H_N=() H_IP=() H_MS=() H_SENT=() H_RECV=() H_AVG=() H_HIST=()
 	BUSY_MSG="tracing $1…"
 	JOB=trace
-	rm -f -- "$TR_PIDF" 2>/dev/null
+	: >"$TR_PIDF" 2>/dev/null # truncate: a builtin, no rm fork
+	prog_begin
 	bg_start trace_job "$1" "$TR_PIDF" || {
 		JOB=""
 		TR_ST=fail TR_MSG="cannot start a background job"
@@ -2324,7 +2327,8 @@ stop_trace() {
 	[[ -r $TR_PIDF ]] && IFS= read -r p <"$TR_PIDF"
 	[[ $p =~ ^[0-9]+$ ]] && kill "$p" 2>/dev/null
 	bg_stop
-	rm -f -- "$TR_PIDF" 2>/dev/null
+	prog_end
+	: >"$TR_PIDF" 2>/dev/null
 	JOB=""
 	TR_ST=stopped TR_MSG="stopped"
 }
@@ -2425,7 +2429,7 @@ job_collect() { # apply a finished job (or a trace's new hops); 0 when the scree
 		fi
 		TR_SEEN=0
 		[[ $TR_ST == running ]] && TR_ST=fail TR_MSG=${TR_MSG:-"the trace stopped unexpectedly"}
-		rm -f -- "$TR_PIDF" 2>/dev/null
+		: >"$TR_PIDF" 2>/dev/null
 		trace_toast
 		;;
 	hops)
@@ -3402,6 +3406,7 @@ do_copy() { # y
 		toast "nothing to copy here" "$YE"
 		return
 	}
+	busy_note "copying…"
 	if ! ut_clip "$SY"; then
 		toast "no clipboard tool found" "$YE"
 	elif [[ $UT_CLIPW == clipboard ]]; then

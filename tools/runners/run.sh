@@ -44,6 +44,9 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+# prog_step/prog_total count the scan jobs for the busy bar; no-ops without lib/.
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 # shellcheck source=../../lib/net.sh
 [[ -r ${SCRIPT_DIR}/../../lib/net.sh ]] && . "${SCRIPT_DIR}/../../lib/net.sh"
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
@@ -247,7 +250,7 @@ rn_scan() {
 	rn_dirs
 	rn_tmp
 	n=${#RN_DIRS[@]}
-	prog_begin "$n"
+	prog_total "$n"
 	# Everything that starts a program runs side by side and is read after one
 	# wait: a process start is the slow part, most of all on Windows.
 	if rn_win; then
@@ -399,7 +402,7 @@ rn_sizes() { # "idx|dir|workdir"...
 	local e i d w kb p
 	local -a all=() works=()
 	rn_tmp
-	prog_begin "$#"
+	prog_total "$#"
 	for e in "$@"; do
 		IFS='|' read -r i d w <<<"$e"
 		all+=("$d")
@@ -516,7 +519,7 @@ END {
 rn_remote() { # scope-url...
 	local u i=0
 	rn_tmp
-	prog_begin "$#"
+	prog_total "$#"
 	for u in "$@"; do
 		rn_scope "$u" || {
 			i=$((i + 1))
@@ -879,6 +882,7 @@ start_scan() { # [toast when finished]
 	BUSY_MSG="looking for runners…"
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
+	prog_begin
 	bg_start rn_scan && return 0
 	JOB=""
 	scan_apply <<EOF
@@ -903,6 +907,7 @@ next_job() { # the follow-up jobs, one at a time: GitHub first, then sizes
 			REMOTE=pending
 			JOB=remote
 			BUSY_MSG="asking GitHub…"
+			prog_begin
 			bg_start rn_remote "${SCOPES[@]}" || JOB=""
 			return 0
 		fi
@@ -917,6 +922,7 @@ next_job() { # the follow-up jobs, one at a time: GitHub first, then sizes
 		done
 		JOB=sizes
 		BUSY_MSG="measuring folders…"
+		prog_begin
 		bg_start rn_sizes "${a[@]}" || JOB=""
 	fi
 	return 0
@@ -1771,9 +1777,16 @@ configured() { # runner index : 0 when registered, else a toast
 	return 1
 }
 
+RN_ADMIN="" # elevation never changes within a process: `net session` asked once
 win_admin() { # Windows services need an elevated shell; 0 when fine
 	rn_win || return 0
-	nt_is_admin && return 0
+	if [[ -z $RN_ADMIN ]]; then
+		busy_note "checking for an elevated shell…"
+		RN_ADMIN=0
+		nt_is_admin && RN_ADMIN=1
+		toast "" ""
+	fi
+	((RN_ADMIN)) && return 0
 	toast "a Windows service needs an elevated shell — run Git Bash as administrator" "$RE"
 	return 1
 }
