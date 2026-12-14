@@ -36,6 +36,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | --- | --- | --- |
 | R1 | `check.sh` + CI on Linux, macOS, Windows | blocked — step 8 waits for the owner's first push, then the three CI logs |
 | C1 | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active |
+| C2 | CI speed: quick checks, frames on Linux only, 15-min job timeout | active |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -50,6 +51,20 @@ skipped (no second run of the same code).
 2. [ ] Docs: CONTRIBUTING.md CI paragraph, CHANGELOG `[Unreleased]`.
 3. [ ] Verify: YAML parses; gate logic tested on sample commit messages;
    first real proof is the next PR + merge on GitHub.
+
+### C2 — CI speed (2026-12-14)
+
+Goal: a CI run finishes in minutes. Measured on Windows: `check.sh --quick
+--no-frames` 53 s, `check-frames.sh --quick all` > 10 min, `disk --list`
+> 45 min (unbounded `du` over every cache folder).
+
+1. [x] `.github/workflows/ci.yml`: ubuntu runs `check.sh --quick`; macOS and
+   Windows (and macOS `/bin/bash`) run `check.sh --quick --no-frames`;
+   `timeout-minutes: 15` on the check job.
+2. [x] Docs: CONTRIBUTING.md CI paragraph, CHANGELOG `[Unreleased]`.
+3. [ ] Verify: YAML parses; `bash check.sh --quick --no-frames` passes here;
+   first real proof is the next PR run on GitHub.
+   Follow-up (not in C2): bound each cache `du` in `disk --list` with `ut_tmo`.
 
 ## Roadmap (written 2026-12-11, nothing started)
 

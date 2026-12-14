@@ -7,6 +7,14 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **CI finishes in minutes.** `.github/workflows/ci.yml` runs
+  `check.sh --quick` (the slow `disk`, `logs` and `health --list` runs are
+  skipped; `disk --list` alone took over 45 minutes on a Windows host), the
+  frame check on Ubuntu only (`--no-frames` on macOS and Windows, where it
+  took over 10 minutes), and each check job times out after 15 minutes.
+
 ### Added
 
 - **`docker`: graphical container details and a structured inspect screen.**
@@ -27,7 +35,7 @@ Notable user-facing changes. Format follows
   any frame draws outside its viewport or emits an unknown escape;
   `--full` adds the 40–200 × 8–50 geometry sweep. `check.sh` runs
   `--quick all` (skip with `--no-frames`), so CI checks the layout of
-  every screen on all three hosts, including stock macOS bash 3.2.
+  every screen (on Ubuntu; see "CI finishes in minutes").
 - **`check.sh`: every fast check in one command, and CI on Linux, macOS and
   Windows.** `./check.sh` runs `bash -n` over every script, the two
   portability greps (bash 4+ syntax and CRLF), `check-theme.sh`, the

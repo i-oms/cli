@@ -41,6 +41,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -49,13 +50,20 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+      # Quick: the slow --list runs (disk, logs, health) are skipped, and the
+      # frame check (OS-independent, >10 min on Windows) runs on Linux only.
       - name: Run check.sh
         shell: bash
-        run: bash check.sh
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bash check.sh --quick
+          else
+            bash check.sh --quick --no-frames
+          fi
 
       - name: Run check.sh with the stock macOS bash
         if: runner.os == 'macOS'
         shell: bash
         run: |
           /bin/bash --version
-          /bin/bash check.sh
+          /bin/bash check.sh --quick --no-frames
