@@ -61,16 +61,38 @@ DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
 # stand-ins keep --list running, reduced — no fingerprints or key sizes, no
 # weak-RSA rule, expiry shown as raw epoch days, Windows group members split
 # at spaces. The libraries above hold the real code.
-[[ -n ${_SK_LIB_LOADED:-} ]] || sk_ktype() { case $1 in ssh-* | ecdsa-* | sk-*) return 0 ;; esac; return 1; }
-[[ -n ${_SK_LIB_LOADED:-} ]] || sk_ksplit() { KO=""; read -r KT KB KC <<<"$1"; sk_ktype "$KT" || { KO=$KT; read -r KT KB KC <<<"$KB $KC"; }; }
+[[ -n ${_SK_LIB_LOADED:-} ]] || sk_ktype() {
+	case $1 in ssh-* | ecdsa-* | sk-*) return 0 ;; esac
+	return 1
+}
+[[ -n ${_SK_LIB_LOADED:-} ]] || sk_ksplit() {
+	KO=""
+	read -r KT KB KC <<<"$1"
+	sk_ktype "$KT" || {
+		KO=$KT
+		read -r KT KB KC <<<"$KB $KC"
+	}
+}
 [[ -n ${_SK_LIB_LOADED:-} ]] || sk_kshort() { KS=${1#ssh-}; }
-[[ -n ${_SK_LIB_LOADED:-} ]] || sk_kweak() { case $1 in ssh-dss | DSA) return 0 ;; esac; return 2; }
+[[ -n ${_SK_LIB_LOADED:-} ]] || sk_kweak() {
+	case $1 in ssh-dss | DSA) return 0 ;; esac
+	return 2
+}
 [[ -n ${_SK_LIB_LOADED:-} ]] || sk_fp_batch() { SK_BITS=() SK_FPS=(); }
 [[ -n ${_DT_LIB_LOADED:-} ]] || dt_to_iso() { DT="epoch+${1}d"; }
 [[ -n ${_DT_LIB_LOADED:-} ]] || dt_from_iso() { return 1; }
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_net() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' net "$@"; }
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_win_cols() { awk '/^---/{o=1;next} /^The command/{o=0} o{sub(/\r$/,"");l=$0;r=l;c=1;while(length(r)>25){if(substr(r,24,2)!="  "){c=0;break};r=substr(r,26)};if(!c){sub(/[ \t]+$/,"",l);if(l!="")print l;next};while(l!=""){x=substr(l,1,25);l=substr(l,26);sub(/[ \t]+$/,"",x);if(x!="")print x}}'; }
-[[ -n ${_NT_LIB_LOADED:-} ]] || nt_win_val() { local l; WV=""; while IFS= read -r l; do [[ $l == "$1 "* ]] && { read -r WV <<<"${l:29}"; WV=${WV%$'\r'}; return 0; }; done <<<"$2"; return 1; }
+[[ -n ${_NT_LIB_LOADED:-} ]] || nt_win_val() {
+	local l
+	WV=""
+	while IFS= read -r l; do [[ $l == "$1 "* ]] && {
+		read -r WV <<<"${l:29}"
+		WV=${WV%$'\r'}
+		return 0
+	}; done <<<"$2"
+	return 1
+}
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -107,7 +129,7 @@ MARKS=" " # no multi-select in this tool
 NMARK=0
 F_MK=()
 
-ST=pending   # pending | ok | error
+ST=pending # pending | ok | error
 ST_ERR=""
 LOADED=0
 JOB="" # scan
@@ -115,14 +137,14 @@ BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
 CNT=(0 0 0 0 0)
-SUDO_SCAN=0  # S: the scan may read through sudo -n
-SHOW_SYS=0   # p: system accounts too
+SUDO_SCAN=0 # S: the scan may read through sudo -n
+SHOW_SYS=0  # p: system accounts too
 
 # What the scan found (scan_apply)
-UOS=""       # linux | macos | windows
-TOOLSET=""   # shadow | busybox | dscl | net | none
-ME=""        # the effective user running the tool
-OP=""        # the operator ($SUDO_USER when run through sudo)
+UOS=""     # linux | macos | windows
+TOOLSET="" # shadow | busybox | dscl | net | none
+ME=""      # the effective user running the tool
+OP=""      # the operator ($SUDO_USER when run through sudo)
 IS_ROOT=0
 HAS_SUDO=0
 HAS_VISUDO=0
@@ -135,7 +157,7 @@ ADMIN=0      # Windows: elevated shell
 ADMIN_GRP="" # sudo | wheel | admin | Administrators
 SESS_FP=""   # the key fingerprint the current SSH session used
 SESS_USER=""
-NOTES=()     # scan-level warnings
+NOTES=() # scan-level warnings
 
 # Users
 U_NAME=() U_UID=() U_GID=() U_GECOS=() U_HOME=() U_SHELL=() U_HOMEOK=()
@@ -583,8 +605,10 @@ us_mac_users() { # dscacheutil -> passwd-format lines
 		k=${line%%:*}
 		v=${line#*: }
 		case $k in name) nm=$v ;; uid) uid=$v ;; gid) gid=$v ;; dir) dir=$v ;; shell) sh=$v ;; gecos) gc=${v//:/ } ;; esac
-	done < <(dscacheutil -q user 2>/dev/null
-		printf '\n')
+	done < <(
+		dscacheutil -q user 2>/dev/null
+		printf '\n'
+	)
 }
 
 us_mac_groups() { # dscacheutil -> group-format lines
@@ -599,8 +623,10 @@ us_mac_groups() { # dscacheutil -> group-format lines
 		k=${line%%:*}
 		v=${line#*: }
 		case $k in name) nm=$v ;; gid) gid=$v ;; users) us=${v// /,} ;; esac
-	done < <(dscacheutil -q group 2>/dev/null
-		printf '\n')
+	done < <(
+		dscacheutil -q group 2>/dev/null
+		printf '\n'
+	)
 }
 
 # One PowerShell process answers the whole Windows scan. Starting a process
@@ -622,7 +648,7 @@ foreach ($x in $gs) { $g = $x.Name; try { $m = @(Get-LocalGroupMember -Name $g |
 'Z|ok'
 EOF
 
-us_win_ps() { # dir -> dir/ps; 0 when PowerShell answered completely
+us_win_ps() {                                 # dir -> dir/ps; 0 when PowerShell answered completely
 	[[ ${USERS_WIN_SCAN:-} != net ]] || return 1 # USERS_WIN_SCAN=net: tests with a stub `net`
 	case ${OSTYPE:-} in msys* | cygwin* | win32*) ;; *) return 1 ;; esac
 	command -v powershell.exe >/dev/null 2>&1 || return 1
@@ -934,7 +960,7 @@ derive() { # per-user state, groups, sudo, keys; per-group primaries and sudo
 	done
 	[[ $UOS == windows ]] && us_gidx Administrators && G_SUDO[GX]="local admins"
 	[[ $UOS == macos ]] && us_gidx admin && G_SUDO[GX]="admin group"
-	if [[ $UOS == linux ]] && ((!SUDOERS_OK)); then
+	if [[ $UOS == linux ]] && ((! SUDOERS_OK)); then
 		for g in sudo wheel admin; do us_gidx "$g" && [[ -z ${G_SUDO[$GX]} ]] && G_SUDO[GX]="usually sudo"; done
 	fi
 	# Who still counts as an admin able to log in (for the last-admin guard).
@@ -1949,7 +1975,7 @@ us_key_line_ok() { # key index -> 0 when the file still holds the scanned line (
 
 us_sudo_install() { # file-name rule-line : checked with visudo, installed 0440, rolled back on failure
 	local name=$1 rule=$2 tmp t="/etc/sudoers.d/$1"
-	if ((!HAS_VISUDO)); then
+	if ((! HAS_VISUDO)); then
 		printf '\n  %svisudo not found — not installing an unchecked sudoers file.%s\n' "$RE" "$R"
 		return 1
 	fi
@@ -2614,8 +2640,10 @@ group_edit() { # e / Enter : members
 	for w in $v; do
 		case $w in
 		-*) us_in "${w#-}" "${G_MEM[$i]}" && del+="${w#-} " || printf '  %s%s is not a member%s\n' "$YE" "${w#-}" "$R" ;;
-		*) w=${w#+}
-			us_uidx "$w" && add+="$w " || printf '  %sno account %s%s\n' "$YE" "$w" "$R" ;;
+		*)
+			w=${w#+}
+			us_uidx "$w" && add+="$w " || printf '  %sno account %s%s\n' "$YE" "$w" "$R"
+			;;
 		esac
 	done
 	[[ -n $add$del ]] || {
@@ -2792,12 +2820,12 @@ key_toggle() { # t : #~ marker on/off
 	((SHEET == 2)) || return
 	sel_gi || return
 	local i=$GI n
-	if ((!K_OFF[i])); then
+	if ((! K_OFF[i])); then
 		us_key_session "$i" && return
 	fi
 	[[ ${K_USER[$i]} == "$ME" ]] || us_win || us_can_change || return
 	if ((K_OFF[i])); then term_open "Enable key"; else term_open "Disable key"; fi
-	if ((!K_OFF[i])); then
+	if ((! K_OFF[i])); then
 		us_key_unknown_session "$i" || {
 			us_cancel
 			return

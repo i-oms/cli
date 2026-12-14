@@ -802,8 +802,8 @@ REMOTE=idle # idle (never asked) | pending | loaded
 WANT_REMOTE=0
 WANT_SIZES=0
 SIZES_KNOWN=0
-SCOPES=()   # every scope url: the local runners' and the watched ones
-T_URLS=()   # targets.conf
+SCOPES=() # every scope url: the local runners' and the watched ones
+T_URLS=() # targets.conf
 LATEST_VER="" LATEST_SHA=""
 CACHE_KB=""
 V_ROWS=("GitHub access" "Latest runner" "Runners folder" "Download cache" "Watched scopes")
@@ -1053,7 +1053,7 @@ setup_row() { # row -> SR_ST / SR_C
 			kb_human "$CACHE_KB"
 			SR_ST=$KBH
 			((CACHE_KB > 0)) && SR_C=g
-		elif ((LOADED)) && ((!SIZES_KNOWN)); then
+		elif ((LOADED)) && ((! SIZES_KNOWN)); then
 			SR_ST="…"
 		fi
 		;;
@@ -1083,7 +1083,7 @@ build_list() {
 			if [[ -n ${U_KB[$i]} ]]; then
 				kb_human "${U_KB[$i]}"
 				aux=$KBH
-			elif ((!SIZES_KNOWN)); then
+			elif ((! SIZES_KNOWN)); then
 				aux="…"
 			fi
 			add_row "$i" "${U_NAME[$i]}" "$SW" "$SWC" "$aux" \
@@ -1187,7 +1187,7 @@ det_empty() {
 		DL+=("${TX}to clear the search.${R}")
 		return
 	fi
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		det_head "runners"
 		DL+=("${TX}Looking for runner folders…${R}")
 		return
@@ -1576,7 +1576,7 @@ sheet_counts() {
 }
 
 header_right2() { # cols -> H2 / H2P
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		H2P="runners …"
 		H2="${DI}${H2P}${R}"
 		return
@@ -1593,7 +1593,7 @@ header_right2() { # cols -> H2 / H2P
 empty_msg() {
 	if [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
-	elif ((!LOADED)); then
+	elif ((! LOADED)); then
 		EMSG="looking for runners…"
 	else
 		case $SHEET in
@@ -1903,7 +1903,7 @@ configured() { # runner index : 0 when registered, else a toast
 	return 1
 }
 
-RN_ADMIN="" # elevation never changes within a process: `net session` asked once
+RN_ADMIN=""   # elevation never changes within a process: `net session` asked once
 win_admin() { # Windows services need an elevated shell; 0 when fine
 	rn_win || return 0
 	if [[ -z $RN_ADMIN ]]; then
@@ -1943,7 +1943,7 @@ do_ctl() { # start | stop | restart
 		return
 	fi
 	[[ $verb != start ]] && ((${U_BUSY[$i]:-0})) && open=1
-	if ((!open)); then
+	if ((! open)); then
 		local ing=starting
 		[[ $verb == stop ]] && ing=stopping
 		[[ $verb == restart ]] && ing=restarting
@@ -2316,7 +2316,7 @@ conf_forget() { # dir : drop it from runners.conf
 	: >"$tmp" 2>/dev/null || return 1
 	while IFS= read -r line || [[ -n $line ]]; do
 		rn_expand "$line"
-		[[ $RP == "$1" || ( -n $RP && $RP -ef $1 ) ]] && continue
+		[[ $RP == "$1" || (-n $RP && $RP -ef $1) ]] && continue
 		printf '%s\n' "${line%$'\r'}" >>"$tmp"
 	done <"$CONF_FILE"
 	mv -f "$tmp" "$CONF_FILE"

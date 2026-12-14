@@ -128,7 +128,7 @@ fr_hosts_linux() {
 	fr_p_add travel $((now - 259200)) 3 "2026-12-10 12:00" "hotel wifi" 0
 	fr_p_add old-office $((now - 2592000)) 22 "2026-11-13 09:30" "" 0
 
-	B_FILE=("$BACKUP_DIR/hosts-20261213-115801" "$BACKUP_DIR/hosts-20261212-093015" \
+	B_FILE=("$BACKUP_DIR/hosts-20261213-115801" "$BACKUP_DIR/hosts-20261212-093015"
 		"$BACKUP_DIR/hosts-20261201-080000")
 	FL_CMDS=("resolvectl flush-caches")
 
@@ -189,8 +189,8 @@ frames_apply() { # STATE
 	fr_hosts_linux
 
 	case $st in
-	entries | enmulti | encomment | enoff | enconf | enconf2 | endup | enbad \
-		| engroup | enfold | enprob | enunclosed | resolved | resmiss) SHEET=0 ;;
+	entries | enmulti | encomment | enoff | enconf | enconf2 | endup | enbad | \
+		engroup | enfold | enprob | enunclosed | resolved | resmiss) SHEET=0 ;;
 	groups) SHEET=1 ;;
 	profiles | profold) SHEET=2 ;;
 	system | sysdns | sysdefs | sysbackup) SHEET=3 ;;

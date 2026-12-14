@@ -68,7 +68,10 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 # shellcheck source=../../lib/util.sh
 [[ -r $UT_LIB ]] && . "$UT_LIB"
 [[ -n ${_DK_LIB_LOADED:-} ]] || dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
-[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() { shift; "$@"; }
+[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() {
+	shift
+	"$@"
+}
 
 # --- State ------------------------------------------------------------------
 SHEETS=6 # 0 servers  1 databases  2 tables  3 objects  4 sessions  5 users
@@ -102,7 +105,7 @@ F_MK=()
 IDLE_EVERY=1 # SESSIONS refreshes itself every DB_AUTO seconds
 
 LOADED=0
-JOB=""     # scan | act | count
+JOB="" # scan | act | count
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
@@ -131,12 +134,12 @@ U_GRANT=() # scan-fed grants/access summary per user (G rows), for the detail pa
 # O_INFO / O_INFO2 / O_FLAG depend on the kind (see scan_job).
 N_DB=() N_NAME=() N_OWNER=() N_TBL=() N_SIZE=()
 O_KIND=() O_SCH=() O_NAME=() O_TBL=() O_SIZE=() O_INFO=() O_INFO2=() O_FLAG=() O_ID=()
-CURSCH=""      # schema filter of TABLES / OBJECTS ("" = every schema)
-LOADED_SCH=""  # the schema the lists were read for ("" = every schema)
-LIST_CAPPED=0  # 1 when a list hit its row cap, so a filter must ask the server
-OKIND=""       # object-kind filter of OBJECTS ("" = every kind)
+CURSCH=""       # schema filter of TABLES / OBJECTS ("" = every schema)
+LOADED_SCH=""   # the schema the lists were read for ("" = every schema)
+LIST_CAPPED=0   # 1 when a list hit its row cap, so a filter must ask the server
+OKIND=""        # object-kind filter of OBJECTS ("" = every kind)
 SCH_BASE=100000 # DATABASES rows from this index up are schemas (N_* index + base)
-CNT_FOR=-1     # the table a running exact count belongs to
+CNT_FOR=-1      # the table a running exact count belongs to
 CNT_NAME=""
 # The detail pane's "largest" bars: DBV holds one size per row of the ranked
 # list and DBR_ORD its largest indexes; both are kept while DBR_KEY (the list
@@ -608,7 +611,10 @@ db_probe() { # idx -> one "P|name|st|ver|up|conn|max|size|role|err|curdb|curuser
 		;;
 	esac
 	[[ $e == postgres || $e == mysql || $e == mariadb ]] || rc=$?
-	[[ $tmp != /dev/null ]] && { err=$(<"$tmp"); rm -f "$tmp"; }
+	[[ $tmp != /dev/null ]] && {
+		err=$(<"$tmp")
+		rm -f "$tmp"
+	}
 	err=${err//$'\r'/}
 	case $e in
 	postgres)
@@ -619,10 +625,12 @@ db_probe() { # idx -> one "P|name|st|ver|up|conn|max|size|role|err|curdb|curuser
 		local rep=0 seen=0
 		while IFS= read -r line; do
 			case $line in
-			P\|*) IFS='|' read -r k ver mx role cdb cu <<<"$line"
+			P\|*)
+				IFS='|' read -r k ver mx role cdb cu <<<"$line"
 				seen=1
 				if [[ $role == 1 ]]; then role="read-only"; else role=primary; fi
-				[[ $ver == *MariaDB* ]] && C_ENG[i]=mariadb ;;
+				[[ $ver == *MariaDB* ]] && C_ENG[i]=mariadb
+				;;
 			Uptime\|*) up=${line#*|} ;;
 			Threads_connected\|*) conn=${line#*|} ;;
 			S\|*) size=${line#*|} ;;
@@ -982,7 +990,10 @@ scan_job() { # mode: full | det | sess
 			rm -rf "$tmpd"
 		else
 			prog_begin "${#C_NAME[@]}"
-			for ((i = 0; i < ${#C_NAME[@]}; i++)); do db_probe "$i" </dev/null; prog_step; done
+			for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+				db_probe "$i" </dev/null
+				prog_step
+			done
 		fi
 	fi
 	[[ -n $CURN ]] || return 0
@@ -1090,7 +1101,7 @@ scan_apply() { # [mode] ; stdin: scan_job output
 				have=1
 				[[ ${N_NAME[$j]} == "$CURSCH" ]] && ok=1
 			done
-			((have && !ok)) && CURSCH=""
+			((have && ! ok)) && CURSCH=""
 		fi
 	fi
 	[[ $mode == full ]] && return 0 # an empty list is still a result
@@ -1176,7 +1187,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 			# just read belong to the previous database, read the new one's.
 			# (A sess scan keeps the previous det's DET_FOR, so the same
 			# check applies to it.)
-			if [[ ( $m == det || $m == sess ) ]] && det_stale; then
+			if [[ ($m == det || $m == sess) ]] && det_stale; then
 				build_list
 				start_scan "$SCAN_DONE_MSG" det
 				return 0
@@ -1996,7 +2007,7 @@ sheet_counts() {
 		CNP="$((COUNT - NHEAD)) shown  ·  ${KWP}"
 		;;
 	4)
-		for ((i = 0; i < ${#X_STATE[@]}; i++)); do case ${X_STATE[$i]} in idle | Sleep | "") ;; *) n=$((n + 1)) ;; esac; done
+		for ((i = 0; i < ${#X_STATE[@]}; i++)); do case ${X_STATE[$i]} in idle | Sleep | "") ;; *) n=$((n + 1)) ;; esac done
 		CNP="${COUNT} shown  ·  ${n} active"
 		;;
 	*) CNP="${COUNT} shown" ;;
@@ -2020,7 +2031,7 @@ header_right2() { # cols -> H2 / H2P
 empty_msg() {
 	if [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
-	elif ((!LOADED)); then
+	elif ((! LOADED)); then
 		EMSG="probing database servers…"
 	elif ((SHEET > 0)) && ! cur_ok; then
 		EMSG="pick a server on SERVERS (Enter)"
@@ -2201,7 +2212,7 @@ db_sql() { # idx db sql : run statements in the open terminal (stops at the firs
 		rm -f "$f"
 	}
 	rc=${rc:-1}
-	if ((rc == 0 && !seen)) && [[ -n $end ]]; then
+	if ((rc == 0 && ! seen)) && [[ -n $end ]]; then
 		printf '  %sno complete answer from the server — the statements may not have run; check and retry.%s\n' "$YE" "$R"
 		return 1
 	fi
@@ -3071,7 +3082,10 @@ db_kill_job() { # idx sql -> rc 0 when the server says done
 }
 
 # --- Actions: dump, restore, maintenance ----------------------------------------------------
-db_safe_file() { local s=${1//[^A-Za-z0-9._-]/_}; SF=${s#.}; }
+db_safe_file() {
+	local s=${1//[^A-Za-z0-9._-]/_}
+	SF=${s#.}
+}
 
 db_stamp() { # -> STAMP YYYYmmdd-HHMMSS (one date call, action path only)
 	STAMP=$(date +%Y%m%d-%H%M%S 2>/dev/null)
@@ -3468,7 +3482,10 @@ do_schema() { # S : the next schema, after the last one every schema again
 	for ((j = 0; j < ${#N_NAME[@]}; j++)); do
 		[[ ${N_DB[$j]} == "$CURDB" ]] || continue
 		any=1
-		if ((started)); then next=${N_NAME[$j]}; break; fi
+		if ((started)); then
+			next=${N_NAME[$j]}
+			break
+		fi
 		[[ ${N_NAME[$j]} == "$CURSCH" ]] && started=1
 	done
 	((any)) || {
@@ -3650,7 +3667,7 @@ do_data() { # Enter on TABLES : the table's rows, a page at a time
 			((off < 0)) && off=0
 			;;
 		f | F) off=0 ;;
-		x | X) exp=$((!exp)) ;;
+		x | X) exp=$((! exp)) ;;
 		w | W)
 			ask v "  WHERE (a condition such as  id > 100  — empty: no filter): "
 			if [[ $v == *";"* ]]; then

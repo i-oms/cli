@@ -209,7 +209,6 @@ grad() { # var text r1 g1 b1 r2 g2 b2
 	printf -v "$_v" '%s%s' "$B" "$out"
 }
 
-
 # ============================================================================
 #  Text helpers (DESIGN.md §3)
 # ============================================================================
@@ -400,7 +399,7 @@ size_changed() { # 0 when COLS/ROWS changed (and were updated); forks only when 
 	local oc=$COLS or=$ROWS
 	if ((WINCHED)); then
 		WINCHED=0
-	elif ((!WINCH_SEEN)); then
+	elif ((! WINCH_SEEN)); then
 		((SECONDS < POLL_AT)) && return 1
 	else
 		return 1
@@ -864,7 +863,7 @@ prog_poll() { # parent busy tick: BUSY_PFILE -> BUSY_PCT, builtins only
 prog_set() { # done total : parent-side counting (tick/apply in the parent)
 	local t=${2:-0} p
 	if [[ $t =~ ^[0-9]+$ ]] && ((t > 0)); then
-		p=$(( ${1:-0} * 100 / t ))
+		p=$((${1:-0} * 100 / t))
 		((p > 99)) && p=99
 		((p > BUSY_PCT)) && BUSY_PCT=$p
 	else
@@ -1104,7 +1103,10 @@ confirm_yes() { # prompt -> 0 when the user answered yes (plain, outside the TUI
 # ============================================================================
 #  Platform detection — the one place that names the host OS (AGENTS.md §2)
 # ============================================================================
-on_windows() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+on_windows() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 detect_os() { # -> OS_NAME (macOS / Windows / Linux / uname) and SHELL_NAME
 	case "${OSTYPE:-$(uname -s 2>/dev/null)}" in
@@ -1325,7 +1327,7 @@ spark_to() { # var width "v1 v2 …" [max] : a history line (DESIGN.md §5 "Spar
 		for ((_l = _i; _l < _n; _l++)); do ((_vs[_l] > _top)) && _top=${_vs[_l]}; done
 	fi
 	for ((_l = _n - _i; _l < _w; _l++)); do _pad+="·"; done
-	for ((; _i < _n; _i++)); do
+	for (( ; _i < _n; _i++)); do
 		_v=${_vs[_i]}
 		((_v < 0)) && _v=0
 		if ((_top <= 0)); then _l=0; else _l=$((_v * 7 / _top)); fi
@@ -1343,7 +1345,10 @@ spark_to() { # var width "v1 v2 …" [max] : a history line (DESIGN.md §5 "Spar
 ruler_to() { # var width value warn crit max [code] : a warn/crit scale (DESIGN.md §5 "Threshold ruler")
 	local _w=$2 _v=${3:-} _lw=${4:--} _lc=${5:--} _max=${6:-0} _code=${7:-}
 	local _i _p=-1 _pw=-1 _pc=-1 _valc _s="" _ch
-	((_w > 0)) || { printf -v "$1" '%s' ''; return; }
+	((_w > 0)) || {
+		printf -v "$1" '%s' ''
+		return
+	}
 	((_max > 0)) || _max=1
 	if [[ $_v =~ ^[0-9]+$ ]]; then
 		_v=$((10#$_v))
@@ -1531,7 +1536,11 @@ dl_wrap() { # color text : word-wrap text into DL at DET_W
 	ctl_clean dwt "${2//[$dws]/ }"
 	# The split below must not glob: a '*' or '[...]' in outside text (a
 	# query, a path) would expand against the caller's directory.
-	case $- in *f*) ;; *) set -f; noglob=1 ;; esac
+	case $- in *f*) ;; *)
+		set -f
+		noglob=1
+		;;
+	esac
 	for word in $dwt; do
 		if ((${#line} == 0)); then
 			line=$word
@@ -1645,7 +1654,7 @@ det_scroll_rule() { # row range : rewrite the caption rule as "──── ] sc
 	((DET_FOCUS)) && c=$A
 	((DET_OFF > 0)) && up=$c
 	((DET_OFF < DET_MAX)) && dn=$c
-	if ((!DET_FOCUS)); then
+	if ((! DET_FOCUS)); then
 		hint="${B}]${R}${DI} scroll${R} "
 		hp="] scroll "
 	fi
@@ -2013,8 +2022,14 @@ sheet_status() { # width -> ST_C / ST_P
 			((max < 4)) && max=4
 			filled=$(((pct * bw + 50) / 100))
 			((pct > 0 && filled == 0)) && filled=1
-			for ((i = 0; i < filled; i++)); do bar+="█"; tarp+="#"; done
-			for ((i = filled; i < bw; i++)); do bar+="░"; tarp+="-"; done
+			for ((i = 0; i < filled; i++)); do
+				bar+="█"
+				tarp+="#"
+			done
+			for ((i = filled; i < bw; i++)); do
+				bar+="░"
+				tarp+="-"
+			done
 			bp="  ${A}${bar}${R} ${DI}${pct} %${R}"
 			bpp="  ${tarp} ${pct} %"
 		fi
@@ -2161,7 +2176,7 @@ sheet_render_compact() {
 	L+=("${RU}${_r}${R}")
 	sheet_status_line_compact "$cols"
 	L+=("$SL")
-	SL_ROW=$(( ${#L[@]} ))
+	SL_ROW=$((${#L[@]}))
 	SL_COLS=$cols
 	SL_COMPACT=1
 	while ((${#L[@]} < rows)); do L+=(""); done
@@ -2269,7 +2284,7 @@ sheet_render() {
 	L+=("$KEYS")
 	sheet_status_line "$cols"
 	L+=("$SL")
-	SL_ROW=$(( ${#L[@]} ))
+	SL_ROW=$((${#L[@]}))
 	SL_COLS=$cols
 	SL_COMPACT=0
 
@@ -2377,18 +2392,39 @@ sheet_ev() {
 
 	# The detail pane has the focus: the moving keys scroll it. Once it no
 	# longer scrolls (a resize, a rescan) the focus goes back to the list.
-	if ((DET_FOCUS && !HELP)); then
+	if ((DET_FOCUS && ! HELP)); then
 		if ((DET_MAX == 0)); then
 			DET_FOCUS=0
 		else
 			case "$EV" in
-			UP | KEY:k | SUP) det_scroll -1 ; return 0 ;;
-			DOWN | KEY:j | SDOWN) det_scroll 1 ; return 0 ;;
-			PGUP) det_scroll -"$DET_PAGE" ; return 0 ;;
-			PGDN) det_scroll "$DET_PAGE" ; return 0 ;;
-			HOME | KEY:g) DET_OFF=0 ; return 0 ;;
-			END | KEY:G) DET_OFF=$DET_MAX ; return 0 ;;
-			ESC | "KEY:[" | "KEY:]") DET_FOCUS=0 ; return 0 ;;
+			UP | KEY:k | SUP)
+				det_scroll -1
+				return 0
+				;;
+			DOWN | KEY:j | SDOWN)
+				det_scroll 1
+				return 0
+				;;
+			PGUP)
+				det_scroll -"$DET_PAGE"
+				return 0
+				;;
+			PGDN)
+				det_scroll "$DET_PAGE"
+				return 0
+				;;
+			HOME | KEY:g)
+				DET_OFF=0
+				return 0
+				;;
+			END | KEY:G)
+				DET_OFF=$DET_MAX
+				return 0
+				;;
+			ESC | "KEY:[" | "KEY:]")
+				DET_FOCUS=0
+				return 0
+				;;
 			esac
 		fi
 	fi
@@ -2424,7 +2460,7 @@ sheet_ev() {
 		;;
 	ESC)
 		# Esc closes an overlay first; on the bare list it drops the marks.
-		if ((!HELP && !SETTINGS && NMARK > 0)); then
+		if ((! HELP && ! SETTINGS && NMARK > 0)); then
 			MARKS=" "
 			build_list
 		fi
@@ -2453,7 +2489,7 @@ sheet_ev() {
 		HELP=0
 		;;
 	KEY:\?)
-		HELP=$((!HELP))
+		HELP=$((! HELP))
 		((HELP)) && SETTINGS=0
 		;;
 	MOUSE:*) sheet_mouse "${EV#MOUSE:}" ;;
@@ -2694,9 +2730,18 @@ pick_file() {
 		_pin=${_pin%"${_pin##*[![:space:]]}"}
 		case $_pin in
 		"") return 1 ;;
-		n) ((_pp + 1 < _pt)) && _pp=$((_pp + 1)); continue ;;
-		p) ((_pp > 0)) && _pp=$((_pp - 1)); continue ;;
-		.) _ph=$((1 - _ph)) _pp=0; continue ;;
+		n)
+			((_pp + 1 < _pt)) && _pp=$((_pp + 1))
+			continue
+			;;
+		p)
+			((_pp > 0)) && _pp=$((_pp - 1))
+			continue
+			;;
+		.)
+			_ph=$((1 - _ph)) _pp=0
+			continue
+			;;
 		/*)
 			# /text filters; /a/b (or anything that exists) is a path.
 			if [[ ! -e $_pin && ${_pin#/} != */* ]]; then

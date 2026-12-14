@@ -97,15 +97,15 @@ C_ID=() C_NAME=() C_BINS=() C_VARGS=() C_MGRS=() C_PKG=()
 
 # What the scan found (scan_apply)
 H_OS="" H_SHELL="" H_PROFILE="" H_PM=""
-R_STATE=() R_VER=() R_PATH=() R_OWNER=() R_NOTE=()              # by catalog index
-W_RT=() W_NAME=() W_PATH=() W_VER=() W_KIND=() W_OWNER=()        # every copy
-M_ID=() M_RT=() M_PATH=() M_INIT=() M_PROF=()                    # managers
-V_RT=() V_MGR=() V_VER=() V_DEF=() V_CUR=() V_PATH=()            # versions
-Q_RT=() Q_FILE=() Q_VAL=()                                       # project pins
+R_STATE=() R_VER=() R_PATH=() R_OWNER=() R_NOTE=()        # by catalog index
+W_RT=() W_NAME=() W_PATH=() W_VER=() W_KIND=() W_OWNER=() # every copy
+M_ID=() M_RT=() M_PATH=() M_INIT=() M_PROF=()             # managers
+V_RT=() V_MGR=() V_VER=() V_DEF=() V_CUR=() V_PATH=()     # versions
+Q_RT=() Q_FILE=() Q_VAL=()                                # project pins
 P_DIR=() P_OK=() P_NBIN=() P_DUP=() P_SRC=() P_SHD=() P_SHS=() P_EX=() P_BY=() P_OV=()
 E_NAME=() E_VAL=() E_SRC=() E_LINE=() E_KIND=() E_ISSUE=() E_TYPE=() # variables
-X_SEV=() X_TEXT=() X_SHEET=() X_KEY=() X_FIX=()                  # doctor
-U_RAW=() U_UNIX=() U_TYPE=""                                     # Windows user PATH
+X_SEV=() X_TEXT=() X_SHEET=() X_KEY=() X_FIX=()                      # doctor
+U_RAW=() U_UNIX=() U_TYPE=""                                         # Windows user PATH
 B_FILE="" B_EXISTS=0 B_HAS=0 B_DEDUP=0 B_FRONT="" B_INITS=""
 BV_NAME=() BV_VAL=() B_EXTRA=()
 
@@ -118,7 +118,10 @@ LIST_TOP=6
 LIST_BOTTOM=21
 
 # --- Small helpers (also used by --list, so they never come from the lib) -----
-ev_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+ev_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 ev_trim() { # text -> ET without leading/trailing blanks
 	ET=${1#"${1%%[![:space:]]*}"}
@@ -350,7 +353,7 @@ block_read() { # file -> BV_NAME/BV_VAL, B_INITS, B_FRONT, B_DEDUP, B_EXTRA, B_H
 	B_EXISTS=1
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
-		if ((!inb)); then
+		if ((! inb)); then
 			[[ $line == "$BLK_OPEN" ]] && inb=1 && B_HAS=1
 			continue
 		fi
@@ -1398,7 +1401,7 @@ derive() { # cross-references and the doctor list (fork-free)
 			[[ ${V_RT[$j]} == "${Q_RT[$k]}" ]] || continue
 			[[ ${V_VER[$j]} == "$v" || ${V_VER[$j]} == "$v".* || ${V_VER[$j]} == "$v"-* ]] && hit=1 && break
 		done
-		if ((!hit)) && cat_index "${Q_RT[$k]}"; then
+		if ((! hit)) && cat_index "${Q_RT[$k]}"; then
 			[[ ${R_VER[$CI]} == "$v" || ${R_VER[$CI]} == "$v".* ]] && hit=1
 		fi
 		((hit)) || xadd y "project wants ${Q_RT[$k]} ${Q_VAL[$k]} (${Q_FILE[$k]}) — not installed" 1 "${Q_RT[$k]}" "pin:${Q_RT[$k]}:$v"
@@ -1583,7 +1586,7 @@ rt_mgrs() { # runtime id -> RMG, the managers present for it ("" when none)
 }
 
 prim_label() { # -> PRIM, what Enter does for the selection
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		PRIM=refresh
 		return
 	fi
@@ -1920,7 +1923,7 @@ det_doctor() {
 build_details() { # [visible rows]
 	DL=()
 	CTA_AT=-1
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		det_missing
 		return
 	fi
@@ -1986,7 +1989,7 @@ sheet_counts() {
 
 header_right2() { # cols -> H2 / H2P
 	local n=${#X_SEV[@]}
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		H2P="probing…"
 		H2="${DI}${H2P}${R}"
 		return
@@ -2011,7 +2014,7 @@ header_right2() { # cols -> H2 / H2P
 }
 
 empty_msg() {
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		EMSG="probing runtimes…"
 	elif [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
@@ -2418,7 +2421,7 @@ block_apply() { # the block state (BV_*, B_*) -> PF rewritten with it (preview +
 			while IFS= read -r line || [[ -n $line ]]; do
 				n=$((n + 1))
 				((n == 1)) && [[ $line == *$'\r' ]] && eol=$'\r'
-				if ((!inb)) && [[ ${line%$'\r'} == "$BLK_OPEN" ]]; then
+				if ((! inb)) && [[ ${line%$'\r'} == "$BLK_OPEN" ]]; then
 					inb=1
 					done=1
 					if ((${#BT[@]})); then
@@ -2445,7 +2448,7 @@ block_apply() { # the block state (BV_*, B_*) -> PF rewritten with it (preview +
 			done <"$PF"
 		fi
 		for k in ${pend[@]+"${pend[@]}"}; do printf '%s\n' "$k"; done
-		if ((!done && ${#BT[@]})); then
+		if ((! done && ${#BT[@]})); then
 			[[ -n ${last%$'\r'} && ${#pend[@]} -eq 0 ]] && printf '%s\n' "$eol"
 			for k in "${BT[@]}"; do printf '%s%s\n' "$k" "$eol"; done
 		fi
@@ -3127,7 +3130,7 @@ do_pin() { # p
 }
 
 activate() { # Enter / o / second click
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		start_scan
 		return
 	fi

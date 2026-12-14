@@ -7,20 +7,20 @@ keys) is AGENTS.md §5l once `HANDOFF.md` is merged.
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh proc`), `--list`, `--help` |
-| `tool.conf` | name=Processes, desc=Processes, CPU and memory, trees, signals and priorities |
-| `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `PLAN.md` | This file |
+| File            | Role                                                                          |
+| --------------- | ----------------------------------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh proc`), `--list`, `--help`                                 |
+| `tool.conf`     | name=Processes, desc=Processes, CPU and memory, trees, signals and priorities |
+| `settings.conf` | UI preferences (created on first change, git-ignored)                         |
+| `PLAN.md`       | This file                                                                     |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Decisions (2026-12-03)
 

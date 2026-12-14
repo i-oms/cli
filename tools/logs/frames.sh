@@ -233,9 +233,9 @@ fr_logs_linux() {
 	)
 
 	# Saved searches: within, over, not yet run, a long name, a bad line.
-	Q_NAME=(nginx-5xx auth-failures deploys \
+	Q_NAME=(nginx-5xx auth-failures deploys
 		"日本語 api deploy 2026-12-13 a very long saved search name that must clip" app-errors)
-	Q_SRC=("file:/var/log/nginx/access.log;file:/var/log/nginx/error.log" file:/var/log/auth.log \
+	Q_SRC=("file:/var/log/nginx/access.log;file:/var/log/nginx/error.log" file:/var/log/auth.log
 		file:/home/dev/app/logs/api.log "file:/var/log/syslog" "file:/var/log/syslog")
 	Q_MODE=(regex text-cs text text text)
 	Q_WIN=(1h 24h 7d 30m 1h)

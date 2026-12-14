@@ -56,34 +56,34 @@ tab, plus `R` reset, `B` bold, `D` dim attribute.
 
 ### Base palette (accent = orange)
 
-| Token | Meaning | Truecolor | 256 | 16 | repad.dev source |
-| --- | --- | --- | --- | --- | --- |
-| `A` | accent, active, focus (redline) | `38;2;255;122;89` | `38;5;209` | `91` | `--accent #ff7a59` |
-| `A2` | secondary accent (paid), lavender | `38;2;185;168;255` | `38;5;147` | `35` | — |
-| `CY` | free tier / info, sky | `38;2;143;211;255` | `38;5;117` | `36` | `--highlight #8fd3ff` |
-| `GR` | installed / success, mint | `38;2;95;224;168` | `38;5;79` | `32` | `--ok #5fe0a8` |
-| `YE` | warning / action needed, amber | `38;2;255;210;122` | `38;5;222` | `33` | — |
-| `RE` | error, coral | `38;2;255;147;136` | `38;5;210` | `31` | `--error #ff9388` |
-| `DI` | secondary text, hints | `38;2;120;146;186` | `38;5;67` | `90` | near `--foreground-dim` |
-| `TX` | body text, ice | `38;2;222;233;250` | `38;5;189` | `37` | near `--foreground #eaf2ff` |
-| `MU` | muted text (values) | `38;2;185;204;232` | `38;5;153` | `37` | `--foreground-muted #b9cce8` |
-| `RU` | rules, divider (construction line) | `38;2;52;79;115` | `38;5;60` | `34` | `--border` over navy |
-| `SB` | selection / overlay surface | `48;2;20;54;95` | `48;5;17` | `44` | `--surface-raised #14365f` |
-| `TABBG` | active tab background | = accent | = accent | per accent | `--accent` |
-| `TABFG` | active tab foreground, navy ink | `38;2;10;35;66` | `38;5;17` | `30` | `--background #0a2342` |
+| Token   | Meaning                            | Truecolor          | 256        | 16         | repad.dev source             |
+| ------- | ---------------------------------- | ------------------ | ---------- | ---------- | ---------------------------- |
+| `A`     | accent, active, focus (redline)    | `38;2;255;122;89`  | `38;5;209` | `91`       | `--accent #ff7a59`           |
+| `A2`    | secondary accent (paid), lavender  | `38;2;185;168;255` | `38;5;147` | `35`       | —                            |
+| `CY`    | free tier / info, sky              | `38;2;143;211;255` | `38;5;117` | `36`       | `--highlight #8fd3ff`        |
+| `GR`    | installed / success, mint          | `38;2;95;224;168`  | `38;5;79`  | `32`       | `--ok #5fe0a8`               |
+| `YE`    | warning / action needed, amber     | `38;2;255;210;122` | `38;5;222` | `33`       | —                            |
+| `RE`    | error, coral                       | `38;2;255;147;136` | `38;5;210` | `31`       | `--error #ff9388`            |
+| `DI`    | secondary text, hints              | `38;2;120;146;186` | `38;5;67`  | `90`       | near `--foreground-dim`      |
+| `TX`    | body text, ice                     | `38;2;222;233;250` | `38;5;189` | `37`       | near `--foreground #eaf2ff`  |
+| `MU`    | muted text (values)                | `38;2;185;204;232` | `38;5;153` | `37`       | `--foreground-muted #b9cce8` |
+| `RU`    | rules, divider (construction line) | `38;2;52;79;115`   | `38;5;60`  | `34`       | `--border` over navy         |
+| `SB`    | selection / overlay surface        | `48;2;20;54;95`    | `48;5;17`  | `44`       | `--surface-raised #14365f`   |
+| `TABBG` | active tab background              | = accent           | = accent   | per accent | `--accent`                   |
+| `TABFG` | active tab foreground, navy ink    | `38;2;10;35;66`    | `38;5;17`  | `30`       | `--background #0a2342`       |
 
 ### Accent variants
 
 Only `A`, `A2` and `TABBG` change with the accent; `SB` is the same navy sheet
 for every accent. `CY/GR/YE/RE/DI/TX/MU/RU/SB/TABFG` stay fixed.
 
-| Accent | `A` = `TABBG` hue (TC / 256 / 16 fg / 16 bg) | `A2` (TC / 256) | Gradient `g1 → g2` |
-| --- | --- | --- | --- |
-| orange (default) | 255,122,89 / 209 / 91 / 41 | 185,168,255 / 147 | 255,122,89 → 255,176,120 |
-| blue | 122,170,255 / 111 / 34 / 44 | 185,168,255 / 147 | 122,170,255 → 143,211,255 |
-| violet | 185,168,255 / 147 / 35 / 45 | 122,170,255 / 111 | 185,168,255 → 122,170,255 |
-| cyan | 143,211,255 / 117 / 36 / 46 | 185,168,255 / 147 | 143,211,255 → 95,224,168 |
-| green | 95,224,168 / 79 / 32 / 42 | 143,211,255 / 117 | 95,224,168 → 143,211,255 |
+| Accent           | `A` = `TABBG` hue (TC / 256 / 16 fg / 16 bg) | `A2` (TC / 256)   | Gradient `g1 → g2`        |
+| ---------------- | -------------------------------------------- | ----------------- | ------------------------- |
+| orange (default) | 255,122,89 / 209 / 91 / 41                   | 185,168,255 / 147 | 255,122,89 → 255,176,120  |
+| blue             | 122,170,255 / 111 / 34 / 44                  | 185,168,255 / 147 | 122,170,255 → 143,211,255 |
+| violet           | 185,168,255 / 147 / 35 / 45                  | 122,170,255 / 111 | 185,168,255 → 122,170,255 |
+| cyan             | 143,211,255 / 117 / 36 / 46                  | 185,168,255 / 147 | 143,211,255 → 95,224,168  |
+| green            | 95,224,168 / 79 / 32 / 42                    | 143,211,255 / 117 | 95,224,168 → 143,211,255  |
 
 In 16-color mode `A2` is `35` (magenta), or `34` when the accent itself is
 violet. In 256/16 modes the wordmark is bold accent, no gradient. All of this
@@ -136,17 +136,17 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 
 ### Full layout (≥ 64×16, or `layout=comfortable`)
 
-| Row | Content |
-| --- | --- |
-| 1 | wordmark + version left; `DWG <no> · OS · shell` right |
-| 2 | subtitle left; node · npm right |
-| 3 | rule |
-| 4 | sheet-numbered tabs, or the search prompt while searching |
-| 5 | rule with `┬` on the divider column |
-| 6 … `rows-3` | two panes: list left, details right |
-| `rows-2` | rule with `┴` on the divider column |
-| `rows-1` | key legend |
-| `rows` | status legend left, `counters │ SHEET nn/nn` right (or toast) |
+| Row          | Content                                                       |
+| ------------ | ------------------------------------------------------------- |
+| 1            | wordmark + version left; `DWG <no> · OS · shell` right        |
+| 2            | subtitle left; node · npm right                               |
+| 3            | rule                                                          |
+| 4            | sheet-numbered tabs, or the search prompt while searching     |
+| 5            | rule with `┬` on the divider column                           |
+| 6 … `rows-3` | two panes: list left, details right                           |
+| `rows-2`     | rule with `┴` on the divider column                           |
+| `rows-1`     | key legend                                                    |
+| `rows`       | status legend left, `counters │ SHEET nn/nn` right (or toast) |
 
 - Left pane width `lw = clamp(floor(cols * 0.46), 36, cols - 26)`; divider on
   column `lw+1` as `│`; right pane `rw = cols - lw - 1`; detail width
@@ -171,15 +171,15 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 
 ### Compact layout (< 64×16, or `layout=compact`)
 
-| Row | Content |
-| --- | --- |
-| 1 | wordmark + version left, OS right |
-| 2 | rule |
-| 3 | tabs, or search prompt |
-| 4 | rule |
-| 5 … `rows-2` | one line per item |
-| `rows-1` | rule |
-| `rows` | keys left, "N shown" right |
+| Row          | Content                           |
+| ------------ | --------------------------------- |
+| 1            | wordmark + version left, OS right |
+| 2            | rule                              |
+| 3            | tabs, or search prompt            |
+| 4            | rule                              |
+| 5 … `rows-2` | one line per item                 |
+| `rows-1`     | rule                              |
+| `rows`       | keys left, "N shown" right        |
 
 - `namew = max(8, cols - 21)`; each row is `namew + 20` cells:
   marker, dot, name, tier, right-aligned 10-cell status. A tool with no tier
@@ -469,25 +469,25 @@ line with aligned descriptions; closes with `?` or `Esc`.
 
 ## 6. Interaction conventions
 
-| Key | Action |
-| --- | --- |
-| `↑`/`↓`, `j`/`k` | move |
-| `PgUp`/`PgDn` | move one page (8 rows) |
-| `Home`/`g`, `End`/`G` | first / last |
-| `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filters |
-| `<`/`>`, `Shift-←`/`Shift-→` | sheet tools: scroll long names in the list sideways |
-| `]` / `[`, `Shift-↑`/`Shift-↓` | sheet tools: focus the detail pane (then `↑`/`↓`, `PgUp`/`PgDn`, `g`/`G` scroll it) / back to the list; scroll it from either side |
-| `Enter`, `o` | activate (open; install first if needed) |
-| `i` | install |
-| `u` | uninstall (confirmed) — the dispatcher uses it for its own launcher command |
-| `c` | clear cache (confirmed) |
-| `r` | refresh state |
-| `/` | search |
-| `s` | settings |
-| `?` | help |
-| `q`, `Q`, `Ctrl-C` | quit and restore the terminal (standalone) |
-| `q`, `b` | hosted by the toolbox: back to the toolbox's tool list |
-| `Q`, `Ctrl-C` | hosted by the toolbox: quit the tool and the toolbox |
+| Key                                 | Action                                                                                                                             |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `↑`/`↓`, `j`/`k`                    | move                                                                                                                               |
+| `PgUp`/`PgDn`                       | move one page (8 rows)                                                                                                             |
+| `Home`/`g`, `End`/`G`               | first / last                                                                                                                       |
+| `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filters                                                                                                                      |
+| `<`/`>`, `Shift-←`/`Shift-→`        | sheet tools: scroll long names in the list sideways                                                                                |
+| `]` / `[`, `Shift-↑`/`Shift-↓`      | sheet tools: focus the detail pane (then `↑`/`↓`, `PgUp`/`PgDn`, `g`/`G` scroll it) / back to the list; scroll it from either side |
+| `Enter`, `o`                        | activate (open; install first if needed)                                                                                           |
+| `i`                                 | install                                                                                                                            |
+| `u`                                 | uninstall (confirmed) — the dispatcher uses it for its own launcher command                                                        |
+| `c`                                 | clear cache (confirmed)                                                                                                            |
+| `r`                                 | refresh state                                                                                                                      |
+| `/`                                 | search                                                                                                                             |
+| `s`                                 | settings                                                                                                                           |
+| `?`                                 | help                                                                                                                               |
+| `q`, `Q`, `Ctrl-C`                  | quit and restore the terminal (standalone)                                                                                         |
+| `q`, `b`                            | hosted by the toolbox: back to the toolbox's tool list                                                                             |
+| `Q`, `Ctrl-C`                       | hosted by the toolbox: quit the tool and the toolbox                                                                               |
 
 - **Tool-specific keys** extend the table without reusing its letters for
   something else. The docker tool keeps `i` = new (run / pull / create),
@@ -680,7 +680,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
   bare list drops the marks. A marked row shows an accent `✔` in the cell
   between the selection bar and the dot (that cell is a space otherwise, so
   nothing shifts). The status line reads `✔ N marked · Space toggle  a
-  all/none  d remove all`; in compact layout the counter becomes
+all/none  d remove all`; in compact layout the counter becomes
   `✔ N marked`. Bulk actions confirm once, list every item, and clear the
   marks. Capitals are used where the lowercase
   letter is taken (`r` refresh / `R` restart, `l` right / `L` logs, `s`
@@ -706,7 +706,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
 
 - Key decoding is shared (`read_ev` in `lib/tui.sh`) and must accept **both**
   Enter encodings: CR (`\r`, usual in raw mode) and LF (`\n`, Windows/ConPTY).
-  `read -n1` consumes an LF as its delimiter and returns an *empty* string with
+  `read -n1` consumes an LF as its delimiter and returns an _empty_ string with
   status 0, so an empty read is Enter — never an empty `KEY:` that gets dropped.
 - **Live resize.** Every layout is computed from `COLS`/`ROWS` on each render,
   so resizing the window re-lays out the whole screen (full ↔ compact ↔ "too
@@ -751,11 +751,11 @@ line with aligned descriptions; closes with `?` or `Esc`.
 - Keys used by the agents tool (reuse these names for new tools where the
   concept exists):
 
-  | Key | Values | Default |
-  | --- | --- | --- |
+  | Key      | Values                                  | Default  |
+  | -------- | --------------------------------------- | -------- |
   | `accent` | `orange` `blue` `violet` `cyan` `green` | `orange` |
-  | `colors` | `auto` `truecolor` `256` `16` | `auto` |
-  | `layout` | `auto` `comfortable` `compact` | `auto` |
+  | `colors` | `auto` `truecolor` `256` `16`           | `auto`   |
+  | `layout` | `auto` `comfortable` `compact`          | `auto`   |
 
 - Write the file only when something actually changes; tolerate a read-only
   directory (silently skip persistence, keep the live change).

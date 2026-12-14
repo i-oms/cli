@@ -157,7 +157,10 @@ NPM_ROOT=""
 
 # on_windows lives in lib/tui.sh; this fallback only exists for a lone copy of
 # the folder, so `--list` still works without the library (AGENTS.md inv. 6).
-[[ -n ${_TUI_LIB_LOADED:-} ]] || on_windows() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || on_windows() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 # Progress counting for the busy bar (lib/tui.sh prog_*), no-ops in a lone copy.
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
@@ -853,7 +856,7 @@ render_compact() {
 	fi
 	spread_to SL "$keys" "$kp" "$rinf" "$rinfp" "$cols"
 	L+=("$SL")
-	AG_SL_ROW=$(( ${#L[@]} ))
+	AG_SL_ROW=$((${#L[@]}))
 	AG_SL_COLS=$cols
 	AG_SL_COMPACT=1
 
@@ -1058,10 +1061,9 @@ render() {
 	L+=("$keys")
 	agents_status_line "$cols"
 	L+=("$SL")
-	AG_SL_ROW=$(( ${#L[@]} ))
+	AG_SL_ROW=$((${#L[@]}))
 	AG_SL_COLS=$cols
 	AG_SL_COMPACT=0
-
 
 	while ((${#L[@]} < rows)); do L+=(""); done
 	draw_frame

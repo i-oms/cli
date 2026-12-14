@@ -143,8 +143,8 @@ PRIM="details"
 LOADED=0
 OSSL=pending # pending | ok | missing
 OSSL_VER=""
-CB_VER=""      # certbot version; "" = not installed
-AC_BIN=""      # acme.sh path; "" = not installed
+CB_VER="" # certbot version; "" = not installed
+AC_BIN="" # acme.sh path; "" = not installed
 AC_VER=""
 TODAY_UI=""
 JOB="" # scan | act
@@ -164,7 +164,7 @@ LE_WORD="Let's Encrypt"
 # One certificate row (both engines):
 LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
 LE_DOMS=() LE_ST=() LE_AUTO=() LE_CA=() LE_NEXT=() LE_HOOK=() LE_KEYF=() LE_REC=()
-PV_SAVED=() # per provider: 2 all required variables saved for acme.sh, 1 some, 0 none
+PV_SAVED=()  # per provider: 2 all required variables saved for acme.sh, 1 some, 0 none
 PV_HASINI=() # per provider: 1 when the certbot credentials file exists
 SU_ID=()     # setup rows: certbot cbsched acme accron legacy
 
@@ -283,7 +283,10 @@ EOF
 	TODAY=$CIV
 }
 
-is_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+is_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 acme_find() { # -> AC_BIN ("" when acme.sh is not installed)
 	AC_BIN=""
@@ -606,7 +609,7 @@ acct_put() { # VAR VALUE : SAVED_VAR='VALUE' in account.conf ("" removes both fo
 			x=${x#export }
 			case $x in
 			"SAVED_$n="*)
-				if [[ -n $v ]] && ((!put)); then
+				if [[ -n $v ]] && ((! put)); then
 					printf "SAVED_%s='%s'\n" "$n" "$v" >>"$tmp"
 					put=1
 				fi
@@ -621,7 +624,7 @@ acct_put() { # VAR VALUE : SAVED_VAR='VALUE' in account.conf ("" removes both fo
 			printf '%s\n' "$line" >>"$tmp"
 		done <"$ACCT"
 	fi
-	[[ -n $v ]] && ((!put)) && printf "SAVED_%s='%s'\n" "$n" "$v" >>"$tmp"
+	[[ -n $v ]] && ((! put)) && printf "SAVED_%s='%s'\n" "$n" "$v" >>"$tmp"
 	if [[ -e $ACCT ]]; then
 		cat -- "$tmp" >"$ACCT" && rm -f -- "$tmp"
 	else
@@ -1188,7 +1191,7 @@ det_empty() {
 		DL+=("${TX}to clear the search.${R}")
 		return
 	fi
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		DL+=("${TX}Reading certificates…${R}")
 		return
 	fi
@@ -1249,7 +1252,7 @@ sheet_legend() { # -> ST_C / ST_P
 sheet_counts() { CNP="${COUNT} shown  ·  ${NEXP} expiring"; }
 
 empty_msg() { # -> EMSG
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		EMSG="reading certificates…"
 	elif [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
@@ -1262,7 +1265,7 @@ empty_msg() { # -> EMSG
 
 header_right2() { # cols -> H2 / H2P
 	local a b
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		H2P="reading…"
 		H2="${DI}${H2P}${R}"
 		return
@@ -1379,7 +1382,7 @@ ini_write() { # tmpfile target : root-owned 0600 copy of a credentials file
 
 need_engine() {
 	[[ -n $CB_VER || -n $AC_BIN ]] && return 0
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		toast "still reading…" "$YE"
 	else
 		toast "no certbot or acme.sh — install one on SETUP (3)" "$RE"
@@ -1489,7 +1492,7 @@ pv_set() { # Enter / i on the DNS sheet
 	sel_gi || return
 	action_busy && return
 	local i=$GI a
-	if [[ -z $AC_BIN && ( -z $CB_VER || ${PV_CB[$i]} == - ) ]]; then
+	if [[ -z $AC_BIN && (-z $CB_VER || ${PV_CB[$i]} == -) ]]; then
 		toast "install acme.sh (or certbot with a ${PV_ID[$i]} plugin) first — SETUP (3)" "$YE"
 		return
 	fi
@@ -1781,7 +1784,7 @@ EOF2
 			[[ ${PV_ID[$pvi]} == godaddy ]] && printf '  %scertbot needs the third-party plugin: pip install certbot-dns-godaddy\n  (in certbot'"'"'s own Python; SETUP → certbot lists the installed plugins).%s\n' "$DI" "$R"
 			if [[ ${PV_INI[$pvi]} != - ]]; then
 				ini="$LE_DIR/${PV_ID[$pvi]}.ini"
-				if ((!PV_HASINI[pvi])); then
+				if ((! PV_HASINI[pvi])); then
 					printf '\n  %s%s has no credentials file yet; type the key now.%s\n' "$DI" "${PV_NAME[$pvi]}" "$R"
 					if ! cred_collect "$pvi" keep || ! cred_save_ini "$pvi"; then
 						term_close "cancelled — no credentials" "$RE"

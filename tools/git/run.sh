@@ -115,9 +115,9 @@ R_FETCH=() R_CODE=() R_WORD=() R_SYNC=()
 ORD=() # display order of R_* (by SORT)
 
 # The picked repo (sheets 02-04) and what the detail job found in it
-CUR=""   # its path
-CURI=-1  # its R_* index
-DCUR=""  # the path the detail arrays belong to
+CUR=""    # its path
+CURI=-1   # its R_* index
+DCUR=""   # the path the detail arrays belong to
 DSTATE="" # "" | pending | ok
 D_GITKB=""
 C_XY=() C_PATH=() C_ORIG=() C_KIND=() C_ADD=() C_DEL=()
@@ -140,7 +140,10 @@ LIST_BOTTOM=21
 PRUNE_NAMES="node_modules vendor .venv venv .tox .cache bower_components Library AppData \$RECYCLE.BIN .Trash"
 
 # --- Plain helpers (no lib: --list and the background jobs use these) ------
-gt_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+gt_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 gt_trim() { # var text : strip surrounding whitespace and a CR
 	local _t=${2%$'\r'}
@@ -691,11 +694,17 @@ gt_before() { # a b -> 0 when row a sorts before row b
 		ra=$RK
 		gt_rank "${R_CODE[$2]}"
 		rb=$RK
-		((ra != rb)) && { ((ra < rb)); return; }
+		((ra != rb)) && {
+			((ra < rb))
+			return
+		}
 		;;
 	recent)
 		ra=${R_CT[$1]:-0} rb=${R_CT[$2]:-0}
-		((ra != rb)) && { ((ra > rb)); return; }
+		((ra != rb)) && {
+			((ra > rb))
+			return
+		}
 		;;
 	esac
 	[[ ${R_NAME[$1]} < "${R_NAME[$2]}" ]]
@@ -1055,8 +1064,14 @@ gt_change_word() { # change index -> CW (word) / CC (code)
 gt_track_ab() { # "[ahead 1, behind 2]" -> TA / TB
 	local t=$1
 	TA=0 TB=0
-	[[ $t == *ahead\ * ]] && { TA=${t#*ahead }; TA=${TA%%[!0-9]*}; }
-	[[ $t == *behind\ * ]] && { TB=${t#*behind }; TB=${TB%%[!0-9]*}; }
+	[[ $t == *ahead\ * ]] && {
+		TA=${t#*ahead }
+		TA=${TA%%[!0-9]*}
+	}
+	[[ $t == *behind\ * ]] && {
+		TB=${t#*behind }
+		TB=${TB%%[!0-9]*}
+	}
 	[[ $TA =~ ^[0-9]+$ ]] || TA=0
 	[[ $TB =~ ^[0-9]+$ ]] || TB=0
 }
@@ -2308,7 +2323,7 @@ do_add() { # i : add a folder to scan, or clone a URL into one
 		for ((i = 0; i < ${#ROOT_PATH[@]}; i++)); do
 			gt_under "$folder" "${ROOT_PATH[$i]}" && inside=1
 		done
-		if ((!inside)); then
+		if ((! inside)); then
 			ask a "  Add ${folder%/} to the scanned folders? [Y/n] "
 			[[ $a == [nN]* ]] || gt_add_root "${folder%/}" "$DEF_DEPTH"
 		fi

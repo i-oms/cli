@@ -8,23 +8,23 @@ the coordinator merges it, that text lives in `HANDOFF.md` in this folder.
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh backup`), `--list`, `--run ID`, `--verify ID [FILE]`, `--help` |
-| `tool.conf` | Module metadata: name, description, entry |
-| `jobs.conf` | Backup jobs, one per line (created on first save, git-ignored) |
-| `state/` | `backup.log`, `<id>.last`, `locks/`, `verify.list`, `sched-<id>.sh` launchers (git-ignored) |
-| `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `HANDOFF.md` | Doc text for the coordinator to merge (deleted after the merge) |
-| `PLAN.md` | This file |
+| File            | Role                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh backup`), `--list`, `--run ID`, `--verify ID [FILE]`, `--help`           |
+| `tool.conf`     | Module metadata: name, description, entry                                                   |
+| `jobs.conf`     | Backup jobs, one per line (created on first save, git-ignored)                              |
+| `state/`        | `backup.log`, `<id>.last`, `locks/`, `verify.list`, `sched-<id>.sh` launchers (git-ignored) |
+| `settings.conf` | UI preferences (created on first change, git-ignored)                                       |
+| `HANDOFF.md`    | Doc text for the coordinator to merge (deleted after the merge)                             |
+| `PLAN.md`       | This file                                                                                   |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Next step
 
@@ -81,7 +81,7 @@ compact.
 2. Frame sweep: source `run.sh`, feed `scan_apply` fixture lines (`N|`, `S|`,
    `J|line|id|type|src|dest|sched|keep|excl|opt|bad|raw` with `¦` for `|` in
    raw, `X|i|words|next`, `I|i|on|stale|off|na|sched`, `T|i|rc|when|ago|dur|
-   kb|path|msg`, `K|i|pid`, `D|i|freekb`, `P|i|path|kb|files|ver|msg`,
+kb|path|msg`, `K|i|pid`, `D|i|freekb`, `P|i|path|kb|files|ver|msg`,
    `G|when|id|status|msg`), widths 40–200 × heights 8/16/24/40 × 3 sheets ×
    3 color depths × plain/help/settings/search/no-results/toast/busy/last/
    empty, replay with `check_frames.py`.

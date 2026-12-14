@@ -7,19 +7,19 @@ row model, actions, guards) is AGENTS.md §5f; keys are in DESIGN.md §6.
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh services`), `--list`, `--help` |
-| `tool.conf` | Module metadata: name, description, entry |
+| File            | Role                                                  |
+| --------------- | ----------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh services`), `--list`, `--help`     |
+| `tool.conf`     | Module metadata: name, description, entry             |
 | `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `PLAN.md` | This file |
+| `PLAN.md`       | This file                                             |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
+| #   | Task | Status |
+| --- | ---- | ------ |
 
 ## Task 1 — complete every operation on every backend — DONE
 
@@ -92,7 +92,7 @@ compact.
 ## How to verify (repeatable)
 
 1. Fast checks + portability audit (AGENTS.md §6), `./cli.sh services
-   --help` (16 lines), `--list` (also from a lone copy of the folder).
+--help` (16 lines), `--list` (also from a lone copy of the folder).
 2. Fixtures: `scan_job` output captured per backend (systemd in a
    container, OpenRC in alpine, Windows on this host, launchd and sysv
    with stub `launchctl`/`sw_vers`/`service` scripts on `PATH`, user scope
@@ -101,18 +101,17 @@ compact.
    `make_blanks`, `scan_apply < fixture`, `LOADED=1`, per sheet
    `build_list` + `render`; replay with the frame checker.
 3. Live systemd: `docker run -d --privileged --cgroupns=host -v
-   /sys/fs/cgroup:/sys/fs/cgroup:rw -v <repo>:/toolbox:ro
-   jrei/systemd-debian:12`; source `run.sh` with `init_term`/`restore_term`
+/sys/fs/cgroup:/sys/fs/cgroup:rw -v <repo>:/toolbox:ro
+jrei/systemd-debian:12`; source `run.sh` with `init_term`/`restore_term`
    stubbed, `on_return` = synchronous rescan, `quick` run synchronously,
    `page` writing to a file, answers on stdin. Run the script under
    `script -qec` because `systemctl edit` needs a tty.
 4. Live OpenRC: `docker run -d --init alpine sleep 3600` (`--init` reaps
    supervise-daemon's children; without it `rc-service stop` hangs on a
    zombie), `apk add bash openrc busybox-openrc`, `mkdir -p /run/openrc;
-   touch /run/openrc/softlevel; openrc default`.
+touch /run/openrc/softlevel; openrc default`.
 5. Windows: read-only only (`--list`, event driving with `ADMIN=0`); never
    change a service on the dev host.
-
 
 ## Known limitations
 

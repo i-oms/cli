@@ -91,27 +91,27 @@ MARKS=" " # no multi-select in this tool
 NMARK=0
 F_MK=()
 
-BK=pending      # pending | ufw | firewalld | nft | iptables | macos | netsh | none
-AVAIL=""        # backends present on this host (space separated)
+BK=pending # pending | ufw | firewalld | nft | iptables | macos | netsh | none
+AVAIL=""   # backends present on this host (space separated)
 PICK=${FW_BACKEND:-}
-BK_NOTE=""      # a problem worth showing (needs root, not running, …)
-NEED_ROOT=0     # rules could not be read without root
-ROOTOK=0        # the scan could read as root
-SUDO_SCAN=0     # S: scan through sudo -n after a sudo -v in the open terminal
-ADMIN=0         # Windows: elevated shell
-FW_ON=""        # on | off | partial | always | unknown
-POL_IN=""       # allow | deny | reject | "" (unknown)
+BK_NOTE=""  # a problem worth showing (needs root, not running, …)
+NEED_ROOT=0 # rules could not be read without root
+ROOTOK=0    # the scan could read as root
+SUDO_SCAN=0 # S: scan through sudo -n after a sudo -v in the open terminal
+ADMIN=0     # Windows: elevated shell
+FW_ON=""    # on | off | partial | always | unknown
+POL_IN=""   # allow | deny | reject | "" (unknown)
 POL_OUT=""
-LOGV=""         # logging, in words
-BINS=""         # "ufw=/usr/sbin/ufw nft=…" as found by the scan
-ZONE=""         # firewalld: the default zone (where changes go)
-NFT_T=""        # nft: "family table chain" new input rules go to
-NFT_TO=""       # nft: … output rules go to
-PROFILE=""      # Windows: the active profile(s)
-SSHD_PORTS=""   # ports sshd listens on (from its config; 22 when unsure)
-SSH_REMOTE=0    # this session came in over SSH
-SSH_FROM=""     # … from this address
-SSH_PORT=""     # … to this port
+LOGV=""       # logging, in words
+BINS=""       # "ufw=/usr/sbin/ufw nft=…" as found by the scan
+ZONE=""       # firewalld: the default zone (where changes go)
+NFT_T=""      # nft: "family table chain" new input rules go to
+NFT_TO=""     # nft: … output rules go to
+PROFILE=""    # Windows: the active profile(s)
+SSHD_PORTS="" # ports sshd listens on (from its config; 22 when unsure)
+SSH_REMOTE=0  # this session came in over SSH
+SSH_FROM=""   # … from this address
+SSH_PORT=""   # … to this port
 LOADED=0
 JOB="" # scan | act
 BUSY_MSG=""
@@ -122,10 +122,10 @@ SHOW_ALL=0 # p: every rule (outbound, disabled, non-input chains)
 HAVE_PT=0  # lib/ports.sh present: exposure works
 ROLLBACK=${FW_ROLLBACK:-60}
 [[ $ROLLBACK =~ ^[0-9]+$ ]] && ((ROLLBACK >= 10 && ROLLBACK <= 900)) || ROLLBACK=60
-ARMED=0 # a rollback timer is running for the change on screen
+ARMED=0  # a rollback timer is running for the change on screen
 TOKEN="" # its token: the timer undoes the change only while this file exists
-REST="" # sh text that restores the armed snapshot
-EXT=""  # backup file extension for the current backend
+REST=""  # sh text that restores the armed snapshot
+EXT=""   # backup file extension for the current backend
 
 # Status rows: key | label | value | code
 T_KEY=() T_LBL=() T_VAL=() T_CODE=() T_HINT=()
@@ -200,10 +200,13 @@ app_ports() { # profile -> SP
 }
 
 # --- Small helpers (tool-local; --list uses them without the library) --------
-fw_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+fw_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 fw_mac() { [[ ${OSTYPE:-} == darwin* ]]; }
 b01() { if "$@"; then B01=1; else B01=0; fi; } # test... -> B01 (no fork)
-lc_to() { # var text : ASCII lower case without a fork (bash 3.2 has no lower-case expansion)
+lc_to() {                                      # var text : ASCII lower case without a fork (bash 3.2 has no lower-case expansion)
 	local _s=$2 _o="" _c _i
 	for ((_i = 0; _i < ${#_s}; _i++)); do
 		_c=${_s:_i:1}
@@ -973,7 +976,7 @@ scan_netsh() {
 		fi
 		# No program, no protocol, no port: an app-package (or per-user) rule;
 		# netsh does not show that scope, so it never counts for a listener.
-		[[ -z $prog && $proto == Any && ( -z $lport || $lport == Any ) ]] && pg="(app package / user scope)"
+		[[ -z $prog && $proto == Any && (-z $lport || $lport == Any) ]] && pg="(app package / user scope)"
 		[[ -n $svc && $svc != Any ]] && lc_to sv "$svc"
 		[[ $sv == "*" ]] && sv="(any service)"
 		emit_u "$name" "$AN" "$d" "$pr" "${lport// /}" "$rip" "" "$grp" "$e1" 0 "$grp" 0 "$m" "$prof" \
@@ -1707,7 +1710,7 @@ rule_label() { # index -> RL (the list name), RS (state word), RC (code)
 	case $RS in
 	allow) RC=g ;; limit) RC=g RS=limit ;; deny) RC=r RS=deny ;; reject) RC=r ;; *) RC=d ;;
 	esac
-	if ((!U_EN[i])); then
+	if ((! U_EN[i])); then
 		RS=off RC=d
 	fi
 }
@@ -1804,7 +1807,7 @@ fw_tally() {
 	TA_ALLOW=0 TA_LIMIT=0 TA_DENY=0 TA_REJ=0 TA_OTH=0 TA_OFF=0
 	TG_NAME=() TG_N=() TG_HL=() U_GI=() U_POS=() U_HIT=()
 	for ((i = 0; i < ${#U_ID[@]}; i++)); do
-		if ((!U_EN[i])); then
+		if ((! U_EN[i])); then
 			TA_OFF=$((TA_OFF + 1))
 		else
 			act_norm "${U_ACT[$i]}"
@@ -3705,7 +3708,7 @@ do_new_preset() {
 		valid_ports "$PPORTS" || ok=0
 		valid_src "$PS" || ok=0
 	done
-	if ((!ok)); then
+	if ((! ok)); then
 		printf '\n  %sNot valid: each rule is "<allow|deny|reject|limit> <tcp|udp> <ports> [from <source>]".%s\n' "$YE" "$R"
 		term_close "preset not saved" "$YE"
 		return

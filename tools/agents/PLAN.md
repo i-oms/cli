@@ -11,13 +11,13 @@ removed (invariant 13); only outstanding work is tracked here.
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (invoked as `./cli.sh agents`) |
-| `tool.conf` | Module metadata: name, description, entry |
-| `agents.conf` | Agent catalog (pipe-delimited; built-in list is the fallback) |
+| File            | Role                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------ |
+| `run.sh`        | The TUI (invoked as `./cli.sh agents`)                                               |
+| `tool.conf`     | Module metadata: name, description, entry                                            |
+| `agents.conf`   | Agent catalog (pipe-delimited; built-in list is the fallback)                        |
 | `settings.conf` | UI preferences written by the settings screen (created on first change, git-ignored) |
-| `PLAN.md` | This file |
+| `PLAN.md`       | This file                                                                            |
 
 Run from the project root: `./cli.sh agents`. Arguments pass through, so
 `./cli.sh agents --list` and `./cli.sh agents --help` work. The tool locates
@@ -28,9 +28,9 @@ current directory.
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ---
 

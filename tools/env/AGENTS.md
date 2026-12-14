@@ -79,11 +79,12 @@ mode kept). User lines are never edited — removing one comments it out
 (`# (disabled by toolbox env) …`) after the same diff. PATH moves: block
 entries move within the block, Windows user-registry entries within the
 user PATH (`reg add … /t <original type>`, then `setx` on a throwaway name
-+ `reg delete` to broadcast the change); anything else can only be put
-first through the block. Windows variables: block or user registry
-(`reg add`/`reg delete`, type kept). Version actions go through the
-manager in the open terminal (`mgr_cmd`); nvm, sdkman and rvm are shell
-functions, called via `bash -c '. <init>; <fn> "$@"'` (`ev_sh_mgr`).
+
+- `reg delete` to broadcast the change); anything else can only be put
+  first through the block. Windows variables: block or user registry
+  (`reg add`/`reg delete`, type kept). Version actions go through the
+  manager in the open terminal (`mgr_cmd`); nvm, sdkman and rvm are shell
+  functions, called via `bash -c '. <init>; <fn> "$@"'` (`ev_sh_mgr`).
 
 Verified (2026-12-03): scratch-HOME action suite 65/65 on Windows Git Bash
 (fake managers and fake `reg`/`setx` record their arguments), Debian

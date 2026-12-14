@@ -109,12 +109,12 @@ fr_runners_linux() {
 	fr_gh_add err https://ghe.example.com/enterprises/lab "" "HTTP 401 Bad credentials" "" "" "" ""
 	fr_gh_add empty https://github.com/acme/emptyrepo "" 0 "" "" "" ""
 
-	T_URLS=(https://github.com/acme https://github.com/acme/emptyrepo \
+	T_URLS=(https://github.com/acme https://github.com/acme/emptyrepo
 		https://ghe.example.com/enterprises/lab)
 	# scopes_build's result, written out: the harness shell runs with
 	# 'set -u', where expanding its still-empty SCOPES is fatal on bash 3.2.
-	SCOPES=(https://github.com/acme/web https://github.com/acme/infra \
-		https://github.com/acme https://github.com/acme/emptyrepo \
+	SCOPES=(https://github.com/acme/web https://github.com/acme/infra
+		https://github.com/acme https://github.com/acme/emptyrepo
 		https://ghe.example.com/enterprises/lab)
 
 	fr_job_add 0 "2026-12-13 11:52:10" "" running "build-and-test"

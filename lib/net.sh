@@ -34,7 +34,10 @@ _NT_LIB_LOADED=1
 NT_FL_LABEL="" NT_FL_ROOT=0 NT_RES="" NT_VIA=""
 NT_FL_CMDS=()
 
-nt_on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+nt_on_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 nt_is_admin() { # 0 when this shell may change system files
 	if nt_on_win; then
@@ -155,7 +158,7 @@ nt_win_cols() { # net's name table on stdin -> one name per line (25-cell column
 			}
 			r=${r:25}
 		done
-		if ((!cols)); then
+		if ((! cols)); then
 			line=${line%"${line##*[![:space:]]}"}
 			[[ -n $line ]] && printf '%s\n' "$line"
 			continue

@@ -10,23 +10,23 @@ the sheet layer in `lib/tui.sh` (DESIGN.md §5 "Sheet tools").
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh health`), `--list`, `--check`, `--report`, `--trust`, `--help` |
-| `tool.conf` | Module metadata: name, description, entry |
-| `checks.conf` | Settings, thresholds, overrides, mutes; created on first change, git-ignored |
-| `custom.conf` | Your own checks and the notify hook; created on first save, git-ignored |
-| `state/` | `history`, `last`, `custom.trust`, `sched-check.sh`; git-ignored |
-| `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `PLAN.md` | This file |
+| File            | Role                                                                              |
+| --------------- | --------------------------------------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh health`), `--list`, `--check`, `--report`, `--trust`, `--help` |
+| `tool.conf`     | Module metadata: name, description, entry                                         |
+| `checks.conf`   | Settings, thresholds, overrides, mutes; created on first change, git-ignored      |
+| `custom.conf`   | Your own checks and the notify hook; created on first save, git-ignored           |
+| `state/`        | `history`, `last`, `custom.trust`, `sched-check.sh`; git-ignored                  |
+| `settings.conf` | UI preferences (created on first change, git-ignored)                             |
+| `PLAN.md`       | This file                                                                         |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| 1 | Live run in a real terminal on each OS (mouse, `Enter` into an owner tool and back, the editor, a real crontab / Task Scheduler) | blocked — needs those hosts |
+| #   | Task                                                                                                                             | Status                      |
+| --- | -------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| 1   | Live run in a real terminal on each OS (mouse, `Enter` into an owner tool and back, the editor, a real crontab / Task Scheduler) | blocked — needs those hosts |
 
 ## Decisions
 

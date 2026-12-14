@@ -9,20 +9,20 @@ sheet layer in `lib/tui.sh` (DESIGN.md §5 "Sheet tools").
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh nginx`), `--list`, `--help` |
-| `tool.conf` | Module metadata: name, description, entry |
+| File            | Role                                                  |
+| --------------- | ----------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh nginx`), `--list`, `--help`        |
+| `tool.conf`     | Module metadata: name, description, entry             |
 | `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `PLAN.md` | This file |
+| `PLAN.md`       | This file                                             |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Next step
 

@@ -135,7 +135,10 @@ NK_OK=0 NK_HASH=0 NK_DUP=0 NK_BAD=0 NK_CA=0 NK_ED=0 NK_RSA=0 NK_EC=0 NK_OTHER=0
 RC_A=() RC_S=() RC_M=()
 
 # --- Small helpers (no lib: --list uses them) --------------------------------
-on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+on_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 ssh_x() { ssh ${SSH_F[@]+"${SSH_F[@]}"} "$@"; }
 
 trim_to() { # var text : text without leading/trailing blanks
@@ -757,7 +760,7 @@ host_state() { # host index -> HS (word) / HC (code)
 		HS=pattern
 		return
 	fi
-	if ((!H_IDOK[j])); then
+	if ((! H_IDOK[j])); then
 		HS="no key" HC=r
 		return
 	fi
@@ -1523,7 +1526,7 @@ cl_put() { # before (1-based; count+1 appends) line... : insert lines into CL
 block_check() { # file line alias : CL loaded and still holding that block
 	cfg_load "$1"
 	kw_of "${CL[$(($2 - 1))]:-}"
-	[[ $KW != other && ( $KV == "$3" || "match $KV" == "$3" ) ]] && return 0
+	[[ $KW != other && ($KV == "$3" || "match $KV" == "$3") ]] && return 0
 	printf '\n  %sThe config changed since it was read — press r and try again.%s\n' "$YE" "$R"
 	return 1
 }
@@ -1540,7 +1543,7 @@ cfg_save() { # file : CL -> file. Temp file, ssh -G check, backup, then replace.
 	}
 	{
 		for ((i = 0; i < n; i++)); do
-			if ((i == n - 1 && !CL_NL)); then printf '%s' "${CL[$i]}"; else printf '%s\n' "${CL[$i]}"; fi
+			if ((i == n - 1 && ! CL_NL)); then printf '%s' "${CL[$i]}"; else printf '%s\n' "${CL[$i]}"; fi
 		done
 	} >"$tmp"
 	if ! err=$(ssh -G -F "$tmp" cli-toolbox-check 2>&1 >/dev/null); then
@@ -2335,7 +2338,7 @@ agent_addall() {
 		return
 	fi
 	for ((i = 0; i < ${#K_NAME[@]}; i++)); do
-		[[ -n ${K_PRIV[$i]} ]] && ((!K_LOADED[i])) && files+=("${K_PRIV[$i]}")
+		[[ -n ${K_PRIV[$i]} ]] && ((! K_LOADED[i])) && files+=("${K_PRIV[$i]}")
 	done
 	((${#files[@]})) || {
 		toast "every key is already in the agent" "$GR"

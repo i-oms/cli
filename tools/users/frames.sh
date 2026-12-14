@@ -156,8 +156,8 @@ frames_apply() { # STATE
 	fr_users_linux
 
 	case $st in
-	users | usrroot | usrdeploy | usrlocked | usrempty | usrmust | usrexp \
-		| usrpwxp | usrmisshome | usrlong) SHEET=0 ;;
+	users | usrroot | usrdeploy | usrlocked | usrempty | usrmust | usrexp | \
+		usrpwxp | usrmisshome | usrlong) SHEET=0 ;;
 	showsys)
 		SHEET=0
 		SHOW_SYS=1

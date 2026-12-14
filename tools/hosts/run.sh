@@ -43,7 +43,7 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 BACKUP_DIR=${HOSTS_BACKUPS:-"${SCRIPT_DIR}/backups"}
 PROFILE_DIR=${HOSTS_PROFILES:-"${SCRIPT_DIR}/profiles"}
 BACKUP_KEEP=10
-FOLD_AT=300 # groups with more names than this fold into one row
+FOLD_AT=300                              # groups with more names than this fold into one row
 SCAN_DIR="${TMPDIR:-/tmp}/hosts-scan.$$" # the scanner's array files
 
 # Shared TUI runtime and the shared resolver helpers (lib/net.sh: DNS flush,
@@ -91,9 +91,9 @@ MARKS=" " # no multi-select in this tool
 NMARK=0
 F_MK=()
 
-HF=""       # the hosts file in use
+HF="" # the hosts file in use
 LOADED=0
-JOB=""      # scan | probe | act
+JOB="" # scan | probe | act
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
@@ -132,7 +132,10 @@ RE_NAME='^[A-Za-z0-9._-]+$'
 RE_WORD='^[A-Za-z0-9._-]+$'
 
 # --- Small helpers (tool-local: --list must work without the library) ---------
-is_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+is_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 wcmd() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
 
 hosts_default() { # -> HF, the hosts file of this system (HOSTS_FILE overrides)
@@ -945,7 +948,7 @@ hs_groupbars() { # [selected group] : the largest groups as bars, the selection 
 			bars+=("${G_NAME[$x]}|${G_N[$x]}|$CH")
 		fi
 	done
-	if ((me >= 0 && !on)); then
+	if ((me >= 0 && ! on)); then
 		count_h "${G_N[$me]}"
 		bars+=("${G_NAME[$me]}|${G_N[$me]}|$CH|a")
 	fi
@@ -1278,8 +1281,10 @@ sheet_legend() {
 
 sheet_counts() {
 	case $SHEET in
-	0) CNP="${T_NE} names  ·  ${T_ON} on"
-		(((T_BAD + ${#X_LN[@]}) > 0)) && CNP+="  ·  ${#X_LN[@]} problems" ;;
+	0)
+		CNP="${T_NE} names  ·  ${T_ON} on"
+		(((T_BAD + ${#X_LN[@]}) > 0)) && CNP+="  ·  ${#X_LN[@]} problems"
+		;;
 	1) CNP="${T_NG} groups" ;;
 	2) CNP="${#P_NAME[@]} profiles" ;;
 	*) CNP="${#B_FILE[@]} backups" ;;
@@ -1431,7 +1436,7 @@ hf_emit() { # file : write HL back
 }
 
 hl_del() { HL=("${HL[@]:0:$1}" "${HL[@]:$1+1}"); } # 0-based index
-hl_ins() { # 0-based index, lines...
+hl_ins() {                                         # 0-based index, lines...
 	local at=$1
 	shift
 	HL=("${HL[@]:0:at}" "$@" "${HL[@]:at}")
@@ -1543,7 +1548,7 @@ flush_run() { # in the open terminal: run the DNS-flush commands
 		printf '  %sNo local DNS cache found (%s): lookups read the hosts file directly.%s\n' "$DI" "${FL_LABEL:-none}" "$R"
 		return 0
 	fi
-	if is_win && ((FL_ROOT && !HF_ADMIN)); then
+	if is_win && ((FL_ROOT && ! HF_ADMIN)); then
 		printf '  %sFlushing needs an elevated shell: run Git Bash as administrator.%s\n' "$YE" "$R"
 		return 1
 	fi
@@ -1799,7 +1804,10 @@ do_edit() { # e : rewrite an entry's line, or fix a problem line
 	need_file || return
 	ready || return
 	((SHEET == 0)) || {
-		[[ $SHEET == 3 ]] && { do_raw; return; }
+		[[ $SHEET == 3 ]] && {
+			do_raw
+			return
+		}
 		not_here e "edit works on ENTRIES (E edits the whole file)"
 		return
 	}
@@ -2237,7 +2245,7 @@ do_flush() { # F
 		toast "no local DNS cache found (${FL_LABEL:-none}) — changes apply at once" "$DI"
 		return
 	fi
-	if is_win && ((FL_ROOT && !HF_ADMIN)); then
+	if is_win && ((FL_ROOT && ! HF_ADMIN)); then
 		toast "flushing needs an elevated shell — run Git Bash as administrator" "$YE"
 		return
 	fi

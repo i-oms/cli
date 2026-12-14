@@ -54,9 +54,18 @@ for _lg_l in dates docker util net; do
 	[[ -r ${SCRIPT_DIR}/../../lib/${_lg_l}.sh ]] && . "${SCRIPT_DIR}/../../lib/${_lg_l}.sh"
 done
 unset _lg_l
-[[ -n ${_DT_LIB_LOADED:-} ]] || dt_civil() { local y=$((10#$1)) m=$((10#$2)) d=$((10#$3)) e o; ((m <= 2)) && y=$((y - 1)); e=$(((y >= 0 ? y : y - 399) / 400)); o=$((y - e * 400)); CIV=$((e * 146097 + o * 365 + o / 4 - o / 100 + (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1 - 719468)); }
+[[ -n ${_DT_LIB_LOADED:-} ]] || dt_civil() {
+	local y=$((10#$1)) m=$((10#$2)) d=$((10#$3)) e o
+	((m <= 2)) && y=$((y - 1))
+	e=$(((y >= 0 ? y : y - 399) / 400))
+	o=$((y - e * 400))
+	CIV=$((e * 146097 + o * 365 + o / 4 - o / 100 + (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1 - 719468))
+}
 [[ -n ${_DK_LIB_LOADED:-} ]] || dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
-[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() { shift; "$@"; }
+[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() {
+	shift
+	"$@"
+}
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
 # Progress counting for the busy bar (lib/tui.sh prog_*), no-ops in a lone
 # copy: scan_job/errs_job also run under --list with no library and no bar.
@@ -105,26 +114,26 @@ LIST_TOP=6
 LIST_BOTTOM=21
 CNT=(0 0 0 0)
 
-LOADED=0      # 1 after the first scan
-ERR_STATE=""  # "" not run · pending · done
-JOB=""        # scan | errs | count | act
-RESUME=""     # the job term_open interrupted (on_return starts it again)
-DIRTY=0       # 1 when an action changed something a rescan must pick up
+LOADED=0     # 1 after the first scan
+ERR_STATE="" # "" not run · pending · done
+JOB=""       # scan | errs | count | act
+RESUME=""    # the job term_open interrupted (on_return starts it again)
+DIRTY=0      # 1 when an action changed something a rescan must pick up
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
-SUDO_SCAN=0   # S: the scans read through sudo -n (after a sudo -v)
-LG_ELEV=""    # how a feeder reads an unreadable file: "" skip · n sudo -n · p sudo
-COUNT_QI=-1   # the saved search the count job runs for
-SEL_SRC=0     # the source last selected on SOURCES (default of a new saved search)
+SUDO_SCAN=0 # S: the scans read through sudo -n (after a sudo -v)
+LG_ELEV=""  # how a feeder reads an unreadable file: "" skip · n sudo -n · p sudo
+COUNT_QI=-1 # the saved search the count job runs for
+SEL_SRC=0   # the source last selected on SOURCES (default of a new saved search)
 
-US=$'\037'    # field separator of every job line (paths and messages hold "|")
-PS=$'\034'    # separates the patterns of one logrotate stanza
-BK=""         # linux | macos | windows
-NOWL=0        # now as local wall-clock seconds (lg_now)
-TZOFF=0       # minutes east of UTC
+US=$'\037' # field separator of every job line (paths and messages hold "|")
+PS=$'\034' # separates the patterns of one logrotate stanza
+BK=""      # linux | macos | windows
+NOWL=0     # now as local wall-clock seconds (lg_now)
+TZOFF=0    # minutes east of UTC
 CY=0 CM=0 CD=0
-SCAN_NOW=0    # NOWL of the last scan (ages are relative to it)
+SCAN_NOW=0 # NOWL of the last scan (ages are relative to it)
 
 case ${LOGS_TAIL:-} in "" | *[!0-9]*) LOGS_TAIL=500 ;; esac
 case ${LOGS_SCAN_MB:-} in "" | *[!0-9]* | 0) LOGS_SCAN_MB=16 ;; esac
@@ -146,7 +155,7 @@ S_KIND=() S_ID=() S_NAME=() S_KEY=() S_ORG=() S_ROOT=() S_LABEL=() S_BY=() S_MT=
 S_RN=() S_RBY=() S_ROT=() S_RD=() S_ST=() S_P1=() S_P2=() S_P3=() S_P4=() S_P5=() S_LR=()
 S_E1=() S_W1=() S_E24=() S_W24=() S_EFL=() S_LN=()
 S_L24=() S_HE=() S_HW=() # lines in 24 h, and errors / warnings per hour of it ("n n …", oldest first)
-SP_ORD=()     # source indices by size, largest first (SPACE sheet)
+SP_ORD=()                # source indices by size, largest first (SPACE sheet)
 NSRC=0
 # Top repeated error / warning messages (errs_apply), most frequent first.
 T_CNT=() T_SRC=() T_LVL=() T_C1=() T_FIRST=() T_LAST=() T_MSG=() T_EX1=() T_EX2=()
@@ -1334,7 +1343,7 @@ lg_check() { # [name] -> the exit status
 		lg_keys_split "${Q_SRC[$i]}"
 		ok=0
 		for k in "${FS_KEYS[@]}"; do lg_key_usable "$k" && ok=1; done
-		if ((!ok)); then
+		if ((! ok)); then
 			printf '%s: no usable source (%s)\n' "${Q_NAME[$i]}" "${Q_SRC[$i]}"
 			nosrc=1
 			continue
@@ -1351,7 +1360,7 @@ EOF
 			printf '%s: %s matches in %s (threshold %s) ok\n' "${Q_NAME[$i]}" "$cnt" "${Q_WIN[$i]}" "${Q_THR[$i]}"
 		fi
 	done
-	if ((!hit)); then
+	if ((! hit)); then
 		printf 'logs: no saved search named "%s" in %s\n' "$want" "$SEARCH_FILE" >&2
 		return 2
 	fi
@@ -1845,7 +1854,8 @@ scan_apply() { # stdin: scan_job output -> S_*, G_*, J_*; 1 when the job said no
 			[[ $h == ok ]] || S_RD[n]=0
 			;;
 		m) src_add oslog "" "$a" ;;
-		o) read -r -a SP_ORD <<EOF
+		o)
+			read -r -a SP_ORD <<EOF
 $a
 EOF
 			;;
@@ -1903,8 +1913,14 @@ errs_job() {
 			fi
 			;;
 		docker)
-			[[ ${S_ST[$i]} == running ]] || { prog_step; continue; }
-			((n >= 16)) && { prog_step; continue; }
+			[[ ${S_ST[$i]} == running ]] || {
+				prog_step
+				continue
+			}
+			((n >= 16)) && {
+				prog_step
+				continue
+			}
 			n=$((n + 1)) pgd=$((pgd + 1))
 			{
 				lg_mark "$i" "${S_NAME[$i]}" t 0 ""
@@ -1912,7 +1928,10 @@ errs_job() {
 			} >"$T/s.$i" 2>/dev/null &
 			;;
 		event)
-			[[ ${S_P5[$i]} == ok ]] || { prog_step; continue; }
+			[[ ${S_P5[$i]} == ok ]] || {
+				prog_step
+				continue
+			}
 			pgd=$((pgd + 1))
 			{
 				lg_mark "$i" "${S_NAME[$i]}" w 0 ""
@@ -1940,8 +1959,14 @@ errs_job() {
 				[[ -r $T/s.$i ]] && cat "$T/s.$i"
 				continue
 			fi
-			[[ ${S_BY[$i]} == -1 ]] && { prog_step; continue; }
-			[[ -r ${S_ID[$i]} ]] || ((SUDO_SCAN)) || { prog_step; continue; }
+			[[ ${S_BY[$i]} == -1 ]] && {
+				prog_step
+				continue
+			}
+			[[ -r ${S_ID[$i]} ]] || ((SUDO_SCAN)) || {
+				prog_step
+				continue
+			}
 			# The newest sibling when it was rotated within the day.
 			rot="" rt=0
 			if [[ -n ${S_ROT[$i]} ]]; then
@@ -1959,7 +1984,7 @@ EOF
 			fi
 			cut=0
 			((S_BY[i] > SCAN_MAX)) && cut=1
-			if ((!cut)) && [[ -r ${S_ID[$i]} ]]; then
+			if ((! cut)) && [[ -r ${S_ID[$i]} ]]; then
 				# Small readable files go through one process for all of them
 				# (a fork per file is about a second on a busy Windows host).
 				printf -v a '\001%s\037%s\037%s\037t\0370\037' "$LG_NONCE" "$i" "${S_NAME[$i]}"
@@ -2061,7 +2086,7 @@ EOF
 			lw="$ag ago"
 		fi
 		e1=${S_E1[$i]:--} w1=${S_W1[$i]:--} e24=${S_E24[$i]:--}
-		if ((!S_RD[i])); then
+		if ((! S_RD[i])); then
 			e1="no access" w1="" e24=""
 		else
 			ok=$((ok + 1))
@@ -2274,7 +2299,7 @@ lg_n() { # var n word : "1 error", "3 errors"
 src_code() { # source index -> SC (dot code) and SW (the state in words)
 	local i=$1 e1=${S_E1[$1]:-0} w1=${S_W1[$1]:-0} e24=${S_E24[$1]:-0} w24=${S_W24[$1]:-0}
 	SC=g SW="quiet"
-	if ((!S_RD[i])); then
+	if ((! S_RD[i])); then
 		SC=d SW="no access"
 		[[ ${S_KIND[$i]} == file && ${S_BY[$i]} == -1 ]] && SW="missing"
 		return
@@ -2311,7 +2336,7 @@ src_row() { # source index : its SOURCES row
 		if [[ ${S_BY[$i]} == -1 ]]; then
 			st=missing
 			((S_RN[i] > 0)) && st="rotated"
-		elif ((!S_RD[i])); then
+		elif ((! S_RD[i])); then
 			st="no access"
 		else
 			lg_hum st "${S_BY[$i]}"
@@ -2633,7 +2658,7 @@ det_source() { # source index [space-sheet view]
 		if ((S_RN[i] > 0)); then
 			lg_hum hm "${S_RBY[$i]}"
 			lg_n k "${S_RN[$i]}" file
-		det_field rotated "$k · $hm"
+			det_field rotated "$k · $hm"
 		else
 			det_field rotated "none"
 		fi
@@ -2812,7 +2837,7 @@ det_search() { # saved-search index
 }
 
 det_empty() {
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		det_head "logs"
 		DL+=("${TX}Finding log sources…${R}")
 		return
@@ -2909,7 +2934,7 @@ sheet_counts() {
 
 header_right2() { # cols -> H2 / H2P
 	local n=0 i
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		H2P="sources …"
 		H2="${DI}${H2P}${R}"
 		return
@@ -2934,7 +2959,7 @@ header_right2() { # cols -> H2 / H2P
 }
 
 empty_msg() {
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		EMSG="finding log sources…"
 	elif [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
@@ -2950,7 +2975,7 @@ empty_msg() {
 
 on_return() { # after term_close: pick up changes, restart what was interrupted
 	load_searches
-	if ((DIRTY)) || [[ $RESUME == scan ]] || ((!LOADED)); then
+	if ((DIRTY)) || [[ $RESUME == scan ]] || ((! LOADED)); then
 		start_scan
 		return
 	fi
@@ -3220,7 +3245,7 @@ follow_events() { # channel : print new events every 2 s until Ctrl-C (wevtutil 
 	LG_RIDF=$tf LOGS_EVENT_MAX=20 lg_find_run find /dev/stdout ""
 	read -r last <"$tf"
 	trap 'stop=1' INT
-	while ((!stop)); do
+	while ((! stop)); do
 		sleep 2
 		((stop)) && break
 		EV_AFTER=${last:-0}
@@ -3245,7 +3270,7 @@ do_follow() { # f / L : follow live; Ctrl-C comes back to the TUI
 		[[ ${S_KIND[$k]} == file && -e ${S_ID[$k]} ]] || allfiles=0
 		files+=("${S_ID[$k]}")
 	done
-	if ((${#TG[@]} > 1 && !allfiles)); then
+	if ((${#TG[@]} > 1 && ! allfiles)); then
 		toast "following several sources at once works for log files only" "$YE"
 		return
 	fi
@@ -3334,14 +3359,14 @@ conf_put() { # file new-line [old-line] : append, or replace / delete (new-line 
 	tmp="$file.tmp.$$"
 	: >"$tmp" 2>/dev/null || return 1
 	while IFS= read -r line || [[ -n $line ]]; do
-		if ((!found)) && [[ ${line%$'\r'} == "$old" ]]; then
+		if ((! found)) && [[ ${line%$'\r'} == "$old" ]]; then
 			found=1
 			[[ -n $new ]] && printf '%s\n' "$new" >>"$tmp"
 			continue
 		fi
 		printf '%s\n' "$line" >>"$tmp"
 	done <"$file"
-	if ((!found)); then
+	if ((! found)); then
 		rm -f -- "$tmp"
 		return 2
 	fi
@@ -3516,7 +3541,7 @@ do_find() { # F (search) / D (export) : over the marked sources, else the select
 	lg_safe_name dname "${S_NAME[${TG[0]}]##*/}"
 	((${#TG[@]} > 1)) && dname="logs-${#TG[@]}-sources"
 	find_run_show "$exp" "${dname:-logs}"
-	if ((!exp)); then
+	if ((! exp)); then
 		k=1
 		for i in "${FS_KEYS[@]}"; do lg_key_ok "$i" || k=0; done
 		if ((k)); then
@@ -3614,7 +3639,7 @@ sq_new() { # i / e on SEARCHES : the whole form (e: the selected search as defau
 			break
 		}
 	done
-	if ((!ok)); then
+	if ((! ok)); then
 		term_close "cancelled"
 		return
 	fi

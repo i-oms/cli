@@ -8,23 +8,23 @@ conventions are in DESIGN.md §6.
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh firewall`), `--list`, `--help` |
-| `tool.conf` | name=Firewall, desc=Firewall rules, open ports, presets and lockout protection |
-| `presets.conf` | Your presets, `name|description|rules` (created by `i` on the presets sheet; git-ignored) |
-| `backups/` | Rule backups, `<backend>-<stamp>.<ext>` (git-ignored) |
-| `state/` | Undo-timer snapshots, scripts, tokens and `rollback.log` (git-ignored) |
-| `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `PLAN.md` | This file |
+| File            | Role                                                                           |
+| --------------- | ------------------------------------------------------------------------------ |
+| `run.sh`        | The TUI (`./cli.sh firewall`), `--list`, `--help`                              |
+| `tool.conf`     | name=Firewall, desc=Firewall rules, open ports, presets and lockout protection |
+| `presets.conf`  | Your presets, `name                                                            | description | rules`(created by`i` on the presets sheet; git-ignored) |
+| `backups/`      | Rule backups, `<backend>-<stamp>.<ext>` (git-ignored)                          |
+| `state/`        | Undo-timer snapshots, scripts, tokens and `rollback.log` (git-ignored)         |
+| `settings.conf` | UI preferences (created on first change, git-ignored)                          |
+| `PLAN.md`       | This file                                                                      |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Decisions
 

@@ -178,8 +178,8 @@ frames_apply() { # STATE
 	fr_git_linux
 
 	case $st in
-	repos | repbehind | repdetached | repdiverged | replocal | repgone \
-		| repconflict | reperror | repunsafe | reppending | repuntracked) SHEET=0 ;;
+	repos | repbehind | repdetached | repdiverged | replocal | repgone | \
+		repconflict | reperror | repunsafe | reppending | repuntracked) SHEET=0 ;;
 	changes | chnew | chconflict | chrename | chbinary | chstaged) SHEET=1 ;;
 	branches | brgone | brmerged | brlocal | brbehind) SHEET=2 ;;
 	stashes | stashold) SHEET=3 ;;

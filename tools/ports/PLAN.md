@@ -11,9 +11,9 @@ owns it, and live connections), `settings.conf`, `PLAN.md`.
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Goal
 
@@ -24,19 +24,19 @@ one).
 
 ## Backends
 
-| OS | Listeners + owner | Connections |
-| --- | --- | --- |
-| Linux | `ss -Htulpn` (fallback `netstat -tulpn`); owner names need root for other users' sockets → "?" + hint `sudo` rescan (`S`) | `ss -Htnp state established` |
-| macOS | `lsof -nP -iTCP -sTCP:LISTEN` + `lsof -nP -iUDP` | `lsof -nP -iTCP -sTCP:ESTABLISHED` |
-| Windows | `netstat -ano -p TCP` / `-p UDP` + `tasklist /FO CSV /NH` (pid → image), `Get-NetTCPConnection`-free (no PowerShell needed) | `netstat -ano` ESTABLISHED |
+| OS      | Listeners + owner                                                                                                           | Connections                        |
+| ------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| Linux   | `ss -Htulpn` (fallback `netstat -tulpn`); owner names need root for other users' sockets → "?" + hint `sudo` rescan (`S`)   | `ss -Htnp state established`       |
+| macOS   | `lsof -nP -iTCP -sTCP:LISTEN` + `lsof -nP -iUDP`                                                                            | `lsof -nP -iTCP -sTCP:ESTABLISHED` |
+| Windows | `netstat -ano -p TCP` / `-p UDP` + `tasklist /FO CSV /NH` (pid → image), `Get-NetTCPConnection`-free (no PowerShell needed) | `netstat -ano` ESTABLISHED         |
 
 ## Sheets
 
-| # | Sheet | Rows | Detail |
-| --- | --- | --- | --- |
-| 01 | LISTEN | `proto port  process` sorted by port; IPv4/IPv6 merged when same owner | bind addresses (0.0.0.0 / 127.0.0.1 / ::), exposure (public vs loopback, amber when public), pid, user, command line (`ps -o args=` / `wmic`-free: `tasklist /V`), start time, owning service (systemd `ps -o unit=` / `systemctl status <pid>`), docker container (`docker ps --format` port map match), well-known name (built-in table: 22 ssh, 80 http, 443 https, 3306 mysql, 5432 postgres, 6379 redis, 27017 mongo, 9200 elastic, …) |
-| 02 | CONNECTIONS | established connections grouped by process | remote host (reverse DNS on demand `v`), state, counts per remote |
-| 03 | CHECK | a free-port checker + watched ports from `watch.conf` (git-ignored) | is it free? who holds it? local TCP connect test; remote `host:port` reachability (bash `/dev/tcp` with watchdog; Windows fallback `powershell Test-NetConnection` not used — `/dev/tcp` works in Git Bash) |
+| #   | Sheet       | Rows                                                                   | Detail                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --- | ----------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 01  | LISTEN      | `proto port  process` sorted by port; IPv4/IPv6 merged when same owner | bind addresses (0.0.0.0 / 127.0.0.1 / ::), exposure (public vs loopback, amber when public), pid, user, command line (`ps -o args=` / `wmic`-free: `tasklist /V`), start time, owning service (systemd `ps -o unit=` / `systemctl status <pid>`), docker container (`docker ps --format` port map match), well-known name (built-in table: 22 ssh, 80 http, 443 https, 3306 mysql, 5432 postgres, 6379 redis, 27017 mongo, 9200 elastic, …) |
+| 02  | CONNECTIONS | established connections grouped by process                             | remote host (reverse DNS on demand `v`), state, counts per remote                                                                                                                                                                                                                                                                                                                                                                           |
+| 03  | CHECK       | a free-port checker + watched ports from `watch.conf` (git-ignored)    | is it free? who holds it? local TCP connect test; remote `host:port` reachability (bash `/dev/tcp` with watchdog; Windows fallback `powershell Test-NetConnection` not used — `/dev/tcp` works in Git Bash)                                                                                                                                                                                                                                 |
 
 ## Keys
 
@@ -65,7 +65,7 @@ toggle loopback-only rows, `v` full command line + open files count
   and the `firewall` (EXPOSURE) and `proc` (ports of a process) tools will
   source it too. It defines `pt_*` functions only, has no UI dependency and
   is inert when sourced. One collector call per OS (`ss -Htuanp`, `netstat
-  -tuanp`, `lsof -nP -F`, `netstat -ano` + `tasklist /SVC`) → normalized
+-tuanp`, `lsof -nP -F`, `netstat -ano` + `tasklist /SVC`) → normalized
   `L|` (listener) and `N|` (connection) lines. Parsers read stdin, so
   fixtures test them directly. `check-theme.sh` learns to guard every
   `lib/*.sh` file, not only `tui.sh`.

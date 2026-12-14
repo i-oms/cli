@@ -17,9 +17,9 @@ terminal and from a lone copy of the folder.
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| 1 | Live run in a real terminal, on a Mac and under a real systemd | blocked — needs those hosts |
+| #   | Task                                                           | Status                      |
+| --- | -------------------------------------------------------------- | --------------------------- |
+| 1   | Live run in a real terminal, on a Mac and under a real systemd | blocked — needs those hosts |
 
 No build work is open.
 
@@ -74,19 +74,19 @@ docker run --rm -v <repo>:/d/personal/cli:ro -v <tests>:/t:ro debian:12-slim  sh
 
 Latest results (2026-12-11, final code unless noted):
 
-| Check | Where | Result |
-| --- | --- | --- |
-| core: parsers, scan, search, windows, conf files, `--check` codes | Debian 12 (mawk, bash 5.2), Alpine (busybox, bash 5.3) | 156/156 each |
-| actions on scratch files | same | 121/121 each |
-| event driving (real background job chain) | same | 80/80 each |
-| lone folder `--help`, `--list`, `--check` | same | ok (rc 1 with no source, rc 0 with fixtures) |
-| sudo user + real `logrotate -f` | Debian 12 | 28/28 |
-| real journald (started by hand), real vacuum | Debian 12 | 18/18 |
-| macOS backend, recorded-format fixtures | Debian 12 | 15/15 |
-| real event log read-only + scratch files | Windows 11 Git Bash | 34/34 (before the last three small patches) |
-| frames, 40–200 × 8–50, 4 sheets, states, 3 depths | Debian 12, `LC_ALL=C.UTF-8` | 15,280, 0 failures (before the last patches, which do not touch drawing) |
-| `bash -n`, portability greps (empty), `check-theme` (ok), `--help`, `--list` (62 sources, rc 0) | Windows 11 Git Bash | ok |
-| core / events / actions | Windows 11 Git Bash (gawk) | 156/156, 80/80, 117/117 (4 symlink checks skipped: Git Bash `ln -s` copies) |
+| Check                                                                                           | Where                                                  | Result                                                                      |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------- |
+| core: parsers, scan, search, windows, conf files, `--check` codes                               | Debian 12 (mawk, bash 5.2), Alpine (busybox, bash 5.3) | 156/156 each                                                                |
+| actions on scratch files                                                                        | same                                                   | 121/121 each                                                                |
+| event driving (real background job chain)                                                       | same                                                   | 80/80 each                                                                  |
+| lone folder `--help`, `--list`, `--check`                                                       | same                                                   | ok (rc 1 with no source, rc 0 with fixtures)                                |
+| sudo user + real `logrotate -f`                                                                 | Debian 12                                              | 28/28                                                                       |
+| real journald (started by hand), real vacuum                                                    | Debian 12                                              | 18/18                                                                       |
+| macOS backend, recorded-format fixtures                                                         | Debian 12                                              | 15/15                                                                       |
+| real event log read-only + scratch files                                                        | Windows 11 Git Bash                                    | 34/34 (before the last three small patches)                                 |
+| frames, 40–200 × 8–50, 4 sheets, states, 3 depths                                               | Debian 12, `LC_ALL=C.UTF-8`                            | 15,280, 0 failures (before the last patches, which do not touch drawing)    |
+| `bash -n`, portability greps (empty), `check-theme` (ok), `--help`, `--list` (62 sources, rc 0) | Windows 11 Git Bash                                    | ok                                                                          |
+| core / events / actions                                                                         | Windows 11 Git Bash (gawk)                             | 156/156, 80/80, 117/117 (4 symlink checks skipped: Git Bash `ln -s` copies) |
 
 ## Known limitations
 

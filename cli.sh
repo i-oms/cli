@@ -21,7 +21,6 @@
 # ============================================================================
 set -u
 
-
 # Real directory of this script, following symlinks. `install` writes a shim
 # rather than a link, but a hand-made symlink must still work: dirname of the
 # link's path would point at the link's folder and find no tools/. macOS has no
@@ -461,8 +460,15 @@ remove_path_block() { # file
 	tmp="$f.cli-toolbox.$$"
 	: >"$tmp" 2>/dev/null || return 1
 	while IFS= read -r l || [[ -n $l ]]; do
-		if [[ $l == "$PATH_MARK_BEGIN" ]]; then skip=1; found=1; continue; fi
-		if [[ $l == "$PATH_MARK_END" ]]; then skip=0; continue; fi
+		if [[ $l == "$PATH_MARK_BEGIN" ]]; then
+			skip=1
+			found=1
+			continue
+		fi
+		if [[ $l == "$PATH_MARK_END" ]]; then
+			skip=0
+			continue
+		fi
 		((skip)) || printf '%s\n' "$l" >>"$tmp"
 	done <"$f"
 	# A block whose end marker is gone (hand-edited) would take the rest of
@@ -475,7 +481,10 @@ remove_path_block() { # file
 	if ((found)); then
 		# Written in place (not moved over): a symlinked profile stays a link
 		# and the file keeps its mode.
-		cat "$tmp" >"$f" 2>/dev/null || { rm -f "$tmp"; return 1; }
+		cat "$tmp" >"$f" 2>/dev/null || {
+			rm -f "$tmp"
+			return 1
+		}
 	fi
 	rm -f "$tmp"
 	return 0
@@ -578,7 +587,7 @@ cmd_uninstall() {
 		# or — after `./cli.sh install` from a clone you work in — the work
 		# itself. So it is named and asked for; without a terminal it stays
 		# unless --yes was given.
-		if ((!yes)); then
+		if ((! yes)); then
 			if [[ -t 0 ]]; then
 				printf '  Install folder: %s\n' "$ROOT"
 				[[ -e $ROOT/.git ]] && printf '  It is a git checkout: local commits and changes in it go too.\n'

@@ -101,18 +101,18 @@ BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
 CNT=(0 0 0)
-SJ=0          # the job whose snapshots sheet 02 shows
-LAST_SCAN=0   # $SECONDS of the last finished scan (auto-refresh while running)
+SJ=0        # the job whose snapshots sheet 02 shows
+LAST_SCAN=0 # $SECONDS of the last finished scan (auto-refresh while running)
 
 # What the scan found (scan_apply)
 NOW_HUMAN=""
-SCHED_BE=""   # crontab | schtasks | none
-JOBS_ERR=""   # the jobs file could not be read
+SCHED_BE="" # crontab | schtasks | none
+JOBS_ERR="" # the jobs file could not be read
 J_LINE=() J_RAW=() J_ID=() J_TYPE=() J_SRC=() J_DEST=() J_SCHED=() J_KEEP=() J_EXCL=() J_OPT=() J_BAD=()
 J_FREE=() J_RC=() J_WHEN=() J_AGO=() J_DUR=() J_LKB=() J_LARCH=() J_LMSG=() J_PID=()
 J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=()
 J_STRIP=() J_HIST=() # per job: run results oldest first (g y r d), snapshot sizes in KB
-BK_HV="" # the size history det_spark_row reads
+BK_HV=""             # the size history det_spark_row reads
 P_JOB=() P_PATH=() P_KB=() P_FILES=() P_VER=() P_VMSG=()
 G_WHEN=() G_ID=() G_ST=() G_MSG=()
 
@@ -128,7 +128,10 @@ LIST_BOTTOM=21
 #  Library-free part: jobs file, schedule evaluator, runner, verify, scan.
 #  Nothing here may call a lib/tui.sh function (--run runs from cron).
 # ============================================================================
-bk_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+bk_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 bk_dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
 
@@ -334,7 +337,11 @@ bk_write_jobs() { # op line-no new-raw expected-raw : set | del | add -> rewrite
 			while IFS= read -r raw || [[ -n $raw ]]; do
 				n=$((n + 1))
 				if ((n == no)) && [[ $op != add ]]; then
-					[[ $raw == "$want" ]] || { hit=2; printf '%s\n' "$raw"; continue; }
+					[[ $raw == "$want" ]] || {
+						hit=2
+						printf '%s\n' "$raw"
+						continue
+					}
 					hit=1
 					[[ $op == set ]] && printf '%s\n' "$new"
 					continue
@@ -445,7 +452,10 @@ bk_cwords() { # expr -> BCW, the schedule in words
 		local out=""
 		IFS=, read -r -a ds <<<"$dow"
 		for x in "${ds[@]}"; do
-			if [[ $x =~ ^[0-7]$ ]]; then bk_dayname "$x"; out+="${out:+,}$BDN"; else out+="${out:+,}$x"; fi
+			if [[ $x =~ ^[0-7]$ ]]; then
+				bk_dayname "$x"
+				out+="${out:+,}$BDN"
+			else out+="${out:+,}$x"; fi
 		done
 		BCW="weekly, $out at $t"
 	elif [[ $dow == "*" && $dom =~ ^[0-9]+$ ]]; then
@@ -548,7 +558,10 @@ bk_dbsrc() { # source type -> BD_DOCKER BD_USER BD_HOST BD_PORT BD_DB
 }
 
 # --- The runner (--run) -----------------------------------------------------------
-bk_say() { ((BK_VERB)) && printf '  %s\n' "$*"; return 0; }
+bk_say() {
+	((BK_VERB)) && printf '  %s\n' "$*"
+	return 0
+}
 
 bk_stamp() { # -> BK_TS (YYYYmmdd-HHMMSS), BK_HUMAN, BK_EPOCH (one fork)
 	local out
@@ -595,7 +608,10 @@ bk_unlock() {
 bk_free() { # path -> BFREE (KB available on the nearest existing folder), "" when unknown
 	local p=$1 line a b c d
 	BFREE=""
-	while [[ ! -d $p && $p == /?* ]]; do p=${p%/*}; [[ -z $p ]] && p=/; done
+	while [[ ! -d $p && $p == /?* ]]; do
+		p=${p%/*}
+		[[ -z $p ]] && p=/
+	done
 	while IFS= read -r line; do
 		read -r a b c d _ <<<"$line"
 		[[ $d =~ ^[0-9]+$ ]] && BFREE=$d
@@ -948,7 +964,10 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 bk_fail() { # id err-file names-file : record a failed run
 	local last="" line
 	if [[ -s $2 ]]; then
-		while IFS= read -r line; do line=${line%$'\r'}; [[ -n $line ]] && last=$line; done <"$2"
+		while IFS= read -r line; do
+			line=${line%$'\r'}
+			[[ -n $line ]] && last=$line
+		done <"$2"
 	fi
 	[[ -n ${part:-} ]] && rm -rf -- "$part"
 	rm -f -- "$2" "$3"
@@ -1090,7 +1109,10 @@ bk_verify_file() { # snapshot type source -> 0 ok / 1 bad ; BV_MSG
 		if [[ -r $f.manifest ]]; then
 			local body=0
 			while IFS= read -r line; do
-				if ((!body)); then [[ $line == -- ]] && body=1; continue; fi
+				if ((! body)); then
+					[[ $line == -- ]] && body=1
+					continue
+				fi
 				[[ -n $line ]] || continue
 				n=$((n + 1))
 				[[ -e $f/$line ]] || miss=$((miss + 1))
@@ -1216,7 +1238,10 @@ EOF
 			local lrc le lh ld lk la lm
 			IFS='|' read -r lrc le lh ld lk la lm <<<"$line"
 			t=""
-			[[ $le =~ ^[0-9]+$ ]] && ((le > 0)) && { bk_ago $((ep - le)); t=$BAGO; }
+			[[ $le =~ ^[0-9]+$ ]] && ((le > 0)) && {
+				bk_ago $((ep - le))
+				t=$BAGO
+			}
 			printf 'T|%s|%s|%s|%s|%s|%s|%s|%s\n' "$i" "$lrc" "$lh" "$t" "$ld" "$lk" "$la" "$lm"
 		fi
 		# Running now?
@@ -1236,7 +1261,10 @@ EOF
 	for ((i = 0; i < n; i++)); do
 		[[ -z ${J_BAD[$i]} ]] || continue
 		q=${J_DEST[$i]}
-		while [[ ! -d $q && $q == /?* ]]; do q=${q%/*}; [[ -z $q ]] && q=/; done
+		while [[ ! -d $q && $q == /?* ]]; do
+			q=${q%/*}
+			[[ -z $q ]] && q=/
+		done
 		bk_free "$q"
 		printf 'D|%s|%s\n' "$i" "$BFREE"
 	done
@@ -1862,7 +1890,7 @@ sheet_counts() {
 }
 
 header_right2() { # cols -> H2 / H2P
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		H2P="reading…"
 		H2="${DI}${H2P}${R}"
 		return
@@ -1878,7 +1906,7 @@ header_right2() { # cols -> H2 / H2P
 empty_msg() {
 	if [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
-	elif ((!LOADED)); then
+	elif ((! LOADED)); then
 		EMSG="reading backup jobs…"
 	else
 		case $SHEET in
@@ -2542,8 +2570,14 @@ job_wizard() { # title id type src dest sched keep excl opt -> WL (the new line)
 		[[ $pre == - ]] && pre=""
 		ask post "  script to run after, gets: id snapshot (- none) " "${post:--}"
 		[[ $post == - ]] && post=""
-		if [[ -n $pre ]]; then bk_abs "$pre"; pre=$BA; fi
-		if [[ -n $post ]]; then bk_abs "$post"; post=$BA; fi
+		if [[ -n $pre ]]; then
+			bk_abs "$pre"
+			pre=$BA
+		fi
+		if [[ -n $post ]]; then
+			bk_abs "$post"
+			post=$BA
+		fi
 	fi
 	opt=""
 	[[ -n $mode ]] && opt+=";mode=$mode"
@@ -2731,7 +2765,10 @@ restore_folder() { # snapshot job-index
 		if [[ -r $sp.manifest ]]; then
 			local body=0
 			while IFS= read -r member; do
-				if ((!body)); then [[ $member == -- ]] && body=1; continue; fi
+				if ((! body)); then
+					[[ $member == -- ]] && body=1
+					continue
+				fi
 				[[ -n $member && $member != */ ]] || continue
 				# shellcheck disable=SC2053
 				[[ $member == $pat || ${member##*/} == $pat ]] && printf '%s\n' "$member" >>"$list" && n=$((n + 1))

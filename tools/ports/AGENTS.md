@@ -94,21 +94,22 @@ top remotes per listener (`P_TOPR`) and per pid (`_PQT_<pid>`) once per
 scan; no new forks or scan work.
 
 Verified (2026-12-02): parsers on real captures (Windows 11 `netstat -ano`
-+ `tasklist /SVC`, alpine `ss`, busybox `netstat`, `lsof -F`); live in
-`alpine` (`--init --cap-add SYS_PTRACE`, user `tester` with sudo, `bob`
-owning a hidden socket, a stub `docker`): 48/48 — owners hidden then
-visible after `S`, exposure codes, docker map + range, unit owner, client
-counts, close-wait, `p`, kill through sudo, TERM-ignoring process killed
-after the second yes, cancel keeps it, guards (pid 1, typed pid for sshd
-and the session port), `t` → `docker stop`, menu `v`, watch add/dup/bad/
-localhost, probes open/timeout, unwatch, free-port finder, `A`, idle tick
-due/not due/not on CHECK, `sheet_loop` EOF in tick mode; `--list` with each
-backend. Windows 11 (Git Bash, only a listener the test started): 13/13 —
-Windows pids and names, svchost services as owner, stop refused without
-elevation, `taskkill` then `/F`, `v` with the command line, probe, free
-ports. Frame sweep: see `tools/ports/PLAN.md`. Not verified: macOS (`lsof`
-parser tested with Linux `lsof -F` output only), `brew services`, a real
-systemd unit stop, an elevated Windows `sc stop`, a real TTY.
+
+- `tasklist /SVC`, alpine `ss`, busybox `netstat`, `lsof -F`); live in
+  `alpine` (`--init --cap-add SYS_PTRACE`, user `tester` with sudo, `bob`
+  owning a hidden socket, a stub `docker`): 48/48 — owners hidden then
+  visible after `S`, exposure codes, docker map + range, unit owner, client
+  counts, close-wait, `p`, kill through sudo, TERM-ignoring process killed
+  after the second yes, cancel keeps it, guards (pid 1, typed pid for sshd
+  and the session port), `t` → `docker stop`, menu `v`, watch add/dup/bad/
+  localhost, probes open/timeout, unwatch, free-port finder, `A`, idle tick
+  due/not due/not on CHECK, `sheet_loop` EOF in tick mode; `--list` with each
+  backend. Windows 11 (Git Bash, only a listener the test started): 13/13 —
+  Windows pids and names, svchost services as owner, stop refused without
+  elevation, `taskkill` then `/F`, `v` with the command line, probe, free
+  ports. Frame sweep: see `tools/ports/PLAN.md`. Not verified: macOS (`lsof`
+  parser tested with Linux `lsof -F` output only), `brew services`, a real
+  systemd unit stop, an elevated Windows `sc stop`, a real TTY.
 
 **Ending a process: `lib/procs.sh`** (shared with proc, §5l).
 `pk_escalate SENDFN "pids"` sends TERM, waits 3 s (`pk_wait_gone`), offers

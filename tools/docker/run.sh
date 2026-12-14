@@ -158,10 +158,10 @@ X_WDIR=() X_ENTRY=() X_CMD=() X_MEMLIM=() X_NANO=() X_RESTART=()
 X_RESTARTN=() X_PRIV=() X_NETMODE=() X_LOGDRV=() X_PIDMODE=() X_IPCMODE=()
 X_SHARES=() X_ENV=() X_ENVN=() X_LABS=() X_LABN=() X_MNTS=() X_NETS=()
 X_IP=() X_PORTS=()
-INSP=0        # 1 while the structured inspect screen (I) is open
-INSP_OFF=0    # its scroll offset
-INSP_ID=""    # full id of the container it shows
-INSP_WANT=""  # full id a running inspect job is fetching
+INSP=0       # 1 while the structured inspect screen (I) is open
+INSP_OFF=0   # its scroll offset
+INSP_ID=""   # full id of the container it shows
+INSP_WANT="" # full id a running inspect job is fetching
 INSP_LINES=()
 IDLE_EVERY=1 # idle ticks: sheet_idle starts the per-selection inspect job
 
@@ -516,7 +516,6 @@ extra_apply() { # stdin: extra_job output -> disk usage rows and live stats
 	return 0
 }
 
-
 hist_push() { # full-id cpu% mem% : append one stats sample to the container's history
 	local k n=${#HS_ID[@]} c=$2 m=$3
 	[[ $c =~ ^[0-9]+$ ]] || c=0
@@ -583,8 +582,14 @@ inspect_apply() { # stdin: inspect_job output -> the X_* row of its container
 			((idx >= 0)) && labs+="${labs:+$US}$rest"
 			continue
 			;;
-		N) ((idx >= 0)) && X_ENTRY[idx]=$rest; continue ;;
-		D) ((idx >= 0)) && X_CMD[idx]=$rest; continue ;;
+		N)
+			((idx >= 0)) && X_ENTRY[idx]=$rest
+			continue
+			;;
+		D)
+			((idx >= 0)) && X_CMD[idx]=$rest
+			continue
+			;;
 		esac
 		# Per-tag arity: the last variable keeps the rest of the line, so a
 		# "|" in an error/workdir/source cannot shift the earlier fields.
@@ -822,8 +827,6 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	return 0
 }
 
-
-
 # --- Lists ------------------------------------------------------------------
 
 ctr_code() { # container state -> SC (g y r d)
@@ -838,7 +841,6 @@ ctr_code() { # container state -> SC (g y r d)
 recl_short() { # "2.606GB (48%)" -> RS "2.606GB"
 	RS=${1%% (*}
 }
-
 
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
@@ -936,9 +938,6 @@ build_list() {
 	return 0
 }
 
-
-
-
 # --- Marks: multi-select for bulk actions ------------------------------------
 # Marks are kept by identity, not by row, so they survive a rescan and a
 # search. MARKS is " key1 key2 " (keys never contain spaces).
@@ -1016,7 +1015,6 @@ mark_all() { # a: mark every shown row, or clear the marks when all are marked
 	fi
 	build_list
 }
-
 
 name_of() { # full container id -> NM, its name (the id when unknown)
 	local i
@@ -1096,10 +1094,6 @@ prim_label() { # -> PRIM, what Enter does for the selection
 }
 
 # Detail pane helpers. det_field/det_head come from lib/tui.sh.
-
-
-
-
 
 ports_clean() { # ports -> PC, without IPv6 twins of IPv4 bindings
 	local s=$1 item out=""
@@ -1247,7 +1241,7 @@ det_container() {
 	if [[ ${X_ID[$i]:-} == "${C_FULL[$i]}" ]]; then
 		if [[ -n ${X_CREATED[$i]:-} ]]; then
 			det_field env "${X_ENVN[$i]:-0} vars · I inspect"
-			(( ${X_LABN[$i]:-0} > 0 )) && det_field labels "${X_LABN[$i]}"
+			((${X_LABN[$i]:-0} > 0)) && det_field labels "${X_LABN[$i]}"
 		else
 			det_field env "… · I inspect"
 		fi
@@ -1520,7 +1514,10 @@ insp_us_list() { # US-joined list : one insp_raw per entry ("(none)" if empty)
 
 insp_when() { # ISO timestamp -> "YYYY-MM-DD HH:MM:SS" ("" for the zero time)
 	local s=$1
-	[[ -n $s && $s != 0001-* ]] || { printf -v "$2" '%s' ''; return; }
+	[[ -n $s && $s != 0001-* ]] || {
+		printf -v "$2" '%s' ''
+		return
+	}
 	printf -v "$2" '%s %s' "${s:0:10}" "${s:11:8}"
 }
 
@@ -1772,7 +1769,10 @@ insp_ev() { # keys while the inspect screen is open (checked before sheet_ev)
 	PGDN) INSP_OFF=$((INSP_OFF + 8)) ;;
 	HOME | KEY:g) INSP_OFF=0 ;;
 	END | KEY:G) INSP_OFF=1000000 ;;
-	ESC | KEY:q | KEY:b | KEY:I) INSP=0; INSP_OFF=0 ;;
+	ESC | KEY:q | KEY:b | KEY:I)
+		INSP=0
+		INSP_OFF=0
+		;;
 	KEY:Q | CTRLC)
 		host_exit quit
 		return 1
@@ -1802,7 +1802,7 @@ insp_ev() { # keys while the inspect screen is open (checked before sheet_ev)
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() { # -> KK, this sheet's footer keys by priority
 	case $SHEET in
-	0) KK=("t|start/stop" "L|logs" "d|remove" "Space|mark" "x|clear logs" "i|run" "I|inspect") ;; 
+	0) KK=("t|start/stop" "L|logs" "d|remove" "Space|mark" "x|clear logs" "i|run" "I|inspect") ;;
 	1) KK=("i|pull" "d|remove" "c|prune" "Space|mark" "H|history") ;;
 	2 | 3) KK=("i|create" "d|remove" "c|prune" "Space|mark") ;;
 	4) KK=("t|up/stop" "L|logs" "d|down") ;;
@@ -1963,7 +1963,6 @@ need_engine() { # 0 when the engine is usable, else a toast
 	esac
 	return 1
 }
-
 
 activate() { # Enter / o
 	if [[ $ENGINE == down ]]; then
@@ -2772,7 +2771,6 @@ start_engine() { # Enter while the engine is offline
 	fi
 	term_close
 }
-
 
 handle_ev() {
 	EV="${1:-$EV}"

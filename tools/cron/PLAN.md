@@ -8,12 +8,12 @@ in DESIGN.md §6.
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh cron`), `--list`, `--help`; the crontab/timer/Task Scheduler parsers (the cron evaluator is in `lib/sched.sh`) |
-| `tool.conf` | Module metadata: name, description, entry |
-| `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `PLAN.md` | This file |
+| File            | Role                                                                                                                              |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh cron`), `--list`, `--help`; the crontab/timer/Task Scheduler parsers (the cron evaluator is in `lib/sched.sh`) |
+| `tool.conf`     | Module metadata: name, description, entry                                                                                         |
+| `settings.conf` | UI preferences (created on first change, git-ignored)                                                                             |
+| `PLAN.md`       | This file                                                                                                                         |
 
 Backups and job logs live outside the repo, in `CRON_TOOL_STATE`
 (default `~/.local/state/cli-toolbox-cron`).
@@ -22,9 +22,9 @@ Backups and job logs live outside the repo, in `CRON_TOOL_STATE`
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Decisions
 
@@ -87,7 +87,7 @@ Access, launchd agents load/unload/kickstart).
    `run.sh`, stub `init_term`/`restore_term`, `on_return` = synchronous
    scan, feed answers with `< <(printf …)`; Debian (`cron`), Alpine
    (`busybox crond`), `jrei/systemd-debian:12` (`--privileged
-   --cgroupns=host`) for timers. Windows: only a task named
+--cgroupns=host`) for timers. Windows: only a task named
    `\cli-toolbox-cron-TEST`, deleted at the end.
 
 **Latest results (2026-12-02, Windows 11 Git Bash bash 5.3; Debian 12

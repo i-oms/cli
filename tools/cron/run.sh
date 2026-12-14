@@ -108,12 +108,12 @@ NOW_YMDHM="" # "2026 12 02 14 37"
 NOW_MIN=0
 CT_STATE=pending # pending | ok | none | denied | win
 CT_MSG=""
-CROND="" # running | stopped | "" (unknown / not applicable)
-TM_BE="" # systemd | launchd | ""
-WIN=0    # Task Scheduler available
-CT_RAW=() # the user crontab, line by line (writes start from this)
-CT_ENV=() # "line<TAB>NAME=value" for every environment line
-CN_G=0 CN_Y=0 CN_R=0 CN_D=0 # states of the sheet's items (build_list)
+CROND=""                                # running | stopped | "" (unknown / not applicable)
+TM_BE=""                                # systemd | launchd | ""
+WIN=0                                   # Task Scheduler available
+CT_RAW=()                               # the user crontab, line by line (writes start from this)
+CT_ENV=()                               # "line<TAB>NAME=value" for every environment line
+CN_G=0 CN_Y=0 CN_R=0 CN_D=0             # states of the sheet's items (build_list)
 CM_KEY="" CM_HRS="" CM_DOW="" CM_MON="" # det_map's cache: one parsed schedule
 J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
 J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=()
@@ -133,8 +133,14 @@ TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
 
-on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
-on_mac() { case ${OSTYPE:-} in darwin*) return 0 ;; esac; return 1; }
+on_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
+on_mac() {
+	case ${OSTYPE:-} in darwin*) return 0 ;; esac
+	return 1
+}
 
 # --- Crontab lines -------------------------------------------------------------
 # cl_parse LINE HASUSER -> PL_KIND: blank | comment | env | job | disabled
@@ -309,7 +315,7 @@ cl_warn() { # sched command has-PATH-line -> CL_WARN ("a;b"), CL_CODE g|y|r
 
 cl_sched_info() { # sched -> CI_WORDS CI_NEXT ("a;b;c;d;e", 5 runs) CI_FREQ (needs NOW_YMDHM)
 	CI_WORDS="" CI_NEXT="" CI_FREQ=""
-	if ((!CE_OK)); then
+	if ((! CE_OK)); then
 		CI_WORDS=$1 # a lone copy: no evaluator
 		return 0
 	fi
@@ -794,7 +800,6 @@ scan_apply() { # stdin: scan_job output
 	return 0
 }
 
-
 # --- Job control ----------------------------------------------------------------
 start_scan() { # [toast when finished]
 	SCAN_DONE_MSG=${1:-}
@@ -894,7 +899,7 @@ build_list() {
 	NMARK=0
 	local i st code aux nocase=0 nw=0
 	for ((i = 0; i < ${#W_NAME[@]}; i++)); do
-		((SHOW_MS || !W_SYS[i])) && nw=$((nw + 1))
+		((SHOW_MS || ! W_SYS[i])) && nw=$((nw + 1))
 	done
 	CNT=("${#J_LN[@]}" "${#S_FILE[@]}" "${#T_UNIT[@]}" "$nw")
 	CN_G=0 CN_Y=0 CN_R=0 CN_D=0 # the sheet's states, for the pane's stack
@@ -967,7 +972,7 @@ build_list() {
 		;;
 	3)
 		for ((i = 0; i < ${#W_NAME[@]}; i++)); do
-			((SHOW_MS || !W_SYS[i])) || continue
+			((SHOW_MS || ! W_SYS[i])) || continue
 			code=g st=ready
 			case ${W_STATUS[$i]} in Running) st=running ;; esac
 			if [[ ${W_STATE[$i]} == Disabled ]]; then
@@ -1240,7 +1245,7 @@ det_empty() {
 		DL+=("${TX}to clear the search.${R}")
 		return
 	fi
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		DL+=("${DI}reading schedules…${R}")
 		return
 	fi
@@ -1362,7 +1367,7 @@ sheet_counts() {
 }
 
 header_right2() { # cols -> H2 / H2P
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		H2P="reading…"
 		H2="${DI}${H2P}${R}"
 		return
@@ -1402,7 +1407,7 @@ header_right2() { # cols -> H2 / H2P
 empty_msg() {
 	if [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
-	elif ((!LOADED)); then
+	elif ((! LOADED)); then
 		EMSG="reading schedules…"
 	else
 		case $SHEET in
@@ -1494,7 +1499,6 @@ draw_help() {
 	)
 	help_box
 }
-
 
 # --- Actions: shared pieces -----------------------------------------------------
 wt() { MSYS_NO_PATHCONV=1 schtasks.exe "$@"; } # Task Scheduler (no path mangling)
@@ -2075,11 +2079,17 @@ run_cronlike() { # command env-before-line : run it the way cron would
 	printf '  %s$ %s%s\n\n' "$DI" "$CS_CMD" "$R"
 	t0=$SECONDS
 	if [[ -n $CS_IN ]]; then
-		(cd "$HOME" 2>/dev/null; printf '%s' "$CS_IN" | env -i HOME="$HOME" LOGNAME="${USER:-${LOGNAME:-}}" USER="${USER:-}" \
-			PATH="$p" SHELL="$sh" ${env[@]+"${env[@]}"} "$sh" -c "$CS_CMD")
+		(
+			cd "$HOME" 2>/dev/null
+			printf '%s' "$CS_IN" | env -i HOME="$HOME" LOGNAME="${USER:-${LOGNAME:-}}" USER="${USER:-}" \
+				PATH="$p" SHELL="$sh" ${env[@]+"${env[@]}"} "$sh" -c "$CS_CMD"
+		)
 	else
-		(cd "$HOME" 2>/dev/null; env -i HOME="$HOME" LOGNAME="${USER:-${LOGNAME:-}}" USER="${USER:-}" \
-			PATH="$p" SHELL="$sh" ${env[@]+"${env[@]}"} "$sh" -c "$CS_CMD" </dev/null)
+		(
+			cd "$HOME" 2>/dev/null
+			env -i HOME="$HOME" LOGNAME="${USER:-${LOGNAME:-}}" USER="${USER:-}" \
+				PATH="$p" SHELL="$sh" ${env[@]+"${env[@]}"} "$sh" -c "$CS_CMD" </dev/null
+		)
 	fi
 	rc=$?
 	printf '\n  %sexit %s · %ss%s\n' "$([[ $rc == 0 ]] && printf '%s' "$GR" || printf '%s' "$RE")" "$rc" "$((SECONDS - t0))" "$R"
@@ -2875,7 +2885,6 @@ handle_ev() {
 	esac
 	return 0
 }
-
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
 plain_cut() { # text width -> PC, cut with "~"

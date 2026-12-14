@@ -7,22 +7,22 @@ For the `db` tool (`tools/db/`), drawing number `DBS-017`. Workflow per
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh db`), `--list`, `--help` |
-| `tool.conf` | name=Databases, desc=Postgres, MySQL, Redis and SQLite… |
+| File               | Role                                                          |
+| ------------------ | ------------------------------------------------------------- |
+| `run.sh`           | The TUI (`./cli.sh db`), `--list`, `--help`                   |
+| `tool.conf`        | name=Databases, desc=Postgres, MySQL, Redis and SQLite…       |
 | `connections.conf` | Saved connections, no passwords (created by `i`, git-ignored) |
-| `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `HANDOFF.md` | Doc text for the shared docs (deleted after the merge) |
-| `PLAN.md` | This file |
+| `settings.conf`    | UI preferences (created on first change, git-ignored)         |
+| `HANDOFF.md`       | Doc text for the shared docs (deleted after the merge)        |
+| `PLAN.md`          | This file                                                     |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Next step
 
@@ -66,7 +66,7 @@ with the spinner.
   `PGPASSWORD`/`REDISCLI_AUTH` are exported in a subshell; MySQL gets a 0600
   `--defaults-extra-file` deleted at once. Display labels (`DB_SHOW`) mask
   them as `***`; `cmd_label` never prints a raw Redis command (`ACL SETUSER
-  … >pw`) — a leak the tests caught.
+… >pw`) — a leak the tests caught.
 - **Postgres drop table** refused because of dependents offers `CASCADE`
   only after an explicit yes (default no).
 - `C` duplicate / `n` rename were left out on purpose: renaming databases
@@ -160,13 +160,14 @@ Desktop; throwaway `cli-db-*` containers with `--network none`: postgres
 `run.sh`, stub `init_term`/`restore_term`/`render`/`page`, `bg_start`
 returning 1 for synchronous scans, answers fed with `< <(printf …)`; a
 second harness keeps the real `bg_start` and loops `job_collect`.
+
 - Scan (all pass): postgres N rows (3 schemas incl. a quoted `"Odd Name"`),
   T rows with a view, O rows — 5 indexes (partial, unique, primary), 2
   functions, 1 procedure, 1 aggregate, 1 trigger, 3 sequences; mysql and
   mariadb — 4 indexes, function, procedure with IN/OUT, trigger, event;
   sqlite — index and trigger.
 - Views: structure (`\d+` + `pg_dump -s`; `SHOW FULL COLUMNS` / `SHOW
-  INDEX` / foreign keys / `SHOW CREATE`; sqlite pragmas + DDL), definitions
+INDEX` / foreign keys / `SHOW CREATE`; sqlite pragmas + DDL), definitions
   of every kind on each engine, schema info, rows plain and expanded with
   NULLs and a `|` in a value, CSV / TSV, exact count.
 - Actions on postgres: `S` and `f` cycles, Enter on a schema row, schema

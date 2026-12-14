@@ -185,7 +185,7 @@ Notable user-facing changes. Format follows
 ### Fixed
 
 - **No more silent freezes: slow steps show a busy state first.** Every
-  background job now draws its spinner line *before* it forks (`bg_start`
+  background job now draws its spinner line _before_ it forks (`bg_start`
   marks itself busy while starting and calls `SPIN_DRAW`), so a key press
   answers at once instead of after 0.25–1.2 s on Windows — this covers
   every `quick` action and job starter in all tools. Short foreground
@@ -248,7 +248,7 @@ on macOS or Linux.
   very folder — `TOOLBOX_SHIM` is inherited by shells opened from a toolbox
   session, so another checkout could be taken for the install. Before, a
   `./cli.sh install` from a clone you work in followed by `toolbox
-  uninstall` removed the clone without a question.
+uninstall` removed the clone without a question.
 - **PATH block removal** leaves a profile alone when the block's end
   marker is missing (it used to drop everything below the start marker)
   and writes the file in place, so a symlinked profile stays a link.
@@ -644,7 +644,7 @@ on macOS or Linux.
   `lib/net.sh`, for the coming `net` tool.
 
 - **New tool: `ports`, what is listening and who owns it** (`toolbox
-  ports`). Three sheets: listening ports (process, pid, user, uptime,
+ports`). Three sheets: listening ports (process, pid, user, uptime,
   command line, bound addresses, the systemd unit, the Docker container that
   published the port, the Windows services inside a `svchost`, clients
   connected now, and an exposure warning for databases and other usually
@@ -1007,8 +1007,8 @@ on macOS or Linux.
   (Windows, default macOS): `~/.<bin>/cache` and `~/.<bin>/Cache` are the same
   directory and were measured and listed twice.
 - `install` / `uninstall` default to the `toolbox` shim already on `PATH`
-instead of re-guessing a directory, so `toolbox uninstall` also removes a
-command installed into a custom `--bin` folder.
+  instead of re-guessing a directory, so `toolbox uninstall` also removes a
+  command installed into a custom `--bin` folder.
 
 ## [1.1] — 2026-11-28
 

@@ -56,9 +56,18 @@ for HL_L in util dates ports sched docker; do
 	[[ -r ${HL_ROOT}/lib/${HL_L}.sh ]] && . "${HL_ROOT}/lib/${HL_L}.sh"
 done
 unset HL_L
-[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() { shift; "$@"; }
+[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() {
+	shift
+	"$@"
+}
 [[ -n ${_DK_LIB_LOADED:-} ]] || dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
-[[ -n ${_DT_LIB_LOADED:-} ]] || dt_civil() { local y=$((10#$1)) m=$((10#$2)) d=$((10#$3)); ((m <= 2)) && y=$((y - 1)); local e=$(((y >= 0 ? y : y - 399) / 400)); local o=$((y - e * 400)); CIV=$((e * 146097 + o * 365 + o / 4 - o / 100 + (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1 - 719468)); }
+[[ -n ${_DT_LIB_LOADED:-} ]] || dt_civil() {
+	local y=$((10#$1)) m=$((10#$2)) d=$((10#$3))
+	((m <= 2)) && y=$((y - 1))
+	local e=$(((y >= 0 ? y : y - 399) / 400))
+	local o=$((y - e * 400))
+	CIV=$((e * 146097 + o * 365 + o / 4 - o / 100 + (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1 - 719468))
+}
 [[ -n ${_DT_LIB_LOADED:-} ]] || dt_to_iso() { DT=$(date -u -d "@$(($1 * 86400))" +%Y-%m-%d 2>/dev/null || date -u -r "$(($1 * 86400))" +%Y-%m-%d 2>/dev/null); }
 
 TOOLBOX_VERSION=dev
@@ -464,8 +473,8 @@ hl_save_conf() { # write checks.conf through a temp file; HB = why not
 # changed file asks again. http / tcp / tls need network checks on.
 U_NAME=() U_KIND=() U_EXP=() U_TMO=() U_SEV=() U_TGT=() U_ON=()
 UBAD_LINE=() UBAD_WHY=()
-HL_HOOK=""       # the notify command ("" = none)
-HL_TRUST=none    # none (no file) | ok | changed
+HL_HOOK=""    # the notify command ("" = none)
+HL_TRUST=none # none (no file) | ok | changed
 CUSTOM_RAW=""
 
 hl_custom_line() { # line on(0/1) -> appended to U_*, or HB
@@ -650,8 +659,8 @@ hl_save_custom() { # write custom.conf (temp file, then the trust record); HB = 
 #  (status in DIR/NAME.rc), every hl_path NAME reads DIR/NAME, and a command
 #  "exists" when its capture does — so each OS family is testable anywhere.
 # ============================================================================
-HL_ONLY=""   # " id id " = probe only these checks ("" = all that are on)
-HL_ONLYC=""  # " name name " = only these custom checks
+HL_ONLY=""  # " id id " = probe only these checks ("" = all that are on)
+HL_ONLYC="" # " name name " = only these custom checks
 HL_EUID=${HEALTH_EUID:-${EUID:-1000}}
 HL_SSH_EXPO=""
 HL_MT=0
@@ -660,7 +669,7 @@ hl_want() { # id : 0 when this run probes the check
 	hl_kidx "$1" || return 1
 	((C_ON[KI])) || return 1
 	[[ ${K_OS[$KI]} == *"${HL_OS:0:1}"* ]] || return 1
-	((K_NET[KI] && !HL_NET)) && return 1
+	((K_NET[KI] && ! HL_NET)) && return 1
 	[[ -z $HL_ONLY || $HL_ONLY == *" $1 "* ]]
 }
 
@@ -675,7 +684,7 @@ hl_prog_add() { # one more probe started: rewrite the prog file (TD + count)
 }
 
 HL_CAP_N=() HL_CAP_P=() # capture name -> pid of the probe writing it
-hl_cap_pid() { # name pid : remember it, so hl_out can wait just that probe
+hl_cap_pid() {          # name pid : remember it, so hl_out can wait just that probe
 	[[ -n ${2:-} ]] || return 0
 	HL_CAP_N+=("$1") HL_CAP_P+=("$2")
 }
@@ -874,7 +883,6 @@ $e=[datetime]'1970-01-01'
 Get-LocalUser|Where-Object{$_.Enabled}|ForEach-Object{'user='+$_.Name+'|'+$(if($_.PasswordExpires){[int](($_.PasswordExpires.ToUniversalTime()-$e).TotalDays)})+'|'+$(if($_.AccountExpires){[int](($_.AccountExpires.ToUniversalTime()-$e).TotalDays)})}
 'end=1'
 EOF
-
 
 hl_ps_run() { printf '%s\n' "$HL_PS" | hl_nopc powershell.exe -NoProfile -NonInteractive -Command -; }
 
@@ -1717,7 +1725,7 @@ hl_p_windows() {
 		done <"$HO"
 	fi
 	printf 'Y|%s|%s\n' "${os:-Windows}" ""
-	if ((!end)); then
+	if ((! end)); then
 		for id in load memory swap disk services hog_mem reboot uptime accounts; do
 			hl_want "$id" && hl_m "$id" "" "" "" "PowerShell gave no answer (powershell.exe is needed for this check)" u
 		done
@@ -2133,7 +2141,7 @@ hl_p_custom() {
 			hl_m custom "$n" "" "not run" "custom.conf is not confirmed: press T on sheet 03 (or run --trust)" u
 			continue
 		fi
-		if [[ $kind != cmd ]] && ((!HL_NET)); then
+		if [[ $kind != cmd ]] && ((! HL_NET)); then
 			hl_m custom "$n" "" "net off" "network checks are off (N turns them on)" n
 			continue
 		fi
@@ -2297,7 +2305,7 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 # ============================================================================
 M_ID=() M_INST=() M_VAL=() M_TXT=() M_NOTE=() M_FLOOR=()
 R_ST=() R_MUTE=() R_W=() R_C=() # state o w c u n x(hidden) · muted 0/1 · thresholds used
-ORD=()                           # metric indexes, worst first
+ORD=()                          # metric indexes, worst first
 N_OK=0 N_WARN=0 N_CRIT=0 N_UNK=0 N_MUTED=0
 HL_WORST=o
 HL_RUN_AT=0
@@ -2310,7 +2318,7 @@ HL_SKEEP=60 # strip cells kept per finding and for the runs
 E_T=() E_KEY=() E_FROM=() E_TO=() E_VAL=()
 
 HL_APPLY_ONLY="" HL_APPLY_ONLYC="" HL_APPLY_OK=0 # the B line's ids, and Z seen
-hl_apply_line() { # one collector line -> M_* (shared by hl_apply and the TUI's live reader)
+hl_apply_line() {                                # one collector line -> M_* (shared by hl_apply and the TUI's live reader)
 	local tag a b c d e f i
 	local -a ki=() kn=() kv=() kt=() ko=() kf=()
 	IFS='|' read -r tag a b c d e f <<<"$1"
@@ -2582,7 +2590,7 @@ hl_new_problems() { # -> HL_NEW: findings that got worse since the last run
 	HL_NEW=0 HL_NEW_NAMES=""
 	for ((i = 0; i < ${#M_ID[@]}; i++)); do
 		st=${R_ST[$i]}
-		[[ $st == [wc] ]] && ((!R_MUTE[i])) || continue
+		[[ $st == [wc] ]] && ((! R_MUTE[i])) || continue
 		hl_key "${M_ID[$i]}" "${M_INST[$i]}"
 		[[ $HL_PREV == *$'\n'"$HKEY=c"$'\n'* ]] && continue
 		[[ $st == w && $HL_PREV == *$'\n'"$HKEY=w"$'\n'* ]] && continue
@@ -2616,7 +2624,7 @@ hl_summary() { # -> HSUM ("1 critical, 2 warnings, 17 ok, 3 unknown, 1 muted")
 	return 0
 }
 
-hl_worst_word() { case $HL_WORST in c) WW=CRITICAL ;; w) WW=WARNING ;; *) WW=OK ;; esac; }
+hl_worst_word() { case $HL_WORST in c) WW=CRITICAL ;; w) WW=WARNING ;; *) WW=OK ;; esac }
 
 hl_print_rows() { # quiet(0/1) : one line per finding, worst first
 	local i k up
@@ -2636,11 +2644,11 @@ hl_side_notes() { # what was left out, and why (plain lines)
 	for ((i = 0; i < ${#K_ID[@]}; i++)); do
 		x=${K_ID[$i]}
 		[[ $x == custom ]] && continue
-		if ((!C_ON[i])); then
+		if ((! C_ON[i])); then
 			off+="${off:+, }$x"
 		elif [[ ${K_OS[$i]} != *"${HL_OS:0:1}"* ]]; then
 			na+="${na:+, }$x"
-		elif ((K_NET[i] && !HL_NET)); then
+		elif ((K_NET[i] && ! HL_NET)); then
 			net+="${net:+, }$x"
 		fi
 	done
@@ -2772,7 +2780,7 @@ hl_cli_check() { # quiet names... : --check ; exit 0 ok / 1 warn / 2 critical / 
 		hl_write_last check
 	fi
 	hl_print_rows "$quiet"
-	if ((!quiet)); then
+	if ((! quiet)); then
 		hl_summary
 		hl_worst_word
 		printf 'health: %s (%s)\n' "$WW" "$HSUM"
@@ -2886,12 +2894,12 @@ TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
 
-SHOW_HID=0   # p: also rows that are off, not applicable or hidden
-LAST_SCAN=0  # $SECONDS of the last scan start (auto-refresh)
-LAST_REC=0   # epoch of the last history line this session wrote
-REC_FORCE=0  # the next evaluation is recorded whatever the 5-minute rule says
-WAS_SCAN=0   # a scan was running when the TUI was left (term_open stops it)
-RET_SCAN=""  # what on_return rescans: "" nothing, "full", or check ids
+SHOW_HID=0  # p: also rows that are off, not applicable or hidden
+LAST_SCAN=0 # $SECONDS of the last scan start (auto-refresh)
+LAST_REC=0  # epoch of the last history line this session wrote
+REC_FORCE=0 # the next evaluation is recorded whatever the 5-minute rule says
+WAS_SCAN=0  # a scan was running when the TUI was left (term_open stops it)
+RET_SCAN="" # what on_return rescans: "" nothing, "full", or check ids
 RET_CUS=""
 SELK=""
 SPARK_VALS=""
@@ -2932,7 +2940,7 @@ hl_scan_feed() { # apply the complete lines appended since the last tick; 0 when
 hl_scan_progress() { # a scan is running: show each finding as its parser prints it
 	local f="$BG_OUT.part"
 	[[ $JOB == scan && -n $BG_OUT && -r $f ]] || return 1
-	if ((!HL_SCAN_FD)) || [[ $HL_SCAN_FILE != "$f" ]]; then
+	if ((! HL_SCAN_FD)) || [[ $HL_SCAN_FILE != "$f" ]]; then
 		((HL_SCAN_FD)) && exec 9<&-
 		exec 9<"$f" || {
 			HL_SCAN_FD=0
@@ -3016,7 +3024,10 @@ hl_prog_update() { # busy tick: percent of this scan's probes that have finished
 	# until the job itself finishes, so parsing never shows a full bar.
 	local l1 l2 f done=0 tot pct
 	[[ -n $HL_PROG && $JOB == scan && -r $HL_PROG ]] || return 0
-	{ IFS= read -r l1; IFS= read -r l2; } <"$HL_PROG" 2>/dev/null || return 0
+	{
+		IFS= read -r l1
+		IFS= read -r l2
+	} <"$HL_PROG" 2>/dev/null || return 0
 	[[ -n $l1 && $l2 == *[0-9]* ]] || return 0
 	l2=${l2//[!0-9]/}
 	((l2 > 0)) || return 0
@@ -3184,9 +3195,9 @@ lim_short() { # warn crit -> LS ("85/95")
 cat_state() { # catalog index -> CS (on | off | n/a here | net off), CS2 (dot code)
 	if [[ ${K_OS[$1]} != *"${HL_OS:0:1}"* ]]; then
 		CS="n/a here" CS2=d
-	elif ((!C_ON[$1])); then
+	elif ((! C_ON[$1])); then
 		CS=off CS2=d
-	elif ((K_NET[$1] && !HL_NET)); then
+	elif ((K_NET[$1] && ! HL_NET)); then
 		CS="net off" CS2=y
 	else
 		CS=on CS2=g
@@ -3261,7 +3272,7 @@ build_list() {
 	0)
 		for k in ${ORD[@]+"${ORD[@]}"}; do
 			st=${R_ST[$k]}
-			[[ $st == [nx] ]] && ((!SHOW_HID)) && continue
+			[[ $st == [nx] ]] && ((! SHOW_HID)) && continue
 			hl_label "${M_ID[$k]}" "${M_INST[$k]}"
 			hl_word "$st" "${R_MUTE[$k]}"
 			st_code "$st" "${R_MUTE[$k]}"
@@ -3307,7 +3318,7 @@ build_list() {
 		;;
 	2)
 		for ((i = 0; i < ${#U_NAME[@]}; i++)); do
-			if ((!U_ON[i])); then
+			if ((! U_ON[i])); then
 				st=off f=d
 			elif [[ ${U_KIND[$i]} == notify ]]; then
 				st=hook f=g
@@ -3315,7 +3326,7 @@ build_list() {
 			elif custom_metric "$i"; then
 				hl_word "${R_ST[$CM]}" "${R_MUTE[$CM]}"
 				st=$SW
-				[[ ${R_ST[$CM]} == [wc] ]] && ((!R_MUTE[CM])) && st=failed
+				[[ ${R_ST[$CM]} == [wc] ]] && ((! R_MUTE[CM])) && st=failed
 				st_code "${R_ST[$CM]}" "${R_MUTE[$CM]}"
 				f=$SC2
 			else
@@ -3522,10 +3533,16 @@ det_check2() { # catalog index (fork-free)
 		if [[ $w != - || $c != - ]]; then
 			v=""
 			for ((k = 0; k < ${#M_ID[@]}; k++)); do
-				[[ ${M_ID[$k]} == "${K_ID[$i]}" ]] && { v=${M_VAL[$k]}; m=$((m + 1)); }
+				[[ ${M_ID[$k]} == "${K_ID[$i]}" ]] && {
+					v=${M_VAL[$k]}
+					m=$((m + 1))
+				}
 			done
 			((m == 1)) || v=""
-			if [[ ${K_UNIT[$i]} == % ]]; then mx=100; else hl_ruler_max "$v" "$w" "$c"; mx=$RM; fi
+			if [[ ${K_UNIT[$i]} == % ]]; then mx=100; else
+				hl_ruler_max "$v" "$w" "$c"
+				mx=$RM
+			fi
 			if [[ -n $v ]]; then
 				case ${K_UNIT[$i]} in
 				%) dt="$v%" ;;
@@ -3604,7 +3621,7 @@ det_bad() { # line why file
 det_custom() { # custom index
 	local i=$1 st=off c=d
 	det_head "${U_NAME[$i]}"
-	if ((!U_ON[i])); then
+	if ((! U_ON[i])); then
 		det_state d "off"
 	elif [[ ${U_KIND[$i]} == notify ]]; then
 		if [[ $HL_TRUST == ok ]]; then det_state g "notify hook"; else det_state y "notify hook · not confirmed"; fi
@@ -3669,17 +3686,24 @@ det_event() { # event index
 		u=${K_UNIT[$KI]} dir=${K_DIR[$KI]}
 		w=${C_WARN[$KI]} c=${C_CRIT[$KI]}
 		for ((j = 0; j < ${#M_ID[@]}; j++)); do
-			[[ ${M_ID[$j]} == "$id" && ( -z $inst || ${M_INST[$j]} == "$inst" ) ]] && { w=${R_W[$j]:--}; c=${R_C[$j]:--}; break; }
+			[[ ${M_ID[$j]} == "$id" && (-z $inst || ${M_INST[$j]} == "$inst") ]] && {
+				w=${R_W[$j]:--}
+				c=${R_C[$j]:--}
+				break
+			}
 		done
 		if [[ -n $ev ]]; then
 			case $u in %) et+="%" ;; d) et+="d" ;; h) et+="h" ;; esac
 		fi
-		[[ $u != f && ( $w != - || $c != - ) ]] && okr=1
+		[[ $u != f && ($w != - || $c != -) ]] && okr=1
 	fi
 	if ((okr)) && [[ -n $ev ]]; then
 		hl_lim_text "$w" "$c" "$u" "$dir"
 		det_field limits "today: $HLM"
-		if [[ $u == % ]]; then mx=100; else hl_ruler_max "$ev" "$w" "$c"; mx=$RM; fi
+		if [[ $u == % ]]; then mx=100; else
+			hl_ruler_max "$ev" "$w" "$c"
+			mx=$RM
+		fi
 		det_ruler_row value "$ev" "$w" "$c" "$mx" "$et" "$SC2"
 	else
 		det_field value "${et:--}"
@@ -3754,7 +3778,7 @@ det_sched() { # schedule row
 det_empty() {
 	case $SHEET in
 	0)
-		if ((!LOADED)); then
+		if ((! LOADED)); then
 			det_head "checking"
 			dl_wrap "$TX" "The checks run in the background; rows fill in as soon as they answer."
 		else
@@ -3851,7 +3875,7 @@ header_right2() { # cols -> H2 / H2P
 	tail="auto ${HL_AUTO}s"
 	((HL_AUTO)) || tail="auto off"
 	if ((HL_NET)); then tail+="  ·  net on"; else tail+="  ·  net off"; fi
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		H2P="checking …  ·  $tail"
 		H2="${DI}${H2P}${R}"
 		return
@@ -3868,7 +3892,7 @@ header_right2() { # cols -> H2 / H2P
 empty_msg() {
 	if [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
-	elif ((!LOADED)); then
+	elif ((! LOADED)); then
 		EMSG="running the checks…"
 	else
 		case $SHEET in
@@ -4066,7 +4090,7 @@ do_rerun() { # R : one check again
 		return 0
 	}
 	id=${K_ID[$SKI]}
-	if ((!C_ON[SKI])); then
+	if ((! C_ON[SKI])); then
 		toast "$id is switched off — t turns it on" "$YE"
 		return 0
 	fi
@@ -4526,7 +4550,7 @@ do_new() { # i : an override (sheets 01, 02) or a custom check (03)
 		return 0
 	}
 	id=${K_ID[$SKI]}
-	if ((!K_MULTI[SKI])) || [[ $id == custom ]]; then
+	if ((! K_MULTI[SKI])) || [[ $id == custom ]]; then
 		toast "${K_TITLE[$SKI]} has one value — e edits its thresholds" "$YE"
 		return 0
 	fi
@@ -4847,7 +4871,7 @@ custom_run() { # Enter on a custom check: run it now, output shown
 		toast "$n is off — t turns it on" "$YE"
 		return 0
 	}
-	if [[ ${U_KIND[$i]} != cmd ]] && ((!HL_NET)); then
+	if [[ ${U_KIND[$i]} != cmd ]] && ((! HL_NET)); then
 		toast "network checks are off — N turns them on" "$YE"
 		return 0
 	fi

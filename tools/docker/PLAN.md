@@ -8,20 +8,20 @@ is in AGENTS.md §5b; the visual rules it follows are in DESIGN.md.
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh docker`), `--list`, `--help` |
-| `tool.conf` | Module metadata: name, description, entry |
+| File            | Role                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh docker`), `--list`, `--help`                                       |
+| `tool.conf`     | Module metadata: name, description, entry                                             |
 | `settings.conf` | UI preferences written by the settings overlay (created on first change, git-ignored) |
-| `PLAN.md` | This file |
+| `PLAN.md`       | This file                                                                             |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Next step
 

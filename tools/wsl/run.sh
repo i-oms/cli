@@ -97,8 +97,8 @@ ACT_OK=""
 CNT=(0 0 0)
 FX=${WSL_FIXTURES:-}
 
-WVER="" # WSL package version (wsl --version line 1)
-KVER="" # kernel version (line 2)
+WVER=""  # WSL package version (wsl --version line 1)
+KVER=""  # kernel version (line 2)
 WCONF="" # the .wslconfig path (unix form)
 
 # One entry per registered distro (scan_apply)

@@ -789,7 +789,10 @@ build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
 	local i nm aux hay oi v nocase=0 nl=0 nc=0
-	for i in ${P_ORD[@]+"${P_ORD[@]}"}; do ((HIDE_LO)) && [[ ${P_SC[$i]} == loopback ]] && continue; nl=$((nl + 1)); done
+	for i in ${P_ORD[@]+"${P_ORD[@]}"}; do
+		((HIDE_LO)) && [[ ${P_SC[$i]} == loopback ]] && continue
+		nl=$((nl + 1))
+	done
 	for i in ${C_ORD[@]+"${C_ORD[@]}"}; do
 		pt_scope "${C_RA[$i]}"
 		((HIDE_LO)) && [[ $PT_SC == loopback ]] && continue
@@ -918,7 +921,7 @@ det_empty() {
 		DL+=("")
 		if ((HIDE_LO)); then
 			dl_wrap "$TX" "Loopback-only listeners are hidden — p shows them."
-		elif ! pt_on_win && ((!ADMIN)); then
+		elif ! pt_on_win && ((! ADMIN)); then
 			dl_wrap "$TX" "Other users' sockets are only visible to root — S rescans with sudo."
 		fi
 		;;
@@ -1014,7 +1017,7 @@ det_listen() {
 	elif [[ $SC2 == y ]]; then
 		dl_wrap "$YE" "${PT_WK:-This service} listens on ${sc/any/every interface}; it is usually local-only — bind it to 127.0.0.1 or firewall it."
 	fi
-	if [[ -z ${P_PID[$i]} ]] && ! pt_on_win && ((!ADMIN)); then
+	if [[ -z ${P_PID[$i]} ]] && ! pt_on_win && ((! ADMIN)); then
 		dl_wrap "$YE" "The owner is another user's process — S rescans with sudo."
 	fi
 	cta_mark
@@ -1095,7 +1098,7 @@ det_watch() {
 		ago=$((SECONDS - R_AT[RI]))
 		if ((ago < 60)); then ago="${ago}s ago"; elif ((ago < 3600)); then ago="$((ago / 60))m ago"; else ago="$((ago / 3600))h ago"; fi
 		det_field checked "$ago"
-	elif ((!W_LOC[i])); then
+	elif ((! W_LOC[i])); then
 		dl_wrap "$DI" "Not checked yet — Enter connects once (3 s timeout)."
 	fi
 	cta_mark
@@ -1798,7 +1801,7 @@ do_loopback() { # p
 		not_here p "hide loopback works on listening and connections"
 		return
 	}
-	HIDE_LO=$((!HIDE_LO))
+	HIDE_LO=$((! HIDE_LO))
 	build_list
 	if ((HIDE_LO)); then toast "loopback-only rows hidden — p shows them" "$DI"; else toast "loopback rows shown" "$DI"; fi
 }
@@ -1963,7 +1966,7 @@ EOF
 			printf '  %-30s %-20s %s\n' "${W_TGT[$i]}" "${W_LBL[$i]:--}" "$st"
 		done
 	fi
-	if ! pt_on_win && ((!ADMIN)); then
+	if ! pt_on_win && ((! ADMIN)); then
 		printf '\n  %s\n' "Other users' sockets show no owner: run as root (or S in the TUI) to see them."
 	fi
 	printf '\n  %s\n\n' "Run ./cli.sh ports in a terminal for the interactive UI."

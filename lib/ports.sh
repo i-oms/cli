@@ -33,7 +33,10 @@ _PT_LIB_LOADED=1
 PT_BK=""  # win | ss | netstat | lsof | none
 PT_ERR="" # first error line of the collector, when it failed
 
-pt_on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+pt_on_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 pt_detect() { # -> PT_BK (PORTS_BACKEND forces one)
 	case ${PORTS_BACKEND:-} in win | ss | netstat | lsof)

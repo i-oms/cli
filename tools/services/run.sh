@@ -109,10 +109,10 @@ V_UNIT=() V_NAME=() V_KIND=() V_ACT=() V_SUB=() V_BOOT=() V_DESC=() V_PID=()
 V_MEM=() V_CPU=() V_SINCE=() V_RST=() V_PATH=() V_DROP=() V_POL=() V_VEND=()
 V_EXTRA=() V_RES=()
 V_ORD=() FAIL_ORD=()
-G_UNIT=() G_TEXT=()                                                     # recent log lines of failed units
+G_UNIT=() G_TEXT=()                                                                     # recent log lines of failed units
 T_UNIT=() T_NAME=() T_ACT=() T_BOOT=() T_NEXT=() T_LAST=() T_TRIG=() T_CAL=() T_DESC=() # timers
-A_TIME=() A_UNIT=() A_MS=()                                             # boot blame
-BOOT_PARTS=() BOOT_MS=0 BOOT_TOP="" MEM_TOP=""                          # svc_summary, per scan
+A_TIME=() A_UNIT=() A_MS=()                                                             # boot blame
+BOOT_PARTS=() BOOT_MS=0 BOOT_TOP="" MEM_TOP=""                                          # svc_summary, per scan
 SUM_RUN=0 SUM_FAIL=0 SUM_STOP=0 SUM_MID=0
 
 F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=()
@@ -128,7 +128,10 @@ LIST_BOTTOM=21
 CRITICAL=" dbus systemd-journald systemd-logind systemd-udevd systemd-networkd systemd-resolved NetworkManager networking network wpa_supplicant ssh sshd udev devfs localmount "
 
 # --- Platform helpers (tool-local: --list runs without lib/tui.sh) ----------
-svc_on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+svc_on_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 # Git Bash rewrites /s, /v and /q:… into paths: never for Windows commands.
 wcmd() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
@@ -1338,7 +1341,7 @@ det_svc() {
 				bars+=("${V_NAME[$x]}|${V_MEM[$x]}|$KBH")
 			fi
 		done
-		if ((!on)); then
+		if ((! on)); then
 			kb_human "${V_MEM[$i]}"
 			bars+=("${V_NAME[$i]}|${V_MEM[$i]}|$KBH|a")
 		fi
@@ -1729,7 +1732,10 @@ sel_svc() { # -> GI on the services/failed sheets
 	sel_gi
 }
 
-is_ssh_unit() { case ${1%.service} in ssh | sshd | openssh | openssh-server) return 0 ;; esac; return 1; }
+is_ssh_unit() {
+	case ${1%.service} in ssh | sshd | openssh | openssh-server) return 0 ;; esac
+	return 1
+}
 
 ld_domain() { if [[ $SCOPE == user ]]; then LDD="gui/${UID:-501}"; else LDD=system; fi; }
 
@@ -2074,12 +2080,18 @@ win_edit() { # e on Windows : change the SCM record with sc config
 		case $a in
 		d)
 			ask v "  new display name: "
-			if [[ -z $v ]]; then printf '  cancelled.\n'; continue; fi
+			if [[ -z $v ]]; then
+				printf '  cancelled.\n'
+				continue
+			fi
 			run_shown wsc config "$n" DisplayName= "$v"
 			;;
 		b)
 			ask v "  new binary path (the whole command line): "
-			if [[ -z $v ]]; then printf '  cancelled.\n'; continue; fi
+			if [[ -z $v ]]; then
+				printf '  cancelled.\n'
+				continue
+			fi
 			if run_shown wsc config "$n" binPath= "$v"; then need=1; fi
 			;;
 		p)
@@ -2088,7 +2100,10 @@ win_edit() { # e on Windows : change the SCM record with sc config
 			;;
 		s)
 			ask v "  description: "
-			if [[ -z $v ]]; then printf '  cancelled.\n'; continue; fi
+			if [[ -z $v ]]; then
+				printf '  cancelled.\n'
+				continue
+			fi
 			run_shown wsc description "$n" "$v"
 			;;
 		"") break ;;
@@ -2340,7 +2355,10 @@ win_verify() { # name image : check what the SCM has on record and that the bina
 	wsc qc "$n" 8192 | sed 's/^/  /'
 	wsc qdescription "$n" 8192 | sed 's/^/  /'
 	case $raw in
-	\"*) exe=${raw#\"}; exe=${exe%%\"*} ;;
+	\"*)
+		exe=${raw#\"}
+		exe=${exe%%\"*}
+		;;
 	*) exe=${raw%% *} ;;
 	esac
 	if [[ -z $exe ]]; then

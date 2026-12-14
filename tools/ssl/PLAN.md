@@ -13,12 +13,12 @@ openssl recipes were removed at the user's request.
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh ssl`), `--list`, `--help`, `--renew-due` (notice only) |
-| `tool.conf` | Module metadata: name, description, entry |
-| `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `PLAN.md` | This file |
+| File            | Role                                                                      |
+| --------------- | ------------------------------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh ssl`), `--list`, `--help`, `--renew-due` (notice only) |
+| `tool.conf`     | Module metadata: name, description, entry                                 |
+| `settings.conf` | UI preferences (created on first change, git-ignored)                     |
+| `PLAN.md`       | This file                                                                 |
 
 Old user data (`certs/`, `hosts.conf`, `paths.conf`) is no longer read; it
 stays git-ignored and untouched. Credentials live where the engines read
@@ -29,9 +29,9 @@ them, never in this folder: `$ACME_HOME/account.conf` and
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Next step
 
@@ -60,7 +60,7 @@ Also a real TTY (mouse, resize) and macOS (`/bin/bash` 3.2).
    `le/live/<name>/cert.pem` and `acme/<domain>_ecc/<domain>.cer`, a
    `le/renewal/<name>.conf`, `<domain>.conf` files with `Le_*` keys and an
    `account.conf`. Run with `PATH=<fixture>/bin:$PATH
-   CERTBOT_DIR=<fixture>/le ACME_HOME=<fixture>/acme` (on Git Bash use a
+CERTBOT_DIR=<fixture>/le ACME_HOME=<fixture>/acme` (on Git Bash use a
    `/c/...` path: a `C:` in PATH splits it). Native Windows openssl cannot
    open a file name with `*`, so the wildcard fixture uses `wild.test` with
    `*.wild.test` as its alt name.
@@ -111,7 +111,7 @@ run, SETUP Enter installs the acme.sh cron job.
   only proven by a real request (use staging first).
 - certbot's DNS plugins must be installed in certbot's own Python (snap,
   pip, distro packages); the tool does not install them. `certbot
-  reconfigure` needs certbot 2.3+ (older: the `renew_hook` line to add is
+reconfigure` needs certbot 2.3+ (older: the `renew_hook` line to add is
   printed).
 - Manual DNS certificates (both engines) cannot renew on their own.
 - Not verified here: real certbot or acme.sh runs against Let's Encrypt,

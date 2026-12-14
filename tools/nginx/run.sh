@@ -93,18 +93,18 @@ CNT=(0 0 0 0)
 
 # What the scan found (scan_apply)
 NGINX_BIN=${NGINX_BIN:-}
-NVER=""      # 1.27.3
-CONF=""      # /etc/nginx/nginx.conf
-CD=""        # /etc/nginx
-PREFIX=""    # --prefix
-PIDF=""      # pid file
-SVC=direct   # systemd | openrc | brew | windows | direct
-RUNNING=""   # running | stopped | ""(unknown)
+NVER=""    # 1.27.3
+CONF=""    # /etc/nginx/nginx.conf
+CD=""      # /etc/nginx
+PREFIX=""  # --prefix
+PIDF=""    # pid file
+SVC=direct # systemd | openrc | brew | windows | direct
+RUNNING="" # running | stopped | ""(unknown)
 NPID=""
-TEST=""      # ok | failed | no access | "" (not run)
+TEST="" # ok | failed | no access | "" (not run)
 TEST_MSG=""
-LAYOUT=""    # sites-available | conf.d | http.d | servers | main
-SITE_DIR=""  # where `i` writes a new site
+LAYOUT=""   # sites-available | conf.d | http.d | servers | main
+SITE_DIR="" # where `i` writes a new site
 
 S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
 S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
@@ -271,7 +271,10 @@ find_bin() { # -> NB
 	return 1
 }
 
-on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+on_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 scan_job() {
 	prog_total 3
@@ -328,7 +331,7 @@ scan_job() {
 			[[ -e $f ]] && conf=$f && break
 		done
 	fi
-	if [[ -z $nb && ( -z $conf || ! -e $conf ) ]]; then
+	if [[ -z $nb && (-z $conf || ! -e $conf) ]]; then
 		printf 'E|missing|nginx not found (no binary on PATH, no nginx.conf)\n'
 		return 0
 	fi
@@ -1831,7 +1834,7 @@ do_import() { # I : add a config file you already have as a site
 	ask a "  Enable it now? [Y/n] "
 	[[ $a == [nN]* ]] && en=0
 	dest=$SFN
-	[[ $LAYOUT != sites-available ]] && ((!en)) && dest="$SFN.disabled"
+	[[ $LAYOUT != sites-available ]] && ((! en)) && dest="$SFN.disabled"
 	[[ $LAYOUT == sites-available ]] && ((en)) && link="$CD/sites-enabled/${SFN##*/}"
 	printf '\n'
 	if [[ $how == link ]]; then
@@ -1852,7 +1855,7 @@ do_import() { # I : add a config file you already have as a site
 			return
 		}
 	fi
-	if ((!en)); then
+	if ((! en)); then
 		term_close "$name imported (disabled — t enables it)" "$GR"
 		return
 	fi

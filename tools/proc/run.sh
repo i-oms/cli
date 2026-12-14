@@ -148,7 +148,10 @@ LIST_BOTTOM=21
 SHEET_JUMP=""
 
 # --- Small helpers (tool-local: --list runs without lib/tui.sh) ---------------
-pr_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+pr_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 pr_wbk() { [[ $BK == win || $BK == winlite ]]; } # the Windows process table is in use
 wcmd() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
 
@@ -2247,7 +2250,7 @@ do_all() { # a : mark all shown / none (top, apps); unfold all (tree)
 }
 
 do_mine() { # m
-	MINE=$((!MINE))
+	MINE=$((! MINE))
 	SEL=0
 	OFF=0
 	build_list
@@ -2255,7 +2258,7 @@ do_mine() { # m
 }
 
 do_kernel() { # p
-	SHOW_K=$((!SHOW_K))
+	SHOW_K=$((! SHOW_K))
 	pr_tree
 	build_list
 	if pr_wbk; then

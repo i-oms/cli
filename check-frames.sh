@@ -497,7 +497,7 @@ run_target() { # index -> 0 when every rendered frame fits
 		done
 
 		DEEP=()
-		if ((!QUICK)); then
+		if ((! QUICK)); then
 			if declare -F frames_deep >/dev/null 2>&1; then
 				if ! frames_deep >"$ts/deep" 2>/dev/null; then
 					printf '  FAIL  %s: frames_deep failed\n' "$name"
@@ -513,7 +513,7 @@ run_target() { # index -> 0 when every rendered frame fits
 				for s2 in "${STATES[@]}"; do
 					[[ $s2 == "$st" ]] && found=1
 				done
-				if ((!found)); then
+				if ((! found)); then
 					printf '  FAIL  %s: frames_deep names unknown state %s\n' "$name" "$st"
 					exit 1
 				fi
@@ -543,7 +543,7 @@ run_target() { # index -> 0 when every rendered frame fits
 			check_batch "$batch" "boundary ${w}w" "$w"
 		done
 
-		if ((!QUICK)) && ((${#DEEP[@]})); then
+		if ((! QUICK)) && ((${#DEEP[@]})); then
 			for ((w = 40; w <= 200; w++)); do
 				batch=$ts/d$w.batch
 				: >"$batch"

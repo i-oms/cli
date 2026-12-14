@@ -57,11 +57,11 @@ Authentication and authorization, secrets and env files, payments, database sche
 
 Match the process to the task. Ceremony on a small fix wastes the user's time; no plan on a big change wastes their work.
 
-| Size | What it looks like | What you do |
-|---|---|---|
-| Trivial | One or two files, nothing sensitive, obvious fix | Do it, verify, report in two lines. |
-| Standard | A few files, one concern | Give a plan of three to six lines in chat (what and which files). If there are no open questions and nothing sensitive, continue without waiting. |
-| Large | Many files, several concerns, or a new milestone | Propose tasks for `PLAN.md` and wait for approval before any code. |
+| Size     | What it looks like                               | What you do                                                                                                                                       |
+| -------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Trivial  | One or two files, nothing sensitive, obvious fix | Do it, verify, report in two lines.                                                                                                               |
+| Standard | A few files, one concern                         | Give a plan of three to six lines in chat (what and which files). If there are no open questions and nothing sensitive, continue without waiting. |
+| Large    | Many files, several concerns, or a new milestone | Propose tasks for `PLAN.md` and wait for approval before any code.                                                                                |
 
 When unsure between two sizes, pick the larger. A question, a sensitive change or a plan conflict stops any size until the user answers.
 
@@ -103,7 +103,12 @@ Then update `CONTEXT.md` once if the state of work changed (skip it for trivial 
 - **README badge:** keep this block in `README.md`, exactly as given:
   ```html
   <p align="center">
-    <a href="https://www.buymeacoffee.com/sharafas.om"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="50"></a>
+    <a href="https://www.buymeacoffee.com/sharafas.om"
+      ><img
+        src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png"
+        alt="Buy Me A Coffee"
+        height="50"
+    /></a>
   </p>
   ```
 - **Tool enforcement:** `.claude/settings.json` (committed) asks before the
@@ -181,7 +186,6 @@ A dependency-free Bash **toolbox** for terminal utilities.
   `dk_tty`: docker with Git Bash's path conversion off, winpty under
   mintty) and `lib/util.sh` (`ut_tmo`, a watchdog for commands, since
   macOS has no `timeout`; `ut_clip`, the clipboard helper of ssh and net).
-
 
 There is no build step, no package manager, no test framework, and no runtime
 other than Bash (plus `node`/`npm` on the host for the agents tool's job, not
@@ -301,18 +305,18 @@ variable**.
    characters in padded strings break column alignment. Use ASCII for anything
    that passes through `printf` field widths.
 10. **Do not change the config schemas** without updating the docs, the
-   fallback parser, and the plan file in the same change.
+    fallback parser, and the plan file in the same change.
 11. **Never change anything with git — read-only history inspection only.** Do
-   not run `add`, `commit`, `push`, `pull`, `fetch`, `merge`, `rebase`, `reset`,
-   `checkout`/`restore`, `stash`, `clean`, `tag`, `branch` deletions/renames,
-   `remote` changes or `config` writes, not even to "tidy up" finished work.
-   The only git commands allowed on your own initiative are non-mutating looks
-   at history and state: `git log`, `git show`, `git diff`, `git status`,
-   `git blame`. Leave staging and commits to the user; act only if the user
-   explicitly asks for that exact git action in the current conversation.
-   **A commit made on such a request never carries a co-author line** — no
-   `Co-Authored-By:` trailer and no "generated with" note, whatever the
-   agent's own defaults say (owner's rule, 2026-12-11).
+    not run `add`, `commit`, `push`, `pull`, `fetch`, `merge`, `rebase`, `reset`,
+    `checkout`/`restore`, `stash`, `clean`, `tag`, `branch` deletions/renames,
+    `remote` changes or `config` writes, not even to "tidy up" finished work.
+    The only git commands allowed on your own initiative are non-mutating looks
+    at history and state: `git log`, `git show`, `git diff`, `git status`,
+    `git blame`. Leave staging and commits to the user; act only if the user
+    explicitly asks for that exact git action in the current conversation.
+    **A commit made on such a request never carries a co-author line** — no
+    `Co-Authored-By:` trailer and no "generated with" note, whatever the
+    agent's own defaults say (owner's rule, 2026-12-11).
 12. **Keep `AGENTS.md`, `README.md`, `DESIGN.md` and the plan file accurate**
     when behavior or layout changes.
 13. **The plan holds outstanding work only — clear completed tasks with
@@ -531,17 +535,17 @@ the repo root holds `.claude/settings.json` (permission rules for Claude Code).
 
 **Commands**
 
-| Invocation | Behavior | Exit |
-| --- | --- | --- |
-| `./cli.sh` | opens the toolbox TUI on a TTY; otherwise usage + tool table | 0 |
-| `./cli.sh list` / `ls` | tool table only | 0 |
-| `./cli.sh help` / `-h` / `--help` | usage only | 0 |
-| `./cli.sh <tool> [args…]` | runs that tool, passing all args through | tool's status |
-| `./cli.sh install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH` and adds that directory to the shell profile; refuses when no `vX.Y.Z` release tag exists | 0 / 1 |
-| `./cli.sh uninstall [--name N] [--bin DIR] [--yes]` | removes the shim, its install folder and its PATH line (folder only via the installed command, and only after a `y` or `--yes`) | 0 / 1 |
-| `./cli.sh update [REF] [--check] [--force]` | fetches and fast-forwards to the newest version tag (or `REF`); `--force` resets hard over local changes | 0, 1 if update available (`--check`) or on failure |
-| `./cli.sh version` / `-v` / `--version` | re-stamps and prints the project version, plus git describe when that adds detail | 0 |
-| unknown tool | error + tool table on stderr | 2 |
+| Invocation                                          | Behavior                                                                                                                                    | Exit                                               |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `./cli.sh`                                          | opens the toolbox TUI on a TTY; otherwise usage + tool table                                                                                | 0                                                  |
+| `./cli.sh list` / `ls`                              | tool table only                                                                                                                             | 0                                                  |
+| `./cli.sh help` / `-h` / `--help`                   | usage only                                                                                                                                  | 0                                                  |
+| `./cli.sh <tool> [args…]`                           | runs that tool, passing all args through                                                                                                    | tool's status                                      |
+| `./cli.sh install [--name N] [--bin DIR]`           | writes a launcher shim into a directory on `PATH` and adds that directory to the shell profile; refuses when no `vX.Y.Z` release tag exists | 0 / 1                                              |
+| `./cli.sh uninstall [--name N] [--bin DIR] [--yes]` | removes the shim, its install folder and its PATH line (folder only via the installed command, and only after a `y` or `--yes`)             | 0 / 1                                              |
+| `./cli.sh update [REF] [--check] [--force]`         | fetches and fast-forwards to the newest version tag (or `REF`); `--force` resets hard over local changes                                    | 0, 1 if update available (`--check`) or on failure |
+| `./cli.sh version` / `-v` / `--version`             | re-stamps and prints the project version, plus git describe when that adds detail                                                           | 0                                                  |
+| unknown tool                                        | error + tool table on stderr                                                                                                                | 2                                                  |
 
 The TUI follows `DESIGN.md`: header, group tabs (`ALL n` plus one per
 non-empty `group=` from `tool.conf`), tool list with details pane (command,
@@ -618,7 +622,7 @@ folder via the `.toolbox-release` marker bootstrap's no-git path writes) and
 refuses with a "no release found" error when there is none. So a plain clone
 with no tag cannot be installed until a release is tagged.
 
-**One version for the whole project.** The version *is* the release tag; no
+**One version for the whole project.** The version _is_ the release tag; no
 script carries a version number (the old `VERSION="1.1.0"` in `cli.sh` and
 `VERSION="2.0"` in the agents tool are gone, so there is nothing to bump).
 Every screen shows `TOOLBOX_VERSION`, set by `resolve_version <root>` in
@@ -1106,7 +1110,7 @@ Do not "fix" it by clipping the line afterwards.
   passes), `declare -A`, `mapfile` and `local -n` are missing, `${var:1:-1}`
   and `${arr[-1]}` fail. Test the script mentally against 3.2 before shipping.
 - **Fractional `read -t` is bash 4+.** `read -t 0.04` prints `invalid timeout
-  specification` and fails on 3.2, which aborts the input loop (a bare Esc
+specification` and fails on 3.2, which aborts the input loop (a bare Esc
   ends the TUI). Use `$READ_TMO` / `$IDLE_TMO` and, on 3.2, remember a
   timeout returns status 1, the same as EOF. The idle wait in `read_ev` is
   a timed read only because it checks whether `$SECONDS` advanced, which a
@@ -1145,7 +1149,7 @@ Do not "fix" it by clipping the line afterwards.
   (`PK_WIN_FN`) rather than a value that can go stale.
 - **One cron evaluator, in `lib/sched.sh`.** The cron and backup tools
   both call `ce_*`; do not grow a second copy in a tool. The Vixie
-  DOM/DOW rule is easy to get wrong: a field is "star" when it *starts*
+  DOM/DOW rule is easy to get wrong: a field is "star" when it _starts_
   with `*` (so `*/2` is star too), and only then are DOM and DOW AND-ed —
   backup's old copy only treated `*` and `*/1` as star and OR-ed
   `0 0 */2 * 1`. Any change to the evaluator re-runs the 47-case table

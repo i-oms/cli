@@ -7,24 +7,24 @@ DNS/checks/trace, keys) is AGENTS.md §5m once `HANDOFF.md` is merged.
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh net`), `--list`, `--help` |
-| `tool.conf` | Module metadata: name, description, entry |
-| `watch.conf` | Watched checks, `kind|target|label|options` (created on first add, git-ignored) |
-| `net.conf` | Auto-check interval, public-IP lookup, resolvers to compare (git-ignored) |
-| `state.conf` | Check results and history, DNS lookups, last public IP (git-ignored) |
-| `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `HANDOFF.md` | Doc text for the coordinator to merge (parallel build); deleted after the merge |
-| `PLAN.md` | This file |
+| File            | Role                                                                            |
+| --------------- | ------------------------------------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh net`), `--list`, `--help`                                    |
+| `tool.conf`     | Module metadata: name, description, entry                                       |
+| `watch.conf`    | Watched checks, `kind                                                           | target | label | options` (created on first add, git-ignored) |
+| `net.conf`      | Auto-check interval, public-IP lookup, resolvers to compare (git-ignored)       |
+| `state.conf`    | Check results and history, DNS lookups, last public IP (git-ignored)            |
+| `settings.conf` | UI preferences (created on first change, git-ignored)                           |
+| `HANDOFF.md`    | Doc text for the coordinator to merge (parallel build); deleted after the merge |
+| `PLAN.md`       | This file                                                                       |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Next step
 
@@ -61,7 +61,7 @@ and compact.
   name for PTR.
 - `t` keeps its DESIGN.md meaning (on/off): pause a check / stop a trace;
   the auto-check interval moved to `A`. `C` (duplicate) was not needed.
-- The Wi-Fi signal uses the Meter on the *missing* part (100 − signal),
+- The Wi-Fi signal uses the Meter on the _missing_ part (100 − signal),
   so a weak signal turns amber/coral like a full disk does.
 
 ## How to verify (repeatable)

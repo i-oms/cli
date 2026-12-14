@@ -9,13 +9,13 @@ keys — is in AGENTS.md §5e; the frame comes from the sheet layer in
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh ssh`), `--list`, `--help` |
-| `tool.conf` | Module metadata: name, description, entry |
+| File            | Role                                                  |
+| --------------- | ----------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh ssh`), `--list`, `--help`          |
+| `tool.conf`     | Module metadata: name, description, entry             |
 | `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `tunnels.conf` | Saved tunnels `name|kind|spec|host` (created on first add, git-ignored) |
-| `PLAN.md` | This file |
+| `tunnels.conf`  | Saved tunnels `name                                   | kind | spec | host` (created on first add, git-ignored) |
+| `PLAN.md`       | This file                                             |
 
 Keys, config and known hosts stay in `~/.ssh`; only saved tunnel
 definitions live in the tool folder.
@@ -24,9 +24,9 @@ definitions live in the tool folder.
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Next step
 
@@ -53,7 +53,7 @@ and compact.
    replay the escape stream (no write past `COLS`, no row past `ROWS`, the
    divider on column `lw+1`).
 3. Live on Linux: an alpine client container (`bash openssh-client
-   openssh-keygen`, repo mounted read-only) and an alpine sshd container on
+openssh-keygen`, repo mounted read-only) and an alpine sshd container on
    a private docker network (user/password for `K` through `SSH_ASKPASS`
    with `SSH_ASKPASS_REQUIRE=force`). Source `run.sh`, stub `init_term`,
    `restore_term` and `page`, make `on_return` a synchronous rescan, feed

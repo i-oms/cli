@@ -22,9 +22,9 @@
 _PK_LIB_LOADED=1
 
 PK_WIN_FN=${PK_WIN_FN:-}
-SURV=""   # pids still running after pk_alive_many / pk_wait_gone
-PK_RES="" # pk_escalate: ended | kept | forced | survived
-PKC=()    # pk_signal_argv: the command line
+SURV=""                                      # pids still running after pk_alive_many / pk_wait_gone
+PK_RES=""                                    # pk_escalate: ended | kept | forced | survived
+PKC=()                                       # pk_signal_argv: the command line
 PK_ST="" PK_OK="" PK_GONE="" PK_TL="" PKN="" # pk_stamp / pk_keep_same / pk_win_name
 
 # Processes whose loss takes the machine or the user's session down: acting

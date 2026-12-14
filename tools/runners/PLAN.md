@@ -8,23 +8,23 @@ touching the tool, mark steps as they land, and clear finished tasks
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh runners`), `--list`, `--help` |
-| `tool.conf` | Module metadata: name, description, entry |
-| `runners.conf` | Adopted runner folders, one path per line (git-ignored) |
-| `targets.conf` | Extra GitHub scopes to list (git-ignored) |
-| `cache/` | Downloaded runner packages (git-ignored) |
-| `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `PLAN.md` | This file |
+| File            | Role                                                    |
+| --------------- | ------------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh runners`), `--list`, `--help`        |
+| `tool.conf`     | Module metadata: name, description, entry               |
+| `runners.conf`  | Adopted runner folders, one path per line (git-ignored) |
+| `targets.conf`  | Extra GitHub scopes to list (git-ignored)               |
+| `cache/`        | Downloaded runner packages (git-ignored)                |
+| `settings.conf` | UI preferences (created on first change, git-ignored)   |
+| `PLAN.md`       | This file                                               |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 The tool's contract, decisions, verification results and limitations are in
 [../../AGENTS.md](../../AGENTS.md) §5u; the release note is in
