@@ -17,6 +17,21 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **Scrollable detail panes with graphs (sheet tools).** A detail pane
+  taller than the screen now scrolls instead of dropping fields from the
+  middle: `]` or a click focuses it (`↑`/`↓`, `PgUp`/`PgDn`, `g`/`G`),
+  `Esc` / `[` return to the list, `Shift-↑`/`Shift-↓` and the wheel over
+  the pane scroll it from anywhere. The caption rule shows `▲ 4-12/31 ▼`,
+  the divider a scroll thumb, and lists show up to 40 entries. New detail
+  graphs in `lib/tui.sh`: bar charts (`det_bars`), proportion bars
+  (`det_stack`), history strips (`det_strip`) and section lines
+  (`det_sub`). First tools to use them: `docker` (each image's share and
+  the largest images, compose service states, disk usage and reclaimable
+  space, CPU / memory history per container across refreshes), `disk`
+  (used / free, all volumes, the largest entries in the folder, caches and
+  large files with the selection highlighted, kept vs wasted for
+  duplicates) and `proc` (memory meters, CPU per process of an app, top
+  CPU / memory as bars, process states, the full child list).
 - **New tool `wsl`: WSL Manager (Windows).** Distros (state, version,
   default, the app that manages them), their `.vhdx` disks (size, free
   space on the drive) and `.wslconfig` / `wsl.conf`. Open a shell, start

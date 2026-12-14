@@ -181,6 +181,14 @@ the table and exits `2`.
 **Mouse:** click a row to select, click again to run, click a group tab to
 switch to it, scroll with the wheel.
 
+**Detail pane (every tool but `agents`):** when the details on the right are
+longer than the screen they scroll. Press <kbd>]</kbd> (or click the pane)
+and <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>PgUp</kbd> <kbd>PgDn</kbd>,
+<kbd>g</kbd> <kbd>G</kbd> scroll it; <kbd>Esc</kbd> or <kbd>[</kbd> go back
+to the list. <kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> and the mouse wheel
+over the pane scroll it at any time. The pane shows `▲ 4-12/31 ▼` and a
+scroll thumb on the divider when there is more.
+
 **Running a tool** opens it inside the same full-screen app: no trip back to
 the shell on the way in or out. Inside a tool started from here,
 <kbd>q</kbd> or <kbd>b</kbd> goes straight back to this list and

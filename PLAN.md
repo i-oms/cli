@@ -37,6 +37,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | R1 | `check.sh` + CI on Linux, macOS, Windows | blocked — step 8 waits for the owner's first push, then the three CI logs |
 | C1 | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active |
 | C2 | CI speed: quick checks, frames on Linux only, 15-min job timeout | active |
+| U1 | Detail panes: scrollable, fuller data, graphs, every sheet tool | active |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -65,6 +66,51 @@ Goal: a CI run finishes in minutes. Measured on Windows: `check.sh --quick
 3. [ ] Verify: YAML parses; `bash check.sh --quick --no-frames` passes here;
    first real proof is the next PR run on GitHub.
    Follow-up (not in C2): bound each cache `du` in `disk --list` with `ut_tmo`.
+
+### U1 — Richer, scrollable detail panes (2026-12-14)
+
+Goal: every sheet tool's right pane shows the data that matters for the
+selected row, scrolls when it is taller than the pane (wheel + keys), and
+uses small graphs where they explain more than text.
+
+Decisions: scrolling lives in the sheet layer only (invariant 3); the caption
+and the key hints at the bottom stay fixed and the fields between them scroll.
+The divider column shows a scroll thumb, and the caption shows `▲`/`▼` when
+there is more above or below. `DET_OFF` resets when the selection or sheet
+changes. New data that needs a fork is gathered in the tool's background scan,
+never while drawing (invariant 8). DESIGN.md is extended before any code
+(invariant 4). Key model (owner, 2026-12-14): a click on the pane or `]`
+focuses the details; then `↑`/`↓`, `PgUp`/`PgDn`, `g`/`G` and the wheel
+scroll them; `Esc`, `[` or a click on the list give focus back;
+`Shift-↑`/`Shift-↓` scroll the details in either focus; the wheel scrolls
+the pane under the pointer. Rollout: steps 1–5, owner review, then step 6.
+
+1. [x] DESIGN.md §5/§6: detail scroll, focus rule, key map, thumb, new graph
+   primitives.
+2. [x] lib/tui.sh: `DET_OFF`/`DET_FOCUS`; `det_trim` becomes a scroll window;
+   the wheel follows the pointer (detail pane x > lw scrolls the details);
+   keys per the agreed key model; `det_list` uncapped when it can scroll;
+   help + footer hints.
+3. [x] lib/tui.sh graphs: `det_bars` (top-N horizontal bar chart),
+   `det_stack` (one-row proportion bar + legend), `det_strip` (pass/fail
+   history strip). Fork-free, ASCII-safe widths, 3 color depths.
+4. [x] check-frames.sh: fixture states for scrolled / focused panes; sweep
+   the docker frames before/after (sheet-layer rule, §8).
+5. [x] Pilot tools: docker (df stack, per-container CPU/mem sparks, image
+   layer bars), disk (children-by-size bars, volume stack), proc (CPU/mem
+   sparks, children, open ports). Owner reviews before the rest.
+6. [ ] Remaining tools, one step each (audit `build_details`, full lists,
+   graphs): nginx (status-code stack, req/h spark), ssl (expiry ruler, full
+   SANs), ssh, services (mem meter, recent log), ports (conn-state stack),
+   hosts (group bars), cron (next-5-runs timeline), firewall (allow/deny
+   stack), net (latency spark, loss strip), env (full PATH with flags),
+   git (ahead/behind, commits/week spark), backup (snapshot-size spark,
+   result strip), db (table-size bars), users (login strip, full groups),
+   logs (errors/hour spark, level stack), health, runners (job duration
+   spark, result strip), wsl (vhdx vs max meter).
+7. [ ] Verify per step: check.sh --quick, the tool's frame sweep (0
+   failures), event driving (wheel on both panes, scroll keys, selection
+   reset). Docs: AGENTS.md per-tool, README keys, CHANGELOG.
 
 ## Roadmap (written 2026-12-11, nothing started)
 

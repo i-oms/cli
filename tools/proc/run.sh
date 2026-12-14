@@ -1164,11 +1164,13 @@ det_proc() {
 	pr_short "${X_COMM[i]}"
 	det_head "$SN"
 	det_state "$SC" "$SW · pid $p"
+	det_sub "resources"
 	pr_pct "${X_CPU[i]}"
 	det_spark_row cpu "_H_$p" "$PCT" 100
 	kb_human "${X_RSS[i]}"
 	pr_pct "${X_MEM[i]}"
-	det_field memory "$KBH · $PCT"
+	det_meter_row memory $((X_MEM[i] / 10)) "$KBH · $PCT"
+	det_sub "process"
 	det_field user "${X_USER[i]:--}"
 	det_field threads "${X_THR[i]:--}"
 	pr_prio "${X_NICE[i]}"
@@ -1186,11 +1188,17 @@ det_proc() {
 		chain+="${chain:+ < }$SN ${X_PID[x]}"
 		n=$((n + 1))
 	done
+	det_sub "tree"
 	det_field parent "${chain:-${X_PPID[i]:--}}"
 	v="_PC_$p"
 	n=0
-	for x in ${!v:-}; do n=$((n + 1)); done
-	((n > 0)) && det_field children "$n"
+	chain=""
+	for x in ${!v:-}; do
+		n=$((n + 1))
+		pr_short "${X_COMM[x]}"
+		chain+="${chain:+,}$SN ${X_PID[x]}"
+	done
+	((n > 0)) && det_list children "$chain" ","
 	v="_PU_$p"
 	if [[ -n ${!v:-} ]]; then
 		u=${!v}
@@ -1203,7 +1211,7 @@ det_proc() {
 	fi
 	v="_PQ_$p"
 	[[ -n ${!v:-} ]] && det_field ports "${!v}"
-	det_long command "${X_ARGS[i]}" 3
+	det_long command "${X_ARGS[i]}" 6
 	cta_mark
 	dl_cta "$SC" "$SW" "actions"
 	if pr_wbk; then
@@ -1226,15 +1234,18 @@ det_app() {
 	det_spark_row cpu "_H_a_$SK" "$PCT" 100
 	kb_human "${A_RSS[a]}"
 	pr_pct "${A_MEM[a]}"
-	det_field memory "$KBH · $PCT"
+	det_meter_row memory $((A_MEM[a] / 10)) "$KBH · $PCT"
+	# CPU per process of the app, one bar each (scale 100 %).
+	local -a bars=()
 	for p in ${A_PIDS[a]}; do
 		pr_idx "$p" || continue
 		pr_pct "${X_CPU[PI]}"
-		lst+="${lst:+, }$p ($PCT)"
+		bars+=("$p|${X_CPU[PI]}|$PCT")
 		n=$((n + 1))
-		((n >= 12)) && break
+		((n >= 24)) && break
 	done
-	det_list pids "$lst" ", "
+	((${#bars[@]})) && det_sub "cpu per process"
+	det_bars 1000 ${bars[@]+"${bars[@]}"}
 	v=""
 	for p in ${A_PIDS[a]}; do
 		pr_idx "$p" || continue
@@ -1271,7 +1282,7 @@ det_sys() {
 		kb_human "$SY_MT"
 		det_field "in use" "$t of $KBH"
 		kb_human "$SY_MA"
-		det_field available "$KBH"
+		det_field avail "$KBH"
 		;;
 	2)
 		if ((SY_ST > 0)); then
@@ -1301,20 +1312,28 @@ det_sys() {
 		det_field zombie "$SY_NZ"
 		det_field threads "$SY_NT"
 		det_field users "$SY_NU"
+		det_stack states "running|$SY_NR|g|$SY_NR" "sleeping|$((SY_NP - SY_NR - SY_NS - SY_NZ))|d|$((SY_NP - SY_NR - SY_NS - SY_NZ))" \
+			"stopped|$SY_NS|y|$SY_NS" "zombie|$SY_NZ|r|$SY_NZ"
 		;;
 	6 | 7)
+		# The top processes as bars: CPU on a 100 % scale, memory against
+		# the largest resident set shown.
+		local -a bars=()
 		if ((r == 6)); then l=$ORD_c; else l=$ORD_m; fi
 		for i in $l; do
 			((X_K[i] == 1)) && continue
 			pr_short "${X_COMM[i]}"
-			if ((r == 6)); then pr_pct "${X_CPU[i]}"; t=$PCT; else
+			if ((r == 6)); then
+				pr_pct "${X_CPU[i]}"
+				bars+=("$SN ${X_PID[i]}|${X_CPU[i]}|$PCT")
+			else
 				kb_human "${X_RSS[i]}"
-				t=$KBH
+				bars+=("$SN ${X_PID[i]}|${X_RSS[i]}|$KBH")
 			fi
-			det_field "$t" "$SN ${X_PID[i]}"
 			n=$((n + 1))
-			((n >= 8)) && break
+			((n >= 12)) && break
 		done
+		if ((r == 6)); then det_bars 1000 ${bars[@]+"${bars[@]}"}; else det_bars 0 ${bars[@]+"${bars[@]}"}; fi
 		;;
 	esac
 	cta_mark

@@ -85,4 +85,9 @@ Ending a process goes through `lib/procs.sh`, shared with ports — see
 sender `pr_send_pids`). The TUI refuses to start without `lib/procs.sh`;
 `--list` does not use it. The detail rows are the sheet layer's
 `det_long`, `det_meter_row` and `det_spark_row` (`lib/tui.sh`,
-DESIGN.md §5).
+DESIGN.md §5), plus `det_sub` sections (resources / process / tree), the
+full child list (`det_list`, 40 max), CPU per process of an app and the
+SYSTEM top-CPU / top-memory rows as `det_bars`, and the process states as a
+`det_stack`. Memory has a meter per process but no per-process history
+(it would double the per-sample work for every pid); system memory keeps
+its sparkline.

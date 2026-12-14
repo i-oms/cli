@@ -134,6 +134,10 @@ CNT=(0 0 0 0 0 0)
 C_ID=() C_FULL=() C_NAME=() C_STATE=() C_IMAGE=() C_STATUS=() C_PORTS=()
 C_PROJ=() C_WDIR=() C_CFG=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
 C_CPU=() C_MEM=() C_MEMP=() C_NETIO=() C_BLK=() C_PIDS=()
+# CPU / memory % per refresh, kept across scans by full container id (the
+# detail pane's sparklines): "v1 v2 …", oldest first, at most HS_KEEP values.
+HS_ID=() HS_CPU=() HS_MEM=()
+HS_KEEP=24
 I_ID=() I_REPO=() I_TAG=() I_SIZE=() I_AGE=() I_USED=() I_USERS=()
 V_NAME=() V_DRV=() V_MP=() V_PROJ=() V_USED=() V_USERS=()
 N_ID=() N_NAME=() N_DRV=() N_SCOPE=() N_INT=() N_USED=() N_USERS=()
@@ -503,6 +507,7 @@ extra_apply() { # stdin: extra_job output -> disk usage rows and live stats
 			for ((i = 0; i < ${#C_FULL[@]}; i++)); do
 				[[ ${C_FULL[$i]} == "$a"* ]] || continue
 				C_CPU[i]=$b C_MEM[i]=$c C_MEMP[i]=$d C_NETIO[i]=$e C_BLK[i]=$f C_PIDS[i]=$g
+				hist_push "${C_FULL[$i]}" "${b%%.*}" "${d%%.*}"
 				break
 			done
 			;;
@@ -511,6 +516,42 @@ extra_apply() { # stdin: extra_job output -> disk usage rows and live stats
 	return 0
 }
 
+
+hist_push() { # full-id cpu% mem% : append one stats sample to the container's history
+	local k n=${#HS_ID[@]} c=$2 m=$3
+	[[ $c =~ ^[0-9]+$ ]] || c=0
+	[[ $m =~ ^[0-9]+$ ]] || m=0
+	for ((k = 0; k < n; k++)); do
+		[[ ${HS_ID[$k]} == "$1" ]] && break
+	done
+	if ((k == n)); then
+		HS_ID[k]=$1 HS_CPU[k]="" HS_MEM[k]=""
+	fi
+	set -- ${HS_CPU[k]} "$c"
+	while (($# > HS_KEEP)); do shift; done
+	HS_CPU[k]="$*"
+	set -- ${HS_MEM[k]} "$m"
+	while (($# > HS_KEEP)); do shift; done
+	HS_MEM[k]="$*"
+}
+
+dk_kb() { # docker size ("1.94GB", "13.3kB", "0B") -> DKB in kB (decimal units, as docker prints them)
+	local n f u
+	DKB=0
+	[[ $1 =~ ^([0-9]+)(\.([0-9]+))?([kKMGT]?B)$ ]] || return 1
+	n=${BASH_REMATCH[1]}
+	f="${BASH_REMATCH[3]}00"
+	u=${BASH_REMATCH[4]}
+	n=$((10#$n * 100 + 10#${f:0:2}))
+	case $u in
+	B) DKB=$((n / 100000)) ;;
+	kB | KB) DKB=$((n / 100)) ;;
+	MB) DKB=$((n * 10)) ;;
+	GB) DKB=$((n * 10000)) ;;
+	TB) DKB=$((n * 10000000)) ;;
+	esac
+	return 0
+}
 
 us_count() { # string -> UCNT (entries in a US-joined list; 0 when empty)
 	local s=$1
@@ -1136,6 +1177,7 @@ det_container() {
 	[[ -n ${C_PROJ[$i]} ]] && det_field compose "${C_PROJ[$i]}${C_SVC[$i]:+ / ${C_SVC[$i]}}"
 	det_field created "${C_AGE[$i]}"
 	if [[ $st == running ]]; then
+		det_sub "resources"
 		if ((EXTRA_PENDING)); then
 			det_field cpu "…"
 			det_field memory "…"
@@ -1154,11 +1196,21 @@ det_container() {
 			fi
 			det_field net "${C_NETIO[$i]}"
 			det_field disk "${C_BLK[$i]}"
+			# History over the refreshes (r, actions): shown from two samples.
+			for ((n = 0; n < ${#HS_ID[@]}; n++)); do
+				[[ ${HS_ID[$n]} == "${C_FULL[$i]}" ]] || continue
+				if [[ ${HS_CPU[$n]} == *" "* ]]; then
+					det_spark_row "cpu hist" "HS_CPU[$n]" "${C_CPU[$i]}" 100
+					det_spark_row "mem hist" "HS_MEM[$n]" "${C_MEMP[$i]}" 100
+				fi
+				break
+			done
 		fi
 	fi
 	# The rest of the inspect record. Env values stay out of the pane (a
 	# count stands in); the full data is on the I screen and in v.
 	if [[ ${X_ID[$i]:-} == "${C_FULL[$i]}" && -n ${X_CREATED[$i]:-} ]]; then
+		det_sub "config"
 		s=${X_STARTED[$i]}
 		[[ -n $s && $s != 0001-* ]] && det_field started "${s:0:10} ${s:11:5}"
 		[[ -n ${X_IP[$i]:-} ]] && det_list ip "${X_IP[$i]}" ","
@@ -1185,6 +1237,7 @@ det_container() {
 		[[ ${X_PRIV[$i]:-} == true ]] && det_field privileged "yes"
 		[[ -n ${X_USER[$i]} ]] && det_field user "${X_USER[$i]}"
 	fi
+	det_sub "attached"
 	det_list network "${C_NETS[$i]}" ","
 	if [[ ${X_ID[$i]:-} == "${C_FULL[$i]}" && -n ${X_MNTS[$i]:-} ]]; then
 		det_list mounts "${X_MNTS[$i]}" "$US"
@@ -1235,9 +1288,43 @@ det_image() {
 	det_field created "${I_AGE[$i]}"
 	det_state "$code" "$st"
 	det_list "used by" "${I_USERS[$i]}" ","
+	det_image_sizes "$i"
 	cta_mark
 	dl_cta "$code" "$st" "run a container"
 	dl_keys "i|pull" "H|history" "v|inspect" "d|remove" "c|prune" "Space|mark"
+}
+
+det_image_sizes() { # index : this image's share of all images, and the largest five
+	# Sizes overlap (shared layers), so the share is of the listed sizes, as
+	# `docker images` prints them; the bars place the selection (accent)
+	# among the biggest.
+	local i=$1 k n=${#I_ID[@]} tot=0 top j nm code
+	local -a kbs=() items=() order=()
+	for ((k = 0; k < n; k++)); do
+		dk_kb "${I_SIZE[$k]}" || DKB=0
+		kbs[k]=$DKB
+		tot=$((tot + DKB))
+	done
+	((tot > 0 && n > 1)) || return 0
+	kb_human "$tot"
+	det_meter_row share $((kbs[i] * 100 / tot)) "$((kbs[i] * 100 / tot))% of $KBH" d
+	for ((j = 0; j < 5 && j < n; j++)); do
+		top=-1
+		for ((k = 0; k < n; k++)); do
+			[[ " ${order[*]-} " == *" $k "* ]] && continue
+			((top < 0 || kbs[k] > kbs[top])) && top=$k
+		done
+		order+=("$top")
+	done
+	[[ " ${order[*]} " == *" $i "* ]] || order[${#order[@]} - 1]=$i
+	det_sub "largest images"
+	for k in "${order[@]}"; do
+		if [[ ${I_REPO[$k]} == "<none>" ]]; then nm="<none>"; else nm="${I_REPO[$k]}:${I_TAG[$k]}"; fi
+		code=c
+		((k == i)) && code=a
+		items+=("$nm|${kbs[k]}|${I_SIZE[$k]}|$code")
+	done
+	det_bars 0 "${items[@]}"
 }
 
 det_volume() {
@@ -1284,7 +1371,16 @@ det_compose() {
 	det_state "$code" "$st · ${P_RUN[$i]}/${P_TOT[$i]} running"
 	det_field dir "${P_WDIR[$i]}"
 	det_list files "${P_CFG[$i]}" ","
-	local lbl svc first=services
+	local nr=0 np=0 nx=0
+	for j in ${P_SVCS[$i]}; do
+		case ${C_STATE[$j]} in
+		running) nr=$((nr + 1)) ;;
+		paused | restarting) np=$((np + 1)) ;;
+		*) nx=$((nx + 1)) ;;
+		esac
+	done
+	det_stack services "running|$nr|g|$nr" "paused|$np|y|$np" "stopped|$nx|d|$nx"
+	local lbl svc first=""
 	for j in ${P_SVCS[$i]}; do
 		ctr_code "${C_STATE[$j]}"
 		dot_of "$SC"
@@ -1305,6 +1401,26 @@ det_compose() {
 		dl_cta d stopped "up -d"
 		dl_keys "L|logs" "p|pull" "v|config" "d|down"
 	fi
+}
+
+det_disk_usage() { # the docker df rows as one stack, then reclaimable bars
+	((EXTRA_PENDING)) && return 0
+	local k n=${#D_TYPE[@]} r
+	local -a parts=() bars=() codes=(c a y d)
+	for ((k = 0; k < n; k++)); do
+		dk_kb "${D_SIZE[$k]:-}" || continue
+		parts+=("${D_TYPE[$k]}|$DKB|${codes[k]:-m}|${D_SIZE[$k]}")
+		r=${D_RECL[$k]:-}
+		r=${r%% *}
+		dk_kb "$r" || continue
+		bars+=("${D_TYPE[$k]}|$DKB|$r|y")
+	done
+	((${#parts[@]})) || return 0
+	det_sub "disk usage"
+	det_stack used "${parts[@]}"
+	((${#bars[@]})) || return 0
+	det_sub "reclaimable"
+	det_bars 0 "${bars[@]}"
 }
 
 det_system() {
@@ -1336,6 +1452,7 @@ det_system() {
 			fi
 		fi
 	fi
+	det_disk_usage
 	DL+=("")
 	det_field engine "$ENGINE_VER${ENGINE_OS:+ ($ENGINE_OS)}"
 	det_field context "$CTX"

@@ -332,6 +332,9 @@ reset_frame_state() {
 	SIZES_PENDING=0
 	FR_COLS=""
 	FR_ROWS=""
+	DET_OFF=0
+	DET_FOCUS=0
+	DET_KEY=""
 }
 
 emit_frame() { # width height mode state batch stderr -> 0, or 1 on a failed apply
@@ -342,9 +345,21 @@ emit_frame() { # width height mode state batch stderr -> 0, or 1 on a failed app
 	detect_colors
 	COLS=$w
 	ROWS=$h
-	if ! frames_apply "$st"; then
-		printf '  FAIL  %s: frames_apply %s failed\n' "${T_NAME[$RUN_I]}" "$st"
+	# "<state>+detmid" / "+detend": the state with its detail pane focused
+	# and scrolled (harness-made for sheet tools, see "Detail scroll" below).
+	local base=${st%+det*} dmod=""
+	[[ $base != "$st" ]] && dmod=${st##*+det}
+	if ! frames_apply "$base"; then
+		printf '  FAIL  %s: frames_apply %s failed\n' "${T_NAME[$RUN_I]}" "$base"
 		return 1
+	fi
+	if [[ -n $dmod ]]; then
+		COLS=${FR_COLS:-$w}
+		ROWS=${FR_ROWS:-$h}
+		render >/dev/null 2>&1 # pins DET_KEY and measures DET_MAX
+		DET_FOCUS=1
+		DET_OFF=2
+		[[ $dmod == end ]] && DET_OFF=99999
 	fi
 	cols=$w
 	rows=$h
@@ -438,6 +453,28 @@ run_target() { # index -> 0 when every rendered frame fits
 		while IFS= read -r st; do
 			[[ -n $st ]] && STATES+=("$st")
 		done <"$ts/states"
+		# Detail scroll: a sheet tool (sheet_render sets SHEET_TOOL) also
+		# renders its frames_deep states (or the first) with the detail pane
+		# focused and scrolled to row 3 and to the end.
+		SHEET_TOOL=0
+		if ((${#STATES[@]} > 0)); then
+			reset_frame_state
+			COLS=100
+			ROWS=24
+			frames_apply "${STATES[0]}" >/dev/null 2>&1 && render >/dev/null 2>&1
+		fi
+		if ((SHEET_TOOL)); then
+			local -a dbase=()
+			if declare -F frames_deep >/dev/null 2>&1 && frames_deep >"$ts/dbase" 2>/dev/null; then
+				while IFS= read -r st; do
+					[[ -n $st ]] && dbase+=("$st")
+				done <"$ts/dbase"
+			fi
+			((${#dbase[@]} == 0)) && dbase=("${STATES[0]}")
+			for st in "${dbase[@]}"; do
+				STATES+=("$st+detmid" "$st+detend")
+			done
+		fi
 		if ((${#STATES[@]} == 0)); then
 			printf '  FAIL  %s: frames_states printed no states\n' "$name"
 			exit 1
@@ -451,7 +488,7 @@ run_target() { # index -> 0 when every rendered frame fits
 			reset_frame_state
 			COLS=80
 			ROWS=24
-			if ! frames_apply "$st"; then
+			if ! frames_apply "${st%+det*}"; then
 				printf '  FAIL  %s: frames_apply %s failed\n' "$name" "$st"
 				exit 1
 			fi

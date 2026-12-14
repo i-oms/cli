@@ -116,5 +116,13 @@ fields last (State error, workdir, entrypoint/cmd, env, labels).
 its pairs in the `sheet_keys` hook) (drops lowest-priority
 pairs until the line fits; the leave keys always stay). In compact layout a
 fresh toast (`TOAST != TOAST_ACK`) takes the key row until the next key.
-The detail pane is trimmed from the middle when too tall (`cta_mark`), so the
-caption and the action hints always show.
+The detail pane scrolls when too tall (`det_trim`, DESIGN.md §5 "Detail
+focus"), so the caption and the action hints always show. Graphs: the
+container pane is grouped (`det_sub` resources / config / attached) and adds
+`cpu hist` / `mem hist` sparklines from `HS_ID`/`HS_CPU`/`HS_MEM` — one
+sample per stats pass (each scan), kept across scans by full id, 24 values,
+shown from the second sample; images show their share of all listed sizes
+and the five largest as bars (sizes parsed by `dk_kb`, decimal units as
+docker prints them; shared layers make the share approximate); compose
+projects a state stack; the System sheet the `docker system df` sizes as a
+stack and reclaimable space as bars. No extra docker calls.

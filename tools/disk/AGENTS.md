@@ -17,7 +17,11 @@ tool-local), `--help`/`-h` (header lines 5–20). No TTY → `--list`. Env:
 -iP` inodes on Linux; pseudo filesystems, size-0 mounts, macOS system
 volumes, Docker's bind-mounted files and Git Bash's second `C:` row are
 hidden until `p`; Windows rows show `C: /c` and explore `/c`), explore,
-caches, large, dupes, files (the file manager, below). Each list row is name / status (size, `…`, `≥`
+caches, large, dupes, files (the file manager, below). Detail graphs (DESIGN.md §5): a volume shows used / free
+as a stack and every volume's use as bars; explore, caches and large show
+the six largest entries as bars with the selection in accent (it takes the
+last bar when it is not among them); dupes show kept vs wasted. `top_n`
+ranks once per data set (cached on the joined values), never per frame. Each list row is name / status (size, `…`, `≥`
 partial, `excluded`) / aux (share of the folder, cache kind, extension,
 `xN` copies).
 
