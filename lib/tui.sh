@@ -731,10 +731,14 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGD
 	fi
 	case "$c" in
 	# CR is Enter in raw mode; some terminals (Windows/ConPTY) send LF instead,
-	# and `read -n1` swallows an LF as its delimiter, returning an empty string
-	# with status 0 -- so '' is Enter too, not an empty KEY:.
-	$'\r' | $'\n' | '')
+	# which arrives as a character thanks to -d "".
+	$'\r' | $'\n')
 		EV=ENTER
+		return 0
+		;;
+	# An empty read with status 0 is then a NUL byte: Ctrl-Space, not a key here.
+	'')
+		EV=NONE
 		return 0
 		;;
 	$'\t')

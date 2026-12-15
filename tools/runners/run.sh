@@ -293,12 +293,19 @@ rn_scan() {
 	fi
 	for ((i = 0; i < n; i++)); do
 		d=${RN_DIRS[$i]}
-		[[ -x $d/$LISTENER ]] && "$d/$LISTENER" --version >"$RT_DIR/v$i" 2>/dev/null </dev/null &
+		if rn_foreign "$d"; then
+			# Read, not run: every scan would otherwise run another account's program.
+			f=$d/bin/Runner.Listener.deps.json
+			[[ -f $f && ! -L $f ]] && LC_ALL=C head -c 65536 "$f" 2>/dev/null |
+				LC_ALL=C sed -n 's|.*"Runner.Listener/\([0-9][0-9.]*\)".*|\1|p' >"$RT_DIR/v$i" &
+		else
+			[[ -x $d/$LISTENER ]] && "$d/$LISTENER" --version >"$RT_DIR/v$i" 2>/dev/null </dev/null &
+		fi
 		if [[ -r $d/.service ]]; then
 			svc=$(<"$d/.service")
 			svc=${svc%$'\r'}
 			case $RN_OS in
-			linux) command -v systemctl >/dev/null 2>&1 && systemctl is-active "$svc" >"$RT_DIR/s$i" 2>/dev/null & ;;
+			linux) command -v systemctl >/dev/null 2>&1 && systemctl is-active -- "$svc" >"$RT_DIR/s$i" 2>/dev/null & ;;
 			windows) nt_nopc sc.exe query "$svc" >"$RT_DIR/s$i" 2>&1 & ;;
 			esac
 		fi
@@ -1672,19 +1679,126 @@ rn_as() { # account cmd... : run cmd as that account (we are root); the environm
 	HOME=$h USER=$u LOGNAME=$u runuser -u "$u" -- "$@"
 }
 
+rn_folder_user() { # dir -> FO, the account that owns it; "" when it has no usable name
+	local l
+	FO=""
+	l=$(LC_ALL=C ls -ld -- "$1/." 2>/dev/null)
+	read -r _ _ FO _ <<<"$l"
+	[[ $FO =~ $RN_NAME_RE ]] && id -u "$FO" >/dev/null 2>&1 || FO=""
+	return 0
+}
+
 rn_owner() { # dir -> OWN, the account that owns it; "" for root, an unknown uid, or when we are not root on Linux
 	OWN=""
 	[[ $RN_OS == linux ]] && ((${EUID:-1} == 0)) || return 0
-	local l
-	l=$(LC_ALL=C ls -ld -- "$1" 2>/dev/null)
-	read -r _ _ OWN _ <<<"$l"
-	[[ $OWN != root && $OWN =~ $RN_NAME_RE ]] && id -u "$OWN" >/dev/null 2>&1 || OWN=""
+	rn_folder_user "$1"
+	[[ $FO == root ]] || OWN=$FO
 	return 0
+}
+
+# The one rule for everything this tool runs as root: a job can rewrite any
+# file in its runner's folder, so root never runs one from there.
+rn_foreign() { # dir -> 0 when an account other than root or us owns the folder
+	local u
+	rn_win && return 1
+	[[ -O $1 ]] && return 1
+	u=$(LC_ALL=C ls -ldn -- "$1/." 2>/dev/null)
+	read -r _ _ u _ <<<"$u"
+	[[ $u != 0 ]]
+}
+
+rn_root_bad() { # dir -> 0, with the reason printed, when we are root and it is another account's
+	((${EUID:-1} == 0)) && rn_foreign "$1" || return 1
+	rn_folder_user "$1"
+	printf 'not run: %s belongs to %s, and root does not run files that account can change\n' "$1" "${FO:-an unknown account}"
+	return 0
+}
+
+rn_unit() { # dir verb : what svc.sh does for a systemd unit, with nothing from the folder run as root
+	local d=$1 verb=$2 un="" u l wd="" t re='^actions\.runner\.[A-Za-z0-9._@-]+\.service$' pre='^/[A-Za-z0-9/._@+-]+$'
+	if [[ -f $d/.service && ! -L $d/.service ]]; then
+		IFS= read -r un <"$d/.service"
+	elif [[ -f $d/svc.sh && ! -L $d/svc.sh ]]; then
+		while IFS= read -r l; do
+			[[ $l == 'SVC_NAME="'*'"' ]] || continue
+			un=${l#*\"}
+			un=${un%\"}
+			un=${un// /_}
+			break
+		done <"$d/svc.sh"
+	fi
+	[[ $un =~ $re ]] || {
+		printf 'no usable service name in %s\n' "$d"
+		return 1
+	}
+	u=$UNIT_DIR/$un
+	if [[ -e $u || -L $u ]]; then
+		while IFS= read -r l || [[ -n $l ]]; do
+			[[ $l == WorkingDirectory=* ]] && wd=${l#WorkingDirectory=}
+		done <"$u"
+		[[ -n $wd && $wd -ef $d ]] || {
+			printf '%s belongs to another runner (%s)\n' "$u" "${wd:-no folder}"
+			return 1
+		}
+		[[ $verb != install ]] || {
+			printf '%s exists already\n' "$u"
+			return 1
+		}
+	elif [[ $verb == start || $verb == stop ]]; then
+		printf '%s is not installed\n' "$un"
+		return 1
+	fi
+	rn_folder_user "$d"
+	case $verb in
+	start | stop)
+		printf 'systemctl %s %s\n' "$verb" "$un"
+		as_root systemctl "$verb" "$un"
+		;;
+	install)
+		[[ -n $FO && $FO != root ]] || {
+			printf 'the account that owns %s has no usable name\n' "$d"
+			return 1
+		}
+		[[ $d =~ $pre ]] || {
+			printf 'a systemd unit needs a folder path without blanks or special characters: %s\n' "$d"
+			return 1
+		}
+		as_root runuser -u "$FO" -- sh -c \
+			'cd "$1" && cp bin/runsvc.sh runsvc.sh && chmod 755 runsvc.sh && printf "%s\n" "$2" >.service' sh "$d" "$un" || return 1
+		t=$(mktemp "${TMPDIR:-/tmp}/rn-unit.XXXXXX") || return 1
+		# GitHub's bin/actions.runner.service.template, filled in.
+		printf '%s\n' '[Unit]' "Description=GitHub Actions Runner (${un%.service})" 'After=network-online.target' '' \
+			'[Service]' "ExecStart=$d/runsvc.sh" "User=$FO" "WorkingDirectory=$d" 'KillMode=process' \
+			'KillSignal=SIGTERM' 'TimeoutStopSec=5min' '' '[Install]' 'WantedBy=multi-user.target' >"$t"
+		printf 'writing %s (runs as %s)\n' "$u" "$FO"
+		if as_root cp -- "$t" "$u" && as_root chmod 644 "$u" &&
+			{ [[ $(getenforce 2>/dev/null) != Enforcing ]] || as_root restorecon "$u"; } &&
+			as_root systemctl daemon-reload && as_root systemctl enable "$un"; then
+			rm -f -- "$t"
+			return 0
+		fi
+		rm -f -- "$t"
+		as_root rm -f -- "$u"
+		as_root systemctl daemon-reload
+		as_root runuser -u "$FO" -- rm -f -- "$d/.service"
+		return 1
+		;;
+	uninstall)
+		if [[ -e $u ]]; then
+			printf 'removing %s\n' "$u"
+			as_root systemctl stop "$un"
+			as_root systemctl disable "$un" && as_root rm -f -- "$u" && as_root systemctl daemon-reload || return 1
+		fi
+		[[ ! -e $d/.service ]] || as_root runuser -u "${FO:-nobody}" -- rm -f -- "$d/.service"
+		;;
+	*) return 2 ;;
+	esac
 }
 
 rn_cfg() { # dir args... : the runner's config script, the token in the environment
 	local d=$1
 	shift
+	[[ -z $RN_AS ]] && rn_root_bad "$d" && return 1
 	(
 		cd "$d" || exit 1
 		# The runner reads ACTIONS_RUNNER_INPUT_<ARG> for any argument, so the
@@ -1702,12 +1816,17 @@ rn_cfg() { # dir args... : the runner's config script, the token in the environm
 	)
 }
 
-rn_svc() { # dir verb [user] : svc.sh (systemd needs root, launchd refuses it)
+rn_svc() { # dir verb [user] : svc.sh (systemd needs root, launchd refuses it); another account's folder: rn_unit
 	local d=$1
 	shift
 	if [[ $RN_OS == linux ]]; then
+		if rn_foreign "$d"; then
+			rn_unit "$d" "$1"
+			return
+		fi
 		as_root sh -c 'cd "$1" && shift && exec ./svc.sh "$@"' sh "$d" "$@"
 	else
+		rn_root_bad "$d" && return 1
 		(cd "$d" && ./svc.sh "$@")
 	fi
 }
@@ -1722,6 +1841,7 @@ rn_bg_start() { # dir : start a runner that has no service, detached from this t
 		sleep 1
 		return 0
 	fi
+	rn_root_bad "$d" && return 1
 	mkdir -p "$d/_diag" 2>/dev/null
 	((${EUID:-1} == 0)) && export RUNNER_ALLOW_RUNASROOT=1
 	# set -m: its own process group, so cancelling or leaving during the sleep
@@ -1819,6 +1939,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 	rn_svc)
 		[[ $RN_OS == linux ]] && pre=${SUDO:+sudo }
 		SHOWN="${pre}./svc.sh ${*:3}    (in $2)"
+		[[ $RN_OS == linux ]] && rn_foreign "$2" && SHOWN="$3 the runner's systemd unit    ($2)"
 		return
 		;;
 	rn_ctl)
@@ -1830,6 +1951,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 				w=$2
 				[[ $w == restart ]] && w="stop, then ${pre}./svc.sh start"
 				SHOWN="${pre}./svc.sh $w    (in $3)"
+				[[ $RN_OS == linux ]] && rn_foreign "$3" && SHOWN="${pre}systemctl $2 ${4##*/}"
 			fi
 		else
 			case $2 in
@@ -2049,6 +2171,11 @@ svc_user() { # dir -> SU, the account a Linux service runs as: us, or as root th
 	if ((${EUID:-1} == 0)); then
 		rn_owner "$1"
 		SU=${OWN:-root}
+		return
+	fi
+	if rn_foreign "$1"; then
+		rn_folder_user "$1"
+		SU=$FO
 		return
 	fi
 	SU=${USER:-}
@@ -2476,10 +2603,12 @@ remove_runner() { # runner index
 			flag=(--local)
 		fi
 		printf '\n'
-		((${EUID:-1} == 0)) && RN_ROOTOK=1
-		RN_AS=""
+		rn_owner "$d"
+		RN_AS=$OWN RN_ROOTOK=0
+		[[ -z $OWN ]] && ((${EUID:-1} == 0)) && RN_ROOTOK=1
 		run_shown rn_cfg "$d" remove "${flag[@]}"
 		ans=$?
+		RN_AS="" RN_ROOTOK=0
 		RN_TOK="" TOK=""
 		if ((ans != 0)); then
 			term_close "$n: the runner refused to unregister — see its output" "$RE"
@@ -2788,8 +2917,10 @@ wiz_apply() { # dir -> 0 registered (and started); WZ says how it ended
 	run_shown rn_cfg "$d" "${args[@]}"
 	rc=$?
 	if ((rc != 0 && ! DEPS_RUN)) && [[ $RN_OS == linux && -x $d/bin/installdependencies.sh ]]; then
-		printf '\n  If the lines above name missing libraries, the runner ships a script\n  that installs them.\n\n'
-		if confirm_yes "  Run bin/installdependencies.sh as root and try again? [y/N] "; then
+		if rn_foreign "$d"; then
+			printf '\n  If the lines above name missing libraries: delete this folder and create\n  the runner with i, which installs them before %s gets the folder.\n' "${RN_AS:-the account}"
+		elif printf '\n  If the lines above name missing libraries, the runner ships a script\n  that installs them.\n\n' &&
+			confirm_yes "  Run bin/installdependencies.sh as root and try again? [y/N] "; then
 			printf '\n'
 			run_shown as_root "$d/bin/installdependencies.sh" && {
 				run_shown rn_cfg "$d" "${args[@]}"

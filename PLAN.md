@@ -38,6 +38,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
 | U2  | Every page in the TUI: dialogs, inputs, viewer, output, forms         | active                                                                    |
+| V1  | Fix the 8 findings of the branch review                               | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -87,6 +88,15 @@ editor and sudo's password prompt, opened and closed through a themed screen.
        starting with ssh, cron, docker.
 6. [ ] Verify: `check.sh`, frame fixtures for every new screen, key tests;
        owner's live-terminal run. Update AGENTS.md, README.md, CHANGELOG.md.
+
+### V1 — Branch review fixes (2026-12-15)
+
+1. [x] runners: root never runs files from a folder another account owns.
+2. [x] firewall: refuse to edit rules that are not tcp, udp or any.
+3. [x] users: ask before replacing a sudoers.d file; restore it on rollback.
+4. [x] Low findings: backup hidden options, Esc as "No" (ssh, cron, users),
+       Ctrl-Space as Enter, health hidden-field error.
+5. [x] Test each fix; check.sh and the frames of the changed tools.
 
 ## Roadmap (written 2026-12-11, nothing started)
 

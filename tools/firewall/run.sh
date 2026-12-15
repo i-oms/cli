@@ -3355,6 +3355,18 @@ do_edit() { # e : delete + add (Windows: set rule … new …)
 		toast "this rule is not a port rule — edit it with the backend's own tools (v shows it)" "$YE"
 		return
 	fi
+	# The form only knows these: anything else (ICMP, forward, log) would be
+	# rewritten as a different, usually much wider rule.
+	local a=1
+	case ${U_PROTO[$i]} in tcp | udp | any | all) ;; *) a=0 ;; esac
+	case "${U_DIR[$i]}|${U_ACT[$i]}" in
+	in\|allow | in\|deny | in\|reject | in\|limit | out\|allow | out\|deny | out\|reject | out\|limit) ;;
+	*) a=0 ;;
+	esac
+	((a)) || {
+		toast "a ${U_PROTO[$i]} / ${U_DIR[$i]} / ${U_ACT[$i]} rule cannot be edited here — use the backend's own tools (v shows it)" "$YE"
+		return
+	}
 	rule_label "$i"
 	bk_label
 	term_open "Edit a rule — $BKL"
@@ -3471,8 +3483,7 @@ do_fw() { # the firewall on/off (safe apply)
 		ssh_eval "$sp" "$from"
 		if [[ $EVR == deny ]]; then
 			printf '  %sWith the current rules, SSH (port %s) would be blocked once it is on.%s\n' "$YE" "$sp" "$R"
-			ask a "  Allow ${sp}/tcp first? [Y/n] "
-			if [[ $a != [nN]* ]]; then
+			if ! confirm_yes "  Go on without allowing ${sp}/tcp first? [y/N] "; then
 				local -a keep=(${PLAN[@]+"${PLAN[@]}"})
 				PLAN=()
 				plan_add allow in tcp "$sp" any "ssh (cli-toolbox)" || true

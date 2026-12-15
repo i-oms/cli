@@ -1994,8 +1994,16 @@ us_key_line_ok() { # key index -> 0 when the file still holds the scanned line (
 	return 1
 }
 
+us_sudo_undo() { # file old-copy : the state before us_sudo_install ("" = there was no file)
+	if [[ -n $2 ]]; then
+		run_shown as_root mv -f -- "$2" "$1" && printf '  %sthe previous %s is back.%s\n' "$YE" "$1" "$R"
+	else
+		run_shown as_root rm -f -- "$1" && printf '  %s%s removed again.%s\n' "$YE" "$1" "$R"
+	fi
+}
+
 us_sudo_install() { # file-name rule-line : checked with visudo, installed 0440, rolled back on failure
-	local name=$1 rule=$2 tmp t="/etc/sudoers.d/$1"
+	local name=$1 rule=$2 tmp t="/etc/sudoers.d/$1" old=""
 	if ((! HAS_VISUDO)); then
 		printf '\n  %svisudo not found — not installing an unchecked sudoers file.%s\n' "$RE" "$R"
 		return 1
@@ -2008,19 +2016,37 @@ us_sudo_install() { # file-name rule-line : checked with visudo, installed 0440,
 		printf '  %sThe rule does not parse — nothing installed.%s\n' "$RE" "$R"
 		return 1
 	fi
+	if as_root test -e "$t" || as_root test -L "$t"; then
+		printf '  %s%s exists already:%s\n\n' "$YE" "$t" "$R"
+		as_root cat -- "$t" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/^/    /'
+		printf '\n'
+		confirm_yes "  Replace it with the new rule? [y/N] " || {
+			rm -f -- "$tmp"
+			printf '  nothing changed — another file name keeps both rules.\n'
+			return 1
+		}
+		# sudo ignores drop-ins with a dot in the name, so the copy grants nothing.
+		old=$t.toolbox-old
+		run_shown as_root cp -p -- "$t" "$old" || {
+			rm -f -- "$tmp"
+			return 1
+		}
+	fi
 	run_shown as_root mkdir -p /etc/sudoers.d &&
 		run_shown as_root cp -- "$tmp" "$t" &&
 		run_shown as_root chmod 0440 "$t" &&
 		run_shown as_root chown 0:0 "$t" || {
 		rm -f -- "$tmp"
+		us_sudo_undo "$t" "$old"
 		return 1
 	}
 	rm -f -- "$tmp"
 	if ! run_shown as_root visudo -c; then
-		run_shown as_root rm -f -- "$t"
-		printf '  %sThe sudoers configuration failed its check — %s removed again.%s\n' "$RE" "$t" "$R"
+		printf '  %sThe sudoers configuration failed its check.%s\n' "$RE" "$R"
+		us_sudo_undo "$t" "$old"
 		return 1
 	fi
+	[[ -z $old ]] || run_shown as_root rm -f -- "$old"
 	if ((SUDOERS_OK)); then
 		local r inc=0
 		for ((r = 0; r < ${#R_KIND[@]}; r++)); do
@@ -2366,7 +2392,7 @@ user_delete() {
 
 user_lock() { # t : lock / unlock (Windows: disable / enable)
 	us_sel_user || return
-	local u=$SU i=$UI a st=${U_STATE[$UI]} j n=0
+	local u=$SU i=$UI left="" st=${U_STATE[$UI]} n=0
 	if [[ $st == locked || $st == expired || $st == disabled ]]; then
 		us_can_change || return
 		term_open "Unlock — $u"
@@ -2399,18 +2425,24 @@ user_lock() { # t : lock / unlock (Windows: disable / enable)
 		n=$((U_KEYS[i] - U_OFF[i]))
 		if ((n > 0)); then
 			printf '\n  %sA locked password does not stop SSH keys (BusyBox cannot expire accounts).%s\n' "$YE" "$R"
-			ask a "  Turn off its $n key(s) too (#~, reversible)? [Y/n] "
-			[[ $a == [nN]* ]] || us_keys_all_off "$u"
+			if confirm_yes "  Leave its $n key(s) working (No turns them off, #~, reversible)? [y/N] "; then
+				left=" — its SSH keys still work"
+			else
+				us_keys_all_off "$u"
+			fi
 		fi
 		;;
 	*)
 		us_x usermod -L "$u"
 		printf '\n  %sA locked password does not stop SSH key logins.%s\n' "$DI" "$R"
-		ask a "  Also expire the account so keys stop working too? [Y/n] "
-		[[ $a == [nN]* ]] || us_x usermod -e 1 "$u"
+		if confirm_yes "  Leave its SSH keys working (No also expires the account)? [y/N] "; then
+			left=" — its SSH keys still work"
+		else
+			us_x usermod -e 1 "$u"
+		fi
 		;;
 	esac
-	term_close "$u locked" "$GR"
+	if [[ -n $left ]]; then term_close "$u locked$left" "$YE"; else term_close "$u locked" "$GR"; fi
 }
 
 us_keys_all_off() { # user : every active key of the account gets the #~ marker

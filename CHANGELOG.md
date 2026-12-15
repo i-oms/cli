@@ -9,6 +9,16 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **runners no longer runs a runner account's files as root.** As root on Linux,
+  the list ran each runner's program, and removal and service steps ran its
+  scripts, as root, although a job can rewrite them. They now run as the
+  folder's owner, or the tool does the step itself.
+- **firewall no longer widens a rule it cannot edit.** `e` on an ICMP, forward or
+  log rule says so instead of offering a form.
+- **users asks before it replaces a sudo rule file**, and puts the old file back
+  when the new configuration fails its check.
+- **`Esc` on a question no longer picks the riskier answer**, as when locking an
+  account whose SSH keys would keep working.
 - **No more lost key presses.** A key that landed just as the idle wait timed
   out was dropped (about 3% of steady typing).
 - **runners creates runners as root.** On a Linux server, `i` as root either

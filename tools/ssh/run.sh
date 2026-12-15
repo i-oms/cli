@@ -1843,8 +1843,7 @@ host_edit() {
 			term_close "${H_ALIAS[$i]} saved" "$GR"
 			return
 		fi
-		ask a "  Edit it again? [Y/n] "
-		if [[ $a == [nN]* ]]; then
+		if confirm_yes "  Discard your edit (No opens it again)? [y/N] "; then
 			term_close "edit discarded — the config is unchanged" "$YE"
 			return
 		fi

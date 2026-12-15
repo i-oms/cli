@@ -485,6 +485,7 @@ bold label, the input or result, and a dim key line. Inside it:
 - **Input** — `ask VAR PROMPT [default]`: `› text▏` in the dock. The default is
   a dim placeholder (`Enter` keeps it, `Tab` edits it); `Esc` clears, and leaves
   an empty field empty. A prompt ending in `[y/N]` or `[Y/n]` becomes a dialog.
+  `Esc` there means No, so word the question so that No is the safe answer.
   `ask_secret` shows `•` only and never prints the value.
 - **Dialog** — `confirm_yes PROMPT`: `› Yes    No`, No selected. `←`/`→`, `Tab`,
   `y`/`n` or a click choose; only `Enter` (or a second click) confirms; `Esc` is

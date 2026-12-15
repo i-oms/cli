@@ -1877,8 +1877,7 @@ do_import() { # I : add a config file you already have as a site
 		applied_close "$name imported"
 		return
 	fi
-	ask a "  Undo the import (remove what was added)? [Y/n] "
-	if [[ $a == [nN]* ]]; then
+	if confirm_yes "  Keep it anyway (No removes what was added)? [y/N] "; then
 		term_close "$name imported — config test failed" "$RE"
 		return
 	fi

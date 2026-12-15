@@ -1808,8 +1808,7 @@ job_wizard() { # title [sched cmd tag] -> JW_LINE (the crontab line), JW_PATH (1
 	esc_pct "$cmd"
 	if [[ $EP != "$cmd" ]]; then
 		printf '  %s%% ends a crontab command (cron turns it into a newline).%s\n' "$YE" "$R"
-		ask a "  write it as \\%? [Y/n] "
-		[[ $a == [nN]* ]] || cmd=$EP
+		confirm_yes "  Leave it as it is (No writes \\%)? [y/N] " || cmd=$EP
 	fi
 	build_cmd "$cmd" "$dir" "$lg"
 	JW_LINE="$SCHED $CMDL${tag:+ # $tag}"
@@ -1941,8 +1940,7 @@ do_dup() { # C : a copy of the job right below it, paused unless asked
 		return
 	fi
 	line=$JW_LINE
-	ask a "  start it paused (#~)? [Y/n] "
-	[[ $a == [nN]* ]] || line="#~ $line"
+	confirm_yes "  Start it active (No adds it paused, #~)? [y/N] " || line="#~ $line"
 	printf '\n'
 	show_change "" "$line"
 	confirm_yes "  Add it below the original? [y/N] " || {

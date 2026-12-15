@@ -4693,7 +4693,8 @@ custom_live() { # form hook: what this kind needs
 }
 
 custom_check() { # form check: the one parser, on copies of the list without the edited row
-	local -a names=(${U_NAME[@]+"${U_NAME[@]}"})
+	local -a names=(${U_NAME[@]+"${U_NAME[@]}"}) kinds=(${U_KIND[@]+"${U_KIND[@]}"})
+	local -a tmos=(${U_TMO[@]+"${U_TMO[@]}"}) sevs=(${U_SEV[@]+"${U_SEV[@]}"})
 	local -a U_NAME U_KIND U_EXP U_TMO U_SEV U_TGT U_ON
 	U_NAME=(${names[@]+"${names[@]}"}) U_KIND=() U_EXP=() U_TMO=() U_SEV=() U_TGT=() U_ON=()
 	((i >= 0)) && U_NAME[i]=""
@@ -4701,6 +4702,10 @@ custom_check() { # form check: the one parser, on copies of the list without the
 		form_bad "$([[ $name == *"|"* ]] && printf name || printf exp)" "no | here"
 		return 1
 	}
+	if [[ $kind == notify ]]; then # its hidden fields: the defaults, or what the hook already had
+		exp="" tmo=10 sev=warn
+		((i >= 0)) && [[ ${kinds[$i]} == notify ]] && tmo=${tmos[$i]} sev=${sevs[$i]}
+	fi
 	hl_custom_line "$name|$kind|$exp|$tmo|$sev|$tgt" 1 && return 0
 	case $HB in
 	*name*) form_bad name "$HB" ;;

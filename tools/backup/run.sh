@@ -2572,6 +2572,11 @@ job_check() { # form check -> src, dst (absolute), SCHED, pre, post
 		form_bad keep "a number, please"
 		return 1
 	}
+	# What a hidden field holds is not the user's answer: closed options keep
+	# the values the job came with, and a type drops what it has no use for.
+	[[ $adv == y ]] || lvl=$o_lvl user=$o_user mf=$o_mf pre=$o_pre post=$o_post
+	case $type in postgres | mysql) ;; *) user="" ;; esac
+	[[ $type == postgres || ($type == folder && $mode == rsync) ]] && lvl=""
 	[[ $adv == y ]] || return 0
 	[[ -z $lvl || $lvl =~ ^[1-9]$ ]] || {
 		form_bad lvl "a level from 1 to 9"
@@ -2606,6 +2611,7 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt -> WL (the ne
 	bk_opt "$opt" user && user=$BO
 	bk_opt "$opt" min_free && mf=$BO
 	[[ $mode == rsync ]] || command -v rsync >/dev/null 2>&1 && mch="tar.gz|rsync"
+	local o_lvl=$lvl o_user=$user o_mf=$mf o_pre=$pre o_post=$post
 	form_new
 	[[ -n $jid ]] || form_add id "job id" text "" "e.g. home-docs, shop-db"
 	form_add type type pick "$type" "" "folder|postgres|mysql|sqlite|redis"

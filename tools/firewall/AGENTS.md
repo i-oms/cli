@@ -57,7 +57,8 @@ position it will land).
 `\x1f`-joined, mode `R` as root / `W` a Windows program / `U` the user),
 previews it with `cmd_label` (sudo shown when it applies), confirms, then
 runs it with `run_shown`. No `eval`. "any" protocol with ports becomes a TCP
-and a UDP rule. Windows edits use `set rule … new …`; elsewhere an edit is
+and a UDP rule. `e` refuses a rule that is not tcp, udp or any, in or out
+(ICMP, forward, log): the form would widen it. Windows edits use `set rule … new …`; elsewhere an edit is
 delete + add, previewed together.
 
 **Lockout guard and timed rollback.** `guard` compares "SSH reachable now"
