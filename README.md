@@ -189,6 +189,10 @@ to the list. <kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> and the mouse wheel
 over the pane scroll it at any time. The pane shows `▲ 4-12/31 ▼` and a
 scroll thumb on the divider when there is more.
 
+**Cancelling:** <kbd>Esc</kbd> stops the scan that is running. While an action
+runs (the status line says which), press <kbd>Esc</kbd> twice: it may be half
+done.
+
 **Running a tool** opens it inside the same full-screen app: no trip back to
 the shell on the way in or out. Inside a tool started from here,
 <kbd>q</kbd> or <kbd>b</kbd> goes straight back to this list and

@@ -715,6 +715,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		fi
 		;;
 	probe)
+		((rc == 0)) || return 0
 		IFS='|' read -r tag a b c <"$BG_OUT"
 		RES_NAME=$a RES_VAL=$b RES_VIA=$c
 		if [[ -z $b ]]; then

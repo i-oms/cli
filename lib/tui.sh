@@ -55,6 +55,8 @@ BG_OUT=""
 # on Windows), not after it. SPIN_DRAW names the function that rewrites just
 # the footer status line (agents sets its own; a no-op before the first frame).
 BG_STARTING=0
+BG_T0=-1    # $SECONDS when the running job started, -1 before the first one
+BG_CANCEL=0 # job_cancel killed the job: the next bg_poll reports it as died
 SPIN_DRAW=sheet_spin_draw
 # Determinate busy progress (DESIGN.md §5 "Busy indicator"): a tool that can
 # count its job's steps sets BUSY_PCT (0-100) on each busy tick, builtins
@@ -902,11 +904,20 @@ bg_start() { # cmd [args...] -> run detached; 1 when no temp dir can be made
 	# The busy line goes up before the fork, so the key press shows at once.
 	BG_STARTING=1
 	((UI_ACTIVE)) && [[ -n $SPIN_DRAW ]] && "$SPIN_DRAW"
+	# Job control (set -m) puts the job in its own process group, so bg_stop
+	# ends everything it started, not only this subshell: an orphaned du or
+	# docker would keep the machine busy. A command in it that asks on the
+	# terminal is stopped by the system instead of taking the UI's keys.
+	set -m
 	(
+		set +m
 		"$@" >"$BG_OUT.part" 2>/dev/null
 		: >"$BG_OUT.ok"
 	) </dev/null >/dev/null 2>&1 &
 	BG_PID=$!
+	set +m
+	BG_T0=$SECONDS
+	CANCEL_AT=-9 # a first Esc on an earlier action does not count for this one
 	BG_STARTING=0
 	return 0
 }
@@ -915,6 +926,11 @@ bg_busy() { ((BG_PID || BG_STARTING)); } # 0 while a job is starting, running or
 
 bg_poll() { # 0 when the job finished (output in BG_OUT); 1 running/idle; 2 died
 	((BG_PID)) || return 1
+	if ((BG_CANCEL)); then
+		BG_CANCEL=0
+		BG_PID=0
+		return 2
+	fi
 	if [[ ! -e $BG_OUT.ok ]]; then
 		kill -0 "$BG_PID" 2>/dev/null && return 1
 		[[ -e $BG_OUT.ok ]] || {
@@ -928,11 +944,39 @@ bg_poll() { # 0 when the job finished (output in BG_OUT); 1 running/idle; 2 died
 	return 0
 }
 
-bg_stop() { # cancel a running job; its partial output is discarded
+bg_stop() { # cancel a running job and everything it started; its output is discarded
 	((BG_PID)) || return 0
-	kill "$BG_PID" 2>/dev/null
+	# The whole group (see bg_start). CONT: a process stopped while asking on
+	# the terminal only sees TERM once it continues.
+	kill -TERM -- "-$BG_PID" 2>/dev/null || kill "$BG_PID" 2>/dev/null
+	kill -CONT -- "-$BG_PID" 2>/dev/null
 	wait "$BG_PID" 2>/dev/null
 	BG_PID=0
+	BG_CANCEL=0
+}
+
+# Esc on a running job (DESIGN.md §5 busy indicator). The killed job goes
+# through the tool's own collect function as "died" (bg_poll 2), so every tool
+# resets its state and, after an action, rescans. An action may be half done,
+# so it needs a second Esc within 5 s.
+JOB_COLLECT=job_collect # the tool's collect function (agents sets its own)
+CANCEL_AT=-9
+job_cancel() { # 0 when Esc was used on the running job
+	((BG_PID)) || return 1
+	[[ -e $BG_OUT.ok ]] && return 1 # finished just now: the loop collects it
+	local p=$BG_PID what=${BUSY_MSG%…}
+	if [[ ${JOB:-} == act ]] && ((SECONDS - CANCEL_AT > 5)); then
+		CANCEL_AT=$SECONDS
+		toast "Esc again stops it — it may be half done" "$YE"
+		return 0
+	fi
+	CANCEL_AT=-9
+	bg_stop
+	BG_PID=$p
+	BG_CANCEL=1
+	"$JOB_COLLECT"
+	toast "cancelled${what:+: $what}" "$YE"
+	return 0
 }
 
 bg_cleanup() { # stop the job and remove its temp dir (call from the EXIT trap)
@@ -2007,6 +2051,12 @@ sheet_keys_fit() { # width -> KEYS / KEYSP
 
 # Status text for the footer: spinner while busy, else the toast, else the
 # marks, else the sheet's legend (hook sheet_legend).
+busy_hint() { # -> BH, " · 12s · Esc cancels" once a job has run for 10 s
+	BH=""
+	((BG_T0 >= 0 && SECONDS - BG_T0 >= 10)) && BH=" · $((SECONDS - BG_T0))s · Esc cancels"
+	return 0
+}
+
 sheet_status() { # width -> ST_C / ST_P
 	local w=$1 t=$TOAST max
 	max=$((w - 6))
@@ -2014,6 +2064,7 @@ sheet_status() { # width -> ST_C / ST_P
 	((${#t} > max)) && t="${t:0:$((max - 1))}…"
 	if bg_busy; then
 		local m=${t:-$BUSY_MSG} bp="" bpp=""
+		busy_hint
 		if ((BUSY_PCT >= 0)); then
 			local bw=10 filled pct=$BUSY_PCT bar="" tarp="" i
 			((pct > 100)) && pct=100
@@ -2033,6 +2084,7 @@ sheet_status() { # width -> ST_C / ST_P
 			bp="  ${A}${bar}${R} ${DI}${pct} %${R}"
 			bpp="  ${tarp} ${pct} %"
 		fi
+		((${#m} + ${#BH} <= max)) && m+=$BH
 		((${#m} > max)) && m="${m:0:$((max - 1))}…"
 		if [[ -n $t ]]; then
 			ST_C="  ${YE}${SPIN}${R} ${TOASTC}${m}${R}${bp}"
@@ -2459,10 +2511,15 @@ sheet_ev() {
 		return 1
 		;;
 	ESC)
-		# Esc closes an overlay first; on the bare list it drops the marks.
-		if ((! HELP && ! SETTINGS && NMARK > 0)); then
-			MARKS=" "
-			build_list
+		# Esc closes an overlay first; on the bare list it drops the marks,
+		# then cancels the running job.
+		if ((! HELP && ! SETTINGS)); then
+			if ((NMARK > 0)); then
+				MARKS=" "
+				build_list
+			else
+				job_cancel
+			fi
 		fi
 		HELP=0
 		SETTINGS=0
@@ -2507,11 +2564,60 @@ sheet_ev() {
 # ticks in a row end the loop like EOF does.
 IDLE_EVERY=0
 
+# Keys can arrive faster than a frame is drawn (key repeat is ~30/s, a frame
+# 20-130 ms on Windows). Drawing one frame per key then leaves a backlog and
+# the list keeps moving after the key is released. So after a moving or typing
+# event the frame is skipped while more input waits, but never for longer than
+# 0.1 s. Any other event first gets the skipped frame (ev_settle): clicks and
+# actions rely on the geometry render computes. Bash 3.2 has no `read -t 0`
+# and always draws.
+FR_DIRTY=0 # a frame was skipped
+FR_AT=0    # when the last frame was done (µs; skipped frames before bash 5)
+
+ev_moves() { # 0 when EV only moves the selection, scrolls or types a query
+	case ${EV:-} in
+	UP | DOWN | PGUP | PGDN | SUP | SDOWN | MOUSE:64* | MOUSE:65*) return 0 ;;
+	KEY:j | KEY:k) return 0 ;;
+	KEY:* | BACKSPACE) ((SEARCHING)) && return 0 ;;
+	esac
+	return 1
+}
+
+keys_waiting() { # 0 when a moving or typing event was handled and more input waits
+	((BASH_VERSINFO[0] >= 4)) && ev_moves && read -t 0
+}
+
+draw_due() { # render, or skip this frame because more keys are waiting
+	local now=${EPOCHREALTIME:-}
+	now=${now//[!0-9]/}
+	if keys_waiting; then
+		if [[ -n $now ]]; then
+			((now - FR_AT < 100000)) && FR_DIRTY=1 && return 0
+		else
+			FR_AT=$((FR_AT + 1))
+			((FR_AT < 4)) && FR_DIRTY=1 && return 0
+		fi
+	fi
+	render
+	FR_DIRTY=0
+	now=${EPOCHREALTIME:-0}
+	FR_AT=${now//[!0-9]/}
+}
+
+ev_settle() { # before handling EV: draw the skipped frame unless EV moves too
+	((FR_DIRTY)) || return 0
+	ev_moves && return 0
+	render
+	FR_DIRTY=0
+}
+
 sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 	local draw=1 t0 fast=0
 	while :; do
-		job_collect && draw=1
-		((draw)) && render
+		# While a key is held, a finished job waits: applying it (up to a few
+		# tenths of a second) would interrupt the scrolling.
+		keys_waiting || { job_collect && draw=1; }
+		((draw || FR_DIRTY)) && draw_due
 		draw=1
 		if bg_busy; then
 			EV_TICK=$TICK_TMO
@@ -2548,6 +2654,7 @@ sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 			continue
 		fi
 		fast=0
+		ev_settle
 		TOAST_ACK=$TOAST # a key press has seen the current toast
 		handle_ev || break
 	done

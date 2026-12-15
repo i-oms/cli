@@ -1468,7 +1468,7 @@ run_tui() {
 	# No stamp yet (an install from before stamping, a fresh clone) or HEAD has
 	# moved past it: re-stamp in the background, git never runs in front of the
 	# UI. The header picks the new version up when the job ends.
-	local stamping=0 want_stamp=0
+	local stamping=0 want_stamp=0 draw=1
 	if [[ $TOOLBOX_VERSION == dev || $TOOLBOX_VERSION == *+dev ]] && [[ -e $ROOT/.git ]] &&
 		command -v git >/dev/null 2>&1; then
 		want_stamp=1
@@ -1479,10 +1479,12 @@ run_tui() {
 			bg_poll
 			if (($? != 1)); then # finished (0) or died (2): read whatever is on disk
 				stamping=0
+				draw=1
 				resolve_version "$ROOT"
 			fi
 		fi
-		render
+		((draw || FR_DIRTY)) && draw_due
+		draw=1
 		# Fork only after the first frame is up (forks cost ~250 ms here).
 		if ((want_stamp)); then
 			want_stamp=0
@@ -1490,7 +1492,11 @@ run_tui() {
 		fi
 		if ((stamping)); then EV_TICK=$TICK_TMO; else EV_TICK=0; fi
 		read_ev || break
-		[[ $EV == TICK ]] && continue
+		if [[ $EV == TICK ]]; then
+			draw=0 # the stamp job has no spinner: nothing on screen changes
+			continue
+		fi
+		ev_settle
 		handle_ev || break
 		((QUIT_ALL)) && break # a hosted tool chose "quit all" (Q)
 	done

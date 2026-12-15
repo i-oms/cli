@@ -1679,10 +1679,12 @@ rn_bg_start() { # dir : start a runner that has no service, detached from this t
 	local d=$1
 	mkdir -p "$d/_diag" 2>/dev/null
 	((${EUID:-1} == 0)) && export RUNNER_ALLOW_RUNASROOT=1
+	# set -m: its own process group, so cancelling or leaving during the sleep
+	# below (bg_stop) does not end the runner.
 	if rn_win; then
-		(cd "$d" && MSYS_NO_PATHCONV=1 exec nohup cmd.exe /c '.\run.cmd' >>_diag/toolbox-run.log 2>&1 </dev/null &)
+		(set -m; cd "$d" && MSYS_NO_PATHCONV=1 exec nohup cmd.exe /c '.\run.cmd' >>_diag/toolbox-run.log 2>&1 </dev/null &)
 	else
-		(cd "$d" && exec nohup "$d/run.sh" >>"$d/_diag/toolbox-run.log" 2>&1 </dev/null &)
+		(set -m; cd "$d" && exec nohup "$d/run.sh" >>"$d/_diag/toolbox-run.log" 2>&1 </dev/null &)
 	fi
 	sleep 1
 	return 0

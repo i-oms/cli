@@ -1085,6 +1085,21 @@ Do not "fix" it by clipping the line afterwards.
   cursor-addressed write; the frame above it did not change. Full
   renders stay byte-identical, so a frame dump may not differ between
   ticks.
+- **One frame per key builds a backlog.** Key repeat is ~30/s and a frame
+  costs 20-130 ms on Windows: holding `↓` for 2 s used to keep a list moving
+  for 6 s. A main loop draws through `draw_due` and calls `ev_settle` before
+  `handle_ev` (`sheet_loop`, the agents tool and `cli.sh` do); never call
+  `render` once per event.
+- **Killing a job's PID leaves its children running.** `bg_start` gives each
+  job its own process group (`set -m`) and `bg_stop` signals the group; a
+  wrapper killed alone left `du`, `find` and `docker` running and the whole
+  machine slow. Windows-native grandchildren (a docker CLI plugin) are outside
+  the group and end on their own.
+- **Applying a result is foreground work too.** A job that only prints raw
+  lines moves the cost to `job_collect`: the firewall's took 4-5 s there. Parse
+  and derive in the job and hand over finished arrays (`scan_full` /
+  `full_apply`, §5k), and split lines with `IFS` instead of a `read` each
+  (439 ms against 43 ms for 2,900 lines).
 - **Count forks on every path that runs per start, per job or per item.**
   A busy Windows host was measured at ~1.2 s per fork (and a `$(func)`
   subshell is a fork too), so: write results into variables (`printf -v`,

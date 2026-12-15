@@ -9,6 +9,19 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **No more stuck screens.** Holding an arrow key or spinning the wheel no
+  longer leaves a backlog (2 s of `↓` took 5.6-7.6 s to settle, now 2.2 s).
+  Cancelling or leaving a scan now stops everything it started; `du`, `find`
+  and similar commands used to keep running and slow the machine. `firewall`
+  no longer freezes for 4-5 s after each scan (its rules are parsed and
+  checked in the background), and `proc`'s live refresh applies about three
+  times faster. `docker` no longer re-asks endlessly for a container whose
+  details could not be read. A command that hits its time limit is
+  now ended with everything it started, and the timer itself leaves no `sleep`
+  behind.
+- **`Esc` cancels the running job.** A scan stops at once; an action asks for a
+  second `Esc`, since it may be half done. After 10 s the status line shows the
+  elapsed time and the hint.
 - **runners finds service-installed runners anywhere.** Runners installed as
   systemd services outside `~/actions-runners` (for example
   `/opt/actions-runners/runner-N` from a provisioning script) were not

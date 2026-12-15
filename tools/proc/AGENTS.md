@@ -36,14 +36,16 @@ pid,user,args`) for user and args, everything else from one
   snapshot (`$STATE_DIR/prev`: `pid cputime`, the clock and the
   `/proc/stat` totals; first sight of a pid = its lifetime average), groups
   apps by name and emits fixed-width sort keys `K|c|m|p|n|t|ac|am|an|ak`,
-  so one `LC_ALL=C sort` orders every view; the parent never sorts.
+  so one `LC_ALL=C sort` orders every view; the parent never sorts. A last
+  `awk` joins each order into one `K|key|i i i ` line.
 - _Extras on a full scan_ (the first, `r`, and every 30 s): ports per pid
   via `lib/ports.sh` (`pt_collect`; skipped from a lone copy), Linux
   systemd unit / container id from one `grep -H '' /proc/[0-9]*/cgroup`
   (container names from `docker ps` with a 5 s watchdog), Windows services
   from `tasklist /SVC`.
 
-`scan_apply` is fork-free: arrays `X_*` (per index), `A_*` (apps), the order
+`scan_apply TEXT` (the job's output as an argument, split with `IFS`, no
+`read` per line) is fork-free: arrays `X_*` (per index), `A_*` (apps), the order
 strings, `_PX_<pid>` (pid → index), `_PC_<pid>` (children, pid order),
 `_H_<pid>`/`_HN_<pid>` sparkline history (30 samples; dead pids are
 unset), and the tree (`T_ORD`/`T_PFX`/`T_NF`, recursive walk with a visited

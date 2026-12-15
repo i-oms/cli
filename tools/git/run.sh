@@ -118,7 +118,7 @@ ORD=() # display order of R_* (by SORT)
 CUR=""    # its path
 CURI=-1   # its R_* index
 DCUR=""   # the path the detail arrays belong to
-DSTATE="" # "" | pending | ok
+DSTATE="" # "" | pending | ok | failed
 D_GITKB=""
 C_XY=() C_PATH=() C_ORIG=() C_KIND=() C_ADD=() C_DEL=()
 B_NAME=() B_OID=() B_CT=() B_UP=() B_TRACK=() B_AU=() B_SUB=() B_HEAD=() B_MERGED=()
@@ -957,8 +957,15 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		((SHEET > 0)) && [[ $DCUR != "$CUR" || $DSTATE != ok ]] && start_detail
 		;;
 	detail)
-		if ((rc == 0)); then detail_apply <"$BG_OUT"; fi
-		DSTATE=ok
+		# Died or cancelled: DCUR already names the new repo, so the old one's
+		# files must go — actions on them would hit the new repo.
+		if ((rc == 0)); then
+			detail_apply <"$BG_OUT"
+			DSTATE=ok
+		else
+			detail_apply </dev/null
+			DSTATE=failed
+		fi
 		build_list
 		;;
 	act)
@@ -1232,6 +1239,10 @@ det_empty() {
 			DL+=("${DI}${CUR##*/} cannot be read${R}")
 		elif [[ $DCUR != "$CUR" || $DSTATE == pending ]]; then
 			DL+=("${DI}reading ${R_NAME[$CURI]}…${R}")
+		elif [[ $DSTATE == failed ]]; then
+			DL+=("${DI}${R_NAME[$CURI]} was not read${R}")
+			DL+=("")
+			dl_keys "r|read it again"
 		else
 			case $SHEET in
 			1) DL+=("${GR}●${R}${TX} working tree clean${R}") ;;
@@ -1319,7 +1330,7 @@ det_repo() {
 		det_field ".git" "$KBH"
 	fi
 	# Read on 02-04 for this repo already: every branch and stash.
-	if [[ $DCUR == "${R_PATH[$i]}" && $DSTATE != pending ]]; then
+	if [[ $DCUR == "${R_PATH[$i]}" && $DSTATE != pending && $DSTATE != failed ]]; then
 		local k
 		if ((${#B_NAME[@]})); then
 			det_sub "branches (${#B_NAME[@]})"
@@ -1571,6 +1582,8 @@ empty_msg() {
 		EMSG="pick a repository on 01 REPOS"
 	elif [[ $DCUR != "$CUR" || $DSTATE == pending ]]; then
 		EMSG="reading…"
+	elif [[ $DSTATE == failed ]]; then
+		EMSG="not read — r tries again"
 	else
 		EMSG="nothing here"
 	fi

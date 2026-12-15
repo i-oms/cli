@@ -1068,7 +1068,7 @@ scan_macos() {
 }
 
 scan_job() { # -> B, S/T/U/H/Z/Q, L, P lines
-	prog_total 3
+	prog_total 4 # the fourth step is scan_full's
 	local note=""
 	FWD_RUN=0
 	detect_bins
@@ -1233,6 +1233,55 @@ scan_apply() { # stdin: scan_job output
 	return 0
 }
 
+# Parsing a few hundred rules and checking every listener against them takes
+# seconds on Windows, so the TUI's scan job does it all and hands over finished
+# arrays: one line per variable, array values joined with \037. Splitting such
+# a line is about ten times faster than a `read` per rule.
+FW_VALS="BK BK_NOTE AVAIL ROOTOK BINS ADMIN FW_ON POL_IN POL_OUT LOGV NEED_ROOT ZONE NFT_T NFT_TO PROFILE
+SSHD_PORTS EXT TA_ALLOW TA_LIMIT TA_DENY TA_REJ TA_OTH TA_OFF TE_R TE_U TE_O TE_B TE_L TE_I"
+FW_ARRS="T_KEY T_LBL T_VAL T_CODE T_HINT U_ID U_ACT U_DIR U_PROTO U_PORTS U_SRC U_IF U_CMT U_EN U_V6
+U_GRP U_CATCH U_MAIN U_RAW U_PROF U_PROG U_SVC H_KEY H_HOOK H_POL X_PROTO X_PORT X_ADDRS X_NAME X_PID
+X_SC X_LC X_SVCS E_PORT E_PROTO E_NAME E_VERD E_CODE E_RULE E_LI E_WHY PR_HAVE PR_TOT TG_NAME TG_N
+TG_HL U_GI U_POS U_HIT"
+
+scan_full() { # the TUI's job: scan, parse, derive -> V|name|value and A|name|v<US>v<US>
+	local n
+	local -a a
+	scan_job >"$BG_OUT.raw"
+	scan_apply <"$BG_OUT.raw" || return 0
+	derive
+	for n in $FW_VALS; do printf 'V|%s|%s\n' "$n" "${!n}"; done
+	local IFS=$' \n\037'
+	for n in $FW_ARRS; do
+		eval "a=(\${$n[@]+\"\${$n[@]}\"})"
+		printf 'A|%s|' "$n"
+		((${#a[@]})) && printf '%s\037' "${a[@]}"
+		printf '\n'
+	done
+	prog_step
+}
+
+full_apply() { # file with scan_full's output -> the arrays (fork-free on bash 5.2+); 1 when incomplete
+	local line n v got=0
+	local IFS=$'\n'
+	local -a ln
+	set -f
+	ln=($(<"$1"))
+	IFS=$'\037'
+	for line in ${ln[@]+"${ln[@]}"}; do
+		n=${line#?|}
+		v=${n#*|}
+		n=${n%%|*}
+		case $line in
+		V\|*) printf -v "$n" '%s' "$v" ;;
+		A\|*) eval "$n=(\$v)" ;;
+		esac
+		got=$n
+	done
+	set +f
+	[[ $got == U_HIT ]]
+}
+
 load_backups() { # -> K_FILE (this backend's backups, newest first; no fork)
 	local f
 	local -a all=()
@@ -1354,6 +1403,7 @@ virt_hits() { # proto port src -> 0 when the pending deny (EVO_DENY) matches
 	src_in "$3" "$s"
 }
 
+EV_CAND="" # build_expo: the enabled inbound rules, the only ones rule_hits can match ("" = try all)
 EVO_ON="" EVO_POL="" EVO_SKIP=-1 EVO_DENY="" EVO_POS=-1
 ev_clear() { EVO_ON="" EVO_POL="" EVO_SKIP=-1 EVO_DENY="" EVO_POS=-1; }
 
@@ -1370,8 +1420,9 @@ fw_eval() { # proto port src -> EVR allow | deny, EVI (deciding rule, -1 = polic
 			EVR=deny EVI=-2
 			return 0
 		fi
-		local allow_i=-1
-		for ((i = 0; i < n; i++)); do
+		local allow_i=-1 cand=$EV_CAND
+		[[ -n $cand ]] || for ((i = 0; i < n; i++)); do cand+=" $i"; done
+		for i in $cand; do
 			((i == EVO_SKIP)) && continue
 			rule_hits "$i" "$proto" "$port" "$src" || continue
 			case ${U_ACT[$i]} in
@@ -1477,10 +1528,15 @@ ssh_eval() { # port src : fw_eval for sshd (Windows rules may be scoped to sshd.
 
 # --- Exposure: what listens × what the rules let in ---------------------------
 build_expo() {
-	local i x u p k seen
+	local i x u p k lst=" " # lst: " proto/port any/port all/port … " of every listener
 	E_PORT=() E_PROTO=() E_NAME=() E_VERD=() E_CODE=() E_RULE=() E_LI=() E_WHY=()
 	ev_clear
+	EV_CAND=" "
+	for ((i = 0; i < ${#U_ID[@]}; i++)); do
+		((U_EN[i])) && [[ ${U_DIR[$i]} == in && -z ${U_IF[$i]} ]] && EV_CAND+="$i "
+	done
 	for ((x = 0; x < ${#X_PORT[@]}; x++)); do
+		lst+="${X_PROTO[$x]}/${X_PORT[$x]} any/${X_PORT[$x]} all/${X_PORT[$x]} "
 		E_PORT+=("${X_PORT[$x]}")
 		E_PROTO+=("${X_PROTO[$x]}")
 		E_NAME+=("${X_NAME[$x]:-?}")
@@ -1519,6 +1575,7 @@ build_expo() {
 			esac
 		fi
 	done
+	EV_CAND=""
 	# Allowed ports nothing listens on (single ports and short lists only).
 	for ((i = 0; i < ${#U_ID[@]}; i++)); do
 		[[ ${U_DIR[$i]} == in && ${U_EN[$i]} == 1 ]] || continue
@@ -1528,12 +1585,7 @@ build_expo() {
 		local -a ks
 		IFS=, read -r -a ks <<<"$p"
 		for k in "${ks[@]}"; do
-			seen=0
-			for ((x = 0; x < ${#X_PORT[@]}; x++)); do
-				[[ ${X_PORT[$x]} == "$k" ]] || continue
-				case ${U_PROTO[$i]} in any | all | "${X_PROTO[$x]}") seen=1 ;; esac
-			done
-			((seen)) && continue
+			[[ $lst == *" ${U_PROTO[$i]}/$k "* ]] && continue
 			u=${U_PROTO[$i]}
 			[[ $u == all ]] && u=any
 			E_PORT+=("$k") E_PROTO+=("$u") E_NAME+=("(nothing)") E_VERD+=(idle) E_CODE+=(y)
@@ -1790,11 +1842,15 @@ build_list() {
 	return 0
 }
 
-rebuild() { # derived views after a scan or a filter change
-	build_status
+derive() { # the slow derived views: exposure, presets, tallies (scan_full runs it in the job)
 	[[ -n ${_PT_LIB_LOADED:-} ]] && build_expo
 	build_presets
 	fw_tally
+}
+
+rebuild() { # derived views after a scan or a filter change
+	build_status
+	derive
 	build_list
 }
 
@@ -1864,7 +1920,7 @@ start_scan() { # [toast when finished]
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
 	prog_begin
-	bg_start scan_job && return 0
+	bg_start scan_full && return 0
 	JOB=""
 	scan_apply <<EOF
 $(scan_job)
@@ -1913,12 +1969,18 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	sel_key
 	k=$SK2
 	LOADED=1
-	if ((rc == 0)) && scan_apply <"$BG_OUT"; then
-		rebuild
+	if ((rc == 0)) && full_apply "$BG_OUT"; then
+		build_status
+		build_list
 		restore_sel "$k"
 		[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
 	else
-		rebuild
+		if [[ $BK == pending ]]; then # nothing read yet: clears the arrays, so derive is instant
+			scan_apply <<<"E|the firewall was not read"
+			derive
+		fi
+		build_status
+		build_list
 		toast "could not read the firewall — press r to retry" "$RE"
 	fi
 	return 0
@@ -2384,7 +2446,7 @@ header_right2() { # cols -> H2 / H2P
 empty_msg() {
 	case $BK in
 	pending) EMSG="reading the firewall…" ;;
-	none) EMSG="no firewall tool found — r retries" ;;
+	none) EMSG="${BK_NOTE:-no firewall tool found} — r retries" ;;
 	*)
 		if [[ -n $QUERY ]]; then
 			EMSG="nothing matches “${QUERY}” — Esc clears"
@@ -3522,7 +3584,8 @@ status_enter() { # Enter / t on a status row
 		PICK=${k#bk:}
 		toast "" ""
 		BK=pending
-		rebuild
+		build_status
+		build_list
 		start_scan "showing $PICK"
 		;;
 	backup:*) do_restore "${k#backup:}" ;;

@@ -771,8 +771,11 @@ start_inspect() { # full id
 	JOB=""
 	INSP_WANT=""
 	prog_end
-	# No background job possible: mark attempted so the idle tick does not
-	# retry every second (the next scan clears the mark).
+	inspect_skip "$1"
+}
+
+inspect_skip() { # full id : no data (no job, it died, Esc) — mark it attempted
+	# so the idle tick does not retry every second; the next scan clears it.
 	local i
 	for ((i = 0; i < ${#C_FULL[@]}; i++)); do
 		[[ ${C_FULL[$i]} == "$1" ]] && X_ID[i]=$1
@@ -817,7 +820,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		start_scan
 		;;
 	inspect)
-		((rc == 0)) && inspect_apply <"$BG_OUT"
+		if ((rc == 0)); then inspect_apply <"$BG_OUT"; else inspect_skip "$INSP_WANT"; fi
 		INSP_WANT=""
 		# The selection may have moved on while this ran: fetch the new
 		# container now instead of one call per keypress.

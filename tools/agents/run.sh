@@ -474,6 +474,7 @@ scan_collect() { # main loop: apply the job's result once it has finished
 		build_list
 		[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
 	else
+		prog_end
 		SIZES_PENDING=0
 		toast "could not measure disk usage — press r to retry" "$RE"
 	fi
@@ -869,12 +870,14 @@ agents_status_line() { # cols -> SL
 	local cols=$1 status statusp sn rinf rinfp
 	if ((SIZES_PENDING)); then
 		# Busy indicator (DESIGN.md §5): spinner, then the toast or the job label.
+		busy_hint
+		((${#TOAST} + ${#BUSY_MSG} + ${#BH} + 6 <= cols)) || BH=""
 		if [[ -n $TOAST ]]; then
-			status="  ${YE}${SPIN}${R} ${TOASTC}${TOAST}${R}"
-			statusp="  ${SPIN} ${TOAST}"
+			status="  ${YE}${SPIN}${R} ${TOASTC}${TOAST}${BH}${R}"
+			statusp="  ${SPIN} ${TOAST}${BH}"
 		else
-			status="  ${YE}${SPIN} ${BUSY_MSG}${R}"
-			statusp="  ${SPIN} ${BUSY_MSG}"
+			status="  ${YE}${SPIN} ${BUSY_MSG}${BH}${R}"
+			statusp="  ${SPIN} ${BUSY_MSG}${BH}"
 		fi
 	elif [[ -n $TOAST ]]; then
 		status="${TOASTC}  ${TOAST}${R}"
@@ -1455,6 +1458,7 @@ handle_ev() {
 		return 1
 		;;
 	ESC)
+		((HELP)) || job_cancel
 		HELP=0
 		SETTINGS=0
 		;;
@@ -1554,6 +1558,7 @@ main() {
 	NODE_VER="…"
 	NPM_VER="…"
 	SPIN_DRAW=agents_spin_draw # bg_start shows the busy line before forking
+	JOB_COLLECT=scan_collect   # Esc cancels the scan through it (job_cancel)
 
 	init_term
 	refresh_size
@@ -1568,7 +1573,7 @@ main() {
 	local draw=1
 	while :; do
 		scan_collect && draw=1
-		((draw)) && render
+		((draw || FR_DIRTY)) && draw_due
 		draw=1
 		if bg_busy; then EV_TICK=$TICK_TMO; else EV_TICK=0; fi
 		read_ev || break
@@ -1582,6 +1587,7 @@ main() {
 			fi
 			continue
 		fi
+		ev_settle
 		handle_ev || break
 	done
 

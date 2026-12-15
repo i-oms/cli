@@ -1195,6 +1195,12 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 			build_list
 			[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
 		else
+			# Died or cancelled: the lists still hold the last database read, so
+			# go back to it — SQL and drops run against CURN / CURDB.
+			if det_stale; then
+				CURN=${DET_FOR%%|*} CURDB=${DET_FOR#*|} CURSCH=""
+			fi
+			[[ -n $LOADED_SCH && $LOADED_SCH != "$CURSCH" ]] && CURSCH=$LOADED_SCH
 			build_list
 			toast "could not read the servers — press r to retry" "$RE"
 		fi

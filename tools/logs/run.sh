@@ -2966,7 +2966,7 @@ empty_msg() {
 	else
 		case $SHEET in
 		0) EMSG="no log sources — i watches a file or folder" ;;
-		1) if [[ $ERR_STATE == done ]]; then EMSG="no errors or warnings in the last 24 h"; else EMSG="counting errors…"; fi ;;
+		1) if [[ $ERR_STATE == done ]]; then EMSG="no errors or warnings in the last 24 h"; elif [[ $ERR_STATE == pending ]]; then EMSG="counting errors…"; else EMSG="not counted yet — r counts"; fi ;;
 		3) EMSG="no saved searches — i adds one" ;;
 		*) EMSG="nothing here" ;;
 		esac

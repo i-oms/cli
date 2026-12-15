@@ -313,6 +313,25 @@ cursor-addressed write, `sheet_spin_draw` in `lib/tui.sh`, `agents_spin_draw`
 in the agents tool) and skips the full frame, so the frame above it does not
 redraw while the job runs.
 
+**Cancelling a job** — a job runs in its own process group, so `bg_stop` ends
+everything it started, not only the wrapper. `Esc` on the bare list (nothing
+marked, no overlay) calls `job_cancel`: a scan stops at once; a quick action
+(`JOB=act`) may be half done, so the first `Esc` says so and a second one
+within 5 s stops it. The cancelled job reaches `job_collect` as died
+(`bg_poll` 2), so the tool resets its state there as for any failure; a
+collect branch must therefore not start the same job again. Nor may it leave
+old rows under a new name: when the selection changed before the job, clear the
+rows (`git`) or go back to what is loaded (`db`), since actions run against the
+selection. Once a job has run
+for 10 s the status line adds ` · 12s · Esc cancels` when it fits. There is no
+automatic time limit: a slow pull or build is legitimate.
+
+**Keys faster than frames** — after an event that only moves, scrolls or types
+a query (`ev_moves`), the frame is skipped while more input waits, for at most
+0.1 s (`draw_due`), and a finished job waits to be applied. Any other event
+first gets the skipped frame (`ev_settle`), because clicks and actions rely on
+the geometry `render` computes. Bash 3.2 draws every frame.
+
 **Determinate progress (prog protocol)** — a job whose units can be counted
 exposes them through a progress file in `$TMPDIR`: the parent calls
 `prog_begin [TOTAL]` before `bg_start` (an empty total defers; the job

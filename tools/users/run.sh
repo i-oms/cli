@@ -1104,7 +1104,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 			build_list
 			[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
 		else
-			ST=error ST_ERR="could not read the accounts"
+			[[ $ST == ok ]] || ST=error ST_ERR="could not read the accounts" # keep good data
 			build_list
 			toast "could not read the accounts — press r to retry" "$RE"
 		fi

@@ -29,6 +29,20 @@
 if [[ -n ${_UT_LIB_LOADED:-} ]]; then return 0; fi
 _UT_LIB_LOADED=1
 
+ut_kids() { # pid -> KIDS, its descendants (empty where ps shows no parents, e.g. busybox)
+	# pid and ppid are the first two numbers side by side: a Windows user name
+	# may hold spaces, so their column is not fixed.
+	KIDS=$(ps -ef 2>/dev/null | awk -v root="$1" '
+		{ for (i = 2; i < NF; i++) if ($i ~ /^[0-9]+$/ && $(i + 1) ~ /^[0-9]+$/) { par[$i] = $(i + 1); break } }
+		END {
+			want[root] = 1
+			do {
+				more = 0
+				for (c in par) if (!(c in want) && (par[c] in want)) { want[c] = 1; more = 1; printf "%s ", c }
+			} while (more)
+		}')
+}
+
 ut_tmo() { # secs cmd... : run with a watchdog (macOS has no timeout); 124 on timeout
 	local t=$1 p w rc
 	shift
@@ -36,9 +50,17 @@ ut_tmo() { # secs cmd... : run with a watchdog (macOS has no timeout); 124 on ti
 	p=$!
 	# The watchdog must not hold stdout/stderr: a $(…) around ut_tmo would
 	# otherwise wait for its sleep to end, i.e. always the full timeout.
+	# TERM (the command finished) also ends the sleep. On a timeout the
+	# command goes with everything it started: a killed function would leave
+	# its docker or curl running.
+	# The loop: a TERM that reaches the sleep before its exec is lost.
 	(
-		sleep "$t"
-		kill "$p"
+		IFS=$' \t\n'
+		trap 'n=0; while kill "$!" && ((n++ < 5000)); do :; done; exit 0' TERM
+		sleep "$t" &
+		wait "$!"
+		ut_kids "$p"
+		kill "$p" $KIDS
 	) >/dev/null 2>&1 &
 	w=$!
 	wait "$p"

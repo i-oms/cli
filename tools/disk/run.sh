@@ -1704,7 +1704,7 @@ job_collect() { # apply a finished job (or new progress); 0 when the screen chan
 			prog_close
 			prog_end
 			toast "✖ the $j job stopped unexpectedly — press R to retry" "$RE"
-			case $j in large) LG_STATE=done ;; dupes) DP_STATE=done ;; explore) X_STATE=done ;; files) FM_STATE=done ;; caches) CACHES_STATE=done CLEAN_ID="" ;; esac
+			case $j in scan) LOADED=1 ;; large) LG_STATE=done ;; dupes) DP_STATE=done ;; explore) X_STATE=done ;; files) FM_STATE=done ;; caches) CACHES_STATE=done CLEAN_ID="" ;; esac
 		fi
 		job_after "$j" "$k"
 		next_job || lazy_job
