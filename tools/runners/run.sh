@@ -1671,13 +1671,40 @@ rn_clean() { # stdin -> stdout: log text is other programs' output; control char
 	LC_ALL=C tr -d '\015' | LC_ALL=C tr '\000-\010\013\014\016-\037\177' '?'
 }
 
-rn_as() { # account cmd... : run cmd as that account (we are root); the environment is kept
+# Another account's programs get a session of their own, without our terminal:
+# in ours they could type into it (TIOCSTI), and it is root's.
+rn_as_bg() { # account cmd... : become cmd as that account (we are root); the environment is kept
 	local u=$1 h
 	shift
 	[[ $u =~ $RN_NAME_RE ]] || return 1
 	eval "h=~$u" # safe: the name was just checked
-	HOME=$h USER=$u LOGNAME=$u runuser -u "$u" -- "$@"
+	(
+		export HOME=$h USER=$u LOGNAME=$u
+		exec setsid runuser -u "$u" -- "$@"
+	)
 }
+
+rn_as() ( # account cmd... : the same, waiting for it; Ctrl-C does not reach the other session, so pass it on
+	set +m # no job control: the job is no group leader, so setsid keeps its pid
+	u=$1
+	shift
+	[[ $u =~ $RN_NAME_RE ]] || exit 1
+	eval "h=~$u"
+	(
+		export HOME=$h USER=$u LOGNAME=$u
+		exec setsid runuser -u "$u" -- "$@"
+	) </dev/null &
+	p=$!
+	trap 'kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null' INT TERM HUP
+	wait "$p"
+	rc=$?
+	# A trapped signal ends the first wait early.
+	while kill -0 "$p" 2>/dev/null; do
+		wait "$p"
+		rc=$?
+	done
+	exit "$rc"
+)
 
 rn_folder_user() { # dir -> FO, the account that owns it; "" when it has no usable name
 	local l
@@ -1763,7 +1790,7 @@ rn_unit() { # dir verb : what svc.sh does for a systemd unit, with nothing from 
 			printf 'a systemd unit needs a folder path without blanks or special characters: %s\n' "$d"
 			return 1
 		}
-		as_root runuser -u "$FO" -- sh -c \
+		as_root setsid -w runuser -u "$FO" -- sh -c \
 			'cd "$1" && cp bin/runsvc.sh runsvc.sh && chmod 755 runsvc.sh && printf "%s\n" "$2" >.service' sh "$d" "$un" || return 1
 		t=$(mktemp "${TMPDIR:-/tmp}/rn-unit.XXXXXX") || return 1
 		# GitHub's bin/actions.runner.service.template, filled in.
@@ -1780,7 +1807,7 @@ rn_unit() { # dir verb : what svc.sh does for a systemd unit, with nothing from 
 		rm -f -- "$t"
 		as_root rm -f -- "$u"
 		as_root systemctl daemon-reload
-		as_root runuser -u "$FO" -- rm -f -- "$d/.service"
+		as_root setsid -w runuser -u "$FO" -- rm -f -- "$d/.service"
 		return 1
 		;;
 	uninstall)
@@ -1789,7 +1816,7 @@ rn_unit() { # dir verb : what svc.sh does for a systemd unit, with nothing from 
 			as_root systemctl stop "$un"
 			as_root systemctl disable "$un" && as_root rm -f -- "$u" && as_root systemctl daemon-reload || return 1
 		fi
-		[[ ! -e $d/.service ]] || as_root runuser -u "${FO:-nobody}" -- rm -f -- "$d/.service"
+		[[ ! -e $d/.service ]] || as_root setsid -w runuser -u "${FO:-nobody}" -- rm -f -- "$d/.service"
 		;;
 	*) return 2 ;;
 	esac
@@ -1836,7 +1863,7 @@ rn_bg_start() { # dir : start a runner that has no service, detached from this t
 	rn_owner "$d"
 	if [[ -n $OWN ]]; then
 		# The account opens its own log: root must not follow a link in there.
-		(set -m; rn_as "$OWN" sh -c 'cd "$1" && mkdir -p _diag && exec nohup "$1/run.sh" >>_diag/toolbox-run.log 2>&1' \
+		(set -m; rn_as_bg "$OWN" sh -c 'cd "$1" && mkdir -p _diag && exec nohup "$1/run.sh" >>_diag/toolbox-run.log 2>&1' \
 			sh "$d" >/dev/null 2>&1 </dev/null &)
 		sleep 1
 		return 0
@@ -2955,8 +2982,8 @@ wiz_apply() { # dir -> 0 registered (and started); WZ says how it ended
 
 wiz_acct() { # default : root on Linux picks the account of the runner -> RN_AS RN_MK RN_DOCK, RN_ROOTOK; 1 when cancelled
 	local ans
-	command -v runuser >/dev/null 2>&1 || {
-		wiz_cancel "runuser (util-linux) is missing: run this as a normal account instead." "runuser is missing" "$RE"
+	command -v runuser >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1 || {
+		wiz_cancel "runuser or setsid (util-linux) is missing: run this as a normal account instead." "runuser or setsid is missing" "$RE"
 		return 1
 	}
 	printf '  You are root. The runner gets an account of its own: jobs run as that\n  account, not as root.\n\n'

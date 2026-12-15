@@ -139,8 +139,10 @@ usable name, not at all (`rn_root_bad`); `rn_unit` does what `svc.sh` would
 do, with the unit name checked against `actions.runner.*.service` and the
 unit's `WorkingDirectory`; `installdependencies.sh` is not offered. Keep new
 root commands behind the same check. Folders owned by root or by you still
-use GitHub's scripts. `runuser` shares the terminal, so on kernels that allow
-`TIOCSTI` the owner's `config.sh` (remove, register) could still type into it.
+use GitHub's scripts. Whatever runs as the owner goes through `setsid`
+(`rn_as`, `rn_as_bg`, `rn_unit`): with root's controlling terminal it could
+type into it (`TIOCSTI`). Ctrl-C does not cross sessions, so `rn_as` waits and
+passes a TERM to the whole group. Never call `runuser` without `setsid`.
 
 **Other actions.** `t` / `Enter` start/stop and `R` restart (`rn_ctl`:
 `svc.sh` / `sc.exe` for a service, else `rn_bg_start` / `rn_bg_stop`);

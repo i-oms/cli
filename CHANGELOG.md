@@ -12,7 +12,8 @@ Notable user-facing changes. Format follows
 - **runners no longer runs a runner account's files as root.** As root on Linux,
   the list ran each runner's program, and removal and service steps ran its
   scripts, as root, although a job can rewrite them. They now run as the
-  folder's owner, or the tool does the step itself.
+  folder's owner, without access to root's terminal, or the tool does the step
+  itself.
 - **firewall no longer widens a rule it cannot edit.** `e` on an ICMP, forward or
   log rule says so instead of offering a form.
 - **users asks before it replaces a sudo rule file**, and puts the old file back
