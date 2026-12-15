@@ -13,8 +13,8 @@
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list   plain tables, local only (also used without a TTY)
 #         -h / --help   this text
-#  Env    RUNNERS_HOME (~/actions-runners), RUNNERS_CONF, RUNNERS_UNITS,
-#         RUNNERS_TARGETS, RUNNERS_CACHE, GH_TOKEN / GITHUB_TOKEN, GH_HOST
+#  Env    RUNNERS_HOME (~/actions-runners; root: /opt/actions-runners),
+#         RUNNERS_{CONF,UNITS,TARGETS,CACHE}, GH_TOKEN / GITHUB_TOKEN, GH_HOST
 #  Needs  curl + tar (unzip on Windows); gh or a token for the GitHub API.
 #         Nothing contacts GitHub until you open sheet 02 or run an action.
 #  Config settings.conf next to this script (saved by s)
@@ -58,7 +58,6 @@ TOOLBOX_VERSION=dev
 #  Library-free core (rn_*): folders, .runner files, the scan, the GitHub API.
 #  --list and --help run from a lone copy of this folder.
 # ============================================================================
-RUNNERS_HOME=${RUNNERS_HOME:-${HOME:-/}/actions-runners}
 CONF_FILE=${RUNNERS_CONF:-${SCRIPT_DIR}/runners.conf}
 TARGETS_FILE=${RUNNERS_TARGETS:-${SCRIPT_DIR}/targets.conf}
 CACHE_DIR=${RUNNERS_CACHE:-${SCRIPT_DIR}/cache}
@@ -70,6 +69,15 @@ case ${RUNNERS_OS:-${OSTYPE:-}} in
 msys* | cygwin* | win32* | windows) RN_OS=windows ;;
 darwin* | macos) RN_OS=macos ;;
 esac
+# Root on Linux sets runners up for another account, which cannot enter /root.
+RN_OLD_HOME="" # where root's runners went before; still listed
+if [[ -z ${RUNNERS_HOME:-} ]]; then
+	RUNNERS_HOME=${HOME:-/}/actions-runners
+	if [[ $RN_OS == linux ]] && ((${EUID:-1} == 0)); then
+		RN_OLD_HOME=$RUNNERS_HOME
+		RUNNERS_HOME=/opt/actions-runners
+	fi
+fi
 rn_win() { [[ $RN_OS == windows ]]; }
 
 CFG_SCRIPT=config.sh RUN_SCRIPT=run.sh LISTENER=bin/Runner.Listener
@@ -112,12 +120,13 @@ rn_dirs() {
 			rn_add_dir "$RP" conf
 		done <"$CONF_FILE"
 	fi
-	if [[ -d $RUNNERS_HOME ]]; then
-		for d in "$RUNNERS_HOME"/*/; do
+	for f in "$RUNNERS_HOME" "$RN_OLD_HOME"; do
+		[[ -n $f && -d $f ]] || continue
+		for d in "$f"/*/; do
 			d=${d%/}
 			[[ -e $d/config.sh || -e $d/config.cmd ]] && rn_add_dir "$d" home
 		done
-	fi
+	done
 	if [[ $RN_OS == linux ]]; then
 		for f in "$UNIT_DIR"/actions.runner.*.service; do
 			[[ -r $f ]] || continue
@@ -809,6 +818,10 @@ CACHE_KB=""
 V_ROWS=("GitHub access" "Latest runner" "Runners folder" "Download cache" "Watched scopes")
 RN_TOK=""   # a registration / removal token, only while its command runs
 RN_ROOTOK=0 # the user agreed to run the runner as root
+RN_AS=""    # root on Linux: the account the new runner belongs to ("" = us)
+RN_MK=0     # that account has to be created
+RN_DOCK=0   # … and joins the docker group
+RN_NAME_RE='^[A-Za-z_][A-Za-z0-9_.-]{0,31}$'
 
 # --- Scopes -----------------------------------------------------------------
 targets_load() {
@@ -1651,6 +1664,24 @@ rn_clean() { # stdin -> stdout: log text is other programs' output; control char
 	LC_ALL=C tr -d '\015' | LC_ALL=C tr '\000-\010\013\014\016-\037\177' '?'
 }
 
+rn_as() { # account cmd... : run cmd as that account (we are root); the environment is kept
+	local u=$1 h
+	shift
+	[[ $u =~ $RN_NAME_RE ]] || return 1
+	eval "h=~$u" # safe: the name was just checked
+	HOME=$h USER=$u LOGNAME=$u runuser -u "$u" -- "$@"
+}
+
+rn_owner() { # dir -> OWN, the account that owns it; "" for root, an unknown uid, or when we are not root on Linux
+	OWN=""
+	[[ $RN_OS == linux ]] && ((${EUID:-1} == 0)) || return 0
+	local l
+	l=$(LC_ALL=C ls -ld -- "$1" 2>/dev/null)
+	read -r _ _ OWN _ <<<"$l"
+	[[ $OWN != root && $OWN =~ $RN_NAME_RE ]] && id -u "$OWN" >/dev/null 2>&1 || OWN=""
+	return 0
+}
+
 rn_cfg() { # dir args... : the runner's config script, the token in the environment
 	local d=$1
 	shift
@@ -1661,7 +1692,13 @@ rn_cfg() { # dir args... : the runner's config script, the token in the environm
 		[[ -n $RN_TOK ]] && export ACTIONS_RUNNER_INPUT_TOKEN=$RN_TOK
 		((RN_ROOTOK)) && export RUNNER_ALLOW_RUNASROOT=1
 		# ".\": cmd does not always search the current folder for a bare name.
-		if rn_win; then nt_nopc cmd.exe /c '.\config.cmd' "$@"; else ./config.sh "$@"; fi
+		if rn_win; then
+			nt_nopc cmd.exe /c '.\config.cmd' "$@"
+		elif [[ -n $RN_AS ]]; then
+			rn_as "$RN_AS" ./config.sh "$@"
+		else
+			./config.sh "$@"
+		fi
 	)
 }
 
@@ -1677,6 +1714,14 @@ rn_svc() { # dir verb [user] : svc.sh (systemd needs root, launchd refuses it)
 
 rn_bg_start() { # dir : start a runner that has no service, detached from this terminal
 	local d=$1
+	rn_owner "$d"
+	if [[ -n $OWN ]]; then
+		# The account opens its own log: root must not follow a link in there.
+		(set -m; rn_as "$OWN" sh -c 'cd "$1" && mkdir -p _diag && exec nohup "$1/run.sh" >>_diag/toolbox-run.log 2>&1' \
+			sh "$d" >/dev/null 2>&1 </dev/null &)
+		sleep 1
+		return 0
+	fi
 	mkdir -p "$d/_diag" 2>/dev/null
 	((${EUID:-1} == 0)) && export RUNNER_ALLOW_RUNASROOT=1
 	# set -m: its own process group, so cancelling or leaving during the sleep
@@ -1768,7 +1813,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 	local pre="" w
 	case $1 in
 	rn_cfg)
-		SHOWN="./$CFG_SCRIPT ${*:3}    (in $2${RN_TOK:+, token in the environment})"
+		SHOWN="${RN_AS:+runuser -u $RN_AS -- }./$CFG_SCRIPT ${*:3}    (in $2${RN_TOK:+, token in the environment})"
 		return
 		;;
 	rn_svc)
@@ -2000,8 +2045,13 @@ svc_possible() { # runner index -> 0 when a service can be installed here; SP_WH
 	return 0
 }
 
-svc_user() { # -> SU, the account a Linux service runs as
-	SU=${SUDO_USER:-${USER:-}}
+svc_user() { # dir -> SU, the account a Linux service runs as: us, or as root the folder's owner
+	if ((${EUID:-1} == 0)); then
+		rn_owner "$1"
+		SU=${OWN:-root}
+		return
+	fi
+	SU=${USER:-}
 	[[ -n $SU ]] || SU=$(id -un 2>/dev/null)
 }
 
@@ -2041,7 +2091,7 @@ do_service() { # S : install the service, or remove it
 	term_open "Service — ${U_NAME[$i]}"
 	printf '  The runner becomes a service: it starts at boot and restarts when it stops.\n'
 	if [[ $RN_OS == linux ]]; then
-		svc_user
+		svc_user "$d"
 		printf '  It runs as %s (systemd unit, needs root to install).\n' "$SU"
 	else
 		printf '  It runs as you (a launchd agent, starts when you log in).\n'
@@ -2069,7 +2119,7 @@ do_service() { # S : install the service, or remove it
 
 svc_install() { # dir : install + start (in the open terminal)
 	if [[ $RN_OS == linux ]]; then
-		svc_user
+		svc_user "$1"
 		run_shown rn_svc "$1" install "$SU" || return 1
 	else
 		run_shown rn_svc "$1" install || return 1
@@ -2324,6 +2374,25 @@ conf_forget() { # dir : drop it from runners.conf
 	mv -f "$tmp" "$CONF_FILE"
 }
 
+# The click paths are the ones in GitHub's docs ("Adding" / "Removing
+# self-hosted runners", read 2026-12-15); an enterprise has no settings link there.
+scope_page() { # after rn_scope -> PG_URL, the scope's runner settings; PG_WAY, how to click there; PG_WHO may
+	PG_URL=$SC_URL/settings/actions/runners
+	PG_WAY="Settings › Actions › Runners"
+	PG_WHO="a repository admin"
+	case $SC_KIND in
+	orgs)
+		PG_URL=https://$SC_HOST/organizations/${SC_API#orgs/}/settings/actions/runners
+		PG_WHO="an organization owner"
+		;;
+	enterprises)
+		PG_URL=$SC_URL
+		PG_WAY="Policies › Actions › Runners"
+		PG_WHO="an enterprise owner"
+		;;
+	esac
+}
+
 ask_token() { # registration|remove url -> TOK (from the API, else pasted); 1 when none
 	local kind=$1
 	printf '  Asking GitHub for a %s token… ' "$kind"
@@ -2333,11 +2402,13 @@ ask_token() { # registration|remove url -> TOK (from the API, else pasted); 1 wh
 	fi
 	printf '%sno%s\n  %s%s%s\n\n' "$YE" "$R" "$DI" "${TOK_ERR//[[:cntrl:]]/?}" "$R"
 	rn_scope "$2"
+	scope_page
+	printf '  As %s, open\n  %s\n  (%s)\n' "$PG_WHO" "$PG_URL" "$PG_WAY"
 	if [[ $kind == registration ]]; then
-		printf '  Open %s/settings/actions/runners/new\n  and copy the token from its "config" line.\n\n' "$SC_URL"
+		printf '  New runner › New self-hosted runner: copy the token from the "config" line.\n  It expires after one hour.\n\n'
 		printf '  Registration token (hidden, Enter cancels): '
 	else
-		printf '  Open the runner on %s/settings/actions/runners,\n  choose Remove and copy the token it shows.\n\n' "$SC_URL"
+		printf '  Click the runner, then Remove, and copy the token from the command it shows.\n\n'
 		printf '  Removal token (hidden, Enter = none): '
 	fi
 	IFS= read -rs TOK || TOK=""
@@ -2407,6 +2478,7 @@ remove_runner() { # runner index
 		fi
 		printf '\n'
 		((${EUID:-1} == 0)) && RN_ROOTOK=1
+		RN_AS=""
 		run_shown rn_cfg "$d" remove "${flag[@]}"
 		ans=$?
 		RN_TOK="" TOK=""
@@ -2476,6 +2548,9 @@ remove_registration() { # github row
 
 # --- New runner: questions, package, registration ---------------------------
 W_URL="" W_NAME="" W_LABELS="" W_GROUP="" W_EPH=0 W_REPLACE=0 W_SVC=0
+W_N=1     # how many runners; more than one are named <W_NAME>-1 … -N
+W_HOST="" # the host part of the default name
+DEPS_RUN=0 # installdependencies.sh ran in this session of the wizard
 PKG=""
 
 wiz_cancel() { # message
@@ -2484,9 +2559,18 @@ wiz_cancel() { # message
 	term_close "${2:-cancelled}" "${3:-}"
 }
 
-wiz_ask() { # default-name fixed-name(1 = keep the folder's name as default) -> W_*; 1 when cancelled
-	local ans def re='^[A-Za-z0-9._-]{1,64}$' can=0
-	W_URL="" W_NAME="" W_LABELS="" W_GROUP="" W_EPH=0 W_REPLACE=0 W_SVC=0
+name_here() { # name [scope url] -> 0 when a runner registered from this machine has it
+	local i
+	for i in "${!U_DIR[@]}"; do
+		[[ ${U_STATE[$i]} != new && ${U_STATE[$i]} != broken && ${U_NAME[$i]} == "$1" ]] || continue
+		[[ -z ${2:-} || ${U_URL[$i]%/} == "$2" ]] && return 0
+	done
+	return 1
+}
+
+wiz_ask() { # default-name [1 = ask how many] -> W_*; 1 when cancelled
+	local ans def name=$1 re='^[A-Za-z0-9._-]{1,64}$' can=0
+	W_URL="" W_NAME="" W_LABELS="" W_GROUP="" W_EPH=0 W_REPLACE=0 W_SVC=0 W_N=1
 	def=${SCOPES[0]:-}
 	printf '  Where the runner registers: a repository (owner/repo), an organization\n  (name) or a full URL.\n\n'
 	ask ans "  Repository or organization: " "$def"
@@ -2497,8 +2581,20 @@ wiz_ask() { # default-name fixed-name(1 = keep the folder's name as default) -> 
 	}
 	W_URL=$SC_URL
 	local kind=$SC_KIND
-	ask ans "  Runner name: " "$1"
-	[[ $ans =~ $re ]] || {
+	if [[ -n ${2:-} ]]; then
+		ask ans "  How many runners (each takes one job at a time): " 1
+		[[ $ans =~ ^[1-9][0-9]?$ ]] || {
+			printf '  %sA number from 1 to 99.%s\n' "$RE" "$R"
+			return 1
+		}
+		W_N=$ans
+	fi
+	if ((W_N > 1)); then
+		ask ans "  Name, numbered -1 to -$W_N: " "$W_HOST"
+	else
+		ask ans "  Runner name: " "$name"
+	fi
+	[[ $ans =~ $re ]] && ((W_N == 1 || ${#ans} <= 61)) || {
 		printf '  %sA name holds letters, digits, dot, dash and underscore (at most 64).%s\n' "$RE" "$R"
 		return 1
 	}
@@ -2534,9 +2630,17 @@ wiz_ask() { # default-name fixed-name(1 = keep the folder's name as default) -> 
 }
 
 wiz_summary() { # dir
-	printf '\n  scope    : %s\n  name     : %s\n  folder   : %s\n  labels   : %s\n' "$W_URL" "$W_NAME" "$1" \
+	local name=$W_NAME
+	((W_N > 1)) && name="$W_NAME-1 … $W_NAME-$W_N"
+	printf '\n  scope    : %s\n  name     : %s\n  folder   : %s\n  labels   : %s\n' "$W_URL" "$name" "$1" \
 		"self-hosted, OS, architecture${W_LABELS:+, ${W_LABELS//,/, }}"
 	[[ -n $W_GROUP ]] && printf '  group    : %s\n' "$W_GROUP"
+	if [[ -n $RN_AS ]]; then
+		printf '  account  : %s' "$RN_AS"
+		((RN_MK)) && printf ' (will be created)'
+		((RN_DOCK)) && printf ' (joins the docker group)'
+		printf '\n'
+	fi
 	((W_EPH)) && printf '  kind     : ephemeral\n'
 	if ((W_SVC)); then printf '  start    : as a service\n'; else printf '  start    : in the background, by hand (t)\n'; fi
 	printf '\n'
@@ -2607,7 +2711,8 @@ pkg_unpack() { # dir
 	local d=$1 wt
 	mkdir -p "$d" || return 1
 	if ! rn_win; then
-		run_shown tar -xzf "$PKG" -C "$d"
+		# -o: the files are ours, not the uid GitHub packed them with.
+		run_shown tar -xzof "$PKG" -C "$d"
 		return
 	fi
 	if command -v unzip >/dev/null 2>&1; then
@@ -2623,6 +2728,34 @@ pkg_unpack() { # dir
 	return 1
 }
 
+acct_make() { # the account chosen in wiz_acct: create it, join docker; 1 on failure
+	[[ -n $RN_AS ]] || return 0
+	if ((RN_MK)); then
+		run_shown useradd --create-home --shell /bin/bash "$RN_AS" || return 1
+		RN_MK=0
+	fi
+	if ((RN_DOCK)); then
+		run_shown usermod -aG docker "$RN_AS" || return 1
+		RN_DOCK=0
+	fi
+	return 0
+}
+
+acct_give() { # dir : hand the folder to the runner's account; 1 when it cannot use it
+	[[ -n $RN_AS ]] || return 0
+	rn_owner "$1"
+	if [[ $OWN != "$RN_AS" ]]; then
+		guard_runner_dir "$1" || {
+			printf '  %s%s: %s%s\n' "$RE" "$1" "$GW" "$R"
+			return 1
+		}
+		run_shown chown -Rh "$RN_AS:" "$1" || return 1
+	fi
+	rn_as "$RN_AS" test -x "$1" && return 0
+	printf '  %s%s cannot enter %s: a folder above it is closed to that account.%s\n' "$RE" "$RN_AS" "$1" "$R"
+	return 1
+}
+
 wiz_apply() { # dir -> 0 registered (and started); WZ says how it ended
 	local d=$1 rc
 	local -a args=(--unattended --url "$W_URL" --name "$W_NAME" --work _work)
@@ -2632,10 +2765,15 @@ wiz_apply() { # dir -> 0 registered (and started); WZ says how it ended
 	((W_REPLACE)) && args+=(--replace)
 	rn_win && ((W_SVC)) && args+=(--runasservice)
 	WZ=""
+	acct_give "$d" || {
+		TOK=""
+		WZ="the folder could not be given to $RN_AS"
+		return 1
+	}
 	RN_TOK=$TOK
 	run_shown rn_cfg "$d" "${args[@]}"
 	rc=$?
-	if ((rc != 0)) && [[ $RN_OS == linux && -x $d/bin/installdependencies.sh ]]; then
+	if ((rc != 0 && ! DEPS_RUN)) && [[ $RN_OS == linux && -x $d/bin/installdependencies.sh ]]; then
 		printf '\n  If the lines above name missing libraries, the runner ships a script\n  that installs them.\n\n'
 		if confirm_yes "  Run bin/installdependencies.sh as root and try again? [y/N] "; then
 			printf '\n'
@@ -2659,9 +2797,11 @@ wiz_apply() { # dir -> 0 registered (and started); WZ says how it ended
 		}
 		if svc_install "$d"; then WZ+=" and running as a service"; else WZ+=" — the service step failed (S tries again)"; fi
 	else
-		printf '  Start it now, in the background? [Y/n] '
-		local ans
-		IFS= read -r ans || ans=n
+		local ans=y
+		if ((W_N == 1)); then
+			printf '  Start it now, in the background? [Y/n] '
+			IFS= read -r ans || ans=n
+		fi
 		if [[ $ans != [nN]* ]]; then
 			run_shown rn_ctl start "$d" "" "" "" && WZ+=" and started"
 		fi
@@ -2669,7 +2809,44 @@ wiz_apply() { # dir -> 0 registered (and started); WZ says how it ended
 	return 0
 }
 
-wiz_pre() { # the checks before any question; 1 (terminal already closed) when it cannot go on
+wiz_acct() { # default : root on Linux picks the account of the runner -> RN_AS RN_MK RN_DOCK, RN_ROOTOK; 1 when cancelled
+	local ans
+	command -v runuser >/dev/null 2>&1 || {
+		wiz_cancel "runuser (util-linux) is missing: run this as a normal account instead." "runuser is missing" "$RE"
+		return 1
+	}
+	printf '  You are root. The runner gets an account of its own: jobs run as that\n  account, not as root.\n\n'
+	ask ans "  Account: " "$1"
+	[[ $ans =~ $RN_NAME_RE ]] || {
+		wiz_cancel "not an account name: ${ans//[[:cntrl:]]/?}"
+		return 1
+	}
+	if [[ $ans == root ]]; then
+		printf '  %sEvery job would then run as root (RUNNER_ALLOW_RUNASROOT).%s\n' "$YE" "$R"
+		confirm_yes "  Run this runner as root? [y/N] " || {
+			wiz_cancel "cancelled — use a normal account for runners."
+			return 1
+		}
+		RN_ROOTOK=1
+		return 0
+	fi
+	RN_AS=$ans
+	if ! id -u "$RN_AS" >/dev/null 2>&1; then
+		confirm_yes "  There is no account $RN_AS. Create it? [y/N] " || {
+			wiz_cancel
+			return 1
+		}
+		RN_MK=1
+	fi
+	if grep -q '^docker:' /etc/group 2>/dev/null && [[ " $(id -nG "$RN_AS" 2>/dev/null) " != *" docker "* ]]; then
+		printf '  Jobs that use Docker need the docker group. %sIts members can become root\n  on this machine: say yes only when you trust the workflows.%s\n' "$YE" "$R"
+		confirm_yes "  Add $RN_AS to the docker group? [y/N] " && RN_DOCK=1
+	fi
+	printf '\n'
+	return 0
+}
+
+wiz_pre() { # [default account] : the checks before any question; 1 (terminal already closed) when it cannot go on
 	local c
 	for c in curl; do
 		command -v "$c" >/dev/null 2>&1 || {
@@ -2677,7 +2854,11 @@ wiz_pre() { # the checks before any question; 1 (terminal already closed) when i
 			return 1
 		}
 	done
-	RN_ROOTOK=0
+	RN_ROOTOK=0 RN_AS="" RN_MK=0 RN_DOCK=0 DEPS_RUN=0
+	if [[ $RN_OS == linux ]] && ((${EUID:-1} == 0)); then
+		wiz_acct "${1:-ghrunner}"
+		return
+	fi
 	if ! rn_win && ((${EUID:-1} == 0)); then
 		printf '  %sYou are root. GitHub'"'"'s runner refuses to run as root unless told to\n  (RUNNER_ALLOW_RUNASROOT): every job would then run as root.%s\n\n' "$YE" "$R"
 		confirm_yes "  Run this runner as root? [y/N] " || {
@@ -2690,8 +2871,36 @@ wiz_pre() { # the checks before any question; 1 (terminal already closed) when i
 	return 0
 }
 
-do_new() { # i : a new runner from nothing
-	local d def n=1 made=0
+new_one() { # name -> 0 when that runner is set up; WZ says how it ended
+	local d=$RUNNERS_HOME/$1
+	if [[ ! -e $d ]]; then
+		if ! pkg_unpack "$d"; then
+			[[ -d $d ]] && guard_dir "$d" && rm -rf -- "$d"
+			WZ="unpacking failed — the folder was removed"
+			return 1
+		fi
+		printf '\n'
+		# Before the folder changes hands: root runs nothing another account can edit.
+		if [[ $RN_OS == linux ]] && ((${EUID:-1} == 0 && ! DEPS_RUN)); then
+			run_shown "$d/bin/installdependencies.sh" ||
+				printf '  %sSome libraries were not installed; registering may fail.%s\n' "$YE" "$R"
+			DEPS_RUN=1
+			printf '\n'
+		fi
+	fi
+	W_NAME=$1
+	wiz_apply "$d" && return 0
+	[[ -d $d ]] || return 1
+	printf '\n  The folder %s holds the unpacked runner.\n' "$d"
+	if guard_runner_dir "$d" && confirm_yes "  Delete it again? [y/N] "; then
+		rm -rf -- "$d"
+	fi
+	return 1
+}
+
+do_new() { # i : new runners from nothing
+	local d def n=1 k base tok ok=0 bad=0 fresh=0
+	local -a todo=() report=()
 	need_loaded || return
 	action_busy && return
 	term_open "New runner"
@@ -2699,52 +2908,93 @@ do_new() { # i : a new runner from nothing
 	def=${HOSTNAME:-runner}
 	def=${def%%.*}
 	def=${def//[!A-Za-z0-9._-]/-}
-	while [[ -e $RUNNERS_HOME/$def ]]; do
+	W_HOST=$def
+	while [[ -e $RUNNERS_HOME/$def ]] || name_here "$def"; do
 		n=$((n + 1))
-		def="${def%-[0-9]*}-$n"
+		def="$W_HOST-$n"
 	done
-	wiz_ask "$def" || {
+	wiz_ask "$def" 1 || {
 		wiz_cancel
 		return
 	}
-	d=$RUNNERS_HOME/$W_NAME
-	if [[ -e $d ]]; then
-		wiz_cancel "$d exists already — pick another name, or register that folder (Enter on its row)." "name taken" "$YE"
-		return
+	base=$W_NAME
+	d=$RUNNERS_HOME/$base
+	if ((W_N == 1)); then
+		if [[ -e $d ]]; then
+			wiz_cancel "$d exists already — pick another name, or register that folder (Enter on its row)." "name taken" "$YE"
+			return
+		fi
+		if name_here "$base" "$W_URL"; then
+			wiz_cancel "$base is registered from this machine already — pick another name." "name taken" "$YE"
+			return
+		fi
+		todo=("$base")
+		fresh=1
+	else
+		printf '\n'
+		for ((k = 1; k <= W_N; k++)); do
+			n=$base-$k
+			d=$RUNNERS_HOME/$n
+			if name_here "$n" "$W_URL" || [[ -e $d/.runner ]]; then
+				printf '  %s is set up already — skipped.\n' "$n"
+				report+=("$n: set up already, skipped")
+			elif [[ ! -e $d ]]; then
+				todo+=("$n")
+				fresh=1
+			elif [[ -e $d/$CFG_SCRIPT ]]; then
+				todo+=("$n")
+			else
+				printf '  %s%s is in the way — skipped.%s\n' "$YE" "$d" "$R"
+				report+=("$n: its folder holds something else, skipped")
+			fi
+		done
+		d=$RUNNERS_HOME/$base-N
+		((${#todo[@]})) || {
+			wiz_cancel "nothing to create." "nothing to create" "$YE"
+			return
+		}
 	fi
 	wiz_summary "$d"
 	ask_token registration "$W_URL" || {
 		wiz_cancel "no token — nothing was created."
 		return
 	}
+	tok=$TOK
 	printf '\n'
 	confirm_yes "  Download, unpack and register? [y/N] " || {
 		wiz_cancel
 		return
 	}
 	printf '\n'
-	pkg_get || {
-		wiz_cancel "no runner package — nothing was created." "no runner package" "$RE"
+	if ((fresh)); then
+		pkg_get || {
+			wiz_cancel "no runner package — nothing was created." "no runner package" "$RE"
+			return
+		}
+		printf '\n'
+	fi
+	acct_make || {
+		wiz_cancel "the account $RN_AS could not be set up — no runner was created." "account not set up" "$RE"
 		return
 	}
-	printf '\n'
 	[[ -d $RUNNERS_HOME ]] || mkdir -p "$RUNNERS_HOME"
-	made=1
-	if ! pkg_unpack "$d"; then
-		[[ -d $d ]] && guard_dir "$d" && rm -rf -- "$d"
-		wiz_cancel "unpacking failed — the folder was removed." "unpack failed" "$RE"
-		return
-	fi
-	printf '\n'
-	if wiz_apply "$d"; then
-		term_close "$WZ" "$GR"
-	else
-		printf '\n  The folder %s holds the unpacked runner.\n' "$d"
-		if ((made)) && guard_runner_dir "$d" && confirm_yes "  Delete it again? [y/N] "; then
-			rm -rf -- "$d"
+	for n in "${todo[@]}"; do
+		if ((bad)); then
+			report+=("$n: not tried")
+			continue
 		fi
-		term_close "$WZ" "$RE"
+		((W_N > 1)) && printf '\n  %s%s%s\n\n' "$B" "$n" "$R"
+		TOK=$tok
+		if new_one "$n"; then ok=$((ok + 1)); else bad=1; fi
+		report+=("$n: ${WZ#"$n "}")
+	done
+	tok="" TOK="" RN_TOK=""
+	if ((W_N > 1)); then
+		printf '\n  Result\n'
+		printf '    %s\n' "${report[@]}"
+		WZ="$ok of ${#todo[@]} runners set up"
 	fi
+	if ((bad)); then term_close "$WZ" "$RE"; else term_close "$WZ" "$GR"; fi
 }
 
 do_register() { # Enter on a folder that is unpacked but not registered
@@ -2754,7 +3004,8 @@ do_register() { # Enter on a folder that is unpacked but not registered
 	[[ ${U_STATE[$i]} == new ]] || return
 	term_open "Register — ${U_NAME[$i]}"
 	printf '  folder : %s\n\n' "$d"
-	wiz_pre || return
+	rn_owner "$d"
+	wiz_pre "$OWN" || return
 	wiz_ask "${d##*/}" || {
 		wiz_cancel
 		return
@@ -2770,6 +3021,10 @@ do_register() { # Enter on a folder that is unpacked but not registered
 		return
 	}
 	printf '\n'
+	acct_make || {
+		wiz_cancel "the account $RN_AS could not be set up — nothing was registered." "account not set up" "$RE"
+		return
+	}
 	if wiz_apply "$d"; then term_close "$WZ" "$GR"; else term_close "$WZ" "$RE"; fi
 }
 

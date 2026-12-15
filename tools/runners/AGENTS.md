@@ -12,7 +12,8 @@ runners on this machine and their recent jobs; local only, no network;
 exit 0), `--help`/`-h` (header lines 5–20). No TTY → `--list`. Both work
 from a lone copy of the folder: everything above the "The TUI" banner is
 library-free (`rn_*`), with a `[[`-guarded one-line `nt_nopc`. Env:
-`RUNNERS_HOME` (where new runners go, default `~/actions-runners`),
+`RUNNERS_HOME` (where new runners go, default `~/actions-runners`, as root
+on Linux `/opt/actions-runners`; root's `~/actions-runners` stays listed),
 `RUNNERS_CONF`, `RUNNERS_TARGETS`, `RUNNERS_CACHE` (file overrides, used by
 every test), `GH_TOKEN` / `GITHUB_TOKEN`, `GH_HOST` (default host for a
 bare `owner/repo`), `RUNNERS_OS` (`linux`|`macos`|`windows`, tests).
@@ -81,11 +82,14 @@ download). `--list` never does.
 installed (its own login), else `curl` with `GH_TOKEN` / `GITHUB_TOKEN` —
 header, method and body go to curl as a config on **stdin** (`-K -`), never
 argv, never a file. Neither → `i` and `d` ask the user to paste the
-registration / removal token from the repository's settings page (read
+registration / removal token from the scope's settings page (`scope_page`:
+`/OWNER/REPO/settings/actions/runners`,
+`/organizations/ORG/settings/actions/runners`; an enterprise gets the docs'
+click path, Policies › Actions › Runners) (read
 hidden). Tokens are never stored and never printed; `cmd_label` shows
 `(token in the environment)`.
 
-**New runner (`i`)**: questions first (scope, name `[A-Za-z0-9._-]{1,64}`,
+**New runner (`i`)**: questions first (scope, how many (1-99), name `[A-Za-z0-9._-]{1,64}`,
 extra labels, runner group for an organization / enterprise, ephemeral,
 replace an existing registration of that name, service), the registration
 token, a summary and one confirmation; then `pkg_get` (newest release from
@@ -107,6 +111,25 @@ at registration. Without a service the runner is started in the background
 (`nohup <dir>/run.sh`, output in `_diag/toolbox-run.log`). `Enter` on a
 `not set up` row runs the same questions for the existing folder
 (`do_register`).
+
+**Several at once.** More than one runner is named `<name>-1 … -N` and
+registered with one token. A name already registered from this machine for
+that scope (`name_here`, whatever its folder) or whose folder has a
+`.runner` is skipped, an unpacked folder is only registered, and the first
+failure stops the batch; a result list ends it.
+
+**As root on Linux** (`wiz_acct`, `RN_AS`) the wizard asks for the runner's
+account (default `ghrunner`, for an existing folder its owner), offers to
+create it (`useradd`) and, when the group exists, to add it to `docker`
+(asked apart: that group is root-equivalent). Nothing is created before the
+final confirmation. Root unpacks (`tar -o`), runs
+`bin/installdependencies.sh` while the folder is still root's, then
+`chown -Rh`s it (`acct_give`, which also checks that the account can enter
+the folder). `config.sh` runs through `runuser -u`, which keeps the
+environment, so the token still is in no argument list. The service account
+(`svc_user`) and a background start (`rn_bg_start`) follow the folder's
+owner, never `SUDO_USER`. Typing `root` as the account keeps the old
+run-as-root path behind its own confirmation.
 
 **Other actions.** `t` / `Enter` start/stop and `R` restart (`rn_ctl`:
 `svc.sh` / `sc.exe` for a service, else `rn_bg_start` / `rn_bg_stop`);
@@ -169,6 +192,15 @@ Not verified: a real registration against GitHub (no runner was downloaded
 or registered: the real package was never run here), a real `svc.sh`
 (systemd and launchd), a Windows service, the real `gh` and a real token,
 `installdependencies.sh`, macOS and `/bin/bash` 3.2, a real TTY.
+
+Verified (2026-12-15, F2): a Debian 13 container with real systemd, GitHub's
+real 2.339.0 package and its real `svc.sh` / unit templates, with
+`config.sh` and the listener stubbed: as root and through sudo, one and
+several runners, services active as `ghrunner`, a re-run that skips, a bad
+token stopping the batch, background start and removal, registering an
+unpacked folder, a normal user with sudo, and the refusals. The unmodified
+`config.sh` ran as `ghrunner` up to GitHub rejecting a fake token. Not
+verified: a registration GitHub accepts, RHEL-family hosts.
 
 Limitations: no manual upgrade (a registered runner updates itself); the
 first 100 runners per scope; a Windows service can only be chosen when the

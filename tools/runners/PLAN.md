@@ -22,9 +22,26 @@ touching the tool, mark steps as they land, and clear finished tasks
 
 ## Status at a glance
 
-| #   | Task                 | Status |
-| --- | -------------------- | ------ |
-| —   | No outstanding tasks | —      |
+| #   | Task                                               | Status |
+| --- | -------------------------------------------------- | ------ |
+| F2  | Create runners as root, like a server setup script | active |
+
+### F2 — Create runners as root (2026-12-15)
+
+Goal: `i` works on a Linux server as root or through sudo. Normal-user,
+macOS and Windows installs keep their current behavior, plus the count.
+
+1. [ ] As root, ask for the runner's account (default `ghrunner`); create it
+       if missing, after a yes. Joining the `docker` group is a separate
+       question that says it is root-equivalent.
+2. [ ] As root, install in `/opt/actions-runners`; still list runners in the
+       old folder. The account owns the files, runs `config.sh` (token only
+       in the environment) and runs the service.
+3. [ ] As root, run `installdependencies.sh` before registering.
+4. [ ] Ask how many runners (default 1): `<name>-1..N`, one token, skip
+       those already configured, report each result.
+5. [ ] Verify in containers (root, sudo, normal user), frames, `check.sh`;
+       update tools/runners/AGENTS.md, README and CHANGELOG.
 
 The tool's contract, decisions, verification results and limitations are in
 [../../AGENTS.md](../../AGENTS.md) §5u; the release note is in

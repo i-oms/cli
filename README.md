@@ -1224,10 +1224,19 @@ and Linux.
 
 For tokens the tool uses the GitHub CLI (`gh auth login`) or `GH_TOKEN`;
 without either it asks you to paste the registration token from the
-repository's _Settings › Actions › Runners_ page. Tokens are never stored
+repository's or organization's _Settings › Actions › Runners_ page (it prints
+the link). Tokens are never stored
 and never put on a command line. Nothing contacts GitHub until you open
 sheet 02 or run an action. New runners go to `~/actions-runners`
 (`RUNNERS_HOME`).
+
+On a Linux server you can run it as root or with `sudo`: `i` then asks which
+account the runners belong to (default `ghrunner`, created if you agree),
+installs them in `/opt/actions-runners` and runs each one as a service of that
+account. It also asks how many to create; several are named `<name>-1`,
+`<name>-2` and so on, share one registration token, and those already set up
+are skipped. Adding the account to the `docker` group is a separate question,
+because its members can become root.
 
 ### `wsl`: WSL distros (Windows)
 

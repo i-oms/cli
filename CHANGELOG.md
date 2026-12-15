@@ -9,6 +9,14 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **runners creates runners as root.** On a Linux server, `i` as root either
+  cancelled or, through `sudo`, unpacked into `/root` a runner whose service
+  account could not read it. It now asks for the runner's account (default
+  `ghrunner`, created on a yes; joining `docker` is a separate question),
+  installs in `/opt/actions-runners` and registers and runs the service as
+  that account. `i` can also create several runners at once with one token.
+- **runners prints the right token page for an organization.** The link led to
+  a 404; it now opens the organization's runner settings, with the click path.
 - **No more stuck screens.** Holding an arrow key or spinning the wheel no
   longer leaves a backlog (2 s of `↓` took 5.6-7.6 s to settle, now 2.2 s).
   Cancelling or leaving a scan now stops everything it started; `du`, `find`
