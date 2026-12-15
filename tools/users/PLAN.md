@@ -7,20 +7,20 @@ words, guards, writes) is AGENTS.md §5r.
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh users`), `--list`, `--help` |
-| `tool.conf` | name=Users, desc=Users, groups, sudo rights, SSH keys and logins |
-| `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `PLAN.md` | This file |
+| File            | Role                                                             |
+| --------------- | ---------------------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh users`), `--list`, `--help`                   |
+| `tool.conf`     | name=Users, desc=Users, groups, sudo rights, SSH keys and logins |
+| `settings.conf` | UI preferences (created on first change, git-ignored)            |
+| `PLAN.md`       | This file                                                        |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Decisions (2026-12-03)
 
@@ -100,7 +100,7 @@ truecolor/256/16 × plain/help/settings/search/no-results/toast/busy/last/
 system-accounts × 4 fixtures, plus every row's detail pane and the
 pending/error states): 0 failures. Live Debian as operator `op`: 81/81; as
 root: 8/8; Alpine: 20/20; Windows/macOS stubbed command lines: 28/28.
-Found and fixed by the live runs: unlocking a locked *and* expired account
+Found and fixed by the live runs: unlocking a locked _and_ expired account
 left the `!` in place (Debian's PAM sshd hid it); a locked key-only account
 (`!*`) read as "no password", which made the last-admin guard count it.
 
@@ -145,7 +145,7 @@ byte-identical before/after; Windows/macOS stub suite 28/28.
 
 - Windows: `net` output is parsed in English; account names with spaces
   split in group member lists; changes need an elevated Git Bash; `net user
-  /expires:` takes the system's date format (MM/DD/YYYY is sent).
+/expires:` takes the system's date format (MM/DD/YYYY is sent).
 - macOS: lock state and login history are not read (per-user `pwpolicy`,
   `log show` are too slow for the scan); actions verified with stubs only.
 - BusyBox has no usermod/chage: shell/comment edits, rename, must-change and

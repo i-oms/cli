@@ -57,11 +57,11 @@ Authentication and authorization, secrets and env files, payments, database sche
 
 Match the process to the task. Ceremony on a small fix wastes the user's time; no plan on a big change wastes their work.
 
-| Size | What it looks like | What you do |
-|---|---|---|
-| Trivial | One or two files, nothing sensitive, obvious fix | Do it, verify, report in two lines. |
-| Standard | A few files, one concern | Give a plan of three to six lines in chat (what and which files). If there are no open questions and nothing sensitive, continue without waiting. |
-| Large | Many files, several concerns, or a new milestone | Propose tasks for `PLAN.md` and wait for approval before any code. |
+| Size     | What it looks like                               | What you do                                                                                                                                       |
+| -------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Trivial  | One or two files, nothing sensitive, obvious fix | Do it, verify, report in two lines.                                                                                                               |
+| Standard | A few files, one concern                         | Give a plan of three to six lines in chat (what and which files). If there are no open questions and nothing sensitive, continue without waiting. |
+| Large    | Many files, several concerns, or a new milestone | Propose tasks for `PLAN.md` and wait for approval before any code.                                                                                |
 
 When unsure between two sizes, pick the larger. A question, a sensitive change or a plan conflict stops any size until the user answers.
 
@@ -103,7 +103,12 @@ Then update `CONTEXT.md` once if the state of work changed (skip it for trivial 
 - **README badge:** keep this block in `README.md`, exactly as given:
   ```html
   <p align="center">
-    <a href="https://www.buymeacoffee.com/sharafas.om"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="50"></a>
+    <a href="https://www.buymeacoffee.com/sharafas.om"
+      ><img
+        src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png"
+        alt="Buy Me A Coffee"
+        height="50"
+    /></a>
   </p>
   ```
 - **Tool enforcement:** `.claude/settings.json` (committed) asks before the
@@ -181,7 +186,6 @@ A dependency-free Bash **toolbox** for terminal utilities.
   `dk_tty`: docker with Git Bash's path conversion off, winpty under
   mintty) and `lib/util.sh` (`ut_tmo`, a watchdog for commands, since
   macOS has no `timeout`; `ut_clip`, the clipboard helper of ssh and net).
-
 
 There is no build step, no package manager, no test framework, and no runtime
 other than Bash (plus `node`/`npm` on the host for the agents tool's job, not
@@ -301,18 +305,18 @@ variable**.
    characters in padded strings break column alignment. Use ASCII for anything
    that passes through `printf` field widths.
 10. **Do not change the config schemas** without updating the docs, the
-   fallback parser, and the plan file in the same change.
+    fallback parser, and the plan file in the same change.
 11. **Never change anything with git — read-only history inspection only.** Do
-   not run `add`, `commit`, `push`, `pull`, `fetch`, `merge`, `rebase`, `reset`,
-   `checkout`/`restore`, `stash`, `clean`, `tag`, `branch` deletions/renames,
-   `remote` changes or `config` writes, not even to "tidy up" finished work.
-   The only git commands allowed on your own initiative are non-mutating looks
-   at history and state: `git log`, `git show`, `git diff`, `git status`,
-   `git blame`. Leave staging and commits to the user; act only if the user
-   explicitly asks for that exact git action in the current conversation.
-   **A commit made on such a request never carries a co-author line** — no
-   `Co-Authored-By:` trailer and no "generated with" note, whatever the
-   agent's own defaults say (owner's rule, 2026-12-11).
+    not run `add`, `commit`, `push`, `pull`, `fetch`, `merge`, `rebase`, `reset`,
+    `checkout`/`restore`, `stash`, `clean`, `tag`, `branch` deletions/renames,
+    `remote` changes or `config` writes, not even to "tidy up" finished work.
+    The only git commands allowed on your own initiative are non-mutating looks
+    at history and state: `git log`, `git show`, `git diff`, `git status`,
+    `git blame`. Leave staging and commits to the user; act only if the user
+    explicitly asks for that exact git action in the current conversation.
+    **A commit made on such a request never carries a co-author line** — no
+    `Co-Authored-By:` trailer and no "generated with" note, whatever the
+    agent's own defaults say (owner's rule, 2026-12-11).
 12. **Keep `AGENTS.md`, `README.md`, `DESIGN.md` and the plan file accurate**
     when behavior or layout changes.
 13. **The plan holds outstanding work only — clear completed tasks with
@@ -531,24 +535,24 @@ the repo root holds `.claude/settings.json` (permission rules for Claude Code).
 
 **Commands**
 
-| Invocation | Behavior | Exit |
-| --- | --- | --- |
-| `./cli.sh` | opens the toolbox TUI on a TTY; otherwise usage + tool table | 0 |
-| `./cli.sh list` / `ls` | tool table only | 0 |
-| `./cli.sh help` / `-h` / `--help` | usage only | 0 |
-| `./cli.sh <tool> [args…]` | runs that tool, passing all args through | tool's status |
-| `./cli.sh install [--name N] [--bin DIR]` | writes a launcher shim into a directory on `PATH` and adds that directory to the shell profile; refuses when no `vX.Y.Z` release tag exists | 0 / 1 |
-| `./cli.sh uninstall [--name N] [--bin DIR] [--yes]` | removes the shim, its install folder and its PATH line (folder only via the installed command, and only after a `y` or `--yes`) | 0 / 1 |
-| `./cli.sh update [REF] [--check] [--force]` | fetches and fast-forwards to the newest version tag (or `REF`); `--force` resets hard over local changes | 0, 1 if update available (`--check`) or on failure |
-| `./cli.sh version` / `-v` / `--version` | re-stamps and prints the project version, plus git describe when that adds detail | 0 |
-| unknown tool | error + tool table on stderr | 2 |
+| Invocation                                          | Behavior                                                                                                                                    | Exit                                               |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `./cli.sh`                                          | opens the toolbox TUI on a TTY; otherwise usage + tool table                                                                                | 0                                                  |
+| `./cli.sh list` / `ls`                              | tool table only                                                                                                                             | 0                                                  |
+| `./cli.sh help` / `-h` / `--help`                   | usage only                                                                                                                                  | 0                                                  |
+| `./cli.sh <tool> [args…]`                           | runs that tool, passing all args through                                                                                                    | tool's status                                      |
+| `./cli.sh install [--name N] [--bin DIR]`           | writes a launcher shim into a directory on `PATH` and adds that directory to the shell profile; refuses when no `vX.Y.Z` release tag exists | 0 / 1                                              |
+| `./cli.sh uninstall [--name N] [--bin DIR] [--yes]` | removes the shim, its install folder and its PATH line (folder only via the installed command, and only after a `y` or `--yes`)             | 0 / 1                                              |
+| `./cli.sh update [REF] [--check] [--force]`         | fetches and fast-forwards to the newest version tag (or `REF`); `--force` resets hard over local changes                                    | 0, 1 if update available (`--check`) or on failure |
+| `./cli.sh version` / `-v` / `--version`             | re-stamps and prints the project version, plus git describe when that adds detail                                                           | 0                                                  |
+| unknown tool                                        | error + tool table on stderr                                                                                                                | 2                                                  |
 
 The TUI follows `DESIGN.md`: header, group tabs (`ALL n` plus one per
 non-empty `group=` from `tool.conf`), tool list with details pane (command,
 folder, entry, group, state), search that spans all groups, help and
 settings overlays, mouse select/run and tab clicks, `←`/`→`, `Tab`/
 `Shift-Tab` and `h`/`l` to cycle groups, a `u`
-action that removes the launcher command (confirmed outside the TUI, toast on
+action that removes the launcher command (confirmed on an action screen, toast on
 return), compact mode below 64×16 and a clipped notice below 40×8. Its preferences live in
 `settings.conf` at the repo root (next to the dispatcher's entry). Launching a
 tool from the TUI holds it in the dispatcher, not in place of it, and never
@@ -557,8 +561,8 @@ alternate screen, `draw_handoff` shows `CLI TOOLBOX › <tool>` with an
 "opening <tool>…" line, and the tool runs as a child on that same screen. A
 hosted tool ends with `leave_term`, which hands the screen back as it is, so
 the round trip has no flash of the shell. A plain tool's output (and any
-prompt it leaves) prints under the hand-off header and stays readable, and a
-`Press Enter` step returns to the toolbox with a refreshed list and a status
+prompt it leaves) prints under the hand-off header and stays readable, and an
+Enter step in the dock (`act_after`) returns to the toolbox with a refreshed list and a status
 toast. `restore_term` leaves the alternate screen only when this process
 entered it (`ALT_ON`). The child gets
 `TOOLBOX_HOST=1`; a tool that exits with `HOST_RC_BACK` (200, its `q`/`b`) returns
@@ -618,7 +622,7 @@ folder via the `.toolbox-release` marker bootstrap's no-git path writes) and
 refuses with a "no release found" error when there is none. So a plain clone
 with no tag cannot be installed until a release is tagged.
 
-**One version for the whole project.** The version *is* the release tag; no
+**One version for the whole project.** The version _is_ the release tag; no
 script carries a version number (the old `VERSION="1.1.0"` in `cli.sh` and
 `VERSION="2.0"` in the agents tool are gone, so there is nothing to bump).
 Every screen shows `TOOLBOX_VERSION`, set by `resolve_version <root>` in
@@ -991,10 +995,11 @@ Do not "fix" it by clipping the line afterwards.
   `cli.sh` use ASCII `----` for exactly this reason.
 - **CRLF:** files edited on Windows may carry `\r`; strip it when parsing config
   (`v=${v%$'\r'}`, `${line%$'\r'}`).
-- **Enter can arrive as CR or LF.** `read -rsn1` returns `\r` for CR but an
-  **empty string with status 0** for LF (it swallows the newline as its
-  delimiter). `read_ev` must map both — plus the empty read — to `ENTER`;
-  otherwise Windows terminals silently drop the key and no error is printed.
+- **Enter can arrive as CR or LF.** A plain `read -rsn1` returns `\r` for CR
+  but an **empty string with status 0** for LF (it swallows the newline as its
+  delimiter), so Windows terminals would silently lose the key. `read_ev`
+  reads with `-d ""`: both arrive as characters and map to `ENTER`, and an
+  empty read is a NUL (Ctrl-Space), which must stay `NONE`.
   Test the decoder with bytes, not just `handle_ev "ENTER"`: the wiring was fine
   while the byte path was not.
 - **Don't execute config files.** `tool.conf` and `settings.conf` are parsed,
@@ -1025,7 +1030,8 @@ Do not "fix" it by clipping the line afterwards.
   as `?`: `add_row`, `det_field` and `dl_wrap` apply it, so pass them plain
   text and the color code separately — an escape sequence inside a name or
   value is shown as `?[…`, never run) and the sheet layer (`sheet_*`, `add_row`, `det_*`,
-  `dl_*`, `term_open`/`term_close`, `run_shown`, `ask`, `page`, `quick`) and
+  `dl_*`, `quick`), the action screens (`term_open`/`term_close`, `run_shown`,
+  `run_tty`, `ask`, `ask_secret`, `form_*`, `pick_file`, `page`, `act_*`) and
   the privilege helpers (`pick_sudo`, `needs_sudo`, `as_root`, `writable`,
   `w_root`, `r_root`) plus `pick_editor` and `edit_file`. (The agents tool keeps an `on_windows` fallback that is
   only defined when the library is missing, so its `--list` still works from
@@ -1057,6 +1063,15 @@ Do not "fix" it by clipping the line afterwards.
   exit code is the toolbox's only signal: 200 = back to the list, 201 = quit
   everything, anything else = "show the output, wait for Enter". A tool that
   exits 200/201 for other reasons is misread, so keep those codes reserved.
+- **Nothing prompts or prints around the action screen.** No bare `read`,
+  `less` or `restore_term` in a tool: `ask`, `ask_secret`, `form_run`, `page`,
+  `run_shown` and `run_tty` (DESIGN.md §5). A program that asks on stdout must
+  be in `act_direct`, or its prompt sits unseen in the capture file; one that
+  needs the whole terminal goes through `run_tty`.
+- **A timed-out `read` may still have read a key.** When a key lands as the
+  time runs out, bash reports a timeout but leaves the character in the
+  variable; ignoring it lost about 3% of steady typing. `read_ev` checks the
+  variable and uses `-d ""` so that an LF is seen there too.
 - **A trapped signal does not interrupt `read`.** Bash restarts the read after
   running the trap, and a plain blocking `read` even defers the trap until a
   key arrives (measured on bash 5.3). That is why resize detection
@@ -1081,6 +1096,21 @@ Do not "fix" it by clipping the line afterwards.
   cursor-addressed write; the frame above it did not change. Full
   renders stay byte-identical, so a frame dump may not differ between
   ticks.
+- **One frame per key builds a backlog.** Key repeat is ~30/s and a frame
+  costs 20-130 ms on Windows: holding `↓` for 2 s used to keep a list moving
+  for 6 s. A main loop draws through `draw_due` and calls `ev_settle` before
+  `handle_ev` (`sheet_loop`, the agents tool and `cli.sh` do); never call
+  `render` once per event.
+- **Killing a job's PID leaves its children running.** `bg_start` gives each
+  job its own process group (`set -m`) and `bg_stop` signals the group; a
+  wrapper killed alone left `du`, `find` and `docker` running and the whole
+  machine slow. Windows-native grandchildren (a docker CLI plugin) are outside
+  the group and end on their own.
+- **Applying a result is foreground work too.** A job that only prints raw
+  lines moves the cost to `job_collect`: the firewall's took 4-5 s there. Parse
+  and derive in the job and hand over finished arrays (`scan_full` /
+  `full_apply`, §5k), and split lines with `IFS` instead of a `read` each
+  (439 ms against 43 ms for 2,900 lines).
 - **Count forks on every path that runs per start, per job or per item.**
   A busy Windows host was measured at ~1.2 s per fork (and a `$(func)`
   subshell is a fork too), so: write results into variables (`printf -v`,
@@ -1106,7 +1136,7 @@ Do not "fix" it by clipping the line afterwards.
   passes), `declare -A`, `mapfile` and `local -n` are missing, `${var:1:-1}`
   and `${arr[-1]}` fail. Test the script mentally against 3.2 before shipping.
 - **Fractional `read -t` is bash 4+.** `read -t 0.04` prints `invalid timeout
-  specification` and fails on 3.2, which aborts the input loop (a bare Esc
+specification` and fails on 3.2, which aborts the input loop (a bare Esc
   ends the TUI). Use `$READ_TMO` / `$IDLE_TMO` and, on 3.2, remember a
   timeout returns status 1, the same as EOF. The idle wait in `read_ev` is
   a timed read only because it checks whether `$SECONDS` advanced, which a
@@ -1145,7 +1175,7 @@ Do not "fix" it by clipping the line afterwards.
   (`PK_WIN_FN`) rather than a value that can go stale.
 - **One cron evaluator, in `lib/sched.sh`.** The cron and backup tools
   both call `ce_*`; do not grow a second copy in a tool. The Vixie
-  DOM/DOW rule is easy to get wrong: a field is "star" when it *starts*
+  DOM/DOW rule is easy to get wrong: a field is "star" when it _starts_
   with `*` (so `*/2` is star too), and only then are DOM and DOW AND-ed —
   backup's old copy only treated `*` and `*/1` as star and OR-ed
   `0 0 */2 * 1`. Any change to the evaluator re-runs the 47-case table

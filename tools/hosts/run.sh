@@ -43,7 +43,7 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 BACKUP_DIR=${HOSTS_BACKUPS:-"${SCRIPT_DIR}/backups"}
 PROFILE_DIR=${HOSTS_PROFILES:-"${SCRIPT_DIR}/profiles"}
 BACKUP_KEEP=10
-FOLD_AT=300 # groups with more names than this fold into one row
+FOLD_AT=300                              # groups with more names than this fold into one row
 SCAN_DIR="${TMPDIR:-/tmp}/hosts-scan.$$" # the scanner's array files
 
 # Shared TUI runtime and the shared resolver helpers (lib/net.sh: DNS flush,
@@ -91,9 +91,9 @@ MARKS=" " # no multi-select in this tool
 NMARK=0
 F_MK=()
 
-HF=""       # the hosts file in use
+HF="" # the hosts file in use
 LOADED=0
-JOB=""      # scan | probe | act
+JOB="" # scan | probe | act
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
@@ -132,7 +132,10 @@ RE_NAME='^[A-Za-z0-9._-]+$'
 RE_WORD='^[A-Za-z0-9._-]+$'
 
 # --- Small helpers (tool-local: --list must work without the library) ---------
-is_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+is_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 wcmd() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
 
 hosts_default() { # -> HF, the hosts file of this system (HOSTS_FILE overrides)
@@ -712,6 +715,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		fi
 		;;
 	probe)
+		((rc == 0)) || return 0
 		IFS='|' read -r tag a b c <"$BG_OUT"
 		RES_NAME=$a RES_VAL=$b RES_VIA=$c
 		if [[ -z $b ]]; then
@@ -945,7 +949,7 @@ hs_groupbars() { # [selected group] : the largest groups as bars, the selection 
 			bars+=("${G_NAME[$x]}|${G_N[$x]}|$CH")
 		fi
 	done
-	if ((me >= 0 && !on)); then
+	if ((me >= 0 && ! on)); then
 		count_h "${G_N[$me]}"
 		bars+=("${G_NAME[$me]}|${G_N[$me]}|$CH|a")
 	fi
@@ -1278,8 +1282,10 @@ sheet_legend() {
 
 sheet_counts() {
 	case $SHEET in
-	0) CNP="${T_NE} names  ·  ${T_ON} on"
-		(((T_BAD + ${#X_LN[@]}) > 0)) && CNP+="  ·  ${#X_LN[@]} problems" ;;
+	0)
+		CNP="${T_NE} names  ·  ${T_ON} on"
+		(((T_BAD + ${#X_LN[@]}) > 0)) && CNP+="  ·  ${#X_LN[@]} problems"
+		;;
 	1) CNP="${T_NG} groups" ;;
 	2) CNP="${#P_NAME[@]} profiles" ;;
 	*) CNP="${#B_FILE[@]} backups" ;;
@@ -1431,7 +1437,7 @@ hf_emit() { # file : write HL back
 }
 
 hl_del() { HL=("${HL[@]:0:$1}" "${HL[@]:$1+1}"); } # 0-based index
-hl_ins() { # 0-based index, lines...
+hl_ins() {                                         # 0-based index, lines...
 	local at=$1
 	shift
 	HL=("${HL[@]:0:at}" "$@" "${HL[@]:at}")
@@ -1543,7 +1549,7 @@ flush_run() { # in the open terminal: run the DNS-flush commands
 		printf '  %sNo local DNS cache found (%s): lookups read the hosts file directly.%s\n' "$DI" "${FL_LABEL:-none}" "$R"
 		return 0
 	fi
-	if is_win && ((FL_ROOT && !HF_ADMIN)); then
+	if is_win && ((FL_ROOT && ! HF_ADMIN)); then
 		printf '  %sFlushing needs an elevated shell: run Git Bash as administrator.%s\n' "$YE" "$R"
 		return 1
 	fi
@@ -1687,39 +1693,26 @@ do_add() { # i : a new entry (ENTRIES) or a new empty group (GROUPS)
 		not_here i "add works on ENTRIES and GROUPS"
 		return
 	}
-	local ip names n grp="" cm a line bad=0 off_lines=""
+	local ip names n grp="" cm a line off_lines=""
 	if sel_gi; then
 		row_kind
 		[[ $RK == e ]] && ((E_G[RI] >= 0)) && grp=${G_NAME[${E_G[$RI]}]}
 	fi
 	term_open "Add an entry"
-	printf '  %s127.0.0.1 points a name at this machine · 0.0.0.0 blocks it · empty names cancel%s\n\n' "$DI" "$R"
-	ask ip "  address      " 127.0.0.1
-	if ! valid_ip "$ip"; then
-		printf '\n  %s"%s" is not an IPv4 or IPv6 address — cancelled.%s\n' "$YE" "$ip" "$R"
+	form_new
+	form_note "127.0.0.1 points a name at this machine · 0.0.0.0 blocks it"
+	form_add ip address text 127.0.0.1
+	form_add names "host names" text "" "space separated"
+	form_add grp group text "$grp" "empty = none; a new name makes a new group"
+	form_add cm comment text "" "optional"
+	form_run Add entry_check || {
 		term_close "add cancelled"
 		return
-	fi
-	ask names "  host names   (space separated) "
+	}
 	set -f
 	# shellcheck disable=SC2086
 	set -- $names
 	set +f
-	if (($# == 0)); then
-		printf '\n  cancelled.\n'
-		term_close "add cancelled"
-		return
-	fi
-	for n in "$@"; do
-		if ! valid_name "$n"; then
-			printf '  %s%s: %s%s\n' "$YE" "$n" "$VN_WHY" "$R"
-			bad=1
-		fi
-	done
-	if ((bad)); then
-		term_close "add cancelled — invalid name" "$YE"
-		return
-	fi
 	for n in "$@"; do
 		if entry_owner "$n" "$ip"; then
 			printf '  %s%s already points to %s (line %s) — the first match wins.%s\n' "$YE" "$n" "$EO_IP" "$EO_LN" "$R"
@@ -1736,25 +1729,12 @@ do_add() { # i : a new entry (ENTRIES) or a new empty group (GROUPS)
 		[kK]*) off_lines="" ;;
 		esac
 	fi
-	ask grp "  group        (empty = none) " "$grp"
-	[[ $grp == - ]] && grp=""
-	if [[ -n $grp && ! $grp =~ $RE_WORD ]]; then
-		printf '\n  %sgroup names use letters, digits, dot, hyphen, underscore — cancelled.%s\n' "$YE" "$R"
-		term_close "add cancelled"
-		return
-	fi
-	ask cm "  comment      (optional) "
 	hf_load
 	for n in $off_lines; do line_toggle $((n - 1)) off; done
 	line="${ip}"$'\t'"$*"
 	[[ -n $cm ]] && line+=" # $cm"
 	line+=$HL_EOL
 	if [[ -n $grp ]] && group_index "$grp"; then
-		if ((G_E[GX] == 0)); then
-			printf '\n  %sgroup %s has no end marker — fix it with E first.%s\n' "$RE" "$grp" "$R"
-			term_close "add cancelled" "$RE"
-			return
-		fi
 		hl_ins $((G_E[GX] - 1)) "$line"
 	elif [[ -n $grp ]]; then
 		group_block "$grp"
@@ -1799,13 +1779,16 @@ do_edit() { # e : rewrite an entry's line, or fix a problem line
 	need_file || return
 	ready || return
 	((SHEET == 0)) || {
-		[[ $SHEET == 3 ]] && { do_raw; return; }
+		[[ $SHEET == 3 ]] && {
+			do_raw
+			return
+		}
 		not_here e "edit works on ENTRIES (E edits the whole file)"
 		return
 	}
 	sel_gi || return
 	row_kind
-	local ln ip names cm a t
+	local ln ip names grp="" cm a t
 	case $RK in
 	g)
 		toast "Enter expands the group; e edits one entry" "$YE"
@@ -1844,32 +1827,19 @@ do_edit() { # e : rewrite an entry's line, or fix a problem line
 		cm=${LS_CM#\#}
 		cm=${cm# }
 		term_open "Edit line $ln"
-		printf '  %scurrent: %s%s\n\n' "$DI" "${HL[ln - 1]%$'\r'}" "$R"
-		ask ip "  address      " "${LS_F[0]}"
-		valid_ip "$ip" || {
-			printf '\n  %s"%s" is not an address — cancelled.%s\n' "$YE" "$ip" "$R"
+		form_new
+		form_note "now: ${HL[ln - 1]%$'\r'}"
+		form_add ip address text "${LS_F[0]}"
+		form_add names "host names" text "${LS_F[*]:1}" "space separated"
+		form_add cm comment text "$cm" "empty = none"
+		form_run Save entry_check || {
 			term_close "edit cancelled"
 			return
 		}
-		ask names "  host names   " "${LS_F[*]:1}"
 		set -f
 		# shellcheck disable=SC2086
 		set -- $names
 		set +f
-		(($#)) || {
-			printf '\n  %sno names left — d removes the line.%s\n' "$YE" "$R"
-			term_close "edit cancelled"
-			return
-		}
-		for a in "$@"; do
-			valid_name "$a" || {
-				printf '\n  %s%s: %s%s\n' "$YE" "$a" "$VN_WHY" "$R"
-				term_close "edit cancelled — invalid name" "$YE"
-				return
-			}
-		done
-		ask cm "  comment      (- clears) " "$cm"
-		[[ $cm == - ]] && cm=""
 		line_make "$ip" "$*" "${cm:+# $cm}"
 		if [[ $LM == "${HL[ln - 1]}" ]]; then
 			term_close "unchanged"
@@ -2237,7 +2207,7 @@ do_flush() { # F
 		toast "no local DNS cache found (${FL_LABEL:-none}) — changes apply at once" "$DI"
 		return
 	fi
-	if is_win && ((FL_ROOT && !HF_ADMIN)); then
+	if is_win && ((FL_ROOT && ! HF_ADMIN)); then
 		toast "flushing needs an elevated shell — run Git Bash as administrator" "$YE"
 		return
 	fi
@@ -2246,10 +2216,61 @@ do_flush() { # F
 	if flush_run; then term_close "✔ DNS cache flushed" "$GR"; else term_close "✖ flush failed" "$RE"; fi
 }
 
+import_live() { # form hook: what to do with a group that exists
+	group_index "$grp"
+	form_off how $?
+}
+
+import_check() {
+	[[ $grp =~ $RE_WORD ]] || {
+		form_bad grp "letters, digits, dot, hyphen, underscore"
+		return 1
+	}
+	valid_ip "$ip" || {
+		form_bad ip "\"$ip\" is not an address"
+		return 1
+	}
+	if group_index "$grp" && ((G_E[GX] == 0)); then
+		form_bad grp "that group has no end marker — fix it with E"
+		return 1
+	fi
+	return 0
+}
+
+entry_check() { # form check of do_add and do_edit: ip, names, and grp when asked
+	local x g=1 n=0 why=""
+	valid_ip "$ip" || {
+		form_bad ip "\"$ip\" is not an IPv4 or IPv6 address"
+		return 1
+	}
+	[[ $- == *f* ]] && g=0
+	set -f
+	for x in $names; do
+		n=$((n + 1))
+		valid_name "$x" || why="$x: $VN_WHY"
+	done
+	((g)) && set +f
+	((n)) || why="at least one name"
+	[[ -z $why ]] || {
+		form_bad names "$why"
+		return 1
+	}
+	[[ -n ${grp:-} ]] || return 0
+	[[ $grp =~ $RE_WORD ]] || {
+		form_bad grp "letters, digits, dot, hyphen, underscore"
+		return 1
+	}
+	if group_index "$grp" && ((G_E[GX] == 0)); then
+		form_bad grp "that group has no end marker — fix it with E"
+		return 1
+	fi
+	return 0
+}
+
 do_import() { # I : names from a file or URL into a group
 	need_file || return
 	ready || return
-	local src grp ip a n=0 bad=0 mode=new list tmp size line
+	local src grp ip how a n=0 bad=0 mode=new list tmp size line
 	local -a nl=()
 	if ((SHEET == 1)) && sel_gi; then
 		grp=${G_NAME[$GI]}
@@ -2308,21 +2329,17 @@ do_import() { # I : names from a file or URL into a group
 		return
 	fi
 	bad=$(LC_ALL=C awk "$IMPORT_AWK" "$tmp" 2>&1 >"$list")
+	[[ $bad =~ ^[1-9] ]] || bad=""
 	rm -f -- "$tmp"
 	while IFS= read -r line; do
 		nl+=("$line")
 	done <"$list"
 	rm -f -- "$list"
 	n=${#nl[@]}
-	printf '\n  %s names found' "$n"
-	((${bad:-0} > 0)) && printf ' %s(%s invalid skipped)%s' "$DI" "$bad" "$R"
-	printf '\n'
 	((n > 0)) || {
 		term_close "nothing to import" "$YE"
 		return
 	}
-	for ((a = 0; a < n && a < 5; a++)); do printf '    %s\n' "${nl[$a]}"; done
-	((n > 5)) && printf '    %s… %s more%s\n' "$DI" $((n - 5)) "$R"
 	if ((n > 300000)); then
 		ask a "  That is a lot for a hosts file. Type yes to go on: "
 		[[ $a == yes ]] || {
@@ -2330,10 +2347,6 @@ do_import() { # I : names from a file or URL into a group
 			return
 		}
 	fi
-	if is_win && ((n + T_NE > 20000)); then
-		printf '  %sLarge hosts files slow the Windows DNS Client down (every lookup reads the file).%s\n' "$YE" "$R"
-	fi
-	printf '\n'
 	if [[ -z $grp ]]; then
 		grp=${src##*/}
 		grp=${grp%%[?#]*}
@@ -2341,33 +2354,21 @@ do_import() { # I : names from a file or URL into a group
 		grp=${grp//[^A-Za-z0-9._-]/-}
 		[[ -z $grp ]] && grp=imported
 	fi
-	ask grp "  group        " "$grp"
-	[[ $grp =~ $RE_WORD ]] || {
-		printf '  %sletters, digits, dot, hyphen, underscore — cancelled.%s\n' "$YE" "$R"
-		term_close "import cancelled"
-		return
-	}
-	ask ip "  address      " 0.0.0.0
-	valid_ip "$ip" || {
-		printf '  %s"%s" is not an address — cancelled.%s\n' "$YE" "$ip" "$R"
-		term_close "import cancelled"
-		return
-	}
-	if group_index "$grp"; then
-		((G_E[GX] > 0)) || {
-			term_close "group $grp has no end marker — fix it with E" "$RE"
-			return
-		}
-		ask a "  group $grp exists (${G_N[$GX]} names): (r)eplace them, (a)ppend, (c)ancel? " r
-		case $a in
-		[rR]*) mode=replace ;;
-		[aA]*) mode=append ;;
-		*)
-			term_close "import cancelled"
-			return
-			;;
-		esac
+	form_new
+	form_note "$n names found${bad:+, $bad invalid skipped}"
+	for ((a = 0; a < n && a < 5; a++)); do form_note "${nl[$a]}"; done
+	((n > 5)) && form_note "… $((n - 5)) more"
+	if is_win && ((n + T_NE > 20000)); then
+		form_note "Large hosts files slow the Windows DNS Client down (every lookup reads the file)."
 	fi
+	form_add grp group text "$grp" "letters, digits, dot, hyphen, underscore"
+	form_add ip address text 0.0.0.0 "0.0.0.0 blocks the names"
+	form_add how "its names" pick replace "the group exists already" "replace|append"
+	form_run Continue import_check import_live || {
+		term_close "import cancelled"
+		return
+	}
+	group_index "$grp" && mode=$how
 	confirm_yes "  Write $n entries ($ip) to group $grp? [y/N] " || {
 		term_close "import cancelled"
 		return
@@ -2586,7 +2587,7 @@ add_defaults() { # SYSTEM row: put the missing default entries back
 	local -a add=()
 	ready || return
 	term_open "Add the default entries"
-	for ((i = 0; i < ${#M_IP[@]}; i++)); do printf '  + %s %s\n' "${M_IP[$i]}" "${M_NM[$i]}"; done
+	for ((i = 0; i < ${#M_IP[@]}; i++)); do printf '  + %s %s\n' "${M_IP[$i]}" "${M_NM[$i]}"; done | act_list
 	printf '\n'
 	confirm_yes "  Add them at the top (after the leading comments)? [y/N] " || {
 		term_close "nothing added"

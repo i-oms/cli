@@ -143,8 +143,8 @@ PRIM="details"
 LOADED=0
 OSSL=pending # pending | ok | missing
 OSSL_VER=""
-CB_VER=""      # certbot version; "" = not installed
-AC_BIN=""      # acme.sh path; "" = not installed
+CB_VER="" # certbot version; "" = not installed
+AC_BIN="" # acme.sh path; "" = not installed
 AC_VER=""
 TODAY_UI=""
 JOB="" # scan | act
@@ -164,7 +164,7 @@ LE_WORD="Let's Encrypt"
 # One certificate row (both engines):
 LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
 LE_DOMS=() LE_ST=() LE_AUTO=() LE_CA=() LE_NEXT=() LE_HOOK=() LE_KEYF=() LE_REC=()
-PV_SAVED=() # per provider: 2 all required variables saved for acme.sh, 1 some, 0 none
+PV_SAVED=()  # per provider: 2 all required variables saved for acme.sh, 1 some, 0 none
 PV_HASINI=() # per provider: 1 when the certbot credentials file exists
 SU_ID=()     # setup rows: certbot cbsched acme accron legacy
 
@@ -283,7 +283,10 @@ EOF
 	TODAY=$CIV
 }
 
-is_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+is_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 acme_find() { # -> AC_BIN ("" when acme.sh is not installed)
 	AC_BIN=""
@@ -606,7 +609,7 @@ acct_put() { # VAR VALUE : SAVED_VAR='VALUE' in account.conf ("" removes both fo
 			x=${x#export }
 			case $x in
 			"SAVED_$n="*)
-				if [[ -n $v ]] && ((!put)); then
+				if [[ -n $v ]] && ((! put)); then
 					printf "SAVED_%s='%s'\n" "$n" "$v" >>"$tmp"
 					put=1
 				fi
@@ -621,7 +624,7 @@ acct_put() { # VAR VALUE : SAVED_VAR='VALUE' in account.conf ("" removes both fo
 			printf '%s\n' "$line" >>"$tmp"
 		done <"$ACCT"
 	fi
-	[[ -n $v ]] && ((!put)) && printf "SAVED_%s='%s'\n" "$n" "$v" >>"$tmp"
+	[[ -n $v ]] && ((! put)) && printf "SAVED_%s='%s'\n" "$n" "$v" >>"$tmp"
 	if [[ -e $ACCT ]]; then
 		cat -- "$tmp" >"$ACCT" && rm -f -- "$tmp"
 	else
@@ -1188,7 +1191,7 @@ det_empty() {
 		DL+=("${TX}to clear the search.${R}")
 		return
 	fi
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		DL+=("${TX}Reading certificates…${R}")
 		return
 	fi
@@ -1249,7 +1252,7 @@ sheet_legend() { # -> ST_C / ST_P
 sheet_counts() { CNP="${COUNT} shown  ·  ${NEXP} expiring"; }
 
 empty_msg() { # -> EMSG
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		EMSG="reading certificates…"
 	elif [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
@@ -1262,7 +1265,7 @@ empty_msg() { # -> EMSG
 
 header_right2() { # cols -> H2 / H2P
 	local a b
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		H2P="reading…"
 		H2="${DI}${H2P}${R}"
 		return
@@ -1379,7 +1382,7 @@ ini_write() { # tmpfile target : root-owned 0600 copy of a credentials file
 
 need_engine() {
 	[[ -n $CB_VER || -n $AC_BIN ]] && return 0
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		toast "still reading…" "$YE"
 	else
 		toast "no certbot or acme.sh — install one on SETUP (3)" "$RE"
@@ -1405,52 +1408,62 @@ ecc_flag() { # index -> ECCF (array: --ecc or nothing)
 
 cert_text() { ossl x509 -noout -text -fingerprint -sha256 <"$1"; }
 
-ask_secret() { # var prompt : a line read without echo
-	local _ans
-	printf '%s' "$2"
-	IFS= read -rs _ans || _ans=""
-	printf '\n'
-	printf -v "$1" '%s' "$_ans"
+# --- Credentials ---------------------------------------------------------------
+cred_check() { # form check: what is required, and storable
+	local j
+	for ((j = 0; j < ${#CN[@]}; j++)); do
+		v=${!CW[j]}
+		[[ -n $v ]] || v=${CS[j]}
+		if [[ -z $v ]]; then
+			((CO[j])) && continue
+			form_bad "${CW[j]}" "${CN[j]} is required"
+			return 1
+		fi
+		cred_ok "$v" || {
+			form_bad "${CW[j]}" "a quote, backslash or newline cannot be stored"
+			return 1
+		}
+	done
+	return 0
 }
 
-# --- Credentials ---------------------------------------------------------------
 cred_collect() { # provider-index mode : fill EXP_N/EXP_V; mode ask = type them now
 	# mode keep: saved values only, missing ones asked. Typed values are
-	# offered for saving. 1 when a required value is missing.
-	local i=$1 x n v opt plain hint
+	# offered for saving (CRED_TYPED). 1 when cancelled.
+	local i=$1 x n v hint j need=0 c0="" c1="" c2="" c3="" c4="" c5="" c6="" c7=""
+	local -a CN=() CW=() CS=() CO=()
 	EXP_N=() EXP_V=() CRED_TYPED=0
+	form_new
+	form_note "${PV_HELP[$i]}"
+	form_note "Typed secrets are not shown. They are kept for renewals only (mode 0600)."
 	for x in ${PV_VARS[$i]}; do
 		n=${x#+}
 		n=${n%\?}
-		opt=0 plain=0
-		[[ $x == *\? ]] && opt=1
-		[[ $x == +* ]] && plain=1
 		v=""
 		acct_get "$n" && v=$AGV
-		if [[ $2 == ask || -z $v ]]; then
-			hint=""
-			[[ -n $v ]] && hint=" ${DI}(Enter keeps the saved one)${R}"
-			((opt)) && hint=" ${DI}(optional, Enter skips)${R}"
-			local typed
-			if ((plain)); then
-				ask typed "  $n$hint " "$v"
-			else
-				ask_secret typed "  $n$hint "
-				[[ -z $typed ]] && typed=$v
-			fi
-			[[ $typed != "$v" ]] && CRED_TYPED=1
-			v=$typed
-		fi
-		if [[ -z $v ]]; then
-			((opt)) && continue
-			printf '\n  %s✖ %s is required.%s\n' "$RE" "$n" "$R"
+		CN+=("$n") CW+=("c${#CW[@]}") CS+=("$v")
+		if [[ $x == *\? ]]; then CO+=(1); else CO+=(0); fi
+		j=$((${#CN[@]} - 1))
+		[[ $2 != ask && -n $v ]] && continue
+		((CO[j])) || need=1
+		hint="required"
+		((CO[j])) && hint="optional"
+		[[ -n $v ]] && hint="empty keeps the saved one"
+		if [[ $x == +* ]]; then form_add "${CW[j]}" "$n" text "$v" "$hint"; else form_add "${CW[j]}" "$n" secret "" "$hint"; fi
+	done
+	if [[ $2 == ask ]] || ((need)); then
+		((${#FF_VAR[@]} == 0)) || form_run Continue cred_check || return 1
+	fi
+	for ((j = 0; j < ${#CN[@]}; j++)); do
+		v=${!CW[j]}
+		[[ -n $v && $v != "${CS[j]}" ]] && CRED_TYPED=1
+		v=${v:-${CS[j]}}
+		[[ -n $v ]] || continue
+		cred_ok "$v" || {
+			printf '\n  %s✖ the saved %s contains a quote or backslash; type it again (Enter on DNS).%s\n' "$RE" "${CN[j]}" "$R"
 			return 1
-		fi
-		if ! cred_ok "$v"; then
-			printf '\n  %s✖ %s contains a quote, backslash or newline; this tool cannot store it.%s\n' "$RE" "$n" "$R"
-			return 1
-		fi
-		EXP_N+=("$n")
+		}
+		EXP_N+=("${CN[j]}")
 		EXP_V+=("$v")
 	done
 	return 0
@@ -1489,13 +1502,11 @@ pv_set() { # Enter / i on the DNS sheet
 	sel_gi || return
 	action_busy && return
 	local i=$GI a
-	if [[ -z $AC_BIN && ( -z $CB_VER || ${PV_CB[$i]} == - ) ]]; then
+	if [[ -z $AC_BIN && (-z $CB_VER || ${PV_CB[$i]} == -) ]]; then
 		toast "install acme.sh (or certbot with a ${PV_ID[$i]} plugin) first — SETUP (3)" "$YE"
 		return
 	fi
 	term_open "API key — ${PV_NAME[$i]}"
-	dl_plain_wrap "${PV_HELP[$i]}"
-	printf '\n  %sTyped secrets are not shown. They are stored for renewals only:\n  acme.sh: %s (SAVED_<NAME> lines, mode 0600)%s\n\n' "$DI" "$ACCT" "$R"
 	if ! cred_collect "$i" ask; then
 		term_close "nothing saved" "$RE"
 		return
@@ -1507,7 +1518,7 @@ pv_set() { # Enter / i on the DNS sheet
 	printf '\n'
 	if [[ -n $AC_BIN ]]; then
 		if cred_save_acme; then
-			printf '  %s✔ saved for acme.sh%s\n' "$GR" "$R"
+			printf '  %s✔ saved for acme.sh in %s%s\n' "$GR" "$ACCT" "$R"
 		else
 			printf '  %s✖ could not write %s%s\n' "$RE" "$ACCT" "$R"
 		fi
@@ -1521,20 +1532,6 @@ pv_set() { # Enter / i on the DNS sheet
 		[[ $a == [nN]* ]] || pv_test_run "${PV_TEST[$i]}"
 	fi
 	term_close "${PV_NAME[$i]} key saved" "$GR"
-}
-
-dl_plain_wrap() { # text : printed wrapped to the terminal (outside the TUI)
-	local t=$1 w=$((COLS - 6)) line="" word
-	((w < 30)) && w=30
-	for word in $t; do
-		if ((${#line} + 1 + ${#word} > w)) && [[ -n $line ]]; then
-			printf '  %s%s%s\n' "$DI" "$line" "$R"
-			line=$word
-		else
-			line+="${line:+ }$word"
-		fi
-	done
-	[[ -n $line ]] && printf '  %s%s%s\n' "$DI" "$line" "$R"
 }
 
 pv_forget() { # d on the DNS sheet
@@ -1643,8 +1640,120 @@ pv_test() { # T on the DNS sheet
 # --- New certificate (also E: change the domains of one) ------------------------
 dom_ok() { [[ $1 =~ ^(\*\.)?([A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?\.)+[A-Za-z0-9][-A-Za-z0-9]*$ ]]; }
 
+le_prov_ready() { # provider-index : its key is saved for the engine in use (or either one)
+	[[ $eng != certbot && ${PV_SAVED[$1]} == 2 ]] || [[ $eng != acme && ${PV_HASINI[$1]} == 1 ]]
+}
+
+le_new_live() { # form hook: the fields the method and engine use
+	local f e=${eng:-${eng_f%.sh}} PVI=-1
+	local -a dl=()
+	for f in prov api_o w em ksc ksr cn_f dw al pc; do form_off "$f" 1; done
+	FORM_NOTES=()
+	case $m in
+	api)
+		form_off prov 0
+		form_note "DNS, automatic with the provider's API key; it renews on its own."
+		if [[ $prov == other ]]; then
+			form_off api_o 0
+		elif pv_of_id "$prov"; then
+			f="no key saved yet"
+			[[ $e == acme && ${PV_SAVED[$PVI]} == 2 ]] && f="key saved"
+			[[ $e == certbot && ${PV_HASINI[$PVI]} == 1 ]] && f="key saved"
+			[[ $e == certbot && ${PV_CB[$PVI]} == - ]] && f="no certbot plugin — use acme.sh"
+			form_note "${PV_NAME[$PVI]}: $f"
+		fi
+		;;
+	manual) form_note "DNS: you add TXT records by hand, at every renewal too." ;;
+	nginx) form_note "HTTP, through the nginx running here. The names must point at this machine (port 80)." ;;
+	webroot)
+		form_off w 0
+		form_note "HTTP, a file in the site's folder. The names must point at this machine (port 80)."
+		;;
+	standalone) form_note "HTTP, a short-lived server on port 80. The names must point at this machine." ;;
+	esac
+	if [[ $doms == *"*."* ]]; then
+		[[ $m == api || $m == manual ]] || form_note "A wildcard can only be proven over DNS: choose api or manual."
+		read -ra dl <<<"${doms//,/ }"
+		for f in "${dl[@]}"; do
+			[[ $f == "*."?* && " ${dl[*]} " != *" ${f#\*.} "* ]] &&
+				form_note "$f does not cover ${f#\*.} itself — add it to the list if needed."
+		done
+	fi
+	[[ $more == y ]] || return 0
+	form_off em 0
+	form_off pc 0
+	[[ $kt == ec ]] && form_off ksc 0
+	[[ $kt == rsa ]] && form_off ksr 0
+	[[ $e == certbot && $ei == - ]] && form_off cn_f 0
+	[[ $m == api ]] && form_off dw 0
+	[[ $e == acme && ($m == api || $m == manual) ]] && form_off al 0
+	return 0
+}
+
+le_new_check() { # form check
+	local d e=${eng:-${eng_f%.sh}} PVI=-1 wild=0
+	local pcre='^[A-Za-z0-9][A-Za-z0-9 ._-]*$' # in a variable: a space in an inline regex needs quoting bash 3.2 reads differently
+	local -a dl=()
+	read -ra dl <<EOF2
+${doms//,/ }
+EOF2
+	((${#dl[@]})) || {
+		form_bad doms "which domains?"
+		return 1
+	}
+	for d in "${dl[@]}"; do
+		dom_ok "$d" || {
+			form_bad doms "\"$d\" is not a domain name"
+			return 1
+		}
+		[[ $d == "*."* ]] && wild=1
+	done
+	if ((wild)) && [[ $m != api && $m != manual ]]; then
+		form_bad m "a wildcard can only be proven over DNS: api or manual"
+		return 1
+	fi
+	if [[ $m == api && $prov == other ]]; then
+		if [[ $e == certbot || ! $api_o =~ ^dns_[a-z0-9_]+$ ]]; then
+			form_bad api_o "an acme.sh DNS API name, dns_xxx (acme.sh only)"
+			return 1
+		fi
+	elif [[ $m == api && $e == certbot ]]; then
+		pv_of_id "$prov" && [[ ${PV_CB[$PVI]} != - ]] || {
+			form_bad prov "no certbot plugin is known for $prov — use acme.sh"
+			return 1
+		}
+	fi
+	if [[ $m == webroot && $w != /* ]]; then
+		form_bad w "an absolute path"
+		return 1
+	fi
+	[[ $more == y ]] || return 0
+	if [[ -n $em && ! $em =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+		form_bad em "\"$em\" is not an e-mail address"
+		return 1
+	fi
+	if [[ $e == certbot && -n $cn_f && ! $cn_f =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+		form_bad cn_f "letters, digits, dot, dash and underscore"
+		return 1
+	fi
+	if [[ $m == api && -n $dw ]] && { [[ ! $dw =~ ^[0-9]{1,4}$ ]] || ((10#$dw > 3600)); }; then
+		form_bad dw "a number of seconds up to 3600"
+		return 1
+	fi
+	if [[ $e == acme && ($m == api || $m == manual) && -n $al ]] && { [[ $al == "*."* ]] || ! dom_ok "$al"; }; then
+		form_bad al "\"$al\" is not a domain name"
+		return 1
+	fi
+	if [[ -n $pc && ! $pc =~ $pcre ]]; then
+		form_bad pc "letters, digits, spaces, dot and dash"
+		return 1
+	fi
+	return 0
+}
+
 le_new() { # [index to change] : the request wizard
-	local ei=${1:--} eng="" doms="" d wild=0 m mdef p pdef w kt="" st a cname="" oecc=0 srv=letsencrypt
+	local ei=${1:--} eng="" doms="" d m mdef p pdef="" pch="" w kt="" st a cname="" oecc=0 srv=letsencrypt
+	local eng_f=acme.sh prov api_o="" more em ks="" ksc ksr cn_f dw al pc
 	local -a dl=() args=()
 	[[ $ei != - ]] && oecc=${LE_ECC[$ei]}
 	need_engine || return
@@ -1656,29 +1765,56 @@ le_new() { # [index to change] : the request wizard
 		[[ ${LE_ST[$ei]} == ok ]] && rec_split "${LE_REC[$ei]}" && [[ -n $CUR_SANS ]] && doms=$CUR_SANS
 		doms=${doms//,/ }
 		term_open "Change domains — $cname"
-		printf '  %sRequests the certificate again with the new list (same engine and key).%s\n\n' "$DI" "$R"
 	else
 		term_open "New Let's Encrypt certificate"
-		printf '  %sHTTP methods need the names pointing at this machine (port 80 open).\n  A wildcard (*.example.com) is proven over DNS: with an API key (renews\n  on its own) or with TXT records you add by hand.%s\n\n' "$DI" "$R"
+		if [[ -z $AC_BIN ]]; then eng=certbot; elif [[ -z $CB_VER ]]; then eng=acme; fi
 	fi
-	ask doms "  domains (space-separated, e.g. example.com *.example.com) " "$doms"
+	# The default method: what it uses now, else what this machine can do.
+	mdef=standalone
+	command -v nginx >/dev/null 2>&1 && mdef=nginx
+	[[ $doms == *"*."* ]] && mdef=manual
+	if [[ $ei != - ]]; then
+		case ${LE_METH[$ei]} in
+		dns:manual) mdef=manual ;;
+		dns:*) mdef=api pdef=${LE_METH[$ei]#dns:} ;;
+		nginx | webroot | standalone) mdef=${LE_METH[$ei]} ;;
+		esac
+	fi
+	for ((p = 0; p < ${#PV_ID[@]}; p++)); do
+		[[ $eng == certbot && ${PV_CB[$p]} == - ]] && continue
+		pch+="${pch:+|}${PV_ID[$p]}"
+		[[ -z $pdef ]] && le_prov_ready "$p" && pdef=${PV_ID[$p]}
+	done
+	[[ $eng != certbot ]] && pch+="|other"
+	case "|$pch|" in *"|${pdef:-godaddy}|"*) ;; *) api_o=dns_${pdef#dns_} pdef=other ;; esac
+	form_new
+	form_add doms domains text "$doms" "space-separated, e.g. example.com *.example.com"
+	[[ -n $eng ]] || form_add eng_f engine pick acme.sh "" "acme.sh|certbot"
+	form_add m "prove by" pick "$mdef" "" "api|manual|nginx|webroot|standalone"
+	form_add prov "DNS provider" pick "${pdef:-godaddy}" "its API key is asked next when it is not saved" "$pch"
+	form_add api_o "acme.sh DNS API" text "$api_o" "its name in the acme.sh wiki: dns_xxx"
+	form_add w "site folder" text /var/www/html "the webroot, an absolute path"
+	[[ $ei == - ]] && form_add kt "key type" pick ec "" "ec|rsa"
+	form_add st "staging test" yn n "against the test CA first: no rate limits, untrusted certificate"
+	# There is no company / organization field on purpose: Let's Encrypt
+	# certifies domain names only and drops every other subject field.
+	form_add more "more options" yn n "e-mail, key size, DNS wait, chain"
+	form_add em "account e-mail" text "" "empty = keep the current one"
+	form_add ksc curve pick 256 "" "256|384"
+	form_add ksr "RSA key size" pick 2048 "" "2048|3072|4096"
+	form_add cn_f "certificate name" text "" "empty = the first domain"
+	form_add dw "DNS wait" text "" "seconds for the record to spread; empty = the default"
+	form_add al "alias domain" text "" "prove through a CNAME _acme-challenge.<name> → _acme-challenge.<alias>"
+	form_add pc "preferred chain" text "" "its root's name; empty = Let's Encrypt's default"
+	form_run Continue le_new_check le_new_live || {
+		term_close "cancelled"
+		return
+	}
+	[[ -n $eng ]] || eng=${eng_f%.sh}
 	# read -a splits without globbing: "*.example.com" stays a name.
 	read -ra dl <<EOF2
 ${doms//,/ }
 EOF2
-	if ((${#dl[@]} == 0)); then
-		printf '\n  cancelled — no domain given.\n'
-		term_close "cancelled"
-		return
-	fi
-	for d in "${dl[@]}"; do
-		if ! dom_ok "$d"; then
-			printf '\n  %s✖ "%s" is not a domain name.%s\n' "$RE" "$d" "$R"
-			term_close "cancelled — invalid domain" "$RE"
-			return
-		fi
-		[[ $d == "*."* ]] && wild=1
-	done
 	# acme.sh names the certificate after its first domain: keep it first.
 	if [[ $ei != - && $eng == acme && ${dl[0]} != "$cname" ]]; then
 		local -a re=("$cname")
@@ -1686,103 +1822,31 @@ EOF2
 		dl=("${re[@]}")
 		printf '  %s(%s stays first: acme.sh names the certificate after it)%s\n' "$DI" "$cname" "$R"
 	fi
-	if ((wild)); then
-		local apex
-		for d in "${dl[@]}"; do
-			[[ $d == "*."* ]] || continue
-			apex=${d#\*.}
-			case " ${dl[*]} " in *" $apex "*) ;; *)
-				printf '  %sNote: %s does not cover %s itself — add it to the list if needed.%s\n' "$YE" "$d" "$apex" "$R"
-				;;
-			esac
-		done
-	fi
-	# Engine.
-	if [[ -z $eng ]]; then
-		if [[ -n $AC_BIN && -n $CB_VER ]]; then
-			ask eng "  engine: acme.sh or certbot " acme.sh
-		elif [[ -n $AC_BIN ]]; then
-			eng=acme.sh
-		else
-			eng=certbot
-		fi
-		case $eng in acme | acme.sh) eng=acme ;; certbot) ;; *)
-			printf '\n  cancelled — engine is acme.sh or certbot.\n'
-			term_close "cancelled"
-			return
-			;;
-		esac
-		printf '  %sengine: %s%s\n' "$DI" "${eng/acme/acme.sh}" "$R"
-	fi
-	# Method.
-	mdef=standalone
-	command -v nginx >/dev/null 2>&1 && mdef=nginx
-	((wild)) && mdef=manual
-	for ((p = 0; p < ${#PV_ID[@]}; p++)); do
-		if ((wild)) && { [[ $eng == acme && ${PV_SAVED[$p]} == 2 ]] || [[ $eng == certbot && ${PV_HASINI[$p]} == 1 ]]; }; then
-			mdef=api
-			break
-		fi
-	done
-	if [[ $ei != - ]]; then
-		case ${LE_METH[$ei]} in
-		dns:manual) mdef=manual ;;
-		dns:*) mdef=api ;;
-		nginx | webroot | standalone) mdef=${LE_METH[$ei]} ;;
-		esac
-	fi
-	printf '\n  %sHow to prove the domains are yours:\n    api        DNS, automatic with a provider API key (GoDaddy, Cloudflare, …)\n    manual     DNS, you add TXT records by hand (renewal by hand too)\n    nginx      HTTP, through the nginx running here\n    webroot    HTTP, a file in the site'"'"'s folder\n    standalone HTTP, a short-lived server on port 80%s\n' "$DI" "$R"
-	ask m "  method " "$mdef"
-	case $m in
-	api | manual | nginx | webroot | standalone) ;;
-	*)
-		printf '\n  cancelled — unknown method.\n'
-		term_close "cancelled"
-		return
-		;;
-	esac
-	if ((wild)) && [[ $m != api && $m != manual ]]; then
-		printf '\n  %s✖ a wildcard can only be proven over DNS: api or manual.%s\n' "$RE" "$R"
-		term_close "cancelled — wildcard needs DNS" "$RE"
-		return
+	[[ $st == y ]] && srv=letsencrypt_test
+	if [[ $st == y ]]; then st=1; else st=0; fi
+	if [[ $more == y ]]; then
+		[[ $kt == ec ]] && ks=$ksc
+		[[ $kt == rsa ]] && ks=$ksr
+		[[ $eng == certbot && $ei == - ]] && cname=$cn_f
+		if [[ $m == api && -n $dw ]]; then dw=$((10#$dw)); else dw=""; fi
+		[[ $eng == acme && ($m == api || $m == manual) ]] || al=""
+	else
+		em="" dw="" al="" pc=""
 	fi
 	local pvi=-1 api="" ini=""
 	if [[ $m == api ]]; then
-		pdef=""
-		if [[ $ei != - && ${LE_METH[$ei]} == dns:* ]]; then pdef=${LE_METH[$ei]#dns:}; fi
-		printf '\n'
-		for ((p = 0; p < ${#PV_ID[@]}; p++)); do
-			a="  "
-			if [[ $eng == acme && ${PV_SAVED[$p]} == 2 ]] || [[ $eng == certbot && ${PV_HASINI[$p]} == 1 ]]; then
-				a="${GR}✔${R} "
-				[[ -z $pdef ]] && pdef=${PV_ID[$p]}
-			fi
-			[[ $eng == certbot && ${PV_CB[$p]} == - ]] && continue
-			printf '   %s%2d %-12s %s%s%s\n' "$a" "$((p + 1))" "${PV_ID[$p]}" "$DI" "${PV_NAME[$p]}" "$R"
-		done
-		[[ $eng == acme ]] && printf '      %sor another acme.sh DNS API by its name (dns_xxx)%s\n' "$DI" "$R"
-		ask p "  provider (number or name) " "${pdef:-godaddy}"
-		if pv_of_id "$p"; then
+		if [[ $prov == other ]]; then
+			api=$api_o
+		else
+			pv_of_id "$prov"
 			pvi=$PVI
 			api=${PV_API[$pvi]}
-		elif [[ $eng == acme && $p =~ ^dns_[a-z0-9_]+$ ]]; then
-			api=$p
-		else
-			printf '\n  cancelled — unknown provider.\n'
-			term_close "cancelled"
-			return
 		fi
 		if [[ $eng == certbot ]]; then
-			if ((pvi < 0)) || [[ ${PV_CB[$pvi]} == - ]]; then
-				printf '\n  %s✖ no certbot plugin known for %s here — use acme.sh.%s\n' "$RE" "$p" "$R"
-				term_close "cancelled" "$RE"
-				return
-			fi
 			[[ ${PV_ID[$pvi]} == godaddy ]] && printf '  %scertbot needs the third-party plugin: pip install certbot-dns-godaddy\n  (in certbot'"'"'s own Python; SETUP → certbot lists the installed plugins).%s\n' "$DI" "$R"
 			if [[ ${PV_INI[$pvi]} != - ]]; then
 				ini="$LE_DIR/${PV_ID[$pvi]}.ini"
-				if ((!PV_HASINI[pvi])); then
-					printf '\n  %s%s has no credentials file yet; type the key now.%s\n' "$DI" "${PV_NAME[$pvi]}" "$R"
+				if ((! PV_HASINI[pvi])); then
 					if ! cred_collect "$pvi" keep || ! cred_save_ini "$pvi"; then
 						term_close "cancelled — no credentials" "$RE"
 						return
@@ -1792,9 +1856,6 @@ EOF2
 		else
 			EXP_N=() EXP_V=()
 			if ((pvi >= 0)); then
-				if [[ ${PV_SAVED[$pvi]} != 2 ]]; then
-					printf '\n  %sType the %s API key (Enter on a saved one keeps it).%s\n' "$DI" "${PV_NAME[$pvi]}" "$R"
-				fi
 				if ! cred_collect "$pvi" keep; then
 					term_close "cancelled — no credentials" "$RE"
 					return
@@ -1819,90 +1880,6 @@ EOF2
 				done
 				printf '  %sacme.sh saves them in account.conf after the first success.%s\n' "$DI" "$R"
 			fi
-		fi
-	fi
-	if [[ $m == webroot ]]; then
-		ask w "  site folder (webroot) " /var/www/html
-		if [[ $w != /* ]]; then
-			printf '\n  cancelled — the folder must be an absolute path.\n'
-			term_close "cancelled"
-			return
-		fi
-	fi
-	if [[ $ei == - ]]; then
-		ask kt "  key type: ec or rsa " ec
-		case $kt in ec | EC | ecdsa) kt=ec ;; rsa | RSA) kt=rsa ;; *)
-			printf '\n  cancelled — key type is ec or rsa.\n'
-			term_close "cancelled"
-			return
-			;;
-		esac
-	fi
-	ask st "  test against the staging CA first (no rate limits, untrusted cert)? [y/N] "
-	if [[ $st == [yY]* ]]; then st=1 srv=letsencrypt_test; else st=0; fi
-
-	# Optional extras: Enter skips them all and nothing above changes. There
-	# is no company / organization field on purpose: Let's Encrypt certifies
-	# domain names only and drops every other subject field.
-	local em="" ks="" dw="" al="" pc=""
-	ask a "  more options (e-mail, key size, DNS wait, chain)? [y/N] "
-	if [[ $a == [yY]* ]]; then
-		printf '  %sEmpty answers keep the default.%s\n' "$DI" "$R"
-		ask em "  account e-mail for Let's Encrypt (empty: keep the current one) "
-		if [[ -n $em && ! $em =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
-			printf '\n  %s✖ "%s" is not an e-mail address.%s\n' "$RE" "$em" "$R"
-			term_close "cancelled — invalid e-mail" "$RE"
-			return
-		fi
-		if [[ $kt == ec ]]; then
-			ask ks "  curve: 256 or 384 " 256
-			case $ks in 256 | 384) ;; *)
-				printf '\n  cancelled — the curve is 256 or 384.\n'
-				term_close "cancelled"
-				return
-				;;
-			esac
-		elif [[ $kt == rsa ]]; then
-			ask ks "  RSA key size: 2048, 3072 or 4096 " 2048
-			case $ks in 2048 | 3072 | 4096) ;; *)
-				printf '\n  cancelled — the key size is 2048, 3072 or 4096.\n'
-				term_close "cancelled"
-				return
-				;;
-			esac
-		fi
-		if [[ $eng == certbot && $ei == - ]]; then
-			ask cname "  certificate name (empty: the first domain) "
-			if [[ -n $cname && ! $cname =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-				printf '\n  cancelled — a name is letters, digits, dot, dash and underscore.\n'
-				term_close "cancelled"
-				return
-			fi
-		fi
-		if [[ $m == api ]]; then
-			ask dw "  seconds to wait for the DNS record to spread (empty: the default) "
-			if [[ -n $dw ]] && { [[ ! $dw =~ ^[0-9]{1,4}$ ]] || ((10#$dw > 3600)); }; then
-				printf '\n  cancelled — the wait is a number of seconds up to 3600.\n'
-				term_close "cancelled"
-				return
-			fi
-			[[ -n $dw ]] && dw=$((10#$dw))
-		fi
-		if [[ $eng == acme && ($m == api || $m == manual) ]]; then
-			printf '  %sDNS alias: prove the names through another domain whose DNS you can\n  change (a CNAME _acme-challenge.<name> → _acme-challenge.<alias> must exist).%s\n' "$DI" "$R"
-			ask al "  alias domain (empty: none) "
-			if [[ -n $al ]] && { [[ $al == "*."* ]] || ! dom_ok "$al"; }; then
-				printf '\n  %s✖ "%s" is not a domain name.%s\n' "$RE" "$al" "$R"
-				term_close "cancelled — invalid alias" "$RE"
-				return
-			fi
-		fi
-		ask pc "  preferred chain, by its root's name (empty: Let's Encrypt's default) "
-		local pcre='^[A-Za-z0-9][A-Za-z0-9 ._-]*$' # in a variable: a space in an inline regex needs quoting bash 3.2 reads differently
-		if [[ -n $pc && ! $pc =~ $pcre ]]; then
-			printf '\n  cancelled — a chain name is letters, digits, spaces, dot and dash.\n'
-			term_close "cancelled"
-			return
 		fi
 	fi
 

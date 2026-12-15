@@ -80,11 +80,11 @@ The plain `--list` table has a `SIZE` column too.
 from the settings overlay. Invalid values are ignored on load, so a corrupt
 file cannot crash startup.
 
-| Key | Values | Default | Effect |
-| --- | --- | --- | --- |
+| Key      | Values                                  | Default  | Effect                                                         |
+| -------- | --------------------------------------- | -------- | -------------------------------------------------------------- |
 | `accent` | `orange` `blue` `violet` `cyan` `green` | `orange` | accent + gradient + active tab (blueprint theme, DESIGN.md §2) |
-| `colors` | `auto` `truecolor` `256` `16` | `auto` | color depth; forced 16 emits only basic SGR |
-| `layout` | `auto` `comfortable` `compact` | `auto` | density |
+| `colors` | `auto` `truecolor` `256` `16`           | `auto`   | color depth; forced 16 emits only basic SGR                    |
+| `layout` | `auto` `comfortable` `compact`          | `auto`   | density                                                        |
 
 **Layout rules**
 
@@ -104,23 +104,23 @@ file cannot crash startup.
 
 **Keys**
 
-| Key | Action |
-| --- | --- |
-| `↑`/`↓`, `j`/`k` | move selection |
-| `PgUp`/`PgDn` | move 8 rows |
-| `Home`/`g`, `End`/`G` | first / last |
-| `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filter tabs |
-| `Enter`, `o` | open selected (install first if missing) |
-| `i` | install selected |
-| `u` | uninstall selected (confirms outside the TUI) |
-| `c` | clear the selected agent's cache (confirms outside the TUI) |
-| `r` | re-detect installed state |
-| `/` | search (typing edits the query, Enter keeps it, Esc clears) |
-| `s` | settings overlay |
-| `?` | help overlay (closes settings) |
-| `q`, `Q`, `Ctrl-C` | quit (standalone run) |
-| `q`, `b` | started from the toolbox: back to its tool list (exit 200) |
-| `Q`, `Ctrl-C` | started from the toolbox: quit the toolbox too (exit 201) |
+| Key                                 | Action                                                      |
+| ----------------------------------- | ----------------------------------------------------------- |
+| `↑`/`↓`, `j`/`k`                    | move selection                                              |
+| `PgUp`/`PgDn`                       | move 8 rows                                                 |
+| `Home`/`g`, `End`/`G`               | first / last                                                |
+| `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filter tabs                                           |
+| `Enter`, `o`                        | open selected (install first if missing)                    |
+| `i`                                 | install selected                                            |
+| `u`                                 | uninstall selected (confirms with a dialog)                 |
+| `c`                                 | clear the selected agent's cache (confirms with a dialog)   |
+| `r`                                 | re-detect installed state                                   |
+| `/`                                 | search (typing edits the query, Enter keeps it, Esc clears) |
+| `s`                                 | settings overlay                                            |
+| `?`                                 | help overlay (closes settings)                              |
+| `q`, `Q`, `Ctrl-C`                  | quit (standalone run)                                       |
+| `q`, `b`                            | started from the toolbox: back to its tool list (exit 200)  |
+| `Q`, `Ctrl-C`                       | started from the toolbox: quit the toolbox too (exit 201)   |
 
 **Mouse** (SGR protocol, enabled only in the interactive TUI): click a row to
 select, click again to open, wheel scrolls, click a tab switches filter. Hit

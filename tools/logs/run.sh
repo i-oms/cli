@@ -54,9 +54,18 @@ for _lg_l in dates docker util net; do
 	[[ -r ${SCRIPT_DIR}/../../lib/${_lg_l}.sh ]] && . "${SCRIPT_DIR}/../../lib/${_lg_l}.sh"
 done
 unset _lg_l
-[[ -n ${_DT_LIB_LOADED:-} ]] || dt_civil() { local y=$((10#$1)) m=$((10#$2)) d=$((10#$3)) e o; ((m <= 2)) && y=$((y - 1)); e=$(((y >= 0 ? y : y - 399) / 400)); o=$((y - e * 400)); CIV=$((e * 146097 + o * 365 + o / 4 - o / 100 + (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1 - 719468)); }
+[[ -n ${_DT_LIB_LOADED:-} ]] || dt_civil() {
+	local y=$((10#$1)) m=$((10#$2)) d=$((10#$3)) e o
+	((m <= 2)) && y=$((y - 1))
+	e=$(((y >= 0 ? y : y - 399) / 400))
+	o=$((y - e * 400))
+	CIV=$((e * 146097 + o * 365 + o / 4 - o / 100 + (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1 - 719468))
+}
 [[ -n ${_DK_LIB_LOADED:-} ]] || dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
-[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() { shift; "$@"; }
+[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() {
+	shift
+	"$@"
+}
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
 # Progress counting for the busy bar (lib/tui.sh prog_*), no-ops in a lone
 # copy: scan_job/errs_job also run under --list with no library and no bar.
@@ -105,26 +114,26 @@ LIST_TOP=6
 LIST_BOTTOM=21
 CNT=(0 0 0 0)
 
-LOADED=0      # 1 after the first scan
-ERR_STATE=""  # "" not run · pending · done
-JOB=""        # scan | errs | count | act
-RESUME=""     # the job term_open interrupted (on_return starts it again)
-DIRTY=0       # 1 when an action changed something a rescan must pick up
+LOADED=0     # 1 after the first scan
+ERR_STATE="" # "" not run · pending · done
+JOB=""       # scan | errs | count | act
+RESUME=""    # the job term_open interrupted (on_return starts it again)
+DIRTY=0      # 1 when an action changed something a rescan must pick up
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
-SUDO_SCAN=0   # S: the scans read through sudo -n (after a sudo -v)
-LG_ELEV=""    # how a feeder reads an unreadable file: "" skip · n sudo -n · p sudo
-COUNT_QI=-1   # the saved search the count job runs for
-SEL_SRC=0     # the source last selected on SOURCES (default of a new saved search)
+SUDO_SCAN=0 # S: the scans read through sudo -n (after a sudo -v)
+LG_ELEV=""  # how a feeder reads an unreadable file: "" skip · n sudo -n · p sudo
+COUNT_QI=-1 # the saved search the count job runs for
+SEL_SRC=0   # the source last selected on SOURCES (default of a new saved search)
 
-US=$'\037'    # field separator of every job line (paths and messages hold "|")
-PS=$'\034'    # separates the patterns of one logrotate stanza
-BK=""         # linux | macos | windows
-NOWL=0        # now as local wall-clock seconds (lg_now)
-TZOFF=0       # minutes east of UTC
+US=$'\037' # field separator of every job line (paths and messages hold "|")
+PS=$'\034' # separates the patterns of one logrotate stanza
+BK=""      # linux | macos | windows
+NOWL=0     # now as local wall-clock seconds (lg_now)
+TZOFF=0    # minutes east of UTC
 CY=0 CM=0 CD=0
-SCAN_NOW=0    # NOWL of the last scan (ages are relative to it)
+SCAN_NOW=0 # NOWL of the last scan (ages are relative to it)
 
 case ${LOGS_TAIL:-} in "" | *[!0-9]*) LOGS_TAIL=500 ;; esac
 case ${LOGS_SCAN_MB:-} in "" | *[!0-9]* | 0) LOGS_SCAN_MB=16 ;; esac
@@ -146,7 +155,7 @@ S_KIND=() S_ID=() S_NAME=() S_KEY=() S_ORG=() S_ROOT=() S_LABEL=() S_BY=() S_MT=
 S_RN=() S_RBY=() S_ROT=() S_RD=() S_ST=() S_P1=() S_P2=() S_P3=() S_P4=() S_P5=() S_LR=()
 S_E1=() S_W1=() S_E24=() S_W24=() S_EFL=() S_LN=()
 S_L24=() S_HE=() S_HW=() # lines in 24 h, and errors / warnings per hour of it ("n n …", oldest first)
-SP_ORD=()     # source indices by size, largest first (SPACE sheet)
+SP_ORD=()                # source indices by size, largest first (SPACE sheet)
 NSRC=0
 # Top repeated error / warning messages (errs_apply), most frequent first.
 T_CNT=() T_SRC=() T_LVL=() T_C1=() T_FIRST=() T_LAST=() T_MSG=() T_EX1=() T_EX2=()
@@ -1334,7 +1343,7 @@ lg_check() { # [name] -> the exit status
 		lg_keys_split "${Q_SRC[$i]}"
 		ok=0
 		for k in "${FS_KEYS[@]}"; do lg_key_usable "$k" && ok=1; done
-		if ((!ok)); then
+		if ((! ok)); then
 			printf '%s: no usable source (%s)\n' "${Q_NAME[$i]}" "${Q_SRC[$i]}"
 			nosrc=1
 			continue
@@ -1351,7 +1360,7 @@ EOF
 			printf '%s: %s matches in %s (threshold %s) ok\n' "${Q_NAME[$i]}" "$cnt" "${Q_WIN[$i]}" "${Q_THR[$i]}"
 		fi
 	done
-	if ((!hit)); then
+	if ((! hit)); then
 		printf 'logs: no saved search named "%s" in %s\n' "$want" "$SEARCH_FILE" >&2
 		return 2
 	fi
@@ -1845,7 +1854,8 @@ scan_apply() { # stdin: scan_job output -> S_*, G_*, J_*; 1 when the job said no
 			[[ $h == ok ]] || S_RD[n]=0
 			;;
 		m) src_add oslog "" "$a" ;;
-		o) read -r -a SP_ORD <<EOF
+		o)
+			read -r -a SP_ORD <<EOF
 $a
 EOF
 			;;
@@ -1903,8 +1913,14 @@ errs_job() {
 			fi
 			;;
 		docker)
-			[[ ${S_ST[$i]} == running ]] || { prog_step; continue; }
-			((n >= 16)) && { prog_step; continue; }
+			[[ ${S_ST[$i]} == running ]] || {
+				prog_step
+				continue
+			}
+			((n >= 16)) && {
+				prog_step
+				continue
+			}
 			n=$((n + 1)) pgd=$((pgd + 1))
 			{
 				lg_mark "$i" "${S_NAME[$i]}" t 0 ""
@@ -1912,7 +1928,10 @@ errs_job() {
 			} >"$T/s.$i" 2>/dev/null &
 			;;
 		event)
-			[[ ${S_P5[$i]} == ok ]] || { prog_step; continue; }
+			[[ ${S_P5[$i]} == ok ]] || {
+				prog_step
+				continue
+			}
 			pgd=$((pgd + 1))
 			{
 				lg_mark "$i" "${S_NAME[$i]}" w 0 ""
@@ -1940,8 +1959,14 @@ errs_job() {
 				[[ -r $T/s.$i ]] && cat "$T/s.$i"
 				continue
 			fi
-			[[ ${S_BY[$i]} == -1 ]] && { prog_step; continue; }
-			[[ -r ${S_ID[$i]} ]] || ((SUDO_SCAN)) || { prog_step; continue; }
+			[[ ${S_BY[$i]} == -1 ]] && {
+				prog_step
+				continue
+			}
+			[[ -r ${S_ID[$i]} ]] || ((SUDO_SCAN)) || {
+				prog_step
+				continue
+			}
 			# The newest sibling when it was rotated within the day.
 			rot="" rt=0
 			if [[ -n ${S_ROT[$i]} ]]; then
@@ -1959,7 +1984,7 @@ EOF
 			fi
 			cut=0
 			((S_BY[i] > SCAN_MAX)) && cut=1
-			if ((!cut)) && [[ -r ${S_ID[$i]} ]]; then
+			if ((! cut)) && [[ -r ${S_ID[$i]} ]]; then
 				# Small readable files go through one process for all of them
 				# (a fork per file is about a second on a busy Windows host).
 				printf -v a '\001%s\037%s\037%s\037t\0370\037' "$LG_NONCE" "$i" "${S_NAME[$i]}"
@@ -2061,7 +2086,7 @@ EOF
 			lw="$ag ago"
 		fi
 		e1=${S_E1[$i]:--} w1=${S_W1[$i]:--} e24=${S_E24[$i]:--}
-		if ((!S_RD[i])); then
+		if ((! S_RD[i])); then
 			e1="no access" w1="" e24=""
 		else
 			ok=$((ok + 1))
@@ -2274,7 +2299,7 @@ lg_n() { # var n word : "1 error", "3 errors"
 src_code() { # source index -> SC (dot code) and SW (the state in words)
 	local i=$1 e1=${S_E1[$1]:-0} w1=${S_W1[$1]:-0} e24=${S_E24[$1]:-0} w24=${S_W24[$1]:-0}
 	SC=g SW="quiet"
-	if ((!S_RD[i])); then
+	if ((! S_RD[i])); then
 		SC=d SW="no access"
 		[[ ${S_KIND[$i]} == file && ${S_BY[$i]} == -1 ]] && SW="missing"
 		return
@@ -2311,7 +2336,7 @@ src_row() { # source index : its SOURCES row
 		if [[ ${S_BY[$i]} == -1 ]]; then
 			st=missing
 			((S_RN[i] > 0)) && st="rotated"
-		elif ((!S_RD[i])); then
+		elif ((! S_RD[i])); then
 			st="no access"
 		else
 			lg_hum st "${S_BY[$i]}"
@@ -2633,7 +2658,7 @@ det_source() { # source index [space-sheet view]
 		if ((S_RN[i] > 0)); then
 			lg_hum hm "${S_RBY[$i]}"
 			lg_n k "${S_RN[$i]}" file
-		det_field rotated "$k · $hm"
+			det_field rotated "$k · $hm"
 		else
 			det_field rotated "none"
 		fi
@@ -2812,7 +2837,7 @@ det_search() { # saved-search index
 }
 
 det_empty() {
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		det_head "logs"
 		DL+=("${TX}Finding log sources…${R}")
 		return
@@ -2909,7 +2934,7 @@ sheet_counts() {
 
 header_right2() { # cols -> H2 / H2P
 	local n=0 i
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		H2P="sources …"
 		H2="${DI}${H2P}${R}"
 		return
@@ -2934,14 +2959,14 @@ header_right2() { # cols -> H2 / H2P
 }
 
 empty_msg() {
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		EMSG="finding log sources…"
 	elif [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
 	else
 		case $SHEET in
 		0) EMSG="no log sources — i watches a file or folder" ;;
-		1) if [[ $ERR_STATE == done ]]; then EMSG="no errors or warnings in the last 24 h"; else EMSG="counting errors…"; fi ;;
+		1) if [[ $ERR_STATE == done ]]; then EMSG="no errors or warnings in the last 24 h"; elif [[ $ERR_STATE == pending ]]; then EMSG="counting errors…"; else EMSG="not counted yet — r counts"; fi ;;
 		3) EMSG="no saved searches — i adds one" ;;
 		*) EMSG="nothing here" ;;
 		esac
@@ -2950,7 +2975,7 @@ empty_msg() {
 
 on_return() { # after term_close: pick up changes, restart what was interrupted
 	load_searches
-	if ((DIRTY)) || [[ $RESUME == scan ]] || ((!LOADED)); then
+	if ((DIRTY)) || [[ $RESUME == scan ]] || ((! LOADED)); then
 		start_scan
 		return
 	fi
@@ -3127,15 +3152,6 @@ lg_clean() { # stdin -> stdout: a log line is untrusted text, so CR goes and con
 	LC_ALL=C tr -d '\015' | LC_ALL=C tr '\000-\010\013\014\016-\037\177' '?'
 }
 
-HAVE_LESS=0
-lg_pager() { # stdin (already clean) : less opened at the end, or plain output
-	if ((HAVE_LESS)); then
-		LESS='' LESSSECURE=1 less +G
-	else
-		cat
-	fi
-}
-
 lg_stamp() { # var local-seconds : 2026-12-10 10:00
 	local _s=$2 _d
 	_d=$((_s / 86400))
@@ -3164,7 +3180,7 @@ elev_setup() { # before a read in the open terminal: sudo for unreadable files, 
 	printf '\n'
 }
 
-view_src() { # source index : its newest lines in the pager (open terminal)
+view_src() { # source index : its newest lines (for page)
 	local i=$1 f=${S_ID[$1]}
 	local -a cmd
 	case ${S_KIND[$i]} in
@@ -3173,28 +3189,22 @@ view_src() { # source index : its newest lines in the pager (open terminal)
 			printf '  %s%s has no live file; v lists its rotated files.%s\n' "$YE" "$f" "$R"
 			return 1
 		fi
-		if ((HAVE_LESS)) && [[ -r $f ]]; then
-			# less shows control characters as ^X itself (no -R, LESS emptied).
-			LESS='' LESSSECURE=1 less -n +G -- "$f"
-		else
-			printf '  %s$ tail -n %s %s%s\n\n' "$DI" "$LOGS_TAIL" "$f" "$R"
-			r_root "$f" tail -n "$LOGS_TAIL" -- "$f" | lg_clean | lg_pager
-		fi
+		r_root "$f" tail -n "$LOGS_TAIL" -- "$f" | lg_clean
 		;;
 	journal)
 		cmd=(journalctl --no-pager -q -o short-iso -n "$LOGS_TAIL")
 		[[ -n $f ]] && cmd+=(-u "$f")
 		((SUDO_SCAN)) && cmd=(sudo -n "${cmd[@]}")
-		"${cmd[@]}" 2>&1 | lg_clean | lg_pager
+		"${cmd[@]}" 2>&1 | lg_clean
 		;;
-	docker) dk logs --timestamps --tail "$LOGS_TAIL" "$f" 2>&1 | lg_clean | lg_pager ;;
+	docker) dk logs --timestamps --tail "$LOGS_TAIL" "$f" 2>&1 | lg_clean ;;
 	event)
 		lg_now
 		F_SINCE=0 F_UNTIL=0 F_FLOOR=9 F_PAT="" F_RE=0 F_CI=1
 		FS_KEYS=("${S_KEY[$i]}") FS_NAMES=("${S_NAME[$i]}")
-		LOGS_EVENT_MAX=$LOGS_TAIL lg_find_run find /dev/stdout "" | lg_pager
+		LOGS_EVENT_MAX=$LOGS_TAIL lg_find_run find /dev/stdout ""
 		;;
-	*) ut_tmo 120 log show --style compact --last 10m 2>&1 | tail -n "$LOGS_TAIL" | lg_clean | lg_pager ;;
+	*) ut_tmo 120 log show --style compact --last 10m 2>&1 | tail -n "$LOGS_TAIL" | lg_clean ;;
 	esac
 }
 
@@ -3203,10 +3213,7 @@ do_view() { # Enter on a source
 	action_busy && return
 	sel_src || return
 	t_open "View — ${S_NAME[$SI]}"
-	printf '  %sthe newest lines · in less: G end, F follow, / search, q back%s\n\n' "$DI" "$R"
-	if view_src "$SI"; then
-		((HAVE_LESS)) && TERM_NOWAIT=1
-	fi
+	PAGE_END=1 page view_src "$SI"
 	term_close
 }
 
@@ -3220,7 +3227,7 @@ follow_events() { # channel : print new events every 2 s until Ctrl-C (wevtutil 
 	LG_RIDF=$tf LOGS_EVENT_MAX=20 lg_find_run find /dev/stdout ""
 	read -r last <"$tf"
 	trap 'stop=1' INT
-	while ((!stop)); do
+	while ((! stop)); do
 		sleep 2
 		((stop)) && break
 		EV_AFTER=${last:-0}
@@ -3245,7 +3252,7 @@ do_follow() { # f / L : follow live; Ctrl-C comes back to the TUI
 		[[ ${S_KIND[$k]} == file && -e ${S_ID[$k]} ]] || allfiles=0
 		files+=("${S_ID[$k]}")
 	done
-	if ((${#TG[@]} > 1 && !allfiles)); then
+	if ((${#TG[@]} > 1 && ! allfiles)); then
 		toast "following several sources at once works for log files only" "$YE"
 		return
 	fi
@@ -3334,50 +3341,64 @@ conf_put() { # file new-line [old-line] : append, or replace / delete (new-line 
 	tmp="$file.tmp.$$"
 	: >"$tmp" 2>/dev/null || return 1
 	while IFS= read -r line || [[ -n $line ]]; do
-		if ((!found)) && [[ ${line%$'\r'} == "$old" ]]; then
+		if ((! found)) && [[ ${line%$'\r'} == "$old" ]]; then
 			found=1
 			[[ -n $new ]] && printf '%s\n' "$new" >>"$tmp"
 			continue
 		fi
 		printf '%s\n' "$line" >>"$tmp"
 	done <"$file"
-	if ((!found)); then
+	if ((! found)); then
 		rm -f -- "$tmp"
 		return 2
 	fi
 	mv -- "$tmp" "$file"
 }
 
-sq_save_form() { # keys pattern mode window severity [old index] : ask the rest, validate, write
-	local keys=$1 pat=$2 mode=$3 win=$4 sev=$5 old=${6:-} name thr line dn="" dt=0 i
-	local re_w='^[0-9]{1,6}[mhdw]$'
-	[[ -n $old ]] && dn=${Q_NAME[$old]} dt=${Q_THR[$old]}
-	ask name "  name (letters, digits, . _ -): " "$dn"
-	[[ -n $name ]] || {
-		printf '  cancelled.\n'
+sq_name_ok() { # line old-index : 0 when the one parser takes it and the name is free ; 1 after form_bad
+	local i
+	lg_sq_parse "$1" || {
+		case $P_BAD in *name*) form_bad sq_n "$P_BAD" ;; *thresh*) form_bad sq_t "$P_BAD" ;; *) form_bad FORM_WIN "$P_BAD" ;; esac
 		return 1
 	}
-	case $win in all | today) ;; *)
-		if [[ ! $win =~ $re_w ]]; then
-			printf '  %sA saved search needs a relative window, not fixed dates.%s\n' "$YE" "$R"
-			ask win "  window (30m, 1h, 7d, today, all): " "24h"
-		fi
-		;;
-	esac
-	ask thr "  threshold (--check exits 1 above this count): " "$dt"
-	line="$name|$keys|$mode|$win|$sev|$thr|$pat"
-	if ! lg_sq_parse "$line"; then
-		printf '  %snot saved: %s%s\n' "$RE" "$P_BAD" "$R"
-		return 1
-	fi
 	for ((i = 0; i < ${#Q_NAME[@]}; i++)); do
-		[[ ${Q_NAME[$i]} == "$name" && $i != "$old" && -z ${Q_BAD[$i]} ]] && {
-			printf '  %snot saved: the name "%s" is taken.%s\n' "$RE" "$name" "$R"
+		[[ ${Q_NAME[$i]} == "$sq_n" && $i != "$2" && -z ${Q_BAD[$i]} ]] && {
+			form_bad sq_n "the name \"$sq_n\" is taken"
 			return 1
 		}
 	done
+	return 0
+}
+
+sq_rel_win() { # window : 0 when a saved search can use it
+	local re_w='^[0-9]{1,6}[mhdw]$'
+	[[ $1 == all || $1 == today || $1 =~ $re_w ]]
+}
+
+sq_save_check() {
+	sq_rel_win "$FORM_WIN" || {
+		form_bad FORM_WIN "a relative window (30m, 1h, 7d), today or all"
+		return 1
+	}
+	sq_name_ok "$sq_n|$keys|$FORM_MODE|$FORM_WIN|$FORM_SEV|$sq_t|$FORM_PAT" ""
+}
+
+sq_save_form() { # keys : the search just run (FORM_*) as a saved one: ask the rest, write
+	local keys=$1 sq_n sq_t
+	sq_rel_win "$FORM_WIN" || FORM_WIN=24h
+	form_new
+	form_note "Text, severity and sources stay as you searched."
+	form_add sq_n name text "" "letters, digits, . _ -"
+	form_add FORM_WIN window text "$FORM_WIN" "30m · 1h · 7d · today · all"
+	form_add sq_t threshold text 0 "--check exits 1 above this count"
+	form_run Save sq_save_check || return 1
+	sq_write "$sq_n|$keys|$FORM_MODE|$FORM_WIN|$FORM_SEV|$sq_t|$FORM_PAT"
+}
+
+sq_write() { # line [old index] : into searches.conf
+	local old=${2:-} name=${1%%|*}
 	if [[ -n $old ]]; then
-		conf_put "$SEARCH_FILE" "$line" "${Q_LINE[$old]}"
+		conf_put "$SEARCH_FILE" "$1" "${Q_LINE[$old]}"
 		case $? in
 		0) ;;
 		2)
@@ -3390,7 +3411,7 @@ sq_save_form() { # keys pattern mode window severity [old index] : ask the rest,
 			;;
 		esac
 	else
-		conf_put "$SEARCH_FILE" "$line" || {
+		conf_put "$SEARCH_FILE" "$1" || {
 			printf '  %scould not write %s%s\n' "$RE" "$SEARCH_FILE" "$R"
 			return 1
 		}
@@ -3400,45 +3421,62 @@ sq_save_form() { # keys pattern mode window severity [old index] : ask the rest,
 }
 
 FORM_PAT="" FORM_MODE="" FORM_WIN="" FORM_SEV=""
-find_form() { # [pattern mode window severity defaults] : ask the search fields -> F_* and FORM_*; 1 = cancelled
-	local a dre=N dcs=N
+find_fields() { # [pattern mode window severity] : the search part of a form; the caller owns f_re f_cs
+	local dre=n dcs=n
 	case ${2:-} in regex*) dre=y ;; esac
 	case ${2:-} in *-cs) dcs=y ;; esac
-	ask FORM_PAT "  text to find (Enter = every line): " "${1:-}"
+	form_add FORM_PAT "text to find" text "${1:-}" "empty = every line"
+	form_add f_re "regular expr." yn "$dre"
+	form_add f_cs "case-sensitive" yn "$dcs"
+	form_add FORM_WIN window text "${3:-24h}" "30m 1h 2d 1w · today · yesterday · 2026-12-10 · 2026-12-10 10:00..11:00 · all"
+	form_add FORM_SEV "from severity" pick "${4:-any}" "" "any|info|notice|warn|err|crit"
+}
+
+find_live() { # form hook
+	local x=0
+	[[ -n $FORM_PAT ]] || x=1
+	form_off f_re "$x"
+	form_off f_cs "$x"
+}
+
+find_check() { # form check -> F_*, FORM_MODE
 	if [[ $FORM_PAT == *[[:cntrl:]]* ]]; then
-		printf '  %scontrol characters cannot be searched for — cancelled.%s\n' "$RE" "$R"
+		form_bad FORM_PAT "control characters cannot be searched for"
 		return 1
 	fi
 	F_RE=0 F_CI=1 FORM_MODE=text
 	if [[ -n $FORM_PAT ]]; then
-		ask a "  a regular expression? [y/N] " "$dre"
-		[[ $a == [yY]* ]] && F_RE=1 FORM_MODE=regex
-		ask a "  case-sensitive? [y/N] " "$dcs"
-		[[ $a == [yY]* ]] && F_CI=0 FORM_MODE+=-cs
+		[[ $f_re == y ]] && F_RE=1 FORM_MODE=regex
+		[[ $f_cs == y ]] && F_CI=0 FORM_MODE+=-cs
 		if ((F_RE)); then
 			[[ "" =~ $FORM_PAT ]] 2>/dev/null
 			if (($? == 2)); then
-				printf '  %snot a valid regular expression — cancelled.%s\n' "$RE" "$R"
+				form_bad FORM_PAT "not a valid regular expression"
 				return 1
 			fi
 		fi
 	fi
-	printf '  %swindow: 30m 1h 2d 1w · today · yesterday · 2026-12-10 · 2026-12-10 10:00..11:00 · all%s\n' "$DI" "$R"
-	ask FORM_WIN "  time window: " "${3:-24h}"
 	lg_now
-	if ! lg_window "$FORM_WIN"; then
-		printf '  %s"%s" is not a time window — cancelled.%s\n' "$RE" "$FORM_WIN" "$R"
+	lg_window "$FORM_WIN" || {
+		form_bad FORM_WIN "\"$FORM_WIN\" is not a time window"
 		return 1
-	fi
+	}
 	F_SINCE=$W_SINCE F_UNTIL=$W_UNTIL
-	ask FORM_SEV "  severity floor (any, info, notice, warn, err, crit): " "${4:-any}"
-	if ! lg_floor "$FORM_SEV"; then
-		printf '  %s"%s" is not a severity — cancelled.%s\n' "$RE" "$FORM_SEV" "$R"
+	lg_floor "$FORM_SEV" || {
+		form_bad FORM_SEV "\"$FORM_SEV\" is not a severity"
 		return 1
-	fi
-	[[ -n $FORM_SEV ]] || FORM_SEV=any
+	}
 	F_FLOOR=$FL
 	F_PAT=$FORM_PAT
+	return 0
+}
+
+find_form() { # [note] : ask the search fields -> F_* and FORM_*; 1 = cancelled
+	local a f_re f_cs
+	form_new
+	[[ -n ${1:-} ]] && form_note "$1"
+	find_fields
+	form_run Search find_check find_live || return 1
 	if ((F_SINCE > 0)); then
 		lg_stamp a "$F_SINCE"
 		printf '  %sfrom %s' "$DI" "$a"
@@ -3480,11 +3518,7 @@ find_run_show() { # export(0/1) default-name : run the search of FS_KEYS, page o
 		ask a "  export to: " "$path"
 		[[ -n $a ]] && save_result "$out" "$a"
 	else
-		if ((HAVE_LESS)); then
-			LESS='' LESSSECURE=1 less -S -- "$out"
-		else
-			cat -- "$out"
-		fi
+		page cat -- "$out"
 		ask a "  save the result to a file? a path, y = $path, Enter = no: "
 		[[ $a == [yY] ]] && a=$path
 		[[ -n $a ]] && save_result "$out" "$a"
@@ -3502,13 +3536,12 @@ do_find() { # F (search) / D (export) : over the marked sources, else the select
 	t_open "$title — ${#TG[@]} source(s)"
 	FS_KEYS=() FS_NAMES=()
 	for i in "${TG[@]}"; do
-		printf '  %s·%s %s  %s%s%s\n' "$A" "$R" "${S_NAME[$i]//[[:cntrl:]]/?}" "$DI" "${S_KIND[$i]}" "$R"
 		FS_KEYS+=("${S_KEY[$i]}")
 		FS_NAMES+=("${S_NAME[$i]}")
 		keys+="${keys:+;}${S_KEY[$i]}"
 	done
-	printf '\n'
-	if ! find_form; then
+	printf -v a '%s · ' "${FS_NAMES[@]}"
+	if ! find_form "in: ${a% · }"; then
 		term_close "cancelled"
 		return
 	fi
@@ -3516,12 +3549,12 @@ do_find() { # F (search) / D (export) : over the marked sources, else the select
 	lg_safe_name dname "${S_NAME[${TG[0]}]##*/}"
 	((${#TG[@]} > 1)) && dname="logs-${#TG[@]}-sources"
 	find_run_show "$exp" "${dname:-logs}"
-	if ((!exp)); then
+	if ((! exp)); then
 		k=1
 		for i in "${FS_KEYS[@]}"; do lg_key_ok "$i" || k=0; done
 		if ((k)); then
 			ask a "  keep this as a saved search (for --check)? [y/N] "
-			[[ $a == [yY]* ]] && sq_save_form "$keys" "$FORM_PAT" "$FORM_MODE" "$FORM_WIN" "$FORM_SEV"
+			[[ $a == [yY]* ]] && sq_save_form "$keys"
 		fi
 	fi
 	LG_ELEV=""
@@ -3586,50 +3619,58 @@ sq_count() { # T : count a saved search in the background
 	}
 }
 
+sq_check() { # form check of sq_new
+	local k rest=$keys
+	[[ -n $rest ]] || {
+		form_bad keys "at least one source"
+		return 1
+	}
+	while [[ -n $rest ]]; do
+		k=${rest%%;*}
+		if [[ $k == "$rest" ]]; then rest=""; else rest=${rest#*;}; fi
+		lg_key_ok "$k" || {
+			form_bad keys "\"$k\" is not a source key"
+			return 1
+		}
+	done
+	find_check || return 1
+	sq_rel_win "$FORM_WIN" || {
+		form_bad FORM_WIN "a saved search needs a relative window (30m, 1h, 7d), today or all"
+		return 1
+	}
+	sq_name_ok "$sq_n|$keys|$FORM_MODE|$FORM_WIN|$FORM_SEV|$sq_t|$FORM_PAT" "$old"
+}
+
 sq_new() { # i / e on SEARCHES : the whole form (e: the selected search as defaults)
-	local old=${1:-} keys dk="" k rest ok=1
+	local old=${1:-} keys dk="" sq_n="" sq_t=0 f_re f_cs
 	action_busy && return
 	if [[ -n $old && -n ${Q_BAD[$old]} ]]; then
 		toast "a bad line has no fields to edit — E edits searches.conf" "$RE"
 		return
 	fi
 	if [[ -n $old ]]; then
-		dk=${Q_SRC[$old]}
-		t_open "Edit saved search — ${Q_NAME[$old]}"
+		dk=${Q_SRC[$old]} sq_n=${Q_NAME[$old]} sq_t=${Q_THR[$old]}
+		t_open "Edit saved search — $sq_n"
 	else
 		((NSRC > 0)) && [[ -n ${S_KEY[${SEL_SRC:-0}]:-} ]] && dk=${S_KEY[${SEL_SRC:-0}]}
 		t_open "New saved search"
-		printf '  %sTip: F on SOURCES searches the marked sources and offers to save that search.%s\n\n' "$DI" "$R"
 	fi
-	printf '  %ssources: keys separated by ;  —  file:/path  journal:  journal:UNIT  docker:NAME  event:CHANNEL%s\n' "$DI" "$R"
-	ask keys "  sources: " "$dk"
-	rest=$keys
-	[[ -n $rest ]] || ok=0
-	while [[ -n $rest ]]; do
-		k=${rest%%;*}
-		if [[ $k == "$rest" ]]; then rest=""; else rest=${rest#*;}; fi
-		lg_key_ok "$k" || {
-			printf '  %s"%s" is not a source key — cancelled.%s\n' "$RE" "$k" "$R"
-			ok=0
-			break
-		}
-	done
-	if ((!ok)); then
+	form_new
+	form_note "sources: file:/path · journal: · journal:UNIT · docker:NAME · event:CHANNEL"
+	[[ -n $old ]] || form_note "Tip: F on SOURCES searches the marked sources and offers to save that search."
+	form_add sq_n name text "$sq_n" "letters, digits, . _ -"
+	form_add keys sources text "$dk" "keys separated by ;"
+	if [[ -n $old ]]; then
+		find_fields "${Q_PAT[$old]}" "${Q_MODE[$old]}" "${Q_WIN[$old]}" "${Q_SEV[$old]}"
+	else
+		find_fields
+	fi
+	form_add sq_t threshold text "$sq_t" "--check exits 1 above this count"
+	form_run Save sq_check find_live || {
 		term_close "cancelled"
 		return
-	fi
-	if [[ -n $old ]]; then
-		find_form "${Q_PAT[$old]}" "${Q_MODE[$old]}" "${Q_WIN[$old]}" "${Q_SEV[$old]}" || {
-			term_close "cancelled"
-			return
-		}
-	else
-		find_form || {
-			term_close "cancelled"
-			return
-		}
-	fi
-	if sq_save_form "$keys" "$FORM_PAT" "$FORM_MODE" "$FORM_WIN" "$FORM_SEV" "$old"; then
+	}
+	if sq_write "$sq_n|$keys|$FORM_MODE|$FORM_WIN|$FORM_SEV|$sq_t|$FORM_PAT" "$old"; then
 		term_close "saved" "$GR"
 	else
 		term_close "not saved" "$RE"
@@ -4290,7 +4331,6 @@ main() {
 	pick_sudo
 	lg_bk
 	lg_roots
-	command -v less >/dev/null 2>&1 && HAVE_LESS=1
 
 	init_term
 	refresh_size

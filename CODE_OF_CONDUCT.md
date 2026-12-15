@@ -60,7 +60,7 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported privately to the maintainer through GitHub: open the repository's
-**Security** tab and use *Report a vulnerability*, or report the offending user
+**Security** tab and use _Report a vulnerability_, or report the offending user
 through GitHub's abuse report form. Please do not open a public issue for a
 conduct problem. All complaints will be reviewed and investigated promptly and
 fairly.

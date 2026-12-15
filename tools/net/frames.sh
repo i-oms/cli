@@ -62,10 +62,10 @@ W|eth0|HomeNet|82|866.7 Mbps|5 GHz|Wi-Fi 6|36
 U|203.0.113.44|||0
 EOF
 
-	W_KEY=("http:https://api.example.com/health" "tcp:db.internal:5432" \
+	W_KEY=("http:https://api.example.com/health" "tcp:db.internal:5432"
 		"ping:8.8.8.8" "dns:example.com:A" "http:https://old.example.com/status")
 	W_KIND=(http tcp ping dns http)
-	W_TGT=("https://api.example.com/health" "db.internal:5432" "8.8.8.8" \
+	W_TGT=("https://api.example.com/health" "db.internal:5432" "8.8.8.8"
 		"example.com:A" "https://old.example.com/status")
 	W_LBL=("api health" "primary db" "" "" "old status page")
 	W_OPT=("" "" "" "" "paused=1")

@@ -135,7 +135,10 @@ NK_OK=0 NK_HASH=0 NK_DUP=0 NK_BAD=0 NK_CA=0 NK_ED=0 NK_RSA=0 NK_EC=0 NK_OTHER=0
 RC_A=() RC_S=() RC_M=()
 
 # --- Small helpers (no lib: --list uses them) --------------------------------
-on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+on_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 ssh_x() { ssh ${SSH_F[@]+"${SSH_F[@]}"} "$@"; }
 
 trim_to() { # var text : text without leading/trailing blanks
@@ -757,7 +760,7 @@ host_state() { # host index -> HS (word) / HC (code)
 		HS=pattern
 		return
 	fi
-	if ((!H_IDOK[j])); then
+	if ((! H_IDOK[j])); then
 		HS="no key" HC=r
 		return
 	fi
@@ -1523,7 +1526,7 @@ cl_put() { # before (1-based; count+1 appends) line... : insert lines into CL
 block_check() { # file line alias : CL loaded and still holding that block
 	cfg_load "$1"
 	kw_of "${CL[$(($2 - 1))]:-}"
-	[[ $KW != other && ( $KV == "$3" || "match $KV" == "$3" ) ]] && return 0
+	[[ $KW != other && ($KV == "$3" || "match $KV" == "$3") ]] && return 0
 	printf '\n  %sThe config changed since it was read — press r and try again.%s\n' "$YE" "$R"
 	return 1
 }
@@ -1540,7 +1543,7 @@ cfg_save() { # file : CL -> file. Temp file, ssh -G check, backup, then replace.
 	}
 	{
 		for ((i = 0; i < n; i++)); do
-			if ((i == n - 1 && !CL_NL)); then printf '%s' "${CL[$i]}"; else printf '%s\n' "${CL[$i]}"; fi
+			if ((i == n - 1 && ! CL_NL)); then printf '%s' "${CL[$i]}"; else printf '%s\n' "${CL[$i]}"; fi
 		done
 	} >"$tmp"
 	if ! err=$(ssh -G -F "$tmp" cli-toolbox-check 2>&1 >/dev/null); then
@@ -1644,51 +1647,89 @@ cancelled() { # message
 }
 
 # --- Hosts -----------------------------------------------------------------------
+host_live() { # form hook of host_new: the key fields only when they apply
+	if [[ $key == "another file" ]]; then form_off kpath 0; else form_off kpath 1; fi
+	if [[ $key == "ssh's defaults" ]]; then form_off only 1; else form_off only 0; fi
+	FORM_NOTES=("Written to $SSH_CFG, above any \"Host *\" block (the first value wins).")
+}
+
+host_check() { # form check of host_new
+	local why
+	[[ -n $alias ]] || {
+		form_bad alias "an alias is needed"
+		return 1
+	}
+	why=$(alias_ok "$alias") || {
+		strip_to why "$why"
+		why=${why//$'\n'/ }
+		form_bad alias "${why#"${why%%[![:space:]]*}"}"
+		return 1
+	}
+	[[ $hn != *[[:space:]]* ]] || {
+		form_bad hn "a host name has no spaces"
+		return 1
+	}
+	[[ $port =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) || {
+		form_bad port "\"$port\" is not a port"
+		return 1
+	}
+	[[ $key != "another file" || -n $kpath ]] || {
+		form_bad kpath "which file?"
+		return 1
+	}
+}
+
 host_new() {
-	local alias hn user port id="" jump a opt k file=$SSH_CFG at i
+	local alias hn user port id="" jump opt k file=$SSH_CFG at i key kpath only fwd alive more
 	local -a bl=() extra=()
 	term_open "New host"
-	printf '  %sWritten to %s, above any "Host *" block (the first value wins).%s\n' "$DI" "$SSH_CFG" "$R"
-	printf '  %sEmpty alias cancels.%s\n\n' "$DI" "$R"
-	ask alias "  alias        (you will type: ssh <alias>) "
-	[[ -z $alias ]] && {
-		cancelled "new host cancelled"
-		return
-	}
-	alias_ok "$alias" || {
-		term_close "new host cancelled" "$YE"
-		return
-	}
-	ask hn "  HostName     (IP or DNS name) " "$alias"
-	ask user "  User         " "${USER:-${USERNAME:-}}"
-	ask port "  Port         " 22
-	if ! [[ $port =~ ^[0-9]+$ ]] || ((port < 1 || port > 65535)); then
-		printf '\n  %s"%s" is not a port.%s\n' "$YE" "$port" "$R"
-		term_close "new host cancelled" "$YE"
+	k="ssh's defaults"
+	for ((i = 0; i < ${#K_NAME[@]}; i++)); do [[ -n ${K_PRIV[$i]} ]] && k+="|${K_NAME[$i]}"; done
+	form_new
+	form_add alias alias text "" "you will type: ssh <alias>"
+	form_add hn HostName text "" "IP or DNS name; empty = the alias"
+	form_add user User text "${USER:-${USERNAME:-}}"
+	form_add port Port text 22
+	form_add key key pick "" "the key to log in with" "$k|another file"
+	form_add kpath "key file" text "" "path of the private key (~ works)"
+	form_add only "only this key" yn y "IdentitiesOnly: offer no other key"
+	form_add jump ProxyJump text "" "bastion alias or user@host[:port]; empty = direct"
+	form_add fwd "forward agent" yn n "the server may use your agent — trusted hosts only"
+	form_add alive "keep-alive" yn y "ServerAliveInterval 60, ServerAliveCountMax 3"
+	form_add more "more options" yn n "asks for lines such as LocalForward 8080 localhost:80"
+	if ! form_run Continue host_check host_live; then
+		term_close "new host cancelled"
 		return
 	fi
-	printf '\n  key to log in with:\n'
-	if pick_key "  IdentityFile (number or path, empty = ssh's defaults) "; then
-		tilde_of "$PK"
+	[[ -n $hn ]] || hn=$alias
+	port=$((10#$port))
+	case $key in
+	"ssh's defaults") ;;
+	"another file")
+		exp_home "$kpath"
+		tilde_of "$EP"
 		id=$TP
-		[[ -f $PK ]] || printf '  %s(%s does not exist yet)%s\n' "$YE" "$PK" "$R"
-	fi
-	ask jump "  ProxyJump    (bastion alias or user@host[:port], empty = direct) "
+		[[ -f $EP ]] || printf '  %s(%s does not exist yet)%s\n' "$YE" "$EP" "$R"
+		;;
+	*)
+		for ((i = 0; i < ${#K_NAME[@]}; i++)); do
+			[[ ${K_NAME[$i]} == "$key" && -n ${K_PRIV[$i]} ]] && tilde_of "${K_PRIV[$i]}" && id=$TP
+		done
+		;;
+	esac
 	bl=("Host $alias" "    HostName $hn")
 	[[ -n $user ]] && bl+=("    User $user")
 	((port != 22)) && bl+=("    Port $port")
 	if [[ -n $id ]]; then
 		bl+=("    IdentityFile $id")
-		ask a "  Offer only this key (IdentitiesOnly yes)? [Y/n] "
-		[[ $a == [nN]* ]] || bl+=("    IdentitiesOnly yes")
+		[[ $only == y ]] && bl+=("    IdentitiesOnly yes")
 	fi
 	[[ -n $jump ]] && bl+=("    ProxyJump $jump")
-	ask a "  ForwardAgent (the server may use your agent — trusted hosts only)? [y/N] "
-	[[ $a == [yY]* ]] && bl+=("    ForwardAgent yes")
-	ask a "  Keep-alive   (ServerAliveInterval 60, CountMax 3)? [Y/n] "
-	[[ $a == [nN]* ]] || bl+=("    ServerAliveInterval 60" "    ServerAliveCountMax 3")
-	printf '  %sMore options as "Key value" (LocalForward 8080 localhost:80, Compression yes…), empty = done.%s\n' "$DI" "$R"
-	while :; do
+	[[ $fwd == y ]] && bl+=("    ForwardAgent yes")
+	[[ $alive == y ]] && bl+=("    ServerAliveInterval 60" "    ServerAliveCountMax 3")
+	[[ $more == y ]] &&
+		printf '  %sMore options as "Key value" (LocalForward 8080 localhost:80, Compression yes…), empty = done.%s\n' "$DI" "$R"
+	while [[ $more == y ]]; do
 		ask opt "  option       "
 		[[ -z $opt ]] && break
 		k=${opt%%[[:space:]=]*}
@@ -1739,10 +1780,9 @@ edit_lines() { # file from to -> ED_OUT (lines after editing); 1 unchanged, 2 fa
 	(umask 077 && : >"$tmp") || return 2
 	for ((i = $2; i <= $3; i++)); do printf '%s\n' "${CL[$((i - 1))]}"; done >"$tmp"
 	pick_editor
-	printf '  %s$ %s %s%s\n' "$DI" "$ED" "$tmp" "$R"
 	# The editor may carry flags ("code --wait"), so it is split on spaces.
 	# shellcheck disable=SC2086
-	$ED "$tmp"
+	run_tty $ED "$tmp"
 	while IFS= read -r raw || [[ -n $raw ]]; do now+=("$raw"); done <"$tmp"
 	rm -f -- "$tmp"
 	ED_OUT=(${now[@]+"${now[@]}"})
@@ -1803,8 +1843,7 @@ host_edit() {
 			term_close "${H_ALIAS[$i]} saved" "$GR"
 			return
 		fi
-		ask a "  Edit it again? [Y/n] "
-		if [[ $a == [nN]* ]]; then
+		if confirm_yes "  Discard your edit (No opens it again)? [y/N] "; then
 			term_close "edit discarded — the config is unchanged" "$YE"
 			return
 		fi
@@ -1957,8 +1996,9 @@ host_connect() {
 	local i=$GI a=${H_ALIAS[$GI]%% *} rc
 	term_open "ssh $a"
 	printf '  %sexit or Ctrl-D ends the session and returns here.%s\n\n' "$DI" "$R"
-	ssh_x "$a"
+	run_tty ssh_x "$a"
 	rc=$?
+	TERM_NOWAIT=1 # the session is over; run_tty already held an error
 	if ((rc == 0)); then
 		reach_set "$a" ok "connected and logged in"
 		term_close "session to $a ended"
@@ -2026,41 +2066,50 @@ host_copyid() {
 }
 
 # --- Keys ------------------------------------------------------------------------
+key_check() { # form check of key_new; fills in an empty file name
+	local def n=2
+	if [[ -z $name ]]; then
+		case $t in ed25519-sk) def=id_ed25519_sk ;; ecdsa*) def=id_ecdsa ;; rsa*) def=id_rsa ;; *) def=id_ed25519 ;; esac
+		name=$def
+		while [[ -e $SSH_DIR/$name || -e $SSH_DIR/$name.pub ]]; do
+			name="${def}_$n"
+			n=$((n + 1))
+		done
+	fi
+	file_ok "$name" || {
+		form_bad name "\"$name\" is not a plain file name"
+		return 1
+	}
+	[[ ! -e $SSH_DIR/$name && ! -e $SSH_DIR/$name.pub ]] || {
+		form_bad name "$name exists — it is never overwritten"
+		return 1
+	}
+	[[ $rounds =~ ^[1-9][0-9]{0,3}$ ]] || {
+		form_bad rounds "a number from 1 to 9999"
+		return 1
+	}
+}
+
 key_new() {
-	local t name def cm rounds a n=2 file
+	local t name cm rounds a file
 	local -a args=()
 	term_open "New key"
-	printf '    %s1)%s ed25519      %srecommended: small, fast, strong%s\n' "$B" "$R" "$DI" "$R"
-	printf '    %s2)%s ed25519-sk   %shardware security key (FIDO2, touch to use)%s\n' "$B" "$R" "$DI" "$R"
-	printf '    %s3)%s ecdsa 521%s\n' "$B" "$R" "$R"
-	printf '    %s4)%s rsa 4096     %sfor old servers that know nothing newer%s\n\n' "$B" "$R" "$DI" "$R"
-	ask t "  type         " 1
+	form_new
+	form_add t type pick "" "ed25519 fits nearly always; -sk needs a FIDO2 key; rsa for very old servers" "ed25519|ed25519-sk|ecdsa 521|rsa 4096"
+	form_add name "file name" text "" "in $SSH_DIR; empty = the usual name for the type"
+	form_add cm comment text "${USER:-${USERNAME:-me}}@${HOSTNAME:-host}"
+	form_add rounds "KDF rounds" text 100 "how hard the passphrase is to brute-force"
+	if ! form_run "Create" key_check; then
+		term_close "new key cancelled"
+		return
+	fi
 	case $t in
-	2) args=(-t ed25519-sk) def=id_ed25519_sk ;;
-	3) args=(-t ecdsa -b 521) def=id_ecdsa ;;
-	4) args=(-t rsa -b 4096) def=id_rsa ;;
-	*) args=(-t ed25519) def=id_ed25519 ;;
+	ed25519-sk) args=(-t ed25519-sk) ;;
+	ecdsa*) args=(-t ecdsa -b 521) ;;
+	rsa*) args=(-t rsa -b 4096) ;;
+	*) args=(-t ed25519) ;;
 	esac
-	name=$def
-	while [[ -e $SSH_DIR/$name ]]; do
-		name="${def}_$n"
-		n=$((n + 1))
-	done
-	ask name "  file name    (in ${SSH_DIR}) " "$name"
-	if ! file_ok "$name"; then
-		printf '\n  %s"%s" is not a plain file name.%s\n' "$YE" "$name" "$R"
-		term_close "new key cancelled" "$YE"
-		return
-	fi
 	file="$SSH_DIR/$name"
-	if [[ -e $file || -e $file.pub ]]; then
-		printf '\n  %s%s exists — not overwriting it.%s\n' "$YE" "$file" "$R"
-		term_close "$name exists" "$YE"
-		return
-	fi
-	ask cm "  comment      " "${USER:-${USERNAME:-me}}@${HOSTNAME:-host}"
-	ask rounds "  KDF rounds   (how hard the passphrase is to brute-force) " 100
-	[[ $rounds =~ ^[0-9]+$ ]] || rounds=100
 	args+=(-a "$rounds" -C "$cm" -f "$file")
 	printf '\n  %sssh-keygen asks for a passphrase next. Empty = none; a passphrase plus the agent is safer.%s\n\n' "$DI" "$R"
 	ensure_dir
@@ -2335,7 +2384,7 @@ agent_addall() {
 		return
 	fi
 	for ((i = 0; i < ${#K_NAME[@]}; i++)); do
-		[[ -n ${K_PRIV[$i]} ]] && ((!K_LOADED[i])) && files+=("${K_PRIV[$i]}")
+		[[ -n ${K_PRIV[$i]} ]] && ((! K_LOADED[i])) && files+=("${K_PRIV[$i]}")
 	done
 	((${#files[@]})) || {
 		toast "every key is already in the agent" "$GR"
@@ -2554,66 +2603,95 @@ tun_rename_host() { # old new : saved tunnels through the old alias follow it
 	printf '%s\n' ${out[@]+"${out[@]}"} >"$TUN_FILE"
 }
 
+tun_live() { # form hook: the ends this kind has
+	local f
+	for f in pl rh rp bind pr lh lp pd; do form_off "$f" 1; done
+	FORM_NOTES=()
+	case $k in
+	local)
+		for f in pl rh rp bind; do form_off "$f" 0; done
+		form_note "A port here reaches a port behind the server (a database on the server)."
+		[[ $bind == 0.0.0.0 ]] && form_note "0.0.0.0: anyone on your network can use this tunnel."
+		;;
+	remote)
+		for f in pr lh lp; do form_off "$f" 0; done
+		form_note "A port on the server reaches a port here (show the server your dev app)."
+		;;
+	*)
+		form_off pd 0
+		form_note "A proxy here; traffic leaves from the server (browse as the server)."
+		;;
+	esac
+}
+
+tun_check() { # form check -> p spec name
+	local v n2 _r
+	[[ -n $host && $host != -* && $host != *[[:space:]]* ]] || {
+		form_bad host "an alias or user@host"
+		return 1
+	}
+	case $k in
+	local) set -- pl rp ;;
+	remote) set -- pr lp ;;
+	*) set -- pd ;;
+	esac
+	for v in "$@"; do
+		[[ ${!v} =~ ^[0-9]{1,5}$ ]] && ((10#${!v} >= 1 && 10#${!v} <= 65535)) || {
+			form_bad "$v" "\"${!v}\" is not a port"
+			return 1
+		}
+	done
+	p=${!1}
+	case $k in
+	local) spec="${bind:-127.0.0.1}:$p:${rh:-localhost}:$rp" ;;
+	remote) spec="$p:${lh:-localhost}:$lp" ;;
+	*) spec="127.0.0.1:$p" ;;
+	esac
+	for v in host rh lh bind; do
+		[[ ${!v} != *"|"* ]] || {
+			form_bad "$v" "no | allowed here"
+			return 1
+		}
+	done
+	name=${tname:-${host##*@}-$p}
+	name=${name//[^A-Za-z0-9._-]/-}
+	[[ -r $TUN_FILE ]] || return 0
+	while IFS='|' read -r n2 _r; do
+		[[ $n2 == "$name" ]] && {
+			form_bad tname "a tunnel named $name exists"
+			return 1
+		}
+	done <"$TUN_FILE"
+	return 0
+}
+
 tun_new() {
-	local k host name spec p rh rp bind lh lp a def=""
-	local i
+	local k host tname name="" spec="" p="" pl rh rp bind pr lh lp pd a def="" i
 	for ((i = 0; i < ${#H_ALIAS[@]}; i++)); do ((H_WILD[i])) || {
 		def=${H_ALIAS[$i]%% *}
 		break
 	}; done
 	term_open "New tunnel"
-	printf '    %sL%s local   a port here reaches a port behind the server  (database on the server)\n' "$B" "$R"
-	printf '    %sR%s remote  a port on the server reaches a port here      (show the server your dev app)\n' "$B" "$R"
-	printf '    %sD%s SOCKS   a proxy here; traffic leaves from the server  (browse as the server)\n\n' "$B" "$R"
-	ask k "  kind         " L
-	case $k in [rR]*) k=R ;; [dD]*) k=D ;; *) k=L ;; esac
-	ask host "  through host (alias or user@host) " "$def"
-	[[ -z $host ]] && {
-		cancelled "new tunnel cancelled"
+	form_new
+	form_add k kind pick local "" "local|remote|SOCKS proxy"
+	form_add host "through host" text "$def" "an alias, or user@host"
+	form_add pl "local port" text 8080
+	form_add rh "to host" text localhost "as the server sees it"
+	form_add rp "to port" text 80
+	form_add bind "listen on" text 127.0.0.1 "127.0.0.1 = this PC only, 0.0.0.0 = your network"
+	form_add pr "server port" text 8080 "opened on the server"
+	form_add lh "to host" text localhost "as this PC sees it"
+	form_add lp "to port" text 3000
+	form_add pd "SOCKS port" text 1080
+	form_add tname name text "" "empty = from the host and the port"
+	form_run Save tun_check tun_live || {
+		term_close "new tunnel cancelled"
 		return
 	}
-	case $k in
-	L)
-		ask p "  local port   " 8080
-		ask rh "  to host      (as the server sees it) " localhost
-		ask rp "  to port      " 80
-		ask bind "  listen on    (127.0.0.1 = this PC only, 0.0.0.0 = your network) " 127.0.0.1
-		spec="$bind:$p:$rh:$rp"
-		;;
-	R)
-		ask p "  server port  (opened on the server) " 8080
-		ask lh "  to host      (as this PC sees it) " localhost
-		ask lp "  to port      " 3000
-		spec="$p:$lh:$lp"
-		;;
-	D)
-		ask p "  SOCKS port   " 1080
-		spec="127.0.0.1:$p"
-		;;
-	esac
-	if ! [[ $p =~ ^[0-9]+$ ]]; then
-		printf '\n  %s"%s" is not a port.%s\n' "$YE" "$p" "$R"
-		term_close "new tunnel cancelled" "$YE"
-		return
-	fi
+	case $k in remote) k=R ;; local) k=L ;; *) k=D ;; esac
 	[[ $k != R ]] && port_busy "$p" && printf '  %sport %s is in use here — it will fail until that is freed.%s\n' "$YE" "$p" "$R"
-	[[ ${bind:-} == 0.0.0.0 ]] && printf '  %s0.0.0.0: anyone on your network can use this tunnel.%s\n' "$YE" "$R"
-	name="${host##*@}-$p"
-	name=${name//[^A-Za-z0-9._-]/-}
-	ask name "  name         " "$name"
-	name=${name//[^A-Za-z0-9._-]/-}
-	if [[ -r $TUN_FILE ]]; then
-		local n2 _r
-		while IFS='|' read -r n2 _r; do
-			[[ $n2 == "$name" ]] && {
-				printf '\n  %sA tunnel named %s exists.%s\n' "$YE" "$name" "$R"
-				term_close "$name exists" "$YE"
-				return
-			}
-		done <"$TUN_FILE"
-	fi
 	printf '%s|%s|%s|%s\n' "$name" "$k" "$spec" "$host" >>"$TUN_FILE"
-	printf '  %ssaved to %s%s\n' "$DI" "$TUN_FILE" "$R"
+	printf '  %s%s saved to %s%s\n' "$DI" "$name" "$TUN_FILE" "$R"
 	ask a "  Start it now? [Y/n] "
 	if [[ $a == [nN]* ]]; then
 		term_close "$name saved (stopped) — Enter starts it" "$GR"

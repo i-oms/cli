@@ -56,34 +56,34 @@ tab, plus `R` reset, `B` bold, `D` dim attribute.
 
 ### Base palette (accent = orange)
 
-| Token | Meaning | Truecolor | 256 | 16 | repad.dev source |
-| --- | --- | --- | --- | --- | --- |
-| `A` | accent, active, focus (redline) | `38;2;255;122;89` | `38;5;209` | `91` | `--accent #ff7a59` |
-| `A2` | secondary accent (paid), lavender | `38;2;185;168;255` | `38;5;147` | `35` | — |
-| `CY` | free tier / info, sky | `38;2;143;211;255` | `38;5;117` | `36` | `--highlight #8fd3ff` |
-| `GR` | installed / success, mint | `38;2;95;224;168` | `38;5;79` | `32` | `--ok #5fe0a8` |
-| `YE` | warning / action needed, amber | `38;2;255;210;122` | `38;5;222` | `33` | — |
-| `RE` | error, coral | `38;2;255;147;136` | `38;5;210` | `31` | `--error #ff9388` |
-| `DI` | secondary text, hints | `38;2;120;146;186` | `38;5;67` | `90` | near `--foreground-dim` |
-| `TX` | body text, ice | `38;2;222;233;250` | `38;5;189` | `37` | near `--foreground #eaf2ff` |
-| `MU` | muted text (values) | `38;2;185;204;232` | `38;5;153` | `37` | `--foreground-muted #b9cce8` |
-| `RU` | rules, divider (construction line) | `38;2;52;79;115` | `38;5;60` | `34` | `--border` over navy |
-| `SB` | selection / overlay surface | `48;2;20;54;95` | `48;5;17` | `44` | `--surface-raised #14365f` |
-| `TABBG` | active tab background | = accent | = accent | per accent | `--accent` |
-| `TABFG` | active tab foreground, navy ink | `38;2;10;35;66` | `38;5;17` | `30` | `--background #0a2342` |
+| Token   | Meaning                            | Truecolor          | 256        | 16         | repad.dev source             |
+| ------- | ---------------------------------- | ------------------ | ---------- | ---------- | ---------------------------- |
+| `A`     | accent, active, focus (redline)    | `38;2;255;122;89`  | `38;5;209` | `91`       | `--accent #ff7a59`           |
+| `A2`    | secondary accent (paid), lavender  | `38;2;185;168;255` | `38;5;147` | `35`       | —                            |
+| `CY`    | free tier / info, sky              | `38;2;143;211;255` | `38;5;117` | `36`       | `--highlight #8fd3ff`        |
+| `GR`    | installed / success, mint          | `38;2;95;224;168`  | `38;5;79`  | `32`       | `--ok #5fe0a8`               |
+| `YE`    | warning / action needed, amber     | `38;2;255;210;122` | `38;5;222` | `33`       | —                            |
+| `RE`    | error, coral                       | `38;2;255;147;136` | `38;5;210` | `31`       | `--error #ff9388`            |
+| `DI`    | secondary text, hints              | `38;2;120;146;186` | `38;5;67`  | `90`       | near `--foreground-dim`      |
+| `TX`    | body text, ice                     | `38;2;222;233;250` | `38;5;189` | `37`       | near `--foreground #eaf2ff`  |
+| `MU`    | muted text (values)                | `38;2;185;204;232` | `38;5;153` | `37`       | `--foreground-muted #b9cce8` |
+| `RU`    | rules, divider (construction line) | `38;2;52;79;115`   | `38;5;60`  | `34`       | `--border` over navy         |
+| `SB`    | selection / overlay surface        | `48;2;20;54;95`    | `48;5;17`  | `44`       | `--surface-raised #14365f`   |
+| `TABBG` | active tab background              | = accent           | = accent   | per accent | `--accent`                   |
+| `TABFG` | active tab foreground, navy ink    | `38;2;10;35;66`    | `38;5;17`  | `30`       | `--background #0a2342`       |
 
 ### Accent variants
 
 Only `A`, `A2` and `TABBG` change with the accent; `SB` is the same navy sheet
 for every accent. `CY/GR/YE/RE/DI/TX/MU/RU/SB/TABFG` stay fixed.
 
-| Accent | `A` = `TABBG` hue (TC / 256 / 16 fg / 16 bg) | `A2` (TC / 256) | Gradient `g1 → g2` |
-| --- | --- | --- | --- |
-| orange (default) | 255,122,89 / 209 / 91 / 41 | 185,168,255 / 147 | 255,122,89 → 255,176,120 |
-| blue | 122,170,255 / 111 / 34 / 44 | 185,168,255 / 147 | 122,170,255 → 143,211,255 |
-| violet | 185,168,255 / 147 / 35 / 45 | 122,170,255 / 111 | 185,168,255 → 122,170,255 |
-| cyan | 143,211,255 / 117 / 36 / 46 | 185,168,255 / 147 | 143,211,255 → 95,224,168 |
-| green | 95,224,168 / 79 / 32 / 42 | 143,211,255 / 117 | 95,224,168 → 143,211,255 |
+| Accent           | `A` = `TABBG` hue (TC / 256 / 16 fg / 16 bg) | `A2` (TC / 256)   | Gradient `g1 → g2`        |
+| ---------------- | -------------------------------------------- | ----------------- | ------------------------- |
+| orange (default) | 255,122,89 / 209 / 91 / 41                   | 185,168,255 / 147 | 255,122,89 → 255,176,120  |
+| blue             | 122,170,255 / 111 / 34 / 44                  | 185,168,255 / 147 | 122,170,255 → 143,211,255 |
+| violet           | 185,168,255 / 147 / 35 / 45                  | 122,170,255 / 111 | 185,168,255 → 122,170,255 |
+| cyan             | 143,211,255 / 117 / 36 / 46                  | 185,168,255 / 147 | 143,211,255 → 95,224,168  |
+| green            | 95,224,168 / 79 / 32 / 42                    | 143,211,255 / 117 | 95,224,168 → 143,211,255  |
 
 In 16-color mode `A2` is `35` (magenta), or `34` when the accent itself is
 violet. In 256/16 modes the wordmark is bold accent, no gradient. All of this
@@ -136,17 +136,17 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 
 ### Full layout (≥ 64×16, or `layout=comfortable`)
 
-| Row | Content |
-| --- | --- |
-| 1 | wordmark + version left; `DWG <no> · OS · shell` right |
-| 2 | subtitle left; node · npm right |
-| 3 | rule |
-| 4 | sheet-numbered tabs, or the search prompt while searching |
-| 5 | rule with `┬` on the divider column |
-| 6 … `rows-3` | two panes: list left, details right |
-| `rows-2` | rule with `┴` on the divider column |
-| `rows-1` | key legend |
-| `rows` | status legend left, `counters │ SHEET nn/nn` right (or toast) |
+| Row          | Content                                                       |
+| ------------ | ------------------------------------------------------------- |
+| 1            | wordmark + version left; `DWG <no> · OS · shell` right        |
+| 2            | subtitle left; node · npm right                               |
+| 3            | rule                                                          |
+| 4            | sheet-numbered tabs, or the search prompt while searching     |
+| 5            | rule with `┬` on the divider column                           |
+| 6 … `rows-3` | two panes: list left, details right                           |
+| `rows-2`     | rule with `┴` on the divider column                           |
+| `rows-1`     | key legend                                                    |
+| `rows`       | status legend left, `counters │ SHEET nn/nn` right (or toast) |
 
 - Left pane width `lw = clamp(floor(cols * 0.46), 36, cols - 26)`; divider on
   column `lw+1` as `│`; right pane `rw = cols - lw - 1`; detail width
@@ -171,15 +171,15 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 
 ### Compact layout (< 64×16, or `layout=compact`)
 
-| Row | Content |
-| --- | --- |
-| 1 | wordmark + version left, OS right |
-| 2 | rule |
-| 3 | tabs, or search prompt |
-| 4 | rule |
-| 5 … `rows-2` | one line per item |
-| `rows-1` | rule |
-| `rows` | keys left, "N shown" right |
+| Row          | Content                           |
+| ------------ | --------------------------------- |
+| 1            | wordmark + version left, OS right |
+| 2            | rule                              |
+| 3            | tabs, or search prompt            |
+| 4            | rule                              |
+| 5 … `rows-2` | one line per item                 |
+| `rows-1`     | rule                              |
+| `rows`       | keys left, "N shown" right        |
 
 - `namew = max(8, cols - 21)`; each row is `namew + 20` cells:
   marker, dot, name, tier, right-aligned 10-cell status. A tool with no tier
@@ -313,6 +313,25 @@ cursor-addressed write, `sheet_spin_draw` in `lib/tui.sh`, `agents_spin_draw`
 in the agents tool) and skips the full frame, so the frame above it does not
 redraw while the job runs.
 
+**Cancelling a job** — a job runs in its own process group, so `bg_stop` ends
+everything it started, not only the wrapper. `Esc` on the bare list (nothing
+marked, no overlay) calls `job_cancel`: a scan stops at once; a quick action
+(`JOB=act`) may be half done, so the first `Esc` says so and a second one
+within 5 s stops it. The cancelled job reaches `job_collect` as died
+(`bg_poll` 2), so the tool resets its state there as for any failure; a
+collect branch must therefore not start the same job again. Nor may it leave
+old rows under a new name: when the selection changed before the job, clear the
+rows (`git`) or go back to what is loaded (`db`), since actions run against the
+selection. Once a job has run
+for 10 s the status line adds ` · 12s · Esc cancels` when it fits. There is no
+automatic time limit: a slow pull or build is legitimate.
+
+**Keys faster than frames** — after an event that only moves, scrolls or types
+a query (`ev_moves`), the frame is skipped while more input waits, for at most
+0.1 s (`draw_due`), and a finished job waits to be applied. Any other event
+first gets the skipped frame (`ev_settle`), because clicks and actions rely on
+the geometry `render` computes. Bash 3.2 draws every frame.
+
 **Determinate progress (prog protocol)** — a job whose units can be counted
 exposes them through a progress file in `$TMPDIR`: the parent calls
 `prog_begin [TOTAL]` before `bg_start` (an empty total defers; the job
@@ -436,12 +455,9 @@ few hooks (`build_list` via `add_row`, `build_details`, `prim_label`,
 panes are built with `det_head`, `det_field`, `det_state`, `det_list`,
 `dl_wrap` (`det_sub` section lines and the graphs above), then `cta_mark`,
 `dl_cta`, `dl_keys` and finally `det_trim`, which turns the middle into the
-scroll window so the caption and action hints always show. Leaving the
-TUI goes through `term_open` / `run_shown` / `confirm_yes` / `term_close`
-(a file to choose there: `pick_file var [dir] [glob]`, numbered folder
-listings from `$PWD` — number opens or picks, `0` up, a typed path, `n`/`p`
-pages, `/text` filters, `.` hidden, Enter cancels — never a bare path
-prompt), quick state changes through `quick` (spinner, then a `✔`/`✖` toast). The hook
+scroll window so the caption and action hints always show. An
+action that asks, prints or runs something opens an **action screen** (below),
+quick state changes through `quick` (spinner, then a `✔`/`✖` toast). The hook
 contract is documented at the top of that section of `lib/tui.sh`; a new
 multi-sheet tool starts from it, not from a copy of another tool.
 
@@ -460,6 +476,39 @@ before it is drawn, and a secret value appears only in this view (and in
 the raw form), never in the detail pane or a plain table — a count stands
 in there.
 
+**Action screen** — `term_open TITLE` … `term_close [toast] [color]`. No action
+ever drops to the shell's screen. Row 1 is `<title>  › <action>`, row 2 a rule;
+the body below is a terminal scroll region where the tool's text (`printf`) and
+its commands' output scroll; the last four rows are the **dock**: a rule, a
+bold label, the input or result, and a dim key line. Inside it:
+
+- **Input** — `ask VAR PROMPT [default]`: `› text▏` in the dock. The default is
+  a dim placeholder (`Enter` keeps it, `Tab` edits it); `Esc` clears, and leaves
+  an empty field empty. A prompt ending in `[y/N]` or `[Y/n]` becomes a dialog.
+  `Esc` there means No, so word the question so that No is the safe answer.
+  `ask_secret` shows `•` only and never prints the value.
+- **Dialog** — `confirm_yes PROMPT`: `› Yes    No`, No selected. `←`/`→`, `Tab`,
+  `y`/`n` or a click choose; only `Enter` (or a second click) confirms; `Esc` is
+  No. The full question also stands in the body, where it can wrap.
+- **Form** — `form_new`, `form_add VAR LABEL KIND [default] [hint] [choices]`
+  (`text`, `secret`, `yn`, `pick`), `form_run BUTTON [check] [live]`: three or
+  more questions belong on one page, not in a row of prompts. The live hook
+  hides fields that do not apply (`form_off`) and fills `FORM_NOTES` (a
+  preview; `form_note TEXT` adds a wrapped line). The form draws over the page,
+  so explain with notes, not with text printed before it; the check names the field to fix (`form_bad`). `Esc` cancels.
+- **File picker** — `pick_file VAR [dir] [glob]`: never a bare path prompt.
+- **Output** — `run_shown CMD…` prints the command, then its output live. What
+  it captured can be scrolled from the result (`↑`). Programs that ask on the
+  terminal themselves keep it as their output (`act_direct` in `lib/tui.sh`).
+- **Viewer** — `page CMD…`: long text, scrolled both ways, `/` `n` `N` search,
+  `q` back; a short answer is just printed. `PAGE_END=1` opens at the end.
+  Control sequences other than colors are made harmless. No `less`.
+- **List before a question** — pipe it through `act_list`: one that does not
+  fit opens in the viewer first, so nothing is confirmed unseen.
+- **Whole-terminal programs** — shells, editors, `docker exec -it`: `run_tty
+  CMD…`, the only exception. It shows the hand-off header, holds the screen when
+  the program failed (its message must be readable), then restores the page.
+
 **Help overlay** — `?`; the complete key map plus mouse hints; one action per
 line with aligned descriptions; closes with `?` or `Esc`.
 
@@ -469,25 +518,25 @@ line with aligned descriptions; closes with `?` or `Esc`.
 
 ## 6. Interaction conventions
 
-| Key | Action |
-| --- | --- |
-| `↑`/`↓`, `j`/`k` | move |
-| `PgUp`/`PgDn` | move one page (8 rows) |
-| `Home`/`g`, `End`/`G` | first / last |
-| `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filters |
-| `<`/`>`, `Shift-←`/`Shift-→` | sheet tools: scroll long names in the list sideways |
-| `]` / `[`, `Shift-↑`/`Shift-↓` | sheet tools: focus the detail pane (then `↑`/`↓`, `PgUp`/`PgDn`, `g`/`G` scroll it) / back to the list; scroll it from either side |
-| `Enter`, `o` | activate (open; install first if needed) |
-| `i` | install |
-| `u` | uninstall (confirmed) — the dispatcher uses it for its own launcher command |
-| `c` | clear cache (confirmed) |
-| `r` | refresh state |
-| `/` | search |
-| `s` | settings |
-| `?` | help |
-| `q`, `Q`, `Ctrl-C` | quit and restore the terminal (standalone) |
-| `q`, `b` | hosted by the toolbox: back to the toolbox's tool list |
-| `Q`, `Ctrl-C` | hosted by the toolbox: quit the tool and the toolbox |
+| Key                                 | Action                                                                                                                             |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `↑`/`↓`, `j`/`k`                    | move                                                                                                                               |
+| `PgUp`/`PgDn`                       | move one page (8 rows)                                                                                                             |
+| `Home`/`g`, `End`/`G`               | first / last                                                                                                                       |
+| `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filters                                                                                                                      |
+| `<`/`>`, `Shift-←`/`Shift-→`        | sheet tools: scroll long names in the list sideways                                                                                |
+| `]` / `[`, `Shift-↑`/`Shift-↓`      | sheet tools: focus the detail pane (then `↑`/`↓`, `PgUp`/`PgDn`, `g`/`G` scroll it) / back to the list; scroll it from either side |
+| `Enter`, `o`                        | activate (open; install first if needed)                                                                                           |
+| `i`                                 | install                                                                                                                            |
+| `u`                                 | uninstall (confirmed) — the dispatcher uses it for its own launcher command                                                        |
+| `c`                                 | clear cache (confirmed)                                                                                                            |
+| `r`                                 | refresh state                                                                                                                      |
+| `/`                                 | search                                                                                                                             |
+| `s`                                 | settings                                                                                                                           |
+| `?`                                 | help                                                                                                                               |
+| `q`, `Q`, `Ctrl-C`                  | quit and restore the terminal (standalone)                                                                                         |
+| `q`, `b`                            | hosted by the toolbox: back to the toolbox's tool list                                                                             |
+| `Q`, `Ctrl-C`                       | hosted by the toolbox: quit the tool and the toolbox                                                                               |
 
 - **Tool-specific keys** extend the table without reusing its letters for
   something else. The docker tool keeps `i` = new (run / pull / create),
@@ -661,9 +710,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
   amber for an index never scanned, coral for an invalid one, dim disabled.
   The row browser is a loop in the open terminal that ends on its own `q`,
   so it sets `TERM_NOWAIT=1` and `term_close` skips the "Press Enter" step
-  once; its pages go through `page` with `PAGE_FLAGS=-RSFX` (wide rows
-  scroll sideways, a short page stays on screen). Both are in `lib/tui.sh`
-  for any tool with the same need.
+  once; its pages go through `page` (§5 "Action screen").
   The runners tool keeps `i` new (a runner: download, register, service),
   `I` adopt an existing folder (nginx's `I` import), `t` start/stop, `R`
   restart, `L` follow logs, `v` view, `e` edit (the runner's `.env`), `c`
@@ -680,12 +727,12 @@ line with aligned descriptions; closes with `?` or `Esc`.
   bare list drops the marks. A marked row shows an accent `✔` in the cell
   between the selection bar and the dot (that cell is a space otherwise, so
   nothing shifts). The status line reads `✔ N marked · Space toggle  a
-  all/none  d remove all`; in compact layout the counter becomes
+all/none  d remove all`; in compact layout the counter becomes
   `✔ N marked`. Bulk actions confirm once, list every item, and clear the
   marks. Capitals are used where the lowercase
   letter is taken (`r` refresh / `R` restart, `l` right / `L` logs, `s`
   settings / `S` stats, `k` up / `K` kill). Destructive keys always confirm
-  outside the TUI.
+  with the dialog of an action screen (§5).
 - **Hosted tools.** The toolbox TUI starts a tool with `TOOLBOX_HOST=1`
   (`HOSTED=1` in `lib/tui.sh`). The tool leaves through `host_exit back|quit`,
   which sets `EXIT_RC` to `HOST_RC_BACK` (200) or `HOST_RC_QUIT` (201); `main`
@@ -700,13 +747,12 @@ line with aligned descriptions; closes with `?` or `Esc`.
   mouse off, screen kept) and `draw_handoff` (`<title>  › <tool>`, a rule, and
   a yellow `⠋ opening <tool>…` line), and the tool paints over it. A hosted
   tool exits through `leave_term`, which keeps the screen for the toolbox to
-  repaint; standalone, `leave_term` is `restore_term`. Only actions that run
-  another program in the terminal (install, uninstall, opening an agent) still
-  leave the alternate screen, because that output belongs to the shell.
+  repaint; standalone, `leave_term` is `restore_term`. Actions stay on it
+  too (§5 "Action screen").
 
 - Key decoding is shared (`read_ev` in `lib/tui.sh`) and must accept **both**
   Enter encodings: CR (`\r`, usual in raw mode) and LF (`\n`, Windows/ConPTY).
-  `read -n1` consumes an LF as its delimiter and returns an *empty* string with
+  `read -n1` consumes an LF as its delimiter and returns an _empty_ string with
   status 0, so an empty read is Enter — never an empty `KEY:` that gets dropped.
 - **Live resize.** Every layout is computed from `COLS`/`ROWS` on each render,
   so resizing the window re-lays out the whole screen (full ↔ compact ↔ "too
@@ -734,12 +780,11 @@ line with aligned descriptions; closes with `?` or `Esc`.
 - One overlay at a time; `?` closes settings, `s` closes help.
 - Always restore the alternate screen, cursor, mouse reporting and `stty`
   state on exit and on `INT`/`TERM`/`HUP`.
-- Every action that leaves the TUI (install, launch) restores the terminal
-  first, prints plain output, waits for Enter, then re-enters the TUI and
-  refreshes. The action runs as a **child process**, never `exec`: the UI must
-  outlive whatever it started, and the tool's output has to stay readable on
-  the normal screen until the user acknowledges it. Report the child's exit
-  status (`returned` / `exited with code N`) before the prompt.
+- Every action (install, launch, edit) runs on an action screen, waits for
+  Enter, then returns to the list and refreshes. It runs as a **child
+  process**, never `exec`: the UI must outlive whatever it started, and the
+  output has to stay readable until the user acknowledges it. The dock reports
+  the exit status (`✔ done` / `✖ exited with code N`).
 
 ---
 
@@ -751,11 +796,11 @@ line with aligned descriptions; closes with `?` or `Esc`.
 - Keys used by the agents tool (reuse these names for new tools where the
   concept exists):
 
-  | Key | Values | Default |
-  | --- | --- | --- |
+  | Key      | Values                                  | Default  |
+  | -------- | --------------------------------------- | -------- |
   | `accent` | `orange` `blue` `violet` `cyan` `green` | `orange` |
-  | `colors` | `auto` `truecolor` `256` `16` | `auto` |
-  | `layout` | `auto` `comfortable` `compact` | `auto` |
+  | `colors` | `auto` `truecolor` `256` `16`           | `auto`   |
+  | `layout` | `auto` `comfortable` `compact`          | `auto`   |
 
 - Write the file only when something actually changes; tolerate a read-only
   directory (silently skip persistence, keep the live change).
@@ -771,7 +816,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
    copy its helpers; use `det_head`, `joint_rule_to`, `sheet_tag` and `dwg_tag`
    for the blueprint chrome; a multi-sheet tool uses the sheet layer (§5
    "Sheet tools"). The settings overlay (`draw_settings`), the help
-   box fitting (`help_box`: put the lines in `BOX`), `confirm_yes`,
+   box fitting (`help_box`: put the lines in `BOX`), the action screen (§5),
    `on_windows` and `detect_os` are shared too.
 2. Reuse the palette tokens and accent overrides from §2 — no new hex values.
 3. 2-cell margins, header + rule, key legend, status line; 40×8 floor with a

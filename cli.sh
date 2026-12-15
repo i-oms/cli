@@ -21,7 +21,6 @@
 # ============================================================================
 set -u
 
-
 # Real directory of this script, following symlinks. `install` writes a shim
 # rather than a link, but a hand-made symlink must still work: dirname of the
 # link's path would point at the link's folder and find no tools/. macOS has no
@@ -461,8 +460,15 @@ remove_path_block() { # file
 	tmp="$f.cli-toolbox.$$"
 	: >"$tmp" 2>/dev/null || return 1
 	while IFS= read -r l || [[ -n $l ]]; do
-		if [[ $l == "$PATH_MARK_BEGIN" ]]; then skip=1; found=1; continue; fi
-		if [[ $l == "$PATH_MARK_END" ]]; then skip=0; continue; fi
+		if [[ $l == "$PATH_MARK_BEGIN" ]]; then
+			skip=1
+			found=1
+			continue
+		fi
+		if [[ $l == "$PATH_MARK_END" ]]; then
+			skip=0
+			continue
+		fi
 		((skip)) || printf '%s\n' "$l" >>"$tmp"
 	done <"$f"
 	# A block whose end marker is gone (hand-edited) would take the rest of
@@ -475,7 +481,10 @@ remove_path_block() { # file
 	if ((found)); then
 		# Written in place (not moved over): a symlinked profile stays a link
 		# and the file keeps its mode.
-		cat "$tmp" >"$f" 2>/dev/null || { rm -f "$tmp"; return 1; }
+		cat "$tmp" >"$f" 2>/dev/null || {
+			rm -f "$tmp"
+			return 1
+		}
 	fi
 	rm -f "$tmp"
 	return 0
@@ -578,7 +587,7 @@ cmd_uninstall() {
 		# or — after `./cli.sh install` from a clone you work in — the work
 		# itself. So it is named and asked for; without a terminal it stays
 		# unless --yes was given.
-		if ((!yes)); then
+		if ((! yes)); then
 			if [[ -t 0 ]]; then
 				printf '  Install folder: %s\n' "$ROOT"
 				[[ -e $ROOT/.git ]] && printf '  It is a git checkout: local commits and changes in it go too.\n'
@@ -1254,14 +1263,7 @@ launch_selected() {
 		return
 	fi
 
-	printf '\n'
-	if ((rc == 0)); then
-		printf '  %s%s returned%s\n' "$DI" "$name" "$R"
-	else
-		printf '  %s%s exited with code %s%s\n' "$RE" "$name" "$rc" "$R"
-	fi
-	printf '  %sPress Enter to return to the toolbox…%s' "$DI" "$R"
-	read -r _ || true
+	act_after "$name" "$rc"
 
 	# Re-enter the UI and pick up anything the tool changed on disk (forks
 	# first, while the tool's output is still on screen; then clear and draw).
@@ -1283,10 +1285,8 @@ remove_command() {
 	local name=${shim##*/} dir=.
 	case $shim in */*) dir=${shim%/*} ;; esac
 
-	restore_term
-	printf '\n\n'
-	printf '  %sRemove the %s command%s\n' "$B" "$name" "$R"
-	printf '  %s\n\n' "──────────────────────────────────────────────"
+	stamping=0 # term_open stops run_tui's background stamp job
+	term_open "Remove the $name command"
 	printf '  command : %s\n' "$shim"
 	printf '  keeps   : this folder, your settings and every tool\n\n'
 
@@ -1302,12 +1302,12 @@ remove_command() {
 	else
 		printf '  cancelled — nothing removed.\n'
 	fi
-	printf '\n  %sPress Enter to return to the toolbox…%s' "$DI" "$R"
-	read -r _ || true
-
-	init_term
-	printf '\e[2J\e[H'
-	refresh_size
+	case $rc in
+	0) ACT_RES="$GR✔ removed$R" ;;
+	2) ACT_RES="${DI}nothing removed$R" ;;
+	*) ACT_RES="$RE✖ could not remove it$R" ;;
+	esac
+	term_close
 	if ((rc == 0)); then
 		toast "$name command removed" "$GR"
 	elif ((rc == 2)); then
@@ -1440,6 +1440,7 @@ handle_ev() {
 run_tui() {
 	require_lib
 	TUI_TITLE="CLI TOOLBOX"
+	TUI_NAME="the toolbox"
 	TUI_DWG="TBX-000"
 	shopt -s checkwinsize 2>/dev/null
 	load_settings
@@ -1459,7 +1460,7 @@ run_tui() {
 	# No stamp yet (an install from before stamping, a fresh clone) or HEAD has
 	# moved past it: re-stamp in the background, git never runs in front of the
 	# UI. The header picks the new version up when the job ends.
-	local stamping=0 want_stamp=0
+	local stamping=0 want_stamp=0 draw=1
 	if [[ $TOOLBOX_VERSION == dev || $TOOLBOX_VERSION == *+dev ]] && [[ -e $ROOT/.git ]] &&
 		command -v git >/dev/null 2>&1; then
 		want_stamp=1
@@ -1470,10 +1471,12 @@ run_tui() {
 			bg_poll
 			if (($? != 1)); then # finished (0) or died (2): read whatever is on disk
 				stamping=0
+				draw=1
 				resolve_version "$ROOT"
 			fi
 		fi
-		render
+		((draw || FR_DIRTY)) && draw_due
+		draw=1
 		# Fork only after the first frame is up (forks cost ~250 ms here).
 		if ((want_stamp)); then
 			want_stamp=0
@@ -1481,7 +1484,11 @@ run_tui() {
 		fi
 		if ((stamping)); then EV_TICK=$TICK_TMO; else EV_TICK=0; fi
 		read_ev || break
-		[[ $EV == TICK ]] && continue
+		if [[ $EV == TICK ]]; then
+			draw=0 # the stamp job has no spinner: nothing on screen changes
+			continue
+		fi
+		ev_settle
 		handle_ev || break
 		((QUIT_ALL)) && break # a hosted tool chose "quit all" (Q)
 	done

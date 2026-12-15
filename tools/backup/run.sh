@@ -101,18 +101,18 @@ BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
 CNT=(0 0 0)
-SJ=0          # the job whose snapshots sheet 02 shows
-LAST_SCAN=0   # $SECONDS of the last finished scan (auto-refresh while running)
+SJ=0        # the job whose snapshots sheet 02 shows
+LAST_SCAN=0 # $SECONDS of the last finished scan (auto-refresh while running)
 
 # What the scan found (scan_apply)
 NOW_HUMAN=""
-SCHED_BE=""   # crontab | schtasks | none
-JOBS_ERR=""   # the jobs file could not be read
+SCHED_BE="" # crontab | schtasks | none
+JOBS_ERR="" # the jobs file could not be read
 J_LINE=() J_RAW=() J_ID=() J_TYPE=() J_SRC=() J_DEST=() J_SCHED=() J_KEEP=() J_EXCL=() J_OPT=() J_BAD=()
 J_FREE=() J_RC=() J_WHEN=() J_AGO=() J_DUR=() J_LKB=() J_LARCH=() J_LMSG=() J_PID=()
 J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=()
 J_STRIP=() J_HIST=() # per job: run results oldest first (g y r d), snapshot sizes in KB
-BK_HV="" # the size history det_spark_row reads
+BK_HV=""             # the size history det_spark_row reads
 P_JOB=() P_PATH=() P_KB=() P_FILES=() P_VER=() P_VMSG=()
 G_WHEN=() G_ID=() G_ST=() G_MSG=()
 
@@ -128,7 +128,10 @@ LIST_BOTTOM=21
 #  Library-free part: jobs file, schedule evaluator, runner, verify, scan.
 #  Nothing here may call a lib/tui.sh function (--run runs from cron).
 # ============================================================================
-bk_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+bk_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 bk_dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
 
@@ -334,7 +337,11 @@ bk_write_jobs() { # op line-no new-raw expected-raw : set | del | add -> rewrite
 			while IFS= read -r raw || [[ -n $raw ]]; do
 				n=$((n + 1))
 				if ((n == no)) && [[ $op != add ]]; then
-					[[ $raw == "$want" ]] || { hit=2; printf '%s\n' "$raw"; continue; }
+					[[ $raw == "$want" ]] || {
+						hit=2
+						printf '%s\n' "$raw"
+						continue
+					}
 					hit=1
 					[[ $op == set ]] && printf '%s\n' "$new"
 					continue
@@ -445,7 +452,10 @@ bk_cwords() { # expr -> BCW, the schedule in words
 		local out=""
 		IFS=, read -r -a ds <<<"$dow"
 		for x in "${ds[@]}"; do
-			if [[ $x =~ ^[0-7]$ ]]; then bk_dayname "$x"; out+="${out:+,}$BDN"; else out+="${out:+,}$x"; fi
+			if [[ $x =~ ^[0-7]$ ]]; then
+				bk_dayname "$x"
+				out+="${out:+,}$BDN"
+			else out+="${out:+,}$x"; fi
 		done
 		BCW="weekly, $out at $t"
 	elif [[ $dow == "*" && $dom =~ ^[0-9]+$ ]]; then
@@ -548,7 +558,10 @@ bk_dbsrc() { # source type -> BD_DOCKER BD_USER BD_HOST BD_PORT BD_DB
 }
 
 # --- The runner (--run) -----------------------------------------------------------
-bk_say() { ((BK_VERB)) && printf '  %s\n' "$*"; return 0; }
+bk_say() {
+	((BK_VERB)) && printf '  %s\n' "$*"
+	return 0
+}
 
 bk_stamp() { # -> BK_TS (YYYYmmdd-HHMMSS), BK_HUMAN, BK_EPOCH (one fork)
 	local out
@@ -595,7 +608,10 @@ bk_unlock() {
 bk_free() { # path -> BFREE (KB available on the nearest existing folder), "" when unknown
 	local p=$1 line a b c d
 	BFREE=""
-	while [[ ! -d $p && $p == /?* ]]; do p=${p%/*}; [[ -z $p ]] && p=/; done
+	while [[ ! -d $p && $p == /?* ]]; do
+		p=${p%/*}
+		[[ -z $p ]] && p=/
+	done
 	while IFS= read -r line; do
 		read -r a b c d _ <<<"$line"
 		[[ $d =~ ^[0-9]+$ ]] && BFREE=$d
@@ -948,7 +964,10 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 bk_fail() { # id err-file names-file : record a failed run
 	local last="" line
 	if [[ -s $2 ]]; then
-		while IFS= read -r line; do line=${line%$'\r'}; [[ -n $line ]] && last=$line; done <"$2"
+		while IFS= read -r line; do
+			line=${line%$'\r'}
+			[[ -n $line ]] && last=$line
+		done <"$2"
 	fi
 	[[ -n ${part:-} ]] && rm -rf -- "$part"
 	rm -f -- "$2" "$3"
@@ -1090,7 +1109,10 @@ bk_verify_file() { # snapshot type source -> 0 ok / 1 bad ; BV_MSG
 		if [[ -r $f.manifest ]]; then
 			local body=0
 			while IFS= read -r line; do
-				if ((!body)); then [[ $line == -- ]] && body=1; continue; fi
+				if ((! body)); then
+					[[ $line == -- ]] && body=1
+					continue
+				fi
 				[[ -n $line ]] || continue
 				n=$((n + 1))
 				[[ -e $f/$line ]] || miss=$((miss + 1))
@@ -1216,7 +1238,10 @@ EOF
 			local lrc le lh ld lk la lm
 			IFS='|' read -r lrc le lh ld lk la lm <<<"$line"
 			t=""
-			[[ $le =~ ^[0-9]+$ ]] && ((le > 0)) && { bk_ago $((ep - le)); t=$BAGO; }
+			[[ $le =~ ^[0-9]+$ ]] && ((le > 0)) && {
+				bk_ago $((ep - le))
+				t=$BAGO
+			}
 			printf 'T|%s|%s|%s|%s|%s|%s|%s|%s\n' "$i" "$lrc" "$lh" "$t" "$ld" "$lk" "$la" "$lm"
 		fi
 		# Running now?
@@ -1236,7 +1261,10 @@ EOF
 	for ((i = 0; i < n; i++)); do
 		[[ -z ${J_BAD[$i]} ]] || continue
 		q=${J_DEST[$i]}
-		while [[ ! -d $q && $q == /?* ]]; do q=${q%/*}; [[ -z $q ]] && q=/; done
+		while [[ ! -d $q && $q == /?* ]]; do
+			q=${q%/*}
+			[[ -z $q ]] && q=/
+		done
 		bk_free "$q"
 		printf 'D|%s|%s\n' "$i" "$BFREE"
 	done
@@ -1862,7 +1890,7 @@ sheet_counts() {
 }
 
 header_right2() { # cols -> H2 / H2P
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		H2P="reading…"
 		H2="${DI}${H2P}${R}"
 		return
@@ -1878,7 +1906,7 @@ header_right2() { # cols -> H2 / H2P
 empty_msg() {
 	if [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
-	elif ((!LOADED)); then
+	elif ((! LOADED)); then
 		EMSG="reading backup jobs…"
 	else
 		case $SHEET in
@@ -2189,7 +2217,7 @@ do_prune() { # x : apply retention now
 	fi
 	term_open "Retention — $id (keep ${J_KEEP[$JI]})"
 	printf '  These %s snapshot(s) are older than the newest %s:\n\n' "${#BRM[@]}" "${J_KEEP[$JI]}"
-	for e in "${BRM[@]}"; do printf '    %s\n' "${e##*/}"; done
+	for e in "${BRM[@]}"; do printf '    %s\n' "${e##*/}"; done | act_list
 	printf '\n'
 	if ! confirm_yes "  Delete them? [y/N] "; then
 		term_close "nothing removed"
@@ -2246,17 +2274,6 @@ sched_install() { # job index -> 0 installed ; prints what it does
 	esac
 }
 
-ask_time() { # var prompt default : HH:MM -> var "M H" ; 1 when invalid
-	local t re='^([01]?[0-9]|2[0-3]):([0-5][0-9])$'
-	ask t "$2" "$3"
-	if [[ $t =~ $re ]]; then
-		printf -v "$1" '%s %s' "$((10#${BASH_REMATCH[2]}))" "$((10#${BASH_REMATCH[1]}))"
-		return 0
-	fi
-	printf '  %s"%s" is not a time (HH:MM).%s\n' "$YE" "$t" "$R"
-	return 1
-}
-
 preview_sched() { # expr : words + next 3 runs
 	local now k y mo d h mi
 	bk_cwords "$1"
@@ -2277,53 +2294,117 @@ preview_sched() { # expr : words + next 3 runs
 	return 0
 }
 
-ask_sched() { # [current] -> SCHED ; 1 when cancelled
-	local cur=${1:-manual} c n mh d
-	while :; do
-		printf '\n  %sSchedule%s\n' "$B" "$R"
-		printf '   %s0%s manual        %s1%s every N hours    %s2%s daily at HH:MM\n' "$A" "$R" "$A" "$R" "$A" "$R"
-		printf '   %s3%s weekdays      %s4%s weekly on a day  %s5%s monthly on a day\n' "$A" "$R" "$A" "$R" "$A" "$R"
-		printf '   %s6%s a cron expression (m h dom mon dow) or @daily / @weekly\n' "$A" "$R"
-		ask c "  choice (Enter keeps \"$cur\") "
-		[[ -z $c ]] && SCHED=$cur && return 0
-		SCHED=""
-		case $c in
-		0) SCHED=manual ;;
-		1)
-			ask n "  every how many hours (1-23) " 6
-			ask_time mh "  first run at (HH:MM) " "00:00" || continue
-			[[ $n =~ ^[0-9]+$ ]] && ((10#$n >= 1 && 10#$n <= 23)) && {
-				read -r c d <<<"$mh"
-				if ((10#$n == 1)); then SCHED="$c * * * *"; else SCHED="$c $d-23/$((10#$n)) * * *"; fi
-			}
-			;;
-		2) ask_time mh "  at (HH:MM) " "02:30" && SCHED="$mh * * *" ;;
-		3) ask_time mh "  at (HH:MM) " "02:30" && SCHED="$mh * * 1-5" ;;
-		4)
-			ask d "  day (mon … sun) " sun
-			ce_num "$d" dow && d=$((CE_N % 7)) && ask_time mh "  at (HH:MM) " "03:00" && SCHED="$mh * * $d"
-			;;
-		5)
-			ask d "  day of the month (1-28) " 1
-			[[ $d =~ ^[0-9]+$ ]] && ((10#$d >= 1 && 10#$d <= 31)) && ask_time mh "  at (HH:MM) " "04:00" &&
-				SCHED="$mh $((10#$d)) * *"
-			;;
-		6 | *)
-			if [[ $c == 6 ]]; then ask SCHED "  expression " "${cur/manual/30 2 * * *}"; else SCHED=$c; fi
-			;;
-		esac
-		if [[ -z $SCHED ]]; then
-			printf '  %snot a valid answer — try again.%s\n' "$YE" "$R"
-			continue
+# The schedule fields of a form, shared by the job form and t on a manual job.
+# The caller owns sk sn sf sd sm st sx and NOWP ("Y M D h m").
+sched_fields() { # current schedule
+	local a="manual|every N hours|daily|weekdays|weekly|monthly|cron expression" k="cron expression"
+	[[ $1 == manual ]] && k=manual
+	SF_LAST="-"
+	form_add sk schedule pick "$k" "" "$a"
+	form_add sn "every (hours)" text 6 "1-23"
+	form_add sf "first run at" text 00:00 "HH:MM"
+	form_add sd day pick sun "" "mon|tue|wed|thu|fri|sat|sun"
+	form_add sm "day of month" text 1 "1-31; months without that day are skipped"
+	form_add st at text 02:30 "HH:MM"
+	form_add sx expression text "${1/manual/30 2 * * *}" "minute hour day-of-month month day-of-week, or @daily / @weekly"
+}
+
+sched_hm() { # var text : HH:MM -> "M H" ; 1 when invalid
+	local re='^([01]?[0-9]|2[0-3]):([0-5][0-9])$'
+	[[ $2 =~ $re ]] && printf -v "$1" '%s %s' "$((10#${BASH_REMATCH[2]}))" "$((10#${BASH_REMATCH[1]}))"
+}
+
+sched_read() { # the fields -> SCHED ; 1 + SF_BAD / SF_WHY, the field to blame
+	local mh m h
+	SCHED="" SF_BAD="" SF_WHY=""
+	case $sk in
+	manual)
+		SCHED=manual
+		return 0
+		;;
+	"every N hours")
+		if [[ ! $sn =~ ^[0-9]{1,2}$ ]] || ((10#$sn < 1 || 10#$sn > 23)); then
+			SF_BAD=sn SF_WHY="a number of hours from 1 to 23"
+		elif ! sched_hm mh "$sf"; then
+			SF_BAD=sf SF_WHY="\"$sf\" is not a time (HH:MM)"
+		else
+			m=${mh% *} h=${mh#* }
+			SCHED="$m $h-23/$((10#$sn)) * * *"
+			((10#$sn == 1)) && SCHED="$m * * * *"
 		fi
-		if ! bk_cparse "$SCHED"; then
-			printf '  %s%s: %s%s\n' "$YE" "$SCHED" "$BC_ERR" "$R"
-			continue
+		;;
+	"cron expression") SCHED=$sx ;;
+	*)
+		if ! sched_hm mh "$st"; then
+			SF_BAD=st SF_WHY="\"$st\" is not a time (HH:MM)"
+		else
+			case $sk in
+			daily) SCHED="$mh * * *" ;;
+			weekdays) SCHED="$mh * * 1-5" ;;
+			weekly) ce_num "$sd" dow && SCHED="$mh * * $((CE_N % 7))" ;;
+			monthly)
+				if [[ $sm =~ ^[0-9]{1,2}$ ]] && ((10#$sm >= 1 && 10#$sm <= 31)); then
+					SCHED="$mh $((10#$sm)) * *"
+				else
+					SF_BAD=sm SF_WHY="a day from 1 to 31"
+				fi
+				;;
+			esac
 		fi
-		preview_sched "$SCHED" || continue
-		ask c "  Use this schedule? [Y/n] "
-		[[ $c == [nN]* ]] || return 0
+		;;
+	esac
+	[[ -z $SF_BAD ]] || return 1
+	if ! bk_cparse "$SCHED"; then
+		SF_BAD=sx SF_WHY=$BC_ERR
+	elif bk_win && ! sc_win_sched "$SCHED"; then
+		SF_BAD=sx SF_WHY=$SC_WERR
+		[[ $sk == "cron expression" ]] || SF_BAD=sk
+	fi
+	[[ -z $SF_BAD ]]
+}
+
+SF_LAST="" SF_BAD="" SF_WHY=""
+sched_live() { # form hook: only the fields in use, and the next runs
+	local f k y mo d h mi
+	for f in sn sf sd sm st sx; do form_off "$f" 1; done
+	case $sk in
+	"every N hours") form_off sn 0 && form_off sf 0 ;;
+	daily | weekdays) form_off st 0 ;;
+	weekly) form_off sd 0 && form_off st 0 ;;
+	monthly) form_off sm 0 && form_off st 0 ;;
+	"cron expression") form_off sx 0 ;;
+	esac
+	sched_read
+	[[ $SCHED$SF_WHY == "$SF_LAST" ]] && return 0
+	SF_LAST=$SCHED$SF_WHY
+	FORM_NOTES=()
+	if [[ -n $SF_BAD ]]; then
+		form_note "$SF_WHY"
+		return 0
+	fi
+	bk_cwords "$SCHED"
+	form_note "$BCW"
+	[[ $SCHED == manual ]] && return 0
+	read -r y mo d h mi <<<"$NOWP"
+	for ((k = 0; k < 3; k++)); do
+		bk_cnext "$y $mo $d $h $mi" || break
+		form_note "next: $BC_NEXT"
+		read -r y mo d h mi <<<"${BC_NEXT//[-:]/ }"
 	done
+}
+
+sched_check() { # form check
+	sched_read && return 0
+	form_bad "$SF_BAD" "$SF_WHY"
+	return 1
+}
+
+pick_sched() { # -> SCHED ; 1 when cancelled or left on manual
+	local sk sn sf sd sm st sx NOWP
+	NOWP=$(date '+%Y %m %d %H %M')
+	form_new
+	sched_fields manual
+	form_run Schedule sched_check sched_live && [[ $SCHED != manual ]]
 }
 
 do_schedule() { # t : scheduler entry on/off
@@ -2334,7 +2415,7 @@ do_schedule() { # t : scheduler entry on/off
 	}
 	sel_job || return
 	good_job || return
-	local id=${J_ID[$JI]} a
+	local id=${J_ID[$JI]}
 	if ! declare -F sc_remove >/dev/null; then
 		toast "lib/sched.sh is missing — cannot schedule from a lone copy" "$RE"
 		return
@@ -2360,12 +2441,7 @@ do_schedule() { # t : scheduler entry on/off
 		printf '  The installed entry runs "%s", the job says "%s" — reinstalling.\n\n' "${J_ISCHED[$JI]}" "${J_SCHED[$JI]}"
 	fi
 	if [[ ${J_SCHED[$JI]} == manual ]]; then
-		printf '  %s is manual. Pick a schedule first:\n' "$id"
-		ask_sched manual || {
-			term_close "nothing scheduled"
-			return
-		}
-		[[ $SCHED == manual ]] && {
+		pick_sched || {
 			term_close "nothing scheduled"
 			return
 		}
@@ -2392,158 +2468,189 @@ do_schedule() { # t : scheduler entry on/off
 }
 
 # --- New / edit / duplicate -------------------------------------------------------
-docker_dbs() { # type -> prints running containers that look like that database
-	command -v docker >/dev/null 2>&1 || return 0
+docker_dbs() { # type -> DKDB, running containers that look like that database (docker is asked once)
 	local line n img pat
-	case $1 in postgres) pat='*postgres*|*postgis*|*timescale*' ;; mysql) pat='*mysql*|*mariadb*|*percona*' ;; redis) pat='*redis*|*valkey*|*keydb*' ;; *) return 0 ;; esac
+	DKDB=""
+	case $1 in postgres) pat='postgres|postgis|timescale' ;; mysql) pat='mysql|mariadb|percona' ;; redis) pat='redis|valkey|keydb' ;; *) return 0 ;; esac
+	if [[ $DKPS == "?" ]]; then
+		DKPS=""
+		command -v docker >/dev/null 2>&1 && DKPS=$(bk_dk ps --format '{{.Names}}|{{.Image}}' 2>/dev/null)
+	fi
 	while IFS='|' read -r n img; do
-		[[ -n $n ]] || continue
-		eval "case \$img in $pat) printf '    docker:%s   (%s)\n' \"\$n\" \"\$img\" ;; esac"
-	done <<EOF
-$(bk_dk ps --format '{{.Names}}|{{.Image}}' 2>/dev/null)
-EOF
+		[[ -n $n && $img =~ $pat ]] && DKDB+="${DKDB:+, }docker:$n"
+	done <<<"$DKPS"
 }
 
-job_wizard() { # title id type src dest sched keep excl opt -> WL (the new line) ; 1 = cancelled
-	local id=$2 type=$3 src=$4 dest=$5 sched=$6 keep=$7 excl=$8 opt=$9 a t mode lvl adv pre post user mf
-	printf '  %sEmpty answers keep the value in [brackets]. Nothing is written until the end.%s\n\n' "$DI" "$R"
-	if [[ -z $id ]]; then
-		while :; do
-			ask id "  job id       (e.g. home-docs, shop-db) "
-			[[ -z $id ]] && return 1
-			bk_ok_id "$id" || {
-				printf '  %sletters, digits, . _ - (40 at most), starting with a letter or digit%s\n' "$YE" "$R"
-				id=""
-				continue
-			}
-			bk_find "$id" && {
-				printf '  %s%s exists already%s\n' "$YE" "$id" "$R"
-				id=""
-				continue
-			}
-			break
-		done
-	else
-		printf '  job id       %s\n' "$id"
+job_live() { # form hook: the fields of this type and schedule
+	local f
+	for f in w_dir w_file w_db w_redis excl mode lvl user mf pre post; do form_off "$f" 1; done
+	case $type in
+	folder)
+		form_off w_dir 0
+		form_off excl 0
+		form_off mode 0
+		;;
+	sqlite) form_off w_file 0 ;;
+	redis) form_off w_redis 0 ;;
+	*) form_off w_db 0 ;;
+	esac
+	if [[ $adv == y ]]; then
+		for f in mf pre post; do form_off "$f" 0; done
+		[[ $type != postgres && ($type != folder || $mode != rsync) ]] && form_off lvl 0
+		case $type in postgres | mysql) form_off user 0 ;; esac
 	fi
-	t=${type:-folder}
-	ask a "  type: (f)older (p)ostgres (m)ysql (s)qlite (r)edis " "${t:0:1}"
-	case $a in
-	[fF]*) type=folder ;; [pP]*) type=postgres ;; [mM]*) type=mysql ;; [sS]*) type=sqlite ;; [rR]*) type=redis ;;
+	[[ $type == "$JT_LAST" ]] || SF_LAST="-"
+	JT_LAST=$type
+	f=$SF_LAST
+	sched_live
+	[[ $SF_LAST == "$f" ]] && return 0
+	docker_dbs "$type"
+	[[ -z $DKDB ]] || form_note "running here: $DKDB"
+}
+
+job_check() { # form check -> src, dst (absolute), SCHED, pre, post
+	local v
+	if [[ -z $jid ]]; then
+		bk_ok_id "$id" || {
+			form_bad id "letters, digits, . _ - (40 at most), starting with a letter or digit"
+			return 1
+		}
+		bk_find "$id" && {
+			form_bad id "$id exists already"
+			return 1
+		}
+	fi
+	case $type in
+	folder)
+		v=w_dir
+		bk_abs "$w_dir"
+		src=$BA
+		[[ -n $src && -e $src ]] || {
+			form_bad "$v" "${src:-the folder} does not exist"
+			return 1
+		}
+		[[ $src == / ]] && {
+			form_bad "$v" "the whole filesystem is not a job for tar — pick a folder"
+			return 1
+		}
+		;;
+	sqlite)
+		v=w_file
+		bk_abs "$w_file"
+		src=$BA
+		[[ -f $src ]] || {
+			form_bad "$v" "${src:-the path} is not a file"
+			return 1
+		}
+		;;
+	redis) v=w_redis src=${w_redis:-127.0.0.1:6379} ;;
 	*)
-		printf '  %sunknown type%s\n' "$YE" "$R"
-		return 1
+		v=w_db src=$w_db
+		bk_dbsrc "$src" "$type"
+		[[ $BD_DB =~ ^[A-Za-z0-9_.$-]+$ ]] || {
+			form_bad "$v" "name the database (…/dbname)"
+			return 1
+		}
 		;;
 	esac
-	[[ $type != "$t" ]] && src=""
-	while :; do
-		case $type in
-		folder)
-			ask a "  folder to back up " "${src:-$HOME/Documents}"
-			bk_abs "$a"
-			[[ -e $BA ]] || {
-				printf '  %s%s does not exist%s\n' "$YE" "$BA" "$R"
-				continue
-			}
-			[[ $BA == / ]] && {
-				printf '  %sthe whole filesystem is not a job for tar — pick a folder%s\n' "$YE" "$R"
-				continue
-			}
-			src=$BA
-			;;
-		sqlite)
-			ask a "  database file " "$src"
-			bk_abs "$a"
-			[[ -f $BA ]] || {
-				printf '  %s%s is not a file%s\n' "$YE" "$BA" "$R"
-				continue
-			}
-			src=$BA
-			;;
-		redis)
-			docker_dbs redis
-			ask src "  redis: host[:port] or docker:CONTAINER " "${src:-127.0.0.1:6379}"
-			;;
-		*)
-			docker_dbs "$type"
-			ask src "  $type: dbname, [user@]host[:port]/dbname or docker:CONTAINER/dbname " "$src"
-			[[ -n $src ]] || continue
-			bk_dbsrc "$src" "$type"
-			[[ $BD_DB =~ ^[A-Za-z0-9_.$-]+$ ]] || {
-				printf '  %sname the database (…/dbname)%s\n' "$YE" "$R"
-				continue
-			}
-			;;
-		esac
-		[[ $src == *"|"* || $src == *";"* ]] && {
-			printf '  %s| and ; cannot appear in a source%s\n' "$YE" "$R"
-			continue
+	[[ $src == *"|"* || $src == *";"* ]] && {
+		form_bad "$v" "| and ; cannot appear in a source"
+		return 1
+	}
+	bk_abs "${dest:-$HOME/backups/$id}"
+	dst=$BA
+	[[ $dst == *"|"* || $dst == *"'"* ]] && {
+		form_bad dest "| and quotes cannot appear in the destination"
+		return 1
+	}
+	if [[ $type == folder && -d $src && ($dst == "$src" || $dst == "$src"/*) ]]; then
+		form_bad dest "inside the folder being backed up — every run would copy the old snapshots"
+		return 1
+	fi
+	sched_check || return 1
+	[[ $keep =~ ^[0-9]+$ ]] || {
+		form_bad keep "a number, please"
+		return 1
+	}
+	# What a hidden field holds is not the user's answer: closed options keep
+	# the values the job came with, and a type drops what it has no use for.
+	[[ $adv == y ]] || lvl=$o_lvl user=$o_user mf=$o_mf pre=$o_pre post=$o_post
+	case $type in postgres | mysql) ;; *) user="" ;; esac
+	[[ $type == postgres || ($type == folder && $mode == rsync) ]] && lvl=""
+	[[ $adv == y ]] || return 0
+	[[ -z $lvl || $lvl =~ ^[1-9]$ ]] || {
+		form_bad lvl "a level from 1 to 9"
+		return 1
+	}
+	[[ -z $mf || $mf =~ ^[0-9]+$ ]] || {
+		form_bad mf "a number of MB"
+		return 1
+	}
+	for v in user pre post; do
+		[[ ${!v} == *"|"* || ${!v} == *";"* ]] && {
+			form_bad "$v" "| and ; cannot appear here"
+			return 1
 		}
-		break
 	done
-	while :; do
-		ask a "  save snapshots to " "${dest:-$HOME/backups/$id}"
-		bk_abs "$a"
-		dest=$BA
-		if [[ $dest == *"|"* || $dest == *"'"* ]]; then
-			printf '  %s| and quotes cannot appear in the destination%s\n' "$YE" "$R"
-			continue
-		fi
-		if [[ $type == folder && -d $src && ($dest == "$src" || $dest == "$src"/*) ]]; then
-			printf '  %sthat is inside the folder being backed up — every run would copy the old snapshots%s\n' "$YE" "$R"
-			continue
-		fi
-		bk_free "$dest"
-		if [[ -n $BFREE ]]; then
-			bk_kbh "$BFREE"
-			printf '  %s%s free there%s\n' "$DI" "$BKH" "$R"
-		fi
-		break
-	done
-	mode="" lvl=""
+	return 0
+}
+
+job_wizard() { # new|edit|dup id type src dest sched keep excl opt -> WL (the new line) ; 1 = cancelled
+	local jid=$2 id=$2 type=${3:-folder} src=$4 dest=$5 keep=${7:-7} excl=$8 opt=$9 dst=""
+	local w_dir=$HOME/Documents w_file="" w_db="" w_redis=127.0.0.1:6379 mode="" mch="tar.gz" lvl="" pre="" post="" user="" mf="" adv
+	local sk sn sf sd sm st sx NOWP JT_LAST="-" DKPS="?" DKDB=""
+	NOWP=$(date '+%Y %m %d %H %M')
+	if [[ -n $src ]]; then
+		case $type in folder) w_dir=$src ;; sqlite) w_file=$src ;; redis) w_redis=$src ;; *) w_db=$src ;; esac
+	fi
+	[[ $1 == new ]] && excl="node_modules;.cache;__pycache__;*.tmp"
 	bk_opt "$opt" mode && mode=$BO
 	bk_opt "$opt" level && lvl=$BO
-	if [[ $type == folder ]]; then
-		ask a "  exclude (;-separated, - for none) " "${excl:-node_modules;.cache;__pycache__;*.tmp}"
-		[[ $a == - ]] && a=""
-		excl=${a//|/}
-		if command -v rsync >/dev/null 2>&1; then
-			ask a "  (t)ar.gz archives or (r)sync snapshots with hard links " "$([[ $mode == rsync ]] && echo r || echo t)"
-			if [[ $a == [rR]* ]]; then mode=rsync; else mode=""; fi
-		else
-			[[ $mode == rsync ]] && printf '  %srsync is not installed here: mode=rsync runs will fail%s\n' "$YE" "$R"
-		fi
-	else
-		excl=""
-		mode=""
-	fi
-	ask_sched "${sched:-manual}" || return 1
-	sched=$SCHED
-	while :; do
-		ask keep "  keep how many snapshots (0 = all) " "${keep:-7}"
-		[[ $keep =~ ^[0-9]+$ ]] && break
-		printf '  %sa number, please%s\n' "$YE" "$R"
-	done
-	pre="" post="" user="" mf=""
 	bk_opt "$opt" pre && pre=$BO
 	bk_opt "$opt" post && post=$BO
 	bk_opt "$opt" user && user=$BO
 	bk_opt "$opt" min_free && mf=$BO
-	ask adv "  advanced options (compression, hooks, db user, free-space margin)? [y/N] "
-	if [[ $adv == [yY]* ]]; then
-		if [[ $mode != rsync && $type != postgres ]]; then
-			ask lvl "  gzip level 1-9 " "${lvl:-6}"
-			[[ $lvl =~ ^[1-9]$ ]] || lvl=6
-		fi
-		[[ $type == postgres || $type == mysql ]] && ask user "  database user (empty = default) " "$user"
-		ask mf "  keep at least this many MB free " "${mf:-$BK_MINFREE_MB}"
-		[[ $mf =~ ^[0-9]+$ ]] || mf=""
-		ask pre "  script to run before (- none) " "${pre:--}"
-		[[ $pre == - ]] && pre=""
-		ask post "  script to run after, gets: id snapshot (- none) " "${post:--}"
-		[[ $post == - ]] && post=""
-		if [[ -n $pre ]]; then bk_abs "$pre"; pre=$BA; fi
-		if [[ -n $post ]]; then bk_abs "$post"; post=$BA; fi
+	[[ $mode == rsync ]] || command -v rsync >/dev/null 2>&1 && mch="tar.gz|rsync"
+	local o_lvl=$lvl o_user=$user o_mf=$mf o_pre=$pre o_post=$post
+	form_new
+	[[ -n $jid ]] || form_add id "job id" text "" "e.g. home-docs, shop-db"
+	form_add type type pick "$type" "" "folder|postgres|mysql|sqlite|redis"
+	form_add w_dir folder text "$w_dir" "the folder to back up"
+	form_add w_file "database file" text "$w_file"
+	form_add w_db database text "$w_db" "dbname, [user@]host[:port]/dbname or docker:CONTAINER/dbname"
+	form_add w_redis server text "$w_redis" "host[:port] or docker:CONTAINER"
+	form_add dest "save to" text "$dest" "empty = ~/backups/<job id>"
+	form_add excl exclude text "$excl" "names or patterns separated by ; — empty = nothing"
+	form_add mode "save as" pick "${mode:-tar.gz}" "tar.gz archives, or rsync snapshots with hard links" "$mch"
+	form_add keep keep text "$keep" "how many snapshots; 0 = all"
+	sched_fields "${6:-manual}"
+	form_add adv "more options" yn n "compression, hooks, database user, free-space margin"
+	form_add lvl "gzip level" text "${lvl:-6}" "1-9"
+	form_add user "database user" text "$user" "empty = the default"
+	form_add mf "keep free (MB)" text "${mf:-$BK_MINFREE_MB}" "a run stops when less would stay free"
+	form_add pre "run before" text "$pre" "a script; empty = none"
+	form_add post "run after" text "$post" "a script, gets: id snapshot; empty = none"
+	form_run Continue job_check job_live || return 1
+	if [[ $type == folder ]]; then
+		excl=${excl//|/}
+		[[ $mode == rsync ]] || mode=""
+		[[ $mode == rsync ]] && ! command -v rsync >/dev/null 2>&1 &&
+			printf '  %srsync is not installed here: mode=rsync runs will fail%s\n' "$YE" "$R"
+	else
+		excl="" mode=""
+	fi
+	if [[ $adv == y && -n $pre ]]; then
+		bk_abs "$pre"
+		pre=$BA
+	fi
+	if [[ $adv == y && -n $post ]]; then
+		bk_abs "$post"
+		post=$BA
+	fi
+	bk_free "$dst"
+	if [[ -n $BFREE ]]; then
+		bk_kbh "$BFREE"
+		printf '  %s%s free in %s%s\n' "$DI" "$BKH" "$dst" "$R"
 	fi
 	opt=""
 	[[ -n $mode ]] && opt+=";mode=$mode"
@@ -2554,7 +2661,7 @@ job_wizard() { # title id type src dest sched keep excl opt -> WL (the new line)
 	[[ -n $post ]] && opt+=";post=$post"
 	opt=${opt#;}
 	opt=${opt//|/}
-	bk_line_of "$id" "$type" "$src" "$dest" "$sched" "$keep" "$excl" "$opt"
+	bk_line_of "$id" "$type" "$src" "$dst" "$SCHED" "$keep" "$excl" "$opt"
 	bk_parse_line "$BL" || {
 		printf '\n  %s%s%s\n' "$RE" "$BJ_BAD" "$R"
 		return 1
@@ -2569,7 +2676,6 @@ do_new() { # i
 	action_busy && return
 	term_open "New backup job"
 	if ! job_wizard new "" folder "" "" manual 7 "" ""; then
-		printf '\n  cancelled — nothing written.\n'
 		term_close "new job cancelled"
 		return
 	fi
@@ -2593,7 +2699,6 @@ do_edit() { # e
 	term_open "Edit job — ${J_ID[$i]}"
 	if ! job_wizard edit "${J_ID[$i]}" "${J_TYPE[$i]}" "${J_SRC[$i]}" "${J_DEST[$i]}" "${J_SCHED[$i]}" \
 		"${J_KEEP[$i]}" "${J_EXCL[$i]}" "${J_OPT[$i]}"; then
-		printf '\n  cancelled — nothing written.\n'
 		term_close "edit cancelled"
 		return
 	fi
@@ -2616,7 +2721,6 @@ do_dup() { # C
 	term_open "Duplicate job — ${J_ID[$i]}"
 	if ! job_wizard dup "" "${J_TYPE[$i]}" "${J_SRC[$i]}" "" "${J_SCHED[$i]}" \
 		"${J_KEEP[$i]}" "${J_EXCL[$i]}" "${J_OPT[$i]}"; then
-		printf '\n  cancelled — nothing written.\n'
 		term_close "duplicate cancelled"
 		return
 	fi
@@ -2731,7 +2835,10 @@ restore_folder() { # snapshot job-index
 		if [[ -r $sp.manifest ]]; then
 			local body=0
 			while IFS= read -r member; do
-				if ((!body)); then [[ $member == -- ]] && body=1; continue; fi
+				if ((! body)); then
+					[[ $member == -- ]] && body=1
+					continue
+				fi
 				[[ -n $member && $member != */ ]] || continue
 				# shellcheck disable=SC2053
 				[[ $member == $pat || ${member##*/} == $pat ]] && printf '%s\n' "$member" >>"$list" && n=$((n + 1))

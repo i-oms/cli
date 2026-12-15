@@ -12,14 +12,14 @@ git-ignored), `settings.conf`, `PLAN.md`.
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Important: this repo's invariant 11
 
 AGENTS.md invariant 11 forbids **agents** from mutating git in this
-repository. This tool is for the **user** to manage *their* repositories;
+repository. This tool is for the **user** to manage _their_ repositories;
 the tool may run mutating git commands only when the user presses the key
 and confirms. During development and testing the agent runs those actions
 only inside scratch repositories it created, never in this checkout.
@@ -32,12 +32,12 @@ stale branches, stashes, last commit, remote — with safe bulk actions
 
 ## Sheets
 
-| # | Sheet | Rows | Detail |
-| --- | --- | --- | --- |
-| 01 | REPOS | repos found under `roots.conf` (find `.git` up to depth N, skipping `node_modules`, vendor) | branch, upstream, ahead/behind (from the last fetch; `F` fetches), changed/untracked/conflicted counts, stashes, last commit (age, author, subject), remote URL (credentials masked), size of `.git` |
-| 02 | CHANGES | files changed in the selected repo (`git status --porcelain=v1 -b`) | diff stat; `v` shows the diff in a pager |
-| 03 | BRANCHES | local branches of the selected repo | merged into default?, last commit age, upstream gone?, ahead/behind |
-| 04 | STASHES | stash list | files, age |
+| #   | Sheet    | Rows                                                                                        | Detail                                                                                                                                                                                               |
+| --- | -------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 01  | REPOS    | repos found under `roots.conf` (find `.git` up to depth N, skipping `node_modules`, vendor) | branch, upstream, ahead/behind (from the last fetch; `F` fetches), changed/untracked/conflicted counts, stashes, last commit (age, author, subject), remote URL (credentials masked), size of `.git` |
+| 02  | CHANGES  | files changed in the selected repo (`git status --porcelain=v1 -b`)                         | diff stat; `v` shows the diff in a pager                                                                                                                                                             |
+| 03  | BRANCHES | local branches of the selected repo                                                         | merged into default?, last commit age, upstream gone?, ahead/behind                                                                                                                                  |
+| 04  | STASHES  | stash list                                                                                  | files, age                                                                                                                                                                                           |
 
 ## Keys
 
@@ -52,7 +52,7 @@ root, `t` on STASHES apply/pop menu, `Space` marks, `a` mark all, `r`, `/`.
 ## Advanced
 
 - Scan is parallel per repo in the background (`git -C <repo> status
-  --porcelain=v2 -b` + `for-each-ref`), with `GIT_OPTIONAL_LOCKS=0` so the
+--porcelain=v2 -b` + `for-each-ref`), with `GIT_OPTIONAL_LOCKS=0` so the
   dashboard never takes index locks.
 - No network unless `F`/`P` (fetch timestamps shown: "fetched 3 h ago").
 - Default branch detection via `refs/remotes/origin/HEAD`.
@@ -73,7 +73,7 @@ Scratch harnesses live in the session scratchpad (`git/`); rebuild them from
 this description if it is gone.
 
 1. Fast checks and the portability audit (AGENTS.md §6), `./cli.sh git
-   --help` (16 lines), `--list` (also from a lone copy of the folder: it
+--help` (16 lines), `--list` (also from a lone copy of the folder: it
    needs no library).
 2. Scratch repositories (`mk.sh <dir>`): a bare `origin.git` with `main`,
    `feature/merged` (merged), `feature/open`; clones `clean`, `behind`,

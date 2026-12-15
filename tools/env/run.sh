@@ -97,15 +97,15 @@ C_ID=() C_NAME=() C_BINS=() C_VARGS=() C_MGRS=() C_PKG=()
 
 # What the scan found (scan_apply)
 H_OS="" H_SHELL="" H_PROFILE="" H_PM=""
-R_STATE=() R_VER=() R_PATH=() R_OWNER=() R_NOTE=()              # by catalog index
-W_RT=() W_NAME=() W_PATH=() W_VER=() W_KIND=() W_OWNER=()        # every copy
-M_ID=() M_RT=() M_PATH=() M_INIT=() M_PROF=()                    # managers
-V_RT=() V_MGR=() V_VER=() V_DEF=() V_CUR=() V_PATH=()            # versions
-Q_RT=() Q_FILE=() Q_VAL=()                                       # project pins
+R_STATE=() R_VER=() R_PATH=() R_OWNER=() R_NOTE=()        # by catalog index
+W_RT=() W_NAME=() W_PATH=() W_VER=() W_KIND=() W_OWNER=() # every copy
+M_ID=() M_RT=() M_PATH=() M_INIT=() M_PROF=()             # managers
+V_RT=() V_MGR=() V_VER=() V_DEF=() V_CUR=() V_PATH=()     # versions
+Q_RT=() Q_FILE=() Q_VAL=()                                # project pins
 P_DIR=() P_OK=() P_NBIN=() P_DUP=() P_SRC=() P_SHD=() P_SHS=() P_EX=() P_BY=() P_OV=()
 E_NAME=() E_VAL=() E_SRC=() E_LINE=() E_KIND=() E_ISSUE=() E_TYPE=() # variables
-X_SEV=() X_TEXT=() X_SHEET=() X_KEY=() X_FIX=()                  # doctor
-U_RAW=() U_UNIX=() U_TYPE=""                                     # Windows user PATH
+X_SEV=() X_TEXT=() X_SHEET=() X_KEY=() X_FIX=()                      # doctor
+U_RAW=() U_UNIX=() U_TYPE=""                                         # Windows user PATH
 B_FILE="" B_EXISTS=0 B_HAS=0 B_DEDUP=0 B_FRONT="" B_INITS=""
 BV_NAME=() BV_VAL=() B_EXTRA=()
 
@@ -118,7 +118,10 @@ LIST_TOP=6
 LIST_BOTTOM=21
 
 # --- Small helpers (also used by --list, so they never come from the lib) -----
-ev_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+ev_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 ev_trim() { # text -> ET without leading/trailing blanks
 	ET=${1#"${1%%[![:space:]]*}"}
@@ -350,7 +353,7 @@ block_read() { # file -> BV_NAME/BV_VAL, B_INITS, B_FRONT, B_DEDUP, B_EXTRA, B_H
 	B_EXISTS=1
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
-		if ((!inb)); then
+		if ((! inb)); then
 			[[ $line == "$BLK_OPEN" ]] && inb=1 && B_HAS=1
 			continue
 		fi
@@ -1398,7 +1401,7 @@ derive() { # cross-references and the doctor list (fork-free)
 			[[ ${V_RT[$j]} == "${Q_RT[$k]}" ]] || continue
 			[[ ${V_VER[$j]} == "$v" || ${V_VER[$j]} == "$v".* || ${V_VER[$j]} == "$v"-* ]] && hit=1 && break
 		done
-		if ((!hit)) && cat_index "${Q_RT[$k]}"; then
+		if ((! hit)) && cat_index "${Q_RT[$k]}"; then
 			[[ ${R_VER[$CI]} == "$v" || ${R_VER[$CI]} == "$v".* ]] && hit=1
 		fi
 		((hit)) || xadd y "project wants ${Q_RT[$k]} ${Q_VAL[$k]} (${Q_FILE[$k]}) — not installed" 1 "${Q_RT[$k]}" "pin:${Q_RT[$k]}:$v"
@@ -1583,7 +1586,7 @@ rt_mgrs() { # runtime id -> RMG, the managers present for it ("" when none)
 }
 
 prim_label() { # -> PRIM, what Enter does for the selection
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		PRIM=refresh
 		return
 	fi
@@ -1920,7 +1923,7 @@ det_doctor() {
 build_details() { # [visible rows]
 	DL=()
 	CTA_AT=-1
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		det_missing
 		return
 	fi
@@ -1986,7 +1989,7 @@ sheet_counts() {
 
 header_right2() { # cols -> H2 / H2P
 	local n=${#X_SEV[@]}
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		H2P="probing…"
 		H2="${DI}${H2P}${R}"
 		return
@@ -2011,7 +2014,7 @@ header_right2() { # cols -> H2 / H2P
 }
 
 empty_msg() {
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		EMSG="probing runtimes…"
 	elif [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
@@ -2418,7 +2421,7 @@ block_apply() { # the block state (BV_*, B_*) -> PF rewritten with it (preview +
 			while IFS= read -r line || [[ -n $line ]]; do
 				n=$((n + 1))
 				((n == 1)) && [[ $line == *$'\r' ]] && eol=$'\r'
-				if ((!inb)) && [[ ${line%$'\r'} == "$BLK_OPEN" ]]; then
+				if ((! inb)) && [[ ${line%$'\r'} == "$BLK_OPEN" ]]; then
 					inb=1
 					done=1
 					if ((${#BT[@]})); then
@@ -2445,7 +2448,7 @@ block_apply() { # the block state (BV_*, B_*) -> PF rewritten with it (preview +
 			done <"$PF"
 		fi
 		for k in ${pend[@]+"${pend[@]}"}; do printf '%s\n' "$k"; done
-		if ((!done && ${#BT[@]})); then
+		if ((! done && ${#BT[@]})); then
 			[[ -n ${last%$'\r'} && ${#pend[@]} -eq 0 ]] && printf '%s\n' "$eol"
 			for k in "${BT[@]}"; do printf '%s%s\n' "$k" "$eol"; done
 		fi
@@ -2699,24 +2702,45 @@ path_move() { # -1 up / +1 down
 	if block_apply; then term_close "$d comes first in new terminals" "$GR"; else term_close "nothing changed"; fi
 }
 
-path_add() {
-	local d a where=b
-	term_open "Add a folder to PATH"
-	ask d "  folder       "
+path_add_live() { # form hook
+	[[ $where == "user registry" ]]
+	form_off pos $?
+}
+
+path_add_check() { # form check -> d, as a shell path
 	[[ $d == "~/"* ]] && d="${HOME:-}${d#\~}"
 	if ev_win && [[ $d == [A-Za-z]:* ]]; then
 		ev_w2u "$d"
 		d=$EWU
 	fi
 	d=${d%/}
-	if [[ -z $d ]]; then
-		printf '\n  cancelled.\n'
-		term_close "add cancelled"
-		return
-	fi
+	[[ -n $d ]] || {
+		form_bad d "which folder?"
+		return 1
+	}
 	front_ok "$d" || {
-		printf '\n  %sA PATH entry cannot hold " ` \\ $ or : here — nothing was added.%s\n' "$YE" "$R"
-		term_close "that folder name cannot go on PATH" "$YE"
+		form_bad d "a PATH entry cannot hold \" \` \\ \$ or : here"
+		return 1
+	}
+}
+
+var_add_check() { # form check
+	var_name_ok "$n" && return 0
+	form_bad n "not a variable name (PATH lives on the PATH sheet)"
+	return 1
+}
+
+path_add() {
+	local d where="" pos=last
+	term_open "Add a folder to PATH"
+	form_new
+	form_add d folder text "" "an existing folder, ~/… works"
+	if ev_win; then
+		form_add where where pick "this shell's block" "the block in $PF is for Git Bash; the registry is for all programs" "this shell's block|user registry"
+		form_add pos position pick last "in the user PATH" "last|first"
+	fi
+	form_run Add path_add_check path_add_live || {
+		term_close "add cancelled"
 		return
 	}
 	if [[ ! -d $d ]]; then
@@ -2726,15 +2750,11 @@ path_add() {
 			return
 		}
 	fi
-	if ev_win; then
-		ask where "  where: (b)lock in $PF (Git Bash) or (u)ser registry (all programs) " b
-	fi
-	if [[ $where == [uU]* ]]; then
-		ask a "  (f)irst or (l)ast in the user PATH " l
+	if [[ $where == "user registry" ]]; then
 		local w
 		w=$(cygpath -w -- "$d" 2>/dev/null || printf '%s' "$d")
 		user_join -1
-		if [[ $a == [fF]* ]]; then UJ="$w${UJ:+;$UJ}"; else UJ="${UJ:+$UJ;}$w"; fi
+		if [[ $pos == first ]]; then UJ="$w${UJ:+;$UJ}"; else UJ="${UJ:+$UJ;}$w"; fi
 		if reg_path_write "$UJ"; then term_close "added to the user PATH" "$GR"; else term_close "nothing changed"; fi
 		return
 	fi
@@ -2897,20 +2917,17 @@ var_drop_block() { # name -> removed from the block state; 1 when absent
 }
 
 var_add() {
-	local n v where=b
+	local n v where=""
 	term_open "Add a variable"
-	ask n "  name         "
-	if ! var_name_ok "$n"; then
-		[[ -n $n ]] && printf '\n  %s"%s" is not a variable name (PATH lives on the PATH sheet).%s\n' "$YE" "$n" "$R"
+	form_new
+	form_add n name text
+	form_add v value text "" "\$ stays live in the block: \$HOME expands when the shell starts"
+	ev_win && form_add where where pick "user registry" "the registry is for all programs; the block in $PF is for Git Bash" "user registry|this shell's block"
+	form_run Add var_add_check || {
 		term_close "add cancelled"
 		return
-	fi
-	ask v "  value        "
-	if ev_win; then
-		ask where "  where: (b)lock in $PF (Git Bash) or (u)ser registry (all programs) " u
-	fi
-	printf '\n'
-	if [[ $where == [uU]* ]]; then
+	}
+	if [[ $where == "user registry" ]]; then
 		if reg_set "$n" REG_EXPAND_SZ "$v"; then term_close "$n set for new programs" "$GR"; else term_close "could not set $n" "$RE"; fi
 		return
 	fi
@@ -3127,7 +3144,7 @@ do_pin() { # p
 }
 
 activate() { # Enter / o / second click
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		start_scan
 		return
 	fi

@@ -108,12 +108,12 @@ fr_disk_linux() {
 
 	LG_ROOT=/home/dev
 	LG_STATE=done
-	G_PATH=(/home/dev/backups/vm-disk-2026.img /home/dev/projects/game/build/engine.pak \
-		/srv/media/film-日本語.mkv /home/dev/.cache/bigfile.bin /var/log/app-access.log \
-		/home/dev/very-long-file-name-that-will-clip-in-the-row-2026-12-13.log \
+	G_PATH=(/home/dev/backups/vm-disk-2026.img /home/dev/projects/game/build/engine.pak
+		/srv/media/film-日本語.mkv /home/dev/.cache/bigfile.bin /var/log/app-access.log
+		/home/dev/very-long-file-name-that-will-clip-in-the-row-2026-12-13.log
 		/home/dev/gone-long-ago.bin)
 	G_BYTES=(8589934592 2147483648 1503238553 524288000 251658240 104857600 73400320)
-	G_MT=("2026-12-10 03:12" "2026-12-09 18:40" "2026-11-30 21:05" "2026-12-13 11:00" \
+	G_MT=("2026-12-10 03:12" "2026-12-09 18:40" "2026-11-30 21:05" "2026-12-13 11:00"
 		"2026-12-13 11:59" "2026-12-13 10:31" "2026-12-01 09:00")
 	G_GONE=(0 0 0 0 0 0 1)
 
@@ -122,8 +122,8 @@ fr_disk_linux() {
 	D_WASTE=(3221225 512000 8192)
 	D_BYTES=(1073741824 262144000 4194304)
 	D_N=(4 3 3)
-	D_PATHS=("/home/dev/backups/vm-disk-2026.img${US}/home/dev/projects/vm-disk-2026.img${US}/srv/backup/vm-disk-2026.img${US}/home/dev/old/vm-disk-2026.img" \
-		"/home/dev/media/film.mkv${US}/srv/media/film.mkv${US}/home/dev/Downloads/film.mkv" \
+	D_PATHS=("/home/dev/backups/vm-disk-2026.img${US}/home/dev/projects/vm-disk-2026.img${US}/srv/backup/vm-disk-2026.img${US}/home/dev/old/vm-disk-2026.img"
+		"/home/dev/media/film.mkv${US}/srv/media/film.mkv${US}/home/dev/Downloads/film.mkv"
 		"/home/dev/a/report.pdf${US}/home/dev/b/report.pdf${US}/home/dev/c/report.pdf")
 	D_GONE=(0 0 0)
 

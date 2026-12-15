@@ -56,12 +56,14 @@ Cloudflare (`/user/tokens/verify`) keys with `curl -H @<0600 header file>`;
 GoDaddy 403 = the account is not allowed to use the DNS API (GoDaddy's
 policy), explained on screen.
 
-**Requests (`i`, `E`).** `le_new [index]`: domains (validated, split with
+**Requests (`i`, `E`).** `le_new [index]`, one form
+(`le_new_live` shows the fields in use, `le_new_check` validates): domains (validated, split with
 `read -ra` so `*` never globs), engine (asked when both exist), method
 (`api`, `manual`, `nginx`, `webroot`, `standalone`; a wildcard allows only
-`api`/`manual`), provider (numbered list, ✔ = saved), key type (new only),
-staging (default no = production), "more options? [y/N]", then the shown
-command and a confirmation. The optional step (Enter skips it, every answer
+`api`/`manual`), provider (the note says whether its key is saved;
+a missing one is asked on a second page, `cred_collect`), key type (new only),
+staging (default no = production), "more options" (default no), then the shown
+command and a confirmation. The optional fields (every answer
 validated, empty = default): account e-mail (certbot `--email`, which only
 counts when certbot registers its account; acme.sh keeps it on the CA
 account, so `--register-account -m` then `--update-account -m` run before

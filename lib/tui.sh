@@ -55,6 +55,8 @@ BG_OUT=""
 # on Windows), not after it. SPIN_DRAW names the function that rewrites just
 # the footer status line (agents sets its own; a no-op before the first frame).
 BG_STARTING=0
+BG_T0=-1    # $SECONDS when the running job started, -1 before the first one
+BG_CANCEL=0 # job_cancel killed the job: the next bg_poll reports it as died
 SPIN_DRAW=sheet_spin_draw
 # Determinate busy progress (DESIGN.md §5 "Busy indicator"): a tool that can
 # count its job's steps sets BUSY_PCT (0-100) on each busy tick, builtins
@@ -208,7 +210,6 @@ grad() { # var text r1 g1 b1 r2 g2 b2
 	done
 	printf -v "$_v" '%s%s' "$B" "$out"
 }
-
 
 # ============================================================================
 #  Text helpers (DESIGN.md §3)
@@ -400,7 +401,7 @@ size_changed() { # 0 when COLS/ROWS changed (and were updated); forks only when 
 	local oc=$COLS or=$ROWS
 	if ((WINCHED)); then
 		WINCHED=0
-	elif ((!WINCH_SEEN)); then
+	elif ((! WINCH_SEEN)); then
 		((SECONDS < POLL_AT)) && return 1
 	else
 		return 1
@@ -642,11 +643,12 @@ init_term() {
 }
 
 restore_term() {
-	if ((UI_ACTIVE)); then
-		printf '\e[?1006l\e[?1000l'
+	if ((UI_ACTIVE || ACT_ON)); then
+		printf '\e[r\e[?1006l\e[?1000l'
 		if [[ -n $TTY_STATE ]]; then stty "$TTY_STATE" 2>/dev/null; else stty sane 2>/dev/null; fi
 		trap - WINCH
 		UI_ACTIVE=0
+		ACT_ON=0
 	fi
 	if ((ALT_ON)); then
 		printf '\e[?25h\e[?1049l'
@@ -671,7 +673,7 @@ term_suspend() {
 draw_handoff() { # name
 	local _r
 	rule_to _r "$COLS"
-	printf '\e[2J\e[H  %s%s  %s› %s%s\n%s%s%s\n\n  %s%s opening %s…%s\n\n\e[?25h' \
+	printf '\e[2J\e[H  %s%s  %s› %s%s\n%s%s%s\n\n  %s%s opening %s…%s\n\n\n\e[?25h' \
 		"$TITLEG" "$R" "$DI" "$1" "$R" "$RU" "$_r" "$R" "$YE" "${SPIN_FRAMES[0]}" "$1" "$R"
 }
 
@@ -695,9 +697,12 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGD
 		# Timed read while busy. A timeout is >128 on bash 4+ but 1 on bash 3.2
 		# (the same status as EOF), so in tick mode any failure is a TICK; the
 		# idle read below is what reports a real EOF.
-		IFS= read -rsn1 -t "$EV_TICK" c
+		# A key that lands just as the time runs out is in c although read reports
+		# a timeout: dropping it lost about 3% of steady typing. With -d "" that
+		# holds for Enter too (an LF is then a character, not the delimiter).
+		IFS= read -rsn1 -d "" -t "$EV_TICK" c
 		rc=$?
-		if ((rc != 0)); then
+		if ((rc != 0)) && [[ -z $c ]]; then
 			if size_changed; then EV=RESIZE; else EV=TICK; fi
 			return 0
 		fi
@@ -708,9 +713,9 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGD
 		local t0
 		while :; do
 			t0=$SECONDS
-			IFS= read -rsn1 -t "$IDLE_TMO" c
+			IFS= read -rsn1 -d "" -t "$IDLE_TMO" c
 			rc=$?
-			((rc == 0)) && break
+			((rc == 0)) || [[ -n $c ]] && break
 			# bash 4+: a timeout is >128, anything else is EOF. bash 3.2 returns 1
 			# for both, but a real timeout waited a whole second, so SECONDS moved.
 			if ((rc > 128 || (BASH_VERSINFO[0] < 4 && SECONDS != t0))); then
@@ -726,10 +731,14 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGD
 	fi
 	case "$c" in
 	# CR is Enter in raw mode; some terminals (Windows/ConPTY) send LF instead,
-	# and `read -n1` swallows an LF as its delimiter, returning an empty string
-	# with status 0 -- so '' is Enter too, not an empty KEY:.
-	$'\r' | $'\n' | '')
+	# which arrives as a character thanks to -d "".
+	$'\r' | $'\n')
 		EV=ENTER
+		return 0
+		;;
+	# An empty read with status 0 is then a NUL byte: Ctrl-Space, not a key here.
+	'')
+		EV=NONE
 		return 0
 		;;
 	$'\t')
@@ -864,7 +873,7 @@ prog_poll() { # parent busy tick: BUSY_PFILE -> BUSY_PCT, builtins only
 prog_set() { # done total : parent-side counting (tick/apply in the parent)
 	local t=${2:-0} p
 	if [[ $t =~ ^[0-9]+$ ]] && ((t > 0)); then
-		p=$(( ${1:-0} * 100 / t ))
+		p=$((${1:-0} * 100 / t))
 		((p > 99)) && p=99
 		((p > BUSY_PCT)) && BUSY_PCT=$p
 	else
@@ -903,11 +912,20 @@ bg_start() { # cmd [args...] -> run detached; 1 when no temp dir can be made
 	# The busy line goes up before the fork, so the key press shows at once.
 	BG_STARTING=1
 	((UI_ACTIVE)) && [[ -n $SPIN_DRAW ]] && "$SPIN_DRAW"
+	# Job control (set -m) puts the job in its own process group, so bg_stop
+	# ends everything it started, not only this subshell: an orphaned du or
+	# docker would keep the machine busy. A command in it that asks on the
+	# terminal is stopped by the system instead of taking the UI's keys.
+	set -m
 	(
+		set +m
 		"$@" >"$BG_OUT.part" 2>/dev/null
 		: >"$BG_OUT.ok"
 	) </dev/null >/dev/null 2>&1 &
 	BG_PID=$!
+	set +m
+	BG_T0=$SECONDS
+	CANCEL_AT=-9 # a first Esc on an earlier action does not count for this one
 	BG_STARTING=0
 	return 0
 }
@@ -916,6 +934,11 @@ bg_busy() { ((BG_PID || BG_STARTING)); } # 0 while a job is starting, running or
 
 bg_poll() { # 0 when the job finished (output in BG_OUT); 1 running/idle; 2 died
 	((BG_PID)) || return 1
+	if ((BG_CANCEL)); then
+		BG_CANCEL=0
+		BG_PID=0
+		return 2
+	fi
 	if [[ ! -e $BG_OUT.ok ]]; then
 		kill -0 "$BG_PID" 2>/dev/null && return 1
 		[[ -e $BG_OUT.ok ]] || {
@@ -929,11 +952,39 @@ bg_poll() { # 0 when the job finished (output in BG_OUT); 1 running/idle; 2 died
 	return 0
 }
 
-bg_stop() { # cancel a running job; its partial output is discarded
+bg_stop() { # cancel a running job and everything it started; its output is discarded
 	((BG_PID)) || return 0
-	kill "$BG_PID" 2>/dev/null
+	# The whole group (see bg_start). CONT: a process stopped while asking on
+	# the terminal only sees TERM once it continues.
+	kill -TERM -- "-$BG_PID" 2>/dev/null || kill "$BG_PID" 2>/dev/null
+	kill -CONT -- "-$BG_PID" 2>/dev/null
 	wait "$BG_PID" 2>/dev/null
 	BG_PID=0
+	BG_CANCEL=0
+}
+
+# Esc on a running job (DESIGN.md §5 busy indicator). The killed job goes
+# through the tool's own collect function as "died" (bg_poll 2), so every tool
+# resets its state and, after an action, rescans. An action may be half done,
+# so it needs a second Esc within 5 s.
+JOB_COLLECT=job_collect # the tool's collect function (agents sets its own)
+CANCEL_AT=-9
+job_cancel() { # 0 when Esc was used on the running job
+	((BG_PID)) || return 1
+	[[ -e $BG_OUT.ok ]] && return 1 # finished just now: the loop collects it
+	local p=$BG_PID what=${BUSY_MSG%…}
+	if [[ ${JOB:-} == act ]] && ((SECONDS - CANCEL_AT > 5)); then
+		CANCEL_AT=$SECONDS
+		toast "Esc again stops it — it may be half done" "$YE"
+		return 0
+	fi
+	CANCEL_AT=-9
+	bg_stop
+	BG_PID=$p
+	BG_CANCEL=1
+	"$JOB_COLLECT"
+	toast "cancelled${what:+: $what}" "$YE"
+	return 0
 }
 
 bg_cleanup() { # stop the job and remove its temp dir (call from the EXIT trap)
@@ -1090,8 +1141,14 @@ help_box() { # BOX = the tool's help lines -> the HELP overlay, fitted to ROWS
 	draw_box
 }
 
-confirm_yes() { # prompt -> 0 when the user answered yes (plain, outside the TUI)
+confirm_yes() { # prompt -> 0 when the user answered yes (a Yes / No dialog on an action screen)
 	local a
+	if ((ACT_ON)); then
+		ACT_VIEWED=0
+		act_label a "$1"
+		act_answer_yn "$1" "$a" 1
+		return
+	fi
 	printf '%s' "$1"
 	read -r a || {
 		printf '\n'
@@ -1104,7 +1161,10 @@ confirm_yes() { # prompt -> 0 when the user answered yes (plain, outside the TUI
 # ============================================================================
 #  Platform detection — the one place that names the host OS (AGENTS.md §2)
 # ============================================================================
-on_windows() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+on_windows() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 detect_os() { # -> OS_NAME (macOS / Windows / Linux / uname) and SHELL_NAME
 	case "${OSTYPE:-$(uname -s 2>/dev/null)}" in
@@ -1190,15 +1250,11 @@ edit_file() { # file : open it in the editor (sudo -e when not writable)
 	pick_editor
 	[[ -r $f ]] && before=$(cksum <"$f" 2>/dev/null)
 	if writable "$f"; then
-		printf '  %s$ %s %s%s
-' "$DI" "$ED" "$f" "$R"
 		# The editor may carry flags ("code --wait"), so it is split on spaces.
 		# shellcheck disable=SC2086
-		$ED "$f"
+		run_tty $ED "$f"
 	elif [[ -n $SUDO ]]; then
-		printf '  %s$ sudo -e %s%s
-' "$DI" "$f" "$R"
-		SUDO_EDITOR=$ED sudo -e "$f"
+		run_tty env SUDO_EDITOR="$ED" sudo -e "$f"
 	else
 		printf '  %s%s is not writable and sudo is missing.%s
 ' "$RE" "$f" "$R"
@@ -1325,7 +1381,7 @@ spark_to() { # var width "v1 v2 …" [max] : a history line (DESIGN.md §5 "Spar
 		for ((_l = _i; _l < _n; _l++)); do ((_vs[_l] > _top)) && _top=${_vs[_l]}; done
 	fi
 	for ((_l = _n - _i; _l < _w; _l++)); do _pad+="·"; done
-	for ((; _i < _n; _i++)); do
+	for (( ; _i < _n; _i++)); do
 		_v=${_vs[_i]}
 		((_v < 0)) && _v=0
 		if ((_top <= 0)); then _l=0; else _l=$((_v * 7 / _top)); fi
@@ -1343,7 +1399,10 @@ spark_to() { # var width "v1 v2 …" [max] : a history line (DESIGN.md §5 "Spar
 ruler_to() { # var width value warn crit max [code] : a warn/crit scale (DESIGN.md §5 "Threshold ruler")
 	local _w=$2 _v=${3:-} _lw=${4:--} _lc=${5:--} _max=${6:-0} _code=${7:-}
 	local _i _p=-1 _pw=-1 _pc=-1 _valc _s="" _ch
-	((_w > 0)) || { printf -v "$1" '%s' ''; return; }
+	((_w > 0)) || {
+		printf -v "$1" '%s' ''
+		return
+	}
 	((_max > 0)) || _max=1
 	if [[ $_v =~ ^[0-9]+$ ]]; then
 		_v=$((10#$_v))
@@ -1531,7 +1590,11 @@ dl_wrap() { # color text : word-wrap text into DL at DET_W
 	ctl_clean dwt "${2//[$dws]/ }"
 	# The split below must not glob: a '*' or '[...]' in outside text (a
 	# query, a path) would expand against the caller's directory.
-	case $- in *f*) ;; *) set -f; noglob=1 ;; esac
+	case $- in *f*) ;; *)
+		set -f
+		noglob=1
+		;;
+	esac
 	for word in $dwt; do
 		if ((${#line} == 0)); then
 			line=$word
@@ -1645,7 +1708,7 @@ det_scroll_rule() { # row range : rewrite the caption rule as "──── ] sc
 	((DET_FOCUS)) && c=$A
 	((DET_OFF > 0)) && up=$c
 	((DET_OFF < DET_MAX)) && dn=$c
-	if ((!DET_FOCUS)); then
+	if ((! DET_FOCUS)); then
 		hint="${B}]${R}${DI} scroll${R} "
 		hp="] scroll "
 	fi
@@ -1998,6 +2061,12 @@ sheet_keys_fit() { # width -> KEYS / KEYSP
 
 # Status text for the footer: spinner while busy, else the toast, else the
 # marks, else the sheet's legend (hook sheet_legend).
+busy_hint() { # -> BH, " · 12s · Esc cancels" once a job has run for 10 s
+	BH=""
+	((BG_T0 >= 0 && SECONDS - BG_T0 >= 10)) && BH=" · $((SECONDS - BG_T0))s · Esc cancels"
+	return 0
+}
+
 sheet_status() { # width -> ST_C / ST_P
 	local w=$1 t=$TOAST max
 	max=$((w - 6))
@@ -2005,6 +2074,7 @@ sheet_status() { # width -> ST_C / ST_P
 	((${#t} > max)) && t="${t:0:$((max - 1))}…"
 	if bg_busy; then
 		local m=${t:-$BUSY_MSG} bp="" bpp=""
+		busy_hint
 		if ((BUSY_PCT >= 0)); then
 			local bw=10 filled pct=$BUSY_PCT bar="" tarp="" i
 			((pct > 100)) && pct=100
@@ -2013,11 +2083,18 @@ sheet_status() { # width -> ST_C / ST_P
 			((max < 4)) && max=4
 			filled=$(((pct * bw + 50) / 100))
 			((pct > 0 && filled == 0)) && filled=1
-			for ((i = 0; i < filled; i++)); do bar+="█"; tarp+="#"; done
-			for ((i = filled; i < bw; i++)); do bar+="░"; tarp+="-"; done
+			for ((i = 0; i < filled; i++)); do
+				bar+="█"
+				tarp+="#"
+			done
+			for ((i = filled; i < bw; i++)); do
+				bar+="░"
+				tarp+="-"
+			done
 			bp="  ${A}${bar}${R} ${DI}${pct} %${R}"
 			bpp="  ${tarp} ${pct} %"
 		fi
+		((${#m} + ${#BH} <= max)) && m+=$BH
 		((${#m} > max)) && m="${m:0:$((max - 1))}…"
 		if [[ -n $t ]]; then
 			ST_C="  ${YE}${SPIN}${R} ${TOASTC}${m}${R}${bp}"
@@ -2161,7 +2238,7 @@ sheet_render_compact() {
 	L+=("${RU}${_r}${R}")
 	sheet_status_line_compact "$cols"
 	L+=("$SL")
-	SL_ROW=$(( ${#L[@]} ))
+	SL_ROW=$((${#L[@]}))
 	SL_COLS=$cols
 	SL_COMPACT=1
 	while ((${#L[@]} < rows)); do L+=(""); done
@@ -2269,7 +2346,7 @@ sheet_render() {
 	L+=("$KEYS")
 	sheet_status_line "$cols"
 	L+=("$SL")
-	SL_ROW=$(( ${#L[@]} ))
+	SL_ROW=$((${#L[@]}))
 	SL_COLS=$cols
 	SL_COMPACT=0
 
@@ -2377,18 +2454,39 @@ sheet_ev() {
 
 	# The detail pane has the focus: the moving keys scroll it. Once it no
 	# longer scrolls (a resize, a rescan) the focus goes back to the list.
-	if ((DET_FOCUS && !HELP)); then
+	if ((DET_FOCUS && ! HELP)); then
 		if ((DET_MAX == 0)); then
 			DET_FOCUS=0
 		else
 			case "$EV" in
-			UP | KEY:k | SUP) det_scroll -1 ; return 0 ;;
-			DOWN | KEY:j | SDOWN) det_scroll 1 ; return 0 ;;
-			PGUP) det_scroll -"$DET_PAGE" ; return 0 ;;
-			PGDN) det_scroll "$DET_PAGE" ; return 0 ;;
-			HOME | KEY:g) DET_OFF=0 ; return 0 ;;
-			END | KEY:G) DET_OFF=$DET_MAX ; return 0 ;;
-			ESC | "KEY:[" | "KEY:]") DET_FOCUS=0 ; return 0 ;;
+			UP | KEY:k | SUP)
+				det_scroll -1
+				return 0
+				;;
+			DOWN | KEY:j | SDOWN)
+				det_scroll 1
+				return 0
+				;;
+			PGUP)
+				det_scroll -"$DET_PAGE"
+				return 0
+				;;
+			PGDN)
+				det_scroll "$DET_PAGE"
+				return 0
+				;;
+			HOME | KEY:g)
+				DET_OFF=0
+				return 0
+				;;
+			END | KEY:G)
+				DET_OFF=$DET_MAX
+				return 0
+				;;
+			ESC | "KEY:[" | "KEY:]")
+				DET_FOCUS=0
+				return 0
+				;;
 			esac
 		fi
 	fi
@@ -2423,10 +2521,15 @@ sheet_ev() {
 		return 1
 		;;
 	ESC)
-		# Esc closes an overlay first; on the bare list it drops the marks.
-		if ((!HELP && !SETTINGS && NMARK > 0)); then
-			MARKS=" "
-			build_list
+		# Esc closes an overlay first; on the bare list it drops the marks,
+		# then cancels the running job.
+		if ((! HELP && ! SETTINGS)); then
+			if ((NMARK > 0)); then
+				MARKS=" "
+				build_list
+			else
+				job_cancel
+			fi
 		fi
 		HELP=0
 		SETTINGS=0
@@ -2453,7 +2556,7 @@ sheet_ev() {
 		HELP=0
 		;;
 	KEY:\?)
-		HELP=$((!HELP))
+		HELP=$((! HELP))
 		((HELP)) && SETTINGS=0
 		;;
 	MOUSE:*) sheet_mouse "${EV#MOUSE:}" ;;
@@ -2471,11 +2574,60 @@ sheet_ev() {
 # ticks in a row end the loop like EOF does.
 IDLE_EVERY=0
 
+# Keys can arrive faster than a frame is drawn (key repeat is ~30/s, a frame
+# 20-130 ms on Windows). Drawing one frame per key then leaves a backlog and
+# the list keeps moving after the key is released. So after a moving or typing
+# event the frame is skipped while more input waits, but never for longer than
+# 0.1 s. Any other event first gets the skipped frame (ev_settle): clicks and
+# actions rely on the geometry render computes. Bash 3.2 has no `read -t 0`
+# and always draws.
+FR_DIRTY=0 # a frame was skipped
+FR_AT=0    # when the last frame was done (µs; skipped frames before bash 5)
+
+ev_moves() { # 0 when EV only moves the selection, scrolls or types a query
+	case ${EV:-} in
+	UP | DOWN | PGUP | PGDN | SUP | SDOWN | MOUSE:64* | MOUSE:65*) return 0 ;;
+	KEY:j | KEY:k) return 0 ;;
+	KEY:* | BACKSPACE) ((SEARCHING)) && return 0 ;;
+	esac
+	return 1
+}
+
+keys_waiting() { # 0 when a moving or typing event was handled and more input waits
+	((BASH_VERSINFO[0] >= 4)) && ev_moves && read -t 0
+}
+
+draw_due() { # render, or skip this frame because more keys are waiting
+	local now=${EPOCHREALTIME:-}
+	now=${now//[!0-9]/}
+	if keys_waiting; then
+		if [[ -n $now ]]; then
+			((now - FR_AT < 100000)) && FR_DIRTY=1 && return 0
+		else
+			FR_AT=$((FR_AT + 1))
+			((FR_AT < 4)) && FR_DIRTY=1 && return 0
+		fi
+	fi
+	render
+	FR_DIRTY=0
+	now=${EPOCHREALTIME:-0}
+	FR_AT=${now//[!0-9]/}
+}
+
+ev_settle() { # before handling EV: draw the skipped frame unless EV moves too
+	((FR_DIRTY)) || return 0
+	ev_moves && return 0
+	render
+	FR_DIRTY=0
+}
+
 sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 	local draw=1 t0 fast=0
 	while :; do
-		job_collect && draw=1
-		((draw)) && render
+		# While a key is held, a finished job waits: applying it (up to a few
+		# tenths of a second) would interrupt the scrolling.
+		keys_waiting || { job_collect && draw=1; }
+		((draw || FR_DIRTY)) && draw_due
 		draw=1
 		if bg_busy; then
 			EV_TICK=$TICK_TMO
@@ -2512,6 +2664,7 @@ sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 			continue
 		fi
 		fast=0
+		ev_settle
 		TOAST_ACK=$TOAST # a key press has seen the current toast
 		handle_ev || break
 	done
@@ -2570,22 +2723,384 @@ act_apply() { # BG_OUT of act_job -> a toast with the result
 	fi
 }
 
-# --- Leaving the TUI for plain output (DESIGN.md §6) --------------------------
-# Shells, logs, prompts and anything destructive run on the normal screen as a
-# child process; the UI comes back after Enter and refreshes (hook on_return).
-# Ctrl-C ends the child (logs -f, stats), never the tool.
+# --- Action screens (DESIGN.md §5 "Action screen") ----------------------------
+# Every action runs on a screen of the app, never on the shell's: a header with
+# a breadcrumb, a body where the tool's text and its commands' output scroll (a
+# terminal scroll region), and a four-row dock at the bottom that holds the
+# prompt, the running command or the result. The UI comes back after Enter and
+# refreshes (hook on_return). Ctrl-C ends the child (logs -f, stats), never the
+# tool. Only programs that need a whole terminal (shells, editors) get one,
+# through run_tty.
+ACT_ON=0      # an action screen is open: prompts, page and run_shown are themed
+ACT_TITLE=""  # its breadcrumb
+ACT_TOP=3     # first row of the scrolling body
+ACT_BOT=20    # last row of it; the dock is the four rows below
+ACT_VIEWED=0  # the user just left a viewer: term_close skips its Enter step
+ACT_LOG=""    # what run_shown printed on this screen ("" = nothing yet)
+ACT_SEQ=0
+ACT_RES=""    # colored result line for the dock
+AE_VAL=""     # act_edit's answer
+
 on_signal() {
 	bg_cleanup
 	restore_term
 	exit 130
 }
 
+act_raw() { # keys one by one, no echo, mouse on, cursor hidden
+	stty -echo -icanon min 1 time 0 2>/dev/null
+	printf '\e[?25l\e[?1000h\e[?1006h'
+}
+
+act_cooked() { # the normal line mode a child process expects
+	printf '\e[?1006l\e[?1000l\e[?25h'
+	if [[ -n $TTY_STATE ]]; then stty "$TTY_STATE" 2>/dev/null; else stty sane 2>/dev/null; fi
+}
+
+act_chrome() { # header, rule and scroll region; moves the cursor (callers save it)
+	local _b _w=$((COLS - 7 - ${#TUI_TITLE}))
+	ACT_TOP=3
+	ACT_BOT=$((ROWS - 4))
+	((ACT_BOT < ACT_TOP + 1)) && ACT_BOT=$((ACT_TOP + 1))
+	((_w < 1)) && _w=1
+	rule_to _b "$COLS"
+	printf '\e[%s;%sr\e[1;1H  %s%s  %s› %s%s%s\e[K\e[2;1H%s%s%s' "$ACT_TOP" "$ACT_BOT" \
+		"${TITLEG:-$TUI_TITLE}" "$R" "$DI" "$R$B" "${ACT_TITLE:0:_w}" "$R" "$RU" "$_b" "$R"
+}
+
+act_dock() { # line1 line2 keys (colored, already fitted): the four rows below the body
+	local _b
+	rule_to _b "$COLS"
+	printf '\e[%s;1H%s%s%s\e[%s;1H  %s\e[K\e[%s;1H  %s\e[K\e[%s;1H  %s\e[K' \
+		"$((ACT_BOT + 1))" "$RU" "$_b" "$R" "$((ACT_BOT + 2))" "$1" \
+		"$((ACT_BOT + 3))" "$2" "$((ACT_BOT + 4))" "$3"
+}
+
+act_fit() { # var plain-text : cut to the dock's width
+	local _t=$2 _n=$((COLS - 4))
+	((${#_t} > _n)) && _t="${_t:0:_n-1}…"
+	printf -v "$1" '%s' "$_t"
+}
+
+act_status() { # text : the dock while a command runs (cursor stays in the body)
+	local _l _k
+	act_fit _l "$1"
+	act_fit _k "Ctrl-C stops the command"
+	printf '\e7'
+	act_chrome
+	act_dock "$YE▸$R $DI${_l:0:COLS-6}$R" "" "$DI$_k$R"
+	printf '\e8'
+}
+
+act_label() { # var prompt : its text without colors and outer blanks
+	local _t
+	strip_to _t "$2"
+	_t=${_t//$'\n'/ }
+	_t=${_t#"${_t%%[![:space:]]*}"}
+	_t=${_t%"${_t##*[![:space:]]}"}
+	printf -v "$1" '%s' "$_t"
+}
+
+act_resized() { # after EV=RESIZE inside a prompt: the old dock may sit in the body
+	printf '\e[r\e[%s;1H\e[J' "$ACT_TOP"
+	act_chrome
+	printf '\e[%s;1H\e7' "$ACT_TOP"
+}
+
+# One key of line editing on AE_VAL / AE_POS: 0 when EV was an editing key.
+AE_POS=0
+act_key() {
+	case $EV in
+	BACKSPACE)
+		if ((AE_POS > 0)); then
+			AE_VAL="${AE_VAL:0:AE_POS-1}${AE_VAL:AE_POS}"
+			AE_POS=$((AE_POS - 1))
+		fi
+		;;
+	LEFT) ((AE_POS > 0)) && AE_POS=$((AE_POS - 1)) ;;
+	RIGHT) ((AE_POS < ${#AE_VAL})) && AE_POS=$((AE_POS + 1)) ;;
+	HOME | KEY:$'\x01') AE_POS=0 ;;
+	END | KEY:$'\x05') AE_POS=${#AE_VAL} ;;
+	KEY:$'\x15')
+		AE_VAL=${AE_VAL:AE_POS}
+		AE_POS=0
+		;;
+	KEY:[[:cntrl:]]) ;;
+	KEY:*)
+		AE_VAL="${AE_VAL:0:AE_POS}${EV#KEY:}${AE_VAL:AE_POS}"
+		AE_POS=$((AE_POS + 1))
+		;;
+	*) return 1 ;;
+	esac
+	return 0
+}
+
+act_field() { # var width masked : AE_VAL with the cursor, scrolled to keep it in view
+	local _d=$AE_VAL _o=0
+	if (($3)); then
+		spaces_to _d "${#AE_VAL}"
+		_d=${_d// /•}
+	fi
+	((AE_POS > $2)) && _o=$((AE_POS - $2))
+	printf -v "$1" '%s' "$TX${_d:_o:AE_POS-_o}$A▏$R$TX${_d:AE_POS:$2-AE_POS+_o}$R"
+}
+
+# One line of input in the dock. Enter accepts; Esc clears the text, and on an
+# empty field leaves it empty (what every tool reads as "cancel"). With a
+# default, an empty field means the default, so Esc never invents an answer.
+act_edit() { # masked(0/1) label default -> AE_VAL ; 1 when left with Esc
+	local _lb=$2 _k _sh EV_TICK=0
+	AE_VAL="" AE_POS=0
+	while :; do
+		if ((BASH_VERSINFO[0] < 4)) || ! read -t 0; then
+			act_fit _lb "$2"
+			if [[ -n $3 ]]; then
+				act_fit _k "Enter keep $3 · Tab edit it"
+			else
+				act_fit _k "Enter accept · Esc clear / leave empty"
+			fi
+			if [[ -z $AE_VAL ]]; then
+				ctl_clean _sh "${3:0:COLS-8}"
+				_sh="$A▏$R$DI$_sh$R"
+			else
+				act_field _sh $((COLS - 8)) "$1"
+			fi
+			act_dock "$B$_lb$R" "$A›$R $_sh" "$DI$_k$R"
+		fi
+		read_ev || {
+			AE_VAL=""
+			return 1
+		}
+		case $EV in
+		ENTER) return 0 ;;
+		ESC)
+			[[ -z $AE_VAL && -z $3 ]] && return 1
+			AE_VAL="" AE_POS=0
+			;;
+		TAB) [[ -z $AE_VAL ]] && AE_VAL=$3 && AE_POS=${#AE_VAL} ;;
+		RESIZE) act_resized ;;
+		*) act_key ;;
+		esac
+	done
+}
+
+# Yes / No in the dock. Keys only move the choice and Enter confirms it, so the
+# old habit "y, Enter" does the same thing and never leaks an Enter onwards.
+act_yesno() { # label default(0 = yes, 1 = no) -> 0 yes, 1 no
+	local _lb=$1 _c=$2 _y _n EV_TICK=0 _x _r
+	act_fit _lb "$_lb"
+	while :; do
+		if ((_c == 0)); then
+			_y="$SB$A$B › Yes $R" _n="$DI   No $R"
+		else
+			_y="$DI   Yes $R" _n="$SB$A$B › No $R"
+		fi
+		act_fit _x "←→ choose · Enter confirm · Esc no"
+		act_dock "$B$_lb$R" "$_y  $_n" "$DI$_x$R"
+		read_ev || return 1
+		case $EV in
+		ENTER) return "$_c" ;;
+		ESC) return 1 ;;
+		KEY:[yY]) _c=0 ;;
+		KEY:[nN]) _c=1 ;;
+		LEFT | KEY:h) _c=0 ;;
+		RIGHT | KEY:l) _c=1 ;;
+		TAB | SHIFTTAB) _c=$((1 - _c)) ;;
+		RESIZE)
+			act_resized
+			act_label _lb "$1"
+			act_fit _lb "$_lb"
+			;;
+		MOUSE:0\;*M)
+			# A click selects; a second click on the choice confirms it.
+			_x=${EV#MOUSE:0;}
+			_r=${_x#*;}
+			_r=${_r%M}
+			_x=${_x%%;*}
+			((_r == ACT_BOT + 3)) || continue
+			if ((_x >= 3 && _x <= 9)); then
+				((_c == 0)) && return 0
+				_c=0
+			elif ((_x >= 12 && _x <= 17)); then
+				((_c == 1)) && return 1
+				_c=1
+			fi
+			;;
+		esac
+	done
+}
+
+# Text for the viewer, one line per record: no CR, tabs expanded, colors kept,
+# every other control sequence or character made harmless. Each line gets an
+# "x" in front so that splitting on newlines keeps the empty ones. Capped: an
+# endless producer ends when awk does.
+ACT_MAX=20000
+act_prep() { # stdin -> stdout
+	LC_ALL=C awk -v max="$ACT_MAX" '
+	function plain(s) {
+		gsub(/\033\[[0-9;?]*[@-~]/, "", s)
+		gsub(/\302[\200-\237]/, "?", s)
+		gsub(/[\001-\010\013-\037\177]/, "?", s)
+		return s
+	}
+	{
+		sub(/\r+$/, "")
+		if (match($0, /.*\r/)) $0 = substr($0, RLENGTH + 1)
+		s = $0; out = ""
+		while (match(s, /\033\[[0-9;]*m/)) {
+			out = out plain(substr(s, 1, RSTART - 1)) substr(s, RSTART, RLENGTH)
+			s = substr(s, RSTART + RLENGTH)
+		}
+		s = out plain(s)
+		if (index(s, "\t")) {
+			n = split(s, p, "\t"); out = p[1]
+			for (i = 2; i <= n; i++) {
+				t = out; gsub(/\033\[[0-9;]*m/, "", t); gsub(/[\200-\277]/, "", t)
+				k = 8 - length(t) % 8
+				out = out sprintf("%" k "s", "") p[i]
+			}
+			s = out
+		}
+		print "x" s
+		if (NR >= max) { print "x… cut here: the first " max " lines are shown"; exit }
+	}'
+}
+
+VW=() # the viewer's lines, each with its leading "x"
+act_load() { # prepared-file -> VW
+	local _g=1 _s IFS=$'\n'
+	[[ $- == *f* ]] && _g=0
+	_s=$(<"$1")
+	set -f
+	# shellcheck disable=SC2206
+	VW=($_s)
+	((_g)) && set +f
+	((${#VW[@]})) || VW=(x)
+}
+
+# The scrollable viewer. It draws in the body, so what it showed last stays on
+# the screen for a question that follows. Keys are read from the terminal even
+# when the caller's stdin is a file.
+act_view() { # title [end] : show VW
+	local _t=$1 _top=0 _left=0 _h _n=${#VW[@]} _i _l _b _w _q="" _s _a _z _k _f EV_TICK=0
+	act_raw
+	_h=$((ACT_BOT - ACT_TOP + 1))
+	[[ ${2:-} == end ]] && _top=$_n
+	while :; do
+		_w=$((COLS - 3))
+		((_top > _n - _h)) && _top=$((_n - _h))
+		((_top < 0)) && _top=0
+		if ((BASH_VERSINFO[0] < 4)) || ! read -t 0; then
+			_b=$'\e[?7l'
+			_a=0
+			[[ -n $_q ]] && ! shopt -q nocasematch && _a=1 && shopt -s nocasematch
+			for ((_i = 0; _i < _h; _i++)); do
+				_b+=$'\e['"$((ACT_TOP + _i));1H"
+				if ((_top + _i < _n)); then
+					_l=${VW[_top + _i]#x}
+					_s="  "
+					[[ -n $_q && $_l == *"$_q"* ]] && _s=" $A▸$R"
+					if [[ $_l == *$'\e'* ]]; then
+						if ((_left > 0)); then
+							strip_to _l "$_l"
+							_l=${_l:_left:_w}
+						elif ((${#_l} > _w)); then
+							clip_to _l "$_l" "$_w"
+						fi
+					else
+						_l=${_l:_left:_w}
+					fi
+					_b+="$_s$_l$R"
+				fi
+				_b+=$'\e[K'
+			done
+			((_a)) && shopt -u nocasematch
+			printf '%s\e[?7h' "$_b"
+			_z=$((_top + _h))
+			((_z > _n)) && _z=$_n
+			_f="lines $((_top + 1))-$_z of $_n"
+			((_left)) && _f+=" · column $((_left + 1))"
+			[[ -n $_q ]] && _f+=" · /$_q"
+			act_fit _f "$_f"
+			act_fit _l "$_t"
+			if ((COLS >= 84)); then
+				_k="↑↓ PgUp PgDn scroll · ←→ sideways · g G ends · / search · n N next · q back"
+			else
+				_k="↑↓ scroll · ←→ · / search · q back"
+			fi
+			act_fit _k "$_k"
+			act_dock "$B$_l$R" "$DI$_f$R" "$DI$_k$R"
+		fi
+		read_ev || break
+		case $EV in
+		UP | KEY:k) _top=$((_top - 1)) ;;
+		DOWN | KEY:j) _top=$((_top + 1)) ;;
+		PGUP) _top=$((_top - _h + 1)) ;;
+		PGDN | 'KEY: ') _top=$((_top + _h - 1)) ;;
+		HOME | KEY:g) _top=0 _left=0 ;;
+		END | KEY:G) _top=$_n ;;
+		RIGHT | KEY:l) _left=$((_left + 8)) ;;
+		LEFT | KEY:h) _left=$((_left > 8 ? _left - 8 : 0)) ;;
+		MOUSE:64*) _top=$((_top - 3)) ;;
+		MOUSE:65*) _top=$((_top + 3)) ;;
+		KEY:/)
+			act_edit 0 "Search (empty: no search)" ""
+			_q=$AE_VAL
+			[[ -n $_q ]] && act_find "$_q" "$_top" 1 && _top=$AF
+			;;
+		KEY:n) [[ -n $_q ]] && act_find "$_q" "$((_top + 1))" 1 && _top=$AF ;;
+		KEY:N) [[ -n $_q ]] && act_find "$_q" "$((_top - 1))" -1 && _top=$AF ;;
+		RESIZE)
+			act_resized
+			_h=$((ACT_BOT - ACT_TOP + 1))
+			;;
+		ENTER | ESC | KEY:q | KEY:Q | KEY:b) break ;;
+		esac
+	done
+	printf '\e[%s;1H\n' "$ACT_BOT"
+	act_cooked
+	ACT_VIEWED=1
+}
+
+AF=0
+act_find() { # text from step : the next line of VW with the text -> AF, wrapping around
+	local _i=$2 _c=0 _n=${#VW[@]} _set=0 _rc=1 _l
+	shopt -q nocasematch || _set=1
+	shopt -s nocasematch
+	while ((_c < _n)); do
+		_i=$(((_i + _n) % _n))
+		_l=${VW[_i]#x}
+		if [[ $_l == *"$1"* ]]; then
+			AF=$_i _rc=0
+			break
+		fi
+		_i=$((_i + $3))
+		_c=$((_c + 1))
+	done
+	((_set)) && shopt -u nocasematch
+	return "$_rc"
+}
+
 term_open() { # title
+	local _u=$UI_ACTIVE
 	bg_stop
 	JOB=""
-	restore_term
-	printf '\n\n  %s%s%s\n  %s%s%s\n\n' "$B" "$1" "$R" "$RU" \
-		"──────────────────────────────────────────────" "$R"
+	ACT_VIEWED=0 ACT_LOG="" ACT_RES=""
+	if ((!_u)); then # not in the UI: plain output
+		printf '\n\n  %s%s%s\n\n' "$B" "$1" "$R"
+		trap ':' INT
+		return 0
+	fi
+	bg_dir # here, not in a subshell that would lose the name (page, act_list)
+	act_label ACT_TITLE "$1"
+	ctl_clean ACT_TITLE "$ACT_TITLE"
+	UI_ACTIVE=0
+	ACT_ON=1
+	printf '\e[2J'
+	act_chrome
+	printf '\e[%s;1H\n' "$ACT_TOP"
+	act_status "working…"
+	act_cooked
 	trap ':' INT
 }
 
@@ -2594,34 +3109,195 @@ term_open() { # title
 # browser ends on "q"), where a second prompt would only be in the way.
 TERM_NOWAIT=0
 term_close() { # [toast] [color]
-	if ((TERM_NOWAIT)); then
+	if ((TERM_NOWAIT || ACT_VIEWED)); then
 		TERM_NOWAIT=0
+	elif ((ACT_ON)); then
+		[[ -n ${1:-} ]] && ACT_RES="${2:-$DI}$1$R"
+		act_wait
 	else
 		printf '\n  %sPress Enter to return to %s…%s' "$DI" "$TUI_NAME" "$R"
 		read -r _ || true
 	fi
 	trap on_signal INT
-	init_term
+	if ((ACT_ON)); then
+		ACT_ON=0
+		printf '\e[r'
+		act_raw
+		if ((WINCHED)); then
+			WINCHED=0
+			refresh_size
+		fi
+		UI_ACTIVE=1
+		FRAME_CLEAR=1
+	else
+		init_term
+	fi
 	toast "${1:-}" "${2:-$MU}"
-	on_return
+	declare -F on_return >/dev/null && on_return
+	return 0
+}
+
+act_wait() { # the result stays up until Enter; a long output can be scrolled
+	local _k _n=0 EV_TICK=0
+	_k="Enter return to $TUI_NAME"
+	if [[ -n $ACT_LOG && -s $ACT_LOG ]]; then
+		act_prep <"$ACT_LOG" >"$ACT_LOG.v" 2>/dev/null && act_load "$ACT_LOG.v"
+		_n=${#VW[@]}
+		((_n > ACT_BOT - ACT_TOP - 2)) && _k+=" · ↑ scroll the output ($_n lines)"
+	fi
+	act_fit _k "$_k"
+	act_raw
+	printf '\e7'
+	while :; do
+		act_dock "${ACT_RES:-${DI}finished$R}" "" "$DI$_k$R"
+		read_ev || break
+		case $EV in
+		ENTER | ESC | KEY:q | KEY:Q | KEY:b) break ;;
+		UP | PGUP | HOME | KEY:k | KEY:v | MOUSE:64*)
+			((_n)) && act_view "Output — $ACT_TITLE" end && break
+			;;
+		RESIZE) act_resized ;;
+		esac
+	done
+}
+
+# Programs that talk to the user themselves keep the terminal as their output:
+# with a file behind it they would hide their prompts or refuse to ask.
+act_direct() { # cmd... : 0 when its output must not be captured
+	local _c
+	while (($#)); do
+		case $1 in
+		as_root | sudo | command | nt_nopc | wcmd | env) shift ;;
+		w_root | r_root | ut_tmo) shift 2 || return 1 ;;
+		*) break ;;
+		esac
+	done
+	_c=${1:-}
+	_c=${_c##*/}
+	case ${_c%.exe} in
+	ssh* | su | passwd | adduser | chsh | visudo | certbot | acme.sh | gh | dk_tty | winpty | tail | \
+		log | apt | apt-get | dnf | yum | pacman | zypper | apk | brew | winget | choco | pip* | npm | \
+		bash | diskpart | rm | curl | wget | ev_sh_mgr | nvm | fnm | volta | pyenv | goenv | rbenv | \
+		jenv | uv | sdk | ufw | gpg) return 0 ;;
+	systemctl | sda | sd | dk | compose_in | docker | git | journalctl | sh)
+		shift
+		case " $* " in *" edit "* | *" -f "* | *" -it "* | *" login "* | *" commit "*) return 0 ;; esac
+		;;
+	esac
+	return 1
+}
+
+act_follow() { # file : print it as it grows, until file.end exists
+	local _l _e=0
+	while :; do
+		[[ -e $1.end ]] && _e=1
+		_l=""
+		while IFS= read -r _l; do printf '%s\n' "$_l"; done
+		[[ -n $_l ]] && printf '%s' "$_l"
+		((_e)) && break
+		sleep 0.1
+	done <"$1"
 }
 
 run_shown() { # cmd... : print the command, run it, report the exit code -> RC
+	local _o="" _p
 	if declare -F cmd_label >/dev/null; then cmd_label "$@"; else SHOWN="$*"; fi
 	printf '  %s$ %s%s\n\n' "$DI" "$SHOWN" "$R"
-	"$@"
-	RC=$?
+	if ((ACT_ON)); then
+		ACT_VIEWED=0
+		act_status "$SHOWN"
+		if [[ -t 1 ]] && ! act_direct "$@" && bg_dir; then
+			ACT_SEQ=$((ACT_SEQ + 1))
+			_o="$BG_DIR/act.$ACT_SEQ"
+		fi
+	fi
+	if [[ -n $_o ]] && : >"$_o"; then
+		# A file, not a pipe: a service the command leaves running can keep it
+		# open without holding this screen or dying of a broken pipe.
+		act_follow "$_o" &
+		_p=$!
+		"$@" >"$_o" 2>&1
+		RC=$?
+		: >"$_o.end"
+		wait "$_p" 2>/dev/null || wait "$_p" 2>/dev/null # Ctrl-C ends the first one early
+		[[ -n $ACT_LOG ]] || ACT_LOG="$BG_DIR/act.log.$ACT_SEQ"
+		{
+			printf '$ %s\n\n' "$SHOWN"
+			cat -- "$_o"
+			printf '\n(exit code %s)\n\n' "$RC"
+		} >>"$ACT_LOG"
+	else
+		"$@"
+		RC=$?
+	fi
 	printf '\n'
 	if ((RC == 0)); then
-		printf '  %s✔ done%s\n' "$GR" "$R"
+		ACT_RES="$GR✔ done$R"
 	else
-		printf '  %s✖ exited with code %s%s\n' "$RE" "$RC" "$R"
+		ACT_RES="$RE✖ exited with code $RC$R"
 	fi
+	printf '  %s\n' "$ACT_RES"
+	return "$RC"
+}
+
+# A program that needs the whole terminal (a shell, an editor): the themed
+# hand-off header, then the program, then the action screen again.
+run_tty() { # cmd... -> its exit code, also in RC
+	local _t
+	if ((!ACT_ON)); then
+		"$@"
+		RC=$?
+		return "$RC"
+	fi
+	printf '\e[r'
+	draw_handoff "$ACT_TITLE"
+	"$@"
+	RC=$?
+	# What a failed program said (ssh, docker exec) must stay readable.
+	if ((RC != 0)); then
+		_t=$ACT_TITLE
+		act_after "$ACT_TITLE" "$RC"
+		ACT_ON=1 ACT_TITLE=$_t
+		act_cooked
+	fi
+	# A full-screen program leaves the alternate screen when it ends.
+	printf '\e[?1049h\e[0m\e[2J'
+	((WINCHED)) && WINCHED=0 && refresh_size
+	act_chrome
+	printf '\e[%s;1H\n' "$ACT_TOP"
+	act_status "working…"
+	ACT_VIEWED=$((RC != 0)) # its Enter step is already done
+	ACT_RES="$GR✔ closed$R"
 	return "$RC"
 }
 
 ask() { # var prompt [default] : one line from the user, default when empty
-	local _ans
+	local _ans _lb
+	if ((ACT_ON)); then
+		ACT_VIEWED=0
+		act_label _lb "$2"
+		case $_lb in
+		*'[y/N]' | *'[Y/n]')
+			_ans=1
+			[[ $_lb == *'[Y/n]' ]] && _ans=0
+			if act_answer_yn "$2" "$_lb" "$_ans"; then _ans=y; else _ans=n; fi
+			printf -v "$1" '%s' "$_ans"
+			return 0
+			;;
+		esac
+		printf '%s\e7' "$2"
+		act_raw
+		act_chrome
+		act_edit 0 "$_lb" "${3:-}"
+		_ans=$AE_VAL
+		[[ -z $_ans ]] && _ans=${3:-}
+		printf '\e8'
+		act_cooked
+		ctl_clean _lb "$_ans"
+		printf '%s%s%s\n' "$A" "$_lb" "$R"
+		printf -v "$1" '%s' "$_ans"
+		return 0
+	fi
 	if [[ -n ${3:-} ]]; then
 		printf '%s%s[%s]%s ' "$2" "$DI" "$3" "$R"
 	else
@@ -2632,150 +3308,528 @@ ask() { # var prompt [default] : one line from the user, default when empty
 	printf -v "$1" '%s' "$_ans"
 }
 
-# pick_file var [start-dir] [glob] : choose a file in the open terminal (after
-# term_open) from numbered folder listings, starting where the toolbox was
-# opened ($PWD). A number opens a folder or picks a file, 0 goes up; a typed
-# path (quoted, ~, or C:\ on Windows) opens that folder or picks that file;
-# n / p page, /text filters (/ alone clears), . shows hidden entries, Enter
-# alone cancels. Files matching glob (e.g. *.conf) are listed before the
-# rest. Sets var to the file's absolute path; returns 1 when cancelled.
-pick_file() {
-	local _pv=$1 _pd=${2:-$PWD} _pg=${3:-} _ph=0 _pq="" _pp=0 _pin _pf _pb _pi _pn _per _pt _px
-	local _pnoglob=0 _pnc=0
-	local -a _pe _pk _pdd _pfm _pfo
-	[[ $- == *f* ]] && _pnoglob=1
-	[[ -d $_pd ]] || _pd=$HOME
-	_per=$((${ROWS:-24} - 9))
-	((_per < 8)) && _per=8
+act_answer_yn() { # prompt label default : the dialog, with question and answer kept in the body
+	local _r
+	printf '%s\e7' "$1"
+	act_raw
+	act_chrome
+	act_yesno "${2%\[*\]}" "$3"
+	_r=$?
+	printf '\e8'
+	act_cooked
+	if ((_r == 0)); then printf '%syes%s\n' "$A" "$R"; else printf '%sno%s\n' "$A" "$R"; fi
+	return "$_r"
+}
+
+ask_secret() { # var prompt : one hidden line; nothing of it is ever printed
+	local _ans _lb
+	if ((ACT_ON)); then
+		ACT_VIEWED=0
+		act_label _lb "$2"
+		printf '%s\e7' "$2"
+		act_raw
+		act_chrome
+		act_edit 1 "$_lb" ""
+		_ans=$AE_VAL
+		AE_VAL=""
+		printf '\e8'
+		act_cooked
+		if [[ -n $_ans ]]; then printf '%s(hidden)%s\n' "$DI" "$R"; else printf '\n'; fi
+	else
+		printf '%s' "$2"
+		IFS= read -rs _ans || _ans=""
+		printf '\n'
+	fi
+	printf -v "$1" '%s' "$_ans"
+}
+
+# --- Forms (DESIGN.md §5 "Form") -------------------------------------------------
+# Several questions on one page, on an open action screen:
+#   form_new
+#   form_add VAR LABEL KIND [default] [hint] [choices]
+#       KIND  text | secret | yn (y / n) | pick (one of "a|b|c"; VAR = its text)
+#   form_run BUTTON [CHECK] [LIVE]   -> 0 the VARs are set, 1 cancelled (Esc)
+# LIVE runs after every change with the VARs set: it may hide a field with
+# form_off VAR 1 (0 shows it again) and fill FORM_NOTES, lines shown under the
+# fields (form_note TEXT adds one, wrapped). CHECK runs on submit: to refuse, it calls form_bad VAR "why" and
+# returns 1. Neither may draw or ask.
+FF_VAR=() FF_LAB=() FF_KIND=() FF_VAL=() FF_HINT=() FF_OPT=() FF_OFF=()
+FORM_NOTES=()
+FORM_ERR=""
+FORM_BAD=""
+
+form_new() {
+	FF_VAR=() FF_LAB=() FF_KIND=() FF_VAL=() FF_HINT=() FF_OPT=() FF_OFF=()
+	FORM_NOTES=() FORM_ERR="" FORM_BAD=""
+}
+
+form_add() { # var label kind [default] [hint] [choices]
+	local _v=${4:-}
+	[[ $3 == pick && -z $_v ]] && _v=${6%%|*}
+	[[ $3 == yn && $_v != y ]] && _v=n
+	FF_VAR+=("$1") FF_LAB+=("$2") FF_KIND+=("$3") FF_VAL+=("$_v")
+	FF_HINT+=("${5:-}") FF_OPT+=("${6:-}") FF_OFF+=(0)
+}
+
+form_off() { # var 0|1
+	local _i
+	for ((_i = 0; _i < ${#FF_VAR[@]}; _i++)); do
+		[[ ${FF_VAR[_i]} == "$1" ]] && FF_OFF[_i]=$2
+	done
+	return 0
+}
+
+form_bad() { # var message
+	FORM_BAD=$1
+	FORM_ERR=$2
+}
+
+form_note() { # text : add it to FORM_NOTES, wrapped to the page
+	local -a DL=()
+	local DET_W=$((COLS - 6))
+	dl_wrap "" "$1"
+	FORM_NOTES+=(${DL[@]+"${DL[@]}"})
+}
+
+form_sync() { # live-fn : the VARs get their values, then the live hook runs
+	local _i
+	for ((_i = 0; _i < ${#FF_VAR[@]}; _i++)); do printf -v "${FF_VAR[_i]}" '%s' "${FF_VAL[_i]}"; done
+	[[ -z $1 ]] || "$1"
+	return 0
+}
+
+form_step() { # index 1|-1 : the next option of a pick, or the other half of a yn
+	local _o _n _i _c=0 _g=1 IFS='|'
+	if [[ ${FF_KIND[$1]} == yn ]]; then
+		if [[ ${FF_VAL[$1]} == y ]]; then FF_VAL[$1]=n; else FF_VAL[$1]=y; fi
+		return 0
+	fi
+	[[ $- == *f* ]] && _g=0
+	set -f
+	# shellcheck disable=SC2206
+	_o=(${FF_OPT[$1]})
+	((_g)) && set +f
+	_n=${#_o[@]}
+	for ((_i = 0; _i < _n; _i++)); do [[ ${_o[_i]} == "${FF_VAL[$1]}" ]] && _c=$_i; done
+	FF_VAL[$1]=${_o[(_c + $2 + _n) % _n]}
+}
+
+form_run() { # button [check] [live]
+	local _s=0 _i _n=${#FF_VAR[@]} _lw=0 _vw _b _l _row _top=0 _h _k _rc=1 _ch=1 _tx _y EV_TICK=0
+	local -a _vis
+	((ACT_ON)) || return 1
+	ACT_VIEWED=0
+	for _l in "${FF_LAB[@]}"; do ((${#_l} > _lw)) && _lw=${#_l}; done
+	((_lw > COLS / 3)) && _lw=$((COLS / 3))
+	AE_VAL=${FF_VAL[0]} AE_POS=${#FF_VAL[0]}
+	act_raw
+	act_chrome
 	while :; do
-		_pd=${_pd%/}
-		_pdd=() _pfm=() _pfo=()
-		set +f
-		shopt -q nocasematch && _pnc=1
-		shopt -s nocasematch
-		for _pf in "$_pd"/* "$_pd"/.[!.]* "$_pd"/..?*; do
-			[[ -e $_pf || -L $_pf ]] || continue
-			_pb=${_pf##*/}
-			((_ph)) || [[ $_pb != .* ]] || continue
-			[[ -z $_pq || $_pb == *"$_pq"* ]] || continue
-			if [[ -d $_pf ]]; then
-				_pdd+=("$_pb")
-			elif [[ -n $_pg && $_pb == $_pg ]]; then
-				_pfm+=("$_pb")
+		((_ch)) && _ch=0 && form_sync "${3:-}"
+		# _s is a field index, _n the button; rows hold only the visible fields.
+		_vis=()
+		for ((_i = 0; _i < _n; _i++)); do ((FF_OFF[_i])) || _vis+=("$_i"); done
+		_vis+=("$_n")
+		for ((_row = 0; _row < ${#_vis[@]}; _row++)); do ((_vis[_row] == _s)) && break; done
+		_h=$((ACT_BOT - ACT_TOP))
+		((_row < _top)) && _top=$_row
+		((_row >= _top + _h)) && _top=$((_row - _h + 1))
+		if ((BASH_VERSINFO[0] < 4)) || ! read -t 0; then
+			_vw=$((COLS - _lw - 8))
+			_b=$'\e[?7l\e['"$ACT_TOP;1H"$'\e[K'
+			for ((_i = 0; _i < _h; _i++)); do
+				_b+=$'\e['"$((ACT_TOP + 1 + _i));1H"
+				_y=$((_top + _i))
+				if ((_y < ${#_vis[@]})); then
+					_y=${_vis[_y]}
+					if ((_y == _n)); then
+						if ((_s == _n)); then _b+=" $A▌$R $SB$A$B $1 $R"; else _b+="   $DI[ $1 ]$R"; fi
+					else
+						_l=${FF_LAB[_y]:0:_lw}
+						fit_to _l "$_l" "$_lw"
+						case ${FF_KIND[_y]} in
+						yn)
+							_tx=no
+							[[ ${FF_VAL[_y]} == y ]] && _tx=yes
+							;;
+						secret)
+							spaces_to _tx "${#FF_VAL[_y]}"
+							_tx=${_tx// /•}
+							;;
+						*) ctl_clean _tx "${FF_VAL[_y]}" ;;
+						esac
+						if ((_y == _s)); then
+							case ${FF_KIND[_y]} in
+							text) act_field _tx "$_vw" 0 ;;
+							secret) act_field _tx "$_vw" 1 ;;
+							*) _tx="$A‹$R $TX$B${_tx:0:_vw-4}$R $A›$R" ;;
+							esac
+							_b+=" $A▌$R $B$_l$R  $_tx"
+						else
+							[[ -z $_tx ]] && _tx="$DI—" || _tx=$TX${_tx:0:_vw}
+							_b+="   $DI$_l$R  $_tx$R"
+						fi
+					fi
+				else
+					_y=$((_y - ${#_vis[@]} - 1))
+					if ((_y >= 0 && _y < ${#FORM_NOTES[@]})); then
+						strip_to _l "${FORM_NOTES[_y]}"
+						_b+="   $DI${_l:0:COLS-5}$R"
+					fi
+				fi
+				_b+=$'\e[K'
+			done
+			printf '%s\e[?7h' "$_b"
+			_l="" _k="↑↓ field · Enter next · Esc cancel"
+			if ((_s < _n)); then
+				_l=${FF_HINT[_s]}
+				case ${FF_KIND[_s]} in yn | pick) _k="←→ change · $_k" ;; esac
 			else
-				_pfo+=("$_pb")
+				_k="Enter $1 · ↑ back to the fields · Esc cancel"
 			fi
-		done
-		((_pnc)) || shopt -u nocasematch
-		((_pnoglob)) && set -f
-		_pe=() _pk=()
-		for _pb in ${_pdd[@]+"${_pdd[@]}"}; do _pe+=("$_pb") _pk+=(d); done
-		for _pb in ${_pfm[@]+"${_pfm[@]}"}; do _pe+=("$_pb") _pk+=(m); done
-		for _pb in ${_pfo[@]+"${_pfo[@]}"}; do _pe+=("$_pb") _pk+=(f); done
-		_pn=${#_pe[@]}
-		_pt=$(((_pn + _per - 1) / _per))
-		((_pt < 1)) && _pt=1
-		((_pp >= _pt)) && _pp=$((_pt - 1))
-		printf '\n  %s%s/%s  %s%s folders · %s files%s%s\n' "$B" "$_pd" "$R" "$DI" \
-			"${#_pdd[@]}" "$((${#_pfm[@]} + ${#_pfo[@]}))" "${_pq:+ · matching \"$_pq\"}" "$R"
-		printf '  %s%4s%s  ..\n' "$DI" 0 "$R"
-		for ((_pi = _pp * _per; _pi < _pn && _pi < (_pp + 1) * _per; _pi++)); do
-			case ${_pk[_pi]} in
-			d) printf '  %s%4s%s  %s%s/%s\n' "$DI" "$((_pi + 1))" "$R" "$B" "${_pe[_pi]}" "$R" ;;
-			m) printf '  %s%4s%s  %s%s%s\n' "$DI" "$((_pi + 1))" "$R" "$GR" "${_pe[_pi]}" "$R" ;;
-			*) printf '  %s%4s  %s%s\n' "$DI" "$((_pi + 1))" "${_pe[_pi]}" "$R" ;;
-			esac
-		done
-		((_pn)) || printf '  %s      (nothing here%s)%s\n' "$DI" "${_pq:+ matching \"$_pq\"}" "$R"
-		((_pt > 1)) && printf '  %spage %s/%s — n next · p previous%s\n' "$DI" "$((_pp + 1))" "$_pt" "$R"
-		printf '  %snumber = open / pick · type a path · /text filter · . hidden · Enter = cancel%s\n' "$DI" "$R"
-		ask _pin "  > "
-		_pin=${_pin#"${_pin%%[![:space:]]*}"}
-		_pin=${_pin%"${_pin##*[![:space:]]}"}
-		case $_pin in
-		"") return 1 ;;
-		n) ((_pp + 1 < _pt)) && _pp=$((_pp + 1)); continue ;;
-		p) ((_pp > 0)) && _pp=$((_pp - 1)); continue ;;
-		.) _ph=$((1 - _ph)) _pp=0; continue ;;
-		/*)
-			# /text filters; /a/b (or anything that exists) is a path.
-			if [[ ! -e $_pin && ${_pin#/} != */* ]]; then
-				_pq=${_pin#/} _pp=0
-				continue
+			act_fit _k "$_k"
+			if [[ -n $FORM_ERR ]]; then
+				act_fit _l "$FORM_ERR"
+				_l="$YE$_l$R"
+			else
+				act_fit _l "$_l"
+				_l="$DI$_l$R"
+			fi
+			act_dock "$B${ACT_TITLE:0:COLS-4}$R" "$_l" "$DI$_k$R"
+		fi
+		read_ev || break
+		_y=$_row
+		case $EV in
+		ESC) break ;;
+		UP | SHIFTTAB | MOUSE:64*) _y=$((_row - 1)) FORM_ERR="" ;;
+		DOWN | TAB | MOUSE:65*) _y=$((_row + 1)) FORM_ERR="" ;;
+		ENTER)
+			if ((_s < _n)); then
+				_y=$((_row + 1))
+			else
+				FORM_ERR="" FORM_BAD=""
+				if [[ -z ${2:-} ]] || "$2"; then
+					_rc=0
+					break
+				fi
+				for ((_i = 0; _i < _n; _i++)); do
+					[[ ${FF_VAR[_i]} == "$FORM_BAD" ]] || continue
+					for ((_y = 0; _y < ${#_vis[@]}; _y++)); do ((_vis[_y] == _i)) && break; done
+				done
+				((_y >= ${#_vis[@]})) && _y=$_row
+			fi
+			;;
+		MOUSE:0\;*M)
+			_l=${EV%M}
+			_i=$((${_l##*;} - ACT_TOP - 1 + _top))
+			if ((_i >= 0 && _i < ${#_vis[@]})); then
+				if ((_i != _row)); then
+					_y=$_i
+				elif ((_s < _n)); then
+					case ${FF_KIND[_s]} in yn | pick) form_step "$_s" 1 && _ch=1 ;; esac
+				fi
+			fi
+			;;
+		RESIZE) act_resized ;;
+		*)
+			if ((_s < _n)); then
+				FORM_ERR=""
+				case ${FF_KIND[_s]} in
+				yn | pick)
+					case $EV in
+					LEFT | KEY:h) form_step "$_s" -1 && _ch=1 ;;
+					RIGHT | KEY:l | 'KEY: ') form_step "$_s" 1 && _ch=1 ;;
+					KEY:[yYnN])
+						if [[ ${FF_KIND[_s]} == yn ]]; then
+							FF_VAL[_s]=n
+							[[ $EV == KEY:[yY] ]] && FF_VAL[_s]=y
+							_ch=1
+						fi
+						;;
+					esac
+					;;
+				*)
+					if act_key && [[ $AE_VAL != "${FF_VAL[_s]}" ]]; then
+						FF_VAL[_s]=$AE_VAL
+						_ch=1
+					fi
+					;;
+				esac
 			fi
 			;;
 		esac
-		if [[ $_pin == *[!0-9]* ]]; then
-			# A typed path. Terminals quote dropped paths; Windows users paste C:\.
-			_pin=${_pin#[\"\']}
-			_pin=${_pin%[\"\']}
-			[[ $_pin == "~" ]] && _pin=$HOME
-			[[ $_pin == "~/"* ]] && _pin="$HOME/${_pin#\~/}"
-			if on_windows && [[ $_pin == *\\* || $_pin == [A-Za-z]:* ]] && command -v cygpath >/dev/null 2>&1; then
-				_pin=$(cygpath -u "$_pin")
-			fi
-			[[ $_pin == /* ]] || _pin="$_pd/$_pin"
-		elif ((10#$_pin == 0)); then
-			_pin=${_pd%/*}
-			[[ -n $_pin ]] || _pin=/
-		elif ((10#$_pin <= _pn)); then
-			_pin="$_pd/${_pe[10#$_pin - 1]}"
-		else
-			printf '  %sno entry %s%s\n' "$YE" "$_pin" "$R"
-			continue
-		fi
-		if [[ -d $_pin ]]; then
-			# The real path (.. and links resolved) without a fork.
-			_px=$PWD
-			if CDPATH='' cd -P -- "$_pin" 2>/dev/null; then
-				_pd=$PWD
-				CDPATH='' cd -- "$_px" 2>/dev/null
-			else
-				printf '  %scannot open %s%s\n' "$YE" "$_pin" "$R"
-			fi
-			_pq="" _pp=0
-		elif [[ -f $_pin && -r $_pin ]]; then
-			printf -v "$_pv" '%s' "$_pin"
-			return 0
-		else
-			printf '  %s%s is not a readable file%s\n' "$YE" "$_pin" "$R"
+		((_y < 0)) && _y=0
+		((_y >= ${#_vis[@]})) && _y=$((${#_vis[@]} - 1))
+		if ((_y != _row)); then
+			_s=${_vis[_y]}
+			if ((_s < _n)); then AE_VAL=${FF_VAL[_s]} AE_POS=${#FF_VAL[_s]}; fi
 		fi
 	done
+	AE_VAL=""
+	printf '\e[%s;1H\e[J\n' "$ACT_TOP"
+	act_cooked
+	act_status "working…"
+	if ((_rc)); then
+		printf '  cancelled.\n'
+	else
+		# The answers stay on the page for the confirmation that follows.
+		for ((_i = 0; _i < _n; _i++)); do
+			((FF_OFF[_i])) && continue
+			fit_to _l "${FF_LAB[_i]}" "$_lw"
+			case ${FF_KIND[_i]} in
+			secret) _tx="${FF_VAL[_i]:+(hidden)}" ;;
+			yn) if [[ ${FF_VAL[_i]} == y ]]; then _tx=yes; else _tx=no; fi ;;
+			*) ctl_clean _tx "${FF_VAL[_i]}" ;;
+			esac
+			[[ -n $_tx ]] && printf '  %s%s%s  %s\n' "$DI" "$_l" "$R" "$_tx"
+		done
+		printf '\n'
+	fi
+	FF_VAL=() # it may hold a secret
+	return "$_rc"
 }
 
-page() { # cmd... : long output through less when it exists
-	# PAGE_FLAGS replaces the default -R for one call, e.g. -RSFX for tables:
-	# long lines scroll sideways and a short answer stays on the screen.
-	local fl=${PAGE_FLAGS:--R}
-	if ! command -v less >/dev/null 2>&1; then
+# --- Choosing a file ------------------------------------------------------------
+PF_E=() # the folder's entries: folders, files matching the glob, other files
+PF_K=() # d | m | f for each
+PF_ND=0
+pf_scan() { # dir glob hidden(0/1) filter
+	local _f _b _ng=0 _nc=0
+	local -a _d _m _o
+	_d=() _m=() _o=()
+	[[ $- == *f* ]] && _ng=1
+	set +f
+	shopt -q nocasematch && _nc=1
+	shopt -s nocasematch
+	for _f in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+		[[ -e $_f || -L $_f ]] || continue
+		_b=${_f##*/}
+		(($3)) || [[ $_b != .* ]] || continue
+		[[ -z $4 || $_b == *"$4"* ]] || continue
+		if [[ -d $_f ]]; then
+			_d+=("$_b")
+		elif [[ -n $2 && $_b == $2 ]]; then
+			_m+=("$_b")
+		else
+			_o+=("$_b")
+		fi
+	done
+	((_nc)) || shopt -u nocasematch
+	((_ng)) && set -f
+	PF_E=() PF_K=() PF_ND=${#_d[@]}
+	for _b in ${_d[@]+"${_d[@]}"}; do PF_E+=("$_b") PF_K+=(d); done
+	for _b in ${_m[@]+"${_m[@]}"}; do PF_E+=("$_b") PF_K+=(m); done
+	for _b in ${_o[@]+"${_o[@]}"}; do PF_E+=("$_b") PF_K+=(f); done
+}
+
+pf_typed() { # var text base-dir : a typed path made absolute
+	# Terminals quote dropped paths; Windows users paste C:\.
+	local _t=$2
+	_t=${_t#[\"\']}
+	_t=${_t%[\"\']}
+	[[ $_t == "~" ]] && _t=$HOME
+	[[ $_t == "~/"* ]] && _t="$HOME/${_t#\~/}"
+	if on_windows && [[ $_t == *\\* || $_t == [A-Za-z]:* ]] && command -v cygpath >/dev/null 2>&1; then
+		_t=$(cygpath -u "$_t")
+	fi
+	[[ $_t == /* ]] || _t="$3/$_t"
+	printf -v "$1" '%s' "$_t"
+}
+
+pf_real() { # var dir : the real path (.. and links resolved) without a fork; 1 when it cannot be opened
+	local _x=$PWD _r
+	CDPATH='' cd -P -- "$2" 2>/dev/null || return 1
+	_r=$PWD
+	CDPATH='' cd -- "$_x" 2>/dev/null
+	printf -v "$1" '%s' "$_r"
+}
+
+# pick_file var [start-dir] [glob] : choose a file on the open action screen,
+# starting where the toolbox was opened ($PWD). Files matching glob (e.g.
+# *.conf) are listed before the rest. Sets var to the file's absolute path;
+# returns 1 when cancelled.
+pick_file() {
+	local _pv=$1 _pd=${2:-$PWD} _pg=${3:-} _ph=0 _pq="" _ps=0 _pt=0 _pn _pr _pi _pl _pb _pw _pm="" _px
+	local _pre=1 EV_TICK=0
+	[[ -d $_pd ]] || _pd=$HOME
+	if ((!ACT_ON)); then
+		ask _pl "  file (a path, empty cancels) "
+		[[ -n $_pl ]] || return 1
+		pf_typed _pl "$_pl" "$_pd"
+		[[ -f $_pl && -r $_pl ]] || return 1
+		printf -v "$_pv" '%s' "$_pl"
+		return 0
+	fi
+	act_raw
+	act_chrome
+	while :; do
+		if ((_pre)); then
+			_pre=0
+			_pd=${_pd%/}
+			pf_scan "$_pd" "$_pg" "$_ph" "$_pq"
+			PF_E=(".." ${PF_E[@]+"${PF_E[@]}"})
+			PF_K=(u ${PF_K[@]+"${PF_K[@]}"})
+			_ps=0 _pt=0
+			((${#PF_E[@]} > 1)) && _ps=1
+		fi
+		_pn=${#PF_E[@]}
+		_pr=$((ACT_BOT - ACT_TOP + 1))
+		((_ps >= _pn)) && _ps=$((_pn - 1))
+		((_ps < 0)) && _ps=0
+		((_ps < _pt)) && _pt=$_ps
+		((_ps >= _pt + _pr)) && _pt=$((_ps - _pr + 1))
+		_pw=$((COLS - 6))
+		_pb=$'\e[?7l'
+		for ((_pi = 0; _pi < _pr; _pi++)); do
+			_pb+=$'\e['"$((ACT_TOP + _pi));1H"
+			if ((_pt + _pi < _pn)); then
+				ctl_clean _pl "${PF_E[_pt + _pi]}"
+				case ${PF_K[_pt + _pi]} in
+				u | d) _pl="$B${_pl:0:_pw}/$R" ;;
+				m) _pl="$GR${_pl:0:_pw}$R" ;;
+				*) _pl="$TX${_pl:0:_pw}$R" ;;
+				esac
+				if ((_pt + _pi == _ps)); then _pb+=" $A▌$R $_pl"; else _pb+="   $_pl"; fi
+			fi
+			_pb+=$'\e[K'
+		done
+		printf '%s\e[?7h' "$_pb"
+		_pl="${_pd:-/}  ·  $((_pn - 1)) entries"
+		[[ -n $_pq ]] && _pl+=" matching \"$_pq\""
+		ctl_clean _pl "$_pl"
+		act_fit _pl "$_pl"
+		act_fit _px "↑↓ move · Enter open / pick · ← up · / filter · . hidden · p type a path · Esc cancel"
+		act_dock "${B}Choose a file$R${_pm:+  $YE$_pm$R}" "$DI$_pl$R" "$DI$_px$R"
+		_pm="" _px=""
+		read_ev || {
+			_ps=-1
+			break
+		}
+		case $EV in
+		UP | KEY:k) _ps=$((_ps - 1)) ;;
+		DOWN | KEY:j) _ps=$((_ps + 1)) ;;
+		MOUSE:64*) _ps=$((_ps - 3)) ;;
+		MOUSE:65*) _ps=$((_ps + 3)) ;;
+		MOUSE:0\;*M)
+			_pl=${EV%M}
+			_pl=${_pl##*;}
+			_pi=$((_pt + _pl - ACT_TOP))
+			if ((_pl >= ACT_TOP && _pl <= ACT_BOT && _pi < _pn)); then
+				((_pi == _ps)) && _px="$_pd/${PF_E[_ps]}"
+				_ps=$_pi
+			fi
+			;;
+		PGUP) _ps=$((_ps - _pr)) ;;
+		PGDN) _ps=$((_ps + _pr)) ;;
+		HOME | KEY:g) _ps=0 ;;
+		END | KEY:G) _ps=$((_pn - 1)) ;;
+		ENTER | RIGHT | KEY:l) _px="$_pd/${PF_E[_ps]}" ;;
+		LEFT | BACKSPACE | KEY:h) _px="$_pd/.." ;;
+		KEY:.) _ph=$((1 - _ph)) _pre=1 ;;
+		KEY:/)
+			act_edit 0 "Filter (empty: show everything)" ""
+			_pq=$AE_VAL _pre=1
+			;;
+		KEY:p)
+			act_edit 0 "Path of a file or folder (~ and C:\\ work)" ""
+			[[ -n $AE_VAL ]] && pf_typed _px "$AE_VAL" "$_pd"
+			;;
+		RESIZE) act_resized ;;
+		ESC | KEY:q)
+			if [[ -n $_pq ]]; then
+				_pq="" _pre=1
+			else
+				_ps=-1
+				break
+			fi
+			;;
+		esac
+		[[ -n $_px ]] || continue
+		if [[ -d $_px ]]; then
+			if pf_real _pl "$_px"; then
+				_pd=$_pl _pq="" _pre=1
+			else
+				_pm="cannot open this folder"
+			fi
+		elif [[ -f $_px && -r $_px ]]; then
+			break
+		else
+			_pm="not a readable file"
+		fi
+	done
+	printf '\e[%s;1H\e[J\e[%s;1H\n' "$ACT_TOP" "$ACT_TOP"
+	act_cooked
+	act_status "working…"
+	((_ps < 0)) && return 1
+	ctl_clean _pl "$_px"
+	printf '  file: %s%s%s\n' "$A" "$_pl" "$R"
+	printf -v "$_pv" '%s' "$_px"
+	return 0
+}
+
+# PAGE_END=1 opens the viewer at the end of the text (the newest log lines).
+PAGE_END=0
+page() { # cmd... : long output in the viewer; what fits the screen is just printed
+	local _f _n _i _w=0 _l
+	if ((!ACT_ON)) || ! bg_dir; then
 		"$@" 2>&1
 		return
 	fi
-	if [[ $fl == -*S* && $fl == -*F* ]]; then
-		# -F quits when the text fits the screen's height, even when its lines
-		# are wider than the screen: -S then leaves the columns cut off with no
-		# way to scroll. So look at both sizes first; only output that fits
-		# both is printed, anything wider opens less without -F (←/→ scroll).
-		local tf line n=0 big=0 h=$((ROWS - 1))
-		tf=$(mktemp "${TMPDIR:-/tmp}/tui-page.XXXXXX" 2>/dev/null) || {
-			"$@" 2>&1 | less "$fl"
-			return
-		}
-		("$@") >"$tf" 2>&1
-		while IFS= read -r line || [[ -n $line ]]; do
-			n=$((n + 1))
-			line=${line%$'\r'}
-			((${#line} > COLS || n > h)) && big=1 && break
-		done <"$tf"
-		if ((big)); then
-			less "${fl//F/}" "$tf"
-		else
-			cat -- "$tf"
-		fi
-		rm -f -- "$tf"
+	ACT_SEQ=$((ACT_SEQ + 1))
+	_f="$BG_DIR/page.$ACT_SEQ"
+	act_status "reading…"
+	("$@") 2>&1 | act_prep >"$_f"
+	act_load "$_f"
+	_n=${#VW[@]}
+	for ((_i = 0; _i < _n && _i < ACT_BOT; _i++)); do
+		strip_to _l "${VW[_i]}"
+		((${#_l} > COLS - 1)) && _w=1 && break
+	done
+	if ((!_w && _n < ACT_BOT - ACT_TOP - 3)); then
+		for ((_i = 0; _i < _n; _i++)); do printf '%s%s\n' "${VW[_i]#x}" "$R"; done
+		ACT_VIEWED=0
 		return 0
 	fi
-	"$@" 2>&1 | less "$fl"
+	_l=""
+	((PAGE_END)) && _l=end
+	if [[ -t 0 ]]; then act_view "$ACT_TITLE" "$_l"; else act_view "$ACT_TITLE" "$_l" </dev/tty; fi
+	return 0
+}
+
+act_list() { # stdin : a list to read before a question; one too long for the screen opens the viewer first
+	local _f _n _i _r
+	if ((!ACT_ON)) || [[ -z $BG_DIR ]]; then
+		cat
+		return
+	fi
+	_f="$BG_DIR/list.$ACT_SEQ"
+	act_prep >"$_f"
+	act_load "$_f"
+	_n=${#VW[@]}
+	_r=$((ACT_BOT - ACT_TOP - 8))
+	((_r < 3)) && _r=3
+	if ((_n > _r)); then
+		act_view "$ACT_TITLE — the full list, q goes on to the question" </dev/tty
+	else
+		_r=$_n
+	fi
+	for ((_i = 0; _i < _r; _i++)); do printf '%s%s\n' "${VW[_i]#x}" "$R"; done
+	((_n > _r)) && printf '    %s… and %s more lines%s\n' "$DI" "$((_n - _r))" "$R"
+	return 0
+}
+
+# A hosted tool that ended without asking for the list (a plain tool, a crash)
+# leaves its output on the screen: keep it, put the dock under it and wait.
+act_after() { # name exit-code ; the caller calls init_term next
+	ACT_TITLE=$1 ACT_LOG=""
+	refresh_size
+	printf '\e[r\e[%s;1H\n\n\n\n' "$ROWS"
+	ACT_ON=1
+	act_chrome
+	if (($2 == 0)); then ACT_RES="$DI$1 returned$R"; else ACT_RES="$RE✖ $1 exited with code $2$R"; fi
+	act_wait
+	printf '\e[r'
+	ACT_ON=0
 }
 
 # Running this file directly is always a mistake: it defines names, it does

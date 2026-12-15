@@ -97,8 +97,8 @@ ACT_OK=""
 CNT=(0 0 0)
 FX=${WSL_FIXTURES:-}
 
-WVER="" # WSL package version (wsl --version line 1)
-KVER="" # kernel version (line 2)
+WVER=""  # WSL package version (wsl --version line 1)
+KVER=""  # kernel version (line 2)
 WCONF="" # the .wslconfig path (unix form)
 
 # One entry per registered distro (scan_apply)
@@ -1021,7 +1021,7 @@ do_shell() { # Enter on distros
 	need_fx_off || return
 	term_open "Shell — $n"
 	printf '  %sexit (or Ctrl-D) returns here%s\n\n' "$DI" "$R"
-	if wsl_tty -d "$n" --cd "~"; then
+	if run_tty wsl_tty -d "$n" --cd "~"; then
 		TERM_NOWAIT=1
 		term_close "left $n"
 	else

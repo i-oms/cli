@@ -9,6 +9,40 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **runners no longer runs a runner account's files as root.** As root on Linux,
+  the list ran each runner's program, and removal and service steps ran its
+  scripts, as root, although a job can rewrite them. They now run as the
+  folder's owner, without access to root's terminal, or the tool does the step
+  itself.
+- **firewall no longer widens a rule it cannot edit.** `e` on an ICMP, forward or
+  log rule says so instead of offering a form.
+- **users asks before it replaces a sudo rule file**, and puts the old file back
+  when the new configuration fails its check.
+- **`Esc` on a question no longer picks the riskier answer**, as when locking an
+  account whose SSH keys would keep working.
+- **No more lost key presses.** A key that landed just as the idle wait timed
+  out was dropped (about 3% of steady typing).
+- **runners creates runners as root.** On a Linux server, `i` as root either
+  cancelled or, through `sudo`, unpacked into `/root` a runner whose service
+  account could not read it. It now asks for the runner's account (default
+  `ghrunner`, created on a yes; joining `docker` is a separate question),
+  installs in `/opt/actions-runners` and registers and runs the service as
+  that account. `i` can also create several runners at once with one token.
+- **runners prints the right token page for an organization.** The link led to
+  a 404; it now opens the organization's runner settings, with the click path.
+- **No more stuck screens.** Holding an arrow key or spinning the wheel no
+  longer leaves a backlog (2 s of `↓` took 5.6-7.6 s to settle, now 2.2 s).
+  Cancelling or leaving a scan now stops everything it started; `du`, `find`
+  and similar commands used to keep running and slow the machine. `firewall`
+  no longer freezes for 4-5 s after each scan (its rules are parsed and
+  checked in the background), and `proc`'s live refresh applies about three
+  times faster. `docker` no longer re-asks endlessly for a container whose
+  details could not be read. A command that hits its time limit is
+  now ended with everything it started, and the timer itself leaves no `sleep`
+  behind.
+- **`Esc` cancels the running job.** A scan stops at once; an action asks for a
+  second `Esc`, since it may be half done. After 10 s the status line shows the
+  elapsed time and the hint.
 - **runners finds service-installed runners anywhere.** Runners installed as
   systemd services outside `~/actions-runners` (for example
   `/opt/actions-runners/runner-N` from a provisioning script) were not
@@ -18,6 +52,18 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- **Actions stay in the app.** New, edit, remove, logs, views and command output
+  no longer drop to the plain terminal: every action opens a themed screen with
+  input fields, Yes / No dialogs (No by default), hidden password entry, a file
+  picker, scrollable command output and a built-in viewer with search (`less`
+  is no longer used). Questions that belong together are one-page forms with
+  checks, in every tool that creates or edits something: a wrong answer names
+  the field to fix instead of cancelling, only the fields that apply are
+  shown, and schedules (`cron`, `backup`) preview their next runs. Long lists open in full before a delete is
+  confirmed. Shells and editors still get the whole terminal.
+- **`users` edits an account on one page.** `e` shows name, shell, home and
+  groups together and applies only what changed; it now says so when a change
+  failed. `services` `e` on Windows works the same way.
 - **CI finishes in minutes.** `.github/workflows/ci.yml` runs
   `check.sh --quick` (the slow `disk`, `logs` and `health --list` runs are
   skipped; `disk --list` alone took over 45 minutes on a Windows host), the
@@ -185,7 +231,7 @@ Notable user-facing changes. Format follows
 ### Fixed
 
 - **No more silent freezes: slow steps show a busy state first.** Every
-  background job now draws its spinner line *before* it forks (`bg_start`
+  background job now draws its spinner line _before_ it forks (`bg_start`
   marks itself busy while starting and calls `SPIN_DRAW`), so a key press
   answers at once instead of after 0.25–1.2 s on Windows — this covers
   every `quick` action and job starter in all tools. Short foreground
@@ -248,7 +294,7 @@ on macOS or Linux.
   very folder — `TOOLBOX_SHIM` is inherited by shells opened from a toolbox
   session, so another checkout could be taken for the install. Before, a
   `./cli.sh install` from a clone you work in followed by `toolbox
-  uninstall` removed the clone without a question.
+uninstall` removed the clone without a question.
 - **PATH block removal** leaves a profile alone when the block's end
   marker is missing (it used to drop everything below the start marker)
   and writes the file in place, so a symlinked profile stays a link.
@@ -644,7 +690,7 @@ on macOS or Linux.
   `lib/net.sh`, for the coming `net` tool.
 
 - **New tool: `ports`, what is listening and who owns it** (`toolbox
-  ports`). Three sheets: listening ports (process, pid, user, uptime,
+ports`). Three sheets: listening ports (process, pid, user, uptime,
   command line, bound addresses, the systemd unit, the Docker container that
   published the port, the Windows services inside a `svchost`, clients
   connected now, and an exposure warning for databases and other usually
@@ -1007,8 +1053,8 @@ on macOS or Linux.
   (Windows, default macOS): `~/.<bin>/cache` and `~/.<bin>/Cache` are the same
   directory and were measured and listed twice.
 - `install` / `uninstall` default to the `toolbox` shim already on `PATH`
-instead of re-guessing a directory, so `toolbox uninstall` also removes a
-command installed into a custom `--bin` folder.
+  instead of re-guessing a directory, so `toolbox uninstall` also removes a
+  command installed into a custom `--bin` folder.
 
 ## [1.1] — 2026-11-28
 

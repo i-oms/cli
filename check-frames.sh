@@ -136,6 +136,14 @@ function scan(s,   i, pre, rest, seq, a) {
 		}
 		if (match(rest, "^" ESC "\\[[0-9;]*m")) { s = substr(rest, RLENGTH + 1); continue }
 		if (match(rest, "^" ESC "\\[[0-9]*K")) { s = substr(rest, RLENGTH + 1); continue }
+		# Action screens: the scroll region and auto-wrap off / on.
+		if (match(rest, "^" ESC "\\[[0-9]+;[0-9]+r")) {
+			split(substr(rest, 3, RLENGTH - 3), a, ";")
+			if (a[1] + 0 >= a[2] + 0 || a[2] + 0 > ROWS) fail("scroll region " a[1] ".." a[2] " outside 1.." ROWS)
+			s = substr(rest, RLENGTH + 1)
+			continue
+		}
+		if (match(rest, "^" ESC "\\[[?]7[lh]")) { s = substr(rest, RLENGTH + 1); continue }
 		if (match(rest, "^" ESC "\\[2J")) { s = substr(rest, RLENGTH + 1); continue }
 		if (match(rest, "^" ESC "\\[H")) {
 			row = 1
@@ -497,7 +505,7 @@ run_target() { # index -> 0 when every rendered frame fits
 		done
 
 		DEEP=()
-		if ((!QUICK)); then
+		if ((! QUICK)); then
 			if declare -F frames_deep >/dev/null 2>&1; then
 				if ! frames_deep >"$ts/deep" 2>/dev/null; then
 					printf '  FAIL  %s: frames_deep failed\n' "$name"
@@ -513,7 +521,7 @@ run_target() { # index -> 0 when every rendered frame fits
 				for s2 in "${STATES[@]}"; do
 					[[ $s2 == "$st" ]] && found=1
 				done
-				if ((!found)); then
+				if ((! found)); then
 					printf '  FAIL  %s: frames_deep names unknown state %s\n' "$name" "$st"
 					exit 1
 				fi
@@ -543,7 +551,7 @@ run_target() { # index -> 0 when every rendered frame fits
 			check_batch "$batch" "boundary ${w}w" "$w"
 		done
 
-		if ((!QUICK)) && ((${#DEEP[@]})); then
+		if ((! QUICK)) && ((${#DEEP[@]})); then
 			for ((w = 40; w <= 200; w++)); do
 				batch=$ts/d$w.batch
 				: >"$batch"

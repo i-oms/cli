@@ -8,22 +8,22 @@ DESIGN.md §6.
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh hosts`), `--list`, `--help` |
-| `tool.conf` | Module metadata: name, description, entry |
-| `backups/` | Copies of the hosts file taken before each write (newest 10, git-ignored) |
-| `profiles/` | Saved copies + `index.conf` (`name|epoch|names|when|note`, git-ignored) |
-| `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `PLAN.md` | This file |
+| File            | Role                                                                      |
+| --------------- | ------------------------------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh hosts`), `--list`, `--help`                            |
+| `tool.conf`     | Module metadata: name, description, entry                                 |
+| `backups/`      | Copies of the hosts file taken before each write (newest 10, git-ignored) |
+| `profiles/`     | Saved copies + `index.conf` (`name                                        | epoch | names | when | note`, git-ignored) |
+| `settings.conf` | UI preferences (created on first change, git-ignored)                     |
+| `PLAN.md`       | This file                                                                 |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Next step
 
@@ -69,7 +69,7 @@ group, and resize between full and compact.
    newline + bad lines + groups, mixed endings, empty, 50k lines.
 4. Actions: source `run.sh`, stub `init_term`/`restore_term`, make
    `start_scan` and `on_return` synchronous (`scan_job > f; scan_apply < f;
-   build_list`), stub `nt_flush_plan`/`nt_resolve`, `unset VISUAL`, feed
+build_list`), stub `nt_flush_plan`/`nt_resolve`, `unset VISUAL`, feed
    answers with `< <(printf -- …)` (a leading `-` in a printf format is an
    option otherwise), then assert file contents and toasts.
 5. Frames: a fixture file (mixed sample + a long-named group + a 1,200-name

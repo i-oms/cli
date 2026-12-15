@@ -157,7 +157,10 @@ NPM_ROOT=""
 
 # on_windows lives in lib/tui.sh; this fallback only exists for a lone copy of
 # the folder, so `--list` still works without the library (AGENTS.md inv. 6).
-[[ -n ${_TUI_LIB_LOADED:-} ]] || on_windows() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || on_windows() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 # Progress counting for the busy bar (lib/tui.sh prog_*), no-ops in a lone copy.
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
@@ -471,6 +474,7 @@ scan_collect() { # main loop: apply the job's result once it has finished
 		build_list
 		[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
 	else
+		prog_end
 		SIZES_PENDING=0
 		toast "could not measure disk usage — press r to retry" "$RE"
 	fi
@@ -853,7 +857,7 @@ render_compact() {
 	fi
 	spread_to SL "$keys" "$kp" "$rinf" "$rinfp" "$cols"
 	L+=("$SL")
-	AG_SL_ROW=$(( ${#L[@]} ))
+	AG_SL_ROW=$((${#L[@]}))
 	AG_SL_COLS=$cols
 	AG_SL_COMPACT=1
 
@@ -866,12 +870,14 @@ agents_status_line() { # cols -> SL
 	local cols=$1 status statusp sn rinf rinfp
 	if ((SIZES_PENDING)); then
 		# Busy indicator (DESIGN.md §5): spinner, then the toast or the job label.
+		busy_hint
+		((${#TOAST} + ${#BUSY_MSG} + ${#BH} + 6 <= cols)) || BH=""
 		if [[ -n $TOAST ]]; then
-			status="  ${YE}${SPIN}${R} ${TOASTC}${TOAST}${R}"
-			statusp="  ${SPIN} ${TOAST}"
+			status="  ${YE}${SPIN}${R} ${TOASTC}${TOAST}${BH}${R}"
+			statusp="  ${SPIN} ${TOAST}${BH}"
 		else
-			status="  ${YE}${SPIN} ${BUSY_MSG}${R}"
-			statusp="  ${SPIN} ${BUSY_MSG}"
+			status="  ${YE}${SPIN} ${BUSY_MSG}${BH}${R}"
+			statusp="  ${SPIN} ${BUSY_MSG}${BH}"
 		fi
 	elif [[ -n $TOAST ]]; then
 		status="${TOASTC}  ${TOAST}${R}"
@@ -1058,10 +1064,9 @@ render() {
 	L+=("$keys")
 	agents_status_line "$cols"
 	L+=("$SL")
-	AG_SL_ROW=$(( ${#L[@]} ))
+	AG_SL_ROW=$((${#L[@]}))
 	AG_SL_COLS=$cols
 	AG_SL_COMPACT=0
-
 
 	while ((${#L[@]} < rows)); do L+=(""); done
 	draw_frame
@@ -1132,10 +1137,8 @@ do_install() {
 	local id name cat pkg bin desc auth
 	IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
 	pkg_split "$pkg"
-	restore_term
-	printf '\n\n'
-	printf '  Installing %s  %s\n' "$name" "${DI}(package: $PK_LABEL)${R}"
-	printf '  %s\n\n' "──────────────────────────────────────────────"
+	term_open "Install $name"
+	printf '  package : %s\n\n' "$PK_LABEL"
 	local ok=0 why="Check npm / network and try again." cmd
 	case $PK_KIND in
 	pipx)
@@ -1188,11 +1191,8 @@ do_install() {
 		[[ $PK_KIND == npm ]] || command_exists "$bin" ||
 			printf '  %s%s is not on PATH yet — open a new terminal if it does not show as installed.%s\n' "$DI" "$bin" "$R"
 	else printf '  %s✖ Install failed.%s %s\n' "$RE" "$R" "$why"; fi
-	printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-	read -r _ || true
-
-	init_term
-	toast "" ""
+	if ((ok)); then ACT_RES="$GR✔ $name installed$R"; else ACT_RES="$RE✖ not installed$R"; fi
+	term_close
 	start_scan
 	if ((ok)); then
 		toast "$name installed — press Enter to launch" "$GR"
@@ -1207,18 +1207,15 @@ do_open() {
 		toast "$name is not installed — press i to install" "$YE"
 		return
 	fi
-	restore_term
-	printf '\n\n'
-	printf '  %sLaunching %s%s  %s(%s)%s\n' "$GR" "$B$name$R" "$R" "$DI" "$bin" "$R"
-	printf '  %s\n\n' "──────────────────────────────────────────────"
-	sleep 0.3
-	"$bin"
-	local rc=$?
-	printf '\n\n  %s exited (code %s).\n' "$name" "$rc"
-	printf '  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-	read -r _ || true
-	init_term
-	toast "$name closed" "$MU"
+	term_open "$name"
+	run_tty "$bin"
+	local rc=$RC
+	printf '  %s exited (code %s).\n' "$name" "$rc"
+	# A clean exit needs no extra key; after an error the code stays readable.
+	((rc == 0)) && TERM_NOWAIT=1
+	term_close "$name closed"
+	((SIZES_PENDING)) && start_scan
+	return 0
 }
 
 safe_cache_dir() { # 0 when this path is a per-agent cache dir we may delete
@@ -1243,10 +1240,7 @@ do_uninstall() {
 		return
 	fi
 	pkg_split "$pkg"
-	restore_term
-	printf '\n\n'
-	printf '  %sUninstall %s%s\n' "$B" "$name" "$R"
-	printf '  %s\n\n' "──────────────────────────────────────────────"
+	term_open "Uninstall $name"
 	printf '  package : %s\n' "$PK_LABEL"
 	if [[ $PK_KIND == script ]]; then
 		# Vendor scripts put files in their own places and ship no common
@@ -1254,10 +1248,8 @@ do_uninstall() {
 		printf '  %s was installed by its vendor script, which has no standard\n' "$name"
 		printf '  uninstaller. Remove it by hand or with the vendor'"'"'s instructions:\n\n'
 		printf '    binary : %s\n' "$(command -v "$bin" 2>/dev/null || printf '%s' "$bin")"
-		printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-		read -r _ || true
-		init_term
-		toast "$name: remove it by hand (vendor install)" "$YE"
+		term_close "$name: remove it by hand (vendor install)" "$YE"
+		((SIZES_PENDING)) && start_scan
 		return
 	fi
 	printf '  removes : the CLI only — cache and config are kept\n\n'
@@ -1283,10 +1275,8 @@ do_uninstall() {
 	else
 		printf '  cancelled — nothing removed.\n'
 	fi
-	printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-	read -r _ || true
-	init_term
-	toast "" ""
+	if ((ok)); then ACT_RES="$GR✔ done$R"; else ACT_RES="${DI}nothing changed$R"; fi
+	term_close
 	start_scan
 	if ((ok)); then toast "$name uninstalled" "$GR"; else toast "uninstall cancelled" "$MU"; fi
 }
@@ -1305,10 +1295,7 @@ do_clear_cache() {
 		return
 	fi
 	local d sz
-	restore_term
-	printf '\n\n'
-	printf '  %sClear cache — %s%s\n' "$B" "$name" "$R"
-	printf '  %s\n\n' "──────────────────────────────────────────────"
+	term_open "Clear cache — $name"
 	human_kb "${CACHE_KB[$idx]:--1}"
 	sz=${HU#"${HU%%[! ]*}"}
 	printf '  %s of regenerable data in:\n\n' "$sz"
@@ -1335,10 +1322,8 @@ do_clear_cache() {
 	else
 		printf '  cancelled — nothing removed.\n'
 	fi
-	printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-	read -r _ || true
-	init_term
-	toast "" ""
+	if ((ok)); then ACT_RES="$GR✔ done$R"; else ACT_RES="${DI}nothing changed$R"; fi
+	term_close
 	start_scan
 	if ((ok)); then
 		human_kb "$freed"
@@ -1453,6 +1438,7 @@ handle_ev() {
 		return 1
 		;;
 	ESC)
+		((HELP)) || job_cancel
 		HELP=0
 		SETTINGS=0
 		;;
@@ -1541,6 +1527,7 @@ main() {
 		exit 1
 	fi
 	TUI_TITLE="AGENT LAUNCHER"
+	TUI_NAME="Agent Launcher"
 	TUI_DWG="AGT-001"
 	shopt -s checkwinsize 2>/dev/null
 	load_settings
@@ -1552,6 +1539,7 @@ main() {
 	NODE_VER="…"
 	NPM_VER="…"
 	SPIN_DRAW=agents_spin_draw # bg_start shows the busy line before forking
+	JOB_COLLECT=scan_collect   # Esc cancels the scan through it (job_cancel)
 
 	init_term
 	refresh_size
@@ -1566,7 +1554,7 @@ main() {
 	local draw=1
 	while :; do
 		scan_collect && draw=1
-		((draw)) && render
+		((draw || FR_DIRTY)) && draw_due
 		draw=1
 		if bg_busy; then EV_TICK=$TICK_TMO; else EV_TICK=0; fi
 		read_ev || break
@@ -1580,6 +1568,7 @@ main() {
 			fi
 			continue
 		fi
+		ev_settle
 		handle_ev || break
 	done
 

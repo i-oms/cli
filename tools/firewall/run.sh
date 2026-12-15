@@ -91,27 +91,27 @@ MARKS=" " # no multi-select in this tool
 NMARK=0
 F_MK=()
 
-BK=pending      # pending | ufw | firewalld | nft | iptables | macos | netsh | none
-AVAIL=""        # backends present on this host (space separated)
+BK=pending # pending | ufw | firewalld | nft | iptables | macos | netsh | none
+AVAIL=""   # backends present on this host (space separated)
 PICK=${FW_BACKEND:-}
-BK_NOTE=""      # a problem worth showing (needs root, not running, …)
-NEED_ROOT=0     # rules could not be read without root
-ROOTOK=0        # the scan could read as root
-SUDO_SCAN=0     # S: scan through sudo -n after a sudo -v in the open terminal
-ADMIN=0         # Windows: elevated shell
-FW_ON=""        # on | off | partial | always | unknown
-POL_IN=""       # allow | deny | reject | "" (unknown)
+BK_NOTE=""  # a problem worth showing (needs root, not running, …)
+NEED_ROOT=0 # rules could not be read without root
+ROOTOK=0    # the scan could read as root
+SUDO_SCAN=0 # S: scan through sudo -n after a sudo -v in the open terminal
+ADMIN=0     # Windows: elevated shell
+FW_ON=""    # on | off | partial | always | unknown
+POL_IN=""   # allow | deny | reject | "" (unknown)
 POL_OUT=""
-LOGV=""         # logging, in words
-BINS=""         # "ufw=/usr/sbin/ufw nft=…" as found by the scan
-ZONE=""         # firewalld: the default zone (where changes go)
-NFT_T=""        # nft: "family table chain" new input rules go to
-NFT_TO=""       # nft: … output rules go to
-PROFILE=""      # Windows: the active profile(s)
-SSHD_PORTS=""   # ports sshd listens on (from its config; 22 when unsure)
-SSH_REMOTE=0    # this session came in over SSH
-SSH_FROM=""     # … from this address
-SSH_PORT=""     # … to this port
+LOGV=""       # logging, in words
+BINS=""       # "ufw=/usr/sbin/ufw nft=…" as found by the scan
+ZONE=""       # firewalld: the default zone (where changes go)
+NFT_T=""      # nft: "family table chain" new input rules go to
+NFT_TO=""     # nft: … output rules go to
+PROFILE=""    # Windows: the active profile(s)
+SSHD_PORTS="" # ports sshd listens on (from its config; 22 when unsure)
+SSH_REMOTE=0  # this session came in over SSH
+SSH_FROM=""   # … from this address
+SSH_PORT=""   # … to this port
 LOADED=0
 JOB="" # scan | act
 BUSY_MSG=""
@@ -122,10 +122,10 @@ SHOW_ALL=0 # p: every rule (outbound, disabled, non-input chains)
 HAVE_PT=0  # lib/ports.sh present: exposure works
 ROLLBACK=${FW_ROLLBACK:-60}
 [[ $ROLLBACK =~ ^[0-9]+$ ]] && ((ROLLBACK >= 10 && ROLLBACK <= 900)) || ROLLBACK=60
-ARMED=0 # a rollback timer is running for the change on screen
+ARMED=0  # a rollback timer is running for the change on screen
 TOKEN="" # its token: the timer undoes the change only while this file exists
-REST="" # sh text that restores the armed snapshot
-EXT=""  # backup file extension for the current backend
+REST=""  # sh text that restores the armed snapshot
+EXT=""   # backup file extension for the current backend
 
 # Status rows: key | label | value | code
 T_KEY=() T_LBL=() T_VAL=() T_CODE=() T_HINT=()
@@ -200,10 +200,13 @@ app_ports() { # profile -> SP
 }
 
 # --- Small helpers (tool-local; --list uses them without the library) --------
-fw_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+fw_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 fw_mac() { [[ ${OSTYPE:-} == darwin* ]]; }
 b01() { if "$@"; then B01=1; else B01=0; fi; } # test... -> B01 (no fork)
-lc_to() { # var text : ASCII lower case without a fork (bash 3.2 has no lower-case expansion)
+lc_to() {                                      # var text : ASCII lower case without a fork (bash 3.2 has no lower-case expansion)
 	local _s=$2 _o="" _c _i
 	for ((_i = 0; _i < ${#_s}; _i++)); do
 		_c=${_s:_i:1}
@@ -973,7 +976,7 @@ scan_netsh() {
 		fi
 		# No program, no protocol, no port: an app-package (or per-user) rule;
 		# netsh does not show that scope, so it never counts for a listener.
-		[[ -z $prog && $proto == Any && ( -z $lport || $lport == Any ) ]] && pg="(app package / user scope)"
+		[[ -z $prog && $proto == Any && (-z $lport || $lport == Any) ]] && pg="(app package / user scope)"
 		[[ -n $svc && $svc != Any ]] && lc_to sv "$svc"
 		[[ $sv == "*" ]] && sv="(any service)"
 		emit_u "$name" "$AN" "$d" "$pr" "${lport// /}" "$rip" "" "$grp" "$e1" 0 "$grp" 0 "$m" "$prof" \
@@ -1065,7 +1068,7 @@ scan_macos() {
 }
 
 scan_job() { # -> B, S/T/U/H/Z/Q, L, P lines
-	prog_total 3
+	prog_total 4 # the fourth step is scan_full's
 	local note=""
 	FWD_RUN=0
 	detect_bins
@@ -1230,6 +1233,55 @@ scan_apply() { # stdin: scan_job output
 	return 0
 }
 
+# Parsing a few hundred rules and checking every listener against them takes
+# seconds on Windows, so the TUI's scan job does it all and hands over finished
+# arrays: one line per variable, array values joined with \037. Splitting such
+# a line is about ten times faster than a `read` per rule.
+FW_VALS="BK BK_NOTE AVAIL ROOTOK BINS ADMIN FW_ON POL_IN POL_OUT LOGV NEED_ROOT ZONE NFT_T NFT_TO PROFILE
+SSHD_PORTS EXT TA_ALLOW TA_LIMIT TA_DENY TA_REJ TA_OTH TA_OFF TE_R TE_U TE_O TE_B TE_L TE_I"
+FW_ARRS="T_KEY T_LBL T_VAL T_CODE T_HINT U_ID U_ACT U_DIR U_PROTO U_PORTS U_SRC U_IF U_CMT U_EN U_V6
+U_GRP U_CATCH U_MAIN U_RAW U_PROF U_PROG U_SVC H_KEY H_HOOK H_POL X_PROTO X_PORT X_ADDRS X_NAME X_PID
+X_SC X_LC X_SVCS E_PORT E_PROTO E_NAME E_VERD E_CODE E_RULE E_LI E_WHY PR_HAVE PR_TOT TG_NAME TG_N
+TG_HL U_GI U_POS U_HIT"
+
+scan_full() { # the TUI's job: scan, parse, derive -> V|name|value and A|name|v<US>v<US>
+	local n
+	local -a a
+	scan_job >"$BG_OUT.raw"
+	scan_apply <"$BG_OUT.raw" || return 0
+	derive
+	for n in $FW_VALS; do printf 'V|%s|%s\n' "$n" "${!n}"; done
+	local IFS=$' \n\037'
+	for n in $FW_ARRS; do
+		eval "a=(\${$n[@]+\"\${$n[@]}\"})"
+		printf 'A|%s|' "$n"
+		((${#a[@]})) && printf '%s\037' "${a[@]}"
+		printf '\n'
+	done
+	prog_step
+}
+
+full_apply() { # file with scan_full's output -> the arrays (fork-free on bash 5.2+); 1 when incomplete
+	local line n v got=0
+	local IFS=$'\n'
+	local -a ln
+	set -f
+	ln=($(<"$1"))
+	IFS=$'\037'
+	for line in ${ln[@]+"${ln[@]}"}; do
+		n=${line#?|}
+		v=${n#*|}
+		n=${n%%|*}
+		case $line in
+		V\|*) printf -v "$n" '%s' "$v" ;;
+		A\|*) eval "$n=(\$v)" ;;
+		esac
+		got=$n
+	done
+	set +f
+	[[ $got == U_HIT ]]
+}
+
 load_backups() { # -> K_FILE (this backend's backups, newest first; no fork)
 	local f
 	local -a all=()
@@ -1351,6 +1403,7 @@ virt_hits() { # proto port src -> 0 when the pending deny (EVO_DENY) matches
 	src_in "$3" "$s"
 }
 
+EV_CAND="" # build_expo: the enabled inbound rules, the only ones rule_hits can match ("" = try all)
 EVO_ON="" EVO_POL="" EVO_SKIP=-1 EVO_DENY="" EVO_POS=-1
 ev_clear() { EVO_ON="" EVO_POL="" EVO_SKIP=-1 EVO_DENY="" EVO_POS=-1; }
 
@@ -1367,8 +1420,9 @@ fw_eval() { # proto port src -> EVR allow | deny, EVI (deciding rule, -1 = polic
 			EVR=deny EVI=-2
 			return 0
 		fi
-		local allow_i=-1
-		for ((i = 0; i < n; i++)); do
+		local allow_i=-1 cand=$EV_CAND
+		[[ -n $cand ]] || for ((i = 0; i < n; i++)); do cand+=" $i"; done
+		for i in $cand; do
 			((i == EVO_SKIP)) && continue
 			rule_hits "$i" "$proto" "$port" "$src" || continue
 			case ${U_ACT[$i]} in
@@ -1474,10 +1528,15 @@ ssh_eval() { # port src : fw_eval for sshd (Windows rules may be scoped to sshd.
 
 # --- Exposure: what listens × what the rules let in ---------------------------
 build_expo() {
-	local i x u p k seen
+	local i x u p k lst=" " # lst: " proto/port any/port all/port … " of every listener
 	E_PORT=() E_PROTO=() E_NAME=() E_VERD=() E_CODE=() E_RULE=() E_LI=() E_WHY=()
 	ev_clear
+	EV_CAND=" "
+	for ((i = 0; i < ${#U_ID[@]}; i++)); do
+		((U_EN[i])) && [[ ${U_DIR[$i]} == in && -z ${U_IF[$i]} ]] && EV_CAND+="$i "
+	done
 	for ((x = 0; x < ${#X_PORT[@]}; x++)); do
+		lst+="${X_PROTO[$x]}/${X_PORT[$x]} any/${X_PORT[$x]} all/${X_PORT[$x]} "
 		E_PORT+=("${X_PORT[$x]}")
 		E_PROTO+=("${X_PROTO[$x]}")
 		E_NAME+=("${X_NAME[$x]:-?}")
@@ -1516,6 +1575,7 @@ build_expo() {
 			esac
 		fi
 	done
+	EV_CAND=""
 	# Allowed ports nothing listens on (single ports and short lists only).
 	for ((i = 0; i < ${#U_ID[@]}; i++)); do
 		[[ ${U_DIR[$i]} == in && ${U_EN[$i]} == 1 ]] || continue
@@ -1525,12 +1585,7 @@ build_expo() {
 		local -a ks
 		IFS=, read -r -a ks <<<"$p"
 		for k in "${ks[@]}"; do
-			seen=0
-			for ((x = 0; x < ${#X_PORT[@]}; x++)); do
-				[[ ${X_PORT[$x]} == "$k" ]] || continue
-				case ${U_PROTO[$i]} in any | all | "${X_PROTO[$x]}") seen=1 ;; esac
-			done
-			((seen)) && continue
+			[[ $lst == *" ${U_PROTO[$i]}/$k "* ]] && continue
 			u=${U_PROTO[$i]}
 			[[ $u == all ]] && u=any
 			E_PORT+=("$k") E_PROTO+=("$u") E_NAME+=("(nothing)") E_VERD+=(idle) E_CODE+=(y)
@@ -1707,7 +1762,7 @@ rule_label() { # index -> RL (the list name), RS (state word), RC (code)
 	case $RS in
 	allow) RC=g ;; limit) RC=g RS=limit ;; deny) RC=r RS=deny ;; reject) RC=r ;; *) RC=d ;;
 	esac
-	if ((!U_EN[i])); then
+	if ((! U_EN[i])); then
 		RS=off RC=d
 	fi
 }
@@ -1787,11 +1842,15 @@ build_list() {
 	return 0
 }
 
-rebuild() { # derived views after a scan or a filter change
-	build_status
+derive() { # the slow derived views: exposure, presets, tallies (scan_full runs it in the job)
 	[[ -n ${_PT_LIB_LOADED:-} ]] && build_expo
 	build_presets
 	fw_tally
+}
+
+rebuild() { # derived views after a scan or a filter change
+	build_status
+	derive
 	build_list
 }
 
@@ -1804,7 +1863,7 @@ fw_tally() {
 	TA_ALLOW=0 TA_LIMIT=0 TA_DENY=0 TA_REJ=0 TA_OTH=0 TA_OFF=0
 	TG_NAME=() TG_N=() TG_HL=() U_GI=() U_POS=() U_HIT=()
 	for ((i = 0; i < ${#U_ID[@]}; i++)); do
-		if ((!U_EN[i])); then
+		if ((! U_EN[i])); then
 			TA_OFF=$((TA_OFF + 1))
 		else
 			act_norm "${U_ACT[$i]}"
@@ -1861,7 +1920,7 @@ start_scan() { # [toast when finished]
 	JOB=scan
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
 	prog_begin
-	bg_start scan_job && return 0
+	bg_start scan_full && return 0
 	JOB=""
 	scan_apply <<EOF
 $(scan_job)
@@ -1910,12 +1969,18 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	sel_key
 	k=$SK2
 	LOADED=1
-	if ((rc == 0)) && scan_apply <"$BG_OUT"; then
-		rebuild
+	if ((rc == 0)) && full_apply "$BG_OUT"; then
+		build_status
+		build_list
 		restore_sel "$k"
 		[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
 	else
-		rebuild
+		if [[ $BK == pending ]]; then # nothing read yet: clears the arrays, so derive is instant
+			scan_apply <<<"E|the firewall was not read"
+			derive
+		fi
+		build_status
+		build_list
 		toast "could not read the firewall — press r to retry" "$RE"
 	fi
 	return 0
@@ -2381,7 +2446,7 @@ header_right2() { # cols -> H2 / H2P
 empty_msg() {
 	case $BK in
 	pending) EMSG="reading the firewall…" ;;
-	none) EMSG="no firewall tool found — r retries" ;;
+	none) EMSG="${BK_NOTE:-no firewall tool found} — r retries" ;;
 	*)
 		if [[ -n $QUERY ]]; then
 			EMSG="nothing matches “${QUERY}” — Esc clears"
@@ -3080,48 +3145,50 @@ valid_src() { # text -> 0 when any, an IPv4 / IPv6 address or network
 	[[ $1 == *:* && $1 =~ ^[0-9A-Fa-f:]+(/[0-9]{1,3})?$ ]]
 }
 
-form_rule() { # [act] [dir] [proto] [ports] [src] [comment] -> F_*; 1 when cancelled
-	local a
+rule_check() { # form check
+	if [[ $F_PORTS != any ]]; then
+		[[ -n $F_PORTS ]] && valid_ports "$F_PORTS" || {
+			form_bad F_PORTS "\"$F_PORTS\" is not a port, a list, a range or any"
+			return 1
+		}
+		F_PORTS=${F_PORTS//:/-}
+	fi
+	F_SRC=${F_SRC:-any}
+	valid_src "$F_SRC" || {
+		form_bad F_SRC "\"$F_SRC\" is not an address or a network"
+		return 1
+	}
+	any_src "$F_SRC" && F_SRC=any
+	if [[ $F_PORTS == any && $F_SRC == any && $F_ACT == allow && $F_DIR == in ]]; then
+		form_bad F_PORTS "that would let everything in — give ports or a source"
+		return 1
+	fi
+	return 0
+}
+
+form_rule() { # [act] [dir] [proto] [ports] [src] [comment] -> F_*; 1 when cancelled. RULE_NOW: a note
+	local acts="allow|deny|reject"
 	F_ACT=${1:-allow} F_DIR=${2:-in} F_PROTO=${3:-tcp} F_PORTS=${4:-} F_SRC=${5:-any} F_CMT=${6:-}
-	local acts="(a)llow (d)eny (r)eject"
-	[[ $BK == ufw ]] && acts+=" (l)imit"
-	ask a "  action     $acts " "${F_ACT:0:1}"
-	case $a in [aA]*) F_ACT=allow ;; [dD]*) F_ACT=deny ;; [rR]*) F_ACT=reject ;; [lL]*) [[ $BK == ufw ]] && F_ACT=limit || F_ACT=allow ;; *) return 1 ;; esac
+	[[ $BK == ufw ]] && acts+="|limit"
+	case "|$acts|" in *"|$F_ACT|"*) ;; *) if [[ $F_ACT == limit ]]; then F_ACT=allow; else F_ACT=deny; fi ;; esac
+	form_new
+	[[ -n ${RULE_NOW:-} ]] && form_note "$RULE_NOW"
+	form_add F_ACT action pick "$F_ACT" "" "$acts"
 	if [[ $BK == firewalld ]]; then
 		F_DIR=in
 	else
-		ask a "  direction  (i)n (o)ut " "${F_DIR:0:1}"
-		case $a in [iI]*) F_DIR=in ;; [oO]*) F_DIR=out ;; *) return 1 ;; esac
+		form_add F_DIR direction pick "$F_DIR" "" "in|out"
 	fi
-	ask a "  protocol   tcp / udp / any " "$F_PROTO"
-	case $a in tcp | TCP) F_PROTO=tcp ;; udp | UDP) F_PROTO=udp ;; any | both) F_PROTO=any ;; *) return 1 ;; esac
-	ask a "  ports      80 · 80,443 · 8000-8100 · any " "${F_PORTS:-}"
-	[[ -n $a ]] || return 1
-	if [[ $a == any ]]; then
-		F_PORTS=any
-	else
-		valid_ports "$a" || {
-			printf '  %s"%s" is not a port, a list or a range.%s\n' "$YE" "$a" "$R"
-			return 1
-		}
-		F_PORTS=${a//:/-}
-	fi
-	ask a "  from       any · an address · a network (10.0.0.0/8) " "$F_SRC"
-	valid_src "$a" || {
-		printf '  %s"%s" is not an address or a network.%s\n' "$YE" "$a" "$R"
-		return 1
-	}
-	F_SRC=$a
-	any_src "$F_SRC" && F_SRC=any
-	if [[ $F_PORTS == any && $F_SRC == any && $F_ACT == allow && $F_DIR == in ]]; then
-		printf '  %sThat would let everything in. Give ports or a source.%s\n' "$YE" "$R"
-		return 1
-	fi
+	form_add F_PROTO protocol pick "$F_PROTO" "" "tcp|udp|any"
+	form_add F_PORTS ports text "$F_PORTS" "80 · 80,443 · 8000-8100 · any"
+	form_add F_SRC from text "$F_SRC" "any · an address · a network (10.0.0.0/8)"
 	if [[ $BK == netsh ]]; then
-		ask F_CMT "  rule name  " "${F_CMT:-cli-toolbox $F_PORTS/$F_PROTO}"
+		form_add F_CMT "rule name" text "$F_CMT" "empty = cli-toolbox <ports>/<protocol>"
 	elif [[ $BK != firewalld ]]; then
-		ask F_CMT "  comment    (optional) " "$F_CMT"
+		form_add F_CMT comment text "$F_CMT" "optional"
 	fi
+	form_run Continue rule_check || return 1
+	[[ $BK == netsh ]] && F_CMT=${F_CMT:-cli-toolbox $F_PORTS/$F_PROTO}
 	F_CMT=${F_CMT//|/}
 	return 0
 }
@@ -3177,7 +3244,6 @@ add_body() { # defaults… (open terminal not yet)
 	term_open "Add a rule — $BKL"
 	PLAN=()
 	if ! form_rule "$@"; then
-		printf '\n  cancelled.\n'
 		term_close "add cancelled"
 		return
 	fi
@@ -3289,16 +3355,27 @@ do_edit() { # e : delete + add (Windows: set rule … new …)
 		toast "this rule is not a port rule — edit it with the backend's own tools (v shows it)" "$YE"
 		return
 	fi
+	# The form only knows these: anything else (ICMP, forward, log) would be
+	# rewritten as a different, usually much wider rule.
+	local a=1
+	case ${U_PROTO[$i]} in tcp | udp | any | all) ;; *) a=0 ;; esac
+	case "${U_DIR[$i]}|${U_ACT[$i]}" in
+	in\|allow | in\|deny | in\|reject | in\|limit | out\|allow | out\|deny | out\|reject | out\|limit) ;;
+	*) a=0 ;;
+	esac
+	((a)) || {
+		toast "a ${U_PROTO[$i]} / ${U_DIR[$i]} / ${U_ACT[$i]} rule cannot be edited here — use the backend's own tools (v shows it)" "$YE"
+		return
+	}
 	rule_label "$i"
 	bk_label
 	term_open "Edit a rule — $BKL"
-	printf '  now: %s  %s\n\n' "${U_ACT[$i]}" "$RL"
+	local RULE_NOW="now: ${U_ACT[$i]}  $RL"
 	local act=${U_ACT[$i]} pr=${U_PROTO[$i]} po=${U_PORTS[$i]:-any}
 	[[ $pr == all ]] && pr=any
 	local nm=${U_CMT[$i]}
 	[[ $BK == netsh ]] && nm=${U_ID[$i]} # its name (the comment field holds the group)
 	if ! form_rule "$act" "${U_DIR[$i]}" "$pr" "$po" "${U_SRC[$i]}" "$nm"; then
-		printf '\n  cancelled.\n'
 		term_close "edit cancelled"
 		return
 	fi
@@ -3406,8 +3483,7 @@ do_fw() { # the firewall on/off (safe apply)
 		ssh_eval "$sp" "$from"
 		if [[ $EVR == deny ]]; then
 			printf '  %sWith the current rules, SSH (port %s) would be blocked once it is on.%s\n' "$YE" "$sp" "$R"
-			ask a "  Allow ${sp}/tcp first? [Y/n] "
-			if [[ $a != [nN]* ]]; then
+			if ! confirm_yes "  Go on without allowing ${sp}/tcp first? [y/N] "; then
 				local -a keep=(${PLAN[@]+"${PLAN[@]}"})
 				PLAN=()
 				plan_add allow in tcp "$sp" any "ssh (cli-toolbox)" || true
@@ -3519,7 +3595,8 @@ status_enter() { # Enter / t on a status row
 		PICK=${k#bk:}
 		toast "" ""
 		BK=pending
-		rebuild
+		build_status
+		build_list
 		start_scan "showing $PICK"
 		;;
 	backup:*) do_restore "${k#backup:}" ;;
@@ -3681,23 +3758,18 @@ del_backup() { # index
 	fi
 }
 
-do_new_preset() {
-	local n d r x ok=1
-	local -a parts
-	term_open "New preset"
-	printf '  %sRules: "allow tcp 80,443", "deny udp 53 from 10.0.0.0/8", ";" between rules.%s\n\n' "$DI" "$R"
-	ask n "  name        "
+preset_check() {
+	local x ok
+	local -a parts=()
 	n=${n//|/}
 	n=${n// /-}
-	if [[ -z $n ]]; then
-		term_close "cancelled"
-		return
-	fi
-	ask d "  description "
-	ask r "  rules       "
+	[[ -n $n ]] || {
+		form_bad n "a name is needed"
+		return 1
+	}
 	IFS=';' read -r -a parts <<<"$r"
-	((${#parts[@]})) || ok=0
-	for x in "${parts[@]}"; do
+	ok=${#parts[@]}
+	((ok > 0)) && for x in "${parts[@]}"; do
 		trim_to x "$x"
 		preset_rule "$x"
 		case $PA in allow | deny | reject | limit) ;; *) ok=0 ;; esac
@@ -3705,11 +3777,23 @@ do_new_preset() {
 		valid_ports "$PPORTS" || ok=0
 		valid_src "$PS" || ok=0
 	done
-	if ((!ok)); then
-		printf '\n  %sNot valid: each rule is "<allow|deny|reject|limit> <tcp|udp> <ports> [from <source>]".%s\n' "$YE" "$R"
-		term_close "preset not saved" "$YE"
+	((ok > 0)) && return 0
+	form_bad r "each rule is <allow|deny|reject|limit> <tcp|udp> <ports> [from <source>]"
+	return 1
+}
+
+do_new_preset() {
+	local n d r
+	term_open "New preset"
+	form_new
+	form_note 'Rules: "allow tcp 80,443", "deny udp 53 from 10.0.0.0/8", ";" between rules.'
+	form_add n name text
+	form_add d description text
+	form_add r rules text
+	form_run Save preset_check || {
+		term_close "cancelled"
 		return
-	fi
+	}
 	printf '%s|%s|%s\n' "$n" "${d//|/}" "${r//|/}" >>"$PRESETS_FILE" || {
 		term_close "could not write $PRESETS_FILE" "$RE"
 		return
@@ -3868,7 +3952,7 @@ do_view() { # v
 		local i=$GI
 		rule_label "$i"
 		term_open "Rule — $RL"
-		{
+		rule_view() {
 			printf '  %s\n\n' "${U_RAW[$i]}"
 			case $BK in
 			netsh) nt_nopc netsh.exe advfirewall firewall show rule "name=${U_ID[$i]}" verbose ;;
@@ -3880,7 +3964,8 @@ do_view() { # v
 				;;
 			*) raw_status ;;
 			esac
-		} 2>&1 | if command -v less >/dev/null 2>&1; then less -R; else cat; fi
+		}
+		page rule_view
 		term_close
 		;;
 	2)
@@ -3906,7 +3991,7 @@ do_view() { # v
 	*)
 		bk_label
 		term_open "Raw status — $BKL"
-		raw_status 2>&1 | if command -v less >/dev/null 2>&1; then less -R; else cat; fi
+		page raw_status
 		term_close
 		;;
 	esac

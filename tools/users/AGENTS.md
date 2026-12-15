@@ -84,7 +84,8 @@ scanned line must still be there (else "changed — press r"), edited in
 memory, written through a temp file with a timestamped backup (newest 5),
 `chown user:gid`, `0600`, `.ssh` `0700`; the operator's own file is written
 without sudo. Keys are turned off with the marker `#~ ` (reversible).
-`us_sudo_install` writes `/etc/sudoers.d/<name>` only after `visudo -cf`,
+`us_sudo_install` (asks before it replaces a file and puts the old one back
+when the result fails) writes `/etc/sudoers.d/<name>` only after `visudo -cf`,
 sets `0440 0:0`, runs `visudo -c` and removes the file on failure; names
 with a dot or `~` are refused (sudo would ignore them).
 

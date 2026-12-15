@@ -158,10 +158,10 @@ X_WDIR=() X_ENTRY=() X_CMD=() X_MEMLIM=() X_NANO=() X_RESTART=()
 X_RESTARTN=() X_PRIV=() X_NETMODE=() X_LOGDRV=() X_PIDMODE=() X_IPCMODE=()
 X_SHARES=() X_ENV=() X_ENVN=() X_LABS=() X_LABN=() X_MNTS=() X_NETS=()
 X_IP=() X_PORTS=()
-INSP=0        # 1 while the structured inspect screen (I) is open
-INSP_OFF=0    # its scroll offset
-INSP_ID=""    # full id of the container it shows
-INSP_WANT=""  # full id a running inspect job is fetching
+INSP=0       # 1 while the structured inspect screen (I) is open
+INSP_OFF=0   # its scroll offset
+INSP_ID=""   # full id of the container it shows
+INSP_WANT="" # full id a running inspect job is fetching
 INSP_LINES=()
 IDLE_EVERY=1 # idle ticks: sheet_idle starts the per-selection inspect job
 
@@ -516,7 +516,6 @@ extra_apply() { # stdin: extra_job output -> disk usage rows and live stats
 	return 0
 }
 
-
 hist_push() { # full-id cpu% mem% : append one stats sample to the container's history
 	local k n=${#HS_ID[@]} c=$2 m=$3
 	[[ $c =~ ^[0-9]+$ ]] || c=0
@@ -583,8 +582,14 @@ inspect_apply() { # stdin: inspect_job output -> the X_* row of its container
 			((idx >= 0)) && labs+="${labs:+$US}$rest"
 			continue
 			;;
-		N) ((idx >= 0)) && X_ENTRY[idx]=$rest; continue ;;
-		D) ((idx >= 0)) && X_CMD[idx]=$rest; continue ;;
+		N)
+			((idx >= 0)) && X_ENTRY[idx]=$rest
+			continue
+			;;
+		D)
+			((idx >= 0)) && X_CMD[idx]=$rest
+			continue
+			;;
 		esac
 		# Per-tag arity: the last variable keeps the rest of the line, so a
 		# "|" in an error/workdir/source cannot shift the earlier fields.
@@ -766,8 +771,11 @@ start_inspect() { # full id
 	JOB=""
 	INSP_WANT=""
 	prog_end
-	# No background job possible: mark attempted so the idle tick does not
-	# retry every second (the next scan clears the mark).
+	inspect_skip "$1"
+}
+
+inspect_skip() { # full id : no data (no job, it died, Esc) — mark it attempted
+	# so the idle tick does not retry every second; the next scan clears it.
 	local i
 	for ((i = 0; i < ${#C_FULL[@]}; i++)); do
 		[[ ${C_FULL[$i]} == "$1" ]] && X_ID[i]=$1
@@ -812,7 +820,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		start_scan
 		;;
 	inspect)
-		((rc == 0)) && inspect_apply <"$BG_OUT"
+		if ((rc == 0)); then inspect_apply <"$BG_OUT"; else inspect_skip "$INSP_WANT"; fi
 		INSP_WANT=""
 		# The selection may have moved on while this ran: fetch the new
 		# container now instead of one call per keypress.
@@ -821,8 +829,6 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	esac
 	return 0
 }
-
-
 
 # --- Lists ------------------------------------------------------------------
 
@@ -838,7 +844,6 @@ ctr_code() { # container state -> SC (g y r d)
 recl_short() { # "2.606GB (48%)" -> RS "2.606GB"
 	RS=${1%% (*}
 }
-
 
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
@@ -936,9 +941,6 @@ build_list() {
 	return 0
 }
 
-
-
-
 # --- Marks: multi-select for bulk actions ------------------------------------
 # Marks are kept by identity, not by row, so they survive a rescan and a
 # search. MARKS is " key1 key2 " (keys never contain spaces).
@@ -1016,7 +1018,6 @@ mark_all() { # a: mark every shown row, or clear the marks when all are marked
 	fi
 	build_list
 }
-
 
 name_of() { # full container id -> NM, its name (the id when unknown)
 	local i
@@ -1096,10 +1097,6 @@ prim_label() { # -> PRIM, what Enter does for the selection
 }
 
 # Detail pane helpers. det_field/det_head come from lib/tui.sh.
-
-
-
-
 
 ports_clean() { # ports -> PC, without IPv6 twins of IPv4 bindings
 	local s=$1 item out=""
@@ -1247,7 +1244,7 @@ det_container() {
 	if [[ ${X_ID[$i]:-} == "${C_FULL[$i]}" ]]; then
 		if [[ -n ${X_CREATED[$i]:-} ]]; then
 			det_field env "${X_ENVN[$i]:-0} vars · I inspect"
-			(( ${X_LABN[$i]:-0} > 0 )) && det_field labels "${X_LABN[$i]}"
+			((${X_LABN[$i]:-0} > 0)) && det_field labels "${X_LABN[$i]}"
 		else
 			det_field env "… · I inspect"
 		fi
@@ -1520,7 +1517,10 @@ insp_us_list() { # US-joined list : one insp_raw per entry ("(none)" if empty)
 
 insp_when() { # ISO timestamp -> "YYYY-MM-DD HH:MM:SS" ("" for the zero time)
 	local s=$1
-	[[ -n $s && $s != 0001-* ]] || { printf -v "$2" '%s' ''; return; }
+	[[ -n $s && $s != 0001-* ]] || {
+		printf -v "$2" '%s' ''
+		return
+	}
 	printf -v "$2" '%s %s' "${s:0:10}" "${s:11:8}"
 }
 
@@ -1772,7 +1772,10 @@ insp_ev() { # keys while the inspect screen is open (checked before sheet_ev)
 	PGDN) INSP_OFF=$((INSP_OFF + 8)) ;;
 	HOME | KEY:g) INSP_OFF=0 ;;
 	END | KEY:G) INSP_OFF=1000000 ;;
-	ESC | KEY:q | KEY:b | KEY:I) INSP=0; INSP_OFF=0 ;;
+	ESC | KEY:q | KEY:b | KEY:I)
+		INSP=0
+		INSP_OFF=0
+		;;
 	KEY:Q | CTRLC)
 		host_exit quit
 		return 1
@@ -1802,7 +1805,7 @@ insp_ev() { # keys while the inspect screen is open (checked before sheet_ev)
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() { # -> KK, this sheet's footer keys by priority
 	case $SHEET in
-	0) KK=("t|start/stop" "L|logs" "d|remove" "Space|mark" "x|clear logs" "i|run" "I|inspect") ;; 
+	0) KK=("t|start/stop" "L|logs" "d|remove" "Space|mark" "x|clear logs" "i|run" "I|inspect") ;;
 	1) KK=("i|pull" "d|remove" "c|prune" "Space|mark" "H|history") ;;
 	2 | 3) KK=("i|create" "d|remove" "c|prune" "Space|mark") ;;
 	4) KK=("t|up/stop" "L|logs" "d|down") ;;
@@ -1964,7 +1967,6 @@ need_engine() { # 0 when the engine is usable, else a toast
 	return 1
 }
 
-
 activate() { # Enter / o
 	if [[ $ENGINE == down ]]; then
 		start_engine
@@ -2103,7 +2105,7 @@ bulk_remove() {
 		return
 	fi
 	term_open "Remove ${#args[@]} $what"
-	for nm in "${names[@]}"; do printf '    %s\n' "$nm"; done
+	for nm in "${names[@]}"; do printf '    %s\n' "$nm"; done | act_list
 	printf '\n'
 	local -a cmd=()
 	case $SHEET in
@@ -2218,11 +2220,7 @@ do_history() { # H : an image's layers
 	action_busy && return
 	item_key 1 "$GI"
 	term_open "History — $IK"
-	if command -v less >/dev/null 2>&1; then
-		dk history --no-trunc --format 'table {{.CreatedSince}}\t{{.Size}}\t{{.CreatedBy}}' "${I_ID[$GI]}" 2>&1 | less -RS
-	else
-		dk history --format 'table {{.CreatedSince}}\t{{.Size}}\t{{.CreatedBy}}' "${I_ID[$GI]}" 2>&1
-	fi
+	page dk history --no-trunc --format 'table {{.CreatedSince}}\t{{.Size}}\t{{.CreatedBy}}' "${I_ID[$GI]}"
 	term_close
 }
 
@@ -2315,7 +2313,8 @@ do_shell() { # container index
 	action_busy && return
 	term_open "Shell — ${C_NAME[$i]}"
 	printf '  %sbash when the image has it, else sh · exit to return%s\n\n' "$DI" "$R"
-	dk_tty exec -it "${C_ID[$i]}" sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'
+	run_tty dk_tty exec -it "${C_ID[$i]}" sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'
+	TERM_NOWAIT=1 # the user left the shell; run_tty already held an error
 	term_close "left ${C_NAME[$i]}"
 }
 
@@ -2392,24 +2391,37 @@ do_stats() { # S
 	term_close
 }
 
+run_check() { # form check of do_run (sees its locals)
+	[[ -n $img ]] || {
+		form_bad img "an image is needed"
+		return 1
+	}
+}
+
+net_check() { # form check of new_item's network page
+	[[ -n $name ]] || {
+		form_bad name "a network needs a name"
+		return 1
+	}
+}
+
 do_run() { # [image] : docker run with prompts
 	need_engine || return
 	action_busy && return
 	local img name ports envs extra cmd mode p
 	term_open "Run a container"
-	printf '  %sLeave a field empty to skip it. Lists are separated by spaces.%s\n\n' "$DI" "$R"
-	ask img "  image     " "${1:-}"
-	if [[ -z $img ]]; then
-		printf '\n  cancelled — no image given.\n'
+	form_new
+	form_add img image text "${1:-}" "name[:tag] — pulled first when it is not here"
+	form_add name name text "" "empty = docker picks one"
+	form_add ports ports text "" "host:container, separated by spaces, e.g. 8080:80"
+	form_add envs env text "" "KEY=value, separated by spaces"
+	form_add extra options text "" "more docker run flags, e.g. -v data:/data"
+	form_add cmd command text "" "empty = the image's own command"
+	form_add mode mode pick detached "interactive opens a terminal; the container is removed on exit" "detached|interactive"
+	if ! form_run "Run it" run_check; then
 		term_close "run cancelled"
 		return
 	fi
-	ask name "  name      "
-	ask ports "  ports     (host:container, e.g. 8080:80) "
-	ask envs "  env       (KEY=value) "
-	ask extra "  options   (more docker run flags, e.g. -v data:/data) "
-	ask cmd "  command   "
-	ask mode "  detached (d) or interactive, removed on exit (i)? " d
 	local -a args=(run) xs=()
 	if [[ $mode == [iI]* ]]; then args+=(-it --rm); else args+=(-d); fi
 	[[ -n $name ]] && args+=(--name "$name")
@@ -2425,7 +2437,7 @@ do_run() { # [image] : docker run with prompts
 		args+=("${xs[@]}")
 	fi
 	printf '\n'
-	if [[ $mode == [iI]* ]]; then run_shown dk_tty "${args[@]}"; else run_shown dk "${args[@]}"; fi
+	if [[ $mode == [iI]* ]]; then run_tty dk_tty "${args[@]}"; else run_shown dk "${args[@]}"; fi
 	if ((RC == 0)); then term_close "container from $img started" "$GR"; else term_close "docker run failed (code $RC)" "$RE"; fi
 }
 
@@ -2457,9 +2469,13 @@ new_item() { # i
 		;;
 	2)
 		term_open "Create a volume"
-		ask name "  name    (empty = generated) "
-		ask drv "  driver  " local
-		printf '\n'
+		form_new
+		form_add name name text "" "empty = generated"
+		form_add drv driver text local "local, or a volume plugin"
+		if ! form_run Create; then
+			term_close "create cancelled"
+			return
+		fi
 		if [[ -n $name ]]; then
 			run_shown dk volume create --driver "$drv" "$name"
 		else
@@ -2469,14 +2485,13 @@ new_item() { # i
 		;;
 	3)
 		term_open "Create a network"
-		ask name "  name    "
-		if [[ -z $name ]]; then
-			printf '\n  cancelled — a network needs a name.\n'
+		form_new
+		form_add name name text
+		form_add drv driver text bridge "bridge, overlay, macvlan, ipvlan or a plugin"
+		if ! form_run Create net_check; then
 			term_close "create cancelled"
 			return
 		fi
-		ask drv "  driver  " bridge
-		printf '\n'
 		if run_shown dk network create --driver "$drv" "$name"; then
 			term_close "network $name created" "$GR"
 		else
@@ -2625,8 +2640,7 @@ bulk_kill() { # K with marks: SIGKILL every marked running/paused container
 		return
 	fi
 	term_open "Kill ${#ids[@]} containers"
-	for i in "${names[@]}"; do printf '    %s
-' "$i"; done
+	for i in "${names[@]}"; do printf '    %s\n' "$i"; done | act_list
 	printf '
   Sends SIGKILL: the processes get no chance to shut down cleanly.
 
@@ -2772,7 +2786,6 @@ start_engine() { # Enter while the engine is offline
 	fi
 	term_close
 }
-
 
 handle_ev() {
 	EV="${1:-$EV}"

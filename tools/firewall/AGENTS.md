@@ -57,7 +57,8 @@ position it will land).
 `\x1f`-joined, mode `R` as root / `W` a Windows program / `U` the user),
 previews it with `cmd_label` (sudo shown when it applies), confirms, then
 runs it with `run_shown`. No `eval`. "any" protocol with ports becomes a TCP
-and a UDP rule. Windows edits use `set rule … new …`; elsewhere an edit is
+and a UDP rule. `e` refuses a rule that is not tcp, udp or any, in or out
+(ICMP, forward, log): the form would widen it. Windows edits use `set rule … new …`; elsewhere an edit is
 delete + add, previewed together.
 
 **Lockout guard and timed rollback.** `guard` compares "SSH reachable now"
@@ -80,7 +81,15 @@ boot (`/etc/nftables.conf` with a `.bak`; `netfilter-persistent save` or
 `/etc/iptables/rules.v4`/`.v6`). Service on/off needs a running systemd
 (`/run/systemd/system`), else it is refused with a reason.
 
-**Detail pane (U1).** `fw_tally` runs once per `rebuild` (never per
+**Scan hand-over.** The TUI's job is `scan_full`: `scan_job`, `scan_apply`
+and `derive` (exposure check, presets, tallies; seconds on Windows) all run in
+the background, and the finished variables come back as `V|name|value` /
+`A|name|v<US>v<US>` lines that `full_apply` loads. A new variable set by
+`scan_apply` or `derive` must be added to `FW_VALS` or `FW_ARRS` (keep `U_HIT`
+last: it marks a complete result). `--list` and the frames use `scan_apply`
+and `rebuild` directly.
+
+**Detail pane (U1).** `fw_tally` runs once per `derive` (never per
 frame) and counts the rules by action (`TA_*`), by chain / zone (`TG_*`,
 each rule's place `U_POS`), the exposure verdicts (`TE_*`) and, for nft,
 the packet counters already in each rule's text (`counter packets N`,

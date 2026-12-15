@@ -8,23 +8,23 @@ writes) is AGENTS.md §5n — until the coordinator merges it, the text is in
 
 **Files** (all in this folder)
 
-| File | Role |
-| --- | --- |
-| `run.sh` | The TUI (`./cli.sh env`), `--list`, `--help` |
-| `tool.conf` | Module metadata: name, description, entry |
-| `runtimes.conf` | Runtime catalog (6 `\|`-separated fields; built-in fallback in `run.sh`) |
-| `backups/` | Profile backups made before every write (created on first write, git-ignored) |
-| `settings.conf` | UI preferences (created on first change, git-ignored) |
-| `HANDOFF.md` | Doc text for the shared files (coordinator merges it, then deletes it) |
-| `PLAN.md` | This file |
+| File            | Role                                                                          |
+| --------------- | ----------------------------------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh env`), `--list`, `--help`                                  |
+| `tool.conf`     | Module metadata: name, description, entry                                     |
+| `runtimes.conf` | Runtime catalog (6 `\|`-separated fields; built-in fallback in `run.sh`)      |
+| `backups/`      | Profile backups made before every write (created on first write, git-ignored) |
+| `settings.conf` | UI preferences (created on first change, git-ignored)                         |
+| `HANDOFF.md`    | Doc text for the shared files (coordinator merges it, then deletes it)        |
+| `PLAN.md`       | This file                                                                     |
 
 ---
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Decisions (2026-12-03)
 
@@ -63,7 +63,7 @@ and on Windows a user-registry PATH move (non-elevated is enough — `HKCU`).
 ## How to verify (repeatable)
 
 1. Fast checks and the portability audit (AGENTS.md §6), `./cli.sh env
-   --help` (16 lines) and `--list` (also from a lone copy of the folder
+--help` (16 lines) and `--list` (also from a lone copy of the folder
    without `runtimes.conf`: the built-in catalog is used).
 2. Frame sweep: source `run.sh`, `SETTINGS_FILE` scratch, `TUI_TITLE`,
    `TUI_DWG`, `COLOR_MODE`, `detect_colors`, `make_blanks`, feed a synthetic

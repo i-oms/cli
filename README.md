@@ -10,7 +10,7 @@ keypress away, all in one shared terminal UI.
 [![Release](https://img.shields.io/github/v/tag/i-oms/cli?sort=semver&label=release&color=3b82f6)](https://github.com/i-oms/cli/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
 ![Bash 3.2+](https://img.shields.io/badge/bash-3.2%2B-8b5cf6?logo=gnubash&logoColor=white)
-![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows%20(Git%20Bash)-06b6d4)
+![Platforms](<https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows%20(Git%20Bash)-06b6d4>)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-f59e0b)
 
 [Quick start](#-quick-start) ·
@@ -27,14 +27,14 @@ keypress away, all in one shared terminal UI.
 
 ## ✨ Why
 
-| | |
-| --- | --- |
-| 🧰 **One entry point** | `toolbox` opens a picker for every tool, from any directory. |
-| 🎨 **One visual language** | Header, tabs, details pane, search, help and settings overlays, mouse support, the same in every tool. |
-| 📦 **Tools stay portable** | Each tool is a self-contained folder. Copy it out and it still runs on its own; there is no central registry. |
-| 🪶 **Zero dependencies** | Pure Bash 3.2+. No build step, no runtime, no package manager. |
-| 🖥️ **Truly cross-platform** | Stock macOS `/bin/bash`, Linux bash 4/5 and Windows Git Bash are all first-class. |
-| 🤖 **Batteries included** | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for Let's Encrypt certificates through certbot or acme.sh, wildcards included (GoDaddy and other DNS API keys, or manual TXT records), `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, plus a file manager (copy, move, rename, archive, permissions), `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards, `logs` for reading, following, searching and cleaning logs (files, journald, docker, the Windows event log), `health`, one status sheet for the machine with thresholds, custom checks and a `--check` for cron, `runners` for GitHub Actions self-hosted runners: download, register, run as a service, watch jobs and remove, and `wsl` (Windows) for WSL distros: shell, start and stop, default, export and import, disk compaction and unregister. |
+|                             |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 🧰 **One entry point**      | `toolbox` opens a picker for every tool, from any directory.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| 🎨 **One visual language**  | Header, tabs, details pane, search, help and settings overlays, mouse support, the same in every tool.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 📦 **Tools stay portable**  | Each tool is a self-contained folder. Copy it out and it still runs on its own; there is no central registry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| 🪶 **Zero dependencies**    | Pure Bash 3.2+. No build step, no runtime, no package manager.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| 🖥️ **Truly cross-platform** | Stock macOS `/bin/bash`, Linux bash 4/5 and Windows Git Bash are all first-class.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| 🤖 **Batteries included**   | Ships with `agents`, a launcher that installs and manages CLI coding agents, `docker`, a full Docker manager, `nginx` for sites, config, logs and the service, `ssl` for Let's Encrypt certificates through certbot or acme.sh, wildcards included (GoDaddy and other DNS API keys, or manual TXT records), `ssh` for hosts, keys, the agent and tunnels, `services` for systemd, OpenRC, launchd and Windows services, `ports` for listeners, their owners and live connections, `hosts` for the hosts file: entries, groups, profiles, backups and the DNS cache, `disk` for disk space: volumes, folders by size, caches, large files and duplicates, with safe cleanup, plus a file manager (copy, move, rename, archive, permissions), `cron` for scheduled jobs: your crontab, system cron, systemd timers, launchd and Task Scheduler, `firewall` for ufw, firewalld, nftables, iptables and the macOS and Windows firewalls, with presets, an exposure check and lockout protection, `proc` for processes: live CPU and memory, a process tree, apps grouped by name, signals, priorities and safe kills, `net` for interfaces, DNS lookups, watched ping/TCP/HTTP checks and trace route, `env` for runtimes, version managers, PATH and environment variables, `git` for every repository under your folders: state, branches, stashes, fetch and fast-forward pull, `backup` for folder and database backup jobs with schedules, verify and restore, `db` for Postgres, MySQL/MariaDB, Redis and SQLite, `users` for accounts, groups, sudo rights, SSH keys and logins, with lockout guards, `logs` for reading, following, searching and cleaning logs (files, journald, docker, the Windows event log), `health`, one status sheet for the machine with thresholds, custom checks and a `--check` for cron, `runners` for GitHub Actions self-hosted runners: download, register, run as a service, watch jobs and remove, and `wsl` (Windows) for WSL distros: shell, start and stop, default, export and import, disk compaction and unregister. |
 
 <p align="center">
   <a href="https://www.buymeacoffee.com/sharafas.om"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="50"></a>
@@ -82,14 +82,14 @@ Pass options through the pipe with `bash -s --`:
 curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash -s -- --name tb
 ```
 
-| Option | Environment | Meaning | Default |
-| --- | --- | --- | --- |
-| `--dir DIR` | `TOOLBOX_DIR` | where the toolbox lives | `~/.local/share/cli-toolbox` |
-| `--ref REF` | `TOOLBOX_REF` | branch or tag to install | newest `vX.Y.Z` tag |
-| `--name NAME` | | name of the command | `toolbox` |
-| `--bin DIR` | | where the launcher goes | first writable of `~/.local/bin`, `~/bin`, `/usr/local/bin` already on `PATH`, else `~/.local/bin` |
-| `--no-install` | | fetch only, add no command | |
-| `-h`, `--help` | | show the bootstrap help | |
+| Option         | Environment   | Meaning                    | Default                                                                                            |
+| -------------- | ------------- | -------------------------- | -------------------------------------------------------------------------------------------------- |
+| `--dir DIR`    | `TOOLBOX_DIR` | where the toolbox lives    | `~/.local/share/cli-toolbox`                                                                       |
+| `--ref REF`    | `TOOLBOX_REF` | branch or tag to install   | newest `vX.Y.Z` tag                                                                                |
+| `--name NAME`  |               | name of the command        | `toolbox`                                                                                          |
+| `--bin DIR`    |               | where the launcher goes    | first writable of `~/.local/bin`, `~/bin`, `/usr/local/bin` already on `PATH`, else `~/.local/bin` |
+| `--no-install` |               | fetch only, add no command |                                                                                                    |
+| `-h`, `--help` |               | show the bootstrap help    |                                                                                                    |
 
 - **Re-running is safe.** On an existing toolbox folder the bootstrap only
   re-links the command.
@@ -108,10 +108,10 @@ curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash 
 
 ## 📋 Requirements
 
-| Platform | Shell |
-| --- | --- |
-| 🍎 macOS | the stock `/bin/bash` 3.2, no Homebrew needed |
-| 🐧 Linux | bash 4 or 5 |
+| Platform   | Shell                                                            |
+| ---------- | ---------------------------------------------------------------- |
+| 🍎 macOS   | the stock `/bin/bash` 3.2, no Homebrew needed                    |
+| 🐧 Linux   | bash 4 or 5                                                      |
 | 🪟 Windows | **Git Bash** (not `cmd` or PowerShell: they have no bash or pty) |
 
 **Optional extras**, each needed for one feature only:
@@ -164,19 +164,19 @@ the table and exits `2`.
 
 ### Keys
 
-| Key | Action |
-| --- | --- |
-| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>j</kbd> <kbd>k</kbd> | move |
-| <kbd>PgUp</kbd> <kbd>PgDn</kbd> | jump a page |
-| <kbd>Home</kbd> <kbd>End</kbd> · <kbd>g</kbd> <kbd>G</kbd> | first / last |
-| <kbd>←</kbd> <kbd>→</kbd> · <kbd>Tab</kbd> · <kbd>h</kbd> <kbd>l</kbd> | switch tool group |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | run the selected tool |
-| <kbd>/</kbd> | search (<kbd>Enter</kbd> keeps the query, <kbd>Esc</kbd> clears) |
-| <kbd>s</kbd> | settings |
-| <kbd>r</kbd> | rescan `tools/` |
-| <kbd>u</kbd> | remove the `toolbox` command (asks first) |
-| <kbd>?</kbd> | help |
-| <kbd>q</kbd> · <kbd>Ctrl</kbd>+<kbd>C</kbd> | quit |
+| Key                                                                    | Action                                                           |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>j</kbd> <kbd>k</kbd>                  | move                                                             |
+| <kbd>PgUp</kbd> <kbd>PgDn</kbd>                                        | jump a page                                                      |
+| <kbd>Home</kbd> <kbd>End</kbd> · <kbd>g</kbd> <kbd>G</kbd>             | first / last                                                     |
+| <kbd>←</kbd> <kbd>→</kbd> · <kbd>Tab</kbd> · <kbd>h</kbd> <kbd>l</kbd> | switch tool group                                                |
+| <kbd>Enter</kbd> · <kbd>o</kbd>                                        | run the selected tool                                            |
+| <kbd>/</kbd>                                                           | search (<kbd>Enter</kbd> keeps the query, <kbd>Esc</kbd> clears) |
+| <kbd>s</kbd>                                                           | settings                                                         |
+| <kbd>r</kbd>                                                           | rescan `tools/`                                                  |
+| <kbd>u</kbd>                                                           | remove the `toolbox` command (asks first)                        |
+| <kbd>?</kbd>                                                           | help                                                             |
+| <kbd>q</kbd> · <kbd>Ctrl</kbd>+<kbd>C</kbd>                            | quit                                                             |
 
 **Mouse:** click a row to select, click again to run, click a group tab to
 switch to it, scroll with the wheel.
@@ -188,6 +188,10 @@ and <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>PgUp</kbd> <kbd>PgDn</kbd>,
 to the list. <kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> and the mouse wheel
 over the pane scroll it at any time. The pane shows `▲ 4-12/31 ▼` and a
 scroll thumb on the divider when there is more.
+
+**Cancelling:** <kbd>Esc</kbd> stops the scan that is running. While an action
+runs (the status line says which), press <kbd>Esc</kbd> twice: it may be half
+done.
 
 **Running a tool** opens it inside the same full-screen app: no trip back to
 the shell on the way in or out. Inside a tool started from here,
@@ -217,14 +221,14 @@ Droid and more), grouped into tabs, with installed state and disk usage per
 agent. The list opens straight away; disk usage is measured in the background
 while a spinner runs, and the keys keep working.
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | open (installs first if missing) |
-| <kbd>i</kbd> | install |
-| <kbd>u</kbd> | uninstall (asks first) |
-| <kbd>c</kbd> | clear the agent's cache (asks first) |
-| <kbd>r</kbd> | re-detect what is installed |
-| <kbd>←</kbd> <kbd>→</kbd> · <kbd>h</kbd> <kbd>l</kbd> · <kbd>Tab</kbd> <kbd>Shift</kbd>+<kbd>Tab</kbd> | switch tab |
+| Key                                                                                                    | Action                               |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------ |
+| <kbd>Enter</kbd> · <kbd>o</kbd>                                                                        | open (installs first if missing)     |
+| <kbd>i</kbd>                                                                                           | install                              |
+| <kbd>u</kbd>                                                                                           | uninstall (asks first)               |
+| <kbd>c</kbd>                                                                                           | clear the agent's cache (asks first) |
+| <kbd>r</kbd>                                                                                           | re-detect what is installed          |
+| <kbd>←</kbd> <kbd>→</kbd> · <kbd>h</kbd> <kbd>l</kbd> · <kbd>Tab</kbd> <kbd>Shift</kbd>+<kbd>Tab</kbd> | switch tab                           |
 
 Moving, <kbd>/</kbd> search, <kbd>s</kbd> settings and <kbd>?</kbd> help
 work the same as in the toolbox. Opened from the toolbox, <kbd>q</kbd> /
@@ -258,22 +262,22 @@ state), and **system** (disk usage and what can be reclaimed, plus container log
 usable while Docker is queried in the background; CPU, memory and disk usage
 follow a moment later.
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: shell into a running container or start a stopped one · run a container from an image · inspect a volume or network · `up -d` or logs for a compose project · prune a system row |
-| <kbd>t</kbd> | start / stop (compose: up / stop) |
-| <kbd>R</kbd> | restart |
-| <kbd>p</kbd> | pause / resume (compose: pull images) |
-| <kbd>e</kbd> · <kbd>L</kbd> | shell (bash if the image has it, else sh) · follow logs (<kbd>Ctrl</kbd>+<kbd>C</kbd> to stop) |
-| <kbd>v</kbd> | inspect (compose: resolved config; system: `docker info`) |
-| <kbd>i</kbd> | new: run a container (image, name, ports, env, options, command), pull an image, create a volume or network |
-| <kbd>K</kbd> · <kbd>d</kbd> | kill · remove (compose: `down`); both ask first |
-| <kbd>c</kbd> | prune what the sheet lists: asks first, asks separately before touching named volumes or all unused images, and takes a minimum age (`12h`, `7d`; anything else cancels) |
-| <kbd>x</kbd> | clear container logs: the selected or marked containers, or all of them from the system sheet; shows each log's size first |
-| <kbd>Space</kbd> · <kbd>a</kbd> · <kbd>Esc</kbd> | mark a row · mark all / none · drop the marks; <kbd>d</kbd> <kbd>t</kbd> <kbd>R</kbd> <kbd>K</kbd> <kbd>x</kbd> then act on every marked row with one confirmation |
-| <kbd>H</kbd> | image layer history |
-| <kbd>S</kbd> · <kbd>X</kbd> | live `docker stats` · switch docker context |
-| <kbd>1</kbd>–<kbd>6</kbd> | jump to a sheet |
+| Key                                              | Action                                                                                                                                                                                                             |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| <kbd>Enter</kbd> · <kbd>o</kbd>                  | main action, shown in the footer: shell into a running container or start a stopped one · run a container from an image · inspect a volume or network · `up -d` or logs for a compose project · prune a system row |
+| <kbd>t</kbd>                                     | start / stop (compose: up / stop)                                                                                                                                                                                  |
+| <kbd>R</kbd>                                     | restart                                                                                                                                                                                                            |
+| <kbd>p</kbd>                                     | pause / resume (compose: pull images)                                                                                                                                                                              |
+| <kbd>e</kbd> · <kbd>L</kbd>                      | shell (bash if the image has it, else sh) · follow logs (<kbd>Ctrl</kbd>+<kbd>C</kbd> to stop)                                                                                                                     |
+| <kbd>v</kbd>                                     | inspect (compose: resolved config; system: `docker info`)                                                                                                                                                          |
+| <kbd>i</kbd>                                     | new: run a container (image, name, ports, env, options, command), pull an image, create a volume or network                                                                                                        |
+| <kbd>K</kbd> · <kbd>d</kbd>                      | kill · remove (compose: `down`); both ask first                                                                                                                                                                    |
+| <kbd>c</kbd>                                     | prune what the sheet lists: asks first, asks separately before touching named volumes or all unused images, and takes a minimum age (`12h`, `7d`; anything else cancels)                                           |
+| <kbd>x</kbd>                                     | clear container logs: the selected or marked containers, or all of them from the system sheet; shows each log's size first                                                                                         |
+| <kbd>Space</kbd> · <kbd>a</kbd> · <kbd>Esc</kbd> | mark a row · mark all / none · drop the marks; <kbd>d</kbd> <kbd>t</kbd> <kbd>R</kbd> <kbd>K</kbd> <kbd>x</kbd> then act on every marked row with one confirmation                                                 |
+| <kbd>H</kbd>                                     | image layer history                                                                                                                                                                                                |
+| <kbd>S</kbd> · <kbd>X</kbd>                      | live `docker stats` · switch docker context                                                                                                                                                                        |
+| <kbd>1</kbd>–<kbd>6</kbd>                        | jump to a sheet                                                                                                                                                                                                    |
 
 Quick changes (start, stop, restart, pause, compose up/stop/restart) run in
 the background with a spinner and report back in the footer. Anything
@@ -304,18 +308,18 @@ target or web root, log files), **config** (`nginx.conf`, includes, snippets,
 modules), **logs** (size of every access and error log) and **server**
 (service state, reload, config test, `nginx -T`, `nginx -V`).
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: edit a site or config file · follow a log · run a server row |
-| <kbd>t</kbd> | enable / disable a site (symlink in `sites-enabled`, or rename to `*.disabled`) · start / stop the service |
-| <kbd>e</kbd> · <kbd>v</kbd> | edit in `$VISUAL` / `$EDITOR` (`sudo -e` for system files) · view in a pager |
-| <kbd>i</kbd> | new site from a template: static files, reverse proxy (with forwarded and websocket headers) or redirect, with the option to edit it before it is tested; never overwrites a file |
-| <kbd>I</kbd> | import a config file you already have (any path): copy it in, or link to it so your file stays the one you edit; enable now or later |
-| <kbd>C</kbd> · <kbd>n</kbd> | copy a site under a new name (written disabled, opens the editor) · rename a site (its `sites-enabled` link follows) |
-| <kbd>d</kbd> | remove a site (asks first; for a linked file only the link goes) |
-| <kbd>L</kbd> · <kbd>x</kbd> | follow a site's or a log's file (<kbd>Ctrl</kbd>+<kbd>C</kbd> to stop) · empty a log in place (asks first) |
-| <kbd>R</kbd> · <kbd>T</kbd> | test the config, then reload only if it passed · run the config test |
-| <kbd>1</kbd>–<kbd>4</kbd> | jump to a sheet |
+| Key                             | Action                                                                                                                                                                            |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: edit a site or config file · follow a log · run a server row                                                                                    |
+| <kbd>t</kbd>                    | enable / disable a site (symlink in `sites-enabled`, or rename to `*.disabled`) · start / stop the service                                                                        |
+| <kbd>e</kbd> · <kbd>v</kbd>     | edit in `$VISUAL` / `$EDITOR` (`sudo -e` for system files) · view in a pager                                                                                                      |
+| <kbd>i</kbd>                    | new site from a template: static files, reverse proxy (with forwarded and websocket headers) or redirect, with the option to edit it before it is tested; never overwrites a file |
+| <kbd>I</kbd>                    | import a config file you already have (any path): copy it in, or link to it so your file stays the one you edit; enable now or later                                              |
+| <kbd>C</kbd> · <kbd>n</kbd>     | copy a site under a new name (written disabled, opens the editor) · rename a site (its `sites-enabled` link follows)                                                              |
+| <kbd>d</kbd>                    | remove a site (asks first; for a linked file only the link goes)                                                                                                                  |
+| <kbd>L</kbd> · <kbd>x</kbd>     | follow a site's or a log's file (<kbd>Ctrl</kbd>+<kbd>C</kbd> to stop) · empty a log in place (asks first)                                                                        |
+| <kbd>R</kbd> · <kbd>T</kbd>     | test the config, then reload only if it passed · run the config test                                                                                                              |
+| <kbd>1</kbd>–<kbd>4</kbd>       | jump to a sheet                                                                                                                                                                   |
 
 Every change (enable, disable, new, import, copy, rename, edit, remove) runs
 `nginx -t` right away and offers a reload only when the test passes, so a typo
@@ -358,18 +362,18 @@ Namecheap, Linode, OVH, Porkbun, NameSilo, Vultr, DuckDNS) and **setup**
 (install certbot or acme.sh, turn their renewal job on). Expiry shows as
 green, amber within 30 days, coral once expired.
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | certs: details · dns: set the provider's API key · setup: run that step |
-| <kbd>i</kbd> | request a new certificate (single names, several names, wildcards) |
-| <kbd>R</kbd> | renew now (optionally forced); a manual-DNS certificate walks through its TXT records again |
-| <kbd>E</kbd> | change a certificate's domains (requested again with the same engine and key) |
-| <kbd>I</kbd> | install: acme.sh copies key + full chain into a folder and runs a reload command after every renewal; certbot gets a deploy hook (e.g. `systemctl reload nginx`) |
-| <kbd>A</kbd> | certbot auto-renew on/off (its `autorenew` switch; offers to enable a disabled timer) |
-| <kbd>T</kbd> | certs: `certbot renew --dry-run` · dns: test the API key (GoDaddy, Cloudflare) |
-| <kbd>X</kbd> | revoke (you type the name to confirm), optionally deleting it |
-| <kbd>d</kbd> | delete a certificate · forget a saved API key |
-| <kbd>1</kbd>–<kbd>3</kbd> | jump to a sheet |
+| Key                             | Action                                                                                                                                                           |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | certs: details · dns: set the provider's API key · setup: run that step                                                                                          |
+| <kbd>i</kbd>                    | request a new certificate (single names, several names, wildcards)                                                                                               |
+| <kbd>R</kbd>                    | renew now (optionally forced); a manual-DNS certificate walks through its TXT records again                                                                      |
+| <kbd>E</kbd>                    | change a certificate's domains (requested again with the same engine and key)                                                                                    |
+| <kbd>I</kbd>                    | install: acme.sh copies key + full chain into a folder and runs a reload command after every renewal; certbot gets a deploy hook (e.g. `systemctl reload nginx`) |
+| <kbd>A</kbd>                    | certbot auto-renew on/off (its `autorenew` switch; offers to enable a disabled timer)                                                                            |
+| <kbd>T</kbd>                    | certs: `certbot renew --dry-run` · dns: test the API key (GoDaddy, Cloudflare)                                                                                   |
+| <kbd>X</kbd>                    | revoke (you type the name to confirm), optionally deleting it                                                                                                    |
+| <kbd>d</kbd>                    | delete a certificate · forget a saved API key                                                                                                                    |
+| <kbd>1</kbd>–<kbd>3</kbd>       | jump to a sheet                                                                                                                                                  |
 
 **What a request asks.** Domains, engine, method, key type (`ec` or `rsa`)
 and "staging first? [y/N]" — Enter means a real, trusted (production)
@@ -382,7 +386,7 @@ every other subject field out.
 
 **Wildcards, automatic (API key).** Let's Encrypt proves a wildcard
 (`*.example.com`) only through a DNS TXT record. Put the provider's key on
-the **dns** sheet once (for GoDaddy: a *Production* key and secret from
+the **dns** sheet once (for GoDaddy: a _Production_ key and secret from
 developer.godaddy.com/keys; <kbd>T</kbd> tests it), then <kbd>i</kbd> →
 `example.com *.example.com` → method `api` → provider `godaddy`. acme.sh
 (`--dns dns_gd`) or certbot (the `certbot-dns-godaddy` plugin) adds the TXT
@@ -433,19 +437,19 @@ files are flagged), **agent** (what `ssh-agent` holds), **known** (each
 **tunnels** (local `-L`, remote `-R` and SOCKS `-D` forwards that keep running
 after you leave the tool).
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | connect to the host · show a key (fingerprints, random art) · add/remove a key in the agent · start/stop a tunnel |
-| <kbd>i</kbd> | new host (address, user, port, key picker, ProxyJump, agent forwarding, keep-alive, any extra option) · generate a key (ed25519, ed25519-sk hardware key, ecdsa, rsa 4096) · add a host key (`ssh-keyscan`, fingerprints shown first) · new tunnel |
-| <kbd>e</kbd> · <kbd>C</kbd> · <kbd>n</kbd> | edit a host block in your editor · duplicate it · rename it (ProxyJump lines that hop through it follow); on keys: change the comment · rename (IdentityFile lines follow) |
-| <kbd>T</kbd> · <kbd>R</kbd> | test the login of one host (or a tunnel's port) · test every host at once, in parallel |
-| <kbd>K</kbd> | copy a public key to the host's `authorized_keys` (`ssh-copy-id`, or a portable fallback) |
-| <kbd>P</kbd> · <kbd>x</kbd> | change or remove a key's passphrase · fix permissions (`700`/`600`/`644`; on Windows also NTFS rights with `icacls`) |
-| <kbd>a</kbd> · <kbd>c</kbd> · <kbd>A</kbd> | start an agent / add every key (optional lifetime) · clear the agent · agent autostart in your shell profile, or `AddKeysToAgent yes` |
-| <kbd>H</kbd> | hash `known_hosts` |
-| <kbd>v</kbd> · <kbd>y</kbd> | view (a host's effective settings from `ssh -G`) · copy the `ssh <alias>` command or a public key to the clipboard |
-| <kbd>d</kbd> | remove a host block (and optionally its host key) · move a key pair to `~/.ssh/.trash-<time>/` · remove a known host line · stop and forget a tunnel (all ask first) |
-| <kbd>1</kbd>–<kbd>5</kbd> | jump to a sheet |
+| Key                                        | Action                                                                                                                                                                                                                                             |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd>            | connect to the host · show a key (fingerprints, random art) · add/remove a key in the agent · start/stop a tunnel                                                                                                                                  |
+| <kbd>i</kbd>                               | new host (address, user, port, key picker, ProxyJump, agent forwarding, keep-alive, any extra option) · generate a key (ed25519, ed25519-sk hardware key, ecdsa, rsa 4096) · add a host key (`ssh-keyscan`, fingerprints shown first) · new tunnel |
+| <kbd>e</kbd> · <kbd>C</kbd> · <kbd>n</kbd> | edit a host block in your editor · duplicate it · rename it (ProxyJump lines that hop through it follow); on keys: change the comment · rename (IdentityFile lines follow)                                                                         |
+| <kbd>T</kbd> · <kbd>R</kbd>                | test the login of one host (or a tunnel's port) · test every host at once, in parallel                                                                                                                                                             |
+| <kbd>K</kbd>                               | copy a public key to the host's `authorized_keys` (`ssh-copy-id`, or a portable fallback)                                                                                                                                                          |
+| <kbd>P</kbd> · <kbd>x</kbd>                | change or remove a key's passphrase · fix permissions (`700`/`600`/`644`; on Windows also NTFS rights with `icacls`)                                                                                                                               |
+| <kbd>a</kbd> · <kbd>c</kbd> · <kbd>A</kbd> | start an agent / add every key (optional lifetime) · clear the agent · agent autostart in your shell profile, or `AddKeysToAgent yes`                                                                                                              |
+| <kbd>H</kbd>                               | hash `known_hosts`                                                                                                                                                                                                                                 |
+| <kbd>v</kbd> · <kbd>y</kbd>                | view (a host's effective settings from `ssh -G`) · copy the `ssh <alias>` command or a public key to the clipboard                                                                                                                                 |
+| <kbd>d</kbd>                               | remove a host block (and optionally its host key) · move a key pair to `~/.ssh/.trash-<time>/` · remove a known host line · stop and forget a tunnel (all ask first)                                                                               |
+| <kbd>1</kbd>–<kbd>5</kbd>                  | jump to a sheet                                                                                                                                                                                                                                    |
 
 **Config edits are safe.** Only the lines of the block you change are
 rewritten: comments, other hosts, odd spacing and Windows line endings stay
@@ -486,18 +490,18 @@ lines), **timers** (systemd timers and launchd interval jobs: next and last
 run, schedule, what they start) and **boot** (the slowest units from
 `systemd-analyze blame`).
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | status plus an actions menu (start, stop, restart, reload, boot on/off, logs, view) · on a timer: run it now · on the boot sheet: the unit's critical chain |
-| <kbd>t</kbd> · <kbd>R</kbd> | start / stop · restart (in the background when no password is needed) |
-| <kbd>b</kbd> | start at boot on / off (Windows: pick automatic, delayed, manual or disabled) |
-| <kbd>L</kbd> | follow the logs (`journalctl -f`, the service's log file, `log stream`, or the Windows event log) |
-| <kbd>v</kbd> · <kbd>D</kbd> | view the unit file and its drop-ins · dependencies, both ways |
-| <kbd>e</kbd> · <kbd>E</kbd> | edit an override that survives package updates (`systemctl edit`, `/etc/conf.d/<name>`, your own plist, the SysV init script) · edit the full unit (asks first); on Windows edit the SCM record (display name, binary path, dependencies, description) |
-| <kbd>M</kbd> · <kbd>c</kbd> | mask / unmask (asks first; systemd only) · clear a failed state (`reset-failed`, OpenRC `zap`) |
-| <kbd>T</kbd> | verify the unit file (`systemd-analyze verify`, `sh -n`, `plutil -lint`, the Windows SCM record and its binary) |
-| <kbd>i</kbd> · <kbd>d</kbd> | new service from a template (command, user, working folder, restart policy, type, environment, wait for the network) · remove a service you created (never one a package installed; on Windows `sc delete` after saving the SCM record, and the binary stays on disk) |
-| <kbd>S</kbd> | switch between system and user services (systemd, launchd) |
+| Key                             | Action                                                                                                                                                                                                                                                                |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | status plus an actions menu (start, stop, restart, reload, boot on/off, logs, view) · on a timer: run it now · on the boot sheet: the unit's critical chain                                                                                                           |
+| <kbd>t</kbd> · <kbd>R</kbd>     | start / stop · restart (in the background when no password is needed)                                                                                                                                                                                                 |
+| <kbd>b</kbd>                    | start at boot on / off (Windows: pick automatic, delayed, manual or disabled)                                                                                                                                                                                         |
+| <kbd>L</kbd>                    | follow the logs (`journalctl -f`, the service's log file, `log stream`, or the Windows event log)                                                                                                                                                                     |
+| <kbd>v</kbd> · <kbd>D</kbd>     | view the unit file and its drop-ins · dependencies, both ways                                                                                                                                                                                                         |
+| <kbd>e</kbd> · <kbd>E</kbd>     | edit an override that survives package updates (`systemctl edit`, `/etc/conf.d/<name>`, your own plist, the SysV init script) · edit the full unit (asks first); on Windows edit the SCM record (display name, binary path, dependencies, description)                |
+| <kbd>M</kbd> · <kbd>c</kbd>     | mask / unmask (asks first; systemd only) · clear a failed state (`reset-failed`, OpenRC `zap`)                                                                                                                                                                        |
+| <kbd>T</kbd>                    | verify the unit file (`systemd-analyze verify`, `sh -n`, `plutil -lint`, the Windows SCM record and its binary)                                                                                                                                                       |
+| <kbd>i</kbd> · <kbd>d</kbd>     | new service from a template (command, user, working folder, restart policy, type, environment, wait for the network) · remove a service you created (never one a package installed; on Windows `sc delete` after saving the SCM record, and the binary stays on disk) |
+| <kbd>S</kbd>                    | switch between system and user services (systemd, launchd)                                                                                                                                                                                                            |
 
 **Safety.** Stopping, masking or disabling a core service (dbus, journald,
 logind, networking, sshd, …) asks first. Over SSH, restarting `sshd` runs
@@ -530,16 +534,16 @@ you watch: a local port is listening or free; a remote `host:port` is
 probed only when you ask). The list refreshes itself every 5 seconds on
 the first two sheets (`A` changes it).
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | listening: what it is plus an actions menu · connections: details with reverse DNS · check: probe it now |
-| <kbd>K</kbd> | kill the owner: TERM first, KILL only if it is still running after 3 s and you say so (Windows: `taskkill`, then `/F`) |
-| <kbd>t</kbd> | stop the owner the proper way: `docker stop` for a published container port, `systemctl stop` for a unit, `brew services stop`, or `sc stop` for a Windows service (pick one when a `svchost` hosts several) |
-| <kbd>v</kbd> | the full process view: command line, status, open network files (`lsof -p`) or `tasklist /V` |
-| <kbd>i</kbd> · <kbd>d</kbd> | watch a port or `host:port` (saved in `tools/ports/watch.conf`) · stop watching it |
-| <kbd>R</kbd> | probe every watched port in parallel (3 s timeout each) |
-| <kbd>f</kbd> | find the next free ports from a number, and offer to watch the first |
-| <kbd>p</kbd> · <kbd>S</kbd> · <kbd>A</kbd> | hide loopback-only rows · rescan as root (every owner) · auto-refresh off / 2 / 5 / 10 s |
+| Key                                        | Action                                                                                                                                                                                                       |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| <kbd>Enter</kbd> · <kbd>o</kbd>            | listening: what it is plus an actions menu · connections: details with reverse DNS · check: probe it now                                                                                                     |
+| <kbd>K</kbd>                               | kill the owner: TERM first, KILL only if it is still running after 3 s and you say so (Windows: `taskkill`, then `/F`)                                                                                       |
+| <kbd>t</kbd>                               | stop the owner the proper way: `docker stop` for a published container port, `systemctl stop` for a unit, `brew services stop`, or `sc stop` for a Windows service (pick one when a `svchost` hosts several) |
+| <kbd>v</kbd>                               | the full process view: command line, status, open network files (`lsof -p`) or `tasklist /V`                                                                                                                 |
+| <kbd>i</kbd> · <kbd>d</kbd>                | watch a port or `host:port` (saved in `tools/ports/watch.conf`) · stop watching it                                                                                                                           |
+| <kbd>R</kbd>                               | probe every watched port in parallel (3 s timeout each)                                                                                                                                                      |
+| <kbd>f</kbd>                               | find the next free ports from a number, and offer to watch the first                                                                                                                                         |
+| <kbd>p</kbd> · <kbd>S</kbd> · <kbd>A</kbd> | hide loopback-only rows · rescan as root (every owner) · auto-refresh off / 2 / 5 / 10 s                                                                                                                     |
 
 **Exposure.** A listener on every interface that is usually local-only
 (databases, Redis, Elasticsearch, RDP, SMB, …) is amber `exposed`; the
@@ -571,19 +575,19 @@ first line wins), **groups** (marked blocks you switch on and off at once),
 **system** (the file, the DNS cache, the default `localhost` entries, and
 every backup).
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | edit an entry · expand a folded group · show a group's entries · apply a profile · restore a backup |
-| <kbd>i</kbd> | add an entry (address defaults to `127.0.0.1`; warns when the name already points elsewhere and offers to switch the old line off) · new group |
-| <kbd>e</kbd> · <kbd>E</kbd> | edit the line (address, names, comment) · edit the whole file in your editor (checked before it is written) |
-| <kbd>t</kbd> | switch an entry or a whole group on / off (a disabled line starts with `#~`) |
-| <kbd>d</kbd> | remove a name, a line, a group (keep its entries or delete them), a profile or a backup (asks first) |
-| <kbd>m</kbd> · <kbd>x</kbd> | move an entry into a group (a new name makes one; `-` takes it out) · split a line into one name per line |
-| <kbd>I</kbd> | import a hosts file or block list (file or URL) into a group: replace, append or new, with a preview and a size guard |
-| <kbd>T</kbd> | resolve the name now through the system resolver |
-| <kbd>p</kbd> · <kbd>v</kbd> | save the file as a profile · view the file, or the diff against a profile or backup |
-| <kbd>n</kbd> · <kbd>f</kbd> | rename a group · fold / unfold a big group |
-| <kbd>F</kbd> | flush the DNS cache (`ipconfig /flushdns`, `dscacheutil` + `mDNSResponder`, `resolvectl`, `nscd` or `dnsmasq`) |
+| Key                             | Action                                                                                                                                         |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | edit an entry · expand a folded group · show a group's entries · apply a profile · restore a backup                                            |
+| <kbd>i</kbd>                    | add an entry (address defaults to `127.0.0.1`; warns when the name already points elsewhere and offers to switch the old line off) · new group |
+| <kbd>e</kbd> · <kbd>E</kbd>     | edit the line (address, names, comment) · edit the whole file in your editor (checked before it is written)                                    |
+| <kbd>t</kbd>                    | switch an entry or a whole group on / off (a disabled line starts with `#~`)                                                                   |
+| <kbd>d</kbd>                    | remove a name, a line, a group (keep its entries or delete them), a profile or a backup (asks first)                                           |
+| <kbd>m</kbd> · <kbd>x</kbd>     | move an entry into a group (a new name makes one; `-` takes it out) · split a line into one name per line                                      |
+| <kbd>I</kbd>                    | import a hosts file or block list (file or URL) into a group: replace, append or new, with a preview and a size guard                          |
+| <kbd>T</kbd>                    | resolve the name now through the system resolver                                                                                               |
+| <kbd>p</kbd> · <kbd>v</kbd>     | save the file as a profile · view the file, or the diff against a profile or backup                                                            |
+| <kbd>n</kbd> · <kbd>f</kbd>     | rename a group · fold / unfold a big group                                                                                                     |
+| <kbd>F</kbd>                    | flush the DNS cache (`ipconfig /flushdns`, `dscacheutil` + `mDNSResponder`, `resolvectl`, `nscd` or `dnsmasq`)                                 |
 
 **Safety.** Every write backs the file up first (`tools/hosts/backups/`,
 newest 10 kept) and is refused when the file changed since the tool read it.
@@ -614,17 +618,17 @@ files over a size you choose) and **dupes** (identical files: same size,
 then the same checksum; hard links are not counted as waste) and **files**, a
 file manager (below).
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | explore a volume · open a folder · view a file · clean a cache · list a duplicate group |
-| <kbd>Backspace</kbd> · <kbd>J</kbd> | up one folder (the folder you came from stays selected) · jump to any path (`~`, relative, or a Windows `C:\` path) |
-| <kbd>d</kbd> | delete: the trash first (`gio`, `trash-put`, macOS `trash` / Finder, the Windows Recycle Bin), or permanently (more than 1 GB, or a folder not measured yet, needs `yes` typed); on DUPES, keep one copy and remove the others |
-| <kbd>c</kbd> | clean a cache with its own tool (`npm cache clean --force`, `go clean -cache`, `brew cleanup`, `apt-get clean`, `docker builder prune`, `journalctl --vacuum-time`…), or by emptying its folder when that tool is missing; the freed size is reported |
-| <kbd>x</kbd> · <kbd>X</kbd> | exclude a folder from listings and searches (saved in `excludes.conf`) · show excluded rows again |
-| <kbd>S</kbd> · <kbd>R</kbd> | minimum size for LARGE / DUPES · measure or search again |
-| <kbd>O</kbd> · <kbd>v</kbd> | open the folder in Explorer / Finder / your file manager · view a file (its start, with control characters shown) or a folder listing |
-| <kbd>p</kbd> | show system filesystems too (tmpfs, snaps, macOS system volumes) |
-| <kbd>B</kbd> · <kbd>M</kbd> | bookmark the folder you are in (`J` then lists bookmarks by number; saved in `bookmarks.conf`) · the same folder on the other sheet (EXPLORE sizes ↔ FILES) |
+| Key                                 | Action                                                                                                                                                                                                                                                |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd>     | explore a volume · open a folder · view a file · clean a cache · list a duplicate group                                                                                                                                                               |
+| <kbd>Backspace</kbd> · <kbd>J</kbd> | up one folder (the folder you came from stays selected) · jump to any path (`~`, relative, or a Windows `C:\` path)                                                                                                                                   |
+| <kbd>d</kbd>                        | delete: the trash first (`gio`, `trash-put`, macOS `trash` / Finder, the Windows Recycle Bin), or permanently (more than 1 GB, or a folder not measured yet, needs `yes` typed); on DUPES, keep one copy and remove the others                        |
+| <kbd>c</kbd>                        | clean a cache with its own tool (`npm cache clean --force`, `go clean -cache`, `brew cleanup`, `apt-get clean`, `docker builder prune`, `journalctl --vacuum-time`…), or by emptying its folder when that tool is missing; the freed size is reported |
+| <kbd>x</kbd> · <kbd>X</kbd>         | exclude a folder from listings and searches (saved in `excludes.conf`) · show excluded rows again                                                                                                                                                     |
+| <kbd>S</kbd> · <kbd>R</kbd>         | minimum size for LARGE / DUPES · measure or search again                                                                                                                                                                                              |
+| <kbd>O</kbd> · <kbd>v</kbd>         | open the folder in Explorer / Finder / your file manager · view a file (its start, with control characters shown) or a folder listing                                                                                                                 |
+| <kbd>p</kbd>                        | show system filesystems too (tmpfs, snaps, macOS system volumes)                                                                                                                                                                                      |
+| <kbd>B</kbd> · <kbd>M</kbd>         | bookmark the folder you are in (`J` then lists bookmarks by number; saved in `bookmarks.conf`) · the same folder on the other sheet (EXPLORE sizes ↔ FILES)                                                                                           |
 
 **FILES** lists a folder at once (one `ls`, nothing is measured): folders
 first, then files, sorted by name, size, date or type (`S`), hidden entries
@@ -633,16 +637,16 @@ name; names with odd characters are listed, control characters drawn as
 `?`. `Space` marks entries (`a` all, `Esc` none); the actions below take
 the marks, or the selected entry when nothing is marked.
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>Backspace</kbd> | open a folder, view a file, list an archive · up one folder |
-| <kbd>i</kbd> · <kbd>n</kbd> · <kbd>e</kbd> | new folder or empty file · rename · edit in `$VISUAL` / `$EDITOR` (`sudo -e` when the file is not yours) |
+| Key                                        | Action                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>Backspace</kbd>    | open a folder, view a file, list an archive · up one folder                                                                                                                                                                                                                             |
+| <kbd>i</kbd> · <kbd>n</kbd> · <kbd>e</kbd> | new folder or empty file · rename · edit in `$VISUAL` / `$EDITOR` (`sudo -e` when the file is not yours)                                                                                                                                                                                |
 | <kbd>y</kbd> · <kbd>m</kbd> · <kbd>P</kbd> | copy · cut · paste here; a name that is already there asks: overwrite a file, merge a folder into the one there, keep both (`name (copy).ext`) or skip, a capital answer for all the rest; a folder is never pasted into itself. Copies and moves show their progress; Ctrl-C stops one |
-| <kbd>C</kbd> | duplicate next to the original (`name (copy).ext`, `name (copy 2).ext`, …) |
-| <kbd>d</kbd> | delete: trash first, or permanently (a folder needs `yes` typed); each entry passes the same safety rules as EXPLORE |
-| <kbd>z</kbd> · <kbd>Z</kbd> | pack into a `.tar.gz`, `.tgz`, `.tar` or `.zip` · unpack an archive (or a `.gz`) into a new folder next to it |
-| <kbd>A</kbd> | permissions (`chmod`: `644`, `u+x`, …; optionally inside folders too); not on Windows, where ACLs apply |
-| <kbd>O</kbd> · <kbd>Y</kbd> | open with its app (a folder: the file manager) · copy the path to the clipboard |
+| <kbd>C</kbd>                               | duplicate next to the original (`name (copy).ext`, `name (copy 2).ext`, …)                                                                                                                                                                                                              |
+| <kbd>d</kbd>                               | delete: trash first, or permanently (a folder needs `yes` typed); each entry passes the same safety rules as EXPLORE                                                                                                                                                                    |
+| <kbd>z</kbd> · <kbd>Z</kbd>                | pack into a `.tar.gz`, `.tgz`, `.tar` or `.zip` · unpack an archive (or a `.gz`) into a new folder next to it                                                                                                                                                                           |
+| <kbd>A</kbd>                               | permissions (`chmod`: `644`, `u+x`, …; optionally inside folders too); not on Windows, where ACLs apply                                                                                                                                                                                 |
+| <kbd>O</kbd> · <kbd>Y</kbd>                | open with its app (a folder: the file manager) · copy the path to the clipboard                                                                                                                                                                                                         |
 
 Every change runs on the plain terminal with the command shown, and uses
 `sudo` only when the folder is not writable.
@@ -674,21 +678,21 @@ system and user, including disabled ones; launchd agents on macOS) and
 **windows** (Task Scheduler; your tasks, `p` adds the Windows system ones).
 On Windows it opens on the Task Scheduler sheet.
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>e</kbd> | edit a job (schedule presets or any expression, the next runs shown before saving) · edit a system file, a timer unit or a task's command and start time |
-| <kbd>i</kbd> | new job: every N minutes, hourly, daily, weekdays, weekly, monthly, at boot, or any cron expression; optional working folder and log file; a new `cron.d` file, systemd timer (OnCalendar checked by `systemd-analyze`) or Task Scheduler task (a program, or a bash command through Git Bash) |
-| <kbd>E</kbd> | edit the whole crontab in your editor; every line is checked before it is installed |
-| <kbd>t</kbd> | pause / resume a job (a `#~ ` marker, so it comes back exactly as it was) · a run-parts script's execute bit · a timer on/off · a task enabled/disabled |
-| <kbd>x</kbd> | run it now; crontab jobs can run with cron's own environment (`env -i`, the crontab's `PATH`/`SHELL`, `%` as stdin) to find "works in my shell, not in cron" problems |
-| <kbd>d</kbd> · <kbd>C</kbd> | remove (with the comment above it, if you like) · duplicate a job, paused by default |
-| <kbd>L</kbd> · <kbd>v</kbd> | follow the job's log file, or cron's own log / the timer's journal · view the line, the next 10 runs, its environment and checks |
-| <kbd>N</kbd> | next-run calculator: type any cron expression and see it in words with its next 10 runs |
-| <kbd>U</kbd> | restore a crontab backup (shows the diff first) |
+| Key                             | Action                                                                                                                                                                                                                                                                                         |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>e</kbd> | edit a job (schedule presets or any expression, the next runs shown before saving) · edit a system file, a timer unit or a task's command and start time                                                                                                                                       |
+| <kbd>i</kbd>                    | new job: every N minutes, hourly, daily, weekdays, weekly, monthly, at boot, or any cron expression; optional working folder and log file; a new `cron.d` file, systemd timer (OnCalendar checked by `systemd-analyze`) or Task Scheduler task (a program, or a bash command through Git Bash) |
+| <kbd>E</kbd>                    | edit the whole crontab in your editor; every line is checked before it is installed                                                                                                                                                                                                            |
+| <kbd>t</kbd>                    | pause / resume a job (a `#~ ` marker, so it comes back exactly as it was) · a run-parts script's execute bit · a timer on/off · a task enabled/disabled                                                                                                                                        |
+| <kbd>x</kbd>                    | run it now; crontab jobs can run with cron's own environment (`env -i`, the crontab's `PATH`/`SHELL`, `%` as stdin) to find "works in my shell, not in cron" problems                                                                                                                          |
+| <kbd>d</kbd> · <kbd>C</kbd>     | remove (with the comment above it, if you like) · duplicate a job, paused by default                                                                                                                                                                                                           |
+| <kbd>L</kbd> · <kbd>v</kbd>     | follow the job's log file, or cron's own log / the timer's journal · view the line, the next 10 runs, its environment and checks                                                                                                                                                               |
+| <kbd>N</kbd>                    | next-run calculator: type any cron expression and see it in words with its next 10 runs                                                                                                                                                                                                        |
+| <kbd>U</kbd>                    | restore a crontab backup (shows the diff first)                                                                                                                                                                                                                                                |
 
 **Checks on every job:** an unescaped `%` (cron cuts the command there), a
 program that is not on cron's minimal `PATH`, a missing or non-executable
-script, day-of-month and weekday both set (cron then runs on *either*),
+script, day-of-month and weekday both set (cron then runs on _either_),
 `cron.d` files cron ignores (a dot in the name, no final newline), and
 whether the cron daemon is running at all. **Safety:** every crontab and
 system-file write is backed up first (newest 10 kept, in
@@ -719,23 +723,23 @@ Four sheets: **status** (on/off, default policies, logging, profiles or
 zones, your SSH session, other backends, backups, a running undo timer),
 **rules** (normalized: action, direction, protocol, ports, source, comment;
 `p` adds outbound, disabled and non-input-chain rules), **exposure** (every
-listening port × the rules: *open* by a rule, *blocked*, *unfiltered*,
-*exposed* when a database-like service is reachable with no rule, *idle*
-when a rule allows a port nothing listens on, *local* for loopback) and
+listening port × the rules: _open_ by a rule, _blocked_, _unfiltered_,
+_exposed_ when a database-like service is reachable with no rule, _idle_
+when a rule allows a port nothing listens on, _local_ for loopback) and
 **presets** (web, ssh, mail, dns, keep-databases-local, Docker Swarm,
 Kubernetes node, WireGuard, RDP-from-LAN, plus your own in `presets.conf`).
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> | status: turn on/off, set a default policy, logging, a profile or zone target, save for boot, restore a backup · rules: view · exposure: allow (anywhere or from a source) or deny that port · presets: apply (only the missing rules) |
-| <kbd>i</kbd> | add a rule: allow / deny / reject (ufw: limit), in / out, tcp / udp / any (any becomes a TCP and a UDP rule), a port, list or range, from anywhere or an address or network, a comment (Windows: the rule name) · presets sheet: a new preset |
-| <kbd>e</kbd> · <kbd>d</kbd> · <kbd>t</kbd> | edit a rule (Windows: in place; elsewhere delete + add, shown together) · delete a rule, a backup or your preset · turn a rule on/off (Windows; macOS: allow/block an app) or the firewall itself |
-| <kbd>B</kbd> · <kbd>U</kbd> | back up every rule (backend-native: `/etc/ufw` or `/etc/firewalld` archive, `nft list ruleset`, `iptables-save`, `netsh advfirewall export`) · restore a backup, or undo the last change now |
-| <kbd>v</kbd> · <kbd>L</kbd> | the backend's own listing (a rule's chain, a Windows rule in full, the process behind an exposed port) · follow the firewall log (Ctrl-C returns) |
-| <kbd>X</kbd> · <kbd>S</kbd> · <kbd>p</kbd> | switch backend · rescan as root · every rule, not only inbound |
+| Key                                        | Action                                                                                                                                                                                                                                        |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd>                           | status: turn on/off, set a default policy, logging, a profile or zone target, save for boot, restore a backup · rules: view · exposure: allow (anywhere or from a source) or deny that port · presets: apply (only the missing rules)         |
+| <kbd>i</kbd>                               | add a rule: allow / deny / reject (ufw: limit), in / out, tcp / udp / any (any becomes a TCP and a UDP rule), a port, list or range, from anywhere or an address or network, a comment (Windows: the rule name) · presets sheet: a new preset |
+| <kbd>e</kbd> · <kbd>d</kbd> · <kbd>t</kbd> | edit a rule (Windows: in place; elsewhere delete + add, shown together) · delete a rule, a backup or your preset · turn a rule on/off (Windows; macOS: allow/block an app) or the firewall itself                                             |
+| <kbd>B</kbd> · <kbd>U</kbd>                | back up every rule (backend-native: `/etc/ufw` or `/etc/firewalld` archive, `nft list ruleset`, `iptables-save`, `netsh advfirewall export`) · restore a backup, or undo the last change now                                                  |
+| <kbd>v</kbd> · <kbd>L</kbd>                | the backend's own listing (a rule's chain, a Windows rule in full, the process behind an exposed port) · follow the firewall log (Ctrl-C returns)                                                                                             |
+| <kbd>X</kbd> · <kbd>S</kbd> · <kbd>p</kbd> | switch backend · rescan as root · every rule, not only inbound                                                                                                                                                                                |
 
 **Lockout protection.** Before a change runs, the tool works out whether
-new connections would still get in. Over SSH it checks *your* session
+new connections would still get in. Over SSH it checks _your_ session
 (`SSH_CONNECTION`): a change that would block it (turning the firewall on
 with no allow for your port, a stricter default, deleting the rule that
 lets you in, a deny that matches you) is refused unless you type the port
@@ -775,18 +779,18 @@ priority, start time, CPU time, the parent chain, children, the systemd
 unit or container (Linux), the Windows services inside a `svchost`, the
 ports it listens on and the full command line.
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | top / tree: what it is plus an actions menu · apps: show its processes · system: open the row |
-| <kbd>K</kbd> | kill: TERM first, KILL only if it is still running after 3 s and you say so (Windows: `taskkill`, then `/F`); on apps, every process of the app |
-| <kbd>x</kbd> | send any signal: HUP, INT, TERM, KILL, STOP, CONT, USR1, USR2, QUIT |
-| <kbd>t</kbd> | pause / resume (STOP / CONT; not on Windows) |
-| <kbd>N</kbd> | nice value (-20 to 19; lowering it uses `sudo`) · Windows: priority class |
-| <kbd>T</kbd> | kill the whole tree, children first (Windows: `taskkill /T`) |
-| <kbd>f</kbd> | follow: show only the selection and its descendants (again: all) |
-| <kbd>Space</kbd> · <kbd>a</kbd> | mark / mark all for one bulk kill, signal, pause or nice (top, apps) · fold / unfold all (tree) |
-| <kbd>S</kbd> · <kbd>m</kbd> · <kbd>p</kbd> | sort · only my processes · show kernel threads (Windows: the idle process) |
-| <kbd>v</kbd> · <kbd>A</kbd> | everything about the process (`/proc` status, cwd, open files, limits, cgroup; `lsof -p`; `tasklist /V`) · auto-refresh off / 2 / 5 / 10 s |
+| Key                                        | Action                                                                                                                                          |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd>            | top / tree: what it is plus an actions menu · apps: show its processes · system: open the row                                                   |
+| <kbd>K</kbd>                               | kill: TERM first, KILL only if it is still running after 3 s and you say so (Windows: `taskkill`, then `/F`); on apps, every process of the app |
+| <kbd>x</kbd>                               | send any signal: HUP, INT, TERM, KILL, STOP, CONT, USR1, USR2, QUIT                                                                             |
+| <kbd>t</kbd>                               | pause / resume (STOP / CONT; not on Windows)                                                                                                    |
+| <kbd>N</kbd>                               | nice value (-20 to 19; lowering it uses `sudo`) · Windows: priority class                                                                       |
+| <kbd>T</kbd>                               | kill the whole tree, children first (Windows: `taskkill /T`)                                                                                    |
+| <kbd>f</kbd>                               | follow: show only the selection and its descendants (again: all)                                                                                |
+| <kbd>Space</kbd> · <kbd>a</kbd>            | mark / mark all for one bulk kill, signal, pause or nice (top, apps) · fold / unfold all (tree)                                                 |
+| <kbd>S</kbd> · <kbd>m</kbd> · <kbd>p</kbd> | sort · only my processes · show kernel threads (Windows: the idle process)                                                                      |
+| <kbd>v</kbd> · <kbd>A</kbd>                | everything about the process (`/proc` status, cwd, open files, limits, cgroup; `lsof -p`; `tasklist /V`) · auto-refresh off / 2 / 5 / 10 s      |
 
 **Safety.** pid 0, 1 (and 2 on Linux, 4 on Windows), kernel threads and the
 toolbox itself are never signalled. The processes carrying your session
@@ -820,21 +824,21 @@ a warning when the hosts file or a cache answers differently), **checks**
 where packets are lost) and **info** (hostname, default route, resolvers,
 public IP, Wi-Fi, routes, neighbours, proxy, DNS cache).
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: raw interface view · ask again · check now · probe every hop · the info row's action |
-| <kbd>i</kbd> | new DNS lookup (DNS) · add a check (CHECKS) · new trace (PATH) |
-| <kbd>e</kbd> · <kbd>E</kbd> | edit a check (a form; Enter keeps a value, `-` clears it) · open `watch.conf` in your editor |
-| <kbd>d</kbd> · <kbd>c</kbd> | remove a lookup, a check (asks) or the trace · clear the lookups / a check's history |
-| <kbd>t</kbd> | pause / resume a check · stop a running trace |
-| <kbd>R</kbd> | run every check (CHECKS) · ping every hop 5 times (PATH) |
-| <kbd>m</kbd> | compare a lookup across the system resolver and 1.1.1.1, 8.8.8.8, 9.9.9.9 |
-| <kbd>A</kbd> | auto-checks off / every 30 / 60 / 300 s (a toast names a target that goes down or comes back) |
-| <kbd>p</kbd> · <kbd>T</kbd> · <kbd>w</kbd> | ping · trace route · whois the selection (gateway, name, target or hop) |
-| <kbd>W</kbd> · <kbd>y</kbd> | watch the selection (a gateway, a lookup, a hop) · copy it to the clipboard |
-| <kbd>v</kbd> | raw output: the interface, the lookup, a verbose `curl -v`, the route or neighbour table |
-| <kbd>D</kbd> · <kbd>P</kbd> | flush the DNS cache (asks; needs root or an elevated shell) · look up the public IP (asks first, or "always") |
-| <kbd>1</kbd>–<kbd>5</kbd> | jump to a sheet |
+| Key                                        | Action                                                                                                                 |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd>            | main action, shown in the footer: raw interface view · ask again · check now · probe every hop · the info row's action |
+| <kbd>i</kbd>                               | new DNS lookup (DNS) · add a check (CHECKS) · new trace (PATH)                                                         |
+| <kbd>e</kbd> · <kbd>E</kbd>                | edit a check (a form; Enter keeps a value, `-` clears it) · open `watch.conf` in your editor                           |
+| <kbd>d</kbd> · <kbd>c</kbd>                | remove a lookup, a check (asks) or the trace · clear the lookups / a check's history                                   |
+| <kbd>t</kbd>                               | pause / resume a check · stop a running trace                                                                          |
+| <kbd>R</kbd>                               | run every check (CHECKS) · ping every hop 5 times (PATH)                                                               |
+| <kbd>m</kbd>                               | compare a lookup across the system resolver and 1.1.1.1, 8.8.8.8, 9.9.9.9                                              |
+| <kbd>A</kbd>                               | auto-checks off / every 30 / 60 / 300 s (a toast names a target that goes down or comes back)                          |
+| <kbd>p</kbd> · <kbd>T</kbd> · <kbd>w</kbd> | ping · trace route · whois the selection (gateway, name, target or hop)                                                |
+| <kbd>W</kbd> · <kbd>y</kbd>                | watch the selection (a gateway, a lookup, a hop) · copy it to the clipboard                                            |
+| <kbd>v</kbd>                               | raw output: the interface, the lookup, a verbose `curl -v`, the route or neighbour table                               |
+| <kbd>D</kbd> · <kbd>P</kbd>                | flush the DNS cache (asks; needs root or an elevated shell) · look up the public IP (asks first, or "always")          |
+| <kbd>1</kbd>–<kbd>5</kbd>                  | jump to a sheet                                                                                                        |
 
 **Checks** live in `watch.conf` next to the tool, one per line:
 `kind|target|label|options`, kind `ping`, `tcp` (`host:port`), `http`
@@ -869,17 +873,17 @@ profiles, the Windows user registry and the usual `*_HOME` ones, secrets
 masked) and **doctor** (everything that looks wrong, most with a one-key
 fix).
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: a runtime's versions · use a version as the default · list a PATH folder · edit a variable · go to the issue |
-| <kbd>i</kbd> | install a version through its manager (`nvm install --lts`, `pyenv install 3.13`, …), or the runtime itself through winget / brew / apt-get / dnf / apk · add a PATH folder · add a variable |
-| <kbd>d</kbd> | uninstall a version (asks first) · remove a PATH entry · remove a variable |
-| <kbd>p</kbd> | pin a version for a project folder (`.nvmrc`, `.python-version`, `.ruby-version`, `.go-version`, `.java-version` / `.sdkmanrc`, `rust-toolchain.toml`, or the line in `.tool-versions`) |
-| <kbd>K</kbd> · <kbd>J</kbd> | move a PATH entry up / down (anything else can be put first) |
-| <kbd>x</kbd> | fix: dedupe PATH · the selected doctor issue (set up a manager, install a pinned version, …) |
-| <kbd>e</kbd> · <kbd>E</kbd> | edit a variable, or the profile line a PATH entry comes from · edit the profile |
-| <kbd>v</kbd> | every copy with its full version output · versions a manager can install · a folder's programs · a masked value |
-| <kbd>1</kbd>–<kbd>5</kbd> | jump to a sheet |
+| Key                             | Action                                                                                                                                                                                       |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: a runtime's versions · use a version as the default · list a PATH folder · edit a variable · go to the issue                                               |
+| <kbd>i</kbd>                    | install a version through its manager (`nvm install --lts`, `pyenv install 3.13`, …), or the runtime itself through winget / brew / apt-get / dnf / apk · add a PATH folder · add a variable |
+| <kbd>d</kbd>                    | uninstall a version (asks first) · remove a PATH entry · remove a variable                                                                                                                   |
+| <kbd>p</kbd>                    | pin a version for a project folder (`.nvmrc`, `.python-version`, `.ruby-version`, `.go-version`, `.java-version` / `.sdkmanrc`, `rust-toolchain.toml`, or the line in `.tool-versions`)      |
+| <kbd>K</kbd> · <kbd>J</kbd>     | move a PATH entry up / down (anything else can be put first)                                                                                                                                 |
+| <kbd>x</kbd>                    | fix: dedupe PATH · the selected doctor issue (set up a manager, install a pinned version, …)                                                                                                 |
+| <kbd>e</kbd> · <kbd>E</kbd>     | edit a variable, or the profile line a PATH entry comes from · edit the profile                                                                                                              |
+| <kbd>v</kbd>                    | every copy with its full version output · versions a manager can install · a folder's programs · a masked value                                                                              |
+| <kbd>1</kbd>–<kbd>5</kbd>       | jump to a sheet                                                                                                                                                                              |
 
 **Your profile is safe.** Everything the tool writes goes into one marked
 block (`# >>> cli-toolbox env >>>` … `# <<< cli-toolbox env <<<`) in
@@ -912,15 +916,15 @@ default branch, stashes, when it was last fetched, and what needs
 attention), then **changes**, **branches** and **stashes** of the repository
 selected on the first sheet.
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | repos: a shell in the repository · changes: diff · branches: log · stashes: show |
-| <kbd>F</kbd> · <kbd>P</kbd> | fetch (`--all --prune`) · pull, fast-forward only; with marks (<kbd>Space</kbd>, <kbd>a</kbd>) on every marked repository. A pull is refused on uncommitted changes, conflicts, a rebase/merge in progress, a detached HEAD or a missing upstream |
-| <kbd>t</kbd> | changes: stage / unstage (a conflict: mark resolved) · stashes: apply or pop |
-| <kbd>d</kbd> | changes: discard (untracked folders need their name typed) · branches: delete (unmerged ones need the name typed) · stashes: drop |
-| <kbd>w</kbd> · <kbd>x</kbd> | switch to a branch · delete branches whose upstream is gone |
-| <kbd>v</kbd> · <kbd>L</kbd> · <kbd>e</kbd> | status + log / diff · the whole graph · open in VS Code or `$EDITOR` |
-| <kbd>i</kbd> · <kbd>E</kbd> · <kbd>S</kbd> | add a folder or clone a URL into one · edit `roots.conf` · sort (attention / name / last commit) |
+| Key                                        | Action                                                                                                                                                                                                                                            |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd>            | repos: a shell in the repository · changes: diff · branches: log · stashes: show                                                                                                                                                                  |
+| <kbd>F</kbd> · <kbd>P</kbd>                | fetch (`--all --prune`) · pull, fast-forward only; with marks (<kbd>Space</kbd>, <kbd>a</kbd>) on every marked repository. A pull is refused on uncommitted changes, conflicts, a rebase/merge in progress, a detached HEAD or a missing upstream |
+| <kbd>t</kbd>                               | changes: stage / unstage (a conflict: mark resolved) · stashes: apply or pop                                                                                                                                                                      |
+| <kbd>d</kbd>                               | changes: discard (untracked folders need their name typed) · branches: delete (unmerged ones need the name typed) · stashes: drop                                                                                                                 |
+| <kbd>w</kbd> · <kbd>x</kbd>                | switch to a branch · delete branches whose upstream is gone                                                                                                                                                                                       |
+| <kbd>v</kbd> · <kbd>L</kbd> · <kbd>e</kbd> | status + log / diff · the whole graph · open in VS Code or `$EDITOR`                                                                                                                                                                              |
+| <kbd>i</kbd> · <kbd>E</kbd> · <kbd>S</kbd> | add a folder or clone a URL into one · edit `roots.conf` · sort (attention / name / last commit)                                                                                                                                                  |
 
 The scan never takes a lock (`GIT_OPTIONAL_LOCKS=0`) and never touches the
 network: ahead/behind is as fresh as your last fetch, and the detail pane
@@ -952,13 +956,13 @@ unchecked) and the **log** of every run, verify, restore and retention step.
 
 Snapshots are plain, standard files, usable without this tool:
 
-| Type | Snapshot |
-| --- | --- |
-| folder | `<id>-YYYYmmdd-HHMMSS.tar.gz` (excludes like `node_modules;.cache;*.tmp`), or with `mode=rsync` a folder snapshot where unchanged files are hard links to the previous one (`rsync --link-dest`) |
-| postgres | `pg_dump -Fc` → `.dump` |
-| mysql / mariadb | `mysqldump --single-transaction --routines --triggers` → `.sql.gz` |
-| sqlite | `sqlite3 .backup` (safe while the database is in use) → `.sqlite.gz` |
-| redis | `redis-cli --rdb` → `.rdb.gz` |
+| Type            | Snapshot                                                                                                                                                                                         |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| folder          | `<id>-YYYYmmdd-HHMMSS.tar.gz` (excludes like `node_modules;.cache;*.tmp`), or with `mode=rsync` a folder snapshot where unchanged files are hard links to the previous one (`rsync --link-dest`) |
+| postgres        | `pg_dump -Fc` → `.dump`                                                                                                                                                                          |
+| mysql / mariadb | `mysqldump --single-transaction --routines --triggers` → `.sql.gz`                                                                                                                               |
+| sqlite          | `sqlite3 .backup` (safe while the database is in use) → `.sqlite.gz`                                                                                                                             |
+| redis           | `redis-cli --rdb` → `.rdb.gz`                                                                                                                                                                    |
 
 Each snapshot gets a `.manifest` next to it (source, time, checksum, file
 list). Database sources are `dbname`, `[user@]host[:port]/dbname`, or
@@ -967,18 +971,18 @@ is needed on the host; the password comes from the container's own
 environment). Passwords are never stored: use `~/.pgpass`, `~/.my.cnf`,
 `REDISCLI_AUTH` or the container's environment.
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> | run the job now in the background (spinner, then a toast) · list a snapshot's contents · read a log entry |
-| <kbd>R</kbd> | run in the open terminal with progress |
-| <kbd>i</kbd> · <kbd>e</kbd> · <kbd>C</kbd> | new job (wizard: type, source, destination, excludes, tar or rsync, schedule preset or cron expression with the next runs shown, keep N, optional compression level, database user, free-space margin, pre/post hook scripts) · edit · duplicate |
-| <kbd>E</kbd> | edit `jobs.conf` in your editor; bad lines show in coral with the reason |
-| <kbd>t</kbd> | schedule on / off: a crontab line, or a Task Scheduler task on Windows (`cli-toolbox-backup-<id>`); an entry that no longer matches the job shows "out of date" |
-| <kbd>V</kbd> | verify: checksum against the manifest, then `gzip -t` + a full `tar` read, `pg_restore -l`, the dump's "completed" line, sqlite `integrity_check`, the RDB header, or every file of an rsync snapshot |
-| <kbd>U</kbd> | restore: verifies first; a whole snapshot or only files matching a pattern, into a new folder (default) — writing over the original source needs its path typed; databases restore into a new database (default `<db>_restore`), the live one only with its name typed |
-| <kbd>x</kbd> | apply retention now (lists what goes first) |
-| <kbd>d</kbd> | delete a job (its scheduler entry too; its snapshots only if you type the job id) · delete one snapshot |
-| <kbd>v</kbd> · <kbd>L</kbd> | the job's line and recent log · a snapshot's manifest · the whole log · this job's log |
+| Key                                        | Action                                                                                                                                                                                                                                                                 |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd>                           | run the job now in the background (spinner, then a toast) · list a snapshot's contents · read a log entry                                                                                                                                                              |
+| <kbd>R</kbd>                               | run in the open terminal with progress                                                                                                                                                                                                                                 |
+| <kbd>i</kbd> · <kbd>e</kbd> · <kbd>C</kbd> | new job (wizard: type, source, destination, excludes, tar or rsync, schedule preset or cron expression with the next runs shown, keep N, optional compression level, database user, free-space margin, pre/post hook scripts) · edit · duplicate                       |
+| <kbd>E</kbd>                               | edit `jobs.conf` in your editor; bad lines show in coral with the reason                                                                                                                                                                                               |
+| <kbd>t</kbd>                               | schedule on / off: a crontab line, or a Task Scheduler task on Windows (`cli-toolbox-backup-<id>`); an entry that no longer matches the job shows "out of date"                                                                                                        |
+| <kbd>V</kbd>                               | verify: checksum against the manifest, then `gzip -t` + a full `tar` read, `pg_restore -l`, the dump's "completed" line, sqlite `integrity_check`, the RDB header, or every file of an rsync snapshot                                                                  |
+| <kbd>U</kbd>                               | restore: verifies first; a whole snapshot or only files matching a pattern, into a new folder (default) — writing over the original source needs its path typed; databases restore into a new database (default `<db>_restore`), the live one only with its name typed |
+| <kbd>x</kbd>                               | apply retention now (lists what goes first)                                                                                                                                                                                                                            |
+| <kbd>d</kbd>                               | delete a job (its scheduler entry too; its snapshots only if you type the job id) · delete one snapshot                                                                                                                                                                |
+| <kbd>v</kbd> · <kbd>L</kbd>                | the job's line and recent log · a snapshot's manifest · the whole log · this job's log                                                                                                                                                                                 |
 
 **Safety:** a job never runs twice at once (a lock per job; a stale lock
 from a crashed run is cleared), a run checks free space at the destination
@@ -1019,22 +1023,22 @@ index sizes also for MySQL/MariaDB InnoDB and SQLite), **sessions** (who runs wh
 over a minute, coral over ten; refreshes itself every 5 s) and **users**
 (roles and rights, membership, lock state).
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> | servers → databases (or one schema) → tables → **rows**: a table's data a page at a time (`DB_ROWS`, default 100) with next / previous / first, a `WHERE` condition, an `ORDER BY`, one-field-per-line view and a count — it says when a page is the last one; an object's definition; a key's value, a query, a user's grants |
-| <kbd>S</kbd> | schema filter on tables and objects (Postgres): the next schema, then all again — or press <kbd>Enter</kbd> on a schema row under its database |
-| <kbd>f</kbd> | objects: show one kind — indexes, functions, procedures, aggregates, triggers, sequences, events — then all again |
-| <kbd>v</kbd> | server settings · database or schema info · table **structure** (columns, indexes, constraints, foreign keys, then the DDL) · an object's definition (`CREATE INDEX`, the function or procedure source, the trigger and its function, sequence settings) · key value · full query · grants |
-| <kbd>c</kbd> | exact row count of the selected table, in the background (the list shows the catalog's estimate) |
-| <kbd>i</kbd> | new connection · create a database or, for Postgres, a schema in the current one · new user (password asked twice, hidden; optional grant) |
-| <kbd>d</kbd> | remove a saved connection · drop a database / schema / table / index / function / procedure / trigger / sequence / event / user — you type the name; system databases, the `public` schema, primary keys and built-in or in-use accounts are refused; a Postgres table or schema other objects depend on can be dropped with `CASCADE` after a second yes · delete a Redis key · flush a keyspace |
-| <kbd>e</kbd> | open the engine's own shell (`psql`, `mysql`, `redis-cli`, `sqlite3`) on the selection |
-| <kbd>D</kbd> · <kbd>U</kbd> | dump a server, database, schema or table (`pg_dump` custom or plain, `mysqldump`, Redis RDB, SQLite `.backup`) to `~/db-dumps`, or only a table's rows as CSV (MySQL: tab-separated) · restore a `.dump`/`.sql`/`.sql.gz` into a new database or (typed name) an existing one |
-| <kbd>x</kbd> | maintenance: Postgres analyze / vacuum / full vacuum / reindex (on objects: rebuild one index, concurrently on 12+), MySQL analyze / optimize / check, SQLite vacuum / analyze / integrity check |
-| <kbd>K</kbd> | cancel the selected session's query; <kbd>K</kbd> again within 10 s ends the session (Redis: disconnect the client) |
-| <kbd>t</kbd> · <kbd>P</kbd> | lock / unlock a user · set a user's password |
-| <kbd>A</kbd> · <kbd>T</kbd> | password for this session · test the servers again |
-| <kbd>1</kbd>–<kbd>6</kbd> | jump to a sheet |
+| Key                         | Action                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd>            | servers → databases (or one schema) → tables → **rows**: a table's data a page at a time (`DB_ROWS`, default 100) with next / previous / first, a `WHERE` condition, an `ORDER BY`, one-field-per-line view and a count — it says when a page is the last one; an object's definition; a key's value, a query, a user's grants                                                                    |
+| <kbd>S</kbd>                | schema filter on tables and objects (Postgres): the next schema, then all again — or press <kbd>Enter</kbd> on a schema row under its database                                                                                                                                                                                                                                                    |
+| <kbd>f</kbd>                | objects: show one kind — indexes, functions, procedures, aggregates, triggers, sequences, events — then all again                                                                                                                                                                                                                                                                                 |
+| <kbd>v</kbd>                | server settings · database or schema info · table **structure** (columns, indexes, constraints, foreign keys, then the DDL) · an object's definition (`CREATE INDEX`, the function or procedure source, the trigger and its function, sequence settings) · key value · full query · grants                                                                                                        |
+| <kbd>c</kbd>                | exact row count of the selected table, in the background (the list shows the catalog's estimate)                                                                                                                                                                                                                                                                                                  |
+| <kbd>i</kbd>                | new connection · create a database or, for Postgres, a schema in the current one · new user (password asked twice, hidden; optional grant)                                                                                                                                                                                                                                                        |
+| <kbd>d</kbd>                | remove a saved connection · drop a database / schema / table / index / function / procedure / trigger / sequence / event / user — you type the name; system databases, the `public` schema, primary keys and built-in or in-use accounts are refused; a Postgres table or schema other objects depend on can be dropped with `CASCADE` after a second yes · delete a Redis key · flush a keyspace |
+| <kbd>e</kbd>                | open the engine's own shell (`psql`, `mysql`, `redis-cli`, `sqlite3`) on the selection                                                                                                                                                                                                                                                                                                            |
+| <kbd>D</kbd> · <kbd>U</kbd> | dump a server, database, schema or table (`pg_dump` custom or plain, `mysqldump`, Redis RDB, SQLite `.backup`) to `~/db-dumps`, or only a table's rows as CSV (MySQL: tab-separated) · restore a `.dump`/`.sql`/`.sql.gz` into a new database or (typed name) an existing one                                                                                                                     |
+| <kbd>x</kbd>                | maintenance: Postgres analyze / vacuum / full vacuum / reindex (on objects: rebuild one index, concurrently on 12+), MySQL analyze / optimize / check, SQLite vacuum / analyze / integrity check                                                                                                                                                                                                  |
+| <kbd>K</kbd>                | cancel the selected session's query; <kbd>K</kbd> again within 10 s ends the session (Redis: disconnect the client)                                                                                                                                                                                                                                                                               |
+| <kbd>t</kbd> · <kbd>P</kbd> | lock / unlock a user · set a user's password                                                                                                                                                                                                                                                                                                                                                      |
+| <kbd>A</kbd> · <kbd>T</kbd> | password for this session · test the servers again                                                                                                                                                                                                                                                                                                                                                |
+| <kbd>1</kbd>–<kbd>6</kbd>   | jump to a sheet                                                                                                                                                                                                                                                                                                                                                                                   |
 
 Every change is printed as the statement or command it runs (passwords as
 `***`) before it runs. Names you type for new databases and users must be
@@ -1066,18 +1070,18 @@ type and size, SHA256 fingerprint, options such as `from=`, `restrict`,
 source address from the auth log, then recent sessions from `last`) and
 **sudo** (every sudoers rule, `NOPASSWD` flagged, drop-ins this tool wrote).
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | edit a user · a group's members · view a key, a login source or a sudo file |
-| <kbd>i</kbd> | new user (shell, home, groups, sudo, key-only or password, an SSH key) · group · key · sudo rule |
-| <kbd>e</kbd> · <kbd>n</kbd> | edit (shell, full name, groups, home; key options; `visudo` on a sudo file) · rename user or group |
-| <kbd>t</kbd> | lock / unlock a user (and expire it, so SSH keys stop too) · turn a key off/on (`#~`, reversible) |
-| <kbd>A</kbd> | sudo for a user: join the admin group, or a checked rule file in `/etc/sudoers.d` (with or without NOPASSWD); again revokes |
-| <kbd>K</kbd> | add an SSH key to the selected user (paste or a `.pub` file; `from=`, `restrict`, an expiry date) |
-| <kbd>w</kbd> · <kbd>P</kbd> · <kbd>E</kbd> | set the password · must change it at next login · account expiry date |
-| <kbd>d</kbd> | delete a user (typed name; home folder optional) · group · key · sudo drop-in |
-| <kbd>v</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | view details (`id`, `chage -l`, `sudo -l -U`) · check sudoers (`visudo -c`) · follow the auth log |
-| <kbd>S</kbd> · <kbd>p</kbd> | rescan as root · show system accounts |
+| Key                                        | Action                                                                                                                      |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd>            | edit a user · a group's members · view a key, a login source or a sudo file                                                 |
+| <kbd>i</kbd>                               | new user (shell, home, groups, sudo, key-only or password, an SSH key) · group · key · sudo rule                            |
+| <kbd>e</kbd> · <kbd>n</kbd>                | edit (shell, full name, groups, home; key options; `visudo` on a sudo file) · rename user or group                          |
+| <kbd>t</kbd>                               | lock / unlock a user (and expire it, so SSH keys stop too) · turn a key off/on (`#~`, reversible)                           |
+| <kbd>A</kbd>                               | sudo for a user: join the admin group, or a checked rule file in `/etc/sudoers.d` (with or without NOPASSWD); again revokes |
+| <kbd>K</kbd>                               | add an SSH key to the selected user (paste or a `.pub` file; `from=`, `restrict`, an expiry date)                           |
+| <kbd>w</kbd> · <kbd>P</kbd> · <kbd>E</kbd> | set the password · must change it at next login · account expiry date                                                       |
+| <kbd>d</kbd>                               | delete a user (typed name; home folder optional) · group · key · sudo drop-in                                               |
+| <kbd>v</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | view details (`id`, `chage -l`, `sudo -l -U`) · check sudoers (`visudo -c`) · follow the auth log                           |
+| <kbd>S</kbd> · <kbd>p</kbd>                | rescan as root · show system accounts                                                                                       |
 
 **Guards.** Root, the account you are using (`$SUDO_USER` or `$USER`) and
 the last admin who can still log in cannot be deleted, locked, expired or
@@ -1118,19 +1122,19 @@ rotated copies, the logrotate rule that covers a file, journald usage and
 limits, a container's log driver and `max-size`) and **searches** (saved
 searches with a threshold).
 
-| Key | Action |
-| --- | --- |
-| <kbd>Enter</kbd> · <kbd>o</kbd> | view a log at its end · a source's errors · a message's examples · run a saved search |
-| <kbd>f</kbd> · <kbd>L</kbd> | follow live (<kbd>Ctrl-C</kbd> returns) |
-| <kbd>F</kbd> | search in the logs: text or regex, time window, severity floor; over every marked source |
-| <kbd>D</kbd> | export a time window to a file |
-| <kbd>Space</kbd> · <kbd>a</kbd> | mark sources · all / none |
-| <kbd>x</kbd> | empty a log file in place (the program writing it keeps going) |
-| <kbd>d</kbd> | delete rotated copies older than N days · stop watching a path · delete a saved search |
-| <kbd>z</kbd> · <kbd>R</kbd> · <kbd>c</kbd> | compress a rotated copy · force logrotate · journal vacuum (by age or size) |
-| <kbd>i</kbd> · <kbd>e</kbd> · <kbd>E</kbd> | watch a path / new saved search · edit a search · open the conf file |
-| <kbd>T</kbd> | count a saved search in the background |
-| <kbd>v</kbd> · <kbd>y</kbd> · <kbd>S</kbd> | details (rotated copies, rotation rule) · copy the path · scan as root |
+| Key                                        | Action                                                                                   |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd>            | view a log at its end · a source's errors · a message's examples · run a saved search    |
+| <kbd>f</kbd> · <kbd>L</kbd>                | follow live (<kbd>Ctrl-C</kbd> returns)                                                  |
+| <kbd>F</kbd>                               | search in the logs: text or regex, time window, severity floor; over every marked source |
+| <kbd>D</kbd>                               | export a time window to a file                                                           |
+| <kbd>Space</kbd> · <kbd>a</kbd>            | mark sources · all / none                                                                |
+| <kbd>x</kbd>                               | empty a log file in place (the program writing it keeps going)                           |
+| <kbd>d</kbd>                               | delete rotated copies older than N days · stop watching a path · delete a saved search   |
+| <kbd>z</kbd> · <kbd>R</kbd> · <kbd>c</kbd> | compress a rotated copy · force logrotate · journal vacuum (by age or size)              |
+| <kbd>i</kbd> · <kbd>e</kbd> · <kbd>E</kbd> | watch a path / new saved search · edit a search · open the conf file                     |
+| <kbd>T</kbd>                               | count a saved search in the background                                                   |
+| <kbd>v</kbd> · <kbd>y</kbd> · <kbd>S</kbd> | details (rotated copies, rotation rule) · copy the path · scan as root                   |
 
 **Search windows.** `30m`, `1h`, `2d`, `1w`, `today`, `yesterday`, a date
 (`2026-12-10`), a range (`2026-12-10 10:00..11:00`) or `all`. Rotated
@@ -1220,10 +1224,19 @@ and Linux.
 
 For tokens the tool uses the GitHub CLI (`gh auth login`) or `GH_TOKEN`;
 without either it asks you to paste the registration token from the
-repository's *Settings › Actions › Runners* page. Tokens are never stored
+repository's or organization's _Settings › Actions › Runners_ page (it prints
+the link). Tokens are never stored
 and never put on a command line. Nothing contacts GitHub until you open
 sheet 02 or run an action. New runners go to `~/actions-runners`
 (`RUNNERS_HOME`).
+
+On a Linux server you can run it as root or with `sudo`: `i` then asks which
+account the runners belong to (default `ghrunner`, created if you agree),
+installs them in `/opt/actions-runners` and runs each one as a service of that
+account. It also asks how many to create; several are named `<name>-1`,
+`<name>-2` and so on, share one registration token, and those already set up
+are skipped. Adding the account to the `docker` group is a separate question,
+because its members can become root.
 
 ### `wsl`: WSL distros (Windows)
 
@@ -1320,11 +1333,11 @@ without a terminal and without `--yes` the folder is kept.
 Press <kbd>s</kbd> in any screen to change the look. Your choice is saved and
 reused.
 
-| Setting | Values | Default | Effect |
-| --- | --- | --- | --- |
-| `accent` | `orange` `blue` `violet` `cyan` `green` | `orange` | accent colour, gradient, active tab |
-| `colors` | `auto` `truecolor` `256` `16` | `auto` | colour depth; `16` emits only basic colours |
-| `layout` | `auto` `comfortable` `compact` | `auto` | `auto` goes compact below 64×16 |
+| Setting  | Values                                  | Default  | Effect                                      |
+| -------- | --------------------------------------- | -------- | ------------------------------------------- |
+| `accent` | `orange` `blue` `violet` `cyan` `green` | `orange` | accent colour, gradient, active tab         |
+| `colors` | `auto` `truecolor` `256` `16`           | `auto`   | colour depth; `16` emits only basic colours |
+| `layout` | `auto` `comfortable` `compact`          | `auto`   | `auto` goes compact below 64×16             |
 
 Preferences live in `settings.conf` next to each entry script (the repo root
 for the toolbox itself) and are git-ignored. Invalid values are ignored on

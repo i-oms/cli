@@ -84,9 +84,7 @@ sorted by `sort` so the most repeated message comes first. POSIX awk only
 turns every control character into `?` before a line reaches a job result,
 and everything printed in the open terminal goes through `lg_clean` (`tr`),
 so an escape sequence in a log cannot move the cursor, set the title or fake
-a prompt. A plain readable file opens in `less` directly (`LESS=`
-`LESSSECURE=1`, no `-R`: less shows control bytes as `^X` and cannot run
-shell commands). `watch.conf` and `searches.conf` are parsed and validated,
+a prompt. `watch.conf` and `searches.conf` are parsed and validated,
 never executed; a bad line stays listed with its reason and is never run.
 
 **Sheets** (`1`–`4`): sources (grouped: WATCHED, FILES, JOURNAL, DOCKER,
@@ -112,7 +110,7 @@ accent. A top message shows its share of the source's errors (or
 warnings) of the day, the message, and the first and newest examples. A
 saved search puts its last count on a ruler against its threshold.
 
-**Reading.** `Enter` view (file: `less +G`; journal `journalctl -n`,
+**Reading.** `Enter` view (the newest `LOGS_TAIL` lines in the viewer, opened at the end; journal `journalctl -n`,
 `docker logs --tail`, the newest events, `log show --last 10m`), `f`/`L`
 follow (`tail -F` — several marked files at once —, `journalctl -f`,
 `docker logs -f`, `log stream`; the event log has no follow, so
@@ -126,7 +124,7 @@ an end without seconds includes that minute — or `all`), a severity floor
 before the window is skipped; journald and docker get `--since`/`--until`,
 the event log an XPath time and level filter) through the same awk; with
 several sources each line is prefixed `name: `. The result is paged
-(`less -S`) and can be saved; an export is written to `<file>.part` and
+(the viewer, `page`) and can be saved; an export is written to `<file>.part` and
 renamed, never over an existing file. `F` then offers to keep the search.
 
 **Saved searches** (`searches.conf`, git-ignored):

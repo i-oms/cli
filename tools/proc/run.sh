@@ -148,7 +148,10 @@ LIST_BOTTOM=21
 SHEET_JUMP=""
 
 # --- Small helpers (tool-local: --list runs without lib/tui.sh) ---------------
-pr_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+pr_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 pr_wbk() { [[ $BK == win || $BK == winlite ]]; } # the Windows process table is in use
 wcmd() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
 
@@ -432,7 +435,8 @@ END { printf "Y|%d|0|0|0|0|-|0|0|0\n", nc; print "N|0" }'
 # Common stage: CPU % from the previous snapshot, apps, sort keys, totals.
 #   P|idx|pid|ppid|user|cpu10|mem10|rss|et|state|nice|threads|kernel|acc|name|args
 #   A|aidx|name|count|cpu10|rss|mem10|pids|kernel
-#   K|key|sortable|idx     (c m p n t for processes, ac am an ak for apps)
+#   K|key|sortable|idx     (c m p n t for processes, ac am an ak for apps;
+#                          scan_job then joins each order into K|key|i i i )
 #   S|ncpu|load|mem|avail|swap|swapfree|uptime|cpu10|procs|run|zombie|stopped|threads|users
 PR_AWK_MAIN='
 BEGIN {
@@ -631,7 +635,12 @@ scan_job() { # [full|quick] -> F, P/A/K/S, then Q/U/D on a full scan
 		printf 'E|%s\n' "${BK_NOTE:-no process table}"
 		return 0
 		;;
-	esac | awk -v prev="$prev" -v nprev="$nprev" "$PR_AWK_MAIN" | LC_ALL=C sort -t'|' -k1,1 -k2,2 -k3,3 -k4,4n
+	esac | awk -v prev="$prev" -v nprev="$nprev" "$PR_AWK_MAIN" | LC_ALL=C sort -t'|' -k1,1 -k2,2 -k3,3 -k4,4n |
+		awk -F'|' '# one K|key|i i i line per order: the UI reads lines, not thousands of them
+			$1 == "K" { if ($2 != k) { if (k != "") print s; k = $2; s = "K|" k "|" } s = s $NF " "; next }
+			k != "" { print s; k = "" }
+			{ print }
+			END { if (k != "") print s }'
 	[[ -s $nprev ]] && mv -f -- "$nprev" "$prev" 2>/dev/null
 	[[ $mode == full ]] && pr_extras
 	prog_step
@@ -653,61 +662,63 @@ pr_hist_push() { # var value : append to a sparkline history (HIST_N kept)
 	printf -v "$nv" '%s' "$n"
 }
 
-scan_apply() { # stdin: scan_job output
-	local tag a b c d e f g h i j k l m n o got=0 x v old full=0 newh=" " oc="" om="" op="" on="" ot="" aac="" aam="" aan="" aak=""
+scan_apply() { # text: scan_job output
+	# Split instead of a `read` per line: ten times faster on Windows (a live
+	# refresh must not stall the keys).
+	local a got=0 x v old full=0 newh=" " glob=1
+	local -a ln f
+	[[ $- == *f* ]] && glob=0
+	set -f
+	local IFS=$' \t\n'
 	# shellcheck disable=SC2086
 	[[ -n $VARS ]] && unset $VARS
 	VARS=""
 	X_PID=() X_PPID=() X_USER=() X_CPU=() X_MEM=() X_RSS=() X_ET=() X_ST=()
 	X_NICE=() X_THR=() X_K=() X_ACC=() X_COMM=() X_ARGS=()
 	A_NAME=() A_N=() A_CPU=() A_RSS=() A_MEM=() A_PIDS=() A_K=()
-	while IFS='|' read -r tag a b c d e f g h i j k l m n o; do
-		case $tag in
+	IFS=$'\n'
+	ln=($1)
+	ORD_c="" ORD_m="" ORD_p="" ORD_n="" ORD_t="" ORD_ac="" ORD_am="" ORD_an="" ORD_ak=""
+	IFS='|'
+	for x in ${ln[@]+"${ln[@]}"}; do
+		f=($x)
+		a=${f[1]:-}
+		case ${f[0]} in
 		P)
-			X_PID[a]=$b X_PPID[a]=$c X_USER[a]=$d X_CPU[a]=$e X_MEM[a]=$f X_RSS[a]=$g
-			X_ET[a]=$h X_ST[a]=$i X_NICE[a]=$j X_THR[a]=$k X_K[a]=$l X_ACC[a]=$m
-			X_COMM[a]=$n X_ARGS[a]=$o
-			printf -v "_PX_$b" '%s' "$a"
-			VARS+=" _PX_$b"
+			X_PID[a]=${f[2]} X_PPID[a]=${f[3]} X_USER[a]=${f[4]} X_CPU[a]=${f[5]} X_MEM[a]=${f[6]} X_RSS[a]=${f[7]}
+			X_ET[a]=${f[8]} X_ST[a]=${f[9]} X_NICE[a]=${f[10]} X_THR[a]=${f[11]} X_K[a]=${f[12]} X_ACC[a]=${f[13]}
+			X_COMM[a]=${f[14]:-} X_ARGS[a]="${f[*]:15}" # the command line may hold "|" itself
+			printf -v "_PX_${f[2]}" '%s' "$a"
+			VARS+=" _PX_${f[2]}"
 			got=1
 			;;
 		A)
-			A_NAME[a]=$b A_N[a]=$c A_CPU[a]=$d A_RSS[a]=$e A_MEM[a]=$f A_PIDS[a]=$g A_K[a]=$h
+			A_NAME[a]=${f[2]} A_N[a]=${f[3]} A_CPU[a]=${f[4]} A_RSS[a]=${f[5]} A_MEM[a]=${f[6]} A_PIDS[a]=${f[7]:-} A_K[a]=${f[8]:-}
 			;;
-		K)
-			case $a in
-			c) oc+="$c " ;;
-			m) om+="$c " ;;
-			p) op+="$c " ;;
-			n) on+="$c " ;;
-			t) ot+="$c " ;;
-			ac) aac+="$c " ;;
-			am) aam+="$c " ;;
-			an) aan+="$c " ;;
-			ak) aak+="$c " ;;
-			esac
-			;;
+		K) case $a in c | m | p | n | t | ac | am | an | ak) printf -v "ORD_$a" '%s' "${f[2]:-}" ;; esac ;;
 		S)
-			SY_NCPU=$a SY_LOAD=$b SY_MT=$c SY_MA=$d SY_ST=$e SY_SF=$f SY_UP=$g SY_CPU=$h
-			SY_NP=$i SY_NR=$j SY_NZ=$k SY_NS=$l SY_NT=$m SY_NU=$n
+			SY_NCPU=$a SY_LOAD=${f[2]:-} SY_MT=${f[3]:-} SY_MA=${f[4]:-} SY_ST=${f[5]:-} SY_SF=${f[6]:-} SY_UP=${f[7]:-} SY_CPU=${f[8]:-}
+			SY_NP=${f[9]:-} SY_NR=${f[10]:-} SY_NZ=${f[11]:-} SY_NS=${f[12]:-} SY_NT=${f[13]:-} SY_NU=${f[14]:-}
 			;;
 		F)
 			if [[ $a == full ]]; then
 				full=1
+				IFS=$' \t\n'
 				# shellcheck disable=SC2086
 				[[ -n $XVARS ]] && unset $XVARS
 				XVARS=""
+				IFS='|'
 			fi
 			;;
 		Q | U | D)
 			((full)) || continue
-			case $tag in
+			case ${f[0]} in
 			Q) v="_PQ_$a" ;;
 			U) v="_PU_$a" ;;
 			*) v="_PD_$a" ;;
 			esac
 			[[ $v =~ ^[A-Za-z0-9_]+$ ]] || continue
-			if [[ $tag == U ]]; then printf -v "$v" '%s|%s' "$b" "$c"; else printf -v "$v" '%s' "$b"; fi
+			if [[ ${f[0]} == U ]]; then printf -v "$v" '%s|%s' "${f[2]:-}" "${f[3]:-}"; else printf -v "$v" '%s' "${f[2]:-}"; fi
 			XVARS+=" $v"
 			;;
 		E)
@@ -716,8 +727,8 @@ scan_apply() { # stdin: scan_job output
 			;;
 		esac
 	done
-	ORD_c=$oc ORD_m=$om ORD_p=$op ORD_n=$on ORD_t=$ot
-	ORD_ac=$aac ORD_am=$aam ORD_an=$aan ORD_ak=$aak
+	IFS=$' \t\n'
+	((glob)) && set +f
 	((got)) || return 1
 	# CPU history per process (pid) and per app, then forget the dead.
 	for ((x = 0; x < ${#X_PID[@]}; x++)); do
@@ -730,6 +741,9 @@ scan_apply() { # stdin: scan_job output
 		newh+="_H_a_$SK "
 	done
 	for old in $HVARS; do
+		# A pid's entry is looked up directly; only app names need the search.
+		v="_PX_${old#_H_}"
+		[[ $old == _H_[0-9]* && -n ${!v:-} ]] && continue
 		[[ $newh == *" $old "* ]] && continue
 		unset "$old" "_HN${old#_H}"
 	done
@@ -855,9 +869,7 @@ start_scan() { # [toast when finished] [full|quick]
 	[[ $mode == full ]] && LAST_FULL=$SECONDS
 	bg_start scan_job "$mode" && return 0
 	JOB=""
-	scan_apply <<EOF
-$(scan_job "$mode")
-EOF
+	scan_apply "$(scan_job "$mode")"
 	prog_end
 	LOADED=1
 	LAST_SCAN=$SECONDS
@@ -905,7 +917,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		LOADED=1
 		LAST_SCAN=$SECONDS
 		NSCAN=$((NSCAN + 1))
-		if ((rc == 0)) && scan_apply <"$BG_OUT"; then
+		if ((rc == 0)) && scan_apply "$(<"$BG_OUT")"; then
 			build_list
 			restore_sel "$k"
 			[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
@@ -2247,7 +2259,7 @@ do_all() { # a : mark all shown / none (top, apps); unfold all (tree)
 }
 
 do_mine() { # m
-	MINE=$((!MINE))
+	MINE=$((! MINE))
 	SEL=0
 	OFF=0
 	build_list
@@ -2255,7 +2267,7 @@ do_mine() { # m
 }
 
 do_kernel() { # p
-	SHOW_K=$((!SHOW_K))
+	SHOW_K=$((! SHOW_K))
 	pr_tree
 	build_list
 	if pr_wbk; then
@@ -2400,15 +2412,11 @@ print_plain() {
 		printf '  cannot make a temp folder\n\n'
 		return 1
 	}
-	scan_apply <<EOF
-$(scan_job full)
-EOF
+	scan_apply "$(scan_job full)"
 	# A second sample turns lifetime averages into current CPU use.
 	if [[ $BK != bsd ]]; then
 		sleep 1
-		scan_apply <<EOF
-$(scan_job quick)
-EOF
+		scan_apply "$(scan_job quick)"
 	fi
 	rm -rf -- "$STATE_DIR"
 	((SY_MT > 0)) && used=$(((SY_MT - SY_MA) * 100 / SY_MT))

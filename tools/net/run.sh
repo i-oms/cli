@@ -62,7 +62,10 @@ PT_LIB="${SCRIPT_DIR}/../../lib/ports.sh"
 UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 # shellcheck source=../../lib/util.sh
 [[ -r $UT_LIB ]] && . "$UT_LIB"
-[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() { shift; "$@"; }
+[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() {
+	shift
+	"$@"
+}
 # prog_step/prog_total count a background job's units for the busy bar
 # (lib/tui.sh). check_job/dns_job also run under --list / foreground from a
 # lone folder without the library: there they are no-ops.
@@ -103,9 +106,9 @@ NMARK=0
 F_MK=()
 CNT=(0 0 0 0 0)
 
-NOS=""      # win | mac | linux (set by the scan; NET_OS overrides for tests)
-BK=pending  # pending | ok | none
-BKL=""      # what the scan used ("ipconfig", "ip", "ifconfig")
+NOS=""     # win | mac | linux (set by the scan; NET_OS overrides for tests)
+BK=pending # pending | ok | none
+BKL=""     # what the scan used ("ipconfig", "ip", "ifconfig")
 SCAN_NOTE=""
 LOADED=0
 JOB="" # scan | check | dns | trace | hops | public
@@ -118,10 +121,10 @@ TO=${NET_TIMEOUT:-5}
 IDLE_EVERY=1 # the idle tick drives auto-checks (sheet_idle)
 
 # net.conf (key=value): interval, public, resolvers, hist
-AUTO=0                           # auto-check every N seconds (0 = off)
-PUBLIC=0                         # 1 = look up the public IP on every scan
+AUTO=0                              # auto-check every N seconds (0 = off)
+PUBLIC=0                            # 1 = look up the public IP on every scan
 RESOLVERS="1.1.1.1 8.8.8.8 9.9.9.9" # compared by m
-HISTN=30                         # samples kept per check
+HISTN=30                            # samples kept per check
 IP4_URL=${NET_IP4_URL:-https://api.ipify.org}
 IP6_URL=${NET_IP6_URL:-https://api6.ipify.org}
 
@@ -155,7 +158,7 @@ TAB_HITS=()
 TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
-FOCUS=""     # the check key / query a single run was for (its result toasts)
+FOCUS=""      # the check key / query a single run was for (its result toasts)
 JUMP_SHEET="" # switch sheets after an action
 
 # --- Small helpers (tool-local: --list runs without lib/tui.sh) ---------------
@@ -263,7 +266,7 @@ nk_ms() { # curl seconds ("0.012345") -> MS (whole milliseconds)
 }
 
 nk_is_ip() { # text -> 0 for an IPv4 or IPv6 literal
-	[[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || ( $1 == *:*:* && $1 =~ ^[0-9a-fA-F:.%a-zA-Z0-9]+$ ) ]]
+	[[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || ($1 == *:*:* && $1 =~ ^[0-9a-fA-F:.%a-zA-Z0-9]+$) ]]
 }
 
 nk_valid_host() { # name or address -> 0 when it is safe to pass to a command
@@ -338,7 +341,10 @@ nk_cap() { # name cmd... : output into $TD/name (NET_FIXTURES replays a capture)
 	nk_w "$@" >"$TD/$n" 2>/dev/null
 }
 
-nk_have() { [[ -n ${NET_FIXTURES:-} ]] && return 0; command -v "$1" >/dev/null 2>&1; }
+nk_have() {
+	[[ -n ${NET_FIXTURES:-} ]] && return 0
+	command -v "$1" >/dev/null 2>&1
+}
 
 # --- Config files -------------------------------------------------------------
 load_conf() {
@@ -1469,7 +1475,7 @@ dns_job() { # name type server [compare] -> Q| line (with the resolver compariso
 	nk_tmpd || return 0
 	if [[ ${4:-} == compare ]]; then
 		set -- $RESOLVERS
-		nres=$(( $# + 1 ))
+		nres=$(($# + 1))
 		prog_total "$nres"
 		# Every resolver at once, plus the system one; then the query itself.
 		for r in "" $RESOLVERS; do
@@ -1492,7 +1498,7 @@ dns_job() { # name type server [compare] -> Q| line (with the resolver compariso
 	nk_dns "$n" "$t" "$s" "$TD/q.raw"
 	local keep_st=$DQ_ST keep_ans=$DQ_ANS keep_ttl=$DQ_TTL keep_ms=$DQ_MS keep_used=$DQ_USED keep_tool=$DQ_TOOL keep_err=$DQ_ERR
 	# What the system resolver says (hosts file and cache included).
-	if [[ -z $s && ( $t == A || $t == AAAA ) ]] && declare -F nt_resolve >/dev/null && [[ -z ${NET_FIXTURES:-} ]]; then
+	if [[ -z $s && ($t == A || $t == AAAA) ]] && declare -F nt_resolve >/dev/null && [[ -z ${NET_FIXTURES:-} ]]; then
 		nt_resolve "$n" && sys=$NT_RES
 		[[ -z $sys ]] && sys="-"
 	fi
@@ -1947,7 +1953,10 @@ trace_job() { # target pidfile -> streamed D/P lines, then F|done|… or F|fail|
 	printf 'S|%s\n' "$tool"
 	if [[ -n ${NET_FIXTURES:-} ]]; then
 		nk_cap_dns "$raw" trace "$NOS"
-		while IFS= read -r line || [[ -n $line ]]; do nk_trace_line "$line"; prog_step; done <"$raw"
+		while IFS= read -r line || [[ -n $line ]]; do
+			nk_trace_line "$line"
+			prog_step
+		done <"$raw"
 		printf 'F|done|\n'
 		rm -rf -- "$TD"
 		return 0
@@ -1985,7 +1994,10 @@ trace_job() { # target pidfile -> streamed D/P lines, then F|done|… or F|fail|
 	k=0
 	while IFS= read -r line || [[ -n $line ]]; do
 		k=$((k + 1))
-		((k > n)) && { nk_trace_line "$line"; prog_step; }
+		((k > n)) && {
+			nk_trace_line "$line"
+			prog_step
+		}
 	done <"$raw"
 	if grep -q -i -e 'unable to resolve' -e 'unknown host' -e 'Name or service not known' -e 'bad address' "$raw" 2>/dev/null; then
 		printf 'F|fail|cannot resolve %s\n' "$tg"
@@ -2166,7 +2178,7 @@ check_apply() { # stdin: check_job output
 		while (($# > HISTN)); do shift; done
 		R_HIST[RI]="$*"
 		watch_of "$key" && n=${W_LBL[$WI]:-${W_TGT[$WI]}} || n=$key
-		if [[ $res == fail && ( $old == ok || $old == warn ) ]]; then
+		if [[ $res == fail && ($old == ok || $old == warn) ]]; then
 			CHG_DOWN+="${CHG_DOWN:+, }$n"
 		elif [[ $old == fail && $res != fail ]]; then
 			CHG_UP+="${CHG_UP:+, }$n"
@@ -2917,7 +2929,7 @@ hist_stats() { # "samples" -> HS_N HS_FAIL HS_MIN HS_AVG HS_MAX (of the good one
 	return 0
 }
 
-det_spark() { # samples [nostrip] : the history rows (sparkline, numbers, replies strip)
+det_spark() {     # samples [nostrip] : the history rows (sparkline, numbers, replies strip)
 	local nk_hist=$1 # det_spark_row (lib/tui.sh) reads the history by name
 	hist_stats "$1"
 	((HS_N)) || return 0
@@ -3796,38 +3808,43 @@ do_new() { # i
 	esac
 }
 
+lookup_check() { # form check -> n, s, DT
+	nk_trim n "$n"
+	nk_trim s "$s"
+	nk_valid_host "$n" || {
+		form_bad n "a host name or address"
+		return 1
+	}
+	if [[ $t != automatic ]]; then
+		dns_type_ok "$t"
+	elif nk_is_ip "$n"; then
+		DT=PTR
+	else
+		DT=A
+	fi
+	[[ -z $s ]] || nk_valid_host "$s" || {
+		form_bad s "a resolver address"
+		return 1
+	}
+}
+
 new_lookup() {
 	job_free || return
 	local n t s c
 	term_open "New DNS lookup"
-	printf '  %sTypes: %s. Empty name cancels.%s\n\n' "$DI" "$DNS_TYPES" "$R"
-	ask n "  name or address      "
-	nk_trim n "$n"
-	if [[ -z $n ]]; then
+	form_new
+	form_add n "name or address" text
+	form_add t "record type" pick automatic "automatic: A for a name, PTR for an address" "automatic|${DNS_TYPES// /|}"
+	form_add s resolver text "" "empty = the system's"
+	form_add c compare yn n "with $RESOLVERS too"
+	form_run "Look up" lookup_check || {
 		term_close "lookup cancelled"
 		return
-	fi
-	if ! nk_valid_host "$n"; then
-		printf '\n  %s"%s" is not a host name or address.%s\n' "$YE" "$n" "$R"
-		term_close "not a host name: $n" "$YE"
-		return
-	fi
-	if nk_is_ip "$n"; then ask t "  record type          " PTR; else ask t "  record type          " A; fi
-	if ! dns_type_ok "$t"; then
-		printf '\n  %s"%s" is not one of: %s%s\n' "$YE" "$t" "$DNS_TYPES" "$R"
-		term_close "unknown record type: $t" "$YE"
-		return
-	fi
-	ask s "  resolver (empty = system) "
-	nk_trim s "$s"
-	if [[ -n $s ]] && ! nk_valid_host "$s"; then
-		term_close "not a resolver address: $s" "$YE"
-		return
-	fi
-	ask c "  compare with $RESOLVERS too? [y/N] "
+	}
+	TERM_NOWAIT=1
 	term_close ""
 	set_sheet 1
-	if [[ $c == [yY]* ]]; then start_dns "$n" "$DT" "$s" compare; else start_dns "$n" "$DT" "$s"; fi
+	if [[ $c == y ]]; then start_dns "$n" "$DT" "$s" compare; else start_dns "$n" "$DT" "$s"; fi
 }
 
 new_trace() {
@@ -3851,79 +3868,127 @@ new_trace() {
 	build_list
 }
 
-check_form() { # index (-1 = new) : add or edit a watched target in the open terminal
-	local i=$1 k t l o a v
-	local ok="" ko="" ex="" co="" sl="" cn="" ty="" sv="" to=""
-	if ((i >= 0)); then
-		k=${W_KIND[$i]} t=${W_TGT[$i]} l=${W_LBL[$i]} o=${W_OPT[$i]}
-		term_open "Edit check — ${l:-$t}"
-	else
-		k=http t="" l="" o=""
-		term_open "New check"
-		printf '  %sping a host · tcp host:port · http(s) URL · dns name. Empty target cancels.%s\n\n' "$DI" "$R"
-		ask a "  kind: (h)ttp, (p)ing, (t)cp, (d)ns " h
-		case $a in [pP]*) k=ping ;; [tT]*) k=tcp ;; [dD]*) k=dns ;; *) k=http ;; esac
-	fi
-	case $k in
-	http) ask v "  URL          " "$t" ;;
-	tcp) ask v "  host:port    " "$t" ;;
-	*) ask v "  host / name  " "$t" ;;
+WK_KEYS="expect contains method header follow insecure cert type server count slow timeout"
+wk_keys() { # kind -> WKK, the options it takes
+	case $1 in
+	http) WKK="expect contains slow timeout follow method header insecure cert" ;;
+	ping) WKK="count slow timeout" ;;
+	tcp) WKK="expect slow timeout" ;;
+	*) WKK="type server expect slow" ;;
 	esac
+}
+
+check_live() { # form hook: the options of this kind
+	local x
+	wk_keys "$k"
+	for x in $WK_KEYS; do form_off "o_$x" 1; done
+	FORM_NOTES=()
+	case $k in
+	http) form_note "Target: a URL; https:// is added when missing." ;;
+	ping) form_note "Target: a host name or address." ;;
+	tcp) form_note "Target: host:port." ;;
+	*) form_note "Target: the name to look up." ;;
+	esac
+	[[ $more == y ]] || return 0
+	for x in $WKK; do form_off "o_$x" 0; done
+	case $k in
+	http) form_note "expect: status codes, 200,3xx" ;;
+	tcp) form_note "expect: open or closed" ;;
+	dns) form_note "expect: text the answer must hold" ;;
+	esac
+}
+
+check_check() { # form check -> v (the target), l, newo (the options)
+	local x c
 	nk_trim v "$v"
-	if [[ -z $v ]]; then
-		term_close "check cancelled"
-		return
-	fi
-	[[ $k == http && $v != http://* && $v != https://* ]] && v="https://$v"
-	if ! watch_valid "$k" "$v"; then
-		printf '\n  %s"%s" is not a valid %s target.%s\n' "$YE" "$v" "$k" "$R"
-		term_close "not a valid $k target" "$YE"
-		return
-	fi
-	local curkey=""
-	((i >= 0)) && curkey=${W_KEY[$i]}
+	[[ $k == http && -n $v && $v != http://* && $v != https://* ]] && v="https://$v"
+	[[ -n $v ]] && watch_valid "$k" "$v" || {
+		form_bad v "\"$v\" is not a valid $k target"
+		return 1
+	}
 	if [[ "$k:$v" != "$curkey" ]] && watch_of "$k:$v"; then
-		printf '\n  %salready watched.%s\n' "$YE" "$R"
-		term_close "$v is already watched" "$YE"
-		return
+		form_bad v "already watched"
+		return 1
 	fi
-	ask l "  label        " "$l"
-	l=${l//|/!}
-	# Options: shown with their current value; Enter keeps it, "-" clears it.
-	local -a keys=()
-	case $k in
-	http) keys=(expect contains slow timeout follow method header insecure cert) ;;
-	ping) keys=(count slow timeout) ;;
-	tcp) keys=(expect slow timeout) ;;
-	dns) keys=(type server expect slow) ;;
-	esac
-	local newo="" key cur
-	printf '  %soptions (Enter keeps, - clears):%s\n' "$DI" "$R"
-	for key in "${keys[@]}"; do
-		nk_opt "$o" "$key" ""
-		cur=$OV
-		ask a "    $(printf '%-9s' "$key")" "$cur"
-		nk_trim a "$a"
-		[[ $a == - ]] && a=""
-		a=${a//|/!}
-		a=${a//;/,}
-		[[ -n $a ]] || continue
-		case $key in
+	newo=""
+	wk_keys "$k"
+	for x in $WKK; do
+		c="o_$x"
+		c=${!c}
+		nk_trim c "$c"
+		c=${c//|/!}
+		c=${c//;/,}
+		case $x in follow | insecure) case $c in yes) c=1 ;; no) c=0 ;; *) c="" ;; esac ;; esac
+		[[ -n $c && $c != default ]] || continue
+		case $x in
 		slow | timeout | count | cert)
-			[[ $a =~ ^[0-9]+$ ]] || {
-				printf '    %s%s must be a number — dropped%s\n' "$YE" "$key" "$R"
-				continue
+			[[ $c =~ ^[0-9]+$ ]] || {
+				form_bad "o_$x" "$x must be a number"
+				return 1
 			}
 			;;
-		type) dns_type_ok "$a" && a=$DT || {
-			printf '    %sunknown type — dropped%s\n' "$YE" "$R"
-			continue
-		} ;;
-		follow | insecure) [[ $a == 0 || $a == 1 ]] || continue ;;
-		server) nk_valid_host "$a" || continue ;;
+		type)
+			dns_type_ok "$c" || {
+				form_bad o_type "one of: $DNS_TYPES"
+				return 1
+			}
+			c=$DT
+			;;
+		server)
+			nk_valid_host "$c" || {
+				form_bad o_server "not a host name or address"
+				return 1
+			}
+			;;
 		esac
-		newo+="${newo:+;}$key=$a"
+		newo+="${newo:+;}$x=$c"
 	done
+	return 0
+}
+
+check_form() { # index (-1 = new) : add or edit a watched target in the open terminal
+	local i=$1 k=http v="" l="" o="" a x curkey="" newo="" more=n
+	local o_expect o_contains o_method o_header o_follow o_insecure o_cert o_type o_server o_count o_slow o_timeout
+	if ((i >= 0)); then
+		k=${W_KIND[$i]} v=${W_TGT[$i]} l=${W_LBL[$i]} o=${W_OPT[$i]} curkey=${W_KEY[$i]}
+		[[ -n $o && $o != paused=1 ]] && more=y
+		term_open "Edit check — ${l:-$v}"
+	else
+		term_open "New check"
+	fi
+	form_new
+	((i < 0)) && form_add k kind pick http "" "http|ping|tcp|dns"
+	form_add v target text "$v"
+	form_add l label text "$l" "optional"
+	form_add more "more options" yn "$more"
+	for x in $WK_KEYS; do
+		nk_opt "$o" "$x" ""
+		case $x in
+		expect) form_add o_expect expect text "$OV" "empty = the default" ;;
+		contains) form_add o_contains "page contains" text "$OV" ;;
+		method) form_add o_method method text "$OV" "GET, HEAD or POST; empty = the default" ;;
+		header) form_add o_header header text "$OV" "Name: value" ;;
+		follow | insecure)
+			case $OV in 1) OV=yes ;; 0) OV=no ;; *) OV=default ;; esac
+			if [[ $x == follow ]]; then
+				form_add o_follow "follow redirects" pick "$OV" "" "default|yes|no"
+			else
+				form_add o_insecure "skip TLS check" pick "$OV" "accept any certificate" "default|yes|no"
+			fi
+			;;
+		cert) form_add o_cert "certificate days" text "$OV" "warn when fewer days are left" ;;
+		type) form_add o_type "record type" text "$OV" "$DNS_TYPES" ;;
+		server) form_add o_server resolver text "$OV" "empty = the system's" ;;
+		count) form_add o_count count text "$OV" "packets per check" ;;
+		slow) form_add o_slow "slow above (ms)" text "$OV" ;;
+		timeout) form_add o_timeout timeout text "$OV" "seconds" ;;
+		esac
+	done
+	form_run Save check_check check_live || {
+		term_close "check cancelled"
+		return
+	}
+	l=${l//|/!}
 	nk_opt "$o" paused 0
 	[[ $OV == 1 ]] && newo+="${newo:+;}paused=1"
 	if ((i >= 0)); then

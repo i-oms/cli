@@ -108,12 +108,12 @@ NOW_YMDHM="" # "2026 12 02 14 37"
 NOW_MIN=0
 CT_STATE=pending # pending | ok | none | denied | win
 CT_MSG=""
-CROND="" # running | stopped | "" (unknown / not applicable)
-TM_BE="" # systemd | launchd | ""
-WIN=0    # Task Scheduler available
-CT_RAW=() # the user crontab, line by line (writes start from this)
-CT_ENV=() # "line<TAB>NAME=value" for every environment line
-CN_G=0 CN_Y=0 CN_R=0 CN_D=0 # states of the sheet's items (build_list)
+CROND=""                                # running | stopped | "" (unknown / not applicable)
+TM_BE=""                                # systemd | launchd | ""
+WIN=0                                   # Task Scheduler available
+CT_RAW=()                               # the user crontab, line by line (writes start from this)
+CT_ENV=()                               # "line<TAB>NAME=value" for every environment line
+CN_G=0 CN_Y=0 CN_R=0 CN_D=0             # states of the sheet's items (build_list)
 CM_KEY="" CM_HRS="" CM_DOW="" CM_MON="" # det_map's cache: one parsed schedule
 J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
 J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=()
@@ -133,8 +133,14 @@ TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
 
-on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
-on_mac() { case ${OSTYPE:-} in darwin*) return 0 ;; esac; return 1; }
+on_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
+on_mac() {
+	case ${OSTYPE:-} in darwin*) return 0 ;; esac
+	return 1
+}
 
 # --- Crontab lines -------------------------------------------------------------
 # cl_parse LINE HASUSER -> PL_KIND: blank | comment | env | job | disabled
@@ -309,7 +315,7 @@ cl_warn() { # sched command has-PATH-line -> CL_WARN ("a;b"), CL_CODE g|y|r
 
 cl_sched_info() { # sched -> CI_WORDS CI_NEXT ("a;b;c;d;e", 5 runs) CI_FREQ (needs NOW_YMDHM)
 	CI_WORDS="" CI_NEXT="" CI_FREQ=""
-	if ((!CE_OK)); then
+	if ((! CE_OK)); then
 		CI_WORDS=$1 # a lone copy: no evaluator
 		return 0
 	fi
@@ -794,7 +800,6 @@ scan_apply() { # stdin: scan_job output
 	return 0
 }
 
-
 # --- Job control ----------------------------------------------------------------
 start_scan() { # [toast when finished]
 	SCAN_DONE_MSG=${1:-}
@@ -894,7 +899,7 @@ build_list() {
 	NMARK=0
 	local i st code aux nocase=0 nw=0
 	for ((i = 0; i < ${#W_NAME[@]}; i++)); do
-		((SHOW_MS || !W_SYS[i])) && nw=$((nw + 1))
+		((SHOW_MS || ! W_SYS[i])) && nw=$((nw + 1))
 	done
 	CNT=("${#J_LN[@]}" "${#S_FILE[@]}" "${#T_UNIT[@]}" "$nw")
 	CN_G=0 CN_Y=0 CN_R=0 CN_D=0 # the sheet's states, for the pane's stack
@@ -967,7 +972,7 @@ build_list() {
 		;;
 	3)
 		for ((i = 0; i < ${#W_NAME[@]}; i++)); do
-			((SHOW_MS || !W_SYS[i])) || continue
+			((SHOW_MS || ! W_SYS[i])) || continue
 			code=g st=ready
 			case ${W_STATUS[$i]} in Running) st=running ;; esac
 			if [[ ${W_STATE[$i]} == Disabled ]]; then
@@ -1240,7 +1245,7 @@ det_empty() {
 		DL+=("${TX}to clear the search.${R}")
 		return
 	fi
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		DL+=("${DI}reading schedules…${R}")
 		return
 	fi
@@ -1362,7 +1367,7 @@ sheet_counts() {
 }
 
 header_right2() { # cols -> H2 / H2P
-	if ((!LOADED)); then
+	if ((! LOADED)); then
 		H2P="reading…"
 		H2="${DI}${H2P}${R}"
 		return
@@ -1402,7 +1407,7 @@ header_right2() { # cols -> H2 / H2P
 empty_msg() {
 	if [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
-	elif ((!LOADED)); then
+	elif ((! LOADED)); then
 		EMSG="reading schedules…"
 	else
 		case $SHEET in
@@ -1494,7 +1499,6 @@ draw_help() {
 	)
 	help_box
 }
-
 
 # --- Actions: shared pieces -----------------------------------------------------
 wt() { MSYS_NO_PATHCONV=1 schtasks.exe "$@"; } # Task Scheduler (no path mangling)
@@ -1603,6 +1607,24 @@ show_change() { # old new : the line before and after
 	printf '\n'
 }
 
+now_refresh() { # NOW_YMDHM / NOW_MIN from the clock (builtin on bash 4.2+, else one fork)
+	local y mo d h mi
+	if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2))); then
+		printf -v NOW_YMDHM '%(%Y %m %d %H %M)T' -1
+	else
+		NOW_YMDHM=$(date '+%Y %m %d %H %M')
+	fi
+	read -r y mo d h mi <<<"$NOW_YMDHM"
+	ce_days "$y" "$mo" "$d"
+	NOW_MIN=$((CE_DAYS * 1440 + 10#$h * 60 + 10#$mi))
+}
+
+has_path_env() { # 0 when the crontab sets PATH
+	local e
+	for e in ${CT_ENV[@]+"${CT_ENV[@]}"}; do [[ ${e#*	} == PATH=* ]] && return 0; done
+	return 1
+}
+
 preview_sched() { # expr [count] : words + next runs, printed
 	local n=${2:-5} r
 	ce_words "$1"
@@ -1619,92 +1641,6 @@ preview_sched() { # expr [count] : words + next runs, printed
 		ce_rel "$r" "$NOW_MIN"
 		printf '  %s→ %s  (%s)%s\n' "$DI" "$r" "$CE_REL" "$R"
 	done
-}
-
-now_refresh() { # NOW_YMDHM / NOW_MIN from the clock (builtin on bash 4.2+, else one fork)
-	local y mo d h mi
-	if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2))); then
-		printf -v NOW_YMDHM '%(%Y %m %d %H %M)T' -1
-	else
-		NOW_YMDHM=$(date '+%Y %m %d %H %M')
-	fi
-	read -r y mo d h mi <<<"$NOW_YMDHM"
-	ce_days "$y" "$mo" "$d"
-	NOW_MIN=$((CE_DAYS * 1440 + 10#$h * 60 + 10#$mi))
-}
-
-ask_time() { # var prompt default : HH:MM -> var "M H" ; 1 when invalid
-	local t
-	ask t "$2" "$3"
-	if [[ $t =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]]; then
-		printf -v "$1" '%s %s' "$((10#${BASH_REMATCH[2]}))" "$((10#${BASH_REMATCH[1]}))"
-		return 0
-	fi
-	printf '  %s"%s" is not a time (HH:MM).%s\n' "$YE" "$t" "$R"
-	return 1
-}
-
-ask_sched() { # [current] -> SCHED ; 1 when cancelled. Presets or any expression.
-	local cur=${1:-} c n mh d a
-	while :; do
-		printf '\n  %sSchedule%s\n' "$B" "$R"
-		printf '   %s1%s every N minutes   %s2%s hourly at :MM      %s3%s daily at HH:MM\n' "$A" "$R" "$A" "$R" "$A" "$R"
-		printf '   %s4%s weekdays HH:MM    %s5%s weekly on a day    %s6%s monthly on a day\n' "$A" "$R" "$A" "$R" "$A" "$R"
-		printf '   %s7%s at every boot     %s8%s a cron expression or @keyword\n' "$A" "$R" "$A" "$R"
-		if [[ -n $cur ]]; then
-			ask c "  choice (Enter keeps \"$cur\") "
-			[[ -z $c ]] && SCHED=$cur && return 0
-		else
-			ask c "  choice (empty cancels) "
-			[[ -z $c ]] && return 1
-		fi
-		SCHED=""
-		case $c in
-		1)
-			ask n "  every how many minutes (1-59) " 15
-			[[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= 59)) && SCHED="*/$n * * * *"
-			((n == 1)) && SCHED="* * * * *"
-			;;
-		2)
-			ask n "  at minute (0-59) " 0
-			[[ $n =~ ^[0-9]+$ ]] && ((n <= 59)) && SCHED="$((10#$n)) * * * *"
-			;;
-		3) ask_time mh "  at (HH:MM) " "03:00" && SCHED="$mh * * *" ;;
-		4) ask_time mh "  at (HH:MM) " "09:00" && SCHED="$mh * * 1-5" ;;
-		5)
-			ask d "  day (mon … sun) " mon
-			ce_num "$d" dow && d=$CE_N && ask_time mh "  at (HH:MM) " "09:00" && SCHED="$mh * * $d"
-			;;
-		6)
-			ask d "  day of the month (1-31) " 1
-			[[ $d =~ ^[0-9]+$ ]] && ((d >= 1 && d <= 31)) && ask_time mh "  at (HH:MM) " "00:00" &&
-				SCHED="$mh $((10#$d)) * *"
-			((d > 28)) && printf '  %smonths without day %s are skipped%s\n' "$YE" "$d" "$R"
-			;;
-		7) SCHED=@reboot ;;
-		8 | *)
-			if [[ $c == 8 ]]; then ask SCHED "  expression (m h dom mon dow) " "${cur:-*/15 * * * *}"; else SCHED=$c; fi
-			;;
-		esac
-		if [[ -z $SCHED ]]; then
-			printf '  %snot a valid answer — try again.%s\n' "$YE" "$R"
-			continue
-		fi
-		if ! ce_parse "$SCHED"; then
-			printf '  %s%s: %s%s\n' "$YE" "$SCHED" "$CE_ERR" "$R"
-			continue
-		fi
-		printf '\n  %s%s%s\n' "$B" "$SCHED" "$R"
-		preview_sched "$SCHED" 5 || continue
-		ask a "  Use this schedule? [Y/n] "
-		[[ $a == [nN]* ]] || return 0
-	done
-}
-
-has_path_env() { # 0 when the crontab sets PATH
-	local e
-	for e in ${CT_ENV[@]+"${CT_ENV[@]}"}; do [[ ${e#*	} == PATH=* ]] && return 0; done
-	return 1
 }
 
 esc_pct() { # text -> EP, every unescaped % written as \%
@@ -1737,38 +1673,142 @@ build_cmd() { # -> CMDL from the wizard answers (prog, dir, log)
 	fi
 }
 
+job_live() { # form hook: only the fields the chosen schedule uses, and its next runs
+	local f r
+	for f in jn jm jt jw jd jx; do form_off "$f" 1; done
+	case $jk in
+	"every N minutes") form_off jn 0 ;;
+	hourly) form_off jm 0 ;;
+	daily | weekdays) form_off jt 0 ;;
+	weekly) form_off jt 0 && form_off jw 0 ;;
+	monthly) form_off jt 0 && form_off jd 0 ;;
+	"cron expression") form_off jx 0 ;;
+	esac
+	job_sched
+	[[ $SCHED == "$JF_LAST" ]] && return 0
+	JF_LAST=$SCHED
+	FORM_NOTES=()
+	[[ -n $SCHED ]] && ce_parse "$SCHED" || return 0
+	ce_words "$SCHED"
+	FORM_NOTES=("$SCHED   $CE_WORDS")
+	[[ $SCHED == @reboot ]] && return 0
+	if ce_runs "$SCHED" 3 "$NOW_YMDHM"; then
+		for r in "${CE_RUNS[@]}"; do
+			ce_rel "$r" "$NOW_MIN"
+			FORM_NOTES+=("next: $r  ($CE_REL)")
+		done
+	else
+		FORM_NOTES+=("$CE_ERR")
+	fi
+}
+
+job_sched() { # the schedule fields -> SCHED ("" = not valid yet), JF_BAD / JF_WHY the field to blame
+	local mh=""
+	SCHED="" JF_BAD="" JF_WHY=""
+	case $jk in daily | weekdays | weekly | monthly)
+		if [[ $jt =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]]; then
+			mh="$((10#${BASH_REMATCH[2]})) $((10#${BASH_REMATCH[1]}))"
+		else
+			JF_BAD=jt JF_WHY="\"$jt\" is not a time (HH:MM)"
+			return 0
+		fi
+		;;
+	esac
+	case $jk in
+	"every N minutes")
+		if [[ $jn =~ ^[0-9]{1,2}$ ]] && ((10#$jn >= 1 && 10#$jn <= 59)); then
+			SCHED="*/$((10#$jn)) * * * *"
+			((10#$jn == 1)) && SCHED="* * * * *"
+		else JF_BAD=jn JF_WHY="a number of minutes from 1 to 59"; fi
+		;;
+	hourly)
+		if [[ $jm =~ ^[0-9]{1,2}$ ]] && ((10#$jm <= 59)); then
+			SCHED="$((10#$jm)) * * * *"
+		else JF_BAD=jm JF_WHY="a minute from 0 to 59"; fi
+		;;
+	daily) SCHED="$mh * * *" ;;
+	weekdays) SCHED="$mh * * 1-5" ;;
+	weekly) ce_num "$jw" dow && SCHED="$mh * * $CE_N" ;;
+	monthly)
+		if [[ $jd =~ ^[0-9]{1,2}$ ]] && ((10#$jd >= 1 && 10#$jd <= 31)); then
+			SCHED="$mh $((10#$jd)) * *"
+		else JF_BAD=jd JF_WHY="a day from 1 to 31"; fi
+		;;
+	"at every boot") SCHED=@reboot ;;
+	*) SCHED=$jx ;;
+	esac
+	return 0
+}
+
+sched_fields() { # [current expression] : the schedule part of a form; the caller owns jk jn jm jt jw jd jx
+	local a="every N minutes|hourly|daily|weekdays|weekly|monthly|at every boot|cron expression"
+	form_add jk schedule pick "${1:+cron expression}" "" "$a"
+	form_add jn minutes text 15 "every how many minutes (1-59)"
+	form_add jm "at minute" text 0 "0-59"
+	form_add jw day pick mon "" "mon|tue|wed|thu|fri|sat|sun"
+	form_add jd "day of month" text 1 "1-31; months without that day are skipped"
+	form_add jt time text 03:00 "HH:MM"
+	form_add jx expression text "${1:-*/15 * * * *}" "minute hour day-of-month month day-of-week, or @keyword"
+}
+
+sched_ok() { # the schedule fields are usable -> SCHED ; 1 after form_bad
+	job_sched
+	[[ -z $JF_BAD ]] || {
+		form_bad "$JF_BAD" "$JF_WHY"
+		return 1
+	}
+	ce_parse "$SCHED" || {
+		form_bad jx "$CE_ERR"
+		return 1
+	}
+	[[ $SCHED == @reboot ]] || ce_runs "$SCHED" 1 "$NOW_YMDHM" || {
+		form_bad jx "$CE_ERR"
+		return 1
+	}
+}
+
+job_check() { # form check of job_wizard
+	sched_ok || return 1
+	[[ -n $cmd ]] || {
+		form_bad cmd "a command is needed"
+		return 1
+	}
+	[[ -z $tag || $tag == - ]] || ok_tag "$tag" || {
+		form_bad tag "letters, digits, . _ - only"
+		return 1
+	}
+}
+
+JF_LAST=""
+JF_BAD=""
+JF_WHY=""
 job_wizard() { # title [sched cmd tag] -> JW_LINE (the crontab line), JW_PATH (1 = add PATH); 1 = cancelled
-	local cmd tag dir="" a lg="" def
-	JW_PATH=0
-	ask_sched "${2:-}" || return 1
-	ask cmd "  command      " "${3:-}"
-	[[ -n $cmd ]] || return 1
-	if [[ -z ${3:-} ]]; then
-		ask dir "  run in folder (empty = your home) "
-		[[ $dir == "~/"* ]] && dir="$HOME/${dir#\~/}"
-		[[ -z $dir || -d $dir ]] || printf '  %s%s does not exist (yet)%s\n' "$YE" "$dir" "$R"
-	fi
+	local cmd tag dir="" a lg="" def jk jn jm jt jw jd jx log=n
+	JW_PATH=0 JF_LAST="-"
+	form_new
+	sched_fields "${2:-}"
+	form_add cmd command text "${3:-}"
+	[[ -z ${3:-} ]] && form_add dir folder text "" "run in this folder; empty = your home"
 	def=${4:-}
-	if [[ -z $def ]]; then
+	[[ -n ${3:-} && -z $def ]] && def=-
+	form_add tag name text "$def" "a tag for this list; empty = from the command, - = none"
+	[[ -z ${3:-} ]] && form_add log "keep output" yn y "append it to $LOG_DIR/<name>.log"
+	form_run Continue job_check job_live || return 1
+	job_sched
+	[[ $dir == "~/"* ]] && dir="$HOME/${dir#\~/}"
+	[[ -z $dir || -d $dir ]] || printf '  %s%s does not exist (yet)%s\n' "$YE" "$dir" "$R"
+	if [[ -z $tag ]]; then
 		cl_word "$cmd"
-		def=${CW##*/}
-		def=${def//[^A-Za-z0-9._-]/}
+		tag=${CW##*/}
+		tag=${tag//[^A-Za-z0-9._-]/}
+		tag=${tag:-job}
 	fi
-	while :; do
-		ask tag "  name (tag, - for none) " "${def:-job}"
-		[[ $tag == - ]] && tag="" && break
-		ok_tag "$tag" && break
-		printf '  %sletters, digits, . _ - only%s\n' "$YE" "$R"
-	done
-	if [[ -z ${3:-} && -n $tag ]]; then
-		ask a "  append the output to $LOG_DIR/$tag.log? [Y/n] "
-		[[ $a == [nN]* ]] || lg="$LOG_DIR/$tag.log"
-	fi
+	[[ $tag == - ]] && tag=""
+	[[ $log == y && -n $tag ]] && lg="$LOG_DIR/$tag.log"
 	esc_pct "$cmd"
 	if [[ $EP != "$cmd" ]]; then
 		printf '  %s%% ends a crontab command (cron turns it into a newline).%s\n' "$YE" "$R"
-		ask a "  write it as \\%? [Y/n] "
-		[[ $a == [nN]* ]] || cmd=$EP
+		confirm_yes "  Leave it as it is (No writes \\%)? [y/N] " || cmd=$EP
 	fi
 	build_cmd "$cmd" "$dir" "$lg"
 	JW_LINE="$SCHED $CMDL${tag:+ # $tag}"
@@ -1900,8 +1940,7 @@ do_dup() { # C : a copy of the job right below it, paused unless asked
 		return
 	fi
 	line=$JW_LINE
-	ask a "  start it paused (#~)? [Y/n] "
-	[[ $a == [nN]* ]] || line="#~ $line"
+	confirm_yes "  Start it active (No adds it paused, #~)? [y/N] " || line="#~ $line"
 	printf '\n'
 	show_change "" "$line"
 	confirm_yes "  Add it below the original? [y/N] " || {
@@ -2075,11 +2114,17 @@ run_cronlike() { # command env-before-line : run it the way cron would
 	printf '  %s$ %s%s\n\n' "$DI" "$CS_CMD" "$R"
 	t0=$SECONDS
 	if [[ -n $CS_IN ]]; then
-		(cd "$HOME" 2>/dev/null; printf '%s' "$CS_IN" | env -i HOME="$HOME" LOGNAME="${USER:-${LOGNAME:-}}" USER="${USER:-}" \
-			PATH="$p" SHELL="$sh" ${env[@]+"${env[@]}"} "$sh" -c "$CS_CMD")
+		(
+			cd "$HOME" 2>/dev/null
+			printf '%s' "$CS_IN" | env -i HOME="$HOME" LOGNAME="${USER:-${LOGNAME:-}}" USER="${USER:-}" \
+				PATH="$p" SHELL="$sh" ${env[@]+"${env[@]}"} "$sh" -c "$CS_CMD"
+		)
 	else
-		(cd "$HOME" 2>/dev/null; env -i HOME="$HOME" LOGNAME="${USER:-${LOGNAME:-}}" USER="${USER:-}" \
-			PATH="$p" SHELL="$sh" ${env[@]+"${env[@]}"} "$sh" -c "$CS_CMD" </dev/null)
+		(
+			cd "$HOME" 2>/dev/null
+			env -i HOME="$HOME" LOGNAME="${USER:-${LOGNAME:-}}" USER="${USER:-}" \
+				PATH="$p" SHELL="$sh" ${env[@]+"${env[@]}"} "$sh" -c "$CS_CMD" </dev/null
+		)
 	fi
 	rc=$?
 	printf '\n  %sexit %s · %ss%s\n' "$([[ $rc == 0 ]] && printf '%s' "$GR" || printf '%s' "$RE")" "$rc" "$((SECONDS - t0))" "$R"
@@ -2455,38 +2500,48 @@ sys_run() {
 	if ((rc == 0)); then term_close "ran: exit 0" "$GR"; else term_close "ran: exit $rc" "$RE"; fi
 }
 
+sys_job_check() {
+	[[ $name =~ ^[A-Za-z0-9_-]+$ ]] || {
+		form_bad name "letters, digits, - and _ ; cron skips names with dots"
+		return 1
+	}
+	[[ ! -e $d/$name ]] || {
+		form_bad name "$name exists — e edits it"
+		return 1
+	}
+	[[ $u =~ ^[A-Za-z_][A-Za-z0-9_.-]*\$?$ ]] || {
+		form_bad u "an account name"
+		return 1
+	}
+	sched_ok || return 1
+	[[ -n $cmd ]] || {
+		form_bad cmd "a command is needed"
+		return 1
+	}
+}
+
 sys_new_job() { # a new file in cron.d
-	local d="$CRON_ETC/cron.d" name u f a
+	local d="$CRON_ETC/cron.d" name u f a cmd jk jn jm jt jw jd jx
 	[[ -d $d ]] || {
 		toast "no $d on this system" "$YE"
 		return
 	}
 	now_refresh
 	term_open "New system job (${d})"
-	ask name "  file name (letters, digits, - and _ ; no dots) "
-	if ! [[ $name =~ ^[A-Za-z0-9_-]+$ ]]; then
-		term_close "cancelled — bad or empty name" "$YE"
+	JF_LAST="-"
+	form_new
+	form_add name "file name" text "" "letters, digits, - and _ ; no dots"
+	form_add u "run as user" text root
+	sched_fields
+	form_add cmd command text
+	form_run Continue sys_job_check job_live || {
+		term_close "cancelled"
 		return
-	fi
+	}
 	f="$d/$name"
-	if [[ -e $f ]]; then
-		term_close "$name exists — e edits it" "$YE"
-		return
-	fi
-	ask u "  run as user " root
-	ask_sched "" || {
-		term_close "cancelled"
-		return
-	}
-	ask a "  command      "
-	[[ -n $a ]] || {
-		term_close "cancelled"
-		return
-	}
-	esc_pct "$a"
+	esc_pct "$cmd"
 	a=$EP
 	SL=("# $name — added by the toolbox cron tool" "SHELL=/bin/sh" "PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin" "$SCHED $u $a")
-	printf '\n'
 	for a in "${SL[@]}"; do printf '  %s+ %s%s\n' "$GR" "$a" "$R"; done
 	printf '\n'
 	confirm_yes "  Write $f? [y/N] " || {
@@ -2614,40 +2669,51 @@ tm_edit() {
 	term_close "edited ${T_UNIT[$i]}"
 }
 
+tm_new_check() { # -> dir
+	[[ $name =~ ^[A-Za-z0-9_.-]+$ ]] || {
+		form_bad name "letters, digits, - _ . only"
+		return 1
+	}
+	if [[ $scope == user ]]; then dir="$HOME/.config/systemd/user"; else dir=/etc/systemd/system; fi
+	if [[ -e $dir/$name.timer || -e $dir/$name.service ]]; then
+		form_bad name "$name exists in $dir"
+		return 1
+	fi
+	[[ -n $cal ]] || {
+		form_bad cal "when should it run?"
+		return 1
+	}
+	if command -v systemd-analyze >/dev/null 2>&1 && ! systemd-analyze calendar "$cal" >/dev/null 2>&1; then
+		form_bad cal "\"$cal\" is not a valid OnCalendar"
+		return 1
+	fi
+	[[ -n $cmd ]] || {
+		form_bad cmd "a command is needed"
+		return 1
+	}
+}
+
 tm_new() {
 	[[ $TM_BE == systemd ]] || {
 		toast "new timers need systemd (macOS: write a launchd agent)" "$YE"
 		return
 	}
-	local name scope=system dir cal cmd prog a pers=1 ok=1
+	local name scope=system dir cal cmd prog pers
 	[[ $EUID != 0 ]] && scope=user
 	term_open "New systemd timer"
-	ask name "  name (letters, digits, - _ .) "
-	if ! [[ $name =~ ^[A-Za-z0-9_.-]+$ ]]; then
-		term_close "cancelled — bad or empty name" "$YE"
-		return
-	fi
-	ask a "  scope: (u)ser or (s)ystem " "${scope:0:1}"
-	case $a in [sS]*) scope=system ;; *) scope=user ;; esac
-	if [[ $scope == user ]]; then dir="$HOME/.config/systemd/user"; else dir=/etc/systemd/system; fi
-	if [[ -e $dir/$name.timer || -e $dir/$name.service ]]; then
-		term_close "$name exists in $dir" "$YE"
-		return
-	fi
-	printf '  %sOnCalendar examples: hourly · daily · weekly · Mon..Fri 09:00 · *-*-* 03:17 · *:0/15%s\n' "$DI" "$R"
-	ask cal "  OnCalendar   " daily
-	if command -v systemd-analyze >/dev/null 2>&1; then
-		systemd-analyze calendar "$cal" 2>&1 | sed 's/^/  /' || ok=0
-		((ok)) || {
-			term_close "not a valid OnCalendar" "$YE"
-			return
-		}
-	fi
-	ask cmd "  command      "
-	[[ -n $cmd ]] || {
+	form_new
+	form_add name name text "" "letters, digits, - _ ."
+	form_add scope scope pick "$scope" "" "user|system"
+	form_add cal OnCalendar text daily "hourly · daily · weekly · Mon..Fri 09:00 · *-*-* 03:17 · *:0/15"
+	form_add cmd command text
+	form_add pers "catch up" yn y "run once after a missed time (Persistent=true)"
+	form_run Continue tm_new_check || {
 		term_close "cancelled"
 		return
 	}
+	if command -v systemd-analyze >/dev/null 2>&1; then
+		systemd-analyze calendar "$cal" 2>&1 | sed 's/^/  /'
+	fi
 	cl_word "$cmd"
 	prog=$CW
 	if [[ $prog != /* ]]; then
@@ -2656,14 +2722,12 @@ tm_new() {
 	fi
 	# Anything beyond a plain program + args goes through sh -c.
 	case $cmd in *['|&;<>$`']*) sq "$cmd" && cmd="/bin/sh -c $SQV" ;; esac
-	ask a "  catch up runs missed while off (Persistent=true)? [Y/n] "
-	[[ $a == [nN]* ]] && pers=0
 	ct_tmp
 	local t=$TMPF
 	printf '[Unit]\nDescription=%s (toolbox cron tool)\n\n[Service]\nType=oneshot\nExecStart=%s\n' "$name" "$cmd" >"$t.service"
 	{
 		printf '[Unit]\nDescription=Run %s.service on a schedule\n\n[Timer]\nOnCalendar=%s\n' "$name" "$cal"
-		((pers)) && printf 'Persistent=true\n'
+		[[ $pers == y ]] && printf 'Persistent=true\n'
 		printf '\n[Install]\nWantedBy=timers.target\n'
 	} >"$t.timer"
 	printf '\n  %s%s.service%s\n' "$B" "$name" "$R"
@@ -2714,22 +2778,27 @@ win_remove() {
 	if run_shown wt /Delete /F /TN "$n"; then term_close "${n##*\\} deleted" "$GR"; else term_close "could not delete ${n##*\\}" "$RE"; fi
 }
 
+win_change_check() {
+	[[ -z $st || $st =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] && return 0
+	form_bad st "\"$st\" is not a time (HH:MM)"
+	return 1
+}
+
 win_change() {
 	sel_gi || return
 	local i=$GI n=${W_NAME[$GI]} tr st
 	local -a args=(/Change /TN "$n")
 	term_open "Change task — $n"
-	printf '  %sEmpty keeps the current value. Tasks of other accounts may ask for a password.%s\n\n' "$DI" "$R"
-	ask tr "  command (/TR) " "${W_RUN[$i]}"
+	form_new
+	form_note "Tasks of other accounts may ask for a password."
+	form_add tr command text "${W_RUN[$i]}"
+	form_add st "start time" text "" "HH:MM, empty keeps the current one"
+	form_run Change win_change_check || {
+		term_close "unchanged"
+		return
+	}
 	[[ -n $tr && $tr != "${W_RUN[$i]}" ]] && args+=(/TR "$tr")
-	ask st "  start time HH:MM (/ST) "
-	if [[ -n $st ]]; then
-		[[ $st =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || {
-			term_close "not a time: $st" "$YE"
-			return
-		}
-		args+=(/ST "$st")
-	fi
+	[[ -n $st ]] && args+=(/ST "$st")
 	if ((${#args[@]} == 3)); then
 		term_close "unchanged"
 		return
@@ -2755,65 +2824,108 @@ win_bash() { # -> WB, Git's bash.exe as a Windows path
 	WB=$(cygpath -w "$WB" 2>/dev/null || printf '%s' "$WB")
 }
 
+win_new_live() {
+	local f
+	for f in wm wh wd wo wt; do form_off "$f" 1; done
+	case $c in
+	"every N minutes") form_off wm 0 ;;
+	"every N hours") form_off wh 0 ;;
+	daily) form_off wt 0 ;;
+	weekly) form_off wd 0 && form_off wt 0 ;;
+	monthly) form_off wo 0 && form_off wt 0 ;;
+	esac
+}
+
+win_new_check() { # -> name with its leading backslash, sc (the schedule arguments)
+	local hh re='^(MON|TUE|WED|THU|FRI|SAT|SUN)(,(MON|TUE|WED|THU|FRI|SAT|SUN))*$'
+	[[ -n $name && $name != *[\"\<\>\|]* ]] || {
+		form_bad name "a name without \" < > |"
+		return 1
+	}
+	[[ $name == \\* ]] || name="\\$name"
+	[[ -n $cmd ]] || {
+		form_bad cmd "a command is needed"
+		return 1
+	}
+	case $c in daily | weekly | monthly)
+		[[ $wt =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]] || {
+			form_bad wt "\"$wt\" is not a time (HH:MM)"
+			return 1
+		}
+		printf -v hh '%02d:%02d' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))"
+		;;
+	esac
+	case $c in
+	"every N minutes")
+		[[ $wm =~ ^[0-9]{1,4}$ ]] && ((10#$wm >= 1 && 10#$wm <= 1439)) || {
+			form_bad wm "a number from 1 to 1439"
+			return 1
+		}
+		sc=(/SC MINUTE /MO "$((10#$wm))")
+		;;
+	"every N hours")
+		[[ $wh =~ ^[0-9]{1,2}$ ]] && ((10#$wh >= 1 && 10#$wh <= 23)) || {
+			form_bad wh "a number from 1 to 23"
+			return 1
+		}
+		sc=(/SC HOURLY /MO "$((10#$wh))")
+		;;
+	daily) sc=(/SC DAILY /ST "$hh") ;;
+	weekly)
+		shopt -s nocasematch
+		[[ $wd =~ $re ]]
+		local ok=$?
+		shopt -u nocasematch
+		((ok == 0)) || {
+			form_bad wd "day names separated by commas: MON,WED,FRI"
+			return 1
+		}
+		sc=(/SC WEEKLY /D "$wd" /ST "$hh")
+		;;
+	monthly)
+		[[ $wo =~ ^[0-9]{1,2}$ ]] && ((10#$wo >= 1 && 10#$wo <= 31)) || {
+			form_bad wo "a day from 1 to 31"
+			return 1
+		}
+		sc=(/SC MONTHLY /D "$((10#$wo))" /ST "$hh")
+		;;
+	*) sc=(/SC ONLOGON) ;;
+	esac
+	if wt /Query /TN "$name" >/dev/null 2>&1; then
+		form_bad name "$name exists — e changes it"
+		return 1
+	fi
+	return 0
+}
+
 win_new() {
 	((WIN)) || {
 		toast "Task Scheduler is Windows only" "$YE"
 		return
 	}
-	local name kind cmd tr c n mh hh mm d
+	local name kind cmd tr c wm wh wd wo wt
 	local -a sc=()
 	term_open "New scheduled task"
-	ask name "  task name (a \\Folder\\Name path is fine) "
-	if [[ -z $name || $name == *[\"\<\>\|]* ]]; then
-		term_close "cancelled — bad or empty name" "$YE"
-		return
-	fi
-	[[ $name == \\* ]] || name="\\$name"
-	if wt /Query /TN "$name" >/dev/null 2>&1; then
-		term_close "$name exists — e changes it" "$YE"
-		return
-	fi
-	ask kind "  runs: (b)ash command through Git Bash, or a (p)rogram " b
-	ask cmd "  command      "
-	[[ -n $cmd ]] || {
+	form_new
+	form_add name "task name" text "" "a \\Folder\\Name path is fine"
+	form_add kind runs pick "Git Bash command" "" "Git Bash command|program"
+	form_add cmd command text
+	form_add c schedule pick daily "" "every N minutes|every N hours|daily|weekly|monthly|at logon"
+	form_add wm minutes text 15 "1-1439"
+	form_add wh hours text 1 "1-23"
+	form_add wd days text MON,TUE,WED,THU,FRI "MON,TUE,WED,THU,FRI,SAT,SUN"
+	form_add wo "day of month" text 1 "1-31"
+	form_add wt at text 09:00 "HH:MM"
+	form_run Continue win_new_check win_new_live || {
 		term_close "cancelled"
 		return
 	}
-	if [[ $kind == [pP]* ]]; then
+	if [[ $kind == program ]]; then
 		tr=$cmd
 	else
 		win_bash
 		tr="\"$WB\" -lc \"${cmd//\"/\\\"}\""
 	fi
-	printf '\n  %sSchedule%s\n' "$B" "$R"
-	printf '   %s1%s every N minutes  %s2%s every N hours  %s3%s daily at HH:MM\n' "$A" "$R" "$A" "$R" "$A" "$R"
-	printf '   %s4%s weekly on days    %s5%s monthly on a day  %s6%s at logon\n' "$A" "$R" "$A" "$R" "$A" "$R"
-	ask c "  choice " 3
-	case $c in
-	1)
-		ask n "  every how many minutes (1-1439) " 15
-		[[ $n =~ ^[0-9]+$ ]] && sc=(/SC MINUTE /MO "$n")
-		;;
-	2)
-		ask n "  every how many hours (1-23) " 1
-		[[ $n =~ ^[0-9]+$ ]] && sc=(/SC HOURLY /MO "$n")
-		;;
-	3) ask_time mh "  at (HH:MM) " "09:00" && printf -v hh '%02d:%02d' "${mh#* }" "${mh% *}" && sc=(/SC DAILY /ST "$hh") ;;
-	4)
-		ask d "  days (MON,TUE,…) " MON,TUE,WED,THU,FRI
-		ask_time mh "  at (HH:MM) " "09:00" && printf -v hh '%02d:%02d' "${mh#* }" "${mh% *}" && sc=(/SC WEEKLY /D "$d" /ST "$hh")
-		;;
-	5)
-		ask d "  day of the month (1-31) " 1
-		ask_time mh "  at (HH:MM) " "09:00" && printf -v hh '%02d:%02d' "${mh#* }" "${mh% *}" && sc=(/SC MONTHLY /D "$d" /ST "$hh")
-		;;
-	6) sc=(/SC ONLOGON) ;;
-	esac
-	if ((${#sc[@]} == 0)); then
-		term_close "cancelled — no valid schedule" "$YE"
-		return
-	fi
-	printf '\n'
 	cmd_label wt /Create /TN "$name" /TR "$tr" "${sc[@]}"
 	printf '  %s\n\n' "$SHOWN"
 	confirm_yes "  Create it? [y/N] " || {
@@ -2875,7 +2987,6 @@ handle_ev() {
 	esac
 	return 0
 }
-
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
 plain_cut() { # text width -> PC, cut with "~"

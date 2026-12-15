@@ -27,7 +27,10 @@
 if [[ -n ${_DK_LIB_LOADED:-} ]]; then return 0; fi
 _DK_LIB_LOADED=1
 
-dk_on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+dk_on_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
 

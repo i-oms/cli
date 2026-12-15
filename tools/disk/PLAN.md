@@ -11,9 +11,9 @@ caches and safe cleanup), `settings.conf`, `PLAN.md`.
 
 ## Status at a glance
 
-| # | Task | Status |
-| --- | --- | --- |
-| — | No outstanding tasks | — |
+| #   | Task                 | Status |
+| --- | -------------------- | ------ |
+| —   | No outstanding tasks | —      |
 
 ## Goal
 
@@ -25,14 +25,14 @@ tool's own clean command over `rm`.
 
 ## Sheets
 
-| # | Sheet | Rows | Detail |
-| --- | --- | --- | --- |
-| 01 | VOLUMES | `df -kP` (Windows: also drive letters via `df` in Git Bash) | size/used/free bar (ASCII-safe width, block glyphs only outside padded fields), mount, fs type, inode use (`df -i` where supported) |
-| 02 | EXPLORE | children of the current folder by size (`du -sk` per child, background, progressive: rows show `…` until measured) | size, % of parent, item count, newest/oldest mtime; `Enter` drills in, `Enter` on the `..` row (or `u`) goes up — `b`/`h`/`←` keep their shared meanings |
-| 03 | CACHES | known caches present on this host: npm (`npm cache verify` size), yarn, pnpm store, pip, uv, poetry, cargo registry, go build/mod cache, gradle, maven `~/.m2`, composer, nuget, docker (`docker system df`), Homebrew (`brew cleanup -n`), apt (`/var/cache/apt`), journal (`journalctl --disk-usage`), Trash/Recycle Bin, browser caches, `%TEMP%`/`/tmp` old files, Xcode DerivedData, Android SDK system images | size, path, the clean command it will run, regenerable yes/no |
-| 04 | LARGE | top N files over a threshold under a chosen root (`find -size +100M`, background) | size, age, type |
-| 05 | DUPES | duplicate files under a root (size grouping first, then `cksum`/`shasum` only on same-size groups) | group, paths, wasted bytes |
-| 06 | FILES | the entries of a folder (one `ls -lniA`, no `du`), folders first, sort name / size / modified / type | type, bytes, date, mode, owner and group (names, numbers as a fallback), Windows hidden attribute, link target, path; file operations (AGENTS.md §5i "FILES") |
+| #   | Sheet   | Rows                                                                                                                                                                                                                                                                                                                                                                                                                | Detail                                                                                                                                                        |
+| --- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 01  | VOLUMES | `df -kP` (Windows: also drive letters via `df` in Git Bash)                                                                                                                                                                                                                                                                                                                                                         | size/used/free bar (ASCII-safe width, block glyphs only outside padded fields), mount, fs type, inode use (`df -i` where supported)                           |
+| 02  | EXPLORE | children of the current folder by size (`du -sk` per child, background, progressive: rows show `…` until measured)                                                                                                                                                                                                                                                                                                  | size, % of parent, item count, newest/oldest mtime; `Enter` drills in, `Enter` on the `..` row (or `u`) goes up — `b`/`h`/`←` keep their shared meanings      |
+| 03  | CACHES  | known caches present on this host: npm (`npm cache verify` size), yarn, pnpm store, pip, uv, poetry, cargo registry, go build/mod cache, gradle, maven `~/.m2`, composer, nuget, docker (`docker system df`), Homebrew (`brew cleanup -n`), apt (`/var/cache/apt`), journal (`journalctl --disk-usage`), Trash/Recycle Bin, browser caches, `%TEMP%`/`/tmp` old files, Xcode DerivedData, Android SDK system images | size, path, the clean command it will run, regenerable yes/no                                                                                                 |
+| 04  | LARGE   | top N files over a threshold under a chosen root (`find -size +100M`, background)                                                                                                                                                                                                                                                                                                                                   | size, age, type                                                                                                                                               |
+| 05  | DUPES   | duplicate files under a root (size grouping first, then `cksum`/`shasum` only on same-size groups)                                                                                                                                                                                                                                                                                                                  | group, paths, wasted bytes                                                                                                                                    |
+| 06  | FILES   | the entries of a folder (one `ls -lniA`, no `du`), folders first, sort name / size / modified / type                                                                                                                                                                                                                                                                                                                | type, bytes, date, mode, owner and group (names, numbers as a fallback), Windows hidden attribute, link target, path; file operations (AGENTS.md §5i "FILES") |
 
 ## Keys
 
@@ -67,7 +67,7 @@ listing, `x` exclude a path (saved), `r`, `/`.
 - The order of a folder's children (by size) comes from `sort` inside the
   job, never from a bash sort on the UI thread.
 - The cache catalog is a heredoc table in `run.sh` (`id|label|os|kind|paths|
-  clean`); `caches.local.conf` (git-ignored) adds entries. `--list` needs no
+clean`); `caches.local.conf` (git-ignored) adds entries. `--list` needs no
   library, so it works from a lone folder.
 - Delete defaults to the trash (`gio trash`, `trash-put`, macOS `trash` /
   Finder, Windows Recycle Bin through PowerShell); permanent delete of more
@@ -78,7 +78,7 @@ listing, `x` exclude a path (saved), `r`, `/`.
 ## How to verify (repeatable)
 
 1. Fast checks and the portability audit (AGENTS.md §6), `./cli.sh disk
-   --help`, `./cli.sh disk --list` (also from a lone copy of the folder).
+--help`, `./cli.sh disk --list` (also from a lone copy of the folder).
 2. Frame sweep: source `run.sh`, set `HOME` to a fake path, feed `scan_apply`
    with `V|`/`M|`/`I|`/`P|` fixture lines, set `K_*`/`CP_*` by hand, feed
    `x_line` with `E|`/`N|`/`Z|`/`O|` lines, fill `G_*` and `D_*`, then per
@@ -187,7 +187,7 @@ footer now says `measuring…` instead of `0K reclaimable` until sizes exist.
   each (only when several names differ just in masked bytes).
 - Not verified: macOS (BSD `ls`/`cp`/`tar` for FILES, Finder trash, APFS system volumes, `@libc` caches),
   the real Windows Recycle Bin and Explorer, `gio trash`, `docker builder
-  prune` against a real engine, and a real TTY (mouse, `less`, live fill-in).
+prune` against a real engine, and a real TTY (mouse, `less`, live fill-in).
 
 ## Next step
 

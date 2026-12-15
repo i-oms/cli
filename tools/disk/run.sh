@@ -59,7 +59,7 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 [[ -r $UT_LIB ]] && . "$UT_LIB"
 # prog_step/prog_total count a background job's units for the busy bar
 # (lib/tui.sh); cache_job also runs under --list without the library, where
-# counting is a no-op (there is no busy bar outside the TUI).
+# counting is a no-op (there is no busy bar outside the main UI).
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
@@ -105,14 +105,14 @@ LIST_TOP=6
 LIST_BOTTOM=21
 CNT=("" "" "" "" "" "")
 LOADED=0
-JOB=""      # scan | caches | explore | files | large | dupes | act
-JOBQ=" "    # queued jobs, run in order when the current one ends
+JOB=""   # scan | caches | explore | files | large | dupes | act
+JOBQ=" " # queued jobs, run in order when the current one ends
 BUSY_MSG=""
 ACT_OK=""
-PROG_N=0    # complete lines of the running job's output already applied
-PROG_FD=0   # 1 while fd 9 reads the running job's .part file
+PROG_N=0                  # complete lines of the running job's output already applied
+PROG_FD=0                 # 1 while fd 9 reads the running job's .part file
 PROG_FILE="" PROG_PART="" # the file fd 9 is on, and a half-written last line
-RET_JOB=""  # what to rerun after term_close (on_return)
+RET_JOB=""                # what to rerun after term_close (on_return)
 IDLE_EVERY=0
 
 OSK=unix # win | mac | linux | unix (tool-local: --list runs without the library)
@@ -140,8 +140,8 @@ X_WANT="" # select this child once it is listed (after going up)
 # Caches (only the entries that exist here)
 K_ID=() K_LABEL=() K_KIND=() K_CLEAN=() K_PATHS=() K_KB=() K_PKB=() K_NOTE=()
 CP_PATH=() CP_K=() # every existing cache path and its entry
-CACHES_STATE=none # none | done (measured lazily, on the CACHES sheet)
-CACHE_ONLY=""     # measure only this cache entry (after a clean)
+CACHES_STATE=none  # none | done (measured lazily, on the CACHES sheet)
+CACHE_ONLY=""      # measure only this cache entry (after a clean)
 CLEAN_ID="" CLEAN_BEFORE=-1
 # Large files
 G_PATH=() G_BYTES=() G_MT=() G_GONE=()
@@ -158,13 +158,13 @@ FM_HID=() # Windows hidden / system attribute (hidden like dot names until .)
 FM_ORD=()
 FM_STATE=none # none | listing | done | error
 FM_ERR=""
-FM_WANT=""  # select this entry once it is listed (after going up, a rename, a new file)
-FM_SORT=0   # S: 0 name  1 size  2 modified  3 type
+FM_WANT="" # select this entry once it is listed (after going up, a rename, a new file)
+FM_SORT=0  # S: 0 name  1 size  2 modified  3 type
 FM_SORTS=(name size modified type)
-FM_HIDDEN=0 # .: show entries whose name starts with a dot
-CLIP=()     # the file clipboard: absolute paths (y copy / m move; P pastes)
+FM_HIDDEN=0  # .: show entries whose name starts with a dot
+CLIP=()      # the file clipboard: absolute paths (y copy / m move; P pastes)
 CLIP_MODE="" # copy | move
-BOOK=()     # bookmarked folders (bookmarks.conf)
+BOOK=()      # bookmarked folders (bookmarks.conf)
 BOOK_FILE=${DISK_BOOKMARKS:-"${SCRIPT_DIR}/bookmarks.conf"}
 
 EX_LIST=() # excluded paths (excludes.conf)
@@ -254,7 +254,7 @@ DUPE_KB=$SA
 
 home_short() { # path -> HSP (~ for the home folder)
 	HSP=$1
-	[[ -n ${HOME:-} && ( $1 == "$HOME" || $1 == "$HOME"/* ) ]] && HSP="~${1#"$HOME"}"
+	[[ -n ${HOME:-} && ($1 == "$HOME" || $1 == "$HOME"/*) ]] && HSP="~${1#"$HOME"}"
 }
 
 mkey() { # path -> MK, the memo variable name of that folder's measured size
@@ -549,7 +549,10 @@ cache_job() { # [id] : the size of every cache (or of one entry), one du per pat
 			printf 'P|%s|%s\n' "$i" "$kb"
 			prog_step
 			;;
-		@recycle) printf 'P|%s|-1\n' "$i"; prog_step ;;
+		@recycle)
+			printf 'P|%s|-1\n' "$i"
+			prog_step
+			;;
 		*)
 			(
 				line=$(du -sk -- "$p" 2>/dev/null)
@@ -602,7 +605,7 @@ ls_read() { # base callback : ls -l lines on stdin, the callback once per entry 
 	return 0
 }
 
-ls_entry() { # base callback : finish the entry ls_read holds -> LE_TYPE LE_NAME LE_LINK
+ls_entry() {                               # base callback : finish the entry ls_read holds -> LE_TYPE LE_NAME LE_LINK
 	local _en=$LE_NAME _ep _et=${LE_MODE:0:1} # _names: the callback sees these (dynamic scope)
 	LE_LINK=""
 	if [[ $_et == l && $_en == *" -> "* ]]; then
@@ -765,7 +768,7 @@ f_entry() { # ls_read callback of files_job (uses its n, s, sf, hs, hp, ids_u, i
 	nm_enc "$LE_LINK"
 	local hid=0
 	[[ -n $hs && $hs == *"$US$LE_NAME$US"* ]] && hid=1
-	if ((!hid && ${#hp[@]})) && [[ $LE_NAME == *[![:print:]]* || $LE_NAME == *[!\ -~]* ]]; then
+	if ((! hid && ${#hp[@]})) && [[ $LE_NAME == *[![:print:]]* || $LE_NAME == *[!\ -~]* ]]; then
 		local LC_ALL=C pt
 		for pt in "${hp[@]}"; do
 			# shellcheck disable=SC2053
@@ -826,7 +829,7 @@ win_attrib() { # dir : names in it marked hidden or system (Windows): N|name or 
 			if [[ $c == [\ -~] ]]; then
 				pat+="$bs$c"
 				star=0
-			elif ((!star)); then
+			elif ((! star)); then
 				pat+='*'
 				star=1
 			fi
@@ -916,7 +919,7 @@ files_job() { # dir sort : one ls of the folder (no du); O| is the order for the
 	}
 	sf="${BG_OUT:-${TMPDIR:-/tmp}/disk-f.$$}.s"
 	: >"$sf"
-	((s == 2)) && fl=-lniAt # newest first: ls orders it, no date parsing here
+	((s == 2)) && fl=-lniAt    # newest first: ls orders it, no date parsing here
 	if [[ $OSK == win ]]; then # hidden / system attributes, read beside ls
 		win_attrib "$dir" >"$sf.a" 2>/dev/null &
 		apid=$!
@@ -939,14 +942,16 @@ EOF
 	line=""
 	case $s in
 	2) for ((i = 0; i < n; i++)); do line+="$i "; done ;;
-	1) while IFS= read -r k; do line+="${k##*/} "; done <<EOF
+	1)
+		while IFS= read -r k; do line+="${k##*/} "; done <<EOF
 $(LC_ALL=C sort -t/ -k1,1nr -- "$sf" 2>/dev/null)
 EOF
-	;;
-	*) while IFS= read -r k; do line+="${k##*/} "; done <<EOF
+		;;
+	*)
+		while IFS= read -r k; do line+="${k##*/} "; done <<EOF
 $(LC_ALL=C sort -f -- "$sf" 2>/dev/null)
 EOF
-	;;
+		;;
 	esac
 	rm -f -- "$sf"
 	printf 'O|%s\n' "$line"
@@ -1567,7 +1572,7 @@ prog_reset() { # a new job starts: forget the old read position
 progress() { # apply the new complete lines of the running job's output
 	local f="$BG_OUT.part" line ch=1 k
 	[[ -n $BG_OUT && -r $f ]] || return 1
-	if ((!PROG_FD)) || [[ $PROG_FILE != "$f" ]]; then
+	if ((! PROG_FD)) || [[ $PROG_FILE != "$f" ]]; then
 		((PROG_FD)) && exec 9<&-
 		exec 9<"$f" || {
 			PROG_FD=0
@@ -1699,7 +1704,7 @@ job_collect() { # apply a finished job (or new progress); 0 when the screen chan
 			prog_close
 			prog_end
 			toast "✖ the $j job stopped unexpectedly — press R to retry" "$RE"
-			case $j in large) LG_STATE=done ;; dupes) DP_STATE=done ;; explore) X_STATE=done ;; files) FM_STATE=done ;; caches) CACHES_STATE=done CLEAN_ID="" ;; esac
+			case $j in scan) LOADED=1 ;; large) LG_STATE=done ;; dupes) DP_STATE=done ;; explore) X_STATE=done ;; files) FM_STATE=done ;; caches) CACHES_STATE=done CLEAN_ID="" ;; esac
 		fi
 		job_after "$j" "$k"
 		next_job || lazy_job
@@ -1764,7 +1769,7 @@ build_list() {
 	}
 	# Tab counts ("" before a sheet's first search, … while it runs)
 	n=0
-	for ((i = 0; i < ${#V_MNT[@]}; i++)); do ((V_PSEUDO[i] && !SHOW_PSEUDO)) || n=$((n + 1)); done
+	for ((i = 0; i < ${#V_MNT[@]}; i++)); do ((V_PSEUDO[i] && ! SHOW_PSEUDO)) || n=$((n + 1)); done
 	CNT[0]=$n
 	CNT[1]=""
 	[[ $X_STATE == none ]] || CNT[1]=${#X_NAME[@]}
@@ -1784,7 +1789,7 @@ build_list() {
 	case $SHEET in
 	0)
 		for ((i = 0; i < ${#V_MNT[@]}; i++)); do
-			((V_PSEUDO[i] && !SHOW_PSEUDO)) && continue
+			((V_PSEUDO[i] && ! SHOW_PSEUDO)) && continue
 			code=g
 			((V_PCT[i] >= 85)) && code=y
 			((V_PCT[i] >= 95)) && code=r
@@ -1805,7 +1810,7 @@ build_list() {
 		for ((i = 0; i < ${#X_NAME[@]}; i++)); do ((${seen[i]:-0})) || ord+=("$i"); done
 		for i in ${ord[@]+"${ord[@]}"}; do
 			((i < ${#X_NAME[@]})) || continue
-			if ((!SHOW_EX)); then
+			if ((! SHOW_EX)); then
 				((X_EXCL[i])) && continue
 				[[ ${X_KB[$i]} == -2 ]] && continue
 			fi
@@ -2417,7 +2422,7 @@ sheet_counts() {
 	case $SHEET in
 	0)
 		for ((i = 0; i < ${#V_MNT[@]}; i++)); do
-			((V_PSEUDO[i] && !SHOW_PSEUDO)) || t=$((t + V_FREE[i]))
+			((V_PSEUDO[i] && ! SHOW_PSEUDO)) || t=$((t + V_FREE[i]))
 		done
 		kb_human "$t"
 		CNP="${COUNT} volumes  ·  ${KBH} free"
@@ -2725,7 +2730,7 @@ guard_path_in() { # guard_path's checks (case rules set by the caller)
 }
 
 safe_clean_path() { # folder -> 0 when its contents may be removed as a cache
-	local rc nc=0 # case rules as in guard_path
+	local rc nc=0      # case rules as in guard_path
 	if [[ $OSK == win || $OSK == mac ]]; then
 		shopt -q nocasematch || nc=1
 		shopt -s nocasematch
@@ -2914,34 +2919,38 @@ fm_join() { # dir name -> FJ
 	if [[ $1 == / ]]; then FJ="/$2"; else FJ="$1/$2"; fi
 }
 
-do_new() { # i : a new folder or an empty file here
-	local k n p
-	fm_need i || return
-	home_short "$FM_DIR"
-	t_open "New — in $HSP"
-	ask k "  (d)irectory or (f)ile? " d
-	case $k in
-	d | D) k=folder ;;
-	f | F) k=file ;;
-	*)
-		term_close "nothing created"
-		return
-		;;
-	esac
-	ask n "  $k name: "
-	if ! ok_fname "$n"; then
-		printf '\n  %s%s — nothing created.%s\n' "$YE" "$FNW" "$R"
-		term_close "nothing created: $FNW" "$YE"
-		return
-	fi
+new_live() { # form hook
+	form_off ed 1
+	[[ $k == file ]] && form_off ed 0
+	return 0
+}
+
+new_check() { # form check -> p
+	ok_fname "$n" || {
+		form_bad n "$FNW"
+		return 1
+	}
 	fm_join "$FM_DIR" "$n"
 	p=$FJ
 	if [[ -e $p || -L $p ]]; then
-		printf '\n  %s%s already exists — nothing created.%s\n' "$YE" "$n" "$R"
-		term_close "$n already exists" "$YE"
-		return
+		form_bad n "$n already exists"
+		return 1
 	fi
-	printf '\n'
+}
+
+do_new() { # i : a new folder or an empty file here
+	local k n p="" ed
+	fm_need i || return
+	home_short "$FM_DIR"
+	t_open "New — in $HSP"
+	form_new
+	form_add k create pick folder "" "folder|file"
+	form_add n name text
+	form_add ed "open in editor" yn n
+	form_run Create new_check new_live || {
+		term_close "nothing created"
+		return
+	}
 	if [[ $k == folder ]]; then
 		run_shown w_root "$FM_DIR" mkdir -- "$p"
 	else
@@ -2952,10 +2961,7 @@ do_new() { # i : a new folder or an empty file here
 		term_close "could not create $n" "$RE"
 		return
 	fi
-	if [[ $k == file ]]; then
-		ask k "  Open it in the editor? [y/N] "
-		[[ $k == [yY]* ]] && edit_file "$p"
-	fi
+	[[ $k == file && $ed == y ]] && edit_file "$p"
 	term_close "✔ created $k $n" "$GR"
 }
 
@@ -3136,7 +3142,7 @@ fm_xfer() { # cp|mv src dst merge(0|1) : copy or move with a progress line -> RC
 	if ((stop)); then
 		RC=130
 		printf '  %s✖ stopped%s\n' "$YE" "$R"
-		if ((!merge)) && [[ -e $src || -L $src ]] && [[ -e $dst || -L $dst ]]; then
+		if ((! merge)) && [[ -e $src || -L $src ]] && [[ -e $dst || -L $dst ]]; then
 			rm -rf -- "$dst" 2>/dev/null # only the new, unfinished copy (src is still whole)
 			printf '  %sthe unfinished copy was removed%s\n' "$DI" "$R"
 		fi
@@ -3515,7 +3521,10 @@ do_extract() { # Z : unpack the selected archive into a new folder (or file, for
 		return
 	fi
 	case $AK in
-	tgz) base=${n%.*}; [[ $base == *.tar || $base == *.TAR ]] && base=${base%.*} ;;
+	tgz)
+		base=${n%.*}
+		[[ $base == *.tar || $base == *.TAR ]] && base=${base%.*}
+		;;
 	*) base=${n%.*} ;;
 	esac
 	[[ -n $base ]] || base="$n.out"
@@ -3600,7 +3609,7 @@ do_copy_path() { # Y : the selected entry's path on the clipboard
 }
 
 # --- Actions ----------------------------------------------------------------------
-t_open() { # title : leave the TUI (term_open stops the job: queue it to run again)
+t_open() { # title : open an action screen (term_open stops the job: queue it to run again)
 	prog_close
 	case $JOB in
 	scan) q_add scan front ;;
@@ -3744,7 +3753,7 @@ do_hidden() { # . on FILES
 		not_here . "hidden entries are a FILES option"
 		return
 	}
-	FM_HIDDEN=$((!FM_HIDDEN))
+	FM_HIDDEN=$((! FM_HIDDEN))
 	build_list
 	if ((FM_HIDDEN)); then toast "showing hidden entries"; else toast "hidden entries hidden"; fi
 }
@@ -4507,7 +4516,7 @@ handle_ev() {
 	KEY:v) do_view ;;
 	KEY:x) do_exclude ;;
 	KEY:X)
-		SHOW_EX=$((!SHOW_EX))
+		SHOW_EX=$((! SHOW_EX))
 		build_list
 		if ((SHOW_EX)); then toast "showing excluded rows (dim)"; else toast "excluded rows hidden"; fi
 		;;
@@ -4518,7 +4527,7 @@ handle_ev() {
 	KEY:r) do_refresh ;;
 	KEY:p)
 		if ((SHEET == 0)); then
-			SHOW_PSEUDO=$((!SHOW_PSEUDO))
+			SHOW_PSEUDO=$((! SHOW_PSEUDO))
 			build_list
 			if ((SHOW_PSEUDO)); then toast "showing every filesystem"; else toast "system filesystems hidden"; fi
 		else

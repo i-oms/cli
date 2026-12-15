@@ -36,7 +36,7 @@ restarts (`looping`), with up to 6 journal lines each (`G|`).
   script is in Alpine's apk database (`/lib/apk/db/installed`). Overrides
   go to `/etc/conf.d/<name>`; `b` off is `rc-update -a del`; `c` is `zap`.
 - launchd: `launchctl list` (user) or the `services` block of `launchctl
-  print system`, plists in the LaunchAgents/LaunchDaemons folders
+print system`, plists in the LaunchAgents/LaunchDaemons folders
   (unloaded ones too), `print-disabled`; interval plists are timers.
   `com.apple.*` and plists outside `$HOME` are vendor. Verified by reading
   and with a stub `launchctl` only.
@@ -49,10 +49,10 @@ restarts (`looping`), with up to 6 journal lines each (`G|`).
   with the "Run as administrator" hint. `wcmd` turns off MSYS path
   conversion (`/s`, `/v`, `/q:` would become paths).
 - SysV: status per name from `service --status-all` (`+`/`-`), `chkconfig
-  --list` for boot, else the `rcN.d` `S`/`K` symlinks (`-L` too, so a
+--list` for boot, else the `rcN.d` `S`/`K` symlinks (`-L` too, so a
   broken link still reads as enabled); one row per script in
   `$SERVICES_INITD`. Only a script carrying the tool's marker (`CLI Toolbox
-  services (sysv)`) is removable; a package/admin script is `vendor` and may
+services (sysv)`) is removable; a package/admin script is `vendor` and may
   only be edited (with a warning) or disabled. Full lifecycle: `t`, `R`,
   `b`, `e`, `L`, `v`, `D`, `T`, `i`, `d` all work.
 

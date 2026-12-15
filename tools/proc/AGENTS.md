@@ -18,32 +18,34 @@ on top and apps; on the tree `Space` folds and `a` unfolds all.
 **Data path.** One background `scan_job` per refresh, in two awk stages and
 one `sort`:
 
-- *Stage 1 (per backend)* prints raw `R|pid|ppid|user|cputime_cs|pct10|rss|
-  elapsed|state|nice|threads|kernel|name|args` records plus `Y|…` (cores,
+- _Stage 1 (per backend)_ prints raw `R|pid|ppid|user|cputime_cs|pct10|rss|
+elapsed|state|nice|threads|kernel|name|args` records plus `Y|…` (cores,
   memory, swap, load, uptime, `/proc/stat` CPU counters) and `N|now` (a
   centisecond clock). Linux: `ps -ww -eo pid,user:32,args` (busybox: `ps -o
-  pid,user,args`) for user and args, everything else from one
+pid,user,args`) for user and args, everything else from one
   `cat /proc/[0-9]*/stat` (comm is everything between the first `(` and the
   last `)`); `CLK_TCK`/`PAGESIZE` cached in the state dir. macOS: `ps -axo
-  …,ucomm=` + `ps -axww -o pid=,args=`, `sysctl` and `vm_stat`; `%cpu` is
+…,ucomm=` + `ps -axww -o pid=,args=`, `sysctl` and `vm_stat`; `%cpu` is
   used as is (`pct10 ≥ 0`). Windows: one `powershell.exe -Command -` with
   the script on stdin (`Win32_Process`: parent, kernel+user time, working
   set, session, threads, base priority, creation; `Win32_OperatingSystem`);
   the user is `$USERNAME` for the PowerShell's own session, `SYSTEM` for
   session 0. `winlite` (no PowerShell): `tasklist /FO CSV` only (no parent,
   no CPU).
-- *Stage 2 (`PR_AWK_MAIN`)* turns CPU time into CPU % against the previous
+- _Stage 2 (`PR_AWK_MAIN`)_ turns CPU time into CPU % against the previous
   snapshot (`$STATE_DIR/prev`: `pid cputime`, the clock and the
   `/proc/stat` totals; first sight of a pid = its lifetime average), groups
   apps by name and emits fixed-width sort keys `K|c|m|p|n|t|ac|am|an|ak`,
-  so one `LC_ALL=C sort` orders every view; the parent never sorts.
-- *Extras on a full scan* (the first, `r`, and every 30 s): ports per pid
+  so one `LC_ALL=C sort` orders every view; the parent never sorts. A last
+  `awk` joins each order into one `K|key|i i i ` line.
+- _Extras on a full scan_ (the first, `r`, and every 30 s): ports per pid
   via `lib/ports.sh` (`pt_collect`; skipped from a lone copy), Linux
   systemd unit / container id from one `grep -H '' /proc/[0-9]*/cgroup`
   (container names from `docker ps` with a 5 s watchdog), Windows services
   from `tasklist /SVC`.
 
-`scan_apply` is fork-free: arrays `X_*` (per index), `A_*` (apps), the order
+`scan_apply TEXT` (the job's output as an argument, split with `IFS`, no
+`read` per line) is fork-free: arrays `X_*` (per index), `A_*` (apps), the order
 strings, `_PX_<pid>` (pid → index), `_PC_<pid>` (children, pid order),
 `_H_<pid>`/`_HN_<pid>` sparkline history (30 samples; dead pids are
 unset), and the tree (`T_ORD`/`T_PFX`/`T_NF`, recursive walk with a visited

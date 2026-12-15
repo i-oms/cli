@@ -43,7 +43,10 @@ _SC_LIB_LOADED=1
 
 SC_BE="" SC_ST="" SC_CRON="" SC_WIN="" SC_WHERE="" SC_SQ=""
 
-sc_on_win() { case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac; return 1; }
+sc_on_win() {
+	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac
+	return 1
+}
 
 sc_sq() { # text -> SC_SQ, single-quoted for sh
 	SC_SQ="'${1//\'/\'\\\'\'}'"

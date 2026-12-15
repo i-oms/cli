@@ -61,9 +61,6 @@
       "Edit(/PLAN-DONE.md)",
       "Edit(/tools/*/PLAN.md)"
     ],
-    "deny": [
-      "Read(.env)",
-      "Read(.env.*)"
-    ]
+    "deny": ["Read(.env)", "Read(.env.*)"]
   }
 }
