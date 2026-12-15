@@ -42,7 +42,7 @@ and sudo exists. `as_root` always elevates (with `SUDO`), `w_root target …`
 only when the target is not writable, `r_root file …` only when the file is
 not readable; `cmd_label` prints the real command (with `sudo` when it will
 apply, quoting arguments with spaces or shell characters). Anything that may
-prompt for a password runs outside the TUI; `quick` (background) is used only
+prompt for a password runs on an action screen; `quick` (background) is used only
 when no root is needed (`svc_needs_root`).
 
 **Every config change is guarded.** Enable/disable, new site, edit (only
@@ -57,7 +57,7 @@ never reloads. New sites never overwrite an existing file (or its
 import, `C` copy, `n` rename, `d` remove; names are plain file names
 (`ok_name`) and `site_file` refuses a taken one (including its `.disabled`
 twin and a `sites-enabled` entry). `I` picks the file with the shared
-`pick_file` (`lib/tui.sh`): numbered listings starting in the folder the
+`pick_file` (`lib/tui.sh`): folder listings starting in the folder the
 toolbox was opened in (`$PWD`), `*.conf` files first, a typed/pasted path
 still accepted. It takes any readable file: copy (`cp`)
 or link (`ln -s`, not offered on Windows); `conf_kind` refuses a whole

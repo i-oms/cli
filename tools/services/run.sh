@@ -2069,52 +2069,47 @@ win_start_type() { # b on Windows : auto / delayed-auto / demand / disabled
 	if run_shown wsc config "$n" start= "$t"; then term_close "✔ $n start type: $t" "$GR"; else term_close "✖ could not change $n" "$RE"; fi
 }
 
+win_edit_check() {
+	[[ -n $vn$vb$vd$vt ]] && return 0
+	form_bad vn "nothing to change — fill in a field, or Esc"
+	return 1
+}
+
 win_edit() { # e on Windows : change the SCM record with sc config
-	local n=$1 a v need=0
+	local n=$1 vn vb vd vt line bad=0 cut=0
 	term_open "Edit — $n"
-	printf '  %sA service binary must speak the SCM protocol; a plain program fails with 1053.%s\n' "$DI" "$R"
-	while :; do
-		printf '\n  '
-		wsc qc "$n" 8192 | sed -n '/DISPLAY_NAME\|BINARY_PATH_NAME\|DEPENDENCIES/p' | sed 's/^[[:space:]]*/  /'
-		ask a "  d display name · b binary path · p dependencies · s description · Enter back: "
-		case $a in
-		d)
-			ask v "  new display name: "
-			if [[ -z $v ]]; then
-				printf '  cancelled.\n'
-				continue
-			fi
-			run_shown wsc config "$n" DisplayName= "$v"
-			;;
-		b)
-			ask v "  new binary path (the whole command line): "
-			if [[ -z $v ]]; then
-				printf '  cancelled.\n'
-				continue
-			fi
-			if run_shown wsc config "$n" binPath= "$v"; then need=1; fi
-			;;
-		p)
-			ask v "  dependencies (names separated by /, empty clears them): "
-			run_shown wsc config "$n" depend= "$v"
-			;;
-		s)
-			ask v "  description: "
-			if [[ -z $v ]]; then
-				printf '  cancelled.\n'
-				continue
-			fi
-			run_shown wsc description "$n" "$v"
-			;;
-		"") break ;;
-		*) printf '  %s"%s" is not one of the letters above.%s\n' "$YE" "$a" "$R" ;;
+	form_new
+	form_note "Empty fields stay as they are. Now:"
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		case $line in
+		*DISPLAY_NAME* | *BINARY_PATH_NAME*) cut=0 ;;
+		*DEPENDENCIES*) cut=1 ;;
+		*[A-Z]*_*[A-Z]*" : "* | "") cut=0 && continue ;;
+		*) ((cut)) || continue ;;
 		esac
-	done
-	if ((need)); then
-		ask a "  Restart $n to use the new binary path? [y/N] "
-		[[ $a == [yY]* ]] && run_shown win_restart "$n"
+		form_note "$line"
+	done < <(wsc qc "$n" 8192)
+	form_note "A service binary must speak the SCM protocol; a plain program fails with 1053."
+	form_add vn "display name" text
+	form_add vb "binary path" text "" "the whole command line"
+	form_add vd "depends on" text "" "service names separated by / — a single - clears them"
+	form_add vt description text
+	form_run Change win_edit_check || {
+		term_close "edit cancelled"
+		return
+	}
+	if [[ -n $vn ]]; then run_shown wsc config "$n" DisplayName= "$vn" || bad=1; fi
+	if [[ -n $vd ]]; then run_shown wsc config "$n" depend= "${vd/#-/}" || bad=1; fi
+	if [[ -n $vt ]]; then run_shown wsc description "$n" "$vt" || bad=1; fi
+	if [[ -n $vb ]]; then
+		if ! run_shown wsc config "$n" binPath= "$vb"; then
+			bad=1
+		elif confirm_yes "  Restart $n to use the new binary path? [y/N] "; then
+			run_shown win_restart "$n" || bad=1
+		fi
 	fi
-	term_close ""
+	if ((bad)); then term_close "✖ $n: a change failed — see the output" "$RE"; else term_close "✔ $n changed" "$GR"; fi
 }
 
 do_mask() { # M
@@ -2451,7 +2446,7 @@ do_edit() { # e : an override that survives package updates
 		[[ $SCOPE == user ]] && ec+=(--user)
 		ec+=(edit "$u")
 		[[ $SCOPE == system ]] && ec=(as_root "${ec[@]}")
-		if ! run_shown "${ec[@]}"; then
+		if ! run_tty "${ec[@]}"; then
 			term_close "✖ override not saved" "$RE"
 			return
 		fi
@@ -2582,7 +2577,7 @@ do_edit_full() { # E : systemctl edit --full (systemd only)
 	[[ $SCOPE == user ]] && ec+=(--user)
 	ec+=(edit --full "$u")
 	[[ $SCOPE == system ]] && ec=(as_root "${ec[@]}")
-	run_shown "${ec[@]}" || {
+	run_tty "${ec[@]}" || {
 		term_close "✖ not saved" "$RE"
 		return
 	}
@@ -2853,6 +2848,47 @@ launchd_text() {
 	printf '</dict>\n</plist>\n'
 }
 
+svc_new_check() { # form check -> N_NAME without its suffix, file, SC0
+	local w
+	N_NAME=${N_NAME%.service}
+	N_NAME=${N_NAME%.plist}
+	ok_svc_name "$N_NAME" || {
+		form_bad N_NAME "letters, digits, - _ . @ only"
+		return 1
+	}
+	case $BK in
+	systemd) file="$dir/$N_NAME.service" ;;
+	openrc | sysv) file="$dir/$N_NAME" ;;
+	launchd) file="$dir/$N_NAME.plist" ;;
+	esac
+	[[ ! -e $file ]] || {
+		form_bad N_NAME "$file already exists"
+		return 1
+	}
+	for w in ${V_UNIT[@]+"${V_UNIT[@]}"}; do
+		if [[ $w == "$N_NAME" || $w == "$N_NAME.service" ]]; then
+			form_bad N_NAME "a service named $N_NAME already exists"
+			return 1
+		fi
+	done
+	split_cmd "$N_EXEC"
+	if [[ $SC0 != /* ]]; then
+		w=""
+		[[ -n $SC0 ]] && w=$(command -v "$SC0" 2>/dev/null)
+		[[ $w == /* ]] && w=" — $SC0 is $w here"
+		[[ $w == " "* ]] || w=" (e.g. /usr/bin/node)"
+		form_bad N_EXEC "start with an absolute path$w"
+		return 1
+	fi
+	for w in $N_ENV; do
+		[[ $w == [A-Za-z_]*=* ]] || {
+			form_bad N_ENV "\"$w\" is not KEY=VALUE"
+			return 1
+		}
+	done
+	return 0
+}
+
 do_new() { # i : a new service from a template
 	need_bk || return
 	writes_ok || return
@@ -2861,7 +2897,7 @@ do_new() { # i : a new service from a template
 		not_here i "new works on the SERVICES sheet"
 		return
 	}
-	local dir file a tmp w
+	local dir file a tmp
 	case $BK in
 	systemd)
 		if [[ $SCOPE == user ]]; then dir="$HOME/.config/systemd/user"; else dir=/etc/systemd/system; fi
@@ -2882,49 +2918,26 @@ do_new() { # i : a new service from a template
 	esac
 	bk_label
 	term_open "New service ($BKL, $SCOPE)"
-	printf '  %sWritten to %s. Empty name cancels.%s\n\n' "$DI" "$dir" "$R"
-	if [[ $BK == sysv ]]; then
-		printf '  %sSysV has no supervisor: the script starts the process in the background and stops it by pid.%s\n\n' "$DI" "$R"
-	fi
-	ask N_NAME "  name         "
-	N_NAME=${N_NAME%.service}
-	N_NAME=${N_NAME%.plist}
-	if [[ -z $N_NAME ]]; then
+	N_USER="" N_TYPE=simple
+	form_new
+	form_note "Written to $dir."
+	[[ $BK == sysv ]] && form_note "SysV has no supervisor: the script starts the process in the background and stops it by pid."
+	form_add N_NAME name text "" "letters, digits, - _ . @"
+	form_add N_DESC description text "" "empty = the name"
+	form_add N_EXEC command text "" "absolute path, then arguments"
+	[[ $SCOPE == system ]] && form_add N_USER "run as user" text "" "empty = root"
+	form_add N_WD "working dir" text "" "optional"
+	form_add N_RST restart pick on-failure "" "on-failure|always|no"
+	[[ $BK == systemd ]] && form_add N_TYPE type pick simple "" "simple|exec|forking|oneshot|notify"
+	form_add N_ENV environment text "" "KEY=VALUE … (optional)"
+	form_add N_NET "after network" yn y "start after the network is up"
+	form_run Continue svc_new_check || {
 		term_close "new service cancelled"
 		return
-	fi
-	if ! ok_svc_name "$N_NAME"; then
-		printf '\n  %s"%s": use letters, digits, - _ . @ only.%s\n' "$YE" "$N_NAME" "$R"
-		term_close "new service cancelled" "$YE"
-		return
-	fi
-	case $BK in
-	systemd) file="$dir/$N_NAME.service" ;;
-	openrc | sysv) file="$dir/$N_NAME" ;;
-	launchd) file="$dir/$N_NAME.plist" ;;
-	esac
-	if [[ -e $file ]]; then
-		printf '\n  %s%s already exists — not overwriting it.%s\n' "$YE" "$file" "$R"
-		term_close "${file##*/} exists" "$YE"
-		return
-	fi
-	for ((w = 0; w < ${#V_UNIT[@]}; w++)); do
-		if [[ ${V_UNIT[$w]} == "$N_NAME" || ${V_UNIT[$w]} == "$N_NAME.service" ]]; then
-			printf '\n  %sA service named %s already exists.%s\n' "$YE" "$N_NAME" "$R"
-			term_close "$N_NAME exists" "$YE"
-			return
-		fi
-	done
-	ask N_DESC "  description  " "$N_NAME"
-	ask N_EXEC "  command      (absolute path, then arguments) "
-	split_cmd "$N_EXEC"
-	if [[ $SC0 != /* ]]; then
-		printf '\n  %sThe command must start with an absolute path (e.g. /usr/bin/node).%s\n' "$YE" "$R"
-		w=$(command -v "$SC0" 2>/dev/null)
-		[[ $w == /* ]] && printf '  %s%s is %s on this PATH.%s\n' "$DI" "$SC0" "$w" "$R"
-		term_close "new service cancelled" "$YE"
-		return
-	fi
+	}
+	N_DESC=${N_DESC:-$N_NAME}
+	if [[ $N_NET == y ]]; then N_NET=1; else N_NET=0; fi
+	[[ $N_TYPE == oneshot && $N_RST == always ]] && N_RST=on-failure
 	if [[ ! -x $SC0 ]]; then
 		printf '  %s%s is not an executable file (yet).%s\n' "$YE" "$SC0" "$R"
 		confirm_yes "  Continue anyway? [y/N] " || {
@@ -2932,30 +2945,6 @@ do_new() { # i : a new service from a template
 			return
 		}
 	fi
-	N_USER=""
-	if [[ $SCOPE == system ]]; then
-		ask N_USER "  run as user  (empty = root) "
-	fi
-	ask N_WD "  working dir  (optional) "
-	ask a "  restart      (o)n failure, (a)lways, (n)ever " o
-	case $a in [aA]*) N_RST=always ;; [nN]*) N_RST=no ;; *) N_RST=on-failure ;; esac
-	N_TYPE=simple
-	if [[ $BK == systemd ]]; then
-		ask a "  type         (s)imple, (e)xec, (f)orking, (o)neshot, (n)otify " s
-		case $a in [eE]*) N_TYPE=exec ;; [fF]*) N_TYPE=forking ;; [oO]*) N_TYPE=oneshot ;; [nN]*) N_TYPE=notify ;; esac
-		[[ $N_TYPE == oneshot && $N_RST == always ]] && N_RST=on-failure
-	fi
-	ask N_ENV "  environment  KEY=VALUE … (optional) "
-	for w in $N_ENV; do
-		[[ $w == [A-Za-z_]*=* ]] || {
-			printf '\n  %s"%s" is not KEY=VALUE — cancelled.%s\n' "$YE" "$w" "$R"
-			term_close "new service cancelled" "$YE"
-			return
-		}
-	done
-	N_NET=0
-	ask a "  start after the network is up? [Y/n] "
-	[[ $a == [nN]* ]] || N_NET=1
 	N_LOG="$HOME/Library/Logs/$N_NAME.log"
 	[[ $SCOPE == system ]] && N_LOG="/Library/Logs/$N_NAME.log"
 	printf '\n  %s%s%s\n' "$B" "$file" "$R"
@@ -3055,29 +3044,36 @@ win_backup() { # name -> prints the saved record's path (exit 1 on failure)
 	printf '%s\n' "$f"
 }
 
+win_new_check() {
+	ok_svc_name "$n" || {
+		form_bad n "letters, digits, - _ . @ only"
+		return 1
+	}
+	[[ -n $p ]] || {
+		form_bad p "which binary?"
+		return 1
+	}
+}
+
 win_new() { # i on Windows : sc create (a real service binary only)
 	local n d p a
 	term_open "New Windows service"
-	printf '  %ssc create registers a service binary. A plain program (node, python) is not one:%s\n' "$YE" "$R"
-	printf '  %sit fails to start with error 1053. Wrap those with a service host such as NSSM or WinSW.%s\n\n' "$YE" "$R"
-	ask n "  service name  "
-	[[ -n $n ]] && ok_svc_name "$n" || {
+	form_new
+	form_note "sc create registers a service binary. A plain program (node, python) is not one: it fails to start with error 1053. Wrap those with a service host such as NSSM or WinSW."
+	form_add n "service name" text
+	form_add d "display name" text "" "empty = the service name"
+	form_add p "binary path" text "" 'C:\path\service.exe and its arguments'
+	form_add a "start type" pick manual "" "manual|automatic|delayed"
+	form_run Continue win_new_check || {
 		term_close "cancelled"
 		return
 	}
-	ask d "  display name  " "$n"
-	ask p "  binary path   (C:\\path\\service.exe and arguments) "
-	[[ -n $p ]] || {
-		term_close "cancelled"
-		return
-	}
-	ask a "  start type    (m)anual, (a)utomatic, (d)elayed " m
-	case $a in [aA]*) a=auto ;; [dD]*) a=delayed-auto ;; *) a=demand ;; esac
+	case $a in automatic) a=auto ;; delayed) a=delayed-auto ;; *) a=demand ;; esac
 	confirm_yes "  Create $n? [y/N] " || {
 		term_close "cancelled"
 		return
 	}
-	if run_shown wsc create "$n" binPath= "$p" start= "$a" DisplayName= "$d"; then
+	if run_shown wsc create "$n" binPath= "$p" start= "$a" DisplayName= "${d:-$n}"; then
 		term_close "✔ $n created" "$GR"
 	else
 		term_close "✖ sc create failed" "$RE"

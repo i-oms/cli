@@ -112,8 +112,8 @@ file cannot crash startup.
 | `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filter tabs                                           |
 | `Enter`, `o`                        | open selected (install first if missing)                    |
 | `i`                                 | install selected                                            |
-| `u`                                 | uninstall selected (confirms outside the TUI)               |
-| `c`                                 | clear the selected agent's cache (confirms outside the TUI) |
+| `u`                                 | uninstall selected (confirms with a dialog)                 |
+| `c`                                 | clear the selected agent's cache (confirms with a dialog)   |
 | `r`                                 | re-detect installed state                                   |
 | `/`                                 | search (typing edits the query, Enter keeps it, Esc clears) |
 | `s`                                 | settings overlay                                            |

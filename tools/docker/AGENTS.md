@@ -58,8 +58,8 @@ up/stop/restart) go through `quick` → `act_job` with the spinner and a
 `✔`/`✖` toast, then a rescan; while one runs, other actions and `r` are
 refused with a toast. Everything interactive or destructive (`e` shell, `L`
 logs, `v` raw inspect, `S` stats, `i` run/pull/create, `d` remove/down, `K` kill,
-`c` prune, `X` context) leaves the TUI via `term_open`/`term_close`: plain
-output, the exact command printed by `run_shown`, `confirm_yes` before
+`c` prune, `X` context) opens an action screen (`term_open`/`term_close`,
+DESIGN.md §5): the exact command printed by `run_shown`, `confirm_yes` before
 anything destructive (named volumes and "all unused images" are separate
 questions), Enter to return. `term_open` traps INT to a no-op, so Ctrl-C ends
 `logs -f`/`stats`, not the tool. Compose commands run through `compose_in`,

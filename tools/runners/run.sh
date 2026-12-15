@@ -2394,7 +2394,7 @@ scope_page() { # after rn_scope -> PG_URL, the scope's runner settings; PG_WAY, 
 }
 
 ask_token() { # registration|remove url -> TOK (from the API, else pasted); 1 when none
-	local kind=$1
+	local kind=$1 ans
 	printf '  Asking GitHub for a %s token… ' "$kind"
 	if rn_token "$kind" "$2"; then
 		printf '%sok%s\n' "$GR" "$R"
@@ -2406,13 +2406,12 @@ ask_token() { # registration|remove url -> TOK (from the API, else pasted); 1 wh
 	printf '  As %s, open\n  %s\n  (%s)\n' "$PG_WHO" "$PG_URL" "$PG_WAY"
 	if [[ $kind == registration ]]; then
 		printf '  New runner › New self-hosted runner: copy the token from the "config" line.\n  It expires after one hour.\n\n'
-		printf '  Registration token (hidden, Enter cancels): '
+		ans="  Registration token (hidden, Enter cancels): "
 	else
 		printf '  Click the runner, then Remove, and copy the token from the command it shows.\n\n'
-		printf '  Removal token (hidden, Enter = none): '
+		ans="  Removal token (hidden, Enter = none): "
 	fi
-	IFS= read -rs TOK || TOK=""
-	printf '\n'
+	ask_secret TOK "$ans"
 	TOK=${TOK%$'\r'}
 	TOK=${TOK//[[:space:]]/}
 	[[ -n $TOK ]]
@@ -2568,64 +2567,79 @@ name_here() { # name [scope url] -> 0 when a runner registered from this machine
 	return 1
 }
 
-wiz_ask() { # default-name [1 = ask how many] -> W_*; 1 when cancelled
-	local ans def name=$1 re='^[A-Za-z0-9._-]{1,64}$' can=0
-	W_URL="" W_NAME="" W_LABELS="" W_GROUP="" W_EPH=0 W_REPLACE=0 W_SVC=0 W_N=1
-	def=${SCOPES[0]:-}
-	printf '  Where the runner registers: a repository (owner/repo), an organization\n  (name) or a full URL.\n\n'
-	ask ans "  Repository or organization: " "$def"
-	[[ -n $ans ]] || return 1
-	rn_scope "$ans" || {
-		printf '  %sNot a repository, organization or URL: %s%s\n' "$RE" "${ans//[[:cntrl:]]/?}" "$R"
+wiz_live() { # form hook: a group only where GitHub has them, the names it will make
+	local x
+	form_off W_GROUP 1
+	FORM_NOTES=()
+	if [[ -n $where ]] && rn_scope "$where"; then
+		[[ $SC_KIND == repos ]] || form_off W_GROUP 0
+		form_note "$SC_URL"
+	fi
+	if [[ $W_N =~ ^[1-9][0-9]?$ ]] && ((W_N > 1)); then
+		x=${W_NAME:-$W_HOST}
+		form_note "named $x-1 to $x-$W_N"
+	fi
+	[[ -z $wn ]] || form_note "$wn"
+}
+
+wiz_check() { # form check -> W_URL, OL (the labels)
+	local x re='^[A-Za-z0-9._-]{1,64}$'
+	rn_scope "$where" || {
+		form_bad where "owner/repo, an organization or a full URL"
 		return 1
 	}
 	W_URL=$SC_URL
-	local kind=$SC_KIND
-	if [[ -n ${2:-} ]]; then
-		ask ans "  How many runners (each takes one job at a time): " 1
-		[[ $ans =~ ^[1-9][0-9]?$ ]] || {
-			printf '  %sA number from 1 to 99.%s\n' "$RE" "$R"
-			return 1
-		}
-		W_N=$ans
-	fi
-	if ((W_N > 1)); then
-		ask ans "  Name, numbered -1 to -$W_N: " "$W_HOST"
-	else
-		ask ans "  Runner name: " "$name"
-	fi
-	[[ $ans =~ $re ]] && ((W_N == 1 || ${#ans} <= 61)) || {
-		printf '  %sA name holds letters, digits, dot, dash and underscore (at most 64).%s\n' "$RE" "$R"
+	[[ $W_N =~ ^[1-9][0-9]?$ ]] || {
+		form_bad W_N "a number from 1 to 99"
 		return 1
 	}
-	W_NAME=$ans
-	ask ans "  Extra labels, comma separated (Enter = none): "
-	ok_labels "$ans" || {
-		printf '  %sLabels may hold letters, digits, dot, dash and underscore.%s\n' "$RE" "$R"
+	x=${W_NAME:-$name}
+	((W_N > 1)) && x=${W_NAME:-$W_HOST}
+	[[ $x =~ $re ]] && ((W_N == 1 || ${#x} <= 61)) || {
+		form_bad W_NAME "letters, digits, dot, dash and underscore (at most 64)"
 		return 1
 	}
-	W_LABELS=$OL
-	if [[ $kind != repos ]]; then
-		ask ans "  Runner group: " "Default"
-		W_GROUP=$ans
-		[[ $W_GROUP == *[[:cntrl:]]* ]] && return 1
-	fi
-	confirm_yes "  Ephemeral (takes one job, then unregisters)? [y/N] " && W_EPH=1
-	confirm_yes "  Replace a runner of the same name on GitHub, if there is one? [y/N] " && W_REPLACE=1
+	ok_labels "$W_LABELS" || {
+		form_bad W_LABELS "labels hold letters, digits, dot, dash and underscore"
+		return 1
+	}
+	[[ $W_GROUP != *[[:cntrl:]]* ]] || {
+		form_bad W_GROUP "no control characters"
+		return 1
+	}
+}
+
+wiz_ask() { # default-name [1 = ask how many] -> W_*; 1 when cancelled
+	local name=$1 where can=0 wn=""
+	W_URL="" W_NAME="" W_LABELS="" W_GROUP=Default W_EPH=n W_REPLACE=n W_SVC=n W_N=1
 	case $RN_OS in
 	linux) [[ -d /run/systemd/system ]] && can=1 ;;
 	macos) can=1 ;;
 	windows) nt_is_admin && can=1 ;;
 	esac
-	if ((can)); then
-		printf '  Install as a service (starts at boot, restarts by itself)? [Y/n] '
-		IFS= read -r ans || ans=n
-		[[ $ans == [nN]* ]] || W_SVC=1
-	elif rn_win; then
-		printf '  %sNo Windows service: that needs an elevated shell (Run as administrator).%s\n' "$DI" "$R"
-	else
-		printf '  %sNo service here (no systemd): the runner is started in the background.%s\n' "$DI" "$R"
+	if ((!can)); then
+		if rn_win; then
+			wn="No Windows service: that needs an elevated shell (Run as administrator)."
+		else
+			wn="No service here (no systemd): the runner is started in the background."
+		fi
 	fi
+	form_new
+	form_add where "repo or org" text "${SCOPES[0]:-}" "owner/repo, an organization's name, or a full URL"
+	[[ -n ${2:-} ]] && form_add W_N "how many" text 1 "each takes one job at a time"
+	form_add W_NAME name text "" "empty = $name${2:+; several are numbered -1, -2, …}"
+	form_add W_LABELS "extra labels" text "" "comma separated, optional"
+	form_add W_GROUP "runner group" text Default
+	form_add W_EPH ephemeral yn n "takes one job, then unregisters"
+	form_add W_REPLACE replace yn n "a runner of the same name on GitHub, if there is one"
+	((can)) && form_add W_SVC service yn y "starts at boot, restarts by itself"
+	form_run Continue wiz_check wiz_live || return 1
+	if ((W_N > 1)); then W_NAME=${W_NAME:-$W_HOST}; else W_NAME=${W_NAME:-$name}; fi
+	W_LABELS=$OL
+	[[ $SC_KIND == repos ]] && W_GROUP=""
+	if [[ $W_EPH == y ]]; then W_EPH=1; else W_EPH=0; fi
+	if [[ $W_REPLACE == y ]]; then W_REPLACE=1; else W_REPLACE=0; fi
+	if [[ $W_SVC == y ]]; then W_SVC=1; else W_SVC=0; fi
 	return 0
 }
 
@@ -2799,8 +2813,7 @@ wiz_apply() { # dir -> 0 registered (and started); WZ says how it ended
 	else
 		local ans=y
 		if ((W_N == 1)); then
-			printf '  Start it now, in the background? [Y/n] '
-			IFS= read -r ans || ans=n
+			ask ans "  Start it now, in the background? [Y/n] "
 		fi
 		if [[ $ans != [nN]* ]]; then
 			run_shown rn_ctl start "$d" "" "" "" && WZ+=" and started"
@@ -3112,7 +3125,7 @@ do_latest() {
 
 do_cache() {
 	local f n=0
-	local -a files=("$CACHE_DIR"/actions-runner-*)
+	local -a names=() files=("$CACHE_DIR"/actions-runner-*)
 	[[ -e ${files[0]} ]] || {
 		toast "the download cache is empty" "$MU"
 		return
@@ -3121,9 +3134,10 @@ do_cache() {
 	printf '  folder : %s\n\n' "$CACHE_DIR"
 	for f in "${files[@]}"; do
 		[[ $f == *.ok ]] && continue
-		printf '    %s\n' "${f##*/}"
+		names+=("${f##*/}")
 		n=$((n + 1))
 	done
+	((n)) && printf '    %s\n' "${names[@]}" | act_list
 	printf '\n  Runner packages; a new runner downloads its package again.\n\n'
 	if confirm_yes "  Delete $n file(s)? [y/N] "; then
 		rm -f -- "${files[@]}"

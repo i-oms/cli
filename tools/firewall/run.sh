@@ -3145,48 +3145,50 @@ valid_src() { # text -> 0 when any, an IPv4 / IPv6 address or network
 	[[ $1 == *:* && $1 =~ ^[0-9A-Fa-f:]+(/[0-9]{1,3})?$ ]]
 }
 
-form_rule() { # [act] [dir] [proto] [ports] [src] [comment] -> F_*; 1 when cancelled
-	local a
+rule_check() { # form check
+	if [[ $F_PORTS != any ]]; then
+		[[ -n $F_PORTS ]] && valid_ports "$F_PORTS" || {
+			form_bad F_PORTS "\"$F_PORTS\" is not a port, a list, a range or any"
+			return 1
+		}
+		F_PORTS=${F_PORTS//:/-}
+	fi
+	F_SRC=${F_SRC:-any}
+	valid_src "$F_SRC" || {
+		form_bad F_SRC "\"$F_SRC\" is not an address or a network"
+		return 1
+	}
+	any_src "$F_SRC" && F_SRC=any
+	if [[ $F_PORTS == any && $F_SRC == any && $F_ACT == allow && $F_DIR == in ]]; then
+		form_bad F_PORTS "that would let everything in — give ports or a source"
+		return 1
+	fi
+	return 0
+}
+
+form_rule() { # [act] [dir] [proto] [ports] [src] [comment] -> F_*; 1 when cancelled. RULE_NOW: a note
+	local acts="allow|deny|reject"
 	F_ACT=${1:-allow} F_DIR=${2:-in} F_PROTO=${3:-tcp} F_PORTS=${4:-} F_SRC=${5:-any} F_CMT=${6:-}
-	local acts="(a)llow (d)eny (r)eject"
-	[[ $BK == ufw ]] && acts+=" (l)imit"
-	ask a "  action     $acts " "${F_ACT:0:1}"
-	case $a in [aA]*) F_ACT=allow ;; [dD]*) F_ACT=deny ;; [rR]*) F_ACT=reject ;; [lL]*) [[ $BK == ufw ]] && F_ACT=limit || F_ACT=allow ;; *) return 1 ;; esac
+	[[ $BK == ufw ]] && acts+="|limit"
+	case "|$acts|" in *"|$F_ACT|"*) ;; *) if [[ $F_ACT == limit ]]; then F_ACT=allow; else F_ACT=deny; fi ;; esac
+	form_new
+	[[ -n ${RULE_NOW:-} ]] && form_note "$RULE_NOW"
+	form_add F_ACT action pick "$F_ACT" "" "$acts"
 	if [[ $BK == firewalld ]]; then
 		F_DIR=in
 	else
-		ask a "  direction  (i)n (o)ut " "${F_DIR:0:1}"
-		case $a in [iI]*) F_DIR=in ;; [oO]*) F_DIR=out ;; *) return 1 ;; esac
+		form_add F_DIR direction pick "$F_DIR" "" "in|out"
 	fi
-	ask a "  protocol   tcp / udp / any " "$F_PROTO"
-	case $a in tcp | TCP) F_PROTO=tcp ;; udp | UDP) F_PROTO=udp ;; any | both) F_PROTO=any ;; *) return 1 ;; esac
-	ask a "  ports      80 · 80,443 · 8000-8100 · any " "${F_PORTS:-}"
-	[[ -n $a ]] || return 1
-	if [[ $a == any ]]; then
-		F_PORTS=any
-	else
-		valid_ports "$a" || {
-			printf '  %s"%s" is not a port, a list or a range.%s\n' "$YE" "$a" "$R"
-			return 1
-		}
-		F_PORTS=${a//:/-}
-	fi
-	ask a "  from       any · an address · a network (10.0.0.0/8) " "$F_SRC"
-	valid_src "$a" || {
-		printf '  %s"%s" is not an address or a network.%s\n' "$YE" "$a" "$R"
-		return 1
-	}
-	F_SRC=$a
-	any_src "$F_SRC" && F_SRC=any
-	if [[ $F_PORTS == any && $F_SRC == any && $F_ACT == allow && $F_DIR == in ]]; then
-		printf '  %sThat would let everything in. Give ports or a source.%s\n' "$YE" "$R"
-		return 1
-	fi
+	form_add F_PROTO protocol pick "$F_PROTO" "" "tcp|udp|any"
+	form_add F_PORTS ports text "$F_PORTS" "80 · 80,443 · 8000-8100 · any"
+	form_add F_SRC from text "$F_SRC" "any · an address · a network (10.0.0.0/8)"
 	if [[ $BK == netsh ]]; then
-		ask F_CMT "  rule name  " "${F_CMT:-cli-toolbox $F_PORTS/$F_PROTO}"
+		form_add F_CMT "rule name" text "$F_CMT" "empty = cli-toolbox <ports>/<protocol>"
 	elif [[ $BK != firewalld ]]; then
-		ask F_CMT "  comment    (optional) " "$F_CMT"
+		form_add F_CMT comment text "$F_CMT" "optional"
 	fi
+	form_run Continue rule_check || return 1
+	[[ $BK == netsh ]] && F_CMT=${F_CMT:-cli-toolbox $F_PORTS/$F_PROTO}
 	F_CMT=${F_CMT//|/}
 	return 0
 }
@@ -3242,7 +3244,6 @@ add_body() { # defaults… (open terminal not yet)
 	term_open "Add a rule — $BKL"
 	PLAN=()
 	if ! form_rule "$@"; then
-		printf '\n  cancelled.\n'
 		term_close "add cancelled"
 		return
 	fi
@@ -3357,13 +3358,12 @@ do_edit() { # e : delete + add (Windows: set rule … new …)
 	rule_label "$i"
 	bk_label
 	term_open "Edit a rule — $BKL"
-	printf '  now: %s  %s\n\n' "${U_ACT[$i]}" "$RL"
+	local RULE_NOW="now: ${U_ACT[$i]}  $RL"
 	local act=${U_ACT[$i]} pr=${U_PROTO[$i]} po=${U_PORTS[$i]:-any}
 	[[ $pr == all ]] && pr=any
 	local nm=${U_CMT[$i]}
 	[[ $BK == netsh ]] && nm=${U_ID[$i]} # its name (the comment field holds the group)
 	if ! form_rule "$act" "${U_DIR[$i]}" "$pr" "$po" "${U_SRC[$i]}" "$nm"; then
-		printf '\n  cancelled.\n'
 		term_close "edit cancelled"
 		return
 	fi
@@ -3747,23 +3747,18 @@ del_backup() { # index
 	fi
 }
 
-do_new_preset() {
-	local n d r x ok=1
-	local -a parts
-	term_open "New preset"
-	printf '  %sRules: "allow tcp 80,443", "deny udp 53 from 10.0.0.0/8", ";" between rules.%s\n\n' "$DI" "$R"
-	ask n "  name        "
+preset_check() {
+	local x ok
+	local -a parts=()
 	n=${n//|/}
 	n=${n// /-}
-	if [[ -z $n ]]; then
-		term_close "cancelled"
-		return
-	fi
-	ask d "  description "
-	ask r "  rules       "
+	[[ -n $n ]] || {
+		form_bad n "a name is needed"
+		return 1
+	}
 	IFS=';' read -r -a parts <<<"$r"
-	((${#parts[@]})) || ok=0
-	for x in "${parts[@]}"; do
+	ok=${#parts[@]}
+	((ok > 0)) && for x in "${parts[@]}"; do
 		trim_to x "$x"
 		preset_rule "$x"
 		case $PA in allow | deny | reject | limit) ;; *) ok=0 ;; esac
@@ -3771,11 +3766,23 @@ do_new_preset() {
 		valid_ports "$PPORTS" || ok=0
 		valid_src "$PS" || ok=0
 	done
-	if ((! ok)); then
-		printf '\n  %sNot valid: each rule is "<allow|deny|reject|limit> <tcp|udp> <ports> [from <source>]".%s\n' "$YE" "$R"
-		term_close "preset not saved" "$YE"
+	((ok > 0)) && return 0
+	form_bad r "each rule is <allow|deny|reject|limit> <tcp|udp> <ports> [from <source>]"
+	return 1
+}
+
+do_new_preset() {
+	local n d r
+	term_open "New preset"
+	form_new
+	form_note 'Rules: "allow tcp 80,443", "deny udp 53 from 10.0.0.0/8", ";" between rules.'
+	form_add n name text
+	form_add d description text
+	form_add r rules text
+	form_run Save preset_check || {
+		term_close "cancelled"
 		return
-	fi
+	}
 	printf '%s|%s|%s\n' "$n" "${d//|/}" "${r//|/}" >>"$PRESETS_FILE" || {
 		term_close "could not write $PRESETS_FILE" "$RE"
 		return
@@ -3934,7 +3941,7 @@ do_view() { # v
 		local i=$GI
 		rule_label "$i"
 		term_open "Rule — $RL"
-		{
+		rule_view() {
 			printf '  %s\n\n' "${U_RAW[$i]}"
 			case $BK in
 			netsh) nt_nopc netsh.exe advfirewall firewall show rule "name=${U_ID[$i]}" verbose ;;
@@ -3946,7 +3953,8 @@ do_view() { # v
 				;;
 			*) raw_status ;;
 			esac
-		} 2>&1 | if command -v less >/dev/null 2>&1; then less -R; else cat; fi
+		}
+		page rule_view
 		term_close
 		;;
 	2)
@@ -3972,7 +3980,7 @@ do_view() { # v
 	*)
 		bk_label
 		term_open "Raw status — $BKL"
-		raw_status 2>&1 | if command -v less >/dev/null 2>&1; then less -R; else cat; fi
+		page raw_status
 		term_close
 		;;
 	esac

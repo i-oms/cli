@@ -2105,7 +2105,7 @@ bulk_remove() {
 		return
 	fi
 	term_open "Remove ${#args[@]} $what"
-	for nm in "${names[@]}"; do printf '    %s\n' "$nm"; done
+	for nm in "${names[@]}"; do printf '    %s\n' "$nm"; done | act_list
 	printf '\n'
 	local -a cmd=()
 	case $SHEET in
@@ -2220,11 +2220,7 @@ do_history() { # H : an image's layers
 	action_busy && return
 	item_key 1 "$GI"
 	term_open "History — $IK"
-	if command -v less >/dev/null 2>&1; then
-		dk history --no-trunc --format 'table {{.CreatedSince}}\t{{.Size}}\t{{.CreatedBy}}' "${I_ID[$GI]}" 2>&1 | less -RS
-	else
-		dk history --format 'table {{.CreatedSince}}\t{{.Size}}\t{{.CreatedBy}}' "${I_ID[$GI]}" 2>&1
-	fi
+	page dk history --no-trunc --format 'table {{.CreatedSince}}\t{{.Size}}\t{{.CreatedBy}}' "${I_ID[$GI]}"
 	term_close
 }
 
@@ -2317,7 +2313,8 @@ do_shell() { # container index
 	action_busy && return
 	term_open "Shell — ${C_NAME[$i]}"
 	printf '  %sbash when the image has it, else sh · exit to return%s\n\n' "$DI" "$R"
-	dk_tty exec -it "${C_ID[$i]}" sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'
+	run_tty dk_tty exec -it "${C_ID[$i]}" sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'
+	TERM_NOWAIT=1 # the user left the shell; run_tty already held an error
 	term_close "left ${C_NAME[$i]}"
 }
 
@@ -2394,24 +2391,37 @@ do_stats() { # S
 	term_close
 }
 
+run_check() { # form check of do_run (sees its locals)
+	[[ -n $img ]] || {
+		form_bad img "an image is needed"
+		return 1
+	}
+}
+
+net_check() { # form check of new_item's network page
+	[[ -n $name ]] || {
+		form_bad name "a network needs a name"
+		return 1
+	}
+}
+
 do_run() { # [image] : docker run with prompts
 	need_engine || return
 	action_busy && return
 	local img name ports envs extra cmd mode p
 	term_open "Run a container"
-	printf '  %sLeave a field empty to skip it. Lists are separated by spaces.%s\n\n' "$DI" "$R"
-	ask img "  image     " "${1:-}"
-	if [[ -z $img ]]; then
-		printf '\n  cancelled — no image given.\n'
+	form_new
+	form_add img image text "${1:-}" "name[:tag] — pulled first when it is not here"
+	form_add name name text "" "empty = docker picks one"
+	form_add ports ports text "" "host:container, separated by spaces, e.g. 8080:80"
+	form_add envs env text "" "KEY=value, separated by spaces"
+	form_add extra options text "" "more docker run flags, e.g. -v data:/data"
+	form_add cmd command text "" "empty = the image's own command"
+	form_add mode mode pick detached "interactive opens a terminal; the container is removed on exit" "detached|interactive"
+	if ! form_run "Run it" run_check; then
 		term_close "run cancelled"
 		return
 	fi
-	ask name "  name      "
-	ask ports "  ports     (host:container, e.g. 8080:80) "
-	ask envs "  env       (KEY=value) "
-	ask extra "  options   (more docker run flags, e.g. -v data:/data) "
-	ask cmd "  command   "
-	ask mode "  detached (d) or interactive, removed on exit (i)? " d
 	local -a args=(run) xs=()
 	if [[ $mode == [iI]* ]]; then args+=(-it --rm); else args+=(-d); fi
 	[[ -n $name ]] && args+=(--name "$name")
@@ -2427,7 +2437,7 @@ do_run() { # [image] : docker run with prompts
 		args+=("${xs[@]}")
 	fi
 	printf '\n'
-	if [[ $mode == [iI]* ]]; then run_shown dk_tty "${args[@]}"; else run_shown dk "${args[@]}"; fi
+	if [[ $mode == [iI]* ]]; then run_tty dk_tty "${args[@]}"; else run_shown dk "${args[@]}"; fi
 	if ((RC == 0)); then term_close "container from $img started" "$GR"; else term_close "docker run failed (code $RC)" "$RE"; fi
 }
 
@@ -2459,9 +2469,13 @@ new_item() { # i
 		;;
 	2)
 		term_open "Create a volume"
-		ask name "  name    (empty = generated) "
-		ask drv "  driver  " local
-		printf '\n'
+		form_new
+		form_add name name text "" "empty = generated"
+		form_add drv driver text local "local, or a volume plugin"
+		if ! form_run Create; then
+			term_close "create cancelled"
+			return
+		fi
 		if [[ -n $name ]]; then
 			run_shown dk volume create --driver "$drv" "$name"
 		else
@@ -2471,14 +2485,13 @@ new_item() { # i
 		;;
 	3)
 		term_open "Create a network"
-		ask name "  name    "
-		if [[ -z $name ]]; then
-			printf '\n  cancelled — a network needs a name.\n'
+		form_new
+		form_add name name text
+		form_add drv driver text bridge "bridge, overlay, macvlan, ipvlan or a plugin"
+		if ! form_run Create net_check; then
 			term_close "create cancelled"
 			return
 		fi
-		ask drv "  driver  " bridge
-		printf '\n'
 		if run_shown dk network create --driver "$drv" "$name"; then
 			term_close "network $name created" "$GR"
 		else
@@ -2627,8 +2640,7 @@ bulk_kill() { # K with marks: SIGKILL every marked running/paused container
 		return
 	fi
 	term_open "Kill ${#ids[@]} containers"
-	for i in "${names[@]}"; do printf '    %s
-' "$i"; done
+	for i in "${names[@]}"; do printf '    %s\n' "$i"; done | act_list
 	printf '
   Sends SIGKILL: the processes get no chance to shut down cleanly.
 

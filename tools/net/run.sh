@@ -3808,38 +3808,43 @@ do_new() { # i
 	esac
 }
 
+lookup_check() { # form check -> n, s, DT
+	nk_trim n "$n"
+	nk_trim s "$s"
+	nk_valid_host "$n" || {
+		form_bad n "a host name or address"
+		return 1
+	}
+	if [[ $t != automatic ]]; then
+		dns_type_ok "$t"
+	elif nk_is_ip "$n"; then
+		DT=PTR
+	else
+		DT=A
+	fi
+	[[ -z $s ]] || nk_valid_host "$s" || {
+		form_bad s "a resolver address"
+		return 1
+	}
+}
+
 new_lookup() {
 	job_free || return
 	local n t s c
 	term_open "New DNS lookup"
-	printf '  %sTypes: %s. Empty name cancels.%s\n\n' "$DI" "$DNS_TYPES" "$R"
-	ask n "  name or address      "
-	nk_trim n "$n"
-	if [[ -z $n ]]; then
+	form_new
+	form_add n "name or address" text
+	form_add t "record type" pick automatic "automatic: A for a name, PTR for an address" "automatic|${DNS_TYPES// /|}"
+	form_add s resolver text "" "empty = the system's"
+	form_add c compare yn n "with $RESOLVERS too"
+	form_run "Look up" lookup_check || {
 		term_close "lookup cancelled"
 		return
-	fi
-	if ! nk_valid_host "$n"; then
-		printf '\n  %s"%s" is not a host name or address.%s\n' "$YE" "$n" "$R"
-		term_close "not a host name: $n" "$YE"
-		return
-	fi
-	if nk_is_ip "$n"; then ask t "  record type          " PTR; else ask t "  record type          " A; fi
-	if ! dns_type_ok "$t"; then
-		printf '\n  %s"%s" is not one of: %s%s\n' "$YE" "$t" "$DNS_TYPES" "$R"
-		term_close "unknown record type: $t" "$YE"
-		return
-	fi
-	ask s "  resolver (empty = system) "
-	nk_trim s "$s"
-	if [[ -n $s ]] && ! nk_valid_host "$s"; then
-		term_close "not a resolver address: $s" "$YE"
-		return
-	fi
-	ask c "  compare with $RESOLVERS too? [y/N] "
+	}
+	TERM_NOWAIT=1
 	term_close ""
 	set_sheet 1
-	if [[ $c == [yY]* ]]; then start_dns "$n" "$DT" "$s" compare; else start_dns "$n" "$DT" "$s"; fi
+	if [[ $c == y ]]; then start_dns "$n" "$DT" "$s" compare; else start_dns "$n" "$DT" "$s"; fi
 }
 
 new_trace() {
@@ -3863,79 +3868,127 @@ new_trace() {
 	build_list
 }
 
-check_form() { # index (-1 = new) : add or edit a watched target in the open terminal
-	local i=$1 k t l o a v
-	local ok="" ko="" ex="" co="" sl="" cn="" ty="" sv="" to=""
-	if ((i >= 0)); then
-		k=${W_KIND[$i]} t=${W_TGT[$i]} l=${W_LBL[$i]} o=${W_OPT[$i]}
-		term_open "Edit check — ${l:-$t}"
-	else
-		k=http t="" l="" o=""
-		term_open "New check"
-		printf '  %sping a host · tcp host:port · http(s) URL · dns name. Empty target cancels.%s\n\n' "$DI" "$R"
-		ask a "  kind: (h)ttp, (p)ing, (t)cp, (d)ns " h
-		case $a in [pP]*) k=ping ;; [tT]*) k=tcp ;; [dD]*) k=dns ;; *) k=http ;; esac
-	fi
-	case $k in
-	http) ask v "  URL          " "$t" ;;
-	tcp) ask v "  host:port    " "$t" ;;
-	*) ask v "  host / name  " "$t" ;;
+WK_KEYS="expect contains method header follow insecure cert type server count slow timeout"
+wk_keys() { # kind -> WKK, the options it takes
+	case $1 in
+	http) WKK="expect contains slow timeout follow method header insecure cert" ;;
+	ping) WKK="count slow timeout" ;;
+	tcp) WKK="expect slow timeout" ;;
+	*) WKK="type server expect slow" ;;
 	esac
+}
+
+check_live() { # form hook: the options of this kind
+	local x
+	wk_keys "$k"
+	for x in $WK_KEYS; do form_off "o_$x" 1; done
+	FORM_NOTES=()
+	case $k in
+	http) form_note "Target: a URL; https:// is added when missing." ;;
+	ping) form_note "Target: a host name or address." ;;
+	tcp) form_note "Target: host:port." ;;
+	*) form_note "Target: the name to look up." ;;
+	esac
+	[[ $more == y ]] || return 0
+	for x in $WKK; do form_off "o_$x" 0; done
+	case $k in
+	http) form_note "expect: status codes, 200,3xx" ;;
+	tcp) form_note "expect: open or closed" ;;
+	dns) form_note "expect: text the answer must hold" ;;
+	esac
+}
+
+check_check() { # form check -> v (the target), l, newo (the options)
+	local x c
 	nk_trim v "$v"
-	if [[ -z $v ]]; then
-		term_close "check cancelled"
-		return
-	fi
-	[[ $k == http && $v != http://* && $v != https://* ]] && v="https://$v"
-	if ! watch_valid "$k" "$v"; then
-		printf '\n  %s"%s" is not a valid %s target.%s\n' "$YE" "$v" "$k" "$R"
-		term_close "not a valid $k target" "$YE"
-		return
-	fi
-	local curkey=""
-	((i >= 0)) && curkey=${W_KEY[$i]}
+	[[ $k == http && -n $v && $v != http://* && $v != https://* ]] && v="https://$v"
+	[[ -n $v ]] && watch_valid "$k" "$v" || {
+		form_bad v "\"$v\" is not a valid $k target"
+		return 1
+	}
 	if [[ "$k:$v" != "$curkey" ]] && watch_of "$k:$v"; then
-		printf '\n  %salready watched.%s\n' "$YE" "$R"
-		term_close "$v is already watched" "$YE"
-		return
+		form_bad v "already watched"
+		return 1
 	fi
-	ask l "  label        " "$l"
-	l=${l//|/!}
-	# Options: shown with their current value; Enter keeps it, "-" clears it.
-	local -a keys=()
-	case $k in
-	http) keys=(expect contains slow timeout follow method header insecure cert) ;;
-	ping) keys=(count slow timeout) ;;
-	tcp) keys=(expect slow timeout) ;;
-	dns) keys=(type server expect slow) ;;
-	esac
-	local newo="" key cur
-	printf '  %soptions (Enter keeps, - clears):%s\n' "$DI" "$R"
-	for key in "${keys[@]}"; do
-		nk_opt "$o" "$key" ""
-		cur=$OV
-		ask a "    $(printf '%-9s' "$key")" "$cur"
-		nk_trim a "$a"
-		[[ $a == - ]] && a=""
-		a=${a//|/!}
-		a=${a//;/,}
-		[[ -n $a ]] || continue
-		case $key in
+	newo=""
+	wk_keys "$k"
+	for x in $WKK; do
+		c="o_$x"
+		c=${!c}
+		nk_trim c "$c"
+		c=${c//|/!}
+		c=${c//;/,}
+		case $x in follow | insecure) case $c in yes) c=1 ;; no) c=0 ;; *) c="" ;; esac ;; esac
+		[[ -n $c && $c != default ]] || continue
+		case $x in
 		slow | timeout | count | cert)
-			[[ $a =~ ^[0-9]+$ ]] || {
-				printf '    %s%s must be a number — dropped%s\n' "$YE" "$key" "$R"
-				continue
+			[[ $c =~ ^[0-9]+$ ]] || {
+				form_bad "o_$x" "$x must be a number"
+				return 1
 			}
 			;;
-		type) dns_type_ok "$a" && a=$DT || {
-			printf '    %sunknown type — dropped%s\n' "$YE" "$R"
-			continue
-		} ;;
-		follow | insecure) [[ $a == 0 || $a == 1 ]] || continue ;;
-		server) nk_valid_host "$a" || continue ;;
+		type)
+			dns_type_ok "$c" || {
+				form_bad o_type "one of: $DNS_TYPES"
+				return 1
+			}
+			c=$DT
+			;;
+		server)
+			nk_valid_host "$c" || {
+				form_bad o_server "not a host name or address"
+				return 1
+			}
+			;;
 		esac
-		newo+="${newo:+;}$key=$a"
+		newo+="${newo:+;}$x=$c"
 	done
+	return 0
+}
+
+check_form() { # index (-1 = new) : add or edit a watched target in the open terminal
+	local i=$1 k=http v="" l="" o="" a x curkey="" newo="" more=n
+	local o_expect o_contains o_method o_header o_follow o_insecure o_cert o_type o_server o_count o_slow o_timeout
+	if ((i >= 0)); then
+		k=${W_KIND[$i]} v=${W_TGT[$i]} l=${W_LBL[$i]} o=${W_OPT[$i]} curkey=${W_KEY[$i]}
+		[[ -n $o && $o != paused=1 ]] && more=y
+		term_open "Edit check — ${l:-$v}"
+	else
+		term_open "New check"
+	fi
+	form_new
+	((i < 0)) && form_add k kind pick http "" "http|ping|tcp|dns"
+	form_add v target text "$v"
+	form_add l label text "$l" "optional"
+	form_add more "more options" yn "$more"
+	for x in $WK_KEYS; do
+		nk_opt "$o" "$x" ""
+		case $x in
+		expect) form_add o_expect expect text "$OV" "empty = the default" ;;
+		contains) form_add o_contains "page contains" text "$OV" ;;
+		method) form_add o_method method text "$OV" "GET, HEAD or POST; empty = the default" ;;
+		header) form_add o_header header text "$OV" "Name: value" ;;
+		follow | insecure)
+			case $OV in 1) OV=yes ;; 0) OV=no ;; *) OV=default ;; esac
+			if [[ $x == follow ]]; then
+				form_add o_follow "follow redirects" pick "$OV" "" "default|yes|no"
+			else
+				form_add o_insecure "skip TLS check" pick "$OV" "accept any certificate" "default|yes|no"
+			fi
+			;;
+		cert) form_add o_cert "certificate days" text "$OV" "warn when fewer days are left" ;;
+		type) form_add o_type "record type" text "$OV" "$DNS_TYPES" ;;
+		server) form_add o_server resolver text "$OV" "empty = the system's" ;;
+		count) form_add o_count count text "$OV" "packets per check" ;;
+		slow) form_add o_slow "slow above (ms)" text "$OV" ;;
+		timeout) form_add o_timeout timeout text "$OV" "seconds" ;;
+		esac
+	done
+	form_run Save check_check check_live || {
+		term_close "check cancelled"
+		return
+	}
+	l=${l//|/!}
 	nk_opt "$o" paused 0
 	[[ $OV == 1 ]] && newo+="${newo:+;}paused=1"
 	if ((i >= 0)); then

@@ -9,6 +9,10 @@ frames_seed() {
 	_FR_SEEDED=1
 	TUI_TITLE="CLI TOOLBOX"
 	TUI_DWG="TBX-000"
+	# The action screens of lib/tui.sh (input, dialog, form, viewer, picker) are
+	# drawn by their own loops, so render hands over to fr_act for those states.
+	eval "fr_list_$(declare -f render)"
+	render() { if [[ -n $FR_ACT ]]; then fr_act; else fr_list_render; fi; }
 
 	# Two stress rows and one broken one, after the real catalog. The long
 	# name and the wide-character name show clipping; the last row has no
@@ -25,10 +29,45 @@ frames_seed() {
 	return 0
 }
 
+FR_ACT=""
+fr_act() { # one frame of an action screen: the first key read ends the subshell
+	(
+		read_ev() { exit 0; }
+		read() { return 1; } # "no keys waiting": draw
+		act_raw() { :; }
+		ACT_ON=1
+		ACT_TITLE="Remove frame-fixture-a-very-long-object-name-that-must-clip-at-every-width"
+		act_chrome
+		case $FR_ACT in
+		actinput) act_edit 0 "HostName (an IP address or a DNS name that the server answers to, whichever is shorter)" "frame-default.example.com" ;;
+		actyesno) act_yesno "Delete frame-fixture-a-very-long-object-name and everything that depends on it?" 1 ;;
+		actform)
+			local a b c d e
+			form_new
+			form_add a "a label longer than its column" text "a long value that has to scroll inside its field: /var/lib/frame/fixture/path" "a hint that is too long for a narrow window and so it must be cut"
+			form_add b token secret "frame-secret"
+			form_add c service yn y
+			form_add d mode pick "" "" "a long option that must be cut at narrow widths, with more text|two"
+			form_add e folder text
+			FORM_NOTES=("a note under the fields that is wider than the narrowest window allows")
+			form_run Continue
+			;;
+		actview)
+			VW=("xplain line" "x$GR● a colored line$R that is long enough to be clipped at every width of the grid, however wide the terminal is: $SCRATCH/$SCRATCH/$SCRATCH/$SCRATCH" x)
+			local i
+			for ((i = 0; i < 60; i++)); do VW+=("xline $i"); done
+			act_view "Inspect frame-fixture"
+			;;
+		actpick) ACT_PF="" pick_file ACT_PF "$ROOT" '*.md' ;;
+		esac
+	)
+}
+
 frames_states() {
 	# No busy state: the dispatcher has no background job (the toast covers
 	# the status line). The full sweep adds the scrolled and broken rows.
-	printf '%s\n' list help settings search noresults toast compact smallfull tiny groupdata other groupsearch
+	printf '%s\n' list help settings search noresults toast compact smallfull tiny groupdata other groupsearch \
+		actinput actyesno actform actview actpick
 	((FR_QUICK)) && return 0
 	printf '%s\n' end missing
 }
@@ -37,7 +76,7 @@ frames_deep() {
 	# The full 40-200 x 8-50 geometry sweep covers these states; every other
 	# state gets the boundary grid. list carries both layouts (auto switches
 	# at 64x16), help is the overlay that has to fit at every size.
-	printf '%s\n' list help groupdata
+	printf '%s\n' list help groupdata actform actview
 }
 
 frames_apply() { # STATE
@@ -56,7 +95,9 @@ frames_apply() { # STATE
 	FRAME_CLEAR=0
 	FR_COLS=""
 	FR_ROWS=""
+	FR_ACT=""
 	case $st in
+	act*) FR_ACT=$st ;;
 	help) HELP=1 ;;
 	settings)
 		SETTINGS=1

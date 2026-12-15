@@ -85,7 +85,7 @@ once (and compares the installed schedule → `stale`) or `schtasks /Query
 
 **TUI.** Sheets jobs / snapshots (of `SJ`, the job last selected on sheet 01) / log. `IDLE_EVERY=1` + `sheet_idle`: while any job's lock is held, a
 rescan every 5 s shows its end. `Enter` runs through `quick` (background,
-spinner); `R`, restores, deletes, retention and the wizard run in the open.
+spinner); `R`, restores, deletes, retention and the job form run on an action screen.
 Restore verifies first; folder restores default to
 `<dest>/restore-<id>-<ts>`, pattern restores use the manifest + `tar -T`;
 `guard_source` demands the source path typed when the target is the source,

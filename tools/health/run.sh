@@ -4119,16 +4119,7 @@ open_tool() { # tool : run another toolbox tool as a hosted child, like the tool
 		host_exit quit
 		return 0
 	fi
-	if ((rc != HOST_RC_BACK)); then
-		printf '\n'
-		if ((rc == 0)); then
-			printf '  %s%s returned%s\n' "$DI" "$name" "$R"
-		else
-			printf '  %s%s exited with code %s%s\n' "$YE" "$name" "$rc" "$R"
-		fi
-		printf '\n  %sPress Enter to return to %s…%s' "$DI" "$TUI_NAME" "$R"
-		read -r _ || true
-	fi
+	((rc != HOST_RC_BACK)) && act_after "$name" "$rc"
 	init_term
 	printf '\e[2J\e[H'
 	refresh_size
@@ -4675,8 +4666,53 @@ custom_gate() { # 0 when custom.conf may be written (it is ours, or there is non
 	return 1
 }
 
+custom_live() { # form hook: what this kind needs
+	local f off=0
+	[[ $kind == notify ]] && off=1
+	for f in exp tmo sev; do form_off "$f" "$off"; done
+	FORM_NOTES=()
+	case $kind in
+	cmd)
+		form_note "Your command, run as you."
+		form_note "expect: exit=N (default exit=0) · out=TEXT (stdout contains) · re=REGEX"
+		;;
+	http)
+		form_note "Target: a URL. It only runs while network checks are on (N)."
+		form_note "expect: status=ok (the default: 2xx/3xx) · status=N · out=TEXT (page contains)"
+		;;
+	tcp)
+		form_note "Target: HOST:PORT. It only runs while network checks are on (N)."
+		form_note "expect: open (the default) · closed"
+		;;
+	tls)
+		form_note "Target: HOST:PORT. It only runs while network checks are on (N)."
+		form_note "expect: days=N (default days=14), fails when N days or fewer are left"
+		;;
+	*) form_note "The report hook: your command gets the report on stdin." ;;
+	esac
+}
+
+custom_check() { # form check: the one parser, on copies of the list without the edited row
+	local -a names=(${U_NAME[@]+"${U_NAME[@]}"})
+	local -a U_NAME U_KIND U_EXP U_TMO U_SEV U_TGT U_ON
+	U_NAME=(${names[@]+"${names[@]}"}) U_KIND=() U_EXP=() U_TMO=() U_SEV=() U_TGT=() U_ON=()
+	((i >= 0)) && U_NAME[i]=""
+	[[ $name != *"|"* && $exp != *"|"* ]] || {
+		form_bad "$([[ $name == *"|"* ]] && printf name || printf exp)" "no | here"
+		return 1
+	}
+	hl_custom_line "$name|$kind|$exp|$tmo|$sev|$tgt" 1 && return 0
+	case $HB in
+	*name*) form_bad name "$HB" ;;
+	timeout*) form_bad tmo "$HB" ;;
+	expect* | exit* | status* | "bad regular"*) form_bad exp "$HB" ;;
+	*) form_bad tgt "$HB" ;;
+	esac
+	return 1
+}
+
 custom_form() { # new | edit
-	local mode=$1 i=-1 name kind exp tmo sev tgt line a def
+	local mode=$1 i=-1 name kind exp tmo sev tgt line
 	custom_gate || return 0
 	if [[ $mode == edit ]]; then
 		sel_gi && ((GI < IX_BAD)) || {
@@ -4689,41 +4725,18 @@ custom_form() { # new | edit
 	else
 		name="" kind=cmd exp="" tmo=10 sev=warn tgt=""
 		t_open "New custom check"
-		say "kinds: cmd (your command), http (a URL), tcp (HOST:PORT),"
-		say "       tls (HOST:PORT, days left), notify (the report hook)"
-		say "${DI}http, tcp and tls only run while network checks are on (N).${R}"
-		printf '\n'
 	fi
-	ask name "  Name " "$name"
-	[[ -n $name ]] || {
+	form_new
+	form_add name name text "$name" "letters, digits, . _ -"
+	form_add kind kind pick "$kind" "" "cmd|http|tcp|tls|notify"
+	form_add tgt "command / target" text "$tgt"
+	form_add exp expect text "$exp" "empty = the kind's default"
+	form_add tmo "timeout (s)" text "$tmo" "1-300"
+	form_add sev "when it fails" pick "$sev" "" "warn|crit"
+	form_run Continue custom_check custom_live || {
 		term_close "nothing saved"
 		return 0
 	}
-	ask kind "  Kind (cmd / http / tcp / tls / notify) " "$kind"
-	case $kind in
-	cmd) def="exit=0" a="  Command line: " ;;
-	http) def="status=ok" a="  URL: " ;;
-	tcp) def=open a="  HOST:PORT: " ;;
-	tls) def="days=14" a="  HOST:PORT: " ;;
-	notify) def="" a="  Command (gets the report on stdin): " ;;
-	*)
-		term_close "kind is cmd, http, tcp, tls or notify" "$YE"
-		return 0
-		;;
-	esac
-	if [[ -n $tgt ]]; then ask tgt "$a" "$tgt"; else ask tgt "$a"; fi
-	if [[ $kind != notify ]]; then
-		[[ $mode == edit && -n $exp ]] && def=$exp
-		case $kind in
-		cmd) say "${DI}expect: exit=N · out=TEXT (stdout contains) · re=REGEX${R}" ;;
-		http) say "${DI}expect: status=ok (2xx/3xx) · status=N · out=TEXT (page contains)${R}" ;;
-		tcp) say "${DI}expect: open · closed${R}" ;;
-		tls) say "${DI}expect: days=N (fails when N days or fewer are left)${R}" ;;
-		esac
-		ask exp "  Expect " "$def"
-		ask tmo "  Timeout, seconds " "$tmo"
-		ask sev "  When it fails (warn / crit) " "$sev"
-	fi
 	line="$name|$kind|$exp|$tmo|$sev|$tgt"
 	# Validate through the one parser, against the list without the edited row.
 	local -a sn=("${U_NAME[@]+"${U_NAME[@]}"}") sk=("${U_KIND[@]+"${U_KIND[@]}"}") se=("${U_EXP[@]+"${U_EXP[@]}"}")
@@ -4742,7 +4755,6 @@ custom_form() { # new | edit
 		U_SEV[i]=${U_SEV[$last]} U_TGT[i]=${U_TGT[$last]}
 		unset "U_NAME[$last]" "U_KIND[$last]" "U_EXP[$last]" "U_TMO[$last]" "U_SEV[$last]" "U_TGT[$last]" "U_ON[$last]"
 	fi
-	printf '\n'
 	say "This will be saved and, for cmd and notify, run as you (${USER:-${USERNAME:-?}}):"
 	printf '\n    %s%s%s\n\n' "$B" "$line" "$R"
 	if confirm_yes "  Save it? [y/N] "; then

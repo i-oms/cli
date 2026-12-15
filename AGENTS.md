@@ -552,7 +552,7 @@ non-empty `group=` from `tool.conf`), tool list with details pane (command,
 folder, entry, group, state), search that spans all groups, help and
 settings overlays, mouse select/run and tab clicks, `←`/`→`, `Tab`/
 `Shift-Tab` and `h`/`l` to cycle groups, a `u`
-action that removes the launcher command (confirmed outside the TUI, toast on
+action that removes the launcher command (confirmed on an action screen, toast on
 return), compact mode below 64×16 and a clipped notice below 40×8. Its preferences live in
 `settings.conf` at the repo root (next to the dispatcher's entry). Launching a
 tool from the TUI holds it in the dispatcher, not in place of it, and never
@@ -561,8 +561,8 @@ alternate screen, `draw_handoff` shows `CLI TOOLBOX › <tool>` with an
 "opening <tool>…" line, and the tool runs as a child on that same screen. A
 hosted tool ends with `leave_term`, which hands the screen back as it is, so
 the round trip has no flash of the shell. A plain tool's output (and any
-prompt it leaves) prints under the hand-off header and stays readable, and a
-`Press Enter` step returns to the toolbox with a refreshed list and a status
+prompt it leaves) prints under the hand-off header and stays readable, and an
+Enter step in the dock (`act_after`) returns to the toolbox with a refreshed list and a status
 toast. `restore_term` leaves the alternate screen only when this process
 entered it (`ALT_ON`). The child gets
 `TOOLBOX_HOST=1`; a tool that exits with `HOST_RC_BACK` (200, its `q`/`b`) returns
@@ -1029,7 +1029,8 @@ Do not "fix" it by clipping the line afterwards.
   as `?`: `add_row`, `det_field` and `dl_wrap` apply it, so pass them plain
   text and the color code separately — an escape sequence inside a name or
   value is shown as `?[…`, never run) and the sheet layer (`sheet_*`, `add_row`, `det_*`,
-  `dl_*`, `term_open`/`term_close`, `run_shown`, `ask`, `page`, `quick`) and
+  `dl_*`, `quick`), the action screens (`term_open`/`term_close`, `run_shown`,
+  `run_tty`, `ask`, `ask_secret`, `form_*`, `pick_file`, `page`, `act_*`) and
   the privilege helpers (`pick_sudo`, `needs_sudo`, `as_root`, `writable`,
   `w_root`, `r_root`) plus `pick_editor` and `edit_file`. (The agents tool keeps an `on_windows` fallback that is
   only defined when the library is missing, so its `--list` still works from
@@ -1061,6 +1062,15 @@ Do not "fix" it by clipping the line afterwards.
   exit code is the toolbox's only signal: 200 = back to the list, 201 = quit
   everything, anything else = "show the output, wait for Enter". A tool that
   exits 200/201 for other reasons is misread, so keep those codes reserved.
+- **Nothing prompts or prints around the action screen.** No bare `read`,
+  `less` or `restore_term` in a tool: `ask`, `ask_secret`, `form_run`, `page`,
+  `run_shown` and `run_tty` (DESIGN.md §5). A program that asks on stdout must
+  be in `act_direct`, or its prompt sits unseen in the capture file; one that
+  needs the whole terminal goes through `run_tty`.
+- **A timed-out `read` may still have read a key.** When a key lands as the
+  time runs out, bash reports a timeout but leaves the character in the
+  variable; ignoring it lost about 3% of steady typing. `read_ev` checks the
+  variable and uses `-d ""` so that an LF is seen there too.
 - **A trapped signal does not interrupt `read`.** Bash restarts the read after
   running the trap, and a plain blocking `read` even defers the trap until a
   key arrives (measured on bash 5.3). That is why resize detection

@@ -1870,10 +1870,9 @@ us_key_gid() { # user -> KG (the primary gid; looked up when the scan does not k
 	[[ -n $KG ]]
 }
 
-us_key_input() { # -> KLINE (type key comment), KFP; 1 with a message when not a key
-	local a line tmp
-	KLINE="" KFP=""
-	ask a "  public key  (paste the line, or a path to a .pub file) "
+us_key_parse() { # a key line, or the path of a .pub file -> KLINE (type key comment), KFP; 1 + KERR
+	local a=$1 line tmp
+	KLINE="" KFP="" KERR=""
 	a=${a#[\"\']}
 	a=${a%[\"\']}
 	[[ $a == "~/"* ]] && a="$HOME/${a#\~/}"
@@ -1883,46 +1882,68 @@ us_key_input() { # -> KLINE (type key comment), KFP; 1 with a message when not a
 			[[ -n $line && $line != \#* ]] && a=$line && break
 		done <"$a"
 	fi
-	[[ -n $a ]] || return 1
 	sk_ksplit "$a"
 	if ! sk_ktype "$KT" || [[ -z $KB ]]; then
-		printf '\n  %sThat is not an SSH public key (expected e.g. "ssh-ed25519 AAAA… comment").%s\n' "$YE" "$R"
+		KERR='not an SSH public key (expected e.g. "ssh-ed25519 AAAA… comment")'
 		return 1
 	fi
-	[[ $KT == ssh-dss ]] && printf '  %sDSA keys are refused by current OpenSSH — use ed25519.%s\n' "$YE" "$R"
 	if command -v ssh-keygen >/dev/null 2>&1; then
-		tmp=$(mktemp "${TMPDIR:-/tmp}/us-key.XXXXXX") || return 1
+		tmp=$(mktemp "${TMPDIR:-/tmp}/us-key.XXXXXX") || {
+			KERR="cannot write a temporary file"
+			return 1
+		}
 		printf '%s %s\n' "$KT" "$KB" >"$tmp"
 		read -r _ KFP _ < <(ssh-keygen -l -f "$tmp" 2>/dev/null)
 		rm -f -- "$tmp"
 		if [[ -z $KFP ]]; then
-			printf '\n  %sssh-keygen cannot read that key — damaged or truncated?%s\n' "$YE" "$R"
+			KERR="ssh-keygen cannot read that key — damaged or truncated?"
 			return 1
 		fi
-		printf '  %s%s%s\n' "$DI" "$KFP" "$R"
 	fi
 	KLINE="$KT $KB${KC:+ $KC}"
 }
 
-us_key_opts() { # -> KOPTS: optional restrictions for a new key
-	local a v
+us_key_told() { # what us_key_parse found, for the page
+	[[ -n $KFP ]] && printf '  %s%s%s\n' "$DI" "$KFP" "$R"
+	[[ $KT == ssh-dss ]] && printf '  %sDSA keys are refused by current OpenSSH — use ed25519.%s\n' "$YE" "$R"
+	return 0
+}
+
+key_add_live() { # form hook: the address list only when it is used
+	case $kres in "from addresses" | both) form_off kfrom 0 ;; *) form_off kfrom 1 ;; esac
+}
+
+key_add_check() { # form check -> KLINE, KOPTS
+	local v
+	if ! us_uidx "$u" && [[ $u != Administrators ]]; then
+		form_bad u "no account named $u"
+		return 1
+	fi
+	if [[ $u != "$ME" && $u != Administrators && -z $SUDO ]] && ((!IS_ROOT && !ADMIN)); then
+		form_bad u "another account's keys need root"
+		return 1
+	fi
+	us_key_parse "$key" || {
+		form_bad key "$KERR"
+		return 1
+	}
 	KOPTS=""
-	ask a "  restrict it?  (n)o, (f)rom addresses, (r)estrict forwarding, (b)oth " n
-	case $a in
-	[fFbB]*)
-		ask v "  from=  (comma list: 10.0.0.0/8,*.corp.example) "
-		v=${v//\"/}
-		[[ -n $v ]] && KOPTS="from=\"$v\""
+	case $kres in "from addresses" | both)
+		v=${kfrom//\"/}
+		[[ -n $v ]] || {
+			form_bad kfrom "which addresses may use the key?"
+			return 1
+		}
+		KOPTS="from=\"$v\""
 		;;
 	esac
-	case $a in [rRbB]*) KOPTS="${KOPTS:+$KOPTS,}restrict" ;; esac
-	ask v "  expires on  (YYYY-MM-DD, empty = never; OpenSSH 8.2+) "
-	if [[ -n $v ]]; then
-		if dt_from_iso "$v"; then
-			KOPTS="${KOPTS:+$KOPTS,}expiry-time=\"${v//-/}\""
-		else
-			printf '  %s"%s" is not a date — no expiry set.%s\n' "$YE" "$v" "$R"
-		fi
+	case $kres in "no forwarding" | both) KOPTS="${KOPTS:+$KOPTS,}restrict" ;; esac
+	if [[ -n $kexp ]]; then
+		dt_from_iso "$kexp" || {
+			form_bad kexp "\"$kexp\" is not a date (YYYY-MM-DD)"
+			return 1
+		}
+		KOPTS="${KOPTS:+$KOPTS,}expiry-time=\"${kexp//-/}\""
 	fi
 	return 0
 }
@@ -2036,29 +2057,78 @@ us_sudo_without_file() { # user file -> 0 when the user keeps sudo without that 
 }
 
 # --- Users ----------------------------------------------------------------------
+us_shell_ok() { # path : an installed login shell
+	[[ -x $1 ]] || return 1
+	[[ ! -r /etc/shells || $1 == */nologin || $1 == */false ]] || grep -qx -- "$1" /etc/shells
+}
+
+user_new_live() { # form hook: a key only when one is used to log in
+	if [[ $auth == password ]]; then form_off key 1; else form_off key 0; fi
+}
+
+user_new_check() { # form check -> KLINE ("" = no key)
+	local g
+	us_name_ok "$name" || {
+		form_bad name "$NW"
+		return 1
+	}
+	if us_uidx "$name"; then
+		form_bad name "$name already exists"
+		return 1
+	fi
+	KLINE="" KFP="" KT=""
+	us_win && return 0
+	us_shell_ok "$sh" || {
+		form_bad sh "$sh is not an installed login shell (see /etc/shells)"
+		return 1
+	}
+	[[ -z $home || $home == /* ]] || {
+		form_bad home "an absolute path"
+		return 1
+	}
+	for g in $grps; do
+		us_gidx "$g" || {
+			form_bad grps "no such group: $g"
+			return 1
+		}
+	done
+	if [[ $auth != password && -n $key ]]; then
+		us_key_parse "$key" || {
+			form_bad key "$KERR"
+			return 1
+		}
+	fi
+	return 0
+}
+
 user_new() {
 	us_can_change || return
-	local name gec sh home grps g a auth sudo=0 bad="" kl=""
+	local name gec sh home="" grps="" g a auth=password sudo key="" kl="" live="" base=/home
 	term_open "New user"
-	ask name "  account name   "
-	[[ -n $name ]] || {
-		us_cancel
+	form_new
+	form_add name "account name" text
+	form_add gec "full name" text "" "optional"
+	if us_win; then
+		form_add sudo Administrator yn n
+		form_note "net asks for the password next."
+	else
+		sh=/bin/sh live=user_new_live
+		[[ -x /bin/bash ]] && sh=/bin/bash
+		[[ $UOS == macos ]] && sh=/bin/zsh base=/Users
+		form_add sh "login shell" text "$sh" "one of the shells in /etc/shells"
+		form_add home "home folder" text "" "empty = $base/<account name>"
+		form_add grps "extra groups" text "" "space separated, optional"
+		form_add sudo "sudo rights" yn n
+		form_add auth "log in with" pick "key only" "" "key only|password|both"
+		form_add key "public key" text "" "paste the line or a .pub path; empty = add one later with K"
+	fi
+	form_run Continue user_new_check $live || {
+		term_close "new user cancelled"
 		return
 	}
-	if ! us_name_ok "$name"; then
-		us_cancel "\"$name\": $NW" "new user cancelled"
-		return
-	fi
-	if us_uidx "$name"; then
-		us_cancel "$name already exists." "$name exists"
-		return
-	fi
-	ask gec "  full name      (optional) "
 	gec=${gec//[:,]/ }
+	kl=$KLINE
 	if us_win; then
-		ask a "  Administrator? [y/N] "
-		[[ $a == [yY]* ]] && sudo=1
-		printf '\n'
 		if ! confirm_yes "  Create $name? (net asks for the password) [y/N] "; then
 			us_cancel
 			return
@@ -2074,41 +2144,13 @@ user_new() {
 				return
 			}
 		fi
-		((sudo)) && us_x nt_net localgroup Administrators "$name" /add
+		[[ $sudo == y ]] && us_x nt_net localgroup Administrators "$name" /add
 		term_close "$name created" "$GR"
 		return
 	fi
-	# Shell: one listed in /etc/shells.
-	sh=/bin/sh
-	[[ -x /bin/bash ]] && sh=/bin/bash
-	[[ $UOS == macos ]] && sh=/bin/zsh
-	ask a "  login shell    " "$sh"
-	sh=$a
-	if [[ ! -x $sh ]] || { [[ -r /etc/shells ]] && ! grep -qx -- "$sh" /etc/shells && [[ $sh != */nologin && $sh != */false ]]; }; then
-		us_cancel "$sh is not an installed login shell (see /etc/shells)." "new user cancelled"
-		return
-	fi
-	home="/home/$name"
-	[[ $UOS == macos ]] && home="/Users/$name"
-	ask home "  home folder    " "$home"
-	ask grps "  extra groups   (space separated, optional) "
-	for g in $grps; do us_gidx "$g" || bad+="$g "; done
-	if [[ -n $bad ]]; then
-		us_cancel "no such group: $bad" "new user cancelled"
-		return
-	fi
-	ask a "  sudo rights?   [y/N] "
-	[[ $a == [yY]* ]] && sudo=1
-	ask auth "  login with     (k)ey only, (p)assword, (b)oth " k
-	case $auth in [pP]*) auth=p ;; [bB]*) auth=b ;; *) auth=k ;; esac
-	if [[ $auth != p ]]; then
-		if us_key_input; then
-			kl=$KLINE
-		else
-			printf '  %sNo key added — add one later with K.%s\n' "$DI" "$R"
-		fi
-	fi
-	printf '\n'
+	home=${home:-$base/$name}
+	us_key_told
+	[[ $auth != password && -z $kl ]] && printf '  %sNo key given — add one later with K.%s\n' "$DI" "$R"
 	if ! confirm_yes "  Create $name? [y/N] "; then
 		us_cancel
 		return
@@ -2119,10 +2161,9 @@ user_new() {
 	shadow)
 		cmd=(useradd -m -d "$home" -s "$sh")
 		[[ -n $gec ]] && cmd+=(-c "$gec")
-		[[ -n $grps ]] && {
-			a=${grps// /,}
-			cmd+=(-G "$a")
-		}
+		a=""
+		for g in $grps; do a+="${a:+,}$g"; done
+		[[ -n $a ]] && cmd+=(-G "$a")
 		us_x "${cmd[@]}" "$name" || {
 			term_close "could not create $name" "$RE"
 			return
@@ -2140,7 +2181,7 @@ user_new() {
 	dscl)
 		cmd=(sysadminctl -addUser "$name" -shell "$sh" -home "$home")
 		[[ -n $gec ]] && cmd+=(-fullName "$gec")
-		[[ $auth != k ]] && cmd+=(-password -)
+		[[ $auth != "key only" ]] && cmd+=(-password -)
 		us_x "${cmd[@]}" || {
 			term_close "could not create $name" "$RE"
 			return
@@ -2152,9 +2193,9 @@ user_new() {
 		return
 		;;
 	esac
-	if [[ $auth != k && $TOOLSET != dscl ]]; then
+	if [[ $auth != "key only" && $TOOLSET != dscl ]]; then
 		us_x passwd "$name"
-	elif [[ $auth == k ]]; then
+	elif [[ $auth == "key only" ]]; then
 		# "!" reads as locked to sshd without PAM (Alpine): "*" = no password, not locked.
 		if [[ $TOOLSET == shadow ]]; then
 			us_x usermod -p '*' "$name"
@@ -2163,92 +2204,104 @@ user_new() {
 		fi
 	fi
 	U_NAME+=("$name") U_HOME+=("$home") U_GID+=("") U_UID+=("")
-	((sudo)) && us_grant "$name" quick
+	[[ $sudo == y ]] && us_grant "$name" quick
 	[[ -n $kl ]] && us_ak_add "$name" "$kl"
 	term_close "$name created" "$GR"
 }
 
-user_edit() {
+user_edit_check() { # form check -> add, del (groups) ; leaving an admin group is a revoke: guard it
+	local g
+	if [[ $sh != "${U_SHELL[$i]}" && ! -x $sh ]]; then
+		form_bad sh "$sh does not exist"
+		return 1
+	fi
+	if [[ $home != "${U_HOME[$i]}" && $home != /* ]]; then
+		form_bad home "an absolute path"
+		return 1
+	fi
+	add="" del=""
+	for g in $grps; do
+		case $g in
+		-*)
+			g=${g#-}
+			if us_gidx "$g" && [[ -n ${G_SUDO[$GX]} ]] && ! us_guard "$u" revoke; then
+				form_bad grps "not leaving $g: $GW"
+				return 1
+			fi
+			del+="$g "
+			;;
+		*)
+			g=${g#+}
+			us_gidx "$g" || {
+				form_bad grps "no group $g"
+				return 1
+			}
+			add+="$g "
+			;;
+		esac
+	done
+	return 0
+}
+
+user_edit() { # every field on one page; only what changed is applied
 	us_sel_user || return
 	us_can_change || return
-	local u=$SU i=$UI a v g add="" del="" cur
+	local u=$SU i=$UI g add="" del="" cur="" n=0 bad=0
+	local sh=${U_SHELL[$i]} gec=${U_GECOS[$i]%%,*} home=${U_HOME[$i]} grps="" gec0
+	gec0=$gec
+	for g in ${U_GROUPS[$i]}; do
+		us_gidx "$g" && [[ ${G_GID[$GX]} == "${U_GID[$i]}" && $UOS != windows ]] && continue
+		cur+="$g "
+	done
 	term_open "Edit user — $u"
-	if us_win; then
-		ask a "  change  (f)ull name, (g)roups " f
-	elif us_is_bb; then
-		printf '  %sBusyBox has no usermod: only group membership can change here.%s\n' "$DI" "$R"
-		a=g
+	form_new
+	if us_is_bb; then
+		form_note "BusyBox has no usermod: only group membership can change here."
 	else
-		ask a "  change  (s)hell, (c)omment / full name, (g)roups, (h)ome folder " g
-	fi
-	case $a in
-	[sS]*)
-		ask v "  login shell  " "${U_SHELL[$i]}"
-		[[ $v == "${U_SHELL[$i]}" ]] && {
-			us_cancel "unchanged."
-			return
-		}
-		[[ -x $v ]] || {
-			us_cancel "$v does not exist." "edit cancelled"
-			return
-		}
-		if [[ $UOS == macos ]]; then us_x chsh -s "$v" "$u"; else us_x usermod -s "$v" "$u"; fi
-		;;
-	[cCfF]*)
-		ask v "  full name    " "${U_GECOS[$i]%%,*}"
-		v=${v//[:,]/ }
-		if us_win; then
-			us_x nt_net user "$u" "/fullname:$v"
-		elif [[ $UOS == macos ]]; then
-			us_x dscl . -create "/Users/$u" RealName "$v"
-		else
-			us_x usermod -c "$v" "$u"
+		form_add gec "full name" text "$gec"
+		if ! us_win; then
+			form_add sh "login shell" text "$sh"
+			[[ $UOS == macos ]] || form_add home "home folder" text "$home" "a new path moves the folder there"
 		fi
-		;;
-	[hH]*)
-		ask v "  new home     " "${U_HOME[$i]}"
-		[[ $v == "${U_HOME[$i]}" || -z $v ]] && {
-			us_cancel "unchanged."
-			return
-		}
-		confirm_yes "  Move ${U_HOME[$i]} to $v? [y/N] " || {
+	fi
+	form_add grps "groups +/-" text "" "+group to add, -group to remove, space separated"
+	form_note "groups now: ${cur:-none}"
+	form_run Continue user_edit_check || {
+		term_close "edit cancelled"
+		return
+	}
+	gec=${gec//[:,]/ }
+	if [[ $home != "${U_HOME[$i]}" ]]; then
+		confirm_yes "  Move ${U_HOME[$i]} to $home? [y/N] " || {
 			us_cancel
 			return
 		}
-		us_x usermod -d "$v" -m "$u"
-		;;
-	*)
-		cur=""
-		for g in ${U_GROUPS[$i]}; do
-			us_gidx "$g" && [[ ${G_GID[$GX]} == "${U_GID[$i]}" && $UOS != windows ]] && continue
-			cur+="$g "
-		done
-		printf '  groups now: %s\n' "${cur:-none}"
-		ask v "  changes  (+group to add, -group to remove) "
-		for g in $v; do
-			case $g in
-			+*) us_gidx "${g#+}" && add+="${g#+} " || printf '  %sno group %s%s\n' "$YE" "${g#+}" "$R" ;;
-			-*) del+="${g#-} " ;;
-			*) us_gidx "$g" && add+="$g " || printf '  %sno group %s%s\n' "$YE" "$g" "$R" ;;
-			esac
-		done
-		[[ -n $add$del ]] || {
-			us_cancel "unchanged."
-			return
-		}
-		# Leaving an admin group is a revoke: guard it.
-		for g in $del; do
-			us_gidx "$g" || continue
-			if [[ -n ${G_SUDO[$GX]} ]] && ! us_guard "$u" revoke; then
-				us_cancel "not leaving $g: $GW" "refused: $GW"
-				return
-			fi
-		done
-		for g in $add; do us_grp_add "$u" "$g"; done
-		for g in $del; do us_grp_del "$u" "$g"; done
-		;;
-	esac
-	term_close "$u updated" "$GR"
+		n=1
+		us_x usermod -d "$home" -m "$u" || bad=1
+	fi
+	if [[ $sh != "${U_SHELL[$i]}" ]]; then
+		n=1
+		if [[ $UOS == macos ]]; then us_x chsh -s "$sh" "$u"; else us_x usermod -s "$sh" "$u"; fi || bad=1
+	fi
+	if [[ $gec != "$gec0" ]]; then
+		n=1
+		if us_win; then
+			us_x nt_net user "$u" "/fullname:$gec"
+		elif [[ $UOS == macos ]]; then
+			us_x dscl . -create "/Users/$u" RealName "$gec"
+		else
+			us_x usermod -c "$gec" "$u"
+		fi || bad=1
+	fi
+	for g in $add; do n=1 && { us_grp_add "$u" "$g" || bad=1; }; done
+	for g in $del; do n=1 && { us_grp_del "$u" "$g" || bad=1; }; done
+	if ((!n)); then
+		us_cancel "unchanged." "$u unchanged"
+	elif ((bad)); then
+		term_close "$u: a change failed — see the output" "$RE"
+	else
+		term_close "$u updated" "$GR"
+	fi
 }
 
 us_grp_add() { # user group
@@ -2748,27 +2801,27 @@ us_view_group() {
 
 # --- Keys -----------------------------------------------------------------------
 key_add() { # [user] : i on KEYS, K on USERS
-	local u=${1:-} a
+	local u=${1:-} key kres kfrom kexp line
 	if [[ -z $u ]]; then
 		u=$OP
 		((SHEET == 2)) && sel_gi && u=${K_USER[$GI]}
 	fi
 	if [[ $u != "$ME" && $u != Administrators ]]; then us_can_change || return; fi
 	term_open "Add SSH key"
-	ask a "  account  " "$u"
-	u=$a
-	if ! us_uidx "$u" && [[ $u != Administrators ]]; then
-		us_cancel "no account named $u." "add key cancelled"
+	form_new
+	form_add u account text "$u"
+	form_add key "public key" text "" "paste the line, or a path to a .pub file"
+	form_add kres restrict pick nothing "" "nothing|from addresses|no forwarding|both"
+	form_add kfrom "from" text "" "comma list: 10.0.0.0/8,*.corp.example"
+	form_add kexp "expires on" text "" "YYYY-MM-DD, empty = never (OpenSSH 8.2+)"
+	form_run Continue key_add_check key_add_live || {
+		term_close "no key added"
 		return
-	fi
+	}
+	us_key_told
 	us_ak_path "$u"
 	printf '  %sfile: %s%s\n' "$DI" "$AKP" "$R"
-	if ! us_key_input; then
-		us_cancel "no key added."
-		return
-	fi
-	us_key_opts
-	local line=$KLINE
+	line=$KLINE
 	[[ -n $KOPTS ]] && line="$KOPTS $line"
 	printf '\n  %s%s%s\n\n' "$TX" "$line" "$R"
 	confirm_yes "  Add it to $u? [y/N] " || {
@@ -2941,61 +2994,81 @@ log_follow() { # L : follow the auth log
 }
 
 # --- Sudo rules -------------------------------------------------------------------
+sudo_new_norm() { # cmds -> one space after each comma ; 1 + SW, the word without a full path
+	local c w out="" IFS=,
+	[[ $cmds == ALL ]] && return 0
+	set -f
+	for c in $cmds; do
+		c=${c#"${c%%[![:space:]]*}"}
+		c=${c%"${c##*[![:space:]]}"}
+		w=${c%% *}
+		if [[ $w != /* ]]; then
+			SW=$w
+			set +f
+			return 1
+		fi
+		out+="${out:+, }$c"
+	done
+	set +f
+	cmds=$out
+	[[ -n $cmds ]]
+}
+
+sudo_new_live() { # form hook: the rule as it will be written
+	FORM_NOTES=("$who ALL=($runas) $cmds")
+	[[ $np == y ]] && FORM_NOTES=("$who ALL=($runas) NOPASSWD: $cmds")
+	return 0
+}
+
+sudo_new_check() {
+	SW=""
+	if [[ $who == %* ]]; then
+		us_gidx "${who#%}" || {
+			form_bad who "no group ${who#%}"
+			return 1
+		}
+	else
+		us_uidx "$who" || {
+			form_bad who "no account ${who:-given}"
+			return 1
+		}
+	fi
+	sudo_new_norm || {
+		form_bad cmds "\"$SW\" is not an absolute path — sudo needs full paths"
+		return 1
+	}
+	[[ -n $runas ]] || {
+		form_bad runas "ALL:ALL, or an account"
+		return 1
+	}
+	case ${name:-cli-toolbox-${who#%}} in */* | *.* | *~)
+		form_bad name "sudo ignores drop-in names with a dot or ending in ~"
+		return 1
+		;;
+	esac
+	return 0
+}
+
 sudo_new() {
 	if us_win; then
 		toast "Windows: give admin rights with A on the USERS sheet" "$YE"
 		return
 	fi
 	us_can_change || return
-	local who cmds runas np name a rule w
+	local who cmds runas np name rule SW
 	term_open "New sudo rule"
-	ask who "  for      (user, or %group) "
-	[[ -n $who ]] || {
-		us_cancel
+	form_new
+	form_add who for text "" "an account, or %group"
+	form_add cmds commands text ALL "ALL, or absolute paths separated by commas"
+	form_add runas "run as" text ALL:ALL
+	form_add np "no password" yn n "NOPASSWD: sudo does not ask"
+	form_add name "file name" text "" "in /etc/sudoers.d; empty = cli-toolbox-<for>"
+	form_run "Check and install" sudo_new_check sudo_new_live || {
+		term_close "new rule cancelled"
 		return
 	}
-	if [[ $who == %* ]]; then
-		us_gidx "${who#%}" || {
-			us_cancel "no group ${who#%}." "new rule cancelled"
-			return
-		}
-	else
-		us_uidx "$who" || {
-			us_cancel "no account $who." "new rule cancelled"
-			return
-		}
-	fi
-	ask cmds "  commands (ALL, or absolute paths separated by commas) " ALL
-	if [[ $cmds != ALL ]]; then
-		# Each command (comma separated) may carry arguments; its program needs a full path.
-		local IFS=, c
-		set -f
-		for c in $cmds; do
-			c=${c#"${c%%[![:space:]]*}"}
-			w=${c%% *}
-			if [[ $w != /* ]]; then
-				set +f
-				unset IFS
-				us_cancel "\"$w\" is not an absolute path — sudo needs full paths." "new rule cancelled"
-				return
-			fi
-		done
-		set +f
-		unset IFS
-		cmds=${cmds//, /,}
-		cmds=${cmds//,/, }
-	fi
-	ask runas "  run as   " "ALL:ALL"
-	ask a "  without a password (NOPASSWD)? [y/N] "
-	np=""
-	[[ $a == [yY]* ]] && np="NOPASSWD: "
-	name="cli-toolbox-${who#%}"
-	ask name "  file     /etc/sudoers.d/" "$name"
-	case $name in */* | *.* | *~ | "")
-		us_cancel "sudo ignores drop-in names with a dot or ending in ~." "new rule cancelled"
-		return
-		;;
-	esac
+	name=${name:-cli-toolbox-${who#%}}
+	if [[ $np == y ]]; then np="NOPASSWD: "; else np=""; fi
 	rule="$who ALL=($runas) $np$cmds"
 	us_sudo_install "$name" "$rule" || {
 		term_close "rule not installed" "$RE"

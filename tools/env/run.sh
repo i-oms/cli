@@ -2702,24 +2702,45 @@ path_move() { # -1 up / +1 down
 	if block_apply; then term_close "$d comes first in new terminals" "$GR"; else term_close "nothing changed"; fi
 }
 
-path_add() {
-	local d a where=b
-	term_open "Add a folder to PATH"
-	ask d "  folder       "
+path_add_live() { # form hook
+	[[ $where == "user registry" ]]
+	form_off pos $?
+}
+
+path_add_check() { # form check -> d, as a shell path
 	[[ $d == "~/"* ]] && d="${HOME:-}${d#\~}"
 	if ev_win && [[ $d == [A-Za-z]:* ]]; then
 		ev_w2u "$d"
 		d=$EWU
 	fi
 	d=${d%/}
-	if [[ -z $d ]]; then
-		printf '\n  cancelled.\n'
-		term_close "add cancelled"
-		return
-	fi
+	[[ -n $d ]] || {
+		form_bad d "which folder?"
+		return 1
+	}
 	front_ok "$d" || {
-		printf '\n  %sA PATH entry cannot hold " ` \\ $ or : here — nothing was added.%s\n' "$YE" "$R"
-		term_close "that folder name cannot go on PATH" "$YE"
+		form_bad d "a PATH entry cannot hold \" \` \\ \$ or : here"
+		return 1
+	}
+}
+
+var_add_check() { # form check
+	var_name_ok "$n" && return 0
+	form_bad n "not a variable name (PATH lives on the PATH sheet)"
+	return 1
+}
+
+path_add() {
+	local d where="" pos=last
+	term_open "Add a folder to PATH"
+	form_new
+	form_add d folder text "" "an existing folder, ~/… works"
+	if ev_win; then
+		form_add where where pick "this shell's block" "the block in $PF is for Git Bash; the registry is for all programs" "this shell's block|user registry"
+		form_add pos position pick last "in the user PATH" "last|first"
+	fi
+	form_run Add path_add_check path_add_live || {
+		term_close "add cancelled"
 		return
 	}
 	if [[ ! -d $d ]]; then
@@ -2729,15 +2750,11 @@ path_add() {
 			return
 		}
 	fi
-	if ev_win; then
-		ask where "  where: (b)lock in $PF (Git Bash) or (u)ser registry (all programs) " b
-	fi
-	if [[ $where == [uU]* ]]; then
-		ask a "  (f)irst or (l)ast in the user PATH " l
+	if [[ $where == "user registry" ]]; then
 		local w
 		w=$(cygpath -w -- "$d" 2>/dev/null || printf '%s' "$d")
 		user_join -1
-		if [[ $a == [fF]* ]]; then UJ="$w${UJ:+;$UJ}"; else UJ="${UJ:+$UJ;}$w"; fi
+		if [[ $pos == first ]]; then UJ="$w${UJ:+;$UJ}"; else UJ="${UJ:+$UJ;}$w"; fi
 		if reg_path_write "$UJ"; then term_close "added to the user PATH" "$GR"; else term_close "nothing changed"; fi
 		return
 	fi
@@ -2900,20 +2917,17 @@ var_drop_block() { # name -> removed from the block state; 1 when absent
 }
 
 var_add() {
-	local n v where=b
+	local n v where=""
 	term_open "Add a variable"
-	ask n "  name         "
-	if ! var_name_ok "$n"; then
-		[[ -n $n ]] && printf '\n  %s"%s" is not a variable name (PATH lives on the PATH sheet).%s\n' "$YE" "$n" "$R"
+	form_new
+	form_add n name text
+	form_add v value text "" "\$ stays live in the block: \$HOME expands when the shell starts"
+	ev_win && form_add where where pick "user registry" "the registry is for all programs; the block in $PF is for Git Bash" "user registry|this shell's block"
+	form_run Add var_add_check || {
 		term_close "add cancelled"
 		return
-	fi
-	ask v "  value        "
-	if ev_win; then
-		ask where "  where: (b)lock in $PF (Git Bash) or (u)ser registry (all programs) " u
-	fi
-	printf '\n'
-	if [[ $where == [uU]* ]]; then
+	}
+	if [[ $where == "user registry" ]]; then
 		if reg_set "$n" REG_EXPAND_SZ "$v"; then term_close "$n set for new programs" "$GR"; else term_close "could not set $n" "$RE"; fi
 		return
 	fi

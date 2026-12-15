@@ -1263,14 +1263,7 @@ launch_selected() {
 		return
 	fi
 
-	printf '\n'
-	if ((rc == 0)); then
-		printf '  %s%s returned%s\n' "$DI" "$name" "$R"
-	else
-		printf '  %s%s exited with code %s%s\n' "$RE" "$name" "$rc" "$R"
-	fi
-	printf '  %sPress Enter to return to the toolbox…%s' "$DI" "$R"
-	read -r _ || true
+	act_after "$name" "$rc"
 
 	# Re-enter the UI and pick up anything the tool changed on disk (forks
 	# first, while the tool's output is still on screen; then clear and draw).
@@ -1292,10 +1285,8 @@ remove_command() {
 	local name=${shim##*/} dir=.
 	case $shim in */*) dir=${shim%/*} ;; esac
 
-	restore_term
-	printf '\n\n'
-	printf '  %sRemove the %s command%s\n' "$B" "$name" "$R"
-	printf '  %s\n\n' "──────────────────────────────────────────────"
+	stamping=0 # term_open stops run_tui's background stamp job
+	term_open "Remove the $name command"
 	printf '  command : %s\n' "$shim"
 	printf '  keeps   : this folder, your settings and every tool\n\n'
 
@@ -1311,12 +1302,12 @@ remove_command() {
 	else
 		printf '  cancelled — nothing removed.\n'
 	fi
-	printf '\n  %sPress Enter to return to the toolbox…%s' "$DI" "$R"
-	read -r _ || true
-
-	init_term
-	printf '\e[2J\e[H'
-	refresh_size
+	case $rc in
+	0) ACT_RES="$GR✔ removed$R" ;;
+	2) ACT_RES="${DI}nothing removed$R" ;;
+	*) ACT_RES="$RE✖ could not remove it$R" ;;
+	esac
+	term_close
 	if ((rc == 0)); then
 		toast "$name command removed" "$GR"
 	elif ((rc == 2)); then
@@ -1449,6 +1440,7 @@ handle_ev() {
 run_tui() {
 	require_lib
 	TUI_TITLE="CLI TOOLBOX"
+	TUI_NAME="the toolbox"
 	TUI_DWG="TBX-000"
 	shopt -s checkwinsize 2>/dev/null
 	load_settings

@@ -1851,8 +1851,8 @@ do_shell() { # Enter on 01 : a shell in the repo
 	ACT_PATHS=("$p")
 	term_open "Shell — ${R_NAME[$1]}"
 	printf '  %s%s · type exit to return to Repos%s\n\n' "$DI" "$p" "$R"
-	(cd -- "$p" && "$sh" -i)
-	printf '\n'
+	(cd -- "$p" && run_tty "$sh" -i)
+	TERM_NOWAIT=1 # the user left the shell; run_tty already held an error
 	term_close
 }
 
@@ -1992,7 +1992,7 @@ do_edit() { # e : the repo in VS Code / $EDITOR, or one changed file
 	term_open "Editor — ${p##*/}"
 	# The editor may carry flags ("subl -w"), so it is split on spaces.
 	# shellcheck disable=SC2086
-	(cd -- "$p" && $ED .)
+	(cd -- "$p" && run_tty $ED .)
 	term_close
 }
 
@@ -2283,48 +2283,78 @@ gt_add_root() { # path depth : append to roots.conf (0 when added)
 	printf '  %s✔ added to %s%s\n' "$GR" "$ROOTS_FILE" "$R"
 }
 
+add_live() { # form hook of do_add: what a URL needs, or a folder
+	local i url=1
+	gt_is_url "${v//[\"\']/}" && url=0
+	form_off folder "$url"
+	form_off name "$url"
+	form_off d $((1 - url))
+	FORM_NOTES=()
+	((url == 0 && ${#ROOT_PATH[@]} > 1)) || return 0
+	form_note "scanned folders:"
+	for ((i = 0; i < ${#ROOT_PATH[@]}; i++)); do form_note "${ROOT_PATH[$i]}"; done
+}
+
+add_check() { # form check of do_add -> v, and folder + name for a URL
+	v=${v#[\"\']}
+	v=${v%[\"\']}
+	[[ -n $v ]] || {
+		form_bad v "a folder or a URL"
+		return 1
+	}
+	if ! gt_is_url "$v"; then
+		gt_abs v "$v"
+		[[ -d $v ]] || {
+			form_bad v "$v is not a folder"
+			return 1
+		}
+		[[ $d =~ ^[0-9]{1,2}$ ]] || {
+			form_bad d "a number"
+			return 1
+		}
+		return 0
+	fi
+	[[ -n $folder ]] || {
+		form_bad folder "which folder?"
+		return 1
+	}
+	gt_abs folder "$folder"
+	if [[ -z $name ]]; then
+		name=${v%/}
+		name=${name##*/}
+		name=${name##*:}
+		name=${name%.git}
+	fi
+	[[ -n $name && $name != */* && $name != .* ]] || {
+		form_bad name "a plain folder name"
+		return 1
+	}
+	[[ ! -e ${folder%/}/$name ]] || {
+		form_bad name "${folder%/}/$name already exists"
+		return 1
+	}
+}
+
 do_add() { # i : add a folder to scan, or clone a URL into one
 	need_git || return
 	action_busy && return
 	local v d dest name folder a i
 	RET_MODE=all
 	term_open "Add a folder or clone a repository"
-	printf '  %sA folder is searched for repositories; a URL is cloned. Empty cancels.%s\n\n' "$DI" "$R"
-	ask v "  folder or URL: "
-	v=${v#[\"\']}
-	v=${v%[\"\']}
-	if [[ -z $v ]]; then
+	gt_roots_load
+	form_new
+	form_add v "folder or URL" text "" "a folder is searched for repositories; a URL is cloned"
+	form_add folder "clone into" text "${ROOT_PATH[0]:-$HOME/src}"
+	form_add name "folder name" text "" "empty = the repository's name"
+	form_add d "search depth" text "$DEF_DEPTH" "how many levels of folders to look through"
+	form_run Add add_check add_live || {
 		RET_MODE=none
 		term_close "cancelled"
 		return
-	fi
+	}
 	if gt_is_url "$v"; then
 		gt_mask "$v"
-		name=${v%/}
-		name=${name##*/}
-		name=${name##*:}
-		name=${name%.git}
-		gt_roots_load
-		if ((${#ROOT_PATH[@]})); then
-			printf '\n  Clone into:\n'
-			for ((i = 0; i < ${#ROOT_PATH[@]}; i++)); do printf '    %s) %s\n' "$((i + 1))" "${ROOT_PATH[$i]}"; done
-			ask folder "  number or another folder " 1
-			[[ $folder =~ ^[0-9]+$ ]] && ((folder >= 1 && folder <= ${#ROOT_PATH[@]})) && folder=${ROOT_PATH[$((folder - 1))]}
-		else
-			ask folder "  clone into folder " "$HOME/src"
-		fi
-		gt_abs folder "$folder"
-		ask name "  folder name " "$name"
-		if [[ -z $name || $name == */* || $name == .* ]]; then
-			term_close "clone cancelled — bad name" "$YE"
-			return
-		fi
 		dest="${folder%/}/$name"
-		if [[ -e $dest ]]; then
-			printf '\n  %s%s already exists.%s\n' "$YE" "$dest" "$R"
-			term_close "$name exists" "$YE"
-			return
-		fi
 		mkdir -p -- "$folder" 2>/dev/null
 		printf '\n'
 		if ! run_shown git clone -- "$v" "$dest"; then
@@ -2343,15 +2373,6 @@ do_add() { # i : add a folder to scan, or clone a URL into one
 		term_close "cloned $name" "$GR"
 		return
 	fi
-	gt_abs v "$v"
-	if [[ ! -d $v ]]; then
-		printf '\n  %s%s is not a folder.%s\n' "$YE" "$v" "$R"
-		RET_MODE=none
-		term_close "not a folder" "$YE"
-		return
-	fi
-	ask d "  search depth " "$DEF_DEPTH"
-	[[ $d =~ ^[0-9]+$ ]] || d=$DEF_DEPTH
 	if gt_add_root "$v" "$d"; then
 		term_close "added ${v##*/}" "$GR"
 	else

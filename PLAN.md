@@ -37,6 +37,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | R1  | `check.sh` + CI on Linux, macOS, Windows                              | blocked — step 8 waits for the owner's first push, then the three CI logs |
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
+| U2  | Every page in the TUI: dialogs, inputs, viewer, output, forms         | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -66,6 +67,26 @@ Goal: a CI run finishes in minutes. Measured on Windows: `check.sh --quick
 3. [ ] Verify: YAML parses; `bash check.sh --quick --no-frames` passes here;
        first real proof is the next PR run on GitHub.
        Follow-up (not in C2): bound each cache `du` in `disk --list` with `ut_tmo`.
+
+### U2 — Every page in the TUI (2026-12-15)
+
+Goal: no action drops to a plain shell screen. Same theme (DESIGN.md), bash
+3.2-safe, no new dependencies. Exceptions: interactive shells, the user's
+editor and sudo's password prompt, opened and closed through a themed screen.
+
+1. [x] DESIGN.md first: action screen, dialog, input, picker, viewer, output
+       panel, form; replaces "destructive keys always confirm outside the TUI".
+2. [x] `lib/tui.sh`: `term_open` / `term_close` stay on the alternate screen;
+       `confirm_yes`, `ask`, a new masked `ask_secret` and `pick_file` become
+       themed. Plain prompts remain when no TUI is open.
+3. [x] `lib/tui.sh`: `page` becomes a scrollable viewer; `run_shown` shows its
+       output in a scrollable panel; followed logs stop on Ctrl-C.
+4. [x] Move direct prompts, `less` calls and `restore_term` exits (agents,
+       cli.sh, db, docker, firewall, health, logs, runners, ssl) to these.
+5. [x] Shared form page; convert multi-question wizards one tool at a time,
+       starting with ssh, cron, docker.
+6. [ ] Verify: `check.sh`, frame fixtures for every new screen, key tests;
+       owner's live-terminal run. Update AGENTS.md, README.md, CHANGELOG.md.
 
 ## Roadmap (written 2026-12-11, nothing started)
 

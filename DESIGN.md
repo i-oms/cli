@@ -455,12 +455,9 @@ few hooks (`build_list` via `add_row`, `build_details`, `prim_label`,
 panes are built with `det_head`, `det_field`, `det_state`, `det_list`,
 `dl_wrap` (`det_sub` section lines and the graphs above), then `cta_mark`,
 `dl_cta`, `dl_keys` and finally `det_trim`, which turns the middle into the
-scroll window so the caption and action hints always show. Leaving the
-TUI goes through `term_open` / `run_shown` / `confirm_yes` / `term_close`
-(a file to choose there: `pick_file var [dir] [glob]`, numbered folder
-listings from `$PWD` — number opens or picks, `0` up, a typed path, `n`/`p`
-pages, `/text` filters, `.` hidden, Enter cancels — never a bare path
-prompt), quick state changes through `quick` (spinner, then a `✔`/`✖` toast). The hook
+scroll window so the caption and action hints always show. An
+action that asks, prints or runs something opens an **action screen** (below),
+quick state changes through `quick` (spinner, then a `✔`/`✖` toast). The hook
 contract is documented at the top of that section of `lib/tui.sh`; a new
 multi-sheet tool starts from it, not from a copy of another tool.
 
@@ -478,6 +475,38 @@ text (values can be secrets or hostile), so each one passes `ctl_clean`
 before it is drawn, and a secret value appears only in this view (and in
 the raw form), never in the detail pane or a plain table — a count stands
 in there.
+
+**Action screen** — `term_open TITLE` … `term_close [toast] [color]`. No action
+ever drops to the shell's screen. Row 1 is `<title>  › <action>`, row 2 a rule;
+the body below is a terminal scroll region where the tool's text (`printf`) and
+its commands' output scroll; the last four rows are the **dock**: a rule, a
+bold label, the input or result, and a dim key line. Inside it:
+
+- **Input** — `ask VAR PROMPT [default]`: `› text▏` in the dock. The default is
+  a dim placeholder (`Enter` keeps it, `Tab` edits it); `Esc` clears, and leaves
+  an empty field empty. A prompt ending in `[y/N]` or `[Y/n]` becomes a dialog.
+  `ask_secret` shows `•` only and never prints the value.
+- **Dialog** — `confirm_yes PROMPT`: `› Yes    No`, No selected. `←`/`→`, `Tab`,
+  `y`/`n` or a click choose; only `Enter` (or a second click) confirms; `Esc` is
+  No. The full question also stands in the body, where it can wrap.
+- **Form** — `form_new`, `form_add VAR LABEL KIND [default] [hint] [choices]`
+  (`text`, `secret`, `yn`, `pick`), `form_run BUTTON [check] [live]`: three or
+  more questions belong on one page, not in a row of prompts. The live hook
+  hides fields that do not apply (`form_off`) and fills `FORM_NOTES` (a
+  preview; `form_note TEXT` adds a wrapped line). The form draws over the page,
+  so explain with notes, not with text printed before it; the check names the field to fix (`form_bad`). `Esc` cancels.
+- **File picker** — `pick_file VAR [dir] [glob]`: never a bare path prompt.
+- **Output** — `run_shown CMD…` prints the command, then its output live. What
+  it captured can be scrolled from the result (`↑`). Programs that ask on the
+  terminal themselves keep it as their output (`act_direct` in `lib/tui.sh`).
+- **Viewer** — `page CMD…`: long text, scrolled both ways, `/` `n` `N` search,
+  `q` back; a short answer is just printed. `PAGE_END=1` opens at the end.
+  Control sequences other than colors are made harmless. No `less`.
+- **List before a question** — pipe it through `act_list`: one that does not
+  fit opens in the viewer first, so nothing is confirmed unseen.
+- **Whole-terminal programs** — shells, editors, `docker exec -it`: `run_tty
+  CMD…`, the only exception. It shows the hand-off header, holds the screen when
+  the program failed (its message must be readable), then restores the page.
 
 **Help overlay** — `?`; the complete key map plus mouse hints; one action per
 line with aligned descriptions; closes with `?` or `Esc`.
@@ -680,9 +709,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
   amber for an index never scanned, coral for an invalid one, dim disabled.
   The row browser is a loop in the open terminal that ends on its own `q`,
   so it sets `TERM_NOWAIT=1` and `term_close` skips the "Press Enter" step
-  once; its pages go through `page` with `PAGE_FLAGS=-RSFX` (wide rows
-  scroll sideways, a short page stays on screen). Both are in `lib/tui.sh`
-  for any tool with the same need.
+  once; its pages go through `page` (§5 "Action screen").
   The runners tool keeps `i` new (a runner: download, register, service),
   `I` adopt an existing folder (nginx's `I` import), `t` start/stop, `R`
   restart, `L` follow logs, `v` view, `e` edit (the runner's `.env`), `c`
@@ -704,7 +731,7 @@ all/none  d remove all`; in compact layout the counter becomes
   marks. Capitals are used where the lowercase
   letter is taken (`r` refresh / `R` restart, `l` right / `L` logs, `s`
   settings / `S` stats, `k` up / `K` kill). Destructive keys always confirm
-  outside the TUI.
+  with the dialog of an action screen (§5).
 - **Hosted tools.** The toolbox TUI starts a tool with `TOOLBOX_HOST=1`
   (`HOSTED=1` in `lib/tui.sh`). The tool leaves through `host_exit back|quit`,
   which sets `EXIT_RC` to `HOST_RC_BACK` (200) or `HOST_RC_QUIT` (201); `main`
@@ -719,9 +746,8 @@ all/none  d remove all`; in compact layout the counter becomes
   mouse off, screen kept) and `draw_handoff` (`<title>  › <tool>`, a rule, and
   a yellow `⠋ opening <tool>…` line), and the tool paints over it. A hosted
   tool exits through `leave_term`, which keeps the screen for the toolbox to
-  repaint; standalone, `leave_term` is `restore_term`. Only actions that run
-  another program in the terminal (install, uninstall, opening an agent) still
-  leave the alternate screen, because that output belongs to the shell.
+  repaint; standalone, `leave_term` is `restore_term`. Actions stay on it
+  too (§5 "Action screen").
 
 - Key decoding is shared (`read_ev` in `lib/tui.sh`) and must accept **both**
   Enter encodings: CR (`\r`, usual in raw mode) and LF (`\n`, Windows/ConPTY).
@@ -753,12 +779,11 @@ all/none  d remove all`; in compact layout the counter becomes
 - One overlay at a time; `?` closes settings, `s` closes help.
 - Always restore the alternate screen, cursor, mouse reporting and `stty`
   state on exit and on `INT`/`TERM`/`HUP`.
-- Every action that leaves the TUI (install, launch) restores the terminal
-  first, prints plain output, waits for Enter, then re-enters the TUI and
-  refreshes. The action runs as a **child process**, never `exec`: the UI must
-  outlive whatever it started, and the tool's output has to stay readable on
-  the normal screen until the user acknowledges it. Report the child's exit
-  status (`returned` / `exited with code N`) before the prompt.
+- Every action (install, launch, edit) runs on an action screen, waits for
+  Enter, then returns to the list and refreshes. It runs as a **child
+  process**, never `exec`: the UI must outlive whatever it started, and the
+  output has to stay readable until the user acknowledges it. The dock reports
+  the exit status (`✔ done` / `✖ exited with code N`).
 
 ---
 
@@ -790,7 +815,7 @@ all/none  d remove all`; in compact layout the counter becomes
    copy its helpers; use `det_head`, `joint_rule_to`, `sheet_tag` and `dwg_tag`
    for the blueprint chrome; a multi-sheet tool uses the sheet layer (§5
    "Sheet tools"). The settings overlay (`draw_settings`), the help
-   box fitting (`help_box`: put the lines in `BOX`), `confirm_yes`,
+   box fitting (`help_box`: put the lines in `BOX`), the action screen (§5),
    `on_windows` and `detect_os` are shared too.
 2. Reuse the palette tokens and accent overrides from §2 — no new hex values.
 3. 2-cell margins, header + rule, key legend, status line; 40×8 floor with a

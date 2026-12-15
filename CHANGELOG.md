@@ -9,6 +9,8 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **No more lost key presses.** A key that landed just as the idle wait timed
+  out was dropped (about 3% of steady typing).
 - **runners creates runners as root.** On a Linux server, `i` as root either
   cancelled or, through `sudo`, unpacked into `/root` a runner whose service
   account could not read it. It now asks for the runner's account (default
@@ -39,6 +41,18 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- **Actions stay in the app.** New, edit, remove, logs, views and command output
+  no longer drop to the plain terminal: every action opens a themed screen with
+  input fields, Yes / No dialogs (No by default), hidden password entry, a file
+  picker, scrollable command output and a built-in viewer with search (`less`
+  is no longer used). Questions that belong together are one-page forms with
+  checks, in every tool that creates or edits something: a wrong answer names
+  the field to fix instead of cancelling, only the fields that apply are
+  shown, and schedules (`cron`, `backup`) preview their next runs. Long lists open in full before a delete is
+  confirmed. Shells and editors still get the whole terminal.
+- **`users` edits an account on one page.** `e` shows name, shell, home and
+  groups together and applies only what changed; it now says so when a change
+  failed. `services` `e` on Windows works the same way.
 - **CI finishes in minutes.** `.github/workflows/ci.yml` runs
   `check.sh --quick` (the slow `disk`, `logs` and `health --list` runs are
   skipped; `disk --list` alone took over 45 minutes on a Windows host), the

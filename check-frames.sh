@@ -136,6 +136,14 @@ function scan(s,   i, pre, rest, seq, a) {
 		}
 		if (match(rest, "^" ESC "\\[[0-9;]*m")) { s = substr(rest, RLENGTH + 1); continue }
 		if (match(rest, "^" ESC "\\[[0-9]*K")) { s = substr(rest, RLENGTH + 1); continue }
+		# Action screens: the scroll region and auto-wrap off / on.
+		if (match(rest, "^" ESC "\\[[0-9]+;[0-9]+r")) {
+			split(substr(rest, 3, RLENGTH - 3), a, ";")
+			if (a[1] + 0 >= a[2] + 0 || a[2] + 0 > ROWS) fail("scroll region " a[1] ".." a[2] " outside 1.." ROWS)
+			s = substr(rest, RLENGTH + 1)
+			continue
+		}
+		if (match(rest, "^" ESC "\\[[?]7[lh]")) { s = substr(rest, RLENGTH + 1); continue }
 		if (match(rest, "^" ESC "\\[2J")) { s = substr(rest, RLENGTH + 1); continue }
 		if (match(rest, "^" ESC "\\[H")) {
 			row = 1

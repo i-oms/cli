@@ -2121,7 +2121,7 @@ draw_help() {
 	help_box
 }
 
-# --- Running tools for actions (outside the TUI) -----------------------------------
+# --- Running tools for actions (on an action screen) -----------------------------------
 DB_SH_PGTOOL='u=${1:-${POSTGRES_USER:-postgres}}; shift; p=$1; shift; exec "$p" -U "$u" "$@"'
 DB_SH_MYTOOL='u=${1:-root}; shift; p=$1; shift
 case $p in mysqldump) command -v mysqldump >/dev/null 2>&1 || p=mariadb-dump ;; mysql) command -v mysql >/dev/null 2>&1 || p=mariadb ;; esac
@@ -2244,13 +2244,9 @@ DB_SHOW=""
 
 db_read_pw() { # var prompt : a password typed twice, hidden; 1 when empty/mismatch
 	local _a _b
-	printf '%s' "$2"
-	IFS= read -rs _a || _a=""
-	printf '\n'
+	ask_secret _a "$2"
 	[[ -n $_a ]] || return 1
-	printf '  again: '
-	IFS= read -rs _b || _b=""
-	printf '\n'
+	ask_secret _b "  again: "
 	[[ $_a == "$_b" ]] || {
 		printf '  %sThe two entries differ.%s\n' "$YE" "$R"
 		return 1
@@ -2314,55 +2310,75 @@ db_sys_user() { # engine name : 0 for an account that must not be dropped/locked
 }
 
 # --- Actions: connections -------------------------------------------------------------
-do_new_conn() {
-	local name eng h p u d o a
-	term_open "New connection"
-	printf '  %sSaved to %s (no passwords). Empty name cancels.%s\n\n' "$DI" "${DB_CONF##*/}" "$R"
-	ask name "  name                       "
-	if [[ -z $name ]]; then
-		term_close "cancelled"
-		return
-	fi
+conn_live() { # form hook: a file for sqlite, a server for the rest
+	local f lite=0
+	[[ $eng == sqlite ]] && lite=1
+	form_off file $((1 - lite))
+	for f in h p u; do form_off "$f" "$lite"; done
+	form_off d "$lite"
+	[[ $eng == redis ]] && form_off d 1
+	FORM_NOTES=()
+	form_note "Saved to ${DB_CONF##*/}, without a password."
+	db_default_port "$eng"
+	((lite)) || form_note "default port: $DP"
+}
+
+conn_check() {
+	local v
 	if [[ ! $name =~ ^[A-Za-z0-9._@-]+$ || $name == docker* || $name == local* ]]; then
-		printf '\n  %s"%s": use letters, digits, . _ @ - (not docker…/local…).%s\n' "$YE" "$name" "$R"
-		term_close "cancelled" "$YE"
-		return
+		form_bad name "letters, digits, . _ @ - (not docker… / local…)"
+		return 1
 	fi
 	if db_idx "$name"; then
-		printf '\n  %s%s exists already.%s\n' "$YE" "$name" "$R"
-		term_close "$name exists" "$YE"
-		return
+		form_bad name "$name exists already"
+		return 1
 	fi
-	ask eng "  engine (p)ostgres (m)ysql m(a)riadb (r)edis (s)qlite " p
-	case $eng in [pP]*) eng=postgres ;; [mM]*) eng=mysql ;; [aA]*) eng=mariadb ;; [rR]*) eng=redis ;; [sS]*) eng=sqlite ;; *)
-		term_close "cancelled" "$YE"
-		return
-		;;
-	esac
 	if [[ $eng == sqlite ]]; then
-		ask h "  database file              "
+		[[ -n $file ]] || {
+			form_bad file "which database file?"
+			return 1
+		}
+	else
+		[[ $p =~ ^[0-9]*$ ]] || {
+			form_bad p "\"$p\" is not a port"
+			return 1
+		}
+	fi
+	for v in file h p u d o; do
+		[[ ${!v} == *"|"* ]] && {
+			form_bad "$v" "no | allowed in a field"
+			return 1
+		}
+	done
+	return 0
+}
+
+do_new_conn() {
+	local name eng file h p u d o
+	term_open "New connection"
+	form_new
+	form_add name name text
+	form_add eng engine pick postgres "" "postgres|mysql|mariadb|redis|sqlite"
+	form_add file "database file" text "" "a path; sqlite3 creates it on first use"
+	form_add h host text 127.0.0.1 "or a socket path"
+	form_add p port text "" "empty = the engine's default"
+	form_add u user text "" "empty = the client's default"
+	form_add d database text "" "empty = the default"
+	form_add o options text "" "sslmode=require, ssl=1, container=NAME"
+	form_run Save conn_check conn_live || {
+		term_close "cancelled"
+		return
+	}
+	if [[ $eng == sqlite ]]; then
+		h=$file p="" u="" d=""
 		[[ $h == "~/"* ]] && h="$HOME/${h#\~/}"
 		[[ $h == /* || $h == [A-Za-z]:* ]] || h="$PWD/$h"
-		p="" u="" d=""
 		[[ -e $h ]] || printf '  %s%s does not exist yet — sqlite3 creates it on first use.%s\n' "$DI" "$h" "$R"
 	else
 		db_default_port "$eng"
-		ask h "  host (or socket path)      " 127.0.0.1
-		ask p "  port                       " "$DP"
-		[[ $p =~ ^[0-9]*$ ]] || {
-			term_close "\"$p\" is not a port" "$YE"
-			return
-		}
-		ask u "  user (empty: client default) "
-		[[ $eng == redis ]] && d=0 || ask d "  database (empty: default)  "
+		h=${h:-127.0.0.1} p=${p:-$DP}
+		[[ $eng == redis ]] && d=0
 	fi
-	ask o "  options (sslmode=require, ssl=1, container=NAME) "
-	for a in "$name" "$h" "$p" "$u" "$d" "$o"; do
-		[[ $a == *"|"* ]] && {
-			term_close "no | allowed in a field" "$YE"
-			return
-		}
-	done
 	if [[ ! -e $DB_CONF ]]; then
 		printf '%s\n' "$DB_CONF_HEAD" >"$DB_CONF" || {
 			term_close "cannot write ${DB_CONF}" "$RE"
@@ -2420,9 +2436,7 @@ do_auth() { # A : a password for this session only
 	fi
 	term_open "Password — $n"
 	printf '  %sKept in memory for this session only: never written, never on a command line.%s\n\n' "$DI" "$R"
-	printf '  password: '
-	IFS= read -rs pw || pw=""
-	printf '\n'
+	ask_secret pw "  password: "
 	if [[ -z $pw ]]; then
 		term_close "cancelled"
 		return
@@ -2453,8 +2467,9 @@ do_shell() { # e
 	[[ ${C_ENG[$CI]} == redis ]] && db=${db#db}
 	term_open "Shell — ${C_NAME[$CI]}${db:+ / $db}"
 	printf '  %sLeave the client (\\q, exit or Ctrl-D) to come back.%s\n\n' "$DI" "$R"
-	db_client "$CI" "$db" i
+	run_tty db_client "$CI" "$db" i
 	RETURN_SCAN=det
+	TERM_NOWAIT=1 # the user left the client; run_tty already held an error
 	term_close
 }
 
@@ -2619,9 +2634,20 @@ do_new() { # i
 	esac
 }
 
+newdb_check() {
+	db_ok_name "$n" || {
+		form_bad n "letters, digits and _ only, not starting with a digit"
+		return 1
+	}
+	[[ -z $o ]] || db_ok_name "$o" || {
+		form_bad o "owner \"$o\" is not a plain identifier"
+		return 1
+	}
+}
+
 do_new_db() {
 	need_cur || return
-	local e=${C_ENG[$CI]} n o sql
+	local e=${C_ENG[$CI]} n o="" k=database sql
 	case $e in
 	redis)
 		toast "redis keyspaces db0…db$((REDIS_DBS - 1)) always exist" "$YE"
@@ -2633,38 +2659,27 @@ do_new_db() {
 		;;
 	esac
 	term_open "New database — $CURN"
-	if [[ $e == postgres && -n $CURDB ]]; then
-		ask o "  create a (d)atabase, or a (s)chema in $CURDB " d
-		if [[ $o == [sS]* ]]; then
-			do_new_schema
-			return
-		fi
-		o=""
-	fi
-	ask n "  name (letters, digits, _)   "
-	if ! db_ok_name "$n"; then
-		printf '\n  %s"%s" is not a plain identifier — nothing created.%s\n' "$YE" "$n" "$R"
-		term_close "cancelled" "$YE"
+	form_new
+	[[ $e == postgres && -n $CURDB ]] && form_add k create pick database "a schema goes into $CURDB" "database|schema"
+	form_add n name text "" "letters, digits, _"
+	[[ $e == postgres ]] && form_add o owner text "" "empty = ${C_CUSR[$CI]:-you}"
+	form_run Create newdb_check || {
+		term_close "cancelled"
+		return
+	}
+	if [[ $k == schema ]]; then
+		do_new_schema "$n" "$o"
 		return
 	fi
 	db_qi "$e" "$n"
 	sql="CREATE DATABASE $QI"
-	case $e in
-	postgres)
-		ask o "  owner (empty: ${C_CUSR[$CI]:-you}) "
-		if [[ -n $o ]]; then
-			db_ok_name "$o" || {
-				term_close "owner \"$o\" is not a plain identifier" "$YE"
-				return
-			}
-			db_qi postgres "$o"
-			sql+=" OWNER $QI"
-		fi
-		;;
-	*) sql+=" CHARACTER SET utf8mb4" ;;
-	esac
+	if [[ $e != postgres ]]; then
+		sql+=" CHARACTER SET utf8mb4"
+	elif [[ -n $o ]]; then
+		db_qi postgres "$o"
+		sql+=" OWNER $QI"
+	fi
 	sql+=";"
-	printf '\n'
 	db_show "$CI" ""
 	if run_shown db_sql "$CI" "${C_DB[$CI]}" "$sql"; then
 		term_close "$n created" "$GR"
@@ -2673,39 +2688,59 @@ do_new_db() {
 	fi
 }
 
+newuser_check() {
+	[[ $n =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,62}$ ]] || {
+		form_bad n "letters, digits, _ . - and not starting with a digit"
+		return 1
+	}
+	[[ $h =~ ^[A-Za-z0-9.%_:-]+$ ]] || {
+		form_bad h "\"$h\" is not a host pattern"
+		return 1
+	}
+	[[ -n $pw ]] || {
+		form_bad pw "a password is needed"
+		return 1
+	}
+	[[ $pw == "$pw2" ]] || {
+		form_bad pw2 "the two entries differ"
+		return 1
+	}
+}
+
 do_new_user() {
 	need_cur || return
-	local e=${C_ENG[$CI]} n h pw a sql shown g
+	local e=${C_ENG[$CI]} n h="%" pw pw2 cdb=n sup=n g=nothing sql shown
 	[[ $e == sqlite ]] && {
 		toast "sqlite has no users" "$YE"
 		return
 	}
 	term_open "New user — $CURN"
-	ask n "  user name                  "
-	if [[ ! $n =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,62}$ ]]; then
-		printf '\n  %s"%s" is not a plain name — nothing created.%s\n' "$YE" "$n" "$R"
-		term_close "cancelled" "$YE"
-		return
-	fi
-	if [[ $e == mysql || $e == mariadb ]]; then
-		ask h "  connects from host (% = any) " "%"
-		[[ $h =~ ^[A-Za-z0-9.%_:-]+$ ]] || {
-			term_close "\"$h\" is not a host pattern" "$YE"
-			return
-		}
-	fi
-	db_read_pw pw "  password: " || {
-		term_close "cancelled — no password" "$YE"
+	form_new
+	form_add n "user name" text
+	case $e in mysql | mariadb) form_add h "from host" text "%" "where it connects from; % = anywhere" ;; esac
+	form_add pw password secret
+	form_add pw2 "again" secret
+	case $e in
+	postgres)
+		form_add cdb "may create databases" yn n
+		form_add sup superuser yn n
+		;;
+	mysql | mariadb)
+		[[ -n $CURDB ]] && form_add g "rights on $CURDB" pick nothing "" "nothing|read|write|all"
+		;;
+	redis) form_add g rights pick read-only "" "read-only|write (no admin)|all" ;;
+	esac
+	form_run Create newuser_check || {
+		term_close "cancelled"
 		return
 	}
+	pw2=""
 	case $e in
 	postgres)
 		db_qi postgres "$n"
 		local qn=$QI opts="LOGIN"
-		ask a "  may create databases? [y/N] "
-		[[ $a == [yY]* ]] && opts+=" CREATEDB"
-		ask a "  superuser? [y/N] "
-		[[ $a == [yY]* ]] && opts+=" SUPERUSER"
+		[[ $cdb == y ]] && opts+=" CREATEDB"
+		[[ $sup == y ]] && opts+=" SUPERUSER"
 		db_ql postgres "$pw"
 		sql="CREATE ROLE $qn WITH $opts PASSWORD $QL;"
 		shown="CREATE ROLE $qn WITH $opts PASSWORD '***';"
@@ -2719,7 +2754,6 @@ do_new_user() {
 		db_ql mysql "$pw"
 		sql="CREATE USER $qa@$qb IDENTIFIED BY $QL;"
 		shown="CREATE USER $qa@$qb IDENTIFIED BY '***';"
-		ask g "  grant on ${CURDB:-?}: (n)othing (r)ead (w)rite (a)ll " n
 		if [[ -n $CURDB && $g == [rwa]* ]]; then
 			db_qi mysql "$CURDB"
 			case $g in r*) g="SELECT" ;; w*) g="SELECT, INSERT, UPDATE, DELETE" ;; a*) g="ALL PRIVILEGES" ;; esac
@@ -2728,7 +2762,6 @@ do_new_user() {
 		fi
 		;;
 	redis)
-		ask g "  rights: (r)ead-only (w)rite (no admin) (a)ll " r
 		case $g in w*) g="~* &* +@all -@dangerous" ;; a*) g="~* &* +@all" ;; *) g="~* &* +@read +ping +info" ;; esac
 		db_qr "$n"
 		sql="ACL SETUSER $QR on >$pw $g"
@@ -3628,13 +3661,13 @@ do_data() { # Enter on TABLES : the table's rows, a page at a time
 	[[ $e == postgres ]] || db=""
 	term_open "Rows — $name" # first: mktemp is a fork
 	nf=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX" 2>/dev/null) || nf=/dev/null
-	printf '  %s%s rows a page (DB_ROWS). A long or wide page opens in less: arrows scroll, q leaves it.%s\n' "$DI" "$DB_ROWS" "$R"
+	printf '  %s%s rows a page (DB_ROWS). A long or wide page opens in the viewer: arrows scroll, q leaves it.%s\n' "$DI" "$DB_ROWS" "$R"
 	while :; do
 		if ((show)); then
 			sql="SELECT * FROM $ref${where:+ WHERE $where}${order:+ ORDER BY $order} LIMIT $DB_ROWS OFFSET $off;"
 			printf '\n  %s$ %s%s\n\n' "$DI" "$sql" "$R"
 			[[ $nf != /dev/null ]] && : >"$nf"
-			PAGE_FLAGS=-RSFX page db_rows_page "$nf" "$CI" "$db" "$sql" "$exp" \
+			page db_rows_page "$nf" "$CI" "$db" "$sql" "$exp" \
 				"SELECT 1 FROM $ref${where:+ WHERE $where} LIMIT $DB_ROWS OFFSET $off"
 			n=""
 			[[ -s $nf ]] && read -r n <"$nf"
@@ -3736,27 +3769,15 @@ select c.relname as relation, case c.relkind when 'r' then 'table' when 'p' then
 select p.proname as routine, case coalesce(to_jsonb(p)->>'prokind', case when (to_jsonb(p)->>'proisagg')::boolean then 'a' else 'f' end) when 'p' then 'procedure' when 'a' then 'aggregate' else 'function' end as kind, pg_get_function_identity_arguments(p.oid) as arguments from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname=$QL order by 1 limit 300;"
 }
 
-do_new_schema() { # inside do_new_db's open terminal: CREATE SCHEMA in the current database
-	local n o sql
-	ask n "  schema name (letters, digits, _) "
-	if ! db_ok_name "$n"; then
-		printf '\n  %s"%s" is not a plain identifier — nothing created.%s\n' "$YE" "$n" "$R"
-		term_close "cancelled" "$YE"
-		return
-	fi
+do_new_schema() { # name owner : from do_new_db, whose form checked both: CREATE SCHEMA in the current database
+	local n=$1 sql
 	db_qi postgres "$n"
 	sql="CREATE SCHEMA $QI"
-	ask o "  owner (empty: ${C_CUSR[$CI]:-you}) "
-	if [[ -n $o ]]; then
-		db_ok_name "$o" || {
-			term_close "owner \"$o\" is not a plain identifier" "$YE"
-			return
-		}
-		db_qi postgres "$o"
+	if [[ -n $2 ]]; then
+		db_qi postgres "$2"
 		sql+=" AUTHORIZATION $QI"
 	fi
 	sql+=";"
-	printf '\n'
 	db_show "$CI" "$CURDB"
 	if run_shown db_sql "$CI" "$CURDB" "$sql"; then
 		term_close "schema $n created in $CURDB" "$GR"

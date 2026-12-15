@@ -1137,10 +1137,8 @@ do_install() {
 	local id name cat pkg bin desc auth
 	IFS='|' read -r id name cat pkg bin desc auth <<<"${TOOLS[$idx]}"
 	pkg_split "$pkg"
-	restore_term
-	printf '\n\n'
-	printf '  Installing %s  %s\n' "$name" "${DI}(package: $PK_LABEL)${R}"
-	printf '  %s\n\n' "──────────────────────────────────────────────"
+	term_open "Install $name"
+	printf '  package : %s\n\n' "$PK_LABEL"
 	local ok=0 why="Check npm / network and try again." cmd
 	case $PK_KIND in
 	pipx)
@@ -1193,11 +1191,8 @@ do_install() {
 		[[ $PK_KIND == npm ]] || command_exists "$bin" ||
 			printf '  %s%s is not on PATH yet — open a new terminal if it does not show as installed.%s\n' "$DI" "$bin" "$R"
 	else printf '  %s✖ Install failed.%s %s\n' "$RE" "$R" "$why"; fi
-	printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-	read -r _ || true
-
-	init_term
-	toast "" ""
+	if ((ok)); then ACT_RES="$GR✔ $name installed$R"; else ACT_RES="$RE✖ not installed$R"; fi
+	term_close
 	start_scan
 	if ((ok)); then
 		toast "$name installed — press Enter to launch" "$GR"
@@ -1212,18 +1207,15 @@ do_open() {
 		toast "$name is not installed — press i to install" "$YE"
 		return
 	fi
-	restore_term
-	printf '\n\n'
-	printf '  %sLaunching %s%s  %s(%s)%s\n' "$GR" "$B$name$R" "$R" "$DI" "$bin" "$R"
-	printf '  %s\n\n' "──────────────────────────────────────────────"
-	sleep 0.3
-	"$bin"
-	local rc=$?
-	printf '\n\n  %s exited (code %s).\n' "$name" "$rc"
-	printf '  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-	read -r _ || true
-	init_term
-	toast "$name closed" "$MU"
+	term_open "$name"
+	run_tty "$bin"
+	local rc=$RC
+	printf '  %s exited (code %s).\n' "$name" "$rc"
+	# A clean exit needs no extra key; after an error the code stays readable.
+	((rc == 0)) && TERM_NOWAIT=1
+	term_close "$name closed"
+	((SIZES_PENDING)) && start_scan
+	return 0
 }
 
 safe_cache_dir() { # 0 when this path is a per-agent cache dir we may delete
@@ -1248,10 +1240,7 @@ do_uninstall() {
 		return
 	fi
 	pkg_split "$pkg"
-	restore_term
-	printf '\n\n'
-	printf '  %sUninstall %s%s\n' "$B" "$name" "$R"
-	printf '  %s\n\n' "──────────────────────────────────────────────"
+	term_open "Uninstall $name"
 	printf '  package : %s\n' "$PK_LABEL"
 	if [[ $PK_KIND == script ]]; then
 		# Vendor scripts put files in their own places and ship no common
@@ -1259,10 +1248,8 @@ do_uninstall() {
 		printf '  %s was installed by its vendor script, which has no standard\n' "$name"
 		printf '  uninstaller. Remove it by hand or with the vendor'"'"'s instructions:\n\n'
 		printf '    binary : %s\n' "$(command -v "$bin" 2>/dev/null || printf '%s' "$bin")"
-		printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-		read -r _ || true
-		init_term
-		toast "$name: remove it by hand (vendor install)" "$YE"
+		term_close "$name: remove it by hand (vendor install)" "$YE"
+		((SIZES_PENDING)) && start_scan
 		return
 	fi
 	printf '  removes : the CLI only — cache and config are kept\n\n'
@@ -1288,10 +1275,8 @@ do_uninstall() {
 	else
 		printf '  cancelled — nothing removed.\n'
 	fi
-	printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-	read -r _ || true
-	init_term
-	toast "" ""
+	if ((ok)); then ACT_RES="$GR✔ done$R"; else ACT_RES="${DI}nothing changed$R"; fi
+	term_close
 	start_scan
 	if ((ok)); then toast "$name uninstalled" "$GR"; else toast "uninstall cancelled" "$MU"; fi
 }
@@ -1310,10 +1295,7 @@ do_clear_cache() {
 		return
 	fi
 	local d sz
-	restore_term
-	printf '\n\n'
-	printf '  %sClear cache — %s%s\n' "$B" "$name" "$R"
-	printf '  %s\n\n' "──────────────────────────────────────────────"
+	term_open "Clear cache — $name"
 	human_kb "${CACHE_KB[$idx]:--1}"
 	sz=${HU#"${HU%%[! ]*}"}
 	printf '  %s of regenerable data in:\n\n' "$sz"
@@ -1340,10 +1322,8 @@ do_clear_cache() {
 	else
 		printf '  cancelled — nothing removed.\n'
 	fi
-	printf '\n  %sPress Enter to return to Agent Launcher…%s' "$DI" "$R"
-	read -r _ || true
-	init_term
-	toast "" ""
+	if ((ok)); then ACT_RES="$GR✔ done$R"; else ACT_RES="${DI}nothing changed$R"; fi
+	term_close
 	start_scan
 	if ((ok)); then
 		human_kb "$freed"
@@ -1547,6 +1527,7 @@ main() {
 		exit 1
 	fi
 	TUI_TITLE="AGENT LAUNCHER"
+	TUI_NAME="Agent Launcher"
 	TUI_DWG="AGT-001"
 	shopt -s checkwinsize 2>/dev/null
 	load_settings

@@ -59,7 +59,7 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 [[ -r $UT_LIB ]] && . "$UT_LIB"
 # prog_step/prog_total count a background job's units for the busy bar
 # (lib/tui.sh); cache_job also runs under --list without the library, where
-# counting is a no-op (there is no busy bar outside the TUI).
+# counting is a no-op (there is no busy bar outside the main UI).
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
@@ -2919,34 +2919,38 @@ fm_join() { # dir name -> FJ
 	if [[ $1 == / ]]; then FJ="/$2"; else FJ="$1/$2"; fi
 }
 
-do_new() { # i : a new folder or an empty file here
-	local k n p
-	fm_need i || return
-	home_short "$FM_DIR"
-	t_open "New — in $HSP"
-	ask k "  (d)irectory or (f)ile? " d
-	case $k in
-	d | D) k=folder ;;
-	f | F) k=file ;;
-	*)
-		term_close "nothing created"
-		return
-		;;
-	esac
-	ask n "  $k name: "
-	if ! ok_fname "$n"; then
-		printf '\n  %s%s — nothing created.%s\n' "$YE" "$FNW" "$R"
-		term_close "nothing created: $FNW" "$YE"
-		return
-	fi
+new_live() { # form hook
+	form_off ed 1
+	[[ $k == file ]] && form_off ed 0
+	return 0
+}
+
+new_check() { # form check -> p
+	ok_fname "$n" || {
+		form_bad n "$FNW"
+		return 1
+	}
 	fm_join "$FM_DIR" "$n"
 	p=$FJ
 	if [[ -e $p || -L $p ]]; then
-		printf '\n  %s%s already exists — nothing created.%s\n' "$YE" "$n" "$R"
-		term_close "$n already exists" "$YE"
-		return
+		form_bad n "$n already exists"
+		return 1
 	fi
-	printf '\n'
+}
+
+do_new() { # i : a new folder or an empty file here
+	local k n p="" ed
+	fm_need i || return
+	home_short "$FM_DIR"
+	t_open "New — in $HSP"
+	form_new
+	form_add k create pick folder "" "folder|file"
+	form_add n name text
+	form_add ed "open in editor" yn n
+	form_run Create new_check new_live || {
+		term_close "nothing created"
+		return
+	}
 	if [[ $k == folder ]]; then
 		run_shown w_root "$FM_DIR" mkdir -- "$p"
 	else
@@ -2957,10 +2961,7 @@ do_new() { # i : a new folder or an empty file here
 		term_close "could not create $n" "$RE"
 		return
 	fi
-	if [[ $k == file ]]; then
-		ask k "  Open it in the editor? [y/N] "
-		[[ $k == [yY]* ]] && edit_file "$p"
-	fi
+	[[ $k == file && $ed == y ]] && edit_file "$p"
 	term_close "✔ created $k $n" "$GR"
 }
 
@@ -3608,7 +3609,7 @@ do_copy_path() { # Y : the selected entry's path on the clipboard
 }
 
 # --- Actions ----------------------------------------------------------------------
-t_open() { # title : leave the TUI (term_open stops the job: queue it to run again)
+t_open() { # title : open an action screen (term_open stops the job: queue it to run again)
 	prog_close
 	case $JOB in
 	scan) q_add scan front ;;

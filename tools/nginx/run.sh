@@ -1240,7 +1240,7 @@ test_reload() { # the body of R: test, then reload only when it passed
 	"${SC[@]}"
 }
 
-# After a config change, outside the TUI: test, then offer the reload.
+# After a config change, on the action screen: test, then offer the reload.
 apply_flow() {
 	local a
 	[[ -n $NGINX_BIN ]] || {
@@ -1570,6 +1570,45 @@ site_template() { # kind names port target -> the server block on stdout
 	printf '}\n'
 }
 
+site_live() { # form hook of do_new
+	form_off root 1
+	form_off up 1
+	form_off red 1
+	case $kind in proxy) form_off up 0 ;; redirect) form_off red 0 ;; *) form_off root 0 ;; esac
+}
+
+site_check() { # form check of do_new -> file
+	ok_name "$name" || {
+		form_bad name "a plain file name"
+		return 1
+	}
+	file="$SITE_DIR/$name"
+	[[ $LAYOUT == sites-available || $name == *.conf ]] || file="$file.conf"
+	if [[ -e $file || -e $file.disabled ]]; then
+		form_bad name "$file already exists"
+		return 1
+	fi
+	if [[ $kind == proxy && ! $up =~ ^https?://[^[:space:]]+$ ]]; then
+		form_bad up "an http:// or https:// address"
+		return 1
+	fi
+	[[ $port =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) || {
+		form_bad port "\"$port\" is not a port"
+		return 1
+	}
+}
+
+import_check() { # form check of do_import -> SFN
+	ok_name "$name" || {
+		form_bad name "a plain file name"
+		return 1
+	}
+	site_file "$name" || {
+		form_bad name "$SFN is taken"
+		return 1
+	}
+}
+
 do_new() { # i : a new site from a template
 	need_ngx || return
 	action_busy && return
@@ -1581,46 +1620,27 @@ do_new() { # i : a new site from a template
 		toast "no sites folder (sites-available, conf.d, http.d, servers) — edit ${CONF##*/}" "$YE"
 		return
 	fi
-	local name names kind port target file a tmp
+	local name names kind root up red port target file="" a tmp
 	term_open "New site"
-	printf '  %sWritten to %s. Empty name cancels.%s\n\n' "$DI" "$SITE_DIR" "$R"
-	ask name "  file name    (e.g. example.com) "
-	name=${name//\//}
-	if [[ -z $name ]]; then
-		printf '\n  cancelled.\n'
-		term_close "new site cancelled"
-		return
-	fi
-	file="$SITE_DIR/$name"
-	[[ $LAYOUT == sites-available || $name == *.conf ]] || file="$file.conf"
-	if [[ -e $file || -e $file.disabled ]]; then
-		printf '\n  %s%s already exists — not overwriting it.%s\n' "$YE" "$file" "$R"
-		term_close "${file##*/} exists" "$YE"
-		return
-	fi
-	ask names "  server names (space separated) " "${name%.conf}"
-	ask kind "  type: (s)tatic, reverse (p)roxy, (r)edirect " s
-	case $kind in
-	[pP]*)
-		kind=proxy
-		ask target "  upstream URL " "http://127.0.0.1:3000"
-		;;
-	[rR]*)
-		kind=redirect
-		ask target "  redirect to  (scheme://host) " "https://${names%% *}"
-		;;
-	*)
-		kind=static
-		ask target "  web root     " "/var/www/${names%% *}"
-		;;
-	esac
-	ask port "  listen port  " 80
-	[[ $port =~ ^[0-9]+$ ]] || {
-		printf '\n  %s"%s" is not a port — cancelled.%s\n' "$YE" "$port" "$R"
+	form_new
+	form_note "Written to $SITE_DIR."
+	form_add name "file name" text "" "e.g. example.com"
+	form_add names "server names" text "" "space separated; empty = the file name"
+	form_add kind type pick static "" "static|proxy|redirect"
+	form_add root "web root" text "" "empty = /var/www/<first server name>"
+	form_add up "upstream URL" text http://127.0.0.1:3000
+	form_add red "redirect to" text "" "scheme://host; empty = https://<first server name>"
+	form_add port "listen port" text 80
+	form_run Continue site_check site_live || {
 		term_close "new site cancelled"
 		return
 	}
-	printf '\n'
+	names=${names:-${name%.conf}}
+	case $kind in
+	proxy) target=$up ;;
+	redirect) target=${red:-https://${names%% *}} ;;
+	*) target=${root:-/var/www/${names%% *}} ;;
+	esac
 	site_template "$kind" "$names" "$port" "$target" | sed 's/^/    /'
 	printf '\n'
 	if ! confirm_yes "  Write $file? [y/N] "; then
@@ -1810,29 +1830,23 @@ do_import() { # I : add a config file you already have as a site
 		fi
 		;;
 	esac
-	printf '\n'
 	name=${src##*/}
 	[[ $LAYOUT == sites-available ]] && name=${name%.conf}
-	ask name "  site name    " "$name"
-	if ! ok_name "$name"; then
-		printf '\n  %s"%s" is not a plain file name — cancelled.%s\n' "$YE" "$name" "$R"
-		term_close "import cancelled"
-		return
-	fi
-	if ! site_file "$name"; then
-		printf '\n  %s%s is taken — nothing imported.%s\n' "$YE" "$SFN" "$R"
-		term_close "${SFN##*/} exists" "$YE"
-		return
-	fi
+	form_new
+	form_note "Config file: $src"
+	form_add name "site name" text "$name"
 	how=copy
 	if on_win; then
-		printf '  %s(copied: links need extra rights on Windows)%s\n' "$DI" "$R"
+		form_note "It is copied: links need extra rights on Windows."
 	else
-		ask how "  (c)opy or (l)ink? " c
-		case $how in [lL]*) how=link ;; *) how=copy ;; esac
+		form_add how "add by" pick copy "copy: nginx gets its own; link: it reads your file, later edits go live on a reload" "copy|link"
 	fi
-	ask a "  Enable it now? [Y/n] "
-	[[ $a == [nN]* ]] && en=0
+	form_add en "enable now" yn y
+	form_run Import import_check || {
+		term_close "import cancelled"
+		return
+	}
+	if [[ $en == y ]]; then en=1; else en=0; fi
 	dest=$SFN
 	[[ $LAYOUT != sites-available ]] && ((! en)) && dest="$SFN.disabled"
 	[[ $LAYOUT == sites-available ]] && ((en)) && link="$CD/sites-enabled/${SFN##*/}"
