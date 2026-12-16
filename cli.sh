@@ -1401,6 +1401,7 @@ handle_ev() {
 	EOF | CTRLC) return 1 ;;
 	KEY:q) return 1 ;;
 	ESC)
+		((HELP)) || search_drop
 		HELP=0
 		SETTINGS=0
 		;;

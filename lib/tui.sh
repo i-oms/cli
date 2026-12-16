@@ -2402,6 +2402,12 @@ sheet_mouse() { # SGR payload : wheel scrolls, click a tab, click (again) a row
 	fi
 }
 
+search_drop() { # Esc on the bare list : clear a search kept with Enter; 1 = there is none
+	[[ -n $QUERY ]] || return 1
+	QUERY="" SEL=0 OFF=0 HOFF=0
+	build_list
+}
+
 # The keys every sheet tool shares (DESIGN.md §6). A tool's handle_ev calls
 # this first: 0 = handled, 1 = leave the loop, 2 = not a shared key.
 sheet_ev() {
@@ -2522,13 +2528,13 @@ sheet_ev() {
 		;;
 	ESC)
 		# Esc closes an overlay first; on the bare list it drops the marks,
-		# then cancels the running job.
+		# then a kept search, then cancels the running job.
 		if ((! HELP && ! SETTINGS)); then
 			if ((NMARK > 0)); then
 				MARKS=" "
 				build_list
 			else
-				job_cancel
+				search_drop || job_cancel
 			fi
 		fi
 		HELP=0

@@ -1438,7 +1438,7 @@ handle_ev() {
 		return 1
 		;;
 	ESC)
-		((HELP)) || job_cancel
+		((HELP)) || search_drop || job_cancel
 		HELP=0
 		SETTINGS=0
 		;;

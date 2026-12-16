@@ -20,6 +20,9 @@ Notable user-facing changes. Format follows
   system journal is read through `sudo`, as `services` and `firewall` already
   did. A refused password is asked for once (three tries) and the log is not
   opened.
+- **`Esc` on a list clears a search that was kept with `Enter`**, as the empty
+  list always said. It worked only while typing. Marks go first, then the
+  search, then a running job.
 - **db rows no longer repeat or go missing between pages**: they are ordered by
   the primary key. A table without one says that its order is not fixed.
 - **Cut lists say so.** `db` tables, objects and Redis keys and `disk` large

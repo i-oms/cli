@@ -315,7 +315,7 @@ redraw while the job runs.
 
 **Cancelling a job** — a job runs in its own process group, so `bg_stop` ends
 everything it started, not only the wrapper. `Esc` on the bare list (nothing
-marked, no overlay) calls `job_cancel`: a scan stops at once; a quick action
+marked, no kept search, no overlay) calls `job_cancel`: a scan stops at once; a quick action
 (`JOB=act`) may be half done, so the first `Esc` says so and a second one
 within 5 s stops it. The cancelled job reaches `job_collect` as died
 (`bg_poll` 2), so the tool resets its state there as for any failure; a
@@ -440,7 +440,7 @@ too narrow for 4 cells falls back to plain `det_field` rows.
 
 **Search** — activated with `/`; while active the prompt owns the whole tab
 row: `  / query▏`. Typing filters live; `Enter` keeps the filter, `Esc` clears
-it. If the query is too long, keep its tail and prefix `…`; the cursor is
+it, also later on the bare list (`search_drop`). If the query is too long, keep its tail and prefix `…`; the cursor is
 always visible. Zero results: empty state with the quoted query and an
 instruction to press `Esc`.
 
