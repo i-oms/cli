@@ -2145,10 +2145,7 @@ do_clear() { # c
 
 svc_journal() { # unit : its journal in the viewer, f follows live
 	local -a c=(jctl)
-	if [[ $SCOPE == system && -n $SUDO ]]; then
-		c=(as_root journalctl)
-		as_root true # the password, if any, before the viewer opens
-	fi
+	[[ $SCOPE == system && -n $SUDO ]] && c=(as_root journalctl)
 	PB_FOLLOW=("${c[@]}" -u "$1" -n 50 -f --no-pager)
 	page_journal "${c[@]}" --no-pager -q -o short-iso -u "$1"
 }

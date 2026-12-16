@@ -16,6 +16,10 @@ Notable user-facing changes. Format follows
   the real start and end, `/` searches the whole text, and the footer says where
   you are and whether more follows. This covers `db` rows, `logs`, `docker`,
   `nginx`, `services`, `runners`, `cron`, `users`, `firewall` and `disk`.
+- **`cron` and `users` logs are no longer empty for a normal account.** The
+  system journal is read through `sudo`, as `services` and `firewall` already
+  did. A refused password is asked for once (three tries) and the log is not
+  opened.
 - **db rows no longer repeat or go missing between pages**: they are ordered by
   the primary key. A table without one says that its order is not fixed.
 - **Cut lists say so.** `db` tables, objects and Redis keys and `disk` large

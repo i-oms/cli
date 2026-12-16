@@ -1073,7 +1073,9 @@ Do not "fix" it by clipping the line afterwards.
   `dk_log_blocks` in `lib/docker.sh`). A block source runs in the current shell
   and sets `PB_A` / `PB_Z` / `PB_H` / `PB_T`. Its cursor is a position that stays
   valid while the log grows (byte offset, journal cursor, time stamp, record
-  number), never "line N from the end". Walk a new source from both ends and
+  number), never "line N from the end". A log that needs root is passed as
+  `page_journal as_root journalctl …` or a plain `page_file`: both ask for the
+  password before the viewer opens, so a tool does not check it itself. Walk a new source from both ends and
   `cmp` the result with the original. `awk` on Git Bash drops CRs unless it gets
   `-v BINMODE=3`, which breaks byte offsets; `docker logs --until T --tail N`
   answers nothing.

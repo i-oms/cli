@@ -2172,9 +2172,9 @@ cron_log() { # cron's own log in the viewer; 1 when this system has none
 		term_open "Cron's log"
 		f="-t CRON -t crond -t cron -t anacron"
 		# shellcheck disable=SC2086
-		PB_FOLLOW=(journalctl --no-pager -n 50 -f $f)
+		PB_FOLLOW=(as_root journalctl --no-pager -n 50 -f $f)
 		# shellcheck disable=SC2086
-		page_journal journalctl --no-pager -q -o short-iso $f
+		page_journal as_root journalctl --no-pager -q -o short-iso $f
 		term_close
 		return 0
 	fi
@@ -2222,11 +2222,12 @@ do_log() { # L : the whole log, opened at its newest lines; f follows live
 			not_here L "launchd jobs log where their plist says (v shows it)"
 			return
 		}
-		u=(-u "${T_ACT[$GI]}")
-		[[ ${T_SCOPE[$GI]} == user ]] && u=(--user "${u[@]}")
+		u=(as_root journalctl)
+		[[ ${T_SCOPE[$GI]} == user ]] && u=(journalctl --user)
 		term_open "Logs — ${T_ACT[$GI]}"
-		PB_FOLLOW=(journalctl --no-pager -n 50 -f "${u[@]}")
-		page_journal journalctl --no-pager -q -o short-iso "${u[@]}"
+		u+=(--no-pager -u "${T_ACT[$GI]}")
+		PB_FOLLOW=("${u[@]}" -n 50 -f)
+		page_journal "${u[@]}" -q -o short-iso
 		term_close
 		;;
 	*) not_here L "Task Scheduler keeps no output — v shows the last result" ;;

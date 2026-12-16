@@ -3131,6 +3131,7 @@ pb_foot() { # var row : where the line at index row is, for the footer
 		_t=${PBK_LAB[_i]}
 	fi
 	(($2 >= ${#VW[@]} - 1 && PBK_T[_k - 1])) && _m=" · end"
+	[[ -n $_t ]] || _m=${_m# · }
 	printf -v "$1" '%s' "$_t$_m"
 }
 
@@ -3549,6 +3550,11 @@ pb_journal() { # op cursor
 }
 
 page_journal() { # journalctl-command... : that journal in the viewer, newest entry first on screen
+	# sudo asks for its password here, on the open screen; refused = no viewer
+	if [[ $1 == as_root ]] && needs_sudo && ! as_root "$2" -n 0 -q >/dev/null; then
+		PB_FOLLOW=() ACT_RES="${YE}not opened, it needs root$R"
+		return 1
+	fi
 	PB_JC=("$@")
 	page_blocks pb_journal end
 }
@@ -3587,6 +3593,10 @@ page_file() { # file [end] : a file of any size in the viewer
 	if ((!ACT_ON)); then
 		r_root "$1" cat -- "$1"
 		return
+	fi
+	if [[ ! -r $1 ]] && needs_sudo && ! as_root tail -c 1 -- "$1" >/dev/null; then
+		PB_FOLLOW=() ACT_RES="${YE}not opened, it needs root$R" # see page_journal
+		return 1
 	fi
 	PB_FILE=$1 PB_PREP=0 PB_FIND=1
 	page_blocks pb_file "${2:-}"

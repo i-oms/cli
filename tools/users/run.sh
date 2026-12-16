@@ -3016,15 +3016,10 @@ log_follow() { # L : the whole auth log, opened at its newest lines; f follows l
 		toast "no auth log found on this host" "$YE"
 		return
 	fi
-	local -a c=(journalctl)
 	term_open "Auth log — $AUTHSRC"
 	if [[ $AUTHSRC == journal ]]; then
-		if ((IS_ROOT || SUDO_SCAN)); then
-			c=(as_root journalctl)
-			as_root true # the password, if any, before the viewer opens
-		fi
-		PB_FOLLOW=("${c[@]}" --no-pager -n 50 -f _COMM=sshd)
-		page_journal "${c[@]}" --no-pager -q -o short-iso _COMM=sshd
+		PB_FOLLOW=(as_root journalctl --no-pager -n 50 -f _COMM=sshd)
+		page_journal as_root journalctl --no-pager -q -o short-iso _COMM=sshd
 	else
 		PB_FOLLOW=(r_root "$AUTHSRC" tail -n 50 -f "$AUTHSRC")
 		page_file "$AUTHSRC" end

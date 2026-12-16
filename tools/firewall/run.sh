@@ -4003,7 +4003,6 @@ fw_logfile() { # file : in the viewer, f follows live
 }
 
 fw_journal() { # extra filters : the kernel's journal in the viewer
-	as_root true # the password, if any, before the viewer opens
 	PB_FOLLOW=(as_root journalctl --no-pager -n 50 -f -k "$@")
 	page_journal as_root journalctl --no-pager -q -o short-iso -k "$@"
 }
