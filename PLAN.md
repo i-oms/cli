@@ -37,8 +37,6 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | R1  | `check.sh` + CI on Linux, macOS, Windows                              | blocked — step 8 waits for the owner's first push, then the three CI logs |
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
-| U2  | Every page in the TUI: dialogs, inputs, viewer, output, forms         | active                                                                    |
-| V2  | Browse everything: paged viewer for rows, logs and long lists         | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -68,52 +66,6 @@ Goal: a CI run finishes in minutes. Measured on Windows: `check.sh --quick
 3. [ ] Verify: YAML parses; `bash check.sh --quick --no-frames` passes here;
        first real proof is the next PR run on GitHub.
        Follow-up (not in C2): bound each cache `du` in `disk --list` with `ut_tmo`.
-
-### U2 — Every page in the TUI (2026-12-15)
-
-Goal: no action drops to a plain shell screen. Same theme (DESIGN.md), bash
-3.2-safe, no new dependencies. Exceptions: interactive shells, the user's
-editor and sudo's password prompt, opened and closed through a themed screen.
-
-1. [x] DESIGN.md first: action screen, dialog, input, picker, viewer, output
-       panel, form; replaces "destructive keys always confirm outside the TUI".
-2. [x] `lib/tui.sh`: `term_open` / `term_close` stay on the alternate screen;
-       `confirm_yes`, `ask`, a new masked `ask_secret` and `pick_file` become
-       themed. Plain prompts remain when no TUI is open.
-3. [x] `lib/tui.sh`: `page` becomes a scrollable viewer; `run_shown` shows its
-       output in a scrollable panel; followed logs stop on Ctrl-C.
-4. [x] Move direct prompts, `less` calls and `restore_term` exits (agents,
-       cli.sh, db, docker, firewall, health, logs, runners, ssl) to these.
-5. [x] Shared form page; convert multi-question wizards one tool at a time,
-       starting with ssh, cron, docker.
-6. [ ] Verify: `check.sh`, frame fixtures for every new screen, key tests;
-       owner's live-terminal run. Update AGENTS.md, README.md, CHANGELOG.md.
-
-### V2 — Browse everything, a block at a time (2026-12-16)
-
-Goal: no view ends at a fixed limit without a way to go on, and none loads
-everything at once. Bash 3.2-safe, no new dependencies.
-
-1. [x] DESIGN.md, then `lib/tui.sh`: the viewer takes a block source. It loads
-       the next / previous block at an edge, keeps a bounded window, `g` / `G`
-       go to the real start / end, `/` can search on past the loaded part
-       (Esc stops). The footer shows the position and whether more follows.
-       Plain `page` goes past 20,000 lines from its temp file.
-2. [x] db rows: scrolling crosses pages; filter, order, expand and count are
-       viewer keys. Default order = primary key, else a notice that the
-       order is not fixed. "rows 101-200 of ~N"; exact total only on `c`.
-3. [x] db lists: tables, objects and Redis keys say when they are capped and
-       a key loads more.
-4. [x] logs: files by byte block, journal by cursor, event log by record ID,
-       docker and macOS by time; rotated copies stay separate. Search
-       results are paged too.
-5. [x] docker, nginx, services, runners, cron, users, firewall: log history
-       opens in the same viewer; live follow stays.
-6. [x] disk: whole-file view; load more for large files and duplicates.
-       Audit the remaining fixed limits (git, proc, backup, `det_list`).
-7. [ ] Verify: `check.sh`, frames, key tests; a >200 MB log, a table with
-       1M+ rows on throwaway containers, bash 3.2. Update the tool
-       AGENTS.md files, README.md and CHANGELOG.md.
 
 ## Roadmap (written 2026-12-11, nothing started)
 
@@ -505,6 +457,9 @@ sends no `SIGWINCH`, where the size poll now backs off to every 4 s
 through users) needs the same live run, plus a real Mac for the macOS
 backends that were only tested with recorded output; each checklist is in
 `tools/<name>/PLAN.md` ("Next step").
+The action screens and the paged viewer passed the owner's Windows terminal
+check (2026-12-16). Still untested: both on macOS, including the unified log
+in `logs`.
 
 **Deferred by design** (move each the day a second tool needs the same
 output — moving earlier removes no duplication and costs every lone
