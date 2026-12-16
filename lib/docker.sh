@@ -16,6 +16,8 @@
 #                     default Git Bash window) is not a console to
 #                     docker.exe, so it goes through winpty when present.
 #    dk_needs_winpty  0 when dk_tty will use winpty
+#    dk_log_blocks    a container's log as a block source for the viewer of
+#                     lib/tui.sh; set DK_LOG to the container first
 #
 #  A lone copy of a tool folder (no lib/) defines a one-line `dk` fallback
 #  itself (see the tool's header); dk_tty is only used by the TUI, which
@@ -44,4 +46,66 @@ dk_tty() {
 	else
 		dk "$@"
 	fi
+}
+
+# Cursors are time stamps: a block ends only where the stamp changes, so no
+# line is shown twice or lost. Backwards, `--tail` has to grow (docker ignores
+# the time limit's side of the log: `--until T --tail N` answers nothing), so
+# DK_BACK remembers how many lines from the end the first loaded one is.
+DK_LOG=""
+DK_BACK=0
+DK_LOG_N=1000
+dk_log_blocks() { # op cursor
+	local m="$BG_DIR/block.m" c=$2 n=$DK_LOG_N k got=0 tot=0 old=0 f="" l="" x=0 last=-1
+	local -a a=(logs --timestamps)
+	case $1 in
+	first | next)
+		[[ $1 == first ]] && c=""
+		[[ -n $c ]] && a+=(--since "$c")
+		: >"$m"
+		dk "${a[@]}" "$DK_LOG" 2>&1 | PB_M=$m LC_ALL=C awk -v c="$c" -v n="$n" '
+			!/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ { if (!g) { print; bad = 1 }; next }
+			c != "" && ($1 "") <= (c "") { next }
+			g >= n && $1 != l { more = 1; exit }
+			{ print; l = $1; g++; if (f == "") f = l }
+			END { print g + 0, more + 0, bad + 0, f, l > ENVIRON["PB_M"] }'
+		read -r got x tot f l <"$m"
+		((${got:-0} == 0 && ${tot:-0})) && return 1
+		PB_T=$((!${x:-0}))
+		[[ $1 == first ]] && PB_H=1
+		DK_BACK=0
+		;;
+	*)
+		[[ $1 == last ]] && c="" DK_BACK=0
+		k=$((DK_BACK + n + 1))
+		while :; do
+			: >"$m"
+			dk "${a[@]}" --tail "$k" "$DK_LOG" 2>&1 | PB_M=$m LC_ALL=C awk -v c="$c" -v n="$n" '
+				!/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ { if (!tot) { print; bad = 1 }; next }
+				{ tot++ }
+				c != "" && ($1 "") >= (c "") { next }
+				{ r[++o] = $0; t[o] = $1; delete r[o - n - 1]; delete t[o - n - 1] }
+				END {
+					s = o > n ? o - n + 1 : 1
+					if (o > n) {
+						while (s <= o && t[s] == t[s - 1]) s++
+						if (s > o) s = o - n + 1
+					}
+					for (i = s; i <= o; i++) print r[i]
+					print o - s + 1, tot + 0, o + 0, bad + 0, t[s], t[o] > ENVIRON["PB_M"]
+				}' >"$m.out"
+			read -r got tot old x f l <"$m"
+			((${tot:-0} < k || old > n || tot == last)) && break
+			last=$tot k=$((k * 4))
+		done
+		cat -- "$m.out"
+		((${tot:-0} == 0 && ${x:-0})) && return 1
+		PB_H=$((tot < k && old <= n)) PB_T=0
+		[[ $1 == last ]] && PB_T=1
+		DK_BACK=$((tot - old + got))
+		;;
+	esac
+	PB_A=$f PB_Z=$l
+	[[ -n $f ]] && pb_span "$f" "$l" && PB_LAB+=" UTC"
+	return 0
 }

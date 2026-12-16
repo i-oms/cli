@@ -4,9 +4,9 @@
 #  Sites, config files, logs and the nginx service from one screen.
 #  Sheets 01 sites   02 config   03 logs   04 server (service, test, reload)
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
-#         Enter  main action: edit · follow log · run the server row
+#         Enter  main action: edit · open log · run the server row
 #         t enable/disable a site · start/stop the service
-#         e edit  v view  L follow logs  x empty a log file
+#         e edit  v view  L logs  x empty a log file
 #         i new site  I import your config file  C copy  n rename  d remove
 #         R test + reload  T config test  r refresh  / find  ? help  s set
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
@@ -733,7 +733,7 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	fi
 	case $SHEET in
 	0) [[ ${S_STATE[$GI]} == broken ]] && PRIM="remove the link" ;;
-	2) PRIM=follow ;;
+	2) PRIM=open ;;
 	3)
 		case $GI in
 		0) if [[ $RUNNING == running ]]; then PRIM=stop; else PRIM=start; fi ;;
@@ -950,7 +950,7 @@ det_log() {
 	det_log_users "$i"
 	det_log_sizes "$i"
 	cta_mark
-	dl_cta "$code" "${G_KIND[$i]}" "follow (tail -f)"
+	dl_cta "$code" "${G_KIND[$i]}" "open it, newest lines first"
 	dl_keys "v|view" "x|empty file"
 }
 
@@ -1150,7 +1150,7 @@ draw_help() {
 		"               ${B}i${R} new site ${DI}·${R} ${B}I${R} import a file you have"
 		"               ${B}C${R} copy ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}L${R} logs"
 		"${A}config${R}         ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
-		"${A}logs${R}           ${B}Enter${R} follow ${DI}·${R} ${B}v${R} view ${DI}·${R} ${B}x${R} empty the file"
+		"${A}logs${R}           ${B}Enter${R} open ${DI}·${R} ${B}v${R} view ${DI}·${R} ${B}x${R} empty the file"
 		"${A}server${R}         ${B}t${R} start/stop ${DI}·${R} ${B}Enter${R} run the row"
 		"${A}any sheet${R}      ${B}R${R} test + reload ${DI}·${R} ${B}T${R} config test"
 		"${A}changes${R}        are tested; reload only when the test passes"
@@ -1338,7 +1338,7 @@ do_follow() { # L on sites (their logs) / Enter on logs
 	need_ngx || return
 	action_busy && return
 	local -a files=()
-	local f
+	local f a
 	sel_gi || return
 	case $SHEET in
 	0)
@@ -1363,9 +1363,14 @@ do_follow() { # L on sites (their logs) / Enter on logs
 		return
 		;;
 	esac
-	term_open "Follow — ${files[*]##*/}"
-	printf '  %slast 100 lines, following · Ctrl-C to stop%s\n\n' "$DI" "$R"
-	r_root "${files[0]}" tail -n 100 -f "${files[@]}"
+	term_open "Logs — ${files[*]##*/}"
+	f=${files[0]}
+	if ((${#files[@]} > 1)) && [[ ${files[1]} != "$f" ]]; then
+		ask a "  (a)ccess or (e)rror log? " a
+		[[ $a == [eE]* ]] && f=${files[1]}
+	fi
+	PB_FOLLOW=(r_root "$f" tail -n 50 -f "$f")
+	page_file "$f" end
 	term_close
 }
 

@@ -6,7 +6,7 @@
 #  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–4  a sheet
 #         Enter  set (status) · view (rules) · allow/deny (exposure) · apply
 #         i add a rule (presets: new preset)  e edit  d delete  t on/off
-#         v raw rules  L follow the log  B back up  U restore a backup
+#         v raw rules  L the log  B back up  U restore a backup
 #         X switch backend  S rescan as root  p every rule (not just inbound)
 #         r refresh  / find  ? help  s settings
 #         q quit (toolbox: q / b back, Q / Ctrl-C quit all)
@@ -2506,7 +2506,7 @@ draw_help() {
 		""
 		"${A}status${R}         ${B}t${R} firewall on/off ${DI}·${R} ${B}Enter${R} policies, logging"
 		"${A}rules${R}          ${B}i${R} add ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}d${R} delete ${DI}·${R} ${B}t${R} on/off"
-		"               ${B}p${R} every rule ${DI}·${R} ${B}v${R} raw ${DI}·${R} ${B}L${R} follow the log"
+		"               ${B}p${R} every rule ${DI}·${R} ${B}v${R} raw ${DI}·${R} ${B}L${R} the log"
 		"${A}exposure${R}       ${B}Enter${R} allow or deny a listening port"
 		"${A}presets${R}        ${B}Enter${R} apply ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}d${R} delete your own"
 		"${A}safety${R}         ${B}B${R} back up ${DI}·${R} ${B}U${R} restore ${DI}·${R} ${B}X${R} backend ${DI}·${R} ${B}S${R} sudo"
@@ -3997,29 +3997,40 @@ do_view() { # v
 	esac
 }
 
-do_log() { # L : follow the firewall log (Ctrl-C returns)
+fw_logfile() { # file : in the viewer, f follows live
+	PB_FOLLOW=(r_root "$1" tail -n 50 -f "$1")
+	page_file "$1" end
+}
+
+fw_journal() { # extra filters : the kernel's journal in the viewer
+	as_root true # the password, if any, before the viewer opens
+	PB_FOLLOW=(as_root journalctl --no-pager -n 50 -f -k "$@")
+	page_journal as_root journalctl --no-pager -q -o short-iso -k "$@"
+}
+
+do_log() { # L : the whole firewall log, opened at its newest lines
 	need_bk || return
 	action_busy && return
 	bk_label
-	term_open "Firewall log — $BKL  (Ctrl-C returns)"
+	term_open "Firewall log — $BKL"
 	local f
 	case $BK in
 	ufw)
 		if [[ -e /var/log/ufw.log ]]; then
-			run_shown r_root /var/log/ufw.log tail -n 40 -f /var/log/ufw.log
+			fw_logfile /var/log/ufw.log
 		elif command -v journalctl >/dev/null 2>&1; then
-			run_shown as_root journalctl -k -f -n 40 -g 'UFW'
+			fw_journal -g UFW
 		else
 			printf '  no /var/log/ufw.log and no journal — is logging on (Enter on Logging)?\n'
 		fi
 		;;
 	firewalld | nft | iptables)
 		if command -v journalctl >/dev/null 2>&1; then
-			run_shown as_root journalctl -k -f -n 40
+			fw_journal
 		elif [[ -e /var/log/kern.log ]]; then
-			run_shown r_root /var/log/kern.log tail -n 40 -f /var/log/kern.log
+			fw_logfile /var/log/kern.log
 		elif [[ -e /var/log/messages ]]; then
-			run_shown r_root /var/log/messages tail -n 40 -f /var/log/messages
+			fw_logfile /var/log/messages
 		else
 			printf '  no kernel log found (journalctl, kern.log, messages).\n'
 		fi
@@ -4028,7 +4039,7 @@ do_log() { # L : follow the firewall log (Ctrl-C returns)
 		f="${SYSTEMROOT:-C:/Windows}/System32/LogFiles/Firewall/pfirewall.log"
 		f=${f//\\//}
 		if [[ -r $f ]]; then
-			run_shown tail -n 40 -f "$f"
+			fw_logfile "$f"
 		else
 			printf '  %s is not readable.\n  Turn logging on (Enter on Logging) and use an elevated Git Bash.\n' "$f"
 		fi

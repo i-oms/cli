@@ -2096,8 +2096,8 @@ do_view() { # v
 		term_open "Job — ${J_ID[$JI]}"
 		{
 			printf '%s line %s:\n  %s\n\n' "${BK_JOBS##*/}" "${J_LINE[$JI]}" "${J_RAW[$JI]}"
-			printf 'Recent log lines:\n'
-			[[ -r $BK_STATE/backup.log ]] && grep -F "|${J_ID[$JI]}|" "$BK_STATE/backup.log" | tail -n 40
+			printf 'Log lines:\n'
+			[[ -r $BK_STATE/backup.log ]] && grep -F "|${J_ID[$JI]}|" "$BK_STATE/backup.log"
 		} >"${TMPDIR:-/tmp}/bk-view.$$"
 		page cat -- "${TMPDIR:-/tmp}/bk-view.$$"
 		rm -f -- "${TMPDIR:-/tmp}/bk-view.$$"
@@ -2110,7 +2110,7 @@ do_view() { # v
 			return
 		}
 		term_open "Log — $BK_STATE/backup.log"
-		page cat -- "$BK_STATE/backup.log"
+		page_file "$BK_STATE/backup.log" end
 		term_close
 		;;
 	esac

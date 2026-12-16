@@ -121,5 +121,5 @@ Limitations: the Windows `net` fallback expects English `net` output (the
 PowerShell scan does not; a never-set password reads `Never` there, where
 `net` prints the current time); macOS lock state and logins
 are not read (`pwpolicy` per user would cost a fork each); `log_follow`
-(`tail -f`) and the sudo password prompt need a real terminal; LDAP/AD
+(`f` in the viewer) and the sudo password prompt need a real terminal; LDAP/AD
 accounts appear through `getent` but their changes belong to the directory.

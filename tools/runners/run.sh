@@ -6,7 +6,7 @@
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
 #         Enter  main action: start/stop · register · job log · setup row
 #         i new runner (download, register, service)   I adopt a folder
-#         t start/stop  R restart  S service install/remove  L follow logs
+#         t start/stop  R restart  S service install/remove  L logs
 #         v view  e edit .env  E labels  c clean the work folder  d remove
 #         r refresh  / find  ? help  s settings
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
@@ -1481,7 +1481,7 @@ det_job() {
 	[[ ${J_RES[$i]} == unknown ]] && dl_wrap "$DI" "The log has no result for it: the runner stopped while the job ran."
 	cta_mark
 	dl_cta "$JC" "${J_RES[$i]}" "open the job's log"
-	dl_keys "L|follow the runner"
+	dl_keys "L|the runner's log"
 }
 
 det_setup() {
@@ -1550,7 +1550,7 @@ sheet_keys() {
 	case $SHEET in
 	0) KK=("i|new" "t|start/stop" "L|logs" "d|remove" "R|restart" "S|service" "E|labels" "c|clean" "v|view" "I|adopt" "e|.env") ;;
 	1) KK=("E|labels" "d|delete" "v|view" "i|new") ;;
-	2) KK=("L|follow" "v|view") ;;
+	2) KK=("L|runner log" "v|view") ;;
 	3) KK=("i|new" "I|adopt") ;;
 	esac
 }
@@ -1646,11 +1646,11 @@ draw_help() {
 		""
 		"${A}runners${R}        ${B}i${R} new: download, register, service"
 		"               ${B}I${R} adopt a folder ${DI}·${R} ${B}t${R} start/stop ${DI}·${R} ${B}R${R} restart"
-		"               ${B}S${R} service install/remove ${DI}·${R} ${B}L${R} follow logs"
+		"               ${B}S${R} service install/remove ${DI}·${R} ${B}L${R} logs"
 		"               ${B}v${R} view ${DI}·${R} ${B}e${R} edit .env ${DI}·${R} ${B}E${R} labels"
 		"               ${B}c${R} clean the work folder ${DI}·${R} ${B}d${R} remove"
 		"${A}github${R}         ${B}E${R} labels ${DI}·${R} ${B}d${R} delete a registration"
-		"${A}jobs${R}           ${B}Enter${R} the job's log ${DI}·${R} ${B}L${R} follow its runner"
+		"${A}jobs${R}           ${B}Enter${R} the job's log ${DI}·${R} ${B}L${R} its runner's log"
 		"${A}setup${R}          ${B}Enter${R} runs the row"
 		"${A}network${R}        only sheet 02 and your own actions ask GitHub"
 		""
@@ -2287,7 +2287,11 @@ newest_log() { # dir prefix -> NL, the newest _diag/<prefix>_*.log; 1 when none
 	NL=${f[$((${#f[@]} - 1))]}
 }
 
-do_logs() { # L : follow the runner's log (and the running job's)
+rn_follow() { # file... : their new lines until Ctrl-C
+	r_root "$1" tail -n 50 -f "$@" | rn_clean
+}
+
+do_logs() { # L : the running job's log, else the runner's, opened at its newest lines
 	local i d
 	local -a files=()
 	sel_runner || return
@@ -2298,9 +2302,10 @@ do_logs() { # L : follow the runner's log (and the running job's)
 		toast "${U_NAME[$i]} has no logs yet (it never ran)" "$YE"
 		return
 	fi
-	term_open "Follow — ${U_NAME[$i]}"
-	printf '  %s%s%s\n  %slast 60 lines, following · Ctrl-C to stop%s\n\n' "$DI" "${files[*]##*/}" "$R" "$DI" "$R"
-	r_root "${files[0]}" tail -n 60 -f "${files[@]}" | rn_clean
+	d=${files[${#files[@]} - 1]}
+	term_open "Logs — ${U_NAME[$i]} — ${d##*/}"
+	PB_FOLLOW=(rn_follow "${files[@]}")
+	page_file "$d" end
 	term_close
 }
 
@@ -2381,8 +2386,7 @@ do_joblog() { # Enter on a job: the worker's log of that job
 		return
 	fi
 	term_open "Job — ${J_NAME[$i]//[[:cntrl:]]/?}"
-	printf '  %s%s%s\n\n' "$DI" "$pick" "$R"
-	page sh -c 'LC_ALL=C tr -d "\015" <"$1" | LC_ALL=C tr "\000-\010\013\014\016-\037\177" "?"' sh "$pick"
+	page_file "$pick"
 	term_close
 }
 

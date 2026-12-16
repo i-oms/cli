@@ -35,9 +35,10 @@ schema's own database, and a stale `CURSCH` is judged only against
 databases and Redis keyspaces; SQLite stays on its `main` database.
 `S` cycles `CURSCH` on TABLES / OBJECTS; `build_list` applies it, and
 `sch_reload` asks the server
-again only when a list hit its cap (`LIST_CAPPED`) or was read for another
+again only when a list hit its cap (`LIST_CAPPED`; `LIST_CAP` rows, 500, which
+`+` doubles) or was read for another
 schema (`LOADED_SCH`, the scan's `M|sch|` row) — the queries then carry the
-filter, so the 500-row caps apply inside that schema. OBJECTS rows are
+filter, so the cap applies inside that schema. OBJECTS rows are
 `O|kind|schema|name|table|size|info|info2|flags|id` (kinds `i f p a t s e`,
 field meanings in the comment above `scan_job`); the list is grouped by
 kind under heading rows (`add_head`/`add_head_end`, DESIGN.md §5 "Group
@@ -59,19 +60,20 @@ no argument list is pasted into SQL; the shown command is the readable form.
 MySQL has no schema level (a schema is a database) and SQLite's automatic
 `sqlite_autoindex_*` are skipped.
 
-**Rows.** `do_data` is a loop in the open terminal: `SELECT * … LIMIT
-DB_ROWS OFFSET n` through `db_rows_out` (psql aligned / `-x`, mysql
-`--table` = client mode `t` / `\G`, sqlite `-column` / `.mode line`), with
-the user's own `WHERE` / `ORDER BY` text (one statement: a `;` is refused).
-Each page query is followed by a marker row `__PAGE__ n` (the page's
-row count, from `SELECT 1 … LIMIT … OFFSET …` without the `ORDER BY`);
-`db_page_filter` removes it from the output and the loop uses it to
-announce the last page and to refuse "next" there. No marker means the
-statement failed or the answer was cut short.
-It ends on `q`, so it sets `TERM_NOWAIT=1` (lib: `term_close` skips its
-Enter step once). `page` prints a result only when it fits the screen's
-height **and** width; anything bigger opens the viewer, which scrolls
-sideways. `c` on TABLES is its own
+**Rows.** `do_data` opens the viewer on the block source `dr_rows` (root
+AGENTS.md §8 "Never show the last N lines"): `SELECT * … ORDER BY … LIMIT
+DB_ROWS OFFSET n` through `db_rows_out` (psql aligned / `-x`, mysql `--table` =
+client mode `t` / `\G`, sqlite `-column` / `.mode line`). Scrolling past a page
+reads the next one. Every page is ordered by the primary key (`dr_order`; sqlite
+falls back to `rowid`), also after the user's own `ORDER BY`, because without a
+total order rows repeat or go missing between pages; a table without a key says
+so on its first page. `dr_key` adds `w` (`WHERE`), `o` (`ORDER BY`), `x` (one
+field per line) and `c` (exact count); a `;` is refused. `G` needs the exact
+count to find the last page. Each page query is followed by a marker row
+`__PAGE__ n` (the page's row count, from `SELECT 1 … LIMIT … OFFSET …` without
+the `ORDER BY`); `db_page_filter` removes it. No marker means the statement
+failed or the answer was cut short. Limitation: a page deep in a very large
+table costs the server the rows before it (`OFFSET`), so `w` is the fast way. `c` on TABLES is its own
 background job (`JOB=count`, `db_count_job`), not `quick`, because the
 answer is the toast. CSV export (`D` on a table) is `COPY … TO STDOUT`
 (postgres), `mysql -B` (tab-separated, `.tsv`) or sqlite `.mode csv`;
@@ -113,7 +115,7 @@ the current server's details. `det` re-reads only the details (after
 database in parallel plus one run for the current database's tables and
 objects, MySQL/MariaDB one run for its databases plus the current one's
 tables and objects; tables and each object kind are
-capped at 500, Redis keys at the first 300 of `--scan` (type, TTL and
+capped at `LIST_CAP` (500), Redis keys at the first `LIST_CAP` of `--scan` (type, TTL and
 `MEMORY USAGE` in one pipeline). Render reads arrays only. No server read
 runs on the TUI thread: scans, counts and quick actions are background
 jobs, interactive steps run in the open terminal, and `start_scan`'s

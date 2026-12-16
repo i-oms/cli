@@ -2098,8 +2098,8 @@ pr_view() { # idx : everything about one process (paged)
 		printf '\n'
 		ps -o pid,ppid,user,nice,pri,etime,time,state,rss,vsz,command -p "$p" 2>/dev/null
 		if command -v lsof >/dev/null 2>&1; then
-			printf '\nOpen files (lsof -p %s, first 40):\n' "$p"
-			lsof -nP -p "$p" 2>/dev/null | head -n 40
+			printf '\nOpen files (lsof -p %s):\n' "$p"
+			lsof -nP -p "$p" 2>/dev/null
 		fi
 	fi
 }
@@ -2141,7 +2141,7 @@ pr_appview() { # app index
 pr_sysview() {
 	printf 'SYSTEM\n\n'
 	if pr_wbk; then
-		wcmd systeminfo.exe 2>/dev/null | tr -d '\r' | head -n 40
+		wcmd systeminfo.exe 2>/dev/null | tr -d '\r'
 	elif [[ -r /proc/meminfo ]]; then
 		cat /proc/loadavg 2>/dev/null
 		printf '\n'

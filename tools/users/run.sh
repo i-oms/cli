@@ -8,7 +8,7 @@
 #         i new (user / group / key / sudo rule)  e edit  d delete  n rename
 #         t lock/unlock a user · key on/off   A sudo (admin) grant/revoke
 #         K add an SSH key  w set password  P must change  E account expiry
-#         v view  T check sudoers  L follow the auth log  S rescan as root
+#         v view  T check sudoers  L the auth log  S rescan as root
 #         p system accounts   r refresh  / find  ? help  s settings
 #         q quit (toolbox: q / b back, Q / Ctrl-C quit all)
 #  Guards root, yourself, the last admin and your session's key are protected
@@ -1482,7 +1482,7 @@ det_login() {
 		dl_wrap "$DI" "To block it: the firewall tool, i, deny from ${L_FROM[$i]}."
 		cta_mark
 		dl_cta y "failed" "view log lines"
-		dl_keys "v|log lines" "L|follow log"
+		dl_keys "v|log lines" "L|whole log"
 	else
 		det_head "${L_USER[$i]}"
 		det_state g "logged in"
@@ -1495,7 +1495,7 @@ det_login() {
 		us_user_logins "${L_USER[$i]}" "$i"
 		cta_mark
 		dl_cta g "ok" "view log lines"
-		dl_keys "v|log lines" "L|follow log"
+		dl_keys "v|log lines" "L|whole log"
 	fi
 }
 
@@ -1555,7 +1555,7 @@ sheet_keys() {
 	0) KK=("i|new" "t|lock" "A|sudo" "K|key" "d|delete" "w|passwd" "S|as root" "p|system" "v|view" "E|expiry" "P|must chg" "n|rename") ;;
 	1) KK=("i|new" "e|members" "d|delete" "n|rename" "v|view") ;;
 	2) KK=("i|add" "t|on/off" "d|remove" "e|options" "v|view" "S|as root") ;;
-	3) KK=("v|lines" "L|follow" "S|as root") ;;
+	3) KK=("v|lines" "L|whole log" "S|as root") ;;
 	4) KK=("i|new" "e|edit" "d|remove" "T|check" "v|view" "S|as root") ;;
 	esac
 }
@@ -1690,7 +1690,7 @@ draw_help() {
 		"               ${B}p${R} show system accounts"
 		"${A}groups${R}         ${B}i${R} new ${DI}·${R} ${B}e${R} members ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}d${R} delete"
 		"${A}keys${R}           ${B}i${R} add ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}e${R} options ${DI}·${R} ${B}d${R} remove"
-		"${A}logins${R}         ${B}v${R} log lines ${DI}·${R} ${B}L${R} follow the auth log"
+		"${A}logins${R}         ${B}v${R} log lines ${DI}·${R} ${B}L${R} the whole auth log"
 		"${A}sudo${R}           ${B}i${R} new rule ${DI}·${R} ${B}e${R} visudo ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}T${R} check"
 		"${A}guards${R}         root, you, the last admin and your session's key"
 		""
@@ -2995,32 +2995,39 @@ us_view_lines() { # index needle
 	local i=$1 n=$2
 	if [[ ${L_KIND[$i]} == ok ]] && command -v last >/dev/null 2>&1; then
 		printf '$ last %s\n' "$n"
-		last "$n" 2>/dev/null | head -n 50
+		last "$n" 2>/dev/null
 		printf '\n'
 	fi
 	case $AUTHSRC in
 	"") printf 'no auth log on this host\n' ;;
 	journal)
 		printf '$ journalctl _COMM=sshd | grep %s\n' "$n"
-		if ((SUDO_SCAN || IS_ROOT)); then as_root journalctl -q --no-pager _COMM=sshd 2>/dev/null; else journalctl -q --no-pager _COMM=sshd 2>/dev/null; fi | grep -F -- "$n" | tail -n 500
+		if ((SUDO_SCAN || IS_ROOT)); then as_root journalctl -q --no-pager _COMM=sshd 2>/dev/null; else journalctl -q --no-pager _COMM=sshd 2>/dev/null; fi | grep -F -- "$n"
 		;;
 	*)
 		printf '$ grep %s %s\n' "$n" "$AUTHSRC"
-		r_root "$AUTHSRC" cat -- "$AUTHSRC" 2>/dev/null | grep -F -- "$n" | tail -n 500
+		r_root "$AUTHSRC" cat -- "$AUTHSRC" 2>/dev/null | grep -F -- "$n"
 		;;
 	esac
 }
 
-log_follow() { # L : follow the auth log
+log_follow() { # L : the whole auth log, opened at its newest lines; f follows live
 	if [[ -z $AUTHSRC ]]; then
 		toast "no auth log found on this host" "$YE"
 		return
 	fi
-	term_open "Auth log — $AUTHSRC (Ctrl-C to stop)"
+	local -a c=(journalctl)
+	term_open "Auth log — $AUTHSRC"
 	if [[ $AUTHSRC == journal ]]; then
-		if ((IS_ROOT || SUDO_SCAN)); then run_shown as_root journalctl -f _COMM=sshd; else run_shown journalctl -f _COMM=sshd; fi
+		if ((IS_ROOT || SUDO_SCAN)); then
+			c=(as_root journalctl)
+			as_root true # the password, if any, before the viewer opens
+		fi
+		PB_FOLLOW=("${c[@]}" --no-pager -n 50 -f _COMM=sshd)
+		page_journal "${c[@]}" --no-pager -q -o short-iso _COMM=sshd
 	else
-		run_shown r_root "$AUTHSRC" tail -n 40 -f "$AUTHSRC"
+		PB_FOLLOW=(r_root "$AUTHSRC" tail -n 50 -f "$AUTHSRC")
+		page_file "$AUTHSRC" end
 	fi
 	term_close
 }

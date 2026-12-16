@@ -184,7 +184,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   processes: liveness, waiting, the signal command per OS, guard lists,
   TERM → KILL escalation; proc and ports), `lib/docker.sh` (`dk` /
   `dk_tty`: docker with Git Bash's path conversion off, winpty under
-  mintty) and `lib/util.sh` (`ut_tmo`, a watchdog for commands, since
+  mintty; `dk_log_blocks`) and `lib/util.sh` (`ut_tmo`, a watchdog for commands, since
   macOS has no `timeout`; `ut_clip`, the clipboard helper of ssh and net).
 
 There is no build step, no package manager, no test framework, and no runtime
@@ -1068,6 +1068,15 @@ Do not "fix" it by clipping the line afterwards.
   `run_shown` and `run_tty` (DESIGN.md §5). A program that asks on stdout must
   be in `act_direct`, or its prompt sits unseen in the capture file; one that
   needs the whole terminal goes through `run_tty`.
+- **Never show "the last N lines" of something longer.** Open it with
+  `page_file`, `page_journal` or `page_blocks` (`lib/tui.sh` "The viewer";
+  `dk_log_blocks` in `lib/docker.sh`). A block source runs in the current shell
+  and sets `PB_A` / `PB_Z` / `PB_H` / `PB_T`. Its cursor is a position that stays
+  valid while the log grows (byte offset, journal cursor, time stamp, record
+  number), never "line N from the end". Walk a new source from both ends and
+  `cmp` the result with the original. `awk` on Git Bash drops CRs unless it gets
+  `-v BINMODE=3`, which breaks byte offsets; `docker logs --until T --tail N`
+  answers nothing.
 - **A timed-out `read` may still have read a key.** When a key lands as the
   time runs out, bash reports a timeout but leaves the character in the
   variable; ignoring it lost about 3% of steady typing. `read_ev` checks the

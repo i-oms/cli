@@ -7,7 +7,7 @@
 #         Enter  explore a volume · open a folder · clean a cache · view
 #         Bksp up  J jump (bookmarks)  B bookmark  M files/sizes  O open
 #         d delete (trash first)  c clean a cache  x exclude  X show excluded
-#         S size threshold (large / dupes; files: sort)  R re-measure  p all fs
+#         S min size (large, dupes) or sort  + find more  R re-measure  p all fs
 #  Files  i new  n rename  e edit  C duplicate  y copy  m move  P paste
 #         Space mark  a all  A chmod  z/Z archive/extract  . hidden  Y path
 #         v view  r refresh  / find  ? help  s settings  q quit (toolbox: q b Q)
@@ -249,6 +249,7 @@ size_arg() { # "100M" / "1G" / "500k" / "250" (MB) -> SA (KB); 1 when invalid
 
 size_arg "${DISK_LARGE:-100M}" || SA=102400
 LARGE_KB=$SA
+LG_CAP=500 DP_CAP=300 # rows a search keeps; + doubles it and searches again
 size_arg "${DISK_DUPE_MIN:-1M}" || SA=1024
 DUPE_KB=$SA
 
@@ -1030,7 +1031,7 @@ dupes_entry() { # ls_read callback of dupes_job
 	printf '%s|%s|%s\n' "$LE_SIZE" "$LE_INO" "$NE"
 }
 
-large_job() { # root minkb : files over the threshold, biggest first (top 500)
+large_job() { # root minkb : files over the threshold, biggest first (the top LG_CAP)
 	local root=$1 min=$2 line tmp b
 	tmp="${BG_OUT:-${TMPDIR:-/tmp}/disk-l.$$}.l"
 	: >"$tmp"
@@ -1039,7 +1040,7 @@ large_job() { # root minkb : files over the threshold, biggest first (top 500)
 	while IFS= read -r line; do
 		printf 'F|%s\n' "$line"
 	done <<EOF
-$(sort -t'|' -k1,1nr -- "$tmp" 2>/dev/null | head -n 500)
+$(sort -t'|' -k1,1nr -- "$tmp" 2>/dev/null | head -n "$LG_CAP")
 EOF
 	rm -f -- "$tmp"
 	return 0
@@ -1135,7 +1136,7 @@ dupes_job() { # root minkb : same size, then same cksum; hard links are not wast
 	while IFS= read -r line; do
 		printf 'D|%s\n' "$line"
 	done <<EOF
-$(sort -t'|' -k1,1nr -- "$tmp.g" 2>/dev/null | head -n 300)
+$(sort -t'|' -k1,1nr -- "$tmp.g" 2>/dev/null | head -n "$DP_CAP")
 EOF
 	rm -f -- "$tmp.a" "$tmp.b" "$tmp.c" "$tmp.k" "$tmp.s" "$tmp.g"
 	return 0
@@ -2448,11 +2449,13 @@ sheet_counts() {
 		done
 		kb_human "$t"
 		CNP="${COUNT} files  ·  ${KBH}"
+		((${#G_PATH[@]} >= LG_CAP)) && CNP+="  ·  + more"
 		;;
 	4)
 		for ((i = 0; i < ${#D_N[@]}; i++)); do ((D_GONE[i])) || t=$((t + D_WASTE[i])); done
 		kb_human "$t"
 		CNP="${COUNT} groups  ·  ${KBH} wasted"
+		((${#D_N[@]} >= DP_CAP)) && CNP+="  ·  + more"
 		;;
 	5)
 		CNP="${#FM_NAME[@]} items  ·  by ${FM_SORTS[$FM_SORT]}"
@@ -2581,7 +2584,7 @@ draw_help() {
 		"               ${B}d${R} delete ${DI}(trash first)${R} ${DI}·${R} ${B}x${R} exclude ${DI}·${R} ${B}X${R} show excluded"
 		"               ${B}O${R} file manager ${DI}·${R} ${B}v${R} view"
 		"${A}caches${R}         ${B}c${R} ${DI}/${R} ${B}Enter${R} clean with the tool's own command"
-		"${A}large${R} ${DI}·${R} ${A}dupes${R}  search the EXPLORE folder ${DI}·${R} ${B}S${R} minimum size"
+		"${A}large${R} ${DI}·${R} ${A}dupes${R}  search the EXPLORE folder ${DI}·${R} ${B}S${R} min size ${DI}·${R} ${B}+${R} find more"
 		"               ${B}d${R} delete ${DI}/${R} keep one copy (checked with cmp)"
 		"${A}files${R}          ${B}Enter${R} open ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}C${R} duplicate"
 		"               ${B}Space${R} mark ${DI}·${R} ${B}a${R} all ${DI}·${R} ${B}y${R} copy ${DI}·${R} ${B}m${R} move ${DI}·${R} ${B}P${R} paste here"
@@ -3809,7 +3812,15 @@ fm_targets() { # -> FT (indices): the marked entries, else the selection; 1 when
 	((${#FT[@]} > 0))
 }
 
-view_file() { # file : what it is, then its start (control characters made visible)
+view_file() { # file : all of it in the viewer, a block at a time; of a binary one its start
+	if ! IFS= read -r -d '' _ < <(head -c 8192 -- "$1" 2>/dev/null); then # no NUL byte in it
+		page_file "$1"
+	else
+		page view_binary "$1"
+	fi
+}
+
+view_binary() { # file : what it is, then its start (control characters made visible)
 	ls -l -- "$1"
 	command -v file >/dev/null 2>&1 && file -- "$1"
 	printf '\n'
@@ -3858,7 +3869,7 @@ do_view() { # v (and Enter on files, large files and duplicate groups)
 		((GI < 0)) && return
 		x_path "$GI"
 		t_open "View — ${X_NAME[$GI]}"
-		if [[ -d $XP ]]; then page ls -la -- "$XP"; else page view_file "$XP"; fi
+		if [[ -d $XP ]]; then page ls -la -- "$XP"; else view_file "$XP"; fi
 		;;
 	2)
 		t_open "Cache — ${K_LABEL[$GI]}"
@@ -3866,7 +3877,7 @@ do_view() { # v (and Enter on files, large files and duplicate groups)
 		;;
 	3)
 		t_open "View — ${G_PATH[$GI]##*/}"
-		page view_file "${G_PATH[$GI]}"
+		view_file "${G_PATH[$GI]}"
 		;;
 	4)
 		t_open "Duplicates — ${D_N[$GI]} copies"
@@ -3881,7 +3892,7 @@ do_view() { # v (and Enter on files, large files and duplicate groups)
 		elif is_archive "$FP"; then
 			page archive_list "$FP"
 		else
-			page view_file "$FP"
+			view_file "$FP"
 		fi
 		;;
 	esac
@@ -4399,6 +4410,21 @@ do_size() { # S : the minimum size on LARGE / DUPES
 	term_close "searching again: over $HU"
 }
 
+do_more() { # + : the same search again, keeping twice as many rows
+	if ((SHEET == 3 && ${#G_PATH[@]} >= LG_CAP)); then
+		LG_CAP=$((LG_CAP * 2))
+	elif ((SHEET == 4 && ${#D_N[@]} >= DP_CAP)); then
+		DP_CAP=$((DP_CAP * 2))
+	elif ((SHEET == 3 || SHEET == 4)); then
+		toast "everything that was found is in the list"
+		return
+	else
+		not_here + "find more works on LARGE and DUPES"
+		return
+	fi
+	do_remeasure
+}
+
 do_remeasure() { # R : measure the visible sheet again (memoised sizes dropped)
 	case $SHEET in
 	5) fm_reload ;;
@@ -4524,6 +4550,7 @@ handle_ev() {
 	KEY:O) do_open_fm ;;
 	KEY:S) if ((SHEET == 5)); then do_sort; else do_size; fi ;;
 	KEY:R) do_remeasure ;;
+	KEY:+) do_more ;;
 	KEY:r) do_refresh ;;
 	KEY:p)
 		if ((SHEET == 0)); then

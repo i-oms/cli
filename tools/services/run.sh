@@ -6,7 +6,7 @@
 #  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–4  a sheet
 #         Enter  status + actions (start, stop, restart, reload, boot, logs)
 #         t start/stop  R restart  b start at boot on/off  M mask  c clear failed
-#         L follow logs  v view unit  e edit override  E edit the full unit
+#         L logs  v view unit  e edit override  E edit the full unit
 #         D dependencies  T verify unit  S system / user scope
 #         i new service from a template  d remove a service you created
 #         r refresh  / find  ? help  s settings  q quit (toolbox: q/b back, Q all)
@@ -1667,7 +1667,7 @@ draw_help() {
 		"${B}r${R}              refresh"
 		""
 		"${A}services${R}       ${B}t${R} start/stop ${DI}·${R} ${B}R${R} restart ${DI}·${R} ${B}b${R} start at boot"
-		"               ${B}L${R} follow logs ${DI}·${R} ${B}v${R} view unit ${DI}·${R} ${B}D${R} dependencies"
+		"               ${B}L${R} logs ${DI}·${R} ${B}v${R} view unit ${DI}·${R} ${B}D${R} dependencies"
 		"               ${B}e${R} edit override / script / Windows config"
 		"               ${B}E${R} edit the full unit (systemd)"
 		"               ${B}M${R} mask ${DI}·${R} ${B}c${R} clear failed ${DI}·${R} ${B}T${R} verify the unit"
@@ -2143,7 +2143,28 @@ do_clear() { # c
 	do_verb reset-failed c
 }
 
-do_logs() { # L : follow the selection's logs (Ctrl-C back)
+svc_journal() { # unit : its journal in the viewer, f follows live
+	local -a c=(jctl)
+	if [[ $SCOPE == system && -n $SUDO ]]; then
+		c=(as_root journalctl)
+		as_root true # the password, if any, before the viewer opens
+	fi
+	PB_FOLLOW=("${c[@]}" -u "$1" -n 50 -f --no-pager)
+	page_journal "${c[@]}" --no-pager -q -o short-iso -u "$1"
+}
+
+svc_logfile() { # name : its own log file in the viewer, else the system log's lines about it
+	local f
+	for f in "/var/log/$1.log" "/var/log/$1/$1.log" "/var/log/$1/current" "/var/log/$1/error.log"; do
+		[[ -f $f ]] || continue
+		PB_FOLLOW=(r_root "$f" tail -n 50 -f "$f")
+		page_file "$f" end
+		return
+	done
+	PAGE_END=1 page sysv_log "$1"
+}
+
+do_logs() { # L : the selection's whole log, opened at its newest lines
 	need_bk || return
 	action_busy && return
 	local u="" f
@@ -2163,41 +2184,13 @@ do_logs() { # L : follow the selection's logs (Ctrl-C back)
 	esac
 	case $BK in
 	systemd)
-		term_open "Logs — ${u%.service}  (Ctrl-C stops)"
-		if [[ $SCOPE == system && -n $SUDO ]]; then
-			run_shown as_root journalctl -u "$u" -n 100 -f --no-pager
-		else
-			run_shown jctl -u "$u" -n 100 -f --no-pager
-		fi
+		term_open "Logs — ${u%.service}"
+		svc_journal "$u"
 		term_close
 		;;
-	openrc)
-		term_open "Logs — $u  (Ctrl-C stops)"
-		for f in "/var/log/$u.log" "/var/log/$u/$u.log" "/var/log/$u/current" "/var/log/$u/error.log"; do
-			if [[ -f $f ]]; then
-				run_shown r_root "$f" tail -n 100 -f "$f"
-				term_close
-				return
-			fi
-		done
-		if [[ -f /var/log/messages ]]; then
-			printf '  %sno log file of its own — lines from /var/log/messages:%s\n' "$DI" "$R"
-			r_root /var/log/messages grep -i -- "$u" /var/log/messages | tail -n 100
-		else
-			printf '  %sno log file found for %s (and no /var/log/messages).%s\n' "$YE" "$u" "$R"
-		fi
-		term_close
-		;;
-	sysv)
-		term_open "Logs — $u  (Ctrl-C stops)"
-		for f in "/var/log/$u.log" "/var/log/$u/$u.log" "/var/log/$u/current" "/var/log/$u/error.log"; do
-			if [[ -f $f ]]; then
-				run_shown r_root "$f" tail -n 100 -f "$f"
-				term_close
-				return
-			fi
-		done
-		sysv_log "$u"
+	openrc | sysv)
+		term_open "Logs — $u"
+		svc_logfile "$u"
 		term_close
 		;;
 	launchd)
@@ -2215,19 +2208,18 @@ do_logs() { # L : follow the selection's logs (Ctrl-C back)
 }
 
 win_events() { # name display : Service Control Manager events that mention it
-	local line blk="" hit=0 n=0
+	local line blk="" hit=0
 	while IFS= read -r line; do
 		line=${line%$'\r'}
 		if [[ $line == Event\[* ]]; then
-			((hit)) && printf '%s\n' "$blk" && n=$((n + 1))
+			((hit)) && printf '%s\n' "$blk"
 			blk=$line hit=0
-			((n >= 30)) && break
 			continue
 		fi
 		blk+=$'\n'"$line"
 		[[ $line == *"$1"* || (-n $2 && $line == *"$2"*) ]] && hit=1
-	done < <(wcmd wevtutil.exe qe System "/q:*[System[Provider[@Name='Service Control Manager']]]" /c:400 /rd:true /f:text 2>&1)
-	((hit && n < 30)) && printf '%s\n' "$blk"
+	done < <(wcmd wevtutil.exe qe System "/q:*[System[Provider[@Name='Service Control Manager']]]" /c:4000 /rd:true /f:text 2>&1)
+	((hit)) && printf '%s\n' "$blk"
 	return 0
 }
 
@@ -2236,7 +2228,7 @@ sysv_log() { # name : a snapshot of the system log lines that mention it
 	for f in /var/log/messages /var/log/syslog; do
 		[[ -f $f ]] || continue
 		printf '# %s — lines that mention %s\n' "$f" "$1"
-		r_root "$f" grep -i -- "$1" "$f" | tail -n 100
+		r_root "$f" grep -i -- "$1" "$f"
 		return 0
 	done
 	printf '  %sno log file found for %s (no /var/log/messages or /var/log/syslog).%s\n' "$YE" "$1" "$R"
@@ -2650,10 +2642,10 @@ do_menu() { # Enter on a service : status, then an actions menu
 			;;
 		g)
 			case $BK in
-			systemd) page jctl -u "$u" -n 500 --no-pager ;;
+			systemd) svc_journal "$u" ;;
 			windows) page win_events "$u" "${V_DESC[$i]}" ;;
-			sysv) page sysv_log "$u" ;;
-			*) printf '  %suse L on the list to follow the logs.%s\n' "$DI" "$R" ;;
+			openrc | sysv) svc_logfile "$u" ;;
+			*) printf '  %suse L on the list for the logs.%s\n' "$DI" "$R" ;;
 			esac
 			continue
 			;;

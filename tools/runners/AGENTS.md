@@ -151,7 +151,7 @@ terminal when sudo may ask or a job is running (stopping fails that job:
 confirmed). Stopping a hand-started runner re-checks that the pid still is
 a process of that folder (`rn_pid_here`: `/proc/<pid>/cmdline`, `ps -p`,
 `tasklist` on Windows), ends the `run.sh` wrappers first, sends TERM and
-waits 15 s. `S` installs or removes the service. `L` follows the newest
+waits 15 s. `S` installs or removes the service. `L` opens (and `f` there follows) the newest
 listener log (and the worker's while a job runs), `v` pages a report,
 `Enter` on a job pages its worker log (the last `Worker_*` file started
 before the job ended); every log line goes through `rn_clean`, so control

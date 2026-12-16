@@ -2318,15 +2318,20 @@ do_shell() { # container index
 	term_close "left ${C_NAME[$i]}"
 }
 
-do_logs() { # L
+dc_follow() { # container id : its new lines until Ctrl-C
+	dk logs -f --tail 50 --timestamps "$1"
+}
+
+do_logs() { # L : the whole log, opened at its newest lines; f follows live
 	need_engine || return
 	sel_gi || return
 	action_busy && return
 	case $SHEET in
 	0)
 		term_open "Logs — ${C_NAME[$GI]}"
-		printf '  %slast 200 lines, following · Ctrl-C to stop%s\n\n' "$DI" "$R"
-		dk logs -f --tail 200 "${C_ID[$GI]}"
+		DK_LOG=${C_ID[$GI]}
+		PB_FOLLOW=(dc_follow "$DK_LOG")
+		page_blocks dk_log_blocks end
 		term_close
 		;;
 	4)
@@ -2335,7 +2340,8 @@ do_logs() { # L
 			return
 		}
 		term_open "Logs — ${P_NAME[$GI]}"
-		printf '  %slast 100 lines per service, following · Ctrl-C to stop%s\n\n' "$DI" "$R"
+		printf '  %slast 100 lines per service, following · Ctrl-C to stop%s\n' "$DI" "$R"
+		printf '  %sL on a container opens its whole log%s\n\n' "$DI" "$R"
 		compose_in "$GI" logs -f --tail 100
 		term_close
 		;;

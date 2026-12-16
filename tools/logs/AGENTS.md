@@ -19,7 +19,7 @@ library-free (`lg_*`), with `[[`-guarded one-line stand-ins for `dt_civil`,
 `dk`, `ut_tmo` (no watchdog) and `nt_nopc`. Env: `LOGS_DIRS` (`:`-separated
 folders to scan instead of the defaults; `C:/x` and `C:\x` accepted on
 Windows), `LOGS_WATCH`, `LOGS_SEARCHES` (the two conf files),
-`LOGS_TAIL` (lines Enter shows, 500), `LOGS_SCAN_MB` (how much of the end of
+`LOGS_TAIL` (events a block of the event log, 500), `LOGS_SCAN_MB` (how much of the end of
 each file the error scan reads, 16), `LOGS_DEPTH` (folder depth, 3),
 `LOGS_BIG_MB` (amber size and the typed-word threshold, 100),
 `LOGS_EXPORT_DIR` (default `~/log-exports`), `LOGS_CHANNELS` (Windows
@@ -110,8 +110,13 @@ accent. A top message shows its share of the source's errors (or
 warnings) of the day, the message, and the first and newest examples. A
 saved search puts its last count on a ruler against its threshold.
 
-**Reading.** `Enter` view (the newest `LOGS_TAIL` lines in the viewer, opened at the end; journal `journalctl -n`,
-`docker logs --tail`, the newest events, `log show --last 10m`), `f`/`L`
+**Reading.** `Enter` opens the whole log in the viewer at its newest line and
+reads older blocks as you scroll: files by byte offset (`page_file`), the journal
+by cursor (`page_journal`), docker by time stamp (`dk_log_blocks`), the event log
+by record number (`lg_event_blocks`, `LOGS_TAIL` events a block), macOS by time
+window (`lg_os_blocks`; backwards only, `g` is refused). `f` in the viewer follows
+live. `v` lists the rotated copies and opens one (compressed ones are unpacked
+for the view, at most 256 MB). `f`/`L`
 follow (`tail -F` — several marked files at once —, `journalctl -f`,
 `docker logs -f`, `log stream`; the event log has no follow, so
 `follow_events` asks every 2 s for records after the last `EventRecordID`),

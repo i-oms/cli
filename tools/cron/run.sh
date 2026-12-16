@@ -2166,26 +2166,40 @@ ct_run() {
 	if ((rc == 0)); then term_close "ran: exit 0" "$GR"; else term_close "ran: exit $rc" "$RE"; fi
 }
 
-cron_log_cmd() { # -> CLC (array): how to read cron's own log here; 1 when none
-	CLC=()
+cron_log() { # cron's own log in the viewer; 1 when this system has none
+	local f
 	if command -v journalctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-		CLC=(journalctl --no-pager -n 200 -t CRON -t crond -t cron -t anacron)
-	elif [[ -e /var/log/cron ]]; then
-		CLC=(r_root /var/log/cron tail -n 200 /var/log/cron)
-	elif [[ -e /var/log/cron.log ]]; then
-		CLC=(r_root /var/log/cron.log tail -n 200 /var/log/cron.log)
-	elif [[ -e /var/log/syslog ]]; then
-		CLC=(r_root /var/log/syslog grep -i cron /var/log/syslog)
-	elif [[ -e /var/log/messages ]]; then
-		CLC=(r_root /var/log/messages grep -i cron /var/log/messages)
-	else
-		return 1
+		term_open "Cron's log"
+		f="-t CRON -t crond -t cron -t anacron"
+		# shellcheck disable=SC2086
+		PB_FOLLOW=(journalctl --no-pager -n 50 -f $f)
+		# shellcheck disable=SC2086
+		page_journal journalctl --no-pager -q -o short-iso $f
+		term_close
+		return 0
 	fi
+	for f in /var/log/cron /var/log/cron.log; do
+		[[ -e $f ]] || continue
+		term_open "Cron's log — $f"
+		PB_FOLLOW=(r_root "$f" tail -n 50 -f "$f")
+		page_file "$f" end
+		term_close
+		return 0
+	done
+	for f in /var/log/syslog /var/log/messages; do
+		[[ -e $f ]] || continue
+		term_open "Cron's log — $f"
+		PAGE_END=1 page r_root "$f" grep -i cron "$f"
+		term_close
+		return 0
+	done
+	return 1
 }
 
-do_log() { # L
+do_log() { # L : the whole log, opened at its newest lines; f follows live
 	action_busy && return
-	local f u
+	local f
+	local -a u
 	case $SHEET in
 	0 | 1)
 		if ((SHEET == 0)) && sel_gi && [[ -n ${J_LOG[$GI]} ]]; then
@@ -2195,18 +2209,12 @@ do_log() { # L
 				return
 			fi
 			term_open "Log — $f"
-			printf '  %s$ tail -n 50 -f %s   (Ctrl-C returns)%s\n\n' "$DI" "$f" "$R"
-			tail -n 50 -f "$f"
+			PB_FOLLOW=(tail -n 50 -f "$f")
+			page_file "$f" end
 			term_close
 			return
 		fi
-		if ! cron_log_cmd; then
-			toast "no cron log found on this system" "$YE"
-			return
-		fi
-		term_open "Cron's log"
-		page "${CLC[@]}"
-		term_close
+		cron_log || toast "no cron log found on this system" "$YE"
 		;;
 	2)
 		sel_gi || return
@@ -2214,13 +2222,11 @@ do_log() { # L
 			not_here L "launchd jobs log where their plist says (v shows it)"
 			return
 		}
-		u=${T_ACT[$GI]}
-		term_open "Logs — $u   (Ctrl-C returns)"
-		if [[ ${T_SCOPE[$GI]} == user ]]; then
-			journalctl --user -n 50 -f -u "$u"
-		else
-			journalctl -n 50 -f -u "$u"
-		fi
+		u=(-u "${T_ACT[$GI]}")
+		[[ ${T_SCOPE[$GI]} == user ]] && u=(--user "${u[@]}")
+		term_open "Logs — ${T_ACT[$GI]}"
+		PB_FOLLOW=(journalctl --no-pager -n 50 -f "${u[@]}")
+		page_journal journalctl --no-pager -q -o short-iso "${u[@]}"
 		term_close
 		;;
 	*) not_here L "Task Scheduler keeps no output — v shows the last result" ;;

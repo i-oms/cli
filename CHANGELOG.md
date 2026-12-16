@@ -9,6 +9,17 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **Logs, tables and files can be browsed to the end.** A table showed 100 rows
+  and a hidden "next" prompt, a log its last 60-500 lines, a file its first
+  64 KB. The viewer now reads the next block when you scroll to an edge and
+  forgets the ones far away, so a log of any size opens at once. `g` / `G` go to
+  the real start and end, `/` searches the whole text, and the footer says where
+  you are and whether more follows. This covers `db` rows, `logs`, `docker`,
+  `nginx`, `services`, `runners`, `cron`, `users`, `firewall` and `disk`.
+- **db rows no longer repeat or go missing between pages**: they are ordered by
+  the primary key. A table without one says that its order is not fixed.
+- **Cut lists say so.** `db` tables, objects and Redis keys and `disk` large
+  files and duplicates show `+ more` in the footer, and `+` loads further.
 - **runners no longer runs a runner account's files as root.** As root on Linux,
   the list ran each runner's program, and removal and service steps ran its
   scripts, as root, although a job can rewrite them. They now run as the
@@ -52,6 +63,9 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- **`L` opens the log instead of only following it** (docker, nginx, services,
+  runners, cron, users, firewall). It starts at the newest line; `f` follows
+  live and `Ctrl-C` comes back.
 - **Actions stay in the app.** New, edit, remove, logs, views and command output
   no longer drop to the plain terminal: every action opens a themed screen with
   input fields, Yes / No dialogs (No by default), hidden password entry, a file

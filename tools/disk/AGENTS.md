@@ -89,7 +89,8 @@ via PowerShell `Microsoft.VisualBasic.FileIO.FileSystem`); permanent
 deletes of more than 1 GB or of an unmeasured folder need `yes` typed;
 success is judged by the path being gone. **Duplicates**: same size, one
 path per inode (hard links are not waste), then `cksum` in batches of 100,
-grouped by size + CRC, top 300 by wasted space; "keep one" checks every
+grouped by size + CRC, top 300 (`DP_CAP`; `+` doubles it and searches again, as it does
+`LG_CAP`, 500, for large files) by wasted space; "keep one" checks every
 other copy with `cmp -s` against the kept one right before removing it.
 **Excludes** (`x`): `excludes.conf` (git-ignored); excluded folders are not
 measured, hidden on EXPLORE (`X` shows them) and pruned from LARGE/DUPES

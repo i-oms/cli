@@ -503,6 +503,15 @@ bold label, the input or result, and a dim key line. Inside it:
 - **Viewer** — `page CMD…`: long text, scrolled both ways, `/` `n` `N` search,
   `q` back; a short answer is just printed. `PAGE_END=1` opens at the end.
   Control sequences other than colors are made harmless. No `less`.
+- **Nothing is cut off, nothing is loaded whole** — a log, a table or a file
+  opens through `page_file FILE [end]`, `page_journal journalctl …` or
+  `page_blocks FN [end]`: the viewer reads a block at a time when the view
+  reaches an edge and drops blocks far from it. `g` / `G` go to the real start
+  and end, `/` searches on past the loaded part (`Esc` stops it). The footer says
+  where the view is and `more below` or `end`. Logs open at the newest line and
+  set `PB_FOLLOW`, so `f` follows live and `Ctrl-C` comes back. A source can add
+  keys (`PB_KEYFN`, named in the dock by `PB_HINT`).
+- **Lists with a row cap** say `+ more` in the footer, and `+` reads further.
 - **List before a question** — pipe it through `act_list`: one that does not
   fit opens in the viewer first, so nothing is confirmed unseen.
 - **Whole-terminal programs** — shells, editors, `docker exec -it`: `run_tty
