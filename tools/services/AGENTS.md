@@ -84,6 +84,8 @@ then `sc stop` + `sc delete` (the binary stays); `e` edits display name,
 binary path, dependencies and description with `sc config`; `i` is
 `sc create`; `T` checks the SCM record and that the image path exists.
 
+**Jump** (`O`, `jump_to`, AGENTS.md §8 `host_tool`): logs, from a service (not a template).
+
 **Detail pane** (U1). A service groups its rows with `det_sub` (process /
 memory / files / recent log): restarts are a `det_ruler_row` against the
 looping rule (warn 3, crit 10), memory is a `det_bars` of the six services

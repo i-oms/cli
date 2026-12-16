@@ -93,6 +93,8 @@ both drivers: the engine keeps appending and `docker logs` keeps working.
 `DockerRootDir` comes from `docker info` once per session (`log_root`, slow,
 only on this path).
 
+**Jump** (`O`, `jump_to`, AGENTS.md §8 `host_tool`): logs, from a container.
+
 **Details and the inspect screen.** The container pane draws CPU and memory
 as Disk-style meters (`det_meter_row`, pct parsed from the scanned
 `C_CPU`/`C_MEMP`; the System sheet's reclaimable likewise), then, once the

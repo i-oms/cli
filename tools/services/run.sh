@@ -1287,6 +1287,12 @@ det_empty() {
 	esac
 }
 
+jump_to() { # service index -> JT : the logs tool (journal, event log channels)
+	JT=""
+	((SHEET <= 1)) && [[ ${V_KIND[$1]} != tpl ]] && JT=logs
+	return 0
+}
+
 det_svc() {
 	local i=$1 k n=0 lbl=log
 	svc_state "$i"
@@ -1400,19 +1406,19 @@ det_svc() {
 	case $BK in
 	systemd)
 		if [[ ${V_ACT[$i]} == failed ]]; then
-			dl_keys "$tk" "L|logs" "c|clear failed" "R|restart" "v|view" "e|override" "$bk"
+			dl_keys "$tk" "L|logs" "c|clear failed" "R|restart" "v|view" "e|override" "$bk" "O|open logs tool"
 		else
-			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|override" "D|deps"
+			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|override" "D|deps" "O|open logs tool"
 		fi
 		;;
-	openrc) dl_keys "$tk" "R|restart" "$bk" "v|view" "e|conf.d" "L|logs" ;;
-	launchd) dl_keys "$tk" "R|restart" "$bk" "v|view" "e|plist" "L|logs" ;;
-	windows) dl_keys "$tk" "R|restart" "b|start type" "v|view" "e|config" "d|remove" "D|deps" "L|events" ;;
+	openrc) dl_keys "$tk" "R|restart" "$bk" "v|view" "e|conf.d" "L|logs" "O|open logs tool" ;;
+	launchd) dl_keys "$tk" "R|restart" "$bk" "v|view" "e|plist" "L|logs" "O|open logs tool" ;;
+	windows) dl_keys "$tk" "R|restart" "b|start type" "v|view" "e|config" "d|remove" "D|deps" "L|events" "O|open logs tool" ;;
 	sysv)
 		if ((V_VEND[i])); then
-			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|script" "D|deps" "T|verify" "i|new"
+			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|script" "D|deps" "T|verify" "i|new" "O|open logs tool"
 		else
-			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|script" "d|remove" "D|deps" "T|verify"
+			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|script" "d|remove" "D|deps" "T|verify" "O|open logs tool"
 		fi
 		;;
 	esac
@@ -1668,6 +1674,7 @@ draw_help() {
 		""
 		"${A}services${R}       ${B}t${R} start/stop ${DI}·${R} ${B}R${R} restart ${DI}·${R} ${B}b${R} start at boot"
 		"               ${B}L${R} logs ${DI}·${R} ${B}v${R} view unit ${DI}·${R} ${B}D${R} dependencies"
+		"               ${B}O${R} open the logs tool"
 		"               ${B}e${R} edit override / script / Windows config"
 		"               ${B}E${R} edit the full unit (systemd)"
 		"               ${B}M${R} mask ${DI}·${R} ${B}c${R} clear failed ${DI}·${R} ${B}T${R} verify the unit"
@@ -3206,6 +3213,7 @@ handle_ev() {
 	KEY:e) do_edit ;;
 	KEY:E) do_edit_full ;;
 	KEY:D) do_deps ;;
+	KEY:O) sheet_jump "opens the logs tool from a service" ;;
 	KEY:T) do_verify ;;
 	KEY:S) do_scope ;;
 	KEY:i) do_new ;;

@@ -1153,6 +1153,12 @@ det_empty() {
 	esac
 }
 
+jump_to() { # container index -> JT : the logs tool (search, error counts, saved searches)
+	JT=""
+	((SHEET == 0)) && JT=logs
+	return 0
+}
+
 det_container() {
 	local i=$1 st=${C_STATE[$1]} p s n
 	det_head "${C_NAME[$i]}"
@@ -1256,15 +1262,15 @@ det_container() {
 	case $st in
 	running)
 		dl_cta g running "shell"
-		dl_keys "t|stop" "R|restart" "p|pause" "L|logs" "x|clear logs" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark"
+		dl_keys "t|stop" "R|restart" "p|pause" "L|logs" "x|clear logs" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark" "O|open logs tool"
 		;;
 	paused)
 		dl_cta y paused "resume"
-		dl_keys "t|stop" "L|logs" "x|clear logs" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark"
+		dl_keys "t|stop" "L|logs" "x|clear logs" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark" "O|open logs tool"
 		;;
 	*)
 		dl_cta d "$st" "start"
-		dl_keys "L|logs" "x|clear logs" "I|inspect" "v|raw JSON" "d|remove" "Space|mark"
+		dl_keys "L|logs" "x|clear logs" "I|inspect" "v|raw JSON" "d|remove" "Space|mark" "O|open logs tool"
 		;;
 	esac
 }
@@ -1910,6 +1916,7 @@ draw_help() {
 		"${A}containers${R}     ${B}t${R} start/stop ${DI}·${R} ${B}R${R} restart ${DI}·${R} ${B}p${R} pause"
 		"               ${B}e${R} shell ${DI}·${R} ${B}L${R} logs ${DI}·${R} ${B}K${R} kill ${DI}·${R} ${B}d${R} remove"
 		"               ${B}x${R} clear logs ${DI}·${R} ${B}i${R} run a new container ${DI}·${R} ${B}I${R} inspect screen"
+		"               ${B}O${R} open the logs tool"
 		"${A}images${R}         ${B}Enter${R} run ${DI}·${R} ${B}i${R} pull ${DI}·${R} ${B}d${R} remove"
 		"               ${B}H${R} layer history"
 		"${A}volumes${R}        ${B}i${R} create ${DI}·${R} ${B}d${R} remove"
@@ -2821,6 +2828,7 @@ handle_ev() {
 	KEY:I) insp_open ;;
 	KEY:S) do_stats ;;
 	KEY:X) do_context ;;
+	KEY:O) sheet_jump "opens the logs tool from a container" ;;
 	KEY:i) new_item ;;
 	KEY:d) do_remove ;;
 	KEY:c) do_prune ;;

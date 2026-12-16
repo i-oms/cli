@@ -790,6 +790,12 @@ det_empty() {
 	esac
 }
 
+jump_to() { # site index -> JT : ssl when the site has a certificate
+	JT=""
+	((SHEET == 0 && S_SSL[$1])) && [[ ${S_STATE[$1]} != broken ]] && JT=ssl
+	return 0
+}
+
 det_site() {
 	local i=$1 code=d st=${S_STATE[$1]} act=edit
 	det_head "${S_NAME[$i]}"
@@ -838,14 +844,15 @@ det_site() {
 	[[ -r ${S_PATH[$i]} ]] || DL+=("${YE}not readable — values need root${R}")
 	cta_mark
 	dl_cta "$code" "$st" "$act"
+	jump_to "$i"
 	case ${S_KIND[$i]} in
-	main | enabled-only) dl_keys "v|view" "L|logs" "R|reload" "T|test" ;;
-	linked) dl_keys "v|view" "L|logs" "d|remove link" "C|copy" "R|reload" ;;
+	main | enabled-only) dl_keys "v|view" "L|logs" "R|reload" "T|test" ${JT:+"O|open $JT"} ;;
+	linked) dl_keys "v|view" "L|logs" "d|remove link" "C|copy" "R|reload" ${JT:+"O|open $JT"} ;;
 	*)
 		if [[ $st == enabled ]]; then
-			dl_keys "t|disable" "v|view" "L|logs" "C|copy" "n|rename" "d|remove" "R|reload"
+			dl_keys "t|disable" "v|view" "L|logs" "C|copy" "n|rename" "d|remove" "R|reload" ${JT:+"O|open $JT"}
 		else
-			dl_keys "t|enable" "v|view" "C|copy" "n|rename" "d|remove" "R|reload"
+			dl_keys "t|enable" "v|view" "C|copy" "n|rename" "d|remove" "R|reload" ${JT:+"O|open $JT"}
 		fi
 		;;
 	esac
@@ -1149,6 +1156,7 @@ draw_help() {
 		"${A}sites${R}          ${B}t${R} enable/disable ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
 		"               ${B}i${R} new site ${DI}·${R} ${B}I${R} import a file you have"
 		"               ${B}C${R} copy ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}L${R} logs"
+		"               ${B}O${R} open the ssl tool (a site with a certificate)"
 		"${A}config${R}         ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
 		"${A}logs${R}           ${B}Enter${R} open ${DI}·${R} ${B}v${R} view ${DI}·${R} ${B}x${R} empty the file"
 		"${A}server${R}         ${B}t${R} start/stop ${DI}·${R} ${B}Enter${R} run the row"
@@ -2068,6 +2076,7 @@ handle_ev() {
 	KEY:n) do_rename ;;
 	KEY:R) do_reload ;;
 	KEY:T) do_test ;;
+	KEY:O) sheet_jump "opens ssl for a site with a certificate" ;;
 	KEY:r)
 		action_busy || {
 			toast "" ""

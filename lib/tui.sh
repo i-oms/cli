@@ -83,6 +83,11 @@ HOSTED=0
 # `toolbox agents` run inside that agent would think it is hosted.
 unset TOOLBOX_HOST
 EXIT_RC=0
+# The toolbox root, from this file's own place: where host_tool's callers find
+# the other tools.
+TUI_ROOT=${BASH_SOURCE[0]%/*}/..
+HOST_TOOL_RC=0 # how the last tool opened from here ended (host_tool)
+QUIT_NOW=0     # 1 = it chose "quit everything": sheet_loop ends
 
 # One project version (see resolve_version below); "dev" until resolved.
 TOOLBOX_VERSION=dev
@@ -1473,6 +1478,8 @@ edit_file() { # file : open it in the editor (sudo -e when not writable)
 #   handle_ev           the tool's keys; call sheet_ev first (0/1/2 below)
 #   on_return           after term_close: usually a rescan
 #   item_key SHEET IDX  IK = a row's identity for marks (only with marks)
+#   jump_to IDX         JT = the tool that owns more of this row, "" = none
+#                       (only with sheet_jump on the O key)
 #   cmd_label CMD…      SHOWN = how run_shown prints a command (optional)
 #
 # and these globals: TUI_NAME ("Docker Manager", for "Press Enter to return
@@ -2854,6 +2861,7 @@ sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 		ev_settle
 		TOAST_ACK=$TOAST # a key press has seen the current toast
 		handle_ev || break
+		((QUIT_NOW)) && break
 	done
 }
 
@@ -4540,6 +4548,50 @@ act_after() { # name exit-code ; the caller calls init_term next
 	act_wait
 	printf '\e[r'
 	ACT_ON=0
+}
+
+# Open another tool over this UI and come back (DESIGN.md §6): the one
+# hand-off, used by the toolbox and by tools that open each other. The shell
+# never shows through. HOST_TOOL_RC tells the caller what was chosen:
+# HOST_RC_QUIT = quit everything (the screen is left as it is), HOST_RC_BACK =
+# straight back, anything else = its output was shown until Enter.
+host_tool() { # name cmd...
+	draw_handoff "$1" # first: term_suspend's stty is a fork (up to a second)
+	term_suspend
+	TOOLBOX_HOST=1 "${@:2}"
+	HOST_TOOL_RC=$?
+	((HOST_TOOL_RC == HOST_RC_QUIT)) && return 0
+	((HOST_TOOL_RC == HOST_RC_BACK)) || act_after "$1" "$HOST_TOOL_RC"
+	# The fork first, while the old frame is still up; then clear and draw.
+	refresh_size
+	init_term
+	printf '\e[2J\e[H'
+}
+
+sheet_open_tool() { # name : a sheet tool opens a neighbour; 1 = it did not open
+	action_busy && return 1
+	if [[ ! -r $TUI_ROOT/cli.sh || ! -r $TUI_ROOT/tools/$1/tool.conf ]]; then
+		toast "the $1 tool is not installed beside this one" "$YE"
+		return 1
+	fi
+	bg_stop
+	JOB=""
+	host_tool "$1" bash "$TUI_ROOT/cli.sh" "$1"
+	if ((HOST_TOOL_RC == HOST_RC_QUIT)); then
+		QUIT_NOW=1
+		host_exit quit
+		return 0
+	fi
+	toast "back from $1" "$MU"
+	on_return
+	return 0
+}
+
+sheet_jump() { # what O does here : open the tool the selected row belongs to
+	JT=""
+	sel_gi && jump_to "$GI"
+	if [[ -n $JT ]]; then sheet_open_tool "$JT"; else not_here O "$1"; fi
+	return 0
 }
 
 # Running this file directly is always a mistake: it defines names, it does

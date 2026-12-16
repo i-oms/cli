@@ -184,8 +184,8 @@ hook, a real crontab install/remove; event driving 157/157; frames 12,520
 (the sheets) plus 7,290 with the detail-pane graphics (15 widths × 9
 heights × 3 color depths, every finding / catalog / custom / history /
 schedule pane and its narrow fallback), 0 failures. Not verified: a real
-TTY (the round trip into an owner tool
-through `open_tool` has never run), a real Mac and `/bin/bash` 3.2, a host
+TTY (`open_tool` itself; the hand-off under it, `sheet_open_tool`, ran on a
+real Linux terminal from ports on 2026-12-16), a real Mac and `/bin/bash` 3.2, a host
 with a running systemd or OpenRC, real certbot/acme.sh trees, an elevated
 Windows shell, custom `http`/`tls` checks against a real server.
 
@@ -194,6 +194,4 @@ without `powershell.exe` those checks are `unknown`; `schtasks`/`w32tm`
 output is parsed in English); failed logins from a log file count matches in
 its last 5,000 lines (a volume, not a rate); pending updates come from the
 cached package lists (never refreshed); tmpfs/overlay/squashfs are left out
-of the disk checks; `open_tool` repeats the core of `cli.sh`'s
-`launch_selected` (a shared lib helper would remove the twin); the rest is
-in `tools/health/PLAN.md`.
+of the disk checks; the rest is in `tools/health/PLAN.md`.

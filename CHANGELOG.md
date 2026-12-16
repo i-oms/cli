@@ -9,6 +9,9 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **`health`: `q` and `Q` work in a tool opened from a finding.** The tool ran as
+  if started alone: `q` ended on an extra "press Enter" screen and `Q` did not
+  quit the toolbox.
 - **A killed tool gives the terminal back.** Ended by a signal while it waited
   for a key, a tool could leave the shell without echo or line editing.
 - **Logs, tables and files can be browsed to the end.** A table showed 100 rows
@@ -95,6 +98,8 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`O` jumps to the related tool**: ports → firewall or docker, proc → docker,
+  docker and services → logs, nginx → ssl. `q` comes back to where you were.
 - **Text can be selected and copied.** `Ctrl-T` in any tool, the log viewer, a
   form or a command's output freezes the screen and gives the mouse back to the
   terminal, so a normal drag selects. `Tab` there shows the selected item's
@@ -313,6 +318,32 @@ Notable user-facing changes. Format follows
 Fixes from a source check of an outside audit (2026-12-11). Verified on
 Windows Git Bash with scratch files and throwaway processes only; not run
 on macOS or Linux.
+
+The items that audit left open (2026-12-16), tested with stubs on Git Bash and,
+for `firewall`, `users`, `db` and `bootstrap.sh`, on bash 3.2 in a container;
+not run on a Mac or against a live firewall, sudo or MySQL:
+
+- **`firewall`: presets and restores go through the lockout guard.** Over SSH,
+  a preset that would cut the session, and every restore, wants the port typed.
+- **`firewall`: "kept" is only said when it is true.** The undo timer runs while
+  a slow change is applied, so it could fire with the keep question still open
+  and a "y" then reported the undone change as kept. The question now waits
+  only for the time left, and a late answer says the change was undone. A
+  failed undo is now said in red and left to the timer (it was reported as
+  rolled back).
+- **`users`: a NOPASSWD rule needs a final yes.** Accounts with only some
+  commands are shown as `limited` and no longer count as an admin for the
+  last-admin guard, unverified group membership is shown as `sudo?`, and
+  `ALL, !bob` no longer makes bob an admin.
+- **`db`: the MySQL password file is removed when the client is stopped**, on
+  the host and inside containers. Only SIGKILL leaves it behind.
+- **`agents`: npm is not retried with `sudo` without asking.**
+- **`hosts`: imports are https only**, and curl refuses a redirect to http
+  (wget, used when curl is missing, has no portable option for that).
+- **`bootstrap.sh`: a download cut off half-way does nothing** instead of
+  running the part that arrived.
+
+Fixed earlier:
 
 - **`uninstall` asks before it deletes the install folder.** It names the
   folder (and says when it is a git checkout) and wants `y`; without a

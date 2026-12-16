@@ -556,7 +556,8 @@ action that removes the launcher command (confirmed on an action screen, toast o
 return), compact mode below 64×16 and a clipped notice below 40×8. Its preferences live in
 `settings.conf` at the repo root (next to the dispatcher's entry). Launching a
 tool from the TUI holds it in the dispatcher, not in place of it, and never
-drops to the shell screen: `term_suspend` leaves raw mode but keeps the
+drops to the shell screen (`host_tool` in `lib/tui.sh`, which tools use too to
+open each other): `term_suspend` leaves raw mode but keeps the
 alternate screen, `draw_handoff` shows `CLI TOOLBOX › <tool>` with an
 "opening <tool>…" line, and the tool runs as a child on that same screen. A
 hosted tool ends with `leave_term`, which hands the screen back as it is, so
@@ -1059,6 +1060,11 @@ Do not "fix" it by clipping the line afterwards.
   sheet layer into the library was verified by rendering 597 docker frames
   before and after and comparing them byte for byte; do the same when
   changing `sheet_*` (it now draws four tools).
+- **Open another tool only through `host_tool`** (`lib/tui.sh`; a sheet tool
+  uses `sheet_open_tool NAME`, or `sheet_jump` with a `jump_to` hook on `O`).
+  The library unsets `TOOLBOX_HOST` when it is sourced, and `cli.sh <tool>`
+  sources it, so `run_tool` exports the mark again before its `exec`; without
+  that the inner tool runs as standalone and `q` / `Q` lose their meaning.
 - **Leave a hosted tool through `host_exit`, never a bare `return 1`.** The
   exit code is the toolbox's only signal: 200 = back to the list, 201 = quit
   everything, anything else = "show the output, wait for Enter". A tool that

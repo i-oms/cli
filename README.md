@@ -176,6 +176,7 @@ the table and exits `2`.
 | <kbd>r</kbd>                                                           | rescan `tools/`                                                  |
 | <kbd>u</kbd>                                                           | remove the `toolbox` command (asks first)                        |
 | <kbd>Ctrl</kbd>+<kbd>T</kbd>                                           | select text with the mouse, to copy it                           |
+| <kbd>O</kbd>                                                           | open the related tool: ports → firewall / docker, proc → docker, docker and services → logs, nginx → ssl|
 | <kbd>?</kbd>                                                           | help                                                             |
 | <kbd>q</kbd> · <kbd>Ctrl</kbd>+<kbd>C</kbd>                            | quit                                                             |
 
@@ -590,7 +591,7 @@ every backup).
 | <kbd>t</kbd>                    | switch an entry or a whole group on / off (a disabled line starts with `#~`)                                                                   |
 | <kbd>d</kbd>                    | remove a name, a line, a group (keep its entries or delete them), a profile or a backup (asks first)                                           |
 | <kbd>m</kbd> · <kbd>x</kbd>     | move an entry into a group (a new name makes one; `-` takes it out) · split a line into one name per line                                      |
-| <kbd>I</kbd>                    | import a hosts file or block list (file or URL) into a group: replace, append or new, with a preview and a size guard                          |
+| <kbd>I</kbd>                    | import a hosts file or block list (file or https URL) into a group: replace, append or new, with a preview and a size guard                          |
 | <kbd>T</kbd>                    | resolve the name now through the system resolver                                                                                               |
 | <kbd>p</kbd> · <kbd>v</kbd>     | save the file as a profile · view the file, or the diff against a profile or backup                                                            |
 | <kbd>n</kbd> · <kbd>f</kbd>     | rename a group · fold / unfold a big group                                                                                                     |

@@ -232,6 +232,9 @@ run_tool() {
 			printf 'cli: tool "%s" has no entry file: %s\n' "$want" "$entry" >&2
 			return 1
 		fi
+		# Opened by another tool (sheet_open_tool): the library dropped the mark when
+		# this script sourced it, and the tool needs it for back / quit all.
+		((${HOSTED:-0})) && export TOOLBOX_HOST=1
 		if [[ -x $path ]]; then
 			exec "$path" "$@"
 		fi
@@ -1231,47 +1234,20 @@ launch_selected() {
 		return
 	fi
 
-	# Seamless hand-off (DESIGN.md §6): stay on the alternate screen, show the
-	# "opening <tool>…" frame, run the tool as a child so this loop survives,
-	# then come back. The shell never shows through in between. The tool owns
-	# stdin/stdout while it runs, so a prompt it leaves behind stays visible.
-	draw_handoff "$name" # first: term_suspend's stty is a fork (up to a second)
-	term_suspend
-	local rc=0
-	# TOOLBOX_HOST tells the tool it can offer "back" / "quit all" (lib/tui.sh).
-	if [[ -x $path ]]; then
-		TOOLBOX_HOST=1 "$path"
-		rc=$?
-	else
-		TOOLBOX_HOST=1 bash "$path"
-		rc=$?
-	fi
-
+	if [[ -x $path ]]; then host_tool "$name" "$path"; else host_tool "$name" bash "$path"; fi
+	local rc=$HOST_TOOL_RC
 	if ((rc == HOST_RC_QUIT)); then
 		QUIT_ALL=1
 		return
 	fi
+	build_list # the tool may have changed something on disk
 	if ((rc == HOST_RC_BACK)); then
-		# The tool asked for the list: no output to read, so no Enter step. Its
-		# last frame stays up until ours replaces it: the stty forks run first,
-		# and init_term (which clears the screen) is the last step before render.
-		refresh_size
-		build_list
-		init_term
-		printf '\e[2J\e[H'
 		toast "back from $name" "$MU"
-		return
+	elif ((rc == 0)); then
+		toast "$name closed" "$MU"
+	else
+		toast "$name failed (code $rc)" "$RE"
 	fi
-
-	act_after "$name" "$rc"
-
-	# Re-enter the UI and pick up anything the tool changed on disk (forks
-	# first, while the tool's output is still on screen; then clear and draw).
-	refresh_size
-	build_list
-	init_term
-	printf '\e[2J\e[H'
-	if ((rc == 0)); then toast "$name closed" "$MU"; else toast "$name failed (code $rc)" "$RE"; fi
 }
 
 # TUI `u`: remove the launcher command, in the same confirmed-outside-the-TUI

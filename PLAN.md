@@ -69,9 +69,9 @@ Goal: a CI run finishes in minutes. Measured on Windows: `check.sh --quick
 
 ## Roadmap (written 2026-12-11, nothing started)
 
-Tasks in the order to take them: R1 and R2 make every later task cheaper to
-verify, R3–R6 are small and independent, R7–R8 are larger, R9–R12 are new
-tools, S1–S5 are small additions. One task at a time: ask permission to move
+Tasks in the order of the table (owner, 2026-12-16): S6 and R11 come
+first. R7–R8 are larger, R9–R11 are new tools, S1–S6 are small additions.
+One task at a time: ask permission to move
 its row into the Status table as `active`, ask before ticking its steps, then
 clear it (working rule above). Every step is sized to be one sitting.
 
@@ -83,14 +83,14 @@ said plainly; the task is removed from this file.
 
 | #     | Task                                             | Size   | Needs |
 | ----- | ------------------------------------------------ | ------ | ----- |
+| S6    | health: more security checks                     | M      | —     |
+| R11   | New tool `vpn`                                   | M      | —     |
 | R3    | Shared action log                                | S      | —     |
-| R4    | `host_tool` in the library + jumps between tools | S      | —     |
 | R6    | Shell completions                                | S      | —     |
 | R7    | `--json` for the plain tables                    | L      | R1    |
-| R8    | Remote mode (`toolbox @host <tool>`)             | L      | R4    |
-| R9    | New tool `updates`                               | L      | R2    |
-| R10   | New tool `k8s`                                   | L      | R2    |
-| R11   | New tool `vpn`                                   | M      | R2    |
+| R8    | Remote mode (`toolbox @host <tool>`)             | L      | —     |
+| R9    | New tool `updates`                               | L      | —     |
+| R10   | New tool `k8s`                                   | L      | —     |
 | S1–S5 | Small additions to existing tools                | S each | —     |
 
 ### R1 — `check.sh` and CI on three systems
@@ -170,34 +170,6 @@ text is logged (`SHOWN`, already masked by each tool's `cmd_label` —
        2,201 lines. Frames for the dispatcher (footer change).
 8. [ ] Docs: AGENTS.md §3/§4/§8 ("log `SHOWN`, never argv"), DESIGN.md §6,
        README, CHANGELOG.
-
-### R4 — `host_tool` in the library, and jumps between tools
-
-Goal: `tools/health/run.sh:3750` (`open_tool`) and `cli.sh:1128`
-(`launch_selected`) stop being twins; any tool can open another.
-
-1. [ ] `lib/tui.sh`: `host_tool NAME CMD…` — `term_suspend`,
-       `draw_handoff NAME`, run `TOOLBOX_HOST=1 CMD…`, and for a code other
-       than 200/201 print the "returned / exited with code" line and the Enter
-       step; then `init_term`, clear, `refresh_size`. Result in `HOST_TOOL_RC`;
-       the caller decides what 200 / 201 / other mean. The return label ("the
-       toolbox" vs `$TUI_NAME`) is a parameter or `TUI_NAME`.
-2. [ ] `cli.sh` `launch_selected` uses it (keeps its own `QUIT_ALL`,
-       `build_list`, toasts). Stub tools exiting 0, 3, 200, 201 → same
-       behaviour as before; dispatcher frames unchanged.
-3. [ ] Sheet layer: `sheet_open_tool NAME` on top of it — refuses with a
-       toast when `cli.sh` or `tools/NAME/tool.conf` is not beside the tool,
-       stops the background job, maps 201 to `host_exit quit`, calls
-       `on_return`. Health's `open_tool` becomes a call to it. Re-run health's
-       event suite.
-4. [ ] Jumps, one step each, each a key shown in the detail pane's hints
-       and help (pick keys free in that tool): ports listener → `firewall`;
-       ports / proc row owned by a container → `docker`; docker container →
-       `logs`; nginx site with a certificate → `ssl`; services unit → `logs`.
-       The target opens on its default sheet (passing a selection is a later
-       task — it needs an argument contract).
-5. [ ] Docs: AGENTS.md §4, §5t (drop the "twin" limitation), §8 pitfalls
-       list of library-owned names, DESIGN.md §6, CHANGELOG.
 
 ### R6 — Shell completions
 
@@ -369,7 +341,7 @@ rotate a key, `d` remove a peer. Guards: bringing down the interface the
 SSH session arrives through wants the name typed (reuse the firewall
 tool's `SSH_CONNECTION` test). Root via `as_root` / `S` as in ports.
 
-### S1–S5 — Small additions (each its own short task)
+### S1–S6 — Small additions (each its own short task)
 
 - **S1 health: ready-made notify hooks.** `n` on SCHEDULE offers ntfy,
   a Slack / Discord webhook, or mail (`mail` / `sendmail`), asks for the
@@ -391,6 +363,12 @@ tool's `SSH_CONNECTION` test). Root via `as_root` / `S` as in ports.
 - **S5 deploy tool** (the older idea: release folders with a `current`
   link, hooks, health check, one-key rollback) — design it after R8, since
   remote mode decides whether it deploys locally or over ssh.
+- **S6 health: more security checks.** New catalog rows, read-only, each
+  with its owner tool: weak or old `authorized_keys` (users, through
+  `lib/sshkeys.sh`), NOPASSWD and full-sudo rules (users), accounts with an
+  empty password (users), loose modes on `~/.ssh` and private keys (ssh),
+  fail2ban installed but not running (services). Unreadable without root =
+  unknown, never ok. Plus a security filter on the status sheet.
 - Also from before: a clip for `sheet_legend`.
 
 ### Backlog — from the 2026-12-11 audit check (not started)
@@ -398,7 +376,6 @@ tool's `SSH_CONNECTION` test). Root via `as_root` / `S` as in ports.
 The confirmed defects of that audit are fixed (CHANGELOG "Security"). These
 smaller, confirmed items were left; each is a task of its own when taken up:
 
-- agents: a failed `npm install -g` retries under `sudo` without asking.
 - docker: helper image `alpine` is unpinned and the size pass mounts
   read-write; compose up/stop/restart run from label-derived files without
   showing them; no prune lists what it will delete.
@@ -409,22 +386,14 @@ smaller, confirmed items were left; each is a task of its own when taken up:
   existing tunnel directory is not checked for owner and mode.
 - services: restart of a `CRITICAL` unit other than ssh is not guarded;
   the list has Linux names only.
-- firewall: presets and restores skip the lockout guard (the rollback timer
-  covers them); without `SSH_CONNECTION` the guard only warns; the timer's
-  sleep starts before the plan runs, so a plan slower than 5 s can be undone
-  while the keep prompt is still open.
 - env: the Windows user PATH is rebuilt from the scan (an entry added since
   is dropped), with no backup of the old value; `line_disable` comments out
   a line number without re-checking the line.
 - backup: a Postgres restore into an existing database other than the
   job's own runs `--clean` without a typed name; the destination is created
   before the inside-the-source refusal.
-- db: the MySQL defaults file is left behind when the client subshell is
-  killed; no free-space check before a dump.
-- users: admin detection over-counts (unreadable sudoers = "assumed", a
-  command-limited rule counts as admin, `!user` is ignored); a NOPASSWD rule
-  is installed without a final confirmation.
-- hosts: bulk-copied rows bypass `ctl_clean`; `http://` imports allowed.
+- db: no free-space check before a dump.
+- hosts: bulk-copied rows bypass `ctl_clean`.
 - Detail panes (U1 follow-ups, each needs data the scans do not gather
   yet): nginx HTTP status-code stack and requests per hour (read the access
   log in the scan); ssl renewal history (acme.sh `Le_CertCreateTime`); ssh
@@ -435,8 +404,6 @@ smaller, confirmed items were left; each is a task of its own when taken up:
 - Library (U1 follow-ups): an optional color code for `spark_to` /
   `det_spark_row` (errors coral, warnings amber; logs asks); a `det_strip`
   option without the left `·` padding (an hour / weekday map for cron).
-- `bootstrap.sh` has no `main` wrapper (a cut-off `curl | bash` can run a
-  partial script); CI syntax-checks 3 of 27 scripts, on tags only.
 
 Not verified for the fixes: macOS and Linux runs (the `/proc` and `ps`
 branches of `pk_keep_same` / `pk_stamp` beyond Git Bash's `/proc`), an

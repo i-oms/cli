@@ -752,6 +752,13 @@ all/none  d remove all`; in compact layout the counter becomes
   the tool's output stays readable. The footer shows the leave keys from
   `host_keys` (`q back  Q quit` hosted, `q quit` standalone), and the help
   overlay lists them.
+- **Jumps between tools.** `O` opens the tool that knows more about the selected
+  row, as a hosted child: ports → docker (a container's port) or firewall, proc
+  → docker (a process in a container), docker and services → logs, nginx → ssl
+  (a site with a certificate). The detail pane shows `O open <tool>` only when
+  there is one; elsewhere the key says what it is for. `q` comes back with a
+  rescan and the toast `back from <tool>`, `Q` quits everything. The target
+  opens on its default sheet. (The disk tool's `O` is the file manager.)
 - **One screen, no shell in between.** Opening a tool from the toolbox never
   leaves the alternate screen: the toolbox calls `term_suspend` (raw mode and
   mouse off, screen kept) and `draw_handoff` (`<title>  › <tool>`, a rule, and

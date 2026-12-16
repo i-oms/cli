@@ -2903,7 +2903,6 @@ RET_SCAN="" # what on_return rescans: "" nothing, "full", or check ids
 RET_CUS=""
 SELK=""
 SPARK_VALS=""
-QUIT_NOW=0
 V_ROWS=("Scheduled check" "Interval" "Notify hook" "Last recorded run" "Run the check now" "Last report")
 # Row index ranges on the CHECKS and CUSTOM sheets (one list, several kinds).
 IX_OVER=1000
@@ -4098,34 +4097,9 @@ do_rerun() { # R : one check again
 	start_scan "re-ran ${cus:-$id}" "$id" "$cus" "re-running ${cus:-$id}…"
 }
 
-open_tool() { # tool : run another toolbox tool as a hosted child, like the toolbox does
-	local name=$1 rc=0
-	if [[ ! -r $HL_ROOT/cli.sh || ! -r $HL_ROOT/tools/$name/tool.conf ]]; then
-		toast "the $name tool is not installed beside this one" "$YE"
-		return 0
-	fi
-	[[ $JOB == scan ]] && WAS_SCAN=1
-	bg_stop
-	JOB=""
-	# The toolbox's own hand-off (DESIGN.md §6): stay on the alternate screen,
-	# run the tool as a child with TOOLBOX_HOST=1, and read its exit code:
-	# 200 = back (to this tool), 201 = quit everything.
-	term_suspend
-	draw_handoff "$name"
-	TOOLBOX_HOST=1 bash "$HL_ROOT/cli.sh" "$name"
-	rc=$?
-	if ((rc == HOST_RC_QUIT)); then
-		QUIT_NOW=1
-		host_exit quit
-		return 0
-	fi
-	((rc != HOST_RC_BACK)) && act_after "$name" "$rc"
-	init_term
-	printf '\e[2J\e[H'
-	refresh_size
-	toast "back from $name" "$MU"
+open_tool() { # tool : the owner of a finding; everything is checked again after it
 	RET_SCAN=full
-	on_return
+	sheet_open_tool "$1" || RET_SCAN=""
 }
 
 print_finding() { # metric index : the whole finding, plain
@@ -5241,10 +5215,7 @@ handle_ev() {
 	EV="${1:-$EV}"
 	sheet_ev
 	case $? in
-	0)
-		((QUIT_NOW)) && return 1
-		return 0
-		;;
+	0) return 0 ;;
 	1) return 1 ;;
 	esac
 	case "$EV" in
@@ -5270,7 +5241,6 @@ handle_ev() {
 		if ((SHOW_HID)); then toast "showing rows that are off or not applicable" "$MU"; else toast "" ""; fi
 		;;
 	esac
-	((QUIT_NOW)) && return 1
 	return 0
 }
 

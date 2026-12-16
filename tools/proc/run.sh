@@ -1170,6 +1170,15 @@ det_missing() {
 	fi
 }
 
+jump_to() { # process index -> JT : docker when it runs in a container
+	local v
+	JT=""
+	((SHEET <= 1)) || return 0
+	v="_PU_${X_PID[$1]}"
+	[[ ${!v:-} == *"|"?* ]] && JT=docker
+	return 0
+}
+
 det_proc() {
 	local i=$1 p=${X_PID[$1]} v chain="" n=0 x u
 	pr_stword "${X_ST[i]}" "$i"
@@ -1226,12 +1235,13 @@ det_proc() {
 	det_long command "${X_ARGS[i]}" 6
 	cta_mark
 	dl_cta "$SC" "$SW" "actions"
+	jump_to "$i"
 	if pr_wbk; then
 		dl_keys "K|kill" "T|kill tree" "N|priority" "f|follow" "v|view"
 	elif [[ $SW == stopped ]]; then
-		dl_keys "t|resume" "K|kill" "x|signal" "N|nice" "T|kill tree" "f|follow" "v|view"
+		dl_keys "t|resume" "K|kill" "x|signal" "N|nice" "T|kill tree" "f|follow" "v|view" ${JT:+"O|open $JT"}
 	else
-		dl_keys "K|kill" "x|signal" "t|pause" "N|nice" "T|kill tree" "f|follow" "v|view"
+		dl_keys "K|kill" "x|signal" "t|pause" "N|nice" "T|kill tree" "f|follow" "v|view" ${JT:+"O|open $JT"}
 	fi
 }
 
@@ -1536,6 +1546,7 @@ draw_help() {
 		"${A}tree${R}           ${B}Space${R} fold ${DI}·${R} ${B}a${R} unfold all ${DI}·${R} ${B}f${R} follow a subtree"
 		"${A}view${R}           ${B}S${R} sort ${DI}·${R} ${B}m${R} only mine ${DI}·${R} ${B}p${R} kernel / system"
 		"               ${B}v${R} details ${DI}·${R} ${B}A${R} auto-refresh ${DI}·${R} ${B}r${R} refresh"
+		"               ${B}O${R} open docker (a process in a container)"
 		"${A}safety${R}         pid 1 and this toolbox are refused; system"
 		"               processes and your session need the pid typed"
 		""
@@ -2377,6 +2388,7 @@ handle_ev() {
 	KEY:m) do_mine ;;
 	KEY:p) do_kernel ;;
 	KEY:A) do_auto ;;
+	KEY:O) sheet_jump "opens docker for a process that runs in a container" ;;
 	"KEY: ") do_space ;;
 	KEY:a) do_all ;;
 	KEY:r)
