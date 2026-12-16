@@ -94,22 +94,22 @@ editor and sudo's password prompt, opened and closed through a themed screen.
 Goal: no view ends at a fixed limit without a way to go on, and none loads
 everything at once. Bash 3.2-safe, no new dependencies.
 
-1. [ ] DESIGN.md, then `lib/tui.sh`: the viewer takes a block source. It loads
+1. [x] DESIGN.md, then `lib/tui.sh`: the viewer takes a block source. It loads
        the next / previous block at an edge, keeps a bounded window, `g` / `G`
        go to the real start / end, `/` can search on past the loaded part
        (Esc stops). The footer shows the position and whether more follows.
        Plain `page` goes past 20,000 lines from its temp file.
-2. [ ] db rows: scrolling crosses pages; filter, order, expand and count are
+2. [x] db rows: scrolling crosses pages; filter, order, expand and count are
        viewer keys. Default order = primary key, else a notice that the
        order is not fixed. "rows 101-200 of ~N"; exact total only on `c`.
-3. [ ] db lists: tables, objects and Redis keys say when they are capped and
+3. [x] db lists: tables, objects and Redis keys say when they are capped and
        a key loads more.
-4. [ ] logs: files by byte block, journal by cursor, event log by record ID,
+4. [x] logs: files by byte block, journal by cursor, event log by record ID,
        docker and macOS by time; rotated copies stay separate. Search
        results are paged too.
-5. [ ] docker, nginx, services, runners, cron, users, firewall: log history
+5. [x] docker, nginx, services, runners, cron, users, firewall: log history
        opens in the same viewer; live follow stays.
-6. [ ] disk: whole-file view; load more for large files and duplicates.
+6. [x] disk: whole-file view; load more for large files and duplicates.
        Audit the remaining fixed limits (git, proc, backup, `det_list`).
 7. [ ] Verify: `check.sh`, frames, key tests; a >200 MB log, a table with
        1M+ rows on throwaway containers, bash 3.2. Update the tool
