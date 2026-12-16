@@ -122,6 +122,7 @@ SHOW_ALL=0 # p: every rule (outbound, disabled, non-input chains)
 HAVE_PT=0  # lib/ports.sh present: exposure works
 ROLLBACK=${FW_ROLLBACK:-60}
 [[ $ROLLBACK =~ ^[0-9]+$ ]] && ((ROLLBACK >= 10 && ROLLBACK <= 900)) || ROLLBACK=60
+ARM_AT=0 # $SECONDS when that timer started
 ARMED=0  # a rollback timer is running for the change on screen
 TOKEN="" # its token: the timer undoes the change only while this file exists
 REST=""  # sh text that restores the armed snapshot
@@ -1400,7 +1401,10 @@ virt_hits() { # proto port src -> 0 when the pending deny (EVO_DENY) matches
 	IFS='|' read -r p ports s _ <<<"$EVO_DENY"
 	case $p in any | "$1") ;; *) return 1 ;; esac
 	port_in "$2" "$ports" || return 1
-	src_in "$3" "$s"
+	src_in "$3" "$s" && return 0
+	# No IPv6 prefix arithmetic here: a pending deny of some IPv6 network may
+	# well hold this address, so the guard asks.
+	[[ $3 == *:* && $s == *:*/* ]]
 }
 
 EV_CAND="" # build_expo: the enabled inbound rules, the only ones rule_hits can match ("" = try all)
@@ -2953,8 +2957,8 @@ arm_rollback() { # -> ARMED=1 and REST; 1 when no safety net could be set up
 	{
 		printf '#!/bin/sh\n# cli-toolbox firewall: undo the change armed at %s unless it is kept\n' "$at"
 		printf 'sleep %s\n' "$((ROLLBACK + 5))"
-		printf '[ -e %s ] || exit 0\n' "$SQ"
-		printf 'rm -f %s\n' "$SQ"
+		# rm without -f is the claim: only one of the timer and the answer gets it.
+		printf 'rm %s 2>/dev/null </dev/null || exit 0\n' "$SQ"
 		# The log must not claim an undo that failed.
 		printf 'if (\n%s\n); then\n' "$REST_T"
 		printf '\techo "$(date) rolled back by the timer (armed %s)"\n' "$at"
@@ -2963,6 +2967,7 @@ arm_rollback() { # -> ARMED=1 and REST; 1 when no safety net could be set up
 		printf 'fi\n'
 	} >"$sc" || return 1
 	printf 'armed %s · undo after %ss\n' "$at" "$ROLLBACK" >"$STATE_DIR/rollback-$STAMP.at"
+	ARM_AT=$SECONDS
 	if ! as_root sh -c 'nohup sh "$1" >>"$2" 2>&1 </dev/null &' _ "$sc" "$log"; then
 		rm -f -- "$tok"
 		return 1
@@ -2973,38 +2978,67 @@ arm_rollback() { # -> ARMED=1 and REST; 1 when no safety net could be set up
 	return 0
 }
 
-disarm() { # stop this change's timer (every timer when no change is on screen)
-	local f
+disarm() { # stop this change's timer (every timer when no change is on screen); 1 = too late, it fired
+	local f rc=1
 	if [[ -n $TOKEN ]]; then
-		rm -f -- "$TOKEN" "${TOKEN%.token}.at"
+		rm -- "$TOKEN" 2>/dev/null </dev/null && rc=0
+		rm -f -- "${TOKEN%.token}.at"
 	else
-		for f in "$STATE_DIR"/rollback-*.token "$STATE_DIR"/rollback-*.at; do
+		for f in "$STATE_DIR"/rollback-*.token; do
+			[[ -e $f ]] && rm -- "$f" 2>/dev/null </dev/null && rc=0
+		done
+		for f in "$STATE_DIR"/rollback-*.at; do
 			[[ -e $f ]] && rm -f -- "$f"
 		done
 	fi
 	TOKEN=""
 	ARMED=0
+	return $rc
 }
 
-undo_now() {
-	[[ -n $TOKEN ]] && rm -f -- "$TOKEN" # first, so the timer does not run it again
+undo_now() { # -> 0 restored; 1 = the restore failed (said on screen)
+	local rc=0
+	# The token goes only after the restore worked: if it fails, or the session
+	# drops in the middle, the timer still does it. When the timer was faster,
+	# restore once more after it: a slow plan may have added to it.
+	[[ -n $TOKEN && -e $TOKEN ]] || sleep 2
 	printf '\n  %sUndoing…%s\n' "$YE" "$R"
-	run_shown as_root sh -c "$REST"
-	disarm
+	if run_shown as_root sh -c "$REST"; then
+		[[ -n $TOKEN ]] && disarm # never with an empty TOKEN: that stops every session's timer
+	else
+		rc=1
+		if [[ -n $TOKEN && -e $TOKEN ]]; then
+			printf '\n  %s✖ The undo failed.%s The timer tries it again in a moment; see %s\n' "$RE" "$R" "$STATE_DIR/rollback.log"
+		else
+			printf '\n  %s✖ The undo failed — check the firewall by hand.%s The snapshots are in %s\n' "$RE" "$R" "$STATE_DIR"
+		fi
+	fi
+	TOKEN=""
+	ARMED=0
+	return $rc
 }
 
 keep_or_undo() { # label : ask while the timer runs; no answer = undo
-	local a=""
-	printf '\n  %sStill connected and working as expected?%s Keep it? [y/N] %s(undo in %ss)%s ' "$B" "$R" "$DI" "$ROLLBACK" "$R"
-	if read -r -t "$ROLLBACK" a && [[ $a == [yY]* ]]; then
-		disarm
-		printf '  %s✔ kept — the undo timer is stopped.%s\n' "$GR" "$R"
-		term_close "✔ $1 — kept" "$GR"
-		return 0
+	local a="" left=$((ROLLBACK - (SECONDS - ARM_AT)))
+	if ((left < 1)); then
+		printf '\n  %sThe change took longer than the %ss undo timer (FW_ROLLBACK raises it).%s\n' "$YE" "$ROLLBACK" "$R"
+	else
+		printf '\n  %sStill connected and working as expected?%s Keep it? [y/N] %s(undo in %ss)%s ' "$B" "$R" "$DI" "$left" "$R"
+		if read -r -t "$left" a && [[ $a == [yY]* ]]; then
+			if disarm; then
+				printf '  %s✔ kept — the undo timer is stopped.%s\n' "$GR" "$R"
+				term_close "✔ $1 — kept" "$GR"
+				return 0
+			fi
+			printf '  %sToo late: the timer has already undone it.%s\n' "$YE" "$R"
+		fi
+		printf '\n'
 	fi
-	printf '\n'
-	undo_now
-	term_close "$1 — undone (rolled back)" "$YE"
+	if undo_now; then
+		term_close "$1 — undone (rolled back)" "$YE"
+	else
+		term_close "✖ $1 — the undo failed" "$RE"
+	fi
 	return 1
 }
 
@@ -3066,7 +3100,10 @@ apply_change() { # label risky : preview PLAN, confirm, run (with the undo timer
 		fi
 	fi
 	if ! run_plan; then
-		((ARMED)) && undo_now
+		if ((ARMED)) && ! undo_now; then
+			term_close "✖ $label failed, and so did the undo" "$RE"
+			return 1
+		fi
 		term_close "✖ $label failed" "$RE"
 		return 1
 	fi
@@ -3204,6 +3241,14 @@ plan_rule() { # F_* -> PLAN (tcp+udp when "any" needs a protocol); 1 + MSG
 		plan_add "$F_ACT" "$F_DIR" "$F_PROTO" "$F_PORTS" "$F_SRC" "$F_CMT" || return 1
 	fi
 	return 0
+}
+
+ssh_ack() { # -> 0 when not over SSH, or the session's port was typed back
+	local a
+	((SSH_REMOTE)) || return 0
+	printf '\n  %s! You are connected over SSH%s (%s → port %s). A backup without an allow rule for it cuts this session.\n' "$YE" "$R" "$SSH_FROM" "$SSH_PORT"
+	ask a "  Type the port number to go on (anything else cancels): "
+	[[ $a == "$SSH_PORT" ]]
 }
 
 deny_model() { # F_* -> EVO_DENY / EVO_POS for the guard (a deny / reject being added)
@@ -3585,8 +3630,11 @@ status_enter() { # Enter / t on a status row
 		term_open "Rollback timer"
 		printf '  %s\n\n' "${S_VAL[$GI]}"
 		if confirm_yes "  Keep the change and stop the timer? [y/N] "; then
-			disarm
-			term_close "✔ kept — the undo timer is stopped" "$GR"
+			if disarm; then
+				term_close "✔ kept — the undo timer is stopped" "$GR"
+			else
+				term_close "too late: the timer has already undone it" "$YE"
+			fi
 		else
 			term_close "the timer is still running"
 		fi
@@ -3719,8 +3767,7 @@ do_restore() { # [backup index] : U / Enter on a backup row
 				TOKEN=$tk
 				term_open "Undo now — rollback snapshot"
 				if confirm_yes "  Restore the snapshot taken before the last change? [y/N] "; then
-					undo_now
-					term_close "rolled back" "$YE"
+					if undo_now; then term_close "rolled back" "$YE"; else term_close "✖ the undo failed" "$RE"; fi
 				else
 					term_close "cancelled"
 				fi
@@ -3740,6 +3787,11 @@ do_restore() { # [backup index] : U / Enter on a backup row
 	term_open "Restore — $BKL"
 	printf '  backup: %s\n' "${f##*/}"
 	printf '  %sEvery current rule is replaced by the backup.%s\n' "$YE" "$R"
+	if ! ssh_ack; then
+		printf '\n  cancelled — nothing changed.\n'
+		term_close "restore cancelled" "$YE"
+		return
+	fi
 	PLAN=()
 	pl R sh -c "$REST_T"
 	apply_change "restored ${f##*/}" 1
@@ -3828,7 +3880,7 @@ do_apply_preset() { # Enter on PRESETS
 	need_write || return
 	need_rules || return
 	sel_gi || return
-	local i=$GI r n=0 deny=0
+	local i=$GI r n=0 deny=0 ack=0 F_ACT F_DIR=in F_PROTO F_PORTS F_SRC
 	local -a parts
 	bk_label
 	term_open "Apply preset ${PR_NAME[$i]} — $BKL"
@@ -3845,7 +3897,21 @@ do_apply_preset() { # Enter on PRESETS
 		fi
 		local act=$PA
 		[[ $act == limit && $BK != ufw ]] && act=allow
-		[[ $act == deny || $act == reject ]] && deny=1
+		if [[ $act == deny || $act == reject ]]; then
+			deny=1
+			# Each deny against today's rules; one typed port covers the preset.
+			if ((! ack)); then
+				F_ACT=$act F_PROTO=$PP F_PORTS=$PPORTS F_SRC=$PS
+				deny_model
+				if ! guard; then
+					ev_clear
+					printf '\n  cancelled — nothing changed.\n'
+					term_close "cancelled: it would cut your SSH session" "$YE"
+					return
+				fi
+				[[ -n $GUARD_NOTE ]] && ack=1
+			fi
+		fi
 		if ! plan_add "$act" in "$PP" "$PPORTS" "$PS" "preset ${PR_NAME[$i]}"; then
 			printf '  %s%s%s\n' "$YE" "$MSG" "$R"
 			term_close "$MSG" "$YE"

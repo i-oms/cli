@@ -162,7 +162,7 @@ NOTES=() # scan-level warnings
 # Users
 U_NAME=() U_UID=() U_GID=() U_GECOS=() U_HOME=() U_SHELL=() U_HOMEOK=()
 U_PW=() U_LASTCHG=() U_MIN=() U_MAX=() U_EXP=() U_WIN=()
-U_STATE=() U_CODE=() U_HUMAN=() U_SUDO=() U_NOPW=() U_GROUPS=() U_KEYS=()
+U_STATE=() U_CODE=() U_HUMAN=() U_SUDO=() U_LIM=() U_NOPW=() U_GROUPS=() U_KEYS=()
 U_WEAK=() U_OFF=() U_LAST=() U_PWTXT=() U_EXPTXT=() U_SSH=() U_ADMIN=()
 # Groups
 G_NAME=() G_GID=() G_MEM=() G_PRIM=() G_SUDO=()
@@ -422,7 +422,11 @@ us_scan_unix() { # linux | macos
 			'#include'* | @include*) kind=include who="" ;;
 			Defaults*) kind=defaults who="" ;;
 			User_Alias* | Runas_Alias* | Host_Alias* | Cmnd_Alias*) kind=alias who=${text%%[[:space:]]*} ;;
-			*) kind=rule who=${text%%[[:space:]]*} ;;
+			*)
+				kind=rule
+				us_who_of "$text"
+				who=$WHO
+				;;
 			esac
 			np=0
 			[[ $text == *NOPASSWD* ]] && np=1
@@ -843,22 +847,114 @@ us_wfield() { # key "k=v;k=v" -> WF
 	WF=${WF%%;*}
 }
 
+us_who_of() { # rule text -> WHO : its user list without blanks ("ALL, !bob" = "ALL,!bob")
+	local rest=$1 t
+	WHO=""
+	while [[ -n $rest ]]; do
+		t=${rest%%[[:space:]]*}
+		rest=${rest#"$t"}
+		rest=${rest#"${rest%%[![:space:]]*}"}
+		WHO+=$t
+		[[ $WHO == *[,!] || $rest == ,* ]] || break
+	done
+}
+
+UA_N=() UA_M=() # User_Alias names and members
+us_who_in() { # "a,%g,!b" user "groups" [depth] -> 0 when the list means this user (last match wins, like sudo)
+	local it neg hit j ok=1
+	((${4:-0} > 5)) && return 1
+	for it in ${1//,/ }; do
+		neg=0 hit=0
+		while [[ $it == !* ]]; do
+			it=${it#!}
+			neg=$((1 - neg))
+		done
+		case $it in
+		ALL) hit=1 ;;
+		%*) us_in "${it#%}" "$3" && hit=1 ;;
+		"$2") hit=1 ;;
+		*)
+			for ((j = 0; j < ${#UA_N[@]}; j++)); do
+				[[ ${UA_N[$j]} == "$it" ]] && us_who_in "${UA_M[$j]}" "$2" "$3" $((${4:-0} + 1)) && hit=1
+			done
+			;;
+		esac
+		((hit)) && ok=$neg
+	done
+	return "$ok"
+}
+
+us_nocomment() { # sudoers text -> NC without a trailing comment ("#1000" is a uid, "\#" a character)
+	NC=$1
+	[[ $NC =~ ^(.*[^\\])?[[:space:]]#([^0-9].*)?$ ]] || return 0
+	while [[ $NC =~ ^(.*[^\\])[[:space:]]+#([^0-9].*)?$ ]]; do NC=${BASH_REMATCH[1]}; done
+}
+
+# The last-admin guard rests on this, so only a list that is clearly made of
+# single commands is "limited". Anything else counts as full: ALL, a shell or
+# su, a folder or pattern, an alias or a syntax it does not know.
+us_cmds_full() { # command list [depth] -> 0 when it may give every command
+	local c=$1 t b r a
+	local re_tag='^[A-Z_]+[[:space:]]*:[[:space:]]*(.*)$' re_opt='^[A-Z_]+=[^[:space:]]+[[:space:]]+(.*)$'
+	((${2:-0} > 5)) && return 0
+	while [[ $c == *\(*\)* ]]; do
+		t=${c%%\(*}
+		c="$t${c#*\)}"
+	done
+	c=${c//\\?/_} # escaped characters are plain text
+	while [[ -n $c ]]; do
+		t=${c%%,*}
+		if [[ $c == *,* ]]; then c=${c#*,}; else c=""; fi
+		us_trim_to t "$t"
+		while [[ $t =~ $re_tag || $t =~ $re_opt ]]; do t=${BASH_REMATCH[1]}; done
+		case $t in
+		"" | '!'* | sudoedit | "sudoedit "* | list) continue ;;
+		/*)
+			b=${t%%[[:space:]]*}
+			[[ $t == *[:=]* || $b == */ || $b == *[*?[]* ]] && return 0
+			[[ $t == "$b" ]] || continue # with arguments: that one use only
+			case ${b##*/} in sh | bash | dash | ash | ksh* | mksh | zsh | fish | csh | tcsh | busybox | su | sudo | visudo) return 0 ;; esac
+			continue
+			;;
+		esac
+		[[ $t =~ ^[A-Z][A-Z0-9_]*$ && $t != ALL ]] || return 0
+		a=""
+		for ((r = 0; r < ${#R_KIND[@]}; r++)); do
+			[[ ${R_KIND[$r]} == alias && ${R_TEXT[$r]} == Cmnd_Alias* ]] || continue
+			us_nocomment "${R_TEXT[$r]#Cmnd_Alias}"
+			us_trim_to b "${NC%%=*}"
+			[[ $b == "$t" ]] && a=${NC#*=}
+		done
+		[[ -n $a ]] || return 0
+		us_cmds_full "$a" $((${2:-0} + 1)) && return 0
+	done
+	return 1
+}
+
+us_rule_full() { # rule-index -> 0 when it allows every command, not only some
+	us_nocomment "${R_TEXT[$1]}"
+	us_cmds_full "${NC#*=}"
+}
+
 derive() { # per-user state, groups, sudo, keys; per-group primaries and sudo
-	local i j u g w p st code n nk weak off m r ok who gm alias v
+	local i j u g w p st code n nk weak off m r who gm v lim
 	# Group members (secondary) and primary groups.
 	G_PRIM=() G_SUDO=()
 	for ((j = 0; j < ${#G_NAME[@]}; j++)); do G_PRIM+=("") G_SUDO+=(""); done
-	U_GROUPS=() U_STATE=() U_CODE=() U_HUMAN=() U_SUDO=() U_NOPW=() U_KEYS=() U_WEAK=()
+	U_GROUPS=() U_STATE=() U_CODE=() U_HUMAN=() U_SUDO=() U_LIM=() U_NOPW=() U_KEYS=() U_WEAK=()
 	U_OFF=() U_LAST=() U_PWTXT=() U_EXPTXT=() U_SSH=() U_ADMIN=()
 	# User_Alias members, for sudoers rules written against an alias.
-	local -a an=() am=()
+	UA_N=() UA_M=()
+	local bang='![[:space:]]'
 	for ((r = 0; r < ${#R_KIND[@]}; r++)); do
 		[[ ${R_KIND[$r]} == alias && ${R_TEXT[$r]} == User_Alias* ]] || continue
-		w=${R_TEXT[$r]#User_Alias}
+		us_nocomment "${R_TEXT[$r]#User_Alias}"
+		w=$NC
 		us_trim_to v "${w%%=*}"
-		an+=("$v")
+		UA_N+=("$v")
 		w=${w#*=}
-		am+=("${w//,/ }")
+		while [[ $w == *$bang* ]]; do w=${w//$bang/!}; done # "! bob" = "!bob"
+		UA_M+=("$w")
 	done
 	for ((i = 0; i < ${#U_NAME[@]}; i++)); do
 		u=${U_NAME[$i]}
@@ -884,7 +980,7 @@ derive() { # per-user state, groups, sudo, keys; per-group primaries and sudo
 		fi
 		U_HUMAN+=("$m")
 		# Sudo / admin.
-		p="" n=0
+		p="" n=0 lim=0
 		if [[ ${U_UID[$i]} == 0 ]]; then
 			p="root (uid 0)"
 		elif [[ $UOS == windows ]]; then
@@ -895,37 +991,22 @@ derive() { # per-user state, groups, sudo, keys; per-group primaries and sudo
 		if [[ -z $p ]] && ((SUDOERS_OK)) && [[ $UOS != windows ]]; then
 			for ((r = 0; r < ${#R_KIND[@]}; r++)); do
 				[[ ${R_KIND[$r]} == rule ]] || continue
-				ok=0
-				for who in ${R_WHO[$r]//,/ }; do
-					case $who in
-					'!'*) ;;
-					ALL) ok=1 ;;
-					%*) us_in "${who#%}" "$w" && ok=1 ;;
-					*)
-						if [[ $who == "$u" ]]; then
-							ok=1
-						else
-							for ((j = 0; j < ${#an[@]}; j++)); do
-								[[ ${an[$j]} == "$who" ]] || continue
-								for alias in ${am[$j]}; do
-									if [[ $alias == "$u" ]] || { [[ $alias == %* ]] && us_in "${alias#%}" "$w"; }; then ok=1; fi
-								done
-							done
-						fi
-						;;
-					esac
-				done
-				if ((ok)); then
-					[[ -z $p ]] && p="${R_WHO[$r]} · ${R_FILE[$r]##*/}:${R_LINE[$r]}"
-					((R_NOPW[r])) && n=1
+				us_who_in "${R_WHO[$r]}" "$u" "$w" || continue
+				((R_NOPW[r])) && n=1
+				# A rule for every command outranks one for some of them.
+				if us_rule_full "$r"; then
+					[[ -z $p || $lim == 1 ]] && p="${R_WHO[$r]} · ${R_FILE[$r]##*/}:${R_LINE[$r]}" && lim=0
+				elif [[ -z $p ]]; then
+					p="${R_WHO[$r]} · ${R_FILE[$r]##*/}:${R_LINE[$r]}" lim=1
 				fi
 			done
+			((lim == 1)) && p="limited: $p"
 		elif [[ -z $p ]] && [[ $UOS == linux ]]; then
 			for g in sudo wheel admin; do
-				us_in "$g" "$w" && p="group $g (assumed)" && break
+				us_in "$g" "$w" && p="group $g (assumed)" lim=2 && break
 			done
 		fi
-		U_SUDO+=("$p")
+		U_SUDO+=("$p") U_LIM+=("$lim")
 		U_NOPW+=("$n")
 		# Keys.
 		nk=0 weak=0 off=0
@@ -966,7 +1047,7 @@ derive() { # per-user state, groups, sudo, keys; per-group primaries and sudo
 	# Who still counts as an admin able to log in (for the last-admin guard).
 	for ((i = 0; i < ${#U_NAME[@]}; i++)); do
 		m=0
-		if [[ -n ${U_SUDO[$i]} ]]; then
+		if [[ -n ${U_SUDO[$i]} ]] && ((U_LIM[i] != 1)); then
 			case ${U_STATE[$i]} in locked | expired | disabled | "empty pw" | "no login") ;; *) m=1 ;; esac
 			# No password and no key: cannot log in — except the operator, who is in now.
 			[[ ${U_STATE[$i]} == "no passwd" && ${U_NAME[$i]} != "$OP" ]] && m=0
@@ -1143,7 +1224,9 @@ build_list() {
 			for ((i = 0; i < ${#U_NAME[@]}; i++)); do
 				((U_HUMAN[i] || SHOW_SYS)) || continue
 				aux=""
-				[[ -n ${U_SUDO[$i]} ]] && aux=sudo
+				if [[ -n ${U_SUDO[$i]} ]]; then
+					case ${U_LIM[$i]} in 1) aux=limited ;; 2) aux="sudo?" ;; *) aux=sudo ;; esac
+				fi
 				[[ ${U_UID[$i]} == 0 ]] && aux=root
 				[[ $UOS == windows && -n ${U_SUDO[$i]} ]] && aux=admin
 				add_row "$i" "${U_NAME[$i]}" "${U_STATE[$i]}" "${U_CODE[$i]}" "$aux" \
@@ -1586,15 +1669,17 @@ sheet_legend() {
 }
 
 sheet_counts() {
-	local i a=0 l=0
+	local i a=0 l=0 q=0
 	case $SHEET in
 	0)
 		for ((i = 0; i < ${#U_NAME[@]}; i++)); do
 			((U_HUMAN[i] || SHOW_SYS)) || continue
-			[[ -n ${U_SUDO[$i]} ]] && a=$((a + 1))
+			[[ -n ${U_SUDO[$i]} ]] && ((U_LIM[i] == 0)) && a=$((a + 1))
+			((U_LIM[i] == 2)) && q=$((q + 1))
 			[[ ${U_STATE[$i]} == locked || ${U_STATE[$i]} == expired || ${U_STATE[$i]} == disabled ]] && l=$((l + 1))
 		done
 		CNP="${COUNT} shown  ·  ${a} admin"
+		((q)) && CNP+=" + ${q} assumed"
 		((l)) && CNP+="  ·  ${l} locked"
 		;;
 	3)
@@ -2016,6 +2101,14 @@ us_sudo_install() { # file-name rule-line : checked with visudo, installed 0440,
 		printf '  %sThe rule does not parse — nothing installed.%s\n' "$RE" "$R"
 		return 1
 	fi
+	if [[ $rule == *NOPASSWD* ]]; then
+		printf '  %sNOPASSWD: whoever gets into this account can use this rule without a password.%s\n' "$YE" "$R"
+		confirm_yes "  Install it? [y/N] " || {
+			rm -f -- "$tmp"
+			printf '  nothing installed.\n'
+			return 1
+		}
+	fi
 	if as_root test -e "$t" || as_root test -L "$t"; then
 		printf '  %s%s exists already:%s\n\n' "$YE" "$t" "$R"
 		as_root cat -- "$t" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/^/    /'
@@ -2059,25 +2152,17 @@ us_sudo_install() { # file-name rule-line : checked with visudo, installed 0440,
 }
 
 us_rule_grants() { # rule-index user -> 0 when that rule applies to the user
-	local r=$1 u=$2 who
-	us_uidx "$u" || return 1
-	for who in ${R_WHO[$r]//,/ }; do
-		case $who in
-		ALL) return 0 ;;
-		%*) us_in "${who#%}" "${U_GROUPS[$UI]}" && return 0 ;;
-		*) [[ $who == "$u" ]] && return 0 ;;
-		esac
-	done
-	return 1
+	us_uidx "$2" || return 1
+	us_who_in "${R_WHO[$1]}" "$2" "${U_GROUPS[$UI]}"
 }
 
-us_sudo_without_file() { # user file -> 0 when the user keeps sudo without that file
+us_sudo_without_file() { # user file -> 0 when the user keeps full sudo without that file
 	local u=$1 f=$2 r g
 	us_uidx "$u" || return 1
 	[[ ${U_UID[$UI]} == 0 ]] && return 0
 	for ((r = 0; r < ${#R_KIND[@]}; r++)); do
 		[[ ${R_KIND[$r]} == rule && ${R_FILE[$r]} != "$f" ]] || continue
-		us_rule_grants "$r" "$u" && return 0
+		us_rule_grants "$r" "$u" && us_rule_full "$r" && return 0
 	done
 	return 1
 }
@@ -2484,7 +2569,7 @@ us_grant() { # user [quick] : sudo / admin rights
 	[[ -z $g && $a == [gG]* ]] && a=r
 	case $a in
 	[gG]*)
-		us_grp_add "$u" "$g"
+		us_grp_add "$u" "$g" || return 1
 		if ((SUDOERS_OK)); then
 			local r ok=0
 			for ((r = 0; r < ${#R_KIND[@]}; r++)); do
@@ -2508,8 +2593,7 @@ user_sudo() { # A : grant or revoke sudo / admin
 	if [[ -z ${U_SUDO[$i]} ]]; then
 		us_can_change || return
 		term_open "Grant sudo — $u"
-		us_grant "$u"
-		term_close "sudo for $u — see above" "$GR"
+		if us_grant "$u"; then term_close "sudo for $u — see above" "$GR"; else term_close "$u did not get sudo — see above" "$YE"; fi
 		return
 	fi
 	if ! us_guard "$u" revoke; then

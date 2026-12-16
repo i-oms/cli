@@ -88,7 +88,9 @@ sqlite` (sqlite: host = the file); options `sslmode=…`, `ssl=1`,
 default port answers on 127.0.0.1) are never saved. Passwords are never
 stored: `~/.pgpass`/`~/.my.cnf`/`REDISCLI_AUTH`, or `A` (memory only;
 `PGPASSWORD`/`REDISCLI_AUTH` exported in a subshell, MySQL through a 0600
-`--defaults-extra-file` deleted right after).
+`--defaults-extra-file`, removed by an `EXIT` trap that HUP and TERM reach
+too; only SIGKILL leaves it). Its path is the global `DB_TF`, not a local: bash
+3.2 drops locals before it runs the trap.
 
 **Clients.** `db_client idx db mode` is the one way to talk to a server:
 `q` = batch rows (`psql -At -F'|' -w`, `mysql -N -B --force` converted from

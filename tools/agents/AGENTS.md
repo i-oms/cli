@@ -70,7 +70,8 @@ The plain `--list` table has a `SIZE` column too.
   session history and project data are never counted and never deleted —
   `~/.claude` itself is not a target, only e.g. `~/.claude/statsig`.
 - `u` runs `npm uninstall -g <pkg>` (`pipx uninstall` / `uv tool uninstall`
-  for Python tools; script installs: see above); `c`
+  for Python tools; script installs: see above); when npm fails, install and
+  uninstall show the `sudo npm …` command and run it only after a `y`; `c`
   removes only the measured dirs, each guarded by `safe_cache_dir`: exists, a
   directory, under `$HOME/`, at least two levels deep, and not a shared root
   (`~/.cache`, `~/.config`, `~/.local`, `~/.local/share`, `~/.local/state`,

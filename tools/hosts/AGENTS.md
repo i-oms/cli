@@ -44,6 +44,10 @@ before any form with that hint (Git Bash's `-w` is not trustworthy there).
 Raw edits (`E`) edit a copy, compare the problem count before/after and ask
 keep / edit again / discard. Group ops refuse an unclosed group.
 
+**Import** (`I`) takes a file or an `https://` address. `http://` is refused,
+and curl also refuses a redirect to it; the wget fallback has no portable
+option for that.
+
 **Big files.** The scanner sends whole arrays, not records: one
 `A|NAME|v1<US>v2…` line per array (US = `\037`), and in the background job
 each array goes to a file under `SCAN_DIR` that `scan_apply` slurps with

@@ -1179,8 +1179,8 @@ do_install() {
 		if has_npm; then
 			npm install -g "$PK_NAME" && ok=1
 			if ((! ok)) && ! on_windows && command_exists sudo; then
-				printf '\n  npm could not write globally — retrying with sudo...\n'
-				sudo npm install -g "$PK_NAME" && ok=1
+				printf '\n  npm failed. If it may not write to the global folder, root can:\n\n    sudo npm install -g %s\n\n' "$PK_NAME"
+				confirm_yes "  Run it as root? [y/N] " && sudo npm install -g "$PK_NAME" && ok=1
 			fi
 		fi
 		;;
@@ -1262,8 +1262,8 @@ do_uninstall() {
 			if has_npm; then
 				npm uninstall -g "$PK_NAME" && ok=1
 				if ((! ok)) && ! on_windows && command_exists sudo; then
-					printf '\n  npm could not write globally — retrying with sudo...\n'
-					sudo npm uninstall -g "$PK_NAME" && ok=1
+					printf '\n  npm failed. If it may not write to the global folder, root can:\n\n    sudo npm uninstall -g %s\n\n' "$PK_NAME"
+					confirm_yes "  Run it as root? [y/N] " && sudo npm uninstall -g "$PK_NAME" && ok=1
 				fi
 			fi
 			;;

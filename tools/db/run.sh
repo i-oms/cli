@@ -350,6 +350,14 @@ db_discover() { # saved-names -> "C|…" lines
 	done
 }
 
+db_tmp_trap() { # in a client's subshell: its password file DB_TF goes however the subshell ends
+	DB_TF="" # not a local: bash 3.2 drops locals before it runs the EXIT trap
+	trap '[[ -n $DB_TF ]] && rm -f "$DB_TF"' EXIT
+	trap 'exit 129' HUP
+	trap : INT # the client's own key (it cancels a query); if it dies of it, the subshell ends too
+	trap 'exit 143' TERM
+}
+
 # --- Running a client ---------------------------------------------------------------
 # The sh -c bodies used inside a container. Credentials stay inside the
 # container (its own environment), never on the host's command line.
@@ -360,8 +368,10 @@ p=${MYSQL_ROOT_PASSWORD:-${MARIADB_ROOT_PASSWORD:-}}
 f=${MYSQL_ROOT_PASSWORD_FILE:-${MARIADB_ROOT_PASSWORD_FILE:-}}
 [ -z "$p" ] && [ -n "$f" ] && [ -r "$f" ] && p=$(cat "$f")
 [ "$u" != root ] && p=${MYSQL_PASSWORD:-${MARIADB_PASSWORD:-}}
-t=/tmp/.dbtool.$$; umask 077; printf "[client]\nuser=%s\npassword=%s\n" "$u" "$p" >"$t"
-"$c" --defaults-extra-file="$t" ${d:+"--database=$d"} "$@"; r=$?; rm -f "$t"; exit $r'
+t=/tmp/.dbtool.$$; umask 077
+trap "rm -f $t" EXIT; trap "exit 129" HUP; trap : INT; trap "exit 143" TERM
+printf "[client]\nuser=%s\npassword=%s\n" "$u" "$p" >"$t"
+"$c" --defaults-extra-file="$t" ${d:+"--database=$d"} "$@"; r=$?; exit $r'
 DB_SH_RD='n=${1:-0}; shift 2
 [ -n "${REDIS_PASSWORD:-}" ] && export REDISCLI_AUTH="$REDIS_PASSWORD"
 c=redis-cli; command -v redis-cli >/dev/null 2>&1 || c=valkey-cli
@@ -435,12 +445,12 @@ db_client() { # idx db mode args... : run the engine client; stdin/stdout pass t
 		}
 		(
 			# The password goes through a 0600 defaults file, never argv.
-			local t=""
 			if [[ -n $PWV ]]; then
-				t=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
-				chmod 600 "$t"
-				printf '[client]\npassword=%s\n' "$PWV" >"$t"
-				a=("--defaults-extra-file=$t")
+				db_tmp_trap
+				DB_TF=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
+				chmod 600 "$DB_TF"
+				printf '[client]\npassword=%s\n' "$PWV" >"$DB_TF"
+				a=("--defaults-extra-file=$DB_TF")
 			fi
 			if db_opt "$o" socket; then
 				a+=("--socket=$OV")
@@ -456,8 +466,7 @@ db_client() { # idx db mode args... : run the engine client; stdin/stdout pass t
 			[[ -n $db ]] && a+=("--database=$db")
 			case $mode in q) a+=(-N -B --force) ;; t) a+=(--table) ;; esac
 			"$c" "${a[@]}" "$@"
-			r=$?
-			[[ -n $t ]] && rm -f "$t"
+			r=$? # not the last command: an exec in its place would skip the trap
 			exit $r
 		)
 		;;
@@ -2141,8 +2150,10 @@ w=${MYSQL_ROOT_PASSWORD:-${MARIADB_ROOT_PASSWORD:-}}
 f=${MYSQL_ROOT_PASSWORD_FILE:-${MARIADB_ROOT_PASSWORD_FILE:-}}
 [ -z "$w" ] && [ -n "$f" ] && [ -r "$f" ] && w=$(cat "$f")
 [ "$u" != root ] && w=${MYSQL_PASSWORD:-${MARIADB_PASSWORD:-}}
-t=/tmp/.dbtool.$$; umask 077; printf "[client]\nuser=%s\npassword=%s\n" "$u" "$w" >"$t"
-"$p" --defaults-extra-file="$t" "$@"; r=$?; rm -f "$t"; exit $r'
+t=/tmp/.dbtool.$$; umask 077
+trap "rm -f $t" EXIT; trap "exit 129" HUP; trap : INT; trap "exit 143" TERM
+printf "[client]\nuser=%s\npassword=%s\n" "$u" "$w" >"$t"
+"$p" --defaults-extra-file="$t" "$@"; r=$?; exit $r'
 DB_SH_RDB='f=/tmp/.dbtool.$$.rdb
 [ -n "${REDIS_PASSWORD:-}" ] && export REDISCLI_AUTH="$REDIS_PASSWORD"
 c=redis-cli; command -v redis-cli >/dev/null 2>&1 || c=valkey-cli
@@ -2182,13 +2193,14 @@ db_tool() { # idx prog args... : a server tool (pg_dump, pg_restore, psql, mysql
 		;;
 	mysql | mariadb)
 		(
-			local t="" r
+			local r
 			local -a a=()
 			if [[ -n $PWV ]]; then
-				t=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
-				chmod 600 "$t"
-				printf '[client]\npassword=%s\n' "$PWV" >"$t"
-				a=("--defaults-extra-file=$t")
+				db_tmp_trap
+				DB_TF=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
+				chmod 600 "$DB_TF"
+				printf '[client]\npassword=%s\n' "$PWV" >"$DB_TF"
+				a=("--defaults-extra-file=$DB_TF")
 			fi
 			if db_opt "$o" socket; then a+=("--socket=$OV"); elif [[ $h == /* ]]; then a+=("--socket=$h"); else
 				[[ -n $h ]] && a+=(-h "$h" --protocol=TCP)
@@ -2197,7 +2209,6 @@ db_tool() { # idx prog args... : a server tool (pg_dump, pg_restore, psql, mysql
 			[[ -n $u ]] && a+=(-u "$u")
 			"$prog" "${a[@]}" "$@"
 			r=$?
-			[[ -n $t ]] && rm -f "$t"
 			exit $r
 		)
 		;;
