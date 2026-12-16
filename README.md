@@ -175,11 +175,18 @@ the table and exits `2`.
 | <kbd>s</kbd>                                                           | settings                                                         |
 | <kbd>r</kbd>                                                           | rescan `tools/`                                                  |
 | <kbd>u</kbd>                                                           | remove the `toolbox` command (asks first)                        |
+| <kbd>Ctrl</kbd>+<kbd>T</kbd>                                           | select text with the mouse, to copy it                           |
 | <kbd>?</kbd>                                                           | help                                                             |
 | <kbd>q</kbd> · <kbd>Ctrl</kbd>+<kbd>C</kbd>                            | quit                                                             |
 
 **Mouse:** click a row to select, click again to run, click a group tab to
 switch to it, scroll with the wheel.
+
+**Copying text:** press <kbd>Ctrl</kbd>+<kbd>T</kbd> in any tool. The screen
+freezes and the mouse selects text as in a plain terminal; copy with your
+terminal's own key (Windows Terminal: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>).
+<kbd>Tab</kbd> shows the selected item's details alone, with long values in
+full. <kbd>Esc</kbd> goes back.
 
 **Detail pane (every tool but `agents`):** when the details on the right are
 longer than the screen they scroll. Press <kbd>]</kbd> (or click the pane)

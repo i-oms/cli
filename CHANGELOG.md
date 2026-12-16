@@ -9,6 +9,8 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **A killed tool gives the terminal back.** Ended by a signal while it waited
+  for a key, a tool could leave the shell without echo or line editing.
 - **Logs, tables and files can be browsed to the end.** A table showed 100 rows
   and a hidden "next" prompt, a log its last 60-500 lines, a file its first
   64 KB. The viewer now reads the next block when you scroll to an edge and
@@ -93,6 +95,10 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **Text can be selected and copied.** `Ctrl-T` in any tool, the log viewer, a
+  form or a command's output freezes the screen and gives the mouse back to the
+  terminal, so a normal drag selects. `Tab` there shows the selected item's
+  details alone with long values in full. `Esc` returns.
 - **Scrollable detail panes with graphs (every sheet tool).** A detail pane
   taller than the screen now scrolls instead of dropping fields from the
   middle: `]` or a click focuses it (`↑`/`↓`, `PgUp`/`PgDn`, `g`/`G`),

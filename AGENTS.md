@@ -1083,6 +1083,12 @@ Do not "fix" it by clipping the line afterwards.
   time runs out, bash reports a timeout but leaves the character in the
   variable; ignoring it lost about 3% of steady typing. `read_ev` checks the
   variable and uses `-d ""` so that an LF is seen there too.
+- **Select text mode lives inside `read_ev`.** `Ctrl-T` (`select_mode`,
+  DESIGN.md §6) opens on the read after the key, so the caller first draws a
+  frame it skipped; it blocks there and returns `NONE`, never `RESIZE`: an action
+  screen answers `RESIZE` by wiping its output. `Tab` calls the tool's
+  `build_details 0` with `SEL_FULL=1`, so cut detail text with `fit_to`,
+  `det_field` or `dl_wrap`; a value shortened by hand stays short there.
 - **A trapped signal does not interrupt `read`.** Bash restarts the read after
   running the trap, and a plain blocking `read` even defers the trap until a
   key arrives (measured on bash 5.3). That is why resize detection

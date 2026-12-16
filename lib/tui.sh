@@ -236,6 +236,8 @@ rule_to() { # var width
 	printf -v "$1" '%s' "${_s// /─}"
 }
 
+SEL_FULL=0 # 1 only while sel_page builds the details: nothing is cut or wrapped
+
 fit_to() { # var text width : truncate with an ellipsis, then pad to width
 	# The pad is set by branch, never w - ${#s} after truncating: under a C
 	# locale ${#s} counts bytes, … is 3, and ${BLANKS:0:-2} is 598 spaces.
@@ -245,7 +247,7 @@ fit_to() { # var text width : truncate with an ellipsis, then pad to width
 		return
 	}
 	if ((${#s} > w)); then
-		s="${s:0:$((w - 1))}…"
+		((SEL_FULL)) || s="${s:0:$((w - 1))}…"
 		pad=0
 	else
 		pad=$((w - ${#s}))
@@ -624,6 +626,7 @@ draw_frame() { # L -> one buffered write, then the active overlay on top
 UI_ACTIVE=0 # raw mode + mouse on
 ALT_ON=0    # this process switched to the alternate screen and must leave it
 TTY_STATE=""
+TTY_AGAIN=0 # a signal ended the program inside a read: restore once more
 
 # Entering the alternate screen while already on it only clears it, so a
 # hosted tool (or the toolbox coming back from one) can always call this.
@@ -643,7 +646,14 @@ init_term() {
 }
 
 restore_term() {
+	# A read that a signal trap leaves with `exit` puts its own (raw) terminal
+	# state back after this; the EXIT trap runs later still and calls us again.
+	if ((TTY_AGAIN)); then
+		TTY_AGAIN=0
+		if [[ -n $TTY_STATE ]]; then stty "$TTY_STATE" 2>/dev/null; else stty sane 2>/dev/null; fi
+	fi
 	if ((UI_ACTIVE || ACT_ON)); then
+		[[ ${FUNCNAME[*]} == *read_ev* ]] && TTY_AGAIN=1 # no spaces to rely on: IFS is empty in there
 		printf '\e[r\e[?1006l\e[?1000l'
 		if [[ -n $TTY_STATE ]]; then stty "$TTY_STATE" 2>/dev/null; else stty sane 2>/dev/null; fi
 		trap - WINCH
@@ -692,7 +702,12 @@ leave_term() {
 #  Input (DESIGN.md §6 key map)
 # ============================================================================
 read_ev() {           # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGDN TAB SHIFTTAB ENTER
-	local c c2 ch seq rc #    BACKSPACE ESC ALT CTRLC RESIZE EOF TICK KEY:x MOUSE:...
+	local c="" c2="" ch="" seq="" rc # BACKSPACE ESC ALT CTRLC CTRLT RESIZE EOF TICK KEY:x MOUSE:...
+	if ((SEL_WANT)); then
+		SEL_WANT=0
+		select_mode
+		return
+	fi
 	if [[ $EV_TICK != 0 ]]; then
 		# Timed read while busy. A timeout is >128 on bash 4+ but 1 on bash 3.2
 		# (the same status as EOF), so in tick mode any failure is a TICK; the
@@ -753,6 +768,12 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGD
 		EV=CTRLC
 		return 0
 		;;
+	$'\x14')
+		# Not at once: after NONE the caller draws what it still owes (a frame
+		# skipped while keys were waiting), and its next read opens the mode.
+		if ((SEL_ON)); then EV=CTRLT; else EV=NONE SEL_WANT=1; fi
+		return 0
+		;;
 	$'\x1b')
 		if IFS= read -rsn1 -t "$READ_TMO" c2; then
 			if [[ $c2 == '[' ]]; then
@@ -791,6 +812,154 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGD
 		return 0
 		;;
 	esac
+}
+
+# ============================================================================
+#  Select text mode (DESIGN.md §6)
+# ============================================================================
+# Mouse reporting takes the drag away from the terminal, so no text could be
+# selected. Ctrl-T hands the mouse back and freezes the screen: anything drawn
+# while a selection is up would drop it. read_ev calls this itself, so every
+# loop (sheets, viewer, forms, prompts, agents, cli.sh) has the mode and sees
+# only the event it ends with: NONE, which every loop answers by drawing again
+# and nothing else. (Not RESIZE: that wipes the output on an action screen.)
+SEL_ON=0
+SEL_WANT=0 # Ctrl-T was pressed: the next read_ev enters the mode
+
+select_mode() { # -> EV: NONE, RESIZE (the window changed meanwhile) or EOF
+	local SEL_ON=1 EV_TICK=0 _det=0 _off=0 _max=0 _rc=0
+	local -a SP_T=() SP_C=()
+	printf '\e[?1006l\e[?1000l'
+	sel_hint
+	# Ctrl-C is "copy" to many hands: here it must not end the program. The key
+	# is unbound, because read -n turns isig back on by itself; a trap would not
+	# do, since the toolbox hosting this tool gets the signal too.
+	stty intr undef 2>/dev/null
+	while :; do
+		read_ev || {
+			_rc=1
+			break
+		}
+		case $EV in
+		ESC | CTRLT | KEY:q) break ;;
+		RESIZE) break ;;
+		TAB)
+			# An action screen has no details behind it.
+			((ACT_ON)) || ! declare -F build_details >/dev/null && continue
+			_det=$((1 - _det)) _off=0
+			if ((_det)); then
+				sel_page
+				sel_draw
+			else
+				FRAME_CLEAR=1
+				render
+				sel_hint
+			fi
+			;;
+		UP | DOWN | PGUP | PGDN | HOME | END | KEY:[jkgG])
+			((_det && _max > 0)) || continue
+			case $EV in
+			UP | KEY:k) _off=$((_off - 1)) ;;
+			DOWN | KEY:j) _off=$((_off + 1)) ;;
+			PGUP) _off=$((_off - ROWS + 2)) ;;
+			PGDN) _off=$((_off + ROWS - 2)) ;;
+			HOME | KEY:g) _off=0 ;;
+			END | KEY:G) _off=$_max ;;
+			esac
+			((_off > _max)) && _off=$_max
+			((_off < 0)) && _off=0
+			sel_draw
+			;;
+		esac
+	done
+	stty intr '^C' 2>/dev/null
+	printf '\e[?1000h\e[?1006h'
+	((_rc)) && return 1
+	[[ $EV == RESIZE ]] || EV=NONE
+	((ACT_ON)) || FRAME_CLEAR=1
+	return 0
+}
+
+sel_hint() { # the last row says which mode this is (uses select_mode's locals)
+	# The way out comes first: a narrow window cuts the end.
+	local h="Esc back"
+	if ((_det)); then
+		h+=" · Tab screen"
+		((_max > 0)) && h+=" · ↑↓ $((_off + 1))-$((_off + ROWS - 1))/${#SP_T[@]}"
+	elif ((!ACT_ON)) && declare -F build_details >/dev/null; then
+		h+=" · Tab full details"
+	fi
+	if ((COLS >= 80)); then h+=" · drag to select, then copy as usual"; elif ((COLS >= 64)); then h+=" · drag to select"; fi
+	h="${B}${A}SELECT TEXT${R} ${DI}${h}${R}"
+	clip_to h "$h" $((COLS - 3))
+	printf '\e[%s;1H  %s\e[K' "$ROWS" "$h"
+}
+
+# The selected item's details on the whole screen, as plain text from column 1
+# so that a copy carries no list, divider, colors or margin. A line longer than
+# the screen is cut into rows (SP_T) and the rows after its first are marked
+# (SP_C); sel_draw prints them in one go, so the terminal itself wraps the line
+# and copies it back as one.
+sel_page() { # -> SP_T, SP_C, _max
+	local SEL_FULL=1 DET_W=$COLS CTA_AT=-1 DET_BODY=0 DET_MAX=0 DET_THUMB_A=-1 DET_THUMB_B=-1
+	local -a DL=()
+	local i n s t c
+	build_details 0
+	n=${#DL[@]}
+	((CTA_AT > 0 && CTA_AT < n)) && n=$CTA_AT # the key hints are not details
+	SP_T=() SP_C=()
+	for ((i = 0; i < n; i++)); do
+		s=${DL[i]} t=""
+		while [[ $s == *$'\e['* ]]; do # colors only: every value went through ctl_clean
+			t+=${s%%$'\e['*}
+			s=${s#*$'\e['}
+			s=${s#*m}
+		done
+		t+=$s
+		t=${t%"${t##*[! ]}"}
+		c=0
+		while :; do
+			sel_cut "$t"
+			SP_T+=("${t:0:SC}")
+			SP_C+=("$c")
+			t=${t:SC}
+			c=1
+			[[ -n $t ]] || break
+		done
+	done
+	_max=$((${#SP_T[@]} - ROWS + 1))
+	((_max < 0)) && _max=0
+	return 0
+}
+
+sel_cut() { # text -> SC, how many of its characters fill one row
+	# Only here do double-width characters (CJK, emoji) count as two cells: a
+	# row cut too long would wrap over the next one.
+	local s=${1:0:COLS} i n cp w=0
+	SC=$COLS
+	[[ $s == *[![:print:]]* || $s == *[!\ -~]* ]] || return 0
+	n=${#s}
+	for ((i = 0; i < n; i++)); do
+		printf -v cp '%d' "'${s:i:1}" 2>/dev/null || cp=0
+		w=$((w + 1))
+		((cp >= 0x1100 && (cp <= 0x115F || (cp >= 0x2E80 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3) || \
+			(cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE6F) || (cp >= 0xFF00 && cp <= 0xFF60) || \
+			(cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x1F300 && cp <= 0x1FAFF) || (cp >= 0x20000 && cp <= 0x3FFFD)))) && w=$((w + 1))
+		if ((w > COLS)); then
+			SC=$((i > 0 ? i : 1))
+			return 0
+		fi
+	done
+}
+
+sel_draw() {
+	local i b=$'\e[0m\e[2J'
+	for ((i = 0; i < ROWS - 1 && _off + i < ${#SP_T[@]}; i++)); do
+		((i > 0 && SP_C[_off + i])) || b+=$'\e['"$((i + 1));1H"
+		b+=${SP_T[_off + i]}
+	done
+	printf '%s' "$b"
+	sel_hint
 }
 
 # ============================================================================
@@ -1112,9 +1281,20 @@ help_det_lines() { # sheet tools: the detail-scroll keys, under the moving keys 
 	BOX=(${BOX[@]+"${BOX[@]:0:at}"} "$l1" "$l2" ${BOX[@]+"${BOX[@]:at}"})
 }
 
+help_sel_line() { # every tool: the select text key, on the "toggle this help" row of BOX
+	# No row of its own: a short terminal would lose another key for it.
+	local k
+	for ((k = 0; k < ${#BOX[@]}; k++)); do
+		[[ ${BOX[k]} == *"toggle this help"* ]] || continue
+		BOX[k]+=" ${DI}·${R} ${B}Ctrl-T${R} copy text"
+		return 0
+	done
+}
+
 help_box() { # BOX = the tool's help lines -> the HELP overlay, fitted to ROWS
 	((${#BOX[@]} == 0)) && BOX=("")
 	help_det_lines
+	help_sel_line
 	local l
 	local -a body=("${BOX[@]}")
 	# Short terminals cannot fit the spaced-out list: drop the blank separators
@@ -1484,6 +1664,7 @@ det_spark_row() { # label histvar value max : a detail row "label   ▂▃▅▇
 
 det_long() { # label text [rows] : a long value over up to N rows (default 3)
 	local lbl=$1 t=$2 max=${3:-3} w=$((DET_W - 9)) n=0
+	((SEL_FULL)) && max=1
 	((w < 8)) && w=8
 	while [[ -n $t ]] && ((n < max)); do
 		if ((n == max - 1)); then
@@ -1598,7 +1779,7 @@ dl_wrap() { # color text : word-wrap text into DL at DET_W
 	for word in $dwt; do
 		if ((${#line} == 0)); then
 			line=$word
-		elif ((${#line} + 1 + ${#word} <= DET_W)); then
+		elif ((SEL_FULL || ${#line} + 1 + ${#word} <= DET_W)); then
 			line+=" $word"
 		else
 			DL+=("$1${line}${R}")
@@ -2111,10 +2292,10 @@ sheet_status() { # width -> ST_C / ST_P
 		ST_P="  ✔ ${NMARK} marked  ·  Space toggle  a all/none  ${MARK_ACT}"
 	else
 		sheet_legend
-		# The mouse hint only when it fits next to the legend (49 cells).
-		if ((w >= 106 && ${#ST_P} + 49 < w)); then
-			ST_C+="${DI}  ·  click a row to select, click again for Enter${R}"
-			ST_P+="  ·  click a row to select, click again for Enter"
+		# The mouse hint only when it fits next to the legend (48 cells).
+		if ((w >= 106 && ${#ST_P} + 48 < w)); then
+			ST_C+="${DI}  ·  click twice for Enter · Ctrl-T to copy text${R}"
+			ST_P+="  ·  click twice for Enter · Ctrl-T to copy text"
 		fi
 	fi
 }

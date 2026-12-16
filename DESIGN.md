@@ -543,6 +543,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `/`                                 | search                                                                                                                             |
 | `s`                                 | settings                                                                                                                           |
 | `?`                                 | help                                                                                                                               |
+| `Ctrl-T`                            | select text mode: the mouse belongs to the terminal until `Esc` (below)                                                            |
 | `q`, `Q`, `Ctrl-C`                  | quit and restore the terminal (standalone)                                                                                         |
 | `q`, `b`                            | hosted by the toolbox: back to the toolbox's tool list                                                                             |
 | `Q`, `Ctrl-C`                       | hosted by the toolbox: quit the tool and the toolbox                                                                               |
@@ -783,6 +784,16 @@ all/none  d remove all`; in compact layout the counter becomes
   tools the wheel scrolls the pane under the pointer (the details when they
   overflow), and a click on a scrollable detail pane focuses it instead of
   selecting the list row beside it.
+- **Select text mode** — `Ctrl-T`, anywhere keys are read (`read_ev` in
+  `lib/tui.sh` handles it; a tool does nothing). Mouse reporting goes off and
+  the screen freezes, so a plain drag selects text and the terminal's own key
+  copies it; background jobs run on and are applied afterwards. The last row
+  reads `SELECT TEXT Esc back · …`. `Tab` swaps the frozen frame for the selected
+  item's details alone: plain text from column 1 (no margin, so copies are
+  clean), nothing cut with `…`, long values wrapped by the terminal, the moving
+  keys scroll. An action screen has no `Tab` view. `Esc`, `Ctrl-T` or `q`
+  returns, and so does a resize; `Ctrl-C` does nothing here, since it is "copy" to many users.
+  Details that a tool shortens itself, not through `fit_to`, stay shortened.
 - Settings: `↑↓` move between rows, `←→`/`Tab`/`Enter` cycle the value, `Esc`
   or `s` closes. Changes apply live and are persisted immediately. Mouse is
   ignored in settings.
