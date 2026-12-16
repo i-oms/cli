@@ -8,7 +8,7 @@
 #         i new connection / database / schema / user   d remove / drop
 #         e engine shell   v settings · structure · definition · grants
 #         S schema filter   f object kind (index, function, procedure …)
-#         c exact row count   D dump / CSV   U restore   x maintain / reindex
+#         c exact row count   + load more   D dump / CSV   U restore   x maintain
 #         K cancel a query (twice: end the session)   t lock/unlock a user
 #         P set a password   A session password   T test   r refresh  / find
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
@@ -137,6 +137,8 @@ O_KIND=() O_SCH=() O_NAME=() O_TBL=() O_SIZE=() O_INFO=() O_INFO2=() O_FLAG=() O
 CURSCH=""       # schema filter of TABLES / OBJECTS ("" = every schema)
 LOADED_SCH=""   # the schema the lists were read for ("" = every schema)
 LIST_CAPPED=0   # 1 when a list hit its row cap, so a filter must ask the server
+LIST_CAP=500    # rows read for each list; + doubles it
+CAP_T=0 CAP_O=0 # which lists hit it: TABLES, OBJECTS
 OKIND=""        # object-kind filter of OBJECTS ("" = every kind)
 SCH_BASE=100000 # DATABASES rows from this index up are schemas (N_* index + base)
 CNT_FOR=-1      # the table a running exact count belongs to
@@ -348,6 +350,14 @@ db_discover() { # saved-names -> "C|…" lines
 	done
 }
 
+db_tmp_trap() { # in a client's subshell: its password file DB_TF goes however the subshell ends
+	DB_TF="" # not a local: bash 3.2 drops locals before it runs the EXIT trap
+	trap '[[ -n $DB_TF ]] && rm -f "$DB_TF"' EXIT
+	trap 'exit 129' HUP
+	trap : INT # the client's own key (it cancels a query); if it dies of it, the subshell ends too
+	trap 'exit 143' TERM
+}
+
 # --- Running a client ---------------------------------------------------------------
 # The sh -c bodies used inside a container. Credentials stay inside the
 # container (its own environment), never on the host's command line.
@@ -358,8 +368,10 @@ p=${MYSQL_ROOT_PASSWORD:-${MARIADB_ROOT_PASSWORD:-}}
 f=${MYSQL_ROOT_PASSWORD_FILE:-${MARIADB_ROOT_PASSWORD_FILE:-}}
 [ -z "$p" ] && [ -n "$f" ] && [ -r "$f" ] && p=$(cat "$f")
 [ "$u" != root ] && p=${MYSQL_PASSWORD:-${MARIADB_PASSWORD:-}}
-t=/tmp/.dbtool.$$; umask 077; printf "[client]\nuser=%s\npassword=%s\n" "$u" "$p" >"$t"
-"$c" --defaults-extra-file="$t" ${d:+"--database=$d"} "$@"; r=$?; rm -f "$t"; exit $r'
+t=/tmp/.dbtool.$$; umask 077
+trap "rm -f $t" EXIT; trap "exit 129" HUP; trap : INT; trap "exit 143" TERM
+printf "[client]\nuser=%s\npassword=%s\n" "$u" "$p" >"$t"
+"$c" --defaults-extra-file="$t" ${d:+"--database=$d"} "$@"; r=$?; exit $r'
 DB_SH_RD='n=${1:-0}; shift 2
 [ -n "${REDIS_PASSWORD:-}" ] && export REDISCLI_AUTH="$REDIS_PASSWORD"
 c=redis-cli; command -v redis-cli >/dev/null 2>&1 || c=valkey-cli
@@ -433,12 +445,12 @@ db_client() { # idx db mode args... : run the engine client; stdin/stdout pass t
 		}
 		(
 			# The password goes through a 0600 defaults file, never argv.
-			local t=""
 			if [[ -n $PWV ]]; then
-				t=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
-				chmod 600 "$t"
-				printf '[client]\npassword=%s\n' "$PWV" >"$t"
-				a=("--defaults-extra-file=$t")
+				db_tmp_trap
+				DB_TF=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
+				chmod 600 "$DB_TF"
+				printf '[client]\npassword=%s\n' "$PWV" >"$DB_TF"
+				a=("--defaults-extra-file=$DB_TF")
 			fi
 			if db_opt "$o" socket; then
 				a+=("--socket=$OV")
@@ -454,8 +466,7 @@ db_client() { # idx db mode args... : run the engine client; stdin/stdout pass t
 			[[ -n $db ]] && a+=("--database=$db")
 			case $mode in q) a+=(-N -B --force) ;; t) a+=(--table) ;; esac
 			"$c" "${a[@]}" "$@"
-			r=$?
-			[[ -n $t ]] && rm -f "$t"
+			r=$? # not the last command: an exec in its place would skip the trap
 			exit $r
 		)
 		;;
@@ -548,18 +559,18 @@ select 'U', rolname, rolsuper::int, rolcanlogin::int, rolcreatedb::int, rolcreat
 select 'G', r.rolname, 'connects: ' || coalesce(string_agg(replace(d.datname,'|','!'), ' ' order by d.datname),'') from pg_roles r cross join pg_database d where r.rolname !~ '^pg_' and not d.datistemplate and has_database_privilege(r.rolname, d.datname, 'CONNECT') group by r.rolname order by 1;"
 # Tables and objects of the connected database (its schemas come from
 # db_pg_schemas, one query per database). A schema filter goes into the
-# queries, so the row caps (500 a list) then apply inside that schema.
+# queries, so the row cap (LIST_CAP a list) then applies inside that schema.
 # Functions an extension owns are left out (postgis alone has hundreds).
 # The routine kind is read through to_jsonb(p): pg_proc.prokind came with
 # Postgres 11, proisagg left with it, and naming a missing column is an error.
 db_sql_pg_obj() { # schema ("" = all) -> SQLT
 	local f="" ns="n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_toast' and n.nspname !~ '^pg_temp'"
 	[[ -n $1 ]] && db_ql postgres "$1" && f=" and n.nspname=$QL"
-	SQLT="select 'T', n.nspname, c.relname, greatest(c.reltuples,0)::bigint, pg_table_size(c.oid), pg_indexes_size(c.oid), coalesce(to_char(greatest(s.last_vacuum,s.last_autovacuum),'YYYY-MM-DD HH24:MI'),'never')||' / '||coalesce(to_char(greatest(s.last_analyze,s.last_autoanalyze),'YYYY-MM-DD HH24:MI'),'never'), case c.relkind when 'f' then 'r' else c.relkind end, coalesce(s.n_dead_tup,0) from pg_class c join pg_namespace n on n.oid=c.relnamespace left join pg_stat_user_tables s on s.relid=c.oid where c.relkind in ('r','p','m','v','f') and $ns$f order by pg_total_relation_size(c.oid) desc, 3 limit 500;
-select 'O', 'i', n.nspname, c.relname, t.relname, pg_relation_size(c.oid), replace(coalesce(substring(pg_get_indexdef(i.indexrelid) from ' USING (.*)\$'),''),'|','!'), coalesce(s.idx_scan,0), (case when i.indisprimary then 'p' else '' end)||(case when i.indisunique then 'u' else '' end)||(case when not i.indisvalid then 'x' else '' end), c.oid from pg_index i join pg_class c on c.oid=i.indexrelid join pg_class t on t.oid=i.indrelid join pg_namespace n on n.oid=c.relnamespace left join pg_stat_user_indexes s on s.indexrelid=c.oid where $ns$f order by pg_relation_size(c.oid) desc, 4 limit 500;
-select 'O', case coalesce(to_jsonb(p)->>'prokind', case when (to_jsonb(p)->>'proisagg')::boolean then 'a' else 'f' end) when 'p' then 'p' when 'a' then 'a' else 'f' end, n.nspname, p.proname, '', 0, replace(pg_get_function_identity_arguments(p.oid),'|','!'), replace(coalesce(pg_get_function_result(p.oid),''),'|','!'), l.lanname, p.oid from pg_proc p join pg_namespace n on n.oid=p.pronamespace join pg_language l on l.oid=p.prolang where $ns$f and not exists (select 1 from pg_depend d where d.classid='pg_proc'::regclass and d.objid=p.oid and d.deptype='e') order by 3, 4 limit 500;
-select 'O', 't', n.nspname, t.tgname, c.relname, 0, (case when t.tgtype & 2 <> 0 then 'before' when t.tgtype & 64 <> 0 then 'instead of' else 'after' end)||' '||concat_ws('/', case when t.tgtype & 4 <> 0 then 'insert' end, case when t.tgtype & 16 <> 0 then 'update' end, case when t.tgtype & 8 <> 0 then 'delete' end, case when t.tgtype & 32 <> 0 then 'truncate' end)||' -> '||p.proname, '', case t.tgenabled when 'D' then 'x' else '' end, t.oid from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace join pg_proc p on p.oid=t.tgfoid where not t.tgisinternal and $ns$f order by 3, 5, 4 limit 500;
-select 'O', 's', n.nspname, q.sequencename, '', 0, 'last '||coalesce(q.last_value::text,'-')||', step '||q.increment_by, q.data_type::text, case when q.cycle then 'c' else '' end, 0 from pg_sequences q join pg_namespace n on n.nspname=q.schemaname where $ns$f order by 3, 4 limit 500;"
+	SQLT="select 'T', n.nspname, c.relname, greatest(c.reltuples,0)::bigint, pg_table_size(c.oid), pg_indexes_size(c.oid), coalesce(to_char(greatest(s.last_vacuum,s.last_autovacuum),'YYYY-MM-DD HH24:MI'),'never')||' / '||coalesce(to_char(greatest(s.last_analyze,s.last_autoanalyze),'YYYY-MM-DD HH24:MI'),'never'), case c.relkind when 'f' then 'r' else c.relkind end, coalesce(s.n_dead_tup,0) from pg_class c join pg_namespace n on n.oid=c.relnamespace left join pg_stat_user_tables s on s.relid=c.oid where c.relkind in ('r','p','m','v','f') and $ns$f order by pg_total_relation_size(c.oid) desc, 3 limit $LIST_CAP;
+select 'O', 'i', n.nspname, c.relname, t.relname, pg_relation_size(c.oid), replace(coalesce(substring(pg_get_indexdef(i.indexrelid) from ' USING (.*)\$'),''),'|','!'), coalesce(s.idx_scan,0), (case when i.indisprimary then 'p' else '' end)||(case when i.indisunique then 'u' else '' end)||(case when not i.indisvalid then 'x' else '' end), c.oid from pg_index i join pg_class c on c.oid=i.indexrelid join pg_class t on t.oid=i.indrelid join pg_namespace n on n.oid=c.relnamespace left join pg_stat_user_indexes s on s.indexrelid=c.oid where $ns$f order by pg_relation_size(c.oid) desc, 4 limit $LIST_CAP;
+select 'O', case coalesce(to_jsonb(p)->>'prokind', case when (to_jsonb(p)->>'proisagg')::boolean then 'a' else 'f' end) when 'p' then 'p' when 'a' then 'a' else 'f' end, n.nspname, p.proname, '', 0, replace(pg_get_function_identity_arguments(p.oid),'|','!'), replace(coalesce(pg_get_function_result(p.oid),''),'|','!'), l.lanname, p.oid from pg_proc p join pg_namespace n on n.oid=p.pronamespace join pg_language l on l.oid=p.prolang where $ns$f and not exists (select 1 from pg_depend d where d.classid='pg_proc'::regclass and d.objid=p.oid and d.deptype='e') order by 3, 4 limit $LIST_CAP;
+select 'O', 't', n.nspname, t.tgname, c.relname, 0, (case when t.tgtype & 2 <> 0 then 'before' when t.tgtype & 64 <> 0 then 'instead of' else 'after' end)||' '||concat_ws('/', case when t.tgtype & 4 <> 0 then 'insert' end, case when t.tgtype & 16 <> 0 then 'update' end, case when t.tgtype & 8 <> 0 then 'delete' end, case when t.tgtype & 32 <> 0 then 'truncate' end)||' -> '||p.proname, '', case t.tgenabled when 'D' then 'x' else '' end, t.oid from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace join pg_proc p on p.oid=t.tgfoid where not t.tgisinternal and $ns$f order by 3, 5, 4 limit $LIST_CAP;
+select 'O', 's', n.nspname, q.sequencename, '', 0, 'last '||coalesce(q.last_value::text,'-')||', step '||q.increment_by, q.data_type::text, case when q.cycle then 'c' else '' end, 0 from pg_sequences q join pg_namespace n on n.nspname=q.schemaname where $ns$f order by 3, 4 limit $LIST_CAP;"
 }
 SQL_MY_PROBE="SELECT 'P', VERSION(), @@max_connections, @@read_only, IFNULL(DATABASE(),''), CURRENT_USER();
 SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected');
@@ -578,13 +589,13 @@ SELECT 'G', REPLACE(REPLACE(g.GRANTEE, CHAR(39), ''), CHAR(96), ''), REPLACE(GRO
 # without SELECT on mysql.* only loses the sizes (db_emit drops that error).
 db_sql_my_tbl() { # db -> SQLT: its T rows, then O rows (indexes, routines, triggers, events, sequences), I rows
 	db_ql mysql "$1"
-	SQLT="SELECT 'T', TABLE_SCHEMA, TABLE_NAME, IFNULL(TABLE_ROWS,0), IFNULL(DATA_LENGTH,0), IFNULL(INDEX_LENGTH,0), CONCAT(IFNULL(ENGINE,'view'),' · ',IFNULL(TABLE_COLLATION,'')), IF(TABLE_TYPE='VIEW','v','r'), IFNULL(DATA_FREE,0) FROM information_schema.TABLES WHERE TABLE_SCHEMA=$QL AND TABLE_TYPE<>'SEQUENCE' ORDER BY IFNULL(DATA_LENGTH,0)+IFNULL(INDEX_LENGTH,0) DESC LIMIT 500;
-SELECT 'O', 'i', TABLE_SCHEMA, INDEX_NAME, TABLE_NAME, 0, CONCAT(INDEX_TYPE,' (',GROUP_CONCAT(IFNULL(COLUMN_NAME,'expression') ORDER BY SEQ_IN_INDEX SEPARATOR ', '),')'), IFNULL(MAX(CARDINALITY),0), IF(INDEX_NAME='PRIMARY','p',IF(MIN(NON_UNIQUE)=0,'u','')), '' FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=$QL GROUP BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, INDEX_TYPE ORDER BY TABLE_NAME, INDEX_NAME LIMIT 1000;
-SELECT 'O', IF(r.ROUTINE_TYPE='PROCEDURE','p','f'), r.ROUTINE_SCHEMA, r.ROUTINE_NAME, '', 0, IFNULL((SELECT GROUP_CONCAT(CONCAT(IFNULL(CONCAT(p.PARAMETER_MODE,' '),''),IFNULL(p.PARAMETER_NAME,''),' ',p.DTD_IDENTIFIER) ORDER BY p.ORDINAL_POSITION SEPARATOR ', ') FROM information_schema.PARAMETERS p WHERE p.SPECIFIC_SCHEMA=r.ROUTINE_SCHEMA AND p.SPECIFIC_NAME=r.SPECIFIC_NAME AND p.ROUTINE_TYPE=r.ROUTINE_TYPE AND p.ORDINAL_POSITION>0),''), IFNULL(r.DTD_IDENTIFIER,''), r.ROUTINE_BODY, '' FROM information_schema.ROUTINES r WHERE r.ROUTINE_SCHEMA=$QL ORDER BY 4 LIMIT 500;
-SELECT 'O', 't', TRIGGER_SCHEMA, TRIGGER_NAME, EVENT_OBJECT_TABLE, 0, LOWER(CONCAT(ACTION_TIMING,' ',EVENT_MANIPULATION)), '', '', '' FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=$QL ORDER BY 5, 4 LIMIT 500;
-SELECT 'O', 'e', EVENT_SCHEMA, EVENT_NAME, '', 0, IFNULL(CONCAT('every ',INTERVAL_VALUE,' ',LOWER(INTERVAL_FIELD)),CONCAT('at ',IFNULL(EXECUTE_AT,'?'))), LOWER(STATUS), IF(STATUS='ENABLED','','x'), '' FROM information_schema.EVENTS WHERE EVENT_SCHEMA=$QL ORDER BY 4 LIMIT 500;
-SELECT 'O', 's', TABLE_SCHEMA, TABLE_NAME, '', 0, '', '', '', '' FROM information_schema.TABLES WHERE TABLE_SCHEMA=$QL AND TABLE_TYPE='SEQUENCE' ORDER BY 4 LIMIT 500;
-SELECT 'I', database_name, table_name, index_name, stat_value*@@innodb_page_size FROM mysql.innodb_index_stats WHERE database_name=$QL AND stat_name='size' ORDER BY table_name, index_name LIMIT 1000;"
+	SQLT="SELECT 'T', TABLE_SCHEMA, TABLE_NAME, IFNULL(TABLE_ROWS,0), IFNULL(DATA_LENGTH,0), IFNULL(INDEX_LENGTH,0), CONCAT(IFNULL(ENGINE,'view'),' · ',IFNULL(TABLE_COLLATION,'')), IF(TABLE_TYPE='VIEW','v','r'), IFNULL(DATA_FREE,0) FROM information_schema.TABLES WHERE TABLE_SCHEMA=$QL AND TABLE_TYPE<>'SEQUENCE' ORDER BY IFNULL(DATA_LENGTH,0)+IFNULL(INDEX_LENGTH,0) DESC LIMIT $LIST_CAP;
+SELECT 'O', 'i', TABLE_SCHEMA, INDEX_NAME, TABLE_NAME, 0, CONCAT(INDEX_TYPE,' (',GROUP_CONCAT(IFNULL(COLUMN_NAME,'expression') ORDER BY SEQ_IN_INDEX SEPARATOR ', '),')'), IFNULL(MAX(CARDINALITY),0), IF(INDEX_NAME='PRIMARY','p',IF(MIN(NON_UNIQUE)=0,'u','')), '' FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=$QL GROUP BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, INDEX_TYPE ORDER BY TABLE_NAME, INDEX_NAME LIMIT $((LIST_CAP * 2));
+SELECT 'O', IF(r.ROUTINE_TYPE='PROCEDURE','p','f'), r.ROUTINE_SCHEMA, r.ROUTINE_NAME, '', 0, IFNULL((SELECT GROUP_CONCAT(CONCAT(IFNULL(CONCAT(p.PARAMETER_MODE,' '),''),IFNULL(p.PARAMETER_NAME,''),' ',p.DTD_IDENTIFIER) ORDER BY p.ORDINAL_POSITION SEPARATOR ', ') FROM information_schema.PARAMETERS p WHERE p.SPECIFIC_SCHEMA=r.ROUTINE_SCHEMA AND p.SPECIFIC_NAME=r.SPECIFIC_NAME AND p.ROUTINE_TYPE=r.ROUTINE_TYPE AND p.ORDINAL_POSITION>0),''), IFNULL(r.DTD_IDENTIFIER,''), r.ROUTINE_BODY, '' FROM information_schema.ROUTINES r WHERE r.ROUTINE_SCHEMA=$QL ORDER BY 4 LIMIT $LIST_CAP;
+SELECT 'O', 't', TRIGGER_SCHEMA, TRIGGER_NAME, EVENT_OBJECT_TABLE, 0, LOWER(CONCAT(ACTION_TIMING,' ',EVENT_MANIPULATION)), '', '', '' FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=$QL ORDER BY 5, 4 LIMIT $LIST_CAP;
+SELECT 'O', 'e', EVENT_SCHEMA, EVENT_NAME, '', 0, IFNULL(CONCAT('every ',INTERVAL_VALUE,' ',LOWER(INTERVAL_FIELD)),CONCAT('at ',IFNULL(EXECUTE_AT,'?'))), LOWER(STATUS), IF(STATUS='ENABLED','','x'), '' FROM information_schema.EVENTS WHERE EVENT_SCHEMA=$QL ORDER BY 4 LIMIT $LIST_CAP;
+SELECT 'O', 's', TABLE_SCHEMA, TABLE_NAME, '', 0, '', '', '', '' FROM information_schema.TABLES WHERE TABLE_SCHEMA=$QL AND TABLE_TYPE='SEQUENCE' ORDER BY 4 LIMIT $LIST_CAP;
+SELECT 'I', database_name, table_name, index_name, stat_value*@@innodb_page_size FROM mysql.innodb_index_stats WHERE database_name=$QL AND stat_name='size' ORDER BY table_name, index_name LIMIT $((LIST_CAP * 2));"
 }
 
 # --- Probing one server (scan job) ------------------------------------------------
@@ -797,12 +808,12 @@ db_redis_details() { # idx db mode
 		done <<<"$out"
 		((seen0)) || printf 'D|db0|-1||empty|0|\n'
 		printf 'M|dbs|%s\n' "$ndb"
-		# Keys of the current keyspace: the first 300 names, then type/ttl/memory.
+		# Keys of the current keyspace: the first LIST_CAP names, then type/ttl/memory.
 		local -a keys=()
 		while IFS= read -r line; do
 			line=${line%$'\r'}
 			[[ -n $line ]] && keys+=("$line")
-			((${#keys[@]} >= 300)) && break
+			((${#keys[@]} >= LIST_CAP)) && break
 		done < <(db_q "$i" "$n" --scan </dev/null 2>/dev/null)
 		if ((${#keys[@]})); then
 			local cmds="" kk
@@ -902,9 +913,9 @@ db_sqlite_details() { # idx
 		esac
 	done <<<"$out"
 	((${#tn[@]})) || return 0
-	# Row counts (exact; capped at 200 tables) and sizes from dbstat when built in.
+	# Row counts (exact; the first LIST_CAP tables) and sizes from dbstat when built in.
 	local sql="" j q
-	for ((j = 0; j < ${#tn[@]} && j < 200; j++)); do
+	for ((j = 0; j < ${#tn[@]} && j < LIST_CAP; j++)); do
 		db_qi sqlite "${tn[$j]}"
 		db_ql sqlite "${tn[$j]}"
 		sql+="select 'C', $QL, count(*) from $QI;"$'\n'
@@ -1090,7 +1101,13 @@ scan_apply() { # [mode] ; stdin: scan_job output
 		esac
 	done
 	if [[ $mode != sess ]]; then
-		((${#T_NAME[@]} >= 500 || ni >= 500 || nf >= 500 || nt >= 500 || ns >= 500)) && LIST_CAPPED=1
+		CAP_T=0 CAP_O=0 LIST_CAPPED=0
+		if db_idx "${DET_FOR%%|*}" && [[ ${C_ENG[$CI]} != sqlite ]]; then
+			[[ ${C_ENG[$CI]} == m* ]] && ni=$((ni / 2)) # its index cap is twice as high
+			((${#T_NAME[@]} >= LIST_CAP)) && CAP_T=1
+			((ni >= LIST_CAP || nf >= LIST_CAP || nt >= LIST_CAP || ns >= LIST_CAP)) && CAP_O=1
+			LIST_CAPPED=$((CAP_T | CAP_O))
+		fi
 		# A filter on a schema that is gone (dropped, another database) is dropped.
 		# Only the loaded database's schemas count: another database may
 		# hold a schema of the same name.
@@ -1966,6 +1983,8 @@ sheet_keys() {
 	4) KK=("K|cancel" "v|query" "e|shell") ;;
 	5) KK=("i|new" "t|lock" "P|password" "v|grants" "d|drop") ;;
 	esac
+	(((SHEET == 2 && CAP_T) || (SHEET == 3 && CAP_O))) && KK=("+|load more" "${KK[@]}")
+	return 0
 }
 
 sheet_legend() {
@@ -2007,10 +2026,12 @@ sheet_counts() {
 	2)
 		CNP="${COUNT} shown"
 		[[ -n $CURSCH ]] && CNP+="  ·  schema ${CURSCH}"
+		((CAP_T)) && CNP+="  ·  + more"
 		;;
 	3)
 		db_kind_word "$OKIND"
 		CNP="$((COUNT - NHEAD)) shown  ·  ${KWP}"
+		((CAP_O)) && CNP+="  ·  + more"
 		;;
 	4)
 		for ((i = 0; i < ${#X_STATE[@]}; i++)); do case ${X_STATE[$i]} in idle | Sleep | "") ;; *) n=$((n + 1)) ;; esac done
@@ -2107,7 +2128,7 @@ draw_help() {
 		"${A}databases${R}      ${B}i${R} create (or a schema) ${DI}·${R} ${B}d${R} drop ${DI}·${R} ${B}U${R} restore"
 		"${A}tables${R}         ${B}v${R} structure ${DI}·${R} ${B}c${R} count ${DI}·${R} ${B}x${R} maintain ${DI}·${R} ${B}d${R} drop"
 		"${A}objects${R}        ${B}f${R} kind ${DI}·${R} ${B}v${R} definition ${DI}·${R} ${B}x${R} reindex ${DI}·${R} ${B}d${R} drop"
-		"${A}schema${R}         ${B}S${R} next schema, then all (tables, objects)"
+		"${A}schema${R}         ${B}S${R} next schema, then all ${DI}·${R} ${B}+${R} load more of a cut list"
 		"${A}sessions${R}       ${B}K${R} cancel query ${DI}·${R} ${B}K K${R} end session"
 		"${A}users${R}          ${B}i${R} new ${DI}·${R} ${B}t${R} lock ${DI}·${R} ${B}P${R} password ${DI}·${R} ${B}d${R} drop"
 		"${A}anywhere${R}       ${B}e${R} engine shell ${DI}·${R} ${B}D${R} dump / CSV ${DI}·${R} ${B}v${R} view"
@@ -2129,8 +2150,10 @@ w=${MYSQL_ROOT_PASSWORD:-${MARIADB_ROOT_PASSWORD:-}}
 f=${MYSQL_ROOT_PASSWORD_FILE:-${MARIADB_ROOT_PASSWORD_FILE:-}}
 [ -z "$w" ] && [ -n "$f" ] && [ -r "$f" ] && w=$(cat "$f")
 [ "$u" != root ] && w=${MYSQL_PASSWORD:-${MARIADB_PASSWORD:-}}
-t=/tmp/.dbtool.$$; umask 077; printf "[client]\nuser=%s\npassword=%s\n" "$u" "$w" >"$t"
-"$p" --defaults-extra-file="$t" "$@"; r=$?; rm -f "$t"; exit $r'
+t=/tmp/.dbtool.$$; umask 077
+trap "rm -f $t" EXIT; trap "exit 129" HUP; trap : INT; trap "exit 143" TERM
+printf "[client]\nuser=%s\npassword=%s\n" "$u" "$w" >"$t"
+"$p" --defaults-extra-file="$t" "$@"; r=$?; exit $r'
 DB_SH_RDB='f=/tmp/.dbtool.$$.rdb
 [ -n "${REDIS_PASSWORD:-}" ] && export REDISCLI_AUTH="$REDIS_PASSWORD"
 c=redis-cli; command -v redis-cli >/dev/null 2>&1 || c=valkey-cli
@@ -2170,13 +2193,14 @@ db_tool() { # idx prog args... : a server tool (pg_dump, pg_restore, psql, mysql
 		;;
 	mysql | mariadb)
 		(
-			local t="" r
+			local r
 			local -a a=()
 			if [[ -n $PWV ]]; then
-				t=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
-				chmod 600 "$t"
-				printf '[client]\npassword=%s\n' "$PWV" >"$t"
-				a=("--defaults-extra-file=$t")
+				db_tmp_trap
+				DB_TF=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
+				chmod 600 "$DB_TF"
+				printf '[client]\npassword=%s\n' "$PWV" >"$DB_TF"
+				a=("--defaults-extra-file=$DB_TF")
 			fi
 			if db_opt "$o" socket; then a+=("--socket=$OV"); elif [[ $h == /* ]]; then a+=("--socket=$h"); else
 				[[ -n $h ]] && a+=(-h "$h" --protocol=TCP)
@@ -2185,7 +2209,6 @@ db_tool() { # idx prog args... : a server tool (pg_dump, pg_restore, psql, mysql
 			[[ -n $u ]] && a+=(-u "$u")
 			"$prog" "${a[@]}" "$@"
 			r=$?
-			[[ -n $t ]] && rm -f "$t"
 			exit $r
 		)
 		;;
@@ -3497,6 +3520,25 @@ sch_reload() { # read the lists again when the loaded ones cannot answer the sch
 	action_busy || start_scan "" det
 }
 
+do_more() { # + : read twice as many rows for the lists that were cut off
+	if (((SHEET == 2 && !CAP_T) || (SHEET == 3 && !CAP_O))); then
+		toast "the whole list is loaded" "$MU"
+		return
+	fi
+	((SHEET == 2 || SHEET == 3)) || {
+		not_here + "load more works on TABLES and OBJECTS"
+		return
+	}
+	need_cur || return
+	action_busy && return
+	[[ -z $JOB ]] || {
+		toast "wait — ${BUSY_MSG:-still reading}" "$YE"
+		return
+	}
+	LIST_CAP=$((LIST_CAP * 2))
+	start_scan "up to $LIST_CAP rows a list are loaded" det
+}
+
 do_schema() { # S : the next schema, after the last one every schema again
 	((SHEET == 2 || SHEET == 3)) || {
 		not_here S "the schema filter works on TABLES and OBJECTS"
@@ -3610,7 +3652,7 @@ db_rows_out() { # idx db sql expanded(0|1) [page-count-select] : a SELECT's rows
 		if (($4)); then
 			printf '%s%s\n' "$sql" "$m" | db_client "$1" "$2" s -q -x -P "null=(null)"
 		else
-			printf '%s%s\n' "$sql" "$m" | db_client "$1" "$2" s -q -P "null=(null)"
+			printf '%s%s\n' "$sql" "$m" | db_client "$1" "$2" s -q -P footer=off -P "null=(null)"
 		fi
 		;;
 	mysql | mariadb)
@@ -3652,93 +3694,140 @@ db_rows_page() { # count-file idx db sql expanded page-count-select : one page f
 	db_rows_out "$2" "$3" "$4" "$5" "$6" 2>&1 | db_page_filter "$1"
 }
 
-do_data() { # Enter on TABLES : the table's rows, a page at a time
+# The rows of a table, a block source for the viewer (lib/tui.sh "The viewer"):
+# the cursors are row offsets, the variables DR_* belong to do_data.
+dr_order() { # -> DR_KEY : the primary key's columns, the order that makes pages stable
+	local line list="" q
+	DR_KEY=""
+	case ${C_ENG[$CI]} in
+	postgres)
+		db_ql postgres "$DR_REF"
+		q="select 'K', a.attname from pg_index i cross join generate_series(0, i.indnatts - 1) k join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[k] where i.indisprimary and i.indrelid = $QL::regclass order by k;"
+		;;
+	mysql | mariadb)
+		db_ql mysql "${T_SCH[$GI]}"
+		q="SELECT 'K', COLUMN_NAME FROM information_schema.STATISTICS WHERE INDEX_NAME='PRIMARY' AND TABLE_SCHEMA=$QL"
+		db_ql mysql "${T_NAME[$GI]}"
+		q+=" AND TABLE_NAME=$QL ORDER BY SEQ_IN_INDEX;"
+		;;
+	sqlite)
+		db_ql sqlite "${T_NAME[$GI]}"
+		q="select 'K', name from pragma_table_info($QL) where pk > 0 order by pk;"
+		;;
+	esac
+	db_qz "$CI" "$DR_DB" "$q" || return 0
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		[[ $line == K\|* ]] || continue
+		db_qi "${C_ENG[$CI]}" "${line#K|}"
+		list+="${list:+, }$QI"
+	done <<<"$QZ"
+	# A sqlite table without a declared key still has its rowid.
+	[[ -z $list && ${C_ENG[$CI]} == sqlite && ${T_KIND[$GI]} == r ]] && list=rowid
+	DR_KEY=$list
+}
+
+dr_count() { # -> DR_N, the exact number of matching rows; 1 when it did not answer
+	local line n=""
+	act_status "counting… (up to ${DB_TMO}s)"
+	db_qz "$CI" "$DR_DB" "SELECT 'C', count(*) FROM $DR_REF${DR_WHERE:+ WHERE $DR_WHERE};" || return 1
+	while IFS= read -r line; do [[ $line == C\|* ]] && n=${line#C|}; done <<<"$QZ"
+	n=${n%$'\r'}
+	[[ $n =~ ^[0-9]+$ ]] || return 1
+	DR_N=$n DR_EXACT=1
+}
+
+dr_rows() { # op cursor : one page of the table
+	local off=0 lim=$DB_ROWS n="" sel ord f="$BG_DIR/rows.n" of=""
+	case $1 in
+	next) off=$2 ;;
+	prev)
+		off=$(($2 - DB_ROWS))
+		((off < 0)) && lim=$2 off=0
+		;;
+	last)
+		dr_count || {
+			echo "no row count within ${DB_TMO}s (DB_TMO), so the end is not known — w narrows the rows"
+			return 1
+		}
+		off=$((DR_N > 0 ? (DR_N - 1) / DB_ROWS * DB_ROWS : 0))
+		;;
+	esac
+	# The key breaks ties: rows that sort equal may swap places between pages.
+	ord=$DR_ORDER
+	[[ -n $DR_KEY ]] && ord+="${ord:+, }$DR_KEY"
+	sel="FROM $DR_REF${DR_WHERE:+ WHERE $DR_WHERE}"
+	if [[ $1 == first ]]; then
+		printf '%s$ SELECT * %s%s LIMIT %s%s\n' "$DI" "$sel" "${ord:+ ORDER BY $ord}" "$lim" "$R"
+		[[ -n $DR_KEY || ${T_KIND[$GI]} == v ]] ||
+			printf '%sNo primary key: the server gives no fixed order, so rows can repeat or be missed\nbetween pages. o sets an order.%s\n' "$YE" "$R"
+		printf '\n'
+	fi
+	: >"$f"
+	db_rows_page "$f" "$CI" "$DR_DB" "SELECT * $sel${ord:+ ORDER BY $ord} LIMIT $lim OFFSET $off;" "$DR_EXP" \
+		"SELECT 1 $sel LIMIT $lim OFFSET $off"
+	read -r n <"$f"
+	# No marker: the statement failed (its message is the output) or was cut short.
+	[[ $n =~ ^[0-9]+$ ]] || return 1
+	PB_A=$off PB_Z=$((off + n)) PB_H=$((off == 0)) PB_T=$((n < lim))
+	[[ $1 == last ]] && PB_T=1 # a full last page
+	((PB_T && n + off > 0)) && DR_N=$PB_Z DR_EXACT=1
+	((DR_N >= PB_Z && DR_N > 0)) && of=" of $DR_N" && ((!DR_EXACT)) && of=" of about $DR_N"
+	if ((n)); then PB_LAB="rows $((off + 1))-$PB_Z$of"; else PB_LAB="no rows${DR_WHERE:+ match}"; fi
+	return 0
+}
+
+dr_key() { # key : the browser's own keys -> 0 = read again
+	local was
+	case $1 in
+	w)
+		act_edit 0 "WHERE${DR_WHERE:+ (now: $DR_WHERE)} — such as  id > 100  · empty: no filter" "" || return 1
+		was=$DR_WHERE
+		;;
+	o)
+		act_edit 0 "ORDER BY${DR_ORDER:+ (now: $DR_ORDER)} — such as  created_at DESC  · empty: ${DR_KEY:-none}" "" || return 1
+		was=$DR_ORDER
+		;;
+	x)
+		DR_EXP=$((!DR_EXP))
+		return 0
+		;;
+	c)
+		if dr_count; then
+			PB_NOTE="✔ $DR_N rows${DR_WHERE:+ match}"
+		else
+			PB_NOTE="✖ no count within ${DB_TMO}s (DB_TMO)"
+		fi
+		return 1
+		;;
+	*) return 2 ;;
+	esac
+	if [[ $AE_VAL == *";"* ]]; then
+		PB_NOTE="one condition only, without \";\""
+		return 1
+	fi
+	[[ $AE_VAL == "$was" ]] && return 1
+	if [[ $1 == w ]]; then
+		DR_WHERE=$AE_VAL DR_N=0 DR_EXACT=0
+	else
+		DR_ORDER=$AE_VAL
+	fi
+	return 0
+}
+
+do_data() { # Enter on TABLES : all the table's rows in the viewer, read a page at a time
 	need_cur || return
 	sel_gi || return
-	local e=${C_ENG[$CI]} off=0 where="" order="" exp=0 show=1 last=0 a v n sql db=$CURDB ref nf name=${T_NAME[$GI]}
+	local DR_DB=$CURDB DR_REF DR_WHERE="" DR_ORDER="" DR_KEY="" DR_EXP=0 DR_N=${T_ROWS[$GI]} DR_EXACT=${T_EXACT[$GI]:-0}
 	db_tbl_ref "$GI"
-	ref=$TR
-	[[ $e == postgres ]] || db=""
-	term_open "Rows — $name" # first: mktemp is a fork
-	nf=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX" 2>/dev/null) || nf=/dev/null
-	printf '  %s%s rows a page (DB_ROWS). A long or wide page opens in the viewer: arrows scroll, q leaves it.%s\n' "$DI" "$DB_ROWS" "$R"
-	while :; do
-		if ((show)); then
-			sql="SELECT * FROM $ref${where:+ WHERE $where}${order:+ ORDER BY $order} LIMIT $DB_ROWS OFFSET $off;"
-			printf '\n  %s$ %s%s\n\n' "$DI" "$sql" "$R"
-			[[ $nf != /dev/null ]] && : >"$nf"
-			page db_rows_page "$nf" "$CI" "$db" "$sql" "$exp" \
-				"SELECT 1 FROM $ref${where:+ WHERE $where} LIMIT $DB_ROWS OFFSET $off"
-			n=""
-			[[ -s $nf ]] && read -r n <"$nf"
-			last=0
-			if [[ ! $n =~ ^[0-9]+$ ]]; then
-				# No marker: the statement failed (shown above) or the answer was cut short.
-				printf '\n  %srows from %s%s\n' "$DI" "$((off + 1))" "$R"
-			elif ((n == 0 && off > 0)); then
-				off=$((off - DB_ROWS))
-				((off < 0)) && off=0
-				last=1
-				printf '\n  %sno rows after %s — that was the last page%s\n' "$DI" "$((off + DB_ROWS))" "$R"
-			elif ((n == 0)); then
-				last=1
-				printf '\n  %sno rows%s%s\n' "$DI" "${where:+ match this condition}" "$R"
-			else
-				v=""
-				((n < DB_ROWS)) && last=1 v=" · last page"
-				printf '\n  %srows %s to %s%s%s\n' "$DI" "$((off + 1))" "$((off + n))" "$v" "$R"
-			fi
-		fi
-		show=1
-		ask a "  Enter next · (p)rev (f)irst (w)here (o)rder e(x)pand (c)ount (q) back: "
-		case $a in
-		q | Q | b | B) break ;;
-		"" | n | N)
-			if ((last)); then
-				printf '  %sThis is the last page — p goes back, f to the first, q leaves.%s\n' "$YE" "$R"
-				show=0
-			else
-				off=$((off + DB_ROWS))
-			fi
-			;;
-		p | P)
-			off=$((off - DB_ROWS))
-			((off < 0)) && off=0
-			;;
-		f | F) off=0 ;;
-		x | X) exp=$((! exp)) ;;
-		w | W)
-			ask v "  WHERE (a condition such as  id > 100  — empty: no filter): "
-			if [[ $v == *";"* ]]; then
-				printf '  %sOne condition only — no ";".%s\n' "$YE" "$R"
-				show=0
-			else
-				where=$v off=0
-			fi
-			;;
-		o | O)
-			ask v "  ORDER BY (such as  created_at DESC  — empty: none): "
-			if [[ $v == *";"* ]]; then
-				printf '  %sColumn names only — no ";".%s\n' "$YE" "$R"
-				show=0
-			else
-				order=$v off=0
-			fi
-			;;
-		c | C)
-			printf '\n'
-			db_rows_out "$CI" "$db" "SELECT count(*) AS row_count FROM $ref${where:+ WHERE $where};" 0
-			show=0
-			;;
-		*)
-			printf '  %s"%s" is not one of the keys above.%s\n' "$YE" "$a" "$R"
-			show=0
-			;;
-		esac
-	done
-	[[ $nf != /dev/null ]] && rm -f -- "$nf"
+	DR_REF=$TR
+	[[ ${C_ENG[$CI]} == postgres ]] || DR_DB=""
+	[[ $DR_N =~ ^[0-9]+$ ]] || DR_N=0
+	term_open "Rows — ${T_NAME[$GI]}"
+	[[ ${T_KIND[$GI]} == v ]] || dr_order
+	PB_KEYFN=dr_key PB_HINT="w filter · o order · x expand · c count"
+	page_blocks dr_rows
 	RETURN_SCAN=none
-	TERM_NOWAIT=1
 	term_close
 }
 
@@ -4071,6 +4160,7 @@ handle_ev() {
 	KEY:T) do_test ;;
 	KEY:S) do_schema ;;
 	KEY:f) do_kind ;;
+	KEY:+) do_more ;;
 	KEY:c) do_count ;;
 	KEY:r)
 		action_busy || {

@@ -58,6 +58,16 @@ fr_act() { # one frame of an action screen: the first key read ends the subshell
 			for ((i = 0; i < 60; i++)); do VW+=("xline $i"); done
 			act_view "Inspect frame-fixture"
 			;;
+		actblocks)
+			bg_dir
+			act_status() { :; } # saves the cursor, which the checker does not replay
+			fr_block() {
+				printf 'row %s of a block that is wider than the narrowest window, so it is cut at the edge\n' 1 2 3 4 5 6 7 8 9
+				PB_A=1 PB_Z=2 PB_H=0 PB_T=0 PB_LAB="rows 1201-1300 of about 1200000000"
+			}
+			PB_FN=fr_block PB_HINT="w filter · o order · x expand · c count" PB_NOTE="one condition only, without \";\""
+			act_view "Rows — frame-fixture"
+			;;
 		actpick) ACT_PF="" pick_file ACT_PF "$ROOT" '*.md' ;;
 		esac
 	)
@@ -67,7 +77,7 @@ frames_states() {
 	# No busy state: the dispatcher has no background job (the toast covers
 	# the status line). The full sweep adds the scrolled and broken rows.
 	printf '%s\n' list help settings search noresults toast compact smallfull tiny groupdata other groupsearch \
-		actinput actyesno actform actview actpick
+		actinput actyesno actform actview actblocks actpick
 	((FR_QUICK)) && return 0
 	printf '%s\n' end missing
 }

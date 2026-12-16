@@ -706,6 +706,7 @@ function wev(e,    lvn, t, prov, id, msg, p, q, w, lv, rid) {
 	if (ridf != "" && match(e, /<EventRecordID>[0-9]+/)) {
 		rid = substr(e, RSTART + 15, RLENGTH - 15) + 0
 		if (rid > ridmax) ridmax = rid
+		if (!ridmin || rid < ridmin) ridmin = rid
 	}
 	p = index(e, "<Message>")
 	q = index(e, "</Message>")
@@ -804,7 +805,7 @@ BEGIN {
 }
 END {
 	flushw()
-	if (ridf != "") print ridmax > ridf
+	if (ridf != "") print ridmax, ridmin > ridf
 	if (op == "scan") {
 		for (i in seen) {
 			# per hour of the last 24 h, oldest first ("" when there is nothing)
@@ -1243,7 +1244,8 @@ lg_feed() { # key ord name : one source's lines behind a marker (find / count / 
 		esac
 		[[ -n $lv ]] && q="${q:+$q and }$lv"
 		[[ -n ${EV_AFTER:-} ]] && q="${q:+$q and }EventRecordID>$EV_AFTER" # follow_events: only what is new
-		cmd=(wevtutil qe "$id" /f:RenderedXml "/c:${LOGS_EVENT_MAX:-5000}" /rd:true)
+		[[ -n ${EV_BEFORE:-} ]] && q="${q:+$q and }EventRecordID<$EV_BEFORE"
+		cmd=(wevtutil qe "$id" /f:RenderedXml "/c:${LOGS_EVENT_MAX:-5000}" "/rd:${EV_NEWEST:-true}")
 		[[ -n $q ]] && cmd+=("/q:*[System[$q]]")
 		lg_mark "$n" "$nm" w 0 ""
 		lg_cap "wevt-qe-$id" nt_nopc "${cmd[@]}"
@@ -2710,7 +2712,7 @@ det_source() { # source index [space-sheet view]
 			dl_cta "$SC" "$SW" "details"
 			dl_keys "c|vacuum (time or size)"
 		else
-			dl_cta "$SC" "$SW" "${act:-view the last $LOGS_TAIL lines}"
+			dl_cta "$SC" "$SW" "${act:-view the log, newest lines first}"
 			dl_keys "f|follow" "F|search" "D|export" "c|vacuum"
 		fi
 		;;
@@ -2735,7 +2737,7 @@ det_source() { # source index [space-sheet view]
 		((sp)) && [[ ${S_P2[$i]} == json-file && -z ${S_P3[$i]} ]] &&
 			dl_wrap "$YE" "Set max-size / max-file in daemon.json or the compose file; the docker tool's x empties container logs."
 		cta_mark
-		dl_cta "$SC" "$SW" "${act:-view the last $LOGS_TAIL lines}"
+		dl_cta "$SC" "$SW" "${act:-view the log, newest lines first}"
 		dl_keys "f|follow" "F|search" "D|export" "v|log config"
 		;;
 	event)
@@ -2754,7 +2756,7 @@ det_source() { # source index [space-sheet view]
 		det_field "when full" "${S_P3[$i]:--}"
 		if ((sp)); then lg_space_bars "$i"; else det_errs "$i"; fi
 		cta_mark
-		dl_cta "$SC" "$SW" "${act:-view the last $LOGS_TAIL events}"
+		dl_cta "$SC" "$SW" "${act:-view the events, newest first}"
 		dl_keys "f|follow" "F|search" "D|export" "v|channel config"
 		;;
 	*)
@@ -2762,7 +2764,7 @@ det_source() { # source index [space-sheet view]
 		dl_wrap "$TX" "Read with log show; without a window a search covers the last hour."
 		if ((sp)); then lg_space_bars "$i"; else det_errs "$i"; fi
 		cta_mark
-		dl_cta "$SC" "$SW" "${act:-view the last 10 minutes}"
+		dl_cta "$SC" "$SW" "${act:-view the log, newest lines first}"
 		dl_keys "f|stream" "F|search" "D|export"
 		;;
 	esac
@@ -3180,40 +3182,128 @@ elev_setup() { # before a read in the open terminal: sudo for unreadable files, 
 	printf '\n'
 }
 
-view_src() { # source index : its newest lines (for page)
-	local i=$1 f=${S_ID[$1]}
-	local -a cmd
-	case ${S_KIND[$i]} in
-	file)
-		if [[ ! -e $f ]]; then
-			printf '  %s%s has no live file; v lists its rotated files.%s\n' "$YE" "$f" "$R"
-			return 1
-		fi
-		r_root "$f" tail -n "$LOGS_TAIL" -- "$f" | lg_clean
+# Two block sources for the viewer (lib/tui.sh "The viewer"), next to the
+# file, journal and docker ones of the libraries.
+EV_CH=""
+lg_event_blocks() { # op cursor : the event log of EV_CH, by record number
+	local f="$BG_DIR/ev" n=0 hi="" lo="" a="" z="" EV_AFTER="" EV_BEFORE="" EV_NEWEST=true
+	case $1 in
+	first) EV_NEWEST=false ;;
+	next) EV_NEWEST=false EV_AFTER=$2 ;;
+	prev) EV_BEFORE=$2 ;;
+	esac
+	F_SINCE=0 F_UNTIL=0 F_FLOOR=9 F_PAT="" F_RE=0 F_CI=1
+	FS_KEYS=("event:$EV_CH") FS_NAMES=("$EV_CH")
+	: >"$f.id"
+	LG_RIDF="$f.id" LOGS_EVENT_MAX=$LOGS_TAIL lg_find_run find "$f" ""
+	read -r hi lo <"$f.id"
+	[[ $hi =~ ^[0-9]+$ ]] || hi="" lo=""
+	PB_A=$lo PB_Z=$hi
+	# The parser turns its input around, so what was read oldest first is put
+	# right here: the screen always shows the oldest line first.
+	PB_M="$f.m" LC_ALL=C awk -v rev="$EV_NEWEST" '
+		{ r[NR] = $0 }
+		END {
+			m = ENVIRON["PB_M"]
+			for (i = 1; i <= NR; i++) print r[rev == "true" ? i : NR + 1 - i]
+			a = substr(r[1], 1, 19); z = substr(r[NR], 1, 19)
+			print NR > m
+			if (rev == "true") print a "\n" z > m
+			else print z "\n" a > m
+		}' <"$f"
+	{
+		read -r n
+		IFS= read -r a
+		IFS= read -r z
+	} <"$f.m"
+	PB_H=0 PB_T=0
+	if [[ $EV_NEWEST == true ]]; then
+		PB_H=$((n < LOGS_TAIL))
+		[[ $1 == last ]] && PB_T=1
+	else
+		PB_T=$((n < LOGS_TAIL))
+		[[ $1 == first ]] && PB_H=1
+	fi
+	((n)) && pb_span "$a" "$z"
+	return 0
+}
+
+# The macOS unified log has no line numbers and no limit switch, only times:
+# a block is a window, wider after a quiet one.
+lg_os_blocks() { # op cursor(epoch) : ten minutes of the unified log
+	local now w=600 a z f="$BG_DIR/os"
+	now=${EPOCHSECONDS:-$(date +%s)}
+	case $1 in
+	first)
+		echo "the unified log can only be read back from now — F searches a time window"
+		return 1
 		;;
+	next) a=$2 ;;
+	prev) z=$2 ;;
+	last) z=$now ;;
+	esac
+	while :; do
+		if [[ $1 == next ]]; then z=$((a + w)); else a=$((z - w)); fi
+		ut_tmo 120 log show --style compact --start "@$a" --end "@$z" 2>&1 | grep -v '^Timestamp ' >"$f"
+		[[ -s $f ]] && break
+		((w >= 604800)) && break # nothing in a week
+		[[ $1 == next ]] && ((z >= now)) && break
+		w=$((w * 4))
+	done
+	cat -- "$f"
+	PB_A=$a PB_Z=$z PB_T=$((z >= now))
+	PB_LAB="$((w / 60)) minutes of the log"
+	return 0
+}
+
+lg_follow_one() { # source index : its new lines until Ctrl-C
+	local f=${S_ID[$1]}
+	local -a cmd
+	case ${S_KIND[$1]} in
+	file) r_root "$f" tail -n 50 -F -- "$f" 2>&1 | lg_clean ;;
 	journal)
-		cmd=(journalctl --no-pager -q -o short-iso -n "$LOGS_TAIL")
+		cmd=(journalctl -f -n 50 -o short-iso)
 		[[ -n $f ]] && cmd+=(-u "$f")
 		((SUDO_SCAN)) && cmd=(sudo -n "${cmd[@]}")
 		"${cmd[@]}" 2>&1 | lg_clean
 		;;
-	docker) dk logs --timestamps --tail "$LOGS_TAIL" "$f" 2>&1 | lg_clean ;;
-	event)
-		lg_now
-		F_SINCE=0 F_UNTIL=0 F_FLOOR=9 F_PAT="" F_RE=0 F_CI=1
-		FS_KEYS=("${S_KEY[$i]}") FS_NAMES=("${S_NAME[$i]}")
-		LOGS_EVENT_MAX=$LOGS_TAIL lg_find_run find /dev/stdout ""
-		;;
-	*) ut_tmo 120 log show --style compact --last 10m 2>&1 | tail -n "$LOGS_TAIL" | lg_clean ;;
+	docker) dk logs -f --tail 50 --timestamps "$f" 2>&1 | lg_clean ;;
+	event) follow_events "$f" ;;
+	*) log stream --style compact 2>&1 | lg_clean ;;
 	esac
 }
 
-do_view() { # Enter on a source
+do_view() { # Enter on a source : the whole log, opened at its newest lines
 	need_loaded || return
 	action_busy && return
 	sel_src || return
-	t_open "View — ${S_NAME[$SI]}"
-	PAGE_END=1 page view_src "$SI"
+	local i=$SI f=${S_ID[$SI]}
+	local -a cmd
+	if [[ ${S_KIND[$i]} == file && ! -e $f ]]; then
+		toast "${S_NAME[$i]} has no live file — v opens its rotated copies" "$YE"
+		return
+	fi
+	t_open "View — ${S_NAME[$i]}"
+	PB_FOLLOW=(lg_follow_one "$i")
+	case ${S_KIND[$i]} in
+	file) page_file "$f" end ;;
+	journal)
+		cmd=(journalctl --no-pager -q -o short-iso)
+		[[ -n $f ]] && cmd+=(-u "$f")
+		((SUDO_SCAN)) && cmd=(sudo -n "${cmd[@]}")
+		page_journal "${cmd[@]}"
+		;;
+	docker)
+		DK_LOG=$f
+		page_blocks dk_log_blocks end
+		;;
+	event)
+		lg_now
+		EV_CH=$f
+		page_blocks lg_event_blocks end
+		;;
+	*) page_blocks lg_os_blocks end ;;
+	esac
 	term_close
 }
 
@@ -3225,7 +3315,7 @@ follow_events() { # channel : print new events every 2 s until Ctrl-C (wevtutil 
 	F_SINCE=0 F_UNTIL=0 F_FLOOR=9 F_PAT="" F_RE=0 F_CI=1
 	FS_KEYS=("event:$ch") FS_NAMES=("$ch")
 	LG_RIDF=$tf LOGS_EVENT_MAX=20 lg_find_run find /dev/stdout ""
-	read -r last <"$tf"
+	read -r last _ <"$tf"
 	trap 'stop=1' INT
 	while ((! stop)); do
 		sleep 2
@@ -3233,7 +3323,7 @@ follow_events() { # channel : print new events every 2 s until Ctrl-C (wevtutil 
 		EV_AFTER=${last:-0}
 		LG_RIDF=$tf lg_find_run find /dev/stdout ""
 		n=0
-		read -r n <"$tf"
+		read -r n _ <"$tf"
 		case $n in "" | *[!0-9]*) n=0 ;; esac
 		((n > last)) && last=$n
 	done
@@ -3265,18 +3355,11 @@ do_follow() { # f / L : follow live; Ctrl-C comes back to the TUI
 	((${#TG[@]} > 1)) && k=" + $((${#TG[@]} - 1)) more"
 	t_open "Follow — ${S_NAME[$i]}$k"
 	printf '  %sthe last lines, then live · Ctrl-C stops and returns%s\n\n' "$DI" "$R"
-	case ${S_KIND[$i]} in
-	file) r_root "$f" tail -n 50 -F -- "${files[@]}" 2>&1 | lg_clean ;;
-	journal)
-		cmd=(journalctl -f -n 50 -o short-iso)
-		[[ -n $f ]] && cmd+=(-u "$f")
-		((SUDO_SCAN)) && cmd=(sudo -n "${cmd[@]}")
-		"${cmd[@]}" 2>&1 | lg_clean
-		;;
-	docker) dk logs -f --tail 50 --timestamps "$f" 2>&1 | lg_clean ;;
-	event) follow_events "$f" ;;
-	*) log stream --style compact 2>&1 | lg_clean ;;
-	esac
+	if ((${#files[@]} > 1)); then
+		r_root "$f" tail -n 50 -F -- "${files[@]}" 2>&1 | lg_clean
+	else
+		lg_follow_one "$i"
+	fi
 	printf '\n'
 	term_close
 }
@@ -4018,6 +4101,19 @@ do_info() { # v : everything about the source, in the open terminal
 			printf '  changes   : allowed (inside a configured log folder)\n'
 		else
 			printf '  changes   : refused — it %s\n' "$GW"
+		fi
+		if ((${#SIB_P[@]})); then
+			printf '\n'
+			ask st "  open a rotated file: its number (empty: none) "
+			if [[ $st =~ ^[0-9]{1,4}$ ]] && ((10#$st >= 1 && 10#$st <= ${#SIB_P[@]})); then
+				f=${SIB_P[10#$st - 1]}
+				lg_catv "$f"
+				LG_ELEV=""
+				[[ -r $f ]] || LG_ELEV=p
+				if [[ ${CATV[0]} == cat ]]; then page_file "$f" end; else PAGE_END=1 page lg_rd "$f" "${CATV[@]}"; fi
+			elif [[ -n $st ]]; then
+				printf '  %sno file with that number.%s\n' "$YE" "$R"
+			fi
 		fi
 		;;
 	journal)

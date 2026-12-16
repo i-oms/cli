@@ -83,6 +83,11 @@ HOSTED=0
 # `toolbox agents` run inside that agent would think it is hosted.
 unset TOOLBOX_HOST
 EXIT_RC=0
+# The toolbox root, from this file's own place: where host_tool's callers find
+# the other tools.
+TUI_ROOT=${BASH_SOURCE[0]%/*}/..
+HOST_TOOL_RC=0 # how the last tool opened from here ended (host_tool)
+QUIT_NOW=0     # 1 = it chose "quit everything": sheet_loop ends
 
 # One project version (see resolve_version below); "dev" until resolved.
 TOOLBOX_VERSION=dev
@@ -236,6 +241,8 @@ rule_to() { # var width
 	printf -v "$1" '%s' "${_s// /─}"
 }
 
+SEL_FULL=0 # 1 only while sel_page builds the details: nothing is cut or wrapped
+
 fit_to() { # var text width : truncate with an ellipsis, then pad to width
 	# The pad is set by branch, never w - ${#s} after truncating: under a C
 	# locale ${#s} counts bytes, … is 3, and ${BLANKS:0:-2} is 598 spaces.
@@ -245,7 +252,7 @@ fit_to() { # var text width : truncate with an ellipsis, then pad to width
 		return
 	}
 	if ((${#s} > w)); then
-		s="${s:0:$((w - 1))}…"
+		((SEL_FULL)) || s="${s:0:$((w - 1))}…"
 		pad=0
 	else
 		pad=$((w - ${#s}))
@@ -624,6 +631,7 @@ draw_frame() { # L -> one buffered write, then the active overlay on top
 UI_ACTIVE=0 # raw mode + mouse on
 ALT_ON=0    # this process switched to the alternate screen and must leave it
 TTY_STATE=""
+TTY_AGAIN=0 # a signal ended the program inside a read: restore once more
 
 # Entering the alternate screen while already on it only clears it, so a
 # hosted tool (or the toolbox coming back from one) can always call this.
@@ -643,7 +651,14 @@ init_term() {
 }
 
 restore_term() {
+	# A read that a signal trap leaves with `exit` puts its own (raw) terminal
+	# state back after this; the EXIT trap runs later still and calls us again.
+	if ((TTY_AGAIN)); then
+		TTY_AGAIN=0
+		if [[ -n $TTY_STATE ]]; then stty "$TTY_STATE" 2>/dev/null; else stty sane 2>/dev/null; fi
+	fi
 	if ((UI_ACTIVE || ACT_ON)); then
+		[[ ${FUNCNAME[*]} == *read_ev* ]] && TTY_AGAIN=1 # no spaces to rely on: IFS is empty in there
 		printf '\e[r\e[?1006l\e[?1000l'
 		if [[ -n $TTY_STATE ]]; then stty "$TTY_STATE" 2>/dev/null; else stty sane 2>/dev/null; fi
 		trap - WINCH
@@ -692,7 +707,12 @@ leave_term() {
 #  Input (DESIGN.md §6 key map)
 # ============================================================================
 read_ev() {           # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGDN TAB SHIFTTAB ENTER
-	local c c2 ch seq rc #    BACKSPACE ESC ALT CTRLC RESIZE EOF TICK KEY:x MOUSE:...
+	local c="" c2="" ch="" seq="" rc # BACKSPACE ESC ALT CTRLC CTRLT RESIZE EOF TICK KEY:x MOUSE:...
+	if ((SEL_WANT)); then
+		SEL_WANT=0
+		select_mode
+		return
+	fi
 	if [[ $EV_TICK != 0 ]]; then
 		# Timed read while busy. A timeout is >128 on bash 4+ but 1 on bash 3.2
 		# (the same status as EOF), so in tick mode any failure is a TICK; the
@@ -753,6 +773,12 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGD
 		EV=CTRLC
 		return 0
 		;;
+	$'\x14')
+		# Not at once: after NONE the caller draws what it still owes (a frame
+		# skipped while keys were waiting), and its next read opens the mode.
+		if ((SEL_ON)); then EV=CTRLT; else EV=NONE SEL_WANT=1; fi
+		return 0
+		;;
 	$'\x1b')
 		if IFS= read -rsn1 -t "$READ_TMO" c2; then
 			if [[ $c2 == '[' ]]; then
@@ -791,6 +817,154 @@ read_ev() {           # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGD
 		return 0
 		;;
 	esac
+}
+
+# ============================================================================
+#  Select text mode (DESIGN.md §6)
+# ============================================================================
+# Mouse reporting takes the drag away from the terminal, so no text could be
+# selected. Ctrl-T hands the mouse back and freezes the screen: anything drawn
+# while a selection is up would drop it. read_ev calls this itself, so every
+# loop (sheets, viewer, forms, prompts, agents, cli.sh) has the mode and sees
+# only the event it ends with: NONE, which every loop answers by drawing again
+# and nothing else. (Not RESIZE: that wipes the output on an action screen.)
+SEL_ON=0
+SEL_WANT=0 # Ctrl-T was pressed: the next read_ev enters the mode
+
+select_mode() { # -> EV: NONE, RESIZE (the window changed meanwhile) or EOF
+	local SEL_ON=1 EV_TICK=0 _det=0 _off=0 _max=0 _rc=0
+	local -a SP_T=() SP_C=()
+	printf '\e[?1006l\e[?1000l'
+	sel_hint
+	# Ctrl-C is "copy" to many hands: here it must not end the program. The key
+	# is unbound, because read -n turns isig back on by itself; a trap would not
+	# do, since the toolbox hosting this tool gets the signal too.
+	stty intr undef 2>/dev/null
+	while :; do
+		read_ev || {
+			_rc=1
+			break
+		}
+		case $EV in
+		ESC | CTRLT | KEY:q) break ;;
+		RESIZE) break ;;
+		TAB)
+			# An action screen has no details behind it.
+			((ACT_ON)) || ! declare -F build_details >/dev/null && continue
+			_det=$((1 - _det)) _off=0
+			if ((_det)); then
+				sel_page
+				sel_draw
+			else
+				FRAME_CLEAR=1
+				render
+				sel_hint
+			fi
+			;;
+		UP | DOWN | PGUP | PGDN | HOME | END | KEY:[jkgG])
+			((_det && _max > 0)) || continue
+			case $EV in
+			UP | KEY:k) _off=$((_off - 1)) ;;
+			DOWN | KEY:j) _off=$((_off + 1)) ;;
+			PGUP) _off=$((_off - ROWS + 2)) ;;
+			PGDN) _off=$((_off + ROWS - 2)) ;;
+			HOME | KEY:g) _off=0 ;;
+			END | KEY:G) _off=$_max ;;
+			esac
+			((_off > _max)) && _off=$_max
+			((_off < 0)) && _off=0
+			sel_draw
+			;;
+		esac
+	done
+	stty intr '^C' 2>/dev/null
+	printf '\e[?1000h\e[?1006h'
+	((_rc)) && return 1
+	[[ $EV == RESIZE ]] || EV=NONE
+	((ACT_ON)) || FRAME_CLEAR=1
+	return 0
+}
+
+sel_hint() { # the last row says which mode this is (uses select_mode's locals)
+	# The way out comes first: a narrow window cuts the end.
+	local h="Esc back"
+	if ((_det)); then
+		h+=" · Tab screen"
+		((_max > 0)) && h+=" · ↑↓ $((_off + 1))-$((_off + ROWS - 1))/${#SP_T[@]}"
+	elif ((!ACT_ON)) && declare -F build_details >/dev/null; then
+		h+=" · Tab full details"
+	fi
+	if ((COLS >= 80)); then h+=" · drag to select, then copy as usual"; elif ((COLS >= 64)); then h+=" · drag to select"; fi
+	h="${B}${A}SELECT TEXT${R} ${DI}${h}${R}"
+	clip_to h "$h" $((COLS - 3))
+	printf '\e[%s;1H  %s\e[K' "$ROWS" "$h"
+}
+
+# The selected item's details on the whole screen, as plain text from column 1
+# so that a copy carries no list, divider, colors or margin. A line longer than
+# the screen is cut into rows (SP_T) and the rows after its first are marked
+# (SP_C); sel_draw prints them in one go, so the terminal itself wraps the line
+# and copies it back as one.
+sel_page() { # -> SP_T, SP_C, _max
+	local SEL_FULL=1 DET_W=$COLS CTA_AT=-1 DET_BODY=0 DET_MAX=0 DET_THUMB_A=-1 DET_THUMB_B=-1
+	local -a DL=()
+	local i n s t c
+	build_details 0
+	n=${#DL[@]}
+	((CTA_AT > 0 && CTA_AT < n)) && n=$CTA_AT # the key hints are not details
+	SP_T=() SP_C=()
+	for ((i = 0; i < n; i++)); do
+		s=${DL[i]} t=""
+		while [[ $s == *$'\e['* ]]; do # colors only: every value went through ctl_clean
+			t+=${s%%$'\e['*}
+			s=${s#*$'\e['}
+			s=${s#*m}
+		done
+		t+=$s
+		t=${t%"${t##*[! ]}"}
+		c=0
+		while :; do
+			sel_cut "$t"
+			SP_T+=("${t:0:SC}")
+			SP_C+=("$c")
+			t=${t:SC}
+			c=1
+			[[ -n $t ]] || break
+		done
+	done
+	_max=$((${#SP_T[@]} - ROWS + 1))
+	((_max < 0)) && _max=0
+	return 0
+}
+
+sel_cut() { # text -> SC, how many of its characters fill one row
+	# Only here do double-width characters (CJK, emoji) count as two cells: a
+	# row cut too long would wrap over the next one.
+	local s=${1:0:COLS} i n cp w=0
+	SC=$COLS
+	[[ $s == *[![:print:]]* || $s == *[!\ -~]* ]] || return 0
+	n=${#s}
+	for ((i = 0; i < n; i++)); do
+		printf -v cp '%d' "'${s:i:1}" 2>/dev/null || cp=0
+		w=$((w + 1))
+		((cp >= 0x1100 && (cp <= 0x115F || (cp >= 0x2E80 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3) || \
+			(cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE6F) || (cp >= 0xFF00 && cp <= 0xFF60) || \
+			(cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x1F300 && cp <= 0x1FAFF) || (cp >= 0x20000 && cp <= 0x3FFFD)))) && w=$((w + 1))
+		if ((w > COLS)); then
+			SC=$((i > 0 ? i : 1))
+			return 0
+		fi
+	done
+}
+
+sel_draw() {
+	local i b=$'\e[0m\e[2J'
+	for ((i = 0; i < ROWS - 1 && _off + i < ${#SP_T[@]}; i++)); do
+		((i > 0 && SP_C[_off + i])) || b+=$'\e['"$((i + 1));1H"
+		b+=${SP_T[_off + i]}
+	done
+	printf '%s' "$b"
+	sel_hint
 }
 
 # ============================================================================
@@ -1112,9 +1286,20 @@ help_det_lines() { # sheet tools: the detail-scroll keys, under the moving keys 
 	BOX=(${BOX[@]+"${BOX[@]:0:at}"} "$l1" "$l2" ${BOX[@]+"${BOX[@]:at}"})
 }
 
+help_sel_line() { # every tool: the select text key, on the "toggle this help" row of BOX
+	# No row of its own: a short terminal would lose another key for it.
+	local k
+	for ((k = 0; k < ${#BOX[@]}; k++)); do
+		[[ ${BOX[k]} == *"toggle this help"* ]] || continue
+		BOX[k]+=" ${DI}·${R} ${B}Ctrl-T${R} copy text"
+		return 0
+	done
+}
+
 help_box() { # BOX = the tool's help lines -> the HELP overlay, fitted to ROWS
 	((${#BOX[@]} == 0)) && BOX=("")
 	help_det_lines
+	help_sel_line
 	local l
 	local -a body=("${BOX[@]}")
 	# Short terminals cannot fit the spaced-out list: drop the blank separators
@@ -1293,6 +1478,8 @@ edit_file() { # file : open it in the editor (sudo -e when not writable)
 #   handle_ev           the tool's keys; call sheet_ev first (0/1/2 below)
 #   on_return           after term_close: usually a rescan
 #   item_key SHEET IDX  IK = a row's identity for marks (only with marks)
+#   jump_to IDX         JT = the tool that owns more of this row, "" = none
+#                       (only with sheet_jump on the O key)
 #   cmd_label CMD…      SHOWN = how run_shown prints a command (optional)
 #
 # and these globals: TUI_NAME ("Docker Manager", for "Press Enter to return
@@ -1484,6 +1671,7 @@ det_spark_row() { # label histvar value max : a detail row "label   ▂▃▅▇
 
 det_long() { # label text [rows] : a long value over up to N rows (default 3)
 	local lbl=$1 t=$2 max=${3:-3} w=$((DET_W - 9)) n=0
+	((SEL_FULL)) && max=1
 	((w < 8)) && w=8
 	while [[ -n $t ]] && ((n < max)); do
 		if ((n == max - 1)); then
@@ -1598,7 +1786,7 @@ dl_wrap() { # color text : word-wrap text into DL at DET_W
 	for word in $dwt; do
 		if ((${#line} == 0)); then
 			line=$word
-		elif ((${#line} + 1 + ${#word} <= DET_W)); then
+		elif ((SEL_FULL || ${#line} + 1 + ${#word} <= DET_W)); then
 			line+=" $word"
 		else
 			DL+=("$1${line}${R}")
@@ -1609,7 +1797,7 @@ dl_wrap() { # color text : word-wrap text into DL at DET_W
 	[[ -n $line ]] && DL+=("$1${line}${R}")
 }
 
-DET_LIST_MAX=40
+DET_LIST_MAX=200
 det_list() { # label list sep : one row per item, at most DET_LIST_MAX, then "(+n more)"
 	# The pane scrolls (det_trim), so long lists show in full up to the cap.
 	local lbl=$1 s=$2 sep=$3 item n=0 more=0
@@ -2111,10 +2299,10 @@ sheet_status() { # width -> ST_C / ST_P
 		ST_P="  ✔ ${NMARK} marked  ·  Space toggle  a all/none  ${MARK_ACT}"
 	else
 		sheet_legend
-		# The mouse hint only when it fits next to the legend (49 cells).
-		if ((w >= 106 && ${#ST_P} + 49 < w)); then
-			ST_C+="${DI}  ·  click a row to select, click again for Enter${R}"
-			ST_P+="  ·  click a row to select, click again for Enter"
+		# The mouse hint only when it fits next to the legend (48 cells).
+		if ((w >= 106 && ${#ST_P} + 48 < w)); then
+			ST_C+="${DI}  ·  click twice for Enter · Ctrl-T to copy text${R}"
+			ST_P+="  ·  click twice for Enter · Ctrl-T to copy text"
 		fi
 	fi
 }
@@ -2402,6 +2590,12 @@ sheet_mouse() { # SGR payload : wheel scrolls, click a tab, click (again) a row
 	fi
 }
 
+search_drop() { # Esc on the bare list : clear a search kept with Enter; 1 = there is none
+	[[ -n $QUERY ]] || return 1
+	QUERY="" SEL=0 OFF=0 HOFF=0
+	build_list
+}
+
 # The keys every sheet tool shares (DESIGN.md §6). A tool's handle_ev calls
 # this first: 0 = handled, 1 = leave the loop, 2 = not a shared key.
 sheet_ev() {
@@ -2522,13 +2716,13 @@ sheet_ev() {
 		;;
 	ESC)
 		# Esc closes an overlay first; on the bare list it drops the marks,
-		# then cancels the running job.
+		# then a kept search, then cancels the running job.
 		if ((! HELP && ! SETTINGS)); then
 			if ((NMARK > 0)); then
 				MARKS=" "
 				build_list
 			else
-				job_cancel
+				search_drop || job_cancel
 			fi
 		fi
 		HELP=0
@@ -2667,6 +2861,7 @@ sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 		ev_settle
 		TOAST_ACK=$TOAST # a key press has seen the current toast
 		handle_ev || break
+		((QUIT_NOW)) && break
 	done
 }
 
@@ -2932,11 +3127,12 @@ act_yesno() { # label default(0 = yes, 1 = no) -> 0 yes, 1 no
 
 # Text for the viewer, one line per record: no CR, tabs expanded, colors kept,
 # every other control sequence or character made harmless. Each line gets an
-# "x" in front so that splitting on newlines keeps the empty ones. Capped: an
-# endless producer ends when awk does.
-ACT_MAX=20000
-act_prep() { # stdin -> stdout
-	LC_ALL=C awk -v max="$ACT_MAX" '
+# "x" in front so that splitting on newlines keeps the empty ones. Capped by
+# size only (an endless producer ends when awk does); "lines bytes" of the
+# result go to the file named by the argument.
+ACT_BYTES=268435456
+act_prep() { # [totals-file] : stdin -> stdout
+	PB_M=${1:-} LC_ALL=C awk -v max="$ACT_BYTES" '
 	function plain(s) {
 		gsub(/\033\[[0-9;?]*[@-~]/, "", s)
 		gsub(/\302[\200-\237]/, "?", s)
@@ -2962,8 +3158,14 @@ act_prep() { # stdin -> stdout
 			s = out
 		}
 		print "x" s
-		if (NR >= max) { print "x… cut here: the first " max " lines are shown"; exit }
-	}'
+		b += length(s) + 2
+		if (b >= max) {
+			s = "x… cut here: the first " int(max / 1048576) " MB are shown"
+			print s; b += length(s) + 1; NR++
+			exit
+		}
+	}
+	END { if (ENVIRON["PB_M"] != "") print NR, b + 0 > ENVIRON["PB_M"] }'
 }
 
 VW=() # the viewer's lines, each with its leading "x"
@@ -2978,16 +3180,214 @@ act_load() { # prepared-file -> VW
 	((${#VW[@]})) || VW=(x)
 }
 
-# The scrollable viewer. It draws in the body, so what it showed last stays on
-# the screen for a question that follows. Keys are read from the terminal even
-# when the caller's stdin is a file.
-act_view() { # title [end] : show VW
-	local _t=$1 _top=0 _left=0 _h _n=${#VW[@]} _i _l _b _w _q="" _s _a _z _k _f EV_TICK=0
+# --- The viewer ---------------------------------------------------------------
+# Long sources (a big log, a table) are read a block at a time, so nothing is
+# cut off and nothing is loaded whole. A block source is a function
+#   FN OP CURSOR   with OP first | last | next | prev | find
+# that prints one block on stdout and sets PB_A / PB_Z (its cursors: prev gets
+# the first loaded block's PB_A, next the last one's PB_Z), PB_H / PB_T (1 = it
+# holds the very start / end) and PB_LAB (what the footer calls it) or PB_LN
+# (its first line's number). It returns non-zero, with the reason on stdout,
+# when it could not read. `find` is optional (PB_FIND=1): the block starting at
+# the line with PB_Q, from CURSOR on in direction PB_DIR; 1 = not there.
+PB_FN=""          # the open source ("" = VW holds everything)
+PB_FIND=0         # 1 = the source answers `find`
+PB_KEYFN=""       # KEY -> 0 and PB_GO=first|last (read again), 1 nothing to read, 2 not its key
+PB_HINT=""        # its keys, for the dock
+PB_NOTE=""        # a one-time message for the dock
+PB_FOLLOW=()      # what `f` runs to follow the source live (Ctrl-C comes back)
+PB_LINES=""       # lines in all, when known
+PB_KEEP=4000      # lines kept around the view; blocks further away are dropped
+PB_BYTES=131072   # size of a file block
+PB_A="" PB_Z="" PB_H=0 PB_T=0 PB_LAB="" PB_LN="" PB_GO="" PB_Q="" PB_DIR=1 PB_GOT=0
+PBK_N=() PBK_A=() PBK_Z=() PBK_H=() PBK_T=() PBK_LAB=() PBK_LN=() # the loaded blocks
+
+# Load a block into VW. It moves act_view's _top and _hit along with the lines
+# it adds in front or drops.
+pb_fetch() { # op [keep] : keep = a failed `first` leaves the view as it is
+	local _op=$1 _k=${#PBK_N[@]} _c="" _f="$BG_DIR/block" _i _n _rc
+	local -a _o
+	case $_op in
+	next)
+		((PBK_T[_k - 1])) && return 1
+		_c=${PBK_Z[_k - 1]}
+		;;
+	prev)
+		((PBK_H[0])) && return 1
+		_c=${PBK_A[0]}
+		;;
+	find) if ((PB_DIR > 0)); then _c=${PBK_Z[_k - 1]}; else _c=${PBK_A[0]}; fi ;;
+	esac
+	PB_A="" PB_Z="" PB_H=0 PB_T=0 PB_LAB="" PB_LN="" PB_GOT=0
+	act_status "reading…"
+	"$PB_FN" "$_op" "$_c" </dev/null >"$_f.raw"
+	_rc=$?
+	if [[ $PB_FN == pb_file && $PB_PREP == 1 ]]; then
+		_f="$_f.raw"
+	else
+		act_prep <"$_f.raw" >"$_f"
+	fi
+	_o=(${VW[@]+"${VW[@]}"})
+	_n=0
+	VW=()
+	[[ -s $_f ]] && act_load "$_f" && _n=${#VW[@]}
+	if ((_rc != 0 && _k)) && [[ $_op != first || -n ${2:-} ]]; then
+		[[ $_op == find ]] || PB_NOTE="could not read on: ${VW[0]:+${VW[0]:1}}"
+		VW=(${_o[@]+"${_o[@]}"})
+		return 1
+	fi
+	((_rc != 0)) && PB_H=1 PB_T=1
+	PB_GOT=$_n
+	case $_op in
+	next)
+		if ((_n == 0)); then
+			VW=(${_o[@]+"${_o[@]}"})
+			PBK_T[_k - 1]=1
+			return 1
+		fi
+		VW=(${_o[@]+"${_o[@]}"} "${VW[@]}")
+		PBK_N[_k]=$_n PBK_A[_k]=$PB_A PBK_Z[_k]=$PB_Z PBK_H[_k]=0 PBK_T[_k]=$PB_T
+		PBK_LAB[_k]=$PB_LAB PBK_LN[_k]=$PB_LN
+		_i=0
+		_n=${#VW[@]}
+		while ((_n - PBK_N[_i] >= PB_KEEP)); do
+			_n=$((_n - PBK_N[_i]))
+			_i=$((_i + 1))
+		done
+		if ((_i)); then
+			_top=$((_top - (${#VW[@]} - _n))) _hit=$((_hit - (${#VW[@]} - _n)))
+			VW=("${VW[@]:${#VW[@]}-_n}")
+			PBK_N=("${PBK_N[@]:_i}") PBK_A=("${PBK_A[@]:_i}") PBK_Z=("${PBK_Z[@]:_i}")
+			PBK_H=("${PBK_H[@]:_i}") PBK_T=("${PBK_T[@]:_i}")
+			PBK_LAB=("${PBK_LAB[@]:_i}") PBK_LN=("${PBK_LN[@]:_i}")
+		fi
+		;;
+	prev)
+		if ((_n == 0)); then
+			VW=(${_o[@]+"${_o[@]}"})
+			PBK_H[0]=1
+			return 1
+		fi
+		VW=("${VW[@]}" ${_o[@]+"${_o[@]}"})
+		_top=$((_top + _n)) _hit=$((_hit + _n))
+		PBK_N=("$_n" "${PBK_N[@]}") PBK_A=("$PB_A" "${PBK_A[@]}") PBK_Z=("$PB_Z" "${PBK_Z[@]}")
+		PBK_H=("$PB_H" "${PBK_H[@]}") PBK_T=(0 "${PBK_T[@]}")
+		PBK_LAB=("$PB_LAB" "${PBK_LAB[@]}") PBK_LN=("$PB_LN" "${PBK_LN[@]}")
+		_i=$_k
+		_n=${#VW[@]}
+		while ((_n - PBK_N[_i] >= PB_KEEP)); do
+			_n=$((_n - PBK_N[_i]))
+			_i=$((_i - 1))
+		done
+		if ((_i < _k)); then
+			_i=$((_i + 1))
+			VW=("${VW[@]:0:_n}")
+			PBK_N=("${PBK_N[@]:0:_i}") PBK_A=("${PBK_A[@]:0:_i}") PBK_Z=("${PBK_Z[@]:0:_i}")
+			PBK_H=("${PBK_H[@]:0:_i}") PBK_T=("${PBK_T[@]:0:_i}")
+			PBK_LAB=("${PBK_LAB[@]:0:_i}") PBK_LN=("${PBK_LN[@]:0:_i}")
+		fi
+		;;
+	*)
+		_hit=-1
+		((_n)) || VW=("x(empty)")
+		PBK_N=("${#VW[@]}") PBK_A=("$PB_A") PBK_Z=("$PB_Z") PBK_H=("$PB_H") PBK_T=("$PB_T")
+		PBK_LAB=("$PB_LAB") PBK_LN=("$PB_LN")
+		;;
+	esac
+	return 0
+}
+
+pb_fill() { # load until the wanted view (_top, _h of act_view) is covered
+	while :; do
+		_n=${#VW[@]}
+		if ((_top + _h > _n && !PBK_T[${#PBK_T[@]} - 1])); then
+			pb_fetch next || break
+		elif ((_top < 0 && !PBK_H[0])); then
+			pb_fetch prev || break
+		else
+			break
+		fi
+	done
+	_n=${#VW[@]}
+}
+
+pb_foot() { # var row : where the line at index row is, for the footer
+	local _i _s=0 _k=${#PBK_N[@]} _t="" _e=$2 _m=" · more below"
+	for ((_i = 0; _i < _k - 1; _i++)); do
+		((_e < _s + PBK_N[_i])) && break
+		_s=$((_s + PBK_N[_i]))
+	done
+	if [[ -n ${PBK_LN[_i]} ]]; then
+		_e=$((PBK_LN[_i] + _e - _s))
+		_s=$((_e - _h + 1))
+		((_s < 1)) && _s=1
+		_t="lines $_s-$_e${PB_LINES:+ of $PB_LINES}"
+	else
+		_t=${PBK_LAB[_i]}
+	fi
+	(($2 >= ${#VW[@]} - 1 && PBK_T[_k - 1])) && _m=" · end"
+	[[ -n $_t ]] || _m=${_m# · }
+	printf -v "$1" '%s' "$_t$_m"
+}
+
+pb_stopped() { # Esc (bash 4+) or Ctrl-C during a long search
+	((PB_STOP)) && return 0
+	((BASH_VERSINFO[0] >= 4)) && read -t 0 || return 1
+	read_ev
+	[[ $EV == ESC || $EV == CTRLC || $EV == KEY:q ]]
+}
+
+pb_search() { # text from step : past the loaded lines when needed -> _top ; 1 = not found
+	local PB_STOP=0 _rc=1 _w=end _i
+	if act_find "$1" "$2" "$3" 1; then
+		_top=$AF
+		return 0
+	fi
+	(($3 < 0)) && _w=start
+	PB_Q=$1 PB_DIR=$3
+	if ((PB_FIND)); then
+		if ((!($3 > 0 ? PBK_T[${#PBK_T[@]} - 1] : PBK_H[0]))) && pb_fetch find; then
+			_top=0 AF=0
+			return 0
+		fi
+		PB_NOTE="not found up to the $_w"
+		return 1
+	fi
+	trap 'PB_STOP=1' INT
+	_w="not found up to the $_w"
+	while :; do
+		if (($3 > 0)); then pb_fetch next || break; else pb_fetch prev || break; fi
+		if (($3 > 0)); then _i=$((${#VW[@]} - PB_GOT)); else _i=$((PB_GOT - 1)); fi
+		act_find "$1" "$_i" "$3" 1 && _rc=0 && _top=$AF && break
+		pb_stopped && _w="search stopped here · n goes on" && break
+	done
+	trap ':' INT
+	if ((_rc)); then
+		PB_NOTE=$_w
+		if (($3 > 0)); then _top=$((${#VW[@]} - _h)); else _top=0; fi
+		((_top < 0)) && _top=0
+	fi
+	return "$_rc"
+}
+
+# It draws in the body, so what it showed last stays on the screen for a
+# question that follows. Keys are read from the terminal even when the caller's
+# stdin is a file.
+act_view() { # title [end] : show VW, or the block source PB_FN
+	local _t=$1 _top=0 _left=0 _h _n=${#VW[@]} _i _l _b _w _q="" _s _a _z _k _f _p="" _hit=-1 EV_TICK=0
 	act_raw
 	_h=$((ACT_BOT - ACT_TOP + 1))
-	[[ ${2:-} == end ]] && _top=$_n
+	if [[ -n $PB_FN ]]; then
+		PBK_N=()
+		if [[ ${2:-} == end ]]; then pb_fetch last; else pb_fetch first; fi
+		_n=${#VW[@]}
+		[[ ${2:-} == end ]] && _top=$((_n - _h))
+	elif [[ ${2:-} == end ]]; then
+		_top=$_n
+	fi
 	while :; do
 		_w=$((COLS - 3))
+		[[ -n $PB_FN ]] && pb_fill
 		((_top > _n - _h)) && _top=$((_n - _h))
 		((_top < 0)) && _top=0
 		if ((BASH_VERSINFO[0] < 4)) || ! read -t 0; then
@@ -3018,12 +3418,21 @@ act_view() { # title [end] : show VW
 			printf '%s\e[?7h' "$_b"
 			_z=$((_top + _h))
 			((_z > _n)) && _z=$_n
-			_f="lines $((_top + 1))-$_z of $_n"
+			if [[ -n $PB_FN ]]; then
+				pb_foot _f $((_z - 1))
+			else
+				_f="lines $((_top + 1))-$_z of $_n"
+			fi
 			((_left)) && _f+=" · column $((_left + 1))"
 			[[ -n $_q ]] && _f+=" · /$_q"
+			[[ -n $PB_NOTE ]] && _f="$PB_NOTE · $_f"
+			PB_NOTE=""
 			act_fit _f "$_f"
 			act_fit _l "$_t"
-			if ((COLS >= 84)); then
+			if [[ -n $PB_HINT ]]; then
+				_k="↑↓ PgUp PgDn scroll · ←→ sideways · g G ends · / search · $PB_HINT · q back"
+				((${#_k} > COLS - 4)) && _k="↑↓ ←→ g G · / · $PB_HINT · q back"
+			elif ((COLS >= 84)); then
 				_k="↑↓ PgUp PgDn scroll · ←→ sideways · g G ends · / search · n N next · q back"
 			else
 				_k="↑↓ scroll · ←→ · / search · q back"
@@ -3031,43 +3440,97 @@ act_view() { # title [end] : show VW
 			act_fit _k "$_k"
 			act_dock "$B$_l$R" "$DI$_f$R" "$DI$_k$R"
 		fi
-		read_ev || break
+		if [[ -n $_p ]]; then
+			EV=$_p
+			_p=""
+		else
+			read_ev || break
+		fi
+		_i=${#PBK_N[@]}
 		case $EV in
 		UP | KEY:k) _top=$((_top - 1)) ;;
 		DOWN | KEY:j) _top=$((_top + 1)) ;;
 		PGUP) _top=$((_top - _h + 1)) ;;
 		PGDN | 'KEY: ') _top=$((_top + _h - 1)) ;;
-		HOME | KEY:g) _top=0 _left=0 ;;
-		END | KEY:G) _top=$_n ;;
+		HOME | KEY:g)
+			[[ -n $PB_FN ]] && ((!PBK_H[0])) && pb_fetch first keep
+			_top=0 _left=0
+			;;
+		END | KEY:G)
+			# Read again even at the end: a live log has grown meanwhile.
+			[[ -n $PB_FN ]] && pb_fetch last
+			_top=$((${#VW[@]} - _h))
+			;;
 		RIGHT | KEY:l) _left=$((_left + 8)) ;;
 		LEFT | KEY:h) _left=$((_left > 8 ? _left - 8 : 0)) ;;
 		MOUSE:64*) _top=$((_top - 3)) ;;
 		MOUSE:65*) _top=$((_top + 3)) ;;
-		KEY:/)
-			act_edit 0 "Search (empty: no search)" ""
-			_q=$AE_VAL
-			[[ -n $_q ]] && act_find "$_q" "$_top" 1 && _top=$AF
+		KEY:/ | KEY:n | KEY:N)
+			_z=1 _a=$((_top + 1))
+			if [[ $EV == KEY:/ ]]; then
+				act_edit 0 "Search (empty: no search)" ""
+				_q=$AE_VAL _a=$_top
+			else
+				# From the last hit while it is in view: near the end it is not at the top.
+				[[ $EV == KEY:N ]] && _z=-1 _a=$((_top - 1))
+				((_hit >= _top && _hit < _top + _h)) && _a=$((_hit + _z))
+			fi
+			if [[ -n $_q ]]; then
+				if [[ -n $PB_FN ]]; then pb_search "$_q" "$_a" "$_z"; else act_find "$_q" "$_a" "$_z" && _top=$AF; fi && _hit=$AF
+			fi
 			;;
-		KEY:n) [[ -n $_q ]] && act_find "$_q" "$((_top + 1))" 1 && _top=$AF ;;
-		KEY:N) [[ -n $_q ]] && act_find "$_q" "$((_top - 1))" -1 && _top=$AF ;;
 		RESIZE)
 			act_resized
 			_h=$((ACT_BOT - ACT_TOP + 1))
 			;;
 		ENTER | ESC | KEY:q | KEY:Q | KEY:b) break ;;
+		KEY:*)
+			if [[ $EV == KEY:f && -n $PB_FN && -n ${PB_FOLLOW[0]:-} ]]; then
+				act_resized
+				act_status "following live"
+				act_cooked
+				"${PB_FOLLOW[@]}"
+				act_raw
+				act_resized
+				pb_fetch last
+				_top=$((${#VW[@]} - _h)) _left=0
+			elif [[ -n $PB_KEYFN ]]; then
+				PB_GO=first
+				if "$PB_KEYFN" "${EV#KEY:}"; then
+					pb_fetch "$PB_GO"
+					_top=0 _left=0
+					[[ $PB_GO == last ]] && _top=$((${#VW[@]} - _h))
+				fi
+			fi
+			;;
 		esac
+		# A held key must not queue up reads: drop its repeats that came in
+		# while a block was loading, keep any other key.
+		if [[ -n $PB_FN ]] && ((BASH_VERSINFO[0] >= 4)); then
+			_b=$_top
+			pb_fill
+			if ((_b != _top || _i != ${#PBK_N[@]})); then
+				_l=$EV
+				while read -t 0; do
+					read_ev || break
+					[[ $EV == "$_l" ]] || { _p=$EV && break; }
+				done
+			fi
+		fi
 	done
 	printf '\e[%s;1H\n' "$ACT_BOT"
 	act_cooked
 	ACT_VIEWED=1
+	PB_FN="" PB_FIND=0 PB_KEYFN="" PB_HINT="" PB_LINES="" PB_NOTE="" PB_FOLLOW=()
 }
 
 AF=0
-act_find() { # text from step : the next line of VW with the text -> AF, wrapping around
+act_find() { # text from step [1 = stop at the ends] : the next line of VW with the text -> AF
 	local _i=$2 _c=0 _n=${#VW[@]} _set=0 _rc=1 _l
 	shopt -q nocasematch || _set=1
 	shopt -s nocasematch
 	while ((_c < _n)); do
+		((${4:-0} && (_i < 0 || _i >= _n))) && break
 		_i=$(((_i + _n) % _n))
 		_l=${VW[_i]#x}
 		if [[ $_l == *"$1"* ]]; then
@@ -3079,6 +3542,259 @@ act_find() { # text from step : the next line of VW with the text -> AF, wrappin
 	done
 	((_set)) && shopt -u nocasematch
 	return "$_rc"
+}
+
+# The block source for files: cursors are byte offsets at line starts, so any
+# place in a file of any size costs one seek and one block.
+PB_FILE=""  # the file
+PB_PREP=0   # 1 = act_prep's output (no further cleaning, line numbers known)
+PB_SIZE=0
+pb_size() { # file -> PB_SIZE (-1 = no answer)
+	PB_SIZE=-1
+	read -r _ _ _ _ PB_SIZE _ < <(r_root "$1" ls -lnLd -- "$1" 2>/dev/null)
+	[[ $PB_SIZE =~ ^[0-9]+$ ]] || PB_SIZE=-1
+}
+
+pb_mb() { # var bytes : "12.3 MB"
+	if (($2 < 1048576)); then
+		printf -v "$1" '%s KB' "$((($2 + 1023) / 1024))"
+	else
+		printf -v "$1" '%s.%s MB' "$(($2 / 1048576))" "$(($2 % 1048576 * 10 / 1048576))"
+	fi
+}
+
+pb_bytes() { # offset count : that part of PB_FILE, NULs made harmless so that awk can count
+	# shellcheck disable=SC2094
+	r_root "$PB_FILE" tail -c "+$(($1 + 1))" -- "$PB_FILE" 2>/dev/null | head -c "$2" | LC_ALL=C tr '\000' '?'
+}
+
+pb_file() { # op cursor
+	local _a=0 _z _n _x _y _ln="" _m="$BG_DIR/block.m" _op=$1
+	if ((!PB_PREP)); then
+		pb_size "$PB_FILE"
+		if ((PB_SIZE < 0)); then
+			printf 'cannot read %s\n' "$PB_FILE"
+			return 1
+		fi
+	fi
+	case $_op in
+	first) ((PB_PREP)) && _ln=1 ;;
+	find)
+		_a=$2 _n=$((PB_SIZE - $2))
+		((PB_DIR < 0)) && _a=0 _n=$2
+		((_n > 0)) || return 1
+		_x="" _y=""
+		: >"$_m"
+		pb_bytes "$_a" "$_n" | PB_Q=$PB_Q LC_ALL=C awk -v BINMODE=3 -v d="$PB_DIR" -v prep="$PB_PREP" '
+			BEGIN { q = tolower(ENVIRON["PB_Q"]) }
+			index(tolower(prep ? substr($0, 2) : $0), q) { o = p + 0; l = NR; f = 1; if (d > 0) exit }
+			{ p += length($0) + 1 }
+			END { if (f) print o, l }' >"$_m"
+		read -r _x _y <"$_m"
+		[[ -n $_x ]] || return 1
+		_a=$((_a + _x))
+		if ((PB_PREP)); then
+			_ln=$_y
+			((PB_DIR > 0)) && _ln=$((PBK_LN[${#PBK_LN[@]} - 1] + PBK_N[${#PBK_N[@]} - 1] + _y - 1))
+		fi
+		;;
+	next)
+		_a=$2
+		((PB_PREP)) && _ln=$((PBK_LN[${#PBK_LN[@]} - 1] + PBK_N[${#PBK_N[@]} - 1]))
+		;;
+	last | prev)
+		_z=$2
+		[[ $_op == last ]] && _z=$PB_SIZE
+		((_z > PB_SIZE)) && _z=$PB_SIZE # the log was emptied or rotated
+		_a=$((_z > PB_BYTES ? _z - PB_BYTES : 0))
+		;;
+	esac
+	_n=$PB_BYTES
+	case $_op in
+	last | prev) _n=$((_z - _a)) _x=0 ;;
+	*)
+		((_a + _n > PB_SIZE)) && _n=$((PB_SIZE - _a))
+		_x=1
+		;;
+	esac
+	PB_A=$_a PB_Z=$_a
+	if ((_n <= 0)); then
+		PB_H=$((_a == 0)) PB_T=1
+		return 0
+	fi
+	# Whole lines only: forwards the cut last line waits for the next block,
+	# backwards the cut first one belongs to the block before. A line longer
+	# than a block is shown in pieces.
+	: >"$_m"
+	pb_bytes "$_a" "$_n" | PB_M=$_m LC_ALL=C awk -v BINMODE=3 -v n="$_n" -v fwd="$_x" \
+		-v edge="$((_x ? _a + _n >= PB_SIZE : _a == 0))" '
+		!fwd && !edge && NR == 1 { held = $0; h = length($0) + 1; next }
+		{
+			l = length($0) + 1
+			if (p + l > n - h) {
+				if (fwd && !edge && p > 0) exit
+				l = n - h - p
+			}
+			p += l; c++
+			print
+		}
+		END {
+			if (h && !c) { print held; c = 1; h = 0; p = n }
+			print h + 0, h + p, c + 0 > ENVIRON["PB_M"]
+		}'
+	_x=0 _y=$_n _z=1
+	read -r _x _y _z <"$_m"
+	if ((${_z:-0} == 0)); then
+		printf 'cannot read %s\n' "$PB_FILE"
+		return 1
+	fi
+	PB_A=$((_a + ${_x:-0})) PB_Z=$((_a + ${_y:-_n}))
+	PB_H=$((PB_A == 0)) PB_T=$((PB_Z >= PB_SIZE))
+	if ((PB_PREP)); then
+		case $_op in
+		last) _ln=$((PB_LINES - _z + 1)) ;;
+		prev) _ln=$((PBK_LN[0] - _z)) ;;
+		esac
+		PB_LN=$_ln
+	else
+		pb_mb _x "$PB_Z"
+		pb_mb _y "$PB_SIZE"
+		PB_LAB="$_x of $_y ($((PB_SIZE ? PB_Z * 100 / PB_SIZE : 100))%)"
+	fi
+	return 0
+}
+
+pb_span() { # first last ("YYYY-MM-DD?HH:MM:SS…") -> PB_LAB
+	local _a="${1:0:10} ${1:11:8}" _z="${2:0:10} ${2:11:8}"
+	[[ ${1:0:10} == "${2:0:10}" ]] && _z=${2:11:8}
+	PB_LAB="$_a → $_z"
+}
+
+# The block source for the systemd journal. A cursor is "i:C" (from entry C on)
+# or "a:C" (after it), read in the direction of the block, so the two ends of a
+# block never repeat or lose an entry.
+PB_JC=() # the command: journalctl --no-pager -q -o short-iso [filters]
+PB_JN=500
+pb_journal() { # op cursor
+	local _c=$2 _rev=0 _x _n=0 _cur="" _f="" _l="" _m="$BG_DIR/block.m"
+	local -a _a
+	case $1 in
+	first)
+		_x=""
+		IFS= read -r _x < <("${PB_JC[@]}" -o json 2>/dev/null)
+		_x=${_x#*__CURSOR\"}
+		_x=${_x#*\"}
+		_c=""
+		[[ -n $_x ]] && _c="i:${_x%%\"*}"
+		;;
+	last) _rev=1 _c="" ;;
+	prev) _rev=1 ;;
+	esac
+	_a=(-n "$PB_JN" --show-cursor)
+	((_rev)) && _a+=(-r)
+	case $_c in
+	i:*) _a+=("--cursor=${_c#i:}") ;;
+	a:*) _a+=("--after-cursor=${_c#a:}") ;;
+	esac
+	: >"$_m"
+	"${PB_JC[@]}" "${_a[@]}" 2>&1 | PB_M=$_m LC_ALL=C awk -v rev="$_rev" '
+		/^-- cursor: / { cur = substr($0, 12); next }
+		/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ {
+			n++; l = substr($0, 1, 19)
+			if (f == "") f = l
+			e[++k] = $0
+			next
+		}
+		/^-- / || !k { e[++k] = $0; next }
+		{ e[k] = e[k] "\n" $0 }
+		END {
+			if (rev) for (i = k; i > 0; i--) print e[i]
+			else for (i = 1; i <= k; i++) print e[i]
+			print n + 0, k + 0 > ENVIRON["PB_M"]
+			print cur > ENVIRON["PB_M"]
+			if (rev) print l, f > ENVIRON["PB_M"]
+			else print f, l > ENVIRON["PB_M"]
+		}'
+	{
+		read -r _n _x
+		IFS= read -r _cur
+		read -r _f _l
+	} <"$_m"
+	if ((${_n:-0} == 0)); then
+		((${_x:-0} > 0)) && return 1 # its message is the output
+		PB_H=1 PB_T=1
+		return 0
+	fi
+	if ((_rev)); then
+		PB_A="a:$_cur" PB_H=$((_n < PB_JN))
+		case $_c in
+		i:*) PB_Z="a:${_c#i:}" ;;
+		a:*) PB_Z="i:${_c#a:}" ;;
+		*) PB_T=1 ;;
+		esac
+	else
+		PB_Z="a:$_cur" PB_T=$((_n < PB_JN))
+		case $_c in
+		i:*) PB_A="a:${_c#i:}" ;;
+		a:*) PB_A="i:${_c#a:}" ;;
+		esac
+		[[ $1 == first ]] && PB_H=1
+	fi
+	pb_span "$_f" "$_l"
+	return 0
+}
+
+page_journal() { # journalctl-command... : that journal in the viewer, newest entry first on screen
+	# sudo asks for its password here, on the open screen; refused = no viewer
+	if [[ $1 == as_root ]] && needs_sudo && ! as_root "$2" -n 0 -q >/dev/null; then
+		PB_FOLLOW=() ACT_RES="${YE}not opened, it needs root$R"
+		return 1
+	fi
+	PB_JC=("$@")
+	page_blocks pb_journal end
+}
+
+# Show an act_prep result ("lines bytes" beside it in FILE.m): small ones from
+# memory, bigger ones a block at a time.
+act_show() { # prepared-file title [end]
+	local _l="" _b=""
+	[[ -r $1.m ]] && read -r _l _b <"$1.m"
+	if [[ -z $_b ]]; then # cut short by Ctrl-C
+		pb_size "$1"
+		_b=$PB_SIZE
+	fi
+	if ((_b <= PB_BYTES * 4)); then
+		PB_FN=""
+		act_load "$1"
+	else
+		[[ -n $_l ]] || read -r _l _ < <(wc -l <"$1")
+		PB_FN=pb_file PB_FILE=$1 PB_PREP=1 PB_FIND=1 PB_SIZE=$_b PB_LINES=$_l
+	fi
+	if [[ -t 0 ]]; then act_view "$2" "${3:-}"; else act_view "$2" "${3:-}" </dev/tty; fi
+}
+
+page_blocks() { # FN [end] : a block source in the viewer (the contract is above)
+	if ((!ACT_ON)) || ! bg_dir; then
+		if [[ ${2:-} == end ]]; then "$1" last ""; else "$1" first ""; fi
+		return
+	fi
+	PB_FN=$1
+	[[ -n ${PB_FOLLOW[0]:-} ]] && PB_HINT="f follow live"
+	if [[ -t 0 ]]; then act_view "$ACT_TITLE" "${2:-}"; else act_view "$ACT_TITLE" "${2:-}" </dev/tty; fi
+	return 0
+}
+
+page_file() { # file [end] : a file of any size in the viewer
+	if ((!ACT_ON)); then
+		r_root "$1" cat -- "$1"
+		return
+	fi
+	if [[ ! -r $1 ]] && needs_sudo && ! as_root tail -c 1 -- "$1" >/dev/null; then
+		PB_FOLLOW=() ACT_RES="${YE}not opened, it needs root$R" # see page_journal
+		return 1
+	fi
+	PB_FILE=$1 PB_PREP=0 PB_FIND=1
+	page_blocks pb_file "${2:-}"
 }
 
 term_open() { # title
@@ -3141,8 +3857,7 @@ act_wait() { # the result stays up until Enter; a long output can be scrolled
 	local _k _n=0 EV_TICK=0
 	_k="Enter return to $TUI_NAME"
 	if [[ -n $ACT_LOG && -s $ACT_LOG ]]; then
-		act_prep <"$ACT_LOG" >"$ACT_LOG.v" 2>/dev/null && act_load "$ACT_LOG.v"
-		_n=${#VW[@]}
+		act_prep "$ACT_LOG.v.m" <"$ACT_LOG" >"$ACT_LOG.v" 2>/dev/null && read -r _n _ <"$ACT_LOG.v.m"
 		((_n > ACT_BOT - ACT_TOP - 2)) && _k+=" · ↑ scroll the output ($_n lines)"
 	fi
 	act_fit _k "$_k"
@@ -3154,7 +3869,7 @@ act_wait() { # the result stays up until Enter; a long output can be scrolled
 		case $EV in
 		ENTER | ESC | KEY:q | KEY:Q | KEY:b) break ;;
 		UP | PGUP | HOME | KEY:k | KEY:v | MOUSE:64*)
-			((_n)) && act_view "Output — $ACT_TITLE" end && break
+			((_n)) && act_show "$ACT_LOG.v" "Output — $ACT_TITLE" end && break
 			;;
 		RESIZE) act_resized ;;
 		esac
@@ -3778,10 +4493,11 @@ page() { # cmd... : long output in the viewer; what fits the screen is just prin
 	ACT_SEQ=$((ACT_SEQ + 1))
 	_f="$BG_DIR/page.$ACT_SEQ"
 	act_status "reading…"
-	("$@") 2>&1 | act_prep >"$_f"
-	act_load "$_f"
-	_n=${#VW[@]}
-	for ((_i = 0; _i < _n && _i < ACT_BOT; _i++)); do
+	("$@") 2>&1 | act_prep "$_f.m" >"$_f"
+	_n=$ACT_BOT # unknown when Ctrl-C ended it: the viewer sorts it out
+	[[ -r $_f.m ]] && read -r _n _ <"$_f.m"
+	if ((_n < ACT_BOT)); then act_load "$_f"; else _w=1; fi
+	for ((_i = 0; _i < _n && _i < ACT_BOT && !_w; _i++)); do
 		strip_to _l "${VW[_i]}"
 		((${#_l} > COLS - 1)) && _w=1 && break
 	done
@@ -3792,28 +4508,30 @@ page() { # cmd... : long output in the viewer; what fits the screen is just prin
 	fi
 	_l=""
 	((PAGE_END)) && _l=end
-	if [[ -t 0 ]]; then act_view "$ACT_TITLE" "$_l"; else act_view "$ACT_TITLE" "$_l" </dev/tty; fi
+	act_show "$_f" "$ACT_TITLE" "$_l"
 	return 0
 }
 
 act_list() { # stdin : a list to read before a question; one too long for the screen opens the viewer first
-	local _f _n _i _r
+	local _f _n=0 _i _r _l
 	if ((!ACT_ON)) || [[ -z $BG_DIR ]]; then
 		cat
 		return
 	fi
 	_f="$BG_DIR/list.$ACT_SEQ"
-	act_prep >"$_f"
-	act_load "$_f"
-	_n=${#VW[@]}
+	act_prep "$_f.m" >"$_f"
+	read -r _n _ <"$_f.m"
 	_r=$((ACT_BOT - ACT_TOP - 8))
 	((_r < 3)) && _r=3
 	if ((_n > _r)); then
-		act_view "$ACT_TITLE — the full list, q goes on to the question" </dev/tty
+		act_show "$_f" "$ACT_TITLE — the full list, q goes on to the question" </dev/tty
 	else
 		_r=$_n
 	fi
-	for ((_i = 0; _i < _r; _i++)); do printf '%s%s\n' "${VW[_i]#x}" "$R"; done
+	for ((_i = 0; _i < _r; _i++)); do
+		IFS= read -r _l
+		printf '%s%s\n' "${_l#x}" "$R"
+	done <"$_f"
 	((_n > _r)) && printf '    %s… and %s more lines%s\n' "$DI" "$((_n - _r))" "$R"
 	return 0
 }
@@ -3830,6 +4548,50 @@ act_after() { # name exit-code ; the caller calls init_term next
 	act_wait
 	printf '\e[r'
 	ACT_ON=0
+}
+
+# Open another tool over this UI and come back (DESIGN.md §6): the one
+# hand-off, used by the toolbox and by tools that open each other. The shell
+# never shows through. HOST_TOOL_RC tells the caller what was chosen:
+# HOST_RC_QUIT = quit everything (the screen is left as it is), HOST_RC_BACK =
+# straight back, anything else = its output was shown until Enter.
+host_tool() { # name cmd...
+	draw_handoff "$1" # first: term_suspend's stty is a fork (up to a second)
+	term_suspend
+	TOOLBOX_HOST=1 "${@:2}"
+	HOST_TOOL_RC=$?
+	((HOST_TOOL_RC == HOST_RC_QUIT)) && return 0
+	((HOST_TOOL_RC == HOST_RC_BACK)) || act_after "$1" "$HOST_TOOL_RC"
+	# The fork first, while the old frame is still up; then clear and draw.
+	refresh_size
+	init_term
+	printf '\e[2J\e[H'
+}
+
+sheet_open_tool() { # name : a sheet tool opens a neighbour; 1 = it did not open
+	action_busy && return 1
+	if [[ ! -r $TUI_ROOT/cli.sh || ! -r $TUI_ROOT/tools/$1/tool.conf ]]; then
+		toast "the $1 tool is not installed beside this one" "$YE"
+		return 1
+	fi
+	bg_stop
+	JOB=""
+	host_tool "$1" bash "$TUI_ROOT/cli.sh" "$1"
+	if ((HOST_TOOL_RC == HOST_RC_QUIT)); then
+		QUIT_NOW=1
+		host_exit quit
+		return 0
+	fi
+	toast "back from $1" "$MU"
+	on_return
+	return 0
+}
+
+sheet_jump() { # what O does here : open the tool the selected row belongs to
+	JT=""
+	sel_gi && jump_to "$GI"
+	if [[ -n $JT ]]; then sheet_open_tool "$JT"; else not_here O "$1"; fi
+	return 0
 }
 
 # Running this file directly is always a mistake: it defines names, it does

@@ -64,7 +64,11 @@ delete + add, previewed together.
 **Lockout guard and timed rollback.** `guard` compares "SSH reachable now"
 with "after the change" for the session in `SSH_CONNECTION` (Windows: as
 `sshd.exe`); a change that would cut it needs the port typed back. Turning
-the firewall on offers to add an allow for the SSH port first. Risky changes
+the firewall on offers to add an allow for the SSH port first. A preset's
+deny rules go through `guard` too, each against today's rules (so a preset
+that allows SSH first may still ask; one typed port covers the whole preset).
+A restore cannot be modelled, so over SSH it always wants the port (`ssh_ack`).
+Risky changes
 — on/off, policies, profile/zone targets, deny/reject adds, deletes of
 allow rules, edits, restores, and every change made over SSH — arm a
 rollback first: a backend-native snapshot (`tar` of `/etc/ufw` or
@@ -73,7 +77,15 @@ v4+v6, `netsh advfirewall export`, ALF global state), checked to be
 non-empty, then `nohup sh state/rollback-<stamp>.sh` started as root; it
 sleeps `FW_ROLLBACK`+5 s and restores unless its own
 `rollback-<stamp>.token` is gone (one script and token per change, so an
-older timer never runs a newer script). The keep prompt is `read -t`; "y"
+older timer never runs a newer script). Removing the token is the claim: the
+timer and the answer both use `rm` without `-f`, and only one succeeds. The
+keep prompt waits for what is left of `FW_ROLLBACK` since the timer started
+(`ARM_AT`); with nothing left the change is undone without asking, and a "y"
+that comes after the timer fired is reported as undone and the snapshot is
+restored once more. `undo_now` removes the token only after the restore
+worked, so a failed or interrupted undo is said in red and left to the timer.
+A pending deny of an IPv6 network is assumed to hold an IPv6 session (no
+prefix arithmetic). The keep prompt is `read -t`; "y"
 removes the token, "n" / no answer / EOF restores at once, and a killed
 session leaves the timer to do it. The status sheet shows an armed timer
 (Enter keeps, `U` undoes now). nft and iptables can save the live rules for

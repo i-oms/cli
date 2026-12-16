@@ -184,7 +184,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   processes: liveness, waiting, the signal command per OS, guard lists,
   TERM → KILL escalation; proc and ports), `lib/docker.sh` (`dk` /
   `dk_tty`: docker with Git Bash's path conversion off, winpty under
-  mintty) and `lib/util.sh` (`ut_tmo`, a watchdog for commands, since
+  mintty; `dk_log_blocks`) and `lib/util.sh` (`ut_tmo`, a watchdog for commands, since
   macOS has no `timeout`; `ut_clip`, the clipboard helper of ssh and net).
 
 There is no build step, no package manager, no test framework, and no runtime
@@ -556,7 +556,8 @@ action that removes the launcher command (confirmed on an action screen, toast o
 return), compact mode below 64×16 and a clipped notice below 40×8. Its preferences live in
 `settings.conf` at the repo root (next to the dispatcher's entry). Launching a
 tool from the TUI holds it in the dispatcher, not in place of it, and never
-drops to the shell screen: `term_suspend` leaves raw mode but keeps the
+drops to the shell screen (`host_tool` in `lib/tui.sh`, which tools use too to
+open each other): `term_suspend` leaves raw mode but keeps the
 alternate screen, `draw_handoff` shows `CLI TOOLBOX › <tool>` with an
 "opening <tool>…" line, and the tool runs as a child on that same screen. A
 hosted tool ends with `leave_term`, which hands the screen back as it is, so
@@ -1059,6 +1060,11 @@ Do not "fix" it by clipping the line afterwards.
   sheet layer into the library was verified by rendering 597 docker frames
   before and after and comparing them byte for byte; do the same when
   changing `sheet_*` (it now draws four tools).
+- **Open another tool only through `host_tool`** (`lib/tui.sh`; a sheet tool
+  uses `sheet_open_tool NAME`, or `sheet_jump` with a `jump_to` hook on `O`).
+  The library unsets `TOOLBOX_HOST` when it is sourced, and `cli.sh <tool>`
+  sources it, so `run_tool` exports the mark again before its `exec`; without
+  that the inner tool runs as standalone and `q` / `Q` lose their meaning.
 - **Leave a hosted tool through `host_exit`, never a bare `return 1`.** The
   exit code is the toolbox's only signal: 200 = back to the list, 201 = quit
   everything, anything else = "show the output, wait for Enter". A tool that
@@ -1068,10 +1074,27 @@ Do not "fix" it by clipping the line afterwards.
   `run_shown` and `run_tty` (DESIGN.md §5). A program that asks on stdout must
   be in `act_direct`, or its prompt sits unseen in the capture file; one that
   needs the whole terminal goes through `run_tty`.
+- **Never show "the last N lines" of something longer.** Open it with
+  `page_file`, `page_journal` or `page_blocks` (`lib/tui.sh` "The viewer";
+  `dk_log_blocks` in `lib/docker.sh`). A block source runs in the current shell
+  and sets `PB_A` / `PB_Z` / `PB_H` / `PB_T`. Its cursor is a position that stays
+  valid while the log grows (byte offset, journal cursor, time stamp, record
+  number), never "line N from the end". A log that needs root is passed as
+  `page_journal as_root journalctl …` or a plain `page_file`: both ask for the
+  password before the viewer opens, so a tool does not check it itself. Walk a new source from both ends and
+  `cmp` the result with the original. `awk` on Git Bash drops CRs unless it gets
+  `-v BINMODE=3`, which breaks byte offsets; `docker logs --until T --tail N`
+  answers nothing.
 - **A timed-out `read` may still have read a key.** When a key lands as the
   time runs out, bash reports a timeout but leaves the character in the
   variable; ignoring it lost about 3% of steady typing. `read_ev` checks the
   variable and uses `-d ""` so that an LF is seen there too.
+- **Select text mode lives inside `read_ev`.** `Ctrl-T` (`select_mode`,
+  DESIGN.md §6) opens on the read after the key, so the caller first draws a
+  frame it skipped; it blocks there and returns `NONE`, never `RESIZE`: an action
+  screen answers `RESIZE` by wiping its output. `Tab` calls the tool's
+  `build_details 0` with `SEL_FULL=1`, so cut detail text with `fit_to`,
+  `det_field` or `dl_wrap`; a value shortened by hand stays short there.
 - **A trapped signal does not interrupt `read`.** Bash restarts the read after
   running the trap, and a plain blocking `read` even defers the trap until a
   key arrives (measured on bash 5.3). That is why resize detection

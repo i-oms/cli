@@ -82,6 +82,8 @@ offers to watch the first. `S` runs `sudo -v` in the open terminal, then
 scans with `sudo -n` (S again goes back; an expired sudo falls back with a
 note). `p` hides loopback-only rows, `A` cycles off/2/5/10 s.
 
+**Jump** (`O`, `jump_to`, AGENTS.md §8 `host_tool`): docker for a port published by a container, else firewall; listeners only.
+
 **Detail pane** (U1). Sections `owner` / `socket` / `clients`. A
 listener's clients are a state stack (established / close-wait / other;
 one state stays a plain row — `TIME_WAIT` is dropped by the parser) and

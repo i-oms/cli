@@ -981,6 +981,14 @@ conn_states() { # established close-wait other other-word : a state stack (one s
 	fi
 }
 
+jump_to() { # listener index -> JT : its container's tool, else the firewall for the port
+	local v
+	JT=""
+	((SHEET == 0)) || return 0
+	v="_PK_${P_PROTO[$1]}_${P_PORT[$1]}"
+	if [[ -n ${!v:-} ]]; then JT=docker; else JT=firewall; fi
+}
+
 det_listen() {
 	local i=$1 v k sc fam
 	l_state "$i"
@@ -1022,7 +1030,8 @@ det_listen() {
 	fi
 	cta_mark
 	dl_cta "$SC2" "$SS" "actions"
-	dl_keys "K|kill" "t|stop owner" "v|view" "i|watch" "f|free port"
+	jump_to "$i"
+	dl_keys "K|kill" "t|stop owner" "v|view" "i|watch" "f|free port" "O|open $JT"
 }
 
 det_conn() {
@@ -1267,6 +1276,7 @@ draw_help() {
 		"${A}owner${R}          ${B}K${R} kill (TERM, then KILL) ${DI}·${R} ${B}v${R} view process"
 		"               ${B}t${R} stop it properly: unit, container, service"
 		"${A}listening${R}      ${B}i${R} watch this port ${DI}·${R} ${B}f${R} find a free port"
+		"               ${B}O${R} open its tool: docker (container) or firewall"
 		"               ${B}p${R} hide loopback ${DI}·${R} ${B}S${R} rescan as root (all owners)"
 		"${A}check${R}          ${B}Enter${R} check one ${DI}·${R} ${B}R${R} check all ${DI}·${R} ${B}d${R} unwatch"
 		"${A}live${R}           ${B}A${R} auto-refresh off / 2 / 5 / 10 s"
@@ -1880,6 +1890,7 @@ handle_ev() {
 	KEY:S) do_sudo ;;
 	KEY:p) do_loopback ;;
 	KEY:A) do_auto ;;
+	KEY:O) sheet_jump "opens docker or firewall for a listening port (sheet 01)" ;;
 	KEY:r)
 		action_busy || {
 			toast "" ""

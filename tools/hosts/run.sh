@@ -2292,9 +2292,15 @@ do_import() { # I : names from a file or URL into a group
 	list=$TMPF
 	tmp="$TMPF.src"
 	case $src in
-	http://* | https://*)
+	http://*)
+		# Names from a list anyone on the way can change must not reach the hosts file.
+		printf '  %sRefused: http is not protected on the way here. Use the https address.%s\n' "$YE" "$R"
+		term_close "import cancelled: https only" "$YE"
+		return
+		;;
+	https://*)
 		if command -v curl >/dev/null 2>&1; then
-			run_shown curl -fsSL --max-time 120 --max-filesize 52428800 -o "$tmp" "$src"
+			run_shown curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 52428800 -o "$tmp" "$src"
 		elif command -v wget >/dev/null 2>&1; then
 			run_shown wget -q -T 120 -O "$tmp" "$src"
 		else

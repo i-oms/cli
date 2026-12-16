@@ -4,9 +4,9 @@
 #  Sites, config files, logs and the nginx service from one screen.
 #  Sheets 01 sites   02 config   03 logs   04 server (service, test, reload)
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
-#         Enter  main action: edit · follow log · run the server row
+#         Enter  main action: edit · open log · run the server row
 #         t enable/disable a site · start/stop the service
-#         e edit  v view  L follow logs  x empty a log file
+#         e edit  v view  L logs  x empty a log file
 #         i new site  I import your config file  C copy  n rename  d remove
 #         R test + reload  T config test  r refresh  / find  ? help  s set
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
@@ -733,7 +733,7 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	fi
 	case $SHEET in
 	0) [[ ${S_STATE[$GI]} == broken ]] && PRIM="remove the link" ;;
-	2) PRIM=follow ;;
+	2) PRIM=open ;;
 	3)
 		case $GI in
 		0) if [[ $RUNNING == running ]]; then PRIM=stop; else PRIM=start; fi ;;
@@ -790,6 +790,12 @@ det_empty() {
 	esac
 }
 
+jump_to() { # site index -> JT : ssl when the site has a certificate
+	JT=""
+	((SHEET == 0 && S_SSL[$1])) && [[ ${S_STATE[$1]} != broken ]] && JT=ssl
+	return 0
+}
+
 det_site() {
 	local i=$1 code=d st=${S_STATE[$1]} act=edit
 	det_head "${S_NAME[$i]}"
@@ -838,14 +844,15 @@ det_site() {
 	[[ -r ${S_PATH[$i]} ]] || DL+=("${YE}not readable — values need root${R}")
 	cta_mark
 	dl_cta "$code" "$st" "$act"
+	jump_to "$i"
 	case ${S_KIND[$i]} in
-	main | enabled-only) dl_keys "v|view" "L|logs" "R|reload" "T|test" ;;
-	linked) dl_keys "v|view" "L|logs" "d|remove link" "C|copy" "R|reload" ;;
+	main | enabled-only) dl_keys "v|view" "L|logs" "R|reload" "T|test" ${JT:+"O|open $JT"} ;;
+	linked) dl_keys "v|view" "L|logs" "d|remove link" "C|copy" "R|reload" ${JT:+"O|open $JT"} ;;
 	*)
 		if [[ $st == enabled ]]; then
-			dl_keys "t|disable" "v|view" "L|logs" "C|copy" "n|rename" "d|remove" "R|reload"
+			dl_keys "t|disable" "v|view" "L|logs" "C|copy" "n|rename" "d|remove" "R|reload" ${JT:+"O|open $JT"}
 		else
-			dl_keys "t|enable" "v|view" "C|copy" "n|rename" "d|remove" "R|reload"
+			dl_keys "t|enable" "v|view" "C|copy" "n|rename" "d|remove" "R|reload" ${JT:+"O|open $JT"}
 		fi
 		;;
 	esac
@@ -950,7 +957,7 @@ det_log() {
 	det_log_users "$i"
 	det_log_sizes "$i"
 	cta_mark
-	dl_cta "$code" "${G_KIND[$i]}" "follow (tail -f)"
+	dl_cta "$code" "${G_KIND[$i]}" "open it, newest lines first"
 	dl_keys "v|view" "x|empty file"
 }
 
@@ -1149,8 +1156,9 @@ draw_help() {
 		"${A}sites${R}          ${B}t${R} enable/disable ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
 		"               ${B}i${R} new site ${DI}·${R} ${B}I${R} import a file you have"
 		"               ${B}C${R} copy ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}L${R} logs"
+		"               ${B}O${R} open the ssl tool (a site with a certificate)"
 		"${A}config${R}         ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
-		"${A}logs${R}           ${B}Enter${R} follow ${DI}·${R} ${B}v${R} view ${DI}·${R} ${B}x${R} empty the file"
+		"${A}logs${R}           ${B}Enter${R} open ${DI}·${R} ${B}v${R} view ${DI}·${R} ${B}x${R} empty the file"
 		"${A}server${R}         ${B}t${R} start/stop ${DI}·${R} ${B}Enter${R} run the row"
 		"${A}any sheet${R}      ${B}R${R} test + reload ${DI}·${R} ${B}T${R} config test"
 		"${A}changes${R}        are tested; reload only when the test passes"
@@ -1338,7 +1346,7 @@ do_follow() { # L on sites (their logs) / Enter on logs
 	need_ngx || return
 	action_busy && return
 	local -a files=()
-	local f
+	local f a
 	sel_gi || return
 	case $SHEET in
 	0)
@@ -1363,9 +1371,14 @@ do_follow() { # L on sites (their logs) / Enter on logs
 		return
 		;;
 	esac
-	term_open "Follow — ${files[*]##*/}"
-	printf '  %slast 100 lines, following · Ctrl-C to stop%s\n\n' "$DI" "$R"
-	r_root "${files[0]}" tail -n 100 -f "${files[@]}"
+	term_open "Logs — ${files[*]##*/}"
+	f=${files[0]}
+	if ((${#files[@]} > 1)) && [[ ${files[1]} != "$f" ]]; then
+		ask a "  (a)ccess or (e)rror log? " a
+		[[ $a == [eE]* ]] && f=${files[1]}
+	fi
+	PB_FOLLOW=(r_root "$f" tail -n 50 -f "$f")
+	page_file "$f" end
 	term_close
 }
 
@@ -2063,6 +2076,7 @@ handle_ev() {
 	KEY:n) do_rename ;;
 	KEY:R) do_reload ;;
 	KEY:T) do_test ;;
+	KEY:O) sheet_jump "opens ssl for a site with a certificate" ;;
 	KEY:r)
 		action_busy || {
 			toast "" ""

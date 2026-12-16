@@ -85,6 +85,8 @@ reload), disable, conf.d rename toggle, edit unchanged/changed (stub
 `EDITOR`), empty a log, remove, background test+reload, `T`. Not verified:
 systemd/OpenRC/Homebrew/Windows service paths, `sudo -e`, and a real TTY.
 
+**Jump** (`O`, `jump_to`, AGENTS.md §8 `host_tool`): ssl, from a site with a certificate.
+
 **Detail pane** (U1). Sites group into `det_sub` sections (server / serves
 / files): every `listen` port, every `root` and `proxy_pass` target in the
 file (`parse_stmt` keeps them all with `add_word`, not only the first), the

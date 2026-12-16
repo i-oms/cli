@@ -315,7 +315,7 @@ redraw while the job runs.
 
 **Cancelling a job** — a job runs in its own process group, so `bg_stop` ends
 everything it started, not only the wrapper. `Esc` on the bare list (nothing
-marked, no overlay) calls `job_cancel`: a scan stops at once; a quick action
+marked, no kept search, no overlay) calls `job_cancel`: a scan stops at once; a quick action
 (`JOB=act`) may be half done, so the first `Esc` says so and a second one
 within 5 s stops it. The cancelled job reaches `job_collect` as died
 (`bg_poll` 2), so the tool resets its state there as for any failure; a
@@ -440,7 +440,7 @@ too narrow for 4 cells falls back to plain `det_field` rows.
 
 **Search** — activated with `/`; while active the prompt owns the whole tab
 row: `  / query▏`. Typing filters live; `Enter` keeps the filter, `Esc` clears
-it. If the query is too long, keep its tail and prefix `…`; the cursor is
+it, also later on the bare list (`search_drop`). If the query is too long, keep its tail and prefix `…`; the cursor is
 always visible. Zero results: empty state with the quoted query and an
 instruction to press `Esc`.
 
@@ -503,6 +503,15 @@ bold label, the input or result, and a dim key line. Inside it:
 - **Viewer** — `page CMD…`: long text, scrolled both ways, `/` `n` `N` search,
   `q` back; a short answer is just printed. `PAGE_END=1` opens at the end.
   Control sequences other than colors are made harmless. No `less`.
+- **Nothing is cut off, nothing is loaded whole** — a log, a table or a file
+  opens through `page_file FILE [end]`, `page_journal journalctl …` or
+  `page_blocks FN [end]`: the viewer reads a block at a time when the view
+  reaches an edge and drops blocks far from it. `g` / `G` go to the real start
+  and end, `/` searches on past the loaded part (`Esc` stops it). The footer says
+  where the view is and `more below` or `end`. Logs open at the newest line and
+  set `PB_FOLLOW`, so `f` follows live and `Ctrl-C` comes back. A source can add
+  keys (`PB_KEYFN`, named in the dock by `PB_HINT`).
+- **Lists with a row cap** say `+ more` in the footer, and `+` reads further.
 - **List before a question** — pipe it through `act_list`: one that does not
   fit opens in the viewer first, so nothing is confirmed unseen.
 - **Whole-terminal programs** — shells, editors, `docker exec -it`: `run_tty
@@ -534,6 +543,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `/`                                 | search                                                                                                                             |
 | `s`                                 | settings                                                                                                                           |
 | `?`                                 | help                                                                                                                               |
+| `Ctrl-T`                            | select text mode: the mouse belongs to the terminal until `Esc` (below)                                                            |
 | `q`, `Q`, `Ctrl-C`                  | quit and restore the terminal (standalone)                                                                                         |
 | `q`, `b`                            | hosted by the toolbox: back to the toolbox's tool list                                                                             |
 | `Q`, `Ctrl-C`                       | hosted by the toolbox: quit the tool and the toolbox                                                                               |
@@ -742,6 +752,13 @@ all/none  d remove all`; in compact layout the counter becomes
   the tool's output stays readable. The footer shows the leave keys from
   `host_keys` (`q back  Q quit` hosted, `q quit` standalone), and the help
   overlay lists them.
+- **Jumps between tools.** `O` opens the tool that knows more about the selected
+  row, as a hosted child: ports → docker (a container's port) or firewall, proc
+  → docker (a process in a container), docker and services → logs, nginx → ssl
+  (a site with a certificate). The detail pane shows `O open <tool>` only when
+  there is one; elsewhere the key says what it is for. `q` comes back with a
+  rescan and the toast `back from <tool>`, `Q` quits everything. The target
+  opens on its default sheet. (The disk tool's `O` is the file manager.)
 - **One screen, no shell in between.** Opening a tool from the toolbox never
   leaves the alternate screen: the toolbox calls `term_suspend` (raw mode and
   mouse off, screen kept) and `draw_handoff` (`<title>  › <tool>`, a rule, and
@@ -774,6 +791,16 @@ all/none  d remove all`; in compact layout the counter becomes
   tools the wheel scrolls the pane under the pointer (the details when they
   overflow), and a click on a scrollable detail pane focuses it instead of
   selecting the list row beside it.
+- **Select text mode** — `Ctrl-T`, anywhere keys are read (`read_ev` in
+  `lib/tui.sh` handles it; a tool does nothing). Mouse reporting goes off and
+  the screen freezes, so a plain drag selects text and the terminal's own key
+  copies it; background jobs run on and are applied afterwards. The last row
+  reads `SELECT TEXT Esc back · …`. `Tab` swaps the frozen frame for the selected
+  item's details alone: plain text from column 1 (no margin, so copies are
+  clean), nothing cut with `…`, long values wrapped by the terminal, the moving
+  keys scroll. An action screen has no `Tab` view. `Esc`, `Ctrl-T` or `q`
+  returns, and so does a resize; `Ctrl-C` does nothing here, since it is "copy" to many users.
+  Details that a tool shortens itself, not through `fit_to`, stay shortened.
 - Settings: `↑↓` move between rows, `←→`/`Tab`/`Enter` cycle the value, `Esc`
   or `s` closes. Changes apply live and are persisted immediately. Mouse is
   ignored in settings.

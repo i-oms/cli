@@ -93,3 +93,4 @@ SYSTEM top-CPU / top-memory rows as `det_bars`, and the process states as a
 `det_stack`. Memory has a meter per process but no per-process history
 (it would double the per-sample work for every pid); system memory keeps
 its sparkline.
+**Jump** (`O`, `jump_to`, AGENTS.md §8 `host_tool`): docker for a process in a container (cgroup), sheets 1 and 2.

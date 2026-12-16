@@ -67,7 +67,14 @@ Windows account.
 
 **Admins and guards.** `U_SUDO` says how sudo is granted (uid 0, a direct
 rule, `%group`, `User_Alias`, `ALL`; without readable sudoers, membership of
-sudo/wheel/admin is "assumed"). An admin "can log in" unless locked,
+sudo/wheel/admin is "assumed"). `U_LIM` says how far: 0 = all commands, 1 =
+some commands only, 2 = assumed. The last-admin guard rests on it, so
+`us_cmds_full` says 1 only for a list clearly made of single commands; a shell,
+`su`, a folder, a pattern or any syntax it does not know counts as full. The list
+shows `sudo`, `limited`, `sudo?`, and `limited` is never counted as an
+admin. User lists follow sudo: last match wins, so `ALL, !bob` leaves bob out
+(`us_who_in`). Not modelled: a later rule taking commands away again
+(`!/bin/su`), host lists, and several host specs in one rule. An admin "can log in" unless locked,
 expired, disabled, empty-password, no-login, or `no passwd` without keys
 (the operator always counts: they are logged in now; root only with a
 password or a key). `us_guard user verb` refuses delete/lock/rename/
@@ -84,8 +91,8 @@ scanned line must still be there (else "changed — press r"), edited in
 memory, written through a temp file with a timestamped backup (newest 5),
 `chown user:gid`, `0600`, `.ssh` `0700`; the operator's own file is written
 without sudo. Keys are turned off with the marker `#~ ` (reversible).
-`us_sudo_install` (asks before it replaces a file and puts the old one back
-when the result fails) writes `/etc/sudoers.d/<name>` only after `visudo -cf`,
+`us_sudo_install` (asks before it installs a NOPASSWD rule and before it
+replaces a file, and puts the old one back when the result fails) writes `/etc/sudoers.d/<name>` only after `visudo -cf`,
 sets `0440 0:0`, runs `visudo -c` and removes the file on failure; names
 with a dot or `~` are refused (sudo would ignore them).
 
@@ -121,5 +128,5 @@ Limitations: the Windows `net` fallback expects English `net` output (the
 PowerShell scan does not; a never-set password reads `Never` there, where
 `net` prints the current time); macOS lock state and logins
 are not read (`pwpolicy` per user would cost a fork each); `log_follow`
-(`tail -f`) and the sudo password prompt need a real terminal; LDAP/AD
+(`f` in the viewer) and the sudo password prompt need a real terminal; LDAP/AD
 accounts appear through `getent` but their changes belong to the directory.

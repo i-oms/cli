@@ -139,54 +139,6 @@ EOF
 	printf '%s' "$best"
 }
 
-while (($#)); do
-	case $1 in
-	--dir)
-		shift
-		DIR=${1:-}
-		[[ -n $DIR ]] || {
-			err "--dir needs a value"
-			exit 2
-		}
-		;;
-	--name)
-		shift
-		NAME=${1:-}
-		[[ -n $NAME ]] || {
-			err "--name needs a value"
-			exit 2
-		}
-		;;
-	--bin)
-		shift
-		BIN=${1:-}
-		[[ -n $BIN ]] || {
-			err "--bin needs a value"
-			exit 2
-		}
-		;;
-	--ref)
-		shift
-		REF=${1:-}
-		[[ -n $REF ]] || {
-			err "--ref needs a value"
-			exit 2
-		}
-		REF_EXPLICIT=1
-		;;
-	--no-install) DO_INSTALL=0 ;;
-	-h | --help)
-		usage
-		exit 0
-		;;
-	*)
-		err "unknown option \"$1\" (try --help)"
-		exit 2
-		;;
-	esac
-	shift
-done
-
 # Forward the optional install flags. Kept as branches (not an array) because
 # an empty "${arr[@]}" is an error under set -u on macOS's bash 3.2.
 add_command() { # script
@@ -203,114 +155,168 @@ add_command() { # script
 	fi
 }
 
-if [[ -e $DIR && ! -f $DIR/cli.sh ]]; then
-	err "$DIR already exists and is not a toolbox; remove it or pass --dir"
-	exit 1
-fi
+# Everything runs from here, called on the last line: a download cut off
+# half-way defines functions and does nothing.
+main() {
+	while (($#)); do
+		case $1 in
+		--dir)
+			shift
+			DIR=${1:-}
+			[[ -n $DIR ]] || {
+				err "--dir needs a value"
+				exit 2
+			}
+			;;
+		--name)
+			shift
+			NAME=${1:-}
+			[[ -n $NAME ]] || {
+				err "--name needs a value"
+				exit 2
+			}
+			;;
+		--bin)
+			shift
+			BIN=${1:-}
+			[[ -n $BIN ]] || {
+				err "--bin needs a value"
+				exit 2
+			}
+			;;
+		--ref)
+			shift
+			REF=${1:-}
+			[[ -n $REF ]] || {
+				err "--ref needs a value"
+				exit 2
+			}
+			REF_EXPLICIT=1
+			;;
+		--no-install) DO_INSTALL=0 ;;
+		-h | --help)
+			usage
+			exit 0
+			;;
+		*)
+			err "unknown option \"$1\" (try --help)"
+			exit 2
+			;;
+		esac
+		shift
+	done
 
-if [[ -f $DIR/cli.sh ]]; then
-	say "  Toolbox already present in $DIR"
+	if [[ -e $DIR && ! -f $DIR/cli.sh ]]; then
+		err "$DIR already exists and is not a toolbox; remove it or pass --dir"
+		exit 1
+	fi
+
+	if [[ -f $DIR/cli.sh ]]; then
+		say "  Toolbox already present in $DIR"
+		if ((DO_INSTALL)); then
+			add_command "$DIR/cli.sh" || exit 1
+		fi
+		if ((REF_EXPLICIT)); then
+			say "  Switch it to $REF: $DIR/cli.sh update $REF"
+		else
+			say "  New versions: $DIR/cli.sh update"
+		fi
+		exit 0
+	fi
+
+	# Releases only: no --ref means the newest version tag, and no tag means abort.
+	if ((! REF_EXPLICIT)); then
+		if ! command -v git >/dev/null 2>&1 && ! command -v curl >/dev/null 2>&1; then
+			err "need git or curl to find the latest version tag"
+			exit 1
+		fi
+		if ! REF=$(latest_tag_remote); then
+			err "could not resolve a version tag in $REPO"
+			err "tag a release (git tag vX.Y.Z) and push it, or pass --ref REF"
+			exit 1
+		fi
+		say "  latest version tag: $REF"
+	fi
+
+	mkdir -p -- "$(dirname -- "$DIR")" 2>/dev/null || {
+		err "cannot create the parent of $DIR"
+		exit 1
+	}
+
+	if command -v git >/dev/null 2>&1; then
+		say "  fetching $REPO ($REF)…"
+		if ! git clone --quiet --depth 1 --branch "$REF" "$REPO" "$DIR"; then
+			err "git clone failed: unknown ref \"$REF\", or the remote is unreachable"
+			exit 1
+		fi
+		# A clone of a tag tracks only that tag; let later fetches see branches too.
+		git -C "$DIR" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null
+	else
+		say "  git not found — downloading the $REF archive instead"
+		command -v curl >/dev/null 2>&1 || {
+			err "need git or curl to fetch the toolbox"
+			exit 1
+		}
+		command -v tar >/dev/null 2>&1 || {
+			err "need tar to unpack the download"
+			exit 1
+		}
+
+		tmp=$(mktemp -d 2>/dev/null || mktemp -d -t toolbox) || {
+			err "cannot create a temporary directory"
+			exit 1
+		}
+		trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+
+		base=${TOOLBOX_TARBALL:-https://codeload.github.com/${REPO_SLUG}/tar.gz/refs}
+		got=0
+		# Tags first: the default REF is a version tag, so the common path must not
+		# probe refs/heads and print a spurious 404.
+		for kind in tags heads; do
+			if curl -fsSL "${base}/${kind}/${REF}" 2>/dev/null | tar -xz -C "$tmp" 2>/dev/null; then
+				got=1
+				break
+			fi
+		done
+		((got)) || {
+			err "could not download ref \"$REF\""
+			exit 1
+		}
+
+		src=""
+		for d in "$tmp"/*/; do
+			[[ -f ${d}cli.sh ]] && {
+				src=$d
+				break
+			}
+		done
+		[[ -n $src ]] || {
+			err "the downloaded archive does not contain cli.sh"
+			exit 1
+		}
+
+		mkdir -p -- "$DIR" && cp -R "${src}." "$DIR/" || {
+			err "cannot copy into $DIR"
+			exit 1
+		}
+		# A tarball has no .git, so prove it came from a release for `cli.sh install`.
+		printf '%s\n' "$REF" >"$DIR/.toolbox-release" 2>/dev/null
+		say "  note: this copy has no .git, so 'update' needs a fresh download"
+	fi
+
+	[[ -f $DIR/cli.sh ]] || {
+		err "$DIR/cli.sh is missing after fetching"
+		exit 1
+	}
+	[[ -x $DIR/cli.sh ]] || chmod +x "$DIR/cli.sh" 2>/dev/null
+
+	say "  fetched into $DIR"
 	if ((DO_INSTALL)); then
 		add_command "$DIR/cli.sh" || exit 1
-	fi
-	if ((REF_EXPLICIT)); then
-		say "  Switch it to $REF: $DIR/cli.sh update $REF"
 	else
-		say "  New versions: $DIR/cli.sh update"
+		say "  run it with: $DIR/cli.sh"
 	fi
 	exit 0
-fi
-
-# Releases only: no --ref means the newest version tag, and no tag means abort.
-if ((! REF_EXPLICIT)); then
-	if ! command -v git >/dev/null 2>&1 && ! command -v curl >/dev/null 2>&1; then
-		err "need git or curl to find the latest version tag"
-		exit 1
-	fi
-	if ! REF=$(latest_tag_remote); then
-		err "could not resolve a version tag in $REPO"
-		err "tag a release (git tag vX.Y.Z) and push it, or pass --ref REF"
-		exit 1
-	fi
-	say "  latest version tag: $REF"
-fi
-
-mkdir -p -- "$(dirname -- "$DIR")" 2>/dev/null || {
-	err "cannot create the parent of $DIR"
-	exit 1
 }
 
-if command -v git >/dev/null 2>&1; then
-	say "  fetching $REPO ($REF)…"
-	if ! git clone --quiet --depth 1 --branch "$REF" "$REPO" "$DIR"; then
-		err "git clone failed: unknown ref \"$REF\", or the remote is unreachable"
-		exit 1
-	fi
-	# A clone of a tag tracks only that tag; let later fetches see branches too.
-	git -C "$DIR" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null
-else
-	say "  git not found — downloading the $REF archive instead"
-	command -v curl >/dev/null 2>&1 || {
-		err "need git or curl to fetch the toolbox"
-		exit 1
-	}
-	command -v tar >/dev/null 2>&1 || {
-		err "need tar to unpack the download"
-		exit 1
-	}
-
-	tmp=$(mktemp -d 2>/dev/null || mktemp -d -t toolbox) || {
-		err "cannot create a temporary directory"
-		exit 1
-	}
-	trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-
-	base=${TOOLBOX_TARBALL:-https://codeload.github.com/${REPO_SLUG}/tar.gz/refs}
-	got=0
-	# Tags first: the default REF is a version tag, so the common path must not
-	# probe refs/heads and print a spurious 404.
-	for kind in tags heads; do
-		if curl -fsSL "${base}/${kind}/${REF}" 2>/dev/null | tar -xz -C "$tmp" 2>/dev/null; then
-			got=1
-			break
-		fi
-	done
-	((got)) || {
-		err "could not download ref \"$REF\""
-		exit 1
-	}
-
-	src=""
-	for d in "$tmp"/*/; do
-		[[ -f ${d}cli.sh ]] && {
-			src=$d
-			break
-		}
-	done
-	[[ -n $src ]] || {
-		err "the downloaded archive does not contain cli.sh"
-		exit 1
-	}
-
-	mkdir -p -- "$DIR" && cp -R "${src}." "$DIR/" || {
-		err "cannot copy into $DIR"
-		exit 1
-	}
-	# A tarball has no .git, so prove it came from a release for `cli.sh install`.
-	printf '%s\n' "$REF" >"$DIR/.toolbox-release" 2>/dev/null
-	say "  note: this copy has no .git, so 'update' needs a fresh download"
-fi
-
-[[ -f $DIR/cli.sh ]] || {
-	err "$DIR/cli.sh is missing after fetching"
-	exit 1
-}
-[[ -x $DIR/cli.sh ]] || chmod +x "$DIR/cli.sh" 2>/dev/null
-
-say "  fetched into $DIR"
-if ((DO_INSTALL)); then
-	add_command "$DIR/cli.sh" || exit 1
-else
-	say "  run it with: $DIR/cli.sh"
-fi
-exit 0
+main "$@"

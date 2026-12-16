@@ -1931,9 +1931,9 @@ do_view() { # v / Enter on 02-04
 		term_open "Log — ${B_NAME[$GI]}"
 		if gt_base && [[ ${B_NAME[$GI]} != "${R_DEF[$CURI]}" ]]; then
 			printf '  %scommits on %s that are not in %s:%s\n\n' "$DI" "${B_NAME[$GI]}" "$BASE" "$R"
-			page git -C "$CUR" log --color=always --oneline --graph --decorate -60 "$BASE..${B_NAME[$GI]}" --
+			page git -C "$CUR" log --color=always --oneline --graph --decorate -20000 "$BASE..${B_NAME[$GI]}" --
 		else
-			page git -C "$CUR" log --color=always --oneline --graph --decorate -60 "${B_NAME[$GI]}" --
+			page git -C "$CUR" log --color=always --oneline --graph --decorate -20000 "${B_NAME[$GI]}" --
 		fi
 		;;
 	3)
@@ -1958,7 +1958,7 @@ do_log() { # L : the whole graph
 	fi
 	RET_MODE=none
 	term_open "Graph — ${p##*/}"
-	page git -C "$p" log --color=always --graph --oneline --decorate --all -150
+	page git -C "$p" log --color=always --graph --oneline --decorate --all -20000
 	term_close
 }
 
