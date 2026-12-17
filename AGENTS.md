@@ -131,7 +131,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   metadata, entry script, config and data. Dropping the folder in is the only
   installation step; the one thing tools share is the TUI runtime in
   `lib/tui.sh`.
-- Twenty-two tools exist today: `agents` (the Agent Launcher TUI), which installs,
+- Twenty-three tools exist today: `agents` (the Agent Launcher TUI), which installs,
   opens and manages CLI coding agents; `docker` (the Docker Manager TUI),
   which manages containers, images, volumes, networks, compose projects and
   disk usage through the `docker` CLI; `nginx` (the Nginx Manager TUI), which
@@ -173,12 +173,16 @@ A dependency-free Bash **toolbox** for terminal utilities.
   and removal; and `wsl` (the WSL Manager TUI, Windows only), which
   manages WSL distros, their `.vhdx` disks and `.wslconfig` / `wsl.conf`:
   shell, start / terminate, default, export / import, compact and
-  unregister behind typed-name guards.
+  unregister behind typed-name guards; and `vpn` (the VPN Manager TUI),
+  which manages WireGuard tunnels, peers and configs and the Tailscale
+  tailnet: up / down, new peers, edit and syncconf, key rotation and the
+  exit node, with private keys never shown and SSH-session guards.
   Every tool except agents is a "sheet tool" built on the sheet layer in
   `lib/tui.sh` (DESIGN.md §5). Shared data libraries sit next to it — no
   UI, no `lib/tui.sh` needed, one name prefix each: `lib/ports.sh` (the
   socket-table parser), `lib/net.sh` (DNS flush, resolver check, Windows
-  elevation, the `net.exe` / `netsh` wrappers and parsers), `lib/sched.sh`
+  elevation, the `net.exe` / `netsh` wrappers and parsers, the SSH session
+  from `SSH_CONNECTION`), `lib/sched.sh`
   (tagged crontab lines / Task Scheduler tasks, the cron expression
   evaluator, cron → schtasks schedules), `lib/sshkeys.sh` (SSH key lines,
   type names, the weak-key rule and batch fingerprints, `sk_*`),
@@ -187,7 +191,8 @@ A dependency-free Bash **toolbox** for terminal utilities.
   TERM → KILL escalation; proc and ports), `lib/docker.sh` (`dk` /
   `dk_tty`: docker with Git Bash's path conversion off, winpty under
   mintty; `dk_log_blocks`) and `lib/util.sh` (`ut_tmo`, a watchdog for commands, since
-  macOS has no `timeout`; `ut_clip`, the clipboard helper of ssh and net).
+  macOS has no `timeout`; `ut_clip`, the clipboard helper of ssh and net;
+  `UT_FLAT_AWK`, the JSON flattener of runners and vpn).
 
 There is no build step, no package manager, no test framework, and no runtime
 other than Bash (plus `node`/`npm` on the host for the agents tool's job, not
@@ -346,12 +351,12 @@ cli/
 ├── lib/
 │   ├── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
 │   ├── ports.sh            shared socket-table parser (ports; firewall, proc, health)
-│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers (hosts, net, users, firewall, logs, runners, wsl)
+│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers, SSH session (hosts, net, users, firewall, logs, runners, wsl, vpn)
 │   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users)
 │   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health)
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
 │   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db, logs, health
-│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health), ut_clip clipboard (ssh, net, logs)
+│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health), ut_clip clipboard (ssh, net, logs, vpn), UT_FLAT_AWK JSON flattener (runners, vpn)
 │   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (cron, backup, health; ssl removes its old job)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: what it is, install, use, update
@@ -517,7 +522,7 @@ cli/
         └── PLAN.md         work plan, decisions, verification log
     └── runners/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/util.sh)
         ├── runners.conf    adopted runner folders, one path per line; git-ignored
         ├── targets.conf    extra GitHub scopes to list; git-ignored
         ├── cache/          downloaded runner packages; git-ignored
@@ -527,6 +532,12 @@ cli/
     └── wsl/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── vpn/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/util.sh, lib/dates.sh)
         ├── settings.conf   UI prefs; created on first change, git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
@@ -747,6 +758,7 @@ library sit with the tool that introduced it (`lib/ports.sh` and
 - §5t `health`: [tools/health/AGENTS.md](tools/health/AGENTS.md)
 - §5u `runners`: [tools/runners/AGENTS.md](tools/runners/AGENTS.md)
 - §5v `wsl`: [tools/wsl/AGENTS.md](tools/wsl/AGENTS.md)
+- §5w `vpn`: [tools/vpn/AGENTS.md](tools/vpn/AGENTS.md)
 
 ---
 
@@ -804,6 +816,7 @@ bash -n tools/logs/run.sh
 bash -n tools/health/run.sh
 bash -n tools/runners/run.sh
 bash -n tools/wsl/run.sh
+bash -n tools/vpn/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
 ./cli.sh list
 ./cli.sh agents --list      # 24 rows from agents.conf
@@ -852,6 +865,8 @@ bash -n tools/wsl/run.sh
 ./cli.sh runners --list     # read-only, local only; runner folders and their recent jobs
 ./cli.sh wsl --help
 ./cli.sh wsl --list         # read-only; exit 0 off Windows, 1 when wsl.exe is missing
+./cli.sh vpn --help
+./cli.sh vpn --list         # read-only; wg needs root for peers (sudo -n when cached)
 ./cli.sh does-not-exist     # exits 2, prints the tool table
 ```
 

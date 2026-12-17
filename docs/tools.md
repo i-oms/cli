@@ -1112,6 +1112,41 @@ it says "Windows only" and exits.
 - **03 CONFIG** — `.wslconfig` and each running distro's `/etc/wsl.conf`.
   `e` edits them (`wsl.conf` as root inside the distro).
 
+## `vpn`: WireGuard and Tailscale
+
+```sh
+toolbox vpn                       # open the VPN sheet
+toolbox vpn --list                # tunnels, peers, configs and system, plain
+toolbox vpn --help                # usage and key map
+```
+
+WireGuard tunnels (`wg`, `wg-quick`, or WireGuard for Windows) and your
+Tailscale tailnet in one place. Private and preshared keys are never shown:
+the tool reads around them, and `v` shows a config with them hidden.
+WireGuard details need root: without it you see what is up, and `S` asks
+for the sudo password once and rescans.
+
+- **01 TUNNELS**: every WireGuard interface or config, and the tailnet.
+  `Enter` lists its peers, `t` brings it up or down (`wg-quick`, the
+  `wg-quick@` service when it is enabled, or the Windows tunnel service),
+  `x` picks a Tailscale exit node.
+- **02 PEERS**: WireGuard peers with their last handshake, endpoint,
+  allowed IPs and traffic, named from a `# Name = …` comment in the config,
+  and Tailscale nodes (online, direct or relayed, exit node). `Enter` / `p`
+  pings, `d` removes a WireGuard peer (from the live tunnel and the
+  config), `c` copies a key or IP.
+- **03 CONFIGS**: `*.conf` in `/etc/wireguard` (`VPN_WG_DIR` for another
+  folder). `i` adds a peer: the next free address, a key pair and a
+  preshared key, and the client config shown once to save or copy. `e`
+  edits (then applies it without dropping the tunnel), `K` rotates the
+  key (you type the name). A file others can read is flagged.
+- **04 SYSTEM**: versions, the kernel module, IP forwarding, Tailscale
+  health, and each listen port (`O` opens the firewall tool).
+
+Every change backs the config up next to it first (the newest 5 are kept).
+Taking down the tunnel your SSH session uses, or removing the peer it comes
+from, wants the name typed.
+
 ## Add your own
 
 From the toolbox folder (your checkout, or `~/.local/share/cli-toolbox`):
@@ -1160,6 +1195,9 @@ The toolbox itself needs only Bash. Each extra below is needed for one tool or f
 - `tar` and `gzip` for the `backup` tool; `rsync` for its snapshot mode, and
   `pg_dump`/`pg_restore`, `mysqldump`, `sqlite3`, `redis-cli` (or `docker`,
   for databases in containers) for database jobs.
+- `wg` and `wg-quick` (wireguard-tools; WireGuard for Windows on Windows)
+  and/or `tailscale`: for the `vpn` tool. Root (sudo) or an elevated Git
+  Bash for WireGuard details and changes.
 - `psql` / `mysql` (or `mariadb`) / `redis-cli` / `sqlite3` for the `db` tool —
   or just `docker` for database containers (it talks to them through
   `docker exec`, no client needed); `pg_dump`/`mysqldump` for dumps of

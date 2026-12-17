@@ -83,7 +83,6 @@ said plainly; the task is removed from this file.
 
 | #     | Task                                             | Size   | Needs |
 | ----- | ------------------------------------------------ | ------ | ----- |
-| R11   | New tool `vpn`                                   | M      | —     |
 | R3    | Shared action log                                | S      | —     |
 | R6    | Shell completions                                | S      | —     |
 | R7    | `--json` for the plain tables                    | L      | R1    |
@@ -327,18 +326,6 @@ context whose name matches `prod` (configurable list) colours the header
 coral and turns every change into a typed-name confirmation. Tests: a
 recording `kubectl` stub + fixtures; live against `kind` or Docker
 Desktop's cluster if one is at hand (say so if not).
-
-**R11 `vpn`** (`VPN-024`) — WireGuard (`wg`, `wg-quick`) and Tailscale
-(`tailscale status --json` is the only JSON; reuse runners' `RN_FLAT_AWK`
-by moving it to `lib/util.sh` — second user, so the move is due). Sheets:
-tunnels (interfaces / tailnet state), peers (endpoint, last handshake,
-transfer, allowed IPs), configs (`/etc/wireguard/*.conf`, private keys
-never shown or logged), system (IP forwarding, the firewall's view → jump
-to firewall). Keys: `t` up / down, `i` new peer (key pair generated,
-config + a QR-less text block to copy), `e` edit through `edit_file`, `K`
-rotate a key, `d` remove a peer. Guards: bringing down the interface the
-SSH session arrives through wants the name typed (reuse the firewall
-tool's `SSH_CONNECTION` test). Root via `as_root` / `S` as in ports.
 
 ### S1–S5 — Small additions (each its own short task)
 

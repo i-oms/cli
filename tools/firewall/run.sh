@@ -109,9 +109,9 @@ NFT_T=""      # nft: "family table chain" new input rules go to
 NFT_TO=""     # nft: … output rules go to
 PROFILE=""    # Windows: the active profile(s)
 SSHD_PORTS="" # ports sshd listens on (from its config; 22 when unsure)
-SSH_REMOTE=0  # this session came in over SSH
-SSH_FROM=""   # … from this address
-SSH_PORT=""   # … to this port
+NT_SSH=0         # this session came in over SSH (nt_ssh_session, lib/net.sh)
+NT_SSH_FROM=""   # … from this address
+NT_SSH_PORT=""   # … to this port
 LOADED=0
 JOB="" # scan | act
 BUSY_MSG=""
@@ -224,6 +224,7 @@ lc_to() {                                      # var text : ASCII lower case wit
 # a lone copy of this folder gets the same one-liner so --list still reads
 # the Windows firewall (the `[[` prefix keeps check-theme from counting it).
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
+[[ -n ${_NT_LIB_LOADED:-} ]] || nt_ssh_session() { NT_SSH=0; } # lone copy: no SSH detection
 trim_to() { # var text : leading/trailing whitespace removed
 	local _t=$2
 	_t=${_t#"${_t%%[![:space:]]*}"}
@@ -250,15 +251,6 @@ bin_of() { # name -> BN, from BINS ("" when not found)
 		[[ ${w%%=*} == "$1" ]] && BN=${w#*=} && return 0
 	done
 	return 1
-}
-
-ssh_session() { # SSH_CONNECTION -> SSH_REMOTE / SSH_FROM / SSH_PORT (no fork)
-	local a b c d
-	SSH_REMOTE=0 SSH_FROM="" SSH_PORT=""
-	[[ -n ${SSH_CONNECTION:-} ]] || return 0
-	read -r a b c d <<<"$SSH_CONNECTION"
-	[[ $d =~ ^[0-9]+$ ]] || return 0
-	SSH_REMOTE=1 SSH_FROM=$a SSH_PORT=$d
 }
 
 act_norm() { # backend word -> AN: allow | limit | deny | reject | log | other
@@ -1605,7 +1597,7 @@ preset_rule() { # "act proto ports [from src]" -> PA PP PPORTS PS
 	PA=$a PP=$p PPORTS=$ports PS=any
 	[[ $f == from && -n $s ]] && PS=$s
 	if [[ $PPORTS == SSH ]]; then
-		PPORTS=${SSH_PORT:-${SSHD_PORTS%% *}}
+		PPORTS=${NT_SSH_PORT:-${SSHD_PORTS%% *}}
 		[[ -n $PPORTS ]] || PPORTS=22
 	fi
 }
@@ -1709,10 +1701,10 @@ build_status() {
 		case ${T_KEY[$i]} in target | targetout) v=info ;; persist) [[ ${T_VAL[$i]} == "not saved" ]] && v=no || v=saved ;; esac
 		srow "${T_KEY[$i]}" "${T_LBL[$i]}" "${T_VAL[$i]}" "${T_CODE[$i]}" "${T_HINT[$i]}" "$v"
 	done
-	if ((SSH_REMOTE)); then
+	if ((NT_SSH)); then
 		ev_clear
-		ssh_eval "$SSH_PORT" "$SSH_FROM"
-		if [[ $EVR == allow ]]; then c=g v="from $SSH_FROM → :$SSH_PORT · allowed"; else c=r v="from $SSH_FROM → :$SSH_PORT · BLOCKED by the rules"; fi
+		ssh_eval "$NT_SSH_PORT" "$NT_SSH_FROM"
+		if [[ $EVR == allow ]]; then c=g v="from $NT_SSH_FROM → :$NT_SSH_PORT · allowed"; else c=r v="from $NT_SSH_FROM → :$NT_SSH_PORT · BLOCKED by the rules"; fi
 		local gw=allowed
 		[[ $c == r ]] && gw=BLOCKED
 		srow guard "Your SSH session" "$v" "$c" "changes that would cut it need the port typed back" "$gw"
@@ -2131,9 +2123,9 @@ det_status() {
 		[[ -n $BK_NOTE && $NEED_ROOT == 0 ]] && dl_wrap "$YE" "$BK_NOTE"
 		;;
 	guard)
-		if ((SSH_REMOTE)); then
-			det_field from "$SSH_FROM"
-			det_field port "$SSH_PORT"
+		if ((NT_SSH)); then
+			det_field from "$NT_SSH_FROM"
+			det_field port "$NT_SSH_PORT"
 		fi
 		det_field sshd ":${SSHD_PORTS// /, :}"
 		det_field undo "${ROLLBACK}s timer"
@@ -3046,19 +3038,19 @@ GUARD_NOTE=""
 guard() { # -> 0 to go ahead (EVO_* describe the pending change)
 	local o_on=$EVO_ON o_pol=$EVO_POL o_skip=$EVO_SKIP o_deny=$EVO_DENY o_pos=$EVO_POS nowr afr a p
 	GUARD_NOTE=""
-	if ((SSH_REMOTE)); then
+	if ((NT_SSH)); then
 		ev_clear
-		ssh_eval "$SSH_PORT" "$SSH_FROM"
+		ssh_eval "$NT_SSH_PORT" "$NT_SSH_FROM"
 		nowr=$EVR
 		EVO_ON=$o_on EVO_POL=$o_pol EVO_SKIP=$o_skip EVO_DENY=$o_deny EVO_POS=$o_pos
-		ssh_eval "$SSH_PORT" "$SSH_FROM"
+		ssh_eval "$NT_SSH_PORT" "$NT_SSH_FROM"
 		afr=$EVR
 		ev_clear
 		if [[ $nowr == allow && $afr == deny ]]; then
-			printf '\n  %s✖ This change would cut your SSH session%s (%s → port %s).\n' "$RE" "$R" "$SSH_FROM" "$SSH_PORT"
-			printf '  Allow port %s first, or type the port number to do it anyway.\n' "$SSH_PORT"
+			printf '\n  %s✖ This change would cut your SSH session%s (%s → port %s).\n' "$RE" "$R" "$NT_SSH_FROM" "$NT_SSH_PORT"
+			printf '  Allow port %s first, or type the port number to do it anyway.\n' "$NT_SSH_PORT"
 			ask a "  Port number (anything else cancels): "
-			[[ $a == "$SSH_PORT" ]] || return 1
+			[[ $a == "$NT_SSH_PORT" ]] || return 1
 			GUARD_NOTE="lockout acknowledged"
 		fi
 		return 0
@@ -3080,7 +3072,7 @@ guard() { # -> 0 to go ahead (EVO_* describe the pending change)
 
 apply_change() { # label risky : preview PLAN, confirm, run (with the undo timer when risky)
 	local label=$1 risky=$2
-	((SSH_REMOTE)) && risky=1
+	((NT_SSH)) && risky=1
 	printf '\n  %sThis runs:%s\n' "$B" "$R"
 	plan_show
 	printf '\n'
@@ -3245,10 +3237,10 @@ plan_rule() { # F_* -> PLAN (tcp+udp when "any" needs a protocol); 1 + MSG
 
 ssh_ack() { # -> 0 when not over SSH, or the session's port was typed back
 	local a
-	((SSH_REMOTE)) || return 0
-	printf '\n  %s! You are connected over SSH%s (%s → port %s). A backup without an allow rule for it cuts this session.\n' "$YE" "$R" "$SSH_FROM" "$SSH_PORT"
+	((NT_SSH)) || return 0
+	printf '\n  %s! You are connected over SSH%s (%s → port %s). A backup without an allow rule for it cuts this session.\n' "$YE" "$R" "$NT_SSH_FROM" "$NT_SSH_PORT"
 	ask a "  Type the port number to go on (anything else cancels): "
-	[[ $a == "$SSH_PORT" ]]
+	[[ $a == "$NT_SSH_PORT" ]]
 }
 
 deny_model() { # F_* -> EVO_DENY / EVO_POS for the guard (a deny / reject being added)
@@ -3523,8 +3515,8 @@ do_fw() { # the firewall on/off (safe apply)
 	EVO_ON=$v
 	if [[ $v == on ]]; then
 
-		local sp=${SSH_PORT:-${SSHD_PORTS%% *}} from=""
-		((SSH_REMOTE)) && from=$SSH_FROM
+		local sp=${NT_SSH_PORT:-${SSHD_PORTS%% *}} from=""
+		((NT_SSH)) && from=$NT_SSH_FROM
 		ssh_eval "$sp" "$from"
 		if [[ $EVR == deny ]]; then
 			printf '  %sWith the current rules, SSH (port %s) would be blocked once it is on.%s\n' "$YE" "$sp" "$R"
@@ -3649,8 +3641,8 @@ status_enter() { # Enter / t on a status row
 		;;
 	backup:*) do_restore "${k#backup:}" ;;
 	guard)
-		if ((SSH_REMOTE)); then
-			toast "changes that would block $SSH_FROM → :$SSH_PORT need the port typed back" "$MU"
+		if ((NT_SSH)); then
+			toast "changes that would block $NT_SSH_FROM → :$NT_SSH_PORT need the port typed back" "$MU"
 		else
 			toast "local session: the guard warns when sshd would become unreachable" "$MU"
 		fi
@@ -4295,7 +4287,7 @@ main() {
 	make_blanks
 	detect_os
 	pick_sudo
-	ssh_session
+	nt_ssh_session
 	load_presets
 
 	init_term
@@ -4314,7 +4306,7 @@ main() {
 	exit "$EXIT_RC"
 }
 
-ssh_session
+nt_ssh_session
 load_presets
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

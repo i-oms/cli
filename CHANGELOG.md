@@ -7,6 +7,17 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`vpn`: WireGuard and Tailscale.** Tunnels, peers, configs and the system
+  around them on Linux, macOS and Windows. Bring a tunnel up or down, add a
+  peer (the next free address, its keys and a client config shown once),
+  edit and apply a config without dropping the tunnel, rotate a key,
+  remove a peer, ping, and pick a Tailscale exit node. Private and
+  preshared keys are never shown or passed as arguments, every change
+  backs the config up first, and the tunnel or peer your SSH session uses
+  wants its name typed.
+
 ### Changed
 
 - **A short README.** Each tool's full section moved to

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  lib/util.sh — small process helpers shared by tools (db, net, ssh)
+#  lib/util.sh — small helpers shared by tools (db, net, ssh, runners, vpn)
 #
 #  A data library (no UI): sourcing it only defines the functions below; it
 #  never draws, reads input or writes files, and it does not need
@@ -18,6 +18,14 @@
 #                      OSC 52 to the terminal; UT_CLIPW says where it went
 #                      ("clipboard" or "terminal clipboard (OSC 52)"),
 #                      status 1 when nothing took it. TUI-only (no fallback).
+#
+#    UT_FLAT_AWK       an awk program (a variable, not a function): any JSON
+#                      on stdin -> one "path<TAB>value" line per leaf, the
+#                      path dot-joined (runners.0.labels.1.name<TAB>linux).
+#                      Strings keep their escapes; control characters
+#                      become "?". POSIX awk, no jq. Used by runners (the
+#                      GitHub API) and vpn (tailscale status --json):
+#                      LC_ALL=C awk "$UT_FLAT_AWK" file
 #
 #  A lone copy of a tool folder (no lib/) defines a one-line fallback that
 #  runs CMD without a watchdog (see the tool's header): --list still works,
@@ -99,3 +107,42 @@ ut_clip() { # text -> UT_CLIPW (where it went); 1 when nothing took it
 	UT_CLIPW="terminal clipboard (OSC 52)"
 	{ printf '\e]52;c;%s\a' "$(printf '%s' "$1" | base64 | tr -d '\r\n')" >"${UT_CLIP_TTY:-/dev/tty}"; } 2>/dev/null
 }
+
+# Any JSON -> "path<TAB>value" lines. POSIX awk; it holds the whole input
+# in memory, so it is meant for API answers, not for big files.
+UT_FLAT_AWK='
+function after() { if (d > 0) { if (typ[d] == "o") want[d] = 1; else key[d]++ } }
+function emit(v,   i, path) {
+	path = ""
+	for (i = 1; i <= d; i++) path = path (i > 1 ? "." : "") key[i]
+	gsub(/[\001-\037\177]/, "?", v)
+	print path "\t" v
+	after()
+}
+{ s = s $0 "\n" }
+END {
+	n = length(s); p = 1; d = 0
+	while (p <= n) {
+		c = substr(s, p, 1)
+		if (c == " " || c == "\t" || c == "\n" || c == "\r" || c == "," || c == ":") { p++; continue }
+		if (c == "{") { d++; typ[d] = "o"; key[d] = ""; want[d] = 1; p++; continue }
+		if (c == "[") { d++; typ[d] = "a"; key[d] = 0; p++; continue }
+		if (c == "}" || c == "]") { d--; p++; after(); continue }
+		if (c == "\"") {
+			q = p + 1; v = ""
+			while (q <= n) {
+				ch = substr(s, q, 1)
+				if (ch == "\\") { v = v substr(s, q, 2); q += 2; continue }
+				if (ch == "\"") break
+				v = v ch; q++
+			}
+			p = q + 1
+			if (d > 0 && typ[d] == "o" && want[d]) { key[d] = v; want[d] = 0; continue }
+			emit(v); continue
+		}
+		q = p
+		while (q <= n && index(" \t\r\n,}]", substr(s, q, 1)) == 0) q++
+		emit(substr(s, p, q - p)); p = q
+	}
+}
+'

@@ -68,7 +68,7 @@ read (they once showed up as the listener's pid). Jobs come from one awk
 (`RN_JOBS_AWK`, POSIX) over the newest four listener logs of every runner,
 then one `sort`. Two follow-up jobs run one at a time (`next_job`): `remote`
 (`rn_remote`, one API call per scope side by side, parsed by the generic
-JSON flattener `RN_FLAT_AWK` — no `jq`; first 100 runners per scope) and
+JSON flattener `UT_FLAT_AWK` in `lib/util.sh` — no `jq`; first 100 runners per scope) and
 `sizes` (`du -sk` of every runner folder, every work folder and the cache;
 `…` until then). Render reads arrays only.
 

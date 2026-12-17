@@ -123,6 +123,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`ssh`](docs/tools.md#ssh-hosts-keys-agent-known-hosts-and-tunnels)                     | Hosts, keys, the agent, known hosts and tunnels in `~/.ssh`                          |
 | [`ssl`](docs/tools.md#ssl-lets-encrypt-certificates-certbot-and-acmesh-wildcards-included) | Let's Encrypt certificates with certbot or acme.sh, wildcards included            |
 | [`users`](docs/tools.md#users-accounts-groups-sudo-ssh-keys-and-logins)                 | Accounts, groups, sudo rights, SSH keys and logins, with lockout guards              |
+| [`vpn`](docs/tools.md#vpn-wireguard-and-tailscale)                                     | WireGuard tunnels, peers and configs, and the Tailscale tailnet                      |
 | [`wsl`](docs/tools.md#wsl-wsl-distros-windows)                                          | WSL distros, their disks and config (Windows)                                        |
 
 Want your own? Drop a folder into `tools/` and it shows up:
