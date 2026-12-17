@@ -7,6 +7,14 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A short README.** Each tool's full section moved to
+  [docs/tools.md](docs/tools.md), and keys, installer options, update,
+  uninstall, settings and troubleshooting to [docs/guide.md](docs/guide.md).
+  Added `SECURITY.md`, a pull request template and a Sponsor button
+  (`.github/FUNDING.yml`).
+
 ### Fixed
 
 - **`health`: `q` and `Q` work in a tool opened from a finding.** The tool ran as

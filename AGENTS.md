@@ -5,6 +5,8 @@ contracts that must not break, and how to verify work without a real terminal.
 
 Companion docs: [README.md](README.md) (user guide: install, use, update),
 [CONTRIBUTING.md](CONTRIBUTING.md) (contributor rules and verification),
+[docs/tools.md](docs/tools.md) and [docs/guide.md](docs/guide.md) (the
+per-tool reference and the full user guide),
 [CHANGELOG.md](CHANGELOG.md) (released changes per tag),
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) (Contributor Covenant 2.1),
 [DESIGN.md](DESIGN.md) (the shared TUI design system — mandatory for every
@@ -353,6 +355,9 @@ cli/
 │   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (cron, backup, health; ssl removes its old job)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: what it is, install, use, update
+├── docs/tools.md           every tool's section: commands, sheets, keys, what it needs
+├── docs/guide.md           full key map, installer options, update, uninstall, settings, troubleshooting
+├── SECURITY.md             how to report a vulnerability privately
 ├── CONTRIBUTING.md         contributor rules, add-a-tool, how to verify
 ├── CHANGELOG.md            Keep a Changelog entries per tag
 ├── LICENSE                 MIT
@@ -361,7 +366,7 @@ cli/
 ├── .gitattributes          LF line endings for every text file (portability)
 ├── .gitignore              settings, test scratch, OS/editor files
 ├── CODE_OF_CONDUCT.md      Contributor Covenant 2.1
-├── .github/ISSUE_TEMPLATE/ bug report / feature request forms
+├── .github/ISSUE_TEMPLATE/ bug report / feature request forms; pull_request_template.md, FUNDING.yml
 ├── .github/workflows/      ci.yml (fast checks on Linux/macOS/Windows), release.yml (tag validation + GitHub release)
 └── tools/
     └── agents/

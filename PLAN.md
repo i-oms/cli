@@ -37,6 +37,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | R1  | `check.sh` + CI on Linux, macOS, Windows                              | blocked — step 8 waits for the owner's first push, then the three CI logs |
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
+| D1  | Short README; tool and usage docs in `docs/`; SECURITY, PR template, FUNDING | active |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -66,6 +67,21 @@ Goal: a CI run finishes in minutes. Measured on Windows: `check.sh --quick
 3. [ ] Verify: YAML parses; `bash check.sh --quick --no-frames` passes here;
        first real proof is the next PR run on GitHub.
        Follow-up (not in C2): bound each cache `du` in `disk --list` with `ut_tmo`.
+
+### D1 — Open-source docs (2026-12-17)
+
+Goal: a README a newcomer reads in two minutes; nothing lost.
+
+1. [ ] `docs/tools.md` (all tool sections + per-tool requirements) and
+       `docs/guide.md` (keys, bootstrap options, update, uninstall,
+       configuration, troubleshooting), moved verbatim from README.md.
+2. [ ] README.md rewritten to ~180 lines: pitch, why, badge block, quick
+       start, tools table linking to docs/tools.md, usage, requirements,
+       update/uninstall, contributing, security, license.
+3. [ ] SECURITY.md, .github/pull_request_template.md, .github/FUNDING.yml.
+4. [ ] Docs: AGENTS.md §3 map, CHANGELOG [Unreleased], issue-template link.
+5. [ ] Verify: `./check.sh --quick --no-frames`; every relative link and
+       anchor in README.md and docs/ resolves.
 
 ## Roadmap (written 2026-12-11, nothing started)
 

@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: How to use the toolbox
-    url: https://github.com/i-oms/cli/blob/main/README.md
+    url: https://github.com/i-oms/cli/blob/main/docs/guide.md
     about: Install, update, uninstall, keys and troubleshooting.
   - name: Contributing and verification
     url: https://github.com/i-oms/cli/blob/main/CONTRIBUTING.md
