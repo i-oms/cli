@@ -95,6 +95,11 @@ M|backup|weekly|30|30h ago|Open the backup tool: read the log, run the job.|
 M|tasks||0|ok|Open the cron tool and read the job's log.|
 M|logins||24|24 failures|Normal on a public server; a burst is worth a look.|
 M|accounts||9|9 days|Change the password or extend the account in the users tool.|
+M|authkeys||2|2 weak|root (dsa), deploy (rsa 2048); not readable by this account: /home/alice/.ssh|c
+M|sudoers||2|2|deploy (everything, no password), alice (full sudo)|
+M|nopass||||/etc/shadow is readable by root only|u
+M|sshperms||1|1 loose|id_rsa (-rw-r--r--)|
+M|fail2ban||0|running|fail2ban is running|
 M|custom|api-health|0|ok|exit 0 (expected exit 0)|
 M|custom|cert-expiry|1|failed|the certificate of example.com:443 expires on 2026-12-22 (9 days; limit 30)|w
 Z|done
@@ -156,7 +161,7 @@ fr_health_sel_gi() { # a row index range / table index (checks, custom, history)
 }
 
 frames_states() {
-	printf '%s\n' overview checks custom history schedule search noresults help settings pending empty toast busy compact smallfull tiny hidden muted override mute badline hook untrusted event schedrun
+	printf '%s\n' overview checks custom history schedule search noresults help settings pending empty toast busy compact smallfull tiny hidden muted override mute badline security secfind hook untrusted event schedrun
 	((FR_QUICK)) && return 0
 	printf '%s\n' warnfind okfind hidden-end end
 }
@@ -189,6 +194,7 @@ frames_apply() { # STATE
 	BUSY_MSG=""
 	BUSY_PCT=-1
 	SHOW_HID=0
+	SEC_ONLY=0
 	LOADED=1
 	JOB=""
 	fr_health_fixture
@@ -242,6 +248,7 @@ frames_apply() { # STATE
 		FR_ROWS=6
 		;;
 	hidden) SHOW_HID=1 ;;
+	security | secfind) SEC_ONLY=1 ;;
 	untrusted)
 		SHEET=2
 		HL_TRUST=changed
@@ -253,6 +260,7 @@ frames_apply() { # STATE
 	build_list
 	case $st in
 	muted) fr_health_sel_metric memory "" ;;
+	secfind) fr_health_sel_metric authkeys "" ;;
 	warnfind) fr_health_sel_metric logins "" ;;
 	okfind) fr_health_sel_metric firewall "" ;;
 	override) fr_health_sel_gi $((IX_OVER + 0)) ;;

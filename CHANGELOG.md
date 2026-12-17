@@ -98,6 +98,13 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`health`: five more security checks.** Weak `authorized_keys` (DSA, short
+  RSA), sudo rules without a password or with full rights, accounts with an
+  empty password, loose modes on `~/.ssh` and private keys, and fail2ban
+  installed but not running. What cannot be read without root is `unknown`,
+  never `ok`. Sudo rules follow sudoers' own grammar (aliases, host lists,
+  includes), and a rule for a shell, `su` or another way to a root shell counts
+  as full sudo. `f` on the overview shows only the security checks.
 - **`O` jumps to the related tool**: ports → firewall or docker, proc → docker,
   docker and services → logs, nginx → ssl. `q` comes back to where you were.
 - **Text can be selected and copied.** `Ctrl-T` in any tool, the log viewer, a

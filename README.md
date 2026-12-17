@@ -1177,18 +1177,22 @@ toolbox health --report --md      # the last recorded run as Markdown
 toolbox health --help             # usage and key map
 ```
 
-One status sheet for the machine. Health runs about two dozen read-only
+One status sheet for the machine. Health runs about thirty read-only
 checks — load, memory and swap, disk and inode fill, read-only or missing
 mounts, failed services, zombies, the top memory and CPU process, time sync,
 pending and security updates, a pending reboot, uptime, TLS certificates
 (certbot, acme.sh), the firewall, sshd settings, risky public ports, Docker
 containers, the last result of every backup job, failed timers and tasks,
-failed logins and expiring accounts — and shows them worst first.
+failed logins, expiring accounts, weak `authorized_keys`, passwordless and
+full sudo rules, empty passwords, loose modes in `~/.ssh` and a stopped
+fail2ban — and shows them worst first. What an account may not read is
+`unknown`, never `ok`: run it as root for the whole picture.
 
 - **01 OVERVIEW** — a row per finding; the detail pane says what was found,
   the threshold, what to do, and `Enter` opens the tool that owns it (disk,
   services, ssl, firewall, ports, docker, backup, …). `R` re-runs one check,
-  `m` mutes it until a date (or forever) with a note.
+  `m` mutes it until a date (or forever) with a note, `f` shows only the
+  security checks.
 - **02 CHECKS** — switch checks on and off, edit warning / critical
   thresholds, override them for one volume, certificate or job, or hide it.
 - **03 CUSTOM** — your own checks: a command, an HTTP status, a TCP port or

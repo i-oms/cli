@@ -48,7 +48,9 @@ sk_ksplit() { # authorized_keys line (no marker) -> KO options, KT type, KB key,
 		n=${#l}
 		for ((i = 0; i < n; i++)); do
 			ch=${l:i:1}
-			if [[ $ch == '"' ]]; then
+			if [[ $ch == '\' ]] && ((q)); then
+				i=$((i + 1)) # \" inside a quoted value, as sshd reads it
+			elif [[ $ch == '"' ]]; then
 				q=$((1 - q))
 			elif [[ $ch == ' ' ]] && ((q == 0)); then
 				break
