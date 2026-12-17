@@ -98,6 +98,16 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`db`: a query runner.** <kbd>R</kbd> runs SQL or Redis commands on the
+  current server and database, typed on one line or written in your editor,
+  and shows the result as the engine prints it. A new **queries** sheet
+  (<kbd>7</kbd>) keeps saved queries and the last 100 runs: run again, edit,
+  save by name, export one `SELECT` to CSV. Reads run at once, changes ask
+  first, and `DROP`, `TRUNCATE` or a `DELETE` / `UPDATE` without `WHERE` need
+  the database name typed. Reads run under the server's read-only guard, so
+  a function that writes is caught and asked about. <kbd>W</kbd> (or
+  `DB_READONLY=1`) turns on a read-only mode that the server enforces too. A query that looks like it holds
+  a password is never written to the history.
 - **`health`: five more security checks.** Weak `authorized_keys` (DSA, short
   RSA), sudo rules without a password or with full rights, accounts with an
   empty password, loose modes on `~/.ssh` and private keys, and fail2ban

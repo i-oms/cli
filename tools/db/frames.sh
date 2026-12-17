@@ -25,6 +25,8 @@ fr_db_reset() {
 	U_GRANT=()
 	N_DB=() N_NAME=() N_OWNER=() N_TBL=() N_SIZE=()
 	O_KIND=() O_SCH=() O_NAME=() O_TBL=() O_SIZE=() O_INFO=() O_INFO2=() O_FLAG=() O_ID=()
+	Q_KIND=() Q_ENG=() Q_SRV=() Q_DB=() Q_AT=() Q_SECS=() Q_RC=() Q_RES=() Q_NAME=() Q_SQL=()
+	DB_READONLY=0
 	CURN="" CURDB="" CURSCH=""
 	OKIND=""
 	DET_ERR="" DET_FOR=""
@@ -74,6 +76,28 @@ fr_u_add() { # name super login cdb crole repl member valid
 fr_n_add() { # db name owner tbl size
 	local i=${#N_NAME[@]}
 	N_DB[i]=$1 N_NAME[i]=$2 N_OWNER[i]=$3 N_TBL[i]=$4 N_SIZE[i]=$5
+}
+
+fr_q_add() { # kind eng srv db at secs rc res name sql
+	local i=${#Q_KIND[@]}
+	Q_KIND[i]=$1 Q_ENG[i]=$2 Q_SRV[i]=$3 Q_DB[i]=$4 Q_AT[i]=$5 Q_SECS[i]=$6
+	Q_RC[i]=$7 Q_RES[i]=$8 Q_NAME[i]=$9 Q_SQL[i]=${10}
+}
+
+# The QUERIES sheet as q_load fills it: saved first, then recent, newest first.
+fr_db_queries() {
+	fr_q_add s postgres prod-pg shopdb 20261216-091500 0.42s 0 "(12 rows)" "late orders" \
+		$'SELECT id, customer_id, total\n  FROM orders\n WHERE shipped_at IS NULL\n   AND created_at < now() - interval \'2 days\'\n ORDER BY created_at;'
+	fr_q_add s postgres prod-pg shopdb 20261215-180000 1.20s 0 "(1 row)" "daily revenue" \
+		"SELECT sum(total) FROM orders WHERE created_at::date = current_date;"
+	fr_q_add s redis redis-cache db0 20261214-120000 0.01s 0 "(integer) 15230" "key count" "DBSIZE"
+	fr_q_add h postgres prod-pg shopdb 20261217-101700 0.05s 0 "UPDATE 3" "" \
+		"UPDATE products SET price = price * 1.1 WHERE sku LIKE 'A%' AND discontinued = false;"
+	fr_q_add h postgres prod-pg shopdb 20261217-101200 0.30s 1 "error: relation \"order\" does not exist" "" \
+		"select * from order limit 10;"
+	fr_q_add h mysql local-mysql shop 20261216-220000 12s 0 "4 rows in set" "" \
+		"SELECT table_name, round(data_length/1024/1024) AS mb FROM information_schema.tables WHERE table_schema = 'shop' ORDER BY data_length DESC LIMIT 4;"
+	return 0
 }
 
 fr_o_add() { # kind sch name tbl size info info2 flag id
@@ -184,13 +208,14 @@ fr_db_redis() {
 }
 
 frames_states() {
-	printf '%s\n' servers databases tables objects sessions users search \
+	printf '%s\n' servers databases tables objects sessions users queries search \
 		noresults help settings pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' srauth srdocker srdown srsqlite srpend dbtpl schrow schon \
 		tblvac tblview tblexact tbllong schfilter objidx objinv objfunc \
 		objproc objtrig objseq objevent objkind sessrun sesslong usrsuper \
-		usrlogin usrsel noserver dberr redis redisdb redissrv end
+		usrlogin usrsel noserver dberr redis redisdb redissrv qrysaved qryerr qrylong \
+		qryempty qryro qrynosrv end
 }
 
 frames_deep() {
@@ -254,6 +279,22 @@ frames_apply() { # STATE
 		;;
 	sessions | sessrun | sesslong) SHEET=4 ;;
 	users | usrsuper | usrlogin | usrsel) SHEET=5 ;;
+	queries | qrysaved | qryerr | qrylong)
+		SHEET=6
+		fr_db_queries
+		;;
+	qryempty) SHEET=6 ;;
+	qryro)
+		SHEET=6
+		fr_db_queries
+		DB_READONLY=1
+		;;
+	qrynosrv)
+		SHEET=6
+		fr_db_queries
+		CURN=""
+		CURDB=""
+		;;
 	noserver)
 		SHEET=2
 		CURN=""
@@ -316,7 +357,7 @@ frames_apply() { # STATE
 	redissrv)
 		fr_db_redis
 		;;
-	end) SHEET=5 ;;
+	end) SHEET=6 && fr_db_queries ;;
 	esac
 
 	build_list
@@ -348,6 +389,9 @@ frames_apply() { # STATE
 	usrlogin) fr_db_pick 3 ;;
 	usrsel) fr_db_pick 0 ;;
 	redis) fr_db_pick 1 ;;
+	qrysaved | qryro | qrynosrv) fr_db_pick 0 ;;
+	qryerr) fr_db_pick 4 ;;
+	qrylong) fr_db_pick 5 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))

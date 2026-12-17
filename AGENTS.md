@@ -158,9 +158,9 @@ A dependency-free Bash **toolbox** for terminal utilities.
   with every repository under configured folders, fetch and fast-forward
   pull; `backup` (the Backup Manager TUI), with folder and database backup
   jobs, schedules, verify and restore; `db` (the Database Manager TUI), with
-  Postgres, MySQL/MariaDB, Redis and SQLite; and `users` (the Users Manager
-  TUI), with accounts, groups, sudo, `authorized_keys` and logins behind
-  lockout guards; `logs` (the Logs Manager TUI), which reads, follows,
+  Postgres, MySQL/MariaDB, Redis, SQLite and a query runner; and `users` (the
+  Users Manager TUI), with accounts, groups, sudo, `authorized_keys` and logins
+  behind lockout guards; `logs` (the Logs Manager TUI), which reads, follows,
   searches and cleans log files with their rotated copies, journald units,
   docker containers, Windows event log channels and the macOS unified log,
   with error counts, saved searches and a `--check` for monitoring; and
@@ -489,6 +489,7 @@ cli/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh, lib/util.sh)
         ├── connections.conf saved connections, no passwords; git-ignored
+        ├── queries.conf    saved and recent queries (0600, no secrets); git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log

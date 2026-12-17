@@ -3,18 +3,17 @@
 #  DATABASE MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
 #  Postgres, MySQL/MariaDB, Redis and SQLite through their own clients.
 #  Sheets 01 servers 02 databases 03 tables 04 objects 05 sessions 06 users
-#  Keys   ↑↓ / j k  move    ←→ / Tab / h l  switch sheet    1–6  a sheet
-#         Enter  servers → databases / schemas → tables → rows · view
-#         i new connection / database / schema / user   d remove / drop
-#         e engine shell   v settings · structure · definition · grants
-#         S schema filter   f object kind (index, function, procedure …)
-#         c exact row count   + load more   D dump / CSV   U restore   x maintain
-#         K cancel a query (twice: end the session)   t lock/unlock a user
-#         P set a password   A session password   T test   r refresh  / find
-#         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
+#         07 queries (saved and recent)
+#  Keys   ↑↓ / j k  move    ←→ / Tab / h l  switch sheet    1–7  a sheet
+#         Enter  servers → databases / schemas → tables → rows · run a query
+#         R run a query   E edit   w save   W read-only mode   e engine shell
+#         i new   d remove / drop   v settings · structure · definition · grants
+#         S schema filter   f object kind   c exact row count   + load more
+#         D dump / CSV   U restore   x maintain   K cancel (twice: end session)
+#         t lock/unlock   P / A password   T test   r refresh  / find   q quit
 #  Flags  -l / --list   servers table (also used without a TTY)
 #         -h / --help   this text
-#  Env    DB_CONF (connections file)  DB_TMO (query timeout, s)  DB_DUMP_DIR
+#  Env    DB_CONF  DB_QUERIES  DB_TMO / DB_QTMO (s)  DB_READONLY=1  DB_DUMP_DIR
 #         DB_DOCKER_FILTER  DB_NO_DOCKER=1  DB_AUTO (s)  DB_ROWS (page, 100)
 #  Needs  psql / mysql / redis-cli / sqlite3, or docker for containers
 #         (docker exec, no client needed). Passwords are never stored.
@@ -47,6 +46,12 @@ DB_AUTO=${DB_AUTO:-5}
 DB_DUMP_DIR=${DB_DUMP_DIR:-"${HOME:-.}/db-dumps"}
 DB_ROWS=${DB_ROWS:-100} # rows per page of the table browser
 [[ $DB_ROWS =~ ^[1-9][0-9]{0,4}$ ]] || DB_ROWS=100
+DB_QUERIES=${DB_QUERIES:-"${SCRIPT_DIR}/queries.conf"} # saved and recent queries
+DB_QTMO=${DB_QTMO:-0}                                  # a query's time limit (s); 0 = none, Ctrl-C cancels
+[[ $DB_QTMO =~ ^[0-9]{1,6}$ ]] || DB_QTMO=0
+DB_READONLY=${DB_READONLY:-0} # 1 = start with read-only mode on (W)
+[[ $DB_READONLY == 1 ]] || DB_READONLY=0
+Q_HIST=100 # recent queries kept
 
 # Shared TUI runtime, resolved from this script (never $PWD). A lone copy of
 # this folder still prints its table with --list; only the TUI needs it.
@@ -74,9 +79,9 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 }
 
 # --- State ------------------------------------------------------------------
-SHEETS=6 # 0 servers  1 databases  2 tables  3 objects  4 sessions  5 users
+SHEETS=7 # 0 servers  1 databases  2 tables  3 objects  4 sessions  5 users  6 queries
 SHEET=0
-SEL_MEM=(0 0 0 0 0 0)
+SEL_MEM=(0 0 0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -89,9 +94,9 @@ TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Database Manager"
 SUBTITLE="servers, tables, objects, sessions, dumps"
-SHEET_FULL=(SERVERS DATABASES TABLES OBJECTS SESSIONS USERS)
-SHEET_ABBR=(SRV DB TBL OBJ SESS USR)
-SHEET_COUNTED=(1 1 1 1 1 1)
+SHEET_FULL=(SERVERS DATABASES TABLES OBJECTS SESSIONS USERS QUERIES)
+SHEET_ABBR=(SRV DB TBL OBJ SES USR QRY)
+SHEET_COUNTED=(1 1 1 1 1 1 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -109,7 +114,7 @@ JOB="" # scan | act | count
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
-CNT=(0 0 0 0 0 0)
+CNT=(0 0 0 0 0 0 0)
 LAST_SCAN=0
 LASTK_ID="" # K twice on the same session within 10 s = terminate
 LASTK_AT=0
@@ -150,6 +155,9 @@ DBV=() DBR_ORD=() DBR_KEY=""
 
 # Passwords typed with A live only in this process (never on disk or argv).
 DB_PWN=() DB_PWV=()
+
+# Saved (s) and recent (h) queries from queries.conf (q_load).
+Q_KIND=() Q_ENG=() Q_SRV=() Q_DB=() Q_AT=() Q_SECS=() Q_RC=() Q_RES=() Q_NAME=() Q_SQL=()
 
 F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=()
 DL=()
@@ -1357,7 +1365,7 @@ build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0 NHEAD=0
 	local i j st code aux nocase=0 s
-	CNT=("${#C_NAME[@]}" "${#D_NAME[@]}" "${#T_NAME[@]}" "${#O_NAME[@]}" "${#X_ID[@]}" "${#U_NAME[@]}")
+	CNT=("${#C_NAME[@]}" "${#D_NAME[@]}" "${#T_NAME[@]}" "${#O_NAME[@]}" "${#X_ID[@]}" "${#U_NAME[@]}" "${#Q_KIND[@]}")
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
@@ -1475,6 +1483,41 @@ build_list() {
 			add_row "$i" "${U_NAME[$i]}" "$st" "$code" "$aux" "${U_NAME[$i]} ${U_MEMBER[$i]} $st"
 		done
 		;;
+	6)
+		# SAVED, then RECENT (newest first): a query of another engine family
+		# (redis against SQL) is dimmed; Enter refuses it.
+		local k fam="" nm qf at
+		cur_ok && fam=${C_ENG[$CI]}
+		for k in s h; do
+			if [[ $k == s ]]; then add_head SAVED; else add_head RECENT; fi
+			for ((i = 0; i < ${#Q_KIND[@]}; i++)); do
+				[[ ${Q_KIND[$i]} == "$k" ]] || continue
+				qf=${Q_SQL[$i]//[[:space:]]/ }
+				while [[ $qf == *"  "* ]]; do qf=${qf//  / }; done
+				qf=${qf# }
+				nm=$qf
+				[[ $k == s ]] && nm=${Q_NAME[$i]}
+				code=g
+				[[ ${Q_RC[$i]} == 0 ]] || code=r
+				if [[ -n $fam ]]; then
+					[[ $fam == redis && ${Q_ENG[$i]} != redis ]] && code=d
+					[[ $fam != redis && ${Q_ENG[$i]} == redis ]] && code=d
+				fi
+				if [[ $k == s ]]; then
+					db_eng_label "${Q_ENG[$i]}"
+					aux=$EL
+				else
+					at=${Q_AT[$i]#*-}
+					aux=${at:0:2}:${at:2:2}
+					[[ $at == [0-9][0-9][0-9][0-9]* ]] || aux=""
+				fi
+				st=${Q_SECS[$i]:--}
+				[[ $code == r ]] && st=error
+				add_row "$i" "$nm" "$st" "$code" "$aux" "${Q_NAME[$i]} ${Q_ENG[$i]} ${Q_SRV[$i]} ${Q_DB[$i]} $qf"
+			done
+			add_head_end
+		done
+		;;
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
@@ -1493,6 +1536,7 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	PRIM=refresh
 	if ! sel_gi; then
 		((SHEET == 0)) && PRIM="new connection"
+		((SHEET == 6)) && PRIM="new query"
 		return
 	fi
 	case $SHEET in
@@ -1502,6 +1546,7 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	3) PRIM="view definition" ;;
 	4) PRIM="view query" ;;
 	5) PRIM="view grants" ;;
+	6) PRIM="run query" ;;
 	esac
 }
 
@@ -1521,6 +1566,15 @@ det_empty() {
 		DL+=("")
 		DL+=("${TX}Try another word, or press${R} ${B}Esc${R}")
 		DL+=("${TX}to clear the search.${R}")
+		return
+	fi
+	if ((SHEET == 6)); then
+		DL+=("${DI}no queries yet${R}")
+		DL+=("")
+		dl_wrap "$TX" "R runs a query on the current server and database: one line, or Enter on an empty line for the editor. Every run is kept here (RECENT); w saves one under a name."
+		DL+=("")
+		q_mode_note
+		dl_keys "R|new query" "W|read-only"
 		return
 	fi
 	if ((SHEET > 0)) && ! cur_ok; then
@@ -1951,6 +2005,41 @@ det_user() {
 	dl_keys "v|grants" "t|lock" "P|password" "i|new" "d|drop"
 }
 
+q_mode_note() { # the detail rows on where R runs and in which mode
+	if cur_ok; then
+		det_field "runs on" "${CURN}${CURDB:+ / $CURDB}"
+	else
+		det_field "runs on" "no server — pick one on SERVERS"
+	fi
+	if ((DB_READONLY)); then det_field mode "read-only (W)"; else det_field mode "writes ask first (W)"; fi
+}
+
+det_query() { # Q_* index
+	local i=$1 code=g st n=0 l rest
+	if [[ ${Q_KIND[$i]} == s ]]; then det_head "${Q_NAME[$i]}"; else det_head "recent query"; fi
+	st="ran ok"
+	[[ ${Q_RC[$i]} == 0 ]] || st="failed" code=r
+	det_state "$code" "$st${Q_RES[$i]:+ · ${Q_RES[$i]}}"
+	local at=${Q_AT[$i]}
+	[[ $at == [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-* ]] && at="${at:0:4}-${at:4:2}-${at:6:2} ${at:9:2}:${at:11:2}"
+	db_eng_label "${Q_ENG[$i]}"
+	det_field "last run" "${at:--}${Q_SECS[$i]:+ · ${Q_SECS[$i]}}"
+	det_field "ran on" "${Q_SRV[$i]:--}${Q_DB[$i]:+ / ${Q_DB[$i]}} ($EL)"
+	q_mode_note
+	det_sub query
+	rest=${Q_SQL[$i]}
+	while [[ -n $rest ]] && ((n < 12)); do
+		l=${rest%%$'\n'*}
+		if [[ $rest == *$'\n'* ]]; then rest=${rest#*$'\n'}; else rest=""; fi
+		n=$((n + 1))
+		dl_wrap "$TX" "${l:- }"
+	done
+	[[ -n $rest ]] && DL+=("${DI}… v shows all of it${R}")
+	cta_mark
+	dl_cta "$code" "$st" "run it on ${CURN:-the current server}"
+	dl_keys "E|edit" "w|save" "v|view" "D|csv" "d|delete" "R|new"
+}
+
 build_details() { # [visible rows]
 	DL=()
 	CTA_AT=-1
@@ -1958,7 +2047,7 @@ build_details() { # [visible rows]
 		det_empty
 		return
 	fi
-	if ((SHEET > 0)) && ! cur_ok; then
+	if ((SHEET > 0 && SHEET < 6)) && ! cur_ok; then
 		det_need_server
 		return
 	fi
@@ -1969,6 +2058,7 @@ build_details() { # [visible rows]
 	3) det_object "$GI" ;;
 	4) det_session "$GI" ;;
 	5) det_user "$GI" ;;
+	6) det_query "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -1982,7 +2072,9 @@ sheet_keys() {
 	3) KK=("v|definition" "f|kind" "S|schema" "d|drop" "x|reindex" "e|shell") ;;
 	4) KK=("K|cancel" "v|query" "e|shell") ;;
 	5) KK=("i|new" "t|lock" "P|password" "v|grants" "d|drop") ;;
+	6) KK=("R|new" "E|edit" "w|save" "W|read-only" "v|view" "D|csv" "d|delete") ;;
 	esac
+	((SHEET > 0 && SHEET < 5)) && KK+=("R|query")
 	(((SHEET == 2 && CAP_T) || (SHEET == 3 && CAP_O))) && KK=("+|load more" "${KK[@]}")
 	return 0
 }
@@ -2008,6 +2100,10 @@ sheet_legend() {
 	5)
 		ST_C="  ${GR}●${R}${DI} login  ${R}${YE}●${R}${DI} superuser  ${R}${DI}○ no login${R}"
 		ST_P="  ● login  ● superuser  ○ no login"
+		;;
+	6)
+		ST_C="  ${GR}●${R}${DI} ran ok  ${R}${RE}●${R}${DI} failed  ${R}${DI}○ other engine${R}"
+		ST_P="  ● ran ok  ● failed  ○ other engine"
 		;;
 	*)
 		ST_C="  ${GR}●${R}${DI} database  ${R}${DI}○ system / template${R}"
@@ -2037,6 +2133,10 @@ sheet_counts() {
 		for ((i = 0; i < ${#X_STATE[@]}; i++)); do case ${X_STATE[$i]} in idle | Sleep | "") ;; *) n=$((n + 1)) ;; esac done
 		CNP="${COUNT} shown  ·  ${n} active"
 		;;
+	6)
+		CNP="$((COUNT - NHEAD)) shown"
+		((DB_READONLY)) && CNP+="  ·  read-only"
+		;;
 	*) CNP="${COUNT} shown" ;;
 	esac
 }
@@ -2044,6 +2144,7 @@ sheet_counts() {
 header_right2() { # cols -> H2 / H2P
 	if [[ -n $CURN ]]; then
 		H2P="${CURN}${CURDB:+ · $CURDB}${CURSCH:+ · $CURSCH}"
+		((DB_READONLY)) && H2P+=" · read-only"
 		((${#H2P} > $1 / 2)) && H2P="…${H2P: -$(($1 / 2 - 1))}"
 		H2="${DI}${H2P}${R}"
 	elif ((LOADED)); then
@@ -2058,6 +2159,8 @@ header_right2() { # cols -> H2 / H2P
 empty_msg() {
 	if [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
+	elif ((SHEET == 6)); then
+		EMSG="no queries yet — R runs one"
 	elif ((! LOADED)); then
 		EMSG="probing database servers…"
 	elif ((SHEET > 0)) && ! cur_ok; then
@@ -2120,7 +2223,7 @@ draw_help() {
 	BOX=(
 		""
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}6${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}7${R})"
 		"${B}Enter${R}          servers → databases / schemas → tables → rows"
 		"${B}/${R}  ${B}r${R}           search · refresh"
 		""
@@ -2131,7 +2234,8 @@ draw_help() {
 		"${A}schema${R}         ${B}S${R} next schema, then all ${DI}·${R} ${B}+${R} load more of a cut list"
 		"${A}sessions${R}       ${B}K${R} cancel query ${DI}·${R} ${B}K K${R} end session"
 		"${A}users${R}          ${B}i${R} new ${DI}·${R} ${B}t${R} lock ${DI}·${R} ${B}P${R} password ${DI}·${R} ${B}d${R} drop"
-		"${A}anywhere${R}       ${B}e${R} engine shell ${DI}·${R} ${B}D${R} dump / CSV ${DI}·${R} ${B}v${R} view"
+		"${A}queries${R}        ${B}Enter${R} run ${DI}·${R} ${B}E${R} edit ${DI}·${R} ${B}w${R} save ${DI}·${R} ${B}D${R} csv ${DI}·${R} ${B}d${R} delete"
+		"${A}anywhere${R}       ${B}R${R} query ${DI}·${R} ${B}W${R} read-only ${DI}·${R} ${B}e${R} shell ${DI}·${R} ${B}D${R} dump ${DI}·${R} ${B}v${R} view"
 		"${A}safety${R}         drops need the typed name; system DBs refused"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -2611,6 +2715,10 @@ db_query_out() { # session index
 
 do_view() { # v / Enter on tables, sessions, users
 	local title
+	if ((SHEET == 6)); then
+		do_query_view
+		return
+	fi
 	if ((SHEET == 0)); then
 		sel_server || return
 		term_open "Settings — ${C_NAME[$CI]}"
@@ -2653,7 +2761,8 @@ do_new() { # i
 	0) do_new_conn ;;
 	1) do_new_db ;;
 	5) do_new_user ;;
-	*) not_here i "new works on servers, databases (also schemas) and users" ;;
+	6) do_query_new ;;
+	*) not_here i "new works on servers, databases (also schemas), users and queries" ;;
 	esac
 }
 
@@ -2824,6 +2933,7 @@ do_remove() { # d
 	3) do_drop_obj ;;
 	4) not_here d "use K to cancel or end a session" ;;
 	5) do_drop_user ;;
+	6) do_query_del ;;
 	esac
 }
 
@@ -3156,6 +3266,10 @@ db_stamp() { # -> STAMP YYYYmmdd-HHMMSS (one date call, action path only)
 
 do_dump() { # D
 	local e scope="" db="" tbl="" sch="" dir f fmt=plain ext part rc a="" how
+	if ((SHEET == 6)); then
+		do_query_csv
+		return
+	fi
 	sel_server || return
 	e=${C_ENG[$CI]}
 	case $SHEET in
@@ -3641,6 +3755,952 @@ do_count() { # c : the exact row count of the selected table, in the background
 	}
 }
 
+# --- Queries: the QUERIES sheet and R ------------------------------------------------
+# queries.conf (git-ignored, 0600) holds saved queries (s) and the recent
+# history (h, newest first, Q_HIST entries), one per line, `|`-separated:
+#   kind | engine | server | db | when | secs | rc | result | name | query
+# The query is the last field (it may hold `|`); a newline is `\n`, a
+# backslash `\\`. A statement that looks like it carries a secret
+# (q_secret) is never written to it.
+q_enc() { # var text : text for the file (one line)
+	local s=${2//$'\r'/}
+	s=${s//$'\x01'/}
+	s=${s//\\/\\\\}
+	printf -v "$1" '%s' "${s//$'\n'/\\n}"
+}
+
+q_dec() { # var text : back from the file
+	local s=${2//\\\\/$'\x01'}
+	s=${s//\\n/$'\n'}
+	printf -v "$1" '%s' "${s//$'\x01'/\\}"
+}
+
+q_load() { # DB_QUERIES -> Q_* arrays (saved first, then history newest first)
+	local line k e s d at sec rc res nm sql
+	Q_KIND=() Q_ENG=() Q_SRV=() Q_DB=() Q_AT=() Q_SECS=() Q_RC=() Q_RES=() Q_NAME=() Q_SQL=()
+	[[ -r $DB_QUERIES ]] || return 0
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		case $line in [sh]\|*) ;; *) continue ;; esac
+		IFS='|' read -r k e s d at sec rc res nm _ <<<"$line"
+		sql=$line
+		for _ in 1 2 3 4 5 6 7 8 9; do sql=${sql#*|}; done
+		[[ -n $sql ]] || continue
+		q_dec sql "$sql"
+		Q_KIND+=("$k") Q_ENG+=("$e") Q_SRV+=("$s") Q_DB+=("$d") Q_AT+=("$at")
+		Q_SECS+=("$sec") Q_RC+=("$rc") Q_RES+=("$res") Q_NAME+=("$nm") Q_SQL+=("$sql")
+	done <"$DB_QUERIES"
+}
+
+q_line() { # index -> one line of the file on stdout
+	local x
+	q_enc x "${Q_SQL[$1]}"
+	printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "${Q_KIND[$1]}" "${Q_ENG[$1]}" "${Q_SRV[$1]//|/!}" \
+		"${Q_DB[$1]//|/!}" "${Q_AT[$1]}" "${Q_SECS[$1]}" "${Q_RC[$1]}" "${Q_RES[$1]//|/!}" "${Q_NAME[$1]}" "$x"
+}
+
+q_write() { # [skip-index] [new history line] : the file again, then the arrays from it
+	local f=$DB_QUERIES tmp="$DB_QUERIES.tmp.$$" i n=0 skip=${1:--1} new=${2:-} ns="" nv="" nd=""
+	if [[ -n $new ]]; then # the same query on the same database moves to the top
+		IFS='|' read -r _ _ ns nd _ _ _ _ _ nv <<<"$new"
+		q_dec nv "$nv"
+	fi
+	if (
+		umask 077
+		{
+			printf '%s\n' "# Database Manager queries (tools/db): saved (s), then recent (h), newest first." \
+				"# kind|engine|server|db|when|secs|rc|result|name|query  (\\n = a newline)"
+			for ((i = 0; i < ${#Q_KIND[@]}; i++)); do
+				[[ ${Q_KIND[$i]} == s ]] && ((i != skip)) && q_line "$i"
+			done
+			[[ -n $new ]] && printf '%s\n' "$new" && n=1
+			for ((i = 0; i < ${#Q_KIND[@]} && n < Q_HIST; i++)); do
+				[[ ${Q_KIND[$i]} == h ]] && ((i != skip)) || continue
+				[[ -n $new && ${Q_SQL[$i]} == "$nv" && ${Q_SRV[$i]} == "$ns" && ${Q_DB[$i]} == "$nd" ]] && continue
+				q_line "$i"
+				n=$((n + 1))
+			done
+		} >"$tmp"
+	) && mv -f -- "$tmp" "$f"; then
+		q_load
+		return 0
+	fi
+	rm -f -- "$tmp"
+	return 1
+}
+
+q_secret() { # query : 0 when it looks like it carries a password or key
+	local r=1 nc=0
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nc=1
+	}
+	case $1 in *password* | *identified* | *requirepass* | *masterauth* | *"acl setuser"* | *secret* | *"pgp_sym"* | \
+		*auth2* | *aes_encrypt* | *aes_decrypt* | *des_encrypt* | *"encrypt("* | *"crypt("*) r=0 ;; esac
+	[[ $1 =~ (^|[[:space:]\;])auth[[:space:]] ]] && r=0
+	[[ $1 =~ ://[^/[:space:]@:]+:[^/[:space:]@]+@ ]] && r=0 # a URI with user:password@
+	((nc)) && shopt -u nocasematch
+	return $r
+}
+
+# The query split into statements by one left-to-right scan that knows
+# strings ('…', "…", `…` on MySQL, $tag$…$tag$ on Postgres) and comments
+# (--, # on MySQL, /* */): a ";" or a "--" inside a string is text. A
+# backslash command anywhere on a line (psql \gexec, \!, mysql \!) and a
+# SQLite dot command at a statement's start are statements of their own.
+q_part() { # text meta(0/1) : one statement into QP / QPM, blanks collapsed (by word splitting: fast)
+	local t IFS=$' \t\n' nf=0
+	local -a w
+	[[ $- == *f* ]] || nf=1
+	set -f
+	w=($1)
+	((nf)) && set +f
+	t="${w[*]}"
+	[[ -n $t ]] || return 0
+	QP+=("$t")
+	QPM+=("$2")
+}
+
+Q_PIECE=256
+q_pieces() { # line -> QPC : the line in pieces of about Q_PIECE bytes, each cut after a blank
+	local ln=$1 n=${#1} p=0 t u
+	QPC=()
+	while ((n - p > Q_PIECE)); do
+		t=${ln:p:Q_PIECE}
+		if [[ $t == *[[:space:]]* ]]; then
+			u=${t%[[:space:]]*}
+			t=${t:0:${#u}+1}
+		else # no blank yet: up to and including the next one
+			u=${ln:p+Q_PIECE}
+			u=${u%%[[:space:]]*}
+			t+=$u
+			t+=${ln:p+${#t}:1}
+		fi
+		QPC+=("$t")
+		p=$((p + ${#t}))
+	done
+	QPC+=("${ln:p}")
+}
+
+q_sf() { # meta : q_split's statement is complete
+	local IFS=
+	SA[${#SA[@]}]=$ps
+	q_part "${SA[*]}" "$1"
+	SA=() sb=0 ps=""
+}
+
+q_split() { # engine query -> QP (statements), QPM (1 = a meta command), QPEND (1 = the last one has no terminator)
+	# The statement is kept as one string per piece (ps, then SA; sb = not
+	# blank) and joined once: appending to one long string copies it whole
+	# each time, and bash 3.2 walks the array on every append.
+	# One line at a time, ordinary text taken in chunks up to the next
+	# character that can matter; an open string, dollar quote or /* comment
+	# (q) carries over to the next line. Copying the rest of the whole text
+	# per step made a 2,000-line query take minutes.
+	# Bytes, not characters (LC_ALL=C): every character that matters is
+	# ASCII, and multibyte offsets made each step count from the start.
+	local LC_ALL=C e=$1 s=$2 c t w my=0 pg=0 bs=0 q="" k nf=0 pi pc sb=0 ps="" cd=0 IFS
+	local -a L SA=()
+	[[ $e == "$QS_ENG" && $s == "$QS_KEY" ]] && return 0
+	QS_ENG=$e QS_KEY=$s
+	QP=() QPM=() QPEND=0
+	case $e in mysql | mariadb) my=1 ;; postgres) pg=1 ;; esac
+	[[ $- == *f* ]] || nf=1
+	set -f
+	IFS=$'\n'
+	L=($s)
+	IFS=$' \t\n'
+	QPLAST=${L[${#L[@]} - 1]:-}
+	((nf)) && set +f
+	for ((k = 0; k < ${#L[@]}; k++)); do
+		# A long line goes in pieces of about Q_PIECE bytes, each ending after a
+		# blank (no token spans one): every step copies the rest of its piece.
+		pc=0
+		q_pieces "${L[k]}"
+		for ((pi = 0; pi < ${#QPC[@]}; pi++)); do
+			s=${QPC[pi]}
+			((pi == ${#QPC[@]} - 1)) && s+=$'\n' && pc=1
+			[[ $q == '--' ]] && { ((pc)) && q=""; continue; }
+			while [[ -n $s ]]; do
+				if [[ $q == '*/' ]] && ((pg)); then # Postgres block comments nest (cd = depth)
+					while [[ -n $s ]]; do
+						t=${s%%[/*]*}
+						s=${s:${#t}}
+						[[ -n $s ]] || break
+						if [[ ${s:0:2} == '/*' ]]; then
+							cd=$((cd + 1))
+							s=${s:2}
+						elif [[ ${s:0:2} == '*/' ]]; then
+							s=${s:2}
+							cd=$((cd - 1))
+							if ((cd == 0)); then
+								q=""
+								break
+							fi
+						else
+							s=${s:1}
+						fi
+					done
+					continue
+				elif [[ $q == '*/' ]]; then # inside a block comment
+					if [[ $s == *'*/'* ]]; then
+						s=${s#*'*/'}
+						q=""
+					else
+						s=""
+					fi
+					continue
+				elif ((${#q} > 1)); then # inside a dollar quote: ends at its own tag
+					if [[ $s == *"$q"* ]]; then
+						t=${s%%"$q"*}
+						ps+=$t$q sb=1
+						s=${s:$((${#t} + ${#q}))}
+						q=""
+					else
+						ps+=$s sb=1
+						s=""
+					fi
+					continue
+				elif [[ -n $q ]]; then # inside a string
+					if ((bs)); then t=${s%%[$q\\]*}; else t=${s%%"$q"*}; fi
+					ps+=$t sb=1
+					s=${s:${#t}}
+					[[ -n $s ]] || continue
+					if [[ ${s:0:1} == '\' ]]; then
+						ps+=${s:0:2} sb=1
+						s=${s:2}
+					elif [[ ${s:1:1} == "$q" ]]; then # a doubled quote stays inside
+						ps+=$q$q sb=1
+						s=${s:2}
+					else
+						ps+=$q sb=1
+						s=${s:1}
+						q=""
+					fi
+					continue
+				fi
+				if ((my)); then
+					t=${s%%[\'\"\`\;\\#/-]*}
+				elif ((pg)); then
+					t=${s%%[\'\"\$\;\\/-]*}
+				else
+					t=${s%%[\'\"\;./-]*}
+				fi
+				ps+=$t
+				[[ $t == *[![:space:]]* ]] && sb=1
+				s=${s:${#t}}
+				[[ -n $s ]] || break
+				c=${s:0:1}
+				case $c in
+				"'" | '"' | '`')
+					# Backslash escapes: MySQL strings, Postgres E'…' strings.
+					bs=0
+					((my)) && [[ $c != '`' ]] && bs=1
+					((pg)) && [[ $c == "'" && $t =~ (^|[^A-Za-z0-9_])[Ee]$ ]] && bs=1
+					q=$c
+					ps+=$c sb=1
+					s=${s:1}
+					;;
+				'$')
+					if [[ $s =~ ^\$[A-Za-z_]*\$ ]]; then
+						q=${BASH_REMATCH[0]}
+						ps+=$q sb=1
+						s=${s:${#q}}
+					else
+						ps+=$c sb=1
+						s=${s:1}
+					fi
+					;;
+				'-' | '#')
+					if [[ $c == '#' || ${s:1:1} == - ]]; then # a comment to the line's end
+						ps+=" "
+						s=""
+						((pc)) || q='--'
+					else
+						ps+=$c sb=1
+						s=${s:1}
+					fi
+					;;
+				/)
+					if [[ ${s:1:1} == '*' ]]; then
+						q='*/' cd=1
+						ps+=" "
+						s=${s:2}
+					else
+						ps+=$c sb=1
+						s=${s:1}
+					fi
+					;;
+				';')
+					q_sf 0
+					s=${s:1}
+					;;
+				'\')
+					# One backslash command, up to the line's end or the next
+					# backslash (psql runs "\echo a \! cmd" as two commands).
+					t=${s%%$'\n'*}
+					w=${t:1}
+					t="\\${w%%\\*}"
+					w=${t%"${t##*[![:space:]]}"}
+					if ((my)) && [[ $t == '\G'* || $t == '\g'* ]]; then
+						q_sf 0 # a terminator
+						s=${s:2}
+					elif ((pg)) && [[ $w == '\g' || $w == '\gx' ]]; then
+						q_sf 0
+						s=${s:${#t}}
+					else
+						q_sf 0
+						q_part "$t" 1
+						s=${s:${#t}}
+					fi
+					;;
+				.)
+					if ((!sb)); then # sqlite: a dot command at a statement's start
+						t=${s%%$'\n'*}
+						q_part "$t" 1
+						s=${s:${#t}}
+					else
+						ps+=$c sb=1
+						s=${s:1}
+					fi
+					;;
+				*)
+					ps+=$c sb=1
+					s=${s:1}
+					;;
+				esac
+			done
+			SA[${#SA[@]}]=$ps
+			ps=""
+		done
+	done
+	((sb)) && QPEND=1
+	q_sf 0
+	return 0
+}
+QS_ENG="" QS_KEY="" QPLAST=""
+
+q_fix() { # engine query -> QF : without blank edges; an SQL query that does not end its last statement gets ";" on a line of its own
+	local s=$2
+	s=${s//$'\r'/}
+	s=${s#"${s%%[![:space:]]*}"}
+	s=${s%"${s##*[![:space:]]}"}
+	QF=$s
+	[[ -n $s && $1 != redis ]] || return 0
+	q_split "$1" "$s"
+	((QPEND)) || return 0
+	# After a comment on the last line it goes on a line of its own (the
+	# last line from q_split: "##*<newline>" is quadratic on a long one).
+	case $QPLAST in *--* | *"#"* | *"/*"*) QF+=$'\n;' ;; *) QF+=";" ;; esac
+	QS_KEY=$QF QPEND=0 # the same statements, now ended: q_class needs no second scan
+	return 0
+}
+
+# What a query does: read (runs at once), write (asks y/n) or danger (asks
+# for the typed name). It only decides how much to ask; read-only mode (W)
+# adds the guard the server keeps.
+Q_SIDE='(pg_terminate_backend|pg_cancel_backend|setval|nextval|pg_reload_conf|lo_[a-z]+|dblink|pg_drop_|pg_create_|pg_replication_|pg_switch_wal|pg_promote|pg_rotate|set_config|pg_advisory|pg_file_|pg_write|writefile|load_extension|read write|read_only|query_only)'
+q_stmt() { # engine statement -> QS read|write|danger
+	local e=$1 st=$2 w rest r
+	st=${st#"${st%%[!( ]*}"}
+	w=${st%%[[:space:](]*}
+	rest=${st#"$w"}
+	rest=" ${rest#"${rest%%[![:space:]]*}"} "
+	QS=write
+	case $w in
+	select | values | table | show | describe | desc | explain | with | pragma | use | begin | start | commit | rollback | \
+		savepoint | release | end | listen | unlisten | fetch | close | checksum | help | set)
+		QS=read
+		case $w in
+		select) [[ $rest == *" into "* ]] && QS=write ;;
+		with)
+			if [[ $rest =~ [[:space:]\(](insert|update|delete|merge|truncate)[[:space:]] ]]; then
+				QS=write
+				[[ $rest =~ [[:space:]\(](delete|update)[[:space:]] && $rest != *" where "* ]] && QS=danger
+			fi
+			;;
+		explain)
+			if [[ $rest =~ [[:space:]\(,](analyze|analyse)[[:space:],\)] ]]; then
+				# EXPLAIN ANALYZE runs the statement: judge that statement.
+				r=$rest
+				r=${r#"${r%%[![:space:]]*}"}
+				[[ $r == "("* ]] && r=${r#*)}
+				r=${r#"${r%%[![:space:]]*}"}
+				while [[ $r =~ ^(analyze|analyse|verbose)[[:space:]] ]]; do
+					r=${r#*[[:space:]]}
+					r=${r#"${r%%[![:space:]]*}"}
+				done
+				q_stmt "$e" "$r"
+				return 0
+			fi
+			;;
+		pragma)
+			[[ $rest == *=* || $rest == *"("* ]] && QS=write
+			case $rest in
+			" table_info"* | " table_xinfo"* | " table_list"* | " index_list"* | " index_info"* | " index_xinfo"* | \
+				" foreign_key_list"* | " foreign_key_check"* | " integrity_check"* | " quick_check"* | " database_list"*) QS=read ;;
+			esac
+			;;
+		set) [[ $rest == *" global "* || $rest == *" persist"* || $rest == *"@@global"* || $rest == *" role "* || $rest == *" session authorization "* ]] && QS=write ;;
+		esac
+		# Functions with side effects, and anything that would undo read-only mode.
+		[[ $QS == read && $rest =~ $Q_SIDE ]] && QS=write
+		;;
+	drop | truncate) QS=danger ;;
+	delete | update) [[ $rest == *" where "* ]] || QS=danger ;;
+	alter) [[ $rest == *" drop "* ]] && QS=danger ;;
+	system) QS=danger ;;
+	esac
+	return 0
+}
+
+q_meta() { # engine command -> QS : a psql / mysql backslash command or a sqlite dot command
+	local w=${2%%[[:space:]]*} a
+	a=${2#"$w"}
+	a=${a//[[:space:]]/}
+	QS=write
+	case $w in
+	'\!' | '\gexec' | .shell | .system) QS=danger ;;
+	'\lo'*) ;;
+	'\s') [[ -z $a ]] && QS=read ;;
+	'\d'* | '\l' | '\l+' | '\list' | '\list+' | '\x' | '\timing' | '\conninfo' | '\pset' | '\?' | '\h' | '\help' | '\encoding' | '\sf'* | '\sv'* | '\echo' | '\status') QS=read ;;
+	.tables | .schema | .indexes | .indices | .databases | .dbinfo | .fullschema | .stats | .show | .help | .mode | .headers | \
+		.header | .width | .nullvalue | .print | .timer | .changes | .eqp | .explain | .separator | .dump | .lint) QS=read ;;
+	esac
+	# \c / \connect reconnect (and drop read-only mode): writes, as above.
+	# \g, \o, \w … to "|command" run a shell command.
+	[[ $a == '|'* ]] && QS=danger
+	return 0
+}
+
+q_class() { # engine query -> QCL read|write|danger, QWHY (the first statement past read), QN (statements)
+	local e=$1 line w rest c nc=0 k
+	QCL=read QWHY="" QN=0
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nc=1
+	}
+	if [[ $e == redis ]]; then
+		while IFS= read -r line; do
+			line=${line%$'\r'}
+			line=${line#"${line%%[![:space:]]*}"}
+			[[ -n $line ]] || continue
+			QN=$((QN + 1))
+			w=${line%%[[:space:]]*}
+			rest=${line#"$w"}
+			rest=${rest#"${rest%%[![:space:]]*}"}
+			rest=${rest%%[[:space:]]*}
+			c=write
+			case $w in
+			get | mget | exists | type | ttl | pttl | strlen | getrange | hget | hmget | hgetall | hkeys | hvals | hlen | hexists | \
+				hstrlen | lrange | llen | lindex | smembers | scard | sismember | smismember | srandmember | sinter | sunion | sdiff | \
+				zrange | zrangebyscore | zrevrange | zrevrangebyscore | zcard | zscore | zrank | zrevrank | zcount | zlexcount | \
+				xrange | xrevrange | xlen | xinfo | xpending | scan | sscan | hscan | zscan | keys | randomkey | dbsize | info | ping | \
+				echo | time | lastsave | role | command | object | bitcount | bitpos | getbit | pfcount | geopos | geodist | \
+				geosearch | georadius_ro | dump | lpos | json.get | ft.search | ft.info) c=read ;;
+			config) [[ $rest == get ]] && c=read ;;
+			client) case $rest in list | info | getname | id) c=read ;; esac ;;
+			acl) case $rest in whoami | list | users | cat | getuser | log) c=read ;; esac ;;
+			memory) case $rest in usage | stats | doctor) c=read ;; esac ;;
+			slowlog) case $rest in get | len) c=read ;; esac ;;
+			function) [[ $rest == list ]] && c=read ;;
+			flushall | flushdb | shutdown | debug | swapdb | replicaof | slaveof) c=danger ;;
+			script) [[ $rest == flush ]] && c=danger ;;
+			esac
+			# A script (EVAL, FCALL, FUNCTION LOAD) that flushes is as bad as FLUSHALL.
+			[[ $line == *flushall* || $line == *flushdb* ]] && c=danger
+			q_rank "$c" "$line"
+		done <<<"$2"
+		((nc)) && shopt -u nocasematch
+		return 0
+	fi
+	q_split "$e" "$2"
+	for ((k = 0; k < ${#QP[@]}; k++)); do
+		QN=$((QN + 1))
+		if ((QPM[k])); then q_meta "$e" "${QP[$k]}"; else q_stmt "$e" "${QP[$k]}"; fi
+		q_rank "$QS" "${QP[$k]}"
+	done
+	((nc)) && shopt -u nocasematch
+	return 0
+}
+
+q_rank() { # class statement : raise QCL, keep the first statement that did
+	local t
+	case $QCL:$1 in
+	read:write | read:danger | write:danger)
+		QCL=$1
+		t=${2:0:100}
+		ctl_clean t "${t//[[:space:]]/ }"
+		((${#t} > 70)) && t="${t:0:69}…"
+		QWHY=$t
+		;;
+	esac
+}
+
+Q_SAFE=""
+q_sqlite_safe() { # : sqlite3 has -safe (3.37+); asked once
+	if [[ -z $Q_SAFE ]]; then
+		Q_SAFE=0
+		sqlite3 -safe :memory: "select 1" >/dev/null 2>&1 && Q_SAFE=1
+	fi
+	((Q_SAFE))
+}
+
+q_exec() { # idx db query out-file [guard] : the statements as written; output (filtered) into the file
+	# guard 1 = the server refuses writes (default: read-only mode)
+	# -> QRC, QSEEN (1 = the end marker came back), QSUM (short result), QERR, QLAST
+	local i=$1 e=${C_ENG[$1]} g=${5:-$DB_READONLY} pre="" end="" raw="$4.raw" skip=0 bye=0 tok="__DBQ_END_${RANDOM}${RANDOM}__"
+	local -a a=()
+	case $e in
+	postgres)
+		end="\\echo $tok"
+		((g)) && pre=$'\\set QUIET on\nSET default_transaction_read_only = on;\n\\set QUIET off'
+		a=(s -P "null=(null)")
+		;;
+	mysql | mariadb)
+		end="SELECT '$tok' AS done;"
+		((g)) && pre="SET SESSION TRANSACTION READ ONLY;" skip=1
+		a=(t -vv) bye=1
+		;;
+	sqlite)
+		# One line for what changed, then the marker (a failed statement stops before both).
+		end=$'.headers off\n.mode list\nSELECT \'rows changed: \' || total_changes() WHERE total_changes() > 0;\n.print '"$tok"
+		pre='.nullvalue (null)'
+		a=(s)
+		if ((g)); then
+			pre+=$'\nPRAGMA query_only = ON;'
+			# -safe also stops writefile(), load_extension() and ATTACH.
+			q_sqlite_safe && a+=(-safe)
+		fi
+		;;
+	redis)
+		end="ECHO $tok"
+		a=(s --no-raw)
+		;;
+	esac
+	{
+		[[ -n $pre ]] && printf '%s\n' "$pre"
+		printf '%s\n%s\n' "$3" "$end"
+	} | if ((DB_QTMO > 0)); then
+		ut_tmo "$DB_QTMO" db_client "$i" "$2" "${a[@]}"
+	else
+		db_client "$i" "$2" "${a[@]}"
+	fi >"$raw" 2>&1
+	QRC=$?
+	# The end marker (and mysql's echo of it) goes; the summary comes along.
+	LC_ALL=C awk -v M="$4.m" -v SKIP="$skip" -v BYE="$bye" -v T="$tok" '
+		function out(s) {
+			print s
+			if (err == "" && s ~ /^(psql:.*)?(ERROR|FATAL):|^ERROR [0-9]|^(Parse|Runtime) error|^Error:|^line [0-9]+: |^\(error\)|^ERR /) err = s
+			if (s ~ /^\([0-9]+ rows?\)$/ || s ~ /rows? in set|^Empty set|^Query OK|^rows changed: / || \
+				s ~ /^(INSERT|UPDATE|DELETE|MERGE|SELECT|COPY|CREATE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|VACUUM|ANALYZE|COMMENT|REINDEX|CALL|DO|REFRESH|CLUSTER)( [0-9 ]+| [A-Z ]+)?$/) sum = s
+			if (s !~ /^[ \t]*$/) last = s
+		}
+		{ sub(/\r$/, "") }
+		seen { next }
+		SKIP == 1 && !/^ERROR/ {
+			if ($0 ~ /^-+$/ && ++sd > 2) SKIP = 0 # no "Query OK": the SET said nothing
+			else { if ($0 ~ /^Query OK/) SKIP = 2; next }
+		}
+		SKIP == 2 { SKIP = 0; if ($0 ~ /^[ \t]*$/) next }
+		index($0, T) { seen = 1; nh = 0; next }
+		BYE && /^Bye$/ { next } # mysql -vv signs off after an error
+		/^[ \t]*$/ || /^-+$/ { held[++nh] = $0; next }
+		{ for (k = 1; k <= nh; k++) out(held[k]); nh = 0; out($0) }
+		END {
+			if (!seen) for (k = 1; k <= nh; k++) if (held[k] !~ /^[ \t]*$/) out(held[k])
+			print seen + 0 > M; print sum > M; print err > M; print last > M
+		}' "$raw" >"$4"
+	QSEEN=0 QSUM="" QERR="" QLAST=""
+	[[ -r $4.m ]] && {
+		read -r QSEEN
+		IFS= read -r QSUM
+		IFS= read -r QERR
+		IFS= read -r QLAST
+	} <"$4.m"
+	rm -f -- "$raw" "$4.m"
+}
+
+q_ro_refused() { # engine error : the server refused a write under the read-only guard
+	case $1:$2 in
+	postgres:*"read-only transaction"* | mysql:*"READ ONLY transaction"* | mariadb:*"READ ONLY transaction"*) return 0 ;;
+	sqlite:*"readonly database"* | sqlite:*"not authorized"* | sqlite:*"safe mode"*) return 0 ;;
+	esac
+	return 1
+}
+
+q_target() { # the server and database a query runs on -> CI, QDB (client argument), QDBN (shown)
+	local db=""
+	sel_server || return 1
+	if ((SHEET == 0)); then db=${C_DB[$CI]:-${C_CDB[$CI]}}; else db=$CURDB; fi
+	((SHEET == 1)) && sel_gi && ((GI < SCH_BASE)) && db=${D_NAME[$GI]}
+	QDBN=$db QDB=$db
+	case ${C_ENG[$CI]} in
+	redis)
+		QDB=${db#db}
+		QDB=${QDB:-0}
+		QDBN=db$QDB
+		;;
+	sqlite) QDB="" QDBN=${C_HOST[$CI]##*/} ;;
+	esac
+	return 0
+}
+
+q_editor() { # [text] : the query in the editor -> QE_SQL; 1 when it came back empty
+	local f="$BG_DIR/query.sql" line out="" hd="-- db tool: write the query, save and quit to run it (left empty: nothing runs)"
+	if [[ -n ${1:-} ]]; then
+		printf '%s\n%s\n' "$hd" "$1" >"$f" || return 1
+	else
+		printf '%s\n' "$hd" >"$f" || return 1
+	fi
+	edit_file "$f"
+	if (($? == 2)); then
+		rm -f -- "$f"
+		return 1
+	fi
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		[[ $line == "$hd" ]] && continue
+		out+="$line"$'\n'
+	done <"$f"
+	rm -f -- "$f"
+	out=${out%"${out##*[![:space:]]}"}
+	[[ -n ${out//[[:space:]]/} ]] || return 1
+	QE_SQL=$out
+}
+
+q_preview() { # query : its first lines, dim, on the action screen
+	local l n=0
+	while IFS= read -r l; do
+		n=$((n + 1))
+		((n > 12)) && continue
+		ctl_clean l "${l%$'\r'}"
+		printf '  %s%s%s\n' "$DI" "${l:0:COLS-4}" "$R"
+	done <<<"$1"
+	((n > 12)) && printf '  %s… %s lines in all%s\n' "$DI" "$n" "$R"
+	printf '\n'
+}
+
+q_dur() { # micro-seconds or "" , seconds -> QD: 0.42s / 12s
+	if [[ -n $1 ]]; then
+		local ms=$(($1 / 1000))
+		if ((ms < 10000)); then
+			printf -v QD '%d.%02ds' $((ms / 1000)) $((ms % 1000 / 10))
+		else
+			QD="$((ms / 1000))s"
+		fi
+	else
+		QD="${2}s"
+	fi
+}
+
+q_run() { # query : guard, run, show and remember it (on the open action screen; CI, QDB set)
+	local e=${C_ENG[$CI]} f t0="" t1="" s0 res col tgt line
+	q_fix "$e" "$1"
+	local sql=$QF
+	[[ -n $sql ]] || {
+		term_close "nothing to run"
+		return 1
+	}
+	q_class "$e" "$sql"
+	local ro=""
+	((DB_READONLY)) && ro="  · read-only"
+	printf '  %s%s%s%s%s%s\n\n' "$B" "${C_NAME[$CI]}${QDBN:+ / $QDBN}" "$R" "$DI" "$ro" "$R"
+	q_preview "$sql"
+	if ((DB_READONLY)) && [[ $QCL != read ]]; then
+		printf '  %sRead-only mode is on, and this changes data:%s\n  %s\n' "$YE" "$R" "$QWHY"
+		RETURN_SCAN=none
+		term_close "not run — read-only mode is on (W turns it off)" "$YE"
+		return 1
+	fi
+	tgt=$QDBN
+	[[ -z $tgt || $e == redis || $e == sqlite ]] && tgt=${C_NAME[$CI]}
+	case $QCL in
+	write)
+		if ! confirm_yes "  This changes data ($QWHY). Run it? [y/N] "; then
+			RETURN_SCAN=none
+			term_close "cancelled"
+			return 1
+		fi
+		;;
+	danger)
+		printf '  %s⚠ %s%s\n' "$RE" "$QWHY" "$R"
+		if ! db_typed "database" "$tgt"; then
+			RETURN_SCAN=none
+			term_close "cancelled — the name did not match" "$YE"
+			return 1
+		fi
+		;;
+	esac
+	bg_dir || {
+		term_close "cannot make a temp folder" "$RE"
+		return 1
+	}
+	ACT_SEQ=$((ACT_SEQ + 1))
+	f="$BG_DIR/query.$ACT_SEQ"
+	# A read runs under the server's read-only guard as well: a function
+	# with side effects the classifier does not know is refused there.
+	local g=$DB_READONLY
+	[[ $QCL == read && $e != redis ]] && g=1
+	act_status "running on ${C_NAME[$CI]}… Ctrl-C cancels"
+	t0=${EPOCHREALTIME:-}
+	t0=${t0//[!0-9]/}
+	s0=$SECONDS
+	q_exec "$CI" "$QDB" "$sql" "$f" "$g"
+	if ((g && !DB_READONLY)) && q_ro_refused "$e" "$QERR"; then
+		ctl_clean line "$QERR"
+		printf '  %sThe server refused it as a write:%s\n  %s\n' "$YE" "$R" "$line"
+		local ok=0
+		# What the classifier missed may be destructive: then the typed name.
+		case $QERR in
+		*DROP* | *TRUNCATE* | *drop* | *truncate*)
+			printf '  %s⚠ it drops or empties something%s\n' "$RE" "$R"
+			db_typed "database" "$tgt" && ok=1
+			;;
+		*) confirm_yes "  It changes data after all. Run it without the guard? [y/N] " && ok=1 ;;
+		esac
+		if ((ok)); then
+			QCL=write
+			act_status "running on ${C_NAME[$CI]}… Ctrl-C cancels"
+			t0=${EPOCHREALTIME:-}
+			t0=${t0//[!0-9]/}
+			s0=$SECONDS
+			q_exec "$CI" "$QDB" "$sql" "$f" 0
+		fi
+	fi
+	t1=${EPOCHREALTIME:-}
+	t1=${t1//[!0-9]/}
+	if [[ -n $t0 && -n $t1 ]]; then q_dur $((t1 - t0)) ""; else q_dur "" $((SECONDS - s0)); fi
+	if [[ -n $QERR ]]; then
+		res="error: ${QERR#ERROR:  }" col=$RE
+		((QRC == 0)) && QRC=1
+	elif ((QRC != 0)); then
+		res="exit code $QRC${QLAST:+: $QLAST}" col=$RE
+	elif ((!QSEEN)); then
+		res="no complete answer — the statements may not have run" col=$YE QRC=1
+	else
+		res=${QSUM:-ok} col=$GR
+		[[ $e == redis && -z $QSUM && -n $QLAST ]] && res=$QLAST
+	fi
+	res=${res//[[:cntrl:]]/ }
+	((${#res} > 60)) && res="${res:0:59}…"
+	if q_secret "$sql"; then
+		printf '  %snot kept in the history: it looks like it holds a password or key%s\n' "$DI" "$R"
+	else
+		db_stamp
+		q_enc line "$sql"
+		q_write -1 "h|$e|${C_NAME[$CI]//|/!}|${QDBN//|/!}|$STAMP|$QD|$QRC|${res//|/!}||$line" ||
+			printf '  %scould not write %s%s\n' "$YE" "$DB_QUERIES" "$R"
+	fi
+	if [[ -s $f ]]; then
+		page cat -- "$f"
+	else
+		printf '  %s(no output)%s\n' "$DI" "$R"
+	fi
+	rm -f -- "$f"
+	RETURN_SCAN=none
+	[[ $QCL != read && $QRC == 0 ]] && RETURN_SCAN=det
+	if [[ $col == "$GR" ]]; then res="✔ $res · $QD"; else res="✖ $res"; fi
+	term_close "$res" "$col"
+}
+
+do_query_new() { # R : a query typed on one line, or in the editor, on the current database
+	q_target || return
+	local lab="SQL" sql
+	[[ ${C_ENG[$CI]} == redis ]] && lab="Redis command(s)"
+	term_open "Query — ${C_NAME[$CI]}${QDBN:+ / $QDBN}"
+	printf '  %sOne line here, or Enter on an empty line for the editor (several statements).%s\n\n' "$DI" "$R"
+	if ! act_edit 0 "$lab on ${C_NAME[$CI]}${QDBN:+ / $QDBN} — empty: open the editor" ""; then
+		RETURN_SCAN=none
+		term_close "cancelled"
+		return
+	fi
+	sql=$AE_VAL
+	if [[ -z ${sql//[[:space:]]/} ]]; then
+		if ! q_editor ""; then
+			RETURN_SCAN=none
+			term_close "nothing to run"
+			return
+		fi
+		sql=$QE_SQL
+	fi
+	q_run "$sql"
+}
+
+q_sel() { # QUERIES: the selected entry -> GI; 1 (and a toast) when none
+	((SHEET == 6)) && sel_gi && return 0
+	toast "pick a query on QUERIES first (R writes a new one)" "$YE"
+	return 1
+}
+
+do_query_sel() { # Enter on QUERIES : run the selected query on the current database
+	q_sel || return
+	local sql=${Q_SQL[$GI]}
+	q_target || return
+	local qr=0 cr=0
+	[[ ${Q_ENG[$GI]} == redis ]] && qr=1
+	[[ ${C_ENG[$CI]} == redis ]] && cr=1
+	if ((qr != cr)); then
+		toast "that query is for ${Q_ENG[$GI]}, the current server is ${C_ENG[$CI]}" "$YE"
+		return
+	fi
+	term_open "Query — ${C_NAME[$CI]}${QDBN:+ / $QDBN}"
+	q_run "$sql"
+}
+
+do_query_edit() { # E on QUERIES : the selected query in the editor, then run
+	q_sel || return
+	local sql=${Q_SQL[$GI]}
+	q_target || return
+	term_open "Query — ${C_NAME[$CI]}${QDBN:+ / $QDBN}"
+	if ! q_editor "$sql"; then
+		RETURN_SCAN=none
+		term_close "nothing to run"
+		return
+	fi
+	q_run "$QE_SQL"
+}
+
+do_query_save() { # w on QUERIES : keep the selected query under a name
+	q_sel || return
+	local i=$GI nm j
+	if q_secret "${Q_SQL[$i]}"; then
+		toast "not saved — the query looks like it holds a password or key" "$YE"
+		return
+	fi
+	term_open "Save query"
+	q_preview "${Q_SQL[$i]}"
+	ask nm "  name (letters, digits, space . _ -) " "${Q_NAME[$i]}"
+	nm=${nm#"${nm%%[![:space:]]*}"}
+	nm=${nm%"${nm##*[![:space:]]}"}
+	if [[ ! $nm =~ ^[A-Za-z0-9._\ -]{1,40}$ ]]; then
+		RETURN_SCAN=none
+		term_close "not saved — a name of 1-40 letters, digits, space . _ -" "$YE"
+		return
+	fi
+	# A saved query of that name is replaced; a saved one renamed keeps its place.
+	local skip=-1
+	for ((j = 0; j < ${#Q_KIND[@]}; j++)); do
+		[[ ${Q_KIND[$j]} == s && ${Q_NAME[$j]} == "$nm" ]] && skip=$j
+	done
+	if [[ ${Q_KIND[$i]} == s ]]; then
+		((skip >= 0 && skip != i)) && Q_KIND[skip]=x
+		Q_NAME[i]=$nm
+		skip=-1
+	else
+		((skip >= 0)) && Q_KIND[skip]=x
+		Q_KIND+=(s) Q_ENG+=("${Q_ENG[$i]}") Q_SRV+=("${Q_SRV[$i]}") Q_DB+=("${Q_DB[$i]}") Q_AT+=("${Q_AT[$i]}")
+		Q_SECS+=("${Q_SECS[$i]}") Q_RC+=("${Q_RC[$i]}") Q_RES+=("${Q_RES[$i]}") Q_NAME+=("$nm") Q_SQL+=("${Q_SQL[$i]}")
+		skip=-1
+	fi
+	RETURN_SCAN=none
+	if q_write "$skip"; then term_close "saved as “$nm”" "$GR"; else term_close "could not write $DB_QUERIES" "$RE"; fi
+}
+
+do_query_del() { # d on QUERIES
+	q_sel || return
+	local what="this history entry"
+	if [[ ${Q_KIND[$GI]} == s ]]; then
+		what="the saved query “${Q_NAME[$GI]}”"
+		term_open "Delete saved query"
+		q_preview "${Q_SQL[$GI]}"
+		if ! confirm_yes "  Delete $what? [y/N] "; then
+			RETURN_SCAN=none
+			term_close "cancelled"
+			return
+		fi
+		RETURN_SCAN=none
+		if q_write "$GI"; then term_close "deleted" "$GR"; else term_close "could not write $DB_QUERIES" "$RE"; fi
+		return
+	fi
+	if q_write "$GI"; then
+		build_list
+		toast "history entry deleted" "$GR"
+	else
+		toast "could not write $DB_QUERIES" "$RE"
+	fi
+}
+
+do_query_view() { # v on QUERIES : the whole query text
+	q_sel || return
+	term_open "Query — ${Q_NAME[$GI]:-recent}"
+	page printf '%s\n' "${Q_SQL[$GI]}"
+	RETURN_SCAN=none
+	term_close
+}
+
+q_csv_out() { # idx db query : one SELECT's rows with a header line (mysql: tab-separated), read-only on the server
+	case ${C_ENG[$1]} in
+	postgres) printf '%s\n' '\set QUIET on' 'SET default_transaction_read_only = on;' "COPY (${3%;}) TO STDOUT WITH (FORMAT csv, HEADER true);" | db_client "$1" "$2" q ;;
+	mysql | mariadb) printf '%s\n' 'SET SESSION TRANSACTION READ ONLY;' "$3" | db_client "$1" "$2" x -B ;;
+	sqlite)
+		local -a a=()
+		q_sqlite_safe && a=(-safe)
+		printf 'PRAGMA query_only = ON;\n.headers on\n.mode csv\n%s\n' "$3" | db_client "$1" "" x ${a[@]+"${a[@]}"}
+		;;
+	esac
+}
+
+do_query_csv() { # D on QUERIES : the selected query's rows into a CSV / TSV file
+	q_sel || return
+	q_target || return
+	local e=${C_ENG[$CI]} dir f part ext=csv
+	[[ $e == redis ]] && {
+		toast "a redis reply is no table — Enter shows it" "$YE"
+		return
+	}
+	[[ ${Q_ENG[$GI]} == redis ]] && {
+		toast "that query is for redis" "$YE"
+		return
+	}
+	q_fix "$e" "${Q_SQL[$GI]}"
+	q_class "$e" "$QF"
+	local w=${QF#"${QF%%[![:space:](]*}"}
+	w=${w%%[[:space:]]*}
+	shopt -s nocasematch
+	if [[ $QCL != read || $QN != 1 || ! ($w == select || $w == with || $w == values || $w == table) ]]; then
+		shopt -u nocasematch
+		toast "CSV takes one SELECT (or WITH … SELECT) — this is not one" "$YE"
+		return
+	fi
+	shopt -u nocasematch
+	[[ $e == mysql || $e == mariadb ]] && ext=tsv
+	term_open "Export — ${C_NAME[$CI]}${QDBN:+ / $QDBN}"
+	q_preview "$QF"
+	ask dir "  save to folder " "$DB_DUMP_DIR"
+	[[ $dir == "~/"* ]] && dir="$HOME/${dir#\~/}"
+	mkdir -p -- "$dir" 2>/dev/null || {
+		term_close "cannot create $dir" "$RE"
+		return
+	}
+	db_safe_file "${C_NAME[$CI]}"
+	f=$SF
+	db_safe_file "${Q_NAME[$GI]:-query}"
+	db_stamp
+	f="$dir/$f-$SF-$STAMP.$ext"
+	part="$f.part"
+	printf '\n  %s→ %s%s\n\n' "$DI" "$f" "$R"
+	DB_SHOW="query rows > $f"
+	run_shown db_pipe_to "$part" raw q_csv_out "$CI" "$QDB" "$QF"
+	RETURN_SCAN=none
+	if ((RC == 0)) && [[ -s $part ]]; then
+		mv -f -- "$part" "$f"
+		term_close "saved: ${f##*/}" "$GR"
+	else
+		rm -f -- "$part"
+		term_close "export failed — nothing kept" "$RE"
+	fi
+}
+
+do_readonly() { # W : read-only mode on / off (this session; DB_READONLY=1 starts with it on)
+	if ((DB_READONLY)); then DB_READONLY=0; else DB_READONLY=1; fi
+	if ((DB_READONLY)); then
+		toast "read-only mode on — queries that change data are refused (server-side too)" "$GR"
+	else
+		toast "read-only mode off — queries that change data ask first" "$YE"
+	fi
+}
+
 # The browser's page query is followed by a marker row, "__PAGE__ n", with the
 # number of rows on that page, so it knows the last page without parsing the
 # client's table. db_page_filter takes the marker out again.
@@ -4062,7 +5122,7 @@ do_reindex_obj() { # x on OBJECTS : rebuild the selected index (postgres)
 # --- Enter, keys -----------------------------------------------------------------------------
 activate() { # Enter / o / second click
 	if ! sel_gi; then
-		if ((SHEET == 0)); then do_new_conn; else start_scan "refreshed" det; fi
+		if ((SHEET == 0)); then do_new_conn; elif ((SHEET == 6)); then do_query_new; else start_scan "refreshed" det; fi
 		return
 	fi
 	case $SHEET in
@@ -4103,6 +5163,7 @@ activate() { # Enter / o / second click
 		fi
 		;;
 	2) if is_redis; then do_view; else do_data; fi ;;
+	6) do_query_sel ;;
 	*) do_view ;;
 	esac
 }
@@ -4162,6 +5223,10 @@ handle_ev() {
 	KEY:f) do_kind ;;
 	KEY:+) do_more ;;
 	KEY:c) do_count ;;
+	KEY:R) do_query_new ;;
+	KEY:E) if ((SHEET == 6)); then do_query_edit; else not_here E "edit works on QUERIES (7)"; fi ;;
+	KEY:w) if ((SHEET == 6)); then do_query_save; else not_here w "save works on QUERIES (7)"; fi ;;
+	KEY:W) do_readonly ;;
 	KEY:r)
 		action_busy || {
 			toast "" ""
@@ -4195,7 +5260,7 @@ EOS
 		[[ $st != ok && -n ${C_ERR[$i]} ]] && printf '  %-24s %s\n' "" "${C_ERR[$i]:0:90}"
 	done
 	((${#C_NAME[@]})) || printf '  none — add one in %s or start a database container\n' "${DB_CONF##*/}"
-	printf '\n  %s\n\n' "Run ./cli.sh db in a terminal for databases, tables, sessions, users and dumps."
+	printf '\n  %s\n\n' "Run ./cli.sh db in a terminal for databases, tables, sessions, users, queries and dumps."
 	return 0
 }
 
@@ -4231,6 +5296,7 @@ main() {
 	trap 'bg_cleanup; restore_term' EXIT
 	trap on_signal INT TERM HUP
 	printf '\e[2J\e[H'
+	q_load
 	build_list
 	start_scan
 

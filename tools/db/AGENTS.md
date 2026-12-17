@@ -11,10 +11,11 @@ read-only; rc 0), `--help`/`-h` (header lines 5–20). No TTY → `--list`.
 Env: `DB_CONF` (connections file), `DB_TMO` (per-query watchdog, default
 20 s), `DB_DUMP_DIR` (default `~/db-dumps`), `DB_DOCKER_FILTER` (container
 name glob, default `*`), `DB_NO_DOCKER=1`, `DB_AUTO` (sessions refresh,
-default 5 s).
+default 5 s), `DB_QUERIES` (queries file), `DB_QTMO` (a query's time limit,
+default 0 = none), `DB_READONLY=1` (start in read-only mode).
 
-**Sheets** (`1`–`6`): servers, databases, tables, objects, sessions, users.
-Sheets 2–6 belong to the current server/database (`CURN`/`CURDB`, plus the
+**Sheets** (`1`–`7`): servers, databases, tables, objects, sessions, users,
+queries. Sheets 2–6 belong to the current server/database (`CURN`/`CURDB`, plus the
 schema filter `CURSCH`, all shown in the header): `Enter` on a server opens
 its databases, `Enter` on a database its tables, `Enter` on a table its rows.
 Each sheet keeps its selection (`SEL_MEM`). `DB_ROWS` (default 100) is the
@@ -140,6 +141,84 @@ unchanged). A table splits data vs indexes as a `det_stack` and, on
 Postgres, puts its dead tuples on a ruler against live rows (amber from the
 20 % "needs vacuum" mark). A session shows its query (first 2000 chars) and
 every session of the server by state (active / > 1 min / > 10 min / idle).
+
+**Queries** (sheet 7, `R` anywhere; Q1, 2026-12-17). `R` asks for one
+line (`act_edit`) and an empty line opens the editor on a scratch file
+(`q_editor`, `edit_file`); `q_target` picks the server and database the way
+`e` does (`C_DB` on SERVERS, the selected database on DATABASES, else
+`CURDB`; redis `db0` → `-n 0`). `q_run` guards, runs and records.
+`q_split` cuts SQL into statements in one left-to-right scan under
+`LC_ALL=C`, a line at a time (a long line in `Q_PIECE` = 256-byte pieces cut
+after a blank), ordinary text taken in chunks, and the statement kept as
+one string per piece in an array joined once. A 2,000-line query and a
+200 KB one-line `INSERT` each take ~2-3 s on bash 5 and 3.2; indexing by
+character, one growing string, an append per chunk (bash 3.2 walks the
+array) and `${s##*<newline>}` on a long line each made it minutes. It knows strings
+(`'…'`, `"…"`, MySQL backticks and backslash escapes, Postgres `E'…'`
+escapes and `$tag$…$tag$`) and comments (`--`, MySQL `#`, `/* */`, nested
+on Postgres as the server nests them), so a
+`;` or `--` inside a string is text; a backslash command anywhere on a line
+(psql `\gexec`, `\!`, `\g |cmd`), cut again at the next backslash as psql
+does, and a SQLite dot command at a statement's start are statements of
+their own (`\g`, `\gx` alone and MySQL `\G` are terminators). `q_fix` and
+`q_class` share one scan (`QS_KEY`). `q_fix` adds `;` when the last statement has none — on a
+line of its own after a comment (psql would otherwise run the statement
+after the end marker and its output would be lost). `q_class` judges each
+statement (`q_stmt`, `q_meta`): read (runs at once), write
+(`confirm_yes`) or danger (`db_typed`): `DROP`, `TRUNCATE`, `ALTER … DROP`,
+`DELETE`/`UPDATE` without `WHERE` (also inside a `WITH`), `EXPLAIN ANALYZE`
+judged by the statement it runs, MySQL `system`, psql `\!`, `\gexec` and
+any backslash command writing to `|command`,
+SQLite `.shell`/`.system`, Redis `FLUSHALL`/`FLUSHDB`/`SHUTDOWN`/`DEBUG`/
+`SWAPDB`/`REPLICAOF` and any line (an `EVAL` script) that names a flush.
+`SELECT … INTO`, `RESET`, `DISCARD`, `\c`/`\connect` (a new session
+drops the guard), unknown backslash commands, `SET GLOBAL`/`ROLE`, and the
+functions in `Q_SIDE` (`setval`, `pg_terminate_backend`, `pg_drop_*`,
+`dblink`, `lo_*`, `set_config`, `writefile`, `load_extension`, anything
+naming `read write`/`read_only`/`query_only` …) count as writes. The
+classifier is a heuristic, so **every read runs under the server's guard**
+(`q_exec`'s guard argument): psql
+`SET default_transaction_read_only = on` (under `\set QUIET`), MySQL
+`SET SESSION TRANSACTION READ ONLY` (blocks DDL too), SQLite
+`PRAGMA query_only = ON` plus `-safe` (3.37+, probed once by
+`q_sqlite_safe`; it stops `writefile()`, `load_extension()`, `ATTACH`,
+`.shell`). A function with side effects the classifier does not know is
+refused there; `q_ro_refused` (per engine: "not authorized" counts only on
+SQLite) spots the error and `q_run` asks "Run it without the guard?
+[y/N]" — or the typed name when the error names `DROP`/`TRUNCATE` — then
+runs it again as a write. Redis needs no
+guard: its read list is an allow-list. **Read-only mode** (`W`,
+`DB_READONLY`) refuses everything `q_class` does not call read and never
+offers that retry. `RESET`/`DISCARD`
+and the `read write` names being writes is what keeps a query from turning
+the server guard off. The CSV export (`q_csv_out`) always runs under the
+server guard. `q_exec` runs the text through
+`db_client` (psql `s` with `null=(null)`, mysql `t -vv` for the statement
+echo and `rows affected`, sqlite `s` plus a final `rows changed: N`,
+redis-cli `--no-raw`), under `ut_tmo` only when `DB_QTMO` > 0 (Ctrl-C
+cancels: the action screen traps INT, the client gets it). An end marker
+with a per-run token (`__DBQ_END_<random>__` through `\echo`, `SELECT`,
+`.print`, `ECHO`, so a value `__END__` in the data cuts nothing) proves the
+whole script arrived; one `awk` pass streams the output to a file without the marker
+(and mysql's echo of it, its `Bye`, and the read-only `SET` block) and
+writes the summary: the last row count / command tag, the first error.
+The result opens with `page` (inline when short). `queries.conf` (format
+in the comment above `q_enc`; written by `q_write` through a tmp file under
+`umask 077`, so 0600 where the filesystem has modes) holds saved queries,
+then the last `Q_HIST` (100) runs, newest first; the same query on the
+same server and database moves to the top. `q_secret` keeps a query that
+names a password, `IDENTIFIED`, `requirepass`, `masterauth`,
+`ACL SETUSER`, `secret`, `AUTH x` / `AUTH2`, `aes_`/`des_encrypt`,
+`crypt(` or a `scheme://user:pw@` URI out of the file (and refuses `w`).
+`q_load` takes the query as everything after the ninth `|`, so one ending
+in `|` survives a reload.
+QUERIES rows: SAVED then RECENT groups; a query of the other family
+(redis vs SQL) is dimmed and `Enter` refuses it. `E` edits in the editor,
+`w` saves (name `[A-Za-z0-9 ._-]{1,40}`, same name replaces), `v` the
+whole text, `D` one SELECT's rows as CSV/TSV (`q_csv_out`, `*.part` then
+rename), `d` deletes (a saved one after a yes). The tab abbreviation of
+SESSIONS is `SES`: with seven tabs the narrowest tab style must fit 40
+columns.
 
 **Safety.** Names typed for new objects must match `db_ok_name`
 (`[A-Za-z_][A-Za-z0-9_]{0,62}`); catalog names are quoted (`db_qi`: `"…"`
