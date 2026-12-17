@@ -71,7 +71,7 @@ dk_log_blocks() { # op cursor
 			END { print g + 0, more + 0, bad + 0, f, l > ENVIRON["PB_M"] }'
 		read -r got x tot f l <"$m"
 		((${got:-0} == 0 && ${tot:-0})) && return 1
-		PB_T=$((!${x:-0}))
+		PB_T=$((! ${x:-0}))
 		[[ $1 == first ]] && PB_H=1
 		DK_BACK=0
 		;;

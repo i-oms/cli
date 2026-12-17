@@ -102,16 +102,16 @@ ADMIN=0     # Windows: elevated shell
 FW_ON=""    # on | off | partial | always | unknown
 POL_IN=""   # allow | deny | reject | "" (unknown)
 POL_OUT=""
-LOGV=""       # logging, in words
-BINS=""       # "ufw=/usr/sbin/ufw nft=…" as found by the scan
-ZONE=""       # firewalld: the default zone (where changes go)
-NFT_T=""      # nft: "family table chain" new input rules go to
-NFT_TO=""     # nft: … output rules go to
-PROFILE=""    # Windows: the active profile(s)
-SSHD_PORTS="" # ports sshd listens on (from its config; 22 when unsure)
-NT_SSH=0         # this session came in over SSH (nt_ssh_session, lib/net.sh)
-NT_SSH_FROM=""   # … from this address
-NT_SSH_PORT=""   # … to this port
+LOGV=""        # logging, in words
+BINS=""        # "ufw=/usr/sbin/ufw nft=…" as found by the scan
+ZONE=""        # firewalld: the default zone (where changes go)
+NFT_T=""       # nft: "family table chain" new input rules go to
+NFT_TO=""      # nft: … output rules go to
+PROFILE=""     # Windows: the active profile(s)
+SSHD_PORTS=""  # ports sshd listens on (from its config; 22 when unsure)
+NT_SSH=0       # this session came in over SSH (nt_ssh_session, lib/net.sh)
+NT_SSH_FROM="" # … from this address
+NT_SSH_PORT="" # … to this port
 LOADED=0
 JOB="" # scan | act
 BUSY_MSG=""
@@ -225,7 +225,7 @@ lc_to() {                                      # var text : ASCII lower case wit
 # the Windows firewall (the `[[` prefix keeps check-theme from counting it).
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_ssh_session() { NT_SSH=0; } # lone copy: no SSH detection
-trim_to() { # var text : leading/trailing whitespace removed
+trim_to() {                                                    # var text : leading/trailing whitespace removed
 	local _t=$2
 	_t=${_t#"${_t%%[![:space:]]*}"}
 	_t=${_t%"${_t##*[![:space:]]}"}
@@ -1060,7 +1060,7 @@ scan_macos() {
 	fi
 }
 
-scan_job() { # -> B, S/T/U/H/Z/Q, L, P lines
+scan_job() {  # -> B, S/T/U/H/Z/Q, L, P lines
 	prog_total 4 # the fourth step is scan_full's
 	local note=""
 	FWD_RUN=0

@@ -2504,7 +2504,7 @@ hl_su_host() { # host list, depth : 0 when the rule can apply to this machine (t
 		fi
 		if ((m == 0)); then
 			r=$neg
-		elif ((m == 2 && !neg)); then
+		elif ((m == 2 && ! neg)); then
 			r=0
 		fi
 	done
@@ -2598,7 +2598,7 @@ hl_sudoers_rule() { # one rule: "users hosts = spec [, spec]â€¦ [: hosts = specâ
 	elif ((anynp)); then
 		hl_sudoers_hit "$who" "no password"
 	elif ((anyfull)); then
-		if ((!SU_OTHER)); then SU_OK+="${SU_OK:+, }$who"; else hl_sudoers_hit "$who" "full sudo$via"; fi
+		if ((! SU_OTHER)); then SU_OK+="${SU_OK:+, }$who"; else hl_sudoers_hit "$who" "full sudo$via"; fi
 	fi
 	return 0
 }

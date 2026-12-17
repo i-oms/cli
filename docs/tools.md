@@ -409,7 +409,7 @@ every backup).
 | <kbd>t</kbd>                    | switch an entry or a whole group on / off (a disabled line starts with `#~`)                                                                   |
 | <kbd>d</kbd>                    | remove a name, a line, a group (keep its entries or delete them), a profile or a backup (asks first)                                           |
 | <kbd>m</kbd> · <kbd>x</kbd>     | move an entry into a group (a new name makes one; `-` takes it out) · split a line into one name per line                                      |
-| <kbd>I</kbd>                    | import a hosts file or block list (file or https URL) into a group: replace, append or new, with a preview and a size guard                          |
+| <kbd>I</kbd>                    | import a hosts file or block list (file or https URL) into a group: replace, append or new, with a preview and a size guard                    |
 | <kbd>T</kbd>                    | resolve the name now through the system resolver                                                                                               |
 | <kbd>p</kbd> · <kbd>v</kbd>     | save the file as a profile · view the file, or the diff against a profile or backup                                                            |
 | <kbd>n</kbd> · <kbd>f</kbd>     | rename a group · fold / unfold a big group                                                                                                     |
@@ -883,8 +883,8 @@ looks like it holds a password or key (`PASSWORD`, `IDENTIFIED BY`,
 | <kbd>K</kbd>                | cancel the selected session's query; <kbd>K</kbd> again within 10 s ends the session (Redis: disconnect the client)                                                                                                                                                                                                                                                                               |
 | <kbd>t</kbd> · <kbd>P</kbd> | lock / unlock a user · set a user's password                                                                                                                                                                                                                                                                                                                                                      |
 | <kbd>A</kbd> · <kbd>T</kbd> | password for this session · test the servers again                                                                                                                                                                                                                                                                                                                                                |
-| <kbd>R</kbd> · <kbd>W</kbd> | run a query on the current database (one line, or the editor) · read-only mode on / off                                                                                                                                                                                                                                                                                                       |
-| queries                     | <kbd>Enter</kbd> run the selected query again · <kbd>E</kbd> edit it, then run · <kbd>w</kbd> save it under a name · <kbd>v</kbd> the whole text · <kbd>D</kbd> its rows as CSV (MySQL: TSV) to `~/db-dumps` (one `SELECT`) · <kbd>d</kbd> delete                                                                                                                                                |
+| <kbd>R</kbd> · <kbd>W</kbd> | run a query on the current database (one line, or the editor) · read-only mode on / off                                                                                                                                                                                                                                                                                                           |
+| queries                     | <kbd>Enter</kbd> run the selected query again · <kbd>E</kbd> edit it, then run · <kbd>w</kbd> save it under a name · <kbd>v</kbd> the whole text · <kbd>D</kbd> its rows as CSV (MySQL: TSV) to `~/db-dumps` (one `SELECT`) · <kbd>d</kbd> delete                                                                                                                                                 |
 | <kbd>1</kbd>–<kbd>7</kbd>   | jump to a sheet                                                                                                                                                                                                                                                                                                                                                                                   |
 
 Every change is printed as the statement or command it runs (passwords as
@@ -917,18 +917,18 @@ type and size, SHA256 fingerprint, options such as `from=`, `restrict`,
 source address from the auth log, then recent sessions from `last`) and
 **sudo** (every sudoers rule, `NOPASSWD` flagged, drop-ins this tool wrote).
 
-| Key                                        | Action                                                                                                                      |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd> · <kbd>o</kbd>            | edit a user · a group's members · view a key, a login source or a sudo file                                                 |
-| <kbd>i</kbd>                               | new user (shell, home, groups, sudo, key-only or password, an SSH key) · group · key · sudo rule                            |
-| <kbd>e</kbd> · <kbd>n</kbd>                | edit (shell, full name, groups, home; key options; `visudo` on a sudo file) · rename user or group                          |
-| <kbd>t</kbd>                               | lock / unlock a user (and expire it, so SSH keys stop too) · turn a key off/on (`#~`, reversible)                           |
-| <kbd>A</kbd>                               | sudo for a user: join the admin group, or a checked rule file in `/etc/sudoers.d` (with or without NOPASSWD); again revokes |
-| <kbd>K</kbd>                               | add an SSH key to the selected user (paste or a `.pub` file; `from=`, `restrict`, an expiry date)                           |
-| <kbd>w</kbd> · <kbd>P</kbd> · <kbd>E</kbd> | set the password · must change it at next login · account expiry date                                                       |
-| <kbd>d</kbd>                               | delete a user (typed name; home folder optional) · group · key · sudo drop-in                                               |
+| Key                                        | Action                                                                                                                                                                     |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd>            | edit a user · a group's members · view a key, a login source or a sudo file                                                                                                |
+| <kbd>i</kbd>                               | new user (shell, home, groups, sudo, key-only or password, an SSH key) · group · key · sudo rule                                                                           |
+| <kbd>e</kbd> · <kbd>n</kbd>                | edit (shell, full name, groups, home; key options; `visudo` on a sudo file) · rename user or group                                                                         |
+| <kbd>t</kbd>                               | lock / unlock a user (and expire it, so SSH keys stop too) · turn a key off/on (`#~`, reversible)                                                                          |
+| <kbd>A</kbd>                               | sudo for a user: join the admin group, or a checked rule file in `/etc/sudoers.d` (with or without NOPASSWD); again revokes                                                |
+| <kbd>K</kbd>                               | add an SSH key to the selected user (paste or a `.pub` file; `from=`, `restrict`, an expiry date)                                                                          |
+| <kbd>w</kbd> · <kbd>P</kbd> · <kbd>E</kbd> | set the password · must change it at next login · account expiry date                                                                                                      |
+| <kbd>d</kbd>                               | delete a user (typed name; home folder optional) · group · key · sudo drop-in                                                                                              |
 | <kbd>v</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | view details (`id`, `chage -l`, `sudo -l -U`) · check sudoers (`visudo -c`) · the auth log, opened at its newest line, scroll back to the start, <kbd>f</kbd> follows live |
-| <kbd>S</kbd> · <kbd>p</kbd>                | rescan as root · show system accounts                                                                                       |
+| <kbd>S</kbd> · <kbd>p</kbd>                | rescan as root · show system accounts                                                                                                                                      |
 
 **Guards.** Root, the account you are using (`$SUDO_USER` or `$USER`) and
 the last admin who can still log in cannot be deleted, locked, expired or

@@ -860,7 +860,7 @@ us_who_of() { # rule text -> WHO : its user list without blanks ("ALL, !bob" = "
 }
 
 UA_N=() UA_M=() # User_Alias names and members
-us_who_in() { # "a,%g,!b" user "groups" [depth] -> 0 when the list means this user (last match wins, like sudo)
+us_who_in() {   # "a,%g,!b" user "groups" [depth] -> 0 when the list means this user (last match wins, like sudo)
 	local it neg hit j ok=1
 	((${4:-0} > 5)) && return 1
 	for it in ${1//,/ }; do
@@ -2004,7 +2004,7 @@ key_add_check() { # form check -> KLINE, KOPTS
 		form_bad u "no account named $u"
 		return 1
 	fi
-	if [[ $u != "$ME" && $u != Administrators && -z $SUDO ]] && ((!IS_ROOT && !ADMIN)); then
+	if [[ $u != "$ME" && $u != Administrators && -z $SUDO ]] && ((! IS_ROOT && ! ADMIN)); then
 		form_bad u "another account's keys need root"
 		return 1
 	fi
@@ -2406,7 +2406,7 @@ user_edit() { # every field on one page; only what changed is applied
 	fi
 	for g in $add; do n=1 && { us_grp_add "$u" "$g" || bad=1; }; done
 	for g in $del; do n=1 && { us_grp_del "$u" "$g" || bad=1; }; done
-	if ((!n)); then
+	if ((! n)); then
 		us_cancel "unchanged." "$u unchanged"
 	elif ((bad)); then
 		term_close "$u: a change failed — see the output" "$RE"

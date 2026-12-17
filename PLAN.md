@@ -81,15 +81,15 @@ change, 0 failures; `AGENTS.md`, `README.md`, `DESIGN.md` and `CHANGELOG.md`
 updated in the same change; what could not be run (macOS, a real TTY) is
 said plainly; the task is removed from this file.
 
-| #     | Task                                             | Size   | Needs |
-| ----- | ------------------------------------------------ | ------ | ----- |
-| R3    | Shared action log                                | S      | —     |
-| R6    | Shell completions                                | S      | —     |
-| R7    | `--json` for the plain tables                    | L      | R1    |
-| R8    | Remote mode (`toolbox @host <tool>`)             | L      | —     |
-| R9    | New tool `updates`                               | L      | —     |
-| R10   | New tool `k8s`                                   | L      | —     |
-| S1–S5 | Small additions to existing tools                | S each | —     |
+| #     | Task                                 | Size   | Needs |
+| ----- | ------------------------------------ | ------ | ----- |
+| R3    | Shared action log                    | S      | —     |
+| R6    | Shell completions                    | S      | —     |
+| R7    | `--json` for the plain tables        | L      | R1    |
+| R8    | Remote mode (`toolbox @host <tool>`) | L      | —     |
+| R9    | New tool `updates`                   | L      | —     |
+| R10   | New tool `k8s`                       | L      | —     |
+| S1–S5 | Small additions to existing tools    | S each | —     |
 
 ### R1 — `check.sh` and CI on three systems
 

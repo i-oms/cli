@@ -41,28 +41,29 @@ Root-only data is read as root, through `sudo -n` when sudo is cached
 (`vp_via`: `root` / `sudo` / `admin` / `none`, one `sudo -n true` probe), so
 the scan never prompts. In parallel: `wg show all dump` (`X|wg|ok` /
 `denied` with the error, `missing`); Linux `ip -o link show type wireguard`
-+ `ip -o addr show`, macOS `ifconfig` (interfaces up without root, and
-their addresses); the config folder through `VP_CONF_SH` (`ls -ln` modes,
-`VP_CONF_AWK`, public keys, macOS `/var/run/wireguard/*.name` utun names;
-Windows: `*.conf.dpapi` names only); autostart (`systemctl list-unit-files
+
+- `ip -o addr show`, macOS `ifconfig` (interfaces up without root, and
+  their addresses); the config folder through `VP_CONF_SH` (`ls -ln` modes,
+  `VP_CONF_AWK`, public keys, macOS `/var/run/wireguard/*.name` utun names;
+  Windows: `*.conf.dpapi` names only); autostart (`systemctl list-unit-files
 'wg-quick@*'`; Windows `sc.exe query` for `WireGuardTunnel$NAME`, running =
-up); `tailscale status --json` flattened by `UT_FLAT_AWK` and reduced by
-`VP_TS_AWK`; system rows (`wg --version`, wg-quick, the kernel module /
-wireguard-go, IPv4/IPv6 forwarding from `/proc` or `sysctl`). Record
-lines: `O R Z X I P L A C F K N M U S Q Y` (see the comment above
-`scan_job`). `scan_apply` reads them all, then derives in a fixed order:
-live interfaces (named through the macOS map), interfaces seen only by
-`ip`, running Windows services, configs (a down tunnel when none is up;
-the folder is read as root when any `*.conf` in it is unreadable and sudo
-is cached, otherwise an unreadable file is listed by name with a note and
-the others still parse; empty files are listed),
-modes / keys / autostart, live addresses, live peers (named from the
-config's `# Name = …`, `# name: …`, `# Client: …` or `friendly_name`
-comment: one before a block's first key line or between its key lines
-names that block, one after its last key line names the next `[Peer]`;
-values lose an inline `# …` as wg-quick does, key lines match in any
-case), config-only peers of down tunnels,
-the tailnet and its nodes, then the SYSTEM rows.
+  up); `tailscale status --json` flattened by `UT_FLAT_AWK` and reduced by
+  `VP_TS_AWK`; system rows (`wg --version`, wg-quick, the kernel module /
+  wireguard-go, IPv4/IPv6 forwarding from `/proc` or `sysctl`). Record
+  lines: `O R Z X I P L A C F K N M U S Q Y` (see the comment above
+  `scan_job`). `scan_apply` reads them all, then derives in a fixed order:
+  live interfaces (named through the macOS map), interfaces seen only by
+  `ip`, running Windows services, configs (a down tunnel when none is up;
+  the folder is read as root when any `*.conf` in it is unreadable and sudo
+  is cached, otherwise an unreadable file is listed by name with a note and
+  the others still parse; empty files are listed),
+  modes / keys / autostart, live addresses, live peers (named from the
+  config's `# Name = …`, `# name: …`, `# Client: …` or `friendly_name`
+  comment: one before a block's first key line or between its key lines
+  names that block, one after its last key line names the next `[Peer]`;
+  values lose an inline `# …` as wg-quick does, key lines match in any
+  case), config-only peers of down tunnels,
+  the tailnet and its nodes, then the SYSTEM rows.
 
 **Sheets** (`1`–`4`): tunnels (dot green up, dim down, yellow for a
 tailnet that needs a login; aux `wireguard` / `tailscale`), peers (WireGuard:
