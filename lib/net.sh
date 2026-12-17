@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================================
 #  lib/net.sh — name resolution and Windows command helpers
-#  shared by the hosts, net, users and firewall tools
+#  shared by the hosts, net, users, firewall, logs, runners, wsl and vpn tools
 #
 #  A data library (no UI): sourcing it only defines `nt_*` functions and a
 #  few globals; it never draws, reads input or writes files, and it does not
@@ -14,6 +14,10 @@
 #    nt_is_admin     0 when root (Unix) or an elevated shell (Windows)
 #    nt_resolve NAME -> NT_RES (space-separated addresses the system resolver
 #                       returns, hosts file included), NT_VIA (how); 1 = none
+#    nt_ssh_session  this shell's SSH session from SSH_CONNECTION (no fork):
+#                       NT_SSH (1 = came in over SSH), NT_SSH_FROM (client
+#                       address), NT_SSH_LADDR (this host's address it
+#                       reached), NT_SSH_PORT (that port) — firewall, vpn
 #
 #    nt_nopc CMD...  run CMD with Git Bash's MSYS path/argument conversion
 #                       off (netsh, tasklist, /add style flags stay as typed;
@@ -33,6 +37,15 @@ _NT_LIB_LOADED=1
 
 NT_FL_LABEL="" NT_FL_ROOT=0 NT_RES="" NT_VIA=""
 NT_FL_CMDS=()
+
+nt_ssh_session() { # SSH_CONNECTION -> NT_SSH / NT_SSH_FROM / NT_SSH_LADDR / NT_SSH_PORT
+	local a b c d
+	NT_SSH=0 NT_SSH_FROM="" NT_SSH_LADDR="" NT_SSH_PORT=""
+	[[ -n ${SSH_CONNECTION:-} ]] || return 0
+	read -r a b c d <<<"$SSH_CONNECTION"
+	[[ $d =~ ^[0-9]+$ ]] || return 0
+	NT_SSH=1 NT_SSH_FROM=$a NT_SSH_LADDR=$c NT_SSH_PORT=$d
+}
 
 nt_on_win() {
 	case ${OSTYPE:-} in msys* | cygwin* | win32*) return 0 ;; esac

@@ -7,7 +7,7 @@
 #         r rescan  R re-run one check  v view  m mute  t on/off  e edit
 #         i new (override / custom check)  d remove  E edit the conf file
 #         T trust custom.conf  N network checks  A auto-refresh  p hidden rows
-#         x test the notify hook  c clear history  / find  ? help  s settings
+#         x test the hook  c clear history  f security only  / find  ? help  s settings
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Flags  -l / --list      plain report of every check (also without a TTY)
 #         --check [NAME…]  one line per finding; exit 0 ok, 1 warn, 2 critical
@@ -51,7 +51,7 @@ HL_ROOT="${SCRIPT_DIR}/../.."
 TUI_LIB="${HL_ROOT}/lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
-for HL_L in util dates ports sched docker; do
+for HL_L in util dates ports sched docker sshkeys; do
 	# shellcheck disable=SC1090
 	[[ -r ${HL_ROOT}/lib/${HL_L}.sh ]] && . "${HL_ROOT}/lib/${HL_L}.sh"
 done
@@ -186,6 +186,11 @@ backup|Backups|backup|hi|48|168|h|lmw|0|1|Hours since each backup job last ran; 
 tasks|Scheduled jobs|cron|hi|1|-|n|lw|0|0|Timers (systemd) or tasks (Task Scheduler) whose last run failed.|Open the cron tool and read the job's log.
 logins|Failed logins|users|hi|20|200|n|l|0|0|Failed SSH logins in the last hour (journal) or the last 5000 lines of the auth log.|Normal on a public server; a burst is worth a look. Keys only + fail2ban help.
 accounts|Expiring accounts|users|lo|14|3|d|lw|0|0|Days until the next password or account expiry.|Change the password or extend the account in the users tool.
+authkeys|Weak login keys|users|hi|1|-|n|lmw|0|0|Keys in the accounts' authorized_keys that are obsolete or too short: DSA and RSA under 2048 bits are critical, RSA under 3072 a warning.|Add an ed25519 key, test it, then remove the old one in the users tool.
+sudoers|Sudo rules|users|hi|1|-|n|lm|0|0|Rules that need no password (NOPASSWD, !authenticate) and full sudo for anyone but root and the sudo / wheel / admin group.|Remove or narrow them on the users tool's SUDO sheet.
+nopass|Empty passwords|users|hi|1|1|n|l|0|0|Accounts that can log in with no password at all.|Set a password or lock the account in the users tool.
+sshperms|SSH file modes|ssh|hi|1|-|n|lm|0|0|Your ~/.ssh folder and private keys open to other accounts, and authorized_keys or config others can write.|Fix them in the ssh tool (x on the KEYS sheet).
+fail2ban|fail2ban|services|hi|1|-|f|l|0|0|fail2ban is installed but not running, so nothing blocks repeated failed logins.|Start and enable fail2ban in the services tool; read its log when it will not start.
 dns|DNS resolution|net|hi|1|-|f|lmw|1|0|Whether a public name resolves (asks your resolver).|Check the resolvers on the net tool's DNS sheet.
 outbound|Outbound reachability|net|hi|1|-|f|lmw|1|0|Whether a TCP connection to the outside opens.|Check the route and the firewall (net tool).
 custom|Custom check|-|hi|1|-|f|lmw|0|1|Your own check from custom.conf.|See sheet 03 CUSTOM.
@@ -195,7 +200,7 @@ hl_catalog
 
 hl_kidx() { # id -> KI (catalog index); 1 when unknown
 	local v="_HC_$1"
-	[[ $1 =~ ^[a-z_]+$ ]] || return 1
+	[[ $1 =~ ^[a-z_][a-z0-9_]*$ ]] || return 1
 	KI=${!v:-}
 	[[ -n $KI ]]
 }
@@ -748,6 +753,11 @@ hl_m() { # id inst value text note [floor] : one metric line
 	t=${t//$'\n'/ }
 	n=${n//$'\n'/ }
 	n=${n//$'\r'/}
+	n=${n//$'\t'/ }
+	# Names from files and logs: no control character reaches a terminal.
+	i=${i//[[:cntrl:]]/?}
+	t=${t//[[:cntrl:]]/?}
+	n=${n//[[:cntrl:]]/?}
 	printf 'M|%s|%s|%s|%s|%s|%s\n' "$1" "$i" "$3" "$t" "$n" "${6:-}"
 }
 
@@ -825,6 +835,13 @@ hl_start_linux() {
 		if ((HL_EUID == 0)); then
 			hl_have nft nft_rules && hl_cap nft_rules nft list ruleset
 			hl_have iptables ipt_rules && hl_cap ipt_rules iptables -S
+		fi
+	fi
+	if hl_want fail2ban && hl_have fail2ban-server f2b; then
+		if hl_sd; then
+			hl_cap f2b systemctl is-active fail2ban
+		elif hl_have rc-service; then
+			hl_cap f2b rc-service fail2ban status
 		fi
 	fi
 	if hl_want logins && [[ -z $HL_FX ]]; then
@@ -1045,12 +1062,156 @@ hl_hist_digest() {
 	}' "$HL_STATE/history" 2>/dev/null
 }
 
+hl_authkeys_scan() { # -> K|account|type|bits (one per key), X|path (not readable), C|what was not checked, E|why
+	local u h id a f d i line pats seen=" " pct=$'\002'
+	local -a au=() ah=() ai=() ku=() rsa=()
+	[[ -n ${_SK_LIB_LOADED:-} ]] || {
+		echo "E|needs lib/sshkeys.sh from the toolbox"
+		return 0
+	}
+	SD_AKF="" SD_AKC="" SD_MAK=0
+	case $HL_OS in
+	windows)
+		d=${PROGRAMDATA:-C:/ProgramData}/ssh
+		au+=(Administrators) ah+=("$d/administrators_authorized_keys") ai+=("")
+		for f in "${SYSTEMDRIVE:-C:}"/Users/*; do
+			case ${f##*/} in Public | Default | "Default User" | "All Users") continue ;; esac
+			[[ -d $f ]] && au+=("${f##*/}") ah+=("$f") ai+=("")
+		done
+		;;
+	macos)
+		d=/etc/ssh
+		au+=(root) ah+=(/var/root) ai+=(0)
+		for f in /Users/*; do [[ -d $f && ${f##*/} != Shared ]] && au+=("${f##*/}") ah+=("$f") ai+=(""); done
+		;;
+	*)
+		d=/etc/ssh
+		# getent also lists the accounts of a directory service (LDAP, sssd)
+		# where it is allowed to enumerate them.
+		while IFS=: read -r u _ id _ _ h _ || [[ -n $u ]]; do
+			[[ -n $u && $h == /* ]] && au+=("$u") ah+=("$h") ai+=("$id")
+		done < <(if command -v getent >/dev/null 2>&1; then getent passwd; else cat /etc/passwd; fi 2>/dev/null)
+		;;
+	esac
+	# The account running this may come from a directory service.
+	[[ -n ${HOME:-} ]] && au+=("${USER:-${USERNAME:-you}}") ah+=("$HOME") ai+=("$HL_EUID")
+	# sshd_config may name other files (AuthorizedKeysFile) or other sources.
+	[[ -e $d/sshd_config ]] && { hl_sshd_file "$d/sshd_config" 0 || printf 'X|%s\n' "$d/sshd_config"; }
+	[[ -n $SD_AKC && $SD_AKC != none ]] && echo "C|AuthorizedKeysCommand"
+	((SD_MAK)) && echo "C|a Match block in sshd_config sets where keys come from"
+	pats=${SD_AKF:-.ssh/authorized_keys .ssh/authorized_keys2}
+	[[ $pats == none ]] && return 0
+	set -f
+	# shellcheck disable=SC2206
+	local -a pl=($pats)
+	set +f
+	for ((i = 0; i < ${#au[@]}; i++)); do
+		u=${au[$i]} h=${ah[$i]%/} id=${ai[$i]}
+		for a in "${pl[@]}"; do
+			a=${a//%%/$pct}
+			a=${a//\%h/$h}
+			a=${a//\%u/$u}
+			if [[ $a == *%U* ]]; then
+				[[ -n $id ]] || {
+					[[ $seen == *" %U "* ]] || echo "C|%U in AuthorizedKeysFile (no uid known here)"
+					seen+="%U "
+					continue
+				}
+				a=${a//\%U/$id}
+			fi
+			a=${a//$pct/%}
+			f=$a
+			[[ $f == /* ]] || f="$h/$f"
+			[[ $h == */administrators_authorized_keys ]] && f=$h
+			[[ $seen == *" $f "* ]] && continue
+			seen+="$f "
+			if [[ ! -e $f ]]; then
+				# Missing, or hidden behind a folder this account cannot enter?
+				d=${f%/*}
+				while [[ -n $d && ! -e $d ]]; do
+					[[ $d == */* ]] || break
+					d=${d%/*}
+				done
+				[[ -d $d && ! -x $d && $seen != *" $d "* ]] && {
+					seen+="$d "
+					printf 'X|%s\n' "$d"
+				}
+				continue
+			fi
+			[[ -f $f && -r $f ]] || {
+				printf 'X|%s\n' "$f"
+				continue
+			}
+			while IFS= read -r line || [[ -n $line ]]; do
+				line=${line%$'\r'}
+				hl_trim line "$line"
+				[[ -z $line || $line == \#* ]] && continue
+				sk_ksplit "$line"
+				sk_ktype "$KT" || continue
+				if [[ $KT == ssh-rsa ]]; then
+					ku+=("$u") rsa+=("$KT $KB")
+				else
+					printf 'K|%s|%s|\n' "${u//|/}" "$KT"
+				fi
+			done <"$f"
+		done
+	done
+	# Only RSA has a size to ask for; one ssh-keygen for all of them.
+	((${#rsa[@]})) || return 0
+	printf '%s\n' "${rsa[@]}" >"${TD}authkeys.rsa"
+	sk_fp_batch "${TD}authkeys.rsa" "${#rsa[@]}"
+	for ((i = 0; i < ${#rsa[@]}; i++)); do printf 'K|%s|ssh-rsa|%s\n' "${ku[$i]//|/}" "${SK_BITS[$i]:-}"; done
+}
+
+hl_sshperms_scan() { # -> F|kind|mode|uid|name for ~/.ssh: dir, key (private), file (others must not write); X|name
+	local d=${HOME:-}/.ssh f r mode uid nm first n keys="/"
+	local -a files=()
+	[[ -d $d ]] || return 0
+	[[ -r $d && -x $d ]] || {
+		printf 'X|%s\n' "~/.ssh"
+		return 0
+	}
+	for f in "$d"/* "$d"/.[!.]* "$d"/*/* "$d"/*/.[!.]*; do
+		[[ -f $f ]] || continue
+		r=${f#"$d"/}
+		if [[ ! -r $f ]]; then
+			printf 'X|%s\n' "$r"
+			continue
+		fi
+		files+=("$f")
+		# The marker may follow a blank line or a comment.
+		n=0
+		while ((n < 5)) && IFS= read -r -n 128 first; do
+			n=$((n + 1))
+			if [[ $first == *"-----BEGIN"*"PRIVATE KEY-----"* ]]; then
+				keys+="$r/"
+				break
+			fi
+		done <"$f" 2>/dev/null
+	done
+	# ls, not stat: its flags differ between GNU and BSD.
+	LC_ALL=C ls -ldnL -- "$d" ${files[@]+"${files[@]}"} 2>/dev/null | while read -r mode _ uid _ _ _ _ _ nm; do
+		if [[ $nm == "$d" ]]; then
+			printf 'F|dir|%s|%s|%s\n' "$mode" "$uid" "~/.ssh"
+			continue
+		fi
+		nm=${nm#"$d"/}
+		if [[ $keys == *"/$nm/"* ]]; then
+			printf 'F|key|%s|%s|%s\n' "$mode" "$uid" "$nm"
+		elif [[ $nm == authorized_keys* || $nm == config ]]; then
+			printf 'F|file|%s|%s|%s\n' "$mode" "$uid" "$nm"
+		fi
+	done
+}
+
 hl_start_common() {
 	local h
 	hl_want certs && hl_certs_start
 	if [[ -n ${_PT_LIB_LOADED:-} ]] && { hl_want ports || hl_want sshd; }; then
 		hl_cap ports pt_collect
 	fi
+	hl_want authkeys && hl_cap authkeys hl_authkeys_scan
+	hl_want sshperms && hl_cap sshperms hl_sshperms_scan
 	hl_want docker && hl_have docker docker_ps && hl_cap docker_ps dk ps -a --format '{{.Names}}|{{.State}}|{{.Status}}'
 	if hl_want dns; then
 		if hl_have getent dns; then
@@ -1543,6 +1704,51 @@ hl_p_accounts_linux() {
 	fi
 }
 
+hl_p_nopass_linux() {
+	local name pw n=0 names="" blind=0 seen=" " f
+	for f in passwd shadow; do
+		hl_path "$f" "/etc/$f"
+		[[ -r $HP ]] || {
+			blind=1
+			continue
+		}
+		while IFS=: read -r name pw _ || [[ -n $name ]]; do
+			[[ -n $name && $name != [+-]* && -z $pw && $seen != *" $name "* ]] || continue
+			seen+="$name "
+			n=$((n + 1))
+			((n <= 6)) && names+="${names:+, }$name"
+		done <"$HP"
+	done
+	((n > 6)) && names+=", +$((n - 6)) more"
+	if ((n)); then
+		((blind)) && names+="; /etc/shadow is readable by root only, there may be more"
+		hl_m nopass "" "$n" "$n" "$names"
+	elif ((blind)); then
+		hl_m nopass "" "" "" "/etc/shadow is readable by root only" u
+	else
+		hl_m nopass "" 0 "none" "no account has an empty password"
+	fi
+}
+
+hl_p_fail2ban_linux() {
+	local line="" st
+	if ! hl_have fail2ban-server f2b; then
+		hl_m fail2ban "" "" "none" "fail2ban is not installed" n
+	elif hl_out f2b && [[ $HRC == 0 ]]; then
+		hl_m fail2ban "" 0 "running" "fail2ban is running"
+	else
+		IFS= read -r line <"$HO"
+		hl_trim st "${line##*:}"
+		case $st in
+		inactive | failed | deactivating | stopped | crashed | stopping)
+			hl_m fail2ban "" 1 "$st" "fail2ban is installed but not running ($st)"
+			;;
+		activating | reloading | starting) hl_m fail2ban "" "" "$st" "fail2ban is $st; run the check again in a moment" u ;;
+		*) hl_m fail2ban "" "" "" "fail2ban is installed, but no systemd or OpenRC answered for it" u ;;
+		esac
+	fi
+}
+
 # --- Parse phase: macOS -----------------------------------------------------------
 hl_p_sys_macos() {
 	local cores="" lavg="" mem="" boot="" swap="" kern="" a b c x p ps=4096 k v free=0 line st su up
@@ -1986,10 +2192,15 @@ hl_p_ports() { # risky public listeners; also where sshd listens (HL_SSH_EXPO)
 	hl_want ports && hl_m ports "" "$n" "$n" "${names:-no usually-local service listens on a public interface}" "$floor"
 }
 
-SD_ROOT="" SD_PASS=""
-hl_sshd_file() { # file depth : first value wins -> SD_ROOT, SD_PASS
-	local line k v f dir=${1%/*} nc=0
+SD_ROOT="" SD_PASS="" SD_AKF="" SD_AKC="" SD_MAK=0 SD_INM=0 SD_MC="" SD_MWEAK="" SD_MWN=0
+SD_AROOT="" SD_APASS="" SD_AAKF="" SD_AAKC=""
+hl_sshd_file() { # file depth : first value wins -> SD_ROOT, SD_PASS, SD_AKF, SD_AKC; SD_MAK = a Match block sets the keys file
+	local line k v all f dir=${1%/*} nc=0
 	[[ -r $1 ]] || return 1
+	(($2)) || {
+		SD_INM=0 SD_MC="" SD_MWEAK="" SD_MWN=0 SD_MAK=0
+		SD_AROOT="" SD_APASS="" SD_AAKF="" SD_AAKC=""
+	}
 	shopt -q nocasematch && nc=1
 	shopt -s nocasematch
 	while IFS= read -r line || [[ -n $line ]]; do
@@ -2000,10 +2211,36 @@ hl_sshd_file() { # file depth : first value wins -> SD_ROOT, SD_PASS
 		v=${line#"$k"}
 		v=${v#[[:space:]=]}
 		hl_trim v "$v"
+		all=${v//\"/}
 		v=${v%%[[:space:]]*}
 		v=${v//\"/}
+		if [[ $k == match ]]; then
+			# "Match all" applies to everyone and overrides the global values;
+			# any other block applies to some connections only.
+			hl_trim SD_MC "$all"
+			if [[ $SD_MC == all ]]; then SD_INM=1; else SD_INM=2; fi
+			continue
+		fi
+		if ((SD_INM == 1)); then
+			case $k in
+			permitrootlogin) [[ -z $SD_AROOT ]] && SD_AROOT=$v ;;
+			passwordauthentication) [[ -z $SD_APASS ]] && SD_APASS=$v ;;
+			authorizedkeysfile) [[ -z $SD_AAKF ]] && SD_AAKF=$all ;;
+			authorizedkeyscommand) [[ -z $SD_AAKC ]] && SD_AAKC=$v ;;
+			esac
+		elif ((SD_INM == 2)); then
+			case $k in
+			authorizedkeysfile | authorizedkeyscommand) SD_MAK=1 ;;
+			permitrootlogin | passwordauthentication)
+				if [[ $v == yes ]]; then
+					SD_MWN=$((SD_MWN + 1))
+					SD_MWEAK+="${SD_MWEAK:+, }Match $SD_MC: $k yes"
+				fi
+				;;
+			esac
+		fi
+		[[ $k != include ]] && ((SD_INM)) && continue
 		case $k in
-		match) break ;;
 		include)
 			(($2 < 3)) || continue
 			if [[ -n $HL_FX ]]; then
@@ -2017,9 +2254,17 @@ hl_sshd_file() { # file depth : first value wins -> SD_ROOT, SD_PASS
 			;;
 		permitrootlogin) [[ -z $SD_ROOT ]] && SD_ROOT=$v ;;
 		passwordauthentication) [[ -z $SD_PASS ]] && SD_PASS=$v ;;
+		authorizedkeysfile) [[ -z $SD_AKF ]] && SD_AKF=$all ;;
+		authorizedkeyscommand) [[ -z $SD_AKC ]] && SD_AKC=$v ;;
 		esac
 	done <"$1"
 	((nc)) || shopt -u nocasematch
+	if (($2 == 0)); then
+		[[ -n $SD_AROOT ]] && SD_ROOT=$SD_AROOT
+		[[ -n $SD_APASS ]] && SD_PASS=$SD_APASS
+		[[ -n $SD_AAKF ]] && SD_AKF=$SD_AAKF
+		[[ -n $SD_AAKC ]] && SD_AKC=$SD_AAKC
+	fi
 	return 0
 }
 
@@ -2043,12 +2288,499 @@ hl_p_sshd() {
 	SD_PASS=${SD_PASS:-yes}
 	[[ $SD_ROOT == yes ]] && weak=$((weak + 1))
 	[[ $SD_PASS == yes ]] && weak=$((weak + 1))
+	weak=$((weak + SD_MWN))
 	note="PermitRootLogin $SD_ROOT, PasswordAuthentication $SD_PASS"
+	[[ -n $SD_MWEAK ]] && note+="; $SD_MWEAK"
 	[[ -n $HL_SSH_EXPO ]] && note+="; listening: $HL_SSH_EXPO"
 	if ((weak)); then
 		hl_m sshd "" "$weak" "$weak weak" "$note"
 	else
 		hl_m sshd "" 0 "ok" "$note"
+	fi
+}
+
+hl_p_authkeys() {
+	local tag u t b n=0 weak=0 unk=0 blind=0 floor="" names="" why="" miss="" cant=""
+	hl_out authkeys && [[ ${HRC:-0} == 0 ]] || why="the authorized_keys files could not be read"
+	while IFS='|' read -r tag u t b; do
+		case $tag in
+		E) why=$u ;;
+		C) cant+="${cant:+, }$u" ;;
+		X)
+			blind=$((blind + 1))
+			((blind <= 3)) && miss+="${miss:+, }$u"
+			;;
+		K)
+			n=$((n + 1))
+			if [[ $t == ssh-rsa && ! $b =~ ^[0-9]+$ ]]; then
+				unk=$((unk + 1))
+				continue
+			fi
+			sk_kweak "$t" "$b"
+			case $? in
+			0) floor=c ;;
+			2) continue ;;
+			esac
+			weak=$((weak + 1))
+			sk_kshort "$t" "$b"
+			((weak <= 6)) && names+="${names:+, }$u ($KS)"
+			;;
+		esac
+	done <"$HO"
+	((weak > 6)) && names+=", +$((weak - 6)) more"
+	((blind > 3)) && miss+=", +$((blind - 3)) more"
+	((blind)) && miss="not readable by this account: $miss"
+	[[ -n $cant ]] && miss+="${miss:+; }not checked: $cant"
+	((unk)) && miss+="${miss:+; }RSA keys whose size ssh-keygen could not tell: $unk"
+	if [[ -n $why ]]; then
+		hl_m authkeys "" "" "" "$why" u
+	elif ((weak)); then
+		hl_m authkeys "" "$weak" "$weak weak" "$names${miss:+; $miss}" "$floor"
+	elif [[ -n $miss ]]; then
+		hl_m authkeys "" "" "" "$miss" u
+	elif ((n == 0)); then
+		hl_m authkeys "" 0 "ok" "no authorized_keys entries"
+	else
+		hl_m authkeys "" 0 "ok" "none of them is weak (keys: $n)"
+	fi
+}
+
+# --- sudoers (sudoers(5)): what needs no password, what grants everything ---
+SU_N=0 SU_NAMES="" SU_OK="" SU_BLIND="" SU_EXT="" SU_RA=" " SU_CA=" " SU_UA=$'\n' SU_HA=$'\n' SU_SHORT="" SU_FQDN=""
+SU_RE_RUN='^\(([^)]*)\)[[:space:]]*'
+SU_RE_OPT='^(CWD|CHROOT|TIMEOUT|NOTBEFORE|NOTAFTER|ROLE|TYPE|APPARMOR_PROFILE|PRIVS|LIMITPRIVS)[[:space:]]*=[[:space:]]*("[^"]*"|[^[:space:],]+)[[:space:]]*'
+SU_RE_TAG='^(NOPASSWD|PASSWD|NOEXEC|EXEC|SETENV|NOSETENV|LOG_INPUT|NOLOG_INPUT|LOG_OUTPUT|NOLOG_OUTPUT|MAIL|NOMAIL|INTERCEPT|NOINTERCEPT|FOLLOW|NOFOLLOW)[[:space:]]*:[[:space:]]*'
+SU_RE_DIG='^sha(224|256|384|512)[[:space:]]*:[[:space:]]*[^[:space:],]+[[:space:]]*'
+SU_RE_NA='(^|[[:space:],])((![[:space:]]*)+)authenticate([[:space:],]|$)'
+SU_RE_EX='(^|[[:space:],])exempt_group[[:space:]]*[+]?='
+
+hl_sudoers_hit() { # who what : one rule worth a look
+	SU_N=$((SU_N + 1))
+	((SU_N <= 6)) && SU_NAMES+="${SU_NAMES:+, }$1 ($2)"
+	return 0
+}
+
+hl_su_strip() { # line -> SUC without its comment: a '#' not followed by a digit, outside quotes
+	local l=$1 i n c q=0
+	SUC=$l
+	[[ $l == *\#* ]] || return 0
+	n=${#l}
+	for ((i = 0; i < n; i++)); do
+		c=${l:i:1}
+		case $c in
+		\\) i=$((i + 1)) ;;
+		\") q=$((1 - q)) ;;
+		\#)
+			((q)) && continue
+			[[ ${l:i+1:1} == [0-9] ]] && continue
+			SUC=${l:0:i}
+			return 0
+			;;
+		esac
+	done
+}
+
+hl_su_cut() { # text -> SUW (up to an unescaped , or : outside quotes), SUS (that separator), SUR (the rest)
+	local s=$1 i n c q=0
+	n=${#s}
+	for ((i = 0; i < n; i++)); do
+		c=${s:i:1}
+		case $c in
+		\\) i=$((i + 1)) ;;
+		\") q=$((1 - q)) ;;
+		, | :)
+			((q)) && continue
+			SUW=${s:0:i} SUS=$c SUR=${s:i+1}
+			return 0
+			;;
+		esac
+	done
+	SUW=$s SUS="" SUR=""
+}
+
+hl_su_amem() { # alias map, name -> AM (its members); 1 when it is not an alias there
+	local m=$1 x
+	x=${m#*$'\n'"$2"=}
+	[[ $x != "$m" ]] || return 1
+	AM=${x%%$'\n'*}
+}
+
+hl_su_users() { # user list, depth -> SU_OTHER=1 when it names anyone but root and the admin groups, SU_ADM=1 for an admin group
+	local x
+	local -a xs=()
+	IFS=, read -r -a xs <<<"$1"
+	for x in ${xs[@]+"${xs[@]}"}; do
+		hl_trim x "$x"
+		x=${x//\"/}
+		[[ $x == '!'* ]] && continue # an exception grants nothing
+		case $x in
+		root | '#0') ;;
+		%sudo | %wheel | %admin) SU_ADM=1 ;;
+		*)
+			if (($2 < 8)) && hl_su_amem "$SU_UA" "$x"; then
+				hl_su_users "$AM" $(($2 + 1))
+			else
+				SU_OTHER=1
+			fi
+			;;
+		esac
+	done
+}
+
+hl_su_esc() { # command, its arguments, NOEXEC(0/1) : 0 when it gives a root shell anyway; SUV = its name
+	# Only with free arguments: an exact argument list (or "") pins what runs.
+	local b=${1##*/} a=$2
+	[[ -z $a || $a == *'*'* ]] || return 1
+	case $b in
+	# A shell, or a program that runs another one.
+	sh | bash | dash | zsh | ksh | ksh93 | mksh | csh | tcsh | fish | ash | busybox | su | sudo | doas | env | xargs | \
+		nohup | nice | timeout | stdbuf | setsid | chroot | unshare | nsenter | script | expect | gdb | strace | \
+		python* | perl* | ruby* | node | nodejs | php* | lua* | tclsh* | wish* | irb) ;;
+	# A program that can rewrite any file, /etc/sudoers included.
+	cp | mv | tee | dd | install | chmod | chown | chgrp | ln | rsync | tar | unzip | crontab | systemctl | visudo) ;;
+	# Editors, pagers and tools with a shell escape: NOEXEC stops those.
+	vi | vim* | nvim | view | ex | ed | emacs* | nano | pico | less | more | man | find | awk | gawk | mawk | nawk | git | ftp | sftp | ssh | scp | zip | make | mail)
+		(($3)) && return 1
+		;;
+	*) return 1 ;;
+	esac
+	SUV=$b
+}
+
+hl_su_cmdall() { # command list, depth : 0 when it allows every command (ALL, or an alias that does)
+	local x n
+	local -a xs=()
+	IFS=, read -r -a xs <<<"$1"
+	for x in ${xs[@]+"${xs[@]}"}; do
+		hl_trim x "$x"
+		n=0
+		while [[ $x == '!'* ]]; do
+			x=${x#!}
+			hl_trim x "$x"
+			n=$((n + 1))
+		done
+		((n % 2)) && continue
+		[[ $x =~ $SU_RE_DIG ]] && x=${x:${#BASH_REMATCH[0]}}
+		n=${x#"${x%%[[:space:]]*}"}
+		hl_trim n "$n"
+		x=${x%%[[:space:]]*}
+		[[ $x == ALL || $SU_CA == *" $x "* ]] && return 0
+		hl_su_esc "$x" "$n" 0 && return 0
+	done
+	return 1
+}
+
+hl_su_host() { # host list, depth : 0 when the rule can apply to this machine (the last match wins, as in sudo)
+	local x neg m r=1 nc=0
+	local -a xs=()
+	IFS=, read -r -a xs <<<"$1"
+	shopt -q nocasematch && nc=1
+	shopt -s nocasematch
+	for x in ${xs[@]+"${xs[@]}"}; do
+		hl_trim x "$x"
+		neg=0
+		while [[ $x == '!'* ]]; do
+			x=${x#!}
+			hl_trim x "$x"
+			neg=$((1 - neg))
+		done
+		m=1 # 0 it matches, 1 it does not, 2 cannot tell (then it counts unless negated)
+		if [[ $x == ALL ]]; then
+			m=0
+		elif (($2 < 8)) && hl_su_amem "$SU_HA" "$x"; then
+			if hl_su_host "$AM" $(($2 + 1)); then m=0; fi
+		elif [[ -z $SU_SHORT || $x == +* || $x == *:* || $x =~ ^[0-9]+(\.[0-9]+){3}(/[0-9.]+)?$ ]]; then
+			m=2 # no host name, a netgroup or an address
+		elif [[ $x == *.* ]]; then
+			# shellcheck disable=SC2053
+			if [[ -n $SU_FQDN ]]; then
+				[[ $SU_FQDN == $x ]] && m=0
+			elif [[ $SU_SHORT == ${x%%.*} ]]; then
+				m=2
+			fi
+		else
+			# shellcheck disable=SC2053
+			[[ $SU_SHORT == $x ]] && m=0
+		fi
+		if ((m == 0)); then
+			r=$neg
+		elif ((m == 2 && ! neg)); then
+			r=0
+		fi
+	done
+	((nc)) || shopt -u nocasematch
+	return $r
+}
+
+hl_su_root() { # runas text, without its parentheses : 0 when it can run commands as root
+	local u=${1%%:*} x
+	[[ -z $u && $1 == *:* ]] && return 1 # (:group) runs as the invoking user
+	[[ -z ${u//[[:space:]]/} ]] && return 0
+	local -a xs=()
+	IFS=, read -r -a xs <<<"$u"
+	for x in ${xs[@]+"${xs[@]}"}; do
+		hl_trim x "$x"
+		x=${x//\"/}
+		[[ $x == ALL || $x == root || $x == '#0' || $SU_RA == *" $x "* ]] && return 0
+	done
+	return 1
+}
+
+hl_sudoers_rule() { # one rule: "users hosts = spec [, spec]… [: hosts = spec…]"
+	local t=${1//$'\t'/ } who x c a rest rr=1 np=0 ne=0 hm=1 full anynp=0 anyfull=0 fullnp=0 via=""
+	while [[ $t == *" ,"* || $t == *", "* ]]; do
+		t=${t// ,/,}
+		t=${t//, /,}
+	done
+	who=${t%%[[:space:]]*}
+	rest=${t#"$who"}
+	who=${who//\"/}
+	SU_OTHER=0 SU_ADM=0
+	hl_su_users "$who" 0
+	((SU_OTHER || SU_ADM)) || return 0 # root may do everything anyway
+	[[ $rest == *=* ]] || return 0
+	hl_su_host "${rest%%=*}" 0 || hm=0
+	rest=${rest#*=}
+	while :; do
+		hl_trim rest "$rest"
+		if [[ $rest =~ $SU_RE_RUN ]]; then
+			if hl_su_root "${BASH_REMATCH[1]}"; then rr=1; else rr=0; fi
+			rest=${rest:${#BASH_REMATCH[0]}}
+		fi
+		while [[ $rest =~ $SU_RE_OPT ]]; do rest=${rest:${#BASH_REMATCH[0]}}; done
+		while [[ $rest =~ $SU_RE_TAG ]]; do
+			case ${BASH_REMATCH[1]} in NOPASSWD) np=1 ;; PASSWD) np=0 ;; NOEXEC) ne=1 ;; EXEC) ne=0 ;; esac
+			rest=${rest:${#BASH_REMATCH[0]}}
+		done
+		[[ $rest =~ $SU_RE_DIG ]] && rest=${rest:${#BASH_REMATCH[0]}}
+		hl_su_cut "$rest"
+		hl_trim c "$SUW"
+		x=0
+		while [[ $c == '!'* ]]; do
+			c=${c#!}
+			hl_trim c "$c"
+			x=$((x + 1))
+		done
+		a=${c#"${c%%[[:space:]]*}"}
+		hl_trim a "$a"
+		c=${c%%[[:space:]]*}
+		full=0
+		if ((x % 2 == 0 && rr && hm)); then
+			if [[ $c == ALL || $SU_CA == *" $c "* ]]; then
+				full=1
+			elif hl_su_esc "$c" "$a" "$ne"; then
+				full=1
+				[[ -n $via ]] || via=$SUV
+			fi
+		fi
+		if ((np && hm)); then
+			anynp=1
+			((full)) && fullnp=1
+		fi
+		((full)) && anyfull=1
+		case $SUS in
+		,) rest=$SUR ;;
+		:)
+			# The next host spec: its runas and tags start over.
+			rest=$SUR
+			[[ $rest == *=* ]] || break
+			hm=1
+			hl_su_host "${rest%%=*}" 0 || hm=0
+			rest=${rest#*=}
+			rr=1 np=0 ne=0
+			;;
+		*) break ;;
+		esac
+	done
+	via=${via:+ via $via}
+	if ((fullnp)); then
+		hl_sudoers_hit "$who" "everything$via, no password"
+	elif ((anynp)); then
+		hl_sudoers_hit "$who" "no password"
+	elif ((anyfull)); then
+		if ((! SU_OTHER)); then SU_OK+="${SU_OK:+, }$who"; else hl_sudoers_hit "$who" "full sudo$via"; fi
+	fi
+	return 0
+}
+
+hl_sudoers_line() { # one logical line, comments gone
+	local t=$1 x n m kw spec
+	case $t in
+	Defaults*)
+		if [[ $t == Defaults@* ]]; then
+			x=${t#Defaults@}
+			hl_su_host "${x%%[[:space:]]*}" 0 || return 0
+		fi
+		if [[ $t =~ $SU_RE_NA ]]; then
+			x=${BASH_REMATCH[2]//[[:space:]]/}
+			((${#x} % 2)) && hl_sudoers_hit "${t%%[[:space:]]*}" "!authenticate"
+		fi
+		[[ $t =~ $SU_RE_EX ]] && hl_sudoers_hit "${t%%[[:space:]]*}" "exempt_group"
+		;;
+	User_Alias[[:space:]]* | Runas_Alias[[:space:]]* | Host_Alias[[:space:]]* | Cmnd_Alias[[:space:]]* | Cmd_Alias[[:space:]]*)
+		# Remember what each alias means for the rules that follow it.
+		kw=${t%%[[:space:]]*}
+		t=${t#"$kw"}
+		while [[ -n $t ]]; do
+			hl_su_cut "$t"
+			spec=$SUW
+			t=$SUR
+			while [[ $SUS == , ]]; do # a member list goes on until the next ':'
+				hl_su_cut "$t"
+				spec+=",$SUW"
+				t=$SUR
+			done
+			[[ $spec == *=* ]] || continue
+			hl_trim n "${spec%%=*}"
+			m=${spec#*=}
+			case $kw in
+			Runas_Alias) hl_su_root "$m" && SU_RA+="$n " ;;
+			User_Alias) SU_UA+="$n=$m"$'\n' ;;
+			Host_Alias) SU_HA+="$n=$m"$'\n' ;;
+			*) hl_su_cmdall "$m" 0 && SU_CA+="$n " ;;
+			esac
+		done
+		;;
+	*) hl_sudoers_rule "$t" ;;
+	esac
+	return 0
+}
+
+hl_sudoers_inc() { # "include[dir] path…", the including file, depth
+	local kw=${1%%[[:space:]\"]*} p f
+	p=${1#"$kw"}
+	hl_su_strip "$p"
+	hl_trim p "$SUC"
+	if [[ $p == \"* ]]; then
+		p=${p#\"}
+		p=${p%%\"*}
+	else
+		p=${p//\\ /$'\001'}
+		p=${p%%[[:space:]]*}
+		p=${p//$'\001'/ }
+	fi
+	p=${p//%%/$'\002'}
+	p=${p//\%h/${HOSTNAME%%.*}}
+	p=${p//$'\002'/%}
+	[[ $p == /* ]] || p="${2%/*}/$p"
+	[[ -n $HL_FX ]] && p="$HL_FX/${p##*/}"
+	if [[ $kw != includedir ]]; then
+		hl_sudoers_file "$p" $(($3 + 1))
+	elif [[ -d $p ]]; then # a missing folder is skipped by sudo too
+		if [[ -r $p && -x $p ]]; then
+			for f in "$p"/*; do
+				# sudo skips names with a dot or ending in ~ (sudoers(5)).
+				case ${f##*/} in *.* | *~) continue ;; esac
+				[[ -f $f ]] && hl_sudoers_file "$f" $(($3 + 1))
+			done
+		else
+			SU_BLIND+="${SU_BLIND:+, }$p"
+		fi
+	fi
+}
+
+hl_sudoers_file() { # file depth : every rule of it and of its includes
+	local raw line text=""
+	if (($2 > 32)) || [[ ! -f $1 || ! -r $1 ]]; then
+		SU_BLIND+="${SU_BLIND:+, }$1"
+		return 0
+	fi
+	while IFS= read -r raw || [[ -n $raw ]]; do
+		raw=${raw%$'\r'}
+		if [[ -z $text ]]; then
+			# "#include" counts only at the start of a line; "@include" may be indented.
+			case $raw in
+			'#include'[[:space:]]* | '#include"'* | '#includedir'[[:space:]]* | '#includedir"'*)
+				hl_sudoers_inc "${raw#\#}" "$1" "$2"
+				continue
+				;;
+			esac
+			line=${raw#"${raw%%[![:space:]]*}"}
+			case $line in
+			'@include'[[:space:]]* | '@include"'* | '@includedir'[[:space:]]* | '@includedir"'*)
+				hl_sudoers_inc "${line#@}" "$1" "$2"
+				continue
+				;;
+			esac
+		fi
+		# The comment goes first: a backslash inside it continues nothing.
+		hl_su_strip "$raw"
+		text+=$SUC
+		if [[ $text == *\\ ]]; then
+			text="${text%\\} "
+			continue
+		fi
+		hl_trim text "$text"
+		[[ -n $text ]] && hl_sudoers_line "$text"
+		text=""
+	done <"$1"
+}
+
+hl_p_sudoers() {
+	local line
+	SU_N=0 SU_NAMES="" SU_OK="" SU_BLIND="" SU_EXT="" SU_RA=" " SU_CA=" " SU_UA=$'\n' SU_HA=$'\n'
+	SU_SHORT=${HOSTNAME%%.*} SU_FQDN=""
+	[[ ${HOSTNAME:-} == *.* ]] && SU_FQDN=$HOSTNAME
+	# Rules from a directory service cannot be read here: say so.
+	hl_path nsswitch /etc/nsswitch.conf
+	if [[ -r $HP ]]; then
+		while IFS= read -r line || [[ -n $line ]]; do
+			case $line in sudoers:*ldap* | sudoers:*sss*) SU_EXT="sudo rules from LDAP / sssd (nsswitch.conf)" ;; esac
+		done <"$HP"
+	fi
+	hl_path sudoers /etc/sudoers
+	# openSUSE keeps the vendor file in /usr/etc when /etc has none.
+	[[ -e $HP || -n $HL_FX || ! -e /usr/etc/sudoers ]] || HP=/usr/etc/sudoers
+	if [[ ! -e $HP ]]; then
+		hl_m sudoers "" "" "none" "no /etc/sudoers: sudo is not installed" n
+		return
+	fi
+	hl_sudoers_file "$HP" 0
+	((SU_N > 6)) && SU_NAMES+=", +$((SU_N - 6)) more"
+	local miss=${SU_BLIND:+not readable: $SU_BLIND}
+	[[ -n $SU_EXT ]] && miss+="${miss:+; }not checked: $SU_EXT"
+	if ((SU_N)); then
+		hl_m sudoers "" "$SU_N" "$SU_N" "$SU_NAMES${miss:+; $miss}"
+	elif [[ -n $miss ]]; then
+		hl_m sudoers "" "" "" "$miss" u
+	else
+		hl_m sudoers "" 0 "ok" "every rule asks for a password${SU_OK:+; full sudo: $SU_OK}"
+	fi
+}
+
+hl_p_sshperms() {
+	local tag kind mode uid nm n=0 seen=0 names="" miss="" bad
+	if ! hl_out sshperms || [[ ${HRC:-0} != 0 ]]; then
+		hl_m sshperms "" "" "" "the modes in ~/.ssh could not be read" u
+		return
+	fi
+	while IFS='|' read -r tag kind mode uid nm; do
+		if [[ $tag == X ]]; then
+			miss+="${miss:+, }$kind"
+			continue
+		fi
+		[[ $tag == F ]] || continue
+		seen=1 bad=""
+		if [[ $kind == file ]]; then
+			[[ ${mode:5:1} == w || ${mode:8:1} == w ]] && bad=${mode:0:10}
+		else
+			[[ ${mode:4:6} == ------ ]] || bad=${mode:0:10}
+		fi
+		# ssh accepts files of its user or of root; anyone else could change them.
+		[[ $uid =~ ^[0-9]+$ ]] && ((uid != HL_EUID && uid != 0)) && bad+="${bad:+, }owner uid $uid"
+		[[ -n $bad ]] || continue
+		n=$((n + 1))
+		((n <= 6)) && names+="${names:+, }$nm ($bad)"
+	done <"$HO"
+	((n > 6)) && names+=", +$((n - 6)) more"
+	if ((n)); then
+		hl_m sshperms "" "$n" "$n loose" "$names${miss:+; not readable: $miss}"
+	elif [[ -n $miss ]]; then
+		hl_m sshperms "" "" "" "not readable by this account: $miss" u
+	elif ((seen)); then
+		hl_m sshperms "" 0 "ok" "~/.ssh and its private keys are yours alone"
+	else
+		hl_m sshperms "" "" "none" "there is no ~/.ssh folder" n
 	fi
 }
 
@@ -2261,6 +2993,8 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 		hl_want firewall && hl_p_fw_linux
 		hl_want logins && hl_p_logins_linux
 		hl_want accounts && hl_p_accounts_linux
+		hl_want nopass && hl_p_nopass_linux
+		hl_want fail2ban && hl_p_fail2ban_linux
 		;;
 	macos)
 		hl_p_sys_macos
@@ -2278,6 +3012,9 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 	hl_want certs && hl_p_certs
 	if hl_want ports || hl_want sshd; then hl_p_ports; fi
 	hl_want sshd && hl_p_sshd
+	hl_want authkeys && hl_p_authkeys
+	hl_want sudoers && hl_p_sudoers
+	hl_want sshperms && hl_p_sshperms
 	hl_want docker && hl_p_docker
 	hl_want backup && hl_p_backup
 	hl_p_net
@@ -2894,6 +3631,7 @@ TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
 
+SEC_ONLY=0  # f: only the security checks on the overview
 SHOW_HID=0  # p: also rows that are off, not applicable or hidden
 LAST_SCAN=0 # $SECONDS of the last scan start (auto-refresh)
 LAST_REC=0  # epoch of the last history line this session wrote
@@ -3253,6 +3991,13 @@ sched_row() { # schedule row -> SR_ST / SR_C
 	esac
 }
 
+sec_id() { # check id : 0 when it is a security check (the f filter)
+	case $1 in
+	updates_sec | certs | firewall | sshd | ports | logins | accounts | authkeys | sudoers | nopass | sshperms | fail2ban) return 0 ;;
+	esac
+	return 1
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -3272,6 +4017,7 @@ build_list() {
 		for k in ${ORD[@]+"${ORD[@]}"}; do
 			st=${R_ST[$k]}
 			[[ $st == [nx] ]] && ((! SHOW_HID)) && continue
+			((SEC_ONLY)) && ! sec_id "${M_ID[$k]}" && continue
 			hl_label "${M_ID[$k]}" "${M_INST[$k]}"
 			hl_word "$st" "${R_MUTE[$k]}"
 			st_code "$st" "${R_MUTE[$k]}"
@@ -3283,6 +4029,7 @@ build_list() {
 				[[ ${K_ID[$i]} == custom || $have == *" ${K_ID[$i]} "* ]] && continue
 				cat_state "$i"
 				[[ $CS == on ]] && continue
+				((SEC_ONLY)) && ! sec_id "${K_ID[$i]}" && continue
 				add_row $((IX_CAT + i)) "${K_TITLE[$i]}" "$CS" d "-" "${K_TITLE[$i]} ${K_ID[$i]} $CS"
 			done
 		fi
@@ -3782,7 +4529,7 @@ det_empty() {
 			dl_wrap "$TX" "The checks run in the background; rows fill in as soon as they answer."
 		else
 			det_head "nothing to show"
-			dl_wrap "$TX" "No finding matches. Esc clears the search; p shows rows that are off or not applicable."
+			dl_wrap "$TX" "No finding matches. Esc clears the search; f switches the security filter; p shows rows that are off or not applicable."
 		fi
 		;;
 	2)
@@ -3840,7 +4587,7 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("R|re-run" "m|mute" "e|limits" "t|on/off" "v|view" "N|network" "A|auto" "p|hidden") ;;
+	0) KK=("R|re-run" "m|mute" "e|limits" "t|on/off" "v|view" "N|network" "A|auto" "f|security" "p|hidden") ;;
 	1) KK=("t|on/off" "e|edit" "i|override" "m|mute" "d|remove" "E|file") ;;
 	2) KK=("i|new" "e|edit" "t|on/off" "d|remove" "T|confirm" "E|file" "v|view") ;;
 	3) KK=("v|report" "c|clear") ;;
@@ -3866,7 +4613,9 @@ sheet_legend() {
 }
 
 sheet_counts() {
-	CNP="$((COUNT - NHEAD)) shown  ·  $((N_CRIT + N_WARN)) problems"
+	local w=shown
+	((SHEET == 0 && SEC_ONLY)) && w="security"
+	CNP="$((COUNT - NHEAD)) $w  ·  $((N_CRIT + N_WARN)) problems"
 }
 
 header_right2() { # cols -> H2 / H2P
@@ -3895,6 +4644,7 @@ empty_msg() {
 		EMSG="running the checks…"
 	else
 		case $SHEET in
+		0) if ((SEC_ONLY)); then EMSG="no security finding — f shows every check"; else EMSG="nothing here"; fi ;;
 		2) EMSG="no custom checks — i adds one" ;;
 		3) EMSG="no state change recorded yet" ;;
 		*) EMSG="nothing here" ;;
@@ -3967,7 +4717,7 @@ draw_help() {
 		"${A}overview${R}       ${B}Enter${R} open the tool that owns the finding"
 		"               ${B}R${R} re-run one check ${DI}·${R} ${B}v${R} view ${DI}·${R} ${B}m${R} mute / unmute"
 		"               ${B}e${R} thresholds ${DI}·${R} ${B}t${R} check on/off ${DI}·${R} ${B}p${R} hidden rows"
-		"               ${B}N${R} network checks ${DI}·${R} ${B}A${R} auto-refresh"
+		"               ${B}N${R} network checks ${DI}·${R} ${B}A${R} auto-refresh ${DI}·${R} ${B}f${R} security"
 		"${A}checks${R}         ${B}t${R} on/off ${DI}·${R} ${B}e${R} thresholds ${DI}·${R} ${B}i${R} override one"
 		"               volume / job ${DI}·${R} ${B}m${R} mute ${DI}·${R} ${B}d${R} remove / reset"
 		"${A}custom${R}         ${B}i${R} new ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}d${R} remove"
@@ -5235,6 +5985,17 @@ handle_ev() {
 	KEY:A) do_auto ;;
 	KEY:c) do_clear ;;
 	KEY:x) if ((SHEET == 4 || SHEET == 2)); then hook_test; else not_here x "tests the notify hook (sheet 05)"; fi ;;
+	KEY:f)
+		if ((SHEET)); then
+			not_here f "shows only the security checks (sheet 01)"
+			return 0
+		fi
+		SEC_ONLY=$((1 - SEC_ONLY))
+		sel_key
+		build_list
+		sel_restore
+		if ((SEC_ONLY)); then toast "only the security checks — f shows all" "$MU"; else toast "" ""; fi
+		;;
 	KEY:p)
 		SHOW_HID=$((1 - SHOW_HID))
 		build_list

@@ -69,8 +69,8 @@ Goal: a CI run finishes in minutes. Measured on Windows: `check.sh --quick
 
 ## Roadmap (written 2026-12-11, nothing started)
 
-Tasks in the order of the table (owner, 2026-12-16): S6 and R11 come
-first. R7–R8 are larger, R9–R11 are new tools, S1–S6 are small additions.
+Tasks in the order of the table (owner, 2026-12-16): R11 comes
+first. R7–R8 are larger, R9–R11 are new tools, S1–S5 are small additions.
 One task at a time: ask permission to move
 its row into the Status table as `active`, ask before ticking its steps, then
 clear it (working rule above). Every step is sized to be one sitting.
@@ -81,17 +81,15 @@ change, 0 failures; `AGENTS.md`, `README.md`, `DESIGN.md` and `CHANGELOG.md`
 updated in the same change; what could not be run (macOS, a real TTY) is
 said plainly; the task is removed from this file.
 
-| #     | Task                                             | Size   | Needs |
-| ----- | ------------------------------------------------ | ------ | ----- |
-| S6    | health: more security checks                     | M      | —     |
-| R11   | New tool `vpn`                                   | M      | —     |
-| R3    | Shared action log                                | S      | —     |
-| R6    | Shell completions                                | S      | —     |
-| R7    | `--json` for the plain tables                    | L      | R1    |
-| R8    | Remote mode (`toolbox @host <tool>`)             | L      | —     |
-| R9    | New tool `updates`                               | L      | —     |
-| R10   | New tool `k8s`                                   | L      | —     |
-| S1–S5 | Small additions to existing tools                | S each | —     |
+| #     | Task                                 | Size   | Needs |
+| ----- | ------------------------------------ | ------ | ----- |
+| R3    | Shared action log                    | S      | —     |
+| R6    | Shell completions                    | S      | —     |
+| R7    | `--json` for the plain tables        | L      | R1    |
+| R8    | Remote mode (`toolbox @host <tool>`) | L      | —     |
+| R9    | New tool `updates`                   | L      | —     |
+| R10   | New tool `k8s`                       | L      | —     |
+| S1–S5 | Small additions to existing tools    | S each | —     |
 
 ### R1 — `check.sh` and CI on three systems
 
@@ -329,19 +327,7 @@ coral and turns every change into a typed-name confirmation. Tests: a
 recording `kubectl` stub + fixtures; live against `kind` or Docker
 Desktop's cluster if one is at hand (say so if not).
 
-**R11 `vpn`** (`VPN-024`) — WireGuard (`wg`, `wg-quick`) and Tailscale
-(`tailscale status --json` is the only JSON; reuse runners' `RN_FLAT_AWK`
-by moving it to `lib/util.sh` — second user, so the move is due). Sheets:
-tunnels (interfaces / tailnet state), peers (endpoint, last handshake,
-transfer, allowed IPs), configs (`/etc/wireguard/*.conf`, private keys
-never shown or logged), system (IP forwarding, the firewall's view → jump
-to firewall). Keys: `t` up / down, `i` new peer (key pair generated,
-config + a QR-less text block to copy), `e` edit through `edit_file`, `K`
-rotate a key, `d` remove a peer. Guards: bringing down the interface the
-SSH session arrives through wants the name typed (reuse the firewall
-tool's `SSH_CONNECTION` test). Root via `as_root` / `S` as in ports.
-
-### S1–S6 — Small additions (each its own short task)
+### S1–S5 — Small additions (each its own short task)
 
 - **S1 health: ready-made notify hooks.** `n` on SCHEDULE offers ntfy,
   a Slack / Discord webhook, or mail (`mail` / `sendmail`), asks for the
@@ -363,12 +349,6 @@ tool's `SSH_CONNECTION` test). Root via `as_root` / `S` as in ports.
 - **S5 deploy tool** (the older idea: release folders with a `current`
   link, hooks, health check, one-key rollback) — design it after R8, since
   remote mode decides whether it deploys locally or over ssh.
-- **S6 health: more security checks.** New catalog rows, read-only, each
-  with its owner tool: weak or old `authorized_keys` (users, through
-  `lib/sshkeys.sh`), NOPASSWD and full-sudo rules (users), accounts with an
-  empty password (users), loose modes on `~/.ssh` and private keys (ssh),
-  fail2ban installed but not running (services). Unreadable without root =
-  unknown, never ok. Plus a security filter on the status sheet.
 - Also from before: a clip for `sheet_legend`.
 
 ### Backlog — from the 2026-12-11 audit check (not started)

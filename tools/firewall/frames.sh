@@ -34,7 +34,7 @@ fr_fw_reset() {
 	FW_ON="" POL_IN="" POL_OUT="" LOGV="" BK_NOTE="" NEED_ROOT=0
 	ZONE="" NFT_T="" NFT_TO="" PROFILE=""
 	SSHD_PORTS=22
-	SSH_REMOTE=0 SSH_FROM="" SSH_PORT=""
+	NT_SSH=0 NT_SSH_FROM="" NT_SSH_PORT=""
 	SHOW_ALL=0
 	ROLLBACK=60
 	PRESETS_FILE=/nonexistent-fw-presets.conf
@@ -237,9 +237,9 @@ frames_apply() { # STATE
 		FR_ROWS=6
 		;;
 	sshrisk)
-		SSH_REMOTE=1
-		SSH_FROM=203.0.113.9
-		SSH_PORT=2222
+		NT_SSH=1
+		NT_SSH_FROM=203.0.113.9
+		NT_SSH_PORT=2222
 		build_status
 		;;
 	winfw)

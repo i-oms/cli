@@ -50,6 +50,9 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/net.sh
 [[ -r ${SCRIPT_DIR}/../../lib/net.sh ]] && . "${SCRIPT_DIR}/../../lib/net.sh"
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
+# UT_FLAT_AWK (the JSON flattener of the GitHub sheet; TUI paths only)
+# shellcheck source=../../lib/util.sh
+[[ -r ${SCRIPT_DIR}/../../lib/util.sh ]] && . "${SCRIPT_DIR}/../../lib/util.sh"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -504,45 +507,6 @@ rn_api() { # METHOD HOST PATH [JSON] -> the answer on stdout; 0 on a 2xx status
 	return 1
 }
 
-# Any JSON -> "path<TAB>value" lines (runners.0.labels.1.name<TAB>linux).
-# POSIX awk; the answers it reads are small (at most 100 runners).
-RN_FLAT_AWK='
-function after() { if (d > 0) { if (typ[d] == "o") want[d] = 1; else key[d]++ } }
-function emit(v,   i, path) {
-	path = ""
-	for (i = 1; i <= d; i++) path = path (i > 1 ? "." : "") key[i]
-	gsub(/[\001-\037\177]/, "?", v)
-	print path "\t" v
-	after()
-}
-{ s = s $0 "\n" }
-END {
-	n = length(s); p = 1; d = 0
-	while (p <= n) {
-		c = substr(s, p, 1)
-		if (c == " " || c == "\t" || c == "\n" || c == "\r" || c == "," || c == ":") { p++; continue }
-		if (c == "{") { d++; typ[d] = "o"; key[d] = ""; want[d] = 1; p++; continue }
-		if (c == "[") { d++; typ[d] = "a"; key[d] = 0; p++; continue }
-		if (c == "}" || c == "]") { d--; p++; after(); continue }
-		if (c == "\"") {
-			q = p + 1; v = ""
-			while (q <= n) {
-				ch = substr(s, q, 1)
-				if (ch == "\\") { v = v substr(s, q, 2); q += 2; continue }
-				if (ch == "\"") break
-				v = v ch; q++
-			}
-			p = q + 1
-			if (d > 0 && typ[d] == "o" && want[d]) { key[d] = v; want[d] = 0; continue }
-			emit(v); continue
-		}
-		q = p
-		while (q <= n && index(" \t\r\n,}]", substr(s, q, 1)) == 0) q++
-		emit(substr(s, p, q - p)); p = q
-	}
-}
-'
-
 # The runners GitHub knows for each scope:
 #   G|scope url|id|name|os|status|busy|labels (comma separated)
 #   X|scope url|why it could not be read        Y|scope url|total
@@ -561,7 +525,7 @@ rn_remote() { # scope-url...
 	wait
 	i=0
 	for u in "$@"; do
-		if [[ -s $RT_DIR/o$i ]] && LC_ALL=C awk "$RN_FLAT_AWK" "$RT_DIR/o$i" >"$RT_DIR/f$i" 2>/dev/null &&
+		if [[ -s $RT_DIR/o$i ]] && LC_ALL=C awk "$UT_FLAT_AWK" "$RT_DIR/o$i" >"$RT_DIR/f$i" 2>/dev/null &&
 			grep -q '^total_count' "$RT_DIR/f$i"; then
 			LC_ALL=C awk -F'\t' -v sc="${u//|/!}" '
 				{ gsub(/\|/, "!", $2) }
@@ -1863,8 +1827,11 @@ rn_bg_start() { # dir : start a runner that has no service, detached from this t
 	rn_owner "$d"
 	if [[ -n $OWN ]]; then
 		# The account opens its own log: root must not follow a link in there.
-		(set -m; rn_as_bg "$OWN" sh -c 'cd "$1" && mkdir -p _diag && exec nohup "$1/run.sh" >>_diag/toolbox-run.log 2>&1' \
-			sh "$d" >/dev/null 2>&1 </dev/null &)
+		(
+			set -m
+			rn_as_bg "$OWN" sh -c 'cd "$1" && mkdir -p _diag && exec nohup "$1/run.sh" >>_diag/toolbox-run.log 2>&1' \
+				sh "$d" >/dev/null 2>&1 </dev/null &
+		)
 		sleep 1
 		return 0
 	fi
@@ -1874,9 +1841,15 @@ rn_bg_start() { # dir : start a runner that has no service, detached from this t
 	# set -m: its own process group, so cancelling or leaving during the sleep
 	# below (bg_stop) does not end the runner.
 	if rn_win; then
-		(set -m; cd "$d" && MSYS_NO_PATHCONV=1 exec nohup cmd.exe /c '.\run.cmd' >>_diag/toolbox-run.log 2>&1 </dev/null &)
+		(
+			set -m
+			cd "$d" && MSYS_NO_PATHCONV=1 exec nohup cmd.exe /c '.\run.cmd' >>_diag/toolbox-run.log 2>&1 </dev/null &
+		)
 	else
-		(set -m; cd "$d" && exec nohup "$d/run.sh" >>"$d/_diag/toolbox-run.log" 2>&1 </dev/null &)
+		(
+			set -m
+			cd "$d" && exec nohup "$d/run.sh" >>"$d/_diag/toolbox-run.log" 2>&1 </dev/null &
+		)
 	fi
 	sleep 1
 	return 0
@@ -2337,7 +2310,7 @@ show_runner() { # runner index : the plain report behind v
 show_github() { # github row : what GitHub says about one registration, in full
 	rn_scope "${G_SCOPE[$1]}" || return 1
 	printf 'runner   %s\nscope    %s\nid       %s\n\n' "${G_NAME[$1]}" "$SC_URL" "${G_ID[$1]}"
-	rn_api GET "$SC_HOST" "$SC_API/actions/runners/${G_ID[$1]}" 2>&1 | LC_ALL=C awk "$RN_FLAT_AWK" | rn_clean
+	rn_api GET "$SC_HOST" "$SC_API/actions/runners/${G_ID[$1]}" 2>&1 | LC_ALL=C awk "$UT_FLAT_AWK" | rn_clean
 }
 
 do_view() { # v
@@ -2707,8 +2680,8 @@ remove_registration() { # github row
 
 # --- New runner: questions, package, registration ---------------------------
 W_URL="" W_NAME="" W_LABELS="" W_GROUP="" W_EPH=0 W_REPLACE=0 W_SVC=0
-W_N=1     # how many runners; more than one are named <W_NAME>-1 … -N
-W_HOST="" # the host part of the default name
+W_N=1      # how many runners; more than one are named <W_NAME>-1 … -N
+W_HOST=""  # the host part of the default name
 DEPS_RUN=0 # installdependencies.sh ran in this session of the wizard
 PKG=""
 
@@ -2777,7 +2750,7 @@ wiz_ask() { # default-name [1 = ask how many] -> W_*; 1 when cancelled
 	macos) can=1 ;;
 	windows) nt_is_admin && can=1 ;;
 	esac
-	if ((!can)); then
+	if ((! can)); then
 		if rn_win; then
 			wn="No Windows service: that needs an elevated shell (Run as administrator)."
 		else

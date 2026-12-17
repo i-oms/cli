@@ -7,6 +7,25 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`vpn`: WireGuard and Tailscale.** Tunnels, peers, configs and the system
+  around them on Linux, macOS and Windows. Bring a tunnel up or down, add a
+  peer (the next free address, its keys and a client config shown once),
+  edit and apply a config without dropping the tunnel, rotate a key,
+  remove a peer, ping, and pick a Tailscale exit node. Private and
+  preshared keys are never shown or passed as arguments, every change
+  backs the config up first, and the tunnel or peer your SSH session uses
+  wants its name typed.
+
+### Changed
+
+- **A short README.** Each tool's full section moved to
+  [docs/tools.md](docs/tools.md), and keys, installer options, update,
+  uninstall, settings and troubleshooting to [docs/guide.md](docs/guide.md).
+  Added `SECURITY.md`, a pull request template and a Sponsor button
+  (`.github/FUNDING.yml`).
+
 ### Fixed
 
 - **`health`: `q` and `Q` work in a tool opened from a finding.** The tool ran as
@@ -98,6 +117,23 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`db`: a query runner.** <kbd>R</kbd> runs SQL or Redis commands on the
+  current server and database, typed on one line or written in your editor,
+  and shows the result as the engine prints it. A new **queries** sheet
+  (<kbd>7</kbd>) keeps saved queries and the last 100 runs: run again, edit,
+  save by name, export one `SELECT` to CSV. Reads run at once, changes ask
+  first, and `DROP`, `TRUNCATE` or a `DELETE` / `UPDATE` without `WHERE` need
+  the database name typed. Reads run under the server's read-only guard, so
+  a function that writes is caught and asked about. <kbd>W</kbd> (or
+  `DB_READONLY=1`) turns on a read-only mode that the server enforces too. A query that looks like it holds
+  a password is never written to the history.
+- **`health`: five more security checks.** Weak `authorized_keys` (DSA, short
+  RSA), sudo rules without a password or with full rights, accounts with an
+  empty password, loose modes on `~/.ssh` and private keys, and fail2ban
+  installed but not running. What cannot be read without root is `unknown`,
+  never `ok`. Sudo rules follow sudoers' own grammar (aliases, host lists,
+  includes), and a rule for a shell, `su` or another way to a root shell counts
+  as full sudo. `f` on the overview shows only the security checks.
 - **`O` jumps to the related tool**: ports → firewall or docker, proc → docker,
   docker and services → logs, nginx → ssl. `q` comes back to where you were.
 - **Text can be selected and copied.** `Ctrl-T` in any tool, the log viewer, a

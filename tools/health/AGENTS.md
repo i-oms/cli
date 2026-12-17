@@ -112,11 +112,62 @@ listeners on every interface (ports), `docker` restarting / unhealthy /
 exited with an error 1 / 5 (docker), `backup` 48 / 168 hours since each
 job's last run, failed = critical (backup), `tasks` failed timers / tasks
 (cron), `logins` 20 / 200 failed logins (users), `accounts` 14 / 3 days to
-a password or account expiry (users), and — only with network checks on —
+a password or account expiry (users), `authkeys` 1 / - weak keys, DSA or
+RSA < 2048 = critical (users), `sudoers` 1 / - rules (users), `nopass` 1 / 1
+accounts with an empty password (users), `sshperms` 1 / - loose modes (ssh),
+`fail2ban` installed but not running (services), and — only with network checks on —
 `dns` and `outbound` (net). Pseudo filesystems (tmpfs, overlay, squashfs,
 macOS system volumes) are left out. `Enter` on a finding opens its owner
 tool as a hosted child (`TOOLBOX_HOST=1 bash cli.sh <tool>`, the
 dispatcher's hand-off: 200 = back to Health, 201 = quit everything).
+
+**Security checks.** Unreadable is `unknown`, never ok; when a problem was
+found anyway it is reported and the note says what could not be read. No
+check calls `sudo`. `authkeys` (`hl_authkeys_scan`, needs `lib/sshkeys.sh`)
+reads every account's files, honours `AuthorizedKeysFile`, and asks
+`ssh-keygen` only for RSA sizes; a key has no date, so "old" means an obsolete
+type or size. It lists accounts through `getent passwd` (Windows: every
+`C:/Users/*` profile and `administrators_authorized_keys`), expands `%h`,
+`%u`, `%U` and `%%` in `AuthorizedKeysFile`, takes `Match all` values as
+overrides, and is `unknown` when an `AuthorizedKeysCommand` or another
+`Match` block decides where keys come from. The `sshd` check reads `Match
+all` the same way and counts a narrower `Match` block that turns on root or
+password logins as weak.
+`sudoers` follows sudoers(5) closely enough to match `sudo -l` on the
+verifier's 36 cases (2026-12-17): comments (`#` not followed by a digit,
+outside quotes; a backslash inside a comment continues nothing), `:` host
+specs, runas and tags carried from item to item, command options (`CWD=`,
+`TIMEOUT=`, …), digests, negation, `(#0)` and `(:group)`, root-running
+`User_Alias` / `Runas_Alias` / `Host_Alias` / `Cmnd_Alias` (nested, in
+file order), `Defaults` (and `Defaults@host`) `!authenticate` (odd `!` count) and
+`exempt_group`, `include` / `includedir` (comment, quotes, `\ `, `%h`; a
+missing folder is skipped as sudo does, an unreadable one or depth > 32 is
+`unknown`), `/usr/etc/sudoers` when `/etc` has none. It flags NOPASSWD and
+full sudo except for root and `%sudo` / `%wheel` / `%admin`. Host lists are
+matched against `$HOSTNAME` (case-insensitive, wildcards, `!`, the last
+match wins); an IP range, a netgroup, or a domain name when the full name
+is unknown cannot be told and counts. Rules from LDAP / sssd (`sudoers:` in
+`nsswitch.conf`) cannot be read: the check says so and is `unknown` unless
+something else was found. Decided (2026-12-17), not a gap: no LDAP query.
+It would need the bind password from a root-only file and a network
+connection, against this tool's offline, credential-free design, and the
+`ldapsearch` route covers the legacy sudo-ldap path only. Debian supports
+sudo-ldap for the last time in 13 and points to sssd (`libsss-sudo`), whose
+rules only sssd itself can answer for. A command with free arguments (none given, or a
+`*`) that hands out root anyway counts as full sudo, named "via …"
+(`hl_su_esc`): shells and runners (`su`, `env`, `xargs`, interpreters, …),
+programs that can rewrite any file (`tee`, `cp`, `dd`, `chmod`,
+`systemctl`, …), and editors, pagers and other shell escapes unless the
+rule carries `NOEXEC`. The list is in the function; it is a well-known
+subset (GTFOBins), not every program with an escape.
+`sshperms` covers the running account's `~/.ssh` and one level of
+subfolders, dotfiles included: mode (`ls -ln`) and owner (the account or
+root). Not on Windows, which has ACLs. `nopass` and `fail2ban` are Linux
+only (a starting fail2ban is `unknown`). Names and notes pass `hl_m`, which
+turns control characters into `?`. `f` on sheet 01 (`SEC_ONLY`, `sec_id`)
+keeps only the security checks, these five plus updates_sec, certs,
+firewall, sshd, ports, logins and accounts; a new security check must be
+added to `sec_id`.
 
 **`checks.conf`** (git-ignored, parsed never sourced; `|`-separated, `#`
 comments; the tool writes a commented header):
@@ -188,6 +239,13 @@ TTY (`open_tool` itself; the hand-off under it, `sheet_open_tool`, ran on a
 real Linux terminal from ports on 2026-12-16), a real Mac and `/bin/bash` 3.2, a host
 with a running systemd or OpenRC, real certbot/acme.sh trees, an elevated
 Windows shell, custom `http`/`tls` checks against a real server.
+
+The security checks (2026-12-17): `debian:12-slim` as root and as a normal
+user (clean, every problem kind, unreadable files, `AuthorizedKeysFile`,
+includes), the verifier's 36 sudoers cases and 33 alias / host cases against `visudo` and
+`sudo -l`, `Match all` cases,
+`bash:3.2`, a lone copy; fail2ban with a stub `rc-service` and systemd
+fixtures only. Not verified: a Mac, a real fail2ban.
 
 Limitations: the Windows scan takes about a minute (one PowerShell start;
 without `powershell.exe` those checks are `unknown`; `schtasks`/`w32tm`

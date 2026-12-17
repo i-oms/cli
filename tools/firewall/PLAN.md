@@ -83,7 +83,7 @@ connection undone by the timer), and resize between full and compact.
 4. Live (throwaway containers only, `--cap-add NET_ADMIN`, repo mounted
    read-only): source `run.sh` with `init_term`/`restore_term` stubbed,
    `on_return` = a synchronous rescan, answers on `< <(printf …)`;
-   `SSH_CONNECTION` + `ssh_session` simulates a remote session; the timer
+   `SSH_CONNECTION` + `nt_ssh_session` (`lib/net.sh`) simulates a remote session; the timer
    test runs the action in a background subshell, kills it at the keep
    prompt (the process first, its stdin after) and checks the restore.
    firewalld without systemd: `dbus-daemon --system --fork` then

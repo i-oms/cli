@@ -66,6 +66,9 @@ tools/backup/jobs.conf
 tools/backup/state/
 # db tool: saved connections (never passwords).
 tools/db/connections.conf
+# db tool: saved and recent queries (0600; secrets are never written).
+tools/db/queries.conf
+tools/db/queries.conf.tmp.*
 # services tool: SCM records saved before a Windows service is deleted.
 tools/services/backups/
 # logs tool: watched paths and saved searches.
