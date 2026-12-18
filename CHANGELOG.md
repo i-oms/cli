@@ -9,6 +9,16 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`db`: search engines.** Elasticsearch, OpenSearch, Typesense and
+  Meilisearch, grouped under their own heading on servers. Browse indexes,
+  fields and documents (filter, order, count); manage indexes (create,
+  drop, refresh, force-merge, replicas, reindex, clone, aliases), single
+  documents and delete-by-query; export and import JSONL; templates,
+  pipelines, lifecycle policies, synonyms and the rest of each engine's
+  objects; snapshots, dumps and restores; tasks; users, roles and API
+  keys; and raw `METHOD /path` requests in the query runner. Everything
+  goes through `curl` with TLS verified; deletes want the name typed, and
+  read-only mode covers them too.
 - **`vpn`: WireGuard and Tailscale.** Tunnels, peers, configs and the system
   around them on Linux, macOS and Windows. Bring a tunnel up or down, add a
   peer (the next free address, its keys and a client config shown once),

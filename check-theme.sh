@@ -36,9 +36,9 @@ if ((lib_count == 0)); then
 	exit 1
 fi
 
-check_entry() { # path
+check_entry() { # path [part] : a part (a file the entry sources) needs no lib/tui.sh line of its own
 	local s=$1 rel=${1#"$ROOT"/} fn
-	if ! grep -q 'lib/tui.sh' "$s"; then
+	if [[ -z ${2:-} ]] && ! grep -q 'lib/tui.sh' "$s"; then
 		printf 'check-theme: %s does not source lib/tui.sh\n' "$rel" >&2
 		fail=1
 	fi
@@ -58,8 +58,16 @@ for s in "$ROOT/cli.sh" "$ROOT"/tools/*/*.sh; do
 	# frames.sh is the frame harness's fixture: check-frames.sh sources it
 	# after the entry script. It is not an entry and draws no theme itself.
 	[[ ${s##*/} == frames.sh ]] && continue
-	entries=$((entries + 1))
-	check_entry "$s"
+	# A tool's other .sh files are parts its entry sources (tools/db/search.sh):
+	# they draw through the entry's library, but may not redefine it either.
+	part=""
+	if [[ $s != "$ROOT/cli.sh" ]]; then
+		ent=$(sed -n 's/^entry=//p' "${s%/*}/tool.conf" 2>/dev/null)
+		ent=${ent%$'\r'}
+		[[ ${s##*/} == "${ent:-run.sh}" ]] || part=1
+	fi
+	[[ -n $part ]] || entries=$((entries + 1))
+	check_entry "$s" "$part"
 done
 
 if ((fail)); then

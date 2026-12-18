@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ============================================================================
 #  DATABASE MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
-#  Postgres, MySQL/MariaDB, Redis and SQLite through their own clients.
+#  Postgres, MySQL/MariaDB, Redis and SQLite through their own clients;
+#  Elasticsearch, OpenSearch, Typesense and Meilisearch over HTTP (search.sh).
 #  Sheets 01 servers 02 databases 03 tables 04 objects 05 sessions 06 users
 #         07 queries (saved and recent)
 #  Keys   ↑↓ / j k  move    ←→ / Tab / h l  switch sheet    1–7  a sheet
@@ -15,7 +16,7 @@
 #         -h / --help   this text
 #  Env    DB_CONF  DB_QUERIES  DB_TMO / DB_QTMO (s)  DB_READONLY=1  DB_DUMP_DIR
 #         DB_DOCKER_FILTER  DB_NO_DOCKER=1  DB_AUTO (s)  DB_ROWS (page, 100)
-#  Needs  psql / mysql / redis-cli / sqlite3, or docker for containers
+#  Needs  psql / mysql / redis-cli / sqlite3 / curl, or docker for containers
 #         (docker exec, no client needed). Passwords are never stored.
 #  Config settings.conf, connections.conf next to this script
 # ============================================================================
@@ -77,6 +78,10 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 	shift
 	"$@"
 }
+# The search engines (Elasticsearch, OpenSearch, Typesense, Meilisearch) live
+# in their own file in this folder.
+# shellcheck source=search.sh
+. "${SCRIPT_DIR}/search.sh" || exit 1
 
 # --- State ------------------------------------------------------------------
 SHEETS=7 # 0 servers  1 databases  2 tables  3 objects  4 sessions  5 users  6 queries
@@ -122,6 +127,7 @@ LASTK_AT=0
 # Connections (scan "C|" + "P|" lines)
 C_NAME=() C_ENG=() C_HOST=() C_PORT=() C_USER=() C_DB=() C_OPT=() C_SRC=()
 C_ST=() C_VER=() C_UP=() C_CONN=() C_MAX=() C_SIZE=() C_ROLE=() C_ERR=() C_CDB=() C_CUSR=()
+C_SR=() # search engines (H line): "health|cluster|nodes|indexes|docs|mem-used|mem-max", by connection index
 # Details of the current server (CURN) and database (CURDB)
 CURN=""
 CURDB=""
@@ -218,6 +224,9 @@ db_eng_label() { # engine -> EL: pg / mysql / maria / redis / sqlite
 	case $1 in
 	postgres) EL=pg ;;
 	mariadb) EL=maria ;;
+	elastic) EL=es ;;
+	opensearch) EL=os ;;
+	typesense) EL=ts ;;
 	*) EL=$1 ;;
 	esac
 }
@@ -227,6 +236,9 @@ db_default_port() { # engine -> DP
 	postgres) DP=5432 ;;
 	mysql | mariadb) DP=3306 ;;
 	redis) DP=6379 ;;
+	elastic | opensearch) DP=9200 ;;
+	typesense) DP=8108 ;;
+	meili) DP=7700 ;;
 	*) DP="" ;;
 	esac
 }
@@ -287,18 +299,26 @@ db_is_docker() { db_opt "${C_OPT[$1]}" container; }
 # --- Connections file -----------------------------------------------------------
 # connections.conf (git-ignored), one connection per line, `|`-separated:
 #   name | engine | host | port | user | database | options
-# engine: postgres | mysql | mariadb | redis | sqlite.  host: a name, an IP,
-# a socket dir (postgres) / socket file (mysql, also options socket=), or the
-# database FILE for sqlite.  options: comma-separated key=value — sslmode=
-# (postgres: disable|require|verify-full …), ssl=1 (mysql/redis TLS),
-# container=NAME (talk to that docker container through `docker exec`).
-# Passwords are never written here: ~/.pgpass, ~/.my.cnf, REDISCLI_AUTH, or
-# A in the TUI (kept in memory for the session only).
+# engine: postgres | mysql | mariadb | redis | sqlite | elastic | opensearch |
+# typesense | meili.  host: a name, an IP, a socket dir (postgres) / socket
+# file (mysql, also options socket=), or the database FILE for sqlite.
+# options: comma-separated key=value — sslmode= (postgres: disable|require|
+# verify-full …), ssl=1 (mysql/redis TLS), container=NAME (talk to that docker
+# container through `docker exec`), hostport=N (a container without curl:
+# its published API port), tls=1 / cacert=PATH (search over https),
+# apikey=1 (elastic/opensearch: the key is an API key, not a password).
+# Passwords are never written here: ~/.pgpass, ~/.my.cnf, REDISCLI_AUTH,
+# ELASTIC_PASSWORD, OPENSEARCH_PASSWORD, TYPESENSE_API_KEY, MEILI_MASTER_KEY,
+# or A in the TUI (kept in memory for the session only).
 DB_CONF_HEAD='# Database Manager connections (tools/db). One per line:
 #   name | engine | host | port | user | database | options
 # engine: postgres | mysql | mariadb | redis | sqlite (host = the .db file)
+#         elastic | opensearch | typesense | meili (search engines, over HTTP)
 # options: sslmode=require, ssl=1, socket=/path, container=NAME (docker exec)
-# Passwords are never stored here (use ~/.pgpass, ~/.my.cnf or REDISCLI_AUTH).'
+#          tls=1, cacert=/path, apikey=1 (search engines)
+# Passwords and keys are never stored here (use ~/.pgpass, ~/.my.cnf,
+# REDISCLI_AUTH, ELASTIC_PASSWORD, OPENSEARCH_PASSWORD, TYPESENSE_API_KEY,
+# MEILI_MASTER_KEY, or A in the tool).'
 
 db_read_conf() { # -> "C|…" lines for the saved connections on stdout
 	local line n e h p u d o
@@ -310,7 +330,14 @@ db_read_conf() { # -> "C|…" lines for the saved connections on stdout
 		n=$(db_trim_s "$n")
 		[[ -n $n ]] || continue
 		e=$(db_trim_s "$e")
-		case $e in postgres | postgresql | pg) e=postgres ;; mysql | mariadb | redis | sqlite) ;; sqlite3) e=sqlite ;; *) continue ;; esac
+		case $e in
+		postgres | postgresql | pg) e=postgres ;;
+		mysql | mariadb | redis | sqlite | elastic | opensearch | typesense | meili) ;;
+		sqlite3) e=sqlite ;;
+		elasticsearch | es) e=elastic ;;
+		meilisearch) e=meili ;;
+		*) continue ;;
+		esac
 		printf 'C|%s|%s|%s|%s|%s|%s|%s|saved\n' "$n" "$e" "$(db_trim_s "$h")" "$(db_trim_s "$p")" \
 			"$(db_trim_s "$u")" "$(db_trim_s "$d")" "$(db_trim_s "$o")"
 	done <"$DB_CONF"
@@ -332,19 +359,24 @@ db_discover() { # saved-names -> "C|…" lines
 			[[ -n $n ]] || continue
 			# shellcheck disable=SC2053
 			[[ $n == ${DB_DOCKER_FILTER:-*} ]] || continue
+			local xo=""
 			case ${img##*/} in
 			postgres* | postgis* | timescale* | *pgvector*) eng=postgres ;;
 			mariadb*) eng=mariadb ;;
 			mysql* | percona*) eng=mysql ;;
 			redis* | valkey* | keydb*) eng=redis ;;
-			*) continue ;;
+			*)
+				sr_img_eng "$img" "$ports" || continue
+				eng=$SE
+				[[ -n $SP ]] && xo=",hostport=$SP"
+				;;
 			esac
 			case $saved in *" docker:$n "*) continue ;; esac
-			printf 'C|docker:%s|%s|%s||||container=%s|docker\n' "$n" "$eng" "${img//|/!}" "$n"
+			printf 'C|docker:%s|%s|%s||||container=%s%s|docker\n' "$n" "$eng" "${img//|/!}" "$n" "$xo"
 		done < <(dk ps --format '{{.Names}}|{{.Image}}|{{.Ports}}|{{.Status}}' 2>/dev/null)
 	fi
 	local p c e
-	for p in postgres:5432:psql mysql:3306:mysql redis:6379:redis-cli; do
+	for p in postgres:5432:psql mysql:3306:mysql redis:6379:redis-cli elastic:9200:curl typesense:8108:curl meili:7700:curl; do
 		e=${p%%:*}
 		c=${p##*:}
 		p=${p#*:}
@@ -609,6 +641,10 @@ SELECT 'I', database_name, table_name, index_name, stat_value*@@innodb_page_size
 # --- Probing one server (scan job) ------------------------------------------------
 db_probe() { # idx -> one "P|name|st|ver|up|conn|max|size|role|err|curdb|curuser" line
 	local i=$1 e=${C_ENG[$1]} out err rc st=ok ver="" up="" conn="" mx="" size="" role="" msg="" cdb="" cu="" line k v f tmp
+	if sr_is "$e"; then
+		sr_probe "$i"
+		return
+	fi
 	tmp=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX" 2>/dev/null) || tmp=/dev/null
 	case $e in
 	postgres | mysql | mariadb)
@@ -764,6 +800,7 @@ db_details() { # idx db mode(full|sess) -> D/T/X/U lines (E|msg on failure)
 		db_emit "$QZ"$'\n'"$QZE" $?
 		;;
 	redis) db_redis_details "$i" "${db#db}" "$mode" ;;
+	elastic | opensearch | typesense | meili) sr_details "$i" "$db" "$mode" ;;
 	sqlite)
 		[[ $mode == sess ]] && return 0
 		db_sqlite_details "$i"
@@ -1027,10 +1064,11 @@ scan_apply() { # [mode] ; stdin: scan_job output
 	local mode=${1:-full} tag a b c d e f g h i j k got=0
 	if [[ $mode == full ]]; then
 		C_NAME=() C_ENG=() C_HOST=() C_PORT=() C_USER=() C_DB=() C_OPT=() C_SRC=()
-		C_ST=() C_VER=() C_UP=() C_CONN=() C_MAX=() C_SIZE=() C_ROLE=() C_ERR=() C_CDB=() C_CUSR=()
+		C_ST=() C_VER=() C_UP=() C_CONN=() C_MAX=() C_SIZE=() C_ROLE=() C_ERR=() C_CDB=() C_CUSR=() C_SR=()
 	fi
 	if [[ $mode == sess ]]; then
 		X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=()
+		sr_reset_tasks
 	else
 		D_NAME=() D_SIZE=() D_OWNER=() D_ENC=() D_TBL=() D_FLAG=()
 		T_SCH=() T_NAME=() T_ROWS=() T_DATA=() T_IDX=() T_EXTRA=() T_KIND=() T_DEAD=() T_EXACT=()
@@ -1039,6 +1077,7 @@ scan_apply() { # [mode] ; stdin: scan_job output
 		U_GRANT=()
 		N_DB=() N_NAME=() N_OWNER=() N_TBL=() N_SIZE=()
 		O_KIND=() O_SCH=() O_NAME=() O_TBL=() O_SIZE=() O_INFO=() O_INFO2=() O_FLAG=() O_ID=()
+		sr_reset
 		LOADED_SCH=""
 		LIST_CAPPED=0
 		DET_ERR=""
@@ -1057,6 +1096,14 @@ scan_apply() { # [mode] ; stdin: scan_job output
 			if db_idx "$a"; then
 				C_ST[CI]=$b C_VER[CI]=$c C_UP[CI]=$d C_CONN[CI]=$e C_MAX[CI]=$f C_SIZE[CI]=$g C_ROLE[CI]=$h C_ERR[CI]=$i C_CDB[CI]=$j C_CUSR[CI]=$k
 				[[ $c == *MariaDB* || $c == 1[0-9].*-MariaDB* ]] && C_ENG[CI]=mariadb
+			fi
+			;;
+		H)
+			# A search engine's probe: OpenSearch can answer on a port
+			# discovered as elastic, so the engine comes from the answer.
+			if db_idx "$a"; then
+				C_ENG[CI]=$b
+				C_SR[CI]="$c|$d|$e|$f|$g|$h|$i"
 			fi
 			;;
 		K)
@@ -1104,7 +1151,12 @@ scan_apply() { # [mode] ; stdin: scan_job output
 		M)
 			[[ $a == dbs ]] && REDIS_DBS=$b
 			[[ $a == sch ]] && LOADED_SCH=$b
+			# A search server opened with no index current: the scan chose one.
+			[[ $a == db && -n $DET_FOR ]] && CURDB=$b DET_FOR="${DET_FOR%%|*}|$b"
+			[[ $a == unote ]] && SR_UNOTE=$b
 			;;
+		J | F) sr_apply "$tag" "$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$i" "$j" "$k" ;;
+		Y | W | V) sr_apply_more "$tag" "$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" ;;
 		E) [[ -z $DET_ERR ]] && DET_ERR=$a ;;
 		esac
 	done
@@ -1282,6 +1334,8 @@ srv_state() { # idx -> SS / SC: status word and dot code
 	down) SS=down SC=r ;;
 	*) SS=error SC=r ;;
 	esac
+	[[ ${C_ST[$1]} == ok ]] && sr_is "${C_ENG[$1]}" && sr_state "$1"
+	return 0
 }
 
 sess_state() { # idx -> SS / SC
@@ -1364,19 +1418,31 @@ sel_db() { # DATABASES: the selected database -> GI; a schema row is refused
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0 NHEAD=0
-	local i j st code aux nocase=0 s
+	local i j st code aux nocase=0 s srch=0
 	CNT=("${#C_NAME[@]}" "${#D_NAME[@]}" "${#T_NAME[@]}" "${#O_NAME[@]}" "${#X_ID[@]}" "${#U_NAME[@]}" "${#Q_KIND[@]}")
+	sr_tabs
+	sr_cur && srch=1
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
 	}
-	case $SHEET in
+	# A search server's sheets 2-6 are its own (search.sh); its tab counts too.
+	((srch)) && sr_build_list
+	((srch && SHEET >= 1 && SHEET <= 5)) || case $SHEET in
 	0)
-		for ((i = 0; i < ${#C_NAME[@]}; i++)); do
-			srv_state "$i"
-			db_eng_label "${C_ENG[$i]}"
-			add_row "$i" "${C_NAME[$i]}" "$SS" "$SC" "$EL" \
-				"${C_NAME[$i]} ${C_ENG[$i]} ${C_HOST[$i]} ${C_SRC[$i]} ${C_VER[$i]} $SS"
+		# Grouped by type: RELATIONAL, KEY-VALUE, SEARCH (an empty group goes).
+		local fam
+		for fam in sql kv search; do
+			case $fam in sql) add_head RELATIONAL ;; kv) add_head KEY-VALUE ;; *) add_head SEARCH ;; esac
+			for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+				db_fam "${C_ENG[$i]}"
+				[[ $FAM == "$fam" ]] || continue
+				srv_state "$i"
+				db_eng_label "${C_ENG[$i]}"
+				add_row "$i" "${C_NAME[$i]}" "$SS" "$SC" "$EL" \
+					"${C_NAME[$i]} ${C_ENG[$i]} $FAMU ${C_HOST[$i]} ${C_SRC[$i]} ${C_VER[$i]} $SS"
+			done
+			add_head_end
 		done
 		;;
 	1)
@@ -1487,7 +1553,7 @@ build_list() {
 		# SAVED, then RECENT (newest first): a query of another engine family
 		# (redis against SQL) is dimmed; Enter refuses it.
 		local k fam="" nm qf at
-		cur_ok && fam=${C_ENG[$CI]}
+		cur_ok && sr_qfam "${C_ENG[$CI]}" && fam=$QFM
 		for k in s h; do
 			if [[ $k == s ]]; then add_head SAVED; else add_head RECENT; fi
 			for ((i = 0; i < ${#Q_KIND[@]}; i++)); do
@@ -1500,8 +1566,8 @@ build_list() {
 				code=g
 				[[ ${Q_RC[$i]} == 0 ]] || code=r
 				if [[ -n $fam ]]; then
-					[[ $fam == redis && ${Q_ENG[$i]} != redis ]] && code=d
-					[[ $fam != redis && ${Q_ENG[$i]} == redis ]] && code=d
+					sr_qfam "${Q_ENG[$i]}"
+					[[ $QFM == "$fam" ]] || code=d
 				fi
 				if [[ $k == s ]]; then
 					db_eng_label "${Q_ENG[$i]}"
@@ -1539,8 +1605,12 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		((SHEET == 6)) && PRIM="new query"
 		return
 	fi
+	if ((SHEET > 0 && SHEET < 6)) && sr_cur; then
+		sr_prim
+		return
+	fi
 	case $SHEET in
-	0) if [[ ${C_ST[$GI]} == ok ]]; then PRIM="open databases"; elif [[ ${C_ST[$GI]} == auth ]]; then PRIM="enter password"; else PRIM="test again"; fi ;;
+	0) if [[ ${C_ST[$GI]} == ok ]] && sr_is "${C_ENG[$GI]}"; then PRIM="open indexes"; elif [[ ${C_ST[$GI]} == ok ]]; then PRIM="open databases"; elif [[ ${C_ST[$GI]} == auth ]]; then PRIM="enter password"; else PRIM="test again"; fi ;;
 	1) PRIM="open tables" ;;
 	2) if is_redis; then PRIM="view value"; else PRIM="browse rows"; fi ;;
 	3) PRIM="view definition" ;;
@@ -1702,6 +1772,10 @@ db_size_bars() { # kind sel : bars of the 6 largest databases (d), schemas (n) o
 
 det_server() {
 	local i=$1 m pct e=${C_ENG[$1]}
+	if sr_is "$e"; then
+		sr_det_server "$i"
+		return
+	fi
 	det_head "${C_NAME[$i]}"
 	srv_state "$i"
 	det_state "$SC" "$SS"
@@ -2051,6 +2125,11 @@ build_details() { # [visible rows]
 		det_need_server
 		return
 	fi
+	if ((SHEET > 0 && SHEET < 6)) && sr_cur; then
+		sr_det "$GI"
+		det_trim "${1:-0}"
+		return
+	fi
 	case $SHEET in
 	0) det_server "$GI" ;;
 	1) if ((GI >= SCH_BASE)); then det_schema $((GI - SCH_BASE)); else det_database "$GI"; fi ;;
@@ -2076,6 +2155,7 @@ sheet_keys() {
 	esac
 	((SHEET > 0 && SHEET < 5)) && KK+=("R|query")
 	(((SHEET == 2 && CAP_T) || (SHEET == 3 && CAP_O))) && KK=("+|load more" "${KK[@]}")
+	sr_keys
 	return 0
 }
 
@@ -2110,10 +2190,20 @@ sheet_legend() {
 		ST_P="  ● database  ○ system / template"
 		;;
 	esac
+	((SHEET > 0 && SHEET < 6)) && sr_cur && sr_legend
+	return 0
 }
 
 sheet_counts() {
 	local n=0 i
+	if ((SHEET > 0 && SHEET < 6)) && sr_cur; then
+		CNP="$((COUNT - NHEAD)) shown"
+		if ((SHEET == 4)); then
+			for ((i = 0; i < ${#W_ST[@]}; i++)); do case ${W_ST[$i]} in running | processing | enqueued) n=$((n + 1)) ;; esac done
+			CNP+="  ·  ${n} running"
+		fi
+		return 0
+	fi
 	case $SHEET in
 	0)
 		for ((i = 0; i < ${#C_ST[@]}; i++)); do [[ ${C_ST[$i]} == ok ]] && n=$((n + 1)); done
@@ -2165,6 +2255,8 @@ empty_msg() {
 		EMSG="probing database servers…"
 	elif ((SHEET > 0)) && ! cur_ok; then
 		EMSG="pick a server on SERVERS (Enter)"
+	elif ((SHEET > 0 && SHEET < 6)) && sr_cur && sr_empty; then
+		:
 	else
 		EMSG="nothing here"
 	fi
@@ -2197,6 +2289,10 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it
 		;;
 	db_pipe_to)
 		SHOWN="${DB_SHOW:-$*}"
+		return
+		;;
+	sr_req_out)
+		SHOWN="$3 $4"
 		return
 		;;
 	esac
@@ -2236,6 +2332,7 @@ draw_help() {
 		"${A}users${R}          ${B}i${R} new ${DI}·${R} ${B}t${R} lock ${DI}·${R} ${B}P${R} password ${DI}·${R} ${B}d${R} drop"
 		"${A}queries${R}        ${B}Enter${R} run ${DI}·${R} ${B}E${R} edit ${DI}·${R} ${B}w${R} save ${DI}·${R} ${B}D${R} csv ${DI}·${R} ${B}d${R} delete"
 		"${A}anywhere${R}       ${B}R${R} query ${DI}·${R} ${B}W${R} read-only ${DI}·${R} ${B}e${R} shell ${DI}·${R} ${B}D${R} dump ${DI}·${R} ${B}v${R} view"
+		"${A}search${R}         ${B}x${R} index actions ${DI}·${R} ${B}a${R} alias ${DI}·${R} ${B}E${R} document / edit ${DI}·${R} ${B}D${R} ${B}U${R} jsonl"
 		"${A}safety${R}         drops need the typed name; system DBs refused"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -2444,10 +2541,15 @@ conn_live() { # form hook: a file for sqlite, a server for the rest
 	for f in h p u; do form_off "$f" "$lite"; done
 	form_off d "$lite"
 	[[ $eng == redis ]] && form_off d 1
+	if sr_is "$eng"; then
+		form_off d 1
+		[[ $eng == elastic || $eng == opensearch ]] || form_off u 1
+	fi
 	FORM_NOTES=()
 	form_note "Saved to ${DB_CONF##*/}, without a password."
 	db_default_port "$eng"
 	((lite)) || form_note "default port: $DP"
+	sr_is "$eng" && form_note "key: A, or ELASTIC_PASSWORD, OPENSEARCH_PASSWORD, TYPESENSE_API_KEY, MEILI_MASTER_KEY"
 }
 
 conn_check() {
@@ -2485,13 +2587,13 @@ do_new_conn() {
 	term_open "New connection"
 	form_new
 	form_add name name text
-	form_add eng engine pick postgres "" "postgres|mysql|mariadb|redis|sqlite"
+	form_add eng engine pick postgres "" "postgres|mysql|mariadb|redis|sqlite|elastic|opensearch|typesense|meili"
 	form_add file "database file" text "" "a path; sqlite3 creates it on first use"
 	form_add h host text 127.0.0.1 "or a socket path"
 	form_add p port text "" "empty = the engine's default"
 	form_add u user text "" "empty = the client's default"
 	form_add d database text "" "empty = the default"
-	form_add o options text "" "sslmode=require, ssl=1, container=NAME"
+	form_add o options text "" "sslmode=require, ssl=1, container=NAME, tls=1, cacert=PATH"
 	form_run Save conn_check conn_live || {
 		term_close "cancelled"
 		return
@@ -2505,6 +2607,8 @@ do_new_conn() {
 		db_default_port "$eng"
 		h=${h:-127.0.0.1} p=${p:-$DP}
 		[[ $eng == redis ]] && d=0
+		sr_is "$eng" && d=""
+		[[ $eng == typesense || $eng == meili ]] && u=""
 	fi
 	if [[ ! -e $DB_CONF ]]; then
 		printf '%s\n' "$DB_CONF_HEAD" >"$DB_CONF" || {
@@ -2715,6 +2819,10 @@ db_query_out() { # session index
 
 do_view() { # v / Enter on tables, sessions, users
 	local title
+	if ((SHEET > 0 && SHEET < 6)) && sr_cur; then
+		sr_view
+		return
+	fi
 	if ((SHEET == 6)); then
 		do_query_view
 		return
@@ -4398,14 +4506,15 @@ q_dur() { # micro-seconds or "" , seconds -> QD: 0.42s / 12s
 }
 
 q_run() { # query : guard, run, show and remember it (on the open action screen; CI, QDB set)
-	local e=${C_ENG[$CI]} f t0="" t1="" s0 res col tgt line
-	q_fix "$e" "$1"
+	local e=${C_ENG[$CI]} f t0="" t1="" s0 res col tgt line srch=0 QTGT="" QFE=""
+	sr_is "$e" && srch=1
+	if ((srch)); then sr_q_fix "$1"; else q_fix "$e" "$1"; fi
 	local sql=$QF
 	[[ -n $sql ]] || {
-		term_close "nothing to run"
+		term_close "${QFE:-nothing to run}" "${QFE:+$YE}"
 		return 1
 	}
-	q_class "$e" "$sql"
+	if ((srch)); then sr_q_class "$e" "$sql"; else q_class "$e" "$sql"; fi
 	local ro=""
 	((DB_READONLY)) && ro="  · read-only"
 	printf '  %s%s%s%s%s%s\n\n' "$B" "${C_NAME[$CI]}${QDBN:+ / $QDBN}" "$R" "$DI" "$ro" "$R"
@@ -4418,7 +4527,16 @@ q_run() { # query : guard, run, show and remember it (on the open action screen;
 	fi
 	tgt=$QDBN
 	[[ -z $tgt || $e == redis || $e == sqlite ]] && tgt=${C_NAME[$CI]}
+	local tk=database
+	((srch)) && tk=index tgt=${QTGT:-${C_NAME[$CI]}}
+	[[ $tgt == "${C_NAME[$CI]}" ]] && ((srch)) && tk=server
 	case $QCL in
+	refused)
+		printf '  %s%s%s\n' "$YE" "$QWHY" "$R"
+		RETURN_SCAN=none
+		term_close "not run" "$YE"
+		return 1
+		;;
 	write)
 		if ! confirm_yes "  This changes data ($QWHY). Run it? [y/N] "; then
 			RETURN_SCAN=none
@@ -4428,7 +4546,7 @@ q_run() { # query : guard, run, show and remember it (on the open action screen;
 		;;
 	danger)
 		printf '  %s⚠ %s%s\n' "$RE" "$QWHY" "$R"
-		if ! db_typed "database" "$tgt"; then
+		if ! db_typed "$tk" "$tgt"; then
 			RETURN_SCAN=none
 			term_close "cancelled — the name did not match" "$YE"
 			return 1
@@ -4449,7 +4567,12 @@ q_run() { # query : guard, run, show and remember it (on the open action screen;
 	t0=${EPOCHREALTIME:-}
 	t0=${t0//[!0-9]/}
 	s0=$SECONDS
-	q_exec "$CI" "$QDB" "$sql" "$f" "$g"
+	if ((srch)); then
+		sr_q_parse "$sql"
+		sr_q_exec "$f"
+	else
+		q_exec "$CI" "$QDB" "$sql" "$f" "$g"
+	fi
 	if ((g && ! DB_READONLY)) && q_ro_refused "$e" "$QERR"; then
 		ctl_clean line "$QERR"
 		printf '  %sThe server refused it as a write:%s\n  %s\n' "$YE" "$R" "$line"
@@ -4511,6 +4634,7 @@ do_query_new() { # R : a query typed on one line, or in the editor, on the curre
 	q_target || return
 	local lab="SQL" sql
 	[[ ${C_ENG[$CI]} == redis ]] && lab="Redis command(s)"
+	sr_is "${C_ENG[$CI]}" && lab="METHOD /path (a body: the editor)"
 	term_open "Query — ${C_NAME[$CI]}${QDBN:+ / $QDBN}"
 	printf '  %sOne line here, or Enter on an empty line for the editor (several statements).%s\n\n' "$DI" "$R"
 	if ! act_edit 0 "$lab on ${C_NAME[$CI]}${QDBN:+ / $QDBN} — empty: open the editor" ""; then
@@ -4540,10 +4664,12 @@ do_query_sel() { # Enter on QUERIES : run the selected query on the current data
 	q_sel || return
 	local sql=${Q_SQL[$GI]}
 	q_target || return
-	local qr=0 cr=0
-	[[ ${Q_ENG[$GI]} == redis ]] && qr=1
-	[[ ${C_ENG[$CI]} == redis ]] && cr=1
-	if ((qr != cr)); then
+	local qr cr
+	sr_qfam "${Q_ENG[$GI]}"
+	qr=$QFM
+	sr_qfam "${C_ENG[$CI]}"
+	cr=$QFM
+	if [[ $qr != "$cr" ]]; then
 		toast "that query is for ${Q_ENG[$GI]}, the current server is ${C_ENG[$CI]}" "$YE"
 		return
 	fi
@@ -4654,6 +4780,10 @@ do_query_csv() { # D on QUERIES : the selected query's rows into a CSV / TSV fil
 	}
 	[[ ${Q_ENG[$GI]} == redis ]] && {
 		toast "that query is for redis" "$YE"
+		return
+	}
+	sr_is "$e" || sr_is "${Q_ENG[$GI]}" && {
+		toast "CSV is for SQL rows — Enter shows a search answer, D on INDEXES exports documents" "$YE"
 		return
 	}
 	q_fix "$e" "${Q_SQL[$GI]}"
@@ -5128,6 +5258,10 @@ activate() { # Enter / o / second click
 		if ((SHEET == 0)); then do_new_conn; elif ((SHEET == 6)); then do_query_new; else start_scan "refreshed" det; fi
 		return
 	fi
+	if ((SHEET > 0 && SHEET < 6)) && sr_cur; then
+		sr_activate
+		return
+	fi
 	case $SHEET in
 	0)
 		case ${C_ST[$GI]} in
@@ -5185,10 +5319,12 @@ cur_db_follow() { # $1 = SEL before the event: the DATABASES selection switches 
 	((SHEET == 1 && SEL != $1)) || return 0
 	((SEARCHING || HELP || SETTINGS)) && return 0
 	cur_ok || return 0
-	case ${C_ENG[$CI]} in postgres | mysql | mariadb | redis) ;; *) return 0 ;; esac
+	case ${C_ENG[$CI]} in postgres | mysql | mariadb | redis | elastic | opensearch | typesense | meili) ;; *) return 0 ;; esac
 	sel_gi || return 0
 	local ndb=""
-	if ((GI >= SCH_BASE)); then ndb=${N_DB[$((GI - SCH_BASE))]:-}; else ndb=${D_NAME[$GI]}; fi
+	if sr_is "${C_ENG[$CI]}"; then
+		ndb=${J_NAME[$GI]}
+	elif ((GI >= SCH_BASE)); then ndb=${N_DB[$((GI - SCH_BASE))]:-}; else ndb=${D_NAME[$GI]}; fi
 	[[ -n $ndb && $ndb != "$CURDB" ]] || return 0
 	CURDB=$ndb
 	CURSCH=""
@@ -5209,6 +5345,8 @@ handle_ev() {
 		;;
 	1) return 1 ;;
 	esac
+	sr_act && return 0
+	sr_key_ok || return 0
 	case "$EV" in
 	KEY:i) do_new ;;
 	KEY:d) do_remove ;;
@@ -5248,17 +5386,36 @@ $(scan_job full)
 EOS
 	printf '\n  %s %s\n' "DATABASE MANAGER" "$TOOLBOX_VERSION"
 	printf '\n  SERVERS (%s)\n' "${#C_NAME[@]}"
-	printf '  %-24s %-8s %-10s %-9s %-11s %-8s %s\n' NAME ENGINE STATE VERSION SESSIONS SIZE WHERE
-	for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+	printf '  %-24s %-10s %-10s %-10s %-9s %-11s %-8s %s\n' NAME TYPE ENGINE STATE VERSION SESSIONS SIZE WHERE
+	local fam ord=()
+	for fam in sql kv search; do
+		for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+			db_fam "${C_ENG[$i]}"
+			[[ $FAM == "$fam" ]] && ord+=("$i")
+		done
+	done
+	for i in ${ord[@]+"${ord[@]}"}; do
+		db_fam "${C_ENG[$i]}"
 		n=${C_NAME[$i]}
 		((${#n} > 24)) && n="${n:0:23}~"
 		ver=${C_VER[$i]%%-*}
 		ver=${ver%% *}
 		db_human "${C_SIZE[$i]}"
 		st=${C_ST[$i]}
-		local where=${C_HOST[$i]}${C_PORT[$i]:+:${C_PORT[$i]}}
+		local where=${C_HOST[$i]}${C_PORT[$i]:+:${C_PORT[$i]}} ft
 		db_opt "${C_OPT[$i]}" container && where="docker exec $OV"
-		printf '  %-24s %-8s %-10s %-9s %-11s %-8s %s\n' "$n" "${C_ENG[$i]}" "$st" "${ver:--}" \
+		db_opt "${C_OPT[$i]}" hostport && where="${where#docker exec } on 127.0.0.1:$OV"
+		case $FAM in sql) ft=relational ;; kv) ft=key-value ;; *) ft=search ;; esac
+		# A search engine's health (yellow / red) is its state; its
+		# sessions column shows the document count.
+		if [[ $st == ok ]] && sr_is "${C_ENG[$i]}"; then
+			local sh=${C_SR[$i]%%|*} sd=${C_SR[$i]#*|*|*|*|}
+			sd=${sd%%|*}
+			[[ $sh == yellow || $sh == red ]] && st=$sh
+			db_count "$sd"
+			C_CONN[i]="$HN docs" C_MAX[i]=""
+		fi
+		printf '  %-24s %-10s %-10s %-10s %-9s %-11s %-8s %s\n' "$n" "$ft" "${C_ENG[$i]}" "$st" "${ver:--}" \
 			"${C_CONN[$i]:--}${C_MAX[$i]:+/${C_MAX[$i]}}" "$HB" "$where"
 		[[ $st != ok && -n ${C_ERR[$i]} ]] && printf '  %-24s %s\n' "" "${C_ERR[$i]:0:90}"
 	done

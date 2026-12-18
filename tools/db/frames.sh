@@ -17,7 +17,7 @@ frames_seed() {
 
 fr_db_reset() {
 	C_NAME=() C_ENG=() C_HOST=() C_PORT=() C_USER=() C_DB=() C_OPT=() C_SRC=()
-	C_ST=() C_VER=() C_UP=() C_CONN=() C_MAX=() C_SIZE=() C_ROLE=() C_ERR=() C_CDB=() C_CUSR=()
+	C_ST=() C_VER=() C_UP=() C_CONN=() C_MAX=() C_SIZE=() C_ROLE=() C_ERR=() C_CDB=() C_CUSR=() C_SR=()
 	D_NAME=() D_SIZE=() D_OWNER=() D_ENC=() D_TBL=() D_FLAG=()
 	T_SCH=() T_NAME=() T_ROWS=() T_DATA=() T_IDX=() T_EXTRA=() T_KIND=() T_DEAD=() T_EXACT=()
 	X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=()
@@ -26,6 +26,8 @@ fr_db_reset() {
 	N_DB=() N_NAME=() N_OWNER=() N_TBL=() N_SIZE=()
 	O_KIND=() O_SCH=() O_NAME=() O_TBL=() O_SIZE=() O_INFO=() O_INFO2=() O_FLAG=() O_ID=()
 	Q_KIND=() Q_ENG=() Q_SRV=() Q_DB=() Q_AT=() Q_SECS=() Q_RC=() Q_RES=() Q_NAME=() Q_SQL=()
+	sr_reset
+	SR_OKIND="" SR_OKIND_FOR=""
 	DB_READONLY=0
 	CURN="" CURDB="" CURSCH=""
 	OKIND=""
@@ -128,6 +130,16 @@ fr_db_linux() {
 		down "" "" "" "" "" "" "connection refused" "" ""
 	fr_c_add prod-cluster-eu-west-1-primary-replica-very-long postgres db2.internal 5432 app shopdb "" conf \
 		pending "" "" "" "" "" "" "" "" ""
+	# Search engines (indexes 8-10): a yellow cluster, typesense through
+	# its published port, an opensearch that wants TLS options.
+	fr_c_add docker:search-es elastic "elasticsearch:9.6.0" "" "" "" "container=search-es" docker \
+		ok 9.6.0 259200 "" "" 91226112 docker-cluster "" "" ""
+	C_SR[8]="yellow|docker-cluster|1|14|1523400|113173488|536870912"
+	fr_c_add docker:search-ts typesense "typesense/typesense:30.2" "" "" "" "container=search-ts,hostport=18108" docker \
+		ok 30.2 "" "" "" "" "" "" "" ""
+	C_SR[9]="green||1|3|48210|35250176|8135999488"
+	fr_c_add logs-opensearch opensearch 10.0.4.12 9200 admin "" "" conf \
+		error "" "" "" "" "" "" "curl: (60) schannel: SEC_E_UNTRUSTED_ROOT (0x80090325) - The certificate chain was issued by an authority that is not trusted." "" ""
 
 	fr_d_add postgres 9437184 postgres UTF8 8 ""
 	fr_d_add shopdb 51539607552 app UTF8 42 ""
@@ -207,11 +219,39 @@ fr_db_redis() {
 	return 0
 }
 
+fr_db_search() { # the yellow elastic (index 8) is current: its indexes and fields
+	fr_db_linux
+	local i
+	for i in "products|yellow|open|1523400|91226112|1|1|shop catalog|i" "logs-app|green|open||4980||||s" \
+		"orders-2026.12|green|open|48210|20971520|3|0||i" "archive-very-long-index-name-for-the-older-orders|green|close|0|0|1|0||i"; do
+		IFS='|' read -r J_NAME[${#J_NAME[@]}] J_HEALTH[${#J_HEALTH[@]}] J_STATUS[${#J_STATUS[@]}] J_DOCS[${#J_DOCS[@]}] \
+			J_SIZE[${#J_SIZE[@]}] J_PRI[${#J_PRI[@]}] J_REP[${#J_REP[@]}] J_ALIAS[${#J_ALIAS[@]}] J_KIND[${#J_KIND[@]}] <<<"$i"
+		J_INFO+=("") J_INFO2+=("")
+	done
+	FD_NAME=(meta.color meta.color.keyword name name.keyword price created_at body.very.deeply.nested.field.with.a.long.path)
+	FD_TYPE=(text keyword text keyword long date text)
+	FD_FLAG=("" m "" m "" "" x)
+	FD_INFO=("" "" "" "" "" "" "")
+	Y_KIND=(a t t p p l n n y) Y_NAME=(shop logs-tpl .kibana-reporting my-pipe logs@default-pipeline my-ilm nightly-2026.12.17-a-rather-long-snapshot-name nightly-2026.12.16 my-syn)
+	Y_TGT=(products "logs-app* metrics-app*" ".kibana-reporting*" "" "" "" backups backups "")
+	Y_INFO=("" "data stream" "data stream" "lowercase names before indexing every product document" "" "changed 2026-12-18T06:00:13" SUCCESS FAILED "2 rules")
+	Y_INFO2=("" "" "" "" "" "" "4 indexes" "4 indexes" "") Y_FLAG=("" "" d "" d "" "" "" "")
+	W_ID=(node1:375 node1:8812 node1:8813) W_ACT=("geoip-downloader[c]" "indices:data/write/reindex" "indices:data/write/update/byquery")
+	W_ST=(persistent running running) W_SECS=(7234 95 1260) W_TGT=("child of cluster:2" "" "")
+	W_INFO=("id=geoip-downloader" "reindex from [products] to [products-v2]" "update-by-query [orders-2026.12]") W_CAN=("" 1 1)
+	V_KIND=(u u u r k k) V_NAME=(elastic app_user old_user viewer ingest-key frontend-search-key-with-a-long-name)
+	V_ID=("" "" "" "" vxoriKIBu-46pamIe2RI 9a1) V_ROLE=(superuser viewer viewer "monitor read" elastic "documents:search")
+	V_TGT=("" "" "" "" "" books) V_ST=(reserved on off reserved on invalidated) V_INFO=("" "" "" "" "expires 2027-01-01" "")
+	CURN=docker:search-es
+	CURDB=products
+	CI=8
+}
+
 frames_states() {
-	printf '%s\n' servers databases tables objects sessions users queries search \
+	printf '%s\n' servers srsearch sridx srfld srobj srobjkind srtsk srusr srqry databases tables objects sessions users queries search \
 		noresults help settings pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
-	printf '%s\n' srauth srdocker srdown srsqlite srpend dbtpl schrow schon \
+	printf '%s\n' sridxclosed srts srsearcherr srauth srdocker srdown srsqlite srpend dbtpl schrow schon \
 		tblvac tblview tblexact tbllong schfilter objidx objinv objfunc \
 		objproc objtrig objseq objevent objkind sessrun sesslong usrsuper \
 		usrlogin usrsel noserver dberr redis redisdb redissrv qrysaved qryerr qrylong \
@@ -261,7 +301,32 @@ frames_apply() { # STATE
 	fr_db_linux
 
 	case $st in
-	servers | srauth | srdocker | srdown | srsqlite | srpend) SHEET=0 ;;
+	sridx | sridxclosed)
+		fr_db_search
+		SHEET=1
+		;;
+	srfld)
+		fr_db_search
+		SHEET=2
+		;;
+	srqry)
+		fr_db_queries
+		fr_db_search
+		Q_KIND+=(s h h) Q_ENG+=(elastic elastic meili) Q_SRV+=(docker:search-es docker:search-es docker:search-ms)
+		Q_DB+=(products products movies) Q_AT+=(20261218-100000 20261218-100500 20261218-101000) Q_SECS+=(0.48s 0.51s 0.50s)
+		Q_RC+=(0 1 0) Q_RES+=("HTTP 200 · 18 lines" "error: HTTP 404: no such index [nope]" "HTTP 200 · 14 lines")
+		Q_NAME+=(health "" "") Q_SQL+=("GET /_cluster/health" $'POST /products/_search\n{"query":{"match":{"name":"a very long product name to search for"}}}' $'POST /indexes/movies/search\n{"q":"A"}')
+		SHEET=6
+		;;
+	srobj | srtsk | srusr)
+		fr_db_search
+		case $1 in srobj) SHEET=3 ;; srtsk) SHEET=4 ;; *) SHEET=5 ;; esac
+		;;
+	srobjkind)
+		fr_db_search
+		SHEET=3 SR_OKIND=p SR_OKIND_FOR=$CURN
+		;;
+	servers | srauth | srdocker | srdown | srsqlite | srpend | srsearch | srts | srsearcherr) SHEET=0 ;;
 	databases | dbtpl | schrow) SHEET=1 ;;
 	schon)
 		SHEET=1
@@ -368,6 +433,10 @@ frames_apply() { # STATE
 	srdown) fr_db_pick 6 ;;
 	srsqlite) fr_db_pick 5 ;;
 	srpend) fr_db_pick 7 ;;
+	srsearch) fr_db_pick 8 ;;
+	sridxclosed) fr_db_pick 3 ;;
+	srts) fr_db_pick 9 ;;
+	srsearcherr) fr_db_pick 10 ;;
 	dbtpl) fr_db_pick 3 ;;
 	schrow) fr_db_pick $((SCH_BASE + 1)) ;;
 	schon) fr_db_pick $((SCH_BASE + 1)) ;;

@@ -163,7 +163,8 @@ A dependency-free Bash **toolbox** for terminal utilities.
   with every repository under configured folders, fetch and fast-forward
   pull; `backup` (the Backup Manager TUI), with folder and database backup
   jobs, schedules, verify and restore; `db` (the Database Manager TUI), with
-  Postgres, MySQL/MariaDB, Redis, SQLite and a query runner; and `users` (the
+  Postgres, MySQL/MariaDB, Redis, SQLite, the Elasticsearch, OpenSearch,
+  Typesense and Meilisearch search engines and a query runner; and `users` (the
   Users Manager TUI), with accounts, groups, sudo, `authorized_keys` and logins
   behind lockout guards; `logs` (the Logs Manager TUI), which reads, follows,
   searches and cleans log files with their rotated copies, journald units,
@@ -346,7 +347,7 @@ variable**.
 cli/
 ├── cli.sh                  dispatcher: TUI, usage, list, run a tool
 ├── bootstrap.sh            paste-and-run installer (fetch, then `cli.sh install`)
-├── check-theme.sh          guard: no entry script may redefine a theme function
+├── check-theme.sh          guard: no entry script (or other .sh of a tool) may redefine a theme function
 ├── check.sh                one command for every fast check (also runs in CI)
 ├── check-frames.sh       frame-layout checker: renders every tool's fixture states
 │                         at many sizes and fails on any overflow (see §6)
@@ -501,6 +502,7 @@ cli/
     └── db/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh, lib/util.sh)
+        ├── search.sh       the search engines over HTTP (sourced by run.sh)
         ├── connections.conf saved connections, no passwords; git-ignored
         ├── queries.conf    saved and recent queries (0600, no secrets); git-ignored
         ├── settings.conf   UI prefs; created on first change, git-ignored
@@ -815,6 +817,7 @@ bash -n tools/env/run.sh
 bash -n tools/git/run.sh
 bash -n tools/backup/run.sh
 bash -n tools/db/run.sh
+bash -n tools/db/search.sh
 bash -n tools/logs/run.sh
 bash -n tools/health/run.sh
 bash -n tools/runners/run.sh

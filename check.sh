@@ -103,7 +103,7 @@ printf 'CLI Toolbox checks (bash %s)\nchecking: %s\n' "$BASH_VERSION" "$ROOT"
 
 # --- Syntax -----------------------------------------------------------------
 section "syntax"
-files=(cli.sh bootstrap.sh check*.sh lib/*.sh tools/*/run.sh frames.sh tools/*/frames.sh)
+files=(cli.sh bootstrap.sh check*.sh lib/*.sh tools/*/run.sh tools/db/search.sh frames.sh tools/*/frames.sh)
 n=0
 badn=0
 for f in "${files[@]}"; do
@@ -142,7 +142,7 @@ if ((${#scan[@]})); then
 	fi
 fi
 
-crlf=(cli.sh bootstrap.sh check*.sh lib/*.sh tools/*/run.sh frames.sh tools/*/frames.sh .gitattributes .github/workflows/*.yml)
+crlf=(cli.sh bootstrap.sh check*.sh lib/*.sh tools/*/run.sh tools/db/search.sh frames.sh tools/*/frames.sh .gitattributes .github/workflows/*.yml)
 scan=()
 for f in "${crlf[@]}"; do
 	[[ -f $f ]] && scan+=("$f")
