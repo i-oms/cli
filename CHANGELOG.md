@@ -28,6 +28,15 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **`users`: sudo rules for other hosts no longer count.** A rule such as
+  `bob db1 = (ALL) ALL` made bob an admin on every machine, so the last-admin
+  guard could let the real last admin go. Host names, full names, wildcards,
+  `Host_Alias` and `!` are now matched like sudo does; an IP, network or
+  netgroup shows `sudo?` and does not count as an admin.
+- **`users` on macOS: disabled accounts and failed logins.** A disabled
+  account (`pwpolicy -disableuser`) now shows as disabled, no longer counts
+  as an admin who can log in, and <kbd>t</kbd> enables it. <kbd>S</kbd> also
+  reads the last day of failed SSH logins from the unified log.
 - **`health`: `q` and `Q` work in a tool opened from a finding.** The tool ran as
   if started alone: `q` ended on an extra "press Enter" screen and `Q` did not
   quit the toolbox.

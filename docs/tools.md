@@ -905,7 +905,11 @@ It also runs on its own: `tools/users/run.sh`. Works with the shadow tools
 `addgroup`, `passwd`) on Linux, `dscl`/`sysadminctl`/`dseditgroup` on macOS,
 and `net user` / `net localgroup` on Windows. Reading other accounts'
 password state, the sudoers files, their `authorized_keys` and the auth log
-needs root: press <kbd>S</kbd> once to read everything through `sudo`.
+needs root: press <kbd>S</kbd> once to read everything through `sudo` (on
+macOS this also reads the last day of failed SSH logins from the unified
+log). Sudo rules written for other hosts (`bob db1 = ALL`) grant nothing
+here; a rule for an IP, network or netgroup shows as `sudo?` and is not
+counted as an admin.
 
 Five sheets: **users** (state: can log in, keys only, locked, expired, empty
 password, must change; uid, groups, sudo and how it is granted, password age,
