@@ -1827,8 +1827,11 @@ rn_bg_start() { # dir : start a runner that has no service, detached from this t
 	rn_owner "$d"
 	if [[ -n $OWN ]]; then
 		# The account opens its own log: root must not follow a link in there.
-		(set -m; rn_as_bg "$OWN" sh -c 'cd "$1" && mkdir -p _diag && exec nohup "$1/run.sh" >>_diag/toolbox-run.log 2>&1' \
-			sh "$d" >/dev/null 2>&1 </dev/null &)
+		(
+			set -m
+			rn_as_bg "$OWN" sh -c 'cd "$1" && mkdir -p _diag && exec nohup "$1/run.sh" >>_diag/toolbox-run.log 2>&1' \
+				sh "$d" >/dev/null 2>&1 </dev/null &
+		)
 		sleep 1
 		return 0
 	fi
@@ -1838,9 +1841,15 @@ rn_bg_start() { # dir : start a runner that has no service, detached from this t
 	# set -m: its own process group, so cancelling or leaving during the sleep
 	# below (bg_stop) does not end the runner.
 	if rn_win; then
-		(set -m; cd "$d" && MSYS_NO_PATHCONV=1 exec nohup cmd.exe /c '.\run.cmd' >>_diag/toolbox-run.log 2>&1 </dev/null &)
+		(
+			set -m
+			cd "$d" && MSYS_NO_PATHCONV=1 exec nohup cmd.exe /c '.\run.cmd' >>_diag/toolbox-run.log 2>&1 </dev/null &
+		)
 	else
-		(set -m; cd "$d" && exec nohup "$d/run.sh" >>"$d/_diag/toolbox-run.log" 2>&1 </dev/null &)
+		(
+			set -m
+			cd "$d" && exec nohup "$d/run.sh" >>"$d/_diag/toolbox-run.log" 2>&1 </dev/null &
+		)
 	fi
 	sleep 1
 	return 0
@@ -2671,8 +2680,8 @@ remove_registration() { # github row
 
 # --- New runner: questions, package, registration ---------------------------
 W_URL="" W_NAME="" W_LABELS="" W_GROUP="" W_EPH=0 W_REPLACE=0 W_SVC=0
-W_N=1     # how many runners; more than one are named <W_NAME>-1 … -N
-W_HOST="" # the host part of the default name
+W_N=1      # how many runners; more than one are named <W_NAME>-1 … -N
+W_HOST=""  # the host part of the default name
 DEPS_RUN=0 # installdependencies.sh ran in this session of the wizard
 PKG=""
 
@@ -2741,7 +2750,7 @@ wiz_ask() { # default-name [1 = ask how many] -> W_*; 1 when cancelled
 	macos) can=1 ;;
 	windows) nt_is_admin && can=1 ;;
 	esac
-	if ((!can)); then
+	if ((! can)); then
 		if rn_win; then
 			wn="No Windows service: that needs an elevated shell (Run as administrator)."
 		else

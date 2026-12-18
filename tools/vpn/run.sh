@@ -96,27 +96,27 @@ FX=${VPN_FIXTURES:-}
 VP_TD="" # an action's 0700 temp folder (key material); removed on exit
 
 # What the scan found (O / R / X / Z lines)
-VP_OS=""     # linux | macos | windows | other
-WG=""        # wg binary ("" = not installed)
-WGQ=""       # wg-quick
-TS=""        # tailscale CLI
-WGEXE=""     # wireguard.exe (Windows)
-VP_DIR=""    # the WireGuard config folder
-VP_VIA=""    # how the scan reached root-only data: root | sudo | admin | none
-WG_ST=""     # ok | denied | missing
-WG_ERR=""    # why the dump could not be read
-CONF_ST=""   # ok | denied | none | unreadable
-TS_ST=""     # ok | down | nolib | "" (not installed)
+VP_OS=""   # linux | macos | windows | other
+WG=""      # wg binary ("" = not installed)
+WGQ=""     # wg-quick
+TS=""      # tailscale CLI
+WGEXE=""   # wireguard.exe (Windows)
+VP_DIR=""  # the WireGuard config folder
+VP_VIA=""  # how the scan reached root-only data: root | sudo | admin | none
+WG_ST=""   # ok | denied | missing
+WG_ERR=""  # why the dump could not be read
+CONF_ST="" # ok | denied | none | unreadable
+TS_ST=""   # ok | down | nolib | "" (not installed)
 TS_ERR=""
-NOW=0        # the scan's clock (epoch seconds)
-TS_STATE=""  # Running | Stopped | NeedsLogin | …
-TS_NET=""    # tailnet name
-TS_HOST=""   # this node's host name
-TS_IPS=""    # this node's tailnet addresses
+NOW=0       # the scan's clock (epoch seconds)
+TS_STATE="" # Running | Stopped | NeedsLogin | …
+TS_NET=""   # tailnet name
+TS_HOST=""  # this node's host name
+TS_IPS=""   # this node's tailnet addresses
 TS_DNS=""
 TS_VER=""
 TS_HEALTH=""
-TS_AUTH=""   # a login URL while it waits for one
+TS_AUTH="" # a login URL while it waits for one
 
 # Tunnels: one per WireGuard interface or config, plus the tailnet
 T_BK=() T_NAME=() T_IF=() T_UP=() T_ADDR=() T_PORT=() T_PUB=() T_NPEER=()
@@ -316,7 +316,7 @@ t ~ /^[ \t]*\[/ {
 }
 END { for (i = 1; i <= np; i++) add(pend[i]); flush(); if (!dropped) exit 3 }'
 
-FX_SYS="" # the fixture's sys file, as one string (key=value lines)
+FX_SYS=""  # the fixture's sys file, as one string (key=value lines)
 fx_val() { # key -> FV from the fixture sys file; 1 when absent
 	local l
 	FV=""
@@ -989,7 +989,7 @@ iso_epoch() { # 2026-12-17T10:00:00Z -> IE (epoch seconds); 1 when unknown
 	IE=$((CIV * 86400 + 10#${BASH_REMATCH[4]} * 3600 + 10#${BASH_REMATCH[5]} * 60 + 10#${BASH_REMATCH[6]}))
 }
 
-VP_ELL="…" # --list uses "..." (printf pads by bytes)
+VP_ELL="…"    # --list uses "..." (printf pads by bytes)
 short_key() { # public key -> SK ("AbCdEf…xyz=")
 	SK=$1
 	((${#SK} > 12)) && SK="${SK:0:6}${VP_ELL}${SK:$((${#SK} - 4))}"
@@ -1014,7 +1014,7 @@ peer_code() { # peer index -> SC (g recent, y stale, d never / offline) and PS (
 		((P_EXIT[i] == 1)) && PS="exit node"
 		return 0
 	fi
-	if ((!P_LIVE[i])); then
+	if ((! P_LIVE[i])); then
 		SC=d PS=down
 	elif [[ -z $hs || $hs == 0 ]]; then
 		SC=d PS=never
@@ -1893,7 +1893,10 @@ do_exit_node() { # x : pick a Tailscale exit node, or clear it
 next_free() { # config index -> NF (a free IPv4 in the tunnel subnet) and NET4 (the subnet); 1 when none
 	local a x p net bc h used=" " k y IFS=,
 	NF="" NET4=""
-	for a in ${C_ADDR[$1]}; do [[ $a == *.*/* ]] && break; a=""; done
+	for a in ${C_ADDR[$1]}; do
+		[[ $a == *.*/* ]] && break
+		a=""
+	done
 	[[ -n ${a:-} ]] || return 1
 	p=${a#*/}
 	[[ $p =~ ^[0-9]{1,3}$ ]] || return 1

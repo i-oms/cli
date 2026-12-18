@@ -48,11 +48,11 @@ it finds and says what is not installed on the system sheet.
 
 **Sheets**
 
-| #   | Sheet   | Rows                                                                                                                  |
-| --- | ------- | --------------------------------------------------------------------------------------------------------------------- |
-| 01  | tunnels | WireGuard interfaces (up, or down with a config) and the tailnet itself                                               |
-| 02  | peers   | WireGuard peers and Tailscale nodes: endpoint, handshake / last seen, rx/tx, allowed IPs, online                      |
-| 03  | configs | `*.conf` in the config dir: address, listen port, peer count, autostart (`wg-quick@` unit / launchd / tunnel service) |
+| #   | Sheet   | Rows                                                                                                                                  |
+| --- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| 01  | tunnels | WireGuard interfaces (up, or down with a config) and the tailnet itself                                                               |
+| 02  | peers   | WireGuard peers and Tailscale nodes: endpoint, handshake / last seen, rx/tx, allowed IPs, online                                      |
+| 03  | configs | `*.conf` in the config dir: address, listen port, peer count, autostart (`wg-quick@` unit / launchd / tunnel service)                 |
 | 04  | system  | versions, IP forwarding, kernel module / wireguard-go, Tailscale backend state and exit node, the firewall's view of each listen port |
 
 **Scan lines** (`|`-separated, one batch):

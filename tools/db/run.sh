@@ -359,7 +359,7 @@ db_discover() { # saved-names -> "C|…" lines
 }
 
 db_tmp_trap() { # in a client's subshell: its password file DB_TF goes however the subshell ends
-	DB_TF="" # not a local: bash 3.2 drops locals before it runs the EXIT trap
+	DB_TF=""       # not a local: bash 3.2 drops locals before it runs the EXIT trap
 	trap '[[ -n $DB_TF ]] && rm -f "$DB_TF"' EXIT
 	trap 'exit 129' HUP
 	trap : INT # the client's own key (it cancels a query); if it dies of it, the subshell ends too
@@ -3635,7 +3635,7 @@ sch_reload() { # read the lists again when the loaded ones cannot answer the sch
 }
 
 do_more() { # + : read twice as many rows for the lists that were cut off
-	if (((SHEET == 2 && !CAP_T) || (SHEET == 3 && !CAP_O))); then
+	if (((SHEET == 2 && ! CAP_T) || (SHEET == 3 && ! CAP_O))); then
 		toast "the whole list is loaded" "$MU"
 		return
 	fi
@@ -3920,7 +3920,10 @@ q_split() { # engine query -> QP (statements), QPM (1 = a meta command), QPEND (
 		for ((pi = 0; pi < ${#QPC[@]}; pi++)); do
 			s=${QPC[pi]}
 			((pi == ${#QPC[@]} - 1)) && s+=$'\n' && pc=1
-			[[ $q == '--' ]] && { ((pc)) && q=""; continue; }
+			[[ $q == '--' ]] && {
+				((pc)) && q=""
+				continue
+			}
 			while [[ -n $s ]]; do
 				if [[ $q == '*/' ]] && ((pg)); then # Postgres block comments nest (cd = depth)
 					while [[ -n $s ]]; do
@@ -4055,7 +4058,7 @@ q_split() { # engine query -> QP (statements), QPM (1 = a meta command), QPEND (
 					fi
 					;;
 				.)
-					if ((!sb)); then # sqlite: a dot command at a statement's start
+					if ((! sb)); then # sqlite: a dot command at a statement's start
 						t=${s%%$'\n'*}
 						q_part "$t" 1
 						s=${s:${#t}}
@@ -4447,7 +4450,7 @@ q_run() { # query : guard, run, show and remember it (on the open action screen;
 	t0=${t0//[!0-9]/}
 	s0=$SECONDS
 	q_exec "$CI" "$QDB" "$sql" "$f" "$g"
-	if ((g && !DB_READONLY)) && q_ro_refused "$e" "$QERR"; then
+	if ((g && ! DB_READONLY)) && q_ro_refused "$e" "$QERR"; then
 		ctl_clean line "$QERR"
 		printf '  %sThe server refused it as a write:%s\n  %s\n' "$YE" "$R" "$line"
 		local ok=0
@@ -4476,7 +4479,7 @@ q_run() { # query : guard, run, show and remember it (on the open action screen;
 		((QRC == 0)) && QRC=1
 	elif ((QRC != 0)); then
 		res="exit code $QRC${QLAST:+: $QLAST}" col=$RE
-	elif ((!QSEEN)); then
+	elif ((! QSEEN)); then
 		res="no complete answer — the statements may not have run" col=$YE QRC=1
 	else
 		res=${QSUM:-ok} col=$GR
@@ -4832,7 +4835,7 @@ dr_rows() { # op cursor : one page of the table
 	PB_A=$off PB_Z=$((off + n)) PB_H=$((off == 0)) PB_T=$((n < lim))
 	[[ $1 == last ]] && PB_T=1 # a full last page
 	((PB_T && n + off > 0)) && DR_N=$PB_Z DR_EXACT=1
-	((DR_N >= PB_Z && DR_N > 0)) && of=" of $DR_N" && ((!DR_EXACT)) && of=" of about $DR_N"
+	((DR_N >= PB_Z && DR_N > 0)) && of=" of $DR_N" && ((! DR_EXACT)) && of=" of about $DR_N"
 	if ((n)); then PB_LAB="rows $((off + 1))-$PB_Z$of"; else PB_LAB="no rows${DR_WHERE:+ match}"; fi
 	return 0
 }
@@ -4849,7 +4852,7 @@ dr_key() { # key : the browser's own keys -> 0 = read again
 		was=$DR_ORDER
 		;;
 	x)
-		DR_EXP=$((!DR_EXP))
+		DR_EXP=$((! DR_EXP))
 		return 0
 		;;
 	c)

@@ -100,31 +100,31 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 
 ## Tools
 
-| Tool                                                                                    | What it does                                                                         |
-| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| [`agents`](docs/tools.md#agents-install-and-open-cli-coding-agents)                     | Install, open and manage free and paid CLI coding agents                             |
-| [`backup`](docs/tools.md#backup-backup-jobs-for-folders-and-databases)                  | Backup jobs for folders and databases: run, schedule, verify, restore                |
-| [`cron`](docs/tools.md#cron-scheduled-jobs-on-every-system)                             | Crontab, system cron, systemd timers, launchd and Task Scheduler                     |
-| [`db`](docs/tools.md#db-postgres-mysqlmariadb-redis-and-sqlite)                         | Postgres, MySQL/MariaDB, Redis and SQLite, with a query runner                       |
-| [`disk`](docs/tools.md#disk-where-the-space-went-and-getting-it-back-safely)            | Big folders, caches, large files, duplicates, safe cleanup and a file manager        |
-| [`docker`](docs/tools.md#docker-manage-containers-images-volumes-networks-and-compose)  | Containers, images, volumes, networks and compose                                    |
-| [`env`](docs/tools.md#env-runtimes-version-managers-path-and-variables)                 | Runtimes, version managers, PATH and environment variables                           |
-| [`firewall`](docs/tools.md#firewall-rules-exposure-presets-and-lockout-protection)      | ufw, firewalld, nftables, iptables, macOS and Windows; presets and lockout protection |
-| [`git`](docs/tools.md#git-every-repository-under-your-folders)                          | Every repository under your folders: status, branches, fetch and pull                |
-| [`health`](docs/tools.md#health-one-status-sheet-for-the-machine)                       | One status sheet for the machine, with thresholds and a scheduled `--check`          |
-| [`hosts`](docs/tools.md#hosts-the-hosts-file-entries-groups-profiles-and-the-dns-cache) | The hosts file: entries, groups, profiles, backups and DNS flush                     |
-| [`logs`](docs/tools.md#logs-read-follow-search-and-clean-logs)                          | Read, follow, search and clean logs: files, journald, docker, event log              |
-| [`net`](docs/tools.md#net-interfaces-dns-checks-and-trace-route)                        | Interfaces, DNS lookups, ping, trace route and watched checks                        |
-| [`nginx`](docs/tools.md#nginx-manage-sites-config-logs-and-the-service)                 | Sites, config, logs and the service                                                  |
-| [`ports`](docs/tools.md#ports-what-is-listening-who-owns-it-and-live-connections)       | What is listening, who owns it, and live connections                                 |
-| [`proc`](docs/tools.md#proc-processes-cpu-and-memory-trees-signals-and-priorities)      | Processes, CPU and memory, trees, signals and priorities                             |
-| [`runners`](docs/tools.md#runners-github-actions-self-hosted-runners)                   | GitHub Actions self-hosted runners: download, register, service, jobs                |
-| [`services`](docs/tools.md#services-start-stop-enable-and-inspect-system-services)      | systemd, OpenRC, launchd and Windows services                                        |
-| [`ssh`](docs/tools.md#ssh-hosts-keys-agent-known-hosts-and-tunnels)                     | Hosts, keys, the agent, known hosts and tunnels in `~/.ssh`                          |
-| [`ssl`](docs/tools.md#ssl-lets-encrypt-certificates-certbot-and-acmesh-wildcards-included) | Let's Encrypt certificates with certbot or acme.sh, wildcards included            |
-| [`users`](docs/tools.md#users-accounts-groups-sudo-ssh-keys-and-logins)                 | Accounts, groups, sudo rights, SSH keys and logins, with lockout guards              |
-| [`vpn`](docs/tools.md#vpn-wireguard-and-tailscale)                                     | WireGuard tunnels, peers and configs, and the Tailscale tailnet                      |
-| [`wsl`](docs/tools.md#wsl-wsl-distros-windows)                                          | WSL distros, their disks and config (Windows)                                        |
+| Tool                                                                                       | What it does                                                                          |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| [`agents`](docs/tools.md#agents-install-and-open-cli-coding-agents)                        | Install, open and manage free and paid CLI coding agents                              |
+| [`backup`](docs/tools.md#backup-backup-jobs-for-folders-and-databases)                     | Backup jobs for folders and databases: run, schedule, verify, restore                 |
+| [`cron`](docs/tools.md#cron-scheduled-jobs-on-every-system)                                | Crontab, system cron, systemd timers, launchd and Task Scheduler                      |
+| [`db`](docs/tools.md#db-postgres-mysqlmariadb-redis-and-sqlite)                            | Postgres, MySQL/MariaDB, Redis and SQLite, with a query runner                        |
+| [`disk`](docs/tools.md#disk-where-the-space-went-and-getting-it-back-safely)               | Big folders, caches, large files, duplicates, safe cleanup and a file manager         |
+| [`docker`](docs/tools.md#docker-manage-containers-images-volumes-networks-and-compose)     | Containers, images, volumes, networks and compose                                     |
+| [`env`](docs/tools.md#env-runtimes-version-managers-path-and-variables)                    | Runtimes, version managers, PATH and environment variables                            |
+| [`firewall`](docs/tools.md#firewall-rules-exposure-presets-and-lockout-protection)         | ufw, firewalld, nftables, iptables, macOS and Windows; presets and lockout protection |
+| [`git`](docs/tools.md#git-every-repository-under-your-folders)                             | Every repository under your folders: status, branches, fetch and pull                 |
+| [`health`](docs/tools.md#health-one-status-sheet-for-the-machine)                          | One status sheet for the machine, with thresholds and a scheduled `--check`           |
+| [`hosts`](docs/tools.md#hosts-the-hosts-file-entries-groups-profiles-and-the-dns-cache)    | The hosts file: entries, groups, profiles, backups and DNS flush                      |
+| [`logs`](docs/tools.md#logs-read-follow-search-and-clean-logs)                             | Read, follow, search and clean logs: files, journald, docker, event log               |
+| [`net`](docs/tools.md#net-interfaces-dns-checks-and-trace-route)                           | Interfaces, DNS lookups, ping, trace route and watched checks                         |
+| [`nginx`](docs/tools.md#nginx-manage-sites-config-logs-and-the-service)                    | Sites, config, logs and the service                                                   |
+| [`ports`](docs/tools.md#ports-what-is-listening-who-owns-it-and-live-connections)          | What is listening, who owns it, and live connections                                  |
+| [`proc`](docs/tools.md#proc-processes-cpu-and-memory-trees-signals-and-priorities)         | Processes, CPU and memory, trees, signals and priorities                              |
+| [`runners`](docs/tools.md#runners-github-actions-self-hosted-runners)                      | GitHub Actions self-hosted runners: download, register, service, jobs                 |
+| [`services`](docs/tools.md#services-start-stop-enable-and-inspect-system-services)         | systemd, OpenRC, launchd and Windows services                                         |
+| [`ssh`](docs/tools.md#ssh-hosts-keys-agent-known-hosts-and-tunnels)                        | Hosts, keys, the agent, known hosts and tunnels in `~/.ssh`                           |
+| [`ssl`](docs/tools.md#ssl-lets-encrypt-certificates-certbot-and-acmesh-wildcards-included) | Let's Encrypt certificates with certbot or acme.sh, wildcards included                |
+| [`users`](docs/tools.md#users-accounts-groups-sudo-ssh-keys-and-logins)                    | Accounts, groups, sudo rights, SSH keys and logins, with lockout guards               |
+| [`vpn`](docs/tools.md#vpn-wireguard-and-tailscale)                                         | WireGuard tunnels, peers and configs, and the Tailscale tailnet                       |
+| [`wsl`](docs/tools.md#wsl-wsl-distros-windows)                                             | WSL distros, their disks and config (Windows)                                         |
 
 Want your own? Drop a folder into `tools/` and it shows up:
 [Add your own](docs/tools.md#add-your-own).
@@ -143,15 +143,15 @@ toolbox version             # installed release
 Every tool has a `--help` and a plain `--list` for scripts. Its exit status
 becomes `toolbox`'s, so tools compose in scripts.
 
-| Key                                                    | Action                     |
-| ------------------------------------------------------ | -------------------------- |
-| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>j</kbd> <kbd>k</kbd>  | move                       |
-| <kbd>←</kbd> <kbd>→</kbd> · <kbd>Tab</kbd>             | switch tab or group        |
-| <kbd>Enter</kbd>                                       | open / run                 |
-| <kbd>/</kbd>                                           | search                     |
-| <kbd>s</kbd>                                           | settings (accent, colors)  |
-| <kbd>?</kbd>                                           | help for the current screen |
-| <kbd>q</kbd> · <kbd>Ctrl</kbd>+<kbd>C</kbd>            | back / quit                |
+| Key                                                   | Action                      |
+| ----------------------------------------------------- | --------------------------- |
+| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>j</kbd> <kbd>k</kbd> | move                        |
+| <kbd>←</kbd> <kbd>→</kbd> · <kbd>Tab</kbd>            | switch tab or group         |
+| <kbd>Enter</kbd>                                      | open / run                  |
+| <kbd>/</kbd>                                          | search                      |
+| <kbd>s</kbd>                                          | settings (accent, colors)   |
+| <kbd>?</kbd>                                          | help for the current screen |
+| <kbd>q</kbd> · <kbd>Ctrl</kbd>+<kbd>C</kbd>           | back / quit                 |
 
 The mouse works too: click to select, click again to run, scroll with the
 wheel. The full key map is in the [user guide](docs/guide.md#keys).

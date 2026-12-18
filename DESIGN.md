@@ -515,7 +515,7 @@ bold label, the input or result, and a dim key line. Inside it:
 - **List before a question** — pipe it through `act_list`: one that does not
   fit opens in the viewer first, so nothing is confirmed unseen.
 - **Whole-terminal programs** — shells, editors, `docker exec -it`: `run_tty
-  CMD…`, the only exception. It shows the hand-off header, holds the screen when
+CMD…`, the only exception. It shows the hand-off header, holds the screen when
   the program failed (its message must be readable), then restores the page.
 
 **Help overlay** — `?`; the complete key map plus mouse hints; one action per

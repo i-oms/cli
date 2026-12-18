@@ -12,22 +12,21 @@ Everything beyond the [README](../README.md): the full key map, installer option
 
 ## Keys
 
-
-| Key                                                                    | Action                                                           |
-| ---------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>j</kbd> <kbd>k</kbd>                  | move                                                             |
-| <kbd>PgUp</kbd> <kbd>PgDn</kbd>                                        | jump a page                                                      |
-| <kbd>Home</kbd> <kbd>End</kbd> · <kbd>g</kbd> <kbd>G</kbd>             | first / last                                                     |
-| <kbd>←</kbd> <kbd>→</kbd> · <kbd>Tab</kbd> · <kbd>h</kbd> <kbd>l</kbd> | switch tool group                                                |
-| <kbd>Enter</kbd> · <kbd>o</kbd>                                        | run the selected tool                                            |
-| <kbd>/</kbd>                                                           | search (<kbd>Enter</kbd> keeps the query, <kbd>Esc</kbd> clears) |
-| <kbd>s</kbd>                                                           | settings                                                         |
-| <kbd>r</kbd>                                                           | rescan `tools/`                                                  |
-| <kbd>u</kbd>                                                           | remove the `toolbox` command (asks first)                        |
-| <kbd>Ctrl</kbd>+<kbd>T</kbd>                                           | select text with the mouse, to copy it                           |
-| <kbd>O</kbd>                                                           | open the related tool: ports → firewall / docker, proc → docker, docker and services → logs, nginx → ssl|
-| <kbd>?</kbd>                                                           | help                                                             |
-| <kbd>q</kbd> · <kbd>Ctrl</kbd>+<kbd>C</kbd>                            | quit                                                             |
+| Key                                                                    | Action                                                                                                   |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>j</kbd> <kbd>k</kbd>                  | move                                                                                                     |
+| <kbd>PgUp</kbd> <kbd>PgDn</kbd>                                        | jump a page                                                                                              |
+| <kbd>Home</kbd> <kbd>End</kbd> · <kbd>g</kbd> <kbd>G</kbd>             | first / last                                                                                             |
+| <kbd>←</kbd> <kbd>→</kbd> · <kbd>Tab</kbd> · <kbd>h</kbd> <kbd>l</kbd> | switch tool group                                                                                        |
+| <kbd>Enter</kbd> · <kbd>o</kbd>                                        | run the selected tool                                                                                    |
+| <kbd>/</kbd>                                                           | search (<kbd>Enter</kbd> keeps the query, <kbd>Esc</kbd> clears)                                         |
+| <kbd>s</kbd>                                                           | settings                                                                                                 |
+| <kbd>r</kbd>                                                           | rescan `tools/`                                                                                          |
+| <kbd>u</kbd>                                                           | remove the `toolbox` command (asks first)                                                                |
+| <kbd>Ctrl</kbd>+<kbd>T</kbd>                                           | select text with the mouse, to copy it                                                                   |
+| <kbd>O</kbd>                                                           | open the related tool: ports → firewall / docker, proc → docker, docker and services → logs, nginx → ssl |
+| <kbd>?</kbd>                                                           | help                                                                                                     |
+| <kbd>q</kbd> · <kbd>Ctrl</kbd>+<kbd>C</kbd>                            | quit                                                                                                     |
 
 **Mouse:** click a row to select, click again to run, click a group tab to
 switch to it, scroll with the wheel.
@@ -89,7 +88,6 @@ curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash 
 - **A release is required.** A git checkout must carry a `vX.Y.Z` tag, and a
   copied folder must carry the `.toolbox-release` marker. Without one,
   `install` stops with `no release found` and writes nothing.
-
 
 ## Update
 

@@ -3812,7 +3812,7 @@ fm_targets() { # -> FT (indices): the marked entries, else the selection; 1 when
 	((${#FT[@]} > 0))
 }
 
-view_file() { # file : all of it in the viewer, a block at a time; of a binary one its start
+view_file() {                                                          # file : all of it in the viewer, a block at a time; of a binary one its start
 	if ! IFS= read -r -d '' _ < <(head -c 8192 -- "$1" 2>/dev/null); then # no NUL byte in it
 		page_file "$1"
 	else
