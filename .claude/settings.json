@@ -1,6 +1,9 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
-  "attribution": { "commit": "", "pr": "" },
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  },
   "permissions": {
     "allow": [
       "Bash(git status *)",
@@ -12,7 +15,11 @@
       "PowerShell(git diff *)",
       "PowerShell(git log *)",
       "PowerShell(git show *)",
-      "PowerShell(git blame *)"
+      "PowerShell(git blame *)",
+      "Bash(git ls-files *)",
+      "Bash(git grep *)",
+      "PowerShell(git ls-files *)",
+      "PowerShell(git grep *)"
     ],
     "ask": [
       "Bash(git add *)",
@@ -57,10 +64,57 @@
       "PowerShell(git revert *)",
       "PowerShell(git config *)",
       "PowerShell(git remote *)",
+      "Bash(git apply *)",
+      "Bash(git am *)",
+      "Bash(git worktree *)",
+      "Bash(git submodule *)",
+      "Bash(git update-ref *)",
+      "Bash(git gc *)",
+      "Bash(git init *)",
+      "Bash(git clone *)",
+      "Bash(git bisect *)",
+      "Bash(git -C *)",
+      "Bash(git -c *)",
+      "Bash(git * --output*)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr edit *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh pr close *)",
+      "Bash(gh pr comment *)",
+      "Bash(gh pr review *)",
+      "Bash(gh release *)",
+      "Bash(gh repo *)",
+      "Bash(gh workflow run *)",
+      "Bash(gh api *)",
+      "PowerShell(git apply *)",
+      "PowerShell(git am *)",
+      "PowerShell(git worktree *)",
+      "PowerShell(git submodule *)",
+      "PowerShell(git update-ref *)",
+      "PowerShell(git gc *)",
+      "PowerShell(git init *)",
+      "PowerShell(git clone *)",
+      "PowerShell(git bisect *)",
+      "PowerShell(git -C *)",
+      "PowerShell(git -c *)",
+      "PowerShell(git * --output*)",
+      "PowerShell(gh pr create *)",
+      "PowerShell(gh pr edit *)",
+      "PowerShell(gh pr merge *)",
+      "PowerShell(gh pr close *)",
+      "PowerShell(gh pr comment *)",
+      "PowerShell(gh pr review *)",
+      "PowerShell(gh release *)",
+      "PowerShell(gh repo *)",
+      "PowerShell(gh workflow run *)",
+      "PowerShell(gh api *)",
       "Edit(/PLAN.md)",
       "Edit(/PLAN-DONE.md)",
       "Edit(/tools/*/PLAN.md)"
     ],
-    "deny": ["Read(.env)", "Read(.env.*)"]
+    "deny": [
+      "Read(.env)",
+      "Read(.env.*)"
+    ]
   }
 }
