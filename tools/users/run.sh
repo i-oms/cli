@@ -266,6 +266,7 @@ us_scan_unix() { # linux | macos
 	if [[ $os == macos ]]; then
 		passwd_txt=$(us_mac_users)
 		group_txt=$(us_mac_groups)
+		us_mac_disabled
 	else
 		if command -v getent >/dev/null 2>&1; then
 			passwd_txt=$(getent passwd 2>/dev/null)
@@ -363,6 +364,7 @@ us_scan_unix() { # linux | macos
 			done
 		elif [[ $os == macos ]]; then
 			sp="mac"
+			[[ $MAC_OFF == *" $nm "* ]] && sp="mac-off"
 		fi
 		hk=0
 		[[ -d $home ]] && hk=1
@@ -452,7 +454,7 @@ us_scan_unix() { # linux | macos
 	us_keys_emit "$dump"
 
 	# Logins: wtmp (last), the auth log (accepted, failed, this session's key).
-	us_logins
+	us_logins "$os"
 	return 0
 }
 
@@ -508,7 +510,8 @@ us_keys_emit() { # dump ("@@user@@file" headers, then the file) -> K lines
 	done
 }
 
-us_logins() {
+US_MAC_PRED='process BEGINSWITH "sshd"' # sshd, and sshd-session since OpenSSH 9.8
+us_logins() {                           # linux | macos
 	local line u t from when src="" log="" tmp i n=0
 	# Successful sessions from wtmp.
 	if command -v last >/dev/null 2>&1; then
@@ -543,6 +546,15 @@ us_logins() {
 	fi
 	if [[ -n $src ]]; then
 		log=$(us_rd "$src" | tail -n 20000)
+	elif [[ $1 == macos ]]; then
+		# macOS has no auth log; the unified log answers, but slowly, so only
+		# on S. "2026-12-18 10:00:00.123+0100 host sshd[1]: …" gets an ISO
+		# first word, as the parser below expects.
+		src=unified
+		if ((SUDO_SCAN)) && command -v sudo >/dev/null 2>&1; then
+			log=$(sudo -n log show --last 1d --style syslog --predicate "$US_MAC_PRED" 2>/dev/null |
+				sed 's/^\([0-9][0-9-]*\) \([0-9:]*\)[^ ]*/\1T\2/' | tail -n 20000)
+		fi
 	elif command -v journalctl >/dev/null 2>&1; then
 		src=journal
 		if ((SUDO_SCAN)) && command -v sudo >/dev/null 2>&1; then
@@ -612,6 +624,37 @@ us_mac_users() { # dscacheutil -> passwd-format lines
 	done < <(
 		dscacheutil -q user 2>/dev/null
 		printf '\n'
+	)
+}
+
+# `pwpolicy -disableuser` puts ";DisabledUser;" in front of the account's
+# AuthenticationAuthority values; -enableuser takes it out. One dscl call
+# answers for every account (a pwpolicy call each would cost a fork each).
+# dscl prints "Attr: value", or "Attr:" with the values on indented lines,
+# and a "-" line between records.
+MAC_OFF=" " # " name name " : disabled macOS accounts
+us_mac_disabled() {
+	local line nm="" off=0 attr=""
+	MAC_OFF=" "
+	while IFS= read -r line; do
+		line=${line%$'\r'}
+		if [[ $line == - ]]; then
+			((off)) && [[ -n $nm ]] && MAC_OFF+="$nm "
+			nm="" off=0 attr=""
+			continue
+		fi
+		if [[ $line == [!\ ]*:* ]]; then
+			attr=${line%%:*}
+			line=${line#*:}
+		fi
+		line=${line#"${line%%[! ]*}"}
+		case $attr in
+		RecordName) [[ -z $nm && -n $line ]] && nm=${line%% *} ;;
+		AuthenticationAuthority) [[ $line == *';DisabledUser;'* ]] && off=1 ;;
+		esac
+	done < <(
+		dscl . -readall /Users RecordName AuthenticationAuthority 2>/dev/null
+		printf -- '-\n'
 	)
 }
 
@@ -857,6 +900,7 @@ us_who_of() { # rule text -> WHO : its user list without blanks ("ALL, !bob" = "
 		WHO+=$t
 		[[ $WHO == *[,!] || $rest == ,* ]] || break
 	done
+	WREST=$rest # the host list onwards
 }
 
 UA_N=() UA_M=() # User_Alias names and members
@@ -936,6 +980,70 @@ us_rule_full() { # rule-index -> 0 when it allows every command, not only some
 	us_cmds_full "${NC#*=}"
 }
 
+# sudoers(5) Host_List: a name without a dot is compared with the short host
+# name, one with a dot with the full name (case-insensitive, wildcards as in
+# sudo). IPs, networks and +netgroups need the interfaces or NIS: any of
+# them makes the whole list "cannot tell", which the guards treat as
+# "may apply" — never as "is not an admin here".
+HA_N=() HA_M=() # Host_Alias names and members
+US_HOST=""      # this host's name ($HOSTNAME, set in derive)
+us_host_in() {  # "h1,!h2,ALIAS" [depth] -> 0 this host, 1 not, 2 cannot tell (last match wins)
+	local it neg hit ok=1 unk=0 j r nm nc=0
+	local -a items
+	((${2:-0} > 5)) && return 2
+	[[ -n $US_HOST ]] || return 2
+	IFS=, read -r -a items <<<"$1"
+	for it in ${items[@]+"${items[@]}"}; do
+		neg=0 hit=0
+		while [[ $it == !* ]]; do
+			it=${it#!}
+			neg=$((1 - neg))
+		done
+		if [[ -z $it ]]; then
+			continue
+		elif [[ $it == ALL ]]; then
+			hit=1
+		elif [[ $it == +* || $it == *[:/]* || $it =~ ^[0-9.]+$ ]]; then
+			unk=1
+		elif [[ $it =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+			r=2 # an alias that is not defined is a sudoers error: cannot tell
+			for ((j = 0; j < ${#HA_N[@]}; j++)); do
+				if [[ ${HA_N[$j]} == "$it" ]]; then
+					us_host_in "${HA_M[$j]}" $((${2:-0} + 1))
+					r=$?
+					break
+				fi
+			done
+			((r == 2)) && unk=1
+			((r == 0)) && hit=1
+		else
+			nm=$US_HOST
+			[[ $it == *.* ]] || nm=${US_HOST%%.*}
+			# Case-insensitive like sudo; nocasematch also bends =~, so only here.
+			shopt -q nocasematch || {
+				shopt -s nocasematch
+				nc=1
+			}
+			# shellcheck disable=SC2053 # $it is a pattern, as in sudo
+			[[ $nm == $it ]] && hit=1
+			((nc)) && shopt -u nocasematch
+			nc=0
+		fi
+		((hit)) && ok=$neg
+	done
+	((unk)) && return 2
+	return "$ok"
+}
+
+us_rule_host() { # rule-index -> 0 this host, 1 other hosts only, 2 cannot tell
+	us_nocomment "${R_TEXT[$1]}"
+	us_who_of "$NC"
+	local h=${WREST%%=*}
+	h=${h//[[:space:]]/}
+	[[ -n $h ]] || return 2
+	us_host_in "$h"
+}
+
 derive() { # per-user state, groups, sudo, keys; per-group primaries and sudo
 	local i j u g w p st code n nk weak off m r who gm v lim
 	# Group members (secondary) and primary groups.
@@ -955,6 +1063,29 @@ derive() { # per-user state, groups, sudo, keys; per-group primaries and sudo
 		w=${w#*=}
 		while [[ $w == *$bang* ]]; do w=${w//$bang/!}; done # "! bob" = "!bob"
 		UA_M+=("$w")
+	done
+	# Host_Alias members (several definitions may share a line, split by ":"),
+	# then whether each rule is for this host (R_HOST: 0 yes, 1 no, 2 cannot tell).
+	US_HOST=${HOSTNAME:-} HA_N=() HA_M=() R_HOST=()
+	local -a hdefs
+	for ((r = 0; r < ${#R_KIND[@]}; r++)); do
+		[[ ${R_KIND[$r]} == alias && ${R_TEXT[$r]} == Host_Alias* ]] || continue
+		us_nocomment "${R_TEXT[$r]#Host_Alias}"
+		IFS=: read -r -a hdefs <<<"$NC"
+		for w in ${hdefs[@]+"${hdefs[@]}"}; do
+			[[ $w == *=* ]] || continue
+			us_trim_to v "${w%%=*}"
+			w=${w#*=}
+			HA_N+=("$v") HA_M+=("${w//[[:space:]]/}")
+		done
+	done
+	for ((r = 0; r < ${#R_KIND[@]}; r++)); do
+		if [[ ${R_KIND[$r]} == rule ]]; then
+			us_rule_host "$r"
+			R_HOST+=("$?")
+		else
+			R_HOST+=(0)
+		fi
 	done
 	for ((i = 0; i < ${#U_NAME[@]}; i++)); do
 		u=${U_NAME[$i]}
@@ -991,16 +1122,23 @@ derive() { # per-user state, groups, sudo, keys; per-group primaries and sudo
 		if [[ -z $p ]] && ((SUDOERS_OK)) && [[ $UOS != windows ]]; then
 			for ((r = 0; r < ${#R_KIND[@]}; r++)); do
 				[[ ${R_KIND[$r]} == rule ]] || continue
+				((R_HOST[r] == 1)) && continue # written for other hosts
 				us_who_in "${R_WHO[$r]}" "$u" "$w" || continue
 				((R_NOPW[r])) && n=1
-				# A rule for every command outranks one for some of them.
+				# A rule for every command outranks one for some of them, and
+				# a rule surely for this host one whose host cannot be told.
 				if us_rule_full "$r"; then
-					[[ -z $p || $lim == 1 ]] && p="${R_WHO[$r]} · ${R_FILE[$r]##*/}:${R_LINE[$r]}" && lim=0
+					if ((R_HOST[r] == 2)); then
+						[[ -z $p || $lim == 1 ]] && p="${R_WHO[$r]} · ${R_FILE[$r]##*/}:${R_LINE[$r]}" && lim=3
+					else
+						[[ -z $p || $lim != 0 ]] && p="${R_WHO[$r]} · ${R_FILE[$r]##*/}:${R_LINE[$r]}" && lim=0
+					fi
 				elif [[ -z $p ]]; then
 					p="${R_WHO[$r]} · ${R_FILE[$r]##*/}:${R_LINE[$r]}" lim=1
 				fi
 			done
 			((lim == 1)) && p="limited: $p"
+			((lim == 3)) && p="host unknown: $p"
 		elif [[ -z $p ]] && [[ $UOS == linux ]]; then
 			for g in sudo wheel admin; do
 				us_in "$g" "$w" && p="group $g (assumed)" lim=2 && break
@@ -1047,7 +1185,7 @@ derive() { # per-user state, groups, sudo, keys; per-group primaries and sudo
 	# Who still counts as an admin able to log in (for the last-admin guard).
 	for ((i = 0; i < ${#U_NAME[@]}; i++)); do
 		m=0
-		if [[ -n ${U_SUDO[$i]} ]] && ((U_LIM[i] != 1)); then
+		if [[ -n ${U_SUDO[$i]} ]] && ((U_LIM[i] != 1 && U_LIM[i] != 3)); then
 			case ${U_STATE[$i]} in locked | expired | disabled | "empty pw" | "no login") ;; *) m=1 ;; esac
 			# No password and no key: cannot log in — except the operator, who is in now.
 			[[ ${U_STATE[$i]} == "no passwd" && ${U_NAME[$i]} != "$OP" ]] && m=0
@@ -1082,9 +1220,14 @@ us_user_state() { # index active-keys -> UST / UCODE / UPW / UEX
 		UEX=${WF:-?}
 		return
 	fi
-	if [[ $p == mac ]]; then
+	if [[ $p == mac || $p == mac-off ]]; then
 		UPW="managed by macOS"
-		((nolog)) && UST="no login" UCODE=d
+		if [[ $p == mac-off ]]; then
+			UPW+=" · account disabled"
+			UST=disabled UCODE=y
+		elif ((nolog)); then
+			UST="no login" UCODE=d
+		fi
 		((U_HUMAN[i])) || UCODE=d
 		return
 	fi
@@ -1225,7 +1368,7 @@ build_list() {
 				((U_HUMAN[i] || SHOW_SYS)) || continue
 				aux=""
 				if [[ -n ${U_SUDO[$i]} ]]; then
-					case ${U_LIM[$i]} in 1) aux=limited ;; 2) aux="sudo?" ;; *) aux=sudo ;; esac
+					case ${U_LIM[$i]} in 1) aux=limited ;; 2 | 3) aux="sudo?" ;; *) aux=sudo ;; esac
 				fi
 				[[ ${U_UID[$i]} == 0 ]] && aux=root
 				[[ $UOS == windows && -n ${U_SUDO[$i]} ]] && aux=admin
@@ -1675,11 +1818,11 @@ sheet_counts() {
 		for ((i = 0; i < ${#U_NAME[@]}; i++)); do
 			((U_HUMAN[i] || SHOW_SYS)) || continue
 			[[ -n ${U_SUDO[$i]} ]] && ((U_LIM[i] == 0)) && a=$((a + 1))
-			((U_LIM[i] == 2)) && q=$((q + 1))
+			((U_LIM[i] >= 2)) && q=$((q + 1))
 			[[ ${U_STATE[$i]} == locked || ${U_STATE[$i]} == expired || ${U_STATE[$i]} == disabled ]] && l=$((l + 1))
 		done
 		CNP="${COUNT} shown  ·  ${a} admin"
-		((q)) && CNP+=" + ${q} assumed"
+		((q)) && CNP+=" + ${q} unsure"
 		((l)) && CNP+="  ·  ${l} locked"
 		;;
 	3)
@@ -2151,7 +2294,8 @@ us_sudo_install() { # file-name rule-line : checked with visudo, installed 0440,
 	return 0
 }
 
-us_rule_grants() { # rule-index user -> 0 when that rule applies to the user
+us_rule_grants() { # rule-index user -> 0 when that rule may apply to the user here
+	((R_HOST[$1] == 1)) && return 1
 	us_uidx "$2" || return 1
 	us_who_in "${R_WHO[$1]}" "$2" "${U_GROUPS[$UI]}"
 }
@@ -2162,6 +2306,7 @@ us_sudo_without_file() { # user file -> 0 when the user keeps full sudo without 
 	[[ ${U_UID[$UI]} == 0 ]] && return 0
 	for ((r = 0; r < ${#R_KIND[@]}; r++)); do
 		[[ ${R_KIND[$r]} == rule && ${R_FILE[$r]} != "$f" ]] || continue
+		((R_HOST[r] == 0)) || continue # only a rule surely for this host keeps sudo
 		us_rule_grants "$r" "$u" && us_rule_full "$r" && return 0
 	done
 	return 1
@@ -3084,6 +3229,10 @@ us_view_lines() { # index needle
 	fi
 	case $AUTHSRC in
 	"") printf 'no auth log on this host\n' ;;
+	unified)
+		printf '$ log show --last 1d --predicate %s | grep %s\n' "'$US_MAC_PRED'" "$n"
+		as_root log show --last 1d --style syslog --predicate "$US_MAC_PRED" 2>/dev/null | grep -F -- "$n"
+		;;
 	journal)
 		printf '$ journalctl _COMM=sshd | grep %s\n' "$n"
 		if ((SUDO_SCAN || IS_ROOT)); then as_root journalctl -q --no-pager _COMM=sshd 2>/dev/null; else journalctl -q --no-pager _COMM=sshd 2>/dev/null; fi | grep -F -- "$n"
@@ -3098,6 +3247,10 @@ us_view_lines() { # index needle
 log_follow() { # L : the whole auth log, opened at its newest lines; f follows live
 	if [[ -z $AUTHSRC ]]; then
 		toast "no auth log found on this host" "$YE"
+		return
+	fi
+	if [[ $AUTHSRC == unified ]]; then
+		toast "macOS keeps sshd in the unified log: S reads its last day into LOGINS" "$YE"
 		return
 	fi
 	term_open "Auth log — $AUTHSRC"

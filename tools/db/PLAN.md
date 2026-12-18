@@ -7,22 +7,38 @@ For the `db` tool (`tools/db/`), drawing number `DBS-017`. Workflow per
 
 **Files** (all in this folder)
 
-| File               | Role                                                          |
-| ------------------ | ------------------------------------------------------------- |
-| `run.sh`           | The TUI (`./cli.sh db`), `--list`, `--help`                   |
-| `tool.conf`        | name=Databases, desc=Postgres, MySQL, Redis and SQLite…       |
-| `connections.conf` | Saved connections, no passwords (created by `i`, git-ignored) |
-| `settings.conf`    | UI preferences (created on first change, git-ignored)         |
-| `HANDOFF.md`       | Doc text for the shared docs (deleted after the merge)        |
-| `PLAN.md`          | This file                                                     |
+| File               | Role                                                            |
+| ------------------ | --------------------------------------------------------------- |
+| `run.sh`           | The TUI (`./cli.sh db`), `--list`, `--help`                     |
+| `search.sh`        | The search engines over HTTP (sourced by `run.sh`)              |
+| `tool.conf`        | name=Databases, desc=Postgres, MySQL, Redis, SQLite and search… |
+| `connections.conf` | Saved connections, no passwords (created by `i`, git-ignored)   |
+| `settings.conf`    | UI preferences (created on first change, git-ignored)           |
+| `HANDOFF.md`       | Doc text for the shared docs (deleted after the merge)          |
+| `PLAN.md`          | This file                                                       |
 
 ---
 
 ## Status at a glance
 
-| #   | Task                 | Status |
-| --- | -------------------- | ------ |
-| —   | No outstanding tasks | —      |
+| #   | Task | Status |
+| --- | ---- | ------ |
+
+No active tasks.
+
+## Search engines (done 2026-12-18)
+
+Contract: `tools/db/AGENTS.md` "Search engines"; user guide: docs/tools.md.
+
+**Verification.** `./check.sh --quick`; `./check-frames.sh --quick db`;
+`bash tools/db/run.sh --help` / `--list` (also from a lone copy); live
+tests against throwaway `cli-db-*` containers (current stable
+elasticsearch, opensearch, typesense, meilisearch images; `--network
+cli-db-net`, `DB_DOCKER_FILTER='cli-db-*'`, scratch `DB_CONF`).
+Latest results: S1 (2026-12-18, Windows 11 Git Bash, Docker Desktop): es 9.6.0 / os 3.10.1 / ts 30.2 / meili 1.60.2 probed through docker exec, the published port (ts) and saved TLS connections; auth / down / TLS / lone-copy paths correct; check.sh --quick 11/11; db frames 1,266 clean. S2: indexes / data streams / aliases / fields on es, os, ts, meili; document pages first / next / last / expanded, filters and orders, server errors and the 10,000 window shown; db frames 1,386 clean; check.sh --quick 11/11. S3: objects / tasks / users on es, os, ts, meili, built-in objects marked, keys masked, 403 shown, tasks auto-refresh; db frames 1,566 clean; check.sh --quick 11/11. S4: create / drop / maintenance / aliases / document edit and delete / delete-by-query / JSONL import and export on es, os, ts, meili; 2,500-doc chunked import and paged export round trip; db frames 1,566 clean; check.sh --quick 11/11. S5: object create / edit / delete, users / roles / API keys, password and on / off, task cancel, snapshot / restore (os), meili dump, typesense snapshot, cluster views on es, os, ts, meili; db frames 1,566 clean; check.sh --quick 11/11. S6: METHOD /path + body runner on es, ts, meili; read / write / typed-name / refused classes, read-only, history and secret filter, engine-family match; db frames 1,626 clean; check.sh --quick 11/11. S7: docs (§5q, root AGENTS.md §1/§3/§6, README, docs/tools.md, CHANGELOG, tool.conf, help overlay); full db sweep 17,932 frames clean; check.sh --quick 11/11 (the full check.sh across all tools was stopped on request).
+
+**Known limitations (expected).** Not verifiable here: a real TTY, macOS
+bash 3.2 (read only), multi-node clusters (single-node containers only).
 
 ## Next step
 
@@ -35,7 +51,10 @@ and mintty (Git Bash), a Linux host with local `psql`/`mysql`, and macOS with
 2026-12-08 also: `Enter` on a table (the row browser in `less -RSFX`: a wide
 table scrolling sideways, a short page staying on screen, `q` returning to
 the TUI without a second Enter), `S` / `f` on TABLES and OBJECTS, and `c`
-with the spinner.
+with the spinner. Since 2026-12-18 also the search engines against the
+`cli-db-*` containers: the document viewer (`w` / `o` / `x` / `c`), an
+index definition and an object opening in the editor, `D` / `U` with the
+file picker, the clipboard after a new API key, and `R` with a body.
 
 ---
 

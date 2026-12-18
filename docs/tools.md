@@ -22,7 +22,7 @@ Each tool also runs on its own, without the dispatcher: `tools/<name>/run.sh`.
 - [`env`: runtimes, version managers, PATH and variables](#env-runtimes-version-managers-path-and-variables)
 - [`git`: every repository under your folders](#git-every-repository-under-your-folders)
 - [`backup`: backup jobs for folders and databases](#backup-backup-jobs-for-folders-and-databases)
-- [`db`: Postgres, MySQL/MariaDB, Redis and SQLite](#db-postgres-mysqlmariadb-redis-and-sqlite)
+- [`db`: Postgres, MySQL/MariaDB, Redis, SQLite and search engines](#db-postgres-mysqlmariadb-redis-sqlite-and-search-engines)
 - [`users`: accounts, groups, sudo, SSH keys and logins](#users-accounts-groups-sudo-ssh-keys-and-logins)
 - [`logs`: read, follow, search and clean logs](#logs-read-follow-search-and-clean-logs)
 - [`health`: one status sheet for the machine](#health-one-status-sheet-for-the-machine)
@@ -817,7 +817,7 @@ hidden `.part` file and renames it only when complete, and deletes old
 snapshots only after a successful run. A destination inside the source is
 refused. Scheduled runs log to `tools/backup/state/backup.log`.
 
-## `db`: Postgres, MySQL/MariaDB, Redis and SQLite
+## `db`: Postgres, MySQL/MariaDB, Redis, SQLite and search engines
 
 ```sh
 toolbox db                  # open the Database Manager
@@ -826,7 +826,8 @@ toolbox db --help           # usage and key map
 ```
 
 It also runs on its own: `tools/db/run.sh`. It finds database containers in
-`docker ps` (postgres, mysql, mariadb, redis/valkey images) and talks to them
+`docker ps` (postgres, mysql, mariadb, redis/valkey, elasticsearch,
+opensearch, typesense and meilisearch images) and talks to them
 through `docker exec` — the container's own credentials are used and nothing
 needs installing. Servers on the default local ports show up when their
 client is installed, and you add any other server (or a SQLite file) with
@@ -892,6 +893,41 @@ Every change is printed as the statement or command it runs (passwords as
 plain identifiers; names from the server's catalog are quoted, so nothing you
 type is ever pasted into SQL as-is.
 
+### Search engines
+
+Elasticsearch, OpenSearch, Typesense and Meilisearch are listed under their
+own SEARCH heading on servers, and need only `curl`. A container is reached
+through `docker exec` with its own credentials (Typesense, which has no
+curl, on its published port); a remote server is added with <kbd>i</kbd>
+(options `tls=1`, `cacert=FILE`, `apikey=1`), and its password or key comes
+from <kbd>A</kbd> or the environment (`ELASTIC_PASSWORD`,
+`OPENSEARCH_PASSWORD`, `TYPESENSE_API_KEY`, `MEILI_MASTER_KEY`,
+`MEILI_API_KEY`), never from a file. TLS is always verified.
+
+For a search server the sheets are **indexes** (indices, data streams and
+collections: health, documents, size, shards, aliases), **fields** (the
+mapping or schema of the current index: types, multi-fields, facet / sort /
+filterable flags), **objects** (aliases, index and component templates,
+ingest pipelines, ILM / ISM policies, snapshot repositories and snapshots,
+synonym sets, curation, stop words, presets, analytics rules, ranking rules,
+embedders, webhooks — built-in ones dimmed; <kbd>f</kbd> shows one kind at a
+time), **tasks** (running tasks or the
+Meilisearch queue; refreshes itself) and **users** (users, roles, API keys).
+
+| Key                                        | Action on a search server                                                                                                                                                                             |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd>                           | indexes → the **documents**, a page at a time: <kbd>w</kbd> a filter in the engine's own syntax, <kbd>o</kbd> an order, <kbd>x</kbd> one field per line, <kbd>c</kbd> a count                         |
+| <kbd>v</kbd>                               | the definition, settings and stats of an index, object, task, user or key (keys as `***`) · on servers: nodes, cluster settings, allocation explain, pending tasks (stats / metrics on the others)    |
+| <kbd>i</kbd> · <kbd>d</kbd>                | new index (its definition in your editor), object, user, role or API key · drop an index (typed name) or delete an object, user, role or key                                                          |
+| <kbd>x</kbd>                               | index: refresh, flush, force-merge, clear caches, open / close, replicas, refresh interval, reindex, clone, delete-by-query, swap (Meilisearch) · repository: snapshot, verify · snapshot: restore    |
+| <kbd>a</kbd> · <kbd>E</kbd>                | add, move or remove an alias · a document by id (view, edit in your editor, delete) · edit an object's or a role's definition in your editor                                                          |
+| <kbd>D</kbd> · <kbd>U</kbd>                | export an index to `.jsonl` · import a `.jsonl` file (Elasticsearch bulk lines too) · on servers: a snapshot, Meilisearch dump or snapshot, Typesense snapshot                                        |
+| <kbd>K</kbd> · <kbd>P</kbd> · <kbd>t</kbd> | cancel a task · set a user's password · turn an Elasticsearch user on or off                                                                                                                          |
+| <kbd>R</kbd>                               | a request: `METHOD /path` on the first line, then a JSON body (the editor). Searches run at once, other writes ask, `DELETE` and delete-by-query need the index name; patterns and `_all` are refused |
+
+A new API key goes to the clipboard, and is shown on screen only when you
+ask. Read-only mode (<kbd>W</kbd>) refuses every change here too.
+
 ## `users`: accounts, groups, sudo, SSH keys and logins
 
 ```sh
@@ -905,7 +941,11 @@ It also runs on its own: `tools/users/run.sh`. Works with the shadow tools
 `addgroup`, `passwd`) on Linux, `dscl`/`sysadminctl`/`dseditgroup` on macOS,
 and `net user` / `net localgroup` on Windows. Reading other accounts'
 password state, the sudoers files, their `authorized_keys` and the auth log
-needs root: press <kbd>S</kbd> once to read everything through `sudo`.
+needs root: press <kbd>S</kbd> once to read everything through `sudo` (on
+macOS this also reads the last day of failed SSH logins from the unified
+log). Sudo rules written for other hosts (`bob db1 = ALL`) grant nothing
+here; a rule for an IP, network or netgroup shows as `sudo?` and is not
+counted as an admin.
 
 Five sheets: **users** (state: can log in, keys only, locked, expired, empty
 password, must change; uid, groups, sudo and how it is granted, password age,

@@ -105,7 +105,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`agents`](docs/tools.md#agents-install-and-open-cli-coding-agents)                        | Install, open and manage free and paid CLI coding agents                              |
 | [`backup`](docs/tools.md#backup-backup-jobs-for-folders-and-databases)                     | Backup jobs for folders and databases: run, schedule, verify, restore                 |
 | [`cron`](docs/tools.md#cron-scheduled-jobs-on-every-system)                                | Crontab, system cron, systemd timers, launchd and Task Scheduler                      |
-| [`db`](docs/tools.md#db-postgres-mysqlmariadb-redis-and-sqlite)                            | Postgres, MySQL/MariaDB, Redis and SQLite, with a query runner                        |
+| [`db`](docs/tools.md#db-postgres-mysqlmariadb-redis-sqlite-and-search-engines)             | Postgres, MySQL/MariaDB, Redis, SQLite and search engines, with a query runner        |
 | [`disk`](docs/tools.md#disk-where-the-space-went-and-getting-it-back-safely)               | Big folders, caches, large files, duplicates, safe cleanup and a file manager         |
 | [`docker`](docs/tools.md#docker-manage-containers-images-volumes-networks-and-compose)     | Containers, images, volumes, networks and compose                                     |
 | [`env`](docs/tools.md#env-runtimes-version-managers-path-and-variables)                    | Runtimes, version managers, PATH and environment variables                            |

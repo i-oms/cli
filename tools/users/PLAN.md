@@ -64,6 +64,8 @@ session-key guard against a real `auth.log`, `w` password prompt through
 sudo, `L` follow then Ctrl-C back, `e` on a sudo file with `visudo`), and
 macOS `/bin/bash` 3.2 (dscacheutil read, `sysadminctl -addUser`,
 `dseditgroup` admin).
+macOS: confirm `disabled` after `pwpolicy -disableuser` and failed logins
+after `S`.
 
 ---
 

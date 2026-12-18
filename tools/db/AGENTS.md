@@ -83,8 +83,12 @@ column names then.
 
 **Connections.** `connections.conf` (git-ignored), `name | engine | host |
 port | user | database | options`; engine `postgres|mysql|mariadb|redis|
-sqlite` (sqlite: host = the file); options `sslmode=…`, `ssl=1`,
-`socket=…`, `container=NAME`. Discovered rows (`docker:<name>` from
+sqlite|elastic|opensearch|typesense|meili` (sqlite: host = the file;
+`elasticsearch`, `es` and `meilisearch` are read as aliases); options
+`sslmode=…`, `ssl=1`, `socket=…`, `container=NAME`, and for the search
+engines `tls=1`, `cacert=FILE`, `apikey=1` (Elasticsearch / OpenSearch: an
+API key instead of a password) and `hostport=N` (a container reached on its
+published port). Discovered rows (`docker:<name>` from
 `docker ps` by image, `local:<engine>` when the client exists and the
 default port answers on 127.0.0.1) are never saved. Passwords are never
 stored: `~/.pgpass`/`~/.my.cnf`/`REDISCLI_AUTH`, or `A` (memory only;
@@ -237,6 +241,74 @@ nothing with exit 0 — a lost script is reported, never shown as done. `K` canc
 10 s terminates; server threads are refused. Passwords are shown as `***`
 (`DB_SHOW` → `cmd_label`). Dumps are written to `*.part` and renamed only on
 success; a restore into an existing database needs its typed name.
+
+**Search engines** (`tools/db/search.sh`, sourced by `run.sh`; S1–S6,
+2026-12-18). Elasticsearch, OpenSearch, Typesense and Meilisearch, through
+`curl` only. SERVERS groups rows under RELATIONAL · KEY-VALUE · SEARCH
+headings (`db_fam`), `--list` has a TYPE column. For a search server the
+tabs read INDEXES · FIELDS · OBJECTS · TASKS · USERS (`sr_tabs`, shown
+through `SHEET_FULL`), and every sheet hook (`build_list`, `build_details`,
+`activate`, `sheet_keys`, `sheet_legend`, `sheet_counts`, `empty_msg`,
+`handle_ev`) asks `sr_cur` first and hands over to an `sr_*` function.
+
+- _Transport._ One POSIX sh body, `DB_SH_HTTP`, runs inside the container
+  (`docker exec -i`, the credentials from the container's own environment:
+  `ELASTIC_PASSWORD`, `OPENSEARCH_INITIAL_ADMIN_PASSWORD`,
+  `TYPESENSE_API_KEY`, `MEILI_MASTER_KEY`) or on the host (`DBH_URL` /
+  `DBH_CA` / `DBH_HDR` from `sr_target`). The auth header sits in a 0600
+  file read with `curl -H @file`, never in argv; a request body arrives on
+  stdin. Each answer ends with `__DBH__ <http code>`, the run with
+  `__DBH_END__`: a run without the end marker is reported, never shown as
+  done. curl 35 on https without a CA retries as http; curl 60 with
+  "revocation" (Windows Schannel and a private CA) retries with
+  `--ssl-revoke-best-effort`, the chain still verified; never `-k`. The
+  Typesense image has no curl: it is reached on its published port
+  (`hostport=`, set by discovery) with the key read from `docker inspect`.
+  Git Bash's `MSYS_NO_PATHCONV=1` is only for docker: on the host it breaks
+  `curl -H @/tmp/file`.
+- _JSON._ `sr_flat` runs `UT_FLAT_AWK` (lib/util.sh) over all answers as one
+  array (paths `N.…`; empty objects and arrays print nothing). Bulk data and
+  definitions go through `SR_JX_AWK` instead (raw values: array elements,
+  Elasticsearch bulk pairs, one path, an object without some keys) and
+  `SR_PRETTY_AWK` (indentation for the editor and the query viewer).
+- _Scan tags._ `H` (health), `J` (index), `F` (field), `Y` (object), `W`
+  (task), `V` (user / role / key), `M|unote` (why USERS is empty). Dot-named
+  indices are hidden; dot-named templates and `_meta.managed` objects are
+  built-in (dimmed, never changed). `f` on OBJECTS cycles `SR_OKIND` over
+  the kinds present (bound to the server in `SR_OKIND_FOR`; one kind, no
+  heading). OpenSearch lists snapshots one
+  repository at a time (`_cat/snapshots/<repo>`); Elasticsearch's persistent
+  `[c]` tasks and the tool's own `tasks/lists` request are not news.
+- _Documents._ `Enter` on INDEXES is `page_blocks` over `sr_doc_page`:
+  offset pages (`from`/`size`, Typesense `offset`/`limit`, Meilisearch
+  `documents/fetch`), `w` filter in the engine's own syntax, `o` order,
+  `x` expand, `c` count. Elasticsearch / OpenSearch stop at
+  `index.max_result_window` (10,000): `w` narrows. Export (`D`) is a scroll
+  (Elasticsearch, written as bulk lines), `documents/export` (Typesense) or
+  offset pages (Meilisearch) into `*.jsonl.part`, renamed when complete;
+  import (`U`) sends 2,000 documents a request and counts the failures.
+- _Guards._ `sr_rw` refuses every change in read-only mode (`W`). A drop,
+  delete-by-query, repository / snapshot delete, user / role delete and a
+  snapshot restore need the typed name; `sr_target_ok` refuses `.`-names,
+  patterns and `_all` for destructive calls, the QUERIES classifier
+  (`sr_q_class`) the same in a request. Built-in users, roles and objects,
+  and the account the tool signs in as, are refused. Passwords are typed
+  twice, hidden, and go in a request body (`SR_SECRET=1` keeps it off the
+  screen). A new API key goes to the clipboard (`ut_clip`) and is shown only
+  when the user asks. Key values, hashes, passwords and tokens are `***` in
+  every view. Meilisearch writes (and Elasticsearch reindex /
+  delete-by-query) are tasks: the close message names the task.
+- _Queries._ `q_run` calls `sr_q_fix` / `sr_q_class` / `sr_q_exec` for a
+  search server: `METHOD /path` then a body; reads (`GET`, `HEAD`, search /
+  count `POST`s) run, writes ask, `DELETE` / delete-by-query / restore need
+  the index typed. History and saved queries are shared with SQL;
+  `sr_qfam` matches a saved query to a server (Elasticsearch = OpenSearch).
+- _Limits._ No OpenSearch API keys, no Solr / MongoDB / ClickHouse, no
+  Typesense analytics rule form beyond its JSON, webhooks are not edited
+  (deleted and made again), a filesystem snapshot repository needs the
+  server's `path.repo`. Verified live on elasticsearch 9.6.0,
+  opensearch 3.10.1, typesense 30.2 and meilisearch v1.60.2 (Windows 11
+  Git Bash, Docker Desktop): see `tools/db/PLAN.md` "Latest results".
 
 Verified (2026-12-03, Windows 11 Git Bash + Docker Desktop, containers
 postgres 18, mariadb 11.8, mysql 8.4, redis 7.4, and a Debian 12 client

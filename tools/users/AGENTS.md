@@ -15,7 +15,10 @@ keys, sudo rules, top failed-login sources; works from a lone folder),
 `gpasswd`/`chage`), `busybox` (`adduser`/`addgroup`/`delgroup`/`deluser`/
 `passwd -l|-u`, `chpasswd -e`; no usermod: shell/comment edits, rename,
 must-change and expiry are refused with a toast), `dscl` (macOS:
-`dscacheutil -q user|group` to read; `sysadminctl`, `dseditgroup`,
+`dscacheutil -q user|group` to read, plus one `dscl . -readall /Users
+RecordName AuthenticationAuthority` for disabled accounts (`;DisabledUser;`,
+set by `pwpolicy -disableuser`: state `disabled`, not counted as an admin,
+`t` enables it); `sysadminctl`, `dseditgroup`,
 `pwpolicy`, `dscl . -passwd`, `chsh` to change), `net` (Windows: the scan is **one** `powershell.exe` run — `Get-LocalUser`,
 `Get-LocalGroup`, `Get-LocalGroupMember`, the script `US_PS` on stdin,
 dates written in net's format — because every process start is slow there
@@ -51,7 +54,9 @@ sshd's `PermitRootLogin`, `PasswordAuthentication`, `Allow/Deny Users/Groups`
 and `AuthorizedKeysFile` (first value wins, `%h`/`%u` expanded), every human
 account's `authorized_keys` (one `ssh-keygen -l` for all keys; per key only
 when the counts differ), `last` and the auth log (`/var/log/auth.log`,
-`/var/log/secure`, else sshd's journal; last 20,000 lines through one awk:
+`/var/log/secure`, else sshd's journal, and on macOS the unified log —
+`log show --last 1d --predicate 'process BEGINSWITH "sshd"'`, only after
+`S`, since it is slow; `AUTHSRC=unified`, and `L` points to LOGINS; last 20,000 lines through one awk:
 accepted logins with method and key fingerprint, failures per source). What
 is not readable as the user is read through `sudo -n` after `S` (`sudo -v`
 in the open terminal sets `SUDO_SCAN`). The current SSH session's key is
@@ -73,8 +78,19 @@ some commands only, 2 = assumed. The last-admin guard rests on it, so
 `su`, a folder, a pattern or any syntax it does not know counts as full. The list
 shows `sudo`, `limited`, `sudo?`, and `limited` is never counted as an
 admin. User lists follow sudo: last match wins, so `ALL, !bob` leaves bob out
-(`us_who_in`). Not modelled: a later rule taking commands away again
-(`!/bin/su`), host lists, and several host specs in one rule. An admin "can log in" unless locked,
+(`us_who_in`). Host lists follow sudoers(5) (`us_host_in`, per rule in
+`R_HOST`: 0 this host, 1 others only, 2 cannot tell): `ALL`, a name without
+a dot against the short `$HOSTNAME`, one with a dot against the full name,
+case-insensitive with sudo's wildcards, `Host_Alias` (nested, `:`-joined
+definitions), `!` with the last match winning. A rule for other hosts only
+grants nothing here. An IP, a network or a `+netgroup` makes the list
+"cannot tell": the user shows `sudo?` ("host unknown", `U_LIM` 3), is not
+counted as an admin by the last-admin guard, and such a rule never counts as
+"keeps sudo without this file" — while removing its own file is still
+guarded. A command taken away by a `!` (`ALL, !/bin/su`, or a later rule)
+still counts as full on purpose: sudoers(5) says such exclusions are easy to
+get around. Not modelled: several host specs in one rule (`a=X : b=Y`; the
+first decides). An admin "can log in" unless locked,
 expired, disabled, empty-password, no-login, or `no passwd` without keys
 (the operator always counts: they are logged in now; root only with a
 password or a key). `us_guard user verb` refuses delete/lock/rename/
@@ -124,9 +140,19 @@ recording stubs (nothing changed on the host); Windows read-only scan of
 this host; 21,741 frames (Linux glibc/BusyBox/macOS/Windows fixtures),
 0 failures.
 
+Verified (2026-12-18, host lists and the macOS reads): 58/58 unit cases
+(`us_host_in` on names, FQDN, wildcards, aliases, `!`, IP/network/netgroup;
+derive on a Linux fixture — levels, admin counts, `us_rule_grants`,
+`us_sudo_without_file`; `us_mac_disabled` on recorded `dscl` output with
+wrapped values and multi-name records; macOS `us_logins` with and without
+`S` on recorded `log show` lines); a Debian 12 container named
+`web1.example.com`: `sudo -l -U` and the tool agree on 6/6 host-list rules;
+users frames 1,086 (`check-frames.sh --quick users`), 0 failures.
+
 Limitations: the Windows `net` fallback expects English `net` output (the
 PowerShell scan does not; a never-set password reads `Never` there, where
-`net` prints the current time); macOS lock state and logins
-are not read (`pwpolicy` per user would cost a fork each); `log_follow`
+`net` prints the current time); macOS failed logins cover the last
+day and only after `S`; the macOS paths (disabled state, unified log) are
+checked with recorded output, not yet on a real Mac; `log_follow`
 (`f` in the viewer) and the sudo password prompt need a real terminal; LDAP/AD
 accounts appear through `getent` but their changes belong to the directory.
