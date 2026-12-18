@@ -292,7 +292,7 @@ GET /stats' ;;
 	sr_split "$tmp"
 	rm -f "$tmp" "$tmp.e"
 	SR_FLAT=$(sr_flat) || SR_FLAT=""
-	if ((!SR_DONE)) || ((${#SR_C[@]} == 0)); then
+	if ((! SR_DONE)) || ((${#SR_C[@]} == 0)); then
 		db_errclass "$err"
 		st=$EC
 		((rc == 124)) && st=down
@@ -467,7 +467,8 @@ sr_det_server() { # idx : the detail pane of a search server on SERVERS
 		case ${C_ST[$i]} in
 		auth) dl_wrap "$TX" "A asks for the password or API key for this session (never saved); a saved connection also reads ELASTIC_PASSWORD, OPENSEARCH_PASSWORD, TYPESENSE_API_KEY or MEILI_MASTER_KEY." ;;
 		error) case ${C_ERR[$i]} in *"(35)"* | *"(52)"* | *"(51)"* | *"(58)"* | *"(60)"* | *"(77)"* | *SSL* | *certificate* | *schannel*)
-			dl_wrap "$TX" "A TLS server needs options tls=1, and cacert=PATH for a private CA (the certificate is always verified)." ;;
+			dl_wrap "$TX" "A TLS server needs options tls=1, and cacert=PATH for a private CA (the certificate is always verified)."
+			;;
 		esac ;;
 		esac
 	fi
@@ -511,7 +512,7 @@ sr_run() { # idx requests -> SR_B / SR_C / SR_FLAT / SR_ERR; 1 (SRM) when the ru
 	SR_ERR=${SR_ERR//$'\r'/}
 	sr_split "$tmp"
 	rm -f "$tmp" "$tmp.e"
-	if ((!SR_DONE)) || ((${#SR_C[@]} == 0)); then
+	if ((! SR_DONE)) || ((${#SR_C[@]} == 0)); then
 		SRM=${SR_ERR%%$'\n'*}
 		[[ -n $SRM ]] || SRM="no complete answer from the server (exit $rc)"
 		return 1
@@ -742,8 +743,10 @@ GET /indexes/$UE/stats" ;;
 			r=${p#*.mappings.properties.}
 			case $r in
 			*.type) nm=${r%.type} tp=$v fl="" ;;
-			*.index) [[ $v == false ]] || continue
-				nm=${r%.index} tp="" fl=x ;;
+			*.index)
+				[[ $v == false ]] || continue
+				nm=${r%.index} tp="" fl=x
+				;;
 			*) continue ;;
 			esac
 			[[ $nm == *.fields.* ]] && fl+=m
@@ -830,7 +833,7 @@ GET /indexes/$UE/stats" ;;
 sr_apply() { # tag a b c … : a J / F scan line into the arrays (scan_apply)
 	case $1 in
 	J) J_NAME+=("$2") J_HEALTH+=("$3") J_STATUS+=("$4") J_DOCS+=("$5") J_SIZE+=("$6") J_PRI+=("$7") J_REP+=("$8") \
-		J_ALIAS+=("$9") J_KIND+=("${10}") J_INFO+=("${11}") J_INFO2+=("${12%%|*}") ;;
+	J_ALIAS+=("$9") J_KIND+=("${10}") J_INFO+=("${11}") J_INFO2+=("${12%%|*}") ;;
 	F) FD_NAME+=("$2") FD_TYPE+=("$3") FD_FLAG+=("$4") FD_INFO+=("$5") ;;
 	esac
 }
@@ -955,8 +958,11 @@ sr_build_list() { # build_list for sheets 1-5 of a search server
 					if ((pass)); then [[ ${Y_FLAG[$i]} == *d* ]] || continue; else [[ ${Y_FLAG[$i]} == *d* ]] && continue; fi
 					code=g st=${Y_INFO2[$i]:-}
 					((pass)) && code=d st=built-in
-					case $k in n) st=${Y_INFO[$i]:-}
-						[[ $st == FAILED || $st == PARTIAL ]] && code=r ;; esac
+					case $k in n)
+						st=${Y_INFO[$i]:-}
+						[[ $st == FAILED || $st == PARTIAL ]] && code=r
+						;;
+					esac
 					add_row "$i" "${Y_NAME[$i]}" "${st:-}" "$code" "${Y_TGT[$i]%% *}" "${Y_NAME[$i]} $KW ${Y_TGT[$i]} ${Y_INFO[$i]}"
 				done
 			done
@@ -1298,7 +1304,7 @@ sr_doc_fetch() { # off lim out-file count-file : one page -> formatted lines; 1 
 	SR_ERR=$(<"$tmp.e")
 	sr_split "$tmp"
 	rm -f "$tmp" "$tmp.e"
-	if ((!SR_DONE)) || ((${#SR_C[@]} == 0)); then
+	if ((! SR_DONE)) || ((${#SR_C[@]} == 0)); then
 		echo "${SR_ERR:-no complete answer from the server (exit $rc)}"
 		return 1
 	fi
@@ -1386,7 +1392,7 @@ sr_doc_key() { # key : the browser's own keys -> 0 = read again
 		was=$SD_ORDER
 		;;
 	x)
-		SD_EXP=$((!SD_EXP))
+		SD_EXP=$((! SD_EXP))
 		return 0
 		;;
 	c)
@@ -1560,7 +1566,8 @@ sr_more() { # idx mode -> the Y / W / V rows (and M|unote)
 			# our own listing request is not news; persistent tasks ([c]) run for ever
 			[[ ${s2[j]:-} == cluster:monitor/tasks/lists* ]] && continue
 			[[ ${s2[j]:-} == *'[c]' ]] && s3[j]=persistent s7[j]=""
-			printf 'W|%s|%s|%s|%s|%s|%s|%s\n' "${s1[j]}" "${s2[j]:-}" "${s3[j]:-}" "${s4[j]:-}" "${s5[j]:-}" "${s6[j]:-}" "${s7[j]:-}"; done ;;
+			printf 'W|%s|%s|%s|%s|%s|%s|%s\n' "${s1[j]}" "${s2[j]:-}" "${s3[j]:-}" "${s4[j]:-}" "${s5[j]:-}" "${s6[j]:-}" "${s7[j]:-}"
+		done ;;
 		user | osuser) for j in ${!s1[@]}; do printf 'V|u|%s||%s||%s|\n' "${s1[j]}" "${s2[j]:-}" "${s3[j]:-${s4[j]:-on}}"; done ;;
 		role | osrole) for j in ${!s1[@]}; do printf 'V|r|%s||%s||%s|\n' "${s1[j]}" "${s2[j]:-}" "${s3[j]:-}"; done ;;
 		key | tkey | mkey) for j in ${!s1[@]}; do printf 'V|k|%s|%s|%s|%s|%s|%s\n' "${s1[j]}" "${s2[j]:-}" "${s3[j]:-}" "${s4[j]:-}" "${s5[j]:-on}" "${s6[j]:-}"; done ;;
@@ -1923,7 +1930,7 @@ sr_req() { # idx method path [body-file] [content-type] -> SR_B / SR_C / SR_FLAT
 	SR_ERR=${SR_ERR//$'\r'/}
 	sr_split "$tmp"
 	rm -f "$tmp" "$tmp.e"
-	if ((!SR_DONE)) || ((${#SR_C[@]} == 0)); then
+	if ((! SR_DONE)) || ((${#SR_C[@]} == 0)); then
 		SRM=${SR_ERR%%$'\n'*}
 		[[ -n $SRM ]] || SRM="no complete answer from the server (exit $rc)"
 		return 1
@@ -1977,7 +1984,7 @@ sr_do() { # method path [body] [content-type] : one request on an action screen 
 		bg_dir || return 1
 		bf="$BG_DIR/sr.body"
 		printf '%s' "$3" >"$bf" || return 1
-		((${#3} <= 400 && !${SR_SECRET:-0})) && printf '  %s%s%s\n' "$DI" "$3" "$R"
+		((${#3} <= 400 && ! ${SR_SECRET:-0})) && printf '  %s%s%s\n' "$DI" "$3" "$R"
 	fi
 	run_shown sr_req_out "$CI" "$1" "$2" "$bf" "${4:-}"
 	[[ -n $bf ]] && rm -f -- "$bf"
@@ -2222,7 +2229,7 @@ sr_maint() { # x on INDEXES : the index's actions
 		esac
 		;;
 	esac
-	if ((!ok)); then term_close "cancelled"; else sr_closed "$n"; fi
+	if ((! ok)); then term_close "cancelled"; else sr_closed "$n"; fi
 }
 
 sr_aliases() { # a on INDEXES : add / remove / move an alias
@@ -2324,7 +2331,10 @@ sr_doc_one() { # E on INDEXES : one document by id -> view, edit, delete
 	printf '\n'
 	while IFS=$'\t' read -r p v; do
 		p=${p#0.}
-		[[ $e == elastic || $e == opensearch ]] && { [[ $p == _source.* ]] || continue; p=${p#_source.}; }
+		[[ $e == elastic || $e == opensearch ]] && {
+			[[ $p == _source.* ]] || continue
+			p=${p#_source.}
+		}
 		printf '  %-36s %s\n' "$p" "$v"
 	done <<<"$SR_FLAT"
 	printf '\n'
@@ -2532,7 +2542,7 @@ sr_import() { # U on INDEXES : a JSONL file into the index (in pieces)
 		term_close "no temp folder" "$RE"
 		return
 	}
-	LC_ALL=C awk -v n="$per" -v pre="$tmpd/c." -v wrap="$wrap" -v bulk=$((bulk && !strip)) -v strip="$strip" -v ds="$ds" '
+	LC_ALL=C awk -v n="$per" -v pre="$tmpd/c." -v wrap="$wrap" -v bulk=$((bulk && ! strip)) -v strip="$strip" -v ds="$ds" '
 		{ sub(/\r$/, "") }
 		/^[ \t]*$/ { next }
 		{
@@ -3237,7 +3247,7 @@ sr_user_del() { # d on USERS
 		toast "$n is built-in — not deleted" "$YE"
 		return
 	}
-	[[ $k == u && ( $n == "${C_USER[$CI]}" || ( -z ${C_USER[$CI]} && ( $n == elastic || $n == admin ) ) ) ]] && {
+	[[ $k == u && ($n == "${C_USER[$CI]}" || (-z ${C_USER[$CI]} && ($n == elastic || $n == admin))) ]] && {
 		toast "$n is the user this tool signs in as — not deleted" "$YE"
 		return
 	}
@@ -3364,7 +3374,7 @@ sr_q_parse() { # query -> SQM (method) SQP (path) SQB (body); 1 with SRM
 	SQM="" SQP="" SQB="" SRM=""
 	while IFS= read -r l || [[ -n $l ]]; do
 		l=${l%$'\r'}
-		if ((!seen)); then
+		if ((! seen)); then
 			[[ -n ${l//[[:space:]]/} ]] || continue
 			[[ $l == "#"* || $l == "--"* || $l == "//"* ]] && continue
 			first=$l seen=1

@@ -250,7 +250,8 @@ tabs read INDEXES · FIELDS · OBJECTS · TASKS · USERS (`sr_tabs`, shown
 through `SHEET_FULL`), and every sheet hook (`build_list`, `build_details`,
 `activate`, `sheet_keys`, `sheet_legend`, `sheet_counts`, `empty_msg`,
 `handle_ev`) asks `sr_cur` first and hands over to an `sr_*` function.
-- *Transport.* One POSIX sh body, `DB_SH_HTTP`, runs inside the container
+
+- _Transport._ One POSIX sh body, `DB_SH_HTTP`, runs inside the container
   (`docker exec -i`, the credentials from the container's own environment:
   `ELASTIC_PASSWORD`, `OPENSEARCH_INITIAL_ADMIN_PASSWORD`,
   `TYPESENSE_API_KEY`, `MEILI_MASTER_KEY`) or on the host (`DBH_URL` /
@@ -265,12 +266,12 @@ through `SHEET_FULL`), and every sheet hook (`build_list`, `build_details`,
   (`hostport=`, set by discovery) with the key read from `docker inspect`.
   Git Bash's `MSYS_NO_PATHCONV=1` is only for docker: on the host it breaks
   `curl -H @/tmp/file`.
-- *JSON.* `sr_flat` runs `UT_FLAT_AWK` (lib/util.sh) over all answers as one
+- _JSON._ `sr_flat` runs `UT_FLAT_AWK` (lib/util.sh) over all answers as one
   array (paths `N.…`; empty objects and arrays print nothing). Bulk data and
   definitions go through `SR_JX_AWK` instead (raw values: array elements,
   Elasticsearch bulk pairs, one path, an object without some keys) and
   `SR_PRETTY_AWK` (indentation for the editor and the query viewer).
-- *Scan tags.* `H` (health), `J` (index), `F` (field), `Y` (object), `W`
+- _Scan tags._ `H` (health), `J` (index), `F` (field), `Y` (object), `W`
   (task), `V` (user / role / key), `M|unote` (why USERS is empty). Dot-named
   indices are hidden; dot-named templates and `_meta.managed` objects are
   built-in (dimmed, never changed). `f` on OBJECTS cycles `SR_OKIND` over
@@ -278,7 +279,7 @@ through `SHEET_FULL`), and every sheet hook (`build_list`, `build_details`,
   heading). OpenSearch lists snapshots one
   repository at a time (`_cat/snapshots/<repo>`); Elasticsearch's persistent
   `[c]` tasks and the tool's own `tasks/lists` request are not news.
-- *Documents.* `Enter` on INDEXES is `page_blocks` over `sr_doc_page`:
+- _Documents._ `Enter` on INDEXES is `page_blocks` over `sr_doc_page`:
   offset pages (`from`/`size`, Typesense `offset`/`limit`, Meilisearch
   `documents/fetch`), `w` filter in the engine's own syntax, `o` order,
   `x` expand, `c` count. Elasticsearch / OpenSearch stop at
@@ -286,7 +287,7 @@ through `SHEET_FULL`), and every sheet hook (`build_list`, `build_details`,
   (Elasticsearch, written as bulk lines), `documents/export` (Typesense) or
   offset pages (Meilisearch) into `*.jsonl.part`, renamed when complete;
   import (`U`) sends 2,000 documents a request and counts the failures.
-- *Guards.* `sr_rw` refuses every change in read-only mode (`W`). A drop,
+- _Guards._ `sr_rw` refuses every change in read-only mode (`W`). A drop,
   delete-by-query, repository / snapshot delete, user / role delete and a
   snapshot restore need the typed name; `sr_target_ok` refuses `.`-names,
   patterns and `_all` for destructive calls, the QUERIES classifier
@@ -297,12 +298,12 @@ through `SHEET_FULL`), and every sheet hook (`build_list`, `build_details`,
   when the user asks. Key values, hashes, passwords and tokens are `***` in
   every view. Meilisearch writes (and Elasticsearch reindex /
   delete-by-query) are tasks: the close message names the task.
-- *Queries.* `q_run` calls `sr_q_fix` / `sr_q_class` / `sr_q_exec` for a
+- _Queries._ `q_run` calls `sr_q_fix` / `sr_q_class` / `sr_q_exec` for a
   search server: `METHOD /path` then a body; reads (`GET`, `HEAD`, search /
   count `POST`s) run, writes ask, `DELETE` / delete-by-query / restore need
   the index typed. History and saved queries are shared with SQL;
   `sr_qfam` matches a saved query to a server (Elasticsearch = OpenSearch).
-- *Limits.* No OpenSearch API keys, no Solr / MongoDB / ClickHouse, no
+- _Limits._ No OpenSearch API keys, no Solr / MongoDB / ClickHouse, no
   Typesense analytics rule form beyond its JSON, webhooks are not edited
   (deleted and made again), a filesystem snapshot repository needs the
   server's `path.repo`. Verified live on elasticsearch 9.6.0,

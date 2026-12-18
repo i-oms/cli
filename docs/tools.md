@@ -914,16 +914,16 @@ embedders, webhooks — built-in ones dimmed; <kbd>f</kbd> shows one kind at a
 time), **tasks** (running tasks or the
 Meilisearch queue; refreshes itself) and **users** (users, roles, API keys).
 
-| Key                         | Action on a search server                                                                                                                                                                         |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd>            | indexes → the **documents**, a page at a time: <kbd>w</kbd> a filter in the engine's own syntax, <kbd>o</kbd> an order, <kbd>x</kbd> one field per line, <kbd>c</kbd> a count                     |
-| <kbd>v</kbd>                | the definition, settings and stats of an index, object, task, user or key (keys as `***`) · on servers: nodes, cluster settings, allocation explain, pending tasks (stats / metrics on the others) |
-| <kbd>i</kbd> · <kbd>d</kbd> | new index (its definition in your editor), object, user, role or API key · drop an index (typed name) or delete an object, user, role or key                                                       |
-| <kbd>x</kbd>                | index: refresh, flush, force-merge, clear caches, open / close, replicas, refresh interval, reindex, clone, delete-by-query, swap (Meilisearch) · repository: snapshot, verify · snapshot: restore   |
-| <kbd>a</kbd> · <kbd>E</kbd> | add, move or remove an alias · a document by id (view, edit in your editor, delete) · edit an object's or a role's definition in your editor                                                      |
-| <kbd>D</kbd> · <kbd>U</kbd> | export an index to `.jsonl` · import a `.jsonl` file (Elasticsearch bulk lines too) · on servers: a snapshot, Meilisearch dump or snapshot, Typesense snapshot                                   |
-| <kbd>K</kbd> · <kbd>P</kbd> · <kbd>t</kbd> | cancel a task · set a user's password · turn an Elasticsearch user on or off                                                                                                       |
-| <kbd>R</kbd>                | a request: `METHOD /path` on the first line, then a JSON body (the editor). Searches run at once, other writes ask, `DELETE` and delete-by-query need the index name; patterns and `_all` are refused |
+| Key                                        | Action on a search server                                                                                                                                                                             |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd>                           | indexes → the **documents**, a page at a time: <kbd>w</kbd> a filter in the engine's own syntax, <kbd>o</kbd> an order, <kbd>x</kbd> one field per line, <kbd>c</kbd> a count                         |
+| <kbd>v</kbd>                               | the definition, settings and stats of an index, object, task, user or key (keys as `***`) · on servers: nodes, cluster settings, allocation explain, pending tasks (stats / metrics on the others)    |
+| <kbd>i</kbd> · <kbd>d</kbd>                | new index (its definition in your editor), object, user, role or API key · drop an index (typed name) or delete an object, user, role or key                                                          |
+| <kbd>x</kbd>                               | index: refresh, flush, force-merge, clear caches, open / close, replicas, refresh interval, reindex, clone, delete-by-query, swap (Meilisearch) · repository: snapshot, verify · snapshot: restore    |
+| <kbd>a</kbd> · <kbd>E</kbd>                | add, move or remove an alias · a document by id (view, edit in your editor, delete) · edit an object's or a role's definition in your editor                                                          |
+| <kbd>D</kbd> · <kbd>U</kbd>                | export an index to `.jsonl` · import a `.jsonl` file (Elasticsearch bulk lines too) · on servers: a snapshot, Meilisearch dump or snapshot, Typesense snapshot                                        |
+| <kbd>K</kbd> · <kbd>P</kbd> · <kbd>t</kbd> | cancel a task · set a user's password · turn an Elasticsearch user on or off                                                                                                                          |
+| <kbd>R</kbd>                               | a request: `METHOD /path` on the first line, then a JSON body (the editor). Searches run at once, other writes ask, `DELETE` and delete-by-query need the index name; patterns and `_all` are refused |
 
 A new API key goes to the clipboard, and is shown on screen only when you
 ask. Read-only mode (<kbd>W</kbd>) refuses every change here too.

@@ -7,22 +7,22 @@ For the `db` tool (`tools/db/`), drawing number `DBS-017`. Workflow per
 
 **Files** (all in this folder)
 
-| File               | Role                                                          |
-| ------------------ | ------------------------------------------------------------- |
-| `run.sh`           | The TUI (`./cli.sh db`), `--list`, `--help`                   |
-| `search.sh`        | The search engines over HTTP (sourced by `run.sh`)            |
+| File               | Role                                                            |
+| ------------------ | --------------------------------------------------------------- |
+| `run.sh`           | The TUI (`./cli.sh db`), `--list`, `--help`                     |
+| `search.sh`        | The search engines over HTTP (sourced by `run.sh`)              |
 | `tool.conf`        | name=Databases, desc=Postgres, MySQL, Redis, SQLite and search… |
-| `connections.conf` | Saved connections, no passwords (created by `i`, git-ignored) |
-| `settings.conf`    | UI preferences (created on first change, git-ignored)         |
-| `HANDOFF.md`       | Doc text for the shared docs (deleted after the merge)        |
-| `PLAN.md`          | This file                                                     |
+| `connections.conf` | Saved connections, no passwords (created by `i`, git-ignored)   |
+| `settings.conf`    | UI preferences (created on first change, git-ignored)           |
+| `HANDOFF.md`       | Doc text for the shared docs (deleted after the merge)          |
+| `PLAN.md`          | This file                                                       |
 
 ---
 
 ## Status at a glance
 
-| #   | Task                 | Status |
-| --- | -------------------- | ------ |
+| #   | Task | Status |
+| --- | ---- | ------ |
 
 No active tasks.
 

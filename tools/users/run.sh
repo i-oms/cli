@@ -511,7 +511,7 @@ us_keys_emit() { # dump ("@@user@@file" headers, then the file) -> K lines
 }
 
 US_MAC_PRED='process BEGINSWITH "sshd"' # sshd, and sshd-session since OpenSSH 9.8
-us_logins() {                            # linux | macos
+us_logins() {                           # linux | macos
 	local line u t from when src="" log="" tmp i n=0
 	# Successful sessions from wtmp.
 	if command -v last >/dev/null 2>&1; then
