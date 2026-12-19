@@ -160,8 +160,10 @@ A dependency-free Bash **toolbox** for terminal utilities.
   Toolkit TUI), with interfaces, a DNS console, watched ping/TCP/HTTP checks
   and trace route; `env` (the Dev Environment TUI), with runtimes, version
   managers, PATH analysis and profile variables; `git` (the Repos TUI),
-  with every repository under configured folders, fetch and fast-forward
-  pull; `backup` (the Backup Manager TUI), with folder and database backup
+  with every repository under configured folders — status, changes,
+  branches, stashes, tags, history, remotes, commit/amend, push,
+  merge/rebase/cherry-pick/revert, worktrees and submodules; `backup` (the
+  Backup Manager TUI), with folder and database backup
   jobs, schedules, verify and restore; `db` (the Database Manager TUI), with
   Postgres, MySQL/MariaDB, Redis, SQLite, the Elasticsearch, OpenSearch,
   Typesense and Meilisearch search engines and a query runner; and `users` (the
@@ -717,6 +719,26 @@ to that commit, discarding local tracked changes and ignoring divergence while
 leaving ignored state (e.g. `settings.conf`) in place. `--check` and `--force`
 cannot be combined. The core commands (`list`, `help`, `<tool>`, both
 TUIs) must keep working without git installed.
+
+**Update notification.** The TUI (`./cli.sh` with no args on a TTY) checks the
+`origin` remote at most once a day — a background `git ls-remote --tags origin`
+after the first frame, sequenced after the stamp job — and caches
+`checked`/`latest`/`dismissed` in `.update-check` next to `cli.sh`
+(git-ignored, parsed, never sourced). When the newest remote `vX.Y.Z` tag is
+newer than this checkout's version it shows the shared update box
+(`draw_update_box` in `lib/tui.sh`; HELP/SETTINGS outrank it in `draw_frame`
+and it hides while searching): current -> new plus `toolbox update`. The
+first key or click dismisses it (consumed, so it does not also act) and
+snoozes that exact version in the cache, recording the build that dismissed
+it (`snooze_base`); a newer release than the dismissed one, or the same
+version on a different build, pops up again. A cache written before that
+field existed has no build to attribute the snooze to, so it does not
+suppress a popup. `U` in the dispatcher TUI forces a fresh check (popup or
+toast; an explicit press overrides the snooze), `TOOLBOX_NO_UPDATE_CHECK=1`
+disables the automatic check, and everything stays silent without git,
+without `.git`/`origin`, or on a `dev` build with no stamp. Failed attempts
+cache the try time (the last tag seen is kept), the job shares the one
+background slot and is killed on exit, and no other command or tool shows it.
 
 **Releases.** Pushing a tag runs `.github/workflows/release.yml`. Its `validate`
 job accepts only `vX.Y.Z` (three numeric components, no leading zeros, no

@@ -2,11 +2,10 @@
 #
 # Sourced by ../../check-frames.sh after run.sh. Fixtures only: the arrays
 # below are filled exactly as the job applies fill them (volumes by
-# scan_apply, children by x_line, caches by kb_add, files by fm_apply) and
-# nothing here runs du, find, ls or writes a file. The fake paths never
-# touch the disk — volumes are set directly because scan_apply would mark
-# a mount that does not exist here as pseudo. See CONTRIBUTING.md
-# "Frame check".
+# scan_apply, children by x_line, caches by kb_add) and nothing here runs
+# du, find, ls or writes a file. The fake paths never touch the disk —
+# volumes are set directly because scan_apply would mark a mount that does
+# not exist here as pseudo. See CONTRIBUTING.md "Frame check".
 
 frames_seed() {
 	[[ -n ${_FR_SEEDED:-} ]] && return 0
@@ -61,16 +60,9 @@ fr_k_add() { # id label kind clean paths pkb kb
 	K_NOTE[i]=""
 }
 
-fr_fm_add() { # type mode uid gid bytes mt link isdir hid name
-	local i=${#FM_NAME[@]}
-	FM_TYPE[i]=$1 FM_MODE[i]=$2 FM_UID[i]=$3 FM_GID[i]=$4 FM_BYTES[i]=$5 FM_MT[i]=$6
-	FM_LINK[i]=$7 FM_ISDIR[i]=$8 FM_HID[i]=$9 FM_NAME[i]=${10}
-}
-
 # One Linux host: four real volumes (one at 88%, one at 97%) and two pseudo
 # ones, an explore folder mid-measure with a partial and an excluded child,
-# nine known caches in every state, large files, duplicate groups and a
-# files folder with every entry kind.
+# nine known caches in every state, large files and duplicate groups.
 fr_disk_linux() {
 	fr_disk_reset
 
@@ -126,32 +118,16 @@ fr_disk_linux() {
 		"/home/dev/media/film.mkv${US}/srv/media/film.mkv${US}/home/dev/Downloads/film.mkv"
 		"/home/dev/a/report.pdf${US}/home/dev/b/report.pdf${US}/home/dev/c/report.pdf")
 	D_GONE=(0 0 0)
-
-	FM_DIR=/home/dev/projects
-	FM_TARGET=/home/dev/projects
-	FM_STATE=done
-	fr_fm_add d drwxr-xr-x 1000 1000 4096 "2026-12-13 11:58" "" 1 0 src
-	fr_fm_add d drwxr-xr-x 1000 1000 4096 "2026-12-13 10:02" "" 1 0 node_modules
-	fr_fm_add l lrwxrwxrwx 1000 1000 24 "2026-12-12 19:20" "releases/v42" 1 0 current
-	fr_fm_add f -rw-r--r-- 1000 1000 4812 "2026-12-13 08:15" "" 0 0 notes.md
-	fr_fm_add f -rwxr-xr-x 1000 1000 90210 "2026-12-13 07:30" "" 0 0 build.sh
-	fr_fm_add f -rw-r--r-- 1000 1000 314572800 "2026-12-10 03:12" "" 0 0 archive.tar.gz
-	fr_fm_add f -rw------- 1000 1000 812 "2026-12-13 06:40" "" 0 0 .env
-	fr_fm_add f -rw-r--r-- 0 0 12040 "2026-12-11 12:00" "" 0 0 "日本語メモ.txt"
-	fr_fm_add f -rw-r--r-- 1000 1000 65536 "2026-12-13 11:20" "" 0 0 very-long-file-name-that-must-clip.txt
-	fr_fm_add l lrwxrwxrwx 1000 1000 14 "2026-12-09 09:09" /etc/hostname 0 0 plain-link
-	fr_fm_add f -rw-r--r-- 1000 1000 0 "2026-12-13 11:59" "" 0 0 data.bin
-	FM_ORD=(0 1 2 3 4 5 6 7 8 9 10)
 	return 0
 }
 
 frames_states() {
-	printf '%s\n' volumes explore caches large dupes files search noresults \
+	printf '%s\n' volumes explore caches large dupes search noresults \
 		help settings pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' vol85 vol95 pvol xdir xpart xmeas xexcl xlink cachebig \
 		cachemeas cacheunk cachesys nocache large1 largesmall dupe1 dupe2 \
-		fmdir fmexe fmarch fmlinkdir fmlink fmdot clip xerr lgrun dprun fmerr end
+		xerr clip lgrun dprun end
 }
 
 frames_deep() {
@@ -206,7 +182,6 @@ frames_apply() { # STATE
 	caches | cachebig | cachemeas | cacheunk | cachesys) SHEET=2 ;;
 	large | large1 | largesmall) SHEET=3 ;;
 	dupes | dupe1 | dupe2) SHEET=4 ;;
-	files | fmdir | fmexe | fmarch | fmlinkdir | fmlink) SHEET=5 ;;
 	search)
 		SHEET=1
 		SEARCHING=1
@@ -270,28 +245,16 @@ frames_apply() { # STATE
 		DP_STATE=running
 		DP_STAGE="checksumming files like this one"
 		;;
-	fmerr)
-		SHEET=5
-		FM_NAME=() FM_TYPE=() FM_MODE=() FM_UID=() FM_GID=() FM_BYTES=() FM_MT=()
-		FM_LINK=() FM_ISDIR=() FM_HID=() FM_ORD=()
-		FM_STATE=error
-		FM_ERR="cannot list the folder"
-		FM_DIR=/
-		;;
 	nocache)
 		SHEET=2
 		K_ID=() K_LABEL=() K_KIND=() K_CLEAN=() K_PATHS=() K_KB=() K_PKB=() K_NOTE=()
 		;;
-	fmdot)
-		SHEET=5
-		FM_HIDDEN=1
-		;;
 	clip)
-		SHEET=5
+		SHEET=1
 		CLIP=(/home/dev/projects/notes.md)
 		CLIP_MODE=move
 		;;
-	end) SHEET=5 ;;
+	end) SHEET=1 ;;
 	esac
 
 	build_list
@@ -313,12 +276,6 @@ frames_apply() { # STATE
 	largesmall) fr_disk_pick 4 ;;
 	dupe1) fr_disk_pick 0 ;;
 	dupe2) fr_disk_pick 2 ;;
-	fmdir) fr_disk_pick 0 ;;
-	fmexe) fr_disk_pick 4 ;;
-	fmarch) fr_disk_pick 5 ;;
-	fmlinkdir) fr_disk_pick 2 ;;
-	fmlink) fr_disk_pick 9 ;;
-	fmdot) fr_disk_pick 6 ;;
 	clip) fr_disk_pick 3 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac

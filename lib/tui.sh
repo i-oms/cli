@@ -92,6 +92,13 @@ QUIT_NOW=0     # 1 = it chose "quit everything": sheet_loop ends
 # One project version (see resolve_version below); "dev" until resolved.
 TOOLBOX_VERSION=dev
 
+# Update-available overlay (draw_update_box below): the caller sets these —
+# the dispatcher does, from its once-a-day remote check. Tools leave them be.
+UPD_POPUP=0
+UPD_FROM=""
+UPD_TO=""
+UPD_CMD=""
+
 # Defaults live here, once. Settings may override them at startup.
 ACCENT=orange
 COLOR_MODE=auto
@@ -625,7 +632,13 @@ draw_frame() { # L -> one buffered write, then the active overlay on top
 		buf+=$'\e['"$((i + 1));1H${L[$i]}"$'\e[K'
 	done
 	printf '%s' "$buf"
-	if ((HELP)); then draw_help; elif ((SETTINGS)); then draw_settings; fi
+	if ((HELP)); then
+		draw_help
+	elif ((SETTINGS)); then
+		draw_settings
+	elif ((UPD_POPUP)) && ! ((${SEARCHING:-0})); then
+		draw_update_box
+	fi
 }
 
 UI_ACTIVE=0 # raw mode + mouse on
@@ -1264,6 +1277,21 @@ draw_settings() { # the settings overlay: Accent / Colors / Layout rows
 
 	BOX=("${body[@]}")
 	BOX_TITLE=" SETTINGS "
+	BOX_PAD=4
+	BOX_MINW=30
+	draw_box
+}
+
+draw_update_box() { # UPD_FROM / UPD_TO / UPD_CMD -> the "newer release" overlay
+	local from to cmd
+	ctl_clean from "${UPD_FROM:-}"
+	ctl_clean to "${UPD_TO:-}"
+	ctl_clean cmd "${UPD_CMD:-}"
+	[[ -n $from && -n $to ]] || return 0
+	BOX=("${TX}${from} ${DI}-> ${A}${to} ${TX}is available")
+	[[ -n $cmd ]] && BOX+=("${DI}Run: ${B}${TX}${cmd}")
+	BOX+=("${DI}any key to dismiss")
+	BOX_TITLE=" UPDATE AVAILABLE "
 	BOX_PAD=4
 	BOX_MINW=30
 	draw_box

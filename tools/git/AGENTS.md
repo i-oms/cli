@@ -14,7 +14,8 @@ repository; works from a lone copy of the folder, no library needed),
 
 **Invariant 11 and this tool.** Invariant 11 binds agents, not the user:
 Repos runs mutating git commands (fetch, pull, stage, discard, branch
-delete, switch, stash apply/pop/drop, clone, `safe.directory`) only when the
+delete, switch, stash apply/pop/drop, tag create/delete/push, clone,
+`safe.directory`) only when the
 user presses the key and confirms. Agents test those paths only on scratch
 repositories they created, with `GIT_CONFIG_GLOBAL` pointing at a scratch
 file — never on this checkout.
@@ -53,12 +54,21 @@ are probed; after an action only the repositories it touched are probed
 again and merged in (`scan_apply` matches by path), and known rows keep
 their data across a rediscovery.
 
-**Sheets 02–04** show the repository that was selected on 01 (`CUR`). The
-detail job runs `status --porcelain=v2`, `diff --numstat` (worktree and
-`--cached`, `--no-renames`), `for-each-ref` (with `%(HEAD)` and
-`upstream:track`), `branch --merged <remote>/<default>`, `stash list` (only
-when a stash exists) and `du -sk` of the git dir, side by side. It starts
-when one of those sheets opens and the data belongs to another repository.
+**Sheets 02–07** show the repository that was selected on 01 (`CUR`). The
+detail job (02–05) runs `status --porcelain=v2`, `diff --numstat` (worktree and
+`--cached`, `--no-renames`), `for-each-ref` for branches (with `%(HEAD)` and
+`upstream:track`) and for tags (`refs/tags`, peeled target, object type and
+creator, newest first, plus `tag --points-at HEAD` side by side),
+`branch --merged <remote>/<default>`, `stash list` (only
+when a stash exists), `worktree list --porcelain` and `submodule status`
+(both parsed in the job) and `du -sk` of the git dir, side by side. Sheets 06–07
+use lazy jobs of their own (`start_history`: `log --all -1000`, every ref so
+cherry-pick can reach other branches' commits; `start_remotes`: all
+remotes parsed from the common-dir config in bash plus a `refs/remotes`
+count, URLs masked by `gt_mask` in the job before any array exists), with the
+same failure semantics as detail (a dead job clears its arrays, never another
+repo's). A loader starts when its sheet opens and the data belongs to another
+repository; `after_change` and `r` invalidate all three.
 
 **Detail pane** (scrolls, `det_trim`). Repos: `det_sub` sections sync
 (upstream, ahead/behind — `det_bars` when diverged, else one row — fetched),
@@ -68,7 +78,12 @@ the probe), remote; when the detail job has already read this repository
 as the label). Changes: the repo's change kinds as a stack and the five
 files with the most changed lines (`det_bars`, selected file accent).
 Branches: ahead/behind of the branch and a stack of all branch states.
-Stashes: "n of N". The tallies and the top-5 ranking (`gt_tally`) are cached
+Stashes: "n of N". Tags: type/at-HEAD state word, creator and age, message
+subject, peeled target. History: oid, author, parents, decorations. Remotes:
+masked fetch/push URLs, fetch refspec, tracking-branch count.
+Worktrees and submodules list under their own `det_sub` sections on 01 when
+the detail data is loaded: worktree branch (or detached) plus flags, and
+submodule state char + short oid + path. The tallies and the top-5 ranking (`gt_tally`) are cached
 per detail data set (`D_GEN`, bumped by `detail_apply`), not per frame. No
 extra git calls; a commits-per-week sparkline would need a `git log` per
 repository and was left out.
@@ -86,10 +101,125 @@ the word `force`. Discard: tracked files `checkout HEAD --` (confirmed),
 new staged files only unstaged (`rm --cached`), untracked files deleted
 (confirmed; folders need their name typed), conflicts and renames refused
 (the toast says why). Stash apply/pop refused during conflicts or an
-operation. Credentials in remote URLs are masked (`https://***@host/…`)
-before they reach any array, toast or table.
+operation. Tags: create (`n`, 05) refuses empty repositories,
+leading-dash/whitespace/`check-ref-format`-invalid and duplicate names, then
+tier1-confirms; annotated messages go through the shared `gt_edit_msg`
+(`$EDITOR` temp file, `#` lines stripped, one-line fallback), signing stays
+shell-only. Delete (`d`, 05) is local-only and tier2 (type the name). Push
+(`p`; `T` for all tags, tier2 = type `tags`) runs in the background through
+`gt_net_many push` — one refspec per invocation (`NET_REMOTE` +
+`GT_PUSH_SPEC`, caller resolves origin-else-first), the BatchMode env of
+fetch/pull, never forced; deleting a remote tag/branch lands with the
+remotes phase. Branch push (`p`, 01/03) pushes the current branch only:
+per-repo remote is the upstream's remote (refspec `branch:upstream-branch`)
+else origin/first with `-u` set in the same push; marks push each repo's
+current branch through one `gt_net_many push` of composite items
+(path US remote US spec US uflag), skip-counted like pull. One tier1
+confirm lists branch, remote, ahead and dirty state (uncommitted changes
+are allowed but never pushed); detached/empty/no-remote/op-in-progress are
+refused by `gt_push_block`. A non-fast-forward rejection toasts git's fatal
+line plus the pull --ff-only hint; `--force` is never offered. Commit
+(`C`, 02) commits staged files only (tier1 confirm names the count;
+unstaged/untracked stay, never `-a`); the message comes from
+`gt_edit_msg` (editor temp file primary, one-line `ask` fallback) and
+runs through `run_shown git commit -F/-m` so hooks stay visible —
+`--no-verify` is never offered, and the success toast's subject passes
+`ctl_clean`. Amend (`A`, tier3 = type `amend`) refuses detached, op in
+progress, conflicts, empty and any HEAD already on its upstream
+(`merge-base --is-ancestor`); keep-message uses `--no-edit`, edit
+prefills the current message in the editor (the no-editor fallback is
+subject-only and says so). An untracked-but-pushed branch with no
+upstream is not detected — shell territory. Remotes (07): add (`i`, form
+with inline name/URL validation; duplicates refused against the loaded list
+and by git itself), rename (`n`, tier1), set-url (`e`, fetch or push; a URL
+containing `***` is refused — credentialed URLs are edited in a shell),
+delete (`d`, tier2 = type the name; its tracking branches go too), fetch-one
+(`F`, alias `x`: single-remote prune fetch through `gt_net_many`, other
+remotes' fetched buckets untouched by design), push current branch to the
+selected remote (`p`, tier1; `-u` when the selected remote is not the
+upstream's). Remote-ref delete (`D` on 03/05, tier2 = type the branch/tag
+name) pushes `--delete refs/heads|tags/<name>` in the background; the
+default branch name is refused locally before asking. Remote HEAD repair
+(`remote set-head`) stays shell-only (P4.7 skipped: `gt_default` already
+reads `refs/remotes/<r>/HEAD`; repair is rare and ls-remote-shaped). History
+reads (`H`/`B` on 02, `G` on 06) are pager-only: `log --follow -- <path>` and
+`blame -- <path>` (both refuse untracked files with a toast) and a prompted
+`log -S <pattern> -- .`; the in-sheet list stays the lazy 1000-commit job
+(P0), the full graph stays on `L`. Worktrees (01 detail section + `W` menu;
+gate recorded in PLAN): add via form (path + branch, `-b` creation optional;
+a branch checked out elsewhere is refused by git), remove is tier2 (type the
+full listed path; the main worktree is refused; never `--force` — dirty or
+locked removals fail to the shell), prune tier1. `gt_ensure_detail` loads
+the detail arrays in the foreground when 01 has not read them; post-action
+invalidation is `after_change` clearing detail state as usual. Submodules:
+`Y` (01, tier1) runs `submodule update --init` non-recursive. Clean (`c`,
+01/02, tier3 = type `clean`): the `clean -nd` preview is the contract,
+execution is `clean -fd` only (never `-x`; ignored files survive), refused
+during an operation. Housekeeping (`K`, 01): `gc --auto` (tier1),
+`count-objects -v` (read-only), `reflog expire --expire=now --all` (tier3 =
+type `expire`). Stash create (`n`, 04) prompts a message (Enter = git
+default) and an untracked choice, then tier1-confirms. Clone options (depth/branch/
+single-branch/recurse, form-validated) and init (`i` menu `n`, refuses an
+existing `.git`, offers the parent as a scanned root) ride the add form.
+Probe v2 (tag summary on REPOS rows, marks on CHANGES) stays deferred:
+no measured-equal timing evidence exists, so the probe keeps its
+2-process budget untouched (P7.7 gate not met). Merge (`M`, tier1), rebase (`R`, tier2 =
+type the branch name: switch first when needed, onto `<remote>/<default>`
+only, refused when the branch tip is already on its upstream), cherry-pick
+(`y`) and revert (`Y`, editor message via `gt_edit_msg`, then
+`revert --no-commit` + `commit -F`; merge commits refused — shell `-m 1`)
+share `gt_op_block` (op/conflicts refused; merge/rebase also require a clean
+tracked tree, untracked allowed). A stopped operation shows on 02 CHANGES;
+`X` (01/03/06) aborts by kind (`merge|rebase|cherry-pick|revert --abort`,
+bisect shell-only) behind tier1. Conflict resolution and `rebase --continue`
+stay in the shell. Branch create (`n`) starts from the selected branch (no
+switch; tag-start deferred), rename (`N`) refuses the checked-out branch.
+`w` gains a local/remote menu: a remote branch creates a tracking local
+branch (or switches to the existing local of that name). Fetch keeps git's default tag-following; there is
+deliberately no `--prune-tags` (it would delete offline-created local tags).
+Repos rows carry no tag summary: the probe-summary sub-step was deferred at
+its timing gate (detail-only). Credentials in remote URLs are masked
+(`https://***@host/…`) before they reach any array, toast or table — the
+remotes view goes through
+the masking `gt_view_remotes`, never raw `git remote -v`.
 
 Verified (2026-12-03, Windows 11 Git Bash, git 2.55): frames, scratch-repo
 actions and Linux (`alpine` busybox find) — see `tools/git/PLAN.md`.
 Not verified: macOS (BSD `find -mmin`, `/bin/bash` 3.2 by reading only), a
 real TTY, VS Code opening, ssh fetches with a passphrase-protected key.
+G1 P0–P1 (2026-12-19, Windows Git Bash): `check-frames.sh --quick git` 1206
+frames clean (1026 before), `check.sh --quick --no-frames` all 11 passed
+(frames skipped there, run separately), scratch tests green for the hist/remt
+loaders, tag create (lightweight + annotated via a stub editor), invalid and
+duplicate refusal, typed delete, and tag push / push-all to a bare origin.
+Not re-verified there: the full frame sweep, a real TTY push over https/ssh.
+P2 (same day): scratch push tests green — ahead push, dirty tree pushes the
+commit only, non-fast-forward refused with the pull hint, `-u` sets the
+upstream, every `gt_push_block` reason, marks pushing one repo and skipping
+a remote-less one; frames 1206 clean. P3 (same day): scratch commit/amend
+tests green — staged-only commit, empty-message and failing-hook aborts,
+control-char subject cleaned in the toast, amend keep/edit on a local HEAD,
+pushed and detached amend refused; frames 1206 clean. P4 (same day):
+scratch remote tests green — add (valid/duplicate/invalid), rename
+(duplicate refused, then renamed), masked set-url refused + push-url set,
+typed delete, fetch-one advancing only the selected remote, `D` deleting a
+remote tag and branch with locals surviving, `p` pushing to the selected
+remote and setting its upstream; no credential substring in captured
+output; frames 1206 clean. P5 (same day): scratch history tests green —
+`H` pages a follow-log, `B` pages blame, untracked files refused with a
+toast and no pager, `G` pages `log -S` (the real search verified to find
+its commit), empty-repo and detached-HEAD history jobs, a 300-char subject
+kept whole for the list clipper; frames 1266 clean (histempty added). P6
+(same day): scratch merge/rebase tests green — ff merge, conflicted merge
+stopped then `X` abort restored a clean tree, rebase of a local branch
+(switch + onto origin/main), pushed-branch rebase refused, cross-branch
+cherry-pick (after the history job went `--all`), revert with an editor
+message, branch create/rename guards, remote-branch checkout tracking;
+frames 1266 clean, P5 scratch re-run green. Two bugs were caught by the
+scratch tests before landing: `checkout -- <branch>` parses as a pathspec,
+and a HEAD-only history made cherry-pick unreachable. P7 (same day):
+scratch tests green — worktree add (existing + new branch), typed remove,
+prune; submodule `--init` update; stash create with untracked included;
+clean preview+execute with the ignored file surviving (`-x` never used);
+housekeeping count/gc/expire (typo refused); shallow single-branch clone
+via `file://`; init mode. Frames 1266 clean.

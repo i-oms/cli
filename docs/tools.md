@@ -329,10 +329,10 @@ run, schedule, what they start) and **boot** (the slowest units from
 | <kbd>i</kbd> · <kbd>d</kbd>     | new service from a template (command, user, working folder, restart policy, type, environment, wait for the network) · remove a service you created (never one a package installed; on Windows `sc delete` after saving the SCM record, and the binary stays on disk) |
 | <kbd>S</kbd>                    | switch between system and user services (systemd, launchd)                                                                                                                                                                                                            |
 
-**Safety.** Stopping, masking or disabling a core service (dbus, journald,
-logind, networking, sshd, …) asks first. Over SSH, restarting `sshd` runs
-`sshd -t` first and is refused when the config test fails; stopping or
-masking it asks you to type its name. Template units (`name@.service`)
+**Safety.** Stopping, restarting, masking or disabling a core service (dbus,
+journald, logind, networking, sshd, …) asks first. Restarting `sshd` runs
+`sshd -t` first when sshd is found and is refused when the config test fails;
+stopping or masking it asks you to type its name. Template units (`name@.service`)
 appear once, with their running instances; Enter starts a new one.
 
 ## `ports`: what is listening, who owns it, and live connections
@@ -737,24 +737,35 @@ depth = folder levels searched, default 3; `~` is your home). Every
 repository below those folders shows up — worktrees and nested repos too;
 `node_modules`, `vendor`, virtualenvs and caches are skipped.
 
-Four sheets: **repos** (state, ahead/behind, branch, last commit, remote,
+Seven sheets: **repos** (state, ahead/behind, branch, last commit, remote,
 default branch, stashes, when it was last fetched, and what needs
-attention), then **changes**, **branches** and **stashes** of the repository
-selected on the first sheet.
+attention), then **changes**, **branches**, **stashes** and **tags** of the
+repository selected on the first sheet, plus **history** (recent commits) and
+**remotes** (masked URLs and tracking-branch counts; add, rename, edit,
+delete, fetch and push there). Worktrees and submodules of the selected
+repository list in its detail pane (`W`/`Y` act there).
 
-| Key                                        | Action                                                                                                                                                                                                                                            |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd> · <kbd>o</kbd>            | repos: a shell in the repository · changes: diff · branches: log · stashes: show                                                                                                                                                                  |
-| <kbd>F</kbd> · <kbd>P</kbd>                | fetch (`--all --prune`) · pull, fast-forward only; with marks (<kbd>Space</kbd>, <kbd>a</kbd>) on every marked repository. A pull is refused on uncommitted changes, conflicts, a rebase/merge in progress, a detached HEAD or a missing upstream |
-| <kbd>t</kbd>                               | changes: stage / unstage (a conflict: mark resolved) · stashes: apply or pop                                                                                                                                                                      |
-| <kbd>d</kbd>                               | changes: discard (untracked folders need their name typed) · branches: delete (unmerged ones need the name typed) · stashes: drop                                                                                                                 |
-| <kbd>w</kbd> · <kbd>x</kbd>                | switch to a branch · delete branches whose upstream is gone                                                                                                                                                                                       |
-| <kbd>v</kbd> · <kbd>L</kbd> · <kbd>e</kbd> | status + log / diff · the whole graph · open in VS Code or `$EDITOR`                                                                                                                                                                              |
-| <kbd>i</kbd> · <kbd>E</kbd> · <kbd>S</kbd> | add a folder or clone a URL into one · edit `roots.conf` · sort (attention / name / last commit)                                                                                                                                                  |
+| Key                                                                      | Action                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd>                                          | repos: a shell in the repository · changes: diff · branches: log · stashes: show · tags: show · history: show commit · remotes: view (masked)                                                                                                     |
+| <kbd>F</kbd> · <kbd>P</kbd>                                              | fetch (`--all --prune`) · pull, fast-forward only; with marks (<kbd>Space</kbd>, <kbd>a</kbd>) on every marked repository. A pull is refused on uncommitted changes, conflicts, a rebase/merge in progress, a detached HEAD or a missing upstream |
+| <kbd>t</kbd>                                                             | changes: stage / unstage (a conflict: mark resolved) · stashes: apply or pop                                                                                                                                                                      |
+| <kbd>d</kbd>                                                             | changes: discard (untracked folders need their name typed) · branches: delete (unmerged ones need the name typed) · stashes: drop · tags: delete local tag (name typed; a pushed copy survives) · remotes: delete (name typed)                    |
+| <kbd>n</kbd> · <kbd>p</kbd> · <kbd>T</kbd>                               | tags: new tag on HEAD (lightweight or annotated; annotated message in your editor) · push the selected tag · push all tags (type `tags`); pushes run in the background and are never forced                                                       |
+| <kbd>p</kbd>                                                             | repos/branches: push the current branch (one confirm lists branch, remote and ahead count; sets the upstream when there is none; uncommitted changes stay behind; never forced)                                                                   |
+| <kbd>C</kbd> · <kbd>A</kbd>                                              | changes: commit staged files (message in your editor; hooks run visibly) · repos/branches: amend HEAD (type `amend`; refused on a detached HEAD or when HEAD is already pushed)                                                                   |
+| <kbd>i</kbd> · <kbd>n</kbd> · <kbd>e</kbd> · <kbd>F</kbd>                | remotes: add a remote (form) · rename (confirm) · set fetch/push URL (a masked `***` URL is refused — edit credentialed URLs in a shell) · fetch only this remote (pruning)                                                                       |
+| <kbd>D</kbd>                                                             | branches/tags: delete the remote branch/tag (type its name; the local branch/tag stays)                                                                                                                                                           |
+| <kbd>H</kbd> · <kbd>B</kbd> · <kbd>G</kbd>                               | changes: file history / blame in the pager (untracked files refused) · history: search every commit for a text (`log -S`, in the pager)                                                                                                           |
+| <kbd>M</kbd> · <kbd>R</kbd> · <kbd>y</kbd> · <kbd>Y</kbd> · <kbd>X</kbd> | branches: merge · rebase onto the default branch (type the branch name; a pushed branch is refused) · history: cherry-pick · revert (message in your editor) · repos/branches/history: abort the operation in progress                            |
+| <kbd>W</kbd> · <kbd>Y</kbd> · <kbd>c</kbd> · <kbd>K</kbd>                | repos: worktrees menu (add / remove / prune) · update all submodules · delete untracked files (preview first, type `clean`; ignored files stay) · housekeeping (gc, object count, reflog expire)                                                  |
+| <kbd>w</kbd> · <kbd>x</kbd>                                              | switch to a branch (local, or create + track a remote one) · delete branches whose upstream is gone (on remotes: fetch/prune this remote)                                                                                                         |
+| <kbd>v</kbd> · <kbd>L</kbd> · <kbd>e</kbd>                               | status + log / diff · the whole graph · open in VS Code or `$EDITOR`                                                                                                                                                                              |
+| <kbd>i</kbd> · <kbd>E</kbd> · <kbd>S</kbd>                               | add a folder, clone a URL (depth / branch / single-branch / submodules options), or init a new repository · edit `roots.conf` · sort (attention / name / last commit)                                                                             |
 
 The scan never takes a lock (`GIT_OPTIONAL_LOCKS=0`) and never touches the
 network: ahead/behind is as fresh as your last fetch, and the detail pane
-says when that was. Fetches and pulls run without prompts in the
+says when that was. Fetches, pulls and tag pushes run without prompts in the
 background (`GIT_TERMINAL_PROMPT=0`, ssh in batch mode); a repository that
 needs a password reports it — press `Enter` for a shell there. Remote URLs
 are shown with any credentials masked. A repository owned by another user

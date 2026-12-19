@@ -9,6 +9,47 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **Update-available popup in the toolbox.** Opening `toolbox` checks the
+  remote at most once a day in the background; when a newer `vX.Y.Z`
+  release exists, a popup shows it (any key dismisses and snoozes that
+  version on the build that dismissed it, so an older checkout still sees
+  the release). `U` checks on demand; `TOOLBOX_NO_UPDATE_CHECK=1`
+  disables the automatic check.
+- **`git`: tags, history and remotes (Repos sheets 05–07).** The Tags
+  sheet lists every tag (annotated or lightweight, marked when it points
+  at HEAD) with create (lightweight, or annotated with the message in your
+  editor), name-typed local delete, and background push of one tag or all
+  tags — never forced. History lists recent commits with decorations and
+  a show view; Remotes lists each remote's masked fetch/push URLs and
+  tracking-branch count. Fetch keeps git's default tag-following.
+- **`git`: push from Repos.** `p` on Repos/Branches pushes the current
+  branch in the background (marks included), confirming branch, remote
+  and ahead count first and setting the upstream when there is none.
+  Uncommitted changes stay behind, a non-fast-forward push is refused
+  with git's message, and force push is never offered.
+- **`git`: commit and amend from Repos.** `C` on Changes commits the
+  staged files with a message from your editor (hooks run visibly, no
+  `--no-verify` shortcut); `A` amends HEAD behind a typed `amend` and
+  refuses when HEAD is detached or already pushed.
+- **`git`: manage remotes from Repos.** On Remotes: add, rename, edit
+  fetch/push URLs (masked credential URLs are refused), delete (name
+  typed), fetch just one remote, and push the current branch to the
+  selected remote. `D` deletes a branch or tag on its remote (name
+  typed) while the local copy stays.
+- **`git`: history searches.** `H` shows a file's history and `B` its
+  blame from Changes; `G` on History searches all commits for a text
+  (`log -S`) in the pager.
+- **`git`: merge, rebase, pick and revert from Repos.** Merge or rebase
+  a branch (rebasing a pushed branch is refused), cherry-pick or revert
+  any commit in History, abort a stopped operation with `X`, create and
+  rename branches, and check out a remote branch as a new tracking
+  local — all behind typed confirmations where history is rewritten.
+- **`git`: worktrees, submodules and cleanup (finishing G1).** Worktrees
+  list in the Repos detail pane with add/remove/prune (`W`), submodules
+  list and update with `Y`, untracked cleanup behind a typed `clean`
+  preview contract (`c`), gc/object-count/reflog-expire housekeeping
+  (`K`), stash creation from Stashes, clone options (depth, branch,
+  single-branch, submodules) and new-repository init in the add menu.
 - **`db`: search engines.** Elasticsearch, OpenSearch, Typesense and
   Meilisearch, grouped under their own heading on servers. Browse indexes,
   fields and documents (filter, order, count); manage indexes (create,
@@ -38,6 +79,10 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **`services` now asks before restarting a core service.** Restarting a unit
+  in its `CRITICAL` list (dbus, journald, networking, sshd, …) ran with no
+  warning; it now asks first like stop/mask/disable, and an sshd restart runs
+  `sshd -t` first when sshd is found.
 - **`users`: sudo rules for other hosts no longer count.** A rule such as
   `bob db1 = (ALL) ALL` made bob an admin on every machine, so the last-admin
   guard could let the real last admin go. Host names, full names, wildcards,

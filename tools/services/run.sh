@@ -123,8 +123,9 @@ TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
 
-# Units whose loss cuts the operator off or breaks the system: stop, mask and
-# disable ask first (DESIGN.md §6 "confirm before anything destructive").
+# Units whose loss cuts the operator off or breaks the system: stop, restart,
+# mask and disable ask first (DESIGN.md §6 "confirm before anything
+# destructive").
 CRITICAL=" dbus systemd-journald systemd-logind systemd-udevd systemd-networkd systemd-resolved NetworkManager networking network wpa_supplicant ssh sshd udev devfs localmount "
 
 # --- Platform helpers (tool-local: --list runs without lib/tui.sh) ----------
@@ -1867,7 +1868,6 @@ needs_guard() { # verb unit -> 0 when the change could cut the operator off
 	local u=${2%.service}
 	case $1 in stop | restart | mask | disable) ;; *) return 1 ;; esac
 	if is_ssh_unit "$u" && [[ -n ${SSH_CONNECTION:-} ]]; then return 0; fi
-	case $1 in restart) return 1 ;; esac
 	case $CRITICAL in *" $u "*) return 0 ;; esac
 	return 1
 }

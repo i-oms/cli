@@ -9,7 +9,7 @@
 #  It then shows up in `./cli.sh list` and runs as `./cli.sh <name> [args…]`.
 #
 #  Keys   ↑↓ / j k  move      Enter / o  run      /  search
-#         s settings        ? help             q  quit
+#         s settings   U check updates   ? help   q  quit
 #  Mouse  click row = select · click again = run · wheel = scroll
 #  Config tools/<name>/tool.conf · settings.conf (UI prefs, saved by s)
 #
@@ -822,6 +822,207 @@ cmd_update() {
 	return 0
 }
 
+# --- Update-available check ---------------------------------------------------
+# Once a day the toolbox TUI asks the origin remote for its newest vX.Y.Z tag
+# (git ls-remote, in a background job after the first frame) and, when that tag
+# is newer than this checkout's version, puts up the shared update box
+# (lib/tui.sh draw_update_box). The result is cached in `.update-check` next
+# to cli.sh — checked epoch, newest tag seen, the tag the user dismissed and
+# the build that dismissed it (that version then stays quiet on that build
+# until an even newer one appears). A cache written before this field existed
+# has no build to attribute the snooze to, so it does not suppress a popup.
+# Failed attempts cache the try time too, so an offline machine is not asked
+# every launch. TOOLBOX_NO_UPDATE_CHECK=1 turns the automatic check off; the U
+# key in the TUI always checks on demand. Git checkouts with an origin remote
+# only: a tarball copy has no remote to ask and `update` cannot run there.
+UPD_TTL=86400
+UPD_C_CHECKED=0
+UPD_C_LATEST=""
+UPD_C_DISMISSED=""
+UPD_LATEST=""
+UPD_DISMISSED=""
+UPD_C_SNOOZE_BASE=""
+UPD_CHECKING=0
+UPD_MANUAL=0
+
+upd_now() { # -> UPD_NOW: epoch seconds (EPOCHSECONDS is a builtin on bash 5)
+	UPD_NOW=${EPOCHSECONDS:-}
+	[[ $UPD_NOW =~ ^[0-9]+$ ]] || UPD_NOW=$(date +%s 2>/dev/null)
+	[[ $UPD_NOW =~ ^[0-9]+$ ]] || UPD_NOW=0
+}
+
+upd_cache_read() { # .update-check -> UPD_C_CHECKED / UPD_C_LATEST / UPD_C_DISMISSED / UPD_C_SNOOZE_BASE
+	UPD_C_CHECKED=0
+	UPD_C_LATEST=""
+	UPD_C_DISMISSED=""
+	UPD_C_SNOOZE_BASE=""
+	local f="$ROOT/.update-check" k v
+	[[ -r $f ]] || return 0
+	while IFS='=' read -r k v || [[ -n ${k:-} ]]; do
+		k=${k%$'\r'}
+		v=${v%$'\r'}
+		case $k in
+		checked) [[ $v =~ ^[0-9]+$ ]] && UPD_C_CHECKED=$v ;;
+		latest) [[ $v =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] && UPD_C_LATEST=$v ;;
+		dismissed) [[ $v =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] && UPD_C_DISMISSED=$v ;;
+		snooze_base)
+			[[ $v =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] &&
+				UPD_C_SNOOZE_BASE=$v
+			;;
+		esac
+	done <"$f"
+	return 0
+}
+
+upd_cache_write() { # latest [checked epoch] -> rewrite the cache, keeping the snooze
+	local latest=$1 checked=${2:-} f="$ROOT/.update-check" tmp snooze_base
+	[[ $latest =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || latest=""
+	[[ $checked =~ ^[0-9]+$ ]] || {
+		upd_now
+		checked=$UPD_NOW
+	}
+	snooze_base=${UPD_C_SNOOZE_BASE:-}
+	[[ $snooze_base =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || snooze_base=""
+	tmp="$f.tmp.$$"
+	{
+		printf 'checked=%s\n' "$checked"
+		printf 'latest=%s\n' "$latest"
+		printf 'dismissed=%s\n' "$UPD_C_DISMISSED"
+		printf 'snooze_base=%s\n' "$snooze_base"
+	} >"$tmp" 2>/dev/null || return 1
+	mv "$tmp" "$f" 2>/dev/null || {
+		rm -f "$tmp"
+		return 1
+	}
+	UPD_C_CHECKED=$checked
+	UPD_C_LATEST=$latest
+	UPD_C_SNOOZE_BASE=$snooze_base
+	return 0
+}
+
+upd_due() { # 0 when the automatic check is due (no cache, or a day old)
+	upd_cache_read
+	upd_now
+	((UPD_NOW - UPD_C_CHECKED >= UPD_TTL))
+}
+
+upd_base_tag() { # -> UPD_BASE: this build's release tag, '' for a dev build
+	UPD_BASE=${TOOLBOX_VERSION%%+dev}
+	[[ $UPD_BASE =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || UPD_BASE=""
+}
+
+upd_latest_remote() { # newest vX.Y.Z tag on origin; prints it, or nothing
+	command -v git >/dev/null 2>&1 || return 0
+	local out line tag best=""
+	out=$(git -C "$ROOT" ls-remote --tags --refs origin 2>/dev/null) || return 0
+	while IFS= read -r line; do
+		case $line in
+		*"refs/tags/"*) tag=${line##*refs/tags/} ;;
+		*) continue ;;
+		esac
+		tag=${tag%$'\r'}
+		[[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || continue
+		if [[ -z $best ]] || version_gt "$tag" "$best"; then best=$tag; fi
+	done <<EOF
+$out
+EOF
+	printf '%s' "$best"
+}
+
+upd_check_job() { # background worker: refresh the cache from origin
+	upd_cache_read
+	local latest=""
+	if command -v git >/dev/null 2>&1 && [[ -e $ROOT/.git ]]; then
+		latest=$(upd_latest_remote)
+	fi
+	# An unreachable remote keeps the last tag seen (and the try time), so a
+	# known-newer release does not go quiet just because we are offline now.
+	[[ -n $latest ]] || latest=$UPD_C_LATEST
+	upd_cache_write "$latest"
+}
+
+upd_maybe_popup() { # manual: cache values -> popup, or a toast when asked by hand
+	local manual=${1:-0}
+	upd_base_tag
+	if [[ -z $UPD_BASE ]]; then
+		((manual)) && toast "no released version to compare (this build is $TOOLBOX_VERSION)" "$YE"
+		return 0
+	fi
+	if [[ -z $UPD_LATEST ]]; then
+		((manual)) && toast "update check failed — no remote tags seen" "$YE"
+		return 0
+	fi
+	if version_gt "$UPD_LATEST" "$UPD_BASE"; then
+		# Snoozed: this exact version was dismissed on this same build and
+		# nobody asked now. A snooze from another build (or a cache written
+		# before the build was recorded) must not silence this one.
+		if [[ $UPD_LATEST == "$UPD_DISMISSED" && -n $UPD_C_SNOOZE_BASE &&
+			$UPD_C_SNOOZE_BASE == "$UPD_BASE" ]] && ! ((manual)); then
+			return 0
+		fi
+		UPD_FROM=$UPD_BASE
+		UPD_TO=$UPD_LATEST
+		UPD_CMD="toolbox update"
+		UPD_POPUP=1
+	elif ((manual)); then
+		toast "up to date ($UPD_BASE)" "$GR"
+	fi
+	return 0
+}
+
+upd_apply() { # a check job finished: cache -> popup/toast decision
+	upd_cache_read
+	UPD_LATEST=$UPD_C_LATEST
+	UPD_DISMISSED=$UPD_C_DISMISSED
+	upd_maybe_popup "$UPD_MANUAL"
+	UPD_MANUAL=0
+	UPD_CHECKING=0
+}
+
+upd_seed_popup() { # startup: popup straight from the cache, no job needed
+	upd_cache_read
+	UPD_LATEST=$UPD_C_LATEST
+	UPD_DISMISSED=$UPD_C_DISMISSED
+	upd_maybe_popup 0
+}
+
+upd_start_check() { # manual -> 0 when the background check is running
+	local manual=${1:-0}
+	if ((UPD_CHECKING)); then
+		# Asking again mid-check only upgrades that check to a manual one.
+		if ((manual)); then
+			UPD_MANUAL=1
+			toast "checking for updates…" "$YE"
+		fi
+		return 1
+	fi
+	# The stamp job (run_tui) owns the one background slot first; bash's
+	# dynamic scope lets this see its local `stamping` (unset elsewhere).
+	if ((manual && ${stamping:-0})); then
+		toast "startup check still running — try again in a moment" "$YE"
+		return 1
+	fi
+	((manual)) && UPD_MANUAL=1
+	if bg_start upd_check_job; then
+		UPD_CHECKING=1
+		return 0
+	fi
+	UPD_MANUAL=0
+	((manual)) && toast "could not start the update check" "$YE"
+	return 1
+}
+
+upd_dismiss() { # popup answered: snooze this version in the cache
+	UPD_POPUP=0
+	[[ -n $UPD_TO ]] || return 0
+	upd_cache_read
+	UPD_C_DISMISSED=$UPD_TO
+	[[ -n $UPD_BASE ]] && UPD_C_SNOOZE_BASE=$UPD_BASE
+	# Keep the original try time: dismissing must not restart the daily clock.
+	upd_cache_write "$UPD_C_LATEST" "$UPD_C_CHECKED"
+	UPD_DISMISSED=$UPD_TO
+}
+
 # --- State ------------------------------------------------------------------
 SEL=0
 OFF=0
@@ -1041,9 +1242,11 @@ render_full() {
 
 	joint_rule_to _r "$cols" "$lw" "┴"
 	L+=("${RU}${_r}${R}")
-	local keys
+	local keys updseg=""
 	if ((cols >= 108)); then
-		keys="  ${B}↑↓${R}${DI} move   ${R}${B}Enter${R}${DI} run   ${R}${B}←→${R}${DI} tabs   ${R}${B}/${R}${DI} search   ${R}${B}r${R}${DI} rescan   ${R}${B}s${R}${DI} settings   ${R}${B}?${R}${DI} help   ${R}${B}q${R}${DI} quit${R}"
+		# U joins the legend only where the plain row still fits the width.
+		((cols >= 124)) && updseg="${B}U${R}${DI} updates   ${R}"
+		keys="  ${B}↑↓${R}${DI} move   ${R}${B}Enter${R}${DI} run   ${R}${B}←→${R}${DI} tabs   ${R}${B}/${R}${DI} search   ${R}${B}r${R}${DI} rescan   ${R}${updseg}${B}s${R}${DI} settings   ${R}${B}?${R}${DI} help   ${R}${B}q${R}${DI} quit${R}"
 	else
 		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} run  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help  ${R}${B}q${R}${DI} quit${R}"
 	fi
@@ -1202,6 +1405,7 @@ draw_help() {
 		"${B}/${R}              search tools"
 		"${B}s${R}              settings (accent, colors, layout)"
 		"${B}r${R}              rescan tools/"
+		"${B}U${R}              check for updates"
 		"${B}u${R}              remove the ${COMMAND_NAME} command"
 		"${B}?${R}              toggle this help"
 		"${B}q${R}              quit"
@@ -1262,6 +1466,8 @@ remove_command() {
 	case $shim in */*) dir=${shim%/*} ;; esac
 
 	stamping=0 # term_open stops run_tui's background stamp job
+	UPD_CHECKING=0
+	UPD_MANUAL=0
 	term_open "Remove the $name command"
 	printf '  command : %s\n' "$shim"
 	printf '  keeps   : this folder, your settings and every tool\n\n'
@@ -1371,6 +1577,18 @@ handle_ev() {
 		return 0
 	fi
 
+	# The update-available box is modal: the first key or click only puts it
+	# away (and snoozes that version); it does not also act as that key.
+	# Search and settings already returned above, and draw_frame keeps the
+	# box under HELP, so while HELP is open it simply waits.
+	if ((UPD_POPUP && ! HELP)); then
+		case "$EV" in
+		RESIZE | NONE | TICK) ;;
+		*) upd_dismiss ;;
+		esac
+		return 0
+	fi
+
 	case "$EV" in
 	RESIZE) return 0 ;; # read_ev already measured the new size (size_changed)
 	NONE) return 0 ;;
@@ -1391,6 +1609,7 @@ handle_ev() {
 	END | KEY:G) SEL=$((COUNT > 0 ? COUNT - 1 : 0)) ;;
 	ENTER | KEY:o) launch_selected ;;
 	KEY:/) SEARCHING=1 ;;
+	KEY:U) upd_start_check 1 ;;
 	KEY:u) remove_command ;;
 	KEY:s)
 		SETTINGS=1
@@ -1443,6 +1662,15 @@ run_tui() {
 		want_stamp=1
 	fi
 
+	# Update check (see upd_check_job): seed the popup from the cache at
+	# once, and queue one background check when the cache is a day old.
+	# It runs after the stamp job, which owns the same bg slot first.
+	local upd_want=0
+	if [[ -z ${TOOLBOX_NO_UPDATE_CHECK:-} ]]; then
+		upd_seed_popup
+		upd_due && upd_want=1
+	fi
+
 	while :; do
 		if ((stamping)); then
 			bg_poll
@@ -1450,6 +1678,15 @@ run_tui() {
 				stamping=0
 				draw=1
 				resolve_version "$ROOT"
+				# A version stamped just now is the one to compare against.
+				[[ -z ${TOOLBOX_NO_UPDATE_CHECK:-} ]] && upd_seed_popup
+			fi
+		fi
+		if ((UPD_CHECKING)); then
+			bg_poll
+			if (($? != 1)); then # finished or died: the cache says what happened
+				draw=1
+				upd_apply
 			fi
 		fi
 		((draw || FR_DIRTY)) && draw_due
@@ -1458,8 +1695,11 @@ run_tui() {
 		if ((want_stamp)); then
 			want_stamp=0
 			bg_start stamp_release && stamping=1
+		elif ((upd_want && ! stamping && ! UPD_CHECKING)); then
+			upd_want=0
+			upd_start_check 0
 		fi
-		if ((stamping)); then EV_TICK=$TICK_TMO; else EV_TICK=0; fi
+		if ((stamping || UPD_CHECKING)); then EV_TICK=$TICK_TMO; else EV_TICK=0; fi
 		read_ev || break
 		if [[ $EV == TICK ]]; then
 			draw=0 # the stamp job has no spinner: nothing on screen changes

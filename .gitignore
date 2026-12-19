@@ -26,6 +26,10 @@ tools/disk/bookmarks.conf
 # install/update/version and bootstrap; the project version is read from it.
 .toolbox-release
 
+# Update-check cache: when the remote was last asked for its newest tag,
+# that tag, and the version whose popup was dismissed (snoozed).
+.update-check
+
 # Verification scratch space and rendered terminal frames
 .tui-test/
 *.bin

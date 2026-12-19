@@ -37,6 +37,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | R1  | `check.sh` + CI on Linux, macOS, Windows                              | blocked — step 8 waits for the owner's first push, then the three CI logs |
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
+| U1  | Update-available popup in dispatcher TUI                              | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -66,6 +67,57 @@ Goal: a CI run finishes in minutes. Measured on Windows: `check.sh --quick
 3. [ ] Verify: YAML parses; `bash check.sh --quick --no-frames` passes here;
        first real proof is the next PR run on GitHub.
        Follow-up (not in C2): bound each cache `du` in `disk --list` with `ut_tmo`.
+
+### U1 — Update-available popup in the dispatcher TUI (2026-12-19)
+
+Goal: when the git remote has a `vX.Y.Z` release newer than this checkout,
+the toolbox TUI shows a popup instead of the user running
+`cli.sh update --check` by hand.
+
+Decisions (owner, 2026-12-19):
+
+- Dispatcher TUI only (`toolbox` with no args); no tool shows it, and
+  non-interactive output (`list`, `version`, `<tool>`) is unchanged.
+- Modal overlay box: current -> new version plus the `toolbox update`
+  command. Any key or click dismisses it and consumes that press. It waits
+  (does not draw or consume keys) while HELP, SETTINGS or search is open.
+- Automatic check at most once a day, in the background after the first
+  frame (sequenced after the existing stamp job): `git ls-remote --tags
+origin`, newest `vX.Y.Z` picked with the existing `version_gt`. Result
+  cached in `.update-check` next to `cli.sh` (git-ignored):
+  `checked` epoch, `latest` tag, `dismissed` tag. Failed/offline attempts
+  cache the try time too. Dismissing snoozes that exact version; a newer
+  release than the dismissed one pops up again.
+- `U` in the dispatcher TUI forces a fresh check (explicit press overrides
+  the cache age and the snooze; result shown as popup or toast).
+  `TOOLBOX_NO_UPDATE_CHECK=1` disables the automatic check only.
+- Silent skip, no message: no git, no `.git`, no `origin`, `TOOLBOX_VERSION`
+  is `dev` (no stamp to compare), or the newest remote tag is not newer
+  than the base of `vX.Y.Z` / `vX.Y.Z+dev`. Tarball copies are skipped
+  (`update` cannot run there anyway).
+
+Steps:
+
+1. [ ] `cli.sh`: `upd_check_job` (remote-tag scan -> cache file),
+       `upd_cache_read/write` helpers, popup state; sequence it in `run_tui`
+       after the stamp job via the existing `bg_start`/`bg_poll`; `U` key in
+       `handle_ev` + help line (+ footer at wide widths if frames allow).
+2. [ ] `lib/tui.sh`: `draw_frame` draws a generic update box (`draw_box`)
+       below HELP/SETTINGS precedence when the caller sets it; documented in
+       DESIGN.md §5.
+3. [ ] `frames.sh`: `update` fixture state (popup open).
+4. [ ] `.gitignore`: `.update-check`.
+5. [ ] Docs: AGENTS.md §4, README (update section), DESIGN.md, CHANGELOG.
+6. [ ] Verify: `bash -n`, `./check-theme.sh`, `./check.sh --quick`,
+       `./check-frames.sh --quick` for the dispatcher, plus a stubbed-`git`
+       harness (fake `ls-remote`): newer -> popup + cache, same -> silent,
+       dismissed -> silent, newer-than-dismissed -> popup, cache younger
+       than a day -> no job, offline failure -> try time cached, no-git /
+       dev version -> silent skip. Not verifiable here: a real TTY, macOS
+       bash 3.2 (say so in the closing message).
+
+Known limitations: git checkouts with an `origin` remote only; the check
+adds one background `ls-remote` per day (killed on exit, no watchdog).
 
 ## Roadmap (written 2026-12-11, nothing started)
 
@@ -364,8 +416,8 @@ smaller, confirmed items were left; each is a task of its own when taken up:
 - ssh: a ProxyJump hop `user@host` whose user contains the old host name
   gets the user rewritten; hops in other Include files are not followed; an
   existing tunnel directory is not checked for owner and mode.
-- services: restart of a `CRITICAL` unit other than ssh is not guarded;
-  the list has Linux names only.
+- services: the `CRITICAL` list has Linux names only; `win_edit`'s direct
+  restart (after its own y/N) bypasses `needs_guard`/`guard_run`.
 - env: the Windows user PATH is rebuilt from the scan (an entry added since
   is dropped), with no backup of the old value; `line_disable` comments out
   a line number without re-checking the line.
