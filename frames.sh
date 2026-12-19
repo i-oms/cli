@@ -76,7 +76,7 @@ fr_act() { # one frame of an action screen: the first key read ends the subshell
 frames_states() {
 	# No busy state: the dispatcher has no background job (the toast covers
 	# the status line). The full sweep adds the scrolled and broken rows.
-	printf '%s\n' list help settings search noresults toast compact smallfull tiny groupdata other groupsearch \
+	printf '%s\n' list help settings search noresults toast update compact smallfull tiny groupdata other groupsearch \
 		actinput actyesno actform actview actblocks actpick
 	((FR_QUICK)) && return 0
 	printf '%s\n' end missing
@@ -101,6 +101,10 @@ frames_apply() { # STATE
 	SET_ROW=0
 	TOAST=""
 	TOASTC=""
+	UPD_POPUP=0
+	UPD_FROM=""
+	UPD_TO=""
+	UPD_CMD=""
 	DENSITY=auto
 	FRAME_CLEAR=0
 	FR_COLS=""
@@ -122,6 +126,7 @@ frames_apply() { # STATE
 		QUERY="zzzz-no-tool"
 		;;
 	toast) TOAST="back from docker" TOASTC=$MU ;;
+	update) UPD_POPUP=1 UPD_FROM="v1.2.7" UPD_TO="v1.9.9" UPD_CMD="toolbox update" ;;
 	groupdata) GTAB=data ;;
 	other) GTAB=other ;;
 	groupsearch)

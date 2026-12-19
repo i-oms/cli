@@ -200,6 +200,10 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 - Settings: 3 rows (Accent, Colors, Layout) plus a dim hint row; active row gets
   a `▌` marker and bold label; values shown as `◀ value ▶`; width
   `max(30, longest line + 4)` clamped to `cols - 4`.
+- Update available: the same centered box naming the current and new version
+  and the update command. Drawn below Help/Settings and hidden while
+  searching; where the caller shows it, it is modal (the first key dismisses
+  it and does not also act). Only the dispatcher sets it today.
 
 ### Rules for width math
 

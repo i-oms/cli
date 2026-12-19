@@ -9,6 +9,12 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **Update-available popup in the toolbox.** Opening `toolbox` checks the
+  remote at most once a day in the background; when a newer `vX.Y.Z`
+  release exists, a popup shows it (any key dismisses and snoozes that
+  version on the build that dismissed it, so an older checkout still sees
+  the release). `U` checks on demand; `TOOLBOX_NO_UPDATE_CHECK=1`
+  disables the automatic check.
 - **`git`: tags, history and remotes (Repos sheets 05–07).** The Tags
   sheet lists every tag (annotated or lightweight, marked when it points
   at HEAD) with create (lightweight, or annotated with the message in your
