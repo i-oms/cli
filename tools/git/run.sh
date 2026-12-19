@@ -2,13 +2,13 @@
 # ============================================================================
 #  REPOS  (part of CLI TOOLBOX; shows the toolbox release version)
 #  Every git repository under your folders: status, branches, stashes, sync.
-#  Sheets 01 repos  02 changes  03 branches  04 stashes (of the picked repo)
-#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–4  a sheet
+#  Sheets 01 repos  02 changes  03 branches  04 stashes  05 tags  06 history  07 remotes
+#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–7  a sheet
 #         Enter  shell in the repo · diff a file · log a branch · show stash
 #         F fetch  P pull --ff-only  (Space marks, a all: both act on marks)
 #         t stage/unstage a file · apply/pop a stash   w switch branch
 #         d discard a file · delete a branch · drop a stash   x prune gone
-#         v view (status + log / diff)  L log graph  e editor  S sort
+#         v view (status + log / diff)  L log graph  e editor  S sort  p push  C commit  A amend  M merge  R rebase (03)  y/Y pick/revert (06)  X abort  W worktrees  Y submodules  c clean  K housekeeping (01)  H/B file history/blame (02)  G search (06)  n/T tags (05)
 #         i add a folder or clone a URL  E edit roots.conf  r refresh
 #         / find  ? help  s settings  q quit (toolbox: q/b back, Q quit all)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
@@ -62,9 +62,9 @@ TOOLBOX_VERSION=dev
 export GIT_OPTIONAL_LOCKS=0
 
 # --- State ------------------------------------------------------------------
-SHEETS=4 # 0 repos  1 changes  2 branches  3 stashes
+SHEETS=7 # 0 repos  1 changes  2 branches  3 stashes  4 tags  5 history  6 remotes
 SHEET=0
-SEL_MEM=(0 0 0 0)
+SEL_MEM=(0 0 0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -77,9 +77,9 @@ TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Repos"
 SUBTITLE="git repositories: status, branches, sync"
-SHEET_FULL=(REPOS CHANGES BRANCHES STASHES)
-SHEET_ABBR=(REPO CHNG BRCH STSH)
-SHEET_COUNTED=(1 1 1 1)
+SHEET_FULL=(REPOS CHANGES BRANCHES STASHES TAGS HISTORY REMOTES)
+SHEET_ABBR=(REP CHG BRN STA TAG HIS REM) # 3 chars: 7 tabs must fit 40 cols (db precedent)
+SHEET_COUNTED=(1 1 1 1 1 1 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -100,7 +100,7 @@ BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
 ACT_PATHS=() # repos an action touched: only these are probed again
-CNT=(0 0 0 0)
+CNT=(0 0 0 0 0 0 0)
 NOW=0
 SORT=state # state | name | recent
 
@@ -122,7 +122,14 @@ DSTATE="" # "" | pending | ok | failed
 D_GITKB=""
 C_XY=() C_PATH=() C_ORIG=() C_KIND=() C_ADD=() C_DEL=()
 B_NAME=() B_OID=() B_CT=() B_UP=() B_TRACK=() B_AU=() B_SUB=() B_HEAD=() B_MERGED=()
+T_NAME=() T_OID=() T_PEEL=() T_TYPE=() T_CT=() T_AU=() T_SUB=() T_HEAD=()
+W_PATH=() W_OID=() W_BR=() W_FLAGS=()
+SUB_ST=() SUB_OID=() SUB_PATH=()
 S_REF=() S_CT=() S_MSG=()
+HCUR="" HSTATE=""     # history job state, like DCUR/DSTATE (sheet 06)
+REMCUR="" REMSTATE="" # remotes job state, like DCUR/DSTATE (sheet 07)
+H_OID=() H_CT=() H_AU=() H_SUB=() H_DEC=() H_PAR=()
+RMT_NAME=() RMT_URL=() RMT_PUSH=() RMT_SPEC=() RMT_NBR=() # URLs masked by gt_mask in the job
 D_GEN=0  # bumped by detail_apply: the pane's cached tallies (gt_tally) follow it
 GT_TK="" # the data set GT_* below were counted for
 GT_CS=0 GT_CM=0 GT_CN=0 GT_CU=0 GT_TOP=()
@@ -745,7 +752,7 @@ gt_fetch_word() { # bucket -> FW
 
 # --- The picked repo in depth (background job "detail") ----------------------
 gt_detail_job() { # repo default-branch upstream-of-default -> C| N| B| M| S| K| lines
-	local r=$1 def=$2 base=$3 line xy rest a b c d e f g h p o
+	local r=$1 def=$2 base=$3 line xy rest a b c d e f g h p o th tg at wpath woid wbr wflags subst soid spath
 	gt_tmpdir || return 1
 	gt_gitdir "$r" || return 1
 	LC_ALL=C git -C "$r" -c core.quotePath=false status --porcelain=v2 >"$TMPD/s" 2>/dev/null &
@@ -758,6 +765,10 @@ gt_detail_job() { # repo default-branch upstream-of-default -> C| N| B| M| S| K|
 	if [[ -r $GC/logs/refs/stash ]]; then
 		LC_ALL=C git -C "$r" stash list --format='%gd%x1f%ct%x1f%gs' >"$TMPD/t" 2>/dev/null &
 	fi
+	LC_ALL=C git -C "$r" for-each-ref --sort=-creatordate --format='%(refname:short)%1f%(objectname)%1f%(*objectname)%1f%(objecttype)%1f%(creatordate:unix)%1f%(authorname)%1f%(subject)' refs/tags >"$TMPD/tg" 2>/dev/null &
+	LC_ALL=C git -C "$r" tag --points-at HEAD >"$TMPD/pa" 2>/dev/null &
+	LC_ALL=C git -C "$r" worktree list --porcelain >"$TMPD/wt" 2>/dev/null &
+	LC_ALL=C git -C "$r" submodule status >"$TMPD/sm" 2>/dev/null &
 	du -sk "$GC" >"$TMPD/k" 2>/dev/null &
 	wait
 	while IFS= read -r line || [[ -n $line ]]; do
@@ -807,6 +818,61 @@ gt_detail_job() { # repo default-branch upstream-of-default -> C| N| B| M| S| K|
 			[[ -n $a ]] && printf 'S|%s|%s|%s\n' "$a" "$b" "${c%$'\r'}"
 		done <"$TMPD/t"
 	fi
+	th=""
+	if [[ -r $TMPD/pa ]]; then
+		while IFS= read -r tg || [[ -n $tg ]]; do
+			tg=${tg%$'\r'}
+			[[ -n $tg ]] && th+="|${tg//|/!}|"
+		done <"$TMPD/pa"
+	fi
+	if [[ -r $TMPD/tg ]]; then
+		while IFS=$'\037' read -r a b c d e f g || [[ -n $a ]]; do
+			[[ -n $a ]] || continue
+			g=${g%$'\r'}
+			at=0
+			[[ $th == *"|${a//|/!}|"* ]] && at=1
+			printf 'T|%s|%s|%s|%s|%s|%s|%s|%s\n' "${a//|/!}" "$b" "$c" "$d" "$e" "${f//|/!}" "${g//|/!}" "$at"
+		done <"$TMPD/tg"
+	fi
+	wpath=""
+	if [[ -r $TMPD/wt ]]; then
+		while IFS= read -r line || [[ -n $line ]]; do
+			line=${line%$'\r'}
+			case $line in
+			"worktree "*)
+				[[ -n $wpath ]] && printf 'W|%s|%s|%s|%s\n' "${wpath//|/!}" "$woid" "${wbr//|/!}" "${wflags%,}"
+				wpath=${line#worktree }
+				woid=""
+				wbr=""
+				wflags=""
+				;;
+			HEAD\ *) woid=${line#HEAD } ;;
+			branch\ *) wbr=${line#branch refs/heads/} ;;
+			bare) wflags+="bare," ;;
+			locked*) wflags+="locked," ;;
+			prunable*) wflags+="prunable," ;;
+			"")
+				if [[ -n $wpath ]]; then
+					printf 'W|%s|%s|%s|%s\n' "${wpath//|/!}" "$woid" "${wbr//|/!}" "${wflags%,}"
+					wpath=""
+				fi
+				;;
+			esac
+		done <"$TMPD/wt"
+		[[ -n $wpath ]] && printf 'W|%s|%s|%s|%s\n' "${wpath//|/!}" "$woid" "${wbr//|/!}" "${wflags%,}"
+	fi
+	if [[ -r $TMPD/sm ]]; then
+		while IFS= read -r line || [[ -n $line ]]; do
+			line=${line%$'\r'}
+			[[ -n $line ]] || continue
+			subst=${line:0:1}
+			rest=${line#?}
+			soid=${rest%% *}
+			spath=${rest#"$soid "}
+			spath=${spath%% (*}
+			printf 'SUB|%s|%s|%s\n' "$subst" "$soid" "${spath//|/!}"
+		done <"$TMPD/sm"
+	fi
 	read -r a b <"$TMPD/k" 2>/dev/null && printf 'K|%s\n' "$a"
 	rm -rf -- "$TMPD" 2>/dev/null
 	return 0
@@ -816,6 +882,9 @@ detail_apply() { # stdin: gt_detail_job output
 	local tag a b c d e f g h i
 	C_XY=() C_PATH=() C_ORIG=() C_KIND=() C_ADD=() C_DEL=()
 	B_NAME=() B_OID=() B_CT=() B_UP=() B_TRACK=() B_AU=() B_SUB=() B_HEAD=() B_MERGED=()
+	T_NAME=() T_OID=() T_PEEL=() T_TYPE=() T_CT=() T_AU=() T_SUB=() T_HEAD=()
+	W_PATH=() W_OID=() W_BR=() W_FLAGS=()
+	SUB_ST=() SUB_OID=() SUB_PATH=()
 	S_REF=() S_CT=() S_MSG=()
 	D_GITKB=""
 	D_GEN=$((D_GEN + 1))
@@ -833,6 +902,16 @@ detail_apply() { # stdin: gt_detail_job output
 			;;
 		M) merged+="$a|" ;;
 		S) S_REF+=("$a") S_CT+=("$b") S_MSG+=("$c") ;;
+		T)
+			T_NAME+=("$a") T_OID+=("$b") T_PEEL+=("$c") T_TYPE+=("$d")
+			T_CT+=("$e") T_AU+=("$f") T_SUB+=("$g") T_HEAD+=("$h")
+			;;
+		W)
+			W_PATH+=("$a") W_OID+=("$b") W_BR+=("$c") W_FLAGS+=("$d")
+			;;
+		SUB)
+			SUB_ST+=("$a") SUB_OID+=("$b") SUB_PATH+=("$c")
+			;;
 		K) D_GITKB=$a ;;
 		esac
 	done
@@ -853,6 +932,99 @@ detail_apply() { # stdin: gt_detail_job output
 	done
 	for ((i = 0; i < ${#B_NAME[@]}; i++)); do
 		[[ $merged == *"|${B_NAME[$i]}|"* ]] && B_MERGED[i]=1
+	done
+	return 0
+}
+
+# --- History and remotes (lazy jobs for sheets 06-07, P0 foundation) ------------
+
+gt_hist_job() { # repo -> H|oid|ct|author|subject|decorations|parents lines
+	local r=$1 a b c d e f
+	gt_tmpdir || return 1
+	gt_gitdir "$r" || return 1
+	LC_ALL=C git -C "$r" -c core.quotePath=false log --all -1000 --format='%h%x1f%ct%x1f%an%x1f%s%x1f%D%x1f%p' >"$TMPD/h" 2>/dev/null
+	while IFS=$'\037' read -r a b c d e f || [[ -n $a ]]; do
+		[[ -n $a ]] || continue
+		f=${f%$'\r'}
+		printf 'H|%s|%s|%s|%s|%s|%s\n' "${a//|/!}" "$b" "${c//|/!}" "${d//|/!}" "${e//|/!}" "${f//|/!}"
+	done <"$TMPD/h"
+	rm -rf -- "$TMPD" 2>/dev/null
+	return 0
+}
+
+hist_apply() { # stdin: gt_hist_job output -> H_*
+	local tag a b c d e f
+	H_OID=() H_CT=() H_AU=() H_SUB=() H_DEC=() H_PAR=()
+	while IFS='|' read -r tag a b c d e f; do
+		[[ $tag == H ]] || continue
+		H_OID+=("$a") H_CT+=("$b") H_AU+=("$c") H_SUB+=("$d") H_DEC+=("$e") H_PAR+=("$f")
+	done
+	return 0
+}
+
+gt_remt_job() { # repo -> RMT|name|url|pushurl|fetchspec|nbranches lines (URLs masked here)
+	local r=$1 line sect="" name ref nm fu pu i
+	local -a names=() urls=() pushes=() specs=() nbrs=()
+	gt_tmpdir || return 1
+	gt_gitdir "$r" || return 1
+	LC_ALL=C git -C "$r" for-each-ref --format='%(refname)' refs/remotes >"$TMPD/rr" 2>/dev/null &
+	local rp=$!
+	if [[ -r $GC/config ]]; then
+		while IFS= read -r line || [[ -n $line ]]; do
+			gt_trim line "$line"
+			case $line in
+			\[remote\ \"*\"\]*)
+				name=${line#*\"}
+				name=${name%%\"*}
+				sect=$name
+				names+=("$name") urls+=("") pushes+=("") specs+=("") nbrs+=(0)
+				;;
+			\[*) sect="" ;;
+			url\ =* | url=* | pushurl\ =* | pushurl=* | fetch\ =* | fetch=*)
+				[[ -n $sect ]] || continue
+				local key=${line%%=*}
+				gt_trim key "$key"
+				line=${line#*=}
+				gt_trim line "$line"
+				for ((i = 0; i < ${#names[@]}; i++)); do
+					[[ ${names[$i]} == "$sect" ]] || continue
+					case $key in
+					url) urls[$i]=$line ;;
+					pushurl) pushes[$i]=$line ;;
+					fetch) [[ -z ${specs[$i]} ]] && specs[$i]=$line ;;
+					esac
+				done
+				;;
+			esac
+		done <"$GC/config"
+	fi
+	wait $rp 2>/dev/null
+	while IFS= read -r ref || [[ -n $ref ]]; do
+		ref=${ref%$'\r'}
+		[[ $ref == refs/remotes/* ]] || continue
+		nm=${ref#refs/remotes/}
+		nm=${nm%%/*}
+		for ((i = 0; i < ${#names[@]}; i++)); do
+			[[ ${names[$i]} == "$nm" ]] && nbrs[$i]=$((nbrs[$i] + 1))
+		done
+	done <"$TMPD/rr"
+	for ((i = 0; i < ${#names[@]}; i++)); do
+		gt_mask "${urls[$i]}"
+		fu=$MURL
+		gt_mask "${pushes[$i]:-${urls[$i]}}"
+		pu=$MURL
+		printf 'RMT|%s|%s|%s|%s|%s\n' "${names[$i]//|/!}" "${fu//|/!}" "${pu//|/!}" "${specs[$i]//|/!}" "${nbrs[$i]}"
+	done
+	rm -rf -- "$TMPD" 2>/dev/null
+	return 0
+}
+
+remt_apply() { # stdin: gt_remt_job output -> RMT_* (already masked)
+	local tag a b c d e
+	RMT_NAME=() RMT_URL=() RMT_PUSH=() RMT_SPEC=() RMT_NBR=()
+	while IFS='|' read -r tag a b c d e; do
+		[[ $tag == RMT ]] || continue
+		RMT_NAME+=("$a") RMT_URL+=("$b") RMT_PUSH+=("$c") RMT_SPEC+=("$d") RMT_NBR+=("$e")
 	done
 	return 0
 }
@@ -915,6 +1087,32 @@ start_detail() { # the picked repo's files, branches and stashes
 	build_list
 }
 
+start_history() { # sheet 06 data for the picked repo (lazy; start_detail shape)
+	gt_cur || return 1
+	HSTATE=pending
+	HCUR=$CUR
+	BUSY_MSG="reading history…"
+	JOB=hist
+	bg_start gt_hist_job "$CUR" && return 0
+	JOB=""
+	hist_apply < <(gt_hist_job "$CUR")
+	HSTATE=ok
+	build_list
+}
+
+start_remotes() { # sheet 07 data for the picked repo (lazy; start_detail shape)
+	gt_cur || return 1
+	REMSTATE=pending
+	REMCUR=$CUR
+	BUSY_MSG="reading remotes…"
+	JOB=remt
+	bg_start gt_remt_job "$CUR" && return 0
+	JOB=""
+	remt_apply < <(gt_remt_job "$CUR")
+	REMSTATE=ok
+	build_list
+}
+
 gt_cur() { # CUR -> CURI, its row; 1 when the picked repo is gone
 	if [[ -z $CUR ]] || ! gt_find_idx "$CUR"; then
 		CURI=-1
@@ -954,7 +1152,11 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 			build_list
 			toast "could not read the repositories — press r to retry" "$RE"
 		fi
-		((SHEET > 0)) && [[ $DCUR != "$CUR" || $DSTATE != ok ]] && start_detail
+		case $SHEET in
+		5) [[ $HCUR != "$CUR" || $HSTATE != ok ]] && start_history ;;
+		6) [[ $REMCUR != "$CUR" || $REMSTATE != ok ]] && start_remotes ;;
+		*) ((SHEET > 0)) && [[ $DCUR != "$CUR" || $DSTATE != ok ]] && start_detail ;;
+		esac
 		;;
 	detail)
 		# Died or cancelled: DCUR already names the new repo, so the old one's
@@ -968,8 +1170,17 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		fi
 		build_list
 		;;
-	act)
-		if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
+	hist)
+			# Failure semantics copy detail's: never leave another repo's rows.
+			if ((rc == 0)); then hist_apply <"$BG_OUT"; HSTATE=ok; else hist_apply </dev/null; HSTATE=failed; fi
+			build_list
+			;;
+		remt)
+			if ((rc == 0)); then remt_apply <"$BG_OUT"; REMSTATE=ok; else remt_apply </dev/null; REMSTATE=failed; fi
+			build_list
+			;;
+		act)
+			if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
 		after_change ${ACT_PATHS[@]+"${ACT_PATHS[@]}"}
 		;;
 	esac
@@ -978,6 +1189,8 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 
 after_change() { # repo... : probe them again (and the picked repo's detail after)
 	DSTATE=""
+	HSTATE=""
+	REMSTATE=""
 	start_probe "$@"
 }
 
@@ -986,8 +1199,10 @@ build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
 	local i k st code aux nocase=0 nm
-	CNT=("${#R_PATH[@]}" "${#C_PATH[@]}" "${#B_NAME[@]}" "${#S_REF[@]}")
-	if [[ $DCUR != "$CUR" || -z $CUR ]]; then CNT[1]="" CNT[2]="" CNT[3]=""; fi
+	CNT=("${#R_PATH[@]}" "${#C_PATH[@]}" "${#B_NAME[@]}" "${#S_REF[@]}" "${#T_NAME[@]}" "${#H_OID[@]}" "${#RMT_NAME[@]}")
+	if [[ $DCUR != "$CUR" || -z $CUR ]]; then CNT[1]="" CNT[2]="" CNT[3]="" CNT[4]=""; fi
+	[[ $HCUR == "$CUR" && -n $CUR ]] || CNT[5]=""
+	[[ $REMCUR == "$CUR" && -n $CUR ]] || CNT[6]=""
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
@@ -1029,6 +1244,32 @@ build_list() {
 					gt_age "${S_CT[$i]}"
 					nm=${S_MSG[$i]}
 					add_row "$i" "$nm" "$AGE" d "${S_REF[$i]#stash}" "$nm ${S_REF[$i]}"
+				done
+			fi
+			;;
+		4)
+			if [[ $DCUR == "$CUR" && -n $CUR ]]; then
+				for ((i = 0; i < ${#T_NAME[@]}; i++)); do
+					gt_tag_word "$i"
+					gt_age "${T_CT[$i]}"
+					add_row "$i" "${T_NAME[$i]}" "$TW" "$TC" "$AGE" "${T_NAME[$i]} $TW ${T_SUB[$i]} ${T_PEEL[$i]}"
+				done
+			fi
+			;;
+		5)
+			if [[ $HCUR == "$CUR" && -n $CUR ]]; then
+				for ((i = 0; i < ${#H_OID[@]}; i++)); do
+					gt_age "${H_CT[$i]}"
+					add_row "$i" "${H_SUB[$i]}" "$AGE" d "${H_OID[$i]}" "${H_SUB[$i]} ${H_AU[$i]} ${H_OID[$i]} ${H_DEC[$i]}"
+				done
+			fi
+			;;
+		6)
+			if [[ $REMCUR == "$CUR" && -n $CUR ]]; then
+				for ((i = 0; i < ${#RMT_NAME[@]}; i++)); do
+					local st=remote code=d
+					[[ ${RMT_NAME[$i]} == origin ]] && st=origin code=g
+					add_row "$i" "${RMT_NAME[$i]}" "$st" "$code" "${RMT_NBR[$i]}" "${RMT_NAME[$i]} ${RMT_URL[$i]}"
 				done
 			fi
 			;;
@@ -1105,6 +1346,17 @@ gt_branch_word() { # branch index -> BW / BC
 	fi
 }
 
+gt_tag_word() { # tag index -> TW / TC
+	local i=$1
+	if [[ ${T_HEAD[$i]} == 1 ]]; then
+		TW="at HEAD" TC=g
+	elif [[ ${T_TYPE[$i]} == tag ]]; then
+		TW=annotated TC=c
+	else
+		TW=lightweight TC=d
+	fi
+}
+
 prim_label() { # -> PRIM
 	PRIM=shell
 	case $GITOK in missing) PRIM=retry && return ;; esac
@@ -1118,6 +1370,9 @@ prim_label() { # -> PRIM
 	1) PRIM=diff ;;
 	2) PRIM=log ;;
 	3) PRIM=show ;;
+	4) PRIM=show ;;
+	5) PRIM=show ;;
+	6) PRIM=view ;;
 	esac
 }
 
@@ -1234,12 +1489,19 @@ det_empty() {
 			local what=changes
 			((SHEET == 2)) && what=branches
 			((SHEET == 3)) && what=stashes
+			((SHEET == 4)) && what=tags
+			((SHEET == 5)) && what=history
+			((SHEET == 6)) && what=remotes
 			dl_wrap "$TX" "Select a repository on 01 REPOS, then come back to see its ${what}."
 		elif ! gt_cur; then
 			DL+=("${DI}${CUR##*/} cannot be read${R}")
-		elif [[ $DCUR != "$CUR" || $DSTATE == pending ]]; then
+		elif [[ $SHEET == 5 && ( $HCUR != "$CUR" || $HSTATE == pending ) ]]; then
 			DL+=("${DI}reading ${R_NAME[$CURI]}…${R}")
-		elif [[ $DSTATE == failed ]]; then
+		elif [[ $SHEET == 6 && ( $REMCUR != "$CUR" || $REMSTATE == pending ) ]]; then
+			DL+=("${DI}reading ${R_NAME[$CURI]}…${R}")
+		elif [[ $SHEET != 5 && $SHEET != 6 && ( $DCUR != "$CUR" || $DSTATE == pending ) ]]; then
+			DL+=("${DI}reading ${R_NAME[$CURI]}…${R}")
+		elif [[ ( $SHEET == 5 && $HSTATE == failed ) || ( $SHEET == 6 && $REMSTATE == failed ) || ( $SHEET != 5 && $SHEET != 6 && $DSTATE == failed ) ]]; then
 			DL+=("${DI}${R_NAME[$CURI]} was not read${R}")
 			DL+=("")
 			dl_keys "r|read it again"
@@ -1248,6 +1510,9 @@ det_empty() {
 			1) DL+=("${GR}●${R}${TX} working tree clean${R}") ;;
 			2) DL+=("${DI}no local branches${R}") ;;
 			3) DL+=("${DI}no stashes${R}") ;;
+			4) DL+=("${DI}no tags${R}") ;;
+			5) DL+=("${DI}no commits yet${R}") ;;
+			6) DL+=("${DI}no remotes${R}") ;;
 			esac
 		fi
 		;;
@@ -1304,6 +1569,7 @@ det_repo() {
 		det_ab_bars "${R_AH[$i]}" "${R_BH[$i]}"
 	else
 		det_field upstream "none"
+		((R_NREM[i] > 0)) && det_field push "p pushes and sets upstream"
 	fi
 	gt_fetch_word "${R_FETCH[$i]}"
 	((R_NREM[i])) && det_field fetched "$FW"
@@ -1348,9 +1614,23 @@ det_repo() {
 			done
 			((k < ${#S_REF[@]})) && det_field "" "(+$((${#S_REF[@]} - k)) more)"
 		fi
+		if ((${#W_PATH[@]})); then
+			det_sub "worktrees (${#W_PATH[@]})"
+			for ((k = 0; k < ${#W_PATH[@]} && k < DET_LIST_MAX; k++)); do
+				det_field "${W_BR[$k]:-detached}${W_FLAGS[$k]:+, ${W_FLAGS[$k]}}" "${W_PATH[$k]}"
+			done
+			((k < ${#W_PATH[@]})) && det_field "" "(+$((${#W_PATH[@]} - k)) more)"
+		fi
+		if ((${#SUB_PATH[@]})); then
+			det_sub "submodules (${#SUB_PATH[@]})"
+			for ((k = 0; k < ${#SUB_PATH[@]} && k < DET_LIST_MAX; k++)); do
+				det_field "${SUB_ST[$k]} ${SUB_OID[$k]:0:7}" "${SUB_PATH[$k]}"
+			done
+			((k < ${#SUB_PATH[@]})) && det_field "" "(+$((${#SUB_PATH[@]} - k)) more)"
+		fi
 	fi
 	# What needs attention, worst first.
-	[[ -n ${R_OP[$i]} ]] && dl_wrap "$RE" "${R_OP[$i]} in progress — finish or abort it in a shell (Enter)."
+	[[ -n ${R_OP[$i]} ]] && dl_wrap "$RE" "${R_OP[$i]} in progress — finish it, or X aborts it."
 	((R_CON[i])) && dl_wrap "$RE" "${R_CON[$i]} conflicted file(s) — resolve, then t on 02 CHANGES."
 	((R_DET[i])) && dl_wrap "$YE" "Detached HEAD: new commits here belong to no branch."
 	((R_GONE[i])) && dl_wrap "$YE" "The upstream branch was deleted on the remote."
@@ -1361,7 +1641,7 @@ det_repo() {
 	[[ ${R_FETCH[$i]} == old || ${R_FETCH[$i]} == never ]] && ((R_NREM[i])) && dl_wrap "$DI" "Ahead/behind is from the last fetch (the ? in the list) — F fetches."
 	cta_mark
 	dl_cta "$code" "${R_WORD[$i]}" "shell here"
-	dl_keys "F|fetch" "P|pull" "v|status+log" "L|graph" "e|editor" "2|changes" "Space|mark"
+	dl_keys "F|fetch" "P|pull" "p|push" "A|amend" "X|abort" "W|worktrees" "c|clean" "v|status+log" "L|graph" "e|editor" "2|changes" "Space|mark"
 }
 
 det_change() {
@@ -1408,9 +1688,9 @@ det_change() {
 	u) dl_keys "e|edit" "t|mark resolved" "v|diff" ;;
 	*)
 		if [[ ${xy:0:1} != . && ${xy:1:1} == . && ${C_KIND[$i]} != \? ]]; then
-			dl_keys "t|unstage" "v|diff" "e|edit" "d|discard"
+			dl_keys "t|unstage" "C|commit" "H|history" "B|blame" "v|diff" "e|edit" "d|discard" "c|clean"
 		else
-			dl_keys "t|stage" "v|diff" "e|edit" "d|discard"
+			dl_keys "t|stage" "C|commit" "H|history" "B|blame" "v|diff" "e|edit" "d|discard" "c|clean"
 		fi
 		;;
 	esac
@@ -1450,9 +1730,9 @@ det_branch() {
 	cta_mark
 	dl_cta "$BC" "$BW" "log"
 	if [[ ${B_HEAD[$i]} == "*" ]]; then
-		dl_keys "v|log" "x|prune gone"
+		dl_keys "p|push" "A|amend" "n|new" "X|abort" "v|log" "x|prune gone" "D|del remote"
 	else
-		dl_keys "w|switch" "v|log" "d|delete" "x|prune gone"
+		dl_keys "w|switch" "M|merge" "R|rebase" "n|new" "N|rename" "X|abort" "v|log" "d|delete" "x|prune gone" "D|del remote"
 	fi
 }
 
@@ -1471,7 +1751,53 @@ det_stash() {
 	dl_wrap "$TX" "$m"
 	cta_mark
 	dl_cta d "stash" "show"
-	dl_keys "t|apply / pop" "v|show" "d|drop"
+	dl_keys "n|new" "t|apply / pop" "v|show" "d|drop"
+}
+
+det_tag() {
+	local i=$1 tgt
+	gt_tag_word "$i"
+	det_head "${T_NAME[$i]}"
+	det_state "$TC" "$TW"
+	gt_age "${T_CT[$i]}"
+	det_field created "$AGE ago · ${T_AU[$i]}"
+	[[ -n ${T_SUB[$i]} ]] && det_field "" "${T_SUB[$i]}"
+	tgt=${T_PEEL[$i]:-${T_OID[$i]}}
+	det_field target "${tgt:0:7}"
+	det_field repo "${R_NAME[$CURI]:-${CUR##*/}}"
+	cta_mark
+	dl_cta "$TC" "$TW" "show"
+	dl_keys "n|new" "p|push" "v|show" "d|delete" "D|del remote"
+}
+
+det_hist() {
+	local i=$1
+	gt_age "${H_CT[$i]}"
+	det_head "${H_SUB[$i]}"
+	det_state d "$AGE old"
+	det_field commit "${H_OID[$i]}"
+	det_field author "${H_AU[$i]}"
+	det_field parents "${H_PAR[$i]}"
+	[[ -n ${H_DEC[$i]} ]] && det_field refs "${H_DEC[$i]}"
+	det_field repo "${R_NAME[$CURI]:-${CUR##*/}}"
+	cta_mark
+	dl_cta d "commit" "show"
+	dl_keys "v|show" "y|cherry-pick" "Y|revert" "G|search" "X|abort" "L|graph"
+}
+
+det_remt() {
+	local i=$1 st=remote code=d
+	[[ ${RMT_NAME[$i]} == origin ]] && st=origin code=g
+	det_head "${RMT_NAME[$i]}"
+	det_state "$code" "$st"
+	det_field fetch "${RMT_URL[$i]}"
+	det_field push "${RMT_PUSH[$i]}"
+	[[ -n ${RMT_SPEC[$i]} ]] && det_field refspec "${RMT_SPEC[$i]}"
+	det_field branches "${RMT_NBR[$i]}"
+	det_field repo "${R_NAME[$CURI]:-${CUR##*/}}"
+	cta_mark
+	dl_cta "$code" "$st" "view"
+	dl_keys "i|add" "n|rename" "e|set-url" "d|delete" "F|fetch" "p|push" "v|view"
 }
 
 build_details() { # [visible rows]
@@ -1487,6 +1813,9 @@ build_details() { # [visible rows]
 		1) det_change "$GI" ;;
 		2) det_branch "$GI" ;;
 		3) det_stash "$GI" ;;
+		4) det_tag "$GI" ;;
+		5) det_hist "$GI" ;;
+		6) det_remt "$GI" ;;
 		esac
 	fi
 	det_trim "${1:-0}"
@@ -1495,10 +1824,13 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("F|fetch" "P|pull" "v|view" "L|graph" "e|editor" "i|add" "S|sort" "E|roots") ;;
-	1) KK=("t|stage" "v|diff" "e|edit" "d|discard" "L|graph") ;;
-	2) KK=("w|switch" "v|log" "d|delete" "x|prune gone" "L|graph") ;;
-	3) KK=("t|apply/pop" "v|show" "d|drop" "L|graph") ;;
+	0) KK=("F|fetch" "P|pull" "p|push" "A|amend" "X|abort" "W|worktrees" "Y|submodules" "c|clean" "K|housekeeping" "v|view" "L|graph" "e|editor" "i|add" "S|sort" "E|roots") ;;
+	1) KK=("t|stage" "C|commit" "H|history" "B|blame" "v|diff" "e|edit" "d|discard" "c|clean" "L|graph") ;;
+	2) KK=("w|switch" "M|merge" "R|rebase" "n|new" "N|rename" "X|abort" "p|push" "A|amend" "v|log" "d|delete" "x|prune gone" "L|graph") ;;
+	3) KK=("n|new" "t|apply/pop" "v|show" "d|drop" "L|graph") ;;
+	4) KK=("n|new" "p|push" "v|show" "d|delete") ;;
+	5) KK=("v|show" "y|cherry-pick" "Y|revert" "G|search" "X|abort" "L|graph") ;;
+	6) KK=("i|add" "n|rename" "e|set-url" "d|delete" "F|fetch" "p|push" "v|view") ;;
 	esac
 }
 
@@ -1516,9 +1848,21 @@ sheet_legend() {
 		ST_C="  ${GR}●${R}${DI} current/synced  ${R}${YE}●${R}${DI} ahead/local/gone  ${R}${DI}○ merged/behind${R}"
 		ST_P="  ● current/synced  ● ahead/local/gone  ○ merged/behind"
 		;;
-	*)
+	3)
 		ST_C="  ${DI}○ stash · newest first${R}"
 		ST_P="  ○ stash · newest first"
+		;;
+	4)
+		ST_C="  ${DI}○ tag · newest first${R}"
+		ST_P="  ○ tag · newest first"
+		;;
+	5)
+		ST_C="  ${DI}○ commit · newest first${R}"
+		ST_P="  ○ commit · newest first"
+		;;
+	*)
+		ST_C="  ${DI}○ remote${R}"
+		ST_P="  ○ remote"
 		;;
 	esac
 }
@@ -1543,7 +1887,10 @@ sheet_counts() {
 		for ((i = 0; i < ${#B_TRACK[@]}; i++)); do [[ ${B_TRACK[$i]} == "[gone]" ]] && a=$((a + 1)); done
 		CNP="${COUNT} branches  ·  ${a} gone"
 		;;
-	*) CNP="${COUNT} stashes" ;;
+	3) CNP="${COUNT} stashes" ;;
+	4) CNP="${COUNT} tags" ;;
+	5) CNP="${COUNT} commits" ;;
+	*) CNP="${COUNT} remotes" ;;
 	esac
 }
 
@@ -1614,17 +1961,21 @@ draw_help() {
 	BOX=(
 		""
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}4${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}7${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
 		"${B}/${R}              search  ${DI}·${R}  ${B}r${R} rescan  ${DI}·${R}  ${B}S${R} sort"
 		""
 		"${A}repos${R}          ${B}Enter${R} shell ${DI}·${R} ${B}F${R} fetch ${DI}·${R} ${B}P${R} pull --ff-only"
 		"               ${B}Space${R} mark ${DI}·${R} ${B}a${R} all ${DI}(F / P act on marks)${R}"
-		"               ${B}v${R} status + log ${DI}·${R} ${B}L${R} graph ${DI}·${R} ${B}e${R} editor"
+		"               ${B}v${R} status + log ${DI}·${R} ${B}L${R} graph ${DI}·${R} ${B}e${R} editor ${DI}·${R} ${B}p${R} push ${DI}·${R} ${B}A${R} amend"
+		"               ${B}W${R} worktrees ${DI}·${R} ${B}Y${R} submodules ${DI}·${R} ${B}c${R} clean ${DI}·${R} ${B}K${R} housekeeping"
 		"               ${B}i${R} add a folder / clone ${DI}·${R} ${B}E${R} roots.conf"
-		"${A}changes${R}        ${B}t${R} stage/unstage ${DI}·${R} ${B}v${R} diff ${DI}·${R} ${B}d${R} discard"
-		"${A}branches${R}       ${B}w${R} switch ${DI}·${R} ${B}d${R} delete ${DI}·${R} ${B}x${R} prune gone"
-		"${A}stashes${R}        ${B}t${R} apply / pop ${DI}·${R} ${B}v${R} show ${DI}·${R} ${B}d${R} drop"
+		"${A}changes${R}        ${B}t${R} stage/unstage ${DI}·${R} ${B}C${R} commit ${DI}·${R} ${B}H${R} history ${DI}·${R} ${B}B${R} blame ${DI}·${R} ${B}v${R} diff ${DI}·${R} ${B}d${R} discard"
+		"${A}branches${R}       ${B}w${R} switch ${DI}·${R} ${B}M${R} merge ${DI}·${R} ${B}R${R} rebase ${DI}·${R} ${B}n${R} new ${DI}·${R} ${B}d${R} delete ${DI}·${R} ${B}x${R} prune gone"
+		"${A}stashes${R}        ${B}n${R} new ${DI}·${R} ${B}t${R} apply / pop ${DI}·${R} ${B}v${R} show ${DI}·${R} ${B}d${R} drop"
+		"${A}tags${R}           ${B}n${R} new ${DI}·${R} ${B}p${R} push ${DI}·${R} ${B}T${R} push all ${DI}·${R} ${B}d${R} delete"
+		"${A}history${R}        ${B}v${R} show commit ${DI}·${R} ${B}y${R} cherry-pick ${DI}·${R} ${B}Y${R} revert ${DI}·${R} ${B}G${R} search history ${DI}·${R} ${B}L${R} graph"
+		"${A}remotes${R}        ${B}v${R} view remotes (credentials masked)"
 		"${A}safety${R}         scans never lock or fetch; pulls are fast-forward only"
 		""
 		"${B}s${R}              settings ${DI}·${R} ${B}?${R} toggle this help"
@@ -1725,8 +2076,17 @@ gt_targets() { # -> TG, R_* indices to act on: the marks, else the selected / pi
 	TG=("$CURI")
 }
 
-gt_net_one() { # repo tmpbase : NET_OP (fetch | pull) without prompts -> $t.rc
-	local r=$1 t=$2 cfg rc
+gt_net_one() { # repo tmpbase : NET_OP (fetch | pull | push) without prompts -> $t.rc
+	local r=$1 t=$2 cfg rc rest=""
+	if [[ $NET_OP == push && $r == *$'\037'* ]]; then
+		# Composite item from do_push: path US remote US spec US uflag.
+		rest=${r#*$'\037'}
+		r=${r%%$'\037'*}
+		NET_REMOTE=${rest%%$'\037'*}
+		rest=${rest#*$'\037'}
+		GT_PUSH_SPEC=${rest%%$'\037'*}
+		GT_PUSH_U=${rest##*$'\037'}
+	fi
 	export GIT_TERMINAL_PROMPT=0
 	if [[ -z ${GIT_SSH_COMMAND:-} && -z ${GIT_SSH:-} ]]; then
 		# Never let ssh ask for a passphrase in the background: it would
@@ -1734,19 +2094,38 @@ gt_net_one() { # repo tmpbase : NET_OP (fetch | pull) without prompts -> $t.rc
 		cfg=$(git -C "$r" config core.sshCommand 2>/dev/null)
 		export GIT_SSH_COMMAND="${cfg:-ssh} -o BatchMode=yes"
 	fi
-	if [[ $NET_OP == pull ]]; then
+	case $NET_OP in
+	pull)
 		LC_ALL=C git -C "$r" pull --ff-only --quiet 2>&1
-	else
+		;;
+	push)
+		# GT_PUSH_SPEC + NET_REMOTE global, or per-repo composite items.
+		# shellcheck disable=SC2086
+		if [[ ${GT_PUSH_U:-} == y ]]; then
+			LC_ALL=C git -C "$r" push -u --quiet "${NET_REMOTE:-origin}" ${GT_PUSH_SPEC:-} 2>&1
+		else
+			LC_ALL=C git -C "$r" push --quiet "${NET_REMOTE:-origin}" ${GT_PUSH_SPEC:-} 2>&1
+		fi
+		;;
+	fetch)
+		if [[ -n ${NET_REMOTE:-} ]]; then
+			LC_ALL=C git -C "$r" fetch --prune --quiet "$NET_REMOTE" 2>&1
+		else
+			LC_ALL=C git -C "$r" fetch --all --prune --quiet 2>&1
+		fi
+		;;
+	*)
 		LC_ALL=C git -C "$r" fetch --all --prune --quiet 2>&1
-	fi
+		;;
+	esac
 	rc=$?
 	printf '%s\n' "$rc" >"$t.rc"
 }
 
-gt_net_many() { # fetch|pull repo... : side by side; a summary line last
+gt_net_many() { # fetch|pull|push repo... : side by side; a summary line last
 	NET_OP=$1
 	shift
-	local i n=$# bad=0 first="" line last rc
+	local i n=$# bad=0 first="" line last rc dn hint=""
 	gt_tmpdir || return 1
 	gt_par_run "$TMPD" gt_net_one "$@"
 	local -a ps=("$@")
@@ -1760,15 +2139,18 @@ gt_net_many() { # fetch|pull repo... : side by side; a summary line last
 			line=${line%$'\r'}
 			[[ -n $line ]] && last=${line#fatal: }
 		done <"$TMPD/$i.out"
-		printf '%s: %s\n' "${ps[$i]##*/}" "${last:-failed}"
-		[[ -z $first ]] && first="${ps[$i]##*/}: ${last:-failed}"
+		dn=${ps[$i]%%$'\037'*}
+		dn=${dn##*/}
+		printf '%s: %s\n' "$dn" "${last:-failed}"
+		[[ -z $first ]] && first="$dn: ${last:-failed}"
 	done
 	rm -rf -- "$TMPD" 2>/dev/null
 	if ((bad)); then
+		[[ $NET_OP == push ]] && hint=" — pull --ff-only (P) first"
 		if ((n == 1)); then
-			printf '%s\n' "$first"
+			printf '%s%s\n' "$first" "$hint"
 		else
-			printf '%s of %s failed — %s\n' "$bad" "$n" "$first"
+			printf '%s of %s failed — %s%s\n' "$bad" "$n" "$first" "$hint"
 		fi
 		return 1
 	fi
@@ -1845,6 +2227,261 @@ do_pull() { # P : fast-forward only, never on a dirty tree
 	build_list
 }
 
+gt_push_block() { # index -> PB, why a push is refused ("" = allowed)
+	local i=$1
+	PB=""
+	if [[ ${R_ST[$i]} != ok ]]; then
+		PB="not readable"
+	elif ((R_CON[i])) || [[ -n ${R_OP[$i]} ]]; then
+		PB="${R_OP[$i]:-conflicts} in progress"
+	elif ((R_DET[i])); then
+		PB="detached HEAD"
+	elif [[ -z ${R_OID[$i]} ]]; then
+		PB="no commits yet"
+	elif ((R_NREM[i] == 0)); then
+		PB="no remote"
+	fi
+}
+
+do_push() { # p on 01/03 : push the current branch (marks: each repo's own)
+	need_git || return
+	action_busy && return
+	gt_targets || return
+	local i skip=0 why="" dirty=0 remote spec uflag upn xa line
+	local -a items=() paths=() disp=()
+	for i in "${TG[@]}"; do
+		gt_push_block "$i"
+		if [[ -n $PB ]]; then
+			skip=$((skip + 1))
+			[[ -z $why ]] && why="${R_NAME[$i]}: $PB"
+			continue
+		fi
+		if [[ -n ${R_UP[$i]} ]]; then
+			if [[ ${R_UP[$i]} == */* ]]; then
+				remote=${R_UP[$i]%%/*}
+				upn=${R_UP[$i]#*/}
+			else
+				gt_gitdir "${R_PATH[$i]}" && gt_remotes "$GC"
+				remote=${RM_NAME:-origin}
+				upn=${R_UP[$i]}
+			fi
+			spec="${R_BR[$i]}:$upn"
+			uflag=n
+			xa=""
+			((R_AH[i] > 0)) && xa=" +${R_AH[$i]}"
+		else
+			gt_gitdir "${R_PATH[$i]}" && gt_remotes "$GC"
+			remote=${RM_NAME:-origin}
+			spec=${R_BR[$i]}
+			upn=$spec
+			uflag=y
+			xa=" (sets upstream)"
+		fi
+		((R_STG[i] + R_UNS[i] > 0)) && dirty=1
+		items+=("${R_PATH[$i]}"$'\037'"$remote"$'\037'"$spec"$'\037'"$uflag")
+		paths+=("${R_PATH[$i]}")
+		disp+=("  ${R_NAME[$i]}: ${R_BR[$i]} -> $remote/$upn$xa")
+	done
+	if ((${#items[@]} == 0)); then
+		toast "not pushed — $why" "$YE"
+		return
+	fi
+	ACT_PATHS=("${paths[@]}")
+	term_open "Push current branch"
+	for line in "${disp[@]}"; do printf '%s\n' "$line"; done
+	((dirty)) && printf '  %sUncommitted changes are not pushed.%s\n' "$YE" "$R"
+	((skip)) && printf '  Skipped %s (%s)\n' "$skip" "$why"
+	printf '\n'
+	confirm_yes "  Push? [y/N] " || {
+		term_close "not pushed"
+		return
+	}
+	term_close
+	local ok="pushed ${paths[0]##*/}"
+	((${#paths[@]} > 1)) && ok="pushed ${#paths[@]} repositories"
+	((skip)) && ok+=" · skipped $skip ($why)"
+	quick "pushing ${#paths[@]}…" "$ok" gt_net_many push "${items[@]}"
+	build_list
+}
+
+do_commit() { # C on 02 : commit the staged changes (message in the editor)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	local i staged=0 msgf="" mtext="" tmpd="" rc=0 first="" subj=""
+	for ((i = 0; i < ${#C_XY[@]}; i++)); do
+		case ${C_XY[$i]} in
+		[.\?]*) ;;
+		*) staged=$((staged + 1)) ;;
+		esac
+	done
+	if ((staged == 0)); then
+		toast "nothing staged — t stages a file first" "$YE"
+		return
+	fi
+	ACT_PATHS=("$CUR")
+	term_open "Commit — ${R_NAME[$CURI]}"
+	printf '  %s staged file(s). Unstaged and untracked files stay.\n\n' "$staged"
+	confirm_yes "  Commit staged changes? [y/N] " || {
+		term_close "not committed"
+		return
+	}
+	gt_tmpdir || {
+		term_close "no temp directory" "$RE"
+		return
+	}
+	tmpd=$TMPD
+	msgf=$TMPD/commitmsg
+	printf '# Commit message. Lines starting with # are comments.\n#\n# Subject, blank line, body.\n' >"$msgf"
+	gt_edit_msg "$msgf" || rc=$?
+	if ((rc == 2)); then
+		ask mtext "  Commit message (subject): "
+		if [[ -z $mtext ]]; then
+			rm -rf -- "$tmpd" 2>/dev/null
+			term_close "cancelled — no commit message"
+			return
+		fi
+		run_shown git -C "$CUR" commit -m "$mtext"
+		first=$mtext
+	elif ((rc == 0)); then
+		IFS= read -r first <"$msgf" || first=""
+		run_shown git -C "$CUR" commit -F "$msgf"
+	else
+		rm -rf -- "$tmpd" 2>/dev/null
+		term_close "cancelled — no commit message"
+		return
+	fi
+	rm -rf -- "$tmpd" 2>/dev/null
+	ctl_clean subj "$first"
+	if ((RC == 0)); then term_close "committed: $subj" "$GR"; else term_close "commit failed — see output above" "$RE"; fi
+}
+
+do_amend() { # A on 01/03 : rewrite HEAD (tier3; never a pushed HEAD)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	if ((R_DET[CURI])); then
+		toast "detached HEAD — amend it in a shell (Enter on 01)" "$YE"
+		return
+	fi
+	if ((R_CON[CURI])) || [[ -n ${R_OP[$CURI]} ]]; then
+		toast "${R_OP[CURI]:-conflicts} in progress — finish it first" "$YE"
+		return
+	fi
+	if [[ -z ${R_OID[$CURI]:-} ]]; then
+		toast "${R_NAME[$CURI]} has no commits yet" "$YE"
+		return
+	fi
+	local upref=""
+	if [[ -n ${R_UP[$CURI]} ]]; then
+		if [[ ${R_UP[$CURI]} == */* ]]; then
+			upref="refs/remotes/${R_UP[$CURI]}"
+		else
+			upref="refs/heads/${R_UP[$CURI]}"
+		fi
+		if git -C "$CUR" merge-base --is-ancestor HEAD "$upref" 2>/dev/null; then
+			toast "HEAD is already pushed (${R_UP[$CURI]}) — amend it in a shell" "$YE"
+			return
+		fi
+	fi
+	local a m cur="" subj="" msgf="" mtext="" tmpd="" rc=0
+	ACT_PATHS=("$CUR")
+	term_open "Amend HEAD — ${R_NAME[$CURI]}"
+	gt_age "${R_CT[$CURI]:-0}"
+	printf '  HEAD %s ago: %s\n\n' "$AGE" "${R_SUB[$CURI]}"
+	ask a "  Type amend to rewrite HEAD, Enter cancels: "
+	if [[ $a != amend ]]; then
+		term_close "not amended"
+		return
+	fi
+	ask m "  (k)eep message or (e)dit it? Enter = keep: "
+	case $m in
+	[eE]*)
+		cur=$(git -C "$CUR" log -1 --format=%B)
+		gt_tmpdir || {
+			term_close "no temp directory" "$RE"
+			return
+		}
+		tmpd=$TMPD
+		msgf=$TMPD/amendmsg
+		printf '%s\n' "$cur" >"$msgf"
+		gt_edit_msg "$msgf" || rc=$?
+		case $rc in
+		0)
+			run_shown git -C "$CUR" commit --amend -F "$msgf"
+			;;
+		2)
+			subj=${cur%%$'\n'*}
+			printf '  No editor found: a one-line subject only (body dropped).\n\n'
+			ask mtext "  New subject: " "$subj"
+			if [[ -z $mtext ]]; then
+				rm -rf -- "$tmpd" 2>/dev/null
+				term_close "cancelled"
+				return
+			fi
+			run_shown git -C "$CUR" commit --amend -m "$mtext"
+			;;
+		*)
+			rm -rf -- "$tmpd" 2>/dev/null
+			term_close "cancelled"
+			return
+			;;
+		esac
+		;;
+	*)
+		run_shown git -C "$CUR" commit --amend --no-edit
+		;;
+	esac
+	[[ -n $tmpd ]] && rm -rf -- "$tmpd" 2>/dev/null
+	if ((RC == 0)); then term_close "HEAD amended" "$GR"; else term_close "amend failed — see output above" "$RE"; fi
+}
+
+do_file_history() { # H on 02 : paged history of the selected file
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	if [[ ${C_KIND[$GI]} == \? ]]; then
+		toast "${C_PATH[$GI]##*/} is untracked — no history yet" "$YE"
+		return
+	fi
+	RET_MODE=none
+	term_open "File history — ${C_PATH[$GI]}"
+	page git -C "$CUR" log --follow --color=always --oneline --decorate -- "${C_PATH[$GI]}"
+	term_close
+}
+
+do_blame() { # B on 02 : paged blame of the selected file
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	if [[ ${C_KIND[$GI]} == \? ]]; then
+		toast "${C_PATH[$GI]##*/} is untracked — blame needs a tracked file" "$YE"
+		return
+	fi
+	RET_MODE=none
+	term_open "Blame — ${C_PATH[$GI]}"
+	page git -C "$CUR" blame -- "${C_PATH[$GI]}"
+	term_close
+}
+
+do_pickaxe() { # G on 06 : paged log -S search over all history
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	local pat=""
+	RET_MODE=none
+	term_open "Search history — ${R_NAME[$CURI]}"
+	ask pat "  Search commits for text: "
+	[[ -n $pat ]] || {
+		term_close "cancelled"
+		return
+	}
+	page git -C "$CUR" log --color=always --oneline --decorate -S "$pat" -- .
+	term_close
+}
+
 do_shell() { # Enter on 01 : a shell in the repo
 	local p=${R_PATH[$1]} sh=${SHELL:-bash}
 	command -v "$sh" >/dev/null 2>&1 || sh=bash
@@ -1873,6 +2510,446 @@ do_trust() { # Enter on an unsafe repo : git config --global --add safe.director
 	else
 		term_close "could not change the git config" "$RE"
 	fi
+}
+
+gt_edit_msg() { # file : edit in $VISUAL/$EDITOR, strip # comments -> 0 ready, 1 cancelled/empty, 2 no editor
+	local f=$1 line out="" have=0 rc=0
+	pick_editor
+	command -v "${ED%% *}" >/dev/null 2>&1 || return 2
+	edit_file "$f" || rc=$?
+	((rc == 2)) && return 2
+	((rc == 0)) || return 1
+	while IFS= read -r line || [[ -n $line ]]; do
+		[[ $line == \#* ]] && continue
+		case $line in *[![:space:]]*) have=1 ;; esac
+		out+="$line"$'\n'
+	done <"$f"
+	((have)) || return 1
+	printf '%s' "$out" >"$f"
+	return 0
+}
+
+do_new() { # n : new by sheet (03 branch, 05 tag, 07 rename; stash in P7)
+	case $SHEET in
+	2) do_branch_new ;;
+	3) do_stash_new ;;
+	4) do_tag_new ;;
+	6) do_remote_rename ;;
+	*) not_here n "new works on 03 BRANCHES, 04 STASHES, 05 TAGS; rename on 07 REMOTES" ;;
+	esac
+}
+
+do_tag_new() { # n on 05 : lightweight or annotated tag on HEAD (tier1 confirm)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	if [[ -z ${R_OID[$CURI]:-} ]]; then
+		toast "${R_NAME[$CURI]} has no commits yet" "$YE"
+		return
+	fi
+	local name a mtext="" msgf="" tmpd="" detstr="" rc=0
+	((R_DET[CURI])) && detstr=" (detached)"
+	ACT_PATHS=("$CUR")
+	term_open "New tag — ${R_NAME[$CURI]}"
+	printf '  On HEAD %s%s\n\n' "${R_OID[$CURI]:0:7}" "$detstr"
+	ask name "  Tag name: "
+	[[ -n $name ]] || {
+		term_close "cancelled"
+		return
+	}
+	case $name in
+	-* | *[[:space:]]*)
+		term_close "'$name' is not a valid tag name" "$RE"
+		return
+		;;
+	esac
+	if ! git -C "$CUR" check-ref-format "refs/tags/$name" 2>/dev/null; then
+		term_close "'$name' is not a valid tag name" "$RE"
+		return
+	fi
+	if git -C "$CUR" rev-parse -q --verify "refs/tags/$name" >/dev/null 2>&1; then
+		term_close "tag $name already exists" "$RE"
+		return
+	fi
+	ask a "  (l)ightweight or (a)nnotated tag? Enter = lightweight: "
+	case $a in
+	[aA]*)
+		gt_tmpdir || {
+			term_close "no temp directory" "$RE"
+			return
+		}
+		tmpd=$TMPD
+		msgf=$TMPD/tagmsg
+		printf '# Tag message. Lines starting with # are comments.\n' >"$msgf"
+		gt_edit_msg "$msgf" || rc=$?
+		if ((rc == 2)); then
+			ask mtext "  Tag message: "
+			[[ -n $mtext ]] || {
+				rm -rf -- "$tmpd" 2>/dev/null
+				term_close "cancelled"
+				return
+			}
+			msgf=""
+		elif ((rc == 0)); then
+			mtext=""
+		else
+			rm -rf -- "$tmpd" 2>/dev/null
+			term_close "cancelled — no tag message"
+			return
+		fi
+		confirm_yes "  Create annotated tag $name? [y/N] " || {
+			rm -rf -- "$tmpd" 2>/dev/null
+			term_close "not created"
+			return
+		}
+		if [[ -n $msgf ]]; then
+			run_shown git -C "$CUR" tag -a -F "$msgf" -- "$name"
+		else
+			run_shown git -C "$CUR" tag -a -m "$mtext" -- "$name"
+		fi
+		;;
+	*)
+		confirm_yes "  Create lightweight tag $name? [y/N] " || {
+			term_close "not created"
+			return
+		}
+		run_shown git -C "$CUR" tag -- "$name"
+		;;
+	esac
+	[[ -n $tmpd ]] && rm -rf -- "$tmpd" 2>/dev/null
+	if ((RC == 0)); then term_close "tag $name created" "$GR"; else term_close "could not create tag $name" "$RE"; fi
+}
+
+gt_tag_delete() { # d on 05 : delete a local tag (tier2: type its name)
+	sel_gi || return
+	local n=${T_NAME[$GI]} a
+	ACT_PATHS=("$CUR")
+	term_open "Delete tag — $n"
+	printf '  %sLocal only: a pushed copy on the remote survives.%s\n\n' "$YE" "$R"
+	ask a "  Type the tag name ($n) to delete it: "
+	if [[ $a != "$n" ]]; then
+		term_close "not deleted"
+		return
+	fi
+	run_shown git -C "$CUR" tag -d -- "$n"
+	if ((RC == 0)); then term_close "tag $n deleted" "$GR"; else term_close "could not delete tag $n" "$RE"; fi
+}
+
+gt_tag_remote() { # picked repo -> TRM (origin else first remote); 1 when none
+	TRM=""
+	gt_gitdir "$CUR" || return 1
+	gt_remotes "$GC"
+	TRM=$RM_NAME
+	[[ -n $TRM ]]
+}
+
+do_tag_push() { # p on 05 : push the selected tag (tier1 confirm, background)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	local n=${T_NAME[$GI]} remote
+	gt_tag_remote || {
+		toast "${R_NAME[$CURI]} has no remote" "$YE"
+		return
+	}
+	remote=$TRM
+	ACT_PATHS=("$CUR")
+	term_open "Push tag — ${R_NAME[$CURI]}"
+	printf '  Push tag %s to %s?\n\n' "$n" "$remote"
+	confirm_yes "  Push? [y/N] " || {
+		term_close "not pushed"
+		return
+	}
+	term_close
+	NET_REMOTE=$remote GT_PUSH_SPEC="refs/tags/$n" quick "pushing tag $n…" "pushed tag $n to $remote" gt_net_many push "$CUR"
+	NET_REMOTE=""
+	GT_PUSH_SPEC=""
+}
+
+do_tag_push_all() { # T on 05 : push all tags (tier2: type "tags")
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	local remote a
+	gt_tag_remote || {
+		toast "${R_NAME[$CURI]} has no remote" "$YE"
+		return
+	}
+	remote=$TRM
+	ACT_PATHS=("$CUR")
+	term_open "Push all tags — ${R_NAME[$CURI]}"
+	printf '  Push all tags to %s?\n\n' "$remote"
+	ask a "  Type tags to push all tags: "
+	if [[ $a != tags ]]; then
+		term_close "not pushed"
+		return
+	fi
+	term_close
+	NET_REMOTE=$remote GT_PUSH_SPEC="--tags" quick "pushing all tags…" "pushed all tags to $remote" gt_net_many push "$CUR"
+	NET_REMOTE=""
+	GT_PUSH_SPEC=""
+}
+
+gt_remote_name_ok() { # name -> 0 when usable as a remote name
+	case $1 in
+	'' | *[!A-Za-z0-9._-]*) return 1 ;;
+	esac
+	return 0
+}
+
+add_remote_check() { # form_run check hook for do_remote_add -> form_bad on error
+	if ! gt_remote_name_ok "$rn"; then
+		form_bad rn "letters, digits, . _ - only"
+		return 1
+	fi
+	local i
+	for ((i = 0; i < ${#RMT_NAME[@]}; i++)); do
+		if [[ ${RMT_NAME[$i]} == "$rn" ]]; then
+			form_bad rn "remote $rn already exists"
+			return 1
+		fi
+	done
+	case $ru in
+	'' | -*)
+		form_bad ru "URL required, must not start with -"
+		return 1
+		;;
+	esac
+	return 0
+}
+
+do_remote_add() { # i on 07 : add a remote (form; duplicate/invalid refused inline)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	local rn="" ru=""
+	ACT_PATHS=("$CUR")
+	term_open "Add remote — ${R_NAME[$CURI]}"
+	form_new
+	form_add rn "remote name" text "" "letters, digits, . _ -"
+	form_add ru URL text "" "the remote's address"
+	form_run "Add remote" add_remote_check || {
+		term_close "cancelled"
+		return
+	}
+	run_shown git -C "$CUR" remote add -- "$rn" "$ru"
+	if ((RC == 0)); then term_close "remote $rn added" "$GR"; else term_close "could not add remote $rn" "$RE"; fi
+}
+
+do_remote_rename() { # n on 07 : rename a remote (tier1 confirm)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	local old=${RMT_NAME[$GI]} nn="" i
+	ACT_PATHS=("$CUR")
+	term_open "Rename remote — $old"
+	printf '  %s\n\n' "${RMT_URL[$GI]}"
+	ask nn "  New name: "
+	[[ -n $nn ]] || {
+		term_close "cancelled"
+		return
+	}
+	if ! gt_remote_name_ok "$nn"; then
+		term_close "'$nn' is not a valid remote name" "$RE"
+		return
+	fi
+	for ((i = 0; i < ${#RMT_NAME[@]}; i++)); do
+		if ((i != GI)) && [[ ${RMT_NAME[$i]} == "$nn" ]]; then
+			term_close "remote $nn already exists" "$RE"
+			return
+		fi
+	done
+	confirm_yes "  Rename $old to $nn? [y/N] " || {
+		term_close "not renamed"
+		return
+	}
+	run_shown git -C "$CUR" remote rename -- "$old" "$nn"
+	if ((RC == 0)); then term_close "remote $old renamed to $nn" "$GR"; else term_close "could not rename remote $old" "$RE"; fi
+}
+
+do_remote_seturl() { # e on 07 : set a remote's fetch or push URL (masked *** refused)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	local rn=${RMT_NAME[$GI]} which="" ru="" mode=""
+	ACT_PATHS=("$CUR")
+	term_open "Edit remote — $rn"
+	printf '  fetch %s\n  push  %s\n\n' "${RMT_URL[$GI]}" "${RMT_PUSH[$GI]}"
+	ask which "  Edit (f)etch or (p)ush URL? Enter cancels: "
+	case $which in
+	[pP]*) mode=push ;;
+	[fF]*) mode=fetch ;;
+	*)
+		term_close "cancelled"
+		return
+		;;
+	esac
+	if [[ $mode == push ]]; then
+		ask ru "  New push URL: "
+	else
+		ask ru "  New fetch URL: "
+	fi
+	[[ -n $ru ]] || {
+		term_close "cancelled"
+		return
+	}
+	case $ru in
+	*'***'*)
+		term_close "refused: masked URL — edit credentialed URLs in a shell (Enter on 01)" "$RE"
+		return
+		;;
+	esac
+	case $ru in
+	-*)
+		term_close "URL must not start with -" "$RE"
+		return
+		;;
+	esac
+	if [[ $mode == push ]]; then
+		run_shown git -C "$CUR" remote set-url --push -- "$rn" "$ru"
+	else
+		run_shown git -C "$CUR" remote set-url -- "$rn" "$ru"
+	fi
+	if ((RC == 0)); then term_close "remote $rn updated" "$GR"; else term_close "could not update remote $rn" "$RE"; fi
+}
+
+gt_remote_delete() { # d on 07 : delete a remote (tier2: type its name)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	local rn=${RMT_NAME[$GI]} a
+	ACT_PATHS=("$CUR")
+	term_open "Delete remote — $rn"
+	printf '  %sIts %s tracking branch(es) are deleted too.%s\n' "$YE" "${RMT_NBR[$GI]}" "$R"
+	printf '  Local branches keep their upstream setting and then show as gone.\n\n'
+	ask a "  Type the remote name ($rn) to delete it: "
+	if [[ $a != "$rn" ]]; then
+		term_close "not deleted"
+		return
+	fi
+	run_shown git -C "$CUR" remote remove -- "$rn"
+	if ((RC == 0)); then term_close "remote $rn deleted" "$GR"; else term_close "could not delete remote $rn" "$RE"; fi
+}
+
+do_remote_fetch() { # F or x on 07 : fetch (and prune) only the selected remote
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	local rn=${RMT_NAME[$GI]}
+	ACT_PATHS=("$CUR")
+	NET_REMOTE=$rn quick "fetching $rn…" "fetched $rn" gt_net_many fetch "$CUR"
+	NET_REMOTE=""
+}
+
+do_remote_push() { # p on 07 : push the current branch to the selected remote
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	if ((R_DET[CURI])); then
+		toast "detached HEAD — push a branch from 01/03 (p)" "$YE"
+		return
+	fi
+	if [[ -z ${R_OID[$CURI]:-} ]]; then
+		toast "${R_NAME[$CURI]} has no commits yet" "$YE"
+		return
+	fi
+	local rn=${RMT_NAME[$GI]} uflag=y xa=" (sets upstream)"
+	case ${R_UP[$CURI]} in
+	"$rn"/*) uflag=n xa="" ;;
+	esac
+	ACT_PATHS=("$CUR")
+	term_open "Push to $rn — ${R_NAME[$CURI]}"
+	printf '  %s -> %s/%s%s\n' "${R_BR[$CURI]}" "$rn" "${R_BR[$CURI]}" "$xa"
+	((R_STG[CURI] + R_UNS[CURI] > 0)) && printf '  %sUncommitted changes are not pushed.%s\n' "$YE" "$R"
+	printf '\n'
+	confirm_yes "  Push? [y/N] " || {
+		term_close "not pushed"
+		return
+	}
+	term_close
+	NET_REMOTE=$rn GT_PUSH_SPEC=${R_BR[$CURI]} GT_PUSH_U=$uflag quick "pushing ${R_BR[$CURI]} to $rn…" "pushed ${R_BR[$CURI]} to $rn" gt_net_many push "$CUR"
+	NET_REMOTE=""
+	GT_PUSH_SPEC=""
+	GT_PUSH_U=""
+}
+
+gt_remote_branch_delete() { # D on 03 : delete the selected branch on its remote (tier2)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	local b=${B_NAME[$GI]} remote="" a
+	if [[ $b == "${R_DEF[$CURI]:-}" ]]; then
+		toast "$b is the default branch — not deleted here" "$YE"
+		return
+	fi
+	if [[ ${B_UP[$GI]} == */* ]]; then
+		remote=${B_UP[$GI]%%/*}
+	else
+		gt_tag_remote || {
+			toast "${R_NAME[$CURI]} has no remote" "$YE"
+			return
+		}
+		remote=$TRM
+	fi
+	ACT_PATHS=("$CUR")
+	term_open "Delete remote branch — $b"
+	printf '  Deletes %s/%s on the server. The local branch stays.\n\n' "$remote" "$b"
+	ask a "  Type the branch name ($b) to delete the remote branch: "
+	if [[ $a != "$b" ]]; then
+		term_close "not deleted"
+		return
+	fi
+	term_close
+	NET_REMOTE=$remote GT_PUSH_SPEC="--delete refs/heads/$b" quick "deleting remote branch $b…" "deleted $remote/$b" gt_net_many push "$CUR"
+	NET_REMOTE=""
+	GT_PUSH_SPEC=""
+	GT_PUSH_U=""
+}
+
+gt_remote_tag_delete() { # D on 05 : delete the selected tag on the remote (tier2)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	local n=${T_NAME[$GI]} remote a
+	gt_tag_remote || {
+		toast "${R_NAME[$CURI]} has no remote" "$YE"
+		return
+	}
+	remote=$TRM
+	ACT_PATHS=("$CUR")
+	term_open "Delete remote tag — $n"
+	printf '  Deletes %s refs/tags/%s on the server. The local tag stays.\n\n' "$remote" "$n"
+	ask a "  Type the tag name ($n) to delete the remote tag: "
+	if [[ $a != "$n" ]]; then
+		term_close "not deleted"
+		return
+	fi
+	term_close
+	NET_REMOTE=$remote GT_PUSH_SPEC="--delete refs/tags/$n" quick "deleting remote tag $n…" "deleted remote tag $n" gt_net_many push "$CUR"
+	NET_REMOTE=""
+	GT_PUSH_SPEC=""
+	GT_PUSH_U=""
+}
+
+gt_view_remotes() { # repo : remotes with credentials masked (never raw remote -v)
+	local line nm u rest
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		nm=${line%%[[:space:]]*}
+		rest=${line#"$nm"}
+		gt_trim rest "$rest"
+		u=${rest%%[[:space:]]*}
+		gt_mask "$u"
+		printf '%s %s %s\n' "$nm" "$MURL" "${rest#"$u"}"
+	done < <(git -C "$1" remote -v 2>&1)
 }
 
 gt_view_repo() { # repo : status and recent history (for the pager)
@@ -1939,6 +3016,18 @@ do_view() { # v / Enter on 02-04
 	3)
 		term_open "Stash — ${S_REF[$GI]}"
 		page git -C "$CUR" stash show -p --stat --color=always "${S_REF[$GI]}"
+		;;
+	4)
+		term_open "Tag — ${T_NAME[$GI]}"
+		page git -C "$CUR" show --stat --color=always "refs/tags/${T_NAME[$GI]}"
+		;;
+	5)
+		term_open "Commit — ${H_OID[$GI]}"
+		page git -C "$CUR" show --stat --color=always "${H_OID[$GI]}"
+		;;
+	6)
+		term_open "Remotes — ${R_NAME[$CURI]}"
+		page gt_view_remotes "$CUR"
 		;;
 	esac
 	term_close
@@ -2054,7 +3143,9 @@ do_remove() { # d : discard a file, delete a branch, drop a stash
 	1) gt_discard ;;
 	2) gt_branch_delete ;;
 	3) gt_stash_drop ;;
-	*) not_here d "discard / delete / drop work on sheets 02-04" ;;
+	4) gt_tag_delete ;;
+	6) gt_remote_delete ;;
+	*) not_here d "discard / delete / drop work on sheets 02-05, 07" ;;
 	esac
 }
 
@@ -2162,25 +3253,593 @@ gt_stash_drop() {
 	if ((RC == 0)); then term_close "$ref dropped" "$GR"; else term_close "could not drop $ref" "$RE"; fi
 }
 
-do_switch() { # w : check out another local branch
+gt_op_block() { # index -> PB, why a merge-family action is refused ("" = allowed)
+	local i=$1
+	PB=""
+	if [[ ${R_ST[$i]} != ok ]]; then
+		PB="not readable"
+	elif ((R_CON[i])); then
+		PB="conflicts present"
+	elif [[ -n ${R_OP[$i]} ]]; then
+		PB="${R_OP[$i]} in progress"
+	fi
+}
+
+gt_clean_block() { # index -> PB when tracked changes block merge/rebase ("" = clean)
+	local i=$1
+	gt_op_block "$i"
+	[[ -n $PB ]] && return
+	((R_STG[i] + R_UNS[i] > 0)) && PB="uncommitted changes"
+}
+
+do_merge() { # M on 03 : merge the selected branch into the current one
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	local src=${B_NAME[$GI]}
+	if [[ ${B_HEAD[$GI]} == "*" ]]; then
+		toast "$src is already checked out" "$MU"
+		return
+	fi
+	if ((R_DET[CURI])); then
+		toast "detached HEAD — merge in a shell (Enter on 01)" "$YE"
+		return
+	fi
+	gt_clean_block "$CURI"
+	if [[ -n $PB ]]; then
+		toast "not merged — $PB (commit or discard first)" "$YE"
+		return
+	fi
+	ACT_PATHS=("$CUR")
+	term_open "Merge — $src"
+	gt_age "${B_CT[$GI]}"
+	printf '  %s into %s\n' "$src" "${R_BR[$CURI]}"
+	printf '  tip %s ago: %s\n\n' "$AGE" "${B_SUB[$GI]}"
+	confirm_yes "  Merge $src? [y/N] " || {
+		term_close "not merged"
+		return
+	}
+	run_shown git -C "$CUR" merge --no-edit "$src"
+	if ((RC == 0)); then term_close "merged $src" "$GR"; else term_close "merge stopped — resolve on 02 CHANGES, X aborts" "$RE"; fi
+}
+
+do_rebase() { # R on 03 : rebase the selected branch onto the default base (tier2)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	local src=${B_NAME[$GI]} a
+	if [[ ${B_HEAD[$GI]} == "*" && ${B_NAME[$GI]} == "${R_DEF[$CURI]:-}" ]]; then
+		toast "$src is the default branch — nothing to rebase onto" "$YE"
+		return
+	fi
+	if [[ $src == "${R_DEF[$CURI]:-}" ]]; then
+		toast "$src is the default branch — nothing to rebase onto" "$YE"
+		return
+	fi
+	gt_clean_block "$CURI"
+	if [[ -n $PB ]]; then
+		toast "not rebased — $PB (commit or discard first)" "$YE"
+		return
+	fi
+	local upref=""
+	if [[ -n ${B_UP[$GI]} ]]; then
+		if [[ ${B_UP[$GI]} == */* ]]; then
+			upref="refs/remotes/${B_UP[$GI]}"
+		else
+			upref="refs/heads/${B_UP[$GI]}"
+		fi
+		if git -C "$CUR" merge-base --is-ancestor "refs/heads/$src" "$upref" 2>/dev/null; then
+			toast "$src is already pushed (${B_UP[$GI]}) — rebase it in a shell" "$YE"
+			return
+		fi
+	fi
+	gt_base || {
+		toast "no default-branch base found — fetch first (F)" "$YE"
+		return
+	}
+	local base=$BASE
+	ACT_PATHS=("$CUR")
+	term_open "Rebase — $src"
+	if [[ ${B_HEAD[$GI]} != "*" ]]; then
+		printf '  Switch to %s, then rebase onto %s.\n\n' "$src" "$base"
+	else
+		printf '  Rebase %s onto %s.\n\n' "$src" "$base"
+	fi
+	ask a "  Type the branch name ($src) to rebase it: "
+	if [[ $a != "$src" ]]; then
+		term_close "not rebased"
+		return
+	fi
+	if [[ ${B_HEAD[$GI]} != "*" ]]; then
+		run_shown git -C "$CUR" checkout "$src" --
+		if ((RC != 0)); then
+			term_close "switch failed — see output above" "$RE"
+			return
+		fi
+	fi
+	run_shown git -C "$CUR" rebase "$base"
+	if ((RC == 0)); then term_close "rebased $src onto $base" "$GR"; else term_close "rebase stopped — resolve on 02 CHANGES, X aborts, or Enter shell" "$RE"; fi
+}
+
+do_abort() { # X : abort the operation in progress on the picked repo
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	local op=${R_OP[$CURI]:-}
+	if [[ -z $op ]]; then
+		toast "nothing to abort — no operation in progress" "$MU"
+		return
+	fi
+	local cmd=""
+	case $op in
+	merge) cmd="merge" ;;
+	rebase | am) cmd="rebase" ;;
+	cherry-pick) cmd="cherry-pick" ;;
+	revert) cmd="revert" ;;
+	bisect)
+		toast "bisect — end it in a shell (Enter on 01)" "$YE"
+		return
+		;;
+	*)
+		toast "no abort for $op here — use a shell (Enter on 01)" "$YE"
+		return
+		;;
+	esac
+	ACT_PATHS=("$CUR")
+	term_open "Abort $op — ${R_NAME[$CURI]}"
+	printf '  This discards the in-progress %s and restores the pre-operation state.\n\n' "$op"
+	confirm_yes "  Abort $op? [y/N] " || {
+		term_close "not aborted"
+		return
+	}
+	run_shown git -C "$CUR" "$cmd" --abort
+	if ((RC == 0)); then term_close "$op aborted" "$GR"; else term_close "abort failed — see output above" "$RE"; fi
+}
+
+do_cherry_pick() { # y on 06 : cherry-pick the selected commit
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	gt_op_block "$CURI"
+	if [[ -n $PB ]]; then
+		toast "not cherry-picked — $PB" "$YE"
+		return
+	fi
+	local oid=${H_OID[$GI]} subj=""
+	ctl_clean subj "${H_SUB[$GI]}"
+	ACT_PATHS=("$CUR")
+	term_open "Cherry-pick — $oid"
+	printf '  %s\n\n' "$subj"
+	confirm_yes "  Cherry-pick $oid? [y/N] " || {
+		term_close "not cherry-picked"
+		return
+	}
+	run_shown git -C "$CUR" cherry-pick --no-edit "$oid"
+	if ((RC == 0)); then term_close "cherry-picked $oid" "$GR"; else term_close "cherry-pick stopped — resolve on 02, X aborts" "$RE"; fi
+}
+
+do_revert() { # Y on 06 : revert the selected commit (editor message, then commit)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	gt_op_block "$CURI"
+	if [[ -n $PB ]]; then
+		toast "not reverted — $PB" "$YE"
+		return
+	fi
+	case ${H_PAR[$GI]} in
+	*" "*)
+		toast "merge commit — revert it in a shell (needs -m 1)" "$YE"
+		return
+		;;
+	esac
+	local oid=${H_OID[$GI]} subj="" tmpd="" msgf="" rc=0
+	ctl_clean subj "${H_SUB[$GI]}"
+	ACT_PATHS=("$CUR")
+	term_open "Revert — $oid"
+	printf '  %s\n\n' "$subj"
+	confirm_yes "  Revert $oid? [y/N] " || {
+		term_close "not reverted"
+		return
+	}
+	gt_tmpdir || {
+		term_close "no temp directory" "$RE"
+		return
+	}
+	tmpd=$TMPD
+	msgf=$TMPD/revertmsg
+	printf 'Revert "%s"\n\nThis reverts commit %s.\n# Lines starting with # are comments.\n' "$subj" "$oid" >"$msgf"
+	gt_edit_msg "$msgf" || rc=$?
+	if ((rc != 0)); then
+		rm -rf -- "$tmpd" 2>/dev/null
+		if ((rc == 2)); then term_close "no editor — revert it in a shell" "$RE"; else term_close "cancelled"; fi
+		return
+	fi
+	run_shown git -C "$CUR" revert --no-commit "$oid"
+	if ((RC != 0)); then
+		rm -rf -- "$tmpd" 2>/dev/null
+		term_close "revert stopped — resolve on 02, X aborts" "$RE"
+		return
+	fi
+	run_shown git -C "$CUR" commit -F "$msgf"
+	rm -rf -- "$tmpd" 2>/dev/null
+	if ((RC == 0)); then term_close "reverted $oid" "$GR"; else term_close "revert staged but commit failed — C on 02 commits it" "$RE"; fi
+}
+
+do_branch_new() { # n on 03 : create a branch from HEAD or the selected branch
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	local src=${B_NAME[$GI]} nb=""
+	ACT_PATHS=("$CUR")
+	term_open "New branch — ${R_NAME[$CURI]}"
+	printf '  From %s (no switch).\n\n' "$src"
+	ask nb "  New branch name: "
+	[[ -n $nb ]] || {
+		term_close "cancelled"
+		return
+	}
+	case $nb in
+	-* | *[[:space:]]*)
+		term_close "'$nb' is not a valid branch name" "$RE"
+		return
+		;;
+	esac
+	if ! git -C "$CUR" check-ref-format "refs/heads/$nb" 2>/dev/null; then
+		term_close "'$nb' is not a valid branch name" "$RE"
+		return
+	fi
+	if git -C "$CUR" rev-parse -q --verify "refs/heads/$nb" >/dev/null 2>&1; then
+		term_close "branch $nb already exists" "$RE"
+		return
+	fi
+	confirm_yes "  Create branch $nb from $src? [y/N] " || {
+		term_close "not created"
+		return
+	}
+	run_shown git -C "$CUR" branch -- "$nb" "$src"
+	if ((RC == 0)); then term_close "branch $nb created" "$GR"; else term_close "could not create branch $nb" "$RE"; fi
+}
+
+do_branch_rename() { # N on 03 : rename a branch (tier1; never the checked-out one)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	sel_gi || return
+	local b=${B_NAME[$GI]} nn=""
+	if [[ ${B_HEAD[$GI]} == "*" ]]; then
+		toast "$b is checked out — switch first (w)" "$YE"
+		return
+	fi
+	ACT_PATHS=("$CUR")
+	term_open "Rename branch — $b"
+	[[ $b == "${R_DEF[$CURI]:-}" ]] && printf '  %sThe default branch: the remote HEAD still points at the old name.%s\n' "$YE" "$R"
+	printf '\n'
+	ask nn "  New name: "
+	[[ -n $nn ]] || {
+		term_close "cancelled"
+		return
+	}
+	case $nn in
+	-* | *[[:space:]]*)
+		term_close "'$nn' is not a valid branch name" "$RE"
+		return
+		;;
+	esac
+	if ! git -C "$CUR" check-ref-format "refs/heads/$nn" 2>/dev/null; then
+		term_close "'$nn' is not a valid branch name" "$RE"
+		return
+	fi
+	if git -C "$CUR" rev-parse -q --verify "refs/heads/$nn" >/dev/null 2>&1; then
+		term_close "branch $nn already exists" "$RE"
+		return
+	fi
+	confirm_yes "  Rename $b to $nn? [y/N] " || {
+		term_close "not renamed"
+		return
+	}
+	run_shown git -C "$CUR" branch -m -- "$b" "$nn"
+	if ((RC == 0)); then term_close "branch $b renamed to $nn" "$GR"; else term_close "could not rename branch $b" "$RE"; fi
+}
+
+gt_switch_remote() { # inside do_switch's action screen: create+switch tracking a remote branch
+	local rb="" ln=""
+	((R_STG[CURI] + R_UNS[CURI] > 0)) &&
+		printf '  %sUncommitted changes come along; git stops if they would be overwritten.%s\n' "$YE" "$R"
+	act_list < <(git -C "$CUR" for-each-ref --format='%(refname:short)' refs/remotes 2>/dev/null | grep -v '/HEAD$')
+	ask rb "  Remote branch (origin/feat): "
+	[[ -n $rb ]] || {
+		term_close "cancelled"
+		return
+	}
+	case $rb in
+	*/*) ;;
+	*)
+		term_close "'$rb' is not a remote branch (want remote/name)" "$RE"
+		return
+		;;
+	esac
+	if ! git -C "$CUR" rev-parse -q --verify "refs/remotes/$rb" >/dev/null 2>&1; then
+		term_close "no such remote branch: $rb" "$RE"
+		return
+	fi
+	ln=${rb#*/}
+	if git -C "$CUR" rev-parse -q --verify "refs/heads/$ln" >/dev/null 2>&1; then
+		printf '  %s is already a local branch — switching to it.\n\n' "$ln"
+		run_shown git -C "$CUR" checkout "$ln" --
+	else
+		confirm_yes "  Create local $ln tracking $rb and switch? [y/N] " || {
+			term_close "not switched"
+			return
+		}
+		run_shown git -C "$CUR" checkout --track -b "$ln" "$rb"
+	fi
+	if ((RC == 0)); then term_close "on $ln (tracking $rb)" "$GR"; else term_close "could not switch — see output above" "$RE"; fi
+}
+
+gt_ensure_detail() { # picked repo's detail arrays loaded (foreground; W/Y only)
+	[[ $DCUR == "$CUR" && $DSTATE == ok ]] && return 0
+	# Same base computation as start_detail, or B_MERGED would read all-zero
+	# (verifier finding 1: a failed/empty load must not poison DSTATE=ok).
+	local def=${R_DEF[$CURI]:-} base="" td="" rc=0
+	gt_base && base=$BASE
+	gt_tmpdir || return 1
+	td=$TMPD
+	gt_detail_job "$CUR" "$def" "$base" >"$td/detail.out" || rc=$?
+	DCUR=$CUR
+	if ((rc == 0)); then
+		detail_apply <"$td/detail.out"
+		DSTATE=ok
+	else
+		detail_apply </dev/null
+		DSTATE=failed
+	fi
+	rm -rf -- "$td" 2>/dev/null
+	((rc == 0))
+}
+
+wt_add_check() { # form_run check hook for do_worktree_menu's add form
+	case $wp in
+	'' | -*)
+		form_bad wp "a path, not starting with -"
+		return 1
+		;;
+	esac
+	[[ -n $wbr ]] || {
+		form_bad wbr "a branch name"
+		return 1
+	}
+	case $wbr in
+	-* | *[[:space:]]*)
+		form_bad wbr "not a valid branch name"
+		return 1
+		;;
+	esac
+	if ! git -C "$CUR" check-ref-format "refs/heads/$wbr" 2>/dev/null; then
+		form_bad wbr "not a valid branch name"
+		return 1
+	fi
+	if [[ $wnew == y ]]; then
+		if git -C "$CUR" rev-parse -q --verify "refs/heads/$wbr" >/dev/null 2>&1; then
+			form_bad wbr "branch $wbr already exists"
+			return 1
+		fi
+	else
+		git -C "$CUR" rev-parse -q --verify "refs/heads/$wbr" >/dev/null 2>&1 || {
+			form_bad wbr "no such local branch (or create it new)"
+			return 1
+		}
+	fi
+	gt_abs wp "$wp"
+	return 0
+}
+
+do_worktree_menu() { # W on 01 : add / remove / prune worktrees of the picked repo
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	gt_ensure_detail
+	local a="" wp="" wbr="" wnew=n i found=""
+	local -a wargs=()
+	ACT_PATHS=("$CUR")
+	term_open "Worktrees — ${R_NAME[$CURI]}"
+	printf '  (a)dd a worktree, (r)emove one, or (p)rune stale registrations.\n\n'
+	ask a "  Choice: "
+	case $a in
+	[aA]*)
+		form_new
+		form_add wp "worktree path" text "" "a new folder next to this repository works well"
+		form_add wbr branch text "${R_BR[$CURI]:-}" "existing branch, or the new branch's name"
+		form_add wnew "create new branch" yn n ""
+		form_run "Add worktree" wt_add_check || {
+			term_close "cancelled"
+			return
+		}
+		wargs=(worktree add)
+		if [[ $wnew == y ]]; then
+			wargs+=(-b "$wbr" "$wp")
+		else
+			wargs+=("$wp" "$wbr")
+		fi
+		run_shown git -C "$CUR" "${wargs[@]}"
+		if ((RC == 0)); then term_close "worktree added at $wp" "$GR"; else term_close "could not add worktree — see output above" "$RE"; fi
+		;;
+	[rR]*)
+		for ((i = 0; i < ${#W_PATH[@]}; i++)); do printf '  %s\n' "${W_PATH[$i]}"; done
+		printf '\n'
+		ask wp "  Worktree path to remove (type it in full): "
+		for ((i = 0; i < ${#W_PATH[@]}; i++)); do [[ ${W_PATH[$i]} == "$wp" ]] && found=1; done
+		if [[ -z $found ]]; then
+			term_close "'$wp' is not a worktree of this repository" "$RE"
+			return
+		fi
+		if [[ $wp == "$CUR" ]]; then
+			term_close "the main worktree cannot be removed here" "$RE"
+			return
+		fi
+		run_shown git -C "$CUR" worktree remove -- "$wp"
+		if ((RC == 0)); then term_close "worktree removed" "$GR"; else term_close "could not remove — dirty or locked worktrees need a shell" "$RE"; fi
+		;;
+	[pP]*)
+		confirm_yes "  Prune stale worktree registrations? [y/N] " || {
+			term_close "not pruned"
+			return
+		}
+		run_shown git -C "$CUR" worktree prune
+		if ((RC == 0)); then term_close "pruned" "$GR"; else term_close "prune failed — see output above" "$RE"; fi
+		;;
+	*)
+		term_close "cancelled"
+		;;
+	esac
+}
+
+do_submodule_update() { # Y on 01 : update all submodules of the picked repo (tier1)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	gt_ensure_detail
+	if ((${#SUB_PATH[@]} == 0)); then
+		toast "${R_NAME[$CURI]} has no submodules" "$MU"
+		return
+	fi
+	ACT_PATHS=("$CUR")
+	term_open "Submodules — ${R_NAME[$CURI]}"
+	printf '  Update %s submodule(s)? (--init, non-recursive)\n\n' "${#SUB_PATH[@]}"
+	confirm_yes "  Update submodules? [y/N] " || {
+		term_close "not updated"
+		return
+	}
+	run_shown git -C "$CUR" submodule update --init
+	if ((RC == 0)); then term_close "submodules updated" "$GR"; else term_close "submodule update failed — see output above" "$RE"; fi
+}
+
+do_clean() { # c on 01/02 : preview, then delete untracked files (never -x)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	gt_op_block "$CURI"
+	if [[ -n $PB ]]; then
+		toast "not cleaned — $PB" "$YE"
+		return
+	fi
+	local out="" a=""
+	out=$(git -C "$CUR" clean -nd 2>/dev/null)
+	if [[ -z $out ]]; then
+		toast "nothing untracked to clean" "$MU"
+		return
+	fi
+	ACT_PATHS=("$CUR")
+	term_open "Clean untracked — ${R_NAME[$CURI]}"
+	printf '%s\n\n' "$out"
+	ask a "  Type clean to delete these untracked files: "
+	if [[ $a != clean ]]; then
+		term_close "not cleaned"
+		return
+	fi
+	run_shown git -C "$CUR" clean -fd
+	if ((RC == 0)); then term_close "untracked files removed" "$GR"; else term_close "clean failed — see output above" "$RE"; fi
+}
+
+do_housekeeping() { # K on 01 : gc / count-objects / reflog-expire menu
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	local a="" a2=""
+	ACT_PATHS=("$CUR")
+	term_open "Housekeeping — ${R_NAME[$CURI]}"
+	printf '  (g)c --auto, (c)ount objects, or (e)xpire all reflogs.\n\n'
+	ask a "  Choice: "
+	case $a in
+	[gG]*)
+		confirm_yes "  Run git gc --auto? [y/N] " || {
+			term_close "not run"
+			return
+		}
+		run_shown git -C "$CUR" gc --auto
+		if ((RC == 0)); then term_close "gc done" "$GR"; else term_close "gc failed — see output above" "$RE"; fi
+		;;
+	[cC]*)
+		run_shown git -C "$CUR" count-objects -v
+		if ((RC == 0)); then term_close "counted" "$GR"; else term_close "count failed" "$RE"; fi
+		;;
+	[eE]*)
+		printf '  %sDiscards every reflog entry: recovery of lost commits gets much harder.%s\n\n' "$YE" "$R"
+		ask a2 "  Type expire to discard all reflogs: "
+		if [[ $a2 != expire ]]; then
+			term_close "not expired"
+			return
+		fi
+		run_shown git -C "$CUR" reflog expire --expire=now --all
+		if ((RC == 0)); then term_close "reflogs expired" "$GR"; else term_close "expire failed — see output above" "$RE"; fi
+		;;
+	*)
+		term_close "cancelled"
+		;;
+	esac
+}
+
+do_stash_new() { # n on 04 : stash current changes (message + untracked choice)
+	need_git || return
+	action_busy && return
+	gt_cur || return
+	if ((R_CON[CURI])) || [[ -n ${R_OP[$CURI]} ]]; then
+		toast "finish the ${R_OP[CURI]:-conflict resolution} first" "$YE"
+		return
+	fi
+	local msg="" inc=0
+	ACT_PATHS=("$CUR")
+	term_open "New stash — ${R_NAME[$CURI]}"
+	ask msg "  Stash message (Enter = git default): "
+	if confirm_yes "  Include untracked files? [y/N] "; then inc=1; fi
+	confirm_yes "  Stash current changes? [y/N] " || {
+		term_close "not stashed"
+		return
+	}
+	if [[ -n $msg && $inc == 1 ]]; then
+		run_shown git -C "$CUR" stash push -m "$msg" --include-untracked
+	elif [[ -n $msg ]]; then
+		run_shown git -C "$CUR" stash push -m "$msg"
+	elif [[ $inc == 1 ]]; then
+		run_shown git -C "$CUR" stash push --include-untracked
+	else
+		run_shown git -C "$CUR" stash push
+	fi
+	if ((RC == 0)); then term_close "stashed" "$GR"; else term_close "stash failed (no local changes?) — see output above" "$RE"; fi
+}
+
+do_switch() { # w : check out another local branch, or track a remote one
 	need_git || return
 	action_busy && return
 	((SHEET == 2)) || {
 		not_here w "switch works on 03 BRANCHES"
 		return
 	}
+	gt_cur || return
 	sel_gi || return
-	local b=${B_NAME[$GI]}
+	local b=${B_NAME[$GI]} which=""
 	if [[ -n ${R_OP[$CURI]} ]] || ((R_CON[CURI])); then
 		toast "finish the ${R_OP[$CURI]:-conflict resolution} first" "$YE"
 		return
 	fi
+	ACT_PATHS=("$CUR")
+	term_open "Switch branch — ${R_NAME[$CURI]}"
+	ask which "  (l)ocal or (r)emote branch? Enter = local: "
+	case $which in
+	[rR]*)
+		gt_switch_remote
+		return
+		;;
+	esac
 	if [[ ${B_HEAD[$GI]} == "*" ]]; then
-		toast "$b is already checked out" "$MU"
+		term_close "$b is already checked out" "$MU"
 		return
 	fi
-	ACT_PATHS=("$CUR")
-	term_open "Switch — $b"
 	((R_STG[CURI] + R_UNS[CURI] > 0)) &&
 		printf '  %sUncommitted changes come along; git stops if they would be overwritten.%s\n\n' "$YE" "$R"
 	run_shown git -C "$CUR" checkout "$b" --
@@ -2289,6 +3948,10 @@ add_live() { # form hook of do_add: what a URL needs, or a folder
 	form_off folder "$url"
 	form_off name "$url"
 	form_off d $((1 - url))
+	form_off dep "$url"
+	form_off cbr "$url"
+	form_off csingle "$url"
+	form_off crec "$url"
 	FORM_NOTES=()
 	((url == 0 && ${#ROOT_PATH[@]} > 1)) || return 0
 	form_note "scanned folders:"
@@ -2333,20 +3996,87 @@ add_check() { # form check of do_add -> v, and folder + name for a URL
 		form_bad name "${folder%/}/$name already exists"
 		return 1
 	}
+	[[ -z $dep || $dep =~ ^[0-9]+$ ]] || {
+		form_bad dep "blank or a number"
+		return 1
+	}
+	[[ $dep != 0 ]] || {
+		form_bad dep "depth must be at least 1"
+		return 1
+	}
+	if [[ -n $cbr ]]; then
+		git check-ref-format "refs/heads/$cbr" 2>/dev/null || {
+			form_bad cbr "not a valid branch name"
+			return 1
+		}
+	fi
+}
+
+init_check() { # form check of do_add's new-repository mode -> ip absolute
+	[[ -n $ip ]] || {
+		form_bad ip "a folder path"
+		return 1
+	}
+	case $ip in
+	-*)
+		form_bad ip "must not start with -"
+		return 1
+		;;
+	esac
+	gt_abs ip "$ip"
+	[[ ! -e $ip/.git ]] || {
+		form_bad ip "$ip is already a git repository"
+		return 1
+	}
+	return 0
 }
 
 do_add() { # i : add a folder to scan, or clone a URL into one
 	need_git || return
 	action_busy && return
-	local v d dest name folder a i
+	local v d dest name folder a i dep="" cbr="" csingle=n crec=n ip=""
+	local -a cargs=()
 	RET_MODE=all
 	term_open "Add a folder or clone a repository"
 	gt_roots_load
+	ask a "  (a)dd a folder, (c)lone a URL, or (n)ew repository? Enter = add: "
+	case $a in
+	[nN]*)
+		form_new
+		form_add ip "repository path" text "" "created with git init (a new folder, or your own)"
+		form_run "Create repository" init_check || {
+			RET_MODE=none
+			term_close "cancelled"
+			return
+		}
+		run_shown git init -- "$ip"
+		if ((RC != 0)); then
+			term_close "could not init $ip" "$RE"
+			return
+		fi
+		local parent=${ip%/*} inside=0 j
+		[[ $parent == "$ip" ]] && parent=.
+		gt_roots_load
+		for ((j = 0; j < ${#ROOT_PATH[@]}; j++)); do
+			gt_under "$parent" "${ROOT_PATH[$j]}" && inside=1
+		done
+		if ((! inside)); then
+			ask a "  Add $parent to the scanned folders? [Y/n] "
+			[[ $a == [nN]* ]] || gt_add_root "$parent" "$DEF_DEPTH"
+		fi
+		term_close "repository created at ${ip##*/}" "$GR"
+		return
+		;;
+	esac
 	form_new
 	form_add v "folder or URL" text "" "a folder is searched for repositories; a URL is cloned"
 	form_add folder "clone into" text "${ROOT_PATH[0]:-$HOME/src}"
 	form_add name "folder name" text "" "empty = the repository's name"
 	form_add d "search depth" text "$DEF_DEPTH" "how many levels of folders to look through"
+	form_add dep "clone depth" text "" "blank = full clone"
+	form_add cbr "clone branch" text "" "blank = the remote's default"
+	form_add csingle "single branch only" yn n "only the cloned branch is fetched"
+	form_add crec "clone submodules" yn n "also clone submodules (recursive)"
 	form_run Add add_check add_live || {
 		RET_MODE=none
 		term_close "cancelled"
@@ -2357,7 +4087,13 @@ do_add() { # i : add a folder to scan, or clone a URL into one
 		dest="${folder%/}/$name"
 		mkdir -p -- "$folder" 2>/dev/null
 		printf '\n'
-		if ! run_shown git clone -- "$v" "$dest"; then
+		cargs=(clone)
+		[[ $csingle == y ]] && cargs+=(--single-branch)
+		[[ -n $cbr ]] && cargs+=(--branch "$cbr")
+		[[ -n $dep ]] && cargs+=("--depth=$dep")
+		[[ $crec == y ]] && cargs+=(--recurse-submodules)
+		cargs+=(-- "$v" "$dest")
+		if ! run_shown git "${cargs[@]}"; then
 			term_close "clone failed — $MURL" "$RE"
 			return
 		fi
@@ -2427,13 +4163,29 @@ activate() { # Enter / o / a second click
 	esac
 }
 
-gt_need_detail() { # sheets 02-04 show the picked repo: read it when needed
+gt_need_detail() { # sheets 02-07 show the picked repo: read it when needed
 	((SHEET > 0)) || return 0
 	[[ -n $CUR ]] || return 0
-	[[ $DCUR == "$CUR" && -n $DSTATE ]] && return 0
-	if bg_busy && [[ $JOB != detail ]]; then return 0; fi
-	gt_cur || return 0
-	start_detail
+	case $SHEET in
+	5)
+		[[ $HCUR == "$CUR" && -n $HSTATE ]] && return 0
+		if bg_busy && [[ $JOB != hist ]]; then return 0; fi
+		gt_cur || return 0
+		start_history
+		;;
+	6)
+		[[ $REMCUR == "$CUR" && -n $REMSTATE ]] && return 0
+		if bg_busy && [[ $JOB != remt ]]; then return 0; fi
+		gt_cur || return 0
+		start_remotes
+		;;
+	*)
+		[[ $DCUR == "$CUR" && -n $DSTATE ]] && return 0
+		if bg_busy && [[ $JOB != detail ]]; then return 0; fi
+		gt_cur || return 0
+		start_detail
+		;;
+	esac
 }
 
 handle_ev() {
@@ -2448,17 +4200,149 @@ handle_ev() {
 	((rc == 1)) && return 1
 	if ((rc == 2)); then
 		case "$EV" in
-		KEY:F) do_fetch ;;
+		KEY:F)
+			case $SHEET in
+			6) do_remote_fetch ;;
+			*) do_fetch ;;
+			esac
+			;;
 		KEY:P) do_pull ;;
 		KEY:t) do_toggle ;;
 		KEY:w) do_switch ;;
 		KEY:d) do_remove ;;
-		KEY:x) do_prune ;;
+		KEY:x)
+			case $SHEET in
+			6) do_remote_fetch ;;
+			*) do_prune ;;
+			esac
+			;;
 		KEY:v) do_view ;;
 		KEY:L) do_log ;;
-		KEY:e) do_edit ;;
+		KEY:e)
+			case $SHEET in
+			6) do_remote_seturl ;;
+			*) do_edit ;;
+			esac
+			;;
 		KEY:S) do_sort ;;
-		KEY:i) do_add ;;
+		KEY:C)
+			case $SHEET in
+			1) do_commit ;;
+			*) not_here C "commit works on 02 CHANGES" ;;
+			esac
+			;;
+		KEY:A)
+			case $SHEET in
+			0 | 2) do_amend ;;
+			*) not_here A "amend works on 01 REPOS / 03 BRANCHES" ;;
+			esac
+			;;
+		KEY:D)
+			case $SHEET in
+			2) gt_remote_branch_delete ;;
+			4) gt_remote_tag_delete ;;
+			*) not_here D "delete remote ref works on 03 BRANCHES / 05 TAGS" ;;
+			esac
+			;;
+		KEY:H)
+			case $SHEET in
+			1) do_file_history ;;
+			*) not_here H "file history works on 02 CHANGES" ;;
+			esac
+			;;
+		KEY:B)
+			case $SHEET in
+			1) do_blame ;;
+			*) not_here B "blame works on 02 CHANGES" ;;
+			esac
+			;;
+		KEY:G)
+			case $SHEET in
+			5) do_pickaxe ;;
+			*) not_here G "search history works on 06 HISTORY" ;;
+			esac
+			;;
+		KEY:M)
+			case $SHEET in
+			2) do_merge ;;
+			*) not_here M "merge works on 03 BRANCHES" ;;
+			esac
+			;;
+		KEY:R)
+			case $SHEET in
+			2) do_rebase ;;
+			*) not_here R "rebase works on 03 BRANCHES" ;;
+			esac
+			;;
+		KEY:N)
+			case $SHEET in
+			2) do_branch_rename ;;
+			*) not_here N "rename works on 03 BRANCHES" ;;
+			esac
+			;;
+		KEY:y)
+			case $SHEET in
+			5) do_cherry_pick ;;
+			*) not_here y "cherry-pick works on 06 HISTORY" ;;
+			esac
+			;;
+		KEY:Y)
+			case $SHEET in
+			5) do_revert ;;
+			*) not_here Y "revert works on 06 HISTORY" ;;
+			esac
+			;;
+		KEY:X)
+			case $SHEET in
+			0 | 2 | 5) do_abort ;;
+			*) not_here X "abort works on 01 REPOS, 03 BRANCHES, 06 HISTORY" ;;
+			esac
+			;;
+		KEY:W)
+			case $SHEET in
+			0) do_worktree_menu ;;
+			*) not_here W "worktrees work on 01 REPOS" ;;
+			esac
+			;;
+		KEY:Y)
+			case $SHEET in
+			0) do_submodule_update ;;
+			*) not_here Y "submodule update works on 01 REPOS" ;;
+			esac
+			;;
+		KEY:c)
+			case $SHEET in
+			0 | 1) do_clean ;;
+			*) not_here c "clean works on 01 REPOS, 02 CHANGES" ;;
+			esac
+			;;
+		KEY:K)
+			case $SHEET in
+			0) do_housekeeping ;;
+			*) not_here K "housekeeping works on 01 REPOS" ;;
+			esac
+			;;
+		KEY:n) do_new ;;
+		KEY:p)
+			case $SHEET in
+			0 | 2) do_push ;;
+			4) do_tag_push ;;
+			6) do_remote_push ;;
+			*) not_here p "push works on 01 REPOS, 03 BRANCHES, 05 TAGS" ;;
+			esac
+			;;
+		KEY:T)
+			case $SHEET in
+			4) do_tag_push_all ;;
+			*) not_here T "push all tags works on 05 TAGS" ;;
+			esac
+			;;
+		KEY:i)
+			case $SHEET in
+			6) do_remote_add ;;
+			*) do_add ;;
+			esac
+			;;
 		KEY:E) do_roots ;;
 		"KEY: ") toggle_mark ;;
 		KEY:a) mark_all ;;
@@ -2466,6 +4350,8 @@ handle_ev() {
 			action_busy || {
 				toast "" ""
 				DSTATE=""
+				HSTATE=""
+				REMSTATE=""
 				start_scan "refreshed"
 			}
 			;;

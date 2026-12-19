@@ -36,7 +36,13 @@ fr_git_reset() {
 	C_XY=() C_PATH=() C_ORIG=() C_KIND=() C_ADD=() C_DEL=()
 	B_NAME=() B_OID=() B_CT=() B_UP=() B_TRACK=() B_AU=() B_SUB=() B_HEAD=() B_MERGED=()
 	S_REF=() S_CT=() S_MSG=()
+	T_NAME=() T_OID=() T_PEEL=() T_TYPE=() T_CT=() T_AU=() T_SUB=() T_HEAD=()
+	W_PATH=() W_OID=() W_BR=() W_FLAGS=()
+	SUB_ST=() SUB_OID=() SUB_PATH=()
+	H_OID=() H_CT=() H_AU=() H_SUB=() H_DEC=() H_PAR=()
+	RMT_NAME=() RMT_URL=() RMT_PUSH=() RMT_SPEC=() RMT_NBR=()
 	CUR="" CURI=-1 DCUR="" DSTATE="" D_GITKB=""
+	HCUR="" HSTATE="" REMCUR="" REMSTATE=""
 	ROOT_PATH=(/home/dev/projects)
 	ROOT_HERE=1
 	MISSING_ROOTS=()
@@ -120,19 +126,39 @@ B|local-only|2222222|1797100000|||Dev|scratch work|
 B|hotfix/v1.2-behind|3333333|1797000000|origin/hotfix|[behind 3]|Dev|backport fix|
 S|stash@{0}|1797155000|WIP on main: abc1234 feat: checkout flow
 S|stash@{1}|1796000000|On feature/checkout: pricing tweak
+T|v1.2.0|aaa1111|abc1234|tag|1797162000|Dev|release 1.2.0|1
+T|v1.1.0|def2345||commit|1796000000|Dev|release 1.1.0|0
+T|v0.9.0|9999999|8888888|tag|1789000000|Dev|old release|0
+W|/home/dev/projects/shop-api|abc1234|main|
+W|/home/dev/projects/shop-api-wt|def2345|feature/checkout|locked
+SUB| |abc1234|libs/api-client
+SUB|-|9999999|libs/unused
 K|214848
+EOF
+	HCUR="$CUR"
+	HSTATE=ok
+	hist_apply <<'EOF'
+H|abc1234|1797162000|Dev|feat: checkout flow|HEAD -> main, origin/main, tag: v1.2.0|9990000
+H|def2345|1797150000|Dev|wip checkout: refactor the entire cart pricing pipeline for the new tax rules and the spring promotion engine|origin/feature/checkout|abc1234
+H|1111111|1789000000|Dev A. Uthor With A Very Long Name Indeed|fix the thing||1111111 2222222
+EOF
+	REMCUR="$CUR"
+	REMSTATE=ok
+	remt_apply <<'EOF'
+RMT|origin|https://github.com/acme/shop-api.git|https://github.com/acme/shop-api.git|+refs/heads/*:refs/remotes/origin/*|6
+RMT|upstream|https://***@github.com/acme/shop-api.git|https://***@github.com/acme/shop-api.git|+refs/heads/*:refs/remotes/upstream/*|3
 EOF
 	return 0
 }
 
 frames_states() {
-	printf '%s\n' repos changes branches stashes search noresults help \
+	printf '%s\n' repos changes branches stashes tags hist histempty remotes search noresults help \
 		settings pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' repbehind repdetached repdiverged replocal repgone \
 		repconflict reperror repunsafe reppending repuntracked chnew \
 		chconflict chrename chbinary chstaged brgone brmerged brlocal \
-		brbehind stashold missroot nogit end
+		brbehind stashold tagold tagempty missroot nogit end
 }
 
 frames_deep() {
@@ -183,6 +209,17 @@ frames_apply() { # STATE
 	changes | chnew | chconflict | chrename | chbinary | chstaged) SHEET=1 ;;
 	branches | brgone | brmerged | brlocal | brbehind) SHEET=2 ;;
 	stashes | stashold) SHEET=3 ;;
+	tags | tagold) SHEET=4 ;;
+	tagempty)
+		SHEET=4
+		T_NAME=() T_OID=() T_PEEL=() T_TYPE=() T_CT=() T_AU=() T_SUB=() T_HEAD=()
+		;;
+	hist) SHEET=5 ;;
+	histempty)
+		SHEET=5
+		H_OID=() H_CT=() H_AU=() H_SUB=() H_DEC=() H_PAR=()
+		;;
+	remotes) SHEET=6 ;;
 	search)
 		SHEET=0
 		SEARCHING=1
@@ -264,6 +301,7 @@ EOF
 	brlocal) fr_git_pick 4 ;;
 	brbehind) fr_git_pick 5 ;;
 	stashold) fr_git_pick 1 ;;
+	tagold) fr_git_pick 2 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))

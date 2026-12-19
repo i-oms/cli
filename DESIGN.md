@@ -683,12 +683,22 @@ line with aligned descriptions; closes with `?` or `Esc`.
   the detail pane and `--list`; `v` shows them on request.
   The git tool (Repos) keeps `t` = on/off (stage/unstage a file; a
   stash: apply/pop), `d` remove (discard a file, delete a branch, drop a
-  stash), `v` view (status + log, a diff, a branch log, a stash), `L` log
+  stash, delete a tag, delete a remote), `v` view (status + log, a diff, a branch log, a
+  stash, a tag, a commit, remotes with credentials masked), `L` log
   (the whole graph), `e` edit (VS Code or `$EDITOR`; a file), `i` add (a
   folder, or clone a URL), `E` the "bigger" edit (`roots.conf`), `S` sort
-  (as proc), `x` (prune gone branches, as "clean up"), and adds `F` fetch,
-  `P` pull (capitals: `f`/`p` stay free for filters), `w` switch branch,
-  `1`–`4` sheets. `Space`/`a` marks work on 01 only; `F`/`P` act on the
+  (as proc), `x` (prune gone branches, as "clean up"; fetch-one on 07),
+  and adds `F` fetch,
+  `P` pull, `p` push (the current branch, marks included; a tag on 05;
+  on 07 to the selected remote), `T` push all
+  tags, `n` new (a tag on 05, a branch on 03, a stash on 04),
+  `C` commit (staged files, on 02), `A` amend (typed `amend`, never
+  a pushed HEAD), `H` file history / `B` blame (02), `G` search history
+  (06), `D` delete remote ref (typed name), `w` switch branch (local or
+  remote-tracking), `M` merge, `R` rebase (typed name; never a pushed
+  branch), `n` new branch, `N` rename branch, `y`/`Y` cherry-pick/revert,
+  `X` abort operation, `W` worktrees menu, `Y` update submodules,
+  `c` clean untracked (typed), `K` housekeeping menu, `1`–`7` sheets. `Space`/`a` marks work on 01 only; `F`/`P` act on the
   marks. Repo dots: mint clean and in sync, amber attention (dirty,
   ahead/behind, detached, gone or missing upstream, no remote), coral
   blocked (conflict, rebase/merge in progress, unsafe owner, unreadable),
@@ -696,6 +706,8 @@ line with aligned descriptions; closes with `?` or `Esc`.
   upstream: `=`, `+2`, `-1`, `+2/-1`, `gone`. Changes: mint staged, amber
   changed/new, coral conflict; branches: mint current/synced, amber
   ahead/local/gone, dim merged/behind; the narrow column is the age.
+  Tags: mint at HEAD, cyan annotated, dim lightweight. Remotes: mint
+  origin, dim others; the narrow column is the tracking-branch count.
   The backup tool keeps `i` new job, `e` edit (`E` jobs.conf in the editor),
   `C` duplicate, `d` delete (job or snapshot), `t` schedule on/off, `v`
   view, `L` log, `r` refresh, and adds `R` run in the open terminal (Enter

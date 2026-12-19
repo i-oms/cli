@@ -14,7 +14,7 @@ git-ignored), `settings.conf`, `PLAN.md`.
 
 | #   | Task                 | Status |
 | --- | -------------------- | ------ |
-| —   | No outstanding tasks | —      |
+| —   | No outstanding tasks | — |
 
 ## Important: this repo's invariant 11
 
@@ -38,6 +38,10 @@ stale branches, stashes, last commit, remote — with safe bulk actions
 | 02  | CHANGES  | files changed in the selected repo (`git status --porcelain=v1 -b`)                         | diff stat; `v` shows the diff in a pager                                                                                                                                                             |
 | 03  | BRANCHES | local branches of the selected repo                                                         | merged into default?, last commit age, upstream gone?, ahead/behind                                                                                                                                  |
 | 04  | STASHES  | stash list                                                                                  | files, age                                                                                                                                                                                           |
+
+| 05  | TAGS     | tags of the selected repo (`for-each-ref refs/tags`, newest first) | type (annotated/lightweight/at HEAD), creator+age, message subject, peeled target |
+| 06  | HISTORY  | last 1000 commits (`log --all`, lazy job) | oid, author, age, parents, decorations; `v` shows the commit |
+| 07  | REMOTES  | every remote of the selected repo (config parse, masked) | masked fetch/push URLs, fetch refspec, tracking-branch count |
 
 ## Keys
 
@@ -137,7 +141,7 @@ loaded host); `GIT_TOOL_JOBS=16` was no faster than 8.
   passphrase-protected key fails with git's message — `Enter` opens a shell
   there to do it by hand.
 - Discard refuses renames and conflicts (do those in a shell).
-- `w` switches to local branches only (no remote-branch checkout).
+- Signing, hunk staging, interactive rebase and conflict resolution stay in the shell (`Enter`); `w` does check out remote branches as new tracking locals (P6).
 - On Windows each git call costs ~1 s, so a scan of many repositories takes
   minutes in the background; the list is usable meanwhile.
 - Not verified: macOS (BSD `find -mmin`, `/bin/bash` 3.2 — reviewed by
@@ -167,7 +171,11 @@ loaded host); `GIT_TOOL_JOBS=16` was no faster than 8.
 
 ## Next step
 
-One live run in a real terminal (Windows Terminal / mintty, macOS
-`/bin/bash` 3.2, Linux): mouse and tab clicks, `Enter` shell round trip,
-`v` in `less`, `F` on an https remote that needs a token (expect a clean
-failure toast), `e` with VS Code, and resize between full and compact.
+P7 complete 2026-12-19 (worktrees section + W menu per recorded
+P7.1 gate, submodules + Y, clean, housekeeping, stash create,
+clone options + init; probe v2 deferred at timing gate;
+verification in tools/git/AGENTS.md). Independent verifier PASS
+2026-12-19 (findings 1/2/5 folded in). G1 implementation complete;
+G1 section cleared from this plan (invariant 13). Standing:
+live-run check (real TTY, macOS bash 3.2, conflict/pager
+round-trips) unverified.

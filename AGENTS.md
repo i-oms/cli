@@ -160,8 +160,10 @@ A dependency-free Bash **toolbox** for terminal utilities.
   Toolkit TUI), with interfaces, a DNS console, watched ping/TCP/HTTP checks
   and trace route; `env` (the Dev Environment TUI), with runtimes, version
   managers, PATH analysis and profile variables; `git` (the Repos TUI),
-  with every repository under configured folders, fetch and fast-forward
-  pull; `backup` (the Backup Manager TUI), with folder and database backup
+  with every repository under configured folders — status, changes,
+  branches, stashes, tags, history, remotes, commit/amend, push,
+  merge/rebase/cherry-pick/revert, worktrees and submodules; `backup` (the
+  Backup Manager TUI), with folder and database backup
   jobs, schedules, verify and restore; `db` (the Database Manager TUI), with
   Postgres, MySQL/MariaDB, Redis, SQLite, the Elasticsearch, OpenSearch,
   Typesense and Meilisearch search engines and a query runner; and `users` (the
