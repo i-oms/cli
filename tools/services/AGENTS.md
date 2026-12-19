@@ -60,13 +60,13 @@ services (sysv)`) is removable; a package/admin script is `vendor` and may
 `NR`=1 for system scope → `as_root`). Changes that cannot prompt run in the
 background through `quick`; anything with sudo, a guard or a confirmation
 runs in the open (`term_open`, `run_shown`, `term_close`). Guards
-(`needs_guard`): stop/mask/disable of the units in `CRITICAL` ask first;
-with `$SSH_CONNECTION` set, sshd restart runs `sshd -t` first (refused when
-it fails) and stop/mask/disable need the unit name typed. `e` never edits
-a vendor file: `systemctl edit` (drop-in, `SYSTEMD_EDITOR` passed through
-`env` because sudo drops the environment), `/etc/conf.d/<name>` through
-the shared `edit_file`, or the user's own plist (then `plutil -lint` and a
-reload). `E` = `systemctl edit --full`, confirmed. `i` writes a unit /
+(`needs_guard`): stop/restart/mask/disable of the units in `CRITICAL` ask
+first; an sshd restart runs `sshd -t` first when sshd is found (refused when
+it fails), and stop/mask/disable of sshd need the unit name typed.
+`e` never edits a vendor file: `systemctl edit` (drop-in, `SYSTEMD_EDITOR`
+passed through `env` because sudo drops the environment), `/etc/conf.d/<name>`
+through the shared `edit_file`, or the user's own plist (then `plutil -lint`
+and a reload). `E` = `systemctl edit --full`, confirmed. `i` writes a unit /
 OpenRC script (supervise-daemon, respawn) / plist / SysV init script
 (marker, `/run/<name>.pid` plus the process's start time in
 `/run/<name>.start`, checked before every signal so a stale pid file never

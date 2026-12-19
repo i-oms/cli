@@ -364,8 +364,8 @@ smaller, confirmed items were left; each is a task of its own when taken up:
 - ssh: a ProxyJump hop `user@host` whose user contains the old host name
   gets the user rewritten; hops in other Include files are not followed; an
   existing tunnel directory is not checked for owner and mode.
-- services: restart of a `CRITICAL` unit other than ssh is not guarded;
-  the list has Linux names only.
+- services: the `CRITICAL` list has Linux names only; `win_edit`'s direct
+  restart (after its own y/N) bypasses `needs_guard`/`guard_run`.
 - env: the Windows user PATH is rebuilt from the scan (an entry added since
   is dropped), with no backup of the old value; `line_disable` comments out
   a line number without re-checking the line.

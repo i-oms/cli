@@ -88,6 +88,12 @@ compact.
   (`${!var}`), not regex over the whole `reg query` text: the scan went
   from ~10 s to ~5 s (the rest is the Windows commands themselves).
 - `edit_file` moved from nginx into `lib/tui.sh` (second user).
+- Restart of a `CRITICAL` unit is guarded like stop/mask/disable
+  (2026-12-19): `needs_guard` no longer exempts `restart`, so the core-service
+  warning runs first and an sshd restart runs `sshd -t` when sshd is found.
+  Verified by the sourced `needs_guard` matrix, `bash check.sh --quick
+  --no-frames` (frames skipped: no render change). Live TTY check still open
+  (Next step).
 
 ## How to verify (repeatable)
 

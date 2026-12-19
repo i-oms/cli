@@ -329,10 +329,10 @@ run, schedule, what they start) and **boot** (the slowest units from
 | <kbd>i</kbd> · <kbd>d</kbd>     | new service from a template (command, user, working folder, restart policy, type, environment, wait for the network) · remove a service you created (never one a package installed; on Windows `sc delete` after saving the SCM record, and the binary stays on disk) |
 | <kbd>S</kbd>                    | switch between system and user services (systemd, launchd)                                                                                                                                                                                                            |
 
-**Safety.** Stopping, masking or disabling a core service (dbus, journald,
-logind, networking, sshd, …) asks first. Over SSH, restarting `sshd` runs
-`sshd -t` first and is refused when the config test fails; stopping or
-masking it asks you to type its name. Template units (`name@.service`)
+**Safety.** Stopping, restarting, masking or disabling a core service (dbus,
+journald, logind, networking, sshd, …) asks first. Restarting `sshd` runs
+`sshd -t` first when sshd is found and is refused when the config test fails;
+stopping or masking it asks you to type its name. Template units (`name@.service`)
 appear once, with their running instances; Enter starts a new one.
 
 ## `ports`: what is listening, who owns it, and live connections

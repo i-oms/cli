@@ -38,6 +38,10 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **`services` now asks before restarting a core service.** Restarting a unit
+  in its `CRITICAL` list (dbus, journald, networking, sshd, …) ran with no
+  warning; it now asks first like stop/mask/disable, and an sshd restart runs
+  `sshd -t` first when sshd is found.
 - **`users`: sudo rules for other hosts no longer count.** A rule such as
   `bob db1 = (ALL) ALL` made bob an admin on every machine, so the last-admin
   guard could let the real last admin go. Host names, full names, wildcards,
