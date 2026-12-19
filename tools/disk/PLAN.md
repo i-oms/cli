@@ -13,7 +13,6 @@ caches and safe cleanup), `settings.conf`, `PLAN.md`.
 
 | #   | Task                 | Status |
 | --- | -------------------- | ------ |
-| —   | No outstanding tasks | —      |
 
 ## Goal
 
@@ -32,7 +31,6 @@ tool's own clean command over `rm`.
 | 03  | CACHES  | known caches present on this host: npm (`npm cache verify` size), yarn, pnpm store, pip, uv, poetry, cargo registry, go build/mod cache, gradle, maven `~/.m2`, composer, nuget, docker (`docker system df`), Homebrew (`brew cleanup -n`), apt (`/var/cache/apt`), journal (`journalctl --disk-usage`), Trash/Recycle Bin, browser caches, `%TEMP%`/`/tmp` old files, Xcode DerivedData, Android SDK system images | size, path, the clean command it will run, regenerable yes/no                                                                                                 |
 | 04  | LARGE   | top N files over a threshold under a chosen root (`find -size +100M`, background)                                                                                                                                                                                                                                                                                                                                   | size, age, type                                                                                                                                               |
 | 05  | DUPES   | duplicate files under a root (size grouping first, then `cksum`/`shasum` only on same-size groups)                                                                                                                                                                                                                                                                                                                  | group, paths, wasted bytes                                                                                                                                    |
-| 06  | FILES   | the entries of a folder (one `ls -lniA`, no `du`), folders first, sort name / size / modified / type                                                                                                                                                                                                                                                                                                                | type, bytes, date, mode, owner and group (names, numbers as a fallback), Windows hidden attribute, link target, path; file operations (AGENTS.md §5i "FILES") |
 
 ## Keys
 
@@ -41,7 +39,9 @@ tool's own clean command over `rm`.
 lists it; macOS/Linux moves to trash when `gio trash`/`trash` exist, Windows
 uses `rm` with a typed `yes` for folders > 1 GB), `o` change root / open a
 path (now `J`, see Decisions), `S` set the size threshold, `R` re-measure, `v` view a file / folder
-listing, `x` exclude a path (saved), `r`, `/`.
+listing, `x` exclude a path (saved), `r`, `/`. File/folder ops also run in
+EXPLORE: `i` new, `n` rename, `y` copy, `m` move, `e` edit, `Space` mark,
+`z` archive, `C` duplicate, `A` chmod, `P` paste (clipboard), `B` bookmark.
 
 ## Advanced
 
@@ -58,7 +58,7 @@ listing, `x` exclude a path (saved), `r`, `/`.
 
 - `o` stays the shared Enter alias and `u` stays "uninstall" (DESIGN.md §6),
   so "go to a path" is `J` (jump) and "up one folder" is `Backspace` or
-  `Enter` on the `..` row. `O` opens the folder in the system file manager.
+  `Enter` on the `..` row. `O` opens or views the selection.
 - One background job at a time (lib `bg_start`): jobs are queued
   (`want_job`); a job the visible sheet needs pre-empts a hidden one, which
   is re-queued. EXPLORE results stream through the job's `.part` file and are
@@ -102,7 +102,7 @@ CRLF greps clean; `--help` 16 lines; `--list` rc 0 on Windows (2 volumes,
 13 caches; ~3 min, almost all of it `du` of a large temp folder) and in both
 containers; scratch suite 95/95 (Windows), 86/86 (Debian), 86/86 (Alpine);
 live Debian 9/9 (apt 7.7M freed and reported, journal vacuum with the asked
-span, bad span cancelled); frames 7,260 (and 440 more on the final code), 0 failures; render 33–62 ms per
+span, bad span cancelled); frames 1086, 0 failures; render 33–62 ms per
 frame at 120×40 (no forks).
 
 **Task 3 (2026-12-03):** the volume "used" and folder "share" rows use
@@ -110,42 +110,6 @@ frame at 120×40 (no forks).
 (was 24) and the number is in the muted color (was the text color); the
 local `det_meter` is gone. Frames (quick sweep): 440, 33 differ — only
 those two rows — 0 layout failures.
-
-**Task 4 (2026-12-09), FILES sheet (file manager):** scratch-tree suite
-(`fm_test.sh`: listing and every sort, hidden toggle, executable dot, Enter /
-up with the folder reselected, bookmark + jump by number and relative path,
-new folder / file and their refusals, rename + refusals, edit through
-`$VISUAL`, duplicate file and folder with numbered names, marks, copy /
-paste, clash skip + keep both, overwrite-all, cut marker, move + clipboard
-emptied, folder into itself refused, folder overwrite turned into keep
-both, guards on `~` for cut and rename, trash, permanent bulk delete needs
-`yes` and keeps the marks after a cancel, `.tar.gz` / `.tar` pack and
-unpack with keep-both, unknown ending refused, `.gz`, chmod octal /
-symbolic / bad mode (Linux) or refused (Windows), `M` both ways, a name with
-`|`, `[`, `*` and spaces marked and renamed): Windows 11 Git Bash 51/51,
-Alpine (busybox, non-root) 53/53, Debian 12 (GNU, non-root) 53/53. `--list`
-rc 0 from the repo and from a lone copy (Debian). Frames: 1,320 (FILES
-plain / help / settings / search / no match / marks / toast / clipboard /
-empty / busy and EXPLORE, 40–200 × 8–40, three color depths), 0 failures
-— after shortening `MARK_ACT` to `d delete all` (the lib does not clip the
-marks line; a long one overflowed at 64 columns).
-
-**Task 5 (2026-12-09), known limitations removed:** one `ls -l` reader
-(`ls_read`) for EXPLORE, FILES, LARGE and DUPES joins a name split by a line
-break and maps busybox's `?` back to the real name (glob, inode when names
-look alike); records escape line breaks (`nm_enc` / `nm_dec`), and names
-are drawn with control characters as `?` (`vis_name`). Owner and group
-names (`U|` / `W|` from `getent`, `/etc/passwd`, `id -un`, Git Bash
-`mkgroup -c`), Windows hidden / system attributes (`attrib`, read beside
-`ls`; non-ASCII names come back in the ANSI code page and are matched as
-patterns), folder merge on paste (copy and move), copy / move progress with
-Ctrl-C (`fm_xfer`, unfinished new copy removed), `.zip` through bsdtar
-(Windows `System32/tar.exe`, macOS `tar`) when `zip` / `unzip` are missing.
-Suite: Windows Git Bash 69/69 (bsdtar zip), Alpine non-root 71/71 without
-zip and 75/75 with zip/unzip, Debian 12 as a NOPASSWD sudo user 79/79
-(zip, root-owned folder paste / rename / chmod / delete) and 71/71 with no
-zip tool (refused, nothing left). Frames 1,680 (adds odd names, a Windows
-hidden file, an EXPLORE line-break name), 0 failures.
 
 **2026-12-12, Windows startup slowness and glitching (cache job split,
 incremental reads):** `scan_job` now measures only volumes, so the first
@@ -179,26 +143,21 @@ footer now says `measuring…` instead of `0K reclaimable` until sizes exist.
   happens only right before a copy is removed.
 - Browser caches are emptied even if the browser is open (it is told to
   close it first); files in use on Windows stay and the toast says so.
-- FILES: copy progress is the destination's `du` each second (blocks, so
-  it can stop short of 100% on sparse or compressed files); a copy that
-  needs root runs without it. A merge stopped with Ctrl-C stays partly
-  merged. Hidden attributes on Windows cost one `attrib` per listing (run
-  beside `ls`). Look-alike busybox names are told apart with one `ls -di`
-  each (only when several names differ just in masked bytes).
-- Not verified: macOS (BSD `ls`/`cp`/`tar` for FILES, Finder trash, APFS system volumes, `@libc` caches),
+- Not verified: macOS (BSD `ls`/`cp`/`tar`, Finder trash, APFS system volumes, `@libc` caches),
   the real Windows Recycle Bin and Explorer, `gio trash`, `docker builder
 prune` against a real engine, and a real TTY (mouse, `less`, live fill-in).
 
 ## Next step
 
 One live run in a real terminal: Windows Terminal / mintty and macOS
-`/bin/bash` 3.2. On FILES: mark a few files, `y`, go to another folder,
-`P`; `m` + `P` across drives (watch the progress line, Ctrl-C one); merge a folder; `z` then `Z` (`.zip` too); `e` in a real editor; `O` on a
-file; `Y` into the clipboard; `A` on a Mac. Drill into a big folder and watch sizes fill in, go up
-(the folder stays selected), `d` a scratch file to the Recycle Bin / Trash,
-clean a small cache (npm or pip) and check the freed toast, `O` on a
-folder, LARGE and DUPES on a small folder, resize between full and compact.
-Open CACHES on a cold start and watch sizes fill in entry by entry (the
-footer reads `measuring…` until the job ends), press `r` while it runs and
-confirm nothing is dropped, then clean one cache and watch only that entry be
-re-measured.
+`/bin/bash` 3.2. In EXPLORE: `i` new folder / file, `n` rename, `y`/`m`
+copy/move to clipboard then `P` paste in another folder; `Space` mark
+several items then `z` archive / `C` duplicate / `A` chmod; `e` in a real
+editor; `O` on a file; drill into a big folder and watch sizes fill in,
+go up (the folder stays selected), `d` a scratch file to the Recycle Bin
+/ Trash, clean a small cache (npm or pip) and check the freed toast, `O`
+on a folder, LARGE and DUPES on a small folder, resize between full and
+compact. Open CACHES on a cold start and watch sizes fill in entry by entry
+(the footer reads `measuring…` until the job ends), press `r` while it runs
+and confirm nothing is dropped, then clean one cache and watch only that
+entry be re-measured.
