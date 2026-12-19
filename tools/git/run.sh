@@ -130,8 +130,8 @@ HCUR="" HSTATE=""     # history job state, like DCUR/DSTATE (sheet 06)
 REMCUR="" REMSTATE="" # remotes job state, like DCUR/DSTATE (sheet 07)
 H_OID=() H_CT=() H_AU=() H_SUB=() H_DEC=() H_PAR=()
 RMT_NAME=() RMT_URL=() RMT_PUSH=() RMT_SPEC=() RMT_NBR=() # URLs masked by gt_mask in the job
-D_GEN=0  # bumped by detail_apply: the pane's cached tallies (gt_tally) follow it
-GT_TK="" # the data set GT_* below were counted for
+D_GEN=0                                                   # bumped by detail_apply: the pane's cached tallies (gt_tally) follow it
+GT_TK=""                                                  # the data set GT_* below were counted for
 GT_CS=0 GT_CM=0 GT_CN=0 GT_CU=0 GT_TOP=()
 GT_BC=0 GT_BS=0 GT_BA=0 GT_BB=0 GT_BG=0 GT_BM=0 GT_BL=0
 
@@ -1171,16 +1171,28 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		build_list
 		;;
 	hist)
-			# Failure semantics copy detail's: never leave another repo's rows.
-			if ((rc == 0)); then hist_apply <"$BG_OUT"; HSTATE=ok; else hist_apply </dev/null; HSTATE=failed; fi
-			build_list
-			;;
-		remt)
-			if ((rc == 0)); then remt_apply <"$BG_OUT"; REMSTATE=ok; else remt_apply </dev/null; REMSTATE=failed; fi
-			build_list
-			;;
-		act)
-			if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
+		# Failure semantics copy detail's: never leave another repo's rows.
+		if ((rc == 0)); then
+			hist_apply <"$BG_OUT"
+			HSTATE=ok
+		else
+			hist_apply </dev/null
+			HSTATE=failed
+		fi
+		build_list
+		;;
+	remt)
+		if ((rc == 0)); then
+			remt_apply <"$BG_OUT"
+			REMSTATE=ok
+		else
+			remt_apply </dev/null
+			REMSTATE=failed
+		fi
+		build_list
+		;;
+	act)
+		if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
 		after_change ${ACT_PATHS[@]+"${ACT_PATHS[@]}"}
 		;;
 	esac
@@ -1495,13 +1507,13 @@ det_empty() {
 			dl_wrap "$TX" "Select a repository on 01 REPOS, then come back to see its ${what}."
 		elif ! gt_cur; then
 			DL+=("${DI}${CUR##*/} cannot be read${R}")
-		elif [[ $SHEET == 5 && ( $HCUR != "$CUR" || $HSTATE == pending ) ]]; then
+		elif [[ $SHEET == 5 && ($HCUR != "$CUR" || $HSTATE == pending) ]]; then
 			DL+=("${DI}reading ${R_NAME[$CURI]}…${R}")
-		elif [[ $SHEET == 6 && ( $REMCUR != "$CUR" || $REMSTATE == pending ) ]]; then
+		elif [[ $SHEET == 6 && ($REMCUR != "$CUR" || $REMSTATE == pending) ]]; then
 			DL+=("${DI}reading ${R_NAME[$CURI]}…${R}")
-		elif [[ $SHEET != 5 && $SHEET != 6 && ( $DCUR != "$CUR" || $DSTATE == pending ) ]]; then
+		elif [[ $SHEET != 5 && $SHEET != 6 && ($DCUR != "$CUR" || $DSTATE == pending) ]]; then
 			DL+=("${DI}reading ${R_NAME[$CURI]}…${R}")
-		elif [[ ( $SHEET == 5 && $HSTATE == failed ) || ( $SHEET == 6 && $REMSTATE == failed ) || ( $SHEET != 5 && $SHEET != 6 && $DSTATE == failed ) ]]; then
+		elif [[ ($SHEET == 5 && $HSTATE == failed) || ($SHEET == 6 && $REMSTATE == failed) || ($SHEET != 5 && $SHEET != 6 && $DSTATE == failed) ]]; then
 			DL+=("${DI}${R_NAME[$CURI]} was not read${R}")
 			DL+=("")
 			dl_keys "r|read it again"

@@ -92,7 +92,7 @@ compact.
   (2026-12-19): `needs_guard` no longer exempts `restart`, so the core-service
   warning runs first and an sshd restart runs `sshd -t` when sshd is found.
   Verified by the sourced `needs_guard` matrix, `bash check.sh --quick
-  --no-frames` (frames skipped: no render change). Live TTY check still open
+--no-frames` (frames skipped: no render change). Live TTY check still open
   (Next step).
 
 ## How to verify (repeatable)

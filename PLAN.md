@@ -75,6 +75,7 @@ the toolbox TUI shows a popup instead of the user running
 `cli.sh update --check` by hand.
 
 Decisions (owner, 2026-12-19):
+
 - Dispatcher TUI only (`toolbox` with no args); no tool shows it, and
   non-interactive output (`list`, `version`, `<tool>`) is unchanged.
 - Modal overlay box: current -> new version plus the `toolbox update`
@@ -82,7 +83,7 @@ Decisions (owner, 2026-12-19):
   (does not draw or consume keys) while HELP, SETTINGS or search is open.
 - Automatic check at most once a day, in the background after the first
   frame (sequenced after the existing stamp job): `git ls-remote --tags
-  origin`, newest `vX.Y.Z` picked with the existing `version_gt`. Result
+origin`, newest `vX.Y.Z` picked with the existing `version_gt`. Result
   cached in `.update-check` next to `cli.sh` (git-ignored):
   `checked` epoch, `latest` tag, `dismissed` tag. Failed/offline attempts
   cache the try time too. Dismissing snoozes that exact version; a newer
@@ -98,22 +99,22 @@ Decisions (owner, 2026-12-19):
 Steps:
 
 1. [ ] `cli.sh`: `upd_check_job` (remote-tag scan -> cache file),
-   `upd_cache_read/write` helpers, popup state; sequence it in `run_tui`
-   after the stamp job via the existing `bg_start`/`bg_poll`; `U` key in
-   `handle_ev` + help line (+ footer at wide widths if frames allow).
+       `upd_cache_read/write` helpers, popup state; sequence it in `run_tui`
+       after the stamp job via the existing `bg_start`/`bg_poll`; `U` key in
+       `handle_ev` + help line (+ footer at wide widths if frames allow).
 2. [ ] `lib/tui.sh`: `draw_frame` draws a generic update box (`draw_box`)
-   below HELP/SETTINGS precedence when the caller sets it; documented in
-   DESIGN.md §5.
+       below HELP/SETTINGS precedence when the caller sets it; documented in
+       DESIGN.md §5.
 3. [ ] `frames.sh`: `update` fixture state (popup open).
 4. [ ] `.gitignore`: `.update-check`.
 5. [ ] Docs: AGENTS.md §4, README (update section), DESIGN.md, CHANGELOG.
 6. [ ] Verify: `bash -n`, `./check-theme.sh`, `./check.sh --quick`,
-   `./check-frames.sh --quick` for the dispatcher, plus a stubbed-`git`
-   harness (fake `ls-remote`): newer -> popup + cache, same -> silent,
-   dismissed -> silent, newer-than-dismissed -> popup, cache younger
-   than a day -> no job, offline failure -> try time cached, no-git /
-   dev version -> silent skip. Not verifiable here: a real TTY, macOS
-   bash 3.2 (say so in the closing message).
+       `./check-frames.sh --quick` for the dispatcher, plus a stubbed-`git`
+       harness (fake `ls-remote`): newer -> popup + cache, same -> silent,
+       dismissed -> silent, newer-than-dismissed -> popup, cache younger
+       than a day -> no job, offline failure -> try time cached, no-git /
+       dev version -> silent skip. Not verifiable here: a real TTY, macOS
+       bash 3.2 (say so in the closing message).
 
 Known limitations: git checkouts with an `origin` remote only; the check
 adds one background `ls-remote` per day (killed on exit, no watchdog).

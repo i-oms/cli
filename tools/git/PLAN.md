@@ -14,7 +14,7 @@ git-ignored), `settings.conf`, `PLAN.md`.
 
 | #   | Task                 | Status |
 | --- | -------------------- | ------ |
-| —   | No outstanding tasks | — |
+| —   | No outstanding tasks | —      |
 
 ## Important: this repo's invariant 11
 
@@ -39,9 +39,9 @@ stale branches, stashes, last commit, remote — with safe bulk actions
 | 03  | BRANCHES | local branches of the selected repo                                                         | merged into default?, last commit age, upstream gone?, ahead/behind                                                                                                                                  |
 | 04  | STASHES  | stash list                                                                                  | files, age                                                                                                                                                                                           |
 
-| 05  | TAGS     | tags of the selected repo (`for-each-ref refs/tags`, newest first) | type (annotated/lightweight/at HEAD), creator+age, message subject, peeled target |
-| 06  | HISTORY  | last 1000 commits (`log --all`, lazy job) | oid, author, age, parents, decorations; `v` shows the commit |
-| 07  | REMOTES  | every remote of the selected repo (config parse, masked) | masked fetch/push URLs, fetch refspec, tracking-branch count |
+| 05 | TAGS | tags of the selected repo (`for-each-ref refs/tags`, newest first) | type (annotated/lightweight/at HEAD), creator+age, message subject, peeled target |
+| 06 | HISTORY | last 1000 commits (`log --all`, lazy job) | oid, author, age, parents, decorations; `v` shows the commit |
+| 07 | REMOTES | every remote of the selected repo (config parse, masked) | masked fetch/push URLs, fetch refspec, tracking-branch count |
 
 ## Keys
 
