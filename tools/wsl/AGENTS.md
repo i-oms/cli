@@ -36,12 +36,15 @@ reading a stopped distro's files would start it. Record lines: `E`, `W`,
 `D`, `Z`, `F`, `K`, `B` (`B|row|text`: the text is the rest of the line,
 `|` included).
 
-**Sheets** (`1`–`3`): distros (dot: running green, stopped dim, changing
+**Sheets** (`1`–`4`): distros (dot: running green, stopped dim, changing
 yellow — Installing / Converting / Uninstalling; aux `v2`, `def` for the
 default), disks (one row per WSL 2 distro: size on the host, drive letter;
 yellow when that drive has under 10 % free), config (`.wslconfig`, then
 one `wsl.conf · NAME` row per distro: present, absent or stopped = not
-read). Distros managed by an app (Docker Desktop by the registry value or
+read), Kali (sheet 4, one Kali distro): the probe verdict, WSL version,
+kex installed/version, running sessions, free space, and the ARM64 default /
+root+user / firewall / reboot notes from `det_kali_fields`. Distros managed
+by an app (Docker Desktop by the registry value or
 the `docker-desktop*` name, `rancher-desktop*`, `podman-machine*`) carry a
 `managed` field and a warning.
 
@@ -52,7 +55,9 @@ with a `det_stack` (this `.vhdx` as a share, the rest in use, free) and
 an `all disks` section, every `.vhdx` as `det_bars` on one scale with the
 selected one in the accent. A config row draws each `[section]` as a
 `det_sub` rule with its keys under it, comments dim; every line goes
-through `ctl_clean` and is fitted to the pane.
+through `ctl_clean` and is fitted to the pane. A Kali row adds the probe
+verdict, kex installed/version, sessions, free space, and the
+ARM64/root+user/firewall/reboot notes.
 
 **Keys.** `Enter` open a shell (`wsl.exe -d NAME --cd ~`, through winpty
 under mintty when present) / open the folder in Explorer (disks) / edit
@@ -71,6 +76,17 @@ says the disk and every file in it are deleted, names the managing app) ·
 distro's `nano` or `vi`, which starts it) · `v` view a config. Every
 change runs through `run_shown` with the command shown as `wsl …`.
 
+On the Kali sheet: `I` install Kali · `U` set its default user · `Enter`
+create the first user · `w` install `kali-win-kex` (confirmed; optional
+kali-linux-large default No) · `W` uninstall (stops win/esm sessions,
+apt remove, optional purge) · `s` Win-KeX sessions (start with sound,
+start silent, stop, reconnect with `--start-client`, change password, per
+window/seamless/enhanced, as the Kali user or with a second root confirm
+via sudo; ARM64 defaults to enhanced and adds `--ip`; `--stop` is shown,
+the rest run in a TTY). `s` is only offered when Kali is running and kex
+is installed; stopped Kali says "start Kali to manage Win-KeX" and no kex
+says "install Win-KeX first (w)".
+
 **Verification log (2026-12-14, Windows 11 Git Bash, bash 5.3, WSL
 2.7.3.0):** `bash -n`, `check-theme`, portability greps clean. `--list`
 live (read-only against `docker-desktop`). Fixtures (UTF-16 LE with BOM,
@@ -85,10 +101,21 @@ a wrong name and done on the typed one. `docker-desktop` was never
 changed. `handle_ev` driving: sheet switches, `not_here` toasts, search.
 Frames: `check-frames.sh --quick wsl` 846 frames and `--full wsl`
 14,872 frames, 0 failures.
+K8/K9 2026-12-20: stub harness 79/79 (K8/K9 sections; form defaults, per-mode
+commands, root sudo + decline, stopped/no-kex/non-Kali toasts, ARM64
+default/--ip, `s` in details/legend); bash -n, check-theme
+(275/24), check.sh --quick --no-frames 11 passed/4 skipped. Live
+K8/K9/K16 runs still open.
+K15 2026-12-20: `kali-stopped` fixture (D_RUN=0, D_KALI=unknown -> row
+"kali", detail "candidate (unconfirmed)", no `s` hint); quick sweep 1326
+frames clean, full sweep 22455 clean (EXIT=0), content render checked.
+Live K16 (real Kali/Win-KeX) still open.
 
 **Known limitations.** Not run: a real TTY (mouse, truecolor, alt-screen
 restore, the interactive shell and editor round trip, winpty under
-mintty), `c` compact in an elevated shell, and the Explorer jump.
+mintty), `c` compact in an elevated shell, and the Explorer jump. K9 live
+start/stop/reconnect/passwd not exercised headlessly (needs a real WSL/Kali
+with Win-KeX); the stub harness bypasses the forms and PTY.
 `reg.exe` prints in the ANSI code page, so a non-ASCII base path may
 show garbled. Localized `wsl -l -v` state words are shown as they come
 (running comes from `--running -q`, so the dot is right). Inside a WSL

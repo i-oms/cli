@@ -15,6 +15,8 @@ frames_seed() {
 fr_wsl_clear() {
 	D_NAME=() D_STATE=() D_VER=() D_DEF=() D_RUN=() D_BASE=() D_VHD=()
 	D_KB=() D_FREE=() D_TOT=() D_UID=() D_FLAGS=() D_OWNER=()
+	D_KALI=() D_KOSVER=() D_KUSER=() D_KEX=() D_KEXV=() D_KSWIN=() D_KSSL=() D_KSESM=()
+	WSL_DEFVER="" PF_FREE="" PF_TOT="" PF_TEXT=() PF_FAIL=0 PF_ARCH=""
 	K_NAME=() K_PATH=() K_DI=() K_ST=() K_BODY=()
 }
 
@@ -27,35 +29,45 @@ fr_wsl_fixture() {
 	WVER=2.7.3.0
 	KVER=6.6.114.1-1
 	WCONF=/c/Users/dev/.wslconfig
-	D_NAME=(Ubuntu-24.04 docker-desktop Legacy wsltest frame-fixture-a-very-long-distro-name-that-must-clip-somewhere)
-	D_STATE=(Running Running Stopped Converting Stopped)
-	D_VER=(2 2 1 2 2)
-	D_DEF=(1 0 0 0 0)
-	D_RUN=(1 1 0 0 0)
-	D_BASE=("/c/Users/dev/AppData/Local/Packages/CanonicalGroupLimited.Ubuntu24.04LTS_79rhkp1fndgsc/LocalState" /d/DockerDesktopWSL/main /c/WSL/Legacy /e/WSL/wsltest /e/WSL/long)
-	D_VHD=("/c/Users/dev/AppData/Local/Packages/CanonicalGroupLimited.Ubuntu24.04LTS_79rhkp1fndgsc/LocalState/ext4.vhdx" /d/DockerDesktopWSL/main/ext4.vhdx "" /e/WSL/wsltest/ext4.vhdx /e/WSL/long/ext4.vhdx)
-	D_KB=(8388608 98304 "" "" 1048576)
-	D_FREE=(20000000 214725756 "" "" 900000000)
-	D_TOT=(500000000 294126588 "" "" 1000000000)
-	D_UID=(1000 0 1000 "" 0)
-	D_FLAGS=(15 7 7 5 15)
-	D_OWNER=("" "Docker Desktop" "" "" "")
-	K_NAME=(.wslconfig "wsl.conf · Ubuntu-24.04" "wsl.conf · docker-desktop" "wsl.conf · Legacy")
-	K_PATH=(/c/Users/dev/.wslconfig /etc/wsl.conf /etc/wsl.conf /etc/wsl.conf)
-	K_DI=(-1 0 1 2)
-	K_ST=(present present absent unread)
-	K_BODY=($'[wsl2]\nmemory=8GB\nprocessors=4\nnetworkingMode=mirrored\n' $'[boot]\nsystemd=true\n\n[user]\ndefault=dev\n' "" "")
+	WSL_DEFVER=2
+	PF_FREE=800000000 PF_TOT=1000000000
+	D_NAME=(Ubuntu-24.04 docker-desktop Legacy wsltest frame-fixture-a-very-long-distro-name-that-must-clip-somewhere kali-linux)
+	D_STATE=(Running Running Stopped Converting Stopped Running)
+	D_VER=(2 2 1 2 2 2)
+	D_DEF=(1 0 0 0 0 0)
+	D_RUN=(1 1 0 0 0 1)
+	D_BASE=("/c/Users/dev/AppData/Local/Packages/CanonicalGroupLimited.Ubuntu24.04LTS_79rhkp1fndgsc/LocalState" /d/DockerDesktopWSL/main /c/WSL/Legacy /e/WSL/wsltest /e/WSL/long /e/WSL/kali-linux)
+	D_VHD=("/c/Users/dev/AppData/Local/Packages/CanonicalGroupLimited.Ubuntu24.04LTS_79rhkp1fndgsc/LocalState/ext4.vhdx" /d/DockerDesktopWSL/main/ext4.vhdx "" /e/WSL/wsltest/ext4.vhdx /e/WSL/long/ext4.vhdx /e/WSL/kali-linux/ext4.vhdx)
+	D_KB=(8388608 98304 "" "" 1048576 524288)
+	D_FREE=(20000000 214725756 "" "" 900000000 800000000)
+	D_TOT=(500000000 294126588 "" "" 1000000000 1000000000)
+	D_UID=(1000 0 1000 "" 0 1000)
+	D_FLAGS=(15 7 7 5 15 15)
+	D_OWNER=("" "Docker Desktop" "" "" "" "")
+	D_KALI=(no no no no no yes)
+	D_KOSVER=("" "" "" "" "" 2026.3)
+	D_KUSER=("" "" "" "" "" kali)
+	D_KEX=(no no no no no yes)
+	D_KEXV=("" "" "" "" "" 3.2)
+	D_KSWIN=(0 0 0 0 0 1)
+	D_KSSL=(0 0 0 0 0 0)
+	D_KSESM=(0 0 0 0 0 0)
+	K_NAME=(.wslconfig "wsl.conf · Ubuntu-24.04" "wsl.conf · docker-desktop" "wsl.conf · Legacy" "wsl.conf · kali-linux")
+	K_PATH=(/c/Users/dev/.wslconfig /etc/wsl.conf /etc/wsl.conf /etc/wsl.conf /etc/wsl.conf)
+	K_DI=(-1 0 1 2 5)
+	K_ST=(present present absent unread present)
+	K_BODY=($'[wsl2]\nmemory=8GB\nprocessors=4\nnetworkingMode=mirrored\n' $'[boot]\nsystemd=true\n\n[user]\ndefault=dev\n' "" "" $'[user]\ndefault=kali\n')
 	return 0
 }
 
 frames_states() {
-	printf '%s\n' distros disks config search noresults help settings pending missing other empty toast busy compact smallfull tiny
+	printf '%s\n' v1sel distros disks config kali kali-stopped search noresults help settings pending missing other empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
-	printf '%s\n' managed longname end
+	printf '%s\n' managed longname end kali-none kali-fresh kali-stopped
 }
 
 frames_deep() {
-	printf '%s\n' distros help
+	printf '%s\n' distros help kali-stopped
 }
 
 frames_apply() { # STATE
@@ -79,9 +91,10 @@ frames_apply() { # STATE
 	fr_wsl_fixture
 
 	case $st in
-	distros | managed | longname | end) SHEET=0 ;;
+	distros | managed | longname | end | v1sel) SHEET=0 ;;
 	disks) SHEET=1 ;;
 	config) SHEET=2 ;;
+	kali | kali-none | kali-fresh | kali-stopped) SHEET=3 ;;
 	search)
 		SEARCHING=1
 		QUERY="ubuntu"
@@ -132,10 +145,24 @@ frames_apply() { # STATE
 		;;
 	esac
 
+	case $st in
+	kali-none)
+		for ((i = 0; i < ${#D_KALI[@]}; i++)); do D_KALI[i]=no; done
+		;;
+	kali-fresh)
+		D_KALI[5]=yes D_UID[5]=0 D_KUSER[5]=root D_KOSVER[5]=2026.3
+		D_KEX[5]=no D_KEXV[5]="" D_KSWIN[5]=0 D_KSSL[5]=0 D_KSESM[5]=0
+		;;
+	kali-stopped)
+		D_RUN[5]=0 D_KALI[5]=unknown D_KOSVER[5]="" D_KUSER[5]="" D_KEX[5]=no D_KEXV[5]=""
+		D_KSWIN[5]=0 D_KSSL[5]=0 D_KSESM[5]=0
+		;;
+	esac
 	build_list
 	case $st in
 	managed) SEL=1 ;;
 	longname) SEL=4 ;;
+	v1sel) SEL=2 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))
