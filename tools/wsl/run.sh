@@ -2130,7 +2130,18 @@ do_unregister() { # d : the name typed
 	[[ -n ${D_OWNER[$DX]} ]] && printf '  %s%s is managed by %s: remove it there instead, or that app breaks.%s\n\n' "$YE" "$n" "${D_OWNER[$DX]}" "$R"
 	printf '  %sThis deletes %s and its disk for good:%s\n' "$RE" "$n" "$R"
 	printf '    %s\n' "${D_VHD[$DX]:-${D_BASE[$DX]:-its files}}"
+	if [[ ${D_KALI[$DX]:-no} == yes ]]; then
+		printf '  %sWin-KeX sessions inside it die with the distro.%s\n' "$DI" "$R"
+		printf '  %sStore installs: the Start-menu launcher may remain until removed in Windows Settings.%s\n' "$DI" "$R"
+	fi
 	printf '  %sEvery file inside it is gone. E exports a .tar first if you may want it back.%s\n\n' "$DI" "$R"
+	if [[ ${D_KALI[$DX]:-no} == yes ]]; then
+		if confirm_yes "  Export $n to a .tar first? [y/N] "; then
+			term_close "export $n with E first, then unregister with d"
+			return
+		fi
+		printf '\n'
+	fi
 	ask a "  Type the name ($n) to unregister: "
 	if [[ $a != "$n" ]]; then
 		printf '  cancelled — nothing removed.\n'

@@ -36,7 +36,6 @@ No new files are planned: Kali support lives in `run.sh` + `frames.sh`
 | K7  | First-run user creation + default user      | done 2026-12-20 (code + stubs); live K16 check open |
 | K8  | Win-KeX install / uninstall                 | done 2026-12-20 (code + stubs); live check open |
 | K9  | Win-KeX session management (win/sl/esm)     | done 2026-12-20 (code + stubs); live K16 + frame fixture (K15) open |
-| K11 | Uninstall Kali (typed-name, verified)       | active |
 | K12 | Windows Terminal Win-KeX profile (optional) | active |
 | K13 | Install C: rootfs/AppxBundle import (later) | active |
 | K14 | `--list` parity + lone-folder + fixtures    | active |
@@ -78,7 +77,7 @@ and check.sh --quick
 the throwaway Kali (K16) and the stopped-Kali frame fixture (K15) are still
 open.
 
-Next: K11 — Uninstall Kali (typed-name, verified).
+Next: K12 — Windows Terminal Win-KeX profile (optional, flag-gated).
 
 One live run in a real terminal (cannot be done headlessly) stays open
 from before: Windows Terminal and Git Bash (mintty, with and without
