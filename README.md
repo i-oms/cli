@@ -170,7 +170,11 @@ key, then run `toolbox update`. Press <kbd>U</kbd> in the toolbox to check on
 demand, and set `TOOLBOX_NO_UPDATE_CHECK=1` to turn the automatic check off.
 
 `update` never overwrites local changes; `uninstall` asks before deleting
-anything. Details: [Update](docs/guide.md#update),
+anything. In a terminal, `update` shows a spinner while it fetches and
+applies the release and then prints only `Updated to <version>` — restart
+the toolbox to use it; the individual commits are not listed (run
+`update --check` first to preview up to ten of them). Details:
+[Update](docs/guide.md#update),
 [Uninstall](docs/guide.md#uninstall),
 [Troubleshooting](docs/guide.md#troubleshooting). Release notes are in
 [CHANGELOG.md](CHANGELOG.md).

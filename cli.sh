@@ -679,6 +679,41 @@ EOF
 	printf '%s' "$best"
 }
 
+# --- Quiet update runner ----------------------------------------------------
+# upd_run runs one git step (fetch / merge / reset) in the background with its
+# stdout+stderr captured to $UPD_OUT, so a successful update prints no git
+# chatter at all. On a TTY it redraws the shared spinner (SPIN_FRAMES /
+# spin_next from lib/tui.sh — reused, never copied) with $UPD_LABEL on the
+# step's line until the step ends; without a TTY it just waits, and the
+# caller prints its plain progress line as before. The captured output lands
+# in $UPD_FERR either way, so a failure still shows git's own message. When
+# no temp file can be made it falls back to running synchronously with the
+# old $(...) capture. The EXIT trap in cmd_update removes $UPD_OUT.
+UPD_OUT=""
+UPD_LABEL=""
+UPD_FERR=""
+
+upd_run() { # cmd... -> cmd's status (0 or 1); captured output in $UPD_FERR
+	if [[ -z $UPD_OUT ]]; then
+		UPD_FERR=$("$@" 2>&1) && return 0
+		return 1
+	fi
+	"$@" >"$UPD_OUT" 2>&1 &
+	local pid=$!
+	if [[ -t 1 ]]; then
+		while kill -0 "$pid" 2>/dev/null; do
+			spin_next
+			printf '\r  %s %s' "$SPIN" "$UPD_LABEL"
+			sleep 1
+		done
+		printf '\r\033[K'
+	fi
+	wait "$pid"
+	local rc=$?
+	UPD_FERR=$(<"$UPD_OUT")
+	return "$rc"
+}
+
 cmd_update() {
 	local check=0 force=0 want="" have_want=0
 	while (($#)); do
@@ -721,13 +756,19 @@ cmd_update() {
 		return 1
 	fi
 
-	local ref refname old here behind ahead ferr dirty
+	local ref refname old behind ahead dirty
 	old=$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf '%s' "$TOOLBOX_VERSION")
-	here=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)
 
-	printf '  %s\t%s\n' "fetching" "origin…"
-	if ! ferr=$(git -C "$ROOT" fetch --tags --force --prune origin 2>&1); then
-		printf 'cli: fetch failed\n%s\n' "$ferr" >&2
+	UPD_OUT=$(mktemp "${TMPDIR:-/tmp}/toolbox-update.XXXXXX" 2>/dev/null) || UPD_OUT=""
+	trap '[[ -n $UPD_OUT ]] && rm -f "$UPD_OUT"' EXIT
+
+	if [[ -t 1 ]]; then
+		UPD_LABEL="Fetching origin…"
+	else
+		printf '  %s\t%s\n' "fetching" "origin…"
+	fi
+	if ! upd_run git -C "$ROOT" fetch --tags --force --prune origin; then
+		printf 'cli: fetch failed\n%s\n' "$UPD_FERR" >&2
 		return 1
 	fi
 
@@ -772,12 +813,15 @@ cmd_update() {
 			printf '  up to date  %s\n' "$old"
 			return 0
 		fi
-		printf '  %s\t%s -> %s (forced)\n' "updating" "$old" "$newf"
-		if ! ferr=$(git -C "$ROOT" reset --hard "$target" 2>&1); then
-			printf 'cli: forced update failed\n%s\n' "$ferr" >&2
+		if [[ -t 1 ]]; then
+			UPD_LABEL="Updating $old -> $newf (forced)…"
+		else
+			printf '  %s\t%s -> %s (forced)\n' "updating" "$old" "$newf"
+		fi
+		if ! upd_run git -C "$ROOT" reset --hard "$target"; then
+			printf 'cli: forced update failed\n%s\n' "$UPD_FERR" >&2
 			return 1
 		fi
-		git -C "$ROOT" log --oneline "$here..HEAD" 2>/dev/null
 		printf '\n  Updated to %s. Restart the toolbox to use it.\n\n' \
 			"$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf '%s' "$newf")"
 		return 0
@@ -811,12 +855,15 @@ cmd_update() {
 		return 1
 	fi
 
-	printf '  %s\t%s -> %s\n' "updating" "$old" "$new"
-	if ! ferr=$(git -C "$ROOT" merge --ff-only "$ref" 2>&1); then
-		printf 'cli: fast-forward failed\n%s\n' "$ferr" >&2
+	if [[ -t 1 ]]; then
+		UPD_LABEL="Updating $old -> $new"
+	else
+		printf '  %s\t%s -> %s\n' "updating" "$old" "$new"
+	fi
+	if ! upd_run git -C "$ROOT" merge --ff-only "$ref"; then
+		printf 'cli: fast-forward failed\n%s\n' "$UPD_FERR" >&2
 		return 1
 	fi
-	git -C "$ROOT" log --oneline "$here..HEAD" 2>/dev/null
 	printf '\n  Updated to %s. Restart the toolbox to use it.\n\n' \
 		"$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf '%s' "$new")"
 	return 0

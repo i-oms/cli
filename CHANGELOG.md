@@ -71,6 +71,13 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- **`toolbox update` is quieter.** On a terminal the fetch and the
+  fast-forward (or `--force` reset) run behind the shared spinner, and a
+  successful update no longer lists every commit it applied — it prints
+  only `Updated to <version>. Restart the toolbox to use it.` A failure
+  still shows git's own output, scripted (non-TTY) runs keep the plain
+  `fetching`/`updating` lines, and `update --check` still previews up to
+  ten commits.
 - **A short README.** Each tool's full section moved to
   [docs/tools.md](docs/tools.md), and keys, installer options, update,
   uninstall, settings and troubleshooting to [docs/guide.md](docs/guide.md).

@@ -720,6 +720,17 @@ leaving ignored state (e.g. `settings.conf`) in place. `--check` and `--force`
 cannot be combined. The core commands (`list`, `help`, `<tool>`, both
 TUIs) must keep working without git installed.
 
+The fetch, merge and reset run through `upd_run` (cli.sh): backgrounded with
+output captured to a `mktemp` file — an internal detail, never shown on
+success, so no commit list or git chatter follows an update, only
+`Updated to <new>. Restart the toolbox to use it.` On a TTY the shared
+spinner (`spin_next`/`SPIN_FRAMES` from lib/tui.sh) redraws the step's line
+while it runs; without a TTY the plain `fetching`/`updating` lines print as
+before and nothing spins. A failure still prints the captured git output.
+Update never restarts the toolbox itself (owner decision, 2026-12-20) — the
+completion message is the restart instruction. `--check` still previews up
+to 10 commits with `git log --oneline`.
+
 **Update notification.** The TUI (`./cli.sh` with no args on a TTY) checks the
 `origin` remote at most once a day — a background `git ls-remote --tags origin`
 after the first frame, sequenced after the stamp job — and caches
