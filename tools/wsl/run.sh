@@ -9,7 +9,7 @@
 #         E export to .tar  I import a .tar  d unregister (name typed)
 #         c compact a disk (elevated shell)  e edit  v view  u upgrade v1 · m move
 #         r refresh  / find  ? help  s settings
-#         I install Kali · U default user · Enter creates its user · w/W install/uninstall Win-KeX · s sessions (sheet 04)
+#         I install Kali · U default user · Enter creates its user · w/W install/uninstall Win-KeX · p Windows Terminal profile · s sessions (sheet 04)
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll · click a tab = switch
 #  Flags  -l / --list   plain tables of every sheet (also used without a TTY)
@@ -1157,7 +1157,7 @@ sheet_keys() {
 	1) KK=("c|compact" "E|export" "K|shutdown") ;;
 	2) KK=("e|edit" "v|view" "K|shutdown") ;;
 	3)
-		KK=("I|install Kali" "U|default user" "w|install Win-KeX" "W|uninstall Win-KeX" "t|start/stop" "D|default" "E|export" "d|unregister" "K|shutdown" "c|compact" "m|move")
+		KK=("I|install Kali" "U|default user" "w|install Win-KeX" "W|uninstall Win-KeX" "t|start/stop" "D|default" "E|export" "d|unregister" "K|shutdown" "c|compact" "m|move" "p|WT profile")
 		sel_gi && ((D_VER[GI] == 1)) && KK+=("u|upgrade to 2")
 		sel_gi && kali_sessions_armed "$GI" && KK+=("s|Win-KeX sessions")
 		;;
@@ -1268,7 +1268,7 @@ draw_help() {
 		"${A}disks${R}          ${B}Enter${R} open folder ${DI}·${R} ${B}c${R} compact (elevated)"
 		"${A}config${R}         ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
 		"${A}KALI${R}           ${B}I${R} install Kali ${DI}·${R} ${B}U${R} default user ${DI}·${R} ${B}Enter${R} create its user"
-		"               ${B}w${R} install Win-KeX ${DI}·${R} ${B}W${R} uninstall Win-KeX"
+		"               ${B}w${R} install Win-KeX ${DI}·${R} ${B}W${R} uninstall Win-KeX ${DI}·${R} ${B}p${R} WT profile"
 		"               ${B}s${R} Win-KeX sessions ${DI}·${R} ${B}t${R} start/stop the distro"
 		"${A}any sheet${R}      ${B}K${R} shut WSL down (wsl --shutdown)"
 		"${A}guards${R}         unregister wants the name typed; stops name"
@@ -2152,6 +2152,113 @@ do_unregister() { # d : the name typed
 	if run_shown nt_nopc wsl.exe --unregister "$n"; then term_close "$n unregistered" "$GR"; else term_close "could not unregister $n" "$RE"; fi
 }
 
+# --- K12: Windows Terminal profile for Kali (optional, flag-gated) -----
+
+WT_GUID="{4d9e7f2a-8b3c-4d5e-9f6a-1b2c3d4e5f6a}"   # Kali Win-KeX Windows Terminal profile
+
+ccnt() { # str char -> count of char in str (forks tr+wc; action path only)
+	printf '%s' "$1" | tr -cd "$2" | wc -c | tr -d ' '
+}
+
+wt_settings_path() { # -> WT_SP, first existing Windows Terminal settings.json
+	WT_SP=""
+	on_windows || return 1
+	local base="${LOCALAPPDATA:-${USERPROFILE:-}/AppData/Local}" c
+	for c in "$base/Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/settings.json" \
+		 "$base/Packages/Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe/LocalState/settings.json"; do
+		w2u "$c"
+		[[ -f $WU ]] && { WT_SP=$WU; return 0; }
+	done
+	return 1
+}
+
+wt_backup() { # file -> WT_BAK, timestamped copy kept beside the original
+	WT_BAK=""
+	local f=$1 d ts bk
+	d=${f%/*}
+	ts=$(date +%Y%m%d-%H%M%S)
+	bk="$d/settings.json.bak-$ts"
+	[[ -e $bk ]] && bk="$bk-$$"
+	cp -- "$f" "$bk" 2>/dev/null || return 1
+	WT_BAK=$bk
+	return 0
+}
+
+wt_write_profile() { # file : add/update the Kali profile, keep the rest byte-identical
+	local f=$1 l n i li gi op cl k bal indent
+	local -a lines=() prof=() out=()
+	while IFS= read -r l || [[ -n $l ]]; do lines+=("$l"); done <"$f"
+	n=${#lines[@]}
+	li=-1
+	for ((i = 0; i < n; i++)); do
+		case "${lines[$i]}" in
+			*'"list":'*) li=$i; break ;;
+		esac
+	done
+	((li >= 0)) || return 1   # no profiles array
+	indent="        "
+	gi=-1
+	for ((i = 0; i < n; i++)); do
+		case "${lines[$i]}" in
+			*"$WT_GUID"*) gi=$i; break ;;
+		esac
+	done
+	prof+=("${indent}{")
+	prof+=("${indent}  \"guid\": \"$WT_GUID\",")
+	prof+=("${indent}  \"name\": \"Kali Linux\",")
+	prof+=("${indent}  \"commandline\": \"wsl.exe -d kali-linux\"")
+	prof+=("${indent}},")
+	if ((gi >= 0)); then
+		op=$gi; bal=1
+		for ((k = gi - 1; k > li; k--)); do
+			l=${lines[$k]}
+			bal=$((bal + $(ccnt "$l" '}') - $(ccnt "$l" '{')))
+			if ((bal <= 0)); then op=$k; break; fi
+		done
+		cl=$op; bal=1
+		for ((k = op + 1; k < n; k++)); do
+			l=${lines[$k]}
+			bal=$((bal + $(ccnt "$l" '{') - $(ccnt "$l" '}')))
+			if ((bal == 0)); then cl=$k; break; fi
+		done
+		for ((k = 0; k < op; k++)); do out+=("${lines[$k]}"); done
+		for ((k = 0; k < ${#prof[@]}; k++)); do out+=("${prof[$k]}"); done
+		for ((k = cl + 1; k < n; k++)); do out+=("${lines[$k]}"); done
+	else
+		for ((k = 0; k <= li; k++)); do out+=("${lines[$k]}"); done
+		for ((k = 0; k < ${#prof[@]}; k++)); do out+=("${prof[$k]}"); done
+		for ((k = li + 1; k < n; k++)); do out+=("${lines[$k]}"); done
+	fi
+	lines=("${out[@]}")
+	printf '%s\n' "${lines[@]}" >"$f" 2>/dev/null || return 1
+	return 0
+}
+
+do_kali_wt_profile() { # p on the KALI sheet : add/update a Windows Terminal profile for Kali
+	local n=kali-linux
+	sel_gi && n=${D_NAME[$GI]:-kali-linux}
+	on_windows || { toast "Windows Terminal profiles are Windows-only" "$MU"; return 1; }
+	wt_settings_path || { toast "Windows Terminal settings.json not found — add the Kali profile manually" "$MU"; return 1; }
+	term_open "Windows Terminal — Kali profile"
+	printf '  %sThis adds a “Kali Linux” profile to Windows Terminal settings so you can open Kali (and Win-KeX) from WT.%s\n\n' "$DI" "$R"
+	printf '  %sProfile command:%s  wsl.exe -d %s\n' "$TX" "$R" "$n"
+	printf '  %sYour existing settings are backed up first as settings.json.bak-<timestamp> beside the file.%s\n\n' "$DI" "$R"
+	ask a "  Add/update the Kali profile in Windows Terminal settings? [y/N] "
+	if [[ $a != [yY]* ]]; then
+		term_close "profile unchanged" "$MU"
+		return 0
+	fi
+	if ! wt_backup "$WT_SP"; then
+		term_close "could not back up $WT_SP — nothing written" "$RE"
+		return 1
+	fi
+	if ! wt_write_profile "$WT_SP"; then
+		term_close "could not write $WT_SP — check permissions" "$RE"
+		return 1
+	fi
+	term_close "Kali profile added to Windows Terminal settings ($WT_BAK)" "$GR"
+}
+
 do_compact() { # c : diskpart compact vdisk, after wsl --shutdown
 	need_wsl || return
 	action_busy && return
@@ -2391,6 +2498,7 @@ handle_ev() {
 		if ((SHEET == 3)); then do_kali_install; else do_import; fi
 		;;
 	KEY:d) do_unregister ;;
+	KEY:p) do_kali_wt_profile ;;
 	KEY:c) do_compact ;;
 	KEY:K) do_shutdown ;;
 	KEY:e) do_edit ;;
@@ -2438,6 +2546,27 @@ EOF
 		esac
 		printf '  %-24s %-12s %-3s %-7s %-8s %s\n' "${D_NAME[$i]}" "${D_STATE[$i]}" "${D_VER[$i]}" "$def" "$st" "${D_OWNER[$i]:--}"
 	done
+
+	cand=0
+	for ((i = 0; i < ${#D_NAME[@]}; i++)); do
+		[[ ${D_KALI[$i]:-no} != no ]] && cand=$((cand + 1))
+	done
+	printf '\n  KALI (%s)\n' "$cand"
+	if ((cand)); then
+		printf '  %-24s %-7s %-9s %-12s %s\n' NAME VERDICT VERSION USER KEX
+		for ((i = 0; i < ${#D_NAME[@]}; i++)); do
+			[[ ${D_KALI[$i]:-no} == no ]] && continue
+			case ${D_KALI[$i]} in
+				yes)    verdict="yes ${D_KOSVER[$i]:-}" ;;
+				unknown) verdict="?" ;;
+				*)      verdict="-" ;;
+			esac
+			printf '  %-24s %-7s %-9s %-12s %s\n' \
+				"${D_NAME[$i]}" "$verdict" "${D_KOSVER[$i]:-}" "${D_KUSER[$i]:-}" "${D_KEX[$i]:-}"
+		done
+	else
+		printf '  (none)\n'
+	fi
 
 	printf '\n  DISKS\n'
 	printf '  %-24s %-9s %-9s %s\n' DISTRO SIZE_KB FREE_KB FILE

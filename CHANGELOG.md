@@ -68,6 +68,13 @@ Notable user-facing changes. Format follows
   preshared keys are never shown or passed as arguments, every change
   backs the config up first, and the tunnel or peer your SSH session uses
   wants its name typed.
+- **`wsl`: Kali Linux support (Windows).** Sheet 04 manages a Kali distro:
+  install (`wsl --install -d kali-linux`), set its default user, create its
+  first user, install/uninstall `kali-win-kex`, manage Win-KeX sessions
+  (window/seamless/enhanced, as the Kali user or root), add/update a
+  Windows Terminal Win-KeX profile (optional, confirm-gated, backs up
+  settings.json first), and `--list` now prints a Kali section (verdict,
+  version, user, kex).
 
 ### Changed
 

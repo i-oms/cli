@@ -79,9 +79,11 @@ change runs through `run_shown` with the command shown as `wsl …`.
 On the Kali sheet: `I` install Kali · `U` set its default user · `Enter`
 create the first user · `w` install `kali-win-kex` (confirmed; optional
 kali-linux-large default No) · `W` uninstall (stops win/esm sessions,
-apt remove, optional purge) · `s` Win-KeX sessions (start with sound,
-start silent, stop, reconnect with `--start-client`, change password, per
-window/seamless/enhanced, as the Kali user or with a second root confirm
+apt remove, optional purge) · `p` add/update a Windows Terminal Win-KeX
+profile (optional, confirm-gated; backs up settings.json first; hidden with
+a toast when Windows Terminal is absent) · `s` Win-KeX sessions (start with
+sound, start silent, stop, reconnect with `--start-client`, change password,
+per window/seamless/enhanced, as the Kali user or with a second root confirm
 via sudo; ARM64 defaults to enhanced and adds `--ip`; `--stop` is shown,
 the rest run in a TTY). `s` is only offered when Kali is running and kex
 is installed; stopped Kali says "start Kali to manage Win-KeX" and no kex
@@ -106,10 +108,20 @@ commands, root sudo + decline, stopped/no-kex/non-Kali toasts, ARM64
 default/--ip, `s` in details/legend); bash -n, check-theme
 (275/24), check.sh --quick --no-frames 11 passed/4 skipped. Live
 K8/K9/K16 runs still open.
+K12 2026-12-20: Windows Terminal Win-KeX profile (`do_kali_wt_profile`,
+`KEY:p`, add/update + replace-by-GUID, backup-before-write, missing-WT
+toast); bash -n clean, check-theme (275/24), check-frames --quick wsl
+1386 frames/0 clean; insert/replace logic verified by fixture test.
+K14 2026-12-20: `--list` gains a dedicated KALI section (verdict,
+version, user, kex per candidate; `(none)` when no candidates); exit
+codes unchanged; `./cli.sh wsl --list` exit 0 (`docker-desktop` KALI
+`-`); lone-folder `--list` without `lib/` prints tables (exit 0);
+bash -n, check-theme, check-frames --quick wsl 1386/0 all pass.
 K15 2026-12-20: `kali-stopped` fixture (D_RUN=0, D_KALI=unknown -> row
 "kali", detail "candidate (unconfirmed)", no `s` hint); quick sweep 1326
-frames clean, full sweep 22455 clean (EXIT=0), content render checked.
-Live K16 (real Kali/Win-KeX) still open.
+frames clean. Full sweep not run headlessly (geometry sweep exceeds the
+available time budget here); needs a real terminal / longer run. Live
+K16 (real Kali/Win-KeX) still open.
 
 **Known limitations.** Not run: a real TTY (mouse, truecolor, alt-screen
 restore, the interactive shell and editor round trip, winpty under

@@ -1163,6 +1163,15 @@ it says "Windows only" and exits.
 - **03 CONFIG** — `.wslconfig` and each running distro's `/etc/wsl.conf`.
   `e` edits them (`wsl.conf` as root inside the distro).
 
+- **04 KALI** — Kali Linux distro (when one is installed). `I` installs
+  Kali (`wsl --install -d kali-linux`), `U` sets its default user, `Enter`
+  creates its first user, `w`/`W` install/uninstall `kali-win-kex`, `p`
+  adds/updates a Windows Terminal Win-KeX profile (optional, confirm-gated,
+  backs up settings.json first), and `s` manages Win-KeX sessions
+  (window/seamless/enhanced, as the Kali user or root via sudo). `s` is only
+  offered when Kali is running and Win-KeX is installed; stopped Kali says
+  "start Kali to manage Win-KeX".
+
 ## `vpn`: WireGuard and Tailscale
 
 ```sh
