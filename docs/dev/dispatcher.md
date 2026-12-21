@@ -1,0 +1,208 @@
+# Dispatcher contract (`cli.sh`)
+
+Moved unchanged from `AGENTS.md` §4; "§" numbers still refer to
+`AGENTS.md` and its tool files. Read this before changing what it covers.
+
+**Commands**
+
+| Invocation                                          | Behavior                                                                                                                                    | Exit                                               |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `./cli.sh`                                          | opens the toolbox TUI on a TTY; otherwise usage + tool table                                                                                | 0                                                  |
+| `./cli.sh list` / `ls`                              | tool table only                                                                                                                             | 0                                                  |
+| `./cli.sh help` / `-h` / `--help`                   | usage only                                                                                                                                  | 0                                                  |
+| `./cli.sh <tool> [args…]`                           | runs that tool, passing all args through                                                                                                    | tool's status                                      |
+| `./cli.sh install [--name N] [--bin DIR]`           | writes a launcher shim into a directory on `PATH` and adds that directory to the shell profile; refuses when no `vX.Y.Z` release tag exists | 0 / 1                                              |
+| `./cli.sh uninstall [--name N] [--bin DIR] [--yes]` | removes the shim, its install folder and its PATH line (folder only via the installed command, and only after a `y` or `--yes`)             | 0 / 1                                              |
+| `./cli.sh update [REF] [--check] [--force]`         | fetches and fast-forwards to the newest version tag (or `REF`); `--force` resets hard over local changes                                    | 0, 1 if update available (`--check`) or on failure |
+| `./cli.sh version` / `-v` / `--version`             | re-stamps and prints the project version, plus git describe when that adds detail                                                           | 0                                                  |
+| unknown tool                                        | error + tool table on stderr                                                                                                                | 2                                                  |
+
+The TUI follows `DESIGN.md`: header, group tabs (`ALL n` plus one per
+non-empty `group=` from `tool.conf`), tool list with details pane (command,
+folder, entry, group, state), search that spans all groups, help and
+settings overlays, mouse select/run and tab clicks, `←`/`→`, `Tab`/
+`Shift-Tab` and `h`/`l` to cycle groups, a `u`
+action that removes the launcher command (confirmed on an action screen, toast on
+return), compact mode below 64×16 and a clipped notice below 40×8. Its preferences live in
+`settings.conf` at the repo root (next to the dispatcher's entry). Launching a
+tool from the TUI holds it in the dispatcher, not in place of it, and never
+drops to the shell screen (`host_tool` in `lib/tui.sh`, which tools use too to
+open each other): `term_suspend` leaves raw mode but keeps the
+alternate screen, `draw_handoff` shows `CLI TOOLBOX › <tool>` with an
+"opening <tool>…" line, and the tool runs as a child on that same screen. A
+hosted tool ends with `leave_term`, which hands the screen back as it is, so
+the round trip has no flash of the shell. A plain tool's output (and any
+prompt it leaves) prints under the hand-off header and stays readable, and an
+Enter step in the dock (`act_after`) returns to the toolbox with a refreshed list and a status
+toast. `restore_term` leaves the alternate screen only when this process
+entered it (`ALT_ON`). The child gets
+`TOOLBOX_HOST=1`; a tool that exits with `HOST_RC_BACK` (200, its `q`/`b`) returns
+straight to the list without the Enter step, and `HOST_RC_QUIT` (201, its
+`Q`/`Ctrl-C`) quits the toolbox too (`QUIT_ALL`, DESIGN.md §6). Any other code
+keeps the Enter step. `./cli.sh <tool>` still
+`exec`s — only the interactive path owns the loop. Non-TTY output is unchanged,
+which is what keeps scripts and the frame harness working.
+
+**Discovery:** every `tools/<name>/` containing a `tool.conf` is a tool. The
+folder name is the command name (case-sensitive), order is glob order
+(alphabetical). Folders without `tool.conf` are silently ignored. There is no
+registry file to edit.
+
+**Metadata format** (`tool.conf`, plain `key=value`, parsed without executing
+the file):
+
+```ini
+name=Agents                                  # display name
+desc=Install, open and manage ... agents     # one line for the table
+entry=run.sh                                 # file inside this folder
+group=dev                                    # optional: system|network|dev|data
+```
+
+Missing `entry` defaults to `run.sh`. `group` is optional: `system`,
+`network`, `dev` or `data`; missing or any other value means `other`. It
+drives only the TUI group tabs and the `GROUP` column of `./cli.sh list` —
+the command name (the folder) and the alphabetical `ALL` order never
+change. Comments and blank lines are ignored.
+Values may contain `=` (everything after the first `=` is the value).
+
+**Entry resolution (command path):** if the entry file is executable, `exec`
+it. If it is not executable but ends in `.sh`, run it with `bash`. Otherwise
+fail with a message. Missing entry file also fails (status 1). Because
+`./cli.sh <tool>` `exec`s the tool, there is no post-tool hook on that path and
+the tool's exit status is the dispatcher's; the TUI path runs it as a child
+(see above).
+
+**Reserved names:** `list`, `ls`, `help`, `-h`, `--help`, `install`, `uninstall`,
+`update`, `version`, `-v`, `--version`. A tool folder with one of these names
+can never be dispatched.
+
+**Install and update.** `bootstrap.sh` is the paste-and-run wrapper around
+these commands: `curl …/bootstrap.sh | bash` resolves the newest version tag
+(`vN.N.N`, compared numerically — no `sort -V`/git 2.18-only flags), clones
+it with `--depth 1` (so `update` keeps working) or downloads the tag archive
+when git is absent, then runs `cli.sh install`. No version tag means exit 1
+with a clear message; `--ref REF` / `TOOLBOX_REF` still selects an explicit
+branch or tag. Without git, the tag list comes from the GitHub tags API (curl
+is already required on that path); a non-GitHub `TOOLBOX_REPO` with no git
+cannot list tags and aborts. Re-running it on an existing folder only re-links
+the command. Its usage text is a heredoc — a piped script has no `$0` to `sed`.
+
+`cli.sh install` itself also requires a release: `require_release` resolves the
+checkout's `vX.Y.Z` tag (a git checkout via `latest_tag`; a copied/tarball
+folder via the `.toolbox-release` marker bootstrap's no-git path writes) and
+refuses with a "no release found" error when there is none. So a plain clone
+with no tag cannot be installed until a release is tagged.
+
+**One version for the whole project.** The version _is_ the release tag; no
+script carries a version number (the old `VERSION="1.1.0"` in `cli.sh` and
+`VERSION="2.0"` in the agents tool are gone, so there is nothing to bump).
+Every screen shows `TOOLBOX_VERSION`, set by `resolve_version <root>` in
+`lib/tui.sh`, which reads the git-ignored `.toolbox-release` stamp (line 1 the
+`vX.Y.Z` tag, line 2 that tag's commit) and `.git/HEAD` (refs, `packed-refs`,
+detached HEAD and worktrees) **without forking**: `git describe` costs ~1 s on
+Windows. It yields `vX.Y.Z` (HEAD is the release), `vX.Y.Z+dev` (HEAD has moved
+past it) or `dev` (no valid stamp). `stamp_release` in `cli.sh` writes the stamp
+from git (nearest strict tag reachable from HEAD) after `install`, after every
+`update` and on `version`; bootstrap's no-git path writes the tag line only.
+The toolbox TUI re-stamps in the background (`bg_start stamp_release`, after
+the first frame) when it starts as `dev` or `+dev`, so a stale or missing stamp
+heals itself. Never reintroduce a version constant in a script.
+
+`install` writes a 3-line shim whose last line is
+`TOOLBOX_SHIM="$0" exec <cli.sh> "$@"` (default command
+`toolbox`, default directory the first writable one already on `PATH`:
+`~/.local/bin`, `~/bin`, `/usr/local/bin`), not a symlink: symlinks need extra
+privileges on Windows and can point across drives. The shim carries a `#
+toolbox-launcher` marker, so `install` never overwrites and `uninstall` never
+deletes a file it did not write. Both commands default to the directory of the
+marked shim already on `PATH` (`installed_bindir`) and only fall back to
+`pick_bindir` when there is none, so `toolbox install` / `toolbox uninstall`
+act on the very command you are running even for a custom `--bin` directory.
+`TOOLBOX_SHIM` is how that identity travels: the shim exports its own path, so
+a bare `uninstall` (or the TUI's `u`) removes `tb` when the command is named
+`tb`, without any flag. Older shims lack it; the `toolbox` default still works. `ROOT` is resolved through `self_dir`, which
+follows a symlink chain by hand (`readlink -f` does not exist on macOS), so a
+hand-made symlink to `cli.sh` also works; every other path stays resolved from
+the script, never `$PWD`.
+
+After writing the shim, `install` also puts its directory on `PATH` via
+`ensure_on_path`: it appends a marked block (`# >>> cli-toolbox PATH >>>` …
+`# <<<`) to the user's profile — `~/.zshrc` for zsh, `~/.bashrc` (plus
+`~/.bash_profile` when it already exists, since a bash login shell reads that)
+otherwise, and a `fish_add_path` hint for fish (different syntax, not edited).
+The block is idempotent, so a re-install never duplicates the line; no profile
+file is created and `~/.profile` is never shadowed. With no `HOME`, or when
+nothing can be written, it falls back to printing the `export PATH=…` line.
+`uninstall` removes that marked block again (only the lines it added).
+
+`uninstall` removes the launcher shim, the install folder and the marked PATH
+block — one meaning, remove everything. The folder is deleted only when run
+through the installed command (`TOOLBOX_SHIM` set, owned, and — `shim_runs_here`
+— a shim whose exec line starts this very folder's `cli.sh`; the variable is
+inherited by any shell opened from a toolbox session, so it alone proves
+nothing), and only after the folder was named and `y` answered (`--yes` for
+scripts; with no terminal and no `--yes` the folder is kept): an install made
+from a working clone is a git checkout too, so nothing in the folder tells
+the two apart. Run as `./cli.sh uninstall` from a source checkout it
+removes the shim and refuses to delete the folder (it may be the repo).
+`remove_path_block` leaves a profile whose end marker is missing untouched
+and writes in place (`cat >`), so a symlinked profile stays a link. The
+folder is removed via an `EXIT` trap (`trap 'rm -rf "$ROOT"' EXIT`) so the
+running script is deleted only after bash has finished reading it. The TUI's
+`u` action removes only the command (the folder is kept, since the toolbox is
+running from it).
+
+`update` needs `git` and a real checkout — it prints the reason and exits 1 for
+a copied folder. It fetches `origin` (tags included), compares `HEAD` with the
+newest version tag (or the `REF` argument, branch or tag), and fast-forwards
+only when the tree has no changes to tracked files (`--untracked-files=no`, so
+git-ignored `settings.conf` never blocks) and no local commits diverge. With no
+version tag on the remote it stops and exits 1; it never rewrites history and
+never touches ignored state. `--force` (`-f`) is the escape hatch for the git
+errors a shallow tag clone can hit: it compares `HEAD` to the target commit
+directly (not `rev-list`, unreliable on `--depth 1`) and runs `git reset --hard`
+to that commit, discarding local tracked changes and ignoring divergence while
+leaving ignored state (e.g. `settings.conf`) in place. `--check` and `--force`
+cannot be combined. The core commands (`list`, `help`, `<tool>`, both
+TUIs) must keep working without git installed.
+
+The fetch, merge and reset run through `upd_run` (cli.sh): backgrounded with
+output captured to a `mktemp` file — an internal detail, never shown on
+success, so no commit list or git chatter follows an update, only
+`Updated to <new>. Restart the toolbox to use it.` On a TTY the shared
+spinner (`spin_next`/`SPIN_FRAMES` from lib/tui.sh) redraws the step's line
+while it runs; without a TTY the plain `fetching`/`updating` lines print as
+before and nothing spins. A failure still prints the captured git output.
+Update never restarts the toolbox itself (owner decision, 2026-12-20) — the
+completion message is the restart instruction. `--check` still previews up
+to 10 commits with `git log --oneline`.
+
+**Update notification.** The TUI (`./cli.sh` with no args on a TTY) checks the
+`origin` remote at most once a day — a background `git ls-remote --tags origin`
+after the first frame, sequenced after the stamp job — and caches
+`checked`/`latest`/`dismissed` in `.update-check` next to `cli.sh`
+(git-ignored, parsed, never sourced). When the newest remote `vX.Y.Z` tag is
+newer than this checkout's version it shows the shared update box
+(`draw_update_box` in `lib/tui.sh`; HELP/SETTINGS outrank it in `draw_frame`
+and it hides while searching): current -> new plus `toolbox update`. The
+first key or click dismisses it (consumed, so it does not also act) and
+snoozes that exact version in the cache, recording the build that dismissed
+it (`snooze_base`); a newer release than the dismissed one, or the same
+version on a different build, pops up again. A cache written before that
+field existed has no build to attribute the snooze to, so it does not
+suppress a popup. `U` in the dispatcher TUI forces a fresh check (popup or
+toast; an explicit press overrides the snooze), `TOOLBOX_NO_UPDATE_CHECK=1`
+disables the automatic check, and everything stays silent without git,
+without `.git`/`origin`, or on a `dev` build with no stamp. Failed attempts
+cache the try time (the last tag seen is kept), the job shares the one
+background slot and is killed on exit, and no other command or tool shows it.
+
+**Releases.** Pushing a tag runs `.github/workflows/release.yml`. Its `validate`
+job accepts only `vX.Y.Z` (three numeric components, no leading zeros, no
+prerelease/build suffix); any other tag fails and never reaches the `release`
+job. A valid tag runs `bash check.sh --quick` and creates a GitHub release with
+generated notes through the runner's `gh` CLI and `GITHUB_TOKEN` (idempotent: an
+existing release is left alone). The bootstrap and `update` selectors use the
+same regex, so an invalid tag can never be installed automatically. An explicit
+`--ref` / `update REF` still accepts a branch or arbitrary tag as an escape
+hatch.

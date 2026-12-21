@@ -1,0 +1,176 @@
+# Directory layout: every tool folder
+
+Moved unchanged from `AGENTS.md` §3; "§" numbers still refer to
+`AGENTS.md` and its tool files. Read this before changing what it covers.
+
+```
+tools/
+    └── agents/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── agents.conf     agent catalog (7 pipe-separated fields)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, design notes, verification log
+    └── docker/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── nginx/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── ssl/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh, lib/dates.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── ssh/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sshkeys.sh, lib/util.sh)
+        ├── tunnels.conf    saved tunnels; created on first add, git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── services/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── ports/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/ports.sh, lib/procs.sh)
+        ├── watch.conf      watched ports / host:port; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── hosts/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh and lib/net.sh)
+        ├── backups/        hosts-file backups (newest 10); git-ignored
+        ├── profiles/       saved copies + index.conf; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── disk/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh); cache catalog inside
+        ├── excludes.conf   paths skipped by listings and searches; git-ignored
+        ├── bookmarks.conf  bookmarked folders (B / J); git-ignored
+        ├── caches.local.conf  your extra cache entries (optional, git-ignored)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── cron/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── firewall/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/ports.sh, lib/net.sh)
+        ├── presets.conf    your presets (name|description|rules); git-ignored
+        ├── backups/        rule backups per backend; git-ignored
+        ├── state/          undo-timer snapshots, scripts, tokens, log; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── users/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/sshkeys.sh, lib/dates.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── proc/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/ports.sh, lib/procs.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── net/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/ports.sh, lib/util.sh)
+        ├── watch.conf      watched checks; created on first add, git-ignored
+        ├── net.conf        auto interval, public IP, resolvers; git-ignored
+        ├── state.conf      check results/history, DNS lookups; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── env/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── runtimes.conf   runtime catalog (6 |-separated fields; built-in fallback)
+        ├── backups/        profile backups before each write; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── git/
+        ├── tool.conf       module metadata (name=Repos)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── roots.conf      folders to scan, "path|depth"; created by i, git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── backup/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh); --run / --verify runner
+        ├── jobs.conf       backup jobs; created on first save, git-ignored
+        ├── state/          logs, last-run records, locks, verify results; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── db/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh, lib/util.sh)
+        ├── search.sh       the search engines over HTTP (sourced by run.sh)
+        ├── connections.conf saved connections, no passwords; git-ignored
+        ├── queries.conf    saved and recent queries (0600, no secrets); git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── logs/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/dates.sh, lib/docker.sh, lib/util.sh, lib/net.sh); --check runner
+        ├── watch.conf      watched files / folders, "path|label"; created by i, git-ignored
+        ├── searches.conf   saved searches (7 |-separated fields); git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── health/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/dates.sh, lib/ports.sh, lib/sched.sh, lib/docker.sh); --check / --report runner
+        ├── checks.conf     settings, thresholds, overrides, mutes; created on first change, git-ignored
+        ├── custom.conf     your own checks + the notify hook; created on first save, git-ignored
+        ├── state/          history, last run, custom.conf trust, schedule launcher; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── runners/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/util.sh)
+        ├── runners.conf    adopted runner folders, one path per line; git-ignored
+        ├── targets.conf    extra GitHub scopes to list; git-ignored
+        ├── cache/          downloaded runner packages; git-ignored
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── wsl/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+    └── vpn/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/util.sh, lib/dates.sh)
+        ├── settings.conf   UI prefs; created on first change, git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions, verification log
+```
