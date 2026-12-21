@@ -45,9 +45,11 @@ Moved unchanged from `AGENTS.md` §8; "§" numbers still refer to
 - **`clip_to` and `fit_to` shadow locals named `s`/`w`.** Bash uses dynamic
   scope, so `clip_to s "$s" 40` writes the helper's own local and silently does
   nothing. Use a different target name (`msg`, `line`, `right`).
-- **Settings are per-folder state.** Never resolve `settings.conf` from `$PWD`;
-  it must stay next to the entry script (the dispatcher's entry is `cli.sh` at
-  the repo root, so its settings belong there).
+- **The theme is one root file.** Inside the toolbox every TUI reads and
+  writes the root `settings.conf` (`TOOLBOX_THEME_FILE`, resolved by
+  `lib/tui.sh` when it is sourced); only a tool with no toolbox root uses the
+  one next to its entry script. Never resolve either from `$PWD`, and never
+  write the theme anywhere but through `save_settings`.
 - **The theme has exactly one home.** `lib/tui.sh` owns the palette, text
   helpers, settings contract, `draw_box`, `draw_settings`, `help_box`,
   `draw_frame`, `read_ev`, `confirm_yes`, `on_windows`, `detect_os`, the

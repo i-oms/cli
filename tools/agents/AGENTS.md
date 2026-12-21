@@ -78,8 +78,9 @@ The plain `--list` table has a `SIZE` column too.
   `~/.npm`). Both restore the terminal, print what will change and require `y`.
 
 **Settings (`settings.conf`)** — `key=value` lines, written only when changed
-from the settings overlay. Invalid values are ignored on load, so a corrupt
-file cannot crash startup.
+from the settings overlay. Inside the toolbox this is the shared root file
+(DESIGN.md §7); the one in this folder is used only when it runs on its own.
+Invalid values are ignored on load, so a corrupt file cannot crash startup.
 
 | Key      | Values                                  | Default  | Effect                                                         |
 | -------- | --------------------------------------- | -------- | -------------------------------------------------------------- |

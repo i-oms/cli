@@ -100,6 +100,14 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- **One theme for every tool.** Accent, colours and layout now live in the
+  toolbox's root `settings.conf`, so a change made with `s` in any tool
+  (or the toolbox menu) applies to all of them. Before, each tool kept its
+  own file, so one tool could show green on one machine and orange on
+  another. Old per-tool `settings.conf` files are ignored. A tool whose
+  folder runs outside the toolbox still uses its own file;
+  `TOOLBOX_THEME_FILE` overrides the path. Returning from a tool opened in
+  the toolbox (or from another tool) picks up a theme changed there.
 - **`toolbox update` is quieter.** On a terminal the fetch and the
   fast-forward (or `--force` reset) run behind the shared spinner, and a
   successful update no longer lists every commit it applied — it prints

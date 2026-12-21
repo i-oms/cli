@@ -252,10 +252,13 @@ variable**.
 5. **Keep modules self-contained.** A tool's config and state live inside its
    own folder and are resolved relative to its entry script, never relative to
    the caller's working directory. Do not add a central registry of tool paths.
-   The single exception is `lib/tui.sh`, the shared TUI runtime: it belongs to
+   One exception is `lib/tui.sh`, the shared TUI runtime: it belongs to
    the toolbox, not to any one tool, so a tool resolves it from its own location
-   (`../../lib/tui.sh`) and never from `$PWD`. Never copy a theme helper into a
-   script — `./check-theme.sh` fails when a function is defined twice.
+   (`../../lib/tui.sh`) and never from `$PWD`. The second exception is the
+   theme: inside the toolbox every TUI reads and writes the root
+   `settings.conf` (`TOOLBOX_THEME_FILE`, DESIGN.md §7). Never copy a theme
+   helper into a script — `./check-theme.sh` fails when a function is defined
+   twice.
 6. **Keep each tool entry directly runnable.** `tools/<name>/<entry>` must work
    on its own (`./run.sh`), not only through `cli.sh`. A folder copied out of
    the toolbox keeps its non-interactive paths (`--list`, `--help`, non-TTY)
@@ -338,7 +341,8 @@ cli/
 ├── .github/ISSUE_TEMPLATE/ bug report / feature request forms; pull_request_template.md, FUNDING.yml
 ├── .github/workflows/      ci.yml (fast checks on Linux/macOS/Windows), release.yml (tag validation + GitHub release)
 └── tools/<name>/          one folder per tool: tool.conf, run.sh, frames.sh,
-                            AGENTS.md, PLAN.md, git-ignored settings.conf and data;
+                            AGENTS.md, PLAN.md, git-ignored data (settings.conf only
+                            outside the toolbox; inside, the root one);
                             every folder's files: docs/dev/layout.md
 ```
 

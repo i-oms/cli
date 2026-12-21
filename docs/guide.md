@@ -151,9 +151,10 @@ reused.
 | `colors` | `auto` `truecolor` `256` `16`           | `auto`   | colour depth; `16` emits only basic colours |
 | `layout` | `auto` `comfortable` `compact`          | `auto`   | `auto` goes compact below 64×16             |
 
-Preferences live in `settings.conf` next to each entry script (the repo root
-for the toolbox itself) and are git-ignored. Invalid values are ignored on
-load, so a damaged file cannot break startup.
+Preferences live in one `settings.conf` at the toolbox root and are
+git-ignored: a change made in any tool applies to every tool. A tool folder
+run on its own, outside the toolbox, keeps its own `settings.conf`. Invalid
+values are ignored on load, so a damaged file cannot break startup.
 
 ## Troubleshooting
 

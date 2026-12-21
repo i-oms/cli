@@ -136,11 +136,14 @@ hook names. `check.sh` runs `--quick all` (skip with `--no-frames`). The contrac
 is in CONTRIBUTING.md ("Frame check"); the manual recipe below is what the harness
 automates, and still the way to inspect one frame by hand:
 
-1. Source `tools/agents/run.sh` (or `cli.sh`) — safe because `main` is guarded
+1. Export `TOOLBOX_THEME_FILE` to a scratch path **before** sourcing: the
+   library fixes the theme file when it is sourced, and without it a test
+   reads and writes the user's root `settings.conf`. Then source
+   `tools/agents/run.sh` (or `cli.sh`) — safe because `main` is guarded
    by `[[ "${BASH_SOURCE[0]}" == "$0" ]]`. Note: sourcing runs `load_catalog`
    / `load_tools` and sources `lib/tui.sh`.
-2. Set `SETTINGS_FILE` **after** sourcing so the user's real settings are not
-   read (and never let a test write to it). Set `TUI_TITLE`, `TUI_DWG` and
+2. Set `SETTINGS_FILE` to scratch too, **after** sourcing (the entry script
+   sets it). Set `TUI_TITLE`, `TUI_DWG` and
    `COLOR_MODE` yourself: the library has no way to know which tool is
    rendering (both are set in `main`/`run_tui`, which sourcing skips).
 3. Call `detect_colors`, then `make_blanks`.

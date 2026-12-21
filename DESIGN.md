@@ -835,8 +835,13 @@ all/none  d remove all`; in compact layout the counter becomes
 
 ## 7. Settings contract
 
-- Each tool stores its own `settings.conf` next to its entry script; never in
-  `$PWD` and never shared between tools.
+- The theme is one toolbox-wide choice: inside the toolbox (`lib/` beside
+  `cli.sh`) every TUI, the dispatcher included, reads and writes the root
+  `settings.conf` (`TOOLBOX_THEME_FILE`, resolved by `lib/tui.sh`), so an
+  accent picked in one tool shows in all of them, and the dispatcher re-reads
+  it when a tool it opened returns. Only a tool with no toolbox root uses the
+  `settings.conf` next to its entry script. Never `$PWD`. An exported
+  `TOOLBOX_THEME_FILE` overrides the path (`check-frames.sh` uses scratch).
 - Format: one `key=value` per line; unknown keys and invalid values are ignored.
 - Keys used by the agents tool (reuse these names for new tools where the
   concept exists):
@@ -869,7 +874,8 @@ all/none  d remove all`; in compact layout the counter becomes
 4. Same glyph set, same dot semantics, same `…` truncation.
 5. Full keyboard control + mouse select/activate/wheel; `?` help and `s`
    settings overlays in the shared box style (`draw_box`).
-6. `settings.conf` next to the entry script; live apply; persistence.
+6. Settings through `load_settings` / `save_settings` (the shared theme file,
+   §7); live apply; persistence.
 7. Alternate screen, cursor hide, mouse enable; restore on every exit path.
 8. Add a `frames.sh` next to the entry (contract: CONTRIBUTING.md "Frame
    check") and run `./check-frames.sh <name>`: every state at 40, 64, 80,

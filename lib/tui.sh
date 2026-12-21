@@ -17,7 +17,9 @@
 #
 #  The caller provides (set before calling into the library):
 #     TUI_TITLE     wordmark text for the gradient   (e.g. "CLI TOOLBOX")
-#     SETTINGS_FILE settings.conf next to the entry script
+#     SETTINGS_FILE settings.conf next to the entry script (used only when
+#                   there is no toolbox root; inside it TOOLBOX_THEME_FILE,
+#                   the root settings.conf, holds the one shared theme)
 #     COUNT, SEL    list state the helpers manipulate
 #     COLS, ROWS    window size from refresh_size / get_size
 #  and calls make_blanks once before the first render.
@@ -86,6 +88,14 @@ EXIT_RC=0
 # The toolbox root, from this file's own place: where host_tool's callers find
 # the other tools.
 TUI_ROOT=${BASH_SOURCE[0]%/*}/..
+# One theme for the whole toolbox (DESIGN.md §7): inside it every TUI reads and
+# writes the root settings.conf, so the accent is the same in every tool. An
+# exported TOOLBOX_THEME_FILE wins (check-frames.sh points it at scratch);
+# with no toolbox root around, load/save fall back to the caller's
+# SETTINGS_FILE.
+if [[ -z ${TOOLBOX_THEME_FILE:-} && -r $TUI_ROOT/cli.sh ]]; then
+	TOOLBOX_THEME_FILE=$TUI_ROOT/settings.conf
+fi
 HOST_TOOL_RC=0 # how the last tool opened from here ended (host_tool)
 QUIT_NOW=0     # 1 = it chose "quit everything": sheet_loop ends
 
@@ -329,8 +339,8 @@ spread_to() { # var left_colored left_plain right_colored right_plain width
 # ============================================================================
 #  Settings (DESIGN.md §7)
 # ============================================================================
-load_settings() { # SETTINGS_FILE -> ACCENT, COLOR_MODE, DENSITY
-	local f=$SETTINGS_FILE k v
+load_settings() { # TOOLBOX_THEME_FILE, else SETTINGS_FILE -> ACCENT, COLOR_MODE, DENSITY
+	local f=${TOOLBOX_THEME_FILE:-$SETTINGS_FILE} k v
 	[[ -r $f ]] || return 0
 	while IFS='=' read -r k v || [[ -n ${k:-} ]]; do
 		k=${k%$'\r'}
@@ -345,7 +355,7 @@ load_settings() { # SETTINGS_FILE -> ACCENT, COLOR_MODE, DENSITY
 
 save_settings() {
 	printf 'accent=%s\ncolors=%s\nlayout=%s\n' \
-		"$ACCENT" "$COLOR_MODE" "$DENSITY" >"$SETTINGS_FILE" 2>/dev/null || true
+		"$ACCENT" "$COLOR_MODE" "$DENSITY" >"${TOOLBOX_THEME_FILE:-$SETTINGS_FILE}" 2>/dev/null || true
 }
 
 cycle_word() { # current direction items...
@@ -4698,6 +4708,11 @@ host_tool() {      # name cmd...
 	HOST_TOOL_RC=$?
 	((HOST_TOOL_RC == HOST_RC_QUIT)) && return 0
 	((HOST_TOOL_RC == HOST_RC_BACK)) || act_after "$1" "$HOST_TOOL_RC"
+	# The tool may have changed the shared theme (s): pick it up, or this
+	# side keeps the old colors and its next save writes them back.
+	load_settings
+	detect_colors
+	make_blanks
 	# The fork first, while the old frame is still up; then clear and draw.
 	refresh_size
 	init_term
