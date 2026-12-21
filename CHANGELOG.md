@@ -30,6 +30,10 @@ Notable user-facing changes. Format follows
   version on the build that dismissed it, so an older checkout still sees
   the release). `U` checks on demand; `TOOLBOX_NO_UPDATE_CHECK=1`
   disables the automatic check.
+- **Update badge in every header.** While a newer release exists, every
+  tool's header shows `↑ vX.Y.Z` next to the version, until you update
+  (dismissing the popup does not hide it). Tools only read the toolbox's
+  cached result once at startup, so they never wait on the network.
 - **`git`: tags, history and remotes (Repos sheets 05–07).** The Tags
   sheet lists every tag (annotated or lightweight, marked when it points
   at HEAD) with create (lightweight, or annotated with the message in your
@@ -111,6 +115,11 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **Overlay boxes keep one background and no longer flicker.** Settings,
+  help and the update popup lost their navy surface after each color reset
+  inside a line, and every key press painted the screen under the box before
+  the box itself, so the box seemed to close and reopen. Each box row is now
+  merged into the screen row it covers and written once.
 - **`services` now asks before restarting a core service.** Restarting a unit
   in its `CRITICAL` list (dbus, journald, networking, sshd, …) ran with no
   warning; it now asks first like stop/mask/disable, and an sshd restart runs

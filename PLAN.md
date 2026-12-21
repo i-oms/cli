@@ -76,8 +76,8 @@ the toolbox TUI shows a popup instead of the user running
 
 Decisions (owner, 2026-12-19):
 
-- Dispatcher TUI only (`toolbox` with no args); no tool shows it, and
-  non-interactive output (`list`, `version`, `<tool>`) is unchanged.
+- The popup is dispatcher-TUI only; every TUI header shows the badge (DESIGN.md §5 Header).
+  Non-interactive output (`list`, `version`, `<tool>`) is unchanged.
 - Modal overlay box: current -> new version plus the `toolbox update`
   command. Any key or click dismisses it and consumes that press. It waits
   (does not draw or consume keys) while HELP, SETTINGS or search is open.

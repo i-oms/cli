@@ -1021,6 +1021,7 @@ upd_apply() { # a check job finished: cache -> popup/toast decision
 	upd_cache_read
 	UPD_LATEST=$UPD_C_LATEST
 	UPD_DISMISSED=$UPD_C_DISMISSED
+	upd_badge_set "$UPD_LATEST" # the header badge (lib/tui.sh), not snoozed
 	upd_maybe_popup "$UPD_MANUAL"
 	UPD_MANUAL=0
 	UPD_CHECKING=0
@@ -1234,7 +1235,8 @@ render_full() {
 
 	local _r _s
 	dwg_tag
-	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  CLI TOOLBOX  ${TOOLBOX_VERSION}" \
+	hdr_ver "$cols" "CLI TOOLBOX" "${DWP}${OS_NAME} · ${SHELL_NAME}"
+	spread_to _s "  ${TITLEG}${R}  ${HV}" "  CLI TOOLBOX  ${HVP}" \
 		"${DW}${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${DWP}${OS_NAME} · ${SHELL_NAME}" "$cols"
 	L+=("$_s")
 	local sub="one entry point for every terminal tool"
@@ -1337,7 +1339,8 @@ render_compact() {
 	fi
 
 	local _r _s
-	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  CLI TOOLBOX  ${TOOLBOX_VERSION}" \
+	hdr_ver "$cols" "CLI TOOLBOX" "${OS_NAME}"
+	spread_to _s "  ${TITLEG}${R}  ${HV}" "  CLI TOOLBOX  ${HVP}" \
 		"${DI}${OS_NAME}${R}" "${OS_NAME}" "$cols"
 	L+=("$_s")
 	rule_to _r "$cols"

@@ -738,7 +738,8 @@ render_compact() {
 	fi
 
 	local _r _s
-	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  AGENT LAUNCHER  ${TOOLBOX_VERSION}" \
+	hdr_ver "$cols" "AGENT LAUNCHER" "${OS_NAME}"
+	spread_to _s "  ${TITLEG}${R}  ${HV}" "  AGENT LAUNCHER  ${HVP}" \
 		"${DI}${OS_NAME}${R}" "${OS_NAME}" "$cols"
 	L+=("$_s")
 	rule_to _r "$cols"
@@ -990,7 +991,8 @@ render() {
 	# 1 header ---------------------------------------------------------------
 	local _r _s
 	dwg_tag
-	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  AGENT LAUNCHER  ${TOOLBOX_VERSION}" \
+	hdr_ver "$cols" "AGENT LAUNCHER" "${DWP}${OS_NAME} · ${SHELL_NAME}"
+	spread_to _s "  ${TITLEG}${R}  ${HV}" "  AGENT LAUNCHER  ${HVP}" \
 		"${DW}${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${DWP}${OS_NAME} · ${SHELL_NAME}" "$cols"
 	L+=("$_s")
 	local sub="free & paid CLI coding agents  ·  install, open, manage"

@@ -92,7 +92,7 @@ EOF
 
 frames_states() {
 	printf '%s\n' listening connections check search noresults help settings \
-		pending empty toast busy compact smallfull tiny missing
+		pending empty toast busy compact smallfull tiny missing badge
 	((FR_QUICK)) && return 0
 	printf '%s\n' lisdb lisdocker lisnopid lislong lisssh connclose connsyn \
 		watchremote watchfree watchdns hidelo sudo noconn end
@@ -189,6 +189,7 @@ frames_apply() { # STATE
 		BUSY_MSG="reading sockets…"
 		;;
 	compact) DENSITY=compact ;;
+	badge) UPD_BADGE="v1.9.9" ;; # header update badge (shared sheet header)
 	smallfull)
 		DENSITY=comfortable
 		FR_COLS=50

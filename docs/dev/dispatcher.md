@@ -195,7 +195,13 @@ toast; an explicit press overrides the snooze), `TOOLBOX_NO_UPDATE_CHECK=1`
 disables the automatic check, and everything stays silent without git,
 without `.git`/`origin`, or on a `dev` build with no stamp. Failed attempts
 cache the try time (the last tag seen is kept), the job shares the one
-background slot and is killed on exit, and no other command or tool shows it.
+background slot and is killed on exit, and no other command or tool shows the
+popup. The header badge (`↑ vX.Y.Z`, DESIGN.md §5) is shown everywhere:
+`resolve_version` (lib/tui.sh) reads the cache's `latest=` once at startup
+(`upd_badge_read`, builtins only) and `upd_apply` refreshes it when the
+check ends. The snooze does not hide it; updating does (the base catches up).
+A tool shows what the toolbox last cached: one only ever run on its own shows
+no badge until the toolbox has checked once.
 
 **Releases.** Pushing a tag runs `.github/workflows/release.yml`. Its `validate`
 job accepts only `vX.Y.Z` (three numeric components, no leading zeros, no

@@ -575,6 +575,12 @@ BOX=()
 BOX_TITLE=""
 BOX_PAD=4  # horizontal padding added to the widest line
 BOX_MINW=0 # floor for the resulting width (0 = no floor)
+# draw_box geometry and rows (one string per box row, no cursor moves).
+# With BOX_DEFER set (draw_frame) it only fills these: draw_frame then writes
+# each covered row as frame-left + box + frame-right, so no cell is painted
+# twice in a frame (painting the frame and then the box over it flickers).
+BOX_DEFER=0 BOX_TOP=0 BOX_LFT=0 BOX_W=0
+BOX_SEG=()
 
 draw_box() {
 	# bash 3.2 + set -u treats "${BOX[@]}" on an empty array as unbound.
@@ -597,12 +603,15 @@ draw_box() {
 	local lft=$(((COLS - w) / 2))
 	((lft < 2)) && lft=2
 	local title="${BOX_TITLE}"
-	local buf=""
+	local buf="" rs="${R}${SB}"
+	BOX_TOP=$top BOX_LFT=$lft BOX_W=$w
+	BOX_SEG=()
 
 	rule_to rg $((w - 3 - ${#title}))
-	buf+=$'\e['"${top};${lft}H${SB}${A}╭─${R}${SB}${B}${TX}${title}${R}${SB}${A}${rg}╮${R}"
+	BOX_SEG+=("${SB}${A}╭─${R}${SB}${B}${TX}${title}${R}${SB}${A}${rg}╮${R}")
 	for ((i = 0; i < ${#body[@]}; i++)); do
-		line="${body[$i]}"
+		# A reset inside a line would drop the SB surface for the rest of it.
+		line="${body[$i]//"$R"/$rs}"
 		strip_to plain "$line"
 		((${#plain} > w - 4)) && {
 			clip_to line "$line" $((w - 4))
@@ -611,11 +620,55 @@ draw_box() {
 		local padn=$((w - 4 - ${#plain}))
 		((padn < 0)) && padn=0
 		spaces_to pad "$padn"
-		buf+=$'\e['"$((top + 1 + i));${lft}H${SB}${A}│${R}${SB} ${line}${pad}${A} │${R}"
+		BOX_SEG+=("${SB}${A}│${R}${SB} ${line}${SB}${pad}${A} │${R}")
 	done
 	rule_to rg $((w - 2))
-	buf+=$'\e['"$((top + h - 1));${lft}H${SB}${A}╰${rg}╯${R}"
+	BOX_SEG+=("${SB}${A}╰${rg}╯${R}")
+	# draw_frame merges BOX_SEG into its rows itself (BOX_DEFER).
+	((BOX_DEFER)) && return 0
+	for ((i = 0; i < h; i++)); do
+		buf+=$'\e['"$((top + i));${lft}H${BOX_SEG[i]}"
+	done
 	printf '%s' "$buf"
+}
+
+cut_cells_to() { # lvar rvar colored_text a b : cells [0,a) padded to a, cells [b,end)
+	# The line is split once on ESC, then each short piece is handled whole:
+	# string operations on the long line cost O(length) each (multibyte), so
+	# a per-character or per-run walk over it is too slow per frame. The right
+	# part keeps every escape code, so its colors are right.
+	local a=$4 b=$5 l="" r="" vis=0 t e n st i noglob=0 IFS=$'\e'
+	local -a parts=()
+	[[ $- == *f* ]] && noglob=1
+	set -f
+	[[ -n $3 ]] && parts=($3)
+	((noglob)) || set +f
+	for ((i = 0; i < ${#parts[@]}; i++)); do
+		t=${parts[i]}
+		if ((i > 0)); then # the piece follows an ESC: split off its code
+			e=$'\e'
+			if [[ $t == '['* ]]; then
+				n=${t#?}
+				n=${n%%[A-Za-z]*}
+				e+=${t:0:${#n}+2}
+				t=${t:${#n}+2}
+			fi
+			((vis < a)) && l+=$e
+			r+=$e
+		fi
+		n=${#t}
+		((n)) || continue
+		((vis < a)) && l+=${t:0:a-vis}
+		if ((vis + n > b)); then
+			st=$((b - vis))
+			((st < 0)) && st=0
+			r+=${t:st}
+		fi
+		vis=$((vis + n))
+	done
+	((vis > a)) && vis=$a
+	printf -v "$1" '%s%s%s' "$l" "$R" "${BLANKS:0:a-vis}"
+	printf -v "$2" '%s' "$r"
 }
 
 # ============================================================================
@@ -628,10 +681,8 @@ draw_frame() { # L -> one buffered write, then the active overlay on top
 		buf=$'\e[2J'
 		FRAME_CLEAR=0
 	fi
-	for ((i = 0; i < ${#L[@]}; i++)); do
-		buf+=$'\e['"$((i + 1));1H${L[$i]}"$'\e[K'
-	done
-	printf '%s' "$buf"
+	BOX_SEG=()
+	BOX_DEFER=1
 	if ((HELP)); then
 		draw_help
 	elif ((SETTINGS)); then
@@ -639,6 +690,22 @@ draw_frame() { # L -> one buffered write, then the active overlay on top
 	elif ((UPD_POPUP)) && ! ((${SEARCHING:-0})); then
 		draw_update_box
 	fi
+	BOX_DEFER=0
+	local nb=${#BOX_SEG[@]} k lp rp
+	for ((i = 0; i < ${#L[@]}; i++)); do
+		k=$((i + 1 - BOX_TOP))
+		if ((nb && k >= 0 && k < nb)); then
+			# frame left of the box (padded to it), the box row, the rest
+			cut_cells_to lp rp "${L[$i]}" $((BOX_LFT - 1)) $((BOX_LFT - 1 + BOX_W))
+			buf+=$'\e['"$((i + 1));1H${lp}${BOX_SEG[k]}${rp}${R}"$'\e[K'
+		else
+			buf+=$'\e['"$((i + 1));1H${L[$i]}"$'\e[K'
+		fi
+	done
+	for ((k = ${#L[@]} + 1 - BOX_TOP; k < nb; k++)); do # box rows below the frame
+		((k >= 0)) && buf+=$'\e['"$((BOX_TOP + k));${BOX_LFT}H${BOX_SEG[k]}"
+	done
+	printf '%s' "$buf"
 }
 
 UI_ACTIVE=0 # raw mode + mouse on
@@ -1253,7 +1320,46 @@ resolve_version() { # root -> TOOLBOX_VERSION: vX.Y.Z, vX.Y.Z+dev or dev
 	if [[ -n $c && -e $1/.git ]] && git_head_sha "$1" && [[ $HS != "$c" ]]; then
 		TOOLBOX_VERSION="$t+dev"
 	fi
+	upd_badge_read "$1"
 	return 0
+}
+
+# Update badge (DESIGN.md §5 Header): the newest release the toolbox's daily
+# check cached in <root>/.update-check (cli.sh owns that file and the network
+# check). Tools only read it here, once: builtins, no fork, no network.
+UPD_BADGE="" # vX.Y.Z when newer than this build's release, else ''
+upd_badge_read() { # root -> UPD_BADGE from the cache's latest= line
+	local f="$1/.update-check" k v latest=""
+	if [[ -r $f ]]; then
+		while IFS='=' read -r k v || [[ -n ${k:-} ]]; do
+			[[ $k == latest ]] && latest=${v%$'\r'}
+		done <"$f"
+	fi
+	upd_badge_set "$latest"
+}
+
+upd_badge_set() { # latest -> UPD_BADGE: latest when newer than TOOLBOX_VERSION's release
+	UPD_BADGE=""
+	local re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' x y z
+	[[ ${TOOLBOX_VERSION%+dev} =~ $re ]] || return 0
+	x=${BASH_REMATCH[1]} y=${BASH_REMATCH[2]} z=${BASH_REMATCH[3]}
+	[[ ${1:-} =~ $re ]] || return 0
+	if ((BASH_REMATCH[1] > x || (BASH_REMATCH[1] == x &&
+		(BASH_REMATCH[2] > y || (BASH_REMATCH[2] == y && BASH_REMATCH[3] > z))))); then
+		UPD_BADGE=$1
+	fi
+	return 0
+}
+
+hdr_ver() { # cols title right_plain -> HV / HVP: header version (+ badge when it fits)
+	HV="${DI}${TOOLBOX_VERSION}${R}"
+	HVP=$TOOLBOX_VERSION
+	[[ -n $UPD_BADGE ]] || return 0
+	local add="  ↑ ${UPD_BADGE}"
+	# spread_to needs a gap of at least one cell: else drop the badge, not the right side
+	((2 + ${#2} + 2 + ${#HVP} + ${#add} + 1 + ${#3} < $1)) || return 0
+	HV+="  ${A}↑ ${UPD_BADGE}${R}"
+	HVP+=$add
 }
 
 # ============================================================================
@@ -2404,7 +2510,8 @@ sheet_render_compact() {
 		return
 	fi
 	local _r _s
-	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  ${TUI_TITLE}  ${TOOLBOX_VERSION}" \
+	hdr_ver "$cols" "${TUI_TITLE}" "${OS_NAME}"
+	spread_to _s "  ${TITLEG}${R}  ${HV}" "  ${TUI_TITLE}  ${HVP}" \
 		"${DI}${OS_NAME}${R}" "${OS_NAME}" "$cols"
 	L+=("$_s")
 	rule_to _r "$cols"
@@ -2498,7 +2605,8 @@ sheet_render() {
 	# 1 header
 	local _r _s
 	dwg_tag
-	spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  ${TUI_TITLE}  ${TOOLBOX_VERSION}" \
+	hdr_ver "$cols" "${TUI_TITLE}" "${DWP}${OS_NAME} · ${SHELL_NAME}"
+	spread_to _s "  ${TITLEG}${R}  ${HV}" "  ${TUI_TITLE}  ${HVP}" \
 		"${DW}${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${DWP}${OS_NAME} · ${SHELL_NAME}" "$cols"
 	L+=("$_s")
 	header_right2 "$cols"

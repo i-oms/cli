@@ -324,6 +324,7 @@ fi
 # renders once per depth in the boundary grid and is skipped in the deep grid.
 reset_frame_state() {
 	HELP=0
+	UPD_BADGE=""
 	SETTINGS=0
 	SET_ROW=0
 	SEARCHING=0

@@ -166,7 +166,8 @@ toolbox uninstall           # remove the command, its folder and its PATH line
 
 Opening `toolbox` also checks once a day, in the background, whether a newer
 release exists; if so, a popup shows the new version — dismiss it with any
-key, then run `toolbox update`. Press <kbd>U</kbd> in the toolbox to check on
+key, then run `toolbox update`. Until you do, every tool's header shows
+`↑ vX.Y.Z` next to the version. Press <kbd>U</kbd> in the toolbox to check on
 demand, and set `TOOLBOX_NO_UPDATE_CHECK=1` to turn the automatic check off.
 
 `update` never overwrites local changes; `uninstall` asks before deleting

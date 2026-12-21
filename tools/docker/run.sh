@@ -1669,7 +1669,8 @@ insp_render() {
 	local _r _s txt k vis maxoff
 	insp_build
 	if ((compact)); then
-		spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  ${TUI_TITLE}  ${TOOLBOX_VERSION}" \
+		hdr_ver "$cols" "${TUI_TITLE}" "${OS_NAME}"
+		spread_to _s "  ${TITLEG}${R}  ${HV}" "  ${TUI_TITLE}  ${HVP}" \
 			"${DI}${OS_NAME}${R}" "${OS_NAME}" "$cols"
 		L+=("$_s")
 		rule_to _r "$cols"
@@ -1711,7 +1712,8 @@ insp_render() {
 		((lw < 36)) && lw=36
 		((lw > cols - 26)) && lw=$((cols - 26))
 		dwg_tag
-		spread_to _s "  ${TITLEG}${R}  ${DI}${TOOLBOX_VERSION}${R}" "  ${TUI_TITLE}  ${TOOLBOX_VERSION}" \
+		hdr_ver "$cols" "${TUI_TITLE}" "${DWP}${OS_NAME} · ${SHELL_NAME}"
+		spread_to _s "  ${TITLEG}${R}  ${HV}" "  ${TUI_TITLE}  ${HVP}" \
 			"${DW}${DI}${OS_NAME}${R} ${RU}·${R} ${DI}${SHELL_NAME}${R}" "${DWP}${OS_NAME} · ${SHELL_NAME}" "$cols"
 		L+=("$_s")
 		header_right2 "$cols"

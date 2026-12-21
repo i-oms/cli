@@ -126,7 +126,7 @@ frames_apply() { # STATE
 		QUERY="zzzz-no-tool"
 		;;
 	toast) TOAST="back from docker" TOASTC=$MU ;;
-	update) UPD_POPUP=1 UPD_FROM="v1.2.7" UPD_TO="v1.9.9" UPD_CMD="toolbox update" ;;
+	update) UPD_POPUP=1 UPD_FROM="v1.2.7" UPD_TO="v1.9.9" UPD_CMD="toolbox update" UPD_BADGE="v1.9.9" ;;
 	groupdata) GTAB=data ;;
 	other) GTAB=other ;;
 	groupsearch)

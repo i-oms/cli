@@ -217,7 +217,9 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 
 ## 5. Components
 
-**Header** — wordmark gradient + dim version; right-aligned context, led by the
+**Header** — wordmark gradient + dim version, then (when a newer release is
+cached) the update badge `↑ vX.Y.Z` in the accent, built by `hdr_ver` and
+dropped first when the line is too narrow; right-aligned context, led by the
 tool's drawing number (`DWG AGT-001`, from `TUI_DWG` via `dwg_tag`: dim `DWG`,
 accent number), then OS and shell. Second line (full layout only) is the tool's
 one-line purpose and toolchain versions. Compact layout shows OS only. Each tool
