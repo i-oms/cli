@@ -71,7 +71,10 @@ default `%USERPROFILE%\WSL\NAME`, must be empty or new) · `c` compact
 (elevated shell only, else a toast: `wsl --shutdown`, then `diskpart /s`
 with `select vdisk` / `attach vdisk readonly` / `compact vdisk` /
 `detach vdisk`; sizes before → after) · `d` unregister (the name typed;
-says the disk and every file in it are deleted, names the managing app) ·
+says the disk and every file in it are deleted, names the managing app;
+for Kali it also offers export first, then reports whether the folder is
+gone, and offers to delete the cached `.wsl` images and that distro's
+Windows Terminal profiles, each default No) ·
 `e` edit (`.wslconfig` through `edit_file`; `wsl.conf` as root with the
 distro's `nano` or `vi`, which starts it) · `v` view a config. Every
 change runs through `run_shown` with the command shown as `wsl …`.
@@ -80,8 +83,9 @@ On the Kali sheet: `I` install Kali · `U` set its default user · `Enter`
 create the first user · `w` install `kali-win-kex` (confirmed; optional
 kali-linux-large default No) · `W` uninstall (stops win/esm sessions,
 apt remove, optional purge) · `p` add/update a Windows Terminal Win-KeX
-profile (optional, confirm-gated; backs up settings.json first; hidden with
-a toast when Windows Terminal is absent) · `s` Win-KeX sessions (start with
+profile for one mode (`wsl.exe -d NAME kex [--sl|--esm] --wtstart -s`, `--ip`
+for ARM64 enhanced; a toast when no settings.json is found) · `P` remove this
+tool's profiles (confirmed) · `s` Win-KeX sessions (start with
 sound, start silent, stop, reconnect with `--start-client`, change password,
 per window/seamless/enhanced, as the Kali user or with a second root confirm
 via sudo; ARM64 defaults to enhanced and adds `--ip`; `--stop` is shown,
@@ -108,10 +112,28 @@ commands, root sudo + decline, stopped/no-kex/non-Kali toasts, ARM64
 default/--ip, `s` in details/legend); bash -n, check-theme
 (275/24), check.sh --quick --no-frames 11 passed/4 skipped. Live
 K8/K9/K16 runs still open.
-K12 2026-12-20: Windows Terminal Win-KeX profile (`do_kali_wt_profile`,
-`KEY:p`, add/update + replace-by-GUID, backup-before-write, missing-WT
-toast); bash -n clean, check-theme (275/24), check-frames --quick wsl
-1386 frames/0 clean; insert/replace logic verified by fixture test.
+K12 2026-12-21 (rework of the 2026-12-20 cut): `p` (`do_kali_wt_profile`)
+writes one profile per mode, `P` (`do_kali_wt_remove`) removes them. The
+GUIDs are the tool's own, one per mode (`wt_guid`), because Kali's
+documented examples reuse one GUID for window and seamless. `P` also
+removes the first cut's `{4d9e7f2a-…}` profile. settings.json is found at
+the stable, preview or unpackaged path (learn.microsoft.com, "Settings JSON
+file"). The edit is line-based and pure bash, with no forks
+(`wt_strip`/`wt_scan`): it skips strings and `//` comments, refuses a
+one-line list or a profile that does not sit on its own lines, keeps CRLF,
+a missing final newline and a symlinked file, re-checks the result, backs
+up as `settings.json.bak-<stamp>`, and writes in place. `icon` is added
+only when `%USERPROFILE%\Pictures\icons\kali-menu.png` exists;
+`startingDirectory` (`\\wsl$\NAME\home\USER`) only for a known non-root
+user. Verified by a 35-assert fixture test (LF, CRLF with no final newline,
+the legacy profile, a `//` comment with braces, an empty list, a minified
+list refused; valid JSON each time; add is idempotent; removing everything
+restores the original byte for byte), identical output on bash 3.2.57
+(docker `bash:3.2`) and 5.3, and a dry run on a copy of a real 11-profile
+settings.json (47 ms, valid, round trip byte-identical). Also: stub guard
+test, bash -n, check-theme (275/24), check.sh --quick --no-frames 11
+passed/4 skipped, check-frames --quick wsl 1386/0. Live check: open the
+profile from Windows Terminal (K16).
 K14 2026-12-20: `--list` gains a dedicated KALI section (verdict,
 version, user, kex per candidate; `(none)` when no candidates); exit
 codes unchanged; `./cli.sh wsl --list` exit 0 (`docker-desktop` KALI
@@ -119,9 +141,50 @@ codes unchanged; `./cli.sh wsl --list` exit 0 (`docker-desktop` KALI
 bash -n, check-theme, check-frames --quick wsl 1386/0 all pass.
 K15 2026-12-20: `kali-stopped` fixture (D_RUN=0, D_KALI=unknown -> row
 "kali", detail "candidate (unconfirmed)", no `s` hint); quick sweep 1326
-frames clean. Full sweep not run headlessly (geometry sweep exceeds the
-available time budget here); needs a real terminal / longer run. Live
-K16 (real Kali/Win-KeX) still open.
+frames clean.
+K15 2026-12-21: states `kali-kex` (window, seamless and enhanced sessions
+all running), `kali-v1` (the `u` hint) and `kali-busy` (the scan spinner on
+KALI) added. `kali` (running) joins the deep sweep, and the duplicate
+`kali-stopped` in the full list is gone. check-frames --quick wsl: 1566
+frames, 0 failures. --full wsl: 29678 frames, 0 failures (EXIT=0, run in
+the background). Not covered: the install form, because the harness does
+not render action screens, and clicking the 4th tab, because mouse hits
+are not swept. Live K16 (real Kali/Win-KeX) still open.
+
+K11 step 3 2026-12-21 (`kali_after_unregister`, after a successful
+unregister of a Kali or Kali-candidate distro): reports the `BasePath`
+folder as gone, left empty, or still holding files (up to 5 names, nothing
+deleted). Offers to delete `*.wsl` / `*.wsl.part` and `SHA256SUMS` in the K6
+cache (`kali_cache_dir`; other files stay). Offers to remove only the
+Windows Terminal profiles whose commandline launches that distro (`wt_ours
+FILE NAME`; another Kali's profiles stay), backed up via `wt_commit`. Both
+prompts default No. `P` now shares `wt_ours` / `wt_drop_ours` / `wt_commit`.
+Verified by an 11-assert stub test (non-Kali plain; a clean Kali; leftover
+files reported and kept; images deleted and other files kept; profiles
+removed with a backup; another distro's profile kept; declining keeps
+everything; an empty folder; `P` still removes all), check-theme (275/24),
+check.sh --quick --no-frames 11 passed/4 skipped, check-frames --quick wsl
+clean. Live: the K16 throwaway uninstall.
+K13 2026-12-21 (Install C): a Kali rootfs `.tar`/`.tar.gz` (Kali docs,
+"Import rootfs": `wsl --import NAME DIR kali-linux-rolling-wsl-rootfs-amd64.tar.gz`)
+imports through the generic `I` on DISTROS. Help reads "import .tar (Kali
+rootfs too)". A `kali*` file is named `kali-linux` by default (the file's own
+name when that is taken) and gets a note that it starts as root. Such an
+import has no first-run prompt, so `Enter` on KALI (`do_kali_first_run`)
+now offers `kali_add_user` when no uid >= 1000 user exists: it asks for a
+name (`^[a-z_][a-z0-9_-]{0,31}$`), runs `adduser` as root in a TTY (the
+password goes to Kali, never to the tool), runs `usermod -aG sudo`, then
+`wsl --manage NAME --set-default-user` (listed by `wsl.exe --help` on WSL
+2.7.3.0; Microsoft's basic-commands page still only shows the launcher's
+`config --default-user`, which imports lack). Kali's own build-script
+rootfs already holds a `kali` user, so the existing K7 path offers it as
+the default. AppxBundle is left out: Kali documents only a self-signed
+`Install.ps1` with no non-interactive options. Verified by a 10-assert
+stub test (naming when the name is free or taken and for a non-Kali file;
+empty, invalid and declined names; the adduser/usermod/default commands;
+adduser failing stops the chain), bash -n, check-theme (275/24), check.sh
+--quick --no-frames 11 passed/4 skipped, check-frames --quick wsl clean,
+`--list` exit 0. Live: import a real rootfs in K16.
 
 **Known limitations.** Not run: a real TTY (mouse, truecolor, alt-screen
 restore, the interactive shell and editor round trip, winpty under

@@ -9,7 +9,7 @@
 #         E export to .tar  I import a .tar  d unregister (name typed)
 #         c compact a disk (elevated shell)  e edit  v view  u upgrade v1 · m move
 #         r refresh  / find  ? help  s settings
-#         I install Kali · U default user · Enter creates its user · w/W install/uninstall Win-KeX · p Windows Terminal profile · s sessions (sheet 04)
+#         I install Kali · U default user · Enter creates its user · w/W install/uninstall Win-KeX · p/P add/remove WT profile · s sessions (sheet 04)
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll · click a tab = switch
 #  Flags  -l / --list   plain tables of every sheet (also used without a TTY)
@@ -988,7 +988,7 @@ det_shell_keys() { # [index [kali]] : the generic distro keys (sheets 01 + 04)
 		keys=("t|start" "D|default" "E|export" "d|unregister" "c|compact")
 	fi
 	[[ $kali == kali ]] && {
-		keys+=("w|install Win-KeX" "W|uninstall Win-KeX")
+		keys+=("w|install Win-KeX" "W|uninstall Win-KeX" "p|WT profile" "P|remove WT profile")
 		kali_sessions_armed "$i" && keys+=("s|Win-KeX sessions")
 	}
 	((D_VER[i] == 1)) && keys+=("u|upgrade to 2")
@@ -1157,7 +1157,7 @@ sheet_keys() {
 	1) KK=("c|compact" "E|export" "K|shutdown") ;;
 	2) KK=("e|edit" "v|view" "K|shutdown") ;;
 	3)
-		KK=("I|install Kali" "U|default user" "w|install Win-KeX" "W|uninstall Win-KeX" "t|start/stop" "D|default" "E|export" "d|unregister" "K|shutdown" "c|compact" "m|move" "p|WT profile")
+		KK=("I|install Kali" "U|default user" "w|install Win-KeX" "W|uninstall Win-KeX" "t|start/stop" "D|default" "E|export" "d|unregister" "K|shutdown" "c|compact" "m|move" "p|WT profile" "P|remove WT profile")
 		sel_gi && ((D_VER[GI] == 1)) && KK+=("u|upgrade to 2")
 		sel_gi && kali_sessions_armed "$GI" && KK+=("s|Win-KeX sessions")
 		;;
@@ -1264,11 +1264,11 @@ draw_help() {
 		"${B}r${R}              refresh"
 		""
 		"${A}distros${R}        ${B}Enter${R} shell ${DI}·${R} ${B}t${R} start/terminate ${DI}·${R} ${B}D${R} default"
-		"               ${B}E${R} export .tar ${DI}·${R} ${B}I${R} import .tar ${DI}·${R} ${B}d${R} unregister"
+		"               ${B}E${R} export .tar ${DI}·${R} ${B}I${R} import .tar (Kali rootfs too) ${DI}·${R} ${B}d${R} unregister"
 		"${A}disks${R}          ${B}Enter${R} open folder ${DI}·${R} ${B}c${R} compact (elevated)"
 		"${A}config${R}         ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
 		"${A}KALI${R}           ${B}I${R} install Kali ${DI}·${R} ${B}U${R} default user ${DI}·${R} ${B}Enter${R} create its user"
-		"               ${B}w${R} install Win-KeX ${DI}·${R} ${B}W${R} uninstall Win-KeX ${DI}·${R} ${B}p${R} WT profile"
+		"               ${B}w${R} install Win-KeX ${DI}·${R} ${B}W${R} uninstall Win-KeX ${DI}·${R} ${B}p${R} WT profile ${DI}·${R} ${B}P${R} remove it"
 		"               ${B}s${R} Win-KeX sessions ${DI}·${R} ${B}t${R} start/stop the distro"
 		"${A}any sheet${R}      ${B}K${R} shut WSL down (wsl --shutdown)"
 		"${A}guards${R}         unregister wants the name typed; stops name"
@@ -1582,8 +1582,15 @@ do_import() { # I : a .tar as a new distro
 		return
 	}
 	printf '\n  file: %s\n\n' "$f"
+	case ${f##*/} in
+	[Kk]ali*) printf '  %sA Kali rootfs starts as root: create its user (Enter) and set it as the default (U) on the KALI sheet.%s\n\n' "$DI" "$R" ;;
+	esac
 	n=${f##*/}
 	n=${n%%.tar*}
+	kali_name "$n" && n=kali-linux # K13: Kali's rootfs is named like the store distro
+	for ((i = 0; i < ${#D_NAME[@]}; i++)); do
+		[[ ${D_NAME[$i]} == "$n" && $n == kali-linux ]] && n=${f##*/} && n=${n%%.tar*}
+	done
 	ok_distro_name "$n" || n=""
 	ask n "  Distro name: " "$n"
 	if ! ok_distro_name "$n"; then
@@ -1870,10 +1877,42 @@ do_kali_first_run() { # Enter on an uninitialized Kali (K7): Kali's own creation
 		printf '  %sseveral users exist in %s — set one with U (press Enter again to finish first-run setup).%s\n\n' "$YE" "$n" "$R"
 		term_close "left $n"
 	else
-		printf '  %sNo user found in %s yet — press Enter on it again to finish first-run setup.%s\n\n' "$YE" "$n" "$R"
-		term_close "left $n"
+		kali_add_user "$n"
 	fi
 	start_scan
+}
+
+kali_add_user() { # distro : no user yet (an imported rootfs starts as root, K13) -> adduser, sudo, default
+	local n=$1 u=""
+	printf '  %sNo user exists in %s yet (an imported rootfs has no first-run prompt).%s\n\n' "$YE" "$n" "$R"
+	ask u "  New user name (empty = later): " ""
+	[[ -n $u ]] || {
+		term_close "left $n — press Enter on it again to create its user"
+		return
+	}
+	[[ $u =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || {
+		term_close "$u is not a valid user name (lower case, digits, _ -)" "$RE"
+		return
+	}
+	confirm_yes "  Create $u in $n (adduser asks for its password), add it to sudo and make it the default? [y/N] " || {
+		term_close "left $n"
+		return
+	}
+	cmd_label wsl.exe -d "$n" -u root -e adduser "$u"
+	run_tty wsl_tty -d "$n" -u root -e adduser "$u" || {
+		term_close "could not create $u in $n" "$RE"
+		return
+	}
+	printf '\n'
+	run_shown nt_nopc wsl.exe -d "$n" -u root -e usermod -aG sudo "$u" || {
+		term_close "$u exists but could not join sudo in $n" "$YE"
+		return
+	}
+	if run_shown nt_nopc wsl.exe --manage "$n" --set-default-user "$u"; then
+		term_close "$u created, in sudo, and the default user of $n" "$GR"
+	else
+		term_close "$u created; could not make it the default — use U" "$YE"
+	fi
 }
 
 do_kali_set_user() { # U on the KALI sheet : wsl --manage --set-default-user (K7)
@@ -2125,7 +2164,7 @@ do_unregister() { # d : the name typed
 	}
 	sel_distro || return
 	need_fx_off || return
-	local n=${D_NAME[$DX]} a
+	local n=${D_NAME[$DX]} a kali=${D_KALI[$DX]:-no} base=${D_BASE[$DX]}
 	term_open "Unregister — $n"
 	[[ -n ${D_OWNER[$DX]} ]] && printf '  %s%s is managed by %s: remove it there instead, or that app breaks.%s\n\n' "$YE" "$n" "${D_OWNER[$DX]}" "$R"
 	printf '  %sThis deletes %s and its disk for good:%s\n' "$RE" "$n" "$R"
@@ -2149,114 +2188,419 @@ do_unregister() { # d : the name typed
 		return
 	fi
 	printf '\n'
-	if run_shown nt_nopc wsl.exe --unregister "$n"; then term_close "$n unregistered" "$GR"; else term_close "could not unregister $n" "$RE"; fi
+	if ! run_shown nt_nopc wsl.exe --unregister "$n"; then
+		term_close "could not unregister $n" "$RE"
+		return
+	fi
+	if [[ $kali != no ]]; then kali_after_unregister "$n" "$base"; else term_close "$n unregistered" "$GR"; fi
 }
 
-# --- K12: Windows Terminal profile for Kali (optional, flag-gated) -----
-
-WT_GUID="{4d9e7f2a-8b3c-4d5e-9f6a-1b2c3d4e5f6a}"   # Kali Win-KeX Windows Terminal profile
-
-ccnt() { # str char -> count of char in str (forks tr+wc; action path only)
-	printf '%s' "$1" | tr -cd "$2" | wc -c | tr -d ' '
+kali_after_unregister() { # distro base : K11 step 3 — report leftovers, offer the image cache and WT profiles
+	local n=$1 base=$2 msg="$1 unregistered" f k
+	local -a items=() imgs=()
+	printf '\n'
+	if [[ -n $base && -d $base ]]; then
+		for f in "$base"/* "$base"/.[!.]* "$base"/..?*; do
+			[[ -e $f || -L $f ]] && items+=("$f")
+		done
+		if ((${#items[@]})); then
+			printf '  %sIts folder is still there with %d item(s); nothing in it was deleted:%s\n    %s\n' "$YE" "${#items[@]}" "$R" "$base"
+			for ((k = 0; k < ${#items[@]} && k < 5; k++)); do printf '      %s\n' "${items[k]##*/}"; done
+			msg+=", its folder still holds files"
+		else
+			printf '  %sIts folder is left empty: %s%s\n' "$DI" "$base" "$R"
+		fi
+	else
+		printf '  %sIts folder is gone.%s\n' "$DI" "$R"
+	fi
+	kali_cache_dir
+	for f in "$KCD"/*.wsl "$KCD"/*.wsl.part; do
+		[[ -f $f ]] && imgs+=("$f")
+	done
+	if ((${#imgs[@]})); then
+		printf '\n  %s%d downloaded Kali image(s) in %s%s\n' "$TX" "${#imgs[@]}" "$KCD" "$R"
+		if confirm_yes "  Delete them (a new install downloads again)? [y/N] "; then
+			if rm -f -- "${imgs[@]}" "$KCD/SHA256SUMS"; then msg+=", cached images deleted"; else msg+=", could not delete the cached images"; fi
+		fi
+	fi
+	if wt_settings_path; then
+		wt_ours "$WT_SP" "$n"
+		if ((${#WT_FOUND[@]})); then
+			printf '\n  %s%d Windows Terminal Win-KeX profile(s) open %s.%s\n' "$TX" "${#WT_FOUND[@]}" "$n" "$R"
+			if confirm_yes "  Remove them (settings.json is backed up first)? [y/N] "; then
+				if wt_drop_ours && wt_commit "$WT_SP"; then msg+=", its WT profiles removed"; else msg+=", WT profiles kept ($WT_ERR)"; fi
+			fi
+		fi
+	fi
+	term_close "$msg" "$GR"
 }
 
-wt_settings_path() { # -> WT_SP, first existing Windows Terminal settings.json
+# --- K12: Windows Terminal Win-KeX profiles (optional, confirm-gated) ------
+# One profile per kex mode, written to Windows Terminal's settings.json by a
+# line-based edit (no jq/python, invariant 7): everything outside the edited
+# object stays byte-identical. Kali's documented examples
+# (kali.org/docs/wsl/win-kex, "Optional Steps") reuse one GUID for the window
+# and seamless profiles, so this tool owns its own GUID per mode. WT_GUID_OLD
+# is the single GUID the first K12 cut wrote; P removes it too.
+WT_GUID_OLD="{4d9e7f2a-8b3c-4d5e-9f6a-1b2c3d4e5f6a}"
+
+wt_guid() { # mode -> WG
+	case $1 in
+	win) WG="{a3d5f0c2-6e41-4b8a-9c27-5f1e8d0b7a01}" ;;
+	sl) WG="{a3d5f0c2-6e41-4b8a-9c27-5f1e8d0b7a02}" ;;
+	esm) WG="{a3d5f0c2-6e41-4b8a-9c27-5f1e8d0b7a03}" ;;
+	*) WG=$WT_GUID_OLD ;;
+	esac
+}
+
+wt_settings_path() { # -> WT_SP, the first Windows Terminal settings.json found
 	WT_SP=""
 	on_windows || return 1
+	# learn.microsoft.com/windows/terminal/install "Settings JSON file":
+	# stable, preview, then unpackaged (Scoop, Chocolatey, ...)
 	local base="${LOCALAPPDATA:-${USERPROFILE:-}/AppData/Local}" c
 	for c in "$base/Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/settings.json" \
-		 "$base/Packages/Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe/LocalState/settings.json"; do
+		"$base/Packages/Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe/LocalState/settings.json" \
+		"$base/Microsoft/Windows Terminal/settings.json"; do
 		w2u "$c"
 		[[ -f $WU ]] && { WT_SP=$WU; return 0; }
 	done
 	return 1
 }
 
-wt_backup() { # file -> WT_BAK, timestamped copy kept beside the original
+wt_backup() { # file -> WT_BAK, a timestamped copy beside the original
 	WT_BAK=""
-	local f=$1 d ts bk
-	d=${f%/*}
-	ts=$(date +%Y%m%d-%H%M%S)
-	bk="$d/settings.json.bak-$ts"
+	local f=$1 bk
+	bk="${f%/*}/settings.json.bak-$(date +%Y%m%d-%H%M%S)"
 	[[ -e $bk ]] && bk="$bk-$$"
 	cp -- "$f" "$bk" 2>/dev/null || return 1
 	WT_BAK=$bk
+}
+
+wt_read() { # file -> WL (lines, CRs kept), WT_NL (1 = ends with a newline)
+	local l=""
+	WL=() WT_NL=1
+	while IFS= read -r l; do WL+=("$l"); done <"$1" || :
+	[[ -n $l ]] && WL+=("$l") && WT_NL=0
 	return 0
 }
 
-wt_write_profile() { # file : add/update the Kali profile, keep the rest byte-identical
-	local f=$1 l n i li gi op cl k bal indent
-	local -a lines=() prof=() out=()
-	while IFS= read -r l || [[ -n $l ]]; do lines+=("$l"); done <"$f"
-	n=${#lines[@]}
-	li=-1
-	for ((i = 0; i < n; i++)); do
-		case "${lines[$i]}" in
-			*'"list":'*) li=$i; break ;;
-		esac
-	done
-	((li >= 0)) || return 1   # no profiles array
-	indent="        "
-	gi=-1
-	for ((i = 0; i < n; i++)); do
-		case "${lines[$i]}" in
-			*"$WT_GUID"*) gi=$i; break ;;
-		esac
-	done
-	prof+=("${indent}{")
-	prof+=("${indent}  \"guid\": \"$WT_GUID\",")
-	prof+=("${indent}  \"name\": \"Kali Linux\",")
-	prof+=("${indent}  \"commandline\": \"wsl.exe -d kali-linux\"")
-	prof+=("${indent}},")
-	if ((gi >= 0)); then
-		op=$gi; bal=1
-		for ((k = gi - 1; k > li; k--)); do
-			l=${lines[$k]}
-			bal=$((bal + $(ccnt "$l" '}') - $(ccnt "$l" '{')))
-			if ((bal <= 0)); then op=$k; break; fi
-		done
-		cl=$op; bal=1
-		for ((k = op + 1; k < n; k++)); do
-			l=${lines[$k]}
-			bal=$((bal + $(ccnt "$l" '{') - $(ccnt "$l" '}')))
-			if ((bal == 0)); then cl=$k; break; fi
-		done
-		for ((k = 0; k < op; k++)); do out+=("${lines[$k]}"); done
-		for ((k = 0; k < ${#prof[@]}; k++)); do out+=("${prof[$k]}"); done
-		for ((k = cl + 1; k < n; k++)); do out+=("${lines[$k]}"); done
+wt_write() { # file : WL back into it, in place (a symlinked settings.json stays a link)
+	local f=$1 t="$1.tmp-$$" n=${#WL[@]}
+	if ((WT_NL)); then
+		printf '%s\n' "${WL[@]}" >"$t" 2>/dev/null
 	else
-		for ((k = 0; k <= li; k++)); do out+=("${lines[$k]}"); done
-		for ((k = 0; k < ${#prof[@]}; k++)); do out+=("${prof[$k]}"); done
-		for ((k = li + 1; k < n; k++)); do out+=("${lines[$k]}"); done
+		{ ((n > 1)) && printf '%s\n' "${WL[@]:0:n-1}"; printf '%s' "${WL[n-1]}"; } >"$t" 2>/dev/null
+	fi || { rm -f -- "$t"; return 1; }
+	cat -- "$t" >"$f" 2>/dev/null || { rm -f -- "$t"; return 1; }
+	rm -f -- "$t"
+}
+
+wt_strip() { # json line -> WS, its { } [ ] outside strings and // comments
+	local s=${1//\\\\/} o="" q=0 seg
+	s=${s//\\\"/}
+	while :; do
+		seg=${s%%\"*}
+		if ((q == 0)); then
+			if [[ $seg == *//* ]]; then
+				o+=${seg%%//*}
+				break
+			fi
+			o+=$seg
+		fi
+		[[ $s == *\"* ]] || break
+		s=${s#*\"}
+		q=$((1 - q))
+	done
+	WS=${o//[^\[\]\{\}]/}
+}
+
+wt_trim() { # line -> WT_T without its CR and outer blanks
+	WT_T=${1%$'\r'}
+	WT_T=${WT_T#"${WT_T%%[![:space:]]*}"}
+	WT_T=${WT_T%"${WT_T##*[![:space:]]}"}
+}
+
+wt_scan() { # WL -> WT_LO / WT_LE (lines of the profiles list's [ and ]), WT_OS / WT_OE (its objects)
+	local i n=${#WL[@]} k c d=0 seen=0
+	WT_LO=-1 WT_LE=-1 WT_OS=() WT_OE=() WT_ERR=""
+	for ((i = 0; i < n; i++)); do
+		case ${WL[i]} in *'"list"'*:*) break ;; esac
+	done
+	((i < n)) || { WT_ERR="settings.json has no profiles list"; return 1; }
+	for (( ; i < n; i++)); do
+		wt_strip "${WL[i]}"
+		for ((k = 0; k < ${#WS}; k++)); do
+			c=${WS:k:1}
+			if ((!seen)); then
+				[[ $c == '[' ]] && seen=1 d=1 WT_LO=$i
+				continue
+			fi
+			case $c in
+			'{' | '[')
+				[[ $c == '{' ]] && ((d == 1)) && WT_OS+=("$i")
+				d=$((d + 1))
+				;;
+			*)
+				d=$((d - 1))
+				[[ $c == '}' ]] && ((d == 1)) && WT_OE+=("$i")
+				((d == 0)) && { WT_LE=$i; return 0; }
+				;;
+			esac
+		done
+	done
+	WT_ERR="the profiles list in settings.json never closes"
+	return 1
+}
+
+wt_find() { # guid -> WT_O, the index of the list object holding it (-1 = none); 1 when it is not one block of lines
+	local o g=-1 i
+	WT_O=-1
+	for ((i = WT_LO; i <= WT_LE; i++)); do
+		[[ ${WL[i]} == *"$1"* ]] && { g=$i; break; }
+	done
+	((g >= 0)) || return 0
+	for ((o = 0; o < ${#WT_OS[@]}; o++)); do
+		((WT_OS[o] <= g && g <= WT_OE[o])) && WT_O=$o
+	done
+	((WT_O >= 0)) || { WT_ERR="the profile $1 sits outside the profiles list"; return 1; }
+	wt_trim "${WL[WT_OS[WT_O]]}"
+	[[ $WT_T == '{' ]] || { WT_ERR="the profile $1 does not start on its own line"; return 1; }
+	wt_trim "${WL[WT_OE[WT_O]]}"
+	[[ $WT_T == '}' || $WT_T == '},' ]] || { WT_ERR="the profile $1 does not end on its own line"; return 1; }
+	((WT_OS[WT_O] > WT_LO && WT_OE[WT_O] < WT_LE)) || { WT_ERR="the profile $1 shares a line with the list"; return 1; }
+}
+
+wt_jesc() { # text -> JE, escaped for a JSON string
+	JE=${1//\\/\\\\}
+	JE=${JE//\"/\\\"}
+}
+
+wt_profile_lines() { # mode distro user arch -> WP (the object's lines, no EOL, closing "}" last)
+	local mode=$1 n=$2 u=$3 arch=$4 ind in2 cmd lbl ic
+	ind="    " in2="        "
+	if ((${#WT_OS[@]})); then
+		ind=${WL[WT_OS[0]]%%[![:space:]]*}
+		in2=${WL[WT_OS[0]+1]%%[![:space:]]*}
+		((${#in2} > ${#ind})) || in2="$ind    "
+	else
+		ind="${WL[WT_LO]%%[![:space:]]*}    "
+		in2="$ind    "
 	fi
-	lines=("${out[@]}")
-	printf '%s\n' "${lines[@]}" >"$f" 2>/dev/null || return 1
+	cmd="wsl.exe -d $n kex"
+	case $mode in
+	sl) cmd+=" --sl" lbl=seamless ;;
+	esm) cmd+=" --esm" lbl=enhanced ;;
+	*) lbl=window ;;
+	esac
+	cmd+=" --wtstart -s"
+	[[ $mode == esm && $arch == arm64 ]] && cmd+=" --ip"
+	WT_CMD=$cmd
+	wt_guid "$mode"
+	wt_jesc "Win-KeX $lbl ($n)"
+	WP=("$ind{" "$in2\"guid\": \"$WG\"," "$in2\"hidden\": false," "$in2\"name\": \"$JE\",")
+	wt_jesc "$cmd"
+	WP+=("$in2\"commandline\": \"$JE\"")
+	ic="${USERPROFILE:-}\\Pictures\\icons\\kali-menu.png"
+	w2u "$ic"
+	if [[ -n ${USERPROFILE:-} && -f $WU ]]; then
+		wt_jesc "$ic"
+		WP[${#WP[@]} - 1]+=","
+		WP+=("$in2\"icon\": \"$JE\"")
+	fi
+	if [[ -n $u && $u != root ]]; then
+		wt_jesc "\\\\wsl\$\\$n\\home\\$u"
+		WP[${#WP[@]} - 1]+=","
+		WP+=("$in2\"startingDirectory\": \"$JE\"")
+	fi
+	WP+=("$ind}")
+}
+
+wt_comma() { # line -> WT_C, the same line with a comma after its last "}"
+	local cr=""
+	[[ $1 == *$'\r' ]] && cr=$'\r'
+	WT_C=${1%$'\r'}
+	WT_C="${WT_C%\}*}},${WT_C##*\}}$cr"
+}
+
+wt_put() { # mode distro user arch : add or replace that mode's profile in WL
+	local eol="" i k o pre rest last
+	local -a out=()
+	[[ ${WL[0]:-} == *$'\r' ]] && eol=$'\r'
+	wt_scan || return 1
+	wt_guid "$1"
+	wt_find "$WG" || return 1
+	wt_profile_lines "$@"
+	o=$WT_O
+	if ((o >= 0)); then # replace in place, keeping its trailing comma
+		wt_trim "${WL[WT_OE[o]]}"
+		[[ $WT_T == '},' ]] && WP[${#WP[@]} - 1]+=","
+		for ((i = 0; i < WT_OS[o]; i++)); do out+=("${WL[i]}"); done
+		for ((k = 0; k < ${#WP[@]}; k++)); do out+=("${WP[k]}$eol"); done
+		for ((i = WT_OE[o] + 1; i < ${#WL[@]}; i++)); do out+=("${WL[i]}"); done
+	elif ((WT_LE == WT_LO)); then # "list": [] on one line
+		rest=${WL[WT_LO]#*\[}
+		pre=${WL[WT_LO]%"$rest"}
+		wt_trim "$rest"
+		[[ $WT_T == ']'* ]] || { WT_ERR="the profiles list is on one line — add the profile in Windows Terminal"; return 1; }
+		for ((i = 0; i < WT_LO; i++)); do out+=("${WL[i]}"); done
+		out+=("$pre$eol")
+		for ((k = 0; k < ${#WP[@]}; k++)); do out+=("${WP[k]}$eol"); done
+		out+=("${WL[WT_LO]%%[![:space:]]*}$WT_T$eol")
+		for ((i = WT_LO + 1; i < ${#WL[@]}; i++)); do out+=("${WL[i]}"); done
+	else # append as the last profile
+		wt_trim "${WL[WT_LE]}"
+		[[ $WT_T == ']'* ]] || { WT_ERR="the profiles list does not end on its own line"; return 1; }
+		last=-1
+		((${#WT_OE[@]})) && last=${WT_OE[${#WT_OE[@]} - 1]}
+		WT_C=""
+		if ((last >= 0)); then
+			wt_trim "${WL[last]}"
+			case $WT_T in
+			'}') wt_comma "${WL[last]}" ;;
+			'},') ;;
+			*) WT_ERR="the last profile does not end on its own line — add the profile in Windows Terminal"; return 1 ;;
+			esac
+		fi
+		for ((i = 0; i < WT_LE; i++)); do
+			if ((i == last)) && [[ -n $WT_C ]]; then out+=("$WT_C"); else out+=("${WL[i]}"); fi
+		done
+		for ((k = 0; k < ${#WP[@]}; k++)); do out+=("${WP[k]}$eol"); done
+		for ((i = WT_LE; i < ${#WL[@]}; i++)); do out+=("${WL[i]}"); done
+	fi
+	WL=("${out[@]}")
+	wt_check "$WG" 1
+}
+
+wt_drop() { # guid : remove that profile from WL (no-op when absent)
+	local i o p t
+	local -a out=()
+	wt_scan || return 1
+	wt_find "$1" || return 1
+	o=$WT_O
+	((o >= 0)) || return 0
+	wt_trim "${WL[WT_OE[o]]}"
+	t=$WT_T
+	p=-1
+	# the last profile goes: its predecessor must lose a trailing comma
+	if [[ $t == '}' ]] && ((o > 0)); then
+		p=${WT_OE[o - 1]}
+		wt_trim "${WL[p]}"
+		[[ $WT_T == *'},' ]] || p=-1
+	fi
+	for ((i = 0; i < ${#WL[@]}; i++)); do
+		((i >= WT_OS[o] && i <= WT_OE[o])) && continue
+		if ((i == p)); then
+			t=${WL[i]%$'\r'}
+			t=${t%"${t##*[![:space:]]}"}
+			t=${t%,}
+			[[ ${WL[i]} == *$'\r' ]] && t+=$'\r'
+			out+=("$t")
+		else
+			out+=("${WL[i]}")
+		fi
+	done
+	WL=("${out[@]}")
+	wt_check "$1" 0
+}
+
+wt_check() { # guid count : WL still parses as a list and holds that guid that many times
+	local i c=0
+	wt_scan || return 1
+	for ((i = WT_LO; i <= WT_LE; i++)); do
+		[[ ${WL[i]} == *"$1"* ]] && c=$((c + 1))
+	done
+	((c == $2)) || { WT_ERR="the edit did not come out as expected — nothing written"; return 1; }
+}
+
+wt_commit() { # file : back the file up, then write WL into it; WT_ERR on failure
+	wt_backup "$1" || { WT_ERR="could not back up $1 — nothing written"; return 1; }
+	wt_write "$1" || { WT_ERR="could not write $1 — the backup is ${WT_BAK##*/}"; return 1; }
+}
+
+wt_save() { # file what : wt_commit, then close the action screen with the result
+	wt_commit "$1" || { term_close "$WT_ERR" "$RE"; return 1; }
+	term_close "$2 (backup: ${WT_BAK##*/})" "$GR"
+}
+
+wt_ours() { # file [distro] -> WL, WT_FOUND (this tool's profile GUIDs; with a distro, only those launching it)
+	local m i k hit
+	WT_FOUND=()
+	wt_read "$1"
+	for m in win sl esm old; do
+		wt_guid "$m"
+		hit=0
+		for ((i = 0; i < ${#WL[@]}; i++)); do
+			[[ ${WL[i]} == *"$WG"* ]] && { hit=1; break; }
+		done
+		((hit)) || continue
+		if [[ -n ${2:-} ]]; then
+			wt_scan && wt_find "$WG" && ((WT_O >= 0)) || continue
+			hit=0
+			for ((k = WT_OS[WT_O]; k <= WT_OE[WT_O]; k++)); do
+				case ${WL[k]} in *"wsl.exe -d $2 "* | *"wsl.exe -d $2\""*) hit=1 ;; esac
+			done
+			((hit)) || continue
+		fi
+		WT_FOUND+=("$WG")
+	done
 	return 0
 }
 
-do_kali_wt_profile() { # p on the KALI sheet : add/update a Windows Terminal profile for Kali
-	local n=kali-linux
-	sel_gi && n=${D_NAME[$GI]:-kali-linux}
-	on_windows || { toast "Windows Terminal profiles are Windows-only" "$MU"; return 1; }
-	wt_settings_path || { toast "Windows Terminal settings.json not found — add the Kali profile manually" "$MU"; return 1; }
-	term_open "Windows Terminal — Kali profile"
-	printf '  %sThis adds a “Kali Linux” profile to Windows Terminal settings so you can open Kali (and Win-KeX) from WT.%s\n\n' "$DI" "$R"
-	printf '  %sProfile command:%s  wsl.exe -d %s\n' "$TX" "$R" "$n"
-	printf '  %sYour existing settings are backed up first as settings.json.bak-<timestamp> beside the file.%s\n\n' "$DI" "$R"
-	ask a "  Add/update the Kali profile in Windows Terminal settings? [y/N] "
-	if [[ $a != [yY]* ]]; then
-		term_close "profile unchanged" "$MU"
-		return 0
-	fi
-	if ! wt_backup "$WT_SP"; then
-		term_close "could not back up $WT_SP — nothing written" "$RE"
+wt_drop_ours() { # WT_FOUND out of WL; WT_ERR on failure
+	local g
+	for g in "${WT_FOUND[@]}"; do wt_drop "$g" || return 1; done
+}
+
+wt_guard() { # key : the shared checks of p and P -> DX, WT_SP
+	need_wsl || return 1
+	action_busy && return 1
+	((SHEET == 3)) || {
+		not_here "$1" "Windows Terminal profiles are for the KALI sheet"
+		return 1
+	}
+	sel_distro || return 1
+	need_fx_off || return 1
+	[[ ${D_KALI[$DX]:-no} != no ]] || { not_here "$1" "${D_NAME[$DX]} is not Kali"; return 1; }
+	wt_settings_path || {
+		toast "Windows Terminal settings.json not found — nothing to add the profile to" "$MU"
+		return 1
+	}
+}
+
+do_kali_wt_profile() { # p on the KALI sheet : add/update a Win-KeX profile in Windows Terminal
+	wt_guard p || return
+	local i=$DX n=${D_NAME[$DX]} def=win mode
+	[[ $KH_ARCH == arm64 ]] && def=esm
+	term_open "Windows Terminal profile — $n"
+	form_new
+	form_add wpm "mode" pick "$def" "window (--win) | seamless (--sl) | enhanced (--esm; the ARM64 default)" "win|sl|esm"
+	form_note "Adds or updates one \"Win-KeX <mode> ($n)\" profile in $WT_SP. It runs wsl.exe -d $n kex [--sl|--esm] --wtstart -s. The file is backed up beside itself first; P removes the profiles again."
+	form_run "Save profile" "" "" || { term_close "profile unchanged"; return; }
+	mode=$wpm
+	wt_read "$WT_SP"
+	if ! wt_put "$mode" "$n" "${D_KUSER[$i]:-}" "$KH_ARCH"; then
+		term_close "$WT_ERR" "$RE"
 		return 1
 	fi
-	if ! wt_write_profile "$WT_SP"; then
-		term_close "could not write $WT_SP — check permissions" "$RE"
-		return 1
-	fi
-	term_close "Kali profile added to Windows Terminal settings ($WT_BAK)" "$GR"
+	wt_save "$WT_SP" "Windows Terminal profile saved: $WT_CMD"
+}
+
+do_kali_wt_remove() { # P on the KALI sheet : remove this tool's Win-KeX profiles from Windows Terminal
+	wt_guard P || return
+	wt_ours "$WT_SP"
+	((${#WT_FOUND[@]})) || {
+		toast "no Win-KeX profile from this tool in Windows Terminal" "$MU"
+		return
+	}
+	term_open "Windows Terminal profile — remove"
+	printf '  %s%d Win-KeX profile(s) from this tool in%s %s\n\n' "$TX" "${#WT_FOUND[@]}" "$R" "$WT_SP"
+	confirm_yes "  Remove them (settings.json is backed up first)? [y/N] " || {
+		term_close "profiles kept"
+		return
+	}
+	wt_drop_ours || { term_close "$WT_ERR" "$RE"; return 1; }
+	wt_save "$WT_SP" "removed ${#WT_FOUND[@]} Win-KeX profile(s) from Windows Terminal"
 }
 
 do_compact() { # c : diskpart compact vdisk, after wsl --shutdown
@@ -2499,6 +2843,7 @@ handle_ev() {
 		;;
 	KEY:d) do_unregister ;;
 	KEY:p) do_kali_wt_profile ;;
+	KEY:P) do_kali_wt_remove ;;
 	KEY:c) do_compact ;;
 	KEY:K) do_shutdown ;;
 	KEY:e) do_edit ;;

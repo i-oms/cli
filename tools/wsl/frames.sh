@@ -61,13 +61,13 @@ fr_wsl_fixture() {
 }
 
 frames_states() {
-	printf '%s\n' v1sel distros disks config kali kali-stopped search noresults help settings pending missing other empty toast busy compact smallfull tiny
+	printf '%s\n' v1sel distros disks config kali kali-stopped kali-kex search noresults help settings pending missing other empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
-	printf '%s\n' managed longname end kali-none kali-fresh kali-stopped
+	printf '%s\n' managed longname end kali-none kali-fresh kali-v1 kali-busy
 }
 
 frames_deep() {
-	printf '%s\n' distros help kali-stopped
+	printf '%s\n' distros help kali kali-stopped
 }
 
 frames_apply() { # STATE
@@ -94,7 +94,7 @@ frames_apply() { # STATE
 	distros | managed | longname | end | v1sel) SHEET=0 ;;
 	disks) SHEET=1 ;;
 	config) SHEET=2 ;;
-	kali | kali-none | kali-fresh | kali-stopped) SHEET=3 ;;
+	kali | kali-none | kali-fresh | kali-stopped | kali-kex | kali-v1 | kali-busy) SHEET=3 ;;
 	search)
 		SEARCHING=1
 		QUERY="ubuntu"
@@ -152,6 +152,13 @@ frames_apply() { # STATE
 	kali-fresh)
 		D_KALI[5]=yes D_UID[5]=0 D_KUSER[5]=root D_KOSVER[5]=2026.3
 		D_KEX[5]=no D_KEXV[5]="" D_KSWIN[5]=0 D_KSSL[5]=0 D_KSESM[5]=0
+		;;
+	kali-kex) D_KSWIN[5]=1 D_KSSL[5]=1 D_KSESM[5]=1 ;;
+	kali-v1) D_VER[5]=1 D_STATE[5]=Running ;;
+	kali-busy)
+		BG_PID=$$
+		BUSY_MSG="probing kali-linux…"
+		JOB=scan
 		;;
 	kali-stopped)
 		D_RUN[5]=0 D_KALI[5]=unknown D_KOSVER[5]="" D_KUSER[5]="" D_KEX[5]=no D_KEXV[5]=""

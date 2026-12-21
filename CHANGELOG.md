@@ -72,8 +72,11 @@ Notable user-facing changes. Format follows
   install (`wsl --install -d kali-linux`), set its default user, create its
   first user, install/uninstall `kali-win-kex`, manage Win-KeX sessions
   (window/seamless/enhanced, as the Kali user or root), add/update a
-  Windows Terminal Win-KeX profile (optional, confirm-gated, backs up
-  settings.json first), and `--list` now prints a Kali section (verdict,
+  Windows Terminal Win-KeX profile per mode (`p`, `kex --wtstart -s`) and
+  remove it again (`P`); settings.json is backed up first and every other
+  profile is left as it was; a Kali rootfs imports with `I` and `Enter` then
+  creates its first user; unregistering Kali offers to delete its cached
+  images and Windows Terminal profiles and reports any leftover files; and `--list` now prints a Kali section (verdict,
   version, user, kex).
 
 ### Changed
