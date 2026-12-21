@@ -39,7 +39,7 @@ and `Worker_…`, and the listener log carries `…Z: Running job: NAME` and
 script), github (the registrations GitHub has for each scope, grouped under
 headings: `online`, `busy`, `offline`; an unreadable scope is one coral
 row with the API's reason), jobs (recent jobs from the runners' own logs,
-newest first, at most 300), setup (five rows: GitHub access, latest runner
+newest first, at most 300; a row is `job · repo`, result, duration), setup (five rows: GitHub access, latest runner
 release, runners folder, download cache, watched scopes).
 
 **Where runners are.** `rn_dirs`: the lines of `runners.conf` (adopted
@@ -66,15 +66,27 @@ service is active, `busy` when a `Runner.Worker` from its folder exists.
 The scan's own `--version` probes are skipped when the process list is
 read (they once showed up as the listener's pid). Jobs come from one awk
 (`RN_JOBS_AWK`, POSIX) over the newest four listener logs of every runner,
-then one `sort`. Two follow-up jobs run one at a time (`next_job`): `remote`
+then one `sort`. Three follow-up jobs run one at a time (`next_job`): `remote`
 (`rn_remote`, one API call per scope side by side, parsed by the generic
 JSON flattener `UT_FLAT_AWK` in `lib/util.sh` — no `jq`; first 100 runners per scope) and
+`meta` (`rn_meta`: one awk, `RN_META_AWK`, over the listed jobs' `Worker_*`
+logs and the newest four listener logs per runner — the job message's
+`github` context (repository, workflow, run id / number / attempt, ref, sha,
+event, actor, server, PR head / base), each step's
+`Processing step: DisplayName='…'` / `Step result:` / `Skipping step …`
+stamps, and `Worker finished for job ID. Code: N`; a message belongs to the
+listed job of that runner whose run holds its time; then `du -sk` of each
+repository's `_work/<repo>` and, for a busy runner, the worker's process
+tree (`rn_procs`: cpu % from two samples 1 s apart — Linux `/proc/*/stat`
+utime+stime in `CLK_TCK` ticks, Windows `Win32_Process` user+kernel time in
+100 ns over the gap PowerShell timed; elsewhere `ps -eo pid,ppid,pcpu,rss`);
+`U_BUSY` holds the worker's pid) and
 `sizes` (`du -sk` of every runner folder, every work folder and the cache;
 `…` until then). Render reads arrays only.
 
 **Network.** The start-up scan is local. GitHub is contacted only when the
 GITHUB sheet is first shown (`want_remote`; after that a rescan refreshes
-it), by `Enter` on "Latest runner", and by the actions that say so (a
+it), by `Enter` on "Latest runner", by `o` on a job (`rn_ghjob`: the run attempt's job list, background job `ghjob`), and by the actions that say so (a
 token for register / remove, labels, deleting a registration, the package
 download). `--list` never does.
 
@@ -173,8 +185,19 @@ UTC stamps, a job past midnight adds a day) — and a `disk` section: the
 folder as runner program vs work folder (`det_stack`) and every runner's
 size as `det_bars`, this one in the accent (it replaces the `size` row;
 the row stays when there is nothing to chart). Labels show in full (up to
-6 rows). A job pane adds `took` and, when the runner ran that job name
-before, the same strip and sparkline for that job only. A GITHUB
+6 rows). A job pane has `repository` (repo, workflow, run, branch, commit,
+trigger, run URL; `…` until `meta` answers), `timing` (started, ended, took,
+set up = listener start to first step, steps, slowest, the worker's exit
+code, live load, the checkout's size), and, when the runner ran that job
+name before, the same strip and sparkline for that job only with average,
+longest and success rate (also on the runner pane), then `steps`: one
+`det_bars` row per step, colored by result. `o` (`GET
+repos/O/R/actions/runs/ID/attempts/N/jobs?per_page=100`, the job matched by
+name, then runner name; `J_GH` pending / ok / err, kept until a rescan, not
+by a `meta` re-run) adds a `github` section — result, `waited` (`created_at`
+to `started_at`; the docs do not call `created_at` the queue time), labels,
+the job's URL — or the API's reason in coral, and GitHub's steps (with
+"Set up job" / "Complete job") replace the log's as `steps · github`. A GITHUB
 registration adds its scope's runners as idle / busy / offline
 (`det_stack`) when the scope has more than one.
 
@@ -215,11 +238,36 @@ unpacked folder, a normal user with sudo, and the refusals. The unmodified
 `config.sh` ran as `ghrunner` up to GitHub rejecting a fake token. Not
 verified: a registration GitHub accepts, RHEL-family hosts.
 
+Verified (2026-12-21, J1 job details): `RN_META_AWK` on fixture worker and
+listener logs gives the same output under gawk 5.4, mawk 1.3.4 (`postgres:18`)
+and busybox awk (`nginx:alpine`) — escaped quotes, nested `event` keys ignored,
+a one-line `k`/`v` pair, a skipped step, a running job; `next_job` → `meta` →
+`sizes` with `job_collect`, search by repository; `--list` on Windows Git Bash
+and Linux; the process-tree sum on Windows (`Win32_Process`) and Linux (`ps`).
+`bash check.sh --quick --no-frames`: 11 passed. Frames (`./check-frames.sh
+runners`, new states `joblong`, `jobpend`): 16,492, 0 failures. Not verified:
+a real runner's worker log.
+
+Verified (2026-12-21, J2 GitHub record + sampled cpu): `o` with a stub `gh` on
+Windows Git Bash and in `postgres:18` (mawk) — the request path
+`repos/acme/web/actions/runs/987654/attempts/2/jobs?per_page=100`, the job
+matched by name + runner name, `null` times, a `|` in a label, an HTTP 404 as
+the coral row, a job without a run id refused; `rn_procs` reads a busy loop as
+100.0 % on Linux (`/proc`) and real figures on Windows. `bash check.sh --quick
+--no-frames`: 11 passed; `./check-frames.sh --quick runners`: 1,206, 0
+failures; full sweep (`./check-frames.sh runners`, new states `jobgh`,
+`jobgherr`): 16,612, 0 failures. Not verified: a real GitHub answer and
+token, macOS.
+
 Limitations: no manual upgrade (a registered runner updates itself); the
 first 100 runners per scope; a Windows service can only be chosen when the
 runner is registered and from an elevated shell; a runner started by hand
 on Windows may end when its console closes; jobs are read from the newest
 four listener logs (the runner deletes logs after 30 days) and their times
-are UTC; a service that runs as another user leaves files `c` and `d` need
+are UTC; the worker-log format (indented job-message JSON, the `github`
+context as `k`/`v` pairs) comes from the `actions/runner` source, not from a
+real log; macOS cpu % is `ps`'s decaying one-minute average; `o` reads the first
+100 jobs of a run and needs read access to the repository (classic token:
+`repo` for a private one; without gh or a token it says so); a service that runs as another user leaves files `c` and `d` need
 sudo for; just-in-time (`--jitconfig`) runners and runner-group management
 are out of scope.

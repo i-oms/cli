@@ -8,7 +8,7 @@
 #         i new runner (download, register, service)   I adopt a folder
 #         t start/stop  R restart  S service install/remove  L logs
 #         v view  e edit .env  E labels  c clean the work folder  d remove
-#         r refresh  / find  ? help  s settings
+#         o a job on GitHub  r refresh  / find  ? help  s settings
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list   plain tables, local only (also used without a TTY)
@@ -266,7 +266,7 @@ END { if (started) flush() }
 # The local scan. One line per fact, `|`-separated (a `|` inside a value
 # becomes `!`):
 #   B|os|platform|home|github access (gh, token, none)
-#   U|idx|dir|state|name|url|pool|work|agent id|ephemeral|service|service state|pid|busy|version|source|wrapper pids
+#   U|idx|dir|state|name|url|pool|work|agent id|ephemeral|service|service state|pid|busy (worker pid, 0 = idle)|version|source|wrapper pids
 #       state: new (not registered) · running · stopped · broken (no config script)
 #   J|idx|start|end|result|job        newest first
 rn_scan() {
@@ -353,7 +353,7 @@ rn_scan() {
 					a=${line#*|}
 					case $a in
 					*[\\/]bin[\\/]Runner.Listener.exe) [[ ${a%[\\/]bin[\\/]*} -ef $d ]] && pid=$p ;;
-					*[\\/]bin[\\/]Runner.Worker.exe) [[ ${a%[\\/]bin[\\/]*} -ef $d ]] && busy=1 ;;
+					*[\\/]bin[\\/]Runner.Worker.exe) [[ ${a%[\\/]bin[\\/]*} -ef $d ]] && busy=$p ;;
 					esac
 					continue
 				fi
@@ -364,7 +364,7 @@ rn_scan() {
 				[[ $a == *" --version" ]] && continue
 				case $a in
 				*"$d/bin/Runner.Listener"*) pid=$p ;;
-				*"$d/bin/Runner.Worker"*) busy=1 ;;
+				*"$d/bin/Runner.Worker"*) busy=$p ;;
 				*"$d/run.sh"* | *"$d/run-helper.sh"*) wp+="${wp:+ }$p" ;;
 				esac
 			done <"$RT_DIR/ps"
@@ -463,6 +463,250 @@ rn_sizes() { # "idx|dir|workdir"...
 	rm -rf "$RT_DIR"
 }
 
+# What a job was: the worker writes one log per job (8 MB pages, a page more
+# for a long job) that starts with the whole job message, as indented JSON at
+# Info level and secrets already masked by the runner:
+#   [2026-12-11 10:00:02Z INFO Worker] Job message:
+#    {
+#     "jobId": "…", "jobDisplayName": "build", … "contextData": { "github": {
+#       "t": 2, "d": [ { "k": "repository", "v": "acme/web" }, … ] } }
+#   [… INFO StepsRunner] Processing step: DisplayName='Run make'
+#   [… INFO StepsRunner] Step result: Succeeded   (or "Skipping step due to …")
+#   [… INFO JobRunner] Job result after all job steps finish: Failed
+# and the listener log "Worker finished for job <jobId>. Code: N".
+# Arguments: "jf=<listed jobs file>" (J|k|runner|start|end), that file, then
+# per runner "idx=N" and its Runner_*/Worker_* logs, oldest first. A job
+# message belongs to the listed job of that runner whose run holds its time.
+# Output: M|k|time|jobId|repository|workflow|run id|run number|attempt|ref|sha|event|actor|server|head ref|base ref|result
+#         P|k|step|start|end|result      X|runner|jobId|exit code
+# POSIX awk (gawk, mawk, busybox awk, BSD awk).
+RN_META_AWK='
+function clean(s) { gsub(/[\001-\037\177]/, "?", s); gsub(/\|/, "!", s); return s }
+function jstr(s) {
+	sub(/^[^:]*:[ \t]*"/, "", s); sub(/",?[ \t]*$/, "", s)
+	gsub(/\\\\/, "\001", s); gsub(/\\"/, "\"", s); gsub(/\001/, "\\", s)
+	return clean(s)
+}
+function sclose(res, t) {
+	if (!sopen) return
+	sopen = 0
+	if (ns < 200) { ns++; S[ns] = sname "|" sstart "|" t "|" res }
+}
+function flush(   k, best, bs, bi) {
+	if (!rec) return
+	rec = 0
+	best = ""; bs = ""; bi = 0
+	for (k = 1; k <= nj; k++)
+		if (ju[k] == cur && js[k] != "" && js[k] <= mt && (je[k] == "" || je[k] >= mt) && js[k] > bs) { bs = js[k]; best = jk[k]; bi = k }
+	# A step still open: running while its job is, else the log ends there.
+	if (bi && je[bi] == "") sclose("running", ""); else sclose("unknown", last)
+	if (best != "") {
+		print "M|" best "|" mt "|" jid "|" g["repository"] "|" g["workflow"] "|" g["run_id"] "|" g["run_number"] "|" \
+			g["run_attempt"] "|" (g["ref_name"] != "" ? g["ref_name"] : g["ref"]) "|" g["sha"] "|" g["event_name"] "|" \
+			g["actor"] "|" g["server_url"] "|" g["head_ref"] "|" g["base_ref"] "|" jres
+		for (k = 1; k <= ns; k++) print "P|" best "|" S[k]
+	}
+	ns = 0; jid = ""; jres = ""
+	for (k in g) delete g[k]
+}
+BEGIN {
+	q1 = "\047"
+	split("repository workflow run_id run_number run_attempt ref ref_name sha event_name actor server_url head_ref base_ref", w, " ")
+	for (k in w) want[w[k]] = 1
+}
+FILENAME == jf {
+	split($0, a, "|")
+	if (a[1] == "J") { nj++; jk[nj] = a[2]; ju[nj] = a[3]; js[nj] = a[4]; je[nj] = a[5] }
+	next
+}
+{
+	if ((idx "") != cur) { flush(); cur = idx "" }
+	sub(/\r$/, "")
+	if (FILENAME != lastf) { lastf = FILENAME; lis = (FILENAME ~ /Runner_[^\/]*$/) }
+	if (lis) {
+		if ((p = index($0, "Worker finished for job ")) && (q = index($0, ". Code: "))) {
+			id = substr($0, p + 24, q - p - 24); c = substr($0, q + 8)
+			sub(/[^-0-9].*$/, "", c)
+			if (c != "") print "X|" cur "|" clean(id) "|" c
+		}
+		next
+	}
+	if ($0 ~ /^\[[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z /) {
+		t = substr($0, 2, 19); last = t; inj = 0
+		if (index($0, "] Job message:")) { flush(); rec = 1; mt = t; inj = 1; dep = 0; gd = -1; next }
+		if (!rec) next
+		if ((p = index($0, "] Processing step: DisplayName=\047"))) {
+			sclose("unknown", t)
+			sname = substr($0, p + 32); sub(q1 "[ \t]*$", "", sname); sname = clean(sname)
+			sstart = t; sopen = 1
+		} else if (index($0, "] Skipping step due to condition evaluation.")) sclose("Skipped", t)
+		else if ((p = index($0, "] Step result: "))) sclose(clean(substr($0, p + 15)), t)
+		else if ((p = index($0, "] Job result after all job steps finish: "))) jres = clean(substr($0, p + 41))
+		next
+	}
+	if (!inj) next
+	# The JSON body: its depth from the brackets outside strings.
+	d0 = dep; s = $0
+	gsub(/\\\\/, "", s); gsub(/\\"/, "", s); gsub(/"[^"]*"/, "", s)
+	o = gsub(/[[{]/, "", s); c = gsub(/[]}]/, "", s)
+	dep = d0 + o - c
+	if (d0 == 1) {
+		if ($0 ~ /^[ \t]*"jobId":[ \t]*"/) jid = jstr($0)
+	} else if (gd < 0 && gd != -2 && $0 ~ /^[ \t]*"github":[ \t]*\{/) {
+		gd = d0
+	} else if (gd >= 0 && d0 == gd + 2 && match($0, /"k":[ \t]*"[a-z_]+"/)) {
+		# A pair on one line: { "k": "run_id", "v": "123" },
+		k = substr($0, RSTART, RLENGTH); sub(/^"k":[ \t]*"/, "", k); sub(/"$/, "", k)
+		if ((k in want) && (p = index($0, "\"v\":"))) {
+			s = substr($0, p); sub(/[ \t]*\}[ \t,]*$/, "", s)
+			if (s ~ /^"v":[ \t]*"/) g[k] = jstr(s)
+		}
+	} else if (gd >= 0 && d0 == gd + 3) {
+		if ($0 ~ /^[ \t]*"k":[ \t]*"/) lk = jstr($0)
+		else if ($0 ~ /^[ \t]*"v":[ \t]*"/ && (lk in want)) g[lk] = jstr($0)
+	} else if (gd >= 0 && d0 == gd + 1 && match($0, /^[ \t]*"[a-z_]+":[ \t]*"/)) {
+		k = $0; sub(/^[ \t]*"/, "", k); sub(/".*$/, "", k)
+		if (k in want) g[k] = jstr($0)
+	}
+	if (gd >= 0 && dep <= gd) gd = -2
+}
+END { flush() }
+'
+
+# Every process as "pid ppid cpu% memKB", the cpu % measured now: two
+# samples of each process's cpu time about a second apart. Linux reads
+# /proc/<pid>/stat (utime + stime, fields 14-15, in CLK_TCK ticks; rss, field
+# 24, in pages), Windows Win32_Process (user + kernel time in 100 ns,
+# WorkingSetSize in bytes, the gap timed by PowerShell); elsewhere (macOS, a
+# Linux without /proc) ps's own %cpu, on BSD a decaying one-minute average.
+RN_PS_WIN='$a = @{}
+Get-CimInstance Win32_Process | ForEach-Object { $a[$_.ProcessId] = $_.UserModeTime + $_.KernelModeTime }
+$t0 = [datetime]::UtcNow
+Start-Sleep -Milliseconds 1000
+$p = Get-CimInstance Win32_Process
+$dt = ([datetime]::UtcNow - $t0).TotalSeconds
+$ic = [cultureinfo]::InvariantCulture
+$p | ForEach-Object {
+	$c = 0
+	if ($a.ContainsKey($_.ProcessId)) { $c = ($_.UserModeTime + $_.KernelModeTime - $a[$_.ProcessId]) / ($dt * 100000) }
+	if ($c -lt 0) { $c = 0 }
+	[string]::Format($ic, "{0} {1} {2:F1} {3}", $_.ProcessId, $_.ParentProcessId, $c, [math]::Round($_.WorkingSetSize / 1024))
+}'
+rn_procs() {
+	local tck pg
+	if rn_win; then
+		command -v powershell.exe >/dev/null 2>&1 &&
+			powershell.exe -NoProfile -NonInteractive -Command "$RN_PS_WIN" </dev/null
+		return
+	fi
+	if [[ $RN_OS == linux && -r /proc/self/stat ]]; then
+		tck=$(getconf CLK_TCK 2>/dev/null)
+		pg=$(getconf PAGESIZE 2>/dev/null)
+		[[ $tck =~ ^[1-9][0-9]*$ ]] || tck=100
+		[[ $pg =~ ^[1-9][0-9]*$ ]] || pg=4096
+		rn_tmp
+		# cat goes on past a process that ended between the glob and the read.
+		cat /proc/[0-9]*/stat >"$RT_DIR/a" 2>/dev/null
+		sleep 1
+		cat /proc/[0-9]*/stat >"$RT_DIR/b" 2>/dev/null
+		# The name (field 2) is in parentheses and may hold anything: the
+		# fields after it start at the last ") ".
+		LC_ALL=C awk -v t="$tck" -v pg="$pg" '
+			{ p = $1; s = $0; sub(/^.*\) /, "", s); split(s, f, " ") }
+			FILENAME == ARGV[1] { a[p] = f[12] + f[13]; next }
+			{
+				c = (p in a) ? (f[12] + f[13] - a[p]) * 100 / t : 0
+				if (c < 0) c = 0
+				printf "%s %s %.1f %d\n", p, f[2], c, f[22] * pg / 1024
+			}' "$RT_DIR/a" "$RT_DIR/b"
+		rm -rf "$RT_DIR"
+		return
+	fi
+	ps -eo pid=,ppid=,pcpu=,rss=
+}
+
+# The worker logs of the listed jobs (RN_META_AWK), the folder each job's
+# repository checks out into (_work/<repo>/, du -sk) and, while a job runs,
+# the worker's process tree (rn_procs): L|runner|processes|cpu %|memory KB.
+# Reads J_* from the shell that starts it.
+# Arguments: "idx|runner dir|work dir|worker pid (0 = idle)"...
+rn_meta() {
+	local e i d w pid k f old stamp tag a b r
+	local -a args=() files=() pids=() dus=() wd=() seen=()
+	rn_tmp
+	for ((k = 0; k < ${#J_U[@]}; k++)); do
+		printf 'J|%s|%s|%s|%s\n' "$k" "${J_U[$k]}" "${J_START[$k]}" "${J_END[$k]}"
+	done >"$RT_DIR/j"
+	for e in "$@"; do
+		IFS='|' read -r i d w pid <<<"$e"
+		wd[i]=$w
+		((pid > 0)) && pids+=("$i|$pid")
+		# The oldest listed job of this runner (J_* is newest first): older
+		# worker logs cannot belong to the list. Minutes only: the worker may
+		# name its log a second before the listener's line.
+		old=""
+		for ((k = 0; k < ${#J_U[@]}; k++)); do
+			[[ ${J_U[$k]} == "$i" && -n ${J_START[$k]} ]] && old=${J_START[$k]}
+		done
+		[[ -n $old ]] || continue
+		old=${old//[-:]/}
+		old=${old/ /-}
+		old=${old:0:13}
+		args+=("idx=$i")
+		files=("$d"/_diag/Runner_*.log)
+		if [[ -e ${files[0]} ]]; then
+			k=$((${#files[@]} - 4))
+			((k < 0)) && k=0
+			args+=("${files[@]:$k}")
+		fi
+		for f in "$d"/_diag/Worker_*.log; do
+			[[ -f $f ]] || continue
+			stamp=${f##*/Worker_}
+			[[ ${stamp:0:13} < $old ]] && continue
+			args+=("$f")
+		done
+	done
+	((${#pids[@]})) && rn_procs >"$RT_DIR/ps" 2>/dev/null &
+	if ((${#args[@]})); then
+		LC_ALL=C awk -v jf="$RT_DIR/j" "$RN_META_AWK" "$RT_DIR/j" "${args[@]}" 2>/dev/null >"$RT_DIR/m"
+		[[ -s $RT_DIR/m ]] && cat "$RT_DIR/m"
+		# Each repository's checkout folder, once per runner.
+		while IFS='|' read -r tag k a b r _; do
+			[[ $tag == M && -n $r && $r == */* ]] || continue
+			i=${J_U[$k]}
+			f="${wd[i]}/${r##*/}"
+			case " ${seen[*]-} " in *" $i|${r##*/} "*) continue ;; esac
+			seen+=("$i|${r##*/}")
+			[[ -d $f && ! -L $f ]] && dus+=("$f")
+		done <"$RT_DIR/m"
+	fi
+	((${#dus[@]})) && du -sk "${dus[@]}" >"$RT_DIR/du" 2>/dev/null &
+	wait
+	if [[ -r $RT_DIR/du ]]; then
+		while IFS=$'\t' read -r k f; do
+			for e in "${seen[@]}"; do
+				i=${e%%|*}
+				[[ $f == "${wd[i]}/${e#*|}" ]] && printf 'W|%s|%s|%s\n' "$i" "${e#*|}" "$k"
+			done
+		done <"$RT_DIR/du"
+	fi
+	if [[ -s $RT_DIR/ps ]]; then
+		for e in "${pids[@]}"; do
+			# The worker and everything below it: the job's own programs.
+			LC_ALL=C awk -v root="${e#*|}" -v i="${e%%|*}" '
+				{ sub(/\r$/, ""); pp[$1] = $2; cp[$1] = $3; rs[$1] = $4; n++; id[n] = $1 }
+				END {
+					in_[root] = 1
+					do { more = 0; for (k = 1; k <= n; k++) { p = id[k]; if (!(p in in_) && (pp[p] in in_)) { in_[p] = 1; more = 1 } } } while (more)
+					for (p in in_) if (p in rs) { m++; c += cp[p]; r += rs[p]; if (cp[p] == "-") nc = 1 }
+					if (m) printf "L|%s|%d|%s|%d\n", i, m, (nc ? "" : sprintf("%.1f", c)), r
+				}' "$RT_DIR/ps"
+		done
+	fi
+	rm -rf "$RT_DIR"
+	return 0
+}
+
 # --- GitHub API -------------------------------------------------------------
 # gh when it is installed (it keeps its own login), else curl with GH_TOKEN /
 # GITHUB_TOKEN. The token reaches curl in a config read from stdin: never in
@@ -555,6 +799,50 @@ rn_remote() { # scope-url...
 	rm -rf "$RT_DIR"
 }
 
+# GitHub's own record of one job (o on the JOBS sheet), from the run
+# attempt's job list (first 100 jobs), matched by name and runner name:
+#   H|status|conclusion|created|started|completed|html url|labels (comma separated)
+#   S|step|status|conclusion|started|completed      (times "YYYY-MM-DD HH:MM:SS", UTC)
+#   E|why it could not be read
+rn_ghjob() { # host api-path job-name runner-name
+	local why=""
+	rn_tmp
+	if rn_api GET "$1" "$2" >"$RT_DIR/o" 2>"$RT_DIR/e" && LC_ALL=C awk "$UT_FLAT_AWK" "$RT_DIR/o" >"$RT_DIR/f" 2>/dev/null &&
+		grep -q '^total_count' "$RT_DIR/f"; then
+		LC_ALL=C awk -F'\t' -v nm="$3" -v rn="$4" '
+			function v(s) { gsub(/\|/, "!", s); if (s == "null") s = ""; return s }
+			function tm(s) { s = v(s); sub(/T/, " ", s); sub(/Z$/, "", s); return s }
+			{
+				n = split($1, a, ".")
+				if (a[1] != "jobs") next
+				k = a[2] + 0
+				if (k + 1 > nj) nj = k + 1
+				if (n == 3) f[k, a[3]] = $2
+				else if (n == 4 && a[3] == "labels") lab[k] = lab[k] (lab[k] == "" ? "" : ",") v($2)
+				else if (n == 5 && a[3] == "steps") { s[k, a[4] + 0, a[5]] = $2; if (a[4] + 1 > ns[k]) ns[k] = a[4] + 1 }
+			}
+			END {
+				b = -1
+				for (k = 0; k < nj; k++) if (f[k, "name"] == nm) {
+					if (f[k, "runner_name"] == rn) { b = k; break }
+					if (b < 0) b = k
+				}
+				if (b < 0) { print "E|no job of that name in the run (GitHub lists the first 100)"; exit }
+				print "H|" v(f[b, "status"]) "|" v(f[b, "conclusion"]) "|" tm(f[b, "created_at"]) "|" tm(f[b, "started_at"]) "|" \
+					tm(f[b, "completed_at"]) "|" v(f[b, "html_url"]) "|" lab[b]
+				for (i = 0; i < ns[b]; i++)
+					print "S|" v(s[b, i, "name"]) "|" v(s[b, i, "status"]) "|" v(s[b, i, "conclusion"]) "|" \
+						tm(s[b, i, "started_at"]) "|" tm(s[b, i, "completed_at"])
+			}' "$RT_DIR/f"
+	else
+		[[ -r $RT_DIR/e ]] && IFS= read -r why <"$RT_DIR/e"
+		why=${why//|/!}
+		printf 'E|%s\n' "${why:-no answer}"
+	fi
+	rm -rf "$RT_DIR"
+	return 0
+}
+
 rn_token() { # registration|remove scope-url -> TOK; 1 (and TOK_ERR) when the API gave none
 	local out err
 	TOK="" TOK_ERR=""
@@ -607,12 +895,117 @@ U_SVST=() U_PID=() U_BUSY=() U_VER=() U_SRC=() U_WP=() U_KB=() U_WKB=() U_SHORT=
 J_U=() J_START=() J_END=() J_RES=() J_NAME=()
 G_SCOPE=() G_ID=() G_NAME=() G_OS=() G_ST=() G_BUSY=() G_LABELS=() G_KIND=()
 SCAN_OK=0
+# What the worker logs add (rn_meta, meta_apply). J_* below are sparse, by
+# job index: the job message's time, job id, repository, workflow, run id /
+# number / attempt, ref, sha, event, actor, server, PR head / base ref, the
+# worker's exit code and the job's steps (P_*, from J_P0, J_PN of them).
+# W_* is each repository's checkout folder size, U_L* the running job's
+# process tree (count, cpu %, memory KB), by runner index.
+META_KNOWN=0
+
+meta_reset() {
+	J_MT=() J_JID=() J_REPO=() J_WF=() J_RUN=() J_RNO=() J_ATT=() J_REF=() J_SHA=()
+	J_EV=() J_ACTOR=() J_SRV=() J_HREF=() J_BREF=() J_CODE=() J_P0=() J_PN=()
+	P_NAME=() P_START=() P_END=() P_RES=()
+	W_U=() W_REPO=() W_KB=()
+	U_LN=() U_LCPU=() U_LRSS=()
+	META_KNOWN=0
+}
+
+gh_reset() {
+	# GitHub's record (o): state "" / pending / ok / err, and for ok the
+	# conclusion, created → started wait, link, labels and its steps (GS_*).
+	J_GH=() J_GERR=() J_GCONC=() J_GWAIT=() J_GURL=() J_GLAB=() J_GS0=() J_GSN=()
+	GS_NAME=() GS_RES=() GS_START=() GS_END=()
+}
+
+gh_code() { # a GitHub conclusion or status -> JC (the job_code colors)
+	case $1 in
+	success) JC=g ;;
+	failure | timed_out | startup_failure) JC=r ;;
+	cancelled | in_progress | queued | waiting | pending | action_required) JC=y ;;
+	*) JC=d ;;
+	esac
+}
+
+ghjob_apply() { # job index, the job's exit status : read rn_ghjob's answer
+	local k=$1 tag a b c d e f g
+	J_GH[k]=err J_GERR[k]="could not ask GitHub"
+	if (($2 == 0)); then
+		while IFS='|' read -r tag a b c d e f g; do
+			case $tag in
+			E) J_GERR[k]=$a ;;
+			H)
+				J_GH[k]=ok J_GCONC[k]=${b:-$a} J_GURL[k]=$f J_GLAB[k]=$g J_GWAIT[k]=""
+				secs_between "$c" "$d" && J_GWAIT[k]=$JD
+				J_GS0[k]=${#GS_NAME[@]} J_GSN[k]=0
+				;;
+			S)
+				[[ ${J_GH[k]} == ok ]] || continue
+				J_GSN[k]=$((J_GSN[k] + 1))
+				GS_NAME+=("$a")
+				GS_RES+=("${c:-$b}")
+				GS_START+=("$d")
+				GS_END+=("$e")
+				;;
+			esac
+		done <"$BG_OUT"
+	fi
+	if [[ ${J_GH[k]} == ok ]]; then toast "GitHub's record of ${J_NAME[$k]}" "$GR"; else toast "${J_GERR[k]}" "$RE"; fi
+}
+meta_reset
+gh_reset
+
+meta_apply() { # stdin: rn_meta output
+	local tag a b c d e f g h i j k l m n o p q x
+	local -a xu=() xi=() xc=()
+	meta_reset
+	while IFS='|' read -r tag a b c d e f g h i j k l m n o p q; do
+		[[ $a =~ ^[0-9]+$ ]] || continue
+		case $tag in
+		M)
+			J_MT[a]=$b J_JID[a]=$c J_REPO[a]=$d J_WF[a]=$e J_RUN[a]=$f J_RNO[a]=$g J_ATT[a]=$h
+			J_REF[a]=$i J_SHA[a]=$j J_EV[a]=$k J_ACTOR[a]=$l J_SRV[a]=$m J_HREF[a]=$n J_BREF[a]=$o
+			;;
+		P)
+			[[ -n ${J_PN[a]-} ]] || J_P0[a]=${#P_NAME[@]} J_PN[a]=0
+			J_PN[a]=$((J_PN[a] + 1))
+			P_NAME+=("$b")
+			P_START+=("$c")
+			P_END+=("$d")
+			P_RES+=("$e")
+			;;
+		X) xu+=("$a") xi+=("$b") xc+=("$c") ;;
+		W) W_U+=("$a") W_REPO+=("$b") W_KB+=("$c") ;;
+		L) U_LN[a]=$b U_LCPU[a]=$c U_LRSS[a]=$d ;;
+		esac
+	done
+	for ((x = 0; x < ${#xi[@]}; x++)); do
+		for ((a = 0; a < ${#J_U[@]}; a++)); do
+			[[ ${J_U[$a]} == "${xu[$x]}" && ${J_JID[a]-} == "${xi[$x]}" ]] && J_CODE[a]=${xc[$x]}
+		done
+	done
+	META_KNOWN=1
+	return 0
+}
+
+meta_args() { # -> MA, rn_meta's arguments for every runner with a folder
+	local i
+	MA=()
+	for ((i = 0; i < ${#U_DIR[@]}; i++)); do
+		[[ ${U_STATE[$i]} == broken ]] && continue
+		work_dir "$i"
+		MA+=("$i|${U_DIR[$i]}|$WD|${U_BUSY[$i]:-0}")
+	done
+}
 
 scan_apply() { # stdin: rn_scan output
 	local tag a b c d e f g h i j k l m n o p got=0
 	U_DIR=() U_STATE=() U_NAME=() U_URL=() U_POOL=() U_WORK=() U_ID=() U_EPH=() U_SVC=()
 	U_SVST=() U_PID=() U_BUSY=() U_VER=() U_SRC=() U_WP=() U_SHORT=()
 	J_U=() J_START=() J_END=() J_RES=() J_NAME=()
+	meta_reset
+	gh_reset
 	local -a okb=("${U_KB[@]}") owkb=("${U_WKB[@]}")
 	U_KB=() U_WKB=()
 	while IFS="|" read -r tag a b c d e f g h i j k l m n o p; do
@@ -682,9 +1075,13 @@ state_word() { # runner index -> SW (list word) / SWC (dot code)
 
 # --- Non-interactive tables (work without lib/tui.sh) -----------------------
 print_plain() {
-	local i n w shown=0
+	local i n w r d shown=0
 	scan_apply <<EOF
 $(rn_scan)
+EOF
+	meta_args
+	((${#MA[@]})) && ((${#J_U[@]})) && meta_apply <<EOF
+$(rn_meta "${MA[@]}")
 EOF
 	printf '\n  %s %s\n' "RUNNERS" "$TOOLBOX_VERSION"
 	printf '  GitHub Actions self-hosted runners on this machine · platform %s · GitHub access: %s\n' \
@@ -706,13 +1103,20 @@ EOF
 	fi
 	printf '\n  RECENT JOBS (%s, from the runners'"'"' own logs)\n' "${#J_NAME[@]}"
 	if ((${#J_NAME[@]})); then
-		printf '  %-20s %-10s %-20s %s\n' "WHEN (UTC)" RESULT RUNNER JOB
+		printf '  %-20s %-10s %-8s %-20s %-24s %s\n' "WHEN (UTC)" RESULT TOOK RUNNER REPO JOB
 		for ((i = 0; i < ${#J_NAME[@]} && shown < 20; i++)); do
 			w=${J_END[$i]:-${J_START[$i]}}
 			n=${U_NAME[${J_U[$i]}]:-?}
 			n=${n//[[:cntrl:]]/?}
 			((${#n} > 20)) && n="${n:0:19}~"
-			printf '  %-20s %-10s %-20s %s\n' "$w" "${J_RES[$i]}" "$n" "${J_NAME[$i]}"
+			r=${J_REPO[i]:--}
+			((${#r} > 24)) && r="${r:0:23}~"
+			d="-"
+			if job_dur "$i"; then
+				dur_txt "$JD"
+				d=$DUR
+			fi
+			printf '  %-20s %-10s %-8s %-20s %-24s %s\n' "$w" "${J_RES[$i]}" "$d" "$n" "$r" "${J_NAME[$i]}"
 			shown=$((shown + 1))
 		done
 	fi
@@ -781,6 +1185,7 @@ CNT=(0 0 0 0)
 REMOTE=idle # idle (never asked) | pending | loaded
 WANT_REMOTE=0
 WANT_SIZES=0
+WANT_META=0
 SIZES_KNOWN=0
 SCOPES=() # every scope url: the local runners' and the watched ones
 T_URLS=() # targets.conf
@@ -891,7 +1296,7 @@ EOF
 	build_list
 }
 
-next_job() { # the follow-up jobs, one at a time: GitHub first, then sizes
+next_job() { # the follow-up jobs, one at a time: GitHub, the jobs' worker logs, sizes
 	local i
 	bg_busy && return 0
 	if ((WANT_REMOTE)); then
@@ -909,6 +1314,15 @@ next_job() { # the follow-up jobs, one at a time: GitHub first, then sizes
 			bg_start rn_remote "${SCOPES[@]}" || JOB=""
 			return 0
 		fi
+	fi
+	if ((WANT_META)); then
+		WANT_META=0
+		meta_args
+		JOB=meta
+		BUSY_MSG="reading the jobs' logs…"
+		prog_begin
+		bg_start rn_meta ${MA[@]+"${MA[@]}"} && return 0
+		JOB=""
 	fi
 	if ((WANT_SIZES)); then
 		WANT_SIZES=0
@@ -928,11 +1342,14 @@ next_job() { # the follow-up jobs, one at a time: GitHub first, then sizes
 
 want_remote() { # the GITHUB sheet needs its list (first visit, r, after a change)
 	WANT_REMOTE=1
-	if [[ $JOB == sizes ]]; then
+	case $JOB in
+	sizes | meta)
 		bg_stop
+		[[ $JOB == sizes ]] && WANT_SIZES=1
+		[[ $JOB == meta ]] && WANT_META=1
 		JOB=""
-		WANT_SIZES=1
-	fi
+		;;
+	esac
 	next_job
 }
 
@@ -955,6 +1372,15 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		scopes_build
 		build_list
 		WANT_SIZES=1
+		WANT_META=1
+		;;
+	meta)
+		if ((rc == 0)); then meta_apply <"$BG_OUT"; else META_KNOWN=1; fi
+		build_list
+		;;
+	ghjob)
+		[[ -n $GHJ_K ]] && ghjob_apply "$GHJ_K" "$rc"
+		GHJ_K=""
 		;;
 	sizes)
 		if ((rc == 0)); then
@@ -1003,11 +1429,6 @@ on_return() {
 }
 
 # --- Lists ------------------------------------------------------------------
-hhmm() { # "2026-12-11 10:00:42" -> HM "10:00" (UTC, as the log has it)
-	HM=${1:11:5}
-	[[ -n $HM ]] || HM="-"
-}
-
 job_code() { # result -> JC
 	case $1 in
 	Succeeded) JC=g ;;
@@ -1100,9 +1521,15 @@ build_list() {
 	2)
 		for ((i = 0; i < ${#J_NAME[@]}; i++)); do
 			job_code "${J_RES[$i]}"
-			hhmm "${J_END[$i]:-${J_START[$i]}}"
-			add_row "$i" "${J_NAME[$i]}" "${J_RES[$i]}" "$JC" "$HM" \
-				"${J_NAME[$i]} ${J_RES[$i]} ${U_NAME[${J_U[$i]}]:-} ${J_START[$i]} ${J_END[$i]}"
+			aux="-"
+			if job_dur "$i"; then
+				dur_txt "$JD"
+				aux=$DUR
+			fi
+			s=${J_NAME[$i]}
+			[[ -n ${J_REPO[i]-} ]] && s+=" · ${J_REPO[i]##*/}"
+			add_row "$i" "$s" "${J_RES[$i]}" "$JC" "$aux" \
+				"${J_NAME[$i]} ${J_RES[$i]} ${U_NAME[${J_U[$i]}]:-} ${J_START[$i]} ${J_END[$i]} ${J_REPO[i]-} ${J_WF[i]-} ${J_REF[i]-} ${J_HREF[i]-} ${J_EV[i]-} ${J_ACTOR[i]-} ${J_SHA[i]-} ${J_RUN[i]-}"
 		done
 		;;
 	3)
@@ -1213,9 +1640,13 @@ last_job() { # runner index -> LJ (index into J_*) ; 1 when none
 }
 
 job_dur() { # job index -> JD (seconds from start to end; "" while open or unreadable)
-	# The log's "YYYY-MM-DD HH:MM:SS" stamps; a job past midnight adds a day
-	# (a job longer than a day is not told apart, the runner's limit is 6 h).
-	local a=${J_START[$1]} b=${J_END[$1]} x y
+	secs_between "${J_START[$1]}" "${J_END[$1]}"
+}
+
+secs_between() { # "YYYY-MM-DD HH:MM:SS" twice -> JD (seconds from the first to the second)
+	# The logs' UTC stamps; a span past midnight adds a day (a span longer
+	# than a day is not told apart, the runner's job limit is 6 h).
+	local a=$1 b=$2 x y
 	JD=""
 	[[ ${#a} -ge 19 && ${#b} -ge 19 ]] || return 1
 	[[ ${a:11:8} =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}$ && ${b:11:8} =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] || return 1
@@ -1237,11 +1668,11 @@ dur_txt() { # seconds -> DUR ("42s", "3m 48s", "1h 05m")
 	fi
 }
 
-rn_hist() { # runner index, job name ("" = every job) -> RH_CODES, RH_DUR, RH_N, RH_BAD, RH_ND
+rn_hist() { # runner index, job name ("" = every job) -> RH_CODES, RH_DUR, RH_N, RH_BAD, RH_OK, RH_ND
 	# The runner's jobs oldest first (J_* is newest first): one strip code per
 	# job (job_code) and the finished ones' durations for a sparkline.
 	local k
-	RH_CODES="" RH_DUR="" RH_N=0 RH_BAD=0 RH_ND=0
+	RH_CODES="" RH_DUR="" RH_N=0 RH_BAD=0 RH_OK=0 RH_ND=0
 	for ((k = ${#J_U[@]} - 1; k >= 0; k--)); do
 		[[ ${J_U[$k]} == "$1" ]] || continue
 		[[ -z $2 || ${J_NAME[$k]} == "$2" ]] || continue
@@ -1249,6 +1680,7 @@ rn_hist() { # runner index, job name ("" = every job) -> RH_CODES, RH_DUR, RH_N,
 		RH_CODES+=$JC
 		RH_N=$((RH_N + 1))
 		[[ ${J_RES[$k]} == Failed ]] && RH_BAD=$((RH_BAD + 1))
+		[[ ${J_RES[$k]} == Succeeded ]] && RH_OK=$((RH_OK + 1))
 		if job_dur "$k"; then
 			RH_DUR+="${RH_DUR:+ }$JD"
 			RH_ND=$((RH_ND + 1))
@@ -1265,7 +1697,19 @@ det_rn_jobs() { # runner index, job name ("" = every job) : the result strip and
 	if ((RH_ND > 1)); then
 		dur_txt "${RH_DUR##* }"
 		det_spark_row "$dl" RH_DUR "$DUR" 0
+		local d sum=0 max=0 m
+		for d in $RH_DUR; do
+			sum=$((sum + d))
+			((d > max)) && max=$d
+		done
+		dur_txt "$max"
+		m=$DUR
+		dur_txt $((sum / RH_ND))
+		det_field average "$DUR · longest $m"
 	fi
+	# Of the runs that finished either way (not canceled, not open).
+	((RH_OK + RH_BAD)) && det_field success "$((RH_OK * 100 / (RH_OK + RH_BAD)))% of $((RH_OK + RH_BAD))"
+	return 0
 }
 
 det_rn_disk() { # runner index : program vs work folder, and every runner's size (this one in the accent)
@@ -1425,27 +1869,171 @@ det_gh_scope() { # registration index : the scope's runners by state (online, bu
 	det_stack runners "idle|$on|g|$on" "busy|$busy|y|$busy" "offline|$off|d|$off"
 }
 
+det_job_repo() { # job index : what the job message says (repository, workflow, run, ref, trigger)
+	local i=$1 t
+	det_sub "repository"
+	if [[ -z ${J_REPO[i]-} ]]; then
+		if ((META_KNOWN)); then
+			dl_wrap "$DI" "Its worker log is gone or names no repository (the runner deletes logs after 30 days)."
+		else
+			det_field repo "…"
+		fi
+		return 0
+	fi
+	det_field repo "${J_REPO[i]}"
+	[[ -n ${J_WF[i]-} ]] && det_field workflow "${J_WF[i]}"
+	t=""
+	[[ -n ${J_RNO[i]-} ]] && t="#${J_RNO[i]}"
+	[[ -n ${J_ATT[i]-} && ${J_ATT[i]} != 1 ]] && t+="${t:+ · }attempt ${J_ATT[i]}"
+	[[ -n ${J_RUN[i]-} ]] && t+="${t:+ · }id ${J_RUN[i]}"
+	[[ -n $t ]] && det_field run "$t"
+	t=${J_REF[i]-}
+	[[ -n ${J_HREF[i]-} ]] && t="${J_HREF[i]} into ${J_BREF[i]:-?}"
+	[[ -n $t ]] && det_field branch "$t"
+	[[ -n ${J_SHA[i]-} ]] && det_field commit "${J_SHA[i]:0:12}"
+	t=${J_EV[i]-}
+	[[ -n ${J_ACTOR[i]-} ]] && t+="${t:+ · }by ${J_ACTOR[i]}"
+	[[ -n $t ]] && det_field trigger "$t"
+	if [[ -n ${J_RUN[i]-} ]]; then
+		t="${J_SRV[i]:-https://github.com}/${J_REPO[i]}/actions/runs/${J_RUN[i]}"
+		[[ -n ${J_ATT[i]-} && ${J_ATT[i]} != 1 ]] && t+="/attempts/${J_ATT[i]}"
+		det_long url "$t" 3
+	fi
+	return 0
+}
+
+det_job_perf() { # job index : set-up time, steps, slowest step, exit code, live load, checkout size
+	local i=$1 u=${J_U[$1]} k p n=${J_PN[$1]-} bad=0 skip=0 slow=-1 sd=-1 t r
+	if [[ -n $n ]]; then
+		p=${J_P0[i]}
+		secs_between "${J_START[$i]}" "${P_START[p]}" && {
+			dur_txt "$JD"
+			det_field "set up" "$DUR"
+		}
+		for ((k = p; k < p + n; k++)); do
+			case ${P_RES[k]} in
+			Failed) bad=$((bad + 1)) ;;
+			Skipped) skip=$((skip + 1)) ;;
+			esac
+			secs_between "${P_START[k]}" "${P_END[k]}" && ((JD > sd)) && sd=$JD slow=$k
+		done
+		t="$n"
+		((bad)) && t+=" · $bad failed"
+		((skip)) && t+=" · $skip skipped"
+		det_field steps "$t"
+		if ((slow >= 0 && n > 1)); then
+			dur_txt "$sd"
+			det_field slowest "$DUR · ${P_NAME[slow]}"
+		fi
+	fi
+	[[ -n ${J_CODE[i]-} ]] && det_field exit "${J_CODE[i]} · the worker process"
+	# The worker's process tree, while this is the runner's running job.
+	if [[ ${J_RES[$i]} == running && -n ${U_LN[u]-} ]] && last_job "$u" && ((LJ == i)); then
+		kb_human "${U_LRSS[u]}"
+		t="${U_LN[u]} processes · mem $KBH"
+		[[ -n ${U_LCPU[u]} ]] && t+=" · cpu ${U_LCPU[u]}%"
+		det_field load "$t"
+	fi
+	r=${J_REPO[i]-}
+	r=${r##*/}
+	if [[ -n $r ]]; then
+		for ((k = 0; k < ${#W_U[@]}; k++)); do
+			[[ ${W_U[$k]} == "$u" && ${W_REPO[$k]} == "$r" ]] || continue
+			kb_human "${W_KB[$k]}"
+			det_field checkout "$KBH · _work/$r"
+		done
+	fi
+	return 0
+}
+
+det_job_gh() { # job index : GitHub's record of the job (o)
+	local i=$1 t
+	case ${J_GH[i]-} in
+	pending)
+		det_sub "github"
+		det_field state "asking…"
+		;;
+	err)
+		det_sub "github"
+		dl_wrap "$RE" "could not ask: ${J_GERR[i]-}"
+		;;
+	ok)
+		det_sub "github"
+		det_field result "${J_GCONC[i]:--}"
+		if [[ -n ${J_GWAIT[i]-} ]]; then
+			dur_txt "${J_GWAIT[i]}"
+			det_field waited "$DUR · created to started"
+		fi
+		[[ -n ${J_GLAB[i]-} ]] && det_long labels "${J_GLAB[i]//,/, }" 4
+		[[ -n ${J_GURL[i]-} ]] && det_long "job url" "${J_GURL[i]}" 3
+		;;
+	esac
+	return 0
+}
+
+det_job_steps() { # job index : one bar per step, its duration, colored by result
+	# GitHub's steps once o has read them (they include "Set up job" and
+	# "Complete job"), else the worker log's.
+	local i=$1 k p n=${J_PN[$1]-} t v gh=0
+	local -a it=()
+	if [[ ${J_GH[i]-} == ok && ${J_GSN[i]:-0} -gt 0 ]]; then
+		gh=1 p=${J_GS0[i]} n=${J_GSN[i]}
+	fi
+	[[ -n $n ]] || return 0
+	[[ $gh == 0 ]] && p=${J_P0[i]}
+	if ((gh)); then det_sub "steps · github"; else det_sub "steps"; fi
+	for ((k = p; k < p + n; k++)); do
+		v=0
+		if ((gh)); then
+			gh_code "${GS_RES[k]}"
+			t=${GS_RES[k]:--}
+			secs_between "${GS_START[k]}" "${GS_END[k]}" && [[ ${GS_RES[k]} != skipped ]] && {
+				v=$JD
+				dur_txt "$JD"
+				t=$DUR
+			}
+			it+=("${GS_NAME[k]}|$v|$t|$JC")
+			continue
+		fi
+		job_code "${P_RES[k]}"
+		t=${P_RES[k]}
+		if secs_between "${P_START[k]}" "${P_END[k]}"; then
+			v=$JD
+			dur_txt "$JD"
+			t=$DUR
+			[[ ${P_RES[k]} == Skipped ]] && t=skipped
+		fi
+		it+=("${P_NAME[k]}|$v|$t|$JC")
+	done
+	det_bars 0 "${it[@]}"
+}
+
 det_job() {
 	local i=$1
 	det_head "${J_NAME[$i]}"
 	job_code "${J_RES[$i]}"
 	det_state "$JC" "${J_RES[$i]}"
 	det_field runner "${U_NAME[${J_U[$i]}]:-?}"
+	det_job_repo "$i"
+	det_sub "timing"
 	det_field started "${J_START[$i]:--}${J_START[$i]:+ UTC}"
 	det_field ended "${J_END[$i]:--}${J_END[$i]:+ UTC}"
 	if job_dur "$i"; then
 		dur_txt "$JD"
 		det_field took "$DUR"
 	fi
+	det_job_perf "$i"
+	det_job_gh "$i"
 	rn_hist "${J_U[$i]}" "${J_NAME[$i]}"
 	if ((RH_N > 1)); then
 		det_sub "this job on the runner"
 		det_rn_jobs "${J_U[$i]}" "${J_NAME[$i]}"
 	fi
+	det_job_steps "$i"
 	[[ ${J_RES[$i]} == unknown ]] && dl_wrap "$DI" "The log has no result for it: the runner stopped while the job ran."
 	cta_mark
 	dl_cta "$JC" "${J_RES[$i]}" "open the job's log"
-	dl_keys "L|the runner's log"
+	if [[ -n ${J_RUN[i]-} ]]; then dl_keys "o|ask GitHub" "L|the runner's log"; else dl_keys "L|the runner's log"; fi
 }
 
 det_setup() {
@@ -1614,7 +2202,7 @@ draw_help() {
 		"               ${B}v${R} view ${DI}·${R} ${B}e${R} edit .env ${DI}·${R} ${B}E${R} labels"
 		"               ${B}c${R} clean the work folder ${DI}·${R} ${B}d${R} remove"
 		"${A}github${R}         ${B}E${R} labels ${DI}·${R} ${B}d${R} delete a registration"
-		"${A}jobs${R}           ${B}Enter${R} the job's log ${DI}·${R} ${B}L${R} its runner's log"
+		"${A}jobs${R}           ${B}Enter${R} the job's log ${DI}·${R} ${B}L${R} its runner's log ${DI}·${R} ${B}o${R} ask GitHub"
 		"${A}setup${R}          ${B}Enter${R} runs the row"
 		"${A}network${R}        only sheet 02 and your own actions ask GitHub"
 		""
@@ -2361,6 +2949,49 @@ do_joblog() { # Enter on a job: the worker's log of that job
 	term_open "Job — ${J_NAME[$i]//[[:cntrl:]]/?}"
 	page_file "$pick"
 	term_close
+}
+
+GHJ_K="" # the job index the running ghjob asks about
+
+do_ghjob() { # o on a job: GitHub's own record (waited, steps, labels, link)
+	local i h r
+	if [[ $SHEET != 2 ]]; then
+		not_here o "GitHub's record of a job, on the JOBS sheet"
+		return
+	fi
+	sel_gi || return
+	action_busy && return
+	i=$GI r=${J_REPO[i]-}
+	h=${J_SRV[i]:-https://github.com}
+	h=${h#*://}
+	h=${h%%/*}
+	# Everything below goes into an API path: only the shapes GitHub uses.
+	if [[ ! $r =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ || ! ${J_RUN[i]-} =~ ^[0-9]+$ ||
+		! ${J_ATT[i]:-1} =~ ^[0-9]+$ || ! $h =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+		toast "no run id for this job: its worker log is gone or names none" "$YE"
+		return
+	fi
+	case $JOB in
+	"") ;;
+	sizes | meta)
+		[[ $JOB == sizes ]] && WANT_SIZES=1
+		[[ $JOB == meta ]] && WANT_META=1
+		bg_stop
+		;;
+	*)
+		toast "wait — ${BUSY_MSG}" "$YE"
+		return
+		;;
+	esac
+	GHJ_K=$i
+	J_GH[i]=pending
+	JOB=ghjob
+	BUSY_MSG="asking GitHub about ${J_NAME[$i]}…"
+	bg_start rn_ghjob "$h" "repos/$r/actions/runs/${J_RUN[i]}/attempts/${J_ATT[i]:-1}/jobs?per_page=100" \
+		"${J_NAME[$i]}" "${U_NAME[${J_U[$i]}]:-}" || {
+		JOB=""
+		J_GH[i]=""
+	}
 }
 
 do_env() { # e : the .env file the runner (and its jobs) start with
@@ -3247,11 +3878,12 @@ do_access() { # row 1: what GitHub says about the login in use
 }
 
 do_latest() {
-	if [[ -n $JOB && $JOB != sizes ]]; then
+	if [[ -n $JOB && $JOB != sizes && $JOB != meta ]]; then
 		toast "wait — ${BUSY_MSG}" "$YE"
 		return
 	fi
 	[[ $JOB == sizes ]] && WANT_SIZES=1
+	[[ $JOB == meta ]] && WANT_META=1
 	bg_stop
 	JOB=latest
 	BUSY_MSG="asking GitHub for the latest release…"
@@ -3376,6 +4008,7 @@ handle_ev() {
 	KEY:R) do_ctl restart ;;
 	KEY:S) do_service ;;
 	KEY:L) do_logs ;;
+	KEY:o) do_ghjob ;;
 	KEY:v) do_view ;;
 	KEY:e) do_env ;;
 	KEY:E) do_labels ;;

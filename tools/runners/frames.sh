@@ -22,6 +22,8 @@ fr_runners_reset() {
 	J_U=() J_START=() J_END=() J_RES=() J_NAME=()
 	G_SCOPE=() G_ID=() G_NAME=() G_OS=() G_ST=() G_BUSY=() G_LABELS=() G_KIND=()
 	SCOPES=()
+	meta_reset
+	gh_reset
 	T_URLS=()
 	LOADED=1
 	SCAN_OK=1
@@ -62,6 +64,22 @@ fr_gh_add() { # kind scope id name os st busy labels
 fr_job_add() { # runner idx start end result name
 	local i=${#J_U[@]}
 	J_U[i]=$1 J_START[i]=$2 J_END[i]=$3 J_RES[i]=$4 J_NAME[i]=$5
+}
+
+fr_meta() { # job time repo workflow run-id run-number attempt ref sha event actor head-ref base-ref
+	local i=$1
+	J_MT[i]=$2 J_REPO[i]=$3 J_WF[i]=$4 J_RUN[i]=$5 J_RNO[i]=$6 J_ATT[i]=$7 J_REF[i]=$8
+	J_SHA[i]=$9 J_EV[i]=${10} J_ACTOR[i]=${11} J_HREF[i]=${12} J_BREF[i]=${13} J_SRV[i]=https://github.com
+}
+
+fr_step() { # job name start end result (a job's steps in a row)
+	local i=$1
+	[[ -n ${J_PN[i]-} ]] || J_P0[i]=${#P_NAME[@]} J_PN[i]=0
+	J_PN[i]=$((J_PN[i] + 1))
+	P_NAME+=("$2")
+	P_START+=("$3")
+	P_END+=("$4")
+	P_RES+=("$5")
 }
 
 # One Linux host: a busy service runner, a long-named hand-started one, a
@@ -131,6 +149,27 @@ fr_runners_linux() {
 	fr_job_add 0 "2026-12-12 11:15:00" "2026-12-12 11:20:05" Succeeded "build-and-test"
 	fr_job_add 0 "2026-12-11 23:58:30" "2026-12-12 00:03:10" Succeeded "build-and-test"
 	fr_job_add 0 "2026-12-11 17:40:00" "2026-12-11 17:41:30" Succeeded "deploy-staging"
+	# What the worker logs add (meta_apply): repository facts and steps for
+	# the running build, the failed deploy and the long-named job; the rest
+	# have no worker log left.
+	fr_meta 0 "2026-12-13 11:52:12" acme/web CI 9876543210 412 1 main \
+		0123456789abcdef0123456789abcdef01234567 push octocat "" ""
+	fr_step 0 "Set up runner tools" "2026-12-13 11:52:15" "2026-12-13 11:52:20" Succeeded
+	fr_step 0 "Run actions/checkout@v4" "2026-12-13 11:52:20" "2026-12-13 11:52:31" Succeeded
+	fr_step 0 "Lint" "2026-12-13 11:52:31" "2026-12-13 11:52:31" Skipped
+	fr_step 0 "Build and run the integration test suite with coverage" "2026-12-13 11:52:31" "" running
+	U_LN[0]=14 U_LCPU[0]=187.5 U_LRSS[0]=2411520
+	fr_meta 1 "2026-12-13 10:40:05" acme/web "Deploy (staging)" 9876500001 98 3 "" \
+		fedcba9876543210fedcba9876543210fedcba98 pull_request "dependabot[bot]" feature/very-long-branch-name-for-wrapping main
+	J_CODE[1]=102
+	fr_step 1 "Run actions/checkout@v4" "2026-12-13 10:40:08" "2026-12-13 10:40:19" Succeeded
+	fr_step 1 "Deploy" "2026-12-13 10:40:19" "2026-12-13 10:43:40" Failed
+	fr_step 1 "Notify" "2026-12-13 10:43:40" "2026-12-13 10:43:40" Skipped
+	fr_meta 2 "2026-12-13 11:05:02" acme/web-platform-with-a-very-long-repository-name \
+		"Integration tests across every supported platform" 9876500002 1203 1 release/2026.12 \
+		aaaabbbbccccddddeeeeffff0000111122223333 schedule "" "" ""
+	W_U=(0 0) W_REPO=(web web-platform-with-a-very-long-repository-name) W_KB=(1843200 524288)
+	META_KNOWN=1
 	return 0
 }
 
@@ -139,7 +178,7 @@ frames_states() {
 		pending empty emptygh ghpending toast busy actbusy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' runlong orphan failed new1 broken eph cjk ghbusy ghoff \
-		ghelse gherr ghempty ghnone jobrun jobfail jobunk setuplatest \
+		ghelse gherr ghempty ghnone jobrun jobfail jobunk joblong jobpend jobgh jobgherr setuplatest \
 		setupfolder setupcache setupscopes setupnone end
 }
 
@@ -254,6 +293,21 @@ frames_apply() { # STATE
 		SHEET=3
 		GH_MODE=none
 		;;
+	jobpend) meta_reset ;;
+	jobgh)
+		J_GH[1]=ok J_GCONC[1]=failure J_GWAIT[1]=754
+		J_GLAB[1]="self-hosted,Linux,X64,web,linux-x64,very-long-label-name-for-wrapping"
+		J_GURL[1]=https://github.com/acme/web/actions/runs/9876500001/job/55512345678
+		J_GS0[1]=0 J_GSN[1]=5
+		GS_NAME=("Set up job" "Run actions/checkout@v4" Deploy Notify "Complete job")
+		GS_RES=(success success failure skipped success)
+		GS_START=("2026-12-13 10:40:04" "2026-12-13 10:40:08" "2026-12-13 10:40:19" "2026-12-13 10:43:40" "2026-12-13 10:43:41")
+		GS_END=("2026-12-13 10:40:08" "2026-12-13 10:40:19" "2026-12-13 10:43:40" "2026-12-13 10:43:40" "")
+		;;
+	jobgherr)
+		J_GH[1]=err
+		J_GERR[1]="HTTP 403: Resource not accessible by integration (a very long reason that wraps)"
+		;;
 	ghnone)
 		SHEET=1
 		fr_runners_reset
@@ -265,7 +319,7 @@ frames_apply() { # STATE
 
 	case $st in
 	github | ghbusy | ghoff | ghelse | gherr | ghempty) SHEET=1 ;;
-	jobs | jobrun | jobfail | jobunk) SHEET=2 ;;
+	jobs | jobrun | jobfail | jobunk | joblong | jobpend | jobgh | jobgherr) SHEET=2 ;;
 	setup | setuplatest | setupfolder | setupcache | setupscopes | setupnone) SHEET=3 ;;
 	*) [[ $SHEET != 1 && $SHEET != 2 && $SHEET != 3 ]] && SHEET=0 ;;
 	esac
@@ -287,6 +341,9 @@ frames_apply() { # STATE
 	jobrun) fr_rn_pick 0 ;;
 	jobfail) fr_rn_pick 1 ;;
 	jobunk) fr_rn_pick 4 ;;
+	joblong) fr_rn_pick 2 ;;
+	jobpend) fr_rn_pick 1 ;;
+	jobgh | jobgherr) fr_rn_pick 1 ;;
 	setuplatest) fr_rn_pick 1 ;;
 	setupfolder) fr_rn_pick 2 ;;
 	setupcache) fr_rn_pick 3 ;;

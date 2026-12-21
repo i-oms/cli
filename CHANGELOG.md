@@ -9,6 +9,21 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`runners`: job details from the worker logs.** The JOBS sheet shows
+  each job with its repository and how long it took (`--list` gains TOOK
+  and REPO). The detail pane adds the workflow, run number and attempt,
+  branch or pull-request head and base, commit, event, actor and the run's
+  link, plus set-up time, steps with a bar per step (failed, skipped,
+  slowest), the worker's exit code, the checkout's size, live process
+  count, memory and CPU while the job runs, and average, longest and
+  success rate for that job on the runner. Everything is read locally, in
+  the background after the scan; GitHub is not contacted.
+- **`runners`: a job's record on GitHub and current CPU.** `o` on a job
+  asks GitHub for that run's job list: how long the job waited from created
+  to started, its labels and link, and GitHub's step times (with "Set up
+  job" and "Complete job"). A running job's CPU % is now measured over one
+  second on Linux and Windows instead of a lifetime average (Windows had
+  none).
 - **Update-available popup in the toolbox.** Opening `toolbox` checks the
   remote at most once a day in the background; when a newer `vX.Y.Z`
   release exists, a popup shows it (any key dismisses and snoozes that

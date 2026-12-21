@@ -1119,8 +1119,17 @@ and Linux.
 - **02 GITHUB** — the runners GitHub has registered for your repositories
   and organizations: online, busy, offline, with labels. `d` deletes a
   registration that is left over from another machine.
-- **03 JOBS** — recent jobs with their result, read from the runners' own
-  logs; `Enter` opens the job's log.
+- **03 JOBS** — recent jobs, read from the runners' own logs: the job and
+  its repository, the result and how long it took. The detail pane adds the
+  workflow, run number and attempt, branch (or PR head and base), commit,
+  event and actor, the run's link, set-up time, steps (failed, skipped,
+  slowest), the worker's exit code, the size of the repository's checkout,
+  the job's process count, memory and CPU while it runs, average and longest
+  time and success rate for that job on the runner, and a bar per step.
+  `Enter` opens the job's log; `o` asks GitHub for its record of the job:
+  how long it waited from created to started, its labels and link, and
+  GitHub's own step times (needs `gh` or a token with read access to the
+  repository).
 - **04 SETUP** — GitHub access, the latest runner release, the download
   cache, extra repositories to list.
 
