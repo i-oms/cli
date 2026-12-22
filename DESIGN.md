@@ -142,7 +142,7 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 | 2            | subtitle left; node · npm right                               |
 | 3            | rule                                                          |
 | 4            | sheet-numbered tabs, or the search prompt while searching     |
-| 5            | rule with `┬` on the divider column                           |
+| 5            | rule with `┬` on the divider column and the column headings   |
 | 6 … `rows-3` | two panes: list left, details right                           |
 | `rows-2`     | rule with `┴` on the divider column                           |
 | `rows-1`     | key legend                                                    |
@@ -151,7 +151,10 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 - Left pane width `lw = clamp(floor(cols * 0.46), 36, cols - 26)`; divider on
   column `lw+1` as `│`; right pane `rw = cols - lw - 1`; detail width
   `DET_W = rw - 1`; name column `NAMEW = max(10, lw - 15)`.
-- Every list row is exactly `NAMEW + 15` cells:
+- In sheet tools the status and value columns are fitted and extra columns
+  may follow (§5 "List columns"); the row still fills the pane exactly. The
+  fixed form, used below 46 pane cells and in the compact layout: every list
+  row is exactly `NAMEW + 15` cells:
   `▌ ● name(NAMEW) status(10)` selected (with `SB` across the row), or
   `  ● name(NAMEW) status(10)` unselected. Status is right-aligned to 10.
   A name longer than `NAMEW` ends in `…`; in sheet tools `<`/`>` (also
@@ -256,6 +259,49 @@ divider reads as one continuous drawing line (`joint_rule_to`).
 Selected row: accent `▌`, `SB` surface, bold name. Status word is green when
 installed, dim when not. Never truncate the status word; truncate names with
 `…`.
+
+**List columns** (sheet tools) — a sheet names its columns with the
+`sheet_columns` hook: `COLH=(NAME STATE AUX [LABEL:MAX[:r|:n]]…)`. The first
+three head the name, status and value columns; the rest are extra columns in
+priority order, each at most `MAX` cells, left-aligned unless `:r`
+(`:n` = shown but not sortable, for text such as a date in the system's own
+format), and
+`row_cols IDX` fills `ROWC` with their values (`ROWA` replaces the value
+column's text). Rules:
+
+- Headings are dim capitals inside the rule above the list (row 5), so they
+  cost no row: `─── NAME ───── STATE ─── CPU  IMAGE ──┬──`. An empty list and
+  the compact layout show none.
+- With a value column on screen (pane ≥ 46 cells), status and value grow from
+  10 and 7 cells to what the visible rows need, at most 16 each. Names keep
+  their longest visible width, up to two fifths of the pane.
+- Extra columns use the room that is left, two cells apart. The last one may
+  be cut to no less than 10 cells; a column with no value in any row is
+  skipped. Narrower panes and the compact layout keep the fixed columns.
+- Widths only grow until the sheet or the pane width changes, so scrolling
+  does not make columns jump.
+- `row_cols` runs for the visible rows on every frame: format what the scan
+  already holds, never fork, never start a scan.
+
+**Sorting** (sheet tools with columns) — `=` sorts the list by the next
+column, after the last one the tool's own order returns; `,` reverses; a click
+on a heading does the same (first click sorts, second reverses, third
+restores). The sorted heading carries `▲` / `▼` in accent. Rules:
+
+- Rows stay under their group heading, ties keep the tool's order, empty
+  values come last in both directions. The selection follows its
+  item, also through a rescan (`list_sort` finds it by name).
+- Values compare by what they mean: sizes, percentages, durations, counts and
+  addresses as numbers, versions part by part, names and other text naturally
+  and without case. The status column sorts by dot color first (red, yellow,
+  blue, accent, green, dim), then by its text.
+- `list_sort` runs in `build_list`, after the rows are complete and never in
+  `render`; it may fork. Lists over 2,000 rows (`SORT_MAX`) keep their order.
+- Optional hooks: `sort_child IDX` (true: the row stays below its parent),
+  `sort_key COLUMN IDX` (sets `SKEY` where the cell's text does not order).
+  `SORT_KEEP=" 1 "` names sheets whose order has a meaning, such as a tree.
+- A tool's own `S` sort clears the column sort. The choice lasts for the
+  session, per sheet.
 
 **Detail panel** (full layout only) — caption `DETAIL A — <name>` (dim
 `DETAIL A`, rule-colored dash, bold accent name) and a rule, both from
@@ -551,6 +597,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `u`                                 | uninstall (confirmed) — the dispatcher uses it for its own launcher command                                                        |
 | `c`                                 | clear cache (confirmed)                                                                                                            |
 | `r`                                 | refresh state                                                                                                                      |
+| `=` / `,`                           | sheet tools: sort by the next column / reverse (or click a heading; §5 "Sorting")                                                  |
 | `/`                                 | search                                                                                                                             |
 | `s`                                 | settings                                                                                                                           |
 | `?`                                 | help                                                                                                                               |

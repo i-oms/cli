@@ -42,27 +42,27 @@ fr_svc_systemd() {
 	fr_svc_reset
 	scan_apply <<'EOF'
 B|systemd|system|systemd 252|1|
-V|nginx.service|nginx|svc|active|running|enabled|High performance web server|1234|48210|3600000000000|Mon 2026-12-07 09:14:22 UTC|0|/usr/lib/systemd/system/nginx.service|10-limits.conf|on-failure|1||
-V|sshd.service|sshd|svc|active|running|enabled|OpenSSH server|900|8192|720000000000|Mon 2026-12-07 09:14:25 UTC|0|/usr/lib/systemd/system/ssh.service||on-failure|1||
-V|docker.service|docker|svc|active|running|enabled|Docker Application Container Engine|2345|412000|86400000000000|Mon 2026-12-07 09:15:02 UTC|2|/usr/lib/systemd/system/docker.service||always|1||
-V|myapp.service|myapp|svc|active|running|enabled|My app (written with this tool)|3456|65536|123456789000|Tue 2026-12-08 10:00:00 UTC|0|/etc/systemd/system/myapp.service|10-env.conf|on-failure|0||
+V|nginx.service|nginx|svc|active|running|enabled|High performance web server|1234|48210|3600000000000|2026-12-07 09:14:22 UTC|0|/usr/lib/systemd/system/nginx.service|10-limits.conf|on-failure|1||
+V|sshd.service|sshd|svc|active|running|enabled|OpenSSH server|900|8192|720000000000|2026-12-07 09:14:25 UTC|0|/usr/lib/systemd/system/ssh.service||on-failure|1||
+V|docker.service|docker|svc|active|running|enabled|Docker Application Container Engine|2345|412000|86400000000000|2026-12-07 09:15:02 UTC|2|/usr/lib/systemd/system/docker.service||always|1||
+V|myapp.service|myapp|svc|active|running|enabled|My app (written with this tool)|3456|65536|123456789000|2026-12-08 10:00:00 UTC|0|/etc/systemd/system/myapp.service|10-env.conf|on-failure|0||
 V|cron.service|cron|svc|inactive|dead|disabled|Regular background program processing daemon|||||0|/usr/lib/systemd/system/cron.service||no|1||
 V|failed-web.service|failed-web|svc|failed|failed|disabled|Broken web app|||||1|/etc/systemd/system/failed-web.service||on-failure|0||exit-code
-V|looping-svc.service|looping-svc|svc|active|running|enabled|Flappy service|4567|12345|90000000000|Sat 2026-12-13 11:41:33 UTC|9|/etc/systemd/system/looping-svc.service||always|0||
+V|looping-svc.service|looping-svc|svc|active|running|enabled|Flappy service|4567|12345|90000000000|2026-12-13 11:41:33 UTC|9|/etc/systemd/system/looping-svc.service||always|0||
 V|getty@.service|getty@|tpl|inactive||static|Getty on tty||||||/usr/lib/systemd/system/getty@.service||no|1|getty@tty1 getty@tty2|
 V|masked-svc.service|masked-svc|svc|inactive|dead|masked|Masked service|||||0|/etc/systemd/system/masked-svc.service||no|0||
-V|very-long-service-name-that-must-clip-in-the-row.service|very-long-service-name-that-must-clip-in-the-row|svc|active|running|enabled|Own long-named service|5678|20480|60000000000|Sat 2026-12-13 08:00:00 UTC|0|/etc/systemd/system/very-long-service-name-that-must-clip-in-the-row.service||on-failure|0||
-V|slow-start.service|slow-start|svc|activating|start|enabled|Slow starter|6789|4096|5000000000|Sat 2026-12-13 11:59:40 UTC|0|/etc/systemd/system/slow-start.service||on-failure|0||
-V|db.service|db|svc|active|paused|enabled|Database (paused by hand)|7890|1048576|172800000000000|Mon 2026-12-07 09:16:00 UTC|0|/usr/lib/systemd/system/db.service|||1||
-V|silent|silent|svc|active|running|||7891|8192|3600000000000|Mon 2026-12-07 09:14:30 UTC|0|/etc/systemd/system/silent.service||no|0||
+V|very-long-service-name-that-must-clip-in-the-row.service|very-long-service-name-that-must-clip-in-the-row|svc|active|running|enabled|Own long-named service|5678|20480|60000000000|2026-12-13 08:00:00 UTC|0|/etc/systemd/system/very-long-service-name-that-must-clip-in-the-row.service||on-failure|0||
+V|slow-start.service|slow-start|svc|activating|start|enabled|Slow starter|6789|4096|5000000000|2026-12-13 11:59:40 UTC|0|/etc/systemd/system/slow-start.service||on-failure|0||
+V|db.service|db|svc|active|paused|enabled|Database (paused by hand)|7890|1048576|172800000000000|2026-12-07 09:16:00 UTC|0|/usr/lib/systemd/system/db.service|||1||
+V|silent|silent|svc|active|running|||7891|8192|3600000000000|2026-12-07 09:14:30 UTC|0|/etc/systemd/system/silent.service||no|0||
 V|logrotate.service|logrotate|svc|inactive|dead|static|Rotate log files|||||0|/usr/lib/systemd/system/logrotate.service||no|1||success
 G|failed-web.service|Dec 13 11:58:01 app[8123]: bind: address already in use (Address in use)
 G|failed-web.service|Dec 13 11:58:02 app[8123]: FATAL: could not bind to 0.0.0.0:8080, exiting
 G|looping-svc.service|Dec 13 11:41:33 app[4567]: upstream connect failed, restarting
-M|logrotate.timer|logrotate.timer|active|enabled|Sun 2026-12-14 00:00:00 UTC|Sat 2026-12-13 00:00:01 UTC|OnCalendar|daily|Daily rotation of log files
-M|apt-daily.timer|apt-daily.timer|active|enabled|Sun 2026-12-14 06:12:44 UTC|Sat 2026-12-13 06:10:02 UTC|OnCalendar|daily|Daily apt download activities
-M|backup-toolbox.timer|backup-toolbox.timer|inactive|disabled|||OnCalendar|*-*-* 02:30:00|Nightly backup of the shop database
-M|failed-timer.timer|failed-timer.timer|failed|enabled|Sun 2026-12-14 00:05:00 UTC||OnUnitActiveSec|5min|Flapping job that runs every 5 minutes
+M|logrotate.timer|logrotate|active|enabled|2026-12-14 00:00:00 UTC|2026-12-13 00:00:01 UTC|logrotate.service|daily|Daily rotation of log files
+M|apt-daily.timer|apt-daily|active|enabled|2026-12-14 06:12:44 UTC|2026-12-13 06:10:02 UTC|apt-daily.service|daily|Daily apt download activities
+M|backup-toolbox.timer|backup-toolbox|inactive|disabled|||backup-toolbox.service|*-*-* 02:30:00|Nightly backup of the shop database
+M|failed-timer.timer|failed-timer|failed|enabled|2026-12-14 00:05:00 UTC||failed-timer.service|5min|Flapping job that runs every 5 minutes
 Z|24.531s|Startup finished in 2.101s (kernel) + 3.400s (initrd) + 19.030s (userspace)
 A|450ms|network-pre.target
 A|3.210s|systemd-udevd.service

@@ -2373,6 +2373,53 @@ src_row() { # source index : its SOURCES row
 	add_row "$i" "${S_NAME[$i]}" "$st" "$SC" "$aux" "${S_NAME[$i]} ${S_ID[$i]} ${S_KIND[$i]} ${S_LABEL[$i]} ${S_ST[$i]}"
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(SOURCE SIZE "LAST 1H" "ERR 24H:7:r" "WARN 24H:8:r" WRITTEN:7:r OLD:4:r LABEL:14 PATH:50) ;;
+	1) COLH=("SOURCE / MESSAGE" COUNT LAST SOURCE:20 "FIRST SEEN:10:r" "ERR 1H:6:r" "WARN 1H:7:r") ;;
+	2) COLH=(SOURCE TOTAL KIND "LIVE LOG:8:r" ROTATED:7:r "OLD FILES:9:r" LIMIT:12 PATH:50) ;;
+	3) COLH=(CHECK RESULT WINDOW LIMIT:6:r MODE:8 SEVERITY:8 PATTERN:36 SOURCES:36) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 a="" b="" c="" d=""
+	case $SHEET in
+	0)
+		[[ -n ${S_E24[i]} ]] && cnt_short a "${S_E24[i]}" && cnt_short b "${S_W24[i]}"
+		[[ $a == 0 ]] && a=-
+		[[ $b == 0 ]] && b=-
+		((${S_MT[i]:-0} > 0 && SCAN_NOW >= S_MT[i])) && lg_age c $((SCAN_NOW - S_MT[i]))
+		((S_RN[i] > 0)) && d=${S_RN[i]}
+		ROWC=("$a" "$b" "$c" "$d" "${S_LABEL[i]}" "${S_ID[i]}")
+		;;
+	1)
+		if ((i < 100000)); then
+			cnt_short a "${S_E1[i]}"
+			cnt_short b "${S_W1[i]}"
+			ROWC=("" "" "$a" "$b")
+		else
+			i=$((i - 100000))
+			((T_FIRST[i] > 0 && SCAN_NOW >= T_FIRST[i])) && lg_age a $((SCAN_NOW - T_FIRST[i])) && a+=" ago"
+			ROWC=("${S_NAME[${T_SRC[i]}]}" "$a" "" "")
+		fi
+		;;
+	2)
+		[[ ${S_BY[i]} == -1 ]] || lg_hum a "${S_BY[i]}"
+		((S_RBY[i] > 0)) && lg_hum b "${S_RBY[i]}"
+		[[ ${S_KIND[i]} == docker ]] && c=${S_P3[i]:-none}
+		[[ ${S_KIND[i]} == journal ]] && c=$J_MAXUSE
+		ROWA=${S_KIND[i]}
+		((S_RN[i] > 0)) && d=${S_RN[i]}
+		ROWC=("$a" "$b" "$d" "$c" "${S_ID[i]}")
+		;;
+	3)
+		[[ -z ${Q_BAD[i]} ]] || return 0
+		ROWC=("${Q_THR[i]}" "${Q_MODE[i]}" "${Q_SEV[i]}" "${Q_PAT[i]}" "${Q_SRC[i]//;/, }")
+		;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -2472,6 +2519,7 @@ build_list() {
 			elif [[ -n ${Q_LAST[$i]} ]]; then
 				cnt_short n "${Q_LAST[$i]}"
 				st="$n hits" code=g
+				((Q_LAST[i] == 1)) && st="1 hit"
 				((Q_LAST[i] > Q_THR[i])) && code=r
 			else
 				st="-" code=d
@@ -2482,6 +2530,7 @@ build_list() {
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

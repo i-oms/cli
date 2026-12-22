@@ -1087,6 +1087,54 @@ up_count() { # -> UPN (tunnels up)
 	for ((i = 0; i < ${#T_UP[@]}; i++)); do ((T_UP[i])) && UPN=$((UPN + 1)); done
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(TUNNEL STATE KIND ADDRESS:30 PEERS:5:r IN:8:r OUT:8:r HANDSHAKE:9:r PORT:5:r BOOT:10) ;;
+	1) COLH=(PEER STATE TUNNEL SEEN:6:r ENDPOINT:28 IN:8:r OUT:8:r ADDRESSES:36 OS:10) ;;
+	2) COLH=(CONFIG STATE PORT ADDRESS:28 PEERS:5:r BOOT:10 MODE:10 DNS:20 FILE:36) ;;
+	3) COLH=(ITEM STATE "" NOTE:80) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 a="" b="" c=""
+	case $SHEET in
+	0)
+		b=${T_ADDR[i]}
+		[[ ${T_BK[i]} == ts ]] && b=$TS_IPS
+		if ((T_UP[i])); then
+			bytes_h "${T_RX[i]}"
+			a=$BH
+			bytes_h "${T_TX[i]}"
+			c=$BH
+			AGE=""
+			((${T_HS[i]:-0} > 0)) && age_of $((NOW - T_HS[i]))
+		else
+			AGE=""
+		fi
+		ROWC=("$b" "${T_NPEER[i]}" "$a" "$c" "$AGE" "${T_PORT[i]}" "${T_AUTO[i]}")
+		;;
+	1)
+		AGE=""
+		if [[ ${P_BK[i]} == ts ]]; then
+			((P_ON[i] != 1)) && iso_epoch "${P_LAST[i]}" && age_of $((NOW - IE))
+			[[ -z ${P_EP[i]} && -n ${P_RELAY[i]} ]] && b="relay ${P_RELAY[i]}"
+		elif [[ ${P_HS[i]:-0} != 0 ]]; then
+			age_of $((NOW - P_HS[i]))
+		fi
+		if [[ ${P_BK[i]} == ts ]] || ((P_LIVE[i])); then
+			bytes_h "${P_RX[i]}"
+			a=$BH
+			bytes_h "${P_TX[i]}"
+			c=$BH
+		fi
+		ROWC=("$AGE" "${P_EP[i]:-$b}" "$a" "$c" "${P_ALLOW[i]//,/, }" "${P_OS[i]}")
+		;;
+	2) ROWC=("${C_ADDR[i]//,/, }" "${C_NPEER[i]}" "${C_AUTO[i]}" "${C_MODE[i]}" "${C_DNS[i]}" "${C_PATH[i]}") ;;
+	3) ROWC=("${Y_NOTE[i]}") ;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -1133,6 +1181,7 @@ build_list() {
 	fi
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0
@@ -1494,9 +1543,12 @@ header_right2() { # cols -> H2 / H2P
 		return
 	fi
 	up_count
-	H2P="${#T_NAME[@]} tunnels  ·  ${UPN} up"
+	H2P="${#T_NAME[@]} tunnels"
+	((${#T_NAME[@]} == 1)) && H2P="1 tunnel"
+	H2="${DI}${H2P}  ·  "
+	H2P+="  ·  ${UPN} up"
 	if ((UPN)); then
-		H2="${DI}${#T_NAME[@]} tunnels  ·  ${R}${GR}${UPN} up${R}"
+		H2+="${R}${GR}${UPN} up${R}"
 	else
 		H2="${DI}${H2P}${R}"
 	fi

@@ -1418,6 +1418,7 @@ help_det_lines() { # sheet tools: the detail-scroll keys, under the moving keys 
 	local k n=${#BOX[@]} at
 	local l1="${B}]${R} ${DI}/${R} ${B}[${R}          details: scroll with ${B}↑ ↓${R} ${DI}/${R} back to the list"
 	local l2="${B}Shift-↑ ↓${R}      scroll the details ${DI}(or the wheel over them)${R}"
+	local l3="${B}=${R} ${DI}/${R} ${B},${R}          sort by the next column ${DI}/${R} reverse ${DI}(or click a heading)${R}"
 	at=$n
 	for ((k = 0; k < n; k++)); do
 		[[ ${BOX[k]} == *PgUp* ]] && at=$((k + 1)) && break
@@ -1427,7 +1428,7 @@ help_det_lines() { # sheet tools: the detail-scroll keys, under the moving keys 
 			[[ ${BOX[k]} == *"move selection"* ]] && at=$((k + 1)) && break
 		done
 	fi
-	BOX=(${BOX[@]+"${BOX[@]:0:at}"} "$l1" "$l2" ${BOX[@]+"${BOX[@]:at}"})
+	BOX=(${BOX[@]+"${BOX[@]:0:at}"} "$l1" "$l2" "$l3" ${BOX[@]+"${BOX[@]:at}"})
 }
 
 help_sel_line() { # every tool: the select text key, on the "toggle this help" row of BOX
@@ -1607,7 +1608,8 @@ edit_file() { # file : open it in the editor (sudo -e when not writable)
 # generic about that lives here; the tool supplies data and these hooks:
 #
 #   build_list          fill F_IDX/F_NAME/F_ST/F_DC/F_AUX/F_MK (add_row), COUNT;
-#                       a grouped list adds add_head rows (reset NHEAD to 0)
+#                       a grouped list adds add_head rows (reset NHEAD to 0);
+#                       list_sort follows COUNT, before SEL is clamped
 #   build_details VIS   fill DL for the selection (det_head, det_field, …,
 #                       cta_mark before the action hints, then det_trim VIS)
 #   prim_label          PRIM = what Enter does for the selection
@@ -1624,6 +1626,10 @@ edit_file() { # file : open it in the editor (sudo -e when not writable)
 #   item_key SHEET IDX  IK = a row's identity for marks (only with marks)
 #   jump_to IDX         JT = the tool that owns more of this row, "" = none
 #                       (only with sheet_jump on the O key)
+#   sheet_columns       COLH = the sheet's column headings, then its extra
+#                       columns (optional; see "List columns" below)
+#   row_cols IDX        ROWC = the extra values of one row, ROWA = its aux value
+#                       when it differs from F_AUX (only with extra columns)
 #   cmd_label CMD…      SHOWN = how run_shown prints a command (optional)
 #
 # and these globals: TUI_NAME ("Docker Manager", for "Press Enter to return
@@ -2271,13 +2277,357 @@ hscroll() { # +1 / -1 : scroll the name column one step, clamped
 	return 0
 }
 
+# List columns (DESIGN.md §5 "List columns"). sheet_columns sets COLH to
+# (NAME STATE AUX [LABEL:MAX[:r|:n]]…): three headings, then the extra columns by
+# priority, each at most MAX cells wide (r = right-aligned, n = cannot be
+# sorted, e.g. dates in the system's own format). row_cols runs for
+# the rows on screen only, so it may format values, but must not fork.
+# cols_fit gives the state and aux columns the width their values need and
+# adds extra columns while the names keep theirs. Widths only grow until the
+# sheet or the pane changes, so scrolling does not make the columns jump.
+COLH=()
+ROWC=()
+ROWA=""
+STW=10 AUXW=7 ROW_W=0
+XC_N=0 XC_NX=0 XC_W=() XC_R=() XC_J=() # shown extra columns: width, right-aligned, index in ROWC
+XV=() XVA=()                   # their values and the aux values, by visible row
+CW_KEY="" CW_NM=0 CW_ST=0 CW_AUX=0 CW_X=()
+
+cols_plain() { # row width : the fixed columns, no extras (narrow and compact)
+	STW=10 AUXW=7 ROW_W=$1 XC_N=0
+	XVA=() COLH=()
+	declare -F sheet_columns >/dev/null && sheet_columns
+	return 0
+}
+
+cols_fit() { # pane width : -> NAMEW STW AUXW XC_*, from the rows on screen
+	local lw=$1 k i j n v spec cap keep slack nx=0 lbl
+	cols_plain "$lw"
+	((${#COLH[@]} > 3)) && nx=$((${#COLH[@]} - 3))
+	if [[ $CW_KEY != "$SHEET:$lw:$nx" ]]; then
+		CW_KEY="$SHEET:$lw:$nx"
+		CW_NM=0 CW_ST=0 CW_AUX=0 CW_X=()
+	fi
+	XV=()
+	for ((k = 0; k < VIS && OFF + k < COUNT; k++)); do
+		i=$((OFF + k))
+		[[ ${F_DC[i]} == h ]] && continue
+		ROWC=() ROWA=${F_AUX[i]}
+		((nx)) && row_cols "${F_IDX[i]}"
+		ctl_clean v "$ROWA"
+		XVA[k]=$v
+		((${#v} > CW_AUX)) && CW_AUX=${#v}
+		((${#F_NAME[i]} > CW_NM)) && CW_NM=${#F_NAME[i]}
+		((${#F_ST[i]} > CW_ST)) && CW_ST=${#F_ST[i]}
+		for ((j = 0; j < nx; j++)); do
+			ctl_clean v "${ROWC[j]:-}"
+			XV[k * nx + j]=$v
+			((${#v} > ${CW_X[j]:-0})) && CW_X[j]=${#v}
+		done
+	done
+	# What the names keep: the longest one, at most two fifths of the pane.
+	keep=$((lw * 2 / 5))
+	((CW_NM < keep)) && keep=$CW_NM
+	((keep < 10)) && keep=10
+	slack=$((NAMEW - keep))
+	((slack < 0)) && slack=0
+	n=$((CW_ST > 16 ? 6 : CW_ST - STW))
+	((n > slack)) && n=$slack
+	((n > 0)) && STW=$((STW + n)) slack=$((slack - n))
+	n=$((CW_AUX > 16 ? 9 : CW_AUX - AUXW))
+	((n > slack)) && n=$slack
+	((n > 0)) && AUXW=$((AUXW + n)) slack=$((slack - n))
+	NAMEW=$((lw - 6 - STW - AUXW))
+	XC_NX=$nx
+	for ((j = 0; j < nx; j++)); do
+		((${CW_X[j]:-0})) || continue # nothing to show on this sheet
+		spec=${COLH[j + 3]}
+		lbl=${spec%%:*} cap=${spec#*:}
+		XC_R[XC_N]=0
+		[[ $cap == *:r ]] && XC_R[XC_N]=1
+		cap=${cap%:[rn]}
+		n=${CW_X[j]}
+		((n > cap)) && n=$cap
+		((n < ${#lbl})) && n=${#lbl}
+		if ((n + 2 > slack)); then
+			n=$((slack - 2)) # the last column may be cut, but not to a stub
+			((n >= 10 && n >= ${#lbl})) || break
+		fi
+		XC_W[XC_N]=$n XC_J[XC_N]=$j
+		XC_N=$((XC_N + 1))
+		slack=$((slack - n - 2))
+		NAMEW=$((NAMEW - n - 2))
+	done
+	return 0
+}
+
+col_put() { # end|"" start|"" label column : a heading in the rule being built (_cr, at cell _cp)
+	local g c=$DI l=$3 s=$2 e
+	if (($4 == ${SORT_C[SHEET]:-0} && COUNT <= SORT_MAX)); then
+		c=$A
+		((${SORT_R[SHEET]:-0})) && l+="▼" || l+="▲"
+	fi
+	[[ -n $1 ]] && s=$(($1 - ${#l}))
+	if [[ $l != "$3" ]] && ((s < _cp || s + ${#l} > _cw)); then
+		l="${3%?}${l: -1}" # no cell to spare: the marker takes the last letter's
+		[[ -n $1 ]] && s=$(($1 - ${#l}))
+	fi
+	e=$((s + ${#l}))
+	[[ -n $3 ]] && ((s >= _cp && s > 0 && e <= _cw)) || return 0
+	g=""
+	if ((s > _cp)); then # else it follows the last heading's blank directly
+		rule_to g $((s - 1 - _cp))
+		g+="${R} "
+	fi
+	_cr+="${g}${R}${c}${l}${R}${RU}"
+	COL_HITS+=("$((s + 1)):$e:$4")
+	_cp=$e
+	((e < _cw)) && _cr+=" " _cp=$((e + 1)) # flush with the divider: no gap
+	return 0
+}
+
+cols_rule_to() { # var width pane glyph : the rule above the list, with the headings in it
+	local _cr="" _cp=0 _cw=$3 _g _x _j
+	COL_HITS=()
+	if ((COUNT > 0 && ${#COLH[@]} > 0)); then
+		col_put "" 4 "${COLH[0]}" 1
+		_x=$((5 + NAMEW + STW))
+		col_put "$_x" "" "${COLH[1]:-}" 2
+		if ((SHOW_AUX)); then
+			_x=$((_x + 1 + AUXW))
+			col_put "$_x" "" "${COLH[2]:-}" 3
+			for ((_j = 0; _j < XC_N; _j++)); do
+				_x=$((_x + 2))
+				if ((XC_R[_j])); then
+					col_put $((_x + XC_W[_j])) "" "${COLH[XC_J[_j] + 3]%%:*}" $((XC_J[_j] + 4))
+				else
+					col_put "" "$_x" "${COLH[XC_J[_j] + 3]%%:*}" $((XC_J[_j] + 4))
+				fi
+				_x=$((_x + XC_W[_j]))
+			done
+		fi
+	fi
+	joint_rule_to _g $(($2 - _cp)) $(($3 - _cp)) "$4"
+	printf -v "$1" '%s%s' "$_cr" "$_g"
+}
+
+# Sorting (DESIGN.md §5 "Sorting"). A sheet with headings can be sorted by any
+# column on screen: 1 = name, 2 = state, 3 = aux, 4… = the extras. build_list
+# calls list_sort once F_* is filled, so SEL, marks and actions always see the
+# sorted rows. Rows stay inside their group, equal rows keep the tool's order
+# and rows without a value go last. SORT_C / SORT_R hold column and direction
+# by sheet; 0 is the tool's own order, which costs nothing. Rows that belong
+# to the one above (sort_child IDX returns 0, an optional hook) move with it,
+# and a row with index -1 ("..") stays first. SORT_KEEP lists sheets that keep
+# their order, e.g. " 1 " for a process tree. Where a cell's text does not
+# order ("Mon 02:30"), the optional hook sort_key COLUMN IDX sets SKEY, the text
+# to sort by instead.
+SORT_C=()
+SORT_R=()
+SORT_KEEP=" "
+SKEY=""
+SORT_L=()      # the sorted heading by sheet: another column set drops the sort
+SORT_MAX=2000  # more rows than this keep the tool's order (a rebuild per key)
+LS_NM=()       # the rows as last sorted, with sheet and search: list_sort finds
+LS_ID=()       # the selected item in them again after a rescan
+LS_AT=""
+COL_HITS=()    # the headings on screen, "first cell:last cell:column"
+# Reads group, rank and text; writes them back with a key that sort(1) orders:
+# numbers with their units (1.4M, 0.09%, 2d 3h, 5 minutes ago) by value, other
+# text without case and with every number in it padded (web-2 before web-10).
+LIST_SORT_AWK='
+BEGIN {
+	FS = OFS = "\037"
+	n = split("%=1 b=1 k=1024 kb=1024 kib=1024 m=1048576 mb=1048576 mib=1048576 g=1073741824 gb=1073741824 gib=1073741824 t=1099511627776 tb=1099511627776 tib=1099511627776 ms=.001 s=1 sec=1 secs=1 second=1 seconds=1 min=60 mins=60 minute=60 minutes=60 h=3600 hr=3600 hour=3600 hours=3600 d=86400 day=86400 days=86400 w=604800 week=604800 weeks=604800 mo=2592000 month=2592000 months=2592000 y=31536000 year=31536000 years=31536000", p, " ")
+	for (i = 1; i <= n; i++) { split(p[i], q, "="); U[q[1]] = q[2] + 0 }
+}
+function num(t,   v, x, u, neg, parts) { # -> NV; 0 when t is no plain number
+	if (t == "now" || t == "just now") { NV = 0; return 1 }
+	sub(/^in /, "", t)
+	if (t ~ / ago$/) { sub(/^([Aa]bout|[Ll]ess than) /, "", t); sub(/^an? /, "1 ", t) }
+	if (match(t, / [a-z]+$/) && !(substr(t, RSTART + 1) in U)) t = substr(t, 1, RSTART - 1) # "3 days ago", "12k rows"
+	sub(/^([<>~+]|≥) */, "", t)
+	if (t ~ /^-[0-9]/) { neg = 1; t = substr(t, 2) }
+	v = parts = 0
+	while (match(t, /^[0-9]+(\.[0-9]+)?/)) {
+		x = substr(t, 1, RLENGTH); t = substr(t, RLENGTH + 1)
+		sub(/^ +/, "", t); u = 1
+		if (match(t, /^[A-Za-z%]+/)) {
+			u = substr(t, 1, RLENGTH); t = substr(t, RLENGTH + 1)
+			# a small m after or before other time parts is minutes, else mega
+			if (u == "m") u = 60
+			else if (tolower(u) in U) u = U[tolower(u)]
+			else return 0
+			sub(/^ +/, "", t)
+		} else if (t != "" || (parts && x != "")) return 0
+		v += x * u; parts++
+	}
+	if (t != "" || !parts) return 0
+	NV = neg ? -v : v
+	return 1
+}
+function text(t,   o) {
+	t = tolower(t); o = ""
+	while (match(t, /[0-9]+/)) {
+		o = o substr(t, 1, RSTART - 1) substr("000000000000", 1, 12 - RLENGTH) substr(t, RSTART, RLENGTH)
+		t = substr(t, RSTART + RLENGTH)
+	}
+	return o t
+}
+{
+	g = $1; r = $2; t = $3; c = 1
+	gsub(/^ +| +$/, "", t)
+	if (r == "h") { c = 0; k = "" }
+	else if (t == "" || t == "-" || t == "—" || t == "–" || t == "…" || t == "?") { c = 2; k = "" }
+	else if (!ver && num(t)) k = r (NV < 0 ? sprintf("0%026.4f", NV + 1e12) : sprintf("1%026.4f", NV))
+	else k = r "2" text(t)
+	print g, c, k, NR - 1
+}'
+
+list_sort() { # order F_* by the sheet's sort column; build_list calls it after COUNT
+	local c=${SORT_C[SHEET]:-0} rv="" i ver=0 at="$SHEET|$QUERY" nm="" id=0 n=0
+	# SEL still points into the rows as they were: which item was that?
+	if [[ $at == "$LS_AT" && -n ${LS_NM[SEL]+x} ]]; then
+		nm=${LS_NM[SEL]} id=${LS_ID[SEL]}
+		# Of several with one name, the n-th in the scan's order.
+		for ((i = 0; i < ${#LS_NM[@]}; i++)); do
+			[[ ${LS_NM[i]} == "$nm" ]] && ((LS_ID[i] < id)) && n=$((n + 1))
+		done
+	fi
+	LS_NM=() LS_ID=() LS_AT=""
+	((c > 0 && COUNT > 0 && COUNT <= SORT_MAX)) || return 0
+	COLH=()
+	declare -F sheet_columns >/dev/null && sheet_columns
+	if ((c > ${#COLH[@]})) || [[ -n ${SORT_L[SHEET]:-} && ${COLH[c - 1]%%:*} != "${SORT_L[SHEET]}" ]]; then
+		SORT_C[SHEET]=0 # another engine's columns
+		return 0
+	fi
+	((${SORT_R[SHEET]:-0})) && rv=r
+	((c == 1)) && ver=1 # a name is text, also "22  sshd"
+	case ${COLH[c - 1]%%:*} in VERSION | LATEST | PINNED) ver=1 ;; esac
+	local -a o fi=() fn=() fs=() fd=() fa=() fm=() fu=()
+	# shellcheck disable=SC2207 # row numbers only
+	o=($(list_sort_rows "$c" | LC_ALL=C awk -v ver="$ver" "$LIST_SORT_AWK" |
+		LC_ALL=C sort -t $'\037' -k1,1n -k2,2n -k3,3"$rv" -k4,4n | cut -d $'\037' -f4))
+	((${#o[@]} == COUNT)) || return 0 # no awk or sort: keep the tool's order
+	for i in "${o[@]}"; do
+		fi+=("${F_IDX[i]}") fn+=("${F_NAME[i]}") fs+=("${F_ST[i]}")
+		fd+=("${F_DC[i]}") fa+=("${F_AUX[i]}") fm+=("${F_MK[i]:-0}") fu+=("${F_SUB[i]-}")
+	done
+	((${#F_SUB[@]})) && F_SUB=("${fu[@]}")
+	F_IDX=("${fi[@]}") F_NAME=("${fn[@]}") F_ST=("${fs[@]}")
+	F_DC=("${fd[@]}") F_AUX=("${fa[@]}") F_MK=("${fm[@]}")
+	LS_NM=("${F_NAME[@]}") LS_ID=("${F_IDX[@]}") LS_AT=$at
+	[[ -n $nm ]] || return 0
+	# The rows of that name, by scan index: the n-th is the selected item.
+	local j=-1 k r
+	for ((i = 0; i < COUNT; i++)); do
+		[[ ${F_NAME[i]} == "$nm" && ${F_DC[i]} != h ]] || continue
+		r=0
+		if ((n)); then
+			for ((k = 0; k < COUNT; k++)); do
+				[[ ${F_NAME[k]} == "$nm" ]] && ((F_IDX[k] < F_IDX[i])) && r=$((r + 1))
+			done
+		fi
+		((n)) || { ((j < 0 || F_IDX[i] < F_IDX[j])) && j=$i; continue; }
+		((r == n)) && j=$i && break
+	done
+	((j >= 0)) && SEL=$j
+	return 0
+}
+
+list_sort_rows() { # column : one line per row, "group US rank US text" (runs in a pipe)
+	local i g=0 k=0 v="" kid=0 key=0
+	declare -F sort_child >/dev/null && kid=1
+	declare -F sort_key >/dev/null && key=1
+	for ((i = 0; i < COUNT; i++)); do
+		if ((kid)) && [[ ${F_DC[i]} != h ]] && sort_child "${F_IDX[i]}"; then
+			printf '%s\037%s\037%s\n' "$g" "$k" "$v" # its parent's key: right below it
+			continue
+		fi
+		k=0 v=""
+		if [[ ${F_DC[i]} == h ]]; then
+			g=$((g + 1)) k=h
+		elif [[ ${F_IDX[i]} == -1 ]]; then
+			k=h
+		elif (($1 == 1)); then
+			v=${F_NAME[i]}
+		elif (($1 == 2)); then
+			v=${F_ST[i]}
+			# A state sorts by its dot first: problems on top.
+			[[ ${COLH[1]} == STATE ]] && case ${F_DC[i]} in r) ;; y) k=1 ;; c) k=2 ;; a) k=3 ;; g) k=4 ;; *) k=5 ;; esac
+		else
+			ROWC=() ROWA=${F_AUX[i]}
+			((${#COLH[@]} > 3)) && row_cols "${F_IDX[i]}"
+			(($1 == 3)) && v=$ROWA || v=${ROWC[$1 - 4]:-}
+		fi
+		if ((key)) && [[ ${F_DC[i]} != h ]]; then
+			SKEY=$v
+			sort_key "$1" "${F_IDX[i]}"
+			v=$SKEY
+		fi
+		[[ $v == *[[:cntrl:]]* ]] && v=${v//[[:cntrl:]]/?}
+		printf '%s\037%s\037%s\n' "$g" "$k" "$v"
+	done
+}
+
+sort_set() { # column reversed(0/1) : sort this sheet; the selected item stays selected
+	local id=${F_IDX[SEL]:-} nm=${F_NAME[SEL]:-} i l=${COLH[$1 > 0 ? $1 - 1 : 0]:-}
+	l=${l%%:*}
+	if [[ $SORT_KEEP == *" $SHEET "* ]]; then
+		toast "this sheet keeps its order" "$YE"
+		return 0
+	fi
+	if [[ ${COLH[$1 > 0 ? $1 - 1 : 0]:-} == *:n ]]; then
+		toast "this column cannot be sorted" "$YE"
+		return 0
+	fi
+	if ((COUNT > SORT_MAX)); then
+		toast "more than $SORT_MAX rows: search first, then sort" "$YE"
+		return 0
+	fi
+	SORT_C[SHEET]=$1 SORT_R[SHEET]=$2 SORT_L[SHEET]=$l
+	build_list
+	for ((i = 0; i < COUNT; i++)); do
+		[[ ${F_IDX[i]} == "$id" && ${F_NAME[i]} == "$nm" ]] && SEL=$i && break
+	done
+	if (($1 == 0)); then
+		toast "back to the sheet's own order" "$MU"
+	elif (($2)); then
+		toast "sorted by $l ▼" "$MU"
+	else
+		toast "sorted by $l ▲ · , reverses" "$MU"
+	fi
+}
+
+sort_next() { # = : the next column on screen, after the last one the sheet's own order
+	local c=${SORT_C[SHEET]:-0} j k n=$((SHOW_AUX ? 3 : 2))
+	if ((${#COLH[@]} == 0)); then
+		toast "this sheet has no columns to sort" "$YE"
+		return 0
+	fi
+	for ((j = 0; j < n + XC_N; j++)); do
+		((j < n)) && k=$((j + 1)) || k=$((XC_J[j - n] + 4))
+		((k > c)) && [[ -n ${COLH[k - 1]:-} && ${COLH[k - 1]} != *:n ]] && sort_set "$k" 0 && return 0
+	done
+	sort_set 0 0
+}
+
+sort_flip() { # , : the other direction
+	local c=${SORT_C[SHEET]:-0}
+	if ((c)); then
+		sort_set "$c" $((! ${SORT_R[SHEET]:-0}))
+	else
+		toast ", reverses a sort; = picks a column first" "$DI"
+	fi
+}
+
 LR=""
 sheet_row() { # filtered index -> LR, exactly the left pane width
-	local i=$1 nm st sz=""
+	local i=$1 nm st sz="" xs="" xv j
 	if [[ ${F_DC[$i]} == h ]]; then
 		# A group heading: "  INDEXES 12 ──────" in the accent, never selected.
-		local hw=$((NAMEW + 15)) hl ht
-		((SHOW_AUX)) && hw=$((hw + 8))
+		local hw=$ROW_W hl ht
 		ht="${F_NAME[$i]} ${F_ST[$i]}"
 		((${#ht} > hw - 4)) && ht="${ht:0:$((hw - 5))}…"
 		rule_to hl $((hw - ${#ht} - 4))
@@ -2294,11 +2644,16 @@ sheet_row() { # filtered index -> LR, exactly the left pane width
 		nm="…${nm:sh}"
 	fi
 	fit_to nm "$nm" "$NAMEW"
-	ralign_to st "${F_ST[$i]}" 10
+	ralign_to st "${F_ST[$i]}" "$STW"
 	dot_of "${F_DC[$i]}"
 	local sc=$DC
 	[[ ${F_DC[$i]} == d ]] && sc=$DI
-	((SHOW_AUX)) && ralign_to sz "${F_AUX[$i]}" 7
+	((SHOW_AUX)) && ralign_to sz "${XVA[i - OFF]-${F_AUX[$i]}}" "$AUXW"
+	for ((j = 0; j < XC_N; j++)); do
+		xv=${XV[(i - OFF) * XC_NX + XC_J[j]]:-}
+		if ((XC_R[j])); then ralign_to xv "$xv" "${XC_W[j]}"; else fit_to xv "$xv" "${XC_W[j]}"; fi
+		xs+="  $xv"
+	done
 	local ms=" " mu=" " # the mark sits in the gap after the selection bar
 	if ((${F_MK[i]:-0})); then
 		ms="${A}✔${R}${SB}"
@@ -2306,22 +2661,21 @@ sheet_row() { # filtered index -> LR, exactly the left pane width
 	fi
 	if ((i == SEL)); then
 		LR="${SB}${A}▌${R}${SB}${ms}${DC}${DG}${R}${SB} ${B}${TX}${nm}${R}${SB} ${sc}${st}${R}"
-		((SHOW_AUX)) && LR+="${SB} ${DI}${sz}${R}"
+		((SHOW_AUX)) && LR+="${SB} ${DI}${sz}${xs}${R}"
 	else
 		LR=" ${mu}${DC}${DG}${R} ${TX}${nm}${R} ${sc}${st}${R}"
-		((SHOW_AUX)) && LR+=" ${DI}${sz}${R}"
+		((SHOW_AUX)) && LR+=" ${DI}${sz}${xs}${R}"
 	fi
 }
 
 sheet_line() { # list line (0 = the first) -> LR, that line of the left pane; 1 when it is empty
-	local i=$((OFF + $1 / ROW_H)) w=$((NAMEW + 11)) t
+	local i=$((OFF + $1 / ROW_H)) t
 	(($1 < VIS * ROW_H && i < COUNT)) || return 1
 	if (($1 % ROW_H == 0)); then
 		sheet_row "$i"
 		return 0
 	fi
-	((SHOW_AUX)) && w=$((w + 8))
-	fit_to t "${F_SUB[i]-}" "$w"
+	fit_to t "${F_SUB[i]-}" $((ROW_W - 4))
 	if ((i == SEL)); then
 		LR="${SB}${A}▌${R}${SB}   ${DI}${t}${R}"
 	else
@@ -2589,6 +2943,8 @@ sheet_render_compact() {
 		NAMEW=$((cols - 24))
 	fi
 	((NAMEW < 8)) && NAMEW=8
+	cols_plain $((cols - 1))
+	COL_HITS=()
 	local k msg
 	for ((k = 0; k < vis; k++)); do
 		if sheet_line "$k"; then
@@ -2679,7 +3035,8 @@ sheet_render() {
 		spread_to _s "$TB" "$TBP" "$RT" "$RTP" "$cols"
 		L+=("$_s")
 	fi
-	joint_rule_to _r "$cols" "$lw" "┬"
+	if ((SHOW_AUX)); then cols_fit "$lw"; else cols_plain "$lw"; fi
+	cols_rule_to _r "$cols" "$lw" "┬"
 	L+=("${RU}${_r}${R}")
 
 	# 3 content
@@ -2752,6 +3109,21 @@ sheet_mouse() { # SGR payload : wheel scrolls, click a tab, click (again) a row
 			return
 		fi
 	done
+	if ((y == LIST_TOP - 1)); then # a heading: sort by it, then reverse, then the own order
+		for h in ${COL_HITS[@]+"${COL_HITS[@]}"}; do
+			hs=${h%%:*} rest=${h#*:}
+			he=${rest%%:*} hm=${rest#*:}
+			((x >= hs && x <= he)) || continue
+			if ((hm != ${SORT_C[SHEET]:-0})); then
+				sort_set "$hm" 0
+			elif ((${SORT_R[SHEET]:-0})); then
+				sort_set 0 0
+			else
+				sort_set "$hm" 1
+			fi
+			return
+		done
+	fi
 	if ((y >= LIST_TOP && y <= LIST_BOTTOM)); then
 		# A click on a scrollable detail pane gives it the focus; a click on
 		# the list takes it back (and selects, as always).
@@ -2917,6 +3289,8 @@ sheet_ev() {
 	RIGHT | KEY:l | TAB) cycle_sheet 1 ;;
 	SLEFT | "KEY:<") hscroll -1 ;;
 	SRIGHT | "KEY:>") hscroll 1 ;;
+	KEY:=) sort_next ;;
+	KEY:,) sort_flip ;;
 	KEY:[1-9])
 		local n=${EV#KEY:}
 		((n <= SHEETS)) || return 2

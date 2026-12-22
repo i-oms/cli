@@ -826,6 +826,45 @@ known_label() { # known index -> NL, the host shown in the list
 	case $NL in "|1|"* | "¦1¦"*) NL="[hashed] line ${N_LINE[$1]}" ;; esac
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(HOST STATE VIA ADDRESS:36 KEY:20 "JUMP HOST:18" FORWARDS:30) ;;
+	1) COLH=(KEY STATE TYPE BITS:5:r CHANGED:16 "USED BY:28" COMMENT:28) ;;
+	2) COLH=(KEY AGENT TYPE COMMENT:28 "USED BY:28" FINGERPRINT:24) ;;
+	3) COLH=(HOST STATE TYPE LINE:5:r "KEY ENDS WITH:14" MARKER:16) ;;
+	4) COLH=(TUNNEL STATE KIND FORWARDS:36 THROUGH:20 PID:7:r SINCE:19) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 a="" b="" k
+	case $SHEET in
+	0)
+		[[ ${H_KIND[i]} != global ]] && ((! H_WILD[i])) &&
+			a="${H_USER[i]:+${H_USER[i]}@}${H_HN[i]:-${H_ALIAS[i]%% *}}"
+		[[ -n $a && -n ${H_PORT[i]} && ${H_PORT[i]} != 22 ]] && a+=":${H_PORT[i]}"
+		b=${H_FWD[i]%"$SEP"}
+		b=${b//"$SEP"/, }
+		k=${H_ID[i]##*/}
+		ROWC=("$a" "${k% }" "${H_JUMP[i]}" "$b")
+		;;
+	1) ROWC=("${K_BITS[i]}" "${K_DATE[i]}" "${K_USED[i]}" "${K_CMT[i]}") ;;
+	2)
+		for ((k = 0; k < ${#K_FP[@]}; k++)); do
+			[[ -n ${G_FP[i]} && ${K_FP[k]} == "${G_FP[i]}" ]] || continue
+			a=${K_CMT[k]} b=${K_USED[k]}
+			break
+		done
+		ROWC=("$a" "$b" "${G_FP[i]#SHA256:}")
+		;;
+	3) ROWC=("${N_LINE[i]}" "…${N_TAIL[i]}" "${N_MARK[i]}") ;;
+	4)
+		[[ ${T_ALIVE[i]} == alive ]] && a=${T_PID[i]} b=${T_SINCE[i]}
+		ROWC=("${T_SPEC[i]}" "${T_HOST[i]}" "$a" "$b")
+		;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -886,6 +925,7 @@ build_list() {
 	fi
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

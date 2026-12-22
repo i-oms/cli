@@ -845,6 +845,32 @@ recl_short() { # "2.606GB (48%)" -> RS "2.606GB"
 	RS=${1%% (*}
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(NAME STATE CPU IMAGE:28 PORTS:26 STATUS:24) ;;
+	1) COLH=(IMAGE STATE SIZE CREATED:14 "USED BY:28") ;;
+	2) COLH=(VOLUME STATE DRIVER "USED BY:28" PROJECT:20) ;;
+	3) COLH=(NETWORK STATE DRIVER "USED BY:28" SCOPE:6) ;;
+	4) COLH=(PROJECT STATE UP FOLDER:48) ;;
+	5) COLH=(TYPE RECLAIM SIZE ACTIVE:9:r) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1
+	case $SHEET in
+	0)
+		ports_clean "${C_PORTS[i]}"
+		ROWC=("${C_IMAGE[i]}" "${PC//0.0.0.0:/}" "${C_STATUS[i]}")
+		;;
+	1) ROWC=("${I_AGE[i]}" "${I_USERS[i]//,/, }") ;;
+	2) ROWC=("${V_USERS[i]//,/, }" "${V_PROJ[i]}") ;;
+	3) ROWC=("${N_USERS[i]//,/, }" "${N_SCOPE[i]}") ;;
+	4) ROWC=("${P_WDIR[i]}") ;;
+	5) [[ -n ${D_TOTAL[i]:-} ]] && ROWC=("${D_ACTIVE[i]:-0}/${D_TOTAL[i]}") ;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -931,6 +957,7 @@ build_list() {
 	fi
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0
@@ -1352,7 +1379,10 @@ det_network() {
 	det_field id "${N_ID[$i]}"
 	det_field driver "${N_DRV[$i]}"
 	det_field scope "${N_SCOPE[$i]}"
-	det_field internal "${N_INT[$i]}"
+	case ${N_INT[$i]} in
+	1 | true) det_field internal "yes (no way out to the internet)" ;;
+	*) det_field internal no ;;
+	esac
 	det_state "$code" "$st"
 	det_list members "${N_USERS[$i]}" ","
 	cta_mark

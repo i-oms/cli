@@ -15,12 +15,32 @@ Notable user-facing changes. Format follows
 - **`runners`: the runner under each job.** Every row of the JOBS sheet
   shows its runner's name as a dim second line (one line per job when the
   list area is under 6 lines).
+- **Lists: column headings and more columns.** Every tool except `agents`
+  names its columns in the rule above the list and uses the free width of a
+  wide terminal for facts that were only in the details: a container's image
+  and ports, a service's memory, pid and restarts, a backup job's last and
+  next run, a certificate's names and renewal, a file's age and folder, and
+  so on.
+- **Lists: sort by any column.** `=` sorts by the next column, `,` reverses,
+  or click a heading. Sizes, durations, dates and versions sort by value;
+  groups and trees stay together. `S` in `proc` and `git` still works.
 
 ### Changed
+
+- **Lists: values are no longer cut to 7 or 10 cells.** From about 100
+  terminal columns the status and value columns of every sheet tool grow to
+  fit what they show (up to 16 cells). Narrower terminals are unchanged.
 
 - **Changelog: one section per release.** The entries of v1.2.1 to v1.3.5
   moved from `[Unreleased]` into dated sections (text unchanged; `[1.2.1]`
   also holds what came before that tag, back to 1.1).
+
+### Fixed
+
+- **`users`: the KEYS details no longer end with another key's state** when
+  the account has more than one key.
+- **Lists say "1 user", not "1 users"** (also hits, rows, names, fails, jobs,
+  rules and tunnels), and a docker network's `internal` reads yes or no.
 
 ### Security
 

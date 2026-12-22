@@ -121,3 +121,8 @@ Windows changes against a recording `sc.exe` stub (`win_edit`, `win_backup`,
 Not verified: launchd on a real Mac, real Windows changes (needs an elevated
 shell; no service on this host is ever changed by a test), a real SysVinit
 host (fixtures only), sudo prompts, a real TTY.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Boot state, memory, pid, since and restarts;
+next and last run of a timer. Timer lines in `frames.sh` keep the shape
+`tm_line` prints (no weekday, the name without `.timer`).

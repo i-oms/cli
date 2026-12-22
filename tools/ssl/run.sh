@@ -826,6 +826,35 @@ su_state() { # row id -> SUN (name) SUS (status) SUC (code) SUA (aux)
 	esac
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(CERTIFICATE "DAYS LEFT" METHOD UNTIL:16 RENEWS:16 NAMES:36 CA:16 "KEY:10" "USED AT:28") ;;
+	1) COLH=(PROVIDER STATE FOR "ACME.SH:12" "CERTBOT:28") ;;
+	2) COLH=(ITEM STATE INFO) ;;
+	esac
+}
+
+sort_key() { # DAYS LEFT: "expired" comes before 0 days (list_sort)
+	((SHEET == 0 && $1 == 2)) && [[ ${LE_ST[$2]} == ok ]] || return 0
+	rec_split "${LE_REC[$2]}"
+	SKEY=$CUR_DAYS
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 u="" k=""
+	case $SHEET in
+	0)
+		if [[ ${LE_ST[i]} == ok ]]; then
+			rec_split "${LE_REC[i]}"
+			u=$CUR_UNTIL k="$CUR_ALG${CUR_BITS:+ $CUR_BITS}"
+		fi
+		auto_word "$i"
+		ROWC=("$u" "$AW" "${LE_DOMS[i]//,/, }" "${LE_CA[i]:-$LE_WORD}" "$k" "${LE_INST[i]}")
+		;;
+	1) ROWC=("${PV_API[i]}" "${PV_CB[i]}") ;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -878,6 +907,7 @@ build_list() {
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

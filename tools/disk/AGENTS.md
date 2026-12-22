@@ -114,3 +114,7 @@ Debian: real `apt-get clean` (7.7M freed and reported) and a stub
 `journalctl` vacuum. Frames: 1086, 0 failures. Not verified: macOS
 (APFS volumes), the real Windows Recycle Bin and Explorer
 (never run on this machine's files), and a real TTY.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Free space, inodes and mount point of a
+volume; share, date and folder of a file.

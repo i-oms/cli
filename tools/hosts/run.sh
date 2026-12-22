@@ -763,6 +763,37 @@ group_code() { # group index -> GC / GST
 	((G_CF[i] > 0)) && GC=r
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(NAME ADDRESS GROUP STATE:9 COMMENT:28 LINE:6:r) ;;
+	1) COLH=(GROUP STATE NAMES LINES:13) ;;
+	2) COLH=(PROFILE NAMES SAVED NOTE:40) ;;
+	3) COLH=(ITEM STATE "") ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 GI=$1 RK RI EC EST GC GST
+	case $SHEET in
+	0)
+		row_kind
+		case $RK in
+		e)
+			entry_code "$RI"
+			ROWC=("$EST" "${E_CM[RI]}" "${E_LN[RI]}")
+			;;
+		g)
+			group_code "$RI"
+			ROWC=("$GST" "" "${G_S[RI]}")
+			;;
+		x) ROWC=("" "" "${X_LN[RI]}") ;;
+		esac
+		;;
+	1) ((G_E[i])) && ROWC=("${G_S[i]}–${G_E[i]}") ;;
+	2) ROWC=("${P_NOTE[i]}") ;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -787,6 +818,7 @@ build_list() {
 			for ((i = 0; i < ${#P_NAME[@]}; i++)); do
 				age_h $((NOW - P_AT[i]))
 				st="${P_N[$i]} names"
+				((P_N[i] == 1)) && st="1 name"
 				if ((P_CUR[i])); then
 					add_row "$i" "${P_NAME[$i]}" "$st" g "$AGE" "${P_NAME[$i]} ${P_NOTE[$i]} current"
 				else
@@ -799,6 +831,7 @@ build_list() {
 	fi
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

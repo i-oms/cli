@@ -1207,6 +1207,51 @@ after_change() { # repo... : probe them again (and the picked repo's detail afte
 }
 
 # --- Lists ------------------------------------------------------------------
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(REPOSITORY STATE SYNC BRANCH:20 COMMIT:6:r AUTHOR:16 "LAST MESSAGE:44" FETCHED:16 STASHES:7:r) ;;
+	1) COLH=(FILE CHANGE LINES "RENAMED FROM:40") ;;
+	2) COLH=(BRANCH STATE COMMIT AUTHOR:16 UPSTREAM:24 "AHEAD / BEHIND:16" "LAST MESSAGE:44") ;;
+	3) COLH=(MESSAGE AGE STASH BRANCH:24) ;;
+	4) COLH=(TAG TYPE AGE BY:16 TARGET:7 MESSAGE:44) ;;
+	5) COLH=(MESSAGE AGE COMMIT AUTHOR:18 REFS:36) ;;
+	6) COLH=(REMOTE STATE BRANCH URL:60) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 b="" m
+	case $SHEET in
+	0)
+		[[ ${R_ST[i]} == ok ]] || return 0
+		b=${R_BR[i]}
+		[[ -z $b && -n ${R_OID[i]} ]] && b="(${R_OID[i]:0:7})"
+		gt_age "${R_CT[i]}"
+		gt_fetch_word "${R_FETCH[i]}"
+		((R_NREM[i])) || FW="no remote"
+		m=${R_STASH[i]}
+		[[ $m == 0 ]] && m=""
+		ROWC=("$b" "$AGE" "${R_AU[i]}" "${R_SUB[i]}" "$FW" "$m")
+		;;
+	1) ROWC=("${C_ORIG[i]}") ;;
+	2) ROWC=("${B_AU[i]}" "${B_UP[i]}" "${B_TRACK[i]}" "${B_SUB[i]}") ;;
+	3)
+		m=${S_MSG[i]}
+		case $m in
+		"WIP on "*:*) b=${m#WIP on } ;;
+		"On "*:*) b=${m#On } ;;
+		esac
+		ROWC=("${b%%:*}")
+		;;
+	4)
+		m=${T_PEEL[i]:-${T_OID[i]}}
+		ROWC=("${T_AU[i]}" "${m:0:7}" "${T_SUB[i]}")
+		;;
+	5) ROWC=("${H_AU[i]}" "${H_DEC[i]}") ;;
+	6) ROWC=("${RMT_URL[i]}") ;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -1289,6 +1334,7 @@ build_list() {
 	fi
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0
@@ -4145,6 +4191,7 @@ do_sort() { # S : state -> name -> recent
 	*) SORT=state ;;
 	esac
 	gt_derive
+	SORT_C[SHEET]=0 # instead of a column sort (=)
 	build_list
 	case $SORT in
 	state) toast "sorted: needs attention first" "$MU" ;;

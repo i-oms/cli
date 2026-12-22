@@ -1492,6 +1492,46 @@ rt_code() { # catalog index -> RC (dot) and RS (status word)
 	[[ -z $RS ]] && RS="?"
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(RUNTIME VERSION FROM PINNED:10 BINARY:50 NOTE:50) ;;
+	1) COLH=("RUNTIME VERSION" STATE MANAGER PATH:60) ;;
+	2) COLH=("# FOLDER" STATE PROGS "ADDED BY:36" HIDDEN:6:r "HIDES:6:r") ;;
+	3) COLH=(VARIABLE KIND "" VALUE:48 "SET IN:36" ISSUE:36) ;;
+	4) COLH=(FINDING LEVEL FIX SHEET:12) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC (a secret's value stays masked, ev_mask)
+	local i=$1 k a="" b=""
+	case $SHEET in
+	0)
+		for ((k = 0; k < ${#Q_RT[@]}; k++)); do
+			[[ ${Q_RT[k]} == "${C_ID[i]}" ]] && a=${Q_VAL[k]} && break
+		done
+		ev_tilde "${R_PATH[i]}"
+		ROWC=("$a" "$ETL" "${R_NOTE[i]}")
+		;;
+	1)
+		ev_tilde "${V_PATH[i]}"
+		ROWC=("$ETL")
+		;;
+	2)
+		((${P_SHD[i]:-0})) && a=${P_SHD[i]}
+		((${P_SHS[i]:-0})) && b=${P_SHS[i]}
+		ROWC=("${P_SRC[i]}" "$a" "$b")
+		;;
+	3)
+		ev_mask "${E_NAME[i]}" "${E_VAL[i]}"
+		a=${E_SRC[i]}
+		((${E_LINE[i]:-0} > 0)) && a+=":${E_LINE[i]}"
+		ev_tilde "$a"
+		ROWC=("$EVM" "$ETL" "${E_ISSUE[i]}")
+		;;
+	4) ROWC=("${SHEET_FULL[${X_SHEET[i]}]}") ;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -1562,6 +1602,7 @@ build_list() {
 	fi
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

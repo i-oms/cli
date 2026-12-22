@@ -253,3 +253,7 @@ output is parsed in English); failed logins from a log file count matches in
 its last 5,000 lines (a volume, not a rate); pending updates come from the
 cached package lists (never refreshed); tmpfs/overlay/squashfs are left out
 of the disk checks; the rest is in `tools/health/PLAN.md`.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Value, limits, since and note. `sort_child`
+keeps overrides and mutes below their check.

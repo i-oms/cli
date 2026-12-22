@@ -121,3 +121,8 @@ expired / unknown) on the certbot and acme.sh rows, and by renewal (auto /
 by hand / off) on the two renewal rows. All from the existing scan; no new
 data. Renewal history is not read (certbot's log is root-only, acme.sh's
 create time is not parsed).
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Until, renewal and names. `sort_key` orders
+DAYS LEFT by the number of days, so expired certificates come first. DNS API
+keys are never a column.

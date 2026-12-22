@@ -94,3 +94,8 @@ snippet under `dash`), frame sweep 4,848 frames / 0 failures, `--list` on
 Windows, from a lone copy (built-in catalog) and in the container. Not verified: macOS (`/bin/bash` 3.2, BSD `ls`/`sed`, the stub
 guard), zsh profiles, real nvm/pyenv/sdkman/rustup installs (network
 installers were not run), an elevated Windows shell, a real TTY.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Pinned version, binary and note of a runtime.
+Variable values go through `ev_mask`: a column must never show a value the
+details hide.

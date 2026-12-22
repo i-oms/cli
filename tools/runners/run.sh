@@ -1469,6 +1469,36 @@ setup_row() { # row -> SR_ST / SR_C
 	esac
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(RUNNER STATE SIZE SCOPE:26 VERSION:9 "LAST JOB:34" SERVICE:10 PID:7:r FOLDER:40) ;;
+	1) COLH=(RUNNER STATE OS LABELS:40 HERE:4 ID:7:r) ;;
+	2) COLH=(JOB RESULT TIME BRANCH:22 STARTED:16 WORKFLOW:20 BY:16 REPOSITORY:28) ;;
+	3) COLH=(ITEM STATE "") ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 a="" b=""
+	case $SHEET in
+	0)
+		last_job "$i" && a="${J_RES[LJ]} · ${J_NAME[LJ]}"
+		b=${U_SVST[i]:-unknown}
+		[[ -n ${U_SVC[i]} ]] || b=none
+		ROWC=("${U_SHORT[i]:-${U_URL[i]}}" "${U_VER[i]}" "$a" "$b" "${U_PID[i]}" "${U_DIR[i]}")
+		;;
+	1)
+		[[ ${G_KIND[i]} == runner ]] || return 0
+		local k
+		for ((k = 0; k < ${#U_NAME[@]}; k++)); do
+			[[ ${U_NAME[k]} == "${G_NAME[i]}" ]] && remote_of "$k" && ((RG == i)) && a=yes && break
+		done
+		ROWC=("${G_LABELS[i]//,/, }" "$a" "${G_ID[i]}")
+		;;
+	2) ROWC=("${J_HREF[i]:-${J_REF[i]-}}" "${J_START[i]:0:16}" "${J_WF[i]-}" "${J_ACTOR[i]-}" "${J_REPO[i]-}") ;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=() F_SUB=()
 	NMARK=0
@@ -1542,6 +1572,7 @@ build_list() {
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

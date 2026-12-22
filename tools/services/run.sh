@@ -1134,6 +1134,49 @@ boot_word() { # ms -> BW (fits 10 cells)
 	fi
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(SERVICE STATE BOOT MEMORY:7:r PID:7:r SINCE:16 RESTARTS:8:r ABOUT:48) ;;
+	1) COLH=(SERVICE STATE BOOT RESULT:14 SINCE:16 RESTARTS:8:r ABOUT:48) ;;
+	2) COLH=(TIMER STATE BOOT NEXT:16 LAST:16 SCHEDULE:28 RUNS:24) ;;
+	3) COLH=(UNIT TIME "" SHARE:5:r STATE:10 ABOUT:48) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 k m="" d
+	case $SHEET in
+	0 | 1)
+		[[ ${V_MEM[i]} =~ ^[0-9]+$ ]] && kb_human "${V_MEM[i]}" && m=$KBH
+		d=${V_DESC[i]}
+		[[ $d == "${V_NAME[i]}" ]] && d=""
+		k=${V_RST[i]}
+		[[ $k == 0 ]] && k=""
+		if ((SHEET == 0)); then
+			ROWC=("$m" "${V_PID[i]}" "${V_SINCE[i]:0:16}" "$k" "$d")
+		else
+			ROWC=("${V_RES[i]}" "${V_SINCE[i]:0:16}" "$k" "$d")
+		fi
+		;;
+	2)
+		ROWC=("${T_NEXT[i]:0:16}" "${T_LAST[i]:0:16}" "${T_CAL[i]}" "${T_TRIG[i]}")
+		;;
+	3)
+		d=""
+		((BOOT_MS > 0)) && m=$((A_MS[i] * 100 / BOOT_MS))
+		[[ -n $m ]] && { ((m > 100)) && m=100; m+=%; }
+		for ((k = 0; k < ${#V_UNIT[@]}; k++)); do
+			[[ ${V_UNIT[k]} == "${A_UNIT[i]}" ]] || continue
+			svc_state "$k"
+			d=${V_DESC[k]}
+			ROWC=("$m" "$SS" "$d")
+			return 0
+		done
+		ROWC=("$m" "" "")
+		;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -1178,6 +1221,7 @@ build_list() {
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

@@ -121,3 +121,7 @@ job, stale-schedule detection + reinstall, lone-folder `--list`/`--run`.
 Frames: 3,288 + 48, 0 failures. Not verified: macOS (bsdtar, BSD `df`,
 launchd-less cron with Full Disk Access), a real TTY, `pg_dump` over TCP with
 `~/.pgpass` from Windows, very large trees (timing).
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. JOBS: last and next run, snapshots kept /
+limit, type. SNAPSHOTS: file count and name.

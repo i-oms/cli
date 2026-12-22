@@ -875,6 +875,18 @@ sr_flag_words() { # flags -> FW, in words
 	case $FWS in not-indexed) FWS=noidx ;; optional) FWS=opt ;; esac
 }
 
+sr_flag_notes() { # flags idx -> detail rows, what each one allows
+	[[ $1 == *q* ]] && det_field search "searched by a query"
+	[[ $1 == *f* ]] && det_field facet "can be filtered and counted"
+	[[ $1 == *s* ]] && det_field sort "results can be sorted by it"
+	[[ $1 == *d* ]] && det_field shown "returned with a result"
+	[[ $1 == *o* ]] && det_field optional "a document may leave it out"
+	[[ $1 == *i* ]] && det_field infix "matches inside a word too"
+	[[ $1 == *m* ]] && det_field multi "a second index of ${FD_NAME[$2]%.*}"
+	[[ $1 == *x* ]] && det_field "no index" "stored only: no search or filter on it"
+	return 0
+}
+
 sr_legend() { # sheet_legend for sheets 1-5 of a search server
 	case $SHEET in
 	1)
@@ -913,6 +925,50 @@ sr_empty() { # empty_msg for sheets 1-5 of a search server -> EMSG; 1 when the u
 	2:*) EMSG="no fields${CURDB:+ in $CURDB}" ;;
 	1:*) EMSG="no indexes yet" ;;
 	*) return 1 ;;
+	esac
+}
+
+sr_columns() { # sheet_columns for sheets 1-5 of a search server
+	case $SHEET in
+	1)
+		COLH=(INDEX SIZE DOCS HEALTH:12 SHARDS:7 "ALIASES:28")
+		[[ ${C_ENG[CI]} == typesense ]] && COLH[1]=DOCS COLH[2]=""
+		;;
+	2) COLH=(FIELD TYPE FLAGS DOCS:7:r "ALL FLAGS:40") ;;
+	3) COLH=(OBJECT INFO TARGET DETAIL:48) ;;
+	4) COLH=(TASK STATE TARGET TIME:7:r ID:26 DETAIL:48) ;;
+	5) COLH=(NAME STATE ROLE ROLES:30 TARGET:30) ;;
+	esac
+}
+
+sr_row_cols() { # row_cols for sheets 1-5 of a search server
+	local i=$1 a="" b=""
+	case $SHEET in
+	1)
+		[[ -n ${J_PRI[i]} ]] && a="${J_PRI[i]}+${J_REP[i]:-0}"
+		sr_idx_state "$i"
+		ROWC=("$SS" "$a" "${J_ALIAS[i]}")
+		;;
+	2)
+		[[ -n ${FD_INFO[i]} ]] && db_count "${FD_INFO[i]}" && a=$HN
+		sr_flag_words "${FD_FLAG[i]}"
+		[[ $FW == *" "* ]] || FW="" # one flag: FLAGS says it
+		ROWC=("$a" "$FW")
+		;;
+	3)
+		a=${Y_INFO[i]}
+		[[ -z $a ]] && a=${Y_INFO2[i]}
+		ROWC=("$a")
+		;;
+	4)
+		((${W_SECS[i]:-0} > 0)) && db_dur "${W_SECS[i]}" && a=$HD
+		[[ -n ${W_ACT[i]} ]] && b=${W_ID[i]}
+		ROWC=("$a" "$b" "${W_INFO[i]}")
+		;;
+	5)
+		[[ ${V_ROLE[i]} == *" "* ]] && a=${V_ROLE[i]} # one role: ROLE says it
+		ROWC=("$a" "${V_TGT[i]}")
+		;;
 	esac
 }
 
@@ -1039,8 +1095,7 @@ sr_det() { # build_details for sheets 1-5 of a search server
 		det_state g "${FD_TYPE[$i]:-field}"
 		det_field index "$CURDB"
 		[[ -n ${FD_TYPE[$i]} ]] && det_field type "${FD_TYPE[$i]}"
-		sr_flag_words "${FD_FLAG[$i]}"
-		[[ -n $FW ]] && det_field flags "$FW"
+		sr_flag_notes "${FD_FLAG[$i]}" "$i"
 		[[ -n ${FD_INFO[$i]} ]] && db_count "${FD_INFO[$i]}" && det_field docs "$HN have it"
 		cta_mark
 		sr_prim

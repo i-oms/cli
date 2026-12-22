@@ -223,3 +223,8 @@ prune; submodule `--init` update; stash create with untracked included;
 clean preview+execute with the ignored file surviving (`-x` never used);
 housekeeping count/gc/expire (typo refused); shallow single-branch clone
 via `file://`; init mode. Frames 1266 clean.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Branch, commit age, author and message, from
+the fields the scan already holds. `S` (`do_sort`) clears the column sort.
+Remote URLs keep their masked credentials.

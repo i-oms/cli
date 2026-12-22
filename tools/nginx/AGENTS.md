@@ -99,3 +99,7 @@ a short list ranked per frame). SERVER → Service: `det_overview` stacks the
 site states (enabled / disabled / broken) and http vs https, plus the total
 log size. Status-code and requests-per-hour graphs would need the access
 log read in the scan and are not built.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Scheme, listen ports and target of a site;
+size and path of a file.

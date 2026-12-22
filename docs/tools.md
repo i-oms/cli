@@ -4,6 +4,10 @@ Every tool the toolbox ships, with its commands, sheets and keys. Back to the [R
 
 Each tool also runs on its own, without the dispatcher: `tools/<name>/run.sh`.
 
+The wider the terminal, the more columns a list shows. <kbd>=</kbd> sorts by
+the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
+(every tool except `agents`).
+
 ## Contents
 
 - [`agents`: install and open CLI coding agents](#agents-install-and-open-cli-coding-agents)

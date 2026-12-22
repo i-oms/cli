@@ -1415,6 +1415,74 @@ sel_db() { # DATABASES: the selected database -> GI; a schema row is refused
 	return 1
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	if ((SHEET >= 1 && SHEET <= 5)) && sr_cur; then
+		sr_columns
+		return 0
+	fi
+	case $SHEET in
+	0) COLH=(SERVER STATE ENGINE VERSION:12 SESSIONS:9:r SIZE:7:r UPTIME:8:r HOST:30 USER:14 ROLE:10) ;;
+	1) COLH=(DATABASE SIZE TABLES OWNER:18 ENCODING:20) ;;
+	2) COLH=(TABLE SIZE ROWS DATA:7:r INDEXES:7:r KIND:10 SCHEMA:16) ;;
+	3) COLH=(OBJECT INFO "BELONGS TO" DETAIL:44) ;;
+	4) COLH=(SESSION TIME STATE DATABASE:16 CLIENT:22 WAITING:18 APP:18 QUERY:70) ;;
+	5) COLH=(USER ACCESS RIGHTS "MEMBER OF:36" "VALID UNTIL:20") ;;
+	6) COLH=(QUERY TIME WHERE SERVER:18 DATABASE:16 "LAST RUN:16" RESULT:24) ;;
+	esac
+}
+
+sort_child() { ((SHEET == 1 && $1 >= SCH_BASE)); } # a schema stays under its database (list_sort)
+
+row_cols() { # item index -> ROWC
+	local i=$1 a="" b="" c=""
+	if ((SHEET >= 1 && SHEET <= 5)) && sr_cur; then
+		sr_row_cols "$i"
+		return 0
+	fi
+	case $SHEET in
+	0)
+		a=${C_CONN[i]}
+		[[ -n $a && ${C_MAX[i]} =~ ^[1-9][0-9]*$ ]] && a+="/${C_MAX[i]}"
+		[[ -n ${C_SIZE[i]} ]] && db_human "${C_SIZE[i]}" && b=$HB
+		[[ -n ${C_UP[i]} ]] && db_dur "${C_UP[i]}" && c=$HD
+		ROWC=("${C_VER[i]%%[- ]*}" "$a" "$b" "$c" "${C_HOST[i]:-local socket}${C_PORT[i]:+:${C_PORT[i]}}"
+			"${C_CUSR[i]:-${C_USER[i]}}" "${C_ROLE[i]}")
+		;;
+	1)
+		if ((i >= SCH_BASE)); then
+			ROWC=("${N_OWNER[i - SCH_BASE]}" "")
+		else
+			ROWC=("${D_OWNER[i]}" "${D_ENC[i]}")
+		fi
+		;;
+	2)
+		a=${T_KIND[i]}
+		case $a in
+		r) a=table ;; v) a=view ;; m) a="mat. view" ;; p) a=partition ;;
+		esac
+		if [[ ${T_SCH[i]} != db* || $a != "${T_KIND[i]}" ]]; then # redis keys have one size
+			db_human "${T_DATA[i]}"
+			b=$HB
+			db_human "${T_IDX[i]}"
+			c=$HB
+		fi
+		ROWC=("$b" "$c" "$a" "${T_SCH[i]}")
+		;;
+	3)
+		a=${O_INFO[i]}
+		[[ ${O_KIND[i]} == [fpa] ]] && a="($a)${O_INFO2[i]:+ → ${O_INFO2[i]}}"
+		ROWC=("$a")
+		;;
+	4) ROWC=("${X_DB[i]}" "${X_CLI[i]}" "${X_WAIT[i]}" "${X_APP[i]}" "${X_QUERY[i]}") ;;
+	5) ROWC=("${U_MEMBER[i]}" "${U_VALID[i]}") ;;
+	6)
+		a=${Q_AT[i]}
+		[[ $a == [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-* ]] && a="${a:0:4}-${a:4:2}-${a:6:2} ${a:9:2}:${a:11:2}"
+		ROWC=("${Q_SRV[i]}" "${Q_DB[i]}" "$a" "${Q_RES[i]}")
+		;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0 NHEAD=0
@@ -1479,6 +1547,7 @@ build_list() {
 			else
 				db_count "${T_ROWS[$i]}"
 				aux="$HN rows"
+				[[ $HN == 1 ]] && aux="1 row"
 				[[ ${T_KIND[$i]} == v ]] && code=d aux=view
 				# Vacuum candidate: dead tuples over 20 % of the live ones.
 				[[ $eng == postgres ]] && ((T_DEAD[i] > 1000 && T_DEAD[i] * 5 > T_ROWS[i])) && code=y
@@ -1587,6 +1656,7 @@ build_list() {
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

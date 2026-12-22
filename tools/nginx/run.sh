@@ -624,6 +624,40 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 }
 
 # --- Lists ------------------------------------------------------------------
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(SITE STATE SCHEME LISTEN:14 "SERVES:36" "SERVER NAMES:36" FILE:36) ;;
+	1) COLH=(FILE KIND SIZE PATH:60) ;;
+	2) COLH=(LOG SIZE KIND "WRITTEN BY:28" PATH:48) ;;
+	3) COLH=(ITEM STATE "") ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 a k
+	case $SHEET in
+	0)
+		a=${S_PROXY[i]:+→ ${S_PROXY[i]}}
+		[[ -n $a ]] || a=${S_ROOT[i]}
+		[[ -n $a ]] || a=${S_RET[i]:+redirect ${S_RET[i]}}
+		ROWC=("${S_LISTEN[i]}" "$a" "${S_NAMES[i]}" "${S_PATH[i]}")
+		;;
+	1) ROWC=("${C_PATH[i]}") ;;
+	2)
+		a=""
+		for ((k = 0; k < ${#S_NAME[@]}; k++)); do
+			log_path "${S_ALOG[k]}"
+			if [[ -z $LP || $LP != "${G_PATH[i]}" ]]; then
+				log_path "${S_ELOG[k]}"
+				[[ -n $LP && $LP == "${G_PATH[i]}" ]] || continue
+			fi
+			a+="${a:+, }${S_NAME[k]}"
+		done
+		ROWC=("$a" "${G_PATH[i]}")
+		;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -682,6 +716,7 @@ build_list() {
 	fi
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

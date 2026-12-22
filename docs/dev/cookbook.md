@@ -29,6 +29,10 @@ the globals and define the hooks listed at the top of the "Sheet layer"
 section of `lib/tui.sh` (the smallest complete example is
 `tools/nginx/run.sh`), call `sheet_ev` first in `handle_ev` and `sheet_loop`
 in `main`. Do not copy another tool's `render`.
+Name the columns with `sheet_columns` / `row_cols` and call `list_sort` in
+`build_list` right after `COUNT=${#F_IDX[@]}` (DESIGN.md §5 "List columns",
+"Sorting"). Fixture rows in `frames.sh` must keep the scanner's shape, and
+both need a look at 130 and 200 columns.
 
 A background job whose units can be counted exposes them through the
 generic `prog_*` protocol in `lib/tui.sh`: the parent calls

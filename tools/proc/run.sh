@@ -1031,6 +1031,30 @@ pr_load100() { # "1.25" -> L100 (125), fork-free
 	L100=$((10#$a * 100 + 10#$b))
 }
 
+SORT_KEEP=" 1 " # the tree is an order of its own (lib/tui.sh "Sorting")
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0 | 1) COLH=("PID NAME" CPU MEMORY MEM:6:r USER:16 UPTIME:8:r THREADS:7:r COMMAND:70) ;;
+	2) COLH=("APP (PROCESSES)" CPU MEMORY MEM:6:r PIDS:40) ;;
+	3) COLH=(ITEM STATE "") ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1
+	case $SHEET in
+	0 | 1)
+		pr_pct "${X_MEM[i]}"
+		pr_dur "${X_ET[i]}"
+		ROWC=("$PCT" "${X_USER[i]}" "$DUR" "${X_THR[i]}" "${X_ARGS[i]}")
+		;;
+	2)
+		pr_pct "${A_MEM[i]}"
+		ROWC=("$PCT" "${A_PIDS[i]}")
+		;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -1095,6 +1119,7 @@ build_list() {
 	fi
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0
@@ -2206,6 +2231,7 @@ do_sort() { # S
 	esac
 	SEL=0
 	OFF=0
+	SORT_C[SHEET]=0 # instead of a column sort (=)
 	build_list
 	toast "sorted by $SW2" ""
 }
@@ -2357,11 +2383,11 @@ activate() { # Enter / o / second click
 	3)
 		case $GI in
 		0 | 6)
-			SORT_T=c
+			SORT_T=c SORT_C[0]=0
 			SHEET_JUMP=0
 			;;
 		1 | 7)
-			SORT_T=m
+			SORT_T=m SORT_C[0]=0
 			SHEET_JUMP=0
 			;;
 		5) SHEET_JUMP=0 ;;

@@ -3998,6 +3998,55 @@ sec_id() { # check id : 0 when it is a security check (the f filter)
 	return 1
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(CHECK STATE VALUE LIMITS:32 SINCE:6:r NOTE:70) ;;
+	1) COLH=(CHECK STATE LIMITS "BAD WHEN:26" "CHECKS:70") ;;
+	2) COLH=(CHECK STATE KIND EXPECT:16 TIMEOUT:7:r SEVERITY:8 TARGET:60) ;;
+	3) COLH=(CHANGE AGO VALUE WHEN:16) ;;
+	4) COLH=(ITEM STATE "") ;;
+	esac
+}
+
+sort_child() { # an override or a mute stays under its check (list_sort)
+	((SHEET == 1 && ($1 >= IX_OVER && $1 < IX_BAD)))
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 j a="" u=""
+	case $SHEET in
+	0)
+		((i < IX_CAT)) || return 0
+		HLM="" HKEY=""
+		[[ ${R_ST[i]} == [owc] ]] && hl_limits "$i"
+		hl_key "${M_ID[i]}" "${M_INST[i]}"
+		for ((j = 0; j < ${#H_KEY[@]}; j++)); do
+			[[ ${H_KEY[j]} == "$HKEY" ]] || continue
+			hl_ago $((HL_NOW - ${H_SINCE[j]:-$HL_NOW}))
+			a=$HA
+			break
+		done
+		ROWC=("$HLM" "$a" "${M_NOTE[i]}")
+		;;
+	1)
+		((i < ${#K_ID[@]})) || return 0
+		case ${K_UNIT[i]} in %) u=percent ;; d) u=days ;; h) u=hours ;; f) u="yes / no" ;; *) u=count ;; esac
+		a=high
+		[[ ${K_DIR[i]} == lo ]] && a=low
+		[[ ${K_UNIT[i]} == f ]] && a="the answer is bad" u=""
+		ROWC=("$a${u:+ ($u)}" "${K_WHAT[i]}")
+		;;
+	2)
+		((i < ${#U_NAME[@]})) || return 0
+		ROWC=("${U_EXP[i]}" "${U_TMO[i]:+${U_TMO[i]}s}" "${U_SEV[i]}" "${U_TGT[i]}")
+		;;
+	3)
+		hl_when "${E_T[i]}"
+		ROWC=("$HW")
+		;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -4105,6 +4154,7 @@ build_list() {
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

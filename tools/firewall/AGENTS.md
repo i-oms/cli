@@ -150,3 +150,7 @@ only (forward and custom chains are read-only, `v` shows them); macOS pf is
 read-only; the Windows undo timer is a detached Git Bash process (closing
 the console may end it — the in-process prompt still undoes on "n" or no
 answer).
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. A rule's direction, protocol, ports and
+source; service, pid, address and deciding rule of an exposed port.

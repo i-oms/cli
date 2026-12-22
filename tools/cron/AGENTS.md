@@ -121,3 +121,8 @@ cert, remove; lone copy `na` + `--renew-due` rc 0) and a TEST task on
 Windows. Frames: 5,377, 0 failures. Not verified: launchd (macOS), systemd
 user timers (no user manager in the container), elevated Windows changes of
 other accounts' tasks, and a real TTY.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. The schedule in words, last run and result.
+`sort_key` orders NEXT by the full date, because the cell shows `Mon 02:30`.
+Task Scheduler dates are in the system's locale and marked `:n`.

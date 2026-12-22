@@ -1351,6 +1351,47 @@ key_state() { # key index -> KYS (word) / KYC (code)
 	((K_OFF[j])) && KYC=d
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(USER STATE RIGHTS UID:6:r KEYS:4:r "LAST LOGIN:20:n" "FULL NAME:22" GROUPS:34 SHELL:18 HOME:26) ;;
+	1) COLH=(GROUP MEMBERS GID "WHO:48" SUDO:20) ;;
+	2) COLH=(KEY TYPE USER OPTIONS:24 "FINGERPRINT:24" FILE:40) ;;
+	3) COLH=("WHO / FROM" "HOW" RESULT "WHEN:24:n" "TRIED:36") ;;
+	4) COLH=(RULE KIND FILE LINE:4:r WHO:20) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 a=""
+	case $SHEET in
+	0)
+		if [[ $UOS == windows ]]; then
+			us_wfield last "${U_WIN[i]}"
+			a=$WF
+		else
+			a=${U_LAST[i]}
+		fi
+		ROWC=("${U_UID[i]}" "${U_KEYS[i]}" "$a" "${U_GECOS[i]%%,*}" "${U_GROUPS[i]}" "${U_SHELL[i]##*/}" "${U_HOME[i]}")
+		[[ ${ROWC[1]} == 0 ]] && ROWC[1]=""
+		;;
+	1)
+		a="${G_MEM[i]} ${G_PRIM[i]}"
+		a=${a# }
+		a=${a% }
+		ROWC=("${a// /, }" "${G_SUDO[i]}")
+		;;
+	2)
+		a="${K_FILE[i]}:${K_LINE[i]}"
+		ROWC=("${K_OPTS[i]}" "${K_FP[i]#SHA256:}" "$a")
+		;;
+	3)
+		[[ ${L_KIND[i]} == fail ]] && a=${L_USER[i]}
+		ROWC=("${L_WHEN[i]}" "$a")
+		;;
+	4) ROWC=("${R_LINE[i]}" "${R_WHO[i]}") ;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -1384,7 +1425,8 @@ build_list() {
 				((n > 0)) && code=g
 				[[ -n ${G_SUDO[$i]} ]] && code=y
 				aux=${G_GID[$i]}
-				add_row "$i" "${G_NAME[$i]}" "$n users" "$code" "$aux" \
+				us_keyword "$n" user
+				add_row "$i" "${G_NAME[$i]}" "$KW" "$code" "$aux" \
 					"${G_NAME[$i]} ${G_MEM[$i]} ${G_PRIM[$i]} ${G_SUDO[$i]:+sudo}"
 			done
 			;;
@@ -1402,7 +1444,9 @@ build_list() {
 				if [[ ${L_KIND[$i]} == fail ]]; then
 					code=y
 					((L_N[i] >= 10)) && code=r
-					add_row "$i" "${L_FROM[$i]}" "${L_N[$i]} fails" "$code" "fail" \
+					n="${L_N[$i]} fails"
+					((L_N[i] == 1)) && n="1 fail"
+					add_row "$i" "${L_FROM[$i]}" "$n" "$code" "fail" \
 						"${L_FROM[$i]} ${L_USER[$i]} failed"
 				else
 					add_row "$i" "${L_USER[$i]} · ${L_FROM[$i]:-local}" "${L_EXTRA[$i]}" g "ok" \
@@ -1428,6 +1472,7 @@ build_list() {
 	fi
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0
@@ -1669,6 +1714,7 @@ det_key() {
 	if ((m)); then
 		det_sub "other keys of ${K_USER[$i]}"
 		us_user_keys "${K_USER[$i]}" "$i"
+		key_state "$i" # the rows above left another key's state
 	fi
 	cta_mark
 	dl_cta "$KYC" "$KYS" "view"

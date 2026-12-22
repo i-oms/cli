@@ -136,3 +136,6 @@ sets `PK_WIN_FN` (proc: `pr_wbk`, its backend; ports: `pt_on_win`) and
 defines `wcmd`, which the Windows argv starts with. The TUI refuses to
 start without `lib/procs.sh`; `--list` does not use it. The long-value
 detail row is the sheet layer's `det_long` (`lib/tui.sh`).
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Pid, address, clients and service.

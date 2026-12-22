@@ -686,6 +686,40 @@ disk_code() { # distro index -> SC (y when its drive is under 10 % free)
 	[[ -z ${D_KB[$1]} ]] && SC=d
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(DISTRO STATE VERSION DISK:7:r "DRIVE FREE:10:r" "MANAGED BY:16" FOLDER:60) ;;
+	1) COLH=(DISTRO SIZE DRIVE "DRIVE FREE:10:r" STATE:10 FILE:60) ;;
+	2) COLH=("CONFIG FILE" STATE "" KEYS:4:r PATH:60) ;;
+	3) COLH=(DISTRO STATE VERSION RELEASE:10 USER:14 WIN-KEX:14 DISK:7:r) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 a="" b="" n l
+	((i >= 0)) || return 0
+	if ((SHEET == 2)); then
+		n=0
+		while IFS= read -r l; do
+			[[ $l == [\#\;]* || $l != *=* ]] || n=$((n + 1))
+		done <<<"${K_BODY[i]}"
+		((n)) && a=$n
+		ROWC=("$a" "${K_PATH[i]}")
+		return 0
+	fi
+	[[ -n ${D_KB[i]} ]] && kb_human "${D_KB[i]}" && a=$KBH
+	[[ ${D_FREE[i]} =~ ^[0-9]+$ ]] && kb_human "${D_FREE[i]}" && b=$KBH
+	case $SHEET in
+	0) ROWC=("$a" "$b" "${D_OWNER[i]}" "${D_BASE[i]}") ;;
+	1) ROWC=("$b" "${D_STATE[i]}" "${D_VHD[i]}") ;;
+	3)
+		b=""
+		[[ ${D_KEX[i]:-} == yes ]] && b=${D_KEXV[i]:-installed}
+		ROWC=("${D_KOSVER[i]:-}" "${D_KUSER[i]:-}" "$b" "$a")
+		;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -754,6 +788,7 @@ build_list() {
 	fi
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

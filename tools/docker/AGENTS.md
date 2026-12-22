@@ -128,3 +128,8 @@ and the five largest as bars (sizes parsed by `dk_kb`, decimal units as
 docker prints them; shared layers make the share approximate); compose
 projects a state stack; the System sheet the `docker system df` sizes as a
 stack and reclaimable space as bars. No extra docker calls.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns")
+add image, ports and status (containers), age and users (images), users and
+project (volumes), users and scope (networks), folder (compose) and
+active/total (system), all from the scan's own arrays.

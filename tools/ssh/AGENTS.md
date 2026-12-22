@@ -93,3 +93,7 @@ comment and hosts of the key. KNOWN: the whole file as two `det_stack`s
 TUNNELS: the host's address and its last test state. Key age is not shown:
 `K_DATE` is `ls` text (a time instead of a year for recent files), not a
 date.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Address, users of a key, comment and
+fingerprint. Never a private key's content.

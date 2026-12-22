@@ -785,6 +785,49 @@ short_name() { # name -> SN (".exe" dropped, "?" when unknown)
 	[[ -n $SN ]] || SN="?"
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=("PORT PROCESS" STATE PROTO PID:7:r ADDRESS:24 CLIENTS:7:r SERVICE:26 USER:18) ;;
+	1) COLH=("PROCESS / REMOTE" STATE PORT PID:7:r CONNS:5:r "LOCAL PORT:12" SERVICE:14 USER:18) ;;
+	2) COLH=(TARGET STATE WHERE SERVICE:16 TIME:7:r CHECKED:8:r) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 v oi a s=""
+	case $SHEET in
+	0)
+		v="_PO_${P_PID[i]:-x}"
+		oi=${!v:-}
+		a=${P_USER[i]}
+		[[ -n $oi ]] && a=${O_USER[oi]:-$a} s=${O_UNIT[oi]}
+		# What it serves: the container, the unit or service, else the port's usual name.
+		v="_PK_${P_PROTO[i]}_${P_PORT[i]}"
+		[[ -n ${!v:-} ]] && s=${K_NAME[${!v}]}
+		[[ -n $s ]] || s=${P_SVC[i]}
+		[[ -n $s ]] || { pt_wellknown "${P_PORT[i]}" && s=$PT_WK; }
+		v=$((P_EST[i] + P_CW[i] + P_OTH[i]))
+		((v)) || v=-
+		ROWC=("${P_PID[i]:--}" "${P_ADDRS[i]# }" "$v" "${s# }" "$a")
+		;;
+	1)
+		s=${C_RPS[i]# }
+		pt_wellknown "${s%% *}"
+		ROWC=("${C_PID[i]:--}" "${C_N[i]}" "${C_LPS[i]# }" "$PT_WK" "${C_USER[i]}")
+		;;
+	2)
+		a="" v=""
+		pt_wellknown "${W_PORT[i]}"
+		if res_of "${W_TGT[i]}"; then
+			[[ -n ${R_MS[RI]} ]] && v="${R_MS[RI]}ms"
+			a=$((SECONDS - R_AT[RI]))
+			if ((a < 60)); then a="${a}s"; elif ((a < 3600)); then a="$((a / 60))m"; else a="$((a / 3600))h"; fi
+		fi
+		ROWC=("$PT_WK" "$v" "$a")
+		;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -851,6 +894,7 @@ build_list() {
 	fi
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

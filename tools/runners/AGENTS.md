@@ -279,3 +279,7 @@ real log; macOS cpu % is `ps`'s decaying one-minute average; `o` reads the first
 `repo` for a private one; without gh or a token it says so); a service that runs as another user leaves files `c` and `d` need
 sudo for; just-in-time (`--jitconfig`) runners and runner-group management
 are out of scope.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Scope, version and last job of a runner;
+branch and start of a job.

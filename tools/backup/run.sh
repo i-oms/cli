@@ -1523,6 +1523,27 @@ sheet_idle() { # while a job runs (lock seen), rescan every 5 s to catch its end
 }
 
 # --- Lists ------------------------------------------------------------------
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(JOB STATE SIZE "LAST RUN:16" "NEXT RUN:16" KEPT:7:r TYPE:8 TOOK:8:r SOURCE:36 DESTINATION:36) ;;
+	1) COLH=("TAKEN AT" STATE SIZE FILES:7:r FILE:48) ;;
+	2) COLH=("WHEN / JOB" RESULT "" MESSAGE:80) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 k
+	case $SHEET in
+	0)
+		k=${J_NSNAP[i]}
+		[[ ${J_KEEP[i]} =~ ^[1-9][0-9]*$ ]] && k+="/${J_KEEP[i]}"
+		ROWC=("${J_WHEN[i]:0:16}" "${J_NEXT[i]:0:16}" "$k" "${J_TYPE[i]}" "${J_DUR[i]}" "${J_SRC[i]}" "${J_DEST[i]}")
+		;;
+	1) ROWC=("${P_FILES[i]}" "${P_PATH[i]##*/}") ;;
+	2) ROWC=("${G_MSG[i]}") ;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -1566,6 +1587,7 @@ build_list() {
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0
@@ -1895,10 +1917,12 @@ header_right2() { # cols -> H2 / H2P
 		H2="${DI}${H2P}${R}"
 		return
 	fi
+	H2P="${#J_ID[@]} jobs"
+	((${#J_ID[@]} == 1)) && H2P="1 job"
 	case $SCHED_BE in
-	crontab) H2P="${#J_ID[@]} jobs  ·  crontab" ;;
-	schtasks) H2P="${#J_ID[@]} jobs  ·  Task Scheduler" ;;
-	*) H2P="${#J_ID[@]} jobs  ·  no scheduler" ;;
+	crontab) H2P+="  ·  crontab" ;;
+	schtasks) H2P+="  ·  Task Scheduler" ;;
+	*) H2P+="  ·  no scheduler" ;;
 	esac
 	H2="${DI}${H2P}${R}"
 }

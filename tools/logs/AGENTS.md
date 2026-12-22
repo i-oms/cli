@@ -202,3 +202,7 @@ process starts, in the background); docker sizes are known only where the
 engine's log file is readable from the host (not on Docker Desktop);
 `logrotate -f` on one included file does not apply `logrotate.conf`'s
 defaults (said on screen).
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Errors and warnings per window, age, rotated
+files and size limit.

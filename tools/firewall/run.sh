@@ -1772,6 +1772,37 @@ rule_shown() { # index -> 0 when the rule is in the default view (p shows all)
 	esac
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(ITEM STATE "") ;;
+	1) COLH=(RULE ACTION DIR PROTO:6 PORTS:16 FROM:20 HITS:7:r GROUP:22 PROGRAM:36) ;;
+	2) COLH=("PORT PROCESS" STATE PROTO SERVICE:16 PID:7:r "BOUND TO:24" RULE:34) ;;
+	3) COLH=(PRESET STATE RULES APPLIED:7 OPENS:34 ABOUT:48) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 h="" x p r
+	case $SHEET in
+	1)
+		[[ -n ${U_HIT[i]:-} ]] && fw_num "${U_HIT[i]}" && h=$FN
+		x=${U_PROG[i]:-}
+		x=${x##*[\\/]}
+		p=${U_PORTS[i]}
+		[[ $p == app ]] && p=${U_CMT[i]#app: }
+		ROWC=("${U_PROTO[i]}" "${p:-any}" "${U_SRC[i]:-any}" "$h" "${U_GRP[i]}" "${x:-${U_SVC[i]:-}}")
+		;;
+	2)
+		x=${E_LI[i]} r=${E_RULE[i]} RL="" PT_WK=""
+		[[ -n ${_PT_LIB_LOADED:-} ]] && pt_wellknown "${E_PORT[i]}"
+		((r >= 0)) && rule_label "$r"
+		if ((x >= 0)); then p=${X_PID[x]:-} h=${X_ADDRS[x]# }; else p=""; fi
+		ROWC=("$PT_WK" "$p" "$h" "$RL")
+		;;
+	3) ROWC=("${PR_HAVE[i]}/${PR_TOT[i]}" "${PR_RULES[i]//;/, }" "${PR_DESC[i]}") ;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -1828,6 +1859,7 @@ build_list() {
 	fi
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0
@@ -2391,6 +2423,7 @@ sheet_counts() {
 	0)
 		bk_label
 		CNP="$BKL  ·  ${#U_ID[@]} rules"
+		((${#U_ID[@]} == 1)) && CNP="$BKL  ·  1 rule"
 		;;
 	1)
 		for ((i = 0; i < ${#U_ID[@]}; i++)); do

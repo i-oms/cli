@@ -894,6 +894,52 @@ cn_count() { # code : one more item in that state (build_list)
 	esac
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(JOB NEXT EVERY WHEN:34 SCHEDULE:16 COMMAND:60) ;;
+	1) COLH=(JOB NEXT EVERY USER:12 WHEN:34 FILE:34 SCHEDULE:16) ;;
+	2) COLH=(TIMER NEXT SCOPE LEFT:12 LAST:16 SCHEDULE:26 RUNS:28) ;;
+	# schtasks prints dates in the system's own format: shown, not sorted.
+	3) COLH=(TASK STATE TRIGGER "NEXT RUN:22:n" "LAST RUN:22:n" RESULT:24 "RUN AS:16" RUNS:50) ;;
+	esac
+}
+
+sort_key() { # NEXT shows "Mon 02:30": sort by the full date (list_sort)
+	(($1 == 2)) || return 0
+	case $SHEET in
+	0) [[ ${J_ST[$2]} != off && ${J_ST[$2]} != bad && -n ${J_NEXT[$2]} ]] && SKEY=${J_NEXT[$2]%%;*} ;;
+	1)
+		case ${S_ST[$2]} in off | bad | noread | warn) return 0 ;; esac # a word, no date
+		[[ -n ${S_NEXT[$2]} ]] && SKEY=${S_NEXT[$2]%%;*}
+		;;
+	2) [[ -n ${T_NEXT[$2]} ]] && SKEY=${T_NEXT[$2]} ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 n l
+	case $SHEET in
+	0) ROWC=("${J_WORDS[i]}" "${J_SCHED[i]}" "${J_CMD[i]}") ;;
+	1)
+		[[ -n ${S_SCHED[i]} ]] && n=${S_WORDS[i]} || n=""
+		ROWC=("${S_USER[i]}" "$n" "${S_FILE[i]}" "${S_SCHED[i]}")
+		;;
+	2)
+		n=${T_ACT[i]}
+		[[ $n == "${T_UNIT[i]}" ]] && n=""
+		ROWC=("${T_LEFT[i]% left}" "${T_LAST[i]:0:16}" "${T_CAL[i]}" "$n")
+		;;
+	3)
+		n=${W_NEXT[i]} l=${W_LAST[i]}
+		[[ $n == N/A ]] && n=""
+		[[ $l == N/A ]] && l=""
+		[[ $l == *1999* ]] && l=never # the Task Scheduler's "has not run yet" date
+		win_res_text "${W_RES[i]}"
+		ROWC=("$n" "$l" "${WRT#*· }" "${W_USER[i]}" "${W_RUN[i]}")
+		;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -990,6 +1036,7 @@ build_list() {
 	set +f
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

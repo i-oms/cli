@@ -2645,6 +2645,59 @@ first_v4() { # iface index -> FV (first IPv4 without the prefix, "" none)
 	FV=${FV%/*}
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=("INTERFACE ADDRESS" STATE KIND GATEWAY:16 IN:9:r OUT:9:r DNS:24 MAC:17 MTU:5:r ADAPTER:40) ;;
+	1) COLH=("LOOKUP" RESULT TIME ASKED:20 TTL:7:r WHEN:10:r SYSTEM:10) ;;
+	2) COLH=(TARGET STATE TIME KIND:6 CHECKED:10:r MESSAGE:36 ADDRESS:40) ;;
+	3) COLH=("HOP ADDRESS" STATE TRACE REPLIES:7:r AVERAGE:7:r) ;;
+	4) COLH=(ITEM STATE "" VALUE:60) ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 a="" b=""
+	case $SHEET in
+	0)
+		[[ -n ${I_RX[i]} ]] && nk_bytes "${I_RX[i]}" && a=$NB
+		[[ -n ${I_TX[i]} ]] && nk_bytes "${I_TX[i]}" && b=$NB
+		ROWC=("${I_GW[i]%% *}" "$a" "$b" "${I_DNS[i]}" "${I_MAC[i]}" "${I_MTU[i]}" "${I_DESC[i]}")
+		;;
+	1)
+		nk_ago "${Q_AT[i]}"
+		b=${Q_SYS[i]}
+		[[ $b == - ]] && b=""
+		ROWC=("${Q_SRV[i]:-system}" "${Q_TTL[i]:+${Q_TTL[i]}s}" "$AGO" "$b")
+		;;
+	2)
+		if res_of "${W_KEY[i]}"; then
+			nk_ago "${R_AT[RI]}"
+			a=$AGO b=${R_MSG[RI]}
+		fi
+		ROWC=("${W_KIND[i]}" "$a" "$b" "${W_TGT[i]}")
+		;;
+	3)
+		[[ -n ${H_RECV[i]} ]] && a="${H_RECV[i]}/${H_SENT[i]}"
+		ROWC=("$a" "${H_AVG[i]:+${H_AVG[i]}ms}")
+		;;
+	4)
+		case $i in
+		0) a="$HOSTN${DOMAIN:+ · $DOMAIN}" ;;
+		1) a="$GW4${GW4IF:+ via $GW4IF}" ;;
+		2) a=$DNS_SRV ;;
+		3) a="$PUB4${PUB6:+ · $PUB6}" ;;
+		4) a=$WIFI_SSID ;;
+		7)
+			[[ $PROXY == none ]] || a=$PROXY
+			[[ $a == *://*@* ]] && a="${a%%://*}://***@${a##*@}" # never the password
+			;;
+		8) a=$FL_LABEL ;;
+		esac
+		ROWC=("${a# · }")
+		;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -2708,6 +2761,7 @@ build_list() {
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0

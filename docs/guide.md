@@ -20,6 +20,7 @@ Everything beyond the [README](../README.md): the full key map, installer option
 | <kbd>←</kbd> <kbd>→</kbd> · <kbd>Tab</kbd> · <kbd>h</kbd> <kbd>l</kbd> | switch tool group                                                                                        |
 | <kbd>Enter</kbd> · <kbd>o</kbd>                                        | run the selected tool                                                                                    |
 | <kbd>/</kbd>                                                           | search (<kbd>Enter</kbd> keeps the query, <kbd>Esc</kbd> clears)                                         |
+| <kbd>=</kbd> <kbd>,</kbd>                                              | sort the list by the next column · reverse (or click a heading)                                          |
 | <kbd>s</kbd>                                                           | settings                                                                                                 |
 | <kbd>r</kbd>                                                           | rescan `tools/`                                                                                          |
 | <kbd>u</kbd>                                                           | remove the `toolbox` command (asks first)                                                                |

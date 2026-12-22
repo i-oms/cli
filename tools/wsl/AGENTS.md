@@ -196,3 +196,7 @@ show garbled. Localized `wsl -l -v` state words are shown as they come
 (running comes from `--running -q`, so the dot is right). Inside a WSL
 distro the toolbox runs as Linux and says "Windows only". Jumping from a
 disk to the disk tool waits for R4.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Disk size, free space on its drive, manager
+and folder.

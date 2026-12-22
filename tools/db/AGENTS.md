@@ -369,3 +369,8 @@ correctly absent from the scan — still no Mongo engine (see
 limitations). Not verified: macOS, a real TTY, a real `sqlite3` client
 binary, `pg_dump` against a newer server from an older local client
 (pg_dump refuses; use the container path), remote TLS servers.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Engine facts per sheet; search servers have
+their own set in `search.sh` (`sr_columns` / `sr_row_cols`). `sort_child` keeps
+schemas below their database.

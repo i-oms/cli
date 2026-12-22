@@ -156,3 +156,8 @@ day and only after `S`; the macOS paths (disabled state, unified log) are
 checked with recorded output, not yet on a real Mac; `log_follow`
 (`f` in the viewer) and the sudo password prompt need a real terminal; LDAP/AD
 accounts appear through `getent` but their changes belong to the directory.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Uid, key count, last login, groups; who and
+which file for keys and sudo rules. LAST LOGIN and WHEN are marked `:n`: `last`
+prints no year.

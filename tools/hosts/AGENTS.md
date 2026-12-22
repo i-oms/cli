@@ -100,3 +100,9 @@ write and the flush refused up front without elevation, file unchanged.
 Frames: 5,978, 0 failures. Not verified: macOS (`dscacheutil`,
 `mDNSResponder`), systemd-resolved and nscd flushes, an elevated Git Bash
 writing the Windows file, a real TTY.
+
+**List columns:** the scanner's row holds name, address, dot code and group;
+`row_cols` (DESIGN.md §5 "List columns") adds the state word, comment and
+line for the visible rows only, so a 50k-entry file costs nothing extra. The
+fixture rows (`fr_r_add`) must keep the scanner's shape: the address, not the
+state word, is the second column.

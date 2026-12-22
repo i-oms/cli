@@ -94,3 +94,7 @@ SYSTEM top-CPU / top-memory rows as `det_bars`, and the process states as a
 (it would double the per-sample work for every pid); system memory keeps
 its sparkline.
 **Jump** (`O`, `jump_to`, AGENTS.md §8 `host_tool`): docker for a process in a container (cgroup), sheets 1 and 2.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. User, uptime and threads. `S` (`do_sort`)
+clears the column sort; `SORT_KEEP=" 1 "` leaves the tree in tree order.

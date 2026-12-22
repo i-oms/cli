@@ -176,3 +176,7 @@ configs are encrypted by WireGuard for Windows: names only, no `i` / `e` /
 `K`, and no addresses for the SSH guard there. The macOS App Store
 WireGuard app (Network Extension) is invisible to `wg`. OpenVPN and IPsec
 are out of scope.
+
+**List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
+from data the scan already holds. Address, peers, last handshake, endpoint and
+traffic. Keys are never a column.

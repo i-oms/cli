@@ -1537,6 +1537,46 @@ x_row() { # child index -> XS (status) XC (dot code) XA (aux)
 	return 0
 }
 
+sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
+	case $SHEET in
+	0) COLH=(VOLUME USED FREE SIZE:7:r TYPE:8 INODES:6:r DEVICE:28 "MOUNTED ON:28") ;;
+	1) COLH=(NAME SIZE SHARE MODIFIED:16 "LINKS TO:36") ;;
+	2) COLH=(CACHE SIZE KIND PLACES:6:r FOLDER:44) ;;
+	3) COLH=(FILE SIZE TYPE MODIFIED:16 FOLDER:60) ;;
+	4) COLH=(FILE WASTED COPIES EACH:7:r "FIRST COPY IN:60") ;;
+	esac
+}
+
+row_cols() { # item index -> ROWC
+	local i=$1 p n=0
+	((i >= 0)) || return 0
+	case $SHEET in
+	0)
+		kb_human "${V_KB[i]}"
+		ROWC=("$KBH" "${V_FS[i]}" "${V_INO[i]:+${V_INO[i]}%}" "${V_DEV[i]}" "${V_MNT[i]}")
+		;;
+	1) ROWC=("${X_MT[i]}" "${X_LINK[i]}") ;;
+	2)
+		p=${K_PATHS[i]//[!;]/}
+		n=$((${#p} + 1))
+		p=${K_PATHS[i]%%;*}
+		HSP=""
+		[[ $p == @* ]] || home_short "$p"
+		ROWC=("$n" "$HSP")
+		;;
+	3)
+		home_short "${G_PATH[i]%/*}"
+		ROWC=("${G_MT[i]}" "$HSP")
+		;;
+	4)
+		kb_human $(((D_BYTES[i] + 1023) / 1024))
+		p=${D_PATHS[i]%%"$US"*}
+		home_short "${p%/*}"
+		ROWC=("$KBH" "$HSP")
+		;;
+	esac
+}
+
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
@@ -1641,6 +1681,7 @@ build_list() {
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
+	list_sort
 	if ((COUNT == 0)); then
 		SEL=0
 		OFF=0
