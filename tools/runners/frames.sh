@@ -185,8 +185,9 @@ frames_states() {
 frames_deep() {
 	# The full 40-200 x 8-50 geometry sweep covers these states; every other
 	# state gets the boundary grid. runners carries both layouts (auto
-	# switches at 64x16), the help overlay has to fit at every size.
-	printf '%s\n' runners help
+	# switches at 64x16), the help overlay has to fit at every size, jobs has
+	# two-line rows.
+	printf '%s\n' runners help jobs
 }
 
 fr_rn_pick() { # f_idx value : select the row holding it

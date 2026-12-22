@@ -39,7 +39,8 @@ and `Worker_…`, and the listener log carries `…Z: Running job: NAME` and
 script), github (the registrations GitHub has for each scope, grouped under
 headings: `online`, `busy`, `offline`; an unreadable scope is one coral
 row with the API's reason), jobs (recent jobs from the runners' own logs,
-newest first, at most 300; a row is `job · repo`, result, duration), setup (five rows: GitHub access, latest runner
+newest first, at most 300; a row is `job · repo`, result, duration,
+with the runner's name as a dim second line), setup (five rows: GitHub access, latest runner
 release, runners folder, download cache, watched scopes).
 
 **Where runners are.** `rn_dirs`: the lines of `runners.conf` (adopted
@@ -258,6 +259,13 @@ the coral row, a job without a run id refused; `rn_procs` reads a busy loop as
 failures; full sweep (`./check-frames.sh runners`, new states `jobgh`,
 `jobgherr`): 16,612, 0 failures. Not verified: a real GitHub answer and
 token, macOS.
+
+Verified (2026-12-22, J3 runner name under each job): on Windows Git Bash, both
+layouts — a click on either line of a job, a second click opens it, the last
+job scrolls into view, one line per job under 6 list lines, the RUNNERS sheet
+unchanged. `bash check.sh --quick --no-frames`: 11 passed; frames: the quick
+grid 1,326 and the 40-200 x 8-50 sweep (now with `jobs`) 20,769, 0 failures.
+Not verified: a real terminal, macOS and `/bin/bash` 3.2.
 
 Limitations: no manual upgrade (a registered runner updates itself); the
 first 100 runners per scope; a Windows service can only be chosen when the

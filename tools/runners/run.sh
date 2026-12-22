@@ -1470,7 +1470,7 @@ setup_row() { # row -> SR_ST / SR_C
 }
 
 build_list() {
-	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
+	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=() F_SUB=()
 	NMARK=0
 	NHEAD=0
 	local i s code aux st nocase=0 nr=0
@@ -1529,7 +1529,8 @@ build_list() {
 			s=${J_NAME[$i]}
 			[[ -n ${J_REPO[i]-} ]] && s+=" · ${J_REPO[i]##*/}"
 			add_row "$i" "$s" "${J_RES[$i]}" "$JC" "$aux" \
-				"${J_NAME[$i]} ${J_RES[$i]} ${U_NAME[${J_U[$i]}]:-} ${J_START[$i]} ${J_END[$i]} ${J_REPO[i]-} ${J_WF[i]-} ${J_REF[i]-} ${J_HREF[i]-} ${J_EV[i]-} ${J_ACTOR[i]-} ${J_SHA[i]-} ${J_RUN[i]-}"
+				"${J_NAME[$i]} ${J_RES[$i]} ${U_NAME[${J_U[$i]}]:-} ${J_START[$i]} ${J_END[$i]} ${J_REPO[i]-} ${J_WF[i]-} ${J_REF[i]-} ${J_HREF[i]-} ${J_EV[i]-} ${J_ACTOR[i]-} ${J_SHA[i]-} ${J_RUN[i]-}" \
+				"${U_NAME[${J_U[$i]}]:--}"
 		done
 		;;
 	3)

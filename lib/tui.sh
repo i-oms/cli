@@ -1840,7 +1840,21 @@ not_here() { # key what : a yellow "this key does nothing here" toast
 	toast "$1: $2" "$YE"
 }
 
-add_row() { # index name status code aux hay : one list row, if the search matches
+# Two-line rows: a sheet that passes add_row a seventh argument gets it as a
+# dim second line under each name (DESIGN.md §5). F_SUB holds the texts by row;
+# its tool clears it in build_list, and list_fit sets the lines per row.
+F_SUB=()
+ROW_H=1
+VIS=1
+list_fit() { # list lines -> ROW_H (lines per row) and VIS (rows that fit)
+	ROW_H=1
+	((${#F_SUB[@]} > 0 && $1 >= 6)) && ROW_H=2
+	VIS=$(($1 / ROW_H))
+	((VIS < 1)) && VIS=1
+	return 0
+}
+
+add_row() { # index name status code aux hay [second line] : one list row, if the search matches
 	local mk=0
 	# Marks count even when the search hides the row: a bulk action acts on
 	# every marked item of the sheet, and the footer says how many that is.
@@ -1853,6 +1867,11 @@ add_row() { # index name status code aux hay : one list row, if the search match
 	fi
 	if [[ -n $QUERY ]]; then
 		[[ $6 == *"$QUERY"* ]] || return 0
+	fi
+	if (($# > 6)); then
+		local sub # printf -v cannot set an array element on bash 3.2
+		ctl_clean sub "$7"
+		F_SUB[${#F_IDX[@]}]=$sub
 	fi
 	F_MK+=("$mk")
 	F_IDX+=("$1")
@@ -2239,7 +2258,7 @@ HOFF=0
 HSTEP=8
 hscroll() { # +1 / -1 : scroll the name column one step, clamped
 	local k max=0 n fi top=${LIST_TOP:-0} bot=${LIST_BOTTOM:-0}
-	for ((k = 0; k <= bot - top; k++)); do
+	for ((k = 0; k < (bot - top + 1) / ROW_H; k++)); do
 		fi=$((OFF + k))
 		((fi < COUNT)) || break
 		[[ ${F_DC[fi]} == h ]] && continue
@@ -2292,6 +2311,23 @@ sheet_row() { # filtered index -> LR, exactly the left pane width
 		LR=" ${mu}${DC}${DG}${R} ${TX}${nm}${R} ${sc}${st}${R}"
 		((SHOW_AUX)) && LR+=" ${DI}${sz}${R}"
 	fi
+}
+
+sheet_line() { # list line (0 = the first) -> LR, that line of the left pane; 1 when it is empty
+	local i=$((OFF + $1 / ROW_H)) w=$((NAMEW + 11)) t
+	(($1 < VIS * ROW_H && i < COUNT)) || return 1
+	if (($1 % ROW_H == 0)); then
+		sheet_row "$i"
+		return 0
+	fi
+	((SHOW_AUX)) && w=$((w + 8))
+	fit_to t "${F_SUB[i]-}" "$w"
+	if ((i == SEL)); then
+		LR="${SB}${A}▌${R}${SB}   ${DI}${t}${R}"
+	else
+		LR="    ${DI}${t}${R}"
+	fi
+	return 0
 }
 
 # Sheet tabs (DESIGN.md §5), shared by both layouts: TB / TBP / TAB_HITS.
@@ -2530,14 +2566,15 @@ sheet_render_compact() {
 	TAB_Y=3
 	local vis=$((rows - 6))
 	((vis < 1)) && vis=1
-	sel_view "$vis"
+	list_fit "$vis"
+	sel_view "$VIS"
 	if ((SEARCHING)); then
 		TAB_HITS=()
 		search_bar "$cols"
 		L+=("$S_BAR")
 	else
 		sheet_tabs
-		range_tail "$vis"
+		range_tail "$VIS"
 		spread_to _s "$TB" "$TBP" "$RT" "$RTP" "$cols"
 		L+=("$_s")
 	fi
@@ -2552,11 +2589,9 @@ sheet_render_compact() {
 		NAMEW=$((cols - 24))
 	fi
 	((NAMEW < 8)) && NAMEW=8
-	local k fi msg
+	local k msg
 	for ((k = 0; k < vis; k++)); do
-		fi=$((OFF + k))
-		if ((fi < COUNT)); then
-			sheet_row "$fi"
+		if sheet_line "$k"; then
 			L+=("$LR")
 		elif ((k == 0)); then
 			# No detail pane here: the empty state is the list's first line.
@@ -2632,14 +2667,15 @@ sheet_render() {
 	LIST_BOTTOM=$content_end
 	local vis=$((content_end - 6 + 1))
 	((vis < 1)) && vis=1
-	sel_view "$vis"
+	list_fit "$vis"
+	sel_view "$VIS"
 	if ((SEARCHING)); then
 		TAB_HITS=()
 		search_bar "$cols"
 		L+=("$S_BAR")
 	else
 		sheet_tabs
-		range_tail "$vis"
+		range_tail "$VIS"
 		spread_to _s "$TB" "$TBP" "$RT" "$RTP" "$cols"
 		L+=("$_s")
 	fi
@@ -2656,15 +2692,10 @@ sheet_render() {
 	DET_X0=$((lw + 2))
 	DET_BODY=0
 	build_details "$vis"
-	local k fi right dv thc=$MU
+	local k right dv thc=$MU
 	((DET_FOCUS)) && thc=$A
 	for ((k = 0; k < vis; k++)); do
-		fi=$((OFF + k))
-		if ((fi < COUNT)); then
-			sheet_row "$fi"
-		else
-			spaces_to LR "$lw"
-		fi
+		sheet_line "$k" || spaces_to LR "$lw"
 		right="${DL[$k]:-}"
 		((${#right} > DET_W)) && clip_to right "$right" "$DET_W"
 		dv="${RU}│${R}"
@@ -2729,7 +2760,9 @@ sheet_mouse() { # SGR payload : wheel scrolls, click a tab, click (again) a row
 			return
 		fi
 		DET_FOCUS=0
-		local idx=$((OFF + y - LIST_TOP))
+		local idx=$(((y - LIST_TOP) / ROW_H))
+		((idx < (LIST_BOTTOM - LIST_TOP + 1) / ROW_H)) || return 0 # the odd line left over
+		idx=$((OFF + idx))
 		if ((idx < COUNT)) && [[ ${F_DC[idx]} != h ]]; then
 			if ((idx == SEL)); then activate; else SEL=$idx; fi
 		fi

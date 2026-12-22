@@ -18,6 +18,9 @@ Notable user-facing changes. Format follows
   count, memory and CPU while the job runs, and average, longest and
   success rate for that job on the runner. Everything is read locally, in
   the background after the scan; GitHub is not contacted.
+- **`runners`: the runner under each job.** Every row of the JOBS sheet
+  shows its runner's name as a dim second line (one line per job when the
+  list area is under 6 lines).
 - **`runners`: a job's record on GitHub and current CPU.** `o` on a job
   asks GitHub for that run's job list: how long the job waited from created
   to started, its labels and link, and GitHub's step times (with "Set up

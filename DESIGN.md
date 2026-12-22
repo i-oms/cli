@@ -160,6 +160,11 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
   then starts with `…`, names that fit stay put, headings, status and aux do
   not move. The limit is the longest name on screen; a sheet switch or a new
   search resets it.
+- Two-line rows: a sheet may give every row a dim second line (the runner of
+  a job): `add_row`'s seventh argument. It starts under the name, runs to the
+  end of the row and shares the selection surface and `▌`; a click on either
+  line hits the row. Both layouts draw it; a list area under 6 lines falls
+  back to one line per row, and an odd last line stays blank.
 - Details: bold accent name, accent-tinted rule, wrapped description, then
   label/value rows with a 9-cell dim label column, blank line before the
   ready/install call to action.
@@ -177,7 +182,7 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
 | 2            | rule                              |
 | 3            | tabs, or search prompt            |
 | 4            | rule                              |
-| 5 … `rows-2` | one line per item                 |
+| 5 … `rows-2` | list rows (one line, or two)      |
 | `rows-1`     | rule                              |
 | `rows`       | keys left, "N shown" right        |
 
