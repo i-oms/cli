@@ -141,7 +141,7 @@ X_WANT="" # select this child once it is listed (after going up)
 # Caches (only the entries that exist here)
 K_ID=() K_LABEL=() K_KIND=() K_CLEAN=() K_PATHS=() K_KB=() K_PKB=() K_NOTE=()
 CP_PATH=() CP_K=() # every existing cache path and its entry
-K_TMO=()          # --list: 1 when a du of this cache passed DISK_TMO
+K_TMO=()           # --list: 1 when a du of this cache passed DISK_TMO
 CACHE_TMO=0        # seconds per cache du; print_plain sets it from DISK_TMO (0 = no limit)
 CACHES_STATE=none  # none | done (measured lazily, on the CACHES sheet)
 CACHE_ONLY=""      # measure only this cache entry (after a clean)

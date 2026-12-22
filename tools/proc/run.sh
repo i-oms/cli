@@ -1031,7 +1031,7 @@ pr_load100() { # "1.25" -> L100 (125), fork-free
 	L100=$((10#$a * 100 + 10#$b))
 }
 
-SORT_KEEP=" 1 " # the tree is an order of its own (lib/tui.sh "Sorting")
+SORT_KEEP=" 1 "   # the tree is an order of its own (lib/tui.sh "Sorting")
 sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
 	case $SHEET in
 	0 | 1) COLH=("PID NAME" CPU MEMORY MEM:6:r USER:16 UPTIME:8:r THREADS:7:r COMMAND:70) ;;

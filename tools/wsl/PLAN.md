@@ -10,12 +10,12 @@ tools"), smallest reference `tools/nginx/run.sh`.
 **Files** (all in this folder)
 
 | File            | Role                                                      |
-| ---------------- | --------------------------------------------------------- |
-| `run.sh`         | The TUI (`./cli.sh wsl`), `--list`, `--help`               |
-| `tool.conf`      | Module metadata: name, description, entry, `group=system` |
-| `frames.sh`      | Frame fixtures for `check-frames.sh`                      |
-| `settings.conf`  | UI preferences (created on first change, git-ignored)     |
-| `PLAN.md`        | This file                                                 |
+| --------------- | --------------------------------------------------------- |
+| `run.sh`        | The TUI (`./cli.sh wsl`), `--list`, `--help`              |
+| `tool.conf`     | Module metadata: name, description, entry, `group=system` |
+| `frames.sh`     | Frame fixtures for `check-frames.sh`                      |
+| `settings.conf` | UI preferences (created on first change, git-ignored)     |
+| `PLAN.md`       | This file                                                 |
 
 No new files are planned: Kali support lives in `run.sh` + `frames.sh`
 (sheet 04), unless K1 proves a helper belongs in `lib/` beside `lib/tui.sh`
@@ -25,9 +25,9 @@ No new files are planned: Kali support lives in `run.sh` + `frames.sh`
 
 ## Status at a glance
 
-| #   | Task                                        | Status |
-| --- | ------------------------------------------- | ------ |
-| K16 | Docs (AGENTS §5v, tools.md, CHANGELOG)      | active |
+| #   | Task                                   | Status |
+| --- | -------------------------------------- | ------ |
+| K16 | Docs (AGENTS §5v, tools.md, CHANGELOG) | active |
 
 ## Next step
 
@@ -74,7 +74,7 @@ prompts; touching `docker-desktop` or any managed distro.
   sound toggle, interactive password handoff. `kali-linux-large` and
   the Windows Terminal profile (K12) are separate, confirm-gated extras.
 - **No stored secrets:** Kali login, `sudo` inside Kali, VNC (`kex
-  --passwd`, Win) and RDP/ESM passwords are always typed inside the
+--passwd`, Win) and RDP/ESM passwords are always typed inside the
   distro/Win-KeX prompt via `run_tty`. The tool shows commands
   (`run_shown`) but never reads, echoes to a file, or saves a password.
 - **Never start a stopped distro to probe it** (existing rule for
@@ -120,7 +120,7 @@ prompts; touching `docker-desktop` or any managed distro.
   kernel 6.18.58.1-1, Windows 10.0.26200.10250; `wsl.exe -l -v` shows
   only `docker-desktop` (stopped, v2, default). No Kali installed yet.
   `wsl.exe --help` confirms `--install --from-file/--location/--name/
-  --version/--no-launch/--web-download/--fixed-vhd/--vhd-size` and
+--version/--no-launch/--web-download/--fixed-vhd/--vhd-size` and
   `--manage --move/--set-sparse/--set-default-user/--resize/--compact`.
 
 ### Tasks
@@ -241,7 +241,7 @@ unchanged; `bash -n`/theme/frames (1146/0) pass. Live download at K16.
   `--location`). Kali's `--pre-release` note dates from Nov 2024;
   this host runs GA WSL 3.0.5.0, so K6 assumes GA works but keeps the
   graceful path: if `wsl.exe` refuses, show `wsl --update
-  --pre-release` as a manual, confirmed step — never run it silently.
+--pre-release` as a manual, confirmed step — never run it silently.
   Definitive check is the live K16 run.
 - **`kex` flags (only these will be offered):** modes `--win`
   (default; bare `kex` = Win), `--sl`, `--esm`; `-s`/`--sound`;

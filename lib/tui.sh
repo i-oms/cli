@@ -1337,7 +1337,7 @@ resolve_version() { # root -> TOOLBOX_VERSION: vX.Y.Z, vX.Y.Z+dev or dev
 # Update badge (DESIGN.md §5 Header): the newest release the toolbox's daily
 # check cached in <root>/.update-check (cli.sh owns that file and the network
 # check). Tools only read it here, once: builtins, no fork, no network.
-UPD_BADGE="" # vX.Y.Z when newer than this build's release, else ''
+UPD_BADGE=""       # vX.Y.Z when newer than this build's release, else ''
 upd_badge_read() { # root -> UPD_BADGE from the cache's latest= line
 	local f="$1/.update-check" k v latest=""
 	if [[ -r $f ]]; then
@@ -1354,8 +1354,8 @@ upd_badge_set() { # latest -> UPD_BADGE: latest when newer than TOOLBOX_VERSION'
 	[[ ${TOOLBOX_VERSION%+dev} =~ $re ]] || return 0
 	x=${BASH_REMATCH[1]} y=${BASH_REMATCH[2]} z=${BASH_REMATCH[3]}
 	[[ ${1:-} =~ $re ]] || return 0
-	if ((BASH_REMATCH[1] > x || (BASH_REMATCH[1] == x &&
-		(BASH_REMATCH[2] > y || (BASH_REMATCH[2] == y && BASH_REMATCH[3] > z))))); then
+	if ((BASH_REMATCH[1] > x || (BASH_REMATCH[1] == x && (\
+		BASH_REMATCH[2] > y || (BASH_REMATCH[2] == y && BASH_REMATCH[3] > z))))); then
 		UPD_BADGE=$1
 	fi
 	return 0
@@ -2290,7 +2290,7 @@ ROWC=()
 ROWA=""
 STW=10 AUXW=7 ROW_W=0
 XC_N=0 XC_NX=0 XC_W=() XC_R=() XC_J=() # shown extra columns: width, right-aligned, index in ROWC
-XV=() XVA=()                   # their values and the aux values, by visible row
+XV=() XVA=()                           # their values and the aux values, by visible row
 CW_KEY="" CW_NM=0 CW_ST=0 CW_AUX=0 CW_X=()
 
 cols_plain() { # row width : the fixed columns, no extras (narrow and compact)
@@ -2426,12 +2426,12 @@ SORT_C=()
 SORT_R=()
 SORT_KEEP=" "
 SKEY=""
-SORT_L=()      # the sorted heading by sheet: another column set drops the sort
-SORT_MAX=2000  # more rows than this keep the tool's order (a rebuild per key)
-LS_NM=()       # the rows as last sorted, with sheet and search: list_sort finds
-LS_ID=()       # the selected item in them again after a rescan
+SORT_L=()     # the sorted heading by sheet: another column set drops the sort
+SORT_MAX=2000 # more rows than this keep the tool's order (a rebuild per key)
+LS_NM=()      # the rows as last sorted, with sheet and search: list_sort finds
+LS_ID=()      # the selected item in them again after a rescan
 LS_AT=""
-COL_HITS=()    # the headings on screen, "first cell:last cell:column"
+COL_HITS=() # the headings on screen, "first cell:last cell:column"
 # Reads group, rank and text; writes them back with a key that sort(1) orders:
 # numbers with their units (1.4M, 0.09%, 2d 3h, 5 minutes ago) by value, other
 # text without case and with every number in it padded (web-2 before web-10).
@@ -2529,7 +2529,10 @@ list_sort() { # order F_* by the sheet's sort column; build_list calls it after 
 				[[ ${F_NAME[k]} == "$nm" ]] && ((F_IDX[k] < F_IDX[i])) && r=$((r + 1))
 			done
 		fi
-		((n)) || { ((j < 0 || F_IDX[i] < F_IDX[j])) && j=$i; continue; }
+		((n)) || {
+			((j < 0 || F_IDX[i] < F_IDX[j])) && j=$i
+			continue
+		}
 		((r == n)) && j=$i && break
 	done
 	((j >= 0)) && SEL=$j

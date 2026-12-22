@@ -1164,7 +1164,10 @@ row_cols() { # item index -> ROWC
 	3)
 		d=""
 		((BOOT_MS > 0)) && m=$((A_MS[i] * 100 / BOOT_MS))
-		[[ -n $m ]] && { ((m > 100)) && m=100; m+=%; }
+		[[ -n $m ]] && {
+			((m > 100)) && m=100
+			m+=%
+		}
 		for ((k = 0; k < ${#V_UNIT[@]}; k++)); do
 			[[ ${V_UNIT[k]} == "${A_UNIT[i]}" ]] || continue
 			svc_state "$k"

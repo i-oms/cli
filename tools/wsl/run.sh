@@ -97,11 +97,11 @@ ACT_OK=""
 CNT=(0 0 0)
 FX=${WSL_FIXTURES:-}
 
-WVER=""  # WSL package version (wsl --version line 1)
-KVER=""  # kernel version (line 2)
-WCONF="" # the .wslconfig path (unix form)
-WSL_DEFVER="" # default WSL version for new distros, 1|2|"" (wsl --status, K4)
-PF_FREE="" PF_TOT="" # install-drive free/total KiB (df of the config folder, K4)
+WVER=""                         # WSL package version (wsl --version line 1)
+KVER=""                         # kernel version (line 2)
+WCONF=""                        # the .wslconfig path (unix form)
+WSL_DEFVER=""                   # default WSL version for new distros, 1|2|"" (wsl --status, K4)
+PF_FREE="" PF_TOT=""            # install-drive free/total KiB (df of the config folder, K4)
 PF_TEXT=() PF_FAIL=0 PF_ARCH="" # kali_preflight() output (K4)
 
 # One entry per registered distro (scan_apply)
@@ -854,7 +854,7 @@ kali_preflight() { # name -> PF_TEXT ("ok|…"/"warn|…"/"fail|…"), PF_FAIL, 
 	fi
 	if [[ -z $WVER ]]; then
 		PF_TEXT+=("warn|WSL version unknown (wsl --version gave no number)")
-	elif [[ ${WVER%%.*} =~ ^[0-9]+$ ]] && (( ${WVER%%.*} >= 2 )); then
+	elif [[ ${WVER%%.*} =~ ^[0-9]+$ ]] && ((${WVER%%.*} >= 2)); then
 		PF_TEXT+=("ok|WSL $WVER")
 	else
 		PF_TEXT+=("warn|WSL $WVER is old — wsl --update may be needed for .wsl installs")
@@ -1187,8 +1187,10 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("t|start/stop" "D|default" "E|export" "I|import" "d|unregister" "K|shutdown" "c|compact" "m|move")
-		sel_gi && ((D_VER[GI] == 1)) && KK+=("u|upgrade to 2") ;;
+	0)
+		KK=("t|start/stop" "D|default" "E|export" "I|import" "d|unregister" "K|shutdown" "c|compact" "m|move")
+		sel_gi && ((D_VER[GI] == 1)) && KK+=("u|upgrade to 2")
+		;;
 	1) KK=("c|compact" "E|export" "K|shutdown") ;;
 	2) KK=("e|edit" "v|view" "K|shutdown") ;;
 	3)
@@ -1518,7 +1520,7 @@ do_upgrade() { # u : WSL 1 -> WSL 2 (--set-version, confirmed, background, resca
 }
 
 move_job() { # name windows-target stop : terminate when asked, then move
-	if (( $3 )); then
+	if (($3)); then
 		nt_nopc wsl.exe --terminate "$1" || return 1
 	fi
 	nt_nopc wsl.exe --manage "$1" --move "$2"
@@ -2023,7 +2025,10 @@ kali_refresh_probe() { # i : re-read the probe through a clean root shell; 0 ok,
 	local i=$1 n=${D_NAME[$1]} f
 	f=$(mktemp) || return 2
 	nt_nopc wsl.exe -d "$n" -u root -e sh -c "$KALI_PROBE" >"$f" 2>/dev/null
-	[[ -s $f ]] || { rm -f "$f"; return 2; }
+	[[ -s $f ]] || {
+		rm -f "$f"
+		return 2
+	}
 	parse_kali_probe "$f"
 	rm -f "$f"
 	[[ ${PV_OSID:-} == kali ]] || return 1
@@ -2042,7 +2047,10 @@ kali_ensure_running() { # i : start the distro if it is stopped; 0 running, 1 de
 	local i=$1 n=${D_NAME[$1]}
 	((D_RUN[i])) && return 0
 	printf '  %s%s is stopped — it must be running to change it inside.%s\n' "$YE" "$n" "$R"
-	confirm_yes "  Start $n now? [y/N] " || { term_close "start $n cancelled" "$MU"; return 1; }
+	confirm_yes "  Start $n now? [y/N] " || {
+		term_close "start $n cancelled" "$MU"
+		return 1
+	}
 	printf '\n'
 	if run_shown nt_nopc wsl.exe -d "$n" -e true; then
 		D_RUN[$i]=1
@@ -2070,7 +2078,10 @@ do_kali_kex_install() {
 	if [[ ${D_FREE[$i]} =~ ^[0-9]+$ && ${D_TOT[$i]} =~ ^[0-9]+$ ]] && ((D_TOT[$i] > 0 && D_FREE[$i] * 10 < D_TOT[$i])); then
 		printf '  %sOnly %s free of %s on %s — an install may fill the disk.%s\n' "$YE" \
 			"$(kb_human "$D_FREE[$i]")" "$(kb_human "$D_TOT[$i]")" "$(kb_human "$D_TOT[$i]")" "$R"
-		confirm_yes "  Continue anyway? [y/N] " || { term_close "cancelled" "$MU"; return; }
+		confirm_yes "  Continue anyway? [y/N] " || {
+			term_close "cancelled" "$MU"
+			return
+		}
 	fi
 	kali_ensure_running "$i" || return
 	kali_refresh_probe "$i"
@@ -2298,7 +2309,10 @@ wt_settings_path() { # -> WT_SP, the first Windows Terminal settings.json found
 		"$base/Packages/Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe/LocalState/settings.json" \
 		"$base/Microsoft/Windows Terminal/settings.json"; do
 		w2u "$c"
-		[[ -f $WU ]] && { WT_SP=$WU; return 0; }
+		[[ -f $WU ]] && {
+			WT_SP=$WU
+			return 0
+		}
 	done
 	return 1
 }
@@ -2325,9 +2339,18 @@ wt_write() { # file : WL back into it, in place (a symlinked settings.json stays
 	if ((WT_NL)); then
 		printf '%s\n' "${WL[@]}" >"$t" 2>/dev/null
 	else
-		{ ((n > 1)) && printf '%s\n' "${WL[@]:0:n-1}"; printf '%s' "${WL[n-1]}"; } >"$t" 2>/dev/null
-	fi || { rm -f -- "$t"; return 1; }
-	cat -- "$t" >"$f" 2>/dev/null || { rm -f -- "$t"; return 1; }
+		{
+			((n > 1)) && printf '%s\n' "${WL[@]:0:n-1}"
+			printf '%s' "${WL[n - 1]}"
+		} >"$t" 2>/dev/null
+	fi || {
+		rm -f -- "$t"
+		return 1
+	}
+	cat -- "$t" >"$f" 2>/dev/null || {
+		rm -f -- "$t"
+		return 1
+	}
 	rm -f -- "$t"
 }
 
@@ -2362,12 +2385,15 @@ wt_scan() { # WL -> WT_LO / WT_LE (lines of the profiles list's [ and ]), WT_OS 
 	for ((i = 0; i < n; i++)); do
 		case ${WL[i]} in *'"list"'*:*) break ;; esac
 	done
-	((i < n)) || { WT_ERR="settings.json has no profiles list"; return 1; }
+	((i < n)) || {
+		WT_ERR="settings.json has no profiles list"
+		return 1
+	}
 	for (( ; i < n; i++)); do
 		wt_strip "${WL[i]}"
 		for ((k = 0; k < ${#WS}; k++)); do
 			c=${WS:k:1}
-			if ((!seen)); then
+			if ((! seen)); then
 				[[ $c == '[' ]] && seen=1 d=1 WT_LO=$i
 				continue
 			fi
@@ -2379,7 +2405,10 @@ wt_scan() { # WL -> WT_LO / WT_LE (lines of the profiles list's [ and ]), WT_OS 
 			*)
 				d=$((d - 1))
 				[[ $c == '}' ]] && ((d == 1)) && WT_OE+=("$i")
-				((d == 0)) && { WT_LE=$i; return 0; }
+				((d == 0)) && {
+					WT_LE=$i
+					return 0
+				}
 				;;
 			esac
 		done
@@ -2392,18 +2421,33 @@ wt_find() { # guid -> WT_O, the index of the list object holding it (-1 = none);
 	local o g=-1 i
 	WT_O=-1
 	for ((i = WT_LO; i <= WT_LE; i++)); do
-		[[ ${WL[i]} == *"$1"* ]] && { g=$i; break; }
+		[[ ${WL[i]} == *"$1"* ]] && {
+			g=$i
+			break
+		}
 	done
 	((g >= 0)) || return 0
 	for ((o = 0; o < ${#WT_OS[@]}; o++)); do
 		((WT_OS[o] <= g && g <= WT_OE[o])) && WT_O=$o
 	done
-	((WT_O >= 0)) || { WT_ERR="the profile $1 sits outside the profiles list"; return 1; }
+	((WT_O >= 0)) || {
+		WT_ERR="the profile $1 sits outside the profiles list"
+		return 1
+	}
 	wt_trim "${WL[WT_OS[WT_O]]}"
-	[[ $WT_T == '{' ]] || { WT_ERR="the profile $1 does not start on its own line"; return 1; }
+	[[ $WT_T == '{' ]] || {
+		WT_ERR="the profile $1 does not start on its own line"
+		return 1
+	}
 	wt_trim "${WL[WT_OE[WT_O]]}"
-	[[ $WT_T == '}' || $WT_T == '},' ]] || { WT_ERR="the profile $1 does not end on its own line"; return 1; }
-	((WT_OS[WT_O] > WT_LO && WT_OE[WT_O] < WT_LE)) || { WT_ERR="the profile $1 shares a line with the list"; return 1; }
+	[[ $WT_T == '}' || $WT_T == '},' ]] || {
+		WT_ERR="the profile $1 does not end on its own line"
+		return 1
+	}
+	((WT_OS[WT_O] > WT_LO && WT_OE[WT_O] < WT_LE)) || {
+		WT_ERR="the profile $1 shares a line with the list"
+		return 1
+	}
 }
 
 wt_jesc() { # text -> JE, escaped for a JSON string
@@ -2416,7 +2460,7 @@ wt_profile_lines() { # mode distro user arch -> WP (the object's lines, no EOL, 
 	ind="    " in2="        "
 	if ((${#WT_OS[@]})); then
 		ind=${WL[WT_OS[0]]%%[![:space:]]*}
-		in2=${WL[WT_OS[0]+1]%%[![:space:]]*}
+		in2=${WL[WT_OS[0] + 1]%%[![:space:]]*}
 		((${#in2} > ${#ind})) || in2="$ind    "
 	else
 		ind="${WL[WT_LO]%%[![:space:]]*}    "
@@ -2477,7 +2521,10 @@ wt_put() { # mode distro user arch : add or replace that mode's profile in WL
 		rest=${WL[WT_LO]#*\[}
 		pre=${WL[WT_LO]%"$rest"}
 		wt_trim "$rest"
-		[[ $WT_T == ']'* ]] || { WT_ERR="the profiles list is on one line — add the profile in Windows Terminal"; return 1; }
+		[[ $WT_T == ']'* ]] || {
+			WT_ERR="the profiles list is on one line — add the profile in Windows Terminal"
+			return 1
+		}
 		for ((i = 0; i < WT_LO; i++)); do out+=("${WL[i]}"); done
 		out+=("$pre$eol")
 		for ((k = 0; k < ${#WP[@]}; k++)); do out+=("${WP[k]}$eol"); done
@@ -2485,7 +2532,10 @@ wt_put() { # mode distro user arch : add or replace that mode's profile in WL
 		for ((i = WT_LO + 1; i < ${#WL[@]}; i++)); do out+=("${WL[i]}"); done
 	else # append as the last profile
 		wt_trim "${WL[WT_LE]}"
-		[[ $WT_T == ']'* ]] || { WT_ERR="the profiles list does not end on its own line"; return 1; }
+		[[ $WT_T == ']'* ]] || {
+			WT_ERR="the profiles list does not end on its own line"
+			return 1
+		}
 		last=-1
 		((${#WT_OE[@]})) && last=${WT_OE[${#WT_OE[@]} - 1]}
 		WT_C=""
@@ -2494,7 +2544,10 @@ wt_put() { # mode distro user arch : add or replace that mode's profile in WL
 			case $WT_T in
 			'}') wt_comma "${WL[last]}" ;;
 			'},') ;;
-			*) WT_ERR="the last profile does not end on its own line — add the profile in Windows Terminal"; return 1 ;;
+			*)
+				WT_ERR="the last profile does not end on its own line — add the profile in Windows Terminal"
+				return 1
+				;;
 			esac
 		fi
 		for ((i = 0; i < WT_LE; i++)); do
@@ -2545,16 +2598,28 @@ wt_check() { # guid count : WL still parses as a list and holds that guid that m
 	for ((i = WT_LO; i <= WT_LE; i++)); do
 		[[ ${WL[i]} == *"$1"* ]] && c=$((c + 1))
 	done
-	((c == $2)) || { WT_ERR="the edit did not come out as expected — nothing written"; return 1; }
+	((c == $2)) || {
+		WT_ERR="the edit did not come out as expected — nothing written"
+		return 1
+	}
 }
 
 wt_commit() { # file : back the file up, then write WL into it; WT_ERR on failure
-	wt_backup "$1" || { WT_ERR="could not back up $1 — nothing written"; return 1; }
-	wt_write "$1" || { WT_ERR="could not write $1 — the backup is ${WT_BAK##*/}"; return 1; }
+	wt_backup "$1" || {
+		WT_ERR="could not back up $1 — nothing written"
+		return 1
+	}
+	wt_write "$1" || {
+		WT_ERR="could not write $1 — the backup is ${WT_BAK##*/}"
+		return 1
+	}
 }
 
 wt_save() { # file what : wt_commit, then close the action screen with the result
-	wt_commit "$1" || { term_close "$WT_ERR" "$RE"; return 1; }
+	wt_commit "$1" || {
+		term_close "$WT_ERR" "$RE"
+		return 1
+	}
 	term_close "$2 (backup: ${WT_BAK##*/})" "$GR"
 }
 
@@ -2566,7 +2631,10 @@ wt_ours() { # file [distro] -> WL, WT_FOUND (this tool's profile GUIDs; with a d
 		wt_guid "$m"
 		hit=0
 		for ((i = 0; i < ${#WL[@]}; i++)); do
-			[[ ${WL[i]} == *"$WG"* ]] && { hit=1; break; }
+			[[ ${WL[i]} == *"$WG"* ]] && {
+				hit=1
+				break
+			}
 		done
 		((hit)) || continue
 		if [[ -n ${2:-} ]]; then
@@ -2596,7 +2664,10 @@ wt_guard() { # key : the shared checks of p and P -> DX, WT_SP
 	}
 	sel_distro || return 1
 	need_fx_off || return 1
-	[[ ${D_KALI[$DX]:-no} != no ]] || { not_here "$1" "${D_NAME[$DX]} is not Kali"; return 1; }
+	[[ ${D_KALI[$DX]:-no} != no ]] || {
+		not_here "$1" "${D_NAME[$DX]} is not Kali"
+		return 1
+	}
 	wt_settings_path || {
 		toast "Windows Terminal settings.json not found — nothing to add the profile to" "$MU"
 		return 1
@@ -2611,7 +2682,10 @@ do_kali_wt_profile() { # p on the KALI sheet : add/update a Win-KeX profile in W
 	form_new
 	form_add wpm "mode" pick "$def" "window (--win) | seamless (--sl) | enhanced (--esm; the ARM64 default)" "win|sl|esm"
 	form_note "Adds or updates one \"Win-KeX <mode> ($n)\" profile in $WT_SP. It runs wsl.exe -d $n kex [--sl|--esm] --wtstart -s. The file is backed up beside itself first; P removes the profiles again."
-	form_run "Save profile" "" "" || { term_close "profile unchanged"; return; }
+	form_run "Save profile" "" "" || {
+		term_close "profile unchanged"
+		return
+	}
 	mode=$wpm
 	wt_read "$WT_SP"
 	if ! wt_put "$mode" "$n" "${D_KUSER[$i]:-}" "$KH_ARCH"; then
@@ -2634,7 +2708,10 @@ do_kali_wt_remove() { # P on the KALI sheet : remove this tool's Win-KeX profile
 		term_close "profiles kept"
 		return
 	}
-	wt_drop_ours || { term_close "$WT_ERR" "$RE"; return 1; }
+	wt_drop_ours || {
+		term_close "$WT_ERR" "$RE"
+		return 1
+	}
 	wt_save "$WT_SP" "removed ${#WT_FOUND[@]} Win-KeX profile(s) from Windows Terminal"
 }
 
@@ -2805,9 +2882,18 @@ do_kali_sessions() { # s on the KALI sheet : per-mode start/stop/reconnect/passw
 	need_fx_off || return
 	local i=$DX n=${D_NAME[$DX]}
 	local u=${D_KUSER[$i]:-root} def=win arch=$KH_ARCH
-	[[ ${D_KALI[$i]:-no} == yes ]] || { not_here s "start Kali to confirm it is Kali (r)"; return; }
-	((D_RUN[i])) || { not_here s "start Kali to manage Win-KeX"; return; }
-	[[ ${D_KEX[$i]:-no} == yes ]] || { not_here s "install Win-KeX first (w)"; return; }
+	[[ ${D_KALI[$i]:-no} == yes ]] || {
+		not_here s "start Kali to confirm it is Kali (r)"
+		return
+	}
+	((D_RUN[i])) || {
+		not_here s "start Kali to manage Win-KeX"
+		return
+	}
+	[[ ${D_KEX[$i]:-no} == yes ]] || {
+		not_here s "install Win-KeX first (w)"
+		return
+	}
 	[[ $arch == arm64 ]] && def=esm
 	term_open "Win-KeX sessions — $n"
 	local prc=0
@@ -2822,26 +2908,53 @@ do_kali_sessions() { # s on the KALI sheet : per-mode start/stop/reconnect/passw
 	form_add ksm "mode" pick "$def" "window (--win) | seamless (--sl) | enhanced (--esm; the ARM64 default)" "win|sl|esm"
 	form_add ksa "action" pick "start" "start (sound on) | start (sound off) | stop | reconnect (--start-client) | change password (--passwd)" "start|start-off|stop|reconnect|passwd"
 	form_add ksr "run as" yn n "root needs a second confirmation"
-	form_run "Win-KeX session" "" "" || { term_close "session cancelled"; return; }
+	form_run "Win-KeX session" "" "" || {
+		term_close "session cancelled"
+		return
+	}
 	local act=$ksa mode=$ksm root=$ksr pre ap=() ka=() lbl mlabel
 	if [[ $root == y ]]; then
-		confirm_yes "  Run the session as root in $n (sudo)? [y/N] " || { term_close "session cancelled"; return; }
+		confirm_yes "  Run the session as root in $n (sudo)? [y/N] " || {
+			term_close "session cancelled"
+			return
+		}
 		pre=(wsl.exe -d "$n" -u root -e)
 		ap=(sudo)
 	else
 		pre=(wsl.exe -d "$n" -u "$u" -e)
 	fi
 	case $mode in
-	win) ka=(--win); mlabel=window ;;
-	sl) ka=(--sl); mlabel=seamless ;;
-	esm) ka=(--esm); mlabel=enhanced ;;
+	win)
+		ka=(--win)
+		mlabel=window
+		;;
+	sl)
+		ka=(--sl)
+		mlabel=seamless
+		;;
+	esm)
+		ka=(--esm)
+		mlabel=enhanced
+		;;
 	esac
 	case $act in
-	start) ka+=(-s); lbl="started" ;;
+	start)
+		ka+=(-s)
+		lbl="started"
+		;;
 	start-off) lbl="started (sound off)" ;;
-	stop) ka+=(--stop); lbl="stopped" ;;
-	reconnect) ka+=(--start-client); lbl="reconnected" ;;
-	passwd) ka+=(--passwd); lbl="asked for a new password" ;;
+	stop)
+		ka+=(--stop)
+		lbl="stopped"
+		;;
+	reconnect)
+		ka+=(--start-client)
+		lbl="reconnected"
+		;;
+	passwd)
+		ka+=(--passwd)
+		lbl="asked for a new password"
+		;;
 	esac
 	[[ $mode == esm && $arch == arm64 && $act != stop && $act != passwd ]] && ka+=(--ip)
 	if [[ $act == stop && $root != y ]]; then
@@ -2937,9 +3050,9 @@ EOF
 		for ((i = 0; i < ${#D_NAME[@]}; i++)); do
 			[[ ${D_KALI[$i]:-no} == no ]] && continue
 			case ${D_KALI[$i]} in
-				yes)    verdict="yes ${D_KOSVER[$i]:-}" ;;
-				unknown) verdict="?" ;;
-				*)      verdict="-" ;;
+			yes) verdict="yes ${D_KOSVER[$i]:-}" ;;
+			unknown) verdict="?" ;;
+			*) verdict="-" ;;
 			esac
 			printf '  %-24s %-7s %-9s %-12s %s\n' \
 				"${D_NAME[$i]}" "$verdict" "${D_KOSVER[$i]:-}" "${D_KUSER[$i]:-}" "${D_KEX[$i]:-}"

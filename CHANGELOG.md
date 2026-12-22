@@ -702,6 +702,7 @@ on macOS or Linux.
 The items that audit left open (2026-12-16), tested with stubs on Git Bash and,
 for `firewall`, `users`, `db` and `bootstrap.sh`, on bash 3.2 in a container;
 not run on a Mac or against a live firewall, sudo or MySQL:
+
 - **`uninstall` asks before it deletes the install folder.** It names the
   folder (and says when it is a git checkout) and wants `y`; without a
   terminal the folder is kept unless `--yes` is given. The folder is also
