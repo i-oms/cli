@@ -11,7 +11,11 @@ works from a lone folder — the catalog, parsers and size helpers are all
 tool-local), `--help`/`-h` (header lines 5–20). No TTY → `--list`. Env:
 `DISK_ROOT` (EXPLORE's first folder, default `~`), `DISK_LARGE` (100M),
 `DISK_DUPE_MIN` (1M), `DISK_JOBS` (parallel `du` runs, 4), `DISK_EXCLUDES`,
-`DISK_BOOKMARKS`.
+`DISK_BOOKMARKS`, `DISK_TMO` (`--list` only: seconds per cache `du`, default
+60, `0` = no limit; `cache_job` runs the `du` under `watch_run` when
+`CACHE_TMO` > 0 and prints `P|i|-2`, which `--list` shows as `timeout` — a
+cache with several paths still adds the ones that finished to the total).
+The TUI measures without a limit (its sheet fills in live).
 
 **Sheets** (`1`–`5`): volumes (`df -kP` + `mount` for type/options, `df
 -iP` inodes on Linux; pseudo filesystems, size-0 mounts, macOS system

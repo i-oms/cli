@@ -9,6 +9,30 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`disk --list` no longer waits on a huge cache.** Each cache gets
+  `DISK_TMO` seconds to be measured (default 60, `0` = no limit); one that
+  takes longer shows `timeout` instead of a size. The TUI is unchanged.
+- **`runners`: the runner under each job.** Every row of the JOBS sheet
+  shows its runner's name as a dim second line (one line per job when the
+  list area is under 6 lines).
+
+### Changed
+
+- **Changelog: one section per release.** The entries of v1.2.1 to v1.3.5
+  moved from `[Unreleased]` into dated sections (text unchanged; `[1.2.1]`
+  also holds what came before that tag, back to 1.1).
+
+### Security
+
+- **`db`, `backup`: temp files inside a database container get a random
+  name** (`mktemp`), not `/tmp/.dbtool.<pid>` or a fixed name that another
+  process in the container could plant as a link first. Images without
+  `mktemp` keep the old name.
+
+## [1.3.5] — 2026-12-21
+
+### Added
+
 - **`runners`: job details from the worker logs.** The JOBS sheet shows
   each job with its repository and how long it took (`--list` gains TOOK
   and REPO). The detail pane adds the workflow, run number and attempt,
@@ -18,25 +42,63 @@ Notable user-facing changes. Format follows
   count, memory and CPU while the job runs, and average, longest and
   success rate for that job on the runner. Everything is read locally, in
   the background after the scan; GitHub is not contacted.
-- **`runners`: the runner under each job.** Every row of the JOBS sheet
-  shows its runner's name as a dim second line (one line per job when the
-  list area is under 6 lines).
 - **`runners`: a job's record on GitHub and current CPU.** `o` on a job
   asks GitHub for that run's job list: how long the job waited from created
   to started, its labels and link, and GitHub's step times (with "Set up
   job" and "Complete job"). A running job's CPU % is now measured over one
   second on Linux and Windows instead of a lifetime average (Windows had
   none).
+- **Update badge in every header.** While a newer release exists, every
+  tool's header shows `↑ vX.Y.Z` next to the version, until you update
+  (dismissing the popup does not hide it). Tools only read the toolbox's
+  cached result once at startup, so they never wait on the network.
+- **`wsl`: Kali Linux support (Windows).** Sheet 04 manages a Kali distro:
+  install (`wsl --install -d kali-linux`), set its default user, create its
+  first user, install/uninstall `kali-win-kex`, manage Win-KeX sessions
+  (window/seamless/enhanced, as the Kali user or root), add/update a
+  Windows Terminal Win-KeX profile per mode (`p`, `kex --wtstart -s`) and
+  remove it again (`P`); settings.json is backed up first and every other
+  profile is left as it was; a Kali rootfs imports with `I` and `Enter` then
+  creates its first user; unregistering Kali offers to delete its cached
+  images and Windows Terminal profiles and reports any leftover files; and `--list` now prints a Kali section (verdict,
+  version, user, kex).
+
+### Changed
+
+- **One theme for every tool.** Accent, colours and layout now live in the
+  toolbox's root `settings.conf`, so a change made with `s` in any tool
+  (or the toolbox menu) applies to all of them. Before, each tool kept its
+  own file, so one tool could show green on one machine and orange on
+  another. Old per-tool `settings.conf` files are ignored. A tool whose
+  folder runs outside the toolbox still uses its own file;
+  `TOOLBOX_THEME_FILE` overrides the path. Returning from a tool opened in
+  the toolbox (or from another tool) picks up a theme changed there.
+- **`toolbox update` is quieter.** On a terminal the fetch and the
+  fast-forward (or `--force` reset) run behind the shared spinner, and a
+  successful update no longer lists every commit it applied — it prints
+  only `Updated to <version>. Restart the toolbox to use it.` A failure
+  still shows git's own output, scripted (non-TTY) runs keep the plain
+  `fetching`/`updating` lines, and `update --check` still previews up to
+  ten commits.
+
+### Fixed
+
+- **Overlay boxes keep one background and no longer flicker.** Settings,
+  help and the update popup lost their navy surface after each color reset
+  inside a line, and every key press painted the screen under the box before
+  the box itself, so the box seemed to close and reopen. Each box row is now
+  merged into the screen row it covers and written once.
+
+## [1.3.4] — 2026-12-19
+
+### Added
+
 - **Update-available popup in the toolbox.** Opening `toolbox` checks the
   remote at most once a day in the background; when a newer `vX.Y.Z`
   release exists, a popup shows it (any key dismisses and snoozes that
   version on the build that dismissed it, so an older checkout still sees
   the release). `U` checks on demand; `TOOLBOX_NO_UPDATE_CHECK=1`
   disables the automatic check.
-- **Update badge in every header.** While a newer release exists, every
-  tool's header shows `↑ vX.Y.Z` next to the version, until you update
-  (dismissing the popup does not hide it). Tools only read the toolbox's
-  cached result once at startup, so they never wait on the network.
 - **`git`: tags, history and remotes (Repos sheets 05–07).** The Tags
   sheet lists every tag (annotated or lightweight, marked when it points
   at HEAD) with create (lightweight, or annotated with the message in your
@@ -72,6 +134,18 @@ Notable user-facing changes. Format follows
   preview contract (`c`), gc/object-count/reflog-expire housekeeping
   (`K`), stash creation from Stashes, clone options (depth, branch,
   single-branch, submodules) and new-repository init in the add menu.
+
+### Fixed
+
+- **`services` now asks before restarting a core service.** Restarting a unit
+  in its `CRITICAL` list (dbus, journald, networking, sshd, …) ran with no
+  warning; it now asks first like stop/mask/disable, and an sshd restart runs
+  `sshd -t` first when sshd is found.
+
+## [1.3.3] — 2026-12-18
+
+### Added
+
 - **`db`: search engines.** Elasticsearch, OpenSearch, Typesense and
   Meilisearch, grouped under their own heading on servers. Browse indexes,
   fields and documents (filter, order, count); manage indexes (create,
@@ -82,59 +156,9 @@ Notable user-facing changes. Format follows
   keys; and raw `METHOD /path` requests in the query runner. Everything
   goes through `curl` with TLS verified; deletes want the name typed, and
   read-only mode covers them too.
-- **`vpn`: WireGuard and Tailscale.** Tunnels, peers, configs and the system
-  around them on Linux, macOS and Windows. Bring a tunnel up or down, add a
-  peer (the next free address, its keys and a client config shown once),
-  edit and apply a config without dropping the tunnel, rotate a key,
-  remove a peer, ping, and pick a Tailscale exit node. Private and
-  preshared keys are never shown or passed as arguments, every change
-  backs the config up first, and the tunnel or peer your SSH session uses
-  wants its name typed.
-- **`wsl`: Kali Linux support (Windows).** Sheet 04 manages a Kali distro:
-  install (`wsl --install -d kali-linux`), set its default user, create its
-  first user, install/uninstall `kali-win-kex`, manage Win-KeX sessions
-  (window/seamless/enhanced, as the Kali user or root), add/update a
-  Windows Terminal Win-KeX profile per mode (`p`, `kex --wtstart -s`) and
-  remove it again (`P`); settings.json is backed up first and every other
-  profile is left as it was; a Kali rootfs imports with `I` and `Enter` then
-  creates its first user; unregistering Kali offers to delete its cached
-  images and Windows Terminal profiles and reports any leftover files; and `--list` now prints a Kali section (verdict,
-  version, user, kex).
-
-### Changed
-
-- **One theme for every tool.** Accent, colours and layout now live in the
-  toolbox's root `settings.conf`, so a change made with `s` in any tool
-  (or the toolbox menu) applies to all of them. Before, each tool kept its
-  own file, so one tool could show green on one machine and orange on
-  another. Old per-tool `settings.conf` files are ignored. A tool whose
-  folder runs outside the toolbox still uses its own file;
-  `TOOLBOX_THEME_FILE` overrides the path. Returning from a tool opened in
-  the toolbox (or from another tool) picks up a theme changed there.
-- **`toolbox update` is quieter.** On a terminal the fetch and the
-  fast-forward (or `--force` reset) run behind the shared spinner, and a
-  successful update no longer lists every commit it applied — it prints
-  only `Updated to <version>. Restart the toolbox to use it.` A failure
-  still shows git's own output, scripted (non-TTY) runs keep the plain
-  `fetching`/`updating` lines, and `update --check` still previews up to
-  ten commits.
-- **A short README.** Each tool's full section moved to
-  [docs/tools.md](docs/tools.md), and keys, installer options, update,
-  uninstall, settings and troubleshooting to [docs/guide.md](docs/guide.md).
-  Added `SECURITY.md`, a pull request template and a Sponsor button
-  (`.github/FUNDING.yml`).
 
 ### Fixed
 
-- **Overlay boxes keep one background and no longer flicker.** Settings,
-  help and the update popup lost their navy surface after each color reset
-  inside a line, and every key press painted the screen under the box before
-  the box itself, so the box seemed to close and reopen. Each box row is now
-  merged into the screen row it covers and written once.
-- **`services` now asks before restarting a core service.** Restarting a unit
-  in its `CRITICAL` list (dbus, journald, networking, sshd, …) ran with no
-  warning; it now asks first like stop/mask/disable, and an sshd restart runs
-  `sshd -t` first when sshd is found.
 - **`users`: sudo rules for other hosts no longer count.** A rule such as
   `bob db1 = (ALL) ALL` made bob an admin on every machine, so the last-admin
   guard could let the real last admin go. Host names, full names, wildcards,
@@ -144,6 +168,64 @@ Notable user-facing changes. Format follows
   account (`pwpolicy -disableuser`) now shows as disabled, no longer counts
   as an admin who can log in, and <kbd>t</kbd> enables it. <kbd>S</kbd> also
   reads the last day of failed SSH logins from the unified log.
+
+## [1.3.2] — 2026-12-17
+
+### Added
+
+- **`vpn`: WireGuard and Tailscale.** Tunnels, peers, configs and the system
+  around them on Linux, macOS and Windows. Bring a tunnel up or down, add a
+  peer (the next free address, its keys and a client config shown once),
+  edit and apply a config without dropping the tunnel, rotate a key,
+  remove a peer, ping, and pick a Tailscale exit node. Private and
+  preshared keys are never shown or passed as arguments, every change
+  backs the config up first, and the tunnel or peer your SSH session uses
+  wants its name typed.
+- **`db`: a query runner.** <kbd>R</kbd> runs SQL or Redis commands on the
+  current server and database, typed on one line or written in your editor,
+  and shows the result as the engine prints it. A new **queries** sheet
+  (<kbd>7</kbd>) keeps saved queries and the last 100 runs: run again, edit,
+  save by name, export one `SELECT` to CSV. Reads run at once, changes ask
+  first, and `DROP`, `TRUNCATE` or a `DELETE` / `UPDATE` without `WHERE` need
+  the database name typed. Reads run under the server's read-only guard, so
+  a function that writes is caught and asked about. <kbd>W</kbd> (or
+  `DB_READONLY=1`) turns on a read-only mode that the server enforces too. A query that looks like it holds
+  a password is never written to the history.
+- **`health`: five more security checks.** Weak `authorized_keys` (DSA, short
+  RSA), sudo rules without a password or with full rights, accounts with an
+  empty password, loose modes on `~/.ssh` and private keys, and fail2ban
+  installed but not running. What cannot be read without root is `unknown`,
+  never `ok`. Sudo rules follow sudoers' own grammar (aliases, host lists,
+  includes), and a rule for a shell, `su` or another way to a root shell counts
+  as full sudo. `f` on the overview shows only the security checks.
+
+### Changed
+
+- **A short README.** Each tool's full section moved to
+  [docs/tools.md](docs/tools.md), and keys, installer options, update,
+  uninstall, settings and troubleshooting to [docs/guide.md](docs/guide.md).
+  Added `SECURITY.md`, a pull request template and a Sponsor button
+  (`.github/FUNDING.yml`).
+
+## [1.3.1] — 2026-12-16
+
+### Added
+
+- **`O` jumps to the related tool**: ports → firewall or docker, proc → docker,
+  docker and services → logs, nginx → ssl. `q` comes back to where you were.
+- **Text can be selected and copied.** `Ctrl-T` in any tool, the log viewer, a
+  form or a command's output freezes the screen and gives the mouse back to the
+  terminal, so a normal drag selects. `Tab` there shows the selected item's
+  details alone with long values in full. `Esc` returns.
+
+### Changed
+
+- **`L` opens the log instead of only following it** (docker, nginx, services,
+  runners, cron, users, firewall). It starts at the newest line; `f` follows
+  live and `Ctrl-C` comes back.
+
+### Fixed
+
 - **`health`: `q` and `Q` work in a tool opened from a finding.** The tool ran as
   if started alone: `q` ended on an extra "press Enter" screen and `Q` did not
   quit the toolbox.
@@ -167,6 +249,50 @@ Notable user-facing changes. Format follows
   the primary key. A table without one says that its order is not fixed.
 - **Cut lists say so.** `db` tables, objects and Redis keys and `disk` large
   files and duplicates show `+ more` in the footer, and `+` loads further.
+
+### Security
+
+- **`firewall`: presets and restores go through the lockout guard.** Over SSH,
+  a preset that would cut the session, and every restore, wants the port typed.
+- **`firewall`: "kept" is only said when it is true.** The undo timer runs while
+  a slow change is applied, so it could fire with the keep question still open
+  and a "y" then reported the undone change as kept. The question now waits
+  only for the time left, and a late answer says the change was undone. A
+  failed undo is now said in red and left to the timer (it was reported as
+  rolled back).
+- **`users`: a NOPASSWD rule needs a final yes.** Accounts with only some
+  commands are shown as `limited` and no longer count as an admin for the
+  last-admin guard, unverified group membership is shown as `sudo?`, and
+  `ALL, !bob` no longer makes bob an admin.
+- **`db`: the MySQL password file is removed when the client is stopped**, on
+  the host and inside containers. Only SIGKILL leaves it behind.
+- **`agents`: npm is not retried with `sudo` without asking.**
+- **`hosts`: imports are https only**, and curl refuses a redirect to http
+  (wget, used when curl is missing, has no portable option for that).
+- **`bootstrap.sh`: a download cut off half-way does nothing** instead of
+  running the part that arrived.
+
+Fixed earlier:
+
+## [1.3.0] — 2026-12-15
+
+### Changed
+
+- **Actions stay in the app.** New, edit, remove, logs, views and command output
+  no longer drop to the plain terminal: every action opens a themed screen with
+  input fields, Yes / No dialogs (No by default), hidden password entry, a file
+  picker, scrollable command output and a built-in viewer with search (`less`
+  is no longer used). Questions that belong together are one-page forms with
+  checks, in every tool that creates or edits something: a wrong answer names
+  the field to fix instead of cancelling, only the fields that apply are
+  shown, and schedules (`cron`, `backup`) preview their next runs. Long lists open in full before a delete is
+  confirmed. Shells and editors still get the whole terminal.
+- **`users` edits an account on one page.** `e` shows name, shell, home and
+  groups together and applies only what changed; it now says so when a change
+  failed. `services` `e` on Windows works the same way.
+
+### Fixed
+
 - **runners no longer runs a runner account's files as root.** As root on Linux,
   the list ran each runner's program, and removal and service steps ran its
   scripts, as root, although a job can rewrite them. They now run as the
@@ -201,61 +327,14 @@ Notable user-facing changes. Format follows
 - **`Esc` cancels the running job.** A scan stops at once; an action asks for a
   second `Esc`, since it may be half done. After 10 s the status line shows the
   elapsed time and the hint.
-- **runners finds service-installed runners anywhere.** Runners installed as
-  systemd services outside `~/actions-runners` (for example
-  `/opt/actions-runners/runner-N` from a provisioning script) were not
-  listed. The tool now also reads `/etc/systemd/system/actions.runner.*.service`
-  and lists each unit's `WorkingDirectory=` folder (`RUNNERS_UNITS` overrides
-  the unit folder, for tests).
+- `install` / `uninstall` default to the `toolbox` shim already on `PATH`
+  instead of re-guessing a directory, so `toolbox uninstall` also removes a
+  command installed into a custom `--bin` folder.
 
-### Changed
-
-- **`L` opens the log instead of only following it** (docker, nginx, services,
-  runners, cron, users, firewall). It starts at the newest line; `f` follows
-  live and `Ctrl-C` comes back.
-- **Actions stay in the app.** New, edit, remove, logs, views and command output
-  no longer drop to the plain terminal: every action opens a themed screen with
-  input fields, Yes / No dialogs (No by default), hidden password entry, a file
-  picker, scrollable command output and a built-in viewer with search (`less`
-  is no longer used). Questions that belong together are one-page forms with
-  checks, in every tool that creates or edits something: a wrong answer names
-  the field to fix instead of cancelling, only the fields that apply are
-  shown, and schedules (`cron`, `backup`) preview their next runs. Long lists open in full before a delete is
-  confirmed. Shells and editors still get the whole terminal.
-- **`users` edits an account on one page.** `e` shows name, shell, home and
-  groups together and applies only what changed; it now says so when a change
-  failed. `services` `e` on Windows works the same way.
-- **CI finishes in minutes.** `.github/workflows/ci.yml` runs
-  `check.sh --quick` (the slow `disk`, `logs` and `health --list` runs are
-  skipped; `disk --list` alone took over 45 minutes on a Windows host), the
-  frame check on Ubuntu only (`--no-frames` on macOS and Windows, where it
-  took over 10 minutes), and each check job times out after 15 minutes.
+## [1.2.9] — 2026-12-14
 
 ### Added
 
-- **`db`: a query runner.** <kbd>R</kbd> runs SQL or Redis commands on the
-  current server and database, typed on one line or written in your editor,
-  and shows the result as the engine prints it. A new **queries** sheet
-  (<kbd>7</kbd>) keeps saved queries and the last 100 runs: run again, edit,
-  save by name, export one `SELECT` to CSV. Reads run at once, changes ask
-  first, and `DROP`, `TRUNCATE` or a `DELETE` / `UPDATE` without `WHERE` need
-  the database name typed. Reads run under the server's read-only guard, so
-  a function that writes is caught and asked about. <kbd>W</kbd> (or
-  `DB_READONLY=1`) turns on a read-only mode that the server enforces too. A query that looks like it holds
-  a password is never written to the history.
-- **`health`: five more security checks.** Weak `authorized_keys` (DSA, short
-  RSA), sudo rules without a password or with full rights, accounts with an
-  empty password, loose modes on `~/.ssh` and private keys, and fail2ban
-  installed but not running. What cannot be read without root is `unknown`,
-  never `ok`. Sudo rules follow sudoers' own grammar (aliases, host lists,
-  includes), and a rule for a shell, `su` or another way to a root shell counts
-  as full sudo. `f` on the overview shows only the security checks.
-- **`O` jumps to the related tool**: ports → firewall or docker, proc → docker,
-  docker and services → logs, nginx → ssl. `q` comes back to where you were.
-- **Text can be selected and copied.** `Ctrl-T` in any tool, the log viewer, a
-  form or a command's output freezes the screen and gives the mouse back to the
-  terminal, so a normal drag selects. `Tab` there shows the selected item's
-  details alone with long values in full. `Esc` returns.
 - **Scrollable detail panes with graphs (every sheet tool).** A detail pane
   taller than the screen now scrolls instead of dropping fields from the
   middle: `]` or a click focuses it (`↑`/`↓`, `PgUp`/`PgDn`, `g`/`G`),
@@ -334,6 +413,45 @@ Notable user-facing changes. Format follows
   (elevated shell; `diskpart`), unregister behind a typed name, edit the
   config. `./cli.sh wsl --list` prints the tables; off Windows it says
   "Windows only" and exits 0.
+
+### Changed
+
+- **CI finishes in minutes.** `.github/workflows/ci.yml` runs
+  `check.sh --quick` (the slow `disk`, `logs` and `health --list` runs are
+  skipped; `disk --list` alone took over 45 minutes on a Windows host), the
+  frame check on Ubuntu only (`--no-frames` on macOS and Windows, where it
+  took over 10 minutes), and each check job times out after 15 minutes.
+
+### Fixed
+
+- **runners finds service-installed runners anywhere.** Runners installed as
+  systemd services outside `~/actions-runners` (for example
+  `/opt/actions-runners/runner-N` from a provisioning script) were not
+  listed. The tool now also reads `/etc/systemd/system/actions.runner.*.service`
+  and lists each unit's `WorkingDirectory=` folder (`RUNNERS_UNITS` overrides
+  the unit folder, for tests).
+- **No more silent freezes: slow steps show a busy state first.** Every
+  background job now draws its spinner line _before_ it forks (`bg_start`
+  marks itself busy while starting and calls `SPIN_DRAW`), so a key press
+  answers at once instead of after 0.25–1.2 s on Windows — this covers
+  every `quick` action and job starter in all tools. Short foreground
+  steps that must not cancel a running job show a `busy_note` toast first
+  (clipboard copies, starting ssh-agent, saving health's custom.conf, the
+  runners admin check, now asked once per run). `prog_end` no longer forks
+  `rm` after every scan (progress files live in the job's temp folder),
+  which removes a hitch on each proc/ports auto-refresh. git, runners and
+  net now show their step progress bars (the count was started inside the
+  job, where the screen never saw it). disk resolves paths without a
+  subshell, so moving, cleaning, renaming or deleting marked items no
+  longer freezes for seconds; hosts writes a toggle behind the spinner;
+  hosts `E`, firewall `B`, db rows and git trust open their screen before
+  any fork; the toolbox paints "opening <tool>…" before leaving raw mode
+  and keeps the tool's last screen until its own frame is ready.
+
+## [1.2.8] — 2026-12-14
+
+### Added
+
 - **`docker`: graphical container details and a structured inspect screen.**
   The container detail pane now draws CPU and memory as Disk-style meter
   bars (the System sheet's reclaimable space likewise) and, from a
@@ -344,6 +462,30 @@ Notable user-facing changes. Format follows
   scrollable inspect screen (State / Config / Environment with values /
   Labels / Mounts / Networks / Ports / Host / Size), and `v` keeps paging
   the raw `docker inspect` JSON. `--list` is unchanged.
+- **`db`: the USERS detail pane shows permissions.** Selecting a user now
+  shows a summary in the right pane without leaving the TUI: MySQL/MariaDB
+  schema and global privileges (plus a table-level grant count), Postgres
+  databases the role can connect to and its per-schema grants in the
+  current database, and Redis/Valkey ACL keys/commands/channels.
+  Summaries are aggregated per schema/database while scanning (capped by
+  construction); `v` still pages the full grants.
+
+### Fixed
+
+- **`db`: every Postgres database lists its own schemas.** DATABASES showed
+  only the current database's schemas, so a server with several databases
+  never showed the others' schemas without entering each one first. The
+  background scan now reads one schema query per connectable database (in
+  parallel) and lists each database's schemas under its own row; moving
+  the selection to another database — or one of its schemas — switches the
+  current database there (MySQL/MariaDB databases and Redis keyspaces
+  too), with tables and objects reloading in the background, and schema
+  view/drop/dump act in the schema's own database.
+
+## [1.2.7] — 2026-12-13
+
+### Added
+
 - **`check-frames.sh`: the frame-layout sweep is a committed harness.**
   `./check-frames.sh [--quick|--full] [target]` renders every tool's
   fixture states (`frames.sh` next to each entry, and at the root for the
@@ -366,37 +508,6 @@ Notable user-facing changes. Format follows
   (macOS also with `/bin/bash`); a PR merge landing on `main` is skipped —
   its PR run already checked the code. The release workflow's sanity step
   is now `bash check.sh --quick`.
-- **Determinate progress bar for every background job that can count
-  its steps.** A generic `prog_*` protocol in `lib/tui.sh`
-  (`prog_begin [TOTAL]` before `bg_start`, `prog_step` per finished
-  unit inside the job, `prog_total N` to set the total when it is only
-  known there, `prog_poll` on the busy tick, `prog_end` when the job
-  is collected) now covers every sheet tool: disk, net, runners, cron,
-  db, git, logs, agents, backup, docker and the sheet tools env,
-  firewall, hosts, nginx, ports, proc, services, ssh, ssl and users.
-  Jobs with no countable steps (a single command) keep the spinner.
-- **`health`: the footer shows scan progress.** While a scan runs, the busy
-  line gains a bar and a percent (`running the checks… ████░░░░░░ 42 %`)
-  counting the probes that have finished, so the roughly minute-long
-  Windows scan reads as progress instead of a hang. The count is read from
-  the collector's own capture files on the busy tick — builtins only, no
-  extra processes on the render path. Generic `BUSY_PCT` support also works
-  for any sheet tool that can count its job's steps (DESIGN.md §5); tools
-  that cannot keep the plain spinner.
-- **`health`: every detail pane explains its numbers with a graphic, and
-  the theme gains a Threshold ruler.** The inner pane of all five sheets
-  now pairs the value with a shared component from `lib/tui.sh`: a
-  percentage finding is a **Meter** bar colored by its own state (the new
-  optional code argument; the check's thresholds decide, not the bar's
-  75 / 90 levels), a days / hours / count finding is a **Threshold ruler**
-  (`──┼──●── 5d`) with the warn and crit limits as ticks, the CHECKS sheet
-  shows the same ruler as a threshold scale (`85 / 95`, or the live value
-  when the check has exactly one instance), CUSTOM findings get a
-  pass/fail sparkline, a HISTORY event draws its value against today's
-  limits (`today: warn >= 85 %`), and SCHEDULE rows show elapsed time
-  against the interval (`██████░░░ 12m of every 15 min`). `--list`,
-  `--check` and `--report` output is unchanged; the ruler appears in
-  DESIGN.md §5 for every tool.
 - **Tool groups in the dispatcher.** `tool.conf` takes an optional
   `group=` (`system`, `network`, `dev`, `data`; missing or unknown means
   `other`): the toolbox TUI gains group tabs beside `ALL` (←/→,
@@ -404,42 +515,8 @@ Notable user-facing changes. Format follows
   details pane shows the group, and `./cli.sh list` gains a `GROUP`
   column. Command names and the alphabetical `ALL` order are unchanged.
 
-- **`db`: the USERS detail pane shows permissions.** Selecting a user now
-  shows a summary in the right pane without leaving the TUI: MySQL/MariaDB
-  schema and global privileges (plus a table-level grant count), Postgres
-  databases the role can connect to and its per-schema grants in the
-  current database, and Redis/Valkey ACL keys/commands/channels.
-  Summaries are aggregated per schema/database while scanning (capped by
-  construction); `v` still pages the full grants.
-
 ### Fixed
 
-- **No more silent freezes: slow steps show a busy state first.** Every
-  background job now draws its spinner line _before_ it forks (`bg_start`
-  marks itself busy while starting and calls `SPIN_DRAW`), so a key press
-  answers at once instead of after 0.25–1.2 s on Windows — this covers
-  every `quick` action and job starter in all tools. Short foreground
-  steps that must not cancel a running job show a `busy_note` toast first
-  (clipboard copies, starting ssh-agent, saving health's custom.conf, the
-  runners admin check, now asked once per run). `prog_end` no longer forks
-  `rm` after every scan (progress files live in the job's temp folder),
-  which removes a hitch on each proc/ports auto-refresh. git, runners and
-  net now show their step progress bars (the count was started inside the
-  job, where the screen never saw it). disk resolves paths without a
-  subshell, so moving, cleaning, renaming or deleting marked items no
-  longer freezes for seconds; hosts writes a toggle behind the spinner;
-  hosts `E`, firewall `B`, db rows and git trust open their screen before
-  any fork; the toolbox paints "opening <tool>…" before leaving raw mode
-  and keeps the tool's last screen until its own frame is ready.
-- **`db`: every Postgres database lists its own schemas.** DATABASES showed
-  only the current database's schemas, so a server with several databases
-  never showed the others' schemas without entering each one first. The
-  background scan now reads one schema query per connectable database (in
-  parallel) and lists each database's schemas under its own row; moving
-  the selection to another database — or one of its schemas — switches the
-  current database there (MySQL/MariaDB databases and Redis keyspaces
-  too), with tables and objects reloading in the background, and schema
-  view/drop/dump act in the schema's own database.
 - **`fit_to` overflowed rows under a C locale.** After truncating with `…` it
   padded by `${BLANKS:0:$((w - ${#s}))}`; with byte-counted lengths (CI's Git
   Bash has no UTF-8 locale) the length went negative and bash emitted 598
@@ -457,6 +534,59 @@ Notable user-facing changes. Format follows
 - **cron: `@reboot` in `cl_sched_info` expanded an empty array.** Zero
   next runs are now joined explicitly, which also keeps `set -u` shells
   alive.
+
+## [1.2.6] — 2026-12-13
+
+### Added
+
+- **`health`: every detail pane explains its numbers with a graphic, and
+  the theme gains a Threshold ruler.** The inner pane of all five sheets
+  now pairs the value with a shared component from `lib/tui.sh`: a
+  percentage finding is a **Meter** bar colored by its own state (the new
+  optional code argument; the check's thresholds decide, not the bar's
+  75 / 90 levels), a days / hours / count finding is a **Threshold ruler**
+  (`──┼──●── 5d`) with the warn and crit limits as ticks, the CHECKS sheet
+  shows the same ruler as a threshold scale (`85 / 95`, or the live value
+  when the check has exactly one instance), CUSTOM findings get a
+  pass/fail sparkline, a HISTORY event draws its value against today's
+  limits (`today: warn >= 85 %`), and SCHEDULE rows show elapsed time
+  against the interval (`██████░░░ 12m of every 15 min`). `--list`,
+  `--check` and `--report` output is unchanged; the ruler appears in
+  DESIGN.md §5 for every tool.
+
+## [1.2.5] — 2026-12-12
+
+### Added
+
+- **Determinate progress bar for every background job that can count
+  its steps.** A generic `prog_*` protocol in `lib/tui.sh`
+  (`prog_begin [TOTAL]` before `bg_start`, `prog_step` per finished
+  unit inside the job, `prog_total N` to set the total when it is only
+  known there, `prog_poll` on the busy tick, `prog_end` when the job
+  is collected) now covers every sheet tool: disk, net, runners, cron,
+  db, git, logs, agents, backup, docker and the sheet tools env,
+  firewall, hosts, nginx, ports, proc, services, ssh, ssl and users.
+  Jobs with no countable steps (a single command) keep the spinner.
+- **`health`: the footer shows scan progress.** While a scan runs, the busy
+  line gains a bar and a percent (`running the checks… ████░░░░░░ 42 %`)
+  counting the probes that have finished, so the roughly minute-long
+  Windows scan reads as progress instead of a hang. The count is read from
+  the collector's own capture files on the busy tick — builtins only, no
+  extra processes on the render path. Generic `BUSY_PCT` support also works
+  for any sheet tool that can count its job's steps (DESIGN.md §5); tools
+  that cannot keep the plain spinner.
+
+### Changed
+
+- **A busy tick repaints only the footer status line.** While a background
+  job runs, a spinner tick rewrites just that line (`sheet_spin_draw` in
+  `lib/tui.sh`, `agents_spin_draw` in the agents tool) instead of the
+  whole frame; the frame above it does not redraw. Frames stay
+  byte-identical. `trace_progress` in the net tool documents why its
+  whole-file re-read is bounded by the trace hop cap and left as is.
+
+### Fixed
+
 - **`health`: a scan no longer looks stuck.** Findings stream in as each
   probe finishes instead of arriving all at once after the slowest one —
   on a busy Windows host the fast checks (time sync, firewall, scheduled
@@ -464,6 +594,84 @@ Notable user-facing changes. Format follows
   still running, instead of the sheet sitting at 99 % until it ends. The
   footer progress bar is unchanged; the foreground `--list` / `--check`
   output is identical.
+- **`disk`: start-up no longer measures every cache, and a long measurement
+  no longer glitches the list.** Opening the tool measured every cache path
+  (including `%TEMP%`, 30 s+ on Windows) before the first frame; now only the
+  volumes are scanned at start, and the caches are measured in the background
+  when the CACHES sheet is opened (again on `R`/`r`, after a clean, or when an
+  interrupted job is queued again), one path per `du`, so sizes fill in entry
+  by entry. The progress reader re-read the whole job file from byte 0 every
+  tick and parsed a half-written last line, which cost O(n²) reads and left a
+  truncated row on screen; it now reads only what was appended (a persistent
+  file position) and carries a partial line to the next tick. `--list` still
+  measures everything in the foreground.
+
+## [1.2.4] — 2026-12-11
+
+### Added
+
+- **`runners`: GitHub Actions self-hosted runners (`RUN-021`).** Create a
+  runner in one flow — repository or organization, name, labels, group,
+  ephemeral — with the newest runner release downloaded and checked against
+  its published SHA-256, registered, and installed as a service (systemd,
+  launchd, a Windows service from an elevated shell) or started in the
+  background. Sheets for the runners on this machine (start/stop, restart,
+  service on/off, follow logs, `.env`, labels, clean the work folder,
+  remove), the registrations GitHub has for the same repositories and
+  organizations (delete a leftover one), recent jobs with their logs, and
+  setup. Tokens come from `gh` or `GH_TOKEN`, or are pasted; they are never
+  stored and reach the runner through the environment, not a command line.
+  Nothing contacts GitHub until sheet 02 is opened or an action needs it.
+  Verified with a stub runner package and stub `gh` / `curl` in a Linux
+  container (64 action checks) and on Windows Git Bash; **not** verified
+  against GitHub itself: no real runner was downloaded or registered.
+- **`logs`: a Logs Manager (`LOG-019`).** One list for log files (rotated
+  copies folded in, `.gz`/`.bz2`/`.xz`/`.zst` read on the fly), journald
+  units, docker containers, Windows event log channels and the macOS
+  unified log, plus your own watched files and folders (`i`). `Enter`
+  views, `f` follows, `F` searches the marked sources by text or regex,
+  time window (`1h`, `today`, `2026-12-10 10:00..11:00`) and severity, `D`
+  exports a window to a file. The **errors** sheet counts errors and
+  warnings of the last hour and day per source in one background pass and
+  lists the most repeated messages with numbers collapsed. The **space**
+  sheet shows what the logs cost (rotated copies, logrotate rules, journald
+  limits, containers without `max-size`) and cleans up behind
+  confirmations: `x` empty in place, `d` delete rotated copies older than N
+  days, `z` compress, `R` force logrotate, `c` journal vacuum. Searches can
+  be saved with a threshold: `toolbox logs --check NAME` prints the count
+  and exits 1 when it is over, for cron or monitoring. Root-only logs are
+  read through `sudo` only after `S`; changes are refused outside the log
+  folders and on symlinks; control characters in log lines never reach the
+  terminal. Verified on Windows Git Bash (real event log, read-only),
+  Debian (mawk, a real journald, logrotate, sudo) and Alpine (busybox);
+  the macOS backend only against recorded-format fixtures.
+- **health** (`HLT-020`): a new Health tool — one status sheet for the
+  machine. About two dozen read-only checks (load, memory, swap, disk and
+  inodes, mounts, failed services, zombies, top processes, time sync,
+  updates, reboot, uptime, TLS certificates, firewall, sshd, risky ports,
+  Docker, backup results, failed timers / tasks, failed logins, expiring
+  accounts; DNS and outbound only with network checks on) on Linux, macOS
+  and Windows; thresholds, per-volume overrides and mutes in
+  `checks.conf`; custom command / HTTP / TCP / TLS checks that only run
+  from a confirmed `custom.conf`; a history with sparklines and state
+  changes; `--check` (exit 0 / 1 / 2) for cron, `--report [--md]`, and a
+  scheduled check with a notify hook through `lib/sched.sh`. `Enter` on a
+  finding opens the tool that owns it.
+
+### Changed
+
+- **`ssl`: optional "more options" step in the request wizard (`i`, `E`).**
+  After the staging question (still default no, so a request is a production
+  certificate unless you say otherwise) `y` asks for the account e-mail, the
+  key size or curve, a certbot certificate name, the DNS wait for the API
+  method, an acme.sh DNS alias domain and a preferred chain; Enter skips the
+  step and the request is exactly what it was. Checked with stub `certbot`
+  and `acme.sh` (argv for both engines, bad e-mail and key size refused);
+  the DNS-wait flag and a real request were not run.
+- **Repos: a `?` after ahead/behind** (`=?`, `-3?`) in the table and
+  `--list` when the last fetch is over a month old or there was none.
+- README: the `env` examples render as a code block again (two zero-width
+  spaces broke the fence).
 
 ### Security
 
@@ -474,29 +682,6 @@ on macOS or Linux.
 The items that audit left open (2026-12-16), tested with stubs on Git Bash and,
 for `firewall`, `users`, `db` and `bootstrap.sh`, on bash 3.2 in a container;
 not run on a Mac or against a live firewall, sudo or MySQL:
-
-- **`firewall`: presets and restores go through the lockout guard.** Over SSH,
-  a preset that would cut the session, and every restore, wants the port typed.
-- **`firewall`: "kept" is only said when it is true.** The undo timer runs while
-  a slow change is applied, so it could fire with the keep question still open
-  and a "y" then reported the undone change as kept. The question now waits
-  only for the time left, and a late answer says the change was undone. A
-  failed undo is now said in red and left to the timer (it was reported as
-  rolled back).
-- **`users`: a NOPASSWD rule needs a final yes.** Accounts with only some
-  commands are shown as `limited` and no longer count as an admin for the
-  last-admin guard, unverified group membership is shown as `sudo?`, and
-  `ALL, !bob` no longer makes bob an admin.
-- **`db`: the MySQL password file is removed when the client is stopped**, on
-  the host and inside containers. Only SIGKILL leaves it behind.
-- **`agents`: npm is not retried with `sudo` without asking.**
-- **`hosts`: imports are https only**, and curl refuses a redirect to http
-  (wget, used when curl is missing, has no portable option for that).
-- **`bootstrap.sh`: a download cut off half-way does nothing** instead of
-  running the part that arrived.
-
-Fixed earlier:
-
 - **`uninstall` asks before it deletes the install folder.** It names the
   folder (and says when it is a git checkout) and wants `y`; without a
   terminal the folder is kept unless `--yes` is given. The folder is also
@@ -544,77 +729,10 @@ uninstall` removed the clone without a question.
 - **`firewall`: the rollback timer logs a failed restore as
   `ROLLBACK FAILED`**, not as "rolled back".
 
-### Changed
-
-- **A busy tick repaints only the footer status line.** While a background
-  job runs, a spinner tick rewrites just that line (`sheet_spin_draw` in
-  `lib/tui.sh`, `agents_spin_draw` in the agents tool) instead of the
-  whole frame; the frame above it does not redraw. Frames stay
-  byte-identical. `trace_progress` in the net tool documents why its
-  whole-file re-read is bounded by the trace hop cap and left as is.
-- **`ssl`: optional "more options" step in the request wizard (`i`, `E`).**
-  After the staging question (still default no, so a request is a production
-  certificate unless you say otherwise) `y` asks for the account e-mail, the
-  key size or curve, a certbot certificate name, the DNS wait for the API
-  method, an acme.sh DNS alias domain and a preferred chain; Enter skips the
-  step and the request is exactly what it was. Checked with stub `certbot`
-  and `acme.sh` (argv for both engines, bad e-mail and key size refused);
-  the DNS-wait flag and a real request were not run.
-- **Repos: a `?` after ahead/behind** (`=?`, `-3?`) in the table and
-  `--list` when the last fetch is over a month old or there was none.
-- README: the `env` examples render as a code block again (two zero-width
-  spaces broke the fence).
+## [1.2.3] — 2026-12-09
 
 ### Added
 
-- **`runners`: GitHub Actions self-hosted runners (`RUN-021`).** Create a
-  runner in one flow — repository or organization, name, labels, group,
-  ephemeral — with the newest runner release downloaded and checked against
-  its published SHA-256, registered, and installed as a service (systemd,
-  launchd, a Windows service from an elevated shell) or started in the
-  background. Sheets for the runners on this machine (start/stop, restart,
-  service on/off, follow logs, `.env`, labels, clean the work folder,
-  remove), the registrations GitHub has for the same repositories and
-  organizations (delete a leftover one), recent jobs with their logs, and
-  setup. Tokens come from `gh` or `GH_TOKEN`, or are pasted; they are never
-  stored and reach the runner through the environment, not a command line.
-  Nothing contacts GitHub until sheet 02 is opened or an action needs it.
-  Verified with a stub runner package and stub `gh` / `curl` in a Linux
-  container (64 action checks) and on Windows Git Bash; **not** verified
-  against GitHub itself: no real runner was downloaded or registered.
-
-- **`logs`: a Logs Manager (`LOG-019`).** One list for log files (rotated
-  copies folded in, `.gz`/`.bz2`/`.xz`/`.zst` read on the fly), journald
-  units, docker containers, Windows event log channels and the macOS
-  unified log, plus your own watched files and folders (`i`). `Enter`
-  views, `f` follows, `F` searches the marked sources by text or regex,
-  time window (`1h`, `today`, `2026-12-10 10:00..11:00`) and severity, `D`
-  exports a window to a file. The **errors** sheet counts errors and
-  warnings of the last hour and day per source in one background pass and
-  lists the most repeated messages with numbers collapsed. The **space**
-  sheet shows what the logs cost (rotated copies, logrotate rules, journald
-  limits, containers without `max-size`) and cleans up behind
-  confirmations: `x` empty in place, `d` delete rotated copies older than N
-  days, `z` compress, `R` force logrotate, `c` journal vacuum. Searches can
-  be saved with a threshold: `toolbox logs --check NAME` prints the count
-  and exits 1 when it is over, for cron or monitoring. Root-only logs are
-  read through `sudo` only after `S`; changes are refused outside the log
-  folders and on symlinks; control characters in log lines never reach the
-  terminal. Verified on Windows Git Bash (real event log, read-only),
-  Debian (mawk, a real journald, logrotate, sudo) and Alpine (busybox);
-  the macOS backend only against recorded-format fixtures.
-- **health** (`HLT-020`): a new Health tool — one status sheet for the
-  machine. About two dozen read-only checks (load, memory, swap, disk and
-  inodes, mounts, failed services, zombies, top processes, time sync,
-  updates, reboot, uptime, TLS certificates, firewall, sshd, risky ports,
-  Docker, backup results, failed timers / tasks, failed logins, expiring
-  accounts; DNS and outbound only with network checks on) on Linux, macOS
-  and Windows; thresholds, per-volume overrides and mutes in
-  `checks.conf`; custom command / HTTP / TCP / TLS checks that only run
-  from a confirmed `custom.conf`; a history with sparklines and state
-  changes; `--check` (exit 0 / 1 / 2) for cron, `--report [--md]`, and a
-  scheduled check with a notify hook through `lib/sched.sh`. `Enter` on a
-  finding opens the tool that owns it.
 - **`disk`: a file manager (sheet 06 FILES).** Browse any folder without
   waiting for sizes (one `ls`, folders first, sort by name / size / date /
   type with `S`, hidden entries on `.`), mark entries with `Space`, and
@@ -650,36 +768,6 @@ uninstall` removed the clone without a question.
   saved; `i` can still add the folder to `roots.conf`. Skipped for `/` and
   drive roots; `GIT_TOOL_HERE=0` turns it off.
 
-### Fixed
-
-- **`disk`: start-up no longer measures every cache, and a long measurement
-  no longer glitches the list.** Opening the tool measured every cache path
-  (including `%TEMP%`, 30 s+ on Windows) before the first frame; now only the
-  volumes are scanned at start, and the caches are measured in the background
-  when the CACHES sheet is opened (again on `R`/`r`, after a clean, or when an
-  interrupted job is queued again), one path per `du`, so sizes fill in entry
-  by entry. The progress reader re-read the whole job file from byte 0 every
-  tick and parsed a half-written last line, which cost O(n²) reads and left a
-  truncated row on screen; it now reads only what was appended (a persistent
-  file position) and carries a partial line to the next tick. `--list` still
-  measures everything in the foreground.
-- **`db`: wide table rows could not be scrolled sideways.** A page of rows
-  short enough to fit on the screen but wider than it was printed cut off at
-  the right edge (`less -F` quits as soon as the height fits), so columns
-  past the edge were unreachable. Such a page now opens in `less` without
-  `-F`: `←`/`→` scroll the columns, `q` returns to the row prompt. Pages
-  that fit both ways are still printed directly. The fix is in the shared
-  `page` helper (`lib/tui.sh`), so any table output paged with `-S` gets it.
-
-### Removed
-
-- **`ssl`: self-signed certificates, CSRs, PFX export, the files and hosts
-  sheets and the openssl tools.** Self-signed certificates are no use in
-  production; the tool now covers Let's Encrypt only. Files already in
-  `tools/ssl/certs/` are left alone, `--renew-due` only prints a notice
-  (exit 0) so an old daily job does not fail, and the setup sheet offers to
-  remove that job.
-
 ### Changed
 
 - **`ssl` is now a Let's Encrypt manager, with acme.sh beside certbot and
@@ -698,7 +786,6 @@ uninstall` removed the clone without a question.
   `X` revoke. New **setup** sheet: install acme.sh (no root) or see how to
   install certbot, and turn either renewal job on. acme.sh is always asked
   for Let's Encrypt, not its default CA.
-
 - **`db`: objects are grouped by kind.** The objects sheet no longer mixes
   indexes, functions, procedures, aggregates, triggers, sequences and events
   in one list: each kind has its own heading (`INDEXES 3 ───`,
@@ -706,6 +793,27 @@ uninstall` removed the clone without a question.
   triggers show their table in the right-hand column; `f` still narrows the
   list to one kind, and a search keeps only the groups that match. The
   shared sheet layer gained these group headings (DESIGN.md §5).
+
+### Fixed
+
+- **`db`: wide table rows could not be scrolled sideways.** A page of rows
+  short enough to fit on the screen but wider than it was printed cut off at
+  the right edge (`less -F` quits as soon as the height fits), so columns
+  past the edge were unreachable. Such a page now opens in `less` without
+  `-F`: `←`/`→` scroll the columns, `q` returns to the row prompt. Pages
+  that fit both ways are still printed directly. The fix is in the shared
+  `page` helper (`lib/tui.sh`), so any table output paged with `-S` gets it.
+
+### Removed
+
+- **`ssl`: self-signed certificates, CSRs, PFX export, the files and hosts
+  sheets and the openssl tools.** Self-signed certificates are no use in
+  production; the tool now covers Let's Encrypt only. Files already in
+  `tools/ssl/certs/` are left alone, `--renew-due` only prints a notice
+  (exit 0) so an old daily job does not fail, and the setup sheet offers to
+  remove that job.
+
+## [1.2.2] — 2026-12-08
 
 ### Added
 
@@ -731,6 +839,56 @@ uninstall` removed the clone without a question.
   are read on Postgres 10 and older. Postgres views are listed with the
   tables. Sessions and users moved to sheets 5 and 6.
 
+### Changed
+
+- **Faster start-up and fewer stalls on Windows (every tool).** Each process
+  launch costs from tens of milliseconds to over a second on Git Bash, so the
+  hot paths no longer fork: the toolbox reads every `tool.conf` in one pass
+  (it ran `basename` plus three `$(…)` per tool — about 70 forks — on every
+  start, including before `./cli.sh <tool>` hands over); `cli.sh` and every
+  tool find their own folder with `cd` in the running shell instead of
+  `$(cd "$(dirname …)" && pwd)`; the duplicate `stty size` in every tool's
+  start-up is gone; `tput colors` is asked once (not at all for a
+  `*256color` `TERM`); the title gradient and the settings keys no longer run
+  a subshell; returning from an action reuses the saved terminal state and
+  sets raw mode in one `stty`. Every background job (scans, quick actions)
+  finishes with a marker file instead of an `mv`, one fork less per job.
+  Terminals that do not send `SIGWINCH` are polled for their size every 1, 2,
+  then 4 s while it stays the same (was every second idle and about twice a
+  second while a scan ran), so a key press no longer waits behind the poll.
+  Scans: `$EPOCHSECONDS` instead of `date +%s` (git, hosts, users, backup),
+  `$(<file)` instead of `$(cat file)` (users), no `tr` pipeline per Windows
+  group (users) or for the hosts-file drive letter (hosts), and the disk
+  cache catalog loads without a subshell. Measured on a Windows 11 host
+  while forks cost ~1.2 s each: `./cli.sh list` 102 s → 3.5 s,
+  `services --help` 9.7 s → 6.3 s. Verified: syntax, `check-theme`, both
+  portability audits, the gradient title byte-identical in all 15 color/
+  accent combinations, a `bg_start`/`bg_poll` round trip (finished and
+  died jobs) and the settings keys, `hosts`/`users`/`git --list` unchanged.
+  Not verified: a real TTY (resize back-off, the hand-off round trip) and
+  macOS `/bin/bash` 3.2 (reviewed by reading: `$(<f)` simply forks there).
+- **Follow-ups to the faster start-up (2026-12-08).** `--help` of every tool
+  reads its header with a bash loop instead of `sed | sed` (output
+  byte-identical for all 18 tools; a tool's `--help` 2.7 s → 0.45 s on the
+  slow Windows host). The `users` Windows scan is one PowerShell run
+  (`Get-LocalUser`, `Get-LocalGroup`, `Get-LocalGroupMember`) instead of
+  about 25 `net` launches: `users --list` 52 s → 6 s, the listing identical;
+  `net` remains the fallback (no PowerShell, a group PowerShell cannot
+  read, `USERS_WIN_SCAN=net`) and a never-set password now reads `Never`
+  (`net` printed the current time). The fork-free folder lookup no longer
+  leaves a starting directory it could not return to (deleted or closed):
+  tools then use the path as written, `cli.sh` and the disk tool resolve it
+  in a subshell. The scripts are recorded executable (`100755`) in git —
+  they were `100644`, so `./cli.sh` failed with "permission denied" on a
+  macOS/Linux clone. Not verified: the deleted-directory path after the
+  guard (read only), the PowerShell scan on a domain-joined or non-English
+  Windows, the `net` fallback for a single unreadable group (no such group
+  here), macOS and a real TTY.
+
+## [1.2.1] — 2026-12-05
+
+### Added
+
 - **New tool: `db`, a database manager** (`toolbox db`) for Postgres,
   MySQL/MariaDB, Redis and SQLite. Database containers are found in
   `docker ps` and used through `docker exec` (no client install, their own
@@ -745,7 +903,6 @@ uninstall` removed the clone without a question.
   restore into a new or existing database, vacuum/analyze/optimize, view DDL
   and grants, and open `psql`/`mysql`/`redis-cli`/`sqlite3` on the
   selection. User input never reaches SQL unquoted.
-
 - **New tool: `backup`, a backup manager** (`toolbox backup`). Jobs back up a
   folder (tar.gz archives with excludes, or rsync snapshots where unchanged
   files are hard links) or a database (postgres `pg_dump -Fc`, mysql/mariadb
@@ -758,7 +915,6 @@ uninstall` removed the clone without a question.
   check free space first, write to a temporary file and log every step.
   `toolbox backup --run ID` is what the scheduler calls; `--verify ID` checks
   the newest snapshot.
-
 - **New tool: `git` (Repos)** (`toolbox git`). Every git repository under
   the folders you list (`i` adds one, or clones a URL into one): state
   (dirty, ahead/behind, detached, conflict, rebase/merge in progress),
@@ -770,7 +926,6 @@ uninstall` removed the clone without a question.
   drop). `F` fetch and `P` fast-forward pull work on one repository or on
   every marked one, side by side, without prompts; pulls are refused on
   uncommitted changes. Scans never lock a repository or touch the network.
-
 - **New tool: `env`, a dev-environment manager** (`toolbox env`). Five
   sheets: runtimes (every copy of node, python, go, java, ruby, rust and 11
   more on PATH, which one wins and who installed it), versions (what nvm,
@@ -783,7 +938,6 @@ uninstall` removed the clone without a question.
   move and dedupe PATH entries, and add, edit or remove variables. Every
   profile change goes into one marked block, shown as a diff and backed up
   first; your own lines are never rewritten.
-
 - **New tool: `net`, a network toolkit** (`toolbox net`). Five sheets:
   interfaces (addresses, gateway, resolvers, MAC, MTU, DHCP lease, traffic,
   Wi-Fi signal), a DNS lookup console (A, AAAA, CNAME, MX, TXT, NS, SOA,
@@ -797,7 +951,6 @@ uninstall` removed the clone without a question.
   nothing leaves the machine until you ask, and the header shows when
   auto-checks or the public-IP lookup are on. Works with iproute2, busybox,
   net-tools, macOS and Windows (`ipconfig`, `netsh`, `nslookup`, `tracert`).
-
 - **New tool: `proc`, a process manager** (`toolbox proc`). Four sheets:
   top (sorted by CPU, memory, pid, name or CPU time), a foldable process
   tree, apps grouped by name, and the system (CPU and memory with history,
@@ -810,7 +963,6 @@ uninstall` removed the clone without a question.
   session's shell, terminal and SSH login and system processes need their
   pid typed back; other users' processes go through `sudo`. Linux (busybox
   too), macOS and Windows (PowerShell).
-
 - **New tool: `users`, an accounts manager** (`toolbox users`). Five
   sheets: users (who can log in, locked, expired, empty password; sudo
   and how it is granted; password age; last login; keys; what sshd's
@@ -825,7 +977,6 @@ uninstall` removed the clone without a question.
   in and the key your SSH session used are protected. Works with the
   shadow tools and BusyBox on Linux, `dscl` on macOS and `net user` on
   Windows (elevated). Verified live in Debian and Alpine containers.
-
 - **New tool: `firewall`, a firewall manager** (`toolbox firewall`). One
   view over ufw, firewalld, nftables, iptables, the macOS application
   firewall (pf read-only) and Windows Defender Firewall: status (on/off,
@@ -842,7 +993,6 @@ uninstall` removed the clone without a question.
   60 s unless you answer "keep" — also when the connection drops. Verified
   live in containers (ufw, nftables, iptables, firewalld, a sudo user); on
   Windows the real firewall was only read.
-
 - **New tool: `cron`, a scheduled-jobs manager** (`toolbox cron`). Four
   sheets: your crontab, system cron (`/etc/crontab`, `cron.d`, the
   `cron.daily`-style scripts), systemd timers (system and user, disabled
@@ -862,7 +1012,6 @@ uninstall` removed the clone without a question.
 - **Shared scheduler helpers (`lib/sched.sh`).** The ssl tool's auto-renew
   job (a tagged crontab line or Task Scheduler task) now uses a shared
   library that the cron and backup tools reuse; behaviour is unchanged.
-
 - **New tool: `disk`, a disk-space manager** (`toolbox disk`). Five sheets:
   volumes (size, used, free, a usage meter, type, options, inodes), explore
   (any folder, biggest first, folders measured in the background and filled
@@ -878,7 +1027,6 @@ uninstall` removed the clone without a question.
   reported; duplicates are compared byte by byte before one is removed;
   folders can be excluded from listings and searches. A shared **Meter**
   component (usage bar) joins the design system.
-
 - **New tool: `hosts`, the hosts file manager** (`toolbox hosts`). Four
   sheets: entries (one row per name, with duplicates and conflicts — the
   same name at two addresses, where the first line wins), groups (marked
@@ -898,7 +1046,6 @@ uninstall` removed the clone without a question.
   into one row, so a 50,000-line file opens as fast as a short one. The
   DNS-flush, resolver and elevation helpers are a new shared library,
   `lib/net.sh`, for the coming `net` tool.
-
 - **New tool: `ports`, what is listening and who owns it** (`toolbox
 ports`). Three sheets: listening ports (process, pid, user, uptime,
   command line, bound addresses, the systemd unit, the Docker container that
@@ -916,7 +1063,6 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
   `tasklist` (Windows). The parser is a shared library, `lib/ports.sh`, for
   the firewall and process tools to come; sheet tools can now refresh
   themselves on idle ticks (`IDLE_EVERY`, `sheet_idle`).
-
 - **New tool: `services`, a service manager** (`toolbox services`) for
   systemd (system and user), OpenRC, launchd and Windows services, with a
   read-only SysV fallback. Four sheets: services (failed first; state, start
@@ -932,7 +1078,6 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
 - **lib: `edit_file`** (open a file in the editor, `sudo -e` when it is not
   writable, report whether it changed) moved from the nginx tool to
   `lib/tui.sh` for the services tool.
-
 - **New tool: `ssh`, an SSH manager** (`toolbox ssh`). Five sheets: hosts
   from `~/.ssh/config` (and its `Include` files), key pairs, the agent,
   `known_hosts` and tunnels. Add, edit, duplicate, rename and remove hosts
@@ -950,7 +1095,6 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
   `r_root` and `pick_editor` now live in `lib/tui.sh` for every tool
   (nginx and ssl had their own copies); on Windows nothing is run through
   a `sudo` command any more.
-
 - **nginx: import your own config, copy and rename sites.** `I` adds a
   config file you already have (any path) as a site, either copied in or
   linked so your file stays the one you edit, enabled now or later. A whole
@@ -961,7 +1105,6 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
   new site before it is tested. Links whose file is gone show as `broken`
   and `Enter` removes them; hand-made links in `sites-enabled` show as
   `linked`.
-
 - **ssl: auto-renew on/off, and wildcard certificates.** Press `A` on a
   self-signed certificate the tool made and a daily job (crontab on Linux and
   macOS, Task Scheduler on Windows; offered the first time) re-issues it with
@@ -975,7 +1118,6 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
   and Let's Encrypt wildcards can be requested through a DNS challenge
   (manual TXT record, or a DNS-provider plugin such as Cloudflare or Route 53).
   A `*` in the certbot domain list can no longer match local file names.
-
 - **New tool: `nginx`, an nginx manager** (`toolbox nginx`). Four sheets:
   sites (enabled/disabled, server names, ports, TLS, proxy target or web root),
   config files, logs (with sizes) and the server (service state, reload,
@@ -1000,7 +1142,6 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
   `certbot renew` / dry run / delete / new. It only deletes files it created;
   its keys and watch lists are git-ignored. Works with Git Bash's native
   openssl and macOS LibreSSL; expiry math needs no GNU `date`.
-
 - **New tool: `docker`, a full Docker manager** (`toolbox docker`). Six sheets
   — containers, images, volumes, networks, compose projects and system disk
   usage — in the same look and keys as the rest of the toolbox. Start, stop,
@@ -1022,7 +1163,6 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
   logs of all of them with one confirmation. Prunes now ask for a minimum age
   (`12h`, `7d`) — an answer that isn't an age cancels instead of pruning
   everything. Image layer history on `H`.
-
 - **11 more agents in the launcher (24 total), from a Nov 2026 survey.**
   Antigravity CLI (Google's Gemini CLI successor), Kiro CLI, Qoder CLI and
   CodeBuddy Code (free tier); Cursor CLI, Auggie, Letta Code, Continue CLI,
@@ -1082,51 +1222,6 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
 
 ### Changed
 
-- **Faster start-up and fewer stalls on Windows (every tool).** Each process
-  launch costs from tens of milliseconds to over a second on Git Bash, so the
-  hot paths no longer fork: the toolbox reads every `tool.conf` in one pass
-  (it ran `basename` plus three `$(…)` per tool — about 70 forks — on every
-  start, including before `./cli.sh <tool>` hands over); `cli.sh` and every
-  tool find their own folder with `cd` in the running shell instead of
-  `$(cd "$(dirname …)" && pwd)`; the duplicate `stty size` in every tool's
-  start-up is gone; `tput colors` is asked once (not at all for a
-  `*256color` `TERM`); the title gradient and the settings keys no longer run
-  a subshell; returning from an action reuses the saved terminal state and
-  sets raw mode in one `stty`. Every background job (scans, quick actions)
-  finishes with a marker file instead of an `mv`, one fork less per job.
-  Terminals that do not send `SIGWINCH` are polled for their size every 1, 2,
-  then 4 s while it stays the same (was every second idle and about twice a
-  second while a scan ran), so a key press no longer waits behind the poll.
-  Scans: `$EPOCHSECONDS` instead of `date +%s` (git, hosts, users, backup),
-  `$(<file)` instead of `$(cat file)` (users), no `tr` pipeline per Windows
-  group (users) or for the hosts-file drive letter (hosts), and the disk
-  cache catalog loads without a subshell. Measured on a Windows 11 host
-  while forks cost ~1.2 s each: `./cli.sh list` 102 s → 3.5 s,
-  `services --help` 9.7 s → 6.3 s. Verified: syntax, `check-theme`, both
-  portability audits, the gradient title byte-identical in all 15 color/
-  accent combinations, a `bg_start`/`bg_poll` round trip (finished and
-  died jobs) and the settings keys, `hosts`/`users`/`git --list` unchanged.
-  Not verified: a real TTY (resize back-off, the hand-off round trip) and
-  macOS `/bin/bash` 3.2 (reviewed by reading: `$(<f)` simply forks there).
-
-- **Follow-ups to the faster start-up (2026-12-08).** `--help` of every tool
-  reads its header with a bash loop instead of `sed | sed` (output
-  byte-identical for all 18 tools; a tool's `--help` 2.7 s → 0.45 s on the
-  slow Windows host). The `users` Windows scan is one PowerShell run
-  (`Get-LocalUser`, `Get-LocalGroup`, `Get-LocalGroupMember`) instead of
-  about 25 `net` launches: `users --list` 52 s → 6 s, the listing identical;
-  `net` remains the fallback (no PowerShell, a group PowerShell cannot
-  read, `USERS_WIN_SCAN=net`) and a never-set password now reads `Never`
-  (`net` printed the current time). The fork-free folder lookup no longer
-  leaves a starting directory it could not return to (deleted or closed):
-  tools then use the path as written, `cli.sh` and the disk tool resolve it
-  in a subshell. The scripts are recorded executable (`100755`) in git —
-  they were `100644`, so `./cli.sh` failed with "permission denied" on a
-  macOS/Linux clone. Not verified: the deleted-directory path after the
-  guard (read only), the PowerShell scan on a domain-joined or non-English
-  Windows, the `net` fallback for a single unreadable group (no such group
-  here), macOS and a real TTY.
-
 - **`services` now manages SysV init and Windows services fully.** SysV
   (`/etc/init.d`, or `SERVICES_INITD`) is no longer read-only: start, stop,
   restart, reload, boot on/off, edit the init script, follow logs, view,
@@ -1137,7 +1232,6 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
   path, dependencies, description), `i` is `sc create`, `T` checks the
   record and the image path, and `d` saves the SCM record to
   `tools/services/backups/` before `sc delete` (the binary stays).
-
 - **One clipboard helper, shared detail rows.** `y` in the ssh and net
   tools now goes through `ut_clip` (`lib/util.sh`): both fall back to OSC
   52 when a clipboard command fails, and net says "no clipboard tool found"
@@ -1146,7 +1240,6 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
   (`lib/tui.sh`), so they look like proc's: the meter is at most 20 cells
   with the number in the muted text color, and the history is at most 24
   cells.
-
 - **One shared frame for multi-sheet tools.** The docker tool's tabs, list,
   detail pane, footer, compact layout, mouse, shared keys, quick background
   actions and leave-the-TUI helpers moved into `lib/tui.sh` (the "sheet
@@ -1191,7 +1284,6 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
 - `lib/tui.sh` gained the shared busy indicator (DESIGN.md §5): `spin_next`,
   `bg_start`, `bg_poll`, `bg_busy`, `bg_stop`, `bg_cleanup`, and an `EV_TICK`
   timed read that returns `EV=TICK`.
-
 - Version tags are strictly `vX.Y.Z` (three numeric components, no leading
   zeros, no suffix). The old `v1.1` tag no longer counts as a release.
 - `bootstrap.sh` installs the newest version tag instead of the `main` branch,
@@ -1238,11 +1330,9 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
   into two names; `nt_win_cols` (`lib/net.sh`) now tells `net user`'s
   columns from `net localgroup`'s one member per line. A lone copy of the
   users folder no longer splits member names at spaces either.
-
 - **net: certificate days on the first check.** The first HTTPS check
   after starting the tool reported 0 days left; it now shows the real
   number.
-
 - **Typing in search no longer quits the TUI** (agents launcher and toolbox).
   The search branch of `handle_ev` ended in a bare `return`, which handed on
   `build_list`'s last test status (1), and the main loop read that as quit.
@@ -1258,13 +1348,9 @@ ports`). Three sheets: listening ports (process, pid, user, uptime,
   An idle screen still does not repaint. Verified headlessly by driving
   `read_ev` with a real `SIGWINCH`, the no-signal poll, an unchanged size,
   a key and EOF. Not yet tried by dragging a real window.
-
 - Agent cache sizes were double-counted on case-insensitive filesystems
   (Windows, default macOS): `~/.<bin>/cache` and `~/.<bin>/Cache` are the same
   directory and were measured and listed twice.
-- `install` / `uninstall` default to the `toolbox` shim already on `PATH`
-  instead of re-guessing a directory, so `toolbox uninstall` also removes a
-  command installed into a custom `--bin` folder.
 
 ## [1.1] — 2026-11-28
 
@@ -1297,5 +1383,20 @@ First tagged release; there is no earlier tag to compare against.
 - macOS/Linux portability: bash 3.2 floor, LF checkout, executable entries.
 - Launching a tool from the TUI returns to the toolbox instead of replacing it.
 
-[Unreleased]: https://github.com/i-oms/cli/compare/v1.1...HEAD
+[Unreleased]: https://github.com/i-oms/cli/compare/v1.3.5...HEAD
+[1.3.5]: https://github.com/i-oms/cli/releases/tag/v1.3.5
+[1.3.4]: https://github.com/i-oms/cli/releases/tag/v1.3.4
+[1.3.3]: https://github.com/i-oms/cli/releases/tag/v1.3.3
+[1.3.2]: https://github.com/i-oms/cli/releases/tag/v1.3.2
+[1.3.1]: https://github.com/i-oms/cli/releases/tag/v1.3.1
+[1.3.0]: https://github.com/i-oms/cli/releases/tag/v1.3.0
+[1.2.9]: https://github.com/i-oms/cli/releases/tag/v1.2.9
+[1.2.8]: https://github.com/i-oms/cli/releases/tag/v1.2.8
+[1.2.7]: https://github.com/i-oms/cli/releases/tag/v1.2.7
+[1.2.6]: https://github.com/i-oms/cli/releases/tag/v1.2.6
+[1.2.5]: https://github.com/i-oms/cli/releases/tag/v1.2.5
+[1.2.4]: https://github.com/i-oms/cli/releases/tag/v1.2.4
+[1.2.3]: https://github.com/i-oms/cli/releases/tag/v1.2.3
+[1.2.2]: https://github.com/i-oms/cli/releases/tag/v1.2.2
+[1.2.1]: https://github.com/i-oms/cli/releases/tag/v1.2.1
 [1.1]: https://github.com/i-oms/cli/releases/tag/v1.1

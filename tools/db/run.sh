@@ -408,7 +408,7 @@ p=${MYSQL_ROOT_PASSWORD:-${MARIADB_ROOT_PASSWORD:-}}
 f=${MYSQL_ROOT_PASSWORD_FILE:-${MARIADB_ROOT_PASSWORD_FILE:-}}
 [ -z "$p" ] && [ -n "$f" ] && [ -r "$f" ] && p=$(cat "$f")
 [ "$u" != root ] && p=${MYSQL_PASSWORD:-${MARIADB_PASSWORD:-}}
-t=/tmp/.dbtool.$$; umask 077
+umask 077; t=$(mktemp /tmp/.dbtool.XXXXXX 2>/dev/null) || t=/tmp/.dbtool.$$
 trap "rm -f $t" EXIT; trap "exit 129" HUP; trap : INT; trap "exit 143" TERM
 printf "[client]\nuser=%s\npassword=%s\n" "$u" "$p" >"$t"
 "$c" --defaults-extra-file="$t" ${d:+"--database=$d"} "$@"; r=$?; exit $r'
@@ -2351,11 +2351,11 @@ w=${MYSQL_ROOT_PASSWORD:-${MARIADB_ROOT_PASSWORD:-}}
 f=${MYSQL_ROOT_PASSWORD_FILE:-${MARIADB_ROOT_PASSWORD_FILE:-}}
 [ -z "$w" ] && [ -n "$f" ] && [ -r "$f" ] && w=$(cat "$f")
 [ "$u" != root ] && w=${MYSQL_PASSWORD:-${MARIADB_PASSWORD:-}}
-t=/tmp/.dbtool.$$; umask 077
+umask 077; t=$(mktemp /tmp/.dbtool.XXXXXX 2>/dev/null) || t=/tmp/.dbtool.$$
 trap "rm -f $t" EXIT; trap "exit 129" HUP; trap : INT; trap "exit 143" TERM
 printf "[client]\nuser=%s\npassword=%s\n" "$u" "$w" >"$t"
 "$p" --defaults-extra-file="$t" "$@"; r=$?; exit $r'
-DB_SH_RDB='f=/tmp/.dbtool.$$.rdb
+DB_SH_RDB='f=$(mktemp /tmp/.dbtool.XXXXXX 2>/dev/null) || f=/tmp/.dbtool.$$.rdb
 [ -n "${REDIS_PASSWORD:-}" ] && export REDISCLI_AUTH="$REDIS_PASSWORD"
 c=redis-cli; command -v redis-cli >/dev/null 2>&1 || c=valkey-cli
 "$c" --no-auth-warning --rdb "$f" >&2 && cat "$f"; r=$?; rm -f "$f"; exit $r'

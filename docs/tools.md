@@ -427,10 +427,12 @@ lines pointing at one address (a pasted block list), folds into one row so a
 ```sh
 toolbox disk                # open the Disk manager
 toolbox disk --list         # plain tables: volumes and the size of every known cache
+DISK_TMO=10 toolbox disk --list   # give each cache 10 s to be measured (default 60; 0 = no limit)
 toolbox disk --help         # usage and key map
 ```
 
-It also runs on its own: `tools/disk/run.sh` (`--list` works even from a copy
+In `--list`, a cache that takes longer than `DISK_TMO` seconds to measure
+shows `timeout` instead of a size. It also runs on its own: `tools/disk/run.sh` (`--list` works even from a copy
 of the folder alone). Six sheets: **volumes** (size, used, free, a usage
 meter, filesystem type, mount options and, on Linux, inode use), **explore**
 (the folder you are in, biggest first; folders are measured in the
@@ -779,6 +781,7 @@ toolbox backup                      # open the Backup manager
 toolbox backup --list               # plain tables: jobs and snapshots
 toolbox backup --run home-docs -v   # run one job now (what the scheduler calls)
 toolbox backup --verify home-docs   # check the newest snapshot of a job
+toolbox backup --jobs FILE --state DIR --list   # another jobs file / state folder (or BACKUP_JOBS, BACKUP_STATE)
 toolbox backup --help               # usage and key map
 ```
 
@@ -1064,6 +1067,8 @@ toolbox health                    # open the Health sheet
 toolbox health --list             # everything, plain
 toolbox health --check --quiet    # for cron: only problems; exit 0 / 1 / 2
 toolbox health --report --md      # the last recorded run as Markdown
+toolbox health --trust            # confirm custom.conf (its commands) from a terminal
+toolbox health --conf FILE --custom FILE --state DIR --list   # other files (or HEALTH_CONF, HEALTH_CUSTOM, HEALTH_STATE)
 toolbox health --help             # usage and key map
 ```
 

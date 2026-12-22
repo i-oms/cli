@@ -897,7 +897,7 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 		bk_dbsrc "$src" redis
 		if [[ -n $BD_DOCKER ]]; then
 			bk_say "writing  redis-cli --rdb (in $BD_DOCKER) | gzip -$lvl …"
-			bk_dk exec "$BD_DOCKER" sh -c 'f=/tmp/.cli-toolbox-backup.rdb; redis-cli --rdb "$f" >/dev/null || exit $?; cat "$f"; rc=$?; rm -f "$f"; exit $rc' 2>"$err" | gzip -"$lvl" >"$part"
+			bk_dk exec "$BD_DOCKER" sh -c 'f=$(mktemp /tmp/.cli-toolbox-backup.XXXXXX 2>/dev/null) || f=/tmp/.cli-toolbox-backup.rdb; redis-cli --rdb "$f" >/dev/null || exit $?; cat "$f"; rc=$?; rm -f "$f"; exit $rc' 2>"$err" | gzip -"$lvl" >"$part"
 			rcs=("${PIPESTATUS[@]}")
 			((rcs[0] == 0 && rcs[1] == 0)) || BR_MSG="redis-cli --rdb failed (code ${rcs[0]})"
 		else

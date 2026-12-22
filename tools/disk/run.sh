@@ -15,7 +15,7 @@
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list  volumes and caches as tables (also no TTY)   -h / --help
 #  Env    DISK_ROOT (start folder, ~)  DISK_LARGE (100M)  DISK_DUPE_MIN (1M)
-#         DISK_JOBS (parallel du runs, 4)  DISK_BOOKMARKS (bookmarks file)
+#         DISK_JOBS (du runs, 4)  DISK_BOOKMARKS (file)  DISK_TMO (--list: s per du, 60)
 #  Needs  df, du, find, ls, tar; trash: gio, trash-put, trash or PowerShell
 #  Safety never deletes /, ~, mount points, system folders or this toolbox
 #  Config settings.conf, excludes.conf, caches.local.conf, bookmarks.conf here
@@ -141,6 +141,8 @@ X_WANT="" # select this child once it is listed (after going up)
 # Caches (only the entries that exist here)
 K_ID=() K_LABEL=() K_KIND=() K_CLEAN=() K_PATHS=() K_KB=() K_PKB=() K_NOTE=()
 CP_PATH=() CP_K=() # every existing cache path and its entry
+K_TMO=()          # --list: 1 when a du of this cache passed DISK_TMO
+CACHE_TMO=0        # seconds per cache du; print_plain sets it from DISK_TMO (0 = no limit)
 CACHES_STATE=none  # none | done (measured lazily, on the CACHES sheet)
 CACHE_ONLY=""      # measure only this cache entry (after a clean)
 CLEAN_ID="" CLEAN_BEFORE=-1
@@ -543,9 +545,18 @@ cache_job() { # [id] : the size of every cache (or of one entry), one du per pat
 			;;
 		*)
 			(
-				line=$(du -sk -- "$p" 2>/dev/null)
+				if ((CACHE_TMO > 0)); then # --list: a huge cache must not hold the table
+					watch_run "$CACHE_TMO" "$tmp.du$i" du -sk -- "$p"
+					kb=$?
+					line=""
+					IFS= read -r line <"$tmp.du$i"
+					rm -f -- "$tmp.du$i"
+					((kb == 143)) && line=-2 # killed by the watchdog: P|i|-2
+				else
+					line=$(du -sk -- "$p" 2>/dev/null)
+				fi
 				kb=${line%%[[:space:]]*}
-				[[ $kb =~ ^[0-9]+$ ]] || kb=0
+				[[ $kb =~ ^-?[0-9]+$ ]] || kb=0
 				printf 'P|%s|%s\n' "$i" "$kb"
 				prog_step
 			) &
@@ -939,6 +950,7 @@ kb_add() { # cp-index kb : fold one cache path's size into its entry (-1 = unkno
 	[[ -n $k ]] || return 1
 	n=$2
 	[[ $n =~ ^-?[0-9]+$ ]] || n=-1
+	((n == -2)) && K_TMO[k]=1 n=-1 # --list only: du passed DISK_TMO
 	K_PKB[k]+="${K_PKB[$k]:+;}$n"
 	if ((n >= 0)); then
 		[[ -z ${K_KB[$k]:-} || ${K_KB[$k]:-} == -1 ]] && K_KB[k]=0
@@ -4003,8 +4015,10 @@ print_plain() {
 	scan_apply <<EOF
 $(scan_job)
 EOF
-	# Caches are measured separately in the TUI; --list wants all of them.
+	# Caches are measured separately in the TUI; --list wants all of them,
+	# each du bounded by DISK_TMO seconds (0 = no limit).
 	PROG_N=0
+	case ${DISK_TMO:-60} in 0 | [1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9]) CACHE_TMO=${DISK_TMO:-60} ;; *) CACHE_TMO=60 ;; esac
 	caches_apply <<EOF
 $(cache_job)
 EOF
@@ -4026,7 +4040,10 @@ EOF
 	printf '  %-28s %8s %-8s %s\n' NAME SIZE KIND PATH
 	for ((i = 0; i < ${#K_ID[@]}; i++)); do
 		n=${K_KB[$i]:--1}
-		if ((n >= 0)); then
+		if [[ -n ${K_TMO[$i]:-} ]]; then
+			HU="timeout"
+			((n > 0)) && t=$((t + n))
+		elif ((n >= 0)); then
 			hum "$n"
 			t=$((t + n))
 		else

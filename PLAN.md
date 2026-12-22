@@ -45,11 +45,11 @@ Goal: CI runs on pull requests targeting `main` and on direct pushes to
 `main` only; a push to `main` produced by merging a PR whose CI passed is
 skipped (no second run of the same code).
 
-1. [ ] `.github/workflows/ci.yml`: triggers restricted to `main`; a `gate`
+1. [x] `.github/workflows/ci.yml`: triggers restricted to `main`; a `gate`
        job sets `run=false` for merge-commit (`Merge pull request #N`) and
        squash (`... (#N)`) subjects on push events; the check matrix needs it.
        Limitation: rebase merges carry no marker and still re-run.
-2. [ ] Docs: CONTRIBUTING.md CI paragraph, CHANGELOG `[Unreleased]`.
+2. [x] Docs: CONTRIBUTING.md CI paragraph, CHANGELOG `[Unreleased]`.
 3. [ ] Verify: YAML parses; gate logic tested on sample commit messages;
        first real proof is the next PR + merge on GitHub.
 
@@ -98,15 +98,15 @@ origin`, newest `vX.Y.Z` picked with the existing `version_gt`. Result
 
 Steps:
 
-1. [ ] `cli.sh`: `upd_check_job` (remote-tag scan -> cache file),
+1. [x] `cli.sh`: `upd_check_job` (remote-tag scan -> cache file),
        `upd_cache_read/write` helpers, popup state; sequence it in `run_tui`
        after the stamp job via the existing `bg_start`/`bg_poll`; `U` key in
        `handle_ev` + help line (+ footer at wide widths if frames allow).
-2. [ ] `lib/tui.sh`: `draw_frame` draws a generic update box (`draw_box`)
+2. [x] `lib/tui.sh`: `draw_frame` draws a generic update box (`draw_box`)
        below HELP/SETTINGS precedence when the caller sets it; documented in
        DESIGN.md §5.
-3. [ ] `frames.sh`: `update` fixture state (popup open).
-4. [ ] `.gitignore`: `.update-check`.
+3. [x] `frames.sh`: `update` fixture state (popup open).
+4. [x] `.gitignore`: `.update-check`.
 5. [ ] Docs: AGENTS.md §4, README (update section), DESIGN.md, CHANGELOG.
 6. [ ] Verify: `bash -n`, `./check-theme.sh`, `./check.sh --quick`,
        `./check-frames.sh --quick` for the dispatcher, plus a stubbed-`git`
@@ -121,14 +121,14 @@ adds one background `ls-remote` per day (killed on exit, no watchdog).
 
 ## Roadmap (written 2026-12-11, nothing started)
 
-Tasks in the order of the table (owner, 2026-12-16): R11 comes
-first. R7–R8 are larger, R9–R11 are new tools, S1–S5 are small additions.
+Tasks in the order of the table (owner, 2026-12-16).
+R7–R8 are larger, R9–R10 are new tools, S1–S5 are small additions.
 One task at a time: ask permission to move
 its row into the Status table as `active`, ask before ticking its steps, then
 clear it (working rule above). Every step is sized to be one sitting.
 
 **Done means, for every task:** the fast checks and the portability audit of
-AGENTS.md §6 pass (`check.sh` once R1 exists); frames swept for any UI
+AGENTS.md §6 pass (`check.sh`); frames swept for any UI
 change, 0 failures; `AGENTS.md`, `README.md`, `DESIGN.md` and `CHANGELOG.md`
 updated in the same change; what could not be run (macOS, a real TTY) is
 said plainly; the task is removed from this file.
@@ -150,7 +150,7 @@ Goal: one command runs every fast check, and GitHub runs it on Linux, macOS
 line "CI syntax-checks 3 of 27 scripts, on tags only" and most "not
 verified: macOS" notes for the non-interactive paths.
 
-1. [ ] Write `check.sh` (repo root, LF, `100755`, bash 3.2-safe, no
+1. [x] Write `check.sh` (repo root, LF, `100755`, bash 3.2-safe, no
        dependencies). It runs children with `"$BASH"`, so `/bin/bash check.sh`
        tests 3.2 all the way down. Sections, each printing `ok` / `FAIL` and
        counted: `bash -n` over `cli.sh bootstrap.sh check-theme.sh check.sh
@@ -159,24 +159,24 @@ lib/*.sh tools/*/run.sh` (globbed, so a new tool is covered with no
        `check-theme.sh`; `cli.sh list`, `help`, `version`; `cli.sh
 does-not-exist` must exit 2; `<tool> --help` for every tool must exit 0
        and print at least 5 lines.
-2. [ ] Add the `--list` section: every tool, output discarded, with the
+2. [x] Add the `--list` section: every tool, output discarded, with the
        exit codes §5 documents as acceptable (docker, nginx, services, ports,
        hosts, logs: 0 or 1; `logs --check`: 0 or 2; the rest 0). `--quick`
        skips the slow ones (disk, logs, health). Tests that write state get
        scratch paths through the tools' env overrides (`HEALTH_STATE`, …) —
        never the checkout.
-3. [ ] Add the mode check: when in a git checkout, `git ls-files -s` must
+3. [x] Add the mode check: when in a git checkout, `git ls-files -s` must
        show `100755` for `cli.sh`, `bootstrap.sh`, `check*.sh` and every
        `tools/*/run.sh` (read-only git; skipped outside a checkout).
-4. [ ] Run it here with `bash check.sh` and `./check.sh`; fix what it finds.
-5. [ ] Add `.github/workflows/ci.yml`: on `push` (branches) and
+4. [x] Run it here with `bash check.sh` and `./check.sh`; fix what it finds.
+5. [x] Add `.github/workflows/ci.yml`: on `push` (branches) and
        `pull_request`, `permissions: contents: read`, matrix `ubuntu-latest`,
        `macos-latest`, `windows-latest` (`shell: bash` is Git Bash there). Steps:
        checkout, `bash check.sh`; on macOS also `/bin/bash check.sh` and print
        `/bin/bash --version` so the log proves 3.2.
-6. [ ] Make `release.yml`'s "Sanity checks" step call `bash check.sh
+6. [x] Make `release.yml`'s "Sanity checks" step call `bash check.sh
 --quick` instead of its six lines.
-7. [ ] Docs: AGENTS.md §3 (map), §6 (the long list becomes "run
+7. [x] Docs: AGENTS.md §3 (map), §6 (the long list becomes "run
        `./check.sh`", the list stays as its description), CONTRIBUTING.md,
        CHANGELOG. Remove the CI clause from the audit backlog below.
 8. [ ] After the first push by the owner: read the three job logs, fix
@@ -323,7 +323,7 @@ not from "everything minus ignores".
        the ssh shell; sudo prompts work (there is a TTY); the action log (R3)
        is written on the remote.
 
-### R9–R12 — New tools
+### R9–R10 — New tools
 
 Each follows the same steps; only the content differs. All are sheet tools
 (smallest reference: `tools/nginx/run.sh`; checklist: DESIGN.md §8).
