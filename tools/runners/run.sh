@@ -8,7 +8,7 @@
 #         i new runner (download, register, service)   I adopt a folder
 #         t start/stop  R restart  S service install/remove  L logs
 #         v view  e edit .env  E labels  c clean the work folder  d remove
-#         o a job on GitHub  r refresh  / find  ? help  s settings
+#         O a job on GitHub  r refresh  / find  ? help  s settings
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list   plain tables, local only (also used without a TTY)
@@ -799,7 +799,7 @@ rn_remote() { # scope-url...
 	rm -rf "$RT_DIR"
 }
 
-# GitHub's own record of one job (o on the JOBS sheet), from the run
+# GitHub's own record of one job (O on the JOBS sheet), from the run
 # attempt's job list (first 100 jobs), matched by name and runner name:
 #   H|status|conclusion|created|started|completed|html url|labels (comma separated)
 #   S|step|status|conclusion|started|completed      (times "YYYY-MM-DD HH:MM:SS", UTC)
@@ -913,7 +913,7 @@ meta_reset() {
 }
 
 gh_reset() {
-	# GitHub's record (o): state "" / pending / ok / err, and for ok the
+	# GitHub's record (O): state "" / pending / ok / err, and for ok the
 	# conclusion, created → started wait, link, labels and its steps (GS_*).
 	J_GH=() J_GERR=() J_GCONC=() J_GWAIT=() J_GURL=() J_GLAB=() J_GS0=() J_GSN=()
 	GS_NAME=() GS_RES=() GS_START=() GS_END=()
@@ -1978,7 +1978,7 @@ det_job_perf() { # job index : set-up time, steps, slowest step, exit code, live
 	return 0
 }
 
-det_job_gh() { # job index : GitHub's record of the job (o)
+det_job_gh() { # job index : GitHub's record of the job (O)
 	local i=$1 t
 	case ${J_GH[i]-} in
 	pending)
@@ -2065,7 +2065,7 @@ det_job() {
 	[[ ${J_RES[$i]} == unknown ]] && dl_wrap "$DI" "The log has no result for it: the runner stopped while the job ran."
 	cta_mark
 	dl_cta "$JC" "${J_RES[$i]}" "open the job's log"
-	if [[ -n ${J_RUN[i]-} ]]; then dl_keys "o|ask GitHub" "L|the runner's log"; else dl_keys "L|the runner's log"; fi
+	if [[ -n ${J_RUN[i]-} ]]; then dl_keys "O|ask GitHub" "L|the runner's log"; else dl_keys "L|the runner's log"; fi
 }
 
 det_setup() {
@@ -2234,7 +2234,7 @@ draw_help() {
 		"               ${B}v${R} view ${DI}·${R} ${B}e${R} edit .env ${DI}·${R} ${B}E${R} labels"
 		"               ${B}c${R} clean the work folder ${DI}·${R} ${B}d${R} remove"
 		"${A}github${R}         ${B}E${R} labels ${DI}·${R} ${B}d${R} delete a registration"
-		"${A}jobs${R}           ${B}Enter${R} the job's log ${DI}·${R} ${B}L${R} its runner's log ${DI}·${R} ${B}o${R} ask GitHub"
+		"${A}jobs${R}           ${B}Enter${R} the job's log ${DI}·${R} ${B}L${R} its runner's log ${DI}·${R} ${B}O${R} ask GitHub"
 		"${A}setup${R}          ${B}Enter${R} runs the row"
 		"${A}network${R}        only sheet 02 and your own actions ask GitHub"
 		""
@@ -2985,10 +2985,10 @@ do_joblog() { # Enter on a job: the worker's log of that job
 
 GHJ_K="" # the job index the running ghjob asks about
 
-do_ghjob() { # o on a job: GitHub's own record (waited, steps, labels, link)
+do_ghjob() { # O on a job: GitHub's own record (waited, steps, labels, link)
 	local i h r
 	if [[ $SHEET != 2 ]]; then
-		not_here o "GitHub's record of a job, on the JOBS sheet"
+		not_here O "GitHub's record of a job, on the JOBS sheet"
 		return
 	fi
 	sel_gi || return
@@ -4040,7 +4040,7 @@ handle_ev() {
 	KEY:R) do_ctl restart ;;
 	KEY:S) do_service ;;
 	KEY:L) do_logs ;;
-	KEY:o) do_ghjob ;;
+	KEY:O) do_ghjob ;;
 	KEY:v) do_view ;;
 	KEY:e) do_env ;;
 	KEY:E) do_labels ;;

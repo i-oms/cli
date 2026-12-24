@@ -5,8 +5,9 @@
 #  Usage: ./check.sh [--quick]
 #
 #  Sections: syntax (bash -n over every script), portability (the two greps of
-#  AGENTS.md §6), the shared theme (check-theme.sh), the dispatcher (list,
-#  help, version, unknown-tool exit 2), every tool's --help (at least 5 lines)
+#  AGENTS.md §6), the shared theme (check-theme.sh), the shortcut keys
+#  (check-keys.sh), the dispatcher (list, help, version, unknown-tool exit 2),
+#  every tool's --help (at least 5 lines)
 #  and --list (the exit codes §5 documents), the frame layout check
 #  (check-frames.sh --quick, every rendered frame inside its viewport), and
 #  the committed file modes.
@@ -165,6 +166,15 @@ if "$BASH_BIN" ./check-theme.sh >"$SCRATCH/out" 2>&1; then
 	ok "check-theme.sh: the theme is shared, not copied"
 else
 	bad "check-theme.sh"
+	show_fail "$SCRATCH/out"
+fi
+
+# --- Shortcut keys ----------------------------------------------------------
+section "shortcut keys"
+if "$BASH_BIN" ./check-keys.sh >"$SCRATCH/out" 2>&1; then
+	ok "check-keys.sh: no key is bound twice or hidden by a shared one"
+else
+	bad "check-keys.sh"
 	show_fail "$SCRATCH/out"
 fi
 

@@ -7,7 +7,7 @@
 #         Enter  edit a job · view a system job, timer or task
 #         i new job / timer / task (presets, next runs shown)  e edit
 #         E edit the whole crontab  t pause/resume  d remove  C duplicate
-#         x run now (cron-like env)  L log  v view  N next-run calculator
+#         R run now (cron-like env)  L log  v view  N next-run calculator
 #         U restore a crontab backup  p show Microsoft tasks (Windows)
 #         r refresh  / find  ? help  s settings  q quit
 #         from the toolbox: q / b back,  Q / Ctrl-C quit all
@@ -1148,7 +1148,7 @@ det_job() {
 	case ${J_ST[$i]} in
 	off)
 		dl_cta d paused "edit"
-		dl_keys "t|resume" "x|run now" "d|remove" "v|view"
+		dl_keys "t|resume" "R|run now" "d|remove" "v|view"
 		;;
 	bad)
 		dl_cta r invalid "fix it"
@@ -1156,7 +1156,7 @@ det_job() {
 		;;
 	*)
 		dl_cta "$code" active "edit"
-		dl_keys "t|pause" "x|run now" "L|log" "C|copy" "d|remove"
+		dl_keys "t|pause" "R|run now" "L|log" "C|copy" "d|remove"
 		;;
 	esac
 }
@@ -1187,9 +1187,9 @@ det_sys() {
 	cta_mark
 	dl_cta "$code" "${S_ST[$i]:-active}" "view"
 	if [[ ${S_KIND[$i]} == script ]]; then
-		dl_keys "t|exec on/off" "x|run" "e|edit" "v|view"
+		dl_keys "t|exec on/off" "R|run" "e|edit" "v|view"
 	else
-		dl_keys "e|edit file" "t|on/off" "x|run" "d|remove" "v|view"
+		dl_keys "e|edit file" "t|on/off" "R|run" "d|remove" "v|view"
 	fi
 }
 
@@ -1215,9 +1215,9 @@ det_timer() {
 	cta_mark
 	dl_cta "$code" "${T_ST[$i]}" "view"
 	if [[ ${T_SCOPE[$i]} == launchd ]]; then
-		dl_keys "x|run now" "t|load/unload" "e|edit" "v|view"
+		dl_keys "R|run now" "t|load/unload" "e|edit" "v|view"
 	else
-		dl_keys "x|run now" "t|on/off" "L|logs" "d|remove" "v|view"
+		dl_keys "R|run now" "t|on/off" "L|logs" "d|remove" "v|view"
 	fi
 }
 
@@ -1278,9 +1278,9 @@ det_win() {
 	cta_mark
 	dl_cta "$code" "$st" "view"
 	if [[ ${W_STATE[$i]} == Disabled ]]; then
-		dl_keys "t|enable" "x|run now" "e|change" "d|delete" "v|view"
+		dl_keys "t|enable" "R|run now" "e|change" "d|delete" "v|view"
 	else
-		dl_keys "x|run now" "t|disable" "e|change" "d|delete" "v|view"
+		dl_keys "R|run now" "t|disable" "e|change" "d|delete" "v|view"
 	fi
 }
 
@@ -1379,10 +1379,10 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("i|new" "t|pause" "x|run" "d|remove" "L|log" "E|crontab" "C|copy" "N|next" "U|restore" "v|view") ;;
-	1) KK=("e|edit" "t|on/off" "x|run" "d|remove" "v|view" "N|next") ;;
-	2) KK=("x|run" "t|on/off" "L|logs" "i|new" "d|remove" "v|view") ;;
-	3) KK=("x|run" "t|on/off" "i|new" "e|change" "d|delete" "p|system" "v|view") ;;
+	0) KK=("i|new" "t|pause" "R|run" "d|remove" "L|log" "E|crontab" "C|copy" "N|next" "U|restore" "v|view") ;;
+	1) KK=("e|edit" "t|on/off" "R|run" "d|remove" "v|view" "N|next") ;;
+	2) KK=("R|run" "t|on/off" "L|logs" "i|new" "d|remove" "v|view") ;;
+	3) KK=("R|run" "t|on/off" "i|new" "e|change" "d|delete" "p|system" "v|view") ;;
 	esac
 }
 
@@ -1529,10 +1529,10 @@ draw_help() {
 		""
 		"${A}crontab${R}        ${B}i${R} new ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}E${R} edit the whole crontab"
 		"               ${B}t${R} pause/resume ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}C${R} duplicate"
-		"               ${B}x${R} run now ${DI}·${R} ${B}L${R} log ${DI}·${R} ${B}U${R} restore a backup"
-		"${A}system${R}         ${B}e${R} edit the file ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}x${R} run"
-		"${A}timers${R}         ${B}x${R} run now ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}L${R} logs ${DI}·${R} ${B}i${R} new"
-		"${A}windows${R}        ${B}x${R} run ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}e${R} change ${DI}·${R} ${B}p${R} system tasks"
+		"               ${B}R${R} run now ${DI}·${R} ${B}L${R} log ${DI}·${R} ${B}U${R} restore a backup"
+		"${A}system${R}         ${B}e${R} edit the file ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}R${R} run"
+		"${A}timers${R}         ${B}R${R} run now ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}L${R} logs ${DI}·${R} ${B}i${R} new"
+		"${A}windows${R}        ${B}R${R} run ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}e${R} change ${DI}·${R} ${B}p${R} system tasks"
 		"${A}any sheet${R}      ${B}v${R} view ${DI}·${R} ${B}N${R} next-run calculator"
 		"${A}writes${R}         are previewed and backed up (newest ${BACKUP_KEEP} kept)"
 		""
@@ -2178,7 +2178,7 @@ run_cronlike() { # command env-before-line : run it the way cron would
 	return "$rc"
 }
 
-do_run() { # x
+do_run() { # R
 	action_busy && return
 	sel_gi || return
 	case $SHEET in
@@ -3018,7 +3018,7 @@ handle_ev() {
 	KEY:t) do_toggle ;;
 	KEY:d) do_remove ;;
 	KEY:C) do_dup ;;
-	KEY:x) do_run ;;
+	KEY:R) do_run ;;
 	KEY:L) do_log ;;
 	KEY:v) do_view ;;
 	KEY:N) do_next ;;

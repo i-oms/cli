@@ -9,7 +9,7 @@
 #         t on/off (entry or group)  d remove  m move to a group  x split
 #         T resolve the name now  I import names into a group (file / URL)
 #         p save the file as a profile  n rename a group  f fold a group
-#         F flush the DNS cache  v view / diff  r refresh  / find  ? help
+#         F flush the DNS cache  U restore a backup  v view / diff  r refresh  / find  ? help
 #         q quit (toolbox: q / b back, Q / Ctrl-C quit all)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list   plain tables (also used without a TTY)
@@ -1191,7 +1191,7 @@ det_system() {
 		dl_wrap "$TX" "Restoring shows the difference first and backs up the current file before writing."
 		cta_mark
 		dl_cta d "backup" "restore"
-		dl_keys "v|diff" "d|delete"
+		dl_keys "U|restore" "v|diff" "d|delete"
 		;;
 	esac
 }
@@ -1288,7 +1288,7 @@ sheet_keys() {
 	0) KK=("t|on/off" "i|add" "d|remove" "m|group" "E|edit file" "T|resolve" "F|flush DNS" "I|import" "p|profile" "x|split" "v|view") ;;
 	1) KK=("t|on/off" "i|new group" "d|delete" "n|rename" "I|import" "f|fold" "F|flush DNS") ;;
 	2) KK=("p|save" "v|diff" "d|delete" "F|flush DNS") ;;
-	3) KK=("F|flush DNS" "E|edit file" "v|view" "d|delete backup") ;;
+	3) KK=("F|flush DNS" "E|edit file" "v|view" "U|restore" "d|delete backup") ;;
 	esac
 }
 
@@ -1414,7 +1414,7 @@ draw_help() {
 		"${A}groups${R}         ${B}t${R} all on/off ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}d${R} delete"
 		"               ${B}I${R} import a list ${DI}·${R} ${B}f${R} fold / unfold"
 		"${A}profiles${R}       ${B}p${R} save ${DI}·${R} ${B}Enter${R} apply ${DI}·${R} ${B}v${R} diff ${DI}·${R} ${B}d${R} delete"
-		"${A}system${R}         ${B}F${R} flush DNS ${DI}·${R} ${B}Enter${R} on a backup restores it"
+		"${A}system${R}         ${B}F${R} flush DNS ${DI}·${R} ${B}U${R} restore a backup"
 		"${A}writes${R}         backed up first; refused if the file changed"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -2723,6 +2723,9 @@ handle_ev() {
 	KEY:f) do_fold ;;
 	KEY:p) do_profile_save ;;
 	KEY:v) do_view ;;
+	KEY:U)
+		if ((SHEET == 3)) && sel_gi && ((GI >= 3)); then activate; else not_here U "restores a backup (sheet 04)"; fi
+		;;
 	KEY:r)
 		action_busy || {
 			toast "" ""

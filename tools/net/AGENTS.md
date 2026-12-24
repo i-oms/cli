@@ -79,7 +79,7 @@ arrive; `job_collect` reads `$BG_OUT.part` on every tick, so the PATH sheet
 fills in live. `R` pings every answering hop 5 times in parallel (loss,
 avg, a per-hop sparkline across runs). A 3-minute cap ends a stuck trace.
 
-**Actions.** Interactive or root steps (`D` flush, `p` ping, `w` whois, `v`
+**Actions.** Interactive or root steps (`F` flush, `p` ping, `w` whois, `v`
 raw output, forms) run on an action screen (`term_open`/`term_close`); the
 flush uses `nt_flush_plan` (`lib/net.sh`), `as_root` on Unix and refuses on
 Windows unless `nt_is_admin` (with the "Run as administrator" hint).

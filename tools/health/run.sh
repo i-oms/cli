@@ -6,8 +6,8 @@
 #  Keys   ↑↓ / j k  move   ←→ / Tab / h l  sheet   Enter  open the owning tool
 #         r rescan  R re-run one check  v view  m mute  t on/off  e edit
 #         i new (override / custom check)  d remove  E edit the conf file
-#         T trust custom.conf  N network checks  A auto-refresh  p hidden rows
-#         x test the hook  c clear history  f security only  / find  ? help  s settings
+#         T trust custom.conf · test the hook (05)  N network checks  A auto-refresh  p hidden rows
+#         c clear history  f security only  / find  ? help  s settings
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Flags  -l / --list      plain report of every check (also without a TTY)
 #         --check [NAME…]  one line per finding; exit 0 ok, 1 warn, 2 critical
@@ -4568,7 +4568,7 @@ det_sched() { # schedule row
 	cta_mark
 	prim_label
 	dl_cta "$SR_C" "${SR_ST:-ready}" "$PRIM"
-	dl_keys "t|install/remove" "e|edit" "x|test the hook" "v|report"
+	dl_keys "t|install/remove" "e|edit" "T|test the hook" "v|report"
 }
 
 det_empty() {
@@ -4641,7 +4641,7 @@ sheet_keys() {
 	1) KK=("t|on/off" "e|edit" "i|override" "m|mute" "d|remove" "E|file") ;;
 	2) KK=("i|new" "e|edit" "t|on/off" "d|remove" "T|confirm" "E|file" "v|view") ;;
 	3) KK=("v|report" "c|clear") ;;
-	4) KK=("t|install/remove" "e|edit" "x|test hook" "v|report") ;;
+	4) KK=("t|install/remove" "e|edit" "T|test hook" "v|report") ;;
 	esac
 }
 
@@ -4773,7 +4773,7 @@ draw_help() {
 		"${A}custom${R}         ${B}i${R} new ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}d${R} remove"
 		"               ${B}Enter${R} run now ${DI}·${R} ${B}T${R} confirm custom.conf"
 		"${A}history${R}        ${B}Enter${R} timeline ${DI}·${R} ${B}v${R} last report ${DI}·${R} ${B}c${R} clear"
-		"${A}schedule${R}       ${B}t${R} install / remove ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}x${R} test the hook"
+		"${A}schedule${R}       ${B}t${R} install / remove ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}T${R} test the hook"
 		"${A}files${R}          ${B}E${R} checks.conf / custom.conf in your editor"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -5602,7 +5602,7 @@ drop_custom_metric() { # name
 do_trust() { # T : confirm a custom.conf this tool did not write
 	local i n=0
 	((SHEET == 2)) || {
-		not_here T "confirms custom.conf (sheet 03)"
+		not_here T "confirms custom.conf (sheet 03), tests the notify hook (sheet 05)"
 		return 0
 	}
 	busy_note "reading custom.conf…" # hl_trust_read runs cksum: a fork
@@ -5948,7 +5948,7 @@ hook_strip() { # drop the rows whose name was blanked
 	U_SEV=(${e[@]+"${e[@]}"}) U_TGT=(${f[@]+"${f[@]}"}) U_ON=(${g[@]+"${g[@]}"})
 }
 
-hook_test() { # x : feed the current report to the notify hook, output shown
+hook_test() { # T on 05 : feed the current report to the notify hook, output shown
 	if [[ -z $HL_HOOK ]]; then
 		toast "no notify hook — set one on sheet 05 (Notify hook, e)" "$YE"
 		return 0
@@ -6030,11 +6030,10 @@ handle_ev() {
 	KEY:E)
 		if ((SHEET <= 2)); then do_editfile; else not_here E "edits checks.conf (01, 02) or custom.conf (03)"; fi
 		;;
-	KEY:T) do_trust ;;
+	KEY:T) if ((SHEET == 4)); then hook_test; else do_trust; fi ;;
 	KEY:N) do_net ;;
 	KEY:A) do_auto ;;
 	KEY:c) do_clear ;;
-	KEY:x) if ((SHEET == 4 || SHEET == 2)); then hook_test; else not_here x "tests the notify hook (sheet 05)"; fi ;;
 	KEY:f)
 		if ((SHEET)); then
 			not_here f "shows only the security checks (sheet 01)"

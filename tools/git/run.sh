@@ -7,9 +7,9 @@
 #         Enter  shell in the repo · diff a file · log a branch · show stash
 #         F fetch  P pull --ff-only  (Space marks, a all: both act on marks)
 #         t stage/unstage a file · apply/pop a stash   w switch branch
-#         d discard a file · delete a branch · drop a stash   x prune gone
-#         v view (status + log / diff)  L log graph  e editor  S sort  p push  C commit  A amend  M merge  R rebase (03)  y/Y pick/revert (06)  X abort  W worktrees  Y submodules  c clean  K housekeeping (01)  H/B file history/blame (02)  G search (06)  n/T tags (05)
-#         i add a folder or clone a URL  E edit roots.conf  r refresh
+#         d discard a file · delete a branch · drop a stash   c prune gone (03)
+#         v view (status + log / diff)  L log graph  e editor  S sort  p push  C commit  A amend  M merge  R rebase (03)  y/Y pick/revert (06)  X abort  W worktrees  m submodules  c clean  K housekeeping (01)  H/B file history/blame (02)  f search (06)  T push all tags (05)
+#         i add a folder or clone a URL · new branch / stash / tag / remote  n rename (03, 07)  E edit roots.conf  r refresh
 #         / find  ? help  s settings  q quit (toolbox: q/b back, Q quit all)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list   plain table of every repo (also used without a TTY)
@@ -1788,9 +1788,9 @@ det_branch() {
 	cta_mark
 	dl_cta "$BC" "$BW" "log"
 	if [[ ${B_HEAD[$i]} == "*" ]]; then
-		dl_keys "p|push" "A|amend" "n|new" "X|abort" "v|log" "x|prune gone" "D|del remote"
+		dl_keys "p|push" "A|amend" "i|new" "X|abort" "v|log" "c|prune gone" "D|del remote"
 	else
-		dl_keys "w|switch" "M|merge" "R|rebase" "n|new" "N|rename" "X|abort" "v|log" "d|delete" "x|prune gone" "D|del remote"
+		dl_keys "w|switch" "M|merge" "R|rebase" "i|new" "n|rename" "X|abort" "v|log" "d|delete" "c|prune gone" "D|del remote"
 	fi
 }
 
@@ -1809,7 +1809,7 @@ det_stash() {
 	dl_wrap "$TX" "$m"
 	cta_mark
 	dl_cta d "stash" "show"
-	dl_keys "n|new" "t|apply / pop" "v|show" "d|drop"
+	dl_keys "i|new" "t|apply / pop" "v|show" "d|drop"
 }
 
 det_tag() {
@@ -1825,7 +1825,7 @@ det_tag() {
 	det_field repo "${R_NAME[$CURI]:-${CUR##*/}}"
 	cta_mark
 	dl_cta "$TC" "$TW" "show"
-	dl_keys "n|new" "p|push" "v|show" "d|delete" "D|del remote"
+	dl_keys "i|new" "p|push" "v|show" "d|delete" "D|del remote"
 }
 
 det_hist() {
@@ -1840,7 +1840,7 @@ det_hist() {
 	det_field repo "${R_NAME[$CURI]:-${CUR##*/}}"
 	cta_mark
 	dl_cta d "commit" "show"
-	dl_keys "v|show" "y|cherry-pick" "Y|revert" "G|search" "X|abort" "L|graph"
+	dl_keys "v|show" "y|cherry-pick" "Y|revert" "f|search" "X|abort" "L|graph"
 }
 
 det_remt() {
@@ -1882,12 +1882,12 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("F|fetch" "P|pull" "p|push" "A|amend" "X|abort" "W|worktrees" "Y|submodules" "c|clean" "K|housekeeping" "v|view" "L|graph" "e|editor" "i|add" "S|sort" "E|roots") ;;
+	0) KK=("F|fetch" "P|pull" "p|push" "A|amend" "X|abort" "W|worktrees" "m|submodules" "c|clean" "K|housekeeping" "v|view" "L|graph" "e|editor" "i|add" "S|sort" "E|roots") ;;
 	1) KK=("t|stage" "C|commit" "H|history" "B|blame" "v|diff" "e|edit" "d|discard" "c|clean" "L|graph") ;;
-	2) KK=("w|switch" "M|merge" "R|rebase" "n|new" "N|rename" "X|abort" "p|push" "A|amend" "v|log" "d|delete" "x|prune gone" "L|graph") ;;
-	3) KK=("n|new" "t|apply/pop" "v|show" "d|drop" "L|graph") ;;
-	4) KK=("n|new" "p|push" "v|show" "d|delete") ;;
-	5) KK=("v|show" "y|cherry-pick" "Y|revert" "G|search" "X|abort" "L|graph") ;;
+	2) KK=("w|switch" "M|merge" "R|rebase" "i|new" "n|rename" "X|abort" "p|push" "A|amend" "v|log" "d|delete" "c|prune gone" "L|graph") ;;
+	3) KK=("i|new" "t|apply/pop" "v|show" "d|drop" "L|graph") ;;
+	4) KK=("i|new" "p|push" "v|show" "d|delete") ;;
+	5) KK=("v|show" "y|cherry-pick" "Y|revert" "f|search" "X|abort" "L|graph") ;;
 	6) KK=("i|add" "n|rename" "e|set-url" "d|delete" "F|fetch" "p|push" "v|view") ;;
 	esac
 }
@@ -2026,13 +2026,13 @@ draw_help() {
 		"${A}repos${R}          ${B}Enter${R} shell ${DI}·${R} ${B}F${R} fetch ${DI}·${R} ${B}P${R} pull --ff-only"
 		"               ${B}Space${R} mark ${DI}·${R} ${B}a${R} all ${DI}(F / P act on marks)${R}"
 		"               ${B}v${R} status + log ${DI}·${R} ${B}L${R} graph ${DI}·${R} ${B}e${R} editor ${DI}·${R} ${B}p${R} push ${DI}·${R} ${B}A${R} amend"
-		"               ${B}W${R} worktrees ${DI}·${R} ${B}Y${R} submodules ${DI}·${R} ${B}c${R} clean ${DI}·${R} ${B}K${R} housekeeping"
+		"               ${B}W${R} worktrees ${DI}·${R} ${B}m${R} submodules ${DI}·${R} ${B}c${R} clean ${DI}·${R} ${B}K${R} housekeeping"
 		"               ${B}i${R} add a folder / clone ${DI}·${R} ${B}E${R} roots.conf"
 		"${A}changes${R}        ${B}t${R} stage/unstage ${DI}·${R} ${B}C${R} commit ${DI}·${R} ${B}H${R} history ${DI}·${R} ${B}B${R} blame ${DI}·${R} ${B}v${R} diff ${DI}·${R} ${B}d${R} discard"
-		"${A}branches${R}       ${B}w${R} switch ${DI}·${R} ${B}M${R} merge ${DI}·${R} ${B}R${R} rebase ${DI}·${R} ${B}n${R} new ${DI}·${R} ${B}d${R} delete ${DI}·${R} ${B}x${R} prune gone"
-		"${A}stashes${R}        ${B}n${R} new ${DI}·${R} ${B}t${R} apply / pop ${DI}·${R} ${B}v${R} show ${DI}·${R} ${B}d${R} drop"
-		"${A}tags${R}           ${B}n${R} new ${DI}·${R} ${B}p${R} push ${DI}·${R} ${B}T${R} push all ${DI}·${R} ${B}d${R} delete"
-		"${A}history${R}        ${B}v${R} show commit ${DI}·${R} ${B}y${R} cherry-pick ${DI}·${R} ${B}Y${R} revert ${DI}·${R} ${B}G${R} search history ${DI}·${R} ${B}L${R} graph"
+		"${A}branches${R}       ${B}w${R} switch ${DI}·${R} ${B}M${R} merge ${DI}·${R} ${B}R${R} rebase ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}d${R} delete ${DI}·${R} ${B}c${R} prune gone"
+		"${A}stashes${R}        ${B}i${R} new ${DI}·${R} ${B}t${R} apply / pop ${DI}·${R} ${B}v${R} show ${DI}·${R} ${B}d${R} drop"
+		"${A}tags${R}           ${B}i${R} new ${DI}·${R} ${B}p${R} push ${DI}·${R} ${B}T${R} push all ${DI}·${R} ${B}d${R} delete"
+		"${A}history${R}        ${B}v${R} show commit ${DI}·${R} ${B}y${R} cherry-pick ${DI}·${R} ${B}Y${R} revert ${DI}·${R} ${B}f${R} search history ${DI}·${R} ${B}L${R} graph"
 		"${A}remotes${R}        ${B}v${R} view remotes (credentials masked)"
 		"${A}safety${R}         scans never lock or fetch; pulls are fast-forward only"
 		""
@@ -2524,7 +2524,7 @@ do_blame() { # B on 02 : paged blame of the selected file
 	term_close
 }
 
-do_pickaxe() { # G on 06 : paged log -S search over all history
+do_pickaxe() { # f on 06 : paged log -S search over all history
 	need_git || return
 	action_busy && return
 	gt_cur || return
@@ -2587,17 +2587,7 @@ gt_edit_msg() { # file : edit in $VISUAL/$EDITOR, strip # comments -> 0 ready, 1
 	return 0
 }
 
-do_new() { # n : new by sheet (03 branch, 05 tag, 07 rename; stash in P7)
-	case $SHEET in
-	2) do_branch_new ;;
-	3) do_stash_new ;;
-	4) do_tag_new ;;
-	6) do_remote_rename ;;
-	*) not_here n "new works on 03 BRANCHES, 04 STASHES, 05 TAGS; rename on 07 REMOTES" ;;
-	esac
-}
-
-do_tag_new() { # n on 05 : lightweight or annotated tag on HEAD (tier1 confirm)
+do_tag_new() { # i on 05 : lightweight or annotated tag on HEAD (tier1 confirm)
 	need_git || return
 	action_busy && return
 	gt_cur || return
@@ -2893,7 +2883,7 @@ gt_remote_delete() { # d on 07 : delete a remote (tier2: type its name)
 	if ((RC == 0)); then term_close "remote $rn deleted" "$GR"; else term_close "could not delete remote $rn" "$RE"; fi
 }
 
-do_remote_fetch() { # F or x on 07 : fetch (and prune) only the selected remote
+do_remote_fetch() { # F on 07 : fetch (and prune) only the selected remote
 	need_git || return
 	action_busy && return
 	gt_cur || return
@@ -3528,7 +3518,7 @@ do_revert() { # Y on 06 : revert the selected commit (editor message, then commi
 	if ((RC == 0)); then term_close "reverted $oid" "$GR"; else term_close "revert staged but commit failed — C on 02 commits it" "$RE"; fi
 }
 
-do_branch_new() { # n on 03 : create a branch from HEAD or the selected branch
+do_branch_new() { # i on 03 : create a branch from HEAD or the selected branch
 	need_git || return
 	action_busy && return
 	gt_cur || return
@@ -3564,7 +3554,7 @@ do_branch_new() { # n on 03 : create a branch from HEAD or the selected branch
 	if ((RC == 0)); then term_close "branch $nb created" "$GR"; else term_close "could not create branch $nb" "$RE"; fi
 }
 
-do_branch_rename() { # N on 03 : rename a branch (tier1; never the checked-out one)
+do_branch_rename() { # n on 03 : rename a branch (tier1; never the checked-out one)
 	need_git || return
 	action_busy && return
 	gt_cur || return
@@ -3757,7 +3747,7 @@ do_worktree_menu() { # W on 01 : add / remove / prune worktrees of the picked re
 	esac
 }
 
-do_submodule_update() { # Y on 01 : update all submodules of the picked repo (tier1)
+do_submodule_update() { # m on 01 : update all submodules of the picked repo (tier1)
 	need_git || return
 	action_busy && return
 	gt_cur || return
@@ -3842,7 +3832,7 @@ do_housekeeping() { # K on 01 : gc / count-objects / reflog-expire menu
 	esac
 }
 
-do_stash_new() { # n on 04 : stash current changes (message + untracked choice)
+do_stash_new() { # i on 04 : stash current changes (message + untracked choice)
 	need_git || return
 	action_busy && return
 	gt_cur || return
@@ -3904,13 +3894,9 @@ do_switch() { # w : check out another local branch, or track a remote one
 	if ((RC == 0)); then term_close "on $b" "$GR"; else term_close "could not switch to $b" "$RE"; fi
 }
 
-do_prune() { # x : delete local branches whose upstream is gone
+do_prune() { # c on 03 : delete local branches whose upstream is gone
 	need_git || return
 	action_busy && return
-	((SHEET == 2)) || {
-		not_here x "prune gone branches works on 03 BRANCHES"
-		return
-	}
 	local i a
 	local -a gone=() failed=()
 	for ((i = 0; i < ${#B_NAME[@]}; i++)); do
@@ -4089,7 +4075,7 @@ init_check() { # form check of do_add's new-repository mode -> ip absolute
 	return 0
 }
 
-do_add() { # i : add a folder to scan, or clone a URL into one
+do_add() { # i on 01, 02, 06 : add a folder to scan, or clone a URL into one
 	need_git || return
 	action_busy && return
 	local v d dest name folder a i dep="" cbr="" csingle=n crec=n ip=""
@@ -4269,12 +4255,6 @@ handle_ev() {
 		KEY:t) do_toggle ;;
 		KEY:w) do_switch ;;
 		KEY:d) do_remove ;;
-		KEY:x)
-			case $SHEET in
-			6) do_remote_fetch ;;
-			*) do_prune ;;
-			esac
-			;;
 		KEY:v) do_view ;;
 		KEY:L) do_log ;;
 		KEY:e)
@@ -4315,10 +4295,10 @@ handle_ev() {
 			*) not_here B "blame works on 02 CHANGES" ;;
 			esac
 			;;
-		KEY:G)
+		KEY:f)
 			case $SHEET in
 			5) do_pickaxe ;;
-			*) not_here G "search history works on 06 HISTORY" ;;
+			*) not_here f "search history works on 06 HISTORY" ;;
 			esac
 			;;
 		KEY:M)
@@ -4333,10 +4313,11 @@ handle_ev() {
 			*) not_here R "rebase works on 03 BRANCHES" ;;
 			esac
 			;;
-		KEY:N)
+		KEY:n)
 			case $SHEET in
 			2) do_branch_rename ;;
-			*) not_here N "rename works on 03 BRANCHES" ;;
+			6) do_remote_rename ;;
+			*) not_here n "rename works on 03 BRANCHES, 07 REMOTES" ;;
 			esac
 			;;
 		KEY:y)
@@ -4363,16 +4344,17 @@ handle_ev() {
 			*) not_here W "worktrees work on 01 REPOS" ;;
 			esac
 			;;
-		KEY:Y)
+		KEY:m)
 			case $SHEET in
 			0) do_submodule_update ;;
-			*) not_here Y "submodule update works on 01 REPOS" ;;
+			*) not_here m "submodule update works on 01 REPOS" ;;
 			esac
 			;;
 		KEY:c)
 			case $SHEET in
 			0 | 1) do_clean ;;
-			*) not_here c "clean works on 01 REPOS, 02 CHANGES" ;;
+			2) do_prune ;;
+			*) not_here c "clean works on 01 REPOS, 02 CHANGES; prune gone on 03 BRANCHES" ;;
 			esac
 			;;
 		KEY:K)
@@ -4381,7 +4363,6 @@ handle_ev() {
 			*) not_here K "housekeeping works on 01 REPOS" ;;
 			esac
 			;;
-		KEY:n) do_new ;;
 		KEY:p)
 			case $SHEET in
 			0 | 2) do_push ;;
@@ -4398,6 +4379,9 @@ handle_ev() {
 			;;
 		KEY:i)
 			case $SHEET in
+			2) do_branch_new ;;
+			3) do_stash_new ;;
+			4) do_tag_new ;;
 			6) do_remote_add ;;
 			*) do_add ;;
 			esac

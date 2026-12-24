@@ -209,6 +209,7 @@ terminal) at 64×16 or larger. Below 40×8 the UI only prints a notice.
 cli.sh               entry point: picker, table, dispatch, install, update
 bootstrap.sh         one-command installer (fetch, then cli.sh install)
 check-theme.sh       guard: no tool may redefine a shared UI function
+check-keys.sh        guard: no shortcut key may be bound twice or hidden
 check.sh             one command for every fast check (also runs in CI)
 lib/tui.sh           shared TUI runtime: palette, helpers, keys, terminal
 lib/ports.sh         shared socket-table parser (ports, firewall, proc)

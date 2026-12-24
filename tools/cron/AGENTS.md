@@ -50,7 +50,7 @@ consecutive backups collapsed), then installs with `crontab FILE` (never
 lines, busybox accepts them) are shown. macOS "Operation not permitted" →
 Full Disk Access hint. System files: re-read, the line is checked to still
 be the scanned job, backup, `w_root cp` (keeps the file's owner and mode).
-`x` runs a crontab job either cron-like (`env -i HOME LOGNAME USER PATH
+`R` runs a crontab job either cron-like (`env -i HOME LOGNAME USER PATH
 SHELL` + the crontab's env lines above the job, `cd ~`, the first unescaped
 `%` starts stdin and later `%` are newlines) or in the user's shell.
 Timers: `tm_ctl` (user scope without sudo; system with `as_root`); a timer

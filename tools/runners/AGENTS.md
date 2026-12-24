@@ -87,7 +87,7 @@ utime+stime in `CLK_TCK` ticks, Windows `Win32_Process` user+kernel time in
 
 **Network.** The start-up scan is local. GitHub is contacted only when the
 GITHUB sheet is first shown (`want_remote`; after that a rescan refreshes
-it), by `Enter` on "Latest runner", by `o` on a job (`rn_ghjob`: the run attempt's job list, background job `ghjob`), and by the actions that say so (a
+it), by `Enter` on "Latest runner", by `O` on a job (`rn_ghjob`: the run attempt's job list, background job `ghjob`), and by the actions that say so (a
 token for register / remove, labels, deleting a registration, the package
 download). `--list` never does.
 
@@ -192,7 +192,7 @@ set up = listener start to first step, steps, slowest, the worker's exit
 code, live load, the checkout's size), and, when the runner ran that job
 name before, the same strip and sparkline for that job only with average,
 longest and success rate (also on the runner pane), then `steps`: one
-`det_bars` row per step, colored by result. `o` (`GET
+`det_bars` row per step, colored by result. `O` (`GET
 repos/O/R/actions/runs/ID/attempts/N/jobs?per_page=100`, the job matched by
 name, then runner name; `J_GH` pending / ok / err, kept until a rescan, not
 by a `meta` re-run) adds a `github` section — result, `waited` (`created_at`
@@ -274,7 +274,7 @@ on Windows may end when its console closes; jobs are read from the newest
 four listener logs (the runner deletes logs after 30 days) and their times
 are UTC; the worker-log format (indented job-message JSON, the `github`
 context as `k`/`v` pairs) comes from the `actions/runner` source, not from a
-real log; macOS cpu % is `ps`'s decaying one-minute average; `o` reads the first
+real log; macOS cpu % is `ps`'s decaying one-minute average; `O` reads the first
 100 jobs of a run and needs read access to the repository (classic token:
 `repo` for a private one; without gh or a token it says so); a service that runs as another user leaves files `c` and `d` need
 sudo for; just-in-time (`--jitconfig`) runners and runner-group management

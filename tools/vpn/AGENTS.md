@@ -104,7 +104,7 @@ config by `VP_DELPEER_AWK` (the block and the name comments right above
 it; other comments and blank lines stay)
 only when the config lists it, and live with `wg set IF peer KEY remove` ·
 `p` ping (`tailscale ping -c 3`, or `ping -c 3` / `-n 3` the peer's first
-/32 or /128; asks when there is none) · `c` copy a public key / tailnet IP
+/32 or /128; asks when there is none) · `y` copy a public key / tailnet IP
 (`ut_clip`) · `S` `sudo -v`, then rescan (the scan uses the cached
 credentials) · `O` firewall (configs, system ports) / net (tunnels,
 peers). Config writes are `vp_*` functions run through `run_shown`, which

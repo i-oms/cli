@@ -7,7 +7,7 @@
 #         Enter  edit (users) · members (groups) · view (keys, logins, sudo)
 #         i new (user / group / key / sudo rule)  e edit  d delete  n rename
 #         t lock/unlock a user · key on/off   A sudo (admin) grant/revoke
-#         K add an SSH key  w set password  P must change  E account expiry
+#         K add an SSH key  P set password  W must change  E account expiry
 #         v view  T check sudoers  L the auth log  S rescan as root
 #         p system accounts   r refresh  / find  ? help  s settings
 #         q quit (toolbox: q / b back, Q / Ctrl-C quit all)
@@ -1663,9 +1663,9 @@ det_user() {
 	local on=unlock off=lock
 	us_win && on=enable off=disable
 	if [[ ${U_STATE[$i]} == locked || ${U_STATE[$i]} == expired || ${U_STATE[$i]} == disabled ]]; then
-		dl_keys "t|$on" "A|sudo" "K|add key" "w|password" "d|delete" "v|view"
+		dl_keys "t|$on" "A|sudo" "K|add key" "P|password" "d|delete" "v|view"
 	else
-		dl_keys "t|$off" "A|sudo" "K|add key" "w|password" "d|delete" "v|view"
+		dl_keys "t|$off" "A|sudo" "K|add key" "P|password" "d|delete" "v|view"
 	fi
 }
 
@@ -1824,7 +1824,7 @@ us_admins_but() { # name -> NADM, admins able to log in other than this one
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") -----------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("i|new" "t|lock" "A|sudo" "K|key" "d|delete" "w|passwd" "S|as root" "p|system" "v|view" "E|expiry" "P|must chg" "n|rename") ;;
+	0) KK=("i|new" "t|lock" "A|sudo" "K|key" "d|delete" "P|passwd" "S|as root" "p|system" "v|view" "E|expiry" "W|must chg" "n|rename") ;;
 	1) KK=("i|new" "e|members" "d|delete" "n|rename" "v|view") ;;
 	2) KK=("i|add" "t|on/off" "d|remove" "e|options" "v|view" "S|as root") ;;
 	3) KK=("v|lines" "L|whole log" "S|as root") ;;
@@ -1960,7 +1960,7 @@ draw_help() {
 		""
 		"${A}users${R}          ${B}i${R} new ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}d${R} delete ${DI}·${R} ${B}n${R} rename"
 		"               ${B}t${R} lock/unlock ${DI}·${R} ${B}A${R} sudo ${DI}·${R} ${B}K${R} add SSH key"
-		"               ${B}w${R} password ${DI}·${R} ${B}P${R} must change ${DI}·${R} ${B}E${R} expiry"
+		"               ${B}P${R} password ${DI}·${R} ${B}W${R} must change ${DI}·${R} ${B}E${R} expiry"
 		"               ${B}p${R} show system accounts"
 		"${A}groups${R}         ${B}i${R} new ${DI}·${R} ${B}e${R} members ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}d${R} delete"
 		"${A}keys${R}           ${B}i${R} add ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}e${R} options ${DI}·${R} ${B}d${R} remove"
@@ -2818,7 +2818,7 @@ user_sudo() { # A : grant or revoke sudo / admin
 	term_close "sudo revoked for $u" "$GR"
 }
 
-user_password() { # w
+user_password() { # P
 	us_sel_user || return
 	local u=$SU
 	[[ $u == "$ME" ]] || us_can_change || return
@@ -2831,7 +2831,7 @@ user_password() { # w
 	if ((RC)); then term_close "password not changed" "$YE"; else term_close "password set for $u" "$GR"; fi
 }
 
-user_force() { # P : must change the password at the next login
+user_force() { # W : must change the password at the next login
 	us_sel_user || return
 	local u=$SU
 	us_can_change || return
@@ -3569,8 +3569,8 @@ do_key() { # key -> the sheet's action
 	v:4) sudo_view ;;
 	A:0) user_sudo ;;
 	K:0) us_sel_user && key_add "$SU" ;;
-	w:0) user_password ;;
-	P:0) user_force ;;
+	P:0) user_password ;;
+	W:0) user_force ;;
 	E:0) user_expiry ;;
 	*) not_here "$1" "not on this sheet (? lists the keys)" ;;
 	esac
@@ -3584,7 +3584,7 @@ handle_ev() {
 	1) return 1 ;;
 	esac
 	case "$EV" in
-	KEY:[iedtnvAKwPE]) do_key "${EV#KEY:}" ;;
+	KEY:[iedtnvAKPWE]) do_key "${EV#KEY:}" ;;
 	KEY:T) us_pre && sudo_check ;;
 	KEY:L) us_pre && log_follow ;;
 	KEY:S) do_rootscan ;;

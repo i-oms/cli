@@ -4,7 +4,7 @@
 #  Every log in one place: read, follow, search, count errors, free space.
 #  Sheets 01 sources   02 errors   03 space (rotation)   04 saved searches
 #  Keys   ↑↓ / j k  move   ←→ / Tab / h l  sheet   Space / a  mark sources
-#         Enter  view (pager)   f / L  follow live   F  search in the logs
+#         Enter  view (pager)   L / f  follow live   F  search in the logs
 #         D export a time range   v details   y copy the path   S scan as root
 #         x empty a file   d remove (watch entry · old rotated files · search)
 #         c journal vacuum   R force logrotate   z compress a rotated file
@@ -2738,7 +2738,7 @@ det_source() { # source index [space-sheet view]
 			dl_keys "x|empty the file" "d|delete old rotated" "z|compress one" "R|force logrotate" "y|copy path"
 		else
 			dl_cta "$SC" "$SW" "${act:-view (opens at the end)}"
-			dl_keys "f|follow" "F|search" "D|export" "v|details" "x|empty" "y|copy path"
+			dl_keys "L|follow" "F|search" "D|export" "v|details" "x|empty" "y|copy path"
 		fi
 		;;
 	journal)
@@ -2762,7 +2762,7 @@ det_source() { # source index [space-sheet view]
 			dl_keys "c|vacuum (time or size)"
 		else
 			dl_cta "$SC" "$SW" "${act:-view the log, newest lines first}"
-			dl_keys "f|follow" "F|search" "D|export" "c|vacuum"
+			dl_keys "L|follow" "F|search" "D|export" "c|vacuum"
 		fi
 		;;
 	docker)
@@ -2787,7 +2787,7 @@ det_source() { # source index [space-sheet view]
 			dl_wrap "$YE" "Set max-size / max-file in daemon.json or the compose file; the docker tool's x empties container logs."
 		cta_mark
 		dl_cta "$SC" "$SW" "${act:-view the log, newest lines first}"
-		dl_keys "f|follow" "F|search" "D|export" "v|log config"
+		dl_keys "L|follow" "F|search" "D|export" "v|log config"
 		;;
 	event)
 		det_field kind "Windows event log channel"
@@ -2806,7 +2806,7 @@ det_source() { # source index [space-sheet view]
 		if ((sp)); then lg_space_bars "$i"; else det_errs "$i"; fi
 		cta_mark
 		dl_cta "$SC" "$SW" "${act:-view the events, newest first}"
-		dl_keys "f|follow" "F|search" "D|export" "v|channel config"
+		dl_keys "L|follow" "F|search" "D|export" "v|channel config"
 		;;
 	*)
 		det_field kind "macOS unified log"
@@ -2814,7 +2814,7 @@ det_source() { # source index [space-sheet view]
 		if ((sp)); then lg_space_bars "$i"; else det_errs "$i"; fi
 		cta_mark
 		dl_cta "$SC" "$SW" "${act:-view the log, newest lines first}"
-		dl_keys "f|stream" "F|search" "D|export"
+		dl_keys "L|stream" "F|search" "D|export"
 		;;
 	esac
 }
@@ -2849,7 +2849,7 @@ det_msg() { # top-message index
 	det_long "" "${T_EX2[$t]}" 4
 	cta_mark
 	dl_cta "$code" "$lv" "examples"
-	dl_keys "F|search the source" "f|follow it" "y|copy the message"
+	dl_keys "F|search the source" "L|follow it" "y|copy the message"
 }
 
 det_search() { # saved-search index
@@ -2949,8 +2949,8 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("f|follow" "F|search" "Space|mark" "i|watch" "D|export" "v|details" "x|empty" "d|unwatch" "S|root" "y|copy") ;;
-	1) KK=("F|search" "f|follow" "v|details" "y|copy") ;;
+	0) KK=("L|follow" "F|search" "Space|mark" "i|watch" "D|export" "v|details" "x|empty" "d|unwatch" "S|root" "y|copy") ;;
+	1) KK=("F|search" "L|follow" "v|details" "y|copy") ;;
 	2) KK=("x|empty" "d|del rotated" "c|vacuum" "R|logrotate" "z|compress" "v|details") ;;
 	3) KK=("T|count" "i|new" "e|edit" "d|delete" "E|file") ;;
 	esac
@@ -3088,12 +3088,12 @@ draw_help() {
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      view in the pager (footer shows it)"
 		"${B}/${R}  ${B}r${R}           search this list · refresh"
 		""
-		"${A}read${R}           ${B}f${R} ${DI}/${R} ${B}L${R} follow live (Ctrl-C returns)"
+		"${A}read${R}           ${B}L${R} ${DI}/${R} ${B}f${R} follow live (Ctrl-C returns)"
 		"               ${B}F${R} search in the logs: text or regex,"
 		"               time window, severity floor"
 		"               ${B}D${R} export a window to a file ${DI}·${R} ${B}v${R} details"
 		"${A}marks${R}          ${B}Space${R} mark ${DI}·${R} ${B}a${R} all/none ${DI}·${R} ${B}Esc${R} drop:"
-		"               ${B}F${R} ${B}D${R} ${B}f${R} then cover every marked source"
+		"               ${B}F${R} ${B}D${R} ${B}L${R} then cover every marked source"
 		"${A}errors${R}         same message counted once; ${B}Enter${R} examples"
 		"${A}space${R}          ${B}x${R} empty a file in place ${DI}·${R} ${B}z${R} compress"
 		"               ${B}d${R} delete old rotated files ${DI}·${R} ${B}c${R} journal"
@@ -4195,7 +4195,7 @@ do_examples() { # Enter on a top message
 	printf '\n  %smessage (numbers, ids and addresses collapsed)%s\n  %s\n' "$DI" "$R" "${T_MSG[$t]}"
 	printf '\n  %sfirst seen%s\n  %s\n' "$DI" "$R" "${T_EX1[$t]}"
 	printf '\n  %snewest%s\n  %s\n' "$DI" "$R" "${T_EX2[$t]}"
-	printf '\n  %sF searches the source for it; f follows the source.%s\n' "$DI" "$R"
+	printf '\n  %sF searches the source for it; L follows the source.%s\n' "$DI" "$R"
 	term_close
 }
 

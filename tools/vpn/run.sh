@@ -6,7 +6,7 @@
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
 #         Enter  main action: tunnel → its peers · peer → ping · config → view
 #         t up/down  x exit node  i new peer  e edit  K rotate the key
-#         d remove a peer  p ping  c copy key / IP  v view  S rescan as root
+#         d remove a peer  p ping  y copy key / IP  v view  S rescan as root
 #         O open firewall / net   r refresh  / find  ? help  s settings
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
@@ -1323,7 +1323,7 @@ det_tunnel() {
 		fi
 		cta_mark
 		dl_cta "$SC" "$TSX" "show its nodes"
-		if ((T_UP[i])); then dl_keys "t|down" "x|exit node" "c|copy IP" "O|net"; else dl_keys "t|up" "O|net"; fi
+		if ((T_UP[i])); then dl_keys "t|down" "x|exit node" "y|copy IP" "O|net"; else dl_keys "t|up" "O|net"; fi
 		return
 	fi
 	det_field backend wireguard
@@ -1356,9 +1356,9 @@ det_tunnel() {
 	cta_mark
 	dl_cta "$SC" "$TSX" "show its peers"
 	if ((c >= 0)) && [[ $VP_OS != windows ]]; then
-		dl_keys "t|up/down" "i|new peer" "e|edit" "v|view" "K|rotate key" "c|copy key"
+		dl_keys "t|up/down" "i|new peer" "e|edit" "v|view" "K|rotate key" "y|copy key"
 	else
-		dl_keys "t|up/down" "c|copy key" "O|net"
+		dl_keys "t|up/down" "y|copy key" "O|net"
 	fi
 }
 
@@ -1392,7 +1392,7 @@ det_peer() {
 		esac
 		cta_mark
 		dl_cta "$SC" "$PS" ping
-		if ((P_EXIT[i])); then dl_keys "p|ping" "x|exit node" "c|copy IP"; else dl_keys "p|ping" "c|copy IP"; fi
+		if ((P_EXIT[i])); then dl_keys "p|ping" "x|exit node" "y|copy IP"; else dl_keys "p|ping" "y|copy IP"; fi
 		return
 	fi
 	if [[ $PS == down ]]; then
@@ -1417,7 +1417,7 @@ det_peer() {
 	fi
 	cta_mark
 	dl_cta "$SC" "$PS" ping
-	dl_keys "p|ping" "d|remove" "c|copy key"
+	dl_keys "p|ping" "d|remove" "y|copy key"
 }
 
 det_config() {
@@ -1507,8 +1507,8 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("t|up/down" "i|new peer" "x|exit node" "e|edit" "K|rotate" "c|copy" "S|root") ;;
-	1) KK=("p|ping" "d|remove" "x|exit node" "c|copy" "S|root") ;;
+	0) KK=("t|up/down" "i|new peer" "x|exit node" "e|edit" "K|rotate" "y|copy" "S|root") ;;
+	1) KK=("p|ping" "d|remove" "x|exit node" "y|copy" "S|root") ;;
 	2) KK=("e|edit" "v|view" "i|new peer" "t|up/down" "K|rotate" "S|root") ;;
 	3) KK=("O|open" "S|root") ;;
 	esac
@@ -1633,7 +1633,7 @@ draw_help() {
 		"${B}r${R}              refresh  ${DI}·${R}  ${B}S${R} rescan as root"
 		""
 		"${A}tunnels${R}        ${B}Enter${R} its peers ${DI}·${R} ${B}t${R} up/down ${DI}·${R} ${B}x${R} exit node"
-		"${A}peers${R}          ${B}p${R} ping ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}c${R} copy key / IP"
+		"${A}peers${R}          ${B}p${R} ping ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}y${R} copy key / IP"
 		"${A}configs${R}        ${B}e${R} edit ${DI}·${R} ${B}v${R} view ${DI}·${R} ${B}i${R} new peer ${DI}·${R} ${B}K${R} rotate key"
 		"${A}system${R}         ${B}O${R} opens firewall / net"
 		"${A}guards${R}         secrets are never shown; a change to the tunnel"
@@ -2327,7 +2327,7 @@ do_ping() { # p / Enter on a peer
 	term_close "ping done"
 }
 
-do_copy() { # c : a public key or a tailnet address
+do_copy() { # y : a public key or a tailnet address
 	need_loaded || return
 	sel_gi || return
 	local v="" what
@@ -2340,7 +2340,7 @@ do_copy() { # c : a public key or a tailnet address
 		;;
 	2) v=${C_PUB[$GI]} what="public key" ;;
 	*)
-		not_here c "copy works on tunnels, peers and configs"
+		not_here y "copy works on tunnels, peers and configs"
 		return
 		;;
 	esac
@@ -2414,7 +2414,7 @@ handle_ev() {
 	KEY:K) do_rotate ;;
 	KEY:d) do_remove_peer ;;
 	KEY:p) do_ping ;;
-	KEY:c) do_copy ;;
+	KEY:y) do_copy ;;
 	KEY:S) do_sudo ;;
 	KEY:O) sheet_jump "nothing to open here" ;;
 	KEY:r)

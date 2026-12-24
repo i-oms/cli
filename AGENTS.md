@@ -309,6 +309,7 @@ cli/
 ├── cli.sh                  dispatcher: TUI, usage, list, run a tool
 ├── bootstrap.sh            paste-and-run installer (fetch, then `cli.sh install`)
 ├── check-theme.sh          guard: no entry script (or other .sh of a tool) may redefine a theme function
+├── check-keys.sh           guard: no shortcut key bound twice or hidden by a shared one (DESIGN.md §6)
 ├── check.sh                one command for every fast check (also runs in CI)
 ├── check-frames.sh       frame-layout checker: renders every tool's fixture states
 │                         at many sizes and fails on any overflow (see §6)
@@ -406,7 +407,8 @@ macOS bash 3.2). Commands (verified 2026-12-21, Windows Git Bash):
 - everyday: `bash check.sh --quick --no-frames` (all fast checks, ~1 min here;
   `--quick` skips the slow `disk`/`logs`/`health --list`, `--no-frames` the
   frame sweep, which takes >15 min on Windows); full: `./check.sh`
-- one script: `bash -n <file>`; theme guard: `./check-theme.sh`
+- one script: `bash -n <file>`; theme guard: `./check-theme.sh`;
+  shortcut keys: `./check-keys.sh`
 - one tool's layout: `./check-frames.sh --quick <tool>` (`--full` adds the
   40-200 x 8-50 sweep)
 - run as both `./cli.sh` and `bash cli.sh` (a missing executable bit hides on Git Bash)

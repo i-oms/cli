@@ -13,7 +13,7 @@ directly. Verify what you can, and say plainly what you could not.
 ```
 
 It covers, in sections: `bash -n` over every script; the two portability
-greps below; `check-theme.sh`; `cli.sh list`, `help` and `version`;
+greps below; `check-theme.sh`; `check-keys.sh`; `cli.sh list`, `help` and `version`;
 `does-not-exist` exiting 2; every tool's `--help` (exit 0, at least 5 lines)
 and `--list` with the exit codes §5 documents as acceptable (docker, nginx,
 services, ports, hosts, logs, wsl: 0 or 1; `logs --check`: 0 or 2; the rest 0);
@@ -58,6 +58,7 @@ bash -n tools/runners/run.sh
 bash -n tools/wsl/run.sh
 bash -n tools/vpn/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
+./check-keys.sh             # no key bound twice or hidden by a shared one
 ./cli.sh list
 ./cli.sh agents --list      # 24 rows from agents.conf
 ./cli.sh agents --help

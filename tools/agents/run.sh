@@ -12,7 +12,7 @@
 #    · catalog is grouped behind filter tabs, details shown on demand
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  filter
 #         Enter      open (installs first if needed)
-#         i install  u uninstall  c clear cache   o open
+#         i install  d / u uninstall  c clear cache   o open
 #         r refresh  / search    ? help  s settings  q quit  PgUp PgDn
 #         from the toolbox: q / b back to its list, Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = open · wheel = scroll
@@ -674,7 +674,7 @@ build_details() {
 	DL+=("")
 	if [[ ${F_STATUS[$SEL]} == 1 ]]; then
 		DL+=("${GR}●${R}${TX} ready${R}  ${DI}·${R}  ${B}Enter${R}${DI} to launch${R}")
-		DL+=("${B}u${R}${TX} uninstall${R}  ${DI}·${R}  ${B}c${R}${DI} clear cache${R}")
+		DL+=("${B}d${R}${TX} uninstall${R}  ${DI}·${R}  ${B}c${R}${DI} clear cache${R}")
 	else
 		DL+=("${YE}○${R}${TX} install${R}  ${DI}·${R}  ${B}Enter${R}${DI} to get + open${R}")
 	fi
@@ -1090,7 +1090,7 @@ draw_help() {
 		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch filter tab"
 		"${B}Enter${R}          open, or install then open"
 		"${B}i${R}              install selected agent"
-		"${B}u${R}              uninstall selected agent"
+		"${B}d${R} / ${B}u${R}          uninstall selected agent"
 		"${B}c${R}              clear its cache (regenerable only)"
 		"${B}o${R}              open selected agent"
 		"${B}/${R}              search the catalog"
@@ -1455,7 +1455,7 @@ handle_ev() {
 	SHIFTTAB) cycle_mode -1 ;;
 	ENTER | KEY:o) activate_selected ;;
 	KEY:i) ((COUNT > 0)) && do_install "${F_IDX[$SEL]}" ;;
-	KEY:u) ((COUNT > 0)) && do_uninstall "${F_IDX[$SEL]}" ;;
+	KEY:d | KEY:u) ((COUNT > 0)) && do_uninstall "${F_IDX[$SEL]}" ;;
 	KEY:c) ((COUNT > 0)) && do_clear_cache "${F_IDX[$SEL]}" ;;
 	KEY:r)
 		toast "" ""

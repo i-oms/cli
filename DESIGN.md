@@ -606,6 +606,35 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `q`, `b`                            | hosted by the toolbox: back to the toolbox's tool list                                                                             |
 | `Q`, `Ctrl-C`                       | hosted by the toolbox: quit the tool and the toolbox                                                                               |
 
+- **One key per task.** The same kind of task has the same key in every tool:
+
+  | Key          | Task                                                                      |
+  | ------------ | ------------------------------------------------------------------------- |
+  | `i` / `d`    | new, add / remove, delete, uninstall (agents also keeps `u`)              |
+  | `e` / `E`    | edit the item / the whole file (docker, db: `e` is the shell)             |
+  | `n` / `C`    | rename / duplicate (git: `C` commit)                                      |
+  | `t`          | on/off, start/stop, pause                                                 |
+  | `v` / `L`    | view / logs, follow (git: the log graph)                                  |
+  | `R`          | run, restart, or do it for all                                            |
+  | `T`          | test                                                                      |
+  | `c`          | clean, prune, clear                                                       |
+  | `U`          | restore a backup                                                          |
+  | `y`          | copy to the clipboard (disk: `y` copies the file, `Y` its path)           |
+  | `K`          | kill, end                                                                 |
+  | `F`          | flush the DNS cache                                                       |
+  | `P`          | set a password or passphrase                                              |
+  | `A`          | automatic on/off (renew, refresh, start at boot)                          |
+  | `I`          | import, adopt                                                             |
+  | `S`          | rescan as root, or switch the scope                                       |
+  | `p`          | show the hidden kind of rows                                              |
+  | `O`          | open the related record or tool                                           |
+  | `Space`, `a` | mark, mark all                                                            |
+
+  A new tool starts from this table. A letter whose task a tool does not have
+  may carry a tool-specific one there (git's `F` fetch, wsl's `K` shut down).
+  A tool never binds a key of the shared table above, `b` included: `sheet_ev`
+  takes it first and the tool never sees it. `./check-keys.sh` fails on that
+  and on a key bound twice.
 - **Tool-specific keys** extend the table without reusing its letters for
   something else. The docker tool keeps `i` = new (run / pull / create),
   `u` unused, `c` = prune (its "clear cache"), `r` = refresh, and adds `t`
@@ -633,7 +662,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
   restart, `L` follow logs, `v` view the unit, `e` edit (an override, never
   the vendor file), `i` new from a template, `d` remove (own units only),
   `c` clear (the failed state), `D` dependencies and `T` test (verify the
-  unit file), and adds `b` start at boot on/off, `M` mask, `E` edit the
+  unit file), and adds `A` start at boot on/off (`b` is "back"), `M` mask, `E` edit the
   full unit and `S` system/user scope (`u` stays "uninstall"), `1`–`4`
   sheets. Boot times use the state dots by threshold: mint under 5 s,
   amber under 30 s, coral slower.
@@ -649,13 +678,13 @@ line with aligned descriptions; closes with `?` or `Esc`.
   for close-wait and half-open states.
   The hosts tool keeps `i` add, `e` edit (`E` the whole file, the capital
   "bigger" variant), `t` on/off (an entry or a whole group), `d` remove,
-  `v` view (or the diff against a profile / backup), `n` rename (a group),
+  `v` view (or the diff against a profile / backup), `U` restore a backup, `n` rename (a group),
   `p` save (a profile, as in "snapshot"), `I` import (as nginx's), `T`
   test (resolve the name) and `F` flush (the DNS cache), and adds `m` move
   to a group, `x` split a line and `f` fold / unfold a big group, `1`–`4`
   sheets. `g`, `l` and `b` keep their shared meanings (first row,
-  navigation, back to the toolbox), which is why "group" is `m` and
-  restoring a backup is `Enter` on its row. Entry dots: mint on, dim off,
+  navigation, back to the toolbox), which is why "group" is `m`; `Enter`
+  on a backup's row restores it too. Entry dots: mint on, dim off,
   amber duplicate or invalid name, coral conflict (the same name pointing
   at two addresses) and problem lines; a big group or a long same-address
   run folds into one `[+] name` row (ASCII, so it pads like any name).
@@ -664,12 +693,10 @@ line with aligned descriptions; closes with `?` or `Esc`.
   excluded rows), `p` show every filesystem, `S` the size threshold, `R`
   measure / search again and `O` open in the file manager, `1`–`6` sheets.
   Its FILES sheet (a file manager) keeps `i` new, `n` rename, `e` edit,
-  `C` duplicate (as nginx and ssh), `y` copy ("yank", as ssh) and `S` sort
-  (as proc and git — the size threshold does not apply there), and adds `m`
+  `C` duplicate (as nginx and ssh) and `y` copy ("yank", as ssh), and adds `m`
   move (cut), `P` paste, `A` permissions, `z` / `Z` pack / unpack, `.`
   hidden entries, `Y` copy the path; `Space` / `a` / `Esc` mark. `B`
-  bookmarks a folder and `M` opens the same folder on the other sheet
-  (EXPLORE ↔ FILES). File dots: folders mint, files dim, executables amber;
+  bookmarks a folder. File dots: folders mint, files dim, executables amber;
   a cut entry shows `cut` in the narrow column until it is pasted.
   `o` stays the Enter alias and `u` "uninstall", so "go to a path" is `J`
   (jump) and "up one folder" is `Backspace` (or `Enter` on the `..` row).
@@ -680,7 +707,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
   pause/resume (a crontab job keeps its text behind a `#~ ` marker; a
   run-parts script its execute bit; a timer or task on/off), `d` remove,
   `v` view, `L` log, `C` duplicate, `p` show Windows system tasks, and adds
-  `E` edit the whole crontab, `x` run now, `N` the next-run calculator and
+  `E` edit the whole crontab, `R` run now, `N` the next-run calculator and
   `U` restore a backup, `1`–`4` sheets. `c` stays "clean" (unused here) and
   `u` "uninstall", hence `U`. The list's status column is the next run in
   the shortest form that is still exact: `14:05` today, `Thu 03:17` this
@@ -709,7 +736,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
   `d` delete, `n` rename, `v` view, `t` on/off (lock/unlock a user, a key
   on/off), `L` follow (the auth log) and `S` rescan as root (as in ports and
   firewall), and adds `A` sudo/admin grant/revoke (`S` was taken), `K` add an
-  SSH key to the selected user, `w` set the password, `P` must change it,
+  SSH key to the selected user, `P` set the password, `W` must change it,
   `E` account expiry, `T` check sudoers, `p` system accounts, `1`–`5` sheets.
   The proc tool keeps `K` kill (as docker and ports: TERM, then KILL after a
   second yes), `t` on/off (pause / resume: STOP / CONT), `T` the capital
@@ -728,7 +755,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
   check, stop a trace), `v` raw output, `r` refresh, and adds `E` edit
   watch.conf, `R` run all checks / probe every hop, `m` compare resolvers,
   `A` auto-check interval, `p` ping, `T` trace, `w` whois, `W` watch the
-  selection, `y` copy, `D` flush the DNS cache, `P` public IP, `1`–`5`
+  selection, `y` copy, `F` flush the DNS cache (as hosts), `P` public IP, `1`–`5`
   sheets. Its check and hop histories use the Sparkline (§5); the Wi-Fi
   signal uses the Meter showing what is missing (100 − signal %), next to
   the number.
@@ -745,18 +772,18 @@ line with aligned descriptions; closes with `?` or `Esc`.
   stash, a tag, a commit, remotes with credentials masked), `L` log
   (the whole graph), `e` edit (VS Code or `$EDITOR`; a file), `i` add (a
   folder, or clone a URL), `E` the "bigger" edit (`roots.conf`), `S` sort
-  (as proc), `x` (prune gone branches, as "clean up"; fetch-one on 07),
-  and adds `F` fetch,
+  (as proc), `c` clean (untracked files, typed; on 03 prune gone branches),
+  `n` rename (a branch on 03, a remote on 07), and adds `F` fetch (07: one remote),
   `P` pull, `p` push (the current branch, marks included; a tag on 05;
   on 07 to the selected remote), `T` push all
-  tags, `n` new (a tag on 05, a branch on 03, a stash on 04),
+  tags, `i` new (a tag on 05, a branch on 03, a stash on 04, a remote on 07),
   `C` commit (staged files, on 02), `A` amend (typed `amend`, never
-  a pushed HEAD), `H` file history / `B` blame (02), `G` search history
+  a pushed HEAD), `H` file history / `B` blame (02), `f` search history
   (06), `D` delete remote ref (typed name), `w` switch branch (local or
   remote-tracking), `M` merge, `R` rebase (typed name; never a pushed
-  branch), `n` new branch, `N` rename branch, `y`/`Y` cherry-pick/revert,
-  `X` abort operation, `W` worktrees menu, `Y` update submodules,
-  `c` clean untracked (typed), `K` housekeeping menu, `1`–`7` sheets. `Space`/`a` marks work on 01 only; `F`/`P` act on the
+  branch), `y`/`Y` cherry-pick/revert,
+  `X` abort operation, `W` worktrees menu, `m` update submodules,
+  `K` housekeeping menu, `1`–`7` sheets. `Space`/`a` marks work on 01 only; `F`/`P` act on the
   marks. Repo dots: mint clean and in sync, amber attention (dirty,
   ahead/behind, detached, gone or missing upstream, no remote), coral
   blocked (conflict, rebase/merge in progress, unsafe owner, unreadable),
@@ -770,7 +797,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
   `C` duplicate, `d` delete (job or snapshot), `t` schedule on/off, `v`
   view, `L` log, `r` refresh, and adds `R` run in the open terminal (Enter
   runs in the background), `V` verify, `U` restore (`u` stays "uninstall")
-  and `x` apply retention (its "clean": `c` is not used), `1`–`3` sheets.
+  and `c` apply retention (its "clean"), `1`–`3` sheets.
   Snapshot rows use the verify state for their dot: mint verified, coral
   damaged, dim unchecked; job rows: mint ok, amber running or warnings, coral
   failed or a bad line, dim never run.

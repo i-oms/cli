@@ -30,7 +30,7 @@ id | display name | category | package | binary | description | auth note
   PowerShell URL runs through `powershell.exe` (`irm … | iex`), elsewhere
   `curl -fsSL … | bash`. A script install prints the exact command and needs
   `y`. Script installs have no automated uninstall (vendors ship none and
-  their files live in vendor-specific places), so `u` shows the binary path
+  their files live in vendor-specific places), so `d` shows the binary path
   and leaves it to the user. Displays (`--list`, details pane) show
   `PK_LABEL`: the npm name, `pipx <pkg>`, `uv <pkg>` or `install script`.
 - An agent is installed when `binary` is on `PATH` (`command -v`) or, for npm
@@ -69,7 +69,7 @@ The plain `--list` table has a `SIZE` column too.
   `~/.cache/<pkg>`, `~/.local/share/<bin>/{cache,log}`. Credentials, settings,
   session history and project data are never counted and never deleted —
   `~/.claude` itself is not a target, only e.g. `~/.claude/statsig`.
-- `u` runs `npm uninstall -g <pkg>` (`pipx uninstall` / `uv tool uninstall`
+- `d` (or `u`) runs `npm uninstall -g <pkg>` (`pipx uninstall` / `uv tool uninstall`
   for Python tools; script installs: see above); when npm fails, install and
   uninstall show the `sudo npm …` command and run it only after a `y`; `c`
   removes only the measured dirs, each guarded by `safe_cache_dir`: exists, a
@@ -114,7 +114,7 @@ Invalid values are ignored on load, so a corrupt file cannot crash startup.
 | `←`/`→`, `Tab`/`Shift-Tab`, `h`/`l` | cycle filter tabs                                           |
 | `Enter`, `o`                        | open selected (install first if missing)                    |
 | `i`                                 | install selected                                            |
-| `u`                                 | uninstall selected (confirms with a dialog)                 |
+| `d`, `u`                            | uninstall selected (confirms with a dialog)                 |
 | `c`                                 | clear the selected agent's cache (confirms with a dialog)   |
 | `r`                                 | re-detect installed state                                   |
 | `/`                                 | search (typing edits the query, Enter keeps it, Esc clears) |

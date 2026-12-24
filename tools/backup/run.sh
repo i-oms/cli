@@ -7,7 +7,7 @@
 #         Enter  run now · list a snapshot's contents · read a log entry
 #         i new job  e edit  E edit jobs.conf  C duplicate  d delete
 #         t schedule on/off  R run in the open  V verify  U restore
-#         x apply retention  v view  L log  r refresh  / find  ? help  s set
+#         c apply retention  v view  L log  r refresh  / find  ? help  s set
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #         click a sheet tab = switch
@@ -1701,7 +1701,7 @@ det_job() {
 		det_field snaps "${J_NSNAP[$i]}$v · keep all"
 	elif [[ ${J_KEEP[$i]} =~ ^[0-9]+$ ]]; then
 		# Retention as a meter: full means the next run removes the oldest;
-		# amber when more are on disk than the job keeps (x prunes).
+		# amber when more are on disk than the job keeps (c prunes).
 		k=$((J_NSNAP[i] * 100 / J_KEEP[i]))
 		local mc=c
 		((J_NSNAP[i] > J_KEEP[i])) && mc=y
@@ -1728,7 +1728,7 @@ det_job() {
 	bk_opt "${J_OPT[$i]}" post && det_field post "$BO"
 	cta_mark
 	dl_cta "$JC" "$JS" "run now"
-	dl_keys "R|run (output)" "V|verify" "U|restore" "t|schedule" "e|edit" "C|copy" "x|prune" "d|delete"
+	dl_keys "R|run (output)" "V|verify" "U|restore" "t|schedule" "e|edit" "C|copy" "c|prune" "d|delete"
 }
 
 det_snap() {
@@ -1876,8 +1876,8 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("i|new" "R|run+show" "t|schedule" "V|verify" "U|restore" "e|edit" "d|delete" "C|copy" "x|prune" "L|log" "v|view") ;;
-	1) KK=("V|verify" "U|restore" "d|delete" "v|manifest" "x|prune") ;;
+	0) KK=("i|new" "R|run+show" "t|schedule" "V|verify" "U|restore" "e|edit" "d|delete" "C|copy" "c|prune" "L|log" "v|view") ;;
+	1) KK=("V|verify" "U|restore" "d|delete" "v|manifest" "c|prune") ;;
 	2) KK=("v|whole log" "L|job log") ;;
 	esac
 }
@@ -1996,7 +1996,7 @@ draw_help() {
 		""
 		"${A}jobs${R}           ${B}Enter${R} run now ${DI}·${R} ${B}R${R} run with output ${DI}·${R} ${B}i${R} new"
 		"               ${B}e${R} edit ${DI}·${R} ${B}E${R} edit jobs.conf ${DI}·${R} ${B}C${R} duplicate ${DI}·${R} ${B}d${R} delete"
-		"               ${B}t${R} schedule on/off ${DI}·${R} ${B}x${R} apply retention ${DI}·${R} ${B}L${R} log"
+		"               ${B}t${R} schedule on/off ${DI}·${R} ${B}c${R} apply retention ${DI}·${R} ${B}L${R} log"
 		"${A}snapshots${R}      ${B}Enter${R} contents ${DI}·${R} ${B}V${R} verify ${DI}·${R} ${B}U${R} restore ${DI}·${R} ${B}d${R} delete"
 		"${A}log${R}            ${B}Enter${R} read ${DI}·${R} ${B}v${R} whole log"
 		"${A}restores${R}       never write over the source without its path typed"
@@ -2225,10 +2225,10 @@ do_delete() { # d : a job (and maybe its snapshots) / a snapshot
 	esac
 }
 
-do_prune() { # x : apply retention now
+do_prune() { # c : apply retention now
 	action_busy && return
 	((SHEET <= 1)) || {
-		not_here x "retention works on jobs and snapshots"
+		not_here c "retention works on jobs and snapshots"
 		return
 	}
 	sel_job || return
@@ -3085,7 +3085,7 @@ handle_ev() {
 	KEY:R) do_run_open ;;
 	KEY:V) do_verify ;;
 	KEY:U) do_restore ;;
-	KEY:x) do_prune ;;
+	KEY:c) do_prune ;;
 	KEY:v) do_view ;;
 	KEY:L) do_log ;;
 	KEY:r)

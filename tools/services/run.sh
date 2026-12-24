@@ -5,7 +5,7 @@
 #  Sheets 01 services  02 failed  03 timers  04 boot (startup time)
 #  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–4  a sheet
 #         Enter  status + actions (start, stop, restart, reload, boot, logs)
-#         t start/stop  R restart  b start at boot on/off  M mask  c clear failed
+#         t start/stop  R restart  A start at boot on/off  M mask  c clear failed
 #         L logs  v view unit  e edit override  E edit the full unit
 #         D dependencies  T verify unit  S system / user scope
 #         i new service from a template  d remove a service you created
@@ -1355,7 +1355,7 @@ det_svc() {
 		cta_mark
 		prim_label
 		dl_cta "$SC2" "$SS" "$PRIM"
-		dl_keys "v|view" "b|boot" "D|deps"
+		dl_keys "v|view" "A|boot" "D|deps"
 		return
 	fi
 	if [[ -n ${V_SUB[$i]} && ${V_SUB[$i]} != "${V_ACT[$i]}" ]]; then
@@ -1449,8 +1449,8 @@ det_svc() {
 	else
 		tk="t|start"
 	fi
-	local bk="b|boot on"
-	case ${V_BOOT[$i]} in enabled | auto | delayed | boot | system) bk="b|boot off" ;; esac
+	local bk="A|boot on"
+	case ${V_BOOT[$i]} in enabled | auto | delayed | boot | system) bk="A|boot off" ;; esac
 	case $BK in
 	systemd)
 		if [[ ${V_ACT[$i]} == failed ]]; then
@@ -1461,7 +1461,7 @@ det_svc() {
 		;;
 	openrc) dl_keys "$tk" "R|restart" "$bk" "v|view" "e|conf.d" "L|logs" "O|open logs tool" ;;
 	launchd) dl_keys "$tk" "R|restart" "$bk" "v|view" "e|plist" "L|logs" "O|open logs tool" ;;
-	windows) dl_keys "$tk" "R|restart" "b|start type" "v|view" "e|config" "d|remove" "D|deps" "L|events" "O|open logs tool" ;;
+	windows) dl_keys "$tk" "R|restart" "A|start type" "v|view" "e|config" "d|remove" "D|deps" "L|events" "O|open logs tool" ;;
 	sysv)
 		if ((V_VEND[i])); then
 			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|script" "D|deps" "T|verify" "i|new" "O|open logs tool"
@@ -1499,7 +1499,7 @@ det_timer() {
 	cta_mark
 	prim_label
 	dl_cta "$SC2" "$SS" "$PRIM"
-	dl_keys "t|start/stop" "b|boot" "v|view" "L|logs"
+	dl_keys "t|start/stop" "A|boot" "v|view" "L|logs"
 }
 
 det_boot() {
@@ -1582,15 +1582,15 @@ sheet_keys() {
 	case $SHEET in
 	0 | 1)
 		case $BK in
-		systemd) KK=("t|start/stop" "R|restart" "L|logs" "b|boot" "v|view" "e|override" "c|clear" "i|new" "d|remove" "M|mask" "D|deps" "T|verify" "S|scope") ;;
-		openrc) KK=("t|start/stop" "R|restart" "L|logs" "b|boot" "v|view" "e|conf.d" "c|clear" "i|new" "d|remove" "D|deps" "T|verify") ;;
-		launchd) KK=("t|start/stop" "R|restart" "L|logs" "b|boot" "v|view" "e|plist" "i|new" "d|remove" "T|verify" "S|scope") ;;
-		windows) KK=("t|start/stop" "R|restart" "b|start type" "L|events" "v|view" "e|config" "D|deps" "T|verify" "i|new" "d|remove") ;;
-		sysv) KK=("t|start/stop" "R|restart" "L|logs" "b|boot" "v|view" "e|script" "i|new" "d|remove" "D|deps" "T|verify") ;;
+		systemd) KK=("t|start/stop" "R|restart" "L|logs" "A|boot" "v|view" "e|override" "c|clear" "i|new" "d|remove" "M|mask" "D|deps" "T|verify" "S|scope") ;;
+		openrc) KK=("t|start/stop" "R|restart" "L|logs" "A|boot" "v|view" "e|conf.d" "c|clear" "i|new" "d|remove" "D|deps" "T|verify") ;;
+		launchd) KK=("t|start/stop" "R|restart" "L|logs" "A|boot" "v|view" "e|plist" "i|new" "d|remove" "T|verify" "S|scope") ;;
+		windows) KK=("t|start/stop" "R|restart" "A|start type" "L|events" "v|view" "e|config" "D|deps" "T|verify" "i|new" "d|remove") ;;
+		sysv) KK=("t|start/stop" "R|restart" "L|logs" "A|boot" "v|view" "e|script" "i|new" "d|remove" "D|deps" "T|verify") ;;
 		*) KK=() ;;
 		esac
 		;;
-	2) KK=("t|start/stop" "b|boot" "v|view" "L|logs") ;;
+	2) KK=("t|start/stop" "A|boot" "v|view" "L|logs") ;;
 	3) KK=("v|blame") ;;
 	esac
 }
@@ -1720,14 +1720,14 @@ draw_help() {
 		"${B}/${R}              search this sheet"
 		"${B}r${R}              refresh"
 		""
-		"${A}services${R}       ${B}t${R} start/stop ${DI}·${R} ${B}R${R} restart ${DI}·${R} ${B}b${R} start at boot"
+		"${A}services${R}       ${B}t${R} start/stop ${DI}·${R} ${B}R${R} restart ${DI}·${R} ${B}A${R} start at boot"
 		"               ${B}L${R} logs ${DI}·${R} ${B}v${R} view unit ${DI}·${R} ${B}D${R} dependencies"
 		"               ${B}O${R} open the logs tool"
 		"               ${B}e${R} edit override / script / Windows config"
 		"               ${B}E${R} edit the full unit (systemd)"
 		"               ${B}M${R} mask ${DI}·${R} ${B}c${R} clear failed ${DI}·${R} ${B}T${R} verify the unit"
 		"               ${B}i${R} new from a template ${DI}·${R} ${B}d${R} remove your own"
-		"${A}timers${R}         ${B}Enter${R} run now ${DI}·${R} ${B}t${R} start/stop ${DI}·${R} ${B}b${R} boot"
+		"${A}timers${R}         ${B}Enter${R} run now ${DI}·${R} ${B}t${R} start/stop ${DI}·${R} ${B}A${R} boot"
 		"${A}boot${R}           ${B}Enter${R} critical chain ${DI}·${R} ${B}v${R} full blame"
 		"${A}scope${R}          ${B}S${R} system ↔ user services (systemd, launchd)"
 		"${A}safety${R}         sshd is tested (sshd -t) before a restart"
@@ -1972,7 +1972,7 @@ show_status() { # unit (open terminal): a short status after a change
 	esac
 }
 
-do_verb() { # verb : t / R / b / M / c on the selected service (or timer)
+do_verb() { # verb : t / R / A / M / c on the selected service (or timer)
 	local v=$1 u i=-1 a
 	need_bk || return
 	writes_ok || return
@@ -2068,7 +2068,7 @@ do_toggle() { # t
 	if [[ $act == active || $act == activating || $act == reloading ]]; then do_verb stop t; else do_verb start t; fi
 }
 
-do_boot() { # b
+do_boot() { # A
 	local b
 	need_bk || return
 	case $SHEET in
@@ -2085,7 +2085,7 @@ do_boot() { # b
 		b=${T_BOOT[$GI]}
 		;;
 	*)
-		not_here b "boot on/off works on services and timers"
+		not_here A "boot on/off works on services and timers"
 		return
 		;;
 	esac
@@ -2103,7 +2103,7 @@ do_boot() { # b
 	esac
 }
 
-win_start_type() { # b on Windows : auto / delayed-auto / demand / disabled
+win_start_type() { # A on Windows : auto / delayed-auto / demand / disabled
 	writes_ok || return
 	action_busy && return
 	local n=${V_UNIT[$GI]} a t
@@ -2173,7 +2173,7 @@ do_mask() { # M
 		return
 	}
 	[[ $BK == systemd ]] || {
-		toast "mask is a systemd feature — b disables start at boot" "$YE"
+		toast "mask is a systemd feature — A disables start at boot" "$YE"
 		return
 	}
 	if [[ ${V_BOOT[$GI]} == masked ]]; then do_verb unmask M; else do_verb mask M; fi
@@ -2682,7 +2682,7 @@ do_menu() { # Enter on a service : status, then an actions menu
 			;;
 		b)
 			if [[ $BK == windows ]]; then
-				printf '  %suse b on the list to pick the start type.%s\n' "$YE" "$R"
+				printf '  %suse A on the list to pick the start type.%s\n' "$YE" "$R"
 				continue
 			fi
 			case ${V_BOOT[$i]} in
@@ -3157,8 +3157,8 @@ do_remove() { # d : remove a service you created (never a vendor one)
 	fi
 	if ((V_VEND[i])) || [[ -z $p ]]; then
 		case $BK in
-		sysv) toast "${V_NAME[$i]} was not written by this tool — use b to disable it instead" "$YE" ;;
-		*) toast "${V_NAME[$i]} comes from a package — M masks or b disables it instead" "$YE" ;;
+		sysv) toast "${V_NAME[$i]} was not written by this tool — use A to disable it instead" "$YE" ;;
+		*) toast "${V_NAME[$i]} comes from a package — M masks or A disables it instead" "$YE" ;;
 		esac
 		return
 	fi
@@ -3252,7 +3252,7 @@ handle_ev() {
 	case "$EV" in
 	KEY:t) do_toggle ;;
 	KEY:R) do_verb restart R ;;
-	KEY:b) do_boot ;;
+	KEY:A) do_boot ;;
 	KEY:M) do_mask ;;
 	KEY:c) do_clear ;;
 	KEY:L) do_logs ;;

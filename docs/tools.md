@@ -55,7 +55,7 @@ while a spinner runs, and the keys keep working.
 | ------------------------------------------------------------------------------------------------------ | ------------------------------------ |
 | <kbd>Enter</kbd> · <kbd>o</kbd>                                                                        | open (installs first if missing)     |
 | <kbd>i</kbd>                                                                                           | install                              |
-| <kbd>u</kbd>                                                                                           | uninstall (asks first)               |
+| <kbd>d</kbd> · <kbd>u</kbd>                                                                            | uninstall (asks first)               |
 | <kbd>c</kbd>                                                                                           | clear the agent's cache (asks first) |
 | <kbd>r</kbd>                                                                                           | re-detect what is installed          |
 | <kbd>←</kbd> <kbd>→</kbd> · <kbd>h</kbd> <kbd>l</kbd> · <kbd>Tab</kbd> <kbd>Shift</kbd>+<kbd>Tab</kbd> | switch tab                           |
@@ -324,7 +324,7 @@ run, schedule, what they start) and **boot** (the slowest units from
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | <kbd>Enter</kbd> · <kbd>o</kbd> | status plus an actions menu (start, stop, restart, reload, boot on/off, logs, view) · on a timer: run it now · on the boot sheet: the unit's critical chain                                                                                                           |
 | <kbd>t</kbd> · <kbd>R</kbd>     | start / stop · restart (in the background when no password is needed)                                                                                                                                                                                                 |
-| <kbd>b</kbd>                    | start at boot on / off (Windows: pick automatic, delayed, manual or disabled)                                                                                                                                                                                         |
+| <kbd>A</kbd>                    | start at boot on / off (Windows: pick automatic, delayed, manual or disabled)                                                                                                                                                                                         |
 | <kbd>L</kbd>                    | the whole log (journal or the service's log file), opened at its newest line, scroll back to the start, <kbd>f</kbd> follows live; `log stream` on macOS, the event log on Windows                                                                                    |
 | <kbd>v</kbd> · <kbd>D</kbd>     | view the unit file and its drop-ins · dependencies, both ways                                                                                                                                                                                                         |
 | <kbd>e</kbd> · <kbd>E</kbd>     | edit an override that survives package updates (`systemctl edit`, `/etc/conf.d/<name>`, your own plist, the SysV init script) · edit the full unit (asks first); on Windows edit the SCM record (display name, binary path, dependencies, description)                |
@@ -417,6 +417,7 @@ every backup).
 | <kbd>T</kbd>                    | resolve the name now through the system resolver                                                                                               |
 | <kbd>p</kbd> · <kbd>v</kbd>     | save the file as a profile · view the file, or the diff against a profile or backup                                                            |
 | <kbd>n</kbd> · <kbd>f</kbd>     | rename a group · fold / unfold a big group                                                                                                     |
+| <kbd>U</kbd>                    | restore the selected backup (shows the difference first)                                                                                       |
 | <kbd>F</kbd>                    | flush the DNS cache (`ipconfig /flushdns`, `dscacheutil` + `mDNSResponder`, `resolvectl`, `nscd` or `dnsmasq`)                                 |
 
 **Safety.** Every write backs the file up first (`tools/hosts/backups/`,
@@ -460,7 +461,7 @@ file manager (below).
 | <kbd>S</kbd> · <kbd>R</kbd>         | minimum size for LARGE / DUPES · measure or search again                                                                                                                                                                                              |
 | <kbd>O</kbd> · <kbd>v</kbd>         | open the folder in Explorer / Finder / your file manager · view a file (its start, with control characters shown) or a folder listing                                                                                                                 |
 | <kbd>p</kbd>                        | show system filesystems too (tmpfs, snaps, macOS system volumes)                                                                                                                                                                                      |
-| <kbd>B</kbd> · <kbd>M</kbd>         | bookmark the folder you are in (`J` then lists bookmarks by number; saved in `bookmarks.conf`) · the same folder on the other sheet (EXPLORE sizes ↔ FILES)                                                                                           |
+| <kbd>B</kbd>                        | bookmark the folder you are in (`J` then lists bookmarks by number; saved in `bookmarks.conf`)                                                                                                                                                        |
 
 **FILES** lists a folder at once (one `ls`, nothing is measured): folders
 first, then files, sorted by name, size, date or type (`S`), hidden entries
@@ -516,7 +517,7 @@ On Windows it opens on the Task Scheduler sheet.
 | <kbd>i</kbd>                    | new job: every N minutes, hourly, daily, weekdays, weekly, monthly, at boot, or any cron expression; optional working folder and log file; a new `cron.d` file, systemd timer (OnCalendar checked by `systemd-analyze`) or Task Scheduler task (a program, or a bash command through Git Bash) |
 | <kbd>E</kbd>                    | edit the whole crontab in your editor; every line is checked before it is installed                                                                                                                                                                                                            |
 | <kbd>t</kbd>                    | pause / resume a job (a `#~ ` marker, so it comes back exactly as it was) · a run-parts script's execute bit · a timer on/off · a task enabled/disabled                                                                                                                                        |
-| <kbd>x</kbd>                    | run it now; crontab jobs can run with cron's own environment (`env -i`, the crontab's `PATH`/`SHELL`, `%` as stdin) to find "works in my shell, not in cron" problems                                                                                                                          |
+| <kbd>R</kbd>                    | run it now; crontab jobs can run with cron's own environment (`env -i`, the crontab's `PATH`/`SHELL`, `%` as stdin) to find "works in my shell, not in cron" problems                                                                                                                          |
 | <kbd>d</kbd> · <kbd>C</kbd>     | remove (with the comment above it, if you like) · duplicate a job, paused by default                                                                                                                                                                                                           |
 | <kbd>L</kbd> · <kbd>v</kbd>     | the job's log file, or cron's own log / the timer's journal: opened at its newest line, scroll back to the start, <kbd>f</kbd> follows live · view the line, the next 10 runs, its environment and checks                                                                                      |
 | <kbd>N</kbd>                    | next-run calculator: type any cron expression and see it in words with its next 10 runs                                                                                                                                                                                                        |
@@ -669,7 +670,7 @@ public IP, Wi-Fi, routes, neighbours, proxy, DNS cache).
 | <kbd>p</kbd> · <kbd>T</kbd> · <kbd>w</kbd> | ping · trace route · whois the selection (gateway, name, target or hop)                                                |
 | <kbd>W</kbd> · <kbd>y</kbd>                | watch the selection (a gateway, a lookup, a hop) · copy it to the clipboard                                            |
 | <kbd>v</kbd>                               | raw output: the interface, the lookup, a verbose `curl -v`, the route or neighbour table                               |
-| <kbd>D</kbd> · <kbd>P</kbd>                | flush the DNS cache (asks; needs root or an elevated shell) · look up the public IP (asks first, or "always")          |
+| <kbd>F</kbd> · <kbd>P</kbd>                | flush the DNS cache (asks; needs root or an elevated shell) · look up the public IP (asks first, or "always")          |
 | <kbd>1</kbd>–<kbd>5</kbd>                  | jump to a sheet                                                                                                        |
 
 **Checks** live in `watch.conf` next to the tool, one per line:
@@ -749,7 +750,7 @@ attention), then **changes**, **branches**, **stashes** and **tags** of the
 repository selected on the first sheet, plus **history** (recent commits) and
 **remotes** (masked URLs and tracking-branch counts; add, rename, edit,
 delete, fetch and push there). Worktrees and submodules of the selected
-repository list in its detail pane (`W`/`Y` act there).
+repository list in its detail pane (`W`/`m` act there).
 
 | Key                                                                      | Action                                                                                                                                                                                                                                            |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -757,15 +758,16 @@ repository list in its detail pane (`W`/`Y` act there).
 | <kbd>F</kbd> · <kbd>P</kbd>                                              | fetch (`--all --prune`) · pull, fast-forward only; with marks (<kbd>Space</kbd>, <kbd>a</kbd>) on every marked repository. A pull is refused on uncommitted changes, conflicts, a rebase/merge in progress, a detached HEAD or a missing upstream |
 | <kbd>t</kbd>                                                             | changes: stage / unstage (a conflict: mark resolved) · stashes: apply or pop                                                                                                                                                                      |
 | <kbd>d</kbd>                                                             | changes: discard (untracked folders need their name typed) · branches: delete (unmerged ones need the name typed) · stashes: drop · tags: delete local tag (name typed; a pushed copy survives) · remotes: delete (name typed)                    |
-| <kbd>n</kbd> · <kbd>p</kbd> · <kbd>T</kbd>                               | tags: new tag on HEAD (lightweight or annotated; annotated message in your editor) · push the selected tag · push all tags (type `tags`); pushes run in the background and are never forced                                                       |
+| <kbd>i</kbd> · <kbd>p</kbd> · <kbd>T</kbd>                               | tags: new tag on HEAD (lightweight or annotated; annotated message in your editor) · push the selected tag · push all tags (type `tags`); pushes run in the background and are never forced                                                       |
 | <kbd>p</kbd>                                                             | repos/branches: push the current branch (one confirm lists branch, remote and ahead count; sets the upstream when there is none; uncommitted changes stay behind; never forced)                                                                   |
 | <kbd>C</kbd> · <kbd>A</kbd>                                              | changes: commit staged files (message in your editor; hooks run visibly) · repos/branches: amend HEAD (type `amend`; refused on a detached HEAD or when HEAD is already pushed)                                                                   |
+| <kbd>i</kbd> · <kbd>n</kbd>                                              | branches: new branch · rename a branch (not the checked-out one) · stashes: new stash                                                                                                                                                             |
 | <kbd>i</kbd> · <kbd>n</kbd> · <kbd>e</kbd> · <kbd>F</kbd>                | remotes: add a remote (form) · rename (confirm) · set fetch/push URL (a masked `***` URL is refused — edit credentialed URLs in a shell) · fetch only this remote (pruning)                                                                       |
 | <kbd>D</kbd>                                                             | branches/tags: delete the remote branch/tag (type its name; the local branch/tag stays)                                                                                                                                                           |
-| <kbd>H</kbd> · <kbd>B</kbd> · <kbd>G</kbd>                               | changes: file history / blame in the pager (untracked files refused) · history: search every commit for a text (`log -S`, in the pager)                                                                                                           |
+| <kbd>H</kbd> · <kbd>B</kbd> · <kbd>f</kbd>                               | changes: file history / blame in the pager (untracked files refused) · history: search every commit for a text (`log -S`, in the pager)                                                                                                           |
 | <kbd>M</kbd> · <kbd>R</kbd> · <kbd>y</kbd> · <kbd>Y</kbd> · <kbd>X</kbd> | branches: merge · rebase onto the default branch (type the branch name; a pushed branch is refused) · history: cherry-pick · revert (message in your editor) · repos/branches/history: abort the operation in progress                            |
-| <kbd>W</kbd> · <kbd>Y</kbd> · <kbd>c</kbd> · <kbd>K</kbd>                | repos: worktrees menu (add / remove / prune) · update all submodules · delete untracked files (preview first, type `clean`; ignored files stay) · housekeeping (gc, object count, reflog expire)                                                  |
-| <kbd>w</kbd> · <kbd>x</kbd>                                              | switch to a branch (local, or create + track a remote one) · delete branches whose upstream is gone (on remotes: fetch/prune this remote)                                                                                                         |
+| <kbd>W</kbd> · <kbd>m</kbd> · <kbd>c</kbd> · <kbd>K</kbd>                | repos: worktrees menu (add / remove / prune) · update all submodules · delete untracked files (preview first, type `clean`; ignored files stay) · housekeeping (gc, object count, reflog expire)                                                  |
+| <kbd>w</kbd> · <kbd>c</kbd>                                              | switch to a branch (local, or create + track a remote one) · delete branches whose upstream is gone                                                                                                                                               |
 | <kbd>v</kbd> · <kbd>L</kbd> · <kbd>e</kbd>                               | status + log / diff · the whole graph · open in VS Code or `$EDITOR`                                                                                                                                                                              |
 | <kbd>i</kbd> · <kbd>E</kbd> · <kbd>S</kbd>                               | add a folder, clone a URL (depth / branch / single-branch / submodules options), or init a new repository · edit `roots.conf` · sort (attention / name / last commit)                                                                             |
 
@@ -824,7 +826,7 @@ environment). Passwords are never stored: use `~/.pgpass`, `~/.my.cnf`,
 | <kbd>t</kbd>                               | schedule on / off: a crontab line, or a Task Scheduler task on Windows (`cli-toolbox-backup-<id>`); an entry that no longer matches the job shows "out of date"                                                                                                        |
 | <kbd>V</kbd>                               | verify: checksum against the manifest, then `gzip -t` + a full `tar` read, `pg_restore -l`, the dump's "completed" line, sqlite `integrity_check`, the RDB header, or every file of an rsync snapshot                                                                  |
 | <kbd>U</kbd>                               | restore: verifies first; a whole snapshot or only files matching a pattern, into a new folder (default) — writing over the original source needs its path typed; databases restore into a new database (default `<db>_restore`), the live one only with its name typed |
-| <kbd>x</kbd>                               | apply retention now (lists what goes first)                                                                                                                                                                                                                            |
+| <kbd>c</kbd>                               | apply retention now (lists what goes first)                                                                                                                                                                                                                            |
 | <kbd>d</kbd>                               | delete a job (its scheduler entry too; its snapshots only if you type the job id) · delete one snapshot                                                                                                                                                                |
 | <kbd>v</kbd> · <kbd>L</kbd>                | the job's line and recent log · a snapshot's manifest · the whole log · this job's log                                                                                                                                                                                 |
 
@@ -983,7 +985,7 @@ source address from the auth log, then recent sessions from `last`) and
 | <kbd>t</kbd>                               | lock / unlock a user (and expire it, so SSH keys stop too) · turn a key off/on (`#~`, reversible)                                                                          |
 | <kbd>A</kbd>                               | sudo for a user: join the admin group, or a checked rule file in `/etc/sudoers.d` (with or without NOPASSWD); again revokes                                                |
 | <kbd>K</kbd>                               | add an SSH key to the selected user (paste or a `.pub` file; `from=`, `restrict`, an expiry date)                                                                          |
-| <kbd>w</kbd> · <kbd>P</kbd> · <kbd>E</kbd> | set the password · must change it at next login · account expiry date                                                                                                      |
+| <kbd>P</kbd> · <kbd>W</kbd> · <kbd>E</kbd> | set the password · must change it at next login · account expiry date                                                                                                      |
 | <kbd>d</kbd>                               | delete a user (typed name; home folder optional) · group · key · sudo drop-in                                                                                              |
 | <kbd>v</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | view details (`id`, `chage -l`, `sudo -l -U`) · check sudoers (`visudo -c`) · the auth log, opened at its newest line, scroll back to the start, <kbd>f</kbd> follows live |
 | <kbd>S</kbd> · <kbd>p</kbd>                | rescan as root · show system accounts                                                                                                                                      |
@@ -1030,7 +1032,7 @@ searches with a threshold).
 | Key                                        | Action                                                                                   |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------- |
 | <kbd>Enter</kbd> · <kbd>o</kbd>            | view a log at its end · a source's errors · a message's examples · run a saved search    |
-| <kbd>f</kbd> · <kbd>L</kbd>                | follow live (<kbd>Ctrl-C</kbd> returns)                                                  |
+| <kbd>L</kbd> · <kbd>f</kbd>                | follow live (<kbd>Ctrl-C</kbd> returns)                                                  |
 | <kbd>F</kbd>                               | search in the logs: text or regex, time window, severity floor; over every marked source |
 | <kbd>D</kbd>                               | export a time window to a file                                                           |
 | <kbd>Space</kbd> · <kbd>a</kbd>            | mark sources · all / none                                                                |
@@ -1100,7 +1102,7 @@ fail2ban — and shows them worst first. What an account may not read is
 - **04 HISTORY** — every state change with its time; sparklines per check.
 - **05 SCHEDULE** — a cron line or Task Scheduler task that runs
   `--check` every N minutes, and an optional notify hook that gets the report
-  when something gets worse.
+  when something gets worse (`T` tests it).
 
 Nothing contacts another host until you turn network checks on (`N`):
 DNS, outbound reachability and the HTTP / TCP / TLS custom checks. Settings
@@ -1135,7 +1137,7 @@ and Linux.
   slowest), the worker's exit code, the size of the repository's checkout,
   the job's process count, memory and CPU while it runs, average and longest
   time and success rate for that job on the runner, and a bar per step.
-  `Enter` opens the job's log; `o` asks GitHub for its record of the job:
+  `Enter` opens the job's log; `O` asks GitHub for its record of the job:
   how long it waited from created to started, its labels and link, and
   GitHub's own step times (needs `gh` or a token with read access to the
   repository).
@@ -1221,7 +1223,7 @@ for the sudo password once and rescans.
   allowed IPs and traffic, named from a `# Name = …` comment in the config,
   and Tailscale nodes (online, direct or relayed, exit node). `Enter` / `p`
   pings, `d` removes a WireGuard peer (from the live tunnel and the
-  config), `c` copies a key or IP.
+  config), `y` copies a key or IP.
 - **03 CONFIGS**: `*.conf` in `/etc/wireguard` (`VPN_WG_DIR` for another
   folder). `i` adds a peer: the next free address, a key pair and a
   preshared key, and the client config shown once to save or copy. `e`

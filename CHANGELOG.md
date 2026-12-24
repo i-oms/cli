@@ -15,6 +15,12 @@ Notable user-facing changes. Format follows
 - **`runners`: the runner under each job.** Every row of the JOBS sheet
   shows its runner's name as a dim second line (one line per job when the
   list area is under 6 lines).
+- **`hosts`: `U` restores the selected backup**, as in `cron`, `backup`, `db`
+  and `firewall`. `Enter` still does.
+- **`agents`: `d` uninstalls**, as "remove" does in every other tool. `u`
+  still works.
+- **`check-keys.sh`** fails when a tool binds a key twice or binds one the
+  shared key map takes first; `check.sh` runs it.
 - **Lists: column headings and more columns.** Every tool except `agents`
   names its columns in the rule above the list and uses the free width of a
   wide terminal for facts that were only in the details: a container's image
@@ -27,6 +33,23 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- **The same task has the same key in every tool** (DESIGN.md §6). The old keys
+  are gone, or do what the table there says:
+
+  | Tool     | Task                         | Was       | Now       |
+  | -------- | ---------------------------- | --------- | --------- |
+  | `vpn`    | copy a key or address        | `c`       | `y`       |
+  | `net`    | flush the DNS cache          | `D`       | `F`       |
+  | `users`  | set password / must change   | `w` / `P` | `P` / `W` |
+  | `git`    | new branch, stash, tag       | `n`       | `i`       |
+  | `git`    | rename a branch              | `N`       | `n`       |
+  | `git`    | prune gone branches          | `x`       | `c`       |
+  | `git`    | fetch one remote             | `F`, `x`  | `F`       |
+  | `cron`   | run now                      | `x`       | `R`       |
+  | `backup` | apply retention              | `x`       | `c`       |
+  | `health` | test the notify hook         | `x`       | `T`       |
+
+- **`logs` shows `L` for "follow"** like the other tools; `f` still works.
 - **Lists: values are no longer cut to 7 or 10 cells.** From about 100
   terminal columns the status and value columns of every sheet tool grow to
   fit what they show (up to 16 cells). Narrower terminals are unchanged.
@@ -40,6 +63,11 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **Four shortcuts that never ran.** `services`: start at boot was `b`, which
+  leaves the tool inside the toolbox; it is `A`. `runners`: GitHub's record of
+  a job was `o`, the same as `Enter`; it is `O`. `git`: search history was
+  `G` (last row) and is `f`; update submodules was a second `Y` and is `m`.
+  The `disk` help no longer lists `S` sort and `M`, which did nothing.
 - **`wsl`: the Win-KeX desktop can be opened.** On the KALI sheet `w` opens it
   in its own window (and still installs Win-KeX when it is missing). Sessions
   moved from `s`, which always opened Settings, to `S`, with new status and

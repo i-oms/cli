@@ -96,12 +96,12 @@ Fetch/pull run in the background with `GIT_TERMINAL_PROMPT=0` and, unless
 ssh> -o BatchMode=yes` — a passphrase prompt would otherwise read the TUI's
 terminal. Branch delete refuses the checked-out and the default branch;
 `-d` for merged branches, `-D` only after the branch name is typed. Prune
-gone (`x`) deletes with `-d`, then offers `-D` for the unmerged ones after
+gone (`c`, 03) deletes with `-d`, then offers `-D` for the unmerged ones after
 the word `force`. Discard: tracked files `checkout HEAD --` (confirmed),
 new staged files only unstaged (`rm --cached`), untracked files deleted
 (confirmed; folders need their name typed), conflicts and renames refused
 (the toast says why). Stash apply/pop refused during conflicts or an
-operation. Tags: create (`n`, 05) refuses empty repositories,
+operation. Tags: create (`i`, 05) refuses empty repositories,
 leading-dash/whitespace/`check-ref-format`-invalid and duplicate names, then
 tier1-confirms; annotated messages go through the shared `gt_edit_msg`
 (`$EDITOR` temp file, `#` lines stripped, one-line fallback), signing stays
@@ -134,7 +134,7 @@ with inline name/URL validation; duplicates refused against the loaded list
 and by git itself), rename (`n`, tier1), set-url (`e`, fetch or push; a URL
 containing `***` is refused — credentialed URLs are edited in a shell),
 delete (`d`, tier2 = type the name; its tracking branches go too), fetch-one
-(`F`, alias `x`: single-remote prune fetch through `gt_net_many`, other
+(`F`: single-remote prune fetch through `gt_net_many`, other
 remotes' fetched buckets untouched by design), push current branch to the
 selected remote (`p`, tier1; `-u` when the selected remote is not the
 upstream's). Remote-ref delete (`D` on 03/05, tier2 = type the branch/tag
@@ -142,7 +142,7 @@ name) pushes `--delete refs/heads|tags/<name>` in the background; the
 default branch name is refused locally before asking. Remote HEAD repair
 (`remote set-head`) stays shell-only (P4.7 skipped: `gt_default` already
 reads `refs/remotes/<r>/HEAD`; repair is rare and ls-remote-shaped). History
-reads (`H`/`B` on 02, `G` on 06) are pager-only: `log --follow -- <path>` and
+reads (`H`/`B` on 02, `f` on 06) are pager-only: `log --follow -- <path>` and
 `blame -- <path>` (both refuse untracked files with a toast) and a prompted
 `log -S <pattern> -- .`; the in-sheet list stays the lazy 1000-commit job
 (P0), the full graph stays on `L`. Worktrees (01 detail section + `W` menu;
@@ -152,12 +152,12 @@ full listed path; the main worktree is refused; never `--force` — dirty or
 locked removals fail to the shell), prune tier1. `gt_ensure_detail` loads
 the detail arrays in the foreground when 01 has not read them; post-action
 invalidation is `after_change` clearing detail state as usual. Submodules:
-`Y` (01, tier1) runs `submodule update --init` non-recursive. Clean (`c`,
+`m` (01, tier1) runs `submodule update --init` non-recursive. Clean (`c`,
 01/02, tier3 = type `clean`): the `clean -nd` preview is the contract,
 execution is `clean -fd` only (never `-x`; ignored files survive), refused
 during an operation. Housekeeping (`K`, 01): `gc --auto` (tier1),
 `count-objects -v` (read-only), `reflog expire --expire=now --all` (tier3 =
-type `expire`). Stash create (`n`, 04) prompts a message (Enter = git
+type `expire`). Stash create (`i`, 04) prompts a message (Enter = git
 default) and an untracked choice, then tier1-confirms. Clone options (depth/branch/
 single-branch/recurse, form-validated) and init (`i` menu `n`, refuses an
 existing `.git`, offers the parent as a scanned root) ride the add form.
@@ -172,8 +172,8 @@ share `gt_op_block` (op/conflicts refused; merge/rebase also require a clean
 tracked tree, untracked allowed). A stopped operation shows on 02 CHANGES;
 `X` (01/03/06) aborts by kind (`merge|rebase|cherry-pick|revert --abort`,
 bisect shell-only) behind tier1. Conflict resolution and `rebase --continue`
-stay in the shell. Branch create (`n`) starts from the selected branch (no
-switch; tag-start deferred), rename (`N`) refuses the checked-out branch.
+stay in the shell. Branch create (`i`) starts from the selected branch (no
+switch; tag-start deferred), rename (`n`) refuses the checked-out branch.
 `w` gains a local/remote menu: a remote branch creates a tracking local
 branch (or switches to the existing local of that name). Fetch keeps git's default tag-following; there is
 deliberately no `--prune-tags` (it would delete offline-created local tags).
@@ -207,7 +207,7 @@ remote tag and branch with locals surviving, `p` pushing to the selected
 remote and setting its upstream; no credential substring in captured
 output; frames 1206 clean. P5 (same day): scratch history tests green —
 `H` pages a follow-log, `B` pages blame, untracked files refused with a
-toast and no pager, `G` pages `log -S` (the real search verified to find
+toast and no pager, `f` pages `log -S` (the real search verified to find
 its commit), empty-repo and detached-HEAD history jobs, a 300-char subject
 kept whole for the list clipper; frames 1266 clean (histempty added). P6
 (same day): scratch merge/rebase tests green — ff merge, conflicted merge

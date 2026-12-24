@@ -11,7 +11,7 @@ timers and boot time; exit 1 when no service manager answers),
 `--help`/`-h` (header lines 5–20). No TTY → `--list`. Env:
 `SERVICES_BACKEND` (`systemd`, `openrc`, `launchd`, `windows`, `sysv`)
 forces a backend, `SERVICES_SCOPE=user` starts in the user scope,
-`RUNLEVEL` (default `default`) is where OpenRC `b`/`i` add a service,
+`RUNLEVEL` (default `default`) is where OpenRC `A`/`i` add a service,
 `SERVICES_INITD` (default `/etc/init.d`, else `/etc/rc.d/init.d`) is the
 SysV script folder.
 
@@ -34,7 +34,7 @@ restarts (`looping`), with up to 6 journal lines each (`G|`).
 - OpenRC: `rc-service --list`, `rc-status -a -C` (state, supervise-daemon
   uptime and respawns), `rc-update show -v` (runlevels); vendor = the
   script is in Alpine's apk database (`/lib/apk/db/installed`). Overrides
-  go to `/etc/conf.d/<name>`; `b` off is `rc-update -a del`; `c` is `zap`.
+  go to `/etc/conf.d/<name>`; `A` off is `rc-update -a del`; `c` is `zap`.
 - launchd: `launchctl list` (user) or the `services` block of `launchctl
 print system`, plists in the LaunchAgents/LaunchDaemons folders
   (unloaded ones too), `print-disabled`; interval plists are timers.
@@ -54,7 +54,7 @@ print system`, plists in the LaunchAgents/LaunchDaemons folders
   `$SERVICES_INITD`. Only a script carrying the tool's marker (`CLI Toolbox
 services (sysv)`) is removable; a package/admin script is `vendor` and may
   only be edited (with a warning) or disabled. Full lifecycle: `t`, `R`,
-  `b`, `e`, `L`, `v`, `D`, `T`, `i`, `d` all work.
+  `A`, `e`, `L`, `v`, `D`, `T`, `i`, `d` all work.
 
 **Actions.** `svc_cmd verb unit` builds the command per backend (`SC`,
 `NR`=1 for system scope → `as_root`). Changes that cannot prompt run in the

@@ -9,7 +9,7 @@
 #         R run all checks (CHECKS) · ping every hop (PATH)   m compare resolvers
 #         t pause a check / stop a trace   A auto-check off/30/60/300 s
 #         p ping  T trace  w whois  W watch it  y copy  v raw output
-#         D flush the DNS cache   P public IP (asks first)   r refresh
+#         F flush the DNS cache   P public IP (asks first)   r refresh
 #         / find  ? help  s settings  q quit (toolbox: q / b back, Q quit all)
 #  Flags  -l / --list   plain tables (also used without a TTY)
 #         -h / --help   this text
@@ -2858,7 +2858,7 @@ det_iface() {
 	if [[ -n ${I_GW[$i]} ]]; then
 		dl_keys "p|ping gateway" "W|watch gateway" "T|trace" "y|copy ip" "v|raw"
 	else
-		dl_keys "y|copy ip" "v|raw" "D|flush dns"
+		dl_keys "y|copy ip" "v|raw" "F|flush dns"
 	fi
 }
 
@@ -3143,7 +3143,7 @@ det_info() {
 		det_field compare "$RESOLVERS"
 		cta_mark
 		dl_cta "$SC2" "$SS" "new lookup"
-		dl_keys "i|lookup" "D|flush cache"
+		dl_keys "i|lookup" "F|flush cache"
 		;;
 	3)
 		det_state "$SC2" "$SS"
@@ -3214,7 +3214,7 @@ det_info() {
 		((FL_ROOT)) && det_field needs "root / an elevated shell"
 		cta_mark
 		dl_cta "$SC2" "$SS" "flush it"
-		dl_keys "D|flush"
+		dl_keys "F|flush"
 		;;
 	9)
 		det_state "$SC2" "$SS"
@@ -3273,7 +3273,7 @@ prim_label() { # -> PRIM, what Enter does for the selection
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("p|ping gw" "W|watch gw" "T|trace" "y|copy" "v|raw" "D|flush dns") ;;
+	0) KK=("p|ping gw" "W|watch gw" "T|trace" "y|copy" "v|raw" "F|flush dns") ;;
 	1) KK=("i|new" "m|compare" "d|remove" "p|ping" "T|trace" "W|watch" "w|whois" "c|clear") ;;
 	2) KK=("R|run all" "i|add" "e|edit" "t|pause" "d|remove" "A|auto" "v|verbose" "c|clear") ;;
 	3)
@@ -3283,7 +3283,7 @@ sheet_keys() {
 			KK=("i|new trace" "R|probe" "p|ping" "W|watch" "w|whois" "d|clear")
 		fi
 		;;
-	4) KK=("P|public ip" "D|flush dns" "A|auto" "v|view" "i|lookup") ;;
+	4) KK=("P|public ip" "F|flush dns" "A|auto" "v|view" "i|lookup") ;;
 	esac
 }
 
@@ -3419,7 +3419,7 @@ draw_help() {
 		"               ${B}R${R} run all ${DI}·${R} ${B}A${R} auto 30/60/300 s ${DI}·${R} ${B}v${R} verbose"
 		"${A}path${R}           ${B}i${R} new trace ${DI}·${R} ${B}t${R} stop ${DI}·${R} ${B}R${R} ping every hop"
 		"${A}anywhere${R}       ${B}p${R} ping ${DI}·${R} ${B}T${R} trace ${DI}·${R} ${B}W${R} watch it ${DI}·${R} ${B}w${R} whois"
-		"               ${B}y${R} copy ${DI}·${R} ${B}D${R} flush DNS ${DI}·${R} ${B}P${R} public IP"
+		"               ${B}y${R} copy ${DI}·${R} ${B}F${R} flush DNS ${DI}·${R} ${B}P${R} public IP"
 		"${A}privacy${R}        offline until you ask: lookups, checks, traces"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -3751,7 +3751,7 @@ print_hops() {
 	done
 }
 
-do_flush() { # D
+do_flush() { # F
 	term_open "Flush the DNS cache"
 	if [[ ${FL_LABEL:-none} == none ]]; then
 		printf '  No DNS cache found on this machine (no systemd-resolved, nscd, dnsmasq;\n'
@@ -3762,7 +3762,7 @@ do_flush() { # D
 	nk_os
 	if [[ $NOS == win ]] && ! nt_is_admin; then
 		printf '  %sipconfig /flushdns needs an elevated shell.%s\n' "$YE" "$R"
-		printf '  Start Git Bash with "Run as administrator", then press D again.\n'
+		printf '  Start Git Bash with "Run as administrator", then press F again.\n'
 		term_close "flush needs an elevated shell" "$YE"
 		return
 	fi
@@ -4308,7 +4308,7 @@ handle_ev() {
 	KEY:W) do_watch ;;
 	KEY:y) do_copy ;;
 	KEY:v) do_raw ;;
-	KEY:D) do_flush ;;
+	KEY:F) do_flush ;;
 	KEY:P) do_public ;;
 	KEY:r)
 		job_free && {

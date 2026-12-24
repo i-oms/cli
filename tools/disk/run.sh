@@ -7,7 +7,7 @@
 #         Enter  explore a volume · open a folder · clean a cache · view
 #         Bksp up  J jump (bookmarks)  B bookmark  O open
 #         d delete (trash first)  c clean a cache  x exclude  X show excluded
-#         S min size (large, dupes) or sort  + find more  R re-measure  p all fs
+#         S min size (large, dupes)  + find more  R re-measure  p all fs
 #  Explore (folded in file ops)  i new  n rename  e edit  C duplicate
 #         y copy  m move  P paste  Space mark  a all  A chmod  z/Z archive/extract
 #         . hidden  Y copy path  v view  r refresh  / find  ? help  s settings
@@ -2252,8 +2252,8 @@ draw_help() {
 		"${A}files${R}          ${B}Enter${R} open ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}C${R} duplicate"
 		"               ${B}Space${R} mark ${DI}·${R} ${B}a${R} all ${DI}·${R} ${B}y${R} copy ${DI}·${R} ${B}m${R} move ${DI}·${R} ${B}P${R} paste here"
 		"               ${B}d${R} delete ${DI}·${R} ${B}A${R} chmod ${DI}·${R} ${B}z${R} archive ${DI}·${R} ${B}Z${R} extract"
-		"               ${B}S${R} sort ${DI}·${R} ${B}.${R} hidden ${DI}·${R} ${B}O${R} open with app ${DI}·${R} ${B}Y${R} copy path"
-		"${A}folders${R}        ${B}J${R} jump ${DI}(bookmark numbers)${R} ${DI}·${R} ${B}B${R} bookmark ${DI}·${R} ${B}M${R} explore ${DI}↔${R} files"
+		"               ${B}.${R} hidden ${DI}·${R} ${B}O${R} open with app ${DI}·${R} ${B}Y${R} copy path"
+		"${A}folders${R}        ${B}J${R} jump ${DI}(bookmark numbers)${R} ${DI}·${R} ${B}B${R} bookmark"
 		"${A}never${R}          /, ~, mount points, system folders, this toolbox"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -4009,7 +4009,6 @@ handle_ev() {
 	KEY:a) mark_all ;;
 	KEY:.) do_hidden ;;
 	KEY:B) do_bookmark ;;
-	KEY:M) not_here M "M switches EXPLORE to FILES — FILES was folded into EXPLORE" ;;
 	KEY:i) do_new ;;
 	KEY:n) do_rename ;;
 	KEY:e) do_edit ;;
