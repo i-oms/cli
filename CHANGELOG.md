@@ -31,6 +31,9 @@ Notable user-facing changes. Format follows
   terminal columns the status and value columns of every sheet tool grow to
   fit what they show (up to 16 cells). Narrower terminals are unchanged.
 
+- **`check-frames.sh`: targets are checked in parallel.** One per CPU by
+  default, `--jobs=N` to change it. `check.sh` shows each target's result as
+  it finishes, and a CI check job now times out after 25 minutes (was 15).
 - **Changelog: one section per release.** The entries of v1.2.1 to v1.3.5
   moved from `[Unreleased]` into dated sections (text unchanged; `[1.2.1]`
   also holds what came before that tag, back to 1.1).

@@ -270,11 +270,11 @@ fi
 # --- Frame layout -------------------------------------------------------------
 section "frame layout"
 if ((FRAMES)); then
-	if "$BASH_BIN" ./check-frames.sh --quick all >"$SCRATCH/out" 2>&1; then
+	# Not captured: a run that is cut off still shows which targets finished.
+	if "$BASH_BIN" ./check-frames.sh --quick all 2>&1; then
 		ok "check-frames.sh --quick all: every frame inside its viewport"
 	else
 		bad "check-frames.sh --quick all"
-		show_fail "$SCRATCH/out"
 	fi
 else
 	skipped "check-frames.sh --quick all (--no-frames)"

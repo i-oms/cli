@@ -2,7 +2,7 @@
 # ============================================================================
 #  check-frames.sh — render every committed frame and prove it fits.
 #
-#  Usage: ./check-frames.sh [--quick] [--selftest] [--keep] [-v] [TARGET…]
+#  Usage: ./check-frames.sh [--quick] [--jobs=N] [--selftest] [--keep] [-v] [TARGET…]
 #
 #  Each target has a frames.sh next to its entry: tools/<name>/frames.sh, and
 #  frames.sh at the repo root for the dispatcher (`toolbox`). The harness
@@ -13,6 +13,7 @@
 #
 #  --quick     the CI grid (40 64 80 120 200 × 8 16 24 50, 3 depths)
 #  --full      the full sweep (widths 40-200, heights 8-50); the default
+#  --jobs=N    targets checked at the same time; default: the CPU count
 #  --selftest  check the checker itself on hand-made streams
 #  --keep      keep the scratch folder when something fails
 #  -v          one line per width
@@ -25,10 +26,11 @@ set -u
 
 usage() {
 	cat <<'EOF'
-Usage: ./check-frames.sh [--quick] [--selftest] [--keep] [-v] [TARGET...]
+Usage: ./check-frames.sh [--quick] [--jobs=N] [--selftest] [--keep] [-v] [TARGET...]
 
   --quick     the CI grid (40 64 80 120 200 x 8 16 24 50, 3 depths)
   --full      the full sweep (widths 40-200, heights 8-50); the default
+  --jobs=N    targets checked at the same time; default: the CPU count
   --selftest  check the replay checker on hand-made streams
   --keep      keep the scratch folder when something fails
   -v          one line per width
@@ -47,11 +49,19 @@ SELFTEST=0
 KEEP=0
 VERBOSE=0
 ALL=0
+JOBS=""
 TARGET_ARGS=()
 for arg in "$@"; do
 	case $arg in
 	--quick | -q) QUICK=1 ;;
 	--full) QUICK=0 ;;
+	--jobs=*)
+		JOBS=${arg#--jobs=}
+		if [[ ! $JOBS =~ ^[1-9][0-9]{0,2}$ ]]; then
+			printf 'check-frames.sh: --jobs needs a number from 1 to 999, got "%s"\n' "$JOBS" >&2
+			exit 2
+		fi
+		;;
 	--selftest) SELFTEST=1 ;;
 	--keep) KEEP=1 ;;
 	--verbose | -v) VERBOSE=1 ;;
@@ -538,7 +548,7 @@ run_target() { # index -> 0 when every rendered frame fits
 		local si st w h mode
 		for w in "${Q_WIDTHS[@]}"; do
 			batch=$ts/q$w.batch
-			: >"$batch"
+			: >"$batch" || exit 1 # scratch gone: the run was interrupted
 			for h in "${Q_HEIGHTS[@]}"; do
 				for mode in "${MODES[@]}"; do
 					for ((si = 0; si < ${#STATES[@]}; si++)); do
@@ -557,7 +567,7 @@ run_target() { # index -> 0 when every rendered frame fits
 		if ((! QUICK)) && ((${#DEEP[@]})); then
 			for ((w = 40; w <= 200; w++)); do
 				batch=$ts/d$w.batch
-				: >"$batch"
+				: >"$batch" || exit 1 # scratch gone: the run was interrupted
 				for ((h = 8; h <= 50; h++)); do
 					for st in "${DEEP[@]}"; do
 						# A fixed-size deep state is the same frame every time.
@@ -598,10 +608,31 @@ run_target() { # index -> 0 when every rendered frame fits
 	return "$rc"
 }
 
+# Workers share the targets: `mkdir` claims one atomically (bash 3.2 has no
+# `wait -n`). A target's output is printed in one piece when it finishes.
+worker() {
+	local i c
+	for ((i = 0; i < ${#T_NAME[@]}; i++)); do
+		c=$SCRATCH/claims/$i
+		mkdir -- "$c" 2>/dev/null || continue
+		run_target "$i" >"$c/out" 2>&1 && : >"$c/ok"
+		cat -- "$c/out"
+	done
+}
+
+mkdir -- "$SCRATCH/claims" || exit 1
+if [[ -z $JOBS ]]; then
+	JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
+	[[ $JOBS =~ ^[1-9][0-9]{0,2}$ ]] || JOBS=4
+fi
+((JOBS > ${#T_NAME[@]})) && JOBS=${#T_NAME[@]}
+for ((i = 0; i < JOBS; i++)); do worker & done
+wait
+
 FAILED=0
 nfailed=0
 for ((i = 0; i < ${#T_NAME[@]}; i++)); do
-	if ! run_target "$i"; then
+	if [[ ! -e $SCRATCH/claims/$i/ok ]]; then
 		FAILED=1
 		nfailed=$((nfailed + 1))
 	fi

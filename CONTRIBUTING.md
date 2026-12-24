@@ -87,7 +87,7 @@ Linux, macOS and Windows Git Bash (`.github/workflows/ci.yml`) — a PR merge
 landing on `main` is skipped, its PR run already checked the code — and on
 macOS again with the stock `/bin/bash` 3.2, the oldest shell the project
 supports. CI runs `--quick` so a run takes minutes: the frame check runs on
-Linux only (`--no-frames` elsewhere), and each job stops after 15 minutes.
+Linux only (`--no-frames` elsewhere), and each job stops after 25 minutes.
 Run the full `./check.sh` locally before a release.
 
 There is no test framework. Layout changes are checked by rendering frames
@@ -97,6 +97,7 @@ and replaying the escape stream:
 ./check-frames.sh                 # every target with frames.sh, full sweep
 ./check-frames.sh --quick         # the grid CI runs
 ./check-frames.sh toolbox agents  # one or more targets
+./check-frames.sh --jobs=2        # fewer targets at once (default: CPU count)
 ./check-frames.sh --selftest      # the replay checker itself
 ```
 

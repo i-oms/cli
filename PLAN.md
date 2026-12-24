@@ -37,6 +37,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | R1  | `check.sh` + CI on Linux, macOS, Windows                              | blocked — step 8 waits for the owner's first push, then the three CI logs |
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
+| C3  | CI: parallel frame checks, live per-tool output, 25-min timeout       | active                                                                    |
 | U1  | Update-available popup in dispatcher TUI                              | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
