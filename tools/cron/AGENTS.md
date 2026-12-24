@@ -126,3 +126,16 @@ other accounts' tasks, and a real TTY.
 from data the scan already holds. The schedule in words, last run and result.
 `sort_key` orders NEXT by the full date, because the cell shows `Mon 02:30`.
 Task Scheduler dates are in the system's locale and marked `:n`.
+
+**Recorded runs (`H`).** `rec_prefix` puts one fixed prefix between schedule
+and command: it writes `run START` to `$STATE_DIR/runs/ID`, and an EXIT trap
+writes `CODE START END` and keeps the exit code. Only the last run is kept.
+`rec_split` accepts nothing but the exact prefix, so `J_CMD` is always the bare
+command and editing, copying and running a job never see it (a copy is not
+recorded). Refused: a command with its own `exec` or `trap`, a `SHELL=` that is
+not sh-like, a line over 900 characters (vixie-cron stops at 1000). A job
+killed with its shell leaves "no end recorded". Verified with real cron on
+Debian 12 and in sh (busybox, dash), bash 3.2 / 5, zsh and ksh (2026-12-24).
+
+**Daemon state** comes from systemd, `ps` or `/proc/*/comm`; when none can tell,
+it stays empty instead of `stopped`.

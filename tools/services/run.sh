@@ -11,8 +11,8 @@
 #         i new service from a template  d remove a service you created
 #         r refresh  / find  ? help  s settings  q quit (toolbox: q/b back, Q all)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
-#  Flags  -l / --list   plain tables (also used without a TTY)
-#         -h / --help   this text
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
+#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    SERVICES_BACKEND=systemd|openrc|launchd|windows|sysv forces a backend
 #         SERVICES_SCOPE=user starts in the user scope (systemd, launchd)
 #  Needs  systemctl, rc-service, launchctl, sc.exe or service; sudo for system
@@ -46,6 +46,12 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -3276,6 +3282,70 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i n
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'services: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin services "$@" || return "$CK_RC"
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	if [[ $BK == none ]]; then
+		ck_add unknown - "no service manager found"
+		ck_end
+		return
+	fi
+	for i in ${V_ORD[@]+"${V_ORD[@]}"}; do
+		n=${V_NAME[$i]}
+		# A unit named by hand may be written with its suffix.
+		((${#CK_ONLY[@]})) && ! ck_want "$n" && n=${V_UNIT[$i]}
+		if [[ ${V_ACT[$i]} == failed ]]; then
+			ck_add crit "$n" "failed${V_RES[$i]:+: ${V_RES[$i]}}"
+		elif [[ ${V_RST[$i]} =~ ^[0-9]+$ ]] && ((V_RST[i] > 3)); then
+			ck_add warn "$n" "restarted ${V_RST[$i]} times"
+		elif ((${#CK_ONLY[@]})) && [[ ${V_ACT[$i]} != active && ${V_ACT[$i]} != running ]]; then
+			ck_add crit "$n" "not running (${V_ACT[$i]})" # asked for by name
+		else
+			ck_add ok "$n" "${V_ACT[$i]}"
+		fi
+	done
+	ck_end
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'services: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	js_open services
+	js_val manager "$BK" manager_version "$BK_VER" scope "$SCOPE" note "$BK_NOTE" boot_total "$BOOT_TOTAL"
+	if [[ $BK == none ]]; then
+		js_close
+		return 1
+	fi
+	js_table services
+	for i in ${V_ORD[@]+"${V_ORD[@]}"}; do
+		js_row name "${V_NAME[$i]}" unit "${V_UNIT[$i]}" description "${V_DESC[$i]}" state "${V_ACT[$i]}" \
+			sub_state "${V_SUB[$i]}" boot "${V_BOOT[$i]}" pid# "${V_PID[$i]}" memory_kb# "${V_MEM[$i]}" \
+			restarts# "${V_RST[$i]}" result "${V_RES[$i]}" file "${V_PATH[$i]}"
+	done
+	js_table timers
+	for ((i = 0; i < ${#T_UNIT[@]}; i++)); do
+		js_row name "${T_NAME[$i]}" unit "${T_UNIT[$i]}" state "${T_ACT[$i]}" next "${T_NEXT[$i]}" runs "${T_TRIG[$i]}"
+	done
+	js_table boot
+	for ((i = 0; i < ${#A_UNIT[@]}; i++)); do
+		js_row unit "${A_UNIT[$i]}" time "${A_TIME[$i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i n f=0 run=0 mem
 	scan_apply <<EOF
@@ -3374,8 +3444,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

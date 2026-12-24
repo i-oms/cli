@@ -80,6 +80,9 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
 
 # The toolbox is one project with one version (the release tag): read it from
 # the toolbox root, the same way the dispatcher does. "dev" without the library.
@@ -1193,6 +1196,7 @@ do_install() {
 		[[ $PK_KIND == npm ]] || command_exists "$bin" ||
 			printf '  %s%s is not on PATH yet — open a new terminal if it does not show as installed.%s\n' "$DI" "$bin" "$R"
 	else printf '  %s✖ Install failed.%s %s\n' "$RE" "$R" "$why"; fi
+	[[ $why == Cancelled* ]] || act_log "$((1 - ok))" "install $name ($PK_LABEL)"
 	if ((ok)); then ACT_RES="$GR✔ $name installed$R"; else ACT_RES="$RE✖ not installed$R"; fi
 	term_close
 	start_scan
@@ -1272,8 +1276,12 @@ do_uninstall() {
 		esac
 		printf '\n'
 		if ((ok)); then
+			act_log 0 "uninstall $name ($PK_LABEL)"
 			printf '  %s✔ %s uninstalled.%s\n' "$GR" "$name" "$R"
-		else printf '  %s✖ Uninstall failed.%s Check npm / permissions and try again.\n' "$RE" "$R"; fi
+		else
+			act_log 1 "uninstall $name ($PK_LABEL)"
+			printf '  %s✖ Uninstall failed.%s Check npm / permissions and try again.\n' "$RE" "$R"
+		fi
 	else
 		printf '  cancelled — nothing removed.\n'
 	fi
@@ -1317,7 +1325,9 @@ do_clear_cache() {
 			if rm -rf -- "$d" 2>/dev/null; then
 				freed=$((freed + kb))
 				ok=1
+				act_log 0 "rm -rf $d"
 			else
+				act_log 1 "rm -rf $d"
 				printf '  %scould not remove%s %s\n' "$RE" "$R" "$d"
 			fi
 		done <<<"$dirs"
@@ -1476,6 +1486,27 @@ handle_ev() {
 }
 
 # --- Non-interactive fallback ----------------------------------------------
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local t id name cat pkg bin desc auth i=0
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'agents: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	detect_installed
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	js_open agents
+	js_table agents
+	for t in "${TOOLS[@]}"; do
+		IFS='|' read -r id name cat pkg bin desc auth <<<"$t"
+		footprint_kb "$i"
+		js_row id "$id" name "$name" tier "$cat" installed? "$((${INSTALLED[$i]:-0} ? 1 : 0))" size_kb# "${FK#-1}" package "$pkg" command "$bin"
+		i=$((i + 1))
+	done
+	js_close
+}
+
 print_plain() {
 	# No theme here: this path must also work when lib/tui.sh is not reachable.
 	local t id name cat pkg bin desc auth ins mark rule sz i=0
@@ -1588,7 +1619,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
+	--check) # never fall through to the list: its exit 0 would read as "ok"
+		printf 'agents: nothing to check here (no --check)\n' >&2
+		exit 3
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then
+			print_json
+			exit $?
+		fi
 		[[ -n ${_TUI_LIB_LOADED:-} ]] && {
 			load_settings
 			detect_colors

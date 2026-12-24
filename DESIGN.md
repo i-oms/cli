@@ -595,6 +595,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `Enter`, `o`                        | activate (open; install first if needed)                                                                                           |
 | `i`                                 | install                                                                                                                            |
 | `u`                                 | uninstall (confirmed) — the dispatcher uses it for its own launcher command                                                        |
+| `L`                                 | dispatcher: the action log (the last commands it and the tools ran)                                                                |
 | `c`                                 | clear cache (confirmed)                                                                                                            |
 | `r`                                 | refresh state                                                                                                                      |
 | `=` / `,`                           | sheet tools: sort by the next column / reverse (or click a heading; §5 "Sorting")                                                  |
@@ -708,7 +709,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
   run-parts script its execute bit; a timer or task on/off), `d` remove,
   `v` view, `L` log, `C` duplicate, `p` show Windows system tasks, and adds
   `E` edit the whole crontab, `R` run now, `N` the next-run calculator and
-  `U` restore a backup, `1`–`4` sheets. `c` stays "clean" (unused here) and
+  `U` restore a backup, `H` record a job's last run on/off, `1`–`4` sheets. `c` stays "clean" (unused here) and
   `u` "uninstall", hence `U`. The list's status column is the next run in
   the shortest form that is still exact: `14:05` today, `Thu 03:17` this
   week, `31 Dec` later, else `paused` / `invalid` / `at boot`; the narrow
@@ -930,6 +931,13 @@ all/none  d remove all`; in compact layout the counter becomes
   | `accent` | `orange` `blue` `violet` `cyan` `green` | `orange` |
   | `colors` | `auto` `truecolor` `256` `16`           | `auto`   |
   | `layout` | `auto` `comfortable` `compact`          | `auto`   |
+  | `prod`   | host name patterns, by hand only        | none     |
+
+- **Production host.** When `prod` matches (or `TOOLBOX_PROD=1`), `hdr_ver`
+  adds a bold coral `PROD` after the version, in every header; without room it
+  replaces the version and is never dropped. Every yes to a yes / no question
+  (`confirm_yes`, `ask … [y/N]`) then also needs the host's short name typed
+  (`prod_typed`). Always ask through these two functions.
 
 - Write the file only when something actually changes; tolerate a read-only
   directory (silently skip persistence, keep the live change).

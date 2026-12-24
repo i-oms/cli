@@ -521,6 +521,7 @@ On Windows it opens on the Task Scheduler sheet.
 | <kbd>d</kbd> · <kbd>C</kbd>     | remove (with the comment above it, if you like) · duplicate a job, paused by default                                                                                                                                                                                                           |
 | <kbd>L</kbd> · <kbd>v</kbd>     | the job's log file, or cron's own log / the timer's journal: opened at its newest line, scroll back to the start, <kbd>f</kbd> follows live · view the line, the next 10 runs, its environment and checks                                                                                      |
 | <kbd>N</kbd>                    | next-run calculator: type any cron expression and see it in words with its next 10 runs                                                                                                                                                                                                        |
+| <kbd>H</kbd>                    | record a job's last run (exit code, duration, when), or stop: adds one fixed prefix to the line and takes it out again; the command does not change |
 | <kbd>U</kbd>                    | restore a crontab backup (shows the diff first)                                                                                                                                                                                                                                                |
 
 **Checks on every job:** an unescaped `%` (cron cuts the command there), a
@@ -1254,23 +1255,24 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for the full guide and
 
 ## What each tool needs
 
-The toolbox itself needs only Bash. Each extra below is needed for one tool or feature only:
+`toolbox doctor` checks this list on your machine: what each tool found and what is
+missing. The toolbox itself needs only Bash. Each extra below is needed for one tool or feature only:
 
 **Optional extras**, each needed for one feature only:
 
 - `git`: for `toolbox update`.
 - `curl` + `tar`: for the bootstrap when git is absent.
-- `node` + `npm`: for installing coding agents with the `agents` tool.
+- `npm` (with `node`): for installing coding agents with the `agents` tool.
 - `docker` (and its compose plugin): for the `docker` tool.
 - `nginx` (and `sudo` for a system install): for the `nginx` tool.
 - `certbot` or `acme.sh` (the `ssl` tool can install acme.sh), plus `openssl` for expiry dates: for the `ssl` tool.
 - The OpenSSH client (`ssh`, `ssh-keygen`, `ssh-add`): for the `ssh` tool.
-- `systemctl`, `rc-service`, `launchctl` or `sc.exe` (and `sudo` for system services): for the `services` tool.
+- `systemctl`, `rc-service`, `service`, `launchctl` or `sc.exe` (and `sudo` for system services): for the `services` tool.
 - `ss`, `netstat` or `lsof` (Windows: the built-in `netstat` and `tasklist`; `sudo` to see other users' sockets): for the `ports` tool.
-- `awk` (every system has one; `sudo` on Linux and macOS, an elevated Git Bash on Windows, to write the system file): for the `hosts` tool.
+- `awk` (every system has one; `sudo` on Linux and macOS, an elevated Git Bash on Windows, to write the system file; `curl` or `wget` to import a list from a URL): for the `hosts` tool.
 - `df`, `du`, `find`, `ls`, `cksum`, `cmp` and `tar` (every system has them; `gio`, `trash-put`, `trash` or PowerShell for the trash; `zip` / `unzip` or bsdtar — Windows' own `tar.exe`, macOS `tar` — for `.zip` archives): for the `disk` tool.
-- `crontab` (cronie, cron or busybox crond), `systemctl` for timers, or Windows `schtasks` (built in): for the `cron` tool.
-- `ufw`, `firewall-cmd`, `nft` or `iptables` (`sudo` to read and change the rules; macOS and Windows: built in, an elevated Git Bash for Windows changes): for the `firewall` tool.
+- `crontab` (cronie, cron or busybox crond), `systemctl` for timers, `launchctl` (macOS) or Windows `schtasks` (built in): for the `cron` tool.
+- `ufw`, `firewall-cmd`, `nft` or `iptables` (`sudo` to read and change the rules; macOS `pfctl` and Windows `netsh`: built in, an elevated Git Bash for Windows changes): for the `firewall` tool.
 - `useradd`/`usermod` (shadow) or BusyBox `adduser`, `sudo` and `visudo` (Linux); `dscl`/`sysadminctl` (macOS); `net.exe` (Windows): for the `users` tool. Changes need root (sudo) or an elevated Git Bash.
 - `ps` and `/proc` (Linux), `ps`, `sysctl` and `vm_stat` (macOS), or
   `powershell.exe` (Windows; `tasklist.exe` alone gives a reduced view):
@@ -1281,13 +1283,19 @@ The toolbox itself needs only Bash. Each extra below is needed for one tool or f
   rustup) and the OS package manager (winget, brew, apt-get, dnf, apk) for
   runtime installs. On Windows it reads the user and system PATH with `reg`.
 - `git`: for the `git` (Repos) tool.
+- `curl` for HTTP checks and the notify hook, `openssl` for certificate
+  checks, `docker` for container checks: for the `health` tool. Each is optional.
+- `awk` (every system has one); `gzip` for rotated files, `journalctl` for the
+  journal and `docker` for container logs: for the `logs` tool.
+- `curl` and `tar`; `gh` (optional) for the GitHub side: for the `runners` tool.
+- `wsl.exe` (Windows only): for the `wsl` tool.
 - `tar` and `gzip` for the `backup` tool; `rsync` for its snapshot mode, and
-  `pg_dump`/`pg_restore`, `mysqldump`, `sqlite3`, `redis-cli` (or `docker`,
+  `pg_dump`/`pg_restore`, `mysqldump` (or `mariadb-dump`), `sqlite3`, `redis-cli` (or `docker`,
   for databases in containers) for database jobs.
 - `wg` and `wg-quick` (wireguard-tools; WireGuard for Windows on Windows)
   and/or `tailscale`: for the `vpn` tool. Root (sudo) or an elevated Git
   Bash for WireGuard details and changes.
 - `psql` / `mysql` (or `mariadb`) / `redis-cli` / `sqlite3` for the `db` tool —
   or just `docker` for database containers (it talks to them through
-  `docker exec`, no client needed); `pg_dump`/`mysqldump` for dumps of
+  `docker exec`, no client needed); `pg_dump`/`mysqldump`/`mariadb-dump` for dumps of
   non-container servers.

@@ -22,6 +22,7 @@ Everything beyond the [README](../README.md): the full key map, installer option
 | <kbd>/</kbd>                                                           | search (<kbd>Enter</kbd> keeps the query, <kbd>Esc</kbd> clears)                                         |
 | <kbd>=</kbd> <kbd>,</kbd>                                              | sort the list by the next column · reverse (or click a heading)                                          |
 | <kbd>s</kbd>                                                           | settings                                                                                                 |
+| <kbd>L</kbd>                                                           | action log: the last commands that were run                                                              |
 | <kbd>r</kbd>                                                           | rescan `tools/`                                                                                          |
 | <kbd>u</kbd>                                                           | remove the `toolbox` command (asks first)                                                                |
 | <kbd>Ctrl</kbd>+<kbd>T</kbd>                                           | select text with the mouse, to copy it                                                                   |
@@ -89,6 +90,137 @@ curl -fsSL https://raw.githubusercontent.com/i-oms/cli/main/bootstrap.sh | bash 
 - **A release is required.** A git checkout must carry a `vX.Y.Z` tag, and a
   copied folder must carry the `.toolbox-release` marker. Without one,
   `install` stops with `no release found` and writes nothing.
+
+## Tab completion
+
+`install` adds a second marked block to your shell profile that completes tool
+names, commands and flags in bash and zsh (<kbd>Tab</kbd>). It starts no
+program, neither when the shell opens nor on <kbd>Tab</kbd>. An existing
+install gets it by running `toolbox install` again; `uninstall` removes it. To
+add the line yourself: `toolbox completion bash` or `toolbox completion zsh`
+prints it.
+
+## Scripts and JSON
+
+`--list` prints plain tables for people. `--list --json` prints the same facts
+as one JSON object, uncut and without colours, on stdout:
+
+```sh
+toolbox list --json                          # the tools themselves
+toolbox services --list --json | jq '.services[] | select(.state == "failed") | .name'
+toolbox ssl --list --json | jq '.certificates[] | {name, days_left}'
+```
+
+- Every object starts with `tool` and `version` (the format's version, now 1).
+  Fields may be added under the same version; a renamed or removed field
+  raises it.
+- The rest is single values and tables (arrays of objects). A value the tool
+  could not read is `null`. Units are in the name: `size_kb`, `size_bytes`,
+  `uptime_seconds`.
+- The exit status is the one `--list` has: for example 1 when the docker
+  engine is down. The JSON is still valid then and says why.
+- Secrets stay masked, as in the tables. Private keys are never printed.
+- `health` also takes `--json` with `--check` and `--report`.
+- `net --list --json` probes nothing: its checks carry the last results the
+  tool stored. `proc` lists every process, not only the top ones.
+
+## Checks for cron and monitoring
+
+`--check` looks once, prints only what is wrong, and says how bad it is with
+its exit code: 0 ok, 1 warning, 2 critical, 3 unknown (it could not look).
+
+```sh
+toolbox ssl --check                       # every certificate
+toolbox services --check nginx postgresql # these must be running
+toolbox disk --check --quiet || echo "look at the disks"
+0 * * * * toolbox backup --check --quiet --notify ops   # a crontab line
+```
+
+| Tool       | Critical                                             | Warning                                                       | Thresholds                             |
+| ---------- | ---------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------- |
+| `ssl`      | expired, or `SSL_CRIT` days or fewer left            | `SSL_WARN` days or fewer, renewal off                         | `SSL_WARN=21` `SSL_CRIT=7`             |
+| `backup`   | last run failed, late, newest snapshot damaged       | schedule without a timer, run with warnings                   | `BACKUP_LATE=60` (minutes)             |
+| `services` | failed; not running when you name it                 | restarted more than 3 times                                   |                                        |
+| `docker`   | engine down, unhealthy, restarting                   | stopped with an error                                         |                                        |
+| `db`       | server down, cluster red, sessions nearly used up, replication stopped or far behind, a long lock wait | the same, less far gone; cluster yellow | `DB_SESS_WARN=80` `DB_SESS_CRIT=95` (%), `DB_LAG_WARN=30` `DB_LAG_CRIT=300`, `DB_WAIT_WARN=30` `DB_WAIT_CRIT=300` (seconds) |
+| `disk`     | space or inodes over `DISK_CRIT`                     | over `DISK_WARN`                                              | `DISK_WARN=85` `DISK_CRIT=95` (%)      |
+| `nginx`    | not running, `nginx -t` fails                        |                                                               |                                        |
+| `net`      | a watched check is down                              | a watched check is slow                                       |                                        |
+| `ports`    | a watched port is closed                             |                                                               |                                        |
+| `firewall` | off                                                  | on for some networks only, an exposed risky port              |                                        |
+| `users`    | an empty password                                    | an administrator whose account or password expired            |                                        |
+| `vpn`      | a tunnel that should be up is down                   | a keepalive peer silent for `VPN_STALE` minutes               | `VPN_STALE=15`                         |
+| `runners`  | failed, or its service is stopped                    |                                                               |                                        |
+| `cron`     | the daemon is stopped, a recorded job or a timer failed its last run | a job line with a problem, a Windows task with a failing last result |                                        |
+
+Name one or more things to check only those; a name that does not exist is
+"unknown", never "ok". Add `--json` for one JSON object and
+`--notify CHANNEL` to send problems to a [channel](#notifications). `health
+--check` covers the whole machine, and `logs --check` counts your saved
+searches (there 1 = over a threshold, 2 = a bad search). `net` and `ports`
+contact the hosts you watch. The other tools have nothing to check and exit 3.
+
+- **`db`**: a MySQL or MariaDB user needs `PROCESS` and `REPLICATION CLIENT`
+  for the last two checks; without them the answer is "unknown". `DB_LAG_WARN=0`
+  or `DB_WAIT_WARN=0` turns one off. Redis lag is the time since the replica
+  last heard from its master, so a few seconds are normal.
+- **`cron`**: cron keeps no results. Press <kbd>H</kbd> on a job to have it
+  record its last run; other jobs are only checked for mistakes in the line.
+
+## Production machines
+
+Put the host names that matter in `settings.conf` in the toolbox folder:
+
+```ini
+prod=db-* web1.example.com
+```
+
+On a machine that matches (or with `TOOLBOX_PROD=1`), every header shows a red
+`PROD`, and answering yes to a question also needs the host's name typed.
+Keys that act without asking (starting a container, for example) still do.
+
+## Notifications
+
+A channel is a place the toolbox can send an alert to: ntfy (phone), Slack,
+Discord, Teams (a Workflows webhook), any JSON webhook, mail, or a command.
+
+```sh
+toolbox notify add ops slack            # asks for the webhook address
+toolbox notify add phone ntfy min=crit token=ask
+toolbox notify test ops
+echo "nightly import failed" | toolbox notify send ops "Import" crit
+toolbox notify                          # the channels, secrets hidden
+```
+
+`health` uses one when its notify hook (sheet 05) is `@ops`: a scheduled run
+that finds a new problem sends the report there. The same title goes out at
+most once per 15 minutes (`quiet=N` changes it, `quiet=0` turns that off) and
+`min=warn` or `min=crit` drops lower levels.
+
+A webhook address is a password, so it is asked for, never typed as an
+argument. It is kept in `notify.conf` in the toolbox folder; on Linux and macOS
+the toolbox refuses the file when other users can read it. Addresses must be
+`https://` (plain `http://` only for this machine), and certificates are always
+checked.
+
+## Action log
+
+The toolbox writes down the commands it runs to change something: when, which
+tool, the exit status and the command as it was shown to you.
+
+```sh
+toolbox log                 # the last 30
+toolbox log 200
+```
+
+In the toolbox screen press <kbd>L</kbd>. The file is `actions.log` in the
+toolbox folder, readable by you only and kept at about the newest 2,000 lines.
+Passwords, tokens and keys in a command are replaced by `***` before it is
+written. `TOOLBOX_NO_LOG=1` turns the log off. It is a memory aid, not an audit
+trail: you can edit it. File edits are logged as "edit FILE" or "write FILE",
+without their content; database statements that change data are logged unless
+they may hold a password. Not logged: what you type in a shell you open from a
+tool, and changes to the toolbox's own lists and settings.
 
 ## Update
 
@@ -159,6 +291,11 @@ values are ignored on load, so a damaged file cannot break startup.
 
 ## Troubleshooting
 
+Start with `toolbox doctor` (or `toolbox doctor TOOL`): it shows the bash
+version, the terminal, whether settings can be saved, and for every tool which
+programs were found on `PATH` and which are missing. It exits 1 only when the
+toolbox itself has a problem, not when an optional program is missing.
+
 <details>
 <summary><b><code>toolbox: command not found</code></b></summary>
 
@@ -221,6 +358,8 @@ lib/procs.sh         shared process-ending helpers: liveness, kill command, guar
 lib/docker.sh        shared docker CLI wrappers: path conversion off, winpty (docker, db)
 lib/util.sh          shared command watchdog for systems without `timeout` (db, net)
 tools/<name>/        one folder per tool: tool.conf, entry script, its config
+completions/         Tab completion for bash and zsh
+actions.log          the action log (git-ignored)
 settings.conf        your UI preferences (git-ignored, created on first change)
 .github/             issue templates, the CI checks and the release workflow
 ```

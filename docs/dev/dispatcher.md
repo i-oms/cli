@@ -8,7 +8,11 @@ Moved unchanged from `AGENTS.md` §4; "§" numbers still refer to
 | Invocation                                          | Behavior                                                                                                                                    | Exit                                               |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | `./cli.sh`                                          | opens the toolbox TUI on a TTY; otherwise usage + tool table                                                                                | 0                                                  |
-| `./cli.sh list` / `ls`                              | tool table only                                                                                                                             | 0                                                  |
+| `./cli.sh list` / `ls` `[--json]`                   | tool table only                                                                                                                             | 0                                                  |
+| `./cli.sh doctor [TOOL]`                            | the toolbox itself (bash, terminal, writable) and each tool's `needs=` programs, found or missing on `PATH`, and the install command for apt, dnf, apk, pacman, zypper, brew or winget (`DOCTOR_PKGS`)                                 | 0, 1 toolbox problem, 2 bad argument               |
+| `./cli.sh notify [list\|add\|test\|send\|remove]`     | the channels of `lib/notify.sh`; targets and tokens come from a prompt or stdin, never from argv                                            | 0, 1 failed, 2 bad argument or unknown channel     |
+| `./cli.sh log [N]`                                  | the newest `N` (30) lines of the action log                                                                                                 | 0, 2 bad argument                                  |
+| `./cli.sh completion bash\|zsh [NAME]`              | prints the profile line that turns on Tab completion                                                                                        | 0, 2 bad argument                                  |
 | `./cli.sh help` / `-h` / `--help`                   | usage only                                                                                                                                  | 0                                                  |
 | `./cli.sh <tool> [args…]`                           | runs that tool, passing all args through                                                                                                    | tool's status                                      |
 | `./cli.sh install [--name N] [--bin DIR]`           | writes a launcher shim into a directory on `PATH` and adds that directory to the shell profile; refuses when no `vX.Y.Z` release tag exists | 0 / 1                                              |
@@ -56,6 +60,7 @@ name=Agents                                  # display name
 desc=Install, open and manage ... agents     # one line for the table
 entry=run.sh                                 # file inside this folder
 group=dev                                    # optional: system|network|dev|data
+needs=npm ?node                              # programs it uses, for `doctor`
 ```
 
 Missing `entry` defaults to `run.sh`. `group` is optional: `system`,
@@ -65,6 +70,54 @@ the command name (the folder) and the alphabetical `ALL` order never
 change. Comments and blank lines are ignored.
 Values may contain `=` (everything after the first `=` is the value).
 
+`needs=` is a list of words, empty when the tool needs nothing: `a|b` means one
+of them is enough, a leading `?` makes it optional, a trailing `@linux`,
+`@macos` or `@windows` limits it to that system. Every program in it must be
+named in "What each tool needs" of `docs/tools.md`; `check.sh` compares the two.
+
+**JSON output.** Every tool answers `--list --json` (or `--json`) from its
+`print_json`, next to `print_plain` and fed by the same scan, through the
+writer in `lib/util.sh`: `js_open tool`, `js_val key value …`, `js_table name`
++ `js_row key value …`, `js_close`. A key ending in `#` is a number and in `?` a
+boolean (the suffix is dropped); an empty or invalid value becomes `null`.
+`tool` and `version` belong to `js_open`: name a program's version
+`<program>_version`, and never give a table the name of a value. Nothing is cut
+or coloured, secrets are masked as in the tables, stderr stays empty and the
+exit code is `--list`'s. It needs `lib/util.sh`; a lone tool folder says so and
+exits 1. `check.sh` parses every tool's output. This is a public interface:
+adding a field is fine, renaming or removing one raises `version`.
+
+**`--check [NAME…] [--quiet] [--json] [--notify CHANNEL]`.** `lib/check.sh`
+holds the contract and the exit codes (0 ok, 1 warning, 2 critical, 3 unknown).
+A tool's `tool_check` calls `ck_begin`, scans once, reports each thing with
+`ck_add` (the healthy ones too: that is how a named thing is known to exist) and
+ends with `ck_end`. It never asks and needs no terminal. "Could not look" is
+`unknown`, never `ok`. A tool with nothing to check exits 3, because falling
+through to the plain list would exit 0. `check.sh` runs all of them. Two older
+forms differ and stay, since scripts use them: `logs` (1 = over the threshold,
+2 = bad search, 3 = no source) and `health` (same codes, its own metric names;
+it has its own checks and does not call the tools').
+
+**Action log.** `run_shown` and `quick` (`lib/tui.sh`) record what they ran
+through `act_log` into `actions.log` at the root: `time|tool|exit|command`,
+`-` as exit for a cancelled job, mode 0600, trimmed to 2,000 lines at the first
+write of a process. Only `SHOWN` is logged, masked once more by `act_mask`. A
+change made any other way is not logged. `TOOLBOX_NO_LOG=1` (set by
+`check-frames.sh`) turns it off, `TOOLBOX_LOG_FILE` moves it.
+
+**Notifications.** `lib/notify.sh` (`nt_*`, data library, needs `lib/util.sh`)
+sends to the channels in `notify.conf`: `name|kind|options|target`, the target
+last because a command may hold `|`. Rules: the file must be the user's own and
+closed to others (not checkable on NTFS); URL, token and body reach `curl` as a
+config on stdin; `curl -q`, no redirects, TLS verified; only `nt_show` output
+may be printed. `nt_send` returns 3 for a message held back by `min=` or
+`quiet=`, and marks a message as sent only after success.
+
+**Completion.** `completions/toolbox.bash` is sourced with the command name and
+the root. `install` writes it as its own marked block, one per command name,
+because the `PATH` block is skipped when the folder is already on `PATH`;
+`uninstall` removes it. Add a new command or tool flag to its word lists.
+
 **Entry resolution (command path):** if the entry file is executable, `exec`
 it. If it is not executable but ends in `.sh`, run it with `bash`. Otherwise
 fail with a message. Missing entry file also fails (status 1). Because
@@ -73,7 +126,7 @@ the tool's exit status is the dispatcher's; the TUI path runs it as a child
 (see above).
 
 **Reserved names:** `list`, `ls`, `help`, `-h`, `--help`, `install`, `uninstall`,
-`update`, `version`, `-v`, `--version`. A tool folder with one of these names
+`update`, `version`, `-v`, `--version`, `log`, `completion`, `doctor`, `notify`. A tool folder with one of these names
 can never be dispatched.
 
 **Install and update.** `bootstrap.sh` is the paste-and-run wrapper around

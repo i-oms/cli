@@ -9,6 +9,34 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **JSON output.** `toolbox <tool> --list --json` prints a tool's facts as one
+  JSON object, in all 23 tools; `toolbox list --json` lists the tools, and
+  `health` takes `--json` with `--check` and `--report` too.
+- **Action log.** The commands the toolbox runs to change something are kept in
+  `actions.log`, with secrets masked: `toolbox log [N]`, or `L` in the toolbox
+  screen. `TOOLBOX_NO_LOG=1` turns it off.
+- **Tab completion** for bash and zsh. `toolbox install` sets it up (run it
+  again on an existing install); `toolbox completion bash|zsh` prints the line.
+- **`--check` in 14 tools** for cron and monitoring: prints only problems and
+  exits 0 ok, 1 warning, 2 critical or 3 unknown. Takes names, `--quiet`,
+  `--json` and `--notify CHANNEL`. The thresholds are in the user guide. Tools
+  with nothing to check now exit 3 for `--check` (they printed the list).
+- **`db --check`** also reports replication that stopped or lags, and sessions
+  waiting long for a lock (Postgres, MySQL / MariaDB; Redis: replication only).
+- **`cron`: `H` records a job's last run** (exit code, duration, when) in the
+  details, in `--json` and in `--check`. `--check` also reports timers and
+  Windows tasks whose last run failed.
+- **`doctor` prints the install command** for what is missing.
+- The health notify hook is picked from your channels instead of typed.
+- The action log also records file edits, cache and snapshot deletions, agent
+  installs and database statements that change data.
+- **Production machines.** `prod=` host patterns in `settings.conf` mark a
+  machine: a red `PROD` in every header, and a yes needs the host's name typed.
+- **Notifications.** `toolbox notify` keeps channels (ntfy, Slack, Discord,
+  Teams, webhook, mail, a command), tests them and sends to them. `health`'s
+  notify hook takes `@NAME` to use one.
+- **`toolbox doctor`** shows which programs each tool needs and which are
+  missing on this machine.
 - **`disk --list` no longer waits on a huge cache.** Each cache gets
   `DISK_TMO` seconds to be measured (default 60, `0` = no limit); one that
   takes longer shows `timeout` instead of a size. The TUI is unchanged.
@@ -63,6 +91,7 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- `cron` no longer calls the daemon stopped on systems without `ps`.
 - **Four shortcuts that never ran.** `services`: start at boot was `b`, which
   leaves the tool inside the toolbox; it is `A`. `runners`: GitHub's record of
   a job was `o`, the same as `Enter`; it is `O`. `git`: search history was

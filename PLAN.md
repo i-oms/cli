@@ -136,9 +136,6 @@ said plainly; the task is removed from this file.
 
 | #     | Task                                 | Size   | Needs |
 | ----- | ------------------------------------ | ------ | ----- |
-| R3    | Shared action log                    | S      | —     |
-| R6    | Shell completions                    | S      | —     |
-| R7    | `--json` for the plain tables        | L      | R1    |
 | R8    | Remote mode (`toolbox @host <tool>`) | L      | —     |
 | R9    | New tool `updates`                   | L      | —     |
 | R10   | New tool `k8s`                       | L      | —     |
@@ -183,98 +180,6 @@ does-not-exist` must exit 2; `<tool> --help` for every tool must exit 0
 8. [ ] After the first push by the owner: read the three job logs, fix
        macOS / Linux failures as their own plan entries (expect some: BSD `ls`,
        `find`, `stat`-free paths have only been read, never run).
-
-### R3 — Shared action log
-
-Goal: one record of every command the toolbox ran for the user, across all
-tools. Possible cheaply because every change passes `run_shown` or `quick`.
-
-Decisions: one file, `actions.log` at the toolbox root (resolved from the
-library's own location, git-ignored), since the log belongs to the toolbox
-like `lib/` does (invariant 5's stated exception; record it there). A lone
-tool copy or an unwritable root logs nothing, silently. Only the **shown**
-text is logged (`SHOWN`, already masked by each tool's `cmd_label` —
-`VAR=***`, "(token in the environment)"), never `"$@"`.
-`TOOLBOX_NO_LOG=1` turns it off.
-
-1. [ ] `lib/tui.sh`: `act_log RC TEXT` — appends
-       `YYYY-MM-DD HH:MM:SS|tool|rc|text` (`ctl_clean`ed, `|` in the text kept:
-       it is the last field). Time without a fork: `printf '%(…)T'` on bash
-       ≥ 4.2, one `date` on 3.2 (never on the render path). Grep every
-       `tools/*/run.sh` for the name first (`check-theme.sh` rule).
-2. [ ] Call it at the end of `run_shown`. For `quick`: compute the label
-       when the action starts (`ACT_SHOWN`), log in `act_apply` with the job's
-       exit code.
-3. [ ] Audit for leaks: grep every `run_shown` / `quick` call whose argv can
-       carry a secret and confirm its tool's `cmd_label` masks it (ssl, db,
-       runners, users `chpasswd`, backup). Fix any gap in the tool's
-       `cmd_label`, not in the log.
-4. [ ] Trim: when the file passes 2,200 lines keep the newest 2,000 (temp
-       file + `mv`), checked once per TUI start in a background job.
-5. [ ] `cli.sh log [N]`: print the newest N (default 30) as a plain table.
-       New reserved name — AGENTS.md §4 commands table and reserved list.
-6. [ ] Dispatcher TUI: a key (pick a free one against DESIGN.md §6's key
-       map) pages the log through the shared `page`; add it to help and footer.
-7. [ ] `.gitignore`, uninstall leaves nothing special (the folder goes as a
-       whole). Tests: a stub tool run through `run_shown` rc 0 / rc 3, a `quick`
-       action, a masked secret, unwritable root, `TOOLBOX_NO_LOG`, the trim at
-       2,201 lines. Frames for the dispatcher (footer change).
-8. [ ] Docs: AGENTS.md §3/§4/§8 ("log `SHOWN`, never argv"), DESIGN.md §6,
-       README, CHANGELOG.
-
-### R6 — Shell completions
-
-Goal: `toolbox <Tab>` completes commands, tool names and the common flags.
-
-Decision: a static script sourced from the PATH block — no `eval "$(…)"`
-at shell start (a fork is ~1 s on Windows). Tool names are globbed from
-`tools/*/tool.conf` when Tab is pressed, so a new tool needs no reinstall.
-
-1. [ ] `completions/toolbox.bash`: a function completing word 1 from the
-       reserved commands + the tools glob, word 2+ from `--list --help` plus
-       the dispatcher's own flags (`install --name --bin`, `update --check
---force`, `uninstall --yes`). bash 3.2-safe (`COMPREPLY`, `compgen -W`).
-       The toolbox root is baked in by `install` (one line at the top).
-2. [ ] `cli.sh completion bash|zsh`: prints the script (new reserved name).
-       zsh: `autoload bashcompinit && bashcompinit` then the same function.
-3. [ ] `install`: write the script into the install folder with the
-       command name filled in, and add the `source` line inside the existing
-       marked PATH block (`ensure_on_path`), so `remove_path_block` already
-       removes it. fish: a printed hint, as today.
-4. [ ] Tests in a scratch HOME: install → block has one source line →
-       re-install does not duplicate → `complete -p toolbox` in a new bash →
-       `COMP_WORDS` driven by hand gives the tool names → uninstall leaves the
-       profile byte-identical. `--name tb` completes `tb`.
-5. [ ] Later, optional: per-tool flags from an optional `flags=` key in
-       `tool.conf` (schema change; only if step 1 proves too thin).
-6. [ ] Docs: AGENTS.md §3/§4, README (install section), CHANGELOG.
-
-### R7 — `--json` for the plain tables
-
-Goal: every `--list` (and `health --check`, `logs --check`) can print JSON
-for scripts and for health's notify hook. No `jq` on our side.
-
-Decisions: `--json` is a modifier of `--list` / `--check`; output is one
-object `{"tool":…,"version":1,"<table>":[{…}]}` per run, keys lower
-snake case, numbers as numbers, unknown as `null`. Escaping lives in
-`lib/util.sh` as `ut_json STR → UT_JS` (fork-free: `\` `"` and control
-characters; invalid UTF-8 passes through). A lone copy without the
-library prints "`--json` needs lib/util.sh from the toolbox", exit 1 (the
-ports precedent, §5g) — a one-line stand-in cannot escape correctly.
-
-1. [ ] `ut_json` + a test table (quotes, backslashes, tabs, newlines, a
-       2 MB string for speed, bash 3.2 by reading). Name-clash grep first.
-2. [ ] `health --list --json` and `--check --json` (same fields as the `M|`
-       lines plus state and thresholds). Validate with `node -e
-'JSON.parse(…)'` or `python -m json.tool` in the harness only.
-3. [ ] Add a JSON-validity pass to `check.sh` for every tool that has the
-       flag (skipped when neither node nor python exists).
-4. [ ] Roll out, one tool per step, each with its usage header (lines
-       5–20!), §5 paragraph and README line: ports, docker, disk, backup,
-       services, proc, net, ssl, cron, firewall, users, logs, db, git, env,
-       hosts, ssh, nginx, runners, agents; then `cli.sh list --json`.
-5. [ ] Docs: one "JSON output" section in README with the shape rule and a
-       `jq`-free example; CHANGELOG.
 
 ### R8 — Remote mode (`toolbox @host <tool>`)
 

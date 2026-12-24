@@ -13,7 +13,7 @@
 #         / find  ? help  s settings  q quit (toolbox: q/b back, Q quit all)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #         click a sheet tab = switch
-#  Flags  -l / --list   plain tables of every sheet (also used without a TTY)
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
 #         -h / --help   this text
 #  Env    SSH_TOOL_DIR (default ~/.ssh), SSH_TOOL_TUNNELS (saved tunnels)
 #  Edits  keep every other line, back up to <file>.bak-<time>, pass ssh -G
@@ -1602,7 +1602,11 @@ cfg_save() { # file : CL -> file. Temp file, ssh -G check, backup, then replace.
 		cat -- "$tmp" >"$f" && rm -f -- "$tmp" # keep the link, write its target
 	else
 		mv -f -- "$tmp" "$f"
-	fi || return 1
+	fi || {
+		act_log 1 "write $f"
+		return 1
+	}
+	act_log 0 "write $f"
 	chmod 600 "$f" 2>/dev/null
 	printf '  %swritten %s%s\n' "$GR" "$f" "$R"
 	return 0
@@ -3123,6 +3127,40 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'ssh: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	js_open ssh
+	js_val client "$SSHOK" ssh_version "$SSH_VER" folder "$SSH_DIR" agent "$AGENT" config_error "$CFG_ERR"
+	if [[ $SSHOK != ok ]]; then
+		js_close
+		return 1
+	fi
+	js_table hosts
+	for ((i = 0; i < ${#H_ALIAS[@]}; i++)); do
+		js_row alias "${H_ALIAS[$i]}" address "${H_HN[$i]}" user "${H_USER[$i]}" port# "${H_PORT[$i]}" jump "${H_JUMP[$i]}"
+	done
+	js_table keys
+	for ((i = 0; i < ${#K_NAME[@]}; i++)); do
+		js_row name "${K_NAME[$i]}" type "${K_TYPE[$i]}" bits# "${K_BITS[$i]}" passphrase "${K_PASS[$i]}" fingerprint "${K_FP[$i]}"
+	done
+	js_table agent_keys
+	for ((i = 0; i < ${#A_FP[@]}; i++)); do
+		js_row type "${A_TYPE[$i]}" fingerprint "${A_FP[$i]}" comment "${A_CMT[$i]}"
+	done
+	js_table tunnels
+	for ((i = 0; i < ${#T_NAME[@]}; i++)); do
+		js_row name "${T_NAME[$i]}" kind "${T_KIND[$i]}" forward "${T_SPEC[$i]}" host "${T_HOST[$i]}" state "${T_ALIVE[$i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i n
 	scan_apply <<EOF
@@ -3219,8 +3257,12 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check) # never fall through to the list: its exit 0 would read as "ok"
+		printf 'ssh: nothing to check here (no --check)\n' >&2
+		exit 3
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

@@ -140,8 +140,20 @@ toolbox help                # usage
 toolbox version             # installed release
 ```
 
-Every tool has a `--help` and a plain `--list` for scripts. Its exit status
-becomes `toolbox`'s, so tools compose in scripts.
+Every tool has a `--help`, a plain `--list` and a `--list --json` for scripts.
+Its exit status becomes `toolbox`'s, so tools compose in scripts.
+
+```sh
+toolbox doctor              # which programs each tool needs: found or missing
+toolbox notify add ops slack # a place to send alerts to (also ntfy, Teams, mail, ...)
+toolbox ssl --check         # problems only; exit 0 ok, 1 warning, 2 critical, 3 unknown
+toolbox log 50              # the last 50 commands the toolbox ran for you
+toolbox ports --list --json # the same facts as --list, as one JSON object
+```
+
+`install` also sets up <kbd>Tab</kbd> completion for bash and zsh. More:
+[scripts and JSON](docs/guide.md#scripts-and-json),
+[action log](docs/guide.md#action-log).
 
 | Key                                                   | Action                      |
 | ----------------------------------------------------- | --------------------------- |

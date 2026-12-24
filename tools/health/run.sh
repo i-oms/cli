@@ -12,7 +12,7 @@
 #  Flags  -l / --list      plain report of every check (also without a TTY)
 #         --check [NAME…]  one line per finding; exit 0 ok, 1 warn, 2 critical
 #           --quiet        only problems     --report [--md]  the last run
-#         --trust          confirm custom.conf (its commands) from a terminal
+#         --json  --list, --check or --report as JSON    --trust  confirm custom.conf
 #         --conf FILE  --custom FILE  --state DIR  (or HEALTH_CONF, …)
 #         -h / --help      this text
 #  Env    HEALTH_OS=linux|macos|windows + HEALTH_FIXTURES=DIR replay captured
@@ -3450,6 +3450,30 @@ hl_run() { # [ids] [custom names] : one collector run in this shell -> M_*, R_*;
 	hl_eval
 }
 
+hl_print_json() { # quiet(0/1) : the run as JSON (--list / --check / --report --json)
+	local k mut
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'health: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	hl_worst_word
+	js_open health
+	js_val host "${HL_LAST_HOST:-${HOSTNAME:-}}" system "${HL_OSNAME:-$HL_OS}" kernel "$HL_KERNEL" run_at# "$HL_RUN_AT" \
+		result "$WW" critical# "$N_CRIT" warnings# "$N_WARN" ok# "$N_OK" unknown# "$N_UNK" muted# "$N_MUTED"
+	js_table findings
+	for k in ${ORD[@]+"${ORD[@]}"}; do
+		mut=0
+		[[ ${R_MUTE[$k]} == 1 ]] && mut=1
+		if (($1)); then
+			[[ ${R_ST[$k]} == [wc] ]] && ((! mut)) || continue
+		fi
+		hl_word "${R_ST[$k]}" 0
+		js_row check "${M_ID[$k]}" instance "${M_INST[$k]}" state "$SW" muted? "$mut" value "${M_VAL[$k]}" \
+			text "${M_TXT[$k]}" note "${M_NOTE[$k]}" warning_at "${R_W[$k]#-}" critical_at "${R_C[$k]#-}"
+	done
+	js_close
+}
+
 hl_cli_list() { # --list
 	hl_os
 	hl_load_conf
@@ -3458,6 +3482,10 @@ hl_cli_list() { # --list
 		printf 'health: the checks did not finish\n' >&2
 		return 1
 	}
+	if ((HL_JSON)); then
+		hl_print_json 0
+		return
+	fi
 	hl_when "$HL_RUN_AT"
 	hl_summary
 	printf '\n  HEALTH %s  ·  %s%s  ·  %s\n' "$TOOLBOX_VERSION" "${HL_OSNAME:-$HL_OS}" "${HL_KERNEL:+ · kernel $HL_KERNEL}" "${HW:-}"
@@ -3473,7 +3501,27 @@ hl_cli_list() { # --list
 hl_notify() { # the report on stdin of the hook, when a scheduled run found new problems
 	[[ -n $HL_HOOK && $HL_TRUST == ok ]] || return 0
 	hl_worst_word
+	if [[ $HL_HOOK == @* ]]; then
+		hl_channel "$(hl_report plain)" "$HL_NEW_NAMES" >/dev/null 2>&1
+		return
+	fi
 	hl_report plain | HEALTH_WORST=$WW HEALTH_NEW=$HL_NEW HEALTH_NEW_NAMES=$HL_NEW_NAMES ut_tmo 60 bash -c "$HL_HOOK" >/dev/null 2>&1
+}
+
+hl_channels() { # -> NT_NAME, the channels of ./cli.sh notify ; 1 + NT_ERR
+	NT_ERR="needs lib/notify.sh from the toolbox"
+	# shellcheck source=../../lib/notify.sh
+	[[ -r ${HL_ROOT}/lib/notify.sh ]] && . "${HL_ROOT}/lib/notify.sh"
+	[[ -n ${_NOTIFY_LIB_LOADED:-} ]] || return 1
+	nt_init "$HL_ROOT"
+	nt_load
+}
+
+hl_channel() { # report new-names [force] : "@NAME" hooks, a channel of ./cli.sh notify
+	local lv=warn
+	hl_channels || return 1
+	case $WW in CRITICAL) lv=crit ;; OK) lv=ok ;; esac
+	nt_send "${HL_HOOK#@}" "${HOSTNAME:-host}: health $WW${2:+ ($2)}" "$1" "$lv" "${3:-}"
 }
 
 hl_cli_check() { # quiet names... : --check ; exit 0 ok / 1 warn / 2 critical / 3 usage
@@ -3516,8 +3564,12 @@ hl_cli_check() { # quiet names... : --check ; exit 0 ok / 1 warn / 2 critical / 
 		hl_hist_trim
 		hl_write_last check
 	fi
-	hl_print_rows "$quiet"
-	if ((! quiet)); then
+	if ((HL_JSON)); then
+		hl_print_json "$quiet" || return 3
+	else
+		hl_print_rows "$quiet"
+	fi
+	if ((! quiet && ! HL_JSON)); then
 		hl_summary
 		hl_worst_word
 		printf 'health: %s (%s)\n' "$WW" "$HSUM"
@@ -3534,7 +3586,7 @@ hl_cli_report() { # plain | md : --report, the last recorded run
 		printf 'health: no run recorded yet in %s (run --check first)\n' "$HL_STATE" >&2
 		return 1
 	fi
-	hl_report "$1"
+	if ((HL_JSON)); then hl_print_json 0; else hl_report "$1"; fi
 }
 
 hl_cli_trust() { # --trust : show what custom.conf would run, then remember the file
@@ -5904,12 +5956,33 @@ sched_edit() { # e / Enter on rows 1 and 2
 	2)
 		custom_gate || return 0
 		t_open "Notify hook"
-		say "A command of yours that gets the plain report on stdin when a scheduled"
-		say "run finds a new problem. HEALTH_WORST, HEALTH_NEW, HEALTH_NEW_NAMES are set."
-		say "${DI}e.g.  mail -s \"health: \$HEALTH_WORST\" you@example.com${R}"
-		say "${DI}An empty answer removes the hook.${R}"
-		printf '\n'
-		ask a "  Command: " "$HL_HOOK"
+		say "Gets the report when a scheduled run finds a new problem."
+		local how=command opts="nothing|command"
+		if hl_channels; then
+			for ((i = 0; i < ${#NT_NAME[@]}; i++)); do opts+="|@${NT_NAME[$i]}"; done
+			((${#NT_NAME[@]})) || say "${DI}No channels yet:  ./cli.sh notify add NAME KIND  (ntfy, Slack, ...)${R}"
+		else
+			say "${YE}channels: $NT_ERR${R}"
+		fi
+		[[ $HL_HOOK == @* && "|$opts|" == *"|$HL_HOOK|"* ]] && how=$HL_HOOK
+		form_new
+		form_add how "send it to" pick "$how" "a channel, or a command of yours" "$opts"
+		form_run Continue || {
+			term_close "unchanged"
+			return 0
+		}
+		case $how in
+		nothing) a="" ;;
+		@*) a=$how ;;
+		*)
+			say "The command gets the plain report on stdin; HEALTH_WORST, HEALTH_NEW and"
+			say "HEALTH_NEW_NAMES are set.  ${DI}mail -s \"health: \$HEALTH_WORST\" you@example.com${R}"
+			printf '\n'
+			a=$HL_HOOK
+			[[ $a == @* ]] && a=""
+			ask a "  Command: " "$a"
+			;;
+		esac
 		for ((i = 0; i < ${#U_NAME[@]}; i++)); do
 			[[ ${U_KIND[$i]} == notify ]] && U_NAME[i]="" # replaced below
 		done
@@ -5958,10 +6031,15 @@ hook_test() { # T on 05 : feed the current report to the notify hook, output sho
 		return 0
 	fi
 	t_open "Test the notify hook"
-	say "The current report goes to the stdin of:"
+	if [[ $HL_HOOK == @* ]]; then say "The current report goes to the notify channel:"; else say "The current report goes to the stdin of:"; fi
 	printf '\n    %s%s%s\n\n' "$B" "$HL_HOOK" "$R"
 	if confirm_yes "  Run it now? [y/N] "; then
 		hl_worst_word
+		if [[ $HL_HOOK == @* ]]; then
+			if hl_channel "$(hl_report plain)" "" force; then say "${GR}sent${R}"; else say "${RE}not sent: $NT_ERR${R}"; fi
+			term_close "hook tested"
+			return 0
+		fi
 		hl_report plain | HEALTH_WORST=$WW HEALTH_NEW=0 HEALTH_NEW_NAMES="" ut_tmo 60 bash -c "$HL_HOOK"
 		say "${DI}the hook exited with code ${PIPESTATUS[1]}${R}"
 		term_close "hook tested"
@@ -6108,6 +6186,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	HL_MODE=""
 	HL_QUIET=0
 	HL_MD=plain
+	HL_JSON=0
 	HL_NAMES=()
 	while (($#)); do
 		case $1 in
@@ -6118,6 +6197,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		--trust) HL_MODE=trust ;;
 		--quiet | -q) HL_QUIET=1 ;;
 		--md) HL_MD=md ;;
+		--json) HL_JSON=1 ;;
 		--conf | --custom | --state)
 			if [[ -z ${2:-} ]]; then
 				printf 'health: %s needs a value\n' "$1" >&2
@@ -6138,6 +6218,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		esac
 		shift
 	done
+	((HL_JSON)) && [[ -z $HL_MODE ]] && HL_MODE=list
 	case $HL_MODE in
 	help)
 		usage

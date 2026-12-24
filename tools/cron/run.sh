@@ -8,13 +8,13 @@
 #         i new job / timer / task (presets, next runs shown)  e edit
 #         E edit the whole crontab  t pause/resume  d remove  C duplicate
 #         R run now (cron-like env)  L log  v view  N next-run calculator
-#         U restore a crontab backup  p show Microsoft tasks (Windows)
+#         U restore a backup  H record a job's last run  p show Microsoft tasks (Windows)
 #         r refresh  / find  ? help  s settings  q quit
 #         from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #         click a sheet tab = switch
-#  Flags  -l / --list   plain tables of every sheet (also without a TTY)
-#         -h / --help   this text
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
+#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    CRON_ETC (default /etc), CRON_TOOL_STATE (backups and job logs)
 #  Needs  crontab (Linux/macOS) or schtasks (Windows); systemctl for timers
 #  Config settings.conf next to this script (saved by s)
@@ -45,6 +45,12 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 
 # The cron evaluator (ce_*: parse, next runs, words) lives in lib/sched.sh, a
 # data library that needs no lib/tui.sh (shared with the backup tool). A lone
@@ -116,7 +122,7 @@ CT_ENV=()                               # "line<TAB>NAME=value" for every enviro
 CN_G=0 CN_Y=0 CN_R=0 CN_D=0             # states of the sheet's items (build_list)
 CM_KEY="" CM_HRS="" CM_DOW="" CM_MON="" # det_map's cache: one parsed schedule
 J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
-J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=()
+J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=() J_REC=() J_RC=() J_RUN=() J_END=()
 S_FILE=() S_LN=() S_USER=() S_SCHED=() S_CMD=() S_ST=() S_KIND=() S_WORDS=()
 S_NEXT=() S_FREQ=() S_WARN=() S_CODE=()
 T_UNIT=() T_ACT=() T_NEXT=() T_LEFT=() T_LAST=() T_SCOPE=() T_CAL=() T_ST=()
@@ -335,6 +341,63 @@ cl_sched_info() { # sched -> CI_WORDS CI_NEXT ("a;b;c;d;e", 5 runs) CI_FREQ (nee
 	fi
 }
 
+# --- Recorded runs ----------------------------------------------------------------
+# Cron keeps no result, so a job can write its own: `H` puts one fixed prefix
+# before the command, and the rest of the line stays as it was. It notes the
+# start, and the shell's EXIT trap notes "code start end" and keeps the exit
+# code. The file holds the last run only. J_CMD never contains the prefix.
+rec_prefix() { # file -> RP, as written in a crontab (% escaped)
+	RP="_cr='$1'; _cs=\$(date +\\%s); echo \"run \$_cs\" >\"\$_cr\"; trap 'echo \"\$? \$_cs \$(date +\\%s)\" >\"\$_cr\"' 0; "
+}
+
+rec_split() { # command -> RF (the record file, "" = not recorded), RCMD (the command itself)
+	local re="^_cr='([^']+/runs/[A-Za-z0-9-]+)'; "
+	RF="" RCMD=$1
+	[[ $1 =~ $re ]] || return 0
+	rec_prefix "${BASH_REMATCH[1]}"
+	[[ $1 == "$RP"* ]] || return 0
+	RF=${BASH_REMATCH[1]}
+	RCMD=${1#"$RP"}
+}
+
+rec_ago() { # seconds -> RA
+	local s=$1
+	((s < 0)) && s=0
+	if ((s < 60)); then RA="${s}s"; elif ((s < 3600)); then RA="$((s / 60))m"; elif ((s < 172800)); then RA="$((s / 3600))h"; else RA="$((s / 86400))d"; fi
+}
+
+rec_read() { # file (needs NOW_S) -> RR ok | failed | running | none, RT (in words), RE_T (when it ended)
+	local c="" b="" e="" x=""
+	RR=none RT="no run yet" RE_T=""
+	[[ -f $1 && -r $1 ]] || return 0
+	read -r c b e x <"$1" || return 0
+	[[ $b =~ ^[0-9]{1,12}$ ]] || return 0
+	if [[ $c == run ]]; then
+		rec_ago $((NOW_S - b))
+		RR=running RT="started $RA ago, no end recorded"
+		return 0
+	fi
+	[[ $c =~ ^[0-9]{1,3}$ && $e =~ ^[0-9]{1,12}$ && -z $x ]] || return 0
+	RE_T=$e
+	rec_ago $((e - b))
+	x=$RA
+	rec_ago $((NOW_S - e))
+	RR=ok
+	((c)) && RR=failed
+	RT="exit $c · took $x · $RA ago"
+}
+
+rec_insert() { # crontab line prefix -> RL ; the prefix goes between schedule and command
+	local t=$1 n=5 k
+	cl_word "$t"
+	[[ $CW == @* ]] && n=1
+	for ((k = 0; k < n; k++)); do
+		cl_word "$t"
+		t=$CR
+	done
+	RL="${1:0:${#1}-${#t}}$2$t"
+}
+
 # --- Scan (background) ----------------------------------------------------------
 jl() { # fields... -> one US-separated scan line
 	local IFS=$US
@@ -366,6 +429,7 @@ scan_crontab() {
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
 		jl X "$line"
+		RF="" RR="" RT="" RE_T=""
 		cl_parse "$line" 0
 		case $PL_KIND in
 		blank) desc="" ;;
@@ -380,6 +444,9 @@ scan_crontab() {
 			if [[ $PL_KIND == bad ]]; then
 				st=bad code=r CL_WARN=$PL_ERR CI_WORDS="invalid: $PL_ERR" CI_NEXT="" CI_FREQ="-"
 			else
+				rec_split "$PL_CMD"
+				PL_CMD=$RCMD
+				if [[ -n $RF ]]; then rec_read "$RF"; fi
 				cl_warn "$PL_SCHED" "$PL_CMD" "$haspath"
 				code=$CL_CODE
 				cl_sched_info "$PL_SCHED"
@@ -388,9 +455,10 @@ scan_crontab() {
 					st=off code=d
 				fi
 			fi
+			[[ $st == on && $RR == failed ]] && code=r
 			cl_log "$PL_CMD"
 			jl J "$i" "$st" "$PL_KIND" "$PL_SCHED" "$PL_CMD" "$PL_TAG" "$desc" "$CI_WORDS" \
-				"$CI_NEXT" "$CI_FREQ" "$CL_WARN" "$code" "$CL_LOG"
+				"$CI_NEXT" "$CI_FREQ" "$CL_WARN" "$code" "$CL_LOG" "$RF" "$RR" "$RT" "$RE_T"
 			desc=""
 			;;
 		esac
@@ -413,7 +481,12 @@ scan_crond() {
 		jl D running # launchd starts cron on demand
 		return 0
 	fi
-	p=$(ps -A -o comm= 2>/dev/null || ps 2>/dev/null)
+	if command -v ps >/dev/null 2>&1; then
+		p=$(ps -A -o comm= 2>/dev/null || ps 2>/dev/null)
+	else # a minimal system without procps
+		p=$(cat /proc/[0-9]*/comm 2>/dev/null)
+	fi
+	[[ -n $p ]] || return 0 # cannot tell: not the same as stopped
 	while IFS= read -r line; do
 		line=${line%"${line##*[![:space:]]}"} # trailing blanks / CR
 		line=${line##*[[:space:]]}
@@ -723,6 +796,7 @@ scan_job() {
 	now=$(date '+%Y %m %d %H %M' 2>/dev/null)
 	jl N "$now"
 	NOW_YMDHM=$now
+	NOW_S=$(date +%s)
 	prog_begin 5
 	scan_crontab
 	prog_step
@@ -739,10 +813,10 @@ scan_job() {
 
 # --- Applying the scan (fork-free) ----------------------------------------------
 scan_apply() { # stdin: scan_job output
-	local tag a b c d e f g h i j k l m n o p got=0 y mo dd hh mi
+	local tag a b c d e f g h i j k l m n o p q got=0 y mo dd hh mi
 	CT_RAW=() CT_ENV=()
 	J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
-	J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=()
+	J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=() J_REC=() J_RC=() J_RUN=() J_END=()
 	S_FILE=() S_LN=() S_USER=() S_SCHED=() S_CMD=() S_ST=() S_KIND=() S_WORDS=()
 	S_NEXT=() S_FREQ=() S_WARN=() S_CODE=()
 	T_UNIT=() T_ACT=() T_NEXT=() T_LEFT=() T_LAST=() T_SCOPE=() T_CAL=() T_ST=()
@@ -751,7 +825,7 @@ scan_apply() { # stdin: scan_job output
 	W_DIR=() W_CMT=() W_STATE=() W_USER=() W_SCHED=() W_START=() W_DAYS=()
 	W_REPEAT=() W_SYS=() W_LOGON=()
 	CT_STATE=none CT_MSG="" CROND="" TM_BE="" WIN=0
-	while IFS=$US read -r tag a b c d e f g h i j k l m n o p; do
+	while IFS=$US read -r tag a b c d e f g h i j k l m n o p q; do
 		case $tag in
 		N)
 			NOW_YMDHM=$a
@@ -773,6 +847,7 @@ scan_apply() { # stdin: scan_job output
 			J_LN+=("$a") J_ST+=("$b") J_KIND+=("$c") J_SCHED+=("$d") J_CMD+=("$e")
 			J_TAG+=("$f") J_DESC+=("$g") J_WORDS+=("$h") J_NEXT+=("$i") J_FREQ+=("$j")
 			J_WARN+=("$k") J_CODE+=("$l") J_LOG+=("$m")
+			J_REC+=("$n") J_RC+=("$o") J_RUN+=("$p") J_END+=("$q")
 			;;
 		S)
 			S_FILE+=("$a") S_LN+=("$b") S_USER+=("$c") S_SCHED+=("$d") S_CMD+=("$e")
@@ -1131,6 +1206,11 @@ det_job() {
 	[[ -n ${J_TAG[$i]} ]] && det_field tag "${J_TAG[$i]}"
 	[[ -n ${J_DESC[$i]} ]] && det_field note "${J_DESC[$i]}"
 	[[ -n ${J_LOG[$i]} ]] && det_field log "${J_LOG[$i]}"
+	if [[ -n ${J_REC[$i]-} ]]; then
+		det_field "last run" "${J_RUN[$i]}"
+	elif [[ ${J_ST[$i]} == on ]]; then
+		det_field "last run" "not recorded (H records it)"
+	fi
 	# The environment lines above this job (cron applies them to later lines).
 	n=0
 	for e in ${CT_ENV[@]+"${CT_ENV[@]}"}; do
@@ -1156,7 +1236,7 @@ det_job() {
 		;;
 	*)
 		dl_cta "$code" active "edit"
-		dl_keys "t|pause" "R|run now" "L|log" "C|copy" "d|remove"
+		dl_keys "t|pause" "R|run now" "L|log" "H|record" "d|remove"
 		;;
 	esac
 }
@@ -1528,7 +1608,7 @@ draw_help() {
 		"${B}/${R}              search this sheet ${DI}·${R} ${B}r${R} refresh"
 		""
 		"${A}crontab${R}        ${B}i${R} new ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}E${R} edit the whole crontab"
-		"               ${B}t${R} pause/resume ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}C${R} duplicate"
+		"               ${B}t${R} pause/resume ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}C${R} duplicate ${DI}·${R} ${B}H${R} record runs"
 		"               ${B}R${R} run now ${DI}·${R} ${B}L${R} log ${DI}·${R} ${B}U${R} restore a backup"
 		"${A}system${R}         ${B}e${R} edit the file ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}R${R} run"
 		"${A}timers${R}         ${B}R${R} run now ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}L${R} logs ${DI}·${R} ${B}i${R} new"
@@ -1950,7 +2030,13 @@ ct_edit_job() {
 			term_close "edit cancelled"
 			return
 		fi
-		new="$pre$JW_LINE"
+		new=$JW_LINE
+		if [[ -n ${J_REC[$i]} ]]; then # the edited line keeps its record
+			rec_prefix "${J_REC[$i]}"
+			rec_insert "$new" "$RP"
+			new=$RL
+		fi
+		new="$pre$new"
 	fi
 	if [[ $new == "$old" ]]; then
 		printf '\n  unchanged.\n'
@@ -2048,6 +2134,60 @@ do_raw() { # E : the whole crontab in the editor, validated before it is install
 	while IFS= read -r a || [[ -n $a ]]; do CT_NEW+=("$a"); done <"$TMPF"
 	rm -f -- "$TMPF"
 	ct_commit "crontab saved"
+}
+
+do_record() { # H : the job writes down its last run, or stops doing so
+	action_busy && return
+	((SHEET == 0)) || {
+		not_here H "recording works on your crontab jobs; timers and tasks keep their last result"
+		return
+	}
+	need_ct || return
+	sel_gi || return
+	local i=$GI f e k v sh=/bin/sh
+	[[ ${J_ST[$i]} == on ]] || {
+		toast "only an active job can be changed here (t resumes, e fixes)" "$YE"
+		return
+	}
+	job_raw_line "$i"
+	if [[ -n ${J_REC[$i]} ]]; then
+		f=${J_REC[$i]}
+		rec_prefix "$f"
+		term_open "Stop recording runs"
+		RL="${JRL%%"$RP"*}${JRL#*"$RP"}"
+	else
+		for e in ${CT_ENV[@]+"${CT_ENV[@]}"}; do
+			k=${e%%	*} v=${e#*	}
+			((k < J_LN[i])) && [[ $v == SHELL=* ]] && sh=${v#SHELL=}
+		done
+		f="$STATE_DIR/runs/$(date +%Y%m%d%H%M%S)-$RANDOM"
+		k=""
+		case ${sh##*/} in sh | bash | dash | ash | ksh | mksh | zsh) ;; *) k="its shell is $sh; this needs an sh-like one" ;; esac
+		case " ${J_CMD[$i]}" in *[\ \;\&\(]exec\ * | *[\ \;\&\(]trap\ *) k="the command uses exec or trap itself" ;; esac
+		[[ $f =~ ^/[A-Za-z0-9_./\ -]+$ ]] || k="the state folder's name has characters cron may not take"
+		rec_prefix "$f"
+		rec_insert "$JRL" "$RP"
+		((${#RL} > 900)) && k="the line would be too long for some cron versions" # vixie-cron: 1000
+		[[ -z $k ]] || {
+			toast "cannot record: $k" "$YE"
+			return
+		}
+		term_open "Record runs"
+		printf '  The job notes its start, end and exit code in\n  %s\n  The command itself does not change. H takes it out again.\n\n' "$f"
+	fi
+	show_change "$JRL" "$RL"
+	confirm_yes "  Save? [y/N] " || {
+		term_close "unchanged"
+		return
+	}
+	ct_new_from set "${J_LN[$i]}" "$RL"
+	if [[ -n ${J_REC[$i]} ]]; then
+		ct_commit "runs are no longer recorded" && [[ $f == "$STATE_DIR/runs/"* ]] && rm -f -- "$f"
+	elif (umask 077 && mkdir -p "$STATE_DIR/runs"); then
+		ct_commit "the next run is recorded"
+	else
+		term_close "cannot create $STATE_DIR/runs" "$RE"
+	fi
 }
 
 # --- On/off, remove ------------------------------------------------------------------
@@ -2302,6 +2442,7 @@ job_report() { # job index : the text v shows
 		((k < J_LN[i])) && printf '  %s\n' "$v"
 	done
 	[[ -n ${J_LOG[$i]} ]] && printf '\nLOG\n  %s\n' "${J_LOG[$i]}"
+	[[ -n ${J_REC[$i]} ]] && printf '\nLAST RUN\n  %s\n  %s\n' "${J_RUN[$i]}" "${J_REC[$i]}"
 	if [[ -n ${J_WARN[$i]} ]]; then
 		printf '\nCHECKS\n'
 		v=${J_WARN[$i]}
@@ -3018,6 +3159,7 @@ handle_ev() {
 	KEY:t) do_toggle ;;
 	KEY:d) do_remove ;;
 	KEY:C) do_dup ;;
+	KEY:H) do_record ;;
 	KEY:R) do_run ;;
 	KEY:L) do_log ;;
 	KEY:v) do_view ;;
@@ -3046,6 +3188,81 @@ handle_ev() {
 plain_cut() { # text width -> PC, cut with "~"
 	PC=$1
 	((${#PC} > $2)) && PC="${PC:0:$(($2 - 1))}~"
+}
+
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i n
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'cron: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin cron "$@" || return "$CK_RC"
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	case $CT_STATE in denied) ck_add unknown crontab "${CT_MSG:-cannot be read}" ;; esac
+	if [[ $CROND == stopped ]] && ((${#J_LN[@]} + ${#S_FILE[@]})); then
+		ck_add crit daemon "the cron daemon is stopped: no job runs"
+	elif [[ -n $CROND ]]; then
+		ck_add ok daemon "$CROND"
+	fi
+	for ((i = 0; i < ${#J_LN[@]}; i++)); do
+		n=${J_TAG[$i]:-line $((J_LN[i] + 1))}
+		[[ ${J_ST[$i]} == on && ${J_RC[$i]} == failed ]] && ck_add crit "$n" "the last run failed: ${J_RUN[$i]}" && continue
+		[[ ${J_ST[$i]} == on && ${J_CODE[$i]} == [yr] ]] && ck_add warn "$n" "${J_WARN[$i]:-${J_CMD[$i]}}" && continue
+		ck_add ok "$n" "${J_ST[$i]}"
+	done
+	for ((i = 0; i < ${#T_UNIT[@]}; i++)); do
+		if [[ ${T_ST[$i]} == failed ]]; then ck_add crit "${T_UNIT[$i]}" "the timer failed"; elif [[ ${T_SCOPE[$i]} != launchd && -n ${T_RES[$i]} && ${T_RES[$i]} != success ]]; then
+			ck_add crit "${T_UNIT[$i]}" "the last run failed (${T_RES[$i]})"
+		else ck_add ok "${T_UNIT[$i]}" "${T_ST[$i]}"; fi
+	done
+	for ((i = 0; i < ${#W_NAME[@]}; i++)); do
+		((W_SYS[i])) && ! { ((${#CK_ONLY[@]})) && ck_want "${W_NAME[$i]}"; } && continue # Microsoft's own: by name only
+		if [[ ${W_STATE[$i]} != Disabled ]] && ! win_ok_res "${W_RES[$i]}"; then
+			win_res_text "${W_RES[$i]}"
+			ck_add warn "${W_NAME[$i]}" "last result: $WRT"
+		else
+			ck_add ok "${W_NAME[$i]}" "${W_STATUS[$i]}"
+		fi
+	done
+	ck_end
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i w
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'cron: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	js_open cron
+	js_val crontab "$CT_STATE" message "$CT_MSG" daemon "$CROND"
+	js_table crontab_jobs
+	for ((i = 0; i < ${#J_LN[@]}; i++)); do
+		w=0
+		[[ ${J_CODE[$i]} == y ]] && w=1
+		js_row line# "$((J_LN[i] + 1))" state "${J_ST[$i]}" warning? "$w" \
+			schedule "${J_SCHED[$i]}" next "${J_NEXT[$i]%%;*}" command "${J_CMD[$i]}" tag "${J_TAG[$i]}" \
+			last_run "${J_RC[$i]}" last_end# "${J_END[$i]}"
+	done
+	js_table system_jobs
+	for ((i = 0; i < ${#S_FILE[@]}; i++)); do
+		js_row kind "${S_KIND[$i]}" file "${S_FILE[$i]}" state "${S_ST[$i]}" user "${S_USER[$i]}" \
+			schedule "${S_SCHED[$i]}" next "${S_NEXT[$i]%%;*}" command "${S_CMD[$i]}"
+	done
+	js_table timers
+	for ((i = 0; i < ${#T_UNIT[@]}; i++)); do
+		js_row unit "${T_UNIT[$i]}" state "${T_ST[$i]}" scope "${T_SCOPE[$i]}" next "${T_NEXT[$i]}" schedule "${T_CAL[$i]}"
+	done
+	js_table windows_tasks
+	for ((i = 0; i < ${#W_NAME[@]}; i++)); do
+		js_row name "${W_NAME[$i]}" state "${W_STATE[$i]}" status "${W_STATUS[$i]}" next "${W_NEXT[$i]}" \
+			trigger "${W_SCHED[$i]}" system? "$((W_SYS[i] ? 1 : 0))"
+	done
+	js_close
 }
 
 print_plain() {
@@ -3160,8 +3377,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

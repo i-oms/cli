@@ -12,8 +12,8 @@
 #         S schema filter   f object kind   c exact row count   + load more
 #         D dump / CSV   U restore   x maintain   K cancel (twice: end session)
 #         t lock/unlock   P / A password   T test   r refresh  / find   q quit
-#  Flags  -l / --list   servers table (also used without a TTY)
-#         -h / --help   this text
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
+#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    DB_CONF  DB_QUERIES  DB_TMO / DB_QTMO (s)  DB_READONLY=1  DB_DUMP_DIR
 #         DB_DOCKER_FILTER  DB_NO_DOCKER=1  DB_AUTO (s)  DB_ROWS (page, 100)
 #  Needs  psql / mysql / redis-cli / sqlite3 / curl, or docker for containers
@@ -73,6 +73,9 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 [[ -r $DK_LIB ]] && . "$DK_LIB"
 # shellcheck source=../../lib/util.sh
 [[ -r $UT_LIB ]] && . "$UT_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 [[ -n ${_DK_LIB_LOADED:-} ]] || dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
 [[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() {
 	shift
@@ -4688,6 +4691,10 @@ q_run() { # query : guard, run, show and remember it (on the open action screen;
 		q_write -1 "h|$e|${C_NAME[$CI]//|/!}|${QDBN//|/!}|$STAMP|$QD|$QRC|${res//|/!}||$line" ||
 			printf '  %scould not write %s%s\n' "$YE" "$DB_QUERIES" "$R"
 	fi
+	if [[ $QCL != read ]]; then # the action log holds changes, never a secret
+		if q_secret "$sql"; then line="(not recorded: it may hold a secret)"; else line=$sql; fi
+		act_log "$QRC" "${C_NAME[$CI]}${QDBN:+ / $QDBN}: $line"
+	fi
 	if [[ -s $f ]]; then
 		page cat -- "$f"
 	else
@@ -5449,6 +5456,183 @@ handle_ev() {
 }
 
 # --- Non-interactive table (works without lib/tui.sh) ---------------------------------
+# Replication and lock waits, for --check only (one more query per server).
+# L|name|seconds|state   a replica: seconds behind, "" = not known; state up / stopped
+# W|sessions|seconds     sessions waiting for a lock, the longest wait (-1 = hidden)
+# E|repl / wait|why      could not be read
+# A Postgres replica with nothing left to replay is 0 s behind: the age of the
+# last transaction alone keeps growing while the primary is idle.
+SQL_PG_WAIT="select 'L', 'this replica', case when pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() then 0 else extract(epoch from now()-pg_last_xact_replay_timestamp())::bigint end, case when exists (select 1 from pg_stat_wal_receiver) then 'up' else 'stopped' end where pg_is_in_recovery();
+select 'L', 'replica '||replace(coalesce(nullif(application_name,''),host(client_addr),'?'),'|','!'), extract(epoch from replay_lag)::bigint, 'up' from pg_stat_replication where replay_lag is not null;
+select 'W', count(distinct l.pid), coalesce(max(extract(epoch from now()-coalesce((to_jsonb(l)->>'waitstart')::timestamptz, a.query_start)))::bigint,-1) from pg_locks l left join pg_stat_activity a on a.pid=l.pid where not l.granted;"
+# SHOW REPLICA STATUS is SHOW SLAVE STATUS on older servers (one of them is an
+# error, --force goes on). No names in the output: 11 IO thread, 12 SQL thread,
+# 33 seconds behind, the same places in MySQL and MariaDB.
+SQL_MY_WAIT="SELECT 'W', COUNT(*), IFNULL(MAX(t),0) FROM (SELECT trx_mysql_thread_id AS id, TIMESTAMPDIFF(SECOND,trx_wait_started,NOW()) AS t FROM information_schema.INNODB_TRX WHERE trx_state='LOCK WAIT' UNION SELECT ID, TIME FROM information_schema.PROCESSLIST WHERE STATE LIKE 'Waiting for%lock%') x;
+SELECT 'R';
+SHOW REPLICA STATUS;
+SELECT 'R';
+SHOW SLAVE STATUS;"
+
+db_waits() { # idx -> L / W / E lines
+	local i=$1 line k v x n=0 w=0 role="" link="" io="" f
+	local -a a
+	case ${C_ENG[$i]} in
+	postgres)
+		db_qz "$i" "${C_DB[$i]}" "$SQL_PG_WAIT"
+		while IFS= read -r line; do
+			case $line in L\|* | W\|*) printf '%s\n' "$line" ;; esac
+			[[ $line == W\|* ]] && w=1
+		done <<<"$QZ"
+		((w)) || printf 'E|wait|%s\n' "${QZE%%$'\n'*}"
+		;;
+	mysql | mariadb)
+		db_qz "$i" "${C_DB[$i]}" "$SQL_MY_WAIT"
+		while IFS= read -r line; do
+			case $line in
+			W\|*) w=1 && printf '%s\n' "$line" ;;
+			R) n=$((n + 1)) ;;
+			*\|*)
+				((n)) || continue
+				# Both forms worked: the same rows twice.
+				((n == 2)) && [[ -n $link ]] && continue
+				((n == 1)) && link=1
+				IFS='|' read -r -a a <<<"$line"
+				f=up
+				[[ ${a[10]-} == Yes && ${a[11]-} == Yes ]] || f=stopped
+				x=${a[32]-}
+				[[ $x =~ ^[0-9]+$ ]] || x=""
+				printf 'L|replication from %s|%s|%s\n' "${a[1]-?}" "$x" "$f"
+				;;
+			esac
+		done <<<"$QZ"
+		((w)) || printf 'E|wait|needs the PROCESS privilege\n'
+		case $QZE in *"Access denied"*REPLICA* | *"Access denied"*SLAVE* | *"Access denied"*REPLICATION*) printf 'E|repl|needs the REPLICATION CLIENT privilege\n' ;; esac
+		;;
+	redis)
+		while IFS=: read -r k v; do
+			v=${v%$'\r'}
+			case $k in
+			master_link_status) link=$v ;;
+			master_last_io_seconds_ago) io=$v ;;
+			slave[0-9]*)
+				x=${v##*lag=}
+				x=${x%%,*}
+				[[ $v == *lag=* && $x =~ ^[0-9]+$ ]] || x=""
+				f=${v#ip=}
+				printf 'L|replica %s|%s|up\n' "${f%%,*}" "$x"
+				;;
+			esac
+		done <<<"$(printf 'INFO replication\n' | db_q "$i" 0 2>/dev/null)"
+		[[ $io =~ ^[0-9]+$ ]] || io=""
+		[[ -z $link ]] || printf 'L|this replica|%s|%s\n' "$io" "$([[ $link == up ]] && printf up || printf stopped)"
+		;;
+	esac
+}
+
+check_waits() { # idx : lag and lock waits of one server as findings
+	local i=$1 n=${C_NAME[$1]} k a b c
+	while IFS='|' read -r k a b c; do
+		case $k in
+		L)
+			((LAG_W)) || continue
+			if [[ $c == stopped ]]; then
+				ck_add crit "$n" "$a: replication is not running"
+			elif [[ $b =~ ^[0-9]+$ ]]; then
+				ck_level "$b" "$LAG_W" "$LAG_C"
+				ck_add "$CK_LV" "$n" "$a: $b s behind"
+			else
+				ck_add unknown "$n" "$a: the delay cannot be read"
+			fi
+			;;
+		W)
+			((WAIT_W)) || continue
+			if ((a && b < 0)); then
+				ck_add unknown "$n" "$a session(s) wait for a lock; this user cannot see for how long"
+			elif ((a)); then
+				ck_level "$b" "$WAIT_W" "$WAIT_C"
+				ck_add "$CK_LV" "$n" "$a session(s) wait for a lock, the longest for $b s"
+			fi
+			;;
+		E)
+			[[ $a == repl ]] && ((! LAG_W)) && continue
+			[[ $a == wait ]] && ((! WAIT_W)) && continue
+			[[ $a == repl ]] && a=replication || a="lock waits"
+			ck_add unknown "$n" "$a: ${b:-cannot be read}"
+			;;
+		esac
+	done <<EOF
+$(db_waits "$i")
+EOF
+}
+
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i n s warn crit LAG_W LAG_C WAIT_W WAIT_C
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'db: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin db "$@" || return "$CK_RC"
+	scan_apply full <<EOF
+$(scan_job full)
+EOF
+	ck_num DB_SESS_WARN 80
+	warn=$CK_N
+	ck_num DB_SESS_CRIT 95
+	crit=$CK_N
+	ck_num DB_LAG_WARN 30 && LAG_W=$CK_N
+	ck_num DB_LAG_CRIT 300 && LAG_C=$CK_N
+	ck_num DB_WAIT_WARN 30 && WAIT_W=$CK_N
+	ck_num DB_WAIT_CRIT 300 && WAIT_C=$CK_N
+	for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+		n=${C_NAME[$i]} s=${C_ST[$i]}
+		if [[ $s == ok ]] && sr_is "${C_ENG[$i]}"; then
+			case ${C_SR[$i]%%|*} in yellow | red) s=${C_SR[$i]%%|*} ;; esac
+		fi
+		case $s in
+		ok)
+			if [[ ${C_CONN[$i]} =~ ^[0-9]+$ && ${C_MAX[$i]} =~ ^[1-9][0-9]*$ ]]; then
+				ck_level "$((C_CONN[i] * 100 / C_MAX[i]))" "$warn" "$crit"
+				ck_add "$CK_LV" "$n" "${C_CONN[$i]} of ${C_MAX[$i]} sessions in use"
+			else
+				ck_add ok "$n" "answers"
+			fi
+			((LAG_W || WAIT_W)) && ck_want "$n" && check_waits "$i"
+			;;
+		red) ck_add crit "$n" "cluster health is red" ;;
+		yellow) ck_add warn "$n" "cluster health is yellow" ;;
+		down) ck_add crit "$n" "down${C_ERR[$i]:+: ${C_ERR[$i]}}" ;;
+		*) ck_add unknown "$n" "$s${C_ERR[$i]:+: ${C_ERR[$i]}}" ;;
+		esac
+	done
+	ck_end
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i where st
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'db: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply full <<EOF
+$(scan_job full)
+EOF
+	js_open db
+	js_table servers
+	for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+		where=${C_HOST[$i]}${C_PORT[$i]:+:${C_PORT[$i]}}
+		db_opt "${C_OPT[$i]}" container && where="docker:$OV"
+		st=${C_ST[$i]}
+		# A search engine that answers reports its health as the state.
+		if [[ $st == ok ]] && sr_is "${C_ENG[$i]}"; then
+			case ${C_SR[$i]%%|*} in yellow | red) st=${C_SR[$i]%%|*} ;; esac
+		fi
+		js_row name "${C_NAME[$i]}" engine "${C_ENG[$i]}" state "$st" version "${C_VER[$i]}" sessions# "${C_CONN[$i]}" \
+			max_sessions# "${C_MAX[$i]}" size_bytes# "${C_SIZE[$i]}" where "$where" error "${C_ERR[$i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i n st ver HB
 	scan_apply full <<EOS
@@ -5544,8 +5728,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

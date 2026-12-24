@@ -12,8 +12,8 @@
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #         click a sheet tab = switch
-#  Flags  -l / --list   plain tables of every sheet (also used without a TTY)
-#         -h / --help   this text
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
+#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    NGINX_BIN, NGINX_CONF override the detected binary and nginx.conf
 #  Needs  nginx; sudo for system installs. Every config change is tested
 #         (nginx -t) and reloaded only when the test passes.
@@ -46,6 +46,12 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -2123,6 +2129,67 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'nginx: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin nginx "$@" || return "$CK_RC"
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	if [[ $NGX != ok ]]; then
+		ck_add unknown - "$NGX_ERR"
+		ck_end
+		return
+	fi
+	case $RUNNING in
+	running) ck_add ok service "running" ;;
+	stopped) ck_add crit service "nginx is not running" ;;
+	*) ck_add unknown service "cannot tell whether nginx runs" ;;
+	esac
+	case $TEST in
+	ok) ck_add ok config "nginx -t passes" ;;
+	failed) ck_add crit config "nginx -t fails: $TEST_MSG" ;;
+	*) ck_add unknown config "nginx -t could not run${TEST_MSG:+: $TEST_MSG}" ;;
+	esac
+	ck_end
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'nginx: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	js_open nginx
+	js_val state "$NGX" error "$NGX_ERR"
+	if [[ $NGX != ok ]]; then
+		js_close
+		return 1
+	fi
+	js_val nginx_version "$NVER" running "$RUNNING" config_file "$CONF" service "$SVC" test "$TEST" \
+		test_message "$TEST_MSG" layout "$LAYOUT"
+	js_table sites
+	for ((i = 0; i < ${#S_NAME[@]}; i++)); do
+		js_row name "${S_NAME[$i]}" state "${S_STATE[$i]}" tls? "$((S_SSL[i] ? 1 : 0))" listen "${S_LISTEN[$i]}" \
+			server_names "${S_NAMES[$i]}" proxy "${S_PROXY[$i]}" root "${S_ROOT[$i]}" certificate "${S_CERT[$i]}" \
+			file "${S_PATH[$i]}"
+	done
+	js_table config
+	for ((i = 0; i < ${#C_PATH[@]}; i++)); do
+		js_row kind "${C_KIND[$i]}" size_kb# "${C_KB[$i]}" file "${C_PATH[$i]}"
+	done
+	js_table logs
+	for ((i = 0; i < ${#G_PATH[@]}; i++)); do
+		js_row kind "${G_KIND[$i]}" size_kb# "${G_KB[$i]#-1}" file "${G_PATH[$i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i n st ssl kb
 	scan_apply <<EOF
@@ -2214,8 +2281,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

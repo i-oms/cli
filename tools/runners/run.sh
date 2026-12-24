@@ -11,8 +11,8 @@
 #         O a job on GitHub  r refresh  / find  ? help  s settings
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
-#  Flags  -l / --list   plain tables, local only (also used without a TTY)
-#         -h / --help   this text
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
+#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    RUNNERS_HOME (~/actions-runners; root: /opt/actions-runners),
 #         RUNNERS_{CONF,UNITS,TARGETS,CACHE}, GH_TOKEN / GITHUB_TOKEN, GH_HOST
 #  Needs  curl + tar (unzip on Windows); gh or a token for the GitHub API.
@@ -53,6 +53,9 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # UT_FLAT_AWK (the JSON flattener of the GitHub sheet; TUI paths only)
 # shellcheck source=../../lib/util.sh
 [[ -r ${SCRIPT_DIR}/../../lib/util.sh ]] && . "${SCRIPT_DIR}/../../lib/util.sh"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -1074,6 +1077,68 @@ state_word() { # runner index -> SW (list word) / SWC (dot code)
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) -----------------------
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i n
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'runners: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin runners "$@" || return "$CK_RC"
+	scan_apply <<EOF
+$(rn_scan)
+EOF
+	for ((i = 0; i < ${#U_DIR[@]}; i++)); do
+		n=${U_NAME[$i]:-${U_DIR[$i]}}
+		state_word "$i"
+		case $SW in
+		running | busy) ck_add ok "$n" "$SW" ;;
+		"not set up") ck_add ok "$n" "$SW" ;;
+		failed | broken) ck_add crit "$n" "$SW" ;;
+		*)
+			# Without a service it only runs while somebody has it open.
+			if [[ -n ${U_SVC[$i]} ]] || ((${#CK_ONLY[@]})); then
+				ck_add crit "$n" "$SW: it takes no jobs"
+			else
+				ck_add ok "$n" "$SW, no service"
+			fi
+			;;
+		esac
+	done
+	ck_end
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i d w
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'runners: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(rn_scan)
+EOF
+	meta_args
+	((${#MA[@]})) && ((${#J_U[@]})) && meta_apply <<EOF
+$(rn_meta "${MA[@]}")
+EOF
+	js_open runners
+	js_val platform "$PLAT" home "$RUNNERS_HOME"
+	js_table runners
+	for ((i = 0; i < ${#U_DIR[@]}; i++)); do
+		state_word "$i"
+		w=""
+		[[ -n ${U_SVC[$i]} ]] && w=${U_SVST[$i]:-unknown}
+		js_row name "${U_NAME[$i]}" state "$SW" service "$w" runner_version "${U_VER[$i]}" scope "${U_SHORT[$i]}" folder "${U_DIR[$i]}"
+	done
+	js_table jobs
+	for ((i = 0; i < ${#J_NAME[@]}; i++)); do
+		d=""
+		job_dur "$i" && d=$JD
+		js_row name "${J_NAME[$i]}" repository "${J_REPO[i]:-}" result "${J_RES[$i]}" started "${J_START[$i]}" ended "${J_END[$i]}" \
+			seconds# "$d" runner "${U_NAME[${J_U[$i]}]:-}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i n w r d shown=0
 	scan_apply <<EOF
@@ -4097,8 +4162,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

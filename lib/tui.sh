@@ -341,21 +341,64 @@ spread_to() { # var left_colored left_plain right_colored right_plain width
 # ============================================================================
 load_settings() { # TOOLBOX_THEME_FILE, else SETTINGS_FILE -> ACCENT, COLOR_MODE, DENSITY
 	local f=${TOOLBOX_THEME_FILE:-$SETTINGS_FILE} k v
-	[[ -r $f ]] || return 0
+	PROD_PAT=""
+	if [[ ! -r $f ]]; then
+		prod_set
+		return 0
+	fi
 	while IFS='=' read -r k v || [[ -n ${k:-} ]]; do
 		k=${k%$'\r'}
 		v=${v%$'\r'}
 		case $k in
+		prod) PROD_PAT=$v ;;
 		accent) [[ $v =~ ^(orange|blue|violet|cyan|green)$ ]] && ACCENT=$v ;;
 		colors) [[ $v =~ ^(auto|truecolor|256|16)$ ]] && COLOR_MODE=$v ;;
 		layout) [[ $v =~ ^(auto|comfortable|compact)$ ]] && DENSITY=$v ;;
 		esac
 	done <"$f"
+	prod_set
+}
+
+# A production machine (DESIGN.md §6): `prod=` in settings.conf holds host name
+# patterns ("db-* web1.example.com"), TOOLBOX_PROD=1 forces it. The header then
+# says PROD and a yes to any yes / no question also needs the host's name typed.
+PROD_ON=0 PROD_PAT="" PROD_HOST=""
+prod_set() { # -> PROD_ON, PROD_HOST (fork-free)
+	local p h=${HOSTNAME:-} nc=0 IFS=$' ,\t'
+	PROD_ON=0
+	PROD_HOST=${h%%.*}
+	[[ -n $PROD_HOST ]] || PROD_HOST=production
+	if [[ ${TOOLBOX_PROD:-} == 1 ]]; then
+		PROD_ON=1
+		return 0
+	fi
+	[[ -n $PROD_PAT && -n $h ]] || return 0
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nc=1
+	}
+	set -f
+	for p in $PROD_PAT; do
+		# shellcheck disable=SC2053 # a pattern on purpose
+		[[ $h == $p || ${h%%.*} == $p ]] && PROD_ON=1
+	done
+	set +f
+	((nc)) && shopt -u nocasematch
+	return 0
+}
+
+prod_typed() { # after a yes: 0 when this is no production machine, or its name was typed
+	local w=""
+	((PROD_ON)) || return 0
+	ask w "  PROD: type ${PROD_HOST} to go on: "
+	[[ $w == "$PROD_HOST" ]] && return 0
+	printf '  %snot confirmed: nothing was done%s\n' "$YE" "$R"
+	return 1
 }
 
 save_settings() {
-	printf 'accent=%s\ncolors=%s\nlayout=%s\n' \
-		"$ACCENT" "$COLOR_MODE" "$DENSITY" >"${TOOLBOX_THEME_FILE:-$SETTINGS_FILE}" 2>/dev/null || true
+	printf 'accent=%s\ncolors=%s\nlayout=%s\n%s' \
+		"$ACCENT" "$COLOR_MODE" "$DENSITY" "${PROD_PAT:+prod=$PROD_PAT$'\n'}" >"${TOOLBOX_THEME_FILE:-$SETTINGS_FILE}" 2>/dev/null || true
 }
 
 cycle_word() { # current direction items...
@@ -1244,6 +1287,7 @@ job_cancel() { # 0 when Esc was used on the running job
 	fi
 	CANCEL_AT=-9
 	bg_stop
+	[[ ${JOB:-} == act ]] && act_log - "$ACT_SHOWN"
 	BG_PID=$p
 	BG_CANCEL=1
 	"$JOB_COLLECT"
@@ -1364,6 +1408,15 @@ upd_badge_set() { # latest -> UPD_BADGE: latest when newer than TOOLBOX_VERSION'
 hdr_ver() { # cols title right_plain -> HV / HVP: header version (+ badge when it fits)
 	HV="${DI}${TOOLBOX_VERSION}${R}"
 	HVP=$TOOLBOX_VERSION
+	if ((PROD_ON)); then # never dropped: without room it takes the version's place
+		if ((2 + ${#2} + 2 + ${#HVP} + 6 + 1 + ${#3} < $1)); then
+			HV+="  ${RE}${B}PROD${R}"
+			HVP+="  PROD"
+		else
+			HV="${RE}${B}PROD${R}"
+			HVP="PROD"
+		fi
+	fi
 	[[ -n $UPD_BADGE ]] || return 0
 	local add="  ↑ ${UPD_BADGE}"
 	# spread_to needs a gap of at least one cell: else drop the badge, not the right side
@@ -1485,7 +1538,7 @@ confirm_yes() { # prompt -> 0 when the user answered yes (a Yes / No dialog on a
 		return 1
 	}
 	printf '\n'
-	[[ $a == [yY]* ]]
+	[[ $a == [yY]* ]] && prod_typed
 }
 
 # ============================================================================
@@ -1596,6 +1649,8 @@ edit_file() { # file : open it in the editor (sudo -e when not writable)
 		after=changed # unreadable without sudo: assume it changed and test
 	fi
 	[[ -n $before && $before == "$after" ]] && return 1
+	# A temp copy is not the file: what installs it is logged instead.
+	case $f in "${TMPDIR:-/tmp}"/*) ;; *) act_log 0 "edit $f" ;; esac
 	return 0
 }
 
@@ -3421,6 +3476,147 @@ sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 	done
 }
 
+# --- The action log (DESIGN.md §6 "Action log") --------------------------------
+# One line per command the toolbox ran for the user, in actions.log at the
+# toolbox root: "YYYY-MM-DD HH:MM:SS|tool|exit code|command" ("-" = cancelled).
+# Only the shown text is recorded (SHOWN: the tool's cmd_label has masked its
+# own secrets), and act_mask masks once more what a user typed into a command.
+# A lone copy of a tool, an unwritable folder or TOOLBOX_NO_LOG=1 log nothing.
+ACT_LOGF=""
+ACT_SHOWN="" # the running quick action, as the log will name it
+[[ -r $TUI_ROOT/cli.sh ]] && ACT_LOGF=${TOOLBOX_LOG_FILE:-$TUI_ROOT/actions.log}
+case ${SCRIPT_DIR:-} in # the entry script set it before sourcing this file
+"") ACT_TOOL=toolbox ;;
+.) ACT_TOOL=${PWD##*/} ;;
+*) ACT_TOOL=${SCRIPT_DIR##*/} ;;
+esac
+ACT_LOG_MAX=2200 # lines before a trim, and what the trim keeps
+ACT_LOG_KEEP=2000
+ACT_TRIMMED=0
+
+act_secret() { # name : 0 when a variable, option or header of that name holds a secret
+	case $1 in
+	*pass* | *pwd* | *token* | *secret* | *credential* | *api_key* | *api-key* | *apikey* | *access_key* | \
+		*access-key* | *private_key* | *private-key* | *authorization* | *cookie*) return 0 ;;
+	esac
+	return 1
+}
+
+act_mask() { # text -> ACT_AM: one line, secrets as *** (fork-free)
+	local t=$1 w k v q="" hide=0 nc=0 sp
+	ACT_AM=""
+	t=${t//[$'\n\r\t']/ }
+	((${#t} > 2000)) && t="${t:0:2000}…"
+	ctl_clean t "$t"
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nc=1
+	}
+	# SQL and Redis put the secret anywhere in the statement: not recorded at all,
+	# unless the tool already wrote *** in its place.
+	case $t in
+	*'***'*) ;;
+	*"identified by"* | *"identified with"* | *"password '"* | *"password \""* | *requirepass* | *masterauth* | *"acl setuser"* | *"config set"*pass*)
+		ACT_AM="(not recorded: it may hold a secret)"
+		t=""
+		;;
+	esac
+	while [[ -n $t ]]; do
+		w=${t%% *}
+		if [[ $w == "$t" ]]; then t="" sp=""; else t=${t#* } sp=" "; fi
+		if [[ -n $q ]]; then # inside a masked quoted value: drop up to its closing quote
+			[[ $w == *"$q" ]] && q=""
+			[[ -z $q ]] && ACT_AM+=$sp
+			continue
+		fi
+		if ((hide)); then
+			case $w in
+			"") ;;
+			Bearer | Basic | Token | [\'\"]Bearer | [\'\"]Basic) ;; # the value is the next word
+			-*) hide=0 ;;
+			*)
+				hide=0
+				case $w in \'* | \"*) [[ ${#w} -gt 1 && $w == *"${w:0:1}" ]] || q=${w:0:1} ;; esac
+				ACT_AM+="***"
+				[[ -z $q ]] && ACT_AM+=$sp
+				continue
+				;;
+			esac
+		fi
+		case $w in
+		*://*)
+			k=${w%%://*}
+			v=${w#*://}
+			case $v in
+			hooks.slack.com/* | discord.com/api/* | discordapp.com/api/* | *.webhook.office.com/*) v="${v%%/*}/***" ;;
+			esac
+			w=${v%%[/?]*} # user:password@host
+			[[ $w == *@* ]] && v="***@${w##*@}${v:${#w}}"
+			[[ $v == *\?* ]] && v="${v%%\?*}?***"
+			w="$k://$v"
+			act_secret "${k%%=*}" && [[ $k == *=* ]] && w="${k%%=*}=***"
+			;;
+		*=*)
+			k=${w%%=*}
+			v=${w#*=}
+			if act_secret "$k"; then
+				case $w in
+				\'* | \"*) [[ $w == *"${w:0:1}" ]] || q=${w:0:1} ;;
+				*) case $v in \'* | \"*) [[ ${#v} -gt 1 && $v == *"${v:0:1}" ]] || q=${v:0:1} ;; esac ;;
+				esac
+				w="$k=***"
+			fi
+			;;
+		*:) # a header: 'Authorization: Bearer x'
+			if act_secret "$w"; then
+				case $w in \'* | \"*) q=${w:0:1} ;; *) hide=1 ;; esac
+				[[ -n $q ]] && w+=" ***"
+			fi
+			;;
+		-u | --user) # curl -u name:password
+			k=${t%% *}
+			if [[ $k == *:* ]]; then
+				ACT_AM+="$w "
+				w="${k%%:*}:***"
+				if [[ $k == "$t" ]]; then t="" sp=""; else t=${t#* } sp=" "; fi
+			fi
+			;;
+		--*) act_secret "$w" && hide=1 ;;
+		Bearer) hide=1 ;;
+		esac
+		ACT_AM+=$w
+		[[ -z $q ]] && ACT_AM+=$sp
+	done
+	((nc)) && shopt -u nocasematch
+	return 0
+}
+
+act_log() { # rc text : append one line to the action log; never fails, never prints
+	local ts="" n
+	[[ -n $ACT_LOGF && ${TOOLBOX_NO_LOG:-} != 1 && -n ${2:-} ]] || return 0
+	if [[ ! -e $ACT_LOGF ]]; then
+		(umask 077 && : >>"$ACT_LOGF") 2>/dev/null || return 0
+	fi
+	[[ -f $ACT_LOGF && -w $ACT_LOGF ]] || return 0
+	if ((! ACT_TRIMMED)); then # once per process, beside a command that ran anyway
+		ACT_TRIMMED=1
+		n=$(wc -l <"$ACT_LOGF" 2>/dev/null)
+		n=${n//[!0-9]/}
+		if ((${n:-0} > ACT_LOG_MAX)); then
+			(umask 077 && tail -n "$ACT_LOG_KEEP" "$ACT_LOGF" >"$ACT_LOGF.tmp") 2>/dev/null &&
+				mv -f "$ACT_LOGF.tmp" "$ACT_LOGF" 2>/dev/null || rm -f "$ACT_LOGF.tmp" 2>/dev/null
+		fi
+	fi
+	if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2))); then
+		printf -v ts '%(%Y-%m-%d %H:%M:%S)T' -1
+	else
+		ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+	fi
+	act_mask "$2"
+	{ printf '%s|%s|%s|%s\n' "$ts" "$ACT_TOOL" "$1" "$ACT_AM" >>"$ACT_LOGF"; } 2>/dev/null
+	return 0
+}
+
 # --- Quick actions behind the spinner -----------------------------------------
 busy_note() { # text : show it now, before a short foreground step (a fork or two)
 	# For work too short for a job, or that must not stop the running one
@@ -3450,6 +3646,8 @@ quick() { # busy-label ok-toast cmd... : run a short action behind the spinner
 	BUSY_PFILE=""
 	ACT_OK=$2
 	shift 2
+	if declare -F cmd_label >/dev/null; then cmd_label "$@"; else SHOWN="$*"; fi
+	ACT_SHOWN="$SHOWN   # $BUSY_MSG" # some quick actions run a function: say what it does
 	JOB=act
 	toast "" ""
 	bg_start act_job "$@" || {
@@ -3467,6 +3665,7 @@ act_apply() { # BG_OUT of act_job -> a toast with the result
 			[[ -n $line ]] && last=$line
 		done
 	} <"$BG_OUT"
+	act_log "${rc:-?}" "$ACT_SHOWN"
 	if [[ $rc == 0 ]]; then
 		toast "✔ $ACT_OK" "$GR"
 	else
@@ -4471,8 +4670,9 @@ act_follow() { # file : print it as it grows, until file.end exists
 }
 
 run_shown() { # cmd... : print the command, run it, report the exit code -> RC
-	local _o="" _p
+	local _o="" _p _s
 	if declare -F cmd_label >/dev/null; then cmd_label "$@"; else SHOWN="$*"; fi
+	_s=$SHOWN
 	printf '  %s$ %s%s\n\n' "$DI" "$SHOWN" "$R"
 	if ((ACT_ON)); then
 		ACT_VIEWED=0
@@ -4501,6 +4701,7 @@ run_shown() { # cmd... : print the command, run it, report the exit code -> RC
 		"$@"
 		RC=$?
 	fi
+	act_log "$RC" "$_s"
 	printf '\n'
 	if ((RC == 0)); then
 		ACT_RES="$GR✔ done$R"
@@ -4589,6 +4790,7 @@ act_answer_yn() { # prompt label default : the dialog, with question and answer 
 	printf '\e8'
 	act_cooked
 	if ((_r == 0)); then printf '%syes%s\n' "$A" "$R"; else printf '%sno%s\n' "$A" "$R"; fi
+	((_r == 0)) && { prod_typed || _r=1; }
 	return "$_r"
 }
 

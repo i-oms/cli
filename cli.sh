@@ -9,7 +9,7 @@
 #  It then shows up in `./cli.sh list` and runs as `./cli.sh <name> [args…]`.
 #
 #  Keys   ↑↓ / j k  move      Enter / o  run      /  search
-#         s settings   U check updates   ? help   q  quit
+#         s settings   L action log   U check updates   ? help   q  quit
 #  Mouse  click row = select · click again = run · wheel = scroll
 #  Config tools/<name>/tool.conf · settings.conf (UI prefs, saved by s)
 #
@@ -76,15 +76,15 @@ require_lib() {
 
 # --- Module metadata --------------------------------------------------------
 # Read a tool.conf without executing it: name, desc, entry and group in one
-# pass, into CF_NAME / CF_DESC / CF_ENTRY / CF_GROUP (the first line of each
+# pass, into CF_NAME / CF_DESC / CF_ENTRY / CF_GROUP / CF_NEEDS (the first line of each
 # key wins). group is normalized to the fixed set (system, network, dev,
 # data) or `other` when missing or unknown. No subshells: the list is
 # loaded on every start, also before `./cli.sh <tool>` dispatches, and a
 # `$(…)` per key per tool was ~70 forks there.
 conf_read() { # file
 	local f=$1 k v
-	CF_NAME="" CF_DESC="" CF_ENTRY="" CF_GROUP=other
-	local hn=0 hd=0 he=0 hg=0
+	CF_NAME="" CF_DESC="" CF_ENTRY="" CF_GROUP=other CF_NEEDS=""
+	local hn=0 hd=0 he=0 hg=0 hs=0
 	[[ -r $f ]] || return 0
 	while IFS='=' read -r k v || [[ -n ${k:-} ]]; do
 		k=${k%$'\r'}
@@ -93,6 +93,7 @@ conf_read() { # file
 		name) ((hn)) || CF_NAME=$v hn=1 ;;
 		desc) ((hd)) || CF_DESC=$v hd=1 ;;
 		entry) ((he)) || CF_ENTRY=$v he=1 ;;
+		needs) ((hs)) || CF_NEEDS=$v hs=1 ;;
 		group)
 			((hg)) || {
 				hg=1
@@ -114,6 +115,7 @@ load_tools() {
 	T_DIRS=()
 	T_ENTRIES=()
 	T_GROUPS=()
+	T_NEEDS=()
 	T_OK=()
 	local d n entry
 	for d in "$TOOLS_DIR"/*/; do
@@ -128,6 +130,7 @@ load_tools() {
 		T_DESCS+=("$CF_DESC")
 		T_ENTRIES+=("$entry")
 		T_GROUPS+=("${CF_GROUP:-other}")
+		T_NEEDS+=("$CF_NEEDS")
 		if [[ -f $d/$entry ]]; then T_OK+=(1); else T_OK+=(0); fi
 	done
 	TOTAL=${#T_NAMES[@]}
@@ -180,11 +183,15 @@ usage() {
 	cat <<'EOF'
 Usage: ./cli.sh <command> [args...]
 
-  list              list the available tools
+  list [--json]     list the available tools
   <tool> [args...]  run a tool, passing all arguments through
   install           add a `toolbox` command to a directory on PATH
   uninstall         remove that command
   update [REF]      fast-forward to the latest version tag (--check: dry run)
+  doctor [TOOL]     which programs each tool needs, found or missing
+  notify            channels for alerts (chat, phone, mail): list, add, test
+  log [N]           the last N commands the toolbox ran for you (default 30)
+  completion SHELL  print the Tab completion line for bash or zsh
   version           print the version
   help              show this help
 
@@ -213,6 +220,403 @@ cmd_list() {
 		printf '  %-*s  %-*s  %-*s  %s\n' "$nw" "${T_NAMES[$i]}" "$lw" "${T_LABELS[$i]}" "$gw" "${T_GROUPS[$i]:-other}" "${T_DESCS[$i]}"
 	done
 	printf '\n  Run one with: ./cli.sh <tool> [args...]\n\n'
+}
+
+need_util() { # lib/util.sh for the JSON writer
+	[[ -n ${_UT_LIB_LOADED:-} ]] && return 0
+	# shellcheck source=lib/util.sh
+	[[ -r $ROOT/lib/util.sh ]] && . "$ROOT/lib/util.sh"
+	[[ -n ${_UT_LIB_LOADED:-} ]] && return 0
+	printf 'cli: missing shared library: %s\n' "$ROOT/lib/util.sh" >&2
+	return 1
+}
+
+cmd_list_json() { # list --json
+	local i
+	need_util || return 1
+	js_open toolbox
+	js_val toolbox_version "$TOOLBOX_VERSION" folder "$ROOT"
+	js_table tools
+	for ((i = 0; i < ${#T_NAMES[@]}; i++)); do
+		js_row command "${T_NAMES[$i]}" name "${T_LABELS[$i]}" group "${T_GROUPS[$i]:-other}" \
+			description "${T_DESCS[$i]}" entry_found? "${T_OK[$i]}"
+	done
+	js_close
+}
+
+# --- doctor -----------------------------------------------------------------
+# A tool's `needs=` is a list of words. "a|b" = one of them is enough; a leading
+# "?" = optional; a trailing "@linux", "@macos" or "@windows" = only there.
+need_check() { # word OS -> ND_ST (ok / missing / optional / skip), ND_TXT
+	local w=$1 os=$2 opt=0 a IFS='|'
+	[[ $w == \?* ]] && opt=1 w=${w#\?}
+	if [[ $w == *@* ]]; then
+		if [[ ${w##*@} != "$os" ]]; then
+			ND_ST=skip ND_TXT=""
+			return 0
+		fi
+		w=${w%@*}
+	fi
+	for a in $w; do
+		if command -v "$a" >/dev/null 2>&1; then
+			ND_ST=ok ND_TXT=$a
+			return 0
+		fi
+	done
+	ND_ST=missing ND_TXT=${w//|/ or }
+	((opt)) && ND_ST=optional
+	return 0
+}
+
+doctor_box() { # the toolbox itself; 1 when something is wrong
+	local rc=0 sz=""
+	detect_os
+	detect_colors
+	printf '\n  CLI TOOLBOX %s   %s\n\n' "$TOOLBOX_VERSION" "$ROOT"
+	printf '  %-10s %s (%s)\n' system "$OS_NAME" "$SHELL_NAME"
+	printf '  %-10s %s\n' bash "$BASH_VERSION"
+	[[ -t 0 ]] && sz=$(stty size 2>/dev/null)
+	if [[ $sz == *" "* ]]; then
+		printf '  %-10s %s x %s%s\n' terminal "${sz#* }" "${sz% *}" \
+			"$( ((${sz#* } < 40 || ${sz% *} < 8)) && printf '  too small: the interface needs 40 x 8')"
+	else
+		printf '  %-10s none (no interactive interface here)\n' terminal
+	fi
+	printf '  %-10s %s\n' colours "$( if ((TC)); then echo 24-bit; elif ((C256)); then echo 256; else echo 16; fi)"
+	if [[ -w $ROOT ]]; then
+		printf '  %-10s can be saved\n' settings
+	else
+		printf '  %-10s cannot be saved: no write access to %s\n' settings "$ROOT"
+		rc=1
+	fi
+	return $rc
+}
+
+# Package names that differ from the command, one row per command:
+# command|apt|dnf|apk|pacman|zypper|brew|winget ("-" = look it up yourself).
+DOCTOR_PKGS='
+npm|npm|npm|npm|npm|-|node|OpenJS.NodeJS.LTS
+node|nodejs|nodejs|nodejs|nodejs|-|node|OpenJS.NodeJS.LTS
+rsync|rsync|rsync|rsync|rsync|rsync|rsync|-
+docker|docker.io|-|docker|docker|docker|-|Docker.DockerDesktop
+psql|postgresql-client|postgresql|postgresql-client|postgresql-libs|postgresql|-|-
+pg_dump|postgresql-client|postgresql|postgresql-client|postgresql-libs|postgresql|-|-
+mysqldump|mariadb-client|mariadb|mariadb-client|mariadb-clients|mariadb-client|mariadb|-
+sqlite3|sqlite3|sqlite|sqlite|sqlite|sqlite3|sqlite|SQLite.SQLite
+redis-cli|redis-tools|-|redis|-|redis|redis|-
+crontab|cron|cronie|-|cronie|cronie|-|-
+zip|zip|zip|zip|zip|zip|zip|-
+unzip|unzip|unzip|unzip|unzip|unzip|unzip|-
+ufw|ufw|-|ufw|ufw|-|-|-
+firewall-cmd|firewalld|firewalld|-|firewalld|firewalld|-|-
+git|git|git|git|git|git|git|Git.Git
+curl|curl|curl|curl|curl|curl|curl|cURL.cURL
+openssl|openssl|openssl|openssl|openssl|openssl|-|-
+tar|tar|tar|tar|tar|tar|-|-
+gzip|gzip|gzip|gzip|gzip|gzip|-|-
+ping|iputils-ping|iputils|iputils|iputils|iputils|-|-
+ip|iproute2|iproute|iproute2|iproute2|iproute2|-|-
+ss|iproute2|iproute|iproute2|iproute2|iproute2|-|-
+nslookup|bind9-dnsutils|bind-utils|bind-tools|bind|bind-utils|-|-
+traceroute|traceroute|traceroute|-|traceroute|traceroute|-|-
+nginx|nginx|nginx|nginx|nginx|nginx|nginx|nginxinc.nginx
+ps|procps|procps-ng|procps|procps-ng|procps|-|-
+gh|gh|gh|github-cli|github-cli|gh|gh|GitHub.cli
+ssh|openssh-client|openssh-clients|openssh|openssh|openssh-clients|-|-
+ssh-keygen|openssh-client|openssh-clients|openssh|openssh|openssh-clients|-|-
+ssh-add|openssh-client|openssh-clients|openssh|openssh|openssh-clients|-|-
+certbot|certbot|certbot|certbot|certbot|-|certbot|EFF.Certbot
+visudo|sudo|sudo|sudo|sudo|sudo|-|-
+useradd|passwd|shadow-utils|shadow|shadow|shadow|-|-
+wg|wireguard-tools|wireguard-tools|wireguard-tools|wireguard-tools|wireguard-tools|wireguard-tools|WireGuard.WireGuard
+wg-quick|wireguard-tools|wireguard-tools|wireguard-tools|wireguard-tools|wireguard-tools|wireguard-tools|WireGuard.WireGuard
+'
+doctor_mgr() { # -> DM_N (column in DOCTOR_PKGS, 0 = no known package manager), DM_CMD
+	local r k=0 su=""
+	DM_N=0 DM_CMD=""
+	((EUID)) && command -v sudo >/dev/null 2>&1 && su="sudo "
+	for r in "apt-get|${su}apt-get install" "dnf|${su}dnf install" "apk|${su}apk add" "pacman|${su}pacman -S" \
+		"zypper|${su}zypper install" "brew|brew install" "winget|winget install -e --id"; do
+		k=$((k + 1))
+		command -v "${r%%|*}" >/dev/null 2>&1 || continue
+		DM_N=$k DM_CMD=${r#*|}
+		return 0
+	done
+}
+doctor_mgr_line() { # label packages : the command to type; winget takes one package at a time
+	local w
+	[[ $2 == " " ]] && return 0
+	if ((DM_N != 7)); then
+		printf '  %-10s %s%s\n' "$1" "$DM_CMD" "${2% }"
+		return 0
+	fi
+	for w in $2; do printf '  %-10s %s %s\n' "$1" "$DM_CMD" "$w"; done
+}
+doctor_pkg() { # needs word ("?a|b@os") -> DP, the package of its first known command ("" = none)
+	local a line w=${1#\?} IFS='|'
+	local -a f
+	DP=""
+	((DM_N)) || return 0
+	for a in ${w%@*}; do
+		while read -r line; do
+			[[ $line == "$a|"* ]] || continue
+			read -r -a f <<<"$line"
+			[[ ${f[$DM_N]} == - ]] || DP=${f[$DM_N]}
+			break
+		done <<<"$DOCTOR_PKGS"
+		[[ -n $DP ]] && return 0
+	done
+	return 0
+}
+cmd_doctor() { # [TOOL]
+	local only=${1:-} i w os rc=0 seen=0 have miss opt st p_miss=" " p_opt=" "
+	if [[ $only == -* ]] || (($# > 1)); then
+		printf 'Usage: ./cli.sh doctor [TOOL]\n' >&2
+		return 2
+	fi
+	if [[ -n $only && ! -f $TOOLS_DIR/$only/tool.conf ]]; then
+		printf 'cli: unknown tool: %s\n' "$only" >&2
+		return 2
+	fi
+	require_lib
+	doctor_box || rc=1
+	doctor_mgr
+	case $OS_NAME in macOS) os=macos ;; Windows) os=windows ;; *) os=linux ;; esac
+	printf '\n  %-10s %-8s %-46s %s\n' TOOL STATE 'FOUND ON PATH' MISSING
+	printf '  %-10s %-8s %-46s %s\n' ---- ----- ------------- -------
+	set -f # "?curl" is a word here, not a file name pattern
+	for ((i = 0; i < ${#T_NAMES[@]}; i++)); do
+		[[ -n $only && ${T_NAMES[$i]} != "$only" ]] && continue
+		have="" miss="" opt="" seen=0
+		for w in ${T_NEEDS[$i]}; do
+			need_check "$w" "$os"
+			[[ $ND_ST == skip ]] && continue
+			seen=1
+			case $ND_ST in
+			ok) have+="${have:+, }$ND_TXT" ;;
+			missing) miss+="${miss:+, }$ND_TXT" ;;
+			*) opt+="${opt:+, }$ND_TXT (optional)" ;;
+			esac
+			[[ $ND_ST == ok ]] && continue
+			doctor_pkg "$w"
+			[[ -z $DP || $p_miss == *" $DP "* ]] && continue
+			if [[ $ND_ST == missing ]]; then p_miss+="$DP " p_opt=${p_opt/ $DP / }; elif [[ $p_opt != *" $DP "* ]]; then p_opt+="$DP "; fi
+		done
+		st=ok
+		[[ -n $miss ]] && st=missing
+		# Words, but none for this system: the tool belongs to another one.
+		((seen)) || [[ -z ${T_NEEDS[$i]} ]] || st=n/a
+		((T_OK[i])) || st=broken miss="its entry script${miss:+, $miss}" rc=1
+		[[ -n $opt ]] && miss+="${miss:+, }$opt"
+		printf '  %-10s %-8s %-46s %s\n' "${T_NAMES[$i]}" "$st" "${have:--}" "${miss:--}"
+	done
+	set +f
+	printf '\n'
+	doctor_mgr_line "to install" "$p_miss"
+	doctor_mgr_line optional "$p_opt"
+	printf '  Everything else: docs/tools.md, "What each tool needs".\n\n'
+	return $rc
+}
+
+# --- notify -----------------------------------------------------------------
+notify_usage() {
+	cat <<'EOF'
+Usage: ./cli.sh notify [list]
+       ./cli.sh notify add NAME KIND [OPTION...]     asks for the target
+       ./cli.sh notify test NAME
+       ./cli.sh notify send NAME TITLE [LEVEL]       the message on stdin
+       ./cli.sh notify remove NAME [--yes]
+
+  KIND    ntfy slack discord teams webhook mail command
+  LEVEL   ok info warn crit
+  OPTION  min=warn     send only this level and above
+          quiet=15     minutes before the same title is sent again (0: always)
+          token=ask    ntfy, webhook: ask for an access token too
+  The target (a web address, a mail address or a command) is a secret, so it
+  is never an argument: it is asked for, or read from stdin.
+EOF
+}
+
+notify_secret() { # var prompt : hidden from a terminal, else a line of stdin
+	local v=""
+	if [[ -t 0 ]]; then
+		ask_secret v "$2"
+	else IFS= read -r v || [[ -n $v ]] || v=""; fi
+	printf -v "$1" '%s' "${v%$'\r'}"
+}
+
+cmd_notify() { # [list | add | test | send | remove] ...
+	local sub=${1:-list} name=${2:-} i rc opt="" w tgt tok body
+	case $sub in
+	-h | --help | help)
+		notify_usage
+		return 0
+		;;
+	list) (($# < 2)) || sub="" ;;
+	add) (($# > 2)) || sub="" ;;
+	test) (($# == 2)) || sub="" ;;
+	remove) (($# == 2)) || [[ $# == 3 && $3 == --yes ]] || sub="" ;;
+	send) (($# == 3 || $# == 4)) || sub="" ;;
+	*) sub="" ;;
+	esac
+	if [[ -z $sub ]]; then
+		notify_usage >&2
+		return 2
+	fi
+	require_lib
+	need_util || return 1
+	# shellcheck source=lib/notify.sh
+	. "$ROOT/lib/notify.sh" || return 1
+	nt_init "$ROOT"
+	if ! nt_load; then
+		printf 'notify: %s\n' "$NT_ERR" >&2
+		return 1
+	fi
+	if [[ $sub != list && $sub != add ]] && ! nt_find "$name"; then
+		printf 'notify: no channel named %s\n' "$name" >&2
+		return 2
+	fi
+	case $sub in
+	list)
+		if ((${#NT_NAME[@]} == 0)); then
+			printf '\n  No channels yet. Add one with: ./cli.sh notify add NAME KIND\n\n'
+			return 0
+		fi
+		printf '\n  %-16s %-8s %-22s %s\n' NAME KIND OPTIONS TARGET
+		for ((i = 0; i < ${#NT_NAME[@]}; i++)); do
+			nt_show "$i"
+			opt=""
+			for w in ${NT_OPT[$i]}; do
+				[[ $w == token=* ]] && w="token=***"
+				opt+="${opt:+ }$w"
+			done
+			printf '  %-16s %-8s %-22s %s\n' "${NT_NAME[$i]}" "${NT_KIND[$i]}" "${opt:--}" "$NT_SH"
+		done
+		printf '\n'
+		;;
+	add)
+		if [[ ! $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+			printf 'notify: a name is letters, digits, dot, dash and underscore\n' >&2
+			return 2
+		fi
+		if nt_find "$name"; then
+			printf 'notify: %s exists already; remove it first\n' "$name" >&2
+			return 1
+		fi
+		case " $NT_KINDS " in *" $3 "*) ;; *)
+			printf 'notify: unknown kind; one of: %s\n' "$NT_KINDS" >&2
+			return 2
+			;;
+		esac
+		tok=0
+		for w in "${@:4}"; do
+			case $w in
+			token=ask)
+				tok=1
+				continue
+				;;
+			token=*)
+				printf 'notify: a token is not an argument; use token=ask\n' >&2
+				return 2
+				;;
+			esac
+			opt+="${opt:+ }$w"
+		done
+		case $3 in
+		mail) w="Mail address" ;;
+		command) w="Command (gets the message on stdin)" ;;
+		*) w="Web address" ;;
+		esac
+		notify_secret tgt "  $w: "
+		if ((tok)); then
+			notify_secret w "  Access token: "
+			opt+="${opt:+ }token=$w"
+		fi
+		if ! nt_check "$3" "$tgt" "$opt"; then
+			printf 'notify: %s\n' "$NT_ERR" >&2
+			return 2
+		fi
+		NT_NAME+=("$name") NT_KIND+=("$3") NT_OPT+=("$opt") NT_TGT+=("$tgt")
+		if ! nt_save; then
+			printf 'notify: %s\n' "$NT_ERR" >&2
+			return 1
+		fi
+		act_log 0 "notify add $name $3"
+		printf 'Saved. Try it with: ./cli.sh notify test %s\n' "$name"
+		;;
+	remove)
+		if [[ ${3:-} != --yes ]]; then
+			if [[ ! -t 0 ]]; then
+				printf 'notify: add --yes to remove %s without a terminal\n' "$name" >&2
+				return 1
+			fi
+			confirm_yes "  Remove the channel $name? [y/N] " || return 1
+		fi
+		i=$NT_I
+		NT_NAME[i]="" # nt_save skips it
+		if ! nt_save; then
+			printf 'notify: %s\n' "$NT_ERR" >&2
+			return 1
+		fi
+		act_log 0 "notify remove $name"
+		printf 'Removed %s.\n' "$name"
+		;;
+	test | send)
+		if [[ $sub == test ]]; then
+			nt_send "$name" "Test from ${HOSTNAME:-the toolbox}" "The channel $name works." info force
+		else
+			case ${4:-info} in ok | info | warn | crit) ;; *)
+				notify_usage >&2
+				return 2
+				;;
+			esac
+			body=""
+			[[ -t 0 ]] || body=$(cat)
+			nt_send "$name" "$3" "$body" "${4:-info}"
+		fi
+		rc=$?
+		case $rc in
+		0) printf 'Sent to %s.\n' "$name" ;;
+		3)
+			printf 'Held back: below min=, or the same title was sent a moment ago.\n'
+			rc=0
+			;;
+		*) printf 'notify: %s\n' "$NT_ERR" >&2 ;;
+		esac
+		return $rc
+		;;
+	esac
+}
+
+cmd_log() { # [N] : the newest N lines of the action log (lib/tui.sh act_log)
+	local n=${1:-30} f d tool rc text
+	if [[ ! $n =~ ^[1-9][0-9]{0,5}$ ]]; then
+		printf 'Usage: ./cli.sh log [N]\n' >&2
+		return 2
+	fi
+	require_lib
+	f=$ACT_LOGF
+	if [[ ! -s $f ]]; then
+		printf '\n  No actions recorded yet.\n\n'
+		return 0
+	fi
+	printf '\n  %-19s  %-9s  %4s  %s\n' "WHEN" "TOOL" "EXIT" "COMMAND"
+	printf '  %-19s  %-9s  %4s  %s\n' "----" "----" "----" "-------"
+	tail -n "$n" "$f" 2>/dev/null | while IFS='|' read -r d tool rc text; do
+		ctl_clean text "$d|$tool|$rc|$text" # the file can be edited by hand
+		IFS='|' read -r d tool rc text <<<"$text"
+		printf '  %-19s  %-9s  %4s  %s\n' "$d" "$tool" "$rc" "$text"
+	done
+	printf '\n'
+}
+
+show_log() { # TUI `L`
+	stamping=0 # term_open stops run_tui's background jobs
+	UPD_CHECKING=0
+	UPD_MANUAL=0
+	term_open "Action log"
+	PAGE_END=1 page cmd_log 2000
+	term_close
 }
 
 run_tool() {
@@ -396,11 +800,11 @@ require_release() {
 PATH_MARK_BEGIN="# >>> cli-toolbox PATH >>>"
 PATH_MARK_END="# <<< cli-toolbox PATH <<<"
 
-profile_has_block() { # file -> 0 when our marked block is already present
+profile_has_block() { # file [begin mark] -> 0 when our marked block is already present
 	[[ -r $1 ]] || return 1
-	local l
+	local l m=${2:-$PATH_MARK_BEGIN}
 	while IFS= read -r l; do
-		[[ $l == "$PATH_MARK_BEGIN" ]] && return 0
+		[[ $l == "$m" ]] && return 0
 	done <"$1"
 	return 1
 }
@@ -454,21 +858,21 @@ ensure_on_path() { # bindir
 	return 0
 }
 
-# Strip our marked PATH block from a profile (pure bash, no temp awk). Returns 0
-# whether it removed the block or the file had none.
-remove_path_block() { # file
-	local f=$1 tmp l skip=0 found=0
+# Strip our marked block (PATH, or the one whose marks are given) from a profile
+# (pure bash, no temp awk). Returns 0 whether it removed it or the file had none.
+remove_path_block() { # file [begin mark] [end mark]
+	local f=$1 tmp l skip=0 found=0 mb=${2:-$PATH_MARK_BEGIN} me=${3:-$PATH_MARK_END}
 	[[ -r $f ]] || return 0
-	profile_has_block "$f" || return 0
+	profile_has_block "$f" "$mb" || return 0
 	tmp="$f.cli-toolbox.$$"
 	: >"$tmp" 2>/dev/null || return 1
 	while IFS= read -r l || [[ -n $l ]]; do
-		if [[ $l == "$PATH_MARK_BEGIN" ]]; then
+		if [[ $l == "$mb" ]]; then
 			skip=1
 			found=1
 			continue
 		fi
-		if [[ $l == "$PATH_MARK_END" ]]; then
+		if [[ $l == "$me" ]]; then
 			skip=0
 			continue
 		fi
@@ -478,7 +882,7 @@ remove_path_block() { # file
 	# the profile with it: leave such a file alone.
 	if ((skip)); then
 		rm -f "$tmp"
-		printf '  %s: the PATH block has no end marker — left as it is.\n' "$f" >&2
+		printf '  %s: the cli-toolbox block has no end marker — left as it is.\n' "$f" >&2
 		return 1
 	fi
 	if ((found)); then
@@ -506,6 +910,79 @@ remove_on_path() {
 	remove_path_block "$HOME/.bashrc"
 	[[ -f $HOME/.bash_profile ]] && remove_path_block "$HOME/.bash_profile"
 	return 0
+}
+
+# Tab completion: a marked block of its own, one per command name (the PATH
+# block is not written when the folder is on PATH already), that sources
+# completions/toolbox.bash from this folder, so an update brings the new one.
+comp_line() { # name -> CL: the line that loads the completion
+	local f
+	printf -v f '%q' "$ROOT/completions/toolbox.bash"
+	printf -v CL '[ -r %s ] && . %s %q %q' "$f" "$f" "$1" "$ROOT"
+}
+
+comp_marks() { # name -> CM_B, CM_E
+	CM_B="# >>> cli-toolbox completion $1 >>>"
+	CM_E="# <<< cli-toolbox completion $1 <<<"
+}
+
+comp_profiles() { # -> CPF: the profiles the completion block goes to; 1 = none
+	local sh_name=${SHELL:-}
+	CPF=()
+	[[ -n ${HOME:-} ]] || return 1
+	case ${sh_name##*/} in
+	zsh) CPF=("$HOME/.zshrc") ;;
+	fish) return 1 ;;
+	*)
+		CPF=("$HOME/.bashrc")
+		[[ -f $HOME/.bash_profile ]] && CPF+=("$HOME/.bash_profile")
+		;;
+	esac
+	return 0
+}
+
+install_completion() { # name : always 0, completion is a convenience
+	local f l has nl
+	[[ -r $ROOT/completions/toolbox.bash ]] && comp_profiles || return 0
+	comp_line "$1"
+	comp_marks "$1"
+	for f in "${CPF[@]}"; do
+		has=0
+		if [[ -r $f ]]; then
+			while IFS= read -r l; do [[ $l == "$CL" ]] && has=1; done <"$f"
+		fi
+		((has)) && continue
+		remove_path_block "$f" "$CM_B" "$CM_E" || continue # one of an older folder
+		nl=""
+		[[ -s $f && -n $(tail -c 1 "$f" 2>/dev/null) ]] && nl=$'\n'
+		{ printf '%s%s\n%s\n%s\n' "$nl" "$CM_B" "$CL" "$CM_E" >>"$f"; } 2>/dev/null &&
+			printf '  Tab completion added to %s (new shells)\n' "$f"
+	done
+	return 0
+}
+
+remove_completion() { # name
+	local f
+	comp_profiles || return 0
+	comp_marks "$1"
+	for f in "${CPF[@]}"; do remove_path_block "$f" "$CM_B" "$CM_E"; done
+	return 0
+}
+
+cmd_completion() { # bash|zsh [name] : the line for a shell profile
+	case ${1:-} in
+	bash | zsh) ;;
+	*)
+		printf 'Usage: ./cli.sh completion bash|zsh [NAME]\n' >&2
+		printf '  Prints the line that loads Tab completion for the command NAME\n' >&2
+		printf '  (default %s). `install` adds it to your profile for you.\n' "$COMMAND_NAME" >&2
+		return 2
+		;;
+	esac
+	local n=${2:-}
+	[[ -z $n && -n ${TOOLBOX_SHIM:-} ]] && n=${TOOLBOX_SHIM##*/}
+	comp_line "${n:-$COMMAND_NAME}"
+	printf '%s\n' "$CL"
 }
 
 cmd_install() {
@@ -547,6 +1024,7 @@ cmd_install() {
 	printf '\n  Installed %s\n' "$target"
 	printf '  Runs: %s\n' "$ROOT/cli.sh"
 	ensure_on_path "$BIN"
+	install_completion "$NAME"
 	if path_includes "$BIN"; then printf '  Try: %s list\n\n' "$NAME"; fi
 	return 0
 }
@@ -584,6 +1062,7 @@ cmd_uninstall() {
 	if [[ -n ${TOOLBOX_SHIM:-} ]] && shim_owned "$TOOLBOX_SHIM" && shim_runs_here "$TOOLBOX_SHIM"; then via_shim=1; fi
 	rm -f "$target" || return 1
 	printf '\n  Removed %s\n' "$target"
+	remove_completion "$NAME"
 	if ((via_shim)); then
 		remove_on_path
 		# The folder may hold more than the install: settings, your own tools,
@@ -1455,6 +1934,7 @@ draw_help() {
 		"${B}/${R}              search tools"
 		"${B}s${R}              settings (accent, colors, layout)"
 		"${B}r${R}              rescan tools/"
+		"${B}L${R}              action log: what the tools ran for you"
 		"${B}U${R}              check for updates"
 		"${B}u${R}              remove the ${COMMAND_NAME} command"
 		"${B}?${R}              toggle this help"
@@ -1659,6 +2139,7 @@ handle_ev() {
 	END | KEY:G) SEL=$((COUNT > 0 ? COUNT - 1 : 0)) ;;
 	ENTER | KEY:o) launch_selected ;;
 	KEY:/) SEARCHING=1 ;;
+	KEY:L) show_log ;;
 	KEY:U) upd_start_check 1 ;;
 	KEY:u) remove_command ;;
 	KEY:s)
@@ -1769,6 +2250,10 @@ run_tui() {
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	case "${1:-}" in
 	list | ls)
+		if [[ ${2:-} == --json ]]; then
+			cmd_list_json
+			exit $?
+		fi
 		cmd_list
 		exit 0
 		;;
@@ -1776,9 +2261,29 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
+	doctor)
+		shift
+		cmd_doctor "$@"
+		exit $?
+		;;
+	notify)
+		shift
+		cmd_notify "$@"
+		exit $?
+		;;
+	log)
+		shift
+		cmd_log "$@"
+		exit $?
+		;;
 	version | -v | --version)
 		cmd_version
 		exit 0
+		;;
+	completion)
+		shift
+		cmd_completion "$@"
+		exit $?
 		;;
 	install)
 		shift

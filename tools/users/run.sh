@@ -13,8 +13,8 @@
 #         q quit (toolbox: q / b back, Q / Ctrl-C quit all)
 #  Guards root, yourself, the last admin and your session's key are protected
 #         a typed name confirms what cannot be checked (deletes, unknown keys)
-#  Flags  -l / --list   plain tables (also used without a TTY)
-#         -h / --help   this text
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
+#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    USERS_BACKEND=linux|macos|windows  USERS_AUTHLOG=<auth log file>
 #  Needs  root (sudo) for changes; an elevated Git Bash on Windows
 #  Config settings.conf next to this script (saved by s)
@@ -47,6 +47,12 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 NT_LIB="${SCRIPT_DIR}/../../lib/net.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 # shellcheck source=../../lib/net.sh
 [[ -r $NT_LIB ]] && . "$NT_LIB"
 # Key-line parsing and fingerprints, calendar dates: dependency-free data
@@ -3606,6 +3612,81 @@ us_cut() { # var text width : text cut to width with a trailing ~
 	printf -v "$1" '%s' "$_t"
 }
 
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i n
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'users: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin users "$@" || return "$CK_RC"
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	if [[ $ST != ok ]]; then
+		ck_add unknown - "${ST_ERR:-could not read the accounts}"
+		ck_end
+		return
+	fi
+	[[ $UOS == linux ]] && ((! SHADOW_OK)) && ck_add unknown - "password states can only be read as root"
+	for ((i = 0; i < ${#U_NAME[@]}; i++)); do
+		n=${U_NAME[$i]}
+		case ${U_STATE[$i]} in
+		"empty pw") ck_add crit "$n" "has an empty password" ;;
+		expired | "pw expired")
+			if [[ -n ${U_SUDO[$i]} && ${U_SUDO[$i]} != - ]]; then
+				ck_add warn "$n" "an administrator, ${U_STATE[$i]/pw/password}"
+			else
+				ck_add ok "$n" "${U_STATE[$i]}"
+			fi
+			;;
+		*) ck_add ok "$n" "${U_STATE[$i]}" ;;
+		esac
+	done
+	ck_end
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'users: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	js_open users
+	js_val state "$ST" error "$ST_ERR" system "$UOS" sudoers_read? "$((SUDOERS_OK ? 1 : 0))" shadow_read? "$((SHADOW_OK ? 1 : 0))"
+	if [[ $ST != ok ]]; then
+		js_close
+		return 1
+	fi
+	js_table users
+	for ((i = 0; i < ${#U_NAME[@]}; i++)); do
+		js_row name "${U_NAME[$i]}" uid "${U_UID[$i]#-}" state "${U_STATE[$i]}" person? "$((U_HUMAN[i] ? 1 : 0))" \
+			keys# "${U_KEYS[$i]}" sudo "${U_SUDO[$i]}" groups "${U_GROUPS[$i]}"
+	done
+	js_table groups
+	for ((i = 0; i < ${#G_NAME[@]}; i++)); do
+		js_row name "${G_NAME[$i]}" gid "${G_GID[$i]#-}" members "${G_MEM[$i]}" sudo "${G_SUDO[$i]}"
+	done
+	js_table keys
+	for ((i = 0; i < ${#K_USER[@]}; i++)); do
+		js_row user "${K_USER[$i]}" type "${K_TYPE[$i]}" bits# "${K_BITS[$i]}" on? "$((K_OFF[i] ? 0 : 1))" \
+			fingerprint "${K_FP[$i]}" comment "${K_CMT[$i]}"
+	done
+	js_table sudo_rules
+	for ((i = 0; i < ${#R_KIND[@]}; i++)); do
+		[[ ${R_KIND[$i]} == rule || ${R_KIND[$i]} == admin ]] || continue
+		js_row file "${R_FILE[$i]}" line# "${R_LINE[$i]}" text "${R_TEXT[$i]}"
+	done
+	js_table failed_logins
+	for ((i = 0; i < ${#L_KIND[@]}; i++)); do
+		[[ ${L_KIND[$i]} == fail ]] || continue
+		js_row from "${L_FROM[$i]}" count# "${L_N[$i]}" users "${L_USER[$i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i n st aux nm k
 	# A lone copy of this folder has no lib/: the stand-ins near the top
@@ -3738,8 +3819,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

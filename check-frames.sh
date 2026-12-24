@@ -442,6 +442,7 @@ run_target() { # index -> 0 when every rendered frame fits
 		# The shared theme file too: fixtures never read or write the user's.
 		TOOLBOX_THEME_FILE=$ts/settings.conf
 		export SETTINGS_FILE TOOLBOX_THEME_FILE
+		export TOOLBOX_NO_LOG=1
 		# shellcheck disable=SC1090
 		. "./$entry" || exit 1
 		# shellcheck disable=SC1090

@@ -12,7 +12,7 @@
 #         I install Kali · U default user · Enter creates its user · w open the Win-KeX GUI (installs it first) · W uninstall · S sessions · p/P add/remove WT profile (sheet 04)
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll · click a tab = switch
-#  Flags  -l / --list   plain tables of every sheet (also used without a TTY)
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
 #         -h / --help   this text
 #  Env    WSL_CONFIG overrides the .wslconfig path; WSL_FIXTURES=DIR replays
 #         recorded wsl.exe / reg.exe output (tests only)
@@ -45,6 +45,9 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 NT_LIB="${SCRIPT_DIR}/../../lib/net.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
 # shellcheck source=../../lib/net.sh
 [[ -r $NT_LIB ]] && . "$NT_LIB"
 # wsl.exe writes UTF-16 unless told otherwise; every call here (and the
@@ -2687,9 +2690,11 @@ wt_commit() { # file : back the file up, then write WL into it; WT_ERR on failur
 		return 1
 	}
 	wt_write "$1" || {
+		act_log 1 "write $1"
 		WT_ERR="could not write $1 — the backup is ${WT_BAK##*/}"
 		return 1
 	}
+	act_log 0 "write $1"
 }
 
 wt_save() { # file what : wt_commit, then close the action screen with the result
@@ -2890,6 +2895,7 @@ do_edit() { # e / Enter on config
 	((D_RUN[K_DI[i]])) || printf '  %s%s starts for this.%s\n' "$DI" "$n" "$R"
 	# As root, with the distro's own editor (nano when there, else vi).
 	wsl_tty -d "$n" -u root -e sh -c 'if command -v nano >/dev/null 2>&1; then exec nano /etc/wsl.conf; fi; exec vi /etc/wsl.conf'
+	act_log $? "wsl -d $n: edit /etc/wsl.conf"
 	term_close "wsl.conf of $n — restart it (t twice) to apply"
 }
 
@@ -3087,6 +3093,34 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) -----------------------
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'wsl: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	js_open wsl
+	js_val state "$WSL" error "$WSL_ERR" wsl_version "$WVER" kernel "$KVER"
+	if [[ $WSL != ok ]]; then
+		js_close
+		[[ $WSL == other ]]
+		return
+	fi
+	js_table distros
+	for ((i = 0; i < ${#D_NAME[@]}; i++)); do
+		js_row name "${D_NAME[$i]}" state "${D_STATE[$i]}" wsl "${D_VER[$i]}" default? "$((D_DEF[i] ? 1 : 0))" \
+			managed_by "${D_OWNER[$i]}" kali "${D_KALI[$i]:-no}" disk "${D_VHD[$i]}" disk_kb# "${D_KB[$i]}" free_kb# "${D_FREE[$i]}"
+	done
+	js_table config
+	for ((i = 0; i < ${#K_NAME[@]}; i++)); do
+		js_row name "${K_NAME[$i]}" state "${K_ST[$i]}" file "${K_PATH[$i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i st kb def
 	scan_apply <<EOF
@@ -3208,8 +3242,12 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check) # never fall through to the list: its exit 0 would read as "ok"
+		printf 'wsl: nothing to check here (no --check)\n' >&2
+		exit 3
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

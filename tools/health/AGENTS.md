@@ -257,3 +257,8 @@ of the disk checks; the rest is in `tools/health/PLAN.md`.
 **List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
 from data the scan already holds. Value, limits, since and note. `sort_child`
 keeps overrides and mutes below their check.
+
+**Notify channels and JSON.** A notify hook written `@NAME` (sheet 05 `e` lists the channels) is a channel of
+`./cli.sh notify` (`hl_channel`, `lib/notify.sh`) instead of a command; the
+trust rule for `custom.conf` is unchanged. `--json` works with `--list`,
+`--check` and `--report` (`hl_print_json`), same exit codes.

@@ -243,3 +243,6 @@ specification` and fails on 3.2, which aborts the input loop (a bare Esc
   inside a container sees no socket owners (`ss -p`, `lsof`); test with
   `--cap-add SYS_PTRACE`, and with `--init` so killed test processes are
   reaped instead of staying zombies.
+- **Log `SHOWN`, never argv.** The action log records the command as the user
+  saw it. A caller that hides a secret puts the masked form in `SHOWN`; writing
+  `"$*"` instead would store the real one.

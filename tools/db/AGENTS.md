@@ -374,3 +374,13 @@ binary, `pg_dump` against a newer server from an older local client
 from data the scan already holds. Engine facts per sheet; search servers have
 their own set in `search.sh` (`sr_columns` / `sr_row_cols`). `sort_child` keeps
 schemas below their database.
+
+**Replication and lock waits (`--check` only).** `db_waits` runs one more query
+per answering server. Postgres: a replica with nothing left to replay is 0 s
+behind (the age of the last transaction grows while the primary is idle), no
+row in `pg_stat_wal_receiver` means stopped; waits come from `pg_locks`, which
+every user may read. MySQL / MariaDB: columns 11, 12 and 33 of `SHOW REPLICA
+STATUS` or `SHOW SLAVE STATUS`; waits from `INNODB_TRX` and the process list.
+Redis: `INFO replication`. Verified 2026-12-24 against healthy pairs of
+Postgres 18, MariaDB 11.8 and Redis 7.4; lag, stopped links, waits and missing
+privileges only with made-up server answers. MySQL itself was not run.

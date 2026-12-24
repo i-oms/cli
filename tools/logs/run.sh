@@ -11,7 +11,7 @@
 #         i add (watched path · saved search)   e edit   E edit the conf file
 #         T count a saved search   r refresh   / find   ? help   s settings
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
-#  Flags  -l / --list   plain tables (also without a TTY); exit 1: no source
+#  Flags  -l / --list [--json]  plain tables, or JSON; exit 1: no source
 #         --check [NAME]  count saved searches; exit 1 when over a threshold
 #         -h / --help   this text
 #  Env    LOGS_DIRS (a:b folders), LOGS_WATCH, LOGS_SEARCHES, LOGS_TAIL (500),
@@ -45,6 +45,9 @@ SEARCH_FILE=${LOGS_SEARCHES:-${SCRIPT_DIR}/searches.conf}
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
 # Data libraries, each with a one-line stand-in for a lone folder (AGENTS.md
 # §8): dates (dt_civil), the docker wrapper (dk), the watchdog (ut_tmo; the
 # stand-in runs the command without one) and Git Bash's argument conversion
@@ -2052,6 +2055,45 @@ lg_cell() { # var text width : left-aligned, cut to width (ASCII tables only)
 	local _t=${2//[[:cntrl:]]/?}
 	((${#_t} > $3)) && _t="${_t:0:$(($3 - 1))}~"
 	printf -v "$1" '%-*s' "$3" "$_t"
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i ok=0 lv
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'logs: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	lg_bk
+	lg_roots
+	load_watch
+	load_searches
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	((NSRC)) && errs_apply <<EOF
+$(errs_job)
+EOF
+	js_open logs
+	js_val journald "$J_STATE" docker "$D_STATE"
+	js_table sources
+	for ((i = 0; i < NSRC; i++)); do
+		((S_RD[i])) && ok=$((ok + 1))
+		js_row name "${S_NAME[$i]}" kind "${S_KIND[$i]}" readable? "$((S_RD[i] ? 1 : 0))" size_bytes# "${S_BY[$i]}" \
+			rotated# "${S_RN[$i]}" rotated_bytes# "${S_RBY[$i]}" errors_1h# "${S_E1[$i]:-}" warnings_1h# "${S_W1[$i]:-}" \
+			errors_24h# "${S_E24[$i]:-}"
+	done
+	js_table top_messages
+	for ((i = 0; i < ${#T_CNT[@]}; i++)); do
+		lv=warning
+		[[ ${T_LVL[$i]} == e ]] && lv=error
+		js_row count# "${T_CNT[$i]}" level "$lv" source "${S_NAME[${T_SRC[$i]}]}" message "${T_MSG[$i]}"
+	done
+	js_table searches
+	for ((i = 0; i < ${#Q_NAME[@]}; i++)); do
+		js_row name "${Q_NAME[$i]}" window "${Q_WIN[$i]}" severity "${Q_SEV[$i]}" threshold# "${Q_THR[$i]}" \
+			pattern "${Q_PAT[$i]}" problem "${Q_BAD[$i]}"
+	done
+	js_close
 }
 
 print_plain() {
@@ -4499,8 +4541,8 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	--check)

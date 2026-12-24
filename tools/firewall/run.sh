@@ -12,8 +12,8 @@
 #         q quit (toolbox: q / b back, Q / Ctrl-C quit all)
 #  Safety over SSH a change that would cut your session needs the port typed
 #         back; risky changes roll back on their own unless you keep them
-#  Flags  -l / --list   plain tables (also used without a TTY)
-#         -h / --help   this text
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
+#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    FW_BACKEND=ufw|firewalld|nft|iptables|macos|netsh  FW_ROLLBACK=60
 #  Needs  root (sudo) on Linux and macOS, an elevated Git Bash on Windows for
 #         changes; lib/ports.sh for the exposure sheet
@@ -51,6 +51,12 @@ PT_LIB="${SCRIPT_DIR}/../../lib/ports.sh"
 NT_LIB="${SCRIPT_DIR}/../../lib/net.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 # shellcheck source=../../lib/ports.sh
 [[ -r $PT_LIB ]] && . "$PT_LIB"
 # shellcheck source=../../lib/net.sh
@@ -2997,6 +3003,7 @@ arm_rollback() { # -> ARMED=1 and REST; 1 when no safety net could be set up
 		rm -f -- "$tok"
 		return 1
 	fi
+	act_log 0 "timed undo armed: $((ROLLBACK + 5)) s"
 	ARMED=1
 	REST=$REST_T
 	TOKEN=$tok
@@ -4235,6 +4242,74 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (no library needed; exposure needs lib/ports.sh) --
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'firewall: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin firewall "$@" || return "$CK_RC"
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	load_presets
+	build_status
+	[[ -n ${_PT_LIB_LOADED:-} ]] && build_expo
+	if [[ $BK == none ]]; then
+		ck_add unknown - "${BK_NOTE:-no firewall tool found}"
+	elif ((NEED_ROOT)); then
+		ck_add unknown - "the rules can only be read as root"
+	else
+		case $FW_ON in
+		on | always) ck_add ok firewall "$FW_ON" ;;
+		off) ck_add crit firewall "is off" ;;
+		partial) ck_add warn firewall "is on for some networks only" ;;
+		*) ck_add unknown firewall "state unknown" ;;
+		esac
+		for ((i = 0; i < ${#E_PORT[@]}; i++)); do
+			[[ ${E_VERD[$i]} == exposed ]] || continue
+			ck_add warn "${E_PORT[$i]}/${E_PROTO[$i]}" "${E_NAME[$i]} is reachable: ${E_WHY[$i]}"
+		done
+	fi
+	ck_end
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i st
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'firewall: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	load_presets
+	build_status
+	[[ -n ${_PT_LIB_LOADED:-} ]] && build_expo
+	build_presets
+	js_open firewall
+	js_val backend "$BK" state "$FW_ON" incoming "$POL_IN" outgoing "$POL_OUT" note "$BK_NOTE" needs_root? "$((NEED_ROOT ? 1 : 0))"
+	if [[ $BK == none ]]; then
+		js_close
+		return 1
+	fi
+	js_table rules # every rule, not only the ones the list shows
+	for ((i = 0; i < ${#U_ID[@]}; i++)); do
+		js_row id "${U_ID[$i]}" action "${U_ACT[$i]}" direction "${U_DIR[$i]}" proto "${U_PROTO[$i]}" \
+			ports "${U_PORTS[$i]:-any}" source "${U_SRC[$i]}" interface "${U_IF[$i]}" comment "${U_CMT[$i]}" \
+			catch_all? "$((U_CATCH[i] ? 1 : 0))"
+	done
+	js_table exposure
+	for ((i = 0; i < ${#E_PORT[@]}; i++)); do
+		js_row port# "${E_PORT[$i]}" proto "${E_PROTO[$i]}" process "${E_NAME[$i]}" verdict "${E_VERD[$i]}" why "${E_WHY[$i]}"
+	done
+	js_table presets
+	for ((i = 0; i < ${#PR_NAME[@]}; i++)); do
+		js_row name "${PR_NAME[$i]}" rules "${PR_RULES[$i]}" present# "${PR_HAVE[$i]}" total# "${PR_TOT[$i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i n
 	scan_apply <<EOF
@@ -4348,8 +4423,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

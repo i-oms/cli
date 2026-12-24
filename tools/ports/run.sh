@@ -13,7 +13,8 @@
 #         q quit (toolbox: q / b back, Q / Ctrl-C quit all)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list   plain tables (also used without a TTY)
-#         -h / --help   this text
+#         --list --json the same as JSON, nothing cut and nothing probed
+#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    PORTS_BACKEND=ss|netstat|lsof|win  PORTS_REFRESH=0|2|5|10 (default 5)
 #  Needs  ss, netstat or lsof (Windows: netstat.exe + tasklist.exe), sudo to
 #         see other users' sockets, and lib/ports.sh from the toolbox
@@ -46,6 +47,12 @@ WATCH_FILE=${PORTS_WATCH:-"${SCRIPT_DIR}/watch.conf"}
 # the firewall and proc tools) and the shared process-ending helpers
 # (lib/procs.sh, with the proc tool), all resolved from this script.
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 PT_LIB="${SCRIPT_DIR}/../../lib/ports.sh"
 PK_LIB="${SCRIPT_DIR}/../../lib/procs.sh"
 # shellcheck source=../../lib/tui.sh
@@ -1950,6 +1957,77 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (need lib/ports.sh, not lib/tui.sh) ------------------
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i n
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'ports: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin ports "$@" || return "$CK_RC"
+	if [[ -z ${_PT_LIB_LOADED:-} ]]; then
+		ck_add unknown - "needs lib/ports.sh from the toolbox"
+		ck_end
+		return
+	fi
+	load_watch
+	((${#W_TGT[@]})) && probe_apply <<EOF
+$(probe_job "${W_TGT[@]}")
+EOF
+	for ((i = 0; i < ${#W_TGT[@]}; i++)); do
+		n=${W_TGT[$i]}
+		if ! res_of "$n"; then
+			ck_add unknown "$n" "not checked"
+		elif [[ ${R_RES[$RI]} == open ]]; then
+			ck_add ok "$n" "open"
+		else
+			ck_add crit "$n" "${W_LBL[$i]:+${W_LBL[$i]}: }${R_RES[$RI]}"
+		fi
+	done
+	ck_end
+}
+
+print_json() { # --list --json : listeners, connections, watched ports; nothing is probed
+	local i v oi unit ct ex
+	if [[ -z ${_PT_LIB_LOADED:-} || -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'ports: --json needs lib/ports.sh and lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(scan_job full)
+EOF
+	load_watch
+	js_open ports
+	js_val backend "$BK" note "$BK_NOTE"
+	js_table listening
+	for i in ${P_ORD[@]+"${P_ORD[@]}"}; do
+		l_state "$i"
+		ex=0
+		[[ $SS == exposed ]] && ex=1
+		pt_wellknown "${P_PORT[$i]}"
+		v="_PK_${P_PROTO[$i]}_${P_PORT[$i]}"
+		ct=""
+		[[ -n ${!v:-} ]] && ct=${K_NAME[${!v}]}
+		v="_PO_${P_PID[$i]:-x}"
+		oi=${!v:-}
+		unit=""
+		[[ -n $oi ]] && unit=${O_UNIT[$oi]}
+		js_row proto "${P_PROTO[$i]}" port# "${P_PORT[$i]}" addresses "${P_ADDRS[$i]}" ip "${P_FAM[$i]}" \
+			pid# "${P_PID[$i]:-}" process "${P_NAME[$i]:-}" user "${P_USER[$i]:-}" scope "${P_SC[$i]}" \
+			exposed? "$ex" well_known "$PT_WK" container "$ct" unit "$unit" windows_service "${P_SVC[$i]:-}"
+	done
+	js_table connections
+	for i in ${C_ORD[@]+"${C_ORD[@]}"}; do
+		js_row process "${C_NAME[$i]:-}" pid# "${C_PID[$i]:-}" remote "${C_RA[$i]}" remote_ports "${C_RPS[$i]# }" \
+			count# "${C_N[$i]}" established# "${C_EST[$i]}" close_wait# "${C_CW[$i]}"
+	done
+	js_table watched
+	for ((i = 0; i < ${#W_TGT[@]}; i++)); do
+		js_row target "${W_TGT[$i]}" label "${W_LBL[$i]:-}" local? "${W_LOC[$i]}"
+	done
+	js_close
+	[[ $BK != none ]]
+}
+
 print_plain() {
 	local i n x=0 v oi sc wk st t t2
 	if [[ -z ${_PT_LIB_LOADED:-} ]]; then
@@ -2079,8 +2157,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

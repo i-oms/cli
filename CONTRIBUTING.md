@@ -43,10 +43,13 @@ The rules that surprise people:
    desc=One line shown in the tool table
    entry=run.sh
    group=dev
+   needs=curl ?openssl
    ```
 
    `group` picks the dispatcher's tab: one of `system`, `network`, `dev`,
    `data` (missing or anything else means `other`).
+   `needs` lists the commands the tool calls (`?` = optional, `a|b` = either,
+   `@linux` / `@macos` / `@windows` = only there); `toolbox doctor` checks them.
 
 3. Add the entry script and make it executable:
 

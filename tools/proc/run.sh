@@ -12,7 +12,7 @@
 #         p show kernel/system  A auto-refresh off/2/5/10 s  r refresh
 #         / find  ? help  s settings  q quit (toolbox: q/b back, Q quit all)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
-#  Flags  -l / --list   system summary + top processes (also without a TTY)
+#  Flags  -l / --list   system summary + top processes; --list --json: all, JSON
 #         -h / --help   this text
 #  Env    PROC_BACKEND=linux|bsd|win|winlite  PROC_REFRESH=0|2|5|10 (5; 10 win)
 #  Needs  ps + /proc (Linux), ps + sysctl (macOS), powershell.exe or
@@ -50,6 +50,9 @@ PT_LIB="${SCRIPT_DIR}/../../lib/ports.sh"
 PK_LIB="${SCRIPT_DIR}/../../lib/procs.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
 # shellcheck source=../../lib/ports.sh
 [[ -r $PT_LIB ]] && . "$PT_LIB"
 # shellcheck source=../../lib/procs.sh
@@ -2437,6 +2440,42 @@ handle_ev() {
 }
 
 # --- Non-interactive output (works without lib/tui.sh) --------------------------
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'proc: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	pr_backend
+	pr_mypid
+	if [[ $BK == none ]] || ! pr_state_dir; then
+		js_open proc
+		js_val error "${BK_NOTE:-cannot make a temp folder}"
+		js_close
+		return 1
+	fi
+	scan_apply "$(scan_job full)"
+	# A second sample turns lifetime averages into current CPU use.
+	if [[ $BK != bsd ]]; then
+		sleep 1
+		scan_apply "$(scan_job quick)"
+	fi
+	rm -rf -- "$STATE_DIR"
+	js_open proc
+	js_val backend "$BK" cores# "$SY_NCPU" load "${SY_LOAD#-}" uptime_seconds# "$SY_UP" memory_total_kb# "$SY_MT" \
+		memory_available_kb# "$SY_MA" swap_total_kb# "$SY_ST" swap_free_kb# "$SY_SF" count# "$SY_NP" zombies# "$SY_NZ"
+	pr_pct "$SY_CPU"
+	js_val cpu "$PCT"
+	js_table processes # by CPU, without kernel threads
+	for i in $ORD_c; do
+		((X_K[i] == 1)) && continue
+		pr_pct "${X_CPU[i]}"
+		js_row pid# "${X_PID[i]}" parent# "${X_PPID[i]}" user "${X_USER[i]}" cpu "$PCT" memory_kb# "${X_RSS[i]}" \
+			uptime_seconds# "${X_ET[i]}" command "${X_ARGS[i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i n=0 a used=0 sw="none"
 	pr_backend
@@ -2552,8 +2591,12 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check) # never fall through to the list: its exit 0 would read as "ok"
+		printf 'proc: nothing to check here (no --check)\n' >&2
+		exit 3
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

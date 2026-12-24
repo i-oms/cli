@@ -12,7 +12,7 @@ built-in `TOOLS` fallback in `run.sh`. No code changes.
 
 ```sh
 mkdir -p tools/mytool
-printf 'name=My Tool\ndesc=What it does\nentry=run.sh\n' > tools/mytool/tool.conf
+printf 'name=My Tool\ndesc=What it does\nentry=run.sh\nneeds=\n' > tools/mytool/tool.conf
 # create tools/mytool/run.sh, then:
 chmod +x tools/mytool/run.sh
 ./cli.sh list                       # appears immediately

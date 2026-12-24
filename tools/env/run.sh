@@ -11,7 +11,7 @@
 #         v view (copies, available versions, a folder, a value)  E profile
 #         r refresh  / find  ? help  s settings
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
-#  Flags  -l / --list   plain tables of every sheet (also used without a TTY)
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
 #         -h / --help   this text
 #  Env    ENV_PROFILE (profile file to manage), ENV_PROJECT (project folder),
 #         ENV_TMO (version probe timeout, s), ENV_CATALOG (runtimes.conf)
@@ -48,6 +48,9 @@ BACKUP_DIR="${SCRIPT_DIR}/backups"
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -2441,9 +2444,11 @@ write_preview() { # file newfile title : diff, confirm, back up, write -> 0 when
 	}
 	[[ -n $BK ]] && printf '  %sbackup: %s%s\n' "$DI" "$BK" "$R"
 	if cat -- "$nf" >"$f"; then
+		act_log 0 "write $f"
 		printf '  %s✔ written%s\n' "$GR" "$R"
 		return 0
 	fi
+	act_log 1 "write $f"
 	printf '  %s✖ could not write %s%s\n' "$RE" "$f" "$R"
 	return 1
 }
@@ -3241,6 +3246,48 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i st
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'env: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	js_open env
+	js_val system "$H_OS" shell "$H_SHELL" profile "$H_PROFILE" package_manager "$H_PM" project "$EV_PROJ"
+	js_table runtimes
+	for ((i = 0; i < ${#C_ID[@]}; i++)); do
+		js_row id "${C_ID[$i]}" name "${C_NAME[$i]}" state "${R_STATE[$i]}" runtime_version "${R_VER[$i]}" \
+			owner "${R_OWNER[$i]}" path "${R_PATH[$i]}"
+	done
+	js_table versions
+	for ((i = 0; i < ${#V_VER[@]}; i++)); do
+		js_row runtime "${V_RT[$i]}" installed "${V_VER[$i]}" manager "${V_MGR[$i]}" default? "$((V_DEF[i] ? 1 : 0))" \
+			current? "$((V_CUR[i] ? 1 : 0))"
+	done
+	js_table path
+	for ((i = 0; i < ${#P_DIR[@]}; i++)); do
+		st=ok
+		case ${P_OK[$i]} in 0) st=missing ;; 2) st=empty ;; esac
+		js_row position# "$((i + 1))" folder "${P_DIR[$i]}" state "$st" duplicate_of# "${P_DUP[$i]}" \
+			programs# "${P_NBIN[$i]}" source "${P_SRC[$i]}"
+	done
+	js_table variables # secrets masked, as everywhere in this tool
+	for ((i = 0; i < ${#E_NAME[@]}; i++)); do
+		ev_mask "${E_NAME[$i]}" "${E_VAL[$i]}"
+		js_row name "${E_NAME[$i]}" kind "${E_KIND[$i]}" source "${E_SRC[$i]}" value "$EVM"
+	done
+	js_table doctor
+	for ((i = 0; i < ${#X_SEV[@]}; i++)); do
+		st=warning
+		[[ ${X_SEV[$i]} == r ]] && st=problem
+		js_row severity "$st" text "${X_TEXT[$i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i k c1 c2 c3 v
 	scan_apply <<EOF
@@ -3368,8 +3415,12 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check) # never fall through to the list: its exit 0 would read as "ok"
+		printf 'env: nothing to check here (no --check)\n' >&2
+		exit 3
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

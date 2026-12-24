@@ -154,7 +154,10 @@ A dependency-free Bash **toolbox** for terminal utilities.
   `dk_tty`: docker with Git Bash's path conversion off, winpty under
   mintty; `dk_log_blocks`) and `lib/util.sh` (`ut_tmo`, a watchdog for commands, since
   macOS has no `timeout`; `ut_clip`, the clipboard helper of ssh and net;
-  `UT_FLAT_AWK`, the JSON flattener of runners and vpn).
+  `UT_FLAT_AWK`, the JSON flattener of runners and vpn; `js_*`, the JSON
+  writer behind every `--list --json`) `lib/check.sh` (`ck_*`, the
+  `--check` contract) and `lib/notify.sh` (`nt_*`, sending
+  alerts to the channels in the git-ignored `notify.conf`; dispatcher, health).
 
 There is no build step, no package manager, no test framework, and no runtime
 other than Bash (plus `node`/`npm` on the host for the agents tool's job, not
@@ -313,6 +316,7 @@ cli/
 ├── check.sh                one command for every fast check (also runs in CI)
 ├── check-frames.sh       frame-layout checker: renders every tool's fixture states
 │                         at many sizes and fails on any overflow (see §6)
+├── completions/            toolbox.bash: Tab completion for bash and zsh (sourced, never run)
 ├── frames.sh             the dispatcher's frame fixtures for check-frames.sh
 ├── lib/
 │   ├── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
@@ -322,7 +326,9 @@ cli/
 │   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health)
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
 │   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db, logs, health
-│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health), ut_clip clipboard (ssh, net, logs, vpn), UT_FLAT_AWK JSON flattener (runners, vpn)
+│   ├── check.sh            ck_*: the --check contract (flags, exit codes, output) of every tool that has one
+│   ├── notify.sh           nt_*: send to ntfy / Slack / Discord / Teams / webhook / mail / command (cli.sh notify, health)
+│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health), ut_clip clipboard (ssh, net, logs, vpn), UT_FLAT_AWK JSON flattener (runners, vpn), js_* JSON writer (every tool's `--list --json`)
 │   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (cron, backup, health; ssl removes its old job)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: what it is, install, use, update
@@ -355,6 +361,7 @@ the repo root holds `.claude/settings.json` (permission rules for Claude Code).
 ## 4. Dispatcher contract (`cli.sh`)
 
 Commands, discovery, `tool.conf` format, entry resolution, reserved names,
+`doctor`, `notify`, JSON output, the action log, completion,
 install / uninstall / update, the version stamp, the update notification and
 releases: [docs/dev/dispatcher.md](docs/dev/dispatcher.md). Read it before
 changing `cli.sh`, `bootstrap.sh` or `.github/workflows/release.yml`.

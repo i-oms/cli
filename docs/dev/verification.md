@@ -17,7 +17,9 @@ greps below; `check-theme.sh`; `check-keys.sh`; `cli.sh list`, `help` and `versi
 `does-not-exist` exiting 2; every tool's `--help` (exit 0, at least 5 lines)
 and `--list` with the exit codes §5 documents as acceptable (docker, nginx,
 services, ports, hosts, logs, wsl: 0 or 1; `logs --check`: 0 or 2; the rest 0);
-and `git ls-files -s` recording `100755` for every script. It points the
+every tool's `--check` (exit 0-3); every tool's `--list --json` (valid JSON, no key twice; parsed by node or
+python3, skipped without either); `needs=` in every `tool.conf` against
+`docs/tools.md`; and `git ls-files -s` recording `100755` for every script. It points the
 tools' watch / saved-search / threshold / roots overrides at a scratch folder,
 so a run never contacts a watched host, reads the developer's saved searches
 or writes state into the checkout. The commands it runs:

@@ -14,7 +14,8 @@
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #         click a sheet tab = switch
 #  Flags  -l / --list   plain tables of every sheet (also used without a TTY)
-#         -h / --help   this text
+#         --list --json the same as JSON, nothing cut
+#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Needs  the docker CLI and a running engine; compose v2 (or docker-compose)
 #         for compose actions. Destructive actions always ask first.
 #  Config settings.conf next to this script (saved by s)
@@ -57,6 +58,12 @@ TOOLBOX_VERSION=dev
 # mintty) live in lib/docker.sh, shared with the db tool. A lone copy of this
 # folder has no lib/: --list then gets the one-line dk below (dk_tty is only
 # used by the TUI, which needs the toolbox anyway).
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 DK_LIB="${SCRIPT_DIR}/../../lib/docker.sh"
 # shellcheck source=../../lib/docker.sh
 [[ -r $DK_LIB ]] && . "$DK_LIB"
@@ -2235,6 +2242,7 @@ do_clear_logs() { # x : measure, confirm, empty container log files
 	if confirm_yes "  Clear these logs? [y/N] "; then
 		out=$(log_helper clear "${ids[@]}" 2>&1)
 		rc=$?
+		act_log "$rc" "clear container logs: $scope"
 		clear_marks
 		if ((rc == 0)); then
 			printf '  %s✔ %s freed%s\n' "$GR" "$KBH" "$R"
@@ -2881,6 +2889,106 @@ cell() { # var text width : left-aligned, cut to width (ASCII tables only)
 	printf -v "$1" '%-*s' "$3" "$_t"
 }
 
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i n s
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'docker: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin docker "$@" || return "$CK_RC"
+	docker_context
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	if [[ $ENGINE != ok ]]; then
+		if [[ $ENGINE == missing ]]; then
+			ck_add unknown - "${ENGINE_ERR:-docker not found}"
+		else
+			ck_add crit - "${ENGINE_ERR:-the engine does not answer}"
+		fi
+		ck_end
+		return
+	fi
+	for ((i = 0; i < ${#C_ID[@]}; i++)); do
+		n=${C_NAME[$i]} s=${C_STATUS[$i]}
+		case ${C_STATE[$i]} in
+		restarting) ck_add crit "$n" "keeps restarting: $s" ;;
+		dead) ck_add crit "$n" "dead: $s" ;;
+		running)
+			case $s in
+			*"(unhealthy)"*) ck_add crit "$n" "unhealthy: $s" ;;
+			*) ck_add ok "$n" "$s" ;;
+			esac
+			;;
+		exited)
+			# 0: done. 130, 137, 143: stopped by a signal, as `docker stop` does.
+			case $s in
+			*"(0)"* | *"(130)"* | *"(137)"* | *"(143)"*)
+				if ((${#CK_ONLY[@]})); then ck_add crit "$n" "not running: $s"; else ck_add ok "$n" "$s"; fi
+				;;
+			*) ck_add warn "$n" "stopped with an error: $s" ;;
+			esac
+			;;
+		*) if ((${#CK_ONLY[@]})); then ck_add crit "$n" "${C_STATE[$i]}: $s"; else ck_add ok "$n" "$s"; fi ;;
+		esac
+	done
+	ck_end
+}
+
+print_json() { # --list --json : every sheet, nothing cut
+	local i
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'docker: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	docker_context
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	js_open docker
+	js_val engine "$ENGINE"
+	if [[ $ENGINE != ok ]]; then
+		js_val error "$ENGINE_ERR"
+		js_close
+		return 1
+	fi
+	extra_apply <<EOF
+$(extra_job "$NRUN")
+EOF
+	js_val engine_version "$ENGINE_VER" platform "$ENGINE_OS" context "$CTX" compose_version "$COMPOSE_VER"
+	js_table containers
+	for ((i = 0; i < ${#C_ID[@]}; i++)); do
+		ports_clean "${C_PORTS[$i]}"
+		js_row name "${C_NAME[$i]}" id "${C_FULL[$i]}" state "${C_STATE[$i]}" status "${C_STATUS[$i]}" \
+			image "${C_IMAGE[$i]}" ports "$PC" cpu "${C_CPU[$i]:-}" memory "${C_MEM[$i]:-}" \
+			project "${C_PROJ[$i]}" service "${C_SVC[$i]}" networks "${C_NETS[$i]}" mounts "${C_MNT[$i]}" \
+			command "${C_CMD[$i]}"
+	done
+	js_table images
+	for ((i = 0; i < ${#I_ID[@]}; i++)); do
+		js_row repository "${I_REPO[$i]}" tag "${I_TAG[$i]}" id "${I_ID[$i]}" size "${I_SIZE[$i]}" \
+			used_by# "${I_USED[$i]}" created "${I_AGE[$i]}"
+	done
+	js_table volumes
+	for ((i = 0; i < ${#V_NAME[@]}; i++)); do
+		js_row name "${V_NAME[$i]}" driver "${V_DRV[$i]}" used_by# "${V_USED[$i]}" project "${V_PROJ[$i]}"
+	done
+	js_table networks
+	for ((i = 0; i < ${#N_NAME[@]}; i++)); do
+		js_row name "${N_NAME[$i]}" driver "${N_DRV[$i]}" scope "${N_SCOPE[$i]}" used_by# "${N_USED[$i]}"
+	done
+	js_table compose
+	for ((i = 0; i < ${#P_NAME[@]}; i++)); do
+		js_row project "${P_NAME[$i]}" running# "${P_RUN[$i]}" total# "${P_TOT[$i]}" directory "${P_WDIR[$i]}"
+	done
+	js_table system
+	for ((i = 0; i < ${#D_TYPE[@]}; i++)); do
+		js_row type "${D_TYPE[$i]}" total# "${D_TOTAL[$i]:-}" active# "${D_ACTIVE[$i]:-}" size "${D_SIZE[$i]:-}" \
+			reclaimable "${D_RECL[$i]:-}"
+	done
+	js_close
+}
+
 print_plain() {
 	# No theme here: this path also works when lib/tui.sh is not reachable.
 	local i a b c d e rc=0
@@ -2998,8 +3106,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

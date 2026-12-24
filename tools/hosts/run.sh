@@ -12,7 +12,7 @@
 #         F flush the DNS cache  U restore a backup  v view / diff  r refresh  / find  ? help
 #         q quit (toolbox: q / b back, Q / Ctrl-C quit all)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
-#  Flags  -l / --list   plain tables (also used without a TTY)
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
 #         -h / --help   this text
 #  Env    HOSTS_FILE (the file to manage), HOSTS_BACKUPS, HOSTS_PROFILES
 #  Needs  awk; sudo on Linux/macOS (an elevated Git Bash on Windows) to write
@@ -53,6 +53,9 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 NT_LIB="${SCRIPT_DIR}/../../lib/net.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
 # shellcheck source=../../lib/net.sh
 [[ -r $NT_LIB ]] && . "$NT_LIB"
 
@@ -2737,6 +2740,42 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i g
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'hosts: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	hosts_default
+	sys_defaults
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	rm -rf "$SCAN_DIR"
+	js_open hosts
+	js_val file "$HF" state "$HF_STATE" writable? "$((HF_W ? 1 : 0))" dns_cache "$FL_LABEL"
+	if [[ $HF_STATE != ok ]]; then
+		js_close
+		return 1
+	fi
+	js_table entries
+	for ((i = 0; i < ${#E_LN[@]}; i++)); do
+		g=""
+		((E_G[i] >= 0)) && g=${G_NAME[${E_G[$i]}]}
+		js_row line# "${E_LN[$i]}" on? "$((E_ON[i] ? 1 : 0))" address "${E_IP[$i]}" name "${E_NM[$i]}" group "$g" \
+			flag "${E_FL[$i]#ok}"
+	done
+	js_table groups
+	for ((i = 0; i < ${#G_NAME[@]}; i++)); do
+		js_row name "${G_NAME[$i]}" kind "${G_KIND[$i]}" names# "${G_N[$i]}" on# "${G_ON[$i]}"
+	done
+	js_table problems
+	for ((i = 0; i < ${#X_LN[@]}; i++)); do
+		js_row line# "${X_LN[$i]}" kind "${X_KIND[$i]}" text "${X_TXT[$i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i n g st
 	hosts_default
@@ -2842,8 +2881,12 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check) # never fall through to the list: its exit 0 would read as "ok"
+		printf 'hosts: nothing to check here (no --check)\n' >&2
+		exit 3
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

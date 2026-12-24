@@ -11,8 +11,8 @@
 #         p ping  T trace  w whois  W watch it  y copy  v raw output
 #         F flush the DNS cache   P public IP (asks first)   r refresh
 #         / find  ? help  s settings  q quit (toolbox: q / b back, Q quit all)
-#  Flags  -l / --list   plain tables (also used without a TTY)
-#         -h / --help   this text
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
+#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    NET_WATCH NET_CONF NET_STATE override the files below, NET_IP4_URL
 #         NET_IP6_URL (public IP services), NET_TIMEOUT (default 5 s)
 #  Needs  ping, nslookup or dig, curl (HTTP checks), traceroute or tracert;
@@ -62,6 +62,9 @@ PT_LIB="${SCRIPT_DIR}/../../lib/ports.sh"
 UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 # shellcheck source=../../lib/util.sh
 [[ -r $UT_LIB ]] && . "$UT_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 [[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() {
 	shift
 	"$@"
@@ -4321,6 +4324,80 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (no lib/tui.sh needed) ------------------------------
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i n
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'net: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin net "$@" || return "$CK_RC"
+	load_conf
+	load_watch
+	load_state
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	local -a ix=()
+	for ((i = 0; i < ${#W_KEY[@]}; i++)); do
+		ck_want "${W_TGT[$i]}" || continue
+		nk_opt "${W_OPT[$i]}" paused 0
+		[[ $OV == 1 ]] || ix+=("$i")
+	done
+	((${#ix[@]})) && check_apply <<EOF
+$(check_job "${ix[@]}")
+EOF
+	for i in ${ix[@]+"${ix[@]}"}; do
+		w_state "$i"
+		n="${W_KIND[$i]} ${W_TGT[$i]}"
+		((${#CK_ONLY[@]})) && n=${W_TGT[$i]}
+		res_of "${W_KEY[$i]}" || RI=-1
+		case $SS in
+		up) ck_add ok "$n" "up" ;;
+		slow) ck_add warn "$n" "${R_MSG[$RI]:-slow}" ;;
+		down) ck_add crit "$n" "${R_MSG[$RI]:-down}" ;;
+		*) ck_add unknown "$n" "not checked" ;;
+		esac
+	done
+	((WATCH_BAD)) && ck_add warn - "$WATCH_BAD line(s) of watch.conf could not be read"
+	ck_end
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i ms msg
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'net: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	load_conf
+	load_watch
+	load_state
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	js_open net
+	js_val state "$BK" note "${SCAN_NOTE:-}"
+	if [[ $BK != ok ]]; then
+		js_close
+		return 1
+	fi
+	js_val host "$HOSTN" domain "$DOMAIN" gateway "$GW4" gateway_interface "$GW4IF" gateway_v6 "$GW6" \
+		dns_servers "$DNS_SRV" dns_source "$DNS_VIA" wifi "$WIFI_SSID" proxy "$PROXY"
+	js_table interfaces
+	for i in ${I_ORD[@]+"${I_ORD[@]}"}; do
+		i_state "$i"
+		first_v4 "$i"
+		js_row name "${I_NAME[$i]}" state "$SS" kind "${I_KIND[$i]}" ipv4 "$FV" gateway "${I_GW[$i]}" mac "${I_MAC[$i]}"
+	done
+	js_table checks # the last results: --json probes nothing
+	for ((i = 0; i < ${#W_KEY[@]}; i++)); do
+		w_state "$i"
+		ms="" msg=""
+		res_of "${W_KEY[$i]}" && ms=${R_MS[$RI]} msg=${R_MSG[$RI]}
+		js_row kind "${W_KIND[$i]}" target "${W_TGT[$i]}" state "$SS" ms# "$ms" result "$msg"
+	done
+	js_close
+}
+
 print_plain() {
 	local i x st t gw n
 	load_conf
@@ -4474,8 +4551,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

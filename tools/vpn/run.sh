@@ -10,8 +10,8 @@
 #         O open firewall / net   r refresh  / find  ? help  s settings
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
-#  Flags  -l / --list   plain tables of every sheet (also used without a TTY)
-#         -h / --help   this text
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
+#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    VPN_WG_DIR config folder (/etc/wireguard); VPN_FIXTURES=DIR
 #         replays recorded output (tests only)
 #  Needs  wg + wg-quick (wireguard-tools) and/or tailscale; root for wg.
@@ -46,6 +46,9 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 [[ -r ${SCRIPT_DIR}/../../lib/net.sh ]] && . "${SCRIPT_DIR}/../../lib/net.sh"
 # shellcheck source=../../lib/util.sh
 [[ -r ${SCRIPT_DIR}/../../lib/util.sh ]] && . "${SCRIPT_DIR}/../../lib/util.sh"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 # shellcheck source=../../lib/dates.sh
 [[ -r ${SCRIPT_DIR}/../../lib/dates.sh ]] && . "${SCRIPT_DIR}/../../lib/dates.sh"
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
@@ -2428,6 +2431,96 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) -----------------------
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i n stale
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'vpn: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin vpn "$@" || return "$CK_RC"
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	LOADED=1
+	ck_num VPN_STALE 15
+	stale=$CK_N
+	if [[ -z $WG && -z $TS ]]; then
+		ck_add unknown - "neither WireGuard nor Tailscale found"
+		ck_end
+		return
+	fi
+	for ((i = 0; i < ${#T_NAME[@]}; i++)); do
+		n=${T_NAME[$i]}
+		tun_code "$i"
+		if [[ ${T_BK[$i]} == ts ]]; then
+			case $TS_STATE in
+			Running) ck_add ok "$n" "running" ;;
+			Stopped) ck_add warn "$n" "stopped" ;;
+			*) ck_add crit "$n" "${TS_STATE:-not running}" ;;
+			esac
+		elif ((T_UP[i])); then
+			ck_add ok "$n" "up"
+		elif [[ ${T_AUTO[$i]:-} == enabled || ${T_AUTO[$i]:-} == auto* ]]; then
+			ck_add crit "$n" "down, but set to start at boot"
+		elif ((${#CK_ONLY[@]})); then
+			ck_add crit "$n" "down"
+		else
+			ck_add ok "$n" "down, not set to start" # nobody asked for it
+		fi
+	done
+	# Only a peer with a keepalive must have shaken hands lately; others go
+	# quiet whenever nobody sends anything.
+	for ((i = 0; i < ${#P_BK[@]}; i++)); do
+		[[ ${P_BK[$i]} != ts && ${P_KA[$i]} =~ ^[1-9][0-9]*$ ]] && ((P_LIVE[i])) || continue
+		peer_label "$i"
+		if [[ ! ${P_HS[$i]} =~ ^[1-9][0-9]*$ ]]; then
+			ck_add warn "$PL" "no handshake yet (${T_NAME[${P_TUN[$i]}]})"
+		elif ((NOW - P_HS[i] > stale * 60)); then
+			ck_add warn "$PL" "last handshake $(((NOW - P_HS[i]) / 60)) minutes ago (${T_NAME[${P_TUN[$i]}]})"
+		else
+			ck_add ok "$PL" "handshake recent"
+		fi
+	done
+	ck_end
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i up b
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'vpn: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	LOADED=1
+	js_open vpn
+	js_val wireguard? "$((${#WG} > 0))" tailscale? "$((${#TS} > 0))" tailscale_state "$TS_STATE" \
+		wg_show "$WG_ST" access "$VP_VIA" config_folder "$VP_DIR"
+	js_table tunnels
+	for ((i = 0; i < ${#T_NAME[@]}; i++)); do
+		tun_code "$i"
+		b=wireguard
+		[[ ${T_BK[$i]} == ts ]] && b=tailscale
+		js_row name "${T_NAME[$i]}" backend "$b" state "$TSX" up? "$((T_UP[i] ? 1 : 0))" port# "${T_PORT[$i]}" \
+			peers# "${T_NPEER[$i]}" addresses "${T_ADDR[$i]}"
+	done
+	js_table peers
+	for ((i = 0; i < ${#P_BK[@]}; i++)); do
+		peer_code "$i"
+		peer_label "$i"
+		js_row name "$PL" tunnel "${T_NAME[${P_TUN[$i]}]}" status "$PS" endpoint "${P_EP[$i]}" allowed "${P_ALLOW[$i]}"
+	done
+	js_table configs
+	for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+		up=0
+		((C_TI[i] >= 0 && T_UP[C_TI[i]])) && up=1
+		js_row name "${C_NAME[$i]}" up? "$up" mode "${C_MODE[$i]}" port# "${C_PORT[$i]}" peers# "${C_NPEER[$i]}" \
+			autostart "${C_AUTO[$i]}" file "${C_PATH[$i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i t st v hs a
 	VP_ELL="..."
@@ -2533,8 +2626,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

@@ -13,7 +13,7 @@
 #         . hidden  Y copy path  v view  r refresh  / find  ? help  s settings
 #         q quit (toolbox: q b Q)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
-#  Flags  -l / --list  volumes and caches as tables (also no TTY)   -h / --help
+#  Flags  -l / --list [--json]  volumes and caches   --check   -h / --help
 #  Env    DISK_ROOT (start folder, ~)  DISK_LARGE (100M)  DISK_DUPE_MIN (1M)
 #         DISK_JOBS (du runs, 4)  DISK_BOOKMARKS (file)  DISK_TMO (--list: s per du, 60)
 #  Needs  df, du, find, ls, tar; trash: gio, trash-put, trash or PowerShell
@@ -58,6 +58,9 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 # shellcheck source=../../lib/util.sh
 [[ -r $UT_LIB ]] && . "$UT_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 # prog_step/prog_total count a background job's units for the busy bar
 # (lib/tui.sh); cache_job also runs under --list without the library, where
 # counting is a no-op (there is no busy bar outside the main UI).
@@ -2819,6 +2822,8 @@ fm_xfer() { # cp|mv src dst merge(0|1) : copy or move with a progress line -> RC
 	wait "$pid"
 	RC=$?
 	trap ':' INT
+	((stop)) && RC=130
+	act_log "$RC" "${cmd[*]}"
 	printf '\r%60s\r' ''
 	if ((stop)); then
 		RC=130
@@ -4049,6 +4054,69 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i n warn crit t
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'disk: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin disk "$@" || return "$CK_RC"
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	ck_num DISK_WARN 85
+	warn=$CK_N
+	ck_num DISK_CRIT 95
+	crit=$CK_N
+	((${#V_MNT[@]})) || ck_add unknown - "no volume could be read"
+	for ((i = 0; i < ${#V_MNT[@]}; i++)); do
+		((V_PSEUDO[i])) && continue
+		# A read-only image (snap, ISO) is always full.
+		case ",${V_OPT[$i]}," in *,ro,*) continue ;; esac
+		case ${V_FS[$i]} in squashfs | iso9660 | udf | erofs) continue ;; esac
+		n=${V_MNT[$i]}
+		ck_level "${V_PCT[$i]:-0}" "$warn" "$crit"
+		t="${V_PCT[$i]}% used"
+		if [[ ${V_INO[$i]} =~ ^[0-9]+$ ]] && ((V_INO[i] <= 100 && V_INO[i] >= warn && V_INO[i] > V_PCT[i])); then # over 100: a network mount that counts none
+			ck_level "${V_INO[$i]}" "$warn" "$crit"
+			t="${V_INO[$i]}% of its inodes used"
+		fi
+		ck_add "$CK_LV" "$n" "$t"
+	done
+	ck_end
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i n tm
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'disk: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	load_catalog
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	PROG_N=0
+	case ${DISK_TMO:-60} in 0 | [1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9]) CACHE_TMO=${DISK_TMO:-60} ;; *) CACHE_TMO=60 ;; esac
+	caches_apply <<EOF
+$(cache_job)
+EOF
+	js_open disk
+	js_table volumes
+	for ((i = 0; i < ${#V_MNT[@]}; i++)); do
+		js_row mount "${V_MNT[$i]}" type "${V_FS[$i]}" size_kb# "${V_KB[$i]}" used_kb# "${V_USED[$i]}" \
+			free_kb# "${V_FREE[$i]}" used_percent# "${V_PCT[$i]}" system? "$((V_PSEUDO[i] ? 1 : 0))"
+	done
+	js_table caches
+	for ((i = 0; i < ${#K_ID[@]}; i++)); do
+		n=${K_KB[$i]:-}
+		tm=0
+		[[ -n ${K_TMO[$i]:-} ]] && tm=1
+		js_row id "${K_ID[$i]}" name "${K_LABEL[$i]}" size_kb# "${n#-1}" timed_out? "$tm" paths "${K_PATHS[$i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i n t=0 nm rest p more
 	load_catalog
@@ -4162,9 +4230,14 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
 		load_excludes
-		print_plain
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

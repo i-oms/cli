@@ -8,7 +8,8 @@
 #  AGENTS.md §6), the shared theme (check-theme.sh), the shortcut keys
 #  (check-keys.sh), the dispatcher (list, help, version, unknown-tool exit 2),
 #  every tool's --help (at least 5 lines)
-#  and --list (the exit codes §5 documents), the frame layout check
+#  and --list (the exit codes §5 documents), --list --json where a tool has it
+#  (parsed by node or python3, skipped without either), the frame layout check
 #  (check-frames.sh --quick, every rendered frame inside its viewport), and
 #  the committed file modes.
 #  --quick skips the slow --list runs: disk, logs, health.
@@ -104,7 +105,7 @@ printf 'CLI Toolbox checks (bash %s)\nchecking: %s\n' "$BASH_VERSION" "$ROOT"
 
 # --- Syntax -----------------------------------------------------------------
 section "syntax"
-files=(cli.sh bootstrap.sh check*.sh lib/*.sh tools/*/run.sh tools/db/search.sh frames.sh tools/*/frames.sh)
+files=(cli.sh bootstrap.sh check*.sh completions/*.bash lib/*.sh tools/*/run.sh tools/db/search.sh frames.sh tools/*/frames.sh)
 n=0
 badn=0
 for f in "${files[@]}"; do
@@ -143,7 +144,7 @@ if ((${#scan[@]})); then
 	fi
 fi
 
-crlf=(cli.sh bootstrap.sh check*.sh lib/*.sh tools/*/run.sh tools/db/search.sh frames.sh tools/*/frames.sh .gitattributes .github/workflows/*.yml)
+crlf=(cli.sh bootstrap.sh check*.sh completions/*.bash lib/*.sh tools/*/run.sh tools/db/search.sh frames.sh tools/*/frames.sh .gitattributes .github/workflows/*.yml)
 scan=()
 for f in "${crlf[@]}"; do
 	[[ -f $f ]] && scan+=("$f")
@@ -276,6 +277,117 @@ else
 	badl=1
 fi
 ((badl)) || ok "$n tool runs (exit codes as documented)"
+
+# --- tool.conf needs= against docs/tools.md -----------------------------------
+section "tool needs"
+# Every program in a tool's needs= is named in "What each tool needs".
+awk '/^## What each tool needs/ { f = 1; next } /^## / { f = 0 } f' docs/tools.md >"$SCRATCH/needs"
+badn=0
+for d in tools/*/; do
+	[[ -f ${d}tool.conf ]] || continue
+	name=${d%/}
+	name=${name##*/}
+	if ! grep -q '^needs=' "${d}tool.conf"; then
+		bad "$name: tool.conf has no needs= line (empty is fine)"
+		badn=1
+		continue
+	fi
+	for w in $(sed -n 's/^needs=//p' "${d}tool.conf" | tr '?|' '  ' | sed 's/@[a-z]*//g'); do
+		w=${w%.exe}
+		grep -Eq "(^|[^A-Za-z0-9_-])$w([^A-Za-z0-9_-]|\$)" "$SCRATCH/needs" && continue
+		bad "$name: needs=$w is not in docs/tools.md, \"What each tool needs\""
+		badn=1
+	done
+done
+((badn)) || ok "tool.conf and docs/tools.md agree"
+
+# --- Every tool with --json: one valid object ---------------------------------
+section "tool --list --json"
+# Checked by node or python (this script only, never the tools): parses, no key
+# twice in one object, "tool" is the folder name.
+JCHK=""
+if command -v node >/dev/null 2>&1; then
+	JCHK=node
+elif python3 -c '' >/dev/null 2>&1; then
+	JCHK=python3
+fi
+json_ok() { # file tool
+	if [[ $JCHK == node ]]; then
+		# JSON.parse keeps the last of two equal keys, so the text is walked too.
+		node -e '
+const fs = require("fs"), s = fs.readFileSync(0, "utf8"), d = JSON.parse(s);
+if (d.tool !== process.argv[1] || d.version !== 1) throw new Error("tool / version");
+const st = []; let m; const re = /"(?:[^"\\]|\\.)*"(\s*:)?|[{}]/g;
+while ((m = re.exec(s))) {
+  if (m[0] === "{") st.push(new Set()); else if (m[0] === "}") st.pop();
+  else if (m[1]) { const k = m[0].slice(0, -m[1].length), o = st[st.length - 1];
+    if (o.has(k)) throw new Error("key twice: " + k); o.add(k); }
+}' "$2" <"$1"
+	else
+		python3 -c '
+import json, sys
+def once(p):
+    assert len({k for k, _ in p}) == len(p), "key twice"
+    return dict(p)
+d = json.loads(sys.stdin.buffer.read().decode("utf-8"), object_pairs_hook=once)
+assert d["tool"] == sys.argv[1] and d["version"] == 1, "tool / version"' "$2" <"$1"
+	fi
+}
+if [[ -z $JCHK ]]; then
+	skipped "neither node nor python3 to parse with"
+else
+	n=0
+	badj=0
+	for d in tools/*/; do
+		name=${d%/}
+		name=${name##*/}
+		grep -q 'js_open ' "${d}run.sh" 2>/dev/null || continue
+		if ((QUICK)); then
+			case $name in disk | logs | health)
+				skipped "$name --list --json (slow; --quick)"
+				continue
+				;;
+			esac
+		fi
+		DISK_TMO=5 "$BASH_BIN" ./cli.sh "$name" --list --json >"$SCRATCH/json" 2>"$SCRATCH/out" </dev/null
+		rc=$?
+		if rc_ok "$rc" "0 1" && [[ ! -s $SCRATCH/out ]] && json_ok "$SCRATCH/json" "$name" 2>>"$SCRATCH/out"; then
+			n=$((n + 1))
+		else
+			bad "$name --list --json (exit $rc)"
+			show_fail "$SCRATCH/out"
+			badj=1
+		fi
+	done
+	((badj)) || ok "$n tools print valid JSON"
+fi
+
+# --- Every tool with --check -------------------------------------------------
+section "tool --check"
+# Exit 0-3 (lib/check.sh) and one valid JSON object; what it finds is this
+# machine's business. A tool without --check must say so with 3, never 0.
+n=0
+badc=0
+for d in tools/*/; do
+	[[ -f ${d}tool.conf ]] || continue
+	name=${d%/}
+	name=${name##*/}
+	case $name in logs | health) continue ;; esac # their own forms, above
+	"$BASH_BIN" ./cli.sh "$name" --check --quiet --json >"$SCRATCH/json" 2>"$SCRATCH/out" </dev/null
+	rc=$?
+	if grep -q '^tool_check()' "${d}run.sh"; then
+		if rc_ok "$rc" "0 1 2 3" && { [[ -z $JCHK ]] || json_ok "$SCRATCH/json" "$name" 2>>"$SCRATCH/out"; }; then
+			n=$((n + 1))
+			continue
+		fi
+	elif ((rc == 3)); then
+		continue
+	fi
+	bad "$name --check (exit $rc)"
+	show_fail "$SCRATCH/out"
+	badc=1
+done
+((badc)) || ok "$n tools answer --check"
 
 # --- Frame layout -------------------------------------------------------------
 section "frame layout"

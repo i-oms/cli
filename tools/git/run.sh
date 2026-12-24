@@ -12,7 +12,7 @@
 #         i add a folder or clone a URL · new branch / stash / tag / remote  n rename (03, 07)  E edit roots.conf  r refresh
 #         / find  ? help  s settings  q quit (toolbox: q/b back, Q quit all)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
-#  Flags  -l / --list   plain table of every repo (also used without a TTY)
+#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
 #         -h / --help   this text
 #  Env    GIT_TOOL_ROOTS, GIT_TOOL_DEPTH (3), GIT_TOOL_JOBS (8), GIT_TOOL_HERE=0
 #  Needs  git. Scans never take locks and never touch the network; only
@@ -51,6 +51,9 @@ PAR=${GIT_TOOL_JOBS:-8}
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
 # prog_step/prog_total count the scan job for the busy bar; no-ops without lib/.
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
@@ -4405,6 +4408,33 @@ handle_ev() {
 }
 
 # --- Non-interactive table (works without lib/tui.sh) ----------------------------
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local k
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'git: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	js_open git
+	if ! command -v git >/dev/null 2>&1; then
+		js_val error "git not found"
+		js_close
+		return 1
+	fi
+	gt_roots_load
+	SORT=name
+	if ((${#ROOT_PATH[@]})); then
+		find_apply < <(gt_find_job)
+		((${#R_PATH[@]})) && scan_apply < <(gt_scan_job "${R_PATH[@]}")
+	fi
+	js_table repositories
+	for k in ${ORD[@]+"${ORD[@]}"}; do
+		js_row name "${R_NAME[$k]}" path "${R_PATH[$k]}" state "${R_WORD[$k]}" sync "${R_SYNC[$k]}" branch "${R_BR[$k]}" \
+			commit "${R_OID[$k]}" detached? "$((R_DET[k] ? 1 : 0))" last_commit_at# "${R_CT[$k]}" staged# "${R_STG[$k]}" \
+			modified# "${R_UNS[$k]}" untracked# "${R_UNT[$k]}" conflicts# "${R_CON[$k]}" error "${R_ERR[$k]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i k nm ch t
 	printf '\n  %s %s\n' "REPOS" "$TOOLBOX_VERSION"
@@ -4495,8 +4525,12 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check) # never fall through to the list: its exit 0 would read as "ok"
+		printf 'git: nothing to check here (no --check)\n' >&2
+		exit 3
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

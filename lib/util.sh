@@ -27,6 +27,15 @@
 #                      GitHub API) and vpn (tailscale status --json):
 #                      LC_ALL=C awk "$UT_FLAT_AWK" file
 #
+#    js_open TOOL      the JSON output of --list --json / --check --json, one
+#    js_val KEY VAL…   object per run: {"tool":…,"version":1,…}. js_val adds
+#    js_table NAME     top-level values, js_table starts "NAME":[…], js_row
+#    js_row KEY VAL…   adds one object to it, js_close ends the document. The
+#    js_close          key says the type: "name" string, "pid#" number, "up?"
+#                      1/0 -> true/false; an empty value, or one that is not a
+#                      number, is null. Fork-free. ut_json STR -> UT_JS is the
+#                      escaped, quoted string alone.
+#
 #  A lone copy of a tool folder (no lib/) defines a one-line fallback that
 #  runs CMD without a watchdog (see the tool's header): --list still works,
 #  it just cannot give up on a hung command.
@@ -36,6 +45,84 @@
 
 if [[ -n ${_UT_LIB_LOADED:-} ]]; then return 0; fi
 _UT_LIB_LOADED=1
+
+ut_json() { # string -> UT_JS: a JSON string, quotes included
+	local s=$1 bs='\' qt='"' c h i
+	# Quoted on both sides: bash 5.2 gives "&" and "\" in a replacement a meaning.
+	s=${s//"$bs"/"$bs$bs"}
+	s=${s//"$qt"/"$bs$qt"}
+	if [[ $s == *[[:cntrl:]]* ]]; then
+		s=${s//$'\n'/"${bs}n"}
+		s=${s//$'\t'/"${bs}t"}
+		s=${s//$'\r'/"${bs}r"}
+		if [[ $s == *[[:cntrl:]]* ]]; then
+			for ((i = 1; i < 32; i++)); do
+				printf -v h '%02x' "$i"
+				printf -v c "${bs}x$h"
+				s=${s//"$c"/"${bs}u00$h"}
+			done
+		fi
+	fi
+	UT_JS=$qt$s$qt
+}
+
+JS_T=0 # inside a table
+JS_N=0 # rows written to it
+js_pairs() { # KEY VAL… -> JS_P: "key":value,…
+	local k v
+	JS_P=""
+	while (($# > 1)); do
+		k=$1 v=$2
+		shift 2
+		case $k in
+		*\#)
+			k=${k%?}
+			[[ $v =~ ^-?(0|[1-9][0-9]*)(\.[0-9]+)?$ ]] || v=null
+			;;
+		*\?)
+			k=${k%?}
+			case $v in 1) v=true ;; 0) v=false ;; *) v=null ;; esac
+			;;
+		*) if [[ -n $v ]]; then ut_json "$v" && v=$UT_JS; else v=null; fi ;;
+		esac
+		JS_P+="${JS_P:+,}\"$k\":$v"
+	done
+}
+
+js_open() { # tool
+	JS_T=0 JS_N=0
+	ut_json "$1"
+	printf '{"tool":%s,"version":1' "$UT_JS"
+}
+
+js_end_table() {
+	((JS_T)) && printf '\n]'
+	JS_T=0
+}
+
+js_val() { # KEY VAL…
+	js_end_table
+	js_pairs "$@"
+	printf ',%s' "$JS_P"
+}
+
+js_table() { # name
+	js_end_table
+	printf ',\n"%s":[' "$1"
+	JS_T=1 JS_N=0
+}
+
+js_row() { # KEY VAL…
+	js_pairs "$@"
+	((JS_N)) && printf ','
+	JS_N=1
+	printf '\n{%s}' "$JS_P"
+}
+
+js_close() {
+	js_end_table
+	printf '\n}\n'
+}
 
 ut_kids() { # pid -> KIDS, its descendants (empty where ps shows no parents, e.g. busybox)
 	# pid and ppid are the first two numbers side by side: a Windows user name

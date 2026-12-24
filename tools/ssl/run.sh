@@ -12,7 +12,7 @@
 #         r refresh  / find  ? help  s settings  1-3 sheets
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
-#  Flags  -l / --list  plain tables (also without a TTY) · -h / --help  this
+#  Flags  -l / --list [--json]  plain tables, or JSON; --check; -h / --help
 #  Needs  certbot (via sudo) or acme.sh (as you); openssl for dates; curl
 #  Store  API keys: ~/.acme.sh/account.conf, /etc/letsencrypt/<provider>.ini
 #  CA     always Let's Encrypt (acme.sh gets --server letsencrypt); staging on request
@@ -50,6 +50,12 @@ ACCT="$ACME_HOME/account.conf"
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 
 TOOLBOX_VERSION=dev
 # Scheduler helpers (lib/sched.sh): only to find and remove the daily job the
@@ -1502,8 +1508,12 @@ cred_collect() { # provider-index mode : fill EXP_N/EXP_V; mode ask = type them 
 cred_save_acme() { # EXP_N/EXP_V -> account.conf
 	local i
 	for ((i = 0; i < ${#EXP_N[@]}; i++)); do
-		acct_put "${EXP_N[$i]}" "${EXP_V[$i]}" || return 1
+		acct_put "${EXP_N[$i]}" "${EXP_V[$i]}" || {
+			act_log 1 "write $ACCT"
+			return 1
+		}
 	done
+	act_log 0 "write $ACCT   # ${EXP_N[*]-}" # the names, never a value
 	chmod 600 "$ACCT" 2>/dev/null
 	return 0
 }
@@ -1584,6 +1594,7 @@ pv_forget() { # d on the DNS sheet
 			acct_put "$n" "" && any=1
 		fi
 	done
+	((any)) && act_log 0 "write $ACCT   # ${PV_NAME[$i]} key removed"
 	((any)) && printf '  %s✔ removed from account.conf%s\n' "$GR" "$R"
 	if ((PV_HASINI[i])); then
 		printf '\n'
@@ -2634,6 +2645,71 @@ plain_days() { # days -> PD
 	fi
 }
 
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i warn crit n
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'ssl: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin ssl "$@" || return "$CK_RC"
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	ck_num SSL_WARN 21
+	warn=$CK_N
+	ck_num SSL_CRIT 7
+	crit=$CK_N
+	for ((i = 0; i < ${#LE_NAME[@]}; i++)); do
+		n=${LE_NAME[$i]}
+		CUR_DAYS=""
+		[[ ${LE_ST[$i]} == ok ]] && rec_split "${LE_REC[$i]}"
+		if [[ ! $CUR_DAYS =~ ^-?[0-9]+$ ]]; then
+			ck_add unknown "$n" "its expiry date cannot be read"
+		elif ((CUR_DAYS < 0)); then
+			ck_add crit "$n" "expired $((-CUR_DAYS)) day(s) ago"
+		elif ((CUR_DAYS <= crit)); then
+			ck_add crit "$n" "expires in $CUR_DAYS day(s)"
+		elif ((CUR_DAYS <= warn)); then
+			ck_add warn "$n" "expires in $CUR_DAYS day(s)"
+		elif [[ ${LE_AUTO[$i]} == 0 ]]; then
+			ck_add warn "$n" "automatic renewal is off ($CUR_DAYS days left)"
+		elif [[ ${LE_ENG[$i]} == certbot && ${LE_AUTO[$i]} != 2 && ($SCHED == *disabled || $SCHED == "none found") ]]; then
+			ck_add warn "$n" "nothing runs certbot renew (${SCHED:-none found}; $CUR_DAYS days left)"
+		elif [[ ${LE_ENG[$i]} == acme && ${LE_AUTO[$i]} != 2 && $AC_CRON == off ]]; then
+			ck_add warn "$n" "the acme.sh renewal job is off ($CUR_DAYS days left)"
+		else
+			ck_add ok "$n" "$CUR_DAYS days left"
+		fi
+	done
+	ck_end
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i au days until sans
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'ssl: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	js_open ssl
+	js_val certbot "$CB_VER" acme_sh "$AC_VER" certbot_renewal "$SCHED" acme_cron "$AC_CRON" expiring_soon# "$NEXP"
+	js_table certificates
+	for ((i = 0; i < ${#LE_NAME[@]}; i++)); do
+		days="" until="" sans=""
+		if [[ ${LE_ST[$i]} == ok ]]; then
+			rec_split "${LE_REC[$i]}"
+			days=$CUR_DAYS until=$CUR_UNTIL sans=$CUR_SANS
+		fi
+		case ${LE_AUTO[$i]} in 2) au=manual ;; 0) au=off ;; *) au=auto ;; esac
+		js_row name "${LE_NAME[$i]}" state "${LE_ST[$i]}" days_left# "$days" until "$until" \
+			engine "${LE_ENG[$i]/acme/acme.sh}" domains "${LE_DOMS[$i]}" names_in_certificate "$sans" renewal "$au" \
+			certificate "${LE_CERT[$i]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i a b c d e e2
 	scan_apply <<EOF
@@ -2742,8 +2818,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		printf 'ssl: remove this job on the SETUP sheet of ./cli.sh ssl.\n'
 		exit 0
 		;;
-	-l | --list)
-		print_plain
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	-l | --list | --json)
+		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac

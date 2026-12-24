@@ -18,7 +18,7 @@ frames_seed() {
 fr_cron_reset() {
 	CT_RAW=() CT_ENV=()
 	J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
-	J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=()
+	J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=() J_REC=() J_RC=() J_RUN=() J_END=()
 	S_FILE=() S_LN=() S_USER=() S_SCHED=() S_CMD=() S_ST=() S_KIND=() S_WORDS=()
 	S_NEXT=() S_FREQ=() S_WARN=() S_CODE=()
 	T_UNIT=() T_ACT=() T_NEXT=() T_LEFT=() T_LAST=() T_SCOPE=() T_CAL=() T_ST=()
@@ -71,6 +71,13 @@ fr_cron_crontab() {
 			J_LN+=("$i") J_ST+=("$st") J_KIND+=("$PL_KIND") J_SCHED+=("$PL_SCHED")
 			J_CMD+=("$PL_CMD") J_TAG+=("$PL_TAG") J_DESC+=("$desc") J_WORDS+=("$CI_WORDS")
 			J_NEXT+=("$CI_NEXT") J_FREQ+=("$CI_FREQ") J_WARN+=("$CL_WARN")
+			if ((${#J_REC[@]} == 0)); then # the first job is recorded and failed
+				code=r
+				J_REC+=("/home/u/.local/state/cli-toolbox-cron/runs/20261224030000-12345") J_RC+=(failed)
+				J_RUN+=("exit 2 · took 14s · 3h ago") J_END+=(1798101721)
+			else
+				J_REC+=("") J_RC+=("") J_RUN+=("") J_END+=("")
+			fi
 			J_CODE+=("$code") J_LOG+=("$CL_LOG")
 			desc=""
 			;;
@@ -232,19 +239,19 @@ frames_apply() { # STATE
 		;;
 	empty)
 		J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
-		J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=()
+		J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=() J_REC=() J_RC=() J_RUN=() J_END=()
 		CT_RAW=() CT_ENV=()
 		CT_STATE=ok
 		;;
 	noct)
 		J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
-		J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=()
+		J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=() J_REC=() J_RC=() J_RUN=() J_END=()
 		CT_RAW=() CT_ENV=()
 		CT_STATE=none
 		;;
 	ctdenied)
 		J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
-		J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=()
+		J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=() J_REC=() J_RC=() J_RUN=() J_END=()
 		CT_RAW=() CT_ENV=()
 		CT_STATE=denied
 		CT_MSG="crontab: /var/spool/cron: Permission denied"

@@ -11,7 +11,7 @@
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #         click a sheet tab = switch
-#  Flags  -l / --list          jobs and snapshots as plain tables
+#  Flags  -l / --list [--json] jobs and snapshots; --check: problems only
 #         --run ID [-v]        run one job now (what the scheduler calls)
 #         --verify ID [FILE]   check a job's newest (or FILE) snapshot
 #         --jobs FILE  --state DIR   another jobs file / state folder
@@ -47,6 +47,12 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
+UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
+# shellcheck source=../../lib/util.sh
+[[ -r $UT_LIB ]] && . "$UT_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
 # Scheduler helpers (crontab line / Task Scheduler task), dependency-free.
 SC_LIB="${SCRIPT_DIR}/../../lib/sched.sh"
 # shellcheck source=../../lib/sched.sh
@@ -1409,6 +1415,108 @@ ver_code() { # verify state -> VC / VS
 }
 
 # --- Non-interactive tables (no lib/tui.sh) ---------------------------------------
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i k n late now due vs newest
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'backup: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin backup "$@" || return "$CK_RC"
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	ck_num BACKUP_LATE 60
+	late=$CK_N
+	if [[ -n $JOBS_ERR ]]; then
+		ck_add unknown - "$JOBS_ERR"
+		ck_end
+		return
+	fi
+	for ((i = 0; i < ${#J_ID[@]}; i++)); do
+		n=${J_ID[$i]}
+		job_code "$i"
+		case $JS in
+		"bad line")
+			ck_add crit "$n" "its line in jobs.conf is not usable: ${J_BAD[$i]}"
+			continue
+			;;
+		failed)
+			ck_add crit "$n" "the last run failed (${J_WHEN[$i]}): ${J_LMSG[$i]}"
+			continue
+			;;
+		esac
+		newest=""
+		for ((k = 0; k < ${#P_PATH[@]}; k++)); do [[ ${P_JOB[$k]} == "$i" ]] && newest=$k; done
+		if [[ -n $newest ]]; then
+			ver_code "${P_VER[$newest]}"
+			if [[ $VS == damaged ]]; then
+				ck_add crit "$n" "the newest snapshot is damaged: ${P_PATH[$newest]##*/}"
+				continue
+			fi
+		fi
+		if [[ ${J_SCHED[$i]} != manual ]]; then
+			if [[ ${J_INST[$i]} == off ]]; then
+				ck_add warn "$n" "has a schedule, but no timer is installed"
+				continue
+			fi
+			# Late: a run was due after the last one, more than the margin ago.
+			if [[ ${J_WHEN[$i]} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2} && $JS != running ]] && bk_cparse "${J_SCHED[$i]}"; then
+				due=${J_WHEN[$i]}
+				if bk_cnext "${due:0:4} ${due:5:2} ${due:8:2} ${due:11:2} ${due:14:2}"; then
+					ce_mins "$NOW_HUMAN"
+					now=$CE_N
+					if ((now > BC_NMIN + late)); then
+						ck_add crit "$n" "late: a run was due $BC_NEXT, the last one was ${due:0:16}"
+						continue
+					fi
+				fi
+			fi
+		fi
+		if [[ $JS == warnings ]]; then
+			ck_add warn "$n" "the last run had warnings: ${J_LMSG[$i]}"
+		elif [[ $JS == never && ${J_SCHED[$i]} != manual ]]; then
+			ck_add ok "$n" "waiting for its first run"
+		else
+			ck_add ok "$n" "$JS"
+		fi
+	done
+	ck_end
+}
+
+print_json() { # --list --json : the plain tables as JSON, nothing cut
+	local i k f
+	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'backup: --json needs lib/util.sh from the toolbox\n' >&2
+		return 1
+	fi
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	js_open backup
+	js_val jobs_file "$BK_JOBS" state_folder "$BK_STATE" scheduler "$SCHED_BE" error "$JOBS_ERR"
+	if [[ -n $JOBS_ERR ]]; then
+		js_close
+		return 1
+	fi
+	js_table jobs
+	for ((i = 0; i < ${#J_ID[@]}; i++)); do
+		job_code "$i"
+		js_row id "${J_ID[$i]}" type "${J_TYPE[$i]}" source "${J_SRC[$i]}" destination "${J_DEST[$i]}" \
+			schedule "${J_SCHED[$i]}" keep# "${J_KEEP[$i]}" last_result "$JS" last_run "${J_WHEN[$i]}" \
+			last_message "${J_LMSG[$i]}" next_run "${J_NEXT[$i]}" snapshots# "${J_NSNAP[$i]}" total_kb# "${J_TOT[$i]}" \
+			problem "${J_BAD[$i]}"
+	done
+	js_table snapshots
+	for ((k = ${#P_PATH[@]} - 1; k >= 0; k--)); do
+		i=${P_JOB[$k]}
+		f=${P_PATH[$k]##*/}
+		bk_snap_time "$f" "${J_ID[$i]}"
+		ver_code "${P_VER[$k]}"
+		js_row job "${J_ID[$i]}" created "$BST" size_kb# "${P_KB[$k]}" check "$VS" file "${P_PATH[$k]}"
+	done
+	js_close
+}
+
 print_plain() {
 	local i k n st b
 	scan_apply <<EOF
@@ -2214,10 +2322,12 @@ do_delete() { # d : a job (and maybe its snapshots) / a snapshot
 			return
 		fi
 		if rm -rf -- "$SP" "$SP.manifest"; then
+			act_log 0 "rm -rf $SP"
 			bk_stamp
 			bk_log "${J_ID[$JI]}" deleted "${SP##*/} deleted by hand"
 			term_close "${SP##*/} deleted" "$GR"
 		else
+			act_log 1 "rm -rf $SP"
 			term_close "could not delete ${SP##*/}" "$RE"
 		fi
 		;;
@@ -3133,7 +3243,7 @@ main() {
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	BK_VERB=0
-	ACT="" A_ID="" A_FILE=""
+	ACT="" A_ID="" A_FILE="" A_JSON=0
 	while (($#)); do
 		case $1 in
 		-h | --help)
@@ -3141,6 +3251,12 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 			exit 0
 			;;
 		-l | --list) ACT=list ;;
+		--json) ACT=list A_JSON=1 ;;
+		--check)
+			shift
+			tool_check "$@"
+			exit $?
+			;;
 		--run)
 			ACT=run
 			A_ID=${2:-}
@@ -3185,7 +3301,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		exit $?
 		;;
 	list)
-		print_plain
+		if ((A_JSON)); then print_json; else print_plain; fi
 		exit $?
 		;;
 	esac
