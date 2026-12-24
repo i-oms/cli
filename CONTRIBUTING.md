@@ -25,6 +25,9 @@ The rules that surprise people:
   redefines one of its functions.
 - **One key per task.** Pick a new action's key from the table in DESIGN.md §6;
   `./check-keys.sh` fails when a key is bound twice or is a shared one.
+- **Every change asks the gate.** Run it through `run_shown` / `quick`, or call
+  `gate "…"` first (DESIGN.md §6, "Dry run and read-only"); a command that only
+  reads uses `run_read`. `./check-gate.sh` finds direct changes that do not ask.
 - **Bash 3.2 is the floor** (macOS's stock `/bin/bash`): no `${var,,}`,
   `declare -A`, `mapfile`, `${arr[-1]}` or fractional `read -t`.
 - **No new dependencies**: bash builtins, `printf`, `stty`, `tput`,

@@ -76,7 +76,7 @@ fr_act() { # one frame of an action screen: the first key read ends the subshell
 frames_states() {
 	# No busy state: the dispatcher has no background job (the toast covers
 	# the status line). The full sweep adds the scrolled and broken rows.
-	printf '%s\n' list help settings search noresults toast update compact smallfull tiny groupdata other groupsearch \
+	printf '%s\n' list help settings setnotify search noresults toast update compact smallfull tiny groupdata other groupsearch \
 		actinput actyesno actform actview actblocks actpick
 	((FR_QUICK)) && return 0
 	printf '%s\n' end missing
@@ -116,6 +116,11 @@ frames_apply() { # STATE
 	settings)
 		SETTINGS=1
 		SET_ROW=1
+		;;
+	setnotify)
+		SETTINGS=1
+		SET_ROW=3
+		SET_XVAL=("12 channels")
 		;;
 	search)
 		SEARCHING=1

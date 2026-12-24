@@ -1696,12 +1696,13 @@ ct_commit() { # summary : install CT_NEW (after a freshness check and a backup)
 	fi
 	ct_tmp
 	if ((${#CT_NEW[@]})); then printf '%s\n' "${CT_NEW[@]}" >"$TMPF"; fi
-	ct_backup ${CT_RAW[@]+"${CT_RAW[@]}"}
+	[[ -n $GATE ]] || ct_backup ${CT_RAW[@]+"${CT_RAW[@]}"}
 	printf '\n'
 	if run_shown ct_install "$TMPF"; then
 		rm -f -- "$TMPF"
 		term_close "$1" "$GR"
-		return 0
+		[[ -z $GATE ]] # a dry run is no success: nothing may follow from it
+		return
 	fi
 	rm -f -- "$TMPF"
 	term_close "crontab not written" "$RE"
@@ -1947,7 +1948,7 @@ job_wizard() { # title [sched cmd tag] -> JW_LINE (the crontab line), JW_PATH (1
 			[[ $a == [yY]* ]] && JW_PATH=1
 		fi
 	fi
-	[[ -n $lg ]] && mkdir -p "$LOG_DIR" 2>/dev/null
+	[[ -n $lg && -z $GATE ]] && mkdir -p "$LOG_DIR" 2>/dev/null
 	return 0
 }
 
@@ -2183,7 +2184,7 @@ do_record() { # H : the job writes down its last run, or stops doing so
 	ct_new_from set "${J_LN[$i]}" "$RL"
 	if [[ -n ${J_REC[$i]} ]]; then
 		ct_commit "runs are no longer recorded" && [[ $f == "$STATE_DIR/runs/"* ]] && rm -f -- "$f"
-	elif (umask 077 && mkdir -p "$STATE_DIR/runs"); then
+	elif [[ -n $GATE ]] || (umask 077 && mkdir -p "$STATE_DIR/runs"); then
 		ct_commit "the next run is recorded"
 	else
 		term_close "cannot create $STATE_DIR/runs" "$RE"
@@ -2339,6 +2340,10 @@ ct_run() {
 	printf '  %sRuns in this terminal until it ends (Ctrl-C stops it).%s\n' "$DI" "$R"
 	ask a "  environment: (c)ron-like (finds PATH problems) or (y)our shell? " c
 	printf '\n'
+	gate "run ${J_CMD[$i]}" || {
+		term_close
+		return
+	}
 	if [[ $a == [yY]* ]]; then
 		cron_split "${J_CMD[$i]}"
 		printf '  %s$ %s%s\n\n' "$DI" "$CS_CMD" "$R"
@@ -2556,6 +2561,7 @@ sys_lines() { # file -> SL (array of its lines) ; 1 when unreadable
 
 sys_write() { # file : install SL as the file (root when needed), backup first
 	local f=$1 ts
+	gate "write $f" || return 1
 	ct_tmp
 	printf '%s\n' "${SL[@]}" >"$TMPF"
 	mkdir -p "$STATE_DIR" 2>/dev/null
@@ -2835,7 +2841,7 @@ tm_remove() {
 	printf '  %s\n' "$f"
 	[[ -f $svc ]] && printf '  %s\n' "$svc"
 	printf '\n'
-	confirm_yes "  Stop, disable and delete these unit files? [y/N] " || {
+	confirm_yes "  Stop, disable and delete these unit files? [y/N] " && gate "disable $u, delete $f" || {
 		term_close "remove cancelled"
 		return
 	}
@@ -2852,7 +2858,7 @@ tm_edit() {
 	term_open "Edit — ${T_UNIT[$i]}"
 	if [[ ${T_SCOPE[$i]} == launchd ]]; then
 		edit_file "$f"
-		[[ $? == 0 ]] && command -v plutil >/dev/null 2>&1 && run_shown plutil -lint "$f"
+		[[ $? == 0 ]] && command -v plutil >/dev/null 2>&1 && run_read plutil -lint "$f"
 		term_close "${f##*/} — t twice reloads it"
 		return
 	fi
@@ -2929,7 +2935,7 @@ tm_new() {
 	sed 's/^/    /' "$t.service"
 	printf '  %s%s.timer%s\n' "$B" "$name" "$R"
 	sed 's/^/    /' "$t.timer"
-	if ! confirm_yes "  Install, enable and start it? [y/N] "; then
+	if ! { confirm_yes "  Install, enable and start it? [y/N] " && gate "install and enable $dir/$name.timer"; }; then
 		rm -f -- "$t" "$t.service" "$t.timer"
 		term_close "cancelled"
 		return

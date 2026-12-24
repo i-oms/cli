@@ -177,13 +177,13 @@ updates|Pending updates|-|hi|50|-|n|lmw|0|0|Packages with a newer version in the
 updates_sec|Security updates|-|hi|1|20|n|l|0|0|Pending updates that come from a security repository.|Install them soon; then check "Reboot required".
 reboot|Reboot required|-|hi|1|-|f|lw|0|0|An installed update needs a restart to take effect.|Plan a restart.
 uptime|Uptime and kernel|-|hi|180|-|d|lmw|0|0|Days since boot. A very long uptime usually means kernel updates were never activated.|Restart during a maintenance window.
-certs|TLS certificates|ssl|lo|21|7|d|lmw|0|1|Days left on each Let's Encrypt certificate (certbot, acme.sh).|Renew in the ssl tool; check why auto-renew did not run.
+certs|TLS certificates|ssl|lo|21|7|d|lmw|0|1|Days left on each Let's Encrypt certificate (certbot, acme.sh), and whether something renews it.|Renew in the ssl tool; check why auto-renew did not run.
 firewall|Firewall|firewall|hi|1|-|f|lmw|0|0|Whether a host firewall is on.|Turn it on in the firewall tool (it guards the SSH session).
 sshd|sshd hardening|users|hi|1|-|n|lmw|0|0|Weak sshd settings: root login with a password, password logins at all.|Set PermitRootLogin prohibit-password and PasswordAuthentication no once keys work.
 ports|Risky public ports|ports|hi|1|-|n|lmw|0|0|Listeners on every interface for services that are usually local-only (databases, Redis, Docker API, RDP, SMB).|Bind them to 127.0.0.1 or block them in the firewall.
 docker|Docker containers|docker|hi|1|5|n|lmw|0|0|Containers that are restarting, unhealthy or exited with an error.|Read their logs in the docker tool.
-backup|Backups|backup|hi|48|168|h|lmw|0|1|Hours since each backup job last ran; a failed last run is critical.|Open the backup tool: read the log, run the job.
-tasks|Scheduled jobs|cron|hi|1|-|n|lw|0|0|Timers (systemd) or tasks (Task Scheduler) whose last run failed.|Open the cron tool and read the job's log.
+backup|Backups|backup|hi|-|-|h|lmw|0|1|Each backup job, judged by the backup tool: failed, late for its schedule, a damaged snapshot, no timer. The number is the hours since its last run.|Open the backup tool: read the log, run the job.
+tasks|Scheduled jobs|cron|hi|1|-|n|lw|0|0|Cron jobs, timers (systemd) and tasks (Task Scheduler) whose last run failed or whose line has a mistake, and a stopped cron service.|Open the cron tool and read the job's log.
 logins|Failed logins|users|hi|20|200|n|l|0|0|Failed SSH logins in the last hour (journal) or the last 5000 lines of the auth log.|Normal on a public server; a burst is worth a look. Keys only + fail2ban help.
 accounts|Expiring accounts|users|lo|14|3|d|lw|0|0|Days until the next password or account expiry.|Change the password or extend the account in the users tool.
 authkeys|Weak login keys|users|hi|1|-|n|lmw|0|0|Keys in the accounts' authorized_keys that are obsolete or too short: DSA and RSA under 2048 bits are critical, RSA under 3072 a warning.|Add an ed25519 key, test it, then remove the old one in the users tool.
@@ -231,6 +231,14 @@ HL_DNS_NAME=example.com
 HL_OUT=1.1.1.1:443
 CONF_RAW=""
 
+hl_tool_ok() { # tool : 0 when its --check can be asked (not from a lone copy)
+	if [[ -n $HL_FX ]]; then
+		[[ -e $HL_FX/tool_$1 ]]
+		return
+	fi
+	[[ -n ${_UT_LIB_LOADED:-} && -r $HL_ROOT/lib/check.sh && -r $HL_ROOT/tools/$1/run.sh ]]
+}
+
 hl_defaults() {
 	local i
 	C_ON=() C_WARN=() C_CRIT=()
@@ -244,6 +252,11 @@ hl_defaults() {
 	if [[ $HL_OS == windows ]] && hl_kidx load; then
 		C_WARN[KI]=95
 		C_CRIT[KI]=-
+	fi
+	# Without the backup tool nobody knows the schedules: judge by age.
+	if ! hl_tool_ok backup && hl_kidx backup; then
+		K_WARN[KI]=48 K_CRIT[KI]=168
+		C_WARN[KI]=48 C_CRIT[KI]=168
 	fi
 	O_ID=() O_INST=() O_WARN=() O_CRIT=()
 	MU_ID=() MU_INST=() MU_UNTIL=() MU_NOTE=()
@@ -441,6 +454,7 @@ hl_conf_text() { # the file as the tool writes it (stdout)
 hl_save_conf() { # write checks.conf through a temp file; HB = why not
 	local now="" tmp="$HL_CONF.tmp.$$"
 	HB=""
+	gate "write $HL_CONF" || return 1
 	[[ -r $HL_CONF ]] && now=$(<"$HL_CONF")
 	if [[ $now != "$CONF_RAW" ]]; then
 		HB="checks.conf changed on disk — press r, then try again"
@@ -622,6 +636,7 @@ hl_trust_read() { # -> HL_TRUST for the custom.conf on disk
 }
 
 hl_trust_write() { # remember the file as it is now
+	gate "confirm $HL_CUSTOM" || return 1
 	[[ -d $HL_STATE ]] || mkdir -p -- "$HL_STATE" 2>/dev/null || return 1
 	hl_cksum "$HL_CUSTOM" || return 1
 	printf '%s\n' "$HCK" >"$HL_STATE/custom.trust" 2>/dev/null || return 1
@@ -631,6 +646,7 @@ hl_trust_write() { # remember the file as it is now
 hl_save_custom() { # write custom.conf (temp file, then the trust record); HB = why not
 	local now="" tmp="$HL_CUSTOM.tmp.$$"
 	HB=""
+	gate "write $HL_CUSTOM" || return 1
 	[[ -r $HL_CUSTOM ]] && now=$(<"$HL_CUSTOM")
 	if [[ $now != "$CUSTOM_RAW" ]]; then
 		HB="custom.conf changed on disk — press r, then try again"
@@ -716,6 +732,64 @@ hl_cap() { # name cmd... : start it in the background; output -> ${TD}name, stat
 		printf '%s\n' "$?" >"${TD}$n.rc"
 	) 2>/dev/null &
 	hl_cap_pid "$n" "$!"
+}
+
+# --- The tools' own checks ------------------------------------------------------
+# `<tool> --check --json` is one more probe. The tool decides the state (the
+# floor of the row); numbers, thresholds and mutes stay health's.
+hl_tool_run() { # tool -> stdout: "level|name|text" per finding, then "Z"
+	local out rc
+	# 0 0: the days left are judged by health's own thresholds.
+	out=$(SSL_WARN=0 SSL_CRIT=0 BACKUP_STATE=$HL_BACKUP_STATE "$BASH" "$HL_ROOT/tools/$1/run.sh" --check --json 2>/dev/null </dev/null)
+	rc=$?
+	((rc < 4)) && [[ $out == "{"*"}" ]] || return 1
+	printf '%s\n' "$out" | LC_ALL=C awk "$UT_FLAT_AWK" | LC_ALL=C awk -F '\t' '
+		{
+			v = $2
+			gsub(/\\\\/, "\001", v); gsub(/\\"/, "\"", v); gsub(/\001/, "\\", v)
+		}
+		$1 ~ /^findings\.[0-9]+\.level$/ { l = v }
+		$1 ~ /^findings\.[0-9]+\.name$/ { n = v; gsub(/[|]/, "/", n) }
+		$1 ~ /^findings\.[0-9]+\.text$/ { print l "|" n "|" v }
+		END { print "Z" }'
+}
+
+hl_tool() { # tool -> TF_L TF_N TF_T, TF_MISS (a note when the tool gave no answer) ; 1 = health judges itself
+	local l n t end=0
+	TF_L=() TF_N=() TF_T=() TF_MISS=""
+	hl_tool_ok "$1" || return 1
+	if hl_out "tool_$1"; then
+		while IFS='|' read -r l n t; do
+			l=${l%$'\r'}
+			[[ $l == Z ]] && end=1 && break
+			# The scheduled health check ends with 1 or 2 when it finds something:
+			# its own exit code is not a failed job.
+			[[ $1 == cron && $n == *"$HL_TAG"* ]] && continue
+			case $l in ok) l=o ;; warn) l=w ;; crit) l=c ;; *) l=u ;; esac
+			TF_L+=("$l") TF_N+=("$n") TF_T+=("${t%$'\r'}")
+		done <"$HO"
+	fi
+	((end)) && return 0
+	TF_L=() TF_N=() TF_T=() TF_MISS=" (the $1 tool gave no answer: judged by health alone)"
+	return 1
+}
+
+hl_tool_sum() { # TF_* -> TS_N problems, TS_FL the worst state, TS_TXT the first six
+	local i p k=0
+	TS_N=0 TS_FL="" TS_TXT=""
+	for p in c w u; do
+		for ((i = 0; i < ${#TF_L[@]}; i++)); do
+			[[ ${TF_L[$i]} == "$p" ]] || continue
+			[[ -n $TS_FL ]] || TS_FL=$p
+			[[ $p == u ]] || TS_N=$((TS_N + 1))
+			k=$((k + 1))
+			((k <= 6)) || continue
+			TS_TXT+="${TS_TXT:+, }"
+			[[ ${TF_N[$i]} == - ]] || TS_TXT+="${TF_N[$i]}: "
+			TS_TXT+=${TF_T[$i]}
+		done
+	done
+	((k <= 6)) || TS_TXT+=", +$((k - 6)) more"
 }
 
 hl_out() { # name -> HO (the capture; /dev/null and status 1 when none), HRC (its exit status)
@@ -1207,6 +1281,10 @@ hl_sshperms_scan() { # -> F|kind|mode|uid|name for ~/.ssh: dir, key (private), f
 hl_start_common() {
 	local h
 	hl_want certs && hl_certs_start
+	hl_want certs && ((${#CRT_F[@]})) && hl_tool_ok ssl && hl_cap tool_ssl hl_tool_run ssl
+	hl_want backup && hl_tool_ok backup && hl_cap tool_backup hl_tool_run backup
+	hl_want docker && hl_have docker docker_ps && hl_tool_ok docker && hl_cap tool_docker hl_tool_run docker
+	hl_want tasks && hl_tool_ok cron && hl_cap tool_cron hl_tool_run cron
 	if [[ -n ${_PT_LIB_LOADED:-} ]] && { hl_want ports || hl_want sshd; }; then
 		hl_cap ports pt_collect
 	fi
@@ -1488,7 +1566,7 @@ hl_p_services_linux() { # also the failed timers (tasks)
 		done <"$HO"
 		((n > 6)) && names+=", +$((n - 6)) more"
 		hl_want services && hl_m services "" "$n" "$n" "${names:-no failed units}"
-		hl_want tasks && hl_m tasks "" "$tn" "$tn" "${tnames:-no failed timers (a failed job is a failed service: see Failed services)}"
+		HL_TASKS=("$tn" "$tn" "${tnames:-no failed timers (a failed job is a failed service: see Failed services)}" "")
 	elif hl_out rc_status; then
 		while IFS= read -r line; do
 			[[ $line == *crashed* ]] || continue
@@ -1497,10 +1575,10 @@ hl_p_services_linux() { # also the failed timers (tasks)
 			((n <= 6)) && names+="${names:+, }$unit"
 		done <"$HO"
 		hl_want services && hl_m services "" "$n" "$n" "${names:-no crashed services (OpenRC)}"
-		hl_want tasks && hl_m tasks "" "" "none" "no timers on OpenRC; cron failures are in its mail / log" n
+		HL_TASKS=("" "none" "no timers on OpenRC; cron failures are in its mail / log" n)
 	else
 		hl_want services && hl_m services "" "" "" "no running systemd or OpenRC found" u
-		hl_want tasks && hl_m tasks "" "" "none" "no systemd timers here" n
+		HL_TASKS=("" "none" "no systemd timers here" n)
 	fi
 }
 
@@ -2092,7 +2170,7 @@ hl_p_misc_windows() { # time sync, firewall profiles, scheduled tasks
 				rest=${rest//\",\"/$'\037'}
 				IFS=$'\037' read -r -a f <<<"$rest"
 				name=${f[1]:-} status=${f[3]:-} res=${f[6]:-}
-				[[ $name == \\Microsoft\\* || -z $name ]] && continue
+				[[ $name == \\Microsoft\\* || -z $name || $name == *"$HL_TAG"* ]] && continue # HL_TAG: see hl_tool
 				[[ $seen == *" $name "* ]] && continue
 				seen+="$name "
 				[[ $status == Disabled ]] && continue
@@ -2102,17 +2180,31 @@ hl_p_misc_windows() { # time sync, firewall profiles, scheduled tasks
 				((n <= 5)) && names+="${names:+, }${name#\\} ($res)"
 			done <"$HO"
 			((n > 5)) && names+=", +$((n - 5)) more"
-			hl_m tasks "" "$n" "$n" "${names:-no task of yours ended with an error}"
+			HL_TASKS=("$n" "$n" "${names:-no task of yours ended with an error}" "")
 		else
-			hl_m tasks "" "" "" "schtasks gave nothing" u
+			HL_TASKS=("" "" "schtasks gave nothing" u)
 		fi
 	fi
 }
 
 # --- Parse phase: every system ----------------------------------------------------
+HL_TASKS=() # value text note floor: what health found itself
+hl_p_tasks() {
+	if hl_tool cron && ((${#TF_L[@]})); then
+		hl_tool_sum
+		if [[ $TS_FL == u ]]; then
+			hl_m tasks "" "" "" "$TS_TXT" u
+		else
+			hl_m tasks "" "$TS_N" "$TS_N of ${#TF_L[@]}" "${TS_TXT:-no job failed}" "$TS_FL"
+		fi
+		return
+	fi
+	((${#HL_TASKS[@]})) && hl_m tasks "" "${HL_TASKS[0]}" "${HL_TASKS[1]}" "${HL_TASKS[2]}$TF_MISS" "${HL_TASKS[3]}"
+}
+
 hl_p_certs() {
 	local -a names=() na=()
-	local line i d f
+	local line i k d f fl why
 	if hl_out certs_names; then
 		while IFS= read -r line; do
 			line=${line%$'\r'}
@@ -2140,14 +2232,20 @@ hl_p_certs() {
 			na+=("${line#notAfter=}")
 		done
 	fi
+	hl_tool ssl
 	for ((i = 0; i < ${#names[@]}; i++)); do
 		d=${na[$i]:-}
 		d=${d%$'\r'}
+		fl="" why=$TF_MISS
+		for ((k = 0; k < ${#TF_L[@]}; k++)); do # acme.sh keeps ECC ones in NAME_ecc
+			[[ ${TF_N[$k]} == "${names[$i]%_ecc}" && ${TF_L[$k]} == [wc] && $fl != c ]] || continue
+			fl=${TF_L[$k]} why="; ${TF_T[$k]}"
+		done
 		if hl_certdays "$d"; then
 			if ((CD < 0)); then
-				hl_m certs "${names[$i]}" "$CD" "expired" "expired on $CI ($((-CD)) days ago)"
+				hl_m certs "${names[$i]}" "$CD" "expired" "expired on $CI ($((-CD)) days ago)" "$fl"
 			else
-				hl_m certs "${names[$i]}" "$CD" "${CD}d" "expires on $CI"
+				hl_m certs "${names[$i]}" "$CD" "${CD}d" "expires on $CI$why" "$fl"
 			fi
 		else
 			hl_m certs "${names[$i]}" "" "" "openssl could not read this certificate" u
@@ -2790,8 +2888,17 @@ hl_p_docker() {
 		hl_m docker "" "" "none" "docker is not installed" n
 		return
 	fi
+	if hl_tool docker; then
+		hl_tool_sum
+		if [[ ${#TF_L[@]} == 1 && ${TF_N[0]} == - ]]; then # the engine itself
+			hl_m docker "" 1 "down" "$TS_TXT" "$TS_FL"
+		else
+			hl_m docker "" "$TS_N" "$TS_N of ${#TF_L[@]}" "${TS_TXT:-${#TF_L[@]} containers, none restarting, unhealthy or exited with an error}" "$TS_FL"
+		fi
+		return
+	fi
 	if ! hl_out docker_ps || [[ ${HRC:-0} != 0 ]]; then
-		hl_m docker "" "" "down" "docker is installed but the engine does not answer" u
+		hl_m docker "" "" "down" "docker is installed but the engine does not answer$TF_MISS" u
 		return
 	fi
 	while IFS='|' read -r name state status; do
@@ -2811,12 +2918,28 @@ hl_p_docker() {
 			names+="${names:+, }$name exited $code"
 		fi
 	done <"$HO"
-	hl_m docker "" "$n" "$n of $total" "${names:-$total containers, none restarting, unhealthy or exited with an error}" "$floor"
+	hl_m docker "" "$n" "$n of $total" "${names:-$total containers, none restarting, unhealthy or exited with an error}$TF_MISS" "$floor"
 }
 
-hl_p_backup() { # the backup tool's state/*.last: rc|epoch|when|secs|kb|path|msg
-	local d=$HL_BACKUP_STATE f id rc ep when secs kb path msg h n=0 w floor
+hl_p_backup() { # the backup tool's findings + state/*.last: rc|epoch|when|secs|kb|path|msg
+	local d=$HL_BACKUP_STATE f id rc ep when secs kb path msg h n=0 w floor i
 	[[ -n $HL_FX ]] && d="$HL_FX/backup"
+	if hl_tool backup; then
+		for ((i = 0; i < ${#TF_L[@]}; i++)); do
+			id=${TF_N[$i]} floor=${TF_L[$i]} ep="" when="" h=0
+			[[ $id == - ]] && hl_m backup "" "" "" "${TF_T[$i]}" u && continue
+			case $floor in o) w=ok floor="" ;; w) w=warning ;; c) w=critical ;; *) w=unknown ;; esac
+			[[ -r $d/$id.last ]] && IFS='|' read -r rc ep when secs kb path msg <"$d/$id.last"
+			if [[ $ep =~ ^[0-9]+$ ]]; then
+				h=$(((HL_NOW - ep) / 3600))
+				hl_ago $((HL_NOW - ep))
+				w+=" $HA ago"
+			fi
+			hl_m backup "$id" "$h" "$w" "${TF_T[$i]}${when:+; last run $when}" "$floor"
+		done
+		((${#TF_L[@]})) || hl_m backup "" "" "none" "no backup job" n
+		return
+	fi
 	if [[ ! -d $d ]]; then
 		hl_m backup "" "" "none" "the backup tool has not run here" n
 		return
@@ -2830,11 +2953,14 @@ hl_p_backup() { # the backup tool's state/*.last: rc|epoch|when|secs|kb|path|msg
 		h=$(((HL_NOW - ep) / 3600))
 		hl_ago $((HL_NOW - ep))
 		case $rc in
-		0) w=ok floor="" ;;
+		0)
+			w=ok floor=""
+			[[ -n $TF_MISS ]] && floor=u # its schedule is not known here
+			;;
 		10) w=warnings floor=w ;;
 		*) w=failed floor=c ;;
 		esac
-		hl_m backup "$id" "$h" "$w $HA ago" "last run $when: ${msg:-$w}" "$floor"
+		hl_m backup "$id" "$h" "$w $HA ago" "last run $when: ${msg:-$w}$TF_MISS" "$floor"
 		n=$((n + 1))
 	done
 	((n)) || hl_m backup "" "" "none" "no backup job has run yet" n
@@ -3009,6 +3135,7 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 		hl_p_windows
 		;;
 	esac
+	hl_want tasks && hl_p_tasks
 	hl_want certs && hl_p_certs
 	if hl_want ports || hl_want sshd; then hl_p_ports; fi
 	hl_want sshd && hl_p_sshd
@@ -3505,6 +3632,11 @@ hl_notify() { # the report on stdin of the hook, when a scheduled run found new 
 		hl_channel "$(hl_report plain)" "$HL_NEW_NAMES" >/dev/null 2>&1
 		return
 	fi
+	# A command of the user's may change anything. stderr: stdout is the report.
+	if [[ -n ${GATE-${TOOLBOX_DRY:-}${TOOLBOX_READONLY:-}} ]]; then
+		printf 'health: the notify hook was not run (dry run or read-only mode)\n' >&2
+		return 0
+	fi
 	hl_report plain | HEALTH_WORST=$WW HEALTH_NEW=$HL_NEW HEALTH_NEW_NAMES=$HL_NEW_NAMES ut_tmo 60 bash -c "$HL_HOOK" >/dev/null 2>&1
 }
 
@@ -3614,6 +3746,10 @@ hl_cli_trust() { # --trust : show what custom.conf would run, then remember the 
 	for ((i = 0; i < ${#UBAD_LINE[@]}; i++)); do
 		printf '  not applied: %s  (%s)\n' "${UBAD_LINE[$i]}" "${UBAD_WHY[$i]}"
 	done
+	if [[ -n ${GATE-${TOOLBOX_DRY:-}${TOOLBOX_READONLY:-}} ]]; then
+		printf '\n  health: nothing was confirmed (dry run or read-only mode)\n' >&2
+		return 1
+	fi
 	if [[ ! -t 0 ]]; then
 		printf '\n  health: --trust asks on a terminal; nothing was confirmed\n' >&2
 		return 1
@@ -5723,7 +5859,7 @@ custom_run() { # Enter on a custom check: run it now, output shown
 	say "${DI}expect ${U_EXP[$i]} · timeout ${U_TMO[$i]} s · ${U_SEV[$i]} when it fails${R}"
 	printf '\n'
 	if [[ ${U_KIND[$i]} == cmd ]]; then
-		run_shown ut_tmo "${U_TMO[$i]}" bash -c "${U_TGT[$i]}"
+		run_read ut_tmo "${U_TMO[$i]}" bash -c "${U_TGT[$i]}"
 	fi
 	say "${DI}(the result is evaluated by a re-run of the check)${R}"
 	RET_SCAN=custom RET_CUS=$n
@@ -5734,6 +5870,10 @@ do_editfile() { # E : checks.conf or custom.conf in the editor
 	local f=$HL_CONF rc
 	((SHEET == 2)) && f=$HL_CUSTOM
 	t_open "Edit ${f##*/}"
+	gate "edit $f" || {
+		term_close
+		return
+	}
 	if [[ ! -e $f ]]; then
 		# Start from the documented template rather than an empty file.
 		if ((SHEET == 2)); then hl_custom_text >"$f" 2>/dev/null; else hl_conf_text >"$f" 2>/dev/null; fi
@@ -5813,7 +5953,7 @@ do_clear() { # c : forget the history
 	say "$HL_STATE/history  ($H_N runs recorded)"
 	say "Sparklines and the \"since\" times start over. The last report stays."
 	printf '\n'
-	if confirm_yes "  Clear it? [y/N] "; then
+	if confirm_yes "  Clear it? [y/N] " && gate "clear $HL_STATE/history"; then
 		: >"$HL_STATE/history" 2>/dev/null
 		H_N=0 HL_WSTR=""
 		H_KEY=() H_SINCE=() H_ST=() H_VALS=() H_STR=()
@@ -5861,6 +6001,7 @@ sched_put() { # install (or replace) the scheduled --check ; 1 + a printed reaso
 	[[ $HL_CONF != "$SCRIPT_DIR/checks.conf" ]] && extra+=(--conf "$HL_CONF")
 	[[ $HL_CUSTOM != "$SCRIPT_DIR/custom.conf" ]] && extra+=(--custom "$HL_CUSTOM")
 	[[ $HL_STATE != "$SCRIPT_DIR/state" ]] && extra+=(--state "$HL_STATE")
+	gate "schedule the health check every $HL_EVERY min" || return 1
 	sc_backend
 	case $SC_BE in
 	crontab)
@@ -6033,7 +6174,7 @@ hook_test() { # T on 05 : feed the current report to the notify hook, output sho
 	t_open "Test the notify hook"
 	if [[ $HL_HOOK == @* ]]; then say "The current report goes to the notify channel:"; else say "The current report goes to the stdin of:"; fi
 	printf '\n    %s%s%s\n\n' "$B" "$HL_HOOK" "$R"
-	if confirm_yes "  Run it now? [y/N] "; then
+	if confirm_yes "  Run it now? [y/N] " && gate "run the notify hook"; then
 		hl_worst_word
 		if [[ $HL_HOOK == @* ]]; then
 			if hl_channel "$(hl_report plain)" "" force; then say "${GR}sent${R}"; else say "${RE}not sent: $NT_ERR${R}"; fi
@@ -6050,7 +6191,7 @@ hook_test() { # T on 05 : feed the current report to the notify hook, output sho
 
 sched_run_now() {
 	t_open "Run the check now"
-	run_shown bash "$SELF_ABS" --check --conf "$HL_CONF" --custom "$HL_CUSTOM" --state "$HL_STATE"
+	run_read bash "$SELF_ABS" --check --conf "$HL_CONF" --custom "$HL_CUSTOM" --state "$HL_STATE"
 	say "${DI}exit code $RC: 0 ok, 1 warning, 2 critical${R}"
 	RET_SCAN=full
 	term_close
@@ -6219,6 +6360,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		shift
 	done
 	((HL_JSON)) && [[ -z $HL_MODE ]] && HL_MODE=list
+	[[ -n ${_TUI_LIB_LOADED:-} ]] && load_settings # readonly= counts without the TUI too
 	case $HL_MODE in
 	help)
 		usage

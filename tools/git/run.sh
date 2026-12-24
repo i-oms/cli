@@ -3816,7 +3816,7 @@ do_housekeeping() { # K on 01 : gc / count-objects / reflog-expire menu
 		if ((RC == 0)); then term_close "gc done" "$GR"; else term_close "gc failed — see output above" "$RE"; fi
 		;;
 	[cC]*)
-		run_shown git -C "$CUR" count-objects -v
+		run_read git -C "$CUR" count-objects -v
 		if ((RC == 0)); then term_close "counted" "$GR"; else term_close "count failed" "$RE"; fi
 		;;
 	[eE]*)
@@ -3968,6 +3968,7 @@ gt_is_url() { # text -> 0 when it looks like something git can clone
 
 gt_roots_header() { # make roots.conf with its schema comment when missing
 	[[ -e $ROOTS_FILE ]] && return 0
+	gate "create $ROOTS_FILE" || return 1
 	printf '%s\n' "# Repos — folders searched for git repositories, one per line:" \
 		"#   path|depth     (depth = folder levels searched, default ${DEF_DEPTH})" \
 		"# ~ means your home folder. Lines starting with # are ignored." >"$ROOTS_FILE"
@@ -3984,6 +3985,7 @@ gt_add_root() { # path depth : append to roots.conf (0 when added)
 			return 1
 		fi
 	done
+	gate "add $1 to $ROOTS_FILE" || return 1
 	gt_roots_header || return 1
 	printf '%s|%s\n' "$1" "$2" >>"$ROOTS_FILE" || return 1
 	printf '  %s✔ added to %s%s\n' "$GR" "$ROOTS_FILE" "$R"
@@ -4132,7 +4134,7 @@ do_add() { # i on 01, 02, 06 : add a folder to scan, or clone a URL into one
 	if gt_is_url "$v"; then
 		gt_mask "$v"
 		dest="${folder%/}/$name"
-		mkdir -p -- "$folder" 2>/dev/null
+		[[ -n $GATE ]] || mkdir -p -- "$folder" 2>/dev/null
 		printf '\n'
 		cargs=(clone)
 		[[ $csingle == y ]] && cargs+=(--single-branch)

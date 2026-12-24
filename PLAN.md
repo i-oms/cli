@@ -136,6 +136,7 @@ said plainly; the task is removed from this file.
 
 | #     | Task                                 | Size   | Needs |
 | ----- | ------------------------------------ | ------ | ----- |
+| X3    | Scriptable actions (`toolbox nginx enable SITE`) | L | — |
 | R8    | Remote mode (`toolbox @host <tool>`) | L      | —     |
 | R9    | New tool `updates`                   | L      | —     |
 | R10   | New tool `k8s`                       | L      | —     |

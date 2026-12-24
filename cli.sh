@@ -74,6 +74,22 @@ require_lib() {
 	exit 1
 }
 
+# The gate (lib/tui.sh) for what this script changes itself. 1 = a dry run or
+# read-only mode stopped it; the caller then returns `cli_gate_rc`: 0 after a
+# dry run (it did what was asked), 1 when read-only mode refused.
+cli_gate() { # text
+	if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
+		# `update` must still repair a copy without lib/. A mode that was asked
+		# for, or a settings file that names one, stops it: nothing here reads them.
+		[[ -z ${TOOLBOX_DRY:-}${TOOLBOX_READONLY:-} ]] || require_lib
+		[[ ! -e $SETTINGS_FILE ]] || { [[ -r $SETTINGS_FILE ]] && ! grep -q readonly "$SETTINGS_FILE"; } || require_lib
+		return 0
+	fi
+	load_settings
+	gate "$1"
+}
+cli_gate_rc() { [[ ${GATE:-} == dry ]]; }
+
 # --- Module metadata --------------------------------------------------------
 # Read a tool.conf without executing it: name, desc, entry and group in one
 # pass, into CF_NAME / CF_DESC / CF_ENTRY / CF_GROUP / CF_NEEDS (the first line of each
@@ -194,6 +210,10 @@ Usage: ./cli.sh <command> [args...]
   completion SHELL  print the Tab completion line for bash or zsh
   version           print the version
   help              show this help
+
+Options for every command and tool:
+  --dry-run         show and log each change without making it
+  --read-only       refuse every change (always: readonly=1 in settings.conf)
 
 With no arguments in a terminal, the interactive toolbox opens.
 Tools live in tools/<name>/ and are described by tool.conf.
@@ -445,6 +465,33 @@ notify_secret() { # var prompt : hidden from a terminal, else a line of stdin
 	printf -v "$1" '%s' "${v%$'\r'}"
 }
 
+notify_open() { # the libraries and the channels -> NT_* ; 1 = said why not
+	need_util || return 1
+	# shellcheck source=lib/notify.sh
+	. "$ROOT/lib/notify.sh" || return 1
+	nt_init "$ROOT"
+	nt_load && return 0
+	printf 'notify: %s\n' "$NT_ERR" >&2
+	return 1
+}
+
+notify_name_ok() { # name : free and well formed, else NT_ERR ; 2 = malformed
+	NT_ERR="a name is letters, digits, dot, dash and underscore"
+	[[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 2
+	NT_ERR="$1 exists already; remove it first"
+	! nt_find "$1"
+}
+
+notify_put() { # name kind options target : add a checked channel to notify.conf
+	NT_NAME+=("$1") NT_KIND+=("$2") NT_OPT+=("$3") NT_TGT+=("$4")
+	if ! nt_save; then
+		printf 'notify: %s\n' "$NT_ERR" >&2
+		return 1
+	fi
+	act_log 0 "notify add $1 $2"
+	printf 'Saved. Try it with: ./cli.sh notify test %s\n' "$1"
+}
+
 cmd_notify() { # [list | add | test | send | remove] ...
 	local sub=${1:-list} name=${2:-} i rc opt="" w tgt tok body
 	case $sub in
@@ -464,14 +511,7 @@ cmd_notify() { # [list | add | test | send | remove] ...
 		return 2
 	fi
 	require_lib
-	need_util || return 1
-	# shellcheck source=lib/notify.sh
-	. "$ROOT/lib/notify.sh" || return 1
-	nt_init "$ROOT"
-	if ! nt_load; then
-		printf 'notify: %s\n' "$NT_ERR" >&2
-		return 1
-	fi
+	notify_open || return 1
 	if [[ $sub != list && $sub != add ]] && ! nt_find "$name"; then
 		printf 'notify: no channel named %s\n' "$name" >&2
 		return 2
@@ -495,14 +535,11 @@ cmd_notify() { # [list | add | test | send | remove] ...
 		printf '\n'
 		;;
 	add)
-		if [[ ! $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-			printf 'notify: a name is letters, digits, dot, dash and underscore\n' >&2
-			return 2
-		fi
-		if nt_find "$name"; then
-			printf 'notify: %s exists already; remove it first\n' "$name" >&2
-			return 1
-		fi
+		notify_name_ok "$name" || {
+			rc=$?
+			printf 'notify: %s\n' "$NT_ERR" >&2
+			return $rc
+		}
 		case " $NT_KINDS " in *" $3 "*) ;; *)
 			printf 'notify: unknown kind; one of: %s\n' "$NT_KINDS" >&2
 			return 2
@@ -527,6 +564,10 @@ cmd_notify() { # [list | add | test | send | remove] ...
 		command) w="Command (gets the message on stdin)" ;;
 		*) w="Web address" ;;
 		esac
+		cli_gate "add the channel $name to notify.conf" || {
+			cli_gate_rc
+			return
+		}
 		notify_secret tgt "  $w: "
 		if ((tok)); then
 			notify_secret w "  Access token: "
@@ -536,15 +577,13 @@ cmd_notify() { # [list | add | test | send | remove] ...
 			printf 'notify: %s\n' "$NT_ERR" >&2
 			return 2
 		fi
-		NT_NAME+=("$name") NT_KIND+=("$3") NT_OPT+=("$opt") NT_TGT+=("$tgt")
-		if ! nt_save; then
-			printf 'notify: %s\n' "$NT_ERR" >&2
-			return 1
-		fi
-		act_log 0 "notify add $name $3"
-		printf 'Saved. Try it with: ./cli.sh notify test %s\n' "$name"
+		notify_put "$name" "$3" "$opt" "$tgt" || return
 		;;
 	remove)
+		cli_gate "remove the channel $name" || {
+			cli_gate_rc
+			return
+		}
 		if [[ ${3:-} != --yes ]]; then
 			if [[ ! -t 0 ]]; then
 				printf 'notify: add --yes to remove %s without a terminal\n' "$name" >&2
@@ -562,6 +601,9 @@ cmd_notify() { # [list | add | test | send | remove] ...
 		printf 'Removed %s.\n' "$name"
 		;;
 	test | send)
+		# Read-only mode still sends: an alert changes nothing on this machine.
+		load_settings
+		[[ $GATE != dry ]] || gate "send a message to $name" || return 0
 		if [[ $sub == test ]]; then
 			nt_send "$name" "Test from ${HOSTNAME:-the toolbox}" "The channel $name works." info force
 		else
@@ -586,6 +628,93 @@ cmd_notify() { # [list | add | test | send | remove] ...
 		return $rc
 		;;
 	esac
+}
+
+# The Notify row of the toolbox settings: the same work on an action screen.
+notify_row() { # -> SET_XVAL, what the settings row says
+	SET_XVAL=("not readable")
+	notify_open 2>/dev/null || return 0
+	case ${#NT_NAME[@]} in
+	0) SET_XVAL=(none) ;;
+	1) SET_XVAL=("1 channel") ;;
+	*) SET_XVAL=("${#NT_NAME[@]} channels") ;;
+	esac
+}
+
+nf_live() { # the fields that do not apply are hidden
+	local add=0 v
+	[[ $act == add ]] && add=1
+	form_off ch $add
+	for v in name kind tgt min quiet; do form_off "$v" $((1 - add)); done
+	[[ $kind == ntfy || $kind == webhook ]] || add=0
+	form_off tok $((1 - add))
+}
+
+nf_check() { # -> opt, the options of the new channel
+	[[ $act == add ]] || return 0
+	notify_name_ok "$name" || {
+		form_bad name "$NT_ERR"
+		return 1
+	}
+	nt_check "$kind" "$tgt" "" || {
+		form_bad tgt "$NT_ERR"
+		return 1
+	}
+	[[ $quiet =~ ^[0-9]{1,5}$ ]] || {
+		form_bad quiet "minutes, 0 to 99999"
+		return 1
+	}
+	opt="min=$min quiet=$quiet"
+	[[ $kind == ntfy || $kind == webhook ]] || return 0
+	[[ -z $tok ]] && return 0
+	[[ $tok != *[[:space:]]* ]] && nt_check "$kind" "$tgt" "token=$tok" || {
+		form_bad tok "a character a token cannot have"
+		return 1
+	}
+	opt+=" token=$tok"
+}
+
+notify_screen() { # Enter on the Notify row
+	local act=add ch="" name="" kind="" tgt="" min="" quiet="" tok="" opt="" names i rc
+	stamping=0 # term_open stops run_tui's background jobs
+	UPD_CHECKING=0
+	UPD_MANUAL=0
+	term_open "Notify channels"
+	if ! notify_open; then
+		term_close "channels not readable" "$RE"
+		return
+	fi
+	names=""
+	for ((i = 0; i < ${#NT_NAME[@]}; i++)); do names+="${names:+|}${NT_NAME[$i]}"; done
+	cmd_notify list
+	form_new
+	form_add act "do" pick "" "" "add${names:+|test|remove}"
+	form_add ch "channel" pick "" "" "$names"
+	form_add name "name" text "" "letters, digits, dot, dash, underscore"
+	form_add kind "kind" pick "" "" "${NT_KINDS// /|}"
+	form_add tgt "target" secret "" "web address, mail address or command; hidden, it is a secret"
+	form_add min "from level" pick ok "send this level and above" "ok|info|warn|crit"
+	form_add quiet "quiet" text 15 "minutes before the same title is sent again, 0 = always"
+	form_add tok "token" secret "" "access token, when the server wants one; hidden"
+	form_run Continue nf_check nf_live || {
+		term_close "unchanged"
+		return
+	}
+	case $act in
+	add)
+		cli_gate "add the channel $name to notify.conf" && notify_put "$name" "$kind" "$opt" "$tgt"
+		;;
+	*) cmd_notify "$act" "$ch" ;;
+	esac
+	rc=$?
+	case $act:$rc in
+	add:0) term_close "$name added" "$GR" ;;
+	test:0) term_close "sent to $ch" "$GR" ;;
+	remove:0) term_close "$ch removed" "$GR" ;;
+	remove:*) term_close "$ch not removed" "$YE" ;;
+	*) term_close "$act failed" "$RE" ;;
+	esac
+	notify_row
 }
 
 cmd_log() { # [N] : the newest N lines of the action log (lib/tui.sh act_log)
@@ -998,6 +1127,10 @@ cmd_install() {
 	fi
 	parse_install_args "$@" || return 2
 	BIN=${BIN:-$(installed_bindir "$NAME" || pick_bindir)}
+	cli_gate "write $BIN/$NAME, its Tab completion and a PATH line" || {
+		cli_gate_rc
+		return
+	}
 	mkdir -p "$BIN" 2>/dev/null || {
 		printf 'cli: cannot create %s\n' "$BIN" >&2
 		return 1
@@ -1060,6 +1193,12 @@ cmd_uninstall() {
 	# the shim must also be the one that starts *this* folder's cli.sh.
 	local via_shim=0 ans=""
 	if [[ -n ${TOOLBOX_SHIM:-} ]] && shim_owned "$TOOLBOX_SHIM" && shim_runs_here "$TOOLBOX_SHIM"; then via_shim=1; fi
+	((via_shim)) && ans=", its PATH line and (once confirmed) $ROOT"
+	cli_gate "remove $target$ans" || {
+		cli_gate_rc
+		return
+	}
+	ans=""
 	rm -f "$target" || return 1
 	printf '\n  Removed %s\n' "$target"
 	remove_completion "$NAME"
@@ -1233,6 +1372,12 @@ cmd_update() {
 		printf 'cli: %s is not a git checkout, so it cannot update itself\n' "$ROOT" >&2
 		printf 'cli: clone the repository instead of copying the folder.\n' >&2
 		return 1
+	fi
+
+	if ((! check)) && ! cli_gate "update this checkout to ${want:-the latest version tag}"; then
+		printf '  ./cli.sh update --check shows what is new.\n'
+		cli_gate_rc
+		return
 	fi
 
 	local ref refname old behind ahead dirty
@@ -1560,6 +1705,7 @@ SEARCHING=0
 HELP=0
 SETTINGS=0
 SET_ROW=0
+SET_XLAB=(Notify)
 TOAST=""
 TOASTC=""
 COUNT=0
@@ -2096,10 +2242,11 @@ handle_ev() {
 
 	if ((SETTINGS)); then
 		case "$EV" in
-		UP | KEY:k) ((SET_ROW > 0)) && SET_ROW=$((SET_ROW - 1)) || SET_ROW=2 ;;
-		DOWN | KEY:j) ((SET_ROW < 2)) && SET_ROW=$((SET_ROW + 1)) || SET_ROW=0 ;;
-		LEFT | KEY:h) change_setting -1 ;;
-		RIGHT | KEY:l | TAB | ENTER) change_setting 1 ;;
+		UP | KEY:k) ((SET_ROW > 0)) && SET_ROW=$((SET_ROW - 1)) || SET_ROW=3 ;;
+		DOWN | KEY:j) ((SET_ROW < 3)) && SET_ROW=$((SET_ROW + 1)) || SET_ROW=0 ;;
+		LEFT | KEY:h) ((SET_ROW > 2)) || change_setting -1 ;;
+		ENTER) if ((SET_ROW > 2)); then notify_screen; else change_setting 1; fi ;;
+		RIGHT | KEY:l | TAB) ((SET_ROW > 2)) || change_setting 1 ;;
 		KEY:s | ESC) SETTINGS=0 ;;
 		EOF | CTRLC) return 1 ;;
 		KEY:Q) return 1 ;;
@@ -2145,6 +2292,7 @@ handle_ev() {
 	KEY:s)
 		SETTINGS=1
 		HELP=0
+		notify_row
 		;;
 	KEY:\?)
 		HELP=$((! HELP))
@@ -2248,6 +2396,18 @@ run_tui() {
 
 # --- Entry ------------------------------------------------------------------
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+	# --dry-run / --read-only: before or after any command, for every tool.
+	args=()
+	while (($#)); do
+		case $1 in
+		--dry-run) export TOOLBOX_DRY=1 ;;
+		--read-only) export TOOLBOX_READONLY=1 ;;
+		*) args+=("$1") ;;
+		esac
+		shift
+	done
+	set -- ${args[@]+"${args[@]}"}
+	[[ -n ${_TUI_LIB_LOADED:-} ]] && gate_set
 	case "${1:-}" in
 	list | ls)
 		if [[ ${2:-} == --json ]]; then
@@ -2289,7 +2449,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		shift
 		cmd_install "$@"
 		rc=$?
-		((rc == 0)) && stamp_release
+		((rc == 0)) && [[ -z ${GATE:-} ]] && stamp_release
 		exit $rc
 		;;
 	uninstall)
@@ -2302,7 +2462,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		cmd_update "$@"
 		rc=$?
 		# HEAD may have moved to a new release: re-stamp the version.
-		stamp_release
+		[[ -n ${GATE:-} ]] || stamp_release
 		exit $rc
 		;;
 	"")

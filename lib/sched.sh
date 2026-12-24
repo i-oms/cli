@@ -120,8 +120,21 @@ sc_cmd() { # script args... -> SC_CRON (and SC_WIN on Windows)
 	fi
 }
 
+sc_gate() { # 1 in a dry run or read-only mode (lib/tui.sh "The gate"); works without that library
+	local v on=${GATE:-}
+	if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
+		for v in "${TOOLBOX_DRY:-}" "${TOOLBOX_READONLY:-}"; do
+			case $v in "" | 0 | no | off | false) ;; *) on=1 ;; esac
+		done
+	fi
+	[[ -n $on ]] || return 0
+	printf 'nothing was changed: dry run or read-only mode\n' >&2
+	return 1
+}
+
 sc_cron_put() { # tag schedule command : add or replace the tagged line
 	local cur
+	sc_gate || return 1
 	cur=$(sc_cron_without "$1")
 	{
 		[[ -n $cur ]] && printf '%s\n' "$cur"
@@ -132,6 +145,7 @@ sc_cron_put() { # tag schedule command : add or replace the tagged line
 sc_win_put() { # tag tr schedule-args... : create (or replace) the task
 	local tag=$1 tr=$2
 	shift 2
+	sc_gate || return 1
 	MSYS_NO_PATHCONV=1 schtasks.exe /Create /F "$@" /TN "$tag" /TR "$tr"
 }
 
@@ -148,6 +162,7 @@ sc_daily() { # tag HH MM script args... : one daily run at HH:MM local time
 }
 
 sc_remove() { # tag
+	sc_gate || return 1
 	sc_backend
 	case $SC_BE in
 	schtasks)

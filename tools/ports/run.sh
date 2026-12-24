@@ -1663,6 +1663,7 @@ do_view() { # v
 
 save_watch_add() { # target label
 	local d=${WATCH_FILE%/*}
+	gate "add $1 to $WATCH_FILE" || return 1
 	[[ -d $d ]] || mkdir -p "$d" 2>/dev/null
 	if [[ ! -e $WATCH_FILE ]]; then
 		printf '# Watched ports for the ports tool: target|label  (target = port or host:port)\n' >"$WATCH_FILE" || return 1
@@ -1737,6 +1738,7 @@ do_unwatch() { # d on CHECK
 	action_busy && return
 	sel_gi || return
 	local t=${W_TGT[$GI]} line tmp n=0 tg
+	gate "remove $t from $WATCH_FILE" || return
 	tmp="$WATCH_FILE.tmp.$$"
 	: >"$tmp" || {
 		toast "could not write $WATCH_FILE" "$RE"
@@ -1849,7 +1851,7 @@ do_sudo() { # S : rescan through sudo (every owner visible)
 	}
 	term_open "Rescan as root"
 	printf '  %sThe scan runs through sudo -n so other users'"'"' sockets show their owners.%s\n\n' "$DI" "$R"
-	if run_shown sudo -v; then
+	if run_read sudo -v; then
 		SUDO_SCAN=1
 		term_close "rescanning as root — S again goes back" "$GR"
 	else

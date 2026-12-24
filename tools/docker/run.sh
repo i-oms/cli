@@ -2212,6 +2212,12 @@ do_clear_logs() { # x : measure, confirm, empty container log files
 		;;
 	esac
 	term_open "Clear container logs — $scope"
+	# Only the download of a missing helper image is a change here.
+	if [[ -n $GATE ]] && ! dk image inspect "$LOG_IMAGE" >/dev/null 2>&1; then
+		gate "pull $LOG_IMAGE, which measures the logs"
+		term_close
+		return
+	fi
 	printf '  %sMeasuring with a short-lived %s container (pulled once if missing)…%s\n\n' "$DI" "$LOG_IMAGE" "$R"
 	log_root
 	local out rc line id kb total=0 n=0
@@ -2239,7 +2245,7 @@ do_clear_logs() { # x : measure, confirm, empty container log files
 	kb_human "$total"
 	printf '\n  %s%s in %s container log(s).%s\n' "$B" "$KBH" "$n" "$R"
 	printf '  The log history shown by docker logs is deleted; new output keeps being\n  logged. Containers keep running.\n\n'
-	if confirm_yes "  Clear these logs? [y/N] "; then
+	if confirm_yes "  Clear these logs? [y/N] " && gate "clear container logs: $scope"; then
 		out=$(log_helper clear "${ids[@]}" 2>&1)
 		rc=$?
 		act_log "$rc" "clear container logs: $scope"

@@ -1935,7 +1935,7 @@ guard_run() { # verb unit (open terminal) -> 0 to go ahead
 			printf '  %sTesting the sshd config first…%s\n' "$DI" "$R"
 			local sb=sshd
 			command -v sshd >/dev/null 2>&1 || sb=/usr/sbin/sshd
-			if ! run_shown as_root "$sb" -t; then
+			if ! run_read as_root "$sb" -t; then
 				printf '  %sThe sshd config test failed — not touching the service.%s\n' "$RE" "$R"
 				return 1
 			fi
@@ -2252,7 +2252,7 @@ do_logs() { # L : the selection's whole log, opened at its newest lines
 		;;
 	launchd)
 		term_open "Logs — $u  (Ctrl-C stops)"
-		run_shown log stream --style compact --predicate "process == \"${u##*.}\" OR subsystem == \"$u\""
+		run_read log stream --style compact --predicate "process == \"${u##*.}\" OR subsystem == \"$u\""
 		term_close
 		;;
 	windows)
@@ -2440,7 +2440,7 @@ do_verify() { # T
 			return
 		}
 		term_open "Verify — ${u%.service}"
-		if run_shown sda verify "$p"; then
+		if run_read sda verify "$p"; then
 			printf '  %sno problems found.%s\n' "$GR" "$R"
 			term_close "✔ ${u%.service}: unit file ok" "$GR"
 		else
@@ -2449,12 +2449,12 @@ do_verify() { # T
 		;;
 	openrc)
 		term_open "Verify — $u"
-		if run_shown sh -n "$p"; then term_close "✔ $u: script syntax ok" "$GR"; else term_close "✖ $u: script has errors" "$RE"; fi
+		if run_read sh -n "$p"; then term_close "✔ $u: script syntax ok" "$GR"; else term_close "✖ $u: script has errors" "$RE"; fi
 		;;
 	launchd)
 		[[ -n $p ]] || return
 		term_open "Verify — $u"
-		if run_shown plutil -lint "$p"; then term_close "✔ $u: plist ok" "$GR"; else term_close "✖ $u: plist has errors" "$RE"; fi
+		if run_read plutil -lint "$p"; then term_close "✔ $u: plist ok" "$GR"; else term_close "✖ $u: plist has errors" "$RE"; fi
 		;;
 	sysv)
 		[[ -n $p ]] || {
@@ -2463,7 +2463,7 @@ do_verify() { # T
 		}
 		term_open "Verify — $u"
 		local ok=1
-		run_shown sh -n "$p" || ok=0
+		run_read sh -n "$p" || ok=0
 		if [[ ! -x $p ]]; then
 			printf '  %s%s is not executable (chmod +x fixes it).%s\n' "$YE" "$p" "$R"
 			ok=0
@@ -2537,7 +2537,7 @@ do_edit() { # e : an override that survives package updates
 			return
 			;;
 		esac
-		run_shown plutil -lint "$f" || {
+		run_read plutil -lint "$f" || {
 			term_close "✖ the plist does not parse — not reloaded" "$RE"
 			return
 		}
@@ -2572,7 +2572,7 @@ do_edit() { # e : an override that survives package updates
 			return
 			;;
 		esac
-		if ! run_shown sh -n "$f"; then
+		if ! run_read sh -n "$f"; then
 			term_close "saved — but the init script has syntax errors" "$RE"
 			return
 		fi
@@ -2661,14 +2661,14 @@ do_menu() { # Enter on a service : status, then an actions menu
 	fi
 	term_open "${V_NAME[$i]}"
 	case $BK in
-	systemd) run_shown sd status --no-pager -n 10 -l "$u" ;;
-	openrc) run_shown rc-service "$u" status ;;
+	systemd) run_read sd status --no-pager -n 10 -l "$u" ;;
+	openrc) run_read rc-service "$u" status ;;
 	launchd)
 		ld_domain
 		launchctl print "$LDD/$u" 2>&1 | sed -n '1,25p'
 		;;
-	windows) run_shown wsc queryex "$u" ;;
-	sysv) run_shown service "$u" status ;;
+	windows) run_read wsc queryex "$u" ;;
+	sysv) run_read service "$u" status ;;
 	esac
 	while :; do
 		printf '\n'
@@ -3029,8 +3029,8 @@ do_new() { # i : a new service from a template
 		[[ $SCOPE == user ]] && rl+=(--user)
 		[[ $SCOPE == system ]] && rl=(as_root "${rl[@]}")
 		run_shown "${rl[@]}" daemon-reload
-		if command -v systemd-analyze >/dev/null 2>&1; then
-			run_shown sda verify "$file" || printf '  %ssee the warnings above (the unit is written).%s\n' "$YE" "$R"
+		if [[ -z $GATE ]] && command -v systemd-analyze >/dev/null 2>&1; then
+			run_read sda verify "$file" || printf '  %ssee the warnings above (the unit is written).%s\n' "$YE" "$R"
 		fi
 		ask a "  Enable at boot and start it now? [Y/n] "
 		if [[ $a != [nN]* ]]; then
@@ -3048,7 +3048,7 @@ do_new() { # i : a new service from a template
 		;;
 	sysv)
 		run_shown w_root "$file" chmod 755 "$file"
-		run_shown sh -n "$file" || printf '  %sthe init script has syntax errors (it is written).%s\n' "$YE" "$R"
+		[[ -n $GATE ]] || run_read sh -n "$file" || printf '  %sthe init script has syntax errors (it is written).%s\n' "$YE" "$R"
 		ask a "  Start it at boot and start it now? [Y/n] "
 		if [[ $a != [nN]* ]]; then
 			sv_boot_argv "$N_NAME" on
@@ -3058,7 +3058,7 @@ do_new() { # i : a new service from a template
 		fi
 		;;
 	launchd)
-		run_shown plutil -lint "$file"
+		[[ -n $GATE ]] || run_read plutil -lint "$file"
 		ask a "  Load and start it now? [Y/n] "
 		if [[ $a != [nN]* ]]; then
 			ld_domain
@@ -3151,13 +3151,15 @@ do_remove() { # d : remove a service you created (never a vendor one)
 			return
 		fi
 		local bf
-		if bf=$(win_backup "$u"); then
+		if [[ -n $GATE ]]; then
+			: # nothing is deleted, so nothing is saved
+		elif bf=$(win_backup "$u"); then
 			printf '  %s%s%s\n\n' "$DI" "$bf" "$R"
 		else
 			printf '  %scould not save a backup — continuing.%s\n\n' "$YE" "$R"
 		fi
 		run_shown wsc stop "$u"
-		win_stop_wait "$u"
+		[[ -n $GATE ]] || win_stop_wait "$u"
 		if run_shown wsc delete "$u"; then term_close "✔ $u deleted" "$GR"; else term_close "✖ sc delete failed" "$RE"; fi
 		return
 	fi

@@ -3012,6 +3012,7 @@ arm_rollback() { # -> ARMED=1 and REST; 1 when no safety net could be set up
 
 disarm() { # stop this change's timer (every timer when no change is on screen); 1 = too late, it fired
 	local f rc=1
+	gate "stop the undo timer" || return 1
 	if [[ -n $TOKEN ]]; then
 		rm -- "$TOKEN" 2>/dev/null </dev/null && rc=0
 		rm -f -- "${TOKEN%.token}.at"
@@ -3122,7 +3123,7 @@ apply_change() { # label risky : preview PLAN, confirm, run (with the undo timer
 		return 1
 	fi
 	printf '\n'
-	if ((risky)); then
+	if ((risky)) && [[ -z $GATE ]]; then
 		if ! arm_rollback; then
 			printf '  %sCould not set up the automatic undo.%s\n' "$YE" "$R"
 			if ! confirm_yes "  Apply without the safety net? [y/N] "; then
@@ -3762,7 +3763,7 @@ do_backup() { # B
 	[[ -n $EXT ]] || return
 	bk_label
 	term_open "Back up — $BKL" # first: mkdir, date and cygpath below are forks
-	mkdir -p "$BACKUP_DIR" 2>/dev/null || {
+	[[ -n $GATE ]] || mkdir -p "$BACKUP_DIR" 2>/dev/null || {
 		printf '  %sCannot create %s%s\n' "$RE" "$BACKUP_DIR" "$R"
 		term_close "cannot create $BACKUP_DIR" "$RE"
 		return
@@ -3778,7 +3779,7 @@ do_backup() { # B
 		printf '  %sSaved %s%s\n' "$DI" "$f" "$R"
 		term_close "✔ backup saved: ${f##*/}" "$GR"
 	else
-		rm -f -- "$f"
+		[[ -n $GATE ]] || rm -f -- "$f"
 		term_close "✖ backup failed" "$RE"
 	fi
 }
@@ -3834,7 +3835,7 @@ del_backup() { # index
 	[[ -f $f ]] || return
 	term_open "Delete a backup"
 	printf '  %s\n\n' "$f"
-	if confirm_yes "  Delete it? [y/N] "; then
+	if confirm_yes "  Delete it? [y/N] " && gate "rm $f"; then
 		rm -f -- "$f" "${f%.v4}.v6"
 		term_close "✔ backup deleted" "$GR"
 	else
@@ -3878,6 +3879,10 @@ do_new_preset() {
 		term_close "cancelled"
 		return
 	}
+	gate "add preset $n to $PRESETS_FILE" || {
+		term_close
+		return
+	}
 	printf '%s|%s|%s\n' "$n" "${d//|/}" "${r//|/}" >>"$PRESETS_FILE" || {
 		term_close "could not write $PRESETS_FILE" "$RE"
 		return
@@ -3894,7 +3899,7 @@ del_preset() {
 		return
 	}
 	term_open "Delete preset — ${PR_NAME[$i]}"
-	if ! confirm_yes "  Delete it from presets.conf? [y/N] "; then
+	if ! { confirm_yes "  Delete it from presets.conf? [y/N] " && gate "delete preset ${PR_NAME[$i]}"; }; then
 		term_close "cancelled"
 		return
 	fi
@@ -4142,7 +4147,7 @@ do_log() { # L : the whole firewall log, opened at its newest lines
 		fi
 		;;
 	macos)
-		run_shown log stream --style syslog --predicate 'process == "socketfilterfw"'
+		run_read log stream --style syslog --predicate 'process == "socketfilterfw"'
 		;;
 	esac
 	term_close

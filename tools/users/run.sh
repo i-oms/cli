@@ -2107,6 +2107,7 @@ us_ak_read() { # file -> AKL (its lines; empty when it does not exist)
 
 us_ak_write() { # user gid file : AKL -> the file (backup kept, owner, 0600, .ssh 0700)
 	local u=$1 g=$2 f=$3 d=${3%/*} tmp st own=0
+	gate "write $f" || return 1
 	tmp=$(mktemp "${TMPDIR:-/tmp}/us-ak.XXXXXX") || return 1
 	if ((${#AKL[@]})); then printf '%s\n' "${AKL[@]}" >"$tmp"; else : >"$tmp"; fi
 	st=$(date +%Y%m%d-%H%M%S)
@@ -2291,7 +2292,7 @@ us_sudo_install() { # file-name rule-line : checked with visudo, installed 0440,
 	tmp=$(mktemp "${TMPDIR:-/tmp}/us-sudo.XXXXXX") || return 1
 	printf '# written by cli-toolbox users\n%s\n' "$rule" >"$tmp"
 	printf '\n  %s%s%s\n\n' "$TX" "$rule" "$R"
-	if ! run_shown as_root visudo -c -f "$tmp"; then
+	if ! run_read as_root visudo -c -f "$tmp"; then
 		rm -f -- "$tmp"
 		printf '  %sThe rule does not parse — nothing installed.%s\n' "$RE" "$R"
 		return 1
@@ -2329,7 +2330,7 @@ us_sudo_install() { # file-name rule-line : checked with visudo, installed 0440,
 		return 1
 	}
 	rm -f -- "$tmp"
-	if ! run_shown as_root visudo -c; then
+	if ! run_read as_root visudo -c; then
 		printf '  %sThe sudoers configuration failed its check.%s\n' "$RE" "$R"
 		us_sudo_undo "$t" "$old"
 		return 1
@@ -3509,7 +3510,7 @@ do_rootscan() { # S
 	fi
 	term_open "Read as root"
 	printf '  %sshadow, sudoers, other accounts'"'"' keys and the auth log need root.%s\n\n' "$DI" "$R"
-	if run_shown sudo -v; then
+	if run_read sudo -v; then
 		SUDO_SCAN=1
 		term_close "reading as root" "$GR"
 	else

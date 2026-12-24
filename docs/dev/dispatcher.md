@@ -96,7 +96,7 @@ ends with `ck_end`. It never asks and needs no terminal. "Could not look" is
 through to the plain list would exit 0. `check.sh` runs all of them. Two older
 forms differ and stay, since scripts use them: `logs` (1 = over the threshold,
 2 = bad search, 3 = no source) and `health` (same codes, its own metric names;
-it has its own checks and does not call the tools').
+it has its own checks, and asks backup, ssl, docker and cron for theirs).
 
 **Action log.** `run_shown` and `quick` (`lib/tui.sh`) record what they ran
 through `act_log` into `actions.log` at the root: `time|tool|exit|command`,
@@ -104,6 +104,14 @@ through `act_log` into `actions.log` at the root: `time|tool|exit|command`,
 write of a process. Only `SHOWN` is logged, masked once more by `act_mask`. A
 change made any other way is not logged. `TOOLBOX_NO_LOG=1` (set by
 `check-frames.sh`) turns it off, `TOOLBOX_LOG_FILE` moves it.
+
+**Dry run and read-only.** `--dry-run` and `--read-only` are taken out of the
+arguments wherever they stand and exported as `TOOLBOX_DRY=1` /
+`TOOLBOX_READONLY=1`, so every tool sees them; the gate is in `lib/tui.sh`
+(DESIGN.md §6). `install`, `uninstall`, `update` and `notify add` / `remove`
+ask it through `cli_gate`: a dry run then exits 0, a refusal 1. `update
+--check` still fetches. Alerts (`nt_send`) are held back by a dry run only. Without
+`lib/tui.sh`, `update` still runs unless a mode was asked for.
 
 **Notifications.** `lib/notify.sh` (`nt_*`, data library, needs `lib/util.sh`)
 sends to the channels in `notify.conf`: `name|kind|options|target`, the target

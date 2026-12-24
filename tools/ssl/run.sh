@@ -606,6 +606,7 @@ acct_get() { # VAR -> AGV ; 1 when unset or empty
 
 acct_put() { # VAR VALUE : SAVED_VAR='VALUE' in account.conf ("" removes both forms)
 	local n=$1 v=$2 line x put=0 tmp
+	gate "write $ACCT" || return 1
 	mkdir -p -- "$ACME_HOME" 2>/dev/null || return 1
 	tmp="$ACCT.tmp.$$"
 	(umask 077 && : >"$tmp") || return 1
@@ -1507,6 +1508,7 @@ cred_collect() { # provider-index mode : fill EXP_N/EXP_V; mode ask = type them 
 
 cred_save_acme() { # EXP_N/EXP_V -> account.conf
 	local i
+	gate "write $ACCT" || return 1
 	for ((i = 0; i < ${#EXP_N[@]}; i++)); do
 		acct_put "${EXP_N[$i]}" "${EXP_V[$i]}" || {
 			act_log 1 "write $ACCT"
@@ -1582,7 +1584,7 @@ pv_forget() { # d on the DNS sheet
 	printf '  Removes the saved values from %s' "$ACCT"
 	((PV_HASINI[i])) && printf '\n  and %s' "$LE_DIR/${PV_ID[$i]}.ini"
 	printf '.\n  %sCertificates that use %s then cannot renew on their own.%s\n\n' "$YE" "${PV_NAME[$i]}" "$R"
-	if ! confirm_yes "  Forget it? [y/N] "; then
+	if ! { confirm_yes "  Forget it? [y/N] " && gate "remove the ${PV_NAME[$i]} key from $ACCT"; }; then
 		printf '  cancelled — nothing changed.\n'
 		term_close "cancelled"
 		return
@@ -2143,11 +2145,11 @@ le_view() {
 	need_eng_of "$i" || return
 	term_open "${LE_NAME[$i]}"
 	if [[ ${LE_ENG[$i]} == certbot ]]; then
-		run_shown as_root certbot certificates --cert-name "${LE_NAME[$i]}"
+		run_read as_root certbot certificates --cert-name "${LE_NAME[$i]}"
 	else
 		ecc_flag "$i"
-		run_shown acme_cmd --info -d "${LE_NAME[$i]}" ${ECCF[@]+"${ECCF[@]}"}
-		if [[ $OSSL == ok && -r ${LE_CERT[$i]} ]] && confirm_yes "  Show the certificate itself? [y/N] "; then
+		run_read acme_cmd --info -d "${LE_NAME[$i]}" ${ECCF[@]+"${ECCF[@]}"}
+		if [[ $OSSL == ok && -r ${LE_CERT[$i]} ]] && GATE_READ=1 confirm_yes "  Show the certificate itself? [y/N] "; then
 			page cert_text "${LE_CERT[$i]}"
 		fi
 	fi
@@ -2242,7 +2244,7 @@ acme_install_body() { # main ecc dir reload : acme.sh --install-cert (prints)
 		return 1
 	fi
 	ask rl "  reload command (empty: none) " "$rdef"
-	mkdir -p -- "$dir" 2>/dev/null || {
+	[[ -n $GATE ]] || mkdir -p -- "$dir" 2>/dev/null || {
 		printf '  %s✖ cannot create %s (run as root, or pick a folder of yours)%s\n' "$RE" "$dir" "$R"
 		return 1
 	}
@@ -2395,7 +2397,7 @@ le_dry() { # T
 	fi
 	need_eng_of "$GI" || return
 	term_open "Renewal dry run — ${LE_NAME[$GI]}"
-	if run_shown as_root certbot renew --dry-run --cert-name "${LE_NAME[$GI]}"; then
+	if run_read as_root certbot renew --dry-run --cert-name "${LE_NAME[$GI]}"; then
 		term_close "dry run passed" "$GR"
 	else
 		term_close "dry run failed" "$RE"
@@ -2480,7 +2482,7 @@ setup_run() { # row id
 	certbot)
 		term_open "certbot"
 		if [[ -n $CB_VER ]]; then
-			run_shown as_root certbot plugins
+			run_read as_root certbot plugins
 			printf '  %sGoDaddy for certbot: pip install certbot-dns-godaddy (into certbot'"'"'s\n  Python). acme.sh has GoDaddy built in.%s\n' "$DI" "$R"
 		else
 			printf '  certbot is not installed. Install it with the system'"'"'s packages:\n\n'

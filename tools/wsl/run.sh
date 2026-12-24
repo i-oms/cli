@@ -1515,7 +1515,7 @@ do_export() { # E : to NAME.tar, written as .part and renamed
 	[[ -n ${D_KB[$DX]} ]] && kb_human "${D_KB[$DX]}" && printf '  %sdisk %s — the .tar is about the size of the files in it.%s\n' "$DI" "$KBH" "$R"
 	printf '\n'
 	win_path "$f.part"
-	if run_shown nt_nopc wsl.exe --export "$n" "$WP" && mv -- "$f.part" "$f"; then
+	if run_shown nt_nopc wsl.exe --export "$n" "$WP" && [[ -z $GATE ]] && mv -- "$f.part" "$f"; then
 		printf '  saved %s\n' "$f"
 		term_close "$n exported to $f" "$GR"
 	else
@@ -1609,7 +1609,7 @@ do_move() { # m : move a distro to another folder (wsl.exe --manage --move)
 		}
 	else
 		printf '  %s%s does not exist — it will be created%s\n' "$DI" "$dst" "$R"
-		mkdir -p -- "$dst" || {
+		[[ -n $GATE ]] || mkdir -p -- "$dst" || {
 			printf '  %sCannot create it.%s\n' "$RE" "$R"
 			term_close "move cancelled" "$YE"
 			return
@@ -1687,7 +1687,7 @@ do_import() { # I : a .tar as a new distro
 		term_close "import cancelled" "$YE"
 		return
 	fi
-	mkdir -p -- "$dir" || {
+	[[ -n $GATE ]] || mkdir -p -- "$dir" || {
 		term_close "cannot create $dir" "$RE"
 		return
 	}
@@ -1784,6 +1784,10 @@ do_kali_install() { # I on the KALI sheet : method A (wsl --install, K5) + B (.w
 	for ((i = 0; i < ${#PF_TEXT[@]}; i++)); do
 		[[ ${PF_TEXT[i]%%|*} == warn ]] && printf '  %s! %s%s\n' "$YE" "${PF_TEXT[i]#*|}" "$R"
 	done
+	gate "install $kn into $kd" || {
+		term_close
+		return
+	}
 	mkdir -p -- "$kd" || {
 		term_close "cannot create $kd" "$RE"
 		return
@@ -2087,6 +2091,10 @@ kali_ensure_running() { # i : start the distro if it is stopped; 0 running, 1 de
 	}
 	printf '\n'
 	if run_shown nt_nopc wsl.exe -d "$n" -e true; then
+		if [[ -n $GATE ]]; then # still stopped: the steps after it need it running
+			term_close
+			return 1
+		fi
 		D_RUN[$i]=1
 		return 0
 	fi
@@ -2345,7 +2353,7 @@ kali_after_unregister() { # distro base : K11 step 3 — report leftovers, offer
 	done
 	if ((${#imgs[@]})); then
 		printf '\n  %s%d downloaded Kali image(s) in %s%s\n' "$TX" "${#imgs[@]}" "$KCD" "$R"
-		if confirm_yes "  Delete them (a new install downloads again)? [y/N] "; then
+		if confirm_yes "  Delete them (a new install downloads again)? [y/N] " && gate "delete ${#imgs[@]} image(s) in $KCD"; then
 			if rm -f -- "${imgs[@]}" "$KCD/SHA256SUMS"; then msg+=", cached images deleted"; else msg+=", could not delete the cached images"; fi
 		fi
 	fi
@@ -2685,6 +2693,10 @@ wt_check() { # guid count : WL still parses as a list and holds that guid that m
 }
 
 wt_commit() { # file : back the file up, then write WL into it; WT_ERR on failure
+	gate "write $1" || {
+		WT_ERR="nothing was written"
+		return 1
+	}
 	wt_backup "$1" || {
 		WT_ERR="could not back up $1 — nothing written"
 		return 1
@@ -2894,6 +2906,10 @@ do_edit() { # e / Enter on config
 	term_open "Edit — /etc/wsl.conf in $n"
 	((D_RUN[K_DI[i]])) || printf '  %s%s starts for this.%s\n' "$DI" "$n" "$R"
 	# As root, with the distro's own editor (nano when there, else vi).
+	gate "edit /etc/wsl.conf in $n" || {
+		term_close
+		return
+	}
 	wsl_tty -d "$n" -u root -e sh -c 'if command -v nano >/dev/null 2>&1; then exec nano /etc/wsl.conf; fi; exec vi /etc/wsl.conf'
 	act_log $? "wsl -d $n: edit /etc/wsl.conf"
 	term_close "wsl.conf of $n — restart it (t twice) to apply"
@@ -3025,7 +3041,7 @@ do_kali_sessions() { # S on the KALI sheet : start/stop/reconnect/status/kill/pa
 		fi
 		;;
 	status)
-		run_shown nt_nopc wsl.exe -d "$n" -u "$u" -e kex --status
+		run_read nt_nopc wsl.exe -d "$n" -u "$u" -e kex --status
 		term_close "Win-KeX status of $n" "$MU"
 		;;
 	kill)

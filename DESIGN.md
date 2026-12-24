@@ -207,7 +207,9 @@ Global: 2-cell left margin (`"  "`), 1-cell right margin, content width
   with a final `…` row, so the box never crosses the last row.
 - Settings: 3 rows (Accent, Colors, Layout) plus a dim hint row; active row gets
   a `▌` marker and bold label; values shown as `◀ value ▶`; width
-  `max(30, longest line + 4)` clamped to `cols - 4`.
+  `max(30, longest line + 4)` clamped to `cols - 4`. A script may add rows below
+  them (`SET_XLAB` / `SET_XVAL`): no `◀ ▶`, `Enter` opens an action screen and
+  the hint row says so. Only the dispatcher does (`Notify`, the alert channels).
 - Update available: the same centered box naming the current and new version
   and the update command. Drawn below Help/Settings and hidden while
   searching; where the caller shows it, it is modal (the first key dismisses
@@ -932,12 +934,28 @@ all/none  d remove all`; in compact layout the counter becomes
   | `colors` | `auto` `truecolor` `256` `16`           | `auto`   |
   | `layout` | `auto` `comfortable` `compact`          | `auto`   |
   | `prod`   | host name patterns, by hand only        | none     |
+  | `readonly` | `1` refuses every change, by hand only | off      |
 
 - **Production host.** When `prod` matches (or `TOOLBOX_PROD=1`), `hdr_ver`
   adds a bold coral `PROD` after the version, in every header; without room it
   replaces the version and is never dropped. Every yes to a yes / no question
   (`confirm_yes`, `ask … [y/N]`) then also needs the host's short name typed
   (`prod_typed`). Always ask through these two functions.
+- **Dry run and read-only.** `TOOLBOX_DRY=1` / `--dry-run` shows and logs a
+  change without making it; `TOOLBOX_READONLY=1` / `--read-only` / `readonly=1`
+  refuses it, and wins. `hdr_ver` adds an amber (`YE`) `dry` or `read-only`
+  beside `PROD`, with the same never-dropped rule. The gate fails closed:
+  - `run_shown`, `quick`, `run_tty`, `w_root`, `edit_file` and the writers of
+    `lib/sched.sh` stop by themselves. In a dry run `run_shown` returns 0, so
+    the commands after it are shown too; the others return 1.
+  - A command that only reads runs through `run_read`, or gets the prefix
+    `GATE_READ=1` (`quick`, `edit_file` on a scratch file, `confirm_yes` for a
+    question that leads to no change).
+  - Code that changes something directly asks first:
+    `gate "what it would do" || return 1`. `./check-gate.sh` fails otherwise.
+  - Follow-up work that needs the change to have happened looks at `$GATE`.
+  - Own settings, caches, history and the action log are still written; what the
+    user keeps in a tool (jobs, bookmarks, saved queries) is not.
 
 - Write the file only when something actually changes; tolerate a read-only
   directory (silently skip persistence, keep the live change).

@@ -1609,6 +1609,10 @@ commit_open() { # tmp : in the open terminal — backup, write (sudo when needed
 		rm -f -- "$tmp"
 		return 1
 	fi
+	gate "write $HF" || {
+		rm -f -- "$tmp"
+		return 1
+	}
 	if ! hf_backup; then
 		printf '  %sCould not back up %s to %s — nothing written.%s\n' "$RE" "$HF" "$BACKUP_DIR" "$R"
 		rm -f -- "$tmp"
@@ -1645,6 +1649,10 @@ commit_job() { # tmp : the quick write as a job body (fresh check, backup, copy)
 
 commit_quick() { # tmp message : write without leaving the TUI when no root is needed
 	local tmp=$1 msg=$2 tip=""
+	gate "write $HF — $msg" || {
+		rm -f -- "$tmp"
+		return 1
+	}
 	if can_write; then
 		# cksum, mkdir, date, cp, rm: 6-8 forks, seconds on Windows — so the
 		# whole write runs behind the spinner; job_collect's act branch toasts
@@ -2040,7 +2048,7 @@ do_remove() { # d
 		local b=${B_FILE[$((GI - 3))]}
 		term_open "Delete a backup"
 		printf '  %s\n\n' "$b"
-		confirm_yes "  Delete this backup? [y/N] " || {
+		confirm_yes "  Delete this backup? [y/N] " && gate "rm $b" || {
 			term_close "kept"
 			return
 		}
@@ -2336,9 +2344,9 @@ do_import() { # I : names from a file or URL into a group
 		;;
 	https://*)
 		if command -v curl >/dev/null 2>&1; then
-			run_shown curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 52428800 -o "$tmp" "$src"
+			run_read curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 52428800 -o "$tmp" "$src"
 		elif command -v wget >/dev/null 2>&1; then
-			run_shown wget -q -T 120 -O "$tmp" "$src"
+			run_read wget -q -T 120 -O "$tmp" "$src"
 		else
 			printf '  %sneither curl nor wget is installed.%s\n' "$RE" "$R"
 			false
@@ -2512,6 +2520,10 @@ do_profile_save() { # p
 	fi
 	ask note "  note         (optional) "
 	note=${note//|/!}
+	gate "save profile $name" || {
+		term_close
+		return
+	}
 	mkdir -p "$PROFILE_DIR" || {
 		term_close "cannot create $PROFILE_DIR" "$RE"
 		return
@@ -2539,7 +2551,7 @@ do_profile_save() { # p
 remove_profile() { # profile index
 	local i=$1 idx="$PROFILE_DIR/index.conf" tmp line
 	term_open "Delete profile ${P_NAME[$i]}"
-	confirm_yes "  Delete profile ${P_NAME[$i]}? [y/N] " || {
+	confirm_yes "  Delete profile ${P_NAME[$i]}? [y/N] " && gate "delete profile ${P_NAME[$i]}" || {
 		term_close "kept"
 		return
 	}

@@ -3269,7 +3269,7 @@ elev_setup() { # before a read in the open terminal: sudo for unreadable files, 
 	done
 	((need)) || return 0
 	printf '  %sSome of these files are readable by root only.%s\n' "$DI" "$R"
-	if run_shown sudo -v; then LG_ELEV=n; else printf '  %sunreadable files are skipped.%s\n' "$YE" "$R"; fi
+	if run_read sudo -v; then LG_ELEV=n; else printf '  %sunreadable files are skipped.%s\n' "$YE" "$R"; fi
 	printf '\n'
 }
 
@@ -3475,6 +3475,7 @@ save_result() { # tmp-file target : copy through target.part, never over an exis
 		return 1
 	fi
 	d=${dst%/*}
+	gate "write $dst" || return 1
 	[[ -d $d ]] || mkdir -p -- "$d" 2>/dev/null || {
 		printf '  %scannot create %s%s\n' "$RE" "$d" "$R"
 		return 1
@@ -3499,6 +3500,7 @@ sq_header() {
 
 conf_put() { # file new-line [old-line] : append, or replace / delete (new-line "") the old line
 	local file=$1 new=$2 old=${3:-} line tmp found=0
+	gate "write $file" || return 1
 	if [[ -z $old ]]; then
 		if [[ ! -e $file ]]; then
 			if [[ $file == "$SEARCH_FILE" ]]; then
@@ -4208,15 +4210,15 @@ do_info() { # v : everything about the source, in the open terminal
 		fi
 		;;
 	journal)
-		run_shown journalctl --disk-usage
+		run_read journalctl --disk-usage
 		if [[ -n $f ]] && command -v systemctl >/dev/null 2>&1; then
-			run_shown systemctl status --no-pager -n 0 "$f" | lg_clean
+			run_read systemctl status --no-pager -n 0 "$f" | lg_clean
 		fi
 		;;
-	docker) run_shown dk inspect --format 'driver {{.HostConfig.LogConfig.Type}}  options {{.HostConfig.LogConfig.Config}}  file {{.LogPath}}' "$f" ;;
+	docker) run_read dk inspect --format 'driver {{.HostConfig.LogConfig.Type}}  options {{.HostConfig.LogConfig.Config}}  file {{.LogPath}}' "$f" ;;
 	event)
-		run_shown nt_nopc wevtutil gl "$f" | lg_clean
-		run_shown nt_nopc wevtutil gli "$f" | lg_clean
+		run_read nt_nopc wevtutil gl "$f" | lg_clean
+		run_read nt_nopc wevtutil gli "$f" | lg_clean
 		;;
 	*) printf '  The macOS unified log: log show / log stream.\n' ;;
 	esac
@@ -4368,6 +4370,10 @@ do_edit_conf() { # E : watch.conf (SOURCES) or searches.conf (SEARCHES) in the e
 		return
 	}
 	t_open "Edit — $f"
+	gate "edit $f" || {
+		term_close
+		return
+	}
 	if [[ ! -e $f ]]; then
 		if [[ $f == "$SEARCH_FILE" ]]; then
 			sq_header >"$f" 2>/dev/null
@@ -4411,7 +4417,7 @@ do_sudo() { # S : read through sudo -n (root-only files, the whole journal)
 	}
 	t_open "Scan as root"
 	printf '  %sThe scans then read through sudo -n: root-only folders and files, every unit'"'"'s journal.%s\n\n' "$DI" "$R"
-	if run_shown sudo -v; then
+	if run_read sudo -v; then
 		SUDO_SCAN=1
 		DIRTY=1
 		term_close "scanning as root — S again goes back" "$GR"

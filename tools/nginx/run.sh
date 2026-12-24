@@ -1298,7 +1298,7 @@ apply_flow() {
 	}
 	printf '\n  %sTesting the config…%s\n' "$DI" "$R"
 	test_cmd
-	if ! run_shown "${TC[@]}"; then
+	if ! run_read "${TC[@]}"; then
 		printf '  %sThe config test failed — nothing was reloaded. Fix it (e edit) and press R.%s\n' "$YE" "$R"
 		APPLIED="test failed — not reloaded"
 		return 1
@@ -1527,7 +1527,7 @@ service_toggle() {
 		term_open "nginx — $verb"
 		if [[ $verb == start ]]; then
 			test_cmd
-			run_shown "${TC[@]}" || {
+			run_read "${TC[@]}" || {
 				printf '  %sThe config test failed — not starting.%s\n' "$YE" "$R"
 				term_close "config test failed — not started" "$RE"
 				return
@@ -1549,7 +1549,7 @@ do_reload() { # R : test, then reload only when it passed
 	if svc_needs_root || [[ -n $SUDO && $TEST != ok ]]; then
 		term_open "Test + reload"
 		test_cmd
-		if ! run_shown "${TC[@]}"; then
+		if ! run_read "${TC[@]}"; then
 			printf '  %sThe config test failed — nothing was reloaded.%s\n' "$YE" "$R"
 			term_close "config test failed — not reloaded" "$RE"
 			return
@@ -1566,7 +1566,7 @@ do_test() { # T : the config test, output shown
 	action_busy && return
 	term_open "Config test"
 	test_cmd
-	if run_shown "${TC[@]}"; then term_close "config test passed" "$GR"; else term_close "config test failed — see the output" "$RE"; fi
+	if run_read "${TC[@]}"; then term_close "config test passed" "$GR"; else term_close "config test failed — see the output" "$RE"; fi
 }
 
 do_dump() { # nginx -T in a pager

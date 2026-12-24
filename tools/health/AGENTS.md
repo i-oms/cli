@@ -78,7 +78,18 @@ failed auto-start services, top process, reboot flags, local accounts), plus
 `pt_collect` + `pt_risk` (`lib/ports.sh`), `docker ps -a` through `dk`,
 certbot `live/*/cert.pem` and acme.sh certificates through two `openssl`
 starts for all of them, `sshd_config`, and the backup tool's
-`state/*.last` (read only — the backup tool is never run).
+`state/*.last`.
+
+**The tools' own checks.** For `backup`, `certs`, `docker` and `tasks` health
+also runs `tools/<backup|ssl|docker|cron>/run.sh --check --json` (read-only) as
+one more probe (`hl_tool_run`; `hl_tool` parses it). The tool decides the state,
+passed on as the row's floor; the numbers, thresholds, overrides and mutes stay
+health's, so ssl is asked with `SSL_WARN=0 SSL_CRIT=0` and only adds its renewal
+findings. The scheduled health check itself (`HL_TAG`) is never counted as a
+failed job: it exits 1 or 2 whenever it finds something. No toolbox around the
+folder: health judges alone, as below, and backup falls back to 48 / 168 hours.
+A tool that gives no answer in time: the same, the note says so, and a backup
+that did not fail is `unknown`. Fixtures: a `tool_NAME` file.
 
 **Detail panes.** Every sheet's inner pane pairs its numbers with one shared
 graphic from `lib/tui.sh` (DESIGN.md §5 "Meter" / "Threshold ruler" /
@@ -109,8 +120,8 @@ failed (services), `zombies` 5 / 50, `hog_mem` 50 / 80 % of RAM, `hog_cpu`
 `reboot`, `uptime` 180 days, `certs` 21 / 7 days left per certificate (ssl),
 `firewall` off (firewall), `sshd` weak settings (users), `ports` risky
 listeners on every interface (ports), `docker` restarting / unhealthy /
-exited with an error 1 / 5 (docker), `backup` 48 / 168 hours since each
-job's last run, failed = critical (backup), `tasks` failed timers / tasks
+exited with an error 1 / 5 (docker), `backup` the backup tool's
+verdict per job, no age limit of its own (backup), `tasks` failed jobs / timers / tasks
 (cron), `logins` 20 / 200 failed logins (users), `accounts` 14 / 3 days to
 a password or account expiry (users), `authkeys` 1 / - weak keys, DSA or
 RSA < 2048 = critical (users), `sudoers` 1 / - rules (users), `nopass` 1 / 1

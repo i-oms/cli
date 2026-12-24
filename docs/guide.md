@@ -156,7 +156,8 @@ toolbox disk --check --quiet || echo "look at the disks"
 Name one or more things to check only those; a name that does not exist is
 "unknown", never "ok". Add `--json` for one JSON object and
 `--notify CHANNEL` to send problems to a [channel](#notifications). `health
---check` covers the whole machine, and `logs --check` counts your saved
+--check` covers the whole machine (backups, certificates, Docker and scheduled
+jobs with the answers of the tools above), and `logs --check` counts your saved
 searches (there 1 = over a threshold, 2 = a bad search). `net` and `ports`
 contact the hosts you watch. The other tools have nothing to check and exit 3.
 
@@ -179,6 +180,35 @@ On a machine that matches (or with `TOOLBOX_PROD=1`), every header shows a red
 `PROD`, and answering yes to a question also needs the host's name typed.
 Keys that act without asking (starting a container, for example) still do.
 
+## Dry run and read-only mode
+
+```sh
+toolbox --dry-run           # look around, press anything: changes are shown, not made
+toolbox docker --dry-run    # the same for one tool
+toolbox --read-only         # changes are refused
+```
+
+A dry run asks its questions as usual, then shows the command instead of
+running it and records it in the action log with the status `dry`. Read-only
+mode stops earlier, at the question. To keep a machine read-only, put
+`readonly=1` in `settings.conf` in the toolbox folder; `TOOLBOX_DRY=1` and
+`TOOLBOX_READONLY=1` do the same as the options. Read-only wins when both are
+on. The header shows an amber `dry` or `read-only`.
+
+- Shells, editors, agents and other programs a tool would hand the terminal to
+  are not opened: the toolbox cannot know what you would change in them.
+- Scheduled runs count too: with `readonly=1`, `backup --run` does nothing,
+  fails with exit 1 and writes "skipped" to the job's log.
+- Checks you wrote yourself (`cmd` lines of `health`, HTTP checks of `net`) are
+  still run: they are meant to look, not to change. `health`'s notify command
+  is not run; a channel (`@NAME`, `--notify`) is held back by a dry run only.
+- The toolbox still writes its own settings, caches, history and action log.
+- In a dry run a later step can look different from a real run, because the
+  step before it did not happen.
+- This guards against mistakes, not against people: whoever can edit
+  `settings.conf` can switch it off. A `settings.conf` the toolbox may not
+  read counts as read-only.
+
 ## Notifications
 
 A channel is a place the toolbox can send an alert to: ntfy (phone), Slack,
@@ -191,6 +221,9 @@ toolbox notify test ops
 echo "nightly import failed" | toolbox notify send ops "Import" crit
 toolbox notify                          # the channels, secrets hidden
 ```
+
+The same in the toolbox screen: <kbd>s</kbd>, the `Notify` row, <kbd>Enter</kbd>
+to list, add, test and remove channels.
 
 `health` uses one when its notify hook (sheet 05) is `@ops`: a scheduled run
 that finds a new problem sends the report there. The same title goes out at
@@ -347,6 +380,7 @@ cli.sh               entry point: picker, table, dispatch, install, update
 bootstrap.sh         one-command installer (fetch, then cli.sh install)
 check-theme.sh       guard: no tool may redefine a shared UI function
 check-keys.sh        guard: no shortcut key may be bound twice or hidden
+check-gate.sh        guard: no change may bypass dry-run / read-only mode
 check.sh             one command for every fast check (also runs in CI)
 lib/tui.sh           shared TUI runtime: palette, helpers, keys, terminal
 lib/ports.sh         shared socket-table parser (ports, firewall, proc)

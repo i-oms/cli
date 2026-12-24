@@ -2076,6 +2076,11 @@ do_new_peer() { # i : a key pair, a [Peer] in the config, the client config show
 		wg_shown "$WG" set "${T_IF[$ti]}" peer "$pub" preshared-key "$VP_TD/psk" allowed-ips "$a/32" ||
 			printf '  %sThe config has the peer; t down and up applies it.%s\n' "$YE" "$R"
 	fi
+	if ((GATE_HIT)); then # the peer was not added: no config to hand out
+		vp_td_rm
+		term_close
+		return
+	fi
 	f=$VP_TD/client.conf
 	(umask 077 && : >"$f")
 	{
@@ -2102,7 +2107,7 @@ do_new_peer() { # i : a key pair, a [Peer] in the config, the client config show
 			printf '  saved %s (0600)\n' "$a"
 		fi
 	fi
-	if declare -F ut_clip >/dev/null && confirm_yes "  Copy it to the clipboard? [y/N] "; then
+	if declare -F ut_clip >/dev/null && GATE_READ=1 confirm_yes "  Copy it to the clipboard? [y/N] "; then
 		ut_clip "$(<"$f")" && printf '  copied (%s)\n' "$UT_CLIPW"
 	fi
 	vp_td_rm
@@ -2159,7 +2164,7 @@ do_view() { # v / Enter on a config : secrets masked
 	local cp=$CP
 	term_open "View — ${C_NAME[$CI]}"
 	if [[ ! -r $cp ]] && needs_sudo && [[ -z $FX ]]; then
-		run_shown sudo -v || {
+		run_read sudo -v || {
 			term_close "sudo failed — cannot read $cp" "$RE"
 			return
 		}
@@ -2212,8 +2217,12 @@ do_rotate() { # K : a new private key for the tunnel; every peer must update
 			printf '  %sThe config has the new key; t down and up applies it.%s\n' "$YE" "$R"
 	fi
 	vp_td_rm
+	if ((GATE_HIT)); then # this key was never installed: do not hand it out
+		term_close
+		return
+	fi
 	printf '\n  new public key   %s%s%s\n' "$B" "$pub" "$R"
-	if declare -F ut_clip >/dev/null && confirm_yes "  Copy it to the clipboard? [y/N] "; then
+	if declare -F ut_clip >/dev/null && GATE_READ=1 confirm_yes "  Copy it to the clipboard? [y/N] "; then
 		ut_clip "$pub" && printf '  copied (%s)\n' "$UT_CLIPW"
 	fi
 	term_close "$n has a new key — update its peers" "$GR"
@@ -2326,7 +2335,7 @@ do_ping() { # p / Enter on a peer
 		}
 		PT=$a
 	fi
-	if [[ $VP_OS == windows ]]; then run_shown ping -n 3 "$PT"; else run_shown ping -c 3 "$PT"; fi
+	if [[ $VP_OS == windows ]]; then run_read ping -n 3 "$PT"; else run_read ping -c 3 "$PT"; fi
 	term_close "ping done"
 }
 
@@ -2382,7 +2391,7 @@ do_sudo() { # S : cache sudo so the scan can read root-only data
 	need_fx_off || return
 	term_open "Rescan as root"
 	printf '  %sThe scan reads wg show and the config folder through sudo -n while sudo stays cached.%s\n\n' "$DI" "$R"
-	if run_shown sudo -v; then term_close "rescanning as root" "$GR"; else term_close "sudo failed — still your own view" "$RE"; fi
+	if run_read sudo -v; then term_close "rescanning as root" "$GR"; else term_close "sudo failed — still your own view" "$RE"; fi
 }
 
 activate() { # Enter / o / second click

@@ -124,10 +124,17 @@ js_close() {
 	printf '\n}\n'
 }
 
-ut_kids() { # pid -> KIDS, its descendants (empty where ps shows no parents, e.g. busybox)
+ut_kids() { # pid -> KIDS, its descendants
+	KIDS=$(ps -ef 2>/dev/null | ut_kids_of "$1")
+	# No ps, or one that shows no parents (busybox): Linux has them in /proc.
+	# "pid (name) state ppid ...", and the name may hold spaces.
+	[[ -n $KIDS ]] || KIDS=$(cat /proc/[0-9]*/stat 2>/dev/null | awk '{ p = $1; sub(/^.*\) /, ""); print "-", p, $2 }' | ut_kids_of "$1")
+}
+
+ut_kids_of() { # pid : the descendants in a process list on stdin
 	# pid and ppid are the first two numbers side by side: a Windows user name
 	# may hold spaces, so their column is not fixed.
-	KIDS=$(ps -ef 2>/dev/null | awk -v root="$1" '
+	awk -v root="$1" '
 		{ for (i = 2; i < NF; i++) if ($i ~ /^[0-9]+$/ && $(i + 1) ~ /^[0-9]+$/) { par[$i] = $(i + 1); break } }
 		END {
 			want[root] = 1
@@ -135,7 +142,7 @@ ut_kids() { # pid -> KIDS, its descendants (empty where ps shows no parents, e.g
 				more = 0
 				for (c in par) if (!(c in want) && (par[c] in want)) { want[c] = 1; more = 1; printf "%s ", c }
 			} while (more)
-		}')
+		}'
 }
 
 ut_tmo() { # secs cmd... : run with a watchdog (macOS has no timeout); 124 on timeout

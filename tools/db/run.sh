@@ -2683,6 +2683,10 @@ do_new_conn() {
 		sr_is "$eng" && d=""
 		[[ $eng == typesense || $eng == meili ]] && u=""
 	fi
+	gate "add $name to $DB_CONF" || {
+		term_close
+		return
+	}
 	if [[ ! -e $DB_CONF ]]; then
 		printf '%s\n' "$DB_CONF_HEAD" >"$DB_CONF" || {
 			term_close "cannot write ${DB_CONF}" "$RE"
@@ -2704,7 +2708,7 @@ do_remove_conn() {
 	fi
 	term_open "Remove connection — $n"
 	printf '  Only the line in %s goes; the server and its data are untouched.\n\n' "${DB_CONF##*/}"
-	if ! confirm_yes "  Remove $n? [y/N] "; then
+	if ! { confirm_yes "  Remove $n? [y/N] " && gate "remove $n from $DB_CONF"; }; then
 		term_close "cancelled"
 		return
 	fi
@@ -3480,7 +3484,7 @@ do_dump() { # D
 	term_open "Dump — ${C_NAME[$CI]}${db:+ / $db}${sch:+ / $sch}${tbl:+ / ${T_NAME[$tbl]}}"
 	ask dir "  save to folder " "$DB_DUMP_DIR"
 	[[ $dir == "~/"* ]] && dir="$HOME/${dir#\~/}"
-	mkdir -p -- "$dir" 2>/dev/null || {
+	[[ -n $GATE ]] || mkdir -p -- "$dir" 2>/dev/null || {
 		term_close "cannot create $dir" "$RE"
 		return
 	}
@@ -3586,6 +3590,11 @@ do_dump() { # D
 		run_shown db_client "$CI" "" x ".backup '$part'"
 		;;
 	esac
+	if ((GATE_HIT)); then
+		RETURN_SCAN=none
+		term_close
+		return
+	fi
 	rc=$RC
 	# mysql prints no header for an empty result: write the column names, so
 	# an empty table exports as a header-only file instead of "failed".
@@ -4537,7 +4546,7 @@ q_editor() { # [text] : the query in the editor -> QE_SQL; 1 when it came back e
 	else
 		printf '%s\n' "$hd" >"$f" || return 1
 	fi
-	edit_file "$f"
+	GATE_READ=1 edit_file "$f"
 	if (($? == 2)); then
 		rm -f -- "$f"
 		return 1
@@ -4595,7 +4604,7 @@ q_run() { # query : guard, run, show and remember it (on the open action screen;
 	if ((DB_READONLY)) && [[ $QCL != read ]]; then
 		printf '  %sRead-only mode is on, and this changes data:%s\n  %s\n' "$YE" "$R" "$QWHY"
 		RETURN_SCAN=none
-		term_close "not run — read-only mode is on (W turns it off)" "$YE"
+		term_close "not run — read-only mode is on" "$YE"
 		return 1
 	fi
 	tgt=$QDBN
@@ -4626,6 +4635,13 @@ q_run() { # query : guard, run, show and remember it (on the open action screen;
 		fi
 		;;
 	esac
+	local gtx=$sql
+	q_secret "$sql" && gtx="(not shown: it may hold a secret)"
+	[[ $QCL == read ]] || gate "${C_NAME[$CI]}${QDBN:+ / $QDBN}: $gtx" || {
+		RETURN_SCAN=none
+		term_close
+		return 1
+	}
 	bg_dir || {
 		term_close "cannot make a temp folder" "$RE"
 		return 1
@@ -4658,7 +4674,7 @@ q_run() { # query : guard, run, show and remember it (on the open action screen;
 			;;
 		*) confirm_yes "  It changes data after all. Run it without the guard? [y/N] " && ok=1 ;;
 		esac
-		if ((ok)); then
+		if ((ok)) && gate "${C_NAME[$CI]}${QDBN:+ / $QDBN}: $gtx"; then
 			QCL=write
 			act_status "running on ${C_NAME[$CI]}… Ctrl-C cancels"
 			t0=${EPOCHREALTIME:-}
@@ -4785,6 +4801,10 @@ do_query_save() { # w on QUERIES : keep the selected query under a name
 		return
 	fi
 	# A saved query of that name is replaced; a saved one renamed keeps its place.
+	gate "save query $nm in $DB_QUERIES" || {
+		term_close
+		return
+	}
 	local skip=-1
 	for ((j = 0; j < ${#Q_KIND[@]}; j++)); do
 		[[ ${Q_KIND[$j]} == s && ${Q_NAME[$j]} == "$nm" ]] && skip=$j
@@ -4810,7 +4830,7 @@ do_query_del() { # d on QUERIES
 		what="the saved query “${Q_NAME[$GI]}”"
 		term_open "Delete saved query"
 		q_preview "${Q_SQL[$GI]}"
-		if ! confirm_yes "  Delete $what? [y/N] "; then
+		if ! { confirm_yes "  Delete $what? [y/N] " && gate "delete $what"; }; then
 			RETURN_SCAN=none
 			term_close "cancelled"
 			return
@@ -4819,6 +4839,7 @@ do_query_del() { # d on QUERIES
 		if q_write "$GI"; then term_close "deleted" "$GR"; else term_close "could not write $DB_QUERIES" "$RE"; fi
 		return
 	fi
+	gate "delete $what" || return
 	if q_write "$GI"; then
 		build_list
 		toast "history entry deleted" "$GR"
@@ -4879,7 +4900,7 @@ do_query_csv() { # D on QUERIES : the selected query's rows into a CSV / TSV fil
 	q_preview "$QF"
 	ask dir "  save to folder " "$DB_DUMP_DIR"
 	[[ $dir == "~/"* ]] && dir="$HOME/${dir#\~/}"
-	mkdir -p -- "$dir" 2>/dev/null || {
+	[[ -n $GATE ]] || mkdir -p -- "$dir" 2>/dev/null || {
 		term_close "cannot create $dir" "$RE"
 		return
 	}
@@ -4903,6 +4924,10 @@ do_query_csv() { # D on QUERIES : the selected query's rows into a CSV / TSV fil
 }
 
 do_readonly() { # W : read-only mode on / off (this session; DB_READONLY=1 starts with it on)
+	if [[ $GATE == ro ]]; then
+		toast "the whole toolbox is read-only (readonly= in settings.conf or TOOLBOX_READONLY)" "$YE"
+		return
+	fi
 	if ((DB_READONLY)); then DB_READONLY=0; else DB_READONLY=1; fi
 	if ((DB_READONLY)); then
 		toast "read-only mode on — queries that change data are refused (server-side too)" "$GR"
@@ -5701,6 +5726,7 @@ main() {
 	TUI_DWG="DBS-017"
 	shopt -s checkwinsize 2>/dev/null
 	load_settings
+	[[ $GATE == ro ]] && DB_READONLY=1 # W cannot turn it off
 	detect_colors
 	make_blanks
 	detect_os

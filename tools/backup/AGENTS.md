@@ -83,6 +83,10 @@ run, and Windows `C:\` paths stay as written. The scan reads `crontab -l`
 once (and compares the installed schedule → `stale`) or `schtasks /Query
 /FO CSV` once.
 
+In a dry run or read-only mode (DESIGN.md §6) `--run` makes nothing, logs
+`skipped` and exits 1, so a scheduled job shows as not done; `bk_gate` reads
+both variables itself in a lone copy.
+
 **TUI.** Sheets jobs / snapshots (of `SJ`, the job last selected on sheet 01) / log. `IDLE_EVERY=1` + `sheet_idle`: while any job's lock is held, a
 rescan every 5 s shows its end. `Enter` runs through `quick` (background,
 spinner); `R`, restores, deletes, retention and the job form run on an action screen.

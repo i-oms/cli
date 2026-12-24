@@ -1084,7 +1084,7 @@ checks — load, memory and swap, disk and inode fill, read-only or missing
 mounts, failed services, zombies, the top memory and CPU process, time sync,
 pending and security updates, a pending reboot, uptime, TLS certificates
 (certbot, acme.sh), the firewall, sshd settings, risky public ports, Docker
-containers, the last result of every backup job, failed timers and tasks,
+containers, every backup job (failed, late, damaged), failed cron jobs, timers and tasks,
 failed logins, expiring accounts, weak `authorized_keys`, passwordless and
 full sudo rules, empty passwords, loose modes in `~/.ssh` and a stopped
 fail2ban — and shows them worst first. What an account may not read is

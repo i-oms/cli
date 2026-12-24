@@ -442,6 +442,7 @@ load_watch() {
 
 save_watch() { # rewrite watch.conf from W_* (comments above the first target kept)
 	local i head="" line tmp="${WATCH_FILE}.tmp.$$"
+	gate "write $WATCH_FILE" || return 1
 	if [[ -r $WATCH_FILE ]]; then
 		while IFS= read -r line || [[ -n $line ]]; do
 			line=${line%$'\r'}
@@ -3498,8 +3499,8 @@ do_ping() { # p
 	term_open "Ping — $SH"
 	nk_os
 	case $NOS in
-	win) run_shown nk_w ping -n 4 "$SH" ;;
-	*) run_shown ping -c 4 "$SH" ;;
+	win) run_read nk_w ping -n 4 "$SH" ;;
+	*) run_read ping -c 4 "$SH" ;;
 	esac
 	if ((RC == 0)); then term_close "ping $SH: replies" "$GR"; else term_close "ping $SH: no reply" "$YE"; fi
 }
@@ -3651,14 +3652,14 @@ do_raw() { # v
 			;;
 		7)
 			term_open "Proxy"
-			if [[ $NOS == win ]]; then run_shown nk_w netsh winhttp show proxy; fi
+			if [[ $NOS == win ]]; then run_read nk_w netsh winhttp show proxy; fi
 			printf '  http_proxy=%s\n  https_proxy=%s\n  no_proxy=%s\n' "${http_proxy:-${HTTP_PROXY:-}}" \
 				"${https_proxy:-${HTTPS_PROXY:-}}" "${no_proxy:-${NO_PROXY:-}}"
 			term_close
 			;;
 		*)
 			term_open "${INFO_ROWS[$GI]}"
-			case $NOS in win) run_shown nk_w ipconfig ;; mac) run_shown ifconfig ;; *) run_shown ip -br addr 2>/dev/null || run_shown ifconfig ;; esac
+			case $NOS in win) run_read nk_w ipconfig ;; mac) run_read ifconfig ;; *) run_read ip -br addr 2>/dev/null || run_read ifconfig ;; esac
 			term_close
 			;;
 		esac
@@ -3677,7 +3678,7 @@ raw_dns() { # name type server : the lookup's own output, in the open terminal
 		c=(nslookup "-type=$t" "$n")
 		[[ -n $s ]] && c+=("$s")
 	fi
-	run_shown nk_w "${c[@]}"
+	run_read nk_w "${c[@]}"
 	term_close
 }
 
@@ -3693,13 +3694,13 @@ raw_check() { # index : run the check verbosely in the open terminal
 		nk_opt "$o" insecure 0
 		[[ $OV == 1 ]] && c+=(-k)
 		term_open "HTTP — $t"
-		run_shown nk_w "${c[@]}" "$t"
+		run_read nk_w "${c[@]}" "$t"
 		term_close
 		;;
 	ping)
 		term_open "Ping — $t"
 		nk_os
-		if [[ $NOS == win ]]; then run_shown nk_w ping -n 4 "$t"; else run_shown ping -c 4 "$t"; fi
+		if [[ $NOS == win ]]; then run_read nk_w ping -n 4 "$t"; else run_read ping -c 4 "$t"; fi
 		term_close
 		;;
 	tcp)
@@ -4081,6 +4082,7 @@ do_edit_file() { # E : watch.conf in the editor
 		not_here E "E edits watch.conf (CHECKS sheet)"
 		return
 	}
+	gate "edit $WATCH_FILE" || return
 	[[ -e $WATCH_FILE ]] || printf '%s\n' "$WATCH_HEAD" >"$WATCH_FILE"
 	term_open "Edit — ${WATCH_FILE##*/}"
 	edit_file "$WATCH_FILE"

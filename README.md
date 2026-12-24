@@ -148,6 +148,7 @@ toolbox doctor              # which programs each tool needs: found or missing
 toolbox notify add ops slack # a place to send alerts to (also ntfy, Teams, mail, ...)
 toolbox ssl --check         # problems only; exit 0 ok, 1 warning, 2 critical, 3 unknown
 toolbox log 50              # the last 50 commands the toolbox ran for you
+toolbox --dry-run           # show each change instead of making it (--read-only refuses it)
 toolbox ports --list --json # the same facts as --list, as one JSON object
 ```
 

@@ -2506,6 +2506,10 @@ sr_export() { # D on INDEXES : every document into a JSONL file (*.part, then re
 	db_stamp
 	f="${dir%/}/$SF-$STAMP.jsonl"
 	part="$f.part"
+	gate "write $f" || {
+		term_close
+		return
+	}
 	: >"$part" || {
 		term_close "cannot write $part" "$RE"
 		return
@@ -2615,7 +2619,7 @@ sr_import() { # U on INDEXES : a JSONL file into the index (in pieces)
 	nd=$(<"$tmpd/c.n")
 	db_count "$nd"
 	printf '  %s → %s: %s documents\n\n' "${f##*/}" "$n" "$HN"
-	if ((nd == 0)) || ! confirm_yes "  Import $HN documents into $n? Same ids are replaced. [y/N] "; then
+	if ((nd == 0)) || ! { confirm_yes "  Import $HN documents into $n? Same ids are replaced. [y/N] " && gate "import $HN documents into $n on $CURN"; }; then
 		rm -rf -- "$tmpd"
 		term_close "cancelled"
 		return
@@ -3181,7 +3185,7 @@ sr_new_key() { # body path secret-path : create a key; it goes to the clipboard,
 	else
 		printf '  %sNo clipboard here.%s\n' "$YE" "$R"
 	fi
-	if confirm_yes "  Show it on screen once? [y/N] "; then
+	if GATE_READ=1 confirm_yes "  Show it on screen once? [y/N] "; then
 		printf '\n  %s\n\n' "$sec"
 		ask a "  Enter when it is saved " ""
 	fi

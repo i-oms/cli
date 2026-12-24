@@ -2433,7 +2433,7 @@ write_preview() { # file newfile title : diff, confirm, back up, write -> 0 when
 		sed 's/^/    /' "$nf"
 	fi
 	printf '\n'
-	if ! confirm_yes "  Write it? [y/N] "; then
+	if ! { confirm_yes "  Write it? [y/N] " && gate "write $f"; }; then
 		printf '  cancelled — nothing written.\n'
 		return 1
 	fi
@@ -2545,6 +2545,7 @@ src_file() { # "~/.bashrc:12" -> SFF (file) SFL (line); 1 when not a file:line s
 reg_q() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' reg "$@"; }
 
 reg_broadcast() { # tell running programs the environment changed (setx does it)
+	[[ -z $GATE ]] || return 0
 	MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' setx CTB_ENV_REFRESH 1 >/dev/null 2>&1
 	reg_q delete 'HKCU\Environment' /v CTB_ENV_REFRESH /f >/dev/null 2>&1
 	return 0

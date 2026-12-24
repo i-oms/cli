@@ -9,6 +9,14 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **Dry run and read-only mode.** `toolbox --dry-run` (before or after any
+  command) shows and logs each change without making it; `--read-only`, or
+  `readonly=1` in `settings.conf`, refuses changes. Works in all 23 tools, in
+  `backup --run` and in `install`, `uninstall`, `update` and `notify`.
+- **Notify channels in the toolbox settings** (`s`, the `Notify` row): list,
+  add, test and remove them without the command line.
+- **`check-gate.sh`** fails when a tool changes something without asking the
+  dry-run gate. `check.sh` runs it.
 - **JSON output.** `toolbox <tool> --list --json` prints a tool's facts as one
   JSON object, in all 23 tools; `toolbox list --json` lists the tools, and
   `health` takes `--json` with `--check` and `--report` too.
@@ -61,6 +69,12 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- **`health` asks the tools.** Backups, certificates, Docker and scheduled jobs
+  now get the state that `toolbox <tool> --check` gives. A weekly backup no
+  longer warns after 48 hours, a late one is critical, and so are a restarting
+  container, a stopped Docker engine and a stopped cron service. Failed crontab
+  jobs and certificates that nothing renews are found too. Your own thresholds
+  and mutes still count.
 - **The same task has the same key in every tool** (DESIGN.md §6). The old keys
   are gone, or do what the table there says:
 
@@ -91,6 +105,9 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- Commands with a time limit could run on past it where `ps` is missing or is
+  busybox's (small containers, Alpine).
+- `health` no longer counts its own scheduled check as a failed task.
 - `cron` no longer calls the daemon stopped on systems without `ps`.
 - **Four shortcuts that never ran.** `services`: start at boot was `b`, which
   leaves the tool inside the toolbox; it is `A`. `runners`: GitHub's record of

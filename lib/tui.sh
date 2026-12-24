@@ -341,9 +341,11 @@ spread_to() { # var left_colored left_plain right_colored right_plain width
 # ============================================================================
 load_settings() { # TOOLBOX_THEME_FILE, else SETTINGS_FILE -> ACCENT, COLOR_MODE, DENSITY
 	local f=${TOOLBOX_THEME_FILE:-$SETTINGS_FILE} k v
-	PROD_PAT=""
+	PROD_PAT="" GATE_CONF=""
 	if [[ ! -r $f ]]; then
+		[[ -e $f ]] && GATE_CONF=1 # there, but not for us to read: it may say readonly=
 		prod_set
+		gate_set
 		return 0
 	fi
 	while IFS='=' read -r k v || [[ -n ${k:-} ]]; do
@@ -351,12 +353,62 @@ load_settings() { # TOOLBOX_THEME_FILE, else SETTINGS_FILE -> ACCENT, COLOR_MODE
 		v=${v%$'\r'}
 		case $k in
 		prod) PROD_PAT=$v ;;
+		*readonly*) # typed by hand: spaces around it must not switch it off
+			k=${k//[[:space:]]/}
+			[[ $k == readonly ]] && GATE_CONF=${v//[[:space:]]/}
+			;;
 		accent) [[ $v =~ ^(orange|blue|violet|cyan|green)$ ]] && ACCENT=$v ;;
 		colors) [[ $v =~ ^(auto|truecolor|256|16)$ ]] && COLOR_MODE=$v ;;
 		layout) [[ $v =~ ^(auto|comfortable|compact)$ ]] && DENSITY=$v ;;
 		esac
 	done <"$f"
 	prod_set
+	gate_set
+}
+
+# The gate (DESIGN.md §6 "Dry run and read-only"): TOOLBOX_DRY=1 shows and logs
+# every change without making it; TOOLBOX_READONLY=1, or `readonly=1` in
+# settings.conf, refuses it and wins over a dry run. run_shown, quick, run_tty,
+# w_root and lib/sched.sh stop here on their own, and a command counts as a
+# change unless it is run with run_read. Code that changes something directly
+# asks first:  gate "write $f" || return 1
+# The toolbox's own settings, scan caches and action log are not gated.
+GATE="" # "" | dry | ro
+GATE_CONF=""
+GATE_HIT=0  # the gate stopped something: result lines say so until the next key
+GATE_READ=0 # 1 for the next run_shown / run_tty / confirm_yes: it only reads
+gate_set() { # -> GATE ; anything but empty, 0, no, off or false switches a mode on
+	local v
+	GATE=""
+	for v in "dry:${TOOLBOX_DRY:-}" "ro:${TOOLBOX_READONLY:-}" "ro:$GATE_CONF"; do
+		case ${v#*:} in "" | 0 | no | off | false) ;; *) GATE=${v%%:*} ;; esac
+	done
+	return 0
+}
+gate_set
+
+gate_stop() { # text : log what the gate stopped and make every result line say so
+	GATE_HIT=1
+	if [[ $GATE == dry ]]; then
+		act_log dry "$1"
+		TOAST="dry run — nothing was changed"
+	else
+		TOAST="read-only mode — nothing was changed"
+	fi
+	TOASTC=${YE:-}
+}
+
+gate() { # text : 0 = no mode is on, go ahead; 1 = stopped (shown and, in a dry run, logged)
+	local w="not allowed in read-only mode"
+	[[ -n $GATE ]] || return 0
+	gate_stop "$1"
+	[[ $GATE == dry ]] && w="dry run, not done"
+	if ((UI_ACTIVE)); then
+		ctl_clean TOAST "$w: $1"
+	else
+		printf '  %s%s: %s%s\n' "${YE:-}" "$w" "$1" "${R:-}"
+	fi
+	return 1
 }
 
 # A production machine (DESIGN.md §6): `prod=` in settings.conf holds host name
@@ -397,8 +449,9 @@ prod_typed() { # after a yes: 0 when this is no production machine, or its name 
 }
 
 save_settings() {
-	printf 'accent=%s\ncolors=%s\nlayout=%s\n%s' \
-		"$ACCENT" "$COLOR_MODE" "$DENSITY" "${PROD_PAT:+prod=$PROD_PAT$'\n'}" >"${TOOLBOX_THEME_FILE:-$SETTINGS_FILE}" 2>/dev/null || true
+	printf 'accent=%s\ncolors=%s\nlayout=%s\n%s%s' \
+		"$ACCENT" "$COLOR_MODE" "$DENSITY" "${PROD_PAT:+prod=$PROD_PAT$'\n'}" \
+		"${GATE_CONF:+readonly=$GATE_CONF$'\n'}" >"${TOOLBOX_THEME_FILE:-$SETTINGS_FILE}" 2>/dev/null || true
 }
 
 cycle_word() { # current direction items...
@@ -492,6 +545,7 @@ get_size() {
 }
 
 toast() {
+	((GATE_HIT)) && return 0 # "saved" would be a lie: the gate's own line stays
 	TOAST="${1:-}"
 	TOASTC="${2:-$MU}"
 }
@@ -841,6 +895,7 @@ leave_term() {
 # ============================================================================
 read_ev() {                       # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGDN TAB SHIFTTAB ENTER
 	local c="" c2="" ch="" seq="" rc # BACKSPACE ESC ALT CTRLC CTRLT RESIZE EOF TICK KEY:x MOUSE:...
+	((UI_ACTIVE)) && GATE_HIT=0
 	if ((SEL_WANT)); then
 		SEL_WANT=0
 		select_mode
@@ -1408,13 +1463,19 @@ upd_badge_set() { # latest -> UPD_BADGE: latest when newer than TOOLBOX_VERSION'
 hdr_ver() { # cols title right_plain -> HV / HVP: header version (+ badge when it fits)
 	HV="${DI}${TOOLBOX_VERSION}${R}"
 	HVP=$TOOLBOX_VERSION
-	if ((PROD_ON)); then # never dropped: without room it takes the version's place
-		if ((2 + ${#2} + 2 + ${#HVP} + 6 + 1 + ${#3} < $1)); then
-			HV+="  ${RE}${B}PROD${R}"
-			HVP+="  PROD"
+	local fl="" flp="" # never dropped: without room they take the version's place
+	((PROD_ON)) && fl="${RE}${B}PROD${R}" flp="PROD"
+	case $GATE in
+	ro) fl+="${fl:+  }${YE}read-only${R}" flp+="${flp:+  }read-only" ;;
+	dry) fl+="${fl:+  }${YE}dry${R}" flp+="${flp:+  }dry" ;;
+	esac
+	if [[ -n $flp ]]; then
+		if ((2 + ${#2} + 2 + ${#HVP} + 2 + ${#flp} + 1 + ${#3} < $1)); then
+			HV+="  $fl"
+			HVP+="  $flp"
 		else
-			HV="${RE}${B}PROD${R}"
-			HVP="PROD"
+			HV=$fl
+			HVP=$flp
 		fi
 	fi
 	[[ -n $UPD_BADGE ]] || return 0
@@ -1428,11 +1489,16 @@ hdr_ver() { # cols title right_plain -> HV / HVP: header version (+ badge when i
 # ============================================================================
 #  Shared overlays and prompts (DESIGN.md §5, §6) — one copy for every tool
 # ============================================================================
+# SET_XLAB / SET_XVAL: rows of the caller below them, each opened with Enter.
+SET_XLAB=()
+SET_XVAL=()
 draw_settings() { # the settings overlay: Accent / Colors / Layout rows
 	local -a labels=(Accent Colors Layout) vals=("$ACCENT" "$COLOR_MODE" "$DENSITY")
 	local -a body=()
 	local i mk lbl pad
-	for i in 0 1 2; do
+	labels+=(${SET_XLAB[@]+"${SET_XLAB[@]}"})
+	vals+=(${SET_XVAL[@]+"${SET_XVAL[@]}"})
+	for ((i = 0; i < ${#labels[@]}; i++)); do
 		mk=" "
 		lbl="${DI}"
 		if ((i == SET_ROW)); then
@@ -1440,9 +1506,13 @@ draw_settings() { # the settings overlay: Accent / Colors / Layout rows
 			lbl="${B}${TX}"
 		fi
 		spaces_to pad $((9 - ${#labels[$i]}))
-		body+=("${mk}${lbl}${labels[$i]}${R}${pad} ${DI}◀${R} ${A}${vals[$i]}${R} ${DI}▶${R}")
+		if ((i < 3)); then
+			body+=("${mk}${lbl}${labels[$i]}${R}${pad} ${DI}◀${R} ${A}${vals[$i]}${R} ${DI}▶${R}")
+		else
+			body+=("${mk}${lbl}${labels[$i]}${R}${pad}   ${A}${vals[$i]:-}${R}")
+		fi
 	done
-	body+=("${DI}←→ change   ·   Esc close${R}")
+	if ((SET_ROW > 2)); then body+=("${DI}Enter open   ·   Esc close${R}"); else body+=("${DI}←→ change   ·   Esc close${R}"); fi
 
 	BOX=("${body[@]}")
 	BOX_TITLE=" SETTINGS "
@@ -1526,6 +1596,11 @@ help_box() { # BOX = the tool's help lines -> the HELP overlay, fitted to ROWS
 
 confirm_yes() { # prompt -> 0 when the user answered yes (a Yes / No dialog on an action screen)
 	local a
+	# Read-only: every yes leads to a change. GATE_READ=1 marks a question that does not.
+	if [[ $GATE == ro ]] && ((! GATE_READ)); then
+		gate "${1#"${1%%[! ]*}"}"
+		return 1
+	fi
 	if ((ACT_ON)); then
 		ACT_VIEWED=0
 		act_label a "$1"
@@ -1605,6 +1680,7 @@ writable() { # path : 0 when we may change it (or create it in its folder)
 w_root() { # target cmd... : as root only when target is not writable
 	local t=$1
 	shift
+	gate "$*" || return 1
 	if writable "$t"; then "$@"; else as_root "$@"; fi
 }
 
@@ -1623,21 +1699,23 @@ pick_editor() { # -> ED, the user's editor ($VISUAL, $EDITOR, nano, vim, vi)
 
 edit_file() { # file : open it in the editor (sudo -e when not writable)
 	# -> 0 changed, 1 unchanged, 2 could not open. Used by nginx and services.
-	local f=$1 before="" after="" t
+	local f=$1 before="" after="" t rd=$GATE_READ
+	GATE_READ=0 # GATE_READ=1 edit_file: a scratch file, what it leads to is gated later
 	# A symlinked site is edited at its target (sudo -e refuses symlinks).
 	if [[ -L $f ]]; then
 		t=$(readlink "$f" 2>/dev/null)
 		[[ $t == /* ]] || t="${f%/*}/$t"
 		f=$t
 	fi
+	((rd)) || gate "edit $f" || return 1 # "unchanged", also for a file that does not exist yet
 	pick_editor
 	[[ -r $f ]] && before=$(cksum <"$f" 2>/dev/null)
 	if writable "$f"; then
 		# The editor may carry flags ("code --wait"), so it is split on spaces.
 		# shellcheck disable=SC2086
-		run_tty $ED "$f"
+		GATE_READ=$rd run_tty $ED "$f"
 	elif [[ -n $SUDO ]]; then
-		run_tty env SUDO_EDITOR="$ED" sudo -e "$f"
+		GATE_READ=$rd run_tty env SUDO_EDITOR="$ED" sudo -e "$f"
 	else
 		printf '  %s%s is not writable and sudo is missing.%s
 ' "$RE" "$f" "$R"
@@ -3640,6 +3718,8 @@ act_job() { # cmd... : a quick action's job body -> "R|rc", then its output
 }
 
 quick() { # busy-label ok-toast cmd... : run a short action behind the spinner
+	local rd=$GATE_READ
+	GATE_READ=0 # GATE_READ=1 quick …: this action only reads
 	action_busy && return 0
 	BUSY_MSG=$1
 	BUSY_PCT=-1
@@ -3648,6 +3728,7 @@ quick() { # busy-label ok-toast cmd... : run a short action behind the spinner
 	shift 2
 	if declare -F cmd_label >/dev/null; then cmd_label "$@"; else SHOWN="$*"; fi
 	ACT_SHOWN="$SHOWN   # $BUSY_MSG" # some quick actions run a function: say what it does
+	((rd)) || gate "$ACT_SHOWN" || return 0
 	JOB=act
 	toast "" ""
 	bg_start act_job "$@" || {
@@ -4584,6 +4665,7 @@ term_close() { # [toast] [color]
 		TERM_NOWAIT=0
 	elif ((ACT_ON)); then
 		[[ -n ${1:-} ]] && ACT_RES="${2:-$DI}$1$R"
+		((GATE_HIT)) && ACT_RES="$TOASTC$TOAST$R"
 		act_wait
 	else
 		printf '\n  %sPress Enter to return to %s…%s' "$DI" "$TUI_NAME" "$R"
@@ -4670,10 +4752,21 @@ act_follow() { # file : print it as it grows, until file.end exists
 }
 
 run_shown() { # cmd... : print the command, run it, report the exit code -> RC
-	local _o="" _p _s
+	local _o="" _p _s _rd=$GATE_READ
+	GATE_READ=0 # for this command only, not for what it calls
 	if declare -F cmd_label >/dev/null; then cmd_label "$@"; else SHOWN="$*"; fi
 	_s=$SHOWN
 	printf '  %s$ %s%s\n\n' "$DI" "$SHOWN" "$R"
+	if [[ -n $GATE ]] && ((! _rd)); then
+		# A dry run goes on as if it had worked, to show the commands that follow.
+		RC=0
+		[[ $GATE == ro ]] && RC=1
+		gate_stop "$_s"
+		ACT_VIEWED=0
+		ACT_RES="$YE$TOAST$R"
+		printf '  %s\n' "$ACT_RES"
+		return "$RC"
+	fi
 	if ((ACT_ON)); then
 		ACT_VIEWED=0
 		act_status "$SHOWN"
@@ -4712,10 +4805,21 @@ run_shown() { # cmd... : print the command, run it, report the exit code -> RC
 	return "$RC"
 }
 
+run_read() { # cmd... : run_shown for a command that only reads, so the gate lets it through
+	GATE_READ=1
+	run_shown "$@"
+}
+
 # A program that needs the whole terminal (a shell, an editor): the themed
 # hand-off header, then the program, then the action screen again.
 run_tty() { # cmd... -> its exit code, also in RC
-	local _t
+	local _t _rd=$GATE_READ
+	GATE_READ=0
+	# What happens inside a shell or an editor is out of our hands: both modes refuse.
+	if [[ -n $GATE ]] && ((! _rd)) && ! gate "open $*"; then
+		RC=1
+		return 1
+	fi
 	if ((! ACT_ON)); then
 		"$@"
 		RC=$?

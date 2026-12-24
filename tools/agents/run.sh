@@ -1145,6 +1145,11 @@ do_install() {
 	term_open "Install $name"
 	printf '  package : %s\n\n' "$PK_LABEL"
 	local ok=0 why="Check npm / network and try again." cmd
+	gate "install $name ($PK_LABEL)" || {
+		term_close
+		((SIZES_PENDING)) && start_scan
+		return
+	}
 	case $PK_KIND in
 	pipx)
 		why="Needs pipx (or pip3) and network."
@@ -1214,6 +1219,11 @@ do_open() {
 		return
 	fi
 	term_open "$name"
+	gate "open $name" || {
+		term_close
+		((SIZES_PENDING)) && start_scan
+		return
+	}
 	run_tty "$bin"
 	local rc=$RC
 	printf '  %s exited (code %s).\n' "$name" "$rc"
@@ -1260,7 +1270,7 @@ do_uninstall() {
 	fi
 	printf '  removes : the CLI only — cache and config are kept\n\n'
 	local ok=0
-	if confirm_yes "  Remove $name? [y/N] "; then
+	if confirm_yes "  Remove $name? [y/N] " && gate "uninstall $name ($PK_LABEL)"; then
 		case $PK_KIND in
 		pipx) has_pipx && pipx uninstall "$PK_NAME" && ok=1 ;;
 		uv) command_exists uv && uv tool uninstall "$PK_NAME" && ok=1 ;;
@@ -1314,7 +1324,7 @@ do_clear_cache() {
 	done <<<"$dirs"
 	printf '\n  %sCredentials, settings and sessions are not touched.%s\n\n' "$DI" "$R"
 	local ok=0 freed=0 kb
-	if confirm_yes "  Delete this cache? [y/N] "; then
+	if confirm_yes "  Delete this cache? [y/N] " && gate "rm -rf ${dirs//$'\n'/ }"; then
 		while IFS= read -r d; do
 			[[ -n $d ]] || continue
 			safe_cache_dir "$d" || {

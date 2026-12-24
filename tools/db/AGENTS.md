@@ -192,7 +192,8 @@ SQLite) spots the error and `q_run` asks "Run it without the guard?
 [y/N]" — or the typed name when the error names `DROP`/`TRUNCATE` — then
 runs it again as a write. Redis needs no
 guard: its read list is an allow-list. **Read-only mode** (`W`,
-`DB_READONLY`) refuses everything `q_class` does not call read and never
+`DB_READONLY`; the toolbox-wide one, DESIGN.md §6, turns it on and `W` cannot
+turn it off) refuses everything `q_class` does not call read and never
 offers that retry. `RESET`/`DISCARD`
 and the `read write` names being writes is what keeps a query from turning
 the server guard off. The CSV export (`q_csv_out`) always runs under the

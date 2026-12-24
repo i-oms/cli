@@ -6,7 +6,7 @@
 #
 #  Sections: syntax (bash -n over every script), portability (the two greps of
 #  AGENTS.md §6), the shared theme (check-theme.sh), the shortcut keys
-#  (check-keys.sh), the dispatcher (list, help, version, unknown-tool exit 2),
+#  (check-keys.sh), the dry-run gate (check-gate.sh), the dispatcher (list, help, version, unknown-tool exit 2),
 #  every tool's --help (at least 5 lines)
 #  and --list (the exit codes §5 documents), --list --json where a tool has it
 #  (parsed by node or python3, skipped without either), the frame layout check
@@ -176,6 +176,15 @@ if "$BASH_BIN" ./check-keys.sh >"$SCRATCH/out" 2>&1; then
 	ok "check-keys.sh: no key is bound twice or hidden by a shared one"
 else
 	bad "check-keys.sh"
+	show_fail "$SCRATCH/out"
+fi
+
+# --- Dry-run gate -----------------------------------------------------------
+section "dry-run gate"
+if "$BASH_BIN" ./check-gate.sh >"$SCRATCH/out" 2>&1; then
+	ok "check-gate.sh: every direct change asks the gate"
+else
+	bad "check-gate.sh"
 	show_fail "$SCRATCH/out"
 fi
 

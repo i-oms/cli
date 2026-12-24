@@ -2792,6 +2792,10 @@ fm_xfer() { # cp|mv src dst merge(0|1) : copy or move with a progress line -> RC
 	fi
 	cmd_label "${cmd[@]}"
 	printf '  %s$ %s%s\n\n' "$DI" "$SHOWN" "$R"
+	gate "${cmd[*]}" || {
+		RC=1
+		return 1
+	}
 	line=$(du -sk -- "$src" 2>/dev/null)
 	tot=${line%%[[:space:]]*}
 	[[ $tot =~ ^[0-9]+$ ]] || tot=0
@@ -3279,6 +3283,7 @@ load_bookmarks() {
 
 save_bookmarks() {
 	local b
+	gate "write $BOOK_FILE" || return 1
 	{
 		printf '# Folders bookmarked in the disk tool (B adds / removes, J lists them).\n'
 		for b in ${BOOK[@]+"${BOOK[@]}"}; do printf '%s\n' "$b"; done
@@ -3819,6 +3824,7 @@ do_clean() { # c / Enter on CACHES
 
 save_excludes() {
 	local e
+	gate "write $EXCL_FILE" || return 1
 	{
 		printf '# Paths the disk tool skips (EXPLORE hides them, LARGE and DUPES do not search them).\n'
 		for e in ${EX_LIST[@]+"${EX_LIST[@]}"}; do printf '%s\n' "$e"; done

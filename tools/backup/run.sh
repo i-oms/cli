@@ -335,6 +335,7 @@ BK_HEADER='# Backup jobs for the CLI Toolbox backup tool (tools/backup/run.sh).
 bk_write_jobs() { # op line-no new-raw expected-raw : set | del | add -> rewrites the jobs file
 	local op=$1 no=$2 new=$3 want=$4 raw n=0 tmp hit=0
 	BW_ERR=""
+	gate "write $BK_JOBS" || return 1
 	tmp="${BK_JOBS}.tmp.$$"
 	{
 		if [[ ! -s $BK_JOBS ]]; then
@@ -684,6 +685,21 @@ bk_hook() { # which path args... : run a pre/post hook script
 	}
 }
 
+bk_gate() { # text : 1 in a dry run or read-only mode (lib/tui.sh "The gate")
+	declare -F load_settings >/dev/null && load_settings # readonly= counts for a scheduled run too
+	if declare -F gate >/dev/null; then
+		gate "$1"
+		return
+	fi
+	local v on=0
+	for v in "${TOOLBOX_DRY:-}" "${TOOLBOX_READONLY:-}"; do
+		case $v in "" | 0 | no | off | false) ;; *) on=1 ;; esac
+	done
+	((on)) || return 0
+	printf 'dry run or read-only mode, not done: %s\n' "$1"
+	return 1
+}
+
 bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no space)
 	BK_ID=$1
 	BR_MSG=""
@@ -704,6 +720,10 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 		bk_log "$1" failed "bad job line: ${J_BAD[$i]}"
 		return 2
 	fi
+	bk_gate "back up $src to $dest" || {
+		bk_log "$1" skipped "dry run or read-only mode"
+		return 1
+	}
 	mkdir -p -- "$BK_STATE" "$dest" 2>/dev/null
 	[[ -d $dest && -w $dest ]] || {
 		printf '%s: destination %s is not a writable folder\n' "$1" "$dest"
@@ -2197,7 +2217,7 @@ do_verify() { # V
 	snap_sel || return
 	good_job || return
 	run_args
-	quick "verifying ${SP##*/}…" "${SP##*/} verified" bash "$SELF_ABS" --verify "${J_ID[$JI]}" "$SP" "${RA[@]}"
+	GATE_READ=1 quick "verifying ${SP##*/}…" "${SP##*/} verified" bash "$SELF_ABS" --verify "${J_ID[$JI]}" "$SP" "${RA[@]}"
 }
 
 do_contents() { # Enter on a snapshot / v : the manifest (or the dump's table of contents)
@@ -2279,7 +2299,7 @@ do_delete() { # d : a job (and maybe its snapshots) / a snapshot
 		}
 		term_open "Delete job — ${id:-line ${J_LINE[$JI]}}"
 		printf '  %s\n\n' "${J_RAW[$JI]}"
-		if ! confirm_yes "  Remove this job from ${BK_JOBS##*/}? [y/N] "; then
+		if ! { confirm_yes "  Remove this job from ${BK_JOBS##*/}? [y/N] " && gate "remove job ${id:-line ${J_LINE[$JI]}} from $BK_JOBS"; }; then
 			term_close "delete cancelled"
 			return
 		fi
@@ -2317,7 +2337,7 @@ do_delete() { # d : a job (and maybe its snapshots) / a snapshot
 		snap_sel || return
 		term_open "Delete snapshot — ${SP##*/}"
 		printf '  %s\n  %s.manifest\n\n' "$SP" "$SP"
-		if ! confirm_yes "  Delete this snapshot? [y/N] "; then
+		if ! { confirm_yes "  Delete this snapshot? [y/N] " && gate "rm -rf $SP"; }; then
 			term_close "delete cancelled"
 			return
 		fi
@@ -2353,7 +2373,7 @@ do_prune() { # c : apply retention now
 	printf '  These %s snapshot(s) are older than the newest %s:\n\n' "${#BRM[@]}" "${J_KEEP[$JI]}"
 	for e in "${BRM[@]}"; do printf '    %s\n' "${e##*/}"; done | act_list
 	printf '\n'
-	if ! confirm_yes "  Delete them? [y/N] "; then
+	if ! { confirm_yes "  Delete them? [y/N] " && gate "delete ${#BRM[@]} old snapshot(s) of $id"; }; then
 		term_close "nothing removed"
 		return
 	fi
@@ -2370,6 +2390,7 @@ sched_install() { # job index -> 0 installed ; prints what it does
 		printf '  %slib/sched.sh is missing — cannot schedule from a lone copy.%s\n' "$RE" "$R"
 		return 1
 	fi
+	gate "schedule $id ($expr)" || return 1
 	sc_backend
 	local -a extra=()
 	[[ $BK_JOBS != "$SCRIPT_DIR/jobs.conf" ]] && extra+=(--jobs "$BK_JOBS")
@@ -2557,7 +2578,7 @@ do_schedule() { # t : scheduler entry on/off
 	case ${J_INST[$JI]} in
 	on)
 		term_open "Unschedule — $id"
-		if run_shown sc_remove "$BK_TAG-$id"; then
+		if run_shown sc_remove "$BK_TAG-$id" && [[ -z $GATE ]]; then
 			rm -f -- "$BK_STATE/sched-$id.sh"
 			term_close "$id: schedule removed (the job stays)" "$GR"
 		else
@@ -2907,6 +2928,10 @@ after_save() { # op line old-raw old-sched old-inst : write WL, then schedule / 
 do_raw() { # E : jobs.conf in the editor
 	action_busy && return
 	term_open "Edit — $BK_JOBS"
+	gate "edit $BK_JOBS" || {
+		term_close
+		return
+	}
 	if [[ ! -e $BK_JOBS ]]; then
 		printf '%s\n' "$BK_HEADER" >"$BK_JOBS" || {
 			term_close "cannot create $BK_JOBS" "$RE"
@@ -3001,6 +3026,10 @@ restore_folder() { # snapshot job-index
 			return 1
 		fi
 	fi
+	gate "restore ${sp##*/} into $tgt" || {
+		rm -f -- "$list"
+		return 1
+	}
 	mkdir -p -- "$tgt" || {
 		rm -f -- "$list"
 		return 1
@@ -3053,6 +3082,7 @@ restore_db() { # snapshot job-index
 			[[ $a == "$tgt" ]] || return 1
 		fi
 		[[ $type == sqlite ]] && { guard_source "$tgt" "${J_SRC[$i]}" || return 1; }
+		gate "write $tgt from ${sp##*/}" || return 1
 		gzip -dc "$sp" >"$tgt" || return 2
 		printf '  %s✔ %s written%s\n' "$GR" "$tgt" "$R"
 		[[ $type == redis ]] && printf '  %sTo load it: stop redis, replace its dump.rdb (CONFIG GET dir) with this file, start redis.%s\n' "$DI" "$R"
@@ -3072,6 +3102,7 @@ restore_db() { # snapshot job-index
 		ask a "  Type the database name to confirm (empty cancels): "
 		[[ $a == "$BD_DB" ]] || return 1
 	fi
+	gate "restore ${sp##*/} into database $tgt" || return 1
 	if [[ $type == postgres ]]; then
 		user=${BD_USER:-postgres}
 		if [[ -n $BD_DOCKER ]]; then

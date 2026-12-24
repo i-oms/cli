@@ -198,9 +198,15 @@ pk_typed() { # want prompt : the typed confirmation -> 0 when the answer matches
 pk_escalate() { # sendfn "pids" : TERM, wait 3 s, offer KILL, wait 3 s
 	# sendfn SIGNAL pid... sends a signal (the tool decides about sudo and
 	# shows the command). -> PK_RES (ended | kept | forced | survived), SURV.
-	local fn=$1 pids=$2 n
+	local fn=$1 pids=$2 n st p keep=""
 	# shellcheck disable=SC2086
-	if "$fn" TERM $pids || ! pk_on_win; then
+	"$fn" TERM $pids
+	st=$?
+	if [[ -n ${GATE:-} ]]; then # nothing was sent: nothing to wait for or force
+		SURV=$pids PK_RES=kept
+		return 1
+	fi
+	if ((st == 0)) || ! pk_on_win; then
 		if pk_wait_gone "$pids" 3; then
 			PK_RES=ended
 			return 0
@@ -212,7 +218,6 @@ pk_escalate() { # sendfn "pids" : TERM, wait 3 s, offer KILL, wait 3 s
 		pk_alive_many "$pids"
 		[[ -z $SURV ]] && SURV=$pids
 	fi
-	local st p keep=""
 	pk_stamp "$SURV"
 	st=" $PK_ST"
 	set -- $SURV

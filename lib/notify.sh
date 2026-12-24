@@ -309,6 +309,7 @@ nt_send() { # name title body level [force]
 		NT_ERR="no channel named $1"
 		return 2
 	fi
+	[[ ${GATE:-} == dry ]] && return 3 # held back; read-only mode sends (nothing changes here)
 	kind=${NT_KIND[$NT_I]} tgt=${NT_TGT[$NT_I]} opt=${NT_OPT[$NT_I]}
 	title=${title//[[:cntrl:]]/ }
 	((${#title} > 200)) && title="${title:0:199}…"

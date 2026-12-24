@@ -1576,6 +1576,7 @@ stamp() { STAMP=$(date +%Y%m%d-%H%M%S); }
 cfg_save() { # file : CL -> file. Temp file, ssh -G check, backup, then replace.
 	local f=$1 tmp err i n=${#CL[@]} b
 	local -a old=()
+	gate "write $f" || return 1
 	tmp="$f.tmp.$$"
 	(umask 077 && : >"$tmp") || {
 		printf '  %scannot write next to %s%s\n' "$RE" "$f" "$R"
@@ -1613,7 +1614,7 @@ cfg_save() { # file : CL -> file. Temp file, ssh -G check, backup, then replace.
 }
 
 ensure_dir() { # ~/.ssh exists and is private
-	[[ -d $SSH_DIR ]] && return 0
+	[[ -d $SSH_DIR || -n $GATE ]] && return 0
 	mkdir -p -- "$SSH_DIR" && chmod 700 "$SSH_DIR"
 }
 
@@ -1887,7 +1888,7 @@ host_edit() {
 			term_close "${H_ALIAS[$i]} saved" "$GR"
 			return
 		fi
-		if confirm_yes "  Discard your edit (No opens it again)? [y/N] "; then
+		if GATE_READ=1 confirm_yes "  Discard your edit (No opens it again)? [y/N] "; then
 			term_close "edit discarded — the config is unchanged" "$YE"
 			return
 		fi
@@ -2188,6 +2189,10 @@ key_makepub() {
 	local i=$GI p=${K_PRIV[$GI]}
 	term_open "Rebuild public key — ${K_NAME[$i]}"
 	printf '  %s$ ssh-keygen -y -f %s > %s.pub%s\n\n' "$DI" "$p" "$p" "$R"
+	gate "write $p.pub" || {
+		term_close
+		return
+	}
 	if ssh-keygen -y -f "$p" >"$p.pub.tmp"; then
 		mv -f -- "$p.pub.tmp" "$p.pub"
 		chmod 644 "$p.pub" 2>/dev/null
@@ -2219,6 +2224,10 @@ key_comment() {
 	ask cm "  new comment  " "${K_CMT[$i]}"
 	[[ $cm == "${K_CMT[$i]}" ]] && {
 		cancelled "comment unchanged"
+		return
+	}
+	gate "set the comment of ${K_NAME[$i]} to $cm" || {
+		term_close
 		return
 	}
 	if [[ -n ${K_PRIV[$i]} ]]; then
@@ -2302,7 +2311,7 @@ key_trash() {
 	for f in "${K_PRIV[$i]}" "${K_PUB[$i]}"; do [[ -n $f ]] && printf '    %s\n' "$f"; done
 	[[ -n ${K_USED[$i]} ]] && printf '\n  %sUsed by: %s — those hosts will stop logging in with it.%s\n' "$YE" "${K_USED[$i]}" "$R"
 	printf '\n  %sMoved to %s/.trash-<time>/, not deleted: move it back to undo.%s\n\n' "$DI" "$SSH_DIR" "$R"
-	if ! confirm_yes "  Remove ${K_NAME[$i]}? [y/N] "; then
+	if ! { confirm_yes "  Remove ${K_NAME[$i]}? [y/N] " && gate "move ${K_NAME[$i]} to the trash folder"; }; then
 		printf '  nothing removed.\n'
 		term_close "remove cancelled"
 		return
@@ -2336,7 +2345,7 @@ fix_perms() {
 	for f in ${priv[@]+"${priv[@]}"}; do printf '  600  %s\n' "${f##*/}"; done
 	for f in ${pubs[@]+"${pubs[@]}"}; do printf '  644  %s\n' "${f##*/}"; done
 	printf '\n'
-	if ! confirm_yes "  Apply? [y/N] "; then
+	if ! { confirm_yes "  Apply? [y/N] " && gate "chmod 700 $SSH_DIR, 600 and 644 on its files"; }; then
 		printf '  nothing changed.\n'
 		term_close "permissions unchanged"
 		return
@@ -2365,6 +2374,7 @@ win_lock() { # file : only the current Windows user keeps access
 # --- Agent -----------------------------------------------------------------------
 agent_start() { # this session's agent; also written to ~/.ssh/agent.env
 	local out line sock="" pid=""
+	gate "start ssh-agent and write $SSH_DIR/agent.env" || return 1
 	busy_note "starting ssh-agent…" # ssh-agent, mkdir, chmod, umask: ~4 forks
 	out=$(ssh-agent -s 2>&1) || {
 		toast "ssh-agent failed: ${out%%$'\n'*}" "$RE"
@@ -2499,6 +2509,10 @@ agent_autostart() {
 		return
 		;;
 	esac
+	gate "change the autostart block in $PF" || {
+		term_close
+		return
+	}
 	if ((has)); then
 		while IFS= read -r line || [[ -n $line ]]; do
 			[[ ${line%$'\r'} == "$AS_BEGIN" ]] && inblk=1
@@ -2565,7 +2579,7 @@ known_add() {
 		while IFS= read -r line; do [[ $line == "|1|"* ]] && hashed=1 && break; done <"$KNOWN_FILE"
 	fi
 	printf '\n'
-	if ! confirm_yes "  Trust these $n key(s) for $hp? [y/N] "; then
+	if ! { confirm_yes "  Trust these $n key(s) for $hp? [y/N] " && gate "add $n key(s) for $hp to $KNOWN_FILE"; }; then
 		rm -f -- "$tmp"
 		printf '  nothing added.\n'
 		term_close "host key not added"
@@ -2588,7 +2602,7 @@ known_remove() {
 	term_open "Remove a known host line"
 	known_label "$i"
 	printf '  line %s: %s %s\n\n' "$n" "$NL" "${N_TYPE[$i]}"
-	if ! confirm_yes "  Remove it? (known_hosts.old keeps the previous file) [y/N] "; then
+	if ! { confirm_yes "  Remove it? (known_hosts.old keeps the previous file) [y/N] " && gate "remove line $n from $KNOWN_FILE"; }; then
 		printf '  nothing removed.\n'
 		term_close "remove cancelled"
 		return
@@ -2639,6 +2653,7 @@ tun_rename_host() { # old new : saved tunnels through the old alias follow it
 	local n k s h
 	local -a out=()
 	[[ -r $TUN_FILE ]] || return 0
+	gate "update $TUN_FILE" || return 1
 	while IFS='|' read -r n k s h; do
 		h=${h%$'\r'}
 		[[ $h == "$1" ]] && h=$2
@@ -2734,6 +2749,10 @@ tun_new() {
 	}
 	case $k in remote) k=R ;; local) k=L ;; *) k=D ;; esac
 	[[ $k != R ]] && port_busy "$p" && printf '  %sport %s is in use here — it will fail until that is freed.%s\n' "$YE" "$p" "$R"
+	gate "save tunnel $name in $TUN_FILE" || {
+		term_close
+		return
+	}
 	printf '%s|%s|%s|%s\n' "$name" "$k" "$spec" "$host" >>"$TUN_FILE"
 	printf '  %s%s saved to %s%s\n' "$DI" "$name" "$TUN_FILE" "$R"
 	ask a "  Start it now? [Y/n] "
@@ -2747,13 +2766,13 @@ tun_new() {
 tun_up() { # name kind spec host : start in the open terminal (may prompt)
 	local name=$1 k=$2 spec=$3 host=$4 out pid
 	local -a args=(-f -N -M -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3)
-	(umask 077 && mkdir -p -- "$TUN_DIR")
+	[[ -n $GATE ]] || (umask 077 && mkdir -p -- "$TUN_DIR")
 	tun_pidfile "$name"
-	rm -f -- "$TCS" "$TPF"
+	[[ -n $GATE ]] || rm -f -- "$TCS" "$TPF"
 	args+=(-S "$TCS")
 	case $k in L) args+=(-L "$spec") ;; R) args+=(-R "$spec") ;; D) args+=(-D "$spec") ;; esac
 	printf '\n'
-	if ! run_shown ssh_x "${args[@]}" "$host"; then
+	if ! run_shown ssh_x "${args[@]}" "$host" || [[ -n $GATE ]]; then
 		term_close "tunnel $name did not start" "$RE"
 		return
 	fi
@@ -2820,7 +2839,7 @@ tun_remove() {
 		return
 	fi
 	term_open "Remove tunnel — ${T_NAME[$i]}"
-	if ! confirm_yes "  Stop and forget ${T_NAME[$i]}? [y/N] "; then
+	if ! { confirm_yes "  Stop and forget ${T_NAME[$i]}? [y/N] " && gate "stop and remove tunnel ${T_NAME[$i]}"; }; then
 		term_close "tunnel kept"
 		return
 	fi

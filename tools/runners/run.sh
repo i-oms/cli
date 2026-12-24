@@ -3099,6 +3099,10 @@ do_env() { # e : the .env file the runner (and its jobs) start with
 	f=${U_DIR[$i]}/.env
 	term_open "Edit — ${U_NAME[$i]}/.env"
 	printf '  KEY=value lines; the runner reads them when it starts.\n\n'
+	gate "edit $f" || {
+		term_close
+		return
+	}
 	[[ -e $f ]] || : >"$f" 2>/dev/null
 	edit_file "$f"
 	case $? in
@@ -3175,6 +3179,10 @@ do_labels() { # E : the custom labels of a registration (through the API)
 	for l in ${OL//,/ }; do body+="\"$l\","; done
 	body="${body%,}]}"
 	printf '\n  %s$ PUT %s/actions/runners/%s/labels  %s%s\n\n' "$DI" "$SC_API" "$id" "$body" "$R"
+	gate "set the labels of $name on GitHub" || {
+		term_close
+		return
+	}
 	if out=$(rn_api PUT "$SC_HOST" "$SC_API/actions/runners/$id/labels" "$body" 2>&1); then
 		printf '  %s✔ done%s\n' "$GR" "$R"
 		term_close "$name: labels set" "$GR"
@@ -3224,6 +3232,7 @@ do_clean() { # c : empty a stopped runner's work folder
 conf_forget() { # dir : drop it from runners.conf
 	local line tmp=$CONF_FILE.tmp.$$
 	[[ -r $CONF_FILE ]] || return 0
+	gate "remove $1 from $CONF_FILE" || return 1
 	: >"$tmp" 2>/dev/null || return 1
 	while IFS= read -r line || [[ -n $line ]]; do
 		rn_expand "$line"
@@ -3254,6 +3263,7 @@ scope_page() { # after rn_scope -> PG_URL, the scope's runner settings; PG_WAY, 
 
 ask_token() { # registration|remove url -> TOK (from the API, else pasted); 1 when none
 	local kind=$1 ans
+	gate "ask GitHub for a $kind token" || return 1
 	printf '  Asking GitHub for a %s token… ' "$kind"
 	if rn_token "$kind" "$2"; then
 		printf '%sok%s\n' "$GR" "$R"
@@ -3397,6 +3407,10 @@ remove_registration() { # github row
 		return
 	fi
 	printf '\n  %s$ DELETE %s/actions/runners/%s%s\n\n' "$DI" "$SC_API" "${G_ID[$i]}" "$R"
+	gate "delete the registration of $n on GitHub" || {
+		term_close
+		return
+	}
 	if out=$(rn_api DELETE "$SC_HOST" "$SC_API/actions/runners/${G_ID[$i]}" 2>&1); then
 		printf '  %s✔ done%s\n' "$GR" "$R"
 		term_close "$n: registration deleted" "$GR"
@@ -3937,6 +3951,10 @@ do_adopt() { # I : list a runner folder that lives somewhere else
 			return
 		fi
 	done
+	gate "add $d to $CONF_FILE" || {
+		term_close
+		return
+	}
 	if printf '%s\n' "$d" >>"$CONF_FILE" 2>/dev/null; then
 		printf '  %s✔ added to %s%s\n' "$GR" "${CONF_FILE##*/}" "$R"
 		term_close "${d##*/} adopted" "$GR"
@@ -3951,7 +3969,7 @@ do_access() { # row 1: what GitHub says about the login in use
 	case $GH_MODE in
 	gh)
 		printf '  Using the gh command.\n\n'
-		run_shown gh auth status
+		run_read gh auth status
 		;;
 	token)
 		printf '  Using GH_TOKEN / GITHUB_TOKEN (the token itself is never shown).\n\n  %s$ GET user%s\n\n' "$DI" "$R"
@@ -4003,7 +4021,7 @@ do_cache() {
 	done
 	((n)) && printf '    %s\n' "${names[@]}" | act_list
 	printf '\n  Runner packages; a new runner downloads its package again.\n\n'
-	if confirm_yes "  Delete $n file(s)? [y/N] "; then
+	if confirm_yes "  Delete $n file(s)? [y/N] " && gate "delete $n file(s) in $CACHE_DIR"; then
 		rm -f -- "${files[@]}"
 		CACHE_KB=0
 		term_close "cache cleared" "$GR"
@@ -4027,6 +4045,7 @@ do_scopes() { # the watched scopes (targets.conf): add or remove
 		printf '\n  owner/repo, an organization or a URL adds one · a number removes it\n'
 		ask ans "  Add or remove (Enter goes back): "
 		[[ -n $ans ]] || break
+		gate "change $TARGETS_FILE ($ans)" || continue
 		if [[ $ans =~ ^[0-9]+$ ]]; then
 			((ans >= 1 && ans <= ${#T_URLS[@]})) || continue
 			tmp=$TARGETS_FILE.tmp.$$
