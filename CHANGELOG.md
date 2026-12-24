@@ -37,6 +37,13 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **`wsl`: the Win-KeX desktop can be opened.** On the KALI sheet `w` opens it
+  in its own window (and still installs Win-KeX when it is missing). Sessions
+  moved from `s`, which always opened Settings, to `S`, with new status and
+  kill actions. Win-KeX now runs as the distro's real default user instead of
+  root when `wsl.conf` names none, running sessions show under the right
+  mode, a failed stop is no longer reported as stopped, password prompts work
+  in Git Bash windows, and the Win-KeX version and low-disk sizes are shown.
 - **`users`: the KEYS details no longer end with another key's state** when
   the account has more than one key.
 - **Lists say "1 user", not "1 users"** (also hits, rows, names, fails, jobs,

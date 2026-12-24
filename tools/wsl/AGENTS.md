@@ -80,18 +80,36 @@ distro's `nano` or `vi`, which starts it) · `v` view a config. Every
 change runs through `run_shown` with the command shown as `wsl …`.
 
 On the Kali sheet: `I` install Kali · `U` set its default user · `Enter`
-create the first user · `w` install `kali-win-kex` (confirmed; optional
-kali-linux-large default No) · `W` uninstall (stops win/esm sessions,
+create the first user · `w` open the Win-KeX GUI, or install
+`kali-win-kex` when it is missing (confirmed; optional kali-linux-large
+default No) · `W` uninstall (stops win/esm sessions,
 apt remove, optional purge) · `p` add/update a Windows Terminal Win-KeX
 profile for one mode (`wsl.exe -d NAME kex [--sl|--esm] --wtstart -s`, `--ip`
 for ARM64 enhanced; a toast when no settings.json is found) · `P` remove this
-tool's profiles (confirmed) · `s` Win-KeX sessions (start with
-sound, start silent, stop, reconnect with `--start-client`, change password,
-per window/seamless/enhanced, as the Kali user or with a second root confirm
-via sudo; ARM64 defaults to enhanced and adds `--ip`; `--stop` is shown,
-the rest run in a TTY). `s` is only offered when Kali is running and kex
-is installed; stopped Kali says "start Kali to manage Win-KeX" and no kex
-says "install Win-KeX first (w)".
+tool's profiles (confirmed) · `S` Win-KeX sessions (start with sound,
+start silent, reconnect with `--start-client`, stop, status of every mode,
+kill, change password). `s` is the shared Settings key and never reaches
+the tool. `S` is only offered when Kali is running and kex is installed;
+stopped Kali says "start Kali to manage Win-KeX" and no kex says "install
+Win-KeX first (w)".
+
+**Win-KeX start** (`kali_kex_start`, from `w` and `S`): mode, sound, user
+or root (second confirm; `-u root`, no sudo). It opens a window of its own,
+`cmd.exe /c start "TITLE" wsl.exe -d NAME -u USER -e kex --MODE [-s] [--ip]
+--wtstart`, so kex can ask for passwords and a live `wsl.exe` keeps the
+distro up. `--wtstart` only knows display :1 and the user's password file,
+so root (display :2) and reconnect run `sh -c "kex …; read _"` instead.
+Starting enhanced mode restarts xrdp, so a running one is confirmed. ARM64
+offers enhanced only (kex refuses the others) and adds `--ip`, also for the
+password, which is stored per address. `kex --kill` returns its last
+`pkill`'s code, so the tool probes again to judge it.
+
+**Kali probe:** the default user is `wsl.conf` `[user] default`, else the
+registry `DefaultUid` looked up in the distro's passwd (first run and
+`--set-default-user` write only the registry). Sessions: window =
+`Xtigervnc`, enhanced = `xrdp`, seamless = `xfce4-session` in the distro
+plus `vcxsrv.exe` in the Windows task list. The probe script has no `$`:
+`sh -c` would expand it.
 
 **Verification log (2026-12-14, Windows 11 Git Bash, bash 5.3, WSL
 2.7.3.0):** `bash -n`, `check-theme`, portability greps clean. `--list`
@@ -185,6 +203,15 @@ empty, invalid and declined names; the adduser/usermod/default commands;
 adduser failing stops the chain), bash -n, check-theme (275/24), check.sh
 --quick --no-frames 11 passed/4 skipped, check-frames --quick wsl clean,
 `--list` exit 0. Live: import a real rootfs in K16.
+
+K17 2026-12-24 (Win-KeX GUI, `S` sessions, default user, session probe):
+stub test 34/34 through `handle_ev` (every `w` / `S` / `W` command, root,
+ARM64, declines, failed stop, kill, `s` still Settings, default user and
+session parsing); `cmd.exe /c start` with the held `sh -c` form opened a
+window with a TTY live on `docker-desktop`; check.sh --quick --no-frames 11
+passed/4 skipped; check-frames --quick wsl 1566 frames, 0 failures;
+`--list` and `--help` exit 0. No Kali on this host: a real Win-KeX desktop
+is still K16.
 
 **Known limitations.** Not run: a real TTY (mouse, truecolor, alt-screen
 restore, the interactive shell and editor round trip, winpty under

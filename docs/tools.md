@@ -1183,16 +1183,19 @@ it says "Windows only" and exits.
 
 - **04 KALI** — Kali Linux distro (when one is installed). `I` installs
   Kali (`wsl --install -d kali-linux`), `U` sets its default user, `Enter`
-  creates its first user, `w`/`W` install/uninstall `kali-win-kex`, `p`
+  creates its first user, `w` opens the Win-KeX desktop
+  (GUI) in its own window, or installs `kali-win-kex` when it is missing
+  (keep that window open while you use the desktop), `W` uninstalls it, `p`
   adds/updates a Windows Terminal Win-KeX profile for the chosen mode
   (`kex [--sl|--esm] --wtstart -s`), `P` removes this tool's profiles again
   (both back settings.json up first and leave every other profile as it
-  was), and `s` manages Win-KeX sessions
-  (window/seamless/enhanced, as the Kali user or root via sudo). Unregistering Kali (`d`)
+  was), and `S` manages Win-KeX sessions
+  (start, reconnect, stop, status, kill, password; window/seamless/enhanced,
+  as the Kali user or root). Unregistering Kali (`d`)
   also offers to delete its cached `.wsl` images and its Windows Terminal
   profiles, and reports any files left in its folder. A Kali rootfs
   `.tar.gz` imports with `I` on DISTROS (named `kali-linux`); `Enter` then
-  offers to create its first user, since an import starts as root. `s` is only
+  offers to create its first user, since an import starts as root. `S` is only
   offered when Kali is running and Win-KeX is installed; stopped Kali says
   "start Kali to manage Win-KeX".
 

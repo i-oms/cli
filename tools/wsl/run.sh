@@ -9,7 +9,7 @@
 #         E export to .tar  I import a .tar  d unregister (name typed)
 #         c compact a disk (elevated shell)  e edit  v view  u upgrade v1 · m move
 #         r refresh  / find  ? help  s settings
-#         I install Kali · U default user · Enter creates its user · w/W install/uninstall Win-KeX · p/P add/remove WT profile · s sessions (sheet 04)
+#         I install Kali · U default user · Enter creates its user · w open the Win-KeX GUI (installs it first) · W uninstall · S sessions · p/P add/remove WT profile (sheet 04)
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll · click a tab = switch
 #  Flags  -l / --list   plain tables of every sheet (also used without a TTY)
@@ -277,7 +277,7 @@ kali_sha256() { # file -> KH (64 hex) ; 1 when no digest tool answers
 # One in-distro probe batch (K1/K2), run as root so it also works before
 # first-run user creation. Sections @@OS@@/@@CONF@@/@@KEX@@/@@SESS@@ are
 # parsed by parse_kali_probe; stdout only, no secrets, no writes inside.
-KALI_PROBE='printf "@@OS@@\n"; cat /etc/os-release 2>/dev/null; printf "@@CONF@@\n"; cat /etc/wsl.conf 2>/dev/null; printf "@@KEX@@\n"; if command -v kex >/dev/null 2>&1; then echo HAVE; dpkg-query -W -f "${Version}\n" kali-win-kex 2>/dev/null; else echo NOPE; fi; printf "@@SESS@@\n"; if pgrep -x Xvnc >/dev/null 2>&1; then echo VNC1; else echo VNC0; fi; if pgrep -x xrdp >/dev/null 2>&1; then echo RDP1; else echo RDP0; fi; if pgrep -x xfce4-session >/dev/null 2>&1; then echo XFCE1; else echo XFCE0; fi'
+KALI_PROBE='printf "@@OS@@\n"; cat /etc/os-release 2>/dev/null; printf "@@CONF@@\n"; cat /etc/wsl.conf 2>/dev/null; printf "@@PASSWD@@\n"; cut -d: -f1,3 /etc/passwd; printf "@@KEX@@\n"; if command -v kex >/dev/null 2>&1; then echo HAVE; dpkg-query -W kali-win-kex 2>/dev/null | cut -f2; else echo NOPE; fi; printf "@@SESS@@\n"; if pgrep -x "Xtigervnc|Xvnc" >/dev/null 2>&1; then echo VNC1; else echo VNC0; fi; if pgrep -x xrdp >/dev/null 2>&1; then echo RDP1; else echo RDP0; fi; if pgrep -x xfce4-session >/dev/null 2>&1; then echo XFCE1; else echo XFCE0; fi'
 
 wsl_run() { # name cmd... : capture into $TD/name, or replay $FX/name
 	local n=$1 l
@@ -305,9 +305,21 @@ conf_body() { # file -> CB, its lines joined with \n (comments kept)
 	return 0
 }
 
-parse_kali_probe() { # file -> PV_OSID PV_OSVER PV_KUSER PV_KEX PV_KEXV PV_KSWIN PV_KSSL PV_KSESM
-	local l sec="" inuser=0 v xfce=0
-	PV_OSID="" PV_OSVER="" PV_KUSER="root" PV_KEX="no" PV_KEXV=""
+# Win-KeX's seamless X server is a Windows process, so it is looked up here.
+VCX=0
+kali_vcx() { # -> VCX, 1 while vcxsrv.exe runs on Windows
+	VCX=0
+	[[ -z $FX ]] || return 0
+	case $(nt_nopc tasklist.exe /FI "IMAGENAME eq vcxsrv.exe" /NH 2>/dev/null) in
+	*vcxsrv*) VCX=1 ;;
+	esac
+}
+
+# The default user is wsl.conf's [user] default; without one it is the uid WSL
+# keeps in the registry (Kali's first run and --set-default-user write there).
+parse_kali_probe() { # file [registry uid] -> PV_OSID PV_OSVER PV_KUSER PV_KEX PV_KEXV PV_KSWIN PV_KSSL PV_KSESM
+	local l sec="" inuser=0 v xfce=0 uid=${2:-} uname=""
+	PV_OSID="" PV_OSVER="" PV_KUSER="" PV_KEX="no" PV_KEXV=""
 	PV_KSWIN=0 PV_KSSL=0 PV_KSESM=0
 	[[ -r $1 ]] || return 0
 	while IFS= read -r l || [[ -n $l ]]; do
@@ -317,6 +329,7 @@ parse_kali_probe() { # file -> PV_OSID PV_OSVER PV_KUSER PV_KEX PV_KEXV PV_KSWIN
 		case $l in
 		@@OS@@) sec=os ;;
 		@@CONF@@) sec=conf inuser=0 ;;
+		@@PASSWD@@) sec=passwd ;;
 		@@KEX@@) sec=kex ;;
 		@@SESS@@) sec=sess ;;
 		'['*) [[ $l == '[user]' ]] && inuser=1 || inuser=0 ;;
@@ -331,7 +344,9 @@ parse_kali_probe() { # file -> PV_OSID PV_OSVER PV_KUSER PV_KEX PV_KEXV PV_KSWIN
 		RDP1) [[ $sec == sess ]] && PV_KSESM=1 ;;
 		XFCE1) [[ $sec == sess ]] && xfce=1 ;;
 		*)
-			if [[ $sec == kex && $PV_KEX == yes && $l == [0-9]* && $l != *[!0-9A-Za-z.:-]* ]]; then
+			if [[ $sec == passwd ]]; then
+				[[ -n $uid && -z $uname && ${l##*:} == "$uid" ]] && uname=${l%%:*}
+			elif [[ $sec == kex && $PV_KEX == yes && $l == [0-9]* && $l != *[!0-9A-Za-z.:-]* ]]; then
 				PV_KEXV=$l
 			fi
 			;;
@@ -342,10 +357,12 @@ parse_kali_probe() { # file -> PV_OSID PV_OSVER PV_KUSER PV_KEX PV_KEXV PV_KSWIN
 	PV_KUSER=${PV_KUSER//\"/}
 	PV_KUSER=${PV_KUSER#"${PV_KUSER%%[![:space:]]*}"}
 	PV_KUSER=${PV_KUSER%"${PV_KUSER##*[![:space:]]}"}
+	[[ -n $PV_KUSER ]] || PV_KUSER=$uname
 	[[ $PV_KUSER == *[!A-Za-z0-9._-]* || -z $PV_KUSER ]] && PV_KUSER=root
 	[[ $PV_OSVER == *[!0-9A-Za-z.:-]* ]] && PV_OSVER=""
-	# Best-effort seamless detection: an Xfce session with no VNC/X server.
-	((PV_KSWIN == 0 && PV_KSESM == 0 && xfce)) && PV_KSSL=1
+	# Seamless: an Xfce session here and its X server on Windows (kali_vcx).
+	((xfce && VCX)) && PV_KSSL=1
+	return 0
 }
 
 # Emits: E|kind|text  W|wsl|kernel|wslconfig  D|name|state|ver|def|run|base|vhd|uid|flags|owner
@@ -519,7 +536,7 @@ scan_job() {
 	# Kali probe (K2): one -u root batch per running kali*-named distro, in
 	# parallel like the wsl.conf reads. Stopped candidates stay "unknown":
 	# starting one to check would change what we only mean to observe.
-	local kprobe=$KALI_PROBE
+	local kprobe=$KALI_PROBE kany=0
 	for ((i = 0; i < ${#RG_NAME[@]}; i++)); do
 		nm=${RG_NAME[$i]}
 		[[ -n $nm ]] || continue
@@ -528,14 +545,16 @@ scan_job() {
 		if [[ -n $FX ]]; then
 			wsl_run "kali.$nm" :
 		else
+			kany=1
 			nt_nopc wsl.exe -d "$nm" -u root -e sh -c "$kprobe" >"$TD/kali.$nm" 2>/dev/null &
 		fi
 	done
+	((kany)) && kali_vcx
 	wait
 	for ((i = 0; i < ${#RG_NAME[@]}; i++)); do
 		nm=${RG_NAME[$i]}
 		[[ -n $nm && -s $TD/kali.$nm ]] || continue
-		parse_kali_probe "$TD/kali.$nm"
+		parse_kali_probe "$TD/kali.$nm" "${RG_UID[$i]}"
 		if [[ $PV_OSID == kali ]]; then
 			printf 'Y|%s|yes|%s|%s|%s|%s|%s|%s|%s\n' "$nm" "$PV_OSVER" "$PV_KUSER" \
 				"$PV_KEX" "$PV_KEXV" "$PV_KSWIN" "$PV_KSSL" "$PV_KSESM"
@@ -952,6 +971,14 @@ flags_text() { # flags -> FT (WSL_DISTRIBUTION_FLAGS: 1 interop, 2 PATH, 4 drive
 	[[ -n $FT ]] || FT=none
 }
 
+kali_w_label() { # [distro index] -> KWL, what w does (default: the selection)
+	local i=${1:-}
+	KWL="install Win-KeX"
+	[[ -n $i ]] || { sel_gi && i=$GI; }
+	[[ -n $i && ${D_KEX[$i]:-no} == yes ]] && KWL="open Win-KeX GUI"
+	return 0
+}
+
 kali_uninit() { # distro index -> 0 when a Kali candidate likely still needs first-run setup
 	local i=$1 u=${D_KUSER[$1]:-}
 	[[ ${D_KALI[$i]:-no} != no ]] || return 1
@@ -1023,8 +1050,9 @@ det_shell_keys() { # [index [kali]] : the generic distro keys (sheets 01 + 04)
 		keys=("t|start" "D|default" "E|export" "d|unregister" "c|compact")
 	fi
 	[[ $kali == kali ]] && {
-		keys+=("w|install Win-KeX" "W|uninstall Win-KeX" "p|WT profile" "P|remove WT profile")
-		kali_sessions_armed "$i" && keys+=("s|Win-KeX sessions")
+		kali_w_label "$i"
+		keys+=("w|$KWL" "W|uninstall Win-KeX" "p|WT profile" "P|remove WT profile")
+		kali_sessions_armed "$i" && keys+=("S|Win-KeX sessions")
 	}
 	((D_VER[i] == 1)) && keys+=("u|upgrade to 2")
 	keys+=("m|move")
@@ -1194,9 +1222,10 @@ sheet_keys() {
 	1) KK=("c|compact" "E|export" "K|shutdown") ;;
 	2) KK=("e|edit" "v|view" "K|shutdown") ;;
 	3)
-		KK=("I|install Kali" "U|default user" "w|install Win-KeX" "W|uninstall Win-KeX" "t|start/stop" "D|default" "E|export" "d|unregister" "K|shutdown" "c|compact" "m|move" "p|WT profile" "P|remove WT profile")
+		kali_w_label
+		KK=("w|$KWL" "I|install Kali" "U|default user" "W|uninstall Win-KeX" "t|start/stop" "D|default" "E|export" "d|unregister" "K|shutdown" "c|compact" "m|move" "p|WT profile" "P|remove WT profile")
 		sel_gi && ((D_VER[GI] == 1)) && KK+=("u|upgrade to 2")
-		sel_gi && kali_sessions_armed "$GI" && KK+=("s|Win-KeX sessions")
+		sel_gi && kali_sessions_armed "$GI" && KK+=("S|Win-KeX sessions")
 		;;
 	esac
 }
@@ -1295,7 +1324,7 @@ draw_help() {
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
 		"${B}PgUp PgDn${R}      jump one page"
 		"${B}g${R} / ${B}G${R}          first / last"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}3${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}4${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
 		"${B}/${R}              search this sheet"
 		"${B}r${R}              refresh"
@@ -1305,8 +1334,9 @@ draw_help() {
 		"${A}disks${R}          ${B}Enter${R} open folder ${DI}·${R} ${B}c${R} compact (elevated)"
 		"${A}config${R}         ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
 		"${A}KALI${R}           ${B}I${R} install Kali ${DI}·${R} ${B}U${R} default user ${DI}·${R} ${B}Enter${R} create its user"
-		"               ${B}w${R} install Win-KeX ${DI}·${R} ${B}W${R} uninstall Win-KeX ${DI}·${R} ${B}p${R} WT profile ${DI}·${R} ${B}P${R} remove it"
-		"               ${B}s${R} Win-KeX sessions ${DI}·${R} ${B}t${R} start/stop the distro"
+		"               ${B}w${R} open the Win-KeX GUI (or install it) ${DI}·${R} ${B}S${R} Win-KeX sessions"
+		"               ${B}W${R} uninstall Win-KeX ${DI}·${R} ${B}p${R} WT profile ${DI}·${R} ${B}P${R} remove it"
+		"               ${B}t${R} start/stop the distro"
 		"${A}any sheet${R}      ${B}K${R} shut WSL down (wsl --shutdown)"
 		"${A}guards${R}         unregister wants the name typed; stops name"
 		"               what is running and who manages it"
@@ -1874,7 +1904,7 @@ do_kali_first_run() { # Enter on an uninitialized Kali (K7): Kali's own creation
 		return
 	}
 	nt_nopc wsl.exe -d "$n" -u root -e sh -c "$KALI_PROBE" >"$tf" 2>/dev/null
-	parse_kali_probe "$tf"
+	parse_kali_probe "$tf" "${D_UID[$DX]}"
 	# wsl.conf [user] default= can still say root while the new user only
 	# lives in /etc/passwd: count those (uid >= 1000) so we can offer it.
 	pf="${tf}.pass"
@@ -2029,7 +2059,8 @@ kali_refresh_probe() { # i : re-read the probe through a clean root shell; 0 ok,
 		rm -f "$f"
 		return 2
 	}
-	parse_kali_probe "$f"
+	kali_vcx
+	parse_kali_probe "$f" "${D_UID[$i]}"
 	rm -f "$f"
 	[[ ${PV_OSID:-} == kali ]] || return 1
 	D_KALI[$i]=yes
@@ -2046,7 +2077,7 @@ kali_refresh_probe() { # i : re-read the probe through a clean root shell; 0 ok,
 kali_ensure_running() { # i : start the distro if it is stopped; 0 running, 1 declined or failed
 	local i=$1 n=${D_NAME[$1]}
 	((D_RUN[i])) && return 0
-	printf '  %s%s is stopped — it must be running to change it inside.%s\n' "$YE" "$n" "$R"
+	printf '  %s%s is stopped — it must be running for this.%s\n' "$YE" "$n" "$R"
 	confirm_yes "  Start $n now? [y/N] " || {
 		term_close "start $n cancelled" "$MU"
 		return 1
@@ -2060,74 +2091,127 @@ kali_ensure_running() { # i : start the distro if it is stopped; 0 running, 1 de
 	return 1
 }
 
-do_kali_kex_install() {
+do_kali_kex() { # w on the KALI sheet : open the Win-KeX GUI, or install it first
 	need_wsl || return
 	action_busy && return
 	((SHEET == 3)) || {
-		not_here w "install Win-KeX is for the KALI sheet"
+		not_here w "Win-KeX is for the KALI sheet"
 		return
 	}
 	sel_distro || return
 	need_fx_off || return
-	local i=$DX n=${D_NAME[$DX]} u pre apt
-	term_open "Install Win-KeX — $n"
-	if [[ ${D_KEX[$i]} == yes ]]; then
-		term_close "Win-KeX is already installed in $n" "$MU"
-		return
-	fi
-	if [[ ${D_FREE[$i]} =~ ^[0-9]+$ && ${D_TOT[$i]} =~ ^[0-9]+$ ]] && ((D_TOT[$i] > 0 && D_FREE[$i] * 10 < D_TOT[$i])); then
-		printf '  %sOnly %s free of %s on %s — an install may fill the disk.%s\n' "$YE" \
-			"$(kb_human "$D_FREE[$i]")" "$(kb_human "$D_TOT[$i]")" "$(kb_human "$D_TOT[$i]")" "$R"
-		confirm_yes "  Continue anyway? [y/N] " || {
-			term_close "cancelled" "$MU"
-			return
-		}
-	fi
+	local i=$DX n=${D_NAME[$DX]}
+	term_open "Win-KeX — $n"
 	kali_ensure_running "$i" || return
 	kali_refresh_probe "$i"
 	case $? in
 	1)
 		D_KALI[$i]=no
-		term_close "$n is not a Kali distro — nothing installed" "$RE"
+		term_close "$n is not a Kali distro — nothing changed" "$RE"
 		;;
-	2)
-		term_close "could not read $n — press r and try again" "$RE"
-		;;
-	0)
-		u=${D_KUSER[$i]:-}
-		[[ -n $u ]] || u=root
-		if [[ $u == root ]]; then
-			pre=(wsl.exe -d "$n" -u root -e)
-			apt=()
-		else
-			pre=(wsl.exe -d "$n" -u "$u" -e)
-			apt=(sudo)
-		fi
-		printf '\n'
-		cmd_label "${pre[@]}" "${apt[@]}" apt update
-		if ! run_tty "${pre[@]}" "${apt[@]}" apt update; then
-			term_close "apt update failed in $n" "$RE"
-			return
-		fi
-		printf '\n'
-		cmd_label "${pre[@]}" "${apt[@]}" apt install -y kali-win-kex
-		if ! run_tty "${pre[@]}" "${apt[@]}" apt install -y kali-win-kex; then
-			term_close "kali-win-kex install failed in $n" "$RE"
-			return
-		fi
-		if confirm_yes "  Install kali-linux-large too (several GB, needed by some images)? [y/N] "; then
-			printf '\n'
-			cmd_label "${pre[@]}" "${apt[@]}" apt install -y kali-linux-large
-			if run_tty "${pre[@]}" "${apt[@]}" apt install -y kali-linux-large; then
-				term_close "kali-win-kex and kali-linux-large installed in $n" "$GR"
-			else
-				term_close "kali-win-kex installed, kali-linux-large failed in $n" "$YE"
-			fi
-		else
-			term_close "kali-win-kex installed in $n" "$GR"
-		fi
-		;;
+	2) term_close "could not read $n — press r and try again" "$RE" ;;
+	0) if [[ ${D_KEX[$i]} == yes ]]; then kali_kex_open "$i"; else kali_kex_install "$i"; fi ;;
 	esac
+}
+
+kali_modes() { # -> KM_DEF KM_HINT KM_OPT, the modes this CPU can run (ARM64: enhanced only)
+	KM_DEF=win KM_OPT="win|sl|esm"
+	KM_HINT="window (--win) | seamless (--sl) | enhanced (--esm)"
+	[[ $KH_ARCH == arm64 ]] && KM_DEF=esm KM_OPT=esm KM_HINT="ARM64 runs enhanced (--esm) only"
+	return 0
+}
+
+kali_kex_open() { # distro index : pick a mode, then open the desktop (action screen is up)
+	local i=$1 n=${D_NAME[$1]} kgm kgs kgr
+	kali_modes
+	form_new
+	form_add kgm "mode" pick "$KM_DEF" "$KM_HINT" "$KM_OPT"
+	form_add kgs "sound" yn y
+	form_add kgr "run as root" yn n "root needs a second confirmation"
+	form_note "Opens in its own window, which keeps the session alive: leave it open. The first start asks there for a new Win-KeX password; the toolbox never sees it."
+	form_run "Open Win-KeX" "" "" || {
+		term_close "Win-KeX not opened"
+		return
+	}
+	kali_kex_start "$i" "$kgm" "$kgs" "$kgr"
+}
+
+kali_root_ok() { # distro name : the second confirmation for a root session
+	confirm_yes "  Run Win-KeX as root in $1? [y/N] " && return 0
+	term_close "Win-KeX cancelled"
+	return 1
+}
+
+kali_kex_start() { # distro index, mode, sound y|n, root y|n : start server and client
+	local i=$1 n=${D_NAME[$1]} mode=$2 u=${D_KUSER[$1]:-root}
+	local -a ka=("--$mode")
+	if [[ $4 == y || $u == root ]]; then
+		kali_root_ok "$n" || return
+		u=root
+	fi
+	# Starting enhanced mode through --wtstart restarts xrdp.
+	if [[ $mode == esm && $u != root ]] && ((D_KSESM[i])); then
+		confirm_yes "  Enhanced mode is already running and restarts: its open desktop ends (S reconnects instead). Restart it? [y/N] " || {
+			term_close "Win-KeX left as it was"
+			return
+		}
+	fi
+	[[ $3 == y ]] && ka+=(-s)
+	[[ $mode == esm && $KH_ARCH == arm64 ]] && ka+=(--ip)
+	# --wtstart holds the window, but its client only knows the first user's
+	# display and password file, so root gets a plain start.
+	[[ $u == root ]] || ka+=(--wtstart)
+	kali_kex_window "$n" "$u" "$mode" "${ka[@]}"
+}
+
+# A window of its own: kex can ask for passwords there, and the wsl.exe that
+# stays open in it keeps the distro and the desktop alive.
+kali_kex_window() { # distro user mode kex-args...
+	local n=$1 u=$2 mode=$3
+	local -a run
+	shift 3
+	ok_distro_name "$n" || {
+		term_close "$n: this name cannot be passed to a new window" "$RE"
+		return
+	}
+	run=(kex "$@")
+	[[ " $* " == *" --wtstart "* ]] ||
+		run=(sh -c "kex $*; echo; echo Keep this window open while you use Win-KeX. Enter closes it.; read _")
+	if run_shown nt_nopc cmd.exe /c start "Win-KeX $mode ($n)" wsl.exe -d "$n" -u "$u" -e "${run[@]}"; then
+		term_close "Win-KeX is opening in its own window — keep that window open" "$GR"
+	else
+		term_close "could not open a window for Win-KeX" "$RE"
+	fi
+}
+
+kali_kex_install() { # distro index : apt install kali-win-kex (action screen is up, probe fresh)
+	local i=$1 n=${D_NAME[$1]} u=${D_KUSER[$1]:-root} fr
+	local -a pre=(wsl_tty -d "$n" -u "$u" -e)
+	[[ $u == root ]] || pre+=(sudo)
+	if [[ ${D_FREE[$i]} =~ ^[0-9]+$ && ${D_TOT[$i]} =~ ^[0-9]+$ ]] && ((D_TOT[i] > 0 && D_FREE[i] * 10 < D_TOT[i])); then
+		kb_human "${D_FREE[$i]}"
+		fr=$KBH
+		kb_human "${D_TOT[$i]}"
+		printf '  %sOnly %s of %s free on the drive that holds %s — an install may fill it.%s\n' "$YE" "$fr" "$KBH" "$n" "$R"
+	fi
+	confirm_yes "  Install Win-KeX (kali-win-kex and its desktop) in $n? [y/N] " || {
+		term_close "nothing installed" "$MU"
+		return
+	}
+	if ! run_tty "${pre[@]}" apt update; then
+		term_close "apt update failed in $n" "$RE"
+		return
+	fi
+	if ! run_tty "${pre[@]}" apt install -y kali-win-kex; then
+		term_close "kali-win-kex install failed in $n" "$RE"
+		return
+	fi
+	if confirm_yes "  Install kali-linux-large too (several GB, needed by some images)? [y/N] " &&
+		! run_tty "${pre[@]}" apt install -y kali-linux-large; then
+		term_close "kali-win-kex installed, kali-linux-large failed in $n" "$YE"
+		return
+	fi
+	term_close "Win-KeX installed in $n — press w again to open it" "$GR"
 }
 
 do_kali_kex_uninstall() {
@@ -2139,7 +2223,8 @@ do_kali_kex_uninstall() {
 	}
 	sel_distro || return
 	need_fx_off || return
-	local i=$DX n=${D_NAME[$DX]} u pre apt
+	local i=$DX n=${D_NAME[$DX]} u
+	local -a pre
 	term_open "Remove Win-KeX — $n"
 	kali_ensure_running "$i" || return
 	kali_refresh_probe "$i"
@@ -2168,30 +2253,22 @@ do_kali_kex_uninstall() {
 	fi
 	if [[ ${D_KSWIN[$i]:-0} == 1 ]]; then
 		printf '\n'
-		cmd_label wsl.exe -d "$n" -u "$u" -e kex --win --stop
 		run_shown nt_nopc wsl.exe -d "$n" -u "$u" -e kex --win --stop
 	fi
 	if [[ ${D_KSSL[$i]:-0} == 1 ]]; then
-		cmd_label wsl.exe -d "$n" -u "$u" -e kex --sl --stop
 		run_shown nt_nopc wsl.exe -d "$n" -u "$u" -e kex --sl --stop
 	fi
 	if [[ ${D_KSESM[$i]:-0} == 1 ]]; then
-		cmd_label wsl.exe -d "$n" -u "$u" -e kex --esm --stop
 		run_shown nt_nopc wsl.exe -d "$n" -u "$u" -e kex --esm --stop
 	fi
-	if [[ $u == root ]]; then
-		pre=(wsl.exe -d "$n" -u root -e)
-		apt=()
-	else
-		pre=(wsl.exe -d "$n" -u "$u" -e)
-		apt=(sudo)
-	fi
-	if ! run_tty "${pre[@]}" "${apt[@]}" apt remove -y kali-win-kex; then
+	pre=(wsl_tty -d "$n" -u "$u" -e)
+	[[ $u == root ]] || pre+=(sudo)
+	if ! run_tty "${pre[@]}" apt remove -y kali-win-kex; then
 		term_close "apt remove failed in $n — the package may still be installed" "$RE"
 		return
 	fi
 	if confirm_yes "  Also purge the configuration? [y/N] "; then
-		if run_tty "${pre[@]}" "${apt[@]}" apt purge -y kali-win-kex; then
+		if run_tty "${pre[@]}" apt purge -y kali-win-kex; then
 			term_close "kali-win-kex purged in $n" "$GR"
 		else
 			term_close "kali-win-kex is removed; the purge failed in $n" "$YE"
@@ -2870,103 +2947,106 @@ kali_host_arch() { # -> arm64 | amd64 | unknown (the host running the TUI)
 }
 KH_ARCH=$(kali_host_arch)
 
-kali_sessions_armed() { # distro index : 0 when the s key manages Win-KeX sessions
+kali_sessions_armed() { # distro index : 0 when the S key manages Win-KeX sessions
 	local i=$1
 	[[ ${D_KALI[$i]:-no} == yes ]] && ((D_RUN[i])) && [[ ${D_KEX[$i]:-no} == yes ]]
 }
 
-do_kali_sessions() { # s on the KALI sheet : per-mode start/stop/reconnect/password
+do_kali_sessions() { # S on the KALI sheet : start/stop/reconnect/status/kill/password per mode
 	need_wsl || return
 	action_busy && return
+	((SHEET == 3)) || {
+		not_here S "Win-KeX sessions are for the KALI sheet"
+		return
+	}
 	sel_distro || return
 	need_fx_off || return
-	local i=$DX n=${D_NAME[$DX]}
-	local u=${D_KUSER[$i]:-root} def=win arch=$KH_ARCH
+	local i=$DX n=${D_NAME[$DX]} prc=0 u ksm ksa ksr
+	local -a ka=()
 	[[ ${D_KALI[$i]:-no} == yes ]] || {
-		not_here s "start Kali to confirm it is Kali (r)"
+		not_here S "start Kali to confirm it is Kali (t)"
 		return
 	}
 	((D_RUN[i])) || {
-		not_here s "start Kali to manage Win-KeX"
+		not_here S "start Kali to manage Win-KeX (t)"
 		return
 	}
 	[[ ${D_KEX[$i]:-no} == yes ]] || {
-		not_here s "install Win-KeX first (w)"
+		not_here S "install Win-KeX first (w)"
 		return
 	}
-	[[ $arch == arm64 ]] && def=esm
 	term_open "Win-KeX sessions — $n"
-	local prc=0
 	kali_refresh_probe "$i" || prc=$?
 	((prc == 1)) && D_KALI[$i]=no
 	if ((prc != 0)); then
 		term_close "could not refresh the Win-KeX state in $n — press r" "$YE"
 		return
 	fi
-	u=${D_KUSER[$i]:-root}
+	kali_modes
 	form_new
-	form_add ksm "mode" pick "$def" "window (--win) | seamless (--sl) | enhanced (--esm; the ARM64 default)" "win|sl|esm"
-	form_add ksa "action" pick "start" "start (sound on) | start (sound off) | stop | reconnect (--start-client) | change password (--passwd)" "start|start-off|stop|reconnect|passwd"
-	form_add ksr "run as" yn n "root needs a second confirmation"
-	form_run "Win-KeX session" "" "" || {
+	form_add ksa "action" pick start "start | start-silent (no sound) | reconnect | stop | status (every mode) | kill (stuck sessions, every mode) | passwd (new password)" "start|start-silent|reconnect|stop|status|kill|passwd"
+	form_add ksm "mode" pick "$KM_DEF" "$KM_HINT" "$KM_OPT"
+	form_add ksr "run as root" yn n "root needs a second confirmation"
+	form_run "Run" "" "" || {
 		term_close "session cancelled"
 		return
 	}
-	local act=$ksa mode=$ksm root=$ksr pre ap=() ka=() lbl mlabel
-	if [[ $root == y ]]; then
-		confirm_yes "  Run the session as root in $n (sudo)? [y/N] " || {
-			term_close "session cancelled"
-			return
-		}
-		pre=(wsl.exe -d "$n" -u root -e)
-		ap=(sudo)
-	else
-		pre=(wsl.exe -d "$n" -u "$u" -e)
-	fi
-	case $mode in
-	win)
-		ka=(--win)
-		mlabel=window
+	case $ksa in
+	start)
+		kali_kex_start "$i" "$ksm" y "$ksr"
+		return
 		;;
-	sl)
-		ka=(--sl)
-		mlabel=seamless
-		;;
-	esm)
-		ka=(--esm)
-		mlabel=enhanced
+	start-silent)
+		kali_kex_start "$i" "$ksm" n "$ksr"
+		return
 		;;
 	esac
-	case $act in
-	start)
-		ka+=(-s)
-		lbl="started"
-		;;
-	start-off) lbl="started (sound off)" ;;
+	u=${D_KUSER[$i]:-root}
+	if [[ $ksr == y ]]; then
+		kali_root_ok "$n" || return
+		u=root
+	fi
+	ka=("--$ksm")
+	# The address is part of what the enhanced password is stored under.
+	[[ $ksm == esm && $KH_ARCH == arm64 ]] && ka+=(--ip)
+	case $ksa in
+	reconnect) kali_kex_window "$n" "$u" "$ksm" "${ka[@]}" --start-client ;;
 	stop)
-		ka+=(--stop)
-		lbl="stopped"
+		if run_shown nt_nopc wsl.exe -d "$n" -u "$u" -e kex "--$ksm" --stop; then
+			term_close "$ksm session stopped in $n" "$GR"
+		else
+			term_close "kex stopped no $ksm session of $u in $n" "$YE"
+		fi
 		;;
-	reconnect)
-		ka+=(--start-client)
-		lbl="reconnected"
+	status)
+		run_shown nt_nopc wsl.exe -d "$n" -u "$u" -e kex --status
+		term_close "Win-KeX status of $n" "$MU"
+		;;
+	kill)
+		confirm_yes "  End every Win-KeX session in $n (window, seamless, enhanced, sound, ssh-agent)? Unsaved work is lost. [y/N] " || {
+			term_close "nothing ended"
+			return
+		}
+		run_shown nt_nopc wsl.exe -d "$n" -u "$u" -e kex --kill
+		# Its exit code is only the last pkill's: look instead.
+		if ! kali_refresh_probe "$i"; then
+			term_close "kex --kill ran; could not read the state of $n — press r" "$YE"
+		elif ((D_KSWIN[i] || D_KSSL[i] || D_KSESM[i])); then
+			term_close "a Win-KeX session still runs in $n — try it as root, or t to terminate" "$YE"
+		else
+			term_close "no Win-KeX session left in $n" "$GR"
+		fi
 		;;
 	passwd)
-		ka+=(--passwd)
-		lbl="asked for a new password"
+		if [[ $ksm == sl ]]; then
+			term_close "seamless mode has no password" "$YE"
+		elif run_tty wsl_tty -d "$n" -u "$u" -e kex "${ka[@]}" --passwd; then
+			term_close "$ksm password step finished in $n" "$GR"
+		else
+			term_close "could not change the $ksm password in $n" "$RE"
+		fi
 		;;
 	esac
-	[[ $mode == esm && $arch == arm64 && $act != stop && $act != passwd ]] && ka+=(--ip)
-	if [[ $act == stop && $root != y ]]; then
-		cmd_label "${pre[@]}" "${ap[@]}" kex "${ka[@]}"
-		run_shown nt_nopc "${pre[@]}" "${ap[@]}" kex "${ka[@]}"
-	else
-		run_tty "${pre[@]}" "${ap[@]}" kex "${ka[@]}" || {
-			term_close "could not $lbl the $mlabel session in $n" "$RE"
-			return
-		}
-	fi
-	term_close "$lbl the $mlabel session in $n" "$GR"
 }
 
 handle_ev() {
@@ -2980,8 +3060,8 @@ handle_ev() {
 	KEY:u) do_upgrade ;;
 	KEY:m) do_move ;;
 	KEY:U) do_kali_set_user ;;
-	KEY:s) do_kali_sessions ;;
-	KEY:w) do_kali_kex_install ;;
+	KEY:S) do_kali_sessions ;;
+	KEY:w) do_kali_kex ;;
 	KEY:W) do_kali_kex_uninstall ;;
 	KEY:t) do_toggle ;;
 	KEY:D) do_default ;;
