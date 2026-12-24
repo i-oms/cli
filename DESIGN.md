@@ -611,33 +611,34 @@ line with aligned descriptions; closes with `?` or `Esc`.
 
 - **One key per task.** The same kind of task has the same key in every tool:
 
-  | Key          | Task                                                                      |
-  | ------------ | ------------------------------------------------------------------------- |
-  | `i` / `d`    | new, add / remove, delete, uninstall (agents also keeps `u`)              |
-  | `e` / `E`    | edit the item / the whole file (docker, db: `e` is the shell)             |
-  | `n` / `C`    | rename / duplicate (git: `C` commit)                                      |
-  | `t`          | on/off, start/stop, pause                                                 |
-  | `v` / `L`    | view / logs, follow (git: the log graph)                                  |
-  | `R`          | run, restart, or do it for all                                            |
-  | `T`          | test                                                                      |
-  | `c`          | clean, prune, clear                                                       |
-  | `U`          | restore a backup                                                          |
-  | `y`          | copy to the clipboard (disk: `y` copies the file, `Y` its path)           |
-  | `K`          | kill, end                                                                 |
-  | `F`          | flush the DNS cache                                                       |
-  | `P`          | set a password or passphrase                                              |
-  | `A`          | automatic on/off (renew, refresh, start at boot)                          |
-  | `I`          | import, adopt                                                             |
-  | `S`          | rescan as root, or switch the scope                                       |
-  | `p`          | show the hidden kind of rows                                              |
-  | `O`          | open the related record or tool                                           |
-  | `Space`, `a` | mark, mark all                                                            |
+  | Key          | Task                                                            |
+  | ------------ | --------------------------------------------------------------- |
+  | `i` / `d`    | new, add / remove, delete, uninstall (agents also keeps `u`)    |
+  | `e` / `E`    | edit the item / the whole file (docker, db: `e` is the shell)   |
+  | `n` / `C`    | rename / duplicate (git: `C` commit)                            |
+  | `t`          | on/off, start/stop, pause                                       |
+  | `v` / `L`    | view / logs, follow (git: the log graph)                        |
+  | `R`          | run, restart, or do it for all                                  |
+  | `T`          | test                                                            |
+  | `c`          | clean, prune, clear                                             |
+  | `U`          | restore a backup                                                |
+  | `y`          | copy to the clipboard (disk: `y` copies the file, `Y` its path) |
+  | `K`          | kill, end                                                       |
+  | `F`          | flush the DNS cache                                             |
+  | `P`          | set a password or passphrase                                    |
+  | `A`          | automatic on/off (renew, refresh, start at boot)                |
+  | `I`          | import, adopt                                                   |
+  | `S`          | rescan as root, or switch the scope                             |
+  | `p`          | show the hidden kind of rows                                    |
+  | `O`          | open the related record or tool                                 |
+  | `Space`, `a` | mark, mark all                                                  |
 
   A new tool starts from this table. A letter whose task a tool does not have
   may carry a tool-specific one there (git's `F` fetch, wsl's `K` shut down).
   A tool never binds a key of the shared table above, `b` included: `sheet_ev`
   takes it first and the tool never sees it. `./check-keys.sh` fails on that
   and on a key bound twice.
+
 - **Tool-specific keys** extend the table without reusing its letters for
   something else. The docker tool keeps `i` = new (run / pull / create),
   `u` unused, `c` = prune (its "clear cache"), `r` = refresh, and adds `t`
@@ -928,13 +929,13 @@ all/none  d remove all`; in compact layout the counter becomes
 - Keys used by the agents tool (reuse these names for new tools where the
   concept exists):
 
-  | Key      | Values                                  | Default  |
-  | -------- | --------------------------------------- | -------- |
-  | `accent` | `orange` `blue` `violet` `cyan` `green` | `orange` |
-  | `colors` | `auto` `truecolor` `256` `16`           | `auto`   |
-  | `layout` | `auto` `comfortable` `compact`          | `auto`   |
-  | `prod`   | host name patterns, by hand only        | none     |
-  | `readonly` | `1` refuses every change, by hand only | off      |
+  | Key        | Values                                  | Default  |
+  | ---------- | --------------------------------------- | -------- |
+  | `accent`   | `orange` `blue` `violet` `cyan` `green` | `orange` |
+  | `colors`   | `auto` `truecolor` `256` `16`           | `auto`   |
+  | `layout`   | `auto` `comfortable` `compact`          | `auto`   |
+  | `prod`     | host name patterns, by hand only        | none     |
+  | `readonly` | `1` refuses every change, by hand only  | off      |
 
 - **Production host.** When `prod` matches (or `TOOLBOX_PROD=1`), `hdr_ver`
   adds a bold coral `PROD` after the version, in every header; without room it

@@ -78,18 +78,18 @@ Notable user-facing changes. Format follows
 - **The same task has the same key in every tool** (DESIGN.md §6). The old keys
   are gone, or do what the table there says:
 
-  | Tool     | Task                         | Was       | Now       |
-  | -------- | ---------------------------- | --------- | --------- |
-  | `vpn`    | copy a key or address        | `c`       | `y`       |
-  | `net`    | flush the DNS cache          | `D`       | `F`       |
-  | `users`  | set password / must change   | `w` / `P` | `P` / `W` |
-  | `git`    | new branch, stash, tag       | `n`       | `i`       |
-  | `git`    | rename a branch              | `N`       | `n`       |
-  | `git`    | prune gone branches          | `x`       | `c`       |
-  | `git`    | fetch one remote             | `F`, `x`  | `F`       |
-  | `cron`   | run now                      | `x`       | `R`       |
-  | `backup` | apply retention              | `x`       | `c`       |
-  | `health` | test the notify hook         | `x`       | `T`       |
+  | Tool     | Task                       | Was       | Now       |
+  | -------- | -------------------------- | --------- | --------- |
+  | `vpn`    | copy a key or address      | `c`       | `y`       |
+  | `net`    | flush the DNS cache        | `D`       | `F`       |
+  | `users`  | set password / must change | `w` / `P` | `P` / `W` |
+  | `git`    | new branch, stash, tag     | `n`       | `i`       |
+  | `git`    | rename a branch            | `N`       | `n`       |
+  | `git`    | prune gone branches        | `x`       | `c`       |
+  | `git`    | fetch one remote           | `F`, `x`  | `F`       |
+  | `cron`   | run now                    | `x`       | `R`       |
+  | `backup` | apply retention            | `x`       | `c`       |
+  | `health` | test the notify hook       | `x`       | `T`       |
 
 - **`logs` shows `L` for "follow"** like the other tools; `f` still works.
 - **Lists: values are no longer cut to 7 or 10 cells.** From about 100

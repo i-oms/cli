@@ -685,7 +685,7 @@ bk_hook() { # which path args... : run a pre/post hook script
 	}
 }
 
-bk_gate() { # text : 1 in a dry run or read-only mode (lib/tui.sh "The gate")
+bk_gate() {                                           # text : 1 in a dry run or read-only mode (lib/tui.sh "The gate")
 	declare -F load_settings >/dev/null && load_settings # readonly= counts for a scheduled run too
 	if declare -F gate >/dev/null; then
 		gate "$1"

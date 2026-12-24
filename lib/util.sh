@@ -66,8 +66,8 @@ ut_json() { # string -> UT_JS: a JSON string, quotes included
 	UT_JS=$qt$s$qt
 }
 
-JS_T=0 # inside a table
-JS_N=0 # rows written to it
+JS_T=0       # inside a table
+JS_N=0       # rows written to it
 js_pairs() { # KEY VAL… -> JS_P: "key":value,…
 	local k v
 	JS_P=""

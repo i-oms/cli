@@ -5,21 +5,21 @@ Moved unchanged from `AGENTS.md` §4; "§" numbers still refer to
 
 **Commands**
 
-| Invocation                                          | Behavior                                                                                                                                    | Exit                                               |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `./cli.sh`                                          | opens the toolbox TUI on a TTY; otherwise usage + tool table                                                                                | 0                                                  |
-| `./cli.sh list` / `ls` `[--json]`                   | tool table only                                                                                                                             | 0                                                  |
-| `./cli.sh doctor [TOOL]`                            | the toolbox itself (bash, terminal, writable) and each tool's `needs=` programs, found or missing on `PATH`, and the install command for apt, dnf, apk, pacman, zypper, brew or winget (`DOCTOR_PKGS`)                                 | 0, 1 toolbox problem, 2 bad argument               |
-| `./cli.sh notify [list\|add\|test\|send\|remove]`     | the channels of `lib/notify.sh`; targets and tokens come from a prompt or stdin, never from argv                                            | 0, 1 failed, 2 bad argument or unknown channel     |
-| `./cli.sh log [N]`                                  | the newest `N` (30) lines of the action log                                                                                                 | 0, 2 bad argument                                  |
-| `./cli.sh completion bash\|zsh [NAME]`              | prints the profile line that turns on Tab completion                                                                                        | 0, 2 bad argument                                  |
-| `./cli.sh help` / `-h` / `--help`                   | usage only                                                                                                                                  | 0                                                  |
-| `./cli.sh <tool> [args…]`                           | runs that tool, passing all args through                                                                                                    | tool's status                                      |
-| `./cli.sh install [--name N] [--bin DIR]`           | writes a launcher shim into a directory on `PATH` and adds that directory to the shell profile; refuses when no `vX.Y.Z` release tag exists | 0 / 1                                              |
-| `./cli.sh uninstall [--name N] [--bin DIR] [--yes]` | removes the shim, its install folder and its PATH line (folder only via the installed command, and only after a `y` or `--yes`)             | 0 / 1                                              |
-| `./cli.sh update [REF] [--check] [--force]`         | fetches and fast-forwards to the newest version tag (or `REF`); `--force` resets hard over local changes                                    | 0, 1 if update available (`--check`) or on failure |
-| `./cli.sh version` / `-v` / `--version`             | re-stamps and prints the project version, plus git describe when that adds detail                                                           | 0                                                  |
-| unknown tool                                        | error + tool table on stderr                                                                                                                | 2                                                  |
+| Invocation                                          | Behavior                                                                                                                                                                                               | Exit                                               |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| `./cli.sh`                                          | opens the toolbox TUI on a TTY; otherwise usage + tool table                                                                                                                                           | 0                                                  |
+| `./cli.sh list` / `ls` `[--json]`                   | tool table only                                                                                                                                                                                        | 0                                                  |
+| `./cli.sh doctor [TOOL]`                            | the toolbox itself (bash, terminal, writable) and each tool's `needs=` programs, found or missing on `PATH`, and the install command for apt, dnf, apk, pacman, zypper, brew or winget (`DOCTOR_PKGS`) | 0, 1 toolbox problem, 2 bad argument               |
+| `./cli.sh notify [list\|add\|test\|send\|remove]`   | the channels of `lib/notify.sh`; targets and tokens come from a prompt or stdin, never from argv                                                                                                       | 0, 1 failed, 2 bad argument or unknown channel     |
+| `./cli.sh log [N]`                                  | the newest `N` (30) lines of the action log                                                                                                                                                            | 0, 2 bad argument                                  |
+| `./cli.sh completion bash\|zsh [NAME]`              | prints the profile line that turns on Tab completion                                                                                                                                                   | 0, 2 bad argument                                  |
+| `./cli.sh help` / `-h` / `--help`                   | usage only                                                                                                                                                                                             | 0                                                  |
+| `./cli.sh <tool> [args…]`                           | runs that tool, passing all args through                                                                                                                                                               | tool's status                                      |
+| `./cli.sh install [--name N] [--bin DIR]`           | writes a launcher shim into a directory on `PATH` and adds that directory to the shell profile; refuses when no `vX.Y.Z` release tag exists                                                            | 0 / 1                                              |
+| `./cli.sh uninstall [--name N] [--bin DIR] [--yes]` | removes the shim, its install folder and its PATH line (folder only via the installed command, and only after a `y` or `--yes`)                                                                        | 0 / 1                                              |
+| `./cli.sh update [REF] [--check] [--force]`         | fetches and fast-forwards to the newest version tag (or `REF`); `--force` resets hard over local changes                                                                                               | 0, 1 if update available (`--check`) or on failure |
+| `./cli.sh version` / `-v` / `--version`             | re-stamps and prints the project version, plus git describe when that adds detail                                                                                                                      | 0                                                  |
+| unknown tool                                        | error + tool table on stderr                                                                                                                                                                           | 2                                                  |
 
 The TUI follows `DESIGN.md`: header, group tabs (`ALL n` plus one per
 non-empty `group=` from `tool.conf`), tool list with details pane (command,
@@ -78,14 +78,15 @@ named in "What each tool needs" of `docs/tools.md`; `check.sh` compares the two.
 **JSON output.** Every tool answers `--list --json` (or `--json`) from its
 `print_json`, next to `print_plain` and fed by the same scan, through the
 writer in `lib/util.sh`: `js_open tool`, `js_val key value …`, `js_table name`
-+ `js_row key value …`, `js_close`. A key ending in `#` is a number and in `?` a
-boolean (the suffix is dropped); an empty or invalid value becomes `null`.
-`tool` and `version` belong to `js_open`: name a program's version
-`<program>_version`, and never give a table the name of a value. Nothing is cut
-or coloured, secrets are masked as in the tables, stderr stays empty and the
-exit code is `--list`'s. It needs `lib/util.sh`; a lone tool folder says so and
-exits 1. `check.sh` parses every tool's output. This is a public interface:
-adding a field is fine, renaming or removing one raises `version`.
+
+- `js_row key value …`, `js_close`. A key ending in `#` is a number and in `?` a
+  boolean (the suffix is dropped); an empty or invalid value becomes `null`.
+  `tool` and `version` belong to `js_open`: name a program's version
+  `<program>_version`, and never give a table the name of a value. Nothing is cut
+  or coloured, secrets are masked as in the tables, stderr stays empty and the
+  exit code is `--list`'s. It needs `lib/util.sh`; a lone tool folder says so and
+  exits 1. `check.sh` parses every tool's output. This is a public interface:
+  adding a field is fine, renaming or removing one raises `version`.
 
 **`--check [NAME…] [--quiet] [--json] [--notify CHANNEL]`.** `lib/check.sh`
 holds the contract and the exit codes (0 ok, 1 warning, 2 critical, 3 unknown).

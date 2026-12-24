@@ -48,7 +48,10 @@ wsl:do_kali_first_run wsl:kali_refresh_probe
 '
 
 files=(tools/*/run.sh tools/db/search.sh)
-if [[ ${1:-} == --names ]]; then shift; NAMES=1; else NAMES=0; fi # --names: tool:function only
+if [[ ${1:-} == --names ]]; then
+	shift
+	NAMES=1
+else NAMES=0; fi # --names: tool:function only
 ALL=1
 (($#)) && files=("$@") ALL=0
 
@@ -90,7 +93,10 @@ fn ~ /_job$|^scan_|_scan$|_scan_/ { next }
 END { flush(); for (k in allow) if (!(k in used) && !names && all) print "  ALLOW names " k ", which needs no exception (any more)" }
 ' - "${files[@]}")
 
-if ((NAMES)); then printf '%s\n' "$out"; exit 0; fi
+if ((NAMES)); then
+	printf '%s\n' "$out"
+	exit 0
+fi
 if [[ -n $out ]]; then
 	printf 'check-gate: changes that never ask the dry-run / read-only gate (gate "…", lib/tui.sh):\n%s\n' "$out" >&2
 	exit 1

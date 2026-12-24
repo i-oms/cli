@@ -375,8 +375,8 @@ load_settings() { # TOOLBOX_THEME_FILE, else SETTINGS_FILE -> ACCENT, COLOR_MODE
 # The toolbox's own settings, scan caches and action log are not gated.
 GATE="" # "" | dry | ro
 GATE_CONF=""
-GATE_HIT=0  # the gate stopped something: result lines say so until the next key
-GATE_READ=0 # 1 for the next run_shown / run_tty / confirm_yes: it only reads
+GATE_HIT=0   # the gate stopped something: result lines say so until the next key
+GATE_READ=0  # 1 for the next run_shown / run_tty / confirm_yes: it only reads
 gate_set() { # -> GATE ; anything but empty, 0, no, off or false switches a mode on
 	local v
 	GATE=""

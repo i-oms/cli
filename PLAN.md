@@ -134,13 +134,13 @@ change, 0 failures; `AGENTS.md`, `README.md`, `DESIGN.md` and `CHANGELOG.md`
 updated in the same change; what could not be run (macOS, a real TTY) is
 said plainly; the task is removed from this file.
 
-| #     | Task                                 | Size   | Needs |
-| ----- | ------------------------------------ | ------ | ----- |
-| X3    | Scriptable actions (`toolbox nginx enable SITE`) | L | — |
-| R8    | Remote mode (`toolbox @host <tool>`) | L      | —     |
-| R9    | New tool `updates`                   | L      | —     |
-| R10   | New tool `k8s`                       | L      | —     |
-| S1–S5 | Small additions to existing tools    | S each | —     |
+| #     | Task                                             | Size   | Needs |
+| ----- | ------------------------------------------------ | ------ | ----- |
+| X3    | Scriptable actions (`toolbox nginx enable SITE`) | L      | —     |
+| R8    | Remote mode (`toolbox @host <tool>`)             | L      | —     |
+| R9    | New tool `updates`                               | L      | —     |
+| R10   | New tool `k8s`                                   | L      | —     |
+| S1–S5 | Small additions to existing tools                | S each | —     |
 
 ### R1 — `check.sh` and CI on three systems
 

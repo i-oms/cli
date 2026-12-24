@@ -302,7 +302,7 @@ doctor_box() { # the toolbox itself; 1 when something is wrong
 	else
 		printf '  %-10s none (no interactive interface here)\n' terminal
 	fi
-	printf '  %-10s %s\n' colours "$( if ((TC)); then echo 24-bit; elif ((C256)); then echo 256; else echo 16; fi)"
+	printf '  %-10s %s\n' colours "$(if ((TC)); then echo 24-bit; elif ((C256)); then echo 256; else echo 16; fi)"
 	if [[ -w $ROOT ]]; then
 		printf '  %-10s can be saved\n' settings
 	else
@@ -740,7 +740,7 @@ cmd_log() { # [N] : the newest N lines of the action log (lib/tui.sh act_log)
 }
 
 show_log() { # TUI `L`
-	stamping=0 # term_open stops run_tui's background jobs
+	stamping=0  # term_open stops run_tui's background jobs
 	UPD_CHECKING=0
 	UPD_MANUAL=0
 	term_open "Action log"

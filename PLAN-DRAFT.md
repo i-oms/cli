@@ -42,15 +42,15 @@ so step 1 of every task is "confirm the gap in the code".
 Existing tasks keep their IDs (R1, C1–C3, U1, R3, R6–R10, S1–S5, Backlog).
 New IDs: `X*` cross-cutting, `N*` new tools, `<DWG>-n` additions to a tool.
 
-| Phase | Tasks                                                                                 | Why here                                             |
-| ----- | ------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| 0     | R1, C1–C3, U1 (already active)                                                        | finish what is open                                  |
-| 1     | R3 action log, R6 completions, R7 `--json`, X1 notify, X2 `--check`, X3 actions, X4 dry-run / read-only, X5 production banner, X13 doctor | contracts every later task builds on |
-| 2     | R8 remote mode, X9 fleet                                                              | multiplies every tool by the number of servers       |
-| 3     | R9 `updates`, N1 `system`, N2 `storage`, N3 `security`                                | the largest holes on a server                        |
-| 4     | N12 `metrics`, X6 topology, X7 global search, X8 host report and drift, X10 export / import, X11 runbooks, X12 admin lock | architect views; reuse existing scans |
-| 5     | N4 `proxy`, N5 `apps`, N7 `dns`, N8 `secrets`, N6 `vm`, R10 `k8s`, S5 deploy, N10 `queues`, N11 `mail`, N9 `cloud` | one service family per tool |
-| 6     | Additions to the 17 existing tools (§5), S2–S4, Backlog                               | independent; may interleave with any phase           |
+| Phase | Tasks                                                                                                                                     | Why here                                       |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| 0     | R1, C1–C3, U1 (already active)                                                                                                            | finish what is open                            |
+| 1     | R3 action log, R6 completions, R7 `--json`, X1 notify, X2 `--check`, X3 actions, X4 dry-run / read-only, X5 production banner, X13 doctor | contracts every later task builds on           |
+| 2     | R8 remote mode, X9 fleet                                                                                                                  | multiplies every tool by the number of servers |
+| 3     | R9 `updates`, N1 `system`, N2 `storage`, N3 `security`                                                                                    | the largest holes on a server                  |
+| 4     | N12 `metrics`, X6 topology, X7 global search, X8 host report and drift, X10 export / import, X11 runbooks, X12 admin lock                 | architect views; reuse existing scans          |
+| 5     | N4 `proxy`, N5 `apps`, N7 `dns`, N8 `secrets`, N6 `vm`, R10 `k8s`, S5 deploy, N10 `queues`, N11 `mail`, N9 `cloud`                        | one service family per tool                    |
+| 6     | Additions to the 17 existing tools (§5), S2–S4, Backlog                                                                                   | independent; may interleave with any phase     |
 
 Sizes: S = one sitting, M = two to four, L = more. One task active at a time
 per plan file. Phase 6 tasks touch one tool folder each, so they are the ones
@@ -59,11 +59,11 @@ tool at a time, every check re-run after each merge).
 
 ## 2. Where it lands (on approval)
 
-| Part                         | File                                                            |
-| ---------------------------- | --------------------------------------------------------------- |
-| §1 table, §3 (X1–X13)        | `PLAN.md` roadmap                                               |
-| §4 new tools (N1–N12)        | `PLAN.md` roadmap as a design paragraph; each tool's own `tools/<name>/PLAN.md` is step 1 of that tool |
-| §5 additions                 | the tool's `tools/<name>/PLAN.md`                               |
+| Part                  | File                                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------------------------------ |
+| §1 table, §3 (X1–X13) | `PLAN.md` roadmap                                                                                      |
+| §4 new tools (N1–N12) | `PLAN.md` roadmap as a design paragraph; each tool's own `tools/<name>/PLAN.md` is step 1 of that tool |
+| §5 additions          | the tool's `tools/<name>/PLAN.md`                                                                      |
 
 ---
 
@@ -1051,21 +1051,21 @@ guard, (4) `frames.sh` state + frame check, (5) docs.
 ## 6. Questions for the owner (answer before anything moves to a plan file)
 
 1. **Order.** Keep PLAN.md's fixed order (R3, R6, R7, R8, R9, R10, S1–S5)
-   and add the new tasks after it, or use the phases in §1? *Recommended:
-   §1* — it only moves R9 / R10 behind R8 and puts the contracts first, so
+   and add the new tasks after it, or use the phases in §1? _Recommended:
+   §1_ — it only moves R9 / R10 behind R8 and puts the contracts first, so
    later tools are built once.
-2. **`storage`: new tool, or more sheets in `disk`?** *Recommended: new
-   tool* — disk already has six sheets and a different safety model.
+2. **`storage`: new tool, or more sheets in `disk`?** _Recommended: new
+   tool_ — disk already has six sheets and a different safety model.
 3. **`proxy`: one tool with four backends, or one tool each?**
-   *Recommended: one tool* (firewall's backend switch), nginx stays as it is.
+   _Recommended: one tool_ (firewall's backend switch), nginx stays as it is.
 4. **SSL-8 internal CA** reverses the removal of self-signed certificates.
-   Add it, as a separate `ca` sheet? *Recommended: yes, last in ssl's list.*
+   Add it, as a separate `ca` sheet? _Recommended: yes, last in ssl's list._
 5. **X3 command form.** `toolbox nginx enable SITE` (positional verbs), or
-   `toolbox nginx --do enable SITE`? *Recommended: positional* — reads like
+   `toolbox nginx --do enable SITE`? _Recommended: positional_ — reads like
    every other server CLI; no tool takes positional arguments today except
    through flags, to be confirmed in step 1.
 6. **`cloud`: which provider first?** Answered 2026-12-24: all popular ones
    (see N9).
 7. **Scale.** This is 13 new tools (N1–N12 and `map`), 13 shared tasks and 205
-   additions. Approve it whole, or phase by phase (*recommended:* approve
+   additions. Approve it whole, or phase by phase (_recommended:_ approve
    §1's order now, then each phase's plan edits when it starts)?
