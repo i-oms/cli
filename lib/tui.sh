@@ -34,6 +34,29 @@
 if [[ -n ${_TUI_LIB_LOADED:-} ]]; then return 0; fi
 _TUI_LIB_LOADED=1
 
+# The width helpers measure display cells with ${#s} and slicing, which
+# count bytes under a C/POSIX locale on bash 3.2 and split multibyte
+# glyphs (the ─ rules, █ bars). If the inherited locale is not
+# multibyte, switch to a UTF-8 locale that verifies by test char;
+# LC_ALL overrides LC_CTYPE when set, so it is saved and cleared, and
+# both originals are restored untouched when no candidate works.
+_tui_u8="─"
+if ((${#_tui_u8} != 1)); then
+	_tui_lc_all=${LC_ALL:-} _tui_lc_all_set=${LC_ALL+x}
+	_tui_lc_ctype=${LC_CTYPE:-} _tui_lc_ctype_set=${LC_CTYPE+x}
+	unset LC_ALL
+	for _tui_lc in C.UTF-8 en_US.UTF-8; do
+		LC_CTYPE=$_tui_lc
+		((${#_tui_u8} == 1)) && break
+	done
+	if ((${#_tui_u8} != 1)); then
+		if [[ -n $_tui_lc_all_set ]]; then LC_ALL=$_tui_lc_all; else unset LC_ALL; fi
+		if [[ -n $_tui_lc_ctype_set ]]; then LC_CTYPE=$_tui_lc_ctype; else unset LC_CTYPE; fi
+	fi
+	unset _tui_lc_all _tui_lc_all_set _tui_lc_ctype _tui_lc_ctype_set _tui_lc
+fi
+unset _tui_u8
+
 # macOS ships /bin/bash 3.2, which rejects fractional read timeouts. Whole
 # seconds are fine there: an escape sequence arrives in one write, so only a
 # bare Esc ever waits for the timeout.
@@ -2075,8 +2098,8 @@ cycle_sheet() { # +1 / -1
 }
 
 # --- Detail pane helpers (det_field / det_head are above) ---------------------
-dl_wrap() { # color text : word-wrap text into DL at DET_W
-	local line="" word dwt dws=$'\t\n\r' noglob=0
+dl_wrap() { # color text [max lines] : word-wrap text into DL at DET_W
+	local line="" word dwt dws=$'\t\n\r' noglob=0 max=${3:-0} n=0 more=0 marker=""
 	ctl_clean dwt "${2//[$dws]/ }"
 	# The split below must not glob: a '*' or '[...]' in outside text (a
 	# query, a path) would expand against the caller's directory.
@@ -2086,16 +2109,36 @@ dl_wrap() { # color text : word-wrap text into DL at DET_W
 		;;
 	esac
 	for word in $dwt; do
+		if ((max && n >= max)); then
+			more=$((more + 1))
+			continue
+		fi
 		if ((${#line} == 0)); then
 			line=$word
 		elif ((SEL_FULL || ${#line} + 1 + ${#word} <= DET_W)); then
 			line+=" $word"
+		elif ((max && n + 1 >= max)); then
+			more=$((more + 1)) # the last kept line is full: count the rest
 		else
 			DL+=("$1${line}${R}")
+			n=$((n + 1))
 			line=$word
 		fi
 	done
 	((noglob)) && set +f
+	if ((more)); then
+		# Show the overflow count on the last kept line, trimming whole
+		# words from its end until the marker fits (render still clips a
+		# single overlong word, as before).
+		while [[ -n $line && $line == *" "* ]]; do
+			marker=" (+$more more)"
+			((${#line} + ${#marker} <= DET_W)) && break
+			more=$((more + 1))
+			line=${line% *}
+		done
+		marker=" (+$more more)"
+		line+="$marker"
+	fi
 	[[ -n $line ]] && DL+=("$1${line}${R}")
 }
 

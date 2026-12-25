@@ -1841,7 +1841,7 @@ det_path() {
 			if ((P_SHD[i] > 0)); then
 				det_field hidden "${P_SHD[$i]} (an earlier entry wins)"
 				[[ -n ${P_BY[$i]:-} ]] && det_field "by" "#${P_BY[$i]// / #}"
-				[[ -n ${P_EX[$i]} ]] && dl_wrap "$MU" "${P_EX[$i]}"
+				[[ -n ${P_EX[$i]} ]] && dl_wrap "$MU" "${P_EX[$i]}" 2
 			fi
 			if ((P_SHS[i] > 0)); then
 				det_field hides "${P_SHS[$i]} in later entries"
@@ -1882,10 +1882,11 @@ det_path_all() { # selected entry : the whole PATH — entry states, and the fol
 		b=-1
 		for ((k = 0; k < ${#P_DIR[@]}; k++)); do
 			((P_OK[k] == 1)) && [[ -z ${P_DUP[$k]} ]] || continue
-			case " ${top[*]} " in *" $k "*) continue ;; esac
-			((b < 0 || P_NBIN[k] > P_NBIN[b])) && b=$k
+			case " ${top[*]:-} " in *" $k "*) continue ;; esac
+			if ((b < 0)); then b=$k; elif ((P_NBIN[k] > P_NBIN[b])); then b=$k; fi
 		done
-		((b < 0 || P_NBIN[b] == 0)) && break
+		((b < 0)) && break
+		((P_NBIN[b] == 0)) && break
 		top+=("$b")
 	done
 	((${#top[@]})) || return 0

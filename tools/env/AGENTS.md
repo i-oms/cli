@@ -53,7 +53,8 @@ on PATH" (every copy, PATH order) and "versions" (every version a manager
 holds, `in use` / `default` as the row label; `ev_ver_rows`). Versions: the
 same list for the runtime with the selected row marked `< this`. PATH: a
 "shadowing" section (hidden count, `by #n` — the entries that win — up to
-24 hidden names, and `hides … in #n` for the later entries it beats), then
+24 hidden names, displayed over at most 2 wrapped lines with `(+n more)`,
+and `hides … in #n` for the later entries it beats), then
 "whole PATH": a `det_stack` of entry states (ok / shadowed / missing /
 duplicate / empty) and `det_bars` of the five folders with the most programs
 (plus the selected one, accent; a pass over P_* per frame — PATH is short).

@@ -124,7 +124,11 @@ lives in `apply_accent`'s one `case` table; add a variant there, nowhere else.
   key names as they appear on a keyboard (`↑↓`, `Enter` or `⏎`, `PgUp`).
 - Do not use double-width or combining characters inside padded fields: Bash
   pads by bytes, so columns drift. Box-drawing glyphs are only safe where they
-  are not passed through `printf '%-*s'`.
+  are not passed through `printf '%-*s'`. Cell counting (`${#s}`, slicing) is
+  byte-wise under a C/POSIX locale on bash 3.2, so `lib/tui.sh` verifies a
+  multibyte test char at load and switches `LC_CTYPE` to a UTF-8 locale
+  (`C.UTF-8`, else `en_US.UTF-8`) when needed, restoring the originals when
+  no candidate verifies.
 
 ---
 
@@ -317,7 +321,11 @@ action (with its key hints) always stay visible, the caption's rule becomes
 dim; `] scroll` dropped when the pane is narrow or focused), and the divider
 column shows a thumb `┃` (muted, accent while focused) beside the visible
 window. A new selection or sheet starts at the top. Long lists (`det_list`)
-show up to 40 items before `(+n more)`, since they can scroll. Group the
+show up to 40 items before `(+n more)`, since they can scroll. `dl_wrap
+color text [max]` wraps to at most `max` lines when given (default
+unlimited); words past the cap are counted and shown as `(+n more)` on the
+last kept line, which bounds a pane whose height would otherwise jump
+between selections. Group the
 fields of a tall pane with `det_sub title` (dim title + rule) section lines.
 The agents tool and the dispatcher keep the older rule: drop fields from the
 middle.

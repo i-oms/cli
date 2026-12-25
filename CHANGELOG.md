@@ -105,6 +105,12 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **`env` PATH details no longer jump around when moving the selection**,
+  and detail panes no longer clip bar glyphs under a plain `C` locale:
+  the shadowing examples are capped at two wrapped lines (`(+n more)`
+  shows the rest), the shared UI switches to a UTF-8 locale at startup
+  when the inherited one is not multibyte, and the PATH ranking no
+  longer prints bash errors into the screen on stock macOS bash 3.2.
 - Commands with a time limit could run on past it where `ps` is missing or is
   busybox's (small containers, Alpine).
 - `health` no longer counts its own scheduled check as a failed task.

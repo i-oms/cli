@@ -128,6 +128,15 @@ Moved unchanged from `AGENTS.md` §8; "§" numbers still refer to
   flag. Never switch the idle wait back to a blocking `read`, or resizes go
   unnoticed until the next key. On bash 3.2 a timeout and EOF both return 1;
   `read_ev` tells them apart by whether `$SECONDS` advanced, with no fork.
+- **Bash 3.2 evaluates array subscripts eagerly in `(( ))`.**
+  `((b < 0 || arr[b] == 0))` with `b=-1` prints "bad array subscript"
+  to stderr even though `||` short-circuits the result (measured on
+  3.2.57; bash 5 neither errors nor evaluates). In a TUI that stderr
+  lands mid-frame, so guard a sentinel with `if ((b < 0))` first. The
+  same floor makes `"${arr[*]}"` on an empty array fatal under
+  `set -u`: write `"${arr[*]:-}"`. The env tool's `det_path_all` hit
+  both; frames run under `set -u` but CI frames run on Linux bash 5,
+  so only a macOS 3.2 frame sweep sees them.
 - **Slow work never runs in front of the UI.** Anything that spawns npm,
   walks the disk or touches the network goes through `bg_start` with the busy
   spinner (DESIGN.md §5). Forks are expensive on Windows (~250 ms each here),
