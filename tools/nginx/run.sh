@@ -958,7 +958,7 @@ det_log_sizes() { # log index : this log among the largest logs (one scale, sele
 		for ((k = 0; k < n; k++)); do
 			[[ ${G_KB[$k]} =~ ^[0-9]+$ ]] || continue
 			[[ " ${order[*]-} " == *" $k "* ]] && continue
-			((top < 0 || G_KB[k] > G_KB[top])) && top=$k
+			if ((top < 0)); then top=$k; elif ((G_KB[k] > G_KB[top])); then top=$k; fi
 		done
 		order+=("$top")
 	done

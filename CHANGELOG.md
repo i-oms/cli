@@ -105,6 +105,12 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **Docker Images, nginx Logs and ssl Certs details no longer print bash
+  errors into the screen on stock macOS bash 3.2.** Their ranking of the
+  largest images/logs and soonest certificates tested a sentinel with
+  `((top < 0 || arr[k] > arr[top]))`; bash 3.2 evaluates `arr[-1]` anyway,
+  so `bad array subscript` landed mid-frame and garbled the rows when
+  switching to those sheets. The sentinel is now tested first, as in `env`.
 - **`env` PATH details no longer jump around when moving the selection**,
   and detail panes no longer clip bar glyphs under a plain `C` locale:
   the shadowing examples are capped at two wrapped lines (`(+n more)`

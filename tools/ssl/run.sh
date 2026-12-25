@@ -1015,7 +1015,7 @@ det_expiry_bars() { # index : days left of every readable cert, soonest first, t
 		for ((k = 0; k < n; k++)); do
 			[[ -n ${dd[k]} ]] || continue
 			[[ " ${order[*]-} " == *" $k "* ]] && continue
-			((top < 0 || dd[k] < dd[top])) && top=$k
+			if ((top < 0)); then top=$k; elif ((dd[k] < dd[top])); then top=$k; fi
 		done
 		order+=("$top")
 	done

@@ -1349,7 +1349,7 @@ det_image_sizes() { # index : this image's share of all images, and the largest 
 		top=-1
 		for ((k = 0; k < n; k++)); do
 			[[ " ${order[*]-} " == *" $k "* ]] && continue
-			((top < 0 || kbs[k] > kbs[top])) && top=$k
+			if ((top < 0)); then top=$k; elif ((kbs[k] > kbs[top])); then top=$k; fi
 		done
 		order+=("$top")
 	done
