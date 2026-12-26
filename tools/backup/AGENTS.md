@@ -30,10 +30,11 @@ are refused when that line changed since it was read.
 
 **Runner** (`bk_run`): path fix for cron/Task Scheduler (`/usr/local/bin`,
 `/opt/homebrew/bin`, `/usr/bin`, `/bin`, `/mingw64/bin` appended) → lock
-(`state/locks/<id>.lock`, `mkdir`-atomic, pid inside, stale = pid gone) →
-source checks (missing source, destination inside source — `bk_inside`, on
-paths resolved by `bk_real`, case ignored on Windows/macOS; the restore
-guard's `inside` uses it too) → free space (`df
+(`state/locks/<id>.lock/active`, append-ordered pid log: the earliest live
+pid owns the job, cleared on unlock; a live legacy `<id>.lock/pid` is still
+honoured, stale = pid gone) → source checks (missing source, destination
+inside source — `bk_inside`, on paths resolved by `bk_real`, case ignored on
+Windows/macOS; the restore guard's `inside` uses it too) → free space (`df
 -kP` of the nearest existing folder ≥ last snapshot × 1.25, or ½ the
 source's `du -sk` the first time, + `min_free`) → `pre` hook → write
 `.<id>-<ts><ext>.part` → rename → manifest → retention (oldest beyond

@@ -105,6 +105,14 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **`check-frames.sh` parallel workers no longer claim the same target.**
+  The target claim used `mkdir`, which Ubuntu 26.04's coreutils can let two
+  workers succeed at once; the duplicate runs corrupted each other's frame
+  stream. It now claims with an atomic noclobber redirection.
+- **`backup` cannot start the same job twice at once.** Its runner lock also
+  used `mkdir`, which Ubuntu 26.04's coreutils can let two processes acquire;
+  it is now an append-ordered pid log cleared on unlock, with legacy lock
+  directories still honoured while their pid lives.
 - **Docker Images, nginx Logs and ssl Certs details no longer print bash
   errors into the screen on stock macOS bash 3.2.** Their ranking of the
   largest images/logs and soonest certificates tested a sentinel with

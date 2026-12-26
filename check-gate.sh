@@ -21,7 +21,7 @@ cd -- "$ROOT" || exit 1
 # (*_job, scan_*, *_scan) write temp files and caches only and are skipped.
 ALLOW='
 # the tool'"'"'s own state, caches and settings
-backup:bk_fail backup:bk_lock backup:bk_log backup:bk_unlock backup:bk_verify db:q_write health:hl_hist_append
+backup:bk_fail backup:bk_lock backup:bk_log backup:bk_running backup:bk_unlock backup:bk_verify db:q_write health:hl_hist_append
 health:hl_hist_trim health:hl_state_dir health:hl_write_last net:save_conf net:save_state proc:pr_state_dir
 # bodies that only run through run_shown / quick / w_root, or after a gate
 backup:bk_manifest cron:ct_backup cron:ct_install db:db_client db:db_sql db:db_tool db:sr_do disk:do_archive

@@ -586,29 +586,55 @@ bk_log() { # id status message : one line in state/backup.log
 	printf '%s|%s|%s|%s\n' "${BK_HUMAN:-?}" "$1" "$2" "$msg" >>"$BK_STATE/backup.log"
 }
 
-bk_lock() { # id -> 0 locked by us ; 1 + BK_LOCKPID when another run holds it
-	local d="$BK_STATE/locks/$1.lock" p="" try
-	mkdir -p -- "$BK_STATE/locks" 2>/dev/null
-	for try in 1 2; do
-		if mkdir -- "$d" 2>/dev/null; then
-			printf '%s\n' "$$" >"$d/pid"
-			BK_LOCKED=$d
+bk_running() { # id -> 0 + BK_LOCKPID when a runner holds the job (legacy pid or active log)
+	local d="$BK_STATE/locks/$1.lock" pid tok
+	BK_LOCKPID=""
+	[[ -r $d/pid ]] && read -r pid <"$d/pid" 2>/dev/null
+	if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+		BK_LOCKPID=$pid
+		return 0
+	fi
+	[[ -r $d/active ]] || return 1
+	while read -r pid tok; do
+		[[ $pid =~ ^[0-9]+$ ]] || continue
+		if kill -0 "$pid" 2>/dev/null; then
+			BK_LOCKPID=$pid
 			return 0
 		fi
-		p=""
-		[[ -r $d/pid ]] && read -r p <"$d/pid"
-		if [[ $p =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; then
-			BK_LOCKPID=$p
-			return 1
-		fi
-		rm -rf -- "$d" # stale: its process is gone
+	done <"$d/active" 2>/dev/null
+	return 1
+}
+
+bk_lock() { # id -> 0 locked by us ; 1 + BK_LOCKPID when another run holds it
+	local d="$BK_STATE/locks/$1.lock" f="$BK_STATE/locks/$1.lock/active" pid tok t try
+	mkdir -p -- "$d" 2>/dev/null
+	bk_running "$1" && return 1
+	t="$$.$RANDOM.$RANDOM"
+	for try in 1 2 3 4 5 6 7 8; do
+		# O_APPEND orders concurrent claims: the earliest live line owns the
+		# job. Unlock clears the log; a cleared line is retried.
+		printf '%s %s\n' "$$" "$t" >>"$f" 2>/dev/null || continue
+		[[ -r $f ]] || continue
+		while read -r pid tok; do
+			[[ $pid =~ ^[0-9]+$ ]] || continue
+			if [[ $pid == "$$" && $tok == "$t" ]]; then
+				# Drop a dead legacy pid file so pid reuse cannot block later runs.
+				[[ -e $d/pid ]] && rm -f -- "$d/pid" 2>/dev/null
+				BK_LOCKED=$f
+				return 0
+			fi
+			if kill -0 "$pid" 2>/dev/null; then
+				BK_LOCKPID=$pid
+				return 1
+			fi
+		done <"$f" 2>/dev/null
 	done
 	BK_LOCKPID=?
 	return 1
 }
 
 bk_unlock() {
-	[[ -n ${BK_LOCKED:-} ]] && rm -rf -- "$BK_LOCKED"
+	[[ -n ${BK_LOCKED:-} ]] && : >"$BK_LOCKED" 2>/dev/null
 	BK_LOCKED=""
 }
 
@@ -1271,9 +1297,7 @@ EOF
 			printf 'T|%s|%s|%s|%s|%s|%s|%s|%s\n' "$i" "$lrc" "$lh" "$t" "$ld" "$lk" "$la" "$lm"
 		fi
 		# Running now?
-		p=""
-		[[ -r $BK_STATE/locks/$id.lock/pid ]] && read -r p <"$BK_STATE/locks/$id.lock/pid"
-		[[ $p =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && printf 'K|%s|%s\n' "$i" "$p"
+		bk_running "$id" && printf 'K|%s|%s\n' "$i" "$BK_LOCKPID"
 		prog_step
 		# Snapshots.
 		[[ -z ${J_BAD[$i]} ]] || continue

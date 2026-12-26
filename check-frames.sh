@@ -609,13 +609,15 @@ run_target() { # index -> 0 when every rendered frame fits
 	return "$rc"
 }
 
-# Workers share the targets: `mkdir` claims one atomically (bash 3.2 has no
-# `wait -n`). A target's output is printed in one piece when it finishes.
+# Workers share the targets: a noclobber redirection claims one atomically
+# (bash 3.2 has no `wait -n`). A target's output is printed in one piece when
+# it finishes.
 worker() {
 	local i c
 	for ((i = 0; i < ${#T_NAME[@]}; i++)); do
 		c=$SCRATCH/claims/$i
-		mkdir -- "$c" 2>/dev/null || continue
+		( set -C; : >"$c.lock" ) 2>/dev/null || continue
+		mkdir -- "$c" || continue
 		run_target "$i" >"$c/out" 2>&1 && : >"$c/ok"
 		cat -- "$c/out"
 	done
