@@ -59,6 +59,8 @@ CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 [[ -r $CK_LIB ]] && . "$CK_LIB"
 # shellcheck source=../../lib/ports.sh
 [[ -r $PT_LIB ]] && . "$PT_LIB"
+# shellcheck source=../../lib/undo.sh
+[[ -r ${NT_LIB%/*}/undo.sh ]] && . "${NT_LIB%/*}/undo.sh"
 # shellcheck source=../../lib/net.sh
 [[ -r $NT_LIB ]] && . "$NT_LIB"
 
@@ -128,11 +130,9 @@ SHOW_ALL=0 # p: every rule (outbound, disabled, non-input chains)
 HAVE_PT=0  # lib/ports.sh present: exposure works
 ROLLBACK=${FW_ROLLBACK:-60}
 [[ $ROLLBACK =~ ^[0-9]+$ ]] && ((ROLLBACK >= 10 && ROLLBACK <= 900)) || ROLLBACK=60
-ARM_AT=0 # $SECONDS when that timer started
+# shellcheck disable=SC2034
+UN_DIR=$STATE_DIR UN_SECS=$ROLLBACK UN_WHAT=firewall UN_KEEP="toolbox firewall keep" # lib/undo.sh
 DEL_TWIN=-1 # a second rule do_delete takes along (the same rule for IPv6)
-ARMED=0  # a rollback timer is running for the change on screen
-TOKEN="" # its token: the timer undoes the change only while this file exists
-REST=""  # sh text that restores the armed snapshot
 EXT=""   # backup file extension for the current backend
 
 # Status rows: key | label | value | code
@@ -2965,9 +2965,9 @@ snap_text() { # file -> SNAP_T (makes the snapshot) and REST_T (restores it)
 stamp() { STAMP=$(date +%Y%m%d-%H%M%S); } # one fork, action paths only
 
 # --- Safe apply: snapshot, an undo timer, the change, then "keep it?" ---------
-arm_rollback() { # -> ARMED=1 and REST; 1 when no safety net could be set up
-	local f sc tok log at
-	ARMED=0
+arm_rollback() { # -> UN_ON=1 and UN_REST; 1 when no safety net could be set up
+	local f
+	UN_ON=0
 	mkdir -p "$STATE_DIR" 2>/dev/null || return 1
 	stamp
 	STAMP+="-$$" # two calls in one second must not share a timer
@@ -2979,108 +2979,7 @@ arm_rollback() { # -> ARMED=1 and REST; 1 when no safety net could be set up
 		printf '  %sthe snapshot file was not written%s\n' "$RE" "$R"
 		return 1
 	}
-	# One script and token per change: an older timer still sleeping is never
-	# rewritten under its feet, and never undoes a newer change.
-	tok="$STATE_DIR/rollback-$STAMP.token"
-	log="$STATE_DIR/rollback.log"
-	sc="$STATE_DIR/rollback-$STAMP.sh"
-	: >"$tok" || return 1
-	shq "$tok"
-	at=$(date +%H:%M:%S)
-	{
-		printf '#!/bin/sh\n# cli-toolbox firewall: undo the change armed at %s unless it is kept\n' "$at"
-		printf 'sleep %s\n' "$((ROLLBACK + 5))"
-		# rm without -f is the claim: only one of the timer and the answer gets it.
-		printf 'rm %s 2>/dev/null </dev/null || exit 0\n' "$SQ"
-		# The log must not claim an undo that failed.
-		printf 'if (\n%s\n); then\n' "$REST_T"
-		printf '\techo "$(date) rolled back by the timer (armed %s)"\n' "$at"
-		printf 'else\n'
-		printf '\techo "$(date) ROLLBACK FAILED (armed %s): the restore command returned an error — check the firewall by hand"\n' "$at"
-		printf 'fi\n'
-	} >"$sc" || return 1
-	printf 'armed %s · undo after %ss\n' "$at" "$ROLLBACK" >"$STATE_DIR/rollback-$STAMP.at"
-	ARM_AT=$SECONDS
-	if ! as_root sh -c 'nohup sh "$1" >>"$2" 2>&1 </dev/null &' _ "$sc" "$log"; then
-		rm -f -- "$tok"
-		return 1
-	fi
-	act_log 0 "timed undo armed: $((ROLLBACK + 5)) s"
-	ARMED=1
-	REST=$REST_T
-	TOKEN=$tok
-	return 0
-}
-
-disarm() { # stop this change's timer (every timer when no change is on screen); 1 = too late, it fired
-	local f rc=1
-	gate "stop the undo timer" || return 1
-	if [[ -n $TOKEN ]]; then
-		rm -- "$TOKEN" 2>/dev/null </dev/null && rc=0
-		rm -f -- "${TOKEN%.token}.at"
-	else
-		for f in "$STATE_DIR"/rollback-*.token; do
-			[[ -e $f ]] && rm -- "$f" 2>/dev/null </dev/null && rc=0
-		done
-		for f in "$STATE_DIR"/rollback-*.at; do
-			[[ -e $f ]] && rm -f -- "$f"
-		done
-	fi
-	TOKEN=""
-	ARMED=0
-	return $rc
-}
-
-undo_now() { # -> 0 restored; 1 = the restore failed (said on screen)
-	local rc=0
-	# The token goes only after the restore worked: if it fails, or the session
-	# drops in the middle, the timer still does it. When the timer was faster,
-	# restore once more after it: a slow plan may have added to it.
-	[[ -n $TOKEN && -e $TOKEN ]] || sleep 2
-	printf '\n  %sUndoing…%s\n' "$YE" "$R"
-	if run_shown as_root sh -c "$REST"; then
-		[[ -n $TOKEN ]] && disarm # never with an empty TOKEN: that stops every session's timer
-	else
-		rc=1
-		if [[ -n $TOKEN && -e $TOKEN ]]; then
-			printf '\n  %s✖ The undo failed.%s The timer tries it again in a moment; see %s\n' "$RE" "$R" "$STATE_DIR/rollback.log"
-		else
-			printf '\n  %s✖ The undo failed — check the firewall by hand.%s The snapshots are in %s\n' "$RE" "$R" "$STATE_DIR"
-		fi
-	fi
-	TOKEN=""
-	ARMED=0
-	return $rc
-}
-
-keep_or_undo() { # label : ask while the timer runs; no answer = undo
-	local a="" left=$((ROLLBACK - (SECONDS - ARM_AT)))
-	if ((CLI_ON && ! CLI_TTY)); then # nobody to ask: a second call, over a connection that still works, keeps it
-		printf '\n  %sThis is undone in about %ss unless you run:%s toolbox firewall keep\n' "$YE" "$((left + 5))" "$R"
-		term_close "$1 — not kept yet" "$YE"
-		return 0
-	fi
-	if ((left < 1)); then
-		printf '\n  %sThe change took longer than the %ss undo timer (FW_ROLLBACK raises it).%s\n' "$YE" "$ROLLBACK" "$R"
-	else
-		printf '\n  %sStill connected and working as expected?%s Keep it? [y/N] %s(undo in %ss)%s ' "$B" "$R" "$DI" "$left" "$R"
-		if read -r -t "$left" a && [[ $a == [yY]* ]]; then
-			if disarm; then
-				printf '  %s✔ kept — the undo timer is stopped.%s\n' "$GR" "$R"
-				term_close "✔ $1 — kept" "$GR"
-				return 0
-			fi
-			printf '  %sToo late: the timer has already undone it.%s\n' "$YE" "$R"
-		fi
-		printf '\n'
-	fi
-	cli_done 1
-	if undo_now; then
-		term_close "$1 — undone (rolled back)" "$YE"
-	else
-		term_close "✖ $1 — the undo failed" "$RE"
-	fi
-	return 1
+	un_arm "$REST_T" "$STAMP"
 }
 
 GUARD_NOTE=""
@@ -3142,15 +3041,15 @@ apply_change() { # label risky : preview PLAN, confirm, run (with the undo timer
 		fi
 	fi
 	if ! run_plan; then
-		if ((ARMED)) && ! undo_now; then
+		if ((UN_ON)) && ! un_now; then
 			term_close "✖ $label failed, and so did the undo" "$RE"
 			return 1
 		fi
 		term_close "✖ $label failed" "$RE"
 		return 1
 	fi
-	if ((ARMED)); then
-		keep_or_undo "$label"
+	if ((UN_ON)); then
+		un_keep "$label"
 		return
 	fi
 	term_close "✔ $label" "$GR"
@@ -3677,7 +3576,7 @@ status_enter() { # Enter / t on a status row
 		term_open "Rollback timer"
 		printf '  %s\n\n' "${S_VAL[$GI]}"
 		if confirm_yes "  Keep the change and stop the timer? [y/N] "; then
-			if disarm; then
+			if un_disarm; then
 				term_close "✔ kept — the undo timer is stopped" "$GR"
 			else
 				term_close "too late: the timer has already undone it" "$YE"
@@ -3810,11 +3709,11 @@ do_restore() { # [backup index] : U / Enter on a backup row
 			for f in "$STATE_DIR"/rollback-*.token; do [[ -e $f ]] && tk=$f; done
 			if [[ -n $tk && -f ${tk%.token}.$EXT ]]; then
 				snap_text "${tk%.token}.$EXT"
-				REST=$REST_T
-				TOKEN=$tk
+				UN_REST=$REST_T
+				UN_TOKEN=$tk
 				term_open "Undo now — rollback snapshot"
 				if confirm_yes "  Restore the snapshot taken before the last change? [y/N] "; then
-					if undo_now; then term_close "rolled back" "$YE"; else term_close "✖ the undo failed" "$RE"; fi
+					if un_now; then term_close "rolled back" "$YE"; else term_close "✖ the undo failed" "$RE"; fi
 				else
 					term_close "cancelled"
 				fi
@@ -4267,7 +4166,7 @@ cli_verb() { # verb port[/proto] [from] : (act_cli, lib/tui.sh)
 		for f in "$STATE_DIR"/rollback-*.token; do [[ -e $f ]] && gi=0; done
 		if ((gi < 0)); then
 			cli_bad "no undo timer is running: nothing to keep, or it already undid the change"
-		elif TOKEN="" && disarm; then
+		elif UN_TOKEN="" && un_disarm; then
 			toast "✔ kept: the undo timer is stopped" "$GR"
 			cli_done 0
 		elif [[ -z $GATE ]]; then

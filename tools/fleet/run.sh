@@ -88,6 +88,7 @@ NMARK=0
 F_MK=()
 LOADED=1
 JOB="" # check
+ASKED=()
 BUSY_MSG=""
 CNT=(0)
 
@@ -116,6 +117,10 @@ host_idx() { # name -> HI ; 1 when it is not on the list
 	return 1
 }
 
+cnt() { # array index text : a count a machine sent; "08" or a word is 0
+	[[ $3 =~ ^(0|[1-9][0-9]{0,8})$ ]] && eval "$1[$2]=$3" || eval "$1[$2]=0"
+}
+
 # H|name|state|asked|answered|crit|warn|unknown|ok|system|text and F|name|level|text
 res_apply() { # stdin -> H_*
 	local k n a b c d e f g h t i=-1
@@ -126,9 +131,13 @@ res_apply() { # stdin -> H_*
 			host_idx "$n" || continue
 			i=$HI
 			case $a in ok | warn | crit | unknown | down) ;; *) a=unknown ;; esac
-			H_ST[i]=$a H_AT[i]=${b//[!0-9]/} H_F[i]="" H_SYS[i]=${h:-${H_SYS[$i]}} H_TXT[i]=$t
-			[[ -n ${c//[!0-9]/} ]] && H_SEEN[i]=${c//[!0-9]/} # no answer: the last contact stays
-			H_NC[i]=${d//[!0-9]/} H_NW[i]=${e//[!0-9]/} H_NU[i]=${f//[!0-9]/} H_NO[i]=${g//[!0-9]/}
+			H_ST[i]=$a H_F[i]="" H_SYS[i]=${h:-${H_SYS[$i]}} H_TXT[i]=$t
+			[[ $b =~ ^[1-9][0-9]{0,11}$ ]] && H_AT[i]=$b
+			[[ $c =~ ^[1-9][0-9]{0,11}$ ]] && H_SEEN[i]=$c # no answer: the last contact stays
+			cnt H_NC "$i" "$d"
+			cnt H_NW "$i" "$e"
+			cnt H_NU "$i" "$f"
+			cnt H_NO "$i" "$g"
 			;;
 		F) ((i >= 0)) && [[ ${FL_NAME[$i]} == "$n" ]] && H_F[i]+="$a$US$b"$'\n' ;;
 		esac
@@ -136,18 +145,44 @@ res_apply() { # stdin -> H_*
 	return 0
 }
 
-save_state() { # H_* -> state.conf
-	local i l tmp="$STATE_FILE.tmp.$$"
+state_lock() { # one writer at a time: a check from cron may end with the one on screen
+	local l="$STATE_FILE.lock" p n
+	for n in 1 2 3 4 5 6 7 8 9 10; do
+		(set -C && printf '%s\n' "$$" >"$l") 2>/dev/null && return 0
+		p=$(cat "$l" 2>/dev/null)
+		if [[ -n $p ]] && ! kill -0 "$p" 2>/dev/null; then
+			# Its owner is gone. Take it by renaming: only one process can.
+			mv -f -- "$l" "$l.$$" 2>/dev/null
+			[[ $(cat "$l.$$" 2>/dev/null) == "$p" ]] || mv -n -- "$l.$$" "$l" 2>/dev/null
+			rm -f -- "$l.$$"
+			continue
+		fi
+		[[ -e $l ]] || return 1 # it cannot be made here
+		sleep 1
+	done
+	return 1
+}
+state_unlock() { [[ $(cat "$STATE_FILE.lock" 2>/dev/null) == "$$" ]] && rm -f -- "$STATE_FILE.lock"; }
+
+save_state() { # [name to forget] : H_* -> state.conf ; the rows of hosts that are not on this list stay
+	local i l k n bad=0 tmp="$STATE_FILE.tmp.$$"
 	{
+		if [[ -r $STATE_FILE ]]; then
+			while IFS= read -r l; do
+				IFS='|' read -r k n _ <<<"$l"
+				[[ $n == "${1:-}" ]] || host_idx "$n" || printf '%s\n' "$l" || bad=1
+			done <"$STATE_FILE"
+		fi
 		for ((i = 0; i < ${#FL_NAME[@]}; i++)); do
 			[[ -n ${H_ST[$i]} ]] || continue
 			printf 'H|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "${FL_NAME[$i]}" "${H_ST[$i]}" "${H_AT[$i]}" "${H_SEEN[$i]}" \
-				"${H_NC[$i]}" "${H_NW[$i]}" "${H_NU[$i]}" "${H_NO[$i]}" "${H_SYS[$i]}" "${H_TXT[$i]}"
+				"${H_NC[$i]}" "${H_NW[$i]}" "${H_NU[$i]}" "${H_NO[$i]}" "${H_SYS[$i]}" "${H_TXT[$i]}" || bad=1
 			while IFS= read -r l; do
-				[[ -n $l ]] && printf 'F|%s|%s|%s\n' "${FL_NAME[$i]}" "${l%%"$US"*}" "${l#*"$US"}"
+				[[ -z $l ]] || printf 'F|%s|%s|%s\n' "${FL_NAME[$i]}" "${l%%"$US"*}" "${l#*"$US"}" || bad=1
 			done <<<"${H_F[$i]}"
 		done
 		: # the loop's last status is not the write's
+		((!bad)) # a full disk must not cost the old file
 	} 2>/dev/null >"$tmp" && mv -f -- "$tmp" "$STATE_FILE" 2>/dev/null || rm -f -- "$tmp" 2>/dev/null
 }
 
@@ -158,6 +193,7 @@ BEGIN { FS = "\t" }
 {
 	v = substr($0, length($1) + 2)
 	if (v == "null") v = ""
+	gsub(/\302[\200-\237]/, "", v) # control characters in UTF-8
 	gsub(/\\"/, "\"", v); gsub(/\\\\/, "\\", v); gsub(/\|/, "!", v)
 	if ($1 !~ /^findings\./) { top[$1] = v; next }
 	split($1, p, ".")
@@ -177,11 +213,12 @@ END {
 }'
 
 check_one() { # name file : ask one host -> H| and F| lines in the file
-	local h=$1 o=$2 rc k a b c d e s txt="" fs="" nf=0 now
+	local h=$1 o=$2 rc k a b c d e s why="" txt="" fs="" nf=0 now
 	TOOLBOX_RT_BATCH=1 ut_tmo "$TMO" bash "$ROOT_DIR/cli.sh" "@$h" health --check --json </dev/null >"$o.out" 2>"$o.err"
 	rc=$?
 	now=${EPOCHSECONDS:-$(date +%s)}
-	LC_ALL=C awk "$UT_FLAT_AWK" "$o.out" 2>/dev/null | LC_ALL=C awk "$PARSE_AWK" >"$o.p"
+	# A login script there may print something first.
+	LC_ALL=C sed -n '/^{"tool":/,$p' "$o.out" 2>/dev/null | LC_ALL=C awk "$UT_FLAT_AWK" 2>/dev/null | LC_ALL=C awk "$PARSE_AWK" >"$o.p"
 	k=""
 	while IFS='|' read -r k a b c d e s; do
 		case $k in
@@ -201,10 +238,18 @@ check_one() { # name file : ask one host -> H| and F| lines in the file
 		printf '%s\n%s' "$txt" "$fs" >>"$o.r"
 	else
 		s="" # the last thing that was said
-		while IFS= read -r a; do [[ -n ${a//[[:space:]]/} && $a != "sending the toolbox"* && $a != "cli: @"* ]] && s=${a//[[:cntrl:]]/}; done <"$o.err"
+		while IFS= read -r a; do
+			a=${a//[[:cntrl:]]/}
+			case $a in
+			"cli: @$h: "*) why=${a#"cli: @$h: "} ;; # only when nothing says more
+			"sending the toolbox"*) ;;
+			*) [[ -n ${a//[[:space:]]/} ]] && s=$a ;;
+			esac
+		done <"$o.err"
+		s=${s:-$why}
 		a=unknown
 		((rc == 255)) && a=down
-		printf 'H|%s|%s|%s||0|0|0|0||%s\n' "$h" "$a" "$now" "${s//|/!}" >"$o.r"
+		printf 'H|%s|%s|%s||0|0|0|0||%s\n' "$h" "$a" "$now" "${s//|/!}" 2>/dev/null >"$o.r"
 	fi
 	prog_step
 }
@@ -226,14 +271,25 @@ check_job() { # name… : H| and F| lines, eight hosts at a time
 	rm -rf -- "$d"
 }
 
-res_take() { # file : results of check_job, over what is on disk now (cron may have written)
+res_take() { # file name… : results of check_job, over what is on disk now (cron may have written)
+	local f=$1 got h lk=0
+	shift
+	got=$'\n'$(cat -- "$f" 2>/dev/null)
+	state_lock && lk=1
 	load_hosts
-	res_apply <"$1"
+	res_apply <<<"${got#?}"
+	# Asked, but not one word about it (no room for temporary files): never the old answer.
+	for h; do
+		[[ $got == *$'\n'"H|$h|"* ]] || res_apply <<<"H|$h|unknown|$((NOW0 + SECONDS))||0|0|0|0||the check could not run (no room for temporary files?)"
+	done
 	save_state
+	((lk)) && state_unlock
+	return 0
 }
 
 start_check() { # name…
 	JOB=check
+	ASKED=("$@")
 	BUSY_MSG="asking $# host$( (($# > 1)) && printf s)…"
 	((UI_ACTIVE)) && render # paint before forking
 	prog_begin "$#"
@@ -259,7 +315,7 @@ job_collect() { # apply a finished check; 0 when the screen changed
 	JOB=""
 	prog_end
 	sel_name
-	if ((rc == 0)); then res_take "$BG_OUT"; fi
+	if ((rc == 0)); then res_take "$BG_OUT" "${ASKED[@]}"; fi
 	build_list
 	sel_restore "$SK2"
 	for ((i = 0; i < ${#H_ST[@]}; i++)); do case ${H_ST[$i]} in crit | warn | unknown | down) n=$((n + 1)) ;; esac done
@@ -322,7 +378,7 @@ build_list() {
 		h_state "$i"
 		prob_of "$i"
 		hay="${FL_NAME[$i]} $SS ${FL_NOTE[$i]} ${H_SYS[$i]}"
-		for t in ${FL_TAGS[$i]}; do hay+=" tag:$t"; done
+		hay+=" tag:${FL_TAGS[$i]// / tag:}"
 		add_row "$i" "${FL_NAME[$i]}" "$SS" "$SC2" "$PB" "$hay"
 	done
 	((nocase)) && shopt -u nocasematch
@@ -470,29 +526,44 @@ do_check_all() { # R : the shown ones while a search is on
 }
 
 conf_put() { # name "name|tags|note" : replace that line, append a new one, or (empty) drop it; comments stay
-	local n=$1 new=$2 line k tmp="$HOSTS_CONF.tmp.$$" done=0
+	local n=$1 new=$2 line k f=$HOSTS_CONF tmp done=0 bad=0
 	gate "change $n in $HOSTS_CONF" || return 1
+	for k in 1 2 3 4 5; do # a link stays a link
+		[[ -L $f ]] || break
+		line=$(readlink "$f")
+		if [[ $line == /* ]]; then f=$line; else f="${f%/*}/$line"; fi
+	done
+	tmp="$f.tmp.$$"
+	if [[ -e $f ]]; then
+		[[ -r $f ]] || return 1       # never replace what cannot be read
+		cp -p -- "$f" "$tmp" 2>/dev/null || { # its mode stays
+			rm -f -- "$tmp" 2>/dev/null
+			return 1
+		}
+	fi
 	{
-		if [[ -r $HOSTS_CONF ]]; then
+		if [[ -e $f ]]; then
 			while IFS= read -r line || [[ -n $line ]]; do
 				line=${line%$'\r'}
 				IFS=$' \t' read -r k <<<"${line%%|*}"
 				if [[ $line != \#* && $k == "$n" ]]; then
-					[[ -n $new ]] && ((! done)) && printf '%s\n' "$new"
+					[[ -z $new ]] || ((done)) || printf '%s\n' "$new" || bad=1
 					done=1
-				else printf '%s\n' "$line"; fi
-			done <"$HOSTS_CONF"
-		else printf '# Your machines, for the fleet tool and @tag:NAME: name|tags|note (name = a Host of ~/.ssh/config)\n'; fi
-		[[ -n $new ]] && ((! done)) && printf '%s\n' "$new"
-		:
-	} 2>/dev/null >"$tmp" && mv -f -- "$tmp" "$HOSTS_CONF" && return 0
+				else printf '%s\n' "$line" || bad=1; fi
+			done <"$f"
+		else printf '# Your machines, for the fleet tool and @tag:NAME: name|tags|note (name = a Host of ~/.ssh/config)\n' || bad=1; fi
+		[[ -z $new ]] || ((done)) || printf '%s\n' "$new" || bad=1
+		((!bad)) # a full disk must not cost the list
+	} 2>/dev/null >"$tmp" && mv -f -- "$tmp" "$f" && return 0
 	rm -f -- "$tmp" 2>/dev/null
 	return 1
 }
 
 tags_ok() { # text : words of letters, digits, dot, dash, underscore
 	local w
-	for w in ${1//,/ }; do fl_name_ok "$w" && [[ $w != all ]] || return 1; done
+	local -a ws=()
+	IFS=$' \t,' read -r -a ws <<<"$1"
+	for w in ${ws[@]+"${ws[@]}"}; do fl_name_ok "$w" && [[ $w != all ]] || return 1; done
 }
 
 hf_live() { if [[ $pick == another ]]; then form_off name 0; else form_off name 1; fi; }
@@ -560,6 +631,10 @@ drop_host() { # d
 		term_close "unchanged"
 	elif conf_put "$n" ""; then
 		load_hosts
+		if state_lock; then
+			save_state "$n"
+			state_unlock
+		fi
 		build_list
 		term_close "$n is off the list" "$GR"
 	else term_close "$n not removed" "$RE"; fi
@@ -599,8 +674,11 @@ tool_check() { # --check [NAME | tag:TAG]… : lib/check.sh holds the contract
 	need_libs --check || return 3
 	load_hosts
 	for a; do
-		if [[ $a == tag:* ]] && fl_tag "${a#tag:}"; then args+=("${FL_HIT[@]}"); else args+=("$a"); fi
+		if [[ $a == tag:* ]] && fl_tag "${a#tag:}"; then ask=("${FL_HIT[@]}"); else ask=("$a"); fi
+		# Two tags, or a tag and a name, may mean the same host.
+		for i in "${ask[@]}"; do [[ " ${args[*]:-} " == *" $i "* ]] || args+=("$i"); done
 	done
+	ask=()
 	ck_begin fleet ${args[@]+"${args[@]}"} || return "$CK_RC"
 	for a in ${FL_NAME[@]+"${FL_NAME[@]}"}; do ck_want "$a" && ask+=("$a"); done
 	((${#FL_NAME[@]})) || ck_add unknown - "no hosts in $HOSTS_CONF"
@@ -612,7 +690,7 @@ tool_check() { # --check [NAME | tag:TAG]… : lib/check.sh holds the contract
 		trap 'ut_kids $$; kill $KIDS 2>/dev/null; exit 130' INT TERM HUP
 		(check_job "${ask[@]}") >"$f" &
 		wait $!
-		res_take "$f"
+		res_take "$f" "${ask[@]}"
 		for a in "${ask[@]}"; do
 			host_idx "$a"
 			i=$HI lv=${H_ST[$HI]}

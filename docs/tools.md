@@ -33,6 +33,8 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 - [`runners`: GitHub Actions self-hosted runners](#runners-github-actions-self-hosted-runners)
 - [`wsl`: WSL distros (Windows)](#wsl-wsl-distros-windows)
 - [`fleet`: all your machines over SSH](#fleet-all-your-machines-over-ssh)
+- [`updates`: pending package updates](#updates-pending-package-updates)
+- [`system`: hostname, clock, kernel, swap and restarts](#system-hostname-clock-kernel-swap-and-restarts)
 - [Add your own](#add-your-own)
 - [What each tool needs](#what-each-tool-needs)
 
@@ -1279,6 +1281,69 @@ what is wrong there.
   answers but cannot run the toolbox is unknown, with the reason.
 - `FLEET_TMO=90` is the number of seconds one host may take.
 
+## `updates`: pending package updates
+
+```sh
+toolbox updates                   # open the update manager
+toolbox updates --list            # everything as text; changes nothing
+toolbox updates --check           # for cron: security, pending, reboot, lists
+toolbox updates upgrade-security --yes
+```
+
+Works with apt, dnf, yum, apk, pacman, zypper, brew, winget, scoop and choco.
+Four sheets: what is pending (security updates first), what is held, what was
+installed and removed before, and the system: how old the package lists are,
+whether a restart is needed, automatic updates, caches and orphans.
+
+| Key                                                 | What it does                                                    |
+| --------------------------------------------------- | --------------------------------------------------------------- |
+| <kbd>Enter</kbd> / <kbd>L</kbd>                     | details of the package / its changelog                          |
+| <kbd>u</kbd> / <kbd>U</kbd> / <kbd>S</kbd>          | upgrade the selected or marked / everything / security only     |
+| <kbd>H</kbd>                                        | hold a package at its version, or release it                    |
+| <kbd>F</kbd>                                        | download the package lists (nothing is installed)               |
+| <kbd>d</kbd> / <kbd>O</kbd>                         | remove packages nothing needs any more / clean caches in `disk` |
+| <kbd>Space</kbd> / <kbd>a</kbd>                     | mark one / all shown                                            |
+
+- The numbers are as new as the package lists. The tool never downloads them by
+  itself; it says how old they are, and `F` gets new ones.
+- Every change lists the packages and asks first. When the SSH server, the
+  kernel, the init system, sudo or the network is among them, it says so.
+- Held packages are never upgraded. Changed config files are kept.
+- Security marks exist for apt, dnf, yum and zypper only; for the others the tool
+  says that they do not tell.
+- Arch: only everything at once, single upgrades are not supported there.
+
+## `system`: hostname, clock, kernel, swap and restarts
+
+```sh
+toolbox system                    # open the machine's sheets
+toolbox system --check            # for cron: clock, restart, swap, temperature
+toolbox system timezone Europe/Berlin
+toolbox system sysctl vm.swappiness 10
+toolbox system reboot 23:30 --confirm web1
+```
+
+Seven sheets: identity, time, kernel, limits, swap, hardware and power.
+
+| Key                             | What it does                                                          |
+| ------------------------------- | --------------------------------------------------------------------- |
+| <kbd>Enter</kbd> / <kbd>v</kbd> | what the row offers / the raw output behind the sheet                 |
+| <kbd>e</kbd>                    | change the hostname, the time zone or a kernel value                  |
+| <kbd>i</kbd>                    | add a kernel value, a login limit or a swap file                      |
+| <kbd>d</kbd> / <kbd>U</kbd>     | remove what the tool wrote / restore a backup                         |
+| <kbd>t</kbd> / <kbd>T</kbd>     | NTP or a swap device on and off / test the clock, order of the files  |
+| <kbd>c</kbd>                    | remove old kernels, never the running or the newest one               |
+| <kbd>R</kbd>                    | restart or shut down, now or later; cancel a scheduled one            |
+
+- Kernel values go to `/etc/sysctl.d/90-toolbox.conf`, so they are there after a
+  restart. Your own files are not touched.
+- A `net.*` value can cut your connection: it undoes itself after 60 seconds
+  unless you say that you are still there.
+- Swap is not switched off when its content does not fit into memory.
+- A restart needs the hostname typed.
+- Changing kernel values, limits, swap and kernels is Linux only. Windows and
+  macOS show what they tell, and can change the hostname, time zone and power.
+
 ## Add your own
 
 From the toolbox folder (your checkout, or `~/.local/share/cli-toolbox`):
@@ -1326,6 +1391,8 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
   runtime installs. On Windows it reads the user and system PATH with `reg`.
 - `git`: for the `git` (Repos) tool.
 - `ssh`, `tar` and `gzip` here, `bash`, `tar` and `gzip` on the other machines: for the `fleet` tool and `toolbox @host`.
+- One of `apt-get`, `dnf`, `yum`, `apk`, `pacman`, `zypper`, `brew`, `winget`, `scoop`, `choco` (`sudo` for changes on Linux): for the `updates` tool.
+- Nothing extra for `system`. It uses `timedatectl`, `chronyc`, `sysctl` and `dmidecode` where they are (`sudo` for changes).
 - `curl` for HTTP checks and the notify hook, `openssl` for certificate
   checks, `docker` for container checks: for the `health` tool. Each is optional.
 - `awk` (every system has one); `gzip` for rotated files, `journalctl` for the

@@ -167,6 +167,19 @@ tools/
         ├── state.conf      the last results per host; git-ignored (the host list is hosts.conf at the root)
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         └── frames.sh       frame fixtures for check-frames.sh (see §6)
+    └── system/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/pkgs.sh, lib/net.sh, lib/undo.sh); --check runner
+        ├── backups/        copies of the files it changed, 10 per file; git-ignored
+        ├── state/          undo timers of net.* values; git-ignored
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        └── frames.sh       frame fixtures for check-frames.sh (see §6)
+    └── updates/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/pkgs.sh); --check runner
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions
     └── wsl/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh)

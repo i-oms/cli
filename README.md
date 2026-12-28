@@ -123,6 +123,8 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`services`](docs/tools.md#services-start-stop-enable-and-inspect-system-services)         | systemd, OpenRC, launchd and Windows services                                         |
 | [`ssh`](docs/tools.md#ssh-hosts-keys-agent-known-hosts-and-tunnels)                        | Hosts, keys, the agent, known hosts and tunnels in `~/.ssh`                           |
 | [`ssl`](docs/tools.md#ssl-lets-encrypt-certificates-certbot-and-acmesh-wildcards-included) | Let's Encrypt certificates with certbot or acme.sh, wildcards included                |
+| [`system`](docs/tools.md#system-hostname-clock-kernel-swap-and-restarts)                   | Hostname, clock, kernel values, limits, swap, hardware and restarts                   |
+| [`updates`](docs/tools.md#updates-pending-package-updates)                                 | Pending package updates, security first; holds, history, restart needed               |
 | [`users`](docs/tools.md#users-accounts-groups-sudo-ssh-keys-and-logins)                    | Accounts, groups, sudo rights, SSH keys and logins, with lockout guards               |
 | [`vpn`](docs/tools.md#vpn-wireguard-and-tailscale)                                         | WireGuard tunnels, peers and configs, and the Tailscale tailnet                       |
 | [`wsl`](docs/tools.md#wsl-wsl-distros-windows)                                             | WSL distros, their disks and config (Windows)                                         |

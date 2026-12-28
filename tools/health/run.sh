@@ -51,7 +51,7 @@ HL_ROOT="${SCRIPT_DIR}/../.."
 TUI_LIB="${HL_ROOT}/lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
-for HL_L in util dates ports sched docker sshkeys; do
+for HL_L in util dates ports sched docker sshkeys pkgs; do
 	# shellcheck disable=SC1090
 	[[ -r ${HL_ROOT}/lib/${HL_L}.sh ]] && . "${HL_ROOT}/lib/${HL_L}.sh"
 done
@@ -172,11 +172,11 @@ services|Failed services|services|hi|1|5|n|lmw|0|0|Services that failed, crashed
 zombies|Zombie processes|proc|hi|5|50|n|lm|0|0|Ended processes whose parent never collected them.|A few are harmless; many point at a broken parent process.
 hog_mem|Top memory process|proc|hi|50|80|%|lmw|0|0|The one process holding the most memory, as a share of all memory.|Restart or limit it when it keeps growing.
 hog_cpu|Top CPU process|proc|hi|90|-|%|lm|0|0|The one process using the most CPU, in percent of one core.|Check whether it is supposed to be that busy.
-timesync|Time sync|-|hi|1|-|f|lmw|0|0|Whether the clock is kept in step by NTP. A drifting clock breaks TLS, logins and logs.|Linux: timedatectl set-ntp true (or chrony). Windows: w32tm /resync.
-updates|Pending updates|-|hi|50|-|n|lmw|0|0|Packages with a newer version in the package index already on this machine (no download).|Install them with the package manager.
-updates_sec|Security updates|-|hi|1|20|n|l|0|0|Pending updates that come from a security repository.|Install them soon; then check "Reboot required".
-reboot|Reboot required|-|hi|1|-|f|lw|0|0|An installed update needs a restart to take effect.|Plan a restart.
-uptime|Uptime and kernel|-|hi|180|-|d|lmw|0|0|Days since boot. A very long uptime usually means kernel updates were never activated.|Restart during a maintenance window.
+timesync|Time sync|system|hi|1|-|f|lmw|0|0|Whether the clock is kept in step by NTP. A drifting clock breaks TLS, logins and logs.|Linux: timedatectl set-ntp true (or chrony). Windows: w32tm /resync.
+updates|Pending updates|updates|hi|50|-|n|lmw|0|0|Packages with a newer version in the package index already on this machine (no download).|Install them with the package manager.
+updates_sec|Security updates|updates|hi|1|20|n|l|0|0|Pending updates that come from a security repository.|Install them soon; then check "Reboot required".
+reboot|Reboot required|system|hi|1|-|f|lw|0|0|An installed update needs a restart to take effect.|Plan a restart.
+uptime|Uptime and kernel|system|hi|180|-|d|lmw|0|0|Days since boot. A very long uptime usually means kernel updates were never activated.|Restart during a maintenance window.
 certs|TLS certificates|ssl|lo|21|7|d|lmw|0|1|Days left on each Let's Encrypt certificate (certbot, acme.sh), and whether something renews it.|Renew in the ssl tool; check why auto-renew did not run.
 firewall|Firewall|firewall|hi|1|-|f|lmw|0|0|Whether a host firewall is on.|Turn it on in the firewall tool (it guards the SSH session).
 sshd|sshd hardening|users|hi|1|-|n|lmw|0|0|Weak sshd settings: root login with a password, password logins at all.|Set PermitRootLogin prohibit-password and PasswordAuthentication no once keys work.
@@ -889,19 +889,17 @@ hl_start_linux() {
 		hl_have chronyc chrony && hl_cap chrony chronyc -n tracking
 	fi
 	if hl_want updates || hl_want updates_sec; then
-		if hl_have apt-get apt_sim; then
-			hl_cap apt_sim env LC_ALL=C apt-get -s -o Debug::NoLocking=true upgrade
-		elif hl_have dnf dnf_check; then
-			hl_cap dnf_check dnf -C -q check-update
-			hl_want updates_sec && hl_cap dnf_sec dnf -C -q updateinfo list --security
-		elif hl_have yum dnf_check; then
-			hl_cap dnf_check yum -C -q check-update
-			hl_want updates_sec && hl_cap dnf_sec yum -C -q updateinfo list security
-		elif hl_have apk apk_upg; then
-			hl_cap apk_upg apk version -l '<'
-		elif hl_have pacman pacman_qu; then
-			hl_cap pacman_qu pacman -Qu
-		fi
+		# lib/pkgs.sh has the commands and the parsers.
+		local bk id
+		for bk in apt:apt-get:apt_sim dnf:dnf:dnf_check yum:yum:dnf_check apk:apk:apk_upg pacman:pacman:pacman_qu zypper:zypper:zypper_lu; do
+			[[ -n ${_PKGS_LIB_LOADED:-} ]] || break
+			id=${bk#*:}
+			hl_have "${id%:*}" "${id#*:}" || continue
+			bk=${bk%%:*}
+			pk_cmd "$bk" && hl_cap "${id#*:}" "${PK_C[@]}"
+			hl_want updates_sec && pk_sec_cmd "$bk" && hl_cap pkg_sec "${PK_C[@]}"
+			break
+		done
 	fi
 	hl_want reboot && hl_have needs-restarting needs_restarting && hl_cap needs_restarting needs-restarting -r
 	if hl_want firewall; then
@@ -1610,89 +1608,74 @@ hl_p_timesync_linux() {
 }
 
 hl_p_updates_linux() {
-	local line n=0 s=0 a b c via=""
-	if hl_out apt_sim; then
-		via=apt
-		[[ ${HRC:-0} == 0 ]] || via=""
-		while IFS= read -r line; do
-			[[ $line == "Inst "* ]] || continue
-			n=$((n + 1))
-			[[ $line == *ecurity* ]] && s=$((s + 1))
-		done <"$HO"
-		if [[ -n $via ]]; then
-			hl_want updates && hl_m updates "" "$n" "$n" "$n packages can be upgraded (apt, from the lists already downloaded)"
-			hl_want updates_sec && hl_m updates_sec "" "$s" "$s" "$s of them come from a security repository"
-			return
-		fi
-	elif hl_out dnf_check; then
-		if [[ $HRC == 0 || $HRC == 100 ]]; then
-			while read -r a b c _; do
-				[[ $a == Obsoleting* ]] && break
-				[[ -n $c && $a == *.* ]] && n=$((n + 1))
-			done <"$HO"
-			hl_want updates && hl_m updates "" "$n" "$n" "$n packages can be upgraded (dnf / yum, cached metadata)"
-			if hl_want updates_sec; then
-				if hl_out dnf_sec && [[ ${HRC:-0} == 0 ]]; then
-					while read -r a b c _; do [[ -n $c ]] && s=$((s + 1)); done <"$HO"
-					hl_m updates_sec "" "$s" "$s" "$s security advisories apply"
-				else
-					hl_m updates_sec "" "" "" "no cached advisory data (dnf updateinfo)" u
-				fi
-			fi
-			return
-		fi
-	elif hl_out apk_upg; then
-		while IFS= read -r line; do [[ $line == *" < "* ]] && n=$((n + 1)); done <"$HO"
-		hl_want updates && hl_m updates "" "$n" "$n" "$n packages can be upgraded (apk, cached index)"
-		hl_want updates_sec && hl_m updates_sec "" "" "" "apk does not mark security updates" u
-		return
-	elif hl_out pacman_qu; then
-		while IFS= read -r line; do [[ -n $line ]] && n=$((n + 1)); done <"$HO"
-		hl_want updates && hl_m updates "" "$n" "$n" "$n packages can be upgraded (pacman, local database)"
-		hl_want updates_sec && hl_m updates_sec "" "" "" "pacman does not mark security updates" u
+	local bk="" c n=0 sec="" i via=""
+	if [[ -n ${_PKGS_LIB_LOADED:-} ]]; then
+		for c in apt:apt_sim dnf:dnf_check apk:apk_upg pacman:pacman_qu zypper:zypper_lu; do
+			hl_out "${c#*:}" || continue
+			bk=${c%%:*}
+			pk_reset
+			pk_read "$bk" "${HRC:-0}" <"$HO" || bk=""
+			break
+		done
+	fi
+	if [[ -z $bk ]]; then
+		hl_want updates && hl_m updates "" "" "" "no answer from apt, dnf, yum, apk, pacman or zypper" u
+		hl_want updates_sec && hl_m updates_sec "" "" "" "no answer from apt, dnf, yum, apk, pacman or zypper" u
 		return
 	fi
-	hl_want updates && hl_m updates "" "" "" "no answer from apt, dnf, yum, apk or pacman" u
-	hl_want updates_sec && hl_m updates_sec "" "" "" "no answer from apt, dnf, yum, apk or pacman" u
+	# Packages that are held back do not count: an upgrade would leave them.
+	for ((i = 0; i < ${#PK_NAME[@]}; i++)); do
+		[[ ${PK_FLAG[$i]} == kept ]] && continue
+		n=$((n + 1))
+		[[ ${PK_SEC[$i]} == 1 ]] && sec=$((${sec:-0} + 1))
+	done
+	case $bk in
+	apt) via="apt, from the lists already downloaded" sec=${sec:-0} ;;
+	dnf) via="dnf / yum, cached metadata" ;;
+	apk) via="apk, cached index" ;;
+	pacman) via="pacman, local database" ;;
+	zypper) via="zypper, cached metadata" ;;
+	esac
+	hl_want updates && hl_m updates "" "$n" "$n" "$n packages can be upgraded ($via)"
+	hl_want updates_sec || return 0
+	case $bk in
+	apk | pacman)
+		hl_m updates_sec "" "" "" "$bk does not mark security updates" u
+		return
+		;;
+	dnf | zypper)
+		if hl_out pkg_sec && [[ ${HRC:-0} == 0 || $bk$HRC == zypper100 ]]; then
+			pk_read_sec "$bk" <"$HO"
+			sec=$PK_NSEC
+		else
+			hl_m updates_sec "" "" "" "no cached advisory data ($bk)" u
+			return
+		fi
+		;;
+	esac
+	hl_m updates_sec "" "$sec" "$sec" "$sec of them are security updates"
 }
 
 hl_p_reboot_linux() {
-	local pk="" line kern="" d any=0
-	hl_path reboot_required /var/run/reboot-required
-	if [[ -e $HP ]]; then
-		hl_path reboot_required.pkgs /var/run/reboot-required.pkgs
-		if [[ -r $HP ]]; then
-			while IFS= read -r line; do pk+="${pk:+, }$line"; done <"$HP"
-		fi
-		hl_m reboot "" 1 "required" "a restart is needed${pk:+ for: $pk}"
+	local f p rc="" kern="" a=0
+	if [[ -z ${_PKGS_LIB_LOADED:-} ]]; then
+		hl_m reboot "" "" "" "needs lib/pkgs.sh from the toolbox" u
 		return
 	fi
-	if hl_out needs_restarting; then
-		case $HRC in
-		1)
-			hl_m reboot "" 1 "required" "needs-restarting: core libraries or the kernel were updated"
-			return
-			;;
-		0)
-			hl_m reboot "" 0 "no" "needs-restarting: no restart needed"
-			return
-			;;
-		esac
-	fi
+	hl_path reboot_required /var/run/reboot-required
+	f=$HP
+	hl_path reboot_required.pkgs /var/run/reboot-required.pkgs
+	p=$HP
+	hl_out needs_restarting && rc=$HRC
 	hl_path osrelease /proc/sys/kernel/osrelease
-	[[ -r $HP ]] && read -r kern <"$HP"
-	if [[ -z $HL_FX && -n $kern && -d /lib/modules ]]; then
-		for d in /lib/modules/*/; do [[ -d $d ]] && any=1; done
-		if ((any)) && [[ ! -d /lib/modules/$kern ]]; then
-			hl_m reboot "" 1 "required" "the running kernel $kern is no longer installed"
-			return
-		fi
-	fi
-	if hl_have apt-get apt_sim; then
-		hl_m reboot "" 0 "no" "no /var/run/reboot-required"
-	else
-		hl_m reboot "" "" "" "this system leaves no reboot marker (no reboot-required file, no needs-restarting)" u
-	fi
+	[[ -z $HL_FX && -r $HP ]] && read -r kern <"$HP"
+	hl_have apt-get apt_sim && a=1
+	pk_reboot "$f" "$p" "$rc" "$kern" /lib/modules $a
+	case $PK_RB in
+	1) hl_m reboot "" 1 "required" "$PK_RBT" ;;
+	0) hl_m reboot "" 0 "no" "$PK_RBT" ;;
+	*) hl_m reboot "" "" "" "$PK_RBT" u ;;
+	esac
 }
 
 hl_p_fw_linux() {

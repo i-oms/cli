@@ -148,6 +148,8 @@ toolbox firewall deny 8080/tcp --dry-run    # show it, change nothing
 | `users` | `lock` `unlock` USER | `lock` needs `--yes` and also stops SSH key logins |
 | `ssh` | `test` HOST | exits 1 when the login does not work |
 | `vpn` | `up` `down` TUNNEL | `down` needs `--yes`, or `--confirm` with its name when your session uses it |
+| `updates` | `upgrade` PACKAGE, `upgrade-all`, `upgrade-security`, `hold` `unhold` PACKAGE, `refresh` | held packages are left out; `refresh` only downloads the package lists |
+| `system` | `hostname` NAME, `timezone` ZONE, `ntp-on` `ntp-off`, `sysctl` KEY VALUE, `sysctl-remove` KEY, `swap-on` `swap-off` NAME, `reboot` `shutdown` [WHEN], `cancel` | `reboot` and `shutdown` need `--confirm` with the hostname; a `net.*` value over SSH needs a terminal |
 | `db` | `dump` SERVER [DATABASE] | into `DB_DUMP_DIR`; the whole server without a database |
 
 - In a terminal it asks what the tool would ask. In cron or CI nobody can answer,
@@ -170,7 +172,7 @@ toolbox firewall deny 8080/tcp --dry-run    # show it, change nothing
 ## Other machines over SSH
 
 Put `@host` before any command to run it on a machine you can `ssh` to. Nothing
-has to be installed there except `bash` and `tar`:
+has to be installed there except `bash`, `tar` and `gzip`:
 
 ```sh
 toolbox @web1                              # the whole toolbox, on web1
@@ -198,7 +200,7 @@ toolbox @web1 --clean                      # remove the copy again
   machine cannot run the toolbox (with `--check` both are 3). With several hosts it is the worst one, and hosts that ask for a
   password or an unknown host key fail instead of asking.
 - With a password instead of a key, `ssh` asks once per connection: once normally,
-  three times when files are sent.
+  three times when files are sent, and once more with `--check` or piped input.
 - Windows machines work only with Git Bash as their SSH shell. Programs that only
   a login shell finds (Homebrew on a Mac, for example) may show up as missing.
 - The action log is kept on the machine where the command ran.
@@ -234,6 +236,8 @@ toolbox disk --check --quiet || echo "look at the disks"
 | `runners`  | failed, or its service is stopped                                                                      |                                                                      |                                                                                                                             |
 | `cron`     | the daemon is stopped, a recorded job or a timer failed its last run                                   | a job line with a problem, a Windows task with a failing last result |                                                                                                                             |
 | `fleet`    | a host is critical, or gives no answer                                                                 | a host has warnings                                                  | `FLEET_TMO=90` (seconds)                                                                                                    |
+| `updates`  | `UPD_SEC_CRIT` or more security updates                                                                | security updates, `UPD_WARN` or more updates, a restart waits, lists older than `UPD_STALE` days | `UPD_SEC_CRIT=20` `UPD_WARN=50` `UPD_STALE=14`                                                                              |
+| `system`   | swap over `SYS_SWAP_CRIT`, a sensor over its critical limit                                            | clock not in sync or off, a restart waits, swap, file handles or a sensor high                   | `SYS_NTP_MS=500` `SYS_REBOOT_DAYS=7` `SYS_SWAP_WARN=60` `SYS_SWAP_CRIT=90` `SYS_FILES_WARN=80`                              |
 
 Name one or more things to check only those; a name that does not exist is
 "unknown", never "ok". Add `--json` for one JSON object and

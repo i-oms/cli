@@ -72,6 +72,8 @@ if [ -n "${1:-}" ] && [ -n "${2:-}" ]; then
 		esac
 		if [ "$COMP_CWORD" -eq $((1 + at)) ]; then
 			_toolbox_words ""
+			# What works on this machine only is no use after @host.
+			[ "$at" -eq 0 ] || TBW="--clean ${TBW/completion install uninstall update /}"
 		else
 			case ${COMP_WORDS[COMP_CWORD - 1]} in
 			# These take a path: leave it to the shell (-o default).

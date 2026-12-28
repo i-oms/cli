@@ -839,8 +839,8 @@ rt_pack() { # the tar stream on stdout; COPYFILE_DISABLE: no ._ files from macOS
 
 # Runs on the remote: sh SCRIPT STAMP FILES, the tar stream on stdin. Files are
 # moved into place one by one, so a copy that is running keeps its own; the
-# stamp comes last, so an interrupted copy is sent again. app.lock (a link that
-# names the owner's pid) keeps two senders apart. A program file that was edited
+# stamp comes last, so an interrupted copy is sent again. app.lock (it holds
+# the owner's pid) keeps two senders apart. A program file that was edited
 # there is kept as FILE.edited. No owner and no group or other bits are taken
 # over from the stream.
 # shellcheck disable=SC2016 # expands on the remote
@@ -866,19 +866,31 @@ sums() { (IFS="
 "; set -f; cksum $(cat .remote-files) 2>/dev/null); }
 sums >.remote-sums
 n=0
-until ln -s "$$" "$d.lock" 2>/dev/null; do
-	p=$(ls -l "$d.lock" 2>/dev/null | sed "s/.* -> //")
-	if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then rm -f "$d.lock" || exit 92; continue; fi
+until (set -C; echo "$$" >"$d.lock") 2>/dev/null; do
+	p=$(cat "$d.lock" 2>/dev/null)
+	if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then
+		# Its owner is gone. Take it by renaming: only one sender can.
+		mv -f "$d.lock" "$t.lock" 2>/dev/null
+		[ "$(cat "$t.lock" 2>/dev/null)" = "$p" ] || mv -n "$t.lock" "$d.lock" 2>/dev/null
+		rm -f "$t.lock"
+	fi
 	n=$((n + 1))
-	[ "$n" -le 60 ] || { echo "another copy is being sent there ($d.lock)" >&2; exit 92; }
+	[ "$n" -le 60 ] || { echo "another copy is being sent there; if not, remove $d.lock" >&2; exit 92; }
 	sleep 1
 done
 own=1
 same "$1" && exit 91
 if [ -f "$d/.remote-sums" ]; then
 	(cd "$d" && sums) | grep -vxF -f "$d/.remote-sums" | grep -vxF -f .remote-sums | sed "s/^[0-9]* [0-9]* //" |
-		while IFS= read -r f; do cp -p "$d/$f" "$d/$f.edited" && echo "$f was changed there: kept as $f.edited" >&2; done
-fi
+		while IFS= read -r f; do
+			e=$f.edited; i=1
+			while [ -e "$d/$e" ]; do i=$((i + 1)); e=$f.edited.$i; done
+			cp -p "$d/$f" "$d/$e" || { rm -f "$d/$e"; exit 92; }
+			echo "$f was changed there: kept as $e" >&2
+		done || exit 92
+	# Until the end both versions count as ours, also if this is cut off.
+	cat .remote-sums >>"$d/.remote-sums" || exit 92
+else cp .remote-sums "$d/.remote-sums" || exit 92; fi
 rm -f "$d/.remote-stamp"
 if [ -f "$d/.remote-files" ]; then
 	while IFS= read -r f; do [ -e "$f" ] || rm -f "$d/$f"; done <"$d/.remote-files"
@@ -887,7 +899,9 @@ while IFS= read -r f; do
 	case $f in */*) mkdir -p "$d/${f%/*}" || exit 92 ;; esac
 	mv -f "$f" "$d/$f" || exit 92
 done <.remote-files
-mv -f .remote-files .remote-sums "$d/" || exit 92
+mv -f .remote-files "$d/" || exit 92
+[ "$(cd "$d" && sums)" = "$(cat .remote-sums)" ] || { echo "the copy there is not what was sent" >&2; exit 92; }
+mv -f .remote-sums "$d/" || exit 92
 printf "%s\n" "${1%% *}" >"$d/.toolbox-release" && printf "%s\n" "$1" >"$d/.remote-stamp" || exit 92'
 
 # INT is caught (and so reset in the child) so that sh outlives a Ctrl-C and
@@ -928,10 +942,17 @@ crontab -l 2>/dev/null | grep -F -e "cli-toolbox/app" -e "$PWD/app/" | sed "s/^/
 echo end'
 
 rt_script() { # script args… -> RC_CMD: the command line for the remote login shell
-	local a
+	# The script goes as one line for printf %b: csh takes no newline in quotes.
+	local a s=$1 e=""
+	while [[ $s == *[\\$'\n']* ]]; do
+		a=${s%%[\\$'\n']*}
+		s=${s#"$a"}
+		if [[ ${s:0:1} == $'\n' ]]; then e+="$a\\n"; else e+="$a\\\\"; fi
+		s=${s:1}
+	done
 	RC_CMD="sh -c"
-	rt_q "$1"
-	RC_CMD+=" $Q sh"
+	rt_q "$e$s"
+	RC_CMD+=" 'eval \"\$(printf %b \"\$0\")\"' $Q"
 	shift
 	for a; do
 		rt_q "$a"
@@ -1040,8 +1061,8 @@ rt_clean() { # host [--yes] [--confirm HOST] : remove the copy
 		printf 'cli: no copy of the toolbox on @%s\n' "$h"
 		return 0
 	fi
-	((rc == 0)) || return $rc
-	if [[ ${out##*$'\n'} != end ]]; then
+	((rc == 255)) && return $rc
+	if ((rc)) || [[ ${out##*$'\n'} != end ]]; then
 		printf 'cli: @%s: could not list what is there; nothing removed\n' "$h" >&2
 		return 1
 	fi
@@ -1149,8 +1170,17 @@ cmd_remote() { # @hosts args…
 	if ((n == 1)); then
 		i=0
 		[[ -t 0 && -t 1 ]] && i=1
-		rt_run $i "${hosts[0]}" "$@"
-		rc=$?
+		if ((i)); then
+			rt_run 1 "${hosts[0]}" "$@"
+			rc=$?
+		else # from cron or a pipe: a dead connection ends, and a signal takes ssh along
+			need_util || return 1
+			((${#RT_TMO[@]})) || RT_TMO=(-o ConnectTimeout=10 -o ServerAliveInterval=15)
+			trap 'ut_kids $$; kill $KIDS 2>/dev/null; exit 143' INT TERM HUP
+			rt_run 0 "${hosts[0]}" "$@" <&0 &
+			wait $!
+			rc=$?
+		fi
 		# "Could not look" is unknown, as in lib/check.sh; fleet wants to know why.
 		[[ -z ${TOOLBOX_RT_BATCH:-} ]] && ((RT_CHECK && (rc == 255 || rc == RT_BAD))) && rc=3
 		return $rc

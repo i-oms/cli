@@ -18,7 +18,7 @@ script by default), `FW_ALF` (the macOS socketfilterfw path, for tests),
 `deny` / `delete PORT[/PROTO] [FROM]`, `keep`. Incoming rules only, tcp by
 default, no macOS. `delete` needs exactly one match and takes the IPv6 twin
 along in the same plan (`DEL_TWIN`), so one undo restores both. Without a
-terminal `keep_or_undo` leaves the timer armed and `keep` stops it (every
+terminal `un_keep` (lib/undo.sh) leaves the timer armed and `keep` stops it (every
 session's timer).
 
 **Backends** (`scan_job`, one batch in the background): Linux picks
@@ -89,7 +89,7 @@ timer and the answer both use `rm` without `-f`, and only one succeeds. The
 keep prompt waits for what is left of `FW_ROLLBACK` since the timer started
 (`ARM_AT`); with nothing left the change is undone without asking, and a "y"
 that comes after the timer fired is reported as undone and the snapshot is
-restored once more. `undo_now` removes the token only after the restore
+restored once more. `un_now` removes the token only after the restore
 worked, so a failed or interrupted undo is said in red and left to the timer.
 A pending deny of an IPv6 network is assumed to hold an IPv6 session (no
 prefix arithmetic). The keep prompt is `read -t`; "y"

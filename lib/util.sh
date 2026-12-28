@@ -19,6 +19,11 @@
 #                      ("clipboard" or "terminal clipboard (OSC 52)"),
 #                      status 1 when nothing took it. TUI-only (no fallback).
 #
+#    ut_cap DIR NAME SECS CMD…  run CMD in the background under ut_tmo: output
+#                      in DIR/NAME, errors in NAME.err, exit code in NAME.rc;
+#                      the caller waits. ut_rc DIR NAME -> RCN (127 = never
+#                      ran). Used by updates and system.
+#
 #    UT_FLAT_AWK       an awk program (a variable, not a function): any JSON
 #                      on stdin -> one "path<TAB>value" line per leaf, the
 #                      path dot-joined (runners.0.labels.1.name<TAB>linux).
@@ -45,6 +50,21 @@
 
 if [[ -n ${_UT_LIB_LOADED:-} ]]; then return 0; fi
 _UT_LIB_LOADED=1
+
+ut_cap() { # dir name seconds cmd…
+	local f=$1/$2 n=$3
+	shift 3
+	{
+		LC_ALL=C.UTF-8 ut_tmo "$n" "$@" </dev/null >"$f" 2>"$f.err"
+		printf '%s\n' "$?" >"$f.rc"
+	} 2>/dev/null &
+}
+
+ut_rc() { # dir name -> RCN ; saved output without a code counts as 0
+	RCN=127
+	if [[ -r $1/$2.rc ]]; then read -r RCN <"$1/$2.rc"; elif [[ -r $1/$2 && ! -e $1/$2.err ]]; then RCN=0; fi
+	return 0
+}
 
 ut_json() { # string -> UT_JS: a JSON string, quotes included
 	local s=$1 bs='\' qt='"' c h i

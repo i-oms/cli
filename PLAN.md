@@ -38,7 +38,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
 | C3  | CI: parallel frame checks, live per-tool output, 25-min timeout       | active                                                                    |
-| R9  | New tool `updates` (tools/updates/PLAN.md)                            | active                                                                    |
+| N1  | New tool `system` (tools/system/)                                     | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -128,7 +128,7 @@ does-not-exist` must exit 2; `<tool> --help` for every tool must exit 0
        macOS / Linux failures as their own plan entries (expect some: BSD `ls`,
        `find`, `stat`-free paths have only been read, never run).
 
-### R9–R10 — New tools
+### R10 — New tools
 
 Each follows the same steps; only the content differs. All are sheet tools
 (smallest reference: `tools/nginx/run.sh`; checklist: DESIGN.md §8).
@@ -153,23 +153,6 @@ Steps for every new tool:
        §6; README; CHANGELOG; `check.sh` picks it up by glob; health's owner
        mapping where it applies.
 
-**R9 `updates`** (`UPD-022`) — pending updates per package manager.
-Backends: apt, dnf, apk, pacman, zypper, brew, winget, scoop, choco.
-Sheets: pending (name, installed → available, security flag where the
-manager says so), held (pins / holds), history (the manager's own log),
-system (refresh lists, reboot needed, unattended-upgrades / dnf-automatic
-state, cache size → jump to disk). Keys: `Enter` details + changelog where
-available, `u` upgrade selected / marked, `U` upgrade all, `S` security
-only, `H` hold / unhold, `r` refresh the lists (the only network step —
-asked, never on its own), `d` remove orphans (`autoremove`, listed first).
-Guards: over `SSH_CONNECTION`, an upgrade that includes openssh, the
-kernel, systemd or sudo names them and wants a yes; a held package is
-never upgraded by `U`. Health's `updates`, `updates_sec` and `reboot`
-findings get it as owner. The parsers for "pending" already exist in
-health (`apt-get -s`, `dnf -C`, `apk version`, `pacman -Qu`, `brew
-outdated`): move them to a data library `lib/pkgs.sh` in the same change
-rather than copying (invariant 3).
-
 **R10 `k8s`** (`K8S-023`) — through `kubectl` only. Sheets: contexts,
 workloads (deployments, statefulsets, daemonsets), pods, services +
 ingresses, nodes, events. One `kubectl get … -o
@@ -183,6 +166,41 @@ context whose name matches `prod` (configurable list) colours the header
 coral and turns every change into a typed-name confirmation. Tests: a
 recording `kubectl` stub + fixtures; live against `kind` or Docker
 Desktop's cluster if one is at hand (say so if not).
+
+**N1 `system`** (`SYS-026`, group system, size L) — active; same steps as above.
+
+Backends: Linux (`hostnamectl`, `timedatectl`, `chronyc` / `ntpq` /
+`systemd-timesyncd`, `sysctl`, `/proc`, `lsmod`, `sensors`, `dmidecode` as
+root), macOS (`scutil`, `systemsetup`, `sntp`, `sysctl`, `kextstat`,
+`system_profiler`), Windows (`hostname`, `tzutil`, `w32tm`, `systeminfo`,
+one PowerShell CIM call).
+
+Sheets: **identity** (hostname, OS and version, kernel, machine id,
+virtualization, uptime, last boots), **time** (zone, RTC, NTP source, offset,
+servers, sync state), **kernel** (sysctl values that differ from the default
+or from a tuning preset; loaded modules; old kernels that can go), **limits**
+(ulimits, `limits.d`, systemd defaults, file-handle use), **swap** (devices
+and files, use, swappiness), **hardware** (CPU, memory modules, disks,
+network cards, temperatures, fans), **power** (pending reboot and why,
+scheduled shutdown).
+
+Keys: `e` edit the value (hostname, zone, a sysctl), `i` new (sysctl drop-in
+in `/etc/sysctl.d/90-toolbox.conf`, a swap file, a limits drop-in), `d`
+remove what the tool wrote, `t` NTP on / off · a swap device on / off, `T`
+test (`sysctl --system` dry, an NTP query), `R` reboot / shut down (schedule
+or now), `c` remove old kernels, `v` raw output, `U` restore a backup.
+
+Guards: reboot and shutdown want the hostname typed, and over SSH say that
+the session ends; a scheduled reboot can be cancelled (`shutdown -c`). A
+sysctl is applied live first and written to the drop-in only on "keep?" (the
+firewall's undo-timer pattern for `net.*` keys, since they can cut the
+session). Removing a kernel never touches the running or the newest one.
+Swap off is refused when free memory is below the swap in use. Hostname
+change offers to fix `/etc/hosts` through the hosts tool's writer.
+
+`--check`: NTP unsynced or offset over N ms, a pending reboot older than N
+days, swap over N %, a temperature over its high mark, file handles over N %.
+health: its time-sync, reboot and uptime findings get `system` as owner.
 
 ### S1–S5 — Small additions (each its own short task)
 

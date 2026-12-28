@@ -182,7 +182,7 @@ with nothing installed there; it needs `sh`, `bash`, `tar`, `gzip` and `mktemp`.
   and a checksum of the files; `.remote-files` lists them, so a new copy replaces
   or removes program files only and what the tools saved there stays.
   `.remote-sums` tells which program files were edited there: they are kept as
-  `FILE.edited`. `app.lock`, a link naming the sender's pid, keeps two senders apart.
+  `FILE.edited`. `app.lock`, which holds the sender's pid, keeps two senders apart.
 - **Connections:** the run script checks the stamp and exits 113 (`RT_STALE`)
   before starting anything; only then the files are sent (`RT_SHIP`) and the
   command runs again, at most three times when another version keeps replacing it.
@@ -191,7 +191,8 @@ with nothing installed there; it needs `sh`, `bash`, `tar`, `gzip` and `mktemp`.
   input is read once, and a login shell that runs nothing is not taken for an answer.
 - **Quoting:** `rt_q` puts everything in single quotes. Not `printf %q`: its
   `$'…'` is unknown to `dash` and `ash`. Backslashes stay outside the quotes,
-  because `fish` reads them inside. Host names are checked against a pattern
+  because `fish` reads them inside. The scripts themselves go as one line through
+  `printf %b`: `csh` takes no newline in quotes. Host names are checked against a pattern
   and may not start with `-`.
 - **What travels:** `TOOLBOX_REMOTE` (the header's `@host`), dry-run and read-only
   mode (also from this machine's `settings.conf`), `TOOLBOX_PROD`, and the `prod=`

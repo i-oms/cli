@@ -9,6 +9,12 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`system`**, a new tool: hostname, time zone and NTP, kernel values, limits, swap,
+  hardware and sensors, and restarts. A network value of the kernel undoes itself
+  unless you keep it.
+- **`updates`**, a new tool: pending updates of apt, dnf, yum, apk, pacman, zypper,
+  brew, winget, scoop and choco, security updates first. Upgrade one, all or
+  security only, hold packages, see the history, and whether a restart waits.
 - **`fleet`**, a new tool: the health of all your machines over SSH on one sheet,
   with tags and notes, `fleet --check` for cron, and `Enter` to open the toolbox
   there. `toolbox @tag:web disk --check` reaches every host with a tag.
@@ -16,28 +22,28 @@ Notable user-facing changes. Format follows
   to, with nothing installed there: only program files are copied, never settings
   or data. `@a,b,c` with `--list` or `--check` asks several at once, `@` in the
   toolbox opens another machine, `@host --clean` removes the copy.
-- **Actions from scripts.** `toolbox services restart nginx`: 12 tools (services,
-  docker, nginx, ssl, backup, cron, firewall, hosts, users, ssh, vpn, db) run
+- **Actions from scripts.** `toolbox services restart nginx`: 14 tools (services,
+  docker, nginx, ssl, backup, cron, firewall, hosts, users, ssh, vpn, db, updates, system) run
   their main actions without the screen, with the same safety checks. `--yes` and
   `--confirm NAME` answer the questions, `--dry-run` shows the command, and the
   exit code is the command's. The list is in the user guide.
 - **Dry run and read-only mode.** `toolbox --dry-run` (before or after any
   command) shows and logs each change without making it; `--read-only`, or
-  `readonly=1` in `settings.conf`, refuses changes. Works in all 24 tools, in
+  `readonly=1` in `settings.conf`, refuses changes. Works in all 26 tools, in
   `backup --run` and in `install`, `uninstall`, `update` and `notify`.
 - **Notify channels in the toolbox settings** (`s`, the `Notify` row): list,
   add, test and remove them without the command line.
 - **`check-gate.sh`** fails when a tool changes something without asking the
   dry-run gate. `check.sh` runs it.
 - **JSON output.** `toolbox <tool> --list --json` prints a tool's facts as one
-  JSON object, in all 24 tools; `toolbox list --json` lists the tools, and
+  JSON object, in all 26 tools; `toolbox list --json` lists the tools, and
   `health` takes `--json` with `--check` and `--report` too.
 - **Action log.** The commands the toolbox runs to change something are kept in
   `actions.log`, with secrets masked: `toolbox log [N]`, or `L` in the toolbox
   screen. `TOOLBOX_NO_LOG=1` turns it off.
 - **Tab completion** for bash and zsh. `toolbox install` sets it up (run it
   again on an existing install); `toolbox completion bash|zsh` prints the line.
-- **`--check` in 14 tools** for cron and monitoring: prints only problems and
+- **`--check` in 17 tools** for cron and monitoring: prints only problems and
   exits 0 ok, 1 warning, 2 critical or 3 unknown. Takes names, `--quiet`,
   `--json` and `--notify CHANNEL`. The thresholds are in the user guide. Tools
   with nothing to check now exit 3 for `--check` (they printed the list).

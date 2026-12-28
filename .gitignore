@@ -31,6 +31,7 @@ tools/disk/bookmarks.conf
 /hosts.conf.tmp.*
 tools/fleet/state.conf
 tools/fleet/state.conf.tmp.*
+tools/fleet/state.conf.lock*
 
 notify.conf
 notify.conf.tmp.*
@@ -64,6 +65,9 @@ desktop.ini
 *.swp
 *.swo
 *~
+# system tool: copies of the files it changed, undo timers.
+tools/system/backups/
+tools/system/state/
 # firewall tool: your presets, rule backups and undo-timer state.
 tools/firewall/presets.conf
 tools/firewall/backups/

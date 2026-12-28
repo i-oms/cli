@@ -18,7 +18,10 @@ never asks, and the exit codes 255 and 92 come back as they are instead of as 3.
 `PARSE_AWK` reads the flattened JSON; muted findings are left out. 255 is `down`
 (critical: "no contact"), any other missing answer is `unknown` with the last
 line of stderr as its reason. `res_take` reads `state.conf` again before it
-writes, so a `--check` from cron and an open screen do not undo each other.
+writes, under `state.conf.lock`, so a `--check` from cron and an open screen do not
+undo each other. A host that was asked but has no result line (no room for
+temporary files) becomes `unknown`: an old answer is never shown as a new one.
+Rows of hosts that are not on the current list stay; `d` removes them.
 
 **Flags.** `--list` and `--list --json` contact nobody. `--check [NAME |
 tag:TAG]…` follows `lib/check.sh`, one entry per host, exit = the worst.
