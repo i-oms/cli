@@ -224,20 +224,8 @@ joins those tables on port, name and container id. Needs R7.
        firewall rule, new cron line). Exit 1 on a difference, for cron.
 5. [ ] health: a `drift` check that runs the diff against the last accepted
        snapshot; `Enter` shows it, a key accepts the new state as baseline.
-6. [ ] Tests and docs.
-
-### X9 — Fleet (needs R8) · L
-
-1. [ ] `hosts.conf` at the root (git-ignored): `alias|tags|note`, aliases are
-       `~/.ssh/config` names only (no address, user or key is stored here).
-2. [ ] `cli.sh @tag:web <tool> --list|--check` resolves a tag to hosts (R8
-       step 5's side-by-side run).
-3. [ ] Dispatcher TUI: a **fleet** sheet: one row per host with the worst
-       health state, the time of the last contact, tags, note; `Enter` opens
-       the remote toolbox, `R` re-checks all in parallel (bounded, `ut_tmo`).
-4. [ ] `cli.sh fleet --check`: one line per host, exit = the worst; `--json`.
-5. [ ] X8's report and diff accept `@host`.
-6. [ ] Tests against two throwaway sshd containers, one unreachable.
+6. [ ] The report and the diff accept `@host` (moved here from X9).
+7. [ ] Tests and docs.
 
 ### X10 — Export and import of the toolbox's own data · S
 

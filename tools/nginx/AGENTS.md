@@ -10,6 +10,11 @@ Entry: `tools/nginx/run.sh` (`./cli.sh nginx`, or directly). Drawing number
 logs; exit 1 when nginx is not found), `--help`/`-h` (header lines 5–20).
 No TTY → `--list`. Env overrides: `NGINX_BIN`, `NGINX_CONF`.
 
+**Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `enable` /
+`disable SITE`, `test`, `reload`, `start`, `stop`. `enable` / `disable` ask once
+before the link is made (`cli_ok`), then reload; a failing `nginx -t` exits 1
+with the link in place, as `t` leaves it.
+
 **Sheets** (`1`–`4`): sites, config, logs, server (rows: Service, Reload,
 Config test, Full config, Version & modules).
 

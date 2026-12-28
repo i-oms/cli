@@ -14,6 +14,10 @@ name glob, default `*`), `DB_NO_DOCKER=1`, `DB_AUTO` (sessions refresh,
 default 5 s), `DB_QUERIES` (queries file), `DB_QTMO` (a query's time limit,
 default 0 = none), `DB_READONLY=1` (start in read-only mode).
 
+**Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `dump SERVER
+[DATABASE]` with the names of `--list`; format and folder are the defaults
+(`DB_DUMP_DIR`). No single tables, no search engines.
+
 **Sheets** (`1`–`7`): servers, databases, tables, objects, sessions, users,
 queries. Sheets 2–6 belong to the current server/database (`CURN`/`CURDB`, plus the
 schema filter `CURSCH`, all shown in the header): `Enter` on a server opens

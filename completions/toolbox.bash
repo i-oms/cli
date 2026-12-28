@@ -11,7 +11,7 @@ if [ -n "${1:-}" ] && [ -n "${2:-}" ]; then
 	_toolbox_root=$2
 
 	_toolbox_words() { # subcommand -> TBW: what may follow it ("" = the first word)
-		local f
+		local f l v
 		case $1 in
 		"")
 			TBW="list doctor notify log completion install uninstall update version help --dry-run --read-only"
@@ -38,19 +38,46 @@ if [ -n "${1:-}" ] && [ -n "${2:-}" ]; then
 		agents | env | git | hosts | proc | ssh | wsl) TBW="--list --json --help" ;;
 		*) TBW="--list --json --check --quiet --notify --help" ;;
 		esac
+		# The tool's actions: the first word of each part of its verbs= line.
+		f="$_toolbox_root/tools/$1/tool.conf"
+		[ -n "$1" ] && [ -r "$f" ] || return 0
+		while IFS= read -r l || [ -n "$l" ]; do
+			case $l in verbs=?*) ;; *) continue ;; esac
+			l=${l%$'\r'}
+			l="${l#verbs=}|"
+			TBW="$TBW --yes --confirm --dry-run"
+			while [ -n "$l" ]; do
+				v=${l%%"|"*}
+				TBW="$TBW ${v%% *}"
+				l=${l#*"|"}
+			done
+		done <"$f"
 	}
 
 	_toolbox_complete() {
 		local cur="${COMP_WORDS[COMP_CWORD]}" TBW="" w IFS=' '
 		COMPREPLY=()
-		if [ "$COMP_CWORD" -eq 1 ]; then
+		# @host: bash cuts it at @ and : (COMP_WORDBREAKS), zsh does not.
+		local at=0 h="" t=""
+		case ${COMP_WORDS[1]} in
+		@*)
+			t=${COMP_LINE#*@}
+			t="@${t%% *}"
+			while [ "$h" != "$t" ] && [ "$at" -lt "$COMP_CWORD" ]; do
+				at=$((at + 1))
+				h="$h${COMP_WORDS[at]}"
+			done
+			[ "$COMP_CWORD" -gt "$at" ] || return 0
+			;;
+		esac
+		if [ "$COMP_CWORD" -eq $((1 + at)) ]; then
 			_toolbox_words ""
 		else
 			case ${COMP_WORDS[COMP_CWORD - 1]} in
 			# These take a path: leave it to the shell (-o default).
-			--bin | --jobs | --state | --conf | --custom) return 0 ;;
+			--bin | --jobs | --state | --conf | --custom | --confirm) return 0 ;;
 			esac
-			_toolbox_words "${COMP_WORDS[1]}"
+			_toolbox_words "${COMP_WORDS[1 + at]}"
 		fi
 		for w in $TBW; do
 			case $w in "$cur"*) COMPREPLY+=("$w") ;; esac

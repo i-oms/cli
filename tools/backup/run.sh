@@ -1195,6 +1195,12 @@ bk_verify() { # id [file] -> exit code ; records the result in state/verify.list
 			return 1
 		}
 		f=${BS[${#BS[@]} - 1]}
+	else
+		[[ $f == */* ]] || f="${J_DEST[$BI]%/}/$f" # the name --list shows
+		[[ -e $f ]] || { # a wrong name says nothing about the snapshot: not recorded
+			printf '%s: no snapshot named %s\n' "$1" "$2"
+			return 2
+		}
 	fi
 	bk_stamp
 	bk_verify_file "$f" "${J_TYPE[$BI]}" "${J_SRC[$BI]}"
@@ -1459,6 +1465,15 @@ ver_code() { # verify state -> VC / VS
 }
 
 # --- Non-interactive tables (no lib/tui.sh) ---------------------------------------
+cli_verb() { # run|verify job [snapshot] : (act_cli, lib/tui.sh)
+	local rc
+	BK_VERB=1
+	if [[ $1 == run ]]; then bk_run "$2"; else bk_verify "$2" "${3:-}"; fi
+	rc=$?
+	((GATE_HIT)) && rc=0
+	cli_done "$rc"
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 	local i k n late now due vs newest
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
@@ -1611,6 +1626,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
 # ============================================================================
@@ -3335,6 +3351,18 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 			(($# > 1)) && shift
 			;;
 		-v | --verbose) BK_VERB=1 ;;
+		run | verify)
+			if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+				act_cli backup "$@"
+				exit $?
+			fi
+			printf 'backup: %s needs lib/tui.sh from the toolbox (--%s works without it)\n' "$1" "$1" >&2
+			exit 2
+			;;
+		*)
+			printf 'backup: unknown argument "%s" (see --help)\n' "$1" >&2
+			exit 2
+			;;
 		esac
 		shift
 	done

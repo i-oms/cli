@@ -12,6 +12,9 @@ gets `-F <dir>/config -o UserKnownHostsFile=<dir>/known_hosts`, because
 ssh reads the account's passwd home, not `$HOME`, in Git Bash),
 `SSH_TOOL_TUNNELS` (default `tools/ssh/tunnels.conf`, git-ignored).
 
+**Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `test HOST`
+(an alias of the config, not a pattern): exit 0 when the login works, else 1.
+
 **Sheets** (`1`–`5`): hosts, keys, agent, known, tunnels. Hosts come from a
 bash parser of `~/.ssh/config` plus `Include` files (globs, depth 4), one
 row per `Host`/`Match` block plus the file's top options; keys are files

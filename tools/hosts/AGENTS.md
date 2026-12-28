@@ -14,6 +14,11 @@ problems, missing defaults; exit 1 when the file is missing or unreadable),
 `HOSTS_BACKUPS`, `HOSTS_PROFILES`. **Tests must always set `HOSTS_FILE` to a
 scratch file** — never write this machine's real hosts file.
 
+**Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `add ADDRESS
+NAME`, `remove` / `on` / `off NAME [ADDRESS]`, `profile NAME`, `flush`. `on` /
+`off` fall back to a group of that name. The flush offer after a write is
+`confirm_extra` (no).
+
 **Sheets** (`1`–`4`): entries (one row per host name; folded rows; problem
 lines), groups (marked blocks `# >>> group NAME` … `# <<< group NAME`,
 the toolbox's marked-block style), profiles (`profiles/<name>.hosts` +

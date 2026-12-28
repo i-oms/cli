@@ -2581,7 +2581,7 @@ do_remove() { # d : remove the selection (compose: down), always confirmed
 			args+=(-f)
 		}
 		if confirm_yes "  Remove $nm? [y/N] "; then
-			confirm_yes "  Also remove its anonymous volumes? [y/N] " && args+=(-v)
+			confirm_extra "  Also remove its anonymous volumes? [y/N] " && args+=(-v)
 			printf '\n'
 			if run_shown dk "${args[@]}" "${C_ID[$GI]}"; then term_close "$nm removed" "$GR"; else term_close "remove failed" "$RE"; fi
 		else
@@ -2895,6 +2895,36 @@ cell() { # var text width : left-aligned, cut to width (ASCII tables only)
 	printf -v "$1" '%-*s' "$3" "$_t"
 }
 
+cli_verb() { # verb container : (act_cli, lib/tui.sh)
+	local v=$1 n=$2 i gi=-1
+	docker_context
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	for ((i = 0; i < ${#C_ID[@]}; i++)); do
+		[[ $n == "${C_NAME[$i]}" || $n == "${C_ID[$i]}" ]] && gi=$i && break
+	done
+	SHEET=0
+	build_list
+	if ! need_engine; then
+		return 1
+	elif ((gi < 0)) || ! cli_sel "$gi"; then
+		cli_bad "no container named \"$n\" (see --list)"
+		return
+	fi
+	case $v:${C_STATE[$gi]} in
+	start:running) cli_same "$n is already running" ;;
+	start:paused) pause_key ;; # resumes it: t would stop it
+	start:restarting) cli_bad "$n keeps restarting: look at its logs" ;;
+	start:* | stop:running | stop:restarting | stop:paused) toggle ;;
+	stop:*) cli_same "$n is not running" ;;
+	restart:*) restart ;;
+	kill:running | kill:paused | kill:restarting) do_kill ;;
+	kill:*) cli_same "$n is not running" ;;
+	remove:*) do_remove ;;
+	esac
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 	local i n s
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
@@ -3070,6 +3100,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
 # --- Main -------------------------------------------------------------------
@@ -3120,6 +3151,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
+		;;
+	"") ;;
+	*)
+		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli docker "$@"
+			exit $?
+		fi
+		printf 'docker: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
 		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then

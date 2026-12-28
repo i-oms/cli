@@ -32,6 +32,7 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 - [`health`: one status sheet for the machine](#health-one-status-sheet-for-the-machine)
 - [`runners`: GitHub Actions self-hosted runners](#runners-github-actions-self-hosted-runners)
 - [`wsl`: WSL distros (Windows)](#wsl-wsl-distros-windows)
+- [`fleet`: all your machines over SSH](#fleet-all-your-machines-over-ssh)
 - [Add your own](#add-your-own)
 - [What each tool needs](#what-each-tool-needs)
 
@@ -79,6 +80,7 @@ vendor's own install script (shown and confirmed before it runs).
 toolbox docker              # open the Docker manager
 toolbox docker --list       # plain tables of every sheet (exit 1 if the engine is down)
 toolbox docker --help       # usage and key map
+toolbox docker stop web     # an action from a script (guide.md "Actions from scripts")
 ```
 
 It also runs on its own: `tools/docker/run.sh`. Needs the `docker` CLI and a
@@ -125,6 +127,7 @@ there; the screen stays usable meanwhile.
 toolbox nginx               # open the Nginx manager
 toolbox nginx --list        # plain tables: sites, config files, logs (exit 1 if nginx is not found)
 toolbox nginx --help        # usage and key map
+toolbox nginx reload        # an action from a script (guide.md "Actions from scripts")
 ```
 
 It also runs on its own: `tools/nginx/run.sh`. Finds nginx on `PATH` or in
@@ -172,6 +175,7 @@ Links someone made by hand in `sites-enabled` show up as **linked**.
 toolbox ssl                 # open the SSL manager
 toolbox ssl --list          # plain tables: certificates, DNS API keys, renewal jobs
 toolbox ssl --help          # usage and key map
+toolbox ssl renew example.com # an action from a script (guide.md "Actions from scripts")
 ```
 
 It also runs on its own: `tools/ssl/run.sh`. It manages **Let's Encrypt
@@ -251,6 +255,7 @@ offers to remove it.
 toolbox ssh                 # open the SSH manager
 toolbox ssh --list          # plain tables: hosts, keys, agent, known hosts, tunnels
 toolbox ssh --help          # usage and key map
+toolbox ssh test web        # an action from a script (guide.md "Actions from scripts")
 ```
 
 It also runs on its own: `tools/ssh/run.sh`. Needs the OpenSSH client (`ssh`,
@@ -302,6 +307,7 @@ accepted", "host key unknown", "host key changed" or "down".
 toolbox services            # open the Services manager
 toolbox services --list     # plain tables: services, failed, timers, boot time
 toolbox services --help     # usage and key map
+toolbox services restart nginx # an action from a script (guide.md "Actions from scripts")
 ```
 
 It also runs on its own: `tools/services/run.sh`. It uses the service
@@ -388,6 +394,7 @@ their pid typed back.
 toolbox hosts               # open the Hosts manager
 toolbox hosts --list        # plain tables: entries, groups and runs, problems
 toolbox hosts --help        # usage and key map
+toolbox hosts add 10.0.0.5 app.test # an action from a script (guide.md "Actions from scripts")
 ```
 
 It also runs on its own: `tools/hosts/run.sh`. It manages `/etc/hosts`
@@ -500,6 +507,7 @@ line each in the format documented above the table in `run.sh`.
 toolbox cron                # open the Cron manager
 toolbox cron --list         # plain tables: your crontab, system jobs, timers, Task Scheduler
 toolbox cron --help         # usage and key map
+toolbox cron run nightly    # an action from a script (guide.md "Actions from scripts")
 ```
 
 It also runs on its own: `tools/cron/run.sh` (`--list` works even from a copy
@@ -542,6 +550,7 @@ here. Windows asks for the account password when a task is changed;
 toolbox firewall            # open the Firewall manager
 toolbox firewall --list     # plain tables: status, rules, exposure, presets
 toolbox firewall --help     # usage and key map
+toolbox firewall allow 443/tcp # an action from a script (guide.md "Actions from scripts")
 ```
 
 It also runs on its own: `tools/firewall/run.sh` (`--list` works from a
@@ -790,6 +799,7 @@ toolbox backup --run home-docs -v   # run one job now (what the scheduler calls)
 toolbox backup --verify home-docs   # check the newest snapshot of a job
 toolbox backup --jobs FILE --state DIR --list   # another jobs file / state folder (or BACKUP_JOBS, BACKUP_STATE)
 toolbox backup --help               # usage and key map
+toolbox backup run nightly          # an action from a script (guide.md "Actions from scripts")
 ```
 
 It also runs on its own: `tools/backup/run.sh` (`--list`, `--run` and
@@ -844,6 +854,7 @@ refused. Scheduled runs log to `tools/backup/state/backup.log`.
 toolbox db                  # open the Database Manager
 toolbox db --list           # plain table of every server it can see (read-only)
 toolbox db --help           # usage and key map
+toolbox db dump shop        # an action from a script (guide.md "Actions from scripts")
 ```
 
 It also runs on its own: `tools/db/run.sh`. It finds database containers in
@@ -955,6 +966,7 @@ ask. Read-only mode (<kbd>W</kbd>) refuses every change here too.
 toolbox users               # open the Users manager
 toolbox users --list        # plain tables: users, groups, keys, sudo rules, failed logins
 toolbox users --help        # usage and key map
+toolbox users lock bob      # an action from a script (guide.md "Actions from scripts")
 ```
 
 It also runs on its own: `tools/users/run.sh`. Works with the shadow tools
@@ -1208,6 +1220,7 @@ it says "Windows only" and exits.
 toolbox vpn                       # open the VPN sheet
 toolbox vpn --list                # tunnels, peers, configs and system, plain
 toolbox vpn --help                # usage and key map
+toolbox vpn up wg0                # an action from a script (guide.md "Actions from scripts")
 ```
 
 WireGuard tunnels (`wg`, `wg-quick`, or WireGuard for Windows) and your
@@ -1236,6 +1249,35 @@ for the sudo password once and rescans.
 Every change backs the config up next to it first (the newest 5 are kept).
 Taking down the tunnel your SSH session uses, or removing the peer it comes
 from, wants the name typed.
+
+## `fleet`: all your machines over SSH
+
+```sh
+toolbox fleet                     # open the host list
+toolbox fleet --check             # ask every host now; prints problems, exit 0-3
+toolbox fleet --check tag:web db1 # only these
+toolbox fleet --list              # the last known state; contacts nobody
+toolbox @tag:web disk --check     # any check or list on every host with a tag
+```
+
+One row per machine: its worst health state, the number of problems, when it was
+last asked and last answered, its tags and your note. The pane on the right lists
+what is wrong there.
+
+| Key                             | What it does                                                             |
+| ------------------------------- | ------------------------------------------------------------------------ |
+| <kbd>Enter</kbd> / <kbd>o</kbd> | open the toolbox on that machine; quitting it brings you back            |
+| <kbd>R</kbd> / <kbd>c</kbd>     | ask all hosts, or the shown ones during a search / only the selected one |
+| <kbd>a</kbd>                    | add a host from `~/.ssh/config`, or type a name                          |
+| <kbd>e</kbd> / <kbd>d</kbd>     | change its tags and note / take it off the list                          |
+| <kbd>/</kbd>                    | search names, states and notes; `tag:web` shows one tag                  |
+
+- The list is `hosts.conf` in the toolbox folder: `name|tags|note`, one host per
+  line. It holds no address, user or key: those stay in `~/.ssh/config`.
+- A check never asks for a password, so it needs a key or an agent, and a host
+  key you have accepted before. A host that does not answer is critical; one that
+  answers but cannot run the toolbox is unknown, with the reason.
+- `FLEET_TMO=90` is the number of seconds one host may take.
 
 ## Add your own
 
@@ -1283,6 +1325,7 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
   rustup) and the OS package manager (winget, brew, apt-get, dnf, apk) for
   runtime installs. On Windows it reads the user and system PATH with `reg`.
 - `git`: for the `git` (Repos) tool.
+- `ssh`, `tar` and `gzip` here, `bash`, `tar` and `gzip` on the other machines: for the `fleet` tool and `toolbox @host`.
 - `curl` for HTTP checks and the notify hook, `openssl` for certificate
   checks, `docker` for container checks: for the `health` tool. Each is optional.
 - `awk` (every system has one); `gzip` for rotated files, `journalctl` for the

@@ -21,6 +21,9 @@
 #                            counts differ (a key ssh-keygen rejects);
 #                            nothing when ssh-keygen is missing
 #
+#    sk_hosts FILE           -> SK_HOSTS, the Host names of an ssh config and
+#                            its Include files, without patterns
+#
 #  Bash 3.2-safe; BSD and busybox userland.
 # ============================================================================
 
@@ -126,4 +129,41 @@ sk_fp_batch() { # file n -> SK_BITS / SK_FPS for the file's "type base64" lines
 		i=$((i + 1))
 	done <"$list"
 	rm -f -- "$tmp"
+}
+
+sk_hosts() { # config [depth] -> SK_HOSTS (fork-free)
+	local f=$1 d=${2:-0} raw k v w nc=0
+	((d)) || SK_HOSTS=()
+	[[ -r $f && $d -lt 5 ]] || return 0
+	shopt -q nocasematch || nc=1
+	shopt -s nocasematch
+	while IFS= read -r raw || [[ -n $raw ]]; do
+		raw=${raw%$'\r'}
+		raw=${raw#"${raw%%[![:space:]]*}"}
+		k=${raw%%[[:space:]=]*}
+		[[ $k == host || $k == include ]] || continue
+		v=${raw#"$k"}
+		v=${v/=/ }
+		set -f
+		if [[ $k == include ]]; then
+			for w in ${v//\"/}; do
+				case $w in
+				"~/"*) w="$HOME/${w#\~/}" ;;
+				/* | [A-Za-z]:*) ;;
+				*) w="$HOME/.ssh/$w" ;;
+				esac
+				set +f # the name may be a glob
+				for w in $w; do [[ -f $w ]] && sk_hosts "$w" $((d + 1)); done
+				set -f
+			done
+			set +f
+			continue
+		fi
+		for w in ${v//\"/}; do
+			[[ $w == *[*?!%]* || $w == -* ]] || SK_HOSTS+=("$w")
+		done
+		set +f
+	done <"$f"
+	((nc)) && shopt -u nocasematch
+	return 0
 }

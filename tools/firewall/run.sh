@@ -129,6 +129,7 @@ HAVE_PT=0  # lib/ports.sh present: exposure works
 ROLLBACK=${FW_ROLLBACK:-60}
 [[ $ROLLBACK =~ ^[0-9]+$ ]] && ((ROLLBACK >= 10 && ROLLBACK <= 900)) || ROLLBACK=60
 ARM_AT=0 # $SECONDS when that timer started
+DEL_TWIN=-1 # a second rule do_delete takes along (the same rule for IPv6)
 ARMED=0  # a rollback timer is running for the change on screen
 TOKEN="" # its token: the timer undoes the change only while this file exists
 REST=""  # sh text that restores the armed snapshot
@@ -2969,6 +2970,7 @@ arm_rollback() { # -> ARMED=1 and REST; 1 when no safety net could be set up
 	ARMED=0
 	mkdir -p "$STATE_DIR" 2>/dev/null || return 1
 	stamp
+	STAMP+="-$$" # two calls in one second must not share a timer
 	f="$STATE_DIR/rollback-$STAMP.$EXT"
 	snap_text "$f" || return 1
 	printf '  %sSafety net: a snapshot now, and an automatic undo in %ss unless you keep the change.%s\n' "$DI" "$ROLLBACK" "$R"
@@ -3053,6 +3055,11 @@ undo_now() { # -> 0 restored; 1 = the restore failed (said on screen)
 
 keep_or_undo() { # label : ask while the timer runs; no answer = undo
 	local a="" left=$((ROLLBACK - (SECONDS - ARM_AT)))
+	if ((CLI_ON && ! CLI_TTY)); then # nobody to ask: a second call, over a connection that still works, keeps it
+		printf '\n  %sThis is undone in about %ss unless you run:%s toolbox firewall keep\n' "$YE" "$((left + 5))" "$R"
+		term_close "$1 — not kept yet" "$YE"
+		return 0
+	fi
 	if ((left < 1)); then
 		printf '\n  %sThe change took longer than the %ss undo timer (FW_ROLLBACK raises it).%s\n' "$YE" "$ROLLBACK" "$R"
 	else
@@ -3067,6 +3074,7 @@ keep_or_undo() { # label : ask while the timer runs; no answer = undo
 		fi
 		printf '\n'
 	fi
+	cli_done 1
 	if undo_now; then
 		term_close "$1 — undone (rolled back)" "$YE"
 	else
@@ -3090,7 +3098,7 @@ guard() { # -> 0 to go ahead (EVO_* describe the pending change)
 		if [[ $nowr == allow && $afr == deny ]]; then
 			printf '\n  %s✖ This change would cut your SSH session%s (%s → port %s).\n' "$RE" "$R" "$NT_SSH_FROM" "$NT_SSH_PORT"
 			printf '  Allow port %s first, or type the port number to do it anyway.\n' "$NT_SSH_PORT"
-			ask a "  Port number (anything else cancels): "
+			ask_name a "  Port number (anything else cancels): " "$NT_SSH_PORT"
 			[[ $a == "$NT_SSH_PORT" ]] || return 1
 			GUARD_NOTE="lockout acknowledged"
 		fi
@@ -3126,7 +3134,8 @@ apply_change() { # label risky : preview PLAN, confirm, run (with the undo timer
 	if ((risky)) && [[ -z $GATE ]]; then
 		if ! arm_rollback; then
 			printf '  %sCould not set up the automatic undo.%s\n' "$YE" "$R"
-			if ! confirm_yes "  Apply without the safety net? [y/N] "; then
+			if ! confirm_extra "  Apply without the safety net? [y/N] "; then
+				CLI_REF=1
 				term_close "$label cancelled"
 				return 1
 			fi
@@ -3257,7 +3266,12 @@ form_rule() { # [act] [dir] [proto] [ports] [src] [comment] -> F_*; 1 when cance
 	elif [[ $BK != firewalld ]]; then
 		form_add F_CMT comment text "$F_CMT" "optional"
 	fi
-	form_run Continue rule_check || return 1
+	if ((CLI_ON)); then # the fields came as arguments
+		rule_check || {
+			cli_bad "$FORM_ERR"
+			return 1
+		}
+	else form_run Continue rule_check || return 1; fi
 	[[ $BK == netsh ]] && F_CMT=${F_CMT:-cli-toolbox $F_PORTS/$F_PROTO}
 	F_CMT=${F_CMT//|/}
 	return 0
@@ -3280,7 +3294,7 @@ ssh_ack() { # -> 0 when not over SSH, or the session's port was typed back
 	local a
 	((NT_SSH)) || return 0
 	printf '\n  %s! You are connected over SSH%s (%s → port %s). A backup without an allow rule for it cuts this session.\n' "$YE" "$R" "$NT_SSH_FROM" "$NT_SSH_PORT"
-	ask a "  Type the port number to go on (anything else cancels): "
+	ask_name a "  Type the port number to go on (anything else cancels): " "$NT_SSH_PORT"
 	[[ $a == "$NT_SSH_PORT" ]]
 }
 
@@ -3389,7 +3403,7 @@ do_delete() { # d
 	term_open "Delete a rule — $BKL"
 	printf '  rule : %s\n  raw  : %s\n' "$RL" "${U_RAW[$i]}"
 	PLAN=()
-	if ! plan_del "$i"; then
+	if ! plan_del "$i" || { ((DEL_TWIN >= 0)) && ! plan_del "$DEL_TWIN"; }; then
 		printf '\n  %s%s%s\n' "$YE" "$MSG" "$R"
 		term_close "${MSG:-cannot delete here}" "$YE"
 		return
@@ -4247,6 +4261,101 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (no library needed; exposure needs lib/ports.sh) --
+cli_verb() { # verb port[/proto] [from] : (act_cli, lib/tui.sh)
+	local v=$1 port=${2:-} proto="" src=${3:-any} i gi=-1 f
+	if [[ $v == keep ]]; then # the undo timer of an earlier call
+		for f in "$STATE_DIR"/rollback-*.token; do [[ -e $f ]] && gi=0; done
+		if ((gi < 0)); then
+			cli_bad "no undo timer is running: nothing to keep, or it already undid the change"
+		elif TOKEN="" && disarm; then
+			toast "✔ kept: the undo timer is stopped" "$GR"
+			cli_done 0
+		elif [[ -z $GATE ]]; then
+			toast "✖ too late: the timer has already undone it" "$RE"
+			cli_done 1
+		fi
+		return
+	fi
+	[[ $port == */* ]] && proto=${port##*/} port=${port%/*}
+	port=${port//:/-}
+	case $proto in "" | tcp | udp | any) ;; *)
+		cli_bad "the protocol is tcp, udp or any, not \"$proto\""
+		return
+		;;
+	esac
+	if [[ $port != any ]] && ! valid_ports "$port"; then
+		cli_bad "\"$port\" is not a port, a list or a range"
+		return
+	fi
+	valid_src "$src" || {
+		cli_bad "\"$src\" is not an address or a network"
+		return
+	}
+	# A second change would snapshot the first one, and its undo would bring that
+	# back after the first undo: a lockout for good.
+	if [[ -z $GATE ]]; then
+		for f in "$STATE_DIR"/rollback-*.token; do
+			[[ -e $f ]] || continue
+			cli_bad "an earlier change still waits for its undo timer: run \"toolbox firewall keep\" first, or let it be undone"
+			return
+		done
+	fi
+	nt_ssh_session
+	load_presets
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	SHEET=1
+	rebuild
+	need_write && need_rules || return
+	if [[ $BK == macos ]]; then
+		cli_bad "the macOS firewall knows applications, not ports"
+	elif [[ $v != delete ]]; then
+		add_body "$v" in "${proto:-tcp}" "$port" "$src" ""
+	else cli_delete; fi
+}
+
+cli_delete() { # cli_verb's port, proto, src : the one rule they name (and its IPv6 twin)
+	local i a=-1 b=-1 n4=0 n6=0 one=${src%/32} s
+	one=${one%/128} # one address is listed with or without its /32
+	if [[ $port == any ]]; then
+		if any_src "$src"; then
+			cli_bad "delete any needs an address: a rule for every port and every source is deleted in the tool"
+			return
+		fi
+		port="" proto=${proto:-any}
+	fi
+	proto=${proto:-tcp}
+	for ((i = 0; i < ${#U_ID[@]}; i++)); do
+		[[ ${U_DIR[$i]} == in && ${U_PORTS[$i]//:/-} == "$port" ]] && ((! U_CATCH[i])) || continue
+		# Rules for one interface or a connection state are more than a port.
+		[[ -z ${U_IF[$i]} && ${U_PROTO[$i]} == "$proto" ]] || continue
+		s=${U_SRC[$i]%/32}
+		if any_src "$src"; then any_src "$s" || continue; else [[ ${s%/128} == "$one" ]] || continue; fi
+		if [[ ${U_V6[$i]} == 1 ]]; then b=$i n6=$((n6 + 1)); else a=$i n4=$((n4 + 1)); fi
+	done
+	if ((n4 > 1 || n6 > 1)); then
+		cli_bad "$((n4 > n6 ? n4 : n6)) rules match: use the tool"
+		return
+	elif ((n4 + n6 == 0)); then
+		cli_bad "no incoming rule for ${port:-any}/$proto$(any_src "$src" || printf ' from %s' "$src") (see --list)"
+		return
+	fi
+	DEL_TWIN=-1
+	if ((a < 0)); then
+		a=$b
+	elif ((b >= 0)) && [[ $BK != ufw && $BK != netsh ]]; then # ufw deletes both by itself
+		DEL_TWIN=$b
+		# The guard looks at the rule that carries this session.
+		[[ ${NT_SSH_FROM:-} == *:* ]] && DEL_TWIN=$a a=$b
+	fi
+	SHOW_ALL=1
+	QUERY=""
+	build_list
+	cli_sel "$a" && do_delete
+	DEL_TWIN=-1
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 	local i
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
@@ -4382,6 +4491,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
 # --- Main -------------------------------------------------------------------
@@ -4436,6 +4546,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
+		;;
+	"") ;;
+	*)
+		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli firewall "$@"
+			exit $?
+		fi
+		printf 'firewall: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
 		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then

@@ -3425,6 +3425,11 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
+	"") ;;
+	*)
+		printf 'env: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
+		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then
 		print_plain

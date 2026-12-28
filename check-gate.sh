@@ -23,6 +23,7 @@ ALLOW='
 # the tool'"'"'s own state, caches and settings
 backup:bk_fail backup:bk_lock backup:bk_log backup:bk_running backup:bk_unlock backup:bk_verify db:q_write health:hl_hist_append
 health:hl_hist_trim health:hl_state_dir health:hl_write_last net:save_conf net:save_state proc:pr_state_dir
+fleet:save_state
 # bodies that only run through run_shown / quick / w_root, or after a gate
 backup:bk_manifest cron:ct_backup cron:ct_install db:db_client db:db_sql db:db_tool db:sr_do disk:do_archive
 docker:bulk_stop_paused docker:stop_paused env:backup_file firewall:arm_rollback firewall:do_persist hosts:hf_backup
@@ -36,10 +37,10 @@ health:hl_custom_start vpn:vp_confs
 # temp files, and helper processes the function started itself
 backup:bk_verify_file cron:do_restore db:b64 db:db_page_filter db:db_qz db:db_tmp_trap db:dr_rows db:q
 db:q_editor db:q_exec db:sr_doc_fetch db:sr_doc_one db:sr_doc_page db:sr_edit_send db:sr_new_index db:sr_q_exec
-disk:watch_run disk:x_entry docker:job_dir git:do_amend git:do_clean git:do_commit git:do_revert git:do_tag_new
+disk:watch_run disk:x_entry docker:job_dir fleet:check_one fleet:tool_check git:do_amend git:do_clean git:do_commit git:do_revert git:do_tag_new
 git:gt_edit_msg git:gt_ensure_detail git:gt_net_one git:gt_probe health:hl_collect health:hl_prog_add
 health:main hosts:do_import hosts:do_raw hosts:hf_emit hosts:main hosts:print_json hosts:print_plain
-hosts:replace_with logs:find_run_show logs:lg_event_blocks logs:lg_find_run logs:lg_os_blocks logs:lg_tmpdir
+hosts:cli_verb hosts:replace_with logs:find_run_show logs:lg_event_blocks logs:lg_find_run logs:lg_os_blocks logs:lg_tmpdir
 net:job_collect net:nk_cap_dns net:nk_cert_fetch net:start_trace net:stop_trace net:stop_trace_quiet
 ports:docker_map proc:main proc:pr_dk_names proc:pr_raw_linux proc:print_json proc:print_plain runners:rn_ghjob
 runners:rn_meta runners:rn_procs runners:rn_remote runners:rn_sizes runners:rn_tmp

@@ -15,6 +15,10 @@ forces a backend, `SERVICES_SCOPE=user` starts in the user scope,
 `SERVICES_INITD` (default `/etc/init.d`, else `/etc/rc.d/init.d`) is the
 SysV script folder.
 
+**Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `start` /
+`stop` / `restart` / `reload` / `enable` / `disable NAME`. A template and, on
+Windows, `enable` / `disable` are refused.
+
 **Sheets** (`1`–`4`): services, failed, timers, boot. One row model for
 every backend (`V|` lines, 18 fields: unit, name, kind `svc`/`tpl`,
 active, sub, boot, description, pid, memory KB, CPU ns, since, restarts,

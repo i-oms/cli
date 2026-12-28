@@ -108,6 +108,35 @@ HOSTED=0
 # `toolbox agents` run inside that agent would think it is hosted.
 unset TOOLBOX_HOST
 EXIT_RC=0
+# sudo, su and doas drop SSH_CONNECTION, and with it every "this is the way you
+# are connected" guard. As root, take it back from the processes that started us.
+ssh_conn_find() {
+	local pid=$PPID v s n
+	[[ -z ${SSH_CONNECTION:-} && ${EUID:-1} == 0 ]] || return 0
+	for ((n = 0; n < 12 && pid > 1; n++)); do
+		if [[ -r /proc/$pid/environ ]]; then
+			while IFS= read -r -d '' v; do
+				[[ $v == SSH_CONNECTION=?* ]] || continue
+				export SSH_CONNECTION=${v#*=}
+				return 0
+			done <"/proc/$pid/environ"
+			IFS= read -r s <"/proc/$pid/stat" || return 0
+			s=${s##*) } # the name before it may hold spaces
+			read -r _ pid _ <<<"$s"
+		elif [[ ${OSTYPE:-} == darwin* ]]; then
+			v=" $(ps eww -o command= -p "$pid" 2>/dev/null)"
+			if [[ $v =~ \ SSH_CONNECTION=([^ ]+\ [0-9]+\ [^ ]+\ [0-9]+) ]]; then
+				export SSH_CONNECTION=${BASH_REMATCH[1]}
+				return 0
+			fi
+			pid=$(ps -o ppid= -p "$pid" 2>/dev/null)
+			pid=${pid//[!0-9]/}
+		else return 0; fi
+		[[ $pid =~ ^[0-9]+$ ]] || return 0
+	done
+	return 0
+} 2>/dev/null
+ssh_conn_find
 # The toolbox root, from this file's own place: where host_tool's callers find
 # the other tools.
 TUI_ROOT=${BASH_SOURCE[0]%/*}/..
@@ -412,6 +441,7 @@ gate_set
 
 gate_stop() { # text : log what the gate stopped and make every result line say so
 	GATE_HIT=1
+	CLI_RAN=1
 	if [[ $GATE == dry ]]; then
 		act_log dry "$1"
 		TOAST="dry run — nothing was changed"
@@ -439,7 +469,10 @@ gate() { # text : 0 = no mode is on, go ahead; 1 = stopped (shown and, in a dry 
 # says PROD and a yes to any yes / no question also needs the host's name typed.
 PROD_ON=0 PROD_PAT="" PROD_HOST=""
 prod_set() { # -> PROD_ON, PROD_HOST (fork-free)
-	local p h=${HOSTNAME:-} nc=0 IFS=$' ,\t'
+	# Remote mode (cli.sh @host) hands over the name used there and the patterns.
+	local p h=${HOSTNAME:-} r=${TOOLBOX_REMOTE:-} nc=0 IFS=$' ,\t'
+	local pats="$PROD_PAT ${TOOLBOX_PROD_NAMES:-}"
+	r=${r##*@}
 	PROD_ON=0
 	PROD_HOST=${h%%.*}
 	[[ -n $PROD_HOST ]] || PROD_HOST=production
@@ -447,15 +480,15 @@ prod_set() { # -> PROD_ON, PROD_HOST (fork-free)
 		PROD_ON=1
 		return 0
 	fi
-	[[ -n $PROD_PAT && -n $h ]] || return 0
+	[[ $pats != " " && -n $h$r ]] || return 0
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nc=1
 	}
 	set -f
-	for p in $PROD_PAT; do
+	for p in $pats; do
 		# shellcheck disable=SC2053 # a pattern on purpose
-		[[ $h == $p || ${h%%.*} == $p ]] && PROD_ON=1
+		[[ $h == $p || ${h%%.*} == $p || $r == $p || ${r%%.*} == $p ]] && PROD_ON=1
 	done
 	set +f
 	((nc)) && shopt -u nocasematch
@@ -465,7 +498,7 @@ prod_set() { # -> PROD_ON, PROD_HOST (fork-free)
 prod_typed() { # after a yes: 0 when this is no production machine, or its name was typed
 	local w=""
 	((PROD_ON)) || return 0
-	ask w "  PROD: type ${PROD_HOST} to go on: "
+	ask_name w "  PROD: type ${PROD_HOST} to go on: " "$PROD_HOST"
 	[[ $w == "$PROD_HOST" ]] && return 0
 	printf '  %snot confirmed: nothing was done%s\n' "$YE" "$R"
 	return 1
@@ -1492,6 +1525,12 @@ hdr_ver() { # cols title right_plain -> HV / HVP: header version (+ badge when i
 	ro) fl+="${fl:+  }${YE}read-only${R}" flp+="${flp:+  }read-only" ;;
 	dry) fl+="${fl:+  }${YE}dry${R}" flp+="${flp:+  }dry" ;;
 	esac
+	if [[ -n ${TOOLBOX_REMOTE:-} ]]; then # which machine this is: cut to the room there is
+		local rh room=$(($1 - 2 - ${#2} - 2 - ${#flp} - 2 - 1 - ${#3}))
+		ctl_clean rh "@$TOOLBOX_REMOTE"
+		if ((${#rh} > room && room > 1)); then rh="${rh:0:$((room - 1))}…"; fi
+		if ((room > 1)); then fl="${YE}${rh}${R}${fl:+  }$fl" flp="$rh${flp:+  }$flp"; fi
+	fi
 	if [[ -n $flp ]]; then
 		if ((2 + ${#2} + 2 + ${#HVP} + 2 + ${#flp} + 1 + ${#3} < $1)); then
 			HV+="  $fl"
@@ -1630,6 +1669,10 @@ confirm_yes() { # prompt -> 0 when the user answered yes (a Yes / No dialog on a
 		act_answer_yn "$1" "$a" 1
 		return
 	fi
+	if ((CLI_ON)); then
+		cli_yes "$1"
+		return
+	fi
 	printf '%s' "$1"
 	read -r a || {
 		printf '\n'
@@ -1689,7 +1732,11 @@ pick_sudo() {
 needs_sudo() { [[ -n $SUDO ]]; }
 
 as_root() { # cmd... : through sudo when that is needed and possible
-	if [[ -n $SUDO ]]; then sudo "$@"; else "$@"; fi
+	if [[ -z $SUDO ]]; then
+		"$@"
+	elif ((CLI_ON && ! CLI_TTY)); then
+		sudo -n "$@" # nobody can type a password: fail instead of waiting
+	else sudo "$@"; fi
 }
 
 writable() { # path : 0 when we may change it (or create it in its folder)
@@ -3761,7 +3808,13 @@ act_job() { # cmd... : a quick action's job body -> "R|rc", then its output
 }
 
 quick() { # busy-label ok-toast cmd... : run a short action behind the spinner
-	local rd=$GATE_READ
+	local rd=$GATE_READ _ok
+	if ((CLI_ON)); then # no screen to keep alive: run it in the open
+		_ok=$2
+		shift 2
+		run_shown "$@" && toast "✔ $_ok" "$GR"
+		return 0
+	fi
 	GATE_READ=0 # GATE_READ=1 quick …: this action only reads
 	action_busy && return 0
 	BUSY_MSG=$1
@@ -4682,7 +4735,8 @@ term_open() { # title
 	JOB=""
 	ACT_VIEWED=0 ACT_LOG="" ACT_RES=""
 	if ((! _u)); then # not in the UI: plain output
-		printf '\n\n  %s%s%s\n\n' "$B" "$1" "$R"
+		((CLI_ON)) || printf '\n'
+		printf '\n  %s%s%s\n\n' "$B" "$1" "$R"
 		trap ':' INT
 		return 0
 	fi
@@ -4704,6 +4758,12 @@ term_open() { # title
 # browser ends on "q"), where a second prompt would only be in the way.
 TERM_NOWAIT=0
 term_close() { # [toast] [color]
+	if ((CLI_ON)); then # no screen to go back to
+		TERM_NOWAIT=0
+		trap - INT
+		toast "${1:-}" "${2:-$MU}"
+		return 0
+	fi
 	if ((TERM_NOWAIT || ACT_VIEWED)); then
 		TERM_NOWAIT=0
 	elif ((ACT_ON)); then
@@ -4817,6 +4877,10 @@ run_shown() { # cmd... : print the command, run it, report the exit code -> RC
 			ACT_SEQ=$((ACT_SEQ + 1))
 			_o="$BG_DIR/act.$ACT_SEQ"
 		fi
+	elif ((CLI_ON)) && [[ ! -t 1 ]] && bg_dir; then
+		# x=$(toolbox nginx start) must not wait for the service it started.
+		ACT_SEQ=$((ACT_SEQ + 1))
+		_o="$BG_DIR/act.$ACT_SEQ"
 	fi
 	if [[ -n $_o ]] && : >"$_o"; then
 		# A file, not a pipe: a service the command leaves running can keep it
@@ -4838,6 +4902,7 @@ run_shown() { # cmd... : print the command, run it, report the exit code -> RC
 		RC=$?
 	fi
 	act_log "$RC" "$_s"
+	((_rd)) || cli_done "$RC"
 	printf '\n'
 	if ((RC == 0)); then
 		ACT_RES="$GR✔ done$R"
@@ -4917,6 +4982,21 @@ ask() { # var prompt [default] : one line from the user, default when empty
 		printf -v "$1" '%s' "$_ans"
 		return 0
 	fi
+	if ((CLI_ON)); then
+		case $2 in
+		*'[y/N]'* | *'[Y/n]'*)
+			if cli_yes "$2"; then _ans=y; else _ans=n; fi
+			printf -v "$1" '%s' "$_ans"
+			return 0
+			;;
+		esac
+		if ((! CLI_TTY)); then
+			printf '%s' "$2"
+			cli_refuse "a terminal"
+			printf -v "$1" '%s' ""
+			return 0
+		fi
+	fi
 	if [[ -n ${3:-} ]]; then
 		printf '%s%s[%s]%s ' "$2" "$DI" "$3" "$R"
 	else
@@ -4955,6 +5035,10 @@ ask_secret() { # var prompt : one hidden line; nothing of it is ever printed
 		printf '\e8'
 		act_cooked
 		if [[ -n $_ans ]]; then printf '%s(hidden)%s\n' "$DI" "$R"; else printf '\n'; fi
+	elif ((CLI_ON && ! CLI_TTY)); then
+		printf '%s' "$2"
+		cli_refuse "a terminal"
+		_ans=""
 	else
 		printf '%s' "$2"
 		IFS= read -rs _ans || _ans=""
@@ -5484,9 +5568,13 @@ sheet_open_tool() { # name : a sheet tool opens a neighbour; 1 = it did not open
 		toast "the $1 tool is not installed beside this one" "$YE"
 		return 1
 	fi
+	sheet_host "$1" bash "$TUI_ROOT/cli.sh" "$1"
+}
+
+sheet_host() { # name cmd… : host_tool from a sheet tool, then back to it or quit all
 	bg_stop
 	JOB=""
-	host_tool "$1" bash "$TUI_ROOT/cli.sh" "$1"
+	host_tool "$@"
 	if ((HOST_TOOL_RC == HOST_RC_QUIT)); then
 		QUIT_NOW=1
 		host_exit quit
@@ -5502,6 +5590,213 @@ sheet_jump() { # what O does here : open the tool the selected row belongs to
 	sel_gi && jump_to "$GI"
 	if [[ -n $JT ]]; then sheet_open_tool "$JT"; else not_here O "$1"; fi
 	return 0
+}
+
+# --- Actions without the TUI (docs/dev/dispatcher.md "Scriptable actions") ------
+# `toolbox <tool> VERB NAME [--yes] [--confirm NAME] [--dry-run]`. The verbs are
+# the `verbs=` line of the tool's tool.conf ("start UNIT|stop UNIT"). A tool
+# defines cli_verb VERB ARGS…, which scans, selects the row and calls the same
+# function as the key; a wrong name or usage is cli_bad "why". Prompts are
+# answered by the flags, asked on a terminal, and refused without one.
+CLI_ON=0  # an action was started from the command line
+CLI_TTY=0 # … and somebody is there to answer
+CLI_YES=0
+CLI_OKD=0 # cli_ok got the yes for the whole action (follow-ups are still asked)
+CLI_NAMES=() # --confirm values
+CLI_REF=0    # a question could not be answered, or cli_bad
+CLI_RAN=0    # a change ran (or a mode stopped it)
+CLI_RC=0     # the first exit code that was not 0
+CLI_TOOL=""
+
+cli_bad() { # why : wrong usage or name; the action ends with exit 2
+	printf '%s: %s\n' "$CLI_TOOL" "$1" >&2
+	CLI_REF=1
+	return 1
+}
+
+cli_done() { # rc : count a step that did not go through run_shown or quick
+	((CLI_ON)) || return 0
+	CLI_RAN=1
+	((CLI_RC == 0)) && CLI_RC=$1
+	return 0
+}
+
+cli_refuse() { # flag : a question nobody can answer
+	printf '\n  %srefused: this needs %s (there is no terminal to ask on)%s\n' "$YE" "$1" "$R" >&2
+	CLI_REF=1
+}
+
+cli_same() { # text : already as asked; an action may be repeated safely
+	toast "$1"
+	cli_done 0
+}
+
+cli_ok() { # prompt : ask once, before the first change, for an action that asks in the middle
+	confirm_yes "  $1 [y/N] " || return 1
+	CLI_OKD=1
+	CLI_NAMES+=("$PROD_HOST")
+}
+
+cli_sel() { # item index : select its row on the current sheet; 1 when it has none
+	local _i
+	for ((_i = 0; _i < COUNT; _i++)); do
+		[[ ${F_IDX[_i]} == "$1" && ${F_DC[_i]:-} != h ]] || continue
+		SEL=$_i
+		return 0
+	done
+	return 1
+}
+
+cli_yes() { # prompt -> 0 yes; for every yes / no question of an action
+	local _a=""
+	if ((CLI_YES || CLI_OKD)) || [[ $GATE == dry ]]; then
+		printf '%syes\n' "$1"
+	elif ((CLI_TTY)); then
+		printf '%s' "$1"
+		IFS= read -r _a || printf '\n'
+		[[ $_a == [yY]* ]] || return 1
+	else
+		printf '%s' "$1"
+		cli_refuse --yes
+		return 1
+	fi
+	prod_typed
+}
+
+# A follow-up that does more than was asked for ("also delete its volumes?").
+# From the command line --yes does not cover it: the answer is no.
+confirm_extra() { # prompt -> 0 yes
+	if ((CLI_ON)) && { ((CLI_YES || ! CLI_TTY)) || [[ $GATE == dry ]]; }; then
+		printf '%sno\n' "$1"
+		return 1
+	fi
+	local CLI_OKD=0
+	confirm_yes "$1"
+}
+
+ask_opt() { # var prompt default : a choice; from the command line its default, unless somebody can answer
+	if ((CLI_ON)) && { ((CLI_YES || ! CLI_TTY)) || [[ $GATE == dry ]]; }; then
+		printf '%s%s\n' "$2" "$3"
+		printf -v "$1" '%s' "$3"
+	else ask "$1" "$2" "$3"; fi
+}
+
+ask_name() { # var prompt name... : a typed name as confirmation; the caller compares
+	local _v=$1 _p=$2 _n _c
+	shift 2
+	if ((! CLI_ON)); then
+		ask "$_v" "$_p"
+		return
+	fi
+	for _n in "$@"; do
+		for _c in ${CLI_NAMES[@]+"${CLI_NAMES[@]}"}; do
+			[[ $_c == "$_n" ]] || continue
+			printf '%s%s\n' "$_p" "$_n"
+			printf -v "$_v" '%s' "$_n"
+			return 0
+		done
+	done
+	if [[ $GATE == dry ]]; then
+		printf '%s%s\n' "$_p" "$1"
+		printf -v "$_v" '%s' "$1"
+	elif ((CLI_TTY)); then
+		ask "$_v" "$_p"
+	else
+		printf '%s' "$_p"
+		cli_refuse "--confirm $1"
+		printf -v "$_v" '%s' ""
+	fi
+}
+
+cli_verbs() { # -> CLI_V (verbs), CLI_U (their usage) from the tool's tool.conf
+	local l IFS='|'
+	CLI_V=() CLI_U=()
+	[[ -r $SCRIPT_DIR/tool.conf ]] || return 0
+	while read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		[[ $l == verbs=* ]] || continue
+		read -r -a CLI_U <<<"${l#verbs=}"
+	done <"$SCRIPT_DIR/tool.conf"
+	for l in ${CLI_U[@]+"${CLI_U[@]}"}; do CLI_V+=("${l%% *}"); done
+}
+
+cli_help() { # the actions, for a tool's --help
+	local l
+	cli_verbs
+	((${#CLI_U[@]})) || return 0
+	printf '\n Actions without the screen: [--yes] [--confirm NAME] [--dry-run]\n'
+	for l in "${CLI_U[@]}"; do printf '   %s\n' "$l"; done
+}
+
+act_cli() { # tool args... -> exit code: the action's own, or 2 = refused / wrong usage
+	local a verb="" i use=""
+	local -a rest=()
+	CLI_TOOL=$1
+	shift
+	while (($#)); do
+		a=$1
+		shift
+		case $a in
+		--yes | -y) CLI_YES=1 ;;
+		--dry-run) export TOOLBOX_DRY=1 ;;
+		--read-only) export TOOLBOX_READONLY=1 ;;
+		--confirm)
+			if [[ -z ${1:-} ]]; then
+				cli_bad "--confirm needs a name"
+				return 2
+			fi
+			CLI_NAMES+=("$1")
+			shift
+			;;
+		--)
+			rest+=("$@")
+			break
+			;;
+		-*)
+			cli_bad "unknown option $a (see --help)"
+			return 2
+			;;
+		*) if [[ -z $verb ]]; then verb=$a; else rest+=("$a"); fi ;;
+		esac
+	done
+	cli_verbs
+	for ((i = 0; i < ${#CLI_V[@]}; i++)); do
+		[[ ${CLI_V[i]} == "$verb" ]] && use=${CLI_U[i]}
+	done
+	if [[ -z $use ]]; then
+		cli_bad "unknown action \"$verb\" (one of: ${CLI_V[*]})"
+		return 2
+	fi
+	# As many arguments as the usage names; one in [brackets] may be left out.
+	local -a want
+	local min=0
+	read -r -a want <<<"$use"
+	for a in "${want[@]:1}"; do [[ $a == \[* ]] || min=$((min + 1)); done
+	if ((${#rest[@]} < min || ${#rest[@]} > ${#want[@]} - 1)); then
+		cli_bad "usage: $CLI_TOOL $use [--yes] [--confirm NAME] [--dry-run]"
+		return 2
+	fi
+	for a in ${rest[@]+"${rest[@]}"}; do
+		[[ -n $a && $a != *[[:cntrl:]]* ]] && continue
+		cli_bad "an empty name, or one with control characters"
+		return 2
+	done
+	load_settings
+	[[ -t 1 ]] && detect_colors
+	detect_os
+	pick_sudo
+	CLI_ON=1
+	[[ -t 0 && -t 1 ]] && CLI_TTY=1
+	trap bg_cleanup EXIT
+	cli_verb "$verb" ${rest[@]+"${rest[@]}"}
+	i=$CLI_RC
+	if ((CLI_REF || ! CLI_RAN)) || { ((GATE_HIT)) && [[ $GATE == ro ]]; }; then i=2; fi
+	if ((! GATE_HIT)) && [[ -n $TOAST ]]; then
+		if ((i)); then printf '  %s%s%s\n' "$TOASTC" "$TOAST" "$R" >&2; else printf '  %s%s%s\n' "$TOASTC" "$TOAST" "$R"; fi
+	elif ((i == 2 && ! CLI_REF && ! CLI_RAN)); then
+		printf '  %snothing was done%s\n' "$YE" "$R" >&2
+	fi
+	return "$i"
 }
 
 # Running this file directly is always a mistake: it defines names, it does

@@ -14,7 +14,7 @@ directly. Verify what you can, and say plainly what you could not.
 
 It covers, in sections: `bash -n` over every script; the two portability
 greps below; `check-theme.sh`; `check-keys.sh`; `check-gate.sh`; `cli.sh list`, `help` and `version`;
-`does-not-exist` exiting 2; every tool's `--help` (exit 0, at least 5 lines)
+`does-not-exist` exiting 2; an unknown word or option exiting 2 in every tool; the files remote mode copies; every tool's `--help` (exit 0, at least 5 lines)
 and `--list` with the exit codes §5 documents as acceptable (docker, nginx,
 services, ports, hosts, logs, wsl: 0 or 1; `logs --check`: 0 or 2; the rest 0);
 every tool's `--check` (exit 0-3); every tool's `--list --json` (valid JSON, no key twice; parsed by node or
@@ -59,6 +59,7 @@ bash -n tools/health/run.sh
 bash -n tools/runners/run.sh
 bash -n tools/wsl/run.sh
 bash -n tools/vpn/run.sh
+bash -n tools/fleet/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
 ./check-keys.sh             # no key bound twice or hidden by a shared one
 ./check-gate.sh             # no direct change without asking the dry-run gate

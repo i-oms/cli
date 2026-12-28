@@ -19,6 +19,8 @@ Moved unchanged from `AGENTS.md` §4; "§" numbers still refer to
 | `./cli.sh uninstall [--name N] [--bin DIR] [--yes]` | removes the shim, its install folder and its PATH line (folder only via the installed command, and only after a `y` or `--yes`)                                                                        | 0 / 1                                              |
 | `./cli.sh update [REF] [--check] [--force]`         | fetches and fast-forwards to the newest version tag (or `REF`); `--force` resets hard over local changes                                                                                               | 0, 1 if update available (`--check`) or on failure |
 | `./cli.sh version` / `-v` / `--version`             | re-stamps and prints the project version, plus git describe when that adds detail                                                                                                                      | 0                                                  |
+| `./cli.sh <tool> VERB [ARG…] [--yes] [--confirm NAME]` | runs one action without the TUI ("Scriptable actions" below); an unknown word exits 2 |
+| `./cli.sh @HOST[,HOST…] [tool] [args…]` | the same command on a machine reached by ssh ("Remote" below); `@HOST --clean [--yes] [--confirm HOST]` removes the copy there |
 | unknown tool                                        | error + tool table on stderr                                                                                                                                                                           | 2                                                  |
 
 The TUI follows `DESIGN.md`: header, group tabs (`ALL n` plus one per
@@ -61,6 +63,7 @@ desc=Install, open and manage ... agents     # one line for the table
 entry=run.sh                                 # file inside this folder
 group=dev                                    # optional: system|network|dev|data
 needs=npm ?node                              # programs it uses, for `doctor`
+verbs=start NAME|stop NAME                   # optional: actions without the TUI
 ```
 
 Missing `entry` defaults to `run.sh`. `group` is optional: `system`,
@@ -74,6 +77,35 @@ Values may contain `=` (everything after the first `=` is the value).
 of them is enough, a leading `?` makes it optional, a trailing `@linux`,
 `@macos` or `@windows` limits it to that system. Every program in it must be
 named in "What each tool needs" of `docs/tools.md`; `check.sh` compares the two.
+
+**Scriptable actions.** `./cli.sh <tool> VERB [ARG…] [--yes] [--confirm NAME]
+[--dry-run] [--read-only]` runs an action without the TUI. `verbs=` lists them,
+`|`-separated, each with its arguments (one in `[brackets]` is optional); help,
+completion and the argument count all come from that line. The tool's last `case`
+hands every other word to `act_cli` (`lib/tui.sh`), which parses the flags and
+calls the tool's `cli_verb VERB ARG…`. Rules:
+
+- A verb is an existing key. `cli_verb` scans, selects the row (`cli_sel`) and
+  calls the key's own function, so the guards are the same code. A wrong name is
+  `cli_bad "why"`; already as asked is `cli_same "text"` (exit 0: an action can
+  be repeated).
+- Questions go through `confirm_yes` or `ask … [y/N]` (`--yes`), `ask_name` for a
+  typed name (`--confirm NAME`, may repeat), `ask_opt` for a choice (takes its
+  default) and `confirm_extra` for a follow-up that does more than was asked
+  (**`--yes` never covers it**: the answer is no). On a terminal they are asked;
+  without one a missing flag refuses and is named. A plain `ask` needs a
+  terminal. On a PROD machine a yes also needs `--confirm HOST`.
+- When a question comes after the first change, ask it up front with `cli_ok`, so
+  a refusal never leaves half a change.
+- Exit: the first failing command's own code; 2 = wrong usage, unknown word or
+  name, refused, or stopped by read-only mode; 0 in a dry run. `run_shown` and
+  `quick` count by themselves; code that changes something directly, or finds out
+  later that it failed, calls `cli_done RC`.
+- Without a terminal `sudo` runs as `sudo -n` (no password can be typed), and
+  output passes through a file, so `x=$(…)` does not wait for a service the
+  command started. That merges stderr of the command into stdout.
+- This is a public interface: verbs and exit codes may be added, not changed.
+  In all tools an unknown word or option exits 2 (`check.sh`).
 
 **JSON output.** Every tool answers `--list --json` (or `--json`) from its
 `print_json`, next to `print_plain` and fed by the same scan, through the
@@ -135,8 +167,48 @@ the tool's exit status is the dispatcher's; the TUI path runs it as a child
 (see above).
 
 **Reserved names:** `list`, `ls`, `help`, `-h`, `--help`, `install`, `uninstall`,
-`update`, `version`, `-v`, `--version`, `log`, `completion`, `doctor`, `notify`. A tool folder with one of these names
-can never be dispatched.
+`update`, `version`, `-v`, `--version`, `log`, `completion`, `doctor`, `notify`. A tool folder with one of these names, or one
+that starts with `@`, can never be dispatched.
+
+**Remote.** `cmd_remote` (`rt_*` in `cli.sh`) runs a command on another machine
+with nothing installed there; it needs `sh`, `bash`, `tar`, `gzip` and `mktemp`.
+
+- **What is copied:** the allow-list in `rt_files` (`cli.sh`, `lib/*.sh`, each
+  tool's `tool.conf` and entry, three named files). **A new file that a tool reads
+  at run time must be added there**; `check.sh` fails when a tracked one is
+  missing. Settings, data and anything git-ignored never leave this machine.
+- **Where:** `~/.cache/cli-toolbox/app/`, one folder for every version, closed to
+  other users and owned by the login (`tar -o`). `.remote-stamp` holds the version
+  and a checksum of the files; `.remote-files` lists them, so a new copy replaces
+  or removes program files only and what the tools saved there stays.
+  `.remote-sums` tells which program files were edited there: they are kept as
+  `FILE.edited`. `app.lock`, a link naming the sender's pid, keeps two senders apart.
+- **Connections:** the run script checks the stamp and exits 113 (`RT_STALE`)
+  before starting anything; only then the files are sent (`RT_SHIP`) and the
+  command runs again, at most three times when another version keeps replacing it.
+  A command's own 113 comes back as 1, so nothing ever runs twice. Input that is
+  not a terminal, and `--check`, ask for `help` with an empty stdin first: the real
+  input is read once, and a login shell that runs nothing is not taken for an answer.
+- **Quoting:** `rt_q` puts everything in single quotes. Not `printf %q`: its
+  `$'…'` is unknown to `dash` and `ash`. Backslashes stay outside the quotes,
+  because `fish` reads them inside. Host names are checked against a pattern
+  and may not start with `-`.
+- **What travels:** `TOOLBOX_REMOTE` (the header's `@host`), dry-run and read-only
+  mode (also from this machine's `settings.conf`), `TOOLBOX_PROD`, and the `prod=`
+  patterns as `TOOLBOX_PROD_NAMES`: `prod_set` compares them with the remote's own
+  name and with the name used here.
+- **Tags:** `tag:NAME` in the host list stands for the hosts of `hosts.conf` with
+  that tag (`lib/fleet.sh`); `all` is every one. `TOOLBOX_RT_BATCH=1` (the fleet
+  tool) never lets `ssh` ask and keeps the codes 255 and 92 with `--check`.
+- **`--clean`** removes `app` and its temporary folders only. `RT_DATA` lists the
+  data, the edited program files and the cron lines, and ends with `end`: without
+  it nothing is removed. The PROD question goes by the server's own name too.
+- **Exit code:** the remote command's; 255 = no connection, 92 = the machine
+  cannot run the toolbox. With `--check` both are 3 (unknown). Several hosts:
+  `--list` / `--check` / `list` / `doctor` / `version` only, eight at a time,
+  without password prompts; the worst code wins (for `--check`: 2, 1, 3, 0).
+- The copy itself is not a change in the sense of dry-run and read-only mode;
+  `--clean` is. In the TUI `@` opens it (`remote_screen`), hosts from `sk_hosts`.
 
 **Install and update.** `bootstrap.sh` is the paste-and-run wrapper around
 these commands: `curl …/bootstrap.sh | bash` resolves the newest version tag

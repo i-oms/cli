@@ -138,7 +138,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   metadata, entry script, config and data. Dropping the folder in is the only
   installation step; the one thing tools share is the TUI runtime in
   `lib/tui.sh`.
-- Twenty-three tools exist today; §5 lists each with one line and its contract.
+- Twenty-four tools exist today; §5 lists each with one line and its contract.
   Every tool except agents is a "sheet tool" built on the sheet layer in
   `lib/tui.sh` (DESIGN.md §5). Shared data libraries sit next to it — no
   UI, no `lib/tui.sh` needed, one name prefix each: `lib/ports.sh` (the
@@ -147,7 +147,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   from `SSH_CONNECTION`), `lib/sched.sh`
   (tagged crontab lines / Task Scheduler tasks, the cron expression
   evaluator, cron → schtasks schedules), `lib/sshkeys.sh` (SSH key lines,
-  type names, the weak-key rule and batch fingerprints, `sk_*`),
+  type names, the weak-key rule, batch fingerprints and config host names, `sk_*`),
   `lib/dates.sh` (pure-bash civil dates, `dt_*`), `lib/procs.sh` (ending
   processes: liveness, waiting, the signal command per OS, guard lists,
   TERM → KILL escalation; proc and ports), `lib/docker.sh` (`dk` /
@@ -156,7 +156,8 @@ A dependency-free Bash **toolbox** for terminal utilities.
   macOS has no `timeout`; `ut_clip`, the clipboard helper of ssh and net;
   `UT_FLAT_AWK`, the JSON flattener of runners and vpn; `js_*`, the JSON
   writer behind every `--list --json`) `lib/check.sh` (`ck_*`, the
-  `--check` contract) and `lib/notify.sh` (`nt_*`, sending
+  `--check` contract), `lib/fleet.sh` (`fl_*`, the machines in the git-ignored
+  `hosts.conf` and their tags) and `lib/notify.sh` (`nt_*`, sending
   alerts to the channels in the git-ignored `notify.conf`; dispatcher, health).
 
 There is no build step, no package manager, no test framework, and no runtime
@@ -323,13 +324,14 @@ cli/
 │   ├── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
 │   ├── ports.sh            shared socket-table parser (ports; firewall, proc, health)
 │   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers, SSH session (hosts, net, users, firewall, logs, runners, wsl, vpn)
-│   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users)
+│   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users); config host names (`@` in cli.sh, fleet)
 │   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health)
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
 │   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db, logs, health
 │   ├── check.sh            ck_*: the --check contract (flags, exit codes, output) of every tool that has one
 │   ├── notify.sh           nt_*: send to ntfy / Slack / Discord / Teams / webhook / mail / command (cli.sh notify, health)
-│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health), ut_clip clipboard (ssh, net, logs, vpn), UT_FLAT_AWK JSON flattener (runners, vpn), js_* JSON writer (every tool's `--list --json`)
+│   ├── fleet.sh            fl_*: hosts.conf, the machines and their tags (fleet; `@tag:NAME` in cli.sh)
+│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health, fleet), ut_clip clipboard (ssh, net, logs, vpn), UT_FLAT_AWK JSON flattener (runners, vpn, fleet), js_* JSON writer (every tool's `--list --json`)
 │   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (cron, backup, health; ssl removes its old job)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: what it is, install, use, update
@@ -362,7 +364,8 @@ the repo root holds `.claude/settings.json` (permission rules for Claude Code).
 ## 4. Dispatcher contract (`cli.sh`)
 
 Commands, discovery, `tool.conf` format, entry resolution, reserved names,
-`doctor`, `notify`, JSON output, the action log, completion,
+`doctor`, `notify`, JSON output, scriptable actions, remote mode (`@host`), the
+action log, completion,
 install / uninstall / update, the version stamp, the update notification and
 releases: [docs/dev/dispatcher.md](docs/dev/dispatcher.md). Read it before
 changing `cli.sh`, `bootstrap.sh` or `.github/workflows/release.yml`.
@@ -403,6 +406,7 @@ library sit with the tool that introduced it (`lib/ports.sh` and
 - §5u `runners` (GitHub Actions self-hosted runners: download, register, service, jobs): [tools/runners/AGENTS.md](tools/runners/AGENTS.md)
 - §5v `wsl` (Windows only: distros, `.vhdx` disks, `.wslconfig` / `wsl.conf`): [tools/wsl/AGENTS.md](tools/wsl/AGENTS.md)
 - §5w `vpn` (WireGuard tunnels/peers and the Tailscale tailnet; keys never shown): [tools/vpn/AGENTS.md](tools/vpn/AGENTS.md)
+- §5x `fleet` (the health of every machine in `hosts.conf` over SSH; tags): [tools/fleet/AGENTS.md](tools/fleet/AGENTS.md)
 
 ---
 

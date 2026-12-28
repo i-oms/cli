@@ -11,6 +11,11 @@ keys, sudo rules, top failed-login sources; works from a lone folder),
 `--help`/`-h` (header lines 5–20). No TTY → `--list`. Env: `USERS_BACKEND`
 (`linux`|`macos`|`windows`, for tests), `USERS_AUTHLOG` (auth log file).
 
+**Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `lock` /
+`unlock USER`. `lock` asks once first (`cli_ok`) and answers "leave its SSH keys
+working?" with no, so the account is expired too. Refused when the shadow file
+cannot be read.
+
 **Backends** (`TOOLSET`): `shadow` (`useradd`/`usermod`/`groupadd`/
 `gpasswd`/`chage`), `busybox` (`adduser`/`addgroup`/`delgroup`/`deluser`/
 `passwd -l|-u`, `chpasswd -e`; no usermod: shell/comment edits, rename,

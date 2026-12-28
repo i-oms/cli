@@ -10,6 +10,7 @@
 #
 #  Keys   ↑↓ / j k  move      Enter / o  run      /  search
 #         s settings   L action log   U check updates   ? help   q  quit
+#         @ open the toolbox on another machine (ssh)
 #  Mouse  click row = select · click again = run · wheel = scroll
 #  Config tools/<name>/tool.conf · settings.conf (UI prefs, saved by s)
 #
@@ -201,6 +202,8 @@ Usage: ./cli.sh <command> [args...]
 
   list [--json]     list the available tools
   <tool> [args...]  run a tool, passing all arguments through
+  @HOST [tool] ...  the same on a machine you can ssh to (@a,b: several hosts,
+                    with --list or --check); @HOST --clean removes the copy
   install           add a `toolbox` command to a directory on PATH
   uninstall         remove that command
   update [REF]      fast-forward to the latest version tag (--check: dry run)
@@ -782,6 +785,435 @@ run_tool() {
 	printf 'cli: unknown tool "%s"\n' "$want" >&2
 	cmd_list >&2
 	return 2
+}
+
+# --- Remote mode (docs/dev/dispatcher.md "Remote") ---------------------------
+# `toolbox @host[,host2…] [tool] [args…]`: the same command on a machine we can
+# ssh to. The program files (never settings, data or anything git-ignored) are
+# copied to ~/.cache/cli-toolbox/app there when its stamp differs.
+RT_STALE=113 # the run script: no copy, or another version. Nothing was started (a command's own 113 comes back as 1).
+RT_SAME=91   # the ship script: the copy was right already
+RT_BAD=92    # the ship script: said why it cannot be used
+RT_TMO=()    # ssh options when nobody can answer (several hosts)
+
+rt_q() { # text -> Q quoted for any login shell (printf %q writes $'…', which plain sh cannot read)
+	# Backslashes stand outside the quotes too: fish reads \\ and \' inside them.
+	local s=$1 p
+	Q=""
+	while [[ $s == *[\'\\]* ]]; do
+		p=${s%%[\'\\]*}
+		s=${s#"$p"}
+		Q+="$p'\\${s:0:1}'"
+		s=${s:1}
+	done
+	Q="'$Q$s'"
+}
+
+rt_ssh() { # ssh args… ; Git Bash must not rewrite the paths in the command
+	MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' ssh ${RT_TMO[@]+"${RT_TMO[@]}"} "$@"
+}
+
+rt_files() { # -> RT_F: what is copied, relative to ROOT. An allow-list: a new file a tool reads at run time goes here
+	local i f d
+	RT_F=(cli.sh)
+	for f in "$ROOT"/lib/*.sh; do RT_F+=("lib/${f##*/}"); done
+	for ((i = 0; i < TOTAL; i++)); do
+		((T_OK[i])) || continue
+		[[ /${T_ENTRIES[$i]}/ == */../* ]] && continue
+		d=tools/${T_NAMES[$i]}
+		RT_F+=("$d/tool.conf" "$d/${T_ENTRIES[$i]}")
+	done
+	for f in tools/agents/agents.conf tools/db/search.sh tools/env/runtimes.conf; do
+		[[ -f $ROOT/$f ]] && RT_F+=("$f")
+	done
+}
+
+rt_stamp() { # -> RT_ST: version and content, so an edited checkout is sent again too
+	RT_ST=$(cd "$ROOT" && cksum "${RT_F[@]}" | cksum) || return 1
+	RT_ST="$TOOLBOX_VERSION ${RT_ST// /-}"
+}
+
+rt_pack() { # the tar stream on stdout; COPYFILE_DISABLE: no ._ files from macOS
+	cd "$ROOT" && COPYFILE_DISABLE=1 tar -czf - "${RT_F[@]}" 2>/dev/null
+}
+
+# Runs on the remote: sh SCRIPT STAMP FILES, the tar stream on stdin. Files are
+# moved into place one by one, so a copy that is running keeps its own; the
+# stamp comes last, so an interrupted copy is sent again. app.lock (a link that
+# names the owner's pid) keeps two senders apart. A program file that was edited
+# there is kept as FILE.edited. No owner and no group or other bits are taken
+# over from the stream.
+# shellcheck disable=SC2016 # expands on the remote
+RT_SHIP='d=$HOME/.cache/cli-toolbox/app
+same() { [ "$(cat "$d/.remote-stamp" 2>/dev/null)" = "$1" ]; }
+same "$1" && exit 91
+for c in bash tar gzip mktemp; do
+	command -v "$c" >/dev/null 2>&1 || { echo "$c is not installed there" >&2; exit 92; }
+done
+umask 077
+LC_ALL=C; export LC_ALL
+mkdir -p "$d" && chmod 700 "$d" || exit 92
+t=$(mktemp -d "$d.XXXXXX") || exit 92
+own=
+trap "rm -rf \"$t\"; [ -z \"\$own\" ] || rm -f \"$d.lock\"" EXIT
+trap "exit 92" HUP INT TERM
+tar -xzof - -C "$t" || exit 92
+cd "$t" || exit 92
+find . -type f | sed "s|^\./||" >"$t.list" && mv -f "$t.list" "$t/.remote-files" || exit 92
+[ "$(grep -c "" .remote-files)" -eq "$2" ] || { echo "the copy did not arrive complete" >&2; exit 92; }
+chmod -R u=rwX,go= . || exit 92
+sums() { (IFS="
+"; set -f; cksum $(cat .remote-files) 2>/dev/null); }
+sums >.remote-sums
+n=0
+until ln -s "$$" "$d.lock" 2>/dev/null; do
+	p=$(ls -l "$d.lock" 2>/dev/null | sed "s/.* -> //")
+	if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then rm -f "$d.lock" || exit 92; continue; fi
+	n=$((n + 1))
+	[ "$n" -le 60 ] || { echo "another copy is being sent there ($d.lock)" >&2; exit 92; }
+	sleep 1
+done
+own=1
+same "$1" && exit 91
+if [ -f "$d/.remote-sums" ]; then
+	(cd "$d" && sums) | grep -vxF -f "$d/.remote-sums" | grep -vxF -f .remote-sums | sed "s/^[0-9]* [0-9]* //" |
+		while IFS= read -r f; do cp -p "$d/$f" "$d/$f.edited" && echo "$f was changed there: kept as $f.edited" >&2; done
+fi
+rm -f "$d/.remote-stamp"
+if [ -f "$d/.remote-files" ]; then
+	while IFS= read -r f; do [ -e "$f" ] || rm -f "$d/$f"; done <"$d/.remote-files"
+fi
+while IFS= read -r f; do
+	case $f in */*) mkdir -p "$d/${f%/*}" || exit 92 ;; esac
+	mv -f "$f" "$d/$f" || exit 92
+done <.remote-files
+mv -f .remote-files .remote-sums "$d/" || exit 92
+printf "%s\n" "${1%% *}" >"$d/.toolbox-release" && printf "%s\n" "$1" >"$d/.remote-stamp" || exit 92'
+
+# INT is caught (and so reset in the child) so that sh outlives a Ctrl-C and
+# passes on the exit code.
+# shellcheck disable=SC2016
+RT_RUN='d=$HOME/.cache/cli-toolbox/app
+[ "$(cat "$d/.remote-stamp" 2>/dev/null)" = "$1" ] || exit 113
+shift
+trap : INT
+bash "$d/cli.sh" "$@"
+r=$?
+[ "$r" -ne 113 ] || r=1
+exit "$r"'
+
+# What only the server has: "host NAME", "file F" (data the tools made, and
+# program files edited there), "cron LINE" (jobs that start the copy), "end" when
+# the list is complete. Exit 3 = there is no copy.
+# shellcheck disable=SC2016
+RT_DATA='[ -d "$HOME/.cache/cli-toolbox/app" ] || exit 3
+LC_ALL=C; export LC_ALL
+cd -P "$HOME/.cache/cli-toolbox" || exit 4
+[ ! -L app ] || { echo "$PWD/app is a link: remove it by hand" >&2; exit 4; }
+all=$(find app ! -type d) || exit 4
+own=$(sed "s|^|app/|" app/.remote-files 2>/dev/null)
+echo "host $(uname -n)"
+left=$(printf "%s\n" "$all" | grep -vxF -e "$own
+app/.remote-files
+app/.remote-stamp
+app/.remote-sums
+app/.toolbox-release")
+[ $? -le 1 ] || exit 4
+[ -z "$left" ] || printf "%s\n" "$left" | sed "s/^/file /"
+if [ -f app/.remote-sums ]; then
+	(cd app && IFS="
+" && set -f && cksum $(cat .remote-files) 2>/dev/null) | grep -vxF -f app/.remote-sums | sed "s/^[0-9]* [0-9]* \(.*\)/file app\/\1 (edited there)/"
+fi
+crontab -l 2>/dev/null | grep -F -e "cli-toolbox/app" -e "$PWD/app/" | sed "s/^/cron /"
+echo end'
+
+rt_script() { # script args… -> RC_CMD: the command line for the remote login shell
+	local a
+	RC_CMD="sh -c"
+	rt_q "$1"
+	RC_CMD+=" $Q sh"
+	shift
+	for a; do
+		rt_q "$a"
+		RC_CMD+=" $Q"
+	done
+}
+
+rt_ship() { # host -> 0 sent, RT_SAME already there, else failed (said why)
+	local rc
+	rt_script "$RT_SHIP" "$RT_ST" "${#RT_F[@]}"
+	rt_pack | rt_ssh "$1" "$RC_CMD"
+	rc=$?
+	((rc == 0 || rc == RT_SAME || rc == 255)) && return $rc
+	printf 'cli: @%s: cannot run the toolbox there\n' "$1" >&2
+	return $RT_BAD
+}
+
+rt_call() { # tty(0/1) host args… : one run; RT_STALE when the copy there is not ours
+	local t=$1 h=$2 env="env TOOLBOX_NO_UPDATE_CHECK=1"
+	shift 2
+	rt_q "$h"
+	env+=" TOOLBOX_REMOTE=$Q"
+	# This machine's modes and its list of production hosts hold there too.
+	[[ $GATE == dry ]] && env+=" TOOLBOX_DRY=1"
+	[[ $GATE == ro ]] && env+=" TOOLBOX_READONLY=1"
+	[[ ${TOOLBOX_PROD:-} == 1 ]] && env+=" TOOLBOX_PROD=1"
+	rt_q "$PROD_PAT"
+	[[ -n $PROD_PAT ]] && env+=" TOOLBOX_PROD_NAMES=$Q"
+	case ${COLORTERM:-} in truecolor | 24bit) env+=" COLORTERM=$COLORTERM" ;; esac
+	((HOSTED)) && env+=" TOOLBOX_HOST=1"
+	rt_script "$RT_RUN" "$RT_ST" "$@"
+	# LogLevel: no "Connection closed" over the screen we come back to.
+	((t)) || {
+		rt_ssh "$h" "$env $RC_CMD"
+		return
+	}
+	rt_ssh -t -o LogLevel=ERROR "$h" "$env $RC_CMD"
+	t=$?
+	# A lost connection leaves the remote screen up: mouse, cursor and the
+	# alternate screen back (host_tool does it under a toolbox). \e7: without an
+	# alternate screen, 1049l must not move the cursor.
+	((t != 255 || HOSTED)) || printf '\e[r\e[?1006l\e[?1000l\e[?25h\e[0m\e7\e[?1049l'
+	return $t
+}
+
+rt_run() { # tty host args… -> exit code of the remote command, 255 = no connection
+	local t=$1 h=$2 rc=0 n probe=0
+	shift 2
+	# Try first and send only when needed: a copy that fits costs one connection.
+	# Input that is not a terminal would be eaten by the first try, and --check
+	# must know that the toolbox did run there (a login shell like nologin ends
+	# with 1 too, "warning"): both ask for the help before.
+	[[ -t 0 ]] && ((! RT_CHECK)) || probe=1
+	for n in 1 2 3; do
+		if ((probe)); then
+			rt_call 0 "$h" help </dev/null >/dev/null
+			rc=$?
+			if ((rc == 0)); then
+				rt_call "$t" "$h" "$@"
+				rc=$?
+				((rc == RT_STALE)) && break # replaced in between, and the input may be gone
+				return $rc
+			fi
+			if ((rc != RT_STALE && rc != 255)); then
+				printf 'cli: @%s: the login shell there does not run the toolbox (code %s)\n' "$h" "$rc" >&2
+				return $RT_BAD
+			fi
+		else
+			rt_call "$t" "$h" "$@"
+			rc=$?
+		fi
+		((rc == RT_STALE)) || return $rc
+		printf 'sending the toolbox to @%s …\n' "$h" >&2
+		rt_ship "$h"
+		rc=$?
+		((rc == 0 || rc == RT_SAME)) || return $rc
+	done
+	printf 'cli: @%s: another version of the toolbox is being sent there at the same time; try again\n' "$h" >&2
+	return $RT_BAD
+}
+
+rt_clean() { # host [--yes] [--confirm HOST] : remove the copy
+	local h=$1 out line rc host="" files="" cron=""
+	shift
+	# Questions work as for an action (lib/tui.sh "Actions without the TUI").
+	# As in the tools, colours that are not set are empty.
+	set +u
+	[[ -t 1 ]] && detect_colors
+	CLI_ON=1 CLI_TOOL=cli
+	while (($#)); do
+		case $1 in
+		--yes | -y) CLI_YES=1 ;;
+		--confirm) CLI_NAMES+=("${2:-}") && [[ -n ${2:-} ]] && shift ;;
+		*)
+			printf 'Usage: ./cli.sh @host --clean [--yes] [--confirm HOST]\n' >&2
+			return 2
+			;;
+		esac
+		shift
+	done
+	[[ -t 0 && -t 1 ]] && CLI_TTY=1
+	rt_script "$RT_DATA"
+	out=$(rt_ssh "$h" "$RC_CMD" </dev/null)
+	rc=$?
+	if ((rc == 3)); then
+		printf 'cli: no copy of the toolbox on @%s\n' "$h"
+		return 0
+	fi
+	((rc == 0)) || return $rc
+	if [[ ${out##*$'\n'} != end ]]; then
+		printf 'cli: @%s: could not list what is there; nothing removed\n' "$h" >&2
+		return 1
+	fi
+	while IFS= read -r line; do
+		ctl_clean line "$line"
+		case $line in
+		host\ *) host=${line#* } ;;
+		file\ *) files+="    ${line#* }"$'\n' ;;
+		cron\ *) cron+="    ${line#* }"$'\n' ;;
+		esac
+	done <<<"$out"
+	if [[ -n $files$cron ]]; then
+		[[ -z $files ]] || printf '\n  Made on @%s and removed with the copy:\n\n%s' "$h" "$files"
+		[[ -z $cron ]] || printf '\n  Cron lines that start the copy. They stay and will fail (crontab -e there):\n\n%s' "$cron"
+		printf '\n'
+		# The name of the server decides, not the one of this machine.
+		HOSTNAME=$host TOOLBOX_REMOTE=$h prod_set
+		((PROD_ON)) && PROD_HOST=${h##*@}
+		if ! confirm_yes "  Remove it all? [y/N] "; then
+			printf '  cancelled: nothing removed\n'
+			return 2
+		fi
+	fi
+	# Only what is ours; ~/.cache/cli-toolbox itself may be a link.
+	# shellcheck disable=SC2016
+	run_shown ssh "$h" 'sh -c '\''cd "$HOME/.cache/cli-toolbox" && rm -rf app app.* && { cd /; rmdir "$HOME/.cache/cli-toolbox" 2>/dev/null; :; }'\'''
+	((RC == 0)) || return "$RC"
+	[[ $GATE != ro ]] || return 2
+}
+
+rt_rank() { # exit code -> RK, how bad it is; --check ranks unknown (3) below a warning
+	RK=$1
+	((RT_CHECK)) || return 0
+	case $1 in 3) RK=1 ;; 1) RK=2 ;; 2) RK=3 ;; esac
+}
+
+cmd_remote() { # @hosts args…
+	local spec=${1#@} h rc worst=0 i wr n many=0 plain=0 IFS=$' \t\n'
+	local -a hosts=()
+	RT_CHECK=0
+	shift
+	require_lib
+	load_settings
+	while [[ -n $spec ]]; do
+		h=${spec%%,*}
+		if [[ $h == tag:* ]]; then # lib/fleet.sh: the machines of hosts.conf with that tag
+			# shellcheck source=lib/fleet.sh
+			. "$ROOT/lib/fleet.sh" || return 1
+			fl_load "${TOOLBOX_HOSTS:-$ROOT/hosts.conf}"
+			fl_tag "${h#tag:}" || {
+				printf 'cli: no host has the tag "%s" (%s; toolbox fleet)\n' "${h#tag:}" "${TOOLBOX_HOSTS:-$ROOT/hosts.conf}" >&2
+				return 2
+			}
+			for h in "${FL_HIT[@]}"; do [[ " ${hosts[*]:-} " == *" $h "* ]] || hosts+=("$h"); done
+		else [[ -n $h && " ${hosts[*]:-} " == *" $h "* ]] || hosts+=("$h"); fi
+		[[ $spec == *,* ]] || break
+		spec=${spec#*,}
+		[[ -n $spec ]] || hosts+=("")
+	done
+	((${#hosts[@]})) || hosts=("")
+	for h in "${hosts[@]}"; do
+		# As ssh reads it: user@host, or a Host of ~/.ssh/config.
+		[[ $h =~ ^([A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_:][A-Za-z0-9_.:-]*$ ]] && continue
+		printf 'cli: "@%s" is not a host name (toolbox @host <tool>, user@host, or several: @a,b)\n' "$h" >&2
+		return 2
+	done
+	case ${1:-} in
+	install | uninstall | update | completion)
+		printf 'cli: "%s" works on this machine only; the copy on a remote follows this one\n' "$1" >&2
+		return 2
+		;;
+	esac
+	for i in ssh tar gzip; do
+		command -v "$i" >/dev/null 2>&1 && continue
+		printf 'cli: remote mode needs %s\n' "$i" >&2
+		return 1
+	done
+	case ${1:-} in list | ls | doctor | version) plain=1 ;; esac
+	for i; do
+		case $i in
+		--check) RT_CHECK=1 plain=1 ;;
+		--list | -l) plain=1 ;;
+		--json) many=1 ;;
+		esac
+	done
+	n=${#hosts[@]}
+	if ((n > 1)); then
+		if ((!plain || many)); then
+			printf 'cli: several hosts at once work with --list and --check only (without --json)\n' >&2
+			return 2
+		fi
+	fi
+	# TOOLBOX_RT_BATCH: the fleet tool, which asks many hosts by itself.
+	if ((n > 1)) || [[ -n ${TOOLBOX_RT_BATCH:-} ]]; then
+		RT_TMO=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15)
+	fi
+	trap bg_cleanup EXIT
+	if [[ ${1:-} == --clean ]]; then
+		shift
+		rt_clean "${hosts[0]}" "$@"
+		return
+	fi
+	rt_files
+	rt_stamp || return 1
+	if ((n == 1)); then
+		i=0
+		[[ -t 0 && -t 1 ]] && i=1
+		rt_run $i "${hosts[0]}" "$@"
+		rc=$?
+		# "Could not look" is unknown, as in lib/check.sh; fleet wants to know why.
+		[[ -z ${TOOLBOX_RT_BATCH:-} ]] && ((RT_CHECK && (rc == 255 || rc == RT_BAD))) && rc=3
+		return $rc
+	fi
+	bg_dir || return 1
+	need_util || return 1
+	# The ssh processes too; what they started on the hosts may still finish.
+	trap 'ut_kids $$; kill $KIDS 2>/dev/null; exit 130' INT TERM HUP
+	for ((i = 0; i < n; i++)); do
+		{
+			rt_run 0 "${hosts[$i]}" "$@" </dev/null >"$BG_DIR/rt.$i" 2>&1
+			printf '%s\n' "$?" >"$BG_DIR/rc.$i"
+		} &
+		(((i + 1) % 8)) || wait
+	done
+	wait
+	for ((i = 0; i < n; i++)); do
+		printf '== %s ==\n' "${hosts[$i]}"
+		cat "$BG_DIR/rt.$i"
+		rc=255
+		read -r rc <"$BG_DIR/rc.$i"
+		((RT_CHECK && (rc == 255 || rc == RT_BAD))) && rc=3
+		rt_rank "$worst"
+		wr=$RK
+		rt_rank "$rc"
+		((RK > wr)) && worst=$rc
+	done
+	return "$worst"
+}
+
+remote_screen() { # `@`: the toolbox of another machine, over this one
+	local host="" other="" h names=""
+	# shellcheck source=lib/sshkeys.sh
+	. "$ROOT/lib/sshkeys.sh" || return
+	sk_hosts "$HOME/.ssh/config"
+	for h in ${SK_HOSTS[@]+"${SK_HOSTS[@]}"}; do names+="$h|"; done
+	stamping=0 # term_open stops run_tui's background jobs
+	UPD_CHECKING=0
+	UPD_MANUAL=0
+	term_open "Open the toolbox on another machine"
+	form_new
+	form_add host "host" pick "" "from ~/.ssh/config" "${names}another"
+	form_add other "address" text "" "host or user@host, as you would give it to ssh"
+	FORM_NOTES=("The program files are copied to ~/.cache/cli-toolbox there; your settings and data are not.")
+	if ! form_run Open rt_form_check rt_form_live; then
+		term_close "unchanged"
+		return
+	fi
+	[[ $host == another ]] && host=$other
+	TERM_NOWAIT=1
+	term_close
+	host_tool "@$host" bash "$ROOT/cli.sh" "@$host"
+	if ((HOST_TOOL_RC == HOST_RC_QUIT)); then
+		QUIT_ALL=1
+	elif ((HOST_TOOL_RC == HOST_RC_BACK || HOST_TOOL_RC == 0)); then
+		toast "back from @$host" "$MU"
+	else toast "@$host failed (code $HOST_TOOL_RC)" "$RE"; fi
+}
+rt_form_live() { if [[ $host == another ]]; then form_off other 0; else form_off other 1; fi; }
+rt_form_check() {
+	[[ $host != another || -n $other ]] && return 0
+	form_bad other "type a host"
+	return 1
 }
 
 # --- Install / uninstall / update -------------------------------------------
@@ -2080,6 +2512,7 @@ draw_help() {
 		"${B}/${R}              search tools"
 		"${B}s${R}              settings (accent, colors, layout)"
 		"${B}r${R}              rescan tools/"
+		"${B}@${R}              open the toolbox on another machine (ssh)"
 		"${B}L${R}              action log: what the tools ran for you"
 		"${B}U${R}              check for updates"
 		"${B}u${R}              remove the ${COMMAND_NAME} command"
@@ -2248,8 +2681,11 @@ handle_ev() {
 		ENTER) if ((SET_ROW > 2)); then notify_screen; else change_setting 1; fi ;;
 		RIGHT | KEY:l | TAB) ((SET_ROW > 2)) || change_setting 1 ;;
 		KEY:s | ESC) SETTINGS=0 ;;
-		EOF | CTRLC) return 1 ;;
-		KEY:Q) return 1 ;;
+		EOF) return 1 ;;
+		KEY:Q | CTRLC)
+			QUIT_ALL=1
+			return 1
+			;;
 		esac
 		return 0
 	fi
@@ -2269,8 +2705,7 @@ handle_ev() {
 	case "$EV" in
 	RESIZE) return 0 ;; # read_ev already measured the new size (size_changed)
 	NONE) return 0 ;;
-	EOF | CTRLC) return 1 ;;
-	KEY:q) return 1 ;;
+	EOF | KEY:q) return 1 ;;
 	ESC)
 		((HELP)) || search_drop
 		HELP=0
@@ -2305,7 +2740,11 @@ handle_ev() {
 		build_list
 		toast "tools rescanned" "$GR"
 		;;
-	KEY:Q) return 1 ;;
+	KEY:Q | CTRLC)
+		QUIT_ALL=1
+		return 1
+		;;
+	KEY:@) remote_screen ;;
 	MOUSE:*) handle_mouse "${EV#MOUSE:}" ;;
 	esac
 	return 0
@@ -2329,7 +2768,7 @@ run_tui() {
 	QUIT_ALL=0
 	init_term
 	trap 'bg_cleanup; restore_term' EXIT
-	trap 'bg_cleanup; restore_term; exit 130' INT TERM HUP
+	trap 'bg_cleanup; restore_term; ((HOSTED)) && exit "$HOST_RC_QUIT"; exit 130' INT TERM HUP
 	printf '\e[2J\e[H'
 
 	# No stamp yet (an install from before stamping, a fresh clone) or HEAD has
@@ -2390,6 +2829,11 @@ run_tui() {
 	done
 
 	bg_cleanup
+	if ((HOSTED)); then # opened over ssh by another toolbox (`@`)
+		if ((QUIT_ALL)); then host_exit quit; else host_exit back; fi
+		leave_term
+		return 0
+	fi
 	restore_term
 	printf '\n  %sBye — happy building.%s\n\n' "$A" "$R"
 }
@@ -2409,6 +2853,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	set -- ${args[@]+"${args[@]}"}
 	[[ -n ${_TUI_LIB_LOADED:-} ]] && gate_set
 	case "${1:-}" in
+	@*)
+		cmd_remote "$@"
+		exit $?
+		;;
 	list | ls)
 		if [[ ${2:-} == --json ]]; then
 			cmd_list_json
@@ -2468,7 +2916,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	"")
 		if [[ -t 0 && -t 1 ]]; then
 			run_tui
-			exit 0
+			exit "$EXIT_RC"
 		fi
 		usage
 		cmd_list

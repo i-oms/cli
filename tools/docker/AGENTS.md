@@ -10,6 +10,11 @@ Entry: `tools/docker/run.sh` (`./cli.sh docker`, or directly). Drawing number
 the engine is down or docker is missing), `--help`/`-h` (header lines 5–20,
 same rule as the agents tool). No TTY → `--list`.
 
+**Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `start` /
+`stop` / `restart` / `kill` / `remove CONTAINER` (name or short id; not images,
+volumes, networks or compose). `start` resumes a paused container. The
+anonymous-volumes question is `confirm_extra`: `--yes` never deletes data.
+
 **Sheets** (tabs `01`–`06`, also keys `1`–`6`): containers, images, volumes,
 networks, compose, system. Compose projects are **derived from container
 labels** (`com.docker.compose.project`, `.working_dir`, `.config_files`,

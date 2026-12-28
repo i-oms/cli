@@ -20,6 +20,9 @@ macOS the first of `/opt/homebrew/etc/wireguard`, `/usr/local/etc/wireguard`
 that exists), `VPN_FIXTURES=DIR` (replay recorded output; turns every
 change off).
 
+**Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `up` / `down
+TUNNEL`. A Tailscale login needs a terminal.
+
 **Secrets (the rule this tool is built around).** A server's private key
 and every preshared key are never shown, logged, passed as an argument or
 held in a bash variable. `VP_DUMP_AWK` drops field 2 of a `wg show all

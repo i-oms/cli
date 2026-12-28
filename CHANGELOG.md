@@ -9,16 +9,28 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`fleet`**, a new tool: the health of all your machines over SSH on one sheet,
+  with tags and notes, `fleet --check` for cron, and `Enter` to open the toolbox
+  there. `toolbox @tag:web disk --check` reaches every host with a tag.
+- **Remote mode.** `toolbox @host docker` runs any tool on a machine you can ssh
+  to, with nothing installed there: only program files are copied, never settings
+  or data. `@a,b,c` with `--list` or `--check` asks several at once, `@` in the
+  toolbox opens another machine, `@host --clean` removes the copy.
+- **Actions from scripts.** `toolbox services restart nginx`: 12 tools (services,
+  docker, nginx, ssl, backup, cron, firewall, hosts, users, ssh, vpn, db) run
+  their main actions without the screen, with the same safety checks. `--yes` and
+  `--confirm NAME` answer the questions, `--dry-run` shows the command, and the
+  exit code is the command's. The list is in the user guide.
 - **Dry run and read-only mode.** `toolbox --dry-run` (before or after any
   command) shows and logs each change without making it; `--read-only`, or
-  `readonly=1` in `settings.conf`, refuses changes. Works in all 23 tools, in
+  `readonly=1` in `settings.conf`, refuses changes. Works in all 24 tools, in
   `backup --run` and in `install`, `uninstall`, `update` and `notify`.
 - **Notify channels in the toolbox settings** (`s`, the `Notify` row): list,
   add, test and remove them without the command line.
 - **`check-gate.sh`** fails when a tool changes something without asking the
   dry-run gate. `check.sh` runs it.
 - **JSON output.** `toolbox <tool> --list --json` prints a tool's facts as one
-  JSON object, in all 23 tools; `toolbox list --json` lists the tools, and
+  JSON object, in all 24 tools; `toolbox list --json` lists the tools, and
   `health` takes `--json` with `--check` and `--report` too.
 - **Action log.** The commands the toolbox runs to change something are kept in
   `actions.log`, with secrets masked: `toolbox log [N]`, or `L` in the toolbox
@@ -69,6 +81,9 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- **An unknown word or option after a tool's name is an error (exit 2).** Before,
+  `toolbox docker restart web` printed the list and exited 0. `health` now exits 2
+  for one too, except with `--check` (3, as before).
 - **`health` asks the tools.** Backups, certificates, Docker and scheduled jobs
   now get the state that `toolbox <tool> --check` gives. A weekly backup no
   longer warns after 48 hours, a late one is critical, and so are a restarting
@@ -105,6 +120,10 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- `sudo`, `su` and `doas` no longer hide the SSH session from the lockout guards
+  of firewall, vpn, services, ports and users.
+- `backup --verify JOB SNAPSHOT` takes the name `--list` shows, and a wrong name is
+  no longer recorded as a damaged snapshot.
 - **`check-frames.sh` parallel workers no longer claim the same target.**
   The target claim used `mkdir`, which Ubuntu 26.04's coreutils can let two
   workers succeed at once; the duplicate runs corrupted each other's frame

@@ -6353,13 +6353,18 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 			;;
 		-*)
 			printf 'health: unknown option %s (see --help)\n' "$1" >&2
-			exit 3
+			[[ $HL_MODE == check ]] && exit 3 # --check's "unknown"
+			exit 2
 			;;
 		*) HL_NAMES+=("$1") ;;
 		esac
 		shift
 	done
 	((HL_JSON)) && [[ -z $HL_MODE ]] && HL_MODE=list
+	if ((${#HL_NAMES[@]})) && [[ $HL_MODE != check && $HL_MODE != help ]]; then
+		printf 'health: unknown argument "%s" (see --help)\n' "${HL_NAMES[0]}" >&2
+		exit 2
+	fi
 	[[ -n ${_TUI_LIB_LOADED:-} ]] && load_settings # readonly= counts without the TUI too
 	case $HL_MODE in
 	help)

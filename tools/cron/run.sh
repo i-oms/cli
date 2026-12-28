@@ -2338,7 +2338,7 @@ ct_run() {
 	}
 	term_open "Run now — ${J_TAG[$i]:-job}"
 	printf '  %sRuns in this terminal until it ends (Ctrl-C stops it).%s\n' "$DI" "$R"
-	ask a "  environment: (c)ron-like (finds PATH problems) or (y)our shell? " c
+	ask_opt a "  environment: (c)ron-like (finds PATH problems) or (y)our shell? " c
 	printf '\n'
 	gate "run ${J_CMD[$i]}" || {
 		term_close
@@ -2355,6 +2355,7 @@ ct_run() {
 		run_cronlike "${J_CMD[$i]}" "${J_LN[$i]}"
 		rc=$?
 	fi
+	cli_done "$rc"
 	if ((rc == 0)); then term_close "ran: exit 0" "$GR"; else term_close "ran: exit $rc" "$RE"; fi
 }
 
@@ -3196,6 +3197,43 @@ plain_cut() { # text width -> PC, cut with "~"
 	((${#PC} > $2)) && PC="${PC:0:$(($2 - 1))}~"
 }
 
+cli_verb() { # verb job : (act_cli, lib/tui.sh) ; the names --check uses
+	local v=$1 n=$2 i gi=-1 sh=0 hits=0 on=0 bad=0
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	for ((i = 0; i < ${#J_LN[@]}; i++)); do
+		[[ $n == "line $((J_LN[i] + 1))" || (-n ${J_TAG[$i]} && $n == "${J_TAG[$i]}") ]] || continue
+		gi=$i hits=$((hits + 1))
+		case ${J_ST[$i]} in on) on=1 ;; bad) bad=1 ;; esac
+	done
+	for ((i = 0; i < ${#T_UNIT[@]}; i++)); do
+		[[ $n == "${T_UNIT[$i]}" || $n == "${T_UNIT[$i]%.timer}" ]] || continue
+		sh=2 gi=$i hits=$((hits + 1))
+		[[ ${T_ST[$i]} == active ]] && on=1
+	done
+	for ((i = 0; i < ${#W_NAME[@]}; i++)); do
+		[[ $n == "${W_NAME[$i]}" || "\\$n" == "${W_NAME[$i]}" ]] || continue
+		sh=3 gi=$i hits=$((hits + 1))
+		[[ ${W_STATE[$i]} == Disabled ]] || on=1
+	done
+	SHEET=$sh SHOW_MS=1
+	build_list
+	if ((hits > 1)); then
+		cli_bad "$hits jobs are named \"$n\": use the tool"
+	elif ((gi < 0)) || ! cli_sel "$gi"; then
+		cli_bad "no job named \"$n\" (a tag, \"line N\", a timer or a task; see --list)"
+	elif ((bad)); then
+		cli_bad "$n is not a valid crontab line: edit it in the tool"
+	elif [[ $v == run ]]; then
+		do_run
+	elif [[ $v == pause ]] && ((! on)); then
+		cli_same "$n is already paused"
+	elif [[ $v == resume ]] && ((on)); then
+		cli_same "$n is not paused"
+	else do_toggle; fi
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 	local i n
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
@@ -3341,6 +3379,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
 # --- Main -------------------------------------------------------------------
@@ -3391,6 +3430,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
+		;;
+	"") ;;
+	*)
+		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli cron "$@"
+			exit $?
+		fi
+		printf 'cron: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
 		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then

@@ -1719,7 +1719,7 @@ vp_td_rm() {
 typed_ok() { # name reason : the name typed back, or 1
 	local a
 	printf '  %s%s%s\n\n' "$YE" "$2" "$R"
-	ask a "  Type the name ($1) to go on: "
+	ask_name a "  Type the name ($1) to go on: " "$1"
 	[[ $a == "$1" ]]
 }
 
@@ -2440,6 +2440,27 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) -----------------------
+cli_verb() { # up|down tunnel : (act_cli, lib/tui.sh)
+	local v=$1 n=$2 i gi=-1
+	nt_ssh_session
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	LOADED=1
+	for ((i = 0; i < ${#T_NAME[@]}; i++)); do [[ $n == "${T_NAME[$i]}" ]] && gi=$i && break; done
+	SHEET=0
+	build_list
+	if ((gi < 0)) || ! cli_sel "$gi"; then
+		cli_bad "no tunnel named \"$n\" (see --list)"
+	elif [[ $v == up ]] && ((T_UP[gi])); then
+		cli_same "$n is already up"
+	elif [[ $v == down ]] && ((! T_UP[gi])); then
+		cli_same "$n is already down"
+	elif [[ $v == up && ${T_BK[$gi]} == ts && $TS_STATE == NeedsLogin ]] && ((! CLI_TTY)); then
+		cli_bad "tailscale needs a login first: run it in a terminal"
+	else do_toggle; fi
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 	local i n stale
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
@@ -2592,6 +2613,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
 # --- Main -------------------------------------------------------------------
@@ -2643,6 +2665,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
+		;;
+	"") ;;
+	*)
+		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli vpn "$@"
+			exit $?
+		fi
+		printf 'vpn: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
 		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then

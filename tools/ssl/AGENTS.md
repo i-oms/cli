@@ -15,6 +15,10 @@ fail: prints a notice, exit 0). No TTY → `--list`. Env: `CERTBOT_DIR`
 (default `/etc/letsencrypt`), `ACME_HOME` (default `$LE_WORKING_DIR`, else
 `~/.acme.sh`).
 
+**Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `renew
+CERTIFICATE`, never forced; acme.sh's code 2 (not due yet) counts as 0.
+Manual-DNS certificates are refused.
+
 **Two engines, one row model.** certbot (runs through `as_root`, as before)
 and acme.sh (runs **as the user**, `"$AC_BIN" --home "$ACME_HOME" …`, never
 sudo). acme.sh's own default CA is ZeroSSL, so every issue passes

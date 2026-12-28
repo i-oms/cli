@@ -3449,8 +3449,8 @@ db_stamp() { # -> STAMP YYYYmmdd-HHMMSS (one date call, action path only)
 	[[ -n $STAMP ]] || STAMP=$SECONDS
 }
 
-do_dump() { # D
-	local e scope="" db="" tbl="" sch="" dir f fmt=plain ext part rc a="" how
+do_dump() { # [database] : D ; the argument comes from cli_verb
+	local e scope="" db=${1:-} tbl="" sch="" dir f fmt=plain ext part rc a="" how
 	if ((SHEET == 6)); then
 		do_query_csv
 		return
@@ -3458,7 +3458,7 @@ do_dump() { # D
 	sel_server || return
 	e=${C_ENG[$CI]}
 	case $SHEET in
-	0) scope=all ;;
+	0) if [[ -n $db ]]; then scope=db; else scope=all; fi ;;
 	1)
 		sel_gi || return
 		if ((GI >= SCH_BASE)); then
@@ -3482,7 +3482,7 @@ do_dump() { # D
 	esac
 	[[ $e == redis ]] && scope=all
 	term_open "Dump — ${C_NAME[$CI]}${db:+ / $db}${sch:+ / $sch}${tbl:+ / ${T_NAME[$tbl]}}"
-	ask dir "  save to folder " "$DB_DUMP_DIR"
+	ask_opt dir "  save to folder " "$DB_DUMP_DIR"
 	[[ $dir == "~/"* ]] && dir="$HOME/${dir#\~/}"
 	[[ -n $GATE ]] || mkdir -p -- "$dir" 2>/dev/null || {
 		term_close "cannot create $dir" "$RE"
@@ -3498,9 +3498,9 @@ do_dump() { # D
 	case $e in
 	postgres)
 		if [[ $scope == table ]]; then
-			ask a "  format: (c)ustom for pg_restore, (p)lain SQL.gz, cs(v) rows only " c
+			ask_opt a "  format: (c)ustom for pg_restore, (p)lain SQL.gz, cs(v) rows only " c
 		elif [[ $scope != all ]]; then
-			ask a "  format: (c)ustom for pg_restore, (p)lain SQL.gz " c
+			ask_opt a "  format: (c)ustom for pg_restore, (p)lain SQL.gz " c
 		fi
 		if [[ $scope != all ]]; then
 			case $a in [pP]*) ;; [vV]*) if [[ $scope == table ]]; then fmt=csv; else fmt=custom; fi ;; *) fmt=custom ;; esac
@@ -3611,6 +3611,7 @@ do_dump() { # D
 	else
 		rm -f -- "$part"
 		RETURN_SCAN=none
+		cli_done 1 # also when the command said 0 and wrote nothing
 		term_close "dump failed — nothing kept" "$RE"
 	fi
 }
@@ -5591,6 +5592,31 @@ $(db_waits "$i")
 EOF
 }
 
+cli_verb() { # dump server [database] : (act_cli, lib/tui.sh)
+	local n=$2 db=${3:-} i gi=-1 hits=0
+	[[ $GATE == ro ]] && DB_READONLY=1
+	scan_apply full <<EOF
+$(scan_job full)
+EOF
+	for ((i = 0; i < ${#C_NAME[@]}; i++)); do [[ $n == "${C_NAME[$i]}" ]] && gi=$i hits=$((hits + 1)); done
+	SHEET=0
+	build_list
+	if ((hits > 1)); then
+		cli_bad "$hits servers are named \"$n\": rename one in the tool"
+		return
+	elif ((gi < 0)) || ! cli_sel "$gi"; then
+		cli_bad "no server named \"$n\" (see --list)"
+		return
+	fi
+	case ${C_ENG[$gi]}:$db in
+	# "=" and "://": pg_dump would read a connection string, to any server.
+	postgres:-* | mysql:-* | mariadb:-* | *:*=* | *:*://*) cli_bad "not a database name: $db" ;;
+	postgres:* | mysql:* | mariadb:* | redis: | sqlite:) do_dump "$db" ;;
+	redis:* | sqlite:*) cli_bad "${C_ENG[$gi]} dumps the whole server: leave the database out" ;;
+	*) cli_bad "dump does not work on ${C_ENG[$gi]}" ;;
+	esac
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 	local i n s warn crit LAG_W LAG_C WAIT_W WAIT_C
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
@@ -5712,6 +5738,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
 # --- Main -------------------------------------------------------------------
@@ -5762,6 +5789,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
+		;;
+	"") ;;
+	*)
+		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli db "$@"
+			exit $?
+		fi
+		printf 'db: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
 		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then

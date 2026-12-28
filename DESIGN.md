@@ -950,6 +950,13 @@ all/none  d remove all`; in compact layout the counter becomes
   replaces the version and is never dropped. Every yes to a yes / no question
   (`confirm_yes`, `ask … [y/N]`) then also needs the host's short name typed
   (`prod_typed`). Always ask through these two functions.
+- **Remote.** With `TOOLBOX_REMOTE` set (remote mode, docs/dev/dispatcher.md),
+  `hdr_ver` puts an amber (`YE`) `@host` before the other flags, cut with `…` to
+  the room there is.
+- **Questions of an action started from a script** (`toolbox <tool> VERB`) are
+  answered by flags, so the kind of question matters: `ask_name` for a typed
+  name, `confirm_extra` for a follow-up that does more than was asked, `ask_opt`
+  for a choice with a default (docs/dev/dispatcher.md "Scriptable actions").
 - **Dry run and read-only.** `TOOLBOX_DRY=1` / `--dry-run` shows and logs a
   change without making it; `TOOLBOX_READONLY=1` / `--read-only` / `readonly=1`
   refuses it, and wins. `hdr_ver` adds an amber (`YE`) `dry` or `read-only`

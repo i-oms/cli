@@ -14,6 +14,10 @@ calls), `--verify ID [FILE]`, `--jobs FILE` / `--state DIR` (also
 library-free (`bk_*`), so a lone copy of the folder and the scheduler both
 work. `BACKUP_MIN_FREE_MB` (default 10) is the default free-space margin.
 
+**Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `run JOB`,
+`verify JOB [SNAPSHOT]`: `bk_run` / `bk_verify`, as `--run` / `--verify`, but a
+dry run exits 0. `--jobs` / `--state` go before the verb.
+
 **jobs.conf** (one job per line, `|`-separated, blank lines and `#`
 comments ignored, CR stripped; the tool writes a commented schema header
 when it creates the file): `id | type | source | destination | schedule |

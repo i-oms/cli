@@ -3180,6 +3180,29 @@ EOF
 	js_close
 }
 
+cli_verb() { # test host : (act_cli, lib/tui.sh)
+	local n=$2 i w gi=-1 st msg
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	for ((i = 0; i < ${#H_ALIAS[@]}; i++)); do
+		((H_WILD[i])) && continue
+		for w in ${H_ALIAS[$i]}; do [[ $n == "$w" ]] && gi=$i; done
+	done
+	if ((gi < 0)); then
+		cli_bad "no host named \"$n\" in the ssh config (see --list)"
+		return
+	fi
+	IFS='|' read -r _ _ st msg <<<"$(test_one "$n")"
+	if [[ $st == ok ]]; then
+		toast "✔ $n: $msg" "$GR"
+		cli_done 0
+	else
+		toast "✖ $n: $msg" "$RE"
+		cli_done 1
+	fi
+}
+
 print_plain() {
 	local i n
 	scan_apply <<EOF
@@ -3235,6 +3258,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
 # --- Main -------------------------------------------------------------------
@@ -3283,6 +3307,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
+		;;
+	"") ;;
+	*)
+		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli ssh "$@"
+			exit $?
+		fi
+		printf 'ssh: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
 		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then

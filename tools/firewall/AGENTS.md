@@ -14,6 +14,13 @@ default 60), `FW_PRESETS`, `FW_BACKUPS`, `FW_STATE` (files next to the
 script by default), `FW_ALF` (the macOS socketfilterfw path, for tests),
 `FW_SSHD_CONFIG`, `FW_SYSTEMD_DIR`.
 
+**Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `allow` /
+`deny` / `delete PORT[/PROTO] [FROM]`, `keep`. Incoming rules only, tcp by
+default, no macOS. `delete` needs exactly one match and takes the IPv6 twin
+along in the same plan (`DEL_TWIN`), so one undo restores both. Without a
+terminal `keep_or_undo` leaves the timer armed and `keep` stops it (every
+session's timer).
+
 **Backends** (`scan_job`, one batch in the background): Linux picks
 firewalld when it is running, else ufw when installed, else nft, else
 iptables (`X` cycles through every one present). macOS: the application

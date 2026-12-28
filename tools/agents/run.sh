@@ -1645,6 +1645,11 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		print_plain
 		exit 0
 		;;
+	"") ;;
+	*)
+		printf 'agents: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
+		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then
 		[[ -n ${_TUI_LIB_LOADED:-} ]] && {

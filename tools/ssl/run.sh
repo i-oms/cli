@@ -2190,8 +2190,7 @@ EOF2
 		if run_shown as_root certbot "${args[@]}"; then term_close "$nm renewed" "$GR"; else term_close "renew failed" "$RE"; fi
 		return
 	fi
-	ask a "  Force it even when it is not due yet? [y/N] "
-	[[ $a == [yY]* ]] && f=1
+	confirm_extra "  Force it even when it is not due yet? [y/N] " && f=1
 	printf '\n'
 	if [[ ${LE_ENG[$i]} == certbot ]]; then
 		local -a args=(renew --cert-name "$nm")
@@ -2202,6 +2201,7 @@ EOF2
 		local -a args=(--renew -d "$nm" ${ECCF[@]+"${ECCF[@]}"})
 		((f)) && args+=(--force)
 		run_shown acme_cmd "${args[@]}"
+		((RC == 2)) && CLI_RC=0 # not due yet
 		if ((RC == 0 || RC == 2)); then term_close "$nm renewed (or not yet due)" "$GR"; else term_close "renew failed" "$RE"; fi
 	fi
 }
@@ -2647,6 +2647,24 @@ plain_days() { # days -> PD
 	fi
 }
 
+cli_verb() { # renew certificate : (act_cli, lib/tui.sh)
+	local n=$2 i hits=0
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	SHEET=0
+	build_list
+	# One name can stand for two: acme.sh keeps an RSA and an ECC certificate.
+	for ((i = 0; i < ${#LE_NAME[@]}; i++)); do
+		[[ $n == "${LE_NAME[$i]}" ]] && cli_sel "$i" || continue
+		hits=$((hits + 1))
+		if [[ ${LE_METH[$i]} == dns:manual ]]; then
+			cli_bad "$n needs new TXT records by hand: renew it in the tool"
+		else le_renew; fi
+	done
+	((hits)) || cli_bad "no certificate named \"$n\" (see --list)"
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 	local i warn crit n
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
@@ -2773,6 +2791,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
 # --- Main -------------------------------------------------------------------
@@ -2828,6 +2847,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
+		;;
+	"") ;;
+	*)
+		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli ssl "$@"
+			exit $?
+		fi
+		printf 'ssl: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
 		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then

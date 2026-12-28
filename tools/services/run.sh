@@ -1942,7 +1942,7 @@ guard_run() { # verb unit (open terminal) -> 0 to go ahead
 		fi
 		if [[ $1 != restart ]]; then
 			printf '  %sStopping/masking sshd blocks new SSH logins until it runs again.%s\n' "$YE" "$R"
-			ask a "  Type the service name to confirm: "
+			ask_name a "  Type the service name to confirm: " "$u" "$2"
 			[[ $a == "$u" || $a == "$2" ]] || {
 				printf '  cancelled.\n'
 				return 1
@@ -2074,7 +2074,7 @@ do_toggle() { # t
 	if [[ $act == active || $act == activating || $act == reloading ]]; then do_verb stop t; else do_verb start t; fi
 }
 
-do_boot() { # A
+do_boot() { # [enable|disable] : A ; without a verb, the other state
 	local b
 	need_bk || return
 	case $SHEET in
@@ -2104,8 +2104,8 @@ do_boot() { # A
 		toast "static unit: started by others, it has no boot switch of its own" "$YE"
 		return
 		;;
-	enabled | enabled-runtime) do_verb disable b ;;
-	*) do_verb enable b ;;
+	enabled | enabled-runtime) do_verb "${1:-disable}" b ;;
+	*) do_verb "${1:-enable}" b ;;
 	esac
 }
 
@@ -3284,6 +3284,30 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
+cli_verb() { # verb name : one of tool.conf's verbs= (act_cli, lib/tui.sh)
+	local v=$1 n=$2 i gi=-1
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	LOADED=1
+	for i in ${V_ORD[@]+"${V_ORD[@]}"}; do
+		[[ $n == "${V_NAME[$i]}" || $n == "${V_UNIT[$i]}" ]] && gi=$i && break
+	done
+	SHEET=0
+	build_list
+	if [[ $BK == none ]]; then
+		cli_bad "no service manager found"
+	elif ((gi < 0)) || ! cli_sel "$gi"; then
+		cli_bad "no service named \"$n\" (see --list)"
+	elif [[ ${V_KIND[$gi]} == tpl ]]; then
+		cli_bad "$n is a template: name one instance of it"
+	elif [[ $v != *able ]]; then
+		do_verb "$v"
+	elif [[ $BK == windows ]]; then
+		cli_bad "$v is not available on Windows (A in the tool sets the start type)"
+	else do_boot "$v"; fi
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 	local i n
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
@@ -3405,6 +3429,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
 # --- Main -------------------------------------------------------------------
@@ -3454,6 +3479,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
+		;;
+	"") ;;
+	*)
+		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli services "$@"
+			exit $?
+		fi
+		printf 'services: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
 		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then

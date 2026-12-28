@@ -1301,6 +1301,7 @@ apply_flow() {
 	if ! run_read "${TC[@]}"; then
 		printf '  %sThe config test failed — nothing was reloaded. Fix it (e edit) and press R.%s\n' "$YE" "$R"
 		APPLIED="test failed — not reloaded"
+		cli_done 1 # the change is made, but it does not work yet
 		return 1
 	fi
 	if [[ $RUNNING != running ]]; then
@@ -1529,6 +1530,7 @@ service_toggle() {
 			test_cmd
 			run_read "${TC[@]}" || {
 				printf '  %sThe config test failed — not starting.%s\n' "$YE" "$R"
+				cli_done 1
 				term_close "config test failed — not started" "$RE"
 				return
 			}
@@ -1551,6 +1553,7 @@ do_reload() { # R : test, then reload only when it passed
 		test_cmd
 		if ! run_read "${TC[@]}"; then
 			printf '  %sThe config test failed — nothing was reloaded.%s\n' "$YE" "$R"
+			cli_done 1
 			term_close "config test failed — not reloaded" "$RE"
 			return
 		fi
@@ -2129,6 +2132,43 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
+cli_verb() { # verb [site] : (act_cli, lib/tui.sh)
+	local v=$1 n=${2:-} i gi=-1 hits=0
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	SHEET=3
+	case $v in
+	test)
+		need_bin || return
+		do_test
+		cli_done "$RC"
+		return
+		;;
+	reload) do_reload ;;
+	start | stop)
+		case $v:$RUNNING in
+		start:running) cli_same "nginx is already running" ;;
+		stop:stopped) cli_same "nginx is not running" ;;
+		start:stopped | stop:running) service_toggle ;;
+		*) cli_bad "cannot tell whether nginx runs" ;;
+		esac
+		;;
+	esac
+	[[ $v == *able ]] || return 0
+	need_ngx || return
+	for ((i = 0; i < ${#S_NAME[@]}; i++)); do [[ $n == "${S_NAME[$i]}" ]] && gi=$i hits=$((hits + 1)); done
+	if ((hits > 1)); then
+		cli_bad "$hits site files are named $n: use the tool"
+	elif ((gi < 0)); then
+		cli_bad "no site named \"$n\" (see --list)"
+	elif [[ ${S_STATE[$gi]} == "${v}d" ]]; then
+		cli_same "$n is already ${v}d"
+	else
+		cli_ok "$v $n, and reload nginx when its config test passes?" && site_toggle "$gi"
+	fi
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
 		printf 'nginx: --check needs lib/check.sh from the toolbox\n' >&2
@@ -2240,6 +2280,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
 # --- Main -------------------------------------------------------------------
@@ -2289,6 +2330,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
+		;;
+	"") ;;
+	*)
+		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli nginx "$@"
+			exit $?
+		fi
+		printf 'nginx: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
 		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then

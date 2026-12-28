@@ -14,6 +14,11 @@ validation — `CE_OK=0`), `--help`/`-h` (header lines 5–20). No TTY → `--li
 and job logs, default `~/.local/state/cli-toolbox-cron`). On Windows the TUI
 opens on sheet 04.
 
+**Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `run` /
+`pause` / `resume JOB`, with the names of `--check` (tag, `line N`, timer unit,
+Windows task); a name that fits two jobs is refused. Not for system crontab
+files. `run` uses the cron-like environment and exits with the job's code.
+
 **Sheets** (`1`–`4`): crontab (`crontab -l` of the user; states `ok`,
 `none`, `denied`, `win`), system (`$CRON_ETC/crontab`, `cron.d/*` with the
 user field, `cron.{hourly,daily,weekly,monthly}` scripts whose schedule

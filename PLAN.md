@@ -38,7 +38,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
 | C3  | CI: parallel frame checks, live per-tool output, 25-min timeout       | active                                                                    |
-| U1  | Update-available popup in dispatcher TUI                              | active                                                                    |
+| R9  | New tool `updates` (tools/updates/PLAN.md)                            | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -69,61 +69,10 @@ Goal: a CI run finishes in minutes. Measured on Windows: `check.sh --quick
        first real proof is the next PR run on GitHub.
        Follow-up (not in C2): bound each cache `du` in `disk --list` with `ut_tmo`.
 
-### U1 — Update-available popup in the dispatcher TUI (2026-12-19)
-
-Goal: when the git remote has a `vX.Y.Z` release newer than this checkout,
-the toolbox TUI shows a popup instead of the user running
-`cli.sh update --check` by hand.
-
-Decisions (owner, 2026-12-19):
-
-- The popup is dispatcher-TUI only; every TUI header shows the badge (DESIGN.md §5 Header).
-  Non-interactive output (`list`, `version`, `<tool>`) is unchanged.
-- Modal overlay box: current -> new version plus the `toolbox update`
-  command. Any key or click dismisses it and consumes that press. It waits
-  (does not draw or consume keys) while HELP, SETTINGS or search is open.
-- Automatic check at most once a day, in the background after the first
-  frame (sequenced after the existing stamp job): `git ls-remote --tags
-origin`, newest `vX.Y.Z` picked with the existing `version_gt`. Result
-  cached in `.update-check` next to `cli.sh` (git-ignored):
-  `checked` epoch, `latest` tag, `dismissed` tag. Failed/offline attempts
-  cache the try time too. Dismissing snoozes that exact version; a newer
-  release than the dismissed one pops up again.
-- `U` in the dispatcher TUI forces a fresh check (explicit press overrides
-  the cache age and the snooze; result shown as popup or toast).
-  `TOOLBOX_NO_UPDATE_CHECK=1` disables the automatic check only.
-- Silent skip, no message: no git, no `.git`, no `origin`, `TOOLBOX_VERSION`
-  is `dev` (no stamp to compare), or the newest remote tag is not newer
-  than the base of `vX.Y.Z` / `vX.Y.Z+dev`. Tarball copies are skipped
-  (`update` cannot run there anyway).
-
-Steps:
-
-1. [x] `cli.sh`: `upd_check_job` (remote-tag scan -> cache file),
-       `upd_cache_read/write` helpers, popup state; sequence it in `run_tui`
-       after the stamp job via the existing `bg_start`/`bg_poll`; `U` key in
-       `handle_ev` + help line (+ footer at wide widths if frames allow).
-2. [x] `lib/tui.sh`: `draw_frame` draws a generic update box (`draw_box`)
-       below HELP/SETTINGS precedence when the caller sets it; documented in
-       DESIGN.md §5.
-3. [x] `frames.sh`: `update` fixture state (popup open).
-4. [x] `.gitignore`: `.update-check`.
-5. [ ] Docs: AGENTS.md §4, README (update section), DESIGN.md, CHANGELOG.
-6. [ ] Verify: `bash -n`, `./check-theme.sh`, `./check.sh --quick`,
-       `./check-frames.sh --quick` for the dispatcher, plus a stubbed-`git`
-       harness (fake `ls-remote`): newer -> popup + cache, same -> silent,
-       dismissed -> silent, newer-than-dismissed -> popup, cache younger
-       than a day -> no job, offline failure -> try time cached, no-git /
-       dev version -> silent skip. Not verifiable here: a real TTY, macOS
-       bash 3.2 (say so in the closing message).
-
-Known limitations: git checkouts with an `origin` remote only; the check
-adds one background `ls-remote` per day (killed on exit, no watchdog).
-
 ## Roadmap (written 2026-12-11, nothing started)
 
 Tasks in the order of the table (owner, 2026-12-16).
-R7–R8 are larger, R9–R10 are new tools, S1–S5 are small additions.
+R10 is a new tool, S1–S5 are small additions.
 One task at a time: ask permission to move
 its row into the Status table as `active`, ask before ticking its steps, then
 clear it (working rule above). Every step is sized to be one sitting.
@@ -136,9 +85,6 @@ said plainly; the task is removed from this file.
 
 | #     | Task                                             | Size   | Needs |
 | ----- | ------------------------------------------------ | ------ | ----- |
-| X3    | Scriptable actions (`toolbox nginx enable SITE`) | L      | —     |
-| R8    | Remote mode (`toolbox @host <tool>`)             | L      | —     |
-| R9    | New tool `updates`                               | L      | —     |
 | R10   | New tool `k8s`                                   | L      | —     |
 | S1–S5 | Small additions to existing tools                | S each | —     |
 
@@ -181,54 +127,6 @@ does-not-exist` must exit 2; `<tool> --help` for every tool must exit 0
 8. [ ] After the first push by the owner: read the three job logs, fix
        macOS / Linux failures as their own plan entries (expect some: BSD `ls`,
        `find`, `stat`-free paths have only been read, never run).
-
-### R8 — Remote mode (`toolbox @host <tool>`)
-
-Goal: run any tool on a machine you can ssh to, with nothing installed
-there beforehand. Also covers the older idea "one command on several
-hosts".
-
-Decisions: no tool folder starts with `@` (add it to the reserved-name
-rule), so `@host` as the first argument is unambiguous. The remote
-needs bash and tar only. The copy lives in
-`~/.cache/cli-toolbox/<version>/` on the remote and is reused while the
-version matches. **Never shipped:** anything git-ignored (settings, state,
-`connections.conf`, `tunnels.conf`, caches, backups, `actions.log`) — the
-pack list is built from an allow-list (`cli.sh`, `lib/*.sh`,
-`tools/*/tool.conf`, `tools/*/run.sh`, the committed `*.conf` catalogs),
-not from "everything minus ignores".
-
-1. [ ] `cli.sh`: parse `@host[,host2…] <tool> [args]`; refuse without
-       `ssh`, with an empty host, or a host starting with `-`. `rt_pack` builds
-       the tar stream from the allow-list (`tar -czf -`, portable flags only).
-2. [ ] `rt_ensure HOST`: one ssh round trip that checks for
-       `~/.cache/cli-toolbox/<ver>/cli.sh` and unpacks stdin when it is
-       missing (`sh -c` body fixed, the version passed as an argument, never
-       interpolated). A `dev` / `+dev` version always re-sends.
-3. [ ] Run: with a TTY `ssh -t HOST 'TOOLBOX_REMOTE=<host> bash
-~/.cache/…/cli.sh <tool> <args>'`, arguments quoted with `printf %q`;
-       without a TTY plain `ssh` (so `@host ports --list` works in scripts).
-       Exit status is the remote tool's.
-4. [ ] `lib/tui.sh`: when `TOOLBOX_REMOTE` is set, the header shows
-       `@host` (existing amber token). Frames for the header at 40 / 64 / 200.
-5. [ ] Several hosts: non-interactive only (`--list`, `--check`); runs side
-       by side, output per host under a `== host ==` line, exit = the worst.
-       An interactive tool with several hosts is refused with the reason.
-6. [ ] Dispatcher TUI: a key asks for a host (names from `~/.ssh/config`
-       `Host` lines without wildcards — a small fork-free reader in
-       `lib/sshkeys.sh`, shared with the ssh tool only if its parser can call
-       it) and opens the remote toolbox through `host_tool` (R4).
-7. [ ] `cli.sh @host --clean` removes `~/.cache/cli-toolbox` on the remote.
-8. [ ] Tests against a throwaway sshd container (the ssh tool's fixture):
-       first run ships, second does not, version change re-ships, nothing
-       git-ignored arrives (plant a `settings.conf` and a fake secret file
-       locally, list the remote tree), `--list` exit codes pass through, a
-       host name with shell characters is refused, Ctrl-C / `Q` come back
-       clean, busybox remote (Alpine), two hosts side by side.
-9. [ ] Docs: AGENTS.md §4 (commands table, a "Remote" paragraph), README,
-       CHANGELOG. Limitations to state: Windows remotes only with Git Bash as
-       the ssh shell; sudo prompts work (there is a TTY); the action log (R3)
-       is written on the remote.
 
 ### R9–R10 — New tools
 

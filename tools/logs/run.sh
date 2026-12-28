@@ -4555,6 +4555,11 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		lg_check "${2:-}"
 		exit $?
 		;;
+	"") ;;
+	*)
+		printf 'logs: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
+		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then
 		print_plain

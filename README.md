@@ -110,6 +110,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`docker`](docs/tools.md#docker-manage-containers-images-volumes-networks-and-compose)     | Containers, images, volumes, networks and compose                                     |
 | [`env`](docs/tools.md#env-runtimes-version-managers-path-and-variables)                    | Runtimes, version managers, PATH and environment variables                            |
 | [`firewall`](docs/tools.md#firewall-rules-exposure-presets-and-lockout-protection)         | ufw, firewalld, nftables, iptables, macOS and Windows; presets and lockout protection |
+| [`fleet`](docs/tools.md#fleet-all-your-machines-over-ssh)                                  | The health of all your machines over SSH, by host and by tag                          |
 | [`git`](docs/tools.md#git-every-repository-under-your-folders)                             | Every repository under your folders: status, branches, fetch and pull                 |
 | [`health`](docs/tools.md#health-one-status-sheet-for-the-machine)                          | One status sheet for the machine, with thresholds and a scheduled `--check`           |
 | [`hosts`](docs/tools.md#hosts-the-hosts-file-entries-groups-profiles-and-the-dns-cache)    | The hosts file: entries, groups, profiles, backups and DNS flush                      |
@@ -147,6 +148,8 @@ Its exit status becomes `toolbox`'s, so tools compose in scripts.
 toolbox doctor              # which programs each tool needs: found or missing
 toolbox notify add ops slack # a place to send alerts to (also ntfy, Teams, mail, ...)
 toolbox ssl --check         # problems only; exit 0 ok, 1 warning, 2 critical, 3 unknown
+toolbox services restart nginx # an action without the screen, same safety checks
+toolbox @web1 docker        # any of this on a machine you can ssh to, nothing to install
 toolbox log 50              # the last 50 commands the toolbox ran for you
 toolbox --dry-run           # show each change instead of making it (--read-only refuses it)
 toolbox ports --list --json # the same facts as --list, as one JSON object

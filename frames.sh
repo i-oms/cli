@@ -76,7 +76,7 @@ fr_act() { # one frame of an action screen: the first key read ends the subshell
 frames_states() {
 	# No busy state: the dispatcher has no background job (the toast covers
 	# the status line). The full sweep adds the scrolled and broken rows.
-	printf '%s\n' list help settings setnotify search noresults toast update compact smallfull tiny groupdata other groupsearch \
+	printf '%s\n' list remote remoteprod help settings setnotify search noresults toast update compact smallfull tiny groupdata other groupsearch \
 		actinput actyesno actform actview actblocks actpick
 	((FR_QUICK)) && return 0
 	printf '%s\n' end missing
@@ -110,7 +110,10 @@ frames_apply() { # STATE
 	FR_COLS=""
 	FR_ROWS=""
 	FR_ACT=""
+	TOOLBOX_REMOTE="" PROD_ON=0 GATE=""
 	case $st in
+	remote) TOOLBOX_REMOTE=web1 ;;
+	remoteprod) TOOLBOX_REMOTE=deploy@database-primary-01.eu-central.example.com PROD_ON=1 GATE=ro ;;
 	act*) FR_ACT=$st ;;
 	help) HELP=1 ;;
 	settings)

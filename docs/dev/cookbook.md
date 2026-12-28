@@ -44,6 +44,15 @@ file when the job is collected (at the top of `job_collect`,
 after `j=$JOB; JOB=""`). A job that cannot count never calls these and
 keeps the plain spinner.
 
+**Add an action for scripts:** add `verb ARGS` to `verbs=` in the tool's
+`tool.conf` and a branch to its `cli_verb` that selects the row and calls the
+key's function (smallest example: `tools/services/run.sh`). Then read every
+question that function can reach: `confirm_yes` is answered by `--yes`, a typed
+name must use `ask_name`, a question that does more than was asked must use
+`confirm_extra`. The contract is "Scriptable actions" in
+[dispatcher.md](dispatcher.md). Test each verb with `--dry-run`, `--read-only`,
+without its flags, with `TOOLBOX_PROD=1`, and twice in a row.
+
 **Change a default:** edit the globals near the top of `run.sh`
 (`ACCENT`, `COLOR_MODE`, `DENSITY`) and the fallback values in
 `load_settings`/`save_settings` handling. Update the settings table in this

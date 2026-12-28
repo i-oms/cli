@@ -232,6 +232,49 @@ for d in tools/*/; do
 done
 ((badh)) || ok "$n tools print a usage block"
 
+# --- Every tool: an unknown word --------------------------------------------
+section "tool actions"
+# A typo in a script must fail (2), never open the list and exit 0. And a tool
+# has a verbs= line exactly when it can run them.
+n=0
+bada=0
+for d in tools/*/; do
+	[[ -f ${d}tool.conf ]] || continue
+	n=$((n + 1))
+	name=${d%/}
+	name=${name##*/}
+	for a in no-such-action --no-such-option; do
+		"$BASH_BIN" ./cli.sh "$name" "$a" >"$SCRATCH/out" 2>&1 </dev/null
+		rc=$?
+		((rc == 2)) && continue
+		bad "$name $a exited $rc (need 2)"
+		show_fail "$SCRATCH/out"
+		bada=1
+	done
+	v=0 f=0
+	grep -q '^verbs=.' "${d}tool.conf" && v=1
+	grep -q '^cli_verb()' "${d}run.sh" && f=1
+	((v == f)) && continue
+	bad "$name: verbs= in tool.conf and cli_verb in run.sh must come together"
+	bada=1
+done
+((bada)) || ok "$n tools refuse an unknown word"
+
+# --- Remote mode: the files that are copied ---------------------------------
+section "remote files"
+# Every tracked file a tool could read is copied, and nothing git ignores.
+if git rev-parse --git-dir >/dev/null 2>&1; then
+	"$BASH_BIN" -c '. ./cli.sh; rt_files; printf "%s\n" "${RT_F[@]}"' 2>/dev/null | LC_ALL=C sort >"$SCRATCH/sent"
+	git ls-files lib tools | grep -vE '\.md$|/frames\.sh$' | LC_ALL=C sort >"$SCRATCH/tracked"
+	miss=$(LC_ALL=C comm -13 "$SCRATCH/sent" "$SCRATCH/tracked")
+	priv=$(git check-ignore --no-index --stdin <"$SCRATCH/sent")
+	if [[ -n $miss ]]; then
+		bad "not copied by remote mode (rt_files in cli.sh): $(tr '\n' ' ' <<<"$miss")"
+	elif [[ -n $priv ]]; then
+		bad "git-ignored files would be copied: $(tr '\n' ' ' <<<"$priv")"
+	else ok "$(grep -c '' "$SCRATCH/sent") program files, nothing private"; fi
+else skipped "remote files (not a git checkout)"; fi
+
 # --- Every tool: --list -----------------------------------------------------
 section "tool --list"
 # Scratch paths so a run never reads the developer's watch lists, saved
@@ -242,6 +285,8 @@ export NET_WATCH="$SCRATCH/net-watch.conf"
 export NET_CONF="$SCRATCH/net.conf"
 export NET_STATE="$SCRATCH/net-state.conf"
 export HEALTH_STATE="$SCRATCH/health-state"
+export TOOLBOX_HOSTS="$SCRATCH/hosts.conf"
+export FLEET_STATE="$SCRATCH/fleet-state.conf"
 export HEALTH_CONF="$SCRATCH/health-checks.conf"
 export HEALTH_CUSTOM="$SCRATCH/health-custom.conf"
 export GIT_TOOL_ROOTS="$SCRATCH/git-roots.conf"

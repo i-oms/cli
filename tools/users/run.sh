@@ -2708,7 +2708,7 @@ user_lock() { # t : lock / unlock (Windows: disable / enable)
 		n=$((U_KEYS[i] - U_OFF[i]))
 		if ((n > 0)); then
 			printf '\n  %sA locked password does not stop SSH keys (BusyBox cannot expire accounts).%s\n' "$YE" "$R"
-			if confirm_yes "  Leave its $n key(s) working (No turns them off, #~, reversible)? [y/N] "; then
+			if confirm_extra "  Leave its $n key(s) working (No turns them off, #~, reversible)? [y/N] "; then
 				left=" — its SSH keys still work"
 			else
 				us_keys_all_off "$u"
@@ -2718,7 +2718,7 @@ user_lock() { # t : lock / unlock (Windows: disable / enable)
 	*)
 		us_x usermod -L "$u"
 		printf '\n  %sA locked password does not stop SSH key logins.%s\n' "$DI" "$R"
-		if confirm_yes "  Leave its SSH keys working (No also expires the account)? [y/N] "; then
+		if confirm_extra "  Leave its SSH keys working (No also expires the account)? [y/N] "; then
 			left=" — its SSH keys still work"
 		else
 			us_x usermod -e 1 "$u"
@@ -3613,6 +3613,42 @@ us_cut() { # var text width : text cut to width with a trailing ~
 	printf -v "$1" '%s' "$_t"
 }
 
+cli_verb() { # lock|unlock user : (act_cli, lib/tui.sh)
+	local v=$1 n=$2 i gi=-1 st
+	us_os
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	for ((i = 0; i < ${#U_NAME[@]}; i++)); do [[ $n == "${U_NAME[$i]}" ]] && gi=$i && break; done
+	SHEET=0 SHOW_SYS=1
+	build_list
+	us_pre || return
+	if ((gi < 0)) || ! cli_sel "$gi"; then
+		cli_bad "no account named \"$n\" (see --list)"
+		return
+	fi
+	st=${U_STATE[$gi]}
+	if [[ $UOS == linux ]] && ((! SHADOW_OK)); then
+		cli_bad "whether $n is locked can only be read as root"
+	elif [[ $st == locked || $st == expired || $st == disabled ]] && [[ $v == unlock ]]; then
+		user_lock
+	elif [[ $st == expired || $st == disabled ]]; then
+		cli_same "$n is already $st"
+	elif [[ $st == locked && $TOOLSET == busybox && ${U_KEYS[$gi]} == "${U_OFF[$gi]}" ]]; then
+		cli_same "$n is already locked"
+	elif [[ $v == unlock ]]; then
+		cli_same "$n is not locked"
+	else
+		us_guard "$n" lock || {
+			cli_bad "$n: $GW"
+			return
+		}
+		# A locked password alone still lets SSH keys in: finish the job.
+		[[ $st == locked ]] && U_STATE[gi]=ok
+		cli_ok "Lock $n?" && user_lock
+	fi
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 	local i n
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
@@ -3778,6 +3814,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
 # --- Main -------------------------------------------------------------------
@@ -3828,6 +3865,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
+		;;
+	"") ;;
+	*)
+		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli users "$@"
+			exit $?
+		fi
+		printf 'users: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
 		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then

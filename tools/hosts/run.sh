@@ -1625,8 +1625,7 @@ commit_open() { # tmp : in the open terminal — backup, write (sudo when needed
 	fi
 	rm -f -- "$tmp"
 	if ((${#FL_CMDS[@]})); then
-		ask a "  Flush the DNS cache now (${FL_LABEL})? [y/N] "
-		if [[ $a == [yY]* ]]; then
+		if confirm_extra "  Flush the DNS cache now (${FL_LABEL})? [y/N] "; then
 			printf '\n'
 			flush_run
 		fi
@@ -1720,14 +1719,14 @@ entry_owner() { # name ip -> EO_LN/EO_IP: an enabled entry for the same name and
 		[[ ${E_IP[$i]} == *:* ]] && f2=6
 		((f2 == fam)) || continue
 		[[ ${E_IP[$i]} == "$ip" ]] && continue
-		EO_LN=${E_LN[$i]} EO_IP=${E_IP[$i]}
+		EO_LN=${E_LN[$i]} EO_IP=${E_IP[$i]} EO_NN=${E_NN[$i]}
 		break
 	done
 	shopt -u nocasematch
 	[[ -n $EO_LN ]]
 }
 
-do_add() { # i : a new entry (ENTRIES) or a new empty group (GROUPS)
+do_add() { # [address name] : i, a new entry (ENTRIES) or a new empty group (GROUPS)
 	ready || return
 	if ((SHEET == 1)); then
 		do_new_group
@@ -1737,22 +1736,30 @@ do_add() { # i : a new entry (ENTRIES) or a new empty group (GROUPS)
 		not_here i "add works on ENTRIES and GROUPS"
 		return
 	}
-	local ip names n grp="" cm a line off_lines=""
-	if sel_gi; then
+	local ip=${1:-} names=${2:-} n grp="" cm="" a line off_lines=""
+	if ((! CLI_ON)) && sel_gi; then
 		row_kind
 		[[ $RK == e ]] && ((E_G[RI] >= 0)) && grp=${G_NAME[${E_G[$RI]}]}
 	fi
 	term_open "Add an entry"
 	form_new
-	form_note "127.0.0.1 points a name at this machine · 0.0.0.0 blocks it"
-	form_add ip address text 127.0.0.1
-	form_add names "host names" text "" "space separated"
-	form_add grp group text "$grp" "empty = none; a new name makes a new group"
-	form_add cm comment text "" "optional"
-	form_run Add entry_check || {
-		term_close "add cancelled"
-		return
-	}
+	if ((CLI_ON)); then
+		entry_check || {
+			cli_bad "$FORM_ERR"
+			term_close
+			return
+		}
+	else
+		form_note "127.0.0.1 points a name at this machine · 0.0.0.0 blocks it"
+		form_add ip address text 127.0.0.1
+		form_add names "host names" text "" "space separated"
+		form_add grp group text "$grp" "empty = none; a new name makes a new group"
+		form_add cm comment text "" "optional"
+		form_run Add entry_check || {
+			term_close "add cancelled"
+			return
+		}
+	fi
 	set -f
 	# shellcheck disable=SC2086
 	set -- $names
@@ -1760,11 +1767,18 @@ do_add() { # i : a new entry (ENTRIES) or a new empty group (GROUPS)
 	for n in "$@"; do
 		if entry_owner "$n" "$ip"; then
 			printf '  %s%s already points to %s (line %s) — the first match wins.%s\n' "$YE" "$n" "$EO_IP" "$EO_LN" "$R"
+			if ((CLI_ON && EO_NN > 1)); then
+				cli_bad "line $EO_LN also holds other names: change it in the tool"
+				term_close
+				return
+			fi
 			off_lines+="$EO_LN "
 		fi
 	done
 	if [[ -n $off_lines ]]; then
-		ask a "  (d)isable those lines, (k)eep both, (c)ancel? " d
+		if ((! CLI_ON)); then
+			ask a "  (d)isable those lines, (k)eep both, (c)ancel? " d
+		elif confirm_yes "  Turn those lines off? [y/N] "; then a=d; else a=c; fi
 		case $a in
 		[cC]*)
 			term_close "add cancelled"
@@ -2788,6 +2802,62 @@ EOF
 	js_close
 }
 
+cli_verb() { # verb args… : (act_cli, lib/tui.sh)
+	local v=$1 n=$2 ip=${3:-} i gi=-1 hits=0 to=0
+	FOLD_AT=999999999 # every entry has a row of its own
+	hosts_default
+	sys_defaults
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	rm -rf "$SCAN_DIR"
+	LOADED=1
+	if [[ $v == flush ]]; then
+		if ((${#FL_CMDS[@]})); then do_flush; else cli_same "no local DNS cache: changes apply at once"; fi
+		return
+	fi
+	need_file || return
+	if [[ $v == profile ]]; then
+		for ((i = 0; i < ${#P_NAME[@]}; i++)); do [[ $n == "${P_NAME[$i]}" ]] && gi=$i; done
+		if ((gi < 0)); then
+			cli_bad "no profile named \"$n\" (see p in the tool)"
+		elif ((P_CUR[gi])); then
+			cli_same "the hosts file already is profile $n"
+		else
+			ready && replace_with "$PROFILE_DIR/$n.hosts" "profile $n"
+		fi
+		return
+	fi
+	[[ $v == add ]] && ip=$2 n=$3
+	for ((i = 0; i < ${#E_NM[@]}; i++)); do
+		[[ $n == "${E_NM[$i]}" && (-z $ip || $ip == "${E_IP[$i]}") ]] || continue
+		# Switching a shared line on would bring its other names back too.
+		[[ $v == add ]] && ((! E_ON[i] && E_NN[i] > 1)) && continue
+		gi=$i hits=$((hits + 1))
+	done
+	SHEET=0
+	build_list
+	[[ $v == on || $v == add ]] && to=1
+	if [[ $v == add ]] && ((! hits)); then
+		do_add "$ip" "$n"
+	elif ((hits > 1)); then
+		cli_bad "$hits lines name $n: add the address, or use the tool"
+	elif ((hits)); then
+		cli_sel "$gi" || return
+		if [[ $v == remove ]]; then
+			do_remove
+		elif ((E_ON[gi] == to)); then
+			cli_same "$n is already $( ((to)) && printf on || printf off)"
+		elif ((E_NN[gi] > 1)); then
+			cli_bad "line ${E_LN[$gi]} also holds other names, which would go ${v/add/on} too: use the tool"
+		else do_toggle; fi
+	elif [[ $v != remove ]] && group_index "$n"; then
+		ready && group_toggle "$GX" "$v"
+	else
+		cli_bad "no entry named \"$n\"${ip:+ at $ip} (see --list)"
+	fi
+}
+
 print_plain() {
 	local i n g st
 	hosts_default
@@ -2850,6 +2920,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
 # --- Main -------------------------------------------------------------------
@@ -2900,6 +2971,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
+		;;
+	"") ;;
+	*)
+		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli hosts "$@"
+			exit $?
+		fi
+		printf 'hosts: unknown argument "%s" (see --help)\n' "$1" >&2
+		exit 2
 		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then

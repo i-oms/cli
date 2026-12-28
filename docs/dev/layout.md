@@ -161,6 +161,12 @@ tools/
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
+    └── fleet/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/sshkeys.sh, lib/fleet.sh); --check runner
+        ├── state.conf      the last results per host; git-ignored (the host list is hosts.conf at the root)
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        └── frames.sh       frame fixtures for check-frames.sh (see §6)
     └── wsl/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh)

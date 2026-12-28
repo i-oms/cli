@@ -124,6 +124,87 @@ toolbox ssl --list --json | jq '.certificates[] | {name, days_left}'
 - `net --list --json` probes nothing: its checks carry the last results the
   tool stored. `proc` lists every process, not only the top ones.
 
+## Actions from scripts
+
+Some keys also work as a command, with the same safety checks:
+
+```sh
+toolbox services restart nginx
+toolbox docker stop web
+toolbox nginx enable shop.example.com --yes
+toolbox firewall deny 8080/tcp --dry-run    # show it, change nothing
+```
+
+| Tool | Actions | Good to know |
+| --- | --- | --- |
+| `services` | `start` `stop` `restart` `reload` `enable` `disable` NAME | a core service needs `--yes`; stopping sshd needs `--confirm` with its name |
+| `docker` | `start` `stop` `restart` `kill` `remove` CONTAINER | containers only; `kill` and `remove` need `--yes`; anonymous volumes are kept |
+| `nginx` | `enable` `disable` SITE, `test`, `reload`, `start`, `stop` | `enable` and `disable` need `--yes` and reload nginx when its test passes |
+| `ssl` | `renew` CERTIFICATE | only when it is due; not for certificates with hand-made TXT records |
+| `backup` | `run` JOB, `verify` JOB [SNAPSHOT] | the same as `--run` and `--verify` |
+| `cron` | `run` `pause` `resume` JOB | a tag, `"line 3"`, a timer or a Windows task; `run` exits with the job's code |
+| `firewall` | `allow` `deny` `delete` PORT[/PROTO] [FROM], `keep` | tcp when no protocol is given; need `--yes`; see the undo timer below |
+| `hosts` | `add` ADDRESS NAME, `remove` `on` `off` NAME [ADDRESS], `profile` NAME, `flush` | `on` and `off` take a group too; `remove` and `profile` need `--yes`; a line that also holds other names is refused, except by `remove` |
+| `users` | `lock` `unlock` USER | `lock` needs `--yes` and also stops SSH key logins |
+| `ssh` | `test` HOST | exits 1 when the login does not work |
+| `vpn` | `up` `down` TUNNEL | `down` needs `--yes`, or `--confirm` with its name when your session uses it |
+| `db` | `dump` SERVER [DATABASE] | into `DB_DUMP_DIR`; the whole server without a database |
+
+- In a terminal it asks what the tool would ask. In cron or CI nobody can answer,
+  so say it up front: `--yes` for a yes / no question, `--confirm NAME` where the
+  tool wants a name typed. A missing one is refused and named.
+- `--yes` answers only what you asked for. Follow-ups such as "also remove its
+  volumes?" get a no.
+- Exit code: the command's own; 2 when nothing was done (wrong name, a missing
+  flag, [read-only mode](#dry-run-and-read-only-mode)). Asking for what is already
+  so exits 0. After a refusal nothing was changed.
+- On a [production machine](#production-machines) a yes also needs
+  `--confirm HOSTNAME`.
+- Without a terminal `sudo` cannot ask for a password: run the script as root or
+  allow the command without one.
+- **Firewall undo timer.** A change that could lock you out undoes itself after
+  about a minute (`FW_ROLLBACK`). Without a terminal, confirm it with a second
+  command over a connection that still works: `toolbox firewall keep`. Until then
+  the next change is refused.
+
+## Other machines over SSH
+
+Put `@host` before any command to run it on a machine you can `ssh` to. Nothing
+has to be installed there except `bash` and `tar`:
+
+```sh
+toolbox @web1                              # the whole toolbox, on web1
+toolbox @web1 docker                       # one tool
+toolbox @deploy@web1 services restart nginx
+toolbox @web1,web2,db1 services --check    # several at once: --list and --check
+toolbox @tag:web disk --check              # every host with that tag
+toolbox @web1 --clean                      # remove the copy again
+```
+
+- `host` is what you would give to `ssh`: a name from `~/.ssh/config` (port, key
+  and jump host go there) or `user@host`. In the toolbox, <kbd>@</kbd> asks for one.
+- The first call copies the program files to `~/.cache/cli-toolbox` there (about
+  1 MB); later calls copy only after an update. **Your settings, connections,
+  tokens and other data are never copied.**
+- Tags come from `hosts.conf`, the list of the [`fleet`](tools.md#fleet-all-your-machines-over-ssh)
+  tool, which also shows the health of all of them; `@tag:all` is every host.
+- What you set up there (backup jobs, for example) is stored there and survives
+  updates. A program file you edited there is kept as `FILE.edited` when a new
+  version replaces it. `--clean` lists all of it and asks first. Cron lines that
+  use the copy are listed too, but they stay: remove them with `crontab -e`.
+- The header shows `@host`. Dry-run, read-only mode and your `prod=` list apply
+  there too, matched with the name you typed and the machine's own name.
+- The exit code is the remote command's; 255 means no connection and 92 that the
+  machine cannot run the toolbox (with `--check` both are 3). With several hosts it is the worst one, and hosts that ask for a
+  password or an unknown host key fail instead of asking.
+- With a password instead of a key, `ssh` asks once per connection: once normally,
+  three times when files are sent.
+- Windows machines work only with Git Bash as their SSH shell. Programs that only
+  a login shell finds (Homebrew on a Mac, for example) may show up as missing.
+- The action log is kept on the machine where the command ran.
+- Stopping a call to several hosts ends the connections; a command that already
+  runs there may still finish.
+
 ## Checks for cron and monitoring
 
 `--check` looks once, prints only what is wrong, and says how bad it is with
@@ -152,6 +233,7 @@ toolbox disk --check --quiet || echo "look at the disks"
 | `vpn`      | a tunnel that should be up is down                                                                     | a keepalive peer silent for `VPN_STALE` minutes                      | `VPN_STALE=15`                                                                                                              |
 | `runners`  | failed, or its service is stopped                                                                      |                                                                      |                                                                                                                             |
 | `cron`     | the daemon is stopped, a recorded job or a timer failed its last run                                   | a job line with a problem, a Windows task with a failing last result |                                                                                                                             |
+| `fleet`    | a host is critical, or gives no answer                                                                 | a host has warnings                                                  | `FLEET_TMO=90` (seconds)                                                                                                    |
 
 Name one or more things to check only those; a name that does not exist is
 "unknown", never "ok". Add `--json` for one JSON object and
