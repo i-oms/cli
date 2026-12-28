@@ -95,10 +95,11 @@ H_BK=() H_NAME=() H_VER=() H_HOW=()                              # held
 T_BK=() T_WHEN=() T_ACT=() T_N=() T_CMD=() T_PK=() T_ID=()       # history
 Y_KEY=() Y_VAL=() Y_CODE=() Y_NOTE=()                            # system
 O_BK=() O_NAME=()                                                # orphans
-NSEC=0 NPATCH=0 NERR=0 STALE="" REBOOT=""
+NSEC=0 NPATCH=0 NERR=0 STALE="" REBOOT="" RBS=""
+SECU="" WARNS="" # why security is unknown; what a manager left out
 NOW0=0 # epoch when SECONDS was 0
 if [[ -n ${EPOCHSECONDS:-} ]]; then NOW0=$((EPOCHSECONDS - SECONDS)); else NOW0=$(($(date +%s) - SECONDS)); fi
-NUM() { [[ ${!1:-} =~ ^[0-9]{1,6}$ ]] || printf -v "$1" '%s' "$2"; }
+NUM() { if [[ ${!1:-} =~ ^[0-9]{1,6}$ ]]; then printf -v "$1" '%s' "$((10#${!1}))"; else printf -v "$1" '%s' "$2"; fi; }
 NUM UPD_WARN 50
 NUM UPD_SEC_CRIT 20
 NUM UPD_STALE 14
@@ -128,9 +129,11 @@ lists_at() { # bk : when its package lists were downloaded; "live" = it asks its
 	}
 	case $1 in
 	apt)
-		# No index at all (a fresh container): never downloaded.
+		# No index at all (a fresh container): never downloaded. The change time (not
+		# the server's date) moves when apt has checked the file, the folders also
+		# when every download failed.
 		set -- /var/lib/apt/lists/*Release
-		[[ -e $1 ]] && newest /var/lib/apt/lists/partial /var/lib/apt/lists "$@"
+		[[ -e $1 ]] && stat -c %Z "$@" 2>/dev/null | sort -n | tail -n 1
 		;;
 	dnf | yum) newest /var/cache/dnf/*.solv /var/cache/libdnf5/*/solv/*.solv /var/cache/libdnf5/*/repodata /var/cache/yum/*/*/*/repomd.xml ;;
 	apk) newest /var/cache/apk/APKINDEX* /etc/apk/cache/APKINDEX* ;;
@@ -212,6 +215,7 @@ h_put() { # bk name version how
 
 held_of() { # bk : what an upgrade skips
 	local l a b c f=$TD/$1.held n=""
+	local -a w
 	[[ -r $f ]] || return 0
 	while IFS= read -r l; do
 		l=${l%$'\r'}
@@ -229,10 +233,14 @@ held_of() { # bk : what an upgrade skips
 				h_put "$1" "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]%.\*}" versionlock
 			fi
 			;;
-		apk) [[ $l == *[\<\>=~]* ]] && h_put apk "${l%%[<>=~]*}" "${l#"${l%%[<>=~]*}"}" /etc/apk/world ;;
+		# Only NAME=VERSION; a range (< > ~) still upgrades within it.
+		apk) [[ $l =~ ^[^\<\>=~]+=[^~] ]] && h_put apk "${l%%[<>=~]*}" "${l#"${l%%[<>=~]*}"}" /etc/apk/world ;;
 		pacman)
 			[[ $l =~ ^[[:space:]]*(IgnorePkg|IgnoreGroup)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
-			for a in ${BASH_REMATCH[2]}; do h_put pacman "$a" "" "${BASH_REMATCH[1]}"; done
+			n=${BASH_REMATCH[1]}
+			read -r -a w <<<"${BASH_REMATCH[2]}"
+			for a in ${w[@]+"${w[@]}"}; do h_put pacman "$a" "" "$n"; done
+			n=""
 			;;
 		zypper)
 			IFS='|' read -r a b c _ <<<"$l"
@@ -391,6 +399,7 @@ scan_job() { # -> scan lines on stdout
 		case $bk in
 		apt)
 			cap apt.held apt-mark showhold
+			cap apt.full env LC_ALL=C apt-get -s -o Debug::NoLocking=true --ignore-hold dist-upgrade
 			cap apt.orphans env LC_ALL=C apt-get -s -o Debug::NoLocking=true autoremove
 			cap apt.auto apt-config dump APT::Periodic::Unattended-Upgrade
 			cap apt.ver apt-get --version
@@ -405,11 +414,13 @@ scan_job() { # -> scan lines on stdout
 			;;
 		apk)
 			cap apk.held cat /etc/apk/world
+			cap apk.full apk upgrade -s --cache-max-age 9999999 # minutes: no download
 			cap apk.ver apk --version
 			;;
 		pacman)
 			cap pacman.held cat /etc/pacman.conf
-			cap pacman.orphans pacman -Qtdq
+			# What only they need goes with them, so it is on the list too.
+			cap pacman.orphans sh -c 'q=$(pacman -Qtdq) || exit 0; pacman -Rs --print --print-format %n $q'
 			cap pacman.ver pacman --version
 			;;
 		brew)
@@ -445,7 +456,33 @@ scan_job() { # -> scan lines on stdout
 			[[ -r $TD/$bk.pending.err ]] && while IFS= read -r i; do [[ -n ${i//[[:space:]]/} ]] && err=${i//|/!}; done <"$TD/$bk.pending.err"
 		fi
 		rc_of "$bk.sec"
-		[[ $RCN == 0 || $RCN == 100 ]] && pk_read_sec "$bk" <"$TD/$bk.sec"
+		if [[ $RCN == 0 || $bk$RCN == zypper100 ]]; then
+			pk_read_sec "$bk" <"$TD/$bk.sec"
+		elif [[ -z $err ]] && pk_sec_cmd "$bk"; then
+			i="the security query failed (exit code $RCN)"
+			[[ $RCN == 5 ]] && i="the repositories publish no security advisories"
+			[[ $RCN == 5 && ${#PK_NAME[@]} == 0 ]] || printf 'S|%s|%s\n' "$bk" "$i"
+		fi
+		rc_of "$bk.full"
+		if ((RCN == 0)); then
+			pk_read_kept "$bk" <"$TD/$bk.full"
+		elif [[ $bk == apk && -z $err && -r $TD/apk.full ]]; then
+			i="apk cannot work out an upgrade (exit code $RCN)"
+			while IFS= read -r at; do [[ $at == *breaks:* ]] && i="apk cannot work out an upgrade:${at#*breaks:}"; done < <(cat "$TD/apk.full" "$TD/apk.full.err" 2>/dev/null)
+			printf 'W|apk|%s\n' "${i//|/!}"
+		fi
+		[[ $bk == zypper && -z $err ]] && while IFS= read -r at; do
+			[[ $at == *"metadata expired"* ]] && y "zypper source" expired y "${at#Warning: }: it may get no updates any more"
+		done <"$TD/zypper.pending"
+		# A repository that was left out hides updates, and the exit code is 0.
+		[[ -z $err && -r $TD/$bk.pending.err ]] && while IFS= read -r at; do
+			case $at in *"gnoring repositor"* | *[Ff]"ailed loading"* | *[Ff]"ailed to "* | *[Ss]kipping* | *"no cache for"*)
+				i=${at//|/!}
+				printf 'W|%s|%s\n' "$bk" "${i//[[:cntrl:]]/ }"
+				break
+				;;
+			esac
+		done <"$TD/$bk.pending.err"
 		# rpm knows the installed versions that dnf does not print.
 		if [[ $bk == dnf || $bk == yum ]] && ((${#PK_NAME[@]})); then
 			[[ -n $FX ]] || rpm -q --qf '%{NAME}.%{ARCH}|%{EVR}\n' "${PK_NAME[@]}" >"$TD/$bk.old" 2>/dev/null
@@ -479,7 +516,7 @@ scan_apply() { # stdin: scan_job output
 	T_BK=() T_WHEN=() T_ACT=() T_N=() T_CMD=() T_PK=() T_ID=()
 	Y_KEY=() Y_VAL=() Y_CODE=() Y_NOTE=()
 	O_BK=() O_NAME=()
-	NSEC=0 NPATCH=0 NERR=0 STALE="" REBOOT=""
+	NSEC=0 NPATCH=0 NERR=0 STALE="" REBOOT="" RBS="" SECU="" WARNS=""
 	while IFS='|' read -r k a b c d e f g; do
 		case $k in
 		B)
@@ -487,6 +524,11 @@ scan_apply() { # stdin: scan_job output
 			[[ -n $c ]] && NERR=$((NERR + 1))
 			;;
 		N) NPATCH=${b//[!0-9]/} ;;
+		S) SECU+="${SECU:+; }$a: $b" ;;
+		W)
+			WARNS+="${WARNS:+; }$a: $b"
+			Y_KEY+=("$a warning") Y_VAL+=(incomplete) Y_CODE+=(y) Y_NOTE+=("$b")
+			;;
 		P)
 			P_BK+=("$a") P_NAME+=("$b") P_OLD+=("$c") P_NEW+=("$d") P_SRC+=("$e") P_SEC+=("$f") P_FLAG+=("$g")
 			[[ $f == 1 ]] && NSEC=$((NSEC + 1))
@@ -495,11 +537,15 @@ scan_apply() { # stdin: scan_job output
 		T) T_BK+=("$a") T_WHEN+=("$b") T_ACT+=("$c") T_N+=("$d") T_CMD+=("$e") T_PK+=("$f") T_ID+=("$g") ;;
 		Y)
 			Y_KEY+=("$a") Y_VAL+=("$b") Y_CODE+=("$c") Y_NOTE+=("$d")
-			[[ $a == restart && $b == needed ]] && REBOOT=$d
+			case $a:$b in
+			restart:needed) REBOOT=$d RBS=1 ;;
+			"restart:not needed") RBS=0 ;;
+			esac
 			;;
 		O) O_BK+=("$a") O_NAME+=("$b") ;;
 		esac
 	done
+	[[ -n $SECU ]] && Y_KEY+=(security) Y_VAL+=(unknown) Y_CODE+=(y) Y_NOTE+=("$SECU")
 	NPATCH=${NPATCH:-0}
 	((NPATCH > NSEC)) && NSEC=$NPATCH
 	# scoop says "held" on the pending row only.
@@ -712,7 +758,7 @@ build_details() { # [visible rows]
 		sensitive "${P_NAME[$i]}" && dl_wrap "$YE" "This machine's access depends on it: $SV."
 		case $SS in
 		held) dl_wrap "$DI" "It is on the held list and stays as it is. H takes it off." ;;
-		"held back") dl_wrap "$DI" "Its manager leaves it out of an upgrade of everything (new dependencies, a staged rollout or a pin). u names it." ;;
+		"held back") dl_wrap "$DI" "Its manager leaves it out of an upgrade of everything (it conflicts with something, a staged rollout or a pin). u tries it alone; it never removes another package for it." ;;
 		esac
 		((NMARK)) && dl_wrap "$A" "$NMARK marked: u upgrades those."
 		cta_mark
@@ -785,7 +831,7 @@ sheet_legend() {
 
 sheet_counts() {
 	CNP="${COUNT} shown"
-	((SHEET == 0)) && CNP+="  ·  ${NSEC} security"
+	((SHEET == 0)) && if [[ -n $SECU ]]; then CNP+="  ·  security unknown"; else CNP+="  ·  ${NSEC} security"; fi
 	((NMARK)) && CNP+="  ·  ${NMARK} marked"
 	return 0
 }
@@ -822,6 +868,11 @@ render() { sheet_render; }
 cmd_label() { # cmd… -> SHOWN, as the user would type it
 	local w
 	SHOWN=""
+	case $1 in
+	apt_names) shift && set -- as_root "${APT[@]}" --no-remove install --only-upgrade "$@" ;;
+	zyp) shift && set -- as_root zypper -n "$@" ;;
+	apt_lists) set -- as_root apt-get update ;;
+	esac
 	if [[ $1 == as_root ]]; then
 		shift
 		[[ -n $SUDO ]] && SHOWN="sudo "
@@ -917,13 +968,64 @@ ask_change() { # question name… : list them, name what could cut this session 
 APT=(env DEBIAN_FRONTEND=noninteractive UCF_FORCE_CONFFOLD=1 apt-get -y -o DPkg::Lock::Timeout=60
 	-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 
+# apt marks a package that is named as installed by hand; it would never become an
+# orphan. --no-remove: an upgrade that needs a removal stops with an error.
+apt_names() { # name…
+	local rc
+	local -a auto=()
+	read -r -d '' -a auto < <(apt-mark showauto "$@" 2>/dev/null)
+	as_root "${APT[@]}" --no-remove install --only-upgrade "$@"
+	rc=$?
+	((${#auto[@]})) && { as_root apt-mark auto "${auto[@]}" >/dev/null || rc=1; }
+	return "$rc"
+}
+
+# zypper: 102 = done, a restart is needed; 103 = it updated itself first, go on.
+zyp() { # args…
+	local rc
+	as_root zypper -n "$@"
+	rc=$?
+	if ((rc == 103)); then
+		as_root zypper -n "$@"
+		rc=$?
+	fi
+	((rc == 102)) && printf '\n  %sIt is done, and a restart is needed.%s\n' "$YE" "$R" && rc=0
+	return "$rc"
+}
+
+# apt says "done" when every download failed; the answer is in the text.
+apt_lists() {
+	as_root sh -c 'f=$(mktemp) || exit 1
+LC_ALL=C apt-get -o APT::Update::Error-Mode=any update 2>&1 | tee "$f"
+! grep -Eq "^(E:|Err:|W: (Failed to fetch|Some index files))" "$f"
+r=$?
+rm -f "$f"
+exit $r'
+}
+
+installed_p() { # bk name : 0 yes, 1 no, 2 cannot say
+	case $1 in
+	apt) dpkg-query -W -f '${Status}\n' "$2" 2>/dev/null | grep -q ' installed$' ;;
+	dnf | yum | zypper) rpm -q -- "$2" >/dev/null 2>&1 ;;
+	apk) apk info -e "$2" >/dev/null 2>&1 ;;
+	pacman) pacman -Qq -- "$2" >/dev/null 2>&1 ;;
+	*) return 2 ;;
+	esac
+}
+
+brew_root() { [[ $1 == brew && ${EUID:-1} == 0 ]] && UW="Homebrew refuses to run as root"; }
+
+up_run() { # cmd… : run_shown -> URC (something failed), UOK (something worked)
+	if run_shown "$@"; then UOK=1; else URC=1; fi
+}
+
 up_cmd() { # bk all|sec|names [name…] -> UC ; 1 and UW, why not
 	local bk=$1 how=$2
 	shift 2
 	UC=() UW=""
 	case $bk:$how in
 	apt:all) UC=(as_root "${APT[@]}" --with-new-pkgs upgrade) ;;
-	apt:*) UC=(as_root "${APT[@]}" install --only-upgrade "$@") ;;
+	apt:*) UC=(apt_names "$@") ;;
 	dnf:all | yum:all) UC=(as_root "$bk" -y upgrade) ;;
 	dnf:sec | yum:sec) UC=(as_root "$bk" -y upgrade --security) ;;
 	dnf:names | yum:names) UC=(as_root "$bk" -y upgrade "$@") ;;
@@ -931,9 +1033,9 @@ up_cmd() { # bk all|sec|names [name…] -> UC ; 1 and UW, why not
 	apk:names) UC=(as_root apk upgrade "$@") ;;
 	pacman:all) UC=(as_root pacman -Su --noconfirm) ;;
 	pacman:names) UW="Arch does not support upgrading single packages: U upgrades everything" ;;
-	zypper:all) UC=(as_root zypper -n update) ;;
-	zypper:sec) UC=(as_root zypper -n patch --category security) ;;
-	zypper:names) UC=(as_root zypper -n update "$@") ;;
+	zypper:all) UC=(zyp update) ;;
+	zypper:sec) UC=(zyp patch --category security) ;;
+	zypper:names) UC=(zyp update "$@") ;;
 	brew:all) UC=(env HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade) ;;
 	brew:names) UC=(env HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade "$@") ;;
 	winget:all) UC=(winget upgrade --all --include-unknown --accept-source-agreements --accept-package-agreements --disable-interactivity) ;;
@@ -944,7 +1046,7 @@ up_cmd() { # bk all|sec|names [name…] -> UC ; 1 and UW, why not
 	choco:names) UC=(choco upgrade "$@" -y) ;;
 	*:sec) UW="$bk does not say which updates are security updates" ;;
 	esac
-	[[ $bk == brew && ${EUID:-1} == 0 ]] && UC=() UW="Homebrew refuses to run as root"
+	brew_root "$bk" && UC=()
 	((${#UC[@]}))
 }
 
@@ -965,7 +1067,7 @@ up_names() { # bk name… : upgrade these (open action screen) -> URC
 	if [[ $bk == winget ]]; then # one id per call
 		for n; do
 			up_cmd winget names "$n"
-			run_shown "${UC[@]}" || URC=1
+			up_run "${UC[@]}"
 		done
 		return 0
 	fi
@@ -974,13 +1076,15 @@ up_names() { # bk name… : upgrade these (open action screen) -> URC
 		URC=1
 		return 0
 	fi
-	run_shown "${UC[@]}" || URC=1
+	up_run "${UC[@]}"
 }
 
 up_close() { # what : the closing line of an upgrade
 	if ((URC)); then
 		cli_done 1
-		term_close "$1, but not everything worked (see above)" "$RE"
+		if ((UOK)); then
+			term_close "$1, but not everything worked (see above)" "$RE"
+		else term_close "that did not work (see above)" "$RE"; fi
 	else term_close "$1" "$GR"; fi
 }
 
@@ -1014,7 +1118,7 @@ do_upgrade() { # u : the marked packages, or the selected one
 		term_close "unchanged"
 		return
 	fi
-	URC=0
+	URC=0 UOK=0
 	for bk in "${B_BK[@]}"; do
 		names=()
 		for i in "${pick[@]}"; do [[ ${P_BK[$i]} == "$bk" ]] && names+=("${P_NAME[$i]}"); done
@@ -1042,14 +1146,15 @@ do_all() { # U
 		return
 	fi
 	term_open "Upgrade everything: ${#all[@]}"
+	printf '  New packages that these need are installed with them.\n\n'
 	if ! ask_change "Upgrade all ${#all[@]}?" "${all[@]}"; then
 		term_close "unchanged"
 		return
 	fi
-	URC=0
+	URC=0 UOK=0
 	for bk in "${bks[@]}"; do
 		if up_cmd "$bk" all; then
-			run_shown "${UC[@]}" || URC=1
+			up_run "${UC[@]}"
 		else
 			printf '  %s%s%s\n\n' "$YE" "$UW" "$R"
 			URC=1
@@ -1061,7 +1166,7 @@ do_all() { # U
 
 do_security() { # S
 	local i bk
-	local -a names=() bks=()
+	local -a names=() bks=() mine=()
 	need_idle || return
 	for ((i = 0; i < ${#P_NAME[@]}; i++)); do
 		[[ ${P_SEC[$i]} == 1 ]] && ! held_p "$i" || continue
@@ -1069,7 +1174,11 @@ do_security() { # S
 		[[ " ${bks[*]:-} " == *" ${P_BK[$i]} "* ]] || bks+=("${P_BK[$i]}")
 	done
 	((NPATCH)) && bks+=(zypper)
-	if ((! ${#bks[@]})); then
+	if ((! ${#bks[@]})) && [[ -n $SECU ]]; then
+		toast "security updates are unknown: $SECU" "$RE"
+		cli_done 1
+		return
+	elif ((! ${#bks[@]})); then
 		for bk in ${B_BK[@]+"${B_BK[@]}"}; do case $bk in apt | dnf | yum | zypper) i=known ;; esac done
 		if [[ $i == known ]]; then cli_same "no security update is pending"; else
 			toast "${B_BK[*]:-no manager} does not say which updates are security updates" "$YE"
@@ -1083,9 +1192,11 @@ do_security() { # S
 		term_close "unchanged"
 		return
 	fi
-	URC=0
+	URC=0 UOK=0
 	for bk in "${bks[@]}"; do
-		up_cmd "$bk" sec ${names[@]+"${names[@]}"} && { run_shown "${UC[@]}" || URC=1; }
+		mine=()
+		for ((i = 0; i < ${#P_NAME[@]}; i++)); do [[ ${P_BK[$i]} == "$bk" && ${P_SEC[$i]} == 1 ]] && ! held_p "$i" && mine+=("${P_NAME[$i]}"); done
+		up_cmd "$bk" sec ${mine[@]+"${mine[@]}"} && up_run "${UC[@]}"
 	done
 	up_close "security updates installed"
 }
@@ -1110,6 +1221,7 @@ hold_cmd() { # bk on|off name -> UC ; 1 and UW
 	apk:*) UW="apk has no hold: put NAME=VERSION in /etc/apk/world" ;;
 	pacman:*) UW="pacman has no hold command: edit IgnorePkg in /etc/pacman.conf" ;;
 	esac
+	brew_root "$1" && UC=()
 	((${#UC[@]}))
 }
 
@@ -1137,6 +1249,13 @@ hold_name() { # bk name on|off
 		cli_done 1
 		return
 	fi
+	# dnf and zypper lock any name and call it done: a typo would protect nothing.
+	installed_p "$1" "$2"
+	if (($? == 1)) && [[ $3 == on ]]; then
+		toast "$2 is not installed ($1)" "$RE"
+		cli_done 1
+		return
+	fi
 	if [[ $3 == on ]]; then term_open "Hold $2"; else term_open "Release $2"; fi
 	[[ $3 == on ]] && printf '  While it is held it gets no updates, security updates included.\n\n'
 	if ! confirm_yes "  $([[ $3 == on ]] && printf Hold || printf Release) it? [y/N] "; then
@@ -1156,10 +1275,14 @@ do_refresh() { # F : the only step that downloads
 		term_close "unchanged"
 		return
 	fi
-	URC=0
+	URC=0 UOK=0
 	for bk in ${B_BK[@]+"${B_BK[@]}"}; do
+		if brew_root "$bk"; then
+			printf '  %s%s%s\n\n' "$YE" "$UW" "$R"
+			continue
+		fi
 		case $bk in
-		apt) UC=(as_root apt-get update) ;;
+		apt) UC=(apt_lists) ;;
 		dnf) UC=(as_root dnf makecache --refresh) ;;
 		yum) UC=(as_root yum makecache) ;;
 		apk) UC=(as_root apk update) ;;
@@ -1170,7 +1293,7 @@ do_refresh() { # F : the only step that downloads
 		scoop) UC=(scoop update) ;;
 		*) continue ;; # choco asks its source every time
 		esac
-		run_shown "${UC[@]}" || URC=1
+		up_run "${UC[@]}"
 	done
 	up_close "package lists downloaded"
 }
@@ -1190,7 +1313,7 @@ do_orphans() { # d
 		term_close "unchanged"
 		return
 	fi
-	URC=0
+	URC=0 UOK=0
 	for bk in "${B_BK[@]}"; do
 		mine=()
 		for ((i = 0; i < ${#O_NAME[@]}; i++)); do [[ ${O_BK[$i]} == "$bk" ]] && mine+=("${O_NAME[$i]}"); done
@@ -1198,12 +1321,17 @@ do_orphans() { # d
 		case $bk in
 		apt) UC=(as_root "${APT[@]}" autoremove) ;;
 		dnf | yum) UC=(as_root "$bk" -y autoremove) ;;
-		pacman) UC=(as_root pacman -Rns --noconfirm "${mine[@]}") ;;
+		pacman) UC=(as_root pacman -R --noconfirm "${mine[@]}") ;; # exactly these
 		zypper) UC=(as_root zypper -n remove "${mine[@]}") ;;
 		brew) UC=(brew autoremove) ;;
 		*) continue ;;
 		esac
-		run_shown "${UC[@]}" || URC=1
+		if brew_root "$bk"; then
+			printf '  %s%s%s\n\n' "$YE" "$UW" "$R"
+			URC=1
+			continue
+		fi
+		up_run "${UC[@]}"
 	done
 	up_close "orphans removed"
 }
@@ -1356,7 +1484,7 @@ cli_verb() { # one of tool.conf's verbs= (act_cli, lib/tui.sh)
 	fi
 	case $v in
 	refresh) do_refresh ;;
-	upgrade-all | upgrade-security | upgrade)
+	upgrade-all | upgrade-security)
 		if ((NERR)); then # nothing pending is not the same as no answer
 			for ((i = 0; i < ${#B_BK[@]}; i++)); do [[ -n ${B_ERR[$i]} ]] && toast "${B_BK[$i]} gave no answer: ${B_ERR[$i]}" "$RE"; done
 			cli_done 1
@@ -1380,7 +1508,20 @@ cli_verb() { # one of tool.conf's verbs= (act_cli, lib/tui.sh)
 				cli_done 1
 				return
 			done
-			cli_same "no update is pending for $n"
+			for ((i = 0; i < ${#B_BK[@]}; i++)); do
+				[[ -z $bk || $bk == "${B_BK[$i]}" ]] || continue
+				if [[ -n ${B_ERR[$i]} ]]; then
+					toast "${B_BK[$i]} gave no answer: ${B_ERR[$i]}" "$RE"
+					cli_done 1
+					return
+				fi
+				installed_p "${B_BK[$i]}" "$n"
+				case $? in 1) ((hit == -1)) && hit=-2 ;; *) hit=-3 ;; esac
+			done
+			if ((hit == -2)); then
+				toast "$n is not installed" "$RE"
+				cli_done 1
+			else cli_same "no update is pending for $n"; fi
 		elif cli_sel "$hit"; then
 			do_upgrade
 			[[ $TOASTC == "$YE" ]] && ((! GATE_HIT && ! CLI_RAN)) && cli_done 1
@@ -1419,11 +1560,14 @@ tool_check() { # --check [NAME]… : lib/check.sh holds the contract
 			ck_add crit security "$NSEC security updates"
 		elif ((NSEC)); then
 			ck_add warn security "$NSEC security update$( ((NSEC > 1)) && printf s)"
+		elif [[ -n $SECU ]]; then
+			ck_add unknown security "$SECU"
 		elif [[ " ${B_BK[*]} " == *" apt "* || " ${B_BK[*]} " == *" dnf "* || " ${B_BK[*]} " == *" yum "* || " ${B_BK[*]} " == *" zypper "* ]]; then
 			ck_add ok security "none"
-		else ck_add ok security "${B_BK[*]} does not mark security updates"; fi
+		else ck_add na security "${B_BK[*]} does not mark security updates"; fi
 		if ((n >= UPD_WARN && UPD_WARN)); then ck_add warn pending "$n updates"; else ck_add ok pending "$n updates"; fi
-		if [[ -n $REBOOT ]]; then ck_add warn reboot "$REBOOT"; else ck_add ok reboot "no sign that one is needed"; fi
+		if [[ -n $REBOOT ]]; then ck_add warn reboot "$REBOOT"; elif [[ $RBS == 0 ]]; then ck_add ok reboot "no sign that one is needed"; else ck_add na reboot "this system does not say whether one is needed"; fi
+		[[ -n $WARNS ]] && ck_add unknown pending "incomplete: $WARNS"
 		if [[ $STALE == *never* ]]; then ck_add unknown lists "$STALE"; elif [[ -n $STALE ]]; then ck_add warn lists "$STALE"; else ck_add ok lists "recent"; fi
 	fi
 	ck_end
@@ -1434,7 +1578,9 @@ print_json() { # --list --json
 	need_libs --json || return 1
 	scan_now
 	js_open updates
-	js_val security# "$NSEC" restart_needed? "$([[ -n $REBOOT ]] && printf 1 || printf 0)"
+	i=$NSEC
+	((NSEC == 0)) && [[ -n $SECU || ! " ${B_BK[*]:-} " =~ \ (apt|dnf|yum|zypper)\  ]] && i=""
+	js_val security# "$i" restart_needed? "$RBS"
 	js_table managers
 	for ((i = 0; i < ${#B_BK[@]}; i++)); do js_row name "${B_BK[$i]}" lists "${B_AT[$i]}" error "${B_ERR[$i]}"; done
 	js_table pending
@@ -1460,7 +1606,7 @@ print_plain() {
 		printf '  no package manager found\n\n'
 		return 0
 	fi
-	printf '\n  PENDING (%s, %s security)\n' "${#P_NAME[@]}" "$NSEC"
+	printf '\n  PENDING (%s, %s security)\n' "${#P_NAME[@]}" "$([[ -n $SECU ]] && ((NSEC == 0)) && printf unknown || printf %s "$NSEC")"
 	SHEET=0
 	build_list
 	for i in ${F_IDX[@]+"${F_IDX[@]}"}; do

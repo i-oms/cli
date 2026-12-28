@@ -167,9 +167,17 @@ tools/
         ├── state.conf      the last results per host; git-ignored (the host list is hosts.conf at the root)
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         └── frames.sh       frame fixtures for check-frames.sh (see §6)
+    └── storage/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/net.sh, lib/dates.sh, lib/files.sh, lib/rows.sh); --check runner
+        ├── backups/        copies of /etc/fstab, 10 kept; git-ignored
+        ├── state/          SMART error counters and when they rose; git-ignored
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         work plan, decisions
     └── system/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/pkgs.sh, lib/net.sh, lib/undo.sh); --check runner
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/pkgs.sh, lib/net.sh, lib/undo.sh, lib/files.sh, lib/rows.sh); --check runner
         ├── backups/        copies of the files it changed, 10 per file; git-ignored
         ├── state/          undo timers of net.* values; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored

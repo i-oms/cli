@@ -34,6 +34,7 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 - [`wsl`: WSL distros (Windows)](#wsl-wsl-distros-windows)
 - [`fleet`: all your machines over SSH](#fleet-all-your-machines-over-ssh)
 - [`updates`: pending package updates](#updates-pending-package-updates)
+- [`storage`: disks, RAID, volumes, mounts and shares](#storage-disks-raid-volumes-mounts-and-shares)
 - [`system`: hostname, clock, kernel, swap and restarts](#system-hostname-clock-kernel-swap-and-restarts)
 - [Add your own](#add-your-own)
 - [What each tool needs](#what-each-tool-needs)
@@ -1291,6 +1292,8 @@ toolbox updates upgrade-security --yes
 ```
 
 Works with apt, dnf, yum, apk, pacman, zypper, brew, winget, scoop and choco.
+It never removes another package to upgrade one, and says "unknown" when a
+manager or a repository did not answer.
 Four sheets: what is pending (security updates first), what is held, what was
 installed and removed before, and the system: how old the package lists are,
 whether a restart is needed, automatic updates, caches and orphans.
@@ -1313,6 +1316,38 @@ whether a restart is needed, automatic updates, caches and orphans.
   says that they do not tell.
 - Arch: only everything at once, single upgrades are not supported there.
 
+## `storage`: disks, RAID, volumes, mounts and shares
+
+```sh
+toolbox storage                   # open the storage sheets
+toolbox storage --check           # for cron: disks, arrays, scrubs, mounts, shares
+toolbox storage fstab-add /dev/sdb1 /srv/data
+toolbox storage extend vg0/data +20G --yes
+```
+
+Seven sheets: devices, SMART, RAID, LVM, mounts, I/O (live) and shares.
+
+| Key                             | What it does                                                             |
+| ------------------------------- | ------------------------------------------------------------------------ |
+| <kbd>Enter</kbd> / <kbd>v</kbd> | what the row offers / the raw output behind the sheet                    |
+| <kbd>t</kbd>                    | mount or unmount; says who uses it when it is busy                       |
+| <kbd>i</kbd>                    | new fstab line, volume, snapshot or NFS mount                            |
+| <kbd>e</kbd> / <kbd>d</kbd>     | edit an fstab line / remove an fstab line or a snapshot                  |
+| <kbd>x</kbd>                    | extend a volume and its file system, or grow a partition into free space |
+| <kbd>R</kbd> / <kbd>c</kbd>     | start or stop a RAID check or scrub / trim an SSD                        |
+| <kbd>T</kbd> / <kbd>U</kbd>     | self-test of a disk, test of `/etc/fstab` / restore a backup of it       |
+
+- A disk can call itself healthy while it dies. The tool also remembers the error
+  counters and warns when one **rises**; an old, steady number is only shown.
+- A new fstab line is tested and mounted at once. If it does not mount, it is taken
+  out again. New lines use the UUID and `nofail`, so a missing disk does not stop
+  the start.
+- A line for `/`, `/boot`, `/usr` and the like needs the mount point typed.
+- Not offered, on purpose: partitioning, `mkfs`, shrinking, removing volumes and
+  taking disks out of an array.
+- Changes are Linux only. Windows shows disks, Storage Spaces, volumes and shares;
+  macOS shows disks, volumes and mounts.
+
 ## `system`: hostname, clock, kernel, swap and restarts
 
 ```sh
@@ -1332,7 +1367,7 @@ Seven sheets: identity, time, kernel, limits, swap, hardware and power.
 | <kbd>i</kbd>                    | add a kernel value, a login limit or a swap file                      |
 | <kbd>d</kbd> / <kbd>U</kbd>     | remove what the tool wrote / restore a backup                         |
 | <kbd>t</kbd> / <kbd>T</kbd>     | NTP or a swap device on and off / test the clock, order of the files  |
-| <kbd>c</kbd>                    | remove old kernels, never the running or the newest one               |
+| <kbd>c</kbd>                    | remove old kernels, never the running one or anything newer           |
 | <kbd>R</kbd>                    | restart or shut down, now or later; cancel a scheduled one            |
 
 - Kernel values go to `/etc/sysctl.d/90-toolbox.conf`, so they are there after a
@@ -1392,6 +1427,7 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
 - `git`: for the `git` (Repos) tool.
 - `ssh`, `tar` and `gzip` here, `bash`, `tar` and `gzip` on the other machines: for the `fleet` tool and `toolbox @host`.
 - One of `apt-get`, `dnf`, `yum`, `apk`, `pacman`, `zypper`, `brew`, `winget`, `scoop`, `choco` (`sudo` for changes on Linux): for the `updates` tool.
+- `lsblk` and `findmnt` (every Linux has them); `smartctl` (smartmontools) for disk health, `lvm2`, `zpool`, `btrfs`, `growpart`, `mount.nfs` where you use them; `sudo` for SMART, LVM and changes: for the `storage` tool.
 - Nothing extra for `system`. It uses `timedatectl`, `chronyc`, `sysctl` and `dmidecode` where they are (`sudo` for changes).
 - `curl` for HTTP checks and the notify hook, `openssl` for certificate
   checks, `docker` for container checks: for the `health` tool. Each is optional.

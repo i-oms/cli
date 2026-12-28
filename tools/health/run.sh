@@ -167,7 +167,7 @@ memory|Memory|proc|hi|85|95|%|lmw|0|0|Memory in use, not counting what the kerne
 swap|Swap|proc|hi|60|90|%|lmw|0|0|Swap (page file) in use. Heavy swap use means memory is short.|Find the process that grew (proc, sorted by memory).
 disk|Disk space|disk|hi|85|95|%|lmw|0|1|How full each real volume is.|Free space with the disk tool: caches, large files, duplicates.
 inodes|Inodes|disk|hi|85|95|%|lm|0|1|Inode use per volume: a volume can be "full" with free space left when it holds too many small files.|Look for folders with huge numbers of files (sessions, caches, mail queues).
-mounts|Mounts|disk|hi|1|-|n|l|0|0|Volumes that fstab mounts read-write but are read-only now (the kernel remounts a failing disk read-only), and fstab entries that are not mounted.|Check dmesg for I/O errors; fsck the volume; mount -a for missing ones.
+mounts|Mounts|storage|hi|1|-|n|l|0|0|Volumes that fstab mounts read-write but are read-only now (the kernel remounts a failing disk read-only), and fstab entries that are not mounted.|Check dmesg for I/O errors; fsck the volume; mount -a for missing ones.
 services|Failed services|services|hi|1|5|n|lmw|0|0|Services that failed, crashed or exited with an error.|Read the journal and restart them in the services tool.
 zombies|Zombie processes|proc|hi|5|50|n|lm|0|0|Ended processes whose parent never collected them.|A few are harmless; many point at a broken parent process.
 hog_mem|Top memory process|proc|hi|50|80|%|lmw|0|0|The one process holding the most memory, as a share of all memory.|Restart or limit it when it keeps growing.
@@ -1644,7 +1644,7 @@ hl_p_updates_linux() {
 		return
 		;;
 	dnf | zypper)
-		if hl_out pkg_sec && [[ ${HRC:-0} == 0 || $bk$HRC == zypper100 ]]; then
+		if hl_out pkg_sec && [[ ${HRC:-0} == 0 || $bk$HRC == zypper100 || $n$HRC == 05 ]]; then
 			pk_read_sec "$bk" <"$HO"
 			sec=$PK_NSEC
 		else

@@ -114,7 +114,7 @@ a run is recorded.
 **Checks** (id: warn / crit, owner tool): `load` 100 / 200 % of the cores
 (Windows: CPU busy now, 95 / -; proc), `memory` 85 / 95 %, `swap` 60 / 90 % (proc),
 `disk`, `inodes` 85 / 95 % per volume (disk), `mounts` (fstab says
-read-write but it is read-only, or not mounted; disk), `services` 1 / 5
+read-write but it is read-only, or not mounted; storage), `services` 1 / 5
 failed (services), `zombies` 5 / 50, `hog_mem` 50 / 80 % of RAM, `hog_cpu`
 90 % of a core (proc), `timesync`, `updates` 50, `updates_sec` 1 / 20,
 `reboot`, `uptime` 180 days, `certs` 21 / 7 days left per certificate (ssl),

@@ -23,7 +23,7 @@ ALLOW='
 # the tool'"'"'s own state, caches and settings
 backup:bk_fail backup:bk_lock backup:bk_log backup:bk_running backup:bk_unlock backup:bk_verify db:q_write health:hl_hist_append
 health:hl_hist_trim health:hl_state_dir health:hl_write_last net:save_conf net:save_state proc:pr_state_dir
-fleet:save_state fleet:state_lock fleet:state_unlock
+fleet:save_state fleet:state_lock fleet:state_unlock storage:save_smart
 # bodies that only run through run_shown / quick / w_root, or after a gate
 backup:bk_manifest cron:ct_backup cron:ct_install db:db_client db:db_sql db:db_tool db:sr_do disk:do_archive
 docker:bulk_stop_paused docker:stop_paused env:backup_file firewall:arm_rollback firewall:do_persist hosts:hf_backup
@@ -31,9 +31,9 @@ runners:do_new runners:new_one runners:pkg_get runners:pkg_unpack runners:rn_as 
 runners:rn_bg_stop runners:rn_svc runners:rn_unit services:win_backup services:win_restart services:win_stop_wait
 ssh:tun_down ssl:acme_manual ssl:acme_tee ssl:ini_write vpn:vp_append_peer vpn:vp_backup vpn:vp_del_peer
 vpn:vp_set_privkey wsl:do_compact wsl:wt_backup wsl:wt_write cron:run_cronlike
-db:sr_http docker:log_helper firewall:do_restore runners:rn_token
+db:sr_http docker:log_helper firewall:do_restore runners:rn_token updates:apt_lists
 # scripts that only read, and checks the user wrote
-health:hl_custom_start vpn:vp_confs system:show_raw
+health:hl_custom_start vpn:vp_confs system:show_raw storage:users_of
 # temp files, and helper processes the function started itself
 backup:bk_verify_file cron:do_restore db:b64 db:db_page_filter db:db_qz db:db_tmp_trap db:dr_rows db:q
 db:q_editor db:q_exec db:sr_doc_fetch db:sr_doc_one db:sr_doc_page db:sr_edit_send db:sr_new_index db:sr_q_exec

@@ -123,7 +123,7 @@ writer in `lib/util.sh`: `js_open tool`, `js_val key value …`, `js_table name`
 **`--check [NAME…] [--quiet] [--json] [--notify CHANNEL]`.** `lib/check.sh`
 holds the contract and the exit codes (0 ok, 1 warning, 2 critical, 3 unknown).
 A tool's `tool_check` calls `ck_begin`, scans once, reports each thing with
-`ck_add` (the healthy ones too: that is how a named thing is known to exist) and
+`ck_add` (`na` for what this system can never tell; the healthy ones too: that is how a named thing is known to exist) and
 ends with `ck_end`. It never asks and needs no terminal. "Could not look" is
 `unknown`, never `ok`. A tool with nothing to check exits 3, because falling
 through to the plain list would exit 0. `check.sh` runs all of them. Two older

@@ -38,7 +38,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
 | C3  | CI: parallel frame checks, live per-tool output, 25-min timeout       | active                                                                    |
-| N1  | New tool `system` (tools/system/)                                     | active                                                                    |
+| N2  | New tool `storage` (tools/storage/)                                   | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -167,40 +167,42 @@ coral and turns every change into a typed-name confirmation. Tests: a
 recording `kubectl` stub + fixtures; live against `kind` or Docker
 Desktop's cluster if one is at hand (say so if not).
 
-**N1 `system`** (`SYS-026`, group system, size L) — active; same steps as above.
+**N2 `storage`** (`STO-027`, group system, size L) — active; same steps as above.
 
-Backends: Linux (`hostnamectl`, `timedatectl`, `chronyc` / `ntpq` /
-`systemd-timesyncd`, `sysctl`, `/proc`, `lsmod`, `sensors`, `dmidecode` as
-root), macOS (`scutil`, `systemsetup`, `sntp`, `sysctl`, `kextstat`,
-`system_profiler`), Windows (`hostname`, `tzutil`, `w32tm`, `systeminfo`,
-one PowerShell CIM call).
+Backends, each optional: `lsblk` / `diskutil` / `Get-Disk`, `smartctl`,
+`mdadm` + `/proc/mdstat`, LVM (`pvs`, `vgs`, `lvs`), `zpool` / `zfs`,
+`btrfs`, `/etc/fstab`, `findmnt`, `exportfs` / `showmount`, `iostat` or
+`/proc/diskstats`, `quota`, Windows Storage Spaces read-only.
 
-Sheets: **identity** (hostname, OS and version, kernel, machine id,
-virtualization, uptime, last boots), **time** (zone, RTC, NTP source, offset,
-servers, sync state), **kernel** (sysctl values that differ from the default
-or from a tuning preset; loaded modules; old kernels that can go), **limits**
-(ulimits, `limits.d`, systemd defaults, file-handle use), **swap** (devices
-and files, use, swappiness), **hardware** (CPU, memory modules, disks,
-network cards, temperatures, fans), **power** (pending reboot and why,
-scheduled shutdown).
+Sheets: **devices** (tree: disk → partition → RAID / LV → filesystem → mount;
+model, serial, size, SMART verdict, temperature, power-on hours, wear),
+**smart** (attributes that matter: reallocated, pending, CRC, NVMe spare and
+wear; self-test log), **raid** (md arrays and ZFS / btrfs pools: state,
+members, sync progress, last scrub), **lvm** (VGs with free extents, LVs,
+snapshots), **mounts** (`fstab` lines against what is mounted: missing,
+not-in-fstab, by-name instead of UUID, options), **io** (per device: read /
+write rate, utilisation, await; refreshed), **shares** (NFS exports and
+mounts, SMB mounts: state, stale handles).
 
-Keys: `e` edit the value (hostname, zone, a sysctl), `i` new (sysctl drop-in
-in `/etc/sysctl.d/90-toolbox.conf`, a swap file, a limits drop-in), `d`
-remove what the tool wrote, `t` NTP on / off · a swap device on / off, `T`
-test (`sysctl --system` dry, an NTP query), `R` reboot / shut down (schedule
-or now), `c` remove old kernels, `v` raw output, `U` restore a backup.
+Keys: `T` SMART self-test (short / long) · `mount -a` dry test (`findmnt
+--verify`), `R` start a scrub / RAID check, `i` new: fstab line (form: UUID
+picked from a list, options presets), LV, LV snapshot, swap file, NFS mount,
+`e` edit a fstab line, `t` mount / unmount, `x` extend: LV + filesystem
+(`lvextend -r`), grow a partition (`growpart`), `c` fstrim, `d` remove what
+the form can make (fstab line, snapshot), `v` raw, `U` restore fstab backup.
 
-Guards: reboot and shutdown want the hostname typed, and over SSH say that
-the session ends; a scheduled reboot can be cancelled (`shutdown -c`). A
-sysctl is applied live first and written to the drop-in only on "keep?" (the
-firewall's undo-timer pattern for `net.*` keys, since they can cut the
-session). Removing a kernel never touches the running or the newest one.
-Swap off is refused when free memory is below the swap in use. Hostname
-change offers to fix `/etc/hosts` through the hosts tool's writer.
+Guards: no partitioning, no `mkfs`, no `pvremove` / `vgremove`, no removing a
+RAID member: those stay in the shell and the tool says so. fstab: backup
+first, `findmnt --verify` (or a parse check) before install, and a line for
+`/`, `/boot` or the toolbox's own filesystem wants the mount point typed.
+Unmount is refused for `/`, the session's working folder and anything a
+running container or service uses (named). Extending wants the new size
+typed and shows free extents; shrinking is not offered.
 
-`--check`: NTP unsynced or offset over N ms, a pending reboot older than N
-days, swap over N %, a temperature over its high mark, file handles over N %.
-health: its time-sync, reboot and uptime findings get `system` as owner.
+`--check`: SMART failing or pre-fail attributes rising, a degraded array or
+pool, a scrub older than N days, an fstab entry not mounted, a stale NFS
+handle, a VG without free space when a thin pool is over N %.
+disk: its volumes sheet gains `O` → storage on that device.
 
 ### S1–S5 — Small additions (each its own short task)
 

@@ -40,9 +40,7 @@ elif [[ $SCRIPT_DIR != /* ]]; then
 fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 ROOT_DIR="${SCRIPT_DIR%/*/*}"
-BACKUP_DIR=${SYS_BACKUPS:-"${SCRIPT_DIR}/backups"}
 STATE_DIR=${SYS_STATE:-"${SCRIPT_DIR}/state"}
-BACKUP_KEEP=10
 FX=${SYS_FIXTURES:-}
 SR=${FX:+$FX/root} # in front of /proc, /sys and /etc: saved copies of them
 TMO=${SYS_TMO:-15}
@@ -54,7 +52,7 @@ SWAP_MARK="# cli-toolbox swap file"
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
-for _l in util check pkgs net undo; do
+for _l in util check pkgs net undo files rows; do
 	# shellcheck disable=SC1090
 	[[ -r ${TUI_LIB%/*}/$_l.sh ]] && . "${TUI_LIB%/*}/$_l.sh"
 done
@@ -69,6 +67,8 @@ NUM SYS_SWAP_CRIT 90
 NUM SYS_FILES_WARN 80
 NUM SYS_ROLLBACK 60
 ((SYS_ROLLBACK >= 10 && SYS_ROLLBACK <= 900)) || SYS_ROLLBACK=60
+# shellcheck disable=SC2034
+WF_DIR=${SYS_BACKUPS:-"${SCRIPT_DIR}/backups"} # lib/files.sh
 # shellcheck disable=SC2034
 UN_DIR=$STATE_DIR UN_SECS=$SYS_ROLLBACK UN_WHAT="kernel settings" UN_KEEP="" # lib/undo.sh
 
@@ -106,10 +106,8 @@ BUSY_MSG=""
 SCAN_MSG=""
 CNT=(0 0 0 0 0 0 0)
 
-# One row: sheet, kind (what can be done with it), key, argument, value, code
-# (g y r d), extra, note. A line of kind "group" is a heading.
-Y_SH=() Y_KIND=() Y_KEY=() Y_ARG=() Y_VAL=() Y_CODE=() Y_X=() Y_NOTE=()
-FACTS="ntp offset reboot reboot_at swap swap_used avail files temp host zone ntpd"
+# The rows and facts: lib/rows.sh.
+FACTS="ntp offset reboot reboot_why reboot_at swap swap_used avail files temp temp_crit host zone ntpd"
 for _l in $FACTS; do printf -v "F_$_l" '%s' ""; done
 NOW0=0 # epoch when SECONDS was 0
 if [[ -n ${EPOCHSECONDS:-} ]]; then NOW0=$((EPOCHSECONDS - SECONDS)); else NOW0=$(($(date +%s) - SECONDS)); fi
@@ -149,44 +147,16 @@ cap() { # name cmd…
 }
 rc_of() { ut_rc "$TD" "$1"; } # name -> RCN
 
-row() { # sheet kind key arg value code [extra] [note]
-	local a o="" n=0
-	for a in "$@"; do
-		if [[ $a == *[[:cntrl:]]* ]]; then a=${a//[[:cntrl:]]/ }; fi
-		[[ $a == *'|'* ]] && a=${a//|/!}
-		o+="${o:+|}$a"
-		n=$((n + 1))
-	done
-	while ((n < 8)); do
-		o+="|"
-		n=$((n + 1))
-	done
-	printf 'Y|%s\n' "$o"
-}
-grp() { row "$1" group "$2" "" "" h; }
-fact() { printf 'F|%s|%s\n' "$1" "$2"; }
-
-rd() { # file -> V, its first line ("" when it cannot be read)
-	V=""
-	[[ -r $1 ]] && { read -r V <"$1"; } 2>/dev/null
-	return 0
-}
-
-when() { # epoch -> V
-	V=$(date -d "@$1" '+%Y-%m-%d %H:%M' 2>/dev/null || date -r "$1" '+%Y-%m-%d %H:%M' 2>/dev/null)
-}
-
-dur() { # seconds -> V
-	local s=$1
-	if ((s >= 86400)); then V="$((s / 86400))d $((s % 86400 / 3600))h"; elif ((s >= 3600)); then V="$((s / 3600))h $((s % 3600 / 60))m"; else V="$((s / 60))m"; fi
-}
-
-ms_of() { # "-1.234ms", "+12us", "0.0012 s" -> MS (whole, no sign; "" = not a time)
-	local t=${1#[-+]} u n f
+ms_of() { # "-1.234ms", "+12us", "0.0012 s", "+2h 3min 4s" -> MS (whole, no sign; "" = not a time)
+	local t=${1#[-+]} n f u v=0 any=""
 	MS=""
-	[[ $t =~ ^([0-9]+)(\.([0-9]+))?[[:space:]]*(ns|us|ms|s|sec|seconds|min)?($|[[:space:]]) ]] || return 0
-	n=$((10#${BASH_REMATCH[1]})) f=${BASH_REMATCH[3]}000 u=${BASH_REMATCH[4]}
-	case $u in ns | us) MS=0 ;; ms) MS=$n ;; min) MS=$((n * 60000)) ;; *) MS=$((n * 1000 + 10#${f:0:3})) ;; esac
+	while [[ $t =~ ^[[:space:]]*([0-9]{1,9})(\.([0-9]+))?[[:space:]]*(ns|us|ms|seconds|sec|min|s|h|d|w)?($|[[:space:]]) ]]; do
+		t=${t#"${BASH_REMATCH[0]}"}
+		n=$((10#${BASH_REMATCH[1]})) f=${BASH_REMATCH[3]}000 u=${BASH_REMATCH[4]} any=1
+		case $u in ns | us) ;; ms) v=$((v + n)) ;; min) v=$((v + n * 60000)) ;; h) v=$((v + n * 3600000)) ;; d) v=$((v + n * 86400000)) ;; w) v=$((v + n * 604800000)) ;; *) v=$((v + n * 1000 + 10#${f:0:3})) ;; esac
+	done
+	[[ -n $any ]] && MS=$v
+	return 0
 }
 
 s_path() { # sysctl key -> SP, its file below /proc/sys ; 1 = no such name
@@ -208,7 +178,7 @@ lin_time() {
 		esac
 	done <"$TD/tdshow"
 	if [[ -z $zone ]]; then
-		rd "$SR/etc/timezone"
+		rw_rd "$SR/etc/timezone"
 		zone=$V
 		[[ -z $zone && -L $SR/etc/localtime ]] && zone=$(readlink "$SR/etc/localtime") && zone=${zone##*zoneinfo/}
 		[[ -z $zone && ! -e $SR/etc/localtime ]] && zone=UTC
@@ -243,33 +213,33 @@ lin_time() {
 			if [[ $l == \** ]]; then sync=yes src=${a_[0]} off="${a_[8]:-}ms"; fi
 		done <"$TD/ntpq"
 	fi
-	fact zone "$zone"
+	rw_fact zone "$zone"
 	V=$(date '+%Y-%m-%d %H:%M:%S %Z')
-	row 1 none "Local time" "" "$V" d
-	row 1 zone "Time zone" "$zone" "${zone:-unknown}" d "" "e changes it; running programs keep the old one until they restart"
+	rw_row 1 none "Local time" "" "$V" d
+	rw_row 1 zone "Time zone" "$zone" "${zone:-unknown}" d "" "e changes it; running programs keep the old one until they restart"
 	case $sync in
 	yes)
-		row 1 ntp "In sync" "" yes g "" "the clock is kept in step"
-		fact ntp yes
+		rw_row 1 ntp "In sync" "" yes g "" "the clock is kept in step"
+		rw_fact ntp yes
 		;;
 	no)
-		row 1 ntp "In sync" "" no r "" "the clock is on its own: certificates, logins and logs go wrong when it drifts"
-		fact ntp no
+		rw_row 1 ntp "In sync" "" no r "" "the clock is on its own: certificates, logins and logs go wrong when it drifts"
+		rw_fact ntp no
 		;;
-	*) row 1 ntp "In sync" "" unknown d "" "neither timedatectl, chronyc nor ntpq answered; a container shares its host's clock" ;;
+	*) rw_row 1 ntp "In sync" "" unknown d "" "neither timedatectl, chronyc nor ntpq answered; a container shares its host's clock" ;;
 	esac
 	case $ntp:$svc in
 	yes:*) v="${svc:-on}" ;; no:chrony | no:ntpd | :?*) v=$svc ;; no:*) v=off ;; *) v=unknown ;;
 	esac
-	fact ntpd "$ntp"
-	row 1 ntp "NTP service" "$ntp" "$v" "$([[ $v == off ]] && echo y || echo d)" "" "t switches it on or off"
-	[[ -n $src ]] && row 1 none "Time source" "" "$src" d "" "${servers:+servers: $servers}"
+	rw_fact ntpd "$ntp"
+	rw_row 1 ntp "NTP service" "$ntp" "$v" "$([[ $v == off ]] && echo y || echo d)" "" "t switches it on or off"
+	[[ -n $src ]] && rw_row 1 none "Time source" "" "$src" d "" "${servers:+servers: $servers}"
 	if [[ -n $off ]]; then
 		ms_of "$off"
-		fact offset "$MS"
-		row 1 none Offset "" "$off" "$([[ -n $MS ]] && ((MS > SYS_NTP_MS)) && echo y || echo g)" "" "how far this clock is from the server; --check warns from $SYS_NTP_MS ms (SYS_NTP_MS)"
+		rw_fact offset "$MS"
+		rw_row 1 none Offset "" "$off" "$([[ -z $MS ]] && echo d || { ((MS > SYS_NTP_MS)) && echo y || echo g; })" "" "how far this clock is from the server; --check warns from $SYS_NTP_MS ms (SYS_NTP_MS)"
 	fi
-	[[ -n $rtc ]] && row 1 none "Hardware clock" "" "$([[ $rtc == yes ]] && echo "local time" || echo UTC)" "$([[ $rtc == yes ]] && echo y || echo d)" "" "it should keep UTC, local time jumps twice a year"
+	[[ -n $rtc ]] && rw_row 1 none "Hardware clock" "" "$([[ $rtc == yes ]] && echo "local time" || echo UTC)" "$([[ $rtc == yes ]] && echo y || echo d)" "" "it should keep UTC, local time jumps twice a year"
 }
 
 lin_kernel() {
@@ -286,79 +256,89 @@ lin_kernel() {
 		done <"$file"
 	fi
 	if ((${#mk[@]})); then
-		grp 2 "SET BY THE TOOLBOX"
+		rw_grp 2 "SET BY THE TOOLBOX"
 		for ((n = 0; n < ${#mk[@]}; n++)); do
 			s_path "${mk[$n]}"
-			rd "$SR$SP"
+			rw_rd "$SR$SP"
 			cur=${V//$'\t'/ }
 			if [[ $cur == "${mv_[$n]}" ]]; then
-				row 2 mysysctl "${mk[$n]}" "$cur" "$cur" g "${mv_[$n]}" "in $SYSCTL_FILE; d takes it out"
-			else row 2 mysysctl "${mk[$n]}" "$cur" "${cur:-gone}" y "${mv_[$n]}" "$SYSCTL_FILE says ${mv_[$n]}: a later file or a program set something else (T shows the order)"; fi
+				rw_row 2 mysysctl "${mk[$n]}" "$cur" "$cur" g "${mv_[$n]}" "in $SYSCTL_FILE; d takes it out"
+			else rw_row 2 mysysctl "${mk[$n]}" "$cur" "${cur:-gone}" y "${mv_[$n]}" "$SYSCTL_FILE says ${mv_[$n]}: a later file or a program set something else (T shows the order)"; fi
 		done
 	fi
-	grp 2 "KERNEL VALUES"
+	rw_grp 2 "KERNEL VALUES"
 	while IFS='|' read -r k t want why; do
 		[[ $mine == *" $k "* ]] && continue
 		s_path "$k"
 		[[ -r $SR$SP ]] || continue
-		rd "$SR$SP"
+		rw_rd "$SR$SP"
 		v=${V//$'\t'/ } c=d w=""
 		case $t in
 		ge) if [[ $v =~ ^[0-9]{1,18}$ ]] && ((v < want)); then c=y w="servers usually have at least $want · "; else c=g; fi ;;
 		eq) if [[ $v == "$want" ]]; then c=g; else c=y w="servers usually have $want · "; fi ;;
 		esac
-		row 2 sysctl "$k" "$v" "$v" "$c" "$want" "$w$why"
+		rw_row 2 sysctl "$k" "$v" "$v" "$c" "$want" "$w$why"
 	done <<<"$PRESET"
 	lin_kernels
 	if [[ -r $SR/proc/modules ]]; then
 		n=0
 		while read -r _; do n=$((n + 1)); done <"$SR/proc/modules"
-		grp 2 MODULES
-		row 2 modules "Loaded modules" "" "$n" d "" "Enter lists them"
+		rw_grp 2 MODULES
+		rw_row 2 modules "Loaded modules" "" "$n" d "" "Enter lists them"
 	fi
 }
 
-lin_kernels() { # installed kernels; the running and the newest one are never "old"
-	local run=$KREL new="" v n=0 st
+lin_kernels() { # installed kernels ; "old" = surely older than the running one, same flavour
+	local run=$KREL v n=0 at=-1 st
 	local -a vs=()
-	[[ -r $TD/kernels ]] || return 0
-	vs=($(LC_ALL=C awk -F'|' '
-		$1 ~ /^linux-image-(unsigned-)?[0-9]/ && $2 ~ /^ii/ { sub(/^linux-image-(unsigned-)?/, "", $1); print $1 }
-		$1 ~ /^kernel(-core)?$/ { print $2 }' "$TD/kernels" | LC_ALL=C sort -u | sort -V 2>/dev/null))
+	rc_of kernels
+	((RCN == 0)) && [[ -r $TD/kernels ]] || return 0
+	# Oldest first: rpm by install time (its versions do not sort as text), dpkg by
+	# version within the flavour of the running kernel (amd64, rpi-2712), no -dbg.
+	vs=($(LC_ALL=C awk -F'|' -v run="$run" '
+		function fl(s) { sub(/^[0-9][0-9.]*(-[0-9]+)?/, "", s); return s }
+		$1 ~ /^linux-image-(unsigned-)?[0-9]/ && $2 ~ /^ii/ && $1 !~ /-dbg$/ { sub(/^linux-image-(unsigned-)?/, "", $1); print (fl($1) == fl(run)) "|" $1 "|" $1 }
+		$1 ~ /^kernel(-core|-default)?$/ && $3 ~ /^[0-9]+$/ { printf "1|%020d|%s\n", $3, $2 }' "$TD/kernels" | LC_ALL=C sort -u | sort -t'|' -k1,1 -k2,2V 2>/dev/null))
 	((${#vs[@]})) || return 0
-	new=${vs[${#vs[@]} - 1]}
-	grp 2 "INSTALLED KERNELS"
-	for v in "${vs[@]}"; do
-		if [[ $v == "$run" ]]; then
-			row 2 kernel "$v" "" running g
-		elif [[ $v == "$new" ]]; then
-			row 2 kernel "$v" "" newest "$([[ " ${vs[*]} " == *" $run "* ]] && echo y || echo d)" "" "starts with the next restart"
+	rw_grp 2 "INSTALLED KERNELS"
+	for ((n = 0; n < ${#vs[@]}; n++)); do [[ ${vs[$n]##*|} == "$run" ]] && at=$n; done
+	st=" "
+	for ((n = 0; n < ${#vs[@]}; n++)); do
+		v=${vs[$n]##*|}
+		[[ $st == *" $v "* ]] && continue
+		st+="$v "
+		if ((n == at)) || [[ $v == "$run" ]]; then
+			rw_row 2 kernel "$v" "" running g
+		elif [[ ${vs[$n]} == 0* ]]; then
+			rw_row 2 kernel "$v" "" "other flavour" d "" "not of the kind that runs: left alone"
+		elif ((n < at)); then
+			rw_row 2 oldkernel "$v" "$v" old d "" "older than the running one: c removes the old ones"
 		else
-			row 2 oldkernel "$v" "$v" old d "" "neither running nor the newest: c removes the old ones"
+			rw_row 2 kernel "$v" "" newer "$( ((at >= 0)) && echo y || echo d)" "" "starts with the next restart, when it is the newest"
 		fi
 	done
 }
 
 lin_limits() {
 	local a b c f l used max p
-	grp 3 "THIS SHELL"
+	rw_grp 3 "THIS SHELL"
 	for l in "open files|n" "processes|u" "locked memory (KB)|l" "stack (KB)|s" "core files (blocks)|c"; do
 		a=$(ulimit -S"${l#*|}" 2>/dev/null) b=$(ulimit -H"${l#*|}" 2>/dev/null)
-		[[ -n $a ]] && row 3 ulimit "${l%|*}" "${l#*|}" "$a" d "$b" "soft limit; hard limit $b. i sets one for a user at the next login"
+		[[ -n $a ]] && rw_row 3 ulimit "${l%|*}" "${l#*|}" "$a" d "$b" "soft limit; hard limit $b. i sets one for a user at the next login"
 	done
-	rd "$SR/proc/sys/fs/file-nr"
+	rw_rd "$SR/proc/sys/fs/file-nr"
 	read -r used _ max <<<"$V"
 	if [[ $used =~ ^[0-9]+$ && $max =~ ^[1-9][0-9]*$ ]]; then
 		if ((${#max} > 15)); then p=0; else p=$((used * 100 / max)); fi
-		fact files "$p"
+		rw_fact files "$p"
 		((${#max} > 15)) && max="no real limit"
-		grp 3 "WHOLE SYSTEM"
-		row 3 none "Open files" "$p" "$used" "$( ((p >= SYS_FILES_WARN)) && echo r || echo g)" "" "$p% of $max (fs.file-max)"
+		rw_grp 3 "WHOLE SYSTEM"
+		rw_row 3 none "Open files" "$p" "$used" "$( ((p >= SYS_FILES_WARN)) && echo r || echo g)" "" "$p% of $max (fs.file-max)"
 	fi
 	if [[ -s $TD/sdlim ]]; then
-		grp 3 "SERVICES (SYSTEMD DEFAULTS)"
+		rw_grp 3 "SERVICES (SYSTEMD DEFAULTS)"
 		while IFS='=' read -r a b; do
-			[[ -n $b ]] && row 3 none "${a#Default}" "" "$b" d "" "for every service without its own value; set one with LimitNOFILE= and the like in the unit (the services tool edits units)"
+			[[ -n $b ]] && rw_row 3 none "${a#Default}" "" "$b" d "" "for every service without its own value; set one with LimitNOFILE= and the like in the unit (the services tool edits units)"
 		done <"$TD/sdlim"
 	fi
 	c=0
@@ -366,13 +346,26 @@ lin_limits() {
 		[[ -r $f ]] || continue
 		while read -r a b l p _; do
 			[[ -z $p || $a == \#* ]] && continue
-			((c)) || grp 3 "LOGIN LIMITS (LIMITS.D)"
+			((c)) || rw_grp 3 "LOGIN LIMITS (LIMITS.D)"
 			c=1
 			if [[ ${f#"$SR"} == "$LIMITS_FILE" ]]; then
-				row 3 mylimit "$a $l" "$a $b $l $p" "$p" g "$b" "in $LIMITS_FILE; d takes it out"
-			else row 3 none "$a $l" "" "$p" d "$b" "${f#"$SR"}"; fi
+				rw_row 3 mylimit "$a $l" "$a $b $l $p" "$p" g "$b" "in $LIMITS_FILE; d takes it out"
+			else rw_row 3 none "$a $l" "" "$p" d "$b" "${f#"$SR"}"; fi
 		done <"$f"
 	done
+}
+
+swap_dev() { # fstab name -> the name /proc/swaps has: links followed (LVM, UUID=…)
+	local d=$1 v=${1#*=}
+	v=${v//\"/}
+	case $1 in
+	UUID=*) d=/dev/disk/by-uuid/$v ;;
+	LABEL=*) d=/dev/disk/by-label/$v ;;
+	PARTUUID=*) d=/dev/disk/by-partuuid/$v ;;
+	PARTLABEL=*) d=/dev/disk/by-partlabel/$v ;;
+	esac
+	v=$(readlink -f "$d" 2>/dev/null)
+	printf '%s' "${v:-$1}"
 }
 
 lin_swap() {
@@ -385,20 +378,20 @@ lin_swap() {
 	kb_human "$mt"
 	a=$KBH
 	kb_human "$av"
-	row 4 none Memory "" "$a" d "" "$KBH of it is available"
-	fact avail "$av"
+	rw_row 4 none Memory "" "$a" d "" "$KBH of it is available"
+	rw_fact avail "$av"
 	if ((st)); then
 		p=$((used * 100 / st))
 		kb_human "$used"
 		a=$KBH
 		kb_human "$st"
-		row 4 none "Swap in use" "$p" "$p%" "$( ((p >= SYS_SWAP_CRIT)) && echo r || { ((p >= SYS_SWAP_WARN)) && echo y || echo g; })" "" "$a of $KBH"
-		fact swap "$p"
-	else row 4 none "Swap in use" "" none d "" "no swap is on: the kernel stops a program when memory runs out (i makes a swap file)"; fi
-	fact swap_used "$used"
-	rd "$SR/proc/sys/vm/swappiness"
-	[[ -n $V ]] && row 4 sysctl vm.swappiness "$V" "$V" d "" "how early memory is moved to swap (0-200, default 60); databases like 1-10"
-	grp 4 DEVICES
+		rw_row 4 none "Swap in use" "$p" "$p%" "$( ((p >= SYS_SWAP_CRIT)) && echo r || { ((p >= SYS_SWAP_WARN)) && echo y || echo g; })" "" "$a of $KBH"
+		rw_fact swap "$p"
+	else rw_row 4 none "Swap in use" "" none d "" "no swap is on: the kernel stops a program when memory runs out (i makes a swap file)"; fi
+	rw_fact swap_used "$used"
+	rw_rd "$SR/proc/sys/vm/swappiness"
+	[[ -n $V ]] && rw_row 4 sysctl vm.swappiness "$V" "$V" d "" "how early memory is moved to swap (0-200, default 60); databases like 1-10"
+	rw_grp 4 DEVICES
 	while read -r a b c d e; do
 		[[ $a == Filename || -z $a ]] && continue
 		a=${a//\\040/ }
@@ -406,7 +399,7 @@ lin_swap() {
 		kb_human "$c"
 		k=$KBH
 		kb_human "$d"
-		row 4 swapdev "$a" "$a" on g "$d" "$b · $k · $KBH in use · priority $e"
+		rw_row 4 swapdev "$a" "$a" on g "$d" "$b · $k · $KBH in use · priority $e"
 	done <"$SR/proc/swaps"
 	[[ -r $SR/etc/fstab ]] && while IFS= read -r l || [[ -n $l ]]; do
 		if [[ $l == "$SWAP_MARK"* ]]; then
@@ -416,9 +409,9 @@ lin_swap() {
 		read -r a b c d _ <<<"$l"
 		if [[ $a != \#* && $c == swap ]]; then
 			dev=$a
-			case $a in UUID=* | LABEL=*) [[ -z $FX ]] && dev=$(readlink -f "/dev/disk/by-$([[ $a == U* ]] && echo uuid || echo label)/${a#*=}" 2>/dev/null) ;; esac
-			[[ $seen == *" ${dev:-$a} "* ]] || row 4 swapdev "$a" "$a" off y 0 "in /etc/fstab, but not in use: t switches it on"
-			[[ -n $mark ]] && row 4 myswap "$a" "$a" "swap file" d "" "made by the toolbox, d removes it"
+			[[ -z $FX ]] && dev=$(swap_dev "$a")
+			[[ $seen == *" ${dev:-$a} "* ]] || rw_row 4 swapdev "$a" "$a" off y 0 "in /etc/fstab, but not in use: t switches it on"
+			[[ -n $mark ]] && rw_row 4 myswap "$a" "$a" "swap file" d "" "made by the toolbox, d removes it"
 		fi
 		mark=""
 	done <"$SR/etc/fstab"
@@ -430,17 +423,17 @@ lin_hw() {
 	[[ -r $SR/proc/cpuinfo ]] && while IFS= read -r l; do [[ $l == "model name"* ]] && V=${l#*: } && break; done <"$SR/proc/cpuinfo"
 	[[ -z $V && -r $SR/proc/device-tree/model ]] && V=$(tr -d '\0' <"$SR/proc/device-tree/model")
 	for d in "$SR"/sys/devices/system/cpu/cpu[0-9]*; do [[ -d $d ]] && n=$((n + 1)); done
-	row 5 raw Processor "" "${V:-unknown}" d "" "$n logical processors"
+	rw_row 5 raw Processor "" "${V:-unknown}" d "" "$n logical processors"
 	v=""
 	for d in sys_vendor product_name; do
-		rd "$SR/sys/class/dmi/id/$d"
+		rw_rd "$SR/sys/class/dmi/id/$d"
 		[[ -n $V ]] && v+="${v:+ }$V"
 	done
-	[[ -n $v ]] && row 5 raw Machine "" "$v" d
-	rd "$SR/sys/class/dmi/id/bios_version"
+	[[ -n $v ]] && rw_row 5 raw Machine "" "$v" d
+	rw_rd "$SR/sys/class/dmi/id/bios_version"
 	v=$V
-	rd "$SR/sys/class/dmi/id/bios_date"
-	[[ -n $v ]] && row 5 raw Firmware "" "$v" d "" "${V:+from $V}"
+	rw_rd "$SR/sys/class/dmi/id/bios_date"
+	[[ -n $v ]] && rw_row 5 raw Firmware "" "$v" d "" "${V:+from $V}"
 	if [[ -s $TD/dmi ]]; then
 		first=1 s="" nm="" t=""
 		while IFS= read -r l || [[ -n $l ]]; do
@@ -452,9 +445,9 @@ lin_hw() {
 			"Speed: "*) t=${l#*: } ;;
 			"Memory Device" | "")
 				if [[ -n $s && -n $nm ]]; then
-					((first)) && grp 5 "MEMORY MODULES"
+					((first)) && rw_grp 5 "MEMORY MODULES"
 					first=0
-					row 5 none "$nm" "" "$s" d "" "$t"
+					rw_row 5 none "$nm" "" "$s" d "" "$t"
 				fi
 				s="" nm=""
 				;;
@@ -465,63 +458,63 @@ lin_hw() {
 	for d in "$SR"/sys/block/*; do
 		nm=${d##*/}
 		case $nm in loop* | ram* | zram* | dm-* | md* | sr* | fd* | nbd* | '*') continue ;; esac
-		rd "$d/size"
+		rw_rd "$d/size"
 		[[ $V =~ ^[1-9][0-9]*$ ]] || continue
 		kb_human $((V / 2))
-		rd "$d/queue/rotational"
+		rw_rd "$d/queue/rotational"
 		t=SSD
 		[[ $V == 1 ]] && t="reports as HDD"
-		rd "$d/device/model"
-		((first)) && grp 5 DISKS
+		rw_rd "$d/device/model"
+		((first)) && rw_grp 5 DISKS
 		first=0
-		row 5 none "$nm" "" "$KBH" d "" "${V:+$V · }$t"
+		rw_row 5 none "$nm" "" "$KBH" d "" "${V:+$V · }$t"
 	done
 	first=1
 	for d in "$SR"/sys/class/net/*; do
 		nm=${d##*/}
 		[[ $nm == lo || $nm == '*' ]] && continue
 		[[ -e $d/device || $nm == eth* ]] || continue
-		rd "$d/operstate"
+		rw_rd "$d/operstate"
 		s=$V
-		rd "$d/speed"
+		rw_rd "$d/speed"
 		t=""
 		[[ $V =~ ^[1-9][0-9]*$ ]] && t="$V Mbit/s"
-		rd "$d/address"
-		((first)) && grp 5 "NETWORK CARDS"
+		rw_rd "$d/address"
+		((first)) && rw_grp 5 "NETWORK CARDS"
 		first=0
-		row 5 none "$nm" "" "${s:-unknown}" "$([[ $s == up ]] && echo g || echo d)" "" "$t${t:+ · }$V"
+		rw_row 5 none "$nm" "" "${s:-unknown}" "$([[ $s == up ]] && echo g || echo d)" "" "$t${t:+ · }$V"
 	done
 	first=1
 	for i in "$SR"/sys/class/hwmon/hwmon*/temp*_input "$SR"/sys/class/hwmon/hwmon*/fan*_input; do
 		[[ -r $i ]] || continue
-		rd "$i"
+		rw_rd "$i"
 		[[ $V =~ ^[0-9]+$ ]] || continue
 		s=$V d=${i%/*}
-		rd "$d/name"
+		rw_rd "$d/name"
 		nm=$V
-		rd "${i%_input}_label"
+		rw_rd "${i%_input}_label"
 		lab=${V:-${i##*/}}
 		lab=${lab%_input}
-		((first)) && grp 5 "SENSORS"
+		((first)) && rw_grp 5 "SENSORS"
 		first=0
 		if [[ $i == */fan* ]]; then
-			row 5 raw "$nm $lab" "" "$s rpm" d
+			rw_row 5 raw "$nm $lab" "" "$s rpm" d
 			continue
 		fi
 		mx="" cr="" c=g
-		rd "${i%_input}_max"
+		rw_rd "${i%_input}_max"
 		# Some chips report 0 or an absurd number for "no limit".
 		[[ $V =~ ^[1-9][0-9]{4,5}$ ]] && ((V < 150000)) && mx=$V
-		rd "${i%_input}_crit"
+		rw_rd "${i%_input}_crit"
 		[[ $V =~ ^[1-9][0-9]{4,5}$ ]] && ((V < 150000)) && cr=$V
 		if [[ -n $cr ]] && ((s >= cr)); then
 			c=r
 		elif [[ -n $mx ]] && ((s >= mx)); then c=y; fi
 		[[ $c == g ]] || worst+="${worst:+, }$nm $lab $((s / 1000)) °C"
-		row 5 raw "$nm $lab" "" "$((s / 1000)) °C" "$c" "" "${mx:+high from $((mx / 1000)) °C}${cr:+${mx:+, }critical from $((cr / 1000)) °C}"
-		[[ $c == r ]] && fact temp_crit 1
+		rw_row 5 raw "$nm $lab" "" "$((s / 1000)) °C" "$c" "" "${mx:+high from $((mx / 1000)) °C}${cr:+${mx:+, }critical from $((cr / 1000)) °C}"
+		[[ $c == r ]] && rw_fact temp_crit 1
 	done
-	fact temp "${worst:-$( ((first)) || echo ok)}"
+	rw_fact temp "${worst:-$( ((first)) || echo ok)}"
 }
 
 lin_power() {
@@ -533,51 +526,52 @@ lin_power() {
 	pk_reboot "$SR/var/run/reboot-required" "$SR/var/run/reboot-required.pkgs" "$rc" "$kern" "$SR/lib/modules" $apt
 	if [[ $PK_RB == 1 && -e $SR/var/run/reboot-required ]]; then
 		at=$(stat -c %Y "$SR/var/run/reboot-required" 2>/dev/null)
-		fact reboot_at "$at"
+		rw_fact reboot_at "$at"
 	fi
 	p_restart "$at"
 	if [[ -r $SR/run/systemd/shutdown/scheduled ]]; then
 		while IFS='=' read -r l s; do
 			case $l in USEC) u=${s%??????} ;; MODE) m=$s ;; esac
 		done <"$SR/run/systemd/shutdown/scheduled"
-		[[ $u =~ ^[0-9]+$ ]] && when "$u"
-		row 6 sched "Scheduled $m" "$m" "$V" y "" "Enter cancels it"
-	else row 6 none "Scheduled shutdown" "" none d "" "R restarts or shuts down, now or later"; fi
+		[[ $u =~ ^[0-9]+$ ]] && rw_when "$u"
+		rw_row 6 sched "Scheduled $m" "$m" "$V" y "" "Enter cancels it"
+	else rw_row 6 none "Scheduled shutdown" "" none d "" "R restarts or shuts down, now or later"; fi
 }
 
 p_restart() { # [since] : PK_RB / PK_RBT -> the restart row
 	local s=""
-	fact reboot "$PK_RB"
-	[[ -n ${1:-} ]] && dur $((NOW0 + SECONDS - $1)) && s=" (for $V)"
+	rw_fact reboot "$PK_RB"
+	rw_fact reboot_why "${PK_RBF:+$PK_RBT}"
+	[[ -n ${1:-} ]] && rw_dur $((NOW0 + SECONDS - $1)) && s=" (for $V)"
 	case $PK_RB in
-	1) row 6 none "Restart needed" "" yes y "" "$PK_RBT$s" ;;
-	0) row 6 none "Restart needed" "" no g "" "$PK_RBT" ;;
-	*) row 6 none "Restart needed" "" unknown d "" "$PK_RBT" ;;
+	1) rw_row 6 none "Restart needed" "" yes y "" "$PK_RBT$s" ;;
+	0) rw_row 6 none "Restart needed" "" no g "" "$PK_RBT" ;;
+	*) rw_row 6 none "Restart needed" "" unknown d "" "$PK_RBT" ;;
 	esac
 }
 
 lin_id() {
 	local l os="" v up
-	rd "$SR/etc/hostname"
+	rw_rd "$SR/etc/hostname"
 	v=${V:-$HN}
 	[[ -r $SR/etc/os-release ]] && while IFS= read -r l; do [[ $l == PRETTY_NAME=* ]] && os=${l#*=} && os=${os//\"/}; done <"$SR/etc/os-release"
-	fact host "$HN"
-	row 0 host Hostname "$HN" "$HN" d "" "$([[ $v == "$HN" ]] || printf '/etc/hostname says %s: after a restart it is that · ' "$v")e changes it"
-	row 0 raw "Operating system" "" "${os:-Linux}" d
-	row 0 none Kernel "" "$KREL" d
+	rw_fact host "$HN"
+	rw_row 0 host Hostname "$HN" "$HN" d "" "$([[ $v == "$HN" ]] || printf '/etc/hostname says %s: after a restart it is that · ' "$v")e changes it"
+	rw_row 0 raw "Operating system" "" "${os:-Linux}" d
+	rw_row 0 none Kernel "" "$KREL" d
 	V=""
 	rc_of virt
-	[[ -s $TD/virt ]] && rd "$TD/virt"
-	[[ -n $V ]] && row 0 none Virtualization "" "$V" d "" "$([[ $V == none ]] && echo "this is a physical machine")"
-	rd "$SR/etc/machine-id"
-	[[ -n $V ]] && row 0 none "Machine id" "" "$V" d "" "must be different on every machine: a cloned disk copies it"
-	rd "$SR/proc/uptime"
+	[[ -s $TD/virt ]] && rw_rd "$TD/virt"
+	[[ -n $V ]] && rw_row 0 none Virtualization "" "$V" d "" "$([[ $V == none ]] && echo "this is a physical machine")"
+	rw_rd "$SR/etc/machine-id"
+	[[ -n $V ]] && rw_row 0 none "Machine id" "" "$V" d "" "must be different on every machine: a cloned disk copies it"
+	rw_rd "$SR/proc/uptime"
 	up=${V%%.*}
 	if [[ $up =~ ^[0-9]+$ ]]; then
-		dur "$up"
+		rw_dur "$up"
 		l=$V
-		when $((NOW0 + SECONDS - up))
-		row 0 none Uptime "" "$l" d "" "since $V"
+		rw_when $((NOW0 + SECONDS - up))
+		rw_row 0 none Uptime "" "$l" d "" "since $V"
 	fi
 	boots
 }
@@ -587,18 +581,18 @@ boots() { # the last starts, from last(1) or the journal
 	if [[ -s $TD/boots ]]; then
 		while IFS= read -r l; do
 			[[ $l == reboot* ]] && ((n < 5)) || continue
-			((n)) || grp 0 "LAST STARTS"
+			((n)) || rw_grp 0 "LAST STARTS"
 			n=$((n + 1))
 			l=${l#reboot} && l=${l#"${l%%[![:space:]]*}"}
 			l=${l#system boot} && l=${l#time} && l=${l#"${l%%[![:space:]]*}"}
-			row 0 none "Start $n" "" "$l" d
+			rw_row 0 none "Start $n" "" "$l" d
 		done <"$TD/boots"
 	elif [[ -s $TD/jboots ]]; then
 		while IFS= read -r l; do
 			[[ $l =~ ^\ *(-?[0-9]+)\ +[0-9a-f]{32}\ +(.*)$ ]] || continue
-			((n)) || grp 0 "LAST STARTS"
+			((n)) || rw_grp 0 "LAST STARTS"
 			n=$((n + 1))
-			row 0 none "Start ${BASH_REMATCH[1]}" "" "${BASH_REMATCH[2]%%—*}" d "" "${BASH_REMATCH[2]}"
+			rw_row 0 none "Start ${BASH_REMATCH[1]}" "" "${BASH_REMATCH[2]%%—*}" d "" "${BASH_REMATCH[2]}"
 		done < <(tail -n 5 "$TD/jboots")
 	fi
 }
@@ -606,9 +600,9 @@ boots() { # the last starts, from last(1) or the journal
 collect_linux() {
 	local -a su=()
 	KREL="" HN=${HOSTNAME:-}
-	rd "$SR/proc/sys/kernel/osrelease"
+	rw_rd "$SR/proc/sys/kernel/osrelease"
 	KREL=$V
-	rd "$SR/proc/sys/kernel/hostname"
+	rw_rd "$SR/proc/sys/kernel/hostname"
 	HN=${V:-$HN}
 	((${EUID:-1})) && sudo -n true 2>/dev/null && su=(sudo -n)
 	command -v timedatectl >/dev/null 2>&1 && {
@@ -630,7 +624,7 @@ collect_linux() {
 		# shellcheck disable=SC2016
 		cap kernels dpkg-query -W -f '${Package}|${db:Status-Abbrev}\n' 'linux-image-*' 'linux-headers-*' 'linux-modules-*'
 	elif command -v rpm >/dev/null 2>&1; then
-		cap kernels rpm -qa --qf '%{NAME}|%{VERSION}-%{RELEASE}.%{ARCH}\n' 'kernel*'
+		cap kernels rpm -qa --qf '%{NAME}|%{VERSION}-%{RELEASE}.%{ARCH}|%{INSTALLTIME}\n' 'kernel*'
 	fi
 	wait
 	lin_id
@@ -653,67 +647,67 @@ collect_macos() {
 	cap ntpon sudo -n systemsetup -getusingnetworktime
 	wait
 	HN=${HOSTNAME:-}
-	fact host "${HN%%.*}"
-	row 0 host Hostname "$HN" "$HN" d "" "e changes it"
-	rd "$TD/cname"
-	[[ -n $V ]] && row 0 none "Computer name" "" "$V" d
+	rw_fact host "${HN%%.*}"
+	rw_row 0 host Hostname "$HN" "$HN" d "" "e changes it"
+	rw_rd "$TD/cname"
+	[[ -n $V ]] && rw_row 0 none "Computer name" "" "$V" d
 	v=""
 	[[ -r $TD/swvers ]] && while IFS=: read -r k l; do [[ $k == Product* ]] && l=${l#"${l%%[![:space:]]*}"} && v+="${v:+ }$l"; done <"$TD/swvers"
-	row 0 raw "Operating system" "" "${v:-macOS}" d
+	rw_row 0 raw "Operating system" "" "${v:-macOS}" d
 	V=$(date '+%Y-%m-%d %H:%M:%S %Z')
-	row 1 none "Local time" "" "$V" d
+	rw_row 1 none "Local time" "" "$V" d
 	v=$(readlink /etc/localtime 2>/dev/null)
-	fact zone "${v##*zoneinfo/}"
-	row 1 zone "Time zone" "${v##*zoneinfo/}" "${v##*zoneinfo/}" d "" "e changes it"
-	rd "$TD/ntpon"
+	rw_fact zone "${v##*zoneinfo/}"
+	rw_row 1 zone "Time zone" "${v##*zoneinfo/}" "${v##*zoneinfo/}" d "" "e changes it"
+	rw_rd "$TD/ntpon"
 	case $V in
 	*": On"*)
-		row 1 ntp "NTP service" yes on g "" "t switches it"
-		fact ntpd yes
+		rw_row 1 ntp "NTP service" yes on g "" "t switches it"
+		rw_fact ntpd yes
 		;;
 	*": Off"*)
-		row 1 ntp "NTP service" no off y "" "t switches it"
-		fact ntpd no
+		rw_row 1 ntp "NTP service" no off y "" "t switches it"
+		rw_fact ntpd no
 		;;
-	*) row 1 ntp "NTP service" "" unknown d "" "macOS tells only root; T asks a time server how far the clock is off" ;;
+	*) rw_row 1 ntp "NTP service" "" unknown d "" "macOS tells only root; T asks a time server how far the clock is off" ;;
 	esac
-	grp 2 "KERNEL VALUES"
+	rw_grp 2 "KERNEL VALUES"
 	[[ -r $TD/sysctl ]] && while IFS= read -r l; do
 		k=${l%%:*} v=${l#*: }
 		case $k in
-		hw.model) row 5 raw Machine "" "$v" d ;;
-		machdep.cpu.brand_string) row 5 raw Processor "" "$v" d ;;
-		hw.ncpu) row 5 raw "Logical processors" "" "$v" d ;;
-		hw.memsize) [[ $v =~ ^[0-9]+$ ]] && kb_human $((v / 1024)) && row 4 none Memory "" "$KBH" d ;;
-		kern.osrelease) row 0 none Kernel "" "Darwin $v" d ;;
+		hw.model) rw_row 5 raw Machine "" "$v" d ;;
+		machdep.cpu.brand_string) rw_row 5 raw Processor "" "$v" d ;;
+		hw.ncpu) rw_row 5 raw "Logical processors" "" "$v" d ;;
+		hw.memsize) [[ $v =~ ^[0-9]+$ ]] && kb_human $((v / 1024)) && rw_row 4 none Memory "" "$KBH" d ;;
+		kern.osrelease) rw_row 0 none Kernel "" "Darwin $v" d ;;
 		kern.boottime)
 			[[ $v =~ sec\ =\ ([0-9]+) ]] || continue
 			n=${BASH_REMATCH[1]}
-			dur $((NOW0 + SECONDS - n))
+			rw_dur $((NOW0 + SECONDS - n))
 			l=$V
-			when "$n"
-			row 0 none Uptime "" "$l" d "" "since $V"
+			rw_when "$n"
+			rw_row 0 none Uptime "" "$l" d "" "since $V"
 			;;
 		vm.swapusage)
 			[[ $v =~ total\ =\ ([0-9]+).*used\ =\ ([0-9]+) ]] || continue
 			n=0
 			((BASH_REMATCH[1])) && n=$((BASH_REMATCH[2] * 100 / BASH_REMATCH[1]))
-			row 4 none "Swap in use" "$n" "$n%" "$( ((n >= SYS_SWAP_WARN)) && echo y || echo g)" "" "$v (macOS sizes it by itself)"
-			fact swap "$n"
+			rw_row 4 none "Swap in use" "$n" "$n%" "$( ((n >= SYS_SWAP_WARN)) && echo y || echo g)" "" "$v (macOS sizes it by itself)"
+			rw_fact swap "$n"
 			;;
-		kern.*) row 2 none "$k" "" "$v" d ;;
+		kern.*) rw_row 2 none "$k" "" "$v" d ;;
 		esac
 	done <"$TD/sysctl"
-	[[ -r $TD/launchlim ]] && while read -r k l v; do [[ -n $v ]] && row 3 none "$k" "" "$l" d "$v" "soft limit; hard limit $v (launchd)"; done <"$TD/launchlim"
+	[[ -r $TD/launchlim ]] && while read -r k l v; do [[ -n $v ]] && rw_row 3 none "$k" "" "$l" d "$v" "soft limit; hard limit $v (launchd)"; done <"$TD/launchlim"
 	boots
 	n=0
 	[[ -r $TD/pmset ]] && while IFS= read -r l; do
 		[[ $l == *shutdown* || $l == *restart* || $l == *wake* || $l == *poweron* ]] || continue
 		n=$((n + 1))
-		row 6 none "Scheduled $n" "" "${l#"${l%%[![:space:]]*}"}" d "" "pmset"
+		rw_row 6 none "Scheduled $n" "" "${l#"${l%%[![:space:]]*}"}" d "" "pmset"
 	done <"$TD/pmset"
-	row 6 none "Restart needed" "" unknown d "" "macOS says so itself: System Settings › Software Update"
-	row 6 none "Scheduled shutdown" "" "${n/#0/none}" d "" "R restarts or shuts down"
+	rw_row 6 none "Restart needed" "" unknown d "" "macOS says so itself: System Settings › Software Update"
+	rw_row 6 none "Scheduled shutdown" "" "${n/#0/none}" d "" "R restarts or shuts down"
 }
 
 # One PowerShell start for everything, fed on stdin, one statement per line (5.1).
@@ -749,62 +743,62 @@ collect_windows() {
 	cap tz nt_nopc tzutil.exe /g
 	wait
 	HN=${HOSTNAME:-${COMPUTERNAME:-}}
-	fact host "$HN"
-	row 0 host Hostname "$HN" "$HN" d "" "e changes it (after a restart)"
+	rw_fact host "$HN"
+	rw_row 0 host Hostname "$HN" "$HN" d "" "e changes it (after a restart)"
 	[[ -r $TD/ps ]] && while IFS= read -r l; do
 		l=${l%$'\r'}
 		k=${l%%=*} v=${l#*=}
 		IFS='|' read -r a b c d <<<"$v"
 		case $k in dimm | disk | nic | page | boot) [[ $k == "$last" ]] || case $k in
-			dimm) grp 5 "MEMORY MODULES" ;; disk) grp 5 DISKS ;; nic) grp 5 "NETWORK CARDS" ;; page) grp 4 "PAGE FILES" ;; boot) grp 0 "LAST STARTS" ;;
+			dimm) rw_grp 5 "MEMORY MODULES" ;; disk) rw_grp 5 DISKS ;; nic) rw_grp 5 "NETWORK CARDS" ;; page) rw_grp 4 "PAGE FILES" ;; boot) rw_grp 0 "LAST STARTS" ;;
 			esac ;;
 		esac
 		last=$k
 		case $k in
-		os) row 0 raw "Operating system" "" "$v" d ;;
-		kernel) row 0 none Build "" "$v" d ;;
-		virt) row 0 none Hypervisor "" "$([[ $v == True ]] && echo present || echo none)" d "" "present on a virtual machine, and on a PC with Hyper-V or WSL 2" ;;
+		os) rw_row 0 raw "Operating system" "" "$v" d ;;
+		kernel) rw_row 0 none Build "" "$v" d ;;
+		virt) rw_row 0 none Hypervisor "" "$([[ $v == True ]] && echo present || echo none)" d "" "present on a virtual machine, and on a PC with Hyper-V or WSL 2" ;;
 		up)
 			[[ $v =~ ^[0-9]+$ ]] || continue
-			dur "$v"
+			rw_dur "$v"
 			a=$V
-			when $((NOW0 + SECONDS - v))
-			row 0 none Uptime "" "$a" d "" "since $V (fast startup does not reset it, a restart does)"
+			rw_when $((NOW0 + SECONDS - v))
+			rw_row 0 none Uptime "" "$a" d "" "since $V (fast startup does not reset it, a restart does)"
 			;;
 		mem)
 			[[ $a$b =~ ^[0-9]+$ ]] || continue
 			kb_human "$a"
 			c=$KBH
 			kb_human "$b"
-			row 4 none Memory "" "$c" d "" "$KBH of it is free"
+			rw_row 4 none Memory "" "$c" d "" "$KBH of it is free"
 			;;
 		swap)
 			[[ $a$b =~ ^[0-9]+$ ]] && ((a)) || continue
 			n=$(((a - b) * 100 / a))
 			kb_human "$a"
-			row 4 none "Page file in use" "$n" "$n%" "$( ((n >= SYS_SWAP_CRIT)) && echo r || { ((n >= SYS_SWAP_WARN)) && echo y || echo g; })" "" "of $KBH; Windows sizes it by itself"
-			fact swap "$n"
+			rw_row 4 none "Page file in use" "$n" "$n%" "$( ((n >= SYS_SWAP_CRIT)) && echo r || { ((n >= SYS_SWAP_WARN)) && echo y || echo g; })" "" "of $KBH; Windows sizes it by itself"
+			rw_fact swap "$n"
 			;;
-		page) row 4 none "$a" "" "$c MB" d "" "in use, of $b MB" ;;
-		machine) row 5 raw Machine "" "$v" d ;;
-		bios) row 5 raw Firmware "" "$a" d "" "from $b" ;;
-		cpu) row 5 raw Processor "" "$a" d "" "$b logical processors" ;;
-		dimm) [[ $b =~ ^[0-9]+$ ]] && kb_human "$b" && row 5 none "$a" "" "$KBH" d "" "$c MT/s" ;;
-		disk) [[ $b =~ ^[0-9]+$ ]] && kb_human "$b" && row 5 none "$a" "" "$KBH" "$([[ $d == Healthy ]] && echo g || echo r)" "" "$c · $d" ;;
-		nic) row 5 none "$a" "" "$b" "$([[ $b == Up ]] && echo g || echo d)" "" "$c · $d" ;;
-		boot) row 0 none "Start" "" "$v" d ;;
+		page) rw_row 4 none "$a" "" "$c MB" d "" "in use, of $b MB" ;;
+		machine) rw_row 5 raw Machine "" "$v" d ;;
+		bios) rw_row 5 raw Firmware "" "$a" d "" "from $b" ;;
+		cpu) rw_row 5 raw Processor "" "$a" d "" "$b logical processors" ;;
+		dimm) [[ $b =~ ^[0-9]+$ ]] && kb_human "$b" && rw_row 5 none "$a" "" "$KBH" d "" "$c MT/s" ;;
+		disk) [[ $b =~ ^[0-9]+$ ]] && kb_human "$b" && rw_row 5 none "$a" "" "$KBH" "$([[ $d == Healthy ]] && echo g || echo r)" "" "$c · $d" ;;
+		nic) rw_row 5 none "$a" "" "$b" "$([[ $b == Up ]] && echo g || echo d)" "" "$c · $d" ;;
+		boot) rw_row 0 none "Start" "" "$v" d ;;
 		reboot_cbs) cbs=$v ;;
 		reboot_wu) wu=$v ;;
 		end) end=1 ;;
 		esac
 	done <"$TD/ps"
-	((end)) || row 0 none PowerShell "" "no answer" r "" "powershell.exe is needed for most of these rows"
+	((end)) || rw_row 0 none PowerShell "" "no answer" r "" "powershell.exe is needed for most of these rows"
 	V=$(date '+%Y-%m-%d %H:%M:%S')
-	row 1 none "Local time" "" "$V" d
-	rd "$TD/tz"
+	rw_row 1 none "Local time" "" "$V" d
+	rw_rd "$TD/tz"
 	tz=${V%$'\r'}
-	fact zone "$tz"
-	row 1 zone "Time zone" "$tz" "${tz:-unknown}" d "" "e changes it"
+	rw_fact zone "$tz"
+	rw_row 1 zone "Time zone" "$tz" "${tz:-unknown}" d "" "e changes it"
 	[[ -r $TD/w32tm ]] && while IFS= read -r l; do
 		l=${l%$'\r'}
 		case $l in
@@ -815,32 +809,32 @@ collect_windows() {
 		esac
 	done <"$TD/w32tm"
 	if [[ -z $leap ]]; then
-		row 1 ntp "In sync" "" unknown d "" "w32tm gave no status: the Windows Time service is stopped, or this is no English Windows"
+		rw_row 1 ntp "In sync" "" unknown d "" "w32tm gave no status: the Windows Time service is stopped, or this is no English Windows"
 	else
 		if [[ $leap == *"not synchronized"* || $src == Local || $src == Free-running* ]]; then
-			row 1 ntp "In sync" "" no r "" "last sync: $v"
-			fact ntp no
+			rw_row 1 ntp "In sync" "" no r "" "last sync: $v"
+			rw_fact ntp no
 		else
-			row 1 ntp "In sync" "" yes g "" "last sync: $v"
-			fact ntp yes
+			rw_row 1 ntp "In sync" "" yes g "" "last sync: $v"
+			rw_fact ntp yes
 		fi
-		row 1 none "Time source" "" "${src%%,*}" d
+		rw_row 1 none "Time source" "" "${src%%,*}" d
 		if [[ -n $off ]]; then
 			ms_of "$off"
-			fact offset "$MS"
-			row 1 none Offset "" "$off" "$([[ -n $MS ]] && ((MS > SYS_NTP_MS)) && echo y || echo g)" "" "how far this clock was from the server at the last look"
+			rw_fact offset "$MS"
+			rw_row 1 none Offset "" "$off" "$([[ -z $MS ]] && echo d || { ((MS > SYS_NTP_MS)) && echo y || echo g; })" "" "how far this clock was from the server at the last look"
 		fi
 	fi
-	if [[ -z $cbs$wu ]]; then PK_RB="" PK_RBT="PowerShell gave no answer"; else
+	if [[ -z $cbs$wu ]]; then PK_RB="" PK_RBT="PowerShell gave no answer" PK_RBF=1; else
 		PK_RB=0 PK_RBT=""
 		[[ $cbs == True ]] && PK_RBT="component servicing"
 		[[ $wu == True ]] && PK_RBT+="${PK_RBT:+ and }Windows Update"
 		if [[ -n $PK_RBT ]]; then PK_RB=1 PK_RBT="a restart is pending for $PK_RBT"; else PK_RBT="no pending restart (servicing, Windows Update)"; fi
 	fi
 	p_restart
-	row 6 none "Scheduled shutdown" "" "not shown" d "" "Windows does not tell; R can still cancel one"
-	row 2 none "Kernel values" "" "Linux only" d "" "Windows has no sysctl"
-	row 3 none Limits "" "Linux, macOS" d "" "Windows has no limits per login"
+	rw_row 6 none "Scheduled shutdown" "" "not shown" d "" "Windows does not tell; R can still cancel one"
+	rw_row 2 none "Kernel values" "" "Linux only" d "" "Windows has no sysctl"
+	rw_row 3 none Limits "" "Linux, macOS" d "" "Windows has no limits per login"
 }
 
 scan_job() { # -> scan lines on stdout
@@ -854,31 +848,13 @@ scan_job() { # -> scan lines on stdout
 	linux) collect_linux ;;
 	macos) collect_macos ;;
 	windows) collect_windows ;;
-	*) row 0 none System "" "not supported" r "" "Linux, macOS and Windows only" ;;
+	*) rw_row 0 none System "" "not supported" r "" "Linux, macOS and Windows only" ;;
 	esac
 	[[ -n $FX ]] || rm -rf -- "$TD"
 	return 0
 }
 
-scan_apply() { # stdin: scan_job output
-	local k a b c d e f g h
-	Y_SH=() Y_KIND=() Y_KEY=() Y_ARG=() Y_VAL=() Y_CODE=() Y_X=() Y_NOTE=()
-	for k in $FACTS; do printf -v "F_$k" '%s' ""; done
-	F_temp_crit=""
-	CNT=(0 0 0 0 0 0 0)
-	while IFS='|' read -r k a b c d e f g h; do
-		case $k in
-		F) [[ " $FACTS temp_crit " == *" $a "* ]] && printf -v "F_$a" '%s' "$b" ;;
-		Y)
-			[[ $a == [0-6] ]] || continue
-			Y_SH+=("$a") Y_KIND+=("$b") Y_KEY+=("$c") Y_ARG+=("$d") Y_VAL+=("$e") Y_CODE+=("$f") Y_X+=("$g") Y_NOTE+=("$h")
-			[[ $b == group ]] || CNT[a]=$((CNT[a] + 1))
-			;;
-		esac
-	done
-	LOADED=1
-	return 0
-}
+scan_apply() { rw_apply; } # stdin: scan_job output
 
 start_scan() { # [toast when finished]
 	SCAN_MSG=${1:-}
@@ -911,33 +887,7 @@ job_collect() { # apply a finished scan; 0 when the screen changed
 sheet_columns() { COLH=(WHAT VALUE "" NOTE:60); }
 row_cols() { ROWC=("${Y_NOTE[$1]}"); } # item index -> ROWC
 
-build_list() {
-	local i nocase=0 open=0
-	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
-	NHEAD=0 HEAD_AT=-1
-	shopt -q nocasematch || {
-		shopt -s nocasematch
-		nocase=1
-	}
-	for ((i = 0; i < ${#Y_KEY[@]}; i++)); do
-		[[ ${Y_SH[$i]} == "$SHEET" ]] || continue
-		if [[ ${Y_KIND[$i]} == group ]]; then
-			((open)) && add_head_end
-			add_head "${Y_KEY[$i]}"
-			open=1
-			continue
-		fi
-		add_row "$i" "${Y_KEY[$i]}" "${Y_VAL[$i]}" "${Y_CODE[$i]}" "" "${Y_KEY[$i]} ${Y_VAL[$i]} ${Y_NOTE[$i]}"
-	done
-	((open)) && add_head_end
-	((nocase)) && shopt -u nocasematch
-	COUNT=${#F_IDX[@]}
-	list_sort
-	((SEL >= COUNT)) && SEL=$((COUNT - 1))
-	((SEL < 0)) && SEL=0
-	((COUNT)) || OFF=0
-	return 0
-}
+build_list() { rw_list; }
 
 prim_label() {
 	PRIM=raw
@@ -1086,48 +1036,7 @@ draw_help() {
 }
 
 # --- Writing files ----------------------------------------------------------------
-stamp() { STAMP="$(date +%Y%m%d-%H%M%S)-$$"; } # one fork, action paths only
 shq() { SQ="'${1//\'/\'\\\'\'}'"; }             # text -> SQ, single-quoted for sh
-
-mk_tmp() { TMPF=$(mktemp "${TMPDIR:-/tmp}/system-file.XXXXXX"); } # -> TMPF
-
-put_file() { # new-content target : back up, then replace it as root ; 1 = not written
-	local n f k=0
-	# Its mode and owner stay; a full disk leaves the old file.
-	# shellcheck disable=SC2016
-	local PUT_SH='set -e; umask 022; mkdir -p "$(dirname "$2")"; n="$2.toolbox-new"; trap '\''rm -f "$n"'\'' EXIT; if [ -e "$2" ]; then cp -p "$2" "$n"; fi; cat "$1" >"$n"; mv -f "$n" "$2" 2>/dev/null || cat "$n" >"$2"' # a mounted file cannot be replaced
-	BK_MADE=""
-	if [[ -e $2 && $GATE == "" ]]; then
-		stamp
-		f="$BACKUP_DIR/${2##*/}.$STAMP"
-		if ! mkdir -p "$BACKUP_DIR" 2>/dev/null || ! cat -- "$2" >"$f" 2>/dev/null; then
-			rm -f -- "$f" 2>/dev/null
-			printf '  %s✖ %s could not be backed up to %s: nothing was written%s\n' "$RE" "$2" "$BACKUP_DIR" "$R"
-			cli_done 1
-			return 1
-		fi
-		BK_MADE=$f
-		for n in $(ls -1r "$BACKUP_DIR" 2>/dev/null); do # names without blanks: ours
-			[[ $n == "${2##*/}".[0-9]* ]] || continue
-			k=$((k + 1))
-			((k > BACKUP_KEEP)) && rm -f -- "$BACKUP_DIR/$n"
-		done
-	fi
-	printf '  %swrites %s%s\n' "$DI" "$2" "$R"
-	run_shown as_root sh -c "$PUT_SH" sh "$1" "$2"
-}
-
-show_change() { # old new : what a file change does
-	local l
-	printf '\n'
-	while IFS= read -r l; do
-		case $l in
-		'< '*) printf '  %s- %s%s\n' "$RE" "${l#< }" "$R" ;;
-		'> '*) printf '  %s+ %s%s\n' "$GR" "${l#> }" "$R" ;;
-		esac
-	done < <(diff "$1" "$2" 2>/dev/null)
-	printf '\n'
-}
 
 # --- Actions --------------------------------------------------------------------
 need_linux() { # key what : 0 on Linux
@@ -1159,7 +1068,8 @@ do_host() { # [name]
 		cli_bad "\"$new\" is not a hostname"
 		return
 	fi
-	if [[ -n $new && $new == "$old" ]]; then
+	if [[ $OSK == linux && -r /etc/hostname ]]; then read -r a </etc/hostname; else a=$old; fi
+	if [[ -n $new && $new == "$old" && ${a:-$old} == "$old" ]]; then
 		cli_same "the hostname is $new already"
 		return
 	fi
@@ -1174,7 +1084,8 @@ do_host() { # [name]
 		}
 	fi
 	printf '  %s → %s%s%s\n\n' "$old" "$B" "$new" "$R"
-	if [[ $new == "$old" ]] || ! confirm_yes "  Change it? [y/N] "; then
+	[[ ${a:-$old} == "$old" ]] || printf '  /etc/hostname says %s, which would count from the next start.\n\n' "$a"
+	if [[ $new == "$old" && ${a:-$old} == "$old" ]] || ! confirm_yes "  Change it? [y/N] "; then
 		term_close "unchanged"
 		return
 	fi
@@ -1189,10 +1100,13 @@ do_host() { # [name]
 		if [[ -d /run/systemd/system ]] && command -v hostnamectl >/dev/null 2>&1; then
 			run_shown as_root hostnamectl set-hostname "$new"
 		else
-			mk_tmp
-			printf '%s\n' "$new" >"$TMPF"
-			put_file "$TMPF" /etc/hostname && run_shown as_root hostname "$new"
-			RC=$?
+			# Live first: when that fails, the file has not changed either.
+			wf_new <<<"$new"
+			if [[ -n $TMPF ]] && run_shown as_root hostname "$new"; then
+				wf_put "$TMPF" /etc/hostname
+				RC=$?
+				((RC)) && run_shown as_root hostname "$old" && RC=1
+			else RC=1; fi
 			rm -f -- "$TMPF"
 		fi
 		;;
@@ -1221,7 +1135,7 @@ fix_hosts() { # old new : a name that does not resolve makes sudo slow
 zone_ok() { # name : 0 when the system has it
 	[[ $1 =~ ^[A-Za-z0-9_+./\ ()-]+$ && $1 != *..* && $1 != /* ]] || return 1
 	[[ $OSK == windows ]] && return 0
-	[[ -f /usr/share/zoneinfo/$1 ]]
+	[[ -f /usr/share/zoneinfo/$1 && $(head -c 4 "/usr/share/zoneinfo/$1" 2>/dev/null) == TZif ]]
 }
 f_zone() {
 	zone_ok "$new" && return 0
@@ -1268,9 +1182,8 @@ do_zone() { # [zone]
 		else
 			run_shown as_root ln -sfn "/usr/share/zoneinfo/$new" /etc/localtime
 			if ((RC == 0)) && [[ -e /etc/timezone ]]; then
-				mk_tmp
-				printf '%s\n' "$new" >"$TMPF"
-				put_file "$TMPF" /etc/timezone
+				wf_new <<<"$new"
+				wf_put "$TMPF" /etc/timezone
 				rm -f -- "$TMPF"
 			fi
 		fi
@@ -1321,8 +1234,7 @@ f_sysctl() {
 
 conf_with() { # key value ("" = without it) : SYSCTL_FILE with that line -> TMPF
 	local l k done=0
-	mk_tmp
-	{
+	wf_new < <(
 		if [[ -r $SYSCTL_FILE ]]; then
 			while IFS= read -r l || [[ -n $l ]]; do
 				k=${l%%=*}
@@ -1333,7 +1245,42 @@ conf_with() { # key value ("" = without it) : SYSCTL_FILE with that line -> TMPF
 			done <"$SYSCTL_FILE"
 		else printf '# Kernel values set with the toolbox (system tool). Read at every start.\n'; fi
 		[[ -n $2 ]] && ((! done)) && printf '%s = %s\n' "$1" "$2"
-	} >"$TMPF"
+		:
+	)
+}
+
+undo_waits() { # 0 (said) when another change of the file can still undo itself
+	local t
+	for t in "$STATE_DIR"/rollback-*.token; do
+		# Older ones are of a machine that restarted while one was waiting.
+		[[ -e $t && -n $(find "$t" -mmin "-$((SYS_ROLLBACK / 60 + 2))" 2>/dev/null) ]] || continue
+		toast "a kernel value is still waiting to be kept or undone: try again in $((SYS_ROLLBACK + 5)) s" "$YE"
+		cli_done 1
+		return 0
+	done
+	return 1
+}
+
+undo_text() { # key old : sh that puts the value back -> UT ; UTF adds the file
+	local f v
+	UT="r=0"
+	s_path "$1"
+	put_val "$SP" "$2"
+	# ip_forward and the "all" keys overwrite the value of every interface.
+	case $1 in
+	net.ipv4.ip_forward | net.ipv4.conf.all.forwarding) for f in /proc/sys/net/ipv4/conf/*/forwarding /proc/sys/net/ipv4/conf/all/accept_redirects; do rw_rd "$f" && put_val "$f" "$V"; done ;;
+	net.ipv[46].conf.all.*)
+		v=${SP#*/conf/all/}
+		for f in "${SP%/all/*}"/*/"$v"; do [[ $f != "$SP" ]] && rw_rd "$f" && put_val "$f" "$V"; done
+		;;
+	esac
+}
+put_val() { # proc-file value : added to UT, and read back (busybox says nothing when it fails)
+	local q
+	shq "$1"
+	q=$SQ
+	shq "$2"
+	UT+="; printf '%s\\n' $SQ >$q || r=1; [ \"\$(tr '\\t' ' ' <$q)\" = $SQ ] || r=1"
 }
 
 do_sysctl() { # [key [value]] : e on a row, i, or the verb
@@ -1345,9 +1292,10 @@ do_sysctl() { # [key [value]] : e on a row, i, or the verb
 			return
 		fi
 	fi
+	undo_waits && return
 	term_open "Kernel value${key:+ — $key}"
 	if [[ -z $val ]]; then
-		[[ -n $key ]] && s_path "$key" && rd "$SP" && val=${V//$'\t'/ }
+		[[ -n $key ]] && s_path "$key" && rw_rd "$SP" && val=${V//$'\t'/ }
 		form_new
 		[[ -n $key ]] || form_add key "name" text "" "e.g. net.core.somaxconn"
 		form_add val "value" text "$val" ""
@@ -1359,9 +1307,21 @@ do_sysctl() { # [key [value]] : e on a row, i, or the verb
 		}
 	fi
 	s_path "$key"
-	rd "$SP"
+	if [[ -r $SP ]]; then rw_rd "$SP"; elif ! V=$(as_root cat "$SP"); then
+		cli_done 1
+		term_close "$key cannot be read, so it could not be undone: nothing changed" "$RE"
+		return
+	fi
 	old=${V//$'\t'/ }
-	conf_with "$key" "$val"
+	if [[ $key == *.disable_ipv6 && $val != 0 && ${SSH_CONNECTION:-} == *:* ]]; then
+		cli_done 1
+		term_close "this session runs over IPv6: it would end, and its address does not come back" "$RE"
+		return
+	fi
+	conf_with "$key" "$val" || {
+		term_close "nothing changed" "$RE"
+		return
+	}
 	if [[ $old == "$val" ]] && cmp -s "$TMPF" "$SYSCTL_FILE"; then
 		rm -f -- "$TMPF"
 		if ((CLI_ON)); then cli_same "$key is $val already"; else term_close "$key is $val already"; fi
@@ -1374,20 +1334,21 @@ do_sysctl() { # [key [value]] : e on a row, i, or the verb
 		term_close ""
 		return
 	fi
+	[[ $key == *.disable_ipv6 ]] && printf '  %sThe undo sets the value back, but not the IPv6 addresses and routes that go with it.%s\n' "$YE" "$R"
 	if ! confirm_yes "  Set it, now and for every start? [y/N] "; then
 		rm -f -- "$TMPF"
 		term_close "unchanged"
 		return
 	fi
+	undo_text "$key" "$old"
 	if [[ $key == net.* && $GATE == "" ]] && ((! CLI_ON || CLI_TTY)); then
 		for n in "$STATE_DIR"/rollback-*.sh; do # of timers that are over
 			n=${n%.sh}
 			[[ -e $n.sh && ! -e $n.token ]] && rm -f -- "$n.sh" "$n.conf" "$n.at"
 		done
 		n=0
-		stamp
-		shq "$key=$old"
-		rest="sysctl -w $SQ"
+		wf_stamp
+		rest=$UT
 		if [[ -e $SYSCTL_FILE ]]; then
 			mkdir -p "$STATE_DIR" && cat -- "$SYSCTL_FILE" >"$STATE_DIR/rollback-$STAMP.conf" || {
 				rm -f -- "$TMPF"
@@ -1395,8 +1356,9 @@ do_sysctl() { # [key [value]] : e on a row, i, or the verb
 				return
 			}
 			shq "$STATE_DIR/rollback-$STAMP.conf"
-			rest+=" && cat $SQ >$SYSCTL_FILE"
-		else rest+=" && rm -f $SYSCTL_FILE"; fi
+			rest+="; cat $SQ >$SYSCTL_FILE || r=1"
+		else rest+="; rm -f $SYSCTL_FILE || r=1"; fi
+		rest+='; [ $r = 0 ]'
 		if ! un_arm "$rest" "$STAMP"; then
 			rm -f -- "$TMPF"
 			term_close "no undo timer could be started: nothing changed" "$RE"
@@ -1404,16 +1366,16 @@ do_sysctl() { # [key [value]] : e on a row, i, or the verb
 		fi
 	fi
 	if run_shown as_root sysctl -w "$key=$val"; then
-		put_file "$TMPF" "$SYSCTL_FILE" || n=2
+		wf_put "$TMPF" "$SYSCTL_FILE" || n=2
 	else n=1; fi
 	rm -f -- "$TMPF"
 	if ((UN_ON)); then
 		if ((n)); then
-			un_now
-			term_close "$key was not changed" "$RE"
+			cli_done 1
+			if un_now; then term_close "$key was not changed" "$RE"; else term_close "$key: the undo failed, look at it" "$RE"; fi
 		else un_keep "$key = $val"; fi
 	elif ((n == 2)); then
-		run_shown as_root sysctl -w "$key=$old"
+		run_shown as_root sh -c "$UT; [ \$r = 0 ]"
 		cli_done 1
 		term_close "$key was not changed" "$RE"
 	elif ((n)); then
@@ -1424,18 +1386,19 @@ do_sysctl() { # [key [value]] : e on a row, i, or the verb
 do_unset() { # [key] : take a value out of our file; it stays until the next start
 	local key=${1:-}
 	need_linux "kernel values" || return
-	conf_with "$key" ""
+	undo_waits && return
+	conf_with "$key" "" || return
 	if cmp -s "$TMPF" "$SYSCTL_FILE" || [[ ! -e $SYSCTL_FILE ]]; then
 		rm -f -- "$TMPF"
 		cli_same "$key is not in $SYSCTL_FILE"
 		return
 	fi
 	term_open "Remove $key"
-	show_change "$SYSCTL_FILE" "$TMPF"
+	wf_diff "$SYSCTL_FILE" "$TMPF"
 	printf '  The value in use stays until the next restart.\n'
 	if ! confirm_yes "  Take it out of $SYSCTL_FILE? [y/N] "; then
 		term_close "unchanged"
-	elif put_file "$TMPF" "$SYSCTL_FILE"; then
+	elif wf_put "$TMPF" "$SYSCTL_FILE"; then
 		term_close "$key removed" "$GR"
 	else term_close "not removed" "$RE"; fi
 	rm -f -- "$TMPF"
@@ -1446,8 +1409,28 @@ f_limit() {
 		form_bad who "a user, @group, or * for everybody"
 		return 1
 	}
-	[[ $val =~ ^([0-9]{1,18}|unlimited)$ ]] && return 0
-	form_bad val "a number, or unlimited"
+	if ! [[ $val =~ ^([0-9]{1,18}|unlimited)$ ]]; then
+		form_bad val "a number, or unlimited"
+		return 1
+	fi
+	[[ $val == unlimited && $item != priority ]] && return 0
+	# Values with which nobody could log in any more.
+	local lo=0 hi="" n
+	case $item in
+	nofile)
+		lo=256
+		rw_rd /proc/sys/fs/nr_open
+		hi=${V:-1048576}
+		;;
+	nproc) lo=100 ;;
+	as) lo=1048576 ;;
+	stack) lo=1024 ;;
+	fsize) lo=1048576 ;;
+	priority) hi=19 ;;
+	esac
+	if [[ $val == unlimited ]]; then n=-1; else n=$((10#$val)); fi
+	((n >= lo)) && [[ -z $hi || $n -le $hi ]] && return 0
+	if [[ -n $hi ]]; then form_bad val "$item: $lo to $hi, or logins fail"; else form_bad val "$item: at least $lo, or logins fail"; fi
 	return 1
 }
 
@@ -1463,15 +1446,14 @@ do_limit() { # i on LIMITS
 	form_add who "for" text "*" "a user, @group, or * for everybody (not root)"
 	form_add item "what" pick nofile "" "nofile|nproc|memlock|stack|core|fsize|as|priority"
 	form_add typ "type" pick "both" "" "both|soft|hard"
-	form_add val "value" text "65535" "a number, or unlimited"
+	form_add val "value" text "65535" "a number, or unlimited; memlock, stack, fsize and as are in KB"
 	form_note "It counts from the next login. Services do not read it: they have LimitNOFILE= in their unit."
 	form_run Add f_limit || {
 		term_close "unchanged"
 		return
 	}
 	[[ $typ == both ]] && typ=-
-	mk_tmp
-	{
+	wf_new < <(
 		if [[ -r $LIMITS_FILE ]]; then
 			while IFS= read -r l || [[ -n $l ]]; do
 				read -r a b c _ <<<"$l"
@@ -1479,23 +1461,25 @@ do_limit() { # i on LIMITS
 			done <"$LIMITS_FILE"
 		else printf '# Login limits set with the toolbox (system tool).\n'; fi
 		printf '%s %s %s %s\n' "$who" "$typ" "$item" "$val"
-	} >"$TMPF"
-	if put_file "$TMPF" "$LIMITS_FILE"; then term_close "$item for $who: $val from the next login" "$GR"; else term_close "not written" "$RE"; fi
+	)
+	if wf_put "$TMPF" "$LIMITS_FILE"; then term_close "$item for $who: $val from the next login" "$GR"; else term_close "not written" "$RE"; fi
 	rm -f -- "$TMPF"
 }
 
 drop_line() { # file line what : take one line out, after a yes
 	local l
 	term_open "Remove $3"
-	mk_tmp
-	while IFS= read -r l || [[ -n $l ]]; do
+	wf_new < <(while IFS= read -r l || [[ -n $l ]]; do
 		read -r -a a_ <<<"$l"
 		[[ ${a_[*]:-} == "$2" ]] || printf '%s\n' "$l"
-	done <"$1" >"$TMPF"
-	show_change "$1" "$TMPF"
+	done <"$1") || {
+		term_close "nothing changed" "$RE"
+		return
+	}
+	wf_diff "$1" "$TMPF"
 	if ! confirm_yes "  Remove it? [y/N] "; then
 		term_close "unchanged"
-	elif put_file "$TMPF" "$1"; then
+	elif wf_put "$TMPF" "$1"; then
 		term_close "$3 removed" "$GR"
 	else term_close "not removed" "$RE"; fi
 	rm -f -- "$TMPF"
@@ -1555,12 +1539,11 @@ do_swapfile() { # i on SWAP
 	# The mode comes first: memory of every program ends up in it.
 	if run_shown as_root sh -c 'umask 077; dd if=/dev/zero of="$1" bs=1048576 count="$2"' sh "$path" "$size" &&
 		run_shown as_root mkswap "$path" && run_shown as_root swapon "$path"; then
-		mk_tmp
-		{
-			cat /etc/fstab 2>/dev/null
+		wf_new < <(
+			wf_cat /etc/fstab
 			printf '%s\n%s none swap sw 0 0\n' "$SWAP_MARK" "$path"
-		} >"$TMPF"
-		if put_file "$TMPF" /etc/fstab; then term_close "$path is in use" "$GR"; else term_close "$path is in use, but not in /etc/fstab" "$YE"; fi
+		)
+		if wf_put "$TMPF" /etc/fstab; then term_close "$path is in use" "$GR"; else term_close "$path is in use, but not in /etc/fstab" "$YE"; fi
 		rm -f -- "$TMPF"
 	else
 		run_shown as_root rm -f -- "$path"
@@ -1570,9 +1553,10 @@ do_swapfile() { # i on SWAP
 }
 
 swap_used() { # name -> SU: KB in use now ; 1 = it is off
-	local a b
+	local a b d
 	SU=0
-	while read -r a _ _ b _; do [[ ${a//\\040/ } == "$1" ]] && SU=$b && return 0; done </proc/swaps
+	d=$(swap_dev "$1")
+	while read -r a _ _ b _; do [[ ${a//\\040/ } == "$1" || ${a//\\040/ } == "$d" ]] && SU=$b && return 0; done </proc/swaps
 	return 1
 }
 
@@ -1591,6 +1575,10 @@ swap_fits() { # name : 0 when memory can take back what is in it
 
 do_swap() { # name on|off
 	need_linux swap || return
+	if [[ $1 != /* && ! $1 =~ ^(UUID|LABEL|PARTUUID|PARTLABEL)=. ]] || { ! swap_used "$1" && [[ ! -e $(swap_dev "$1") ]]; }; then
+		cli_bad "$1 is no swap file or device here"
+		return
+	fi
 	if [[ $2 == off ]]; then
 		swap_used "$1" || {
 			cli_same "$1 is off already"
@@ -1614,8 +1602,7 @@ rm_swapfile() { # path : only one this tool made
 	local l mark=""
 	swap_fits "$1" || return
 	term_open "Remove the swap file $1"
-	mk_tmp
-	while IFS= read -r l || [[ -n $l ]]; do
+	wf_new < <(while IFS= read -r l || [[ -n $l ]]; do
 		if [[ $l == "$SWAP_MARK"* ]]; then
 			mark=$l
 			continue
@@ -1626,11 +1613,14 @@ rm_swapfile() { # path : only one this tool made
 			printf '%s\n' "$SWAP_MARK"
 		fi
 		printf '%s\n' "$l"
-	done </etc/fstab >"$TMPF"
-	show_change /etc/fstab "$TMPF"
+	done </etc/fstab) || {
+		term_close "nothing changed" "$RE"
+		return
+	}
+	wf_diff /etc/fstab "$TMPF"
 	if ! confirm_yes "  Switch it off, delete $1 and its line in /etc/fstab? [y/N] "; then
 		term_close "unchanged"
-	elif { ! swap_used "$1" || run_shown as_root swapoff "$1"; } && put_file "$TMPF" /etc/fstab && run_shown as_root rm -- "$1"; then
+	elif { ! swap_used "$1" || run_shown as_root swapoff "$1"; } && wf_put "$TMPF" /etc/fstab && run_shown as_root rm -- "$1"; then
 		term_close "$1 is gone" "$GR"
 	else term_close "$1 was not removed" "$RE"; fi
 	rm -f -- "$TMPF"
@@ -1661,7 +1651,7 @@ do_kernels() { # c
 		if command -v dnf >/dev/null 2>&1; then cmd=(dnf -y remove); elif command -v zypper >/dev/null 2>&1; then cmd=(zypper -n remove); else cmd=(yum -y remove); fi
 	fi
 	# Read again: the running kernel is never on the list, whatever the scan said.
-	rd /proc/sys/kernel/osrelease
+	rw_rd /proc/sys/kernel/osrelease
 	for p in ${pk[@]+"${pk[@]}"}; do
 		if [[ $p == *"$V" ]]; then
 			term_close "$p belongs to the running kernel: nothing removed" "$RE"
@@ -1672,7 +1662,7 @@ do_kernels() { # c
 		term_close "no package was found for them" "$YE"
 		return
 	fi
-	printf '  Running: %s. It stays, and so does the newest one.\n\n' "$V"
+	printf '  Running: %s. It stays, and so does everything newer.\n\n' "$V"
 	printf '    %s\n' "${pk[@]}"
 	printf '\n'
 	if ! confirm_yes "  Remove these ${#pk[@]} packages? [y/N] "; then
@@ -1694,7 +1684,14 @@ do_power() { # [reboot|shutdown|cancel [when]]
 	local act=${1:-} at=${2:-now} h=${F_host%%.*} a w s n
 	local -a cmd=()
 	need_linux power any || return
-	h=${h:-$(hostname)}
+	rw_rd /proc/sys/kernel/hostname
+	h=${h:-${V%%.*}}
+	h=${h:-${HOSTNAME:-}}
+	if [[ -z $h ]]; then # its name is what is typed to confirm
+		toast "this machine has no name to confirm with: restart it from the shell" "$RE"
+		cli_done 1
+		return
+	fi
 	if [[ -n $act ]] && ! when_ok "$at"; then
 		cli_bad "\"$at\": now, +10 (minutes) or 23:30"
 		return
@@ -1749,7 +1746,7 @@ do_power() { # [reboot|shutdown|cancel [when]]
 	[[ -n ${SSH_CONNECTION:-} ]] && printf '  %sYou are connected over SSH: this session ends%s.%s\n' "$YE" "$([[ $act == shutdown ]] && printf ', and you cannot switch it on again from here')" "$R"
 	printf '\n'
 	ask_name a "  Type $h to go on: " "$h"
-	if [[ $a != "$h" ]]; then
+	if [[ -z $a || $a != "$h" ]]; then
 		cli_done 1
 		term_close "nothing done"
 	elif run_shown "${cmd[@]}"; then
@@ -1758,23 +1755,22 @@ do_power() { # [reboot|shutdown|cancel [when]]
 }
 
 do_restore() { # U : one of our backups
-	local n f t list="" pick=""
+	local n f t pick=""
 	need_linux backups || return
-	for n in $(ls -1r "$BACKUP_DIR" 2>/dev/null); do
-		case $n in fstab.* | 90-toolbox.conf.* | hostname.* | timezone.*) list+="${list:+|}$n" ;; esac
-	done
-	if [[ -z $list ]]; then
+	undo_waits && return
+	wf_backups 'fstab.*' '90-toolbox.conf.*' 'hostname.*' 'timezone.*'
+	if [[ -z $WF_LIST ]]; then
 		toast "no backups yet: one is made before every change of a file" "$TX"
 		return
 	fi
 	term_open "Restore a backup"
 	form_new
-	form_add pick "backup" pick "" "name, date and time" "$list"
+	form_add pick "backup" pick "" "name, date and time" "$WF_LIST"
 	form_run Show || {
 		term_close "unchanged"
 		return
 	}
-	f=$BACKUP_DIR/$pick
+	f=$WF_DIR/$pick
 	case $pick in
 	fstab.*) t=/etc/fstab ;;
 	hostname.*) t=/etc/hostname ;;
@@ -1789,12 +1785,11 @@ do_restore() { # U : one of our backups
 		return
 	fi
 	printf '  %s\n' "$t"
-	if [[ -e $t ]]; then show_change "$t" "$f"; fi
+	if [[ -e $t ]]; then wf_diff "$t" "$f"; fi
 	if ! confirm_yes "  Put it back? [y/N] "; then
 		term_close "unchanged"
-	elif put_file "$f" "$t"; then
-		[[ $t == "$SYSCTL_FILE" ]] && run_shown as_root sysctl -p "$t"
-		term_close "$t restored" "$GR"
+	elif wf_put "$f" "$t"; then
+		term_close "$t restored$([[ $t == "$SYSCTL_FILE" ]] && printf '; its values count from the next start')" "$GR"
 	else term_close "not restored" "$RE"; fi
 }
 
@@ -1839,7 +1834,8 @@ show_order() { # which sysctl files count, in the order they are read; the last 
 	# The same file name in /etc hides the one in /usr/lib.
 	{
 		for n in ${fs[@]+"${fs[@]}"}; do printf '%s\n' "$n"; done | awk -F'|' '{ p[$1] = $2 } END { for (k in p) print k "|" p[k] }' | LC_ALL=C sort
-		[[ -r /etc/sysctl.conf ]] && printf 'zz|/etc/sysctl.conf\n'
+		# systemd reads only the folders; Debian links sysctl.conf into one.
+		[[ -r /etc/sysctl.conf && ! -d /run/systemd/system ]] && printf 'zz|/etc/sysctl.conf\n'
 	} | while IFS='|' read -r k f; do
 		printf '%s\n' "$f"
 		while IFS= read -r l || [[ -n $l ]]; do [[ $l == *=* && $l != [\#\;]* ]] && printf '    %s\n' "$l"; done <"$f"
@@ -1975,7 +1971,7 @@ handle_ev() {
 
 # --- Without a terminal -----------------------------------------------------------
 need_libs() { # flag
-	[[ -n ${_PKGS_LIB_LOADED:-} && -n ${_UT_LIB_LOADED:-} && -n ${_CHECK_LIB_LOADED:-} && -n ${_NT_LIB_LOADED:-} && -n ${_TUI_LIB_LOADED:-} ]] && return 0
+	[[ -n ${_PKGS_LIB_LOADED:-} && -n ${_UT_LIB_LOADED:-} && -n ${_CHECK_LIB_LOADED:-} && -n ${_NT_LIB_LOADED:-} && -n ${_ROWS_LIB_LOADED:-} && -n ${_TUI_LIB_LOADED:-} ]] && return 0
 	printf 'system: %s needs lib/ from the toolbox\n' "$1" >&2
 	return 1
 }
@@ -2016,17 +2012,23 @@ tool_check() { # --check [NAME]… : lib/check.sh holds the contract
 	esac
 	if [[ -n $F_offset ]]; then
 		if ((F_offset > SYS_NTP_MS)); then ck_add warn offset "the clock is $F_offset ms off"; else ck_add ok offset "$F_offset ms"; fi
-	fi
+	else ck_add na offset "no time service here tells its offset"; fi
 	if [[ $F_reboot == 1 ]]; then
 		if [[ $F_reboot_at =~ ^[0-9]+$ ]] && d=$(((NOW0 + SECONDS - F_reboot_at) / 86400)) && ((d < SYS_REBOOT_DAYS)); then
 			ck_add ok reboot "needed for $d days (warns from $SYS_REBOOT_DAYS)"
 		else ck_add warn reboot "a restart is needed${d:+ for $d days}"; fi
-	else ck_add ok reboot "no sign that one is needed"; fi
+	elif [[ $F_reboot == 0 ]]; then
+		ck_add ok reboot "no sign that one is needed"
+	elif [[ -n $F_reboot_why ]]; then
+		ck_add unknown reboot "$F_reboot_why"
+	else ck_add na reboot "this system does not say whether one is needed"; fi
 	if [[ -n $F_swap ]]; then
 		if ((F_swap >= SYS_SWAP_CRIT)); then ck_add crit swap "$F_swap% in use"; elif ((F_swap >= SYS_SWAP_WARN)); then ck_add warn swap "$F_swap% in use"; else ck_add ok swap "$F_swap% in use"; fi
-	fi
+	elif [[ $OSK == linux && -n $F_avail ]]; then
+		ck_add ok swap "no swap is on"
+	else ck_add unknown swap "nothing here tells about swap"; fi
 	case $F_temp in
-	"") ;;
+	"") ck_add na temperature "no sensor here" ;;
 	ok) ck_add ok temperature "no sensor is over its limit" ;;
 	*) if [[ -n $F_temp_crit ]]; then ck_add crit temperature "$F_temp"; else ck_add warn temperature "$F_temp"; fi ;;
 	esac
@@ -2037,32 +2039,19 @@ tool_check() { # --check [NAME]… : lib/check.sh holds the contract
 }
 
 print_json() { # --list --json
-	local i s
 	need_libs --json || return 1
 	scan_now
 	js_open system
 	js_val hostname "$F_host" timezone "$F_zone" in_sync "$F_ntp" offset_ms# "$F_offset" restart_needed? "$F_reboot" swap_percent# "$F_swap"
-	for s in 0 1 2 3 4 5 6; do
-		js_table "$(printf '%s' "${SHEET_FULL[$s]}" | tr '[:upper:]' '[:lower:]')"
-		for ((i = 0; i < ${#Y_KEY[@]}; i++)); do
-			[[ ${Y_SH[$i]} == "$s" && ${Y_KIND[$i]} != group ]] && js_row name "${Y_KEY[$i]}" value "${Y_VAL[$i]}" note "${Y_NOTE[$i]}"
-		done
-	done
+	rw_json
 	js_close
 }
 
 print_plain() {
-	local i s
 	need_libs --list || return 1
 	printf '\n  %s %s\n' "SYSTEM" "$TOOLBOX_VERSION"
 	scan_now
-	for s in 0 1 2 3 4 5 6; do
-		printf '\n  %s\n' "${SHEET_FULL[$s]}"
-		for ((i = 0; i < ${#Y_KEY[@]}; i++)); do
-			[[ ${Y_SH[$i]} == "$s" ]] || continue
-			if [[ ${Y_KIND[$i]} == group ]]; then printf '  -- %s\n' "${Y_KEY[$i]}"; else printf '  %-36s %-28s %s\n' "${Y_KEY[$i]}" "${Y_VAL[$i]}" "${Y_NOTE[$i]}"; fi
-		done
-	done
+	rw_plain
 	printf '\n  %s\n\n' "Run ./cli.sh system in a terminal for the interactive UI."
 }
 
@@ -2081,7 +2070,7 @@ usage() { # header lines 5-19 without the leading "# " (no sed: two forks)
 
 # --- Main -------------------------------------------------------------------
 main() {
-	if [[ -z ${_TUI_LIB_LOADED:-} || -z ${_PKGS_LIB_LOADED:-} || -z ${_UT_LIB_LOADED:-} || -z ${_UN_LIB_LOADED:-} || -z ${_NT_LIB_LOADED:-} ]]; then
+	if [[ -z ${_TUI_LIB_LOADED:-} || -z ${_PKGS_LIB_LOADED:-} || -z ${_UT_LIB_LOADED:-} || -z ${_UN_LIB_LOADED:-} || -z ${_FILES_LIB_LOADED:-} || -z ${_ROWS_LIB_LOADED:-} || -z ${_NT_LIB_LOADED:-} ]]; then
 		printf 'system: missing shared libraries in %s\n' "$SCRIPT_DIR/../../lib" >&2
 		printf 'system: the TUI needs the toolbox root (lib/ two levels up).\n' >&2
 		exit 1

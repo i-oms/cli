@@ -7,8 +7,9 @@
 #
 #    ck_begin TOOL ARGS…    parse the flags; 1 = stop, return $CK_RC
 #    ck_want NAME           0 when NAME was asked for, or nothing was named
-#    ck_add LEVEL NAME TEXT LEVEL: ok | warn | crit | unknown. A finding whose
-#                           NAME was not asked for is dropped.
+#    ck_add LEVEL NAME TEXT LEVEL: ok | warn | crit | unknown | na. A finding whose
+#                           NAME was not asked for is dropped. na = this system can
+#                           never tell: unknown when asked for by name, else dropped.
 #    ck_end                 print the findings; the exit code is its status
 #    ck_level N WARN CRIT   -> CK_LV for a value that is bad when high
 #    ck_num VAR DEFAULT     a threshold from the environment -> CK_N
@@ -70,6 +71,11 @@ ck_want() { # name
 ck_add() { # level name text
 	# "-" is the tool itself: said whatever was asked for.
 	[[ $2 == - ]] || ck_want "$2" || return 0
+	if [[ $1 == na ]]; then
+		((${#CK_ONLY[@]})) || return 0
+		shift
+		set -- unknown "$@"
+	fi
 	CK_L+=("$1") CK_N_+=("${2//[[:cntrl:]]/ }") CK_T+=("${3//[[:cntrl:]]/ }")
 }
 

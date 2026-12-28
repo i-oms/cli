@@ -150,6 +150,7 @@ toolbox firewall deny 8080/tcp --dry-run    # show it, change nothing
 | `vpn` | `up` `down` TUNNEL | `down` needs `--yes`, or `--confirm` with its name when your session uses it |
 | `updates` | `upgrade` PACKAGE, `upgrade-all`, `upgrade-security`, `hold` `unhold` PACKAGE, `refresh` | held packages are left out; `refresh` only downloads the package lists |
 | `system` | `hostname` NAME, `timezone` ZONE, `ntp-on` `ntp-off`, `sysctl` KEY VALUE, `sysctl-remove` KEY, `swap-on` `swap-off` NAME, `reboot` `shutdown` [WHEN], `cancel` | `reboot` and `shutdown` need `--confirm` with the hostname; a `net.*` value over SSH needs a terminal |
+| `storage` | `mount` `unmount` MOUNTPOINT, `fstab-add` DEVICE MOUNTPOINT [OPTIONS], `fstab-remove` MOUNTPOINT, `smart-test` DEVICE [short or long], `scrub` `scrub-stop` NAME, `trim` [MOUNTPOINT], `extend` VG/LV SIZE, `snapshot` VG/LV NAME [SIZE], `snapshot-remove` VG/LV | need `--yes`; `snapshot-remove` and the fstab line of `/` and the like need `--confirm` with the name |
 | `db` | `dump` SERVER [DATABASE] | into `DB_DUMP_DIR`; the whole server without a database |
 
 - In a terminal it asks what the tool would ask. In cron or CI nobody can answer,
@@ -238,6 +239,7 @@ toolbox disk --check --quiet || echo "look at the disks"
 | `fleet`    | a host is critical, or gives no answer                                                                 | a host has warnings                                                  | `FLEET_TMO=90` (seconds)                                                                                                    |
 | `updates`  | `UPD_SEC_CRIT` or more security updates                                                                | security updates, `UPD_WARN` or more updates, a restart waits, lists older than `UPD_STALE` days | `UPD_SEC_CRIT=20` `UPD_WARN=50` `UPD_STALE=14`                                                                              |
 | `system`   | swap over `SYS_SWAP_CRIT`, a sensor over its critical limit                                            | clock not in sync or off, a restart waits, swap, file handles or a sensor high                   | `SYS_NTP_MS=500` `SYS_REBOOT_DAYS=7` `SYS_SWAP_WARN=60` `SYS_SWAP_CRIT=90` `SYS_FILES_WARN=80`                              |
+| `storage`  | a disk that says it fails, a degraded array, a full thin pool or snapshot, a volume that became read-only, a share without an answer | an error counter that rises, unreadable sectors, an old scrub, an fstab line that is not mounted | `STO_SCRUB_DAYS=40` `STO_RISE_DAYS=30` `STO_THIN_WARN=80` `STO_THIN_CRIT=95` |
 
 Name one or more things to check only those; a name that does not exist is
 "unknown", never "ok". Add `--json` for one JSON object and

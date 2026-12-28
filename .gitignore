@@ -68,6 +68,9 @@ desktop.ini
 # system tool: copies of the files it changed, undo timers.
 tools/system/backups/
 tools/system/state/
+# storage tool: copies of /etc/fstab, SMART error counters over time.
+tools/storage/backups/
+tools/storage/state/
 # firewall tool: your presets, rule backups and undo-timer state.
 tools/firewall/presets.conf
 tools/firewall/backups/
