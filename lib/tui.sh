@@ -1910,7 +1910,7 @@ meter_to() { # var width pct [code] : a usage bar (DESIGN.md §5 "Meter"), color
 	printf -v "$1" '%s%s%s%s%s%s' "$_c" "$_a" "$R" "$DI" "$_b" "$R"
 }
 
-spark_to() { # var width "v1 v2 …" [max] : a history line (DESIGN.md §5 "Sparkline")
+spark_to() { # var width "v1 v2 …" [max] : a history line (DESIGN.md §5 "Sparkline"); "-" = nothing was measured
 	local _w=$2 _m=${4:-0} _top _i _n _v _l _c _s="" _pad=""
 	local -a _vs=() _g=("▁" "▂" "▃" "▄" "▅" "▆" "▇" "█")
 	read -r -a _vs <<<"$3"
@@ -1918,18 +1918,19 @@ spark_to() { # var width "v1 v2 …" [max] : a history line (DESIGN.md §5 "Spar
 	_i=$((_n > _w ? _n - _w : 0))
 	_top=$_m
 	if ((_top <= 0)); then
-		for ((_l = _i; _l < _n; _l++)); do ((_vs[_l] > _top)) && _top=${_vs[_l]}; done
+		for ((_l = _i; _l < _n; _l++)); do [[ ${_vs[_l]} != - ]] && ((_vs[_l] > _top)) && _top=${_vs[_l]}; done
 	fi
 	for ((_l = _n - _i; _l < _w; _l++)); do _pad+="·"; done
 	for (( ; _i < _n; _i++)); do
 		_v=${_vs[_i]}
+		[[ $_v == - ]] && _s+="·" && continue
 		((_v < 0)) && _v=0
 		if ((_top <= 0)); then _l=0; else _l=$((_v * 7 / _top)); fi
 		((_l > 7)) && _l=7
 		_s+=${_g[_l]}
 	done
 	_c=$GR
-	if ((_m > 0 && _n > 0)); then
+	if ((_m > 0 && _n > 0)) && [[ ${_vs[_n - 1]} != - ]]; then
 		_v=$((${_vs[_n - 1]} * 100 / _m))
 		if ((_v >= 90)); then _c=$RE; elif ((_v >= 75)); then _c=$YE; fi
 	fi

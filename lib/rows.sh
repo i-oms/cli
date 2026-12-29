@@ -2,7 +2,7 @@
 # ============================================================================
 #  lib/rows.sh — the row model of the sheet tools that mostly state facts
 #
-#  Shared by system and storage: every sheet has the same kind of row, and what
+#  Shared by system, storage and security: every sheet has the same kind of row, and what
 #  can be done with one is decided by its kind. The scan prints lines; the screen,
 #  --list and --json read them back. It needs lib/tui.sh for rw_list and
 #  lib/util.sh for rw_json.

@@ -115,6 +115,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`health`](docs/tools.md#health-one-status-sheet-for-the-machine)                          | One status sheet for the machine, with thresholds and a scheduled `--check`           |
 | [`hosts`](docs/tools.md#hosts-the-hosts-file-entries-groups-profiles-and-the-dns-cache)    | The hosts file: entries, groups, profiles, backups and DNS flush                      |
 | [`logs`](docs/tools.md#logs-read-follow-search-and-clean-logs)                             | Read, follow, search and clean logs: files, journald, docker, event log               |
+| [`metrics`](docs/tools.md#metrics-what-the-machine-did-over-time)                          | CPU, memory, disks and network over time, "volume full in N days", what ran at 03:12  |
 | [`net`](docs/tools.md#net-interfaces-dns-checks-and-trace-route)                           | Interfaces, DNS lookups, ping, trace route and watched checks                         |
 | [`nginx`](docs/tools.md#nginx-manage-sites-config-logs-and-the-service)                    | Sites, config, logs and the service                                                   |
 | [`ports`](docs/tools.md#ports-what-is-listening-who-owns-it-and-live-connections)          | What is listening, who owns it, and live connections                                  |
@@ -124,6 +125,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`ssh`](docs/tools.md#ssh-hosts-keys-agent-known-hosts-and-tunnels)                        | Hosts, keys, the agent, known hosts and tunnels in `~/.ssh`                           |
 | [`ssl`](docs/tools.md#ssl-lets-encrypt-certificates-certbot-and-acmesh-wildcards-included) | Let's Encrypt certificates with certbot or acme.sh, wildcards included                |
 | [`storage`](docs/tools.md#storage-disks-raid-volumes-mounts-and-shares)                    | Disks and SMART, RAID, LVM, mounts and fstab, live I/O and network shares             |
+| [`security`](docs/tools.md#security-hardening-score-bans-and-sshd)                         | Hardening score, bans (fail2ban, CrowdSec), sshd settings, SELinux / AppArmor, risky files|
 | [`system`](docs/tools.md#system-hostname-clock-kernel-swap-and-restarts)                   | Hostname, clock, kernel values, limits, swap, hardware and restarts                   |
 | [`updates`](docs/tools.md#updates-pending-package-updates)                                 | Pending package updates, security first; holds, history, restart needed               |
 | [`users`](docs/tools.md#users-accounts-groups-sudo-ssh-keys-and-logins)                    | Accounts, groups, sudo rights, SSH keys and logins, with lockout guards               |

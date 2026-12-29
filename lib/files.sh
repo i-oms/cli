@@ -2,7 +2,7 @@
 # ============================================================================
 #  lib/files.sh — changing a system file safely
 #
-#  Shared by system and storage (/etc/fstab, sysctl and limits drop-ins). It uses
+#  Shared by system, storage and security (/etc/fstab, sysctl and limits drop-ins). It uses
 #  lib/tui.sh to ask and to run commands; sourcing it only defines functions.
 #
 #    WF_DIR, WF_KEEP      the tool's backup folder, copies kept per file (10)
@@ -46,8 +46,10 @@ wf_cat() { # file
 	while IFS= read -r l || [[ -n $l ]]; do printf '%s\n' "$l"; done <"$1"
 }
 
+wf_there() { [[ -e $1 ]] || { [[ -n ${SUDO:-} ]] && as_root test -e "$1" 2>/dev/null; }; } # file : also in a folder only root may enter
+
 wf_put() { # new-content target
-	local n f k=0
+	local n f k=0 r=0
 	if [[ ! -f $1 ]]; then
 		cli_done 1
 		return 1
@@ -56,24 +58,29 @@ wf_put() { # new-content target
 	# shellcheck disable=SC2016
 	local PUT_SH='set -e; umask 022; i=0; while [ -L "$2" ] && [ $i -lt 20 ]; do l=$(readlink "$2"); case $l in /*) ;; *) l=$(dirname "$2")/$l ;; esac; set -- "$1" "$l"; i=$((i + 1)); done; mkdir -p "$(dirname "$2")"; n="$2.toolbox-new"; trap '\''rm -f "$n"'\'' EXIT; if [ -e "$2" ]; then cp -p "$2" "$n"; fi; cat "$1" >"$n"; mv -f "$n" "$2" 2>/dev/null || cat "$n" >"$2"'
 	WF_MADE=""
-	if [[ -e $2 && $GATE == "" ]]; then
+	if [[ $GATE == "" ]] && wf_there "$2"; then
 		wf_stamp
 		f="${WF_DIR:?}/${2##*/}.$STAMP"
-		if ! mkdir -p "$WF_DIR" 2>/dev/null || ! cat -- "$2" >"$f" 2>/dev/null; then
+		# Written and taken back within one second: never over the first backup.
+		while [[ -e $f ]]; do f=$f-2; done
+		if ! mkdir -p "$WF_DIR" 2>/dev/null || ! { if [[ -r $2 ]]; then cat -- "$2"; else as_root cat -- "$2"; fi; } >"$f" 2>/dev/null; then
 			rm -f -- "$f" 2>/dev/null
 			printf '  %s✖ %s could not be backed up to %s: nothing was written%s\n' "$RE" "$2" "$WF_DIR" "$R"
 			cli_done 1
 			return 1
 		fi
 		WF_MADE=$f
-		for n in $(ls -1r "$WF_DIR" 2>/dev/null); do # names without blanks: ours
-			[[ $n == "${2##*/}".[0-9]* ]] || continue
-			k=$((k + 1))
-			((k > WF_KEEP)) && rm -f -- "${WF_DIR:?}/${n:?}"
-		done
 	fi
 	printf '  %swrites %s%s\n' "$DI" "$2" "$R"
-	run_shown as_root sh -c "$PUT_SH" sh "$1" "$2"
+	run_shown as_root sh -c "$PUT_SH" sh "$1" "$2" || r=1
+	# After the write, and never the new copy (the clock may be behind the others)
+	# or the one that was just put back.
+	[[ -n $WF_MADE ]] && for n in $(ls -1r "$WF_DIR" 2>/dev/null); do # names without blanks: ours
+		[[ $n == "${2##*/}".[0-9]* && $WF_DIR/$n != "$WF_MADE" && $WF_DIR/$n != "$1" ]] || continue
+		k=$((k + 1))
+		((k >= WF_KEEP)) && rm -f -- "${WF_DIR:?}/${n:?}"
+	done
+	return $r
 }
 
 wf_diff() { # old new

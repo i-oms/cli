@@ -14,7 +14,12 @@
 #    nt_is_admin     0 when root (Unix) or an elevated shell (Windows)
 #    nt_resolve NAME -> NT_RES (space-separated addresses the system resolver
 #                       returns, hosts file included), NT_VIA (how); 1 = none
-#    nt_ssh_session  this shell's SSH session from SSH_CONNECTION (no fork):
+#    nt_ip4 ADDR     -> I4, the address as a number; nt_ip6 ADDR -> I6, its 32
+#                       hex digits; 1 = not an address
+#    nt_in_net A NET  0 when NET holds the address (or range) A, both families
+#                       — vpn, security
+#    nt_ssh_session  this shell's SSH session from SSH_CONNECTION, also when
+#                       sudo or su took that away (the parent processes know it):
 #                       NT_SSH (1 = came in over SSH), NT_SSH_FROM (client
 #                       address), NT_SSH_LADDR (this host's address it
 #                       reached), NT_SSH_PORT (that port) — firewall, vpn
@@ -38,11 +43,100 @@ _NT_LIB_LOADED=1
 NT_FL_LABEL="" NT_FL_ROOT=0 NT_RES="" NT_VIA=""
 NT_FL_CMDS=()
 
-nt_ssh_session() { # SSH_CONNECTION -> NT_SSH / NT_SSH_FROM / NT_SSH_LADDR / NT_SSH_PORT
+nt_ip4() { # a.b.c.d -> I4; 1 when it is not one
 	local a b c d
-	NT_SSH=0 NT_SSH_FROM="" NT_SSH_LADDR="" NT_SSH_PORT=""
-	[[ -n ${SSH_CONNECTION:-} ]] || return 0
-	read -r a b c d <<<"$SSH_CONNECTION"
+	[[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+	a=$((10#${BASH_REMATCH[1]})) b=$((10#${BASH_REMATCH[2]})) c=$((10#${BASH_REMATCH[3]})) d=$((10#${BASH_REMATCH[4]}))
+	((a < 256 && b < 256 && c < 256 && d < 256)) || return 1
+	I4=$(((a << 24) | (b << 16) | (c << 8) | d))
+}
+
+nt_ip6() { # IPv6 address -> I6, its 32 hex digits ; 1 when it is not one
+	local a=${1%%%*} l r n g o="" t
+	[[ $a == *:* && $a != *[!0-9A-Fa-f:.]* && $a != *:::* && $a != *::*::* ]] || return 1
+	if [[ $a == *.* ]]; then # ::ffff:192.0.2.1
+		nt_ip4 "${a##*:}" || return 1
+		printf -v t '%x:%x' $((I4 >> 16)) $((I4 & 65535))
+		a=${a%:*}:$t
+	fi
+	l=$a r=""
+	[[ $a == *::* ]] && l=${a%%::*} r=${a#*::}
+	[[ $l != :* && $l != *: && $r != :* && $r != *: ]] || return 1
+	local -a L=() R=()
+	IFS=: read -r -a L <<<"$l"
+	IFS=: read -r -a R <<<"$r"
+	n=$((8 - ${#L[@]} - ${#R[@]}))
+	if [[ $a == *::* ]]; then ((n > 0)) || return 1; else ((n == 0)) || return 1; fi
+	for g in ${L[@]+"${L[@]}"}; do
+		((${#g} <= 4)) || return 1
+		printf -v t '%04x' $((16#$g))
+		o+=$t
+	done
+	for ((; n > 0; n--)); do o+=0000; done
+	for g in ${R[@]+"${R[@]}"}; do
+		((${#g} <= 4)) || return 1
+		printf -v t '%04x' $((16#$g))
+		o+=$t
+	done
+	I6=$o
+}
+
+nt_in_net() { # address[/prefix] net[/prefix] : 0 when the net holds the whole of it
+	local a=${1%/*} net=${2%/*} p=32 q m
+	if nt_ip4 "$a"; then
+		m=$I4
+		nt_ip4 "$net" || return 1
+		q=32
+		[[ $2 == */* ]] && p=${2#*/}
+		[[ $1 == */* ]] && q=${1#*/}
+		[[ $p =~ ^[0-9]{1,2}$ && $q =~ ^[0-9]{1,2}$ ]] || return 1
+		p=$((10#$p)) q=$((10#$q))
+		((p <= 32 && q >= p)) || return 1
+		((p == 0)) && return 0
+		(((m >> (32 - p)) == (I4 >> (32 - p))))
+		return
+	fi
+	nt_ip6 "$a" || return 1
+	m=$I6
+	nt_ip6 "$net" || return 1
+	p=128 q=128
+	[[ $2 == */* ]] && p=${2#*/}
+	[[ $1 == */* ]] && q=${1#*/}
+	[[ $p =~ ^[0-9]{1,3}$ && $q =~ ^[0-9]{1,3}$ ]] || return 1
+	p=$((10#$p)) q=$((10#$q))
+	((p <= 128 && q >= p)) || return 1
+	[[ ${m:0:p/4} == "${I6:0:p/4}" ]] || return 1
+	((p % 4 == 0)) && return 0
+	(((16#${m:p/4:1} >> (4 - p % 4)) == (16#${I6:p/4:1} >> (4 - p % 4))))
+}
+
+nt_ssh_lost() { # -> NT_SC, the SSH_CONNECTION of a parent; else NT_SF, the address who(1) has for this terminal; NT_SX=1: an sshd is above, but nothing tells from where
+	local p=$PPID l n=0
+	NT_SC="" NT_SF="" NT_SX=0
+	[[ -d /proc/self ]] || return 0
+	while [[ $p =~ ^[0-9]+$ ]] && ((p > 1 && n++ < 40)); do
+		while IFS= read -r -d '' l; do [[ $l == SSH_CONNECTION=* ]] && NT_SC=${l#*=} && return 0; done 2>/dev/null <"/proc/$p/environ"
+		{ read -r l <"/proc/$p/stat"; } 2>/dev/null || break
+		[[ $l == *"(sshd"* ]] && NT_SX=1
+		read -r _ p _ <<<"${l##*) }"
+	done
+	l=$(who -m 2>/dev/null)
+	[[ $l =~ \(([^()]+)\)[[:space:]]*$ ]] || return 0
+	l=${BASH_REMATCH[1]}
+	nt_ip4 "$l" || nt_ip6 "${l%%%*}" || {
+		[[ $l == *.* ]] && l=$(getent ahosts "$l" 2>/dev/null) || return 0
+		l=${l%%[[:space:]]*}
+	}
+	NT_SF=$l NT_SX=0
+}
+nt_ssh_session() { # -> NT_SSH / NT_SSH_FROM / NT_SSH_LADDR / NT_SSH_PORT ; from who(1) only the address is known, and NT_SSH stays 0
+	local a b c d
+	NT_SSH=0 NT_SSH_FROM="" NT_SSH_LADDR="" NT_SSH_PORT="" NT_SX=${NT_SX:-0}
+	if [[ -z ${SSH_CONNECTION:-} ]]; then
+		[[ -n ${NT_SC+x} ]] || nt_ssh_lost
+		NT_SSH_FROM=$NT_SF
+	fi
+	read -r a b c d <<<"${SSH_CONNECTION:-$NT_SC}"
 	[[ $d =~ ^[0-9]+$ ]] || return 0
 	NT_SSH=1 NT_SSH_FROM=$a NT_SSH_LADDR=$c NT_SSH_PORT=$d
 }

@@ -38,7 +38,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
 | C3  | CI: parallel frame checks, live per-tool output, 25-min timeout       | active                                                                    |
-| N2  | New tool `storage` (tools/storage/)                                   | active                                                                    |
+| N12 | New tool `metrics` (tools/metrics/)                                   | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -167,42 +167,20 @@ coral and turns every change into a typed-name confirmation. Tests: a
 recording `kubectl` stub + fixtures; live against `kind` or Docker
 Desktop's cluster if one is at hand (say so if not).
 
-**N2 `storage`** (`STO-027`, group system, size L) — active; same steps as above.
+**N12 `metrics`** (`MET-037`, group system, size M) — active; same steps as above.
 
-Backends, each optional: `lsblk` / `diskutil` / `Get-Disk`, `smartctl`,
-`mdadm` + `/proc/mdstat`, LVM (`pvs`, `vgs`, `lvs`), `zpool` / `zfs`,
-`btrfs`, `/etc/fstab`, `findmnt`, `exportfs` / `showmount`, `iostat` or
-`/proc/diskstats`, `quota`, Windows Storage Spaces read-only.
-
-Sheets: **devices** (tree: disk → partition → RAID / LV → filesystem → mount;
-model, serial, size, SMART verdict, temperature, power-on hours, wear),
-**smart** (attributes that matter: reallocated, pending, CRC, NVMe spare and
-wear; self-test log), **raid** (md arrays and ZFS / btrfs pools: state,
-members, sync progress, last scrub), **lvm** (VGs with free extents, LVs,
-snapshots), **mounts** (`fstab` lines against what is mounted: missing,
-not-in-fstab, by-name instead of UUID, options), **io** (per device: read /
-write rate, utilisation, await; refreshed), **shares** (NFS exports and
-mounts, SMB mounts: state, stale handles).
-
-Keys: `T` SMART self-test (short / long) · `mount -a` dry test (`findmnt
---verify`), `R` start a scrub / RAID check, `i` new: fstab line (form: UUID
-picked from a list, options presets), LV, LV snapshot, swap file, NFS mount,
-`e` edit a fstab line, `t` mount / unmount, `x` extend: LV + filesystem
-(`lvextend -r`), grow a partition (`growpart`), `c` fstrim, `d` remove what
-the form can make (fstab line, snapshot), `v` raw, `U` restore fstab backup.
-
-Guards: no partitioning, no `mkfs`, no `pvremove` / `vgremove`, no removing a
-RAID member: those stay in the shell and the tool says so. fstab: backup
-first, `findmnt --verify` (or a parse check) before install, and a line for
-`/`, `/boot` or the toolbox's own filesystem wants the mount point typed.
-Unmount is refused for `/`, the session's working folder and anything a
-running container or service uses (named). Extending wants the new size
-typed and shows free extents; shrinking is not offered.
-
-`--check`: SMART failing or pre-fail attributes rising, a degraded array or
-pool, a scrub older than N days, an fstab entry not mounted, a stale NFS
-handle, a VG without free space when a thin pool is over N %.
-disk: its volumes sheet gains `O` → storage on that device.
+A recorder with no daemon: `toolbox metrics --sample` run by cron / Task
+Scheduler every minute (installed through `lib/sched.sh`), appends one line
+per series to `state/YYYY-MM-DD.tsv`; old days are compacted to 5-minute and
+hourly averages and kept N days (`MET_KEEP`). Series: CPU (user, system,
+iowait, steal), load, memory, swap, per-volume use, per-device IO, per-
+interface rate, TCP states, process count, plus top-N processes per sample.
+Sheets: **now**, **day**, **week**, **month** (sparklines and min / avg / max
+/ p95 per series), **forecast** (linear fit: "volume full in N days"),
+**export**. `--prom` writes a node-exporter text file; `--csv SERIES RANGE`.
+One sample must cost under 150 ms on Linux and is skipped, not queued, when
+the previous one still runs. health: its trend and forecast come from here.
+proc: "what was running at 03:12?" opens the stored top-N of that minute.
 
 ### S1–S5 — Small additions (each its own short task)
 

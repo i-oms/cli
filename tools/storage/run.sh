@@ -144,6 +144,13 @@ unesc() { # var : \040 and the like of /proc/mounts and fstab -> characters
 	printf -v "$1" '%s' "${s//\\134/\\}"
 }
 
+slashes() { # var : /home/ and /srv//data are /home and /srv/data
+	local s=${!1}
+	while [[ $s == *//* ]]; do s=${s//\/\//\/}; done
+	[[ $s == /?* ]] && s=${s%/}
+	printf -v "$1" '%s' "$s"
+}
+
 load_mounts() { # -> M_DEV M_MP M_TY M_OP
 	local a b c d
 	M_DEV=() M_MP=() M_TY=() M_OP=()
@@ -164,6 +171,7 @@ load_fstab() { # -> S_SPEC S_MP S_TY S_OP S_LN, one per line that mounts somethi
 		[[ ${#a_[@]} -ge 3 && ${a_[0]} != \#* ]] || continue
 		a=${a_[0]} b=${a_[1]} c=${a_[2]} d=${a_[3]:-defaults}
 		unesc b
+		slashes b
 		S_SPEC+=("$a") S_MP+=("$b") S_TY+=("$c") S_OP+=("$d") S_LN+=("${a_[*]}")
 	done <"$SR/etc/fstab"
 }
@@ -277,7 +285,7 @@ smart_of() { # disk : the output of smartctl -> SMART rows; SMAP gets a summary
 	local -a r=()
 	rc_of "smart.$dev"
 	if [[ ! -r $f ]]; then
-		if [[ $PRIV == none ]]; then n="needs root" k="run it as root, or allow sudo without a password for smartctl"; else n="no smartctl" k="install smartmontools"; fi
+		if [[ $PRIV == none ]]; then n="needs root" k="run it as root, or allow sudo without a password"; else n="no smartctl" k="install smartmontools"; fi
 		rw_grp 1 "$dev"
 		rw_row 1 smart Health "/dev/$dev" "$n" d "" "$k"
 		SMNO="$n"
@@ -319,6 +327,16 @@ smart_of() { # disk : the output of smartctl -> SMART rows; SMAP gets a summary
 			;;
 		"# 1 "* | " 0 "*[A-Z]*) [[ -z $test ]] && test=${l:4} ;;
 		"No self-tests have been logged"* | "No Self-tests Logged"*) test=never ;;
+		*"No self-test in progress"*) ;;
+		"Elements in grown defect list:"*)
+			v=${v//[!0-9]/} c=g note="sectors replaced by spare ones"
+			if ((${#v} < 16 && ${v:-0})); then
+				c=y
+				rise_of "$ser" grown "$v"
+				[[ -n $RISE ]] && c=r note="$RISE: back up now" && bad warn smart "$dev: grown defects $RISE"
+			else rise_of "$ser" grown 0; fi
+			r+=("Grown defects|${v:-0}|$c|$note")
+			;;
 		"Self-test routine in progress"* | *"self-test in progress"* | *"Self-test status: "*[Ii]"n progress"*) test=running ;;
 		*%*"of test remaining"*) mode="${l#"${l%%[![:space:]]*}"}" ;;
 		*" 0x"*)
@@ -371,7 +389,7 @@ smart_of() { # disk : the output of smartctl -> SMART rows; SMAP gets a summary
 	none) a="no SMART" c=d note="a virtual disk, or a bridge that hides it" ;;
 	off) a="switched off" c=y note="smartctl -s on /dev/$dev switches it on" ;;
 	asleep) a=asleep c=d note="spun down, not woken for this" ;;
-	"")
+	"" | UNKNOWN*)
 		a=unknown c=d note="smartctl gave no verdict (exit code $RCN)"
 		while IFS= read -r l; do [[ $l == *"Unable to detect"* || $l == *failed:* || $l == *"Unknown USB"* ]] && note=$l; done <"$f"
 		[[ $note == *"Permission denied"* ]] && a="needs root"
@@ -411,6 +429,7 @@ smart_of() { # disk : the output of smartctl -> SMART rows; SMAP gets a summary
 		rw_row 1 smart Self-test "/dev/$dev" FAILED r "" "last: ${test#"${test%%[![:space:]]*}"}"
 		bad crit smart "$dev: the last self-test failed"
 		;;
+	*Completed*"["*) rw_row 1 smart Self-test "/dev/$dev" passed g "" "last: ${test#"${test%%[![:space:]]*}"}" ;; # SAS
 	*) rw_row 1 smart Self-test "/dev/$dev" other d "" "last: ${test#"${test%%[![:space:]]*}"}" ;;
 	esac
 }
@@ -454,7 +473,9 @@ lin_devices() {
 			n+=" · on ${L_MP[$i]}${US:+, $US}"
 			[[ -n $UP ]] && ((UP >= 95)) && c=y
 		elif [[ ${L_FS[$i]} =~ ^(ext[234]|xfs|btrfs|vfat|ntfs.*|exfat)$ ]]; then n+=" · not mounted"; fi
-		rw_row 0 "${L_TY[$i]}" "$ind${L_NAME[$i]}" "/dev/${L_K[$i]}" "$KBH" "$c" "$x" "$n"
+		v=/dev/${L_K[$i]}
+		[[ ${L_K[$i]} == dm-* ]] && v=/dev/mapper/${L_NAME[$i]}
+		rw_row 0 "${L_TY[$i]}" "$ind${L_NAME[$i]}" "$v" "$KBH" "$c" "$x" "$n"
 	done
 }
 
@@ -463,8 +484,10 @@ lin_md() {
 	for d in "$SR"/sys/block/md*/md; do
 		[[ -d $d ]] || continue
 		m=${d%/md} m=${m##*/} any=1
+		rw_rd "$d/metadata_version" && x=$V
 		rw_rd "$d/level" && lv=$V
 		rw_rd "$d/array_state" && st=$V
+		[[ $x == external:* && -z $lv ]] && continue # an Intel / DDF container: its arrays have rows of their own
 		rw_rd "$d/degraded" && deg=${V:-0}
 		rw_rd "$d/raid_disks" && n=$V
 		rw_rd "$d/sync_action" && act=${V:-idle}
@@ -480,7 +503,7 @@ lin_md() {
 		if [[ $deg =~ ^[1-9] ]]; then
 			c=r x=degraded note="$deg of its disks missing · $note"
 			bad crit raid "$m is degraded ($deg missing)$([[ $act == recover ]] && printf ', rebuilding')"
-		elif [[ $st == inactive || $st == clear ]]; then
+		elif [[ $st == inactive || $st == clear || $st == broken ]]; then
 			c=r
 			bad crit raid "$m is $st"
 		else bad ok raid "$m: $x"; fi
@@ -502,8 +525,8 @@ scrub_row() { # name date-text always(0/1) : scrub finding -> SC (note), SCC
 	age_of "$2"
 	SCC=g
 	if [[ -z $AG ]]; then
-		SC="never scrubbed" SCC=y
-		(($3)) && bad warn scrub "$1 was never scrubbed"
+		SC="no finished scrub" SCC=y
+		(($3)) && bad warn scrub "$1 has no finished scrub"
 	elif ((AG > STO_SCRUB_DAYS)); then
 		SC="last scrub $AG days ago" SCC=y
 		bad warn scrub "$1: the last scrub is $AG days old"
@@ -522,11 +545,12 @@ zfs_flush() {
 		sz="$KBH, ${e%\%}% used"
 		[[ ${e%\%} =~ ^[0-9]+$ ]] && ((${e%\%} >= 80)) && k=y sz+=" (ZFS gets slow from 80%)"
 	done <"$TD/zlist"
-	case $zst in ONLINE) bad ok raid "$zp: online" ;; *) k=r && bad crit raid "$zp is $zst" ;; esac
+	case $zst in ONLINE) if [[ -n $zmerr ]]; then k=y && bad warn raid "$zp: read, write or checksum errors on $zmerr"; else bad ok raid "$zp: online"; fi ;; *) k=r && bad crit raid "$zp is $zst" ;; esac
 	n="ZFS${sz:+ · $sz}"
 	case $zscan in
 	*"in progress"*)
 		k=y e=run
+		[[ $zscan == resilver* ]] && e=resilver
 		[[ $zst == ONLINE ]] || k=r
 		n+=" · ${zscan%% since*}${zpct:+, $zpct}"
 		;;
@@ -545,13 +569,18 @@ zfs_flush() {
 	zp=""
 }
 lin_zfs() {
-	local l zp="" zst="" zscan="" zerr="" zpct="" zmem="" in=0 a b c d e k
+	local l zp="" zst="" zscan="" zerr="" zpct="" zmem="" zmerr="" in=0 a b c d e k
+	rc_of zstat
+	if [[ $RCN != 0 && -e $TD/zstat.err ]] && ! grep -q "modules are not loaded\|/dev/zfs" "$TD/zstat.err"; then
+		rw_row 2 none ZFS "" unknown y "" "zpool gave no answer (exit code $RCN): a pool may hang"
+		bad unknown raid "zpool gave no answer (exit code $RCN)"
+	fi
 	[[ -r $TD/zstat ]] || return 0
 	while IFS= read -r l; do
 		case $l in
 		"  pool: "*)
 			zfs_flush
-			zp=${l#*: } zst="" zscan="" zerr="" zpct="" zmem="" in=0
+			zp=${l#*: } zst="" zscan="" zerr="" zpct="" zmem="" zmerr="" in=0
 			;;
 		" state: "*) zst=${l#*: } ;;
 		"  scan: "*) zscan=${l#*: } ;;
@@ -563,8 +592,8 @@ lin_zfs() {
 			read -r a b c d e _ <<<"$l"
 			[[ $a == "$zp" || -z $b ]] && continue
 			k=g
-			[[ $b == ONLINE || $b == AVAIL ]] || k=r
-			[[ $c$d$e =~ [1-9] && $k == g ]] && k=y
+			case $b in ONLINE | AVAIL) ;; INUSE) k=y ;; *) k=r ;; esac
+			[[ $c$d$e =~ [1-9] ]] && zmerr+="${zmerr:+, }$a" && [[ $k == g ]] && k=y
 			l=${l#$'\t'}
 			zmem+=$(rw_row 2 none "${l%%"$a"*}$a" "" "$b" "$k" "" "member of $zp$([[ $c$d$e =~ [1-9] ]] && printf ' · errors: read %s, write %s, checksum %s' "$c" "$d" "$e")")$'\n'
 			;;
@@ -578,6 +607,7 @@ lin_btrfs() {
 	for ((i = 0; i < ${#BR[@]}; i++)); do
 		mp=${BR[$i]} c=g n="btrfs" st=online err="" nd=0 date="" miss=0
 		[[ -r $TD/brshow.$i ]] && while IFS= read -r l; do
+			[[ $l == *Label:* ]] && continue # a label may say anything
 			case $l in *devid*) nd=$((nd + 1)) ;; esac
 			case $l in *[Mm]"issing"* | *MISSING*) miss=1 ;; esac
 		done <"$TD/brshow.$i"
@@ -598,6 +628,7 @@ lin_btrfs() {
 			case $l in
 			*[Ss]"crub started"*) date=$l ;;
 			*Status:*running*) err=run ;;
+			*[Aa]borted* | *[Ii]nterrupted* | *[Cc]anceled*) date="" ;;
 			esac
 		done <"$TD/brscrub.$i"
 		if [[ $err == run ]]; then
@@ -614,9 +645,9 @@ lin_btrfs() {
 }
 
 lin_lvm() {
-	local a b c d e f g h k n p free=" "
+	local a b c d e f g h k n p free=" " thin=" "
 	if [[ ! -s $TD/vgs ]]; then
-		if [[ $PRIV == none ]] && have vgs; then rw_row 3 none "Volume groups" "" "needs root" d "" "run it as root, or allow sudo without a password for LVM"; fi
+		if [[ $PRIV == none ]] && have vgs; then rw_row 3 none "Volume groups" "" "needs root" d "" "run it as root, or allow sudo without a password"; fi
 		rc_of vgs
 		[[ -r $TD/vgs.err && $RCN != 0 ]] && bad unknown lvm "vgs gave no answer (exit code $RCN)"
 		return 0
@@ -633,6 +664,10 @@ lin_lvm() {
 		[[ $f == ???p* ]] && n=r p=" · a disk of it is missing" && bad crit lvm "$a: a physical volume is missing"
 		rw_row 3 vg "$a" "$a" "$KBH free" "$n" "$c" "of $k · $d disk$([[ $d == 1 ]] || printf s), $e volume$([[ $e == 1 ]] || printf s)$p"
 	done <"$TD/vgs"
+	rc_of lvs
+	[[ $RCN == 0 ]] || bad unknown lvm "lvs gave no answer (exit code $RCN)"
+	# LVM names an origin for cached volumes too: only these two are snapshots.
+	[[ -r $TD/lvs ]] && while IFS='|' read -r a b _ _ _ _ _ h; do [[ -n $h ]] && thin+="${a//[[:space:]]/}/$b:$h "; done <"$TD/lvs"
 	[[ -s $TD/lvs ]] && rw_grp 3 VOLUMES
 	[[ -r $TD/lvs ]] && while IFS='|' read -r a b c d e f g h; do
 		# vg lv size attr origin data% meta% pool
@@ -640,13 +675,19 @@ lin_lvm() {
 		[[ -n $a ]] || continue
 		bytes "$c"
 		k=lv n=g p="$a"
+		[[ $d == V* ]] || h="" # a cached volume names its cache pool there
 		if [[ $d == t* ]]; then
 			k=pool p+=" · thin pool"
-		elif [[ -n $e ]]; then k=snap p+=" · snapshot of $e"; fi
+		elif [[ -n $e && $e != \[* ]] && { [[ $d == [sS]* ]] || [[ $d == V* && -n $h && $thin == *" $a/$e:$h "* ]]; }; then
+			k=snap p+=" · snapshot of $e"
+		elif [[ -n $e ]]; then
+			p+=" · on $e"
+		fi
 		[[ -n $h ]] && p+=" · thin, in $h"
 		if [[ $d != ????I* && $f =~ ^([0-9]{1,3})(\.[0-9]+)?$ && ($k == pool || ($k == snap && -z $h)) ]]; then
 			f=${BASH_REMATCH[1]}
 			p+=" · $f% full${g:+, metadata $g%}"
+			[[ $k == pool && $g =~ ^([0-9]{1,3})(\.[0-9]+)?$ ]] && ((BASH_REMATCH[1] > f)) && f=${BASH_REMATCH[1]} # either one stops the pool
 			if ((f >= STO_THIN_CRIT)); then
 				n=r
 				bad crit lvm "$a/$b is $f% full"
@@ -656,6 +697,12 @@ lin_lvm() {
 			else bad ok lvm "$a/$b: $f% full"; fi
 		fi
 		[[ $d == ????I* ]] && n=r p+=" · invalid: it ran full" && bad warn lvm "the snapshot $a/$b ran full and is useless"
+		case ${d:8:1} in
+		p | F) n=r p+=" · a disk of it is missing or failed" && bad crit lvm "$a/$b: a disk of it is missing or failed" ;;
+		D | M) n=r p+=" · it takes no more writes" && bad crit lvm "$a/$b ran full: it takes no more writes" ;;
+		r) n=r p+=" · a disk dropped out: lvchange --refresh" && bad crit lvm "$a/$b needs a refresh: a disk of it dropped out" ;;
+		m) [[ $n == g ]] && n=y; p+=" · its copies differ" && bad warn lvm "$a/$b: its copies differ" ;;
+		esac
 		[[ $d == ?????o* ]] && p+=" · in use"
 		rw_row 3 "$k" "$b" "$a/$b" "$KBH" "$n" "$c:$h" "$p"
 	done <"$TD/lvs"
@@ -672,26 +719,48 @@ lin_lvm() {
 }
 
 spec_dev() { # fstab source -> SD, its device by lsblk ("" = not here)
-	local i v=${1#*=}
+	local i v=${1#*=} m=$1 l=""
 	SD=""
 	v=${v//\"/}
+	unesc v
+	if [[ $1 =~ ^/dev/([^/]+)/([^/]+)$ && ${BASH_REMATCH[1]} != mapper ]]; then m=/dev/mapper/${BASH_REMATCH[1]//-/--}-${BASH_REMATCH[2]//-/--}; fi
 	for ((i = 0; i < ${#L_K[@]}; i++)); do
 		case $1 in
 		UUID=*) [[ ${L_UU[$i]} == "$v" ]] || continue ;;
 		LABEL=*) [[ ${L_LBL[$i]} == "$v" ]] || continue ;;
 		PARTUUID=*) [[ ${L_PU[$i]} == "$v" ]] || continue ;;
-		*) [[ /dev/${L_K[$i]} == "$1" || /dev/mapper/${L_NAME[$i]} == "$1" ]] || continue ;;
+		*) [[ /dev/${L_K[$i]} == "$1" || /dev/mapper/${L_NAME[$i]} == "$m" ]] || continue ;;
 		esac
 		SD=/dev/${L_K[$i]}
 		return 0
 	done
-	return 1
+	[[ -z $FX ]] || return 1
+	case $1 in PARTLABEL=*) l=/dev/disk/by-partlabel/$v ;; /dev/*) l=$1 ;; esac
+	[[ -n $l && -e $l ]] && SD=$(readlink -f "$l")
+	[[ -n $SD ]]
 }
 
 mnt_at() { # mount point -> MI, the index of what is on top there ; 1 = nothing
 	local i
 	for ((i = ${#M_MP[@]} - 1; i >= 0; i--)); do [[ ${M_MP[$i]} == "$1" ]] && MI=$i && return 0; done
 	return 1
+}
+
+mnt_real() { # path : mnt_at, also when a link leads there
+	local r
+	mnt_at "$1" && return 0
+	[[ -z $FX ]] && r=$(readlink -f -- "$1" 2>/dev/null) && [[ -n $r && $r != "$1" ]] && mnt_at "$r"
+}
+
+ext_sick() { # index into M_* -> SICK, why its writes may fail
+	local k=${M_DEV[$1]#/dev/} i
+	SICK=""
+	[[ ,${M_OP[$1]}, == *,emergency_ro,* ]] && SICK="the kernel stopped all writes after an error"
+	[[ ${M_TY[$1]} == ext[234] ]] || return 0
+	for ((i = 0; i < ${#L_K[@]}; i++)); do [[ $k == "mapper/${L_NAME[$i]}" ]] && k=${L_K[$i]}; done
+	rw_rd "$SR/sys/fs/ext4/$k/errors_count"
+	[[ -z $SICK && $V =~ ^[1-9] ]] && SICK="$V errors are recorded in it: it may take no more writes (dmesg); unmount it and run e2fsck"
+	return 0
 }
 
 is_net() { [[ $1 == nfs || $1 == nfs4 || $1 == cifs || $1 == smb3 || $1 == fuse.sshfs || $1 == fuse.rclone || $1 == davfs || $1 == fuse.glusterfs || $1 == ceph ]]; }
@@ -703,9 +772,14 @@ lin_mounts() {
 		ty=${S_TY[$i]}
 		[[ $ty == swap ]] && continue # the system tool's
 		seen+="${S_MP[$i]}"$'\n'
+		mnt_real "${S_MP[$i]}" && seen+="${M_MP[$MI]}"$'\n'
 		n="${S_SPEC[$i]} · $ty · ${S_OP[$i]}" c=g v=mounted
-		if mnt_at "${S_MP[$i]}"; then
-			if [[ ${M_TY[$MI]} == autofs ]]; then
+		if mnt_real "${S_MP[$i]}"; then
+			ext_sick "$MI"
+			if [[ -n $SICK ]]; then
+				v="ERRORS" c=r n="$SICK · $n"
+				bad crit mounts "${S_MP[$i]}: $SICK"
+			elif [[ ${M_TY[$MI]} == autofs ]]; then
 				v="on demand"
 			elif [[ ,${M_OP[$MI]}, == *,ro,* && ,${S_OP[$i]}, != *,ro,* && ! $ty =~ ^(iso9660|squashfs|udf)$ ]]; then
 				v="READ-ONLY" c=r n="it should be writable: the kernel switches a disk with errors to read-only (dmesg) · $n"
@@ -737,13 +811,17 @@ lin_mounts() {
 		used_of "${M_MP[$i]}"
 		n="${US:+$US · }${M_DEV[$i]} · ${M_TY[$i]}"
 		case ${M_TY[$i]} in zfs) n+=" · ZFS mounts it itself" ;; *) n+=" · gone after a restart, unless a service mounts it" ;; esac
-		rw_row 4 mnt "${M_MP[$i]}" "${M_MP[$i]}" mounted d "${M_DEV[$i]}" "$n"
+		ext_sick "$i"
+		if [[ -n $SICK ]]; then
+			bad crit mounts "${M_MP[$i]}: $SICK"
+			rw_row 4 mnt "${M_MP[$i]}" "${M_MP[$i]}" ERRORS r "${M_DEV[$i]}" "$SICK · $n"
+		else rw_row 4 mnt "${M_MP[$i]}" "${M_MP[$i]}" mounted d "${M_DEV[$i]}" "$n"; fi
 	done
 	return 0
 }
 
 lin_shares() {
-	local i f l p rest on n=0 v c t
+	local i f l p rest on n=0 v v_ c t
 	for ((i = 0; i < ${#M_MP[@]}; i++)); do
 		is_net "${M_TY[$i]}" || continue
 		((n)) || rw_grp 6 "MOUNTED FROM ELSEWHERE"
@@ -772,7 +850,11 @@ lin_shares() {
 			[[ -r $SR/var/lib/nfs/etab ]] && while read -r l _; do [[ $l == "$p" ]] && on=1; done <"$SR/var/lib/nfs/etab"
 			v=exported c=g l=""
 			((on)) || v="not active" c=y l="exportfs -ra, or the NFS server does not run · "
-			case " $rest" in *" *("*rw*) c=y l+="writable for everybody · " ;; esac
+			set -f
+			for v_ in $rest; do # "host (rw)", with a blank, is everybody too
+				case $v_ in "*("* | "("*) [[ ,${v_#*(} == *,rw[,\)]* ]] && c=y l+="writable for everybody · " && break ;; esac
+			done
+			set +f
 			[[ $rest == *no_root_squash* ]] && l+="root of a client is root here · "
 			rw_row 6 none "$p" "$p" "$v" "$c" "" "$l$rest"
 		done <"$f"
@@ -1140,7 +1222,7 @@ prim_label() {
 	sel_gi || return 0
 	case ${Y_KIND[$GI]} in
 	fst | mnt) if [[ ${Y_VAL[$GI]} == "not mounted" ]]; then PRIM=mount; else PRIM=unmount; fi ;;
-	md | zfs | btr) if [[ ${Y_X[$GI]} == idle ]]; then PRIM=check; else PRIM="stop the check"; fi ;;
+	md | zfs | btr) case ${Y_X[$GI]} in idle) PRIM=check ;; check | run) PRIM="stop the check" ;; esac ;;
 	lv) PRIM=extend ;;
 	esac
 }
@@ -1311,9 +1393,28 @@ mp_of() { # path -> MPO, the mount point it is on
 	done
 }
 critical() { # mount point : 0 when a mistake there can stop a start, or this tool
-	[[ $PROTECT == *" $1 "* ]] && return 0
-	mp_of "$SCRIPT_DIR"
-	[[ $MPO == "$1" ]]
+	local p=$1 r
+	slashes p
+	r=$(readlink -f -- "$p" 2>/dev/null) || r=$p
+	[[ $PROTECT == *" $p "* || $PROTECT == *" ${r:-$p} "* ]] && return 0
+	((${#M_MP[@]})) || load_mounts
+	mp_of "$(cd -- "$SCRIPT_DIR" && pwd -P)"
+	[[ $MPO == "$p" || $MPO == "$r" ]]
+}
+# Mounting there would hide the programs and settings the system runs on.
+mp_free() { # mount point : 1 = a system folder (said in SW)
+	local p=$1 r
+	slashes p
+	r=$(readlink -f -- "$p" 2>/dev/null) || r=$p
+	for p in "$p" "$r"; do
+		case $p in
+		/ | /bin | /bin/* | /sbin | /sbin/* | /lib* | /usr | /usr/* | /etc | /etc/* | /dev | /dev/* | /proc | /proc/* | /sys | /sys/* | /run | /run/* | /root)
+			SW="$p belongs to the system: a mount there would hide it"
+			return 1
+			;;
+		esac
+	done
+	return 0
 }
 
 mp_ok() { [[ $1 =~ ^/[A-Za-z0-9_./@:+-]*[A-Za-z0-9_@:+-]$ && $1 != *..* && $1 != *//* ]]; }
@@ -1323,6 +1424,10 @@ f_line() {
 		form_bad mp "a full path; letters, digits and . _ - @ : + only"
 		return 1
 	}
+	if [[ $mp != "${omp:-}" ]] && ! mp_free "$mp"; then
+		form_bad mp "$SW"
+		return 1
+	fi
 	opt_ok "$opts" && return 0
 	form_bad opts "options with commas, no blanks"
 	return 1
@@ -1385,7 +1490,7 @@ fstab_reload() { # systemd makes its mount units from the file
 }
 
 fstab_new() { # spec mp type opts what : write the line, mount it; a line that fails is taken out
-	local pass=0 mp=$2 old=""
+	local pass=0 mp=$2 old="" ok=1
 	[[ $3 == ext[234] ]] && pass=2
 	wf_new < <(
 		wf_cat /etc/fstab
@@ -1394,27 +1499,42 @@ fstab_new() { # spec mp type opts what : write the line, mount it; a line that f
 		term_close "nothing written" "$RE"
 		return
 	}
+	# The way back is a copy of its own: the backup folder may be full or gone by then.
+	local new=$TMPF
+	if [[ -e /etc/fstab ]]; then
+		wf_new </etc/fstab || {
+			rm -f -- "$new"
+			term_close "nothing written" "$RE"
+			return
+		}
+		old=$TMPF
+	fi
 	[[ -d $mp && -n $(ls -A "$mp" 2>/dev/null) ]] && printf '  %s%s is not empty: what is in it is hidden while this is mounted.%s\n' "$YE" "$mp" "$R"
-	if ! put_fstab "$TMPF" "$mp" "Write it and mount $mp?"; then
-		rm -f -- "$TMPF"
+	if ! put_fstab "$new" "$mp" "Write it and mount $mp?"; then
+		rm -f -- "$new" ${old:+"$old"}
 		return
 	fi
-	rm -f -- "$TMPF"
-	old=$WF_MADE
 	[[ -d $mp ]] || run_shown as_root mkdir -p "$mp"
 	if [[ ,$4, == *,noauto,* ]]; then
 		term_close "written; $mp is mounted by hand (noauto)" "$GR"
-	elif run_shown as_root mount "$mp"; then
+	elif run_shown as_root mount "$mp" && mounted_is "$5" "$mp"; then
 		term_close "$5 is on $mp, now and after every start" "$GR"
 	else
-		if [[ -n $old ]]; then
-			printf '\n  It does not mount, so the line is taken out again.\n'
-			wf_put "$old" /etc/fstab
-			fstab_reload
-		fi
+		printf '\n  %s, so the line is taken out again.\n' "$([[ $RC == 0 ]] && printf 'Something else was mounted there' || printf 'It does not mount')"
+		[[ $RC == 0 ]] && run_shown as_root umount "$mp"
+		# shellcheck disable=SC2016
+		if [[ -n $old ]]; then run_shown as_root sh -c 'cat "$1" >/etc/fstab && cmp -s "$1" /etc/fstab' sh "$old" || ok=0; else run_shown as_root rm -f /etc/fstab || ok=0; fi
+		fstab_reload
 		cli_done 1
-		term_close "$mp could not be mounted: /etc/fstab is as before" "$RE"
+		if ((ok)); then term_close "$mp could not be mounted: /etc/fstab is as before" "$RE"; else term_close "$mp could not be mounted and ITS LINE IS STILL IN /etc/fstab: take it out before a restart" "$RE"; fi
 	fi
+	rm -f -- "$new" ${old:+"$old"}
+}
+mounted_is() { # device mount-point : 0 unless another device landed there
+	[[ $1 == /dev/* && $GATE == "" ]] || return 0
+	load_mounts
+	mnt_real "$2" || return 0
+	[[ ${M_TY[$MI]} == btrfs || ${M_DEV[$MI]} != /dev/* || $(readlink -f "${M_DEV[$MI]}") == "$(readlink -f "$1")" ]]
 }
 
 dev_facts() { # device -> DF_FS DF_UU ; 1 = not a block device
@@ -1443,6 +1563,10 @@ do_fstab_add() { # [device mountpoint [options]]
 			cli_bad "the mount point is a full path, the options have commas and no blanks"
 			return
 		fi
+		mp_free "$mp" || {
+			cli_bad "$SW"
+			return
+		}
 	else
 		for ((i = 0; i < ${#Y_KIND[@]}; i++)); do
 			[[ ${Y_SH[$i]} == 0 && ${Y_NOTE[$i]} == *"not mounted"* ]] || continue
@@ -1473,7 +1597,7 @@ do_fstab_add() { # [device mountpoint [options]]
 		return
 	done
 	load_mounts
-	if mnt_at "$mp"; then
+	if mnt_real "$mp"; then
 		cli_done 1
 		term_close "something is mounted on $mp already" "$YE"
 		return
@@ -1488,7 +1612,21 @@ do_fstab_add() { # [device mountpoint [options]]
 		term_close "$dev has ${DF_FS:-no file system}: nothing to mount" "$RE"
 		return
 	fi
-	fstab_new "${DF_UU:+UUID=}${DF_UU:-$dev}" "$mp" "$DF_FS" "$opts" "$dev"
+	pick="${DF_UU:+UUID=}${DF_UU:-$dev}"
+	# A snapshot or a dd copy has the same UUID: the line would take either.
+	if [[ -n $DF_UU && $DF_FS != btrfs ]] && (($({ as_root blkid -c /dev/null 2>/dev/null || as_root blkid; } | grep -c " UUID=\"$DF_UU\"") > 1)); then
+		pick=$(readlink -f "$dev")
+		rw_rd "/sys/class/block/${pick##*/}/dm/name"
+		[[ $pick == /dev/mapper/* ]] && V=${pick##*/} # no udev: the name is the node
+		if [[ -z $V ]]; then
+			cli_done 1
+			term_close "another device has the same UUID (a copy or snapshot): the line could mount the wrong one" "$RE"
+			return
+		fi
+		pick=/dev/mapper/$V
+		printf '  %sAnother device has the same UUID, so the line names %s.%s\n' "$YE" "$pick" "$R"
+	fi
+	fstab_new "$pick" "$mp" "$DF_FS" "$opts" "$dev"
 }
 
 f_nfs() {
@@ -1516,7 +1654,7 @@ do_nfs() { # i on SHARES
 	}
 	load_mounts
 	load_fstab
-	if mnt_at "$mp" || [[ $'\n'$(printf '%s\n' ${S_MP[@]+"${S_MP[@]}"})$'\n' == *$'\n'"$mp"$'\n'* ]]; then
+	if mnt_real "$mp" || [[ $'\n'$(printf '%s\n' ${S_MP[@]+"${S_MP[@]}"})$'\n' == *$'\n'"$mp"$'\n'* ]]; then
 		term_close "$mp is in use already" "$YE"
 		return
 	fi
@@ -1537,16 +1675,18 @@ fstab_without() { # index into S_* new-line : the file with that line replaced (
 	rm -f -- "$TMPF"
 	return 1
 }
-fstab_at() { # mount point -> FI, its line's index ; 1 = none
+fstab_at() { # mount point [line] -> FI, its line's index ; 1 = none. Two lines may have one mount point.
 	local i
 	load_fstab
+	[[ $1 == /* ]] || return 1 # swap has "none"
+	for ((i = 0; i < ${#S_MP[@]}; i++)); do [[ -n ${2:-} && ${S_MP[$i]} == "$1" && ${S_LN[$i]} == "$2" ]] && FI=$i && return 0; done
 	for ((i = 0; i < ${#S_MP[@]}; i++)); do [[ ${S_MP[$i]} == "$1" ]] && FI=$i && return 0; done
 	return 1
 }
 
-do_fstab_remove() { # mount point
+do_fstab_remove() { # mount point [line]
 	need_linux "fstab lines" || return
-	if ! fstab_at "$1"; then
+	if ! fstab_at "$1" "${2:-}"; then
 		cli_same "$1 has no line in /etc/fstab"
 		return
 	fi
@@ -1569,7 +1709,7 @@ do_edit() { # e
 	}
 	need_linux "fstab lines" || return
 	omp=${Y_ARG[$GI]}
-	fstab_at "$omp" || {
+	fstab_at "$omp" "${Y_X[$GI]}" || {
 		toast "the line is gone: r reads again" "$YE"
 		return
 	}
@@ -1600,22 +1740,33 @@ do_edit() { # e
 	rm -f -- "$TMPF"
 }
 
-# Who uses a mount point, as root: open files and folders, and containers that have
-# the same file system elsewhere (umount works then, and the container keeps it).
+# Who uses a mount point, as root: open files and folders of this mount namespace,
+# and other namespaces (containers) that hold the same folder of the same file
+# system: umount works then, and they keep it. A mount that follows ours goes with it.
 # shellcheck disable=SC2016
-USERS_SH='m=$1
-{
-for p in /proc/[0-9]*; do printf "%s\n" "$p/cwd" "$p/root" "$p/exe" "$p"/fd/*; done | xargs ls -ld 2>/dev/null |
-	awk -v m="$m" "{ i = index(\$0, \" -> \"); if (!i) next; t = substr(\$0, i + 4); if (t == m || index(t, m \"/\") == 1) { match(\$0, \"/proc/[0-9]+\"); print substr(\$0, RSTART + 6, RLENGTH - 6) } }"
-awk -v m="$m" "FILENAME == \"/proc/self/mountinfo\" { own[\$3, \$5] = 1; if (\$5 == m) d = \$3; next } d != \"\" && \$3 == d && !((d, \$5) in own) { split(FILENAME, q, \"/\"); print q[3] }" /proc/self/mountinfo /proc/[0-9]*/mountinfo 2>/dev/null
-} | sort -un | while read -r p; do [ "$p" = "$$" ] && continue; read -r n <"/proc/$p/comm" 2>/dev/null && printf "%s (%s)\n" "$n" "$p"; done'
+USERS_SH='M=$1; export M
+me=$(readlink /proc/self/ns/mnt) seen=" "
+for p in /proc/[0-9]*; do
+	n=$(readlink "$p/ns/mnt" 2>/dev/null) || continue # gone, or a zombie
+	if [ "$n" = "$me" ]; then
+		ls -ld "$p/cwd" "$p/root" "$p/exe" "$p"/fd/* 2>/dev/null | awk "{ m = ENVIRON[\"M\"]; i = index(\$0, \" -> \"); if (!i) next; t = substr(\$0, i + 4); if (t == m || index(t, m \"/\") == 1) { f = 1; exit } } END { exit !f }" && echo "${p#/proc/}"
+		continue
+	fi
+	case $seen in *" $n "*) continue ;; esac
+	seen="$seen$n "
+	awk "function un(s) { gsub(/\\\\040/, \" \", s); gsub(/\\\\011/, \"\\t\", s); gsub(/\\\\134/, \"\\\\\", s); return s }
+	function grp(k,  i) { for (i = 7; i <= NF && \$i != \"-\"; i++) if (index(\$i, k \":\") == 1) return substr(\$i, length(k) + 2); return \"\" }
+	NR == FNR { if (un(\$5) == ENVIRON[\"M\"]) { d = \$3; r = \$4; g = grp(\"shared\") } next }
+	d != \"\" && \$3 == d && (\$4 == r || r == \"/\" || index(\$4, r \"/\") == 1) && !(g != \"\" && (grp(\"shared\") == g || grp(\"master\") == g)) { f = 1; exit }
+	END { exit !f }" /proc/self/mountinfo "$p/mountinfo" 2>/dev/null && echo "${p#/proc/}"
+done | while read -r p; do [ "$p" = "$$" ] && continue; read -r n <"/proc/$p/comm" 2>/dev/null && printf "%s (%s)\n" "$n" "$p"; done'
 
 users_of() { as_root sh -c "$USERS_SH" sh "$1" 2>/dev/null; } # mount point -> lines
 
 do_mount() { # mount point
 	need_linux mounting || return
 	load_mounts
-	if mnt_at "$1" && [[ ${M_TY[$MI]} != autofs ]]; then
+	if mnt_real "$1" && [[ ${M_TY[$MI]} != autofs ]]; then
 		cli_same "$1 is mounted already"
 		return
 	fi
@@ -1635,45 +1786,46 @@ do_mount() { # mount point
 }
 
 do_unmount() { # mount point
-	local i who="" l
+	local i who="" l mp=$1
 	need_linux unmounting || return
 	load_mounts
-	if ! mnt_at "$1"; then
-		cli_same "$1 is not mounted"
+	if ! mnt_real "$mp"; then
+		cli_same "$mp is not mounted"
 		return
 	fi
-	mp_of "$PWD"
-	if critical "$1" || [[ $MPO == "$1" ]]; then
-		toast "$1 stays: the system, this toolbox or this session runs on it" "$RE"
+	mp=${M_MP[$MI]}
+	mp_of "$(pwd -P)"
+	if critical "$mp" || [[ $MPO == "$mp" ]]; then
+		toast "$mp stays: the system, this toolbox or this session runs on it" "$RE"
 		cli_done 1
 		return
 	fi
 	for ((i = 0; i < ${#M_MP[@]}; i++)); do
-		[[ ${M_MP[$i]} == "$1"/* ]] || continue
+		[[ ${M_MP[$i]} == "$mp"/* ]] || continue
 		toast "${M_MP[$i]} is mounted below it: unmount that first" "$YE"
 		cli_done 1
 		return
 	done
-	term_open "Unmount $1"
+	term_open "Unmount $mp"
 	i=0
 	while IFS= read -r l; do
 		i=$((i + 1))
 		((i <= 12)) && who+="    $l"$'\n'
-	done < <(users_of "$1")
+	done < <(users_of "$mp")
 	if ((i)); then
 		printf '  %sIn use by:%s\n\n%s' "$YE" "$R" "$who"
 		((i > 12)) && printf '    … and %s more\n' $((i - 12))
 		printf '\n  Stop them first (services, docker, proc), then try again.\n'
 		cli_done 1
-		term_close "$1 is in use: not unmounted" "$RE"
+		term_close "$mp is in use: not unmounted" "$RE"
 		return
 	fi
-	printf '  Nothing uses it.%s\n\n' "$(fstab_at "$1" && printf ' It comes back at the next start (/etc/fstab).')"
+	printf '  Nothing uses it.%s\n\n' "$(fstab_at "$mp" && printf ' It comes back at the next start (/etc/fstab).')"
 	if ! confirm_yes "  Unmount it? [y/N] "; then
 		term_close "unchanged"
-	elif run_shown as_root umount "$1"; then
-		term_close "$1 is unmounted" "$GR"
-	else term_close "$1 is still mounted" "$RE"; fi
+	elif run_shown as_root umount "$mp"; then
+		term_close "$mp is unmounted" "$GR"
+	else term_close "$mp is still mounted" "$RE"; fi
 }
 
 smart_start() { # disk kind : bits 0-2 of the exit code are errors, the rest is the disk's state
@@ -1738,7 +1890,7 @@ do_scrub() { # name [start|stop] : md array, ZFS pool or btrfs mount point
 		fi
 		return
 	fi
-	if [[ $w == stop && $k == md && $st != check ]]; then # a rebuild is what saves the data
+	if [[ $w == stop && $st != check && $st != run ]]; then # a rebuild is what saves the data
 		toast "$n is in a $st: that is not stopped here" "$RE"
 		cli_done 1
 		return
@@ -1750,8 +1902,9 @@ do_scrub() { # name [start|stop] : md array, ZFS pool or btrfs mount point
 		return
 	fi
 	case $k:$w in
-	md:start) run_shown as_root sh -c "echo check >/sys/block/$n/md/sync_action" ;;
-	md:stop) run_shown as_root sh -c "echo idle >/sys/block/$n/md/sync_action" ;;
+	# Looked at again as root: a check may have become a rebuild since the scan.
+	md:start) run_shown as_root sh -c "cd /sys/block/$n/md && [ \"\$(cat sync_action)\" = idle ] && echo check >sync_action" ;;
+	md:stop) run_shown as_root sh -c "cd /sys/block/$n/md && [ \"\$(cat sync_action)\" = check ] && echo idle >sync_action" ;;
 	zfs:start) run_shown as_root zpool scrub "$n" ;;
 	zfs:stop) run_shown as_root zpool scrub -s "$n" ;;
 	btr:start) run_shown as_root btrfs scrub start "$n" ;;
@@ -1804,7 +1957,7 @@ f_size() {
 }
 
 do_extend_lv() { # vg/lv [size]
-	local lv=$1 size=${2:-} cur free
+	local lv=$1 size=${2:-} cur free i n
 	local -a cmd=()
 	need_linux extending || return
 	if ! lv_row "$lv" || [[ ${Y_KIND[$LI]} == snap ]]; then
@@ -1840,7 +1993,13 @@ do_extend_lv() { # vg/lv [size]
 		term_close "only $free are free in ${lv%/*}" "$RE"
 		return
 	fi
-	dev_facts "/dev/$lv"
+	i=${lv%/*} n=${lv#*/}
+	i=/dev/mapper/${i//-/--}-${n//-/--}
+	if ! dev_facts "/dev/$lv" && ! dev_facts "$i"; then
+		cli_done 1
+		term_close "$lv has no device here (not active?), so its file system cannot be seen" "$RE"
+		return
+	fi
 	cmd=(lvextend -L "$((SB / 1048576))m" "$lv")
 	case $DF_FS in
 	ext[234] | xfs | btrfs) cmd=(lvextend -r -L "$((SB / 1048576))m" "$lv") ;;
@@ -1879,6 +2038,10 @@ do_grow() { # x on a partition : into the free space behind it
 	fi
 	dev_facts "$dev"
 	fs=$DF_FS
+	if [[ $fs == linux_raid_member ]]; then # old metadata sits at its end: grown, the array no longer finds it
+		term_close "$dev belongs to a RAID array: growing it can lose the member" "$RE"
+		return
+	fi
 	load_mounts
 	for ((i = 0; i < ${#M_DEV[@]}; i++)); do [[ ${M_DEV[$i]} == "$dev" ]] && mp=${M_MP[$i]} && break; done
 	printf '\n  The partition gets the free space behind it, then %s grows. It cannot be undone.\n  A backup first is a good idea.\n\n' "${fs:-nothing in it}"
@@ -2013,6 +2176,13 @@ do_snap_remove() { # vg/lv
 		return
 	fi
 	term_open "Remove the snapshot $1"
+	a=$(as_root lvs --noheadings -o lv_attr "$1" 2>/dev/null) # as it is now, not as scanned
+	a=${a//[[:space:]]/}
+	if [[ $a != [sSV]* ]]; then
+		cli_done 1
+		term_close "$1 is no snapshot now (lvs says \"$a\"): nothing removed" "$RE"
+		return
+	fi
 	printf '  %s\n  What only the snapshot has is lost.\n\n' "${Y_NOTE[$LI]}"
 	ask_name a "  Type $1 to go on: " "$1"
 	if [[ $a != "$1" ]]; then
@@ -2113,7 +2283,7 @@ do_new() { # i
 do_remove() { # d
 	sel_gi || return
 	case ${Y_KIND[$GI]} in
-	fst) do_fstab_remove "${Y_ARG[$GI]}" ;;
+	fst) do_fstab_remove "${Y_ARG[$GI]}" "${Y_X[$GI]}" ;;
 	snap | lv) do_snap_remove "${Y_ARG[$GI]}" ;;
 	*) not_here d "it removes an fstab line or a snapshot" ;;
 	esac
@@ -2187,13 +2357,15 @@ EOT
 }
 
 cli_verb() { # one of tool.conf's verbs= (act_cli, lib/tui.sh)
-	local v=$1 a=${2:-}
+	local v=$1 a=${2:-} b=${3:-}
+	[[ $a == /* ]] && slashes a
+	[[ $b == /* ]] && slashes b
 	scan_now
 	build_list
 	case $v in
 	mount) do_mount "$a" ;;
 	unmount) do_unmount "$a" ;;
-	fstab-add) do_fstab_add "$a" "${3:-}" "${4:-}" ;;
+	fstab-add) do_fstab_add "$a" "$b" "${4:-}" ;;
 	fstab-remove) do_fstab_remove "$a" ;;
 	smart-test) do_smart "$a" "${3:-short}" ;;
 	scrub) do_scrub "$a" start ;;

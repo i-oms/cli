@@ -1219,32 +1219,8 @@ prim_label() { # -> PRIM, what Enter does for the selection
 }
 
 # --- SSH guard ------------------------------------------------------------------
-ip4_int() { # a.b.c.d -> I4; 1 when it is not one
-	local a b c d
-	[[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
-	a=$((10#${BASH_REMATCH[1]})) b=$((10#${BASH_REMATCH[2]})) c=$((10#${BASH_REMATCH[3]})) d=$((10#${BASH_REMATCH[4]}))
-	((a < 256 && b < 256 && c < 256 && d < 256)) || return 1
-	I4=$(((a << 24) | (b << 16) | (c << 8) | d))
-}
-
 int_ip4() { # integer -> IP4
 	IP4="$((($1 >> 24) & 255)).$((($1 >> 16) & 255)).$((($1 >> 8) & 255)).$(($1 & 255))"
-}
-
-in_cidr() { # address cidr : 0 when the address is inside (IPv4 by prefix, IPv6 exact)
-	local a=$1 net=${2%/*} p=32 m
-	[[ $2 == */* ]] && p=${2#*/}
-	if ip4_int "$a"; then
-		m=$I4
-		ip4_int "$net" || return 1
-		[[ $p =~ ^[0-9]{1,3}$ ]] || return 1
-		p=$((10#$p))
-		((p <= 32)) || return 1
-		((p == 0)) && return 0
-		(((m >> (32 - p)) == (I4 >> (32 - p))))
-		return
-	fi
-	[[ $a == "$net" ]]
 }
 
 ssh_on_tun() { # tunnel index : 0 when this SSH session arrived on the tunnel
@@ -1261,7 +1237,7 @@ ssh_via_peer() { # peer index : 0 when this SSH session comes from the peer
 	((${NT_SSH:-0})) || return 1
 	for x in ${P_ALLOW[$1]}; do
 		[[ $x == 0.0.0.0/0 || $x == ::/0 ]] && continue
-		in_cidr "$NT_SSH_FROM" "$x" && return 0
+		nt_in_net "$NT_SSH_FROM" "$x" && return 0
 	done
 	return 1
 }
@@ -1957,7 +1933,7 @@ next_free() { # config index -> NF (a free IPv4 in the tunnel subnet) and NET4 (
 	[[ $p =~ ^[0-9]{1,3}$ ]] || return 1
 	p=$((10#$p))
 	((p >= 8 && p <= 30)) || return 1
-	ip4_int "${a%/*}" || return 1
+	nt_ip4 "${a%/*}" || return 1
 	x=$I4
 	used+="$x "
 	net=$(((x >> (32 - p)) << (32 - p)))
@@ -1967,7 +1943,7 @@ next_free() { # config index -> NF (a free IPv4 in the tunnel subnet) and NET4 (
 	for ((k = 0; k < ${#N_CONF[@]}; k++)); do
 		[[ ${N_CONF[$k]} == "${C_NAME[$1]}" ]] || continue
 		for y in ${N_ALLOW[$k]}; do
-			ip4_int "${y%/*}" && used+="$I4 "
+			nt_ip4 "${y%/*}" && used+="$I4 "
 		done
 	done
 	for ((h = net + 1; h < bc; h++)); do
@@ -2010,7 +1986,7 @@ do_new_peer() { # i : a key pair, a [Peer] in the config, the client config show
 		return
 	done
 	ask a "  Its address: " "$NF"
-	ip4_int "$a" && in_cidr "$a" "$NET4" || {
+	nt_ip4 "$a" && nt_in_net "$a" "$NET4" || {
 		term_close "new peer cancelled — $a is not inside $NET4" "$YE"
 		return
 	}
@@ -2329,7 +2305,7 @@ do_ping() { # p / Enter on a peer
 	if ! ping_target "$i"; then
 		printf '  %sAllowedIPs has no single address (%s).%s\n' "$DI" "${P_ALLOW[$i]:--}" "$R"
 		ask a "  Address to ping: "
-		ip4_int "$a" || [[ $a == *:* && $a != *[!0-9A-Fa-f:]* ]] || {
+		nt_ip4 "$a" || [[ $a == *:* && $a != *[!0-9A-Fa-f:]* ]] || {
 			term_close "ping cancelled"
 			return
 		}

@@ -9,6 +9,7 @@
 #         N renice  T kill the whole tree  f follow a subtree  v view
 #         Space mark (top, apps) / fold (tree)  a mark all / unfold all
 #         S sort: cpu · memory · pid · name · cpu time   m only mine
+#         w what was running at a time (from the metrics tool)
 #         p show kernel/system  A auto-refresh off/2/5/10 s  r refresh
 #         / find  ? help  s settings  q quit (toolbox: q/b back, Q quit all)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
@@ -1424,7 +1425,7 @@ sheet_keys() {
 	0) KK=("K|kill" "x|signal" "t|pause" "N|nice" "T|tree" "S|sort" "f|follow" "m|mine" "v|view" "A|auto") ;;
 	1) KK=("Space|fold" "K|kill" "T|tree" "f|follow" "x|signal" "a|unfold" "v|view" "A|auto") ;;
 	2) KK=("Space|mark" "K|kill all" "x|signal" "S|sort" "A|auto") ;;
-	3) KK=("A|auto" "p|kernel") ;;
+	3) KK=("A|auto" "p|kernel" "w|what ran at") ;;
 	esac
 }
 
@@ -1574,7 +1575,7 @@ draw_help() {
 		"${A}tree${R}           ${B}Space${R} fold ${DI}·${R} ${B}a${R} unfold all ${DI}·${R} ${B}f${R} follow a subtree"
 		"${A}view${R}           ${B}S${R} sort ${DI}·${R} ${B}m${R} only mine ${DI}·${R} ${B}p${R} kernel / system"
 		"               ${B}v${R} details ${DI}·${R} ${B}A${R} auto-refresh ${DI}·${R} ${B}r${R} refresh"
-		"               ${B}O${R} open docker (a process in a container)"
+		"               ${B}O${R} open docker ${DI}·${R} ${B}w${R} what ran at a time (metrics)"
 		"${A}safety${R}         pid 1 and this toolbox are refused; system"
 		"               processes and your session need the pid typed"
 		""
@@ -2315,6 +2316,18 @@ do_kernel() { # p
 	elif ((SHOW_K)); then toast "showing kernel threads" ""; else toast "kernel threads hidden" ""; fi
 }
 
+do_past() { # w : the metrics tool kept the busiest programs of every sample
+	local at m="$SCRIPT_DIR/../metrics/run.sh"
+	if [[ ! -r $m ]]; then
+		toast "the metrics tool is not here: it records what runs" "$YE"
+		return
+	fi
+	term_open "What was running"
+	ask at "  At (03:12, yesterday 03:12, 2026-12-29 03:12, -2h): "
+	[[ -n $at ]] && page bash "$m" --top "$at"
+	term_close
+}
+
 do_auto() { # A : off / 2 / 5 / 10 s
 	case $AUTO in 0) AUTO=2 ;; 2) AUTO=5 ;; 5) AUTO=10 ;; *) AUTO=0 ;; esac
 	if ((AUTO > 0)); then toast "auto-refresh every ${AUTO}s" ""; else toast "auto-refresh off — r refreshes" ""; fi
@@ -2416,6 +2429,7 @@ handle_ev() {
 	KEY:S) do_sort ;;
 	KEY:m) do_mine ;;
 	KEY:p) do_kernel ;;
+	KEY:w) do_past ;;
 	KEY:A) do_auto ;;
 	KEY:O) sheet_jump "opens docker for a process that runs in a container" ;;
 	"KEY: ") do_space ;;

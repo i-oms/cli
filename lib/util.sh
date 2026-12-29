@@ -24,6 +24,12 @@
 #                      the caller waits. ut_rc DIR NAME -> RCN (127 = never
 #                      ran). Used by updates and system.
 #
+#    ut_lock FILE [TRIES]  one writer at a time: 0 when FILE is ours now, 1 when
+#                      somebody else has it (after TRIES, a second apart;
+#                      default 1 = do not wait) or it cannot be made. A lock
+#                      whose owner is gone, or older than 10 minutes, is taken
+#                      over. ut_unlock FILE. Used by fleet and metrics.
+#
 #    UT_FLAT_AWK       an awk program (a variable, not a function): any JSON
 #                      on stdin -> one "path<TAB>value" line per leaf, the
 #                      path dot-joined (runners.0.labels.1.name<TAB>linux).
@@ -142,6 +148,46 @@ js_row() { # KEY VAL…
 js_close() {
 	js_end_table
 	printf '\n}\n'
+}
+
+ut_now() { # -> UT_AT, seconds since 1970 (a fork only before bash 4.2)
+	UT_AT=${EPOCHSECONDS:-}
+	[[ -n $UT_AT ]] || printf -v UT_AT '%(%s)T' -1 2>/dev/null || UT_AT=$(date +%s)
+}
+
+ut_lock() { # file [tries]
+	local l=$1 n=${2:-1} p t
+	while :; do
+		ut_now
+		if (set -C && : >"$l") 2>/dev/null; then
+			printf '%s %s\n' "$$" "$UT_AT" 2>/dev/null >"$l" && return 0
+			rm -f -- "$l" # a full disk: an empty lock would stay for good
+			return 1
+		fi
+		[[ -e $l ]] || return 1
+		p="" t=""
+		{ read -r p t <"$l"; } 2>/dev/null
+		# A number may belong to another program after a restart: hence the age.
+		if [[ $p =~ ^[0-9]+$ ]] && { { ! kill -0 "$p" 2>/dev/null && [[ ! -d /proc/$p ]]; } ||
+			{ [[ $t =~ ^[0-9]+$ ]] && ((UT_AT - t > 600 || t - UT_AT > 600)); }; }; then
+			# Taken by renaming: only one process can.
+			mv -f -- "$l" "$l.$$" 2>/dev/null || return 1
+			[[ $(cat "$l.$$" 2>/dev/null) == "$p${t:+ $t}" ]] || mv -n -- "$l.$$" "$l" 2>/dev/null
+			rm -f -- "$l.$$"
+			continue
+		elif [[ -z $p && -n $(find "$l" -mmin +10 2>/dev/null) ]]; then
+			rm -f -- "$l" 2>/dev/null || return 1 # left empty by a crash right after it was made
+			continue
+		fi
+		n=$((n - 1))
+		((n > 0)) || return 1
+		sleep 1
+	done
+}
+ut_unlock() { # file
+	local p=""
+	{ read -r p _ <"$1"; } 2>/dev/null
+	[[ $p == "$$" ]] && rm -f -- "$1"
 }
 
 ut_kids() { # pid -> KIDS, its descendants

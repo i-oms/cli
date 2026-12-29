@@ -537,7 +537,7 @@ us_logins() {                           # linux | macos
 			printf 'W|%s|%s|%s|%s\n' "${u//|/!}" "${t//|/!}" "$from" "$when"
 			n=$((n + 1))
 			((n >= 60)) && break
-		done < <(last 2>/dev/null | head -n 200)
+		done < <({ last -w || last -W || last; } 2>/dev/null | head -n 200) # -w, busybox -W: addresses are not cut
 	fi
 	# The auth log: an override, the usual files, else sshd's journal.
 	if [[ -n ${USERS_AUTHLOG:-} ]]; then
@@ -1757,10 +1757,10 @@ det_login() {
 			det_bars 0 "${bars[@]}"
 		fi
 		DL+=("")
-		dl_wrap "$DI" "To block it: the firewall tool, i, deny from ${L_FROM[$i]}."
+		dl_wrap "$DI" "i bans it with fail2ban or CrowdSec for a while (security tool); to block it for good: the firewall tool, i, deny from ${L_FROM[$i]}."
 		cta_mark
 		dl_cta y "failed" "view log lines"
-		dl_keys "v|log lines" "L|whole log"
+		dl_keys "v|log lines" "i|ban the address" "L|whole log"
 	else
 		det_head "${L_USER[$i]}"
 		det_state g "logged in"
@@ -1833,7 +1833,7 @@ sheet_keys() {
 	0) KK=("i|new" "t|lock" "A|sudo" "K|key" "d|delete" "P|passwd" "S|as root" "p|system" "v|view" "E|expiry" "W|must chg" "n|rename") ;;
 	1) KK=("i|new" "e|members" "d|delete" "n|rename" "v|view") ;;
 	2) KK=("i|add" "t|on/off" "d|remove" "e|options" "v|view" "S|as root") ;;
-	3) KK=("v|lines" "L|whole log" "S|as root") ;;
+	3) KK=("v|lines" "i|ban" "L|whole log" "S|as root") ;;
 	4) KK=("i|new" "e|edit" "d|remove" "T|check" "v|view" "S|as root") ;;
 	esac
 }
@@ -1969,6 +1969,7 @@ draw_help() {
 		"               ${B}P${R} password ${DI}·${R} ${B}W${R} must change ${DI}·${R} ${B}E${R} expiry"
 		"               ${B}p${R} show system accounts"
 		"${A}groups${R}         ${B}i${R} new ${DI}·${R} ${B}e${R} members ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}d${R} delete"
+		"${A}logins${R}         ${B}i${R} ban the address"
 		"${A}keys${R}           ${B}i${R} add ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}e${R} options ${DI}·${R} ${B}d${R} remove"
 		"${A}logins${R}         ${B}v${R} log lines ${DI}·${R} ${B}L${R} the whole auth log"
 		"${A}sudo${R}           ${B}i${R} new rule ${DI}·${R} ${B}e${R} visudo ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}T${R} check"
@@ -3263,6 +3264,22 @@ us_view_key() { # index
 }
 
 # --- Logins -----------------------------------------------------------------------
+login_ban() { # i on LOGINS : the security tool bans the address, with its own question and guards
+	local a=""
+	((SHEET == 3)) && sel_gi && a=${L_FROM[$GI]}
+	if [[ $a != *[.:]* ]]; then
+		toast "this row has no address to ban" "$YE"
+		return
+	fi
+	if [[ $OSTYPE != linux* || ! -r $TUI_ROOT/tools/security/tool.conf ]]; then
+		toast "the security tool bans addresses, on Linux only; the firewall tool can block $a" "$YE"
+		return
+	fi
+	term_open "Ban $a"
+	run_tty bash "$TUI_ROOT/cli.sh" security ban "$a"
+	term_close
+}
+
 login_view() { # v / Enter : the log lines behind the row
 	((SHEET == 3)) || return
 	sel_gi || return
@@ -3557,6 +3574,7 @@ do_key() { # key -> the sheet's action
 	i:1) group_new ;;
 	i:2) key_add ;;
 	i:4) sudo_new ;;
+	i:3) login_ban ;;
 	e:0) user_edit ;;
 	e:1) group_edit ;;
 	e:2) key_options ;;

@@ -138,7 +138,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   metadata, entry script, config and data. Dropping the folder in is the only
   installation step; the one thing tools share is the TUI runtime in
   `lib/tui.sh`.
-- Twenty-seven tools exist today; §5 lists each with one line and its contract.
+- Twenty-nine tools exist today; §5 lists each with one line and its contract.
   Every tool except agents is a "sheet tool" built on the sheet layer in
   `lib/tui.sh` (DESIGN.md §5). Shared data libraries sit next to it — no
   UI, no `lib/tui.sh` needed, one name prefix each: `lib/ports.sh` (the
@@ -159,10 +159,10 @@ A dependency-free Bash **toolbox** for terminal utilities.
   `--check` contract), `lib/fleet.sh` (`fl_*`, the machines in the git-ignored
   `hosts.conf` and their tags), `lib/pkgs.sh` (`pk_*`, pending updates of ten
   package managers and "restart needed"; updates, health, system), `lib/undo.sh`
-  (`un_*`, a change that undoes itself unless it is kept; firewall, system),
+  (`un_*`, a change that undoes itself unless it is kept; firewall, system, security),
   `lib/files.sh` (`wf_*`, changing a system file: whole new content, backup,
   replace) and `lib/rows.sh` (`rw_*`, the one row model of tools whose sheets
-  show a value, a judgement and a note; both system and storage) and `lib/notify.sh` (`nt_*`, sending
+  show a value, a judgement and a note; system, storage, security and metrics) and `lib/notify.sh` (`nt_*`, sending
   alerts to the channels in the git-ignored `notify.conf`; dispatcher, health).
 
 There is no build step, no package manager, no test framework, and no runtime
@@ -328,8 +328,8 @@ cli/
 ├── lib/
 │   ├── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
 │   ├── ports.sh            shared socket-table parser (ports; firewall, proc, health)
-│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers, SSH session (hosts, net, users, firewall, logs, runners, wsl, vpn)
-│   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users); config host names (`@` in cli.sh, fleet)
+│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers, SSH session, address ranges (hosts, net, users, firewall, logs, runners, wsl, vpn, security)
+│   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users, security); config host names (`@` in cli.sh, fleet)
 │   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health)
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
 │   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db, logs, health
@@ -337,11 +337,11 @@ cli/
 │   ├── notify.sh           nt_*: send to ntfy / Slack / Discord / Teams / webhook / mail / command (cli.sh notify, health)
 │   ├── fleet.sh            fl_*: hosts.conf, the machines and their tags (fleet; `@tag:NAME` in cli.sh)
 │   ├── pkgs.sh             pk_*: pending updates per package manager, security marks, restart needed (updates, health)
-│   ├── files.sh            wf_*: write a system file with a backup, diff, list of backups (system, storage)
-│   ├── rows.sh             rw_*: scan rows, facts and findings; list, --list, --json, --check from them (system, storage)
-│   ├── undo.sh             un_*: the undo timer of a risky change, "keep it?" (firewall, system)
-│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health, fleet), ut_clip clipboard (ssh, net, logs, vpn), UT_FLAT_AWK JSON flattener (runners, vpn, fleet), js_* JSON writer (every tool's `--list --json`)
-│   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (cron, backup, health; ssl removes its old job)
+│   ├── files.sh            wf_*: write a system file with a backup, diff, list of backups (system, storage, security)
+│   ├── rows.sh             rw_*: scan rows, facts and findings; list, --list, --json, --check from them (system, storage, security, metrics)
+│   ├── undo.sh             un_*: the undo timer of a risky change, "keep it?" (firewall, system, security)
+│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health, fleet), ut_clip clipboard (ssh, net, logs, vpn), UT_FLAT_AWK JSON flattener (runners, vpn, fleet), js_* JSON writer (every tool's `--list --json`), ut_lock (fleet, metrics)
+│   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (cron, backup, health, metrics; ssl removes its old job)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: what it is, install, use, update
 ├── docs/tools.md           every tool's section: commands, sheets, keys, what it needs
@@ -419,6 +419,8 @@ library sit with the tool that introduced it (`lib/ports.sh` and
 - §5y `updates` (pending package updates, security first; holds, history, restart needed): [tools/updates/AGENTS.md](tools/updates/AGENTS.md)
 - §5z `system` (hostname, clock, kernel values, limits, swap, hardware, restart): [tools/system/AGENTS.md](tools/system/AGENTS.md)
 - §5za `storage` (disks and SMART, RAID, LVM, mounts and fstab, I/O, shares): [tools/storage/AGENTS.md](tools/storage/AGENTS.md)
+- §5zb `security` (hardening score, bans, sshd settings, SELinux / AppArmor, risky files, audit): [tools/security/AGENTS.md](tools/security/AGENTS.md)
+- §5zc `metrics` (CPU, memory, disks, network over time; "volume full in N days"; what ran at a time): [tools/metrics/AGENTS.md](tools/metrics/AGENTS.md)
 
 ---
 

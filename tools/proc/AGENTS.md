@@ -98,3 +98,6 @@ its sparkline.
 **List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
 from data the scan already holds. User, uptime and threads. `S` (`do_sort`)
 clears the column sort; `SORT_KEEP=" 1 "` leaves the tree in tree order.
+
+`w` asks for a time and shows `metrics --top` for it: the metrics tool keeps the
+busiest programs of every sample. Without that tool the key says so.

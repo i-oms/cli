@@ -179,7 +179,7 @@ reboot|Reboot required|system|hi|1|-|f|lw|0|0|An installed update needs a restar
 uptime|Uptime and kernel|system|hi|180|-|d|lmw|0|0|Days since boot. A very long uptime usually means kernel updates were never activated.|Restart during a maintenance window.
 certs|TLS certificates|ssl|lo|21|7|d|lmw|0|1|Days left on each Let's Encrypt certificate (certbot, acme.sh), and whether something renews it.|Renew in the ssl tool; check why auto-renew did not run.
 firewall|Firewall|firewall|hi|1|-|f|lmw|0|0|Whether a host firewall is on.|Turn it on in the firewall tool (it guards the SSH session).
-sshd|sshd hardening|users|hi|1|-|n|lmw|0|0|Weak sshd settings: root login with a password, password logins at all.|Set PermitRootLogin prohibit-password and PasswordAuthentication no once keys work.
+sshd|sshd hardening|security|hi|1|-|n|lmw|0|0|Weak sshd settings: root login with a password, password logins at all.|On Linux fix it on the security tool's SSHD sheet (x): it checks that your key works first and undoes itself unless kept.
 ports|Risky public ports|ports|hi|1|-|n|lmw|0|0|Listeners on every interface for services that are usually local-only (databases, Redis, Docker API, RDP, SMB).|Bind them to 127.0.0.1 or block them in the firewall.
 docker|Docker containers|docker|hi|1|5|n|lmw|0|0|Containers that are restarting, unhealthy or exited with an error.|Read their logs in the docker tool.
 backup|Backups|backup|hi|-|-|h|lmw|0|1|Each backup job, judged by the backup tool: failed, late for its schedule, a damaged snapshot, no timer. The number is the hours since its last run.|Open the backup tool: read the log, run the job.
@@ -190,7 +190,7 @@ authkeys|Weak login keys|users|hi|1|-|n|lmw|0|0|Keys in the accounts' authorized
 sudoers|Sudo rules|users|hi|1|-|n|lm|0|0|Rules that need no password (NOPASSWD, !authenticate) and full sudo for anyone but root and the sudo / wheel / admin group.|Remove or narrow them on the users tool's SUDO sheet.
 nopass|Empty passwords|users|hi|1|1|n|l|0|0|Accounts that can log in with no password at all.|Set a password or lock the account in the users tool.
 sshperms|SSH file modes|ssh|hi|1|-|n|lm|0|0|Your ~/.ssh folder and private keys open to other accounts, and authorized_keys or config others can write.|Fix them in the ssh tool (x on the KEYS sheet).
-fail2ban|fail2ban|services|hi|1|-|f|l|0|0|fail2ban is installed but not running, so nothing blocks repeated failed logins.|Start and enable fail2ban in the services tool; read its log when it will not start.
+fail2ban|fail2ban|security|hi|1|-|f|l|0|0|fail2ban is installed but not running, so nothing blocks repeated failed logins.|The security tool's BANS sheet tests its settings (T) and shows its log (L); O opens the services tool to start it.
 dns|DNS resolution|net|hi|1|-|f|lmw|1|0|Whether a public name resolves (asks your resolver).|Check the resolvers on the net tool's DNS sheet.
 outbound|Outbound reachability|net|hi|1|-|f|lmw|1|0|Whether a TCP connection to the outside opens.|Check the route and the firewall (net tool).
 custom|Custom check|-|hi|1|-|f|lmw|0|1|Your own check from custom.conf.|See sheet 03 CUSTOM.
@@ -1409,6 +1409,18 @@ hl_skip_fs() { # filesystem mount-point : 0 when it is not a real volume
 	return 1
 }
 
+hl_fit() { # mountpoint -> FIT " · full in N days", when the metrics tool recorded enough to tell
+	local f="$HL_ROOT/tools/metrics/state/forecast" m p r t _
+	FIT=""
+	[[ -n $HL_FX ]] && f="$HL_FX/forecast"
+	[[ -r $f ]] || return 0
+	[[ -n $HL_FX || -n $(find "$f" -mmin -180 2>/dev/null) ]] || return 0 # the recorder stopped
+	while IFS=$'\t' read -r m _ p t r _; do
+		[[ $m == "$1" && $t =~ ^[0-9]+$ && $r =~ ^[0-9]+$ ]] && ((t <= 90 && r >= 50)) || continue
+		case $t in 0) FIT=" · full today at this rate" ;; 1) FIT=" · full in a day at this rate" ;; *) FIT=" · full in $t days at this rate" ;; esac
+	done <"$f"
+}
+
 hl_p_disk() { # df -kP (Linux, macOS)
 	local fs blocks used avail cap mp seen=" " n=0 p a
 	hl_out df_k || {
@@ -1425,7 +1437,8 @@ hl_p_disk() { # df -kP (Linux, macOS)
 		hl_kb "$avail"
 		a=$HKB
 		hl_kb "$blocks"
-		hl_m disk "$mp" "$p" "${p}%" "$a free of $HKB on $fs"
+		hl_fit "$mp"
+		hl_m disk "$mp" "$p" "${p}%" "$a free of $HKB on $fs$FIT"
 		n=$((n + 1))
 	done <"$HO"
 	((n)) || hl_m disk "" "" "" "no real volume in the df output" u
@@ -2036,7 +2049,8 @@ hl_p_windows() {
 			hl_kb $((c / 1024))
 			k=$HKB
 			hl_kb $((b / 1024))
-			hl_m disk "$a" "$p" "${p}%" "$k free of $HKB ($d)"
+			hl_fit "$a"
+			hl_m disk "$a" "$p" "${p}%" "$k free of $HKB ($d)$FIT"
 			n=$((n + 1))
 		done
 		((n)) || hl_m disk "" "" "" "no fixed disk from WMI" u

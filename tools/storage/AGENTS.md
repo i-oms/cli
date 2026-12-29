@@ -32,14 +32,19 @@ line that does not mount is taken out again.
 - Never offered: partitioning, `mkfs`, shrinking, `lvremove` of a volume, `vgremove`,
   `pvremove`, removing an array member.
 - The fstab line of `/`, `/usr`, `/etc`, `/var`, `/boot`, `/home` or of the toolbox's
-  own volume needs the mount point typed.
+  own volume needs the mount point typed. No new line may go over a system folder
+  (`mp_free`: `/usr`, `/etc`, `/bin`, `/dev`, `/root` and the like), links followed.
+- When two devices have one UUID (a snapshot, a `dd` copy) the line names the
+  `/dev/mapper` path, or is refused; after mounting, the source is compared.
 - Unmount is refused for those, for the folder the session is in, with something
   mounted below, and while anything uses it: `USERS_SH` looks through `/proc` as root
-  for open files and for containers that have the same file system (umount would work
-  there, and the container would keep it).
+  for open files, and through each other mount namespace for the same folder of the same
+  file system (umount would work, and the container would keep it), except mounts that
+  follow ours.
 - `x` only grows; a partition (`growpart`, dry run shown first) needs its name typed.
 - Stopping a check never stops a rebuild. A snapshot is removed after its name is
-  typed; `lvs` tells what is a snapshot, not its name.
+  typed; the attributes of `lvs` tell what is a snapshot, asked again right before.
+  An `origin` alone does not: cached volumes have one too.
 
 **Verbs:** see `tool.conf`. **`--check`:** `smart raid scrub lvm mounts shares`; what a
 machine does not have is `na`, a missing smartctl or root too. A scrub is late after

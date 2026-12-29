@@ -145,25 +145,6 @@ res_apply() { # stdin -> H_*
 	return 0
 }
 
-state_lock() { # one writer at a time: a check from cron may end with the one on screen
-	local l="$STATE_FILE.lock" p n
-	for n in 1 2 3 4 5 6 7 8 9 10; do
-		(set -C && printf '%s\n' "$$" >"$l") 2>/dev/null && return 0
-		p=$(cat "$l" 2>/dev/null)
-		if [[ -n $p ]] && ! kill -0 "$p" 2>/dev/null; then
-			# Its owner is gone. Take it by renaming: only one process can.
-			mv -f -- "$l" "$l.$$" 2>/dev/null
-			[[ $(cat "$l.$$" 2>/dev/null) == "$p" ]] || mv -n -- "$l.$$" "$l" 2>/dev/null
-			rm -f -- "$l.$$"
-			continue
-		fi
-		[[ -e $l ]] || return 1 # it cannot be made here
-		sleep 1
-	done
-	return 1
-}
-state_unlock() { [[ $(cat "$STATE_FILE.lock" 2>/dev/null) == "$$" ]] && rm -f -- "$STATE_FILE.lock"; }
-
 save_state() { # [name to forget] : H_* -> state.conf ; the rows of hosts that are not on this list stay
 	local i l k n bad=0 tmp="$STATE_FILE.tmp.$$"
 	{
@@ -275,7 +256,7 @@ res_take() { # file name… : results of check_job, over what is on disk now (cr
 	local f=$1 got h lk=0
 	shift
 	got=$'\n'$(cat -- "$f" 2>/dev/null)
-	state_lock && lk=1
+	ut_lock "$STATE_FILE.lock" 10 && lk=1 # a check from cron may end with the one on screen
 	load_hosts
 	res_apply <<<"${got#?}"
 	# Asked, but not one word about it (no room for temporary files): never the old answer.
@@ -283,7 +264,7 @@ res_take() { # file name… : results of check_job, over what is on disk now (cr
 		[[ $got == *$'\n'"H|$h|"* ]] || res_apply <<<"H|$h|unknown|$((NOW0 + SECONDS))||0|0|0|0||the check could not run (no room for temporary files?)"
 	done
 	save_state
-	((lk)) && state_unlock
+	((lk)) && ut_unlock "$STATE_FILE.lock"
 	return 0
 }
 
@@ -631,9 +612,9 @@ drop_host() { # d
 		term_close "unchanged"
 	elif conf_put "$n" ""; then
 		load_hosts
-		if state_lock; then
+		if ut_lock "$STATE_FILE.lock" 10; then
 			save_state "$n"
-			state_unlock
+			ut_unlock "$STATE_FILE.lock"
 		fi
 		build_list
 		term_close "$n is off the list" "$GR"

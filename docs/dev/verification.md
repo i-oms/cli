@@ -63,6 +63,8 @@ bash -n tools/fleet/run.sh
 bash -n tools/updates/run.sh
 bash -n tools/system/run.sh
 bash -n tools/storage/run.sh
+bash -n tools/security/run.sh
+bash -n tools/metrics/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
 ./check-keys.sh             # no key bound twice or hidden by a shared one
 ./check-gate.sh             # no direct change without asking the dry-run gate

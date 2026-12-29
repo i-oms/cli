@@ -4,7 +4,7 @@ The machine itself: hostname, clock, kernel values, limits, swap, hardware and
 restarts. A sheet tool (IDENTITY, TIME, KERNEL, LIMITS, SWAP, HARDWARE, POWER).
 
 **Rows.** Every sheet has the same row: `Y|sheet|kind|key|argument|value|code|extra|note`
-from `scan_job` (`lib/rows.sh`, shared with storage); the kind decides what can be done with it (`host zone ntp sysctl
+from `scan_job` (`lib/rows.sh`, shared with storage and security); the kind decides what can be done with it (`host zone ntp sysctl
 mysysctl oldkernel mylimit swapdev myswap sched modules raw none`; `group` is a
 heading). `F|name|value` lines are the facts for `--check` and the header.
 

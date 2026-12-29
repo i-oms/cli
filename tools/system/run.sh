@@ -1182,8 +1182,12 @@ do_zone() { # [zone]
 		else
 			run_shown as_root ln -sfn "/usr/share/zoneinfo/$new" /etc/localtime
 			if ((RC == 0)) && [[ -e /etc/timezone ]]; then
-				wf_new <<<"$new"
-				wf_put "$TMPF" /etc/timezone
+				if ! wf_new <<<"$new" || ! wf_put "$TMPF" /etc/timezone; then
+					[[ -n $TMPF ]] && rm -f -- "$TMPF"
+					cli_done 1
+					term_close "the time zone is $new, but /etc/timezone still says the old one" "$RE"
+					return
+				fi
 				rm -f -- "$TMPF"
 			fi
 		fi
@@ -1249,18 +1253,6 @@ conf_with() { # key value ("" = without it) : SYSCTL_FILE with that line -> TMPF
 	)
 }
 
-undo_waits() { # 0 (said) when another change of the file can still undo itself
-	local t
-	for t in "$STATE_DIR"/rollback-*.token; do
-		# Older ones are of a machine that restarted while one was waiting.
-		[[ -e $t && -n $(find "$t" -mmin "-$((SYS_ROLLBACK / 60 + 2))" 2>/dev/null) ]] || continue
-		toast "a kernel value is still waiting to be kept or undone: try again in $((SYS_ROLLBACK + 5)) s" "$YE"
-		cli_done 1
-		return 0
-	done
-	return 1
-}
-
 undo_text() { # key old : sh that puts the value back -> UT ; UTF adds the file
 	local f v
 	UT="r=0"
@@ -1292,7 +1284,7 @@ do_sysctl() { # [key [value]] : e on a row, i, or the verb
 			return
 		fi
 	fi
-	undo_waits && return
+	un_waits && return
 	term_open "Kernel value${key:+ — $key}"
 	if [[ -z $val ]]; then
 		[[ -n $key ]] && s_path "$key" && rw_rd "$SP" && val=${V//$'\t'/ }
@@ -1359,7 +1351,7 @@ do_sysctl() { # [key [value]] : e on a row, i, or the verb
 			rest+="; cat $SQ >$SYSCTL_FILE || r=1"
 		else rest+="; rm -f $SYSCTL_FILE || r=1"; fi
 		rest+='; [ $r = 0 ]'
-		if ! un_arm "$rest" "$STAMP"; then
+		if un_pending || ! un_arm "$rest" "$STAMP"; then
 			rm -f -- "$TMPF"
 			term_close "no undo timer could be started: nothing changed" "$RE"
 			return
@@ -1386,7 +1378,7 @@ do_sysctl() { # [key [value]] : e on a row, i, or the verb
 do_unset() { # [key] : take a value out of our file; it stays until the next start
 	local key=${1:-}
 	need_linux "kernel values" || return
-	undo_waits && return
+	un_waits && return
 	conf_with "$key" "" || return
 	if cmp -s "$TMPF" "$SYSCTL_FILE" || [[ ! -e $SYSCTL_FILE ]]; then
 		rm -f -- "$TMPF"
@@ -1757,7 +1749,7 @@ do_power() { # [reboot|shutdown|cancel [when]]
 do_restore() { # U : one of our backups
 	local n f t pick=""
 	need_linux backups || return
-	undo_waits && return
+	un_waits && return
 	wf_backups 'fstab.*' '90-toolbox.conf.*' 'hostname.*' 'timezone.*'
 	if [[ -z $WF_LIST ]]; then
 		toast "no backups yet: one is made before every change of a file" "$TX"

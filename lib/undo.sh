@@ -5,7 +5,7 @@
 #  For changes that can cut the session that makes them (firewall rules, network
 #  settings of the kernel). A background sh, started as root, sleeps and then
 #  runs the restore text; it survives the session. Keeping the change removes its
-#  token. Used by firewall and system. Needs lib/tui.sh (run_shown, as_root, gate).
+#  token. Used by firewall, system and security. Needs lib/tui.sh (run_shown, as_root, gate).
 #
 #    UN_DIR UN_SECS UN_WHAT UN_KEEP   set by the tool: its state folder, the
 #                      seconds to answer, "firewall", and the command line that
@@ -14,6 +14,10 @@
 #                      -> UN_ON=1, UN_TOKEN, UN_REST ; 1 = no safety net
 #    un_keep LABEL     ask "keep it?" while it runs, then close the action screen
 #    un_now            undo at once ; 1 = the restore failed (said on screen)
+#    un_waits          0 (said on screen) while an earlier change can still undo
+#                      itself: its restore text would take a newer one with it
+#    un_pending        the same without a word; ask it again right before un_arm:
+#                      another session may have been faster than the question
 #    un_disarm         stop this timer, or every one when UN_TOKEN is empty
 #
 #  Files in UN_DIR: rollback-STAMP.token / .sh / .at and rollback.log.
@@ -36,7 +40,8 @@ un_arm() { # restore-text stamp : start the timer -> UN_ON=1 ; 1 = there is none
 	tok="$UN_DIR/rollback-$2.token"
 	log="$UN_DIR/rollback.log"
 	sc="$UN_DIR/rollback-$2.sh"
-	: >"$tok" || return 1
+	# When it is over, by the timer that was started with it.
+	printf '%s\n' "$(($(date +%s) + UN_SECS + 15))" >"$tok" || return 1
 	shq "$tok"
 	at=$(date +%H:%M:%S)
 	{
@@ -62,6 +67,23 @@ un_arm() { # restore-text stamp : start the timer -> UN_ON=1 ; 1 = there is none
 	UN_REST=$1
 	UN_TOKEN=$tok
 	return 0
+}
+
+un_pending() { # 0 = a timer still runs -> UN_LEFT, the seconds it has
+	local t e now
+	now=$(date +%s)
+	for t in "$UN_DIR"/rollback-*.token; do
+		e=""
+		{ read -r e <"$t"; } 2>/dev/null
+		# One that is over is of a machine that restarted while it was waiting.
+		[[ $e =~ ^[0-9]+$ ]] && ((e > now)) && UN_LEFT=$((e - now)) && return 0
+	done
+	return 1
+}
+un_waits() {
+	un_pending || return 1
+	toast "an earlier change is still waiting to be kept or undone: try again in $UN_LEFT s" "$YE"
+	cli_done 1
 }
 
 un_disarm() { # stop this change's timer (every timer when no change is on screen); 1 = too late, it fired

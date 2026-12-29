@@ -118,7 +118,7 @@ read-write but it is read-only, or not mounted; storage), `services` 1 / 5
 failed (services), `zombies` 5 / 50, `hog_mem` 50 / 80 % of RAM, `hog_cpu`
 90 % of a core (proc), `timesync`, `updates` 50, `updates_sec` 1 / 20,
 `reboot`, `uptime` 180 days, `certs` 21 / 7 days left per certificate (ssl),
-`firewall` off (firewall), `sshd` weak settings (users), `ports` risky
+`firewall` off (firewall), `sshd` weak settings (security), `ports` risky
 listeners on every interface (ports), `docker` restarting / unhealthy /
 exited with an error 1 / 5 (docker), `backup` the backup tool's
 verdict per job, no age limit of its own (backup), `tasks` failed jobs / timers / tasks
@@ -126,7 +126,7 @@ verdict per job, no age limit of its own (backup), `tasks` failed jobs / timers 
 a password or account expiry (users), `authkeys` 1 / - weak keys, DSA or
 RSA < 2048 = critical (users), `sudoers` 1 / - rules (users), `nopass` 1 / 1
 accounts with an empty password (users), `sshperms` 1 / - loose modes (ssh),
-`fail2ban` installed but not running (services), and — only with network checks on —
+`fail2ban` installed but not running (security), and — only with network checks on —
 `dns` and `outbound` (net). Pseudo filesystems (tmpfs, overlay, squashfs,
 macOS system volumes) are left out. `Enter` on a finding opens its owner
 tool as a hosted child (`TOOLBOX_HOST=1 bash cli.sh <tool>`, the
@@ -273,3 +273,7 @@ keeps overrides and mutes below their check.
 `./cli.sh notify` (`hl_channel`, `lib/notify.sh`) instead of a command; the
 trust rule for `custom.conf` is unchanged. `--json` works with `--list`,
 `--check` and `--report` (`hl_print_json`), same exit codes.
+
+The disk rows end with "full in N days at this rate" when `tools/metrics/state/forecast`
+is younger than 3 hours, N is at most 90 and the fit is good (`hl_fit`). It is a note
+only; the alarm for it is `metrics --check disk`.

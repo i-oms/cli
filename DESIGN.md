@@ -452,7 +452,8 @@ add it as the value). It always comes with the number next to it
 `spark_to var width "v1 v2 …" [max]` in `lib/tui.sh` draws the newest
 `width` values (integers, oldest first) as `▁▂▃▄▅▆▇█`, scaled to `max` (or,
 without it, to the largest value shown; all-zero draws `▁`). Missing history
-on the left is dim `·`. With a `max` (a percentage) the line takes the level
+on the left is dim `·`, and so is a `-` among the values: nothing was measured
+then, which is not the same as 0. With a `max` (a percentage) the line takes the level
 color of its newest value like the Meter (mint, amber from 75 %, coral from
 90 %); without one it is mint. Same width rule as the Meter: single-cell but
 multi-byte glyphs, built cell by cell, never through a `printf` field width,

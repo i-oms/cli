@@ -23,7 +23,7 @@ ALLOW='
 # the tool'"'"'s own state, caches and settings
 backup:bk_fail backup:bk_lock backup:bk_log backup:bk_running backup:bk_unlock backup:bk_verify db:q_write health:hl_hist_append
 health:hl_hist_trim health:hl_state_dir health:hl_write_last net:save_conf net:save_state proc:pr_state_dir
-fleet:save_state fleet:state_lock fleet:state_unlock storage:save_smart
+fleet:save_state storage:save_smart security:files_store metrics:shrink metrics:tidy metrics:prom_file metrics:do_sample
 # bodies that only run through run_shown / quick / w_root, or after a gate
 backup:bk_manifest cron:ct_backup cron:ct_install db:db_client db:db_sql db:db_tool db:sr_do disk:do_archive
 docker:bulk_stop_paused docker:stop_paused env:backup_file firewall:arm_rollback firewall:do_persist hosts:hf_backup
@@ -33,7 +33,7 @@ ssh:tun_down ssl:acme_manual ssl:acme_tee ssl:ini_write vpn:vp_append_peer vpn:v
 vpn:vp_set_privkey wsl:do_compact wsl:wt_backup wsl:wt_write cron:run_cronlike
 db:sr_http docker:log_helper firewall:do_restore runners:rn_token updates:apt_lists
 # scripts that only read, and checks the user wrote
-health:hl_custom_start vpn:vp_confs system:show_raw storage:users_of
+health:hl_custom_start vpn:vp_confs system:show_raw storage:users_of security:collect_linux security:key_in
 # temp files, and helper processes the function started itself
 backup:bk_verify_file cron:do_restore db:b64 db:db_page_filter db:db_qz db:db_tmp_trap db:dr_rows db:q
 db:q_editor db:q_exec db:sr_doc_fetch db:sr_doc_one db:sr_doc_page db:sr_edit_send db:sr_new_index db:sr_q_exec
@@ -43,6 +43,7 @@ health:main hosts:do_import hosts:do_raw hosts:hf_emit hosts:main hosts:print_js
 hosts:cli_verb hosts:replace_with logs:find_run_show logs:lg_event_blocks logs:lg_find_run logs:lg_os_blocks logs:lg_tmpdir
 net:job_collect net:nk_cap_dns net:nk_cert_fetch net:start_trace net:stop_trace net:stop_trace_quiet
 ports:docker_map proc:main proc:pr_dk_names proc:pr_raw_linux proc:print_json proc:print_plain runners:rn_ghjob
+security:drop_tmp storage:fstab_new metrics:now_rows metrics:show_prom
 runners:rn_meta runners:rn_procs runners:rn_remote runners:rn_sizes runners:rn_tmp
 services:do_verify services:sysv_text ssh:derive ssh:test_one ssl:pv_test_run users:us_win_ps vpn:vp_ts
 wsl:do_kali_first_run wsl:kali_refresh_probe

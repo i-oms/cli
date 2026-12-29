@@ -34,6 +34,8 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 - [`wsl`: WSL distros (Windows)](#wsl-wsl-distros-windows)
 - [`fleet`: all your machines over SSH](#fleet-all-your-machines-over-ssh)
 - [`updates`: pending package updates](#updates-pending-package-updates)
+- [`metrics`: what the machine did over time](#metrics-what-the-machine-did-over-time)
+- [`security`: hardening score, bans and sshd](#security-hardening-score-bans-and-sshd)
 - [`storage`: disks, RAID, volumes, mounts and shares](#storage-disks-raid-volumes-mounts-and-shares)
 - [`system`: hostname, clock, kernel, swap and restarts](#system-hostname-clock-kernel-swap-and-restarts)
 - [Add your own](#add-your-own)
@@ -636,6 +638,7 @@ ports it listens on and the full command line.
 | <kbd>f</kbd>                               | follow: show only the selection and its descendants (again: all)                                                                                |
 | <kbd>Space</kbd> · <kbd>a</kbd>            | mark / mark all for one bulk kill, signal, pause or nice (top, apps) · fold / unfold all (tree)                                                 |
 | <kbd>S</kbd> · <kbd>m</kbd> · <kbd>p</kbd> | sort · only my processes · show kernel threads (Windows: the idle process)                                                                      |
+| <kbd>w</kbd> | what was running at a time, from the `metrics` recorder |
 | <kbd>v</kbd> · <kbd>A</kbd>                | everything about the process (`/proc` status, cwd, open files, limits, cgroup; `lsof -p`; `tasklist /V`) · auto-refresh off / 2 / 5 / 10 s      |
 
 **Safety.** pid 0, 1 (and 2 on Linux, 4 on Windows), kernel threads and the
@@ -996,7 +999,7 @@ source address from the auth log, then recent sessions from `last`) and
 | Key                                        | Action                                                                                                                                                                     |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | <kbd>Enter</kbd> · <kbd>o</kbd>            | edit a user · a group's members · view a key, a login source or a sudo file                                                                                                |
-| <kbd>i</kbd>                               | new user (shell, home, groups, sudo, key-only or password, an SSH key) · group · key · sudo rule                                                                           |
+| <kbd>i</kbd>                               | new user (shell, home, groups, sudo, key-only or password, an SSH key) · group · key · sudo rule · on logins: ban the address (`security` tool)                            |
 | <kbd>e</kbd> · <kbd>n</kbd>                | edit (shell, full name, groups, home; key options; `visudo` on a sudo file) · rename user or group                                                                         |
 | <kbd>t</kbd>                               | lock / unlock a user (and expire it, so SSH keys stop too) · turn a key off/on (`#~`, reversible)                                                                          |
 | <kbd>A</kbd>                               | sudo for a user: join the admin group, or a checked rule file in `/etc/sudoers.d` (with or without NOPASSWD); again revokes                                                |
@@ -1316,6 +1319,72 @@ whether a restart is needed, automatic updates, caches and orphans.
   says that they do not tell.
 - Arch: only everything at once, single upgrades are not supported there.
 
+## `metrics`: what the machine did over time
+
+```sh
+toolbox metrics                   # open the metrics sheets
+toolbox metrics record-on --yes   # record from now on (also: record-off)
+toolbox metrics --top 03:12       # which programs were busy then
+toolbox metrics --csv cpu.busy 7d # for a spreadsheet; --csv alone names the series
+toolbox metrics --prom FILE       # text format for the Prometheus node exporter
+toolbox metrics --check           # for cron: recorder, disk, cpu, memory, steal
+```
+
+Seven sheets: now, the last day, week and month, the forecast of every volume, the
+busiest programs, and the recorder.
+
+| Key                         | What it does                                              |
+| --------------------------- | --------------------------------------------------------- |
+| <kbd>t</kbd> / <kbd>e</kbd> | recorder on or off / how often it records                 |
+| <kbd>T</kbd>                | what was running at a time (<kbd>w</kbd> in `proc`)       |
+| <kbd>Enter</kbd>            | every value of a row, or the programs of that minute      |
+| <kbd>x</kbd>                | export CSV                                                |
+
+- Nothing runs in the background: cron or Task Scheduler takes one sample a minute
+  (every 5 minutes on Windows, where one takes seconds).
+- Single samples stay 2 days, 5-minute averages 14 days, hourly ones 400 days
+  (`MET_RAW`, `MET_FINE`, `MET_KEEP`).
+- The forecast is a straight line through at most 14 days. An uneven volume says so,
+  and never raises an alarm. `health` shows it next to the disk space.
+- Only the 5 busiest and the 5 largest programs are kept, by name. Arguments are never
+  kept: they can hold passwords. A program that lived between two samples is not seen.
+
+## `security`: hardening score, bans and sshd
+
+```sh
+toolbox security                  # open the security sheets
+toolbox security --check          # for cron: score, sshd, jails, new SUID programs, denials
+toolbox security ban 203.0.113.7
+toolbox security sshd-set passwordauthentication no
+toolbox security keep             # after a new login worked: keep the sshd change
+```
+
+Six sheets: the score with every check behind it, bans, sshd, SELinux / AppArmor,
+files, and the audit rules.
+
+| Key                             | What it does                                                               |
+| ------------------------------- | -------------------------------------------------------------------------- |
+| <kbd>x</kbd> / <kbd>O</kbd>     | fix this one finding / open the tool that owns it                          |
+| <kbd>i</kbd> / <kbd>d</kbd>     | ban an address, never ban one, new jail / unban, or take a setting back    |
+| <kbd>t</kbd> / <kbd>e</kbd>     | a jail, SELinux or an AppArmor profile on or off / edit a value or a limit |
+| <kbd>R</kbd> / <kbd>A</kbd>     | scan the files, or run AIDE, rkhunter, chkrootkit / accept the SUID files  |
+| <kbd>T</kbd> / <kbd>U</kbd>     | test the settings of sshd and fail2ban / restore a backup                  |
+| <kbd>L</kbd> / <kbd>v</kbd>     | the ban log or the audit log / the raw output                              |
+
+- **You cannot lock yourself out easily.** A change of sshd is refused when your
+  account could not log in again with it, it is tested first, and it undoes itself
+  after a minute unless you keep it. Your open session stays either way, so try a
+  second login before you answer.
+- Your own address, this machine and the allow-list are never banned.
+- Only one finding is fixed at a time, and each fix is shown before it runs.
+- The score only counts what could be looked at; without root much is unknown, and
+  the tool says so. A high score is no proof that a machine is safe.
+- The first file scan accepts the SUID programs that packages brought. Later ones
+  are "new" until you accept them.
+- SELinux goes back to permissive after a minute too, unless you keep it.
+- Changes are Linux only. Windows shows Defender, firewall, UAC, Remote Desktop,
+  BitLocker and more; macOS shows Gatekeeper, SIP, FileVault and the firewall.
+
 ## `storage`: disks, RAID, volumes, mounts and shares
 
 ```sh
@@ -1428,6 +1497,8 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
 - `ssh`, `tar` and `gzip` here, `bash`, `tar` and `gzip` on the other machines: for the `fleet` tool and `toolbox @host`.
 - One of `apt-get`, `dnf`, `yum`, `apk`, `pacman`, `zypper`, `brew`, `winget`, `scoop`, `choco` (`sudo` for changes on Linux): for the `updates` tool.
 - `lsblk` and `findmnt` (every Linux has them); `smartctl` (smartmontools) for disk health, `lvm2`, `zpool`, `btrfs`, `growpart`, `mount.nfs` where you use them; `sudo` for SMART, LVM and changes: for the `storage` tool.
+- `sshd`, `fail2ban` or CrowdSec, `apparmor-utils`, `auditd`, `aide`, `rkhunter`, `chkrootkit` where you use them; `sudo` for most checks and for changes: for the `security` tool.
+- `awk`, and `crontab` or Task Scheduler for the recorder: for the `metrics` tool.
 - Nothing extra for `system`. It uses `timedatectl`, `chronyc`, `sysctl` and `dmidecode` where they are (`sudo` for changes).
 - `curl` for HTTP checks and the notify hook, `openssl` for certificate
   checks, `docker` for container checks: for the `health` tool. Each is optional.
