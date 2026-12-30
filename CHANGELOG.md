@@ -7,6 +7,10 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-30
+
+Also holds what 1.3.6 and 1.3.7 brought.
+
 ### Added
 
 - **`map`**, a new tool: how the machine is wired, from the domain over nginx and the port
@@ -1590,7 +1594,8 @@ First tagged release; there is no earlier tag to compare against.
 - macOS/Linux portability: bash 3.2 floor, LF checkout, executable entries.
 - Launching a tool from the TUI returns to the toolbox instead of replacing it.
 
-[Unreleased]: https://github.com/i-oms/cli/compare/v1.3.5...HEAD
+[Unreleased]: https://github.com/i-oms/cli/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/i-oms/cli/releases/tag/v1.4.0
 [1.3.5]: https://github.com/i-oms/cli/releases/tag/v1.3.5
 [1.3.4]: https://github.com/i-oms/cli/releases/tag/v1.3.4
 [1.3.3]: https://github.com/i-oms/cli/releases/tag/v1.3.3
