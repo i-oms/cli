@@ -2196,8 +2196,128 @@ EOF
 	ck_end
 }
 
+# Every server block and upstream of the files on stdin ("state<TAB>path", the
+# main file first), for print_json: the sheets show files, but one file can hold
+# several servers. Fields are split by \034, since a name may hold a "|":
+#   V state file names listen tls targets roots certificates redirect addresses
+#   U state name servers      X path = could not be read
+BLOCKS_AWK='
+function word(s) { sub(/^[ \t]+/, "", s); sub(/[ \t].*/, "", s); return s }
+function rest(s) { sub(/^[ \t]*[^ \t]+[ \t]*/, "", s); gsub(/[ \t]+/, " ", s); sub(/ $/, "", s); return s }
+function add(list, w) { return index(" " list " ", " " w " ") ? list : list (list == "" ? "" : " ") w }
+function stmt(s,   w, v, f, n, a, i) {
+	sub(/^[ \t]+/, "", s)
+	w = word(s); v = rest(s)
+	if (w == "include") { include(word(v)); return }
+	# A server marked "down" gets no requests: nobody has to listen there.
+	if (upstream != "" && st[d] == "upstream") { if (w == "server" && (" " v " ") !~ / down /) ups[on, upstream] = add(ups[on, upstream], word(v)); return }
+	if (!srv) return
+	if (w == "server_name") { n = split(v, a, " "); for (i = 1; i <= n; i++) names = add(names, a[i]) }
+	else if (w == "listen") {
+		f = word(v)
+		if (f !~ /^unix:/) {
+			if (f ~ /^[0-9]+(-[0-9]+)?$/) f = "*:" f
+			else if (f !~ /:[0-9]+(-[0-9]+)?$/) f = f ":80"
+			addrs = add(addrs, f)
+			sub(/^.*:/, "", f)
+		}
+		ports = add(ports, f)
+		if ((" " v " ") ~ / (ssl|quic) / || f == 443) tls = 1
+	} else if (w ~ /^(proxy|fastcgi|grpc|uwsgi|scgi)_pass$/) targets = add(targets, word(v))
+	else if (w == "root") roots = add(roots, word(v))
+	else if (w == "ssl_certificate") { cert = add(cert, word(v)); tls = 1 }
+	else if (w == "return" && ret == "" && v ~ /^30[12378] /) ret = rest(v)
+}
+function lost(f) { if (on && !(f in gone)) { gone[f] = 1; print "X" S f } }
+function include(f,   cmd, l, all, n, a, i, keep, g) { # a path or a pattern
+	if (f !~ /^(\/|[A-Za-z]:)/) f = dir "/" f
+	gsub(/\/\/+/, "/", f)
+	all = f
+	if (f ~ /[*?[]/) {
+		if (f !~ /^[]A-Za-z0-9_.:\/*?[+-]+$/) { lost(f); return } # it goes to a shell
+		g = f; sub(/\/[^\/]*$/, "", g)
+		cmd = "for f in " f "; do [ ! -f \"$f\" ] || echo \"$f\"; done; d=" g "; [ ! -d \"$d\" ] || { [ -r \"$d\" ] && [ -x \"$d\" ]; } || echo \"!\""
+		all = ""
+		while ((cmd | getline l) > 0) { if (l == "!") lost(g); else all = all (all == "" ? "" : "\n") l }
+		close(cmd)
+	}
+	n = split(all, a, "\n")
+	for (i = 1; i <= n; i++) {
+		if (srv || upstream != "") { parse(a[i]); continue }
+		# Outside a server: the sites come on stdin, under sites-available.
+		g = a[i]; sub(/\/sites-enabled\//, "/sites-available/", g)
+		if ((a[i] in seen) || (g in seen)) continue
+		seen[a[i]] = 1
+		keep = file; file = a[i]; parse(file); file = keep
+	}
+}
+function open_block(s) {
+	st[++d] = word(s)
+	if (st[d] == "server" && !srv) { srv = d; names = ports = addrs = targets = roots = cert = ret = ""; tls = 0 }
+	else if (st[d] == "upstream") { upstream = rest(s); if (!((on, upstream) in ups)) { ups[on, upstream] = ""; uo[++un] = upstream; us[un] = on } }
+}
+function shut() {
+	if (srv && d == srv) {
+		print "V" S state S file S names S (ports == "" ? 80 : ports) S tls S targets S roots S cert S ret S (addrs ports == "" ? "*:80" : addrs)
+		srv = 0
+	}
+	if (d > 0 && st[d] == "upstream") upstream = ""
+	if (d > 0) d--
+}
+function parse(path,   line, c, k, q, buf, p, r) { # the characters that end a statement, outside quotes
+	if (deep >= 5) return
+	deep++
+	while ((r = (getline line < path)) > 0) {
+		sub(/\r$/, "", line); gsub(/\034/, " ", line)
+		k = length(line); p = " "
+		for (j[deep] = 1; j[deep] <= k; j[deep]++) {
+			c = substr(line, j[deep], 1)
+			if (c == "\\" && j[deep] < k) { # the next character means nothing here
+				c = substr(line, ++j[deep], 1)
+				buf = buf (c == "\"" || c == "\047" || c == "\\" ? "" : "\\") c; c = "\\"
+			}
+			else if (q != "") { if (c == q) q = ""; else buf = buf c }
+			else if ((c == "\"" || c == "\047") && p ~ /[ \t;{}]/) q = c # only where a word starts
+			else if (c == "#" && p ~ /[ \t;{}]/) break
+			else if (c == ";") { stmt(buf); buf = "" }
+			else if (c == "{" && p != "$") { open_block(buf); buf = "" }
+			else if (c == "}" && buf !~ /\$\{[^}]*$/) { shut(); buf = "" }
+			else buf = buf c
+			p = c
+		}
+		if (q == "") buf = buf " "
+	}
+	close(path)
+	if (r < 0) lost(path)
+	deep--
+}
+BEGIN { FS = "\t"; S = "\034" }
+{ ls[++nl] = $1; lf[nl] = $2; seen[$2] = 1 }
+END {
+	for (x = 1; x <= nl; x++) {
+		state = ls[x]; file = lf[x]; on = state != "disabled"; d = srv = 0; upstream = ""
+		if (state == "closed") lost(file); else parse(file)
+	}
+	for (i = 1; i <= un; i++) print "U" S (us[i] ? "enabled" : "disabled") S uo[i] S ups[us[i], uo[i]]
+}
+'
+blocks() { # every server block of the sites, every upstream
+	local i k seen=$'\n'"$CONF"$'\n'
+	{
+		printf 'enabled\t%s\n' "$CONF"
+		for ((i = 0; i < ${#S_PATH[@]}; i++)); do
+			[[ ${S_STATE[$i]} == broken || $seen == *$'\n'"${S_PATH[$i]}"$'\n'* ]] && continue
+			seen+="${S_PATH[$i]}"$'\n'
+			printf '%s\t%s\n' "${S_STATE[$i]}" "${S_PATH[$i]}"
+		done
+		for k in sites-available sites-enabled conf.d http.d servers; do # a folder that hides its sites
+			[[ -d $CD/$k ]] && ! [[ -r $CD/$k && -x $CD/$k ]] && printf 'closed\t%s\n' "$CD/$k"
+		done
+	} | LC_ALL=C awk -v dir="$CD" "$BLOCKS_AWK"
+}
+
 print_json() { # --list --json : the plain tables as JSON, nothing cut
-	local i
+	local i a b c d e f g h k l m bl lost="" fs=$'\034'
 	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
 		printf 'nginx: --json needs lib/util.sh from the toolbox\n' >&2
 		return 1
@@ -2213,12 +2333,21 @@ EOF
 	fi
 	js_val nginx_version "$NVER" running "$RUNNING" config_file "$CONF" service "$SVC" test "$TEST" \
 		test_message "$TEST_MSG" layout "$LAYOUT"
+	bl=$(blocks)
+	while IFS=$fs read -r a b; do [[ $a == X ]] && lost+="${lost:+ }$b"; done <<<"$bl"
+	js_val not_read "$lost"
 	js_table sites
 	for ((i = 0; i < ${#S_NAME[@]}; i++)); do
 		js_row name "${S_NAME[$i]}" state "${S_STATE[$i]}" tls? "$((S_SSL[i] ? 1 : 0))" listen "${S_LISTEN[$i]}" \
 			server_names "${S_NAMES[$i]}" proxy "${S_PROXY[$i]}" root "${S_ROOT[$i]}" certificate "${S_CERT[$i]}" \
 			file "${S_PATH[$i]}"
 	done
+	js_table servers # one per server block; "sites" is one per file
+	while IFS=$fs read -r a b c d e f g h k l m; do
+		[[ $a == V ]] && js_row names "$d" listen "$e" listen_on "$m" tls? "$f" targets "$g" root "$h" certificate "$k" redirect "$l" state "$b" file "$c"
+	done <<<"$bl"
+	js_table upstreams
+	while IFS=$fs read -r a b c d; do [[ $a == U ]] && js_row name "$c" servers "$d" state "$b"; done <<<"$bl"
 	js_table config
 	for ((i = 0; i < ${#C_PATH[@]}; i++)); do
 		js_row kind "${C_KIND[$i]}" size_kb# "${C_KB[$i]}" file "${C_PATH[$i]}"

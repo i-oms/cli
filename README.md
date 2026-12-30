@@ -115,6 +115,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`health`](docs/tools.md#health-one-status-sheet-for-the-machine)                          | One status sheet for the machine, with thresholds and a scheduled `--check`           |
 | [`hosts`](docs/tools.md#hosts-the-hosts-file-entries-groups-profiles-and-the-dns-cache)    | The hosts file: entries, groups, profiles, backups and DNS flush                      |
 | [`logs`](docs/tools.md#logs-read-follow-search-and-clean-logs)                             | Read, follow, search and clean logs: files, journald, docker, event log               |
+| [`map`](docs/tools.md#map-how-the-machine-is-wired)                                        | How the machine is wired: domain, proxy, port, container or service, database         |
 | [`metrics`](docs/tools.md#metrics-what-the-machine-did-over-time)                          | CPU, memory, disks and network over time, "volume full in N days", what ran at 03:12  |
 | [`net`](docs/tools.md#net-interfaces-dns-checks-and-trace-route)                           | Interfaces, DNS lookups, ping, trace route and watched checks                         |
 | [`nginx`](docs/tools.md#nginx-manage-sites-config-logs-and-the-service)                    | Sites, config, logs and the service                                                   |
@@ -155,6 +156,7 @@ toolbox notify add ops slack # a place to send alerts to (also ntfy, Teams, mail
 toolbox ssl --check         # problems only; exit 0 ok, 1 warning, 2 critical, 3 unknown
 toolbox services restart nginx # an action without the screen, same safety checks
 toolbox @web1 docker        # any of this on a machine you can ssh to, nothing to install
+toolbox find 5432           # a port, a name, an address: every tool that knows it
 toolbox log 50              # the last 50 commands the toolbox ran for you
 toolbox --dry-run           # show each change instead of making it (--read-only refuses it)
 toolbox ports --list --json # the same facts as --list, as one JSON object

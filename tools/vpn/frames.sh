@@ -37,7 +37,7 @@ fr_vpn_fixture() {
 	TS_STATE=Running TS_NET=dev@example.com TS_HOST=build-box
 	TS_IPS="100.101.1.5 fd7a:115c:a1e0::5" TS_DNS=build-box.tail1234.ts.net. TS_VER=1.90.1
 	TS_HEALTH="Some peers are advertising routes but --accept-routes is false" TS_AUTH=""
-	NT_SSH=0 NT_SSH_FROM="" NT_SSH_LADDR="" NT_SSH_PORT=""
+	NT_SSH=0 NT_SSH_IN=0 SSH_DEV="" NT_SSH_FROM="" NT_SSH_LADDR="" NT_SSH_PORT=""
 
 	T_BK=(wg wg wg ts)
 	T_NAME=(wg0 lab frame-fixture-a-very-long-tunnel-name-that-must-clip dev@example.com)
@@ -190,7 +190,7 @@ frames_apply() { # STATE
 		FR_ROWS=6
 		;;
 	esac
-	[[ $st == ssh ]] && NT_SSH=1 NT_SSH_FROM=10.8.0.2 NT_SSH_LADDR=10.8.0.1 NT_SSH_PORT=22
+	[[ $st == ssh ]] && NT_SSH=1 NT_SSH_IN=1 NT_SSH_FROM=10.8.0.2 NT_SSH_LADDR=10.8.0.1 NT_SSH_PORT=22
 
 	build_list
 	case $st in

@@ -34,6 +34,7 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 - [`wsl`: WSL distros (Windows)](#wsl-wsl-distros-windows)
 - [`fleet`: all your machines over SSH](#fleet-all-your-machines-over-ssh)
 - [`updates`: pending package updates](#updates-pending-package-updates)
+- [`map`: how the machine is wired](#map-how-the-machine-is-wired)
 - [`metrics`: what the machine did over time](#metrics-what-the-machine-did-over-time)
 - [`security`: hardening score, bans and sshd](#security-hardening-score-bans-and-sshd)
 - [`storage`: disks, RAID, volumes, mounts and shares](#storage-disks-raid-volumes-mounts-and-shares)
@@ -1318,6 +1319,35 @@ whether a restart is needed, automatic updates, caches and orphans.
 - Security marks exist for apt, dnf, yum and zypper only; for the others the tool
   says that they do not tell.
 - Arch: only everything at once, single upgrades are not supported there.
+
+## `map`: how the machine is wired
+
+```sh
+toolbox map                       # open the map
+toolbox map --list                # every chain as a tree
+toolbox map --check               # for cron: upstream, exposed, certificate, backup, dns
+toolbox map --dot | dot -Tsvg > map.svg   # a diagram, with Graphviz
+```
+
+Four sheets: the sites with everything behind them, the listening ports (who reaches them,
+what they serve), the orphans, and which tools were read.
+
+| Key              | What it does                                  |
+| ---------------- | --------------------------------------------- |
+| <kbd>Enter</kbd> | the whole chain of a row                      |
+| <kbd>O</kbd>     | open the tool the row belongs to              |
+| <kbd>x</kbd>     | the map as Graphviz text                      |
+
+- It changes nothing. It asks `nginx`, `ports`, `docker`, `services`, `db`, `ssl`, `hosts`,
+  `firewall` and `backup`, and joins what they say. Run it as root to see every program.
+- An orphan is a site whose target nobody listens on, a port that the network reaches with
+  nothing in front, a certificate no site uses, a database without a backup job, or a
+  name that resolves elsewhere.
+- Ports that are meant to be open go into `MAP_DIRECT` (`22 80 443`). Behind NAT or a CDN,
+  put the public addresses into `MAP_ADDR`, or names are not judged.
+- It only knows the nginx of this machine, no proxy in a container.
+- Which database a program uses is read from its open connections; for containers it says
+  "can reach" when both are on one Docker network.
 
 ## `metrics`: what the machine did over time
 

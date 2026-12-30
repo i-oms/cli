@@ -38,7 +38,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
 | C3  | CI: parallel frame checks, live per-tool output, 25-min timeout       | active                                                                    |
-| N12 | New tool `metrics` (tools/metrics/)                                   | active                                                                    |
+| X8  | Host report and drift: `toolbox report`                               | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -167,20 +167,24 @@ coral and turns every change into a typed-name confirmation. Tests: a
 recording `kubectl` stub + fixtures; live against `kind` or Docker
 Desktop's cluster if one is at hand (say so if not).
 
-**N12 `metrics`** (`MET-037`, group system, size M) — active; same steps as above.
+### X8 — Host report and drift (`toolbox report`) · M
 
-A recorder with no daemon: `toolbox metrics --sample` run by cron / Task
-Scheduler every minute (installed through `lib/sched.sh`), appends one line
-per series to `state/YYYY-MM-DD.tsv`; old days are compacted to 5-minute and
-hourly averages and kept N days (`MET_KEEP`). Series: CPU (user, system,
-iowait, steal), load, memory, swap, per-volume use, per-device IO, per-
-interface rate, TCP states, process count, plus top-N processes per sample.
-Sheets: **now**, **day**, **week**, **month** (sparklines and min / avg / max
-/ p95 per series), **forecast** (linear fit: "volume full in N days"),
-**export**. `--prom` writes a node-exporter text file; `--csv SERIES RANGE`.
-One sample must cost under 150 ms on Linux and is skipped, not queued, when
-the previous one still runs. health: its trend and forecast come from here.
-proc: "what was running at 03:12?" opens the stored top-N of that minute.
+1. [ ] `cli.sh report [--md|--html] [--out FILE]`: the as-built document:
+       system facts, volumes, listeners, firewall rules, services enabled at
+       boot, sites, certificates, scheduled jobs, users and sudo, containers,
+       databases, backup jobs, VPN tunnels. Built from `--list --json` (R7).
+       HTML is one static file, no script, the toolbox palette.
+2. [ ] Secrets: the report runs every value through the tools' own masking;
+       a test plants fake secrets and greps the output.
+3. [ ] `cli.sh report --snapshot`: saves the JSON set under
+       `state/snapshots/<time>/` (newest 30 kept).
+4. [ ] `cli.sh report --diff [A] [B]`: what was added, removed or changed
+       between two snapshots (new listener, new user, new sudo rule, changed
+       firewall rule, new cron line). Exit 1 on a difference, for cron.
+5. [ ] health: a `drift` check that runs the diff against the last accepted
+       snapshot; `Enter` shows it, a key accepts the new state as baseline.
+6. [ ] The report and the diff accept `@host` (moved here from X9).
+7. [ ] Tests and docs.
 
 ### S1–S5 — Small additions (each its own short task)
 

@@ -1415,6 +1415,8 @@ hl_fit() { # mountpoint -> FIT " · full in N days", when the metrics tool recor
 	[[ -n $HL_FX ]] && f="$HL_FX/forecast"
 	[[ -r $f ]] || return 0
 	[[ -n $HL_FX || -n $(find "$f" -mmin -180 2>/dev/null) ]] || return 0 # the recorder stopped
+	# macOS: "/" is the sealed system, the volume that fills is Data (metrics calls it "/").
+	if [[ $HL_OS == macos ]]; then case $1 in / | /System/Volumes/*) [[ $1 == /System/Volumes/Data ]] || return 0; set -- / ;; esac; fi
 	while IFS=$'\t' read -r m _ p t r _; do
 		[[ $m == "$1" && $t =~ ^[0-9]+$ && $r =~ ^[0-9]+$ ]] && ((t <= 90 && r >= 50)) || continue
 		case $t in 0) FIT=" · full today at this rate" ;; 1) FIT=" · full in a day at this rate" ;; *) FIT=" · full in $t days at this rate" ;; esac
@@ -4980,8 +4982,6 @@ t_open() { # title : term_open, remembering a scan it interrupts
 	[[ $JOB == scan ]] && WAS_SCAN=1
 	term_open "$1"
 }
-
-say() { printf '  %s\n' "$*"; }
 
 save_conf_toast() { # ok-message : write checks.conf, toast the result; 1 when it failed
 	if hl_save_conf; then

@@ -104,6 +104,10 @@ HOST_RC_BACK=200
 HOST_RC_QUIT=201
 HOSTED=0
 [[ ${TOOLBOX_HOST:-} == 1 ]] && HOSTED=1
+# A text to open the search bar with, from `f` in the toolbox. Dropped here, so
+# a tool opened from this one starts without it.
+START_QUERY=${TOOLBOX_SEARCH:-}
+unset TOOLBOX_SEARCH
 # Read once, then dropped: an agent this tool starts must not inherit it, or a
 # `toolbox agents` run inside that agent would think it is hosted.
 unset TOOLBOX_HOST
@@ -599,6 +603,8 @@ get_size() {
 	((COLS < 1)) && COLS=80
 	((ROWS < 1)) && ROWS=24
 }
+
+say() { printf '  %s\n' "$*"; } # a line on an action screen
 
 toast() {
 	((GATE_HIT)) && return 0 # "saved" would be a lie: the gate's own line stays
@@ -3595,12 +3601,35 @@ ev_settle() { # before handling EV: draw the skipped frame unless EV moves too
 	FR_DIRTY=0
 }
 
+sheet_seek() { # START_QUERY: go to the first sheet with a row that matches; 1 = none yet
+	local i at=$SHEET
+	for ((i = 0; i < SHEETS; i++)); do
+		set_sheet "$i"
+		((COUNT > NHEAD)) && return 0
+	done
+	set_sheet "$at"
+	return 1
+}
+
 sheet_loop() { # the main loop: collect jobs, draw, read one event, act
-	local draw=1 t0 fast=0
+	local draw=1 t0 fast=0 seek=0
+	if [[ -n $START_QUERY ]]; then
+		seek=1 QUERY=$START_QUERY
+		((LOADED)) && build_list
+	fi
 	while :; do
 		# While a key is held, a finished job waits: applying it (up to a few
 		# tenths of a second) would interrupt the scrolling.
 		keys_waiting || { job_collect && draw=1; }
+		if ((seek && LOADED && draw)); then
+			if sheet_seek; then
+				seek=0
+			elif ! bg_busy; then
+				seek=0 QUERY=""
+				build_list
+				toast "“$START_QUERY” is not in a list here" "$YE"
+			fi
+		fi
 		((draw || FR_DIRTY)) && draw_due
 		draw=1
 		if bg_busy; then
@@ -3639,6 +3668,7 @@ sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 		fi
 		fast=0
 		ev_settle
+		seek=0
 		TOAST_ACK=$TOAST # a key press has seen the current toast
 		handle_ev || break
 		((QUIT_NOW)) && break

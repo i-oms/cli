@@ -1035,7 +1035,7 @@ scan_job() { # mode: full | det | sess
 		local tmpd
 		tmpd=$(mktemp -d "${TMPDIR:-/tmp}/dbscan.XXXXXX" 2>/dev/null) || tmpd=""
 		if [[ -n $tmpd ]]; then
-			prog_begin "${#C_NAME[@]}"
+			prog_total "${#C_NAME[@]}"
 			for ((i = 0; i < ${#C_NAME[@]}; i++)); do
 				(
 					db_probe "$i" >"$tmpd/$i" 2>/dev/null </dev/null
@@ -1048,7 +1048,7 @@ scan_job() { # mode: full | det | sess
 			done
 			rm -rf "$tmpd"
 		else
-			prog_begin "${#C_NAME[@]}"
+			prog_total "${#C_NAME[@]}"
 			for ((i = 0; i < ${#C_NAME[@]}; i++)); do
 				db_probe "$i" </dev/null
 				prog_step

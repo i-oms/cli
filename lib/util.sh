@@ -26,7 +26,7 @@
 #
 #    ut_lock FILE [TRIES]  one writer at a time: 0 when FILE is ours now, 1 when
 #                      somebody else has it (after TRIES, a second apart;
-#                      default 1 = do not wait) or it cannot be made. A lock
+#                      default 1 = do not wait), 2 when it cannot be made. A lock
 #                      whose owner is gone, or older than 10 minutes, is taken
 #                      over. ut_unlock FILE. Used by fleet and metrics.
 #
@@ -46,6 +46,16 @@
 #                      1/0 -> true/false; an empty value, or one that is not a
 #                      number, is null. Fork-free. ut_json STR -> UT_JS is the
 #                      escaped, quoted string alone.
+#
+#    UT_ROWS_AWK       awk functions that read js_* output back, line by line:
+#                      ut_row($0) is 1 for a row, 2 for the first line; then
+#                      UTT is the tool, UTB the table ("" = the top) and J[key]
+#                      the values as text (null = "", control characters = " ");
+#                      UTK[1..UTN] are the keys in order, UTS[key] = 1 for a string.
+#                      Only for this layout, but linear, also in the awk of
+#                      macOS, where UT_FLAT_AWK gets slow on 100 KB. Used by map
+#                      and cli.sh find:
+#                      LC_ALL=C awk "$UT_ROWS_AWK"'ut_row($0) == 1 { … }' file
 #
 #  A lone copy of a tool folder (no lib/) defines a one-line fallback that
 #  runs CMD without a watchdog (see the tool's header): --list still works,
@@ -150,34 +160,80 @@ js_close() {
 	printf '\n}\n'
 }
 
+UT_ROWS_AWK='
+function ut_text(v,   o, i, c) { # the inside of a JSON string
+	if (!index(v, "\\")) return v
+	o = ""
+	while ((i = index(v, "\\"))) {
+		o = o substr(v, 1, i - 1); c = substr(v, i + 1, 1); v = substr(v, i + 2)
+		if (c == "u") { v = substr(v, 5); c = " " } else if (c ~ /[bfnrt]/) c = " "
+		o = o c
+	}
+	return o v
+}
+function ut_row(s,   k, v, top) {
+	if (match(s, /^"[^"]*":\[/)) { UTB = substr(s, 2, RLENGTH - 4); return 0 }
+	if (substr(s, 1, 1) != "{") return 0
+	top = index(s, "{\"tool\":") == 1
+	split("", J); split("", UTS); UTN = 0
+	s = substr(s, 2)
+	while (match(s, /^"[^"]*":/)) {
+		k = substr(s, 2, RLENGTH - 3); s = substr(s, RLENGTH + 1)
+		if (substr(s, 1, 1) == "\"") {
+			if (!match(s, /^"([^"\\]|\\.)*"/)) return 0
+			v = ut_text(substr(s, 2, RLENGTH - 2)); UTS[k] = 1
+		} else {
+			match(s, /^[^,}]*/)
+			v = substr(s, 1, RLENGTH)
+			if (v == "null") v = ""
+		}
+		J[k] = v; UTK[++UTN] = k; s = substr(s, RLENGTH + 1); sub(/^,/, "", s)
+	}
+	if (top) { UTT = J["tool"]; UTB = ""; return 2 }
+	return 1
+}
+'
+
 ut_now() { # -> UT_AT, seconds since 1970 (a fork only before bash 4.2)
 	UT_AT=${EPOCHSECONDS:-}
 	[[ -n $UT_AT ]] || printf -v UT_AT '%(%s)T' -1 2>/dev/null || UT_AT=$(date +%s)
 }
 
 ut_lock() { # file [tries]
-	local l=$1 n=${2:-1} p t
+	local l=$1 n=${2:-1} p t k=0 gone
 	while :; do
 		ut_now
 		if (set -C && : >"$l") 2>/dev/null; then
 			printf '%s %s\n' "$$" "$UT_AT" 2>/dev/null >"$l" && return 0
 			rm -f -- "$l" # a full disk: an empty lock would stay for good
-			return 1
+			return 2
 		fi
-		[[ -e $l ]] || return 1
-		p="" t=""
+		if [[ ! -e $l ]]; then # released just now, or it cannot be made
+			((k++ < 20)) && continue
+			return 2
+		fi
+		p="" t="" gone=0
 		{ read -r p t <"$l"; } 2>/dev/null
-		# A number may belong to another program after a restart: hence the age.
-		if [[ $p =~ ^[0-9]+$ ]] && { { ! kill -0 "$p" 2>/dev/null && [[ ! -d /proc/$p ]]; } ||
-			{ [[ $t =~ ^[0-9]+$ ]] && ((UT_AT - t > 600 || t - UT_AT > 600)); }; }; then
-			# Taken by renaming: only one process can.
-			mv -f -- "$l" "$l.$$" 2>/dev/null || return 1
-			[[ $(cat "$l.$$" 2>/dev/null) == "$p${t:+ $t}" ]] || mv -n -- "$l.$$" "$l" 2>/dev/null
-			rm -f -- "$l.$$"
-			continue
-		elif [[ -z $p && -n $(find "$l" -mmin +10 2>/dev/null) ]]; then
-			rm -f -- "$l" 2>/dev/null || return 1 # left empty by a crash right after it was made
-			continue
+		if [[ -z $p ]]; then # left empty by a crash right after it was made
+			[[ -n $(find "$l" -prune -mmin +10 2>/dev/null) ]] && gone=1
+		elif [[ $p =~ ^[0-9]+$ ]]; then
+			# kill -0 also fails for another user's process. And a number may belong
+			# to another program after a restart: hence the age.
+			kill -0 "$p" 2>/dev/null || [[ -d /proc/$p ]] || ps -p "$p" >/dev/null 2>&1 || gone=1
+			[[ $t =~ ^[0-9]+$ ]] && ((UT_AT - t > 600 || t - UT_AT > 600)) && gone=1
+		fi
+		if ((gone)); then
+			# One process at a time may clear it, and only while it is still the same
+			# one: a new owner's lock must not go with it.
+			if (set -C && : >"$l.take") 2>/dev/null; then # not mkdir: see check-frames.sh
+				if [[ $(cat "$l" 2>/dev/null) == "$p${t:+ $t}" ]] && [[ -n $p || -n $(find "$l" -prune -mmin +10 2>/dev/null) ]]; then rm -f -- "$l"; fi
+				rm -f -- "$l.take"
+				[[ -e $l ]] || continue
+				((n > 1)) || return 1 # somebody was faster
+			elif [[ -n $(find "$l.take" -prune -mmin +10 2>/dev/null) ]]; then
+				rm -f -- "$l.take" 2>/dev/null || return 1 # left by a crash
+				continue
+			elif [[ ! -w ${l%/*} && $l == */* ]]; then return 1; fi
 		fi
 		n=$((n - 1))
 		((n > 0)) || return 1

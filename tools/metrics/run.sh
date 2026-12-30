@@ -45,6 +45,8 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 ROOT_DIR="${SCRIPT_DIR%/*/*}"
 FX=${MET_FIXTURES:-}
 STATE_DIR=${MET_STATE:-"${SCRIPT_DIR}/state"}
+case $STATE_DIR in /* | [A-Za-z]:*) ;; *) STATE_DIR=$PWD/$STATE_DIR ;; esac # cron starts elsewhere
+PATH=$PATH:/usr/bin:/bin:/usr/sbin:/sbin # cron has a short one: sysctl, netstat
 [[ -n $FX ]] && STATE_DIR=$FX/state
 
 TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
@@ -132,16 +134,23 @@ TZO=0 # seconds this machine is ahead of UTC, set by tz_load
 # state/prev holds the lines of the last sample; DELTA_AWK compares.
 LIN_AWK='
 function clean(s) { gsub(/[[:cntrl:]]/, "?", s); return s }
-BEGIN { OFS = "\t" }
+BEGIN {
+	OFS = "\t"
+	while ((getline l < "/proc/mounts") > 0) {
+		split(l, a, " "); gsub(/\\040/, " ", a[2])
+		if (a[4] ~ /^ro(,|$)/) ro[a[2]] = 1; else delete ro[a[2]]
+	}
+}
 /^PIDS$/ { pids = 1; next }
 !pids { # df -Pk
 	if ($1 == "Filesystem") next
-	if ($1 ~ /^(tmpfs|devtmpfs|none|udev|shm|squashfs|efivarfs|cgroup|rootfs|overlayfs)$/ || $1 ~ /^\/dev\/loop/) next
+	if ($1 ~ /^(tmpfs|devtmpfs|none|udev|shm|squashfs|efivarfs|cgroup|rootfs|overlayfs)$/ || $1 ~ /^\/dev\/(loop|sr)/) next
 	mp = $0; if (!match(mp, /^.*[ ]+[0-9]+[ ]+[0-9]+[ ]+-?[0-9]+[ ]+[0-9-]+%?[ ]+/)) next
 	hd = substr(mp, 1, RLENGTH); mp = substr(mp, RLENGTH + 1)
 	n = split(hd, a, " "); src = a[1]; for (i = 2; i <= n - 4; i++) src = src " " a[i]
 	if (src == "overlay" && mp != "/") next
 	if (mp ~ /^\/etc\/(hosts|hostname|resolv\.conf)$/ || mp ~ /^\/(var\/lib\/docker|snap|var\/snap|run)\//) next
+	if (a[n - 1] <= 0 && (mp in ro)) next # an image, made full (composefs, erofs, iso)
 	if ((src in seen) || a[n - 2] + a[n - 1] <= 0) next
 	seen[src] = 1
 	print "V", clean(mp), a[n - 2], a[n - 2] + a[n - 1]
@@ -204,12 +213,15 @@ END {
 
 lin_raw() { # -> raw lines
 	local -a b=() p
-	local d t=()
+	local d t=() v
 	for d in /sys/block/*; do b+=("${d##*/}"); done
 	p=(/proc/[0-9]*)
 	command -v timeout >/dev/null 2>&1 && t=(timeout 10) # a dead mount must not stop the recorder for good
+	# By its output, not its exit code: that is 1 when one volume of many cannot be read.
+	v=$(${t[@]+"${t[@]}"} df -Pkl 2>/dev/null)
+	[[ -n $v ]] || v=$(${t[@]+"${t[@]}"} df -Pk 2>/dev/null) # busybox has no -l
 	{
-		${t[@]+"${t[@]}"} df -Pkl 2>/dev/null || ${t[@]+"${t[@]}"} df -Pk 2>/dev/null # busybox has no -l
+		printf '%s\n' "$v"
 		echo PIDS
 		printf '%s\n' "${p[@]}"
 	} | LC_ALL=C awk -v now="$UT_AT" -v blk="${b[*]}" -v page="$(getconf PAGESIZE 2>/dev/null || echo 4096)" "$LIN_AWK"
@@ -234,11 +246,11 @@ mac_raw() {
 mac_awk() {
 	LC_ALL=C awk -v now="$UT_AT" '
 	function clean(s) { gsub(/[[:cntrl:]]/, "?", s); return s }
-	BEGIN { OFS = "\t"; nc = 1 }
+	BEGIN { OFS = "\t" }
 	/^@/ { s = $0; k = 0; next }
 	s == "@sys" {
 		k++
-		if (k == 1) nc = $1 > 0 ? $1 : 1
+		if (k == 1) nc = $1 + 0
 		else if (k == 2) mem = $1
 		else if (/^\{/) { print "G", "load1", $2; print "G", "load5", $3 }
 		else if (/total =/) { t = $3; u = $6; sub(/M/, "", t); sub(/M/, "", u); if (t > 0) printf "G\tswap.used\t%.1f\n", 100 * u / t }
@@ -251,7 +263,7 @@ mac_awk() {
 		next
 	}
 	s == "@net" { if ($3 ~ /^<Link/ && $1 !~ /^(lo|gif|stf|utun|awdl|llw|bridge|anpi|ap)[0-9]/ && $1 !~ /\*$/ && NF >= 10) { n = NF == 11 ? 0 : -1; if ($(7 + n) + $(10 + n) > 0) { print "C", "net.in:" $1, $(7 + n); print "C", "net.out:" $1, $(10 + n) } } next }
-	s == "@tcp" { if ($NF == "ESTABLISHED") te++; if ($NF == "TIME_WAIT") tw++; if ($NF == "CLOSE_WAIT") tc++; next }
+	s == "@tcp" { tl++; if ($NF == "ESTABLISHED") te++; if ($NF == "TIME_WAIT") tw++; if ($NF == "CLOSE_WAIT") tc++; next }
 	s == "@df" {
 		if ($1 !~ /^\/dev\// || !match($0, /^.*[ ]+[0-9]+[ ]+[0-9]+[ ]+-?[0-9]+[ ]+[0-9-]+%?[ ]+/)) next
 		mp = substr($0, RLENGTH + 1); n = split(substr($0, 1, RLENGTH), a, " ")
@@ -264,12 +276,12 @@ mac_awk() {
 	}
 	s == "@ps" { np++; c = $2; sub(/,/, ".", c); cpu += c; nm = $0; sub(/^ *[0-9]+ +[0-9.,]+ +[0-9]+ +/, "", nm); print "Q", $1, c, $3, clean(nm) }
 	END {
-		print "T", now, "", nc
+		print "T", now, "", nc + 0
 		if (rt != "" && !dn) print rt
-		if (np) { x = cpu / nc; if (x > 100) x = 100; printf "G\tcpu.busy\t%.1f\n", x }
+		if (np && nc > 0) { x = cpu / nc; if (x > 100) x = 100; printf "G\tcpu.busy\t%.1f\n", x }
 		if (mem > 0 && pg > 0) printf "G\tmem.used\t%.1f\n", 100 * use * pg / mem
-		print "G", "tcp.established", te + 0; print "G", "tcp.timewait", tw + 0; print "G", "tcp.closewait", tc + 0
-		print "G", "procs", np + 0
+		if (tl) { print "G", "tcp.established", te + 0; print "G", "tcp.timewait", tw + 0; print "G", "tcp.closewait", tc + 0 }
+		if (np) print "G", "procs", np
 	}'
 }
 
@@ -330,6 +342,7 @@ END {
 	dt = (m0 != "" && m1 != "") ? m1 - m0 : t1 - t0
 	# A restart, a clock that went back, or a gap of more than an hour: no rates.
 	ok = t0 != "" && dt > 0 && dt <= maxgap && t1 >= t0
+	if (m1 != "" && m1 < t1 - t0 - 5) ok = 0 # it started after the last sample
 	if (ok && hu && (2 in u0)) {
 		for (i = 2; i <= 6; i++) { d[i] = u1[i] - u0[i]; if (d[i] < 0) d[i] = 0; tot += d[i] }
 		if (tot > 0) {
@@ -368,7 +381,8 @@ delta() { LC_ALL=C awk -v maxgap="${3:-3700}" -v keep=5 "$DELTA_AWK" "$1" "$2"; 
 #   DAY.5m   epoch series avg min max      5 minutes, MET_FINE days
 #   DAY.1h   the same per hour             MET_KEEP days
 # DAY.top  epoch name cpu rss count pid    MET_FINE days; name "" = busy, mem
-# prev     the counters of the last sample   recorder  minutes, and the three MET_ days
+# prev     the counters of the last sample   last  what it came to (for --prom)
+#           recorder  minutes, and the three MET_ days
 # forecast hourly: mountpoint pct per-day days fit(0-100) used size
 BUCKET_AWK='
 BEGIN { FS = "\t"; OFS = "\t" }
@@ -389,17 +403,26 @@ day_of() { # epoch -> DAY (UTC)
 }
 
 shrink() { # old-file new-file step : one day into averages; the old file goes when the new one is complete
-	LC_ALL=C awk -v step="$3" "$BUCKET_AWK" "$1" >"$2.part" && [[ -s $2.part || ! -s $1 ]] && mv -f -- "$2.part" "$2" && rm -f -- "$1" && return 0
+	local -a in=("$1")
+	[[ -r $2 ]] && in=("$2" "$1") # the clock went back: this day was averaged before
+	LC_ALL=C awk -v step="$3" "$BUCKET_AWK" "${in[@]}" >"$2.part" && [[ -s $2.part || ! -s $1 ]] && mv -f -- "$2.part" "$2" && rm -f -- "$1" && return 0
 	rm -f -- "$2.part"
 	return 1
 }
 
 tidy() { # now : averages for old days, and away with what is older than kept
-	local f d x today=$(($1 / 86400))
-	for f in "$STATE_DIR"/????-??-??.*; do
+	# A day is as old as the number of recorded days after it, at most its age: a
+	# clock that jumps ahead then costs nothing, and a long pause keeps the old days.
+	local f d x today=$(($1 / 86400)) i n=0 rank=-1 last=""
+	local -a all=()
+	for f in "$STATE_DIR"/????-??-??.*; do [[ -e $f ]] && all[n++]=$f; done
+	for ((i = n - 1; i >= 0; i--)); do
+		f=${all[i]}
 		x=${f##*/} d=""
+		[[ ${x%%.*} == "$last" ]] || rank=$((rank + 1)) last=${x%%.*}
 		dt_from_iso "${x%%.*}" && d=$((today - CIV))
 		[[ -n $d ]] || continue
+		((d <= rank)) || d=$rank
 		case $x in
 		*.tsv) ((d >= MET_RAW)) && shrink "$f" "${f%.tsv}.5m" 300 ;;
 		*.5m) ((d >= MET_FINE)) && shrink "$f" "${f%.5m}.1h" 3600 ;;
@@ -411,7 +434,7 @@ tidy() { # now : averages for old days, and away with what is older than kept
 	return 0
 }
 
-files_since() { # epoch : the day files from then on, oldest first, each day once -> FILES
+files_since() { # epoch : the day files from then on, oldest first, -> FILES
 	local e=$1 t d f
 	FILES=()
 	ut_now
@@ -420,7 +443,7 @@ files_since() { # epoch : the day files from then on, oldest first, each day onc
 		dt_to_iso "$t"
 		for f in tsv 5m 1h; do
 			d="$STATE_DIR/$DT.$f"
-			[[ -r $d ]] && FILES+=("$d") && break
+			[[ -r $d ]] && FILES+=("$d") # more than one only after the clock went back
 		done
 	done
 	((${#FILES[@]}))
@@ -499,14 +522,26 @@ do_sample() { # --sample : one line per series into state/ ; quiet, 0 = written 
 	}
 	(umask 077 && mkdir -p -- "$STATE_DIR") 2>/dev/null
 	umask 077
-	ut_lock "$STATE_DIR/lock" || {
-		[[ -e $STATE_DIR/lock ]] && return 0 # the last one still runs: skipped, not queued
+	# With --prom it waits for one that runs: the file must not go stale.
+	ut_lock "$STATE_DIR/lock" "$([[ -n $pf ]] && echo 20 || echo 1)" || rc=$?
+	if ((rc == 1)); then # the last one still runs: skipped, not queued
+		[[ -n $pf ]] || return 0
+		echo "metrics: another sample still runs, $pf was not written" >&2
+		return 1
+	elif ((rc)); then
 		echo "metrics: cannot write in $STATE_DIR" >&2
 		return 1
-	}
+	fi
 	trap 'ut_unlock "$STATE_DIR/lock"; rm -f -- "$STATE_DIR/cur" "$STATE_DIR/out"' EXIT
 	trap 'exit 130' INT TERM HUP
 	cur=$STATE_DIR/cur
+	[[ -r $STATE_DIR/prev ]] && while IFS=$'\t' read -r l t0 _; do [[ $l == T ]] && break; done <"$STATE_DIR/prev"
+	[[ $t0 =~ ^[0-9]+$ ]] || t0=""
+	ut_now
+	if [[ -n $t0 ]] && ((UT_AT >= t0 && UT_AT - t0 < 2)); then # two at once: too close to tell a rate
+		[[ -z $pf || ! -r $STATE_DIR/last ]] || prom_file "$STATE_DIR/last" "$pf" || return 1
+		return 0
+	fi
 	raw >"$cur"
 	u=$UT_AT
 	if ! grep -q '^T' "$cur" 2>/dev/null; then
@@ -514,8 +549,6 @@ do_sample() { # --sample : one line per series into state/ ; quiet, 0 = written 
 		return 1
 	fi
 	if [[ -r $STATE_DIR/prev ]]; then
-		while IFS=$'\t' read -r l t0 _; do [[ $l == T ]] && break; done <"$STATE_DIR/prev"
-		[[ $t0 =~ ^[0-9]+$ ]] || t0=""
 		delta "$STATE_DIR/prev" "$cur" >"$STATE_DIR/out" || rc=1
 	else delta /dev/null "$cur" >"$STATE_DIR/out" || rc=1; fi
 	day_of "$u"
@@ -524,7 +557,8 @@ do_sample() { # --sample : one line per series into state/ ; quiet, 0 = written 
 	LC_ALL=C awk -v t="$u" 'BEGIN { FS = OFS = "\t"; print "" } $1 == "S" { print t, $2, $3 }' "$STATE_DIR/out" >>"$STATE_DIR/$DAY.tsv" || rc=1
 	LC_ALL=C awk -v t="$u" 'BEGIN { FS = OFS = "\t"; print "" } $1 == "M" { print t, "", $2, $3 } $1 == "N" { print t, $2, $3, $4, $5, $6 }' "$STATE_DIR/out" >>"$STATE_DIR/$DAY.top" || rc=1
 	mv -f -- "$cur" "$STATE_DIR/prev" || rc=1
-	[[ -z $pf ]] || prom_file "$STATE_DIR/out" "$pf" || rc=1
+	mv -f -- "$STATE_DIR/out" "$STATE_DIR/last" || rc=1
+	[[ -z $pf ]] || prom_file "$STATE_DIR/last" "$pf" || rc=1
 	if [[ -z $t0 ]] || ((t0 / 3600 != u / 3600)); then
 		if fit >"$STATE_DIR/forecast.part"; then mv -f -- "$STATE_DIR/forecast.part" "$STATE_DIR/forecast"; else rm -f -- "$STATE_DIR/forecast.part"; fi
 		tidy "$u"
@@ -677,9 +711,17 @@ END {
 	for (k in go) { split(k, a, SUBSEP); printf "%d\t%d\t\tY|%d|group|%s|||h||\n", a[1], go[k], a[1], a[2] }
 }'
 
+sus_min() { # -> SUS, minutes to look at: MET_SUSTAIN, or room for three samples
+	local n=""
+	[[ -r $STATE_DIR/recorder ]] && read -r n _ <"$STATE_DIR/recorder"
+	[[ $n =~ ^[0-9]{1,3}$ ]] || n=1
+	SUS=$((n * 3 > MET_SUSTAIN ? n * 3 : MET_SUSTAIN))
+}
+
 history() { # -> rows of DAY, WEEK and MONTH, and the facts
 	files_since $((NOW - 30 * 86400)) || return 0
-	LC_ALL=C awk -v now="$NOW" -v sus=$((MET_SUSTAIN * 60 + 30)) "$SPLIT_AWK" "${FILES[@]}" |
+	sus_min
+	LC_ALL=C awk -v now="$NOW" -v sus=$((SUS * 60 + 30)) "$SPLIT_AWK" "${FILES[@]}" |
 		LC_ALL=C sort -t "$(printf '\t')" -k1,1n -k2,2 -k3,3n |
 		LC_ALL=C awk -v now="$NOW" -v tzo="$TZO" "$NAMES_AWK$STAT_AWK" |
 		LC_ALL=C sort -t "$(printf '\t')" -k1,1n -k2,2n -k3,3 | cut -f4-
@@ -722,7 +764,7 @@ hum_kb() { # KB -> V
 }
 
 forecast_rows() {
-	local m pct per days r used size span drop val c note cap="" n=0
+	local m pct per days r used size span drop val c note cap="" n=0 x
 	while IFS=$'\t' read -r m pct per days r used size span drop; do
 		[[ -n $m ]] || continue
 		n=$((n + 1))
@@ -731,7 +773,11 @@ forecast_rows() {
 		hum_kb "$size"
 		cap+=$V
 		c=g note=""
-		if [[ $days == - ]]; then
+		x=${pct%%.*}
+		if ((x >= 100 || (x == 99 && 10#${pct##*.} >= 5))) && [[ $OSK != macos || $m == / ]]; then # a mounted .dmg is always full
+			val="full now" c=r
+			rw_chk crit disk "$m is full"
+		elif [[ $days == - ]]; then
 			val="too early" c=d note="needs a day of samples, has $span h"
 		elif ((days < 0)); then
 			val="not filling up"
@@ -748,7 +794,7 @@ forecast_rows() {
 				rw_chk crit disk "$m is full in $days days at this rate ($pct% now)"
 			elif ((r >= 50 && days <= MET_FULL_WARN)); then rw_chk warn disk "$m is full in $days days at this rate ($pct% now)"; fi
 		fi
-		[[ $days != - ]] && rw_chk ok disk "$m: $val"
+		[[ $days != - && $val != "full now" ]] && rw_chk ok disk "$m: $val"
 		if [[ $drop != - ]]; then
 			stamp "$drop"
 			note+="${note:+ · }counted since $STAMP, when it fell by more than 10 points"
@@ -1133,6 +1179,7 @@ rec_on() { # minutes : 0 = the scheduler runs --sample from now on
 			say "${RE}Task Scheduler cannot pass MET_STATE on: start without it.${R}"
 			return 1
 		fi
+		SC_WIN_MAX=230 # conhost.exe goes in front
 		sc_win_tr "$STATE_DIR/sched-sample.sh" "written by the metrics tool for its Task Scheduler entry" "$SELF_ABS" --sample || return 1
 		# Without a window: one would open on the desktop at every sample.
 		run_shown sc_win_put "$MET_TAG" "conhost.exe --headless $SC_WIN" /SC MINUTE /MO "$n" || return 1
@@ -1435,7 +1482,8 @@ tool_check() { # --check [NAME]… : lib/check.sh holds the contract
 	local w
 	need_libs --check || return 3
 	ck_begin metrics "$@" || return "$CK_RC"
-	w="over the last $MET_SUSTAIN minutes"
+	sus_min
+	w="over the last $SUS minutes"
 	scan_now
 	if [[ $F_rec != on ]]; then
 		ck_add na record "the recorder is off (./cli.sh metrics record-on)"
@@ -1451,7 +1499,7 @@ tool_check() { # --check [NAME]… : lib/check.sh holds the contract
 		if ((F_mem >= MET_MEM_WARN)); then ck_add warn memory "$F_mem% used $w"; else ck_add ok memory "$F_mem% used $w"; fi
 		if ((F_steal >= MET_STEAL_WARN)); then ck_add warn steal "the host takes $F_steal% of the processor away $w"; else ck_add ok steal "$F_steal% $w"; fi
 	else
-		for w in cpu memory steal; do ck_add na "$w" "needs three samples within MET_SUSTAIN=$MET_SUSTAIN minutes"; done
+		for w in cpu memory steal; do ck_add na "$w" "needs three samples within $SUS minutes"; done
 	fi
 	[[ " ${RC_NM[*]-} " == *" disk "* ]] || ck_add na disk "the forecast needs a day of samples"
 	ck_end

@@ -797,7 +797,7 @@ scan_job() {
 	jl N "$now"
 	NOW_YMDHM=$now
 	NOW_S=$(date +%s)
-	prog_begin 5
+	prog_total 5
 	scan_crontab
 	prog_step
 	scan_crond

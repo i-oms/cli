@@ -52,7 +52,7 @@ CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 # shellcheck source=../../lib/dates.sh
 [[ -r ${SCRIPT_DIR}/../../lib/dates.sh ]] && . "${SCRIPT_DIR}/../../lib/dates.sh"
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
-[[ -n ${_NT_LIB_LOADED:-} ]] || nt_ssh_session() { NT_SSH=0; } # lone copy: no SSH detection
+[[ -n ${_NT_LIB_LOADED:-} ]] || nt_ssh_session() { NT_SSH=0 NT_SSH_IN=0; } # lone copy: no SSH detection
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -115,6 +115,7 @@ NOW=0       # the scan's clock (epoch seconds)
 TS_STATE="" # Running | Stopped | NeedsLogin | …
 TS_NET=""   # tailnet name
 TS_HOST=""  # this node's host name
+SSH_DEV=""  # the interface that leads back to this session's client; "" = not known
 TS_IPS=""   # this node's tailnet addresses
 TS_DNS=""
 TS_VER=""
@@ -463,6 +464,16 @@ vp_links() { # interfaces and their addresses: L|iface|up  A|iface|address
 	return 0
 }
 
+vp_route() { # G|the interface that leads back to the client of this SSH session
+	local from=${NT_SSH_FROM:-}
+	from=${from#::ffff:} from=${from%%%*}
+	[[ -z $FX && -n $from ]] || return 0
+	case $VP_OS in
+	linux) ip route get "$from" ${NT_SSH_LADDR:+from "${NT_SSH_LADDR#::ffff:}"} ;;
+	macos) if [[ $from == *:* ]]; then route -n get -inet6 "$from"; else route -n get "$from"; fi ;;
+	esac 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev" || $i == "interface:") { print "G|" $(i + 1); exit } }'
+}
+
 vp_confs() {
 	local d=$VP_DIR f n
 	if [[ $VP_OS == windows ]]; then
@@ -640,6 +651,7 @@ scan_job() {
 	TD=$(mktemp -d "${TMPDIR:-/tmp}/vpn-scan.XXXXXX") || return 1
 	printf 'O|%s|%s|%s|%s|%s|%s\n' "$VP_OS" "$WG" "$WGQ" "$TS" "$WGEXE" "$VP_DIR"
 	printf 'R|%s\n' "$VP_VIA"
+	vp_route
 	if [[ -n $FX ]] && fx_val now; then
 		printf 'Z|%s\n' "$FV"
 	else
@@ -722,6 +734,7 @@ scan_apply() { # stdin: scan_job output
 	Y_KEY=() Y_VAL=() Y_SC=() Y_NOTE=() Y_JT=()
 	WG_ST="" WG_ERR="" CONF_ST="" TS_ST="" TS_ERR=""
 	TS_STATE="" TS_NET="" TS_HOST="" TS_IPS="" TS_DNS="" TS_VER="" TS_HEALTH="" TS_AUTH=""
+	SSH_DEV=""
 	# Read everything first: the derivation below needs it in a fixed order.
 	while IFS= read -r line; do
 		line=${line%$'\r'}
@@ -732,6 +745,7 @@ scan_apply() { # stdin: scan_job output
 			got=1
 			;;
 		R) VP_VIA=${line#R|} ;;
+		G) SSH_DEV=${line#G|} ;;
 		Z) NOW=${line#Z|} ;;
 		X)
 			IFS="|" read -r _ a b c <<<"$line"
@@ -1223,23 +1237,98 @@ int_ip4() { # integer -> IP4
 	IP4="$((($1 >> 24) & 255)).$((($1 >> 16) & 255)).$((($1 >> 8) & 255)).$(($1 & 255))"
 }
 
-ssh_on_tun() { # tunnel index : 0 when this SSH session arrived on the tunnel
-	local x
-	((${NT_SSH:-0})) || return 1
-	for x in ${T_ADDR[$1]}; do
-		[[ ${x%/*} == "$NT_SSH_LADDR" ]] && return 0
+tun_holds() { # tunnel index, all = 0.0.0.0/0 counts too : 0 when the AllowedIPs of a peer hold the client -> HELD
+	local k x from=${NT_SSH_FROM#::ffff:} IFS=,
+	from=${from%%%*}
+	for ((k = 0; k < ${#P_ALLOW[@]}; k++)); do
+		[[ ${P_TUN[$k]:-} == "$1" ]] || continue
+		for x in ${P_ALLOW[$k]}; do
+			[[ $x == */0 && ${2:-} != all ]] && continue
+			nt_in_net "$from" "$x" && HELD=$k && return 0
+		done
 	done
 	return 1
 }
 
-ssh_via_peer() { # peer index : 0 when this SSH session comes from the peer
-	local x IFS=,
-	((${NT_SSH:-0})) || return 1
-	for x in ${P_ALLOW[$1]}; do
-		[[ $x == 0.0.0.0/0 || $x == ::/0 ]] && continue
-		nt_in_net "$NT_SSH_FROM" "$x" && return 0
+ssh_on_tun() { # tunnel index : 0 when this SSH session arrived on the tunnel, or nobody can tell
+	local x
+	((${NT_SSH_IN:-0})) || return 1
+	SOT="may have arrived"
+	((NT_SSH)) || return 0
+	SOT=arrived
+	for x in ${T_ADDR[$1]}; do
+		[[ ${x%/*} == "$NT_SSH_LADDR" ]] && return 0
 	done
+	# Through the tunnel one can also reach another address of this machine.
+	((${T_UP[$1]:-0})) || return 1
+	x=${T_IF[$1]}
+	[[ ${T_BK[$1]} == ts && $VP_OS == linux ]] && x=tailscale0
+	[[ -n $SSH_DEV && $SSH_DEV == "$x" ]] && return 0
+	SOT="may have arrived"
+	if [[ ${T_BK[$1]} == ts ]]; then
+		for x in 100.64.0.0/10 fd7a:115c:a1e0::/48; do nt_in_net "$NT_SSH_FROM" "$x" && return 0; done
+	fi
+	x=""
+	[[ -n $SSH_DEV ]] || x=all # a full tunnel holds everybody: only when the route is not known
+	tun_holds "$1" "$x"
+}
+
+up_cuts() { # tunnel index : 0 when bringing it up may take the way back to this session's client -> UPW, why
+	local c=${T_CONF[$1]} x
+	((${NT_SSH_IN:-0})) || return 1
+	UPW="nobody can tell whether ${T_NAME[$1]} takes the way back to you"
+	[[ -n $NT_SSH_FROM && ${T_BK[$1]} == wg ]] || return 0
+	((c < 0 || C_PRIV[c] < 0)) && return 0
+	[[ ${C_MODE[$c]} == dpapi ]] && return 0
+	UPW="${T_NAME[$1]} sends $NT_SSH_FROM into the tunnel"
+	tun_holds "$1" all && return 0
+	for x in ${T_ADDR[$1]}; do nt_in_net "$NT_SSH_FROM" "$x" && return 0; done
 	return 1
+}
+
+own_part() { # conf tunnel : what this session hangs on, to compare -> OWN ; 1 = the file cannot be read
+	local l x t b="" hit=0 peer=0 on=0 case_off=0 IFS=$' \t\n' from=${NT_SSH_FROM#::ffff:}
+	from=${from%%%*} OWN=""
+	t=$(r_root "$1" cat "$1") || return 1
+	ssh_on_tun "$2" && on=1
+	shopt -q nocasematch || case_off=1
+	shopt -s nocasematch
+	while IFS= read -r l; do
+		l=${l%%#*} l=${l//[[:space:]]/}
+		case $l in
+		"") ;;
+		\[*)
+			((hit)) && OWN+=$b
+			b="" hit=0 peer=0
+			[[ $l == "[peer]" ]] && peer=1
+			;;
+		allowedips=*)
+			b+="$l;" t=${l#*=}
+			for x in ${t//,/ }; do [[ -z $from ]] || nt_in_net "$from" "$x" && hit=1; done
+			;;
+		privatekey=* | listenport=* | fwmark=*) ((on)) && OWN+="$l;" ;;
+		*) ((peer)) && b+="$l;" ;;
+		esac
+	done <<<"$t"$'\n[end]'
+	((case_off)) && shopt -u nocasematch
+	return 0
+}
+
+ssh_via_peer() { # peer index : 0 when this SSH session comes from the peer, or nobody can tell
+	local x full=0 IFS=,
+	((${NT_SSH_IN:-0})) || return 1
+	SVP="may come"
+	[[ -n $NT_SSH_FROM ]] || return 0
+	for x in ${P_ALLOW[$1]}; do
+		if [[ $x == */0 ]]; then
+			full=1
+		elif nt_in_net "$NT_SSH_FROM" "$x"; then
+			SVP=comes
+			return 0
+		fi
+	done
+	# A full tunnel carries it only when no other peer is more exact about the client.
+	((full)) && ssh_on_tun "${P_TUN[$1]}" && ! tun_holds "${P_TUN[$1]}"
 }
 
 # --- Detail panes -----------------------------------------------------------
@@ -1298,7 +1387,7 @@ det_tunnel() {
 		[[ -n $TS_AUTH ]] && dl_wrap "$YE" "log in: $TS_AUTH"
 		if ssh_on_tun "$i"; then
 			DL+=("")
-			dl_wrap "$YE" "This SSH session arrived over the tailnet: t (down) wants the name typed."
+			dl_wrap "$YE" "This SSH session $SOT over the tailnet: t (down) wants the name typed."
 		fi
 		cta_mark
 		dl_cta "$SC" "$TSX" "show its nodes"
@@ -1330,7 +1419,7 @@ det_tunnel() {
 	[[ -n ${T_AUTO[$i]} ]] && det_field boot "${T_AUTO[$i]}"
 	if ssh_on_tun "$i"; then
 		DL+=("")
-		dl_wrap "$YE" "This SSH session arrived through ${T_NAME[$i]}: t (down) and K want the name typed."
+		dl_wrap "$YE" "This SSH session $SOT through ${T_NAME[$i]}: t (down) and K want the name typed."
 	fi
 	cta_mark
 	dl_cta "$SC" "$TSX" "show its peers"
@@ -1392,7 +1481,7 @@ det_peer() {
 	[[ -n ${P_KA[$i]} ]] && det_field keep "alive every ${P_KA[$i]}s"
 	if ssh_via_peer "$i"; then
 		DL+=("")
-		dl_wrap "$YE" "This SSH session comes from this peer: d wants its name typed."
+		dl_wrap "$YE" "This SSH session $SVP from this peer: d wants its name typed."
 	fi
 	cta_mark
 	dl_cta "$SC" "$PS" ping
@@ -1778,7 +1867,7 @@ do_toggle() { # t : up / down
 		if ((T_UP[i])); then
 			term_open "Tailscale down"
 			if ssh_on_tun "$i"; then
-				typed_ok "$n" "This SSH session arrived over the tailnet ($NT_SSH_LADDR): taking it down cuts the session." || {
+				typed_ok "$n" "This SSH session $SOT over the tailnet${NT_SSH_LADDR:+ ($NT_SSH_LADDR)}: taking it down cuts the session." || {
 					term_close "cancelled — still up"
 					return
 				}
@@ -1791,6 +1880,13 @@ do_toggle() { # t : up / down
 		else
 			term_open "Tailscale up"
 			printf '  %sA first login prints a URL to open in a browser; it waits until you log in (Ctrl-C stops waiting).%s\n\n' "$DI" "$R"
+			# An exit node or routes accepted earlier come back with it.
+			if up_cuts "$i"; then
+				typed_ok "$n" "You are connected over SSH: $UPW." || {
+					term_close "cancelled — still down"
+					return
+				}
+			fi
 			if ts_shown up; then term_close "tailscale is up" "$GR"; else term_close "tailscale up failed — see the output" "$RE"; fi
 		fi
 		return
@@ -1811,7 +1907,7 @@ do_toggle() { # t : up / down
 	if ((T_UP[i])); then
 		term_open "Down — $n"
 		if ssh_on_tun "$i"; then
-			typed_ok "$n" "This SSH session arrived through $n ($NT_SSH_LADDR): taking it down cuts the session." || {
+			typed_ok "$n" "This SSH session $SOT through $n${NT_SSH_LADDR:+ ($NT_SSH_LADDR)}: taking it down cuts the session." || {
 				term_close "cancelled — $n is still up"
 				return
 			}
@@ -1844,6 +1940,12 @@ do_toggle() { # t : up / down
 		return
 	}
 	term_open "Up — $n"
+	if up_cuts "$i"; then
+		typed_ok "$n" "You are connected over SSH: $UPW. That can cut this session." || {
+			term_close "cancelled — $n is still down"
+			return
+		}
+	fi
 	if [[ $VP_OS == windows ]]; then
 		win_path "$p"
 		wg_shown "$WGEXE" /installtunnelservice "$WP"
@@ -1906,7 +2008,7 @@ do_exit_node() { # x : pick a Tailscale exit node, or clear it
 		ip=${P_ALLOW[$pick]%%,*}
 		printf '\n  %sAll internet traffic of this machine then leaves through %s.%s\n' "$DI" "${P_NAME[$pick]}" "$R"
 	fi
-	if ((${NT_SSH:-0})); then
+	if ((${NT_SSH_IN:-0})); then
 		typed_ok tailscale "You are connected over SSH: changing where traffic leaves can cut this session." || {
 			term_close "cancelled — exit node unchanged"
 			return
@@ -2096,8 +2198,9 @@ do_edit() { # e : the config in the editor, then apply it to a running tunnel
 	need_wg_local || return
 	sel_conf || return
 	need_fx_off || return
-	local ci=$CI cp=$CP ti=${C_TI[$CI]}
+	local ci=$CI cp=$CP ti=${C_TI[$CI]} own="" a=""
 	term_open "Edit — ${C_NAME[$ci]}"
+	((ti >= 0 && T_UP[ti] && ${NT_SSH_IN:-0})) && own_part "$cp" "$ti" && own=$OWN
 	stamp_now
 	run_shown vp_backup "$cp" "$STAMP" || {
 		term_close "backup failed — not opened" "$RE"
@@ -2116,7 +2219,14 @@ do_edit() { # e : the config in the editor, then apply it to a running tunnel
 	esac
 	if ((ti >= 0 && T_UP[ti])) && [[ -n $WGQ ]]; then
 		printf '\n  %swg syncconf applies peers and keys without dropping the tunnel; Address, DNS and MTU need t (down and up).%s\n' "$DI" "$R"
-		if confirm_yes "  Apply to the running ${C_NAME[$ci]} now? [y/N] "; then
+		if ((${NT_SSH_IN:-0})) && { ! own_part "$cp" "$ti" || [[ $OWN != "$own" ]]; }; then
+			typed_ok "${C_NAME[$ci]}" "This changes the peer your SSH session comes from, or the tunnel under it: applying it can cut the session." || {
+				term_close "${C_NAME[$ci]} saved, not applied"
+				return
+			}
+			a=y
+		elif confirm_yes "  Apply to the running ${C_NAME[$ci]} now? [y/N] "; then a=y; fi
+		if [[ $a == y ]]; then
 			printf '\n'
 			if run_shown vp_syncconf "${T_IF[$ti]}" "$cp"; then
 				term_close "${C_NAME[$ci]} saved and applied" "$GR"
@@ -2160,7 +2270,7 @@ do_rotate() { # K : a new private key for the tunnel; every peer must update
 	printf '  %sEvery peer of %s stops working until its [Peer] PublicKey is the new key.%s\n' "$RE" "$n" "$R"
 	printf '  %sThe new public key is shown at the end; the old config is backed up next to it.%s\n\n' "$DI" "$R"
 	if ssh_on_tun "$ti"; then
-		printf '  %sThis SSH session arrived through %s: it drops as soon as the key changes.%s\n' "$YE" "$n" "$R"
+		printf '  %sThis SSH session %s through %s: it drops as soon as the key changes.%s\n' "$YE" "$SOT" "$n" "$R"
 	fi
 	typed_ok "$n" "Rotating breaks the tunnel for every peer until they update." || {
 		term_close "cancelled — key unchanged"
@@ -2233,7 +2343,7 @@ do_remove_peer() { # d : a WireGuard peer, live and from its config
 	term_open "Remove peer — $PL"
 	printf '  tunnel   %s\n  key      %s\n  allowed  %s\n\n' "${T_NAME[$ti]}" "$pub" "${P_ALLOW[$i]:--}"
 	if ssh_via_peer "$i"; then
-		typed_ok "$PL" "This SSH session comes from this peer ($NT_SSH_FROM): removing it cuts the session." || {
+		typed_ok "$PL" "This SSH session $SVP from this peer${NT_SSH_FROM:+ ($NT_SSH_FROM)}: removing it cuts the session." || {
 			term_close "cancelled — nothing removed"
 			return
 		}

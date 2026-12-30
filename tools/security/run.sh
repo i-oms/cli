@@ -1276,10 +1276,14 @@ in_list() { # word list… : an sshd pattern list ; 0 fits
 	return $rc
 }
 
-way_in() { # [sshd options…] : 0 = the account of this session can log in again ; WHY
+way_in() { # [sshd options…] : 0 = the account of this session can log in again, 2 = nobody can tell ; WHY
 	local k v home uid pw=0 key=0 kbd=0 pwa="" kbda="" pka="" prl="" akf="" strict=yes am=any au="" ag="" du="" dg="" pam="" cmd="" g l ok a out
 	me
 	nt_ssh_session
+	if [[ -z $NT_SSH_FROM && ${NT_SX:-0} == 1 ]]; then # "Match Address" would be judged for the wrong place
+		WHY="you came in over SSH, but sudo hides from where: start the toolbox without sudo, it asks for it when needed"
+		return 2
+	fi
 	a=${NT_SSH_FROM:-127.0.0.1}
 	l=$({ getent passwd "$ME" || grep "^$ME:" /etc/passwd; } 2>/dev/null)
 	IFS=: read -r _ _ uid _ _ home _ <<<"$l"
@@ -1370,10 +1374,18 @@ sshd_with() { # key value ("" = without it) : our file with that line -> TMPF
 	)
 }
 
-put_sshd() { # question label [key value] : TMPF becomes our file, with the undo timer
+put_sshd() { # question label [key [value]] : TMPF becomes our file, with the undo timer
 	local st q rest got f
-	local was=0 # nobody is shut out by a change when there was no way in before
-	if is_login "${3:-}" || way_in; then was=1; fi
+	local was=0 rc=0 # nobody is shut out by a change when there was no way in before
+	way_in || rc=$?
+	# "Cannot tell" is not "no way in": what may decide about logins is left alone then.
+	if ((rc == 2)) && { [[ -z ${3:-} ]] || is_login "$3"; }; then
+		drop_tmp
+		cli_done 1
+		term_close "refused: $WHY" "$RE"
+		return 1
+	fi
+	if ((rc == 0)) || { [[ -n ${4:-} ]] && is_login "$3"; }; then was=1; fi
 	save_of "$SSHD_FILE" || {
 		drop_tmp
 		term_close "nothing changed" "$RE"
@@ -1539,7 +1551,7 @@ do_unsshd() { # key : take a value out of our file
 		term_close "nothing changed" "$RE"
 		return
 	}
-	put_sshd "Take it out? The value of the other files counts again." "$key is taken back"
+	put_sshd "Take it out? The value of the other files counts again." "$key is taken back" "$key"
 }
 
 # --- Bans -------------------------------------------------------------------------
@@ -1561,7 +1573,6 @@ rooted() { # 0 = the bans and jails were read as root; asks for the password onc
 	toast "the bans could not be read as root, so nothing was changed" "$RE"
 	return 1
 }
-own_addrs() { { ip -o addr || ifconfig; } 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "inet" || $i == "inet6") { a = $(i + 1); sub(/^addr:/, "", a); sub(/[\/%].*/, "", a); print a } }'; }
 overlap() { nt_in_net "$1" "$2" || nt_in_net "$2" "$1"; }
 ban_ok() { # address : 0 = it may be banned ; SW, why not
 	local a=$1 i from p=${1#*/}
@@ -1579,7 +1590,7 @@ ban_ok() { # address : 0 = it may be banned ; SW, why not
 	elif overlap "$a" 127.0.0.0/8 || overlap "$a" ::1; then
 		SW="$a is this machine itself"
 	else
-		for i in $NT_SSH_LADDR $(own_addrs); do overlap "$a" "${i#::ffff:}" && SW="$a is this machine itself ($i)"; done
+		for i in $NT_SSH_LADDR $(nt_addrs); do overlap "$a" "${i#::ffff:}" && SW="$a is this machine itself ($i)"; done
 		[[ -z $SW ]] || return 1
 		for ((i = 0; i < ${#Y_KIND[@]}; i++)); do
 			[[ ${Y_KIND[$i]} == allow ]] || continue

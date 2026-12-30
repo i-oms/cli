@@ -57,8 +57,10 @@ sheet evaluates each listener (`lib/ports.sh`) as its own program (Windows
 program/service rules), shadowed rules are flagged ("never reached: an
 earlier rule decides first"), and the lockout guard evaluates the pending
 change through overrides: `EVO_ON` (on/off), `EVO_POL` (policy), `EVO_SKIP`
-(a deleted rule), `EVO_DENY` + `EVO_POS` (a deny being added, at the
-position it will land).
+(a deleted rule; `EVO_SKIP2` its IPv6 twin), `EVO_ADD` + `EVO_ACT` + `EVO_POS`
+(a rule being added, what it does and the position where it will land; ufw replaces a
+rule that differs only in its action, so there it is that rule's place), `EVO_OPOL`
+(outgoing policy), `EVO_ZONE`, `EVO_RELOAD`. `as_now CMD` runs without them.
 
 **Changes are plans.** Each action fills `PLAN` (one argv per command,
 `\x1f`-joined, mode `R` as root / `W` a Windows program / `U` the user),
@@ -75,6 +77,20 @@ the firewall on offers to add an allow for the SSH port first. A preset's
 deny rules go through `guard` too, each against today's rules (so a preset
 that allows SSH first may still ask; one typed port covers the whole preset).
 A restore cannot be modelled, so over SSH it always wants the port (`ssh_ack`).
+`NT_SSH_IN=1` with `NT_SSH=0` (SSH, but the port is not known): closing any port of
+`SSHD_PORTS` wants it typed. nft and iptables have no off switch: `fw_eval` judges a
+pending deny or policy there also when nothing exists yet.
+Over SSH "cannot tell" means ask (`change_cuts`): when the rules already do not
+explain the session (a rule with an interface, a connection state, a set, a jump),
+every change that could be what lets it in asks (`rule_may`), an unrelated port or
+source does not. An address nobody knows is judged as an IPv4 and an IPv6 one.
+iptables has its own IPv6 policy (`POL_IN6`). Answers count on nft and iptables: an
+outgoing policy or deny that would drop them asks (`out_pass`). Starting the nftables
+service always asks over SSH: its rules are in its own file. firewalld: only the zone
+of the session counts (`SES_ZONE`: its address, else the interface that leads back to
+it; not known = the zone that changes), the zone target goes through the guard, and
+what exists only at runtime (`RT_IDX`) is gone with the `--reload` of any change.
+A console session is only warned.
 Risky changes
 — on/off, policies, profile/zone targets, deny/reject adds, deletes of
 allow rules, edits, restores, and every change made over SSH — arm a

@@ -167,12 +167,16 @@ tools/
         ├── state.conf      the last results per host; git-ignored (the host list is hosts.conf at the root)
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         └── frames.sh       frame fixtures for check-frames.sh (see §6)
+    └── map/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/net.sh, lib/rows.sh); --dot, --check runner
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        └── frames.sh       frame fixtures for check-frames.sh (see §6)
     └── metrics/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/dates.sh, lib/sched.sh, lib/rows.sh); --sample recorder, --check runner
         ├── state/          the samples per day, the forecast, the last reading; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
-        ├── PLAN.md         work plan
         └── frames.sh       frame fixtures for check-frames.sh (see §6)
     └── security/
         ├── tool.conf       module metadata

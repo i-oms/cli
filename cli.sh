@@ -9,6 +9,7 @@
 #  It then shows up in `./cli.sh list` and runs as `./cli.sh <name> [args…]`.
 #
 #  Keys   ↑↓ / j k  move      Enter / o  run      /  search
+#         f find a text in every tool
 #         s settings   L action log   U check updates   ? help   q  quit
 #         @ open the toolbox on another machine (ssh)
 #  Mouse  click row = select · click again = run · wheel = scroll
@@ -209,6 +210,7 @@ Usage: ./cli.sh <command> [args...]
   update [REF]      fast-forward to the latest version tag (--check: dry run)
   doctor [TOOL]     which programs each tool needs, found or missing
   notify            channels for alerts (chat, phone, mail): list, add, test
+  find TEXT [TOOL]  search the lists of every tool (a port, a name, an address)
   log [N]           the last N commands the toolbox ran for you (default 30)
   completion SHELL  print the Tab completion line for bash or zsh
   version           print the version
@@ -751,6 +753,313 @@ show_log() { # TUI `L`
 	term_close
 }
 
+# --- Search in every tool (docs/dev/dispatcher.md "Search") --------------------
+# `toolbox find TEXT` asks the tools for `--list --json`, eight at a time, and
+# keeps the rows that hold TEXT. Only what --list shows is searched, so what a
+# tool masks there stays hidden here too.
+FIND_SLOW=" logs disk db env health " # started first, so the others fill the waiting time
+FIND_SKIP=" map "                     # repeats the rows of nine others: searched only when named
+
+FD_TMO=${FIND_TIMEOUT:-}
+if [[ ! $FD_TMO =~ ^[1-9][0-9]{0,3}$ ]]; then
+	FD_TMO=20
+	case $OSTYPE in msys* | cygwin*) FD_TMO=45 ;; esac # forks are slow there
+fi
+
+find_usage() {
+	cat <<'EOF'
+Usage: ./cli.sh find [--json] TEXT [TOOL...]
+
+Looks for TEXT (upper or lower case) in the lists of every tool, or of the tools
+named. A row matches as it is printed: "port 5432" finds that port number.
+
+  --json    the matches as JSON, with the tools that did not answer
+
+Exit code: 0 found, 1 not found, 2 wrong use, 3 not found but a tool did not answer.
+FIND_TIMEOUT=20 is the time one tool gets, in seconds (Windows: 45).
+"map" repeats what other tools show and is searched only when it is named.
+EOF
+}
+
+# Lines "M tool sheet row", tab-separated; long values are cut around the match.
+FIND_AWK='
+function cut(v,   p, s) {
+	if (full || length(v) <= 120) return v
+	p = index(tolower(v), want) - 40
+	if (p < 1) p = 1
+	s = substr(v, p, 120)
+	if (p > 1) sub(/^[\200-\277]+/, "", s) # not inside a character
+	sub(/[\300-\377][\200-\277]*$/, "", s)
+	return (p > 1 ? "…" : "") s (p + 120 <= length(v) ? "…" : "")
+}
+BEGIN { want = tolower(ENVIRON["FIND_TEXT"]); full = ENVIRON["FIND_FULL"] }
+ut_row($0) == 1 {
+	all = ""; row = ""
+	for (i = 1; i <= UTN; i++) {
+		k = UTK[i]; v = J[k]
+		if (v == "" || (!UTS[k] && v == "false")) continue
+		gsub(/_/, " ", k)
+		if (UTS[UTK[i]]) p = v
+		else if (v == "true") p = k
+		else p = k " " v
+		all = all (all == "" ? "" : " · ") p
+		row = row (row == "" ? "" : " · ") cut(p)
+	}
+	if (!index(tolower(all), want)) next
+	if (UTT == "proc" && all ~ /(cli\.sh|toolbox).* find /) next # this very search
+	gsub(/_/, " ", UTB)
+	printf "%s\t%s\t%s\n", UTT, UTB, row
+}'
+
+find_worker() { # dir : take the next tool nobody has, until none is left
+	local d=$1 i n f
+	local -a cmd
+	set -C # the claim is a file that must not exist yet
+	for i in "${FD_I[@]}"; do
+		n=${T_NAMES[$i]}
+		{ : >"$d/$n.claim"; } 2>/dev/null || continue
+		f="${T_DIRS[$i]}/${T_ENTRIES[$i]}"
+		if [[ -x $f ]]; then cmd=("$f"); else cmd=(bash "$f"); fi
+		ut_cap "$d" "$n" "$FD_TMO" env DISK_TMO="${DISK_TMO:-5}" "${cmd[@]}" --list --json
+		wait
+		[[ -t 2 ]] && printf '.' >&2
+	done
+	return 0
+}
+
+cmd_find() { # [--json] TEXT [TOOL…]
+	local json=0 text="" have=0 i n w1=4 w2=5 rows=0 t s r IFS=$' \t\n'
+	local -a only=() miss=() why=()
+	while (($#)); do
+		case $1 in
+		-h | --help)
+			find_usage
+			return 0
+			;;
+		--json) json=1 ;;
+		--)
+			shift
+			break
+			;;
+		-*)
+			printf 'cli: find does not know "%s" (a text that starts with "-" goes after "--")\n' "$1" >&2
+			return 2
+			;;
+		*) if ((have)); then only+=("$1"); else text=$1 have=1; fi ;;
+		esac
+		shift
+	done
+	for n; do if ((have)); then only+=("$n"); else text=$n have=1; fi; done
+	if [[ -z ${text//[[:space:]]/} ]]; then
+		find_usage >&2
+		return 2
+	fi
+	need_util || return 1
+	require_lib
+	for n in ${only[@]+"${only[@]}"}; do
+		[[ " ${T_NAMES[*]:-} " == *" $n "* ]] && continue
+		printf 'cli: unknown tool "%s"\n' "$n" >&2
+		return 2
+	done
+	FD_I=()
+	for s in 1 0; do # the slow ones, then the rest
+		for ((i = 0; i < TOTAL; i++)); do
+			n=${T_NAMES[$i]}
+			[[ $FIND_SLOW == *" $n "* ]] && r=1 || r=0
+			((r == s && T_OK[i])) || continue
+			if ((${#only[@]})); then [[ " ${only[*]} " == *" $n "* ]] || continue; else [[ $FIND_SKIP == *" $n "* ]] && continue; fi
+			FD_I+=("$i")
+		done
+	done
+	if ((${#FD_I[@]} == 0)); then
+		printf 'cli: no tool to search\n' >&2
+		return 2
+	fi
+	trap bg_cleanup EXIT
+	trap 'ut_kids $$; kill $KIDS 2>/dev/null; exit 130' INT TERM HUP
+	bg_dir || {
+		printf 'cli: cannot make a temporary folder\n' >&2
+		return 1
+	}
+	[[ -t 2 ]] && printf '  asking %s tools ' "${#FD_I[@]}" >&2
+	for ((i = 0; i < 8 && i < ${#FD_I[@]}; i++)); do find_worker "$BG_DIR" </dev/null & done
+	wait
+	[[ -t 2 ]] && printf '\r\e[K' >&2
+	: >"$BG_DIR/found"
+	for ((i = 0; i < TOTAL; i++)); do
+		n=${T_NAMES[$i]}
+		[[ -e $BG_DIR/$n.rc ]] || continue
+		ut_rc "$BG_DIR" "$n"
+		r=""
+		{ IFS= read -r r || true; } <"$BG_DIR/$n"
+		if ((RCN == 124)); then
+			miss+=("$n") why+=("no answer in ${FD_TMO}s")
+		elif [[ $r != '{"tool":'* ]]; then
+			miss+=("$n") why+=("gave no list")
+		elif ! FIND_TEXT=$text FIND_FULL=$json LC_ALL=C awk "$UT_ROWS_AWK$FIND_AWK" "$BG_DIR/$n" >>"$BG_DIR/found"; then
+			miss+=("$n") why+=("its list could not be read")
+		fi
+	done
+	while IFS=$'\t' read -r t s r; do
+		rows=$((rows + 1))
+		((${#t} > w1)) && w1=${#t}
+		((${#s} > w2)) && w2=${#s}
+	done <"$BG_DIR/found"
+	if ((json)); then
+		js_open toolbox
+		js_val text "$text"
+		js_table found
+		while IFS=$'\t' read -r t s r; do js_row tool "$t" sheet "$s" row "$r"; done <"$BG_DIR/found"
+		js_table not_searched
+		for ((i = 0; i < ${#miss[@]}; i++)); do js_row tool "${miss[$i]}" why "${why[$i]}"; done
+		js_close
+	elif [[ -n ${TOOLBOX_FIND_OUT:-} ]]; then # the screen behind `f`
+		cat "$BG_DIR/found" >"$TOOLBOX_FIND_OUT" || return 1
+		for ((i = 0; i < ${#miss[@]}; i++)); do printf '!\t%s\t%s\n' "${miss[$i]}" "${why[$i]}"; done >>"$TOOLBOX_FIND_OUT"
+	else
+		ctl_clean text "$text"
+		if ((rows)); then
+			printf '\n  %-*s  %-*s  %s\n' "$w1" TOOL "$w2" SHEET ROW
+			printf '  %-*s  %-*s  %s\n' "$w1" ---- "$w2" ----- ---
+			while IFS=$'\t' read -r t s r; do
+				ctl_clean r "$r"
+				printf '  %-*s  %-*s  %s\n' "$w1" "$t" "$w2" "$s" "$r"
+			done <"$BG_DIR/found"
+			printf '\n'
+		else printf '\n  Nothing found for "%s" in %s tools.\n\n' "$text" $((${#FD_I[@]} - ${#miss[@]})); fi
+		for ((i = 0; i < ${#miss[@]}; i++)); do printf 'cli: not searched: %s (%s)\n' "${miss[$i]}" "${why[$i]}" >&2; done
+	fi
+	((rows)) && return 0
+	((${#miss[@]})) && return 3
+	return 1
+}
+
+# The screen behind `f`: type a text, pick a row, Enter opens its tool with the
+# text in the search bar (TOOLBOX_SEARCH, lib/tui.sh) and comes back to the list.
+FN_T=() FN_S=() FN_R=()
+FN_MAX=1000 # rows kept on screen
+FN_NOTE="" FN_TEXT="" FN_SEL=0
+
+find_ask() { # -> the results of a new text in FN_*; 1 when left without one
+	local def=${FN_TEXT:-$QUERY} f t s r
+	act_raw
+	act_chrome
+	act_edit 0 "Find in every tool: a port, a name, an address" "$def" || return 1
+	t=${AE_VAL:-$def}
+	[[ -n ${t//[[:space:]]/} ]] || return 1
+	FN_TEXT=$t FN_T=() FN_S=() FN_R=() FN_NOTE="" FN_SEL=0
+	f="$BG_DIR/find.$((ACT_SEQ += 1))"
+	printf '\e[%s;1H\e[J' "$ACT_TOP"
+	act_status "asking every tool for \"$t\", at most $FD_TMO seconds each…"
+	act_cooked
+	printf '\e[%s;1H' "$((ACT_TOP + 1))"
+	TOOLBOX_FIND_OUT=$f bash "$ROOT/cli.sh" find -- "$t"
+	if [[ ! -r $f ]]; then
+		FN_NOTE="stopped before the tools had answered"
+		return 0
+	fi
+	while IFS=$'\t' read -r t s r; do
+		if [[ $t == '!' ]]; then
+			FN_NOTE+="${FN_NOTE:+ · }$s not searched: $r"
+		elif ((${#FN_T[@]} < FN_MAX)); then
+			ctl_clean r "$r"
+			FN_T+=("$t") FN_S+=("$s") FN_R+=("$r")
+		else FN_NOTE="only the first $FN_MAX rows"; fi
+	done <"$f"
+	return 0
+}
+
+find_pick() { # -> FN_SEL ; 1 = back, 2 = another text
+	local top=0 n=${#FN_T[@]} h w i y b t l EV_TICK=0
+	act_raw
+	act_chrome
+	while :; do
+		h=$((ACT_BOT - ACT_TOP + 1)) w=$((COLS - 32))
+		((w < 8)) && w=8
+		((FN_SEL >= n)) && FN_SEL=$((n - 1))
+		((FN_SEL < 0)) && FN_SEL=0
+		((FN_SEL < top)) && top=$FN_SEL
+		((FN_SEL >= top + h)) && top=$((FN_SEL - h + 1))
+		if ((BASH_VERSINFO[0] < 4)) || ! read -t 0; then
+			b=$'\e[?7l'
+			for ((i = 0; i < h; i++)); do
+				b+=$'\e['"$((ACT_TOP + i));1H"
+				if ((top + i < n)); then
+					printf -v t '%-10s %-14s' "${FN_T[top + i]:0:10}" "${FN_S[top + i]:0:14}"
+					l="$TX${t:0:10}$R$DI${t:10}$R ${FN_R[top + i]:0:w}"
+					if ((top + i == FN_SEL)); then b+=" $A▌$R $l"; else b+="   $l"; fi
+				elif ((n == 0 && i == 0)); then
+					act_fit l "nothing found for \"$FN_TEXT\""
+					ctl_clean l "$l"
+					b+="   $DI$l$R"
+				fi
+				b+=$'\e[K'
+			done
+			printf '%s\e[?7h' "$b"
+			act_fit t "$n found for \"$FN_TEXT\"${FN_NOTE:+  ·  $FN_NOTE}"
+			ctl_clean t "$t"
+			act_fit l "↑↓ move · Enter open the tool there · / another text · Esc back"
+			act_dock "${B}Find in every tool$R" "$DI$t$R" "$DI$l$R"
+		fi
+		read_ev || return 1
+		case $EV in
+		UP | KEY:k) FN_SEL=$((FN_SEL - 1)) ;;
+		DOWN | KEY:j) FN_SEL=$((FN_SEL + 1)) ;;
+		MOUSE:64*) FN_SEL=$((FN_SEL - 3)) ;;
+		MOUSE:65*) FN_SEL=$((FN_SEL + 3)) ;;
+		MOUSE:0\;*M)
+			y=${EV%M}
+			y=${y##*;}
+			i=$((top + y - ACT_TOP))
+			if ((y >= ACT_TOP && y <= ACT_BOT && i < n)); then
+				((i == FN_SEL)) && return 0
+				FN_SEL=$i
+			fi
+			;;
+		PGUP) FN_SEL=$((FN_SEL - h)) ;;
+		PGDN) FN_SEL=$((FN_SEL + h)) ;;
+		HOME | KEY:g) FN_SEL=0 ;;
+		END | KEY:G) FN_SEL=$((n - 1)) ;;
+		ENTER | KEY:o) ((n)) && return 0 ;;
+		KEY:/ | KEY:f) return 2 ;;
+		RESIZE) act_resized ;;
+		ESC | CTRLC | KEY:q) return 1 ;;
+		esac
+	done
+}
+
+find_screen() { # `f`
+	local rc=2 name i path
+	stamping=0 # term_open stops run_tui's background jobs
+	UPD_CHECKING=0
+	UPD_MANUAL=0
+	while :; do
+		term_open "Find"
+		while ((rc >= 2)); do # 3 = back from a tool: the same list again
+			if ((rc == 2)) && ! find_ask; then
+				rc=1
+				break
+			fi
+			rc=0
+			find_pick || rc=$?
+		done
+		TERM_NOWAIT=1
+		term_close
+		((rc == 0)) || return 0
+		name=${FN_T[FN_SEL]}
+		for ((i = 0; i < TOTAL; i++)); do [[ ${T_NAMES[$i]} == "$name" ]] && break; done
+		((i < TOTAL)) || return 0
+		path="${T_DIRS[$i]}/${T_ENTRIES[$i]}"
+		if [[ -x $path ]]; then set -- "$path"; else set -- bash "$path"; fi
+		host_tool "$name" env TOOLBOX_SEARCH="$FN_TEXT" "$@"
+		if ((HOST_TOOL_RC == HOST_RC_QUIT)); then
+			QUIT_ALL=1
+			return 0
+		fi
+		rc=3
+	done
+}
+
 run_tool() {
 	local want=$1 i entry path
 	shift
@@ -771,6 +1080,7 @@ run_tool() {
 		# Opened by another tool (sheet_open_tool): the library dropped the mark when
 		# this script sourced it, and the tool needs it for back / quit all.
 		((${HOSTED:-0})) && export TOOLBOX_HOST=1
+		[[ -n ${START_QUERY:-} ]] && export TOOLBOX_SEARCH=$START_QUERY # the same
 		if [[ -x $path ]]; then
 			exec "$path" "$@"
 		fi
@@ -1140,7 +1450,7 @@ cmd_remote() { # @hosts args…
 		printf 'cli: remote mode needs %s\n' "$i" >&2
 		return 1
 	done
-	case ${1:-} in list | ls | doctor | version) plain=1 ;; esac
+	case ${1:-} in list | ls | doctor | version | find) plain=1 ;; esac
 	for i; do
 		case $i in
 		--check) RT_CHECK=1 plain=1 ;;
@@ -1151,7 +1461,7 @@ cmd_remote() { # @hosts args…
 	n=${#hosts[@]}
 	if ((n > 1)); then
 		if ((!plain || many)); then
-			printf 'cli: several hosts at once work with --list and --check only (without --json)\n' >&2
+			printf 'cli: several hosts at once work with --list, --check and find only (without --json)\n' >&2
 			return 2
 		fi
 	fi
@@ -2212,7 +2522,8 @@ build_details() {
 		DL+=("${DI}nothing matches “${QUERY}”${R}")
 		DL+=("")
 		DL+=("${TX}Try another word, or press${R} ${B}Esc${R}")
-		DL+=("${TX}to clear the search.${R}")
+		DL+=("${TX}to clear the search.${R} ${B}f${R}${TX} then looks${R}")
+		DL+=("${TX}inside every tool.${R}")
 		return
 	fi
 	local i=${F_IDX[$SEL]} desc line word _r
@@ -2540,6 +2851,7 @@ draw_help() {
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      run the selected tool"
 		"${B}← →${R} ${DI}/${R} ${B}Tab${R}    switch tool group"
 		"${B}/${R}              search tools"
+		"${B}f${R}              find a text in the lists of every tool"
 		"${B}s${R}              settings (accent, colors, layout)"
 		"${B}r${R}              rescan tools/"
 		"${B}@${R}              open the toolbox on another machine (ssh)"
@@ -2751,6 +3063,7 @@ handle_ev() {
 	END | KEY:G) SEL=$((COUNT > 0 ? COUNT - 1 : 0)) ;;
 	ENTER | KEY:o) launch_selected ;;
 	KEY:/) SEARCHING=1 ;;
+	KEY:f) find_screen ;;
 	KEY:L) show_log ;;
 	KEY:U) upd_start_check 1 ;;
 	KEY:u) remove_command ;;
@@ -2907,6 +3220,11 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	notify)
 		shift
 		cmd_notify "$@"
+		exit $?
+		;;
+	find)
+		shift
+		cmd_find "$@"
 		exit $?
 		;;
 	log)

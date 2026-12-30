@@ -207,6 +207,15 @@ else
 	show_fail "$SCRATCH/out"
 fi
 
+"$BASH_BIN" ./cli.sh find opencode agents >"$SCRATCH/out" 2>&1
+rc=$?
+if ((rc == 0)) && grep -q '^  agents ' "$SCRATCH/out"; then
+	ok "cli.sh find"
+else
+	bad "cli.sh find opencode agents (exit $rc)"
+	show_fail "$SCRATCH/out"
+fi
+
 # --- Every tool: --help -----------------------------------------------------
 section "tool help"
 n=0

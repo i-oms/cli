@@ -18,11 +18,15 @@
 #                       hex digits; 1 = not an address
 #    nt_in_net A NET  0 when NET holds the address (or range) A, both families
 #                       — vpn, security
+#    nt_addrs        this machine's own addresses on stdout, one per line, both
+#                       families, without prefix or zone — security, map
 #    nt_ssh_session  this shell's SSH session from SSH_CONNECTION, also when
 #                       sudo or su took that away (the parent processes know it):
 #                       NT_SSH (1 = came in over SSH), NT_SSH_FROM (client
 #                       address), NT_SSH_LADDR (this host's address it
-#                       reached), NT_SSH_PORT (that port) — firewall, vpn
+#                       reached), NT_SSH_PORT (that port) — firewall, vpn.
+#                       NT_SSH_IN=1 also when it came in over SSH but not all of
+#                       that is known: a guard must then assume the worst
 #
 #    nt_nopc CMD...  run CMD with Git Bash's MSYS path/argument conversion
 #                       off (netsh, tasklist, /add style flags stay as typed;
@@ -110,6 +114,14 @@ nt_in_net() { # address[/prefix] net[/prefix] : 0 when the net holds the whole o
 	(((16#${m:p/4:1} >> (4 - p % 4)) == (16#${I6:p/4:1} >> (4 - p % 4))))
 }
 
+nt_addrs() { # this machine's addresses, one per line
+	if nt_on_win; then
+		ipconfig.exe 2>/dev/null | LC_ALL=C awk '/IPv[46]/ { sub(/\r$/, ""); sub(/^.*\. : /, ""); sub(/[%(].*/, ""); print }'
+	else
+		{ ip -o addr || ifconfig; } 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "inet" || $i == "inet6") { a = $(i + 1); sub(/^addr:/, "", a); sub(/[\/%].*/, "", a); print a } }'
+	fi
+}
+
 nt_ssh_lost() { # -> NT_SC, the SSH_CONNECTION of a parent; else NT_SF, the address who(1) has for this terminal; NT_SX=1: an sshd is above, but nothing tells from where
 	local p=$PPID l n=0
 	NT_SC="" NT_SF="" NT_SX=0
@@ -137,8 +149,10 @@ nt_ssh_session() { # -> NT_SSH / NT_SSH_FROM / NT_SSH_LADDR / NT_SSH_PORT ; from
 		NT_SSH_FROM=$NT_SF
 	fi
 	read -r a b c d <<<"${SSH_CONNECTION:-$NT_SC}"
+	NT_SSH_IN=0
+	[[ -n $NT_SSH_FROM || $NT_SX == 1 ]] && NT_SSH_IN=1
 	[[ $d =~ ^[0-9]+$ ]] || return 0
-	NT_SSH=1 NT_SSH_FROM=$a NT_SSH_LADDR=$c NT_SSH_PORT=$d
+	NT_SSH=1 NT_SSH_IN=1 NT_SSH_FROM=$a NT_SSH_LADDR=$c NT_SSH_PORT=$d
 }
 
 nt_on_win() {

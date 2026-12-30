@@ -8,7 +8,12 @@ file's working agreement, invariants, verification and pitfalls apply here.
 Entry: `tools/nginx/run.sh` (`./cli.sh nginx`, or directly). Drawing number
 `NGX-003`. Flags: `--list`/`-l` (plain tables of sites, config files and
 logs; exit 1 when nginx is not found), `--help`/`-h` (header lines 5–20).
-No TTY → `--list`. Env overrides: `NGINX_BIN`, `NGINX_CONF`.
+No TTY → `--list`. `--list --json` also has `servers` (one row per server block,
+`BLOCKS_AWK`) and `upstreams`, for the map tool: `listen` has ports or port ranges only,
+`listen_on` the same as `address:port` (`*` = no address given), `certificate` every file
+of the block, separated by spaces; an upstream has the `state` of its file and no servers
+marked `down`. Includes are followed, patterns too, five deep. `not_read` names the files
+and folders of enabled sites that could not be read (null: all were). Env overrides: `NGINX_BIN`, `NGINX_CONF`.
 
 **Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `enable` /
 `disable SITE`, `test`, `reload`, `start`, `stop`. `enable` / `disable` ask once

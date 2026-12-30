@@ -1584,6 +1584,10 @@ main() {
 	SPIN_DRAW=agents_spin_draw # bg_start shows the busy line before forking
 	JOB_COLLECT=scan_collect   # Esc cancels the scan through it (job_cancel)
 
+	if [[ -n $START_QUERY ]]; then # opened from `f` in the toolbox
+		QUERY=$START_QUERY
+		build_list
+	fi
 	init_term
 	refresh_size
 	trap 'bg_cleanup; restore_term' EXIT

@@ -50,7 +50,9 @@ other scanners, the accepted SUID list (`suid.base`).
   wants, `from=`, `command=`, expiry, Allow / Deny lists, root login,
   `AuthenticationMethods`, a password that is set. It is asked with the new value
   (`sshd -T -o`) before the question, and again after writing, before the reload.
-  Keys from `AuthorizedKeysCommand` cannot be checked and do not count.
+  Keys from `AuthorizedKeysCommand` cannot be checked and do not count. Over SSH from
+  an address nobody can tell it answers 2: a login value is then neither set nor taken
+  back, and no backup is put back. That is not "there was no way in before".
 - Every sshd change runs under the undo timer (`lib/undo.sh`, `SEC_ROLLBACK`). An
   open session survives a reload, so the prompt says to log in from a second terminal.
 - Never banned: the address of this session, this machine, the allow-list, and ranges

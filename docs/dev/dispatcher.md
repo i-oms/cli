@@ -11,6 +11,7 @@ Moved unchanged from `AGENTS.md` §4; "§" numbers still refer to
 | `./cli.sh list` / `ls` `[--json]`                   | tool table only                                                                                                                                                                                        | 0                                                  |
 | `./cli.sh doctor [TOOL]`                            | the toolbox itself (bash, terminal, writable) and each tool's `needs=` programs, found or missing on `PATH`, and the install command for apt, dnf, apk, pacman, zypper, brew or winget (`DOCTOR_PKGS`) | 0, 1 toolbox problem, 2 bad argument               |
 | `./cli.sh notify [list\|add\|test\|send\|remove]`   | the channels of `lib/notify.sh`; targets and tokens come from a prompt or stdin, never from argv                                                                                                       | 0, 1 failed, 2 bad argument or unknown channel     |
+| `./cli.sh find [--json] TEXT [TOOL…]`               | the rows of every `--list --json` that hold `TEXT` (see "Search")                                                                                                                                      | 0, 1 not found, 2 bad argument, 3 not found but a tool did not answer|
 | `./cli.sh log [N]`                                  | the newest `N` (30) lines of the action log                                                                                                                                                            | 0, 2 bad argument                                  |
 | `./cli.sh completion bash\|zsh [NAME]`              | prints the profile line that turns on Tab completion                                                                                                                                                   | 0, 2 bad argument                                  |
 | `./cli.sh help` / `-h` / `--help`                   | usage only                                                                                                                                                                                             | 0                                                  |
@@ -167,8 +168,18 @@ the tool's exit status is the dispatcher's; the TUI path runs it as a child
 (see above).
 
 **Reserved names:** `list`, `ls`, `help`, `-h`, `--help`, `install`, `uninstall`,
-`update`, `version`, `-v`, `--version`, `log`, `completion`, `doctor`, `notify`. A tool folder with one of these names, or one
+`update`, `version`, `-v`, `--version`, `log`, `find`, `completion`, `doctor`, `notify`. A tool folder with one of these names, or one
 that starts with `@`, can never be dispatched.
+
+**Search.** `cmd_find` runs `--list --json` of every tool, eight at a time
+(`find_worker` claims the next one), each under `ut_tmo` (`FIND_TIMEOUT`, 20 s, Windows 45), and
+filters the rows with `UT_ROWS_AWK` + `FIND_AWK`. The match is on the row as printed, all
+values joined, so a new tool with `--list --json` is searched without any change. `map`
+is left out unless named (`FIND_SKIP`: it runs nine others again), and so are rows of
+`proc` that are this search itself. The TUI's `f` runs the same command with
+`TOOLBOX_FIND_OUT=FILE`, shows the rows (`find_pick`) and opens the tool with
+`TOOLBOX_SEARCH=TEXT`; `sheet_loop` in `lib/tui.sh` puts that in the search bar and goes
+to the first sheet with a match (`sheet_seek`).
 
 **Remote.** `cmd_remote` (`rt_*` in `cli.sh`) runs a command on another machine
 with nothing installed there; it needs `sh`, `bash`, `tar`, `gzip` and `mktemp`.
@@ -206,7 +217,7 @@ with nothing installed there; it needs `sh`, `bash`, `tar`, `gzip` and `mktemp`.
   it nothing is removed. The PROD question goes by the server's own name too.
 - **Exit code:** the remote command's; 255 = no connection, 92 = the machine
   cannot run the toolbox. With `--check` both are 3 (unknown). Several hosts:
-  `--list` / `--check` / `list` / `doctor` / `version` only, eight at a time,
+  `--list` / `--check` / `list` / `doctor` / `version` / `find` only, eight at a time,
   without password prompts; the worst code wins (for `--check`: 2, 1, 3, 0).
 - The copy itself is not a change in the sense of dry-run and read-only mode;
   `--clean` is. In the TUI `@` opens it (`remote_screen`), hosts from `sk_hosts`.

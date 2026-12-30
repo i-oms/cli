@@ -13,7 +13,8 @@ system around them. Flags: `--list`/`-l` (plain tables of the four sheets;
 exit 0, also with nothing installed), `--help`/`-h` (header lines 5–20). No
 TTY → `--list`. Both work from a lone copy of the folder: `--list` calls
 no `lib/tui.sh` function, and the libraries it can use are guarded by `[[`-guarded one-liners for
-`nt_nopc` and `nt_ssh_session` (no SSH detection in a lone copy); Tailscale
+`nt_nopc` and `nt_ssh_session` (no SSH detection in a lone copy; when only `NT_SSH_IN` is set, nobody
+can tell the tunnel, so the guards ask); Tailscale
 needs `UT_FLAT_AWK` from `lib/util.sh` and says "needs lib/util.sh"
 without it. Env: `VPN_WG_DIR` (config folder; default `/etc/wireguard`, on
 macOS the first of `/opt/homebrew/etc/wireguard`, `/usr/local/etc/wireguard`
@@ -120,11 +121,18 @@ peers). Config writes are `vp_*` functions run through `run_shown`, which
 order them). Key material never leaves the config folder.
 
 **Guards.** `nt_ssh_session` (`lib/net.sh`) gives the session's client and
-local address. When the local address is one of a tunnel's addresses (a
-WireGuard interface or a tailnet IP), `t` down wants the tunnel's name
-typed and `K` says the session drops; when the client address is inside a
-peer's AllowedIPs (IPv4 by prefix, IPv6 exact; `0.0.0.0/0` and `::/0`
-skipped), `d` wants the peer's name typed. Any exit-node change over SSH
+local address. The session is on a tunnel (`ssh_on_tun`) when the local address is
+one of the tunnel's, the route back to the client leads into it (`vp_route`, read
+with the scan), or a peer's AllowedIPs (tailscale: the tailnet ranges) hold the
+client; `0.0.0.0/0` and `::/0` count only when the route is not known. Then `t`
+down wants the tunnel's name typed and `K` says the session drops. `t` up wants it
+when the AllowedIPs (these two included) or the Address of the config hold the
+client, when the config cannot be read, and for tailscale always over SSH
+(`up_cuts`): there is no undo timer here. `e` wants it before `syncconf` when the
+[Peer] blocks that hold the client changed, or the tunnel's keys or port while the
+session is on it (`own_part`). `d` wants the peer's name typed when its AllowedIPs hold
+the client; a full-tunnel peer when the session is on the tunnel and no other peer
+is more exact. Any exit-node change over SSH
 wants `tailscale` typed (routing can cut the session). Every change is off
 while `VPN_FIXTURES` is set.
 

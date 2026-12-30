@@ -110,6 +110,11 @@ ADMIN=0     # Windows: elevated shell
 FW_ON=""    # on | off | partial | always | unknown
 POL_IN=""   # allow | deny | reject | "" (unknown)
 POL_OUT=""
+POL_IN6=""  # iptables: the same for IPv6 ("" = no ip6tables)
+POL_OUT6=""
+SES_ZONE="" # firewalld: the zone this SSH session is in ("" = not known)
+RT_IDX=" "  # firewalld: rules that a reload forgets (indexes; read over SSH only)
+Z_KEY=() Z_POL=()
 LOGV=""        # logging, in words
 BINS=""        # "ufw=/usr/sbin/ufw nft=…" as found by the scan
 ZONE=""        # firewalld: the default zone (where changes go)
@@ -118,6 +123,7 @@ NFT_TO=""      # nft: … output rules go to
 PROFILE=""     # Windows: the active profile(s)
 SSHD_PORTS=""  # ports sshd listens on (from its config; 22 when unsure)
 NT_SSH=0       # this session came in over SSH (nt_ssh_session, lib/net.sh)
+NT_SSH_IN=0    # … the same, also when the port or the address is not known
 NT_SSH_FROM="" # … from this address
 NT_SSH_PORT="" # … to this port
 LOADED=0
@@ -231,7 +237,7 @@ lc_to() {                                      # var text : ASCII lower case wit
 # a lone copy of this folder gets the same one-liner so --list still reads
 # the Windows firewall (the `[[` prefix keeps check-theme from counting it).
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
-[[ -n ${_NT_LIB_LOADED:-} ]] || nt_ssh_session() { NT_SSH=0; } # lone copy: no SSH detection
+[[ -n ${_NT_LIB_LOADED:-} ]] || nt_ssh_session() { NT_SSH=0 NT_SSH_IN=0; } # lone copy: no SSH detection
 trim_to() {                                                    # var text : leading/trailing whitespace removed
 	local _t=$2
 	_t=${_t#"${_t%%[![:space:]]*}"}
@@ -651,10 +657,14 @@ scan_nft() {
 		return 0
 	fi
 	local -a hk=() hp=() hc=()
-	local first_in="" first_out="" in_pol="" any_in=0
+	local first_in="" first_out="" in_pol="" any_in=0 obj=0
 	while IFS= read -r line; do
 		line=${line%$'\r'}
 		trim_to t "$line"
+		if [[ -n $tab && -z $ch && $t == *"{"* && $t != *"}"* && $t != "chain "* && $t != "table "* ]]; then
+			obj=1 # a set, a map …: its "}" does not close the table
+			continue
+		fi
 		case $t in
 		"table "*)
 			t=${t#table }
@@ -692,7 +702,7 @@ scan_nft() {
 			[[ $HANDLE =~ ^[0-9]+$ ]] || continue
 			nft_rule "$t" "$key" "${hook:-}"
 			;;
-		"}"*) [[ -n $ch ]] && ch="" || tab="" ;;
+		"}"*) if ((obj)); then obj=0; elif [[ -n $ch ]]; then ch=""; else tab=""; fi ;;
 		esac
 	done <<<"$out"
 	act_norm "$in_pol"
@@ -718,7 +728,8 @@ ipt_one() { # 4|6 output-of-S
 		"-P "*)
 			read -r _ ch w <<<"$line"
 			act_norm "$w"
-			[[ $fam == 4 ]] && printf 'Q|%s|%s\n' "$ch" "$AN"
+			[[ $fam == 4 ]] || ch+=6
+			printf 'Q|%s|%s\n' "$ch" "$AN"
 			continue
 			;;
 		"-A "*) ;;
@@ -881,7 +892,8 @@ fwd_list() { # zone list-all output -> U lines for that zone
 }
 
 scan_fwd() {
-	local out z dz act line zones="" w lg
+	local out z dz act line zones="" w lg sz="" iz="" dev="" sure=0 rt perm from=${NT_SSH_FROM#::ffff:}
+	from=${from%%%*}
 	bin_of firewall-cmd
 	local fc=$BN
 	out=$("${PRE[@]}" "$fc" --state 2>&1)
@@ -893,9 +905,26 @@ scan_fwd() {
 	dz=$("${PRE[@]}" "$fc" --get-default-zone 2>/dev/null)
 	dz=${dz%$'\r'}
 	out=$("${PRE[@]}" "$fc" --get-active-zones 2>/dev/null)
+	# The zone of this session: its address decides, then the interface back to it.
+	if [[ -n $from ]]; then
+		dev=$(ip route get "$from" ${NT_SSH_LADDR:+from "${NT_SSH_LADDR#::ffff:}"} 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+		[[ -z $dev ]] || sure=1
+	fi
 	while IFS= read -r line; do
 		line=${line%$'\r'}
-		case $line in "" | " "* | $'\t'*) continue ;; esac
+		case $line in
+		*" sources: "*)
+			((sure)) && for rt in ${line#*sources:}; do
+				if nt_in_net "$from" "$rt"; then sz=${sz:-$w}; elif [[ $rt == *[!0-9A-Fa-f.:/]* || $rt == ??:??:??:??:??:?? ]]; then sure=0; fi
+			done
+			continue
+			;;
+		*" interfaces: "*)
+			[[ -n $dev && " ${line#*interfaces:} " == *" $dev "* ]] && iz=$w
+			continue
+			;;
+		"" | " "* | $'\t'*) continue ;;
+		esac
 		w=${line%% *}
 		[[ " $zones " == *" $w "* ]] || zones+=" $w"
 	done <<<"$out"
@@ -904,8 +933,17 @@ scan_fwd() {
 	printf 'S|on|||%s|%s\n' "${lg:-off}" "$dz"
 	for z in $zones; do
 		out=$("${PRE[@]}" "$fc" --list-all --zone="$z" 2>/dev/null)
-		fwd_list "$z" "$out"
+		rt=$(fwd_list "$z" "$out")
+		printf '%s\n' "$rt"
+		((NT_SSH_IN)) || continue
+		perm=$'\n'$(fwd_list "$z" "$("${PRE[@]}" "$fc" --permanent --list-all --zone="$z" 2>/dev/null)")$'\n'
+		while IFS= read -r line; do
+			[[ $line != U\|* || $perm == *$'\n'"$line"$'\n'* ]] && continue
+			line=${line#U|}
+			printf 'R|%s\n' "${line%%|*}"
+		done <<<"$rt"
 	done
+	((sure)) && printf 'G|%s\n' "${sz:-${iz:-$dz}}"
 }
 
 scan_netsh() {
@@ -1118,7 +1156,8 @@ scan_apply() { # stdin: scan_job output
 	U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=()
 	H_KEY=() H_HOOK=() H_POL=()
 	X_PROTO=() X_PORT=() X_ADDRS=() X_NAME=() X_PID=() X_SC=() X_LC=() X_SVCS=()
-	local -a zk=() zp=() zt=()
+	local -a zt=()
+	Z_KEY=() Z_POL=() POL_IN6="" POL_OUT6="" SES_ZONE="" RT_IDX=" "
 	FW_ON="" POL_IN="" POL_OUT="" LOGV="" BK_NOTE="" NEED_ROOT=0 ZONE="" NFT_T="" NFT_TO="" PROFILE=""
 	SSHD_PORTS=22
 	while IFS='|' read -r tag a b c d e f g h i j k l m n o q w; do
@@ -1152,11 +1191,11 @@ scan_apply() { # stdin: scan_job output
 			[[ $a == targetout ]] && NFT_TO=$c
 			;;
 		Q)
-			case $a in INPUT) POL_IN=$b ;; OUTPUT) POL_OUT=$b ;; esac
+			case $a in INPUT) POL_IN=$b ;; OUTPUT) POL_OUT=$b ;; INPUT6) POL_IN6=$b ;; OUTPUT6) POL_OUT6=$b ;; esac
 			;;
 		Z)
-			zk+=("$a")
-			zp+=("$b")
+			Z_KEY+=("$a")
+			Z_POL+=("$b")
 			zt+=("$c")
 			[[ $a == "$ZONE" ]] && POL_IN=$b
 			;;
@@ -1214,16 +1253,18 @@ scan_apply() { # stdin: scan_job output
 			esac
 			;;
 		P) SSHD_PORTS=$a ;;
+		G) SES_ZONE=$a ;;
+		R) for ((x = 0; x < ${#U_ID[@]}; x++)); do [[ ${U_ID[$x]} == "$a" ]] && RT_IDX+="$x "; done ;;
 		esac
 	done
 	# firewalld zones become status rows (the default zone is where changes go)
-	for ((x = 0; x < ${#zk[@]}; x++)); do
-		T_KEY+=("zone:${zk[$x]}")
-		T_LBL+=("Zone ${zk[$x]}")
+	for ((x = 0; x < ${#Z_KEY[@]}; x++)); do
+		T_KEY+=("zone:${Z_KEY[$x]}")
+		T_LBL+=("Zone ${Z_KEY[$x]}")
 		v="target ${zt[$x]:-default}"
-		[[ ${zk[$x]} == "$ZONE" ]] && v+=" · default zone"
+		[[ ${Z_KEY[$x]} == "$ZONE" ]] && v+=" · default zone"
 		T_VAL+=("$v")
-		if [[ ${zp[$x]} == allow ]]; then T_CODE+=(r); else T_CODE+=(g); fi
+		if [[ ${Z_POL[$x]} == allow ]]; then T_CODE+=(r); else T_CODE+=(g); fi
 		T_HINT+=("Enter cycles the zone target: default (reject) · DROP · ACCEPT")
 	done
 	case $BK in
@@ -1237,9 +1278,9 @@ scan_apply() { # stdin: scan_job output
 # seconds on Windows, so the TUI's scan job does it all and hands over finished
 # arrays: one line per variable, array values joined with \037. Splitting such
 # a line is about ten times faster than a `read` per rule.
-FW_VALS="BK BK_NOTE AVAIL ROOTOK BINS ADMIN FW_ON POL_IN POL_OUT LOGV NEED_ROOT ZONE NFT_T NFT_TO PROFILE
+FW_VALS="BK BK_NOTE AVAIL ROOTOK BINS ADMIN FW_ON POL_IN POL_OUT POL_IN6 POL_OUT6 SES_ZONE RT_IDX LOGV NEED_ROOT ZONE NFT_T NFT_TO PROFILE
 SSHD_PORTS EXT TA_ALLOW TA_LIMIT TA_DENY TA_REJ TA_OTH TA_OFF TE_R TE_U TE_O TE_B TE_L TE_I"
-FW_ARRS="T_KEY T_LBL T_VAL T_CODE T_HINT U_ID U_ACT U_DIR U_PROTO U_PORTS U_SRC U_IF U_CMT U_EN U_V6
+FW_ARRS="Z_KEY Z_POL T_KEY T_LBL T_VAL T_CODE T_HINT U_ID U_ACT U_DIR U_PROTO U_PORTS U_SRC U_IF U_CMT U_EN U_V6
 U_GRP U_CATCH U_MAIN U_RAW U_PROF U_PROG U_SVC H_KEY H_HOOK H_POL X_PROTO X_PORT X_ADDRS X_NAME X_PID
 X_SC X_LC X_SVCS E_PORT E_PROTO E_NAME E_VERD E_CODE E_RULE E_LI E_WHY PR_HAVE PR_TOT TG_NAME TG_N
 TG_HL U_GI U_POS U_HIT"
@@ -1349,6 +1390,10 @@ src_in() { # address rule-source -> 0 when the rule's source covers the address
 	[[ $s == "$ip" || $s == "$ip/32" || $s == "$ip/128" ]] && return 0
 	local IFS=,
 	for s in $s; do
+		if [[ $ip == *:* ]]; then
+			nt_in_net "$ip" "$s" && return 0
+			continue
+		fi
 		[[ $s == */* ]] || {
 			[[ $s == "$ip" ]] && return 0
 			continue
@@ -1394,39 +1439,73 @@ rule_hits() { # index proto port src -> 0 when inbound rule i matches the packet
 	src_in "$4" "${U_SRC[$i]}"
 }
 
-virt_hits() { # proto port src -> 0 when the pending deny (EVO_DENY) matches
-	[[ -n $EVO_DENY ]] || return 1
-	local p ports s
-	IFS='|' read -r p ports s _ <<<"$EVO_DENY"
+virt_hits() { # proto port src -> 0 when the pending rule (EVO_ADD, incoming) matches
+	[[ -n $EVO_ADD ]] || return 1
+	local p ports s d
+	IFS='|' read -r p ports s d <<<"$EVO_ADD"
+	[[ $d == in ]] || return 1
+	[[ -z $EV_ZONE || $EV_ZONE == "${ZONE:-public}" ]] || return 1 # firewalld: it goes to the default zone
 	case $p in any | "$1") ;; *) return 1 ;; esac
 	port_in "$2" "$ports" || return 1
 	src_in "$3" "$s" && return 0
-	# No IPv6 prefix arithmetic here: a pending deny of some IPv6 network may
-	# well hold this address, so the guard asks.
-	[[ $3 == *:* && $s == *:*/* ]]
+	# A session from an address nobody knows may be in any network.
+	[[ $EVO_ACT == deny ]] && ((EV_G && NT_SSH_IN)) || return 1
+	[[ (-z $3 && $s != *:*) || ($3 == :: && $s == *:*) ]]
 }
 
 EV_CAND="" # build_expo: the enabled inbound rules, the only ones rule_hits can match ("" = try all)
-EVO_ON="" EVO_POL="" EVO_SKIP=-1 EVO_DENY="" EVO_POS=-1
-ev_clear() { EVO_ON="" EVO_POL="" EVO_SKIP=-1 EVO_DENY="" EVO_POS=-1; }
+# The pending change: EVO_ON on/off, EVO_POL / EVO_OPOL the incoming / outgoing
+# policy, EVO_SKIP(2) rules that go, EVO_ADD "proto|ports|src|in or out" a new rule
+# that does EVO_ACT at EVO_POS (-1 = the end), EVO_ZONE the zone it is about,
+# EVO_RELOAD=1 when firewalld forgets what was never made permanent.
+EVO_ON="" EVO_POL="" EVO_OPOL="" EVO_SKIP=-1 EVO_SKIP2=-1 EVO_ADD="" EVO_ACT=deny EVO_POS=-1 EVO_ZONE="" EVO_RELOAD=0
+ev_clear() { EVO_ON="" EVO_POL="" EVO_OPOL="" EVO_SKIP=-1 EVO_SKIP2=-1 EVO_ADD="" EVO_ACT=deny EVO_POS=-1 EVO_ZONE="" EVO_RELOAD=0; }
+as_now() { # cmd… : run it as if nothing were pending
+	local EVO_ON EVO_POL EVO_OPOL EVO_SKIP EVO_SKIP2 EVO_ADD EVO_ACT EVO_POS EVO_ZONE EVO_RELOAD
+	ev_clear
+	"$@"
+}
+EV_G=0     # 1 = the guard asks: what cannot be judged does not count as an allow
+EV_ZONE="" # firewalld: judge only this zone ("" = all of them together)
+
+pol_of() { # src -> PO, the incoming policy for it (EVO_POL counts)
+	local k
+	PO=$POL_IN
+	[[ $BK == iptables && $1 == *:* ]] && PO=$POL_IN6
+	if [[ -n $EV_ZONE ]]; then
+		for ((k = 0; k < ${#Z_KEY[@]}; k++)); do [[ ${Z_KEY[$k]} == "$EV_ZONE" ]] && PO=${Z_POL[$k]}; done
+		[[ -z $EVO_ZONE || $EVO_ZONE == "$EV_ZONE" ]] || return 0
+	fi
+	[[ -z $EVO_POL ]] || PO=$EVO_POL
+}
 
 fw_eval() { # proto port src -> EVR allow | deny, EVI (deciding rule, -1 = policy / off)
-	local proto=$1 port=$2 src=$3 i on=$FW_ON pol=$POL_IN n=${#U_ID[@]} h k fam
+	local proto=$1 port=$2 src=$3 i on=$FW_ON pol n=${#U_ID[@]} h k fam
 	[[ -n $EVO_ON ]] && on=$EVO_ON
-	[[ -n $EVO_POL ]] && pol=$EVO_POL
+	pol_of "$src"
+	pol=$PO
 	EVR=allow EVI=-1
-	case $on in on | partial | always) ;; *) return 0 ;; esac
+	case $on in on | partial | always) ;; *)
+		# nft and iptables have no switch: a first rule or policy works at once.
+		[[ ($BK == nft || $BK == iptables) && -n $EVO_ADD$EVO_POL ]] || return 0
+		;;
+	esac
 	case $BK in
 	netsh | firewalld)
 		# block wins (Windows), rich deny before allows (firewalld, approximated)
-		if virt_hits "$proto" "$port" "$src"; then
+		if [[ $EVO_ACT == deny ]] && virt_hits "$proto" "$port" "$src"; then
 			EVR=deny EVI=-2
 			return 0
 		fi
 		local allow_i=-1 cand=$EV_CAND
 		[[ -n $cand ]] || for ((i = 0; i < n; i++)); do cand+=" $i"; done
 		for i in $cand; do
-			((i == EVO_SKIP)) && continue
+			((i == EVO_SKIP || i == EVO_SKIP2)) && continue
+			[[ -z $EV_ZONE || ${U_GRP[$i]} == "$EV_ZONE" ]] || continue
+			((EVO_RELOAD)) && [[ $RT_IDX == *" $i "* ]] && continue
+			[[ $BK == firewalld && ${U_RAW[$i]} == "source "* ]] && continue # who is in the zone, not an allow
+			# A service this tool does not know: listed without its ports.
+			((EV_G)) && [[ $BK == firewalld && -z ${U_PORTS[$i]} && ${U_RAW[$i]} == "service "* ]] && continue
 			rule_hits "$i" "$proto" "$port" "$src" || continue
 			case ${U_ACT[$i]} in
 			deny | reject)
@@ -1440,6 +1519,7 @@ fw_eval() { # proto port src -> EVR allow | deny, EVI (deciding rule, -1 = polic
 			EVI=$allow_i
 			return 0
 		fi
+		virt_hits "$proto" "$port" "$src" && EVI=-2 && return 0
 		[[ $pol == allow ]] || EVR=deny
 		return 0
 		;;
@@ -1449,10 +1529,11 @@ fw_eval() { # proto port src -> EVR allow | deny, EVI (deciding rule, -1 = polic
 		;;
 	nft)
 		# every input base chain (of a matching family) must let it through
-		local hp verdict
+		local hp verdict seen=0
 		for ((h = 0; h < ${#H_KEY[@]}; h++)); do
 			[[ ${H_HOOK[$h]} == input ]] || continue
 			k=${H_KEY[$h]}
+			[[ $k == "$NFT_T" && -n $src ]] && seen=1 # of the other family: it cannot matter
 			fam=${k%% *}
 			case $fam in
 			inet) ;;
@@ -1460,14 +1541,15 @@ fw_eval() { # proto port src -> EVR allow | deny, EVI (deciding rule, -1 = polic
 			ip6) [[ $src == *:* ]] || continue ;;
 			*) continue ;;
 			esac
+			[[ $k == "$NFT_T" ]] && seen=1
 			hp=${H_POL[$h]}
 			[[ -n $EVO_POL && $k == "$NFT_T" ]] && hp=$EVO_POL
 			verdict=""
 			for ((i = 0; i < n; i++)); do
 				[[ ${U_GRP[$i]} == "$k" ]] || continue
-				((i == EVO_SKIP)) && continue
+				((i == EVO_SKIP || i == EVO_SKIP2)) && continue
 				if ((i == EVO_POS)) && virt_hits "$proto" "$port" "$src"; then
-					verdict=deny EVI=-2
+					verdict=$EVO_ACT EVI=-2
 					break
 				fi
 				rule_hits "$i" "$proto" "$port" "$src" || continue
@@ -1483,7 +1565,7 @@ fw_eval() { # proto port src -> EVR allow | deny, EVI (deciding rule, -1 = polic
 				esac
 			done
 			if [[ -z $verdict && $k == "$NFT_T" && $EVO_POS == -1 ]] && virt_hits "$proto" "$port" "$src"; then
-				verdict=deny EVI=-2
+				verdict=$EVO_ACT EVI=-2
 			fi
 			[[ -n $verdict ]] || verdict=$hp
 			if [[ $verdict != allow ]]; then
@@ -1491,16 +1573,22 @@ fw_eval() { # proto port src -> EVR allow | deny, EVI (deciding rule, -1 = polic
 				return 0
 			fi
 		done
+		# The chain is made with the first rule.
+		if ((!seen)); then
+			if virt_hits "$proto" "$port" "$src"; then
+				EVR=$EVO_ACT EVI=-2
+			elif [[ -n $EVO_POL && $EVO_POL != allow ]]; then EVR=deny EVI=-2; fi
+		fi
 		return 0
 		;;
 	esac
 	# ufw / iptables: first match in order, then the policy
 	for ((i = 0; i < n; i++)); do
 		if ((i == EVO_POS)) && virt_hits "$proto" "$port" "$src"; then
-			EVR=deny EVI=-2
+			EVR=$EVO_ACT EVI=-2
 			return 0
 		fi
-		((i == EVO_SKIP)) && continue
+		((i == EVO_SKIP || i == EVO_SKIP2)) && continue
 		[[ $BK == iptables && ${U_GRP[$i]} != INPUT ]] && continue
 		rule_hits "$i" "$proto" "$port" "$src" || continue
 		case ${U_ACT[$i]} in
@@ -1515,7 +1603,7 @@ fw_eval() { # proto port src -> EVR allow | deny, EVI (deciding rule, -1 = polic
 		esac
 	done
 	if ((EVO_POS == -1)) && virt_hits "$proto" "$port" "$src"; then
-		EVR=deny EVI=-2
+		EVR=$EVO_ACT EVI=-2
 		return 0
 	fi
 	[[ $pol == allow || -z $pol ]] || EVR=deny
@@ -1710,11 +1798,15 @@ build_status() {
 	done
 	if ((NT_SSH)); then
 		ev_clear
+		EV_ZONE=$SES_ZONE
 		ssh_eval "$NT_SSH_PORT" "$NT_SSH_FROM"
+		EV_ZONE=""
 		if [[ $EVR == allow ]]; then c=g v="from $NT_SSH_FROM → :$NT_SSH_PORT · allowed"; else c=r v="from $NT_SSH_FROM → :$NT_SSH_PORT · BLOCKED by the rules"; fi
 		local gw=allowed
 		[[ $c == r ]] && gw=BLOCKED
 		srow guard "Your SSH session" "$v" "$c" "changes that would cut it need the port typed back" "$gw"
+	elif ((NT_SSH_IN)); then
+		srow guard "Your SSH session" "from ${NT_SSH_FROM:-an address sudo hides}, port not known" y "changes that would close an sshd port need it typed back" "not known"
 	else
 		srow guard "Lockout guard" "local session · sshd :${SSHD_PORTS// /, :}" d "over SSH, changes that would cut the session need the port typed back" local
 	fi
@@ -2982,37 +3074,149 @@ arm_rollback() { # -> UN_ON=1 and UN_REST; 1 when no safety net could be set up
 	un_arm "$REST_T" "$STAMP"
 }
 
+rule_may() { # rule port from : 0 when it could be what lets this session in, also when nobody can tell
+	local s=${U_SRC[$1]} ports=${U_PORTS[$1]} v6=0
+	((U_EN[$1])) || return 1
+	case ${U_ACT[$1]} in allow | limit | other) ;; *) return 1 ;; esac
+	case ${U_DIR[$1]} in in | jump) ;; *) return 1 ;; esac
+	case ${U_PROTO[$1]} in tcp | any | all | Any | "") ;; *) return 1 ;; esac
+	[[ $3 == *:* ]] && v6=1
+	[[ $BK == iptables && ${U_V6[$1]} != "$v6" ]] && return 1
+	[[ $BK == firewalld && -n $EV_ZONE && ${U_GRP[$1]} != "$EV_ZONE" ]] && return 1
+	[[ -n ${U_PROG[$1]:-} && ${U_PROG[$1]} != sshd.exe ]] && return 1
+	[[ ${U_IF[$1]} == lo && $3 != 127.* && $3 != ::1 ]] && return 1
+	port_in "$2" "$ports" || [[ $ports == *[!0-9,\ -]* ]] || return 1
+	[[ -z $3 || $3 == :: || $s == *[!0-9A-Fa-f.:/,\ ]* || ${U_RAW[$1]} == *"! -s "* ]] || src_in "$3" "$s"
+}
+
+change_may() { # port from : the session is already not explained by the rules: 0 when the change could still cut it
+	local i rt=""
+	((EVO_RELOAD)) && rt=$RT_IDX
+	for i in "$EVO_SKIP" "$EVO_SKIP2" $rt; do
+		((i >= 0)) && rule_may "$i" "$1" "$2" && return 0
+	done
+	[[ $EVO_ACT == deny ]] && virt_hits tcp "$1" "$2" && return 0
+	[[ -n $EVO_POL && $EVO_POL != allow ]] || return 1
+	as_now pol_of "$2"
+	[[ $PO != deny && $PO != reject ]]
+}
+
+zone_lost() { # from : 0 when a source binding goes that may put this session into its zone
+	local i
+	[[ $BK == firewalld ]] || return 1
+	for i in "$EVO_SKIP" $RT_IDX; do
+		((i >= 0)) && [[ ${U_ID[$i]} == *"#source#"* ]] || continue
+		[[ -z $1 || $1 == :: || ${U_SRC[$i]} == *[!0-9A-Fa-f.:/]* ]] && return 0
+		nt_in_net "$1" "${U_SRC[$i]}" && return 0
+	done
+	return 1
+}
+
+# nftables and iptables filter the answers to a session too (the others let what is
+# connected pass). A rule meets them by the port of the client.
+out_hit() { # 0 when the pending outgoing deny meets the answers to this session
+	local p ports s d c
+	IFS='|' read -r p ports s d <<<"$EVO_ADD"
+	[[ $d == out && $EVO_ACT == deny ]] || return 1
+	case $p in any | tcp) ;; *) return 1 ;; esac
+	any_src "$s" || [[ -z $NT_SSH_LADDR ]] || src_in "${NT_SSH_LADDR#::ffff:}" "$s" || return 1
+	read -r _ c _ <<<"${SSH_CONNECTION:-${NT_SC:-}}"
+	if [[ $c =~ ^[0-9]+$ ]]; then port_in "$c" "$ports"; else [[ -z $ports || $ports == *-* ]]; fi
+}
+
+out_pass() { # port from : 0 when the answers to this session get out, as far as the rules tell
+	local i k=OUTPUT pol=$POL_OUT v6=0 raw
+	[[ $2 == *:* ]] && v6=1
+	case $BK in
+	iptables) ((v6)) && pol=$POL_OUT6 ;;
+	nft)
+		k=$NFT_TO
+		((EVO_SKIP >= 0)) && [[ ${U_DIR[$EVO_SKIP]} == out ]] && k=${U_GRP[$EVO_SKIP]}
+		case $k in "" | netdev*) return 0 ;; "ip "*) ((v6)) && return 0 ;; "ip6 "*) ((v6)) || return 0 ;; esac
+		for ((i = 0; i < ${#H_KEY[@]}; i++)); do [[ ${H_KEY[$i]} == "$k" ]] && pol=${H_POL[$i]}; done
+		;;
+	*) return 0 ;;
+	esac
+	[[ -z $EVO_OPOL ]] || pol=$EVO_OPOL
+	for ((i = 0; i < ${#U_ID[@]}; i++)); do
+		[[ ${U_GRP[$i]} == "$k" ]] || continue
+		[[ $BK == nft || ${U_V6[$i]} == "$v6" ]] || continue
+		((i == EVO_SKIP || i == EVO_SKIP2)) && continue
+		((U_CATCH[i])) && return 1 # a new rule goes in front of it: no difference
+		case "${U_ACT[$i]}|${U_PROTO[$i]}|${U_PORTS[$i]}" in "allow|tcp|" | "allow|any|" | "allow|all|") ;; *) continue ;; esac
+		raw=" ${U_RAW[$i]} "
+		case $raw in *" ! "* | *" != "* | *" -d "* | *" daddr "*) continue ;; esac
+		any_src "${U_SRC[$i]}" || continue
+		case $raw in
+		*"sport $1 "*) return 0 ;;
+		*sport*) ;;
+		*ESTABLISHED* | *established*) [[ ${U_IF[$i]} == ct ]] && return 0 ;;
+		*) [[ -z ${U_IF[$i]} ]] && return 0 ;;
+		esac
+	done
+	out_hit && return 1
+	[[ $pol != deny && $pol != reject ]]
+}
+
+change_cuts() { # port from : 0 when the pending change cuts a connection from there -> CUTW would | may, CUTO=1 the answers
+	local now
+	CUTW=would CUTO=0
+	as_now ssh_eval "$1" "$2"
+	now=$EVR
+	ssh_eval "$1" "$2"
+	[[ $now == allow && $EVR == deny ]] && return 0
+	((NT_SSH_IN)) || return 1
+	CUTW=may
+	[[ $EVR == deny ]] && change_may "$1" "$2" && return 0
+	zone_lost "$2" && return 0
+	out_pass "$1" "$2" && return 1
+	CUTO=1
+	as_now out_pass "$1" "$2" && return 0
+	out_hit && return 0
+	for now in "$EVO_SKIP" "$EVO_SKIP2"; do # an accept that could be what lets them out
+		((now >= 0)) && [[ ${U_DIR[$now]} == out && ${U_ACT[$now]} != deny && ${U_ACT[$now]} != reject ]] || continue
+		case ${U_PROTO[$now]} in tcp | any | all) return 0 ;; esac
+	done
+	return 1
+}
+
 GUARD_NOTE=""
 guard() { # -> 0 to go ahead (EVO_* describe the pending change)
-	local o_on=$EVO_ON o_pol=$EVO_POL o_skip=$EVO_SKIP o_deny=$EVO_DENY o_pos=$EVO_POS nowr afr a p
-	GUARD_NOTE=""
-	if ((NT_SSH)); then
-		ev_clear
-		ssh_eval "$NT_SSH_PORT" "$NT_SSH_FROM"
-		nowr=$EVR
-		EVO_ON=$o_on EVO_POL=$o_pol EVO_SKIP=$o_skip EVO_DENY=$o_deny EVO_POS=$o_pos
-		ssh_eval "$NT_SSH_PORT" "$NT_SSH_FROM"
-		afr=$EVR
-		ev_clear
-		if [[ $nowr == allow && $afr == deny ]]; then
-			printf '\n  %s✖ This change would cut your SSH session%s (%s → port %s).\n' "$RE" "$R" "$NT_SSH_FROM" "$NT_SSH_PORT"
-			printf '  Allow port %s first, or type the port number to do it anyway.\n' "$NT_SSH_PORT"
-			ask_name a "  Port number (anything else cancels): " "$NT_SSH_PORT"
-			[[ $a == "$NT_SSH_PORT" ]] || return 1
-			GUARD_NOTE="lockout acknowledged"
-		fi
-		return 0
+	local a p f cut ports=$SSHD_PORTS EV_G=1 EV_ZONE=""
+	local -a from
+	f=${NT_SSH_FROM#::ffff:}
+	from=("${f%%%*}")
+	# Nobody knows the address: judged as an IPv4 and as an IPv6 one ("::").
+	((NT_SSH_IN)) && [[ -z $f ]] && from=("" "::")
+	((NT_SSH)) && ports=$NT_SSH_PORT
+	if [[ $BK == firewalld ]]; then
+		EVO_RELOAD=1
+		((EVO_SKIP >= 0)) && EVO_ZONE=${U_GRP[$EVO_SKIP]}
+		EVO_ZONE=${EVO_ZONE:-$ZONE}
+		EV_ZONE=${SES_ZONE:-$EVO_ZONE}
 	fi
-	for p in $SSHD_PORTS; do
-		ev_clear
-		ssh_eval "$p" ""
-		nowr=$EVR
-		EVO_ON=$o_on EVO_POL=$o_pol EVO_SKIP=$o_skip EVO_DENY=$o_deny EVO_POS=$o_pos
-		ssh_eval "$p" ""
-		afr=$EVR
-		if [[ $nowr == allow && $afr == deny ]]; then
+	GUARD_NOTE=""
+	for p in $ports; do
+		cut=0
+		for f in "${from[@]}"; do change_cuts "$p" "$f" && cut=1 && break; done
+		((cut)) || continue
+		if ((NT_SSH)); then
+			printf '\n  %s✖ This change %s cut your SSH session%s (%s → port %s).\n' "$RE" "$CUTW" "$R" "$NT_SSH_FROM" "$p"
+			if ((CUTO)); then
+				printf '  The answers to you would not get out. Type the port number to do it anyway.\n'
+			else printf '  Allow port %s first, or type the port number to do it anyway.\n' "$p"; fi
+			ask_name a "  Port number (anything else cancels): " "$p"
+		else
 			printf '\n  %s! sshd on port %s would no longer be reachable from other machines.%s\n' "$YE" "$p" "$R"
+			((NT_SSH_IN)) || continue
+			printf '  You came in over SSH, on a port this shell cannot see: this may cut your session.\n'
+			ask_name a "  Type $p to go on (anything else cancels): " "$p"
 		fi
+		[[ $a == "$p" ]] || {
+			ev_clear
+			return 1
+		}
+		GUARD_NOTE="lockout acknowledged"
 	done
 	ev_clear
 	return 0
@@ -3020,7 +3224,7 @@ guard() { # -> 0 to go ahead (EVO_* describe the pending change)
 
 apply_change() { # label risky : preview PLAN, confirm, run (with the undo timer when risky)
 	local label=$1 risky=$2
-	((NT_SSH)) && risky=1
+	((NT_SSH_IN)) && risky=1
 	printf '\n  %sThis runs:%s\n' "$B" "$R"
 	plan_show
 	printf '\n'
@@ -3189,25 +3393,48 @@ plan_rule() { # F_* -> PLAN (tcp+udp when "any" needs a protocol); 1 + MSG
 	return 0
 }
 
-ssh_ack() { # -> 0 when not over SSH, or the session's port was typed back
-	local a
-	((NT_SSH)) || return 0
-	printf '\n  %s! You are connected over SSH%s (%s → port %s). A backup without an allow rule for it cuts this session.\n' "$YE" "$R" "$NT_SSH_FROM" "$NT_SSH_PORT"
-	ask_name a "  Type the port number to go on (anything else cancels): " "$NT_SSH_PORT"
-	[[ $a == "$NT_SSH_PORT" ]]
+ssh_ack() { # [why] -> 0 when not over SSH, or the session's port was typed back
+	local a p
+	((NT_SSH_IN)) || return 0
+	p=${NT_SSH_PORT:-${SSHD_PORTS%% *}} p=${p:-22}
+	printf '\n  %s! You are connected over SSH%s (%s → port %s). %s\n' "$YE" "$R" "${NT_SSH_FROM:-from an address sudo hides}" "$p" "${1:-A backup without an allow rule for it cuts this session.}"
+	ask_name a "  Type the port number to go on (anything else cancels): " "$p"
+	[[ $a == "$p" ]]
 }
 
-deny_model() { # F_* -> EVO_DENY / EVO_POS for the guard (a deny / reject being added)
+same_ports() { # a b : 0 when both name the same ports, in any order
+	local x IFS=,
+	[[ ${#1} == "${#2}" ]] || return 1
+	for x in $1; do [[ ",$2," == *",$x,"* ]] || return 1; done
+}
+
+deny_model() { # [rule that goes] : F_* -> EVO_ADD … for the guard (a rule being added)
+	local ports=$F_PORTS k p=$F_PROTO v6=0
 	ev_clear
-	[[ $F_DIR == in && ($F_ACT == deny || $F_ACT == reject) ]] || return 0
-	local ports=$F_PORTS
 	[[ $ports == any ]] && ports=""
-	EVO_DENY="$F_PROTO|$ports|$F_SRC|"
-	EVO_POS=-1
+	EVO_ADD="$F_PROTO|$ports|$F_SRC|$F_DIR"
+	case $F_ACT in deny | reject) EVO_ACT=deny ;; *) EVO_ACT=allow ;; esac
 	case $BK in
 	nft) catch_of "$NFT_T" && EVO_POS=$CI ;;
-	iptables) catch_of INPUT 0 && EVO_POS=$CI ;;
+	iptables)
+		[[ $NT_SSH_FROM == *:* && $NT_SSH_FROM != ::ffff:* ]] && v6=1
+		catch_of INPUT "$v6" && EVO_POS=$CI
+		;;
+	ufw)
+		# A rule that differs only in what it does is replaced, where it stands.
+		[[ $p == any && -n $ports ]] && p=tcp
+		for ((k = 0; k < ${#U_ID[@]}; k++)); do
+			[[ $k != "${1:-}" && ${U_DIR[$k]} == "$F_DIR" && ${U_PROTO[$k]} == "$p" && -z ${U_IF[$k]} && ${U_CMT[$k]} != "app: "* ]] || continue
+			same_ports "${U_PORTS[$k]}" "$ports" || continue
+			if any_src "$F_SRC"; then
+				any_src "${U_SRC[$k]}" || continue
+			else nt_in_net "$F_SRC" "${U_SRC[$k]}" && nt_in_net "${U_SRC[$k]}" "$F_SRC" || continue; fi
+			EVO_POS=$k
+			break
+		done
+		;;
 	esac
+	return 0
 }
 
 do_add() { # i
@@ -3315,7 +3542,7 @@ do_delete() { # d
 		((n > 1)) && printf '  %s%s rules share this name and match; all of them go.%s\n' "$YE" "$n" "$R"
 	fi
 	ev_clear
-	EVO_SKIP=$i
+	EVO_SKIP=$i EVO_SKIP2=$DEL_TWIN
 	if ! guard; then
 		ev_clear
 		term_close "cancelled: it would cut your SSH session" "$YE"
@@ -3393,7 +3620,7 @@ do_edit() { # e : delete + add (Windows: set rule … new …)
 		}
 		[[ $BK == ufw ]] && printf '  %sufw appends the new version at the end of the list.%s\n' "$DI" "$R"
 	fi
-	deny_model
+	deny_model "$i"
 	EVO_SKIP=$i
 	if ! guard; then
 		ev_clear
@@ -3467,10 +3694,15 @@ do_fw() { # the firewall on/off (safe apply)
 	term_open "Turn the firewall $v — $BKL"
 	ev_clear
 	EVO_ON=$v
+	if [[ $v == on && $BK == nft ]] && ! ssh_ack "The service loads its own rules (/etc/nftables.conf); without an allow rule for it there, they cut this session."; then
+		ev_clear
+		term_close "cancelled: it may cut your SSH session" "$YE"
+		return
+	fi
 	if [[ $v == on ]]; then
 
 		local sp=${NT_SSH_PORT:-${SSHD_PORTS%% *}} from=""
-		((NT_SSH)) && from=$NT_SSH_FROM
+		((NT_SSH_IN)) && from=$NT_SSH_FROM
 		ssh_eval "$sp" "$from"
 		if [[ $EVR == deny ]]; then
 			printf '  %sWith the current rules, SSH (port %s) would be blocked once it is on.%s\n' "$YE" "$sp" "$R"
@@ -3523,7 +3755,7 @@ status_enter() { # Enter / t on a status row
 			return
 		fi
 		ev_clear
-		[[ $d == in ]] && EVO_POL=$PCH
+		if [[ $d == in ]]; then EVO_POL=$PCH; elif [[ $PCH != allow ]]; then EVO_OPOL=$PCH; fi
 		if ! guard; then
 			ev_clear
 			term_close "cancelled: it would cut your SSH session" "$YE"
@@ -3547,10 +3779,10 @@ status_enter() { # Enter / t on a status row
 	zone:*)
 		need_write || return
 		bin_of firewall-cmd
-		local z=${k#zone:} t
+		local z=${k#zone:} t p
 		term_open "Zone target — $z"
 		ask a "  target: (d)efault (reject) · d(r)op · (a)ccept " d
-		case $a in [aA]*) t=ACCEPT ;; [rR]*) t=DROP ;; [dD]*) t=default ;; *)
+		case $a in [aA]*) t=ACCEPT p=allow ;; [rR]*) t=DROP p=deny ;; [dD]*) t=default p=reject ;; *)
 			term_close "cancelled"
 			return
 			;;
@@ -3558,6 +3790,12 @@ status_enter() { # Enter / t on a status row
 		PLAN=()
 		pl R "$BN" --permanent "--zone=$z" "--set-target=$t"
 		pl R "$BN" --reload
+		ev_clear
+		EVO_POL=$p EVO_ZONE=$z
+		if ! guard; then
+			term_close "cancelled: it would cut your SSH session" "$YE"
+			return
+		fi
 		apply_change "zone $z target $t" 1
 		;;
 	stealth | blockall)
@@ -3597,6 +3835,8 @@ status_enter() { # Enter / t on a status row
 	guard)
 		if ((NT_SSH)); then
 			toast "changes that would block $NT_SSH_FROM → :$NT_SSH_PORT need the port typed back" "$MU"
+		elif ((NT_SSH_IN)); then
+			toast "you came in over SSH: changes that would close an sshd port need it typed back" "$MU"
 		else
 			toast "local session: the guard warns when sshd would become unreachable" "$MU"
 		fi
@@ -3636,6 +3876,11 @@ do_logging() {
 		;;
 	esac
 	term_open "Logging $v"
+	ev_clear
+	if [[ $BK == firewalld ]] && ! guard; then # it reloads
+		term_close "cancelled: it would cut your SSH session" "$YE"
+		return
+	fi
 	apply_change "logging $v" 0
 }
 
@@ -3871,6 +4116,11 @@ do_apply_preset() { # Enter on PRESETS
 	done
 	if ((n == 0)); then
 		term_close "${PR_NAME[$i]}: everything is already in place" "$GR"
+		return
+	fi
+	ev_clear
+	if [[ $BK == firewalld ]] && ((! deny)) && ! guard; then # it reloads
+		term_close "cancelled: it would cut your SSH session" "$YE"
 		return
 	fi
 	apply_change "preset ${PR_NAME[$i]} applied" "$deny"

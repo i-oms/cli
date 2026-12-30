@@ -68,6 +68,16 @@ fr_act() { # one frame of an action screen: the first key read ends the subshell
 			PB_FN=fr_block PB_HINT="w filter · o order · x expand · c count" PB_NOTE="one condition only, without \";\""
 			act_view "Rows — frame-fixture"
 			;;
+		actfind | actfindnone)
+			FN_TEXT="frame-default.example.com and a long text to look for in every tool"
+			FN_NOTE="logs not searched: no answer in 20s · health not searched: no answer in 20s"
+			if [[ $FR_ACT == actfind ]]; then
+				for ((i = 0; i < 60; i++)); do
+					FN_T+=("a-tool-with-a-long-name") FN_S+=("a sheet with a long name") FN_R+=("row $i · フレーム · a row that is wider than the narrowest window allows, and wider than most: $SCRATCH/$SCRATCH/$SCRATCH")
+				done
+			fi
+			find_pick
+			;;
 		actpick) ACT_PF="" pick_file ACT_PF "$ROOT" '*.md' ;;
 		esac
 	)
@@ -77,7 +87,7 @@ frames_states() {
 	# No busy state: the dispatcher has no background job (the toast covers
 	# the status line). The full sweep adds the scrolled and broken rows.
 	printf '%s\n' list remote remoteprod help settings setnotify search noresults toast update compact smallfull tiny groupdata other groupsearch \
-		actinput actyesno actform actview actblocks actpick
+		actinput actyesno actform actview actblocks actpick actfind actfindnone
 	((FR_QUICK)) && return 0
 	printf '%s\n' end missing
 }

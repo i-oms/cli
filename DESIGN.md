@@ -607,6 +607,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `i`                                 | install                                                                                                                            |
 | `u`                                 | uninstall (confirmed) — the dispatcher uses it for its own launcher command                                                        |
 | `L`                                 | dispatcher: the action log (the last commands it and the tools ran)                                                                |
+| `f`                                 | dispatcher: find a text in the lists of every tool; `Enter` opens the tool with that search                                        |
 | `c`                                 | clear cache (confirmed)                                                                                                            |
 | `r`                                 | refresh state                                                                                                                      |
 | `=` / `,`                           | sheet tools: sort by the next column / reverse (or click a heading; §5 "Sorting")                                                  |

@@ -22,6 +22,7 @@ Everything beyond the [README](../README.md): the full key map, installer option
 | <kbd>/</kbd>                                                           | search (<kbd>Enter</kbd> keeps the query, <kbd>Esc</kbd> clears)                                         |
 | <kbd>=</kbd> <kbd>,</kbd>                                              | sort the list by the next column · reverse (or click a heading)                                          |
 | <kbd>s</kbd>                                                           | settings                                                                                                 |
+| <kbd>f</kbd>                                                           | find a text in the lists of every tool; <kbd>Enter</kbd> opens the tool there                           |
 | <kbd>L</kbd>                                                           | action log: the last commands that were run                                                              |
 | <kbd>r</kbd>                                                           | rescan `tools/`                                                                                          |
 | <kbd>u</kbd>                                                           | remove the `toolbox` command (asks first)                                                                |
@@ -241,6 +242,7 @@ toolbox disk --check --quiet || echo "look at the disks"
 | `fleet`    | a host is critical, or gives no answer                                                                 | a host has warnings                                                  | `FLEET_TMO=90` (seconds)                                                                                                    |
 | `updates`  | `UPD_SEC_CRIT` or more security updates                                                                | security updates, `UPD_WARN` or more updates, a restart waits, lists older than `UPD_STALE` days | `UPD_SEC_CRIT=20` `UPD_WARN=50` `UPD_STALE=14`                                                                              |
 | `system`   | swap over `SYS_SWAP_CRIT`, a sensor over its critical limit                                            | clock not in sync or off, a restart waits, swap, file handles or a sensor high                   | `SYS_NTP_MS=500` `SYS_REBOOT_DAYS=7` `SYS_SWAP_WARN=60` `SYS_SWAP_CRIT=90` `SYS_FILES_WARN=80`                              |
+| `map` | | a site whose target nobody listens on, a port open to the network with nothing in front, an unused certificate, a database without a backup job, a name that resolves elsewhere | `MAP_DIRECT="22 80 443"` `MAP_ADDR=` `MAP_DNS=1` `MAP_TIMEOUT=60` |
 | `metrics` | a volume that is full within `MET_FULL_CRIT` days | a volume that is full within `MET_FULL_WARN` days, a recorder that stopped, CPU, memory or stolen CPU time high for `MET_SUSTAIN` minutes | `MET_FULL_WARN=14` `MET_FULL_CRIT=3` `MET_CPU_WARN=90` `MET_MEM_WARN=95` `MET_STEAL_WARN=10` `MET_SUSTAIN=15` |
 | `security` | sshd that accepts empty passwords, fail2ban stopped, a jail that should run and does not, files AIDE found changed | a score below the limit, root login with a password, a new SUID program, a file scan older than `SEC_SCAN_DAYS`, many SELinux / AppArmor denials in an hour | `SEC_SCORE_MIN=60` `SEC_MAC_WARN=50` `SEC_SCAN_DAYS=30` |
 | `storage`  | a disk that says it fails, a degraded array, a full thin pool or snapshot, a volume that became read-only, a share without an answer | an error counter that rises, unreadable sectors, an old scrub, an fstab line that is not mounted | `STO_SCRUB_DAYS=40` `STO_RISE_DAYS=30` `STO_THIN_WARN=80` `STO_THIN_CRIT=95` |
@@ -327,6 +329,29 @@ argument. It is kept in `notify.conf` in the toolbox folder; on Linux and macOS
 the toolbox refuses the file when other users can read it. Addresses must be
 `https://` (plain `http://` only for this machine), and certificates are always
 checked.
+
+## Search everything
+
+`toolbox find` looks for a text in the lists of every tool: who uses a port, where a
+domain is set up, what belongs to a user.
+
+```sh
+toolbox find 5432                  # ports, containers, firewall rules, connections, ...
+toolbox find shop.example.com
+toolbox find "port 5432" ports     # only in the tools named
+toolbox @web1,web2 find deploy     # on other machines
+toolbox find --json 5432
+```
+
+In the toolbox screen press <kbd>f</kbd>, type the text, and <kbd>Enter</kbd> on a row
+opens its tool with the text in the search bar. Upper and lower case are the same.
+
+- Only what the tools list is searched, not the content of files or logs.
+- Each tool gets 20 seconds, on Windows 45 (`FIND_TIMEOUT`); one that did not answer is
+  named. A search takes a few seconds on Linux and most of a minute on Windows.
+- `map` repeats what other tools show, so it is searched only when you name it.
+- The exit code is 0 when something was found, 1 when not, and 3 when nothing was found
+  but a tool did not answer.
 
 ## Action log
 

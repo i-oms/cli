@@ -14,7 +14,7 @@ if [ -n "${1:-}" ] && [ -n "${2:-}" ]; then
 		local f l v
 		case $1 in
 		"")
-			TBW="list doctor notify log completion install uninstall update version help --dry-run --read-only"
+			TBW="list doctor notify find log completion install uninstall update version help --dry-run --read-only"
 			for f in "$_toolbox_root"/tools/*/tool.conf; do
 				[ -r "$f" ] || continue
 				f=${f%/tool.conf}
@@ -23,6 +23,7 @@ if [ -n "${1:-}" ] && [ -n "${2:-}" ]; then
 			;;
 		list | ls) TBW="--json" ;;
 		log | version | help) TBW="" ;;
+		find) TBW="--json --help" ;;
 		notify) TBW="list add test send remove" ;;
 		doctor)
 			_toolbox_words ""

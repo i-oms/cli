@@ -632,12 +632,12 @@ sc_win_sched() { # expr -> SC_WARGS ; 1 + SC_WERR when Task Scheduler cannot exp
 	return 1
 }
 
-sc_win_tr() { # file note script args... -> SC_WIN (+ SC_LAUNCHER) ; 1 when too long even so
+sc_win_tr() { # file note script args... -> SC_WIN (+ SC_LAUNCHER) ; 1 when too long even so (SC_WIN_MAX, for a caller that adds to it)
 	local f=$1 note=$2 a
 	shift 2
 	SC_LAUNCHER=""
 	sc_cmd "$@"
-	((${#SC_WIN} > 255)) || return 0
+	((${#SC_WIN} > ${SC_WIN_MAX:-255})) || return 0
 	mkdir -p -- "${f%/*}" || return 1
 	{
 		printf '#!/usr/bin/env bash\n# %s\n' "$note"
@@ -652,7 +652,7 @@ sc_win_tr() { # file note script args... -> SC_WIN (+ SC_LAUNCHER) ; 1 when too 
 	} >"$f" || return 1
 	SC_LAUNCHER=$f
 	sc_cmd "$f"
-	((${#SC_WIN} <= 255))
+	((${#SC_WIN} <= ${SC_WIN_MAX:-255}))
 }
 
 sc_unwin() { # path -> SC_UW ; on Windows C:\x or C:/x becomes /c/x (fork-free)

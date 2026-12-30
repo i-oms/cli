@@ -9,6 +9,14 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`map`**, a new tool: how the machine is wired, from the domain over nginx and the port
+  to the container or service and its database. It lists what leads nowhere: a site whose
+  target nobody listens on, a port open to the network with nothing in front, a
+  certificate no site uses, a database without a backup job, a name that resolves
+  elsewhere. `map --check` for cron, `map --dot` for a Graphviz diagram.
+- **`toolbox find TEXT`** searches the lists of every tool at once: a port, a domain, a
+  user. In the toolbox press `f`; `Enter` opens the tool with that search.
+- `nginx --list --json` has the tables `servers` (one row per server block) and `upstreams`.
 - **`metrics`**, a new tool: CPU, memory, volumes, disks and network over a day, a
   week and a month, "volume full in N days", and what was running at 03:12. Cron or
   Task Scheduler records one sample a minute; export as CSV or for Prometheus.
@@ -42,21 +50,21 @@ Notable user-facing changes. Format follows
   exit code is the command's. The list is in the user guide.
 - **Dry run and read-only mode.** `toolbox --dry-run` (before or after any
   command) shows and logs each change without making it; `--read-only`, or
-  `readonly=1` in `settings.conf`, refuses changes. Works in all 29 tools, in
+  `readonly=1` in `settings.conf`, refuses changes. Works in all 30 tools, in
   `backup --run` and in `install`, `uninstall`, `update` and `notify`.
 - **Notify channels in the toolbox settings** (`s`, the `Notify` row): list,
   add, test and remove them without the command line.
 - **`check-gate.sh`** fails when a tool changes something without asking the
   dry-run gate. `check.sh` runs it.
 - **JSON output.** `toolbox <tool> --list --json` prints a tool's facts as one
-  JSON object, in all 29 tools; `toolbox list --json` lists the tools, and
+  JSON object, in all 30 tools; `toolbox list --json` lists the tools, and
   `health` takes `--json` with `--check` and `--report` too.
 - **Action log.** The commands the toolbox runs to change something are kept in
   `actions.log`, with secrets masked: `toolbox log [N]`, or `L` in the toolbox
   screen. `TOOLBOX_NO_LOG=1` turns it off.
 - **Tab completion** for bash and zsh. `toolbox install` sets it up (run it
   again on an existing install); `toolbox completion bash|zsh` prints the line.
-- **`--check` in 20 tools** for cron and monitoring: prints only problems and
+- **`--check` in 21 tools** for cron and monitoring: prints only problems and
   exits 0 ok, 1 warning, 2 critical or 3 unknown. Takes names, `--quiet`,
   `--json` and `--notify CHANNEL`. The thresholds are in the user guide. Tools
   with nothing to check now exit 3 for `--check` (they printed the list).
@@ -143,6 +151,18 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- `firewall`: the first `deny` on a machine without any nftables or iptables rules now
+  asks before it cuts your SSH session, like every later one.
+- `firewall` and `vpn` assume the worst when a session came in over SSH but `sudo` or `su`
+  hides from where: they ask for the port or the name.
+- `firewall` asks in more cases that can cut your SSH session: a ufw rule that replaces
+  the allow, IPv6 policies, firewalld zones and rules that only exist until a reload,
+  outgoing policies, and starting the nftables service.
+- `vpn` asks before a tunnel goes up, or an edited one is applied, when that can take the
+  way back to your SSH session, and sees that a session came through the tunnel also when
+  it was opened to another address of the server.
+- `firewall`: rules can be added and deleted again in an nftables table that has a named set.
+- `cron` and `db` no longer leave an empty folder in `/tmp` after `--list` and `--check`.
 - `sudo`, `su` and `doas` no longer hide the SSH session from the lockout guards
   of firewall, vpn, services, ports and users.
 - `backup --verify JOB SNAPSHOT` takes the name `--list` shows, and a wrong name is
