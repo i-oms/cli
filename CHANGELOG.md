@@ -16,6 +16,10 @@ Notable user-facing changes. Format follows
   elsewhere. `map --check` for cron, `map --dot` for a Graphviz diagram.
 - **`toolbox find TEXT`** searches the lists of every tool at once: a port, a domain, a
   user. In the toolbox press `f`; `Enter` opens the tool with that search.
+- **`toolbox report`** describes the whole machine as Markdown, one HTML page or JSON, with
+  secrets masked. `report --accept` keeps the state as the baseline and `report --diff`
+  says what was added, removed or changed since: a port, a firewall rule, an account, a
+  job. `health` has the check `drift` for it (`a` accepts the changes).
 - `nginx --list --json` has the tables `servers` (one row per server block) and `upstreams`.
 - **`metrics`**, a new tool: CPU, memory, volumes, disks and network over a day, a
   week and a month, "volume full in N days", and what was running at 03:12. Cron or
@@ -161,6 +165,11 @@ Notable user-facing changes. Format follows
 - `vpn` asks before a tunnel goes up, or an edited one is applied, when that can take the
   way back to your SSH session, and sees that a session came through the tunnel also when
   it was opened to another address of the server.
+- `firewall`: a rule with a condition the tool does not know (a source port, a set, a
+  negation) no longer counts as "accepts everything" when it judges whether you stay
+  connected; the lists say "unknown" for it. The guard also sees IPv6 sessions with
+  `IPV6=no` in ufw, Windows rules that share a name, and every sshd port. Without root it
+  no longer says "the firewall is off".
 - `firewall`: rules can be added and deleted again in an nftables table that has a named set.
 - `cron` and `db` no longer leave an empty folder in `/tmp` after `--list` and `--check`.
 - `sudo`, `su` and `doas` no longer hide the SSH session from the lockout guards
@@ -210,6 +219,8 @@ Notable user-facing changes. Format follows
 
 ### Security
 
+- The action log also masks the passwords of `mysql -pSECRET`, `sshpass -p` and
+  `redis-cli -a`.
 - **`db`, `backup`: temp files inside a database container get a random
   name** (`mktemp`), not `/tmp/.dbtool.<pid>` or a fixed name that another
   process in the container could plant as a link first. Images without

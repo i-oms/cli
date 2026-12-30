@@ -163,7 +163,8 @@ A dependency-free Bash **toolbox** for terminal utilities.
   `lib/files.sh` (`wf_*`, changing a system file: whole new content, backup,
   replace) and `lib/rows.sh` (`rw_*`, the one row model of tools whose sheets
   show a value, a judgement and a note; system, storage, security, metrics and map) and `lib/notify.sh` (`nt_*`, sending
-  alerts to the channels in the git-ignored `notify.conf`; dispatcher, health).
+  alerts to the channels in the git-ignored `notify.conf`; dispatcher, health)
+  and `lib/report.sh` (`rp_*`, the machine report and its comparison; `cli.sh report`).
 
 There is no build step, no package manager, no test framework, and no runtime
 other than Bash (plus `node`/`npm` on the host for the agents tool's job, not
@@ -339,6 +340,7 @@ cli/
 │   ├── pkgs.sh             pk_*: pending updates per package manager, security marks, restart needed (updates, health)
 │   ├── files.sh            wf_*: write a system file with a backup, diff, list of backups (system, storage, security)
 │   ├── rows.sh             rw_*: scan rows, facts and findings; list, --list, --json, --check from them (system, storage, security, metrics, map)
+│   ├── report.sh          rp_*: which rows describe the machine (RP_SPEC), the report pages, the comparison (cli.sh report)
 │   ├── undo.sh             un_*: the undo timer of a risky change, "keep it?" (firewall, system, security)
 │   ├── util.sh             ut_tmo command watchdog (db, net, logs, health, fleet), ut_clip clipboard (ssh, net, logs, vpn), UT_FLAT_AWK JSON flattener (runners, vpn, fleet), js_* JSON writer (every tool's `--list --json`), ut_lock (fleet, metrics)
 │   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (cron, backup, health, metrics; ssl removes its old job)

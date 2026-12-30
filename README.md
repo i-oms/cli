@@ -157,6 +157,7 @@ toolbox ssl --check         # problems only; exit 0 ok, 1 warning, 2 critical, 3
 toolbox services restart nginx # an action without the screen, same safety checks
 toolbox @web1 docker        # any of this on a machine you can ssh to, nothing to install
 toolbox find 5432           # a port, a name, an address: every tool that knows it
+toolbox report --diff       # what changed on this machine since you accepted its state
 toolbox log 50              # the last 50 commands the toolbox ran for you
 toolbox --dry-run           # show each change instead of making it (--read-only refuses it)
 toolbox ports --list --json # the same facts as --list, as one JSON object

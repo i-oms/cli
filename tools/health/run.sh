@@ -81,6 +81,7 @@ HL_TMO=${HEALTH_TMO:-12}
 HL_TAG=${HEALTH_TAG:-cli-toolbox-health-check}
 HL_FX=${HEALTH_FIXTURES:-}
 HL_BACKUP_STATE=${HEALTH_BACKUP_STATE:-$HL_ROOT/tools/backup/state}
+HL_REPORTS=${REPORT_DIR:-$HL_ROOT/state/snapshots} # `toolbox report`: "accepted" names the baseline
 HL_OS=""
 HL_NOW=0
 HL_TODAY=0
@@ -193,6 +194,7 @@ sshperms|SSH file modes|ssh|hi|1|-|n|lm|0|0|Your ~/.ssh folder and private keys 
 fail2ban|fail2ban|security|hi|1|-|f|l|0|0|fail2ban is installed but not running, so nothing blocks repeated failed logins.|The security tool's BANS sheet tests its settings (T) and shows its log (L); O opens the services tool to start it.
 dns|DNS resolution|net|hi|1|-|f|lmw|1|0|Whether a public name resolves (asks your resolver).|Check the resolvers on the net tool's DNS sheet.
 outbound|Outbound reachability|net|hi|1|-|f|lmw|1|0|Whether a TCP connection to the outside opens.|Check the route and the firewall (net tool).
+drift|Drift from baseline|-|hi|1|-|n|lmw|0|0|What was added, removed or changed on this machine since the report you accepted: ports, firewall rules, services, jobs, accounts, sites, containers.|Enter shows the changes. Undo what should not be there, or accept them with a.
 custom|Custom check|-|hi|1|-|f|lmw|0|1|Your own check from custom.conf.|See sheet 03 CUSTOM.
 EOF
 }
@@ -754,6 +756,27 @@ hl_tool_run() { # tool -> stdout: "level|name|text" per finding, then "Z"
 		END { print "Z" }'
 }
 
+hl_drift_ok() { # 0 when there is an accepted report to compare with
+	if [[ -n $HL_FX ]]; then
+		[[ -e $HL_FX/drift ]]
+		return
+	fi
+	[[ -n ${_UT_LIB_LOADED:-} && -r $HL_ROOT/cli.sh && -s $HL_REPORTS/accepted ]]
+}
+
+hl_drift_run() { # -> stdout: "C|change|title|name" and "N|title|why" lines, then "Z"
+	local out
+	out=$(REPORT_DIR=$HL_REPORTS "$BASH" "$HL_ROOT/cli.sh" report --diff --json 2>/dev/null </dev/null)
+	case $? in 0 | 1 | 3) ;; *) return 1 ;; esac
+	[[ $out == "{"*"}" ]] || return 1
+	printf '%s\n' "$out" | LC_ALL=C awk "$UT_ROWS_AWK"'
+		function p(s) { gsub(/[|]/, "/", s); return s }
+		{ r = ut_row($0) }
+		r == 1 && UTB == "changes" { print "C|" J["change"] "|" p(J["title"]) "|" p(J["name"]) }
+		r == 1 && UTB == "not_compared" && J["new"] == "true" { print "N|" p(J["title"]) "|" p(J["why"]) }
+		END { print "Z" }'
+}
+
 hl_tool() { # tool -> TF_L TF_N TF_T, TF_MISS (a note when the tool gave no answer) ; 1 = health judges itself
 	local l n t end=0
 	TF_L=() TF_N=() TF_T=() TF_MISS=""
@@ -1283,6 +1306,8 @@ hl_start_common() {
 	hl_want backup && hl_tool_ok backup && hl_cap tool_backup hl_tool_run backup
 	hl_want docker && hl_have docker docker_ps && hl_tool_ok docker && hl_cap tool_docker hl_tool_run docker
 	hl_want tasks && hl_tool_ok cron && hl_cap tool_cron hl_tool_run cron
+	# It asks a dozen tools, so it gets more time than one probe.
+	hl_want drift && hl_drift_ok && HL_TMO=$((HL_TMO * 3)) hl_cap drift hl_drift_run
 	if [[ -n ${_PT_LIB_LOADED:-} ]] && { hl_want ports || hl_want sshd; }; then
 		hl_cap ports pt_collect
 	fi
@@ -2965,6 +2990,37 @@ hl_p_backup() { # the backup tool's findings + state/*.last: rc|epoch|when|secs|
 	((n)) || hl_m backup "" "" "none" "no backup job has run yet" n
 }
 
+hl_p_drift() { # what `toolbox report --diff` found
+	local k a b c n=0 end=0 txt="" miss=""
+	hl_drift_ok || {
+		hl_m drift "" "" "no baseline" "toolbox report --accept keeps the state of now as the baseline" n
+		return
+	}
+	if hl_out drift; then
+		while IFS='|' read -r k a b c; do
+			case ${k%$'\r'} in
+			C)
+				n=$((n + 1))
+				((n > 6)) || txt+="${txt:+, }$b: $c $a"
+				;;
+			N) miss+="${miss:+, }$a ($b)" ;;
+			Z) end=1 ;;
+			esac
+		done <"$HO"
+	fi
+	if ((!end)); then
+		hl_m drift "" "" "" "toolbox report --diff gave no answer" u
+		return
+	fi
+	((n > 6)) && txt+=", +$((n - 6)) more"
+	miss=${miss:+could not be read now: $miss}
+	if ((n)); then
+		hl_m drift "" "$n" "$n changed" "$txt${miss:+; $miss}"
+	elif [[ -n $miss ]]; then
+		hl_m drift "" 0 "not complete" "$miss" u
+	else hl_m drift "" 0 "no change" "as in the report you accepted"; fi
+}
+
 hl_p_net() {
 	local txt st ms
 	if hl_want dns; then
@@ -3143,6 +3199,7 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 	hl_want sshperms && hl_p_sshperms
 	hl_want docker && hl_p_docker
 	hl_want backup && hl_p_backup
+	hl_want drift && hl_p_drift
 	hl_p_net
 	hl_want custom && hl_p_custom
 	if [[ -z $HL_ONLY ]]; then
@@ -4361,6 +4418,8 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		PRIM=view
 		if ((GI >= IX_CAT)); then
 			PRIM="switch on"
+		elif [[ ${M_ID[$GI]} == drift ]]; then
+			PRIM="show the changes"
 		elif hl_kidx "${M_ID[$GI]}" && [[ ${K_OWNER[$KI]} != - ]]; then
 			PRIM="open ${K_OWNER[$KI]}"
 		fi
@@ -4824,7 +4883,10 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("R|re-run" "m|mute" "e|limits" "t|on/off" "v|view" "N|network" "A|auto" "f|security" "p|hidden") ;;
+	0)
+		KK=("R|re-run" "m|mute" "e|limits" "t|on/off" "v|view" "N|network" "A|auto" "f|security" "p|hidden")
+		sel_gi && ((GI < IX_CAT)) && [[ ${M_ID[$GI]} == drift ]] && KK=("a|accept" "${KK[@]}")
+		;;
 	1) KK=("t|on/off" "e|edit" "i|override" "m|mute" "d|remove" "E|file") ;;
 	2) KK=("i|new" "e|edit" "t|on/off" "d|remove" "T|confirm" "E|file" "v|view") ;;
 	3) KK=("v|report" "c|clear") ;;
@@ -4955,6 +5017,7 @@ draw_help() {
 		"               ${B}R${R} re-run one check ${DI}·${R} ${B}v${R} view ${DI}·${R} ${B}m${R} mute / unmute"
 		"               ${B}e${R} thresholds ${DI}·${R} ${B}t${R} check on/off ${DI}·${R} ${B}p${R} hidden rows"
 		"               ${B}N${R} network checks ${DI}·${R} ${B}A${R} auto-refresh ${DI}·${R} ${B}f${R} security"
+		"               ${B}a${R} accept the changes since the baseline"
 		"${A}checks${R}         ${B}t${R} on/off ${DI}·${R} ${B}e${R} thresholds ${DI}·${R} ${B}i${R} override one"
 		"               volume / job ${DI}·${R} ${B}m${R} mute ${DI}·${R} ${B}d${R} remove / reset"
 		"${A}custom${R}         ${B}i${R} new ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}d${R} remove"
@@ -5164,6 +5227,43 @@ do_report() { # the last recorded run, as --report prints it
 	# live results back with a rescan when they differ in time.
 	RET_SCAN=full
 	term_close
+}
+
+hl_report() { REPORT_DIR=$HL_REPORTS "$BASH" "$HL_ROOT/cli.sh" report "$@" </dev/null; }
+
+do_drift() { # Enter on the drift row
+	t_open "Changes since the baseline"
+	if hl_drift_ok; then page hl_report --diff; else say "no baseline yet: a keeps the state of now"; fi
+	term_close
+}
+
+do_accept() { # a : what is accepted is exactly the state that was shown
+	local new
+	if ! { ((SHEET == 0)) && sel_gi && ((GI < IX_CAT)) && [[ ${M_ID[$GI]} == drift ]]; }; then
+		not_here a "accepts the changes since the baseline (its row on sheet 01)"
+		return 0
+	fi
+	t_open "Accept this state as the baseline"
+	if ! gate "accept the state of now as the baseline"; then
+		term_close
+		return 0
+	fi
+	say "reading this machine…"
+	new=$(hl_report --snapshot 2>/dev/null)
+	if [[ ! $new =~ ^[0-9]+-[0-9]+$ ]]; then
+		term_close "the report could not be made: toolbox report --snapshot says why" "$RE"
+		return 0
+	fi
+	hl_drift_ok && page hl_report --diff "$(<"$HL_REPORTS/accepted")" "$new"
+	printf '\n'
+	if confirm_yes "  Is this right? Later comparisons start from here. [y/N] "; then
+		if hl_report --accept "$new" >/dev/null; then
+			RET_SCAN=drift
+			term_close "baseline accepted" "$GR"
+		else term_close "could not save it in $HL_REPORTS" "$RE"; fi
+	else
+		term_close "kept the old baseline"
+	fi
 }
 
 do_timeline() { # Enter on a history row
@@ -6206,6 +6306,8 @@ activate() { # Enter / o / second click
 	0)
 		if ((GI >= IX_CAT)); then
 			do_toggle
+		elif [[ ${M_ID[$GI]} == drift ]]; then
+			do_drift
 		elif hl_kidx "${M_ID[$GI]}" && [[ ${K_OWNER[$KI]} != - ]]; then
 			open_tool "${K_OWNER[$KI]}"
 		else
@@ -6249,6 +6351,7 @@ handle_ev() {
 	KEY:T) if ((SHEET == 4)); then hook_test; else do_trust; fi ;;
 	KEY:N) do_net ;;
 	KEY:A) do_auto ;;
+	KEY:a) do_accept ;;
 	KEY:c) do_clear ;;
 	KEY:f)
 		if ((SHEET)); then

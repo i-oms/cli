@@ -3625,9 +3625,14 @@ sheet_loop() { # the main loop: collect jobs, draw, read one event, act
 			if sheet_seek; then
 				seek=0
 			elif ! bg_busy; then
-				seek=0 QUERY=""
-				build_list
-				toast "“$START_QUERY” is not in a list here" "$YE"
+				seek=0
+				# `toolbox find "port 5432"` matches the name of a column too.
+				QUERY=${START_QUERY##* }
+				if [[ $QUERY == "$START_QUERY" ]] || ! sheet_seek; then
+					QUERY=""
+					build_list
+					toast "the search here finds no “$START_QUERY”" "$YE"
+				fi
 			fi
 		fi
 		((draw || FR_DIRTY)) && draw_due
@@ -3702,7 +3707,7 @@ act_secret() { # name : 0 when a variable, option or header of that name holds a
 }
 
 act_mask() { # text -> ACT_AM: one line, secrets as *** (fork-free)
-	local t=$1 w k v q="" hide=0 nc=0 sp
+	local t=$1 w k v q="" hide=0 nc=0 sp opt="" next=0 # opt: the letter these programs take a password after
 	ACT_AM=""
 	t=${t//[$'\n\r\t']/ }
 	((${#t} > 2000)) && t="${t:0:2000}…"
@@ -3720,6 +3725,7 @@ act_mask() { # text -> ACT_AM: one line, secrets as *** (fork-free)
 		t=""
 		;;
 	esac
+	case $t in *mysql* | *mariadb*) opt=p ;; *sshpass*) opt=p next=1 ;; *redis-cli*) opt=a next=1 ;; esac
 	while [[ -n $t ]]; do
 		w=${t%% *}
 		if [[ $w == "$t" ]]; then t="" sp=""; else t=${t#* } sp=" "; fi
@@ -3741,6 +3747,16 @@ act_mask() { # text -> ACT_AM: one line, secrets as *** (fork-free)
 				continue
 				;;
 			esac
+		fi
+		# [ ] and not [[ ]]: -P is a port
+		if [[ -n $opt && $w == -?* ]] && [ "${w:1:1}" = "$opt" ]; then
+			v=${w:2}
+			case $v in
+			"") hide=$next ;; # mysql asks for it then
+			\'* | \"*) [[ ${#v} -gt 1 && $v == *"${v:0:1}" ]] || q=${v:0:1} ;;
+			esac
+			[[ -z $v ]] || w="-$opt***"
+			((next)) && opt=""
 		fi
 		case $w in
 		*://*)
@@ -3767,7 +3783,7 @@ act_mask() { # text -> ACT_AM: one line, secrets as *** (fork-free)
 			fi
 			;;
 		*:) # a header: 'Authorization: Bearer x'
-			if act_secret "$w"; then
+			if [[ $w != *nopasswd: ]] && act_secret "$w"; then # sudoers: "NOPASSWD: ALL" is no secret
 				case $w in \'* | \"*) q=${w:0:1} ;; *) hide=1 ;; esac
 				[[ -n $q ]] && w+=" ***"
 			fi

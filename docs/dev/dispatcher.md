@@ -12,6 +12,7 @@ Moved unchanged from `AGENTS.md` §4; "§" numbers still refer to
 | `./cli.sh doctor [TOOL]`                            | the toolbox itself (bash, terminal, writable) and each tool's `needs=` programs, found or missing on `PATH`, and the install command for apt, dnf, apk, pacman, zypper, brew or winget (`DOCTOR_PKGS`) | 0, 1 toolbox problem, 2 bad argument               |
 | `./cli.sh notify [list\|add\|test\|send\|remove]`   | the channels of `lib/notify.sh`; targets and tokens come from a prompt or stdin, never from argv                                                                                                       | 0, 1 failed, 2 bad argument or unknown channel     |
 | `./cli.sh find [--json] TEXT [TOOL…]`               | the rows of every `--list --json` that hold `TEXT` (see "Search")                                                                                                                                      | 0, 1 not found, 2 bad argument, 3 not found but a tool did not answer|
+| `./cli.sh report [--md\|--html\|--json] [--out FILE]`, `--snapshot`, `--snapshots`, `--accept [NAME]`, `--diff [--json] [OLD [NEW]]` | describes the machine and says what changed since the accepted snapshot (see "Report") |
 | `./cli.sh log [N]`                                  | the newest `N` (30) lines of the action log                                                                                                                                                            | 0, 2 bad argument                                  |
 | `./cli.sh completion bash\|zsh [NAME]`              | prints the profile line that turns on Tab completion                                                                                                                                                   | 0, 2 bad argument                                  |
 | `./cli.sh help` / `-h` / `--help`                   | usage only                                                                                                                                                                                             | 0                                                  |
@@ -168,7 +169,7 @@ the tool's exit status is the dispatcher's; the TUI path runs it as a child
 (see above).
 
 **Reserved names:** `list`, `ls`, `help`, `-h`, `--help`, `install`, `uninstall`,
-`update`, `version`, `-v`, `--version`, `log`, `find`, `completion`, `doctor`, `notify`. A tool folder with one of these names, or one
+`update`, `version`, `-v`, `--version`, `log`, `find`, `report`, `completion`, `doctor`, `notify`. A tool folder with one of these names, or one
 that starts with `@`, can never be dispatched.
 
 **Search.** `cmd_find` runs `--list --json` of every tool, eight at a time
@@ -180,6 +181,29 @@ is left out unless named (`FIND_SKIP`: it runs nine others again), and so are ro
 `TOOLBOX_FIND_OUT=FILE`, shows the rows (`find_pick`) and opens the tool with
 `TOOLBOX_SEARCH=TEXT`; `sheet_loop` in `lib/tui.sh` puts that in the search bar and goes
 to the first sheet with a match (`sheet_seek`).
+
+**Report.** `cmd_report` asks the tools named in `RP_SPEC` (`lib/report.sh`) for
+`--list --json` (`ask_tools`, shared with the search; `REPORT_TIMEOUT`, 60 s each) and
+writes one `js_*` file: the head, one table per id, and `not_read`. The Markdown and
+HTML pages and `--diff` are made from such files only.
+
+- **`RP_SPEC` is the one place** that says which tables and columns count: `*` is part of
+  a row's name, `!` a change of it is reported, `~` the same but not when one side is
+  empty, no mark = shown only. **What moves by itself (sizes, PIDs, last runs) must stay
+  without a mark**, else every comparison reports it. Rows that come and go by themselves
+  are left out in `RP_PICK_AWK` (fail2ban's own rules, high UDP ports and mDNS, a login's services).
+- **What could not be read is never "removed":** a tool without an answer, or one that says
+  it needs root, puts its tables in `not_read`, and `--diff` leaves them out on both sides.
+  Tables that depend on the account are left out when two accounts took the reports.
+- **Secrets:** every text goes through `act_mask` before it is written, so snapshots hold
+  none either. A new secret pattern belongs there, not here.
+- **Files:** `state/snapshots/YYYYMMDD-HHMMSS.json` (git-ignored, mode 600 in a 700 folder;
+  `REPORT_DIR` moves it), the newest 30 and always the accepted one, whose name is in
+  `accepted`. `--diff` ends with 0 no change, 1 changes, 2 wrong use, 3 something that was
+  read before could not be read now.
+- **Remote:** `@host report` runs there and keeps its snapshots there; `--out` names a file
+  on this machine.
+- `health` runs `report --diff --json` for its `drift` check.
 
 **Remote.** `cmd_remote` (`rt_*` in `cli.sh`) runs a command on another machine
 with nothing installed there; it needs `sh`, `bash`, `tar`, `gzip` and `mktemp`.

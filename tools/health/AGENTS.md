@@ -80,6 +80,12 @@ certbot `live/*/cert.pem` and acme.sh certificates through two `openssl`
 starts for all of them, `sshd_config`, and the backup tool's
 `state/*.last`.
 
+**Drift.** The check `drift` runs `cli.sh report --diff --json` (`hl_drift_run`, three
+times `HL_TMO`) when `state/snapshots/accepted` names a baseline, else its row is "not
+applicable". Something that could be read before and cannot now is unknown, not a change.
+`Enter` shows the comparison; `a` takes a new snapshot, shows its difference and accepts
+exactly that one.
+
 **The tools' own checks.** For `backup`, `certs`, `docker` and `tasks` health
 also runs `tools/<backup|ssl|docker|cron>/run.sh --check --json` (read-only) as
 one more probe (`hl_tool_run`; `hl_tool` parses it). The tool decides the state,

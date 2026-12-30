@@ -22,7 +22,7 @@ fr_fw_reset() {
 	VARS=""
 	T_KEY=() T_LBL=() T_VAL=() T_CODE=() T_HINT=()
 	U_ID=() U_ACT=() U_DIR=() U_PROTO=() U_PORTS=() U_SRC=() U_IF=() U_CMT=()
-	U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=()
+	U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=()
 	H_KEY=() H_HOOK=() H_POL=()
 	X_PROTO=() X_PORT=() X_ADDRS=() X_NAME=() X_PID=() X_SC=() X_LC=() X_SVCS=()
 	E_PORT=() E_PROTO=() E_NAME=() E_VERD=() E_CODE=() E_RULE=() E_LI=() E_WHY=()
@@ -32,7 +32,7 @@ fr_fw_reset() {
 	BK=pending AVAIL="" ROOTOK=0 BINS=""
 	ADMIN=0
 	FW_ON="" POL_IN="" POL_OUT="" LOGV="" BK_NOTE="" NEED_ROOT=0
-	ZONE="" NFT_T="" NFT_TO="" PROFILE=""
+	ZONE="" NFT_T="" NFT_TO="" PROFILE="" PROF_OFF=0
 	SSHD_PORTS=22
 	POL_IN6="" POL_OUT6="" SES_ZONE="" RT_IDX=" " Z_KEY=() Z_POL=()
 	NT_SSH=0 NT_SSH_IN=0 NT_SSH_LADDR="" NT_SSH_FROM="" NT_SSH_PORT=""
@@ -99,8 +99,8 @@ EOF
 	return 0
 }
 
-# nftables: two base chains, rules with counters (the hit bars), a
-# catch-all drop at the end of input.
+# nftables: two base chains, rules with counters (the hit bars), an accept with a
+# condition nobody can judge (so 9100 is "unknown"), a catch-all drop at the end.
 fr_fw_nft() {
 	fr_fw_reset
 	scan_apply <<'EOF'
@@ -112,10 +112,12 @@ U|inet filter input 4|allow|in|any||any|ct|connection state|1|0|inet filter inpu
 U|inet filter input 5|allow|in|tcp|22|any|||1|0|inet filter input|0|1||tcp dport 22 counter packets 4120 bytes 301233 accept||
 U|inet filter input 6|allow|in|tcp|80-443|any|||1|0|inet filter input|0|1||tcp dport { 80, 443 } counter packets 51234 bytes 9912345 accept||
 U|inet filter input 7|deny|in|tcp|5432|any|||1|0|inet filter input|0|1||tcp dport 5432 counter packets 37 bytes 2220 drop||
+U|inet filter input 10|allow|in|any||any|||1|0|inet filter input|0|1||meta mark 0x00000001 accept|||1
 U|inet filter input 8|deny|in|any||any|||1|0|inet filter input|1|1||counter packets 1290 bytes 88000 drop||
 U|inet filter output 9|allow|out|tcp|443|any|||1|0|inet filter output|0|0||tcp dport 443 accept||
 L|tcp|4|0.0.0.0|22|900|sshd|root
 L|tcp|4|0.0.0.0|80|1234|nginx|www-data
+L|tcp|4|0.0.0.0|9100|1300|node_exporter|prom
 EOF
 	load_presets
 	rebuild
@@ -215,7 +217,7 @@ frames_apply() { # STATE
 	empty)
 		SHEET=1
 		U_ID=() U_ACT=() U_DIR=() U_PROTO=() U_PORTS=() U_SRC=() U_IF=() U_CMT=()
-		U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=()
+		U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=()
 		build_presets
 		;;
 	toast)

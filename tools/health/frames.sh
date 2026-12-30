@@ -91,6 +91,7 @@ M|ports||3|3 risky listeners|Bind them to 127.0.0.1 or block them in the firewal
 M|docker||0|0 problems|Read their logs in the docker tool.|
 M|backup|db|20|20h ago|Open the backup tool: read the log, run the job.|
 M|backup|files|170|170h ago|Open the backup tool: read the log, run the job.|c
+M|drift||2|2 changed|Listening ports: tcp · 8080 · 0.0.0.0 added, Accounts: deploy removed|
 M|backup|weekly|30|30h ago|Open the backup tool: read the log, run the job.|
 M|tasks||0|ok|Open the cron tool and read the job's log.|
 M|logins||24|24 failures|Normal on a public server; a burst is worth a look.|

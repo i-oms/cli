@@ -52,12 +52,20 @@ rules outside the active profile do not count either.
 connection get in": first match then policy (ufw, iptables), every input
 base chain of a matching family must accept (nft), block wins (Windows,
 firewalld rich rules approximated), block-all (macOS). Interface and
-connection-state rules never match a new packet from outside. The exposure
+connection-state rules never match a new packet from outside. Every parser sets
+`U_UNK` for a match word it does not know (a mark, a set, a destination, "not", …;
+2 = only a source port; ICMP is a protocol of its own instead). Such a rule decides
+nothing: `fw_eval` passes it and leaves its index in `EVA` (it may let in) or `EVD`
+(it may stop), so an exposure or session that hangs on it is "unknown", never
+allowed. **A parser that learns a new match word must either model it or keep the
+flag.** It cannot be edited in the form, and is not what a preset looks for. Without
+root every exposure is "unknown". The exposure
 sheet evaluates each listener (`lib/ports.sh`) as its own program (Windows
 program/service rules), shadowed rules are flagged ("never reached: an
 earlier rule decides first"), and the lockout guard evaluates the pending
 change through overrides: `EVO_ON` (on/off), `EVO_POL` (policy), `EVO_SKIP`
-(a deleted rule; `EVO_SKIP2` its IPv6 twin), `EVO_ADD` + `EVO_ACT` + `EVO_POS`
+(a deleted rule; `EVO_SKIP2` others that go with it: the IPv6 twin, or on Windows
+every rule of that name, `same_name`), `EVO_EN` (Windows rules being turned on), `EVO_ADD` + `EVO_ACT` + `EVO_POS`
 (a rule being added, what it does and the position where it will land; ufw replaces a
 rule that differs only in its action, so there it is that rule's place), `EVO_OPOL`
 (outgoing policy), `EVO_ZONE`, `EVO_RELOAD`. `as_now CMD` runs without them.
@@ -73,7 +81,10 @@ delete + add, previewed together.
 **Lockout guard and timed rollback.** `guard` compares "SSH reachable now"
 with "after the change" for the session in `SSH_CONNECTION` (Windows: as
 `sshd.exe`); a change that would cut it needs the port typed back. Turning
-the firewall on offers to add an allow for the SSH port first. A preset's
+the firewall on offers to add an allow for the SSH port first; the guard still looks
+after that. ufw with `IPV6=no` drops all IPv6 (`POL_IN6=closed`), so an IPv6 session
+is not allowed whatever the rules say. Windows: turning on the active profile goes
+through the guard (`PROF_OFF=1`: it does not filter now). A preset's
 deny rules go through `guard` too, each against today's rules (so a preset
 that allows SSH first may still ask; one typed port covers the whole preset).
 A restore cannot be modelled, so over SSH it always wants the port (`ssh_ack`).
@@ -81,9 +92,10 @@ A restore cannot be modelled, so over SSH it always wants the port (`ssh_ack`).
 `SSHD_PORTS` wants it typed. nft and iptables have no off switch: `fw_eval` judges a
 pending deny or policy there also when nothing exists yet.
 Over SSH "cannot tell" means ask (`change_cuts`): when the rules already do not
-explain the session (a rule with an interface, a connection state, a set, a jump),
+explain the session (a rule with an interface, a connection state, a condition, a jump),
 every change that could be what lets it in asks (`rule_may`), an unrelated port or
-source does not. An address nobody knows is judged as an IPv4 and an IPv6 one.
+source does not. A deny with a condition asks when the change removes the accept in
+front of it. An address nobody knows is judged as an IPv4 and an IPv6 one.
 iptables has its own IPv6 policy (`POL_IN6`). Answers count on nft and iptables: an
 outgoing policy or deny that would drop them asks (`out_pass`). Starting the nftables
 service always asks over SSH: its rules are in its own file. firewalld: only the zone

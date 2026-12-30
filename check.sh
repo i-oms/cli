@@ -216,6 +216,17 @@ else
 	show_fail "$SCRATCH/out"
 fi
 
+# The report of a fresh folder: made, compared with itself, valid as a page.
+REPORT_DIR=$SCRATCH/snap "$BASH_BIN" ./cli.sh report --accept >"$SCRATCH/out" 2>&1 &&
+	REPORT_DIR=$SCRATCH/snap "$BASH_BIN" ./cli.sh report --html --out "$SCRATCH/r.html" >>"$SCRATCH/out" 2>&1
+rc=$?
+if ((rc == 0)) && grep -q '^</html>' "$SCRATCH/r.html" && grep -q '"not_read":\[' "$SCRATCH"/snap/[0-9]*.json; then
+	ok "cli.sh report"
+else
+	bad "cli.sh report (exit $rc)"
+	show_fail "$SCRATCH/out"
+fi
+
 # --- Every tool: --help -----------------------------------------------------
 section "tool help"
 n=0

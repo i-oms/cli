@@ -211,6 +211,7 @@ Usage: ./cli.sh <command> [args...]
   doctor [TOOL]     which programs each tool needs, found or missing
   notify            channels for alerts (chat, phone, mail): list, add, test
   find TEXT [TOOL]  search the lists of every tool (a port, a name, an address)
+  report            describe this machine (--md, --html), or --diff: what changed
   log [N]           the last N commands the toolbox ran for you (default 30)
   completion SHELL  print the Tab completion line for bash or zsh
   version           print the version
@@ -770,8 +771,9 @@ find_usage() {
 	cat <<'EOF'
 Usage: ./cli.sh find [--json] TEXT [TOOL...]
 
-Looks for TEXT (upper or lower case) in the lists of every tool, or of the tools
-named. A row matches as it is printed: "port 5432" finds that port number.
+Runs `--list --json` of every tool, or of the tools named, and looks for TEXT
+(upper or lower case) in the rows. A row matches as it is printed: "port 5432"
+finds that port number.
 
   --json    the matches as JSON, with the tools that did not answer
 
@@ -808,7 +810,7 @@ ut_row($0) == 1 {
 	if (!index(tolower(all), want)) next
 	if (UTT == "proc" && all ~ /(cli\.sh|toolbox).* find /) next # this very search
 	gsub(/_/, " ", UTB)
-	printf "%s\t%s\t%s\n", UTT, UTB, row
+	printf "%s\t%s\t%s\n", ENVIRON["FIND_TOOL"], UTB, row
 }'
 
 find_worker() { # dir : take the next tool nobody has, until none is left
@@ -820,11 +822,29 @@ find_worker() { # dir : take the next tool nobody has, until none is left
 		{ : >"$d/$n.claim"; } 2>/dev/null || continue
 		f="${T_DIRS[$i]}/${T_ENTRIES[$i]}"
 		if [[ -x $f ]]; then cmd=("$f"); else cmd=(bash "$f"); fi
-		ut_cap "$d" "$n" "$FD_TMO" env DISK_TMO="${DISK_TMO:-5}" "${cmd[@]}" --list --json
+		ut_cap "$d" "$n" "$FD_TMO" env TMPDIR="$d/tmp" DISK_TMO="${DISK_TMO:-5}" "${cmd[@]}" --list --json
 		wait
 		[[ -t 2 ]] && printf '.' >&2
 	done
 	return 0
+}
+
+ask_tools() { # FD_I, FD_TMO : `--list --json` of these tools, into BG_DIR
+	local i
+	mkdir -p "$BG_DIR/tmp" # what a tool leaves when its time is up goes with BG_DIR
+	[[ -t 2 ]] && printf '  asking %s tools ' "${#FD_I[@]}" >&2
+	for ((i = 0; i < 8 && i < ${#FD_I[@]}; i++)); do find_worker "$BG_DIR" </dev/null & done
+	wait
+	[[ -t 2 ]] && printf '\r\e[K' >&2
+	return 0
+}
+
+tool_said() { # tool : 0 when ask_tools has its list, else WHY
+	local r=""
+	ut_rc "$BG_DIR" "$1"
+	{ IFS= read -r r || true; } <"$BG_DIR/$1"
+	if ((RCN == 124)); then WHY="no answer in ${FD_TMO}s"; elif [[ $r != '{"tool":'* ]]; then WHY="gave no list"; else return 0; fi
+	return 1
 }
 
 cmd_find() { # [--json] TEXT [TOOL…]
@@ -881,22 +901,14 @@ cmd_find() { # [--json] TEXT [TOOL…]
 		printf 'cli: cannot make a temporary folder\n' >&2
 		return 1
 	}
-	[[ -t 2 ]] && printf '  asking %s tools ' "${#FD_I[@]}" >&2
-	for ((i = 0; i < 8 && i < ${#FD_I[@]}; i++)); do find_worker "$BG_DIR" </dev/null & done
-	wait
-	[[ -t 2 ]] && printf '\r\e[K' >&2
+	ask_tools
 	: >"$BG_DIR/found"
 	for ((i = 0; i < TOTAL; i++)); do
 		n=${T_NAMES[$i]}
 		[[ -e $BG_DIR/$n.rc ]] || continue
-		ut_rc "$BG_DIR" "$n"
-		r=""
-		{ IFS= read -r r || true; } <"$BG_DIR/$n"
-		if ((RCN == 124)); then
-			miss+=("$n") why+=("no answer in ${FD_TMO}s")
-		elif [[ $r != '{"tool":'* ]]; then
-			miss+=("$n") why+=("gave no list")
-		elif ! FIND_TEXT=$text FIND_FULL=$json LC_ALL=C awk "$UT_ROWS_AWK$FIND_AWK" "$BG_DIR/$n" >>"$BG_DIR/found"; then
+		if ! tool_said "$n"; then
+			miss+=("$n") why+=("$WHY")
+		elif ! FIND_TOOL=$n FIND_TEXT=$text FIND_FULL=$json LC_ALL=C awk "$UT_ROWS_AWK$FIND_AWK" "$BG_DIR/$n" >>"$BG_DIR/found"; then
 			miss+=("$n") why+=("its list could not be read")
 		fi
 	done
@@ -922,6 +934,7 @@ cmd_find() { # [--json] TEXT [TOOL…]
 			printf '\n  %-*s  %-*s  %s\n' "$w1" TOOL "$w2" SHEET ROW
 			printf '  %-*s  %-*s  %s\n' "$w1" ---- "$w2" ----- ---
 			while IFS=$'\t' read -r t s r; do
+				ctl_clean s "$s"
 				ctl_clean r "$r"
 				printf '  %-*s  %-*s  %s\n' "$w1" "$t" "$w2" "$s" "$r"
 			done <"$BG_DIR/found"
@@ -963,6 +976,7 @@ find_ask() { # -> the results of a new text in FN_*; 1 when left without one
 			FN_NOTE+="${FN_NOTE:+ · }$s not searched: $r"
 		elif ((${#FN_T[@]} < FN_MAX)); then
 			ctl_clean r "$r"
+			ctl_clean s "$s"
 			FN_T+=("$t") FN_S+=("$s") FN_R+=("$r")
 		else FN_NOTE="only the first $FN_MAX rows"; fi
 	done <"$f"
@@ -1058,6 +1072,274 @@ find_screen() { # `f`
 		fi
 		rc=3
 	done
+}
+
+# --- Report (lib/report.sh, docs/dev/dispatcher.md "Report") --------------------
+# `toolbox report` describes the machine from what the tools list, --snapshot keeps
+# such a description and --diff says what changed since. Only the toolbox's own
+# files are written: nothing on the machine changes.
+RP_DIR=${REPORT_DIR:-$ROOT/state/snapshots}
+RP_KEEP=30
+
+report_usage() {
+	cat <<'EOF'
+Usage: ./cli.sh report [--md | --html | --json] [--out FILE]
+       ./cli.sh report --snapshot | --snapshots | --accept [NAME]
+       ./cli.sh report --diff [--json] [OLD [NEW]]
+
+Describes this machine: volumes, open ports, firewall, services, scheduled jobs,
+accounts and sudo, web sites, certificates, containers, databases, backup jobs,
+VPN. Secrets in commands are masked. Changes nothing.
+
+  --md             Markdown (the default)
+  --html           one static page, no scripts
+  --json           for programs; also what a snapshot is
+  --out FILE       write to FILE (readable by you only) and not to the screen
+
+  --snapshot       keep the state of now (the newest 30 stay)
+  --snapshots      list what is kept
+  --accept [NAME]  this state is right: later comparisons start from it
+                   (without NAME: the state of now)
+  --diff           what was added, removed or changed since the accepted snapshot
+                   (none accepted: the newest). OLD and NEW are names or files.
+
+Exit code of --diff: 0 no change, 1 changes, 2 wrong use, 3 no change found, but
+something that could be read before could not be read now.
+REPORT_TIMEOUT=60 is the time one tool gets, in seconds.
+EOF
+}
+
+rp_build() { # file : the report of now
+	local f=$1 i n out="$BG_DIR/pick" id="" k line t who IFS=$' \t\n'
+	local -a files=() c a
+	FD_I=() FD_TMO=${REPORT_TIMEOUT:-60}
+	[[ $FD_TMO =~ ^[1-9][0-9]{0,3}$ ]] || FD_TMO=60
+	for ((i = 0; i < TOTAL; i++)); do [[ $RP_TOOLS == *" ${T_NAMES[$i]} "* && ${T_OK[$i]} == 1 ]] && FD_I+=("$i"); done
+	ask_tools
+	for i in ${FD_I[@]+"${FD_I[@]}"}; do
+		n=${T_NAMES[$i]}
+		tool_said "$n" && files+=("$BG_DIR/$n") && continue
+		while IFS='|' read -r t _ id _; do [[ $t == "$n" ]] && printf '!%s%s%s%s%s%s\n' "$RP_FS" "$id" "$RP_FS" "$n" "$RP_FS" "$WHY"; done <<<"$RP_SPEC"
+	done >"$BG_DIR/lost"
+	((${#files[@]})) || files=(/dev/null)
+	rp_pick "${files[@]}" >"$out" || return 1
+	cat "$BG_DIR/lost" >>"$out"
+	who=$(id -un 2>/dev/null)
+	n=${HOSTNAME:-$(uname -n)}
+	{
+		js_open report
+		js_val host "$n" taken "$(date '+%Y-%m-%d %H:%M')" user "${who:-${USER:-unknown}}" toolbox "$TOOLBOX_VERSION"
+		id=""
+		while IFS=$RP_FS read -r -a c; do
+			if [[ ${c[0]} != "$id" ]]; then
+				id=${c[0]}
+				if [[ $id == '!' ]]; then js_table not_read; else
+					js_table "$id"
+					rp_cols "$id"
+				fi
+			fi
+			if [[ $id == '!' ]]; then
+				js_row id "${c[1]}" tool "${c[2]}" why "${c[3]:-}"
+				continue
+			fi
+			a=()
+			for ((k = 0; k < ${#RP_C[@]}; k++)); do
+				line=${c[k + 1]:-}
+				# A secret needs something in front of it: "-p x", "KEY=x", "user:x@host".
+				if [[ $line == *[\ =:@]* ]]; then
+					act_mask "$line"
+					line=$ACT_AM
+				fi
+				a+=("${RP_C[k]}" "$line")
+			done
+			js_row "${a[@]}"
+		done <"$out"
+		[[ $id == '!' ]] || js_table not_read
+		js_close
+	} >"$f"
+}
+
+rp_put() { # text-file target : readable by this account only, and never half written
+	(umask 077 && cat "$1" >"$2.$$") 2>/dev/null && mv -f -- "$2.$$" "$2" && return 0
+	rm -f -- "$2.$$" 2>/dev/null
+	printf 'cli: cannot write %s\n' "$2" >&2
+	return 1
+}
+
+rp_names() { # -> RP_N, the snapshots from old to new ; RP_ACC, the accepted one
+	local f
+	RP_N=() RP_ACC=""
+	for f in "$RP_DIR"/[0-9]*.json; do
+		[[ -f $f ]] || continue
+		f=${f##*/}
+		RP_N+=("${f%.json}")
+	done
+	[[ -r $RP_DIR/accepted ]] && { IFS= read -r RP_ACC <"$RP_DIR/accepted" || true; }
+	[[ -n $RP_ACC && -f $RP_DIR/$RP_ACC.json ]] || RP_ACC=""
+}
+
+rp_keep() { # -> RP_NEW, the name of a new snapshot of now
+	local i n
+	(umask 077 && mkdir -p -- "$RP_DIR") 2>/dev/null
+	if [[ ! -d $RP_DIR || ! -w $RP_DIR ]]; then
+		printf 'cli: cannot write in %s\n' "$RP_DIR" >&2
+		return 1
+	fi
+	rp_build "$BG_DIR/now" || return 1
+	RP_NEW=$(date '+%Y%m%d-%H%M%S')
+	rp_put "$BG_DIR/now" "$RP_DIR/$RP_NEW.json" || return 1
+	rp_names
+	n=$((${#RP_N[@]} - RP_KEEP))
+	for ((i = 0; i < n; i++)); do [[ ${RP_N[$i]} == "$RP_ACC" ]] || rm -f -- "${RP_DIR:?}/${RP_N[$i]:?}.json"; done
+}
+
+rp_file() { # name or file -> RP_F
+	RP_F=$1
+	[[ $1 =~ ^[0-9]+-[0-9]+$ && -f $RP_DIR/$1.json ]] && RP_F=$RP_DIR/$1.json
+	[[ -f $RP_F && -r $RP_F ]] && return 0
+	printf 'cli: no snapshot or file "%s" (toolbox report --snapshots)\n' "$1" >&2
+	return 1
+}
+
+rp_compare() { # json old new
+	local json=$1 a b="$BG_DIR/now" c id title name det n=0 new=0 last=""
+	rp_file "$2" || return 2
+	a=$RP_F
+	if [[ -n $3 ]]; then
+		rp_file "$3" || return 2
+		b=$RP_F
+	else rp_build "$b" || return 1; fi
+	if ! rp_diff "$a" "$b" >"$BG_DIR/diff"; then
+		printf 'cli: that is not a report file of this toolbox\n' >&2
+		return 2
+	fi
+	if ((json)); then
+		js_open report-diff
+		js_val old "${a##*/}" new "$([[ -n $3 ]] && printf '%s' "${b##*/}")"
+		js_table changes
+		while IFS=$RP_FS read -r c id title name det; do
+			[[ $c == '!' ]] && continue
+			case $c in +) c=added ;; -) c=removed ;; *) c=changed ;; esac
+			js_row change "$c" table "$id" title "$title" name "$name" detail "$det"
+		done <"$BG_DIR/diff"
+		js_table not_compared
+	fi
+	while IFS=$RP_FS read -r c id title name det; do
+		if [[ $c == '!' ]]; then # name = why, det = "new" when it could be read before
+			[[ $det == new ]] && new=1
+			((json)) && js_row table "$id" title "$title" why "$name" new? "$([[ $det == new ]] && echo 1 || echo 0)"
+			((json)) || printf 'cli: not compared: %s (%s)\n' "$title" "$name" >&2
+			continue
+		fi
+		n=$((n + 1))
+		((json)) && continue
+		if [[ $title != "$last" ]]; then
+			printf '\n  %s\n' "$title"
+			last=$title
+		fi
+		ctl_clean name "$name${det:+   $det}"
+		printf '  %s %s\n' "$c" "$name"
+	done <"$BG_DIR/diff"
+	if ((json)); then js_close; elif ((n)); then printf '\n  %s change(s). Is this right? toolbox report --accept\n\n' "$n"; else printf '  No changes.\n'; fi
+	((n)) && return 1
+	((new)) && return 3
+	return 0
+}
+
+cmd_report() {
+	local fmt="" out="" mode="" i a="" b=""
+	while (($#)); do
+		case $1 in
+		-h | --help)
+			report_usage
+			return 0
+			;;
+		--md | --html | --json) fmt=${1#--} ;;
+		--out)
+			[[ -n ${2:-} ]] || {
+				report_usage >&2
+				return 2
+			}
+			out=$2
+			shift
+			;;
+		--snapshot | --snapshots | --accept | --diff)
+			[[ -z $mode ]] || {
+				report_usage >&2
+				return 2
+			}
+			mode=${1#--}
+			;;
+		-*)
+			printf 'cli: report does not know "%s"\n' "$1" >&2
+			return 2
+			;;
+		*) if [[ -z $a ]]; then a=$1; else b=${b:-$1}; fi ;;
+		esac
+		shift
+	done
+	if [[ -n $a && $mode != diff && $mode != accept ]] || [[ -n $b && $mode != diff ]] ||
+		[[ -n $out && -n $mode ]] || [[ $mode == diff && ($fmt == md || $fmt == html) ]] || [[ -n $fmt && -n $mode && $mode != diff ]]; then
+		report_usage >&2
+		return 2
+	fi
+	need_util && require_lib || return 1
+	# shellcheck source=lib/report.sh
+	. "$ROOT/lib/report.sh" || return 1
+	trap bg_cleanup EXIT
+	trap 'ut_kids $$; kill $KIDS 2>/dev/null; exit 130' INT TERM HUP
+	bg_dir || {
+		printf 'cli: cannot make a temporary folder\n' >&2
+		return 1
+	}
+	rp_names
+	case $mode in
+	"")
+		if [[ -n $out && (-d $out || ! -d $(dirname -- "$out")) ]]; then
+			printf 'cli: cannot write %s\n' "$out" >&2
+			return 1
+		fi
+		rp_build "$BG_DIR/now" || return 1
+		if [[ $fmt == json ]]; then cat "$BG_DIR/now"; else rp_page "${fmt:-md}" "$BG_DIR/now"; fi >"$BG_DIR/page" || return 1
+		if [[ -z $out ]]; then
+			cat "$BG_DIR/page"
+			return
+		fi
+		rp_put "$BG_DIR/page" "$out" && printf 'cli: written to %s\n' "$out" >&2
+		;;
+	snapshot) rp_keep && printf '%s\n' "$RP_NEW" ;;
+	snapshots)
+		if ((${#RP_N[@]} == 0)); then
+			printf '\n  No snapshots yet: toolbox report --snapshot\n\n'
+			return 0
+		fi
+		printf '\n'
+		for i in "${RP_N[@]}"; do printf '  %s%s\n' "$i" "$([[ $i == "$RP_ACC" ]] && printf '  accepted')"; done
+		printf '\n  %s\n\n' "$RP_DIR"
+		;;
+	accept)
+		if [[ -z $a ]]; then
+			rp_keep || return 1
+			a=$RP_NEW
+		elif [[ " ${RP_N[*]:-} " != *" $a "* ]]; then
+			printf 'cli: no snapshot "%s" (toolbox report --snapshots)\n' "$a" >&2
+			return 2
+		fi
+		printf '%s\n' "$a" >"$BG_DIR/acc"
+		rp_put "$BG_DIR/acc" "$RP_DIR/accepted" && printf 'accepted: %s\n' "$a"
+		;;
+	diff)
+		if [[ -z $a ]]; then
+			a=$RP_ACC
+			((${#RP_N[@]})) && a=${a:-${RP_N[${#RP_N[@]} - 1]}}
+			[[ -n $a ]] || {
+				printf 'cli: nothing to compare with: run toolbox report --accept first\n' >&2
+				return 2
+			}
+		fi
+		rp_compare "$([[ $fmt == json ]] && echo 1 || echo 0)" "$a" "$b"
+		;;
+	esac
 }
 
 run_tool() {
@@ -1410,7 +1692,7 @@ rt_rank() { # exit code -> RK, how bad it is; --check ranks unknown (3) below a 
 }
 
 cmd_remote() { # @hosts args…
-	local spec=${1#@} h rc worst=0 i wr n many=0 plain=0 IFS=$' \t\n'
+	local spec=${1#@} h rc worst=0 found=0 i wr n many=0 plain=0 IFS=$' \t\n'
 	local -a hosts=()
 	RT_CHECK=0
 	shift
@@ -1439,6 +1721,25 @@ cmd_remote() { # @hosts args…
 		printf 'cli: "@%s" is not a host name (toolbox @host <tool>, user@host, or several: @a,b)\n' "$h" >&2
 		return 2
 	done
+	if [[ ${1:-} == report ]]; then # --out names a file here, not over there
+		local out="" next=0
+		local -a rest=()
+		for i; do
+			if ((next)); then out=$i next=0; elif [[ $i == --out ]]; then next=1; else rest+=("$i"); fi
+		done
+		if ((next)) || [[ -n $out && ${#hosts[@]} -gt 1 ]]; then
+			printf 'cli: report --out FILE takes one host and one file\n' >&2
+			return 2
+		fi
+		if [[ -n $out ]]; then
+			trap bg_cleanup EXIT
+			bg_dir || return 1
+			spec=$BG_DIR/report
+			(BG_DIR="" && cmd_remote "@${hosts[0]}" "${rest[@]}") >"$spec" || return
+			rp_put "$spec" "$out" && printf 'cli: written to %s\n' "$out" >&2
+			return
+		fi
+	fi
 	case ${1:-} in
 	install | uninstall | update | completion)
 		printf 'cli: "%s" works on this machine only; the copy on a remote follows this one\n' "$1" >&2
@@ -1454,6 +1755,7 @@ cmd_remote() { # @hosts args…
 	for i; do
 		case $i in
 		--check) RT_CHECK=1 plain=1 ;;
+		--diff | --snapshot | --snapshots | --accept) [[ $1 == report ]] && plain=1 ;;
 		--list | -l) plain=1 ;;
 		--json) many=1 ;;
 		esac
@@ -1517,7 +1819,10 @@ cmd_remote() { # @hosts args…
 		wr=$RK
 		rt_rank "$rc"
 		((RK > wr)) && worst=$rc
+		((rc)) || found=1
 	done
+	# Found on one machine is found; a machine that failed (2, 255) still counts.
+	[[ ${1:-} == find ]] && ((found && (worst == 1 || worst == 3))) && worst=0
 	return "$worst"
 }
 
@@ -3220,6 +3525,11 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	notify)
 		shift
 		cmd_notify "$@"
+		exit $?
+		;;
+	report)
+		shift
+		cmd_report "$@"
 		exit $?
 		;;
 	find)

@@ -103,6 +103,8 @@ tools/services/backups/
 # logs tool: watched paths and saved searches.
 tools/logs/watch.conf
 tools/logs/searches.conf
+# toolbox report: snapshots and the accepted baseline.
+/state/
 # health tool: thresholds, custom checks and run state.
 tools/health/checks.conf
 tools/health/custom.conf

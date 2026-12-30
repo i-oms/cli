@@ -330,6 +330,30 @@ the toolbox refuses the file when other users can read it. Addresses must be
 `https://` (plain `http://` only for this machine), and certificates are always
 checked.
 
+## Describe a machine, and see what changed
+
+`toolbox report` writes one document about this machine: volumes, open ports, firewall,
+services, scheduled jobs, accounts and sudo, web sites, certificates, containers,
+databases, backup jobs and VPN. It changes nothing, and passwords in commands are masked.
+
+```sh
+toolbox report --html --out server.html   # one page, no scripts; --md for Markdown
+toolbox report --accept                   # this is how the machine should be
+toolbox report --diff                     # what was added, removed or changed since
+toolbox @web1 report --diff               # the same on another machine
+toolbox report --snapshots                # what is kept: the newest 30
+```
+
+`--diff` ends with 0 (no change), 1 (changes) or 3 (nothing changed, but something could
+not be read), so cron can use it. Once a state is accepted, `health` compares by itself:
+its row **Drift from baseline** turns yellow, <kbd>Enter</kbd> shows the changes and
+<kbd>a</kbd> accepts them.
+
+- Take and compare reports with the same account: without root, firewall rules, sudo rules
+  and other accounts cannot be read. What could not be read is named, never shown as removed.
+- What moves by itself (free space, load, last runs) is in the report but not compared.
+- A report still lists accounts, ports and addresses: treat the file as confidential.
+
 ## Search everything
 
 `toolbox find` looks for a text in the lists of every tool: who uses a port, where a
@@ -346,7 +370,8 @@ toolbox find --json 5432
 In the toolbox screen press <kbd>f</kbd>, type the text, and <kbd>Enter</kbd> on a row
 opens its tool with the text in the search bar. Upper and lower case are the same.
 
-- Only what the tools list is searched, not the content of files or logs.
+- Only what the tools list is searched, not the content of files or logs. Every tool is
+  started with `--list --json` for it, a tool of your own too: it must not do work then.
 - Each tool gets 20 seconds, on Windows 45 (`FIND_TIMEOUT`); one that did not answer is
   named. A search takes a few seconds on Linux and most of a minute on Windows.
 - `map` repeats what other tools show, so it is searched only when you name it.
