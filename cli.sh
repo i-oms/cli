@@ -833,7 +833,8 @@ ask_tools() { # FD_I, FD_TMO : `--list --json` of these tools, into BG_DIR
 	local i
 	mkdir -p "$BG_DIR/tmp" # what a tool leaves when its time is up goes with BG_DIR
 	[[ -t 2 ]] && printf '  asking %s tools ' "${#FD_I[@]}" >&2
-	for ((i = 0; i < 8 && i < ${#FD_I[@]}; i++)); do find_worker "$BG_DIR" </dev/null & done
+	# Ctrl-C is for the parent: it ends the tools (ut_kids) while they still have one.
+	for ((i = 0; i < 8 && i < ${#FD_I[@]}; i++)); do (trap '' INT && find_worker "$BG_DIR" </dev/null) & done
 	wait
 	[[ -t 2 ]] && printf '\r\e[K' >&2
 	return 0
@@ -843,7 +844,7 @@ tool_said() { # tool : 0 when ask_tools has its list, else WHY
 	local r=""
 	ut_rc "$BG_DIR" "$1"
 	{ IFS= read -r r || true; } <"$BG_DIR/$1"
-	if ((RCN == 124)); then WHY="no answer in ${FD_TMO}s"; elif [[ $r != '{"tool":'* ]]; then WHY="gave no list"; else return 0; fi
+	if ((RCN == 124)); then WHY="no answer in ${FD_TMO}s"; elif [[ $r != '{"tool":'* ]]; then WHY="gave no list"; elif [[ $(tail -n 1 "$BG_DIR/$1") != *"}" ]]; then WHY="its list is cut short"; else return 0; fi
 	return 1
 }
 
@@ -1089,7 +1090,8 @@ Usage: ./cli.sh report [--md | --html | --json] [--out FILE]
 
 Describes this machine: volumes, open ports, firewall, services, scheduled jobs,
 accounts and sudo, web sites, certificates, containers, databases, backup jobs,
-VPN. Secrets in commands are masked. Changes nothing.
+VPN. Changes nothing. Secrets in commands are masked in the usual forms
+(--password X, KEY=X, user:X@host, ...); one in a form of its own is not known.
 
   --md             Markdown (the default)
   --html           one static page, no scripts
@@ -1104,7 +1106,7 @@ VPN. Secrets in commands are masked. Changes nothing.
                    (none accepted: the newest). OLD and NEW are names or files.
 
 Exit code of --diff: 0 no change, 1 changes, 2 wrong use, 3 no change found, but
-something that could be read before could not be read now.
+something could not be read now.
 REPORT_TIMEOUT=60 is the time one tool gets, in seconds.
 EOF
 }
@@ -1115,6 +1117,10 @@ rp_build() { # file : the report of now
 	FD_I=() FD_TMO=${REPORT_TIMEOUT:-60}
 	[[ $FD_TMO =~ ^[1-9][0-9]{0,3}$ ]] || FD_TMO=60
 	for ((i = 0; i < TOTAL; i++)); do [[ $RP_TOOLS == *" ${T_NAMES[$i]} "* && ${T_OK[$i]} == 1 ]] && FD_I+=("$i"); done
+	# ports before the others: nginx -t opens the ports of its sites for a moment.
+	files=(${FD_I[@]+"${FD_I[@]}"})
+	for i in ${files[@]+"${files[@]}"}; do [[ ${T_NAMES[$i]} != ports ]] || { FD_I=("$i") && ask_tools; }; done
+	FD_I=(${files[@]+"${files[@]}"}) files=()
 	ask_tools
 	for i in ${FD_I[@]+"${FD_I[@]}"}; do
 		n=${T_NAMES[$i]}
@@ -1160,6 +1166,10 @@ rp_build() { # file : the report of now
 }
 
 rp_put() { # text-file target : readable by this account only, and never half written
+	if [[ -L $2 || (-e $2 && ! -f $2) ]]; then # /dev/stdout, a link: written to, not replaced
+		(umask 077 && cat "$1" >"$2") && return 0
+		return 1
+	fi
 	(umask 077 && cat "$1" >"$2.$$") 2>/dev/null && mv -f -- "$2.$$" "$2" && return 0
 	rm -f -- "$2.$$" 2>/dev/null
 	printf 'cli: cannot write %s\n' "$2" >&2
@@ -1175,7 +1185,6 @@ rp_names() { # -> RP_N, the snapshots from old to new ; RP_ACC, the accepted one
 		RP_N+=("${f%.json}")
 	done
 	[[ -r $RP_DIR/accepted ]] && { IFS= read -r RP_ACC <"$RP_DIR/accepted" || true; }
-	[[ -n $RP_ACC && -f $RP_DIR/$RP_ACC.json ]] || RP_ACC=""
 }
 
 rp_keep() { # -> RP_NEW, the name of a new snapshot of now
@@ -1190,7 +1199,7 @@ rp_keep() { # -> RP_NEW, the name of a new snapshot of now
 	rp_put "$BG_DIR/now" "$RP_DIR/$RP_NEW.json" || return 1
 	rp_names
 	n=$((${#RP_N[@]} - RP_KEEP))
-	for ((i = 0; i < n; i++)); do [[ ${RP_N[$i]} == "$RP_ACC" ]] || rm -f -- "${RP_DIR:?}/${RP_N[$i]:?}.json"; done
+	for ((i = 0; i < n; i++)); do [[ ${RP_N[$i]} == "$RP_ACC" || ${RP_N[$i]} == "$RP_NEW" ]] || rm -f -- "${RP_DIR:?}/${RP_N[$i]:?}.json"; done
 }
 
 rp_file() { # name or file -> RP_F
@@ -1208,7 +1217,7 @@ rp_compare() { # json old new
 	if [[ -n $3 ]]; then
 		rp_file "$3" || return 2
 		b=$RP_F
-	else rp_build "$b" || return 1; fi
+	else rp_build "$b" || return 3; fi
 	if ! rp_diff "$a" "$b" >"$BG_DIR/diff"; then
 		printf 'cli: that is not a report file of this toolbox\n' >&2
 		return 2
@@ -1228,6 +1237,7 @@ rp_compare() { # json old new
 		if [[ $c == '!' ]]; then # name = why, det = "new" when it could be read before
 			[[ $det == new ]] && new=1
 			((json)) && js_row table "$id" title "$title" why "$name" new? "$([[ $det == new ]] && echo 1 || echo 0)"
+			ctl_clean name "$name"
 			((json)) || printf 'cli: not compared: %s (%s)\n' "$title" "$name" >&2
 			continue
 		fi
@@ -1274,7 +1284,13 @@ cmd_report() {
 			printf 'cli: report does not know "%s"\n' "$1" >&2
 			return 2
 			;;
-		*) if [[ -z $a ]]; then a=$1; else b=${b:-$1}; fi ;;
+		*)
+			[[ -n $1 && -z $b ]] || {
+				report_usage >&2
+				return 2
+			}
+			if [[ -z $a ]]; then a=$1; else b=$1; fi
+			;;
 		esac
 		shift
 	done
@@ -1290,8 +1306,12 @@ cmd_report() {
 	trap 'ut_kids $$; kill $KIDS 2>/dev/null; exit 130' INT TERM HUP
 	bg_dir || {
 		printf 'cli: cannot make a temporary folder\n' >&2
-		return 1
+		return 3
 	}
+	if [[ -n $mode && -d $RP_DIR && ! (-r $RP_DIR && -x $RP_DIR) ]]; then
+		printf 'cli: cannot read %s\n' "$RP_DIR" >&2
+		return 3
+	fi
 	rp_names
 	case $mode in
 	"")
@@ -1318,6 +1338,7 @@ cmd_report() {
 		printf '\n  %s\n\n' "$RP_DIR"
 		;;
 	accept)
+		cli_gate "accept ${a:-the state of now} as the baseline" || return 0
 		if [[ -z $a ]]; then
 			rp_keep || return 1
 			a=$RP_NEW
@@ -1727,8 +1748,9 @@ cmd_remote() { # @hosts args…
 		for i; do
 			if ((next)); then out=$i next=0; elif [[ $i == --out ]]; then next=1; else rest+=("$i"); fi
 		done
-		if ((next)) || [[ -n $out && ${#hosts[@]} -gt 1 ]]; then
-			printf 'cli: report --out FILE takes one host and one file\n' >&2
+		[[ " $* " != *" --out "* || -n $out ]] || next=1
+		if ((next)) || [[ -n $out && (${#hosts[@]} -gt 1 || " $* " == *" --snapshot"* || " $* " == *" --accept "* || " $* " == *" --diff "*) ]]; then
+			printf 'cli: report --out FILE takes one host and one file, and no --diff or snapshot\n' >&2
 			return 2
 		fi
 		if [[ -n $out ]]; then

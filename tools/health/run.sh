@@ -766,7 +766,7 @@ hl_drift_ok() { # 0 when there is an accepted report to compare with
 
 hl_drift_run() { # -> stdout: "C|change|title|name" and "N|title|why" lines, then "Z"
 	local out
-	out=$(REPORT_DIR=$HL_REPORTS "$BASH" "$HL_ROOT/cli.sh" report --diff --json 2>/dev/null </dev/null)
+	out=$(REPORT_TIMEOUT=${REPORT_TIMEOUT:-$((HL_TMO / 3))} REPORT_DIR=$HL_REPORTS "$BASH" "$HL_ROOT/cli.sh" report --diff --json 2>/dev/null </dev/null)
 	case $? in 0 | 1 | 3) ;; *) return 1 ;; esac
 	[[ $out == "{"*"}" ]] || return 1
 	printf '%s\n' "$out" | LC_ALL=C awk "$UT_ROWS_AWK"'
@@ -3009,7 +3009,7 @@ hl_p_drift() { # what `toolbox report --diff` found
 		done <"$HO"
 	fi
 	if ((!end)); then
-		hl_m drift "" "" "" "toolbox report --diff gave no answer" u
+		hl_m drift "" "" "" "toolbox report --diff gave no answer (run it to see why)" u
 		return
 	fi
 	((n > 6)) && txt+=", +$((n - 6)) more"
@@ -5238,7 +5238,7 @@ do_drift() { # Enter on the drift row
 }
 
 do_accept() { # a : what is accepted is exactly the state that was shown
-	local new
+	local new old
 	if ! { ((SHEET == 0)) && sel_gi && ((GI < IX_CAT)) && [[ ${M_ID[$GI]} == drift ]]; }; then
 		not_here a "accepts the changes since the baseline (its row on sheet 01)"
 		return 0
@@ -5254,7 +5254,11 @@ do_accept() { # a : what is accepted is exactly the state that was shown
 		term_close "the report could not be made: toolbox report --snapshot says why" "$RE"
 		return 0
 	fi
-	hl_drift_ok && page hl_report --diff "$(<"$HL_REPORTS/accepted")" "$new"
+	old=""
+	[[ -r $HL_REPORTS/accepted ]] && old=$(<"$HL_REPORTS/accepted")
+	if [[ -n $old && -f $HL_REPORTS/$old.json ]]; then
+		page hl_report --diff "$old" "$new"
+	else say "there is no baseline to compare with: toolbox report shows what you accept"; fi
 	printf '\n'
 	if confirm_yes "  Is this right? Later comparisons start from here. [y/N] "; then
 		if hl_report --accept "$new" >/dev/null; then

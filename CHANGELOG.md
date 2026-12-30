@@ -170,6 +170,14 @@ Notable user-facing changes. Format follows
   connected; the lists say "unknown" for it. The guard also sees IPv6 sessions with
   `IPV6=no` in ufw, Windows rules that share a name, and every sshd port. Without root it
   no longer says "the firewall is off".
+- `firewall`: the automatic undo is tested before the change. On an nftables host whose
+  rules cannot be loaded again it used to fail silently; now the change is refused
+  (`FW_BACKEND=iptables` works there). Backups and the rules saved for boot get the same test.
+- `firewall`: editing an iptables rule keeps it above the final DROP, where it still works,
+  and changes the rule's own IP family only.
+- `firewall`: jumps to other chains, interfaces, connection states, combined sets
+  (`ip saddr . tcp dport`) and Windows ranges are followed when the tool judges whether you
+  stay connected or a port is open. `--check` can say "unknown" (3) where it guessed before.
 - `firewall`: rules can be added and deleted again in an nftables table that has a named set.
 - `cron` and `db` no longer leave an empty folder in `/tmp` after `--list` and `--check`.
 - `sudo`, `su` and `doas` no longer hide the SSH session from the lockout guards
@@ -219,8 +227,9 @@ Notable user-facing changes. Format follows
 
 ### Security
 
-- The action log also masks the passwords of `mysql -pSECRET`, `sshpass -p` and
-  `redis-cli -a`.
+- The action log hides more forms of a password: `mysql -pX`, `sshpass -p X`,
+  `redis-cli -a X`, `curl --user=u:X`, mount options, connection strings, JSON, headers
+  without a space, Telegram bot addresses.
 - **`db`, `backup`: temp files inside a database container get a random
   name** (`mktemp`), not `/tmp/.dbtool.<pid>` or a fixed name that another
   process in the container could plant as a link first. Images without

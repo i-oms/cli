@@ -52,7 +52,7 @@ users|sudo_rules|sudo_rules|Sudo rules|file* text*
 nginx|servers|sites|Web sites|names* listen_on* file* targets! root! certificate! redirect! state!
 nginx|upstreams|upstreams|Upstreams|name* state* servers!
 ssl|certificates|certificates|Certificates|name* domains! until engine! renewal!
-docker|containers|containers|Containers|name* image! ports! networks! mounts! project state
+docker|containers|containers|Containers|name* image! ports~ networks! mounts! project state
 docker|compose|compose_projects|Compose projects|project* directory! running total
 db|servers|databases|Databases|name* engine! version~ where! state
 backup|jobs|backup_jobs|Backup jobs|id* type! source! destination! schedule! keep! last_result last_run
@@ -107,6 +107,7 @@ function top(t,   a, n, i, v) {
 	if (t == "users" && J["state"] != "ok") lost("users login_keys sudo_rules", J["error"])
 	if (t == "users" && J["sudoers_read"] == "false") lost("sudo_rules", "no readable sudoers file")
 	if (t == "cron" && J["crontab"] == "denied") lost("cron_jobs", J["message"])
+	if (t == "services" && J["manager"] == "none") lost("services", J["note"])
 	if (t == "backup" && J["error"] != "") lost("backup_jobs", J["error"])
 	if (t == "vpn" && J["wireguard"] == "true" && J["access"] == "none") lost("vpn_tunnels vpn_peers", "needs root")
 }
@@ -114,7 +115,10 @@ function top(t,   a, n, i, v) {
 r == 2 { top(UTT); next }
 r == 1 && ((UTT, UTB) in AT) {
 	id = AT[UTT, UTB]; n = J["name"]
-	if (id == "machine" && n == "Uptime") next
+	if (id == "machine" && (n == "Uptime" || n ~ /^Start /)) next
+	if (id == "hardware" && J["value"] ~ /(°C|rpm)$/) next
+	if (id == "raid" && J["value"] ~ /^(active|active-idle|write-pending|read-auto|check)$/) J["value"] = "clean" # each write flips it
+	if (id == "system_jobs" && J["state"] == "noread") lost(id, J["file"] " needs root")
 	if (id == "clock" && n != "Time zone" && n != "NTP service") next
 	if ((id == "kernel" && n == "Loaded modules") || J["value"] ~ /^Linux(, macOS| only)$/) next
 	# Ports a program was handed for the moment (DNS lookups), and mDNS, which
@@ -140,7 +144,7 @@ END {
 }'
 
 RP_PAGE_AWK='
-function md(s) { gsub(/[\\|<>*_`\[\]]/, "\\\\&", s); return s }
+function md(s) { gsub(/[][\\|<>*_`]/, "\\\\&", s); return s }
 function ht(s) { gsub(/&/, "\\&amp;", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s); gsub(/"/, "\\&quot;", s); return s }
 function word(s) { return FMT == "md" ? md(s) : ht(s) }
 { r = ut_row($0) }
@@ -189,7 +193,9 @@ RP_DIFF_AWK='
 function skip(id, why, new) { if (!(id in SK)) { SK[id] = 1; print "!" FSX id FSX TITLE[id] FSX why FSX new } }
 FNR == 1 { F++ }
 { r = ut_row($0) }
-r == 2 { WHO[F] = J["user"]; GOOD[F] = (UTT == "report"); next }
+$0 != "" { LAST[F] = $0 }
+r != 2 && UTB == "not_read" { FULL[F] = 1 }
+r == 2 { WHO[F] = J["user"]; GOOD[F] = (UTT == "report" && J["version"] == 1); next }
 r == 1 && UTB == "not_read" { MISS[F, J["id"]] = J["why"]; next }
 r == 1 && (UTB in NC) {
 	key = ""; det = ""
@@ -198,10 +204,28 @@ r == 1 && (UTB in NC) {
 		if (m == "*") { key = key FSX v; continue }
 		if (m != "" && v != "") det = det (det == "" ? "" : " · ") label(COL[UTB, k]) " " v
 	}
-	c = ++DUP[F, UTB, key]; key = UTB FSX c key # two equal rows are two rows
-	if (F == 1) { AK[++NA] = key } else { BK[++NB] = key }
-	HAS[F, key] = 1; DET[key] = det
-	for (k = 1; k <= NC[UTB]; k++) VAL[F, key, k] = J[COL[UTB, k]]
+	n = ++NR_[F]; BASE[F, n] = UTB key; DT[F, n] = det; TB[F, n] = UTB; KEY[F, n] = key
+	for (k = 1; k <= NC[UTB]; k++) ROW[F, n, k] = J[COL[UTB, k]]
+}
+# Rows of one name are told apart by a number. Equal rows get the same number in
+# both files whatever their order, so only a real change is a change.
+function number(   f, n, c, b, k) {
+	for (n = 1; n <= NR_[1]; n++) { b = BASE[1, n]; NO[1, n] = c = ++DUP[b]; FP[b, c] = DT[1, n] }
+	for (n = 1; n <= NR_[2]; n++) {
+		b = BASE[2, n]
+		for (c = 1; c <= DUP[b]; c++) if (!((b, c) in USED) && FP[b, c] == DT[2, n]) { USED[b, c] = 1; NO[2, n] = c; break }
+	}
+	for (n = 1; n <= NR_[2]; n++) if (!((2, n) in NO)) {
+		b = BASE[2, n]; c = 1
+		while ((b, c) in USED) c++
+		USED[b, c] = 1; NO[2, n] = c
+	}
+	for (f = 1; f <= 2; f++) for (n = 1; n <= NR_[f]; n++) {
+		k = TB[f, n] FSX NO[f, n] KEY[f, n]
+		if (f == 1) AK[++NA] = k; else BK[++NB] = k
+		HAS[f, k] = 1; DET[k] = DT[f, n]
+		for (c = 1; c <= NC[TB[f, n]]; c++) VAL[f, k, c] = ROW[f, n, c]
+	}
 }
 function name(key,   a, n, i, s) {
 	n = split(key, a, FSX); s = ""
@@ -211,7 +235,8 @@ function name(key,   a, n, i, s) {
 function idof(key) { return substr(key, 1, index(key, FSX) - 1) }
 function line(c, key, d,   id) { id = idof(key); if (!(id in SK)) OUTL[id] = OUTL[id] c FSX id FSX TITLE[id] FSX name(key) FSX d "\n" }
 END {
-	if (!GOOD[1] || !GOOD[2]) exit 3
+	for (i = 1; i <= 2; i++) if (!GOOD[i] || !FULL[i] || LAST[i] !~ /^}\r?$/) exit 3 # not a report, or cut short
+	number()
 	for (i = 1; i <= NID; i++) {
 		id = ID[i]
 		if ((2, id) in MISS) skip(id, MISS[2, id], ((1, id) in MISS) ? "" : "new")

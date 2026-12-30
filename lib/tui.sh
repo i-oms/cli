@@ -3698,16 +3698,53 @@ ACT_LOG_MAX=2200 # lines before a trim, and what the trim keeps
 ACT_LOG_KEEP=2000
 ACT_TRIMMED=0
 
-act_secret() { # name : 0 when a variable, option or header of that name holds a secret
-	case $1 in
-	*pass* | *pwd* | *token* | *secret* | *credential* | *api_key* | *api-key* | *apikey* | *access_key* | \
-		*access-key* | *private_key* | *private-key* | *authorization* | *cookie*) return 0 ;;
-	esac
-	return 1
+# Each pattern is "(what stays)(the secret)", tried again behind every match.
+AM_SEC='(pass|pwd|token|secret|credential|cookie|authorization|(api|access|private|encryption|auth|master|signing|account|storage|shared)[_-]?key)'
+AM_N='[A-Za-z0-9_.-]*' # the rest of such a name
+AM_U="(\\\\.|[^ '\"&;|]|'[^ ';&|)][^']*'|\"[^ \";&|)][^\"]*\")" # part of a word
+AM_Q="('[^']*'|\"(\\\\.|[^\"\\])*\"|[\"'][^\"']+\$)$AM_U*" # a word that starts with a quote
+AM_V="($AM_Q|$AM_U+)"
+AM_USER='(-[A-Za-z]*u|--(proxy-)?user)[= ]*' # curl -u name:password
+AM_ANY=( # in upper or lower case
+	"(hooks\\.slack\\.com/|discord(app)?\\.com/api/|\\.webhook\\.office\\.com/|api\\.telegram\\.org/bot)([^ \"'?]+)"
+	"(://[^ \"'?]*[?])([^ \"']+)"
+	"([\"'][A-Za-z-]*$AM_SEC$AM_N *[:=] *)([^\"']+)"
+	"([^A-Za-z0-9_./\\-]($AM_N$AM_SEC$AM_N|[A-Za-z0-9_]*_PAT|AUTH)\\\\?[\"']? *[:=]+ *((Bearer|Basic|Token|Digest) +)?)$AM_V"
+	"([ \"']--?[A-Za-z0-9-]*$AM_SEC$AM_N +)($AM_Q|[^- '\"&;|]$AM_U*)"
+	"( set $AM_N$AM_SEC$AM_N +)$AM_V"
+	"([^A-Za-z]Bearer +)$AM_V"
+	"( ${AM_USER}[\"'][^\"':/=]*:)([^\"']+)"
+	"( ${AM_USER}[^ \"':/=]*:)$AM_V"
+	"( -U *[^ \"'%]+%)$AM_V"
+)
+AM_CMD=() # programs that take a password after a short option: "name option separator"
+am_cmd() {
+	local w="([^ ;|&-][^ ;|&]*|-[^$2 ;|&][^ ;|&]*|-)?" # any other word
+	AM_CMD+=("([^A-Za-z0-9_-]($1)[^ ;|&]*( $w)* -$2$3)$AM_V")
+}
+am_cmd 'mysql|mariadb|7z' p '' # with a space they ask for it
+am_cmd sshpass p ' *'
+am_cmd redis-cli a ' +'
+am_cmd 'mongo|docker login|podman login' p ' +'
+am_cmd 'zip|sqlcmd' P ' *'
+am_cmd ldap w ' *'
+am_cmd openssl k ' +'
+am_cmd curl b ' *'
+unset -f am_cmd
+
+am_sub() { # pattern [replacement] : on ACT_AM
+	local r=$ACT_AM m
+	ACT_AM=""
+	while [[ -n $r && $r =~ $1 ]]; do
+		m=${BASH_REMATCH[0]}
+		ACT_AM+="${r%%"$m"*}${BASH_REMATCH[1]}${2:-***}"
+		r=${r#*"$m"}
+	done
+	ACT_AM+=$r
 }
 
 act_mask() { # text -> ACT_AM: one line, secrets as *** (fork-free)
-	local t=$1 w k v q="" hide=0 nc=0 sp opt="" next=0 # opt: the letter these programs take a password after
+	local t=$1 k nc=0
 	ACT_AM=""
 	t=${t//[$'\n\r\t']/ }
 	((${#t} > 2000)) && t="${t:0:2000}…"
@@ -3718,90 +3755,29 @@ act_mask() { # text -> ACT_AM: one line, secrets as *** (fork-free)
 	}
 	# SQL and Redis put the secret anywhere in the statement: not recorded at all,
 	# unless the tool already wrote *** in its place.
-	case $t in
-	*'***'*) ;;
-	*"identified by"* | *"identified with"* | *"password '"* | *"password \""* | *requirepass* | *masterauth* | *"acl setuser"* | *"config set"*pass*)
+	for k in "identified by" "identified with" "password '" 'password "' "password for" requirepass masterauth "acl setuser" "config set*pass"; do
+		# shellcheck disable=SC2053
+		[[ $t == *$k* && $t != *$k*'***'* ]] || continue
 		ACT_AM="(not recorded: it may hold a secret)"
 		t=""
-		;;
-	esac
-	case $t in *mysql* | *mariadb*) opt=p ;; *sshpass*) opt=p next=1 ;; *redis-cli*) opt=a next=1 ;; esac
-	while [[ -n $t ]]; do
-		w=${t%% *}
-		if [[ $w == "$t" ]]; then t="" sp=""; else t=${t#* } sp=" "; fi
-		if [[ -n $q ]]; then # inside a masked quoted value: drop up to its closing quote
-			[[ $w == *"$q" ]] && q=""
-			[[ -z $q ]] && ACT_AM+=$sp
-			continue
-		fi
-		if ((hide)); then
-			case $w in
-			"") ;;
-			Bearer | Basic | Token | [\'\"]Bearer | [\'\"]Basic) ;; # the value is the next word
-			-*) hide=0 ;;
-			*)
-				hide=0
-				case $w in \'* | \"*) [[ ${#w} -gt 1 && $w == *"${w:0:1}" ]] || q=${w:0:1} ;; esac
-				ACT_AM+="***"
-				[[ -z $q ]] && ACT_AM+=$sp
-				continue
-				;;
-			esac
-		fi
-		# [ ] and not [[ ]]: -P is a port
-		if [[ -n $opt && $w == -?* ]] && [ "${w:1:1}" = "$opt" ]; then
-			v=${w:2}
-			case $v in
-			"") hide=$next ;; # mysql asks for it then
-			\'* | \"*) [[ ${#v} -gt 1 && $v == *"${v:0:1}" ]] || q=${v:0:1} ;;
-			esac
-			[[ -z $v ]] || w="-$opt***"
-			((next)) && opt=""
-		fi
-		case $w in
-		*://*)
-			k=${w%%://*}
-			v=${w#*://}
-			case $v in
-			hooks.slack.com/* | discord.com/api/* | discordapp.com/api/* | *.webhook.office.com/*) v="${v%%/*}/***" ;;
-			esac
-			w=${v%%[/?]*} # user:password@host
-			[[ $w == *@* ]] && v="***@${w##*@}${v:${#w}}"
-			[[ $v == *\?* ]] && v="${v%%\?*}?***"
-			w="$k://$v"
-			act_secret "${k%%=*}" && [[ $k == *=* ]] && w="${k%%=*}=***"
-			;;
-		*=*)
-			k=${w%%=*}
-			v=${w#*=}
-			if act_secret "$k"; then
-				case $w in
-				\'* | \"*) [[ $w == *"${w:0:1}" ]] || q=${w:0:1} ;;
-				*) case $v in \'* | \"*) [[ ${#v} -gt 1 && $v == *"${v:0:1}" ]] || q=${v:0:1} ;; esac ;;
-				esac
-				w="$k=***"
-			fi
-			;;
-		*:) # a header: 'Authorization: Bearer x'
-			if [[ $w != *nopasswd: ]] && act_secret "$w"; then # sudoers: "NOPASSWD: ALL" is no secret
-				case $w in \'* | \"*) q=${w:0:1} ;; *) hide=1 ;; esac
-				[[ -n $q ]] && w+=" ***"
-			fi
-			;;
-		-u | --user) # curl -u name:password
-			k=${t%% *}
-			if [[ $k == *:* ]]; then
-				ACT_AM+="$w "
-				w="${k%%:*}:***"
-				if [[ $k == "$t" ]]; then t="" sp=""; else t=${t#* } sp=" "; fi
-			fi
-			;;
-		--*) act_secret "$w" && hide=1 ;;
-		Bearer) hide=1 ;;
-		esac
-		ACT_AM+=$w
-		[[ -z $q ]] && ACT_AM+=$sp
+		break
 	done
+	case $t in # most texts hold none of it, and the patterns take time
+	*pass* | *pwd* | *token* | *secret* | *credential* | *cookie* | *auth* | *key* | *_pat* | *bearer* | *://* | *" -"* | *hook* | *telegram*) ;;
+	*) [[ -z $t ]] || ACT_AM=$t t="" ;;
+	esac
+	if [[ -n $t ]]; then
+		ACT_AM=" ${t//NOPASSWD:/$'\001'}" # sudoers: "NOPASSWD: ALL" is no secret
+		for k in "${AM_ANY[@]}"; do am_sub "$k"; done
+		am_sub "(://)[^ /?\"']+@" '***@'
+		am_sub "(://[^ /:\"']*:)[^ \"'@]+@" '***@' # a password with a slash
+		shopt -u nocasematch # -p is a password, -P a port
+		for k in "${AM_CMD[@]}"; do am_sub "$k"; done
+		ACT_AM=${ACT_AM//$'\001'/NOPASSWD:}
+		ACT_AM=${ACT_AM# }
+		((nc)) || shopt -s nocasematch
+		return 0
+	fi
 	((nc)) && shopt -u nocasematch
 	return 0
 }

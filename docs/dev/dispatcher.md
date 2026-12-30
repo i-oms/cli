@@ -195,12 +195,13 @@ HTML pages and `--diff` are made from such files only.
 - **What could not be read is never "removed":** a tool without an answer, or one that says
   it needs root, puts its tables in `not_read`, and `--diff` leaves them out on both sides.
   Tables that depend on the account are left out when two accounts took the reports.
-- **Secrets:** every text goes through `act_mask` before it is written, so snapshots hold
-  none either. A new secret pattern belongs there, not here.
+- **Secrets:** every text goes through `act_mask` before it is written, so snapshots
+  hold what it hides neither. It knows the usual forms, not every program: a new pattern
+  belongs in its lists (`AM_ANY`, `am_cmd`), not here.
 - **Files:** `state/snapshots/YYYYMMDD-HHMMSS.json` (git-ignored, mode 600 in a 700 folder;
   `REPORT_DIR` moves it), the newest 30 and always the accepted one, whose name is in
   `accepted`. `--diff` ends with 0 no change, 1 changes, 2 wrong use, 3 something that was
-  read before could not be read now.
+  read before could not be read now, or no report could be made.
 - **Remote:** `@host report` runs there and keeps its snapshots there; `--out` names a file
   on this machine.
 - `health` runs `report --diff --json` for its `drift` check.

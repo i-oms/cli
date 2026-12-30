@@ -334,7 +334,8 @@ checked.
 
 `toolbox report` writes one document about this machine: volumes, open ports, firewall,
 services, scheduled jobs, accounts and sudo, web sites, certificates, containers,
-databases, backup jobs and VPN. It changes nothing, and passwords in commands are masked.
+databases, backup jobs and VPN. It changes nothing. Passwords in commands are masked in the usual forms (`--password X`,
+`KEY=X`, `user:X@host`); look through a report before you give it away.
 
 ```sh
 toolbox report --html --out server.html   # one page, no scripts; --md for Markdown

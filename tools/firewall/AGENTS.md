@@ -49,17 +49,24 @@ rule whose scope netsh does not show, so it never counts for a listener;
 rules outside the active profile do not count either.
 
 **One evaluator** (`fw_eval proto port src`, fork-free) answers "would a new
-connection get in": first match then policy (ufw, iptables), every input
-base chain of a matching family must accept (nft), block wins (Windows,
-firewalld rich rules approximated), block-all (macOS). Interface and
-connection-state rules never match a new packet from outside. Every parser sets
-`U_UNK` for a match word it does not know (a mark, a set, a destination, "not", …;
-2 = only a source port; ICMP is a protocol of its own instead). Such a rule decides
-nothing: `fw_eval` passes it and leaves its index in `EVA` (it may let in) or `EVD`
-(it may stop), so an exposure or session that hangs on it is "unknown", never
-allowed. **A parser that learns a new match word must either model it or keep the
-flag.** It cannot be edited in the form, and is not what a preset looks for. Without
-root every exposure is "unknown". The exposure
+connection get in": first match then policy (ufw, iptables), every input and
+prerouting filter base chain of a matching family must accept (nft; nat chains and
+`flags dormant` tables do not count), block wins (Windows, firewalld rich rules
+approximated), block-all (macOS). `ev_walk` goes through a chain and into the chains it
+jumps to (`U_JMP`: a chain, `=chain` for goto, `<` return, `?` a verdict nobody can
+tell: a vmap, a queue, an unknown target). `rule_hits` answers no, surely, or perhaps
+(`RH_MAY`): perhaps = a match word the parser does not know (`U_UNK` 1; a mark, a set, a
+destination, "not", a concatenation, a Windows range or LocalSubnet; 2 = only a source
+port), or an interface. A connection state without "new" (`U_IF` `ct`) and `lo` never
+match a new packet from outside, one with "new" (`ct new`) and `! -i lo` surely do. `U_UNK` 3 = a
+rate limit: its allow lets in, its deny stops only the excess. Such a rule decides
+nothing: it leaves its index in `EVA` (it may let in) or `EVD` (it may stop, with the
+`EVA` rules in front of it: `9:3,7,`; `x:` is what surely stops), and a listener or
+session that hangs on it is "unknown". For the sheets a deny counts only when it is
+about the port, an interface or a source (`EVX`), and bridges and tunnels (`docker0`,
+`wg0`, …) are not "outside"; the guard looks at both. **A parser that learns a new match
+word must either model it or keep the flag.** A rule with `U_UNK` or `U_IF` cannot be
+edited in the form (it would lose them). Without root every exposure is "unknown". The exposure
 sheet evaluates each listener (`lib/ports.sh`) as its own program (Windows
 program/service rules), shadowed rules are flagged ("never reached: an
 earlier rule decides first"), and the lockout guard evaluates the pending
@@ -76,7 +83,8 @@ previews it with `cmd_label` (sudo shown when it applies), confirms, then
 runs it with `run_shown`. No `eval`. "any" protocol with ports becomes a TCP
 and a UDP rule. `e` refuses a rule that is not tcp, udp or any, in or out
 (ICMP, forward, log): the form would widen it. Windows edits use `set rule … new …`; elsewhere an edit is
-delete + add, previewed together.
+delete + add, previewed together. With iptables it changes only the family of its rule,
+and the number of the catch-all counts from after the delete (`EDITED`).
 
 **Lockout guard and timed rollback.** `guard` compares "SSH reachable now"
 with "after the change" for the session in `SSH_CONNECTION` (Windows: as
@@ -89,13 +97,13 @@ deny rules go through `guard` too, each against today's rules (so a preset
 that allows SSH first may still ask; one typed port covers the whole preset).
 A restore cannot be modelled, so over SSH it always wants the port (`ssh_ack`).
 `NT_SSH_IN=1` with `NT_SSH=0` (SSH, but the port is not known): closing any port of
-`SSHD_PORTS` wants it typed. nft and iptables have no off switch: `fw_eval` judges a
+`SSHD_PORTS` (its config: `Port`, `ListenAddress`; and every port an `sshd` listens on) wants it typed. nft and iptables have no off switch: `fw_eval` judges a
 pending deny or policy there also when nothing exists yet.
-Over SSH "cannot tell" means ask (`change_cuts`): when the rules already do not
-explain the session (a rule with an interface, a connection state, a condition, a jump),
-every change that could be what lets it in asks (`rule_may`), an unrelated port or
-source does not. A deny with a condition asks when the change removes the accept in
-front of it. An address nobody knows is judged as an IPv4 and an IPv6 one.
+Over SSH "cannot tell" means ask (`change_cuts`): `ev_weaker` compares `EVD` now and after
+the change, and asks when a rule may newly stop the session or has lost a rule in front
+of it that may have let it in. When the rules do not explain the session at all, every
+change that could be what lets it in asks too (`rule_may`); an unrelated port or source
+does not. An address nobody knows is judged as an IPv4 and an IPv6 one.
 iptables has its own IPv6 policy (`POL_IN6`). Answers count on nft and iptables: an
 outgoing policy or deny that would drop them asks (`out_pass`). Starting the nftables
 service always asks over SSH: its rules are in its own file. firewalld: only the zone
@@ -109,7 +117,9 @@ allow rules, edits, restores, and every change made over SSH — arm a
 rollback first: a backend-native snapshot (`tar` of `/etc/ufw` or
 `/etc/firewalld`, `nft list ruleset` with `flush ruleset`, `iptables-save`
 v4+v6, `netsh advfirewall export`, ALF global state), checked to be
-non-empty, then `nohup sh state/rollback-<stamp>.sh` started as root; it
+non-empty and to load again (`nft -c -f`, `iptables-restore --test`; nft lists some rules
+made by iptables that it cannot load: then there is no timer, no backup and no save for boot,
+and the message names the iptables backend), then `nohup sh state/rollback-<stamp>.sh` started as root; it
 sleeps `FW_ROLLBACK`+5 s and restores unless its own
 `rollback-<stamp>.token` is gone (one script and token per change, so an
 older timer never runs a newer script). Removing the token is the claim: the
