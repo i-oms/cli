@@ -7,6 +7,13 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `security`: a jail whose log is missing is named before the question, with the place
+  fail2ban looked at, and no longer after the file was written and taken back. The jail
+  form has the field "log" and `jail-on NAME [LOGPATH]` takes a path, for a log that is
+  elsewhere (nginx in Docker).
+
 ## [1.4.0] — 2026-12-30
 
 Also holds what 1.3.6 and 1.3.7 brought.

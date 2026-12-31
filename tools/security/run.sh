@@ -1721,6 +1721,32 @@ jail_with() { # section [key=value…] : JAIL_FILE with these keys there ("key="
 	)
 }
 
+# fail2ban reads the new file in a copy of its folder before anything is asked, so a
+# jail without a log is named with the place that was looked at: J|jail|glob. fail2ban
+# stops at the first such jail, so the last glob it missed is that jail's; earlier ones
+# may belong to a jail that has another log. A copy that cannot be made says nothing,
+# and the test after the writing still decides.
+# shellcheck disable=SC2016
+TRY_SH='d=$(mktemp -d "${TMPDIR:-/tmp}/toolbox-f2b.XXXXXX") || exit 0
+trap '\''rm -rf "$d"'\'' EXIT
+trap '\''exit 1'\'' HUP INT TERM
+cp -R /etc/fail2ban/. "$d" 2>/dev/null && mkdir -p "$d/jail.d" && cat "$1" >"$d/jail.d/${2##*/}" || exit 0
+fail2ban-client -c "$d" -t -vv 2>&1 | awk '\''
+/No file\(s\) found for glob / { sub(/.*No file\(s\) found for glob /, ""); g = $0 }
+/Have not found any log file for / { sub(/.*Have not found any log file for /, ""); sub(/ jail.*/, ""); print "J|" $0 "|" g; exit }'\'
+try_jail() { # 1 = a jail has no log to read: said, nothing is asked
+	local k j g
+	[[ $GATE == "" ]] || return 0 # a dry run copies nothing as root
+	IFS='|' read -r k j g <<<"$(as_root sh -c "$TRY_SH" sh "$TMPF" "$JAIL_FILE" 2>/dev/null)" # waits until the copy is gone
+	[[ $k == J ]] || return 0
+	printf '\n  %s✖ fail2ban finds no log for the jail %s%s.%s\n' "$RE" "$j" "${g:+ (it looked at $g)}" "$R"
+	printf '  Is the program that writes it installed here? When its log is elsewhere, give the\n  path: the field "log" of the jail, or jail-on %s LOGPATH.\n' "$j"
+	cli_done 1
+	drop_tmp
+	term_close "nothing changed: the jail $j has no log to read" "$RE"
+	return 1
+}
+
 put_jail() { # question label [jail on|off] : TMPF becomes our file; tested, reloaded, looked at — or taken back
 	local err="" i
 	save_of "$JAIL_FILE" || {
@@ -1733,6 +1759,7 @@ put_jail() { # question label [jail on|off] : TMPF becomes our file; tested, rel
 		if ((CLI_ON)); then cli_same "$2 already"; else term_close "$2 already"; fi
 		return 0
 	fi
+	try_jail || return 1
 	wf_diff "${OLD:-/dev/null}" "$TMPF"
 	if ! confirm_yes "  $1 [y/N] "; then
 		drop_tmp
@@ -1863,7 +1890,7 @@ do_jail() { # name on|off [key=value…]
 		nt_ssh_session
 		[[ -n $NT_SSH_FROM ]] && printf '  You are logged in from %s. If you mistype passwords often, allow it first (i, never ban).\n' "$NT_SSH_FROM"
 		# Machines without a log file for sshd keep it in the journal.
-		[[ $j == sshd && ! -e /var/log/auth.log && ! -e /var/log/secure ]] && command -v journalctl >/dev/null 2>&1 && set -- "$@" backend=systemd
+		[[ $j == sshd && " $* " != *" logpath="* && ! -e /var/log/auth.log && ! -e /var/log/secure ]] && command -v journalctl >/dev/null 2>&1 && set -- "$@" backend=systemd
 	else printf '  %sNobody is banned by it any more, and its bans end.%s\n' "$YE" "$R"; fi
 	jail_with "$j" "enabled=$([[ $w == on ]] && echo true || echo false)" "$@" || {
 		term_close "nothing changed" "$RE"
@@ -1886,13 +1913,16 @@ do_unjail() { # name : our section goes, the other files count again
 }
 
 f_time() { [[ -z $1 || $1 =~ ^[1-9][0-9]{0,8}[smhdw]?$ ]]; }
+log_ok() { [[ -z $1 || $1 =~ ^/[A-Za-z0-9_.@+*?/-]*$ ]]; } # one path or glob, nothing a config file reads as more
+LOG_SW="a full path such as /srv/nginx/logs/error.log (* and ? may stand in it, spaces may not)"
 f_jail() {
 	[[ -z $tries || $tries =~ ^[1-9][0-9]{0,3}$ ]] || { form_bad tries "a number" && return 1; }
 	f_time "$within" || { form_bad within "seconds, or 10m, 1h, 1d" && return 1; }
 	f_time "$ban" || { form_bad ban "seconds, or 10m, 1h, 1w" && return 1; }
+	log_ok "$log" || { form_bad log "$LOG_SW" && return 1; }
 }
 do_newjail() { # [name] : i with a preset, e with the jail's name
-	local jail=${1:-} tries="" within="" ban=""
+	local jail=${1:-} tries="" within="" ban="" log=""
 	can_jail || return
 	term_open "$([[ -n $jail ]] && echo "Limits of $jail" || echo "New jail")"
 	form_new
@@ -1900,12 +1930,13 @@ do_newjail() { # [name] : i with a preset, e with the jail's name
 	form_add tries "failures" text "" "empty = what fail2ban has for it (often 5)"
 	form_add within "within" text "" "10m, 1h; empty = its own"
 	form_add ban "ban for" text "" "1h, 1d, 1w; empty = its own"
+	form_add log "log" text "" "empty = its own; a path when the log is elsewhere (nginx in Docker)"
 	form_run Next f_jail || {
 		term_close "unchanged"
 		return
 	}
 	term_leave_form
-	do_jail "$jail" on ${tries:+"maxretry=$tries"} ${within:+"findtime=$within"} ${ban:+"bantime=$ban"}
+	do_jail "$jail" on ${tries:+"maxretry=$tries"} ${within:+"findtime=$within"} ${ban:+"bantime=$ban"} ${log:+"logpath=$log" backend=auto}
 }
 
 f_ban() { ban_ok "$addr" || { form_bad addr "$SW" && return 1; }; }
@@ -2443,7 +2474,7 @@ cli_verb() { # one of tool.conf's verbs= (act_cli, lib/tui.sh)
 	unban) do_unban "$a" ;;
 	allow) do_allow "$a" ;;
 	allow-remove) do_unallow "$a" ;;
-	jail-on) do_jail "$a" on ;;
+	jail-on) if log_ok "${3:-}"; then do_jail "$a" on ${3:+"logpath=$3" backend=auto}; else cli_bad "\"$3\" is no log: $LOG_SW"; fi ;;
 	jail-off) do_jail "$a" off ;;
 	sshd-set) do_sshd "$a" "${3:-}" ;;
 	sshd-remove) do_unsshd "$a" ;;

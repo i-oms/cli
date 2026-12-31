@@ -1385,6 +1385,7 @@ busiest programs, and the recorder.
 toolbox security                  # open the security sheets
 toolbox security --check          # for cron: score, sshd, jails, new SUID programs, denials
 toolbox security ban 203.0.113.7
+toolbox security jail-on nginx-http-auth '/srv/nginx/logs/*error.log'   # its log is elsewhere
 toolbox security sshd-set passwordauthentication no
 toolbox security keep             # after a new login worked: keep the sshd change
 ```
@@ -1406,6 +1407,9 @@ files, and the audit rules.
   after a minute unless you keep it. Your open session stays either way, so try a
   second login before you answer.
 - Your own address, this machine and the allow-list are never banned.
+- A jail needs a log to read. When fail2ban finds none (nginx is not installed, or runs
+  in Docker), the tool says so before it asks, with the place it looked at. Give the
+  path in the field "log" of the jail, or after the name with `jail-on`.
 - Only one finding is fixed at a time, and each fix is shown before it runs.
 - The score only counts what could be looked at; without root much is unknown, and
   the tool says so. A high score is no proof that a machine is safe.

@@ -30,7 +30,12 @@ the first table; `port`, `allowusers`, `allowgroups`, `usepam` are shown, never 
   it reads**: a later name loses to files such as `50-cloud-init.conf`. After writing,
   `sshd -T` must show our value, else the change is undone and the reason said.
 - `/etc/fail2ban/jail.d/90-toolbox.local`. 90, because fail2ban keeps the last value.
+  Before the question fail2ban tests the new file in a copy of `/etc/fail2ban`
+  (`TRY_SH`: `fail2ban-client -c COPY -t -vv`, copy removed after): a jail without a log
+  is named with the place that was looked at, and nothing is asked or written. Then
   `fail2ban-client -t`, then reload, then the jail must run; else the old file is back.
+  A log elsewhere (nginx in Docker) goes into the form's field "log" or `jail-on NAME
+  LOGPATH`: one full path or glob (`log_ok`), written as `logpath` with `backend = auto`.
 
 And `SELINUX=` in `/etc/selinux/config` (enforcing or permissive, never disabled; going to
 enforcing runs under the undo timer, and the file is only asked about after "keep"),
