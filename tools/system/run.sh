@@ -1236,17 +1236,18 @@ f_sysctl() {
 	return 1
 }
 
-conf_with() { # key value ("" = without it) : SYSCTL_FILE with that line -> TMPF
+conf_with() { # key value ("" = without it) : SYSCTL_FILE (-> WF_OLD) with that line -> TMPF
 	local l k done=0
+	wf_get "$SYSCTL_FILE" || return 1
 	wf_new < <(
-		if [[ -r $SYSCTL_FILE ]]; then
+		if [[ -n $WF_OLD ]]; then
 			while IFS= read -r l || [[ -n $l ]]; do
 				k=${l%%=*}
 				if [[ $l == *=* && ${k//[[:space:]]/} == "$1" ]]; then
 					[[ -n $2 ]] && ((! done)) && printf '%s = %s\n' "$1" "$2"
 					done=1
 				else printf '%s\n' "$l"; fi
-			done <"$SYSCTL_FILE"
+			done < <(printf '%s' "$WF_OLD")
 		else printf '# Kernel values set with the toolbox (system tool). Read at every start.\n'; fi
 		[[ -n $2 ]] && ((! done)) && printf '%s = %s\n' "$1" "$2"
 		:
@@ -1314,7 +1315,7 @@ do_sysctl() { # [key [value]] : e on a row, i, or the verb
 		term_close "nothing changed" "$RE"
 		return
 	}
-	if [[ $old == "$val" ]] && cmp -s "$TMPF" "$SYSCTL_FILE"; then
+	if [[ $old == "$val" ]] && cmp -s "$TMPF" <(printf '%s' "$WF_OLD"); then
 		rm -f -- "$TMPF"
 		if ((CLI_ON)); then cli_same "$key is $val already"; else term_close "$key is $val already"; fi
 		return
@@ -1342,7 +1343,7 @@ do_sysctl() { # [key [value]] : e on a row, i, or the verb
 		wf_stamp
 		rest=$UT
 		if [[ -e $SYSCTL_FILE ]]; then
-			mkdir -p "$STATE_DIR" && cat -- "$SYSCTL_FILE" >"$STATE_DIR/rollback-$STAMP.conf" || {
+			mkdir -p "$STATE_DIR" && (umask 077 && printf '%s' "$WF_OLD" >"$STATE_DIR/rollback-$STAMP.conf") || {
 				rm -f -- "$TMPF"
 				term_close "no copy of $SYSCTL_FILE could be made: nothing changed" "$RE"
 				return
@@ -1380,7 +1381,7 @@ do_unset() { # [key] : take a value out of our file; it stays until the next sta
 	need_linux "kernel values" || return
 	un_waits && return
 	conf_with "$key" "" || return
-	if cmp -s "$TMPF" "$SYSCTL_FILE" || [[ ! -e $SYSCTL_FILE ]]; then
+	if [[ -z $WF_OLD ]] || cmp -s "$TMPF" <(printf '%s' "$WF_OLD"); then
 		rm -f -- "$TMPF"
 		cli_same "$key is not in $SYSCTL_FILE"
 		return
@@ -1445,12 +1446,16 @@ do_limit() { # i on LIMITS
 		return
 	}
 	[[ $typ == both ]] && typ=-
+	wf_get "$LIMITS_FILE" || {
+		term_close "nothing changed" "$RE"
+		return
+	}
 	wf_new < <(
-		if [[ -r $LIMITS_FILE ]]; then
+		if [[ -n $WF_OLD ]]; then
 			while IFS= read -r l || [[ -n $l ]]; do
 				read -r a b c _ <<<"$l"
 				[[ "$a $b $c" == "$who $typ $item" ]] || printf '%s\n' "$l"
-			done <"$LIMITS_FILE"
+			done < <(printf '%s' "$WF_OLD")
 		else printf '# Login limits set with the toolbox (system tool).\n'; fi
 		printf '%s %s %s %s\n' "$who" "$typ" "$item" "$val"
 	)
@@ -1461,10 +1466,10 @@ do_limit() { # i on LIMITS
 drop_line() { # file line what : take one line out, after a yes
 	local l
 	term_open "Remove $3"
-	wf_new < <(while IFS= read -r l || [[ -n $l ]]; do
+	wf_get "$1" && wf_new < <(while IFS= read -r l || [[ -n $l ]]; do
 		read -r -a a_ <<<"$l"
 		[[ ${a_[*]:-} == "$2" ]] || printf '%s\n' "$l"
-	done <"$1") || {
+	done < <(printf '%s' "$WF_OLD")) || {
 		term_close "nothing changed" "$RE"
 		return
 	}
@@ -1528,11 +1533,15 @@ do_swapfile() { # i on SWAP
 		term_close "unchanged"
 		return
 	fi
+	wf_get /etc/fstab || {
+		term_close "no swap file was made" "$RE"
+		return
+	}
 	# The mode comes first: memory of every program ends up in it.
 	if run_shown as_root sh -c 'umask 077; dd if=/dev/zero of="$1" bs=1048576 count="$2"' sh "$path" "$size" &&
 		run_shown as_root mkswap "$path" && run_shown as_root swapon "$path"; then
 		wf_new < <(
-			wf_cat /etc/fstab
+			printf '%s' "${WF_OLD:+${WF_OLD%$'\n'}$'\n'}"
 			printf '%s\n%s none swap sw 0 0\n' "$SWAP_MARK" "$path"
 		)
 		if wf_put "$TMPF" /etc/fstab; then term_close "$path is in use" "$GR"; else term_close "$path is in use, but not in /etc/fstab" "$YE"; fi
@@ -1594,7 +1603,7 @@ rm_swapfile() { # path : only one this tool made
 	local l mark=""
 	swap_fits "$1" || return
 	term_open "Remove the swap file $1"
-	wf_new < <(while IFS= read -r l || [[ -n $l ]]; do
+	wf_get /etc/fstab && wf_new < <(while IFS= read -r l || [[ -n $l ]]; do
 		if [[ $l == "$SWAP_MARK"* ]]; then
 			mark=$l
 			continue
@@ -1605,7 +1614,7 @@ rm_swapfile() { # path : only one this tool made
 			printf '%s\n' "$SWAP_MARK"
 		fi
 		printf '%s\n' "$l"
-	done </etc/fstab) || {
+	done < <(printf '%s' "$WF_OLD")) || {
 		term_close "nothing changed" "$RE"
 		return
 	}
@@ -1762,17 +1771,28 @@ do_restore() { # U : one of our backups
 		term_close "unchanged"
 		return
 	}
-	f=$WF_DIR/$pick
+	wf_open "$WF_DIR/$pick" || {
+		term_close "nothing changed: the backup cannot be read" "$RE"
+		return
+	}
+	f=$TMPF
 	case $pick in
 	fstab.*) t=/etc/fstab ;;
 	hostname.*) t=/etc/hostname ;;
 	timezone.*) t=/etc/timezone ;;
 	*) # sysctl and limits files have the same name: a sysctl line has a "="
-		t=$LIMITS_FILE
+		t=""
+		[[ -s $f ]] && t=$LIMITS_FILE
 		while IFS= read -r n; do [[ $n != \#* && $n == *=* || $n == "# Kernel values"* ]] && t=$SYSCTL_FILE; done <"$f"
 		;;
 	esac
+	if [[ -z $t ]]; then
+		rm -f -- "$TMPF"
+		term_close "nothing changed: this backup is empty" "$YE"
+		return
+	fi
 	if [[ -e $t ]] && cmp -s "$f" "$t"; then
+		rm -f -- "$TMPF"
 		term_close "$t is the same already"
 		return
 	fi
@@ -1783,6 +1803,7 @@ do_restore() { # U : one of our backups
 	elif wf_put "$f" "$t"; then
 		term_close "$t restored$([[ $t == "$SYSCTL_FILE" ]] && printf '; its values count from the next start')" "$GR"
 	else term_close "not restored" "$RE"; fi
+	rm -f -- "$TMPF"
 }
 
 raw_one() { # cmd… : its output under its name, when it exists

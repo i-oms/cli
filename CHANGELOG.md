@@ -9,6 +9,14 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`proxy`**, a new tool for Apache, Caddy, HAProxy and Traefik, with the php-fpm pools
+  behind them. Sites on and off, new ones from templates (static, proxy, redirect, PHP),
+  import, copy, rename and remove; the servers behind them with their state; config, logs
+  and the service. HAProxy servers can be set to drain, maint or ready and given a weight.
+  Every change is backed up, tested with the proxy's own test and reloaded only when that
+  passes. If the proxy does not survive the reload, or your session ends in the middle, the
+  old config comes back; a reload that is only slow keeps the change and says "not
+  confirmed". With `--check`, `--list --json` and actions without the screen.
 - **Runbooks**: lists of steps for work you do again and again, as Markdown files in
   `runbooks/`. Press `R` in the toolbox or use `toolbox runbook run NAME`: each command is
   shown in full and runs only when you press `y`, a failing step asks before going on, and
@@ -39,6 +47,16 @@ Notable user-facing changes. Format follows
 
 - `health --trust` and `T`: a command with escape sequences in `custom.conf` could draw over
   the list you confirm. They are shown as `?`.
+- `system`, `storage`, `security`: adding a line to a file that only root can read
+  (`/etc/fstab`, sysctl, limits, sshd, fail2ban) could drop its other lines when the tool ran
+  as a user with sudo. It is read as root now, and nothing is written when that fails.
+- As root the toolbox changes a system file only where nobody but root controls the way to
+  it, else it says who does: a link planted there could lead to any file.
+- Backups of system files are readable only by their owner, keep the mode and owner of the
+  file and give them back when a removed file is restored. A backup that cannot be read is
+  refused.
+- A mounted file keeps its old text when the disk is full, and a tool ended by a signal
+  leaves no helper process behind.
 
 ## [1.4.0] — 2026-12-30
 

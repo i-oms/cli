@@ -121,6 +121,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`nginx`](docs/tools.md#nginx-manage-sites-config-logs-and-the-service)                    | Sites, config, logs and the service                                                   |
 | [`ports`](docs/tools.md#ports-what-is-listening-who-owns-it-and-live-connections)          | What is listening, who owns it, and live connections                                  |
 | [`proc`](docs/tools.md#proc-processes-cpu-and-memory-trees-signals-and-priorities)         | Processes, CPU and memory, trees, signals and priorities                              |
+| [`proxy`](docs/tools.md#proxy-apache-caddy-haproxy-traefik-and-php-fpm)                    | Apache, Caddy, HAProxy and Traefik sites, HAProxy servers, php-fpm pools              |
 | [`runners`](docs/tools.md#runners-github-actions-self-hosted-runners)                      | GitHub Actions self-hosted runners: download, register, service, jobs                 |
 | [`services`](docs/tools.md#services-start-stop-enable-and-inspect-system-services)         | systemd, OpenRC, launchd and Windows services                                         |
 | [`ssh`](docs/tools.md#ssh-hosts-keys-agent-known-hosts-and-tunnels)                        | Hosts, keys, the agent, known hosts and tunnels in `~/.ssh`                           |

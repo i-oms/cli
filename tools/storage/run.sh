@@ -162,10 +162,11 @@ load_mounts() { # -> M_DEV M_MP M_TY M_OP
 	done <"$SR/proc/mounts"
 }
 
-load_fstab() { # -> S_SPEC S_MP S_TY S_OP S_LN, one per line that mounts something
+load_fstab() { # [ask] -> S_SPEC S_MP S_TY S_OP S_LN, one per line that mounts something ; ask: also as root, 1 = said
 	local l a b c d
 	S_SPEC=() S_MP=() S_TY=() S_OP=() S_LN=()
-	[[ -r $SR/etc/fstab ]] || return 0
+	WF_OLD=""
+	if [[ -n ${1:-} ]]; then wf_get "$SR/etc/fstab" || return 1; elif [[ -r $SR/etc/fstab ]]; then WF_OLD=$(cat "$SR/etc/fstab"); fi
 	while IFS= read -r l || [[ -n $l ]]; do
 		read -r -a a_ <<<"$l"
 		[[ ${#a_[@]} -ge 3 && ${a_[0]} != \#* ]] || continue
@@ -173,7 +174,7 @@ load_fstab() { # -> S_SPEC S_MP S_TY S_OP S_LN, one per line that mounts somethi
 		unesc b
 		slashes b
 		S_SPEC+=("$a") S_MP+=("$b") S_TY+=("$c") S_OP+=("$d") S_LN+=("${a_[*]}")
-	done <"$SR/etc/fstab"
+	done < <(printf '%s' "$WF_OLD")
 }
 
 lb() { # line key -> V, a value of lsblk -P
@@ -1454,8 +1455,15 @@ fstab_errs() { # file -> FE, errors in it; FET, the text
 }
 
 put_fstab() { # new-content mount-point question : test, show, ask, write ; 1 = not written
-	local old a=""
-	fstab_errs /etc/fstab
+	local old a="" t=$TMPF
+	wf_get /etc/fstab && wf_new < <(printf '%s' "$WF_OLD") || {
+		TMPF=$t
+		term_close "/etc/fstab was not written" "$RE"
+		return 1
+	}
+	fstab_errs "$TMPF"
+	rm -f -- "$TMPF"
+	TMPF=$t
 	old=$FE
 	fstab_errs "$1"
 	wf_diff /etc/fstab "$1"
@@ -1492,8 +1500,8 @@ fstab_reload() { # systemd makes its mount units from the file
 fstab_new() { # spec mp type opts what : write the line, mount it; a line that fails is taken out
 	local pass=0 mp=$2 old="" ok=1
 	[[ $3 == ext[234] ]] && pass=2
-	wf_new < <(
-		wf_cat /etc/fstab
+	wf_get /etc/fstab && wf_new < <(
+		printf '%s' "${WF_OLD:+${WF_OLD%$'\n'}$'\n'}"
 		printf '%s %s %s %s 0 %s\n' "$1" "$mp" "$3" "$4" "$pass"
 	) || {
 		term_close "nothing written" "$RE"
@@ -1502,7 +1510,7 @@ fstab_new() { # spec mp type opts what : write the line, mount it; a line that f
 	# The way back is a copy of its own: the backup folder may be full or gone by then.
 	local new=$TMPF
 	if [[ -e /etc/fstab ]]; then
-		wf_new </etc/fstab || {
+		wf_new < <(printf '%s' "$WF_OLD") || {
 			rm -f -- "$new"
 			term_close "nothing written" "$RE"
 			return
@@ -1522,8 +1530,7 @@ fstab_new() { # spec mp type opts what : write the line, mount it; a line that f
 	else
 		printf '\n  %s, so the line is taken out again.\n' "$([[ $RC == 0 ]] && printf 'Something else was mounted there' || printf 'It does not mount')"
 		[[ $RC == 0 ]] && run_shown as_root umount "$mp"
-		# shellcheck disable=SC2016
-		if [[ -n $old ]]; then run_shown as_root sh -c 'cat "$1" >/etc/fstab && cmp -s "$1" /etc/fstab' sh "$old" || ok=0; else run_shown as_root rm -f /etc/fstab || ok=0; fi
+		if [[ -n $old ]]; then wf_set "$old" /etc/fstab || ok=0; else wf_rm /etc/fstab || ok=0; fi
 		fstab_reload
 		cli_done 1
 		if ((ok)); then term_close "$mp could not be mounted: /etc/fstab is as before" "$RE"; else term_close "$mp could not be mounted and ITS LINE IS STILL IN /etc/fstab: take it out before a restart" "$RE"; fi
@@ -1663,21 +1670,21 @@ do_nfs() { # i on SHARES
 
 fstab_without() { # index into S_* new-line : the file with that line replaced ("" = without) -> TMPF ; 1 = not found
 	local l hit=0
-	wf_new < <(while IFS= read -r l || [[ -n $l ]]; do
+	wf_get /etc/fstab && wf_new < <(while IFS= read -r l || [[ -n $l ]]; do
 		read -r -a a_ <<<"$l"
 		if ((! hit)) && [[ ${a_[*]:-} == "${S_LN[$1]}" ]]; then
 			hit=1
 			[[ -n $2 ]] && printf '%s\n' "$2"
 		else printf '%s\n' "$l"; fi
-	done </etc/fstab) || return 1
-	cmp -s "$TMPF" /etc/fstab || return 0
+	done < <(printf '%s' "$WF_OLD")) || return 1
+	cmp -s "$TMPF" <(printf '%s' "$WF_OLD") || return 0
 	[[ -n $2 && $2 == "${S_LN[$1]}" ]] && return 0
 	rm -f -- "$TMPF"
 	return 1
 }
 fstab_at() { # mount point [line] -> FI, its line's index ; 1 = none. Two lines may have one mount point.
 	local i
-	load_fstab
+	load_fstab ask || return 1
 	[[ $1 == /* ]] || return 1 # swap has "none"
 	for ((i = 0; i < ${#S_MP[@]}; i++)); do [[ -n ${2:-} && ${S_MP[$i]} == "$1" && ${S_LN[$i]} == "$2" ]] && FI=$i && return 0; done
 	for ((i = 0; i < ${#S_MP[@]}; i++)); do [[ ${S_MP[$i]} == "$1" ]] && FI=$i && return 0; done
@@ -2194,7 +2201,7 @@ do_snap_remove() { # vg/lv
 }
 
 do_restore() { # U : one of our backups of fstab
-	local pick="" f
+	local pick=""
 	need_linux backups || return
 	wf_backups 'fstab.*'
 	if [[ -z $WF_LIST ]]; then
@@ -2208,10 +2215,14 @@ do_restore() { # U : one of our backups of fstab
 		term_close "unchanged"
 		return
 	}
-	f=$WF_DIR/$pick
-	if cmp -s "$f" /etc/fstab; then
+	wf_open "$WF_DIR/$pick" || {
+		term_close "nothing changed: the backup cannot be read" "$RE"
+		return
+	}
+	if cmp -s "$TMPF" /etc/fstab; then
 		term_close "/etc/fstab is the same already"
-	elif put_fstab "$f" / "Put it back?"; then term_close "/etc/fstab restored" "$GR"; fi
+	elif put_fstab "$TMPF" / "Put it back?"; then term_close "/etc/fstab restored" "$GR"; fi
+	rm -f -- "$TMPF"
 }
 
 raw_one() { # cmd… : its output under its name, when it exists

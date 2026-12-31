@@ -36,6 +36,7 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 - [`updates`: pending package updates](#updates-pending-package-updates)
 - [`map`: how the machine is wired](#map-how-the-machine-is-wired)
 - [`metrics`: what the machine did over time](#metrics-what-the-machine-did-over-time)
+- [`proxy`: Apache, Caddy, HAProxy, Traefik and php-fpm](#proxy-apache-caddy-haproxy-traefik-and-php-fpm)
 - [`security`: hardening score, bans and sshd](#security-hardening-score-bans-and-sshd)
 - [`storage`: disks, RAID, volumes, mounts and shares](#storage-disks-raid-volumes-mounts-and-shares)
 - [`system`: hostname, clock, kernel, swap and restarts](#system-hostname-clock-kernel-swap-and-restarts)
@@ -1380,6 +1381,58 @@ busiest programs, and the recorder.
 - Only the 5 busiest and the 5 largest programs are kept, by name. Arguments are never
   kept: they can hold passwords. A program that lived between two samples is not seen.
 
+## `proxy`: Apache, Caddy, HAProxy, Traefik and php-fpm
+
+```sh
+toolbox proxy                     # open the proxy sheets; X shows the next proxy
+toolbox proxy --check             # for cron: service, config test, servers, php-fpm pools
+PROXY_BACKEND=caddy toolbox proxy add shop proxy http://127.0.0.1:3000 shop.example.com 443
+toolbox proxy disable old.example.com --yes
+toolbox proxy server app/web2 drain          # HAProxy: finish its sessions, send no new ones
+```
+
+What the `nginx` tool does for nginx, for the other proxies. Six sheets: sites, the
+servers behind them, config files, logs, the service, and the php-fpm pools.
+
+| Key                             | What it does                                                          |
+| ------------------------------- | --------------------------------------------------------------------- |
+| <kbd>X</kbd>                    | the next proxy that is installed                                      |
+| <kbd>t</kbd>                    | a site on or off; a HAProxy server drain, maint or ready; the service |
+| <kbd>i</kbd> / <kbd>I</kbd>     | a new site (static, proxy, redirect, PHP) / import a file you have    |
+| <kbd>C</kbd> <kbd>n</kbd> <kbd>d</kbd> | copy, rename or remove a site                                  |
+| <kbd>w</kbd>                    | the weight of a HAProxy server                                        |
+| <kbd>e</kbd> / <kbd>v</kbd>     | edit / view, with secrets as `***`                                    |
+| <kbd>L</kbd> / <kbd>x</kbd>     | logs / empty a log                                                    |
+| <kbd>T</kbd> / <kbd>R</kbd>     | the proxy's own config test / test, then reload                       |
+| <kbd>U</kbd>                    | put a backup back, also of a removed site                             |
+
+- **A broken change does not stay.** The old file is copied, the proxy's own test runs
+  (`apachectl configtest`, `caddy validate`, `haproxy -c`, `php-fpm -t`), and it reloads
+  only when that passes. Then the tool looks whether the proxy still runs and took the
+  change. Else the old file is back (and the proxy started again if it had stopped), and you
+  can edit your text again. The same happens when the terminal closes in the middle.
+- A new port that another program already uses is refused before the reload.
+- When the proxy runs on but no new process comes up, the tested change stays and the tool says
+  "not confirmed": it may still wait for old connections. Its log (L) tells.
+- As root it writes only where nobody but root can change the way to the file. If `/etc/caddy`
+  or `/var/log/caddy` belongs to `caddy`, it says so and changes nothing: give the folder to
+  root (Caddy only has to read its config), or run the toolbox as that user.
+- When switching a file off also switches other sites off, they are named and asked about;
+  `--yes` alone does not agree to that.
+- Traefik has no config test. The tool asks its API what became of the file and takes it
+  back when a router is refused. Without the API it says that nothing was checked.
+  Traefik's routers can be on another port: `TRAEFIK_API=127.0.0.1:8090`.
+- Drain, maint, ready and weights last until HAProxy is reloaded. The last ready server
+  of a backend wants the name of the backend typed. The socket needs `level admin`.
+- How a site is switched off depends on the proxy: Apache's link in `sites-enabled` or
+  the ending `.disabled`, Traefik's `.disabled`, HAProxy's word `disabled`. A Caddy site
+  gets `#~` in front of its lines.
+- HAProxy and Traefik get proxy and redirect sites only: they serve no files.
+- How busy a php-fpm pool is shows when it has `pm.status_path`.
+- A proxy in a container is only named here (the `docker` tool manages it). Traefik in
+  one still shows its routers when its API has a port on this machine.
+- Windows: Apache, Caddy and Traefik; there is no HAProxy or php-fpm.
+
 ## `security`: hardening score, bans and sshd
 
 ```sh
@@ -1532,6 +1585,7 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
 - `ssh`, `tar` and `gzip` here, `bash`, `tar` and `gzip` on the other machines: for the `fleet` tool and `toolbox @host`.
 - One of `apt-get`, `dnf`, `yum`, `apk`, `pacman`, `zypper`, `brew`, `winget`, `scoop`, `choco` (`sudo` for changes on Linux): for the `updates` tool.
 - `lsblk` and `findmnt` (every Linux has them); `smartctl` (smartmontools) for disk health, `lvm2`, `zpool`, `btrfs`, `growpart`, `mount.nfs` where you use them; `sudo` for SMART, LVM and changes: for the `storage` tool.
+- One of `apachectl` (or `httpd`), `caddy`, `haproxy`, `traefik`; `socat` or `nc` with `-U` for the sockets of HAProxy and php-fpm; `sudo` for changes: for the `proxy` tool.
 - `sshd`, `fail2ban` or CrowdSec, `apparmor-utils`, `auditd`, `aide`, `rkhunter`, `chkrootkit` where you use them; `sudo` for most checks and for changes: for the `security` tool.
 - `awk`, and `crontab` or Task Scheduler for the recorder: for the `metrics` tool.
 - Nothing extra for `system`. It uses `timedatectl`, `chronyc`, `sysctl` and `dmidecode` where they are (`sudo` for changes).

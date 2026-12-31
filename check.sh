@@ -355,6 +355,28 @@ else
 	show_fail "$SCRATCH/out"
 fi
 
+section "system files"
+# lib/files.sh on scratch files: a planted link is not followed, a removed file
+# keeps its mode, an unreadable or empty copy is refused.
+if "$BASH_BIN" -c '
+	. ./lib/tui.sh; . ./lib/util.sh; . ./lib/files.sh; as_root() { "$@"; }
+	d=$1/wf WF_DIR=$1/wf/bk; mkdir "$d" && cd "$d" || exit 1
+	no() { printf "FAILED: %s\n" "$1"; exit 1; }
+	printf "old\n" >f; chmod 600 f; printf "mine\n" >victim; ln -s victim f.toolbox-new 2>/dev/null
+	printf "new\n" >n; wf_put n "$d/f" || no put
+	[[ $(cat f) == new && $(cat victim) == mine ]] || no "a planted link"
+	b=$(echo "$WF_DIR"/f.*); rm f; wf_open "$b" || no open
+	wf_set "$TMPF" "$d/f" || no restore
+	[[ $(cat f) == old ]] || no content
+	case $OSTYPE in msys* | cygwin*) ;; *) [[ $(ls -l f) == -rw-------* ]] || no mode ;; esac
+	! wf_open "$d/none" || no "a copy that is not there"
+' _ "$SCRATCH" >"$SCRATCH/out" 2>&1; then
+	ok "wf_*: links, mode of a removed file, refused copies"
+else
+	bad "lib/files.sh does not keep its contract"
+	show_fail "$SCRATCH/out"
+fi
+
 section "runbooks"
 # Runbooks: what is read, what is refused, and that nothing runs unconfirmed. The
 # answers of a person are stand-ins; the rest is the code that runs for them.

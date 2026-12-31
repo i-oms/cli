@@ -1150,14 +1150,13 @@ need_linux() { # what : 0 when it can change something here
 	return 1
 }
 put_back() { # saved-file ("" = there was none) target : the file as it was, without a new backup
-	# shellcheck disable=SC2016
-	if [[ -n $1 ]]; then run_shown as_root sh -c 'cat "$1" >"$2" && cmp -s "$1" "$2"' sh "$1" "$2"; else run_shown as_root rm -f "$2"; fi
+	if [[ -n $1 ]]; then wf_set "$1" "$2"; else wf_rm "$2"; fi
 }
 save_of() { # file -> OLD, a copy to go back to ("" = there is no file) ; 1 = no copy could be made
 	local t=${TMPF:-}
 	OLD=""
 	wf_there "$1" || return 0
-	wf_new < <(as_root cat -- "$1") || {
+	wf_get "$1" && wf_new < <(printf '%s' "$WF_OLD") || {
 		TMPF=$t
 		return 1
 	}
@@ -1361,10 +1360,11 @@ echo "sshd does not run now: it reads the file when it starts"'
 
 sshd_with() { # key value ("" = without it) : our file with that line -> TMPF
 	local l k _v done=0
+	wf_get "$SSHD_FILE" || return 1
 	wf_new < <(
-		if wf_there "$SSHD_FILE"; then
+		if [[ -n $WF_OLD ]]; then
 			shopt -s nocasematch # sshd does not care either
-			as_root cat "$SSHD_FILE" | while IFS= read -r l || [[ -n $l ]]; do
+			printf '%s' "$WF_OLD" | while IFS= read -r l || [[ -n $l ]]; do
 				read -r k _v <<<"$l"
 				[[ $k == "$1" ]] || printf '%s\n' "$l"
 			done
@@ -1693,8 +1693,9 @@ jail_with() { # section [key=value…] : JAIL_FILE with these keys there ("key="
 	shift
 	n=$#
 	new_keys() { for x; do [[ -n ${x#*=} ]] && printf '%s = %s\n' "${x%%=*}" "${x#*=}"; done; }
+	wf_get "$JAIL_FILE" || return 1
 	wf_new < <(
-		if wf_there "$JAIL_FILE"; then
+		if [[ -n $WF_OLD ]]; then
 			while IFS= read -r l || [[ -n $l ]]; do
 				if [[ $l == "["*"]"* ]]; then
 					in=0
@@ -1711,7 +1712,7 @@ jail_with() { # section [key=value…] : JAIL_FILE with these keys there ("key="
 					for x; do [[ $l == *=* && $k == "${x%%=*}" ]] && continue 2; done
 				fi
 				printf '%s\n' "$l"
-			done < <(as_root cat "$JAIL_FILE")
+			done < <(printf '%s' "$WF_OLD")
 		else printf '# fail2ban settings made with the toolbox (security tool); read after jail.local.\n'; fi
 		if ((n && !hit)); then
 			printf '\n[%s]\n' "$sec"
@@ -1811,10 +1812,11 @@ can_jail() { # 0 = fail2ban is here and runs
 allow_now() { # -> AL, what our file allows, or else what the running jails do ; 1 = not known, so it must not be replaced
 	local l i in=0
 	AL=""
-	if wf_there "$JAIL_FILE"; then
+	wf_get "$JAIL_FILE" || return 1
+	if [[ -n $WF_OLD ]]; then
 		while IFS= read -r l; do
 			case $l in "[DEFAULT]"*) in=1 ;; "["*) in=0 ;; ignoreip*=*) ((in)) && AL=${l#*=} ;; esac
-		done < <(as_root cat "$JAIL_FILE")
+		done < <(printf '%s' "$WF_OLD")
 	fi
 	AL=${AL# }
 	[[ -n $AL ]] || for ((i = 0; i < ${#Y_KIND[@]}; i++)); do [[ ${Y_KIND[$i]} == allow ]] && AL+="${AL:+ }${Y_ARG[$i]}"; done
@@ -2074,7 +2076,7 @@ do_selinux() {
 		term_open "SELinux: after a restart"
 	fi
 	if [[ $conf != "$to" && -f /etc/selinux/config ]] && confirm_yes "  Also after a restart (/etc/selinux/config)? [y/N] "; then
-		if ! wf_new < <(while IFS= read -r l || [[ -n $l ]]; do if [[ $l == SELINUX=* ]]; then printf 'SELINUX=%s\n' "$to"; else printf '%s\n' "$l"; fi; done </etc/selinux/config) || ! wf_put "$TMPF" /etc/selinux/config; then
+		if ! wf_get /etc/selinux/config || ! wf_new < <(while IFS= read -r l || [[ -n $l ]]; do if [[ $l == SELINUX=* ]]; then printf 'SELINUX=%s\n' "$to"; else printf '%s\n' "$l"; fi; done < <(printf '%s' "$WF_OLD")) || ! wf_put "$TMPF" /etc/selinux/config; then
 			drop_tmp
 			term_close "$to now, but not after a restart: the file was not written" "$RE"
 			return
@@ -2340,7 +2342,7 @@ do_raw() { # v
 }
 
 do_restore() { # U : one of our backups
-	local pick="" f
+	local pick=""
 	need_linux backups || return
 	wf_backups "${SSHD_FILE##*/}.*" "${JAIL_FILE##*/}.*" "config.[0-9]*"
 	if [[ -z $WF_LIST ]]; then
@@ -2354,9 +2356,8 @@ do_restore() { # U : one of our backups
 		term_close "unchanged"
 		return
 	}
-	f=$WF_DIR/$pick
-	wf_new <"$f" || {
-		term_close "nothing changed" "$RE"
+	wf_open "$WF_DIR/$pick" || {
+		term_close "nothing changed: the backup cannot be read" "$RE"
 		return
 	}
 	case $pick in

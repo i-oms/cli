@@ -76,6 +76,9 @@ tools/storage/state/
 tools/security/backups/
 tools/security/state/
 
+# proxy tool: copies of the config files it changed.
+tools/proxy/backups/
+
 # metrics tool: the recorded samples.
 tools/metrics/state/
 # firewall tool: your presets, rule backups and undo-timer state.

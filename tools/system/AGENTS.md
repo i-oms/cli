@@ -22,8 +22,11 @@ swap file under the `# cli-toolbox swap file` comment), and `/etc/hostname`,
 `/etc/timezone`, `/etc/localtime` where there is no systemd. All through
 `lib/files.sh`: `wf_new` holds the whole new content and reads it back (a full
 `/tmp` must never replace a file with half of it), `wf_put` copies the old file to
-`backups/` first (10 kept; no copy, no write), then replaces it. `U` restores one;
-a restored sysctl file counts from the next start, so it cannot cut the session. `d` removes only what the tool wrote.
+`backups/` first (10 kept; no copy, no write), then replaces it. `U` restores one
+(`wf_open`: also a copy that root made; an unreadable or empty one is refused, never guessed).
+A file that gets a new line is read with `wf_get`, as root when needed; if that fails the action
+stops, else a 0640 `/etc/fstab` would lose its other lines.
+A restored sysctl file counts from the next start, so it cannot cut the session. `d` removes only what the tool wrote.
 
 **Guards.**
 - A kernel value is set live first; if the kernel refuses, nothing is written. A

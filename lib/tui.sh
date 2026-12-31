@@ -4940,10 +4940,10 @@ act_direct() { # cmd... : 0 when its output must not be captured
 	return 1
 }
 
-act_follow() { # file : print it as it grows, until file.end exists
+act_follow() { # file : print it as it grows, until file.end exists (or a signal ended the tool)
 	local _l _e=0
 	while :; do
-		[[ -e $1.end ]] && _e=1
+		[[ -e $1.end || ! -e $1 ]] && _e=1
 		_l=""
 		while IFS= read -r _l; do printf '%s\n' "$_l"; done
 		[[ -n $_l ]] && printf '%s' "$_l"
@@ -4955,7 +4955,9 @@ act_follow() { # file : print it as it grows, until file.end exists
 run_shown() { # cmd... : print the command, run it, report the exit code -> RC
 	local _o="" _p _s _rd=$GATE_READ
 	GATE_READ=0 # for this command only, not for what it calls
-	if declare -F cmd_label >/dev/null; then cmd_label "$@"; else SHOWN="$*"; fi
+	if [[ -n ${SHOWN_AS:-} ]]; then
+		SHOWN=$SHOWN_AS SHOWN_AS="" # lib/files.sh: its script says nothing to a reader
+	elif declare -F cmd_label >/dev/null; then cmd_label "$@"; else SHOWN="$*"; fi
 	_s=$SHOWN
 	printf '  %s$ %s%s\n\n' "$DI" "$SHOWN" "$R"
 	if [[ -n $GATE ]] && ((! _rd)); then

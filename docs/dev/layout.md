@@ -178,6 +178,13 @@ tools/
         ├── state/          the samples per day, the forecast, the last reading; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         └── frames.sh       frame fixtures for check-frames.sh (see §6)
+    └── proxy/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/files.sh, lib/rows.sh, lib/ports.sh); --check runner
+        ├── backups/        a folder per changed file (its path, / as %), 10 copies each; git-ignored
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         design, decisions, test plan
     └── security/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/net.sh, lib/undo.sh, lib/files.sh, lib/rows.sh, lib/sshkeys.sh); --check runner
