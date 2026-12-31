@@ -376,8 +376,8 @@ toolbox import my-toolbox.tar.gz --dry-run # only shows it; --yes takes every fi
 - `import` refuses an archive with anything in it that is not such a settings file. What
   it replaces is kept in `state/replaced`, for the last 10 imports.
 - Read the commands it lists. `health` runs imported checks only after `toolbox health
-  --trust`. The scripts of a backup job run with that job, so if a job of the same name is
-  scheduled on this machine already, they run at its next time.
+  --trust`, and a backup job with a script that is new here only after `toolbox backup
+  --trust`. Until then that job does not run and `backup --check` reports it.
 
 ## Search everything
 

@@ -100,7 +100,7 @@ frames_states() {
 	printf '%s\n' jobs snapshots log search noresults help settings \
 		pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
-	printf '%s\n' jobwarn jobfail jobrun jobnever jobbad joblong snapbad \
+	printf '%s\n' jobunc jobwarn jobfail jobrun jobnever jobbad joblong snapbad \
 		snapother logfail end
 }
 
@@ -147,7 +147,7 @@ frames_apply() { # STATE
 	fr_bk_linux
 
 	case $st in
-	jobs | jobwarn | jobfail | jobrun | jobnever | jobbad | joblong) SHEET=0 ;;
+	jobs | jobunc | jobwarn | jobfail | jobrun | jobnever | jobbad | joblong) SHEET=0 ;;
 	snapshots | snapbad | snapother) SHEET=1 ;;
 	log | logfail) SHEET=2 ;;
 	search)
@@ -199,9 +199,11 @@ EOF
 	end) SHEET=2 ;;
 	esac
 
+	[[ $st == jobunc ]] && J_UNC[1]="pre /usr/local/bin/pre-backup.sh"
 	build_list
 
 	case $st in
+	jobunc) fr_bk_pick 1 ;;
 	jobwarn) fr_bk_pick 1 ;;
 	jobfail) fr_bk_pick 2 ;;
 	jobrun) fr_bk_pick 3 ;;

@@ -804,6 +804,7 @@ toolbox backup                      # open the Backup manager
 toolbox backup --list               # plain tables: jobs and snapshots
 toolbox backup --run home-docs -v   # run one job now (what the scheduler calls)
 toolbox backup --verify home-docs   # check the newest snapshot of a job
+toolbox backup --trust              # let scripts of imported jobs run (T in the screen)
 toolbox backup --jobs FILE --state DIR --list   # another jobs file / state folder (or BACKUP_JOBS, BACKUP_STATE)
 toolbox backup --help               # usage and key map
 toolbox backup run nightly          # an action from a script (guide.md "Actions from scripts")

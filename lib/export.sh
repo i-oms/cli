@@ -308,7 +308,7 @@ ex_commands() { # name file : the commands in it, and when they would run
 	local l a k t n=0 why=""
 	case $1 in
 	tools/health/custom.conf) why="health runs none of them until you confirm the file: toolbox health --trust" ;;
-	tools/backup/jobs.conf) why="They run with their backup job. A job of that name that is scheduled here already runs them at its next time, without asking" ;;
+	tools/backup/jobs.conf) why="A job with one that is new here does not run until you confirm it: toolbox backup --trust" ;;
 	tools/disk/caches.local.conf) why="They run when you clean that cache" ;;
 	tools/db/queries.conf)
 		printf '\n    It holds queries: each runs only when you run it, so read one first.\n'
@@ -349,6 +349,21 @@ ex_commands() { # name file : the commands in it, and when they would run
 	((n == 0)) || printf '    %s.\n' "$why"
 }
 
+ex_hooks() { # new jobs.conf : hooks that are new here wait for `backup --trust` (bk_unc_load there)
+	local m=$ROOT/tools/backup/state/hooks.unconfirmed
+	grep -Eq '(pre|post)=' "$1" || return 0
+	ex_linked tools/backup/state/hooks.unconfirmed && return 1
+	# An older one stays: what came with that import is not confirmed yet either.
+	[[ ! -e $m ]] || return 0
+	[[ -d ${m%/*} ]] || { mkdir "${m%/*}" && own_like "${m%/*}"; } || return 1
+	# What it lists may run: the hooks that were here before.
+	{
+		printf '# imported hooks wait for: toolbox backup --trust. Until then only these run:\n'
+		[[ ! -e $ROOT/tools/backup/jobs.conf ]] || tr -d '\r' <"$ROOT/tools/backup/jobs.conf" |
+			sed '/^[[:space:]]*#/d' | cut -d'|' -f8 | tr ';' '\n' | sed -n -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*pre=//p' -e 's/^[[:space:]]*post=//p'
+	} >"$m" && own_like "$m"
+}
+
 ex_put() { # name new-file : keep the old one, then replace it whole ; 1 = EX_ERR
 	local t="$ROOT/$1" b="$EX_BAK/$1" trust="$ROOT/tools/health/state/custom.trust"
 	EX_ERR="what it replaces could not be kept in state/replaced"
@@ -368,7 +383,8 @@ ex_put() { # name new-file : keep the old one, then replace it whole ; 1 = EX_ER
 		{ [[ $1 != settings.conf || -e $t ]] || chmod "$EX_MODE" "$EX_TMP"; } &&
 		{ [[ -e $t ]] || own_like "$EX_TMP"; }; then
 		# health must ask again, whatever was confirmed before.
-		if [[ $1 != tools/health/custom.conf ]] || rm -f -- "$trust"; then
+		if { [[ $1 != tools/health/custom.conf ]] || rm -f -- "$trust"; } &&
+			{ [[ $1 != tools/backup/jobs.conf ]] || ex_hooks "$2"; }; then
 			! ex_linked "$1" && mv -f -- "$EX_TMP" "$t" && EX_TMP="" && return 0
 		fi
 	fi

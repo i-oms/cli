@@ -23,7 +23,8 @@ Notable user-facing changes. Format follows
   (`--yes` for all, `--dry-run` to look). It refuses an archive that holds anything else,
   keeps what it replaces in `state/replaced` (last 10 imports), and lists the commands in
   health checks, backup hooks and cache entries. Imported health checks do not run until
-  you confirm them.
+  you confirm them, and neither does a backup job with a script that is new here:
+  `backup --trust`, or `T` in the tool.
 - A tool that somebody else has open says so when it starts: "also open: root from
   203.0.113.7 since 09:12". A notice only, nothing is blocked.
 

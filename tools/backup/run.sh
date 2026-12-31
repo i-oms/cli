@@ -7,13 +7,14 @@
 #         Enter  run now · list a snapshot's contents · read a log entry
 #         i new job  e edit  E edit jobs.conf  C duplicate  d delete
 #         t schedule on/off  R run in the open  V verify  U restore
-#         c apply retention  v view  L log  r refresh  / find  ? help  s set
+#         c apply retention  T confirm imported hooks  v view  L log  r refresh  / find  ? help  s set
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #         click a sheet tab = switch
 #  Flags  -l / --list [--json] jobs and snapshots; --check: problems only
 #         --run ID [-v]        run one job now (what the scheduler calls)
 #         --verify ID [FILE]   check a job's newest (or FILE) snapshot
+#         --trust              let hooks run that came with toolbox import
 #         --jobs FILE  --state DIR   another jobs file / state folder
 #                              (also env BACKUP_JOBS, BACKUP_STATE)
 #  Needs  tar + gzip; rsync for snapshot mode; pg_dump, mysqldump, sqlite3,
@@ -70,6 +71,9 @@ BK_TAG=cli-toolbox-backup # scheduler tag prefix: cli-toolbox-backup-<id>
 BK_MINFREE_MB=${BACKUP_MIN_FREE_MB:-10}
 BK_LOG_ROWS=300
 BK_VERB=0
+# Left by `toolbox import` (lib/export.sh) beside the jobs.conf it writes, wherever
+# --state points: until --trust or T only the hooks listed in it may run.
+BK_UNC=$SCRIPT_DIR/state/hooks.unconfirmed
 
 # --- State ------------------------------------------------------------------
 SHEETS=3 # 0 jobs  1 snapshots  2 log
@@ -696,6 +700,28 @@ bk_retain() { # id dest keep -> BRM (snapshots past the keep count, oldest first
 	return 0
 }
 
+bk_unc_load() { # -> UNC (1 = imported hooks wait for a yes), UNC_OK (those that ran here before)
+	local l
+	UNC=0 UNC_OK=()
+	[[ -e $BK_UNC || -L $BK_UNC ]] || return 0
+	UNC=1
+	[[ -r $BK_UNC ]] || return 0
+	while IFS= read -r l || [[ -n $l ]]; do [[ $l == /* ]] && UNC_OK+=("$l"); done <"$BK_UNC"
+	return 0
+}
+
+bk_blocked() { # options : after bk_unc_load -> UNC_BAD ("pre /x, post /y") ; 1 = every hook may run
+	local w o
+	UNC_BAD=""
+	((UNC)) || return 1
+	for w in pre post; do
+		bk_opt "$1" "$w" && [[ -n $BO ]] || continue
+		for o in ${UNC_OK[@]+"${UNC_OK[@]}"}; do [[ $o == "$BO" ]] && continue 2; done
+		UNC_BAD+="${UNC_BAD:+, }$w $BO"
+	done
+	[[ -n $UNC_BAD ]]
+}
+
 bk_hook() { # which path args... : run a pre/post hook script
 	local w=$1 p=$2
 	shift 2
@@ -745,6 +771,13 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 		printf '%s: bad job line: %s\n' "$1" "${J_BAD[$i]}"
 		bk_log "$1" failed "bad job line: ${J_BAD[$i]}"
 		return 2
+	fi
+	bk_unc_load
+	if bk_blocked "$opts"; then
+		# Not a run without the hook: a dump without its "pre" may be useless.
+		printf '%s: not run, imported and not confirmed: %s (toolbox backup --trust)\n' "$1" "$UNC_BAD"
+		bk_log "$1" failed "not run, imported and not confirmed: $UNC_BAD (--trust)"
+		return 1
 	fi
 	bk_gate "back up $src to $dest" || {
 		bk_log "$1" skipped "dry run or read-only mode"
@@ -1013,6 +1046,55 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 	return 0
 }
 
+bk_trust_show() { # the hooks that wait, after bk_unc_load -> UNC_SEEN, the marker they were read from
+	local i n=0 a
+	UNC_SEEN=$(cat -- "$BK_UNC" 2>/dev/null)
+	printf '\n  %s has scripts that came with an import. They run as you:\n\n' "$BK_JOBS"
+	bk_load
+	for ((i = 0; i < ${#J_ID[@]}; i++)); do
+		bk_blocked "${J_OPT[$i]}" || continue
+		n=$((n + 1))
+		a="${J_ID[$i]}: $UNC_BAD"
+		printf '    %s\n' "${a//[[:cntrl:]]/?}"
+	done
+	((n)) || printf '    (none is left in it)\n'
+	JOBS_SEEN=$(cat -- "$BK_JOBS" 2>/dev/null)
+	printf '\n'
+}
+
+bk_trust_save() { # 1 + BR_MSG when not written, or when there is something the user did not see
+	BR_MSG="the jobs changed meanwhile, look again"
+	[[ $(cat -- "$BK_UNC" 2>/dev/null) == "$UNC_SEEN" && $(cat -- "$BK_JOBS" 2>/dev/null) == "$JOBS_SEEN" ]] || return 1
+	BR_MSG="cannot remove $BK_UNC"
+	bk_gate "confirm the imported hooks" && rm -f -- "$BK_UNC"
+}
+
+bk_trust() { # --trust
+	local a=""
+	bk_unc_load
+	if ((!UNC)); then
+		printf 'backup: no imported hooks wait for a yes\n'
+		return 0
+	fi
+	bk_trust_show
+	if [[ ! -t 0 ]]; then
+		printf 'backup: --trust asks on a terminal; nothing was confirmed\n' >&2
+		return 1
+	fi
+	printf '  Let these scripts run with their jobs from now on? [y/N] '
+	IFS= read -r a
+	case $a in y | Y | yes | YES) ;; *)
+		printf '  not confirmed.\n'
+		return 1
+		;;
+	esac
+	bk_trust_save || {
+		printf '  %s\n' "$BR_MSG" >&2
+		return 1
+	}
+	printf '  confirmed.\n'
+}
+
 bk_fail() { # id err-file names-file : record a failed run
 	local last="" line
 	if [[ -s $2 ]]; then
@@ -1255,6 +1337,7 @@ $(crontab -l 2>/dev/null)
 EOF
 	fi
 	printf 'S|%s\n' "$be"
+	bk_unc_load
 
 	local -a dests=() dfree=()
 	n=${#J_ID[@]}
@@ -1263,6 +1346,7 @@ EOF
 		id=${J_ID[$i]}
 		printf 'J|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "${J_LINE[$i]}" "$id" "${J_TYPE[$i]}" "${J_SRC[$i]}" \
 			"${J_DEST[$i]}" "${J_SCHED[$i]}" "${J_KEEP[$i]}" "${J_EXCL[$i]}" "${J_OPT[$i]}" "${J_BAD[$i]//|/!}" "${J_RAW[$i]//|/¦}"
+		bk_blocked "${J_OPT[$i]}" && printf 'H|%s|%s\n' "$i" "$UNC_BAD"
 		# Schedule in words and the next run.
 		if [[ -z ${J_BAD[$i]} ]]; then
 			bk_cwords "${J_SCHED[$i]}"
@@ -1374,7 +1458,7 @@ scan_apply() { # stdin: scan_job output (fork-free)
 	local tag a b c d e f g h i j k got=0 rest
 	J_LINE=() J_RAW=() J_ID=() J_TYPE=() J_SRC=() J_DEST=() J_SCHED=() J_KEEP=() J_EXCL=() J_OPT=() J_BAD=()
 	J_FREE=() J_RC=() J_WHEN=() J_AGO=() J_DUR=() J_LKB=() J_LARCH=() J_LMSG=() J_PID=()
-	J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=() J_STRIP=() J_HIST=()
+	J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=() J_STRIP=() J_HIST=() J_UNC=()
 	P_JOB=() P_PATH=() P_KB=() P_FILES=() P_VER=() P_VMSG=()
 	G_WHEN=() G_ID=() G_ST=() G_MSG=()
 	JOBS_ERR=""
@@ -1391,8 +1475,9 @@ scan_apply() { # stdin: scan_job output (fork-free)
 			J_KEEP+=("$g") J_EXCL+=("$h") J_OPT+=("$i") J_BAD+=("$j") J_RAW+=("${k//¦/|}")
 			J_FREE+=("") J_RC+=("") J_WHEN+=("") J_AGO+=("") J_DUR+=("") J_LKB+=("") J_LARCH+=("") J_LMSG+=("")
 			J_PID+=("") J_WORDS+=("") J_NEXT+=("") J_INST+=("na") J_ISCHED+=("") J_NSNAP+=(0) J_TOT+=(0)
-			J_STRIP+=("") J_HIST+=("")
+			J_STRIP+=("") J_HIST+=("") J_UNC+=("")
 			;;
+		H) J_UNC[${rest%%|*}]=${rest#*|} ;;
 		X)
 			IFS='|' read -r a b c <<<"$rest"
 			J_WORDS[a]=$b J_NEXT[a]=$c
@@ -1499,6 +1584,12 @@ EOF
 			ck_add crit "$n" "its line in jobs.conf is not usable: ${J_BAD[$i]}"
 			continue
 			;;
+		esac
+		if [[ -n ${J_UNC[$i]} ]]; then
+			ck_add crit "$n" "does not run: imported and not confirmed: ${J_UNC[$i]} (backup --trust)"
+			continue
+		fi
+		case $JS in
 		failed)
 			ck_add crit "$n" "the last run failed (${J_WHEN[$i]}): ${J_LMSG[$i]}"
 			continue
@@ -1563,7 +1654,7 @@ EOF
 		js_row id "${J_ID[$i]}" type "${J_TYPE[$i]}" source "${J_SRC[$i]}" destination "${J_DEST[$i]}" \
 			schedule "${J_SCHED[$i]}" keep# "${J_KEEP[$i]}" last_result "$JS" last_run "${J_WHEN[$i]}" \
 			last_message "${J_LMSG[$i]}" next_run "${J_NEXT[$i]}" snapshots# "${J_NSNAP[$i]}" total_kb# "${J_TOT[$i]}" \
-			problem "${J_BAD[$i]}"
+			problem "${J_BAD[$i]:-${J_UNC[$i]:+not confirmed: ${J_UNC[$i]}}}"
 	done
 	js_table snapshots
 	for ((k = ${#P_PATH[@]} - 1; k >= 0; k--)); do
@@ -1600,6 +1691,7 @@ EOF
 			bk_kbh "${J_TOT[$i]}"
 			[[ ${J_NSNAP[$i]} == 0 ]] && BKH="-"
 			printf '  %-18s %-8s %-9s %-24s %-6s %-7s %s\n' "${J_ID[$i]:0:18}" "${J_TYPE[$i]}" "$JS" "$b" "${J_NSNAP[$i]}" "$BKH" "${J_DEST[$i]}"
+			[[ -n ${J_UNC[$i]} ]] && printf '  %-18s does not run, imported and not confirmed: %s (--trust)\n' "" "${J_UNC[$i]}"
 			[[ -n ${J_BAD[$i]} ]] && printf '  %-18s line %s: %s\n' "" "${J_LINE[$i]}" "${J_BAD[$i]}"
 		done
 		printf '\n  SNAPSHOTS (%s)\n' "${#P_PATH[@]}"
@@ -1617,12 +1709,12 @@ EOF
 	return 0
 }
 
-usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
+usage() { # header lines 5-21 without the leading "# " (no sed: two forks)
 	local l n=0
 	while IFS= read -r l; do
 		n=$((n + 1))
 		((n < 5)) && continue
-		((n > 20)) && break
+		((n > 21)) && break
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
@@ -1726,6 +1818,7 @@ build_list() {
 	0)
 		for ((i = 0; i < ${#J_ID[@]}; i++)); do
 			job_code "$i"
+			[[ -n ${J_UNC[$i]} ]] && JC=y JS="not confirmed"
 			aux="-"
 			if [[ ${J_NSNAP[$i]} != 0 ]]; then
 				kb_human "${J_TOT[$i]}"
@@ -1811,6 +1904,10 @@ det_job() {
 		dl_cta r "bad line" "fix the line"
 		dl_keys "E|edit jobs.conf" "d|delete line"
 		return
+	fi
+	if [[ -n ${J_UNC[$i]} ]]; then
+		dl_wrap "$YE" "It does not run: its hooks came with an import and nobody confirmed them (T): ${J_UNC[$i]}"
+		DL+=("")
 	fi
 	type_text "$i"
 	det_field type "$TT"
@@ -2164,7 +2261,8 @@ draw_help() {
 		""
 		"${A}jobs${R}           ${B}Enter${R} run now ${DI}·${R} ${B}R${R} run with output ${DI}·${R} ${B}i${R} new"
 		"               ${B}e${R} edit ${DI}·${R} ${B}E${R} edit jobs.conf ${DI}·${R} ${B}C${R} duplicate ${DI}·${R} ${B}d${R} delete"
-		"               ${B}t${R} schedule on/off ${DI}·${R} ${B}c${R} apply retention ${DI}·${R} ${B}L${R} log"
+		"               ${B}t${R} schedule on/off ${DI}·${R} ${B}T${R} confirm imported hooks"
+		"               ${B}c${R} apply retention ${DI}·${R} ${B}L${R} log"
 		"${A}snapshots${R}      ${B}Enter${R} contents ${DI}·${R} ${B}V${R} verify ${DI}·${R} ${B}U${R} restore ${DI}·${R} ${B}d${R} delete"
 		"${A}log${R}            ${B}Enter${R} read ${DI}·${R} ${B}v${R} whole log"
 		"${A}restores${R}       never write over the source without its path typed"
@@ -2200,6 +2298,12 @@ good_job() { # 0 when job JI is a valid line (toast otherwise)
 	return 0
 }
 
+hooks_ok() { # 0 when the hooks of job JI may run (toast otherwise)
+	[[ -z ${J_UNC[$JI]} ]] && return 0
+	toast "${J_ID[$JI]}: its imported hooks are not confirmed: T shows them" "$YE"
+	return 1
+}
+
 run_args() { # -> RA (the flags every child run gets)
 	RA=(--jobs "$BK_JOBS" --state "$BK_STATE")
 }
@@ -2207,7 +2311,7 @@ run_args() { # -> RA (the flags every child run gets)
 do_run_bg() { # Enter on a job : run it behind the spinner
 	action_busy && return
 	sel_job || return
-	good_job || return
+	good_job && hooks_ok || return
 	if [[ -n ${J_PID[$JI]} ]]; then
 		toast "${J_ID[$JI]} is already running (pid ${J_PID[$JI]})" "$YE"
 		return
@@ -2219,7 +2323,7 @@ do_run_bg() { # Enter on a job : run it behind the spinner
 do_run_open() { # R : run in the open terminal, with progress
 	action_busy && return
 	sel_job || return
-	good_job || return
+	good_job && hooks_ok || return
 	run_args
 	term_open "Run — ${J_ID[$JI]}"
 	if run_shown bash "$SELF_ABS" --run "${J_ID[$JI]}" -v "${RA[@]}"; then
@@ -2324,6 +2428,27 @@ do_log() { # L : the selected job's log lines
 	term_open "Log — $id"
 	page grep -F "|$id|" "$BK_STATE/backup.log"
 	term_close
+}
+
+do_trust() { # T : let the hooks run that came with an import
+	action_busy && return
+	((SHEET == 0)) || {
+		not_here T "confirms imported hooks (jobs sheet)"
+		return
+	}
+	bk_unc_load
+	((UNC)) || {
+		toast "no imported hooks wait for a yes" "$MU"
+		return
+	}
+	term_open "Confirm imported hooks"
+	bk_trust_show
+	if ! confirm_yes "  Let these scripts run with their jobs from now on? [y/N] "; then
+		term_close "not confirmed: these jobs do not run" "$YE"
+	elif bk_trust_save; then
+		start_scan
+		term_close "hooks confirmed" "$GR"
+	else term_close "$BR_MSG" "$YE"; fi
 }
 
 do_delete() { # d : a job (and maybe its snapshots) / a snapshot
@@ -3263,6 +3388,7 @@ handle_ev() {
 	KEY:C) do_dup ;;
 	KEY:d) do_delete ;;
 	KEY:t) do_schedule ;;
+	KEY:T) do_trust ;;
 	KEY:R) do_run_open ;;
 	KEY:V) do_verify ;;
 	KEY:U) do_restore ;;
@@ -3322,6 +3448,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 			exit 0
 			;;
 		-l | --list) ACT=list ;;
+		--trust) ACT=trust ;;
 		--json) ACT=list A_JSON=1 ;;
 		--check)
 			shift
@@ -3367,6 +3494,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		shift
 	done
 	case $ACT in
+	trust)
+		bk_trust
+		exit $?
+		;;
 	run)
 		[[ -n $A_ID && $A_ID != -* ]] || {
 			printf 'usage: run.sh --run ID [-v] [--jobs FILE] [--state DIR]\n' >&2

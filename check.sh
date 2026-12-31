@@ -254,10 +254,19 @@ printf '1 2\n' >"$b/tools/health/state/custom.trust"
 printf 'http|https://example.com|site|header=Authorization: Bearer hunter2x\n' >"$a/tools/net/watch.conf"
 printf '127.0.0.1 localhost\n' >"$a/tools/hosts/profiles/home.hosts"
 printf 'ops|slack|x|hunter2x\n' >"$a/notify.conf"
+# A backup job whose hook came with the import (a: new.sh, b: old.sh).
+mkdir -p "$a/tools/backup" "$SCRATCH/bsrc" "$SCRATCH/bdst" && cp -R tools/backup "$b/tools/"
+rm -rf -- "$b/tools/backup/state"
+for f in old new; do printf 'echo %s >>"%s"\n' "$f" "$SCRATCH/hooks.out" >"$SCRATCH/$f.sh"; done
+printf 'keep|folder|%s|%s|manual|3||pre=%s\n' "$SCRATCH/bsrc" "$SCRATCH/bdst" "$SCRATCH/old.sh" >"$b/tools/backup/jobs.conf"
+{
+	cat "$b/tools/backup/jobs.conf"
+	printf 'imp|folder|%s|%s|manual|3||pre=%s\n' "$SCRATCH/bsrc" "$SCRATCH/bdst" "$SCRATCH/new.sh"
+} >"$a/tools/backup/jobs.conf"
 TOOLBOX_NO_LOG=1 "$BASH_BIN" "$a/cli.sh" export "$arc" >"$SCRATCH/out" 2>&1 </dev/null
 rc=$?
 if ((rc == 0)) && grep -q 'Left out: notify.conf' "$SCRATCH/out" && ! grep -q hunter2x "$SCRATCH/out" &&
-	[[ $(gzip -dc <"$arc" | tar -tf - | LC_ALL=C sort | tr '\n' ' ') == "settings.conf tools/health/custom.conf tools/hosts/profiles/home.hosts tools/net/watch.conf " ]]; then
+	[[ $(gzip -dc <"$arc" | tar -tf - | LC_ALL=C sort | tr '\n' ' ') == "settings.conf tools/backup/jobs.conf tools/health/custom.conf tools/hosts/profiles/home.hosts tools/net/watch.conf " ]]; then
 	ok "cli.sh export: the settings, not notify.conf"
 else
 	bad "cli.sh export (exit $rc)"
@@ -336,6 +345,13 @@ if ((rc == 0)) && cmp -s "$a/settings.conf" "$b/settings.conf" && cmp -s "$a/too
 	ok "cli.sh import: the same files, the old one kept, commands not confirmed"
 else
 	bad "cli.sh import (exit $rc)"
+	show_fail "$SCRATCH/out"
+fi
+for f in keep imp; do TOOLBOX_NO_LOG=1 "$BASH_BIN" "$b/tools/backup/run.sh" --run "$f"; done >"$SCRATCH/out" 2>&1 </dev/null
+if [[ $(cat "$SCRATCH/hooks.out" 2>/dev/null) == old ]] && grep -q 'imp: not run' "$SCRATCH/out"; then
+	ok "an imported backup hook waits for backup --trust"
+else
+	bad "an imported backup hook ran, or one that was here before did not"
 	show_fail "$SCRATCH/out"
 fi
 

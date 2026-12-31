@@ -250,9 +250,8 @@ HTML pages and `--diff` are made from such files only.
   goes to `state/replaced/YYYYMMDD-HHMMSS-PID/` (git-ignored, the newest 10 stay), then the
   new one is moved into place with the old one's mode. Links are never followed.
 - **Commands do not get trusted.** Importing `tools/health/custom.conf` removes
-  `state/custom.trust`, so health asks again. The hooks of `tools/backup/jobs.conf` have no
-  such record: a job that is scheduled here already runs the imported hooks at its next
-  time, so the commands are listed and this is said before the question. A new
+  `state/custom.trust`, so health asks again. Hooks of `tools/backup/jobs.conf` that
+  are new here wait for `backup --trust` (`ex_hooks`, tools/backup/AGENTS.md "Imported hooks"). A new
   file that holds commands belongs in `ex_commands`.
 
 **Remote.** `cmd_remote` (`rt_*` in `cli.sh`) runs a command on another machine

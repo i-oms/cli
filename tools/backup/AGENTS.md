@@ -8,7 +8,7 @@ file's working agreement, invariants, verification and pitfalls apply here.
 Entry: `tools/backup/run.sh` (`./cli.sh backup`, or directly). Drawing number
 `BAK-016`. Flags: `--list`/`-l`, `--run ID [-v]` (the runner the scheduler
 calls), `--verify ID [FILE]`, `--jobs FILE` / `--state DIR` (also
-`BACKUP_JOBS` / `BACKUP_STATE`), `--help`/`-h` (header lines 5–20). No TTY →
+`BACKUP_JOBS` / `BACKUP_STATE`), `--trust` (below), `--help`/`-h` (header lines 5–21). No TTY →
 `--list`. `--list`, `--run` and `--verify` need neither a TTY nor
 `lib/tui.sh`: everything above the "The TUI" banner in `run.sh` is
 library-free (`bk_*`), so a lone copy of the folder and the scheduler both
@@ -58,6 +58,15 @@ busybox tar), tar rc 1 = warnings; then the archive is read back (`gzip -dc
 `bk_dk` (MSYS path conversion off); MySQL reads the password from the
 container's `MYSQL_ROOT_PASSWORD`/`MARIADB_*` env into `MYSQL_PWD`, never
 argv.
+
+**Imported hooks** (BAK-13). `toolbox import` (`ex_hooks`, `lib/export.sh`) writes
+`state/hooks.unconfirmed` in this folder (wherever `--state` points) before it replaces a
+`jobs.conf` with hooks. The file lists the hooks that were here **before**; while it exists
+`bk_run` refuses a job with any other `pre=` / `post=` (exit 1, logged as failed; never run
+without its hook), and `--check`, the list and the detail pane say so. A list of what may run, so that a
+line the two parsers read differently is blocked, not run. `--trust` or `T` shows the jobs, asks and removes
+it, unless the jobs or the marker changed meanwhile. Hooks written by hand need no
+confirmation without an import.
 
 **Manifest** (`<snapshot>.manifest`): `# cli-toolbox backup manifest v1`,
 `id=`, `type=`, `mode=`, `source=`, `created=`, `cksum=<crc> <size>`
