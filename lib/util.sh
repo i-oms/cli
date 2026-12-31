@@ -30,6 +30,13 @@
 #                      whose owner is gone, or older than 10 minutes, is taken
 #                      over. ut_unlock FILE. Used by fleet and metrics.
 #
+#    ut_trust_ok FILE RECORD    0 when FILE is what somebody confirmed: its cksum
+#                      stands in RECORD. ut_trust_save FILE RECORD confirms it as
+#                      it is now (1 = not written). A file that runs commands is
+#                      not run after a change from outside until then. It notices a
+#                      change; it is no signature. Used by health (custom.conf) and
+#                      cli.sh runbook.
+#
 #    UT_FLAT_AWK       an awk program (a variable, not a function): any JSON
 #                      on stdin -> one "path<TAB>value" line per leaf, the
 #                      path dot-joined (runners.0.labels.1.name<TAB>linux).
@@ -244,6 +251,26 @@ ut_unlock() { # file
 	local p=""
 	{ read -r p _ <"$1"; } 2>/dev/null
 	[[ $p == "$$" ]] && rm -f -- "$1"
+}
+
+ut_trust_sum() { # file -> UT_SUM ("crc size") ; 1 when unreadable
+	local a b _
+	UT_SUM=""
+	[[ -r $1 ]] || return 1
+	read -r a b _ <<EOF
+$(cksum <"$1" 2>/dev/null)
+EOF
+	[[ -n $a ]] && UT_SUM="$a $b"
+}
+
+ut_trust_ok() { # file record
+	[[ -r $2 ]] && ut_trust_sum "$1" && [[ $UT_SUM == "$(<"$2")" ]]
+}
+
+ut_trust_save() { # file record
+	ut_trust_sum "$1" || return 1
+	[[ -d ${2%/*} ]] || mkdir -p -- "${2%/*}" 2>/dev/null || return 1
+	{ printf '%s\n' "$UT_SUM" >"$2"; } 2>/dev/null
 }
 
 ut_kids() { # pid -> KIDS, its descendants

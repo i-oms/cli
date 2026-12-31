@@ -13,7 +13,9 @@ Moved unchanged from `AGENTS.md` §4; "§" numbers still refer to
 | `./cli.sh notify [list\|add\|test\|send\|remove]`   | the channels of `lib/notify.sh`; targets and tokens come from a prompt or stdin, never from argv                                                                                                       | 0, 1 failed, 2 bad argument or unknown channel     |
 | `./cli.sh find [--json] TEXT [TOOL…]`               | the rows of every `--list --json` that hold `TEXT` (see "Search")                                                                                                                                      | 0, 1 not found, 2 bad argument, 3 not found but a tool did not answer|
 | `./cli.sh report [--md\|--html\|--json] [--out FILE]`, `--snapshot`, `--snapshots`, `--accept [NAME]`, `--diff [--json] [OLD [NEW]]` | describes the machine and says what changed since the accepted snapshot (see "Report") |
+| `./cli.sh export FILE [--yes]`, `import FILE [--yes]` | the user's own settings as one `.tar.gz`, and back (see "Export and import") | 0, 1 failed, 2 bad argument, refused archive, or nobody to ask |
 | `./cli.sh log [N]`                                  | the newest `N` (30) lines of the action log                                                                                                                                                            | 0, 2 bad argument                                  |
+| `./cli.sh runbook [list\|show NAME\|run NAME\|trust NAME]` | the runbooks: list, print, walk step by step (needs a terminal), confirm (see "Runbooks") | 0, 1 stopped / failed / refused, 2 bad argument, unknown name or no terminal |
 | `./cli.sh completion bash\|zsh [NAME]`              | prints the profile line that turns on Tab completion                                                                                                                                                   | 0, 2 bad argument                                  |
 | `./cli.sh help` / `-h` / `--help`                   | usage only                                                                                                                                                                                             | 0                                                  |
 | `./cli.sh <tool> [args…]`                           | runs that tool, passing all args through                                                                                                                                                               | tool's status                                      |
@@ -140,6 +142,28 @@ write of a process. Only `SHOWN` is logged, masked once more by `act_mask`. A
 change made any other way is not logged. `TOOLBOX_NO_LOG=1` (set by
 `check-frames.sh`) turns it off, `TOOLBOX_LOG_FILE` moves it.
 
+**Runbooks.** `lib/runbooks.sh` (`rb_*`) reads and walks `runbooks/NAME.md`; `cli.sh`
+only loads it (`need_runbooks`) for `runbook` and the TUI's `R`. The format is in
+`docs/guide.md`; `rb_parse` is its one reader.
+
+- **A line it cannot read makes the runbook "broken"**: it does not run at all. Control
+  characters are refused in every line, and invisible or reordering characters and tabs
+  in a command, so what is shown is what runs.
+- **Trust** is health's rule for `custom.conf`, shared as `ut_trust_ok` / `ut_trust_save`
+  (`lib/util.sh`): the file's `cksum` in `state/runbooks/NAME.trust` (examples in
+  `state/runbooks/examples/`). `rb_take` copies the file once; that copy is
+  checked, shown, confirmed and run, so an edit in between has no effect. An edit with
+  `e` asks too, right after the editor.
+- **Running:** `run_shown "$BASH" -c COMMAND`, which keeps the terminal (`act_direct`)
+  and passes the gate; `cmd_label` in `cli.sh` prints and logs the command line alone.
+  Input typed while a command ran is dropped (`rb_flush`): it must not answer the next
+  question. A `y` on a PROD machine goes through `prod_typed`.
+- **Log:** tool `runbook`, a line per command, then one line with the exit code and time of
+  every step (the format has no field for a time); its exit is 0, 1, or `-` when stopped.
+- Exit codes: 0 done, 1 stopped, refused or a step failed, 2 wrong use or no terminal.
+- `RUNBOOKS_DIR` and `RUNBOOKS_STATE` move both folders (tests). Remote mode copies
+  neither the runbooks nor the examples: they are data, not program files.
+
 **Dry run and read-only.** `--dry-run` and `--read-only` are taken out of the
 arguments wherever they stand and exported as `TOOLBOX_DRY=1` /
 `TOOLBOX_READONLY=1`, so every tool sees them; the gate is in `lib/tui.sh`
@@ -169,7 +193,7 @@ the tool's exit status is the dispatcher's; the TUI path runs it as a child
 (see above).
 
 **Reserved names:** `list`, `ls`, `help`, `-h`, `--help`, `install`, `uninstall`,
-`update`, `version`, `-v`, `--version`, `log`, `find`, `report`, `completion`, `doctor`, `notify`. A tool folder with one of these names, or one
+`update`, `version`, `-v`, `--version`, `log`, `find`, `report`, `runbook`, `export`, `import`, `completion`, `doctor`, `notify`. A tool folder with one of these names, or one
 that starts with `@`, can never be dispatched.
 
 **Search.** `cmd_find` runs `--list --json` of every tool, eight at a time
@@ -205,6 +229,31 @@ HTML pages and `--diff` are made from such files only.
 - **Remote:** `@host report` runs there and keeps its snapshots there; `--out` names a file
   on this machine.
 - `health` runs `report --diff --json` for its `drift` check.
+
+**Export and import.** `cmd_settings` runs `ex_export` / `ex_import` of
+`lib/export.sh`. Both work on this machine only (refused after `@host`).
+
+- **`EX_SPEC` is the one allow-list**, for both directions (plus
+  `tools/hosts/profiles/NAME.hosts`). A new git-ignored `.conf` goes there or in `EX_NOT`
+  (secrets and state); `check.sh` fails when it is in neither. Only the files in the
+  toolbox folder count, not one a tool was pointed at with a variable. `notify.conf` is
+  never exported. A file with a line `act_mask` would mask is named, not left out.
+- **An archive is hostile.** `ex_unpack` unpacks it once, up to 64 MB, and refuses all of
+  it for a name that is not on the list (so for `..`, absolute paths and folders too), a
+  name twice, a link or other special member, too many or too big files, a control
+  character in a file, or a second layer of compression (bsdtar opens one by itself).
+  It then looks at what really arrived. `ex_export` reads its own archive back the same way.
+- **Each file** is shown as a diff (control characters as `?`, secrets as `***`) and asked
+  for. In a file that holds commands the new lines are **not** masked or cut (`ex_show`,
+  `ex_commands`): nobody can say yes to a line they do not see. As root, what is made
+  belongs to the owner of the toolbox folder (`own_like`, `lib/tui.sh`); `--yes` takes all. Without a terminal it needs `--yes` or `--dry-run`. The old file
+  goes to `state/replaced/YYYYMMDD-HHMMSS-PID/` (git-ignored, the newest 10 stay), then the
+  new one is moved into place with the old one's mode. Links are never followed.
+- **Commands do not get trusted.** Importing `tools/health/custom.conf` removes
+  `state/custom.trust`, so health asks again. The hooks of `tools/backup/jobs.conf` have no
+  such record: a job that is scheduled here already runs the imported hooks at its next
+  time, so the commands are listed and this is said before the question. A new
+  file that holds commands belongs in `ex_commands`.
 
 **Remote.** `cmd_remote` (`rt_*` in `cli.sh`) runs a command on another machine
 with nothing installed there; it needs `sh`, `bash`, `tar`, `gzip` and `mktemp`.

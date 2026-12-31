@@ -7,12 +7,37 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Runbooks**: lists of steps for work you do again and again, as Markdown files in
+  `runbooks/`. Press `R` in the toolbox or use `toolbox runbook run NAME`: each command is
+  shown in full and runs only when you press `y`, a failing step asks before going on, and
+  the action log keeps the exit codes and times. A new runbook, or one that changed, is
+  shown in full and has to be confirmed before it runs. `runbook list`, `show` and `trust`
+  work without the screen; two examples are included.
+- `toolbox export FILE.tar.gz` writes your own settings (theme, hosts, jobs, connections,
+  watch lists, checks, searches, presets, tunnels, bookmarks, hosts profiles) to one file,
+  readable by you only. State, logs, backups, keys and `notify.conf` are never in it, and a
+  file that may hold a secret is named.
+- `toolbox import FILE.tar.gz` shows what each file would change and asks for each one
+  (`--yes` for all, `--dry-run` to look). It refuses an archive that holds anything else,
+  keeps what it replaces in `state/replaced` (last 10 imports), and lists the commands in
+  health checks, backup hooks and cache entries. Imported health checks do not run until
+  you confirm them.
+- A tool that somebody else has open says so when it starts: "also open: root from
+  203.0.113.7 since 09:12". A notice only, nothing is blocked.
+
 ### Changed
 
 - `security`: a jail whose log is missing is named before the question, with the place
   fail2ban looked at, and no longer after the file was written and taken back. The jail
   form has the field "log" and `jail-on NAME [LOGPATH]` takes a path, for a log that is
   elsewhere (nginx in Docker).
+
+### Fixed
+
+- `health --trust` and `T`: a command with escape sequences in `custom.conf` could draw over
+  the list you confirm. They are shown as `?`.
 
 ## [1.4.0] — 2026-12-30
 

@@ -81,7 +81,7 @@ TUI_TITLE="My Tool"          # wordmark; set before detect_colors
 
 Reserved command names (a tool folder with one of these can never run):
 `list`, `ls`, `help`, `-h`, `--help`, `install`, `uninstall`, `update`,
-`version`, `-v`, `--version`.
+`version`, `-v`, `--version`, `export`, `import`, `runbook`.
 
 ## Check your change
 

@@ -60,6 +60,7 @@ unset HL_L
 	shift
 	"$@"
 }
+[[ -n ${_UT_LIB_LOADED:-} ]] || ut_trust_ok() { [[ -r $1 && -r $2 && $(cksum <"$1") == "$(<"$2")" ]]; }
 [[ -n ${_DK_LIB_LOADED:-} ]] || dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
 [[ -n ${_DT_LIB_LOADED:-} ]] || dt_civil() {
 	local y=$((10#$1)) m=$((10#$2)) d=$((10#$3))
@@ -616,32 +617,17 @@ hl_custom_text() {
 	fi
 }
 
-hl_cksum() { # file -> HCK ("crc size"), "" when unreadable
-	local a b _
-	HCK=""
-	[[ -r $1 ]] || return 1
-	read -r a b _ <<EOF
-$(cksum <"$1" 2>/dev/null)
-EOF
-	[[ -n $a ]] && HCK="$a $b"
-}
-
 hl_trust_read() { # -> HL_TRUST for the custom.conf on disk
-	local want=""
 	HL_TRUST=none
 	[[ -e $HL_CUSTOM ]] || return 0
 	HL_TRUST=changed
-	[[ -r $HL_STATE/custom.trust ]] && want=$(<"$HL_STATE/custom.trust")
-	hl_cksum "$HL_CUSTOM"
-	[[ -n $HCK && $HCK == "$want" ]] && HL_TRUST=ok
+	ut_trust_ok "$HL_CUSTOM" "$HL_STATE/custom.trust" && HL_TRUST=ok
 	return 0
 }
 
 hl_trust_write() { # remember the file as it is now
 	gate "confirm $HL_CUSTOM" || return 1
-	[[ -d $HL_STATE ]] || mkdir -p -- "$HL_STATE" 2>/dev/null || return 1
-	hl_cksum "$HL_CUSTOM" || return 1
-	printf '%s\n' "$HCK" >"$HL_STATE/custom.trust" 2>/dev/null || return 1
+	ut_trust_save "$HL_CUSTOM" "$HL_STATE/custom.trust" || return 1
 	HL_TRUST=ok
 }
 
@@ -3795,12 +3781,12 @@ hl_cli_trust() { # --trust : show what custom.conf would run, then remember the 
 	printf '\n  %s would run these as you (%s):\n\n' "$HL_CUSTOM" "${USER:-${USERNAME:-?}}"
 	for ((i = 0; i < ${#U_NAME[@]}; i++)); do
 		((U_ON[i])) || continue
-		printf '  %-8s %-16s %s\n' "${U_KIND[$i]}" "${U_NAME[$i]}" "${U_TGT[$i]}"
+		printf '  %-8s %-16s %s\n' "${U_KIND[$i]}" "${U_NAME[$i]//[[:cntrl:]]/?}" "${U_TGT[$i]//[[:cntrl:]]/?}"
 		n=$((n + 1))
 	done
 	((n)) || printf '  (no active line)\n'
 	for ((i = 0; i < ${#UBAD_LINE[@]}; i++)); do
-		printf '  not applied: %s  (%s)\n' "${UBAD_LINE[$i]}" "${UBAD_WHY[$i]}"
+		printf '  not applied: %s  (%s)\n' "${UBAD_LINE[$i]//[[:cntrl:]]/?}" "${UBAD_WHY[$i]//[[:cntrl:]]/?}"
 	done
 	if [[ -n ${GATE-${TOOLBOX_DRY:-}${TOOLBOX_READONLY:-}} ]]; then
 		printf '\n  health: nothing was confirmed (dry run or read-only mode)\n' >&2
@@ -5916,12 +5902,12 @@ do_trust() { # T : confirm a custom.conf this tool did not write
 	printf '\n'
 	for ((i = 0; i < ${#U_NAME[@]}; i++)); do
 		((U_ON[i])) || continue
-		printf '  %-7s %-16s %s\n' "${U_KIND[$i]}" "${U_NAME[$i]}" "${U_TGT[$i]}"
+		printf '  %-7s %-16s %s\n' "${U_KIND[$i]}" "${U_NAME[$i]//[[:cntrl:]]/?}" "${U_TGT[$i]//[[:cntrl:]]/?}"
 		n=$((n + 1))
 	done
 	((n)) || say "(no active line)"
 	for ((i = 0; i < ${#UBAD_LINE[@]}; i++)); do
-		say "${YE}not applied:${R} ${UBAD_LINE[$i]}  ${DI}(${UBAD_WHY[$i]})${R}"
+		say "${YE}not applied:${R} ${UBAD_LINE[$i]//[[:cntrl:]]/?}  ${DI}(${UBAD_WHY[$i]//[[:cntrl:]]/?})${R}"
 	done
 	printf '\n'
 	if confirm_yes "  Run them from now on (until the file changes again)? [y/N] "; then

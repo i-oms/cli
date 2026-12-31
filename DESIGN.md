@@ -607,6 +607,7 @@ line with aligned descriptions; closes with `?` or `Esc`.
 | `i`                                 | install                                                                                                                            |
 | `u`                                 | uninstall (confirmed) — the dispatcher uses it for its own launcher command                                                        |
 | `L`                                 | dispatcher: the action log (the last commands it and the tools ran)                                                                |
+| `R`                                 | dispatcher: runbooks (lists of steps, walked one by one)                                                                           |
 | `f`                                 | dispatcher: find a text in the lists of every tool; `Enter` opens the tool with that search                                        |
 | `c`                                 | clear cache (confirmed)                                                                                                            |
 | `r`                                 | refresh state                                                                                                                      |
@@ -959,6 +960,11 @@ all/none  d remove all`; in compact layout the counter becomes
   answered by flags, so the kind of question matters: `ask_name` for a typed
   name, `confirm_extra` for a follow-up that does more than was asked, `ask_opt`
   for a choice with a default (docs/dev/dispatcher.md "Scriptable actions").
+- **Also open.** The first `init_term` of a tool writes `state/TOOL.PID.lock`
+  (`pid|user|tty|address|since`) and a second one starts with the toast "also open: USER
+  from ADDRESS since TIME" (`lock_open` in `lib/tui.sh`). A notice, never a lock: nothing
+  waits for it. `bg_cleanup` removes the file, so every exit path must call it; a file
+  whose process is gone is cleared by the next start. A tool that opened this one is not named.
 - **Dry run and read-only.** `TOOLBOX_DRY=1` / `--dry-run` shows and logs a
   change without making it; `TOOLBOX_READONLY=1` / `--read-only` / `readonly=1`
   refuses it, and wins. `hdr_ver` adds an amber (`YE`) `dry` or `read-only`

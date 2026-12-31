@@ -14,7 +14,7 @@ if [ -n "${1:-}" ] && [ -n "${2:-}" ]; then
 		local f l v
 		case $1 in
 		"")
-			TBW="list doctor notify find report log completion install uninstall update version help --dry-run --read-only"
+			TBW="list doctor notify find report runbook export import log completion install uninstall update version help --dry-run --read-only"
 			for f in "$_toolbox_root"/tools/*/tool.conf; do
 				[ -r "$f" ] || continue
 				f=${f%/tool.conf}
@@ -25,7 +25,9 @@ if [ -n "${1:-}" ] && [ -n "${2:-}" ]; then
 		log | version | help) TBW="" ;;
 		find) TBW="--json --help" ;;
 		report) TBW="--md --html --json --out --snapshot --snapshots --accept --diff --help" ;;
+		export | import) TBW="--yes --dry-run --help" ;;
 		notify) TBW="list add test send remove" ;;
+		runbook) TBW="list show run trust --help" ;;
 		doctor)
 			_toolbox_words ""
 			TBW=${TBW#* --read-only}
@@ -75,7 +77,7 @@ if [ -n "${1:-}" ] && [ -n "${2:-}" ]; then
 		if [ "$COMP_CWORD" -eq $((1 + at)) ]; then
 			_toolbox_words ""
 			# What works on this machine only is no use after @host.
-			[ "$at" -eq 0 ] || TBW="--clean ${TBW/completion install uninstall update /}"
+			[ "$at" -eq 0 ] || TBW="--clean ${TBW/export import log completion install uninstall update /log }"
 		else
 			case ${COMP_WORDS[COMP_CWORD - 1]} in
 			# These take a path: leave it to the shell (-o default).

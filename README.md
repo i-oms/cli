@@ -158,14 +158,17 @@ toolbox services restart nginx # an action without the screen, same safety check
 toolbox @web1 docker        # any of this on a machine you can ssh to, nothing to install
 toolbox find 5432           # a port, a name, an address: every tool that knows it
 toolbox report --diff       # what changed on this machine since you accepted its state
+toolbox export mine.tar.gz  # your settings as one file; `toolbox import` takes it in
 toolbox log 50              # the last 50 commands the toolbox ran for you
+toolbox runbook run NAME    # walk a list of steps, each command only after your y
 toolbox --dry-run           # show each change instead of making it (--read-only refuses it)
 toolbox ports --list --json # the same facts as --list, as one JSON object
 ```
 
 `install` also sets up <kbd>Tab</kbd> completion for bash and zsh. More:
 [scripts and JSON](docs/guide.md#scripts-and-json),
-[action log](docs/guide.md#action-log).
+[action log](docs/guide.md#action-log),
+[runbooks](docs/guide.md#runbooks).
 
 | Key                                                   | Action                      |
 | ----------------------------------------------------- | --------------------------- |

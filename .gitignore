@@ -103,8 +103,12 @@ tools/services/backups/
 # logs tool: watched paths and saved searches.
 tools/logs/watch.conf
 tools/logs/searches.conf
-# toolbox report: snapshots and the accepted baseline.
+# toolbox report: snapshots and the accepted baseline; what an import replaced;
+# confirmed runbooks; which tools are open now.
 /state/
+# Runbooks are yours; only the examples belong to the project.
+/runbooks/*
+!/runbooks/examples/
 # health tool: thresholds, custom checks and run state.
 tools/health/checks.conf
 tools/health/custom.conf

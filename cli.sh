@@ -10,7 +10,7 @@
 #
 #  Keys   ↑↓ / j k  move      Enter / o  run      /  search
 #         f find a text in every tool
-#         s settings   L action log   U check updates   ? help   q  quit
+#         s settings   L action log   R runbooks   U check updates   ? help   q  quit
 #         @ open the toolbox on another machine (ssh)
 #  Mouse  click row = select · click again = run · wheel = scroll
 #  Config tools/<name>/tool.conf · settings.conf (UI prefs, saved by s)
@@ -212,7 +212,10 @@ Usage: ./cli.sh <command> [args...]
   notify            channels for alerts (chat, phone, mail): list, add, test
   find TEXT [TOOL]  search the lists of every tool (a port, a name, an address)
   report            describe this machine (--md, --html), or --diff: what changed
+  export FILE       write your own settings to one archive (.tar.gz)
+  import FILE       take such an archive in: shows each change and asks
   log [N]           the last N commands the toolbox ran for you (default 30)
+  runbook           lists of steps walked one by one: list, show, run, trust
   completion SHELL  print the Tab completion line for bash or zsh
   version           print the version
   help              show this help
@@ -754,6 +757,26 @@ show_log() { # TUI `L`
 	term_close
 }
 
+# --- Runbooks (lib/runbooks.sh, docs/dev/dispatcher.md "Runbooks") --------------
+need_runbooks() {
+	require_lib
+	need_util || return 1
+	# shellcheck source=lib/runbooks.sh
+	. "$ROOT/lib/runbooks.sh"
+}
+
+cmd_label() { # what run_shown prints and logs: of a runbook step only its command line
+	if [[ ${1:-} == "$BASH" && ${2:-} == -c ]]; then SHOWN=${3:-}; else SHOWN="$*"; fi
+}
+
+runbook_screen() { # TUI `R`
+	need_runbooks || return 0
+	stamping=0 # term_open stops run_tui's background jobs
+	UPD_CHECKING=0
+	UPD_MANUAL=0
+	rb_screen
+}
+
 # --- Search in every tool (docs/dev/dispatcher.md "Search") --------------------
 # `toolbox find TEXT` asks the tools for `--list --json`, eight at a time, and
 # keeps the rows that hold TEXT. Only what --list shows is searched, so what a
@@ -1189,6 +1212,7 @@ rp_names() { # -> RP_N, the snapshots from old to new ; RP_ACC, the accepted one
 
 rp_keep() { # -> RP_NEW, the name of a new snapshot of now
 	local i n
+	[[ $RP_DIR != "$ROOT/state/"* ]] || state_dir
 	(umask 077 && mkdir -p -- "$RP_DIR") 2>/dev/null
 	if [[ ! -d $RP_DIR || ! -w $RP_DIR ]]; then
 		printf 'cli: cannot write in %s\n' "$RP_DIR" >&2
@@ -1361,6 +1385,15 @@ cmd_report() {
 		rp_compare "$([[ $fmt == json ]] && echo 1 || echo 0)" "$a" "$b"
 		;;
 	esac
+}
+
+cmd_settings() { # export|import ARG… : the user's settings as an archive
+	local f=ex_$1
+	shift
+	require_lib
+	# shellcheck source=lib/export.sh
+	. "$ROOT/lib/export.sh" || return 1
+	"$f" "$@"
 }
 
 run_tool() {
@@ -1763,7 +1796,7 @@ cmd_remote() { # @hosts args…
 		fi
 	fi
 	case ${1:-} in
-	install | uninstall | update | completion)
+	install | uninstall | update | completion | export | import)
 		printf 'cli: "%s" works on this machine only; the copy on a remote follows this one\n' "$1" >&2
 		return 2
 		;;
@@ -3183,6 +3216,7 @@ draw_help() {
 		"${B}r${R}              rescan tools/"
 		"${B}@${R}              open the toolbox on another machine (ssh)"
 		"${B}L${R}              action log: what the tools ran for you"
+		"${B}R${R}              runbooks: lists of steps, walked one by one"
 		"${B}U${R}              check for updates"
 		"${B}u${R}              remove the ${COMMAND_NAME} command"
 		"${B}?${R}              toggle this help"
@@ -3392,6 +3426,7 @@ handle_ev() {
 	KEY:/) SEARCHING=1 ;;
 	KEY:f) find_screen ;;
 	KEY:L) show_log ;;
+	KEY:R) runbook_screen ;;
 	KEY:U) upd_start_check 1 ;;
 	KEY:u) remove_command ;;
 	KEY:s)
@@ -3554,6 +3589,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		cmd_report "$@"
 		exit $?
 		;;
+	export | import)
+		cmd_settings "$@"
+		exit $?
+		;;
 	find)
 		shift
 		cmd_find "$@"
@@ -3562,6 +3601,12 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	log)
 		shift
 		cmd_log "$@"
+		exit $?
+		;;
+	runbook)
+		shift
+		need_runbooks || exit 1
+		rb_cli "$@"
 		exit $?
 		;;
 	version | -v | --version)

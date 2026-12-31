@@ -38,7 +38,8 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
 | C3  | CI: parallel frame checks, live per-tool output, 25-min timeout       | active                                                                    |
-| X8  | Host report and drift: `toolbox report`                               | active                                                                    |
+| N4  | New tool `proxy` (Apache, Caddy, HAProxy, Traefik)                    | active                                                                    |
+| N5  | New tool `apps` (pm2, supervisord, app servers)                       | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -167,24 +168,37 @@ coral and turns every change into a typed-name confirmation. Tests: a
 recording `kubectl` stub + fixtures; live against `kind` or Docker
 Desktop's cluster if one is at hand (say so if not).
 
-### X8 — Host report and drift (`toolbox report`) · M
+### N4 `proxy` (`PRX-029`, group network) · L
 
-1. [ ] `cli.sh report [--md|--html] [--out FILE]`: the as-built document:
-       system facts, volumes, listeners, firewall rules, services enabled at
-       boot, sites, certificates, scheduled jobs, users and sudo, containers,
-       databases, backup jobs, VPN tunnels. Built from `--list --json` (R7).
-       HTML is one static file, no script, the toolbox palette.
-2. [ ] Secrets: the report runs every value through the tools' own masking;
-       a test plants fake secrets and greps the output.
-3. [ ] `cli.sh report --snapshot`: saves the JSON set under
-       `state/snapshots/<time>/` (newest 30 kept).
-4. [ ] `cli.sh report --diff [A] [B]`: what was added, removed or changed
-       between two snapshots (new listener, new user, new sudo rule, changed
-       firewall rule, new cron line). Exit 1 on a difference, for cron.
-5. [ ] health: a `drift` check that runs the diff against the last accepted
-       snapshot; `Enter` shows it, a key accepts the new state as baseline.
-6. [ ] The report and the diff accept `@host` (moved here from X9).
-7. [ ] Tests and docs.
+One tool, four backends picked like firewall's `X`: Apache (`apachectl`,
+`a2ensite`), Caddy (`caddy validate`, admin API on localhost), HAProxy
+(`haproxy -c`, the stats socket), Traefik (file provider + API, read-mostly).
+Sheets mirror nginx: **sites** (vhost / site block / frontend / router),
+**backends** (HAProxy and Traefik: servers, health, sessions, weight),
+**config**, **logs**, **server**, plus **fpm** (php-fpm pools: process
+manager mode, children, slow log, status page when enabled).
+
+Keys and guards as nginx: every change runs the backend's own config test
+and reloads only when it passes; backup before every write (nginx's backlog
+item, done once in a shared writer). HAProxy: `t` puts a server in drain /
+maint / ready through the socket (the last ready server of a backend wants
+the backend name typed). Templates: static, reverse proxy, redirect, PHP.
+
+Steps: the seven of "R10 — New tools" above.
+
+### N5 `apps` (`APP-030`, group dev) · M
+
+Backends: pm2 (`pm2 jlist`), supervisord (`supervisorctl`), plus detection of
+gunicorn / uwsgi / puma masters by process shape. Sheets: **apps** (state,
+pid, restarts, uptime, CPU, memory, instances, user, script, the port it
+listens on), **logs**, **config** (ecosystem file, `supervisord.conf` and
+includes), **startup** (pm2 startup hook, `pm2 save` state out of date).
+Keys: `t`, `R` (pm2: `reload` = zero-downtime where clustered, asked),
+`L`, `e`, `i` new from a form, `d`, `x` scale instances, `A` start at boot,
+`c` flush logs. Guards: an app carrying the toolbox's own session is named.
+services: a unit that is a pm2 / supervisor wrapper gets `O` → apps.
+
+Steps: the seven of "R10 — New tools" above.
 
 ### S1–S5 — Small additions (each its own short task)
 

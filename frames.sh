@@ -78,6 +78,22 @@ fr_act() { # one frame of an action screen: the first key read ends the subshell
 			fi
 			find_pick
 			;;
+		actrun | actrunnone)
+			# shellcheck source=lib/runbooks.sh
+			. "$ROOT/lib/util.sh" && . "$ROOT/lib/runbooks.sh"
+			if [[ $FR_ACT == actrun ]]; then
+				for ((i = 0; i < 60; i++)); do
+					RB_N+=("examples/a-runbook-with-a-long-name-$i") RB_T+=("a title that is wider than the narrowest window allows, and wider than most: $SCRATCH/$SCRATCH/$SCRATCH")
+					case $((i % 4)) in 0) RB_S+=(ok) ;; 1) RB_S+=(new) ;; 2) RB_S+=(changed) ;; 3) RB_S+=(broken) ;; esac
+				done
+				RB_SEL=2 RB_NOTE="1 left out: a file name is letters, digits, . _ - and ends in .md"
+			fi
+			rb_pick
+			;;
+		actstep)
+			. "$ROOT/lib/util.sh" && . "$ROOT/lib/runbooks.sh"
+			rb_key c "Step 12 of 34: run this command?"
+			;;
 		actpick) ACT_PF="" pick_file ACT_PF "$ROOT" '*.md' ;;
 		esac
 	)
@@ -87,7 +103,7 @@ frames_states() {
 	# No busy state: the dispatcher has no background job (the toast covers
 	# the status line). The full sweep adds the scrolled and broken rows.
 	printf '%s\n' list remote remoteprod help settings setnotify search noresults toast update compact smallfull tiny groupdata other groupsearch \
-		actinput actyesno actform actview actblocks actpick actfind actfindnone
+		actinput actyesno actform actview actblocks actpick actfind actfindnone actrun actrunnone actstep
 	((FR_QUICK)) && return 0
 	printf '%s\n' end missing
 }

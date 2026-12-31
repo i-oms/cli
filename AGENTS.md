@@ -155,7 +155,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   mintty; `dk_log_blocks`) and `lib/util.sh` (`ut_tmo`, a watchdog for commands, since
   macOS has no `timeout`; `ut_clip`, the clipboard helper of ssh and net;
   `UT_FLAT_AWK`, the JSON flattener of runners and vpn; `js_*`, the JSON
-  writer behind every `--list --json`; `UT_ROWS_AWK` reads it back, map) `lib/check.sh` (`ck_*`, the
+  writer behind every `--list --json`; `UT_ROWS_AWK` reads it back, map; `ut_trust_*`, a file that runs only after it was confirmed; health, runbooks) `lib/check.sh` (`ck_*`, the
   `--check` contract), `lib/fleet.sh` (`fl_*`, the machines in the git-ignored
   `hosts.conf` and their tags), `lib/pkgs.sh` (`pk_*`, pending updates of ten
   package managers and "restart needed"; updates, health, system), `lib/undo.sh`
@@ -164,7 +164,10 @@ A dependency-free Bash **toolbox** for terminal utilities.
   replace) and `lib/rows.sh` (`rw_*`, the one row model of tools whose sheets
   show a value, a judgement and a note; system, storage, security, metrics and map) and `lib/notify.sh` (`nt_*`, sending
   alerts to the channels in the git-ignored `notify.conf`; dispatcher, health)
-  and `lib/report.sh` (`rp_*`, the machine report and its comparison; `cli.sh report`).
+  and `lib/report.sh` (`rp_*`, the machine report and its comparison; `cli.sh report`)
+  and `lib/export.sh` (`ex_*`, the user's settings as an archive; `cli.sh export` / `import`)
+  and `lib/runbooks.sh` (`rb_*`, reading, confirming and walking `runbooks/*.md`, with its
+  screen; `cli.sh runbook`).
 
 There is no build step, no package manager, no test framework, and no runtime
 other than Bash (plus `node`/`npm` on the host for the agents tool's job, not
@@ -324,6 +327,7 @@ cli/
 ├── check.sh                one command for every fast check (also runs in CI)
 ├── check-frames.sh       frame-layout checker: renders every tool's fixture states
 │                         at many sizes and fails on any overflow (see §6)
+├── runbooks/               the user's runbooks, git-ignored; examples/ is committed
 ├── completions/            toolbox.bash: Tab completion for bash and zsh (sourced, never run)
 ├── frames.sh             the dispatcher's frame fixtures for check-frames.sh
 ├── lib/
@@ -341,8 +345,10 @@ cli/
 │   ├── files.sh            wf_*: write a system file with a backup, diff, list of backups (system, storage, security)
 │   ├── rows.sh             rw_*: scan rows, facts and findings; list, --list, --json, --check from them (system, storage, security, metrics, map)
 │   ├── report.sh          rp_*: which rows describe the machine (RP_SPEC), the report pages, the comparison (cli.sh report)
+│   ├── export.sh          ex_*: the user's settings as an archive, the allow-list EX_SPEC (cli.sh export / import)
+│   ├── runbooks.sh         rb_*: read, confirm and walk runbooks/*.md, the screen of `R` (cli.sh runbook)
 │   ├── undo.sh             un_*: the undo timer of a risky change, "keep it?" (firewall, system, security)
-│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health, fleet), ut_clip clipboard (ssh, net, logs, vpn), UT_FLAT_AWK JSON flattener (runners, vpn, fleet), js_* JSON writer (every tool's `--list --json`), ut_lock (fleet, metrics)
+│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health, fleet), ut_clip clipboard (ssh, net, logs, vpn), UT_FLAT_AWK JSON flattener (runners, vpn, fleet), js_* JSON writer (every tool's `--list --json`), ut_lock (fleet, metrics), ut_trust_* (health, runbooks)
 │   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (cron, backup, health, metrics; ssl removes its old job)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: what it is, install, use, update
@@ -375,7 +381,7 @@ the repo root holds `.claude/settings.json` (permission rules for Claude Code).
 ## 4. Dispatcher contract (`cli.sh`)
 
 Commands, discovery, `tool.conf` format, entry resolution, reserved names,
-`doctor`, `notify`, JSON output, scriptable actions, remote mode (`@host`), the
+`doctor`, `notify`, `export` / `import`, JSON output, scriptable actions, remote mode (`@host`), the
 action log, completion,
 install / uninstall / update, the version stamp, the update notification and
 releases: [docs/dev/dispatcher.md](docs/dev/dispatcher.md). Read it before

@@ -24,6 +24,7 @@ Everything beyond the [README](../README.md): the full key map, installer option
 | <kbd>s</kbd>                                                           | settings                                                                                                 |
 | <kbd>f</kbd>                                                           | find a text in the lists of every tool; <kbd>Enter</kbd> opens the tool there                           |
 | <kbd>L</kbd>                                                           | action log: the last commands that were run                                                              |
+| <kbd>R</kbd>                                                           | runbooks: lists of steps, walked one by one                                                              |
 | <kbd>r</kbd>                                                           | rescan `tools/`                                                                                          |
 | <kbd>u</kbd>                                                           | remove the `toolbox` command (asks first)                                                                |
 | <kbd>Ctrl</kbd>+<kbd>T</kbd>                                           | select text with the mouse, to copy it                                                                   |
@@ -355,6 +356,29 @@ its row **Drift from baseline** turns yellow, <kbd>Enter</kbd> shows the changes
 - What moves by itself (free space, load, last runs) is in the report but not compared.
 - A report still lists accounts, ports and addresses: treat the file as confidential.
 
+## Move your settings to another machine
+
+`toolbox export` writes your own settings into one file: theme, `hosts.conf`, backup
+jobs, database connections and queries, watch lists, checks, saved searches, firewall
+presets, tunnels, bookmarks and hosts profiles.
+
+```sh
+toolbox export my-toolbox.tar.gz          # lists the files, then writes the archive
+toolbox import my-toolbox.tar.gz          # on the other machine: shows each change and asks
+toolbox import my-toolbox.tar.gz --dry-run # only shows it; --yes takes every file
+```
+
+- State, logs, backups and keys are never in it, and neither is `notify.conf` (web
+  addresses and tokens): add the channels again with `toolbox notify add`.
+- The archive is readable by you only (on Linux and macOS), but not encrypted. A file that
+  may hold a password, such as a check with a token in its header, is named: look at it
+  before you give the archive away.
+- `import` refuses an archive with anything in it that is not such a settings file. What
+  it replaces is kept in `state/replaced`, for the last 10 imports.
+- Read the commands it lists. `health` runs imported checks only after `toolbox health
+  --trust`. The scripts of a backup job run with that job, so if a job of the same name is
+  scheduled on this machine already, they run at its next time.
+
 ## Search everything
 
 `toolbox find` looks for a text in the lists of every tool: who uses a port, where a
@@ -397,6 +421,63 @@ trail: you can edit it. File edits are logged as "edit FILE" or "write FILE",
 without their content; database statements that change data are logged unless
 they may hold a password. Not logged: what you type in a shell you open from a
 tool, and changes to the toolbox's own lists and settings.
+
+## Two people at once
+
+When somebody else has the same tool open, it says so when it starts: "also open: root
+from 203.0.113.7 since 09:12". It is a notice only, nothing is blocked. It works for
+everybody who starts the tool from the same toolbox folder: a second copy of the toolbox
+is not seen, and an account that may not write in its `state/` folder sees the others but
+is not seen itself.
+
+## Runbooks
+
+A runbook is a list of steps for work you do again and again, or at 3 in the
+morning: what to look at, what to run, in which order. Each one is a file
+`runbooks/NAME.md` in the toolbox folder, and git ignores them all but the examples.
+
+```markdown
+# Restart the shop
+When the shop answers slowly and nothing else is wrong.
+
+1. Tell the shop team that it goes away for a minute
+2. `docker compose -f /srv/shop/compose.yml restart web`
+3. `curl -sI https://shop.example.com | head -n 1`
+4. Watch the error log for five minutes
+```
+
+- The first line is the title, then come lines of description, then the steps,
+  numbered 1, 2, 3. A step is **one line**: text, or one command that stands alone
+  in backticks. A command holds no backtick itself (write `$(...)`) and no tab.
+- Any other line after the first step is reported with its line number, and the
+  runbook does not run until it is right: a step is never guessed at or left out.
+- A file name has letters, digits, `.`, `_` and `-`.
+
+In the toolbox screen press <kbd>R</kbd>. <kbd>Enter</kbd> walks the selected
+runbook: every command is shown in full and runs only when you press
+<kbd>y</kbd>; <kbd>s</kbd> skips it, <kbd>q</kbd> stops. When a command fails you are
+asked whether to go on (default: no). <kbd>v</kbd> shows a runbook, <kbd>i</kbd> makes
+one, <kbd>e</kbd> opens it in your editor, <kbd>d</kbd> deletes it.
+
+```sh
+toolbox runbook                 # the list
+toolbox runbook show NAME       # the steps as they are read, and the lines that are wrong
+toolbox runbook run NAME        # the same walk in this terminal
+toolbox runbook trust NAME      # confirm it without running it
+```
+
+- **Confirmed once.** A new or changed runbook, the examples too, is shown in full
+  and asks before its first run. The confirmation holds until the file changes. It
+  notices a change by a checksum; it is no protection from somebody who can already
+  write to your toolbox folder.
+- A command runs as you, in a shell of its own (`bash -c`), in the folder you started
+  the toolbox from. `cd` or a variable does not carry over to the next step.
+- There is no option that answers yes for you, so `run` needs a terminal. A dry run
+  shows the commands, read-only mode refuses the run, and on a production machine
+  each <kbd>y</kbd> also needs the host's name.
+- The action log gets each command with its exit code, and one line at the end with
+  the time each step took. Secrets are masked there, but do not write any into a runbook.
+- `toolbox @web1 runbook` shows the runbooks kept on web1: yours are not copied there.
 
 ## Update
 

@@ -205,7 +205,8 @@ TARGET` — the target is last, so a command may hold `|`. Kinds: `cmd`
 `status=N`, `out=TEXT`; curl), `tcp` (`open`/`closed`; bash `/dev/tcp`),
 `tls` (`days=N`; openssl), `notify` (the hook). `#~ ` in front = off.
 Commands run as `ut_tmo TIMEOUT bash -c TARGET`. **Trust:** the file's
-`cksum` is kept in `state/custom.trust`; the tool's own saves refresh it,
+`cksum` is kept in `state/custom.trust` (`ut_trust_ok` / `ut_trust_save` in
+`lib/util.sh`, shared with the runbooks); the tool's own saves refresh it,
 and any other change turns every custom check and the hook off (rows say
 `not run`) until `T` on sheet 03 or `--trust` shows every command and gets a
 yes. A new or edited check is shown in full before it is saved. `http`,

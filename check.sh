@@ -7,6 +7,7 @@
 #  Sections: syntax (bash -n over every script), portability (the two greps of
 #  AGENTS.md §6), the shared theme (check-theme.sh), the shortcut keys
 #  (check-keys.sh), the dry-run gate (check-gate.sh), the dispatcher (list, help, version, unknown-tool exit 2),
+#  export and import in two scratch toolboxes (round trip, hostile archives),
 #  every tool's --help (at least 5 lines)
 #  and --list (the exit codes §5 documents), --list --json where a tool has it
 #  (parsed by node or python3, skipped without either), the frame layout check
@@ -226,6 +227,172 @@ else
 	bad "cli.sh report (exit $rc)"
 	show_fail "$SCRATCH/out"
 fi
+
+# --- Export and import ----------------------------------------------------------
+section "export and import"
+# Every git-ignored .conf is either exported or left out on purpose.
+"$BASH_BIN" -c '. ./lib/export.sh; while IFS= read -r f; do f=${f%$'"'\\r'"'}; case $f in *.conf) f=${f#/}; [[ "$EX_SPEC$EX_NOT" == *" $f "* ]] || printf "%s\n" "$f" ;; esac; done <.gitignore' >"$SCRATCH/out" 2>&1
+if [[ -s $SCRATCH/out ]]; then
+	bad "git-ignored, but in neither EX_SPEC nor EX_NOT (lib/export.sh)"
+	show_fail "$SCRATCH/out"
+else ok "every git-ignored .conf is in EX_SPEC or EX_NOT"; fi
+
+# Two scratch toolboxes, never this folder.
+box() { # name : a toolbox without tools in "$SCRATCH/box name"
+	mkdir -p "$SCRATCH/box $1/tools/health/state" "$SCRATCH/box $1/tools/net" "$SCRATCH/box $1/tools/hosts" &&
+		cp -R cli.sh lib "$SCRATCH/box $1/"
+}
+imp() { TOOLBOX_NO_LOG=1 "$BASH_BIN" "$SCRATCH/box b/cli.sh" import "$@" >"$SCRATCH/out" 2>&1 </dev/null; }
+tree() { (cd "$SCRATCH" && find "box b" evil.txt ! -path '*/lib/*' -type f -exec cksum {} + 2>/dev/null | LC_ALL=C sort); }
+box a && box b
+a="$SCRATCH/box a" b="$SCRATCH/box b" arc="$SCRATCH/my settings.tar.gz"
+mkdir -p "$a/tools/hosts/profiles"
+printf 'accent=blue\n' >"$a/settings.conf"
+printf 'accent=green\n' >"$b/settings.conf"
+printf 'up|cmd|exit=0|10|warn|true\n' >"$a/tools/health/custom.conf"
+printf '1 2\n' >"$b/tools/health/state/custom.trust"
+printf 'http|https://example.com|site|header=Authorization: Bearer hunter2x\n' >"$a/tools/net/watch.conf"
+printf '127.0.0.1 localhost\n' >"$a/tools/hosts/profiles/home.hosts"
+printf 'ops|slack|x|hunter2x\n' >"$a/notify.conf"
+TOOLBOX_NO_LOG=1 "$BASH_BIN" "$a/cli.sh" export "$arc" >"$SCRATCH/out" 2>&1 </dev/null
+rc=$?
+if ((rc == 0)) && grep -q 'Left out: notify.conf' "$SCRATCH/out" && ! grep -q hunter2x "$SCRATCH/out" &&
+	[[ $(gzip -dc <"$arc" | tar -tf - | LC_ALL=C sort | tr '\n' ' ') == "settings.conf tools/health/custom.conf tools/hosts/profiles/home.hosts tools/net/watch.conf " ]]; then
+	ok "cli.sh export: the settings, not notify.conf"
+else
+	bad "cli.sh export (exit $rc)"
+	show_fail "$SCRATCH/out"
+fi
+was=$(tree)
+imp "$arc"
+r1=$?
+imp "$arc" --dry-run
+r2=$?
+imp "$arc" --yes --read-only
+r3=$?
+if [[ "$r1 $r2 $r3" == "2 0 1" && $(tree) == "$was" ]]; then
+	ok "import without --yes, --dry-run and --read-only write nothing"
+else bad "import without --yes, --dry-run, --read-only: exit $r1 $r2 $r3 (need 2 0 1), or something was written"; fi
+
+# Not one of these may be taken, not even its harmless part.
+badi=0
+printf 'x\n' >"$SCRATCH/evil.txt"
+evil() { # what tar-arguments… ; in a folder below $SCRATCH
+	local w=$1
+	shift
+	(cd "$a/tools" && tar -cPf - "$@" 2>/dev/null | gzip -c >"$SCRATCH/evil.tgz")
+	was=$(tree)
+	imp "$SCRATCH/evil.tgz" --yes
+	rc=$?
+	((rc == 2)) && [[ $(tree) == "$was" ]] && return 0
+	bad "import of an archive with $w: exit $rc (need 2), or something was written"
+	show_fail "$SCRATCH/out"
+	badi=1
+}
+mkdir -p "$a/tools/tools/net"
+printf 'accent=cyan\n' >"$a/tools/settings.conf"
+printf 'x\n' >"$a/tools/tools/net/other.txt"
+evil "a .. member" settings.conf ../../evil.txt
+evil "an absolute path" settings.conf "$SCRATCH/evil.txt"
+evil "a file that is not listed" settings.conf tools/net/other.txt
+evil "a folder" settings.conf tools/net
+if ln -s "$SCRATCH/evil.txt" "$a/tools/hosts.conf" 2>/dev/null && [[ -L $a/tools/hosts.conf ]]; then
+	evil "a symlink" settings.conf hosts.conf
+fi
+rm -f -- "$a/tools/hosts.conf"
+if ln "$a/tools/settings.conf" "$a/tools/hosts.conf" 2>/dev/null; then evil "a hard link" settings.conf hosts.conf; fi
+printf 'accent=\033[2Kcyan\n' >"$a/tools/settings.conf"
+evil "an escape sequence in a file" settings.conf
+gzip -c <"$arc" >"$SCRATCH/evil.tgz"
+imp "$SCRATCH/evil.tgz" --yes
+(($? == 2)) || {
+	bad "import of an archive packed twice"
+	badi=1
+}
+printf 'no archive\n' >"$SCRATCH/evil.tgz"
+imp "$SCRATCH/evil.tgz" --yes
+(($? == 2)) || {
+	bad "import of a file that is no archive"
+	badi=1
+}
+((badi)) || ok "hostile archives are refused as a whole"
+
+# act_mask hides this whole line in the log; before a yes it must be readable.
+printf 'up|cmd|exit=0|10|warn|/tmp/requirepass/x.sh TOKEN=$(id)\n' >"$a/tools/health/custom.conf"
+TOOLBOX_NO_LOG=1 "$BASH_BIN" "$a/cli.sh" export "$arc" --yes >/dev/null 2>&1 </dev/null
+imp "$arc" --dry-run
+if (($(grep -cF '/tmp/requirepass/x.sh TOKEN=$(id)' "$SCRATCH/out") == 2)); then
+	ok "import shows the commands it asks about in full"
+else
+	bad "import hides a command it asks about"
+	show_fail "$SCRATCH/out"
+fi
+
+imp "$arc" --yes
+rc=$?
+if ((rc == 0)) && cmp -s "$a/settings.conf" "$b/settings.conf" && cmp -s "$a/tools/health/custom.conf" "$b/tools/health/custom.conf" &&
+	cmp -s "$a/tools/net/watch.conf" "$b/tools/net/watch.conf" && cmp -s "$a/tools/hosts/profiles/home.hosts" "$b/tools/hosts/profiles/home.hosts" &&
+	[[ ! -e $b/tools/health/state/custom.trust ]] && grep -q green "$b"/state/replaced/*/settings.conf && ! grep -q hunter2x "$SCRATCH/out"; then
+	ok "cli.sh import: the same files, the old one kept, commands not confirmed"
+else
+	bad "cli.sh import (exit $rc)"
+	show_fail "$SCRATCH/out"
+fi
+
+section "runbooks"
+# Runbooks: what is read, what is refused, and that nothing runs unconfirmed. The
+# answers of a person are stand-ins; the rest is the code that runs for them.
+mkdir -p "$SCRATCH/rb" "$SCRATCH/rbst"
+printf '\357\273\277# Good\r\ntext\r\n\r\n1. look\r\n2. `echo ran >>"$RB_OUT"`\r\n3. `exit 7`\r\n4. `echo late >>"$RB_OUT"`\r\n' >"$SCRATCH/rb/good.md"
+printf '# Bad\n1. `a` and `b`\n2. `a\033[31m`\n4. ok\nloose\n' >"$SCRATCH/rb/bad.md"
+rb() { RB_OUT=$SCRATCH/rb.out RUNBOOKS_DIR=$SCRATCH/rb RUNBOOKS_STATE=$SCRATCH/rbst TOOLBOX_LOG_FILE=$SCRATCH/rb.log "$BASH_BIN" "$@" </dev/null; }
+# shellcheck disable=SC2016 # expands in the child
+RB_TEST='. ./cli.sh; need_runbooks; set +u; no=$1 GO=$2
+confirm_yes() { case $1 in *"Let it run"*) return "$no" ;; *) return "$GO" ;; esac; }
+rb_ask() { return 0; }
+rb_walk good; r=$?; bg_cleanup; exit "$r"'
+rb_is() { # what want-exit "want-output" ; reads $rc and rb.out
+	local o=""
+	[[ -r $SCRATCH/rb.out ]] && o=$(tr '\n' ' ' <"$SCRATCH/rb.out")
+	rm -f "$SCRATCH/rb.out"
+	((rc == $2)) && [[ $o == "$3" ]] && return 0
+	bad "runbook: $1 (exit $rc, ran \"$o\")"
+	show_fail "$SCRATCH/out"
+	badr=1
+}
+badr=0
+rb ./cli.sh runbook list >"$SCRATCH/out" 2>&1 && grep -q 'bad .*broken' "$SCRATCH/out" && grep -q 'good .*new' "$SCRATCH/out"
+rc=$?
+rb_is "list" 0 ""
+rb ./cli.sh runbook show bad >"$SCRATCH/out" 2>&1
+rc=$?
+[[ $(grep -c '^  line [2-5]:' "$SCRATCH/out") == 3 ]] && ! grep -q $'\033' "$SCRATCH/out" || rc=99
+rb_is "bad lines" 1 ""
+rb ./cli.sh runbook run good >"$SCRATCH/out" 2>&1
+rc=$?
+rb_is "run without a terminal" 2 ""
+rb ./cli.sh --dry-run runbook run good >"$SCRATCH/out" 2>&1
+rc=$?
+rb_is "dry run" 0 ""
+rb ./cli.sh --read-only runbook run good >"$SCRATCH/out" 2>&1
+rc=$?
+rb_is "read-only" 1 ""
+rb -c "$RB_TEST" x 1 1 >"$SCRATCH/out" 2>&1
+rc=$?
+rb_is "not confirmed" 1 ""
+rb -c "$RB_TEST" x 0 1 >"$SCRATCH/out" 2>&1
+rc=$?
+rb_is "stops after a failing step" 1 "ran "
+rb -c "$RB_TEST" x 1 0 >"$SCRATCH/out" 2>&1 # confirmed above: not asked again
+rc=$?
+rb_is "goes on after a failing step" 1 "ran late "
+grep -q '|runbook|7|exit 7$' "$SCRATCH/rb.log" || rc=99
+rb_is "action log" 1 ""
+printf '5. `echo evil >>"$RB_OUT"`\n' >>"$SCRATCH/rb/good.md"
+rb -c "$RB_TEST" x 1 0 >"$SCRATCH/out" 2>&1
+rc=$?
+rb_is "a file changed from outside" 1 ""
+((badr)) || ok "cli.sh runbook"
 
 # --- Every tool: --help -----------------------------------------------------
 section "tool help"

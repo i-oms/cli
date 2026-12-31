@@ -897,6 +897,7 @@ init_term() {
 	trap on_winch WINCH
 	UI_ACTIVE=1
 	ALT_ON=1
+	[[ -n $LOCK_F ]] || lock_open
 }
 
 restore_term() {
@@ -1417,6 +1418,7 @@ bg_cleanup() { # stop the job and remove its temp dir (call from the EXIT trap)
 	BUSY_PFILE=""
 	[[ -n $BG_DIR && -d $BG_DIR ]] && rm -rf -- "$BG_DIR" 2>/dev/null
 	BG_DIR=""
+	[[ -f $LOCK_F ]] && rm -f -- "$LOCK_F" 2>/dev/null
 	return 0
 }
 
@@ -3782,6 +3784,14 @@ act_mask() { # text -> ACT_AM: one line, secrets as *** (fork-free)
 	return 0
 }
 
+now_text() { # var : YYYY-MM-DD HH:MM:SS (a fork only before bash 4.2)
+	if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2))); then
+		printf -v "$1" '%(%Y-%m-%d %H:%M:%S)T' -1
+	else
+		printf -v "$1" '%s' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
+	fi
+}
+
 act_log() { # rc text : append one line to the action log; never fails, never prints
 	local ts="" n
 	[[ -n $ACT_LOGF && ${TOOLBOX_NO_LOG:-} != 1 && -n ${2:-} ]] || return 0
@@ -3798,13 +3808,78 @@ act_log() { # rc text : append one line to the action log; never fails, never pr
 				mv -f "$ACT_LOGF.tmp" "$ACT_LOGF" 2>/dev/null || rm -f "$ACT_LOGF.tmp" 2>/dev/null
 		fi
 	fi
-	if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2))); then
-		printf -v ts '%(%Y-%m-%d %H:%M:%S)T' -1
-	else
-		ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
-	fi
+	now_text ts
 	act_mask "$2"
 	{ printf '%s|%s|%s|%s\n' "$ts" "$ACT_TOOL" "$1" "$ACT_AM" >>"$ACT_LOGF"; } 2>/dev/null
+	return 0
+}
+
+# --- Who else has this tool open (DESIGN.md §6 "Also open") ----------------------
+# Every open tool has a file state/TOOL.PID.lock: "pid|user|tty|address|since".
+# It is a notice, never a lock: nothing waits for it, and an unwritable state/
+# only means that others do not see this one. One file each, so that two
+# starting or ending together cannot lose each other's line.
+LOCK_F="" # this process's file; "-" = none
+
+lock_live() { # pid : is it still this tool? The number may belong to another program by now
+	local w
+	if [[ -r /proc/self/cmdline ]]; then
+		while IFS= read -r -d '' w; do
+			[[ $w == *"${0##*/}" ]] && return 0
+		done 2>/dev/null <"/proc/$1/cmdline"
+		return 1
+	fi
+	[[ $(ps -o command= -p "$1" 2>/dev/null) == *"${0##*/}"* ]]
+}
+
+own_like() { # [-R] path… : as root, what was just made belongs to the owner of the toolbox
+	local u g
+	[[ ${EUID:-1} == 0 && ! -O $TUI_ROOT ]] || return 0
+	read -r _ _ u g _ <<<"$(ls -ldn -- "$TUI_ROOT" 2>/dev/null)"
+	[[ $u =~ ^[0-9]+$ && $g =~ ^[0-9]+$ ]] || return 1
+	chown "$u:$g" "$@" 2>/dev/null
+}
+
+state_dir() { # the folder state/ : open to read for others, so that they see who has a tool open
+	[[ -d $TUI_ROOT/state ]] && return 0
+	(umask 022 && mkdir -- "$TUI_ROOT/state") 2>/dev/null || return 1
+	own_like "$TUI_ROOT/state"
+}
+
+lock_open() { # note this tool as open, and say who else has it open (first init_term)
+	local d=$TUI_ROOT/state f p u t a s now who="" n=0
+	LOCK_F=-
+	[[ $ACT_TOOL != toolbox && -r $TUI_ROOT/cli.sh ]] || return 0
+	now_text now
+	for f in "$d/$ACT_TOOL".*.lock; do
+		p=${f%.lock} p=${p##*.}
+		[[ -f $f && $p =~ ^[0-9]+$ ]] || continue
+		# This tool, or one that opened it (O in docker, then O back again).
+		[[ " $$ ${TOOLBOX_OPEN:-} " == *" $p "* ]] && continue
+		if ! lock_live "$p"; then
+			# Another account's processes may be hidden from this one.
+			[[ -O $f || ${EUID:-1} == 0 ]] && rm -f -- "$f" 2>/dev/null
+			continue
+		fi
+		u="" t="" a="" s=""
+		{ IFS='|' read -r _ u t a s <"$f"; } 2>/dev/null
+		[[ -n $s ]] || continue # being written right now
+		n=$((n + 1))
+		[[ ${s%% *} == "${now%% *}" ]] && s=${s#* }
+		((n > 1)) || who="${u:-?} from ${a:-${t:-this machine}} since ${s%:*}"
+	done
+	if ((n)); then
+		((n > 1)) && who+=" and $((n - 1)) more"
+		ctl_clean who "$who"
+		toast "also open: $who" "$YE"
+	fi
+	export TOOLBOX_OPEN="${TOOLBOX_OPEN:-} $$"
+	state_dir || return 0
+	u=${SUDO_USER:-${USER:-${LOGNAME:-${USERNAME:-uid $EUID}}}}
+	t=$(tty 2>/dev/null) || t=""
+	a=${SSH_CONNECTION:-}
+	{ printf '%s|%s|%s|%s|%s\n' "$$" "${u//|/?}" "${t#/dev/}" "${a%% *}" "$now" >"$d/$ACT_TOOL.$$.lock"; } 2>/dev/null &&
+		LOCK_F=$d/$ACT_TOOL.$$.lock
 	return 0
 }
 
