@@ -32,6 +32,7 @@ bash -n lib/procs.sh
 bash -n lib/net.sh
 bash -n lib/sshkeys.sh
 bash -n lib/dates.sh
+bash -n lib/dnskeys.sh
 bash -n lib/docker.sh
 bash -n lib/util.sh
 bash -n tools/agents/run.sh

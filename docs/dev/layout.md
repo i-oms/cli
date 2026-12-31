@@ -26,7 +26,7 @@ tools/
         └── PLAN.md         work plan, decisions, verification log
     └── ssl/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh, lib/dates.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh, lib/dates.sh, lib/dnskeys.sh)
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log

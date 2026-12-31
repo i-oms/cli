@@ -616,6 +616,7 @@ lib/net.sh           shared DNS-flush, resolver, elevation and Windows net.exe /
 lib/sched.sh         shared scheduler helpers: tagged crontab line / Task Scheduler job, cron expression evaluator (cron, backup, health)
 lib/sshkeys.sh       shared SSH key-line parsing, key type names, weak-key rule, batch fingerprints (ssh, users)
 lib/dates.sh         shared pure-bash calendar arithmetic (ssl, users)
+lib/dnskeys.sh       the DNS providers and reading their saved API keys (ssl)
 lib/procs.sh         shared process-ending helpers: liveness, kill command, guards (proc, ports)
 lib/docker.sh        shared docker CLI wrappers: path conversion off, winpty (docker, db)
 lib/util.sh          shared command watchdog for systems without `timeout` (db, net)

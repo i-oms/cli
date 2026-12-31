@@ -148,7 +148,8 @@ A dependency-free Bash **toolbox** for terminal utilities.
   (tagged crontab lines / Task Scheduler tasks, the cron expression
   evaluator, cron → schtasks schedules), `lib/sshkeys.sh` (SSH key lines,
   type names, the weak-key rule, batch fingerprints and config host names, `sk_*`),
-  `lib/dates.sh` (pure-bash civil dates, `dt_*`), `lib/procs.sh` (ending
+  `lib/dates.sh` (pure-bash civil dates, `dt_*`), `lib/dnskeys.sh` (the DNS providers
+  and their saved API keys, read only; ssl), `lib/procs.sh` (ending
   processes: liveness, waiting, the signal command per OS, guard lists,
   TERM → KILL escalation; proc and ports), `lib/docker.sh` (`dk` /
   `dk_tty`: docker with Git Bash's path conversion off, winpty under
@@ -336,6 +337,7 @@ cli/
 │   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers, SSH session, address ranges (hosts, net, users, firewall, logs, runners, wsl, vpn, security, map)
 │   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users, security); config host names (`@` in cli.sh, fleet)
 │   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health)
+│   ├── dnskeys.sh          DNS provider table, reading the API keys acme.sh keeps (ssl)
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
 │   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db, logs, health
 │   ├── check.sh            ck_*: the --check contract (flags, exit codes, output) of every tool that has one

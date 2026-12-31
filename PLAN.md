@@ -38,8 +38,7 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
 | C3  | CI: parallel frame checks, live per-tool output, 25-min timeout       | active                                                                    |
-| N4  | New tool `proxy` (Apache, Caddy, HAProxy, Traefik)                    | active                                                                    |
-| N5  | New tool `apps` (pm2, supervisord, app servers)                       | active                                                                    |
+| N7  | New tool `dns` (zones, records, checks, local resolvers)              | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -168,35 +167,30 @@ coral and turns every change into a typed-name confirmation. Tests: a
 recording `kubectl` stub + fixtures; live against `kind` or Docker
 Desktop's cluster if one is at hand (say so if not).
 
-### N4 `proxy` (`PRX-029`, group network) · L
+### N7 `dns` (`DNS-032`, group network) · L
 
-One tool, four backends picked like firewall's `X`: Apache (`apachectl`,
-`a2ensite`), Caddy (`caddy validate`, admin API on localhost), HAProxy
-(`haproxy -c`, the stats socket), Traefik (file provider + API, read-mostly).
-Sheets mirror nginx: **sites** (vhost / site block / frontend / router),
-**backends** (HAProxy and Traefik: servers, health, sessions, weight),
-**config**, **logs**, **server**, plus **fpm** (php-fpm pools: process
-manager mode, children, slow log, status page when enabled).
+Provider APIs with `curl` only: Cloudflare, DigitalOcean, Route 53 (needs
+`aws`), GoDaddy, Linode, Vultr, Porkbun, Namecheap. The API keys are the ones
+the ssl tool already stores: read through one shared reader (move it to
+`lib/`, do not copy) (approved 2026-12-31: `lib/dnskeys.sh`). Local resolvers: bind (`rndc`,
+`named-checkzone`), unbound, dnsmasq, Pi-hole (read-mostly).
 
-Keys and guards as nginx: every change runs the backend's own config test
-and reloads only when it passes; backup before every write (nginx's backlog
-item, done once in a shared writer). HAProxy: `t` puts a server in drain /
-maint / ready through the socket (the last ready server of a backend wants
-the backend name typed). Templates: static, reverse proxy, redirect, PHP.
+Sheets: **zones** (provider, records count, nameservers at the registrar
+against the zone's own, DNSSEC state), **records** (type, name, value, TTL,
+proxied flag), **checks** (per name: the answer at each authoritative server
+and at public resolvers = propagation; SPF, DKIM selector, DMARC, CAA, MX
+reachability, PTR match), **local** (the resolver daemon, its zones and
+forwarders), **history** (every change the tool made, with the old value).
 
-Steps: the seven of "R10 — New tools" above.
-
-### N5 `apps` (`APP-030`, group dev) · M
-
-Backends: pm2 (`pm2 jlist`), supervisord (`supervisorctl`), plus detection of
-gunicorn / uwsgi / puma masters by process shape. Sheets: **apps** (state,
-pid, restarts, uptime, CPU, memory, instances, user, script, the port it
-listens on), **logs**, **config** (ecosystem file, `supervisord.conf` and
-includes), **startup** (pm2 startup hook, `pm2 save` state out of date).
-Keys: `t`, `R` (pm2: `reload` = zero-downtime where clustered, asked),
-`L`, `e`, `i` new from a form, `d`, `x` scale instances, `A` start at boot,
-`c` flush logs. Guards: an app carrying the toolbox's own session is named.
-services: a unit that is a pm2 / supervisor wrapper gets `O` → apps.
+Keys: `i` add a record (form with per-type validation; presets: Google /
+Microsoft mail, a `www` pair, an ACME CAA), `e`, `d` (name typed for NS, MX
+and apex records), `C` duplicate, `T` propagation check, `D` export a zone as
+a BIND file, `I` import one (diff shown, applied record by record), `U` undo
+the last change, `y` copy. Guards: every write reads the record back and
+shows old → new first; a change to the record the current SSH target or the
+toolbox's remote host resolves through wants the name typed; bulk deletes
+are capped (N records) and listed. Nothing contacts a provider until a zone
+sheet is opened.
 
 Steps: the seven of "R10 — New tools" above.
 

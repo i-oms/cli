@@ -38,7 +38,7 @@ Methods are normalized to `dns:<provider>`, `dns:manual`, `nginx`,
 `[[`-guarded `dt_civil`).
 
 **Sheets** (`1`–`3`): certs, dns (one row per provider in the
-`EOF_PROVIDERS` heredoc: `id|name|acme dnsapi|variables|certbot plugin|ini
+`EOF_PROVIDERS` heredoc of `lib/dnskeys.sh`, which also reads the saved keys: `id|name|acme dnsapi|variables|certbot plugin|ini
 map|test|help`; `+VAR` = not secret, `VAR?` = optional), setup (certbot,
 certbot renewal, acme.sh, acme.sh renewal cron, and the old self-signed job
 while it is still installed — `lib/sched.sh`'s `sc_state`/`sc_remove` find
