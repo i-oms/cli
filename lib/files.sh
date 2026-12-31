@@ -205,7 +205,8 @@ wf_sh() { # op file args… : WF_SH, as root unless that is not needed
 	if wf_mine "$2"; then sh -c "$WF_SH" sh "$@"; else as_root sh -c "$WF_SH" sh "$@"; fi
 }
 wf_do() { # text op file args… : wf_sh on the action screen, shown as that text
-	SHOWN_AS="${SUDO:+sudo }$1"
+	SHOWN_AS=$1
+	[[ -z ${SUDO:-} ]] || wf_mine "$3" || SHOWN_AS="sudo $1"
 	shift
 	run_shown wf_sh "$@"
 }

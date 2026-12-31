@@ -167,6 +167,13 @@ tools/
         ├── state.conf      the last results per host; git-ignored (the host list is hosts.conf at the root)
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         └── frames.sh       frame fixtures for check-frames.sh (see §6)
+    └── apps/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/ports.sh, lib/files.sh); --check runner
+        ├── backups/        copies of supervisor and ecosystem files before a change; git-ignored
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         design, scan lines, outstanding tests
     └── map/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/net.sh, lib/rows.sh); --dot, --check runner

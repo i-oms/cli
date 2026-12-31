@@ -1341,9 +1341,12 @@ det_empty() {
 	esac
 }
 
-jump_to() { # service index -> JT : the logs tool (journal, event log channels)
+jump_to() { # service index -> JT : the logs tool, or apps for a unit that keeps other programs running
 	JT=""
-	((SHEET <= 1)) && [[ ${V_KIND[$1]} != tpl ]] && JT=logs
+	((SHEET <= 1)) && [[ ${V_KIND[$1]} != tpl ]] || return 0
+	JT=logs
+	case ${V_NAME[$1]%.service} in pm2 | pm2-* | pm2.* | supervisor | supervisord | *.supervisor) JT=apps ;; esac
+	case ${V_DESC[$1]} in "PM2 process manager" | "Supervisor process control system"*) JT=apps ;; esac
 	return 0
 }
 
@@ -1450,6 +1453,7 @@ det_svc() {
 	prim_label
 	dl_cta "$SC2" "$SS" "$PRIM"
 	local tk=t
+	jump_to "$i"
 	if [[ ${V_ACT[$i]} == active || ${V_ACT[$i]} == activating ]]; then
 		tk="t|stop"
 	else
@@ -1460,19 +1464,19 @@ det_svc() {
 	case $BK in
 	systemd)
 		if [[ ${V_ACT[$i]} == failed ]]; then
-			dl_keys "$tk" "L|logs" "c|clear failed" "R|restart" "v|view" "e|override" "$bk" "O|open logs tool"
+			dl_keys "$tk" "L|logs" "c|clear failed" "R|restart" "v|view" "e|override" "$bk" "O|open $JT tool"
 		else
-			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|override" "D|deps" "O|open logs tool"
+			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|override" "D|deps" "O|open $JT tool"
 		fi
 		;;
-	openrc) dl_keys "$tk" "R|restart" "$bk" "v|view" "e|conf.d" "L|logs" "O|open logs tool" ;;
-	launchd) dl_keys "$tk" "R|restart" "$bk" "v|view" "e|plist" "L|logs" "O|open logs tool" ;;
-	windows) dl_keys "$tk" "R|restart" "A|start type" "v|view" "e|config" "d|remove" "D|deps" "L|events" "O|open logs tool" ;;
+	openrc) dl_keys "$tk" "R|restart" "$bk" "v|view" "e|conf.d" "L|logs" "O|open $JT tool" ;;
+	launchd) dl_keys "$tk" "R|restart" "$bk" "v|view" "e|plist" "L|logs" "O|open $JT tool" ;;
+	windows) dl_keys "$tk" "R|restart" "A|start type" "v|view" "e|config" "d|remove" "D|deps" "L|events" "O|open $JT tool" ;;
 	sysv)
 		if ((V_VEND[i])); then
-			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|script" "D|deps" "T|verify" "i|new" "O|open logs tool"
+			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|script" "D|deps" "T|verify" "i|new" "O|open $JT tool"
 		else
-			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|script" "d|remove" "D|deps" "T|verify" "O|open logs tool"
+			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|script" "d|remove" "D|deps" "T|verify" "O|open $JT tool"
 		fi
 		;;
 	esac
@@ -3268,7 +3272,7 @@ handle_ev() {
 	KEY:e) do_edit ;;
 	KEY:E) do_edit_full ;;
 	KEY:D) do_deps ;;
-	KEY:O) sheet_jump "opens the logs tool from a service" ;;
+	KEY:O) sheet_jump "opens the logs tool from a service, apps for pm2 and supervisord" ;;
 	KEY:T) do_verify ;;
 	KEY:S) do_scope ;;
 	KEY:i) do_new ;;

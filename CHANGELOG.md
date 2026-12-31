@@ -9,6 +9,14 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`apps`**, a new tool for the programs that pm2 and supervisord keep running, with the
+  masters of gunicorn, uwsgi and puma beside them (to look at only). Start, stop, restart,
+  reload a pm2 cluster without a gap, scale, read and empty logs, add and delete apps, edit
+  the config, save pm2's list and switch the start at boot. Environment values, passwords
+  and tokens are hidden, and looking never starts pm2. A supervisor config that is refused,
+  interrupted or breaks a program that ran is put back. Another user's pm2 or supervisor
+  runs without access to your terminal. With `--check`, `--list --json` and actions without
+  the screen.
 - **`proxy`**, a new tool for Apache, Caddy, HAProxy and Traefik, with the php-fpm pools
   behind them. Sites on and off, new ones from templates (static, proxy, redirect, PHP),
   import, copy, rename and remove; the servers behind them with their state; config, logs
@@ -38,6 +46,7 @@ Notable user-facing changes. Format follows
 
 ### Changed
 
+- `services`: `O` on pm2's boot hook or on supervisord opens the `apps` tool.
 - `security`: a jail whose log is missing is named before the question, with the place
   fail2ban looked at, and no longer after the file was written and taken back. The jail
   form has the field "log" and `jail-on NAME [LOGPATH]` takes a path, for a log that is

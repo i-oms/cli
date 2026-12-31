@@ -103,6 +103,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | Tool                                                                                       | What it does                                                                          |
 | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
 | [`agents`](docs/tools.md#agents-install-and-open-cli-coding-agents)                        | Install, open and manage free and paid CLI coding agents                              |
+| [`apps`](docs/tools.md#apps-pm2-and-supervisord-apps)                                      | Apps kept running by pm2 or supervisord: restart, reload, scale, logs, config, boot   |
 | [`backup`](docs/tools.md#backup-backup-jobs-for-folders-and-databases)                     | Backup jobs for folders and databases: run, schedule, verify, restore                 |
 | [`cron`](docs/tools.md#cron-scheduled-jobs-on-every-system)                                | Crontab, system cron, systemd timers, launchd and Task Scheduler                      |
 | [`db`](docs/tools.md#db-postgres-mysqlmariadb-redis-sqlite-and-search-engines)             | Postgres, MySQL/MariaDB, Redis, SQLite and search engines, with a query runner        |

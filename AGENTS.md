@@ -138,7 +138,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   metadata, entry script, config and data. Dropping the folder in is the only
   installation step; the one thing tools share is the TUI runtime in
   `lib/tui.sh`.
-- Thirty-one tools exist today; §5 lists each with one line and its contract.
+- Thirty-two tools exist today; §5 lists each with one line and its contract.
   Every tool except agents is a "sheet tool" built on the sheet layer in
   `lib/tui.sh` (DESIGN.md §5). Shared data libraries sit next to it — no
   UI, no `lib/tui.sh` needed, one name prefix each: `lib/ports.sh` (the
@@ -342,7 +342,7 @@ cli/
 │   ├── notify.sh           nt_*: send to ntfy / Slack / Discord / Teams / webhook / mail / command (cli.sh notify, health)
 │   ├── fleet.sh            fl_*: hosts.conf, the machines and their tags (fleet; `@tag:NAME` in cli.sh)
 │   ├── pkgs.sh             pk_*: pending updates per package manager, security marks, restart needed (updates, health)
-│   ├── files.sh            wf_*: write, remove, rename or link a system file with a backup, as root only where nobody else controls the way to it; diff, list of backups (system, storage, security, proxy)
+│   ├── files.sh            wf_*: write, remove, rename or link a system file with a backup, as root only where nobody else controls the way to it; diff, list of backups (system, storage, security, proxy, apps)
 │   ├── rows.sh             rw_*: scan rows, facts and findings; list, --list, --json, --check from them (system, storage, security, metrics, map, proxy)
 │   ├── report.sh          rp_*: which rows describe the machine (RP_SPEC), the report pages, the comparison (cli.sh report)
 │   ├── export.sh          ex_*: the user's settings as an archive, the allow-list EX_SPEC (cli.sh export / import)
@@ -431,6 +431,7 @@ library sit with the tool that introduced it (`lib/ports.sh` and
 - §5zc `metrics` (CPU, memory, disks, network over time; "volume full in N days"; what ran at a time): [tools/metrics/AGENTS.md](tools/metrics/AGENTS.md)
 - §5zd `map` (how the machine is wired: domain, proxy, port, container or service, database; what leads nowhere): [tools/map/AGENTS.md](tools/map/AGENTS.md)
 - §5ze `proxy` (Apache, Caddy, HAProxy, Traefik: sites, servers, config, logs; php-fpm pools): [tools/proxy/AGENTS.md](tools/proxy/AGENTS.md)
+- §5zf `apps` (pm2 and supervisord apps, gunicorn / uwsgi / puma masters; restarts, logs, config, boot): [tools/apps/AGENTS.md](tools/apps/AGENTS.md)
 
 ---
 

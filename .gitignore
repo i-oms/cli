@@ -103,6 +103,9 @@ tools/db/queries.conf
 tools/db/queries.conf.tmp.*
 # services tool: SCM records saved before a Windows service is deleted.
 tools/services/backups/
+
+# Copies of supervisor and ecosystem files (may hold secrets)
+tools/apps/backups/
 # logs tool: watched paths and saved searches.
 tools/logs/watch.conf
 tools/logs/searches.conf

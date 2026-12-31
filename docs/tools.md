@@ -11,6 +11,7 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 ## Contents
 
 - [`agents`: install and open CLI coding agents](#agents-install-and-open-cli-coding-agents)
+- [`apps`: pm2 and supervisord apps](#apps-pm2-and-supervisord-apps)
 - [`docker`: manage containers, images, volumes, networks and compose](#docker-manage-containers-images-volumes-networks-and-compose)
 - [`nginx`: manage sites, config, logs and the service](#nginx-manage-sites-config-logs-and-the-service)
 - [`ssl`: Let's Encrypt certificates (certbot and acme.sh), wildcards included](#ssl-lets-encrypt-certificates-certbot-and-acmesh-wildcards-included)
@@ -80,6 +81,57 @@ deleted. The catalog lives in
 [`tools/agents/agents.conf`](../tools/agents/agents.conf): one line per agent, no
 code changes needed to add one. Agents install through npm, pipx, `uv` or the
 vendor's own install script (shown and confirmed before it runs).
+
+## `apps`: pm2 and supervisord apps
+
+```sh
+toolbox apps                    # open the App manager
+toolbox apps --list             # plain tables: apps, logs, config, startup
+toolbox apps --check web        # exit 2 when it is down (guide.md "Checks")
+toolbox apps restart web --yes  # an action from a script (guide.md "Actions from scripts")
+```
+
+It also runs on its own: `tools/apps/run.sh`. It shows the apps that **pm2** and
+**supervisord** keep running, and next to them the masters of **gunicorn**, **uwsgi** and
+**puma** that run without a manager (to look at only).
+
+Four sheets: **apps** (broken first; state, uptime, memory, CPU, restarts, ports, user),
+**logs** (of every app and of the managers, with size), **config** (supervisord.conf with
+its includes, ecosystem files) and **startup** (the daemon, whether it starts with the
+machine, and whether pm2's saved list is up to date).
+
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> | open the logs of an app, a log, a config file; save pm2's list or switch the boot hook on **startup** |
+| <kbd>t</kbd> | start or stop; brings back the saved apps when pm2 does not run |
+| <kbd>R</kbd> | restart; a pm2 cluster can also be reloaded one by one, without a gap |
+| <kbd>i</kbd> | new app: a script or an ecosystem file for pm2, a command for supervisor |
+| <kbd>x</kbd> | how many processes a pm2 cluster has |
+| <kbd>d</kbd> | delete (type its name); the files of the app stay |
+| <kbd>L</kbd> · <kbd>c</kbd> | its logs · empty them |
+| <kbd>v</kbd> · <kbd>e</kbd> | view with secrets hidden · edit the config behind it |
+| <kbd>T</kbd> · <kbd>U</kbd> | check a config file, nothing is applied · put a backup back |
+| <kbd>A</kbd> | start with the machine, on or off |
+| <kbd>S</kbd> | ask as root (`sudo`), to see the managers of other users too |
+| <kbd>O</kbd> | open the related tool: ports, proc, logs or services |
+
+- **Secrets stay hidden.** pm2 keeps the whole environment of every app; none of its values is
+  read into the lists, the logs of this tool or a temporary file. Passwords and tokens
+  in a command line are shown as `***`.
+- **Looking changes nothing.** Any pm2 command starts pm2's daemon, so this tool asks pm2 only
+  when it already runs.
+- **A broken supervisor file comes back.** An edit is backed up, read by supervisord before it counts, and
+  you see which programs it restarts. When a program that ran does not start with
+  it, the old file is put back.
+- **As root it writes only where root alone can.** A config in a folder of another user (or one others may
+  write to) is not edited, restored or deleted, since that user could lead the write to another file.
+- **"looping"** means pm2 restarted an app 5 times or more (`APPS_RESTARTS`) and it
+  still does not stay up.
+- After a new app, a delete or a scale it offers to save pm2's list: only what is saved comes
+  back after a restart of the machine.
+- **Windows:** only your own pm2 is seen. supervisord, gunicorn and uwsgi do not run there, and pm2
+  has no boot hook; a task at logon that runs `pm2 resurrect` does the same (`cron` tool).
+  **macOS:** pm2, and supervisor from Homebrew; the boot hook is switched off with `pm2 unstartup`.
 
 ## `docker`: manage containers, images, volumes, networks and compose
 
@@ -1562,6 +1614,7 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
 - `git`: for `toolbox update`.
 - `curl` + `tar`: for the bootstrap when git is absent.
 - `npm` (with `node`): for installing coding agents with the `agents` tool.
+- `pm2` (`npm install -g pm2`) or `supervisorctl` (the package `supervisor`), `sudo` for the apps of other users: for the `apps` tool.
 - `docker` (and its compose plugin): for the `docker` tool.
 - `nginx` (and `sudo` for a system install): for the `nginx` tool.
 - `certbot` or `acme.sh` (the `ssl` tool can install acme.sh), plus `openssl` for expiry dates: for the `ssl` tool.

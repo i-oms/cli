@@ -43,6 +43,7 @@ health:main hosts:do_import hosts:do_raw hosts:hf_emit hosts:main hosts:print_js
 hosts:cli_verb hosts:replace_with logs:find_run_show logs:lg_event_blocks logs:lg_find_run logs:lg_os_blocks logs:lg_tmpdir
 net:job_collect net:nk_cap_dns net:nk_cert_fetch net:start_trace net:stop_trace net:stop_trace_quiet
 ports:docker_map proc:main proc:pr_dk_names proc:pr_raw_linux proc:print_json proc:print_plain runners:rn_ghjob
+apps:conf_diff apps:user_argv apps:ap_cat
 security:drop_tmp storage:fstab_new metrics:now_rows metrics:show_prom map:ask_dns map:read_tools
 runners:rn_meta runners:rn_procs runners:rn_remote runners:rn_sizes runners:rn_tmp
 services:do_verify services:sysv_text ssh:derive ssh:test_one ssl:pv_test_run users:us_win_ps vpn:vp_ts

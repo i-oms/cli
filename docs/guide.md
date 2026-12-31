@@ -28,7 +28,7 @@ Everything beyond the [README](../README.md): the full key map, installer option
 | <kbd>r</kbd>                                                           | rescan `tools/`                                                                                          |
 | <kbd>u</kbd>                                                           | remove the `toolbox` command (asks first)                                                                |
 | <kbd>Ctrl</kbd>+<kbd>T</kbd>                                           | select text with the mouse, to copy it                                                                   |
-| <kbd>O</kbd>                                                           | open the related tool: ports → firewall / docker, proc → docker, docker and services → logs, nginx → ssl |
+| <kbd>O</kbd>                                                           | open the related tool: ports → firewall / docker, proc → docker, docker and services → logs, services → apps, nginx → ssl |
 | <kbd>?</kbd>                                                           | help                                                                                                     |
 | <kbd>q</kbd> · <kbd>Ctrl</kbd>+<kbd>C</kbd>                            | quit                                                                                                     |
 
@@ -142,6 +142,7 @@ toolbox firewall deny 8080/tcp --dry-run    # show it, change nothing
 | `services` | `start` `stop` `restart` `reload` `enable` `disable` NAME | a core service needs `--yes`; stopping sshd needs `--confirm` with its name |
 | `docker` | `start` `stop` `restart` `kill` `remove` CONTAINER | containers only; `kill` and `remove` need `--yes`; anonymous volumes are kept |
 | `nginx` | `enable` `disable` SITE, `test`, `reload`, `start`, `stop` | `enable` and `disable` need `--yes` and reload nginx when its test passes |
+| `apps` | `start` `stop` `restart` `reload` `flush` `delete` APP, `scale` APP N, `save` [USER] | all but `start` need `--yes`, `delete` needs `--confirm` with the name; `reload` and `scale` for a pm2 cluster |
 | `ssl` | `renew` CERTIFICATE | only when it is due; not for certificates with hand-made TXT records |
 | `backup` | `run` JOB, `verify` JOB [SNAPSHOT] | the same as `--run` and `--verify` |
 | `cron` | `run` `pause` `resume` JOB | a tag, `"line 3"`, a timer or a Windows task; `run` exits with the job's code |
@@ -245,6 +246,7 @@ toolbox disk --check --quiet || echo "look at the disks"
 | `updates`  | `UPD_SEC_CRIT` or more security updates                                                                | security updates, `UPD_WARN` or more updates, a restart waits, lists older than `UPD_STALE` days | `UPD_SEC_CRIT=20` `UPD_WARN=50` `UPD_STALE=14`                                                                              |
 | `system`   | swap over `SYS_SWAP_CRIT`, a sensor over its critical limit                                            | clock not in sync or off, a restart waits, swap, file handles or a sensor high                   | `SYS_NTP_MS=500` `SYS_REBOOT_DAYS=7` `SYS_SWAP_WARN=60` `SYS_SWAP_CRIT=90` `SYS_FILES_WARN=80`                              |
 | `map` | | a site whose target nobody listens on, a port open to the network with nothing in front, an unused certificate, a database without a backup job, a name that resolves elsewhere | `MAP_DIRECT="22 80 443"` `MAP_ADDR=` `MAP_DNS=1` `MAP_TIMEOUT=60` |
+| `apps` | errored or fatal; a manager that is down while it has apps; stopped when you name it | restarted again and again, exited, stopped, some of its processes down | `APPS_RESTARTS=5` |
 | `metrics` | a volume that is full within `MET_FULL_CRIT` days | a volume that is full within `MET_FULL_WARN` days, a recorder that stopped, CPU, memory or stolen CPU time high for `MET_SUSTAIN` minutes | `MET_FULL_WARN=14` `MET_FULL_CRIT=3` `MET_CPU_WARN=90` `MET_MEM_WARN=95` `MET_STEAL_WARN=10` `MET_SUSTAIN=15` |
 | `security` | sshd that accepts empty passwords, fail2ban stopped, a jail that should run and does not, files AIDE found changed | a score below the limit, root login with a password, a new SUID program, a file scan older than `SEC_SCAN_DAYS`, many SELinux / AppArmor denials in an hour | `SEC_SCORE_MIN=60` `SEC_MAC_WARN=50` `SEC_SCAN_DAYS=30` |
 | `proxy` | a proxy or php-fpm that starts at boot and does not run, a config test that fails, a HAProxy backend without a ready server, a router Traefik refuses | a server that is down, a pool that reached `pm.max_children` or has requests waiting | |
