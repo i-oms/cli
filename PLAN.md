@@ -84,7 +84,6 @@ said plainly; the task is removed from this file.
 
 | #     | Task                                             | Size   | Needs |
 | ----- | ------------------------------------------------ | ------ | ----- |
-| R10   | New tool `k8s`                                   | L      | —     |
 | S1–S5 | Small additions to existing tools                | S each | —     |
 
 ### R1 — `check.sh` and CI on three systems
@@ -151,20 +150,6 @@ Steps for every new tool:
 7. [ ] Wire in: AGENTS.md §1 (count and sentence), §3, a new §5 section,
        §6; README; CHANGELOG; `check.sh` picks it up by glob; health's owner
        mapping where it applies.
-
-**R10 `k8s`** (`K8S-023`) — through `kubectl` only. Sheets: contexts,
-workloads (deployments, statefulsets, daemonsets), pods, services +
-ingresses, nodes, events. One `kubectl get … -o
-custom-columns=…`/`go-template` per kind, in parallel, `|`-separated like
-docker's `F_*` templates; `--request-timeout` on every call. Keys: `n`
-namespace cycle / pick, `L` logs (`-f`), `e` exec, `v` describe, `R`
-rollout restart, `s` scale, `f` port-forward (a background child like the
-ssh tool's tunnels), `d` delete (name typed; a namespace or a node drain
-wants the name and shows what it holds), `X` context switch. Guards: a
-context whose name matches `prod` (configurable list) colours the header
-coral and turns every change into a typed-name confirmation. Tests: a
-recording `kubectl` stub + fixtures; live against `kind` or Docker
-Desktop's cluster if one is at hand (say so if not).
 
 ### S1–S5 — Small additions (each its own short task)
 

@@ -36,6 +36,12 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 - [`fleet`: all your machines over SSH](#fleet-all-your-machines-over-ssh)
 - [`updates`: pending package updates](#updates-pending-package-updates)
 - [`dns`: zones, records and what the world sees](#dns-zones-records-and-what-the-world-sees)
+- [`cloud`: instances, storage and cost at your providers](#cloud-instances-storage-and-cost-at-your-providers)
+- [`queues`: RabbitMQ, Kafka, NATS and Redis streams](#queues-rabbitmq-kafka-nats-and-redis-streams)
+- [`mail`: the queue, settings, sending domains and log](#mail-the-queue-settings-sending-domains-and-log)
+- [`vm`: virtual machines and system containers](#vm-virtual-machines-and-system-containers)
+- [`k8s`: Kubernetes contexts, workloads, pods and nodes](#k8s-kubernetes-contexts-workloads-pods-and-nodes)
+- [`secrets`: env files, keys and what leaked](#secrets-env-files-keys-and-what-leaked)
 - [`map`: how the machine is wired](#map-how-the-machine-is-wired)
 - [`metrics`: what the machine did over time](#metrics-what-the-machine-did-over-time)
 - [`proxy`: Apache, Caddy, HAProxy, Traefik and php-fpm](#proxy-apache-caddy-haproxy-traefik-and-php-fpm)
@@ -1417,6 +1423,257 @@ Five sheets: zones, the records of the open zone, checks, the resolvers on this 
   the tool and a plain `--list` contact nobody.
 - "Served elsewhere" means the domain uses other name servers: changes have no effect.
 
+## `secrets`: env files, keys and what leaked
+
+```sh
+toolbox secrets folder-add ~/projects --yes    # nothing is read before a folder is on the list
+toolbox secrets                                # open the sheets
+toolbox secrets --list                         # names, modes, leaks and age; never a value
+pass show db | toolbox secrets edit ~/projects/shop/.env DB_PASSWORD --yes
+toolbox secrets encrypt ~/projects/shop/.env age1… --yes
+toolbox secrets --check                        # for cron: secrets in git, open modes, leaks
+```
+
+Five sheets: files (env files, private keys, cloud and login files), the keys of each env file,
+leaks, the age of each secret, and the programs that store secrets.
+
+| Key                         | What it does                                                            |
+| --------------------------- | ----------------------------------------------------------------------- |
+| <kbd>Enter</kbd>            | the keys of an env file / edit a value                                  |
+| <kbd>i</kbd>                | add a folder to search; on KEYS a key                                   |
+| <kbd>e</kbd> / <kbd>d</kbd> | edit a value (typed hidden) / remove a key, or a folder from the list   |
+| <kbd>v</kbd> / <kbd>y</kbd> | reveal / copy one value, after a question                               |
+| <kbd>m</kbd>                | note above a key that it was rotated today                              |
+| <kbd>x</kbd>                | set mode 600                                                            |
+| <kbd>z</kbd>                | encrypt with age or sops / decrypt                                      |
+| <kbd>U</kbd> / <kbd>c</kbd> | put an older copy of an env file back / delete all copies               |
+| <kbd>T</kbd>                | search every commit with gitleaks or trufflehog (LEAKS)                 |
+
+- **Values stay hidden.** Lists, JSON, checks, the action log and the leaks show names, lines and
+  kinds. Only <kbd>v</kbd> and <kbd>y</kbd> give one value out, after a question.
+- **What it finds out:** files that git tracks or does not ignore, files every user can read, the
+  same secret in two places, placeholders, keys that `.env.example` has and `.env` lacks,
+  tokens in tracked files and in your shell history.
+- **An edit changes one value** and no other byte. It stops when the file changed since it was
+  read, and keeps a copy (mode 600, the last five) in `tools/secrets/backups/`. The copies hold old
+  secrets in plain text: <kbd>c</kbd> deletes them.
+- A value that programs would read in different ways (a `'` beside a `"`) is refused: write it in an
+  editor.
+- **Encryption** takes public keys only. The result is decrypted and compared; only then are you asked
+  whether the plain file goes. Deleting is not wiping: a disk or a backup may still hold it.
+- **Links** that lead out of your folders are listed, not read and not changed.
+- On Windows modes mean little, so they are not judged, and `fix-mode` says so.
+- The built-in search knows common tokens only. <kbd>T</kbd> is the thorough one.
+
+## `k8s`: Kubernetes contexts, workloads, pods and nodes
+
+```sh
+toolbox k8s                                   # open the sheets; no cluster is asked yet
+toolbox k8s --list .                          # everything in kubectl's current context
+toolbox k8s --list staging shop               # one namespace of another context
+toolbox k8s restart shop/deploy/web --yes     # rollout restart
+toolbox k8s forward shop/svc/web 8080:80 --yes
+K8S_CONTEXT=staging toolbox k8s --check       # for cron: broken nodes, workloads and pods
+```
+
+Seven sheets: contexts (and namespaces), workloads, pods, services with ingresses, nodes, events,
+and your port forwards.
+
+| Key                         | What it does                                                                  |
+| --------------------------- | ----------------------------------------------------------------------------- |
+| <kbd>Enter</kbd>            | use a context or namespace / logs / describe                                  |
+| <kbd>X</kbd>                | use a context, and make it kubectl's own if you say yes                       |
+| <kbd>n</kbd>                | choose the namespace, `*` for all                                             |
+| <kbd>L</kbd> / <kbd>e</kbd> | logs (follow with <kbd>f</kbd>, or of the run before) / a shell               |
+| <kbd>v</kbd>                | describe, with the values of variables hidden                                 |
+| <kbd>R</kbd> / <kbd>x</kbd> | rollout restart / scale                                                       |
+| <kbd>f</kbd>                | open a port of a pod, workload or service on 127.0.0.1                        |
+| <kbd>t</kbd>                | cordon or uncordon a node / stop or start a forward                           |
+| <kbd>d</kbd>                | delete (you type the name) / drain a node / forget a forward                  |
+
+- **The cluster is always named.** Every command carries the context and the namespace, so a
+  switch in another terminal cannot send a change to the wrong cluster. Choosing a context here
+  does not change kubectl's own, unless you answer yes to that question.
+- **Production:** a context or cluster whose name contains `prod`, or matches the patterns in the
+  settings, colors the header, and every change wants the context's name typed.
+- **"Not allowed" is not "none".** What your login may not list is shown as that.
+- **Deleting** shows what goes with it: what a namespace holds, the pods of a workload, volume
+  claims. The object is read again first; if it was replaced meanwhile, nothing happens.
+- **Draining** lists the pods. Losing emptyDir data and deleting pods that nothing makes again
+  are two questions of their own, asked before anything changes, and never covered by `--yes`.
+- **Port forwards** stay open when you leave the tool, for this machine only.
+- Secrets are never shown. Logs are shown as the program wrote them.
+- `K8S_CONTEXT`, `K8S_NAMESPACE` and `KUBECONFIG` choose the cluster for the commands above.
+
+## `vm`: virtual machines and system containers
+
+```sh
+toolbox vm                                    # open the sheets
+toolbox vm --list                             # every guest of every hypervisor here
+toolbox vm stop web --yes                     # asks the guest to shut down, waits, says if it did not
+toolbox vm snapshot web before-upgrade --yes
+toolbox vm resize proxmox:101 4 8G --yes      # "same" keeps a value: resize web same 8G
+toolbox vm --check                            # for cron: crashed guests, full pools, overcommit
+```
+
+Five sheets: guests, snapshots, storage (pools and volumes), networks, and the host: what the running
+guests may use against what there is. libvirt, Proxmox, LXD, Incus, Podman, Multipass and Hyper-V are
+read at the same time; one that does not answer never hides the others.
+
+| Key                         | What it does                                                            |
+| --------------------------- | ----------------------------------------------------------------------- |
+| <kbd>Enter</kbd>            | console of a running guest, else its definition                         |
+| <kbd>t</kbd> / <kbd>R</kbd> | start or shut down / reboot                                             |
+| <kbd>K</kbd>                | force off, like pulling the plug (you type the name)                    |
+| <kbd>i</kbd>                | take a snapshot, or clone the guest                                     |
+| <kbd>U</kbd>                | go back to a snapshot (says what is lost; you type the name)            |
+| <kbd>x</kbd> / <kbd>A</kbd> | change CPUs and memory / start with the host                            |
+| <kbd>e</kbd> / <kbd>v</kbd> | edit / view the definition, with passwords hidden                       |
+| <kbd>d</kbd>                | delete a snapshot, or a guest (you type the name)                       |
+
+- **Two guests of one name:** write `BACKEND:NAME` or the id, such as `proxmox:101`.
+- **Disks are a second question.** `--yes` does not answer it; `toolbox vm delete web disks` does.
+  Proxmox, LXD, Incus and Multipass cannot keep the disks of a deleted guest: a no deletes nothing.
+  Hyper-V keeps the files and the tool lists them. With libvirt a disk that another guest uses, or
+  that other disks are built on, always stays.
+- **Your own SSH session:** a guest that you come from, or that you are in, is named before it is
+  shut down, and you type its name.
+- **Resizing** is refused above what the host has, and says when it takes effect.
+- **Editing** works for libvirt, LXD, Incus and Proxmox. The old definition is kept in
+  `tools/vm/backups/` (mode 600): it can hold passwords.
+- **Proxmox** needs root (`sudo toolbox vm`), Hyper-V an administrator or a member of Hyper-V
+  Administrators. Nothing asks for more rights by itself.
+- **Podman** has no snapshots, and lists the containers of the user who asks.
+- Not here: new guests from an ISO. WSL is in `wsl`, Docker in `docker`.
+- `LIBVIRT_DEFAULT_URI` chooses another libvirt host, `VM_WAIT` how many seconds a guest gets to shut down.
+
+## `mail`: the queue, settings, sending domains and log
+
+```sh
+toolbox mail                                  # open the sheets
+toolbox mail --list                           # queue, settings, log as text; asks no DNS
+toolbox mail hold 4k0wgb6ykcz4x21B            # also: release, retry, delete
+toolbox mail delete-sender news@example.com --confirm 42
+toolbox mail test me@example.org              # send one and follow it in the log
+MAIL_DOMAINS="example.com" toolbox mail --check   # for cron, with SPF, DKIM, DMARC and PTR
+```
+
+Four sheets for the Postfix or Exim of this machine: the queue, grouped by the reason a mail waits;
+the settings that matter and those that differ from the default; the sending domains with
+OpenDKIM; and the log per hour with the top senders.
+
+| Key                         | What it does                                                          |
+| --------------------------- | --------------------------------------------------------------------- |
+| <kbd>v</kbd> / <kbd>Enter</kbd> | show the headers and the start of a mail (it is private)          |
+| <kbd>R</kbd>                | deliver now: this mail, the marked ones or the whole queue            |
+| <kbd>t</kbd>                | hold / release                                                        |
+| <kbd>d</kbd>                | delete: one, the marked, or all of one sender                         |
+| <kbd>Space</kbd> / <kbd>a</kbd> | mark / mark all                                                   |
+| <kbd>w</kbd>                | group by reason, domain, sender or not at all                         |
+| <kbd>T</kbd>                | send a test mail and follow it in the log                             |
+| <kbd>L</kbd>                | the log, or the lines of the selected mail                            |
+| <kbd>x</kbd>                | ask blacklists about this server; on a hit, where to be removed       |
+| <kbd>O</kbd> / <kbd>S</kbd> / <kbd>y</kbd> | the `dns` tool / read as root / copy                   |
+
+- **Deleting** wants the id of one mail typed, or the number for several. The queue is read again
+  first: mail that came in later stays, and so does a mail that got the id of an older one.
+- **Open relay** is judged from the settings ("looks open", "looks wide"). Nothing is sent and no
+  other server is asked. Tables that were not read are named.
+- **Who is asked:** the list and a plain `--check` ask nobody. The DOMAINS sheet asks DNS about your
+  domains, through the `dns` tool. Blacklists are asked only after you say yes, and only about the
+  public address of this server (`MAIL_IP` names it behind NAT).
+- Blacklists do not answer big public resolvers. That is shown as "no answer", never as "not
+  listed" or "listed".
+- Passwords in settings are hidden, and tables are shown by their path only. Lists show addresses but no
+  subject and no text of a mail.
+- Changes need root (`sudo`). Exim shows its queue to root and its own group only: <kbd>S</kbd>.
+- Variables: `MAIL_MTA` (when Postfix and Exim are both there), `MAIL_LOG`, `MAIL_IP`, `MAIL_DOMAINS`,
+  `MAIL_SELECTORS`, `MAIL_BLACKLIST=1`, `MAIL_BLACKLISTS`.
+- macOS keeps the log of its Postfix in the system log: use the `logs` tool there.
+
+## `queues`: RabbitMQ, Kafka, NATS and Redis streams
+
+```sh
+toolbox queues                                         # open the sheets
+QUEUES_CONTAINERS='shop-*' toolbox queues --list       # only these containers
+toolbox queues create shop-rabbit orders / --yes       # a queue, in the vhost /
+toolbox queues purge shop-rabbit orders --confirm orders
+toolbox queues reset shop-kafka billing orders earliest --yes --confirm billing
+toolbox queues --check                                 # for cron: what piles up, what nobody reads
+```
+
+It finds brokers in `docker ps` and on the usual ports of this machine. Four sheets: brokers, queues
+(with topics and streams), consumers with their lag, users and vhosts.
+
+| Key                         | What it does                                                            |
+| --------------------------- | ----------------------------------------------------------------------- |
+| <kbd>Enter</kbd> / <kbd>v</kbd> | everything about it: bindings, partitions, members                  |
+| <kbd>D</kbd>                | look at up to 100 messages; none is taken                               |
+| <kbd>i</kbd>                | a new queue, topic or stream on the selected broker                     |
+| <kbd>c</kbd> / <kbd>d</kbd> | purge / delete (you type the name, the depth is shown)                  |
+| <kbd>x</kbd>                | set a Kafka group to another offset                                     |
+| <kbd>y</kbd>                | copy the name                                                           |
+
+- **Rates** (in and out a second) need two readings. The second one follows by itself on the screen;
+  `--list` does not have them.
+- **Looking at messages** commits nothing and uses no consumer group. RabbitMQ is the exception: it can
+  only take messages out and put them back. They are marked as delivered before and may change their
+  order, so the tool says so and asks.
+- **Purging and deleting** read the broker once more after you typed the name, and stop when the number
+  of readers has changed. What belongs to the broker itself (`amq.*`, `__consumer_offsets`) is refused.
+- **Resetting offsets** shows Kafka's own plan first, asks twice, and works only while the group has no
+  members.
+- **Logins** come from the variables the programs use, and are never shown or put on a command line:
+  `RABBITMQADMIN_USERNAME` and `RABBITMQADMIN_PASSWORD`, `REDISCLI_AUTH`, `NATS_USER` and
+  `NATS_PASSWORD` (or `NATS_TOKEN`). For Kafka `QUEUES_KAFKA_CONFIG` names a properties file.
+- **Which brokers:** `QUEUES_CONTAINERS` takes name patterns (or `none`), `QUEUES_HOST=0` leaves this
+  machine out, `QUEUES_KAFKA=host:9092` and `NATS_URL` lead to brokers elsewhere.
+- The NATS image has no client. Install `nats` and publish the port, or run a `natsio/nats-box`
+  container beside it.
+- Without the management API, RabbitMQ has no rates, no peek and no new queues here.
+- Not tried on real systems yet: clusters, Kafka with a login, macOS.
+
+## `cloud`: instances, storage and cost at your providers
+
+```sh
+toolbox cloud                                 # open the sheets; no provider is asked yet
+toolbox cloud --list                          # the providers and profiles that have a login here
+toolbox cloud --list aws:work instances       # one sheet of one profile, in its own region
+toolbox cloud --list aws:work@all             # every region, slower
+toolbox cloud stop gcloud web-1 --confirm web-1
+CLOUD_TARGETS="aws:work hetzner" toolbox cloud --check   # for cron: open ports, public buckets, old keys
+```
+
+AWS, Google Cloud, Azure, DigitalOcean, Hetzner, Oracle Cloud, Linode, Vultr, Scaleway, OpenStack
+(OVHcloud and others) and Alibaba Cloud, each through its own program and the login that program
+saved. Six sheets: providers, instances, network, storage, cost, identity.
+
+| Key                         | What it does                                                          |
+| --------------------------- | --------------------------------------------------------------------- |
+| <kbd>Enter</kbd>            | use a profile / start or stop an instance / read a cost               |
+| <kbd>t</kbd> / <kbd>R</kbd> | start or stop / reboot                                                |
+| <kbd>n</kbd> / <kbd>A</kbd> | another region / all regions and back                                 |
+| <kbd>y</kbd>                | copy the address, or the id                                           |
+| <kbd>O</kbd>                | open the `dns`, `ssh` or `firewall` tool                              |
+
+- **A target** is `PROVIDER[:PROFILE][@REGION]`, and it always stands in the header. Every command
+  names it, so a switch in another terminal changes nothing here. Names that look like production
+  (your `prod=` patterns, or `prod` in the name) are red and have to be typed before a change.
+- **Nobody is asked** before you open a sheet or name a target. Keys and tokens are never shown.
+- **Only start, stop and reboot.** Before a stop you read what it costs or loses at that provider: an
+  address that changes, a local disk that is emptied, a machine that is still billed. Azure's stop is
+  *deallocate*, the one that ends the bill. Your own machine, and the one you come from with SSH, are
+  named, and you type the name.
+- **Network** marks databases and admin ports that are open to the whole internet.
+- **Storage** marks public buckets and volumes that nothing uses.
+- **Cost:** AWS bills each question to Cost Explorer (0.01 USD), so the tool asks first; without the
+  screen set `CLOUD_PAID=1`. Google Cloud, Hetzner and OpenStack have no command for it.
+- **"Not allowed" is not "none".** What could not be read, or not completely, has its own line.
+- Other settings: `CLOUD_TARGET` (opened first), `CLOUD_BUCKETS` (25, how many are looked at),
+  `CLOUD_KEY_DAYS` (365).
+- The tool was tested with the real programs against test servers that play the providers, not with
+  real accounts. Compare the first lists with the provider's own page.
+
 ## `map`: how the machine is wired
 
 ```sh
@@ -1684,6 +1941,12 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
 - One of `apachectl` (or `httpd`), `caddy`, `haproxy`, `traefik`; `socat` or `nc` with `-U` for the sockets of HAProxy and php-fpm; `sudo` for changes: for the `proxy` tool.
 - `sshd`, `fail2ban` or CrowdSec, `apparmor-utils`, `auditd`, `aide`, `rkhunter`, `chkrootkit` where you use them; `sudo` for most checks and for changes: for the `security` tool.
 - `curl`, and a provider key that the `ssl` tool saved; `dig` to ask name servers directly, `aws` for Route 53: for the `dns` tool.
+- the program of each provider you use, signed in: one of `aws`, `gcloud`, `az`, `doctl`, `hcloud`, `oci`, `linode-cli`, `vultr-cli`, `scw`, `openstack`, `aliyun`: for the `cloud` tool.
+- `docker`, or on this machine `rabbitmqctl`, `kafka-topics.sh`, `nats`, `redis-cli`, each for its own broker: for the `queues` tool.
+- `postfix`, or `exim` (`exim4` on Debian); `opendkim` where it signs, `sudo` for changes, `curl` (through the `dns` tool) for the checks of domains: for the `mail` tool.
+- one of `virsh`, `qm` / `pct`, `incus`, `lxc`, `podman`, `multipass` or Hyper-V; `virt-clone` to clone a libvirt guest, `vmconnect` for the console of a Hyper-V guest: for the `vm` tool.
+- `kubectl` and a kubeconfig: for the `k8s` tool.
+- `awk`; `git` to know what is tracked, `age` or `sops` to encrypt, `gitleaks` or `trufflehog` to search all commits, `pass` and `vault` where you use them: for the `secrets` tool.
 - `awk`, and `crontab` or Task Scheduler for the recorder: for the `metrics` tool.
 - Nothing extra for `system`. It uses `timedatectl`, `chronyc`, `sysctl` and `dmidecode` where they are (`sudo` for changes).
 - `curl` for HTTP checks and the notify hook, `openssl` for certificate

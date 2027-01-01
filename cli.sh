@@ -1469,8 +1469,8 @@ rt_files() { # -> RT_F: what is copied, relative to ROOT. An allow-list: a new f
 		d=tools/${T_NAMES[$i]}
 		RT_F+=("$d/tool.conf" "$d/${T_ENTRIES[$i]}")
 	done
-	for f in tools/agents/agents.conf tools/db/search.sh tools/env/runtimes.conf; do
-		[[ -f $ROOT/$f ]] && RT_F+=("$f")
+	for f in "$ROOT"/tools/agents/agents.conf "$ROOT"/tools/db/search.sh "$ROOT"/tools/env/runtimes.conf "$ROOT"/tools/cloud/providers/*.sh; do
+		[[ -f $f ]] && RT_F+=("${f#"$ROOT"/}")
 	done
 }
 

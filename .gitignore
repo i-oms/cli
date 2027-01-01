@@ -79,6 +79,14 @@ tools/security/state/
 # dns tool: the changes it made, with the old values.
 tools/dns/history.log
 
+# vm tool: definitions of guests before an edit (they can hold passwords).
+tools/vm/backups/
+
+# secrets tool: the folders it searches, and env files as they were before a change.
+tools/secrets/roots.conf
+tools/secrets/roots.conf.tmp.*
+tools/secrets/backups/
+
 # proxy tool: copies of the config files it changed.
 tools/proxy/backups/
 

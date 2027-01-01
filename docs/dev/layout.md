@@ -185,6 +185,46 @@ tools/
         ├── state/          the samples per day, the forecast, the last reading; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         └── frames.sh       frame fixtures for check-frames.sh (see §6)
+    └── secrets/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/rows.sh, lib/files.sh, lib/dates.sh); --check runner
+        ├── roots.conf      the folders to search, FOLDER|DEPTH; git-ignored
+        ├── backups/        env files before a change: plain secrets, mode 600; git-ignored
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         status, next step
+    └── k8s/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/rows.sh, lib/docker.sh); --check runner
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         status, next step
+    └── vm/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/net.sh, lib/files.sh, lib/docker.sh); --check runner
+        ├── backups/        definitions before an edit, they can hold passwords, mode 600; git-ignored
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         status, next step
+    └── mail/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/rows.sh, lib/net.sh); --check runner
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         status, next step
+    └── queues/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/rows.sh, lib/docker.sh); --check runner
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         status, next step
+    └── cloud/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/rows.sh, lib/net.sh, lib/dates.sh, providers/*.sh); --check runner
+        ├── providers/      one file per provider with the same hooks; sourced, not run
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         status, next step
     └── dns/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/net.sh, lib/rows.sh, lib/dnskeys.sh); --check runner

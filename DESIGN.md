@@ -867,7 +867,8 @@ all/none  d remove all`; in compact layout the counter becomes
 - **Jumps between tools.** `O` opens the tool that knows more about the selected
   row, as a hosted child: ports → docker (a container's port) or firewall, proc
   → docker (a process in a container), docker and services → logs, nginx → ssl
-  (a site with a certificate), services → apps (pm2, supervisord). The detail pane shows `O open <tool>` only when
+  (a site with a certificate), services → apps (pm2, supervisord), mail → dns,
+  cloud → dns, ssh or firewall. The detail pane shows `O open <tool>` only when
   there is one; elsewhere the key says what it is for. `q` comes back with a
   rescan and the toast `back from <tool>`, `Q` quits everything. The target
   opens on its default sheet. (The disk tool's `O` is the file manager.)

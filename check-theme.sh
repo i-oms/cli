@@ -53,7 +53,7 @@ check_entry() { # path [part] : a part (a file the entry sources) needs no lib/t
 }
 
 entries=0
-for s in "$ROOT/cli.sh" "$ROOT"/tools/*/*.sh; do
+for s in "$ROOT/cli.sh" "$ROOT"/tools/*/*.sh "$ROOT"/tools/*/providers/*.sh; do
 	[[ -f $s ]] || continue
 	# frames.sh is the frame harness's fixture: check-frames.sh sources it
 	# after the entry script. It is not an entry and draws no theme itself.

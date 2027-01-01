@@ -30,7 +30,7 @@ docker:bulk_stop_paused docker:stop_paused env:backup_file firewall:arm_rollback
 runners:do_new runners:new_one runners:pkg_get runners:pkg_unpack runners:rn_as runners:rn_bg_start
 runners:rn_bg_stop runners:rn_svc runners:rn_unit services:win_backup services:win_restart services:win_stop_wait
 ssh:tun_down ssl:acme_manual ssl:acme_tee ssl:ini_write vpn:vp_append_peer vpn:vp_backup vpn:vp_del_peer
-vpn:vp_set_privkey wsl:do_compact wsl:wt_backup wsl:wt_write cron:run_cronlike
+vpn:vp_set_privkey mail:ex_bg queues:bk_sh queues:bk_http wsl:do_compact wsl:wt_backup wsl:wt_write cron:run_cronlike
 db:sr_http docker:log_helper firewall:do_restore runners:rn_token updates:apt_lists
 # scripts that only read, and checks the user wrote
 health:hl_custom_start vpn:vp_confs system:show_raw storage:users_of security:collect_linux security:key_in
@@ -43,6 +43,7 @@ health:main hosts:do_import hosts:do_raw hosts:hf_emit hosts:main hosts:print_js
 hosts:cli_verb hosts:replace_with logs:find_run_show logs:lg_event_blocks logs:lg_find_run logs:lg_os_blocks logs:lg_tmpdir
 net:job_collect net:nk_cap_dns net:nk_cert_fetch net:start_trace net:stop_trace net:stop_trace_quiet
 ports:docker_map proc:main proc:pr_dk_names proc:pr_raw_linux proc:print_json proc:print_plain runners:rn_ghjob
+cloud:cl_err cloud:cl_na cloud:cl_who cloud:cl_map cloud:cl_bucket cloud:fresh
 apps:conf_diff apps:user_argv apps:ap_cat
 security:drop_tmp storage:fstab_new metrics:now_rows metrics:show_prom map:ask_dns map:read_tools
 runners:rn_meta runners:rn_procs runners:rn_remote runners:rn_sizes runners:rn_tmp
@@ -50,7 +51,7 @@ services:do_verify services:sysv_text ssh:derive ssh:test_one ssl:pv_test_run us
 wsl:do_kali_first_run wsl:kali_refresh_probe
 '
 
-files=(tools/*/run.sh tools/db/search.sh)
+files=(tools/*/run.sh tools/db/search.sh tools/*/providers/*.sh)
 if [[ ${1:-} == --names ]]; then
 	shift
 	NAMES=1

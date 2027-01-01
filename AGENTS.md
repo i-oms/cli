@@ -138,7 +138,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   metadata, entry script, config and data. Dropping the folder in is the only
   installation step; the one thing tools share is the TUI runtime in
   `lib/tui.sh`.
-- Thirty-three tools exist today; §5 lists each with one line and its contract.
+- Thirty-nine tools exist today; §5 lists each with one line and its contract.
   Every tool except agents is a "sheet tool" built on the sheet layer in
   `lib/tui.sh` (DESIGN.md §5). Shared data libraries sit next to it — no
   UI, no `lib/tui.sh` needed, one name prefix each: `lib/ports.sh` (the
@@ -163,7 +163,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   (`un_*`, a change that undoes itself unless it is kept; firewall, system, security),
   `lib/files.sh` (`wf_*`, changing a system file: whole new content, backup,
   replace) and `lib/rows.sh` (`rw_*`, the one row model of tools whose sheets
-  show a value, a judgement and a note; system, storage, security, metrics, map and proxy) and `lib/notify.sh` (`nt_*`, sending
+  show a value, a judgement and a note; system, storage, security, metrics, map, proxy, secrets, k8s, mail, queues and cloud) and `lib/notify.sh` (`nt_*`, sending
   alerts to the channels in the git-ignored `notify.conf`; dispatcher, health)
   and `lib/report.sh` (`rp_*`, the machine report and its comparison; `cli.sh report`)
   and `lib/export.sh` (`ex_*`, the user's settings as an archive; `cli.sh export` / `import`)
@@ -334,18 +334,18 @@ cli/
 ├── lib/
 │   ├── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
 │   ├── ports.sh            shared socket-table parser (ports; firewall, proc, health, proxy)
-│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers, SSH session, address ranges (hosts, net, users, firewall, logs, runners, wsl, vpn, security, map)
+│   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers, SSH session, address ranges (hosts, net, users, firewall, logs, runners, wsl, vpn, security, map, vm, mail, cloud)
 │   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users, security); config host names (`@` in cli.sh, fleet)
-│   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health)
+│   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health, secrets, cloud)
 │   ├── dnskeys.sh          DNS provider table, reading the API keys acme.sh keeps (ssl, dns)
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
-│   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db, logs, health
+│   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db, logs, health, k8s, vm, queues
 │   ├── check.sh            ck_*: the --check contract (flags, exit codes, output) of every tool that has one
 │   ├── notify.sh           nt_*: send to ntfy / Slack / Discord / Teams / webhook / mail / command (cli.sh notify, health)
 │   ├── fleet.sh            fl_*: hosts.conf, the machines and their tags (fleet; `@tag:NAME` in cli.sh)
 │   ├── pkgs.sh             pk_*: pending updates per package manager, security marks, restart needed (updates, health)
-│   ├── files.sh            wf_*: write, remove, rename or link a system file with a backup, as root only where nobody else controls the way to it; diff, list of backups (system, storage, security, proxy, apps)
-│   ├── rows.sh             rw_*: scan rows, facts and findings; list, --list, --json, --check from them (system, storage, security, metrics, map, proxy)
+│   ├── files.sh            wf_*: write, remove, rename or link a system file with a backup, as root only where nobody else controls the way to it; diff, list of backups (system, storage, security, proxy, apps, secrets, vm)
+│   ├── rows.sh             rw_*: scan rows, facts and findings; list, --list, --json, --check from them (system, storage, security, metrics, map, proxy, secrets, k8s, mail, queues, cloud)
 │   ├── report.sh          rp_*: which rows describe the machine (RP_SPEC), the report pages, the comparison (cli.sh report)
 │   ├── export.sh          ex_*: the user's settings as an archive, the allow-list EX_SPEC (cli.sh export / import)
 │   ├── runbooks.sh         rb_*: read, confirm and walk runbooks/*.md, the screen of `R` (cli.sh runbook)
@@ -435,6 +435,12 @@ library sit with the tool that introduced it (`lib/ports.sh` and
 - §5ze `proxy` (Apache, Caddy, HAProxy, Traefik: sites, servers, config, logs; php-fpm pools): [tools/proxy/AGENTS.md](tools/proxy/AGENTS.md)
 - §5zf `apps` (pm2 and supervisord apps, gunicorn / uwsgi / puma masters; restarts, logs, config, boot): [tools/apps/AGENTS.md](tools/apps/AGENTS.md)
 - §5zg `dns` (zones and records at the provider, propagation and mail checks, local resolvers): [tools/dns/AGENTS.md](tools/dns/AGENTS.md)
+- §5zh `secrets` (env files, keys and credential files: names, modes, git, leaks, age, encryption; values stay hidden): [tools/secrets/AGENTS.md](tools/secrets/AGENTS.md)
+- §5zi `k8s` (Kubernetes contexts, workloads, pods, services, nodes, events, port forwards, through kubectl): [tools/k8s/AGENTS.md](tools/k8s/AGENTS.md)
+- §5zj `vm` (guests of libvirt, Proxmox, LXD / Incus, Podman, Multipass, Hyper-V: power, snapshots, storage, capacity): [tools/vm/AGENTS.md](tools/vm/AGENTS.md)
+- §5zk `queues` (RabbitMQ, Kafka, NATS JetStream, Redis streams: depth, rates, consumer lag, peek, purge, offsets): [tools/queues/AGENTS.md](tools/queues/AGENTS.md)
+- §5zl `mail` (Postfix and Exim: queue, open relay and TLS settings, SPF / DKIM / DMARC / PTR, blacklists, log): [tools/mail/AGENTS.md](tools/mail/AGENTS.md)
+- §5zm `cloud` (instances, firewall rules, storage, cost and identity at eleven cloud providers through their own CLI; start, stop, reboot): [tools/cloud/AGENTS.md](tools/cloud/AGENTS.md)
 
 ---
 

@@ -9,6 +9,42 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`secrets`**, a new tool: env files, private keys and credential files under the folders you
+  name, with their modes, whether git tracks or ignores them, how old they are and what leaked
+  into tracked files or the shell history (all commits with gitleaks or trufflehog). Values stay
+  hidden: one is revealed or copied after a question. Add, edit and remove keys without
+  touching another byte of the file, set mode 600, encrypt with age or sops to a public key
+  and decrypt; a copy is kept before each change. `--check` for cron. Nothing is read before
+  you add a folder.
+- **`k8s`**, a new tool: Kubernetes through `kubectl`. Contexts, workloads, pods, services,
+  ingresses, nodes and events; logs, shell, describe with values hidden, rollout restart, scale,
+  delete, cordon, drain, and port forwards that stay open on 127.0.0.1. Every command names its
+  context and namespace, a production context has to be typed before a change, an object is read
+  again just before it is changed, and what a login may not see is shown as "not allowed".
+  `--check` reports broken nodes, workloads and pods. No cluster is asked before you open one.
+- **`vm`**, a new tool: the guests of libvirt, Proxmox, LXD, Incus, Podman, Multipass and Hyper-V in
+  one list, with snapshots, storage pools, networks and what the running guests may use against what
+  the host has. Start, shut down, reboot, resize, clone, snapshot, revert, edit and delete. A shut
+  down is followed until the guest is off; forcing it off, reverting and deleting want the name.
+  A guest's disks are a question of their own that `--yes` does not answer. `--check` for cron.
+- **`mail`**, a new tool for the Postfix or Exim of a machine: the queue grouped by the reason a
+  mail waits, by domain or by sender; deliver now, hold, release, and delete one, the marked or
+  all mail of a sender, with the queue read again just before; headers and the start of a mail;
+  a test mail that is followed in the log; settings with a judgement on open relay and TLS;
+  SPF, DKIM, DMARC and PTR of the sending domains, OpenDKIM keys, blacklists with where to ask for
+  removal; sent, deferred, bounced and rejected per hour with the top senders; `--check` for
+  cron. DNS and blacklists are asked only when you open that sheet or switch them on.
+- **`queues`**, a new tool: RabbitMQ, Kafka, NATS JetStream and Redis streams, found in `docker ps` and on
+  this machine. Depth, rates, consumer lag, partitions, users and vhosts; a look at messages that takes
+  none; new queues, purge, delete, and a reset of a Kafka group's offsets that shows the plan first and
+  refuses an active group. `--check` reports what piles up and what nobody reads.
+- **`cloud`**, a new tool: instances, firewall rules, storage, cost and identity at AWS, Google Cloud,
+  Azure, DigitalOcean, Hetzner, Oracle Cloud, Linode, Vultr, Scaleway, OpenStack and Alibaba Cloud, each
+  through its own command line program. It marks databases and admin ports open to the whole
+  internet, public buckets, volumes that nothing uses and old keys. Start, stop and reboot, after saying
+  what a stop loses or still costs at that provider. Every command names its profile and region, a
+  production target has to be typed, and no provider is asked before you open its sheet.
+  `--check TARGET` for cron.
 - **`dns`**, a new tool: zones and records at Cloudflare, DigitalOcean, GoDaddy, Linode,
   Vultr, Porkbun and Route 53 (Namecheap is shown only), with the keys the
   `ssl` tool already saved. Add, edit, delete, duplicate, undo, BIND import and

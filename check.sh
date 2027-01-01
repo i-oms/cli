@@ -106,7 +106,7 @@ printf 'CLI Toolbox checks (bash %s)\nchecking: %s\n' "$BASH_VERSION" "$ROOT"
 
 # --- Syntax -----------------------------------------------------------------
 section "syntax"
-files=(cli.sh bootstrap.sh check*.sh completions/*.bash lib/*.sh tools/*/run.sh tools/db/search.sh frames.sh tools/*/frames.sh)
+files=(cli.sh bootstrap.sh check*.sh completions/*.bash lib/*.sh tools/*/run.sh tools/*/providers/*.sh tools/db/search.sh frames.sh tools/*/frames.sh)
 n=0
 badn=0
 for f in "${files[@]}"; do
@@ -145,7 +145,7 @@ if ((${#scan[@]})); then
 	fi
 fi
 
-crlf=(cli.sh bootstrap.sh check*.sh completions/*.bash lib/*.sh tools/*/run.sh tools/db/search.sh frames.sh tools/*/frames.sh .gitattributes .github/workflows/*.yml)
+crlf=(cli.sh bootstrap.sh check*.sh completions/*.bash lib/*.sh tools/*/run.sh tools/*/providers/*.sh tools/db/search.sh frames.sh tools/*/frames.sh .gitattributes .github/workflows/*.yml)
 scan=()
 for f in "${crlf[@]}"; do
 	[[ -f $f ]] && scan+=("$f")
@@ -515,6 +515,14 @@ export FLEET_STATE="$SCRATCH/fleet-state.conf"
 export HEALTH_CONF="$SCRATCH/health-checks.conf"
 export HEALTH_CUSTOM="$SCRATCH/health-custom.conf"
 export GIT_TOOL_ROOTS="$SCRATCH/git-roots.conf"
+# The secrets tool: no folder, so nothing is read; no identity, pass store or Vault server.
+export SECRETS_ROOTS="$SCRATCH/secrets-roots.conf"
+export SECRETS_HISTORY=none
+export SECRETS_IDENTITY="$SCRATCH/no-identity"
+export PASSWORD_STORE_DIR="$SCRATCH/no-store"
+unset VAULT_ADDR
+unset MAIL_DOMAINS MAIL_BLACKLIST # the mail tool: no DNS question, no blacklist
+export QUEUES_CONTAINERS=none QUEUES_HOST=0 # the queues tool: no docker exec into the brokers of whoever runs this
 
 n=0
 badl=0
@@ -654,7 +662,10 @@ for d in tools/*/; do
 	case $name in logs | health) continue ;; esac # their own forms, above
 	acme=${ACME_HOME:-}
 	[[ $name == dns ]] && acme=$SCRATCH # no keys: a test run asks no DNS provider
-	env ${acme:+"ACME_HOME=$acme"} "$BASH_BIN" ./cli.sh "$name" --check --quiet --json >"$SCRATCH/json" 2>"$SCRATCH/out" </dev/null
+	kube=${KUBECONFIG:-}
+	[[ $name == k8s ]] && kube=$SCRATCH/no-kubeconfig # not there: no cluster is asked
+	# CLOUD_TARGETS empty: a test run asks no cloud provider
+	env CLOUD_TARGETS= ${acme:+"ACME_HOME=$acme"} ${kube:+"KUBECONFIG=$kube"} "$BASH_BIN" ./cli.sh "$name" --check --quiet --json >"$SCRATCH/json" 2>"$SCRATCH/out" </dev/null
 	rc=$?
 	if grep -q '^tool_check()' "${d}run.sh"; then
 		if rc_ok "$rc" "0 1 2 3" && { [[ -z $JCHK ]] || json_ok "$SCRATCH/json" "$name" 2>>"$SCRATCH/out"; }; then

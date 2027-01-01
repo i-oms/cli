@@ -105,6 +105,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`agents`](docs/tools.md#agents-install-and-open-cli-coding-agents)                        | Install, open and manage free and paid CLI coding agents                              |
 | [`apps`](docs/tools.md#apps-pm2-and-supervisord-apps)                                      | Apps kept running by pm2 or supervisord: restart, reload, scale, logs, config, boot   |
 | [`backup`](docs/tools.md#backup-backup-jobs-for-folders-and-databases)                     | Backup jobs for folders and databases: run, schedule, verify, restore                 |
+| [`cloud`](docs/tools.md#cloud-instances-storage-and-cost-at-your-providers)                | Instances, open ports, storage, cost and keys at AWS, Google, Azure and eight others  |
 | [`cron`](docs/tools.md#cron-scheduled-jobs-on-every-system)                                | Crontab, system cron, systemd timers, launchd and Task Scheduler                      |
 | [`db`](docs/tools.md#db-postgres-mysqlmariadb-redis-sqlite-and-search-engines)             | Postgres, MySQL/MariaDB, Redis, SQLite and search engines, with a query runner        |
 | [`disk`](docs/tools.md#disk-where-the-space-went-and-getting-it-back-safely)               | Big folders, caches, large files, duplicates, safe cleanup and a file manager         |
@@ -116,7 +117,9 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`health`](docs/tools.md#health-one-status-sheet-for-the-machine)                          | One status sheet for the machine, with thresholds and a scheduled `--check`           |
 | [`dns`](docs/tools.md#dns-zones-records-and-what-the-world-sees)                           | DNS records at eight providers, propagation, SPF / DKIM / DMARC, local resolvers      |
 | [`hosts`](docs/tools.md#hosts-the-hosts-file-entries-groups-profiles-and-the-dns-cache)    | The hosts file: entries, groups, profiles, backups and DNS flush                      |
+| [`k8s`](docs/tools.md#k8s-kubernetes-contexts-workloads-pods-and-nodes)                    | Kubernetes contexts, workloads, pods, logs, port forwards and node drains             |
 | [`logs`](docs/tools.md#logs-read-follow-search-and-clean-logs)                             | Read, follow, search and clean logs: files, journald, docker, event log               |
+| [`mail`](docs/tools.md#mail-the-queue-settings-sending-domains-and-log)                    | The mail queue of Postfix or Exim, open relay, SPF / DKIM / DMARC, what was sent      |
 | [`map`](docs/tools.md#map-how-the-machine-is-wired)                                        | How the machine is wired: domain, proxy, port, container or service, database         |
 | [`metrics`](docs/tools.md#metrics-what-the-machine-did-over-time)                          | CPU, memory, disks and network over time, "volume full in N days", what ran at 03:12  |
 | [`net`](docs/tools.md#net-interfaces-dns-checks-and-trace-route)                           | Interfaces, DNS lookups, ping, trace route and watched checks                         |
@@ -124,15 +127,18 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`ports`](docs/tools.md#ports-what-is-listening-who-owns-it-and-live-connections)          | What is listening, who owns it, and live connections                                  |
 | [`proc`](docs/tools.md#proc-processes-cpu-and-memory-trees-signals-and-priorities)         | Processes, CPU and memory, trees, signals and priorities                              |
 | [`proxy`](docs/tools.md#proxy-apache-caddy-haproxy-traefik-and-php-fpm)                    | Apache, Caddy, HAProxy and Traefik sites, HAProxy servers, php-fpm pools              |
+| [`queues`](docs/tools.md#queues-rabbitmq-kafka-nats-and-redis-streams)                     | RabbitMQ, Kafka, NATS and Redis streams: depth, rates, consumer lag, peek and purge   |
 | [`runners`](docs/tools.md#runners-github-actions-self-hosted-runners)                      | GitHub Actions self-hosted runners: download, register, service, jobs                 |
 | [`services`](docs/tools.md#services-start-stop-enable-and-inspect-system-services)         | systemd, OpenRC, launchd and Windows services                                         |
 | [`ssh`](docs/tools.md#ssh-hosts-keys-agent-known-hosts-and-tunnels)                        | Hosts, keys, the agent, known hosts and tunnels in `~/.ssh`                           |
 | [`ssl`](docs/tools.md#ssl-lets-encrypt-certificates-certbot-and-acmesh-wildcards-included) | Let's Encrypt certificates with certbot or acme.sh, wildcards included                |
 | [`storage`](docs/tools.md#storage-disks-raid-volumes-mounts-and-shares)                    | Disks and SMART, RAID, LVM, mounts and fstab, live I/O and network shares             |
+| [`secrets`](docs/tools.md#secrets-env-files-keys-and-what-leaked)                          | Env files, keys and credential files: modes, git, leaks, age; values stay hidden      |
 | [`security`](docs/tools.md#security-hardening-score-bans-and-sshd)                         | Hardening score, bans (fail2ban, CrowdSec), sshd settings, SELinux / AppArmor, risky files|
 | [`system`](docs/tools.md#system-hostname-clock-kernel-swap-and-restarts)                   | Hostname, clock, kernel values, limits, swap, hardware and restarts                   |
 | [`updates`](docs/tools.md#updates-pending-package-updates)                                 | Pending package updates, security first; holds, history, restart needed               |
 | [`users`](docs/tools.md#users-accounts-groups-sudo-ssh-keys-and-logins)                    | Accounts, groups, sudo rights, SSH keys and logins, with lockout guards               |
+| [`vm`](docs/tools.md#vm-virtual-machines-and-system-containers)                            | Guests of libvirt, Proxmox, LXD / Incus, Podman, Multipass, Hyper-V; snapshots        |
 | [`vpn`](docs/tools.md#vpn-wireguard-and-tailscale)                                         | WireGuard tunnels, peers and configs, and the Tailscale tailnet                       |
 | [`wsl`](docs/tools.md#wsl-wsl-distros-windows)                                             | WSL distros, their disks and config (Windows)                                         |
 

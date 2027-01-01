@@ -26,7 +26,7 @@ tools/disk/bookmarks.conf tools/disk/caches.local.conf tools/disk/excludes.conf 
 tools/firewall/presets.conf tools/git/roots.conf tools/health/checks.conf \
 tools/health/custom.conf tools/hosts/profiles/index.conf tools/logs/searches.conf \
 tools/logs/watch.conf tools/net/net.conf tools/net/watch.conf tools/ports/watch.conf \
-tools/runners/runners.conf tools/runners/targets.conf tools/ssh/tunnels.conf "
+tools/runners/runners.conf tools/runners/targets.conf tools/secrets/roots.conf tools/ssh/tunnels.conf "
 # Never exported: secrets, state, and two files of the ssl tool nothing reads any more.
 EX_NOT=" notify.conf tools/fleet/state.conf tools/net/state.conf tools/ssl/hosts.conf tools/ssl/paths.conf "
 EX_MAX=67108864      # bytes an archive may unpack to

@@ -70,6 +70,12 @@ bash -n tools/map/run.sh
 bash -n tools/proxy/run.sh
 bash -n tools/apps/run.sh
 bash -n tools/dns/run.sh
+for f in tools/cloud/run.sh tools/cloud/providers/*.sh; do bash -n "$f"; done
+bash -n tools/queues/run.sh
+bash -n tools/mail/run.sh
+bash -n tools/vm/run.sh
+bash -n tools/k8s/run.sh
+bash -n tools/secrets/run.sh
 ./check-theme.sh            # no entry redefines a shared theme function
 ./check-keys.sh             # no key bound twice or hidden by a shared one
 ./check-gate.sh             # no direct change without asking the dry-run gate
