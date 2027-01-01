@@ -100,6 +100,9 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **macOS (bash 3.2):** a screen that stayed open for a long time could crash, because bash kept a
+  file handle open for every list it read. They are now closed as you go.
+- **macOS (bash 3.2):** `disk` and `db` printed `bad array subscript` where they rank the largest items.
 - `health --trust` and `T`: a command with escape sequences in `custom.conf` could draw over
   the list you confirm. They are shown as `?`.
 - `system`, `storage`, `security`: adding a line to a file that only root can read

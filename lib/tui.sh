@@ -956,9 +956,23 @@ leave_term() {
 # ============================================================================
 #  Input (DESIGN.md §6 key map)
 # ============================================================================
+# Bash 3.2 keeps the handle of every `< <(…)` open until the outermost function
+# returns, which for a screen is when it ends; near number 257 it crashes. They
+# are numbered from 63 down. Its own saved handles start at 10: stop well above.
+if ((BASH_VERSINFO[0] >= 4)); then fd_sweep() { :; }; else
+	fd_sweep() {
+		local i
+		for ((i = 63; i >= 24; i--)); do
+			[[ -e /dev/fd/$i ]] || return 0
+			eval "exec $i<&-"
+		done
+	}
+fi
+
 read_ev() {                       # -> EV: UP DOWN LEFT RIGHT SLEFT SRIGHT HOME END PGUP PGDN TAB SHIFTTAB ENTER
 	local c="" c2="" ch="" seq="" rc # BACKSPACE ESC ALT CTRLC CTRLT RESIZE EOF TICK KEY:x MOUSE:...
 	((UI_ACTIVE)) && GATE_HIT=0
+	fd_sweep
 	if ((SEL_WANT)); then
 		SEL_WANT=0
 		select_mode

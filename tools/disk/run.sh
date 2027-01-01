@@ -1734,11 +1734,11 @@ top_n() {
 		v=${vals[k]}
 		[[ -n $v && $v != -* ]] || continue
 		((v > 0)) || continue
-		((cnt == n && v <= tv[cnt - 1])) && continue
+		((cnt == n)) && ((v <= tv[cnt - 1])) && continue # two steps: bash 3.2 reads tv[-1] otherwise
 		j=$cnt
 		((cnt < n)) && cnt=$((cnt + 1))
 		((j >= n)) && j=$((n - 1))
-		while ((j > 0 && tv[j - 1] < v)); do
+		while ((j > 0)) && ((tv[j - 1] < v)); do
 			tv[j]=${tv[j - 1]}
 			ti[j]=${ti[j - 1]}
 			j=$((j - 1))

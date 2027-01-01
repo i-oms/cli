@@ -1767,11 +1767,11 @@ db_rank() { # key n : DBV sizes -> DBR_ORD, the indexes of the n largest (> 0), 
 	for ((k = 0; k < m; k++)); do
 		v=${DBV[k]}
 		((v > 0)) || continue
-		((cnt == n && v <= tv[cnt - 1])) && continue
+		((cnt == n)) && ((v <= tv[cnt - 1])) && continue # two steps: bash 3.2 reads tv[-1] otherwise
 		j=$cnt
 		((cnt < n)) && cnt=$((cnt + 1))
 		((j >= n)) && j=$((n - 1))
-		while ((j > 0 && tv[j - 1] < v)); do
+		while ((j > 0)) && ((tv[j - 1] < v)); do
 			tv[j]=${tv[j - 1]}
 			ti[j]=${ti[j - 1]}
 			j=$((j - 1))

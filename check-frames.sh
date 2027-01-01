@@ -359,6 +359,7 @@ reset_frame_state() {
 emit_frame() { # width height mode state batch stderr -> 0, or 1 on a failed apply
 	local w=$1 h=$2 mode=$3 st=$4 batch=$5 errf=$6 cols rows
 	reset_frame_state
+	fd_sweep # no read_ev here that would do it
 	COLOR_MODE=$mode
 	ACCENT=orange
 	detect_colors

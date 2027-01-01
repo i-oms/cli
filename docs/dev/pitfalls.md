@@ -18,6 +18,11 @@ Moved unchanged from `AGENTS.md` §8; "§" numbers still refer to
 - **`printf '%-*s'` pads by bytes**, and wide/box-drawing characters are
   multi-byte. Never use Unicode in a padded field; the separator rows in
   `cli.sh` use ASCII `----` for exactly this reason.
+- **Bash 3.2 keeps the handle of every `< <(…)` open** until the outermost
+  function returns, and crashes near number 257. `read_ev` closes them
+  (`fd_sweep`, numbers 63 down to 24), so a screen is safe; a long loop that
+  never reads a key has to call `fd_sweep` itself. Use numbers below 10 for a
+  handle of your own.
 - **CRLF:** files edited on Windows may carry `\r`; strip it when parsing config
   (`v=${v%$'\r'}`, `${line%$'\r'}`).
 - **Enter can arrive as CR or LF.** A plain `read -rsn1` returns `\r` for CR
