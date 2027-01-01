@@ -357,9 +357,16 @@ wf_open() { # backup -> TMPF
 }
 
 wf_diff() { # old new
-	local l
+	local l n=0 u=0
 	printf '\n'
 	while IFS= read -r l; do
+		# busybox diff knows only the unified form: two header lines, then -old and +new.
+		n=$((n + 1))
+		((n == 1)) && [[ $l == '--- '* ]] && u=1
+		if ((u)); then
+			((n > 2)) || continue
+			case $l in -*) l="< ${l#-}" ;; +*) l="> ${l#+}" ;; *) continue ;; esac
+		fi
 		case $l in
 		'< '*) printf '  %s- %s%s\n' "$RE" "${l#< }" "$R" ;;
 		'> '*) printf '  %s+ %s%s\n' "$GR" "${l#> }" "$R" ;;

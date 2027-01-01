@@ -8,6 +8,7 @@
 #         t enable/disable a site · start/stop the service
 #         e edit  v view  L logs  x empty a log file
 #         i new site  I import your config file  C copy  n rename  d remove
+#         A HTTPS with a certificate  P ask the site here  D changes  U restore
 #         R test + reload  T config test  r refresh  / find  ? help  s set
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
@@ -15,9 +16,9 @@
 #  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
 #         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    NGINX_BIN, NGINX_CONF override the detected binary and nginx.conf
-#  Needs  nginx; sudo for system installs. Every config change is tested
-#         (nginx -t) and reloaded only when the test passes.
-#  Config settings.conf next to this script (saved by s)
+#  Needs  nginx; sudo for system installs. Every config change is backed up and
+#         tested (nginx -t), and taken back when the test fails.
+#  Config settings.conf, backups/ next to this script
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || {
@@ -52,6 +53,16 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 # shellcheck source=../../lib/check.sh
 [[ -r $CK_LIB ]] && . "$CK_LIB"
+# shellcheck source=../../lib/dates.sh
+[[ -r ${SCRIPT_DIR}/../../lib/dates.sh ]] && . "${SCRIPT_DIR}/../../lib/dates.sh"
+# shellcheck source=../../lib/files.sh
+[[ -r ${SCRIPT_DIR}/../../lib/files.sh ]] && . "${SCRIPT_DIR}/../../lib/files.sh"
+BACKUPS=${NGINX_BACKUPS:-"${SCRIPT_DIR}/backups"} # one folder per file (back_dir), history.log
+# shellcheck disable=SC2034
+WF_DIR=$BACKUPS # lib/files.sh
+SSL_W=${SSL_WARN:-} SSL_C=${SSL_CRIT:-} # days, as in the ssl tool
+[[ $SSL_W =~ ^[1-9][0-9]{0,3}$ ]] || SSL_W=21
+[[ $SSL_C =~ ^[1-9][0-9]{0,3}$ ]] || SSL_C=7
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -109,6 +120,8 @@ RUNNING="" # running | stopped | ""(unknown)
 NPID=""
 TEST="" # ok | failed | no access | "" (not run)
 TEST_MSG=""
+DCONF=""  # the config file nginx was built with
+ERRLOG="" # the error log of the main config
 LAYOUT=""   # sites-available | conf.d | http.d | servers | main
 SITE_DIR="" # where `i` writes a new site
 
@@ -116,7 +129,11 @@ S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
 S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
 C_KIND=() C_PATH=() C_NAME=() C_KB=()
 G_KIND=() G_PATH=() G_KB=()
-V_ROWS=("Service" "Reload" "Config test" "Full config" "Version & modules")
+V_ROWS=("Service" "Reload" "Config test" "Full config" "Version & modules" "Lint")
+W_CODE=() W_SITE=() W_AT=() W_TEXT=() # findings of the lint: code, site index ("" = none), file:line
+LINT=""                              # "" not run | ok | partly | test fails
+T_SITE=() T_PATH=() T_ST=() T_DAYS=() # certificates of the sites that are on
+H_KEY=() H_TEXT=()                   # the last change of each file made here
 
 F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=()
 DL=()
@@ -146,15 +163,391 @@ ngx_cmd() {
 	[[ -n $CONF ]] && NC+=(-c "$CONF")
 }
 
+# --- What nginx makes of the config (NGX-3, NGX-8, NGX-11) ---------------------------
+# stdin: "nginx -T", or the same form made by conf_files. It is read as nginx reads it:
+# its words, quotes and includes, servers per address:port, the first default, the first
+# owner of a name. Fields are split by \034:
+#   V n file line names foreign-include     a server block, in reading order
+#   N n address:port options default(0/1)   one of its listeners
+#   K file line certificate key             a certificate with a fixed path
+#   W code file line text                   a finding (codes: tools/nginx/AGENTS.md)
+#   R file line location root               "root" that repeats the location: is the folder there?
+#   A n file brace-line brace-column why    may HTTPS be added to it? "" = yes
+#   X file                                  not readable
+# extra=FILE: a file nginx does not load, read as if it stood last in http { }.
+# shellcheck disable=SC2016
+TREE_AWK='
+function full(f) { if (f !~ /^(\/|[A-Za-z]:)/) f = dir "/" f; gsub(/\/\/+/, "/", f); return f }
+function short(f) { return index(f, dir "/") == 1 ? substr(f, length(dir) + 2) : f }
+function at(s) { return short(sf[s]) ":" sl[s] }
+function has(l, w) { return index(" " l " ", " " w " ") > 0 }
+function add(l, w) { return has(l, w) ? l : l (l == "" ? "" : " ") w }
+function out(s) { gsub(/[\001-\033\035-\037\177|]/, "!", s); print s }
+function find(code, s, text) { out("W" S code S sf[s] S sl[s] S text) }
+function ver(a,   x, y, i) { # the running version is at least a
+	split(nver, x, "."); split(a, y, ".")
+	for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) return x[i] + 0 > y[i] + 0
+	return 1
+}
+function globre(p,   i, c, o, k) {
+	o = "^"
+	for (i = 1; i <= length(p); i++) {
+		c = substr(p, i, 1)
+		if (c == "*") o = o "[^/]*"
+		else if (c == "?") o = o "[^/]"
+		else if (c == "[" && (k = index(substr(p, i + 2), "]"))) { c = substr(p, i, k + 2); i += k + 1; sub(/^\[!/, "[^", c); o = o c }
+		else if (c ~ /[A-Za-z0-9_\/ -]/) o = o c
+		else if (c == "\\") o = o "\\\\"
+		else o = o "[" (c == "^" ? "\\^" : c) "]"
+	}
+	return o "$"
+}
+function include(p,   i, j, k, re, l, m, b, pb) {
+	p = full(p)
+	if (p !~ /[*?[]/) { if (p in nl) parse(p); else if (p in lost) gone(p); return }
+	re = globre(p); pb = p; sub(/.*\//, "", pb); m = 0
+	for (i = 1; i <= nf; i++) {
+		b = fo[i]; sub(/.*\//, "", b)
+		if (fo[i] ~ re && (b !~ /^\./ || pb ~ /^\./)) { # as glob() sorts them
+			for (j = ++m; j > 1 && l[j - 1] > fo[i]; j--) l[j] = l[j - 1]
+			l[j] = fo[i]
+		}
+	}
+	for (i = 1; i <= m; i++) if (l[i] in lost) gone(l[i]); else parse(l[i])
+	sub(/\/[^\/]*$/, "", p); if (p in lost) gone(p)
+}
+function gone(f) { if (!(f in said)) { said[f] = 1; partial = 1; out("X" S f) } }
+function parse(f,   i, line, n, j, c, q, t, got, esc, dol) {
+	if (deep >= 12) return
+	deep++; was[f] = 1; fstack[deep] = f; q = ""; t = ""; got = 0
+	for (i = 1; i <= nl[f]; i++) {
+		line = L[f, i]
+		if (q == "" && !got && !lua && line ~ /^[ \t\r]*(#.*)?$/) continue
+		if (q == "" && !got && !lua && line ~ /^[^"\047\\#{};]*;[ \t\r]*$/) { # the usual line, without the slow way
+			if (!nt) tl = i
+			sub(/;[ \t\r]*$/, "", line); n = split(line, W, /[ \t\r]+/)
+			for (j = 1; j <= n; j++) if (W[j] != "") T[++nt] = W[j]
+			stmt(f); nt = 0; continue
+		}
+		n = length(line)
+		for (j = 1; j <= n + 1; j++) {
+			c = j > n ? "\n" : substr(line, j, 1)
+			if (lua) { j = luaskip(line, j, n); if (j > n) break; continue }
+			if (q != "") {
+				if (c == "\\" && j < n) { c = substr(line, ++j, 1); t = t (c ~ /["\047\\]/ ? "" : "\\") c }
+				else if (c == q) q = ""
+				else t = t c
+				continue
+			}
+			if (!got) {
+				if (c ~ /[ \t\r\n]/) continue
+				if (c == "#") break
+				if (c == ";") { stmt(f); nt = 0; continue }
+				if (c == "{") { block(f, i, j); nt = 0; continue }
+				if (c == "}") { shut(); nt = 0; continue }
+				if (!nt) tl = i
+				got = 1; dol = 0
+				if (c == "\"" || c == "\047") { q = c; continue }
+			}
+			if (c == "\\" && j < n) { c = substr(line, ++j, 1); t = t (c ~ /["\047\\]/ ? "" : "\\") c; dol = 0; continue }
+			if (c == "{" && dol) { t = t c; dol = 0; continue }
+			if (c ~ /[ \t\r\n;{]/) { T[++nt] = t; t = ""; got = 0; if (c ~ /[;{]/) j--; continue }
+			dol = c == "$"; t = t c
+		}
+	}
+	deep--
+}
+function luaskip(line, j, n,   c) { # Lua between braces: its strings and comments do not count
+	for (; j <= n; j++) {
+		c = substr(line, j, 1)
+		if (luaq != "") { if (c == "\\") j++; else if (c == luaq) luaq = ""; continue }
+		if (c == "\"" || c == "\047") luaq = c
+		else if (c == "-" && substr(line, j, 2) == "--") return n + 1
+		else if (c == "{") lua++
+		else if (c == "}" && --lua == 0) { shut(); return j }
+	}
+	luaq = ""
+	return n + 1
+}
+function block(f, i, j,   k, a) {
+	k = T[1]; d++; st[d] = "-"
+	if (k ~ /_by_lua_block$/) lua = 1
+	if (k == "http" && d == 1) st[d] = "http"
+	else if (k == "server" && st[d - 1] == "http") {
+		st[d] = "server"; s = ++ns; sf[s] = f; sl[s] = tl; bl[s] = i; bc[s] = j; sdeep = d; loc = 0
+	} else if (sdeep && (k == "if" || k == "limit_except")) {
+		st[d] = "if"; for (a = 2; a <= nt; a++) cond = cond " " T[a]
+		if (st[d - 1] == "server" && k == "if") ifs[s] = 1
+		if (loc) lw[loc] = 1
+	} else if (sdeep && k == "location") {
+		st[d] = "location"; nloc++; lsrv[nloc] = s; lpar[nloc] = loc; lline[nloc] = tl; lfile[nloc] = f
+		lmod[nloc] = nt > 2 ? T[2] : ""; lpath[nloc] = T[nt]
+		if (nt == 2 && T[2] ~ /^(=|\^~|~\*?)./) { a = T[2]; match(a, /^(=|\^~|~\*?)/); lmod[nloc] = substr(a, 1, RLENGTH); lpath[nloc] = substr(a, RLENGTH + 1) }
+		loc = nloc
+	} else if (sdeep) { if (loc) lw[loc] = 1; else other[s] = 1 }
+}
+function shut(   k, d2) {
+	if (d < 1) return
+	if (st[d] == "http" && extra != "" && !was[extra] && (extra in nl)) { d2 = d; parse(extra); d = d2 }
+	if (st[d] == "location") loc = lpar[loc]
+	if (st[d] == "server") {
+		if (!nlis[s]) { T[1] = "listen"; T[2] = su ? "80" : "8000"; nt = 2; listen(sf[s]); implicit[s] = 1 }
+		if (P[s, "ssl"] == "on") for (k = 1; k <= nlis[s]; k++) gs[lk[s, k]] = 1 # before 1.25.1
+		sdeep = s = 0
+	}
+	if (st[d] == "if") cond = ""
+	d--
+}
+function httpsback(   i, x, n, k) { # does this send the visitor to https on the same name?
+	for (i = 2; i <= nt; i++) {
+		x = tolower(T[i])
+		if (x ~ /^\$scheme/ ) return 1
+		if (x !~ /^https:\/\//) continue
+		x = substr(x, 9)
+		if (x ~ /^\$/) return 1
+		sub(/[\/:$?].*/, "", x); back[s] = back[s] " " x
+	}
+	return 0
+}
+function stmt(f,   k, i, v) {
+	k = T[1]
+	if (!nt) return
+	if (k == "include") { v = T[2]; nt = 0; include(v); return }
+	if (st[d] == "http") { if (!(k in H)) { H[k] = T[2]; for (i = 3; i <= nt; i++) H[k] = H[k] " " T[i] } return }
+	if (!sdeep) return
+	if (k ~ /^(return|rewrite)$/ && httpsback()) loops[s] = 1
+	if (k == "set" && T[3] ~ /\$(scheme|https)/) own_rules[s] = 1
+	if (st[d] == "if") {
+		if (k == "root") unsure[s] = 1
+		if (k ~ /^(return|rewrite)$/ && cond ~ /\$(scheme|https|server_port)/) loops[s] = 1
+		return
+	}
+	if (st[d] == "location") {
+		if (k == "root") lroot[loc] = T[2]
+		else if (k == "alias") lalias[loc] = 1
+		else if (k !~ /^(expires|add_header|access_log|error_log|log_not_found|index|autoindex|autoindex_.*|etag|if_modified_since|gzip|gzip_.*|brotli|brotli_.*|charset|default_type|tcp_nopush|tcp_nodelay|sendfile|sendfile_max_chunk|aio|directio|output_buffers|limit_rate|limit_rate_after|open_file_cache|open_file_cache_.*|client_max_body_size|keepalive_timeout|send_timeout|server_tokens|max_ranges)$/) lw[loc] = 1
+		return
+	}
+	if (st[d] != "server") return
+	if (f != sf[s] && k ~ /^(listen|server_name|ssl|ssl_certificate|ssl_certificate_key|return|rewrite|http2)$/) foreign[s] = f
+	if (k == "listen") listen(f)
+	else if (k == "server_name") for (i = 2; i <= nt; i++) { v = T[i]; if (v !~ /^~/) v = tolower(v); if (v == "") v = "\"\""; gsub(/[ \t]/, "\\s", v); names[s] = add(names[s], v) }
+	else if (k == "ssl_certificate") { ncert[s]++; cert[s, ncert[s]] = T[2]; certl[s, ncert[s]] = f S tl }
+	else if (k == "ssl_certificate_key") ckey[s, ++nkey[s]] = T[2]
+	else if (k ~ /^(root|server_tokens|ssl|http2)$/) P[s, k] = T[2]
+	else if (k == "ssl_protocols") { P[s, k] = T[2]; for (i = 3; i <= nt; i++) P[s, k] = P[s, k] " " T[i] }
+	else if (k == "return") { if (T[2] ~ /^(30[12378]|http|\$scheme)/) ret[s] = 1; other[s] = 1 }
+	else if (k !~ /^(access_log|error_log|http[23]|http3_.*|ssl_.*|index|charset|add_header|client_.*|keepalive_.*|send_timeout|gzip|gzip_.*|sendfile|autoindex|error_page|expires|resolver|resolver_timeout|etag|large_client_header_buffers)$/) other[s] = 1
+}
+function listen(f,   a, p, o, i, lo, hi, u) {
+	a = T[2]; o = ""
+	for (i = 3; i <= nt; i++) o = o " " T[i]
+	if (a ~ /^unix:/) { put(a, o); return }
+	if (a ~ /^[0-9]+(-[0-9]+)?$/) { p = a; a = "*" }
+	else if (match(a, /:[0-9]+(-[0-9]+)?$/)) { p = substr(a, RSTART + 1); a = substr(a, 1, RSTART - 1) }
+	else p = 80
+	if (a == "0.0.0.0") a = "*"
+	a = tolower(a); if (a ~ /^\[[0:]+\]$/ && a ~ /::/) a = "[::]"
+	split(p, u, "-"); lo = u[1] + 0; hi = u[2] == "" ? lo : u[2] + 0
+	if (hi - lo > 200) hi = lo # only its first port is looked at
+	for (i = lo; i <= hi; i++) put(a ":" i, o)
+}
+function put(a, o,   u) {
+	u = (" " o " ") ~ / quic / ? a "/udp" : a
+	nlis[s]++; lk[s, nlis[s]] = u; lo_[s, nlis[s]] = substr(o, 2)
+	if (!((u, s) in ing)) { ing[u, s] = 1; if (!(u in gn)) gl[++ng] = u; gm[u, ++gn[u]] = s }
+	if ((" " o " ") ~ / (default|default_server) / && !(u in gd)) gd[u] = s
+	if ((" " o " ") ~ / ssl /) gs[u] = 1
+	if ((" " o " ") ~ / http2 /) gh[u] = 1
+}
+function take(u, s, n,   x, c, k) { # the name table of one address:port -> 1 = it is ours
+	c = substr(n, 1, 1)
+	if (c == "~") k = "r" S n
+	else if (substr(n, 1, 2) == "*.") k = "w" S substr(n, 3)
+	else if (c == ".") k = "w" S substr(n, 2)
+	else if (n ~ /\.\*$/) k = "t" S n
+	else k = "e" S n
+	x = "e" S substr(n, 2)
+	if (c == "." && ((u, x) in own)) { lostto = own[u, x]; return 0 }
+	if ((u, k) in own) { lostto = own[u, k]; return 0 }
+	own[u, k] = s; if (c == ".") own[u, x] = s
+	return 1
+}
+function prot(s) { return (s, "ssl_protocols") in P ? P[s, "ssl_protocols"] : ("ssl_protocols" in H ? H["ssl_protocols"] : "") }
+function lint(   i, j, k, u, n, a, b, x, y, g, dead, w, r, m, tok, tn, big) {
+	# Names, per address:port, in the order nginx adds them.
+	for (i = 1; i <= ng; i++) {
+		u = gl[i]; g = (u in gd) ? gd[u] : gm[u, 1]; live[g] = 1
+		for (j = 1; j <= gn[u]; j++) {
+			s = gm[u, j]; n = split(names[s], a, " ")
+			for (k = 1; k <= n; k++) {
+				if (a[k] == "\"\"" || a[k] == "_") continue
+				if (take(u, s, a[k])) { live[s] = 1; continue }
+				if (lostto == s) { live[s] = 1; continue } # twice in one block: harmless
+				if (u ~ /\/udp$/) continue
+				x = s S lostto
+				if (!(x in dup)) dupo[++nd] = x
+				dup[x] = add(dup[x], a[k]); dupu[x] = add(dupu[x], u)
+			}
+		}
+		if (gn[u] > 1 && !(u in gd) && u !~ /\/udp$/) { x = gm[u, 1]; if (!(x in nodef)) nodefo[++nn] = x; nodef[x] = add(nodef[x], u) }
+	}
+	for (s = 1; s <= ns; s++) if (!live[s]) {
+		dead[s] = 1; x = ""; for (i = 1; i <= nlis[s]; i++) { u = lk[s, i]; g = (u in gd) ? gd[u] : gm[u, 1]; x = add(x, at(g)) }
+		if (names[s] == "" || names[s] ~ /^("")$/) find("unused", s, "has no server_name and is not the default of its address: it gets at most requests without a Host. The others go to " x)
+		else if (names[s] ~ /^("" )?_( "")?$/) find("unused", s, "\"_\" is no catch-all: unknown names go to the default, " x ". Only default_server makes it one")
+		else find("unused", s, (names[s] ~ /""/ ? "gets at most requests without a Host" : "never gets a request") ": its names (" names[s] ") belong to a block that is read earlier. Unknown names go to " x)
+	}
+	for (i = 1; i <= nd; i++) { x = dupo[i]; split(x, b, S); if (!(b[1] in dead)) find("duplicate", b[1], dup[x] " on " dupu[x] " is already served by " at(b[2]) ": this block never gets it") }
+	for (i = 1; i <= nn; i++) { x = nodefo[i]; find("default", x, "no default_server on " nodef[x] ": unknown names go to this block, only because it is read first") }
+	m = 0
+	for (s = 1; s <= ns; s++) {
+		tok = (s, "server_tokens") in P ? P[s, "server_tokens"] : ("server_tokens" in H ? H["server_tokens"] : "on")
+		if (tok == "on" || tok == "build") { m++; if (!tn) tn = s }
+	}
+	if (m) find("tokens", tn, "server_tokens is on for " m " of " ns " server block(s): every answer names the nginx version")
+	for (i = 1; i <= ng; i++) { # the default server of an address decides which protocols it speaks
+		u = gl[i]; s = (u in gd) ? gd[u] : gm[u, 1]
+		if (!(u in gs) || (s in weak)) continue
+		x = prot(s); y = ""
+		if (x == "") { if (!ver("1.27.3")) y = (ver("1.9.1") ? "" : "SSLv3 ") "TLSv1 TLSv1.1"; w = "not set, and nginx " nver " then allows " y }
+		else { n = split(x, a, " "); for (k = 1; k <= n; k++) if (a[k] ~ /^(SSLv2|SSLv3|TLSv1|TLSv1\.1)$/) y = add(y, a[k]); w = "allows " y }
+		if (y != "") { weak[s] = 1; find("protocols", s, "ssl_protocols on " u " " w ": outdated, TLSv1.2 TLSv1.3 is enough") }
+	}
+	# A root that stands only in locations. Anything unusual in the block: no word about it.
+	for (k = 1; k <= nloc; k++) if (k in lroot) inroot[lsrv[k]] = 1
+	for (s = 1; s <= ns; s++) {
+		if (!(s in inroot) || ((s, "root") in P) || ("root" in H) || unsure[s]) continue
+		r = ""; big = other[s]; x = 0
+		for (k = 1; k <= nloc; k++) {
+			if (lsrv[k] != s) continue
+			if (!lpar[k] && ((lpath[k] == "/" && lmod[k] !~ /^(=|~)/) || lmod[k] ~ /^~/)) big = 1
+			if (lw[k] || lalias[k] || lpath[k] ~ /^@/) continue
+			y = k; while (y && !(y in lroot) && !lalias[y]) y = lpar[y]
+			if (!y) r = r (r == "" ? "" : ", ") "location " (lmod[k] == "" ? "" : lmod[k] " ") lpath[k]
+		}
+		# A location that only holds other locations answers nothing itself when they have "/"; rare, so no exception.
+		if (r == "" && !big) r = "every address outside its locations"
+		if (r != "") find("root", s, "root stands only inside locations: " r " looks for files in the built-in folder \"html\". Put root in the server block")
+	}
+	for (k = 1; k <= nloc; k++) if ((k in lroot) && lmod[k] !~ /^(=|~)/ && lpath[k] ~ /^\/./ && lroot[k] !~ /\$/) {
+		x = lpath[k]; sub(/\/+$/, "", x); y = lroot[k]; sub(/\/+$/, "", y)
+		if (length(y) > length(x) && substr(y, length(y) - length(x) + 1) == x) out("R" S lfile[k] S lline[k] S lpath[k] S y)
+	}
+}
+function numeric(a) { return a ~ /^(\*|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|\[[0-9a-f:.]+\]):[0-9]+$/ }
+function why(s,   i, j, n, a, o, u, x, k, m) { # why HTTPS cannot be added to block s
+	if (foreign[s] != "") return "a part of it (listen, names, certificate or redirect) stands in " short(foreign[s])
+	if (ncert[s] || P[s, "ssl"] == "on") return "it has a certificate already"
+	for (i = 1; i <= nlis[s]; i++) {
+		if (!numeric(lk[s, i])) return "it listens on " lk[s, i]
+		if ((" " lo_[s, i] " ") ~ / ssl / || lk[s, i] ~ /:443$/) return "it listens on 443 or with ssl already"
+		n = split(lo_[s, i], a, " ")
+		for (j = 1; j <= n; j++) if (a[j] !~ /^(default_server|default|ipv6only=on)$/) return "its listen line has the option " a[j]
+	}
+	if (ret[s]) return "it only redirects: the certificate belongs to the block that serves the site"
+	n = split(names[s], a, " ")
+	for (j = 1; j <= n; j++) if (has(back[s], a[j])) loops[s] = 1
+	if (loops[s]) return "it sends visitors to https already: with HTTPS in the same block that goes round in circles"
+	if (own_rules[s]) return "it has rules of its own about http and https"
+	if (!n) return "it has no server_name"
+	for (j = 1; j <= n; j++) if (a[j] !~ /^(\*\.|\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/ || a[j] !~ /\./) return "its name " a[j] " is not one a certificate can be checked against"
+	for (i = 1; i <= nlis[s]; i++) {
+		u = lk[s, i]; sub(/:[0-9]+$/, ":443", u)
+		if (!(u in gn)) continue
+		if (!(u in gs)) return at(gm[u, 1]) " uses " u " without ssl"
+		for (k = 1; k <= gn[u]; k++) { x = gm[u, k]; if (x == s) continue; for (j = 1; j <= n; j++) if (has(names[x], a[j])) return a[j] " has HTTPS already, in " at(x) }
+	}
+	return ""
+}
+BEGIN { S = "\034"; HD = "# configuration file " }
+index($0, HD) == 1 && /:$/ { f = substr($0, length(HD) + 1); f = substr(f, 1, length(f) - 1); if (!(f in nl)) { nl[f] = 0; fo[++nf] = f; cur = f } else cur = ""; next }
+index($0, "# unread file ") == 1 && files { f = substr($0, 15); lost[f] = 1; nf++; fo[nf] = f; cur = ""; next }
+cur != "" { L[cur, ++nl[cur]] = $0 }
+END {
+	if (!nf) exit
+	if (fo[1] in lost) gone(fo[1]); else parse(fo[1])
+	for (s = 1; s <= ns; s++) {
+		out("V" S s S sf[s] S sl[s] S names[s] S implicit[s] + 0)
+		for (i = 1; i <= nlis[s]; i++) { u = lk[s, i]; out("N" S s S u S lo_[s, i] S (((u in gd) ? gd[u] : gm[u, 1]) == s) S gh[u] + 0) }
+		for (i = 1; i <= ncert[s]; i++) if (cert[s, i] !~ /\$|^(data|engine|store):/) { split(certl[s, i], a, S); out("K" S a[1] S a[2] S full(cert[s, i]) S (ckey[s, i] == "" ? "" : full(ckey[s, i]))) }
+		out("A" S s S sf[s] S bl[s] S bc[s] S why(s))
+	}
+	if (ns && "ssl_certificate" in H && H["ssl_certificate"] !~ /\$/) out("K" S fo[1] S 1 S full(H["ssl_certificate"]) S "")
+	if (!partial && extra == "") lint()
+}
+'
+
+# A config as it may be shown in a diff: control characters as "?", secrets as ***.
+# What nginx knows by its grammar (headers, parameters, conditions, maps), then the
+# words that act_mask of lib/tui.sh looks for too. Statement by statement.
+# shellcheck disable=SC2016
+CLEAN_AWK='
+function plain(v) { gsub(/["\047 ()]/, "", v); return v ~ /^(\$[a-z0-9_{}$.:-]*|upgrade|close|keep-alive|https?|on|off|[0-9]?[0-9]?[0-9]?|\*\*\*)?$/ }
+function cut(s, n) { return substr(s, 1, n) "***" }
+function part(s,   l, c, t, k, h, v, n) { # one statement, without its ; or {
+	gsub(/:\/\/[^\/ "\047@]+@/, "://***@", s); gsub(/:\/\/[^\/ "\047@:]*:[^ "\047]*@/, "://***@", s)
+	gsub(/\$(2[abxy]|apr1|[1-6y]|argon2[a-z]+)\$[^ "\047]+/, "***", s)
+	t = ""
+	while (match(tolower(s), /[?&]([a-z_-]*key|sig|signature|[a-z_-]*token|auth|pass|password|pwd|secret|sid|session)=[^&* "\047$]/)) { t = t substr(s, 1, RSTART + RLENGTH - 2) "***"; s = substr(s, RSTART + RLENGTH - 1); sub(/^[^& "\047]*/, "", s) }
+	s = t s; l = tolower(s); c = l; sub(/^[ #]*/, "", c); k = c; sub(/ .*/, "", k); n = length(s) - length(c)
+	if (c ~ /^[^ :]+:[^ ]+$/ && c !~ /^(https?|unix):/) return cut(s, n + index(c, ":")) # a line of a password file
+	if (k ~ /^(proxy|grpc)_set_header$|^add_header$|^(fastcgi|uwsgi|scgi)_param$|^set$|^map$|^geo$/ && match(c, /^[a-z_]+ +[^ ]+ +/)) {
+		h = substr(c, 1, RLENGTH); v = substr(c, RLENGTH + 1)
+		if (!plain(v) && (k ~ /^(proxy|grpc)/ ? h !~ / ["\047]?(host|connection|upgrade|x-real-ip|x-forwarded-[a-z]+|accept-encoding)["\047]? / : h ~ SEC)) return cut(s, n + RLENGTH)
+		return s
+	}
+	if (k ~ /^(secure_link_(md5|secret)|proxy_ssl_password|auth_jwt_key|aws_[a-z_]*)$/) return cut(s, n + length(k) + 1)
+	if (k == "if" && c ~ SEC && match(s, /(!?[=~][*]?) +[^ ]/)) { if (!plain(substr(s, RSTART + RLENGTH - 1))) return cut(s, RSTART + RLENGTH - 2) ")"; return s }
+	if (s !~ /^ *#/ && k ~ /^(server_tokens|auth_basic.*|auth_request|proxy_cookie.*|.*_(pass|hide)_header|limit_.*|ssl_.*|.*_ssl_certificate_key|.*_cache.*|log_format|underscores.*|include|location|server_name|access_log|error_log|proxy_pass|rewrite|server|upstream|root|alias|return)$/) {
+		if (k != "return" || c !~ /(token|key|secret|password)=/) return s
+	}
+	if (match(l, SEC "[\"\047]?[ ]*[ :=][ ]*")) { if (!plain(substr(s, RSTART + RLENGTH))) return cut(s, RSTART + RLENGTH - 1) }
+	return s
+}
+function entry(s) { # a line of a map that asks for a secret: what it compares with
+	if (s ~ /^ *(#|default |include |hostnames|volatile|$)/) return s
+	match(s, /^ */); return substr(s, 1, RLENGTH) "***" (match(s, / [^ ]+ *$/) ? substr(s, RSTART) : "")
+}
+BEGIN { SEC = "([a-z0-9_-]*(passw|pwd|secret|token|credential|authorization|bearer|apikey|auth|cookie|session|signature|dsn|hmac|salt)|([a-z0-9_-]*[_-]|api)(key|pass|pw|sid|pat))[a-z0-9_-]*" }
+{
+	sub(/\r$/, ""); gsub(/\t/, "    "); gsub(/[\001-\037\177]/, "?")
+	gsub(/\302[\200-\237]/, "?"); while (match($0, /(^|[\001-\177])[\200-\237]/)) $0 = substr($0, 1, RSTART + RLENGTH - 2) "?" substr($0, RSTART + RLENGTH)
+	if ($0 ~ /-----BEGIN .*PRIVATE/) { pem = 1; print; next }
+	if (pem) { if ($0 ~ /-----END/) pem = 0; else $0 = "***"; print; next }
+	if ($0 ~ /^[ #]*[^ :;{}"\047]+:[^ ;]+$/) { print part($0); next }
+	if ($0 ~ /^ *#/) { sub(/;$/, ""); print part($0); next }
+	o = ""; p = ""; n = length($0)
+	for (i = 1; i <= n + 1; i++) {
+		c = i > n ? "" : substr($0, i, 1)
+		if (q != "") { p = p c; if (c == "\\") p = p substr($0, ++i, 1); else if (c == q) q = ""; if (i <= n) continue }
+		else if ((c == "\"" || c == "\047") && p ~ /(^|[ (])$/) { q = c; p = p c; continue }
+		else if (i <= n && c !~ /[;{}]/ || p ~ /\$$/ && c == "{") { p = p c; if (c == "{") brace = 1; continue }
+		else if (c == "}" && brace) { p = p c; brace = 0; continue }
+		if (carry != "") { m = part(carry " " p); if (m ~ /\*\*\*/ && m != carry " " p) p = p ~ /^ *$/ ? p : "***"; else if (i > n) carry = carry " " p }
+		else {
+			raw = p; p = map && c != "{" ? entry(p) : part(p)
+			if (i > n && raw !~ /^ *(#.*)?$/) carry = raw
+		}
+		if (c == "{" && raw ~ /^ *(map|geo) /) { v = tolower(raw); sub(/^ *[a-z]+ +/, "", v); sub(/ .*/, "", v); if (v ~ SEC) map = 1 }
+		if (c == "}") map = 0
+		if (c != "") carry = ""
+		o = o p c; p = ""
+	}
+	print o
+}'
+
 # --- Background scan ----------------------------------------------------------
 # Everything that touches the disk or starts nginx runs here, behind the busy
 # spinner (DESIGN.md §5). Output lines for scan_apply (`|`-separated; a `|`
 # inside a value is replaced, values never carry one):
 #   E|missing|message                  nothing found
-#   B|bin|version|conf|prefix|pidfile|svc|layout|sitedir
+#   B|bin|version|conf|prefix|pidfile|svc|layout|sitedir|built-in conf|error log
 #   T|ok/failed/no access|message      S|running/stopped/|pid
 #   F|kind|state|path|name|names|listen|ssl|roots|proxies|cert|alog|elog|blocks|link|locs|return
 #   C|kind|path|name|kb               G|kind|path|kb
+#   K|file|certificate|state|days     L|ok/partly/test fails
+#   W|code|file|line|text             H|file|time|action|outcome
 P_NAMES="" P_LISTEN="" P_SSL=0 P_ROOT="" P_PROXY="" P_CERT="" P_ALOG="" P_ELOG="" P_BLOCKS=0 P_PID="" P_LOCS=0 P_RET=""
 
 add_word() { # var word : append word to the space-separated list var once
@@ -282,6 +675,30 @@ on_win() {
 	return 1
 }
 
+run_state() { # pidfile service : -> RUN running | stopped | "" ; PID
+	local v
+	RUN="" PID=""
+	[[ -r $1 ]] && { read -r PID <"$1" || true; }
+	PID=${PID%$'\r'}
+	[[ $PID =~ ^[0-9]+$ ]] || PID=""
+	case $2 in
+	systemd)
+		v=$(systemctl is-active nginx 2>/dev/null)
+		case $v in active | reloading) RUN=running ;; inactive | failed) RUN=stopped ;; esac
+		;;
+	windows)
+		v=$(MSYS_NO_PATHCONV=1 tasklist.exe /NH /FI "IMAGENAME eq nginx.exe" 2>/dev/null)
+		case $v in *nginx.exe*) RUN=running ;; *) RUN=stopped ;; esac
+		;;
+	esac
+	if [[ -z $RUN ]]; then
+		if [[ -n $PID ]] && { [[ -d /proc/$PID ]] || ps -p "$PID" >/dev/null 2>&1; }; then
+			RUN=running
+		elif [[ -n $NGINX_BIN ]]; then RUN=stopped; fi
+	fi
+	return 0
+}
+
 scan_job() {
 	prog_total 3
 	local nb v line opt ver="" prefix="" conf="" elog="" alog="" pidp="" cd svc=direct
@@ -324,6 +741,8 @@ scan_job() {
 	fi
 	[[ -z $prefix && -n $nb ]] && prefix=/etc/nginx
 	PREFIX=$prefix
+	local dconf=$conf
+	[[ -z $dconf || $dconf == /* || $dconf == [A-Za-z]:* ]] || dconf="${prefix%/}/$dconf"
 	# The config file: override, -V (relative to the prefix), usual places.
 	if [[ -n ${NGINX_CONF:-} ]]; then
 		conf=$NGINX_CONF
@@ -360,31 +779,13 @@ scan_job() {
 	else
 		layout=main
 	fi
-	printf 'B|%s|%s|%s|%s|%s|%s|%s|%s\n' "$nb" "$ver" "$conf" "$prefix" "$pidp" "$svc" "$layout" "$sitedir"
+	log_path "${mainrow[7]:-$elog}"
+	printf 'B|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$nb" "$ver" "$conf" "$prefix" "$pidp" "$svc" "$layout" "$sitedir" "$dconf" "$LP"
 
 	# Running?
-	local run="" pid=""
-	[[ -r $pidp ]] && { read -r pid <"$pidp" || true; }
-	pid=${pid%$'\r'}
-	[[ $pid =~ ^[0-9]+$ ]] || pid=""
-	case $svc in
-	systemd)
-		v=$(systemctl is-active nginx 2>/dev/null)
-		case $v in active | reloading) run=running ;; inactive | failed) run=stopped ;; esac
-		;;
-	windows)
-		v=$(MSYS_NO_PATHCONV=1 tasklist.exe /NH /FI "IMAGENAME eq nginx.exe" 2>/dev/null)
-		case $v in *nginx.exe*) run=running ;; *) run=stopped ;; esac
-		;;
-	esac
-	if [[ -z $run ]]; then
-		if [[ -n $pid ]] && { [[ -d /proc/$pid ]] || ps -p "$pid" >/dev/null 2>&1; }; then
-			run=running
-		elif [[ -n $nb ]]; then
-			run=stopped
-		fi
-	fi
-	printf 'S|%s|%s\n' "$run" "$pid"
+	NGINX_BIN=$nb
+	run_state "$pidp" "$svc"
+	printf 'S|%s|%s\n' "$RUN" "$PID"
 
 	# Config test without sudo: permission errors are "no access", not "failed".
 	if [[ -n $nb ]]; then
@@ -394,12 +795,8 @@ scan_job() {
 		local tout trc msg="" st2
 		tout=$("${nc[@]}" 2>&1)
 		trc=$?
-		while IFS= read -r line; do
-			line=${line%$'\r'}
-			case $line in "" | *"syntax is ok"* | *"test is successful"* | *"test failed"*) continue ;; esac
-			msg=${line#nginx: }
-			break
-		done <<<"$tout"
+		test_line "$tout"
+		msg=$TL
 		if ((trc == 0)); then
 			st2=ok msg=""
 		elif [[ $tout == *"Permission denied"* || $tout == *"Operation not permitted"* ]]; then
@@ -409,6 +806,26 @@ scan_job() {
 		fi
 		printf 'T|%s|%s\n' "$st2" "${msg//|/!}"
 	fi
+
+	# The lint and the certificates, from what nginx makes of the files.
+	local a b c d seen=$'\n' fs=$'\034'
+	CONF=$conf CD=$cd NVER=$ver SVC=$svc TEST=${st2:-}
+	conf_tree 0
+	while IFS=$fs read -r a b c d _; do
+		[[ $a == K && $seen != *$'\n'"$b $d"$'\n'* ]] || continue
+		seen+="$b $d"$'\n'
+		cert_look 0 "$d"
+		printf 'K|%s|%s|%s|%s\n' "$b" "$d" "$CS" "$CDAYS"
+	done <<<"$TREE"
+	if [[ ${st2:-} == failed ]]; then
+		printf 'L|test fails\n' # nginx refuses it: what it would make of it is nobody's business yet
+	elif [[ $'\n'$TREE == *$'\n'"X$fs"* || $'\n'$TREE != *$'\n'"V$fs"* && -z $TREE ]]; then
+		printf 'L|partly\n'
+	else
+		printf 'L|ok\n'
+		while IFS= read -r a; do [[ -n $a ]] && printf 'W|%s\n' "$a"; done <<<"$(lint_lines)"
+	fi
+	[[ -r $BACKUPS/history.log ]] && awk -F'|' 'NF >= 4 { l[$3] = $3 "|" $1 "|" $2 "|" $4 } END { for (k in l) print "H|" l[k] }' "$BACKUPS/history.log"
 
 	prog_step
 	# Sites: name, state and what the file says.
@@ -538,18 +955,23 @@ scan_apply() { # stdin: scan_job output
 	S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
 	C_KIND=() C_PATH=() C_NAME=() C_KB=()
 	G_KIND=() G_PATH=() G_KB=()
-	TEST="" TEST_MSG="" RUNNING="" NPID=""
+	W_CODE=() W_SITE=() W_AT=() W_TEXT=() T_SITE=() T_PATH=() T_ST=() T_DAYS=() H_KEY=() H_TEXT=()
+	TEST="" TEST_MSG="" RUNNING="" NPID="" LINT=""
 	NGX=ok NGX_ERR=""
 	while IFS="|" read -r tag a b c d e f g h i j k l m n o p; do
 		case $tag in
 		E) NGX=$a NGX_ERR=$b got=1 ;;
 		B)
-			NGINX_BIN=$a NVER=$b CONF=$c PREFIX=$d PIDF=$e SVC=$f LAYOUT=$g SITE_DIR=$h
+			NGINX_BIN=$a NVER=$b CONF=$c PREFIX=$d PIDF=$e SVC=$f LAYOUT=$g SITE_DIR=$h DCONF=$i ERRLOG=$j
 			CD=${CONF%/*}
 			got=1
 			;;
 		S) RUNNING=$a NPID=$b ;;
 		T) TEST=$a TEST_MSG=$b ;;
+		L) LINT=$a ;;
+		K) T_SITE+=("$a") T_PATH+=("$b") T_ST+=("$c") T_DAYS+=("$d") ;;
+		W) W_CODE+=("$a") W_SITE+=("$b") W_AT+=("$b:$c") W_TEXT+=("$d") ;;
+		H) H_KEY+=("$a") H_TEXT+=("$b  $c: $d") ;;
 		F)
 			S_KIND+=("$a")
 			S_STATE+=("$b")
@@ -582,7 +1004,25 @@ scan_apply() { # stdin: scan_job output
 		esac
 	done
 	((got)) || return 1
+	# The lint names the files nginx reads; the sheets know sites.
+	for ((i = 0; i < ${#T_SITE[@]}; i++)); do tree_site "${T_SITE[i]}" && T_SITE[i]=$TS || T_SITE[i]=""; done
+	for ((i = 0; i < ${#W_SITE[@]}; i++)); do
+		W_AT[i]=${W_AT[i]#"$CD"/}
+		tree_site "${W_SITE[i]}" && W_SITE[i]=$TS || W_SITE[i]=""
+	done
 	return 0
+}
+
+site_mark() { # site index -> SMK: "" | y | r, what its certificates and the lint say
+	local k
+	SMK=""
+	for ((k = 0; k < ${#T_SITE[@]}; k++)); do
+		[[ ${T_SITE[k]} == "$1" ]] || continue
+		case ${T_ST[k]} in missing | expired | late | future | "not readable") SMK=r ;; soon) SMK=${SMK:-y} ;; esac
+	done
+	for ((k = 0; k < ${#W_SITE[@]}; k++)); do
+		[[ ${W_SITE[k]} == "$1" ]] && case ${W_CODE[k]} in duplicate | unused) SMK=${SMK:-y} ;; esac
+	done
 }
 
 # --- Job control ----------------------------------------------------------------
@@ -680,6 +1120,10 @@ build_list() {
 				code=d
 				[[ ${S_STATE[$i]} == enabled ]] && code=g
 				[[ ${S_STATE[$i]} == broken ]] && code=r
+				if [[ $code == g ]]; then
+					site_mark "$i"
+					code=${SMK:-g}
+				fi
 				aux=http
 				((S_SSL[i])) && aux=https
 				add_row "$i" "${S_NAME[$i]}" "${S_STATE[$i]}" "$code" "$aux" \
@@ -757,6 +1201,17 @@ srv_row() { # server row -> SR_ST / SR_C, its status word and dot
 		;;
 	3) SR_ST="nginx -T" ;;
 	4) SR_ST=${NVER:--} ;;
+	5)
+		SR_ST=$LINT
+		case $LINT in
+		ok)
+			SR_C=g
+			((${#W_CODE[@]})) && SR_C=y SR_ST="${#W_CODE[@]} found"
+			;;
+		partly) SR_C=y ;;
+		"") SR_ST="-" ;;
+		esac
+		;;
 	esac
 }
 
@@ -838,7 +1293,7 @@ jump_to() { # site index -> JT : ssl when the site has a certificate
 }
 
 det_site() {
-	local i=$1 code=d st=${S_STATE[$1]} act=edit
+	local i=$1 code=d st=${S_STATE[$1]} act=edit k w
 	det_head "${S_NAME[$i]}"
 	[[ $st == enabled ]] && code=g
 	[[ $st == broken ]] && code=r
@@ -858,6 +1313,12 @@ det_site() {
 	if ((S_SSL[i])); then
 		det_field tls "yes"
 		[[ -n ${S_CERT[$i]} ]] && det_field cert "${S_CERT[$i]}"
+		for ((k = 0; k < ${#T_SITE[@]}; k++)); do
+			[[ ${T_SITE[k]} == "$i" ]] || continue
+			cert_word "${T_ST[k]}" "${T_DAYS[k]}"
+			if [[ ${T_PATH[k]} == "${S_CERT[$i]}" ]]; then w=$CW; else w="${T_PATH[k]##*/}: $CW"; fi
+			case $CWC in r) DL+=("${RE}${w:0:DET_W}${R}") ;; y) DL+=("${YE}${w:0:DET_W}${R}") ;; *) det_field "" "$w" ;; esac
+		done
 	else
 		det_field tls "no"
 	fi
@@ -882,21 +1343,35 @@ det_site() {
 		det_field errors "${S_ELOG[$i]}"
 		log_kb "${S_ELOG[$i]}" && lk=$LKB && kb_human "$lk" && det_field "" "$KBH on disk"
 	fi
+	det_last "${S_PATH[$i]}"
+	w=0
+	for ((k = 0; k < ${#W_SITE[@]}; k++)); do
+		[[ ${W_SITE[k]} == "$i" ]] || continue
+		((w++)) || det_sub "lint"
+		dl_wrap "$YE" "line ${W_AT[k]##*:}: ${W_TEXT[k]}"
+	done
 	[[ -r ${S_PATH[$i]} ]] || DL+=("${YE}not readable — values need root${R}")
 	cta_mark
 	dl_cta "$code" "$st" "$act"
 	jump_to "$i"
 	case ${S_KIND[$i]} in
-	main | enabled-only) dl_keys "v|view" "L|logs" "R|reload" "T|test" ${JT:+"O|open $JT"} ;;
-	linked) dl_keys "v|view" "L|logs" "d|remove link" "C|copy" "R|reload" ${JT:+"O|open $JT"} ;;
+	main | enabled-only) dl_keys "v|view" "L|logs" "P|ask it" "A|https" "D|changes" "U|restore" "R|reload" "T|test" ${JT:+"O|open $JT"} ;;
+	linked) dl_keys "v|view" "L|logs" "P|ask it" "A|https" "D|changes" "U|restore" "d|remove link" "C|copy" "R|reload" ${JT:+"O|open $JT"} ;;
 	*)
 		if [[ $st == enabled ]]; then
-			dl_keys "t|disable" "v|view" "L|logs" "C|copy" "n|rename" "d|remove" "R|reload" ${JT:+"O|open $JT"}
+			dl_keys "t|disable" "v|view" "L|logs" "P|ask it" "A|https" "D|changes" "U|restore" "C|copy" "n|rename" "d|remove" "R|reload" ${JT:+"O|open $JT"}
 		else
-			dl_keys "t|enable" "v|view" "C|copy" "n|rename" "d|remove" "R|reload" ${JT:+"O|open $JT"}
+			dl_keys "t|enable" "v|view" "A|https" "D|changes" "U|restore" "C|copy" "n|rename" "d|remove" "R|reload" ${JT:+"O|open $JT"}
 		fi
 		;;
 	esac
+}
+
+det_last() { # file : the last change made here
+	local k
+	site_key "$1"
+	for ((k = 0; k < ${#H_KEY[@]}; k++)); do [[ ${H_KEY[k]} == "$KEY" ]] && det_field changed "${H_TEXT[k]}"; done
+	return 0
 }
 
 det_config() {
@@ -910,10 +1385,11 @@ det_config() {
 		det_field size "$KBH"
 	fi
 	[[ ${C_KIND[$i]} == main ]] && dl_wrap "$TX" "The main config. Sites and the files on this sheet are pulled in by its include lines."
+	det_last "${C_PATH[$i]}"
 	[[ -r ${C_PATH[$i]} ]] || DL+=("${YE}not readable — v asks for sudo${R}")
 	cta_mark
 	dl_cta "$code" "${C_KIND[$i]}" "edit"
-	dl_keys "v|view" "T|test" "R|reload"
+	dl_keys "v|view" "D|changes" "U|restore" "T|test" "R|reload"
 }
 
 log_kb() { # directive path -> LKB, the size of that log on the LOGS sheet; 1 when unknown
@@ -1045,6 +1521,15 @@ det_server() {
 		;;
 	3) dl_wrap "$TX" "nginx -T: the whole config with every include expanded, in a pager." ;;
 	4) dl_wrap "$TX" "nginx -V: version, build options and compiled-in modules." ;;
+	5)
+		det_state "$SR_C" "$SR_ST"
+		case $LINT in
+		partly) dl_wrap "$TX" "A part of the config is not readable without root; Enter reads it with sudo." ;;
+		"test fails") dl_wrap "$TX" "nginx refuses the config: see Config test first." ;;
+		*) dl_wrap "$TX" "What nginx -t does not say: names served twice, blocks that never get a request, a missing default_server, old TLS versions, the version in every answer, root inside locations." ;;
+		esac
+		for ((i = 0; i < ${#W_CODE[@]}; i++)); do dl_wrap "$DI" "${W_CODE[i]}  ${W_AT[i]}"; done
+		;;
 	esac
 	DL+=("")
 	det_field version "${NVER:--}"
@@ -1081,8 +1566,8 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("t|on/off" "i|new" "I|import" "d|remove" "R|reload" "C|copy" "n|rename" "L|logs" "v|view" "T|test") ;;
-	1) KK=("v|view" "R|reload" "T|test") ;;
+	0) KK=("t|on/off" "i|new" "I|import" "d|remove" "R|reload" "A|https" "P|ask it" "C|copy" "n|rename" "L|logs" "v|view" "D|changes" "U|restore" "T|test") ;;
+	1) KK=("v|view" "D|changes" "U|restore" "R|reload" "T|test") ;;
 	2) KK=("x|empty" "v|view" "R|reload") ;;
 	3) KK=("t|start/stop" "R|reload" "T|test") ;;
 	esac
@@ -1091,8 +1576,8 @@ sheet_keys() {
 sheet_legend() {
 	case $SHEET in
 	0)
-		ST_C="  ${GR}●${R}${DI} enabled  ${R}${DI}○ disabled  ${R}${RE}●${R}${DI} broken link${R}"
-		ST_P="  ● enabled  ○ disabled  ● broken link"
+		ST_C="  ${GR}●${R}${DI} enabled  ${R}${YE}●${R}${DI} look at it  ${R}${DI}○ disabled  ${R}${RE}●${R}${DI} broken${R}"
+		ST_P="  ● enabled  ● look at it  ○ disabled  ● broken"
 		;;
 	1)
 		ST_C="  ${GR}●${R}${DI} main config  ${R}${DI}○ included file${R}"
@@ -1197,12 +1682,14 @@ draw_help() {
 		"${A}sites${R}          ${B}t${R} enable/disable ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
 		"               ${B}i${R} new site ${DI}·${R} ${B}I${R} import a file you have"
 		"               ${B}C${R} copy ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}L${R} logs"
-		"               ${B}O${R} open the ssl tool (a site with a certificate)"
+		"               ${B}A${R} HTTPS with a certificate ${DI}·${R} ${B}O${R} the ssl tool"
+		"               ${B}P${R} ask the site, here, without DNS"
 		"${A}config${R}         ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
+		"${A}both${R}           ${B}D${R} last change, history ${DI}·${R} ${B}U${R} restore a backup"
 		"${A}logs${R}           ${B}Enter${R} open ${DI}·${R} ${B}v${R} view ${DI}·${R} ${B}x${R} empty the file"
 		"${A}server${R}         ${B}t${R} start/stop ${DI}·${R} ${B}Enter${R} run the row"
 		"${A}any sheet${R}      ${B}R${R} test + reload ${DI}·${R} ${B}T${R} config test"
-		"${A}changes${R}        are tested; reload only when the test passes"
+		"${A}changes${R}        are backed up and tested; taken back if it fails"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
 		"${B}?${R}              toggle this help"
@@ -1289,41 +1776,381 @@ test_reload() { # the body of R: test, then reload only when it passed
 	"${SC[@]}"
 }
 
-# After a config change, on the action screen: test, then offer the reload.
-apply_flow() {
-	local a
-	[[ -n $NGINX_BIN ]] || {
+# --- A change of the config: all of it or nothing (NGX-1) ------------------------------
+# tx_begin ACTION FILE; tx_put / tx_copy / tx_del / tx_move / tx_link / tx_unlink …;
+# tx_end "what was done". Every step is noted with its way back before it is made.
+# tx_end runs nginx -t and, after a yes, the reload; when one fails every step is taken
+# back, through lib/files.sh like the change itself. Never write the config another way.
+TXS=()
+TX_ACT="" TX_FILE=""
+TX_STAY=0 TX_WHY="" # an edit that failed stays on its screen: it can be corrected
+TX_STUCK=0          # an undo that did not work out: said, and the action ends
+TX_LIVE=0           # the running nginx was told about the change
+TX_OFF=0            # the file belongs to a site that is off: nothing to reload
+PRE="" PRE_MSG=""   # the config test before the change: ok | failed | no access
+WHY=""
+
+tx_begin() { # action file
+	TXS=() TX_LIVE=0 TX_STUCK=0 TX_WHY="" TX_OFF=0 TX_ACT=$1 TX_FILE=$2 PRE=ok PRE_MSG=""
+	local out
+	[[ -n $NGINX_BIN ]] || return 0
+	# Said now, so that a failure later is not blamed on this change.
+	test_cmd
+	out=$("${TC[@]}" 2>&1) && return 0
+	PRE=failed
+	[[ $out == *"Permission denied"* || $out == *"Operation not permitted"* ]] && PRE="no access"
+	test_line "$out"
+	PRE_MSG=$TL
+}
+test_line() { # nginx -t output -> TL, the line that says why
+	local l
+	TL=""
+	while IFS= read -r l; do
+		l=${l%$'\r'}
+		case $l in *"[emerg]"* | *"[alert]"*) TL=${l#nginx: } && return ;; esac
+		[[ -n $TL || $l == *"[warn]"* ]] || TL=${l#nginx: }
+	done <<<"$1"
+}
+
+site_key() { KEY=${1%.disabled}; } # file -> KEY: a site has one name here, on or off
+back_dir() { # file -> WF_DIR for it; the folder's name is the path, so U knows where a copy belongs
+	local p
+	site_key "$1"
+	# "=" first: a name that starts with digits must not look like one of the codes.
+	p=${KEY//=/=e}
+	p=${p//%/=p}
+	p=${p//:/=c}
+	WF_DIR=$BACKUPS/${p//\//%}
+}
+back_path() { # folder-name -> V, the path it stands for
+	V=${1//%//}
+	V=${V//=c/:}
+	V=${V//=p/%}
+	V=${V//=e/=}
+}
+save() { # file [key] : a copy in the backups (-> WF_MADE), for key's folder
+	back_dir "${2:-$1}"
+	[[ -z $GATE ]] || return 0
+	# A toolbox that root installed: its folder is made as root, readable, the copies are not.
+	[[ -d $WF_DIR ]] || mkdir -p "$WF_DIR" 2>/dev/null || { [[ -n $SUDO ]] && as_root mkdir -p "$WF_DIR"; }
+	wf_save "$1" || return 1
+	# 600, or less when the file itself may not even be written by its owner.
+	case ${WF_OWN:-} in [45]??\ *) w_root "$WF_MADE" chmod 400 "$WF_MADE" 2>/dev/null ;; esac
+	return 0
+}
+sum_of() { # file -> SUM
+	SUM=$(r_root "$1" cat -- "$1" 2>/dev/null | cksum)
+}
+tx_put() { # new-content target
+	if [[ -n $GATE ]]; then
+		back_dir "$2"
+	elif wf_there "$2"; then
+		save "$2" || return 1
+		TXS+=("put|$WF_MADE|$2")
+	else
+		back_dir "$2"
+		TXS+=("rm|$2|")
+	fi
+	wf_set "$1" "$2" || return 1
+	[[ -n $GATE ]] || wf_trim "$2" "$1"
+}
+taken() { # path : 0 = something is there; said
+	wf_there "$1" || [[ -L $1 ]] || return 1
+	printf '  %s✖ %s is already there.%s\n' "$RE" "$1" "$R"
+	cli_done 1
+}
+tx_copy() { # from to : with the mode and owner of the first
+	taken "$2" && return 1
+	if [[ -n $GATE ]]; then
+		wf_set "$1" "$2"
+		return
+	fi
+	save "$1" "$2" || return 1
+	TXS+=("rm|$2|")
+	wf_set "$WF_MADE" "$2" || return 1
+	wf_trim "$1" ""
+}
+tx_move() { # from to (the same folder)
+	taken "$2" && return 1
+	if [[ -z $GATE ]]; then
+		if [[ ! -L $1 ]]; then
+			save "$1" "$2" || return 1
+			wf_trim "$1" ""
+		fi
+		TXS+=("mv|$2|$1")
+	fi
+	wf_mv "$1" "${2##*/}"
+}
+tx_del() { # file : its copy in the backups stays
+	if [[ -z $GATE ]]; then
+		save "$1" || return 1
+		TXS+=("put|$WF_MADE|$1")
+	fi
+	wf_rm "$1" || return 1
+	[[ -n $GATE ]] || wf_trim "$1" ""
+}
+tx_keepcopy() { # file : its text, before a step that only changes a link to it
+	[[ -z $GATE ]] || return 0
+	save "$1" && wf_trim "$1" ""
+}
+tx_link() { # target link
+	taken "$2" && return 1
+	[[ -n $GATE ]] || TXS+=("rm|$2|")
+	wf_ln "$1" "$2"
+}
+tx_unlink() { # link
+	[[ -n $GATE ]] || TXS+=("ln|$1|$(readlink "$1")")
+	wf_rm "$1"
+}
+tx_undo() { # 1 = something could not be put back
+	local i k a b x rc=0
+	[[ -z $GATE ]] || return 1
+	((${#TXS[@]})) || return 0
+	printf '\n  %sEvery step is taken back:%s\n' "$YE" "$R"
+	for ((i = ${#TXS[@]} - 1; i >= 0; i--)); do
+		IFS='|' read -r k a b <<<"${TXS[i]}"
+		case $k in
+		put)
+			back_dir "$b"
+			WF_DIR=${a%/*} # wf_set reads the old mode and owner there
+			sum_of "$a"
+			x=$SUM
+			sum_of "$b"
+			# Not written at all (a full disk): nothing to do.
+			if [[ $x != "$SUM" || $SUM == *" 0" ]] || ! wf_there "$b"; then wf_set "$a" "$b" || rc=1; fi
+			;;
+		rm) if wf_there "$a" || [[ -L $a ]]; then wf_rm "$a" || rc=1; fi ;;
+		mv) if { wf_there "$a" || [[ -L $a ]]; } && ! wf_there "$b"; then wf_mv "$a" "${b##*/}" || rc=1; fi ;;
+		ln) [[ -L $a ]] || wf_ln "$b" "$a" || rc=1 ;;
+		esac
+	done
+	TXS=()
+	return $rc
+}
+hist() { # outcome : one line about this change (D shows them)
+	local t l
+	[[ -z $GATE && -n $TX_FILE ]] || return 0
+	site_key "$TX_FILE"
+	t=$(date '+%Y-%m-%d %H:%M:%S')
+	l="$t|$TX_ACT|$KEY|${1//[|[:cntrl:]]/ }"
+	if [[ -d $BACKUPS ]] || mkdir -p "$BACKUPS" 2>/dev/null || { [[ -n $SUDO ]] && as_root mkdir -p "$BACKUPS"; }; then
+		# shellcheck disable=SC2016
+		w_root "$BACKUPS/history.log" sh -c 'umask 022; printf "%s\n" "$2" >>"$1"
+			[ "$(wc -l <"$1")" -le 600 ] || { tail -n 400 "$1" >"$1.tmp" && mv -f "$1.tmp" "$1"; }' sh "$BACKUPS/history.log" "$l" 2>/dev/null
+	fi
+	return 0
+}
+tx_keep() { # outcome : the change stays
+	hist "$1"
+	TXS=() TX_LIVE=0
+}
+tx_stop() { # signal-number : TERM or HUP while a change is open: an untested file never stays
+	trap '' INT TERM HUP
+	((${#TXS[@]} == 0)) || { tx_undo && hist "taken back: interrupted"; }
+	trap : INT TERM HUP
+	((TX_LIVE)) && come_back
+	[[ -z ${TMPF:-} ]] || rm -f -- "$TMPF"
+	((CLI_ON)) || on_signal
+	bg_cleanup
+	exit $((128 + $1))
+}
+tx_fail() { # why : take it back and close the screen
+	local why=$1 live=$TX_LIVE
+	printf '\n  %s✖ %s%s\n' "$RE" "$why" "$R"
+	cli_done 1
+	TX_WHY=$why
+	if [[ -n $GATE ]]; then
+		term_close "nothing changed"
+	elif ! tx_undo; then
+		TX_STUCK=1
+		hist "FAILED and not all of it taken back: $why"
+		term_close "$why, and not every file could be put back: look at the screen above (copies: $BACKUPS)" "$RE"
+	else
+		hist "taken back: $why"
+		if ((live)) && ! come_back; then
+			TX_LIVE=0 TX_STUCK=1
+			term_close "$why. The old files are back, but nginx $LIVE_WHY: look at its error log now" "$RE"
+		else
+			TX_LIVE=0
+			((TX_STAY)) || term_close "nothing changed: $why" "$RE"
+		fi
+	fi
+	return 1
+}
+tx_end() { # done-text : test, offer the reload, look whether nginx took it. 0 = the change stays
+	local a w
+	if ((${#TXS[@]} == 0)) && [[ -z $GATE ]]; then
+		term_close "nothing changed"
+		return 1
+	fi
+	if [[ -z $NGINX_BIN ]]; then
 		printf '\n  %sno nginx binary — skipping the config test.%s\n' "$DI" "$R"
+		tx_keep "not tested"
+		term_close "$1 — not tested: no nginx binary" "$YE"
 		return 0
-	}
+	fi
 	printf '\n  %sTesting the config…%s\n' "$DI" "$R"
 	test_cmd
 	if ! run_read "${TC[@]}"; then
-		printf '  %sThe config test failed — nothing was reloaded. Fix it (e edit) and press R.%s\n' "$YE" "$R"
-		APPLIED="test failed — not reloaded"
-		cli_done 1 # the change is made, but it does not work yet
+		if [[ $PRE == ok ]]; then
+			tx_fail "the config test fails with this change"
+			return 1
+		fi
+		w="the config test failed before this change too"
+		[[ $PRE == failed ]] || w="the config test may not read everything here ($PRE)"
+		printf '  %s%s%s%s\n' "$YE" "$w" "${PRE_MSG:+: $PRE_MSG}" "$R"
+		if confirm_extra "  Keep the change all the same, without a reload? [y/N] "; then
+			tx_keep "kept, but the config test fails"
+			term_close "$1 — not reloaded: the config test still fails" "$YE"
+			return 0
+		fi
+		tx_fail "$w"
 		return 1
 	fi
+	if ((TX_OFF)); then
+		tx_keep "the site is off"
+		term_close "$1 — the site is off, so nothing was reloaded" "$GR"
+		return 0
+	fi
+	[[ -n $GATE ]] || { run_state "$PIDF" "$SVC" && RUNNING=$RUN NPID=$PID; }
 	if [[ $RUNNING != running ]]; then
 		printf '  %snginx is not running — start it on the SERVER sheet (t).%s\n' "$DI" "$R"
-		APPLIED="config ok"
+		tx_keep "tested; nginx does not run"
+		term_close "$1 — config ok" "$GR"
 		return 0
 	fi
+	live_conf
+	if [[ -n $LC && ! $LC -ef $CONF ]]; then
+		printf '  %sThe running nginx uses another config: %s%s\n' "$YE" "$LC" "$R"
+		tx_keep "tested; nginx runs with $LC"
+		term_close "$1 — config ok, not reloaded: nginx runs with $LC" "$YE"
+		return 0
+	fi
+	[[ -n $LC || $SVC == windows ]] || printf '  %sWhich config the running nginx uses cannot be seen from here.%s\n' "$YE" "$R"
 	ask a "  Reload nginx now? [Y/n] "
 	if [[ $a == [nN]* ]]; then
-		APPLIED="config ok — not reloaded"
+		tx_keep "tested, not reloaded"
+		term_close "$1 — config ok — not reloaded" "$GR"
 		return 0
 	fi
-	svc_cmd reload
-	if run_shown "${SC[@]}"; then APPLIED="config ok — reloaded"; else APPLIED="reload failed"; fi
+	reload_now
+	case $? in
+	0)
+		tx_keep "tested and reloaded"
+		term_close "$1 — config ok — reloaded" "$GR"
+		;;
+	2) # it runs and the test passed: an undo could leave it with the new config and the old file
+		tx_keep "tested; the reload is not confirmed"
+		term_close "$1 — config ok; the reload is $LIVE_WHY" "$YE"
+		;;
+	*)
+		tx_fail "$LIVE_WHY"
+		return 1
+		;;
+	esac
+	return 0
 }
 
-# Toast color for apply_flow's outcome.
-applied_close() { # prefix
-	case $APPLIED in
-	*failed*) term_close "$1 — $APPLIED" "$RE" ;;
-	*) term_close "$1 — $APPLIED" "$GR" ;;
-	esac
+# --- After a reload: the signal only says that it was sent. nginx that cannot open a port
+# (the test does not see that) goes on with its old workers and writes it to its error log.
+KIDS_N=""
+workers() { # -> KIDS_N, the children of the master
+	local p=$NPID
+	KIDS_N=""
+	[[ $p =~ ^[0-9]+$ && $SVC != windows ]] || return 1
+	KIDS_N=" $(if [[ -r /proc/self/stat ]]; then cat /proc/[0-9]*/stat 2>/dev/null | awk -v p="$p" '{ n = $1; sub(/^.*\) /, ""); if ($2 == p && $1 != "Z") print n }'
+	else ps -axo pid=,ppid= 2>/dev/null | awk -v p="$p" '$2 == p { print $1 }'; fi | tr '\n' ' ')"
+	[[ $KIDS_N == *[0-9]* ]]
+}
+err_size() { # -> ES, the bytes of the main error log ("" = not a file we can read)
+	ES=""
+	[[ -n $ERRLOG && -f $ERRLOG ]] && read -r ES _ <<<"$(r_root "$ERRLOG" wc -c "$ERRLOG" 2>/dev/null)"
+	[[ $ES =~ ^[0-9]+$ ]] || ES=""
+}
+reload_now() { # 0 = nginx took the config, 1 = it did not, 2 = not confirmed ; LIVE_WHY
+	local old i k l from
+	LIVE_WHY="the reload failed"
+	svc_cmd reload
+	if [[ -n $GATE ]]; then
+		run_shown "${SC[@]}"
+		return 0
+	fi
+	workers
+	old=$KIDS_N
+	err_size
+	from=$ES
+	TX_LIVE=1 # from here on a signal has to bring it back
+	run_shown "${SC[@]}" || return 1
+	[[ $old == *[0-9]* ]] || return 0 # nothing to compare with
+	for ((i = 0; i < 10; i++)); do
+		sleep 1
+		workers
+		for k in $KIDS_N; do [[ $old == *" $k "* ]] || return 0; done
+		[[ -n $from ]] || continue
+		err_size
+		((${ES:-0} > from)) || continue
+		k=$(r_root "$ERRLOG" tail -c "+$((from + 1))" "$ERRLOG" | grep -F '[emerg]')
+		l=${k%%$'\n'*}
+		[[ -n $l ]] || continue
+		# A port that is taken is tried five times; what comes after the last try is the answer.
+		[[ $l != *"bind()"* || $k == *"still could not bind"* ]] || continue
+		ctl_clean l "${l#*\[emerg\] }"
+		LIVE_WHY="nginx refused the config at the reload: ${l#*: }"
+		return 1
+	done
+	printf '  %snginx runs, but no new worker came up within 10 seconds: it may still use the old config. See its error log.%s\n' "$YE" "$R"
+	LIVE_WHY="not confirmed (see the error log)"
+	return 2
+}
+come_back() { # after an undo : nginx has the old files again; 1 = LIVE_WHY
+	run_state "$PIDF" "$SVC"
+	RUNNING=$RUN NPID=$PID
+	if [[ $RUNNING == running ]]; then
+		reload_now
+		(($? != 1)) && return 0
+		LIVE_WHY="refused them"
+		return 1
+	fi
+	LIVE_WHY="DOES NOT RUN"
+	svc_cmd start
+	run_shown "${SC[@]}"
+}
+live_conf() { # -> LC, the config file the running master was started with ("" = not known)
+	local a p=""
+	LC=""
+	[[ $NPID =~ ^[0-9]+$ && $SVC != windows ]] || return 0
+	if [[ -r /proc/$NPID/cmdline ]]; then a=$(tr '\000' ' ' <"/proc/$NPID/cmdline"); else a=$(ps -o args= -p "$NPID" 2>/dev/null); fi
+	[[ $a == *"master process "* ]] || return 0
+	a=" ${a#*master process } "
+	[[ $a =~ [[:space:]]-p[[:space:]]*([^[:space:]]+) ]] && p=${BASH_REMATCH[1]}
+	LC=$DCONF
+	[[ $a =~ [[:space:]]-c[[:space:]]*([^[:space:]]+) ]] && LC=${BASH_REMATCH[1]}
+	[[ -z $LC || $LC == /* ]] || LC="${p:-$PREFIX}/$LC"
+}
+
+clean() { LC_ALL=C awk "$CLEAN_AWK"; } # stdin : control characters as ?, secrets as ***
+show_diff() { # old new : "" = no such file. Without secrets
+	local tmp="" tf=""
+	bg_dir && tmp=$(mktemp "$BG_DIR/a.XXXXXX") && tf=$(mktemp "$BG_DIR/b.XXXXXX") || return 0
+	{ [[ -z $1 ]] || r_root "$1" cat -- "$1"; } 2>/dev/null | clean >"$tmp"
+	r_root "$2" cat -- "$2" 2>/dev/null | clean >"$tf"
+	if cmp -s "$tmp" "$tf"; then printf '\n  %s(only something that is shown as *** changes)%s\n\n' "$DI" "$R"; else wf_diff "$tmp" "$tf" | act_list; fi
+	rm -f -- "$tmp" "$tf"
+}
+scratch() { # file name -> tmp, a copy only we can read ("" = failed, said); "" : an empty one
+	tmp=""
+	if ! bg_dir || ! mkdir -p "$BG_DIR/edit" || ! { [[ -z $1 ]] || { wf_get "$1" && printf '%s' "$WF_OLD"; }; } >"$BG_DIR/edit/$2"; then
+		printf '  %s✖ %s could not be copied for the editor%s\n' "$RE" "$2" "$R"
+		cli_done 1
+		return 1
+	fi
+	tmp=$BG_DIR/edit/$2
+}
+may() { # file : 1 = root must not write there (said)
+	wf_may "$1" && return 0
+	toast "$WF_WHY" "$RE"
+	cli_done 1
+	return 1
 }
 
 sel_file() { # -> SF, the file behind the selection; 1 when none
@@ -1348,23 +2175,57 @@ do_edit() { # e / Enter on sites and config
 		toast "${SF##*/} links to a file that is gone — d removes the link" "$YE"
 		return
 	fi
-	term_open "Edit — ${SF##*/}"
-	edit_file "$SF"
-	case $? in
-	1)
-		printf '
-  unchanged — nothing to test.
-'
-		term_close "${SF##*/} unchanged"
+	may "$SF" || return
+	local f=$SF
+	term_open "Edit — ${f##*/}"
+	if ! scratch "$f" "${f##*/}"; then
+		term_close "could not read $f" "$RE"
 		return
-		;;
-	2)
-		term_close "not writable: ${SF##*/}" "$RE"
-		return
-		;;
-	esac
-	apply_flow
-	applied_close "${SF##*/} saved"
+	fi
+	edit_change edit "$f" "${f##*/} saved"
+}
+
+# The text in $tmp is edited, shown as a difference, written and tested. When the test fails
+# the old file is back, and the text can be corrected.
+edit_change() { # action file done-text [new: the file is not there yet]
+	local f=$2 want rc t=$tmp
+	sum_of "$f"
+	want=$SUM
+	while :; do
+		GATE_READ=1 edit_file "$t"
+		rc=$?
+		if ((rc == 2)); then
+			term_close "the editor could not be started" "$RE"
+			break
+		fi
+		if r_root "$f" cat -- "$f" | cmp -s - "$t"; then
+			printf '\n  unchanged — nothing to test.\n'
+			term_close "${f##*/} unchanged"
+			break
+		fi
+		show_diff "$f" "$t"
+		sum_of "$f"
+		if [[ $SUM != "$want" ]]; then # somebody else wrote it while the editor was open
+			cli_done 1
+			term_close "$f changed meanwhile: nothing written" "$YE"
+			break
+		fi
+		tx_begin "$1" "$f"
+		file_off "$f"
+		TX_STAY=1
+		if tx_put "$t" "$f"; then
+			tx_end "$3" && break
+		else tx_fail "$f could not be written"; fi
+		TX_STAY=0
+		[[ -z $GATE ]] && ((!TX_STUCK)) || break
+		printf '\n'
+		if ! confirm_yes "  The old file is back. Edit your text again? [y/N] "; then
+			term_close "nothing changed: $TX_WHY" "$RE"
+			break
+		fi
+	done
+	TX_STAY=0
+	rm -f -- "$t"
 }
 
 do_view() { # v
@@ -1466,7 +2327,7 @@ do_toggle() { # t : enable/disable a site, start/stop the service
 
 site_toggle() { # site index
 	local i=$1 n=${S_NAME[$1]} f=${S_PATH[$1]} st=${S_STATE[$1]} link
-	local -a cmd=()
+	local to=""
 	if [[ $st == broken ]]; then
 		toast "$n links to a file that is gone — d removes the link" "$YE"
 		return
@@ -1491,32 +2352,33 @@ site_toggle() { # site index
 				toast "sites-enabled/$n is a copy, not a link — remove it by hand" "$YE"
 				return
 			fi
-			cmd=(w_root "$link" rm -f -- "$link")
-		else
-			cmd=(w_root "$link" ln -s "$f" "$link")
 		fi
 		;;
 	*)
 		# mv would silently replace a file that already has the other name.
-		local to="$f.disabled"
+		to="$f.disabled"
 		[[ $st == enabled ]] || to=${f%.disabled}
 		if [[ -e $to || -L $to ]]; then
 			toast "${to##*/} already exists — rename or remove one of the two first" "$YE"
 			return
 		fi
-		cmd=(w_root "$f" mv -- "$f" "$to")
 		;;
 	esac
+	may "${link:-$f}" || return
 	local verb=enable
 	[[ $st == enabled ]] && verb=disable
 	if [[ $verb == enable ]]; then term_open "Enable — $n"; else term_open "Disable — $n"; fi
 	printf '\n'
-	if ! run_shown "${cmd[@]}"; then
-		term_close "could not $verb $n" "$RE"
+	tx_begin "$verb" "$f"
+	if [[ -n $to ]]; then
+		tx_move "$f" "$to"
+	elif [[ $verb == disable ]]; then
+		tx_keepcopy "$f" && tx_unlink "$link"
+	else tx_keepcopy "$f" && tx_link "$f" "$link"; fi || {
+		tx_fail "could not $verb $n"
 		return
-	fi
-	apply_flow
-	applied_close "$n ${verb}d"
+	}
+	tx_end "$n ${verb}d"
 }
 
 service_toggle() {
@@ -1677,7 +2539,7 @@ do_new() { # i : a new site from a template
 		toast "no sites folder (sites-available, conf.d, http.d, servers) — edit ${CONF##*/}" "$YE"
 		return
 	fi
-	local name names kind root up red port target file="" a tmp
+	local name names kind root up red port target file="" a tmp link
 	term_open "New site"
 	form_new
 	form_note "Written to $SITE_DIR."
@@ -1705,33 +2567,41 @@ do_new() { # i : a new site from a template
 		term_close "new site cancelled"
 		return
 	fi
-	tmp="${TMPDIR:-/tmp}/ngx-site.$$"
-	site_template "$kind" "$names" "$port" "$target" >"$tmp"
-	if ! run_shown w_root "$file" cp -- "$tmp" "$file"; then
-		rm -f -- "$tmp"
-		term_close "could not write $file" "$RE"
+	may "$file" || {
+		term_close "$WF_WHY" "$RE"
 		return
-	fi
-	rm -f -- "$tmp"
+	}
+	bg_dir && mkdir -p "$BG_DIR/edit" && tmp="$BG_DIR/edit/${file##*/}" && site_template "$kind" "$names" "$port" "$target" >"$tmp" || {
+		cli_done 1
+		term_close "no temporary file could be written" "$RE"
+		return
+	}
 	ask a "  Edit it before it is tested? [y/N] "
-	if [[ $a == [yY]* ]]; then
-		edit_file "$file"
-		printf '\n'
-	fi
+	[[ $a != [yY]* ]] || GATE_READ=1 edit_file "$tmp"
+	link=""
 	if [[ $LAYOUT == sites-available ]]; then
 		ask a "  Enable it now (link into sites-enabled)? [Y/n] "
-		if [[ $a == [nN]* ]]; then
-			term_close "$name written (disabled)" "$GR"
-			return
-		fi
-		run_shown w_root "$CD/sites-enabled/$name" ln -s "$file" "$CD/sites-enabled/$name" || {
-			term_close "written, but the link failed" "$RE"
-			return
-		}
+		[[ $a == [nN]* ]] || link="$CD/sites-enabled/$name"
 	fi
 	[[ $kind == static ]] && printf '  %sCreate %s and put an index.html there.%s\n' "$DI" "$target" "$R"
-	apply_flow
-	applied_close "$name created"
+	while :; do
+		tx_begin new "$file"
+		[[ $LAYOUT != sites-available || -n $link ]] || TX_OFF=1
+		TX_STAY=1
+		if tx_put "$tmp" "$file" && { [[ -z $link ]] || tx_link "$file" "$link"; }; then
+			tx_end "$name created" && break
+		else tx_fail "$file could not be written"; fi
+		TX_STAY=0
+		[[ -z $GATE ]] && ((!TX_STUCK)) || break
+		printf '\n'
+		if ! confirm_yes "  Nothing was left behind. Edit the text and try again? [y/N] "; then
+			term_close "$name not created: $TX_WHY" "$RE"
+			break
+		fi
+		GATE_READ=1 edit_file "$tmp"
+	done
+	TX_STAY=0
+	rm -f -- "$tmp"
 }
 
 do_remove() { # d : remove a site's file (and its sites-enabled link)
@@ -1748,12 +2618,13 @@ do_remove() { # d : remove a site's file (and its sites-enabled link)
 		return
 		;;
 	esac
+	may "$f" || return
 	term_open "Remove site — $n"
 	printf '  file : %s\n  names: %s\n\n' "$f" "${S_NAMES[$i]:--}"
 	if [[ -L $f ]]; then
 		printf '  %sOnly the link is removed — %s itself is kept.%s\n\n' "$DI" "${S_LINK[$i]:-its target}" "$R"
 	else
-		printf '  %sThe file is deleted. Keep a copy first if you may want it back.%s\n\n' "$YE" "$R"
+		printf '  %sThe file is deleted; its copy in the backups stays (U brings it back).%s\n\n' "$YE" "$R"
 	fi
 	if ! confirm_yes "  Remove $n? [y/N] "; then
 		printf '  cancelled — nothing removed.\n'
@@ -1761,30 +2632,27 @@ do_remove() { # d : remove a site's file (and its sites-enabled link)
 		return
 	fi
 	printf '\n'
-	if [[ ${S_KIND[$i]} == avail ]]; then
-		link="$CD/sites-enabled/$n"
-		if [[ -L $link ]]; then
-			run_shown w_root "$link" rm -f -- "$link" || {
-				term_close "could not remove the link" "$RE"
-				return
-			}
-		fi
+	tx_begin remove "$f"
+	link="$CD/sites-enabled/$n"
+	if [[ ${S_KIND[$i]} == avail && -L $link ]] && ! tx_unlink "$link"; then
+		tx_fail "could not remove the link"
+		return
 	fi
-	run_shown w_root "$f" rm -f -- "$f" || {
-		term_close "could not remove $n" "$RE"
+	if [[ -L $f ]]; then tx_unlink "$f"; else tx_del "$f"; fi || {
+		tx_fail "could not remove $n"
 		return
 	}
-	[[ ${S_STATE[$i]} == disabled ]] && {
+	if [[ ${S_STATE[$i]} == disabled ]]; then
+		tx_keep "the site was off"
 		term_close "$n removed" "$GR"
 		return
-	}
-	apply_flow
-	applied_close "$n removed"
+	fi
+	tx_end "$n removed"
 }
 
 # --- Site management: import, copy, rename ---------------------------------
 ok_name() { # name : 0 when it is a plain file name
-	[[ -n $1 && $1 != */* && $1 != .* && $1 != *[[:space:]]* && $1 != *\\* ]]
+	[[ -n $1 && $1 != */* && $1 != .* && $1 != *[[:space:][:cntrl:]\|]* && $1 != *\\* ]]
 }
 
 site_file() { # name -> SFN, that site's file in SITE_DIR; 1 when the name is taken
@@ -1821,19 +2689,6 @@ conf_kind() { # file -> CK: whole (an nginx.conf), server (has server blocks), n
 	return 0
 }
 
-enable_link() { # file : link a sites-available file into sites-enabled
-	local l="$CD/sites-enabled/${1##*/}"
-	run_shown w_root "$l" ln -s "$1" "$l"
-}
-
-undo_added() { # file... : remove what an import added (links first)
-	local f
-	for f in "$@"; do
-		[[ -n $f ]] && [[ -e $f || -L $f ]] || continue
-		run_shown w_root "$f" rm -f -- "$f"
-	done
-}
-
 do_import() { # I : add a config file you already have as a site
 	need_ngx || return
 	action_busy && return
@@ -1859,7 +2714,7 @@ do_import() { # I : add a config file you already have as a site
 		return
 	fi
 	printf '\n  %sconfig file%s  %s\n' "$DI" "$R" "$src"
-	if [[ ! -f $src || ! -r $src ]]; then
+	if [[ ! -f $src || ! -r $src || $src == *[[:cntrl:]\|]* ]]; then
 		printf '\n  %s%s is not a readable file — nothing imported.%s\n' "$YE" "$src" "$R"
 		term_close "not a readable file: ${src##*/}" "$YE"
 		return
@@ -1908,38 +2763,35 @@ do_import() { # I : add a config file you already have as a site
 	[[ $LAYOUT != sites-available ]] && ((! en)) && dest="$SFN.disabled"
 	[[ $LAYOUT == sites-available ]] && ((en)) && link="$CD/sites-enabled/${SFN##*/}"
 	printf '\n'
-	if [[ $how == link ]]; then
-		run_shown w_root "$dest" ln -s "$src" "$dest" || {
-			term_close "could not link $dest" "$RE"
-			return
-		}
-		printf '  %snginx must be able to read %s (and its folders).%s\n' "$DI" "$src" "$R"
-	else
-		run_shown w_root "$dest" cp -- "$src" "$dest" || {
-			term_close "could not write $dest" "$RE"
-			return
-		}
-	fi
-	if [[ -n $link ]]; then
-		enable_link "$dest" || {
-			term_close "imported, but the link failed" "$RE"
-			return
-		}
-	fi
-	if ((! en)); then
-		term_close "$name imported (disabled — t enables it)" "$GR"
+	may "$dest" || {
+		term_close "$WF_WHY" "$RE"
+		return
+	}
+	import_put "$en" && return
+	((en && !TX_STUCK)) && [[ -z $GATE ]] || {
+		term_close "nothing imported: $TX_WHY" "$RE"
+		return
+	}
+	if ! confirm_yes "  Nothing was left behind. Import it all the same, switched off? [y/N] "; then
+		term_close "import undone — the config test failed" "$YE"
 		return
 	fi
-	if apply_flow; then
-		applied_close "$name imported"
-		return
-	fi
-	if confirm_yes "  Keep it anyway (No removes what was added)? [y/N] "; then
-		term_close "$name imported — config test failed" "$RE"
-		return
-	fi
-	undo_added "$link" "$dest"
-	term_close "import undone — the config test failed" "$YE"
+	link=""
+	[[ $LAYOUT == sites-available ]] || dest="$SFN.disabled"
+	import_put 0
+}
+import_put() { # on(0/1) ; the rest from do_import
+	local rc=1
+	tx_begin import "$dest"
+	(($1)) || TX_OFF=1
+	TX_STAY=1
+	if { if [[ $how == link ]]; then tx_link "$src" "$dest"; else tx_put "$src" "$dest"; fi; } &&
+		{ [[ -z $link ]] || tx_link "$dest" "$link"; }; then
+		[[ $how == copy ]] || printf '  %snginx must be able to read %s (and its folders).%s\n' "$DI" "$src" "$R"
+		tx_end "$name imported" && rc=0
+	else tx_fail "$dest could not be made"; fi
+	TX_STAY=0
+	return $rc
 }
 
 do_copy() { # C : a site under a new name, written disabled
@@ -1950,7 +2802,7 @@ do_copy() { # C : a site under a new name, written disabled
 		return
 	}
 	sel_gi || return
-	local i=$GI n=${S_NAME[$GI]} f=${S_PATH[$GI]} name dest a
+	local i=$GI n=${S_NAME[$GI]} f=${S_PATH[$GI]} name dest a b
 	case ${S_KIND[$i]} in main)
 		toast "$n is the main config — copy its server blocks by hand" "$YE"
 		return
@@ -1979,37 +2831,50 @@ do_copy() { # C : a site under a new name, written disabled
 	dest=$SFN
 	[[ $LAYOUT != sites-available ]] && dest="$SFN.disabled"
 	printf '\n'
-	if [[ -r $f ]]; then
-		run_shown w_root "$dest" cp -- "$f" "$dest"
-	else
-		run_shown as_root cp -- "$f" "$dest"
-	fi || {
-		term_close "could not write $dest" "$RE"
+	may "$dest" || {
+		term_close "$WF_WHY" "$RE"
+		return
+	}
+	tx_begin copy "$dest"
+	if ! tx_copy "$f" "$dest"; then
+		tx_fail "could not write $dest"
+		return
+	fi
+	tx_keep "from $n, switched off"
+	[[ -z $GATE ]] || {
+		term_close "$name"
 		return
 	}
 	ask a "  Edit it now (server_name, ports)? [Y/n] "
-	if [[ $a != [nN]* ]]; then
-		edit_file "$dest"
-		printf '\n'
+	if [[ $a != [nN]* ]] && scratch "$dest" "${dest##*/}"; then
+		sum_of "$dest"
+		b=$SUM
+		GATE_READ=1 edit_file "$tmp"
+		if ! cmp -s "$tmp" "$dest"; then
+			show_diff "$dest" "$tmp"
+			sum_of "$dest"
+			tx_begin edit "$dest"
+			if [[ $b != "$SUM" ]] || ! tx_put "$tmp" "$dest"; then
+				tx_fail "$dest could not be written"
+				return
+			fi
+			tx_keep "not tested: it is off"
+		fi
+		rm -f -- "$tmp"
 	fi
 	ask a "  Enable it now? [y/N] "
 	if [[ $a != [yY]* ]]; then
 		term_close "${dest##*/} created (disabled)" "$GR"
 		return
 	fi
-	if [[ $LAYOUT == sites-available ]]; then
-		enable_link "$dest" || {
-			term_close "copied, but the link failed" "$RE"
-			return
-		}
-	else
-		run_shown w_root "$dest" mv -- "$dest" "$SFN" || {
-			term_close "copied, but enabling failed" "$RE"
-			return
-		}
-	fi
-	apply_flow
-	applied_close "$name created"
+	tx_begin enable "$dest"
+	if [[ $LAYOUT == sites-available ]]; then tx_link "$dest" "$CD/sites-enabled/${dest##*/}"; else tx_move "$dest" "$SFN"; fi || {
+		tx_fail "copied, but enabling failed"
+		return
+	}
+	TX_STAY=1
+	tx_end "$name created" || ((TX_STUCK)) || term_close "${dest##*/} is there, but off: $TX_WHY" "$RE"
+	TX_STAY=0
 }
 
 do_rename() { # n : rename a site's file (its sites-enabled link follows)
@@ -2056,23 +2921,911 @@ do_rename() { # n : rename a site's file (its sites-enabled link follows)
 	dest=$SFN
 	[[ $LAYOUT != sites-available && $st == disabled ]] && dest="$SFN.disabled"
 	printf '\n'
-	run_shown w_root "$f" mv -- "$f" "$dest" || {
-		term_close "could not rename $n" "$RE"
+	may "$f" || {
+		term_close "$WF_WHY" "$RE"
 		return
 	}
-	if [[ ${S_KIND[$i]} == avail && $st == enabled ]]; then
-		new="$CD/sites-enabled/${dest##*/}"
-		if ! run_shown w_root "$old" rm -f -- "$old" || ! run_shown w_root "$new" ln -s "$dest" "$new"; then
-			term_close "renamed, but relinking failed — check sites-enabled" "$RE"
-			return
-		fi
+	tx_begin rename "$dest"
+	new="$CD/sites-enabled/${dest##*/}"
+	if ! tx_move "$f" "$dest" ||
+		{ [[ ${S_KIND[$i]} == avail && $st == enabled ]] && ! { tx_unlink "$old" && tx_link "$dest" "$new"; }; }; then
+		tx_fail "could not rename $n"
+		return
 	fi
 	if [[ $st != enabled ]]; then
+		tx_keep "was $n"
 		term_close "$n renamed to ${dest##*/}" "$GR"
 		return
 	fi
-	apply_flow
-	applied_close "$n renamed to ${dest##*/}"
+	tx_end "$n renamed to ${dest##*/}"
+}
+
+# --- NGX-1, NGX-9: the copies of a file, U and D -------------------------------------
+copies_of() { # file -> CP, its copies in the backups, newest first ; 1 = none
+	local n
+	CP=()
+	back_dir "$1"
+	while IFS= read -r n; do [[ -n $n ]] && CP+=("$WF_DIR/${n#* }"); done < <(
+		for n in "$WF_DIR"/*; do [[ -f $n ]] && stamp_of "$n" && printf '%s %s\n' "$STAMP" "${n##*/}"; done | LC_ALL=C sort -r
+	)
+	((${#CP[@]}))
+}
+stamp_of() { # copy -> STAMP "20270102-101112-4711", COPY_N the file's own name ; 1 = not one of ours
+	[[ ${1##*/} =~ ^(.+)\.([0-9]{8}-[0-9]{6}-[0-9-]+)$ ]] || return 1
+	COPY_N=${BASH_REMATCH[1]} STAMP=${BASH_REMATCH[2]}
+}
+when_of() { # stamp -> WHEN "2027-01-02 10:11:12"
+	WHEN="${1:0:4}-${1:4:2}-${1:6:2} ${1:9:2}:${1:11:2}:${1:13:2}"
+}
+now_file() { # key copy -> NF, where that file is now, or was ; NEWF=1 = it is gone
+	NEWF=0
+	for NF in "$1" "$1.disabled"; do { wf_there "$NF" || [[ -L $NF ]]; } && return 0; done
+	stamp_of "$2"
+	NF=${1%/*}/$COPY_N NEWF=1
+}
+same_file() { # a b : the same bytes
+	r_root "$1" cat -- "$1" 2>/dev/null | cmp -s - <(r_root "$2" cat -- "$2" 2>/dev/null)
+}
+
+do_restore() { # U [file copy] : one of the copies this tool made
+	local f="" d n pick="" list="" key
+	need_ngx || return
+	action_busy && return
+	if [[ -z ${1:-} ]]; then
+		((SHEET <= 1)) && sel_file && f=$SF
+		if [[ -n $f ]] && copies_of "$f"; then
+			for n in "${CP[@]}"; do stamp_of "$n" && when_of "$STAMP" && list+="${list:+|}$WHEN  $KEY  (${STAMP:16})"; done
+		else # of every file, also of a removed one
+			while IFS= read -r n; do [[ -n $n ]] && list+="${list:+|}$n"; done < <(
+				for d in "$BACKUPS"/*; do
+					[[ -d $d ]] || continue
+					back_path "${d##*/}"
+					for n in "$d"/*; do [[ -f $n ]] && stamp_of "$n" && when_of "$STAMP" && printf '%s  %s  (%s)\n' "$WHEN" "$V" "${STAMP:16}"; done
+				done | LC_ALL=C sort -r | head -40
+			)
+		fi
+		if [[ -z $list ]]; then
+			toast "no backups yet: one is made before every change" "$TX"
+			return
+		fi
+		term_open "Restore a file"
+		form_new
+		form_note "Newest first: the file as it was before the change of that time. The file as it is now is backed up too."
+		form_add pick backup pick "" "the time of the change, and the file" "$list"
+		form_run Show || {
+			term_close unchanged
+			return
+		}
+		key=${pick:21}
+		n=${key##*  (}
+		key=${key%  (*}
+		back_dir "$key"
+		d=${pick:0:19}
+		d=${d//[-:]/}
+		d="${d/ /-}-${n%)}"
+		n=""
+		copies_of "$key"
+		for f in ${CP[@]+"${CP[@]}"}; do stamp_of "$f" && [[ $STAMP == "$d" ]] && n=$f; done
+	else
+		key=$1 n=$2
+		term_open "Restore — $key"
+	fi
+	if [[ -z $n ]] || ! wf_open "$n"; then
+		cli_done 1
+		term_close "nothing changed: the backup cannot be read" "$RE"
+		return
+	fi
+	now_file "$key" "$n"
+	stamp_of "$n"
+	when_of "$STAMP"
+	if ! wf_may "$NF"; then
+		rm -f -- "$TMPF"
+		cli_done 1
+		term_close "$WF_WHY" "$RE"
+		return
+	fi
+	if ((NEWF)); then
+		printf '  %s is gone; the copy of %s would put it back:\n\n' "$NF" "$WHEN"
+		clean <"$TMPF" | sed 's/^/    /' | act_list
+		printf '\n'
+	elif same_file "$NF" "$TMPF"; then
+		rm -f -- "$TMPF"
+		cli_done 0
+		term_close "${NF##*/} is the same as that copy already"
+		return
+	else
+		printf '  %s, back to the copy of %s:\n' "$NF" "$WHEN"
+		show_diff "$NF" "$TMPF"
+	fi
+	if ! confirm_yes "  Put this copy back? [y/N] "; then
+		rm -f -- "$TMPF"
+		term_close unchanged
+		return
+	fi
+	printf '\n'
+	tx_begin restore "$NF"
+	file_off "$NF"
+	if tx_put "$TMPF" "$NF"; then
+		if ((NEWF)) && [[ $NF == "$CD/sites-available/"* ]]; then
+			d="$CD/sites-enabled/${NF##*/}"
+			if [[ ! -e $d && ! -L $d ]] && confirm_extra "  Switch it on again too (link into sites-enabled)? [y/N] "; then
+				TX_OFF=0
+				tx_link "$NF" "$d" || {
+					tx_fail "the link could not be made"
+					return
+				}
+			fi
+		fi
+		tx_end "${NF##*/} is back as of $WHEN"
+	else tx_fail "$NF could not be written"; fi
+	rm -f -- "$TMPF"
+}
+file_off() { # file -> TX_OFF : does nginx read it?
+	local n=${1##*/}
+	TX_OFF=0
+	case $1 in
+	*.disabled) TX_OFF=1 ;;
+	"$CD/sites-available/"*) [[ -e $CD/sites-enabled/$n || -L $CD/sites-enabled/$n ]] || TX_OFF=1 ;;
+	esac
+}
+
+diff_text() { # file : what the last change did, and the list of changes
+	local n f=$1 i=0 a k o t
+	site_key "$f"
+	if copies_of "$f"; then
+		for n in "${CP[@]}"; do
+			same_file "$f" "$n" || break
+			i=$((i + 1))
+		done
+		if ((i < ${#CP[@]})); then
+			n=${CP[i]}
+			stamp_of "$n" && when_of "$STAMP"
+			printf '  Since the copy of %s (- then, + now):\n' "$WHEN"
+			show_diff "$n" "$f"
+		else printf '  The text is the same as in every copy (%s).\n\n' "${#CP[@]}"; fi
+	else printf '  No copy of it yet: one is made before every change.\n\n'; fi
+	printf '  Changes made here, newest first:\n'
+	n=0
+	while IFS='|' read -r t a k o; do
+		[[ $k == "$KEY" ]] || continue
+		n=$((n + 1))
+		printf '    %s  %-8s %s\n' "$t" "$a" "$o"
+	done < <([[ -f $BACKUPS/history.log ]] && r_root "$BACKUPS/history.log" awk '{ l[NR] = $0 } END { for (i = NR; i; i--) print l[i] }' "$BACKUPS/history.log")
+	((n)) || printf '    none\n'
+}
+do_diff() { # D
+	need_ngx || return
+	action_busy && return
+	((SHEET <= 1)) || {
+		not_here D "the difference to the last backup works on sites and config files"
+		return
+	}
+	sel_file || return
+	[[ -e $SF ]] || {
+		toast "${SF##*/} links to a file that is gone" "$YE"
+		return
+	}
+	term_open "Changes — $SF"
+	# Not in the viewer's subshell: show_diff needs the screen's temporary folder.
+	bg_dir
+	page diff_text "$SF"
+	cli_done 0
+	term_close
+}
+
+# --- What nginx -T says: for the scan, the certificate, the test and the lint ---------
+conf_files() { # [as_root] : the config with its includes in the form of nginx -T, from the files
+	local -a next=("$CONF") all=()
+	local seen=$'\n' f n=0 g pat rd=""
+	[[ ${1:-} == as_root ]] && rd=as_root
+	while ((${#next[@]} && n < 12)); do
+		n=$((n + 1))
+		all=()
+		for f in "${next[@]}"; do
+			[[ $seen == *$'\n'"$f"$'\n'* ]] && continue
+			seen+="$f"$'\n'
+			if [[ -d $f || ( ! -e $f && ! -L $f ) ]]; then continue; fi
+			if [[ -r $f || -n $rd ]]; then all+=("$f"); else printf '# unread file %s\n' "$f"; fi
+		done
+		next=()
+		((${#all[@]})) || break
+		$rd awk 'FNR == 1 { printf "\n# configuration file %s:\n", FILENAME } { print }' "${all[@]}" 2>/dev/null
+		while IFS= read -r pat; do
+			[[ $pat == /* || $pat == [A-Za-z]:* ]] || pat=$CD/$pat
+			while [[ $pat == *//* ]]; do pat=${pat//\/\//\/}; done
+			if [[ $pat != *[\*\?[]* ]]; then
+				next+=("$pat")
+				continue
+			fi
+			g=${pat%/*}
+			if [[ $g != *[\*\?[]* && -d $g && ! ( -r $g && -x $g ) ]]; then
+				printf '# unread file %s\n' "$g"
+				continue
+			fi
+			local IFS=
+			for f in $pat; do [[ -e $f || -L $f ]] && next+=("$f"); done
+			unset IFS
+		done < <($rd awk '{ sub(/^[ \t]*#.*/, ""); gsub(/["\047\r]/, ""); gsub(/[;{}]/, "\n"); n = split($0, a, "\n"); for (i = 1; i <= n; i++) if (match(a[i], /^[ \t]*include[ \t]+/)) { s = substr(a[i], RLENGTH + 1); sub(/[ \t]+$/, "", s); print s } }' "${all[@]}" 2>/dev/null)
+	done
+}
+conf_tree() { # root(0/1) [extra file] -> TREE, the lines of TREE_AWK ; SEEN = nginx | files
+	local d="" su=0 x=${2:-} nc="" rd=""
+	((${EUID:-1} == 0)) || [[ -n $SUDO || $SVC == windows ]] && su=1
+	(($1)) && [[ -n $SUDO && $TEST != ok && $SVC != brew ]] && rd=as_root
+	ngx_cmd
+	SEEN=nginx
+	[[ -n $NGINX_BIN ]] && d=$($rd "${NC[@]}" -T 2>/dev/null)
+	if [[ $d != *"# configuration file "* ]]; then # 1.9.1 and older, a failing test, no right to read a key
+		SEEN=files
+		d=$(conf_files $rd)
+	fi
+	if [[ -n $x && $d != *"# configuration file $x:"* ]]; then
+		d+=$'\n'"# configuration file $x:"$'\n'$(r_root "$x" cat -- "$x" 2>/dev/null)
+	fi
+	[[ $SEEN == files ]] && nc=1
+	TREE=$(LC_ALL=C awk -v dir="$CD" -v nver="$NVER" -v su="$su" -v files="$nc" -v extra="$x" "$TREE_AWK" <<<"$d")
+}
+tree_site() { # engine file -> TS, the index of its site, 1 = it is none
+	local i
+	for ((i = 0; i < ${#S_PATH[@]}; i++)); do
+		[[ ${S_PATH[i]} == "$1" || $CD/sites-enabled/${S_NAME[i]} == "$1" ]] && TS=$i && return 0
+	done
+	TS=""
+	return 1
+}
+
+# --- Certificates --------------------------------------------------------------------
+x509_date() { # "Jan  2 03:04:05 2027 GMT" -> XD, days since 1970 ; 1 = no date
+	local m d t y k="JanFebMarAprMayJunJulAugSepOctNovDec"
+	read -r m d t y _ <<<"$1"
+	[[ ${#m} == 3 && $k == *"$m"* && $d =~ ^[0-9]{1,2}$ && $y =~ ^[0-9]{4}$ ]] && declare -F dt_civil >/dev/null || return 1
+	k=${k%%"$m"*}
+	dt_civil "$y" "$((${#k} / 3 + 1))" "$d"
+	XD=$CIV
+}
+cert_look() { # root(0/1) file -> CS: ok | soon | late | expired | future | missing | no access | not readable ; CDAYS, CTEXT
+	local rd="" l now y m d
+	CS="" CDAYS="" CTEXT=""
+	if [[ ! -r $2 ]]; then
+		if (($1)) && [[ -n $SUDO ]] && as_root test -e "$2" 2>/dev/null; then
+			rd=as_root
+		elif [[ -e $2 || ( ! -x ${2%/*} && -d ${2%/*} ) ]] || ! way_seen "$2"; then
+			CS="no access"
+			return
+		else
+			CS=missing
+			return
+		fi
+	fi
+	command -v openssl >/dev/null 2>&1 || return 0
+	CS="not readable"
+	CTEXT=$($rd openssl x509 -noout -text -in "$2" 2>/dev/null </dev/null) || return 0
+	while IFS= read -r l; do
+		case $l in
+		*"Not After"*) x509_date "${l#*: }" && CDAYS=$XD ;;
+		*"Not Before"*) x509_date "${l#*: }" && y=$XD ;;
+		esac
+	done <<<"$CTEXT"
+	CS=ok
+	[[ -n $CDAYS ]] || return 0
+	l=$y
+	read -r y m d <<<"$(date -u '+%Y %m %d')"
+	dt_civil "$y" "$m" "$d"
+	now=$CIV
+	CDAYS=$((CDAYS - now))
+	if ((CDAYS <= 0)) && ! $rd openssl x509 -noout -checkend 0 -in "$2" >/dev/null 2>&1 </dev/null; then
+		CS=expired
+	elif [[ -n $l ]] && ((l > now)); then
+		CS=future
+	elif ((CDAYS <= SSL_C)); then
+		CS=late
+	elif ((CDAYS <= SSL_W)); then CS=soon; fi
+}
+way_seen() { # path : 0 = its folders can be looked into, so "not there" is true
+	local p=${1%/*}
+	while [[ -n $p && ! -e $p ]]; do p=${p%/*}; done
+	[[ -x ${p:-/} ]]
+}
+cert_word() { # state days -> CW, CWC (g y r d)
+	CWC=g CW="$2 days left"
+	[[ -n $2 ]] || CW="expiry unknown"
+	case $1 in
+	soon) CWC=y ;;
+	late) CWC=r ;;
+	expired) CW="expired $((-$2)) days ago" CWC=r ;;
+	future) CW="not valid yet" CWC=r ;;
+	missing) CW="the file is missing" CWC=r ;;
+	"no access") CW="only root can read it" CWC=d ;;
+	"not readable") CW="no certificate in that file" CWC=r ;;
+	"") CW="not looked at (openssl is missing)" CWC=d ;;
+	esac
+}
+cert_sans() { # CTEXT -> SANS, its names
+	local l next=0
+	SANS=""
+	while IFS= read -r l; do
+		if ((next)); then
+			l=${l//DNS:/}
+			SANS=${l//[, ]/ }
+			break
+		fi
+		[[ $l == *"Subject Alternative Name"* ]] && next=1
+	done <<<"$CTEXT"
+	read -r -a SANA <<<"$SANS"
+	SANS=${SANA[*]-}
+}
+covers() { # name : is it in SANS? A "*" stands for one label ; .x is x and *.x
+	local n=$1 s
+	[[ $n == .* ]] && { covers "${n#.}" && covers "*$n" && return 0 || return 1; }
+	for s in ${SANA[@]+"${SANA[@]}"}; do
+		shopt -s nocasematch
+		if [[ "$s" == "$n" ]] || [[ $s == \*.* && $n != \*.* && $n == *.* && "${n#*.}" == "${s#\*.}" ]]; then
+			shopt -u nocasematch
+			return 0
+		fi
+		shopt -u nocasematch
+	done
+	return 1
+}
+
+# The certificates the ssl tool manages (tools/ssl/AGENTS.md): certbot's renewal files,
+# and what acme.sh installed (its own folder is not for other programs, acme.sh says).
+certs_list() { # -> CL_N CL_C CL_K CL_E ; CL_NOTE
+	local f l c k v le=${CERTBOT_DIR:-/etc/letsencrypt} ac=${ACME_HOME:-${LE_WORKING_DIR:-${HOME:-}/.acme.sh}}
+	CL_N=() CL_C=() CL_K=() CL_E=() CL_NOTE=""
+	while IFS= read -r f; do
+		[[ $f == *.conf ]] || continue
+		c="" k=""
+		while IFS= read -r l; do
+			case $l in "fullchain = "*) c=${l#*= } ;; "privkey = "*) k=${l#*= } ;; "["*) break ;; esac
+		done < <(r_root "$le/renewal/$f" cat -- "$le/renewal/$f" 2>/dev/null)
+		f=${f%.conf}
+		[[ -n $c ]] || c=$le/live/$f/fullchain.pem
+		[[ -n $k ]] || k=$le/live/$f/privkey.pem
+		CL_N+=("$f") CL_C+=("$c") CL_K+=("$k") CL_E+=(certbot)
+	done < <([[ -d $le/renewal ]] && r_root "$le/renewal" ls -1 "$le/renewal" 2>/dev/null)
+	for f in "$ac"/*/*.conf; do
+		[[ -r $f ]] || continue
+		v=${f%/*}
+		v=${v##*/}
+		[[ ${v%_ecc}.conf == "${f##*/}" ]] || continue
+		c="" k=""
+		while IFS= read -r l; do
+			l=${l//\'/}
+			case $l in Le_RealFullChainPath=*) c=${l#*=} ;; Le_RealKeyPath=*) k=${l#*=} ;; esac
+		done <"$f"
+		if [[ -n $c && -n $k ]]; then
+			CL_N+=("${v%_ecc}") CL_C+=("$c") CL_K+=("$k")
+			if [[ $v == *_ecc ]]; then CL_E+=("acme.sh ecc"); else CL_E+=("acme.sh"); fi
+		else CL_NOTE+="${CL_NOTE:+, }${v%_ecc}"; fi
+	done
+	[[ -z $CL_NOTE ]] || CL_NOTE="Not installed for a server yet, so not offered (ssl tool, I): $CL_NOTE"
+	((${#CL_N[@]}))
+}
+cert_fits() { # index names : 0 = nginx can use it for these names ; WHY
+	local c=${CL_C[$1]} k=${CL_K[$1]} n a b miss="" u="" rd=""
+	WHY=""
+	local LC_ALL=C
+	[[ $c =~ ^([A-Za-z]:)?/[A-Za-z0-9._@+/-]+$ && $k =~ ^([A-Za-z]:)?/[A-Za-z0-9._@+/-]+$ ]] || {
+		WHY="its path holds characters this tool does not write into a config"
+		return 1
+	}
+	command -v openssl >/dev/null 2>&1 || {
+		WHY="openssl is missing: the certificate cannot be checked"
+		return 1
+	}
+	cert_look 1 "$c"
+	case $CS in
+	ok | soon | late) ;;
+	*)
+		cert_word "$CS" "$CDAYS"
+		WHY="$c: $CW"
+		return 1
+		;;
+	esac
+	cert_sans
+	set -f # *.example.com is a name here
+	for n in $2; do covers "$n" || miss+="${miss:+, }$n"; done
+	set +f
+	[[ -z $miss ]] || {
+		WHY="it is not for $miss (it is for ${SANS:-no name})"
+		return 1
+	}
+	[[ -r $c ]] || rd=as_root
+	a=$($rd openssl x509 -noout -pubkey -in "$c" 2>/dev/null </dev/null)
+	rd=""
+	[[ -r $k ]] || rd=as_root
+	$rd test -f "$k" 2>/dev/null || {
+		WHY="its key $k is missing"
+		return 1
+	}
+	b=$($rd openssl pkey -pubout -passin pass: -in "$k" 2>/dev/null </dev/null)
+	[[ -n $b ]] || {
+		WHY="its key $k cannot be read (a passphrase?)"
+		return 1
+	}
+	[[ $a == "$b" ]] || {
+		WHY="the key $k does not belong to the certificate"
+		return 1
+	}
+	# The master reads both files. As root it can; under another account they must be open to it.
+	[[ $NPID =~ ^[0-9]+$ && -r /proc/$NPID/status ]] && while read -r n a b _; do [[ $n == Uid: ]] && u=$b; done <"/proc/$NPID/status"
+	if [[ -n $u && $u != 0 ]]; then
+		if [[ $u == "${EUID:-}" ]]; then
+			[[ -r $c && -r $k ]] || WHY="nginx runs as user $u, who cannot read it"
+		elif [[ -n $SUDO ]]; then
+			as_root -u "#$u" test -r "$c" 2>/dev/null && as_root -u "#$u" test -r "$k" 2>/dev/null || WHY="nginx runs as user $u, who cannot read it"
+		else WHY="nginx runs as user $u: whether it can read the key cannot be seen from here"; fi
+	fi
+	[[ -z $WHY ]]
+}
+http2_way() { # -> H2W: new (http2 on;), old (a word of listen), "" (not built in)
+	local a b c _ v
+	H2W=""
+	v=$("$NGINX_BIN" -V 2>&1)
+	[[ $v == *--with-http_v2_module* ]] || return 0
+	H2W=old
+	IFS=. read -r a b c _ <<<"${NVER%%[!0-9.]*}"
+	[[ $a =~ ^[0-9]+$ && $b =~ ^[0-9]+$ ]] || return 0
+	c=${c:-0}
+	((a > 1 || (a == 1 && (b > 25 || (b == 25 && c >= 1))))) && H2W=new
+	return 0
+}
+https_lines() { # listen-addresses implicit(0/1) has443(0/1) certificate key name http2(y/n) redirect(y/n) : the lines to add
+	local a o="" i=$ND
+	[[ $3 == 0 && $7 == y && $H2W == old ]] && o=" http2"
+	printf '%s# toolbox: HTTPS with the certificate %s\n' "$i" "$6"
+	(($2)) && printf '%slisten 80;\n' "$i" # without any listen line it was port 80: that has to stay
+	for a in $1; do
+		a=${a%:*}
+		if [[ $a == \* ]]; then a=443; else a=$a:443; fi
+		printf '%slisten %s ssl%s;\n' "$i" "$a" "$o"
+	done
+	[[ $7 == y && $H2W == new ]] && printf '%shttp2 on;\n' "$i"
+	printf '%sssl_certificate %s;\n%sssl_certificate_key %s;\n' "$i" "$4" "$i" "$5"
+	[[ $8 == y ]] || return 0
+	printf '%s# toolbox: HTTP goes to HTTPS, but not the request that renews the certificate\n' "$i"
+	# shellcheck disable=SC2016
+	printf '%sset $toolbox_https $scheme;\n%sif ($uri ~ "^/\\.well-known/acme-challenge/") { set $toolbox_https ok; }\n%sif ($toolbox_https = http) { return 301 https://$host$request_uri; }\n' "$i" "$i" "$i"
+}
+put_lines() { # text-file file line column : the file with the text behind the "{" that stands there ; 1 = it does not
+	local at
+	# The place in bytes; the rest of that line stays on it when it is empty or a comment.
+	at=$(LC_ALL=C awk -v l="$3" -v c="$4" '
+		NR < l { n += length($0) + 1; next }
+		substr($0, c, 1) != "{" { exit 1 }
+		{ r = substr($0, c + 1); cr = r ~ /\r$/; if (r ~ /^[ \t\r]*(#.*)?$/) print n + length($0) + 1, 1, cr + 0; else print n + c, 0, 0; exit }' "$2") || return 1
+	[[ -n $at ]] || return 1
+	# shellcheck disable=SC2086
+	set -- "$1" "$2" $at
+	head -c "$3" "$2"
+	(($4)) || printf '\n'
+	if (($5)); then awk '{ printf "%s\r\n", $0 }' "$1"; else cat -- "$1"; fi
+	tail -c "+$(($3 + 1))" "$2"
+}
+open_443() { # does something answer on port 443 of this machine?
+	(ut_tmo 3 bash -c ': </dev/tcp/127.0.0.1/443') >/dev/null 2>&1
+}
+
+attach_find() { # site index -> AT_F AT_L AT_C (file, line and column of its "{"), AT_NAMES AT_ON AT_IMP ; 1 = WHY
+	local i=$1 f=${S_PATH[$1]} a b c d e g n=0 x="" srv="" fs=$'\034' all=" " mine=" "
+	WHY="" AT_ON="" AT_443=0 AT_IMP=0
+	case ${S_KIND[i]} in main)
+		WHY="the server blocks stand in ${CONF##*/} itself: move the site to a file of its own first"
+		return 1
+		;;
+	esac
+	a="$CD/sites-enabled/${S_NAME[i]}"
+	if [[ ${S_KIND[i]} == avail && -e $a && ! $a -ef $f ]]; then
+		WHY="sites-enabled/${S_NAME[i]} is a copy, not a link: nginx reads that one"
+		return 1
+	fi
+	[[ ${S_STATE[i]} == disabled ]] && x=$f
+	conf_tree 1 "$x"
+	while IFS=$fs read -r a b c d e g; do
+		case $a in
+		X)
+			WHY="a part of the config cannot be read: $b"
+			return 1
+			;;
+		A)
+			tree_site "$c" && [[ $TS == "$i" ]] || continue
+			n=$((n + 1))
+			srv=$b AT_L=$d AT_C=$e WHY=$g
+			;;
+		esac
+	done <<<"$TREE"
+	if ((n != 1)); then
+		WHY="$n server blocks in the file: which one is meant is not clear. Edit it by hand (e)"
+		((n)) || WHY="no server block of this file is in the config that nginx reads"
+		return 1
+	fi
+	[[ -z $WHY ]] || return 1
+	AT_F=$f
+	while IFS=$fs read -r a b c d e g; do
+		case $a in
+		V) [[ $b == "$srv" ]] && AT_NAMES=$e AT_IMP=$g ;;
+		N)
+			[[ $b == "$srv" ]] && { [[ " $AT_ON " == *" $c "* ]] || [[ " $AT_ON" == *" ${c%:*}:"* ]] || AT_ON+="${AT_ON:+ }$c"; }
+			[[ $c == *:443 ]] && AT_443=1 all+="${c%:*} "
+			;;
+		esac
+	done <<<"$TREE"
+	# An address of its own wins over "*": whoever listens there gets every request for it, so
+	# the two must not be mixed by a line this tool adds.
+	set -f
+	for a in $AT_ON; do mine+="${a%:*} "; done
+	for a in $mine; do
+		[[ $all == *" $a "* ]] && continue
+		b="*"
+		[[ $a == \[* ]] && b="[::]"
+		if [[ $a != "$b" ]]; then
+			[[ $all == *" $b "* ]] && WHY="it listens on $a only, and other sites have HTTPS on $b: with a 443 line for $a they would get no request there any more"
+			continue
+		fi
+		for c in $all; do
+			case $c in "*" | "[::]") continue ;; \[*) [[ $b == "[::]" ]] || continue ;; *) [[ $b == "*" ]] || continue ;; esac
+			[[ $mine == *" $c "* ]] || WHY="another site has HTTPS on the address $c alone: requests to it would never reach this site"
+		done
+	done
+	set +f
+	[[ -z $WHY ]] || return 1
+	((AT_443)) || ! open_443 || {
+		WHY="another program answers on port 443 of this machine: nginx could not open it"
+		return 1
+	}
+}
+
+do_attach() { # A [site index, certificate name] : HTTPS for a site, with a certificate of the ssl tool
+	need_ngx || return
+	action_busy && return
+	((SHEET == 0)) || {
+		not_here A "attaching a certificate works on sites"
+		return
+	}
+	sel_gi || return
+	local i=$GI n=${S_NAME[$GI]} k pick=${1:-} list="" h2=y redir=y ok="" bad="" tmp=""
+	[[ ${S_STATE[i]} != broken ]] || {
+		toast "$n links to a file that is gone" "$YE"
+		cli_done 1
+		return
+	}
+	need_bin && may "${S_PATH[i]}" || return
+	term_open "HTTPS for $n"
+	if ! attach_find "$i"; then
+		printf '  %sThis tool cannot add HTTPS here: %s.%s\n  Nothing was changed.\n' "$YE" "$WHY" "$R"
+		cli_done 1
+		term_close "not done: $WHY" "$YE"
+		return
+	fi
+	printf '  file  : %s\n  names : %s\n  listen: %s\n\n' "$AT_F" "$AT_NAMES" "$AT_ON"
+	if ! certs_list; then
+		printf '  The ssl tool knows no certificate yet. %s\n' "$CL_NOTE"
+		cli_done 1
+		term_close "no certificate to attach: get one in the ssl tool (O)" "$YE"
+		return
+	fi
+	for ((k = 0; k < ${#CL_N[@]}; k++)); do
+		if [[ -n $pick && ${CL_N[k]} != "$pick" ]]; then continue; fi
+		if cert_fits "$k" "$AT_NAMES"; then
+			ok+=" $k"
+			list+="${list:+|}${CL_N[k]}  (${CL_E[k]}, $CDAYS days left)"
+		else bad+="  ${CL_N[k]}: $WHY"$'\n'; fi
+	done
+	[[ -z $bad ]] || printf '  %sNot for this site:%s\n%s\n' "$DI" "$R" "$bad"
+	[[ -z $CL_NOTE ]] || printf '  %s%s%s\n\n' "$DI" "$CL_NOTE" "$R"
+	if [[ -z $ok ]]; then
+		cli_done 1
+		term_close "no certificate fits ${AT_NAMES// /, }${pick:+ (asked for: $pick)}" "$YE"
+		return
+	fi
+	http2_way
+	k=${ok# }
+	k=${k%% *}
+	if ((!CLI_ON)); then
+		form_new
+		form_note "$n answers to: $AT_NAMES. HTTPS lines are added at the top of its server block; nothing else in the file changes."
+		form_add pick certificate pick "" "from the ssl tool, checked for these names" "$list"
+		form_add redir "send HTTP to HTTPS" yn y "/.well-known/acme-challenge/ stays on HTTP, so renewing goes on working"
+		[[ -n $H2W ]] && form_add h2 "HTTP/2" yn y
+		form_run Show || {
+			term_close "nothing changed"
+			return
+		}
+		for k in $ok; do [[ $pick == "${CL_N[k]}  (${CL_E[k]},"* ]] && break; done
+	fi
+	# The place again, from the file as it is now; what is shown is what is written.
+	scratch "$AT_F" "${AT_F##*/}" || {
+		term_close "could not read $AT_F" "$RE"
+		return
+	}
+	local want
+	sum_of "$AT_F"
+	want=$SUM
+	ND="    "
+	https_lines "$AT_ON" "$AT_IMP" "$AT_443" "${CL_C[k]}" "${CL_K[k]}" "${CL_N[k]}" "$h2" "$redir" >"$BG_DIR/https"
+	if ! put_lines "$BG_DIR/https" "$tmp" "$AT_L" "$AT_C" >"$tmp.new"; then
+		cli_done 1
+		term_close "nothing changed: the server block is not where nginx sees it (was the file changed just now?)" "$RE"
+		return
+	fi
+	show_diff "$tmp" "$tmp.new"
+	if ! confirm_yes "  Write this to $AT_F? [y/N] "; then
+		term_close "nothing changed"
+		return
+	fi
+	sum_of "$AT_F"
+	if [[ $SUM != "$want" ]]; then
+		cli_done 1
+		term_close "$AT_F changed meanwhile: nothing written" "$YE"
+		return
+	fi
+	printf '\n'
+	tx_begin https "$AT_F"
+	file_off "$AT_F"
+	if tx_put "$tmp.new" "$AT_F"; then tx_end "$n has HTTPS with ${CL_N[k]} (P tests it)"; else tx_fail "$AT_F could not be written"; fi
+	rm -f -- "$tmp" "$tmp.new"
+}
+
+# --- NGX-8: ask the site, here, without DNS -------------------------------------------
+host_has() { # address : 0 = it is one of this machine, 1 = it is not, or nobody can say
+	local a=$1 l
+	case $a in 127.* | ::1 | localhost) return 0 ;; esac
+	if [[ -z $ADDRS ]]; then
+		ADDRS=$({ ip -o addr show 2>/dev/null || ifconfig -a 2>/dev/null || awk '/32 host LOCAL/ { print p } { p = $2 }' /proc/net/fib_trie; } 2>/dev/null)
+		ADDRS=" ${ADDRS//[$'\n\t'\/%]/ } "
+	fi
+	l=$ADDRS
+	[[ $l == *" $a "* || $l == *":$a "* ]]
+}
+probe_where() { # host port scheme -> PW, the address on this machine that answers for it ; 1 = none, WHY
+	local a b c d e g want n hit=0 fs=$'\034' p
+	PW="" PWO=""
+	WHY="no site here has that name on port $2"
+	while IFS=$fs read -r a b c d e g; do
+		[[ $a == V ]] && want=$e && continue
+		[[ $a == N && $c == *":$2" ]] || continue
+		hit=0
+		for n in $want; do
+			case $n in
+			\"\" | _ | '~'*) continue ;;
+			.*) [[ $1 == "${n#.}" || $1 == *"$n" ]] && hit=1 ;;
+			\*.*) [[ $1 == *"${n#\*}" ]] && hit=1 ;;
+			*.\*) [[ $1 == "${n%\*}"* ]] && hit=1 ;;
+			*) [[ $1 == "$n" ]] && hit=1 ;;
+			esac
+		done
+		((hit)) || continue
+		p=${c%:*}
+		case $p in
+		\*) p=127.0.0.1 ;;
+		"[::]") p="[::1]" ;;
+		esac
+		n=${p#[}
+		if ! host_has "${n%]}"; then
+			WHY="it cannot be seen that $p is an address of this machine"
+			continue
+		fi
+		PW=$p PWO=$d WHY=""
+		[[ $p == "[::1]" ]] || return 0 # IPv4 when there is both
+	done <<<"$TREE"
+	[[ -n $PW ]]
+}
+probe_get() { # url host port address options : one request -> PC PT PV PR (code, time, version, where to), PE
+	local out rc
+	local -a c=(curl -q -sS -g --noproxy '*' --proto '=http,https' --connect-timeout 5 -m "${NGINX_PROBE_TIME:-10}" -o /dev/null -w '%{http_code}|%{time_total}|%{http_version}|%{redirect_url}')
+	[[ $2 == \[* || $2 =~ ^[0-9.]+$ ]] || c+=(--resolve "$2:$3:$4")
+	case " $5 " in *" proxy_protocol "*) c+=(--haproxy-protocol) ;; esac
+	PE="" PS=""
+	out=$("${c[@]}" --url "$1" 2>"$BG_DIR/probe.err")
+	rc=$?
+	case $rc in 35 | 51 | 58 | 60 | 77 | 83)
+		PS=$(head -1 "$BG_DIR/probe.err")
+		PS=${PS#curl: (*) }
+		((rc == 35)) || { out=$("${c[@]}" -k --url "$1" 2>"$BG_DIR/probe.err") && rc=0; }
+		;;
+	esac
+	((rc == 0)) || { PE=$(head -1 "$BG_DIR/probe.err") PE=${PE#curl: (*) }; }
+	ctl_clean PE "$PE"
+	ctl_clean PS "$PS"
+	ctl_clean out "$out"
+	IFS='|' read -r PC PT PV PR <<<"$out"
+	return $rc
+}
+probe_cert() { # host port address : one line about the certificate that is served
+	local o
+	command -v openssl >/dev/null 2>&1 && declare -F ut_tmo >/dev/null || return 0
+	o=$(ut_tmo 8 openssl s_client -connect "$3:$2" -servername "$1" </dev/null 2>/dev/null)
+	[[ $o == *"BEGIN CERTIFICATE"* ]] || return 0
+	printf '%s\n' "$o" >"$BG_DIR/probe.crt"
+	cert_look 0 "$BG_DIR/probe.crt"
+	cert_sans
+	cert_word "$CS" "$CDAYS"
+	ctl_clean SANS "$SANS"
+	printf '      certificate for %s · %s\n' "${SANS:-no name}" "$CW"
+}
+probe_url() { # url options : that address and where it leads, as long as that is here
+	local u=$1 o=$2 s h p hop=0 c
+	local LC_ALL=C
+	while ((hop < 6)); do
+		if [[ ! $u =~ ^(https?)://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(:([0-9]{1,5}))?(/.*)?$ ]]; then
+			printf '      → %s: not followed\n' "${u:0:200}"
+			return 0
+		fi
+		s=${BASH_REMATCH[1]} h=${BASH_REMATCH[2]} p=${BASH_REMATCH[4]}
+		[[ $h != *[A-Z]* ]] || h=$(printf '%s' "$h" | tr 'A-Z' 'a-z')
+		[[ -n $p ]] || { if [[ $s == https ]]; then p=443; else p=80; fi; }
+		if ((hop)) || [[ -z $PW ]]; then
+			if ! probe_where "$h" "$p"; then
+				printf '      → %s  %snot followed: %s%s\n' "${u:0:200}" "$YE" "$WHY" "$R"
+				return 0
+			fi
+			o=$PWO
+		fi
+		case $PCHAIN in *" $u "*)
+			printf '      → %s  %sin a circle%s\n' "$u" "$RE" "$R"
+			PBAD=$((PBAD + 1))
+			return 0
+			;;
+		esac
+		case $'\n'$PSEEN in *$'\n'"$u $PW"$'\n'*)
+			((hop)) && printf '      → %s (see above)\n' "$u"
+			return 0
+			;;
+		esac
+		PCHAIN+=" $u "
+		PSEEN+="$u $PW"$'\n'
+		if probe_get "$u" "$h" "$p" "$PW" "$o"; then
+			c=$GR
+			case $PC in 5*) c=$RE PBAD=$((PBAD + 1)) ;; 4*) c=$YE ;; esac
+			printf '  %s%s%s  %ss  %s  at %s%s\n' "$c" "$PC" "$R" "$PT" "${u:0:200}" "$PW" "${PV:+  HTTP/$PV}"
+		else
+			printf '  %s✖%s  %s  at %s: %s\n' "$RE" "$R" "${u:0:200}" "$PW" "$PE"
+			PBAD=$((PBAD + 1))
+			[[ $s == https ]] && probe_cert "$h" "$p" "$PW"
+			return 0
+		fi
+		if [[ $s == https ]]; then
+			[[ -z $PS ]] || { printf '      %snot trusted: %s%s\n' "$RE" "$PS" "$R" && PBAD=$((PBAD + 1)); }
+			probe_cert "$h" "$p" "$PW"
+		fi
+		[[ -n $PR && $PC == 3* ]] || return 0
+		u=$PR
+		hop=$((hop + 1))
+	done
+	printf '      %s… and on: more than 5 redirects%s\n' "$RE" "$R"
+	PBAD=$((PBAD + 1))
+}
+probe_site() { # site index : every name on every port it listens on
+	local i=$1 a b c d e g names n x p s k=0 left=0 mine=0 srv="" fs=$'\034'
+	PBAD=0 PSEEN="" PCHAIN=""
+	while IFS=$fs read -r a b c d e g; do
+		if [[ $a == V ]]; then
+			mine=0
+			tree_site "$c" && [[ $TS == "$i" ]] && mine=1 names=$e srv=$b
+			continue
+		fi
+		[[ $a == N ]] && ((mine)) && [[ $b == "$srv" ]] || continue
+		p=${c##*:}
+		case $c in
+		unix:* | */udp)
+			printf '  %s%s: not asked (only TCP)%s\n' "$DI" "$c" "$R"
+			continue
+			;;
+		esac
+		x=${c%:*}
+		case $x in \*) x=127.0.0.1 ;; "[::]") x="[::1]" ;; esac
+		n=${x#[}
+		if ! host_has "${n%]}"; then
+			printf '  %s%s: not asked, it cannot be seen that it is an address of this machine%s\n' "$YE" "$c" "$R"
+			continue
+		fi
+		s=http
+		case " $d " in *" ssl "*) s=https ;; esac
+		[[ $p == 80 && $s == http || $p == 443 && $s == https ]] && p="" || p=:$p
+		set -f
+		for n in $names; do
+			case $n in \"\" | _ | '~'* | *\** | .* | *[!a-z0-9._-]*) printf '  %s%s: a pattern or no host name, nothing to ask for%s\n' "$DI" "$n" "$R" && continue ;; esac
+			k=$((k + 1))
+			((k <= 12)) || { left=$((left + 1)) && continue; }
+			PW=$x PCHAIN=""
+			probe_url "$s://$n$p/" "$d"
+		done
+		set +f
+		if [[ -z $names || $names == _ || $names == '""' ]]; then
+			if [[ $e == 1 ]]; then
+				k=$((k + 1))
+				PW=$x PCHAIN=""
+				probe_url "$s://$x$p/" "$d"
+			else printf '  %s%s: no name, and not the default here: nothing reaches it%s\n' "$YE" "$c" "$R"; fi
+		fi
+	done <<<"$TREE"
+	((left)) && printf '  %s… and %s more, not asked%s\n' "$DI" "$left" "$R"
+	((k)) || { PBAD=1 && printf '  %sNothing could be asked.%s\n' "$YE" "$R"; }
+	return 0
+}
+do_probe() { # P
+	need_ngx || return
+	action_busy && return
+	((SHEET == 0)) || {
+		not_here P "asking a site works on the SITES sheet"
+		return
+	}
+	sel_gi || return
+	local n=${S_NAME[$GI]} i=$GI w=""
+	if [[ ${S_STATE[i]} != enabled ]]; then
+		w="$n is off: nginx does not serve it"
+	elif ! command -v curl >/dev/null 2>&1; then
+		w="curl is not installed"
+	elif [[ $RUNNING != running ]]; then w="nginx is not running"; fi
+	if [[ -n $w ]]; then
+		toast "$w" "$YE"
+		cli_done 1
+		return
+	fi
+	term_open "Ask $n, on this machine"
+	printf '  %sGET / with the name sent to nginx here: DNS is not asked, and a redirect\n  to another machine is shown, not followed.%s\n\n' "$DI" "$R"
+	live_conf
+	[[ -z $LC || $LC -ef $CONF ]] || printf '  %sThe running nginx uses another config: %s%s\n\n' "$YE" "$LC" "$R"
+	bg_dir
+	ADDRS=""
+	conf_tree 1
+	probe_site "$i"
+	printf '\n'
+	if ((PBAD)); then
+		cli_done 1
+		term_close "$n: something is wrong, see above" "$RE"
+	else
+		cli_done 0
+		term_close "$n answers" "$GR"
+	fi
+}
+
+# --- NGX-11: what nginx -t does not say -----------------------------------------------
+lint_lines() { # TREE -> "code|file|line|text" ; "X|file" = not readable
+	local a b c d e fs=$'\034'
+	while IFS=$fs read -r a b c d e; do
+		case $a in
+		W) printf '%s|%s|%s|%s\n' "$b" "$c" "$d" "$e" ;;
+		X) printf 'X|%s\n' "$b" ;;
+		R) # /static/ with "root …/static": only when that folder is really not there
+			[[ -x $e ]] && [[ ! -e $e$d ]] && printf 'alias|%s|%s|%s\n' "$b" "$c" "location $d looks for its files in $e$d, which is not there: root takes the whole address. alias, or a shorter root, is meant"
+			;;
+		esac
+	done <<<"$TREE"
+}
+do_lint() { # Enter on its row
+	need_ngx || return
+	action_busy && return
+	local a b c d n=0 lost="" list
+	term_open "Lint — what nginx -t does not say"
+	conf_tree 1
+	list=$(lint_lines)
+	while IFS='|' read -r a b c d; do
+		[[ -n $a ]] || continue
+		if [[ $a == X ]]; then
+			lost+="  $b"$'\n'
+			continue
+		fi
+		n=$((n + 1))
+		printf '  %s%s:%s%s  (%s)\n' "$B" "${b#"$CD"/}" "$c" "$R" "$a"
+		printf '%s\n' "$d" | fold -s -w $((COLS > 24 ? COLS - 8 : 72)) | sed 's/^/      /'
+		printf '\n'
+	done <<<"$list"
+	if [[ $SEEN == nginx ]]; then
+		printf '  %sRead: the whole config, as nginx -T prints it.%s\n' "$DI" "$R"
+	else printf '  %sRead: the files, by their includes (nginx -T gave nothing here).%s\n' "$DI" "$R"; fi
+	if [[ -n $lost ]]; then
+		printf '\n  %sOnly a part of the config could be read, so nothing is said about it. Missing:%s\n%s' "$YE" "$R" "$lost"
+		cli_done 3
+		term_close "not checked: a part of the config cannot be read" "$YE"
+	elif ((n)); then
+		cli_done 1
+		term_close "$n finding(s)" "$YE"
+	else
+		cli_done 0
+		term_close "nothing found" "$GR"
+	fi
 }
 
 activate() { # Enter / o / second click
@@ -2095,6 +3848,7 @@ activate() { # Enter / o / second click
 		2) do_test ;;
 		3) do_dump ;;
 		4) do_version ;;
+		5) do_lint ;;
 		esac
 		;;
 	esac
@@ -2120,6 +3874,10 @@ handle_ev() {
 	KEY:n) do_rename ;;
 	KEY:R) do_reload ;;
 	KEY:T) do_test ;;
+	KEY:A) do_attach ;;
+	KEY:P) do_probe ;;
+	KEY:D) do_diff ;;
+	KEY:U) do_restore ;;
 	KEY:O) sheet_jump "opens ssl for a site with a certificate" ;;
 	KEY:r)
 		action_busy || {
@@ -2132,8 +3890,12 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
-cli_verb() { # verb [site] : (act_cli, lib/tui.sh)
-	local v=$1 n=${2:-} i gi=-1 hits=0
+cli_verb() { # verb [site] [what] : (act_cli, lib/tui.sh)
+	local v=$1 n=${2:-} i gi=-1 hits=0 f
+	if [[ -z ${_FILES_LIB_LOADED:-} || -z ${_UT_LIB_LOADED:-} ]]; then
+		cli_bad "needs the toolbox root (lib/ two levels up)"
+		return
+	fi
 	scan_apply <<EOF
 $(scan_job)
 EOF
@@ -2146,6 +3908,7 @@ EOF
 		return
 		;;
 	reload) do_reload ;;
+	lint) do_lint ;;
 	start | stop)
 		case $v:$RUNNING in
 		start:running) cli_same "nginx is already running" ;;
@@ -2155,13 +3918,35 @@ EOF
 		esac
 		;;
 	esac
-	[[ $v == *able ]] || return 0
+	[[ -n $n ]] || return 0
 	need_ngx || return
 	for ((i = 0; i < ${#S_NAME[@]}; i++)); do [[ $n == "${S_NAME[$i]}" ]] && gi=$i hits=$((hits + 1)); done
 	if ((hits > 1)); then
 		cli_bad "$hits site files are named $n: use the tool"
+	elif ((gi < 0)) && [[ $v == restore || $v == diff ]] && f=$(cli_file "$n") && [[ -n $f ]]; then
+		if [[ $v == restore ]]; then
+			cli_restore "$f" "${3:-}"
+		elif ! wf_there "$f"; then
+			cli_bad "$f is gone (restore brings it back)"
+		else
+			SHEET=1
+			printf '\n'
+			bg_dir
+			diff_text "$f"
+			cli_done 0
+		fi
 	elif ((gi < 0)); then
 		cli_bad "no site named \"$n\" (see --list)"
+	elif [[ $v != *able ]]; then
+		SHEET=0
+		build_list
+		cli_sel "$gi" || return
+		case $v in
+		ask) do_probe ;;
+		diff) do_diff ;;
+		https) do_attach "$3" ;;
+		restore) cli_restore "${S_PATH[$gi]}" "${3:-}" ;;
+		esac
 	elif [[ ${S_STATE[$gi]} == "${v}d" ]]; then
 		cli_same "$n is already ${v}d"
 	else
@@ -2169,7 +3954,45 @@ EOF
 	fi
 }
 
+cli_file() { # name : a config file of the CONFIG sheet, or a removed one that has copies
+	local i d
+	for ((i = 0; i < ${#C_PATH[@]}; i++)); do [[ $1 == "${C_NAME[i]}" || $1 == "${C_PATH[i]}" ]] && printf '%s' "${C_PATH[i]}" && return; done
+	for d in "$BACKUPS"/*; do
+		[[ -d $d ]] || continue
+		back_path "${d##*/}"
+		[[ $V == "$1" || ${V##*/} == "$1" ]] && printf '%s' "$V" && return
+	done
+}
+cli_restore() { # file [time of the copy] : without it the newest that differs from the file
+	local n key
+	site_key "$1"
+	key=$KEY
+	copies_of "$key" || {
+		cli_bad "no backup of $key"
+		return
+	}
+	for n in "${CP[@]}"; do
+		stamp_of "$n"
+		if [[ -n $2 ]]; then
+			[[ $STAMP == "$2" || ${STAMP%-*} == "$2" ]] || continue
+		else
+			now_file "$key" "$n"
+			((NEWF)) || ! same_file "$NF" "$n" || continue
+		fi
+		do_restore "$key" "$n"
+		return
+	done
+	if [[ -z $2 ]]; then
+		cli_same "every copy of $key is the same as the file"
+		return
+	fi
+	printf 'Copies of %s:\n' "$key"
+	for n in "${CP[@]}"; do stamp_of "$n" && printf '  %s\n' "$STAMP"; done
+	cli_bad "no copy of that time"
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i k l n
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
 		printf 'nginx: --check needs lib/check.sh from the toolbox\n' >&2
 		return 3
@@ -2193,6 +4016,30 @@ EOF
 	failed) ck_add crit config "nginx -t fails: $TEST_MSG" ;;
 	*) ck_add unknown config "nginx -t could not run${TEST_MSG:+: $TEST_MSG}" ;;
 	esac
+	# Per site: its certificates, and names or blocks that get no request. What could only be
+	# better (server_tokens, old TLS, default_server, root) is for the lint, not for an alarm.
+	for ((i = 0; i < ${#S_NAME[@]}; i++)); do
+		[[ ${S_STATE[i]} == enabled ]] || continue
+		n=0
+		for ((k = 0; k < ${#T_SITE[@]}; k++)); do
+			[[ ${T_SITE[k]} == "$i" ]] || continue
+			cert_word "${T_ST[k]}" "${T_DAYS[k]}"
+			case ${T_ST[k]} in
+			soon) l=warn ;;
+			late | expired | future | missing | "not readable") l=crit ;;
+			"no access" | "") l=na ;;
+			*) continue ;;
+			esac
+			n=1
+			ck_add $l "${S_NAME[i]}" "certificate ${T_PATH[k]}: $CW"
+		done
+		for ((k = 0; k < ${#W_SITE[@]}; k++)); do
+			[[ ${W_SITE[k]} == "$i" && (${W_CODE[k]} == duplicate || ${W_CODE[k]} == unused) ]] || continue
+			n=1
+			ck_add warn "${S_NAME[i]}" "line ${W_AT[k]##*:}: ${W_TEXT[k]}"
+		done
+		((n)) || ck_add ok "${S_NAME[i]}" "nothing found"
+	done
 	ck_end
 }
 
@@ -2332,7 +4179,7 @@ EOF
 		return 1
 	fi
 	js_val nginx_version "$NVER" running "$RUNNING" config_file "$CONF" service "$SVC" test "$TEST" \
-		test_message "$TEST_MSG" layout "$LAYOUT"
+		test_message "$TEST_MSG" layout "$LAYOUT" lint_state "$LINT"
 	bl=$(blocks)
 	while IFS=$fs read -r a b; do [[ $a == X ]] && lost+="${lost:+ }$b"; done <<<"$bl"
 	js_val not_read "$lost"
@@ -2348,6 +4195,14 @@ EOF
 	done <<<"$bl"
 	js_table upstreams
 	while IFS=$fs read -r a b c d; do [[ $a == U ]] && js_row name "$c" servers "$d" state "$b"; done <<<"$bl"
+	js_table certificates # of the sites that are on
+	for ((i = 0; i < ${#T_SITE[@]}; i++)); do
+		a=""
+		[[ -z ${T_SITE[i]} ]] || a=${S_NAME[${T_SITE[i]}]}
+		js_row site "$a" file "${T_PATH[i]}" state "${T_ST[i]:-unknown}" days_left# "${T_DAYS[i]}"
+	done
+	js_table lint
+	for ((i = 0; i < ${#W_CODE[@]}; i++)); do js_row code "${W_CODE[i]}" at "${W_AT[i]}" text "${W_TEXT[i]}"; done
 	js_table config
 	for ((i = 0; i < ${#C_PATH[@]}; i++)); do
 		js_row kind "${C_KIND[$i]}" size_kb# "${C_KB[$i]}" file "${C_PATH[$i]}"
@@ -2383,6 +4238,16 @@ EOF
 		printf '  %-28s %-9s %-6s %-14s %s\n' "$n" "${S_STATE[$i]}" "$ssl" "${S_LISTEN[$i]:--}" "${S_NAMES[$i]:--}"
 	done
 
+	for ((i = 0; i < ${#T_SITE[@]}; i++)); do
+		((i)) || printf '\n  CERTIFICATES (%s)\n' "${#T_SITE[@]}"
+		cert_word "${T_ST[$i]}" "${T_DAYS[$i]}"
+		printf '  %-28s %s\n' "$CW" "${T_PATH[$i]}"
+	done
+	if ((${#W_CODE[@]})); then
+		printf '\n  LINT (%s)\n' "${#W_CODE[@]}"
+		for ((i = 0; i < ${#W_CODE[@]}; i++)); do printf '  %-10s %s\n             %s\n' "${W_CODE[$i]}" "${W_AT[$i]}" "${W_TEXT[$i]}"; done
+	elif [[ $LINT != ok ]]; then printf '\n  LINT  %s\n' "${LINT:-not run}"; fi
+
 	printf '\n  CONFIG (%s)\n' "${#C_PATH[@]}"
 	printf '  %-9s %-9s %s\n' KIND SIZE_KB FILE
 	for ((i = 0; i < ${#C_PATH[@]}; i++)); do
@@ -2400,12 +4265,12 @@ EOF
 	return 0
 }
 
-usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
+usage() { # header lines 5-21 without the leading "# " (no sed: two forks)
 	local l n=0
 	while IFS= read -r l; do
 		n=$((n + 1))
 		((n < 5)) && continue
-		((n > 20)) && break
+		((n > 21)) && break
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
@@ -2414,8 +4279,8 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 
 # --- Main -------------------------------------------------------------------
 main() {
-	if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
-		printf 'nginx: missing shared UI library: %s\n' "$TUI_LIB" >&2
+	if [[ -z ${_TUI_LIB_LOADED:-} || -z ${_FILES_LIB_LOADED:-} || -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'nginx: missing shared libraries (lib/tui.sh, files.sh, util.sh): %s\n' "$TUI_LIB" >&2
 		printf 'nginx: the TUI needs the toolbox root (lib/tui.sh two levels up).\n' >&2
 		printf 'nginx: ./cli.sh nginx --list still works without it.\n' >&2
 		exit 1
@@ -2432,7 +4297,9 @@ main() {
 	init_term
 	refresh_size
 	trap 'bg_cleanup; restore_term' EXIT
-	trap on_signal INT TERM HUP
+	trap on_signal INT
+	trap 'tx_stop 15' TERM
+	trap 'tx_stop 1' HUP
 	printf '\e[2J\e[H'
 	build_list
 	start_scan
@@ -2463,6 +4330,8 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	"") ;;
 	*)
 		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			trap 'tx_stop 15' TERM
+			trap 'tx_stop 1' HUP
 			act_cli nginx "$@"
 			exit $?
 		fi

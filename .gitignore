@@ -6,6 +6,9 @@ settings.conf
 tools/ssl/certs/
 tools/ssl/hosts.conf
 tools/ssl/paths.conf
+# ssl tool: the folders the inventory also searches.
+tools/ssl/roots.conf
+tools/ssl/roots.conf.tmp.*
 
 # ssh tool: the user's saved tunnels (hosts and ports).
 tools/ssh/tunnels.conf
@@ -89,6 +92,9 @@ tools/secrets/backups/
 
 # proxy tool: copies of the config files it changed.
 tools/proxy/backups/
+
+# nginx tool: copies of the config files it changed, and the history of changes.
+tools/nginx/backups/
 
 # metrics tool: the recorded samples.
 tools/metrics/state/

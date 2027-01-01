@@ -175,7 +175,7 @@ FNR == 1 && FILENAME != "" { UTT = UTB = "" }
 	else if (k == "firewall.exposure") {
 		z = J["proto"] "/" J["port"]
 		v = J["verdict"]
-		if (!(z in fw) || v ~ /^(open|exposed|unfiltered)$/) { fw[z] = v; fwhy[z] = J["why"] }
+		if (!(z in fw) || v ~ /^(open|exposed|unfiltered|bypass)$/) { fw[z] = v; fwhy[z] = J["why"] }
 	} else if (k == "backup.jobs") {
 		nj++; jn[nj] = J["id"]; jt[nj] = J["type"]; js[nj] = J["source"]; jr[nj] = J["last_result"]; jb[nj] = J["problem"]
 	}
@@ -336,7 +336,7 @@ function reach(i,   k, a, past) { # -> RC code, RW word, RY why
 	if (!(k in fw) && past != "") { RC = "g"; RW = "network"; RY = past; return 1 }
 	if (!(k in fw)) { RC = "d"; RW = "not known"; RY = "it listens on the network, and the firewall tool does not list it"; MISS = 1; return 0 }
 	RY = fwhy[k]
-	if (fw[k] == "blocked" && past != "") { RC = "y"; RW = "network"; RY = past ", so its block does not hold"; return 1 }
+	if (fw[k] == "blocked" && past != "" && RY !~ /DOCKER-USER|StrictForwardPorts/) { RC = "y"; RW = "network"; RY = past ", so its block does not hold"; return 1 }
 	if (fw[k] == "blocked" || fw[k] == "local") { RC = "d"; RW = "blocked"; return 0 }
 	RC = "g"; RW = "network"
 	return 1

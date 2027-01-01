@@ -344,7 +344,7 @@ cli/
 │   ├── notify.sh           nt_*: send to ntfy / Slack / Discord / Teams / webhook / mail / command (cli.sh notify, health)
 │   ├── fleet.sh            fl_*: hosts.conf, the machines and their tags (fleet; `@tag:NAME` in cli.sh)
 │   ├── pkgs.sh             pk_*: pending updates per package manager, security marks, restart needed (updates, health)
-│   ├── files.sh            wf_*: write, remove, rename or link a system file with a backup, as root only where nobody else controls the way to it; diff, list of backups (system, storage, security, proxy, apps, secrets, vm)
+│   ├── files.sh            wf_*: write, remove, rename or link a system file with a backup, as root only where nobody else controls the way to it; diff, list of backups (system, storage, security, proxy, apps, secrets, vm, nginx)
 │   ├── rows.sh             rw_*: scan rows, facts and findings; list, --list, --json, --check from them (system, storage, security, metrics, map, proxy, secrets, k8s, mail, queues, cloud)
 │   ├── report.sh          rp_*: which rows describe the machine (RP_SPEC), the report pages, the comparison (cli.sh report)
 │   ├── export.sh          ex_*: the user's settings as an archive, the allow-list EX_SPEC (cli.sh export / import)
@@ -404,7 +404,7 @@ library sit with the tool that introduced it (`lib/ports.sh` and
 
 - §5 `agents` (Agent Launcher: install, open and manage CLI coding agents): [tools/agents/AGENTS.md](tools/agents/AGENTS.md)
 - §5b `docker` (containers, images, volumes, networks, compose, disk usage): [tools/docker/AGENTS.md](tools/docker/AGENTS.md)
-- §5c `nginx` (sites, config files, logs, the nginx service): [tools/nginx/AGENTS.md](tools/nginx/AGENTS.md)
+- §5c `nginx` (sites, config files, logs, the nginx service; backups, HTTPS, probe, lint): [tools/nginx/AGENTS.md](tools/nginx/AGENTS.md)
 - §5d `ssl` (Let's Encrypt via certbot / acme.sh, wildcards (DNS API keys or manual TXT)): [tools/ssl/AGENTS.md](tools/ssl/AGENTS.md)
 - §5e `ssh` (`~/.ssh`: config hosts, key pairs, agent, `known_hosts`, tunnels): [tools/ssh/AGENTS.md](tools/ssh/AGENTS.md)
 - §5f `services` (systemd, OpenRC, launchd and Windows services): [tools/services/AGENTS.md](tools/services/AGENTS.md)

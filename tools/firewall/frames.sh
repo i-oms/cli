@@ -22,10 +22,12 @@ fr_fw_reset() {
 	VARS=""
 	T_KEY=() T_LBL=() T_VAL=() T_CODE=() T_HINT=()
 	U_ID=() U_ACT=() U_DIR=() U_PROTO=() U_PORTS=() U_SRC=() U_IF=() U_CMT=()
-	U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=()
+	U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=() U_JMP=() U_CNT=() U_SHD=() U_PAR=()
+	D_FAM=() D_PROTO=() D_IP=() D_PORT=() D_CIP=() D_CPORT=() D_NAME=() D_VERD=() D_SRC=()
+	DK_ST="" DK_VER="" DK_IPT="" DK_IPT6="" DK_DRV="" DK_NOTE="" DK_STRICT=0 IP6_ON=0 DK_IFS="" CNT_UP="" GAP6=0 MV_GRP=""
 	H_KEY=() H_HOOK=() H_POL=()
 	X_PROTO=() X_PORT=() X_ADDRS=() X_NAME=() X_PID=() X_SC=() X_LC=() X_SVCS=()
-	E_PORT=() E_PROTO=() E_NAME=() E_VERD=() E_CODE=() E_RULE=() E_LI=() E_WHY=()
+	E_PORT=() E_PROTO=() E_NAME=() E_VERD=() E_CODE=() E_RULE=() E_LI=() E_WHY=() E_DK=()
 	S_KEY=() S_LBL=() S_VAL=() S_CODE=() S_HINT=() S_WORD=()
 	PR_NAME=() PR_DESC=() PR_RULES=() PR_OWN=() PR_HAVE=() PR_TOT=()
 	K_FILE=()
@@ -139,12 +141,51 @@ EOF
 	return 0
 }
 
+# iptables with Docker, IPv4 and IPv6 apart: a published port past the rules (8080), one
+# that DOCKER-USER stops (9000-9002) or limits to a source (8090), one on loopback, a
+# deny behind the allow that covers it, a deny without its IPv6 twin, counters.
+fr_fw_docker() {
+	fr_fw_reset
+	scan_apply <<'EOF'
+B|iptables|ufw nft iptables|1|/usr/sbin/iptables
+I|1|eth0|378592
+S|always||||
+Q|INPUT|deny
+Q|OUTPUT|allow
+U|4 INPUT 1|allow|in|any||any|lo||1|0|INPUT|0|1||-A INPUT -i lo -j ACCEPT|||0||981
+U|4 INPUT 2|allow|in|tcp|22|any|||1|0|INPUT|0|1||-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT|||0||4120
+U|4 INPUT 3|deny|in|tcp|22|10.1.0.0/16|||1|0|INPUT|0|1||-A INPUT -s 10.1.0.0/16 -p tcp -m tcp --dport 22 -j DROP|||0||0
+U|4 INPUT 4|deny|in|tcp|8888|any|||1|0|INPUT|0|1||-A INPUT -p tcp -m tcp --dport 8888 -j DROP|||0||0
+U|4 DOCKER-USER 1|deny|docker|tcp|9000-9002|any|||1|0|DOCKER-USER|0|0||-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 9000:9002 --ctdir ORIGINAL -j DROP|||0||3
+U|4 DOCKER-USER 2|deny|docker|tcp|8090|!192.168.1.20/32||office only|1|0|DOCKER-USER|0|0||-A DOCKER-USER ! -s 192.168.1.20/32 -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8090 --ctdir ORIGINAL -j DROP|||1||0
+U|4 DOCKER-USER 3|allow|docker|any||any|||1|0|DOCKER-USER|1|0||-A DOCKER-USER -j RETURN|||0||240
+Q|INPUT6|allow
+Q|OUTPUT6|allow
+T|persist|Saved for boot|not saved|d|Enter saves the live rules for the next boot
+O|on0|29.10.2|/usr/sbin/iptables|/usr/sbin/ip6tables|iptables|
+D|4|tcp||8080|172.18.0.2|80|web|open|
+D|6|tcp||8080|fd03:9b9c:847c::2|80|web|open|
+D|4|tcp||8090|172.19.0.2|80|a-container-with-a-rather-long-name-1|closed|192.168.1.20/32
+D|4|udp|127.0.0.1|53|172.18.0.3|53|resolver|local|
+D|4|tcp||9000|172.18.0.3|9000|minio|closed|
+P|22
+L|tcp|4|0.0.0.0|22|900|sshd|root
+L|tcp|4|0.0.0.0|8080|330|docker-proxy|root
+L|tcp|6|::|8080|336|docker-proxy|root
+L|udp|4|127.0.0.1|53|585|docker-proxy|root
+EOF
+	load_presets
+	rebuild
+	return 0
+}
+
 frames_states() {
 	printf '%s\n' status rules exposure presets search noresults help settings \
 		pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' rulelimit ruledb rulecatch ruledis expopub expoidle \
-		presetweb presetpart presetno sshrisk winfw macfw nftstatus nftrule end
+		presetweb presetpart presetno sshrisk winfw macfw nftstatus nftrule \
+		dkstatus dkrule dkshadow dkgap dkbypass dkclosed end
 }
 
 frames_deep() {
@@ -217,7 +258,7 @@ frames_apply() { # STATE
 	empty)
 		SHEET=1
 		U_ID=() U_ACT=() U_DIR=() U_PROTO=() U_PORTS=() U_SRC=() U_IF=() U_CMT=()
-		U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=()
+		U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=() U_JMP=() U_CNT=() U_SHD=() U_PAR=()
 		build_presets
 		;;
 	toast)
@@ -261,6 +302,18 @@ frames_apply() { # STATE
 		SHEET=1
 		fr_fw_nft
 		;;
+	dkstatus)
+		SHEET=0
+		fr_fw_docker
+		;;
+	dkrule | dkshadow | dkgap)
+		SHEET=1
+		fr_fw_docker
+		;;
+	dkbypass | dkclosed)
+		SHEET=2
+		fr_fw_docker
+		;;
 	end) SHEET=3 ;;
 	esac
 
@@ -279,6 +332,11 @@ frames_apply() { # STATE
 	sshrisk) fr_fw_pick 6 ;;
 	winfw) fr_fw_pick 0 ;;
 	nftrule) fr_fw_pick 2 ;;
+	dkshadow) fr_fw_pick 2 ;;
+	dkgap) fr_fw_pick 3 ;;
+	dkrule) fr_fw_pick 5 ;;
+	dkbypass) fr_fw_pick 1 ;;
+	dkclosed) fr_fw_pick 3 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))

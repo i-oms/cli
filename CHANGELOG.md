@@ -9,6 +9,46 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`ssl` inventory:** sheet 4 lists every certificate certbot and acme.sh do not hold, with days
+  left, whether its key belongs to it, and the nginx, Apache, HAProxy, Caddy or Traefik
+  configuration that uses it. `i` adds a folder to search.
+- **`ssl` inspect** (`v`, `V`, `ssl inspect FILE-OR-HOST:PORT [KEY]`): chain order, names, issuer,
+  key, signature and expiry of any PEM, DER or PFX file without a password; for a server also trust,
+  OCSP stapling and the TLS versions it takes.
+- **`ssl` chain repair** (`ssl fix-chain FILE [NEW-FILE]`): writes the certificates in the right
+  order to a new file and says when an intermediate is missing.
+- **`ssl` renewal history** (`L`): past renewals and the reason of a failure from the logs of
+  certbot and acme.sh, and the next date. `--check` warns when the last renewal failed, and is
+  critical when a configured certificate is missing, expired or has the wrong key.
+- **`ssl` revoke and delete** show names, serial, expiry and who still uses the certificate first,
+  and delete now wants the name typed too.
+- **`firewall` and Docker:** ports that Docker publishes past the firewall are marked `bypass`, with
+  the container's name. `Enter` closes such a port or lets one address in; the rules in
+  `DOCKER-USER` are listed, added, edited, moved and deleted like the others.
+- **`firewall` rule order:** `K` / `J` move a rule up or down (ufw, nftables, iptables,
+  `DOCKER-USER`), with the lockout protection and the undo timer. A rule an earlier one covers is
+  marked "never reached".
+- **`firewall` and IPv6:** a rule that exists for one IP version only is marked when the other one
+  does something else, and so is an IPv6 policy that lets everything in.
+- **`firewall` counters:** packets per rule for ufw, iptables and pf too, and "never matched".
+- **`firewall --check`** warns about Docker ports past the rules, IPv6 open where IPv4 is closed,
+  and a deny that never works.
+- **`firewall --list --json`:** new `docker`, `docker_ports`, `packets`, `shadowed_by`,
+  `other_ip_version`.
+- **`nginx` backups:** every change of a config file is copied first, and taken back when the config
+  test fails or nginx refuses it at the reload. `U` puts an earlier copy back, `D` shows what the
+  last change did and the history.
+- **`nginx` HTTPS:** `A` gives a site a certificate of the `ssl` tool, with HTTP/2 and a redirect
+  from HTTP that leaves certificate renewal working. Certificates that do not fit are listed with
+  the reason.
+- **`nginx` probe:** `P` asks a site on this machine, without DNS: status, time, certificate and
+  redirects.
+- **`nginx` lint:** a new row on the server sheet for server names served twice, blocks that never
+  get a request, a missing `default_server`, old TLS versions and `root` / `alias` mix-ups.
+- `nginx --check` reports certificates that are missing, expired or end soon, and names or blocks
+  that get no request.
+- `nginx ask`, `https`, `diff`, `restore` and `lint` work from scripts; `--list --json` has
+  `certificates`, `lint` and `lint_state`.
 - **`db` locks:** `f` on SESSIONS shows who blocks whom and for how long, as a tree, with circles and
   prepared transactions. `K` on a blocker asks the server again first whether it is the same session and still in
   the way.
@@ -141,6 +181,15 @@ Notable user-facing changes. Format follows
 - **macOS (bash 3.2):** `disk` and `db` printed `bad array subscript` where they rank the largest items.
 - `docker stop` and `docker restart` from the command line asked nothing on a production machine. They need
   `--yes --confirm HOSTNAME` there now; elsewhere nothing changes.
+- `firewall` on nftables: new outgoing rules could go to a nat chain, Docker's for example.
+- `firewall`: editing or deleting an iptables rule stops when the rules have changed since the list
+  was read, instead of hitting the rule that has the number now.
+- `map`: a Docker port that `DOCKER-USER` stops is no longer shown as reachable.
+- `nginx enable`, `disable` and `t` no longer leave a change in place when the config test fails.
+- `nginx`: a reload that nginx refuses, for example because the port is taken, is no longer reported
+  as done after a change.
+- On Alpine and other BusyBox systems, tools that show a difference before they write a system file
+  showed nothing.
 - **`db`:** an index that backs an exclusion constraint or the replica identity was marked "never used".
 - **`db`:** `K` names the session by its start time too, so a process number that was given to another session
   in the meantime ends nobody.

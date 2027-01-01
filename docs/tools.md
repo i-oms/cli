@@ -208,6 +208,8 @@ toolbox nginx               # open the Nginx manager
 toolbox nginx --list        # plain tables: sites, config files, logs (exit 1 if nginx is not found)
 toolbox nginx --help        # usage and key map
 toolbox nginx reload        # an action from a script (guide.md "Actions from scripts")
+toolbox nginx ask shop      # does the site answer on this machine? status, certificate, redirects
+toolbox nginx lint          # what nginx -t does not say
 ```
 
 It also runs on its own: `tools/nginx/run.sh`. Finds nginx on `PATH` or in
@@ -219,7 +221,8 @@ only for the step that needs it, and every such command is printed first.
 Four sheets: **sites** (enabled or disabled, server names, ports, TLS, proxy
 target or web root, log files), **config** (`nginx.conf`, includes, snippets,
 modules), **logs** (size of every access and error log) and **server**
-(service state, reload, config test, `nginx -T`, `nginx -V`).
+(service state, reload, config test, `nginx -T`, `nginx -V`, lint). A site's details
+show how long its certificate is still valid, what the lint found in its file, and the last change.
 
 | Key                             | Action                                                                                                                                                                            |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -231,12 +234,33 @@ modules), **logs** (size of every access and error log) and **server**
 | <kbd>C</kbd> · <kbd>n</kbd>     | copy a site under a new name (written disabled, opens the editor) · rename a site (its `sites-enabled` link follows)                                                              |
 | <kbd>d</kbd>                    | remove a site (asks first; for a linked file only the link goes)                                                                                                                  |
 | <kbd>L</kbd> · <kbd>x</kbd>     | a site's or a log's whole file, opened at its newest line, scroll back to the start, <kbd>f</kbd> follows live · empty a log in place (asks first)                                |
+| <kbd>A</kbd>                    | HTTPS for a site, with a certificate the `ssl` tool manages                                                                                                                       |
+| <kbd>P</kbd>                    | ask the site, on this machine and without DNS: status, time, certificate, redirects                                                                                               |
+| <kbd>D</kbd> · <kbd>U</kbd>     | what the last change did, and the history · put a backup back (shown first, then tested)                                                                                          |
 | <kbd>R</kbd> · <kbd>T</kbd>     | test the config, then reload only if it passed · run the config test                                                                                                              |
 | <kbd>1</kbd>–<kbd>4</kbd>       | jump to a sheet                                                                                                                                                                   |
 
-Every change (enable, disable, new, import, copy, rename, edit, remove) runs
-`nginx -t` right away and offers a reload only when the test passes, so a typo
-never takes the running server down.
+Every change (enable, disable, new, import, copy, rename, edit, remove, restore, HTTPS)
+first copies the file to `tools/nginx/backups/`, then runs `nginx -t` and offers a reload
+only when the test passes. When it fails, everything is put back as it was, and an edit can
+be corrected. The same happens when nginx refuses the config at the reload, for example
+because another program holds the port. A test that failed before the change is said as such.
+The copies can hold passwords from your config: they are readable by their owner only, and
+secrets are shown as `***` in every difference. When the tool runs as root, it does not
+write into folders that other users can change.
+
+**HTTPS for a site.** `A` lists the certificates of the `ssl` tool that fit: valid, for every
+name of the site, with the right key. It adds the HTTPS lines at the top of the `server`
+block and, if you want, sends HTTP to HTTPS; `/.well-known/acme-challenge/` stays on HTTP, so
+renewing goes on working. You see the lines before they are written. It refuses, with the
+reason, what it cannot edit safely: more than one `server` block in the file, parts in an
+include, HTTPS that is there already, or an address that other sites use differently.
+
+**Lint** (`Enter` on its row of the server sheet) finds server names that are served twice,
+blocks that never get a request, a missing `default_server`, old TLS versions, `server_tokens`,
+and `root` inside a `location` where `alias` was meant. `--check` reports only what breaks a
+site: a certificate that is missing, expired or ends within 21 days (critical from 7), and names
+or blocks that get no request.
 
 **Bringing your own config.** `I` on the sites sheet asks for the path of a
 file you already have (a project's `nginx/site.conf`, say), a site name, and
@@ -245,7 +269,7 @@ reads your file in place, so your edits go live on the next reload; Windows
 always copies). It refuses a whole `nginx.conf` (one with `http {}` or
 `events {}`, which would break nginx inside the sites folder) and asks before
 importing a file with no `server {}` block. If the config test fails after
-the import, it offers to undo it, so nginx is left as it was. A link whose
+the import, it is undone, and you can import the file switched off instead. A link whose
 file was later deleted shows as **broken** (coral); `Enter` or `d` removes it.
 Links someone made by hand in `sites-enabled` show up as **linked**.
 
@@ -256,24 +280,28 @@ toolbox ssl                 # open the SSL manager
 toolbox ssl --list          # plain tables: certificates, DNS API keys, renewal jobs
 toolbox ssl --help          # usage and key map
 toolbox ssl renew example.com # an action from a script (guide.md "Actions from scripts")
+toolbox ssl inspect /etc/ssl/site.crt   # chain, names, key, expiry of any certificate file
+toolbox ssl inspect example.com:443     # the same for a server, with protocols and stapling
+toolbox ssl fix-chain /etc/ssl/site.crt # the chain in the right order, as a new file
 ```
 
-It also runs on its own: `tools/ssl/run.sh`. It manages **Let's Encrypt
-certificates only**, through either of two engines:
+It also runs on its own: `tools/ssl/run.sh`. It requests and renews
+**Let's Encrypt certificates only**, through either of two engines:
 
 - **certbot** (Linux, macOS; runs through `sudo` when you are not root), and
 - **acme.sh** (a shell script, no Python, runs as you; about 150 DNS
   providers built in, GoDaddy included). The tool always asks it for
   Let's Encrypt (`--server letsencrypt`), not acme.sh's default CA.
 
-`openssl` is only used to read expiry dates, `curl` to install acme.sh and
+`openssl` reads the certificates, `curl` to install acme.sh and
 to test an API key.
 
-Three sheets: **certs** (every Let's Encrypt certificate from both engines:
+Four sheets: **certs** (every Let's Encrypt certificate from both engines:
 days left, names, method, how it renews, where it is installed), **dns** (API
 keys per DNS provider: GoDaddy, Cloudflare, DigitalOcean, Route 53,
-Namecheap, Linode, OVH, Porkbun, NameSilo, Vultr, DuckDNS) and **setup**
-(install certbot or acme.sh, turn their renewal job on). Expiry shows as
+Namecheap, Linode, OVH, Porkbun, NameSilo, Vultr, DuckDNS), **setup**
+(install certbot or acme.sh, turn their renewal job on) and **inventory**
+(every other certificate on the machine). Expiry shows as
 green, amber within 30 days, coral once expired.
 
 | Key                             | Action                                                                                                                                                           |
@@ -285,9 +313,30 @@ green, amber within 30 days, coral once expired.
 | <kbd>I</kbd>                    | install: acme.sh copies key + full chain into a folder and runs a reload command after every renewal; certbot gets a deploy hook (e.g. `systemctl reload nginx`) |
 | <kbd>A</kbd>                    | certbot auto-renew on/off (its `autorenew` switch; offers to enable a disabled timer)                                                                            |
 | <kbd>T</kbd>                    | certs: `certbot renew --dry-run` · dns: test the API key (GoDaddy, Cloudflare)                                                                                   |
-| <kbd>X</kbd>                    | revoke (you type the name to confirm), optionally deleting it                                                                                                    |
-| <kbd>d</kbd>                    | delete a certificate · forget a saved API key                                                                                                                    |
-| <kbd>1</kbd>–<kbd>3</kbd>       | jump to a sheet                                                                                                                                                  |
+| <kbd>X</kbd>                    | revoke: shows names, serial, expiry and which configurations use it, then wants the name typed; optionally deletes it                                            |
+| <kbd>L</kbd>                    | renewal history: when it was renewed, why a renewal failed, when the next one is due                                                                             |
+| <kbd>v</kbd> · <kbd>V</kbd>     | inspect the selected certificate · any file or `host:port`                                                                                                       |
+| <kbd>d</kbd>                    | delete a certificate (the name typed) · forget a saved API key · inventory: stop searching a folder (<kbd>i</kbd> adds one)                                       |
+| <kbd>1</kbd>–<kbd>4</kbd>       | jump to a sheet                                                                                                                                                  |
+
+**Inventory.** Lists the certificates certbot and acme.sh do not hold: what
+the configuration of nginx, Apache, HAProxy, Caddy and Traefik names, and the
+files in `/etc/ssl`, `/etc/pki/tls`, those servers' folders and folders you
+add. It shows days left, whether the key belongs to the certificate and who
+uses it, and says what it could not read. "In no config" means that none of
+those five names the file; another program may still use it. Keys are compared
+through their public half and never shown; an encrypted key is "not compared".
+
+**Inspect.** Order of the chain, names, issuer, key, signature, expiry, and
+for a server the trust of this machine, the name, OCSP stapling and TLS 1.0 to
+1.3. "Cannot be tested here" means that this machine's openssl does not speak
+that version. Only files and servers you name are read. When the chain is out of order
+the tool offers to write a new file in the right order; a missing intermediate
+is named, never downloaded.
+
+**Renewal history.** Read from certbot's own log (root) and acme.sh's, which
+keeps one only after `acme.sh --cron --log` or `LOG_FILE` in `account.conf`.
+The next date of certbot is an estimate: the CA may ask for an earlier one.
 
 **What a request asks.** Domains, engine, method, key type (`ec` or `rsa`)
 and "staging first? [y/N]" — Enter means a real, trusted (production)
@@ -647,7 +696,8 @@ zones, your SSH session, other backends, backups, a running undo timer),
 **rules** (normalized: action, direction, protocol, ports, source, comment;
 `p` adds outbound, disabled and non-input-chain rules), **exposure** (every
 listening port × the rules: _open_ by a rule, _blocked_, _unfiltered_,
-_exposed_ when a database-like service is reachable with no rule, _idle_
+_exposed_ when a database-like service is reachable with no rule, _bypass_
+when Docker publishes a port past rules that block it, _idle_
 when a rule allows a port nothing listens on, _local_ for loopback) and
 **presets** (web, ssh, mail, dns, keep-databases-local, Docker Swarm,
 Kubernetes node, WireGuard, RDP-from-LAN, plus your own in `presets.conf`).
@@ -659,6 +709,7 @@ Kubernetes node, WireGuard, RDP-from-LAN, plus your own in `presets.conf`).
 | <kbd>e</kbd> · <kbd>d</kbd> · <kbd>t</kbd> | edit a rule (Windows: in place; elsewhere delete + add, shown together) · delete a rule, a backup or your preset · turn a rule on/off (Windows; macOS: allow/block an app) or the firewall itself                                             |
 | <kbd>B</kbd> · <kbd>U</kbd>                | back up every rule (backend-native: `/etc/ufw` or `/etc/firewalld` archive, `nft list ruleset`, `iptables-save`, `netsh advfirewall export`) · restore a backup, or undo the last change now                                                  |
 | <kbd>v</kbd> · <kbd>L</kbd>                | the backend's own listing (a rule's chain, a Windows rule in full, the process behind an exposed port) · the firewall log, opened at its newest line, scroll back to the start, <kbd>f</kbd> follows live                                     |
+| <kbd>K</kbd> · <kbd>J</kbd> | move a rule up · down, where the order decides |
 | <kbd>X</kbd> · <kbd>S</kbd> · <kbd>p</kbd> | switch backend · rescan as root · every rule, not only inbound                                                                                                                                                                                |
 
 **Lockout protection.** Before a change runs, the tool works out whether
@@ -676,6 +727,23 @@ snapshot first and start a root timer (`FW_ROLLBACK`, default 60 s). Answer
 connection puts the snapshot back. New rules are inserted above a
 catch-all drop (nft, iptables) so they take effect. nft and iptables rules
 can be saved for the next boot from the status sheet.
+
+**Docker.** A port that Docker publishes never meets the rules of ufw, firewalld,
+nftables or iptables: it is open even when they block it. EXPOSURE marks such a port
+_bypass_, and <kbd>Enter</kbd> on it closes it or lets one address in, with a rule in
+Docker's own chain `DOCKER-USER`. <kbd>i</kbd> adds one by hand ("for: containers"); the
+port is the published one (8080 in `8080->80`). These rules are listed with the others, for
+IPv4 and IPv6. Docker does not save the chain: it is empty after a restart of the machine.
+With Docker's nftables backend the ports are shown, but there is no such chain to change. Docker
+Desktop runs in a virtual machine, so there the rules of the host count as usual.
+
+**What a rule is worth.** The list marks a rule that is _never reached_ because an
+earlier one takes everything it is for, a rule that exists for _only IPv4_ (or IPv6) while
+the other version does something else (only on a machine with a public or private IPv6 address), and in
+`--list` one that _never matched_. Counters exist for ufw, iptables, pf and nftables
+rules with a `counter`, and start again when the rules are loaded. <kbd>K</kbd> and <kbd>J</kbd>
+move a rule up and down (ufw, nftables, iptables, `DOCKER-USER`), with the lockout protection and the
+undo timer. firewalld zones and Windows have no order: there a deny wins.
 
 ## `proc`: processes, CPU and memory, trees, signals and priorities
 
@@ -1983,7 +2051,7 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
 - `npm` (with `node`): for installing coding agents with the `agents` tool.
 - `pm2` (`npm install -g pm2`) or `supervisorctl` (the package `supervisor`), `sudo` for the apps of other users: for the `apps` tool.
 - `docker` (and its compose plugin): for the `docker` tool.
-- `nginx` (and `sudo` for a system install): for the `nginx` tool.
+- `nginx` (and `sudo` for a system install; `openssl` for certificates, `curl` to ask a site): for the `nginx` tool.
 - `certbot` or `acme.sh` (the `ssl` tool can install acme.sh), plus `openssl` for expiry dates: for the `ssl` tool.
 - The OpenSSH client (`ssh`, `ssh-keygen`, `ssh-add`): for the `ssh` tool.
 - `systemctl`, `rc-service`, `service`, `launchctl` or `sc.exe` (and `sudo` for system services): for the `services` tool.

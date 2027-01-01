@@ -20,13 +20,15 @@ tools/
         └── PLAN.md         work plan, decisions, verification log
     └── nginx/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/files.sh, lib/dates.sh)
+        ├── backups/        copies of changed config files and history.log; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── ssl/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh, lib/dates.sh, lib/dnskeys.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh, lib/dates.sh, lib/dnskeys.sh, lib/net.sh)
+        ├── roots.conf      folders the inventory also searches, one path per line; created by i, git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log

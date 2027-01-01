@@ -3,20 +3,22 @@
 #  SSL MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
 #  Let's Encrypt certificates through certbot and acme.sh, wildcards included.
 #  Sheets 01 certs (every Let's Encrypt certificate)  02 dns (provider API keys)
-#         03 setup (certbot, acme.sh, their renewal jobs)
+#         03 setup (certbot, acme.sh, renewal jobs)  04 inventory (every other one)
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
-#         Enter  details · set the key · run the setup step
+#         Enter  details · set the key · run the setup step · inspect
 #         i new certificate (wildcard: DNS API key or manual TXT records)
 #         R renew  E change domains  I install + reload hook  A auto-renew
 #         T dry run / test the API key  X revoke  d delete / forget the key
-#         r refresh  / find  ? help  s settings  1-3 sheets
+#         v inspect the row  V inspect a file or host:port  L renewal history
+#         r refresh  / find  ? help  s settings  1-4 sheets
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list [--json]  plain tables, or JSON; --check; -h / --help
-#  Needs  certbot (via sudo) or acme.sh (as you); openssl for dates; curl
+#  Needs  certbot (via sudo) or acme.sh (as you); openssl to read certificates; curl
 #  Store  API keys: ~/.acme.sh/account.conf, /etc/letsencrypt/<provider>.ini
 #  CA     always Let's Encrypt (acme.sh gets --server letsencrypt); staging on request
 #  Env    CERTBOT_DIR (default /etc/letsencrypt)  ACME_HOME (default ~/.acme.sh)
+#         SSL_ROOTS (your folders, default roots.conf)  SSL_ETC (default /etc)
 #         Deletes, revokes and every certbot / acme.sh change ask first.
 # ============================================================================
 
@@ -44,6 +46,15 @@ LE_DIR=${CERTBOT_DIR:-/etc/letsencrypt}
 ACME_HOME=${ACME_HOME:-${LE_WORKING_DIR:-${HOME:-}/.acme.sh}}
 ACME_HOME=${ACME_HOME%/}
 ACCT="" # lib/dnskeys.sh
+CB_LOG_DIR=${CERTBOT_LOGS:-/var/log/letsencrypt}
+ROOTS_FILE=${SSL_ROOTS:-$SCRIPT_DIR/roots.conf} # folders the user added to the inventory
+# Where the configuration of the web servers and the usual certificate folders are.
+ETCS=(/etc /usr/local/etc /opt/homebrew/etc)
+[[ -n ${SSL_ETC:-} ]] && ETCS=("${SSL_ETC%/}")
+# The inventory stops there and says so.
+INV_MAX=300 INV_SECS=15 X_SECS=10
+[[ ${SSL_INV_MAX:-} =~ ^[0-9]{1,5}$ ]] && INV_MAX=$((10#$SSL_INV_MAX))
+[[ ${SSL_INV_SECS:-} =~ ^[0-9]{1,4}$ ]] && INV_SECS=$((10#$SSL_INV_SECS))
 
 # Shared TUI runtime, resolved from this script (never $PWD). A lone copy of
 # this folder still prints its tables with --list; only the TUI needs it.
@@ -53,6 +64,10 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 # shellcheck source=../../lib/util.sh
 [[ -r $UT_LIB ]] && . "$UT_LIB"
+[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() { shift && "$@"; }
+NT_LIB="${SCRIPT_DIR}/../../lib/net.sh" # nt_ip4 / nt_ip6, for inspect
+# shellcheck source=../../lib/net.sh
+[[ -r $NT_LIB ]] && . "$NT_LIB"
 CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 # shellcheck source=../../lib/check.sh
 [[ -r $CK_LIB ]] && . "$CK_LIB"
@@ -89,7 +104,7 @@ DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
-# --- openssl access (expiry dates only) --------------------------------------
+# --- openssl access ------------------------------------------------------------
 # In Git Bash `openssl` is usually the native /mingw64/bin/openssl.exe: it
 # cannot read /c/... paths, so path conversion is off and files go in on stdin.
 ossl() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' openssl "$@"; }
@@ -97,9 +112,9 @@ ossl() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' openssl "$@"; }
 # calls pick_sudo. Nothing on the --list path elevates.
 
 # --- State ------------------------------------------------------------------
-SHEETS=3 # 0 certs  1 dns  2 setup
+SHEETS=4 # 0 certs  1 dns  2 setup  3 inventory
 SHEET=0
-SEL_MEM=(0 0 0)
+SEL_MEM=(0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -112,9 +127,9 @@ TOASTC=""
 TOAST_ACK=""
 TUI_NAME="SSL Manager"
 SUBTITLE="Let's Encrypt: certbot, acme.sh, DNS API keys"
-SHEET_FULL=(CERTS DNS SETUP)
-SHEET_ABBR=(CERT DNS SET)
-SHEET_COUNTED=(1 1 0)
+SHEET_FULL=(CERTS DNS SETUP INVENTORY)
+SHEET_ABBR=(CERT DNS SET INV)
+SHEET_COUNTED=(1 1 0 1)
 MARKS=" "
 NMARK=0
 COUNT=0
@@ -137,7 +152,7 @@ BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
 NEXP=0
-CNT=(0 0 0)
+CNT=(0 0 0 0)
 SCHED="" SCHED_UNIT="" # certbot's renewal scheduler
 AC_CRON=off            # acme.sh's cron job: on | off | na
 LEGACY=off             # the old self-signed daily job: on | off
@@ -149,6 +164,8 @@ LE_WORD="Let's Encrypt"
 # One certificate row (both engines):
 LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
 LE_DOMS=() LE_ST=() LE_AUTO=() LE_CA=() LE_NEXT=() LE_HOOK=() LE_KEYF=() LE_REC=()
+LE_USE=() LE_HT=() LE_HS=() LE_HR=() # configurations that name it; its newest event in the log: time, ok|fail, reason
+IV_PATH=() IV_ST=() IV_FMT=() IV_KEY=() IV_KEYF=() IV_USE=() IV_REC=() INV_W=()
 PV_SAVED=()  # per provider: 2 all required variables saved for acme.sh, 1 some, 0 none
 PV_HASINI=() # per provider: 1 when the certbot credentials file exists
 SU_ID=()     # setup rows: certbot cbsched acme accron legacy
@@ -180,7 +197,12 @@ cert_date() { # "Jan  2 03:04:05 2027 GMT" -> DAYN (epoch days), ISO (2027-01-02
 }
 
 cn_of() { # DN text -> CNV (CN, else O, else the text), both "CN = x" and "CN=x"
-	local s=$1 v=""
+	local s=$1 v="" re='(^|[,+/])[[:space:]]*CN ?= ?([^,]*)'
+	if [[ $s =~ $re ]]; then
+		CNV=${BASH_REMATCH[2]//|/}
+		CNV=${CNV%%/*}
+		return
+	fi
 	case $s in
 	*"CN = "*) v=${s##*CN = } ;;
 	*"CN="*) v=${s##*CN=} ;;
@@ -196,23 +218,37 @@ cn_of() { # DN text -> CNV (CN, else O, else the text), both "CN = x" and "CN=x"
 
 # Parse `openssl x509 -noout -fingerprint -sha256 -text` (stdin) -> CF, the
 # 11-field record. The markers are shared by OpenSSL 1.1/3.x and LibreSSL.
+# The first match counts: an extension further down may hold any text at all.
+# What the record has no room for goes to PX_*.
 parse_x509() { # today-days
 	local line next="" subj="" iss="" nb="" na="" alg="" bits="" ca=0 fp="" sans="" self=0
 	local from="" until="" days=""
+	PX_SIG="" PX_SER="" PX_SKI="" PX_AKI="" PX_OCSP="" PX_AIA="" PX_MUST=0
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
-		if [[ $next == san ]]; then
-			sans=$line
-			next=""
-			continue
-		fi
+		case $next in
+		san) [[ -n $sans ]] || sans=$line ;;
+		ski) [[ -n $PX_SKI ]] || PX_SKI=${line//[!0-9A-Fa-f]/} ;;
+		aki)
+			line=${line#*keyid:}
+			[[ -n $PX_AKI || $line == *[!0-9A-Fa-f:\ ]* ]] || PX_AKI=${line//[!0-9A-Fa-f]/}
+			;;
+		esac
+		[[ -n $next ]] && next="" && continue
 		case $line in
-		*Fingerprint=*) fp=${line#*=} ;;
+		*Fingerprint=*) [[ -n $fp ]] || fp=${line#*=} ;;
+		serial=*) [[ -n $PX_SER ]] || PX_SER=${line#serial=} ;;
+		*"Public Key Algorithm:"*) [[ -z $alg ]] && alg=${line#*: } ;;
+		*"Signature Algorithm:"*) [[ -n $PX_SIG ]] || PX_SIG=${line#*: } ;;
+		*"Subject Key Identifier"*) next=ski ;;
+		*"Authority Key Identifier"*) next=aki ;;
+		*"OCSP - URI:"*) [[ -n $PX_OCSP ]] || PX_OCSP=${line#*URI:} ;;
+		*"CA Issuers - URI:"*) [[ -n $PX_AIA ]] || PX_AIA=${line#*URI:} ;;
+		*status_request*) PX_MUST=1 ;;
 		*"Issuer:"*) [[ -z $iss ]] && iss=${line#*Issuer:} ;;
 		*"Subject:"*) [[ -z $subj ]] && subj=${line#*Subject:} ;;
-		*"Not Before"*) nb=${line#*: } ;;
-		*"Not After"*) na=${line#*: } ;;
-		*"Public Key Algorithm:"*) [[ -z $alg ]] && alg=${line#*: } ;;
+		*"Not Before"*) [[ -z $nb ]] && nb=${line#*: } ;;
+		*"Not After"*) [[ -z $na ]] && na=${line#*: } ;;
 		*" bit)"*)
 			if [[ -z $bits ]]; then
 				bits=${line##*(}
@@ -225,6 +261,7 @@ parse_x509() { # today-days
 	done
 	[[ -n $na || -n $subj ]] || return 1
 	[[ $subj == "$iss" ]] && self=1
+	PX_SUBJ=${subj# } PX_ISS=${iss# }
 	cn_of "$subj"
 	local cn=$CNV
 	cn_of "$iss"
@@ -246,6 +283,7 @@ parse_x509() { # today-days
 	sans=${sans//, /,}
 	sans=${sans//|/}
 	fp=${fp//|/}
+	sans=${sans//[[:cntrl:]]/?} cn=${cn//[[:cntrl:]]/?} icn=${icn//[[:cntrl:]]/?}
 	CF="${cn}|${icn}|${from}|${until}|${days}|${alg//|/}|${bits}|${self}|${ca}|${fp}|${sans}"
 }
 
@@ -316,10 +354,14 @@ b64_dec() { # acme.sh's __ACME_BASE64__START_…_END_ -> B64 (plain when not enc
 #   X|eng|name|dir|ecc|method|installed|cert|domains|st|auto|ca|next|hook|keyfile|<record>
 #   P|index|saved|ini              provider credentials (no values)
 #   S|sched|unit  Y|on/off/na  J|on/off
+#   G| I| W|                       inv_scan (not with SCAN_LITE=1)
+#   H|name|time|ok/fail|reason     newest renewal in an engine's log, after K|certbot or K|acme
+SCAN_LITE=0
 scan_job() {
-	prog_total 3
+	prog_total 4
+	J_D1=() J_D2=() J_IN=() J_FP=() # cert_facts may have left its own entry
 	local have=1 v t nm f k line inmap st auto cert auth inst doms pref srv hook ecc d base
-	local w alt api keyl nxt rk rf rl
+	local w alt api keyl nxt rk rf rl cbv="" rbe
 	if ! command -v openssl >/dev/null 2>&1; then
 		have=0
 		printf 'E|\n'
@@ -335,7 +377,8 @@ EOF
 		v=$(certbot --version 2>&1)
 		v=${v%%$'\n'*}
 		v=${v%$'\r'}
-		printf 'B|%s\n' "${v##* }"
+		cbv=${v##* }
+		printf 'B|%s\n' "$cbv"
 	fi
 	acme_find
 	if [[ -n $AC_BIN ]]; then
@@ -361,7 +404,7 @@ EOF
 		[[ -r $f ]] || continue
 		nm=${f##*/}
 		nm=${nm%.conf}
-		cert="" auth="" inst="" doms="" inmap=0 auto=1 pref="" srv="" hook=""
+		cert="" auth="" inst="" doms="" inmap=0 auto=1 pref="" srv="" hook="" rbe="" NX=""
 		while IFS= read -r line || [[ -n $line ]]; do
 			line=${line%$'\r'}
 			case $line in
@@ -370,6 +413,7 @@ EOF
 			*" = "*)
 				k=${line%% = *}
 				v=${line#* = }
+				[[ $k == renew_before_expiry ]] && rbe=$v # stands above [renewalparams]
 				if ((inmap)); then
 					doms+="${doms:+,}$k"
 				else
@@ -408,8 +452,13 @@ EOF
 		fi
 		[[ $inst == None ]] && inst=""
 		[[ -n $inst ]] && inst="$inst (certbot)"
-		printf 'X|certbot|%s||0|%s|%s|%s|%s|%s|%s|%s||%s|%s|%s\n' "$nm" "$MT" "${inst//|/!}" "${cert//|/!}" \
-			"$doms" "$st" "$auto" "$srv" "${hook//|/!}" "${cert%/*}/privkey.pem" "$CF"
+		if [[ -n $cbv && $st == ok && $auto == 1 ]]; then
+			rec_split "$CF"
+			cb_next "$cbv" "$CUR_FROM" "$CUR_UNTIL" "$rbe"
+		fi
+		j_add certbot "$nm" "" "" "$CF"
+		printf 'X|certbot|%s||0|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$nm" "$MT" "${inst//|/!}" "${cert//|/!}" \
+			"$doms" "$st" "$auto" "$srv" "$NX" "${hook//|/!}" "${cert%/*}/privkey.pem" "$CF"
 	done
 	# acme.sh: <home>/<domain>[_ecc]/<domain>.conf per certificate.
 	prog_step
@@ -464,6 +513,7 @@ EOF
 				st=noread
 				((have)) && cert_fields "$cert" "$TODAY" && st=ok
 			fi
+			j_add acme "$nm" "$base" "$rf" "$CF"
 			printf 'X|acme|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$nm" "$base" "$ecc" "$MT" "${rf//|/!}" \
 				"${cert//|/!}" "$doms" "$st" "$auto" "$api" "$nxt" "${rl//|/!}" "${rk:-$d$nm.key}" "$CF"
 		done
@@ -508,6 +558,18 @@ EOF
 		[[ $SC_ST == on ]] && printf 'J|on\n'
 	fi
 	prog_step
+	((SCAN_LITE)) && return 0
+	if [[ -n $cbv ]]; then
+		printf 'K|certbot\n'
+		hist_read certbot 1
+		[[ -d $CB_LOG_DIR && ! (-r $CB_LOG_DIR && -x $CB_LOG_DIR) ]] && printf 'W|%s cannot be read: the last renewals of certbot are not known\n' "$CB_LOG_DIR"
+	fi
+	if [[ -n $AC_BIN ]]; then
+		printf 'K|acme\n'
+		hist_read acme 1
+	fi
+	inv_scan "$TODAY" "$have"
+	prog_step
 	return 0
 }
 
@@ -536,6 +598,506 @@ cb_sched() { # -> SCHED (words) and SCHED_UNIT (a disabled systemd timer, or "")
 	else
 		case $(crontab -l 2>/dev/null) in *"certbot renew"*) SCHED="cron (your crontab)" ;; esac
 	fi
+	return 0
+}
+
+# --- Renewal history, from the engines' own logs --------------------------------
+# The logs hold tokens and signed requests: awk takes the outcome and the reason
+# out and nothing else, "H|name|time|ok or fail|reason", with long tokens as
+# ***. LAST=1 prints the newest event of each name only.
+HIST_LIB='
+function mask(s,   r, t) {
+	gsub(/[[:cntrl:]]/, " ", s); gsub(/\|/, "!", s); gsub(/\\"/, "\"", s)
+	gsub(/acme-challenge\/[^ "]*/, "acme-challenge/***", s)
+	while (match(s, /[A-Za-z0-9_+=-]+/)) {
+		t = substr(s, RSTART, RLENGTH)
+		if (length(t) > 19 && t ~ /[0-9]/ && t ~ /[A-Za-z]/) t = "***"
+		r = r substr(s, 1, RSTART - 1) t; s = substr(s, RSTART + RLENGTH)
+	}
+	return substr(r s, 1, 300)
+}
+function ev(n, t, st, why) {
+	if (n == "" || n ~ /[|[:cntrl:]]/) return
+	if (!LAST) { print "H|" n "|" t "|" st "|" mask(why); return }
+	if (!(n in at) || t >= at[n]) { at[n] = t; rec[n] = st "|" mask(why) }
+}
+END { for (n in at) print "H|" n "|" at[n] "|" rec[n] }
+'
+CB_HIST='
+function part(s, a, b,   i) { # the text between a and b
+	if (!(i = index(s, a))) return ""
+	s = substr(s, i + length(a))
+	return (i = index(s, b)) ? substr(s, 1, i - 1) : ""
+}
+{ sub(/\r$/, "") }
+/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9:]+,/ { ts = substr($0, 1, 19) }
+/:Arguments: \[/ { dry = /--dry-run/; det = "" }
+/Notifying user: Processing / { det = "" }
+/^  Detail: / { if (det == "") det = substr($0, 11) }
+dry { next }
+/:Writing certificate to .*\/cert[0-9]*\.pem/ {
+	n = $0; sub(/\/cert[0-9]*\.pem.*/, "", n); sub(/.*\//, "", n); ev(n, ts, "ok", "")
+}
+/:Failed to renew certificate .* with error: / {
+	w = $0; sub(/.* with error: /, "", w)
+	ev(part($0, "Failed to renew certificate ", " with error: "), ts, "fail", det == "" ? w : det)
+}
+/:Attempting to renew cert \(.* produced an unexpected error: / { # older versions
+	w = $0; sub(/.* produced an unexpected error: /, "", w)
+	ev(part($0, "Attempting to renew cert (", ")"), ts, "fail", det == "" ? w : det)
+}
+'
+AC_HIST='
+BEGIN { split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", m, " "); for (i in m) mon[m[i]] = i }
+function when(s,   n, a, i, y, o, d, t, pm) { # [Fri Jan  1 18:37:51 UTC 2027], also with the day before the month
+	n = split(s, a, /[ ,]+/)
+	for (i = 1; i <= n; i++) {
+		if (a[i] in mon) o = mon[a[i]]
+		else if (a[i] ~ /^[0-9][0-9]?$/) d = a[i]
+		else if (a[i] ~ /^[0-9][0-9][0-9][0-9]$/) y = a[i]
+		else if (a[i] ~ /^[0-9][0-9]?:[0-9][0-9]:[0-9][0-9]$/) t = a[i]
+		else if (a[i] == "PM") pm = 1; else if (a[i] == "AM") pm = -1
+	}
+	if (!y || !o || !d || t == "") return ""
+	i = t; sub(/:.*/, "", i); sub(/^[^:]*/, "", t); i += 0
+	if (pm > 0 && i < 12) i += 12; else if (pm < 0 && i == 12) i = 0
+	return sprintf("%04d-%02d-%02d %02d%s", y, o, d, i, t)
+}
+{ sub(/\r$/, "") }
+!/^\[[^]]*[0-9][0-9][0-9][0-9][^]]*\] / { next } # an answer of the CA, line by line
+{ i = index($0, "] "); ts = when(substr($0, 2, i - 2)); s = substr($0, i + 2) }
+s ~ /^(Renewing: |Single domain=|Multi domain=)\047/ {
+	n = s; sub(/^[^\047]*\047/, "", n); sub(/^DNS:/, "", n); sub(/[\047,].*/, "", n)
+	if (n != cur || s ~ /^Renewing/) why = det = ""
+	cur = n; next
+}
+s ~ /^error=.*"detail" *: *"/ { det = s; sub(/.*"detail" *: *"/, "", det); sub(/", *"(status|url|type)".*/, "", det); next }
+s ~ /^[A-Za-z_][A-Za-z_0-9]*=\047/ { next }
+s ~ /^Cert success/ { ev(cur, ts, "ok", ""); cur = ""; next }
+s ~ /^(Please check log file for more details|Error renewing )/ { ev(cur, ts, "fail", det != "" ? det : (why != "" ? why : "no reason in the log")); cur = ""; next }
+s ~ /[Ee]rror|[Ii]nvalid|[Ff]ail|[Cc]annot|[Tt]imeout|not verified/ { why = s; sub(/[{].*/, "", why) }
+'
+# Every run of certbot starts a new log, so the newest 400 files are read.
+CB_LOGS='cd -- "$1" || exit 3
+set --; n=0; f=letsencrypt.log
+while [ "$n" -le 400 ]; do
+	if [ -f "$f" ]; then set -- "$@" "$f"; elif [ -f "$f.gz" ]; then gzip -dc "$f.gz"; fi
+	n=$((n + 1)); f=letsencrypt.log.$n
+done
+[ $# = 0 ] || cat -- "$@"'
+
+acme_log() { # -> ACL, the log acme.sh writes; 1 when it keeps none
+	local l
+	ACL=""
+	[[ -r $ACME_HOME/account.conf ]] || return 1
+	while IFS= read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		[[ $l == LOG_FILE=* ]] || continue
+		l=${l#LOG_FILE=}
+		l=${l#[\"\']}
+		ACL=${l%[\"\']}
+	done <"$ACME_HOME/account.conf"
+	[[ $ACL == /* && -f $ACL ]]
+}
+
+hist_read() { # certbot|acme 0|1(newest only) [as_root] : H| lines
+	local tool=$1 last=$2
+	shift 2
+	if [[ $tool == certbot ]]; then
+		ut_tmo 20 "$@" sh -c "$CB_LOGS" sh "$CB_LOG_DIR" 2>/dev/null | LC_ALL=C awk -v LAST="$last" "$CB_HIST$HIST_LIB"
+	else
+		acme_log || return 0
+		ut_tmo 20 tail -c 8388608 "$ACL" 2>/dev/null | LC_ALL=C awk -v LAST="$last" "$AC_HIST$HIST_LIB"
+	fi
+}
+
+cb_next() { # certbot-version from until "renew_before_expiry" -> NX, the day its own rule makes it due ("" unknown)
+	local f u n=""
+	NX=""
+	declare -F dt_to_iso >/dev/null && iso_days "$2" && f=$ISD && iso_days "$3" && u=$ISD || return 1
+	if [[ -n $4 ]]; then
+		[[ $4 =~ ^([0-9]{1,4})[[:space:]]*(day|week)s?$ ]] || return 1
+		n=$((10#${BASH_REMATCH[1]}))
+		[[ ${BASH_REMATCH[2]} == week ]] && n=$((n * 7))
+	elif [[ $1 =~ ^[0-3]\. ]]; then
+		n=30 # fixed before certbot 4.0
+	elif ((u - f < 10)); then
+		n=$(((u - f) / 2))
+	else
+		n=$(((u - f) / 3))
+	fi
+	dt_to_iso $((u - n))
+	NX=$DT
+}
+
+# --- Certificates no engine holds: the inventory (job side) -----------------------
+# Who uses a file is read from the configuration of nginx, Apache, HAProxy, Caddy
+# and Traefik, following their includes; no program is asked. awk prints
+# "R|file|certificate|key", "I|pattern to read next", "B|new base folder".
+REF_AWK='
+function rel(p) {
+	if (p == "" || p ~ /[$|[:cntrl:]]/ || p ~ /^(data|engine|store):/) return ""
+	return p ~ /^\// ? p : BASE "/" p
+}
+function word(s,   q) {
+	sub(/^[ \t]+/, "", s); q = substr(s, 1, 1)
+	if (q == "\"" || q == "\047") { s = substr(s, 2); sub(q ".*", "", s) } else sub(/[ \t,}].*/, "", s)
+	return s
+}
+function flush(   i) {
+	for (i = 1; i <= nc; i++) if (c[i] != "") print "R|" file "|" c[i] "|" k[i]
+	nc = nk = 0; split("", c); split("", k)
+}
+function stmt(s,   d, v) {
+	sub(/^[ \t]+/, "", s); d = s; sub(/[ \t].*/, "", d); v = word(substr(s, length(d) + 1))
+	if (d == "ssl_certificate") c[++nc] = rel(v)
+	else if (d == "ssl_certificate_key") k[++nk] = rel(v)
+	else if (d == "include" && rel(v) != "") print "I|" rel(v)
+}
+FNR == 1 { flush(); file = FILENAME; gsub(/[|[:cntrl:]]/, "?", file); buf = ""; depth = sd = 0; crtb = "" }
+{ sub(/\r$/, "") }
+/^[ \t]*#/ { next }
+KIND == "nginx" {
+	l = $0; sub(/[ \t]#.*/, "", l); buf = buf " " l
+	while (match(buf, /[;{}]/)) {
+		ch = substr(buf, RSTART, 1); s = substr(buf, 1, RSTART - 1); buf = substr(buf, RSTART + 1)
+		if (ch == ";") stmt(s)
+		else if (ch == "{") { depth++; if (s ~ /^[ \t]*server[ \t]*$/) { flush(); sd = depth } }
+		else { if (depth == sd) { flush(); sd = 0 } depth-- }
+	}
+	if (length(buf) > 20000) buf = ""
+	next
+}
+KIND == "apache" {
+	d = tolower($1); l = $0; sub(/^[ \t]*[^ \t]+/, "", l); v = word(l)
+	if (d ~ /^<\/?virtualhost/) flush()
+	else if (d == "serverroot" && v ~ /^\//) { BASE = v; print "B|" v }
+	else if (d == "sslcertificatefile") c[++nc] = rel(v)
+	else if (d == "sslcertificatekeyfile") k[++nk] = rel(v)
+	else if ((d == "include" || d == "includeoptional") && rel(v) != "") print "I|" rel(v)
+	next
+}
+KIND == "haproxy" {
+	if ($1 == "crt-base") { crtb = word($2); next }
+	if ($1 != "bind" && $1 != "server" && $1 != "default-server" && $1 != "load") next
+	for (i = 2; i < NF; i++) {
+		v = word($(i + 1))
+		if (crtb != "" && v !~ /^\//) v = crtb "/" v
+		if ($i == "crt") c[++nc] = rel(v)
+		else if ($i == "key" && $1 == "load") k[nc] = rel(v)
+	}
+	next
+}
+KIND == "caddy" {
+	if ($1 == "tls" && NF > 2 && $2 !~ /^[{]/ && $3 !~ /^[{]/) { c[++nc] = rel(word($2)); k[++nk] = rel(word($3)) }
+	else if ($1 == "import" && rel(word($2)) != "") print "I|" rel(word($2))
+	next
+}
+KIND == "traefik" && /^[ \t-]*"?(cert|key)File"?[ \t]*[:=]/ {
+	l = $0; sub(/^[^:=]*[:=]/, "", l)
+	if ($0 ~ /^[ \t-]*"?cert/) c[++nc] = rel(word(l)); else k[++nk] = rel(word(l))
+}
+END { flush() }
+'
+REF_C=() REF_K=() REF_W=() REF_BAD=()
+
+refs_one() { # kind base-folder file... : follow one configuration
+	local kind=$1 base=$2 f l seen=$'\n' deep=0 n=0 IFS=$' \t\n'
+	local -a now=() ok=()
+	shift 2
+	now=("$@")
+	while ((${#now[@]} && deep < 8)); do
+		deep=$((deep + 1))
+		ok=()
+		for f in "${now[@]}"; do
+			[[ -e $f && $seen != *$'\n'"$f"$'\n'* ]] && ((n < 2000)) || continue
+			n=$((n + 1)) seen+="$f"$'\n'
+			if [[ -f $f && -r $f ]]; then ok+=("$f"); else REF_BAD+=("$f"); fi
+		done
+		((${#ok[@]})) || break
+		now=()
+		while IFS= read -r l; do
+			case $l in
+			"B|"*) base=${l#??} ;;
+			"R|"*)
+				l=${l#??}
+				REF_W+=("$kind ${l%%|*}")
+				l=${l#*|}
+				REF_C+=("${l%%|*}") REF_K+=("${l#*|}")
+				;;
+			"I|"*)
+				l=${l#??}
+				if [[ $l == *[*?[]* ]]; then
+					f=${l%/*}
+					[[ -d $f && ! (-r $f && -x $f) ]] && REF_BAD+=("$f")
+					IFS="" # the pattern is matched, never split
+					# shellcheck disable=SC2206
+					now+=($l)
+					IFS=$' \t\n'
+				else now+=("$l"); fi
+				;;
+			esac
+		done <<EOF
+$(LC_ALL=C awk -v KIND="$kind" -v BASE="$base" "$REF_AWK" "${ok[@]}" 2>/dev/null)
+EOF
+	done
+}
+
+refs_read() { # -> REF_C REF_K REF_W (certificate, key, "program file"), REF_BAD (not readable)
+	local e f i n ng=0
+	REF_C=() REF_K=() REF_W=() REF_BAD=()
+	shopt -q nullglob || {
+		shopt -s nullglob
+		ng=1
+	}
+	for e in "${ETCS[@]}"; do
+		for f in nginx apache2 httpd haproxy caddy traefik; do
+			[[ -d $e/$f && ! -x $e/$f ]] && REF_BAD+=("$e/$f")
+		done
+		refs_one nginx "$e/nginx" "$e/nginx/nginx.conf"
+		for f in apache2/apache2.conf apache2/httpd.conf httpd/conf/httpd.conf; do
+			refs_one apache "$e/${f%%/*}" "$e/$f"
+		done
+		refs_one haproxy "$e/haproxy" "$e/haproxy/haproxy.cfg" "$e"/haproxy/conf.d/*.cfg
+		refs_one caddy "$e/caddy" "$e/caddy/Caddyfile"
+		refs_one traefik "$e/traefik" "$e"/traefik/*.y*ml "$e"/traefik/*.toml "$e"/traefik/*/*.y*ml "$e"/traefik/*/*.toml
+	done
+	# HAProxy may name a folder: every certificate in it is in use.
+	n=${#REF_C[@]}
+	for ((i = 0; i < n; i++)); do
+		[[ -d ${REF_C[i]} ]] || continue
+		[[ -r ${REF_C[i]} ]] || REF_BAD+=("${REF_C[i]}")
+		for f in "${REF_C[i]%/}"/*; do
+			case $f in *.key | *.ocsp | *.issuer | *.sctl | *.dh | *"|"*) continue ;; esac
+			[[ -f $f ]] && REF_C+=("$f") REF_K+=("") REF_W+=("${REF_W[i]}")
+		done
+		REF_C[i]=""
+	done
+	((ng)) && shopt -u nullglob
+	return 0
+}
+
+# Which engine certificate a path or a fingerprint belongs to.
+J_D1=() J_D2=() J_IN=() J_FP=()
+j_add() { # eng name folder installed-chain record
+	if [[ $1 == certbot ]]; then
+		J_D1+=("$LE_DIR/live/$2/") J_D2+=("$LE_DIR/archive/$2/") J_IN+=("")
+	else
+		J_D1+=("$ACME_HOME/$3/") J_D2+=("$ACME_HOME/$3/") J_IN+=("$4")
+	fi
+	rec_split "$5"
+	J_FP+=("$CUR_FP")
+}
+le_hit() { # path fingerprint -> LI ; 1 when no engine holds it
+	for ((LI = 0; LI < ${#J_FP[@]}; LI++)); do
+		[[ -n $2 && $2 == "${J_FP[LI]}" ]] && return 0
+		[[ $1 == "${J_D1[LI]}"* || $1 == "${J_D2[LI]}"* ]] && return 0
+		[[ -n ${J_IN[LI]} && $1 == "${J_IN[LI]}" ]] && return 0
+	done
+	return 1
+}
+
+load_roots() { # -> RT_P, the folders the user added; RT_BAD lines that are no full path
+	local l
+	RT_P=() RT_BAD=0
+	[[ -f $ROOTS_FILE && -r $ROOTS_FILE ]] || return 0
+	while IFS= read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		[[ -z $l || $l == \#* ]] && continue
+		if [[ $l == /* && $l != *[[:cntrl:]]* ]]; then RT_P+=("$l"); else RT_BAD=$((RT_BAD + 1)); fi
+	done <"$ROOTS_FILE"
+}
+
+key_near() { # certificate -> KF, the key file beside it by the usual names; KG=1: by its folder only
+	local d=${1%/*} b=${1##*/} f
+	b=${b%.*}
+	KF="" KG=0
+	for f in "$d/$b.key" "$d/$b-key.pem" "$d/../private/$b.key" "$d/private/$b.key" - "$d/privkey.pem" "$d/key.pem"; do
+		[[ $f == - ]] && KG=1 && continue
+		[[ -f $f && ! $f -ef $1 ]] || continue
+		KF=$f
+		return 0
+	done
+	return 1
+}
+
+key_cmp() { # key-file public-key-of-the-certificate [as_root] -> KST match differs encrypted noread none
+	# openssl derives the public half and only that is compared. The key itself
+	# goes from the file to openssl: never stored, shown or put in argv.
+	local f=$1 want=$2 got
+	shift 2
+	KST=noread
+	(($#)) || [[ -r $f ]] || return 0
+	[[ ! -e $f || -f $f ]] || return 0
+	KST=$("$@" cat -- "$f" 2>/dev/null | LC_ALL=C awk '/^Proc-Type:.*ENCRYPTED|^-----BEGIN ENCRYPTED/ { e = 1 } /^-----BEGIN [A-Z ]*PRIVATE KEY-----/ { k = 1 } END { print !k ? "none" : (e ? "encrypted" : "plain") }')
+	[[ $KST == plain ]] || return 0
+	# A password is given, so that openssl never stops to ask for one.
+	got=$("$@" cat -- "$f" 2>/dev/null | ossl pkey -pubout -passin pass:x 2>/dev/null)
+	got=${got//$'\r'/}
+	if [[ $got != *"BEGIN PUBLIC KEY"* || $want != *"BEGIN PUBLIC KEY"* ]]; then
+		KST=noread
+	elif [[ $got == "$want" ]]; then KST=match; else KST=differs; fi
+}
+
+# A file's first certificate alone goes to openssl: a key in the same file is
+# left out, or openssl could stop and ask for its password.
+PEM_AWK='{ sub(/\r$/, "") }
+/^-----BEGIN / { on = 0 }
+/^-----BEGIN (TRUSTED |X509 )?CERTIFICATE-----$/ { n++; on = 1 }
+/^-----BEGIN [A-Z ]*PRIVATE KEY-----/ { k = 1 }
+on && n == 1 { p = p $0 "\n" }
+/^-----END / { on = 0 }
+END { print n + 0, k + 0; printf "%s", p }'
+X5=(-noout -serial -nameopt RFC2253 -fingerprint -sha256 -pubkey -text)
+
+cert_open() { # file -> OUT (openssl's text), PN certificates, PK=1 a key too, FMT pem der pfx ; 1 none, 2 needs a password
+	local p l
+	p=$(LC_ALL=C awk "$PEM_AWK" <"$1" 2>/dev/null)
+	read -r PN PK <<<"${p%%$'\n'*}"
+	if ((PN)); then
+		FMT=pem
+		OUT=$(ossl x509 "${X5[@]}" <<<"${p#*$'\n'}" 2>/dev/null)
+		return
+	fi
+	((PK)) && return 1
+	PN=1 FMT=der
+	case $1 in *.p12 | *.pfx | *.P12 | *.PFX) ;; *)
+		OUT=$(ossl x509 -inform DER "${X5[@]}" <"$1" 2>/dev/null)
+		return
+		;;
+	esac
+	FMT=pfx
+	for l in "" -legacy; do # -legacy: the old ciphers, OpenSSL 3 only
+		OUT=$(ossl pkcs12 $l -nokeys -clcerts -passin pass: <"$1" 2>/dev/null | ossl x509 "${X5[@]}" 2>/dev/null) && return 0
+	done
+	return 2
+}
+
+pub_of() { # openssl text -> PUB
+	PUB=""
+	[[ $1 == *"-----BEGIN PUBLIC KEY-----"*"-----END PUBLIC KEY-----"* ]] || return 0
+	PUB="-----BEGIN PUBLIC KEY-----${1#*-----BEGIN PUBLIC KEY-----}"
+	PUB="${PUB%%-----END PUBLIC KEY-----*}-----END PUBLIC KEY-----"
+	PUB=${PUB//$'\r'/}
+}
+
+inv_skip() { # file : one of the system's own CA files
+	[[ -L $1 ]] && case $1 in */ssl/* | */pki/tls/*) return 0 ;; esac
+	case ${1##*/} in ca-certificates.crt | ca-bundle*.crt | tls-ca-bundle.pem) return 0 ;; esac
+	return 1
+}
+
+# Prints  G|certificate index|users  an engine's certificate named by a configuration
+#         I|path|state|format|key state|key file|users (a tab between them)|<record>
+#         W|text                     what could not be read or was left out
+inv_scan() { # today openssl(0/1)
+	local t0 i j d f l n=0 st use late=0 errs="" err=0 bad=0
+	local -a files=() dirs=() look=() uses=() keys=()
+	refs_read
+	for ((i = 0; i < ${#REF_C[@]}; i++)); do
+		f=${REF_C[i]}
+		[[ -n $f ]] || continue
+		for ((j = 0; j < ${#files[@]}; j++)); do [[ ${files[j]} == "$f" || ${files[j]} -ef $f ]] && break; done
+		((j == ${#files[@]})) && files+=("$f") uses+=("") keys+=("")
+		[[ -n ${keys[j]} ]] || keys[j]=${REF_K[i]}
+		[[ $'\t'${uses[j]}$'\t' == *$'\t'"${REF_W[i]}"$'\t'* ]] || uses[j]+="${uses[j]:+$'\t'}${REF_W[i]}"
+	done
+	n=${#files[@]}
+	load_roots
+	for d in "${ETCS[@]}"; do dirs+=("$d"/ssl "$d"/pki/tls "$d"/nginx "$d"/apache2 "$d"/httpd "$d"/haproxy "$d"/caddy "$d"/traefik); done
+	for d in "${dirs[@]}" ${RT_P[@]+"${RT_P[@]}"}; do [[ -d $d ]] && look+=("${d%/}/"); done
+	if ((${#look[@]})); then
+		while IFS= read -r l; do
+			case $l in
+			"!"*)
+				l=${l#!}
+				err=$((err + 1))
+				((err <= 3)) && errs+="${errs:+, }${l:-the rest (it took too long)}"
+				continue
+				;;
+			/*) ;;
+			*) continue ;;
+			esac
+			if [[ $l == *"|"* || $l == *[[:cntrl:]]* ]]; then
+				bad=$((bad + 1))
+				continue
+			fi
+			[[ $l == "$LE_DIR"/* || $l == "$ACME_HOME"/* || ! -f $l ]] && continue
+			inv_skip "$l" && continue
+			for ((j = 0; j < ${#files[@]}; j++)); do
+				[[ ${files[j]} == "$l" ]] && break
+				((j < n)) && [[ ${files[j]} -ef $l ]] && break
+			done
+			((j < ${#files[@]})) && continue
+			if ((${#files[@]} >= INV_MAX)); then
+				late=1
+				break
+			fi
+			files+=("$l") uses+=("") keys+=("")
+		done <<EOF
+$(LC_ALL=C ut_tmo "$INV_SECS" find "${look[@]}" -maxdepth 6 \( -name .git -o -name node_modules \) -prune -o \
+			\( -type f -o -type l \) -size -2048 \( -name '*.pem' -o -name '*.crt' -o -name '*.cer' -o -name '*.cert' -o -name '*.der' -o -name '*.p12' -o -name '*.pfx' \) -print 2>&1 |
+			LC_ALL=C awk '/^\// { print; next } /^timed out/ { print "!"; next } /[Pp]ermission denied/ { sub(/^[^:]*: */, ""); sub(/: *[Pp]ermission denied.*/, ""); gsub(/\047/, ""); gsub(/\|/, "!"); print "!" $0 " (no permission)" }' | LC_ALL=C sort)
+EOF
+	fi
+	t0=$SECONDS
+	for ((i = 0; i < ${#files[@]}; i++)); do
+		# What a configuration names is always looked at: --check judges it.
+		if ((i >= n && SECONDS - t0 > INV_SECS)); then
+			late=1
+			break
+		fi
+		f=${files[i]} use=${uses[i]} CF="" KST="" FMT="" PUB="" KF=${keys[i]} KG=0 st=noread
+		if [[ ! -e $f ]]; then
+			# A folder we may not enter hides the file: that is not "missing".
+			d=${f%/*}
+			while [[ -n $d && ! -d $d ]]; do d=${d%/*}; done
+			[[ -x ${d:-/} ]] && st=missing
+		elif [[ -f $f && -r $f ]] && (($2)); then
+			if [[ -L $f || -n $use ]] && (($(wc -c <"$f") > 1048576)); then
+				st=none
+			else
+				cert_open "$f"
+				case $? in
+				0)
+					st=none
+					parse_x509 "$1" <<<"$OUT" && st=ok
+					pub_of "$OUT"
+					;;
+				2) st=locked ;;
+				*) st=none ;;
+				esac
+			fi
+		fi
+		rec_split "$CF"
+		if le_hit "$f" "$CUR_FP"; then
+			[[ -n $use ]] && printf 'G|%s|%s\n' "$LI" "$use"
+			continue
+		fi
+		[[ $st == none && -z $use ]] && continue # a key, a request, DH parameters
+		if [[ $st == ok ]]; then
+			# More than 20 in one file is a list of trusted CAs, no site's chain.
+			[[ -z $use ]] && ((CUR_CA && PN > 20)) && continue
+			if [[ $FMT == pfx ]]; then
+				KST=inside
+			elif [[ -z $KF ]] && ((PK)); then
+				KF=$f
+				key_cmp "$f" "$PUB"
+			elif [[ -n $KF ]] || key_near "$f"; then
+				KST=missing
+				[[ -e $KF || ! -x ${KF%/*} ]] && key_cmp "$KF" "$PUB"
+				# A guess by the folder that does not fit is another certificate's key.
+				((KG)) && [[ $KST != match ]] && KST=none KF=""
+			else KST=none; fi
+		fi
+		printf 'I|%s|%s|%s|%s|%s|%s|%s\n' "$f" "$st" "$FMT" "$KST" "${KF//|/!}" "${use//|/!}" "$CF"
+	done
+	for f in ${REF_BAD[@]+"${REF_BAD[@]}"}; do printf 'W|%s cannot be read: who uses a certificate may be incomplete\n' "${f//[|[:cntrl:]]/?}"; done
+	((err > 3)) && errs+=" and $((err - 3)) more"
+	((err)) && printf 'W|not searched: %s\n' "$errs"
+	((bad)) && printf 'W|skipped, a "|" or a control character in the name: %s\n' "$bad"
+	((late)) && printf 'W|stopped after %s files or %s seconds: some certificates are not listed (SSL_INV_MAX, SSL_INV_SECS)\n' "$INV_MAX" "$INV_SECS"
+	((RT_BAD)) && printf 'W|%s: lines that are no full path: %s\n' "${ROOTS_FILE##*/}" "$RT_BAD"
 	return 0
 }
 
@@ -583,11 +1145,13 @@ cred_ok() { # value : 0 when it can be stored (no quote, no newline, not empty)
 
 # --- Applying job output (fork-free, no lib calls: --list uses it too) ---------
 scan_apply() { # stdin: scan_job output
-	local tag line i got=0
+	local tag line i got=0 eng=""
 	local -a f=()
 	LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
 	LE_DOMS=() LE_ST=() LE_AUTO=() LE_CA=() LE_NEXT=() LE_HOOK=() LE_KEYF=() LE_REC=()
 	PV_SAVED=() PV_HASINI=() ACCT_NAMES=" "
+	LE_USE=() LE_HT=() LE_HS=() LE_HR=()
+	IV_PATH=() IV_ST=() IV_FMT=() IV_KEY=() IV_KEYF=() IV_USE=() IV_REC=() INV_W=()
 	for ((i = 0; i < ${#PV_ID[@]}; i++)); do PV_SAVED+=(0) PV_HASINI+=(0); done
 	OSSL=ok OSSL_VER="" CB_VER="" AC_BIN="" AC_VER="" SCHED="" SCHED_UNIT="" AC_CRON=off LEGACY=off
 	while IFS= read -r line; do
@@ -613,7 +1177,34 @@ scan_apply() { # stdin: scan_job output
 			LE_METH+=("${f[4]}") LE_INST+=("${f[5]}") LE_CERT+=("${f[6]}") LE_DOMS+=("${f[7]}")
 			LE_ST+=("${f[8]}") LE_AUTO+=("${f[9]}") LE_CA+=("${f[10]}") LE_NEXT+=("${f[11]}")
 			LE_HOOK+=("${f[12]}") LE_KEYF+=("${f[13]}") LE_REC+=("$line")
+			LE_USE+=("") LE_HT+=("") LE_HS+=("") LE_HR+=("")
 			;;
+		G)
+			i=${line%%|*}
+			[[ $i =~ ^[0-9]{1,5}$ ]] && ((i < ${#LE_USE[@]})) && LE_USE[i]+="${LE_USE[i]:+$'\t'}${line#*|}"
+			;;
+		K) eng=$line ;;
+		H)
+			f=()
+			for ((i = 0; i < 3; i++)); do
+				f[i]=${line%%|*}
+				line=${line#*|}
+			done
+			for ((i = 0; i < ${#LE_NAME[@]}; i++)); do
+				[[ ${LE_NAME[i]} == "${f[0]}" && ${LE_ENG[i]} == "$eng" ]] || continue
+				LE_HT[i]=${f[1]} LE_HS[i]=${f[2]} LE_HR[i]=$line
+			done
+			;;
+		I)
+			f=()
+			for ((i = 0; i < 6; i++)); do
+				f[i]=${line%%|*}
+				line=${line#*|}
+			done
+			IV_PATH+=("${f[0]}") IV_ST+=("${f[1]}") IV_FMT+=("${f[2]}") IV_KEY+=("${f[3]}")
+			IV_KEYF+=("${f[4]}") IV_USE+=("${f[5]}") IV_REC+=("$line")
+			;;
+		W) INV_W+=("$line") ;;
 		P)
 			IFS='|' read -r i f[0] f[1] <<EOF
 $line
@@ -655,7 +1246,7 @@ recount() { # -> CNT per sheet, NEXP (certificates with ≤ 30 days left)
 		rec_split "${LE_REC[$i]}"
 		[[ -n $CUR_DAYS ]] && ((CUR_DAYS <= 30)) && NEXP=$((NEXP + 1))
 	done
-	CNT=("${#LE_NAME[@]}" "${#PV_ID[@]}" 0)
+	CNT=("${#LE_NAME[@]}" "${#PV_ID[@]}" 0 "${#IV_PATH[@]}")
 }
 
 days_txt() { # days -> DT (10-cell status), DCODE (g y r d), DLONG
@@ -776,12 +1367,17 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 	0) COLH=(CERTIFICATE "DAYS LEFT" METHOD UNTIL:16 RENEWS:16 NAMES:36 CA:16 "KEY:10" "USED AT:28") ;;
 	1) COLH=(PROVIDER STATE FOR "ACME.SH:12" "CERTBOT:28") ;;
 	2) COLH=(ITEM STATE INFO) ;;
+	3) COLH=(CERTIFICATE "DAYS LEFT" KEY FILE:44 "USED BY:36" UNTIL:12 ISSUER:24) ;;
 	esac
 }
 
 sort_key() { # DAYS LEFT: "expired" comes before 0 days (list_sort)
-	((SHEET == 0 && $1 == 2)) && [[ ${LE_ST[$2]} == ok ]] || return 0
-	rec_split "${LE_REC[$2]}"
+	(($1 == 2)) || return 0
+	case $SHEET in
+	0) [[ ${LE_ST[$2]} == ok ]] && rec_split "${LE_REC[$2]}" || return 0 ;;
+	3) [[ ${IV_ST[$2]} == ok ]] && rec_split "${IV_REC[$2]}" || return 0 ;;
+	*) return 0 ;;
+	esac
 	SKEY=$CUR_DAYS
 }
 
@@ -797,7 +1393,41 @@ row_cols() { # item index -> ROWC
 		ROWC=("$u" "$AW" "${LE_DOMS[i]//,/, }" "${LE_CA[i]:-$LE_WORD}" "$k" "${LE_INST[i]}")
 		;;
 	1) ROWC=("${PV_API[i]}" "${PV_CB[i]}") ;;
+	3)
+		rec_split "${IV_REC[i]}"
+		k=$CUR_ISS
+		((CUR_SELF)) && k="self-signed"
+		ROWC=("${IV_PATH[i]}" "${IV_USE[i]//$'\t'/, }" "$CUR_UNTIL" "$k")
+		;;
 	esac
+}
+
+iv_words() { # index -> IVN (name) IVS (status) IVC (code) IVK (key, in the list's words)
+	local i=$1
+	rec_split "${IV_REC[i]}"
+	IVN=$CUR_CN
+	[[ -n $IVN ]] || IVN=${CUR_SANS%%,*}
+	[[ -n $IVN ]] || IVN=${IV_PATH[i]##*/}
+	IVK=${IV_KEY[i]}
+	case $IVK in
+	encrypted) IVK=locked ;;
+	noread) IVK="?" ;;
+	none | "") IVK="-" ;;
+	esac
+	case ${IV_ST[i]} in
+	ok)
+		days_txt "$CUR_DAYS"
+		IVS=$DT IVC=$DCODE
+		case ${IV_KEY[i]} in differs | missing) IVC=r ;; esac
+		;;
+	noread) IVS="no access" IVC=d ;;
+	locked) IVS=password IVC=d ;;
+	missing) IVS=missing IVC=r ;;
+	*) IVS=unreadable IVC=r ;;
+	esac
+	# In no configuration read here: whatever is wrong with it is no alarm.
+	[[ -z ${IV_USE[i]} ]] && IVC=d
+	return 0
 }
 
 build_list() {
@@ -849,6 +1479,12 @@ build_list() {
 			add_row "$i" "$SUN" "$SUS" "$SUC" "$SUA" "$SUN $SUS $SUA"
 		done
 		;;
+	3)
+		for ((i = 0; i < ${#IV_PATH[@]}; i++)); do
+			iv_words "$i"
+			add_row "$i" "$IVN" "$IVS" "$IVC" "$IVK" "$IVN ${IV_PATH[i]} $CUR_SANS $CUR_ISS ${IV_USE[i]} $IVS $IVK"
+		done
+		;;
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
@@ -874,6 +1510,7 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	fi
 	case $SHEET in
 	0) PRIM=details ;;
+	3) PRIM=inspect ;;
 	1) PRIM="set key" ;;
 	2)
 		case ${SU_ID[$GI]} in
@@ -995,7 +1632,15 @@ det_le() {
 	det_sub "renewal"
 	auto_word "$i"
 	det_field renew "$AW"
-	[[ -n ${LE_NEXT[$i]} ]] && det_field next "${LE_NEXT[$i]}"
+	next_words "$i"
+	[[ -n $NW ]] && det_field next "$NW"
+	case ${LE_HS[$i]:-} in
+	ok) det_field last "issued ${LE_HT[$i]}" ;;
+	fail)
+		det_state r "last renewal failed ${LE_HT[$i]}"
+		det_long why "${LE_HR[$i]}" 4
+		;;
+	esac
 	det_field engine "$EW"
 	meth_short "${LE_METH[$i]}"
 	case ${LE_METH[$i]} in
@@ -1010,6 +1655,7 @@ det_le() {
 	fi
 	det_sub "files"
 	det_field "used at" "${LE_INST[$i]:-not installed (I)}"
+	[[ -n ${LE_USE[$i]:-} ]] && det_list "named in" "${LE_USE[$i]}" $'\t'
 	[[ -n ${LE_HOOK[$i]} ]] && det_long reload "${LE_HOOK[$i]}" 2
 	det_long cert "${LE_CERT[$i]}" 2
 	[[ -n ${LE_KEYF[$i]} ]] && det_long "key file" "${LE_KEYF[$i]}" 2
@@ -1023,10 +1669,59 @@ det_le() {
 	auto_word "$i"
 	dl_cta "$AWC" "$EW" "details"
 	if [[ ${LE_ENG[$i]} == certbot ]]; then
-		dl_keys "R|renew" "E|domains" "I|install" "A|auto" "T|dry run" "X|revoke" "d|delete" "i|new"
+		dl_keys "R|renew" "E|domains" "I|install" "A|auto" "T|dry run" "L|history" "v|inspect" "X|revoke" "d|delete" "i|new"
 	else
-		dl_keys "R|renew" "E|domains" "I|install" "X|revoke" "d|delete" "i|new"
+		dl_keys "R|renew" "E|domains" "I|install" "L|history" "v|inspect" "X|revoke" "d|delete" "i|new"
 	fi
+}
+
+det_inv() {
+	local i=$1 x
+	iv_words "$i"
+	det_head "$IVN"
+	case ${IV_ST[i]} in
+	ok) det_state "$DCODE" "$DLONG" ;;
+	noread) det_state d "not readable by you" ;;
+	locked) det_state d "a PFX file with a password" ;;
+	missing) det_state r "named by a configuration, but there is no such file" ;;
+	*) det_state r "no certificate in it" ;;
+	esac
+	det_long file "${IV_PATH[i]}" 3
+	if [[ ${IV_ST[i]} == ok ]]; then
+		((CUR_SELF)) && det_field issuer "self-signed" || det_field issuer "$CUR_ISS"
+		det_field "key type" "${CUR_ALG:-?}${CUR_BITS:+ $CUR_BITS bit}"
+		((CUR_CA)) && det_field use "a CA certificate"
+	fi
+	det_sub "private key"
+	case ${IV_KEY[i]} in
+	match) det_state g "belongs to it" ;;
+	differs) det_state r "does NOT belong to it" ;;
+	missing) det_state r "named, but there is no such file" ;;
+	encrypted) det_state d "encrypted, not compared" ;;
+	noread) det_state d "not readable by you, not compared" ;;
+	inside) det_state d "in the PFX file, not compared" ;;
+	*) det_state d "none found beside it" ;;
+	esac
+	[[ -n ${IV_KEYF[i]} ]] && det_long "" "${IV_KEYF[i]}" 2
+	det_sub "used by"
+	if [[ -n ${IV_USE[i]} ]]; then
+		det_list "" "${IV_USE[i]}" $'\t'
+	else
+		dl_wrap "$DI" "No configuration of nginx, Apache, HAProxy, Caddy or Traefik read here names it. Another program may."
+	fi
+	if [[ ${IV_ST[i]} == ok ]]; then
+		x=${CUR_SANS//[!,]/}
+		[[ -n $CUR_SANS ]] && x+=,
+		det_sub "names (${#x})"
+		det_list "" "$CUR_SANS" ","
+		det_life
+		[[ -n $CUR_FP ]] && det_long sha256 "$CUR_FP" 3
+	fi
+	for x in ${INV_W[@]+"${INV_W[@]}"}; do dl_wrap "$YE" "$x"; done
+	cta_mark
+	iv_words "$i"
+	dl_cta "$IVC" "$IVS" inspect
+	dl_keys "V|any file or server" "i|add a folder" "d|take a folder off"
 }
 
 det_pv() {
@@ -1170,6 +1865,16 @@ det_empty() {
 		DL+=("${TX}Reading certificates…${R}")
 		return
 	fi
+	if ((SHEET == 3)); then
+		DL+=("${DI}no other certificates found${R}")
+		DL+=("")
+		dl_wrap "$TX" "Looked in /etc/ssl, /etc/pki/tls and the folders of nginx, Apache, HAProxy, Caddy and Traefik. The system's own CA files are left out."
+		local x
+		for x in ${INV_W[@]+"${INV_W[@]}"}; do dl_wrap "$YE" "$x"; done
+		DL+=("")
+		dl_keys "i|add a folder" "V|inspect a file or server"
+		return
+	fi
 	if [[ -z $CB_VER && -z $AC_BIN ]]; then
 		DL+=("${DI}no certbot and no acme.sh${R}")
 		DL+=("")
@@ -1194,6 +1899,7 @@ build_details() { # [visible rows]
 	0) det_le "$GI" ;;
 	1) det_pv "$GI" ;;
 	2) det_setup "$GI" ;;
+	3) det_inv "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -1201,9 +1907,10 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() { # -> KK, this sheet's footer keys by priority
 	case $SHEET in
-	0) KK=("i|new" "R|renew" "E|domains" "I|install" "d|delete" "A|auto" "X|revoke" "T|dry run") ;;
+	0) KK=("i|new" "R|renew" "E|domains" "I|install" "d|delete" "A|auto" "X|revoke" "T|dry run" "L|history" "v|inspect") ;;
 	1) KK=("T|test" "d|forget" "i|new cert") ;;
 	2) KK=() ;;
+	3) KK=("V|any file or server" "i|add a folder" "d|take one off") ;;
 	esac
 }
 
@@ -1217,6 +1924,10 @@ sheet_legend() { # -> ST_C / ST_P
 		ST_C="  ${GR}●${R}${DI} ready  ${R}${YE}●${R}${DI} needs a step  ${R}${DI}○ missing${R}"
 		ST_P="  ● ready  ● needs a step  ○ missing"
 		;;
+	3)
+		ST_C="  ${GR}●${R}${DI} fine  ${R}${YE}●${R}${DI} ≤ 30 days  ${R}${RE}●${R}${DI} broken  ${R}${DI}○ in no config${R}"
+		ST_P="  ● fine  ● ≤ 30 days  ● broken  ○ in no config"
+		;;
 	*)
 		ST_C="  ${GR}●${R}${DI} valid  ${R}${YE}●${R}${DI} ≤ 30 days  ${R}${RE}●${R}${DI} expired${R}"
 		ST_P="  ● valid  ● ≤ 30 days  ● expired"
@@ -1224,13 +1935,19 @@ sheet_legend() { # -> ST_C / ST_P
 	esac
 }
 
-sheet_counts() { CNP="${COUNT} shown  ·  ${NEXP} expiring"; }
+sheet_counts() {
+	CNP="${COUNT} shown  ·  ${NEXP} expiring"
+	((SHEET == 3)) && CNP="${COUNT} shown"
+	return 0
+}
 
 empty_msg() { # -> EMSG
 	if ((! LOADED)); then
 		EMSG="reading certificates…"
 	elif [[ -n $QUERY ]]; then
 		EMSG="nothing matches “${QUERY}” — Esc clears"
+	elif ((SHEET == 3)); then
+		EMSG="no other certificates — i adds a folder"
 	elif [[ -z $CB_VER && -z $AC_BIN ]]; then
 		EMSG="no certbot or acme.sh — see SETUP (3)"
 	else
@@ -1284,6 +2001,10 @@ cmd_label() { # cmd... -> SHOWN, the command as the user would type it
 		shift
 		set -- acme.sh "$@"
 		;;
+	x_copy)
+		SHOWN="write $3 (the certificates in the right order)"
+		return
+		;;
 	ini_write)
 		SHOWN="${pre}write $3 (mode 0600, the values are not shown)"
 		return
@@ -1311,7 +2032,7 @@ draw_help() {
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
 		"${B}PgUp PgDn${R}      jump one page"
 		"${B}g${R} / ${B}G${R}          first / last"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}-${B}3${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}-${B}4${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
 		"${B}/${R}              search this sheet"
 		"${B}r${R}              re-read everything"
@@ -1319,8 +2040,11 @@ draw_help() {
 		"${A}certs${R}          ${B}Enter${R} details ${DI}·${R} ${B}i${R} new ${DI}(wildcards too)${R}"
 		"               ${B}R${R} renew ${DI}·${R} ${B}E${R} change domains ${DI}·${R} ${B}I${R} install + reload"
 		"               ${B}A${R} auto-renew ${DI}·${R} ${B}T${R} dry run ${DI}·${R} ${B}X${R} revoke ${DI}·${R} ${B}d${R} delete"
+		"               ${B}L${R} renewal history ${DI}·${R} ${B}v${R} inspect the chain and the key"
 		"${A}dns${R}            ${B}Enter${R} set the API key ${DI}·${R} ${B}T${R} test ${DI}·${R} ${B}d${R} forget"
 		"${A}setup${R}          ${B}Enter${R} install / upgrade / renewal job on-off"
+		"${A}inventory${R}      ${B}Enter${R} inspect ${DI}·${R} ${B}i${R} add a folder ${DI}·${R} ${B}d${R} take it off"
+		"${A}anywhere${R}       ${B}V${R} inspect a file or host:port"
 		"${A}status${R}         ${GR}●${R} valid  ${YE}●${R} ≤ 30 days  ${RE}●${R} expired"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -2061,6 +2785,758 @@ txt_check() { # name value : is the TXT record visible at a public resolver?
 	fi
 }
 
+# --- Inspect: any certificate file, or a server the user names --------------------
+# Everything in a certificate is chosen by whoever made it: names reach the
+# screen through ctl_clean only, and never a command line or arithmetic.
+# x_load fills X_* (one entry per certificate, from 1) and leaves them as
+# c<N>.pem in TMPD; x_chain works out the order; x_report fills XL, the text.
+SPLIT_AWK='{ sub(/\r$/, "") }
+/^-----BEGIN / { on = 0 }
+/^-----BEGIN (TRUSTED |X509 )?CERTIFICATE-----$/ { n++; on = (n <= MAX) }
+on { print > ("c" n ".pem") }
+/^-----END / { if (on) close("c" n ".pem"); on = 0 }
+END { print n + 0 }'
+X_MAX=12
+X_SEQ=0
+
+x_begin() { # a fresh folder of this process for the public certificates
+	bg_dir || return 1
+	X_SEQ=$((X_SEQ + 1))
+	TMPD="$BG_DIR/x.$X_SEQ"
+	(umask 077 && mkdir -- "$TMPD") || return 1
+	XN=0 XTOTAL=0 X_KEY=0 X_KIND="" X_ERR="" X_ORD=() X_EXTRA=() X_CHAIN="" XL=() X_BAD=0
+	X_REC=("") X_SUBJ=("") X_ISSU=("") X_SKI=("") X_AKI=("") X_SER=("") X_SIG=("") X_OCSP=("") X_AIA=("") X_MUST=("") X_PUB=("")
+}
+# openssl on Windows cannot open /tmp/…: it runs inside TMPD with plain names.
+x_ossl() { (cd -- "$TMPD" && ossl "$@"); }
+x_read() { r_root "$1" head -c 1048576 -- "$1" 2>/dev/null; }
+
+x_split() { # stdin: PEM text -> XTOTAL, XN and the c<N>.pem files
+	XTOTAL=$(cd -- "$TMPD" && umask 077 && LC_ALL=C awk -v MAX="$X_MAX" "$SPLIT_AWK")
+	[[ $XTOTAL =~ ^[0-9]+$ ]] || XTOTAL=0
+	XN=$((XTOTAL > X_MAX ? X_MAX : XTOTAL))
+}
+
+x_parse() { # the c<N>.pem files -> X_*
+	local i out
+	today_days
+	for ((i = 1; i <= XN; i++)); do
+		out=$(x_ossl x509 "${X5[@]}" <"$TMPD/c$i.pem" 2>/dev/null)
+		CF=""
+		if [[ -z $out ]] || ! parse_x509 "$TODAY" <<<"$out"; then X_BAD=$((X_BAD + 1)) PX_SUBJ="?$i" PX_ISS="??$i" PX_SKI="" PX_AKI="" PX_SER="" PX_SIG="" PX_OCSP="" PX_AIA="" PX_MUST=0; fi
+		X_REC[i]=$CF X_SUBJ[i]=$PX_SUBJ X_ISSU[i]=$PX_ISS X_SKI[i]=$PX_SKI X_AKI[i]=$PX_AKI X_SER[i]=$PX_SER
+		X_SIG[i]=$PX_SIG X_OCSP[i]=$PX_OCSP X_AIA[i]=$PX_AIA X_MUST[i]=$PX_MUST
+		pub_of "$out"
+		X_PUB[i]=$PUB
+	done
+	((XN > X_BAD))
+}
+
+x_file() { # file -> X_* ; 1 with X_ERR
+	local e l
+	[[ -d $1 ]] && X_ERR="$1 is a folder" && return 1
+	[[ -e $1 && ! -f $1 ]] && X_ERR="$1 is no regular file" && return 1
+	if [[ ! -r $1 ]] && needs_sudo; then as_root true || {
+		X_ERR="$1 cannot be read"
+		return 1
+	}; fi
+	x_split < <(x_read "$1")
+	X_KIND=PEM
+	l=$(x_read "$1" | LC_ALL=C awk '/^-----BEGIN [A-Z ]*PRIVATE KEY-----/ { k = 1 } /^-----BEGIN [A-Z ]*-----/ { t = $0 } END { gsub(/-----(BEGIN )?/, "", t); print k + 0, t }')
+	X_KEY=${l%% *}
+	if ((XN == 0)) && [[ -z ${l#* } ]]; then
+		# PFX first: OpenSSL 3 reads one as "DER" too, but only its first certificate.
+		X_KIND=PFX e=""
+		for l in "" -legacy; do
+			l=$(x_read "$1" | ossl pkcs12 $l -nokeys -passin pass: 2>&1)
+			x_split <<<"$l"
+			((XN)) && break
+			e+=$l
+		done
+		if ((XN == 0)); then
+			case $e in *[Mm]"ac verify"* | *"invalid password"*)
+				X_ERR="a PFX / PKCS#12 file with a password: not opened"
+				return 1
+				;;
+			esac
+			X_KIND=DER
+			x_split < <(x_read "$1" | ossl x509 -inform DER 2>/dev/null)
+		fi
+		if ((XN == 0)); then
+			X_ERR="no certificate in $1 (not PEM, DER or PFX)"
+			[[ -s $1 || ! -r $1 ]] || X_ERR="$1 is empty"
+			x_read "$1" >/dev/null || X_ERR="$1 cannot be read"
+			return 1
+		fi
+	fi
+	if ((XN == 0)); then
+		X_ERR="no certificate in $1: it holds a ${l#* }"
+		return 1
+	fi
+	x_parse || {
+		X_ERR="openssl cannot read the certificate in $1"
+		return 1
+	}
+}
+
+x_target() { # text -> X_HOST X_PORT X_CONN ; 1 when it names no server
+	# A name without a port is taken for a file: no host is contacted by accident.
+	local t=$1 p=""
+	case $t in
+	https://*)
+		t=${t#https://}
+		t=${t%%[/?#]*}
+		[[ $t == *:* && $t != *"]" ]] || t+=":443"
+		;;
+	esac
+	if [[ $t =~ ^\[([0-9A-Fa-f:.]+)\](:([0-9]{1,5}))?$ ]]; then
+		X_HOST=${BASH_REMATCH[1]} p=${BASH_REMATCH[3]:-443}
+		nt_ip6 "$X_HOST" || return 1
+		X_CONN="[$X_HOST]"
+	elif nt_ip6 "$t"; then
+		X_HOST=$t p=443 X_CONN="[$t]"
+	elif [[ $t =~ ^([A-Za-z0-9_]([A-Za-z0-9._-]*[A-Za-z0-9])?\.?):([0-9]{1,5})$ ]]; then
+		X_HOST=${BASH_REMATCH[1]} p=${BASH_REMATCH[3]}
+		X_CONN=$X_HOST
+	else return 1; fi
+	X_PORT=$((10#$p))
+	((X_PORT > 0 && X_PORT < 65536)) || return 1
+	X_CONN+=":$X_PORT"
+}
+
+x_client() { # s_client options -> OUT
+	# shellcheck disable=SC2086
+	OUT=$(ut_tmo "$X_SECS" ossl s_client -connect "$X_CONN" ${X_SNI:+-servername "$X_SNI"} ${X_TLS:+-starttls $X_TLS} "$@" </dev/null 2>&1 | head -c 1048576)
+	OUT=${OUT//$'\r'/}
+	# A name in the certificate may read like one of these lines, so each one
+	# counts only from the start of a line; openssl puts something before names.
+	local l
+	XC_ON=0 XC_GOT=0 XC_SENT=0 XC_OCSP="" XC_CODE="" XC_WHY=""
+	while IFS= read -r l; do
+		l=${l#"${l%%[! ]*}"}
+		case $l in
+		"New, "*" Cipher is "*)
+			l=${l##* Cipher is }
+			case $l in "(NONE)" | NONE | 0000) ;; *) XC_ON=1 ;; esac
+			;;
+		"SSL handshake has read "*) [[ $l =~ ^SSL\ handshake\ has\ read\ ([0-9]{1,9})\ bytes\ and\ written\ ([0-9]{1,9}) ]] && XC_GOT=$((10#${BASH_REMATCH[1]})) XC_SENT=$((10#${BASH_REMATCH[2]})) ;;
+		"OCSP response: no response sent"*) XC_OCSP=no ;;
+		"OCSP Response Status: successful"*) XC_OCSP=yes ;;
+		"Cert Status: "*) [[ $XC_OCSP == yes ]] && XC_OCSP=${l#Cert Status: } ;;
+		"Verify return code: "*) [[ $l =~ ^Verify\ return\ code:\ ([0-9]{1,4})\ \((.*)\) ]] && XC_CODE=${BASH_REMATCH[1]} XC_WHY=${BASH_REMATCH[2]} ;;
+		esac
+	done <<<"$OUT"
+}
+
+x_proto() { # option -> PRW, whether the server takes this version
+	local ca='ALL:@SECLEVEL=0'
+	ossl ciphers "$ca" >/dev/null 2>&1 || ca=ALL
+	x_client "-$1" -cipher "$ca" -showcerts
+	if ((XC_ON)); then
+		PRW=offered
+	elif ((XC_SENT == 0)); then
+		# Nothing left this machine: its own openssl cannot speak that version.
+		case $OUT in
+		*"timed out after"*) PRW="no answer" ;;
+		*"onnection refused"* | *"onnection reset"*) PRW="no connection" ;;
+		*) PRW="cannot be tested here" ;;
+		esac
+	elif [[ $OUT == *"timed out after"* ]]; then
+		PRW="no answer"
+	elif ((XC_GOT < 100)) || [[ $OUT == *"unsupported protocol"* || $OUT == *"wrong version"* || $OUT == *"wrong ssl version"* ]]; then
+		PRW="not offered"
+	else PRW="cannot be told, the handshake failed here"; fi
+}
+
+x_sent() { # the certificates the server sent; an OCSP answer above them holds its signer's too
+	[[ $OUT != *$'\nCertificate chain\n'* ]] || x_split <<<"${OUT#*$'\nCertificate chain\n'}"
+}
+x_trust() { # openssl's verdict, once a certificate came
+	((XN)) && [[ -n $XC_CODE ]] && X_TRUST="$XC_CODE $XC_WHY"
+	return 0
+}
+
+x_server() { # X_HOST … -> X_*, X_NET (lines for the report) ; 1 with X_ERR
+	local v w main
+	X_KIND=server X_NET=() X_SNI="" X_TLS="" X_STAPLE="" X_TRUST="" X_OLD=""
+	if ! nt_ip4 "$X_HOST" && ! nt_ip6 "$X_HOST"; then X_SNI=${X_HOST%.}; fi
+	case $X_PORT in # the services that start in plain text
+	25 | 587) X_TLS=smtp ;; 110) X_TLS=pop3 ;; 143) X_TLS=imap ;; 21) X_TLS=ftp ;;
+	3306) X_TLS=mysql ;; 5432) X_TLS=postgres ;; 389) X_TLS=ldap ;;
+	esac
+	x_client -showcerts -status
+	main=$OUT
+	x_sent
+	((XN)) && X_STAPLE=$XC_OCSP
+	x_trust
+	((XN)) || case $main in
+	*"timed out after"*)
+		X_ERR="no answer from $X_CONN within $X_SECS seconds"
+		return 1
+		;;
+	*"onnection refused"*)
+		X_ERR="$X_CONN refused the connection"
+		return 1
+		;;
+	*"not known"* | *"does not resolve"* | *"o address associated"* | *"emporary failure in name"* | *"nodename nor servname"*)
+		X_ERR="$X_HOST has no address"
+		return 1
+		;;
+	esac
+	for v in tls1:1.0 tls1_1:1.1 tls1_2:1.2 tls1_3:1.3; do
+		x_proto "${v%%:*}"
+		X_NET+=("TLS ${v#*:} $PRW")
+		[[ $PRW == offered && ${v#*:} == 1.[01] ]] && X_OLD+="${X_OLD:+ and }${v#*:}"
+		# A server with old versions only answers nothing but these probes.
+		((XN)) && continue
+		x_sent
+		x_trust
+	done
+	if ((XN == 0)); then
+		w=${main%%$'\n---'*}
+		w=${w##*$'\n'}
+		w=${w##*routines:}
+		[[ $main == *"alert protocol version"* ]] && w="it takes no TLS version that this machine's openssl can speak"
+		[[ -n $X_TLS && $main == *"-starttls"* ]] && w="this machine's openssl cannot start TLS for $X_TLS"
+		ctl_clean w "${w:0:160}"
+		X_ERR="no certificate from $X_CONN${X_TLS:+ (STARTTLS $X_TLS)}: ${w:-the handshake failed}"
+		return 1
+	fi
+	x_parse || {
+		X_ERR="openssl cannot read the certificate $X_CONN sent"
+		return 1
+	}
+}
+
+x_signed() { # child parent -> 0 the parent issued it ; SGN=name when only names and key ids could be compared
+	local o
+	[[ ${X_ISSU[$1]} == "${X_SUBJ[$2]}" ]] || return 1
+	o=$(x_ossl verify -partial_chain -no_check_time -trusted "c$2.pem" "c$1.pem" 2>&1)
+	o=$'\n'${o//$'\r'/} # only from the start of a line: a subject can hold this text too
+	case $o in
+	*$'\n'"c$1.pem: OK"*) return 0 ;;
+	*$'\n'"error "[0-9]*) return 1 ;;
+	*) # LibreSSL and very old versions have no -partial_chain
+		SGN=name
+		[[ -z ${X_AKI[$1]} || -z ${X_SKI[$2]} || ${X_AKI[$1]} == "${X_SKI[$2]}" ]]
+		;;
+	esac
+}
+
+x_chain() { # -> X_ORD (the chain from the server certificate up), X_EXTRA, X_CHAIN ok | order, X_LEAFS
+	local i j cur used=" "
+	X_ORD=() X_EXTRA=() X_CHAIN=ok X_LEAFS=0 SGN="" X_DUP=""
+	cur=0
+	for ((i = 1; i <= XN; i++)); do
+		rec_split "${X_REC[i]}"
+		for ((j = 1; j < i; j++)); do
+			[[ -n $CUR_FP && ${X_REC[j]} == "${X_REC[i]}" ]] && X_DUP+="${X_DUP:+, }$i is the same as $j" && continue 2
+		done
+		((CUR_CA)) && continue
+		X_LEAFS=$((X_LEAFS + 1))
+		((cur)) || cur=$i
+	done
+	if ((cur == 0)); then # CA certificates only: start at the one that issued no other
+		for ((i = 1; i <= XN && cur == 0; i++)); do
+			for ((j = 1; j <= XN; j++)); do
+				((i != j)) && [[ ${X_ISSU[j]} == "${X_SUBJ[i]}" && ${X_SUBJ[j]} != "${X_SUBJ[i]}" ]] && break
+			done
+			((j > XN)) && cur=$i
+		done
+		((cur)) || cur=1
+	fi
+	while ((cur)); do
+		X_ORD+=("$cur")
+		used+="$cur "
+		[[ ${X_SUBJ[cur]} == "${X_ISSU[cur]}" ]] && break
+		i=$cur cur=0
+		# The next one in the file first, so that a right order stays as it is.
+		for ((j = i + 1; j <= i + XN; j++)); do
+			local k=$((j > XN ? j - XN : j))
+			[[ $used == *" $k "* ]] && continue
+			if x_signed "$i" "$k"; then
+				cur=$k
+				break
+			fi
+		done
+	done
+	# Something else in between is reported as extra; the order is a matter of its own.
+	((X_ORD[0] == 1)) || X_CHAIN=order
+	for ((i = 1; i < ${#X_ORD[@]}; i++)); do ((X_ORD[i] > X_ORD[i - 1])) || X_CHAIN=order; done
+	for ((i = 1; i <= XN; i++)); do [[ $used == *" $i "* ]] || X_EXTRA+=("$i"); done
+}
+
+name_covers() { # name "san,san" : also through a wildcard, one label deep
+	local n=$1 s=$2 e rc=1 nc=0
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nc=1
+	}
+	while [[ -n $s ]]; do
+		e=${s%%,*}
+		if [[ $e == "$s" ]]; then s=""; else s=${s#*,}; fi
+		if [[ $e == "$n" ]] || [[ $e == "*."?* && $n == ?*.* && ${n#*.} == "${e#\*.}" ]]; then rc=0; fi
+		if nt_ip6 "$n" && { local a=$I6; nt_ip6 "$e"; } && [[ $a == "$I6" ]]; then rc=0; fi
+	done
+	((nc)) && shopt -u nocasematch
+	return $rc
+}
+
+x_line() { # code label text : one line of the report ; y and r count as findings
+	local t w
+	dot_of "$1"
+	ctl_clean t "$3"
+	printf -v w '%-10s' "$2"
+	case $1 in
+	g) XL+=("  ${DC}✔${R} $w $t") ;;
+	r) XL+=("  ${DC}✖${R} $w $t") X_RC=1 ;;
+	y) XL+=("  ${DC}●${R} $w $t") X_WARN=1 ;;
+	*) XL+=("  ${DI}·${R} $w $t") ;;
+	esac
+}
+x_field() { # label text
+	local t w
+	ctl_clean t "$2"
+	printf -v w '%-10s' "$1"
+	XL+=("       ${DI}$w${R}$t")
+}
+
+x_report() { # title key-file : -> XL, X_RC (1 = something is wrong)
+	local i n=${#X_ORD[@]} t l k lst=${X_ORD[${#X_ORD[@]} - 1]} leaf=${X_ORD[0]} o
+	X_RC=0 X_WARN=0
+	ctl_clean t "$1"
+	XL=("" "  ${B}$t${R}  ${DI}$X_KIND, $XTOTAL certificate$( ((XTOTAL == 1)) || printf s)${R}" "")
+	for ((i = 1; i <= XN; i++)); do
+		rec_split "${X_REC[i]}"
+		days_txt "$CUR_DAYS"
+		t=$CUR_CN
+		[[ -n $t ]] || t=${CUR_SANS%%,*}
+		ctl_clean t "${t:-(no name)}"
+		if ((CUR_SELF)); then l="self-signed"; ((CUR_CA)) && l="root CA"; elif ((CUR_CA)); then l="intermediate CA"; else l="server certificate"; fi
+		dot_of "$DCODE"
+		XL+=("  ${A}$i${R}  ${B}$t${R}  ${DI}$l${R}")
+		if ((! CUR_CA || XN == 1)); then
+			x_field names "${CUR_SANS:+${CUR_SANS//,/, }}$([[ -n $CUR_SANS ]] || printf 'none (browsers need a SAN)')"
+		fi
+		x_field issuer "${X_ISSU[i]}"
+		x_field valid "$CUR_FROM to $CUR_UNTIL · $DLONG"
+		x_field key "$CUR_ALG${CUR_BITS:+ $CUR_BITS bit} · signed with ${X_SIG[i]:-?}"
+		x_field serial "${X_SER[i]:--}"
+		x_field sha256 "$CUR_FP"
+		XL+=("")
+	done
+	((XTOTAL > XN)) && XL+=("  ${DI}… and $((XTOTAL - XN)) more certificates, not read${R}" "")
+
+	rec_split "${X_REC[leaf]}"
+	days_txt "$CUR_DAYS"
+	case $DCODE in g) x_line g expiry "$DLONG" ;; r) x_line r expiry "$DLONG" ;; *) x_line y expiry "$DLONG" ;; esac
+	t=""
+	for i in "${X_ORD[@]}"; do t+="${t:+ → }$i"; done
+	if [[ $X_CHAIN == order ]]; then
+		x_line r chain "out of order: the right order is $t"
+	elif ((n > 1)); then
+		x_line g chain "in order: $t${SGN:+ (by names and key ids: this openssl cannot check one signature alone)}"
+	fi
+	if [[ ${X_SUBJ[lst]} == "${X_ISSU[lst]}" ]]; then
+		if ((n == 1)); then
+			x_line y issuer "self-signed: nobody else vouches for it"
+		else
+			x_line d root "the root is included; clients do not need it"
+		fi
+	else
+		# Is the chain complete? Its last issuer has to be a root this machine knows.
+		o=$(x_ossl verify "c$lst.pem" 2>&1)
+		rec_split "${X_REC[lst]}"
+		o=$'\n'${o//$'\r'/} l=""
+		[[ $o =~ $'\n'"error "([0-9]{1,3})\  ]] && l=${BASH_REMATCH[1]}
+		[[ $o == *$'\n'"c$lst.pem: OK"* ]] && l=0
+		case $l in
+		2 | 20 | 21)
+			x_line y issuer "\"$CUR_ISS\" is not here and no root this machine knows: an intermediate is missing, or its CA is a private one"
+			[[ -n ${X_AIA[lst]} ]] && x_line d "" "its issuer offers it at ${X_AIA[lst]} (not downloaded)"
+			;;
+		0 | 10) x_line g issuer "ends at \"$CUR_ISS\", a root this machine knows" ;;
+		*) x_line d issuer "\"$CUR_ISS\" is not in the file; this openssl could not say more" ;;
+		esac
+	fi
+	[[ -n $X_DUP ]] && x_line y twice "$X_DUP"
+	((${#X_EXTRA[@]})) && x_line y extra "not part of this chain: ${X_EXTRA[*]}"
+	((X_LEAFS > 1)) && x_line y extra "$X_LEAFS server certificates in one place; only the first is checked"
+	((X_BAD)) && x_line r unread "$X_BAD certificates could not be read"
+	rec_split "${X_REC[leaf]}"
+	case ${X_SIG[leaf]} in *[mM][dD]5* | *[sS][hH][aA]1*) x_line r signature "${X_SIG[leaf]} is no longer accepted" ;; esac
+	[[ $CUR_ALG == RSA && $CUR_BITS =~ ^[0-9]{1,5}$ ]] && ((CUR_BITS < 2048)) && x_line r key "RSA $CUR_BITS bit is too short"
+
+	if [[ $X_KIND == server ]]; then
+		if name_covers "${X_HOST%.}" "$CUR_SANS"; then x_line g name "covers $X_HOST"; else x_line r name "does not cover $X_HOST"; fi
+		case $X_TRUST in
+		"0 "*) x_line g trust "this machine trusts it" ;;
+		"") ;;
+		*) x_line y trust "this machine does not trust it: ${X_TRUST#* }" ;;
+		esac
+		case $X_STAPLE in
+		good) x_line g stapling "an OCSP answer comes with it: good" ;;
+		"") x_line d stapling "could not be asked" ;;
+		yes | no)
+			if [[ ${X_MUST[leaf]} == 1 ]]; then
+				x_line r stapling "none, but the certificate demands one (must-staple)"
+			elif [[ -z ${X_OCSP[leaf]} ]]; then
+				x_line d stapling "none; the certificate names no OCSP server, so there is nothing to staple"
+			else x_line d stapling "none sent"; fi
+			;;
+		*) x_line r stapling "the OCSP answer says: $X_STAPLE" ;;
+		esac
+		t=""
+		for l in "${X_NET[@]}"; do t+="${t:+ · }$l"; done
+		if [[ -n $X_OLD ]]; then x_line y protocols "$t"; else x_line d protocols "$t"; fi
+		[[ -n $X_TLS ]] && x_line d starttls "$X_TLS"
+	fi
+	[[ -n $2 ]] && x_key "$2"
+	XL+=("")
+}
+
+x_key() { # key-file : does it belong to a certificate here? (the public halves are compared)
+	local i leaf=${X_ORD[0]}
+	if [[ ! -e $1 && -r ${1%/*} ]]; then
+		x_line r key "$1 does not exist"
+		return
+	fi
+	if [[ -r $1 ]]; then key_cmp "$1" "${X_PUB[leaf]}"; else key_cmp "$1" "${X_PUB[leaf]}" as_root; fi
+	case $KST in
+	match) x_line g key "$1 belongs to it" ;;
+	encrypted) x_line y key "$1 is encrypted, not compared" ;;
+	none) x_line y key "no private key in $1 (PEM)" ;;
+	noread) x_line y key "$1 could not be read" ;;
+	differs)
+		for ((i = 1; i <= XN; i++)); do
+			((i == leaf)) && continue
+			if [[ -r $1 ]]; then key_cmp "$1" "${X_PUB[i]}"; else key_cmp "$1" "${X_PUB[i]}" as_root; fi
+			[[ $KST == match ]] && x_line r key "$1 belongs to certificate $i, not to the server certificate" && return
+		done
+		x_line r key "$1 does NOT belong to this certificate"
+		;;
+	esac
+}
+
+x_show() { printf '%s\n' "${XL[@]}"; }
+
+x_run() { # target key-file("" = look beside it) : load, judge, print ; 1 with X_ERR
+	local f k=$2 what=$1
+	OSSL=ok
+	command -v openssl >/dev/null 2>&1 || {
+		X_ERR="openssl is not installed"
+		return 1
+	}
+	x_begin || {
+		X_ERR="no folder for temporary files"
+		return 1
+	}
+	pf_typed f "$1" "$PWD"
+	if [[ -e $f || -L $f ]] || { [[ $1 == */* && $1 != https://* ]]; }; then
+		[[ -e $f ]] || needs_sudo || {
+			X_ERR="$f does not exist"
+			return 1
+		}
+		what=$f
+		x_file "$f" || return 1
+		if [[ -z $k ]]; then
+			if ((X_KEY)); then k=$f; elif key_near "$f" && ((! KG)); then k=$KF; fi
+		fi
+	elif x_target "$1"; then
+		((ACT_ON)) && act_status "asking $X_CONN…"
+		what=$X_CONN
+		x_server || return 1
+	else
+		X_ERR="no file \"$1\"; a server needs its port: example.com:443, [2001:db8::1]:443"
+		return 1
+	fi
+	[[ -n $k ]] && pf_typed k "$k" "$PWD"
+	x_chain
+	x_report "$what" "$k"
+	page x_show
+}
+
+x_put() { # new-file : stdin into a file that does not exist yet
+	gate "write $1" || return 1
+	if [[ -w ${1%/*} ]]; then
+		(set -C && umask 022 && cat >"$1")
+	else
+		as_root sh -c 'set -C; umask 022; cat >"$1"' sh "$1"
+	fi
+}
+x_copy() { x_put "$2" <"$1"; } # from new-file
+
+x_fix() { # file new("" = ask) : the certificates of x_run's file in the right order, as a new file
+	local f=$1 new=$2 def i
+	def="${f%.*}.fixed.${f##*.}"
+	[[ ${f##*/} == *.* ]] || def=$f.fixed
+	if [[ -z $new ]]; then ask new "  new file " "$def"; fi
+	[[ -n $new ]] || return 1
+	pf_typed new "$new" "${f%/*}"
+	if [[ -e $new || -L $new ]]; then
+		say "$new is there already: nothing was written"
+		return 1
+	fi
+	if [[ ! -d ${new%/*} ]]; then
+		say "${new%/*} is no folder"
+		return 1
+	fi
+	for i in "${X_ORD[@]}" ${X_EXTRA[@]+"${X_EXTRA[@]}"}; do cat -- "$TMPD/c$i.pem" || return 1; done >"$TMPD/new.pem"
+	((X_KEY)) && say "The private key stays in $f only; the new file holds the certificates."
+	((${#X_EXTRA[@]})) && say "Certificates that are not part of the chain stand at the end."
+	run_shown x_copy "$TMPD/new.pem" "$new" || return 1
+	[[ -n $GATE ]] || say "$f was not changed. Point the server at the new file, then reload it."
+}
+
+x_fixable() { [[ $X_KIND == PEM && $X_CHAIN == order ]] && ((XTOTAL == XN && X_BAD == 0)); }
+
+inspect() { # v: the selected row ; V: ask for a file or host:port
+	local t="" key=""
+	action_busy && return
+	if [[ $1 == row ]]; then
+		case $SHEET in
+		0)
+			sel_gi || return
+			t=${LE_CERT[$GI]} key=${LE_KEYF[$GI]}
+			# The chain is in the full chain file, not in cert.pem / <name>.cer.
+			if [[ ${LE_ENG[$GI]} == certbot ]]; then t=${t%/*}/fullchain.pem; else t=${t%/*}/fullchain.cer; fi
+			;;
+		3)
+			sel_gi || return
+			t=${IV_PATH[$GI]} key=${IV_KEYF[$GI]}
+			;;
+		*)
+			not_here v "it inspects a certificate: CERTS (1) or INVENTORY (4), or V for any file or server"
+			return
+			;;
+		esac
+		term_open "Inspect — ${t##*/}"
+	else
+		term_open "Inspect a certificate"
+		form_new
+		form_note "Only what you type here is read or contacted. Nothing is changed."
+		form_add t "file or server" text "" "/etc/ssl/site.crt, example.com:443 or [2001:db8::1]:443"
+		form_add key "private key" text "" "optional: is it the key of that certificate? It is never shown"
+		form_run Inspect x_form || {
+			term_close "cancelled"
+			return
+		}
+	fi
+	if ! x_run "$t" "$key"; then
+		say "${RE}✖ $X_ERR$R"
+		term_close "nothing to show" "$RE"
+		return
+	fi
+	if x_fixable && confirm_yes "  Write the chain in the right order to a new file? [y/N] "; then
+		pf_typed t "$t" "$PWD"
+		x_fix "$t" "" || say "nothing was written"
+	fi
+	if ((X_RC)); then term_close "problems found" "$RE"; elif ((X_WARN)); then term_close "worth a look" "$YE"; else term_close "looks good" "$GR"; fi
+}
+x_form() {
+	[[ -n $t ]] && return 0
+	form_bad t "which file or server?"
+	return 1
+}
+
+# --- What an action on an engine's certificate touches -------------------------------
+cert_facts() { # index : its names, serial and expiry as they are now, and who uses it -> FSER, US
+	local i=$1 j k out l seen=""
+	FSER="" US=()
+	if [[ ! -r ${LE_CERT[$i]} ]] && needs_sudo; then as_root true; fi
+	out=$(r_root "${LE_CERT[$i]}" cat -- "${LE_CERT[$i]}" 2>/dev/null | ossl x509 "${X5[@]}" 2>/dev/null)
+	CF=""
+	today_days
+	if [[ -n $out ]] && parse_x509 "$TODAY" <<<"$out"; then
+		rec_split "$CF"
+		FSER=$PX_SER
+		days_txt "$CUR_DAYS"
+		det_say names "${CUR_SANS//,/, }"
+		det_say serial "$FSER"
+		det_say until "$CUR_UNTIL · $DLONG"
+		det_say issuer "$CUR_ISS"
+	else
+		printf '  %sThe certificate itself could not be read: serial and expiry are unknown.%s\n' "$YE" "$R"
+		det_say names "${LE_DOMS[$i]//,/, }"
+	fi
+	refs_read
+	J_D1=() J_D2=() J_IN=() J_FP=()
+	j_add "${LE_ENG[$i]}" "${LE_NAME[$i]}" "${LE_DIRN[$i]}" "${LE_INST[$i]}" "$CF"
+	for ((j = 0; j < ${#REF_C[@]}; j++)); do
+		k=${REF_C[j]}
+		[[ -n $k && $seen != *$'\n'"$k ${REF_W[j]}"$'\n'* ]] || continue
+		seen+=$'\n'"$k ${REF_W[j]}"$'\n'
+		out=""
+		if [[ -f $k && -r $k ]] && cert_open "$k" && parse_x509 "" <<<"$OUT"; then
+			rec_split "$CF"
+			out=$CUR_FP
+		fi
+		le_hit "$k" "$out" && US+=("${REF_W[j]}: $k")
+	done
+	if ((${#US[@]})); then
+		printf '\n  %sStill used by:%s\n' "$YE" "$R"
+		for l in "${US[@]}"; do
+			ctl_clean l "$l"
+			printf '    %s%s%s\n' "$YE" "$l" "$R"
+		done
+	else
+		printf '\n  No configuration of nginx, Apache, HAProxy, Caddy or Traefik read here names its files.\n'
+	fi
+	[[ -n ${LE_INST[$i]} ]] && det_say copies "${LE_INST[$i]}"
+	for l in ${REF_BAD[@]+"${REF_BAD[@]}"}; do
+		ctl_clean l "$l"
+		printf '  %s%s cannot be read: a use there is not known.%s\n' "$YE" "$l" "$R"
+	done
+	printf '\n'
+}
+det_say() { # label text, on an action screen
+	local t
+	ctl_clean t "$2"
+	printf '  %s%-9s%s%s\n' "$DI" "$1" "$R" "$t"
+}
+same_cert() { # index : still the certificate cert_facts showed
+	local s
+	[[ -n $FSER ]] || return 0
+	s=$(r_root "${LE_CERT[$1]}" cat -- "${LE_CERT[$1]}" 2>/dev/null | ossl x509 -noout -serial 2>/dev/null)
+	s=${s%$'\r'}
+	[[ ${s#serial=} == "$FSER" ]] && return 0
+	printf '  %s✖ %s was renewed or replaced meanwhile: look again first.%s\n' "$RE" "${LE_NAME[$1]}" "$R"
+	return 1
+}
+
+# --- Renewal history (L) -------------------------------------------------------------
+next_words() { # index -> NW : the next renewal in words
+	local i=$1
+	NW=${LE_NEXT[$i]}
+	[[ -n $NW && ${LE_AUTO[$i]} == 1 ]] || {
+		NW=""
+		return 0
+	}
+	[[ -n $TODAY_UI ]] && iso_days "$NW" && ((ISD <= TODAY_UI)) && NW+=", due now"
+	[[ ${LE_ENG[$i]} == certbot ]] && NW="$NW (estimate)"
+	return 0
+}
+hist_show() { # index lines
+	local l t st why n=0 i=$1
+	det_say engine "$EW"
+	[[ ${LE_ST[$i]} == ok ]] && rec_split "${LE_REC[$i]}" && det_say issued "$CUR_FROM, until $CUR_UNTIL"
+	next_words "$i"
+	auto_word "$i"
+	det_say next "${NW:-$AW}"
+	if [[ ${LE_ENG[$i]} == certbot ]]; then
+		printf '\n  %sThe date is counted from the certificate by certbot'"'"'s own rule; the next run of its\n  timer renews. Since 4.1 certbot also asks the CA (ARI), which can make it earlier.%s\n' "$DI" "$R"
+	else
+		printf '\n  %sacme.sh keeps this date itself, the suggestion of the CA (ARI) included; the next\n  run of its cron job after it renews.%s\n' "$DI" "$R"
+	fi
+	printf '\n'
+	while IFS='|' read -r _ _ t st why; do
+		[[ -n $st ]] || continue
+		n=$((n + 1))
+		act_mask "$why"
+		if [[ $st == ok ]]; then
+			printf '  %s✔%s %-19s  issued\n' "$GR" "$R" "$t"
+		else
+			printf '  %s✖%s %-19s  failed\n' "$RE" "$R" "$t"
+			while [[ -n $ACT_AM ]]; do
+				printf '      %s\n' "${ACT_AM:0:72}"
+				ACT_AM=${ACT_AM:72}
+			done
+		fi
+	done <<<"$2"
+	((n)) || printf '  %s%s%s\n' "$DI" "$HNOTE" "$R"
+}
+le_history() { # L
+	((SHEET == 0)) || {
+		not_here L "the renewal history belongs to the certs sheet"
+		return
+	}
+	sel_gi || return
+	action_busy && return
+	local i=$GI nm=${LE_NAME[$GI]} ev
+	local -a as=()
+	term_open "Renewal history — $nm"
+	eng_word "${LE_ENG[$i]}"
+	if [[ ${LE_ENG[$i]} == certbot ]]; then
+		[[ -r $CB_LOG_DIR && -x $CB_LOG_DIR ]] || ! needs_sudo || { as_root true && as=(as_root); }
+		HNOTE="nothing about it in $CB_LOG_DIR"
+		[[ -d $CB_LOG_DIR ]] || HNOTE="there is no $CB_LOG_DIR"
+		((${#as[@]})) || [[ ! -d $CB_LOG_DIR || -r $CB_LOG_DIR ]] || HNOTE="$CB_LOG_DIR cannot be read"
+	else
+		HNOTE="nothing about it in acme.sh's log"
+		acme_log || HNOTE="acme.sh keeps no log here (LOG_FILE in account.conf; acme.sh --cron --log starts one)"
+	fi
+	ev=$(hist_read "${LE_ENG[$i]}" 0 ${as[@]+"${as[@]}"} | LC_ALL=C awk -F'|' -v N="$nm" '$2 == N' | LC_ALL=C sort -t'|' -k3,3r | head -n 200)
+	page hist_show "$i" "$ev"
+	term_close
+}
+
+# --- The inventory's folders ------------------------------------------------------------
+root_add() { # i on the inventory sheet
+	local d="" t i
+	term_open "Search another folder"
+	say "Certificates below it are listed, with the name of their key file. Nothing in it is changed."
+	printf '\n'
+	ask d "  folder " ""
+	[[ -n $d ]] || {
+		term_close "cancelled"
+		return
+	}
+	pf_typed t "$d" "$PWD"
+	pf_real d "$t/" && [[ $d != *[[:cntrl:]]* ]] || {
+		term_close "$t is no folder that can be opened" "$RE"
+		return
+	}
+	load_roots
+	for i in ${RT_P[@]+"${RT_P[@]}"}; do
+		[[ $i == "$d" ]] || continue
+		term_close "$d is on the list already"
+		return
+	done
+	if ! gate "add $d to ${ROOTS_FILE##*/}"; then
+		term_close
+		return
+	fi
+	[[ -s $ROOTS_FILE && -n $(tail -c 1 "$ROOTS_FILE") ]] && t=$'\n' || t=""
+	if (umask 077 && printf '%s%s\n' "$t" "$d" >>"$ROOTS_FILE") 2>/dev/null; then
+		act_log 0 "add $d to ${ROOTS_FILE##*/}"
+		term_close "$d is searched from now on" "$GR"
+	else term_close "$ROOTS_FILE cannot be written" "$RE"; fi
+}
+root_remove() { # d on the inventory sheet
+	local d="" l t pick=""
+	load_roots
+	if ((${#RT_P[@]} == 0)); then
+		toast "d: takes a folder of yours off the search; there is none (files are never deleted here)" "$YE"
+		return
+	fi
+	for l in "${RT_P[@]}"; do [[ $l == *"|"* ]] || pick+="${pick:+|}$l"; done
+	term_open "Stop searching a folder"
+	form_new
+	form_note "Nothing in the folder is changed."
+	form_add d folder pick "" "" "$pick"
+	form_run "Take it off the list" || {
+		term_close "cancelled"
+		return
+	}
+	if ! gate "take $d off ${ROOTS_FILE##*/}"; then
+		term_close
+		return
+	fi
+	t=$ROOTS_FILE.tmp.$$
+	if (
+		umask 077
+		while IFS= read -r l || [[ -n $l ]]; do
+			[[ ${l%$'\r'} == "$d" ]] || printf '%s\n' "$l" || exit 1
+		done <"$ROOTS_FILE" >"$t"
+	) 2>/dev/null && mv -f -- "$t" "$ROOTS_FILE" 2>/dev/null; then
+		act_log 0 "take $d off ${ROOTS_FILE##*/}"
+		term_close "$d is no longer searched" "$GR"
+	else
+		rm -f -- "$t" 2>/dev/null
+		term_close "$ROOTS_FILE cannot be written" "$RE"
+	fi
+}
+
 # --- Certificate actions -------------------------------------------------------
 activate() { # Enter / o
 	if ! sel_gi; then
@@ -2070,6 +3546,7 @@ activate() { # Enter / o
 		esac
 		return
 	fi
+	((SHEET == 3)) && inspect row && return
 	action_busy && return
 	case $SHEET in
 	0) le_view "$GI" ;;
@@ -2344,8 +3821,8 @@ le_dry() { # T
 
 typed_name() { # name : 0 when the user types it back
 	local t
-	ask t "  Type ${B}$1${R} to confirm: "
-	[[ $t == "$1" ]]
+	ask_name t "  Type ${B}$1${R} to confirm: " "$1"
+	[[ $t == "$1" ]] && prod_typed
 }
 
 le_revoke() { # X
@@ -2355,22 +3832,30 @@ le_revoke() { # X
 	}
 	sel_gi || return
 	action_busy && return
-	local i=$GI nm=${LE_NAME[$GI]} a del=0
+	local i=$GI nm=${LE_NAME[$GI]} del=0
 	need_eng_of "$i" || return
 	term_open "Revoke — $nm"
-	printf '  %sRevoking tells Let'"'"'s Encrypt the certificate must no longer be trusted\n  (e.g. the private key leaked). Browsers then refuse it: a site still\n  using it breaks. This cannot be undone.%s\n\n' "$YE" "$R"
+	printf '  %sRevoking tells the CA that the certificate must no longer be trusted\n  (the private key leaked, say). Browsers then refuse it: a site still\n  using it breaks. This cannot be undone.%s\n\n' "$YE" "$R"
+	cert_facts "$i"
 	if ! typed_name "$nm"; then
 		printf '  cancelled — nothing revoked.\n'
 		term_close "cancelled"
 		return
 	fi
-	ask a "  Also delete its files and renewal settings afterwards? [y/N] "
-	[[ $a == [yY]* ]] && del=1
+	((${#US[@]})) && printf '  %sThe configurations above still name its files: a server cannot start without them.%s\n' "$YE" "$R"
+	confirm_extra "  Also delete its files and renewal settings afterwards? [y/N] " && del=1
 	printf '\n'
+	if ! same_cert "$i"; then
+		term_close "nothing was revoked" "$RE"
+		return
+	fi
 	if [[ ${LE_ENG[$i]} == certbot ]]; then
 		local -a args=(revoke --cert-name "$nm" --non-interactive)
 		if ((del)); then args+=(--delete-after-revoke); else args+=(--no-delete-after-revoke); fi
-		if run_shown as_root certbot "${args[@]}"; then term_close "$nm revoked" "$GR"; else term_close "revoke failed" "$RE"; fi
+		if run_shown as_root certbot "${args[@]}"; then
+			((del)) || say "Its files stay and so does its renewal: the next one brings a new certificate."
+			term_close "$nm revoked" "$GR"
+		else term_close "revoke failed" "$RE"; fi
 		return
 	fi
 	ecc_flag "$i"
@@ -2378,17 +3863,16 @@ le_revoke() { # X
 		term_close "revoke failed" "$RE"
 		return
 	fi
-	((del)) && acme_delete_body "$i"
+	if ((del)); then acme_delete_body "$i"; else say "Its renewal stays: the next one brings a new certificate."; fi
 	term_close "$nm revoked" "$GR"
 }
 
 acme_delete_body() { # index : stop renewing, then remove the folder (prints)
-	local i=$1 a
+	local i=$1
 	ecc_flag "$i"
 	run_shown acme_cmd --remove -d "${LE_NAME[$i]}" ${ECCF[@]+"${ECCF[@]}"} || return 1
 	if [[ -n ${LE_DIRN[$i]} && -d $ACME_HOME/${LE_DIRN[$i]} ]]; then
-		ask a "  Delete the folder $ACME_HOME/${LE_DIRN[$i]} too (key and certificate)? [y/N] "
-		[[ $a == [yY]* ]] && run_shown rm -rf -- "$ACME_HOME/${LE_DIRN[$i]}"
+		confirm_extra "  Delete the folder $ACME_HOME/${LE_DIRN[$i]} too (key and certificate)? [y/N] " && run_shown rm -rf -- "$ACME_HOME/${LE_DIRN[$i]}"
 	fi
 	[[ -n ${LE_INST[$i]} ]] && printf '  %sThe installed copies (%s) are left alone.%s\n' "$DI" "${LE_INST[$i]%/*}" "$R"
 	return 0
@@ -2400,12 +3884,18 @@ le_delete() { # d on the certs sheet
 	need_eng_of "$i" || return
 	term_open "Delete — $nm"
 	printf '  Stops renewing %s and removes it from %s.\n  A site still pointing at its files stops loading when they go.\n\n' "$nm" "${LE_ENG[$i]/acme/acme.sh}"
-	if ! confirm_yes "  Delete $nm? [y/N] "; then
+	cert_facts "$i"
+	((${#US[@]})) && printf '  %sChange those configurations first, or the server does not start again.%s\n\n' "$YE" "$R"
+	if ! typed_name "$nm"; then
 		printf '  cancelled — nothing deleted.\n'
 		term_close "delete cancelled"
 		return
 	fi
 	printf '\n'
+	if ! same_cert "$i"; then
+		term_close "nothing was deleted" "$RE"
+		return
+	fi
 	if [[ ${LE_ENG[$i]} == certbot ]]; then
 		if run_shown as_root certbot delete --cert-name "$nm" --non-interactive; then term_close "$nm deleted" "$GR"; else term_close "delete failed" "$RE"; fi
 	else
@@ -2529,6 +4019,7 @@ setup_run() { # row id
 new_item() { # i
 	case $SHEET in
 	0 | 1) le_new ;;
+	3) root_add ;;
 	2) sel_gi && setup_run "${SU_ID[$GI]}" ;;
 	esac
 }
@@ -2538,6 +4029,7 @@ do_remove() { # d
 	case $SHEET in
 	0) le_delete ;;
 	1) pv_forget ;;
+	3) root_remove ;;
 	*) not_here d "delete works on certificates and saved keys" ;;
 	esac
 }
@@ -2558,6 +4050,9 @@ handle_ev() {
 	KEY:A) le_auto ;;
 	KEY:T) le_dry ;;
 	KEY:X) le_revoke ;;
+	KEY:v) inspect row ;;
+	KEY:V) inspect any ;;
+	KEY:L) le_history ;;
 	KEY:r)
 		action_busy || {
 			toast "" ""
@@ -2585,8 +4080,47 @@ plain_days() { # days -> PD
 	fi
 }
 
-cli_verb() { # renew certificate : (act_cli, lib/tui.sh)
+cli_inspect() { # file-or-host:port [key-file] : exit 1 when something is wrong with it
+	if ! x_run "$1" "${2:-}"; then
+		printf 'ssl: %s\n' "$X_ERR" >&2
+		cli_done 1
+		return
+	fi
+	cli_done "$X_RC"
+}
+cli_fix() { # file [new-file]
+	local new=${2:-} f
+	pf_typed f "$1" "$PWD"
+	[[ -n $new ]] || { new="${f%.*}.fixed.${f##*.}" && [[ ${f##*/} == *.* ]] || new=$f.fixed; }
+	if ! x_begin || ! x_file "$f"; then
+		cli_bad "${X_ERR:-no folder for temporary files}"
+		return
+	fi
+	x_chain
+	if [[ $X_CHAIN == ok ]]; then
+		cli_same "the chain in $f is in order: nothing to write"
+	elif ! x_fixable; then
+		cli_bad "$f cannot be rewritten: PEM files with at most $X_MAX readable certificates only"
+	elif [[ -e $new || -L $new ]]; then
+		cli_bad "$new is there already"
+	elif cli_ok "Write its $XTOTAL certificates in the right order to $new?"; then
+		x_fix "$f" "$new" || cli_done 1
+	fi
+}
+
+cli_verb() { # renew certificate | inspect … | fix-chain … : (act_cli, lib/tui.sh)
 	local n=$2 i hits=0
+	case $1 in
+	inspect)
+		cli_inspect "$2" "${3:-}"
+		return
+		;;
+	fix-chain)
+		cli_fix "$2" "${3:-}"
+		return
+		;;
+	esac
+	SCAN_LITE=1
 	scan_apply <<EOF
 $(scan_job)
 EOF
@@ -2604,7 +4138,7 @@ EOF
 }
 
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
-	local i warn crit n
+	local i warn crit n use
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
 		printf 'ssl: --check needs lib/check.sh from the toolbox\n' >&2
 		return 3
@@ -2629,6 +4163,8 @@ EOF
 			ck_add crit "$n" "expires in $CUR_DAYS day(s)"
 		elif ((CUR_DAYS <= warn)); then
 			ck_add warn "$n" "expires in $CUR_DAYS day(s)"
+		elif [[ ${LE_HS[$i]} == fail && ${LE_AUTO[$i]} != 0 && ! ${LE_HT[$i]} < $CUR_FROM ]]; then
+			ck_add warn "$n" "the renewal of ${LE_HT[$i]} failed: ${LE_HR[$i]} ($CUR_DAYS days left)"
 		elif [[ ${LE_AUTO[$i]} == 0 ]]; then
 			ck_add warn "$n" "automatic renewal is off ($CUR_DAYS days left)"
 		elif [[ ${LE_ENG[$i]} == certbot && ${LE_AUTO[$i]} != 2 && ($SCHED == *disabled || $SCHED == "none found") ]]; then
@@ -2639,11 +4175,41 @@ EOF
 			ck_add ok "$n" "$CUR_DAYS days left"
 		fi
 	done
+	# Of the others only what a web server or proxy is configured to use: a
+	# forgotten file is no reason to call a healthy server broken. Asked for
+	# by its path, any file is judged.
+	for ((i = 0; i < ${#IV_PATH[@]}; i++)); do
+		n=${IV_PATH[$i]}
+		[[ -n ${IV_USE[$i]} ]] || { ((${#CK_ONLY[@]})) && ck_want "$n"; } || continue
+		rec_split "${IV_REC[$i]}"
+		use=${IV_USE[$i]%%$'\t'*}
+		[[ -n $use ]] && use=" (used by $use)"
+		case ${IV_ST[$i]} in
+		missing) ck_add crit "$n" "there is no such file$use" ;;
+		none) ck_add crit "$n" "holds no certificate$use" ;;
+		ok)
+			if [[ ! $CUR_DAYS =~ ^-?[0-9]+$ ]]; then
+				ck_add unknown "$n" "its expiry date cannot be read$use"
+			elif ((CUR_DAYS < 0)); then
+				ck_add crit "$n" "expired $((-CUR_DAYS)) day(s) ago$use"
+			elif [[ ${IV_KEY[$i]} == differs ]]; then
+				ck_add crit "$n" "the key ${IV_KEYF[$i]} does not belong to it$use"
+			elif [[ ${IV_KEY[$i]} == missing ]]; then
+				ck_add crit "$n" "its key ${IV_KEYF[$i]} does not exist$use"
+			elif ((CUR_DAYS <= crit)); then
+				ck_add crit "$n" "expires in $CUR_DAYS day(s)$use"
+			elif ((CUR_DAYS <= warn)); then
+				ck_add warn "$n" "expires in $CUR_DAYS day(s)$use"
+			else ck_add ok "$n" "$CUR_DAYS days left$use"; fi
+			;;
+		*) ck_add unknown "$n" "cannot be read$use" ;;
+		esac
+	done
 	ck_end
 }
 
 print_json() { # --list --json : the plain tables as JSON, nothing cut
-	local i au days until sans
+	local i au days until sans hs est
 	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
 		printf 'ssl: --json needs lib/util.sh from the toolbox\n' >&2
 		return 1
@@ -2661,10 +4227,26 @@ EOF
 			days=$CUR_DAYS until=$CUR_UNTIL sans=$CUR_SANS
 		fi
 		case ${LE_AUTO[$i]} in 2) au=manual ;; 0) au=off ;; *) au=auto ;; esac
+		hs=${LE_HS[$i]}
+		[[ $hs == fail ]] && hs=failed
+		est=""
+		[[ -n ${LE_NEXT[$i]} ]] && est=0 && [[ ${LE_ENG[$i]} == certbot ]] && est=1
 		js_row name "${LE_NAME[$i]}" state "${LE_ST[$i]}" days_left# "$days" until "$until" \
 			engine "${LE_ENG[$i]/acme/acme.sh}" domains "${LE_DOMS[$i]}" names_in_certificate "$sans" renewal "$au" \
-			certificate "${LE_CERT[$i]}"
+			certificate "${LE_CERT[$i]}" next_renewal "${LE_NEXT[$i]}" next_renewal_estimated? "$est" \
+			last_renewal "${LE_HT[$i]}" last_renewal_state "$hs" last_renewal_reason "${LE_HR[$i]}" used_by "${LE_USE[$i]//$'\t'/, }"
 	done
+	js_table inventory
+	for ((i = 0; i < ${#IV_PATH[@]}; i++)); do
+		rec_split "${IV_REC[$i]}"
+		est=""
+		[[ ${IV_ST[$i]} == ok ]] && est=$CUR_SELF
+		js_row file "${IV_PATH[$i]}" state "${IV_ST[$i]}" name "$CUR_CN" days_left# "$CUR_DAYS" until "$CUR_UNTIL" \
+			names "$CUR_SANS" issuer "$CUR_ISS" self_signed? "$est" \
+			key_state "${IV_KEY[$i]}" key_file "${IV_KEYF[$i]}" used_by "${IV_USE[$i]//$'\t'/, }"
+	done
+	js_table notes
+	for ((i = 0; i < ${#INV_W[@]}; i++)); do js_row text "${INV_W[$i]}"; done
 	js_close
 }
 
@@ -2701,6 +4283,25 @@ EOF
 		printf '  %s %s %-11s %-8s %s %s\n' "$a" "$b" "$d" "$e" "$c" "$e2"
 	done
 
+	a=0
+	for ((i = 0; i < ${#LE_NAME[@]}; i++)); do
+		[[ ${LE_HS[$i]} == fail ]] || continue
+		((a)) || printf '\n  FAILED RENEWALS\n'
+		a=1
+		printf '  %s  %s: %s\n' "${LE_HT[$i]}" "${LE_NAME[$i]}" "${LE_HR[$i]}"
+	done
+
+	printf '\n  OTHER CERTIFICATES (%s)\n' "${#IV_PATH[@]}"
+	((${#IV_PATH[@]})) && printf '  %-30s %-10s %-11s %-9s %s\n' NAME LEFT UNTIL KEY "FILE (USED BY)"
+	for ((i = 0; i < ${#IV_PATH[@]}; i++)); do
+		iv_words "$i"
+		cell a "$IVN" 30
+		cell b "$IVS" 10
+		c=${IV_USE[$i]//$'\t'/, }
+		printf '  %s %s %-11s %-9s %s%s\n' "$a" "$b" "${CUR_UNTIL:--}" "$IVK" "${IV_PATH[$i]}" "${c:+ ($c)}"
+	done
+	for ((i = 0; i < ${#INV_W[@]}; i++)); do printf '  note: %s\n' "${INV_W[$i]}"; done
+
 	printf '\n  DNS API KEYS\n'
 	printf '  %-18s %-14s %-10s %s\n' PROVIDER ACME.SH CERTBOT PLUGIN
 	for ((i = 0; i < ${#PV_ID[@]}; i++)); do
@@ -2720,12 +4321,12 @@ EOF
 	return 0
 }
 
-usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
+usage() { # header lines 5-22 without the leading "# " (no sed: two forks)
 	local l n=0
 	while IFS= read -r l; do
 		n=$((n + 1))
 		((n < 5)) && continue
-		((n > 20)) && break
+		((n > 22)) && break
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"

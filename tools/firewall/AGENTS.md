@@ -68,14 +68,14 @@ about the port, an interface or a source (`EVX`), and bridges and tunnels (`dock
 word must either model it or keep the flag.** A rule with `U_UNK` or `U_IF` cannot be
 edited in the form (it would lose them). Without root every exposure is "unknown". The exposure
 sheet evaluates each listener (`lib/ports.sh`) as its own program (Windows
-program/service rules), shadowed rules are flagged ("never reached: an
-earlier rule decides first"), and the lockout guard evaluates the pending
+program/service rules), and the lockout guard evaluates the pending
 change through overrides: `EVO_ON` (on/off), `EVO_POL` (policy), `EVO_SKIP`
 (a deleted rule; `EVO_SKIP2` others that go with it: the IPv6 twin, or on Windows
 every rule of that name, `same_name`), `EVO_EN` (Windows rules being turned on), `EVO_ADD` + `EVO_ACT` + `EVO_POS`
 (a rule being added, what it does and the position where it will land; ufw replaces a
 rule that differs only in its action, so there it is that rule's place), `EVO_OPOL`
-(outgoing policy), `EVO_ZONE`, `EVO_RELOAD`. `as_now CMD` runs without them.
+(outgoing policy), `EVO_ZONE`, `EVO_RELOAD`, `EVO_SA` / `EVO_SB` (two rules that change
+places). `as_now CMD` runs without them.
 
 **Changes are plans.** Each action fills `PLAN` (one argv per command,
 `\x1f`-joined, mode `R` as root / `W` a Windows program / `U` the user),
@@ -148,17 +148,69 @@ and `rebuild` directly.
 
 **Detail pane (U1).** `fw_tally` runs once per `derive` (never per
 frame) and counts the rules by action (`TA_*`), by chain / zone (`TG_*`,
-each rule's place `U_POS`), the exposure verdicts (`TE_*`) and, for nft,
-the packet counters already in each rule's text (`counter packets N`,
-`U_HIT`; no new command). The status pane's firewall row adds the action
+each rule's place `U_POS`), the exposure verdicts (`TE_*`) and the packet
+counters (`U_CNT`, shown as `U_HIT`). The status pane's firewall row adds the action
 `det_stack`, rules per chain / zone as `det_bars` (when there are two or
 more) and the exposure check as a stack; a rule adds an "evaluation"
 section (its order in the chain — not for netsh / firewalld, which are
-unordered — the policy that applies after it and, for nft, its hits plus
+unordered — the policy that applies after it and, with a counter, its hits plus
 the hits of every counting rule in the chain as bars, the rule accented);
 an exposure row repeats the exposure stack; a preset shows an "applied"
 meter. `det_wrapf` was a copy of the library's `det_long` and is gone.
-iptables counters need `-v` (not read) and netsh has none.
+
+**Docker's published ports.** They are rewritten (DNAT) and forwarded, so no INPUT
+rule, ufw rule or zone sees them. `scan_docker` reads the nat table (or Docker's nftables
+tables `docker-bridges`) and walks a new packet through `DOCKER-USER` and the forward
+chains (`dk_walk`); `docker` is asked only for names, at the local socket. `O|` is the
+state (`DK_ST`: on, none, stopped, unknown, vm = Docker Desktop), `D|` a published port
+with what happens to it (`D_VERD`: local, open, closed, maybe; `D_SRC` who gets in).
+`build_expo` shows them instead of the `docker-proxy` listener: verdict `bypass` (open
+although the rules block it), else open / exposed / unfiltered, `blocked` (DOCKER-USER
+or the forward policy, firewalld's `StrictForwardPorts`), `unknown`. A container
+without IPv6 is reached over IPv6 through Docker's own proxy: that is a normal listener, so
+there the INPUT rules count and DOCKER-USER does not. A Docker that cannot be asked is
+`unknown`, never "nothing bypasses".
+Rows of DOCKER-USER have the direction `docker`. After the DNAT a packet has the
+container's port, so rules ask conntrack for the published one:
+`-m conntrack --ctstate DNAT --ctorigdstport P --ctdir ORIGINAL` (without `--ctstate
+DNAT` a deny of 443 would also stop what the containers open); a plain `--dport` is shown as
+`container:P`. An accept is `RETURN`, never `ACCEPT`: Docker's own rules stay in force. "Only from X"
+is one `! -s X` DROP. The snapshot is the chain alone (`BK=dkuser`, `.dkr`, `.dkr.v6`): Docker
+changes the other chains whenever a container starts. The chain is gone after a restart. The
+nftables backend of Docker 29 has no such chain: reading only.
+
+**IPv6 parity** (`other_ip` → `U_PAR`, `GAP6`): only with a global IPv6 address
+(`IP6_ON`), only iptables, nft and ufw, only a rule for everybody that decides about its port
+itself, and only when `fw_eval` surely says something else for the other version. `GAP6` 1: the
+policies differ; 2: ip6tables cannot be read.
+
+**Counters** (`U_CNT`, empty = no counter, which is not "never matched"): `iptables -v -S`
+(ufw too, matched to its rules through the tuples in `user.rules` / `user6.rules`), nft
+only with a `counter` statement, pf; none from firewalld and Windows. A reload starts them again and
+nothing says when that was: the pane gives the uptime as the longest they can have counted.
+
+**Order** (`build_flags`: `U_SHD`, the earlier rule that `covers` this one). Claimed only
+when the earlier rule is terminal and every part of both is understood. `K` / `J` swap a rule
+with its neighbour in the same chain (and IP version). iptables and DOCKER-USER: one
+`iptables-restore --noflush` with the insert and the delete; nft: one `nft` call; both change
+nothing when they fail. ufw refuses a rule it already has, so one of the two is deleted and
+inserted again: never the one that lets this session in (`in_without`), and
+`mv_ufw_try` computes what `ufw insert N` will do to both lists and refuses
+when that is not the wanted order. `AP_PRE` (the rules are still the listed ones) and `AP_POST`
+(ufw put it where it should be) run inside `apply_change`; `AP_HINT` is the command that puts
+the rule back when the undo fails too. Every move has the undo timer.
+
+`--check` also warns about `bypass` ports, an IPv6 gap and a deny that an
+earlier allow covers, and says "unknown" when Docker cannot be asked. Redundant rules, a missing
+IPv6 allow and "never matched" are only shown.
+
+Verified (2027-01-02), in containers with their own network namespace: Docker 20.10 and 29.10
+(iptables) and 29 (nftables), firewalld 2.3 with Docker 29.9, each with a second container as the client:
+a flagged port was open, a DOCKER-USER deny closed it, "only from" let one address in, the
+IPv6 proxy path, `StrictForwardPorts`, `--iptables=false`, no userland proxy, Docker not answering.
+The undo timer, unanswered and with the session killed. Moves on ufw, iptables-nft,
+iptables-legacy and nft, with a failing second half (ufw, nft, iptables, `DOCKER-USER`), rules changed behind the
+list, and a refusal over (simulated) SSH. Bash 3.2 for ufw, iptables and nft. Only by stand-ins: macOS pf, Docker rootless not at all.
 
 Verified (2026-12-02): frames 11,808 (ufw full sweep, a 608-rule Windows
 fixture, nft, iptables, firewalld, macOS, small Windows, SSH-session
@@ -188,7 +240,8 @@ command against a recording `netsh.exe` stub. Not verified: a real macOS
 firewall (never done here by design), firewalld under systemd (`systemctl`
 on/off), and a real TTY.
 
-Limitations: Windows filters also have user/package scopes netsh does not
+Limitations: Docker rules cannot be added in its nftables backend; backups hold the
+DOCKER-USER chain only with the iptables backend; Windows filters also have user/package scopes netsh does not
 show (those rules are treated as scoped); firewalld evaluation approximates
 rich-rule priorities; nft/iptables editing targets the input/output chains
 only (forward and custom chains are read-only, `v` shows them); macOS pf is

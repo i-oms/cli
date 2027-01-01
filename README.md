@@ -111,7 +111,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`disk`](docs/tools.md#disk-where-the-space-went-and-getting-it-back-safely)               | Big folders, caches, large files, duplicates, safe cleanup and a file manager         |
 | [`docker`](docs/tools.md#docker-manage-containers-images-volumes-networks-and-compose)     | Containers, images, volumes, networks and compose                                     |
 | [`env`](docs/tools.md#env-runtimes-version-managers-path-and-variables)                    | Runtimes, version managers, PATH and environment variables                            |
-| [`firewall`](docs/tools.md#firewall-rules-exposure-presets-and-lockout-protection)         | ufw, firewalld, nftables, iptables, macOS and Windows; presets and lockout protection |
+| [`firewall`](docs/tools.md#firewall-rules-exposure-presets-and-lockout-protection)         | ufw, firewalld, nftables, iptables, macOS and Windows; Docker ports that pass the rules by; presets and lockout protection |
 | [`fleet`](docs/tools.md#fleet-all-your-machines-over-ssh)                                  | The health of all your machines over SSH, by host and by tag                          |
 | [`git`](docs/tools.md#git-every-repository-under-your-folders)                             | Every repository under your folders: status, branches, fetch and pull                 |
 | [`health`](docs/tools.md#health-one-status-sheet-for-the-machine)                          | One status sheet for the machine, with thresholds and a scheduled `--check`           |
@@ -131,7 +131,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`runners`](docs/tools.md#runners-github-actions-self-hosted-runners)                      | GitHub Actions self-hosted runners: download, register, service, jobs                 |
 | [`services`](docs/tools.md#services-start-stop-enable-and-inspect-system-services)         | systemd, OpenRC, launchd and Windows services                                         |
 | [`ssh`](docs/tools.md#ssh-hosts-keys-agent-known-hosts-and-tunnels)                        | Hosts, keys, the agent, known hosts and tunnels in `~/.ssh`                           |
-| [`ssl`](docs/tools.md#ssl-lets-encrypt-certificates-certbot-and-acmesh-wildcards-included) | Let's Encrypt certificates with certbot or acme.sh, wildcards included                |
+| [`ssl`](docs/tools.md#ssl-lets-encrypt-certificates-certbot-and-acmesh-wildcards-included) | Let's Encrypt certificates with certbot or acme.sh, wildcards included; inspects any other certificate |
 | [`storage`](docs/tools.md#storage-disks-raid-volumes-mounts-and-shares)                    | Disks and SMART, RAID, LVM, mounts and fstab, live I/O and network shares             |
 | [`secrets`](docs/tools.md#secrets-env-files-keys-and-what-leaked)                          | Env files, keys and credential files: modes, git, leaks, age; values stay hidden      |
 | [`security`](docs/tools.md#security-hardening-score-bans-and-sshd)                         | Hardening score, bans (fail2ban, CrowdSec), sshd settings, SELinux / AppArmor, risky files|

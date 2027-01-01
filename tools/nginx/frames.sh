@@ -60,6 +60,20 @@ fr_nginx_fixture() {
 	G_PATH=(/var/log/nginx/access.log /var/log/nginx/error.log /var/log/nginx/old.access.log /var/log/nginx/example.access.log /var/log/nginx/example.error.log)
 	G_KB=(204800 -1 "" 51200 900)
 
+	DCONF=/etc/nginx/nginx.conf
+	ERRLOG=/var/log/nginx/error.log
+	LINT=ok
+	T_SITE=(0 5 6)
+	T_PATH=(/etc/letsencrypt/live/example.com/fullchain.pem /etc/letsencrypt/live/static.example.com/fullchain.pem /etc/letsencrypt/live/frame.example.com/fullchain.pem)
+	T_ST=(soon missing ok)
+	T_DAYS=(12 "" 61)
+	W_CODE=(duplicate unused default tokens alias)
+	W_SITE=(0 7 "" 0 6)
+	W_AT=(sites-enabled/example.com:3 sites-enabled/日本語.example:1 conf.d/static.conf:1 sites-enabled/example.com:1 sites-enabled/frame-fixture-a-very-long-domain-name-that-must-clip.example.com:14)
+	W_TEXT=("www.example.com on *:80 is already served by conf.d/static.conf:2: this block never gets it" "never gets a request: its names (日本語.example) belong to a block that is read earlier" "no default_server on *:443: unknown names go to this block" "server_tokens is on for 8 of 8 server block(s)" "location /static/ looks for its files in /var/www/static/static/, which is not there")
+	H_KEY=(/etc/nginx/sites-available/example.com /etc/nginx/conf.d/upstream.conf)
+	H_TEXT=("2027-01-02 10:11:12  https: tested and reloaded" "2027-01-01 09:00:00  edit: taken back: the config test fails with this change")
+
 	return 0
 }
 
@@ -67,7 +81,7 @@ frames_states() {
 	# Every state also renders in compact mode at the small grid sizes
 	# (DENSITY=auto), so the explicit compact and smallfull rows cover the
 	# forced cases: a compact frame at 120x40 and the full-layout notice.
-	printf '%s\n' sites config logs server search noresults help settings pending missing empty toast busy compact smallfull tiny
+	printf '%s\n' sites config logs server search noresults help settings pending missing empty toast busy lint partly compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' broken longname end
 }
@@ -103,7 +117,12 @@ frames_apply() { # STATE
 	sites) SHEET=0 ;;
 	config) SHEET=1 ;;
 	logs) SHEET=2 ;;
-	server) SHEET=3 ;;
+	server | lint) SHEET=3 ;;
+	partly)
+		SHEET=3
+		LINT=partly
+		W_CODE=() W_SITE=() W_AT=() W_TEXT=()
+		;;
 	search)
 		SHEET=0
 		SEARCHING=1
@@ -124,6 +143,7 @@ frames_apply() { # STATE
 		LOADED=0
 		S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
 		S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
+		T_SITE=() T_PATH=() T_ST=() T_DAYS=() W_CODE=() W_SITE=() W_AT=() W_TEXT=() H_KEY=() H_TEXT=() LINT=""
 		C_KIND=() C_PATH=() C_NAME=() C_KB=()
 		G_KIND=() G_PATH=() G_KB=()
 		;;
@@ -133,12 +153,14 @@ frames_apply() { # STATE
 		LOADED=1
 		S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
 		S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
+		T_SITE=() T_PATH=() T_ST=() T_DAYS=() W_CODE=() W_SITE=() W_AT=() W_TEXT=() H_KEY=() H_TEXT=() LINT=""
 		C_KIND=() C_PATH=() C_NAME=() C_KB=()
 		G_KIND=() G_PATH=() G_KB=()
 		;;
 	empty)
 		S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
 		S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
+		T_SITE=() T_PATH=() T_ST=() T_DAYS=() W_CODE=() W_SITE=() W_AT=() W_TEXT=() H_KEY=() H_TEXT=() LINT=""
 		C_KIND=() C_PATH=() C_NAME=() C_KB=()
 		G_KIND=() G_PATH=() G_KB=()
 		;;
@@ -177,6 +199,7 @@ frames_apply() { # STATE
 	build_list
 	case $st in
 	broken) SEL=2 ;;
+	lint | partly) SEL=5 ;;
 	longname) SEL=6 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac

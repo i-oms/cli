@@ -6,18 +6,24 @@ file's working agreement, invariants, verification and pitfalls apply here.
 ## 5d. The `ssl` tool
 
 Entry: `tools/ssl/run.sh` (`./cli.sh ssl`, or directly). Drawing number
-`SSL-004`. **Let's Encrypt only** (since 2026-12-09: self-signed
-certificates, the files/hosts/openssl-tools sheets and `certs/` were
-removed). Flags: `--list`/`-l` (certificates, DNS API keys, renewal jobs;
+`SSL-004`. **Requests and renews Let's Encrypt certificates only** (since
+2026-12-09 it makes no self-signed ones); every other certificate it only
+reads (inventory, inspect). Flags: `--list`/`-l` (certificates, DNS API keys, renewal jobs;
 read-only, no network, works from a lone folder), `--help`/`-h` (header lines
-5–20), `--renew-due` (kept only so the old self-signed daily job does not
+5–22), `--renew-due` (kept only so the old self-signed daily job does not
 fail: prints a notice, exit 0). No TTY → `--list`. Env: `CERTBOT_DIR`
 (default `/etc/letsencrypt`), `ACME_HOME` (default `$LE_WORKING_DIR`, else
-`~/.acme.sh`).
+`~/.acme.sh`), `CERTBOT_LOGS` (`/var/log/letsencrypt`), `SSL_ETC` (replaces
+`/etc`, `/usr/local/etc` and `/opt/homebrew/etc`), `SSL_ROOTS`
+(`roots.conf` beside run.sh), `SSL_INV_MAX` (300 files), `SSL_INV_SECS` (15).
 
 **Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `renew
 CERTIFICATE`, never forced; acme.sh's code 2 (not due yet) counts as 0.
-Manual-DNS certificates are refused.
+Manual-DNS certificates are refused. `inspect FILE-OR-HOST:PORT [KEY]` exits
+0, or 1 when something is wrong (a red line) or nothing could be read; it is a
+read and works in every mode. `fix-chain FILE [NEW]` writes a new file. There
+is no verb for revoke and delete; both ask through `ask_name` and `prod_typed`,
+and "also delete" through `confirm_extra`, so `--yes` would answer neither.
 
 **Two engines, one row model.** certbot (runs through `as_root`, as before)
 and acme.sh (runs **as the user**, `"$AC_BIN" --home "$ACME_HOME" …`, never
@@ -33,16 +39,68 @@ installer, `pref_challs`, `server`, `renew_hook` = the deploy hook,
 `Le_RealFullChainPath`, `Le_ReloadCmd`, base64-decoded with `openssl base64`).
 Methods are normalized to `dns:<provider>`, `dns:manual`, `nginx`,
 `webroot`, `standalone`. `auto` is 1, 0 (certbot `autorenew = False`) or 2
-(manual DNS: renewal by hand). openssl is only needed for days left (same
-`x509 -text` parser and `dt_civil` as before; a lone copy defines the
-`[[`-guarded `dt_civil`).
+(manual DNS: renewal by hand). openssl reads the certificates (one `x509 -text`
+parser, `parse_x509`: the first match of a field counts); a lone copy
+defines the `[[`-guarded `dt_civil`.
 
-**Sheets** (`1`–`3`): certs, dns (one row per provider in the
+**Sheets** (`1`–`4`): certs, dns (one row per provider in the
 `EOF_PROVIDERS` heredoc of `lib/dnskeys.sh`, which also reads the saved keys: `id|name|acme dnsapi|variables|certbot plugin|ini
 map|test|help`; `+VAR` = not secret, `VAR?` = optional), setup (certbot,
 certbot renewal, acme.sh, acme.sh renewal cron, and the old self-signed job
 while it is still installed — `lib/sched.sh`'s `sc_state`/`sc_remove` find
-and remove `cli-toolbox-ssl-autorenew`).
+and remove `cli-toolbox-ssl-autorenew`), inventory.
+
+**Inventory** (sheet 4, `inv_scan`, in the scan job). Certificates no engine
+holds: first every file a configuration names, then `*.pem crt cer cert der
+p12 pfx` under `ssl`, `pki/tls` and the server folders of `ETCS` and under the
+user's folders (`roots.conf`, one full path per line, `#` comments; `i` adds,
+`d` takes off). Bounds: depth 6, 1 MiB a file, `INV_MAX`, `INV_SECS` for the
+one `find` and again for reading; a configured file is always read, because
+`--check` judges it. Left out: the system's CA bundles and links (`inv_skip`),
+files with more than 20 CA certificates, keys and requests. What was not read
+is a `W|` note (detail pane, `--list`, JSON `notes`). `refs_read` finds the
+users of a file by following the configurations of nginx, Apache, HAProxy,
+Caddy and Traefik with their includes (`REF_AWK`; no program is run; paths
+with variables are skipped), so "in no config" never means "unused". A named
+file of an engine's certificate goes to that certificate (`G|`, `le_hit`:
+fingerprint, folder or installed copy).
+
+**Keys.** `key_cmp` compares public halves: the key file is piped into
+`openssl pkey -pubout`, never stored, shown or in argv. Encrypted keys are
+recognised first and a dummy `-passin` is given, so openssl never asks. A key
+found beside a certificate by a generic name counts only when it fits.
+
+**Inspect** (`v` the row, `V` any file or `host:port`; `x_*`). Text in a
+certificate is its maker's: it reaches the screen through `ctl_clean` only,
+and lines of `s_client` / `verify` count only from the start of a line, because
+a name can read like "Verify return code: 0 (ok)". PEM, DER and PFX without a
+password; only certificate blocks are written to the temp folder (`TMPD`,
+0700, at most 12). `x_chain` starts at the first non-CA certificate and looks
+for the issuer by name, then by signature (`verify -partial_chain
+-no_check_time`; LibreSSL has neither, so key ids decide there and the report
+says so). The last issuer is looked up in the machine's CA store. A name
+without a port is a file, so no host is contacted by accident. Servers: SNI
+for names, `ut_tmo` 10 s per connection, STARTTLS by port (25 587 110 143 21
+3306 5432 389). `x_proto` tells "not offered" (the server answered no) from
+"cannot be tested here" (openssl wrote 0 bytes). Warnings exit 0.
+
+**Repair** (`x_fix`, offered after an inspect). Only PEM with every
+certificate readable: a new file, never over an existing one (`set -C`), the
+chain first, leftovers at the end, no private key. A missing intermediate is
+named with its download address, never fetched.
+
+**Renewal history** (`L`, and the newest event of each certificate in the
+scan as `H|`). certbot: `letsencrypt.log` and its rotations, `.gz` too, dry
+runs left out; acme.sh: only when `LOG_FILE` is set in `account.conf`. The awk
+prints outcome and reason, tokens as `***` (`mask`), never a raw line. Next
+date: acme.sh's own `Le_NextRenewTimeStr`; for certbot an **estimate**
+(`cb_next`: `renew_before_expiry`, else 30 days before certbot 4, else a third
+of the lifetime, half under 10 days; ARI can make it earlier).
+
+**`--check`** adds: a failed last renewal (warning; not when it is older than
+the certificate) and inventory files that a configuration names: expired,
+`SSL_CRIT` days, missing, or a key that does not fit = critical. Files in no
+configuration are judged only when named as an argument.
 
 **Credentials.** acme.sh: `account.conf` `SAVED_<VAR>='…'` (what acme.sh's
 `_saveaccountconf_mutable` writes; a plain `VAR=` line of an older provider is
@@ -94,7 +152,9 @@ shows the `live/` paths and sets `--deploy-hook` through `certbot
 reconfigure` (certbot ≥ 2.3; older: the `renew_hook` line is printed). `A`
 certbot `autorenew` switch (as before; acme.sh renews everything from its
 one cron job → SETUP). `T` certbot `renew --dry-run` (acme.sh has none).
-`X` revoke after the name is typed (certbot `--non-interactive
+`X` and `d` first show names, serial, expiry and the configurations that still
+name the files, read fresh (`cert_facts`), want the name typed, and stop when
+the serial changed meanwhile (`same_cert`). `X` revoke (certbot `--non-interactive
 --[no-]delete-after-revoke`; acme.sh `--revoke`, then optionally `--remove`).
 `d` certbot `delete`; acme.sh `--remove`, then the folder only after a
 second yes. SETUP: certbot plugins / install hints, the certbot timer or a
@@ -106,7 +166,13 @@ Verified (2026-12-09, Windows Git Bash with stub `certbot`, `acme.sh` and
 a real certbot or acme.sh issuing against Let's Encrypt, a real GoDaddy key
 (the 401/403/200 handling is stub-tested), `certbot reconfigure`, macOS.
 
-Limitations: acme.sh is read from one home (`ACME_HOME`); certificates made
+Verified (2027-01-02, containers, Pebble as the CA): certbot 5.10 and 2.1 and
+acme.sh 3.1.8 with failed renewals, revoke and delete through the screen;
+inspect with OpenSSL 3.5 and 1.1.1 and LibreSSL 4.4; bash 3.2.57. Not verified:
+macOS, Traefik / Caddy / Apache as running programs (their files only).
+
+Limitations: acme.sh 3.1.8 refuses a new `ec-256` key without `--force`, and
+that is the form's default. acme.sh is read from one home (`ACME_HOME`); certificates made
 by root's acme.sh (`/root/.acme.sh`) are not listed for another user.
 `/etc/letsencrypt/live` is root-only, so certbot rows then say `root only`
 without days left. GoDaddy's DNS API is restricted by GoDaddy for some
@@ -123,8 +189,7 @@ issued with that provider ("used by", `LE_METH == dns:<id>`). SETUP:
 `det_eng_certs` stacks an engine's certificates by expiry (valid / soon /
 expired / unknown) on the certbot and acme.sh rows, and by renewal (auto /
 by hand / off) on the two renewal rows. All from the existing scan; no new
-data. Renewal history is not read (certbot's log is root-only, acme.sh's
-create time is not parsed).
+data, plus the last renewal and "named in".
 
 **List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
 from data the scan already holds. Until, renewal and names. `sort_key` orders

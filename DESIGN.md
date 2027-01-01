@@ -662,12 +662,17 @@ line with aligned descriptions; closes with `?` or `Esc`.
   site, `d` remove a site, and adds `I` import an existing config file (the
   capital of `i`, like `R`/`T`), `C` copy a site (`c` stays "clear"), `n`
   rename, `R` test + reload and `T` config test (capital: `t` and `r` are
-  taken), `1`–`4` sheets. A site row whose symlinked file is gone uses the
+  taken), `A` attach a certificate (HTTPS), `P` ask (probe) a site, `D`
+  differences to the last backup, `U` restore a backup, `1`–`4` sheets. An
+  enabled site with a finding has the amber dot, one whose certificate is
+  missing or runs out the coral one. A site row whose symlinked file is gone uses the
   coral dot (`broken`), the same token as a failed state.
   The ssl tool keeps `i` new, `d` remove (delete a certificate / forget an
   API key), and adds `R` renew, `E` change domains (capital: `e` is per-tool),
   `I` install + reload hook, `A` auto-renew on/off, `T` dry run / test the
-  API key and `X` revoke, `1`–`3` sheets.
+  API key, `X` revoke, `L` renewal history, `v` inspect the row and `V`
+  inspect any file or server, `1`–`4` sheets. On its inventory `i` adds a
+  folder to search and `d` takes one off.
   The ssh tool keeps `i` new (host / key / host key / tunnel), `e` edit (a
   host block; a key's comment), `d` remove, `v` view, `c` clear (the agent),
   `n` rename and `C` duplicate (as in nginx), and adds `T` test a login, `R`
@@ -736,7 +741,8 @@ line with aligned descriptions; closes with `?` or `Esc`.
   `e` edit, `d` delete, `t` on/off (a rule on Windows, an app's allow/block
   on macOS, the firewall itself on the status sheet), `v` view, `L` follow
   the log, `p` show every rule, `S` rescan as root, `X` switch backend
-  (as docker's context), `U` restore (as cron), and adds `B` back up. `c`
+  (as docker's context), `U` restore (as cron), and adds `B` back up and `K` / `J`
+  move a rule up / down (as env's PATH entries). `c`
   stays "clean" (unused here). Status rows put the value in the name column
   and a one-word state on the right (`on`, `deny`, `armed`, `saved`, …);
   rule rows show the port/protocol (and `← source`, `# comment`) with the

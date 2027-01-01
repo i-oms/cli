@@ -2,7 +2,7 @@
 #
 # Sourced by ../../check-frames.sh after run.sh. Fixtures only: the Linux
 # set is fed through scan_apply exactly as scan_job output would be (the
-# X/P/S/Y/J/N/B/Z/O/T lines), and nothing here runs certbot, acme.sh,
+# X/P/S/Y/J/N/B/Z/O/T/K/H/G/I/W lines), and nothing here runs certbot, acme.sh,
 # openssl or writes a file. See CONTRIBUTING.md "Frame check".
 
 frames_seed() {
@@ -17,6 +17,8 @@ frames_seed() {
 fr_ssl_reset() {
 	LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
 	LE_DOMS=() LE_ST=() LE_AUTO=() LE_CA=() LE_NEXT=() LE_HOOK=() LE_KEYF=() LE_REC=()
+	LE_USE=() LE_HT=() LE_HS=() LE_HR=()
+	IV_PATH=() IV_ST=() IV_FMT=() IV_KEY=() IV_KEYF=() IV_USE=() IV_REC=() INV_W=()
 	PV_SAVED=() PV_HASINI=()
 	ACCT_NAMES=" "
 	SU_ID=()
@@ -26,7 +28,7 @@ fr_ssl_reset() {
 	SCHED="" SCHED_UNIT=""
 	AC_CRON=off LEGACY=off
 	NEXP=0
-	CNT=(0 0 0)
+	CNT=(0 0 0 0)
 	LOADED=1
 	JOB=""
 	BUSY_MSG=""
@@ -64,16 +66,26 @@ N|GD_Key
 N|GD_Secret
 N|CF_Token
 N|DO_API_KEY
+K|certbot
+H|example.com|2026-12-10 03:12:44|ok|
+H|shop.example.net|2026-12-12 03:12:51|fail|203.0.113.9: Fetching http://shop.example.net/.well-known/acme-challenge/***: Timeout during connect (likely firewall problem)
+G|0|nginx /etc/nginx/conf.d/example.conf
+I|/etc/haproxy/certs/site.pem|ok|pem|match|/etc/haproxy/certs/site.pem|haproxy /etc/haproxy/haproxy.cfg|api.example.com|Sectigo RSA Domain Validation Secure Server CA|2026-01-10|2027-01-10|28|RSA|2048|0|1|aa54f17ff50be31627384902a3b5c6d7|api.example.com, www.api.example.com
+I|/etc/nginx/ssl/mail.crt|ok|pem|differs|/etc/nginx/ssl/mail.key|nginx /etc/nginx/conf.d/mail.conf	apache /etc/apache2/sites-enabled/mail.conf|mail.example.com|R11|2026-11-01|2027-06-01|170|EC|256|0|1|bb54f17ff50be31627384902a3b5c6d7|mail.example.com
+I|/etc/nginx/ssl/gone.pem|missing|||/etc/nginx/ssl/gone.key|nginx /etc/nginx/conf.d/gone.conf|
+I|/etc/ssl/old-internal-name-that-is-rather-long.pem|ok|pem|encrypted|/etc/ssl/private/old-internal-name-that-is-rather-long.key||intranet.example.com|intranet.example.com|2020-01-01|2021-01-01|-2172|RSA|1024|0|1|cc54f17ff50be31627384902a3b5c6d7|
+I|/srv/certs/backup.p12|locked|pfx||||
+W|not searched, no permission: /etc/ssl/private
 EOF
 	return 0
 }
 
 frames_states() {
-	printf '%s\n' certs dns setup search noresults help settings pending \
+	printf '%s\n' certs dns setup inventory search noresults help settings pending \
 		empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' certacme certwarn certsoon certexp certnoread certmissing \
-		certlong pvsaved pvpart pvini pvroute pvnoplugin setupsched \
+		certlong invdiffers invmissing invunused invlocked invempty pvsaved pvpart pvini pvroute pvnoplugin setupsched \
 		setupacme setupcron setuplegacy setupnone setupacmiss noeng end
 }
 
@@ -123,6 +135,12 @@ frames_apply() { # STATE
 	certs | certacme | certwarn | certsoon | certexp | certnoread | certmissing | certlong) SHEET=0 ;;
 	dns | pvsaved | pvpart | pvini | pvroute | pvnoplugin) SHEET=1 ;;
 	setup | setupsched | setupacme | setupcron | setuplegacy) SHEET=2 ;;
+	inventory | invdiffers | invmissing | invunused | invlocked) SHEET=3 ;;
+	invempty)
+		SHEET=3
+		IV_PATH=()
+		CNT[3]=0
+		;;
 	search)
 		SHEET=0
 		SEARCHING=1
@@ -146,7 +164,7 @@ frames_apply() { # STATE
 		LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
 		LE_DOMS=() LE_ST=() LE_AUTO=() LE_CA=() LE_NEXT=() LE_HOOK=() LE_KEYF=() LE_REC=()
 		NEXP=0
-		CNT=(0 "${#PV_ID[@]}" "${#SU_ID[@]}")
+		CNT=(0 "${#PV_ID[@]}" "${#SU_ID[@]}" 0)
 		;;
 	noeng)
 		LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
@@ -202,6 +220,10 @@ frames_apply() { # STATE
 	certnoread) fr_ssl_pick 5 ;;
 	certmissing) fr_ssl_pick 6 ;;
 	certlong) fr_ssl_pick 7 ;;
+	invdiffers) fr_ssl_pick 1 ;;
+	invmissing) fr_ssl_pick 2 ;;
+	invunused) fr_ssl_pick 3 ;;
+	invlocked) fr_ssl_pick 4 ;;
 	pvsaved) fr_ssl_pick 0 ;;
 	pvpart) fr_ssl_pick 1 ;;
 	pvini) fr_ssl_pick 2 ;;

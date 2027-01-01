@@ -8,6 +8,7 @@
 #         i add a rule (presets: new preset)  e edit  d delete  t on/off
 #         v raw rules  L the log  B back up  U restore a backup
 #         X switch backend  S rescan as root  p every rule (not just inbound)
+#         K / J move a rule up / down where the order decides
 #         r refresh  / find  ? help  s settings
 #         q quit (toolbox: q / b back, Q / Ctrl-C quit all)
 #  Safety over SSH a change that would cut your session needs the port typed
@@ -15,8 +16,7 @@
 #  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
 #         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    FW_BACKEND=ufw|firewalld|nft|iptables|macos|netsh  FW_ROLLBACK=60
-#  Needs  root (sudo) on Linux and macOS, an elevated Git Bash on Windows for
-#         changes; lib/ports.sh for the exposure sheet
+#  Needs  root (Linux, macOS) or an elevated Git Bash; lib/ports.sh: exposure
 #  Config settings.conf, presets.conf, backups/, state/ next to this script
 # ============================================================================
 
@@ -152,13 +152,23 @@ U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=()
 U_PROG=() U_SVC=() # Windows: the rule only covers this program / service ("" = any)
 U_UNK=()           # 1 = the rule has conditions nobody here can judge, 2 = only a source port, 3 = a rate limit
 U_JMP=()           # where a rule without a verdict goes: a chain, "=chain" (goto), "<" (return), "?" (nobody can tell)
+U_CNT=()           # packets the rule has counted ("" = it has no counter)
+U_SHD=()           # an earlier rule that surely takes everything this one is for ("" = none)
+U_PAR=()           # closed | open: what happens over the other IP version, where nothing does the same
 # nft base chains: "family table chain", hook, policy
 H_KEY=() H_HOOK=() H_POL=()
 # Listeners (aggregated per proto + port)
 X_PROTO=() X_PORT=() X_ADDRS=() X_NAME=() X_PID=() X_SC=() X_LC=() X_SVCS=()
+# Ports Docker publishes (one entry per IP version): address on this machine ("" = every one),
+# container address, port and name, local | open | closed | maybe, sources that get in anyway
+D_FAM=() D_PROTO=() D_IP=() D_PORT=() D_CIP=() D_CPORT=() D_NAME=() D_VERD=() D_SRC=()
+DK_ST="" DK_VER="" DK_IPT="" DK_IPT6="" DK_DRV="" DK_NOTE="" # on | none | stopped | vm | unknown | "" (no Docker) ; iptables with a DOCKER-USER in use
+DK_STRICT=0                                                 # firewalld stops published ports (StrictForwardPorts)
+IP6_ON=0 DK_IFS="" CNT_UP=""                                # IPv6 beyond the local link, the ways in, uptime in s
+GAP6=0                                                      # 1 = IPv6 lets in what IPv4 stops when no rule matches
 EV_PROC="" EV_SVCS="" # the listening program (lower case) a Windows evaluation is for
 # Exposure rows
-E_PORT=() E_PROTO=() E_NAME=() E_VERD=() E_CODE=() E_RULE=() E_LI=() E_WHY=()
+E_PORT=() E_PROTO=() E_NAME=() E_VERD=() E_CODE=() E_RULE=() E_LI=() E_WHY=() E_DK=()
 # Presets: name | description | rules ("act proto ports [from src]" ;-separated)
 PR_NAME=() PR_DESC=() PR_RULES=() PR_OWN=() PR_HAVE=() PR_TOT=()
 # Backups of this backend (newest first)
@@ -251,6 +261,8 @@ lc_to() {                                      # var text : ASCII lower case wit
 # a lone copy of this folder gets the same one-liner so --list still reads
 # the Windows firewall (the `[[` prefix keeps check-theme from counting it).
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_nopc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
+[[ -n ${_NT_LIB_LOADED:-} ]] || nt_in_net() { [[ ${1%/*} == "${2%/*}" ]]; } # … and no ranges
+[[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() { shift; "$@"; } # … and no watchdog
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_ssh_session() { NT_SSH=0 NT_SSH_IN=0; } # lone copy: no SSH detection
 trim_to() {                                                    # var text : leading/trailing whitespace removed
 	local _t=$2
@@ -300,11 +312,12 @@ any_src() { # source -> 0 when it means "anyone"
 # Lines:  B|backend|available|root|note        the chosen backend
 #         S|on|policy in|policy out|logging|zone/target/profile
 #         T|key|label|value|code|hint          extra status rows
-#         U|id|act|dir|proto|ports|src|if|comment|enabled|v6|group|catch|main|profiles|raw|program|service|unknown|jump
+#         U|id|act|dir|proto|ports|src|if|comment|enabled|v6|group|catch|main|profiles|raw|program|service|unknown|jump|packets
 #         H|family table chain|hook|policy     nft base chains
 #         L|…                                  listeners (lib/ports.sh)
 #         P|ports                              sshd ports
 #         E|message                            nothing usable
+#         I|…  O|…  D|…                        this host, Docker, its published ports (scan_docker)
 
 root_pre() { # -> PRE (prefix to read rules as root), ROOTOK
 	PRE=()
@@ -400,7 +413,7 @@ sshd_ports() { # -> P| line from sshd_config (+ its .d drop-ins)
 	printf 'P|%s\n' "${ports# }"
 }
 
-emit_u() { # id act dir proto ports src if comment en v6 group catch main profiles raw program service unknown jump
+emit_u() { # id act dir proto ports src if comment en v6 group catch main profiles raw program service unknown jump packets
 	local a=("$@") i
 	for ((i = 0; i < ${#a[@]}; i++)); do a[i]=${a[i]//|/!}; done
 	printf 'U'
@@ -430,15 +443,16 @@ split_words() { # text -> WORDS, split on blanks, '…' and "…" kept whole
 	return 0
 }
 
-ufw_spec() { # spec words (WORDS, after "ufw") -> UA UDIR UP UPORT USRC UIF UAPP
+ufw_spec() { # spec words (WORDS, after "ufw") -> UA UDIR UP UPORT USRC UIF UAPP ; UX 1 = also about a destination or a source port
 	local i=0 n=${#WORDS[@]} w side="" to="" from=""
-	UA="" UDIR=in UP=any UPORT="" USRC="" UIF="" UAPP="" UNK=0
+	UA="" UDIR=in UP=any UPORT="" USRC="" UIF="" UAPP="" UNK=0 UX=0
 	[[ ${WORDS[0]:-} == route ]] && UDIR=fwd && i=1
 	UA=${WORDS[$i]:-}
 	i=$((i + 1))
 	while ((i < n)); do
 		w=${WORDS[$i]}
 		case $w in
+		log | log-all) ;;
 		in) [[ $UDIR == fwd ]] || UDIR=in ;;
 		out) [[ $UDIR == fwd ]] || UDIR=out ;;
 		on)
@@ -457,16 +471,16 @@ ufw_spec() { # spec words (WORDS, after "ufw") -> UA UDIR UP UPORT USRC UIF UAPP
 		to)
 			i=$((i + 1))
 			to=${WORDS[$i]:-any}
-			any_src "$to" || UNK=1
+			any_src "$to" || UNK=1 UX=1
 			side=to
 			;;
 		port)
 			i=$((i + 1))
-			if [[ $side == from ]]; then UNK=1; else UPORT=${WORDS[$i]:-}; fi
+			if [[ $side == from ]]; then UNK=1 UX=1; else UPORT=${WORDS[$i]:-}; fi
 			;;
 		app)
 			i=$((i + 1))
-			if [[ $side == from ]]; then UNK=1; else UAPP=${WORDS[$i]:-}; fi
+			if [[ $side == from ]]; then UNK=1 UX=1; else UAPP=${WORDS[$i]:-}; fi
 			;;
 		comment) break ;;
 		*)
@@ -501,8 +515,95 @@ ufw_spec() { # spec words (WORDS, after "ufw") -> UA UDIR UP UPORT USRC UIF UAPP
 	UPORT=${UPORT//:/-}
 }
 
+# ufw keeps a list per IP version, and "ufw delete 3" takes a rule out of one of them
+# only. "show added" does not tell, the files do: one key per rule, in order.
+ufw_key() { # act proto ports src dir interface app -> UK
+	local s=$4 p=${3//-/:} pr=$2
+	any_src "$s" && s=any
+	[[ -z $7 ]] || p="" pr=""
+	UK="$1|$pr|$p|$s|$5|$6|$7"
+}
+
+ufw_list() { # text of user.rules -> UL, a key per line (the lines of one application are one rule)
+	local l act proto dport dst sport src x y z dir ifc app
+	UL=$'\n'
+	while IFS= read -r l; do
+		[[ $l == "### tuple ### "* ]] || continue
+		read -r act proto dport dst sport src x y z <<<"${l#\#\#\# tuple \#\#\# }"
+		dir=$x app=""
+		case $y in "" | comment=*) ;; *) dir=${z%% *} app=$x ;; esac
+		ifc=${dir#*_}
+		[[ $ifc != "$dir" ]] || ifc=""
+		dir=${dir%%_*}
+		act=${act%%_log*}
+		app=${app//%20/ }
+		[[ $dport == any ]] && dport=""
+		if any_src "$dst" && [[ $sport == any && $act != route:* && $app != - ]]; then
+			ufw_key "$act" "$proto" "$dport" "$src" "$dir" "$ifc" "$app"
+		else UK="other|$l"; fi # no key: nothing here compares it, but it has its place
+		[[ $UL == *$'\n'"$UK"$'\n'* ]] || UL+=$UK$'\n'
+	done <<<"$1"
+}
+
+ufw_hits() { # in | out : what the kernel counted per rule -> UH " key=packets" lines
+	local b c out l act w i k neg
+	local -a a
+	UH=$'\n'
+	for b in iptables:ufw ip6tables:ufw6; do
+		bin_of "${b%%:*}" || continue
+		out=$("${PRE[@]}" "$BN" -v -S "${b#*:}-user-${1}put" 2>/dev/null) || continue
+		while IFS= read -r l; do
+			[[ $l == "-A "* ]] || continue
+			split_words "$l"
+			a=("${WORDS[@]}")
+			local p=any po="" s=any f="" ap="" n="" ok=1
+			for ((i = 2; i < ${#a[@]}; i++)); do
+				w=${a[$((i + 1))]:-}
+				case ${a[$i]} in
+				-p) p=$w ;;
+				-s) s=${w%/32} s=${s%/128} ;;
+				-i | -o) f=$w ;;
+				--dport | --dports) po=$w ;;
+				--comment) w=${w//[\\\']/} ap=${w#dapp_} ap=${ap//%20/ } ;;
+				-c)
+					n=$w
+					i=$((i + 1))
+					;;
+				-j)
+					case $w in ACCEPT | DROP | REJECT | ufw*-user-limit | ufw*-user-limit-accept) ;; *) ok=0 ;; esac
+					break
+					;;
+				-d | --sport | --sports) ok=0 ;;
+				*) continue ;;
+				esac
+				i=$((i + 1))
+			done
+			((ok)) && [[ ${a[$i]:-} == -j && $n =~ ^[0-9]+$ ]] || continue
+			[[ -z $ap ]] || p="" po=""
+			UH+="$p|$po|$s|$f|$ap=$n"$'\n'
+		done <<<"$out"
+	done
+}
+
+ufw_cnt() { # proto ports src interface app -> HN, the packets ("" = not known)
+	local p s=${3%/32} l k ps=$1
+	s=${s%/128}
+	any_src "$s" && s=any
+	HN=""
+	[[ $ps == any && -n $2 ]] && ps="tcp udp"
+	[[ -z $5 ]] || ps=-
+	for p in $ps; do
+		[[ $p != - ]] || p=""
+		k="$p|${2//-/:}|$s|$4|$5"
+		[[ -z $5 ]] || k="||$s|$4|$5"
+		while IFS= read -r l; do
+			[[ ${l%=*} == "$k" ]] && HN=$((${HN:-0} + ${l##*=}))
+		done <<<"$UH"
+	done
+}
+
 scan_ufw() {
-	local out rc line v st="" lg="" din="" dout="" spec cmt en
+	local out rc line v st="" lg="" din="" dout="" spec cmt en l4 l6 h_in="" h_out="" fam
 	bin_of ufw
 	out=$("${PRE[@]}" "$BN" status verbose 2>&1)
 	rc=$?
@@ -552,6 +653,19 @@ scan_ufw() {
 	printf 'S|%s|%s|%s|%s|\n' "${st:-unknown}" "$din" "$dout" "$lg"
 	# Rules from "show added": works while inactive, in the user's order.
 	out=$("${PRE[@]}" "$BN" show added 2>&1)
+	ufw_list "$("${PRE[@]}" cat /etc/ufw/user.rules 2>/dev/null)"
+	l4=$UL
+	ufw_list "$("${PRE[@]}" cat /etc/ufw/user6.rules 2>/dev/null)"
+	l6=$UL
+	while IFS= read -r line || [[ -n $line ]]; do
+		case $line in IPV6=*) [[ $line == IPV6=yes* ]] || l6=$l4 ;; esac
+	done 2>/dev/null </etc/default/ufw
+	if [[ $st == on ]]; then
+		ufw_hits in
+		h_in=$UH
+		ufw_hits out
+		h_out=$UH
+	fi
 	while IFS= read -r line; do
 		line=${line%$'\r'}
 		case $line in "ufw "*) ;; *) continue ;; esac
@@ -566,8 +680,18 @@ scan_ufw() {
 		ufw_spec
 		act_norm "$UA"
 		b01 [ "$UDIR" = in ]
+		fam=0 HN=""
+		if ((!UX)) && [[ $UDIR != fwd ]]; then # IPV6=no: nothing to compare
+			ufw_key "$UA" "$UP" "$UPORT" "$USRC" "$UDIR" "$UIF" "$UAPP"
+			if [[ $l4 != *$'\n'"$UK"$'\n'* ]]; then
+				[[ $l6 != *$'\n'"$UK"$'\n'* ]] || fam=1
+			elif [[ $l6 != *$'\n'"$UK"$'\n'* ]] && any_src "$USRC"; then fam=4; fi
+			UH=$h_in
+			[[ $UDIR == in ]] || UH=$h_out
+			[[ $UH == $'\n' || -z $UH ]] || ufw_cnt "$UP" "$UPORT" "$USRC" "$UIF" "$UAPP"
+		fi
 		emit_u "s:$spec" "$AN" "$UDIR" "$UP" "${UPORT:-${UAPP:+app}}" "$USRC" "$UIF" "${cmt:-${UAPP:+app: $UAPP}}" \
-			1 0 "user" 0 "$B01" "" "ufw $spec${cmt:+ comment '$cmt'}" "" "" "$UNK"
+			1 "$fam" "user" 0 "$B01" "" "ufw $spec${cmt:+ comment '$cmt'}" "" "" "$UNK" "" "$HN"
 	done <<<"$out"
 	v="no"
 	[[ -r /etc/default/ufw ]] && while IFS= read -r line || [[ -n $line ]]; do
@@ -753,7 +877,8 @@ scan_nft() {
 		return 0
 	fi
 	local -a hk=() hp=() hc=()
-	local first_in="" first_out="" in_pol="" any_in=0 obj=0 dorm=0
+	local first_in="" first_out="" in_pol="" any_in=0 obj=0 dorm=0 DK_SEEN=0
+	findx docker || [[ -S /var/run/docker.sock ]] && findx iptables && DK_SEEN=1
 	while IFS= read -r line; do
 		line=${line%$'\r'}
 		trim_to t "$line"
@@ -784,14 +909,14 @@ scan_nft() {
 			[[ $t == *"policy "* ]] && pol=${t#*policy } && pol=${pol%%;*}
 			[[ $t == "type nat "* ]] && t="nat $hook" || t=$hook
 			printf 'H|%s|%s|%s\n' "$key" "$t" "$pol"
-			if [[ $hook == input && ($fam == inet || $fam == ip || $fam == ip6) ]]; then
+			if [[ $t == "$hook" && $hook == input && ($fam == inet || $fam == ip || $fam == ip6) ]]; then
 				any_in=1
 				if [[ -z $first_in ]] || [[ $fam == inet && $first_in != inet* ]]; then
 					first_in=$key
 					in_pol=$pol
 				fi
 			fi
-			[[ $hook == output && -z $first_out ]] && first_out=$key
+			[[ $t == output && -z $first_out ]] && first_out=$key
 			;;
 		*"# handle "*)
 			[[ -n $ch ]] || continue
@@ -799,6 +924,8 @@ scan_nft() {
 			HANDLE=${t##*# handle }
 			t=${t% # handle *}
 			[[ $HANDLE =~ ^[0-9]+$ ]] || continue
+			[[ $tab != docker-bridges ]] || continue # Docker's own, and it writes them anew
+			[[ $key == "ip filter DOCKER-USER" || $key == "ip6 filter DOCKER-USER" ]] && ((DK_SEEN)) && continue # scan_docker reads them
 			nft_rule "$t" "$key" "${hook:-}"
 			;;
 		"}"*) if ((obj)); then obj=0; elif [[ -n $ch ]]; then ch=""; else tab=""; fi ;;
@@ -816,8 +943,9 @@ scan_nft() {
 	printf 'T|persist|Saved for boot|%s|d|Enter writes the live rules to /etc/nftables.conf\n' "$persist"
 }
 
+IPT_CNT='^(.*) -c ([0-9]+) ([0-9]+)( -[jg] .*)?$'
 ipt_one() { # 4|6 output-of-S
-	local fam=$1 out=$2 line ch n act proto ports src ifc cmt catch main dir unk lim ct neg i w jmp names=" "
+	local fam=$1 out=$2 hit du line ch n act proto ports src ifc cmt catch main dir unk lim ct neg i w jmp names=" "
 	local -a t
 	local cnt_in=0 cnt_out=0 cnt_fwd=0
 	local -a chains=() counts=()
@@ -825,7 +953,7 @@ ipt_one() { # 4|6 output-of-S
 		line=${line%$'\r'}
 		case $line in
 		"-P "*)
-			read -r _ ch w <<<"$line"
+			read -r _ ch w _ <<<"$line"
 			act_norm "$w"
 			[[ $fam == 4 ]] || ch+=6
 			printf 'Q|%s|%s\n' "$ch" "$AN"
@@ -838,9 +966,13 @@ ipt_one() { # 4|6 output-of-S
 		"-A "*) ;;
 		*) continue ;;
 		esac
+		# -v puts "-c PACKETS BYTES" in front of the target
+		hit=""
+		if [[ $line =~ $IPT_CNT ]]; then line="${BASH_REMATCH[1]}${BASH_REMATCH[4]}" hit=${BASH_REMATCH[2]}; fi
 		split_words "$line"
 		t=("${WORDS[@]}")
-		ch=${t[1]}
+		ch=${t[1]} du=0
+		[[ $ch != DOCKER-USER ]] || du=1
 		# per-chain rule number (iptables -D CHAIN N)
 		n=1
 		for ((i = 0; i < ${#chains[@]}; i++)); do
@@ -863,17 +995,34 @@ ipt_one() { # 4|6 output-of-S
 				continue
 				;;
 			-p) if [[ -n $neg ]]; then unk=1; else proto=$w; fi ;;
-			--dport | --dports) ports=$neg$w; [[ -z $neg ]] || unk=1 ;;
+			--dport | --dports)
+				# Docker has put the container's port in by now.
+				if ((du)); then
+					[[ -z $ports ]] || unk=1
+					ports=$neg"container:$w"
+				else ports=$neg$w; fi
+				[[ -z $neg ]] || unk=1
+				;;
+			--ctorigdstport)
+				if ((du)) && [[ -z $ports ]]; then ports=$neg$w; else unk=1; fi
+				[[ -z $neg ]] || unk=1
+				;;
+			--ctdir) ((du)) && [[ $neg$w == ORIGINAL ]] || unk=1 ;;
 			-s) src=$neg$w; [[ -z $neg ]] || unk=1 ;;
 			-i | -o) ifc=$neg$w ;;
 			--comment) cmt=$w ;;
 			--ctstate | --state) # ct: 1 = a new connection never matches, 2 = it does
-				[[ ",$w," == *,NEW,* ]] && w=new || w=""
+				[[ ",$w," == *,NEW,* ]] && w=new || { ((du)) && [[ ",$w," == *,DNAT,* ]] && w=dnat; } || w=""
+				[[ $neg$w != dnat ]] || { # a published port, which is what this chain is about
+					neg=""
+					i=$((i + 1))
+					continue
+				}
 				case $neg$w in new | "!") ((ct)) || ct=2 ;; *) ct=1 ;; esac
 				;;
 			--ctstatus) ct=1 ;;
 			--dst-type) [[ $neg$w == LOCAL ]] || unk=1 ;; # LOCAL: this machine, so always here
-			-m) ;;
+			-m) case $w in socket | rpfilter | eui64 | cpu | u32 | bpf) unk=1 ;; esac ;; # some of them need no option
 			--limit | --limit-burst | --hitcount | --hashlimit-above | --hashlimit-upto | --connlimit-above) lim=1 ;;
 			--sport | --sports) ((unk)) || unk=2 ;;
 			-j | -g)
@@ -895,22 +1044,25 @@ ipt_one() { # 4|6 output-of-S
 			i=$((i + 1))
 		done
 		act_norm "$act"
+		if ((du)) && [[ $act == RETURN ]]; then AN=allow jmp=""; fi # back to Docker, which lets it in
+		[[ $jmp == DOCKER-USER && $ch != FORWARD ]] && jmp="?"
 		[[ $src == 0.0.0.0/0 || $src == ::/0 ]] && src=any
 		((lim)) && unk=3 # it stops only some of them
 		[[ $AN == deny || $AN == reject ]] && [[ $proto == any && -z $ports$ifc && $src == any ]] && ((!unk && !ct)) && catch=1
 		case $ct in 1) ifc="ct${ifc:+ $ifc}" ;; 2) ifc=${ifc:-ct new} ;; esac
 		((ct)) && cmt=${cmt:-connection state}
-		case $ch in INPUT) dir=in main=1 ;; OUTPUT) dir=out main=0 ;; FORWARD) dir=fwd main=0 ;; *) dir=jump main=0 ;; esac
+		((du)) && [[ $act == RETURN && $proto$ports$ifc == any && $src == any ]] && ((!unk && !ct)) && catch=1
+		case $ch in DOCKER-USER) dir=docker main=0 ;; INPUT) dir=in main=1 ;; OUTPUT) dir=out main=0 ;; FORWARD) dir=fwd main=0 ;; *) dir=jump main=0 ;; esac
 		b01 [ "$fam" = 6 ]
 		emit_u "$fam $ch $n" "$AN" "$dir" "$proto" "${ports//:/-}" "$src" "$ifc" "$cmt" 1 "$B01" \
-			"$ch" "$catch" "$main" "" "$line" "" "" "$unk" "$jmp"
+			"$ch" "$catch" "$main" "" "$line" "" "" "$unk" "$jmp" "$hit"
 	done <<<"$out"
 }
 
 scan_ipt() {
 	local out rc out6=""
 	bin_of iptables
-	out=$("${PRE[@]}" "$BN" -S 2>&1)
+	out=$("${PRE[@]}" "$BN" -v -S 2>&1)
 	rc=$?
 	if ((rc != 0)); then
 		printf 'S|unknown||||\n'
@@ -920,7 +1072,7 @@ scan_ipt() {
 		esac
 		return 0
 	fi
-	bin_of ip6tables && out6=$("${PRE[@]}" "$BN" -S 2>/dev/null)
+	bin_of ip6tables && out6=$("${PRE[@]}" "$BN" -v -S 2>/dev/null)
 	printf 'S|always||||
 ' # the Q lines (policies) follow
 	ipt_one 4 "$out"
@@ -1165,7 +1317,7 @@ scan_netsh() {
 }
 
 scan_macos() {
-	local alf out g=off st="" bl="" lg="" line path act pf=""
+	local alf out g=off st="" bl="" lg="" line path act pf="" v
 	bin_of alf
 	alf=$BN
 	out=$("$alf" --getglobalstate 2>&1)
@@ -1206,9 +1358,19 @@ scan_macos() {
 		case $out in *"Status: Enabled"*) pf=enabled ;; *"Status: Disabled"*) pf=disabled ;; *) pf="needs root" ;; esac
 		printf 'T|pf|Packet filter (pf)|%s|d|read only here: pfctl -sr\n' "$pf"
 		if [[ $pf == enabled ]]; then
-			local n=0
-			out=$("${PRE[@]}" "$BN" -s rules 2>/dev/null)
+			local n=0 pend="" hit
+			out=$("${PRE[@]}" "$BN" -v -s rules 2>/dev/null)
+			# -v: each rule is followed by "  [ Evaluations: 9  Packets: 3  Bytes: … ]"
 			while IFS= read -r line; do
+				hit=""
+				if [[ $line == [[:space:]]*"["* ]]; then
+					[[ $line == *" Packets: "* ]] || continue
+					hit=${line#* Packets: }
+					trim_to hit "$hit"
+					hit=${hit%% *}
+				fi
+				if [[ -z $hit ]]; then v=$pend pend=$line; else v=$pend pend=""; fi
+				line=$v
 				[[ -n $line ]] || continue
 				n=$((n + 1))
 				act=other
@@ -1219,10 +1381,378 @@ scan_macos() {
 				[[ $line == *" port = "* ]] && pp=${line#* port = } && pp=${pp%% *}
 				local pd=in
 				[[ $line == *" out "* ]] && pd=out
-				emit_u "pf:$n" "$act" "$pd" "$pr" "$pp" any "" "pf rule $n" 1 0 pf 0 0 "" "$line"
-			done <<<"$out"
+				emit_u "pf:$n" "$act" "$pd" "$pr" "$pp" any "" "pf rule $n" 1 0 pf 0 0 "" "$line" "" "" 0 "" "$hit"
+			done <<<"$out"$'\n'
 		fi
 	fi
+}
+
+# --- Docker: ports that are published past the firewall ------------------------
+# A published port is rewritten (DNAT) before the incoming rules are looked at and
+# then forwarded, so ufw, firewalld zones and INPUT rules never see it. What counts
+# are the rules in the kernel: they are read, and docker is asked (reading only, and
+# only at its local socket) for the names. Docker's own place for rules is the chain
+# DOCKER-USER; after the rewrite a packet has the port of the container, so a rule has
+# to ask conntrack for the published one (--ctorigdstport).
+virt_if() { # interface : 0 = a bridge or a tunnel of this machine, not the way in
+	case $1 in lo | docker* | br-* | virbr* | veth* | podman* | cni* | flannel* | cali* | lxc* | lxd* | vnet*) return 0 ;; esac
+	return 1
+}
+
+host_facts() { # -> I| line: 1 when IPv6 reaches further than the local link, outside interfaces, uptime in s
+	local a scope dev i6=0 ifs="" up=""
+	if [[ -r /proc/net/if_inet6 ]]; then
+		while read -r a _ _ scope _ dev; do
+			[[ $scope == 00 ]] && ! virt_if "$dev" && i6=1
+		done </proc/net/if_inet6
+	fi
+	for a in /sys/class/net/*; do
+		[[ -e $a ]] || continue
+		dev=${a##*/} scope=""
+		{ read -r scope <"$a/operstate"; } 2>/dev/null
+		[[ $scope != down && $scope != notpresent ]] || continue
+		[[ $dev == bonding_masters ]] || virt_if "$dev" || ifs+=" $dev"
+	done
+	[[ -r /proc/uptime ]] && read -r up _ </proc/uptime
+	DK_IFS=${ifs# }
+	printf 'I|%s|%s|%s\n' "$i6" "${ifs# }" "${up%%.*}"
+}
+
+dk_hit() { # rule text, proto, host ip ("" = any), port, container ip, container port -> 0 when a new connection from outside may match ; DM 1 = only perhaps, DS its source, DT its target, DO 1 = it names the bridge it goes out to
+	local t=$1 proto=$2 hip=$3 port=$4 cip=$5 cport=$6 i w neg="" x
+	local -a a
+	DM=0 DS="" DT="" DO=0
+	if [[ $t == *\"* ]]; then
+		split_words "$t"
+		a=("${WORDS[@]}")
+	else read -r -a a <<<"$t"; fi
+	for ((i = 2; i < ${#a[@]}; i++)); do
+		w=${a[$((i + 1))]:-}
+		case ${a[$i]} in
+		"!")
+			neg="!"
+			continue
+			;;
+		-p) if [[ -n $neg ]]; then DM=1; else case $w in "$proto" | all) ;; tcp | udp | icmp* | ipv6-icmp) return 1 ;; *) DM=1 ;; esac; fi ;;
+		-i)
+			if virt_if "$w"; then
+				[[ -n $neg ]] || return 1
+			else
+				x=1 # 1 every way in, 0 none of them, 2 some
+				local d n=0 m=0
+				for d in $DK_IFS; do
+					n=$((n + 1))
+					if [[ $d == "$w" ]] || [[ $w == *+ && $d == "${w%+}"* ]]; then m=$((m + 1)); fi
+				done
+				((m == n && n > 0)) || x=2
+				((m == 0)) && x=0
+				[[ -n $neg ]] && case $x in 1) x=0 ;; 0) x=1 ;; esac
+				((x)) || return 1
+				((x == 1)) || DM=1
+			fi
+			;;
+		-o) DM=1 DO=1 ;;
+		-s)
+			any_src "$w" || DS=$neg$w
+			;;
+		-d)
+			if nt_in_net "$cip" "$w"; then [[ -z $neg ]] || return 1; else [[ -n $neg ]] || return 1; fi
+			;;
+		--dport | --dports)
+			if port_in "$cport" "$w"; then [[ -z $neg ]] || return 1; else [[ -n $neg ]] || return 1; fi
+			;;
+		--ctorigdstport)
+			if port_in "$port" "$w"; then [[ -z $neg ]] || return 1; else [[ -n $neg ]] || return 1; fi
+			;;
+		--ctorigdst)
+			if [[ -z $hip ]]; then DM=1; elif nt_in_net "$hip" "$w"; then [[ -z $neg ]] || return 1; else [[ -n $neg ]] || return 1; fi
+			;;
+		--ctdir)
+			[[ $neg$w == ORIGINAL || $neg$w == !REPLY ]] || return 1
+			;;
+		--ctstate | --state)
+			case ",$w," in *,NEW,* | *,DNAT,*) [[ -z $neg ]] || return 1 ;; *) [[ -n $neg ]] || return 1 ;; esac
+			;;
+		-m) case $w in tcp | udp | multiport | conntrack | state | comment) ;; *) DM=1 ;; esac ;;
+		--comment) ;;
+		-c)
+			i=$((i + 2))
+			neg=""
+			continue
+			;;
+		-j | -g)
+			DT=$w
+			break
+			;;
+		*)
+			DM=1
+			continue
+			;;
+		esac
+		neg=""
+		i=$((i + 1))
+	done
+	return 0
+}
+
+dk_walk() { # chain depth proto hip port cip cport -> DV open | closed | "" (falls through) ; DX the sources that get in, DQ 1 = something may stop it, DA 1 = something may let it in
+	local c=$1 d=$2 i n=${#DF_T[@]} m src t
+	shift 2
+	DV=""
+	((d < 12)) || {
+		DQ=1
+		return 0
+	}
+	for ((i = 0; i < n; i++)); do
+		[[ ${DF_C[$i]} == "$c" ]] || continue
+		dk_hit "${DF_T[$i]}" "$@" || continue
+		m=$DM src=$DS t=$DT
+		# From here on Docker's own rules decide, and they let a published port in.
+		if [[ $t == DOCKER* && $t != DOCKER-USER ]] || [[ $c == FORWARD && $t == ACCEPT && $DO == 1 ]]; then
+			DV=open
+			return 0
+		fi
+		case $t in
+		ACCEPT | RETURN)
+			if ((m)) || [[ $src == "!"* ]] || [[ $t == RETURN && -n $src && $c != DOCKER-USER ]]; then
+				DA=1
+			elif [[ -n $src ]]; then
+				DX+=" $src"
+			else
+				[[ $t == RETURN ]] || DV=open
+				return 0
+			fi
+			;;
+		DROP | REJECT)
+			if ((m)); then DQ=1; elif [[ $src == "!"* ]]; then
+				DX+=" ${src#!}" DV=closed
+				return 0
+			elif [[ -z $src ]]; then
+				DV=closed
+				return 0
+			fi # one address less: still open to the others
+			;;
+		"") ;;
+		*)
+			case " $NO_VERDICT " in *" $t "*) continue ;; esac
+			[[ $DF_N == *" $t "* ]] || { # NFQUEUE, a module …
+				DQ=1
+				continue
+			}
+			local x0=$DX
+			dk_walk "$t" $((d + 1)) "$@"
+			if ((m)) || [[ -n $src ]]; then # only some of them went there
+				[[ $DV == closed || $DX != "$x0" ]] && DQ=1
+				DV="" DX=$x0
+			elif [[ -n $DV ]]; then return 0; fi
+			;;
+		esac
+	done
+	DV=""
+	return 0
+}
+
+dk_judge() { # proto hip port cip cport -> DV open | closed | maybe, DX
+	DX="" DQ=$DK_Q DA=0
+	dk_walk FORWARD 0 "$@"
+	[[ -n $DV ]] || { [[ $DF_P == ACCEPT ]] && DV=open || DV=closed; }
+	if [[ $DV == open && $DQ == 1 ]] || [[ $DV == closed && $DA == 1 ]]; then DV=maybe; fi
+	DX=${DX# }
+}
+
+dk_filter() { # output of iptables -v -S -> DF_C, DF_T (its rules), DF_N (its chains), DF_P the forward policy
+	local l w
+	DF_C=() DF_T=() DF_N=" " DF_P=ACCEPT
+	while IFS= read -r l; do
+		case $l in
+		"-P FORWARD "*) read -r _ _ DF_P _ <<<"$l" ;;
+		"-N "*) DF_N+="${l#-N } " ;;
+		"-A "*)
+			w=${l#-A }
+			DF_C+=("${w%% *}")
+			DF_T+=("$l")
+			;;
+		esac
+	done <<<"$1"
+}
+
+dk_name() { # proto port hip : the container that publishes it -> DN
+	local l n p h hp
+	DN=""
+	while IFS='|' read -r n p h hp; do
+		[[ ${p#*/} == "$1" && $hp == "$2" ]] || continue
+		DN=${n#/}
+		[[ -z $3 || $h == "$3" ]] && return 0
+	done <<<"$DK_NAMES"
+}
+
+dk_port() { # fam proto hip port to : one DNAT rule -> a D| line
+	local fam=$1 proto=$2 hip=${3%/*} port=$4 to=$5 cip cport v
+	cport=${to##*:} cip=${to%:*}
+	cip=${cip#[}
+	cip=${cip%]}
+	[[ $port =~ ^[0-9]+$ && $cport =~ ^[0-9]+$ ]] || return 0
+	any_src "$hip" && hip=""
+	dk_name "$proto" "$port" "$hip"
+	case $hip in
+	127.* | ::1) DV=local DX="" ;;
+	*)
+		if ((DK_STRICT)); then DV=closed DX=""; else dk_judge "$proto" "$hip" "$port" "$cip" "$cport"; fi
+		;;
+	esac
+	printf 'D|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$fam" "$proto" "$hip" "$port" "$cip" "$cport" "$DN" "$DV" "$DX"
+}
+
+dk_nat() { # fam, output of iptables -t nat -S : its DNAT rules
+	local l i p h to hip
+	local -a a
+	while IFS= read -r l; do
+		case $l in "-A DOCKER "*" -j DNAT "* | "-A DOCKER-INGRESS "*" -j DNAT "*) ;; *) continue ;; esac
+		read -r -a a <<<"$l"
+		p="" h="" to="" hip=""
+		for ((i = 2; i < ${#a[@]}; i++)); do
+			case ${a[$i]} in
+			-p) p=${a[$((i + 1))]:-} ;;
+			--dport) h=${a[$((i + 1))]:-} ;;
+			-d) hip=${a[$((i + 1))]:-} ;;
+			--to-destination) to=${a[$((i + 1))]:-} ;;
+			esac
+		done
+		dk_port "$1" "$p" "$hip" "$h" "$to"
+	done <<<"$2"
+}
+
+dk_nft() { # fam, nft's listing of docker-bridges : its DNAT rules
+	local l i p h to hip
+	local -a a
+	while IFS= read -r l; do
+		[[ $l == *" dnat to "* ]] || continue
+		read -r -a a <<<"$l"
+		p="" h="" to="" hip=""
+		for ((i = 0; i < ${#a[@]}; i++)); do
+			case ${a[$i]} in
+			tcp | udp) [[ ${a[$((i + 1))]:-} == dport ]] && p=${a[$i]} h=${a[$((i + 2))]:-} ;;
+			daddr) hip=${a[$((i + 1))]:-} ;;
+			dnat) to=${a[$((i + 2))]:-} ;;
+			esac
+		done
+		dk_port "$1" "$p" "$hip" "$h" "$to"
+	done <<<"$2"
+}
+
+dk_foreign() { # nft ruleset : 0 when a chain that is neither iptables', firewalld's nor Docker's may stop forwarded traffic
+	local l t own=1 on=0
+	while IFS= read -r l; do
+		trim_to t "$l"
+		case $t in
+		"table "*)
+			own=0 on=0
+			case $t in "table ip filter "* | "table ip6 filter "* | "table ip raw "* | "table ip6 raw "* | "table ip mangle "* | "table ip6 mangle "* | "table ip nat "* | "table ip6 nat "* | "table inet firewalld "* | *" docker-bridges "*) own=1 ;; esac
+			;;
+		"chain "*) on=0 ;;
+		"type filter hook forward "* | "type filter hook prerouting "* | "type filter hook ingress "*)
+			((own)) && continue
+			on=1
+			[[ $t == *"policy drop"* ]] && return 0
+			;;
+		*) ((on)) && [[ " $t " == *" drop "* || " $t " == *" reject "* || " $t " == *" jump "* || " $t " == *" goto "* || " $t " == *" vmap "* ]] && return 0 ;;
+		esac
+	done <<<"$1"
+	return 1
+}
+
+scan_docker() { # -> O|state|engine|iptables|ip6tables|driver|note , D| lines and the rules of DOCKER-USER (U|)
+	local sock=${FW_DOCKER_SOCK:-/var/run/docker.sock} dk="" out ver="" os="" b n4="" f4="" n6="" f6="" b4="" b6="" drv="" note="" nft="" ids l q6
+	local DK_NAMES="" DK_Q=0 DK_STRICT=0
+	local -a DF_C DF_T
+	if fw_win || fw_mac; then
+		command -v docker >/dev/null 2>&1 && printf 'O|vm|||||\n'
+		return 0
+	fi
+	findx docker && dk=$FX
+	[[ -n $dk || -S $sock ]] || findx dockerd || return 0
+	if ((! ROOTOK)); then
+		printf 'O|unknown|||||needs root to read the rules of Docker\n'
+		return 0
+	fi
+	if [[ -n $dk && -S $sock ]]; then
+		out=$(ut_tmo 8 "${PRE[@]}" "$dk" -H "unix://$sock" info --format '{{.ServerVersion}}|{{.OperatingSystem}}' 2>/dev/null) || out=""
+		IFS='|' read -r ver os <<<"${out%%$'\n'*}"
+		if [[ $os == *"Docker Desktop"* ]]; then
+			printf 'O|vm|%s||||\n' "$ver"
+			return 0
+		fi
+		if [[ -n $ver ]]; then
+			ids=$(ut_tmo 8 "${PRE[@]}" "$dk" -H "unix://$sock" ps -q --no-trunc 2>/dev/null)
+			# shellcheck disable=SC2086
+			[[ -z $ids ]] || DK_NAMES=$(ut_tmo 12 "${PRE[@]}" "$dk" -H "unix://$sock" inspect --format \
+				'{{$n := .Name}}{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{$n}}|{{$p}}|{{.HostIp}}|{{.HostPort}}{{println}}{{end}}{{end}}' $ids 2>/dev/null)
+			DK_NAMES=${DK_NAMES//|0.0.0.0|/||}
+			DK_NAMES=${DK_NAMES//|::|/||}
+		else note="Docker does not answer: ports are shown without the container's name"; fi
+	fi
+	# Docker uses the iptables in its PATH; the other variant has tables of its own.
+	for b in iptables iptables-legacy iptables-nft; do
+		findx "$b" || continue
+		l=$("${PRE[@]}" "$FX" -t nat -S 2>/dev/null) || {
+			[[ $b != iptables ]] || note=iptables
+			continue
+		}
+		[[ $'\n'$l == *$'\n'"-N DOCKER"$'\n'* ]] || continue
+		n4=$l b4=$FX
+		f4=$("${PRE[@]}" "$b4" -v -S 2>/dev/null) || b4=""
+		[[ -n $b4 ]] && findx "ip6${b#ip}" && b6=$FX && f6=$("${PRE[@]}" "$b6" -v -S 2>/dev/null) && n6=$("${PRE[@]}" "$b6" -t nat -S 2>/dev/null)
+		drv=iptables
+		break
+	done
+	if findx nft; then
+		b=$FX
+		nft=$("${PRE[@]}" "$b" list ruleset 2>/dev/null)
+		if [[ -z $drv && $nft == *"table ip docker-bridges "* ]]; then
+			drv=nftables
+			n4=$("${PRE[@]}" "$b" list table ip docker-bridges 2>/dev/null)
+			n6=$("${PRE[@]}" "$b" list table ip6 docker-bridges 2>/dev/null)
+		fi
+		dk_foreign "$nft" && DK_Q=1
+	fi
+	if [[ $drv == iptables && -z $b4 ]] || [[ -z $drv && $note == iptables ]]; then
+		printf 'O|unknown|%s||||iptables could not be read, so nothing is known about the ports Docker publishes\n' "$ver"
+		return 0
+	fi
+	if [[ -z $drv ]]; then
+		# No rules of its own: nothing is rewritten, docker-proxy is a listener like any other.
+		if [[ -n $DK_NAMES ]]; then note="Docker makes no firewall rules here: its ports follow the rules of this machine"; fi
+		b=none
+		[[ -n $ver ]] || b=stopped
+		printf 'O|%s|%s||||%s\n' "$b" "$ver" "$note"
+		return 0
+	fi
+	if [[ $BKC == firewalld ]] && ((FWD_RUN)) && [[ -r /etc/firewalld/firewalld.conf ]]; then
+		while IFS= read -r l; do case $l in [Ss]trict[Ff]orward[Pp]orts=[Yy]es*) DK_STRICT=1 ;; esac done </etc/firewalld/firewalld.conf
+	fi
+	if [[ $drv == nftables ]]; then
+		# An iptables forward chain is asked as well; an accept in one is not the last word.
+		findx iptables && f4=$("${PRE[@]}" "$FX" -v -S FORWARD 2>/dev/null)
+		[[ $f4 == *"-P FORWARD DROP"* || $f4 == *$'\n'"-A "* ]] && DK_Q=1
+		f4="" b4="" b6=""
+	fi
+	q6=$f6
+	[[ $'\n'$f4 == *$'\n'"-N DOCKER-USER"* && $f4 == *"-A FORWARD "*"-j DOCKER-USER"* ]] || b4=""
+	[[ $'\n'$f6 == *$'\n'"-N DOCKER-USER"* && $f6 == *"-A FORWARD "*"-j DOCKER-USER"* ]] || b6=""
+	printf 'O|%s|%s|%s|%s|%s|%s\n' "on$DK_STRICT" "$ver" "$b4" "$b6" "$drv" "$note"
+	dk_filter "$f4"
+	if [[ $drv == nftables ]]; then dk_nft 4 "$n4"; else dk_nat 4 "$n4"; fi
+	dk_filter "$q6"
+	if [[ $drv == nftables ]]; then dk_nft 6 "$n6"; else dk_nat 6 "$n6"; fi
+	# With the iptables backend its rules are in the list already.
+	bin_of iptables
+	[[ $BKC == iptables && $b4 == "$BN" ]] && return 0
+	for l in "4$f4" "6$f6"; do
+		[[ $l == 4* && -n $b4 ]] || [[ $l == 6* && -n $b6 ]] || continue
+		out=""
+		while IFS= read -r b; do [[ $b == "-A DOCKER-USER "* ]] && out+=$b$'\n'; done <<<"${l#?}"
+		[[ -z $out ]] || ipt_one "${l%"${l#?}"}" "$out"
+	done
 }
 
 scan_job() {  # -> B, S/T/U/H/Z/Q, L, P lines
@@ -1242,6 +1772,7 @@ scan_job() {  # -> B, S/T/U/H/Z/Q, L, P lines
 		ROOTOK=$adm
 	fi
 	printf 'B|%s|%s|%s|%s|%s\n' "$BKC" "$AVAIL" "$ROOTOK" "$BINS" "$note"
+	fw_win || host_facts
 	prog_step
 	case $BKC in
 	ufw) scan_ufw ;;
@@ -1252,6 +1783,7 @@ scan_job() {  # -> B, S/T/U/H/Z/Q, L, P lines
 	macos) scan_macos ;;
 	*) printf 'E|no firewall tool found (ufw, firewalld, nft, iptables)\n' ;;
 	esac
+	[[ $BKC == none ]] || scan_docker
 	prog_step
 	sshd_ports
 	if [[ -n ${_PT_LIB_LOADED:-} ]]; then
@@ -1268,20 +1800,38 @@ scan_job() {  # -> B, S/T/U/H/Z/Q, L, P lines
 
 # --- Applying the scan (fork-free) ----------------------------------------------
 scan_apply() { # stdin: scan_job output
-	local tag a b c d e f g h i j k l m n o q w y z got=0 v x
+	local tag a b c d e f g h i j k l m n o q w y z cc got=0 v x
 	for v in $VARS; do unset "$v"; done
 	VARS=""
 	T_KEY=() T_LBL=() T_VAL=() T_CODE=() T_HINT=()
 	U_ID=() U_ACT=() U_DIR=() U_PROTO=() U_PORTS=() U_SRC=() U_IF=() U_CMT=()
-	U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=() U_JMP=()
+	U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=() U_JMP=() U_CNT=() U_SHD=() U_PAR=()
+	D_FAM=() D_PROTO=() D_IP=() D_PORT=() D_CIP=() D_CPORT=() D_NAME=() D_VERD=() D_SRC=()
+	DK_ST="" DK_VER="" DK_IPT="" DK_IPT6="" DK_DRV="" DK_NOTE="" DK_STRICT=0 IP6_ON=0 DK_IFS="" CNT_UP="" GAP6=0
 	H_KEY=() H_HOOK=() H_POL=()
 	X_PROTO=() X_PORT=() X_ADDRS=() X_NAME=() X_PID=() X_SC=() X_LC=() X_SVCS=()
 	local -a zt=()
 	Z_KEY=() Z_POL=() POL_IN6="" POL_OUT6="" SES_ZONE="" RT_IDX=" "
 	FW_ON="" POL_IN="" POL_OUT="" LOGV="" BK_NOTE="" NEED_ROOT=0 ZONE="" NFT_T="" NFT_TO="" PROFILE="" PROF_OFF=0
 	SSHD_PORTS=22
-	while IFS='|' read -r tag a b c d e f g h i j k l m n o q w y z; do
+	while IFS='|' read -r tag a b c d e f g h i j k l m n o q w y z cc; do
 		case $tag in
+		I) IP6_ON=${a:-0} DK_IFS=$b CNT_UP=$c ;;
+		O)
+			DK_ST=$a DK_VER=$b DK_IPT=$c DK_IPT6=$d DK_DRV=$e DK_NOTE=$f
+			case $a in on1) DK_ST=on DK_STRICT=1 ;; on0) DK_ST=on ;; esac
+			;;
+		D)
+			D_FAM+=("$a")
+			D_PROTO+=("$b")
+			D_IP+=("$c")
+			D_PORT+=("$d")
+			D_CIP+=("$e")
+			D_CPORT+=("$f")
+			D_NAME+=("$g")
+			D_VERD+=("$h")
+			D_SRC+=("$i")
+			;;
 		E)
 			BK=none BK_NOTE=$a got=1
 			;;
@@ -1346,6 +1896,12 @@ scan_apply() { # stdin: scan_job output
 			U_SVC+=("$w")
 			U_UNK+=("${y:-0}")
 			U_JMP+=("${z:-}")
+			if [[ $BK == nft && -z $cc && $o == *"counter packets "* ]]; then
+				cc=${o#*counter packets }
+				cc=${cc%% *}
+			fi
+			[[ $cc =~ ^[0-9]{1,18}$ ]] || cc=""
+			U_CNT+=("$cc")
 			;;
 		L)
 			# a=proto b=fam c=addr d=port e=pid f=name
@@ -1410,10 +1966,11 @@ scan_apply() { # stdin: scan_job output
 # arrays: one line per variable, array values joined with \037. Splitting such
 # a line is about ten times faster than a `read` per rule.
 FW_VALS="BK BK_NOTE AVAIL ROOTOK BINS ADMIN FW_ON POL_IN POL_OUT POL_IN6 POL_OUT6 SES_ZONE RT_IDX LOGV NEED_ROOT ZONE NFT_T NFT_TO PROFILE PROF_OFF
-SSHD_PORTS EXT TA_ALLOW TA_LIMIT TA_DENY TA_REJ TA_OTH TA_OFF TE_R TE_U TE_O TE_B TE_L TE_I TE_K"
+SSHD_PORTS EXT DK_ST DK_VER DK_IPT DK_IPT6 DK_DRV DK_NOTE DK_STRICT IP6_ON DK_IFS CNT_UP GAP6 TA_ALLOW TA_LIMIT TA_DENY TA_REJ TA_OTH TA_OFF TE_R TE_U TE_O TE_B TE_L TE_I TE_K TE_Y"
 FW_ARRS="Z_KEY Z_POL T_KEY T_LBL T_VAL T_CODE T_HINT U_ID U_ACT U_DIR U_PROTO U_PORTS U_SRC U_IF U_CMT U_EN U_V6
 U_GRP U_CATCH U_MAIN U_RAW U_PROF U_PROG U_SVC U_UNK U_JMP H_KEY H_HOOK H_POL X_PROTO X_PORT X_ADDRS X_NAME X_PID
-X_SC X_LC X_SVCS E_PORT E_PROTO E_NAME E_VERD E_CODE E_RULE E_LI E_WHY PR_HAVE PR_TOT TG_NAME TG_N
+X_SC X_LC X_SVCS E_PORT E_PROTO E_NAME E_VERD E_CODE E_RULE E_LI E_WHY E_DK U_CNT U_SHD U_PAR
+D_FAM D_PROTO D_IP D_PORT D_CIP D_CPORT D_NAME D_VERD D_SRC PR_HAVE PR_TOT TG_NAME TG_N
 TG_HL U_GI U_POS U_HIT"
 
 scan_full() { # the TUI's job: scan, parse, derive -> V|name|value and A|name|v<US>v<US>
@@ -1558,9 +2115,9 @@ rule_hits() { # index proto port src -> 0 when inbound rule i matches a new pack
 	*) RH_MAY=1 ;;
 	esac
 	if [[ $4 == *:* ]]; then
-		[[ $BK == iptables && ${U_V6[$i]} == 0 ]] && return 1
+		[[ $BK == iptables && ${U_V6[$i]} == 0 || ${U_V6[$i]} == 4 ]] && return 1
 	else
-		[[ $BK == iptables && ${U_V6[$i]} == 1 ]] && return 1
+		[[ $BK == iptables || $BK == ufw ]] && [[ ${U_V6[$i]} == 1 ]] && return 1
 	fi
 	port_in "$3" "${U_PORTS[$i]}" || { ((u)) && [[ ${U_PORTS[$i]} == *[!0-9,\ -]* ]]; } || return 1
 	if [[ $BK == nft ]]; then # in an inet table each field belongs to one family
@@ -1611,10 +2168,13 @@ ev_perhaps() { # rule, allow | deny, 1 or 2 (RH_MAY) : it may do that
 }
 
 ev_walk() { # chain ("" = all rules), 1|2 when it is only perhaps entered, policy of a base chain, depth, proto port src -> EVW allow | deny | "" (nothing decides)
-	local k=$1 may=$2 pol=$3 d=$4 i j m n=${#U_ID[@]}
+	local k=$1 may=$2 pol=$3 d=$4 i j m q n=${#U_ID[@]}
 	EVW=""
 	((d < 16)) || return 0
-	for ((i = 0; i < n; i++)); do
+	for ((q = 0; q < n; q++)); do
+		i=$q
+		if ((q == EVO_SA)); then i=$EVO_SB; elif ((q == EVO_SB)); then i=$EVO_SA; fi
+		[[ ${U_DIR[$i]} != docker ]] || continue
 		[[ -z $k || ${U_GRP[$i]} == "$k" ]] || continue
 		# Where the pending rule lands; with iptables above the catch-all of each family.
 		if ((d == 0)) && [[ -n $EVO_ADD ]] && { ((i == EVO_POS)) || { [[ $BK == iptables ]] && ((U_CATCH[i])); }; }; then
@@ -1684,11 +2244,12 @@ EV_CAND="" # build_expo: the enabled inbound rules, the only ones rule_hits can 
 # policy, EVO_SKIP the rule that goes and EVO_SKIP2 " 3 7 " others with it, EVO_EN
 # " 3 7 " rules being turned on, EVO_ADD "proto|ports|src|in or out" a new rule
 # that does EVO_ACT at EVO_POS (-1 = the end), EVO_ZONE the zone it is about,
-# EVO_RELOAD=1 when firewalld forgets what was never made permanent.
-EVO_ON="" EVO_POL="" EVO_OPOL="" EVO_SKIP=-1 EVO_SKIP2="" EVO_EN="" EVO_ADD="" EVO_ACT=deny EVO_POS=-1 EVO_ZONE="" EVO_RELOAD=0
-ev_clear() { EVO_ON="" EVO_POL="" EVO_OPOL="" EVO_SKIP=-1 EVO_SKIP2="" EVO_EN="" EVO_ADD="" EVO_ACT=deny EVO_POS=-1 EVO_ZONE="" EVO_RELOAD=0; }
+# EVO_RELOAD=1 when firewalld forgets what was never made permanent, EVO_SA and EVO_SB
+# two rules that change places.
+EVO_ON="" EVO_POL="" EVO_OPOL="" EVO_SKIP=-1 EVO_SKIP2="" EVO_EN="" EVO_ADD="" EVO_ACT=deny EVO_POS=-1 EVO_ZONE="" EVO_RELOAD=0 EVO_SA=-1 EVO_SB=-1
+ev_clear() { EVO_ON="" EVO_POL="" EVO_OPOL="" EVO_SKIP=-1 EVO_SKIP2="" EVO_EN="" EVO_ADD="" EVO_ACT=deny EVO_POS=-1 EVO_ZONE="" EVO_RELOAD=0 EVO_SA=-1 EVO_SB=-1; }
 as_now() { # cmd… : run it as if nothing were pending
-	local EVO_ON EVO_POL EVO_OPOL EVO_SKIP EVO_SKIP2 EVO_EN EVO_ADD EVO_ACT EVO_POS EVO_ZONE EVO_RELOAD
+	local EVO_ON EVO_POL EVO_OPOL EVO_SKIP EVO_SKIP2 EVO_EN EVO_ADD EVO_ACT EVO_POS EVO_ZONE EVO_RELOAD EVO_SA EVO_SB
 	ev_clear
 	"$@"
 }
@@ -1826,10 +2387,244 @@ ssh_eval() { # port src : fw_eval for sshd (Windows rules may be scoped to sshd.
 	EV_PROC=""
 }
 
+# --- What a rule is worth: order, the other IP version ---------------------------
+spec_in() { # ports, ports of a wider rule : 0 when it surely holds all of them
+	local x a b y c d ok IFS=,
+	[[ -z $2 || $2 == "$1" ]] && return 0
+	[[ -n $1 && $1$2 != *[!0-9,-]* ]] || return 1
+	for x in $1; do
+		a=${x%-*} b=${x#*-} ok=0
+		for y in $2; do
+			c=${y%-*} d=${y#*-}
+			[[ -n $a && -n $b && -n $c && -n $d ]] && ((a >= c && b <= d)) && ok=1
+		done
+		((ok)) || return 1
+	done
+	return 0
+}
+
+net_in() { # source, source of a wider rule : 0 when it surely holds all of them
+	local x y ok IFS=,
+	any_src "$2" && return 0
+	[[ $1 == "$2" ]] && return 0
+	any_src "$1" && return 1
+	[[ $1$2 != *[!0-9A-Fa-f.:/,]* ]] || return 1
+	for x in $1; do
+		ok=0
+		for y in $2; do nt_in_net "$x" "$y" && ok=1; done
+		((ok)) || return 1
+	done
+	return 0
+}
+
+ends_it() { # rule : 0 when it surely decides about whatever matches it, and everything about the match is known
+	local raw=${U_RAW[$1]}
+	((U_EN[$1])) && [[ ${U_UNK[$1]} == 0 && -z ${U_JMP[$1]} ]] || return 1
+	case ${U_ACT[$1]} in allow | limit | deny | reject) ;; *) return 1 ;; esac
+	[[ $BK != ufw || ${U_DIR[$1]} == docker ]] || return 0
+	# "new only" and "this machine's address" are not in the fields.
+	case $raw in *"ct state "* | *"ct status "* | *"--state "* | *--dst-type* | *"fib "*) return 1 ;; esac
+	[[ $raw != *--ctstate* || $raw == *"--ctstate DNAT "* ]]
+}
+
+fam_of() { # rule -> FM 4 | 6 | "" (both)
+	FM=""
+	case ${U_V6[$1]} in 1) FM=6 ;; 4) FM=4 ;; *) [[ ${U_DIR[$1]} == docker || $BK == iptables ]] && FM=4 ;; esac
+	[[ $BK == nft && ${U_DIR[$1]} != docker ]] || return 0
+	FM=""
+	case "${U_GRP[$1]} ${U_RAW[$1]%%comment \"*} " in "ip6 "* | *" ip6 "*) FM=6 ;; "ip "* | *" ip "*) FM=4 ;; esac
+}
+
+covers() { # earlier rule (ends_it), later rule : 0 when nothing the later one is for can get past the earlier one
+	local j=$1 i=$2
+	[[ ${U_GRP[$j]} == "${U_GRP[$i]}" && ${U_DIR[$j]} == "${U_DIR[$i]}" ]] || return 1
+	case ${U_PROTO[$j]} in any | all | "") ;; *) [[ ${U_PROTO[$j]} == "${U_PROTO[$i]}" ]] || return 1 ;; esac
+	[[ -z ${U_IF[$j]} || ${U_IF[$j]} == "${U_IF[$i]}" ]] || return 1
+	spec_in "${U_PORTS[$i]}" "${U_PORTS[$j]}" || return 1
+	net_in "${U_SRC[$i]}" "${U_SRC[$j]}" || return 1
+	fam_of "$j"
+	[[ -z $FM ]] && return 0
+	j=$FM
+	fam_of "$i"
+	[[ $FM == "$j" ]]
+}
+
+other_ip() { # rule -> OI "" | closed | open: it is about one IP version, and this is what the other one does with the same port
+	local i=$1 p me oth want
+	OI=""
+	[[ ${U_DIR[$i]} == in && ${U_EN[$i]} == 1 && -n ${U_PORTS[$i]} && ${U_PORTS[$i]} != *[!0-9,-]* ]] || return 0
+	case ${U_UNK[$i]}/${U_IF[$i]} in 0/ | 3/ | "0/ct new" | "3/ct new") ;; *) return 0 ;; esac
+	case ${U_ACT[$i]} in allow | limit) want=allow ;; deny | reject) want=deny ;; *) return 0 ;; esac
+	case ${U_PROTO[$i]} in tcp | udp) ;; *) return 0 ;; esac
+	any_src "${U_SRC[$i]}" || return 0 # an address belongs to one version
+	fam_of "$i"
+	case $FM in 4) me="" oth=:: ;; 6) me=:: oth="" ;; *) return 0 ;; esac
+	for p in ${U_PORTS[$i]//,/ }; do
+		p=${p%-*}
+		fw_eval "${U_PROTO[$i]}" "$p" "$me"
+		((EVI == i)) && [[ $EVR == "$want" ]] || continue # another rule decides: nothing hangs on this one
+		fw_eval "${U_PROTO[$i]}" "$p" "$oth"
+		[[ $EVR != "$want" && -z $EVA ]] && ((EVX < 0)) || continue
+		[[ $want == allow ]] && OI=closed || OI=open
+		return 0
+	done
+	return 0
+}
+
+build_flags() { # -> U_SHD, U_PAR, GAP6
+	local i j c n=${#U_ID[@]} cand=" " tw=" "
+	U_SHD=() U_PAR=() GAP6=0
+	for ((i = 0; i < n; i++)); do
+		U_SHD+=("")
+		U_PAR+=("")
+	done
+	((NEED_ROOT)) && return 0
+	for ((i = 0; i < n; i++)); do
+		case $BK/${U_DIR[$i]} in */docker | ufw/in | ufw/out | nft/in | nft/out | iptables/in | iptables/out) ;; *) continue ;; esac
+		if ((U_EN[i] && !U_CATCH[i])) && [[ ${U_UNK[$i]} == [03] ]] && { [[ $BK != ufw ]] || ((U_V6[i] != 1)); }; then
+			for j in $cand; do
+				# Two different single ports: the usual case in a long list.
+				[[ -z ${U_PORTS[$j]} || ${U_PORTS[$j]} == "${U_PORTS[$i]}" || ${U_PORTS[$j]} == *[,-]* ]] || continue
+				covers "$j" "$i" || continue
+				U_SHD[i]=$j
+				break
+			done
+		fi
+		# A long list is mostly single addresses (bans): only rules for everybody are compared then.
+		ends_it "$i" && { ((n <= 300)) || any_src "${U_SRC[$i]}"; } && cand+="$i "
+	done
+	case $BK/$FW_ON in ufw/on | iptables/* | nft/on) ;; *) return 0 ;; esac
+	((IP6_ON)) || return 0
+	if [[ $BK == iptables && -z $POL_IN6 ]]; then
+		[[ $POL_IN == allow ]] || GAP6=2 # no ip6tables: nobody looked
+		return 0
+	fi
+	ev_clear
+	for ((i = 0; i < n; i++)); do
+		[[ ${U_DIR[$i]} == in && -n ${U_PORTS[$i]} ]] && any_src "${U_SRC[$i]}" || continue
+		fam_of "$i"
+		tw+="$FM/${U_PROTO[$i]}/${U_PORTS[$i]}/${U_IF[$i]}/${U_UNK[$i]}/${U_ACT[$i]} "
+	done
+	c=0
+	for ((i = 0; i < n && c < 100; i++)); do
+		[[ ${U_DIR[$i]} == in && -n ${U_PORTS[$i]} ]] && any_src "${U_SRC[$i]}" || continue
+		fam_of "$i"
+		[[ -n $FM ]] || continue
+		# The same rule for the other version: no need to walk through all of them.
+		[[ $tw != *" $((10 - FM))/${U_PROTO[$i]}/${U_PORTS[$i]}/${U_IF[$i]}/${U_UNK[$i]}/${U_ACT[$i]} "* ]] || continue
+		other_ip "$i"
+		U_PAR[i]=$OI
+		c=$((c + 1))
+	done
+	[[ $BK == ufw ]] && return 0
+	# A port no rule is likely to name.
+	fw_eval tcp 1 ""
+	[[ $EVR == deny && -z $EVA ]] || return 0
+	fw_eval tcp 1 ::
+	[[ $EVR == allow ]] && ((EVX < 0)) && GAP6=1
+	return 0
+}
+
+rule_notes() { # rule -> RN, what is wrong with it in a few words ("" = nothing)
+	RN=""
+	[[ -n ${U_SHD[$1]:-} ]] && RN="never reached"
+	case ${U_PAR[$1]:-} in
+	closed)
+		fam_of "$1"
+		RN+="${RN:+, }only IPv$FM"
+		;;
+	open) RN+="${RN:+, }open over the other IP version" ;;
+	esac
+}
+
+# --- Exposure: ports of Docker ----------------------------------------------------
+dk_of() { # proto port -> DGI the published port to judge by (the least protected one; -1 = none), DG its verdict, DG6 1 = only over IPv6, DGP 1 = no redirect for IPv6
+	local i r top=0 o4="" o6=""
+	DG="" DGI=-1 DG6=0 DGP=0
+	for ((i = 0; i < ${#D_PORT[@]}; i++)); do
+		[[ ${D_PORT[$i]} == "$2" && ${D_PROTO[$i]} == "$1" ]] || continue
+		((IP6_ON)) || [[ ${D_FAM[$i]} == 4 ]] || continue
+		case ${D_VERD[$i]} in local) r=1 ;; closed) r=2 ;; maybe) r=3 ;; *) r=4 ;; esac
+		if [[ ${D_FAM[$i]} == 4 ]]; then o4=$r; else o6=$r; fi
+		((r > top)) || continue
+		top=$r DGI=$i DG=${D_VERD[$i]}
+	done
+	[[ -n $o4 && -n $o6 ]] && ((o6 > o4)) && DG6=1
+	[[ -n $o6 ]] || DGP=1
+	return 0
+}
+
+dk_row() { # listener (-1 = none) : the exposure row of what dk_of found
+	local i=$DGI v c w who
+	while ((${#E_DK[@]} < ${#E_PORT[@]})); do E_DK+=(""); done
+	who="container ${D_NAME[$i]:-not known}, port ${D_CPORT[$i]} inside"
+	E_PORT+=("${D_PORT[$i]}") E_PROTO+=("${D_PROTO[$i]}") E_NAME+=("${D_NAME[$i]:-?} (Docker)") E_LI+=("$1") E_RULE+=(-1) E_DK+=("$i")
+	bk_label
+	pt_risk "${D_PORT[$i]}"
+	case $DG in
+	local)
+		v=local c=d w="Docker publishes it on ${D_IP[$i]} only ($who)"
+		[[ $DK_VER =~ ^([0-9]+)\. ]] && ((BASH_REMATCH[1] < 28)) && w+="; before Docker 28 a machine in the same network segment can still reach it"
+		;;
+	closed)
+		v=blocked c=d
+		if ((DK_STRICT)); then w="published by Docker, but firewalld does not forward it (StrictForwardPorts)"; else
+			w="a rule in DOCKER-USER or the forward policy stops it"
+			[[ -z ${D_SRC[$i]} ]] || w="DOCKER-USER lets only ${D_SRC[$i]// /, } in"
+		fi
+		w+=" ($who)"
+		# A container without IPv6: there Docker's proxy answers, a program like any other.
+		if ((DGP && IP6_ON && $1 >= 0)) && v6_bound "$1"; then
+			fw_eval "${D_PROTO[$i]}" "${D_PORT[$i]}" ::
+			if [[ $EVR == allow ]] && ((EVX < 0)); then
+				v=exposed c=r
+				((EVI < 0)) || v=open c=y
+				w="over IPv6 Docker's own proxy answers, and the rules of $BKL let it in: deny the port for this machine too. Over IPv4 $w"
+			fi
+		fi
+		;;
+	maybe)
+		v=unknown c=y w="Docker publishes it past the rules of $BKL; a rule with a condition or another forward chain may stop it ($who)"
+		((PT_RK >= 1)) && c=r
+		;;
+	*)
+		w="Docker publishes it past the rules of $BKL"
+		((DG6)) && w="over IPv6, $w"
+		case $FW_ON in on | partial | always) fw_eval "${D_PROTO[$i]}" "${D_PORT[$i]}" "" ;; *) EVR=allow EVI=-1 EVX=-1 EVA="" w="the firewall is off, and $w" ;; esac
+		if [[ $EVR != allow ]] || ((EVX >= 0)); then
+			v=bypass c=r w+=": open, although they "
+			if [[ -n $EVA ]] || ((EVX >= 0)); then w+="may stop it"; elif ((EVS >= 0)); then w+="let only ${U_SRC[$EVS]} in"; else w+="block it"; fi
+		elif ((EVI >= 0)); then
+			v=open c=g w+="; one of them allows it too"
+			((PT_RK < 2)) || c=y
+		elif ((PT_RK >= 1)); then v=exposed c=r; else v=unfiltered c=y; fi
+		[[ -z ${D_IP[$i]} ]] || w+="; on ${D_IP[$i]}"
+		w+=" ($who)"
+		;;
+	esac
+	E_VERD+=("$v") E_CODE+=("$c") E_WHY+=("$w")
+}
+
+by_docker() { # listener : 0 when it can be the program that holds a published port for Docker
+	case ${X_LC[$1]} in docker-proxy | dockerd | "" | "?") return 0 ;; esac
+	return 1
+}
+
+v6_bound() { # listener : 0 when it listens beyond loopback over IPv6
+	local a
+	local -a w # not "for a in $x": one of the addresses can be a "*"
+	read -r -a w <<<"${X_ADDRS[$1]}"
+	for a in "${w[@]}"; do
+		a=${a#\[}
+		case $a in ::1 | ::1\] | ::ffff:* | [fF][eE]80:*) ;; *:* | "*") return 0 ;; esac
+	done
+	return 1
+}
+
 # --- Exposure: what listens × what the rules let in ---------------------------
 build_expo() {
-	local i x u p k lst=" " # lst: " proto/port any/port all/port … " of every listener
-	E_PORT=() E_PROTO=() E_NAME=() E_VERD=() E_CODE=() E_RULE=() E_LI=() E_WHY=()
+	local i x u p k six seen=" " lst=" " # lst: " proto/port any/port all/port … " of every listener
+	E_PORT=() E_PROTO=() E_NAME=() E_VERD=() E_CODE=() E_RULE=() E_LI=() E_WHY=() E_DK=()
 	ev_clear
 	EV_CAND=" "
 	for ((i = 0; i < ${#U_ID[@]}; i++)); do
@@ -1837,6 +2632,15 @@ build_expo() {
 	done
 	for ((x = 0; x < ${#X_PORT[@]}; x++)); do
 		lst+="${X_PROTO[$x]}/${X_PORT[$x]} any/${X_PORT[$x]} all/${X_PORT[$x]} "
+		if by_docker "$x"; then
+			EV_PROC="" EV_SVCS=""
+			dk_of "${X_PROTO[$x]}" "${X_PORT[$x]}"
+			if ((DGI >= 0)) && { [[ $DG != local ]] || [[ ${X_SC[$x]} == loopback ]]; }; then
+				seen+="${X_PROTO[$x]}/${X_PORT[$x]} "
+				dk_row "$x"
+				continue
+			fi
+		fi
 		E_PORT+=("${X_PORT[$x]}")
 		E_PROTO+=("${X_PROTO[$x]}")
 		E_NAME+=("${X_NAME[$x]:-?}")
@@ -1853,6 +2657,11 @@ build_expo() {
 		fi
 		EV_PROC=${X_LC[$x]} EV_SVCS=${X_SVCS[$x]}
 		fw_eval "${X_PROTO[$x]}" "${X_PORT[$x]}" ""
+		six=0
+		if [[ $EVR == deny && -z $EVA ]] && ((IP6_ON)) && [[ $BK == ufw || $BK == nft || $BK == iptables ]] && v6_bound "$x"; then
+			fw_eval "${X_PROTO[$x]}" "${X_PORT[$x]}" ::
+			if [[ $EVR == allow ]] && ((EVX < 0)); then six=1; else fw_eval "${X_PROTO[$x]}" "${X_PORT[$x]}" ""; fi
+		fi
 		EV_PROC="" EV_SVCS=""
 		pt_risk "${X_PORT[$x]}"
 		if [[ $EVR == deny && -n $EVA ]]; then
@@ -1886,8 +2695,17 @@ build_expo() {
 			*) E_WHY+=("the firewall is off") ;;
 			esac
 		fi
+		((six)) && E_WHY[${#E_WHY[@]}-1]+=" over IPv6, while IPv4 is stopped"
 	done
 	EV_CAND=""
+	# Published ports nobody listens on (Docker without its userland proxy, Swarm).
+	for ((i = 0; i < ${#D_PORT[@]}; i++)); do
+		[[ $seen != *" ${D_PROTO[$i]}/${D_PORT[$i]} "* ]] || continue
+		seen+="${D_PROTO[$i]}/${D_PORT[$i]} "
+		lst+="${D_PROTO[$i]}/${D_PORT[$i]} any/${D_PORT[$i]} all/${D_PORT[$i]} "
+		dk_of "${D_PROTO[$i]}" "${D_PORT[$i]}"
+		((DGI < 0)) || dk_row -1
+	done
 	# Allowed ports nothing listens on (single ports and short lists only).
 	for ((i = 0; i < ${#U_ID[@]}; i++)); do
 		[[ ${U_DIR[$i]} == in && ${U_EN[$i]} == 1 ]] || continue
@@ -1904,6 +2722,7 @@ build_expo() {
 			E_RULE+=("$i") E_LI+=(-1) E_WHY+=("a rule lets it in but nothing listens: a leftover?")
 		done
 	done
+	while ((${#E_DK[@]} < ${#E_PORT[@]})); do E_DK+=(""); done
 }
 
 # --- Presets ---------------------------------------------------------------------
@@ -2017,6 +2836,35 @@ build_status() {
 		case ${T_KEY[$i]} in target | targetout) v=info ;; persist) [[ ${T_VAL[$i]} == "not saved" ]] && v=no || v=saved ;; esac
 		srow "${T_KEY[$i]}" "${T_LBL[$i]}" "${T_VAL[$i]}" "${T_CODE[$i]}" "${T_HINT[$i]}" "$v"
 	done
+	case $GAP6 in
+	1) srow gap6 "IPv6" "not filtered: what no rule names is stopped over IPv4 and let in over IPv6" r "the two have rules and a policy of their own" open ;;
+	2) srow gap6 "IPv6" "not known: ip6tables is missing or cannot be read" y "this machine has IPv6 addresses, and IPv4 rules do not count for them" "?" ;;
+	esac
+	if [[ -n $DK_ST ]]; then
+		local np=0 nb=0 nr=0
+		for ((i = 0; i < ${#E_PORT[@]}; i++)); do
+			[[ -n ${E_DK[$i]:-} && ${E_VERD[$i]} != local ]] || continue
+			np=$((np + 1))
+			[[ ${E_VERD[$i]} != bypass ]] || nb=$((nb + 1))
+		done
+		for ((i = 0; i < ${#U_DIR[@]}; i++)); do [[ ${U_DIR[$i]} != docker ]] || nr=$((nr + 1)); done
+		case $DK_ST in
+		on)
+			v="$np published" c=g
+			if ((nb)); then v+=" · $nb pass the firewall by" c=r; fi
+			((nr)) && v+=" · rules in DOCKER-USER: $nr"
+			local dh="Enter on one in EXPOSURE limits it. Docker does not save DOCKER-USER: after a restart of the machine it is empty"
+			[[ -n $DK_IPT$DK_IPT6 ]] || { dk_can || dh=$MSG; }
+			if ((DK_STRICT)); then dh="firewalld forwards no published port (StrictForwardPorts=yes)"; fi
+			[[ -z $DK_NOTE ]] || dh="$DK_NOTE. $dh"
+			srow docker "Docker ports" "$v" "$c" "$dh" "$( ((nb)) && printf bypass || printf ok)"
+			;;
+		unknown) srow docker "Docker ports" "not known: $DK_NOTE" y "published ports pass the incoming rules by" "?" ;;
+		vm) srow docker "Docker ports" "Docker runs in a virtual machine" d "a normal program opens its ports here, so the rules of this machine count for them; the rules inside the virtual machine are not shown" vm ;;
+		stopped) srow docker "Docker ports" "Docker is not running" d "${DK_NOTE:-}" off ;;
+		*) srow docker "Docker ports" "no port passes the firewall by" d "${DK_NOTE:-}" ok ;;
+		esac
+	fi
 	if ((NT_SSH)); then
 		ev_clear
 		EV_ZONE=$SES_ZONE
@@ -2071,6 +2919,7 @@ rule_label() { # index -> RL (the list name), RS (state word), RC (code)
 		[[ -z $p ]] && p=any
 		[[ $p == app ]] && p=${U_CMT[$i]#app: }
 		RL=$p
+		if [[ $p == *container:* ]]; then RL="${p/container:/} in the container" pr=any; fi
 		[[ $pr != any && $pr != all && ${U_PORTS[$i]} != app ]] && RL+="/$pr"
 		any_src "${U_SRC[$i]}" || RL+=" ← ${U_SRC[$i]}"
 		case ${U_IF[$i]} in "" | ct | "ct new") ;; *) RL+=" on ${U_IF[$i]#ct }" ;; esac
@@ -2092,7 +2941,7 @@ rule_shown() { # index -> 0 when the rule is in the default view (p shows all)
 	((SHOW_ALL)) && return 0
 	case $BK in
 	netsh) [[ ${U_DIR[$1]} == in && ${U_EN[$1]} == 1 ]] ;;
-	nft | iptables) [[ ${U_DIR[$1]} == in || ${U_DIR[$1]} == out ]] ;;
+	nft | iptables) [[ ${U_DIR[$1]} == in || ${U_DIR[$1]} == out || ${U_DIR[$1]} == docker ]] ;;
 	*) return 0 ;;
 	esac
 }
@@ -2152,7 +3001,12 @@ build_list() {
 				rule_shown "$i" || continue
 				rule_label "$i"
 				aux=${U_DIR[$i]}
-				((U_V6[i])) && aux+=6
+				((U_V6[i] == 1)) && aux+=6
+				rule_notes "$i"
+				if [[ -n $RN ]]; then
+					RL+="  ($RN)"
+					((U_EN[i])) && RC=y
+				fi
 				hay="$RL $RS ${U_ID[$i]} ${U_PROTO[$i]} ${U_PORTS[$i]} ${U_SRC[$i]} ${U_CMT[$i]} ${U_GRP[$i]} $aux"
 				add_row "$i" "$RL" "$RS" "$RC" "$aux" "$hay"
 			done
@@ -2195,22 +3049,23 @@ build_list() {
 	return 0
 }
 
-derive() { # the slow derived views: exposure, presets, tallies (scan_full runs it in the job)
+derive() { # the slow derived views: order, exposure, presets, tallies (scan_full runs it in the job)
+	build_flags
 	[[ -n ${_PT_LIB_LOADED:-} ]] && build_expo
 	build_presets
 	fw_tally
 }
 
 rebuild() { # derived views after a scan or a filter change
-	build_status
 	derive
+	build_status
 	build_list
 }
 
 # --- Tallies for the detail pane (once per rebuild, never per frame) ----------
 TA_ALLOW=0 TA_LIMIT=0 TA_DENY=0 TA_REJ=0 TA_OTH=0 TA_OFF=0
 TG_NAME=() TG_N=() TG_HL=() U_GI=() U_POS=() U_HIT=()
-TE_R=0 TE_U=0 TE_O=0 TE_B=0 TE_L=0 TE_I=0 TE_K=0
+TE_R=0 TE_U=0 TE_O=0 TE_B=0 TE_L=0 TE_I=0 TE_K=0 TE_Y=0
 fw_tally() {
 	local i g n h t
 	TA_ALLOW=0 TA_LIMIT=0 TA_DENY=0 TA_REJ=0 TA_OTH=0 TA_OFF=0
@@ -2237,14 +3092,7 @@ fw_tally() {
 		fi
 		TG_N[g]=$((TG_N[g] + 1))
 		U_GI+=("$g") U_POS+=("${TG_N[$g]}")
-		# nft prints "counter packets N bytes M" for rules that count.
-		h=""
-		t=${U_RAW[$i]}
-		if [[ $BK == nft && $t == *"counter packets "* ]]; then
-			t=${t#*counter packets }
-			t=${t%% *}
-			[[ $t =~ ^[0-9]+$ ]] && h=$t
-		fi
+		h=${U_CNT[$i]:-}
 		U_HIT+=("$h")
 		if [[ -n $h ]]; then
 			n=0
@@ -2252,10 +3100,11 @@ fw_tally() {
 			((n < 24)) && TG_HL[g]+="${TG_HL[$g]:+ }$i"
 		fi
 	done
-	TE_R=0 TE_U=0 TE_O=0 TE_B=0 TE_L=0 TE_I=0 TE_K=0
+	TE_R=0 TE_U=0 TE_O=0 TE_B=0 TE_L=0 TE_I=0 TE_K=0 TE_Y=0
 	for ((i = 0; i < ${#E_VERD[@]}; i++)); do
 		case ${E_VERD[$i]} in
 		exposed) TE_R=$((TE_R + 1)) ;;
+		bypass) TE_Y=$((TE_Y + 1)) ;;
 		unfiltered) TE_U=$((TE_U + 1)) ;;
 		open) TE_O=$((TE_O + 1)) ;;
 		blocked) TE_B=$((TE_B + 1)) ;;
@@ -2326,6 +3175,10 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	if ((rc == 0)) && full_apply "$BG_OUT"; then
 		build_status
 		build_list
+		for ((rc = 0; rc < ${#U_ID[@]}; rc++)); do
+			[[ -n $MV_GRP && ${U_GRP[$rc]} == "$MV_GRP" && ${U_POS[$rc]} == "$MV_POS" ]] && k=${U_ID[$rc]}
+		done
+		MV_GRP=""
 		restore_sel "$k"
 		[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
 	else
@@ -2379,7 +3232,10 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		esac
 		;;
 	1) PRIM=view ;;
-	2) PRIM="allow / deny" ;;
+	2)
+		PRIM="allow / deny"
+		[[ -z ${E_DK[$GI]:-} ]] || PRIM="limit it"
+		;;
 	3) PRIM=apply ;;
 	esac
 }
@@ -2414,7 +3270,7 @@ det_fw_rules() { # the rule set: actions as one bar, rules per chain / zone
 det_fw_expo() { # the exposure check as one bar
 	((${#E_VERD[@]} > 1)) || return 0
 	det_sub "exposure check"
-	det_stack ports "exposed|$TE_R|r|$TE_R" "unfiltered|$TE_U|y|$TE_U" "open|$TE_O|g|$TE_O" \
+	det_stack ports "past the rules|$TE_Y|r|$TE_Y" "exposed|$TE_R|r|$TE_R" "unfiltered|$TE_U|y|$TE_U" "open|$TE_O|g|$TE_O" \
 		"blocked|$TE_B|c|$TE_B" "local|$TE_L|d|$TE_L" "idle|$TE_I|y|$TE_I" "unknown|$TE_K|y|$TE_K"
 }
 
@@ -2513,28 +3369,6 @@ det_status() {
 	esac
 }
 
-shadow_of() { # rule index -> SH (an earlier rule that decides its packets; -1 when none)
-	local i=$1 p pr s
-	SH=-1
-	case $BK in ufw | iptables | nft) ;; *) return 0 ;; esac
-	[[ ${U_DIR[$i]} == in && ${U_EN[$i]} == 1 && -z ${U_IF[$i]} ]] || return 0
-	((U_CATCH[i])) && return 0
-	p=${U_PORTS[$i]%%[,-]*}
-	[[ $p =~ ^[0-9]+$ ]] || return 0
-	pr=${U_PROTO[$i]}
-	[[ $pr == tcp || $pr == udp ]] || pr=tcp
-	s=${U_SRC[$i]}
-	any_src "$s" && s=""
-	s=${s%%/*}
-	ev_clear
-	fw_eval "$pr" "$p" "$s"
-	((EVI >= 0 && EVI != i)) || return 0
-	if [[ $BK == nft ]]; then
-		[[ ${U_GRP[$EVI]} == "${U_GRP[$i]}" ]] || return 0
-	fi
-	((EVI < i)) && SH=$EVI
-}
-
 det_rule() {
 	local i=$1 v
 	rule_label "$i"
@@ -2564,14 +3398,25 @@ det_rule() {
 		[[ ${U_V6[$i]} == 1 ]] && v+=" (v6)"
 		det_field chain "$v"
 		;;
-	firewalld) det_field zone "${U_GRP[$i]}" ;;
+	firewalld) [[ ${U_DIR[$i]} == docker ]] || det_field zone "${U_GRP[$i]}" ;;
 	esac
-	shadow_of "$i"
-	if ((SH >= 0)); then
-		rule_label "$SH"
-		dl_wrap "$YE" "never reached for these packets: an earlier rule decides first ($RL)"
+	if [[ ${U_DIR[$i]} == docker ]]; then
+		det_field for "ports Docker publishes"
+		dl_wrap "$DI" "in DOCKER-USER, which Docker asks before its own rules; not kept after a restart of the machine"
+	fi
+	if [[ -n ${U_SHD[$i]:-} ]]; then
+		rule_label "${U_SHD[$i]}"
+		v="it says the same: this one can go"
+		act_norm "${U_ACT[$i]}"
+		[[ $AN == "${U_ACT[${U_SHD[$i]}]}" ]] || v="this one has no effect: K moves it up"
+		dl_wrap "$YE" "never reached: an earlier rule (${U_ACT[${U_SHD[$i]}]} $RL) takes everything it is for; $v"
 		rule_label "$i"
 	fi
+	fam_of "$i"
+	case ${U_PAR[$i]:-} in
+	closed) dl_wrap "$YE" "only for IPv$FM: over the other IP version this port is refused" ;;
+	open) dl_wrap "$RE" "only for IPv$FM: over the other IP version this port is open" ;;
+	esac
 	case ${U_UNK[$i]} in 0) ;; 3) dl_wrap "$DI" "with a rate limit: see raw" ;; *) dl_wrap "$YE" "has conditions this tool cannot judge: see raw" ;; esac
 	((U_CATCH[i])) && dl_wrap "$DI" "catch-all: new rules are inserted above it"
 	det_long raw "${U_RAW[$i]}" 3
@@ -2581,7 +3426,8 @@ det_rule() {
 	case $BK in
 	netsh) dl_keys "t|on/off" "e|edit" "d|delete" "i|add" ;;
 	macos) dl_keys "t|allow/block" "d|remove" "i|add app" ;;
-	*) dl_keys "e|edit" "d|delete" "i|add" "p|all rules" ;;
+	firewalld) dl_keys "e|edit" "d|delete" "i|add" "p|all rules" ;;
+	*) dl_keys "K J|move" "e|edit" "d|delete" "i|add" ;;
 	esac
 }
 
@@ -2593,14 +3439,17 @@ det_fw_place() { # rule index : its place in the chain, the policy after it, hit
 	[[ $BK == firewalld ]] && w=zone
 	# Order decides only where the first match wins (ufw, iptables, nft);
 	# netsh and firewalld rules are not ordered.
-	if [[ $BK == netsh || $BK == firewalld ]]; then
-		:
+	if [[ $BK == netsh || $BK == firewalld && ${U_DIR[$i]} != docker ]]; then
+		det_field order "none: a deny wins"
 	elif [[ -n ${U_GRP[$i]} ]]; then
 		det_field order "${U_POS[$i]:-?} of ${TG_N[$g]:-?} in this $w"
 	else
 		det_field order "${U_POS[$i]:-?} of ${TG_N[$g]:-?}"
 	fi
-	if [[ $BK == nft ]]; then
+	if [[ ${U_DIR[$i]} == docker ]]; then
+		v=""
+		det_field after "Docker lets it in"
+	elif [[ $BK == nft ]]; then
 		for ((k = 0; k < ${#H_KEY[@]}; k++)); do
 			[[ ${H_KEY[$k]} == "${U_GRP[$i]}" ]] && v="${H_POL[$k]} (${H_HOOK[$k]} hook)"
 		done
@@ -2612,7 +3461,13 @@ det_fw_place() { # rule index : its place in the chain, the policy after it, hit
 	[[ -n $v ]] && det_field policy "$v when no rule matches"
 	if [[ -n ${U_HIT[$i]:-} ]]; then
 		fw_num "${U_HIT[$i]}"
-		det_field hits "$FN packets"
+		if ((U_HIT[i])); then det_field hits "$FN packets"; else det_field hits "never matched"; fi
+		v=""
+		if [[ -n $CNT_UP ]]; then
+			v=" ($((CNT_UP / 3600)) h)"
+			((CNT_UP < 172800)) || v=" ($((CNT_UP / 86400)) days)"
+		fi
+		[[ $BK == macos ]] || dl_wrap "$DI" "counted since the rules were last loaded, at the longest since this machine started$v"
 		for x in ${TG_HL[$g]}; do
 			rule_label "$x"
 			fw_num "${U_HIT[$x]}"
@@ -2625,6 +3480,15 @@ det_fw_place() { # rule index : its place in the chain, the policy after it, hit
 			det_bars 0 "${bars[@]}"
 		fi
 		rule_label "$i"
+	else
+		case $BK in
+		netsh) v="no counter: Windows does not count" ;;
+		firewalld) v="no counter: firewalld does not count per rule" ;;
+		nft) v="no counter: the rule has no \"counter\"" ;;
+		ufw) v="not known: ufw is off, or the rule could not be found in the kernel" ;;
+		*) v="no counter" ;;
+		esac
+		dl_wrap "$DI" "hits: $v"
 	fi
 }
 
@@ -2640,6 +3504,12 @@ det_expo() {
 		det_list "bound" "${X_ADDRS[$x]# }" " "
 		det_field scope "${X_SC[$x]}"
 	fi
+	x=${E_DK[$i]:-}
+	if [[ -n $x ]]; then
+		det_field docker "${D_NAME[$x]:-not known}"
+		det_field goes\ to "${D_CIP[$x]} port ${D_CPORT[$x]}"
+		[[ ${E_VERD[$i]} != bypass ]] || dl_wrap "$RE" "the rules on sheet 2 do not stop this port"
+	fi
 	if ((r >= 0)); then
 		rule_label "$r"
 		det_field rule "$RL"
@@ -2648,7 +3518,8 @@ det_expo() {
 	[[ $BK == netsh ]] && dl_wrap "$DI" "Program and service rules count only for the program that listens."
 	det_fw_expo
 	cta_mark
-	dl_cta "${E_CODE[$i]}" "${E_VERD[$i]}" "allow / deny"
+	prim_label
+	dl_cta "${E_CODE[$i]}" "${E_VERD[$i]}" "$PRIM"
 	dl_keys "i|add rule" "v|process" "2|rules"
 }
 
@@ -2711,7 +3582,8 @@ sheet_keys() {
 	1)
 		case $BK in
 		netsh | macos) KK=("i|add" "d|delete" "t|on/off" "e|edit" "p|all" "v|view" "L|log") ;;
-		*) KK=("i|add" "d|delete" "e|edit" "p|all" "v|view" "B|back up" "L|log") ;;
+		firewalld) KK=("i|add" "d|delete" "e|edit" "p|all" "v|view" "B|back up" "L|log") ;;
+		*) KK=("i|add" "d|delete" "e|edit" "K J|move" "p|all" "v|view" "B|back up" "L|log") ;;
 		esac
 		;;
 	2) KK=("i|add rule" "v|process" "B|back up") ;;
@@ -2862,8 +3734,9 @@ draw_help() {
 		""
 		"${A}status${R}         ${B}t${R} firewall on/off ${DI}·${R} ${B}Enter${R} policies, logging"
 		"${A}rules${R}          ${B}i${R} add ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}d${R} delete ${DI}·${R} ${B}t${R} on/off"
+		"               ${B}K${R} / ${B}J${R} move up / down ${DI}(ufw, nft, iptables, Docker)${R}"
 		"               ${B}p${R} every rule ${DI}·${R} ${B}v${R} raw ${DI}·${R} ${B}L${R} the log"
-		"${A}exposure${R}       ${B}Enter${R} allow or deny a listening port"
+		"${A}exposure${R}       ${B}Enter${R} allow or deny a port; limit one of Docker"
 		"${A}presets${R}        ${B}Enter${R} apply ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}d${R} delete your own"
 		"${A}safety${R}         ${B}B${R} back up ${DI}·${R} ${B}U${R} restore ${DI}·${R} ${B}X${R} backend ${DI}·${R} ${B}S${R} sudo"
 		"               risky changes undo themselves in ${ROLLBACK}s unless kept"
@@ -3078,6 +3951,12 @@ plan_del() { # rule index -> PLAN; 1 + MSG when it cannot be deleted here
 	local i=$1 id=${U_ID[$1]} b z k v
 	local -a w
 	MSG=""
+	if [[ ${U_DIR[$i]} == docker ]]; then
+		b=$DK_IPT
+		[[ $id == 4* ]] || b=$DK_IPT6
+		pl R "$b" -D DOCKER-USER "${id##* }"
+		return 0
+	fi
 	case $BK in
 	ufw)
 		bin_of ufw
@@ -3239,6 +4118,22 @@ snap_text() { # file -> SNAP_T (makes the snapshot) and REST_T (restores it)
 	q=$SQ
 	SNAP_T="" REST_T=""
 	case $BK in
+	dkuser) # only the chain: Docker changes the rest whenever a container starts
+		local fam g
+		for fam in 4 6; do
+			b=$DK_IPT g=$f
+			[[ $fam == 4 ]] || b=$DK_IPT6 g="$f.v6"
+			[[ -n $b ]] || continue
+			shq "$g"
+			q=$SQ
+			shq "$b"
+			SNAP_T+="${SNAP_T:+ && }r=\$($SQ -S DOCKER-USER) && { echo '*filter'; echo ':DOCKER-USER - [0:0]'; echo \"\$r\" | grep '^-A '; echo COMMIT; } > $q"
+			shq "$b-restore"
+			# The chain is emptied and filled in one step.
+			SNAP_T+=" && $SQ --noflush --test < $q" REST_T+="${REST_T:+ && }$SQ --noflush < $q"
+		done
+		[[ -n $SNAP_T ]] || return 1
+		;;
 	ufw)
 		bin_of ufw
 		shq "$BN"
@@ -3364,7 +4259,7 @@ out_hit() { # 0 when the pending outgoing deny meets the answers to this session
 }
 
 out_pass() { # port from : 0 when the answers to this session get out, as far as the rules tell
-	local i k=OUTPUT pol=$POL_OUT v6=0 raw
+	local i q k=OUTPUT pol=$POL_OUT v6=0 raw
 	[[ $2 == *:* ]] && v6=1
 	case $BK in
 	iptables) ((v6)) && pol=$POL_OUT6 ;;
@@ -3377,7 +4272,9 @@ out_pass() { # port from : 0 when the answers to this session get out, as far as
 	*) return 0 ;;
 	esac
 	[[ -z $EVO_OPOL ]] || pol=$EVO_OPOL
-	for ((i = 0; i < ${#U_ID[@]}; i++)); do
+	for ((q = 0; q < ${#U_ID[@]}; q++)); do
+		i=$q
+		if ((q == EVO_SA)); then i=$EVO_SB; elif ((q == EVO_SB)); then i=$EVO_SA; fi
 		[[ ${U_GRP[$i]} == "$k" ]] || continue
 		[[ $BK == nft || ${U_V6[$i]} == "$v6" ]] || continue
 		((i == EVO_SKIP)) || [[ $EVO_SKIP2 == *" $i "* ]] && continue
@@ -3490,6 +4387,12 @@ apply_change() { # label risky : preview PLAN, confirm, run (with the undo timer
 		return 1
 	fi
 	printf '\n'
+	# The questions took their time: a rule that goes by its number may be another one now.
+	if [[ -n ${AP_PRE:-} && -z $GATE ]] && ! "$AP_PRE"; then
+		cli_done 1
+		term_close "✖ $label: nothing changed, the rules are not the ones on the list any more" "$RE"
+		return 1
+	fi
 	if ((risky)) && [[ -z $GATE ]]; then
 		if ! arm_rollback; then
 			printf '  %sCould not set up the automatic undo.%s\n' "$YE" "$R"
@@ -3500,11 +4403,15 @@ apply_change() { # label risky : preview PLAN, confirm, run (with the undo timer
 			fi
 		fi
 	fi
-	if ! run_plan; then
+	if ! run_plan || { [[ -n ${AP_POST:-} && -z $GATE ]] && ! "$AP_POST"; }; then
+		local armed=$UN_ON
+		cli_done 1
 		if ((UN_ON)) && ! un_now; then
+			[[ -z ${AP_HINT:-} ]] || printf '\n  %s%s%s\n' "$YE" "$AP_HINT" "$R"
 			term_close "✖ $label failed, and so did the undo" "$RE"
 			return 1
 		fi
+		((armed)) || [[ -z ${AP_HINT:-} ]] || printf '\n  %s%s%s\n' "$YE" "$AP_HINT" "$R"
 		term_close "✖ $label failed" "$RE"
 		return 1
 	fi
@@ -3591,6 +4498,16 @@ rule_check() { # form check
 		}
 		F_PORTS=${F_PORTS//:/-}
 	fi
+	if [[ ${F_TO:-} == containers ]]; then
+		[[ $F_ACT != limit ]] || {
+			form_bad F_ACT "a limit works for this machine only"
+			return 1
+		}
+		[[ $F_DIR == in ]] || {
+			form_bad F_DIR "rules for the containers are about connections from outside"
+			return 1
+		}
+	fi
 	F_SRC=${F_SRC:-any}
 	valid_src "$F_SRC" || {
 		form_bad F_SRC "\"$F_SRC\" is not an address or a network"
@@ -3611,6 +4528,13 @@ form_rule() { # [act] [dir] [proto] [ports] [src] [comment] -> F_*; 1 when cance
 	case "|$acts|" in *"|$F_ACT|"*) ;; *) if [[ $F_ACT == limit ]]; then F_ACT=allow; else F_ACT=deny; fi ;; esac
 	form_new
 	[[ -n ${RULE_NOW:-} ]] && form_note "$RULE_NOW"
+	F_TO="this machine"
+	if ((${EDIT_DK:-0})); then
+		F_TO=containers
+	elif [[ -n $DK_IPT$DK_IPT6 && -z ${RULE_NOW:-} ]]; then
+		F_TO=${ADD_TO:-$F_TO}
+		form_add F_TO "for" pick "$F_TO" "containers: ports Docker publishes" "this machine|containers"
+	fi
 	form_add F_ACT action pick "$F_ACT" "" "$acts"
 	if [[ $BK == firewalld ]]; then
 		F_DIR=in
@@ -3618,7 +4542,7 @@ form_rule() { # [act] [dir] [proto] [ports] [src] [comment] -> F_*; 1 when cance
 		form_add F_DIR direction pick "$F_DIR" "" "in|out"
 	fi
 	form_add F_PROTO protocol pick "$F_PROTO" "" "tcp|udp|any"
-	form_add F_PORTS ports text "$F_PORTS" "80 · 80,443 · 8000-8100 · any"
+	form_add F_PORTS ports text "$F_PORTS" "80 · 80,443 · 8000-8100 · any$([[ -n $DK_IPT$DK_IPT6 ]] && printf ' · containers: the published port')"
 	form_add F_SRC from text "$F_SRC" "any · an address · a network (10.0.0.0/8)"
 	if [[ $BK == netsh ]]; then
 		form_add F_CMT "rule name" text "$F_CMT" "empty = cli-toolbox <ports>/<protocol>"
@@ -3714,11 +4638,12 @@ do_add() { # i
 		do_add_app
 		return
 	fi
-	local p="" pr=tcp
+	local p="" pr=tcp ADD_TO=""
 	if ((SHEET == 2)) && sel_gi; then
 		p=${E_PORT[$GI]}
 		pr=${E_PROTO[$GI]}
 		[[ $pr == tcp || $pr == udp ]] || pr=tcp
+		[[ -z ${E_DK[$GI]} ]] || ADD_TO=containers
 	fi
 	add_body allow in "$pr" "$p" any ""
 }
@@ -3731,6 +4656,11 @@ add_body() { # defaults… (open terminal not yet)
 		term_close "add cancelled"
 		return
 	fi
+	if [[ $F_TO == containers ]]; then
+		dk_add
+		return
+	fi
+	[[ $F_DIR == in ]] && dk_warn "${F_PORTS%any}" "$F_PROTO"
 	if ! plan_rule; then
 		printf '\n  %s%s%s\n' "$YE" "$MSG" "$R"
 		term_close "${MSG:-not supported here}" "$YE"
@@ -3766,6 +4696,592 @@ do_add_app() { # macOS: allow or block an application
 	apply_change "${path##*/} added" 0
 }
 
+# --- Rules for the ports Docker publishes (the chain DOCKER-USER) -----------------
+# Rules here are about connections Docker redirected (--ctstate DNAT), and only on
+# their way in: without that a deny of 443 would also stop what the containers open.
+dk_can() { # 0 when DOCKER-USER can be changed, else MSG
+	MSG=""
+	[[ -n $DK_IPT$DK_IPT6 ]] && return 0
+	case $DK_DRV in
+	nftables) MSG="Docker runs with its nftables backend, which has no DOCKER-USER: add a forward chain of your own, with a lower priority than Docker's" ;;
+	*) MSG="Docker has no DOCKER-USER chain in use here" ;;
+	esac
+	return 1
+}
+
+dk_note() { # the two things to know about these rules
+	local i x=""
+	for ((i = 0; i < ${#D_PORT[@]}; i++)); do
+		[[ ${D_VERD[$i]} != local && ${D_PORT[$i]} != "${D_CPORT[$i]}" ]] && x=" (${D_PORT[$i]} in ${D_PORT[$i]}->${D_CPORT[$i]})" && break
+	done
+	printf '  %sThe port is the published one%s, not the one inside the container: the rule asks conntrack for it.%s\n' "$DI" "$x" "$R"
+	printf '  %sDocker does not save this chain: after a restart of the machine it is empty.%s\n' "$DI" "$R"
+	[[ $BK == iptables ]] && printf '  %s"Saved for boot" on the status sheet keeps it with the other iptables rules.%s\n' "$DI" "$R"
+	return 0
+}
+
+dk_warn() { # ports proto : a rule of this machine for a port Docker publishes does nothing for it
+	local i hit=""
+	for ((i = 0; i < ${#D_PORT[@]}; i++)); do
+		[[ ${D_VERD[$i]} != local ]] && port_in "${D_PORT[$i]}" "$1" && [[ $2 == any || $2 == "${D_PROTO[$i]}" ]] || continue
+		[[ " $hit " == *" ${D_PORT[$i]} "* ]] || hit+=" ${D_PORT[$i]}"
+	done
+	[[ -n $hit ]] || return 0
+	printf '\n  %s! Docker publishes%s past the rules of this machine: this one does not reach it.%s\n' "$YE" "$hit" "$R"
+	[[ -z $DK_IPT$DK_IPT6 ]] || printf '  To limit it, add the rule for the containers instead (i, "for"; or Enter on the port in EXPOSURE).\n'
+	return 0
+}
+
+dk_place() { # 4|6 act ports -> DP, the number the rule goes to ("" = the end)
+	local i v=0
+	DP=""
+	[[ $1 == 6 ]] && v=1
+	for ((i = 0; i < ${#U_ID[@]}; i++)); do
+		[[ ${U_DIR[$i]} == docker && ${U_V6[$i]} == "$v" ]] || continue
+		if ((!U_CATCH[i])); then
+			# An allow goes in front of what stops everybody, a deny in front of what lets everybody in.
+			case $2/${U_ACT[$i]} in allow/deny | allow/reject | deny/allow | reject/allow) ;; *) continue ;; esac
+			any_src "${U_SRC[$i]}" || [[ ${U_SRC[$i]} == "!"* ]] || continue
+			[[ $2 == allow ]] || spec_in "$3" "${U_PORTS[$i]}" || continue
+		fi
+		DP=${U_ID[$i]##* }
+		return 0
+	done
+	return 0
+}
+
+dk_spec() { # fam proto port-item -> DS_ (the match and the target, from F_*)
+	local s=$F_SRC
+	DS_=()
+	if [[ $s == "!"* ]]; then # "only from": the other IP version has nobody to let in
+		s=${s#!}
+		if [[ $1 == 6 && $s == *:* ]] || [[ $1 == 4 && $s != *:* ]]; then DS_+=("!" -s "$s"); fi
+	elif [[ $s != any ]]; then DS_+=(-s "$s"); fi
+	[[ -z $2 ]] || DS_+=(-p "$2")
+	DS_+=(-m conntrack --ctstate DNAT)
+	[[ -z $3 ]] || DS_+=(--ctorigdstport "${3//-/:}")
+	DS_+=(--ctdir ORIGINAL)
+	[[ -z $F_CMT ]] || DS_+=(-m comment --comment "$F_CMT")
+	case $F_ACT in allow) DS_+=(-j RETURN) ;; deny) DS_+=(-j DROP) ;; *) DS_+=(-j REJECT) ;; esac
+}
+
+dk_plan() { # F_* -> PLAN ; 1 + MSG
+	local fam b x pr prs=$F_PROTO ports=$F_PORTS fams="4 6"
+	local -a at parts
+	dk_can || return 1
+	[[ $F_DIR == in ]] || {
+		MSG="rules for the containers are about connections from outside (direction in)"
+		return 1
+	}
+	case $F_SRC in any | "!"*) ;; *:*) fams=6 ;; *) fams=4 ;; esac
+	[[ $ports == any ]] && ports=""
+	[[ $prs != any ]] || { [[ -z $ports ]] && prs=- || prs="tcp udp"; }
+	IFS=, read -r -a parts <<<"$ports"
+	((${#parts[@]})) || parts=("")
+	for fam in $fams; do
+		b=$DK_IPT
+		[[ $fam == 4 ]] || b=$DK_IPT6
+		if [[ -z $b ]]; then
+			[[ $fams == "$fam" ]] || continue
+			MSG="Docker has no DOCKER-USER chain for IPv$fam here"
+			return 1
+		fi
+		dk_place "$fam" "$F_ACT" "$ports"
+		at=(-A DOCKER-USER)
+		[[ -z $DP ]] || at=(-I DOCKER-USER "$DP")
+		for pr in $prs; do
+			for x in "${parts[@]}"; do
+				dk_spec "$fam" "${pr#-}" "$x"
+				pl R "$b" "${at[@]}" "${DS_[@]}"
+			done
+		done
+	done
+	return 0
+}
+
+dk_guard() { # 0 to go ahead: a session to this machine does not pass DOCKER-USER, unless it comes through a container
+	local i f=${NT_SSH_FROM#::ffff:} why=""
+	((NT_SSH_IN)) || return 0
+	[[ -n $f ]] || why="Nobody can tell whether your session comes through a container."
+	for ((i = 0; i < ${#D_PORT[@]}; i++)); do
+		[[ -n $f && ${D_CIP[$i]} == "$f" ]] && why="Your session comes from the container ${D_NAME[$i]:-$f}: a rule for its port can cut it."
+		if [[ ${D_PROTO[$i]} == tcp && ${D_VERD[$i]} != local && ${D_PORT[$i]} == "${NT_SSH_PORT:-22}" ]]; then
+			why="Docker publishes port ${D_PORT[$i]}, the one of your session."
+		fi
+	done
+	[[ -n $why ]] || return 0
+	ssh_ack "$why"
+}
+
+dk_apply() { # label : apply_change, with the chain alone as the snapshot
+	local BK=dkuser EXT=dkr
+	apply_change "$1" 1
+}
+
+dk_add() { # F_* : after the form (the screen is open)
+	PLAN=()
+	if ! dk_plan; then
+		printf '\n  %s%s%s\n' "$YE" "$MSG" "$R"
+		term_close "$MSG" "$YE"
+		return
+	fi
+	printf '\n'
+	dk_note
+	dk_of "${F_PROTO/any/tcp}" "${F_PORTS%%[,-]*}"
+	[[ $F_ACT == allow && $F_SRC != any && $DG != closed ]] &&
+		printf '  %s! Docker lets everybody in: without a deny for the same port this allow changes nothing.%s\n' "$YE" "$R"
+	if [[ $F_ACT != allow ]] && ! dk_guard; then
+		term_close "cancelled: it may cut your SSH session" "$YE"
+		return
+	fi
+	dk_apply "rule for the containers added"
+}
+
+dk_twin() { # rule -> DT_, the same rule for the other IP version (-1 = none)
+	local i=$1 k
+	DT_=-1
+	any_src "${U_SRC[$i]}" || return 0
+	for ((k = 0; k < ${#U_ID[@]}; k++)); do
+		[[ ${U_DIR[$k]} == docker && ${U_V6[$k]} != "${U_V6[$i]}" && ${U_ACT[$k]} == "${U_ACT[$i]}" ]] || continue
+		[[ "${U_PROTO[$k]}|${U_PORTS[$k]}|${U_IF[$k]}|${U_UNK[$k]}|${U_CATCH[$k]}|${U_CMT[$k]}" == "${U_PROTO[$i]}|${U_PORTS[$i]}|${U_IF[$i]}|${U_UNK[$i]}|${U_CATCH[$i]}|${U_CMT[$i]}" ]] || continue
+		[[ ${U_RAW[$k]#-A DOCKER-USER } == "${U_RAW[$i]#-A DOCKER-USER }" ]] || continue
+		DT_=$k
+		return 0
+	done
+	return 0
+}
+
+dk_delete() { # rule
+	local i=$1 AP_PRE=same_rules AP_RULES=$1
+	rule_label "$i"
+	term_open "Delete a rule — DOCKER-USER"
+	printf '  rule : %s\n  raw  : %s\n' "$RL" "${U_RAW[$i]}"
+	PLAN=()
+	plan_del "$i"
+	dk_twin "$i"
+	if ((DT_ >= 0)); then
+		AP_RULES+=" $DT_"
+		plan_del "$DT_"
+		printf '  %sThe same rule for the other IP version goes with it.%s\n' "$DI" "$R"
+	fi
+	if [[ ${U_ACT[$i]} == allow ]] && ! dk_guard; then
+		term_close "cancelled: it may cut your SSH session" "$YE"
+		return
+	fi
+	dk_apply "rule for the containers deleted"
+}
+
+dk_edit() { # rule : replaced in its place
+	local i=$1 b fam=4 AP_PRE=same_rules AP_RULES=$1 RULE_NOW EDIT_DK=1
+	if ((U_CATCH[i] || U_UNK[i])) || [[ -n ${U_IF[$i]} || ${U_PORTS[$i]} == *[!0-9,-]* || ${U_SRC[$i]} == "!"* ]]; then
+		toast "this rule is more than a port and a source — delete it and add a new one (v shows it)" "$YE"
+		return
+	fi
+	rule_label "$i"
+	term_open "Edit a rule — DOCKER-USER"
+	RULE_NOW="now: ${U_ACT[$i]}  $RL"
+	if ! form_rule "${U_ACT[$i]}" in "${U_PROTO[$i]}" "${U_PORTS[$i]:-any}" "${U_SRC[$i]}" "${U_CMT[$i]}"; then
+		term_close "edit cancelled"
+		return
+	fi
+	b=$DK_IPT
+	((U_V6[i] == 1)) && fam=6 b=$DK_IPT6
+	MSG=""
+	[[ $F_PORTS != *,* ]] || MSG="one port or range per rule: delete it and add a new one"
+	[[ $F_PROTO != any || $F_PORTS == any ]] || MSG="with a port the protocol is tcp or udp"
+	if [[ $F_SRC != any ]]; then
+		case $fam/$F_SRC in 4/*:*) MSG="this is the rule for IPv4" ;; 6/*:*) ;; 6/*) MSG="this is the rule for IPv6" ;; esac
+	fi
+	if [[ -n $MSG ]]; then
+		printf '\n  %s%s%s\n' "$YE" "$MSG" "$R"
+		term_close "$MSG" "$YE"
+		return
+	fi
+	PLAN=()
+	dk_spec "$fam" "${F_PROTO%any}" "${F_PORTS%any}"
+	pl R "$b" -R DOCKER-USER "${U_ID[$i]##* }" "${DS_[@]}"
+	printf '  %sIPv4 and IPv6 have rules of their own: this changes IPv%s.%s\n' "$DI" "$fam" "$R"
+	dk_note
+	if ! dk_guard; then
+		term_close "cancelled: it may cut your SSH session" "$YE"
+		return
+	fi
+	dk_apply "rule for the containers changed"
+}
+
+dk_expo_enter() { # exposure row of a published port
+	local i=$1 d=${E_DK[$1]} a s
+	if [[ ${D_VERD[$d]} == local ]]; then
+		toast "Docker publishes it on ${D_IP[$d]} only: nothing to limit" "$MU"
+		return
+	fi
+	dk_can || {
+		toast "$MSG" "$YE"
+		return
+	}
+	term_open "Port ${E_PORT[$i]}/${E_PROTO[$i]} — ${E_NAME[$i]}"
+	printf '  %s\n\n' "${E_WHY[$i]}"
+	ask a "  (d)eny everybody · only from a (s)ource · (a)llow everybody · (c)ancel " c
+	F_DIR=in F_PROTO=${E_PROTO[$i]} F_PORTS=${E_PORT[$i]} F_SRC=any F_CMT="" F_ACT=deny
+	case $a in
+	[dD]*) ;;
+	[sS]*)
+		ask s "  source (address or network) "
+		if ! valid_src "$s" || any_src "$s"; then
+			term_close "cancelled: not an address" "$YE"
+			return
+		fi
+		# A second source gets a rule in front of the deny that is there.
+		if [[ ${D_VERD[$d]} == closed ]]; then F_ACT=allow F_SRC=$s; else F_SRC="!$s"; fi
+		;;
+	[aA]*)
+		F_ACT=allow
+		if [[ ${D_VERD[$d]} == open ]]; then
+			term_close "it is open to everybody already" "$MU"
+			return
+		fi
+		;;
+	*)
+		term_close "cancelled"
+		return
+		;;
+	esac
+	dk_add
+}
+
+# --- The order of the rules (K up, J down) ----------------------------------------
+# The two rules change places. nft and iptables do it in one transaction: both rules
+# are there before and after, and when it fails nothing has changed. ufw cannot: it
+# refuses the same rule twice, so one of the two is taken out and put back in. That
+# is never the rule that lets this session in (the other one moves instead).
+ipt_line() { # rule -> IB its program, IL the line that stands at its number now
+	local fam ch n
+	read -r fam ch n <<<"${U_ID[$1]}"
+	if [[ ${U_DIR[$1]} == docker ]]; then
+		IB=$DK_IPT
+		[[ $fam == 4 ]] || IB=$DK_IPT6
+	else
+		if [[ $fam == 6 ]]; then bin_of ip6tables; else bin_of iptables; fi
+		IB=$BN
+	fi
+	IL=$(as_root "$IB" -S "$ch" 2>/dev/null | awk -v n="$n" '/^-A / && ++k == n { print }')
+}
+
+same_rules() { # AP_RULES : 0 when they still stand where the list has them
+	local k
+	for k in $AP_RULES; do
+		ipt_line "$k"
+		[[ -n $IL && ${IL//|/!} == "${U_RAW[$k]}" ]] && continue
+		printf '\n  %s✖ The rules have changed since the list was read: %s is not at its place any more.%s\n' "$RE" "${U_ID[$k]}" "$R"
+		return 1
+	done
+	return 0
+}
+
+mv_ipt() { # upper, lower, the one that moves -> PLAN
+	local a=$1 b=$2 ch l1 l2 na nb
+	ipt_line "$3"
+	read -r _ ch na <<<"${U_ID[$a]}"
+	nb=${U_ID[$b]##* }
+	l1="${IL#-A "$ch" }"
+	if [[ $3 == "$b" ]]; then
+		l1="-I $ch $na $l1" l2="-D $ch $((nb + 1))"
+	else l1="-I $ch $((nb + 1)) $l1" l2="-D $ch $na"; fi
+	shq "$l1"
+	l1=$SQ
+	shq "$IB-restore"
+	pl R sh -c "printf '%s\\n' '*filter' $l1 '$l2' COMMIT | $SQ --noflush"
+}
+
+nft_line() { # rule -> NL, its text now (without the handle) ; 1 + MSG
+	local out h=${U_ID[$1]##* }
+	local -a w
+	read -r -a w <<<"${U_GRP[$1]}"
+	bin_of nft
+	out=$(as_root "$BN" -a list chain "${w[@]}" 2>&1)
+	case "$out${w[*]}" in *"managed by iptables-nft"* | *"ip filter INPUT" | *"ip filter OUTPUT" | *"ip6 filter INPUT" | *"ip6 filter OUTPUT")
+		MSG="this chain was made by iptables: switch to the iptables backend (X) and move the rule there"
+		return 1
+		;;
+	esac
+	# A long set takes several lines; the handle is at the end of the last one.
+	NL=$(awk -v h="$h" '
+		/^[ \t]*(table|chain) .*\{/ || /^[ \t]*type .* hook / { b = ""; next }
+		{ t = $0; gsub(/^[ \t]+/, "", t); b = b (b == "" ? "" : " ") t }
+		/ # handle [0-9]+[ \t]*$/ { if ($NF == h) { sub(/ # handle [0-9]+[ \t]*$/, "", b); print b; exit } b = "" }' <<<"$out")
+	[[ -n $NL ]] && return 0
+	MSG="the rules have changed since the list was read: r refreshes it"
+	return 1
+}
+
+mv_nft() { # upper, lower, the one that moves -> PLAN ; 1 + MSG
+	local a=$1 b=$2 m=$3 g=${U_GRP[$1]} w=add p
+	p=$b
+	[[ $m != "$b" ]] || w=insert p=$a
+	nft_line "$p" && nft_line "$m" || return 1
+	case " $NL " in *" xt match "* | *" xt target "*)
+		MSG="this rule was made by iptables: nft cannot write it again"
+		return 1
+		;;
+	esac
+	pl R "$BN" "$w rule $g position ${U_ID[$p]##* } $NL; delete rule $g handle ${U_ID[$m]##* }"
+}
+
+# A list is a text with a line per rule (ufw_list).
+ul_no() { # list key -> LN, its number from 1 (0 = not in it), LC how many there are
+	local l
+	LN=0 LC=0
+	while IFS= read -r l; do
+		[[ -n $l ]] || continue
+		LC=$((LC + 1))
+		[[ $l == "$2" ]] && LN=$LC
+	done <<<"$1"
+}
+
+ul_put() { # list key number (0 = the end) -> LX, the list with it there and nowhere else
+	local l n=0 k=$2 ln=$1
+	LX=$'\n'
+	while IFS= read -r l; do
+		[[ -n $l && $l != "$k" ]] || continue
+		n=$((n + 1))
+		((n == $3)) && LX+=$k$'\n'
+		LX+=$l$'\n'
+	done <<<"$ln"
+	[[ $LX == *$'\n'"$k"$'\n'* ]] || LX+=$k$'\n'
+}
+
+ufw_read() { # -> UL4, UL6 as they are now
+	ufw_list "$(as_root cat /etc/ufw/user.rules 2>/dev/null)"
+	UL4=$UL
+	ufw_list "$(as_root cat /etc/ufw/user6.rules 2>/dev/null)"
+	UL6=$UL
+	[[ $POL_IN6 != closed ]] || UL6=$'\n' # IPV6=no: ufw leaves that list alone
+}
+
+ufw_row() { # rule -> UK its key, UF its families " 4 6 "
+	split_words "${U_ID[$1]#s:}"
+	ufw_spec
+	ufw_key "$UA" "$UP" "$UPORT" "$USRC" "$UDIR" "$UIF" "$UAPP"
+	UF=" "
+	[[ $UL4 == *$'\n'"$UK"$'\n'* ]] && UF+="4 "
+	[[ $UL6 == *$'\n'"$UK"$'\n'* ]] && UF+="6 "
+	((!UX)) && [[ $UF != " " ]]
+}
+
+mv_ufw_try() { # upper, lower, the one that moves -> UN_NO the number for "ufw insert" (0 = the end), EXP4, EXP6 ; 1 = ufw cannot put it there
+	local ka kb km kr c4 n next="" l6
+	ufw_row "$1" && ka=$UK || return 1
+	ufw_row "$2" && kb=$UK || return 1
+	ufw_row "$3"
+	# A rule for everybody that is in one list only would come back in both.
+	any_src "$USRC" && [[ $UF != " 4 6 " && $POL_IN6 != closed ]] && return 1
+	km=$UK UN_NO=0 EXP4=$UL4 EXP6=$UL6
+	[[ $3 == "$2" ]] && kr=$ka || kr=$kb
+	# What it has to look like: next to the other one, in every list that has both.
+	local f full
+	for f in 4 6; do
+		full=$UL4
+		[[ $f == 4 ]] || full=$UL6
+		[[ $full == *$'\n'"$km"$'\n'* && $full == *$'\n'"$kr"$'\n'* ]] || continue
+		ul_put "$full" "$km" 0
+		ul_no "$LX" "$kr"
+		n=$LN
+		[[ $3 == "$2" ]] || n=$((LN + 1))
+		ul_put "$full" "$km" "$n"
+		if [[ $f == 4 ]]; then EXP4=$LX; else EXP6=$LX; fi
+	done
+	# What "ufw insert N" does: N counts the IPv4 list, then the IPv6 one; the other
+	# list follows the twin of the rule that stands at N, or gets it at the end.
+	ul_no "$UL4" "$km"
+	if ((LN)); then
+		ul_no "$EXP4" "$km"
+		UN_NO=$LN
+		((LN < LC)) || UN_NO=0
+		[[ $UL6 == *$'\n'"$km"$'\n'* ]] || return 0
+		if ((UN_NO)); then
+			n=0
+			while IFS= read -r l6; do
+				[[ -n $l6 ]] || continue
+				n=$((n + 1))
+				((n == UN_NO + 1)) && next=$l6
+			done <<<"$EXP4"
+		fi
+		ul_put "$UL6" "$km" 0
+		ul_no "$LX" "$next"
+		ul_put "$UL6" "$km" "$LN"
+		[[ $LX == "$EXP6" ]]
+		return
+	fi
+	ul_no "$EXP6" "$km"
+	n=$LN
+	((n < LC)) || return 0
+	ul_no "$UL4" ""
+	c4=$LC
+	UN_NO=$((c4 + n))
+	return 0
+}
+
+in_without() { # rule : 0 when the session does not hang on it (it does not carry it, or the one that stays does)
+	local f=${NT_SSH_FROM#::ffff:} p
+	((NT_SSH_IN)) || return 0
+	[[ ${U_DIR[$1]} == in ]] || return 0
+	for p in ${NT_SSH_PORT:-$SSHD_PORTS}; do
+		rule_may "$1" "$p" "${f%%%*}" || continue
+		case ${U_ACT[$2]} in allow | limit) ;; *) return 1 ;; esac
+		[[ -n $f ]] && rule_hits "$2" tcp "$p" "${f%%%*}" && ((RH_MAY == 0)) || return 1
+	done
+	return 0
+}
+
+mv_ufw() { # upper, lower -> PLAN, EXP4, EXP6 ; 1 + MSG
+	local a=$1 b=$2 m o line spec order="$2 $1" safe=1
+	ufw_read
+	# One of them is missing for a moment: rather an allow than a deny.
+	case ${U_ACT[$a]} in allow | limit) [[ ${U_ACT[$b]} == deny || ${U_ACT[$b]} == reject ]] && order="$1 $2" ;; esac
+	for m in $order; do
+		[[ $m == "$a" ]] && o=$b || o=$a
+		mv_ufw_try "$a" "$b" "$m" || continue
+		in_without "$m" "$o" || {
+			safe=0
+			continue
+		}
+		spec=${U_ID[$m]#s:} line=""
+		while IFS= read -r line; do
+			line=${line%$'\r'}
+			[[ $line == "ufw $spec" || $line == "ufw $spec comment '"* ]] && break
+			line=""
+		done <<<"$(as_root "$BN" show added 2>/dev/null)"
+		line=${line#ufw }
+		[[ -n $line ]] || {
+			MSG="the rules have changed since the list was read: r refreshes it"
+			return 1
+		}
+		spec=${line#* comment \'}
+		[[ $spec == "$line" || ${spec%\'} != *\'* ]] || {
+			MSG="its comment has a quote in it: ufw would not take it back unchanged"
+			return 1
+		}
+		plan_del "$m"
+		split_words "$line"
+		if ((UN_NO)); then pl R "$BN" insert "$UN_NO" "${WORDS[@]}"; else pl R "$BN" "${WORDS[@]}"; fi
+		cmd_label as_root "$BN" "${WORDS[@]}"
+		AP_HINT="One of the two rules may be gone now. This adds it again, at the end: $SHOWN"
+		return 0
+	done
+	if ((safe)); then
+		MSG="ufw cannot put it there: the two lists (IPv4 and IPv6) have different rules around it"
+	else MSG="that would take out the rule your SSH session uses for a moment"; fi
+	return 1
+}
+
+ufw_same() { # AP_PRE : nobody changed the rules since the plan was made
+	local w4=$UL4 w6=$UL6
+	ufw_read
+	[[ $UL4 == "$w4" && $UL6 == "$w6" ]] && return 0
+	printf '\n  %s✖ The rules have changed in the meantime.%s\n' "$RE" "$R"
+	return 1
+}
+
+ufw_moved() { # AP_POST : they are in the order that was asked for
+	ufw_read
+	[[ $UL4 == "$EXP4" && $UL6 == "$EXP6" ]] && return 0
+	printf '\n  %s✖ ufw did not put the rule where it was asked to.%s\n' "$RE" "$R"
+	return 1
+}
+
+do_move() { # -1 up | 1 down
+	need_write || return
+	((SHEET == 1)) || {
+		not_here K "moving works on rules (sheet 2)"
+		return
+	}
+	need_rules || return
+	sel_gi || return
+	local i=$GI j k a b rc=0 AP_PRE="" AP_POST="" AP_HINT="" AP_RULES="" EXP4="" EXP6="" UL4="" UL6=""
+	case $BK/${U_DIR[$i]} in
+	*/docker | ufw/in | ufw/out | iptables/in | iptables/out | nft/in | nft/out) ;;
+	netsh/*)
+		toast "Windows rules have no order: a block always wins over an allow" "$MU"
+		return
+		;;
+	firewalld/*)
+		toast "a zone has no order: rich rules that deny come before everything that allows" "$MU"
+		return
+		;;
+	macos/*)
+		toast "the order of pf rules is the order in /etc/pf.conf" "$MU"
+		return
+		;;
+	*)
+		toast "only incoming, outgoing and container rules can be moved here" "$YE"
+		return
+		;;
+	esac
+	j=-1
+	for ((k = i + $1; k >= 0 && k < ${#U_ID[@]}; k += $1)); do
+		[[ ${U_GRP[$k]} == "${U_GRP[$i]}" && ${U_DIR[$k]} == "${U_DIR[$i]}" ]] || continue
+		[[ $BK != iptables && ${U_DIR[$i]} != docker ]] || [[ ${U_V6[$k]} == "${U_V6[$i]}" ]] || continue
+		j=$k
+		break
+	done
+	if ((j < 0)); then
+		toast "it is the $([[ $1 == -1 ]] && printf first || printf last) one of its list already" "$MU"
+		return
+	fi
+	a=$i b=$j
+	((i < j)) || a=$j b=$i
+	bk_label
+	term_open "Move a rule $([[ $1 == -1 ]] && printf up || printf down) — $BKL"
+	rule_label "$a"
+	k="${U_ACT[$a]}  $RL"
+	rule_label "$b"
+	printf '  now   1. %s\n        2. %s\n  then  1. %s\n        2. %s\n\n' "$k" "${U_ACT[$b]}  $RL" "${U_ACT[$b]}  $RL" "$k"
+	PLAN=()
+	MSG=""
+	case $BK/${U_DIR[$i]} in
+	*/docker | iptables/*)
+		AP_RULES="$a $b" AP_PRE=same_rules
+		if same_rules; then mv_ipt "$a" "$b" "$i"; else rc=1 MSG="the rules have changed since the list was read: r refreshes it"; fi
+		((rc)) || printf '  %sOne transaction: when it fails, nothing has changed. The counter of the moved rule starts again.%s\n' "$DI" "$R"
+		;;
+	nft/*)
+		mv_nft "$a" "$b" "$i" || rc=1
+		((rc)) || printf '  %sOne transaction: when it fails, nothing has changed.%s\n' "$DI" "$R"
+		;;
+	ufw/*)
+		AP_PRE=ufw_same AP_POST=ufw_moved
+		bin_of ufw
+		mv_ufw "$a" "$b" || rc=1
+		((rc)) || printf '  %sufw takes one rule out and puts it back in: if the second step fails, the undo brings both back.%s\n' "$DI" "$R"
+		;;
+	esac
+	if ((rc)); then
+		printf '\n  %s%s%s\n' "$YE" "$MSG" "$R"
+		term_close "$MSG" "$YE"
+		return
+	fi
+	if [[ ${U_DIR[$i]} == docker ]]; then
+		dk_guard || rc=1
+	else
+		ev_clear
+		EVO_SA=$a EVO_SB=$b
+		guard || rc=1
+		ev_clear
+		# The answers to a session: no model of the order of outgoing rules.
+		if ((!rc)) && [[ ${U_DIR[$i]} == out && $BK != ufw && ${U_ACT[$b]} != allow ]]; then
+			ssh_ack "The answers to your session pass the outgoing rules." || rc=1
+		fi
+	fi
+	if ((rc)); then
+		term_close "cancelled: it would cut your SSH session" "$YE"
+		return
+	fi
+	if [[ ${U_DIR[$i]} == docker ]]; then dk_apply "rule moved"; else apply_change "rule moved" 1; fi && {
+		MV_GRP=${U_GRP[$i]} MV_POS=${U_POS[$j]}
+	}
+}
+MV_GRP="" MV_POS=0 # where the moved rule is after the next scan
+
 do_delete() { # d
 	need_write || return
 	case $SHEET in
@@ -3789,7 +5305,15 @@ do_delete() { # d
 	esac
 	need_rules || return
 	sel_gi || return
-	local i=$GI
+	local i=$GI AP_PRE="" AP_RULES=$GI
+	if [[ ${U_DIR[$i]} == docker ]]; then
+		dk_delete "$i"
+		return
+	fi
+	if [[ $BK == iptables ]]; then # they go by number
+		AP_PRE=same_rules
+		((DEL_TWIN < 0)) || AP_RULES+=" $DEL_TWIN"
+	fi
 	rule_label "$i"
 	bk_label
 	term_open "Delete a rule — $BKL"
@@ -3826,7 +5350,12 @@ do_edit() { # e : delete + add (Windows: set rule … new …)
 	}
 	need_rules || return
 	sel_gi || return
-	local i=$GI
+	local i=$GI AP_PRE="" AP_RULES=$GI
+	if [[ ${U_DIR[$i]} == docker ]]; then
+		dk_edit "$i"
+		return
+	fi
+	[[ $BK != iptables ]] || AP_PRE=same_rules
 	case $BK in
 	macos)
 		toast "macOS app rules: t switches allow/block" "$YE"
@@ -4126,6 +5655,8 @@ status_enter() { # Enter / t on a status row
 			toast "local session: the guard warns when sshd would become unreachable" "$MU"
 		fi
 		;;
+	docker) toast "Enter on a port in EXPOSURE limits it, i adds a rule for the containers" "$MU" ;;
+	gap6) toast "set the IPv6 policy and rules with ip6tables or nft; the firewall tool adds rules for both where it can" "$MU" ;;
 	ipv6) toast "IPv6 rules follow IPV6= in /etc/default/ufw (edit it, then ufw reload)" "$MU" ;;
 	pf) toast "pf is read only here: pfctl -sr shows its rules" "$MU" ;;
 	*) do_view ;;
@@ -4238,6 +5769,7 @@ do_restore() { # [backup index] : U / Enter on a backup row
 		else
 			local f tk=""
 			for f in "$STATE_DIR"/rollback-*.token; do [[ -e $f ]] && tk=$f; done
+			if [[ -n $tk && -f ${tk%.token}.dkr ]]; then local BK=dkuser EXT=dkr; fi
 			if [[ -n $tk && -f ${tk%.token}.$EXT ]]; then
 				snap_text "${tk%.token}.$EXT"
 				UN_REST=$REST_T
@@ -4393,6 +5925,7 @@ do_apply_preset() { # Enter on PRESETS
 				[[ -n $GUARD_NOTE ]] && ack=1
 			fi
 		fi
+		dk_warn "$PPORTS" "$PP"
 		if ! plan_add "$act" in "$PP" "$PPORTS" "$PS" "preset ${PR_NAME[$i]}"; then
 			printf '  %s%s%s\n' "$YE" "$MSG" "$R"
 			term_close "$MSG" "$YE"
@@ -4417,6 +5950,10 @@ do_expo_enter() { # Enter on EXPOSURE: allow / deny this port
 	need_rules || return
 	sel_gi || return
 	local i=$GI a s pr=${E_PROTO[$GI]}
+	if [[ -n ${E_DK[$i]} ]]; then
+		dk_expo_enter "$i"
+		return
+	fi
 	[[ $pr == tcp || $pr == udp ]] || pr=tcp
 	if [[ $BK == macos ]]; then
 		toast "the macOS firewall works per app: RULES sheet, i adds one" "$YE"
@@ -4506,6 +6043,14 @@ do_view() { # v
 		term_open "Rule — $RL"
 		rule_view() {
 			printf '  %s\n\n' "${U_RAW[$i]}"
+			if [[ ${U_DIR[$i]} == docker ]]; then
+				[[ -z $DK_IPT ]] || as_root "$DK_IPT" -v -S DOCKER-USER
+				if [[ -n $DK_IPT6 ]]; then
+					printf '\n# IPv6\n'
+					as_root "$DK_IPT6" -v -S DOCKER-USER
+				fi
+				return
+			fi
 			case $BK in
 			netsh) nt_nopc netsh.exe advfirewall firewall show rule "name=${U_ID[$i]}" verbose ;;
 			nft)
@@ -4524,7 +6069,7 @@ do_view() { # v
 		sel_gi || return
 		local x=${E_LI[$GI]} p
 		((x >= 0)) || {
-			toast "nothing listens on this port" "$YE"
+			toast "$([[ -n ${E_DK[$GI]} ]] && printf 'Docker forwards it: no program of this machine listens' || printf 'nothing listens on this port')" "$YE"
 			return
 		}
 		p=${X_PID[$x]}
@@ -4685,6 +6230,8 @@ handle_ev() {
 	KEY:X) do_switch ;;
 	KEY:S) do_sudo ;;
 	KEY:p) do_all ;;
+	KEY:K) do_move -1 ;;
+	KEY:J) do_move 1 ;;
 	KEY:r)
 		action_busy || {
 			toast "" ""
@@ -4792,7 +6339,7 @@ cli_delete() { # cli_verb's port, proto, src : the one rule they name (and its I
 }
 
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
-	local i
+	local i v
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
 		printf 'firewall: --check needs lib/check.sh from the toolbox\n' >&2
 		return 3
@@ -4802,8 +6349,9 @@ tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 $(scan_job)
 EOF
 	load_presets
-	build_status
+	build_flags
 	[[ -n ${_PT_LIB_LOADED:-} ]] && build_expo
+	build_status
 	if [[ $BK == none ]]; then
 		ck_add unknown - "${BK_NOTE:-no firewall tool found}"
 	elif ((NEED_ROOT)); then
@@ -4820,8 +6368,24 @@ EOF
 				ck_add unknown "${E_PORT[$i]}/${E_PROTO[$i]}" "${E_NAME[$i]}: ${E_WHY[$i]}"
 				continue
 			fi
-			[[ ${E_VERD[$i]} == exposed ]] || continue
+			[[ ${E_VERD[$i]} == exposed || ${E_VERD[$i]} == bypass ]] || continue
 			ck_add warn "${E_PORT[$i]}/${E_PROTO[$i]}" "${E_NAME[$i]} is reachable: ${E_WHY[$i]}"
+		done
+		[[ $DK_ST != unknown ]] || ck_add unknown docker "$DK_NOTE"
+		case $GAP6 in
+		1) ck_add warn ipv6 "IPv4 is filtered, IPv6 lets everything in that no rule names" ;;
+		2) ck_add unknown ipv6 "ip6tables is missing or cannot be read, and this machine has IPv6 addresses" ;;
+		esac
+		for ((i = 0; i < ${#U_ID[@]}; i++)); do
+			rule_label "$i"
+			[[ ${U_PAR[$i]} != open || $GAP6 == 1 ]] || ck_add warn ipv6 "${U_ACT[$i]} $RL stops one IP version only: the port is open over the other"
+			[[ -n ${U_SHD[$i]} ]] || continue
+			case ${U_ACT[$i]}/${U_ACT[${U_SHD[$i]}]} in deny/allow | deny/limit | reject/allow | reject/limit)
+				v=$RL
+				rule_label "${U_SHD[$i]}"
+				ck_add warn order "${U_ACT[$i]} $v never works: ${U_ACT[${U_SHD[$i]}]} $RL comes first"
+				;;
+			esac
 		done
 	fi
 	ck_end
@@ -4837,24 +6401,35 @@ print_json() { # --list --json : the plain tables as JSON, nothing cut
 $(scan_job)
 EOF
 	load_presets
-	build_status
+	build_flags
 	[[ -n ${_PT_LIB_LOADED:-} ]] && build_expo
+	build_status
 	build_presets
 	js_open firewall
-	js_val backend "$BK" state "$FW_ON" incoming "$POL_IN" outgoing "$POL_OUT" note "$BK_NOTE" needs_root? "$((NEED_ROOT ? 1 : 0))"
+	js_val backend "$BK" state "$FW_ON" incoming "$POL_IN" outgoing "$POL_OUT" note "$BK_NOTE" needs_root? "$((NEED_ROOT ? 1 : 0))" \
+		docker "$DK_ST" docker_note "$DK_NOTE"
 	if [[ $BK == none ]]; then
 		js_close
 		return 1
 	fi
 	js_table rules # every rule, not only the ones the list shows
 	for ((i = 0; i < ${#U_ID[@]}; i++)); do
+		st=${U_SHD[$i]}
+		[[ -z $st ]] || st=${U_ID[$st]}
 		js_row id "${U_ID[$i]}" action "${U_ACT[$i]}" direction "${U_DIR[$i]}" proto "${U_PROTO[$i]}" \
 			ports "${U_PORTS[$i]:-any}" source "${U_SRC[$i]}" interface "${U_IF[$i]}" comment "${U_CMT[$i]}" \
-			catch_all? "$((U_CATCH[i] ? 1 : 0))" conditional? "$((U_UNK[i] ? 1 : 0))"
+			catch_all? "$((U_CATCH[i] ? 1 : 0))" conditional? "$((U_UNK[i] ? 1 : 0))" \
+			packets# "${U_CNT[$i]}" shadowed_by "$st" other_ip_version "${U_PAR[$i]}"
 	done
 	js_table exposure
 	for ((i = 0; i < ${#E_PORT[@]}; i++)); do
-		js_row port# "${E_PORT[$i]}" proto "${E_PROTO[$i]}" process "${E_NAME[$i]}" verdict "${E_VERD[$i]}" why "${E_WHY[$i]}"
+		js_row port# "${E_PORT[$i]}" proto "${E_PROTO[$i]}" process "${E_NAME[$i]}" verdict "${E_VERD[$i]}" why "${E_WHY[$i]}" \
+			docker? "$([[ -n ${E_DK[$i]} ]] && printf 1 || printf 0)"
+	done
+	js_table docker_ports
+	for ((i = 0; i < ${#D_PORT[@]}; i++)); do
+		js_row port# "${D_PORT[$i]}" proto "${D_PROTO[$i]}" address "${D_IP[$i]}" ip_version# "${D_FAM[$i]}" container "${D_NAME[$i]}" \
+			container_address "${D_CIP[$i]}" container_port# "${D_CPORT[$i]}" docker_user "${D_VERD[$i]}" only_from "${D_SRC[$i]}"
 	done
 	js_table presets
 	for ((i = 0; i < ${#PR_NAME[@]}; i++)); do
@@ -4869,8 +6444,9 @@ print_plain() {
 $(scan_job)
 EOF
 	load_presets
-	build_status
+	build_flags
 	[[ -n ${_PT_LIB_LOADED:-} ]] && build_expo
+	build_status
 	build_presets
 	bk_label
 	printf '\n  %s %s\n' "FIREWALL MANAGER" "$TOOLBOX_VERSION"
@@ -4898,6 +6474,9 @@ EOF
 		[[ ${U_IF[$i]} == ct ]] && nt="(connection state)"
 		case ${U_IF[$i]} in "" | ct | "ct new") ;; *) nt+="${nt:+ · }on ${U_IF[$i]#ct }" ;; esac
 		((U_UNK[i])) && nt+="${nt:+ · }with conditions"
+		rule_notes "$i"
+		[[ ${U_CNT[$i]} != 0 ]] || RN+="${RN:+, }never matched"
+		[[ -z $RN ]] || nt+="${nt:+ · }$RN"
 		printf '  %-7s %-4s %-6s %-14s %-20s %s\n' "${U_ACT[$i]}" "${U_DIR[$i]}" "${U_PROTO[$i]}" "$pp" "$sr" "$nt"
 	done
 	((n)) || printf '  (none%s)\n' "$([[ $NEED_ROOT == 1 ]] && printf ' read: needs root')"
