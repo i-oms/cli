@@ -139,6 +139,8 @@ Notable user-facing changes. Format follows
 - **macOS (bash 3.2):** a screen that stayed open for a long time could crash, because bash kept a
   file handle open for every list it read. They are now closed as you go.
 - **macOS (bash 3.2):** `disk` and `db` printed `bad array subscript` where they rank the largest items.
+- `docker stop` and `docker restart` from the command line asked nothing on a production machine. They need
+  `--yes --confirm HOSTNAME` there now; elsewhere nothing changes.
 - **`db`:** an index that backs an exclusion constraint or the replica identity was marked "never used".
 - **`db`:** `K` names the session by its start time too, so a process number that was given to another session
   in the meantime ends nobody.

@@ -140,7 +140,7 @@ toolbox firewall deny 8080/tcp --dry-run    # show it, change nothing
 | Tool | Actions | Good to know |
 | --- | --- | --- |
 | `services` | `start` `stop` `restart` `reload` `enable` `disable` NAME | a core service needs `--yes`; stopping sshd needs `--confirm` with its name |
-| `docker` | `start` `stop` `restart` `kill` `remove` CONTAINER | containers only; `kill` and `remove` need `--yes`; anonymous volumes are kept |
+| `docker` | `start` `stop` `restart` `kill` `remove` CONTAINER | containers only; `kill` and `remove` need `--yes`, on a [production machine](#production-machines) `stop` and `restart` too; anonymous volumes are kept |
 | `nginx` | `enable` `disable` SITE, `test`, `reload`, `start`, `stop` | `enable` and `disable` need `--yes` and reload nginx when its test passes |
 | `apps` | `start` `stop` `restart` `reload` `flush` `delete` APP, `scale` APP N, `save` [USER] | all but `start` need `--yes`, `delete` needs `--confirm` with the name; `reload` and `scale` for a pm2 cluster |
 | `ssl` | `renew` CERTIFICATE | only when it is due; not for certificates with hand-made TXT records |

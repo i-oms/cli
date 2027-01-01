@@ -4524,6 +4524,10 @@ cell() { # var text width : left-aligned, cut to width (ASCII tables only)
 	printf -v "$1" '%-*s' "$3" "$_t"
 }
 
+cli_prod() { # question : asked on a production machine only; elsewhere the verb itself is the yes
+	((! PROD_ON)) || confirm_yes "  $1 [y/N] "
+}
+
 cli_verb() { # verb container : (act_cli, lib/tui.sh)
 	local v=$1 n=$2 i gi=-1
 	docker_context
@@ -4545,9 +4549,10 @@ EOF
 	start:running) cli_same "$n is already running" ;;
 	start:paused) pause_key ;; # resumes it: t would stop it
 	start:restarting) cli_bad "$n keeps restarting: look at its logs" ;;
-	start:* | stop:running | stop:restarting | stop:paused) toggle ;;
+	start:*) toggle ;;
+	stop:running | stop:restarting | stop:paused) cli_prod "Stop $n?" && toggle ;;
 	stop:*) cli_same "$n is not running" ;;
-	restart:*) restart ;;
+	restart:*) cli_prod "Restart $n?" && restart ;;
 	kill:running | kill:paused | kill:restarting) do_kill ;;
 	kill:*) cli_same "$n is not running" ;;
 	remove:*) do_remove ;;

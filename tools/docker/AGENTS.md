@@ -14,6 +14,8 @@ same rule as the agents tool). No TTY → `--list`.
 `stop` / `restart` / `kill` / `remove CONTAINER` (name or short id; not images,
 volumes, networks or compose). `start` resumes a paused container. The
 anonymous-volumes question is `confirm_extra`: `--yes` never deletes data.
+On a production machine `stop` and `restart` ask too (`cli_prod`), so they need `--yes --confirm HOST`;
+the keys `t` and `R` on the screen do not ask.
 
 **Sheets** (tabs `01`–`06`, also keys `1`–`6`): containers, images, volumes,
 networks, compose, system. Compose projects are **derived from container
