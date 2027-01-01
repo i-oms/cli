@@ -153,7 +153,7 @@ It also runs on its own: `tools/docker/run.sh`. Needs the `docker` CLI and a
 running engine (Docker Desktop or Docker Engine); compose actions use
 `docker compose` (v2) or `docker-compose`.
 
-Six sheets: **containers** (state, ports, CPU and memory), **images** (size,
+Six sheets: **containers** (state, health, ports, CPU and memory), **images** (size,
 which containers use them, dangling ones), **volumes** and **networks** (who
 uses them), **compose** projects (found from container labels, with per-service
 state), and **system** (disk usage and what can be reclaimed, plus container logs). The list stays
@@ -170,8 +170,10 @@ follow a moment later.
 | <kbd>v</kbd>                                     | inspect (compose: resolved config; system: `docker info`)                                                                                                                                                          |
 | <kbd>i</kbd>                                     | new: run a container (image, name, ports, env, options, command), pull an image, create a volume or network                                                                                                        |
 | <kbd>K</kbd> · <kbd>d</kbd>                      | kill · remove (compose: `down`); both ask first                                                                                                                                                                    |
-| <kbd>c</kbd>                                     | prune what the sheet lists: asks first, asks separately before touching named volumes or all unused images, and takes a minimum age (`12h`, `7d`; anything else cancels)                                           |
+| <kbd>c</kbd>                                     | prune what the sheet lists: names everything that goes before it asks, looks again just before it removes, asks separately before touching named volumes or all unused images, and takes a minimum age (`12h`, `7d`; anything else cancels) |
 | <kbd>x</kbd>                                     | clear container logs: the selected or marked containers, or all of them from the system sheet; shows each log's size first                                                                                         |
+| <kbd>y</kbd>                                     | copy a file or folder out of the container or into it, also a stopped one: shows the size and what it would replace first; a copy out stays inside the folder you name |
+| <kbd>E</kbd>                                     | limits: restart policy, memory and CPU limit, shown as now → new; a memory limit below what the container uses is refused |
 | <kbd>Space</kbd> · <kbd>a</kbd> · <kbd>Esc</kbd> | mark a row · mark all / none · drop the marks; <kbd>d</kbd> <kbd>t</kbd> <kbd>R</kbd> <kbd>K</kbd> <kbd>x</kbd> then act on every marked row with one confirmation                                                 |
 | <kbd>H</kbd>                                     | image layer history                                                                                                                                                                                                |
 | <kbd>S</kbd> · <kbd>X</kbd>                      | live `docker stats` · switch docker context                                                                                                                                                                        |
@@ -186,6 +188,18 @@ files on Docker Desktop); it empties the live log and deletes rotated ones,
 and the containers keep running and logging. On Windows, a docker command can take a
 second or more to start from Git Bash, so a full refresh takes a few seconds
 there; the screen stays usable meanwhile.
+
+The HEALTH column appears when a container has a health check: healthy, unhealthy or
+starting (<kbd>=</kbd> sorts by it). The details show what the last probe of the selected
+container printed. Before a run or a compose `up` the tool looks whether the published ports are
+taken, by another container or by a program on this machine, and asks when one is. With an
+engine on another machine it can only see that engine's containers, and says so.
+
+What a prune lists is worked out by the engine's own rules. Two things are an upper limit
+and marked as such: the build cache, where the engine keeps what another entry still needs,
+and entries shared with images. Docker cannot remove a limit from a container again; that
+needs a new container. On Windows, folders with links in them may fail to copy out, because
+creating links needs a privilege there.
 
 ## `nginx`: manage sites, config, logs and the service
 
@@ -864,14 +878,15 @@ toolbox backup                      # open the Backup manager
 toolbox backup --list               # plain tables: jobs and snapshots
 toolbox backup --run home-docs -v   # run one job now (what the scheduler calls)
 toolbox backup --verify home-docs   # check the newest snapshot of a job
+toolbox backup --drill home-docs    # restore the newest snapshot into a scratch copy, check it, remove it
 toolbox backup --trust              # let scripts of imported jobs run (T in the screen)
 toolbox backup --jobs FILE --state DIR --list   # another jobs file / state folder (or BACKUP_JOBS, BACKUP_STATE)
 toolbox backup --help               # usage and key map
 toolbox backup run nightly          # an action from a script (guide.md "Actions from scripts")
 ```
 
-It also runs on its own: `tools/backup/run.sh` (`--list`, `--run` and
-`--verify` work from a copy of the folder alone). A **job** backs up a folder
+It also runs on its own: `tools/backup/run.sh` (`--list`, `--run`, `--verify` and
+`--drill` work from a copy of the folder alone). A **job** backs up a folder
 or a database into a destination folder, by hand or on a schedule, and keeps
 the newest N snapshots. Three sheets: **jobs** (type, source, destination and
 its free space, schedule in words with the next run, whether the scheduler
@@ -904,7 +919,8 @@ environment). Passwords are never stored: use `~/.pgpass`, `~/.my.cnf`,
 | <kbd>E</kbd>                               | edit `jobs.conf` in your editor; bad lines show in coral with the reason                                                                                                                                                                                               |
 | <kbd>t</kbd>                               | schedule on / off: a crontab line, or a Task Scheduler task on Windows (`cli-toolbox-backup-<id>`); an entry that no longer matches the job shows "out of date"                                                                                                        |
 | <kbd>V</kbd>                               | verify: checksum against the manifest, then `gzip -t` + a full `tar` read, `pg_restore -l`, the dump's "completed" line, sqlite `integrity_check`, the RDB header, or every file of an rsync snapshot                                                                  |
-| <kbd>U</kbd>                               | restore: verifies first; a whole snapshot or only files matching a pattern, into a new folder (default) — writing over the original source needs its path typed; databases restore into a new database (default `<db>_restore`), the live one only with its name typed |
+| <kbd>D</kbd>                               | restore drill: restores the newest snapshot into a scratch copy, checks it and removes it (below)                                                                                                                                                                      |
+| <kbd>U</kbd>                               | restore: verifies first; a whole snapshot or only files matching a pattern, into a new folder (default) — writing over the original source needs its path typed; databases restore into a new database (default `<db>_restore`), the live one, or any other that exists, only with its name typed |
 | <kbd>c</kbd>                               | apply retention now (lists what goes first)                                                                                                                                                                                                                            |
 | <kbd>d</kbd>                               | delete a job (its scheduler entry too; its snapshots only if you type the job id) · delete one snapshot                                                                                                                                                                |
 | <kbd>v</kbd> · <kbd>L</kbd>                | the job's line and recent log · a snapshot's manifest · the whole log · this job's log                                                                                                                                                                                 |
@@ -915,6 +931,33 @@ first (the last snapshot's size + 25 %, plus `min_free` MB), writes to a
 hidden `.part` file and renames it only when complete, and deletes old
 snapshots only after a successful run. A destination inside the source is
 refused. Scheduled runs log to `tools/backup/state/backup.log`.
+
+**Restore drills.** A backup counts once it was restored. `D`, `--drill` or `drill=weekly` in
+a job's options (also `daily`, `monthly` or a number of days; "test restore" in the job form)
+restores the newest snapshot into a scratch copy, checks it and removes it. A due drill runs
+after the next good run. The live database and the source are never written to:
+
+- folders and SQLite go into a hidden folder beside the snapshots, Redis into a server of its own
+  (a container without a network, or a local one on a socket);
+- Postgres and MySQL / MariaDB go into a new database `toolbox_drill_…` on the same server. The
+  job's user must be allowed to create one, and the server does the work of a restore.
+
+`drill_query=SELECT count(*) FROM orders` must then give a number above 0 (one `SELECT`, no `|`
+or `;`). The result is "ok", "failed", or "not drilled" with the reason, which never counts as a
+pass: no manifest, no room, no rights, an empty snapshot, or a dump that could act outside the
+scratch copy (Postgres with `dblink`, `postgres_fdw`, `pg_cron` and the like; MySQL dumps that
+name a database or set `GTID_PURGED`; for the last, put `set-gtid-purged=OFF` under
+`[mysqldump]` in `my.cnf`). Where free space or memory cannot be seen, `drill_space=unchecked`
+drills anyway. A drill ends after 240 minutes (`BACKUP_DRILL_MIN`).
+
+**Size and room.** A run that is less than half the usual size (the middle of the last 9 runs with
+the same settings) ends with a warning, and the old snapshots stay until a normal one is made. The
+detail pane shows how long runs take and, after 5 runs over 3 days, in how many days the
+destination is full at this growth.
+
+**Destinations on another disk.** If the disk the last good run wrote to is not mounted, the run
+is refused instead of filling the disk underneath. `mount=/mnt/disk` in the options asks for it
+from the first run on; `mount=no` switches the check off.
 
 ## `db`: Postgres, MySQL/MariaDB, Redis, SQLite and search engines
 
@@ -1957,7 +2000,8 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
 - `wsl.exe` (Windows only): for the `wsl` tool.
 - `tar` and `gzip` for the `backup` tool; `rsync` for its snapshot mode, and
   `pg_dump`/`pg_restore`, `mysqldump` (or `mariadb-dump`), `sqlite3`, `redis-cli` (or `docker`,
-  for databases in containers) for database jobs.
+  for databases in containers) for database jobs; their restore drills also use `psql`, `mysql`
+  (or `mariadb`) and `redis-server`.
 - `wg` and `wg-quick` (wireguard-tools; WireGuard for Windows on Windows)
   and/or `tailscale`: for the `vpn` tool. Root (sudo) or an elevated Git
   Bash for WireGuard details and changes.

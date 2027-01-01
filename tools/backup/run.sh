@@ -6,7 +6,7 @@
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet     1–3  a sheet
 #         Enter  run now · list a snapshot's contents · read a log entry
 #         i new job  e edit  E edit jobs.conf  C duplicate  d delete
-#         t schedule on/off  R run in the open  V verify  U restore
+#         t schedule on/off  R run in the open  V verify  D drill  U restore
 #         c apply retention  T confirm imported hooks  v view  L log  r refresh  / find  ? help  s set
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
@@ -14,6 +14,7 @@
 #  Flags  -l / --list [--json] jobs and snapshots; --check: problems only
 #         --run ID [-v]        run one job now (what the scheduler calls)
 #         --verify ID [FILE]   check a job's newest (or FILE) snapshot
+#         --drill ID           restore its newest snapshot into a scratch copy
 #         --trust              let hooks run that came with toolbox import
 #         --jobs FILE  --state DIR   another jobs file / state folder
 #                              (also env BACKUP_JOBS, BACKUP_STATE)
@@ -122,6 +123,9 @@ J_LINE=() J_RAW=() J_ID=() J_TYPE=() J_SRC=() J_DEST=() J_SCHED=() J_KEEP=() J_E
 J_FREE=() J_RC=() J_WHEN=() J_AGO=() J_DUR=() J_LKB=() J_LARCH=() J_LMSG=() J_PID=()
 J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=()
 J_STRIP=() J_HIST=() # per job: run results oldest first (g y r d), snapshot sizes in KB
+J_QC=() J_QN=() J_QW=() J_QT=() # the restore drill: dot code, days between, two words, a sentence
+J_MNT=() J_MPRE=()              # the mount point that is gone ; "pre" when a hook may mount it
+J_TR=() J_UKB=() J_USEC=() J_DHIST=() J_FULL=() J_FC=() # size trend, usual size and seconds, run times, days until full, 1 = there is a forecast
 BK_HV=""             # the size history det_spark_row reads
 P_JOB=() P_PATH=() P_KB=() P_FILES=() P_VER=() P_VMSG=()
 G_WHEN=() G_ID=() G_ST=() G_MSG=()
@@ -333,6 +337,12 @@ BK_HEADER='# Backup jobs for the CLI Toolbox backup tool (tools/backup/run.sh).
 # excludes     folder jobs: ;-separated patterns (node_modules;.cache;*.tmp)
 # options      ;-separated key=value: mode=tar|rsync  level=1-9  min_free=MB
 #              user=NAME (database user)  pre=/path/script  post=/path/script
+#              drill=daily|weekly|monthly|DAYS  restore the newest snapshot into a
+#              scratch copy after the first run that is due, check it, remove it
+#              drill_query=SELECT count(*) FROM orders  must give a number above 0
+#              drill_space=unchecked  when free space or memory cannot be seen
+#              mount=/mnt/disk  refuse to run unless that is mounted (mount=no: never
+#              refuse; without it, what the last good run was written to counts)
 # No passwords here: use ~/.pgpass, ~/.my.cnf, REDISCLI_AUTH, or the
 # container'"'"'s own environment for docker: sources.'
 
@@ -642,17 +652,23 @@ bk_unlock() {
 	BK_LOCKED=""
 }
 
-bk_free() { # path -> BFREE (KB available on the nearest existing folder), "" when unknown
-	local p=$1 line a b c d
-	BFREE=""
+bk_df_read() { # df -kP on stdin -> BFREE (KB available) BMNT (the mount point), "" when unknown
+	# From the right: a device name may hold spaces ("C:/Program Files/Git").
+	local line re='[[:space:]]([0-9]+)[[:space:]]+(-|[0-9]+%)[[:space:]]+(/.*)$'
+	BFREE="" BMNT=""
+	while IFS= read -r line; do
+		[[ ${line%$'\r'} =~ $re ]] && BFREE=${BASH_REMATCH[1]} BMNT=${BASH_REMATCH[3]}
+	done
+	return 0
+}
+
+bk_free() { # path -> BFREE BMNT of the nearest existing folder
+	local p=$1
 	while [[ ! -d $p && $p == /?* ]]; do
 		p=${p%/*}
 		[[ -z $p ]] && p=/
 	done
-	while IFS= read -r line; do
-		read -r a b c d _ <<<"$line"
-		[[ $d =~ ^[0-9]+$ ]] && BFREE=$d
-	done <<EOF
+	bk_df_read <<EOF
 $(df -kP "$p" 2>/dev/null)
 EOF
 }
@@ -663,7 +679,7 @@ bk_cksum() { # file -> BCK ("crc size")
 	BCK="$a $b"
 }
 
-bk_manifest() { # snapshot type mode source names-file -> writes snapshot.manifest
+bk_manifest() { # snapshot type mode source names-file -> writes snapshot.manifest ; BMAN = its entries
 	local snap=$1 n=0 line
 	{
 		printf '# cli-toolbox backup manifest v1\n'
@@ -676,6 +692,7 @@ bk_manifest() { # snapshot type mode source names-file -> writes snapshot.manife
 			while IFS= read -r line; do [[ -n $line ]] && n=$((n + 1)); done <"$5"
 		fi
 		printf 'files=%s\n--\n' "$n"
+		BMAN=$n
 		[[ -n ${5:-} && -f $5 ]] && cat -- "$5"
 	} >"$snap.manifest"
 }
@@ -706,7 +723,7 @@ bk_unc_load() { # -> UNC (1 = imported hooks wait for a yes), UNC_OK (those that
 	[[ -e $BK_UNC || -L $BK_UNC ]] || return 0
 	UNC=1
 	[[ -r $BK_UNC ]] || return 0
-	while IFS= read -r l || [[ -n $l ]]; do [[ $l == /* ]] && UNC_OK+=("$l"); done <"$BK_UNC"
+	while IFS= read -r l || [[ -n $l ]]; do [[ $l == /* || $l == drill_query=* ]] && UNC_OK+=("$l"); done <"$BK_UNC"
 	return 0
 }
 
@@ -720,6 +737,13 @@ bk_blocked() { # options : after bk_unc_load -> UNC_BAD ("pre /x, post /y") ; 1 
 		UNC_BAD+="${UNC_BAD:+, }$w $BO"
 	done
 	[[ -n $UNC_BAD ]]
+}
+
+bk_blocked_sql() { # query : after bk_unc_load -> 0 when it came with an import and nobody confirmed it
+	local o
+	((UNC)) && [[ -n $1 ]] || return 1
+	for o in ${UNC_OK[@]+"${UNC_OK[@]}"}; do [[ $o == "drill_query=$1" ]] && return 1; done
+	return 0
 }
 
 bk_hook() { # which path args... : run a pre/post hook script
@@ -750,6 +774,42 @@ bk_gate() {                                           # text : 1 in a dry run or
 	((on)) || return 0
 	printf 'dry run or read-only mode, not done: %s\n' "$1"
 	return 1
+}
+
+bk_dest_ready() { # id source dest type:mode options -> 0 ; 1 / 4 (no space) + BR_MSG
+	local need=0 mf=$BK_MINFREE_MB kb
+	# Before the folder is made: under a mount point that lost its disk it would
+	# be made, and filled, on the system disk.
+	if bk_mount_gone "$1" "$3" "$5"; then
+		BR_MSG="destination not mounted: $BMG is no mount point now, nothing was written (mount it; if it is gone for good, set mount=no in the options)"
+		return 1
+	fi
+	mkdir -p -- "$3" 2>/dev/null
+	[[ -d $3 && -w $3 ]] || {
+		BR_MSG="destination is not a writable folder: $3"
+		return 1
+	}
+	# Free space: the last snapshot's size + 25 % (or half the source's
+	# size the first time), plus min_free MB.
+	bk_opt "$5" min_free && [[ $BO =~ ^[0-9]+$ ]] && mf=$BO
+	bk_last_kb "$1"
+	if [[ -n $BLKB ]]; then
+		need=$((BLKB + BLKB / 4))
+	elif [[ $4 == folder:* || $4 == sqlite:* ]]; then
+		read -r kb _ <<<"$(du -sk "$2" 2>/dev/null)"
+		[[ $kb =~ ^[0-9]+$ ]] && need=$((kb / 2))
+		[[ $4 == *:rsync ]] && need=$kb
+	fi
+	need=$((need + mf * 1024))
+	bk_free "$3"
+	if [[ -n $BFREE ]] && ((BFREE < need)); then
+		bk_kbh "$BFREE"
+		BR_MSG="not enough space in $3: $BKH free"
+		bk_kbh "$need"
+		BR_MSG+=", about $BKH needed"
+		return 4
+	fi
+	return 0
 }
 
 bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no space)
@@ -783,12 +843,7 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 		bk_log "$1" skipped "dry run or read-only mode"
 		return 1
 	}
-	mkdir -p -- "$BK_STATE" "$dest" 2>/dev/null
-	[[ -d $dest && -w $dest ]] || {
-		printf '%s: destination %s is not a writable folder\n' "$1" "$dest"
-		bk_log "$1" failed "destination not writable: $dest"
-		return 1
-	}
+	mkdir -p -- "$BK_STATE" 2>/dev/null
 	if ! bk_lock "$1"; then
 		printf '%s: already running (pid %s) — not started twice\n' "$1" "$BK_LOCKPID"
 		bk_log "$1" skipped "already running (pid $BK_LOCKPID)"
@@ -837,36 +892,31 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 		return 1
 	fi
 
-	# Free space: the last snapshot's size + 25 % (or half the source's
-	# size the first time), plus min_free MB.
-	local need=0 mf=$BK_MINFREE_MB
-	bk_opt "$opts" min_free && [[ $BO =~ ^[0-9]+$ ]] && mf=$BO
-	bk_last_kb "$1"
-	if [[ -n $BLKB ]]; then
-		need=$((BLKB + BLKB / 4))
-	elif [[ $type == folder || $type == sqlite ]]; then
-		read -r kb _ <<<"$(du -sk "$src" 2>/dev/null)"
-		[[ $kb =~ ^[0-9]+$ ]] && need=$((kb / 2))
-		[[ $mode == rsync ]] && need=$kb
+	# A "pre" hook may be what mounts the destination: then it runs first.
+	local late=0 rc2
+	bk_opt "$opts" pre && [[ -n $BO ]] && bk_mount_gone "$1" "$dest" "$opts" && late=1
+	if ((!late)); then
+		bk_dest_ready "$1" "$src" "$dest" "$type:$mode" "$opts" || {
+			rc2=$?
+			bk_fail "$1" "$err" "$names"
+			return "$rc2"
+		}
 	fi
-	need=$((need + mf * 1024))
-	bk_free "$dest"
-	if [[ -n $BFREE ]] && ((BFREE < need)); then
-		bk_kbh "$BFREE"
-		msg="not enough space in $dest: $BKH free"
-		bk_kbh "$need"
-		BR_MSG="$msg, about $BKH needed"
-		bk_fail "$1" "$err" "$names"
-		return 4
-	fi
-
 	bk_opt "$opts" pre && { bk_hook pre "$BO" "$1" "$snap" || {
 		bk_fail "$1" "$err" "$names"
 		return 1
 	}; }
+	[[ -d $dest ]] || ((late)) || mkdir -p -- "$dest" 2>/dev/null # the hook mounted a new disk
+	if ((late)); then
+		bk_dest_ready "$1" "$src" "$dest" "$type:$mode" "$opts" || {
+			rc2=$?
+			bk_fail "$1" "$err" "$names"
+			return "$rc2"
+		}
+	fi
 
 	local -a ex=() cmd=() rcs=()
-	local e
+	local e prev=""
 	if [[ -n ${J_EXCL[$i]} ]]; then
 		IFS=';' read -r -a ex <<<"${J_EXCL[$i]}"
 	fi
@@ -903,7 +953,6 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 		}
 		bk_snaps "$1" "$dest"
 		cmd=(rsync -a --delete)
-		local prev=""
 		for e in ${BS[@]+"${BS[@]}"}; do [[ -d $e ]] && prev=$e; done
 		[[ -n $prev ]] && cmd+=("--link-dest=$prev")
 		for e in ${ex[@]+"${ex[@]}"}; do [[ -n $e ]] && cmd+=("--exclude=$e"); done
@@ -1020,9 +1069,28 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 	rm -f -- "$names"
 	read -r kb _ <<<"$(du -sk "$snap" 2>/dev/null)"
 
-	# Retention only after a good run.
-	local gone=0
-	bk_retain "$1" "$dest" "$keep"
+	# The destination's mount point, for the next run (bk_mount_gone), and the size
+	# against the runs before.
+	local end dur cfg bytes add=$kb gone=0 prevs=""
+	bk_free "$dest"
+	[[ -n $BMNT ]] && printf '%s|%s\n' "$dest" "$BMNT" >"$BK_STATE/$1.mount"
+	read -r cfg _ <<<"$(printf '%s|%s|%s|%s|%s' "$type" "$src" "${J_EXCL[$i]}" "$mode" "$lvl" | cksum)"
+	bytes=${BCK#* }
+	if [[ -d $snap ]]; then
+		bytes=$((${kb:-0} * 1024))
+		if [[ -n $prev ]]; then # unchanged files are hard links: what this one added
+			while read -r e _; do prevs=$e; done <<<"$(du -sk "$prev" "$snap" 2>/dev/null)"
+			[[ $prevs =~ ^[0-9]+$ ]] && add=$prevs
+		fi
+	fi
+	[[ $bytes =~ ^[0-9]+$ ]] || bytes=$((${kb:-0} * 1024))
+	bk_shrunk "$1" "$cfg" "$bytes" "${BMAN:-0}"
+	[[ $BSH == 1 ]] && warn="${warn:+$warn; }far smaller than the runs before: $BSH_MSG"
+
+	# Retention only after a good run. One that is far smaller may be half a backup:
+	# it must not push out the last whole one, so the old ones stay this time.
+	BRM=()
+	[[ $BSH == 1 ]] || bk_retain "$1" "$dest" "$keep"
 	for e in ${BRM[@]+"${BRM[@]}"}; do
 		rm -rf -- "$e" "$e.manifest" && gone=$((gone + 1))
 	done
@@ -1030,7 +1098,6 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 
 	bk_opt "$opts" post && { bk_hook post "$BO" "$1" "$snap" || warn="${warn:+$warn; }$BR_MSG"; }
 
-	local end dur
 	end=${EPOCHSECONDS:-$(date +%s)}
 	dur=$((end - t0))
 	bk_kbh "$kb"
@@ -1039,20 +1106,31 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 	msg="${BKH} in ${dur}s${warn:+ — $warn}"
 	printf '%s|%s|%s|%s|%s|%s|%s\n' "$rc" "$t0" "$BK_HUMAN" "$dur" "${kb:-}" "$snap" "${msg//|/!}" >"$BK_STATE/$1.last"
 	if [[ -n $warn ]]; then bk_log "$1" warn "$msg → ${snap##*/}"; else bk_log "$1" ok "$msg → ${snap##*/}"; fi
+	bk_hist_add "$1" "$t0|$cfg|$bytes|${add:-0}|$dur|${BMAN:-0}|$BSH"
 	((gone)) && bk_log "$1" retain "removed $gone old snapshot(s), keep $keep"
 	[[ -s $err ]] && ((BK_VERB)) && sed 's/^/  ! /' "$err" | tail -n 5
 	rm -f -- "$err"
 	printf 'backed up %s: %s → %s\n' "$1" "$msg" "${snap##*/}"
+	# A due drill, after the lock is gone: the next backup does not wait for it, and
+	# its result does not change this one's.
+	bk_drill_conf "$opts" "$type" "${J_RAW[$i]}"
+	bk_drill_read "$1"
+	if [[ -z $DC_ERR ]] && bk_drill_due "${EPOCHSECONDS:-$(date +%s)}"; then
+		bk_unlock
+		bk_drill "$1"
+	fi
 	return 0
 }
 
 bk_trust_show() { # the hooks that wait, after bk_unc_load -> UNC_SEEN, the marker they were read from
 	local i n=0 a
 	UNC_SEEN=$(cat -- "$BK_UNC" 2>/dev/null)
-	printf '\n  %s has scripts that came with an import. They run as you:\n\n' "$BK_JOBS"
+	printf '\n  %s has commands that came with an import. They run as you:\n\n' "$BK_JOBS"
 	bk_load
 	for ((i = 0; i < ${#J_ID[@]}; i++)); do
-		bk_blocked "${J_OPT[$i]}" || continue
+		bk_blocked "${J_OPT[$i]}" || UNC_BAD=""
+		bk_seg "${J_OPT[$i]}" drill_query && bk_blocked_sql "$BO" && UNC_BAD+="${UNC_BAD:+, }drill_query $BO"
+		[[ -n $UNC_BAD ]] || continue
 		n=$((n + 1))
 		a="${J_ID[$i]}: $UNC_BAD"
 		printf '    %s\n' "${a//[[:cntrl:]]/?}"
@@ -1296,11 +1374,1029 @@ bk_verify() { # id [file] -> exit code ; records the result in state/verify.list
 	return "$rc"
 }
 
+# --- Settings of the drills and the destination (options field) ----------------------
+bk_seg() { # options key -> BO ; as bk_opt, but spaces around a part do not hide it
+	local p rest="$1;"
+	BO=""
+	while [[ -n $rest ]]; do
+		p=${rest%%;*}
+		rest=${rest#*;}
+		p=${p#"${p%%[![:space:]]*}"}
+		[[ $p == "$2="* ]] || continue
+		p=${p#"$2="}
+		BO=${p%"${p##*[![:space:]]}"}
+		return 0
+	done
+	return 1
+}
+
+bk_drill_conf() { # options type raw-line -> DC_DAYS (0 = no schedule) DC_SQL DC_ERR (a setting that is not usable)
+	local p k rest="$1;"
+	DC_DAYS=0 DC_SQL="" DC_ERR=""
+	while [[ -n $rest ]]; do # a misspelled key must not pass for "no drill wanted"
+		p=${rest%%;*}
+		rest=${rest#*;}
+		p=${p#"${p%%[![:space:]]*}"}
+		k=${p%%=*}
+		case $k in drill | drill_query | drill_space | mount) ;; drill* | mount*) DC_ERR="unknown option \"$k\"" ;; esac
+	done
+	bk_seg "$1" drill
+	case $BO in
+	"" | no | off) ;;
+	daily) DC_DAYS=1 ;;
+	weekly) DC_DAYS=7 ;;
+	monthly) DC_DAYS=30 ;;
+	*)
+		if [[ $BO =~ ^[0-9]{1,4}$ ]] && ((10#$BO > 0)); then DC_DAYS=$((10#$BO)); else DC_ERR="drill=$BO: daily, weekly, monthly or a number of days"; fi
+		;;
+	esac
+	bk_seg "$1" mount && [[ $BO != no ]] && bk_unwin "$BO" && [[ $BU != /?* ]] && DC_ERR="mount=$BO: the path of a mount point, or no"
+	bk_seg "$1" drill_space && [[ $BO != unchecked ]] && DC_ERR="drill_space=$BO: only \"unchecked\" is known"
+	bk_seg "$1" drill_query || return 0
+	local re='^([Ss][Ee][Ll][Ee][Cc][Tt]|[Ww][Ii][Tt][Hh])[[:space:](]'
+	p=${3//[!|]/}
+	case $2 in
+	postgres | mysql | sqlite)
+		if ((${#p} > 7)); then
+			DC_ERR="drill_query: a | or ; cannot appear in it"
+		elif [[ ! $BO =~ $re || $BO == *\\* || $BO == *[[:cntrl:]]* ]]; then
+			DC_ERR="drill_query: one SELECT without a backslash"
+		else DC_SQL=$BO; fi
+		;;
+	*) DC_ERR="drill_query is for postgres, mysql and sqlite" ;;
+	esac
+}
+
+bk_mount_gone() { # id dest options -> 0 + BMG when the destination's file system is not mounted
+	# Known from mount=PATH in the options, else from the last good run: it wrote
+	# below mount point M, M is no mount point now, and the destination has fallen
+	# back to the file system M was mounted on. Anything less is no evidence.
+	local m="" d="" p known=0
+	BMG=""
+	if bk_seg "$3" mount; then
+		[[ $BO == no ]] && return 1
+		bk_unwin "$BO"
+		[[ $BU == /?* ]] && bk_real "$BU" && m=${BRL%/} known=1
+	fi
+	if ((!known)) && [[ -r $BK_STATE/$1.mount ]]; then
+		IFS='|' read -r d m <"$BK_STATE/$1.mount" || true
+		[[ $d == "$2" ]] || return 1
+	fi
+	[[ $m == /?* ]] || return 1
+	bk_free "$m"
+	p=$BMNT
+	[[ -n $p && $p != "$m" ]] || return 1
+	if ((!known)); then
+		bk_free "$2"
+		[[ $BMNT == "$p" ]] || return 1
+	fi
+	BMG=$m
+}
+
+# --- Size and time of the past runs (state/<id>.hist) --------------------------------
+# epoch|settings|bytes|added KB|seconds|files|flag, one line per good run. "settings"
+# is a checksum of what decides the size: runs with other ones are not compared.
+# flag: 1 far smaller than usual, 0 not, ? nothing to compare with, s too small to tell.
+bk_median() { # numbers... -> BMED
+	local i k t
+	local -a a=("$@")
+	for ((i = 1; i < ${#a[@]}; i++)); do
+		t=${a[i]}
+		for ((k = i; k > 0; k--)); do
+			((a[k - 1] > t)) || break
+			a[k]=${a[k - 1]}
+		done
+		a[k]=$t
+	done
+	BMED=${a[${#a[@]} / 2]:-0}
+}
+
+bk_shrunk() { # id settings bytes files -> BSH (the flag) BSH_MSG
+	# Compared with the middle of the last 9 like runs, not with the last one: a
+	# second partial backup is as small as the first. "Far smaller" is below half.
+	# Dumps and archives drift by a few percent from day to day, and a clean-up
+	# seldom removes half, while a lost folder, mount or database takes most of it.
+	# Below 32 KB the frame of a dump outweighs its rows: nothing can be told.
+	local e f b a s n x ub uf
+	local -a bs=() fs=()
+	BSH="?" BSH_MSG=""
+	[[ -r $BK_STATE/$1.hist ]] || return 0
+	while IFS='|' read -r e f b a s n x; do
+		[[ $f == "$2" && $b =~ ^[0-9]{1,18}$ && $n =~ ^[0-9]{1,18}$ ]] || continue
+		bs+=("$b") fs+=("$n")
+	done <<EOT
+$(tail -n 60 "$BK_STATE/$1.hist" 2>/dev/null)
+EOT
+	n=${#bs[@]}
+	((n)) || return 0
+	x=$((n > 9 ? n - 9 : 0))
+	bk_median "${bs[@]:x}"
+	ub=$BMED
+	bk_median "${fs[@]:x}"
+	uf=$BMED
+	BSH=0
+	if ((uf >= 10 && $4 * 2 < uf)); then
+		BSH=1 BSH_MSG="$4 files, usually $uf"
+	elif ((ub < 32768)); then
+		((uf >= 10)) || BSH=s
+	elif (($3 * 2 < ub)); then
+		bk_kbh $(($3 / 1024))
+		BSH_MSG=$BKH
+		bk_kbh $((ub / 1024))
+		BSH=1 BSH_MSG+=", usually $BKH"
+	fi
+	return 0
+}
+
+bk_hist_add() { # id line
+	local f="$BK_STATE/$1.hist" n
+	printf '%s\n' "$2" >>"$f" 2>/dev/null || return 0
+	n=$(wc -l <"$f" 2>/dev/null)
+	((n > 400)) && tail -n 200 "$f" >"$f.part.$$" 2>/dev/null && mv -f -- "$f.part.$$" "$f"
+	return 0
+}
+
+# --- Restore drills (--drill, D, or after a run when drill= is due) ---------------------
+# The newest snapshot is restored into a scratch folder or a scratch database, looked
+# at and removed again. Three results: ok; bad = it does not restore; skip = not
+# drilled, which says nothing about the snapshot and never counts as a pass.
+#   state/<id>.drill   result|epoch|when|seconds|snapshot|last pass: epoch|when|text
+#   state/<id>.scratch kind|name|source|user, written before the scratch thing is made and
+#                      removed after it is gone: what a killed drill leaves is found again.
+BK_DRILL_MIN=${BACKUP_DRILL_MIN:-240}
+[[ $BK_DRILL_MIN =~ ^[1-9][0-9]{0,4}$ ]] || BK_DRILL_MIN=240
+BK_DR_NAME='^toolbox_drill_[0-9a-f]{16}$'
+
+# A client that ends before its input does breaks the connection docker has open, and
+# that would hide its own exit code: inside a container the rest is read and dropped.
+BK_DRAIN='"$@"; r=$?; cat >/dev/null 2>&1; exit $r'
+
+# The mysql client inside a container; the password never appears in argv.
+BK_MY_SH='U=$1; shift; if [ "$U" = root ]; then P="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; else P="${MYSQL_PASSWORD:-$MARIADB_PASSWORD}"; fi; C=$(command -v mysql || command -v mariadb) || { echo "no mysql client in the container" >&2; exit 127; }; MYSQL_PWD="$P" "$C" -u"$U" "$@"; r=$?; cat >/dev/null 2>&1; exit $r'
+
+# What a mysqldump file holds: "T tables", "I inserts", "E 1" when it is there to its
+# last line, "X reason" when a statement in
+# it reaches past the database it is loaded into. mysqldump writes some itself: ALTER
+# DATABASE by name around triggers after a change of the character set, GTID_PURGED.
+BK_MY_AWK='
+function deny(w) { if (x == "") { x = w == "" ? substr($0, 1, 80) : w; gsub(/[^ -~]/, "?", x) } }
+/^\(/ { next }
+{
+	if ($0 != "") whole = ($0 ~ /^-- Dump completed/)
+	s = toupper(substr($0, 1, 400))
+	while (sub(/^[ \t]*\/\*M?![0-9]*[ \t]*/, "", s)) { }
+	sub(/^[ \t]+/, "", s)
+	if (s ~ /^\\- ENABLE THE SANDBOX MODE/ || s ~ /^--/ || s == "") next
+	if (s ~ /^DELIMITER/) { body = (s !~ /^DELIMITER[ \t]+;[ \t]*$/); next }
+	if (s ~ /^\\/ || s ~ /^(USE|GRANT|REVOKE|FLUSH|RESET|PURGE|INSTALL|UNINSTALL|CHANGE|SHUTDOWN|KILL|SOURCE|SYSTEM|CONNECT|LOAD)([ \t;`]|$)/) deny("")
+	if (s ~ /^(START|STOP)[ \t]+(SLAVE|REPLICA|GROUP_REPLICATION|ALL)/) deny("")
+	if (s ~ /^(CREATE|DROP|ALTER|RENAME)[ \t]+(OR[ \t]+REPLACE[ \t]+)?(DATABASE|SCHEMA|USER|ROLE|SERVER|TABLESPACE|LOGFILE|UNDO|RESOURCE|INSTANCE)/) deny("")
+	if (s ~ /^SET[ \t]+(PASSWORD|DEFAULT[ \t]+ROLE|ROLE)/ || s ~ /^SET/ && s ~ /(^SET|,)[ \t]*(@@)?(GLOBAL|PERSIST|PERSIST_ONLY)[ \t.]/) deny("")
+	if (s ~ /^(DROP|CREATE|ALTER|TRUNCATE|LOCK|INSERT|REPLACE|UPDATE|DELETE)[^`(]*`[^`]*`\./) deny("")
+	if (s ~ /^CREATE/ && (e = index(s, " EVENT "))) {
+		n = split("TRIGGER PROCEDURE FUNCTION TABLE VIEW SEQUENCE PACKAGE", k, " ")
+		for (i = 1; i <= n; i++) if ((p = index(s, " " k[i] " ")) && p < e) e = 0
+		if (e) deny("CREATE EVENT")
+	}
+	if (s ~ /^\).*ENGINE=/ || s ~ /^CREATE SEQUENCE.*ENGINE=/) {
+		e = s; sub(/^.*[ )]ENGINE=/, "", e); sub(/[^A-Z0-9_].*$/, "", e)
+		if (e !~ /^(INNODB|MYISAM|ARIA|MEMORY|CSV|ARCHIVE|BLACKHOLE|ROCKSDB|TOKUDB|COLUMNSTORE)$/) deny("ENGINE=" e)
+	}
+	if (s ~ /^\).*(DATA|INDEX) DIRECTORY/) deny("DATA DIRECTORY")
+	if (!body && $0 ~ /^CREATE TABLE /) t++
+	if (!body && s ~ /^(INSERT|REPLACE)/) ins++
+}
+END { printf "T %d\nI %d\nE %d\n", t, ins, whole; if (x != "") print "X " x }'
+
+# Loads an RDB file into a redis server of its own: no port, no saving, its own folder.
+# It needs as much memory as the live one, so that is looked at first.
+# args: folder  in|have  KB for the file  checked|unchecked
+BK_RD_SH='d=$1
+if [ "$2" = in ]; then
+	mkdir -m 700 "$d" || { echo "skip cannot make $d"; exit 0; }
+	n=$(df -kP "$d" | awk "NR == 2 { print \$4 }")
+	[ "${n:-0}" -gt "$3" ] || { echo "skip not enough space in the container"; exit 0; }
+	cat >"$d/dump.rdb" || { echo "skip cannot write the copy"; exit 0; }
+fi
+cd "$d" || { echo "skip cannot enter $d"; exit 0; }
+S=$(command -v redis-server || command -v valkey-server) && K=$(command -v redis-check-rdb || command -v valkey-check-rdb) &&
+	C=$(command -v redis-cli || command -v valkey-cli) || { echo "skip redis-server and redis-check-rdb are needed"; exit 0; }
+"$K" dump.rdb >check 2>&1 || {
+	case $(cat check) in
+	*"RDB format version"* | *odule*) w=skip ;;
+	*) w=bad ;;
+	esac
+	echo "$w redis-check-rdb: $(grep -v -e "^\[info\]" -e "AUX FIELD" -e "^\[additional" -e "^--- " check | tail -n 1)"
+	exit 0
+}
+want=$(awk "/keys read/ { a = \$2 } /already expired/ { b = \$2 } END { print a - b }" check)
+ttl=$(awk "/^.info. [0-9]+ expires/ { print \$2 }" check)
+[ "${want:-0}" -gt 0 ] || { echo "skip nothing to prove: the snapshot holds no key"; exit 0; }
+if [ "$4" != unchecked ]; then
+	use=$(sed -n "s/.*used-mem = .\([0-9]*\).*/\1/p" check)
+	mem=$(awk "/^MemAvailable:/ { print \$2 }" /proc/meminfo 2>/dev/null)
+	[ -n "$use" ] && [ -n "$mem" ] || { echo "skip cannot tell how much memory is free (drill_space=unchecked loads it anyway)"; exit 0; }
+	[ "$mem" -gt $((use / 512 + 65536)) ] || { echo "skip not enough free memory for a second server: $((mem / 1024)) MB free, the data uses $((use / 1048576)) MB"; exit 0; }
+fi
+"$S" --port 0 --unixsocket s --unixsocketperm 700 --dir . --dbfilename dump.rdb --save "" --appendonly no --daemonize no >log 2>&1 &
+p=$!
+trap "kill -9 $p 2>/dev/null; exit 1" TERM INT HUP
+i=0 r=""
+while [ $i -lt 1800 ] && kill -0 $p 2>/dev/null; do
+	r=$("$C" -s s ping 2>/dev/null)
+	[ "$r" = PONG ] && break
+	i=$((i + 1))
+	sleep 1
+done
+if [ "$r" = PONG ]; then
+	got=$("$C" -s s info keyspace | tr -d "\r" | sed -n "s/^db[0-9]*:keys=\([0-9]*\).*/\1/p" | awk "{ n += \$1 } END { print n + 0 }")
+	if [ "$got" -gt 0 ] && [ $((got + ${ttl:-0})) -ge "$want" ]; then # a key may run out while it loads
+		echo "ok loaded into a server of its own, $got keys"
+	else echo "bad only $got of $want keys were loaded"; fi
+else
+	case $(cat log) in *odule* | *"emory"*) w=skip ;; *) w=bad ;; esac
+	echo "$w redis did not load it: $(tail -n 1 log)"
+fi
+kill $p 2>/dev/null
+wait $p 2>/dev/null
+exit 0'
+
+dr_do() { # cmd... : run it so that a signal is answered at once ; output in $DR_T.out / .err
+	local rc
+	set -m # a group of its own: what it starts ends with it
+	"$@" >"$DR_T.out" 2>"$DR_T.err" </dev/null &
+	DR_PID=$!
+	set +m
+	wait "$DR_PID"
+	rc=$?
+	DR_PID=""
+	return "$rc"
+}
+
+dr_out() { # -> DRO, the first line dr_do printed
+	DRO=""
+	IFS= read -r DRO <"$DR_T.out" || true
+	DRO=${DRO%$'\r'}
+}
+
+dr_kill() { # end the command dr_do runs, with all it started, and wait for that
+	local i
+	[[ -n ${DR_PID:-} ]] || return 0
+	kill -TERM -- "-$DR_PID" 2>/dev/null
+	for ((i = 0; i < 10; i++)); do
+		kill -0 -- "-$DR_PID" 2>/dev/null || break
+		sleep 1
+	done
+	kill -KILL -- "-$DR_PID" 2>/dev/null
+	DR_PID=""
+	return 0
+}
+
+dr_say() { # ok|bad|skip text -> DR_RES DR_MSG ; 1 unless ok
+	DR_RES=$1 DR_MSG=${2//[[:cntrl:]]/ }
+	[[ $1 == ok ]]
+}
+
+dr_err() { # what-failed : the last command's error, as "bad", or "skip" when it is not about the snapshot
+	local l last="" first="" w=bad
+	while IFS= read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		[[ -n $l && $l != *"Using a password"* ]] || continue
+		[[ -z $first && $l == *[Ee][Rr][Rr][Oo][Rr]* ]] && first=$l
+		last=$l
+	done <"$DR_T.err"
+	l=${first:-$last}
+	case $(head -c 20000 "$DR_T.err" 2>/dev/null) in
+	*"No space left"* | *"could not extend file"* | *"is full"* | *"rrcode: 28"* | *[Aa]"ccess denied"* | *"ermission denied"* | *"must be owner"* | *"must be superuser"* | \
+		*"command denied"* | *"nrecognized option"* | *"llegal option"* | *"nvalid option"* | *"unknown option"* | *"unsupported version"* | *"is not available"* | \
+		*"onnection refused"* | *"annot connect"* | *"t connect to"* | *"could not connect"* | *"gone away"* | *"terminating connection"* | *"ost connection"* | \
+		*"server closed the connection"* | *"o such container"* | *"is not running"* | *"Docker daemon"* | *"docker daemon"* | *"onnection reset"* | *"error during connect"* | *"no such module"* | *"no such collation"*) w=skip ;;
+	esac
+	dr_say "$w" "$1${l:+: ${l:0:300}}"
+}
+
+dr_pg() { # program db args... : a postgres client of the job's server, connected to db
+	local p=$1 d=$2
+	local -a c=()
+	shift 2
+	[[ $p == psql ]] && c=(-X -q -A -t -v ON_ERROR_STOP=1)
+	if [[ -n $BD_DOCKER ]]; then
+		bk_dk exec -i -e "PGAPPNAME=$DR_NAME" -e PGCONNECT_TIMEOUT=10 "$BD_DOCKER" sh -c "$BK_DRAIN" sh "$p" -U "${BD_USER:-postgres}" -d "$d" ${c[@]+"${c[@]}"} "$@"
+		return $? # in a signal handler a bare return gives the status from before the signal
+	fi
+	[[ -n $BD_HOST ]] && c+=(-h "$BD_HOST")
+	[[ -n $BD_PORT ]] && c+=(-p "$BD_PORT")
+	[[ -n $BD_USER ]] && c+=(-U "$BD_USER")
+	PGAPPNAME=$DR_NAME PGCONNECT_TIMEOUT=10 "$p" -w -d "$d" ${c[@]+"${c[@]}"} "$@"
+}
+
+dr_my() { # db args... : the mysql client of the job's server ; db "" = none
+	local d=$1 m
+	local -a c=()
+	shift
+	if [[ -n $BD_DOCKER ]]; then
+		bk_dk exec -i "$BD_DOCKER" sh -c "$BK_MY_SH" sh "${BD_USER:-root}" --connect-timeout=10 -A -N -B "$@" ${d:+"$d"}
+		return $?
+	fi
+	m=$(command -v mysql 2>/dev/null || command -v mariadb 2>/dev/null)
+	[[ -n $BD_HOST ]] && c+=(-h "$BD_HOST")
+	[[ -n $BD_PORT ]] && c+=(-P "$BD_PORT")
+	[[ -n $BD_USER ]] && c+=(-u "$BD_USER")
+	"$m" ${c[@]+"${c[@]}"} --connect-timeout=10 -A -N -B "$@" ${d:+"$d"}
+}
+
+dr_pg_load() { dr_pg pg_restore "$DR_NAME" --exit-on-error --no-owner --no-privileges --no-comments --no-security-labels --no-publications --no-subscriptions --no-tablespaces <"$1"; }
+dr_my_load() { gzip -dc "$1" | dr_my "$DR_NAME" --binary-mode; }
+dr_my_look() { gzip -dc "$1" | LC_ALL=C awk "$BK_MY_AWK"; }
+dr_cksum() { cksum <"$1"; }
+dr_toc() { if [[ -n $BD_DOCKER ]]; then bk_dk exec -i "$BD_DOCKER" sh -c "$BK_DRAIN" sh pg_restore -l <"$1"; else pg_restore -l "$1"; fi; }
+dr_untar() { gzip -dc "$1" | tar -xof - -C "$2"; }
+dr_unzip() { gzip -dc "$1" >"$2"; }
+dr_bytes() { # file : the size it unpacks to ; fails when gzip does
+	local -a p
+	gzip -dc "$1" | wc -c
+	p=("${PIPESTATUS[@]}")
+	return "${p[0]}"
+}
+# The names, and the lines they take: a name may hold a line break, which GNU tar
+# lists escaped and busybox tar as it is. Without the folder itself.
+dr_count() { cd -- "$1" && echo "$(($(find . -exec sh -c 'for f do echo; done' sh {} + | wc -l) - 1)) $(($(find . | wc -l) - 1))"; }
+dr_files() { cd -- "$1" && find . -type f | wc -l; }
+dr_sqlite() { # folder sql : no ~/.sqliterc, which could open another file
+	cd -- "$1" && HOME="$1" XDG_CONFIG_HOME="$1" sqlite3 -batch -readonly copy.sqlite "$2"
+}
+dr_redis_dk() { # image file name KB : a container of the live one's image, without a network
+	bk_dk run --rm -i --network none --name "$3" --entrypoint sh "$1" -c "$BK_RD_SH" sh "/tmp/$3" in "$4" "$DR_ANY" < <(gzip -dc "$2")
+}
+
+dr_room() { # KB needed, free KB (or ""), where : 1 + skip when it does not fit or nobody can tell
+	local need=$(($1 + DR_MARGIN)) a
+	if [[ ! $2 =~ ^[0-9]+$ ]]; then
+		[[ $DR_ANY == unchecked ]] && return 0
+		dr_say skip "cannot tell how much space is free $3 (drill_space=unchecked restores anyway)"
+		return 1
+	fi
+	(($2 >= need)) && return 0
+	bk_kbh "$2"
+	a=$BKH
+	bk_kbh "$need"
+	dr_say skip "not enough space $3: $a free, about $BKH needed"
+}
+
+dr_note() { # kind : write down what is about to be made ; 1 when that cannot be written
+	printf '%s|%s|%s|%s\n' "$1" "${DR_DIR:-$DR_NAME}" "$DR_SRC" "${BD_USER:-}" >"$DR_JRN" 2>/dev/null && return 0
+	dr_say skip "cannot write $DR_JRN"
+}
+
+dr_mkdir() { # the scratch folder, beside the snapshots -> DR_DIR
+	DR_DIR="$DR_DEST/.$DR_NAME"
+	[[ ! -e $DR_DIR && ! -L $DR_DIR ]] || {
+		dr_say skip "$DR_DIR exists already"
+		return 1
+	}
+	dr_note dir || return 1
+	(umask 077 && mkdir -- "$DR_DIR") 2>"$DR_T.err" || {
+		dr_err "cannot make a scratch folder"
+		DR_RES=skip
+		return 1
+	}
+}
+
+dr_drop() { # remove what $DR_JRN names, and only that ; 1 = DR_LEFT is still there
+	local kind name src user type i l
+	DR_LEFT=""
+	[[ -e $DR_JRN ]] || return 0
+	IFS='|' read -r kind name src user <"$DR_JRN" || true
+	DR_LEFT=${name:-$DR_JRN}
+	case $kind in
+	dir)
+		[[ ${name##*/.} =~ $BK_DR_NAME && $name == /* && ! -L $name ]] || return 1
+		if [[ -d $name ]]; then
+			chmod -R u+rwX "$name" 2>/dev/null # a folder that was read-only in the source
+			rm -rf -- "$name" 2>/dev/null
+		elif [[ ! -d ${name%/*} ]] || bk_mount_gone "$BK_ID" "$DR_DEST" "$DR_OPT"; then
+			return 1 # its disk is away, and it comes back with it
+		fi
+		[[ ! -e $name ]] || return 1
+		;;
+	redis)
+		[[ $name =~ $BK_DR_NAME ]] || return 1
+		l=$(bk_dk ps -a --filter "name=^/$name\$" --format '{{.Names}}' 2>/dev/null) || return 1
+		[[ $l != "$name" ]] || bk_dk rm -f -v "$name" >/dev/null 2>&1 || {
+			# --rm may have been faster
+			sleep 2
+			l=$(bk_dk ps -a --filter "name=^/$name\$" --format '{{.Names}}' 2>/dev/null) && [[ -z $l ]] || return 1
+		}
+		;;
+	postgres | mysql)
+		[[ $name =~ $BK_DR_NAME ]] || return 1
+		local BD_DOCKER BD_USER BD_HOST BD_PORT BD_DB DR_NAME=$name
+		bk_dbsrc "$src" "$kind"
+		BD_USER=$user
+		[[ $BD_DB != "$name" ]] || return 1
+		if [[ $kind == postgres ]]; then
+			# A CREATE DATABASE that was cut off may still run in the server: its
+			# connections carry the scratch name, end them and wait. Only our own: a role
+			# may not end an autovacuum worker, and DROP DATABASE does that itself.
+			for ((i = 0; i < 10; i++)); do
+				l=$(dr_pg psql "$DR_ADM" -c "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND usename = current_user AND (datname = '$name' OR application_name = '$name')" 2>/dev/null </dev/null) || return 1
+				[[ ${l%$'\r'} == 0 ]] && break
+				sleep 1
+			done
+			dr_pg psql "$DR_ADM" -c "DROP DATABASE IF EXISTS $name" >/dev/null 2>&1 </dev/null
+			l=$(dr_pg psql "$DR_ADM" -c "SELECT count(*) FROM pg_database WHERE datname = '$name'" 2>/dev/null </dev/null)
+		else
+			for i in $(dr_my "" -e "SELECT id FROM information_schema.processlist WHERE db = '$name'" 2>/dev/null </dev/null | tr -dc '0-9\n'); do
+				dr_my "" -e "KILL $i" >/dev/null 2>&1 </dev/null
+			done
+			dr_my "" -e "DROP DATABASE IF EXISTS \`$name\`" >/dev/null 2>&1 </dev/null
+			l=$(dr_my "" -e "SELECT count(*) FROM information_schema.schemata WHERE schema_name = '$name'" 2>/dev/null </dev/null)
+		fi
+		[[ ${l%$'\r'} == 0 ]] || return 1
+		;;
+	*) return 1 ;;
+	esac
+	rm -f -- "$DR_JRN"
+	DR_LEFT=""
+}
+
+dr_free_at() { # folder on the database server -> BFREE, "" when it cannot be seen from here
+	BFREE=""
+	[[ $1 == /?* ]] || return 0
+	if [[ -n $BD_DOCKER ]]; then
+		bk_df_read <<<"$(bk_dk exec "$BD_DOCKER" df -kP "$1" 2>/dev/null)"
+	else
+		case $BD_HOST in "" | localhost | 127.* | ::1 | /*) [[ -d $1 ]] && bk_free "$1" ;; esac
+	fi
+	return 0
+}
+
+dr_rows() { # cmd... : the job's own query on the scratch copy
+	local t=$1
+	shift
+	if [[ -z $DC_SQL ]]; then
+		dr_say ok "$t (no row count: drill_query is not set)"
+		return
+	fi
+	dr_do "$@" || {
+		dr_err "$t, but the row-count query failed"
+		[[ $DR_RES == skip ]] || DR_RES=bad
+		return 1
+	}
+	dr_out
+	if [[ $DRO =~ ^[0-9]{1,18}$ ]] && ((10#$DRO > 0)); then
+		dr_say ok "$t, the query counts $DRO"
+	else dr_say bad "$t, but the row-count query gives \"${DRO:0:40}\""; fi
+}
+
+dr_folder() { # snapshot
+	local need n
+	if [[ -d $1 ]]; then
+		dr_do du -sk "$1"
+		dr_out
+		need=${DRO%%[!0-9]*}
+	else
+		dr_do dr_bytes "$1" || {
+			dr_say bad "gzip cannot unpack the archive to its end"
+			return
+		}
+		dr_out
+		need=${DRO//[!0-9]/}
+		need=$((${need:-0} / 1024 + ${BMF_FILES:-0} * 4))
+	fi
+	bk_free "$DR_DEST"
+	dr_room "${need:-0}" "$BFREE" "in $DR_DEST" && dr_mkdir || return
+	if [[ -d $1 ]]; then
+		dr_do cp -RP "$1/." "$DR_DIR" || {
+			dr_err "not every file can be read back"
+			return
+		}
+		dr_do dr_files "$DR_DIR"
+		dr_out
+		n=${DRO//[!0-9]/}
+	else
+		dr_do dr_untar "$1" "$DR_DIR" || {
+			dr_err "tar cannot restore it"
+			return
+		}
+		dr_do dr_count "$DR_DIR"
+		dr_out
+		n=${DRO%% *}
+		[[ ${DRO#* } != "$BMF_FILES" ]] || n=$BMF_FILES
+	fi
+	if [[ $n != "$BMF_FILES" ]]; then
+		dr_say bad "${n:-0} entries were restored, the manifest has $BMF_FILES"
+		return
+	fi
+	dr_do dr_files "$DR_DIR"
+	dr_out
+	if ((${DRO//[!0-9]/} == 0)); then
+		dr_say skip "nothing to prove: the snapshot holds no file"
+	elif [[ -d $1 ]]; then
+		dr_say ok "restored, all $n file(s) there (a folder snapshot has no checksums to compare)"
+	else dr_say ok "restored, all $n entries there"; fi
+}
+
+dr_lite() { # snapshot
+	local need n
+	command -v sqlite3 >/dev/null 2>&1 || {
+		dr_say skip "sqlite3 is not installed"
+		return
+	}
+	dr_do dr_bytes "$1" || {
+		dr_say bad "gzip cannot unpack the copy to its end"
+		return
+	}
+	dr_out
+	need=${DRO//[!0-9]/}
+	bk_free "$DR_DEST"
+	dr_room $((${need:-0} / 1024)) "$BFREE" "in $DR_DEST" && dr_mkdir || return
+	dr_do dr_unzip "$1" "$DR_DIR/copy.sqlite" || {
+		dr_err "cannot unpack it"
+		return
+	}
+	dr_do dr_sqlite "$DR_DIR" "PRAGMA integrity_check" || {
+		dr_err "sqlite cannot read it"
+		return
+	}
+	dr_out
+	[[ $DRO == ok ]] || {
+		dr_say bad "integrity_check: ${DRO:0:200}"
+		return
+	}
+	dr_do dr_sqlite "$DR_DIR" "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+	dr_out
+	n=$DRO
+	if [[ ! $n =~ ^[1-9][0-9]*$ ]]; then
+		dr_say skip "nothing to prove: the snapshot holds no table"
+		return
+	fi
+	dr_rows "restored, integrity_check ok, $n table(s)" dr_sqlite "$DR_DIR" "$DC_SQL"
+}
+
+dr_postgres() { # snapshot
+	local q="'" live need dir like tables n ext
+	local rel="FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'"
+	if [[ -z $BD_DOCKER ]] && ! { command -v psql && command -v pg_restore; } >/dev/null 2>&1; then
+		dr_say skip "psql and pg_restore are not installed"
+		return
+	fi
+	dr_do dr_toc "$1" || {
+		dr_err "pg_restore cannot read the dump"
+		return
+	}
+	# Code in these can act outside the database it is loaded into.
+	ext=$(LC_ALL=C awk '/^[0-9]+; [0-9]+ [0-9]+ (EXTENSION|PROCEDURAL LANGUAGE) - / { n = ($4 == "EXTENSION") ? $6 : $7; if (n ~ /^(dblink|[a-z0-9_]*_fdw|pg_cron|pg_background|pg_net|http|plpython[23]?u|plperlu|pltclu|plsh|pljavau?|pglogical.*|citus.*|timescaledb.*|aws_.*)$/) { print n; exit } }' "$DR_T.out")
+	tables=$(LC_ALL=C awk '/^[0-9]+; [0-9]+ [0-9]+ TABLE / && $5 != "DATA" && $5 != "ATTACH" { n++ } END { print n + 0 }' "$DR_T.out")
+	if [[ -n $ext ]]; then
+		dr_say skip "the dump uses $ext, which can act outside a scratch database while it is restored"
+		return
+	elif [[ $tables == 0 ]]; then
+		dr_say skip "nothing to prove: the dump holds no table"
+		return
+	fi
+	live=${BD_DB//$q/$q$q}
+	DR_ADM=postgres
+	dr_do dr_pg psql postgres -c "SELECT 1" || {
+		DR_ADM=$BD_DB # a server without a database "postgres": create it from the job's own
+		dr_do dr_pg psql "$DR_ADM" -c "SELECT 1" || {
+			dr_err "cannot log in to the server"
+			DR_RES=skip
+			return
+		}
+	}
+	# What the live one is like; nothing is written there.
+	dr_do dr_pg psql "$DR_ADM" -c "SELECT pg_database_size(oid) / 1024 || ' ' || format('ENCODING %L LC_COLLATE %L LC_CTYPE %L', pg_encoding_to_char(encoding), datcollate, datctype) FROM pg_database WHERE datname = '$live'"
+	dr_out
+	need=${DRO%% *} like=${DRO#* }
+	if [[ ! $need =~ ^[0-9]+$ ]]; then # the live one is gone: a dump is packed, about 10:1 at most
+		read -r need _ <<<"$(du -sk "$1" 2>/dev/null)"
+		need=$((${need:-0} * 10)) like=""
+	fi
+	dr_do dr_pg psql "$DR_ADM" -c "SELECT current_setting('data_directory')"
+	dr_out
+	dr_free_at "$DRO"
+	# Twice: the tables, and the write-ahead log of filling them.
+	dr_room $((need * 2)) "$BFREE" "on the database server" && dr_note postgres || return
+	dr_do dr_pg psql "$DR_ADM" -c "CREATE DATABASE $DR_NAME TEMPLATE template0 $like" || {
+		dr_err "cannot make a scratch database"
+		DR_RES=skip
+		return
+	}
+	dr_do dr_pg psql "$DR_NAME" -c "SELECT current_database() || ' ' || (SELECT count(*) $rel)"
+	dr_out
+	[[ $DRO == "$DR_NAME 0" ]] || {
+		dr_say skip "not connected to the empty scratch database (got \"${DRO:0:60}\"): nothing was restored"
+		return
+	}
+	dr_do dr_pg_load "$1" || {
+		dr_err "pg_restore failed"
+		return
+	}
+	dr_do dr_pg psql "$DR_NAME" -c "SELECT count(*) || ' ' || count(*) FILTER (WHERE c.relkind = 'r' AND pg_relation_size(c.oid) > 0) $rel AND c.relkind IN ('r', 'p')"
+	dr_out
+	n=${DRO%% *}
+	if [[ ! $n =~ ^[0-9]+$ ]] || ((n < tables)); then
+		dr_say bad "${n:-0} tables were restored, the dump lists $tables"
+		return
+	elif [[ ${DRO#* } == 0 ]]; then
+		dr_say skip "nothing to prove: $n tables were restored and all are empty"
+		return
+	fi
+	# Three statements in one session: the query cannot write, not even here.
+	dr_rows "restored, $n table(s)" dr_pg psql "$DR_NAME" -c "SET statement_timeout = '30min'" -c "SET default_transaction_read_only = on" -c "$DC_SQL"
+}
+
+dr_mysql() { # snapshot
+	local q="'" live need like="" tables ins why whole n l
+	if [[ -z $BD_DOCKER ]] && ! { command -v mysql || command -v mariadb; } >/dev/null 2>&1; then
+		dr_say skip "the mysql client is not installed"
+		return
+	fi
+	dr_do dr_bytes "$1" || {
+		dr_say bad "gzip cannot unpack the dump to its end"
+		return
+	}
+	dr_do dr_my_look "$1"
+	while read -r n l; do case $n in T) tables=$l ;; I) ins=$l ;; E) whole=$l ;; X) why=$l ;; esac done <"$DR_T.out"
+	if [[ -n ${why:-} ]]; then
+		dr_say skip "the dump reaches past its own database: $why"
+		[[ $why == *GTID_PURGED* ]] && DR_MSG+=" (set-gtid-purged=OFF under [mysqldump] in my.cnf leaves it out)"
+		return 1
+	elif [[ ${whole:-0} != 1 ]]; then
+		dr_say bad "the dump has no \"Dump completed\" line: it was cut short"
+		return
+	elif [[ ! ${tables:-} =~ ^[1-9] || ! ${ins:-} =~ ^[1-9] ]]; then
+		dr_say skip "nothing to prove: the dump holds ${tables:-no} tables and ${ins:-no} rows"
+		return
+	fi
+	l=" ${DC_SQL//[\` ]/ }"
+	shopt -s nocasematch
+	[[ ${l// ./.} == *[!a-z0-9_\$]"$BD_DB."* || ${l// ./.} == *[!a-z0-9_\$]"$BD_DB ."* ]] && why=1
+	shopt -u nocasematch
+	if [[ -n ${why:-} ]]; then
+		dr_say skip "drill_query names the live database $BD_DB, so it would count there: leave the name out"
+		return
+	fi
+	live=${BD_DB//$q/$q$q}
+	dr_do dr_my "" -e "SELECT @@datadir" || {
+		dr_err "cannot log in to the server"
+		DR_RES=skip
+		return
+	}
+	dr_out
+	dr_free_at "$DRO"
+	dr_do dr_my "" -e "SELECT ceil(coalesce(sum(data_length + index_length), 0) / 1024) FROM information_schema.tables WHERE table_schema = '$live'"
+	dr_out
+	need=$DRO
+	dr_do dr_bytes "$1"
+	dr_out
+	l=$((${DRO//[!0-9]/} / 1024)) # the live one may be empty or gone: never less than the text
+	[[ $need =~ ^[0-9]{1,15}$ ]] && ((need > l)) || need=$l
+	dr_room $((need * 2)) "$BFREE" "on the database server" || return
+	dr_do dr_my "" -e "SELECT concat(default_character_set_name, ' ', default_collation_name) FROM information_schema.schemata WHERE schema_name = '$live'"
+	dr_out
+	[[ $DRO =~ ^([a-zA-Z0-9_]+)\ ([a-zA-Z0-9_]+)$ ]] && like="CHARACTER SET ${BASH_REMATCH[1]} COLLATE ${BASH_REMATCH[2]}"
+	dr_note mysql || return
+	# Without IF NOT EXISTS: one that is there already is refused by the server.
+	dr_do dr_my "" -e "CREATE DATABASE \`$DR_NAME\` $like" || {
+		dr_err "cannot make a scratch database"
+		DR_RES=skip
+		return
+	}
+	local cnt="SELECT concat(coalesce(database(), '-'), ' ', (SELECT count(*) FROM information_schema.tables WHERE table_schema = '$DR_NAME' AND table_type IN ('BASE TABLE', 'SYSTEM VERSIONED')))"
+	dr_do dr_my "$DR_NAME" -e "$cnt"
+	dr_out
+	[[ $DRO == "$DR_NAME 0" ]] || {
+		dr_say skip "not connected to the empty scratch database (got \"${DRO:0:60}\"): nothing was restored"
+		return
+	}
+	dr_do dr_my_load "$1" || {
+		dr_err "the dump does not load"
+		return
+	}
+	dr_do dr_my "$DR_NAME" -e "$cnt"
+	dr_out
+	n=${DRO#* }
+	[[ $n == "$tables" ]] || {
+		dr_say bad "${n:-0} tables were restored, the dump has $tables"
+		return
+	}
+	dr_rows "restored, $n table(s)" dr_my "$DR_NAME" -e "SET SESSION TRANSACTION READ ONLY; $DC_SQL"
+}
+
+dr_redis() { # snapshot
+	local need img
+	dr_do dr_bytes "$1" || {
+		dr_say bad "gzip cannot unpack the dump to its end"
+		return
+	}
+	dr_out
+	need=$((${DRO//[!0-9]/} / 1024))
+	if [[ -n $BD_DOCKER ]]; then
+		dr_do bk_dk inspect -f '{{.Image}}' "$BD_DOCKER" || {
+			dr_err "cannot look at the container"
+			DR_RES=skip
+			return
+		}
+		dr_out
+		img=$DRO
+		dr_note redis || return
+		dr_do dr_redis_dk "$img" "$1" "$DR_NAME" $((need + DR_MARGIN)) || {
+			dr_err "the scratch container ended early"
+			DR_RES=skip
+			return
+		}
+	else
+		bk_free "$DR_DEST"
+		dr_room "$need" "$BFREE" "in $DR_DEST" && dr_mkdir || return
+		dr_do dr_unzip "$1" "$DR_DIR/dump.rdb" || {
+			dr_err "cannot unpack it"
+			return
+		}
+		dr_do sh -c "$BK_RD_SH" sh "$DR_DIR" have 0 "$DR_ANY"
+	fi
+	dr_out
+	case $DRO in
+	"ok "* | "bad "* | "skip "*) dr_say "${DRO%% *}" "${DRO#* }" ;;
+	*) dr_say skip "no answer from the scratch redis server" ;;
+	esac
+}
+
+bk_drill_read() { # id -> DS_RES DS_AT DS_WHEN DS_SECS DS_SNAP DS_PASS (epoch, 0 = never) DS_PWHEN DS_MSG
+	DS_RES="" DS_AT=0 DS_WHEN="" DS_SECS="" DS_SNAP="" DS_PASS=0 DS_PWHEN="" DS_MSG=""
+	[[ -r $BK_STATE/$1.drill ]] || return 0
+	IFS='|' read -r DS_RES DS_AT DS_WHEN DS_SECS DS_SNAP DS_PASS DS_PWHEN DS_MSG <"$BK_STATE/$1.drill" || true
+	[[ $DS_AT =~ ^[0-9]{1,12}$ ]] || DS_AT=0
+	[[ $DS_PASS =~ ^[0-9]{1,12}$ ]] || DS_PASS=0
+}
+
+bk_drill_due() { # after bk_drill_conf and bk_drill_read: now -> 0 when the run that just ended should drill
+	((DC_DAYS > 0)) || return 1
+	((DS_AT > $1)) && return 0 # the clock went back
+	# Six hours early, so that a run at the same time each day is not a day late.
+	# After a failed or skipped drill: again, but not with every run of a busy job.
+	if [[ $DS_RES == ok ]]; then (($1 - DS_PASS >= DC_DAYS * 86400 - 21600)); else (($1 - DS_AT >= 64800)); fi
+}
+
+dr_write() { # id result text [seconds]
+	local m=${3//|/!} f="$BK_STATE/$1.drill"
+	printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$2" "$BK_EPOCH" "$BK_HUMAN" "${4:-0}" "${DR_SNAP##*/}" "$DS_PASS" "$DS_PWHEN" "$m" >"$f.part.$$" 2>/dev/null &&
+		mv -f -- "$f.part.$$" "$f"
+}
+
+dr_end() { # [text] : a signal, the time limit or the normal end: clean up, write the result
+	local secs st
+	trap '' INT TERM HUP
+	dr_kill
+	[[ -n ${DR_DOG:-} ]] && kill -TERM -- "-$DR_DOG" 2>/dev/null
+	DR_DOG=""
+	[[ -e $DR_T.late ]] && set -- "it took longer than $BK_DRILL_MIN minutes (BACKUP_DRILL_MIN)"
+	[[ -n ${1:-} ]] && dr_say skip "$1"
+	dr_drop || DR_MSG+="; $DR_LEFT could not be removed, the next drill tries again"
+	secs=$((${EPOCHSECONDS:-$(date +%s)} - BK_EPOCH))
+	# Only now: dr_drop still reports through DR_RES what the drill found.
+	[[ $DR_RES == ok ]] && DS_PASS=$BK_EPOCH DS_PWHEN=$BK_HUMAN
+	dr_write "$BK_ID" "$DR_RES" "$DR_MSG" "$secs"
+	case $DR_RES in ok) st="drill ok" ;; bad) st="drill failed" ;; *) st="not drilled" ;; esac
+	bk_log "$BK_ID" drill "$st: ${DR_SNAP##*/}: $DR_MSG (${secs}s)"
+	rm -f -- "$DR_T.out" "$DR_T.err" "$DR_T.late"
+	bk_unlock
+	trap - INT TERM HUP
+	printf '%s: %s: %s\n' "$BK_ID" "$st" "$DR_MSG"
+	case $DR_RES in ok) return 0 ;; bad) return 1 ;; esac
+	return 5
+}
+
+bk_drill() { # id -> 0 passed, 1 failed, 2 unknown job, 3 already running, 5 not drilled
+	local i type h n
+	bk_path_fix
+	BK_ID=$1
+	bk_load || {
+		printf '%s: cannot read %s\n' "$1" "$BK_JOBS"
+		return 2
+	}
+	bk_find "$1" || {
+		printf '%s: no such job in %s\n' "$1" "$BK_JOBS"
+		return 2
+	}
+	i=$BI type=${J_TYPE[$BI]}
+	[[ -z ${J_BAD[$i]} ]] || {
+		printf '%s: bad job line: %s\n' "$1" "${J_BAD[$i]}"
+		return 2
+	}
+	bk_stamp
+	bk_gate "restore the newest snapshot of $1 into a scratch copy and remove that" || {
+		bk_log "$1" skipped "drill: dry run or read-only mode"
+		return 5
+	}
+	mkdir -p -- "$BK_STATE" 2>/dev/null
+	# "~" cannot be in a job id: a lock of its own, the next backup does not wait for a drill.
+	bk_lock "$1~drill" || {
+		printf '%s: a drill is already running (pid %s)\n' "$1" "$BK_LOCKPID"
+		return 3
+	}
+	DR_PID="" DR_DOG="" DR_DIR="" DR_SNAP="" DR_ADM=postgres DR_LEFT=""
+	DR_DEST=${J_DEST[$i]} DR_SRC=${J_SRC[$i]} DR_OPT=${J_OPT[$i]}
+	DR_T="$BK_STATE/.drill.$1~$$" DR_JRN="$BK_STATE/$1.scratch"
+	dr_say skip "it did not get to an end"
+	bk_drill_read "$1"
+	trap 'bk_unlock' EXIT
+	trap 'i=130; [[ -e $DR_T.late ]] && i=5; dr_end "interrupted"; exit "$i"' INT TERM HUP
+	rm -f -- "$BK_STATE/.drill.$1~"* 2>/dev/null # "~": job a must not match job a.b
+	bk_drill_conf "${J_OPT[$i]}" "$type" "${J_RAW[$i]}"
+	bk_unc_load
+	if [[ -n $DC_ERR ]]; then
+		dr_end "a setting is not usable: $DC_ERR"
+		return
+	elif bk_blocked_sql "$DC_SQL"; then
+		dr_end "its drill_query came with an import and is not confirmed (toolbox backup --trust)"
+		return
+	elif bk_mount_gone "$1" "$DR_DEST" "${J_OPT[$i]}"; then
+		dr_end "the destination is not mounted: $BMG"
+		return
+	fi
+	# What an earlier drill left behind goes first, or nothing new is made.
+	if [[ -e $DR_JRN ]]; then
+		for DR_ADM in postgres ""; do
+			[[ -n $DR_ADM ]] || { bk_dbsrc "$DR_SRC" "$type" && DR_ADM=$BD_DB; }
+			dr_drop && break
+		done
+		[[ -z $DR_LEFT ]] || {
+			dr_end "$DR_LEFT of an earlier drill cannot be removed"
+			return
+		}
+	fi
+	bk_snaps "$1" "$DR_DEST"
+	((${#BS[@]})) || {
+		dr_end "there is no snapshot"
+		return
+	}
+	DR_SNAP=${BS[${#BS[@]} - 1]}
+	DR_ANY=checked
+	bk_seg "${J_OPT[$i]}" drill_space && DR_ANY=$BO
+	DR_MARGIN=$BK_MINFREE_MB
+	bk_opt "${J_OPT[$i]}" min_free && [[ $BO =~ ^[0-9]{1,9}$ ]] && DR_MARGIN=$((10#$BO))
+	DR_MARGIN=$((DR_MARGIN * 1024))
+	h=$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -dc '0-9a-f')
+	DR_NAME=toolbox_drill_$h
+	[[ $DR_NAME =~ $BK_DR_NAME ]] || {
+		dr_end "no random name for the scratch copy (/dev/urandom)"
+		return
+	}
+	dr_write "$1" started "started" # until the end is written: a drill that was killed
+	set -m
+	(
+		# In short steps: once the runner is gone its number may belong to somebody else.
+		for ((n = 0; n < BK_DRILL_MIN * 4; n++)); do
+			sleep 15
+			kill -0 $$ 2>/dev/null || exit 0
+		done
+		: >"$DR_T.late"
+		kill -TERM $$
+	) >/dev/null 2>&1 </dev/null &
+	DR_DOG=$!
+	set +m
+	bk_say "drill    ${DR_SNAP##*/} as $DR_NAME …"
+	# The manifest proves that this is the file the run wrote.
+	bk_mf_read "$DR_SNAP.manifest"
+	if [[ ! $BMF_FILES =~ ^[0-9]+$ || ($BMF_CK != *" "* && ! -d $DR_SNAP) ]]; then
+		dr_say skip "the snapshot has no manifest to compare with"
+	elif [[ ! -d $DR_SNAP ]] && dr_do dr_cksum "$DR_SNAP" && dr_out && [[ $DRO != "$BMF_CK" ]]; then
+		dr_say bad "the checksum differs from the manifest: the file changed or is damaged"
+	else
+		bk_dbsrc "$DR_SRC" "$type"
+		bk_opt "${J_OPT[$i]}" user && BD_USER=$BO
+		case $type in folder) dr_folder "$DR_SNAP" ;; sqlite) dr_lite "$DR_SNAP" ;; *) "dr_$type" "$DR_SNAP" ;; esac
+		# A failure of the server is none of the snapshot.
+		if [[ $DR_RES == bad ]]; then
+			case $type in
+			postgres) dr_do dr_pg psql "$DR_ADM" -c "SELECT 1" ;;
+			mysql) dr_do dr_my "" -e "SELECT 1" ;;
+			esac || dr_say skip "the server does not answer any more: $DR_MSG"
+		fi
+	fi
+	# Retention of a run that started meanwhile, or a disk that went away.
+	[[ $DR_RES != bad || -e $DR_SNAP ]] || dr_say skip "the snapshot was removed meanwhile"
+	dr_end
+}
+
+# What state/<id>.hist says about a job, and when its destination is full.
+# in:  J|job|keep|snapshots|mode|free KB|mount point|margin KB  and  H|job|a hist line
+# out: Z|job|smaller, steady, unknown or small|usual KB|usual seconds|durations, oldest first
+#      F|job|days until a run would be refused, empty = not within a year ; only with
+#      enough runs to say so
+# The forecast counts this tool's snapshots alone, all jobs on that mount point: each
+# adds one per run until "keep" is reached, then grows only as its snapshots do.
+# Enough = 5 like runs over 3 days; the growth is the middle slope between all pairs.
+BK_TREND_AWK='
+function med(a, n,  i, k, v) {
+	for (i = 2; i <= n; i++) { v = a[i]; for (k = i - 1; k > 0 && a[k] > v; k--) a[k + 1] = a[k]; a[k + 1] = v }
+	return n ? a[int(n / 2) + 1] : 0
+}
+function total(j, d,  c, s) { # KB of job j in d days
+	c = nsnap[j] + rate[j] * d
+	if (keep[j] > 0 && c > keep[j]) c = keep[j] > nsnap[j] ? keep[j] : nsnap[j]
+	s = size[j] + grow[j] * rate[j] * d
+	if (s < 0) s = 0
+	if (mode[j] == "rsync") return s + (c > 1 ? c - 1 : 0) * plus[j]
+	return c * s - grow[j] * c * (c - 1) / 2
+}
+BEGIN { FS = "|" }
+$1 == "J" { j = $2; job[++nj] = j; keep[j] = $3 + 0; nsnap[j] = $4 + 0; mode[j] = $5; free[j] = $6; mnt[j] = $7; marg[j] = $8 + 0; next }
+$1 == "H" && $3 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+$/ && $7 ~ /^[0-9]+$/ {
+	j = $2; i = ++n[j]
+	at[j, i] = $3; cf[j, i] = $4; kb[j, i] = $5 / 1024; ad[j, i] = $6 + 0; se[j, i] = $7 + 0; fl[j, i] = $9
+}
+END {
+	for (x = 1; x <= nj; x++) {
+		j = job[x]; m = n[j]
+		if (!m) continue
+		c = 0; h = ""
+		for (i = m; i > 0 && c < 30; i--) if (cf[j, i] == cf[j, m]) { c++; X[c] = at[j, i]; Y[c] = kb[j, i]; A[c] = ad[j, i]; D[c] = se[j, i]; h = se[j, i] " " h }
+		q = c < 9 ? c : 9
+		for (i = 1; i <= q; i++) a[i] = Y[i]
+		u = med(a, q)
+		for (i = 1; i <= q; i++) a[i] = D[i]
+		t = med(a, q)
+		f = fl[j, m]
+		printf "Z|%s|%s|%d|%d|%s\n", j, f == "1" ? "smaller" : f == "0" ? "steady" : f == "s" ? "small" : "unknown", u, t, h
+		if (c < 5 || X[1] - X[c] < 259200) continue
+		p = 0
+		for (i = 1; i < c; i++) for (k = i + 1; k <= c; k++) b[++p] = (Y[i] - Y[k]) / (k - i)
+		grow[j] = med(b, p)
+		rate[j] = (c - 1) * 86400 / (X[1] - X[c])
+		q = c < 3 ? c : 3
+		for (i = 1; i <= q; i++) a[i] = Y[i]
+		size[j] = med(a, q)
+		for (i = 1; i < c; i++) a[i] = A[i]
+		plus[j] = med(a, c - 1)
+		if (free[j] ~ /^[0-9]+$/ && mnt[j] != "") { ok[j] = 1; fr[mnt[j]] = free[j] }
+	}
+	for (x = 1; x <= nj; x++) if (job[x] in ok) printf "F|%s|\n", job[x]
+	for (d = 0; d <= 365; d++) {
+		for (v in fr) use[v] = 0
+		for (x = 1; x <= nj; x++) if ((j = job[x]) in ok) use[mnt[j]] += total(j, d) - total(j, 0)
+		for (x = 1; x <= nj; x++) if (((j = job[x]) in ok) && !(j in full)) {
+			s = size[j] + grow[j] * rate[j] * d
+			if (fr[mnt[j]] - use[mnt[j]] < s * 1.25 + marg[j]) { full[j] = 1; printf "F|%s|%d\n", j, d }
+		}
+	}
+}'
+
+bk_drill_state() { # job-index now ran(0|1) -> QC (g y r d, "" = no drill wanted and none done) QW (two words) QT (a sentence)
+	local id=${J_ID[$1]} d="" due last=0 n=$DC_DAYS
+	QC="" QW="" QT=""
+	if [[ -n $DC_ERR ]]; then
+		QC=y QW="bad setting" QT="a setting is not usable: $DC_ERR"
+		return
+	fi
+	bk_drill_read "$id"
+	if bk_running "$id~drill"; then
+		QC=y QW=running QT="the newest snapshot is being restored into a scratch copy"
+		return
+	fi
+	if ((DS_PASS > 0)); then
+		bk_ago $(($2 - DS_PASS))
+		d=", the last good one $BAGO"
+	fi
+	if [[ -e $BK_STATE/$id.scratch ]]; then
+		IFS='|' read -r _ last _ <"$BK_STATE/$id.scratch" || true
+		QC=y QW="left over" QT="a drill did not clean up: $last is still there, the next drill removes it$d"
+		return
+	fi
+	case $DS_RES in
+	"")
+		((n)) || return 0
+		QC=d QW="not yet" QT="no restore was tried yet"
+		(($3 == 0)) || QC=y
+		return
+		;;
+	bad) QC=r QW=failed QT="$DS_SNAP does not restore ($DS_WHEN): $DS_MSG$d" ;;
+	ok)
+		bk_ago $(($2 - DS_PASS))
+		QC=g QW="ok ${BAGO% ago}" QT="$DS_SNAP: $DS_MSG"
+		[[ $BAGO == "just now" ]] && QW="ok now"
+		((n)) || return 0
+		# Late once the run that should have drilled is over, or after a second round
+		# without any run.
+		due=$((DS_PASS + n * 86400 - 21600))
+		[[ -r $BK_STATE/$id.last ]] && IFS='|' read -r _ last _ <"$BK_STATE/$id.last"
+		[[ $last =~ ^[0-9]{1,12}$ ]] || last=0
+		if (($2 - DS_PASS > (2 * n + 1) * 86400 || ($2 - DS_PASS > (n + 1) * 86400 && last >= due))); then
+			QC=y QW=overdue QT="the last restore drill was $BAGO, every $n day(s) is asked for"
+		fi
+		;;
+	started) QC=y QW=interrupted QT="the drill of $DS_WHEN did not get to an end$d" ;;
+	*) QC=y QW="not drilled" QT="$DS_MSG ($DS_WHEN)$d" ;;
+	esac
+}
+
 # --- Scan (background; also --list) -------------------------------------------
 scan_job() {
 	local i n y mo d h mi ep now_min line id t snaps tags=" " be=none p kb want
-	local a1 a2 a3 a4 a5
-	local -a all=()
+	local a1 a2 a3 a4 a5 trend=""
+	local -a all=() nsn=()
 	bk_load || {
 		printf 'E|cannot read %s\n' "$BK_JOBS"
 		return 0
@@ -1386,12 +2482,28 @@ EOF
 			}
 			printf 'T|%s|%s|%s|%s|%s|%s|%s|%s\n' "$i" "$lrc" "$lh" "$t" "$ld" "$lk" "$la" "$lm"
 		fi
+		# The drill: what it found, or why there is none.
+		if [[ -z ${J_BAD[$i]} ]]; then
+			bk_drill_conf "${J_OPT[$i]}" "${J_TYPE[$i]}" "${J_RAW[$i]}"
+			a1=0
+			[[ -r $BK_STATE/$id.last ]] && a1=1
+			if ((DC_DAYS)) && bk_blocked_sql "$DC_SQL"; then
+				QC=y QW="not drilled" QT="its drill_query came with an import and is not confirmed (--trust)"
+			else bk_drill_state "$i" "$ep" "$a1"; fi
+			[[ -z $QC ]] || printf 'Q|%s|%s|%s|%s|%s\n' "$i" "$QC" "$DC_DAYS" "$QW" "${QT//|/!}"
+			if bk_mount_gone "$id" "${J_DEST[$i]}" "${J_OPT[$i]}"; then
+				# With a "pre" hook the disk may be mounted for the run only.
+				bk_opt "${J_OPT[$i]}" pre && [[ -n $BO ]] && BO=pre
+				printf 'M|%s|%s|%s\n' "$i" "$BO" "$BMG"
+			fi
+		fi
 		# Running now?
 		bk_running "$id" && printf 'K|%s|%s\n' "$i" "$BK_LOCKPID"
 		prog_step
 		# Snapshots.
 		[[ -z ${J_BAD[$i]} ]] || continue
 		bk_snaps "$id" "${J_DEST[$i]}"
+		nsn[i]=${#BS[@]}
 		for snaps in ${BS[@]+"${BS[@]}"}; do all+=("$i|$snaps"); done
 		dests+=("${J_DEST[$i]}")
 	done
@@ -1407,7 +2519,14 @@ EOF
 		done
 		bk_free "$q"
 		printf 'D|%s|%s\n' "$i" "$BFREE"
+		[[ -r $BK_STATE/${J_ID[$i]}.hist ]] || continue
+		a1=$BK_MINFREE_MB a2=tar
+		bk_opt "${J_OPT[$i]}" min_free && [[ $BO =~ ^[0-9]{1,9}$ ]] && a1=$((10#$BO))
+		bk_opt "${J_OPT[$i]}" mode && [[ $BO == rsync ]] && a2=rsync
+		trend+="J|$i|${J_KEEP[$i]}|${nsn[i]:-0}|$a2|$BFREE|$BMNT|$((a1 * 1024))"$'\n'
+		trend+=$(tail -n 200 "$BK_STATE/${J_ID[$i]}.hist" 2>/dev/null | sed "s/^/H|$i|/")$'\n'
 	done
+	[[ -z $trend ]] || printf '%s' "$trend" | LC_ALL=C awk "$BK_TREND_AWK"
 	local du_out="" e
 	local -a paths=()
 	for e in ${all[@]+"${all[@]}"}; do paths+=("${e#*|}"); done
@@ -1459,6 +2578,7 @@ scan_apply() { # stdin: scan_job output (fork-free)
 	J_LINE=() J_RAW=() J_ID=() J_TYPE=() J_SRC=() J_DEST=() J_SCHED=() J_KEEP=() J_EXCL=() J_OPT=() J_BAD=()
 	J_FREE=() J_RC=() J_WHEN=() J_AGO=() J_DUR=() J_LKB=() J_LARCH=() J_LMSG=() J_PID=()
 	J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=() J_STRIP=() J_HIST=() J_UNC=()
+	J_QC=() J_QN=() J_QW=() J_QT=() J_MNT=() J_MPRE=() J_TR=() J_UKB=() J_USEC=() J_DHIST=() J_FULL=() J_FC=()
 	P_JOB=() P_PATH=() P_KB=() P_FILES=() P_VER=() P_VMSG=()
 	G_WHEN=() G_ID=() G_ST=() G_MSG=()
 	JOBS_ERR=""
@@ -1476,8 +2596,14 @@ scan_apply() { # stdin: scan_job output (fork-free)
 			J_FREE+=("") J_RC+=("") J_WHEN+=("") J_AGO+=("") J_DUR+=("") J_LKB+=("") J_LARCH+=("") J_LMSG+=("")
 			J_PID+=("") J_WORDS+=("") J_NEXT+=("") J_INST+=("na") J_ISCHED+=("") J_NSNAP+=(0) J_TOT+=(0)
 			J_STRIP+=("") J_HIST+=("") J_UNC+=("")
+			J_QC+=("") J_QN+=("") J_QW+=("") J_QT+=("") J_MNT+=("") J_MPRE+=("")
+			J_TR+=("") J_UKB+=("") J_USEC+=("") J_DHIST+=("") J_FULL+=("") J_FC+=("")
 			;;
 		H) J_UNC[${rest%%|*}]=${rest#*|} ;;
+		Q) IFS='|' read -r a b c d e <<<"$rest" && J_QC[a]=$b J_QN[a]=$c J_QW[a]=$d J_QT[a]=$e ;;
+		M) IFS='|' read -r a b c <<<"$rest" && J_MNT[a]=$c J_MPRE[a]=$b ;;
+		Z) IFS='|' read -r a b c d e <<<"$rest" && J_TR[a]=$b J_UKB[a]=$c J_USEC[a]=$d J_DHIST[a]=$e ;;
+		F) IFS='|' read -r a b <<<"$rest" && J_FULL[a]=$b J_FC[a]=1 ;;
 		X)
 			IFS='|' read -r a b c <<<"$rest"
 			J_WORDS[a]=$b J_NEXT[a]=$c
@@ -1550,17 +2676,17 @@ ver_code() { # verify state -> VC / VS
 }
 
 # --- Non-interactive tables (no lib/tui.sh) ---------------------------------------
-cli_verb() { # run|verify job [snapshot] : (act_cli, lib/tui.sh)
+cli_verb() { # run|verify|drill job [snapshot] : (act_cli, lib/tui.sh)
 	local rc
 	BK_VERB=1
-	if [[ $1 == run ]]; then bk_run "$2"; else bk_verify "$2" "${3:-}"; fi
+	case $1 in run) bk_run "$2" ;; drill) bk_drill "$2" ;; *) bk_verify "$2" "${3:-}" ;; esac
 	rc=$?
 	((GATE_HIT)) && rc=0
 	cli_done "$rc"
 }
 
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
-	local i k n late now due vs newest
+	local i k n late now due vs newest full more
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
 		printf 'backup: --check needs lib/check.sh from the toolbox\n' >&2
 		return 3
@@ -1571,6 +2697,8 @@ $(scan_job)
 EOF
 	ck_num BACKUP_LATE 60
 	late=$CK_N
+	ck_num BACKUP_FULL_DAYS 14
+	full=$CK_N
 	if [[ -n $JOBS_ERR ]]; then
 		ck_add unknown - "$JOBS_ERR"
 		ck_end
@@ -1588,6 +2716,27 @@ EOF
 		if [[ -n ${J_UNC[$i]} ]]; then
 			ck_add crit "$n" "does not run: imported and not confirmed: ${J_UNC[$i]} (backup --trust)"
 			continue
+		fi
+		# Beside what the runs say: these never hide behind one of the findings below.
+		more=0
+		if [[ -n ${J_MNT[$i]} && ${J_MPRE[$i]} != pre && ${J_LMSG[$i]} != "destination not mounted"* ]]; then
+			ck_add crit "$n" "the destination is not mounted: ${J_MNT[$i]} (runs are refused until it is)"
+			more=1
+		fi
+		case ${J_QC[$i]} in
+		r) ck_add crit "$n" "restore drill, ${J_QW[$i]}: ${J_QT[$i]}" && more=1 ;;
+		y)
+			if [[ ${J_QW[$i]} != running ]] && { ((J_QN[i] > 0)) || [[ ${J_QW[$i]} == "bad setting" || ${J_QW[$i]} == "left over" ]]; }; then
+				ck_add warn "$n" "restore drill, ${J_QW[$i]}: ${J_QT[$i]}"
+				more=1
+			fi
+			;;
+		esac
+		if [[ -n ${J_FULL[$i]} ]] && ((J_FULL[i] <= full)); then
+			if ((J_FULL[i] == 0)); then
+				ck_add warn "$n" "the destination has no room for the next run"
+			else ck_add warn "$n" "the destination is full in about ${J_FULL[$i]} day(s) at this growth"; fi
+			more=1
 		fi
 		case $JS in
 		failed)
@@ -1624,9 +2773,9 @@ EOF
 		fi
 		if [[ $JS == warnings ]]; then
 			ck_add warn "$n" "the last run had warnings: ${J_LMSG[$i]}"
-		elif [[ $JS == never && ${J_SCHED[$i]} != manual ]]; then
+		elif [[ $JS == never && ${J_SCHED[$i]} != manual ]] && ((!more)); then
 			ck_add ok "$n" "waiting for its first run"
-		else
+		elif ((!more)); then
 			ck_add ok "$n" "$JS"
 		fi
 	done
@@ -1654,7 +2803,9 @@ EOF
 		js_row id "${J_ID[$i]}" type "${J_TYPE[$i]}" source "${J_SRC[$i]}" destination "${J_DEST[$i]}" \
 			schedule "${J_SCHED[$i]}" keep# "${J_KEEP[$i]}" last_result "$JS" last_run "${J_WHEN[$i]}" \
 			last_message "${J_LMSG[$i]}" next_run "${J_NEXT[$i]}" snapshots# "${J_NSNAP[$i]}" total_kb# "${J_TOT[$i]}" \
-			problem "${J_BAD[$i]:-${J_UNC[$i]:+not confirmed: ${J_UNC[$i]}}}"
+			problem "${J_BAD[$i]:-${J_UNC[$i]:+not confirmed: ${J_UNC[$i]}}}" \
+			drill_days# "${J_QN[$i]}" drill "${J_QW[$i]}" drill_text "${J_QT[$i]}" size_trend "${J_TR[$i]}" \
+			usual_kb# "${J_UKB[$i]}" usual_seconds# "${J_USEC[$i]}" full_in_days# "${J_FULL[$i]}" not_mounted "${J_MNT[$i]}"
 	done
 	js_table snapshots
 	for ((k = ${#P_PATH[@]} - 1; k >= 0; k--)); do
@@ -1692,6 +2843,10 @@ EOF
 			[[ ${J_NSNAP[$i]} == 0 ]] && BKH="-"
 			printf '  %-18s %-8s %-9s %-24s %-6s %-7s %s\n' "${J_ID[$i]:0:18}" "${J_TYPE[$i]}" "$JS" "$b" "${J_NSNAP[$i]}" "$BKH" "${J_DEST[$i]}"
 			[[ -n ${J_UNC[$i]} ]] && printf '  %-18s does not run, imported and not confirmed: %s (--trust)\n' "" "${J_UNC[$i]}"
+			[[ -n ${J_MNT[$i]} ]] && printf '  %-18s not mounted: %s\n' "" "${J_MNT[$i]}"
+			[[ -n ${J_QC[$i]} ]] && printf '  %-18s restore drill, %s: %s\n' "" "${J_QW[$i]}" "${J_QT[$i]}"
+			[[ ${J_TR[$i]} == smaller ]] && printf '  %-18s the last snapshot is far smaller than the ones before\n' ""
+			[[ -n ${J_FULL[$i]} ]] && printf '  %-18s the destination is full in about %s day(s) at this growth\n' "" "${J_FULL[$i]}"
 			[[ -n ${J_BAD[$i]} ]] && printf '  %-18s line %s: %s\n' "" "${J_LINE[$i]}" "${J_BAD[$i]}"
 		done
 		printf '\n  SNAPSHOTS (%s)\n' "${#P_PATH[@]}"
@@ -1709,12 +2864,12 @@ EOF
 	return 0
 }
 
-usage() { # header lines 5-21 without the leading "# " (no sed: two forks)
+usage() { # header lines 5-22 without the leading "# " (no sed: two forks)
 	local l n=0
 	while IFS= read -r l; do
 		n=$((n + 1))
 		((n < 5)) && continue
-		((n > 21)) && break
+		((n > 22)) && break
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
@@ -1785,7 +2940,7 @@ sheet_idle() { # while a job runs (lock seen), rescan every 5 s to catch its end
 # --- Lists ------------------------------------------------------------------
 sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
 	case $SHEET in
-	0) COLH=(JOB STATE SIZE "LAST RUN:16" "NEXT RUN:16" KEPT:7:r TYPE:8 TOOK:8:r SOURCE:36 DESTINATION:36) ;;
+	0) COLH=(JOB STATE SIZE "LAST RUN:16" "NEXT RUN:16" KEPT:7:r DRILL:12 TYPE:8 TOOK:8:r SOURCE:36 DESTINATION:36) ;;
 	1) COLH=("TAKEN AT" STATE SIZE FILES:7:r FILE:48) ;;
 	2) COLH=("WHEN / JOB" RESULT "" MESSAGE:80) ;;
 	esac
@@ -1797,7 +2952,7 @@ row_cols() { # item index -> ROWC
 	0)
 		k=${J_NSNAP[i]}
 		[[ ${J_KEEP[i]} =~ ^[1-9][0-9]*$ ]] && k+="/${J_KEEP[i]}"
-		ROWC=("${J_WHEN[i]:0:16}" "${J_NEXT[i]:0:16}" "$k" "${J_TYPE[i]}" "${J_DUR[i]}" "${J_SRC[i]}" "${J_DEST[i]}")
+		ROWC=("${J_WHEN[i]:0:16}" "${J_NEXT[i]:0:16}" "$k" "${J_QW[i]}" "${J_TYPE[i]}" "${J_DUR[i]}" "${J_SRC[i]}" "${J_DEST[i]}")
 		;;
 	1) ROWC=("${P_FILES[i]}" "${P_PATH[i]##*/}") ;;
 	2) ROWC=("${G_MSG[i]}") ;;
@@ -1927,6 +3082,18 @@ det_job() {
 			det_field room "~$k more of the last size"
 		fi
 	fi
+	if [[ -n ${J_MNT[$i]} ]]; then
+		if [[ ${J_MPRE[$i]} == pre ]]; then
+			det_field mount "${J_MNT[$i]}: not mounted now"
+		else dl_wrap "$RE" "Not mounted: ${J_MNT[$i]}. Runs are refused until it is; mount=no in the options if it is gone for good."; fi
+	fi
+	if [[ -n ${J_FULL[$i]} ]]; then
+		det_field full "in about ${J_FULL[$i]} day(s) at this growth"
+	elif [[ ${J_FC[$i]} == 1 ]]; then
+		det_field full "not within a year at this growth"
+	elif [[ -n ${J_TR[$i]} ]]; then
+		det_field full "too few runs to tell"
+	fi
 	det_sub "schedule"
 	det_field schedule "${J_WORDS[$i]:-${J_SCHED[$i]}}"
 	[[ -n ${J_NEXT[$i]} ]] && det_field next "${J_NEXT[$i]}"
@@ -1956,6 +3123,17 @@ det_job() {
 	elif [[ -z ${J_PID[$i]} ]]; then
 		det_field last "never ran"
 	fi
+	if [[ -n ${J_DHIST[$i]} ]]; then
+		BK_HV=${J_DHIST[$i]}
+		det_spark_row took BK_HV "usually ${J_USEC[$i]}s" 0
+	fi
+	if [[ -n ${J_QC[$i]} ]]; then
+		det_sub "restore drill"
+		if ((J_QN[i] > 0)); then det_field every "${J_QN[$i]} day(s), after a run"; else det_field every "only by hand (D)"; fi
+		det_field result "${J_QW[$i]}"
+		code_color "${J_QC[$i]}"
+		dl_wrap "$CC" "${J_QT[$i]}"
+	fi
 	det_sub "snapshots"
 	v=""
 	if [[ ${J_NSNAP[$i]} != 0 ]]; then
@@ -1981,6 +3159,15 @@ det_job() {
 		BK_HV=${J_HIST[$i]}
 		det_spark_row sizes BK_HV "$KBH" 0
 	fi
+	if [[ -n ${J_TR[$i]} ]]; then
+		kb_human "${J_UKB[$i]:-0}"
+		case ${J_TR[$i]} in
+		smaller) dl_wrap "$YE" "The last one is far smaller than usual ($KBH): a part of the source may be missing. The old ones are kept." ;;
+		steady) det_field trend "steady, usually $KBH" ;;
+		small) det_field trend "too small to judge" ;;
+		*) det_field trend "unknown, no like run before it" ;;
+		esac
+	fi
 	for ((k = ${#P_JOB[@]} - 1; k >= 0; k--)); do
 		[[ ${P_JOB[$k]} == "$i" ]] && newest=$k && break
 	done
@@ -1993,7 +3180,7 @@ det_job() {
 	bk_opt "${J_OPT[$i]}" post && det_field post "$BO"
 	cta_mark
 	dl_cta "$JC" "$JS" "run now"
-	dl_keys "R|run (output)" "V|verify" "U|restore" "t|schedule" "e|edit" "C|copy" "c|prune" "d|delete"
+	dl_keys "R|run (output)" "V|verify" "D|drill" "U|restore" "t|schedule" "e|edit" "C|copy" "c|prune" "d|delete"
 }
 
 det_snap() {
@@ -2141,7 +3328,7 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("i|new" "R|run+show" "t|schedule" "V|verify" "U|restore" "e|edit" "d|delete" "C|copy" "c|prune" "L|log" "v|view") ;;
+	0) KK=("i|new" "R|run+show" "t|schedule" "V|verify" "D|drill" "U|restore" "e|edit" "d|delete" "C|copy" "c|prune" "L|log" "v|view") ;;
 	1) KK=("V|verify" "U|restore" "d|delete" "v|manifest" "c|prune") ;;
 	2) KK=("v|whole log" "L|job log") ;;
 	esac
@@ -2265,6 +3452,7 @@ draw_help() {
 		"               ${B}c${R} apply retention ${DI}·${R} ${B}L${R} log"
 		"${A}snapshots${R}      ${B}Enter${R} contents ${DI}·${R} ${B}V${R} verify ${DI}·${R} ${B}U${R} restore ${DI}·${R} ${B}d${R} delete"
 		"${A}log${R}            ${B}Enter${R} read ${DI}·${R} ${B}v${R} whole log"
+		"               ${B}D${R} restore drill: the newest snapshot into a scratch copy"
 		"${A}restores${R}       never write over the source without its path typed"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -2362,6 +3550,34 @@ do_verify() { # V
 	good_job || return
 	run_args
 	GATE_READ=1 quick "verifying ${SP##*/}…" "${SP##*/} verified" bash "$SELF_ABS" --verify "${J_ID[$JI]}" "$SP" "${RA[@]}"
+}
+
+do_drill() { # D : restore the newest snapshot into a scratch copy, look at it, remove it
+	action_busy && return
+	((SHEET == 0)) || {
+		not_here D "a drill restores the newest snapshot of a job (jobs sheet)"
+		return
+	}
+	sel_job || return
+	good_job || return
+	run_args
+	term_open "Restore drill — ${J_ID[$JI]}"
+	printf '  The newest snapshot is restored into a scratch copy, checked and removed.\n'
+	case ${J_TYPE[$JI]} in
+	postgres | mysql) printf '  That is a new database on the same server (toolbox_drill_…): %s\n\n' "${J_SRC[$JI]}" ;;
+	redis) printf '  That is a redis server of its own; the live one is not asked.\n\n' ;;
+	*) printf '  That is a hidden folder in %s\n\n' "${J_DEST[$JI]}" ;;
+	esac
+	confirm_yes "  Start it? [y/N] " || {
+		term_close "no drill"
+		return
+	}
+	run_shown bash "$SELF_ABS" --drill "${J_ID[$JI]}" -v "${RA[@]}"
+	case $RC in
+	0) term_close "${J_ID[$JI]}: the snapshot restores" "$GR" ;;
+	1) term_close "${J_ID[$JI]}: the snapshot does not restore" "$RE" ;;
+	*) term_close "${J_ID[$JI]}: not drilled" "$YE" ;;
+	esac
 }
 
 do_contents() { # Enter on a snapshot / v : the manifest (or the dump's table of contents)
@@ -2495,7 +3711,7 @@ do_delete() { # d : a job (and maybe its snapshots) / a snapshot
 				fi
 			fi
 		fi
-		rm -f -- "$BK_STATE/$id.last"
+		for a in last hist mount drill; do rm -f -- "$BK_STATE/$id.$a"; done # not .scratch: it names what is left to remove
 		term_close "$id deleted" "$GR"
 		;;
 	1)
@@ -2803,7 +4019,7 @@ docker_dbs() { # type -> DKDB, running containers that look like that database (
 
 job_live() { # form hook: the fields of this type and schedule
 	local f
-	for f in w_dir w_file w_db w_redis excl mode lvl user mf pre post; do form_off "$f" 1; done
+	for f in w_dir w_file w_db w_redis excl mode lvl user mf drill dsql pre post; do form_off "$f" 1; done
 	case $type in
 	folder)
 		form_off w_dir 0
@@ -2815,7 +4031,8 @@ job_live() { # form hook: the fields of this type and schedule
 	*) form_off w_db 0 ;;
 	esac
 	if [[ $adv == y ]]; then
-		for f in mf pre post; do form_off "$f" 0; done
+		for f in mf drill pre post; do form_off "$f" 0; done
+		case $type in postgres | mysql | sqlite) form_off dsql 0 ;; esac
 		[[ $type != postgres && ($type != folder || $mode != rsync) ]] && form_off lvl 0
 		case $type in postgres | mysql) form_off user 0 ;; esac
 	fi
@@ -2894,8 +4111,9 @@ job_check() { # form check -> src, dst (absolute), SCHED, pre, post
 	}
 	# What a hidden field holds is not the user's answer: closed options keep
 	# the values the job came with, and a type drops what it has no use for.
-	[[ $adv == y ]] || lvl=$o_lvl user=$o_user mf=$o_mf pre=$o_pre post=$o_post
+	[[ $adv == y ]] || lvl=$o_lvl user=$o_user mf=$o_mf pre=$o_pre post=$o_post drill=$o_drill dsql=$o_dsql
 	case $type in postgres | mysql) ;; *) user="" ;; esac
+	case $type in postgres | mysql | sqlite) ;; *) dsql="" ;; esac
 	[[ $type == postgres || ($type == folder && $mode == rsync) ]] && lvl=""
 	[[ $adv == y ]] || return 0
 	[[ -z $lvl || $lvl =~ ^[1-9]$ ]] || {
@@ -2906,18 +4124,29 @@ job_check() { # form check -> src, dst (absolute), SCHED, pre, post
 		form_bad mf "a number of MB"
 		return 1
 	}
-	for v in user pre post; do
+	for v in user drill dsql pre post; do
 		[[ ${!v} == *"|"* || ${!v} == *";"* ]] && {
 			form_bad "$v" "| and ; cannot appear here"
 			return 1
 		}
 	done
+	bk_drill_conf "drill=$drill" "$type" ""
+	[[ -z $DC_ERR ]] || {
+		form_bad drill "$DC_ERR"
+		return 1
+	}
+	[[ -z $dsql ]] || bk_drill_conf "drill_query=$dsql" "$type" ""
+	[[ -z $DC_ERR ]] || {
+		form_bad dsql "$DC_ERR"
+		return 1
+	}
 	return 0
 }
 
 job_wizard() { # new|edit|dup id type src dest sched keep excl opt -> WL (the new line) ; 1 = cancelled
 	local jid=$2 id=$2 type=${3:-folder} src=$4 dest=$5 keep=${7:-7} excl=$8 opt=$9 dst=""
 	local w_dir=$HOME/Documents w_file="" w_db="" w_redis=127.0.0.1:6379 mode="" mch="tar.gz" lvl="" pre="" post="" user="" mf="" adv
+	local drill="" dsql="" o_mnt="" o_spc=""
 	local sk sn sf sd sm st sx NOWP JT_LAST="-" DKPS="?" DKDB=""
 	NOWP=$(date '+%Y %m %d %H %M')
 	if [[ -n $src ]]; then
@@ -2930,6 +4159,11 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt -> WL (the ne
 	bk_opt "$opt" post && post=$BO
 	bk_opt "$opt" user && user=$BO
 	bk_opt "$opt" min_free && mf=$BO
+	bk_seg "$opt" drill && drill=$BO
+	bk_seg "$opt" drill_query && dsql=$BO
+	bk_seg "$opt" mount && o_mnt=$BO
+	bk_seg "$opt" drill_space && o_spc=$BO
+	local o_drill=$drill o_dsql=$dsql
 	[[ $mode == rsync ]] || command -v rsync >/dev/null 2>&1 && mch="tar.gz|rsync"
 	local o_lvl=$lvl o_user=$user o_mf=$mf o_pre=$pre o_post=$post
 	form_new
@@ -2944,10 +4178,12 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt -> WL (the ne
 	form_add mode "save as" pick "${mode:-tar.gz}" "tar.gz archives, or rsync snapshots with hard links" "$mch"
 	form_add keep keep text "$keep" "how many snapshots; 0 = all"
 	sched_fields "${6:-manual}"
-	form_add adv "more options" yn n "compression, hooks, database user, free-space margin"
+	form_add adv "more options" yn n "compression, hooks, test restores, database user, free-space margin"
 	form_add lvl "gzip level" text "${lvl:-6}" "1-9"
 	form_add user "database user" text "$user" "empty = the default"
 	form_add mf "keep free (MB)" text "${mf:-$BK_MINFREE_MB}" "a run stops when less would stay free"
+	form_add drill "test restore" text "$drill" "daily, weekly, monthly or a number of days; empty = never"
+	form_add dsql "must count" text "$dsql" "a SELECT that gives a number above 0 in the restored copy; empty = none"
 	form_add pre "run before" text "$pre" "a script; empty = none"
 	form_add post "run after" text "$post" "a script, gets: id snapshot; empty = none"
 	form_run Continue job_check job_live || return 1
@@ -2979,6 +4215,10 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt -> WL (the ne
 	[[ -n $mf && $mf != "$BK_MINFREE_MB" ]] && opt+=";min_free=$mf"
 	[[ -n $pre ]] && opt+=";pre=$pre"
 	[[ -n $post ]] && opt+=";post=$post"
+	[[ -n $drill ]] && opt+=";drill=$drill"
+	[[ -n $dsql ]] && opt+=";drill_query=$dsql"
+	[[ -n $o_spc ]] && opt+=";drill_space=$o_spc"
+	[[ -n $o_mnt ]] && opt+=";mount=$o_mnt"
 	opt=${opt#;}
 	opt=${opt//|/}
 	bk_line_of "$id" "$type" "$src" "$dst" "$SCHED" "$keep" "$excl" "$opt"
@@ -3232,8 +4472,18 @@ restore_folder() { # snapshot job-index
 	return 0
 }
 
+db_there() { # type name : after bk_dbsrc -> 0 it exists, 1 it does not, 2 nobody can tell
+	local n DR_NAME=toolbox
+	if [[ $1 == postgres ]]; then
+		n=$(dr_pg psql postgres -c "SELECT count(*) FROM pg_database WHERE datname = '$2'" 2>/dev/null </dev/null) ||
+			n=$(dr_pg psql "$BD_DB" -c "SELECT count(*) FROM pg_database WHERE datname = '$2'" 2>/dev/null </dev/null)
+	else n=$(dr_my "" -e "SELECT count(*) FROM information_schema.schemata WHERE lower(schema_name) = lower('$2')" 2>/dev/null </dev/null); fi
+	case ${n%$'\r'} in 0) return 1 ;; 1) return 0 ;; esac
+	return 2
+}
+
 restore_db() { # snapshot job-index
-	local sp=$1 i=$2 type=${J_TYPE[$2]} tgt a rc user
+	local sp=$1 i=$2 type=${J_TYPE[$2]} tgt a rc user there=0
 	case $type in
 	sqlite | redis)
 		local ext=sqlite
@@ -3266,13 +4516,34 @@ restore_db() { # snapshot job-index
 		printf '\n  %sThis replaces objects in the live database %s.%s\n' "$YE" "$BD_DB" "$R"
 		ask a "  Type the database name to confirm (empty cancels): "
 		[[ $a == "$BD_DB" ]] || return 1
+	else
+		# Any other database that is there already belongs to somebody too.
+		db_there "$type" "$tgt"
+		there=$?
+		if ((there != 1)); then
+			if ((there)); then
+				printf '\n  %sCannot tell whether the database %s exists. If it does, what the snapshot holds is replaced in it.%s\n' "$YE" "$tgt" "$R"
+			else printf '\n  %sThe database %s exists. What the snapshot holds is dropped there and replaced.%s\n' "$YE" "$tgt" "$R"; fi
+			ask a "  Type the database name to confirm (empty cancels): "
+			[[ $a == "$tgt" ]] || return 1
+		fi
+	fi
+	if [[ $type == mysql ]]; then
+		# mysqldump may name the live database in the dump itself (ALTER DATABASE, USE).
+		a=$(dr_my_look "$sp" 2>/dev/null | sed -n 's/^X //p')
+		if [[ -n $a ]]; then
+			printf '\n  %sThe dump has a statement that reaches past %s: %s%s\n' "$YE" "$tgt" "$a" "$R"
+			ask a "  Type $BD_DB, the live database, to run it all the same (empty cancels): "
+			[[ $a == "$BD_DB" ]] || return 1
+		fi
 	fi
 	gate "restore ${sp##*/} into database $tgt" || return 1
 	if [[ $type == postgres ]]; then
 		user=${BD_USER:-postgres}
 		if [[ -n $BD_DOCKER ]]; then
-			run_shown bk_dk exec "$BD_DOCKER" createdb -U "$user" "$tgt" ||
-				printf '  %s(createdb failed — the database may exist; restoring into it)%s\n' "$DI" "$R"
+			if ((there)); then
+				run_shown bk_dk exec "$BD_DOCKER" createdb -U "$user" "$tgt" || ((there == 2)) || return 2
+			fi
 			printf '  %s$ docker exec -i %s pg_restore -U %s -d %s --no-owner --clean --if-exists < %s%s\n\n' "$DI" "$BD_DOCKER" "$user" "$tgt" "${sp##*/}" "$R"
 			bk_dk exec -i "$BD_DOCKER" pg_restore -U "$user" -d "$tgt" --no-owner --clean --if-exists <"$sp"
 			rc=$?
@@ -3281,18 +4552,19 @@ restore_db() { # snapshot job-index
 			[[ -n $BD_HOST ]] && c+=(-h "$BD_HOST")
 			[[ -n $BD_PORT ]] && c+=(-p "$BD_PORT")
 			[[ -n $BD_USER ]] && c+=(-U "$BD_USER")
-			run_shown createdb ${c[@]+"${c[@]}"} "$tgt" || printf '  %s(createdb failed — restoring into the existing database)%s\n' "$DI" "$R"
+			if ((there)); then
+				run_shown createdb ${c[@]+"${c[@]}"} "$tgt" || ((there == 2)) || return 2
+			fi
 			run_shown pg_restore ${c[@]+"${c[@]}"} -d "$tgt" --no-owner --clean --if-exists "$sp"
 			rc=$?
 		fi
 	else
 		user=${BD_USER:-root}
 		if [[ -n $BD_DOCKER ]]; then
-			local sh='U=$1; shift; if [ "$U" = root ]; then P="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; else P="${MYSQL_PASSWORD:-$MARIADB_PASSWORD}"; fi; C=$(command -v mysql || command -v mariadb); MYSQL_PWD="$P" exec "$C" -u"$U" "$@"'
 			printf '  %s$ docker exec %s mysql -e "CREATE DATABASE IF NOT EXISTS `%s`"%s\n' "$DI" "$BD_DOCKER" "$tgt" "$R"
-			bk_dk exec "$BD_DOCKER" sh -c "$sh" sh "$user" -e "CREATE DATABASE IF NOT EXISTS \`$tgt\`" || return 2
+			bk_dk exec "$BD_DOCKER" sh -c "$BK_MY_SH" sh "$user" -e "CREATE DATABASE IF NOT EXISTS \`$tgt\`" || return 2
 			printf '  %s$ gzip -dc %s | docker exec -i %s mysql %s%s\n\n' "$DI" "${sp##*/}" "$BD_DOCKER" "$tgt" "$R"
-			gzip -dc "$sp" | bk_dk exec -i "$BD_DOCKER" sh -c "$sh" sh "$user" "$tgt"
+			gzip -dc "$sp" | bk_dk exec -i "$BD_DOCKER" sh -c "$BK_MY_SH" sh "$user" "$tgt"
 			rc=$?
 		else
 			local m
@@ -3391,6 +4663,7 @@ handle_ev() {
 	KEY:T) do_trust ;;
 	KEY:R) do_run_open ;;
 	KEY:V) do_verify ;;
+	KEY:D) do_drill ;;
 	KEY:U) do_restore ;;
 	KEY:c) do_prune ;;
 	KEY:v) do_view ;;
@@ -3477,8 +4750,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 			BK_STATE=${2:-$BK_STATE}
 			(($# > 1)) && shift
 			;;
+		--drill)
+			ACT=drill
+			A_ID=${2:-}
+			(($# > 1)) && shift
+			;;
 		-v | --verbose) BK_VERB=1 ;;
-		run | verify)
+		run | verify | drill)
 			if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
 				act_cli backup "$@"
 				exit $?
@@ -3504,6 +4782,14 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 			exit 2
 		}
 		bk_run "$A_ID"
+		exit $?
+		;;
+	drill)
+		[[ -n $A_ID && $A_ID != -* ]] || {
+			printf 'usage: run.sh --drill ID [--jobs FILE] [--state DIR]\n' >&2
+			exit 2
+		}
+		bk_drill "$A_ID"
 		exit $?
 		;;
 	verify)

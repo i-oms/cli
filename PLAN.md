@@ -182,7 +182,7 @@ smaller, confirmed items were left; each is a task of its own when taken up:
 
 - docker: helper image `alpine` is unpinned and the size pass mounts
   read-write; compose up/stop/restart run from label-derived files without
-  showing them; no prune lists what it will delete.
+  showing them.
 - nginx: no backup before edit, toggle, rename or remove.
 - ssl: the revoke prompt shows only the name; delete is a plain y/N.
 - ssh: a ProxyJump hop `user@host` whose user contains the old host name
@@ -193,9 +193,6 @@ smaller, confirmed items were left; each is a task of its own when taken up:
 - env: the Windows user PATH is rebuilt from the scan (an entry added since
   is dropped), with no backup of the old value; `line_disable` comments out
   a line number without re-checking the line.
-- backup: a Postgres restore into an existing database other than the
-  job's own runs `--clean` without a typed name; the destination is created
-  before the inside-the-source refusal.
 - db: no free-space check before a dump.
 - hosts: bulk-copied rows bypass `ctl_clean`.
 - Detail panes (U1 follow-ups, each needs data the scans do not gather

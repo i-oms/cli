@@ -333,10 +333,10 @@ cli/
 ├── frames.sh             the dispatcher's frame fixtures for check-frames.sh
 ├── lib/
 │   ├── tui.sh              shared TUI runtime (palette, helpers, input, boxes)
-│   ├── ports.sh            shared socket-table parser (ports; firewall, proc, health, proxy)
+│   ├── ports.sh            shared socket-table parser (ports; firewall, proc, health, proxy, docker)
 │   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers, SSH session, address ranges (hosts, net, users, firewall, logs, runners, wsl, vpn, security, map, vm, mail, cloud)
 │   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users, security); config host names (`@` in cli.sh, fleet)
-│   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health, secrets, cloud)
+│   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health, secrets, cloud, docker)
 │   ├── dnskeys.sh          DNS provider table, reading the API keys acme.sh keeps (ssl, dns)
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
 │   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db, logs, health, k8s, vm, queues

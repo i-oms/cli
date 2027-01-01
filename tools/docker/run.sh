@@ -8,11 +8,11 @@
 #         Enter  main action: shell/start · run · inspect · up/logs · prune
 #         t start/stop  R restart  p pause/resume  K kill  d remove / down
 #         e shell  L logs  x clear logs  v raw  I details  H history  S stats  X context
+#         y copy files in / out  E limits + restart policy
 #         i new: run a container · pull an image · create volume/network
 #         c prune (min. age)  Space mark  a all  r refresh  / find  ? help  s set
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
-#  Mouse  click row = select · click again = Enter · wheel = scroll
-#         click a sheet tab = switch
+#  Mouse  click = select · again = Enter · wheel = scroll · click a tab = switch
 #  Flags  -l / --list   plain tables of every sheet (also used without a TTY)
 #         --list --json the same as JSON, nothing cut
 #         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
@@ -67,6 +67,12 @@ CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 DK_LIB="${SCRIPT_DIR}/../../lib/docker.sh"
 # shellcheck source=../../lib/docker.sh
 [[ -r $DK_LIB ]] && . "$DK_LIB"
+PT_LIB="${SCRIPT_DIR}/../../lib/ports.sh"
+# shellcheck source=../../lib/ports.sh
+[[ -r $PT_LIB ]] && . "$PT_LIB"
+DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
+# shellcheck source=../../lib/dates.sh
+[[ -r $DT_LIB ]] && . "$DT_LIB"
 [[ -n ${_DK_LIB_LOADED:-} ]] || dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
 
 # Compose: the v2 plugin (`docker compose`), or the standalone docker-compose.
@@ -90,12 +96,13 @@ F_N='{{.ID}}|{{.Name}}|{{.Driver}}|{{.Scope}}|{{.Internal}}'
 F_D='{{.Type}}|{{.TotalCount}}|{{.Active}}|{{.Size}}|{{.Reclaimable}}'
 F_S='{{.ID}}|{{.CPUPerc}}|{{.MemUsage}}|{{.MemPerc}}|{{.NetIO}}|{{.BlockIO}}|{{.PIDs}}'
 # One inspect call for the selected container (the background inspect job):
-# header lines H/S/C/G/L (the last field of S and C takes the rest, so a "|"
+# header lines H/S/C/G/L, one J per kept health probe, oldest first (its output
+# as a JSON string: one line whatever it printed), (the last field of S and C takes the rest, so a "|"
 # in an error or a workdir cannot shift the others), N entrypoint and D cmd
 # as rest-of-line, then E env and B labels (also rest-of-line: values may
 # hold "|"), M mounts (source last), T tmpfs mounts, W networks and P
 # published ports, one per line.
-F_X='{{printf "H|%s|%s|%s|%s|%s|%s|%s|%s|%s\n" .Id .Created .Image .Driver .Platform .RestartCount .SizeRw .SizeRootFs .Name}}{{printf "S|%s|%s|%s|%s|%v|%s|%s\n" .State.Status .State.StartedAt .State.FinishedAt .State.ExitCode .State.OOMKilled .State.Pid .State.Error}}{{printf "C|%s|%s|%s\n" .Config.User .Config.Hostname .Config.WorkingDir}}{{printf "N|"}}{{range $i,$e := .Config.Entrypoint}}{{if $i}} {{end}}{{$e}}{{end}}{{printf "\n"}}{{printf "D|"}}{{range $i,$e := .Config.Cmd}}{{if $i}} {{end}}{{$e}}{{end}}{{printf "\n"}}{{printf "G|%s|%s|%s|%s|%v|%s|%s|%s|%s|%s\n" .HostConfig.Memory .HostConfig.NanoCpus .HostConfig.RestartPolicy.Name .HostConfig.RestartPolicy.MaximumRetryCount .HostConfig.Privileged .HostConfig.NetworkMode .HostConfig.LogConfig.Type .HostConfig.PidMode .HostConfig.IpcMode .HostConfig.CpuShares}}{{with index .State "Health"}}{{printf "L|%s\n" .Status}}{{end}}{{range .Config.Env}}{{printf "E|%s\n" .}}{{end}}{{range $k,$v := .Config.Labels}}{{printf "B|%s=%s\n" $k $v}}{{end}}{{range .Mounts}}{{printf "M|%s|%s|" .Type .Destination}}{{with index . "Mode"}}{{.}}{{end}}{{printf "|"}}{{with index . "RW"}}{{.}}{{end}}{{printf "|"}}{{with index . "Name"}}{{.}}{{end}}{{printf "|%s\n" .Source}}{{end}}{{with index .HostConfig "Tmpfs"}}{{range $d,$o := .}}{{printf "T|%s|%s\n" $d $o}}{{end}}{{end}}{{range $n,$w := .NetworkSettings.Networks}}{{printf "W|%s|" $n}}{{with index $w "IPAddress"}}{{.}}{{end}}{{printf "|"}}{{with index $w "IPv6Address"}}{{.}}{{end}}{{printf "|"}}{{with index $w "MacAddress"}}{{.}}{{end}}{{printf "|"}}{{with index $w "Aliases"}}{{range $i,$a := .}}{{if $i}},{{end}}{{$a}}{{end}}{{end}}{{printf "\n"}}{{end}}{{range $p,$bs := .HostConfig.PortBindings}}{{range $bs}}{{printf "P|%s|%s|%s\n" $p .HostIp .HostPort}}{{end}}{{end}}'
+F_X='{{printf "H|%s|%s|%s|%s|%s|%s|%s|%s|%s\n" .Id .Created .Image .Driver .Platform .RestartCount .SizeRw .SizeRootFs .Name}}{{printf "S|%s|%s|%s|%s|%v|%s|%s\n" .State.Status .State.StartedAt .State.FinishedAt .State.ExitCode .State.OOMKilled .State.Pid .State.Error}}{{printf "C|%s|%s|%s\n" .Config.User .Config.Hostname .Config.WorkingDir}}{{printf "N|"}}{{range $i,$e := .Config.Entrypoint}}{{if $i}} {{end}}{{$e}}{{end}}{{printf "\n"}}{{printf "D|"}}{{range $i,$e := .Config.Cmd}}{{if $i}} {{end}}{{$e}}{{end}}{{printf "\n"}}{{printf "G|%s|%s|%s|%s|%v|%s|%s|%s|%s|%s\n" .HostConfig.Memory .HostConfig.NanoCpus .HostConfig.RestartPolicy.Name .HostConfig.RestartPolicy.MaximumRetryCount .HostConfig.Privileged .HostConfig.NetworkMode .HostConfig.LogConfig.Type .HostConfig.PidMode .HostConfig.IpcMode .HostConfig.CpuShares}}{{with index .State "Health"}}{{printf "L|%s|%v\n" .Status .FailingStreak}}{{range .Log}}{{printf "J|%v|" .ExitCode}}{{json .Output}}{{printf "\n"}}{{end}}{{end}}{{range .Config.Env}}{{printf "E|%s\n" .}}{{end}}{{range $k,$v := .Config.Labels}}{{printf "B|%s=%s\n" $k $v}}{{end}}{{range .Mounts}}{{printf "M|%s|%s|" .Type .Destination}}{{with index . "Mode"}}{{.}}{{end}}{{printf "|"}}{{with index . "RW"}}{{.}}{{end}}{{printf "|"}}{{with index . "Name"}}{{.}}{{end}}{{printf "|%s\n" .Source}}{{end}}{{with index .HostConfig "Tmpfs"}}{{range $d,$o := .}}{{printf "T|%s|%s\n" $d $o}}{{end}}{{end}}{{range $n,$w := .NetworkSettings.Networks}}{{printf "W|%s|" $n}}{{with index $w "IPAddress"}}{{.}}{{end}}{{printf "|"}}{{with index $w "IPv6Address"}}{{.}}{{end}}{{printf "|"}}{{with index $w "MacAddress"}}{{.}}{{end}}{{printf "|"}}{{with index $w "Aliases"}}{{range $i,$a := .}}{{if $i}},{{end}}{{$a}}{{end}}{{end}}{{printf "\n"}}{{end}}{{range $p,$bs := .HostConfig.PortBindings}}{{range $bs}}{{printf "P|%s|%s|%s\n" $p .HostIp .HostPort}}{{end}}{{end}}'
 
 # --- State ------------------------------------------------------------------
 SHEETS=6 # 0 containers  1 images  2 volumes  3 networks  4 compose  5 system
@@ -141,6 +148,8 @@ CNT=(0 0 0 0 0 0)
 C_ID=() C_FULL=() C_NAME=() C_STATE=() C_IMAGE=() C_STATUS=() C_PORTS=()
 C_PROJ=() C_WDIR=() C_CFG=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
 C_CPU=() C_MEM=() C_MEMP=() C_NETIO=() C_BLK=() C_PIDS=()
+C_HLTH=()  # healthy | unhealthy | starting | "" (no health check, or not running)
+HAS_HLTH=0 # some container has a health check: the list shows the column
 # CPU / memory % per refresh, kept across scans by full container id (the
 # detail pane's sparklines): "v1 v2 …", oldest first, at most HS_KEEP values.
 HS_ID=() HS_CPU=() HS_MEM=()
@@ -160,7 +169,7 @@ D_TOTAL=() D_ACTIVE=() D_SIZE=() D_RECL=()
 US=$'\037'
 X_ID=() X_CREATED=() X_IMGID=() X_DRIVER=() X_PLATFORM=() X_RSTART=()
 X_SRW=() X_SROOT=() X_STATUS=() X_STARTED=() X_FINISHED=() X_EXIT=()
-X_ERR=() X_OOM=() X_PID=() X_HEALTH=() X_USER=() X_HOST=()
+X_ERR=() X_OOM=() X_PID=() X_HEALTH=() X_FAILS=() X_PROBE=() X_USER=() X_HOST=()
 X_WDIR=() X_ENTRY=() X_CMD=() X_MEMLIM=() X_NANO=() X_RESTART=()
 X_RESTARTN=() X_PRIV=() X_NETMODE=() X_LOGDRV=() X_PIDMODE=() X_IPCMODE=()
 X_SHARES=() X_ENV=() X_ENVN=() X_LABS=() X_LABN=() X_MNTS=() X_NETS=()
@@ -345,7 +354,7 @@ scan_apply() { # stdin: scan_job output -> every list, then the derived counts
 	C_PROJ=() C_WDIR=() C_CFG=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
 	X_ID=() X_CREATED=() X_IMGID=() X_DRIVER=() X_PLATFORM=() X_RSTART=()
 	X_SRW=() X_SROOT=() X_STATUS=() X_STARTED=() X_FINISHED=() X_EXIT=()
-	X_ERR=() X_OOM=() X_PID=() X_HEALTH=() X_USER=() X_HOST=()
+	X_ERR=() X_OOM=() X_PID=() X_HEALTH=() X_FAILS=() X_PROBE=() X_USER=() X_HOST=()
 	X_WDIR=() X_ENTRY=() X_CMD=() X_MEMLIM=() X_NANO=() X_RESTART=()
 	X_RESTARTN=() X_PRIV=() X_NETMODE=() X_LOGDRV=() X_PIDMODE=() X_IPCMODE=()
 	X_SHARES=() X_ENV=() X_ENVN=() X_LABS=() X_LABN=() X_MNTS=() X_NETS=()
@@ -418,21 +427,53 @@ has_item() { # list item : 0 when item is one of the comma-separated list
 	[[ ",$1," == *",$2,"* ]]
 }
 
+health_of() { # the status text of `docker ps` -> HLTH (it says the health, so no further call is needed)
+	case $1 in
+	*"(unhealthy)"*) HLTH=unhealthy ;;
+	*"(healthy)"*) HLTH=healthy ;;
+	*"(health: starting)"*) HLTH=starting ;;
+	*) HLTH="" ;;
+	esac
+}
+
+probe_text() { # JSON string -> PROBE, its lines joined with US; other control characters become "?" when drawn
+	local s=$1 b=$'\001' h
+	s=${s#\"}
+	s=${s%\"}
+	s=${s//$US/?}
+	s=${s//$b/?}
+	s=${s//\\\\/$b}
+	s=${s//\\r\\n/\\n}
+	s=${s//\\n/$US}
+	s=${s//\\t/ }
+	s=${s//\\\"/\"}
+	for h in 003c:\< 003e:\> 0026:\&; do s=${s//\\u${h%%:*}/"${h#*:}"}; done
+	s=${s//\\u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]/?}
+	s=${s//\\[bfr]/?}
+	s=${s//$b/\\}
+	while [[ $s == *"$US" ]]; do s=${s%"$US"}; done
+	PROBE=$s
+}
+
 # Usage counts and compose projects, computed from the container list.
 derive() {
 	local i j n=${#C_ID[@]} cnt names ref k
 	NRUN=0
 	C_CPU=() C_MEM=() C_MEMP=() C_NETIO=() C_BLK=() C_PIDS=()
+	C_HLTH=() HAS_HLTH=0
 	for ((i = 0; i < n; i++)); do
 		[[ ${C_STATE[$i]} == running ]] && NRUN=$((NRUN + 1))
 		C_CPU[i]="" C_MEM[i]="" C_MEMP[i]="" C_NETIO[i]="" C_BLK[i]="" C_PIDS[i]=""
 		X_ID[i]="" X_CREATED[i]="" X_IMGID[i]="" X_DRIVER[i]="" X_PLATFORM[i]="" X_RSTART[i]=""
 		X_SRW[i]="" X_SROOT[i]="" X_STATUS[i]="" X_STARTED[i]="" X_FINISHED[i]="" X_EXIT[i]=""
-		X_ERR[i]="" X_OOM[i]="" X_PID[i]="" X_HEALTH[i]="" X_USER[i]="" X_HOST[i]=""
+		X_ERR[i]="" X_OOM[i]="" X_PID[i]="" X_HEALTH[i]="" X_FAILS[i]="" X_PROBE[i]="" C_HLTH[i]="" X_USER[i]="" X_HOST[i]=""
 		X_WDIR[i]="" X_ENTRY[i]="" X_CMD[i]="" X_MEMLIM[i]="" X_NANO[i]="" X_RESTART[i]=""
 		X_RESTARTN[i]="" X_PRIV[i]="" X_NETMODE[i]="" X_LOGDRV[i]="" X_PIDMODE[i]="" X_IPCMODE[i]=""
 		X_SHARES[i]="" X_ENV[i]="" X_ENVN[i]=0 X_LABS[i]="" X_LABN[i]=0 X_MNTS[i]="" X_NETS[i]=""
 		X_IP[i]="" X_PORTS[i]=""
+		health_of "${C_STATUS[$i]}"
+		C_HLTH[i]=$HLTH
+		[[ -n $HLTH ]] && HAS_HLTH=1
 	done
 
 	I_USED=() I_USERS=()
@@ -611,7 +652,7 @@ inspect_apply() { # stdin: inspect_job output -> the X_* row of its container
 			X_DRIVER[idx]=$d X_PLATFORM[idx]=$e X_RSTART[idx]=$f
 			X_SRW[idx]=$g X_SROOT[idx]=$h
 			X_STATUS[idx]="" X_STARTED[idx]="" X_FINISHED[idx]="" X_EXIT[idx]=""
-			X_ERR[idx]="" X_OOM[idx]="" X_PID[idx]="" X_HEALTH[idx]=""
+			X_ERR[idx]="" X_OOM[idx]="" X_PID[idx]="" X_HEALTH[idx]="" X_FAILS[idx]="" X_PROBE[idx]=""
 			X_USER[idx]="" X_HOST[idx]="" X_WDIR[idx]=""
 			X_ENTRY[idx]="" X_CMD[idx]="" X_MEMLIM[idx]="" X_NANO[idx]=""
 			X_RESTART[idx]="" X_RESTARTN[idx]="" X_PRIV[idx]="" X_NETMODE[idx]=""
@@ -642,8 +683,14 @@ inspect_apply() { # stdin: inspect_job output -> the X_* row of its container
 			}
 			;;
 		L)
-			IFS='|' read -r _ a <<<"$line"
-			((idx >= 0)) && X_HEALTH[idx]=$a
+			IFS='|' read -r _ a b <<<"$line"
+			((idx >= 0)) && X_HEALTH[idx]=$a X_FAILS[idx]=$b
+			;;
+		J) # the newest probe comes last and stays
+			IFS='|' read -r _ a b <<<"$line"
+			((idx >= 0)) || continue
+			probe_text "$b"
+			X_PROBE[idx]="exit $a$US$PROBE"
 			;;
 		M)
 			((idx >= 0)) || continue
@@ -823,6 +870,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		build_list
 		;;
 	act)
+		((rc == 0)) && up_result && return 0
 		if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
 		start_scan
 		;;
@@ -854,7 +902,11 @@ recl_short() { # "2.606GB (48%)" -> RS "2.606GB"
 
 sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
 	case $SHEET in
-	0) COLH=(NAME STATE CPU IMAGE:28 PORTS:26 STATUS:24) ;;
+	0)
+		COLH=(NAME STATE CPU)
+		((HAS_HLTH)) && COLH+=(HEALTH:9)
+		COLH+=(IMAGE:28 PORTS:26 STATUS:24)
+		;;
 	1) COLH=(IMAGE STATE SIZE CREATED:14 "USED BY:28") ;;
 	2) COLH=(VOLUME STATE DRIVER "USED BY:28" PROJECT:20) ;;
 	3) COLH=(NETWORK STATE DRIVER "USED BY:28" SCOPE:6) ;;
@@ -868,7 +920,9 @@ row_cols() { # item index -> ROWC
 	case $SHEET in
 	0)
 		ports_clean "${C_PORTS[i]}"
-		ROWC=("${C_IMAGE[i]}" "${PC//0.0.0.0:/}" "${C_STATUS[i]}")
+		ROWC=()
+		((HAS_HLTH)) && ROWC+=("${C_HLTH[i]:-}")
+		ROWC+=("${C_IMAGE[i]}" "${PC//0.0.0.0:/}" "${C_STATUS[i]}")
 		;;
 	1) ROWC=("${I_AGE[i]}" "${I_USERS[i]//,/, }") ;;
 	2) ROWC=("${V_USERS[i]//,/, }" "${V_PROJ[i]}") ;;
@@ -876,6 +930,11 @@ row_cols() { # item index -> ROWC
 	4) ROWC=("${P_WDIR[i]}") ;;
 	5) [[ -n ${D_TOTAL[i]:-} ]] && ROWC=("${D_ACTIVE[i]:-0}/${D_TOTAL[i]}") ;;
 	esac
+}
+
+sort_key() { # column index : health sorts by need, not by letter
+	[[ ${COLH[$1 - 1]%%:*} == HEALTH ]] || return 0
+	case $SKEY in unhealthy) SKEY=1 ;; starting) SKEY=2 ;; healthy) SKEY=3 ;; esac
 }
 
 build_list() {
@@ -894,6 +953,7 @@ build_list() {
 		0)
 			for ((i = 0; i < ${#C_ID[@]}; i++)); do
 				ctr_code "${C_STATE[$i]}"
+				[[ ${C_HLTH[$i]:-} == unhealthy ]] && SC=r
 				aux="-"
 				if [[ ${C_STATE[$i]} == running ]]; then
 					if ((EXTRA_PENDING)); then aux="…"; else aux=${C_CPU[$i]:--}; fi
@@ -1199,11 +1259,17 @@ det_container() {
 	det_field image "${C_IMAGE[$i]}"
 	det_field id "${C_ID[$i]}"
 	ctr_code "$st"
+	[[ ${C_HLTH[$i]:-} == unhealthy ]] && SC=r
 	det_state "$SC" "$st"
 	det_field status "${C_STATUS[$i]}"
 	# Inspect-derived state (only once the background fetch landed).
 	if [[ ${X_ID[$i]:-} == "${C_FULL[$i]}" && -n ${X_CREATED[$i]:-} ]]; then
-		[[ -n ${X_HEALTH[$i]} ]] && det_field health "${X_HEALTH[$i]}"
+		if [[ -n ${X_HEALTH[$i]} ]]; then
+			s=${X_HEALTH[$i]}
+			[[ ${X_FAILS[$i]:-0} != 0 ]] && s+=" · ${X_FAILS[$i]} failed in a row"
+			det_field health "$s"
+			[[ -n ${X_PROBE[$i]:-} ]] && det_list probe "${X_PROBE[$i]}" "$US"
+		fi
 		[[ ${X_RSTART[$i]:-} =~ ^[0-9]+$ && ${X_RSTART[$i]} != 0 ]] && det_field restarts "${X_RSTART[$i]}"
 		[[ ${X_EXIT[$i]:-} =~ ^[0-9]+$ && ${X_EXIT[$i]} != 0 ]] && det_field exit "${X_EXIT[$i]}"
 		[[ ${X_OOM[$i]:-} == true ]] && det_field oom "killed"
@@ -1296,15 +1362,15 @@ det_container() {
 	case $st in
 	running)
 		dl_cta g running "shell"
-		dl_keys "t|stop" "R|restart" "p|pause" "L|logs" "x|clear logs" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark" "O|open logs tool"
+		dl_keys "t|stop" "R|restart" "p|pause" "L|logs" "x|clear logs" "y|copy files" "E|limits" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark" "O|open logs tool"
 		;;
 	paused)
 		dl_cta y paused "resume"
-		dl_keys "t|stop" "L|logs" "x|clear logs" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark" "O|open logs tool"
+		dl_keys "t|stop" "L|logs" "x|clear logs" "y|copy files" "E|limits" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark" "O|open logs tool"
 		;;
 	*)
 		dl_cta d "$st" "start"
-		dl_keys "L|logs" "x|clear logs" "I|inspect" "v|raw JSON" "d|remove" "Space|mark" "O|open logs tool"
+		dl_keys "L|logs" "x|clear logs" "y|copy files" "E|limits" "I|inspect" "v|raw JSON" "d|remove" "Space|mark" "O|open logs tool"
 		;;
 	esac
 }
@@ -1601,10 +1667,17 @@ insp_build() { # -> INSP_LINES for INSP_ID
 	[[ -n $t ]] && insp_f finished "$t"
 	insp_f "exit code" "${X_EXIT[$i]:--}"
 	insp_f "oom killed" "${X_OOM[$i]:--}"
-	[[ -n ${X_HEALTH[$i]} ]] && insp_f health "${X_HEALTH[$i]}"
+	if [[ -n ${X_HEALTH[$i]} ]]; then
+		insp_f health "${X_HEALTH[$i]}"
+		insp_f "failed probes" "${X_FAILS[$i]:-?} in a row"
+	fi
 	[[ -n ${X_PID[$i]} && ${X_PID[$i]} != 0 ]] && insp_f pid "${X_PID[$i]}"
 	insp_f restarts "${X_RSTART[$i]:--}"
 	[[ -n ${X_ERR[$i]} ]] && insp_f error "${X_ERR[$i]}"
+	if [[ -n ${X_PROBE[$i]:-} ]]; then
+		insp_head "LAST HEALTH PROBE"
+		insp_us_list "${X_PROBE[$i]}"
+	fi
 	insp_head "CONFIG"
 	insp_f image "${C_IMAGE[$i]}"
 	insp_f "image id" "${X_IMGID[$i]:--}"
@@ -1863,6 +1936,10 @@ sheet_legend() { # -> ST_C / ST_P, the dot legend of this sheet
 	0)
 		ST_C="  ${GR}●${R}${DI} running  ${R}${YE}●${R}${DI} paused  ${R}${DI}○ stopped${R}"
 		ST_P="  ● running  ● paused  ○ stopped"
+		if ((HAS_HLTH)); then
+			ST_C+="  ${RE}●${R}${DI} unhealthy${R}"
+			ST_P+="  ● unhealthy"
+		fi
 		;;
 	1)
 		ST_C="  ${GR}●${R}${DI} in use  ${R}${YE}●${R}${DI} dangling  ${R}${DI}○ unused${R}"
@@ -1955,6 +2032,7 @@ draw_help() {
 		"${A}containers${R}     ${B}t${R} start/stop ${DI}·${R} ${B}R${R} restart ${DI}·${R} ${B}p${R} pause"
 		"               ${B}e${R} shell ${DI}·${R} ${B}L${R} logs ${DI}·${R} ${B}K${R} kill ${DI}·${R} ${B}d${R} remove"
 		"               ${B}x${R} clear logs ${DI}·${R} ${B}i${R} run a new container ${DI}·${R} ${B}I${R} inspect screen"
+		"               ${B}y${R} copy files in / out ${DI}·${R} ${B}E${R} limits, restart policy"
 		"               ${B}O${R} open the logs tool"
 		"${A}images${R}         ${B}Enter${R} run ${DI}·${R} ${B}i${R} pull ${DI}·${R} ${B}d${R} remove"
 		"               ${B}H${R} layer history"
@@ -1967,7 +2045,7 @@ draw_help() {
 		"               ${B}X${R} switch docker context"
 		"${A}bulk${R}           ${B}Space${R} mark ${DI}·${R} ${B}a${R} all/none ${DI}·${R} ${B}Esc${R} clear marks"
 		"               ${B}d t R K x${R} act on every marked row"
-		"${A}prune${R}          asks for a minimum age (12h, 7d) first"
+		"${A}prune${R}          asks for a minimum age (12h, 7d), lists what goes"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
 		"${B}?${R}              toggle this help"
@@ -2277,22 +2355,23 @@ do_history() { # H : an image's layers
 	term_close
 }
 
-# Prune age filter: Docker's `until` takes Go durations (h, m), so days are
-# converted. An answer that is not understood cancels — a typo must never
+# Prune age filter: turned into one fixed moment at once, so the list and the
+# prune mean the same (Docker's `until` takes a time stamp). An answer that is not understood cancels — a typo must never
 # widen a deletion to "any age".
-AGE=""
-ask_age() { # -> AGE ("" = any age, e.g. "168h"); 1 when the answer is unusable
+ask_age() { # -> PV_CUT ("" = any age), the moment an item must be older than; 1 when the answer is unusable
 	local a n
 	ask a "  Only items older than (e.g. 12h, 7d; empty = any age) "
-	AGE=""
+	PV_CUT=""
 	[[ -z $a ]] && return 0
-	if [[ $a =~ ^([0-9]+)([dhm])$ ]]; then
-		n=$((10#${BASH_REMATCH[1]}))
+	if [[ $a =~ ^([0-9]{1,5})([dhm])$ ]]; then
+		n=$((10#${BASH_REMATCH[1]} * 60))
 		case ${BASH_REMATCH[2]} in
-		d) AGE="$((n * 24))h" ;;
-		h) AGE="${n}h" ;;
-		m) AGE="${n}m" ;;
+		d) n=$((n * 1440)) ;;
+		h) n=$((n * 60)) ;;
 		esac
+		PV_CUT=$((${EPOCHSECONDS:-$(date +%s)} - n))
+		dt_to_iso $((PV_CUT / 86400))
+		printf '  %smade before %s %02d:%02d UTC%s\n' "$DI" "$DT" $((PV_CUT % 86400 / 3600)) $((PV_CUT % 3600 / 60)) "$R"
 		return 0
 	fi
 	printf '  %s"%s" is not an age like 12h or 7d — cancelled, nothing removed.%s\n' "$YE" "$a" "$R"
@@ -2306,7 +2385,7 @@ compose_quick() { # up | stop | restart
 	}
 	local nm=${P_NAME[$GI]}
 	case $1 in
-	up) quick "starting ${nm}…" "$nm is up" compose_in "$GI" up -d ;;
+	up) compose_up "$GI" ;;
 	stop) quick "stopping ${nm}…" "$nm stopped" compose_in "$GI" stop ;;
 	restart) quick "restarting ${nm}…" "$nm restarted" compose_in "$GI" restart ;;
 	esac
@@ -2450,6 +2529,1048 @@ do_stats() { # S
 	term_close
 }
 
+# --- Port conflicts before `run` / `up` -----------------------------------------
+# What a start wants to publish (PW_*) is compared with the ports of the other
+# containers and, when the engine runs on this machine, with the listeners of
+# lib/ports.sh. Nothing is refused: the findings are shown and the user decides.
+PW_IP=() PW_LO=() PW_HI=() PW_PR=() PW_ANY=() # ANY: one free port of the range is enough
+PH_IP=() PH_LO=() PH_HI=() PH_PR=() PH_BY=()  # ports that are taken, and by what
+PC_HIT=()                                     # the conflicts, as text
+PC_NOTE=""                                    # what could not be checked
+
+port_range() { # "80" or "80-90" -> PR_LO PR_HI; 1 when it is neither
+	[[ $1 =~ ^([0-9]{1,5})(-([0-9]{1,5}))?$ ]] || return 1
+	PR_LO=$((10#${BASH_REMATCH[1]}))
+	PR_HI=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
+	((PR_LO > 0 && PR_HI >= PR_LO && PR_HI <= 65535))
+}
+
+port_want() { # host-ip host-ports container-ports proto : one published port to check
+	local lo hi any=0
+	[[ -n $2 && $2 != 0 ]] || return 0 # docker picks a free port itself
+	if ! port_range "$2"; then
+		PC_NOTE+="${PC_NOTE:+ · }port \"$2\" was not understood"
+		return 0
+	fi
+	lo=$PR_LO hi=$PR_HI
+	((hi > lo)) && port_range "$3" && ((PR_LO == PR_HI)) && any=1
+	PW_IP+=("$1") PW_LO+=("$lo") PW_HI+=("$hi") PW_PR+=("${4:-tcp}") PW_ANY+=("$any")
+}
+
+port_spec() { # [ip:][host:]container[/proto], or target=…,published=… : what `-p` takes
+	local s=$1 pr=tcp ip="" h="" c="" kv k IFS=,
+	if [[ $s == *=* ]]; then
+		for kv in $s; do
+			k=${kv%%=*}
+			kv=${kv#*=}
+			case $k in target) c=$kv ;; published) h=$kv ;; protocol) pr=$kv ;; host_ip) ip=$kv ;; esac
+		done
+	else
+		[[ $s == */* ]] && pr=${s##*/} && s=${s%/*}
+		c=${s##*:}
+		if [[ $s == *:* ]]; then
+			s=${s%:*}
+			h=${s##*:}
+			[[ $s == *:* ]] && ip=${s%:*}
+		fi
+	fi
+	ip=${ip#[}
+	port_want "${ip%]}" "$h" "$c" "$pr"
+}
+
+port_overlap() { # ip ip : can both not be bound at once? "" = every address, IPv4 and IPv6
+	local a=$1 b=$2 t
+	[[ $a == "*" ]] && a=""
+	[[ $b == "*" ]] && b=""
+	a=${a#::ffff:}
+	b=${b#::ffff:}
+	[[ -z $a || -z $b || $a == "$b" ]] && return 0
+	# "::" usually takes IPv4 as well. 0.0.0.0 never takes an IPv6 address.
+	[[ $a == :: || $b == :: ]] && return 0
+	[[ $b == 0.0.0.0 ]] && t=$a && a=$b && b=$t
+	[[ $a == 0.0.0.0 && $b != *:* ]]
+}
+
+ports_held() { # [own compose project] : fill PH_* ; what cannot be read goes to PC_NOTE
+	local out name proj list item t pr ip p line f pid nc i n lo hi
+	PH_IP=() PH_LO=() PH_HI=() PH_PR=() PH_BY=()
+	local -a own=()
+	if out=$(ut_tmo 30 dk ps --no-trunc --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Ports}}' 2>/dev/null); then
+		while IFS='|' read -r name proj list; do
+			list=${list%$'\r'}
+			while [[ -n $list ]]; do
+				item=${list%%, *}
+				if [[ $item == "$list" ]]; then list=""; else list=${list#*, }; fi
+				[[ $item == *"->"* ]] || continue
+				pr=${item##*/}
+				t=${item%%->*}
+				p=${t##*:}
+				ip=${t%:*}
+				ip=${ip#[}
+				port_range "$p" || continue
+				if [[ -n ${1:-} && $proj == "$1" ]]; then
+					own+=("$pr $PR_LO $PR_HI") # the same project: `up` keeps or replaces it
+					continue
+				fi
+				PH_IP+=("${ip%]}") PH_LO+=("$PR_LO") PH_HI+=("$PR_HI") PH_PR+=("$pr")
+				PH_BY+=("container $name")
+			done
+		done <<<"$out"
+	else
+		PC_NOTE+="${PC_NOTE:+ · }the other containers could not be read"
+	fi
+	# The listeners of this machine say nothing about an engine elsewhere.
+	if ! engine_local; then
+		PC_NOTE+="${PC_NOTE:+ · }the engine is reached over the network: only its containers were checked"
+		return 0
+	fi
+	pt_detect
+	if ! out=$(pt_collect) || [[ $out != *"L|"* ]]; then
+		PC_NOTE+="${PC_NOTE:+ · }the listeners of this machine could not be read"
+		return 0
+	fi
+	[[ $PT_BK == lsof && ${EUID:-0} != 0 ]] &&
+		PC_NOTE+="${PC_NOTE:+ · }only listeners of your own programs are visible without root"
+	nc=${#PH_IP[@]}
+	while IFS='|' read -r line pr _ ip p pid name _; do
+		[[ $line == L && $p =~ ^[0-9]{1,5}$ ]] || continue
+		# Docker's own proxy for a port that a container holds is no second holder.
+		n=0
+		for ((i = 0; i < nc; i++)); do
+			[[ ${PH_PR[i]} == "$pr" ]] && ((p >= PH_LO[i] && p <= PH_HI[i])) && n=1 && break
+		done
+		for f in ${own[@]+"${own[@]}"}; do
+			read -r t lo hi <<<"$f"
+			[[ $t == "$pr" ]] && ((p >= lo && p <= hi)) && n=1
+		done
+		((n)) && continue
+		PH_IP+=("$ip") PH_LO+=("$p") PH_HI+=("$p") PH_PR+=("$pr")
+		PH_BY+=("${name:-another program}${pid:+ (pid $pid)}")
+	done <<<"$out"
+	return 0
+}
+
+engine_local() { # 0 when the engine's ports are this machine's ports
+	local h=$CTX
+	[[ $h == default ]] && h=${DOCKER_HOST:-unix://}
+	[[ $h == *://* ]] ||
+		h=$(ut_tmo 20 dk context inspect --format '{{.Endpoints.docker.Host}}' "$h" 2>/dev/null)
+	case $h in unix://* | npipe://*) return 0 ;; esac
+	return 1
+}
+
+ports_compare() { # PW_* against PH_* -> PC_HIT
+	local i j p last who free text
+	PC_HIT=()
+	for ((i = 0; i < ${#PW_LO[@]}; i++)); do
+		free=0 text=""
+		for ((p = PW_LO[i]; p <= PW_HI[i]; p++)); do
+			who="" last=$p
+			for ((j = 0; j < ${#PH_LO[@]}; j++)); do
+				[[ ${PH_PR[j]} == "${PW_PR[i]}" ]] || continue
+				((p >= PH_LO[j] && p <= PH_HI[j])) || continue
+				port_overlap "${PW_IP[i]}" "${PH_IP[j]}" || continue
+				who="${PH_BY[j]} on ${PH_IP[j]:-every address}"
+				break
+			done
+			if [[ -z $who ]]; then
+				free=$((free + 1))
+				((PW_ANY[i])) && break
+			else
+				text+="$p/${PW_PR[i]} is held by $who$US"
+			fi
+		done
+		((PW_ANY[i] && free)) && continue
+		while [[ -n $text ]]; do
+			PC_HIT+=("${text%%"$US"*}")
+			text=${text#*"$US"}
+		done
+	done
+	# The same port twice in one start fails as well.
+	for ((i = 0; i < ${#PW_LO[@]}; i++)); do
+		for ((j = i + 1; j < ${#PW_LO[@]}; j++)); do
+			((PW_ANY[i] || PW_ANY[j])) && continue
+			[[ ${PW_PR[i]} == "${PW_PR[j]}" ]] || continue
+			((PW_LO[i] <= PW_HI[j] && PW_LO[j] <= PW_HI[i])) || continue
+			port_overlap "${PW_IP[i]}" "${PW_IP[j]}" &&
+				PC_HIT+=("${PW_LO[j]}/${PW_PR[j]} is asked for twice by this start")
+		done
+	done
+	return 0
+}
+
+ports_ask() { # show PC_HIT and PC_NOTE; 0 = go on
+	local h
+	ctl_clean h "$PC_NOTE"
+	[[ -n $h ]] && printf '  %sports: %s%s\n\n' "$DI" "$h" "$R"
+	((${#PC_HIT[@]})) || return 0
+	printf '  %sPorts that are already taken:%s\n' "$YE" "$R"
+	for h in "${PC_HIT[@]}"; do
+		ctl_clean h "$h"
+		printf '    %s\n' "$h"
+	done | act_list
+	printf '\n  The engine will most likely refuse to start it.\n\n'
+	confirm_yes "  Start it anyway? [y/N] "
+}
+
+run_ports() { # docker-run-args... : 1 when a port is taken and the user gives up
+	local a
+	PW_IP=() PW_LO=() PW_HI=() PW_PR=() PW_ANY=() PC_NOTE=""
+	while (($#)); do
+		a=$1
+		shift
+		while [[ $a == -[dit]?* ]]; do a=-${a:2}; done # -dp 80:80
+		case $a in
+		-p | --publish) port_spec "${1:-}" ;;
+		--publish=*) port_spec "${a#*=}" ;;
+		-p?*)
+			a=${a#-p}
+			port_spec "${a#=}"
+			;;
+		-e | -v | -l | --name | --env | --label | --volume | --mount) ;; # their value is no port option
+		--network=host | --net=host)
+			PC_NOTE="host network: the image's own ports are not known before it runs"
+			;;
+		--network | --net)
+			[[ ${1:-} == host ]] && PC_NOTE="host network: the image's own ports are not known before it runs"
+			;;
+		*) continue ;;
+		esac
+		case $a in -p | --publish | -e | -v | -l | --name | --env | --label | --volume | --mount | --network | --net)
+			(($#)) && shift ;;
+		esac
+	done
+	((${#PW_LO[@]})) || [[ -n $PC_NOTE ]] || return 0
+	if ((${#PW_LO[@]})); then
+		act_status "checking the ports…"
+		ports_held
+		ports_compare
+	else
+		PC_HIT=()
+	fi
+	printf '\n'
+	ports_ask
+}
+
+# `docker compose config` prints the resolved project in one fixed shape, so a
+# few lines of state are enough: services → a service → ports → its entries.
+compose_ports() { # stdin: compose config -> PW_*
+	local line t n top="" si=-1 ci=-1 pin=-1 k v ip="" h="" c="" pr=tcp have=0
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		t=${line#"${line%%[! ]*}"}
+		[[ -n $t && $t != \#* ]] || continue
+		n=$((${#line} - ${#t}))
+		if ((pin >= 0)) && { ((n < pin)) || { ((n == pin)) && [[ $t != "-"* ]]; }; }; then
+			((have)) && port_want "$ip" "$h" "$c" "$pr"
+			pin=-1 have=0
+		fi
+		if ((n == 0)); then
+			top=$t si=-1 ci=-1
+			continue
+		fi
+		[[ $top == services: ]] || continue
+		if ((pin < 0)); then
+			((si < 0)) && si=$n
+			if ((n == si)); then
+				ci=-1
+			else
+				((ci < 0)) && ci=$n
+				((n == ci)) && [[ $t == ports: ]] && pin=$n
+			fi
+			continue
+		fi
+		if [[ $t == "- "* ]]; then
+			((have)) && port_want "$ip" "$h" "$c" "$pr"
+			ip="" h="" c="" pr=tcp have=0
+			t=${t#- }
+			t=${t#"${t%%[! ]*}"}
+		fi
+		if [[ $t == [a-z_]*": "* ]]; then
+			k=${t%%:*}
+			v=${t#*: }
+			v=${v#[\"\']}
+			v=${v%[\"\']}
+			have=1
+			case $k in target) c=$v ;; published) h=$v ;; protocol) pr=$v ;; host_ip) ip=$v ;; esac
+		else # the short form of docker-compose v1
+			t=${t#[\"\']}
+			port_spec "${t%[\"\']}"
+		fi
+	done
+	((have)) && port_want "$ip" "$h" "$c" "$pr"
+	return 0
+}
+
+# `up` runs behind the spinner and so does its port check: up_job prints
+# "U|project" first, which tells job_collect (up_result) that this was only the
+# check. Without a conflict the real `up` follows by itself.
+compose_up() { # project index
+	local nm=${P_NAME[$1]}
+	if [[ -n $GATE ]] || ((CLI_ON)); then
+		quick "starting ${nm}…" "$nm is up" compose_in "$1" up -d
+		return
+	fi
+	action_busy && return
+	BUSY_MSG="checking the ports of ${nm}…"
+	BUSY_PCT=-1
+	BUSY_PFILE=""
+	ACT_OK="$nm checked"
+	ACT_SHOWN="port check of $nm"
+	JOB=act
+	toast "" ""
+	bg_start up_job "$1" || {
+		JOB=""
+		toast "cannot start a background job" "$RE"
+	}
+}
+
+up_job() { # project index -> U|name, then H|conflict and W|what was not checked
+	local out h
+	PW_IP=() PW_LO=() PW_HI=() PW_PR=() PW_ANY=() PC_NOTE="" PC_HIT=()
+	printf 'U|%s\n' "${P_NAME[$1]}"
+	# The output may hold secrets of the project: it stays in this variable.
+	if out=$(ut_tmo 60 compose_in "$1" config 2>/dev/null); then
+		compose_ports <<<"$out"
+		if ((${#PW_LO[@]})); then
+			ports_held "${P_NAME[$1]}"
+			ports_compare
+		fi
+	else
+		PC_NOTE="the compose file could not be read, so its ports were not checked"
+	fi
+	for h in ${PC_HIT[@]+"${PC_HIT[@]}"}; do printf 'H|%s\n' "$h"; done
+	[[ -n $PC_NOTE ]] && printf 'W|%s\n' "$PC_NOTE"
+	return 0
+}
+
+up_result() { # BG_OUT of up_job : go on with the `up`, or ask; 1 when it was another action
+	local tag rest nm="" i gi=-1
+	PC_HIT=() PC_NOTE=""
+	while IFS='|' read -r tag rest; do
+		case $tag in
+		U) nm=$rest ;;
+		H) PC_HIT+=("$rest") ;;
+		W) PC_NOTE=$rest ;;
+		*) return 1 ;;
+		esac
+	done <"$BG_OUT"
+	[[ -n $nm ]] || return 1
+	for ((i = 0; i < ${#P_NAME[@]}; i++)); do [[ ${P_NAME[$i]} == "$nm" ]] && gi=$i; done
+	((gi >= 0)) || return 1
+	if ((${#PC_HIT[@]} == 0)); then
+		quick "starting ${nm}…" "$nm is up${PC_NOTE:+ (ports: $PC_NOTE)}" compose_in "$gi" up -d
+		return 0
+	fi
+	term_open "Start — $nm"
+	if ports_ask; then
+		printf '\n'
+		if run_shown compose_in "$gi" up -d; then term_close "$nm is up" "$GR"; else term_close "$nm did not start" "$RE"; fi
+	else
+		printf '  cancelled — nothing started.\n'
+		term_close "$nm not started: a port is taken" "$YE"
+	fi
+	return 0
+}
+
+# --- Limits and restart policy (docker update) -----------------------------------
+size_b() { # "512m", "1.5g", "24.5MiB" -> SZB in bytes (units of 1024, as docker reads them)
+	local n f u
+	SZB=0
+	[[ $1 =~ ^([0-9]{1,15})(\.([0-9]{1,9}))?\ ?([kKmMgGtT]?)([iI]?[bB])?$ ]] || return 1
+	n=$((10#${BASH_REMATCH[1]}))
+	f="${BASH_REMATCH[3]}000"
+	case ${BASH_REMATCH[4]} in
+	k | K) u=1024 ;;
+	m | M) u=1048576 ;;
+	g | G) u=1073741824 ;;
+	t | T) u=1099511627776 ;;
+	*) u=1 ;;
+	esac
+	((n <= 4503599627370496 / u)) || return 1
+	SZB=$((n * u + 10#${f:0:3} * u / 1000))
+}
+
+b_human() { # bytes -> BH
+	if (($1 < 0)); then
+		BH=unlimited
+	elif (($1 == 0)); then
+		BH=none
+	else
+		kb_human $(($1 / 1024))
+		BH=$KBH
+	fi
+}
+
+cpu_text() { # nano-cpus -> CPT, e.g. 1.5
+	local f
+	if (($1 == 0)); then
+		CPT=none
+		return
+	fi
+	printf -v f '%09d' $(($1 % 1000000000))
+	while [[ $f == *0 ]]; do f=${f%0}; done
+	CPT="$(($1 / 1000000000))${f:+.$f}"
+}
+
+F_U='{{.State.Status}}|{{.State.Running}}|{{.HostConfig.AutoRemove}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.RestartPolicy.MaximumRetryCount}}|{{.HostConfig.Memory}}|{{.HostConfig.MemorySwap}}|{{.HostConfig.NanoCpus}}|{{.HostConfig.CpuQuota}}|{{.HostConfig.CpuPeriod}}'
+upd_read() { # id -> U_* as they are now; U_USE="" when the use is not known. 1: not readable
+	local out v
+	out=$(ut_tmo 30 dk inspect --format "$F_U" "$1" 2>&1) || {
+		U_ERR=${out%%$'\n'*}
+		return 1
+	}
+	U_RAW=${out%$'\r'}
+	IFS='|' read -r U_ST U_RUN U_RM U_POL U_TRY U_MEM U_SWAP U_NANO U_QUO U_PER <<<"$U_RAW"
+	for v in "$U_TRY" "$U_MEM" "${U_SWAP#-}" "$U_NANO" "${U_QUO#-}" "$U_PER"; do
+		[[ $v =~ ^[0-9]{1,18}$ ]] && continue
+		U_ERR="the answer of docker inspect was not understood"
+		return 1
+	done
+	[[ -n $U_POL ]] || U_POL=no
+	((U_PER > 0)) || U_PER=100000
+	((U_QUO > 0)) && U_NANO=$((U_QUO * 1000000000 / U_PER)) # set as --cpu-quota: shown as CPUs too
+	U_USE=""
+	[[ $U_RUN == true ]] || return 0
+	out=$(ut_tmo 30 dk stats --no-stream --format '{{.MemUsage}}' "$1" 2>/dev/null) || return 0
+	out=${out%% /*}
+	# 0B is docker's answer for "no numbers", never a running process.
+	size_b "$out" && ((SZB > 0)) && U_USE=$((SZB + SZB / 1000)) # it was rounded
+	return 0
+}
+
+upd_low() { # new limit -> UERR; 0 when it is too low, or cannot be shown not to be
+	[[ $U_RUN == true ]] || return 1
+	if [[ -n $U_USE ]]; then
+		(($1 <= U_USE)) || return 1
+		b_human "$U_USE"
+		UERR="it uses $BH now: a limit below that is refused"
+		return 0
+	fi
+	((U_MEM > 0 && $1 >= U_MEM)) && return 1
+	UERR="its present memory use could not be read, so a lower limit is refused"
+	return 0
+}
+
+upd_plan() { # form check: sees the form's variables -> UA (docker args), UL (lines), U_NEW
+	local swap n was
+	UA=() UL=() U_NEW=""
+	if [[ $U_RM != true ]]; then
+		n=$pol
+		if [[ $pol == on-failure && -n $tries ]]; then
+			[[ $tries =~ ^[0-9]{1,5}$ ]] || {
+				form_bad tries "a number, or empty for no limit"
+				return 1
+			}
+			((10#$tries > 0)) && n+=":$((10#$tries))"
+		fi
+		was=$U_POL
+		((U_TRY > 0)) && was+=":$U_TRY"
+		if [[ $n != "$was" ]]; then
+			UA+=(--restart "$n")
+			UL+=("restart policy|$was|$n")
+		fi
+	fi
+	if [[ -n $mem ]]; then
+		size_b "$mem" || {
+			form_bad mem "a size like 512m or 1.5g"
+			return 1
+		}
+		n=$SZB
+		if ((n == 0)); then
+			form_bad mem "docker update cannot take a limit away: that needs a new container"
+			return 1
+		elif ((n < 6291456)); then
+			form_bad mem "the engine accepts no limit below 6m"
+			return 1
+		elif upd_low "$n"; then
+			form_bad mem "$UERR"
+			return 1
+		fi
+		if ((n != U_MEM)); then
+			# memory-swap is the sum of both and must not be below the memory limit, so
+			# it always moves along: unlimited stays so, no swap stays no swap, and
+			# otherwise docker's own default of twice the memory, or the swap it had.
+			if ((U_SWAP < 0)); then
+				swap=-1
+			elif ((U_MEM == 0 || U_SWAP == 2 * U_MEM || U_SWAP == 0)); then
+				swap=$((2 * n))
+			else
+				swap=$((n + U_SWAP - U_MEM))
+			fi
+			UA+=(--memory "$n" --memory-swap "$swap")
+			U_NEW=$n
+			b_human "$U_MEM"
+			was=$BH
+			b_human "$n"
+			UL+=("memory limit|$was|$BH")
+			b_human "$U_SWAP"
+			was=$BH
+			b_human "$swap"
+			[[ $was == "$BH" ]] || UL+=("memory + swap|$was|$BH")
+		fi
+	fi
+	if [[ -n $cpu ]]; then
+		[[ $cpu =~ ^([0-9]{1,4})(\.([0-9]{1,9}))?$ ]] || {
+			form_bad cpu "a number of CPUs like 0.5 or 2"
+			return 1
+		}
+		was="${BASH_REMATCH[3]}000000000"
+		n=$((10#${BASH_REMATCH[1]} * 1000000000 + 10#${was:0:9}))
+		if ((n < 10000000)); then
+			form_bad cpu "at least 0.01 (docker update cannot take a limit away)"
+			return 1
+		fi
+		if ((n != U_NANO)); then
+			cpu_text "$U_NANO"
+			was=$CPT
+			cpu_text "$n"
+			# A container started with --cpu-quota takes no --cpus.
+			if ((U_QUO > 0)); then
+				UA+=(--cpu-quota "$((n * U_PER / 1000000000))")
+			else
+				UA+=(--cpus "$CPT")
+			fi
+			UL+=("CPU limit|$was|$CPT")
+		fi
+	fi
+	((${#UA[@]})) && return 0
+	form_bad mem "nothing is changed yet"
+	return 1
+}
+
+upd_live() { # the retry count belongs to one policy
+	if [[ $pol == on-failure && $U_RM != true ]]; then form_off tries 0; else form_off tries 1; fi
+}
+
+do_update() { # E : restart policy, memory and CPU limit of the selected container
+	need_engine || return
+	((SHEET == 0)) || {
+		not_here E "limits belong to containers"
+		return
+	}
+	sel_gi || return
+	action_busy && return
+	local id=${C_FULL[$GI]} nm=${C_NAME[$GI]} pol tries mem cpu n raw l a b
+	local -a UA=() UL=()
+	term_open "Limits — $nm"
+	act_status "reading the limits…"
+	if ! upd_read "$id"; then
+		ctl_clean n "$U_ERR"
+		printf '  %s\n' "$n"
+		term_close "could not read the limits of $nm" "$RE"
+		return
+	fi
+	pol=$U_POL
+	form_new
+	if [[ $U_RM != true ]]; then # with --rm the engine takes no restart policy
+		form_add pol "restart policy" pick "$U_POL" "when docker starts it again by itself" "no|on-failure|unless-stopped|always"
+		n=""
+		((U_TRY > 0)) && n=$U_TRY
+		form_add tries "give up after" text "$n" "failed restarts; empty = never"
+	fi
+	b_human "$U_MEM"
+	n="now: $BH"
+	if [[ -n $U_USE ]]; then
+		b_human "$U_USE"
+		n+=", in use: $BH"
+	elif [[ $U_RUN == true ]]; then
+		n+=", in use: not known"
+	fi
+	form_add mem "memory limit" text "" "$n — e.g. 512m, 1.5g; empty = keep"
+	cpu_text "$U_NANO"
+	form_add cpu "CPU limit" text "" "now: $CPT — CPUs, e.g. 1.5; empty = keep"
+	if ! form_run "Show the change" upd_plan upd_live; then
+		term_close "nothing changed"
+		return
+	fi
+	[[ $U_RM == true ]] && printf '  %sIt was started with --rm, so it has no restart policy.%s\n\n' "$DI" "$R"
+	for l in "${UL[@]}"; do
+		IFS='|' read -r n a b <<<"$l"
+		printf '  %-16s %s -> %s%s%s\n' "$n" "$a" "$B" "$b" "$R"
+	done
+	printf '\n'
+	raw=$U_RAW
+	if ! confirm_yes "  Change $nm? [y/N] "; then
+		printf '  cancelled — nothing changed.\n'
+		term_close "nothing changed"
+		return
+	fi
+	# The question may have been open for a while: look again before the change.
+	if ! upd_read "$id" || [[ ${U_RAW#*|*|} != "${raw#*|*|}" ]]; then
+		printf '\n  %sThe container changed meanwhile: nothing was done.%s\n' "$YE" "$R"
+		term_close "$nm changed meanwhile — try again" "$YE"
+		return
+	elif [[ -n $U_NEW ]] && upd_low "$U_NEW"; then
+		printf '\n  %sNothing was done: %s.%s\n' "$YE" "$UERR" "$R"
+		term_close "memory limit refused" "$YE"
+		return
+	fi
+	printf '\n'
+	if ! run_shown dk update "${UA[@]}" "$id"; then
+		term_close "the engine refused the change" "$RE"
+		return
+	fi
+	# A kernel without the cgroup controller drops a limit with a warning only.
+	if [[ -n $GATE ]]; then
+		term_close
+	elif upd_read "$id" && { [[ -z $U_NEW ]] || ((U_MEM == U_NEW)); }; then
+		term_close "$nm updated" "$GR"
+	else
+		printf '  %sThe engine said yes, but the new memory limit does not show up.%s\n' "$YE" "$R"
+		term_close "the memory limit was not taken over" "$YE"
+	fi
+}
+
+# --- Copying files in and out (docker cp) ----------------------------------------
+CP_TAR=() # GNU tar escapes unusual names unless told not to
+cp_norm() { # var absolute-path : without "//", "/./" and "..", as a plain text operation
+	local _in=$2 _out="" _p
+	while [[ -n $_in ]]; do
+		_p=${_in%%/*}
+		if [[ $_p == "$_in" ]]; then _in=""; else _in=${_in#*/}; fi
+		case $_p in
+		"" | .) ;;
+		..) _out=${_out%/*} ;;
+		*) _out+="/$_p" ;;
+		esac
+	done
+	printf -v "$1" '%s' "${_out:-/}"
+}
+
+cp_look() { # id path -> CPK: file | dir | link | other | none | unknown, CPL (its listing), CPTO (link target)
+	# The first entry of the archive `docker cp … -` sends: it needs no program in
+	# the container, and works for a stopped one too.
+	local line b=${2##*/} f=$BG_DIR/cp.err
+	CPK=unknown CPL="" CPTO="" CPE=""
+	if [[ $2 == / ]]; then
+		CPK=dir
+		return 0
+	fi
+	if ((${#CP_TAR[@]} == 0)); then
+		CP_TAR=(tar)
+		[[ $(tar --version 2>/dev/null) == *"GNU tar"* ]] && CP_TAR=(tar --quoting-style=literal)
+	fi
+	line=$(ut_tmo 30 dk cp -- "$1:$2" - 2>"$f" | head -c 20480 | "${CP_TAR[@]}" -tvf - 2>/dev/null | head -n 1)
+	if [[ -z $line ]]; then
+		CPE=$(<"$f")
+		CPE=${CPE%%$'\n'*}
+		[[ $CPE == *"Could not find the file"* || $CPE == *"no such file or directory"* ]] && CPK=none
+		[[ -n $CPE ]] || CPE="no answer"
+		return 0
+	fi
+	CPL=$line
+	case $line in
+	-*) CPK=file ;;
+	d*) CPK=dir ;;
+	l*)
+		CPTO=${line#*" $b -> "}
+		if [[ $CPTO != "$line" ]]; then CPK=link; else CPE="a link whose target could not be read"; fi
+		;;
+	*) CPK=other ;;
+	esac
+}
+
+cp_resolve() { # id path -> CPP, the path behind the links, and CPK / CPL of it
+	# docker.exe joins a relative link target with backslashes and then finds
+	# nothing, so the links are followed here and docker gets the real path.
+	local n=0
+	cp_norm CPP "$2"
+	while cp_look "$1" "$CPP" && [[ $CPK == link ]]; do
+		n=$((n + 1))
+		if ((n > 8)); then
+			CPK=unknown CPE="too many links"
+			return 0
+		fi
+		[[ $CPTO == /* ]] || CPTO="${CPP%/*}/$CPTO"
+		cp_norm CPP "$CPTO"
+	done
+	return 0
+}
+
+cp_host() { # var path : as docker wants it (docker.exe knows no /c/…)
+	local _h=$2
+	if on_windows && command -v cygpath >/dev/null 2>&1; then _h=$(cygpath -m -- "$2"); fi
+	printf -v "$1" '%s' "$_h"
+}
+
+copy_live() {
+	if [[ $dir == out* ]]; then
+		form_off dest 0
+		form_off src 1
+	else
+		form_off dest 1
+		form_off src 0
+	fi
+}
+
+copy_check() { # form check of do_copy (sees its locals); sets real, src
+	local p="/$cpath/"
+	if [[ $cpath != /* ]]; then
+		form_bad cpath "an absolute path, like /app/config.json"
+		return 1
+	elif [[ $p == */../* || $cpath == *[[:cntrl:]]* ]]; then
+		form_bad cpath "write the path without .."
+		return 1
+	fi
+	if [[ $dir == out* ]]; then
+		cp_norm p "$cpath"
+		if [[ $p == / ]]; then
+			form_bad cpath "choose a file or folder, not the whole container"
+			return 1
+		fi
+		pf_typed p "$dest" "$PWD"
+		if ! pf_real real "$p"; then
+			form_bad dest "no such folder on this machine"
+			return 1
+		elif [[ ! -w $real ]]; then
+			form_bad dest "this folder is not writable"
+			return 1
+		fi
+	elif [[ -n $src ]]; then
+		pf_typed p "$src" "$PWD"
+		if [[ ! -e $p ]]; then
+			form_bad src "no such file or folder on this machine"
+			return 1
+		elif [[ ! -r $p ]]; then
+			form_bad src "it cannot be read"
+			return 1
+		fi
+	fi
+	return 0
+}
+
+do_copy() { # y : docker cp for the selected container, either way
+	need_engine || return
+	((SHEET == 0)) || {
+		not_here y "copying works on containers"
+		return
+	}
+	sel_gi || return
+	action_busy && return
+	local id=${C_FULL[$GI]} nm=${C_NAME[$GI]} run=0 dir cpath dest src real=""
+	[[ ${C_STATE[$GI]} == running ]] && run=1
+	term_open "Copy files — $nm"
+	if [[ -z $BG_DIR ]]; then
+		term_close "no temporary folder can be made" "$RE"
+		return
+	fi
+	form_new
+	form_add dir direction pick "out of it" "out of the container, or into it" "out of it|into it"
+	form_add cpath "in container" text "" "a file or folder; going in also a new name"
+	form_add dest "folder here" text "$PWD" "the copy goes into this folder and nowhere else"
+	form_add src "from here" text "" "a file or folder; empty = choose a file from a list"
+	if ! form_run "Go on" copy_check copy_live; then
+		term_close "copy cancelled"
+		return
+	fi
+	printf '\n'
+	if [[ $dir == out* ]]; then copy_out; else copy_in; fi
+}
+
+copy_size() { # -> CPB in bytes ("" = not known) and CPS, the text; the size of $CPP in the container
+	local out rc
+	CPB="" CPS="not known"
+	act_status "measuring…"
+	if ((run)) && out=$(ut_tmo 60 dk exec -u 0 "$id" du -sk "$CPP" 2>/dev/null); then
+		out=${out%%[!0-9]*}
+		[[ $out =~ ^[0-9]{1,15}$ ]] && CPB=$((out * 1024)) && kb_human "$out" && CPS="about $KBH" && return 0
+	fi
+	# Stopped, or an image without du: count what docker cp would send.
+	out=$(
+		set -o pipefail
+		ut_tmo 60 dk cp -- "$id:$CPP" - 2>/dev/null | wc -c
+	)
+	rc=$?
+	out=${out//[!0-9]/}
+	[[ -n $out ]] || return 0
+	kb_human $((out / 1024))
+	if ((rc == 0)); then
+		CPB=$out CPS=$KBH
+		((out < 1024)) && CPS="$out bytes"
+	else
+		CPS="not known (more than $KBH)"
+	fi
+	return 0
+}
+
+copy_fail() { # text [color] : the reason on the screen, and the way back
+	local t
+	ctl_clean t "$1"
+	printf '  %s%s%s\n' "${2:-$RE}" "$t" "$R"
+	term_close "nothing copied" "${2:-$RE}"
+}
+
+copy_out() { # sees do_copy's locals
+	local name stage host got="" f t d old ts free n=0 lk shown
+	cp_norm name "$cpath"
+	name=${name##*/}
+	act_status "looking into the container…"
+	cp_resolve "$id" "$cpath"
+	case $CPK in
+	none)
+		copy_fail "$cpath is not in $nm"
+		return
+		;;
+	unknown)
+		copy_fail "$cpath could not be read: $CPE"
+		return
+		;;
+	other)
+		copy_fail "$cpath is neither a file nor a folder"
+		return
+		;;
+	esac
+	copy_size
+	ctl_clean t "$cpath"
+	cp_norm d "$cpath"
+	[[ $CPP == "$d" ]] || ctl_clean t "$cpath (a link to $CPP)"
+	ctl_clean shown "$real/$name"
+	printf '  from : %s:%s (%s)\n  to   : %s\n  size : %s\n\n' "$nm" "$t" "$CPK" "$shown" "$CPS"
+	free=$(df -Pk "$real" 2>/dev/null | awk 'NR == 2 { print $4 }')
+	if [[ $free =~ ^[0-9]{1,15}$ && -n $CPB ]] && ((CPB / 1024 >= free)); then
+		kb_human "$free"
+		copy_fail "only $KBH is free there"
+		return
+	fi
+	old=""
+	if [[ -e $real/$name || -L $real/$name ]]; then
+		t="a file"
+		[[ -d $real/$name ]] && t="a folder"
+		[[ -L $real/$name ]] && t="a link"
+		now_text ts
+		ts=${ts//[-:]/}
+		old="$name.old-${ts/ /-}"
+		if [[ -e $real/$old || -L $real/$old ]]; then
+			copy_fail "$real/$old exists as well: try again in a moment"
+			return
+		fi
+		ctl_clean d "$old"
+		ctl_clean f "$name"
+		printf '  %s%s exists there already (%s).%s\n' "$YE" "$f" "$t" "$R"
+		confirm_yes "  Rename it to $d and put the copy in its place? [y/N] " || {
+			copy_fail "cancelled — nothing copied." "$YE"
+			return
+		}
+	else
+		confirm_yes "  Copy it here? [y/N] " || {
+			copy_fail "cancelled — nothing copied." "$DI"
+			return
+		}
+	fi
+	gate "docker cp $nm:$cpath $real/" || {
+		term_close
+		return
+	}
+	# Into an empty folder of our own first: whatever the container's files are
+	# called or link to, nothing that exists here can be touched by the copy.
+	stage=$(mktemp -d "$real/.toolbox-copy.XXXXXX") || {
+		copy_fail "no folder can be made in $real"
+		return
+	}
+	cp_host host "$stage"
+	printf '\n  %scopied into a temporary folder there first, then moved to its place%s\n' "$DI" "$R"
+	if ! run_shown dk cp -- "$id:$CPP" "$host/"; then
+		rm -rf -- "$stage"
+		term_close "the copy failed — nothing was kept" "$RE"
+		return
+	fi
+	for f in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
+		[[ -e $f || -L $f ]] || continue
+		n=$((n + 1)) got=$f
+	done
+	if ((n != 1)); then
+		rm -rf -- "$stage"
+		copy_fail "docker cp delivered $n entries instead of one: nothing was kept"
+		return
+	fi
+	# A program that runs as its owner has no business leaving a container.
+	n=$(find "$stage" -type f \( -perm -4000 -o -perm -2000 \) -exec chmod u-s,g-s {} \; -print 2>/dev/null | wc -l)
+	n=${n//[!0-9]/}
+	((n > 0)) && printf '  %sthe setuid / setgid bit was taken off %s file(s)%s\n' "$YE" "$n" "$R"
+	local -a out=()
+	while IFS= read -r -d '' lk; do
+		t=$(readlink "$lk")
+		copy_leaves "${lk#"$got"/}" "$t" || continue
+		out+=("$lk")
+	done < <(find "$got" -type l -print0 2>/dev/null)
+	if ((${#out[@]})); then
+		printf '  %s%s link(s) in the copy lead out of it:%s\n' "$YE" "${#out[@]}" "$R"
+		for lk in "${out[@]}"; do
+			ctl_clean t "$name/${lk#"$got"/} -> $(readlink "$lk")"
+			printf '    %s\n' "$t"
+		done | act_list
+		if ! confirm_yes "  Keep these links? (no = leave them out) [y/N] "; then
+			for lk in "${out[@]}"; do rm -f -- "$lk"; done
+		fi
+	fi
+	if [[ -n $old ]]; then
+		# Looked at again: the question may have been open for a while.
+		if [[ -e $real/$old || -L $real/$old ]] || ! mv -- "$real/$name" "$real/$old"; then
+			rm -rf -- "$stage"
+			copy_fail "the old $name could not be renamed: nothing was changed"
+			return
+		fi
+	elif [[ -e $real/$name || -L $real/$name ]]; then
+		rm -rf -- "$stage"
+		copy_fail "$name appeared there meanwhile: nothing was changed" "$YE"
+		return
+	fi
+	if mv -- "$got" "$real/$name"; then
+		rm -rf -- "$stage"
+		printf '  %s✔ %s%s\n' "$GR" "$shown" "$R"
+		term_close "copied $name to $real" "$GR"
+	else
+		[[ -n $old ]] && mv -- "$real/$old" "$real/$name"
+		copy_fail "the copy could not be moved to its place; it is still in $stage"
+	fi
+}
+
+copy_leaves() { # link-path-inside target : 0 when it leads out of the copied folder
+	local p=$1 t=$2 depth=0
+	[[ $t == /* || $t == [A-Za-z]:* ]] && return 0
+	while [[ $p == */* ]]; do
+		p=${p#*/}
+		depth=$((depth + 1))
+	done
+	while [[ -n $t ]]; do
+		p=${t%%/*}
+		if [[ $p == "$t" ]]; then t=""; else t=${t#*/}; fi
+		case $p in
+		"" | .) ;;
+		..)
+			depth=$((depth - 1))
+			((depth < 0)) && return 0
+			;;
+		*) depth=$((depth + 1)) ;;
+		esac
+	done
+	return 1
+}
+
+copy_in() { # sees do_copy's locals
+	local f base kind=file host size t target tk tl into="" a b
+	if [[ -z $src ]]; then
+		pick_file src "$PWD" || {
+			term_close "copy cancelled"
+			return
+		}
+	else
+		pf_typed src "$src" "$PWD"
+	fi
+	if [[ -d $src ]]; then
+		kind=dir
+		pf_real src "$src"
+	elif [[ -f $src ]]; then
+		base=${src##*/}
+		f=${src%/*}
+		pf_real f "${f:-/}" && src=${f%/}/$base
+	else
+		copy_fail "only files and folders can be copied"
+		return
+	fi
+	base=${src##*/}
+	if [[ -z $base ]]; then
+		copy_fail "not the whole disk"
+		return
+	fi
+	act_status "looking into the container…"
+	size=$(du -skH "$src" 2>/dev/null) # a link named here is followed, as docker cp -L does
+	size=${size%%[!0-9]*}
+	KBH="not known"
+	[[ $size =~ ^[0-9]{1,15}$ ]] && kb_human "$size"
+	size=$KBH
+	# Where it lands: in the folder, or under the new name given.
+	cp_resolve "$id" "$cpath"
+	target=$CPP tk=$CPK tl=$CPL
+	if [[ $tk == dir ]]; then
+		into=$target
+		target=${target%/}/$base
+		cp_look "$id" "$target"
+		tk=$CPK tl=$CPL
+	elif [[ $tk == none ]]; then
+		f=${target%/*}
+		cp_resolve "$id" "${f:-/}"
+		if [[ $CPK == none || $CPK == file ]]; then
+			copy_fail "${f:-/} is not a folder in $nm"
+			return
+		elif [[ $cpath == */ ]]; then
+			copy_fail "$cpath is not in $nm"
+			return
+		fi
+		target=${CPP%/}/${target##*/}
+	fi
+	ctl_clean a "$src"
+	ctl_clean b "$target"
+	printf '  from     : %s (%s)\n  to       : %s:%s\n  size     : %s\n' "$a" "$kind" "$nm" "$b" "$size"
+	case $tk in
+	none) printf '  replaces : nothing, it is new there\n' ;;
+	file | link | other)
+		if [[ $kind == dir && $tk != link ]]; then
+			copy_fail "a folder cannot replace the file $target"
+			return
+		fi
+		ctl_clean t "$tl"
+		printf '  %sreplaces : %s%s\n' "$YE" "$t" "$R"
+		;;
+	dir)
+		if [[ $kind == file ]]; then
+			copy_fail "$target is a folder: a file cannot replace it"
+			return
+		fi
+		copy_same
+		;;
+	*)
+		ctl_clean t "$CPE"
+		printf '  %sreplaces : not known (%s)%s\n' "$YE" "$t" "$R"
+		;;
+	esac
+	printf '  %sthe copy belongs to root in the container%s\n\n' "$DI" "$R"
+	if ! confirm_yes "  Copy it into $nm? [y/N] "; then
+		copy_fail "cancelled — nothing copied." "$DI"
+		return
+	fi
+	cp_look "$id" "$target"
+	if [[ $CPK != "$tk" || $CPL != "$tl" ]]; then
+		copy_fail "$target changed meanwhile: nothing was done, try again" "$YE"
+		return
+	fi
+	cp_host host "$src"
+	printf '\n'
+	if run_shown dk cp -L -- "$host" "$id:${into:-$target}"; then
+		term_close "copied $base into $nm" "$GR"
+	else
+		term_close "the copy failed" "$RE"
+	fi
+}
+
+copy_same() { # both are folders, so they are merged: which files of $target get replaced
+	local l n rc
+	act_status "comparing the two folders…"
+	(
+		set -o pipefail
+		ut_tmo 60 dk cp -- "$id:$target" - 2>/dev/null | "${CP_TAR[@]}" -tf - 2>/dev/null | LC_ALL=C sort >"$BG_DIR/cp.there"
+	)
+	rc=$?
+	(CDPATH='' cd -- "${src%/*}/" && find "./$base" 2>/dev/null) | sed 's/^\.\///' | LC_ALL=C sort >"$BG_DIR/cp.here"
+	if ((rc != 0)) || [[ ! -s $BG_DIR/cp.there ]]; then
+		printf '  %sreplaces : files with the same names (the folder could not be read in full)%s\n' "$YE" "$R"
+		return
+	fi
+	LC_ALL=C comm -12 "$BG_DIR/cp.there" "$BG_DIR/cp.here" >"$BG_DIR/cp.same"
+	n=$(wc -l <"$BG_DIR/cp.same")
+	n=${n//[!0-9]/}
+	if ((n == 0)); then
+		printf '  replaces : nothing, the folder is there but shares no file name\n'
+		return
+	fi
+	printf '  %sreplaces : %s file(s) in the folder that is there:%s\n' "$YE" "$n" "$R"
+	while IFS= read -r l; do
+		ctl_clean l "$l"
+		printf '    %s\n' "$l"
+	done <"$BG_DIR/cp.same" | act_list
+}
+
 run_check() { # form check of do_run (sees its locals)
 	[[ -n $img ]] || {
 		form_bad img "an image is needed"
@@ -2489,6 +3610,10 @@ do_run() { # [image] : docker run with prompts
 	if [[ -n $extra ]]; then
 		read -ra xs <<<"$extra"
 		args+=("${xs[@]}")
+	fi
+	if ! run_ports "${args[@]}"; then
+		term_close "run cancelled"
+		return
 	fi
 	args+=("$img")
 	if [[ -n $cmd ]]; then
@@ -2716,43 +3841,568 @@ bulk_kill() { # K with marks: SIGKILL every marked running/paused container
 	fi
 }
 
-prune_run() { # title explanation all-question all-flag age(1/0) cmd...
-	local title=$1 why=$2 q=$3 flag=$4 age=$5
+# --- Prune preview -----------------------------------------------------------------
+# Every prune first lists what the engine would remove. The rules are the
+# engine's own (moby daemon/prune.go, images/ and containerd/ image_prune.go,
+# volume/service): AGENTS.md "Prune preview" has them in words. The age limit is
+# one fixed moment (PV_CUT), so nothing grows into the set while the question is
+# open; the lists are read again after the yes all the same.
+PV_KEY=()    # what goes, "kind name" each: compared between two readings
+PV_ROW=()    # the same as shown text, "" = before a new heading
+PV_NOTE=()   # what the list cannot say
+PV_ERR=""
+PV_OPEN=0    # a part could not be listed (build cache only)
+PV_ALL=0     # the "all" variant
+PV_VOLS=0    # system prune with volumes
+PV_CUT=""    # only what is older than this (seconds since 1970)
+API=0        # the minor number of the API both sides speak
+K_ID=() K_REF=() K_VOLS=" "      # the containers that stay: image ids, image names, volumes
+S_NAME=() S_NETS=()              # stopped containers that stay, and their networks
+
+F_PC='{{.Name}}|{{.State.Status}}|{{.State.Running}}|{{.Created}}|{{.Image}}|{{.Config.Image}}|{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}|{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}'
+F_PN='{{.Name}}|{{json .Created}}|{{len .Containers}}|{{.ConfigOnly}}|{{.Ingress}}|{{.Scope}}|{{.Driver}}'
+F_PV='{{.Name}}|{{.Driver}}|{{len .Options}}|{{json .Labels}}'
+F_PI='{{.Repository}}|{{.Tag}}|{{.Digest}}|{{.ID}}|{{.Size}}|{{.CreatedSince}}'
+F_PB='{{range .BuildCache}}{{.ID}}|{{.InUse}}|{{.Shared}}|{{.CacheType}}|{{.Size}}|{{.LastUsedSince}}|{{.Description}}{{println}}{{end}}'
+
+iso_epoch() { # RFC 3339 -> EP (seconds), EPF=1 when a fraction follows; 1 when not understood
+	local o=0
+	[[ $1 =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.([0-9]+))?(Z|([+-])([0-9]{2}):([0-9]{2}))$ ]] || return 1
+	local h=${BASH_REMATCH[2]} m=${BASH_REMATCH[3]} s=${BASH_REMATCH[4]} f=${BASH_REMATCH[6]}
+	local g=${BASH_REMATCH[8]} oh=${BASH_REMATCH[9]:-0} om=${BASH_REMATCH[10]:-0}
+	dt_from_iso "${BASH_REMATCH[1]}" || return 1
+	o=$((10#$oh * 3600 + 10#$om * 60))
+	[[ $g == - ]] && o=$((-o))
+	EP=$((CIV * 86400 + 10#$h * 3600 + 10#$m * 60 + 10#$s - o))
+	EPF=0
+	[[ $f == *[1-9]* ]] && EPF=1
+	return 0
+}
+
+pv_old() { # RFC 3339 : 0 when the age limit lets it go (an unreadable date goes: rather listed than missed)
+	[[ -n $PV_CUT ]] || return 0
+	iso_epoch "$1" || return 0
+	((EP < PV_CUT || (EP == PV_CUT && EPF == 0)))
+}
+
+pv_start() { # name cmd... : run it in the background, output in a file of that name
+	local n=$1
+	shift
+	rm -f -- "$BG_DIR/pv.$n.rc"
+	(
+		ut_tmo "${PV_TMO:-60}" "$@" >"$BG_DIR/pv.$n" 2>"$BG_DIR/pv.$n.err"
+		printf '%s\n' "$?" >"$BG_DIR/pv.$n.rc"
+	) &
+}
+
+pv_ok() { # name : did that command work? else PV_ERR
+	local rc=1
+	[[ -r $BG_DIR/pv.$1.rc ]] && read -r rc <"$BG_DIR/pv.$1.rc"
+	[[ $rc == 0 ]] && return 0
+	PV_ERR=""
+	{ IFS= read -r PV_ERR <"$BG_DIR/pv.$1.err"; } 2>/dev/null
+	PV_ERR="${PV_ERR%$'\r'}"
+	[[ -n $PV_ERR ]] || PV_ERR="docker gave no answer (code $rc)"
+	return 1
+}
+
+pv_ids() { # name -> PV_ID, the words of that output (ids and names hold no spaces)
+	local l
+	PV_ID=()
+	while IFS= read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		[[ -n $l ]] && PV_ID+=("$l")
+	done <"$BG_DIR/pv.$1"
+	return 0
+}
+
+api_read() { # -> API ; 1 when unknown
+	local v
+	API=0
+	v=$(ut_tmo 30 dk version --format '{{.Client.APIVersion}}' 2>/dev/null)
+	v=${v%$'\r'}
+	[[ $v =~ ^1\.([0-9]{1,4})$ ]] || return 1
+	API=$((10#${BASH_REMATCH[1]}))
+}
+
+pv_add() { # kind key text
+	local t
+	ctl_clean t "$3"
+	PV_KEY+=("$1 $2")
+	PV_ROW+=("    $t")
+}
+
+pv_head() { # label count
+	local i=$((${#PV_ROW[@]} - $2))
+	(($2)) || return 0
+	PV_ROW=(${PV_ROW[@]+"${PV_ROW[@]:0:i}"} "  $1 ($2)" "${PV_ROW[@]:i}")
+}
+
+# What goes, for KIND: containers | images | volumes | networks | build | system.
+pv_read() { # kind -> PV_KEY PV_ROW PV_NOTE PV_OPEN ; 1 with PV_ERR when it could not be read
+	local k=$1 w=" $1 " n f
+	PV_KEY=() PV_ROW=() PV_NOTE=() PV_OPEN=0 PV_ERR=""
+	K_ID=() K_REF=() K_VOLS=" " S_NAME=() S_NETS=()
+	if [[ $k == system ]]; then
+		w=" containers images networks build "
+		((PV_VOLS)) && w+="volumes "
+	fi
+	act_status "reading what would go…"
+	pv_start ids dk ps -aq
+	[[ $w == *" networks "* ]] && pv_start nets dk network ls -q --no-trunc
+	if [[ $w == *" volumes "* ]]; then
+		if [[ $k == system ]]; then pv_start vols dk volume ls -q; else pv_start vols dk volume ls -q --filter dangling=true; fi
+	fi
+	if [[ $w == *" images "* ]]; then
+		pv_start img dk images --digests --no-trunc --format "$F_PI"
+		pv_start dang dk images --digests --no-trunc --filter dangling=true --format "$F_PI"
+		[[ -n $PV_CUT ]] && pv_start old dk images -a --digests --no-trunc --filter "until=$PV_CUT" --format "$F_PI"
+		pv_start store dk info --format '{{json .DriverStatus}}'
+	fi
+	if [[ $k == build ]]; then
+		pv_start du dk builder du --verbose
+	elif [[ $k == system ]]; then
+		PV_TMO=180 pv_start df dk system df -v --format "$F_PB"
+	fi
+	wait
+	pv_ok ids || return 1
+	pv_ids ids
+	((${#PV_ID[@]})) && pv_start ctr dk inspect --format "$F_PC" "${PV_ID[@]}"
+	n=${#PV_ID[@]}
+	if [[ $w == *" networks "* ]]; then
+		pv_ok nets || return 1
+		pv_ids nets
+		if ((${#PV_ID[@]})); then pv_start net dk network inspect --format "$F_PN" "${PV_ID[@]}"; else w=${w/ networks / }; fi
+	fi
+	if [[ $w == *" volumes "* ]]; then
+		pv_ok vols || return 1
+		pv_ids vols
+		if ((${#PV_ID[@]})); then pv_start vol dk volume inspect --format "$F_PV" "${PV_ID[@]}"; else w=${w/ volumes / }; fi
+	fi
+	wait
+	if ((n)); then
+		pv_ok ctr || return 1
+		pv_containers "$w"
+	fi
+	if [[ $w == *" networks "* ]]; then
+		pv_ok net || return 1
+		pv_networks
+	fi
+	if [[ $w == *" volumes "* ]]; then
+		pv_ok vol || return 1
+		pv_volumes
+	fi
+	if [[ $w == *" images "* ]]; then
+		for f in img dang store; do pv_ok "$f" || return 1; done
+		if [[ -n $PV_CUT ]] && ! pv_ok old; then pv_image_age || return 1; fi
+		pv_images
+	fi
+	# An entry shared with an image is spared, but not once that image is gone.
+	n=0
+	[[ $k == system && " ${PV_KEY[*]-} " == *" image "* ]] && n=1
+	[[ $w == *" build "* ]] && pv_build "$k" "$n"
+	if pv_cfg_filter; then
+		PV_NOTE+=("Your docker config.json has pruneFilters: docker may keep some of these.")
+	fi
+	return 0
+}
+
+pv_cfg_filter() { # the docker client adds the filters of its own config to every prune
+	local f="${DOCKER_CONFIG:-${HOME:-}/.docker}/config.json" t
+	[[ -r $f ]] || return 1
+	t=$(<"$f")
+	[[ $t == *'"pruneFilters"'* ]]
+}
+
+pv_containers() { # wanted kinds : container prune takes what is not running; the rest fills K_* and S_*
+	local nm st run cr iid ref vols nets n=0
+	while IFS='|' read -r nm st run cr iid ref vols nets; do
+		nets=${nets%$'\r'}
+		[[ -n $nm ]] || continue
+		nm=${nm#/}
+		if [[ $1 == *" containers "* && $run != true ]] && pv_old "$cr"; then
+			pv_add container "$nm" "$nm  ·  $st  ·  $ref  ·  created ${cr:0:10}"
+			n=$((n + 1))
+			continue
+		fi
+		K_ID+=("$iid") K_REF+=("$ref") K_VOLS+="$vols "
+		[[ $run == true ]] || { S_NAME+=("$nm") S_NETS+=(" $nets "); }
+	done <"$BG_DIR/pv.ctr"
+	pv_head "stopped containers" "$n"
+}
+
+pv_networks() { # no endpoint, so no RUNNING container; built-in ones stay
+	local nm cr cnt only ing scope drv n=0 i who t
+	while IFS='|' read -r nm cr cnt only ing scope drv; do
+		drv=${drv%$'\r'}
+		case $nm in "" | bridge | host | none | default) continue ;; esac
+		[[ $nm == nat && $ENGINE_OS == windows* ]] && continue
+		[[ $cnt == 0 && $only != true && $ing != true ]] || continue
+		cr=${cr//\"/}
+		pv_old "$cr" || continue
+		who="" t="$nm  ·  $drv  ·  created ${cr:0:10}"
+		for ((i = 0; i < ${#S_NAME[@]}; i++)); do
+			[[ ${S_NETS[i]} == *" $nm "* ]] && who+="${who:+, }${S_NAME[i]}"
+		done
+		[[ -n $who ]] && t+="  ·  stopped $who needs it to start again"
+		if [[ $scope == swarm ]]; then
+			t+="  ·  only if no swarm service uses it"
+		fi
+		pv_add network "$nm" "$t"
+		n=$((n + 1))
+	done <"$BG_DIR/pv.net"
+	pv_head "networks without a running container" "$n"
+}
+
+pv_volumes() { # local driver without options, unused; before API 1.42 named ones too
+	local nm drv opts labs n=0 t anon
+	while IFS='|' read -r nm drv opts labs; do
+		[[ -n $nm && $drv == local && $opts == 0 ]] || continue
+		[[ $K_VOLS == *" $nm "* ]] && continue
+		anon=0
+		[[ $labs == *'"com.docker.volume.anonymous"'* ]] && anon=1
+		((anon || API < 42)) || ((PV_ALL && ! PV_VOLS)) || continue
+		t="$nm  ·  "
+		if ((anon)); then t+=anonymous; else t+="NAMED"; fi
+		if [[ $labs == *'"com.docker.compose.project":"'* ]]; then
+			labs=${labs#*'"com.docker.compose.project":"'}
+			t+="  ·  project ${labs%%\"*}"
+		fi
+		pv_add volume "$nm" "$t"
+		n=$((n + 1))
+	done <"$BG_DIR/pv.vol"
+	pv_head "volumes, their data is lost" "$n"
+}
+
+ref_norm() { # familiar name -> RN, the full one the engine sorts and compares by
+	RN=$1
+	case ${1%%/*} in
+	"$1") RN="docker.io/library/$1" ;;
+	*.* | *:* | localhost) ;;
+	*) RN="docker.io/$1" ;;
+	esac
+}
+
+pv_image_age() { # engines before API 1.43 cannot list images by age: compare the dates here
+	local id cr
+	local -a ids=()
+	local seen=" "
+	while IFS='|' read -r _ _ _ id _; do
+		[[ -n $id && $seen != *" $id "* ]] || continue
+		seen+="$id "
+		ids+=("$id")
+	done < <(cat "$BG_DIR/pv.img" "$BG_DIR/pv.dang")
+	: >"$BG_DIR/pv.old"
+	((${#ids[@]})) || return 0
+	pv_start age dk image inspect --format '{{.Id}}|{{.Created}}' "${ids[@]}"
+	wait
+	pv_ok age || return 1
+	while IFS='|' read -r id cr; do
+		pv_old "${cr%$'\r'}" && printf '|||%s|\n' "$id"
+	done <"$BG_DIR/pv.age" >"$BG_DIR/pv.old"
+	return 0
+}
+
+pv_images() { # dangling ones; with "all" every name no container holds on to
+	local c8=0 i j n repo tag dig id size age key names ok cand=" " oldn=" " oldi=" " uid=" " uref=" "
+	local -a A_KEY=() A_ID=() A_NORM=() A_TXT=() ord=()
+	[[ $(<"$BG_DIR/pv.store") == *io.containerd.snapshotter* ]] && c8=1
+	# Both lists with "all": since docker 29 the plain one leaves dangling images
+	# out, and -a would add the parents that the engine never prunes.
+	((PV_ALL)) || : >"$BG_DIR/pv.img"
+	# The age filter: by name and id, or by id alone (pv_image_age).
+	if [[ -n $PV_CUT ]]; then
+		while IFS='|' read -r repo tag dig id _; do
+			if [[ -n $repo ]]; then oldn+="$repo|$tag|$dig|$id "; else oldi+="$id "; fi
+		done <"$BG_DIR/pv.old"
+	fi
+	while IFS='|' read -r repo tag dig id size age; do
+		[[ -n $id ]] || continue
+		names="$repo|$tag|$dig|$id"
+		if [[ $tag != "<none>" ]]; then
+			key="$repo:$tag"
+		elif [[ $repo != "<none>" && $dig != "<none>" ]]; then
+			key="$repo@$dig"
+		else
+			key=$id
+		fi
+		for ((i = 0; i < ${#A_KEY[@]}; i++)); do [[ ${A_KEY[i]} == "$key" ]] && continue 2; done
+		ok=1
+		[[ -z $PV_CUT || $oldn == *" $names "* || $oldi == *" $id "* ]] || ok=0
+		RN=$key
+		[[ $key == "$id" ]] || ref_norm "$key"
+		A_KEY+=("$key") A_ID+=("$id") A_NORM+=("$RN")
+		if [[ $key == "$id" ]]; then key="<none> ${id:7:12}"; fi
+		A_TXT+=("$key  ·  $size  ·  ${age%$'\r'}")
+		((ok)) && cand+="$((${#A_KEY[@]} - 1)) "
+	done < <(cat "$BG_DIR/pv.img" "$BG_DIR/pv.dang")
+	n=${#A_KEY[@]}
+	((n)) || return 0
+	# Which images and names the staying containers use.
+	for ((i = 0; i < ${#K_ID[@]}; i++)); do
+		if ((c8)); then
+			key="sha256:${K_REF[i]#sha256:}"
+			[[ ${K_ID[i]} == "$key"* || ${K_REF[i]} == *"@${K_ID[i]}" ]] && uid+="${K_ID[i]} "
+			ref_norm "${K_REF[i]}"
+			key=${RN%%@*}
+			if [[ $RN == *@* ]]; then
+				uref+="$RN $key " # name:tag@digest keeps name:tag as well
+			else
+				[[ ${key##*/} == *:* ]] || key+=":latest"
+				uref+="$key "
+			fi
+			uref+="${K_ID[i]} " # an untagged image in use
+		else
+			uid+="${K_ID[i]} "
+		fi
+	done
+	while IFS= read -r i; do ord+=("${i##*$US}"); done < <(
+		for ((i = 0; i < n; i++)); do printf '%s%s%s\n' "${A_NORM[i]}" "$US" "$i"; done | LC_ALL=C sort
+	)
+	local -a left=()
+	for ((i = 0; i < n; i++)); do
+		left[i]=0
+		for ((j = 0; j < n; j++)); do
+			[[ ${A_ID[i]} == "${A_ID[j]}" ]] || continue
+			left[i]=$((left[i] + 1))
+		done
+	done
+	j=0
+	# In the order of their names an image's names go one by one; the last one
+	# stays when a container uses the image.
+	for i in ${ord[@]+"${ord[@]}"}; do
+		[[ $cand == *" $i "* ]] || continue
+		((c8)) && [[ $uref == *" ${A_NORM[i]} "* ]] && continue
+		if ((left[i] > 1)); then
+			for ((n = 0; n < ${#A_KEY[@]}; n++)); do [[ ${A_ID[n]} == "${A_ID[i]}" ]] && left[n]=$((left[n] - 1)); done
+		elif [[ $uid == *" ${A_ID[i]} "* ]]; then
+			continue
+		fi
+		key=""
+		[[ $uid$uref == *" ${A_ID[i]} "* ]] && key="  ·  only this name, a container keeps the image"
+		pv_add image "${A_KEY[i]}" "${A_TXT[i]}$key"
+		j=$((j + 1))
+	done
+	pv_head "images" "$j"
+	return 0
+}
+
+ago_min() { # "3 days ago" -> AGO, the most seconds that can mean (docker rounds down)
+	local n=1 u=$1
+	AGO=0
+	[[ $1 =~ ([0-9]{1,6}) ]] && n=$((10#${BASH_REMATCH[1]}))
+	case $u in
+	*second*) AGO=$((n + 1)) ;;
+	*minute*) AGO=$(((n + 1) * 60)) ;;
+	*hour*) AGO=$(((n + 1) * 3600)) ;;
+	*day*) AGO=$(((n + 1) * 86400)) ;;
+	*week*) AGO=$(((n + 1) * 604800)) ;;
+	*month*) AGO=$(((n + 1) * 2678400)) ;;
+	*) AGO=999999999999 ;;
+	esac
+}
+
+pv_build() { # kind images-go-too(0/1) : build cache, an upper bound
+	local id use shr typ size last desc n kb src=df now line k v g any=0
+	if [[ $1 == build ]]; then
+		if pv_ok du; then
+			src=du
+			# Turn the "Key: value" blocks of buildx into the lines of F_PB.
+			id="" use="" shr="" typ="" size="" last="" desc=""
+			{
+				while IFS= read -r line || [[ -n $line ]]; do
+					line=${line%$'\r'}
+					k=${line%%:*}
+					v=${line#*:}
+					v=${v#"${v%%[!$' \t']*}"}
+					case $k in
+					ID | Shared | "")
+						[[ $k == Shared && $v != true && $v != false ]] && k="" # the totals
+						if [[ $k != Shared && -n $id ]]; then
+							printf '%s|%s|%s|%s|%s|%s|%s\n' "$id" "$use" "$shr" "$typ" "$size" "$last" "$desc"
+							id="" use="" shr="" typ="" size="" last="" desc=""
+						fi
+						[[ $k == ID ]] && id=$v
+						[[ $k == Shared ]] && shr=$v
+						;;
+					Reclaimable) if [[ $v == true ]]; then use=false; else use=true; fi ;;
+					Size) size=$v ;;
+					Type) typ=$v ;;
+					"Last used") last=$v ;;
+					Description) desc=$v ;;
+					esac
+				done <"$BG_DIR/pv.du"
+				[[ -n $id ]] && printf '%s|%s|%s|%s|%s|%s|%s\n' "$id" "$use" "$shr" "$typ" "$size" "$last" "$desc"
+			} >"$BG_DIR/pv.blk"
+			src=blk
+		else # no buildx: the engine's own cache
+			PV_TMO=180 pv_start df dk system df -v --format "$F_PB"
+			wait
+		fi
+	fi
+	if [[ $src == df ]] && ! pv_ok df; then
+		PV_OPEN=1
+		PV_NOTE+=("The build cache could not be listed ($PV_ERR): docker decides what goes.")
+		PV_ERR=""
+		return 0
+	fi
+	now=${EPOCHSECONDS:-$(date +%s)}
+	# Group 1: entries shared with an image. They stay unless that image goes.
+	for g in 0 1; do
+		((g && (PV_ALL || ! $2))) && break
+		n=0 kb=0
+		while IFS='|' read -r id use shr typ size last desc; do
+			[[ -n $id && $use != true ]] || continue
+			if ((PV_ALL == 0)); then
+				[[ $typ != internal && $typ != frontend ]] || continue
+				[[ $shr == true ]] && k=1 || k=0
+				((k == g)) || continue
+			fi
+			if [[ -n $PV_CUT ]]; then
+				ago_min "$last"
+				((AGO >= now - PV_CUT)) || continue
+			fi
+			dk_kb "$size" && kb=$((kb + DKB))
+			desc=${desc%$'\r'}
+			pv_add build "$id" "$size  ·  ${last:-never used}  ·  ${typ:-cache}  ·  ${desc:-${id:0:12}}"
+			n=$((n + 1))
+		done <"$BG_DIR/pv.$src"
+		((n)) || continue
+		kb_human "$kb"
+		k="build cache entries, at most $KBH"
+		((g)) && k="build cache shared with images, goes only where the image goes too, at most $KBH"
+		pv_head "$k" "$n"
+		any=1
+	done
+	((any)) && PV_NOTE+=("Build cache: at most these. The engine keeps an entry that another one still needs${PV_CUT:+, and decides the age itself}.")
+	return 0
+}
+
+pv_show() {
+	local t h n=${#PV_KEY[@]}
+	((n)) && for t in "${PV_ROW[@]}"; do printf '%s\n' "$t"; done | act_list
+	for t in ${PV_NOTE[@]+"${PV_NOTE[@]}"}; do
+		ctl_clean h "$t"
+		printf '  %s%s%s\n' "$DI" "$h" "$R"
+	done
+	printf '\n'
+}
+
+prune_go() { # kind cmd... : list what goes, ask, look again, prune
+	local kind=$1 seen="" open=0 k new n
+	shift
+	local -a args=("$@")
+	if ! bg_dir || ! api_read; then
+		printf '  %sThe engine could not be asked what would go, so nothing is removed.%s\n' "$RE" "$R"
+		term_close "prune stopped: no answer from the engine" "$RE"
+		return
+	fi
+	while :; do
+		if ! pv_read "$kind"; then
+			ctl_clean k "$PV_ERR"
+			printf '  %sWhat would go could not be read, so nothing is removed:%s\n  %s\n' "$RE" "$R" "$k"
+			term_close "prune stopped: the preview failed" "$RE"
+			return
+		fi
+		n=${#PV_KEY[@]}
+		new=0
+		for k in ${PV_KEY[@]+"${PV_KEY[@]}"}; do
+			[[ $seen == *"$US$k$US"* ]] || new=$((new + 1))
+		done
+		if ((n == 0 && ! PV_OPEN)); then
+			printf '  Nothing to remove%s.\n' "${PV_CUT:+ that is old enough}"
+			term_close "nothing to prune"
+			return
+		fi
+		[[ -n $seen ]] && ((new == 0 && PV_OPEN <= open)) && break
+		if [[ -n $seen ]]; then
+			printf '\n  %sMore would go than the list said (%s new). Here it is again:%s\n\n' "$YE" "$new" "$R"
+		else
+			printf '  This goes:\n\n'
+		fi
+		pv_show
+		if ((n)); then k="  Remove these $n? [y/N] "; else k="  Prune now? [y/N] "; fi
+		if ! confirm_yes "$k"; then
+			printf '  cancelled — nothing removed.\n'
+			term_close "prune cancelled"
+			return
+		fi
+		seen=$US open=$PV_OPEN
+		for k in ${PV_KEY[@]+"${PV_KEY[@]}"}; do seen+="$k$US"; done
+		act_status "looking again…"
+	done
+	if [[ -n $PV_CUT ]]; then
+		# One fixed moment where the engine takes one; buildx and engines before
+		# API 1.43 know only "N seconds ago", so that is counted now.
+		if [[ $kind == build ]] || { [[ $kind == system ]] && ((API < 43)); }; then
+			args+=(--filter "until=$((${EPOCHSECONDS:-$(date +%s)} - PV_CUT))s")
+		else
+			args+=(--filter "until=$PV_CUT")
+		fi
+	fi
+	printf '\n'
+	if run_shown "${args[@]}" -f; then term_close "pruned" "$GR"; else term_close "prune failed" "$RE"; fi
+}
+
+prune_run() { # kind title explanation all-question age(1/0) cmd...
+	local kind=$1 title=$2 why=$3 q=$4 age=$5
 	shift 5
 	term_open "$title"
 	printf '  %s\n\n' "$why"
 	local -a args=("$@")
-	if [[ -n $q ]]; then
-		confirm_yes "  $q [y/N] " && args+=("$flag")
-	fi
-	if ((age)); then
-		if ! ask_age; then
-			term_close "prune cancelled"
-			return
+	PV_ALL=0 PV_VOLS=0 PV_CUT=""
+	if [[ $kind == volumes ]]; then
+		act_status "asking the engine…"
+		if api_read && ((API < 42)); then
+			q=""
+			PV_ALL=1
+			printf '  %sThis engine removes every unused volume, named ones too.%s\n\n' "$YE" "$R"
 		fi
-		[[ -n $AGE ]] && args+=(--filter "until=$AGE")
 	fi
-	if confirm_yes "  Prune now? [y/N] "; then
-		printf '\n'
-		if run_shown "${args[@]}" -f; then term_close "pruned" "$GR"; else term_close "prune failed" "$RE"; fi
-	else
-		printf '  cancelled — nothing removed.\n'
+	if [[ -n $q ]] && GATE_READ=1 confirm_yes "  $q [y/N] "; then
+		PV_ALL=1
+		args+=(-a)
+	fi
+	if ((age)) && ! ask_age; then
 		term_close "prune cancelled"
+		return
 	fi
+	prune_go "$kind" "${args[@]}"
 }
 
 # Volume prune has no age filter in Docker (only labels), so it never asks.
 prune_kind() { # containers | images | volumes | networks | build
 	case $1 in
-	containers) prune_run "Prune containers" "Removes stopped containers." "" "" 1 dk container prune ;;
-	images) prune_run "Prune images" "Removes dangling (untagged) images." \
-		"Also remove every image no container uses?" -a 1 dk image prune ;;
-	volumes) prune_run "Prune volumes" "Removes unused anonymous volumes." \
-		"Also remove unused NAMED volumes (their data is lost)?" -a 0 dk volume prune ;;
-	networks) prune_run "Prune networks" "Removes networks no container uses." "" "" 1 dk network prune ;;
-	build) prune_run "Prune build cache" "Removes dangling build cache." \
-		"Remove ALL build cache, not only dangling?" -a 1 dk builder prune ;;
+	containers) prune_run containers "Prune containers" "Removes stopped containers." "" 1 dk container prune ;;
+	images) prune_run images "Prune images" "Removes dangling (untagged) images." \
+		"Also remove every image no container uses?" 1 dk image prune ;;
+	volumes) prune_run volumes "Prune volumes" "Removes unused anonymous volumes." \
+		"Also remove unused NAMED volumes (their data is lost)?" 0 dk volume prune ;;
+	networks) prune_run networks "Prune networks" "Removes networks no running container uses." "" 1 dk network prune ;;
+	build) prune_run build "Prune build cache" "Removes dangling build cache." \
+		"Remove ALL build cache, not only dangling?" 1 dk builder prune ;;
 	esac
+}
+
+prune_system() {
+	local -a args=(dk system prune)
+	local q="unused anonymous volumes"
+	PV_ALL=0 PV_VOLS=0 PV_CUT=""
+	term_open "System prune"
+	printf '  Removes stopped containers, unused networks, dangling images and\n  dangling build cache.\n\n'
+	act_status "asking the engine…"
+	api_read && ((API < 42)) && q="unused volumes, named ones too"
+	GATE_READ=1 confirm_yes "  Also remove every unused image (not only dangling)? [y/N] " && args+=(-a) && PV_ALL=1
+	if GATE_READ=1 confirm_yes "  Also remove $q (their data is lost)? [y/N] "; then
+		args+=(--volumes)
+		PV_VOLS=1
+		# Docker rejects `until` together with --volumes.
+		printf '  %s(no age filter: Docker does not allow one together with volumes)%s\n' "$DI" "$R"
+	elif ! ask_age; then
+		term_close "prune cancelled"
+		return
+	fi
+	prune_go system "${args[@]}"
 }
 
 do_prune() { # c : prune what this sheet lists
@@ -2779,30 +4429,7 @@ do_prune_row() { # system row index: df types, then logs, then everything
 	Containers) prune_kind containers ;;
 	"Local Volumes") prune_kind volumes ;;
 	"Build Cache") prune_kind build ;;
-	*)
-		term_open "System prune"
-		printf '  Removes stopped containers, unused networks, dangling images and\n  dangling build cache.\n\n'
-		local -a args=(system prune)
-		confirm_yes "  Also remove every unused image (not only dangling)? [y/N] " && args+=(-a)
-		if confirm_yes "  Also remove unused volumes (their data is lost)? [y/N] "; then
-			args+=(--volumes)
-			# Docker rejects `until` together with --volumes.
-			printf '  %s(no age filter: Docker does not allow one together with volumes)%s\n' "$DI" "$R"
-		else
-			if ! ask_age; then
-				term_close "prune cancelled"
-				return
-			fi
-			[[ -n $AGE ]] && args+=(--filter "until=$AGE")
-		fi
-		if confirm_yes "  Prune now? [y/N] "; then
-			printf '\n'
-			if run_shown dk "${args[@]}" -f; then term_close "system pruned" "$GR"; else term_close "prune failed" "$RE"; fi
-		else
-			printf '  cancelled — nothing removed.\n'
-			term_close "prune cancelled"
-		fi
-		;;
+	*) prune_system ;;
 	esac
 }
 
@@ -2874,6 +4501,8 @@ handle_ev() {
 	KEY:I) insp_open ;;
 	KEY:S) do_stats ;;
 	KEY:X) do_context ;;
+	KEY:y) do_copy ;;
+	KEY:E) do_update ;;
 	KEY:O) sheet_jump "opens the logs tool from a container" ;;
 	KEY:i) new_item ;;
 	KEY:d) do_remove ;;
@@ -2998,7 +4627,7 @@ EOF
 		js_row name "${C_NAME[$i]}" id "${C_FULL[$i]}" state "${C_STATE[$i]}" status "${C_STATUS[$i]}" \
 			image "${C_IMAGE[$i]}" ports "$PC" cpu "${C_CPU[$i]:-}" memory "${C_MEM[$i]:-}" \
 			project "${C_PROJ[$i]}" service "${C_SVC[$i]}" networks "${C_NETS[$i]}" mounts "${C_MNT[$i]}" \
-			command "${C_CMD[$i]}"
+			command "${C_CMD[$i]}" health "${C_HLTH[$i]:-}"
 	done
 	js_table images
 	for ((i = 0; i < ${#I_ID[@]}; i++)); do

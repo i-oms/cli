@@ -144,7 +144,7 @@ toolbox firewall deny 8080/tcp --dry-run    # show it, change nothing
 | `nginx` | `enable` `disable` SITE, `test`, `reload`, `start`, `stop` | `enable` and `disable` need `--yes` and reload nginx when its test passes |
 | `apps` | `start` `stop` `restart` `reload` `flush` `delete` APP, `scale` APP N, `save` [USER] | all but `start` need `--yes`, `delete` needs `--confirm` with the name; `reload` and `scale` for a pm2 cluster |
 | `ssl` | `renew` CERTIFICATE | only when it is due; not for certificates with hand-made TXT records |
-| `backup` | `run` JOB, `verify` JOB [SNAPSHOT] | the same as `--run` and `--verify` |
+| `backup` | `run` JOB, `verify` JOB [SNAPSHOT], `drill` JOB | the same as `--run`, `--verify` and `--drill` |
 | `cron` | `run` `pause` `resume` JOB | a tag, `"line 3"`, a timer or a Windows task; `run` exits with the job's code |
 | `firewall` | `allow` `deny` `delete` PORT[/PROTO] [FROM], `keep` | tcp when no protocol is given; need `--yes`; see the undo timer below |
 | `hosts` | `add` ADDRESS NAME, `remove` `on` `off` NAME [ADDRESS], `profile` NAME, `flush` | `on` and `off` take a group too; `remove` and `profile` need `--yes`; a line that also holds other names is refused, except by `remove` |
@@ -236,7 +236,7 @@ toolbox disk --check --quiet || echo "look at the disks"
 | Tool       | Critical                                                                                               | Warning                                                              | Thresholds                                                                                                                  |
 | ---------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `ssl`      | expired, or `SSL_CRIT` days or fewer left                                                              | `SSL_WARN` days or fewer, renewal off                                | `SSL_WARN=21` `SSL_CRIT=7`                                                                                                  |
-| `backup`   | last run failed, late, newest snapshot damaged                                                         | schedule without a timer, run with warnings                          | `BACKUP_LATE=60` (minutes)                                                                                                  |
+| `backup`   | last run failed, late, newest snapshot damaged, restore drill failed, destination not mounted          | schedule without a timer, run with warnings, drill due but not done, destination soon full | `BACKUP_LATE=60` (minutes) `BACKUP_FULL_DAYS=14`                                                                            |
 | `services` | failed; not running when you name it                                                                   | restarted more than 3 times                                          |                                                                                                                             |
 | `docker`   | engine down, unhealthy, restarting                                                                     | stopped with an error                                                |                                                                                                                             |
 | `db`       | server down, cluster red, sessions nearly used up, replication stopped or far behind, a long lock wait | the same, less far gone; cluster yellow                              | `DB_SESS_WARN=80` `DB_SESS_CRIT=95` (%), `DB_LAG_WARN=30` `DB_LAG_CRIT=300`, `DB_WAIT_WARN=30` `DB_WAIT_CRIT=300` (seconds) |
@@ -395,7 +395,8 @@ toolbox import my-toolbox.tar.gz --dry-run # only shows it; --yes takes every fi
   it replaces is kept in `state/replaced`, for the last 10 imports.
 - Read the commands it lists. `health` runs imported checks only after `toolbox health
   --trust`, and a backup job with a script that is new here only after `toolbox backup
-  --trust`. Until then that job does not run and `backup --check` reports it.
+  --trust`. Until then that job does not run and `backup --check` reports it. A new
+  `drill_query` waits too; that job still makes its backups, only the drill is left out.
 
 ## Search everything
 
@@ -625,11 +626,11 @@ check-keys.sh        guard: no shortcut key may be bound twice or hidden
 check-gate.sh        guard: no change may bypass dry-run / read-only mode
 check.sh             one command for every fast check (also runs in CI)
 lib/tui.sh           shared TUI runtime: palette, helpers, keys, terminal
-lib/ports.sh         shared socket-table parser (ports, firewall, proc)
+lib/ports.sh         shared socket-table parser (ports, firewall, proc, docker)
 lib/net.sh           shared DNS-flush, resolver, elevation and Windows net.exe / netsh helpers (hosts, net, users, firewall)
 lib/sched.sh         shared scheduler helpers: tagged crontab line / Task Scheduler job, cron expression evaluator (cron, backup, health)
 lib/sshkeys.sh       shared SSH key-line parsing, key type names, weak-key rule, batch fingerprints (ssh, users)
-lib/dates.sh         shared pure-bash calendar arithmetic (ssl, users)
+lib/dates.sh         shared pure-bash calendar arithmetic (ssl, users, docker)
 lib/dnskeys.sh       the DNS providers and reading their saved API keys (ssl)
 lib/procs.sh         shared process-ending helpers: liveness, kill command, guards (proc, ports)
 lib/docker.sh        shared docker CLI wrappers: path conversion off, winpty (docker, db)

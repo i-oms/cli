@@ -18,6 +18,7 @@ fr_bk_reset() {
 	J_LINE=() J_RAW=() J_ID=() J_TYPE=() J_SRC=() J_DEST=() J_SCHED=() J_KEEP=() J_EXCL=() J_OPT=() J_BAD=()
 	J_FREE=() J_RC=() J_WHEN=() J_AGO=() J_DUR=() J_LKB=() J_LARCH=() J_LMSG=() J_PID=()
 	J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=()
+	J_QC=() J_QN=() J_QW=() J_QT=() J_MNT=() J_MPRE=() J_TR=() J_UKB=() J_USEC=() J_DHIST=() J_FULL=() J_FC=()
 	P_JOB=() P_PATH=() P_KB=() P_FILES=() P_VER=() P_VMSG=()
 	G_WHEN=() G_ID=() G_ST=() G_MSG=()
 	SJ=0
@@ -36,7 +37,8 @@ fr_bk_reset() {
 # Seven jobs: a healthy scheduled folder backup, a postgres-in-docker with
 # warnings and keep-all, a sqlite job whose last run failed and whose
 # schedule went stale, a redis job running right now, one that never ran,
-# a bad line and a long-named folder job. Snapshots cover ok / damaged /
+# a bad line and a long-named folder job. Drills passed, failed, not done and never
+# tried; a mount point that is gone; every size trend and a full disk ahead. Snapshots cover ok / damaged /
 # no-manifest / unchecked; the log has every status word.
 fr_bk_linux() {
 	fr_bk_reset
@@ -66,6 +68,18 @@ T|0|0|2026-12-13 02:30:04|9h ago|42s|482344|shop-folders-20261213-023004.tgz|ok 
 T|1|10|2026-12-12 22:05:11|14h ago|3m 12s|12582912|pg-main-20261212-220511.dump|completed with warnings (2 tables skipped)
 T|2|1|2026-12-13 03:00:02|9h ago|1s|0||error: unable to open database file
 T|6|0|2026-12-13 04:00:20|8h ago|95s|73400320|folder-backup-very-long-name-2026-20261213-040020|ok (rsync)
+Q|0|g|7|ok 3d|shop-folders-20261210-023004.tgz: restored, all 511 entries there
+Q|1|y|30|not drilled|the dump uses dblink, which can act outside a scratch database while it is restored (2026-12-12 22:08:40), the last good one 31d ago
+Q|2|r|7|failed|doorbell-sqlite-20261212-030001.db.gz does not restore (2026-12-12 03:00:09): integrity_check: *** in database main *** Page 4: btreeInitPage() returns error code 11
+Q|4|y|7|not yet|no restore was tried yet
+M|2|/mnt/backup|/mnt/backup
+M|1|pre|/mnt/backup
+Z|0|steady|476800|41|40 41 42 40 41 41 42 
+Z|1|smaller|25165824|190|182 190 192 
+Z|6|unknown|73400320|95|95 
+F|0|
+F|0|12
+F|6|
 K|3|5123
 D|0|512000000
 D|1|104857600

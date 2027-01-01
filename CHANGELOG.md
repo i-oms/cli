@@ -9,6 +9,23 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`backup` restore drills:** `D`, `--drill JOB` or `drill=weekly` in a job's options restores the
+  newest snapshot into a scratch copy, checks it, counts rows with your own query and removes it.
+  The live database is never written to. What cannot be tested safely is "not drilled" with the
+  reason, never "ok"; `--check` reports failed and overdue drills.
+- **`backup` size trend:** a run that is far smaller than usual ends with a warning and does not push
+  out older snapshots. How long runs take is shown too.
+- **`backup` destination:** a run is refused when the disk it wrote to before is not mounted
+  (`mount=PATH` asks for it from the start, `mount=no` switches it off), and the tool says in how
+  many days the destination is full.
+- `docker`: **copy files** out of a container and into it (`y`), with the size and what would be
+  replaced shown first. A copy out never overwrites a file and never leaves the folder you name.
+- `docker`: **limits and restart policy** of a container (`E`), shown as now → new. A memory limit
+  below what it uses now is refused.
+- `docker`: a **health column** with what the last probe printed in the details; `--list --json` has
+  a `health` field.
+- `docker`: **taken ports** are named before a run or a compose `up`.
+- `docker`: every **prune lists what goes** before it asks, and lists it again when more joined it.
 - **`secrets`**, a new tool: env files, private keys and credential files under the folders you
   name, with their modes, whether git tracks or ignores them, how old they are and what leaked
   into tracked files or the shell history (all commits with gitleaks or trufflehog). Values stay
@@ -100,6 +117,11 @@ Notable user-facing changes. Format follows
 
 ### Fixed
 
+- **`backup`:** restoring into an existing database other than the job's own asked nothing and replaced
+  its tables. Its name has to be typed now, and a failed `createdb` ends the restore.
+- **`backup`:** a run refused because the destination is inside the source no longer leaves an empty
+  folder there, and a destination that cannot be written to now shows as a failed run.
+- **`backup`:** on Windows, free space was read wrong when the name of the drive holds a space.
 - **macOS (bash 3.2):** a screen that stayed open for a long time could crash, because bash kept a
   file handle open for every list it read. They are now closed as you go.
 - **macOS (bash 3.2):** `disk` and `db` printed `bad array subscript` where they rank the largest items.

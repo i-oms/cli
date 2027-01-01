@@ -14,7 +14,7 @@ tools/
         └── PLAN.md         work plan, design notes, verification log
     └── docker/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh, lib/ports.sh, lib/dates.sh, lib/util.sh, lib/check.sh)
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
@@ -122,7 +122,7 @@ tools/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh); --run / --verify runner
         ├── jobs.conf       backup jobs; created on first save, git-ignored
-        ├── state/          logs, last-run records, locks, verify results; git-ignored
+        ├── state/          logs, last-run records, size history, drill results, locks, verify results; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log

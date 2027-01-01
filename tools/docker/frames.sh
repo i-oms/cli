@@ -105,6 +105,8 @@ fr_docker_fixture() {
 	X_OOM=(false false)
 	X_PID=(12345 12346)
 	X_HEALTH=(healthy "")
+	X_FAILS=(0 "")
+	X_PROBE=("exit 0"$'\037'"ok" "")
 	X_USER=("" postgres)
 	X_HOST=(a1b2c3d4e5f6 d4e5f6a1b2c3)
 	X_WDIR=("" /var/lib/postgresql/data)
@@ -136,9 +138,10 @@ fr_docker_empty() {
 	C_ID=() C_FULL=() C_NAME=() C_STATE=() C_IMAGE=() C_STATUS=() C_PORTS=()
 	C_PROJ=() C_WDIR=() C_CFG=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
 	C_CPU=() C_MEM=() C_MEMP=() C_NETIO=() C_BLK=() C_PIDS=()
+	C_HLTH=() HAS_HLTH=0
 	X_ID=() X_CREATED=() X_IMGID=() X_DRIVER=() X_PLATFORM=() X_RSTART=()
 	X_SRW=() X_SROOT=() X_STATUS=() X_STARTED=() X_FINISHED=() X_EXIT=()
-	X_ERR=() X_OOM=() X_PID=() X_HEALTH=() X_USER=() X_HOST=()
+	X_ERR=() X_OOM=() X_PID=() X_HEALTH=() X_FAILS=() X_PROBE=() X_USER=() X_HOST=()
 	X_WDIR=() X_ENTRY=() X_CMD=() X_MEMLIM=() X_NANO=() X_RESTART=()
 	X_RESTARTN=() X_PRIV=() X_NETMODE=() X_LOGDRV=() X_PIDMODE=() X_IPCMODE=()
 	X_SHARES=() X_ENV=() X_ENVN=() X_LABS=() X_LABN=() X_MNTS=() X_NETS=()
@@ -153,7 +156,7 @@ fr_docker_empty() {
 }
 
 frames_states() {
-	printf '%s\n' containers images volumes networks compose system search noresults help settings measuring pending missing offline empty toast busy marked compact smallfull tiny insp inspwait
+	printf '%s\n' containers images volumes networks compose system search noresults help settings measuring pending missing offline empty toast busy marked compact smallfull tiny insp inspwait unhealthy inspprobe
 	((FR_QUICK)) && return 0
 	printf '%s\n' longname cjk end dangling stoppedcompose nocompose emptycompose
 }
@@ -291,6 +294,18 @@ frames_apply() { # STATE
 	insp)
 		INSP=1
 		INSP_ID=${C_FULL[0]}
+		;;
+	unhealthy | inspprobe)
+		C_STATUS[0]="Up 2 hours (unhealthy)"
+		C_STATUS[8]="Up 3 seconds (health: starting)"
+		derive
+		X_ID[0]=${C_FULL[0]} X_CREATED[0]=2026-12-10T09:31:04Z
+		X_HEALTH[0]=unhealthy X_FAILS[0]=12 X_ENVN[0]=3
+		X_PROBE[0]="exit 7"$'\037'"curl: (7) Failed to connect to localhost port 80 after 0 ms: Could not connect to server"$'\037'$'\e[31m日本語 %s\e[0m'
+		if [[ $st == inspprobe ]]; then
+			INSP=1
+			INSP_ID=${C_FULL[0]}
+		fi
 		;;
 	inspwait)
 		INSP=1

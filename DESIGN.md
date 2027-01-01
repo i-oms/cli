@@ -655,7 +655,8 @@ line with aligned descriptions; closes with `?` or `Esc`.
   `u` unused, `c` = prune (its "clear cache"), `r` = refresh, and adds `t`
   start/stop, `R` restart, `p` pause/resume (compose: pull), `K` kill, `d`
   remove (compose: down), `e` shell, `L` logs, `x` clear logs, `v` inspect,
-  `H` image history, `S` live stats, `X` switch context, `1`–`6` sheets.
+  `H` image history, `S` live stats, `X` switch context, `y` copy files in or
+  out, `E` limits and restart policy (not "the whole file"), `1`–`6` sheets.
   The nginx tool keeps `t` = on/off (site enable/disable, service
   start/stop), `e` edit, `v` view, `L` follow logs, `x` empty a log, `i` new
   site, `d` remove a site, and adds `I` import an existing config file (the

@@ -63,7 +63,7 @@ up/stop/restart) go through `quick` → `act_job` with the spinner and a
 `✔`/`✖` toast, then a rescan; while one runs, other actions and `r` are
 refused with a toast. Everything interactive or destructive (`e` shell, `L`
 logs, `v` raw inspect, `S` stats, `i` run/pull/create, `d` remove/down, `K` kill,
-`c` prune, `X` context) opens an action screen (`term_open`/`term_close`,
+`c` prune, `y` copy, `E` limits, `X` context) opens an action screen (`term_open`/`term_close`,
 DESIGN.md §5): the exact command printed by `run_shown`, `confirm_yes` before
 anything destructive (named volumes and "all unused images" are separate
 questions), Enter to return. `term_open` traps INT to a no-op, so Ctrl-C ends
@@ -81,11 +81,87 @@ or id, volume name, network id), so they survive a rescan and a search, and
 confirmation and **one** docker command; built-in networks are skipped.
 Every bulk action ends with `clear_marks` (resets and recounts at once).
 
+**Prune preview.** Every prune (`c`, the system rows, system prune) goes
+through `prune_go`: list what goes (`pv_read KIND` → `PV_KEY` / `PV_ROW` /
+`PV_NOTE`), ask, read again, and show the list again when something new joined
+it; only then prune. A read that fails stops the prune with the engine's error,
+it is never "nothing to remove". The rules are the engine's own (moby's
+`prune.go` per kind), not guesses; change them only with the matrix below:
+
+- containers: everything not running, `until` against the creation time;
+- networks: no *running* container (a stopped one that needs it is named in the
+  row), none of the built-in, swarm-ingress or config-only ones;
+- volumes: local driver, no driver options, no container at all. From API 1.42
+  only anonymous ones (label `com.docker.volume.anonymous`) unless `-a`; before
+  that every unused one, named too, and the screen says so. `system prune
+  --volumes` never takes named ones on 1.42+, `-a` or not;
+- images: the containerd store drops names one by one and keeps the last name
+  of an image that a container uses by id; the graph store judges whole images.
+  `pv_images` has both (`docker info` tells the store). `-a` listings are needed:
+  since docker 29 the plain one leaves dangling images out;
+- build cache: `docker builder du` for a build prune (that is the builder which
+  `docker builder prune` cleans), `system df -v` for a system prune. It can only
+  be an upper bound, so it says "at most"; entries shared with images are their
+  own group in a system prune, they go only together with the image.
+
 **Age filter.** Container, image, network and build-cache prunes, and system
-prune without `--volumes`, ask for a minimum age: `12h`, `30m`, `7d` (days
-become hours, since Docker's `until` takes Go durations). An answer that does
-not parse **cancels** the prune, so a typo can never widen it to any age.
-Volume prune has no `until` in Docker and never asks.
+prune without `--volumes`, ask for a minimum age: `12h`, `30m`, `7d`. It becomes
+one moment at once (`PV_CUT`, shown in UTC) and goes to Docker as a time stamp,
+so preview and prune mean the same; build prune and engines before API 1.43 take
+only durations there and get the seconds counted just before the call. An
+answer that does not parse **cancels** the prune, so a typo can never widen it
+to any age. Volume prune has no `until` in Docker and never asks.
+
+**Health (DKR-6).** The state comes from the `Status` text of `ps` (`health_of`),
+so the HEALTH column costs no call; it is there only while a listed container
+has a health check, and sorts unhealthy first. An unhealthy container has a red
+dot. The number of failed probes and the output of the last one come with the
+one inspect of the selected row (`F_X`, lines `J|exit|json`), shown in the pane
+and under `I`. `probe_text` turns that untrusted JSON string into plain text.
+
+**Copy (`y`, DKR-1).** One form, both ways; names go after `--`, paths are
+absolute (`cp_norm`), the host side through `cp_host` (`C:/…` for docker.exe).
+`cp_look` / `cp_resolve` read the tar header of `docker cp … -`, which works on
+stopped containers, and follow links inside the container.
+
+- Out: the folder is resolved first (links included) and shown. The copy goes
+  into a new `.toolbox-copy.*` folder in it and is moved to its name only when
+  it is complete; what has that name already is renamed to `NAME.old-DATE`
+  after a question, never overwritten. Links that lead out of the copy are
+  listed and left out unless kept by a second question; setuid / setgid bits
+  are taken off. The size is `du` in a running container, else "not known".
+- In: says what it replaces (the file's own tar line, or the files two folders
+  share), or "not known". The target is looked at again after the question.
+- On Windows docker.exe cannot create links without the privilege for it, nor
+  names with `:`; docker's message is shown and nothing is kept.
+- No folder picker exists in the library, so the folder is typed; the file to
+  copy in can be chosen with `pick_file`.
+
+**Limits (`E`, DKR-7).** `docker update` with only the changed fields, shown as
+now → new. Refused before docker is asked: a memory limit below 6 MB or below
+the present use (when the use of a running container cannot be read, any lower
+limit). Changing memory keeps swap in step (`upd_plan`: unlimited stays so,
+otherwise a new total is part of the list). A container with `--cpu-quota` gets
+its quota changed, since `--cpus` would clash. `--rm` containers have no policy
+field. Docker cannot take a limit away again: an empty field keeps it. The
+container is read again after the question; a difference stops it.
+
+**Port check (DKR-14).** Before `run` and compose `up` (`t` / `Enter`). Wanted
+ports come from the `-p` / `--publish` flags or from `docker compose config`
+(its output may hold secrets and stays in a variable); held ones from
+`docker ps` and, only when the engine is on this machine (`engine_local`), from
+`lib/ports.sh`. Address, family, protocol and ranges count; ports of the same
+compose project are no conflict. A conflict asks, it does not forbid. What could
+not be checked is said. Compose runs the check as a background job (`up_job`)
+whose output `up_result` reads; without the screen (`--yes` verbs) it is not run.
+
+**Verified 2027-01-01** in separate engines (`docker:dind` containers, never the
+host's): every prune kind and variant, 19 cases each, predicted against what went,
+on docker 29.10.2 with the containerd store and with the graph store, and on
+20.10.24 (API 1.41); nothing unlisted went. Form, questions, grown list, failed
+read, dry run, read-only and PROD through tmux with bash 3.2. Copies from Git
+Bash against a Linux engine. Not run: engines 24–28, Windows containers, swarm
+networks, a real macOS, podman's docker shim.
 
 **Container logs (`x`, system row "Container logs").** On Docker Desktop the
 log files live inside the engine's VM, unreachable from the host. `log_helper`
@@ -135,6 +211,6 @@ projects a state stack; the System sheet the `docker system df` sizes as a
 stack and reclaimable space as bars. No extra docker calls.
 
 **List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns")
-add image, ports and status (containers), age and users (images), users and
+add health, image, ports and status (containers), age and users (images), users and
 project (volumes), users and scope (networks), folder (compose) and
 active/total (system), all from the scan's own arrays.

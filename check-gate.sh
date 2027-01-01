@@ -22,9 +22,12 @@ cd -- "$ROOT" || exit 1
 ALLOW='
 # the tool'"'"'s own state, caches and settings
 backup:bk_fail backup:bk_lock backup:bk_log backup:bk_running backup:bk_unlock backup:bk_verify db:q_write health:hl_hist_append
+backup:bk_hist_add backup:dr_note backup:dr_write backup:dr_end
 health:hl_hist_trim health:hl_state_dir health:hl_write_last net:save_conf net:save_state proc:pr_state_dir
 fleet:save_state storage:save_smart security:files_store metrics:shrink metrics:tidy metrics:prom_file metrics:do_sample
 # bodies that only run through run_shown / quick / w_root, or after a gate
+backup:bk_dest_ready backup:dr_pg backup:dr_my backup:dr_mkdir backup:dr_drop backup:dr_folder backup:dr_redis
+backup:dr_unzip backup:dr_toc backup:dr_kill
 backup:bk_manifest cron:ct_backup cron:ct_install db:db_client db:db_sql db:db_tool db:sr_do disk:do_archive
 docker:bulk_stop_paused docker:stop_paused env:backup_file firewall:arm_rollback firewall:do_persist hosts:hf_backup
 runners:do_new runners:new_one runners:pkg_get runners:pkg_unpack runners:rn_as runners:rn_bg_start

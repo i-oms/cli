@@ -334,7 +334,7 @@ ex_commands() { # name file : the commands in it, and when they would run
 			;;
 		*/jobs.conf)
 			IFS='|' read -r a _ _ _ _ _ _ t <<<"$l"
-			[[ $t == *pre=* || $t == *post=* ]] || continue
+			[[ $t == *pre=* || $t == *post=* || $t == *drill_query=* ]] || continue
 			;;
 		*)
 			IFS='|' read -r a _ _ _ _ t <<<"$l"
@@ -351,7 +351,7 @@ ex_commands() { # name file : the commands in it, and when they would run
 
 ex_hooks() { # new jobs.conf : hooks that are new here wait for `backup --trust` (bk_unc_load there)
 	local m=$ROOT/tools/backup/state/hooks.unconfirmed
-	grep -Eq '(pre|post)=' "$1" || return 0
+	grep -Eq '(pre|post|drill_query)=' "$1" || return 0
 	ex_linked tools/backup/state/hooks.unconfirmed && return 1
 	# An older one stays: what came with that import is not confirmed yet either.
 	[[ ! -e $m ]] || return 0
@@ -360,7 +360,7 @@ ex_hooks() { # new jobs.conf : hooks that are new here wait for `backup --trust`
 	{
 		printf '# imported hooks wait for: toolbox backup --trust. Until then only these run:\n'
 		[[ ! -e $ROOT/tools/backup/jobs.conf ]] || tr -d '\r' <"$ROOT/tools/backup/jobs.conf" |
-			sed '/^[[:space:]]*#/d' | cut -d'|' -f8 | tr ';' '\n' | sed -n -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*pre=//p' -e 's/^[[:space:]]*post=//p'
+			sed '/^[[:space:]]*#/d' | cut -d'|' -f8 | tr ';' '\n' | sed -n -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*pre=//p' -e 's/^[[:space:]]*post=//p' -e 's/^[[:space:]]*\(drill_query=\)/\1/p'
 	} >"$m" && own_like "$m"
 }
 

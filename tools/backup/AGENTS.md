@@ -7,16 +7,18 @@ file's working agreement, invariants, verification and pitfalls apply here.
 
 Entry: `tools/backup/run.sh` (`./cli.sh backup`, or directly). Drawing number
 `BAK-016`. Flags: `--list`/`-l`, `--run ID [-v]` (the runner the scheduler
-calls), `--verify ID [FILE]`, `--jobs FILE` / `--state DIR` (also
-`BACKUP_JOBS` / `BACKUP_STATE`), `--trust` (below), `--help`/`-h` (header lines 5–21). No TTY →
-`--list`. `--list`, `--run` and `--verify` need neither a TTY nor
+calls), `--verify ID [FILE]`, `--drill ID` (below), `--jobs FILE` / `--state DIR` (also
+`BACKUP_JOBS` / `BACKUP_STATE`), `--trust` (below), `--help`/`-h` (header lines 5–22). No TTY →
+`--list`. `--list`, `--run`, `--verify` and `--drill` need neither a TTY nor
 `lib/tui.sh`: everything above the "The TUI" banner in `run.sh` is
 library-free (`bk_*`), so a lone copy of the folder and the scheduler both
-work. `BACKUP_MIN_FREE_MB` (default 10) is the default free-space margin.
+work. `BACKUP_MIN_FREE_MB` (default 10) is the default free-space margin,
+`BACKUP_DRILL_MIN` (240) ends a drill that takes longer, `BACKUP_FULL_DAYS` (14) is when
+`--check` warns of a full destination.
 
 **Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `run JOB`,
-`verify JOB [SNAPSHOT]`: `bk_run` / `bk_verify`, as `--run` / `--verify`, but a
-dry run exits 0. `--jobs` / `--state` go before the verb.
+`verify JOB [SNAPSHOT]`, `drill JOB`: `bk_run` / `bk_verify` / `bk_drill`, as `--run` /
+`--verify` / `--drill`, but a dry run exits 0. `--jobs` / `--state` go before the verb.
 
 **jobs.conf** (one job per line, `|`-separated, blank lines and `#`
 comments ignored, CR stripped; the tool writes a commented schema header
@@ -28,7 +30,12 @@ absolute (Windows `C:\x` / `C:/x` are normalized fork-free to `/c/x`);
 @monthly|@yearly` (`@reboot` refused); `keep` = count, 0 = all; `excludes`
 `;`-separated tar/rsync patterns; `options` `;`-separated `mode=tar|rsync`,
 `level=1-9`, `min_free=MB`, `user=NAME`, `pre=PATH`, `post=PATH` (hooks get
-`id snapshot`). A bad line is kept and listed with its reason (coral), never
+`id snapshot`), `drill=daily|weekly|monthly|DAYS`, `drill_query=SELECT …`,
+`drill_space=unchecked`, `mount=PATH|no`. The last four are read by `bk_seg`
+(spaces around a part are fine; `bk_opt` keeps its strict reading, so that no hook
+starts to run that did not before) and judged by `bk_drill_conf`: a value or a
+`drill*` / `mount*` key it does not know is the drill state "bad setting", never a bad
+job line. A bad line is kept and listed with its reason (coral), never
 dropped. Writes rewrite only the job's line, through a temp file + `mv`, and
 are refused when that line changed since it was read.
 
@@ -40,7 +47,8 @@ honoured, stale = pid gone) → source checks (missing source, destination
 inside source — `bk_inside`, on paths resolved by `bk_real`, case ignored on
 Windows/macOS; the restore guard's `inside` uses it too) → free space (`df
 -kP` of the nearest existing folder ≥ last snapshot × 1.25, or ½ the
-source's `du -sk` the first time, + `min_free`) → `pre` hook → write
+source's `du -sk` the first time, + `min_free`; `bk_dest_ready`, which also makes
+the destination, after the mount check below) → `pre` hook → write
 `.<id>-<ts><ext>.part` → rename → manifest → retention (oldest beyond
 `keep`, only after success) → `post` hook → `state/<id>.last`
 (`rc|epoch|when|secs|kb|path|msg`, rc 0 ok / 10 warnings / else failed) +
@@ -59,6 +67,76 @@ busybox tar), tar rc 1 = warnings; then the archive is read back (`gzip -dc
 container's `MYSQL_ROOT_PASSWORD`/`MARIADB_*` env into `MYSQL_PWD`, never
 argv.
 
+**Restore drills** (`bk_drill`, `dr_*`). The newest snapshot is restored into a scratch copy,
+looked at and removed. Three results: `ok`; `bad` (it does not restore); `skip` = "not
+drilled", with the reason, which is never a pass. Exit 0 / 1 / 5; 2 unknown job, 3 a drill
+of this job runs already. A manifest whose checksum fits comes first. An empty snapshot is
+"nothing to prove" (skip).
+
+- *When*: by hand (`D`, `--drill`), or after a good run once `drill=` days have passed since
+  the last pass (six hours early; 18 h after one that failed or was skipped). No timer of its
+  own. It starts after the job's lock is gone, under the lock `<id>~drill` (`~` cannot be in an
+  id), and does not change the run's exit code.
+- *The scratch copy*: `toolbox_drill_` + 16 random hex digits; `state/<id>.scratch`
+  (`kind|name|source|user`) is written before it is made and removed after it is gone.
+  `dr_drop` removes only what that file names, and only names of that form. It runs at the
+  end, on INT / TERM / HUP and the time limit, and at the start of the next drill for what a
+  SIGKILL left. Until then `--check` says "left over".
+- *folder, sqlite*: a hidden 0700 folder beside the snapshots. Folder: entries against the
+  manifest (contents are covered by the archive's checksum; an rsync snapshot has none).
+  sqlite: `integrity_check`, read-only, without `~/.sqliterc`.
+- *postgres*: `CREATE DATABASE … TEMPLATE template0` with the live encoding and collation on
+  the same server, `current_database()` and "it is empty" checked, then `pg_restore
+  --exit-on-error` without owners, rights, comments, publications, subscriptions and
+  tablespaces. Refused: dumps with `dblink`, `*_fdw`, `pg_cron`, untrusted languages,
+  timescaledb, citus and the like (code that acts outside the database). The role needs
+  `CREATEDB`; only a superuser sees the data folder, others need `drill_space=unchecked`.
+- *mysql*: `BK_MY_AWK` reads the dump first and refuses statements that reach past the
+  database: `USE`, `CREATE / DROP / ALTER DATABASE`, `SET GLOBAL`, `GTID_PURGED`, accounts,
+  events, qualified names, engines that store elsewhere. mysqldump writes two of these
+  itself: `GTID_PURGED` on a server with GTIDs (`set-gtid-purged=OFF` under `[mysqldump]`),
+  and `ALTER DATABASE` around triggers after a change of the character set. A query that names
+  the live database is refused too: it would count there.
+- *redis*: a server of its own, never the live one: `docker run --network none` of the live
+  container's image, or a local `redis-server` on a socket in the scratch folder, after
+  `redis-check-rdb` and a look at free memory.
+- *Space*: twice the live size on the database server, else the unpacked size, + `min_free`.
+  What cannot be seen is "not drilled", unless `drill_space=unchecked`.
+- `drill_query` must give a number above 0 and runs read-only in the scratch copy. It can call
+  functions, so an imported one waits for `--trust` like a hook.
+- *Left*: a dump's own functions run where an index or a materialized view calls them, with
+  the rights of the job's role; such code could leave the scratch database and cannot be
+  told from the dump. Error texts are matched in English: on a server with other messages a
+  missing right shows as "failed", not "not drilled".
+
+`state/<id>.drill`: `result|epoch|when|secs|snapshot|last pass epoch|last pass when|text`
+(`started` while it runs). `bk_drill_state` turns it into dot, words and sentence: overdue
+once the run that should have drilled is over, or after two rounds without a run. `--check`:
+failed = crit; not drilled, overdue, interrupted, not yet (after a first run) = warn when
+`drill=` is set; "bad setting" and "left over" always.
+
+**Size trend** (`bk_shrunk`, `state/<id>.hist`: `epoch|settings|bytes|added KB|secs|files|
+flag`, one line per good run, 200-400 kept). A run is "far smaller" below **half the median
+of the last 9 like runs**, in bytes or, from 10 files on, in files: dumps drift by percents
+and a clean-up seldom removes half, while a lost folder or mount takes most; the median
+so that a second partial run does not look normal. "Like" = the same checksum of type,
+source, excludes, mode and level, so changed excludes give "unknown", as does no history.
+Under 32 KB (usual size) only the file count is judged. rsync compares the whole tree, not
+what was added. Such a run ends with warnings (rc 10) and **skips retention**: it may not
+push out the last whole snapshots.
+
+**Destination not mounted** (`bk_mount_gone`, before anything is made there). Refused (exit
+1, crit) only on evidence: `mount=PATH` is no mount point now, or the mount point `df` showed
+after the last good run (`state/<id>.mount`: `dest|mount point`) is none now and the
+destination fell back to the file system under it. A job that never ran, an ordinary folder
+and a moved destination are never refused; `mount=no` switches it off. With a `pre` hook the
+check waits until the hook has run.
+
+**Full in N days** (`BK_TREND_AWK`, one awk per scan). Per mount point, all jobs on it: each
+adds a snapshot per run until `keep`, then only what its size grows (Theil-Sen slope, rsync
+with what a run added). Needs 5 like runs over 3 days; other things that fill the disk
+are not in it. Full = a run would fail the free-space check.
+
 **Imported hooks** (BAK-13). `toolbox import` (`ex_hooks`, `lib/export.sh`) writes
 `state/hooks.unconfirmed` in this folder (wherever `--state` points) before it replaces a
 `jobs.conf` with hooks. The file lists the hooks that were here **before**; while it exists
@@ -66,7 +144,8 @@ argv.
 without its hook), and `--check`, the list and the detail pane say so. A list of what may run, so that a
 line the two parsers read differently is blocked, not run. `--trust` or `T` shows the jobs, asks and removes
 it, unless the jobs or the marker changed meanwhile. Hooks written by hand need no
-confirmation without an import.
+confirmation without an import. A `drill_query` counts as one (`bk_blocked_sql`; its marker
+line is `drill_query=…`), but it stops only the drill, not the backup.
 
 **Manifest** (`<snapshot>.manifest`): `# cli-toolbox backup manifest v1`,
 `id=`, `type=`, `mode=`, `source=`, `created=`, `cksum=<crc> <size>`
@@ -108,7 +187,9 @@ Restore verifies first; folder restores default to
 `<dest>/restore-<id>-<ts>`, pattern restores use the manifest + `tar -T`;
 `guard_source` demands the source path typed when the target is the source,
 inside it, or a parent of it. Database restores default to `<db>_restore`
-(names `[A-Za-z0-9_]`), the live name needs typing.
+(names `[A-Za-z0-9_]`). The live name needs typing, and so does any other database that
+exists or may exist (`db_there`); a MySQL dump that names a database itself needs the live
+name typed. A failed `createdb` ends the restore.
 
 **Detail pane** (scrolls, `det_trim`). Jobs: `det_sub` sections schedule /
 runs / snapshots; `room` (free space at the destination ÷ the last
@@ -140,6 +221,16 @@ Frames: 3,288 + 48, 0 failures. Not verified: macOS (bsdtar, BSD `df`,
 launchd-less cron with Full Disk Access), a real TTY, `pg_dump` over TCP with
 `~/.pgpass` from Windows, very large trees (timing).
 
+Verified (2027-01-01), drills, trend, mounts: live in containers (postgres 12, 15, 18; MySQL 8.4
+with and without GTID; MariaDB; redis; Alpine busybox, Debian GNU tools with gawk and
+mawk, `bash:3.2`): good and damaged snapshots of every type with the live databases
+identical before and after; TERM and KILL in the middle of 1.5-4 million rows, then recovery; the time
+limit (shortened); a role without rights; a server that stops; a proxy that sends every name to the live
+database (refused); real `crond` with a due drill; tmpfs unmounted before, during
+a drill and during a run; a hook that mounts. Git Bash: folder jobs and a missing drive. Not
+verified: macOS, a real full disk, NFS / SMB, timescaledb or citus servers, and the
+forecast against real weeks (synthetic history only).
+
 **List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
 from data the scan already holds. JOBS: last and next run, snapshots kept /
-limit, type. SNAPSHOTS: file count and name.
+limit, drill, type. SNAPSHOTS: file count and name.
