@@ -2457,7 +2457,7 @@ EOF2
 }
 
 le_new() { # [index to change] : the request wizard
-	local ei=${1:--} eng="" doms="" d m mdef p pdef="" pch="" w kt="" st a cname="" oecc=0 srv=letsencrypt
+	local ei=${1:--} eng="" doms="" d m mdef p pdef="" pch="" w kt="" st a cname="" oecc=0 obits="" curve srv=letsencrypt
 	local eng_f=acme.sh prov api_o="" more em ks="" ksc ksr cn_f dw al pc
 	local -a dl=() args=()
 	[[ $ei != - ]] && oecc=${LE_ECC[$ei]}
@@ -2467,7 +2467,7 @@ le_new() { # [index to change] : the request wizard
 		eng=${LE_ENG[$ei]}
 		cname=${LE_NAME[$ei]}
 		doms=${LE_DOMS[$ei]}
-		[[ ${LE_ST[$ei]} == ok ]] && rec_split "${LE_REC[$ei]}" && [[ -n $CUR_SANS ]] && doms=$CUR_SANS
+		[[ ${LE_ST[$ei]} == ok ]] && rec_split "${LE_REC[$ei]}" && obits=$CUR_BITS && [[ -n $CUR_SANS ]] && doms=$CUR_SANS
 		doms=${doms//,/ }
 		term_open "Change domains — $cname"
 	else
@@ -2505,7 +2505,9 @@ le_new() { # [index to change] : the request wizard
 	# certifies domain names only and drops every other subject field.
 	form_add more "more options" yn n "e-mail, key size, DNS wait, chain"
 	form_add em "account e-mail" text "" "empty = keep the current one"
-	form_add ksc curve pick 256 "" "256|384"
+	curve=384
+	[[ $eng == certbot ]] && curve=256 # its own default
+	form_add ksc curve pick "$curve" "" "256|384"
 	form_add ksr "RSA key size" pick 2048 "" "2048|3072|4096"
 	form_add cn_f "certificate name" text "" "empty = the first domain"
 	form_add dw "DNS wait" text "" "seconds for the record to spread; empty = the default"
@@ -2646,9 +2648,12 @@ EOF2
 	api) args+=(--dns "$api") ;;
 	esac
 	if [[ -n $kt ]]; then
-		if [[ $kt == ec ]]; then args+=(--keylength "ec-${ks:-256}"); else args+=(--keylength "${ks:-2048}"); fi
-	elif ((oecc)); then
-		args+=(--keylength ec-256)
+		if [[ $kt == ec ]]; then args+=(--keylength "ec-${ks:-384}"); else args+=(--keylength "${ks:-2048}"); fi
+		# Since 3.1.8 acme.sh takes ec-256 only with --force; here it was picked by hand.
+		[[ $kt$ks == ec256 ]] && args+=(--force)
+	elif ((oecc)); then # other domains, the same kind of key
+		case $obits in 256 | 384 | 521) ;; *) obits=384 ;; esac
+		args+=(--keylength "ec-$obits")
 	fi
 	[[ -n $dw && $m == api ]] && args+=(--dnssleep "$dw")
 	[[ -n $al ]] && args+=(--challenge-alias "$al")

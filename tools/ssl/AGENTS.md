@@ -130,7 +130,9 @@ validated, empty = default): account e-mail (certbot `--email`, which only
 counts when certbot registers its account; acme.sh keeps it on the CA
 account, so `--register-account -m` then `--update-account -m` run before
 the issue), key size (`--rsa-key-size` / `--elliptic-curve secp<N>r1`;
-acme.sh `--keylength 2048|3072|4096|ec-256|ec-384`, new only), certbot
+acme.sh `--keylength 2048|3072|4096|ec-256|ec-384`, new only; acme.sh gets ec-384
+unless 256 is picked, which adds `--force` because 3.1.8 refuses it otherwise; a change
+of domains keeps the curve it has), certbot
 `--cert-name` (new only), DNS wait for `api` (`--dnssleep`;
 `--<plugin>-propagation-seconds`), acme.sh `--challenge-alias` for the DNS
 methods, `--preferred-chain`. Deliberately absent: organization fields
@@ -171,8 +173,7 @@ acme.sh 3.1.8 with failed renewals, revoke and delete through the screen;
 inspect with OpenSSL 3.5 and 1.1.1 and LibreSSL 4.4; bash 3.2.57. Not verified:
 macOS, Traefik / Caddy / Apache as running programs (their files only).
 
-Limitations: acme.sh 3.1.8 refuses a new `ec-256` key without `--force`, and
-that is the form's default. acme.sh is read from one home (`ACME_HOME`); certificates made
+Limitations: acme.sh is read from one home (`ACME_HOME`); certificates made
 by root's acme.sh (`/root/.acme.sh`) are not listed for another user.
 `/etc/letsencrypt/live` is root-only, so certbot rows then say `root only`
 without days left. GoDaddy's DNS API is restricted by GoDaddy for some

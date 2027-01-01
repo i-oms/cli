@@ -341,7 +341,7 @@ The next date of certbot is an estimate: the CA may ask for an earlier one.
 **What a request asks.** Domains, engine, method, key type (`ec` or `rsa`)
 and "staging first? [y/N]" — Enter means a real, trusted (production)
 certificate. Then "more options? [y/N]": Enter skips it; `y` asks for the
-account e-mail, the key size (RSA 2048/3072/4096) or curve (256/384), a
+account e-mail, the key size (RSA 2048/3072/4096) or curve (256/384; acme.sh: 384 by default), a
 certificate name (certbot), how long to wait for DNS (API method), a DNS
 alias domain (acme.sh) and a preferred chain. There is no company or
 organization field: Let's Encrypt certifies domain names only and leaves

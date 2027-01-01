@@ -1769,11 +1769,18 @@ direct_restart() {
 	as_root "${NC[@]}"
 }
 
-test_reload() { # the body of R: test, then reload only when it passed
+test_reload() { # the body of R: test, then reload only when it passed (a background job: no sudo)
+	local SUDO=""
 	test_cmd
 	"${TC[@]}" || return 1
+	run_state "$PIDF" "$SVC"
+	NPID=$PID
+	reload_mark
 	svc_cmd reload
-	"${SC[@]}"
+	"${SC[@]}" || return 1
+	took_it && return 0
+	printf '%s\n' "$LIVE_WHY" >&2
+	return 1
 }
 
 # --- A change of the config: all of it or nothing (NGX-1) ------------------------------
@@ -2068,19 +2075,25 @@ err_size() { # -> ES, the bytes of the main error log ("" = not a file we can re
 	[[ $ES =~ ^[0-9]+$ ]] || ES=""
 }
 reload_now() { # 0 = nginx took the config, 1 = it did not, 2 = not confirmed ; LIVE_WHY
-	local old i k l from
 	LIVE_WHY="the reload failed"
 	svc_cmd reload
 	if [[ -n $GATE ]]; then
 		run_shown "${SC[@]}"
 		return 0
 	fi
-	workers
-	old=$KIDS_N
-	err_size
-	from=$ES
-	TX_LIVE=1 # from here on a signal has to bring it back
+	reload_mark
+	((${#TXS[@]} == 0)) || TX_LIVE=1 # from here on a signal has to bring it back
 	run_shown "${SC[@]}" || return 1
+	took_it
+}
+reload_mark() { # before a reload -> RM_OLD its workers, RM_FROM the size of the error log
+	workers
+	RM_OLD=$KIDS_N
+	err_size
+	RM_FROM=$ES
+}
+took_it() { # after a reload : 0 1 2 and LIVE_WHY as reload_now
+	local old=$RM_OLD from=$RM_FROM i k l
 	[[ $old == *[0-9]* ]] || return 0 # nothing to compare with
 	for ((i = 0; i < 10; i++)); do
 		sleep 1
@@ -2420,7 +2433,16 @@ do_reload() { # R : test, then reload only when it passed
 			return
 		fi
 		svc_cmd reload
-		if run_shown "${SC[@]}"; then term_close "nginx reloaded" "$GR"; else term_close "reload failed" "$RE"; fi
+		[[ -n $GATE ]] || { run_state "$PIDF" "$SVC" && NPID=$PID; }
+		reload_now
+		case $? in
+		0) term_close "nginx reloaded" "$GR" ;;
+		2) term_close "the reload is $LIVE_WHY" "$YE" ;;
+		*)
+			cli_done 1
+			term_close "$LIVE_WHY" "$RE"
+			;;
+		esac
 	else
 		quick "testing + reloading…" "config ok — nginx reloaded" test_reload
 	fi

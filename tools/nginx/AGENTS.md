@@ -88,7 +88,8 @@ use these and nothing else.
 difference to the newest copy that differs, and the history. Every difference goes through
 `CLEAN_AWK`: values of passwords, tokens, credentials and proxy headers are `***`. It masks
 rather too much than too little. `R` is test-then-reload (`test_reload` in the background
-when no root is needed). New sites never overwrite an existing file (or its `.disabled`
+when no root is needed) and looks for the new workers the same way (`reload_mark`, `took_it`);
+there is no change to take back, so it only says what nginx refused. New sites never overwrite an existing file (or its `.disabled`
 twin); templates are static, reverse proxy, redirect. Emptying a log (`x`) is no config
 change and has no copy.
 

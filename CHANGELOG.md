@@ -7,6 +7,8 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+## [1.5.0] — 2027-01-02
+
 ### Added
 
 - **`ssl` inventory:** sheet 4 lists every certificate certbot and acme.sh do not hold, with days
@@ -190,6 +192,13 @@ Notable user-facing changes. Format follows
   as done after a change.
 - On Alpine and other BusyBox systems, tools that show a difference before they write a system file
   showed nothing.
+- **`ssl`:** a new certificate through acme.sh 3.1.8 failed on the form's default key: that version
+  refuses `ec-256` without `--force`. The default for acme.sh is now `ec-384`, picking 256 passes
+  `--force`, and changing the domains of a certificate keeps the curve it has instead of going back
+  to 256.
+- **`nginx`:** `R` and `reload` said "reloaded" when nginx passed the config test but refused the
+  config at the reload (a port that is taken, for example) and went on with the old one. They now
+  wait for the new workers, say what nginx refused, and exit 1.
 - **`db`:** an index that backs an exclusion constraint or the replica identity was marked "never used".
 - **`db`:** `K` names the session by its start time too, so a process number that was given to another session
   in the meantime ends nobody.
@@ -1795,7 +1804,8 @@ First tagged release; there is no earlier tag to compare against.
 - macOS/Linux portability: bash 3.2 floor, LF checkout, executable entries.
 - Launching a tool from the TUI returns to the toolbox instead of replacing it.
 
-[Unreleased]: https://github.com/i-oms/cli/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/i-oms/cli/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/i-oms/cli/releases/tag/v1.5.0
 [1.4.0]: https://github.com/i-oms/cli/releases/tag/v1.4.0
 [1.3.5]: https://github.com/i-oms/cli/releases/tag/v1.3.5
 [1.3.4]: https://github.com/i-oms/cli/releases/tag/v1.3.4
