@@ -9,6 +9,16 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`dns`**, a new tool: zones and records at Cloudflare, DigitalOcean, GoDaddy, Linode,
+  Vultr, Porkbun and Route 53 (Namecheap is shown only), with the keys the
+  `ssl` tool already saved. Add, edit, delete, duplicate, undo, BIND import and
+  export; every change shows old and new, is read back from the provider and
+  kept in a history. A record set is read again before it is replaced, and its
+  other records go back exactly as they came. Checks for name servers,
+  propagation, MX, SPF, DKIM, DMARC, CAA and DNSSEC (`--check` for cron), and
+  the local resolvers (BIND, Unbound, dnsmasq, Pi-hole, systemd-resolved). No
+  provider is contacted before you ask for its zones, and public resolvers are
+  never asked about private zones.
 - **`apps`**, a new tool for the programs that pm2 and supervisord keep running, with the
   masters of gunicorn, uwsgi and puma beside them (to look at only). Start, stop, restart,
   reload a pm2 cluster without a gap, scale, read and empty logs, add and delete apps, edit

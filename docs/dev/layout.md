@@ -185,6 +185,13 @@ tools/
         ├── state/          the samples per day, the forecast, the last reading; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         └── frames.sh       frame fixtures for check-frames.sh (see §6)
+    └── dns/
+        ├── tool.conf       module metadata
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/net.sh, lib/rows.sh, lib/dnskeys.sh); --check runner
+        ├── history.log     every change with its old value; git-ignored
+        ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        ├── frames.sh       frame fixtures for check-frames.sh (see §6)
+        └── PLAN.md         status, next step
     └── proxy/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/check.sh, lib/files.sh, lib/rows.sh, lib/ports.sh); --check runner

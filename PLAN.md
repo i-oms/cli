@@ -38,7 +38,6 @@ dispatcher itself) sharing the TUI language in [DESIGN.md](DESIGN.md).
 | C1  | CI triggers: PRs to main + direct main pushes, skip post-merge re-run | active                                                                    |
 | C2  | CI speed: quick checks, frames on Linux only, 15-min job timeout      | active                                                                    |
 | C3  | CI: parallel frame checks, live per-tool output, 25-min timeout       | active                                                                    |
-| N7  | New tool `dns` (zones, records, checks, local resolvers)              | active                                                                    |
 
 ### C1 — CI triggers (2026-12-13)
 
@@ -166,33 +165,6 @@ context whose name matches `prod` (configurable list) colours the header
 coral and turns every change into a typed-name confirmation. Tests: a
 recording `kubectl` stub + fixtures; live against `kind` or Docker
 Desktop's cluster if one is at hand (say so if not).
-
-### N7 `dns` (`DNS-032`, group network) · L
-
-Provider APIs with `curl` only: Cloudflare, DigitalOcean, Route 53 (needs
-`aws`), GoDaddy, Linode, Vultr, Porkbun, Namecheap. The API keys are the ones
-the ssl tool already stores: read through one shared reader (move it to
-`lib/`, do not copy) (approved 2026-12-31: `lib/dnskeys.sh`). Local resolvers: bind (`rndc`,
-`named-checkzone`), unbound, dnsmasq, Pi-hole (read-mostly).
-
-Sheets: **zones** (provider, records count, nameservers at the registrar
-against the zone's own, DNSSEC state), **records** (type, name, value, TTL,
-proxied flag), **checks** (per name: the answer at each authoritative server
-and at public resolvers = propagation; SPF, DKIM selector, DMARC, CAA, MX
-reachability, PTR match), **local** (the resolver daemon, its zones and
-forwarders), **history** (every change the tool made, with the old value).
-
-Keys: `i` add a record (form with per-type validation; presets: Google /
-Microsoft mail, a `www` pair, an ACME CAA), `e`, `d` (name typed for NS, MX
-and apex records), `C` duplicate, `T` propagation check, `D` export a zone as
-a BIND file, `I` import one (diff shown, applied record by record), `U` undo
-the last change, `y` copy. Guards: every write reads the record back and
-shows old → new first; a change to the record the current SSH target or the
-toolbox's remote host resolves through wants the name typed; bulk deletes
-are capped (N records) and listed. Nothing contacts a provider until a zone
-sheet is opened.
-
-Steps: the seven of "R10 — New tools" above.
 
 ### S1–S5 — Small additions (each its own short task)
 

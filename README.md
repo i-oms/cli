@@ -114,6 +114,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`fleet`](docs/tools.md#fleet-all-your-machines-over-ssh)                                  | The health of all your machines over SSH, by host and by tag                          |
 | [`git`](docs/tools.md#git-every-repository-under-your-folders)                             | Every repository under your folders: status, branches, fetch and pull                 |
 | [`health`](docs/tools.md#health-one-status-sheet-for-the-machine)                          | One status sheet for the machine, with thresholds and a scheduled `--check`           |
+| [`dns`](docs/tools.md#dns-zones-records-and-what-the-world-sees)                           | DNS records at eight providers, propagation, SPF / DKIM / DMARC, local resolvers      |
 | [`hosts`](docs/tools.md#hosts-the-hosts-file-entries-groups-profiles-and-the-dns-cache)    | The hosts file: entries, groups, profiles, backups and DNS flush                      |
 | [`logs`](docs/tools.md#logs-read-follow-search-and-clean-logs)                             | Read, follow, search and clean logs: files, journald, docker, event log               |
 | [`map`](docs/tools.md#map-how-the-machine-is-wired)                                        | How the machine is wired: domain, proxy, port, container or service, database         |

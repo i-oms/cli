@@ -138,7 +138,7 @@ A dependency-free Bash **toolbox** for terminal utilities.
   metadata, entry script, config and data. Dropping the folder in is the only
   installation step; the one thing tools share is the TUI runtime in
   `lib/tui.sh`.
-- Thirty-two tools exist today; §5 lists each with one line and its contract.
+- Thirty-three tools exist today; §5 lists each with one line and its contract.
   Every tool except agents is a "sheet tool" built on the sheet layer in
   `lib/tui.sh` (DESIGN.md §5). Shared data libraries sit next to it — no
   UI, no `lib/tui.sh` needed, one name prefix each: `lib/ports.sh` (the
@@ -337,7 +337,7 @@ cli/
 │   ├── net.sh              DNS flush, resolver, elevation, Windows net.exe / netsh helpers, SSH session, address ranges (hosts, net, users, firewall, logs, runners, wsl, vpn, security, map)
 │   ├── sshkeys.sh          SSH key lines, type names, weak rule, fingerprints (ssh, users, security); config host names (`@` in cli.sh, fleet)
 │   ├── dates.sh            pure-bash civil-date arithmetic (ssl, users, logs, health)
-│   ├── dnskeys.sh          DNS provider table, reading the API keys acme.sh keeps (ssl)
+│   ├── dnskeys.sh          DNS provider table, reading the API keys acme.sh keeps (ssl, dns)
 │   ├── procs.sh            ending processes safely (proc, ports): liveness, kill argv, guards, TERM → KILL
 │   ├── docker.sh           docker CLI wrappers (dk, dk_tty) — docker, db, logs, health
 │   ├── check.sh            ck_*: the --check contract (flags, exit codes, output) of every tool that has one
@@ -434,6 +434,7 @@ library sit with the tool that introduced it (`lib/ports.sh` and
 - §5zd `map` (how the machine is wired: domain, proxy, port, container or service, database; what leads nowhere): [tools/map/AGENTS.md](tools/map/AGENTS.md)
 - §5ze `proxy` (Apache, Caddy, HAProxy, Traefik: sites, servers, config, logs; php-fpm pools): [tools/proxy/AGENTS.md](tools/proxy/AGENTS.md)
 - §5zf `apps` (pm2 and supervisord apps, gunicorn / uwsgi / puma masters; restarts, logs, config, boot): [tools/apps/AGENTS.md](tools/apps/AGENTS.md)
+- §5zg `dns` (zones and records at the provider, propagation and mail checks, local resolvers): [tools/dns/AGENTS.md](tools/dns/AGENTS.md)
 
 ---
 

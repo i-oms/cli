@@ -35,6 +35,7 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 - [`wsl`: WSL distros (Windows)](#wsl-wsl-distros-windows)
 - [`fleet`: all your machines over SSH](#fleet-all-your-machines-over-ssh)
 - [`updates`: pending package updates](#updates-pending-package-updates)
+- [`dns`: zones, records and what the world sees](#dns-zones-records-and-what-the-world-sees)
 - [`map`: how the machine is wired](#map-how-the-machine-is-wired)
 - [`metrics`: what the machine did over time](#metrics-what-the-machine-did-over-time)
 - [`proxy`: Apache, Caddy, HAProxy, Traefik and php-fpm](#proxy-apache-caddy-haproxy-traefik-and-php-fpm)
@@ -1374,6 +1375,48 @@ whether a restart is needed, automatic updates, caches and orphans.
   says that they do not tell.
 - Arch: only everything at once, single upgrades are not supported there.
 
+## `dns`: zones, records and what the world sees
+
+```sh
+toolbox dns                                   # open the sheets; no provider is asked yet
+toolbox dns --list ZONES                      # the zones of every provider that has a key
+toolbox dns --list example.com                # the records of one zone
+toolbox dns add example.com www A 203.0.113.7
+toolbox dns edit example.com www A 203.0.113.7 203.0.113.8
+DNS_ZONES="example.com" toolbox dns --check   # for cron: name servers, SPF, DMARC, MX
+```
+
+Five sheets: zones, the records of the open zone, checks, the resolvers on this machine
+(BIND, Unbound, dnsmasq, Pi-hole, systemd-resolved), and the history of changes.
+
+| Key                         | What it does                                                          |
+| --------------------------- | --------------------------------------------------------------------- |
+| <kbd>Enter</kbd>            | read a provider's zones / open a zone / edit a record                 |
+| <kbd>i</kbd> / <kbd>e</kbd> | add a record (with presets for mail and CAA) / edit it                |
+| <kbd>d</kbd> / <kbd>C</kbd> | delete / duplicate                                                    |
+| <kbd>U</kbd>                | undo the last change                                                  |
+| <kbd>T</kbd>                | ask its name servers and two public resolvers; mail settings          |
+| <kbd>D</kbd> / <kbd>I</kbd> | export the zone as a BIND file / import one (it only adds)            |
+| <kbd>y</kbd>                | copy the value                                                        |
+
+- **Providers:** Cloudflare, DigitalOcean, GoDaddy, Linode, Vultr, Porkbun and Route 53 (with
+  the `aws` command). Namecheap is only shown, since its API replaces a whole zone at once.
+- **Keys** are the ones the `ssl` tool saves for wildcard certificates. They are never shown.
+- **A change is read back.** You see old and new first. The zone is read again before the
+  change (it stops when somebody changed the record meanwhile) and after it. "Not confirmed"
+  means the provider gave no clear answer: look at the zone before you try again.
+- **Not every type everywhere:** SRV at GoDaddy and Linode, and CAA at GoDaddy, are only shown. A
+  TTL outside the provider's limits is refused before anything is sent.
+- **Import** checks the whole file first: a line that is there twice is used once, and a CNAME
+  beside another record of the same name stops it before the first change.
+- Undoing a Cloudflare delete brings comment and tags back; the record gets a new id.
+- Two zones of one name at a provider: write `PROVIDER/ID:ZONE`; the message names the choices.
+- Deleting an NS, MX or main record, and changing a name your SSH hosts use, asks for the name.
+- **Who is asked:** the checks and the zone list use dns.google and cloudflare-dns.com, so the
+  zone names go there, except private zones and names such as `.local` or `.internal`. Opening
+  the tool and a plain `--list` contact nobody.
+- "Served elsewhere" means the domain uses other name servers: changes have no effect.
+
 ## `map`: how the machine is wired
 
 ```sh
@@ -1640,6 +1683,7 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
 - `lsblk` and `findmnt` (every Linux has them); `smartctl` (smartmontools) for disk health, `lvm2`, `zpool`, `btrfs`, `growpart`, `mount.nfs` where you use them; `sudo` for SMART, LVM and changes: for the `storage` tool.
 - One of `apachectl` (or `httpd`), `caddy`, `haproxy`, `traefik`; `socat` or `nc` with `-U` for the sockets of HAProxy and php-fpm; `sudo` for changes: for the `proxy` tool.
 - `sshd`, `fail2ban` or CrowdSec, `apparmor-utils`, `auditd`, `aide`, `rkhunter`, `chkrootkit` where you use them; `sudo` for most checks and for changes: for the `security` tool.
+- `curl`, and a provider key that the `ssl` tool saved; `dig` to ask name servers directly, `aws` for Route 53: for the `dns` tool.
 - `awk`, and `crontab` or Task Scheduler for the recorder: for the `metrics` tool.
 - Nothing extra for `system`. It uses `timedatectl`, `chronyc`, `sysctl` and `dmidecode` where they are (`sudo` for changes).
 - `curl` for HTTP checks and the notify hook, `openssl` for certificate

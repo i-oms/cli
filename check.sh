@@ -652,7 +652,9 @@ for d in tools/*/; do
 	name=${d%/}
 	name=${name##*/}
 	case $name in logs | health) continue ;; esac # their own forms, above
-	"$BASH_BIN" ./cli.sh "$name" --check --quiet --json >"$SCRATCH/json" 2>"$SCRATCH/out" </dev/null
+	acme=${ACME_HOME:-}
+	[[ $name == dns ]] && acme=$SCRATCH # no keys: a test run asks no DNS provider
+	env ${acme:+"ACME_HOME=$acme"} "$BASH_BIN" ./cli.sh "$name" --check --quiet --json >"$SCRATCH/json" 2>"$SCRATCH/out" </dev/null
 	rc=$?
 	if grep -q '^tool_check()' "${d}run.sh"; then
 		if rc_ok "$rc" "0 1 2 3" && { [[ -z $JCHK ]] || json_ok "$SCRATCH/json" "$name" 2>>"$SCRATCH/out"; }; then

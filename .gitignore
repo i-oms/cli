@@ -76,6 +76,9 @@ tools/storage/state/
 tools/security/backups/
 tools/security/state/
 
+# dns tool: the changes it made, with the old values.
+tools/dns/history.log
+
 # proxy tool: copies of the config files it changed.
 tools/proxy/backups/
 
