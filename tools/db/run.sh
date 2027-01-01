@@ -9,9 +9,10 @@
 #         Enter  servers → databases / schemas → tables → rows · run a query
 #         R run a query   E edit   w save   W read-only mode   e engine shell
 #         i new   d remove / drop   v settings · structure · definition · grants
-#         S schema filter   f object kind   c exact row count   + load more
-#         D dump / CSV   U restore   x maintain   K cancel (twice: end session)
-#         t lock/unlock   P / A password   T test   r refresh  / find   q quit
+#         S schema filter   f object kind · sessions: locks, slow queries …
+#         a index advice   c exact row count   + load more
+#         D dump / CSV  U restore  x maintain  t lock/unlock  P / A password
+#         K cancel (twice: end session)  T test  r refresh  / find  q quit
 #  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
 #         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
 #  Env    DB_CONF  DB_QUERIES  DB_TMO / DB_QTMO (s)  DB_READONLY=1  DB_DUMP_DIR
@@ -62,6 +63,8 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # docker with Git Bash's path conversion off (dk / dk_tty, lib/docker.sh,
 # shared with the docker tool) and the watchdog (ut_tmo, lib/util.sh). A lone
@@ -81,10 +84,16 @@ CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 	shift
 	"$@"
 }
+# Without it the room for a dump is "not known" (db_room).
+declare -F ut_free >/dev/null || ut_free() { BFREE=""; }
 # The search engines (Elasticsearch, OpenSearch, Typesense, Meilisearch) live
 # in their own file in this folder.
 # shellcheck source=search.sh
 . "${SCRIPT_DIR}/search.sh" || exit 1
+# The monitoring views (locks, transactions, replication, slow queries, index
+# advice) live in theirs.
+# shellcheck source=insight.sh
+. "${SCRIPT_DIR}/insight.sh" || exit 1
 
 # --- State ------------------------------------------------------------------
 SHEETS=7 # 0 servers  1 databases  2 tables  3 objects  4 sessions  5 users  6 queries
@@ -139,7 +148,7 @@ DET_ERR=""
 D_NAME=() D_SIZE=() D_OWNER=() D_ENC=() D_TBL=() D_FLAG=()
 T_SCH=() T_NAME=() T_ROWS=() T_DATA=() T_IDX=() T_EXTRA=() T_KIND=() T_DEAD=()
 T_EXACT=() # 1 where T_ROWS is an exact count (c), not the catalog's estimate
-X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=()
+X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=() X_XACT=() X_BORN=()
 U_NAME=() U_SUPER=() U_LOGIN=() U_CDB=() U_CROLE=() U_REPL=() U_MEMBER=() U_VALID=()
 U_GRANT=() # scan-fed grants/access summary per user (G rows), for the detail pane
 # Schemas of every database (postgres; N_DB is the database each belongs
@@ -545,7 +554,7 @@ db_q() { # idx db : stdin = SQL / redis commands -> rows on stdout, under DB_TMO
 	ut_tmo "$DB_TMO" db_client "$1" "$2" q "${@:3}"
 }
 
-db_qz() { # idx db sql -> QZ (rows; mysql tabs already `|`), QZE (stderr), rc
+db_qz() { # idx db sql [client-option...] -> QZ (rows; mysql tabs already `|`), QZE (stderr), rc
 	# The script ends with a marker row; when it is missing the answer was cut
 	# short (docker exec on Windows can lose piped stdin under load) and the
 	# query runs once more. Refusals (auth, down, no client) are not retried.
@@ -553,11 +562,11 @@ db_qz() { # idx db sql -> QZ (rows; mysql tabs already `|`), QZE (stderr), rc
 	f=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX" 2>/dev/null) || f=""
 	for n in 1 2; do
 		if [[ -n $f ]]; then
-			QZ=$(printf '%s\n%s\n' "$3" "select 'Z';" | db_q "$1" "$2" 2>"$f")
+			QZ=$(printf '%s\n%s\n' "$3" "select 'Z';" | db_q "$1" "$2" "${@:4}" 2>"$f")
 			rc=$?
 			QZE=$(<"$f")
 		else
-			QZ=$(printf '%s\n%s\n' "$3" "select 'Z';" | db_q "$1" "$2" 2>/dev/null)
+			QZ=$(printf '%s\n%s\n' "$3" "select 'Z';" | db_q "$1" "$2" "${@:4}" 2>/dev/null)
 			rc=$?
 			QZE=""
 		fi
@@ -597,7 +606,7 @@ db_tab2bar() { # stdin (mysql -B rows) -> `|` rows (a `|` inside a value becomes
 # --- Fixed catalog queries ----------------------------------------------------------
 SQL_PG_PROBE="select 'P', current_setting('server_version'), extract(epoch from now()-pg_postmaster_start_time())::bigint, (select count(*) from pg_stat_activity where backend_type='client backend'), current_setting('max_connections'), (select coalesce(sum(pg_database_size(datname)),0) from pg_database where has_database_privilege(datname,'CONNECT')), case when pg_is_in_recovery() then 'replica' else 'primary' end, current_database(), current_user;"
 SQL_PG_DET="select 'D', datname, case when has_database_privilege(datname,'CONNECT') then pg_database_size(datname) else -1 end, pg_get_userbyid(datdba), pg_encoding_to_char(encoding)||' '||datcollate, '', (case when datistemplate then 't' else '' end)||(case when not datallowconn then 'n' else '' end)||(case when datname in ('postgres','template0','template1') then 's' else '' end) from pg_database order by 3 desc;
-select 'X', pid, coalesce(usename,''), coalesce(datname,''), coalesce(host(client_addr),'local'), coalesce(state,''), coalesce(extract(epoch from now()-coalesce(query_start,backend_start))::bigint,0), coalesce(wait_event_type||':'||wait_event,''), replace(coalesce(application_name,''),'|','!'), replace(replace(replace(coalesce(query,''),chr(10),' '),chr(13),' '),'|','!') from pg_stat_activity where pid<>pg_backend_pid() and backend_type='client backend' order by 7 desc;
+select 'X', pid, coalesce(usename,''), coalesce(datname,''), coalesce(host(client_addr),'local'), coalesce(state,''), coalesce(extract(epoch from now()-coalesce(query_start,backend_start))::bigint,0), coalesce(wait_event_type||':'||wait_event,''), replace(coalesce(application_name,''),'|','!'), replace(replace(replace(coalesce(query,''),chr(10),' '),chr(13),' '),'|','!'), coalesce(extract(epoch from now()-xact_start)::bigint::text,''), coalesce(extract(epoch from backend_start)::text,'') from pg_stat_activity where pid<>pg_backend_pid() and backend_type='client backend' order by 7 desc;
 select 'U', rolname, rolsuper::int, rolcanlogin::int, rolcreatedb::int, rolcreaterole::int, rolreplication::int, coalesce((select string_agg(b.rolname,' ') from pg_auth_members m join pg_roles b on b.oid=m.roleid where m.member=r.oid),''), coalesce(rolvaliduntil::text,'') from pg_roles r where rolname !~ '^pg_' order by 1;
 select 'G', r.rolname, 'connects: ' || coalesce(string_agg(replace(d.datname,'|','!'), ' ' order by d.datname),'') from pg_roles r cross join pg_database d where r.rolname !~ '^pg_' and not d.datistemplate and has_database_privilege(r.rolname, d.datname, 'CONNECT') group by r.rolname order by 1;"
 # Tables and objects of the connected database (its schemas come from
@@ -610,7 +619,7 @@ db_sql_pg_obj() { # schema ("" = all) -> SQLT
 	local f="" ns="n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_toast' and n.nspname !~ '^pg_temp'"
 	[[ -n $1 ]] && db_ql postgres "$1" && f=" and n.nspname=$QL"
 	SQLT="select 'T', n.nspname, c.relname, greatest(c.reltuples,0)::bigint, pg_table_size(c.oid), pg_indexes_size(c.oid), coalesce(to_char(greatest(s.last_vacuum,s.last_autovacuum),'YYYY-MM-DD HH24:MI'),'never')||' / '||coalesce(to_char(greatest(s.last_analyze,s.last_autoanalyze),'YYYY-MM-DD HH24:MI'),'never'), case c.relkind when 'f' then 'r' else c.relkind end, coalesce(s.n_dead_tup,0) from pg_class c join pg_namespace n on n.oid=c.relnamespace left join pg_stat_user_tables s on s.relid=c.oid where c.relkind in ('r','p','m','v','f') and $ns$f order by pg_total_relation_size(c.oid) desc, 3 limit $LIST_CAP;
-select 'O', 'i', n.nspname, c.relname, t.relname, pg_relation_size(c.oid), replace(coalesce(substring(pg_get_indexdef(i.indexrelid) from ' USING (.*)\$'),''),'|','!'), coalesce(s.idx_scan,0), (case when i.indisprimary then 'p' else '' end)||(case when i.indisunique then 'u' else '' end)||(case when not i.indisvalid then 'x' else '' end), c.oid from pg_index i join pg_class c on c.oid=i.indexrelid join pg_class t on t.oid=i.indrelid join pg_namespace n on n.oid=c.relnamespace left join pg_stat_user_indexes s on s.indexrelid=c.oid where $ns$f order by pg_relation_size(c.oid) desc, 4 limit $LIST_CAP;
+select 'O', 'i', n.nspname, c.relname, t.relname, pg_relation_size(c.oid), replace(coalesce(substring(pg_get_indexdef(i.indexrelid) from ' USING (.*)\$'),''),'|','!'), coalesce(s.idx_scan,0), (case when i.indisprimary then 'p' else '' end)||(case when i.indisunique then 'u' else '' end)||(case when not i.indisvalid then 'x' else '' end)||(case when i.indisexclusion or i.indisreplident then 'k' else '' end), c.oid from pg_index i join pg_class c on c.oid=i.indexrelid join pg_class t on t.oid=i.indrelid join pg_namespace n on n.oid=c.relnamespace left join pg_stat_user_indexes s on s.indexrelid=c.oid where $ns$f order by pg_relation_size(c.oid) desc, 4 limit $LIST_CAP;
 select 'O', case coalesce(to_jsonb(p)->>'prokind', case when (to_jsonb(p)->>'proisagg')::boolean then 'a' else 'f' end) when 'p' then 'p' when 'a' then 'a' else 'f' end, n.nspname, p.proname, '', 0, replace(pg_get_function_identity_arguments(p.oid),'|','!'), replace(coalesce(pg_get_function_result(p.oid),''),'|','!'), l.lanname, p.oid from pg_proc p join pg_namespace n on n.oid=p.pronamespace join pg_language l on l.oid=p.prolang where $ns$f and not exists (select 1 from pg_depend d where d.classid='pg_proc'::regclass and d.objid=p.oid and d.deptype='e') order by 3, 4 limit $LIST_CAP;
 select 'O', 't', n.nspname, t.tgname, c.relname, 0, (case when t.tgtype & 2 <> 0 then 'before' when t.tgtype & 64 <> 0 then 'instead of' else 'after' end)||' '||concat_ws('/', case when t.tgtype & 4 <> 0 then 'insert' end, case when t.tgtype & 16 <> 0 then 'update' end, case when t.tgtype & 8 <> 0 then 'delete' end, case when t.tgtype & 32 <> 0 then 'truncate' end)||' -> '||p.proname, '', case t.tgenabled when 'D' then 'x' else '' end, t.oid from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace join pg_proc p on p.oid=t.tgfoid where not t.tgisinternal and $ns$f order by 3, 5, 4 limit $LIST_CAP;
 select 'O', 's', n.nspname, q.sequencename, '', 0, 'last '||coalesce(q.last_value::text,'-')||', step '||q.increment_by, q.data_type::text, case when q.cycle then 'c' else '' end, 0 from pg_sequences q join pg_namespace n on n.nspname=q.schemaname where $ns$f order by 3, 4 limit $LIST_CAP;"
@@ -998,13 +1007,14 @@ db_sqlite_details() { # idx
 #   K|curname|curdb                                 whose details follow
 #   D|name|size|owner|enc|tables|flags              databases / keyspaces
 #   T|schema|name|rows|data|index|extra|kind|dead   tables / keys
-#   X|id|user|db|client|state|secs|wait|app|query   sessions
+#   X|id|user|db|client|state|secs|wait|app|query|tx-secs|start   sessions
 #   U|name|super|login|createdb|createrole|repl|memberof|valid   users / roles
 #   G|user|text                     grants/access summary for that user (detail pane)
 #   N|db|name|owner|tables|size                     schemas of every database (postgres)
 #   O|kind|schema|name|table|size|info|info2|flags|id   objects of the database:
 #       i index     info = method (columns)   info2 = scans (pg) / cardinality
-#                   flags p primary, u unique, x invalid   id = oid (pg)
+#                   flags p primary, u unique, x invalid, k other constraint or
+#                   replica identity   id = oid (pg)
 #       f p a       function / procedure / aggregate: info = arguments,
 #                   info2 = returns, flags = language, id = oid (pg)
 #       t trigger   info = when it fires, flags x = disabled
@@ -1012,6 +1022,7 @@ db_sqlite_details() { # idx
 #       e event     info = schedule, info2 = status, flags x = disabled (mysql)
 #   I|schema|table|index|bytes   an index size that arrives after its O row
 #   M|dbs|n (redis keyspaces)   M|sch|name (the lists' schema filter)   M|sess
+#   M|view|kind|server|database, then M|znote|…, M|zmsg|… and Z|… rows   a view (insight.sh)
 #   E|message
 scan_job() { # mode: full | det | sess
 	local mode=${1:-full} line names="" i
@@ -1059,7 +1070,11 @@ scan_job() { # mode: full | det | sess
 	db_idx "$CURN" || return 0
 	printf 'K|%s|%s\n' "$CURN" "$CURDB"
 	[[ $mode == sess ]] && printf 'M|sess\n'
-	db_details "$CI" "$CURDB" "$mode" </dev/null
+	[[ $mode == sess && -n $SCAN_ZV ]] || db_details "$CI" "$CURDB" "$mode" </dev/null
+	if [[ -n $SCAN_ZV ]]; then
+		printf 'M|view|%s|%s|%s\n' "$SCAN_ZV" "$CURN" "$CURDB"
+		zv_job "$CI" "$CURDB" "$SCAN_ZV" </dev/null
+	fi
 	return 0
 }
 
@@ -1069,13 +1084,14 @@ scan_apply() { # [mode] ; stdin: scan_job output
 		C_NAME=() C_ENG=() C_HOST=() C_PORT=() C_USER=() C_DB=() C_OPT=() C_SRC=()
 		C_ST=() C_VER=() C_UP=() C_CONN=() C_MAX=() C_SIZE=() C_ROLE=() C_ERR=() C_CDB=() C_CUSR=() C_SR=()
 	fi
+	zv_keep
 	if [[ $mode == sess ]]; then
-		X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=()
+		[[ -n $SCAN_ZV ]] || X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=() X_XACT=() X_BORN=()
 		sr_reset_tasks
 	else
 		D_NAME=() D_SIZE=() D_OWNER=() D_ENC=() D_TBL=() D_FLAG=()
 		T_SCH=() T_NAME=() T_ROWS=() T_DATA=() T_IDX=() T_EXTRA=() T_KIND=() T_DEAD=() T_EXACT=()
-		X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=()
+		X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=() X_XACT=() X_BORN=()
 		U_NAME=() U_SUPER=() U_LOGIN=() U_CDB=() U_CROLE=() U_REPL=() U_MEMBER=() U_VALID=()
 		U_GRANT=()
 		N_DB=() N_NAME=() N_OWNER=() N_TBL=() N_SIZE=()
@@ -1115,7 +1131,8 @@ scan_apply() { # [mode] ; stdin: scan_job output
 			;;
 		D) D_NAME+=("$a") D_SIZE+=("$b") D_OWNER+=("$c") D_ENC+=("$d") D_TBL+=("$e") D_FLAG+=("$f") ;;
 		T) T_SCH+=("$a") T_NAME+=("$b") T_ROWS+=("$c") T_DATA+=("$d") T_IDX+=("$e") T_EXTRA+=("$f") T_KIND+=("$g") T_DEAD+=("${h:-0}") ;;
-		X) X_ID+=("$a") X_USER+=("$b") X_DB+=("$c") X_CLI+=("$d") X_STATE+=("$e") X_SECS+=("${f:-0}") X_WAIT+=("$g") X_APP+=("$h") X_QUERY+=("$i") ;;
+		X) X_ID+=("$a") X_USER+=("$b") X_DB+=("$c") X_CLI+=("$d") X_STATE+=("$e") X_SECS+=("${f:-0}") X_WAIT+=("$g") X_APP+=("$h") X_QUERY+=("$i") X_XACT+=("$j") X_BORN+=("$k") ;;
+		Z) zv_add "$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$i" "$j" ;;
 		U) U_NAME+=("$a") U_SUPER+=("$b") U_LOGIN+=("$c") U_CDB+=("$d") U_CROLE+=("$e") U_REPL+=("$f") U_MEMBER+=("$g") U_VALID+=("$h") U_GRANT+=("") ;;
 		G)
 			# Grants text for one user (several G rows per user append).
@@ -1157,6 +1174,9 @@ scan_apply() { # [mode] ; stdin: scan_job output
 			# A search server opened with no index current: the scan chose one.
 			[[ $a == db && -n $DET_FOR ]] && CURDB=$b DET_FOR="${DET_FOR%%|*}|$b"
 			[[ $a == unote ]] && SR_UNOTE=$b
+			[[ $a == view ]] && zv_reset && ZFOR="$b|$c|$d"
+			[[ $a == znote ]] && Z_NOTE+=$b$'\n'
+			[[ $a == zmsg ]] && Z_MSG=$b
 			;;
 		J | F) sr_apply "$tag" "$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$i" "$j" "$k" ;;
 		Y | W | V) sr_apply_more "$tag" "$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" ;;
@@ -1200,6 +1220,10 @@ start_scan() { # [toast when finished] [mode: full | det | sess]
 	esac
 	JOB=scan
 	LAST_SCAN=$SECONDS
+	# A full scan reads the servers again first; the view follows (sheet_idle).
+	SCAN_ZV=""
+	[[ $SCAN_MODE != full ]] && zv_cur && SCAN_ZV=$ZV ZTRY="$ZV|$CURN|$CURDB"
+	[[ -n $SCAN_ZV && $SCAN_MODE == sess && $ZFOR != "$ZTRY" ]] && zv_word "$ZV" && BUSY_MSG="reading ${ZW}…"
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
 	bg_start scan_job "$SCAN_MODE" && return 0
 	JOB=""
@@ -1314,10 +1338,14 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 }
 
 sheet_idle() { # SESSIONS refreshes itself every DB_AUTO seconds (lib idle tick)
-	((SHEET == 4 && DB_AUTO > 0)) || return 1
+	((SHEET == 4 || SHEET == 3)) || return 1
 	((HELP || SETTINGS || SEARCHING)) && return 1
 	[[ -z $JOB && -n $CURN ]] || return 1
-	((SECONDS - LAST_SCAN >= DB_AUTO)) || return 1
+	if zv_cur; then
+		zv_idle || return 1
+	else
+		((SHEET == 4 && DB_AUTO > 0 && SECONDS - LAST_SCAN >= DB_AUTO)) || return 1
+	fi
 	start_scan "" sess
 	return 0
 }
@@ -1358,7 +1386,13 @@ sess_state() { # idx -> SS / SC
 		[[ -n ${X_WAIT[$1]} && ${X_WAIT[$1]} == Lock* ]] && [[ $SC == g ]] && SC=y
 		;;
 	esac
-	[[ $st == "idle in transaction"* ]] && ((s >= 60)) && SC=y
+	# The limits of --check: a transaction left open, or open for very long.
+	if [[ $st == "idle in transaction"* ]]; then
+		((s >= 60)) && SC=y
+		((IDLETX_W && s >= IDLETX_W)) && SC=r
+	fi
+	[[ ${X_XACT[$1]:-} =~ ^[0-9]{1,15}$ ]] && ((XACT_W && X_XACT[$1] >= XACT_W)) && SC=r
+	return 0
 }
 
 is_redis() { cur_ok && [[ ${C_ENG[$CI]} == redis ]]; }
@@ -1386,7 +1420,7 @@ obj_state() { # object index, engine -> OS (state words) OC (dot code)
 		[[ $fl == *p* ]] && OS="primary key"
 		if [[ $fl == *x* ]]; then
 			OS="invalid index" OC=r
-		elif [[ $2 == postgres && $fl != *[pu]* && ${O_INFO2[$1]} == 0 ]]; then
+		elif [[ $2 == postgres && $fl != *[puk]* && ${O_INFO2[$1]} == 0 ]]; then
 			# No scan since the statistics were last reset: a candidate to drop.
 			OS="$OS · never used" OC=y
 		fi
@@ -1423,6 +1457,10 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 		sr_columns
 		return 0
 	fi
+	if zv_cur; then
+		zv_columns
+		return 0
+	fi
 	case $SHEET in
 	0) COLH=(SERVER STATE ENGINE VERSION:12 SESSIONS:9:r SIZE:7:r UPTIME:8:r HOST:30 USER:14 ROLE:10) ;;
 	1) COLH=(DATABASE SIZE TABLES OWNER:18 ENCODING:20) ;;
@@ -1434,12 +1472,19 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 	esac
 }
 
-sort_child() { ((SHEET == 1 && $1 >= SCH_BASE)); } # a schema stays under its database (list_sort)
+sort_child() { # a schema stays under its database, a waiting session under its blocker (list_sort)
+	((SHEET == 1 && $1 >= SCH_BASE)) && return 0
+	((SHEET == 4)) && zv_cur && ((${Z_DEP[$1]:-0} > 0))
+}
 
 row_cols() { # item index -> ROWC
 	local i=$1 a="" b="" c=""
 	if ((SHEET >= 1 && SHEET <= 5)) && sr_cur; then
 		sr_row_cols "$i"
+		return 0
+	fi
+	if zv_cur; then
+		zv_row_cols "$i"
 		return 0
 	fi
 	case $SHEET in
@@ -1499,7 +1544,9 @@ build_list() {
 	}
 	# A search server's sheets 2-6 are its own (search.sh); its tab counts too.
 	((srch)) && sr_build_list
-	((srch && SHEET >= 1 && SHEET <= 5)) || case $SHEET in
+	local view=0
+	zv_cur && view=1 && zv_build_list
+	((view || (srch && SHEET >= 1 && SHEET <= 5))) || case $SHEET in
 	0)
 		# Grouped by type: RELATIONAL, KEY-VALUE, SEARCH (an empty group goes).
 		local fam
@@ -1680,6 +1727,10 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	fi
 	if ((SHEET > 0 && SHEET < 6)) && sr_cur; then
 		sr_prim
+		return
+	fi
+	if zv_cur; then
+		PRIM="view all of it"
 		return
 	fi
 	case $SHEET in
@@ -2099,6 +2150,11 @@ det_session() {
 	det_field client "${X_CLI[$i]:--}"
 	[[ -n ${X_APP[$i]} ]] && det_field app "${X_APP[$i]}"
 	[[ -n ${X_WAIT[$i]} ]] && det_field waiting "${X_WAIT[$i]}"
+	[[ -n ${X_XACT[$i]:-} ]] && db_dur "${X_XACT[$i]}" && det_field "tx open" "$HD"
+	if [[ ${X_STATE[$i]} == "idle in transaction"* ]] && ((X_SECS[i] >= 60)); then
+		DL+=("")
+		dl_wrap "$TX" "It waits for its program with a transaction open: its locks stay and vacuum is held back. K has no query to cancel; K a second time ends the session and rolls back."
+	fi
 	if [[ -n ${X_QUERY[$i]} ]]; then
 		det_sub "query"
 		dl_wrap "$MU" "${X_QUERY[$i]:0:2000}"
@@ -2190,6 +2246,11 @@ det_query() { # Q_* index
 build_details() { # [visible rows]
 	DL=()
 	CTA_AT=-1
+	if zv_cur; then
+		if sel_gi; then zv_det "$GI"; else zv_det_empty; fi
+		det_trim "${1:-0}"
+		return
+	fi
 	if ! sel_gi; then
 		det_empty
 		return
@@ -2217,12 +2278,19 @@ build_details() { # [visible rows]
 
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
+	if zv_cur; then
+		zv_keyhints
+		KK+=("R|query" "e|shell")
+		return 0
+	fi
 	case $SHEET in
 	0) KK=("i|new" "e|shell" "T|test" "D|dump" "A|password" "v|settings" "d|remove") ;;
 	1) KK=("e|shell" "D|dump" "U|restore" "x|maintain" "i|new" "d|drop" "v|info") ;;
 	2) if is_redis; then KK=("v|value" "d|delete" "e|shell"); else KK=("v|structure" "S|schema" "c|count" "D|dump" "x|maintain" "d|drop" "e|shell"); fi ;;
-	3) KK=("v|definition" "f|kind" "S|schema" "d|drop" "x|reindex" "e|shell") ;;
-	4) KK=("K|cancel" "v|query" "e|shell") ;;
+	3) KK=("v|definition" "f|kind" "S|schema" "d|drop" "x|reindex" "e|shell")
+		cur_ok && [[ ${C_ENG[$CI]} == postgres || ${C_ENG[$CI]} == m[ya][sr]* ]] && KK+=("a|index advice")
+		;;
+	4) KK=("K|cancel" "v|query" "f|locks, slow queries…" "e|shell") ;;
 	5) KK=("i|new" "t|lock" "P|password" "v|grants" "d|drop") ;;
 	6) KK=("R|new" "E|edit" "w|save" "W|read-only" "v|view" "D|csv" "d|delete") ;;
 	esac
@@ -2233,6 +2301,10 @@ sheet_keys() {
 }
 
 sheet_legend() {
+	if zv_cur; then
+		zv_legend
+		return 0
+	fi
 	case $SHEET in
 	0)
 		ST_C="  ${GR}●${R}${DI} up  ${R}${YE}●${R}${DI} auth / no client  ${R}${RE}●${R}${DI} down${R}"
@@ -2269,6 +2341,11 @@ sheet_legend() {
 
 sheet_counts() {
 	local n=0 i
+	if zv_cur; then
+		zv_word "$ZV"
+		CNP="$((COUNT - NHEAD)) shown  ·  $ZW"
+		return 0
+	fi
 	if ((SHEET > 0 && SHEET < 6)) && sr_cur; then
 		CNP="$((COUNT - NHEAD)) shown"
 		if ((SHEET == 4)); then
@@ -2328,6 +2405,8 @@ empty_msg() {
 		EMSG="probing database servers…"
 	elif ((SHEET > 0)) && ! cur_ok; then
 		EMSG="pick a server on SERVERS (Enter)"
+	elif zv_cur; then
+		zv_empty
 	elif ((SHEET > 0 && SHEET < 6)) && sr_cur && sr_empty; then
 		:
 	else
@@ -2399,9 +2478,11 @@ draw_help() {
 		"${A}servers${R}        ${B}i${R} new ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}T${R} test ${DI}·${R} ${B}A${R} password"
 		"${A}databases${R}      ${B}i${R} create (or a schema) ${DI}·${R} ${B}d${R} drop ${DI}·${R} ${B}U${R} restore"
 		"${A}tables${R}         ${B}v${R} structure ${DI}·${R} ${B}c${R} count ${DI}·${R} ${B}x${R} maintain ${DI}·${R} ${B}d${R} drop"
-		"${A}objects${R}        ${B}f${R} kind ${DI}·${R} ${B}v${R} definition ${DI}·${R} ${B}x${R} reindex ${DI}·${R} ${B}d${R} drop"
+		"${A}objects${R}        ${B}f${R} kind ${DI}·${R} ${B}v${R} definition ${DI}·${R} ${B}x${R} reindex ${DI}·${R} ${B}d${R} drop ${DI}·${R} ${B}a${R} index advice"
 		"${A}schema${R}         ${B}S${R} next schema, then all ${DI}·${R} ${B}+${R} load more of a cut list"
-		"${A}sessions${R}       ${B}K${R} cancel query ${DI}·${R} ${B}K K${R} end session"
+		"${A}sessions${R}       ${B}K${R} cancel query ${DI}·${R} ${B}K K${R} end session ${DI}·${R} ${B}f${R} next view"
+		"${A}its views${R}      locks ${DI}·${R} transactions ${DI}·${R} replication ${DI}·${R} slow queries"
+		"${A}slow queries${R}   ${B}c${R} count again ${DI}·${R} ${B}i${R} set up pg_stat_statements"
 		"${A}users${R}          ${B}i${R} new ${DI}·${R} ${B}t${R} lock ${DI}·${R} ${B}P${R} password ${DI}·${R} ${B}d${R} drop"
 		"${A}queries${R}        ${B}Enter${R} run ${DI}·${R} ${B}E${R} edit ${DI}·${R} ${B}w${R} save ${DI}·${R} ${B}D${R} csv ${DI}·${R} ${B}d${R} delete"
 		"${A}anywhere${R}       ${B}R${R} query ${DI}·${R} ${B}W${R} read-only ${DI}·${R} ${B}e${R} shell ${DI}·${R} ${B}D${R} dump ${DI}·${R} ${B}v${R} view"
@@ -3387,7 +3468,14 @@ do_kill() { # K : cancel the query; K again within 10 s ends the session
 	need_cur || return
 	sel_gi || return
 	action_busy && return
-	local e=${C_ENG[$CI]} id=${X_ID[$GI]} u=${X_USER[$GI]} hard=0 sql
+	local e=${C_ENG[$CI]} id u st born hard=0 sql
+	ZK_CHK=""
+	if zv_cur; then
+		zv_kill_sql "$GI" 0 || return
+		id=${Z_ID[$GI]} u=${Z_NAME[$GI]#* } st=${Z_AUX[$GI]} born=${Z_BORN[$GI]}
+	else
+		id=${X_ID[$GI]} u=${X_USER[$GI]} st=${X_STATE[$GI]} born=${X_BORN[$GI]:-}
+	fi
 	case $u in "system user" | event_scheduler | rdsadmin)
 		toast "$u is a server thread — not touched" "$YE"
 		return
@@ -3397,10 +3485,22 @@ do_kill() { # K : cancel the query; K again within 10 s ends the session
 	LASTK_ID="$CURN:$id"
 	LASTK_AT=$SECONDS
 	[[ $e == redis ]] && hard=1
+	# A cancel would be reported as done and change nothing.
+	if ((! hard)) && [[ $st == "idle in t"* ]]; then
+		toast "$id runs no query to cancel — K again within 10 s ends the session and rolls its transaction back" "$YE"
+		return
+	fi
 	case $e in
 	postgres)
-		if ((hard)); then sql="select pg_terminate_backend($id);"; else sql="select pg_cancel_backend($id);"; fi
 		[[ $id =~ ^[0-9]+$ ]] || return
+		if ((hard)); then sql="pg_terminate_backend"; else sql="pg_cancel_backend"; fi
+		if zv_cur; then
+			zv_kill_sql "$GI" "$hard" || return
+			sql=$ZK_SQL
+		elif [[ $born =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+			# The process number may belong to another session by now.
+			sql="select $sql(pid) from pg_stat_activity where pid=$id and extract(epoch from backend_start)::text='$born';"
+		else sql="select $sql($id);"; fi
 		;;
 	mysql | mariadb)
 		[[ $id =~ ^[0-9]+$ ]] || return
@@ -3414,13 +3514,20 @@ do_kill() { # K : cancel the query; K again within 10 s ends the session
 	*) return ;;
 	esac
 	if ((hard)); then
-		quick "ending session ${id}…" "session $id ended" db_kill_job "$CI" "$sql"
+		quick "ending session ${id}…" "session $id ended" db_kill_job "$CI" "$sql" "${ZK_CHK:-}"
 	else
-		quick "cancelling the query of ${id}…" "query of $id cancelled — K again within 10 s ends the session" db_kill_job "$CI" "$sql"
+		quick "cancelling the query of ${id}…" "query of $id cancelled — K again within 10 s ends the session" db_kill_job "$CI" "$sql" "${ZK_CHK:-}"
 	fi
 }
 
-db_kill_job() { # idx sql -> rc 0 when the server says done
+db_kill_job() { # idx sql [check-sql] -> rc 0 when the server says done
+	if [[ -n ${3:-} ]]; then # mysql: is it still in the way? (postgres asks in the same statement)
+		db_qz "$1" "" "$3"
+		[[ $'\n'$QZ == *$'\n'B\|* ]] || {
+			printf 'not done: it blocks nobody any more (or that could not be read)\n'
+			return 1
+		}
+	fi
 	db_qz "$1" "${C_DB[$1]}" "$2" || {
 		printf '%s\n' "${QZE:-no answer}"
 		return 1
@@ -3432,6 +3539,10 @@ db_kill_job() { # idx sql -> rc 0 when the server says done
 	# pg_cancel/terminate_backend answer t or f (f: the session was gone).
 	[[ $'\n'$QZ$'\n' == *$'\n'f$'\n'* ]] && {
 		printf 'the session had already ended\n'
+		return 1
+	}
+	[[ ${C_ENG[$1]} == postgres && $'\n'$QZ$'\n' != *$'\n't$'\n'* ]] && {
+		printf 'not done: the session has ended, or blocks nobody any more\n'
 		return 1
 	}
 	printf 'done\n'
@@ -3532,6 +3643,11 @@ do_dump() { # [database] : D ; the argument comes from cli_verb
 	f="$dir/$f.$ext"
 	part="$f.part"
 	printf '\n  %s→ %s%s\n\n' "$DI" "$f" "$R"
+	db_room "$dir" "$scope" "$fmt" "$db" "$tbl" "$sch" || {
+		RETURN_SCAN=none
+		term_close "no dump made — there may not be enough room" "$YE"
+		return
+	}
 	case $how in
 	csv)
 		# Rows only, with a header line: for spreadsheets and other tools.
@@ -3614,6 +3730,52 @@ do_dump() { # [database] : D ; the argument comes from cli_verb
 		cli_done 1 # also when the command said 0 and wrote nothing
 		term_close "dump failed — nothing kept" "$RE"
 	fi
+}
+
+# Is there room for a dump? Its size is a guess: what the server uses (indexes and
+# free space in its files included; a dump holds neither), half of it when the
+# dump is compressed. So a small disk is a question, never a refusal, and what
+# is not known is said and asks nothing.
+db_room() { # folder scope format database table-index schema : 1 = stopped by the answer
+	local i n="" gz=1 est how="" free
+	case ${C_ENG[$CI]}:$3 in *:csv | sqlite:* | redis:*) gz=0 ;; esac
+	case $2 in
+	table)
+		n=${T_DATA[$5]:-}
+		[[ ${C_ENG[$CI]} == sqlite && $3 != csv ]] && n=${C_SIZE[$CI]:-}
+		;;
+	schema) for ((i = 0; i < ${#N_NAME[@]}; i++)); do [[ ${N_DB[$i]} == "$4" && ${N_NAME[$i]} == "$6" ]] && n=${N_SIZE[$i]}; done ;;
+	db)
+		# Asked now: from the command line no list is loaded.
+		if [[ ${C_ENG[$CI]} == postgres ]]; then
+			db_ql postgres "$4"
+			zq_pg "select 'N', pg_database_size(datname) from pg_database where datname=$QL;"
+		else
+			db_ql mysql "$4"
+			zq_my "SELECT 'N', SUM(DATA_LENGTH+INDEX_LENGTH) FROM information_schema.TABLES WHERE TABLE_SCHEMA=$QL;"
+		fi
+		db_qz "$CI" "$([[ ${C_ENG[$CI]} == postgres ]] && printf '%s' "${C_DB[$CI]}")" "$ZQ" &&
+			while IFS='|' read -r i est; do [[ $i == N ]] && n=$est; done <<<"$QZ"
+		;;
+	*) n=${C_SIZE[$CI]:-} ;;
+	esac
+	ut_free "$1"
+	free=$BFREE
+	if [[ ! $n =~ ^[0-9]{1,16}$ || ! $free =~ ^[0-9]{1,15}$ ]]; then
+		[[ $n =~ ^[0-9]{1,16}$ ]] && n="the free space of $1" || n="how big this will be"
+		printf '  %sroom: %s is not known, so this is not checked%s\n\n' "$DI" "$n" "$R"
+		return 0
+	fi
+	db_human "$n"
+	est="roughly $HB"
+	((gz)) && db_human $((n / 2)) && est="roughly $HB" && n=$((n / 2)) && how=" (a guess: half of its size on the server)"
+	db_human $((free * 1024))
+	if ((n / 1024 < free)); then
+		printf '  %sroom: %s needed%s, %s free%s\n\n' "$DI" "$est" "$how" "$HB" "$R"
+		return 0
+	fi
+	printf '  %sThere may not be enough room: %s free in %s,%s\n  %s needed%s.\n  The need is an estimate: the dump can also come out much smaller. A dump that\n  fills the disk fails, and its part is removed again.\n\n' "$YE" "$HB" "$1" "$R" "$est" "$how"
+	confirm_yes "  Dump anyway? [y/N] "
 }
 
 db_pipe_to() { # file raw|gz cmd... : cmd's stdout into file (gzipped when gz)
@@ -5357,6 +5519,10 @@ do_reindex_obj() { # x on OBJECTS : rebuild the selected index (postgres)
 
 # --- Enter, keys -----------------------------------------------------------------------------
 activate() { # Enter / o / second click
+	if zv_cur; then
+		zv_view
+		return
+	fi
 	if ! sel_gi; then
 		if ((SHEET == 0)); then do_new_conn; elif ((SHEET == 6)); then do_query_new; else start_scan "refreshed" det; fi
 		return
@@ -5448,6 +5614,7 @@ handle_ev() {
 		;;
 	1) return 1 ;;
 	esac
+	zv_key && return 0
 	sr_act && return 0
 	sr_key_ok || return 0
 	case "$EV" in
@@ -5464,7 +5631,8 @@ handle_ev() {
 	KEY:A) do_auth ;;
 	KEY:T) do_test ;;
 	KEY:S) do_schema ;;
-	KEY:f) do_kind ;;
+	KEY:f) if ((SHEET == 4)); then do_sess_view; else do_kind; fi ;;
+	KEY:a) do_advice ;;
 	KEY:+) do_more ;;
 	KEY:c) do_count ;;
 	KEY:R) do_query_new ;;
@@ -5483,55 +5651,53 @@ handle_ev() {
 
 # --- Non-interactive table (works without lib/tui.sh) ---------------------------------
 # Replication and lock waits, for --check only (one more query per server).
-# L|name|seconds|state   a replica: seconds behind, "" = not known; state up / stopped
+# L|name|seconds|state|why   a replica: seconds behind, "" = not known; state up / stopped
 # W|sessions|seconds     sessions waiting for a lock, the longest wait (-1 = hidden)
+# T|kind|value|who       transactions, wraparound, slots (insight.sh, zv_check)
 # E|repl / wait|why      could not be read
 # A Postgres replica with nothing left to replay is 0 s behind: the age of the
 # last transaction alone keeps growing while the primary is idle.
-SQL_PG_WAIT="select 'L', 'this replica', case when pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() then 0 else extract(epoch from now()-pg_last_xact_replay_timestamp())::bigint end, case when exists (select 1 from pg_stat_wal_receiver) then 'up' else 'stopped' end where pg_is_in_recovery();
-select 'L', 'replica '||replace(coalesce(nullif(application_name,''),host(client_addr),'?'),'|','!'), extract(epoch from replay_lag)::bigint, 'up' from pg_stat_replication where replay_lag is not null;
-select 'W', count(distinct l.pid), coalesce(max(extract(epoch from now()-coalesce((to_jsonb(l)->>'waitstart')::timestamptz, a.query_start)))::bigint,-1) from pg_locks l left join pg_stat_activity a on a.pid=l.pid where not l.granted;"
-# SHOW REPLICA STATUS is SHOW SLAVE STATUS on older servers (one of them is an
-# error, --force goes on). No names in the output: 11 IO thread, 12 SQL thread,
-# 33 seconds behind, the same places in MySQL and MariaDB.
-SQL_MY_WAIT="SELECT 'W', COUNT(*), IFNULL(MAX(t),0) FROM (SELECT trx_mysql_thread_id AS id, TIMESTAMPDIFF(SECOND,trx_wait_started,NOW()) AS t FROM information_schema.INNODB_TRX WHERE trx_state='LOCK WAIT' UNION SELECT ID, TIME FROM information_schema.PROCESSLIST WHERE STATE LIKE 'Waiting for%lock%') x;
-SELECT 'R';
-SHOW REPLICA STATUS;
-SELECT 'R';
-SHOW SLAVE STATUS;"
+SQL_PG_WAIT=("select 'L', 'this replica', case when pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() then 0 else extract(epoch from now()-pg_last_xact_replay_timestamp())::bigint end, case when exists (select 1 from pg_stat_wal_receiver) then 'up' else 'stopped' end where pg_is_in_recovery();
+select 'L', 'replica '||{{coalesce(nullif(application_name,''),host(client_addr),'?')}}, extract(epoch from replay_lag)::bigint, 'up' from pg_stat_replication where replay_lag is not null;"
+	"select 'W', count(distinct l.pid), coalesce(max(extract(epoch from now()-coalesce((to_jsonb(l)->>'waitstart')::timestamptz, a.query_start)))::bigint,-1) from pg_locks l left join pg_stat_activity a on a.pid=l.pid where not l.granted;")
+# The answer comes with its headings (the replica status is read by name), so no
+# heading may look like a row: "AS h".
+SQL_MY_WAIT="SELECT 'W' AS h, COUNT(*), IFNULL(MAX(t),0) FROM (SELECT trx_mysql_thread_id AS id, TIMESTAMPDIFF(SECOND,trx_wait_started,NOW()) AS t FROM information_schema.INNODB_TRX WHERE trx_state='LOCK WAIT' UNION SELECT ID, TIME FROM information_schema.PROCESSLIST WHERE STATE LIKE 'Waiting for%lock%') x;"
 
-db_waits() { # idx -> L / W / E lines
-	local i=$1 line k v x n=0 w=0 role="" link="" io="" f
+db_waits() { # idx -> L / W / T / E lines
+	local i=$1 line k v x w=0 link="" io="" f
 	local -a a
 	case ${C_ENG[$i]} in
 	postgres)
-		db_qz "$i" "${C_DB[$i]}" "$SQL_PG_WAIT"
+		zq_pg "${SQL_PG_WAIT[@]}" "${SQL_PG_CHK[@]}"
+		db_qz "$i" "${C_DB[$i]}" "$ZQ"
 		while IFS= read -r line; do
-			case $line in L\|* | W\|*) printf '%s\n' "$line" ;; esac
+			case $line in L\|* | W\|* | T\|*) printf '%s\n' "$line" ;; esac
 			[[ $line == W\|* ]] && w=1
 		done <<<"$QZ"
 		((w)) || printf 'E|wait|%s\n' "${QZE%%$'\n'*}"
 		;;
 	mysql | mariadb)
-		db_qz "$i" "${C_DB[$i]}" "$SQL_MY_WAIT"
-		while IFS= read -r line; do
-			case $line in
-			W\|*) w=1 && printf '%s\n' "$line" ;;
-			R) n=$((n + 1)) ;;
-			*\|*)
-				((n)) || continue
-				# Both forms worked: the same rows twice.
-				((n == 2)) && [[ -n $link ]] && continue
-				((n == 1)) && link=1
-				IFS='|' read -r -a a <<<"$line"
-				f=up
-				[[ ${a[10]-} == Yes && ${a[11]-} == Yes ]] || f=stopped
-				x=${a[32]-}
-				[[ $x =~ ^[0-9]+$ ]] || x=""
-				printf 'L|replication from %s|%s|%s\n' "${a[1]-?}" "$x" "$f"
-				;;
-			esac
-		done <<<"$QZ"
+		zq_my_repl "$i"
+		db_qz "$i" "${C_DB[$i]}" "$ZQ"$'\n'"$SQL_MY_WAIT"$'\n'"$SQL_MY_CHK" --column-names
+		[[ $'\n'$QZ == *$'\n'W\|* ]] && w=1
+		# Of each kind of transaction the longest is enough.
+		LC_ALL=C awk -F'|' '
+			/^W\|/ { print }
+			/^T\|/ && (!($2 in v) || $3 + 0 > v[$2] + 0) { v[$2] = $3; l[$2] = $0 }
+			END { for (k in l) print l[k] }' <<<"$QZ"
+		while IFS='|' read -r -a a; do
+			[[ ${a[0]-} == L ]] || continue # no replica: one empty line
+			f=up
+			[[ ${a[4]-} == Yes && ${a[5]-} == Yes ]] || f=stopped
+			x=${a[6]-}
+			[[ $x =~ ^[0-9]+$ ]] || x=""
+			# The number alone: the text can hold the values of a statement.
+			v=""
+			[[ ${a[11]-} =~ ^[1-9][0-9]*$ ]] && v="receiver error ${a[11]}"
+			[[ ${a[13]-} =~ ^[1-9][0-9]*$ ]] && v="applier error ${a[13]}"
+			printf 'L|replication from %s%s|%s|%s|%s\n' "${a[2]:-?}" "${a[1]:+ (${a[1]})}" "$x" "$f" "$v"
+		done <<<"$(LC_ALL=C awk -F'|' "$MY_REPL_AWK" <<<"$QZ")"
 		((w)) || printf 'E|wait|needs the PROCESS privilege\n'
 		case $QZE in *"Access denied"*REPLICA* | *"Access denied"*SLAVE* | *"Access denied"*REPLICATION*) printf 'E|repl|needs the REPLICATION CLIENT privilege\n' ;; esac
 		;;
@@ -5557,13 +5723,14 @@ db_waits() { # idx -> L / W / E lines
 }
 
 check_waits() { # idx : lag and lock waits of one server as findings
-	local i=$1 n=${C_NAME[$1]} k a b c
-	while IFS='|' read -r k a b c; do
+	local i=$1 n=${C_NAME[$1]} k a b c d
+	while IFS='|' read -r k a b c d; do
 		case $k in
+		T) zv_check "$n" "$a" "$b" "$c" ;;
 		L)
 			((LAG_W)) || continue
 			if [[ $c == stopped ]]; then
-				ck_add crit "$n" "$a: replication is not running"
+				ck_add crit "$n" "$a: replication is not running${d:+: $d}"
 			elif [[ $b =~ ^[0-9]+$ ]]; then
 				ck_level "$b" "$LAG_W" "$LAG_C"
 				ck_add "$CK_LV" "$n" "$a: $b s behind"
@@ -5618,7 +5785,7 @@ EOF
 }
 
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
-	local i n s warn crit LAG_W LAG_C WAIT_W WAIT_C
+	local i n s warn crit
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
 		printf 'db: --check needs lib/check.sh from the toolbox\n' >&2
 		return 3
@@ -5631,10 +5798,6 @@ EOF
 	warn=$CK_N
 	ck_num DB_SESS_CRIT 95
 	crit=$CK_N
-	ck_num DB_LAG_WARN 30 && LAG_W=$CK_N
-	ck_num DB_LAG_CRIT 300 && LAG_C=$CK_N
-	ck_num DB_WAIT_WARN 30 && WAIT_W=$CK_N
-	ck_num DB_WAIT_CRIT 300 && WAIT_C=$CK_N
 	for ((i = 0; i < ${#C_NAME[@]}; i++)); do
 		n=${C_NAME[$i]} s=${C_ST[$i]}
 		if [[ $s == ok ]] && sr_is "${C_ENG[$i]}"; then
@@ -5648,7 +5811,7 @@ EOF
 			else
 				ck_add ok "$n" "answers"
 			fi
-			((LAG_W || WAIT_W)) && ck_want "$n" && check_waits "$i"
+			((LAG_W || WAIT_W || XACT_W || IDLETX_W || PREP_W || WRAP_W || SLOT_W)) && ck_want "$n" && check_waits "$i"
 			;;
 		red) ck_add crit "$n" "cluster health is red" ;;
 		yellow) ck_add warn "$n" "cluster health is yellow" ;;

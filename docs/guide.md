@@ -164,7 +164,7 @@ toolbox firewall deny 8080/tcp --dry-run    # show it, change nothing
 | `secrets` | `folder-add` FOLDER [DEPTH], `folder-remove` FOLDER, `add` `edit` `remove` `rotated` FILE NAME, `fix-mode` FILE, `encrypt` FILE RECIPIENT [age or sops], `decrypt` FILE | need `--yes`; `remove` needs `--confirm` with the name of the key. `add` and `edit` read the value from stdin, never from an argument; RECIPIENT is a public key |
 | `proxy` | `add` NAME TYPE TARGET [HOSTNAMES] [PORT], `enable` `disable` `remove` SITE, `server` BACKEND/SERVER ready, drain or maint, `weight` BACKEND/SERVER 0-256, `test` `reload` `start` `stop` [PROXY] | TYPE is static, proxy, redirect or php; php wants the folder and its socket as one TARGET; HOSTNAMES `'*'` means any. With several proxies `PROXY_BACKEND=caddy` says which; PROXY can be `fpm`. `remove` needs `--confirm` with the site, the last ready server `--confirm` with the backend |
 | `storage` | `mount` `unmount` MOUNTPOINT, `fstab-add` DEVICE MOUNTPOINT [OPTIONS], `fstab-remove` MOUNTPOINT, `smart-test` DEVICE [short or long], `scrub` `scrub-stop` NAME, `trim` [MOUNTPOINT], `extend` VG/LV SIZE, `snapshot` VG/LV NAME [SIZE], `snapshot-remove` VG/LV | need `--yes`; `snapshot-remove` and the fstab line of `/` and the like need `--confirm` with the name |
-| `db` | `dump` SERVER [DATABASE] | into `DB_DUMP_DIR`; the whole server without a database |
+| `db` | `dump` SERVER [DATABASE] | into `DB_DUMP_DIR`; the whole server without a database; refused without `--yes` when the folder may be too small |
 
 - In a terminal it asks what the tool would ask. In cron or CI nobody can answer,
   so say it up front: `--yes` for a yes / no question, `--confirm NAME` where the
@@ -239,7 +239,7 @@ toolbox disk --check --quiet || echo "look at the disks"
 | `backup`   | last run failed, late, newest snapshot damaged, restore drill failed, destination not mounted          | schedule without a timer, run with warnings, drill due but not done, destination soon full | `BACKUP_LATE=60` (minutes) `BACKUP_FULL_DAYS=14`                                                                            |
 | `services` | failed; not running when you name it                                                                   | restarted more than 3 times                                          |                                                                                                                             |
 | `docker`   | engine down, unhealthy, restarting                                                                     | stopped with an error                                                |                                                                                                                             |
-| `db`       | server down, cluster red, sessions nearly used up, replication stopped or far behind, a long lock wait | the same, less far gone; cluster yellow                              | `DB_SESS_WARN=80` `DB_SESS_CRIT=95` (%), `DB_LAG_WARN=30` `DB_LAG_CRIT=300`, `DB_WAIT_WARN=30` `DB_WAIT_CRIT=300` (seconds) |
+| `db`       | server down, cluster red, sessions nearly used up, replication stopped or far behind, a long lock wait, transaction ids close to the limit | the same, less far gone; cluster yellow                              | `DB_SESS_WARN=80` `DB_SESS_CRIT=95` (%), `DB_LAG_WARN=30` `DB_LAG_CRIT=300`, `DB_WAIT_WARN=30` `DB_WAIT_CRIT=300` (seconds), and the ones below |
 | `disk`     | space or inodes over `DISK_CRIT`                                                                       | over `DISK_WARN`                                                     | `DISK_WARN=85` `DISK_CRIT=95` (%)                                                                                           |
 | `nginx`    | not running, `nginx -t` fails                                                                          |                                                                      |                                                                                                                             |
 | `net`      | a watched check is down                                                                                | a watched check is slow                                              |                                                                                                                             |
@@ -277,7 +277,13 @@ contact the hosts you watch. The other tools have nothing to check and exit 3.
 - **`db`**: a MySQL or MariaDB user needs `PROCESS` and `REPLICATION CLIENT`
   for the last two checks; without them the answer is "unknown". `DB_LAG_WARN=0`
   or `DB_WAIT_WARN=0` turns one off. Redis lag is the time since the replica
-  last heard from its master, so a few seconds are normal.
+  last heard from its master, so a few seconds are normal. Postgres, MySQL and MariaDB
+  are also asked for the longest open transaction (`DB_XACT_WARN=3600` `DB_XACT_CRIT=86400` seconds), the
+  longest idle in transaction (`DB_IDLETX_WARN=600` `DB_IDLETX_CRIT=14400`) and the oldest prepared
+  transaction (`DB_PREP_WARN=900` `DB_PREP_CRIT=86400`); Postgres for the age of its transaction ids
+  (`DB_WRAP_WARN=200` % of the server's `autovacuum_freeze_max_age`, `DB_WRAP_CRIT=75` % of the hard limit) and
+  the WAL held by slots nobody reads (`DB_SLOT_WARN=1024` `DB_SLOT_CRIT=20480` MB). A `_WARN` of 0
+  turns one off. A dump or report that runs for more than an hour is an open transaction too.
 - **`cron`**: cron keeps no results. Press <kbd>H</kbd> on a job to have it
   record its last run; other jobs are only checked for mistakes in the line.
 

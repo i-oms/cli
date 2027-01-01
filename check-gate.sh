@@ -54,7 +54,7 @@ services:do_verify services:sysv_text ssh:derive ssh:test_one ssl:pv_test_run us
 wsl:do_kali_first_run wsl:kali_refresh_probe
 '
 
-files=(tools/*/run.sh tools/db/search.sh tools/*/providers/*.sh)
+files=(tools/*/run.sh tools/db/search.sh tools/db/insight.sh tools/*/providers/*.sh)
 if [[ ${1:-} == --names ]]; then
 	shift
 	NAMES=1

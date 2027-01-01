@@ -16,7 +16,9 @@ default 0 = none), `DB_READONLY=1` (start in read-only mode).
 
 **Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `dump SERVER
 [DATABASE]` with the names of `--list`; format and folder are the defaults
-(`DB_DUMP_DIR`). No single tables, no search engines.
+(`DB_DUMP_DIR`). No single tables, no search engines. When the folder may be too
+small (below) the dump is a question: `--yes` goes on, no terminal and no `--yes`
+is refused with exit code 2.
 
 **Sheets** (`1`–`7`): servers, databases, tables, objects, sessions, users,
 queries. Sheets 2–6 belong to the current server/database (`CURN`/`CURDB`, plus the
@@ -243,9 +245,19 @@ no). Every batch query ends with a marker row (`db_qz`, retried once when
 missing) and every statement script with an end marker (`db_sql`), because
 `docker exec -i` on a loaded Windows host can lose piped stdin and answer
 nothing with exit 0 — a lost script is reported, never shown as done. `K` cancels (`pg_cancel_backend`, `KILL QUERY`), a second `K` within
-10 s terminates; server threads are refused. Passwords are shown as `***`
+10 s terminates; server threads are refused. On Postgres the statement names the
+process **and** its start time, so a process number that was given to another
+session ends nobody; an idle transaction has no query to cancel, so the first `K`
+only says that the second ends the session. Passwords are shown as `***`
 (`DB_SHOW` → `cmd_label`). Dumps are written to `*.part` and renamed only on
 success; a restore into an existing database needs its typed name.
+
+**Room for a dump** (`db_room`). Before a dump its size is guessed (what the
+database, schema, table or server uses; half of it when the dump is compressed) and compared
+with the free space of the folder (`ut_free`, lib/util.sh). It is a rough guess (indexes
+and free pages are in it, a dump holds neither), so too little room is a question and never a
+refusal; what is not known is said and asks nothing. Without `ut_free` the free space is "not
+known".
 
 **Search engines** (`tools/db/search.sh`, sourced by `run.sh`; S1–S6,
 2026-12-18). Elasticsearch, OpenSearch, Typesense and Meilisearch, through
@@ -384,8 +396,62 @@ schemas below their database.
 per answering server. Postgres: a replica with nothing left to replay is 0 s
 behind (the age of the last transaction grows while the primary is idle), no
 row in `pg_stat_wal_receiver` means stopped; waits come from `pg_locks`, which
-every user may read. MySQL / MariaDB: columns 11, 12 and 33 of `SHOW REPLICA
-STATUS` or `SHOW SLAVE STATUS`; waits from `INNODB_TRX` and the process list.
+every user may read. MySQL / MariaDB: `SHOW REPLICA STATUS`, `SHOW SLAVE STATUS`
+or `SHOW ALL SLAVES STATUS`, read by column name, every channel (`MY_REPL_AWK`); a stopped
+one names the error number only, because the text can hold data; waits from `INNODB_TRX` and the process list.
 Redis: `INFO replication`. Verified 2026-12-24 against healthy pairs of
 Postgres 18, MariaDB 11.8 and Redis 7.4; lag, stopped links, waits and missing
-privileges only with made-up server answers. MySQL itself was not run.
+privileges only with made-up server answers.
+
+**Transactions, wraparound and slots (`--check`).** `db_waits` also prints `T` rows
+(`SQL_PG_CHK`, `SQL_MY_CHK`), judged by `zv_check`. A line appears only when a limit is
+passed; 0 as `…_WARN` switches one off.
+
+| Variable (`_WARN` / `_CRIT`) | Default | What |
+| --- | --- | --- |
+| `DB_XACT_` | 3600 / 86400 s | the longest open transaction |
+| `DB_IDLETX_` | 600 / 14400 s | the longest idle in transaction |
+| `DB_PREP_` | 900 / 86400 s | the oldest prepared (XA) transaction |
+| `DB_WRAP_` | 200 / 75 % | transaction ids: warn in % of the server's own `autovacuum_freeze_max_age` (multixacts: theirs), critical in % of the hard limit 2^31 |
+| `DB_SLOT_` | 1024 / 20480 MB | WAL held by an inactive slot; `lost` / `unreserved` warns at any size |
+
+Sessions hidden from the login are an `ok` line that says so, not an unknown: a monitoring
+login must not turn a healthy server red. The same limits color the views.
+
+**Views** (`tools/db/insight.sh`, sourced by `run.sh`; prefix `zv_`, SQL builders `zq_`). `f` on
+SESSIONS goes through locks (`l`), open transactions (`t`), replication (`r`) and slowest
+queries (`q`; Redis: `r`, `q`; other engines have none); `a` on OBJECTS shows index advice (`i`;
+Postgres, MySQL, MariaDB). `zv_cur` says which one is on screen; every sheet hook asks it. Nothing is
+read before its view is open: `sheet_idle` starts a `sess` scan with `SCAN_ZV`, `l` `t` `r`
+refresh every `DB_AUTO` s, `q` and `i` only on `r`. The job prints `M|view|kind|server|database`
+and `Z` rows (format at the top of the file); `ZFOR` ties them to a server and a database, so rows of
+another one are never shown. In a view `zv_key` lets only its own keys through: the others would use the row as a
+session or an object.
+
+- _Cost on the server._ `zq_pg` runs each statement in a read-only transaction with
+  `SET LOCAL statement_timeout` / `lock_timeout` (safe behind a pooler), `zq_my` sets `max_execution_time` /
+  `max_statement_time` and `lock_wait_timeout`. Only catalogs and statistics are read, never a table;
+  each list has a `LIMIT`. What cannot be read is a NOT READABLE row with the server's message.
+- _Locks._ One tree from `pg_blocking_pids`, `data_lock_waits` + `metadata_locks` (MySQL 8) or
+  `INNODB_LOCK_WAITS` (MariaDB, MySQL 5.7: no holder of a metadata lock, shown as "not visible"). Each waiting
+  session stands once; its other blockers are in the details; a circle is opened at one member. A
+  prepared transaction (pid 0) is found through its own transaction-id lock. `K` in this view also
+  asks, in the same statement (MySQL: just before), whether the session still blocks somebody.
+- _Replication._ No time is shown as lag while a replica is idle; a MySQL channel whose source
+  is away is "not connected" although the server says 0 s. Dropping a slot is not offered.
+- _Slowest queries._ `pg_stat_statements` (column names asked first: 1.8 renamed them),
+  the digests of `performance_schema`, `SLOWLOG`. Texts as the server normalises them, through `q_secret`; Redis
+  shows the command and its key only; the MySQL slow log is never read (full values). `c` resets (asked). `i` on Postgres
+  creates the extension, or writes `shared_preload_libraries`: entries from `pg_file_settings` (a value that waits for a restart
+  counts) are kept, each quoted alone, read again before and after the write; refused on a replica, without superuser, without the library
+  files, or when the command line sets it. The tool never restarts a server.
+- _Index advice._ No action, only text. Unused = 0 scans, not unique / primary / exclusion / replica identity / constraint, 64K or
+  more, partitioned indexes summed over their parts; under seven days of statistics it is "too early to tell". Duplicate =
+  same table, columns, order, operator class, collation, method, expression and condition; a leading
+  part of a longer btree is a weaker class of its own. Foreign keys without an index are Postgres only (InnoDB makes them).
+
+Verified live (2027-01-01, Linux client container, psql 17, mariadb client 11.8, redis-cli 8):
+Postgres 12 and 18 with a streaming replica, inactive physical and logical slots, a chain three deep, a prepared
+blocker and a circle; MySQL 8.4 and MariaDB 11.8 with a broken applier and an unreachable channel;
+MariaDB 10.6 with `performance_schema`; Redis 7.4 with a replica; Valkey 8; logins without rights. Only with made-up
+rows: wraparound near its limit, lost slots.

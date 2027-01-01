@@ -193,7 +193,6 @@ smaller, confirmed items were left; each is a task of its own when taken up:
 - env: the Windows user PATH is rebuilt from the scan (an entry added since
   is dropped), with no backup of the old value; `line_disable` comments out
   a line number without re-checking the line.
-- db: no free-space check before a dump.
 - hosts: bulk-copied rows bypass `ctl_clean`.
 - Detail panes (U1 follow-ups, each needs data the scans do not gather
   yet): nginx HTTP status-code stack and requests per hour (read the access

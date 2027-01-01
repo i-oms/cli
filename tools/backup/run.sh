@@ -64,6 +64,9 @@ TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
+# A lone copy of this folder does not know the free space.
+[[ -n ${_UT_LIB_LOADED:-} ]] || ut_free() { BFREE="" BMNT=""; }
+[[ -n ${_UT_LIB_LOADED:-} ]] || ut_df_read() { BFREE="" BMNT=""; }
 
 # --- Where things live ----------------------------------------------------------
 BK_JOBS=${BACKUP_JOBS:-$SCRIPT_DIR/jobs.conf}
@@ -652,27 +655,6 @@ bk_unlock() {
 	BK_LOCKED=""
 }
 
-bk_df_read() { # df -kP on stdin -> BFREE (KB available) BMNT (the mount point), "" when unknown
-	# From the right: a device name may hold spaces ("C:/Program Files/Git").
-	local line re='[[:space:]]([0-9]+)[[:space:]]+(-|[0-9]+%)[[:space:]]+(/.*)$'
-	BFREE="" BMNT=""
-	while IFS= read -r line; do
-		[[ ${line%$'\r'} =~ $re ]] && BFREE=${BASH_REMATCH[1]} BMNT=${BASH_REMATCH[3]}
-	done
-	return 0
-}
-
-bk_free() { # path -> BFREE BMNT of the nearest existing folder
-	local p=$1
-	while [[ ! -d $p && $p == /?* ]]; do
-		p=${p%/*}
-		[[ -z $p ]] && p=/
-	done
-	bk_df_read <<EOF
-$(df -kP "$p" 2>/dev/null)
-EOF
-}
-
 bk_cksum() { # file -> BCK ("crc size")
 	local a b
 	read -r a b _ <<<"$(cksum <"$1" 2>/dev/null)"
@@ -801,7 +783,7 @@ bk_dest_ready() { # id source dest type:mode options -> 0 ; 1 / 4 (no space) + B
 		[[ $4 == *:rsync ]] && need=$kb
 	fi
 	need=$((need + mf * 1024))
-	bk_free "$3"
+	ut_free "$3"
 	if [[ -n $BFREE ]] && ((BFREE < need)); then
 		bk_kbh "$BFREE"
 		BR_MSG="not enough space in $3: $BKH free"
@@ -1072,7 +1054,7 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 	# The destination's mount point, for the next run (bk_mount_gone), and the size
 	# against the runs before.
 	local end dur cfg bytes add=$kb gone=0 prevs=""
-	bk_free "$dest"
+	ut_free "$dest"
 	[[ -n $BMNT ]] && printf '%s|%s\n' "$dest" "$BMNT" >"$BK_STATE/$1.mount"
 	read -r cfg _ <<<"$(printf '%s|%s|%s|%s|%s' "$type" "$src" "${J_EXCL[$i]}" "$mode" "$lvl" | cksum)"
 	bytes=${BCK#* }
@@ -1443,11 +1425,11 @@ bk_mount_gone() { # id dest options -> 0 + BMG when the destination's file syste
 		[[ $d == "$2" ]] || return 1
 	fi
 	[[ $m == /?* ]] || return 1
-	bk_free "$m"
+	ut_free "$m"
 	p=$BMNT
 	[[ -n $p && $p != "$m" ]] || return 1
 	if ((!known)); then
-		bk_free "$2"
+		ut_free "$2"
 		[[ $BMNT == "$p" ]] || return 1
 	fi
 	BMG=$m
@@ -1824,9 +1806,9 @@ dr_free_at() { # folder on the database server -> BFREE, "" when it cannot be se
 	BFREE=""
 	[[ $1 == /?* ]] || return 0
 	if [[ -n $BD_DOCKER ]]; then
-		bk_df_read <<<"$(bk_dk exec "$BD_DOCKER" df -kP "$1" 2>/dev/null)"
+		ut_df_read <<<"$(bk_dk exec "$BD_DOCKER" df -kP "$1" 2>/dev/null)"
 	else
-		case $BD_HOST in "" | localhost | 127.* | ::1 | /*) [[ -d $1 ]] && bk_free "$1" ;; esac
+		case $BD_HOST in "" | localhost | 127.* | ::1 | /*) [[ -d $1 ]] && ut_free "$1" ;; esac
 	fi
 	return 0
 }
@@ -1864,7 +1846,7 @@ dr_folder() { # snapshot
 		need=${DRO//[!0-9]/}
 		need=$((${need:-0} / 1024 + ${BMF_FILES:-0} * 4))
 	fi
-	bk_free "$DR_DEST"
+	ut_free "$DR_DEST"
 	dr_room "${need:-0}" "$BFREE" "in $DR_DEST" && dr_mkdir || return
 	if [[ -d $1 ]]; then
 		dr_do cp -RP "$1/." "$DR_DIR" || {
@@ -1909,7 +1891,7 @@ dr_lite() { # snapshot
 	}
 	dr_out
 	need=${DRO//[!0-9]/}
-	bk_free "$DR_DEST"
+	ut_free "$DR_DEST"
 	dr_room $((${need:-0} / 1024)) "$BFREE" "in $DR_DEST" && dr_mkdir || return
 	dr_do dr_unzip "$1" "$DR_DIR/copy.sqlite" || {
 		dr_err "cannot unpack it"
@@ -2108,7 +2090,7 @@ dr_redis() { # snapshot
 			return
 		}
 	else
-		bk_free "$DR_DEST"
+		ut_free "$DR_DEST"
 		dr_room "$need" "$BFREE" "in $DR_DEST" && dr_mkdir || return
 		dr_do dr_unzip "$1" "$DR_DIR/dump.rdb" || {
 			dr_err "cannot unpack it"
@@ -2517,7 +2499,7 @@ EOF
 			q=${q%/*}
 			[[ -z $q ]] && q=/
 		done
-		bk_free "$q"
+		ut_free "$q"
 		printf 'D|%s|%s\n' "$i" "$BFREE"
 		[[ -r $BK_STATE/${J_ID[$i]}.hist ]] || continue
 		a1=$BK_MINFREE_MB a2=tar
@@ -4203,7 +4185,7 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt -> WL (the ne
 		bk_abs "$post"
 		post=$BA
 	fi
-	bk_free "$dst"
+	ut_free "$dst"
 	if [[ -n $BFREE ]]; then
 		bk_kbh "$BFREE"
 		printf '  %s%s free in %s%s\n' "$DI" "$BKH" "$dst" "$R"

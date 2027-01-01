@@ -16,6 +16,9 @@ work. `BACKUP_MIN_FREE_MB` (default 10) is the default free-space margin,
 `BACKUP_DRILL_MIN` (240) ends a drill that takes longer, `BACKUP_FULL_DAYS` (14) is when
 `--check` warns of a full destination.
 
+Free space and mount points come from `ut_free` (`lib/util.sh`): a lone copy of the folder does not know
+them, so there the free-space check and the "not mounted" refusal are left out.
+
 **Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `run JOB`,
 `verify JOB [SNAPSHOT]`, `drill JOB`: `bk_run` / `bk_verify` / `bk_drill`, as `--run` /
 `--verify` / `--drill`, but a dry run exits 0. `--jobs` / `--state` go before the verb.

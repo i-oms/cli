@@ -55,6 +55,7 @@ bash -n tools/git/run.sh
 bash -n tools/backup/run.sh
 bash -n tools/db/run.sh
 bash -n tools/db/search.sh
+bash -n tools/db/insight.sh
 bash -n tools/logs/run.sh
 bash -n tools/health/run.sh
 bash -n tools/runners/run.sh

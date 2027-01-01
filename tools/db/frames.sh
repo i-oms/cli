@@ -20,7 +20,9 @@ fr_db_reset() {
 	C_ST=() C_VER=() C_UP=() C_CONN=() C_MAX=() C_SIZE=() C_ROLE=() C_ERR=() C_CDB=() C_CUSR=() C_SR=()
 	D_NAME=() D_SIZE=() D_OWNER=() D_ENC=() D_TBL=() D_FLAG=()
 	T_SCH=() T_NAME=() T_ROWS=() T_DATA=() T_IDX=() T_EXTRA=() T_KIND=() T_DEAD=() T_EXACT=()
-	X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=()
+	X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=() X_XACT=() X_BORN=()
+	zv_reset
+	SVIEW=s OADV=0 ZTRY="" ZSEL=""
 	U_NAME=() U_SUPER=() U_LOGIN=() U_CDB=() U_CROLE=() U_REPL=() U_MEMBER=() U_VALID=()
 	U_GRANT=()
 	N_DB=() N_NAME=() N_OWNER=() N_TBL=() N_SIZE=()
@@ -66,7 +68,7 @@ fr_t_add() { # sch name rows data idx extra kind dead exact
 fr_x_add() { # id user db cli state secs wait app query
 	local i=${#X_ID[@]}
 	X_ID[i]=$1 X_USER[i]=$2 X_DB[i]=$3 X_CLI[i]=$4 X_STATE[i]=$5 X_SECS[i]=$6
-	X_WAIT[i]=$7 X_APP[i]=$8 X_QUERY[i]=$9
+	X_WAIT[i]=$7 X_APP[i]=$8 X_QUERY[i]=$9 X_XACT[i]=${10:-} X_BORN[i]=""
 }
 
 fr_u_add() { # name super login cdb crole repl member valid
@@ -177,7 +179,7 @@ fr_db_linux() {
 	fr_x_add 8821 app shopdb "10.0.0.14:54321" active 45 "" api "SELECT * FROM orders WHERE id = 8821"
 	fr_x_add 8822 app shopdb "10.0.0.15:12345" idle 300 "" worker ""
 	fr_x_add 8823 dev analytics "10.0.0.20:22222" "idle in transaction" 900 "Lock: transactionid" psql \
-		"UPDATE products SET price = price * 1.1 WHERE sku LIKE 'A%' AND discontinued = false RETURNING id, sku, price"
+		"UPDATE products SET price = price * 1.1 WHERE sku LIKE 'A%' AND discontinued = false RETURNING id, sku, price" 4200
 	fr_x_add 8824 app shopdb "10.0.0.14:54399" active 720 "" api "SELECT pg_sleep(60)"
 
 	fr_u_add app 0 1 1 0 0 "pg_read_all_data" ""
@@ -219,6 +221,51 @@ fr_db_redis() {
 	return 0
 }
 
+# The views of insight.sh: group depth name state color aux id born blocks details,
+# as zv_add gets them. "~" stands for the separator of the details.
+fr_z_add() {
+	zv_add "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10//\~/$ZUS}"
+}
+
+fr_db_view() { # view : on the shop cluster
+	local q="UPDATE products SET price = price * 1.1 WHERE sku LIKE 'A%' AND discontinued = false"
+	SHEET=4 SVIEW=$1
+	[[ $1 == i ]] && SHEET=3 SVIEW=s OADV=1
+	ZFOR="$1|$CURN|$CURDB"
+	case $1 in
+	l)
+		fr_z_add "" 0 "8823 dev" "blocks 3" r "idle in tx" 8823 1.5 1 "user~dev~session~idle in transaction~tx open~1h10m~blocks~3 sessions, the longest for 12m~#query~$q~!~K cancels a running query, and this session runs none: it only holds its transaction open. K a second time ends the session.~"
+		fr_z_add "" 1 "8824 app" "waits 12m" r active 8824 2.5 2 "user~app~waits~12m~#waits for~transactionid ShareLock~held by~8823 dev~#query~$q~"
+		fr_z_add "" 2 "8831 a_service_account_with_a_very_long_name_for_this_list" "waits 45s" y active 8831 3.5 0 "waits~45s~#waits for~tuple ExclusiveLock on order_items~held by~8824 app~root~8823 dev~#query~$q~"
+		fr_z_add "" 7 "8832 app" "waits 3s" g active 8832 4.5 0 "waits~3s~held by~8831~root~8823 dev~"
+		fr_z_add "" 0 "prepared payment-2026-12-17-000042" "blocks 1" y prepared "P:payment" "" 1 "tx open~2h3m~!~A prepared transaction has no session to end.~"
+		;;
+	t)
+		fr_z_add "OPEN FOR A MINUTE OR MORE" 0 "8823 dev" 1h10m r "idle in tx" 8823 1.5 0 "user~dev~tx open~1h10m~xids~48k behind: vacuum keeps what is younger~#query~$q~"
+		fr_z_add PREPARED 0 payment-2026-12-17-000042 2h3m y shopdb "P:payment" "" 0 "owner~app~database~shopdb~age~2h3m~"
+		fr_z_add WRAPAROUND 0 shopdb 31% y "660.1M xids" A:shopdb "" 0 "xid age~660.1M of 2147M~~330% of the freeze age 200.0M~multixact~12k of 2147M~"
+		fr_z_add WRAPAROUND 0 postgres 2% g "44.0M xids" A:postgres "" 0 "xid age~44.0M of 2147M~"
+		;;
+	r)
+		fr_z_add "REPLICAS OF THIS SERVER" 0 standby-eu-west-1-with-a-long-name "late 2m" y 48.1M C:1 "" 0 "client~10.0.4.9~state~streaming~sync~async~behind~48.1M~replay~2m~"
+		fr_z_add "REPLICATION SLOTS" 0 cdc_orders inactive r 21.4G L:cdc "" 0 "type~logical · pgoutput~database~shopdb~holds~21.4G of WAL~status~extended~inactive~for 3d2h~!~Nobody reads this slot, and the server keeps every WAL file from its position on until the disk is full.~"
+		Z_NOTE="max_slot_wal_keep_size is -1: a slot nobody reads keeps WAL until the disk is full."$'\n'
+		;;
+	q)
+		fr_z_add "" 0 "$q" 4h12m r 120k 1 "" 0 "total~4h12m~calls~120k~average~12.6s~slowest~48s~rows~240k · 2 a call~database~shopdb~user~app~#query~$q~"
+		fr_z_add "" 0 'SELECT * FROM orders WHERE customer_id = $1' 31m y 1.2Mx 2 "" 0 "total~31m~calls~1.2M~average~1.5s~slowest~2.0s~database~shopdb~#query~SELECT * FROM orders WHERE customer_id = \$1~"
+		Z_NOTE="Counted for 12d4h, since 2026-12-05 08:00."$'\n'
+		;;
+	i)
+		fr_z_add INVALID 0 app.broken_idx 0B r order_items X:1 "" 0 "table~app.order_items~#index~btree (item_id)~"
+		fr_z_add DUPLICATE 0 "orders_customer_idx, orders_customer_id_idx_created_by_an_old_migration" 12.0M y orders D:1 "" 0 "table~orders~extra~12.0M~scans~40k / 0~#index~btree (customer_id)~!~One is enough.~"
+		fr_z_add UNUSED 0 idx_products_sku 8.0M y products U:1 "" 0 "table~products~size~8.0M~#index~btree (sku)~counted~for 42d3h~!~No query on this server used it in that time.~"
+		fr_z_add "FOREIGN KEY WITHOUT INDEX" 0 order_items_product_fkey 1.2G y order_items F:1 "" 0 "table~app.order_items~columns~product_id~points to~products~"
+		fr_z_add "OFTEN READ WHOLE" 0 audit_log "9.1M rows" d 210x M:1 "" 0 "rows~about 4.5M~full~210 full reads, 9.1M rows~"
+		;;
+	esac
+}
+
 fr_db_search() { # the yellow elastic (index 8) is current: its indexes and fields
 	fr_db_linux
 	local i
@@ -249,13 +296,14 @@ fr_db_search() { # the yellow elastic (index 8) is current: its indexes and fiel
 
 frames_states() {
 	printf '%s\n' servers srsearch sridx srfld srobj srobjkind srtsk srusr srqry databases tables objects sessions users queries search \
+		vlock vtx vrepl vslow vidx vempty \
 		noresults help settings pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' sridxclosed srts srsearcherr srauth srdocker srdown srsqlite srpend dbtpl schrow schon \
 		tblvac tblview tblexact tbllong schfilter objidx objinv objfunc \
 		objproc objtrig objseq objevent objkind sessrun sesslong usrsuper \
 		usrlogin usrsel noserver dberr redis redisdb redissrv qrysaved qryerr qrylong \
-		qryempty qryro qrynosrv end
+		qryempty qryro qrynosrv vlockdeep vslot verr vunread vredis end
 }
 
 frames_deep() {
@@ -321,6 +369,32 @@ frames_apply() { # STATE
 	srobj | srtsk | srusr)
 		fr_db_search
 		case $1 in srobj) SHEET=3 ;; srtsk) SHEET=4 ;; *) SHEET=5 ;; esac
+		;;
+	vlock | vlockdeep) fr_db_view l ;;
+	vtx) fr_db_view t ;;
+	vrepl | vslot) fr_db_view r ;;
+	vslow) fr_db_view q ;;
+	vidx) fr_db_view i ;;
+	vempty)
+		fr_db_view q
+		zv_reset
+		ZFOR="q|$CURN|$CURDB"
+		Z_MSG="pg_stat_statements is not loaded — i sets it up (needs a restart)"
+		Z_NOTE="Postgres counts its statements only with the extension pg_stat_statements, which has to be loaded when the server starts."$'\n'
+		;;
+	verr)
+		fr_db_view l
+		zv_reset
+		ZFOR="l|$CURN|$CURDB"
+		fr_z_add "NOT READABLE" 0 "lock waits" error r "" "" "" 0 "#error~ERROR 1227 (42000) at line 2: Access denied; you need (at least one of) the PROCESS privilege(s) for this operation — this login may not read it~"
+		;;
+	vunread)
+		SHEET=4 SVIEW=r
+		;;
+	vredis)
+		fr_db_redis
+		SHEET=4 SVIEW=q ZFOR="q|$CURN|$CURDB"
+		fr_z_add "" 0 "HGETALL cart:42" 120ms r 4m 88 "" 0 "took~120ms~ran~4m ago~client~127.0.0.1:51234~#command~HGETALL cart:42~"
 		;;
 	srobjkind)
 		fr_db_search
@@ -453,6 +527,8 @@ frames_apply() { # STATE
 	objevent) fr_db_pick 11 ;;
 	objkind) fr_db_pick 8 ;;
 	sessrun) fr_db_pick 2 ;;
+	vlockdeep) fr_db_pick 3 ;;
+	vslot) fr_db_pick 1 ;;
 	sesslong) fr_db_pick 3 ;;
 	usrsuper) fr_db_pick 1 ;;
 	usrlogin) fr_db_pick 3 ;;

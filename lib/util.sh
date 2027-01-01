@@ -37,6 +37,10 @@
 #                      change; it is no signature. Used by health (custom.conf) and
 #                      cli.sh runbook.
 #
+#    ut_free PATH      BFREE = KB free and BMNT = the mount point of the nearest
+#                      existing folder of PATH, "" when unknown; ut_df_read reads
+#                      them from the output of `df -kP`. Used by backup and db.
+#
 #    UT_FLAT_AWK       an awk program (a variable, not a function): any JSON
 #                      on stdin -> one "path<TAB>value" line per leaf, the
 #                      path dot-joined (runners.0.labels.1.name<TAB>linux).
@@ -271,6 +275,27 @@ ut_trust_save() { # file record
 	ut_trust_sum "$1" || return 1
 	[[ -d ${2%/*} ]] || mkdir -p -- "${2%/*}" 2>/dev/null || return 1
 	{ printf '%s\n' "$UT_SUM" >"$2"; } 2>/dev/null
+}
+
+ut_df_read() { # df -kP on stdin -> BFREE (KB available) BMNT (the mount point), "" when unknown
+	# From the right: a device name may hold spaces ("C:/Program Files/Git").
+	local line re='[[:space:]]([0-9]+)[[:space:]]+(-|[0-9]+%)[[:space:]]+(/.*)$'
+	BFREE="" BMNT=""
+	while IFS= read -r line; do
+		[[ ${line%$'\r'} =~ $re ]] && BFREE=${BASH_REMATCH[1]} BMNT=${BASH_REMATCH[3]}
+	done
+	return 0
+}
+
+ut_free() { # path -> BFREE BMNT of the nearest existing folder
+	local p=$1
+	while [[ ! -d $p && $p == /?* ]]; do
+		p=${p%/*}
+		[[ -z $p ]] && p=/
+	done
+	ut_df_read <<EOF
+$(df -kP "$p" 2>/dev/null)
+EOF
 }
 
 ut_kids() { # pid -> KIDS, its descendants

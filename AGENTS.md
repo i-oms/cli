@@ -350,7 +350,7 @@ cli/
 │   ├── export.sh          ex_*: the user's settings as an archive, the allow-list EX_SPEC (cli.sh export / import)
 │   ├── runbooks.sh         rb_*: read, confirm and walk runbooks/*.md, the screen of `R` (cli.sh runbook)
 │   ├── undo.sh             un_*: the undo timer of a risky change, "keep it?" (firewall, system, security)
-│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health, fleet), ut_clip clipboard (ssh, net, logs, vpn), UT_FLAT_AWK JSON flattener (runners, vpn, fleet), js_* JSON writer (every tool's `--list --json`), ut_lock (fleet, metrics), ut_trust_* (health, runbooks)
+│   ├── util.sh             ut_tmo command watchdog (db, net, logs, health, fleet), ut_clip clipboard (ssh, net, logs, vpn), UT_FLAT_AWK JSON flattener (runners, vpn, fleet), js_* JSON writer (every tool's `--list --json`), ut_lock (fleet, metrics), ut_free / ut_df_read free space (backup, db), ut_trust_* (health, runbooks)
 │   └── sched.sh            shared scheduler data lib: tagged crontab line / schtasks job, cron evaluator (cron, backup, health, metrics; ssl removes its old job)
 ├── PLAN.md                 project-wide plan (dispatcher, structure)
 ├── README.md               user-facing: what it is, install, use, update

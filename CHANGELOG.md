@@ -9,6 +9,20 @@ Notable user-facing changes. Format follows
 
 ### Added
 
+- **`db` locks:** `f` on SESSIONS shows who blocks whom and for how long, as a tree, with circles and
+  prepared transactions. `K` on a blocker asks the server again first whether it is the same session and still in
+  the way.
+- **`db` open transactions and replication** (`f` again): idle transactions, prepared ones and the
+  transaction id age of every Postgres database; replicas with their delay in bytes and seconds, MySQL
+  channels with their last error, replication slots and the WAL they hold.
+- **`db` slowest queries** (`f` again): `pg_stat_statements`, the MySQL / MariaDB digests, Redis' slow log without
+  values. `c` starts the count again, `i` sets the Postgres extension up and keeps what is loaded already.
+- **`db` index advice:** `a` on OBJECTS lists invalid, duplicate and unused indexes, foreign keys without an
+  index and tables that are often read whole, with how long the server has been counting. Advice only.
+- **`db` dumps:** the size is guessed and compared with the free space of the folder. Too little is a
+  question; a script needs `--yes` to go on.
+- **`db --check`** also reports transactions left open, old prepared transactions, transaction ids
+  running out, and replication slots nobody reads.
 - **`backup` restore drills:** `D`, `--drill JOB` or `drill=weekly` in a job's options restores the
   newest snapshot into a scratch copy, checks it, counts rows with your own query and removes it.
   The live database is never written to. What cannot be tested safely is "not drilled" with the
@@ -125,6 +139,11 @@ Notable user-facing changes. Format follows
 - **macOS (bash 3.2):** a screen that stayed open for a long time could crash, because bash kept a
   file handle open for every list it read. They are now closed as you go.
 - **macOS (bash 3.2):** `disk` and `db` printed `bad array subscript` where they rank the largest items.
+- **`db`:** an index that backs an exclusion constraint or the replica identity was marked "never used".
+- **`db`:** `K` names the session by its start time too, so a process number that was given to another session
+  in the meantime ends nobody.
+- **`db`:** a copy of the folder outside the toolbox printed "command not found" before its list.
+- **`db --check`:** every replication channel of MySQL and MariaDB is judged, also the named ones.
 - `health --trust` and `T`: a command with escape sequences in `custom.conf` could draw over
   the list you confirm. They are shown as `?`.
 - `system`, `storage`, `security`: adding a line to a file that only root can read

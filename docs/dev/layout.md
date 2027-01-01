@@ -130,6 +130,7 @@ tools/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh, lib/util.sh)
         ├── search.sh       the search engines over HTTP (sourced by run.sh)
+        ├── insight.sh      locks, transactions, replication, slow queries, index advice (sourced by run.sh)
         ├── connections.conf saved connections, no passwords; git-ignored
         ├── queries.conf    saved and recent queries (0600, no secrets); git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
