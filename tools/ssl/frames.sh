@@ -2,7 +2,7 @@
 #
 # Sourced by ../../check-frames.sh after run.sh. Fixtures only: the Linux
 # set is fed through scan_apply exactly as scan_job output would be (the
-# X/P/S/Y/J/N/B/Z/O/T/K/H/G/I/W lines), and nothing here runs certbot, acme.sh,
+# X/P/S/Y/J/N/B/Z/O/T/K/H/G/I/C/W lines), and nothing here runs certbot, acme.sh,
 # openssl or writes a file. See CONTRIBUTING.md "Frame check".
 
 frames_seed() {
@@ -19,6 +19,8 @@ fr_ssl_reset() {
 	LE_DOMS=() LE_ST=() LE_AUTO=() LE_CA=() LE_NEXT=() LE_HOOK=() LE_KEYF=() LE_REC=()
 	LE_USE=() LE_HT=() LE_HS=() LE_HR=()
 	IV_PATH=() IV_ST=() IV_FMT=() IV_KEY=() IV_KEYF=() IV_USE=() IV_REC=() INV_W=()
+	CR_T=() CR_CA=() CR_SER=() CR_NAME=() CR_FILE=() CR_ST=() CR_RV=() CR_WHY=()
+	CR_KEY=() CR_KEYF=() CR_CRL=() CR_CRLD=() CR_LIM=() CR_REC=()
 	PV_SAVED=() PV_HASINI=()
 	ACCT_NAMES=" "
 	SU_ID=()
@@ -28,7 +30,7 @@ fr_ssl_reset() {
 	SCHED="" SCHED_UNIT=""
 	AC_CRON=off LEGACY=off
 	NEXP=0
-	CNT=(0 0 0 0)
+	CNT=(0 0 0 0 0)
 	LOADED=1
 	JOB=""
 	BUSY_MSG=""
@@ -75,17 +77,23 @@ I|/etc/nginx/ssl/mail.crt|ok|pem|differs|/etc/nginx/ssl/mail.key|nginx /etc/ngin
 I|/etc/nginx/ssl/gone.pem|missing|||/etc/nginx/ssl/gone.key|nginx /etc/nginx/conf.d/gone.conf|
 I|/etc/ssl/old-internal-name-that-is-rather-long.pem|ok|pem|encrypted|/etc/ssl/private/old-internal-name-that-is-rather-long.key||intranet.example.com|intranet.example.com|2020-01-01|2021-01-01|-2172|RSA|1024|0|1|cc54f17ff50be31627384902a3b5c6d7|
 I|/srv/certs/backup.p12|locked|pfx||||
+I|/srv/certs/new.example.com.csr|request|csr|match|/srv/certs/new.example.com.key||new.example.com|||||RSA|2048|0|0||new.example.com,www.new.example.com
+C|ca|internal||Example internal CA|/srv/cli/tools/ssl/certs/ca/internal/ca.crt|ok|||locked|/srv/cli/tools/ssl/certs/ca/internal/ca.key|2026-12-30|17|internal.example 10.0.0.0/8|Example internal CA|Example internal CA|2026-01-01|2035-12-30|3300|EC|384|1|1|dd54f17ff50be31627384902a3b5c6d7|
+C|client|internal|4F1A22B3C4D5E6F708192A3B4C5D6E7F|alice@example.com|/srv/cli/tools/ssl/certs/ca/internal/certs/alice-example.com-4F1A22B3.crt|ok||||/srv/cli/tools/ssl/certs/ca/internal/certs/alice-example.com-4F1A22B3.key||||alice@example.com|Example internal CA|2026-12-01|2027-12-01|353|EC|256|0|0|ee54f17ff50be31627384902a3b5c6d7|email:alice@example.com
+C|client|internal|5F1A22B3C4D5E6F708192A3B4C5D6E7F|old laptop of bob|/srv/cli/tools/ssl/certs/ca/internal/certs/old-laptop-of-bob-5F1A22B3.crt|revoked|2026-12-10|keyCompromise|||||||old laptop of bob|Example internal CA|2026-06-01|2027-06-01|170|RSA|2048|0|0|ff54f17ff50be31627384902a3b5c6d7|
+C|server|internal|6F1A22B3C4D5E6F708192A3B4C5D6E7F|a-rather-long-host-name-for-clipping.internal.example|/srv/cli/tools/ssl/certs/ca/internal/certs/a-rather-long-host-name-for-clipping.internal.example-6F1A22B3.crt|ok||||/srv/cli/tools/ssl/certs/ca/internal/certs/a-rather-long-host-name-for-clipping.internal.example-6F1A22B3.key||||a-rather-long-host-name-for-clipping.internal.example|Example internal CA|2026-01-01|2026-12-20|7|EC|256|0|0|ab54f17ff50be31627384902a3b5c6d7|a-rather-long-host-name-for-clipping.internal.example,10.0.0.5
+C|ca|plain||Lab CA|/srv/cli/tools/ssl/certs/ca/plain/ca.crt|ok|||plain|/srv/cli/tools/ssl/certs/ca/plain/ca.key||||Lab CA|Lab CA|2017-01-01|2027-02-01|50|RSA|3072|1|1|bc54f17ff50be31627384902a3b5c6d7|
 W|not searched, no permission: /etc/ssl/private
 EOF
 	return 0
 }
 
 frames_states() {
-	printf '%s\n' certs dns setup inventory search noresults help settings pending \
+	printf '%s\n' certs dns setup inventory ca search noresults help settings pending \
 		empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' certacme certwarn certsoon certexp certnoread certmissing \
-		certlong invdiffers invmissing invunused invlocked invempty pvsaved pvpart pvini pvroute pvnoplugin setupsched \
+		certlong invdiffers invmissing invunused invlocked invrequest invempty caclient carevoked calong caplain caempty pvsaved pvpart pvini pvroute pvnoplugin setupsched \
 		setupacme setupcron setuplegacy setupnone setupacmiss noeng end
 }
 
@@ -135,7 +143,13 @@ frames_apply() { # STATE
 	certs | certacme | certwarn | certsoon | certexp | certnoread | certmissing | certlong) SHEET=0 ;;
 	dns | pvsaved | pvpart | pvini | pvroute | pvnoplugin) SHEET=1 ;;
 	setup | setupsched | setupacme | setupcron | setuplegacy) SHEET=2 ;;
-	inventory | invdiffers | invmissing | invunused | invlocked) SHEET=3 ;;
+	inventory | invdiffers | invmissing | invunused | invlocked | invrequest) SHEET=3 ;;
+	ca | caclient | carevoked | calong | caplain) SHEET=4 ;;
+	caempty)
+		SHEET=4
+		CR_T=()
+		CNT[4]=0
+		;;
 	invempty)
 		SHEET=3
 		IV_PATH=()
@@ -164,7 +178,7 @@ frames_apply() { # STATE
 		LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
 		LE_DOMS=() LE_ST=() LE_AUTO=() LE_CA=() LE_NEXT=() LE_HOOK=() LE_KEYF=() LE_REC=()
 		NEXP=0
-		CNT=(0 "${#PV_ID[@]}" "${#SU_ID[@]}" 0)
+		CNT=(0 "${#PV_ID[@]}" "${#SU_ID[@]}" 0 0)
 		;;
 	noeng)
 		LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
@@ -224,6 +238,11 @@ frames_apply() { # STATE
 	invmissing) fr_ssl_pick 2 ;;
 	invunused) fr_ssl_pick 3 ;;
 	invlocked) fr_ssl_pick 4 ;;
+	invrequest) fr_ssl_pick 5 ;;
+	caclient) fr_ssl_pick 1 ;;
+	carevoked) fr_ssl_pick 2 ;;
+	calong) fr_ssl_pick 3 ;;
+	caplain) fr_ssl_pick 4 ;;
 	pvsaved) fr_ssl_pick 0 ;;
 	pvpart) fr_ssl_pick 1 ;;
 	pvini) fr_ssl_pick 2 ;;

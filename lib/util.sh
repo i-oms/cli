@@ -27,7 +27,8 @@
 #    ut_lock FILE [TRIES]  one writer at a time: 0 when FILE is ours now, 1 when
 #                      somebody else has it (after TRIES, a second apart;
 #                      default 1 = do not wait), 2 when it cannot be made. A lock
-#                      whose owner is gone, or older than 10 minutes, is taken
+#                      whose owner is gone, or older than UT_LOCK_AGE seconds
+#                      (600; a job that may take longer sets it), is taken
 #                      over. ut_unlock FILE. Used by fleet and metrics.
 #
 #    ut_trust_ok FILE RECORD    0 when FILE is what somebody confirmed: its cksum
@@ -231,7 +232,7 @@ ut_lock() { # file [tries]
 			# kill -0 also fails for another user's process. And a number may belong
 			# to another program after a restart: hence the age.
 			kill -0 "$p" 2>/dev/null || [[ -d /proc/$p ]] || ps -p "$p" >/dev/null 2>&1 || gone=1
-			[[ $t =~ ^[0-9]+$ ]] && ((UT_AT - t > 600 || t - UT_AT > 600)) && gone=1
+			[[ $t =~ ^[0-9]+$ ]] && ((UT_AT - t > ${UT_LOCK_AGE:-600} || t - UT_AT > 600)) && gone=1
 		fi
 		if ((gone)); then
 			# One process at a time may clear it, and only while it is still the same

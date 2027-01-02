@@ -2,7 +2,7 @@
 #
 # Sourced by ../../check-frames.sh after run.sh. Fixtures only: the systemd
 # set is fed through scan_apply exactly as scan_job output would be
-# (B/V/G/M/Z/A lines, which also computes V_ORD and FAIL_ORD), and nothing
+# (B/V/G/M/K/Z/A lines, which also computes V_ORD and FAIL_ORD), and nothing
 # here runs systemctl, journalctl or writes a file.
 # See CONTRIBUTING.md "Frame check".
 
@@ -12,6 +12,8 @@ frames_seed() {
 	TUI_TITLE="SERVICES MANAGER"
 	TUI_DWG="SVC-006"
 	SUDO=""
+	# The marks (W) of the fixture host, never the user's own file.
+	must_load() { MUST=$'\n'"system|cron.service"$'\n'"system|nginx.service"$'\n'"system|gone.service"$'\n'; }
 	return 0
 }
 
@@ -22,6 +24,7 @@ fr_svc_reset() {
 	G_UNIT=() G_TEXT=()
 	T_UNIT=() T_NAME=() T_ACT=() T_BOOT=() T_NEXT=() T_LAST=() T_TRIG=() T_CAL=() T_DESC=()
 	A_TIME=() A_UNIT=() A_MS=()
+	K_UNIT=() K_KIND=() K_ACT=() K_SUB=() K_BOOT=() K_WHAT=() K_RUNS=() K_CON=() K_ACC=() K_PATH=() K_DESC=()
 	BK=pending BK_VER="" BK_NOTE=""
 	SCOPE=system
 	ADMIN=0
@@ -30,7 +33,7 @@ fr_svc_reset() {
 	JOB=""
 	BUSY_MSG=""
 	SCAN_DONE_MSG=""
-	CNT=(0 0 0 0)
+	CNT=(0 0 0 0 0)
 	return 0
 }
 
@@ -64,6 +67,10 @@ M|apt-daily.timer|apt-daily|active|enabled|2026-12-14 06:12:44 UTC|2026-12-13 06
 M|backup-toolbox.timer|backup-toolbox|inactive|disabled|||backup-toolbox.service|*-*-* 02:30:00|Nightly backup of the shop database
 M|failed-timer.timer|failed-timer|failed|enabled|2026-12-14 00:05:00 UTC||failed-timer.service|5min|Flapping job that runs every 5 minutes
 Z|24.531s|Startup finished in 2.101s (kernel) + 3.400s (initrd) + 19.030s (userspace)
+K|docker.socket|socket|active|running|enabled|/run/docker.sock (Stream)|docker.service|3|0|/usr/lib/systemd/system/docker.socket|Docker Socket for the API
+K|sshd.socket|socket|active|listening|enabled|0.0.0.0:22 (Stream); [::]:22 (Stream); /run/a/very/long/path/that/has/to/be/cut/somewhere/in/the/pane.sock (Datagram)|sshd.service|0|12|/usr/lib/systemd/system/sshd.socket|OpenSSH socket
+K|finger.socket|socket|inactive|dead|disabled|[::]:79 (Stream)||0|0|/etc/systemd/system/finger.socket|One instance per connection
+K|watch-inbox.path|path|failed|failed|enabled|/srv/inbox (DirectoryNotEmpty)|myapp.service|||/etc/systemd/system/watch-inbox.path|Starts the app when a file arrives
 A|450ms|network-pre.target
 A|3.210s|systemd-udevd.service
 A|12.345s|nginx.service
@@ -73,11 +80,11 @@ EOF
 }
 
 frames_states() {
-	printf '%s\n' services failed timers boot search noresults help settings \
+	printf '%s\n' services failed timers boot sockets search noresults help settings \
 		pending empty toast busy compact smallfull tiny missing
 	((FR_QUICK)) && return 0
 	printf '%s\n' svcown svcloop svcfail svcact svctpl svcmasked svclong \
-		timerdis timerfail bootslow scope noteempty end
+		svcmust svcgone sockfail sockinst timerdis timerfail bootslow scope noteempty end
 }
 
 frames_deep() {
@@ -123,10 +130,11 @@ frames_apply() { # STATE
 	fr_svc_systemd
 
 	case $st in
-	services | svcown | svcloop | svcact | svctpl | svcmasked | svclong | scope) SHEET=0 ;;
+	services | svcown | svcloop | svcact | svctpl | svcmasked | svclong | svcmust | svcgone | scope) SHEET=0 ;;
 	failed | svcfail) SHEET=1 ;;
 	timers | timerdis | timerfail) SHEET=2 ;;
 	boot | bootslow) SHEET=3 ;;
+	sockets | sockfail | sockinst) SHEET=4 ;;
 	search)
 		SHEET=0
 		SEARCHING=1
@@ -159,6 +167,7 @@ frames_apply() { # STATE
 		G_UNIT=() G_TEXT=()
 		T_UNIT=() T_NAME=() T_ACT=() T_BOOT=() T_NEXT=() T_LAST=() T_TRIG=() T_CAL=() T_DESC=()
 		A_TIME=() A_UNIT=() A_MS=()
+		K_UNIT=() K_KIND=() K_ACT=() K_SUB=() K_BOOT=() K_WHAT=() K_RUNS=() K_CON=() K_ACC=() K_PATH=() K_DESC=()
 		BOOT_TOTAL=""
 		;;
 	noteempty)
@@ -200,6 +209,11 @@ frames_apply() { # STATE
 	svctpl) fr_svc_pick 7 ;;
 	svcmasked) fr_svc_pick 8 ;;
 	svclong) fr_svc_pick 9 ;;
+	svcmust) fr_svc_pick 4 ;;
+	svcgone) fr_svc_pick 14 ;;
+	sockets) fr_svc_pick 1 ;;
+	sockinst) fr_svc_pick 2 ;;
+	sockfail) fr_svc_pick 3 ;;
 	timerdis) fr_svc_pick 2 ;;
 	timerfail) fr_svc_pick 3 ;;
 	bootslow) fr_svc_pick 3 ;;

@@ -6,16 +6,16 @@
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
 #         Enter  main action: open a shell · open the folder · edit
 #         t start/terminate  D set default  K shut WSL down
-#         E export to .tar  I import a .tar  d unregister (name typed)
+#         E export to .tar  A export on a schedule  I import a .tar  d unregister (name typed)
 #         c compact a disk (elevated shell)  e edit  v view  u upgrade v1 · m move
 #         r refresh  / find  ? help  s settings
 #         I install Kali · U default user · Enter creates its user · w open the Win-KeX GUI (installs it first) · W uninstall · S sessions · p/P add/remove WT profile (sheet 04)
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll · click a tab = switch
-#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
-#         -h / --help   this text
-#  Env    WSL_CONFIG overrides the .wslconfig path; WSL_FIXTURES=DIR replays
-#         recorded wsl.exe / reg.exe output (tests only)
+#  Flags  -l / --list plain tables; --list --json: JSON; -h / --help: this text
+#         --check [NAME] limits, drives, exports: exit 0-3; --export-now NAME (the schedule)
+#  Env    WSL_CONFIG: another .wslconfig; WSL_STATE: another state/; WSL_FIXTURES=DIR
+#         replays recorded wsl.exe / reg.exe output (tests only)
 #  Needs  Windows with wsl.exe; elsewhere it says so and exits 0.
 #  Config settings.conf next to this script (saved by s)
 # ============================================================================
@@ -50,6 +50,10 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 [[ -r $UT_LIB ]] && . "$UT_LIB"
 # shellcheck source=../../lib/net.sh
 [[ -r $NT_LIB ]] && . "$NT_LIB"
+# shellcheck source=../../lib/sched.sh
+[[ -r ${SCRIPT_DIR}/../../lib/sched.sh ]] && . "${SCRIPT_DIR}/../../lib/sched.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r ${SCRIPT_DIR}/../../lib/check.sh ]] && . "${SCRIPT_DIR}/../../lib/check.sh"
 # wsl.exe writes UTF-16 unless told otherwise; every call here (and the
 # messages an action shows) wants UTF-8. It only affects wsl.exe itself.
 export WSL_UTF8=1
@@ -59,6 +63,7 @@ TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
+[[ -n ${_TUI_LIB_LOADED:-} ]] || kb_human() { KBH="$1 KB"; }
 
 # --- State ------------------------------------------------------------------
 SHEETS=4 # 0 distros  1 disks  2 config  3 kali
@@ -123,6 +128,9 @@ TAB_HITS=()
 TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
+
+# shellcheck source=watch.sh
+. "$SCRIPT_DIR/watch.sh"
 
 # --- Library-free core (works for --list from a lone folder) ----------------
 wsl_win() { # 0 on Windows (Git Bash / Cygwin), or when fixtures replay one
@@ -380,7 +388,7 @@ scan_job() {
 		printf 'E|missing|wsl.exe was not found: WSL is not installed (wsl --install, as administrator).\n'
 		return 0
 	fi
-	local TD i j n nm st ver def run base vhd l f kb free tot cfg WV="" KV="" defv=""
+	local TD i j n nm st ver def run base vhd l f kb free tot cfg WV="" KV="" defv="" hist="" ext
 	local -a vh=() dirs=()
 	TD=$(mktemp -d "${TMPDIR:-/tmp}/wsl-scan.XXXXXX") || return 1
 	# One batch: five forks in parallel, one wait.
@@ -432,6 +440,9 @@ scan_job() {
 	dirs+=("${cfg%/*}")
 	printf 'W|%s|%s|%s|%s\n' "$WV" "$KV" "$cfg" "$defv"
 
+	ws_host
+	printf 'H|%s|%s\n' "$HOST_KB" "$HOST_CPU"
+
 	# Registry entries give paths; `wsl -l -v` gives the state (and adds any
 	# distro the registry read missed).
 	local seen=" "
@@ -458,6 +469,12 @@ scan_job() {
 		printf 'D|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$nm" "$st" "$ver" "$def" "$run" \
 			"$base" "$vhd" "${RG_UID[$i]}" "${RG_FLAGS[$i]}" "$OW"
 		[[ -n $vhd ]] && vh+=("$vhd") dirs+=("$base")
+		# Docker Desktop keeps images and volumes in a disk of its own beside it.
+		if [[ $OW == "Docker Desktop" && $base == */main ]]; then
+			ext=${base%/main}/disk/docker_data.vhdx
+			vh+=("$ext")
+			printf 'X|%s|%s\n' "$nm" "$ext"
+		fi
 	done
 	for ((j = 0; j < ${#LV_NAME[@]}; j++)); do
 		nm=${LV_NAME[$j]}
@@ -487,7 +504,7 @@ scan_job() {
 			for f in "${vh[@]}"; do
 				[[ $l == *" $f" ]] || continue
 				read -r _ _ _ _ kb _ <<<"$l"
-				[[ $kb == *[!0-9]* || -z $kb ]] || printf 'Z|%s|%s\n' "$f" "$((kb / 1024))"
+				[[ $kb == *[!0-9]* || -z $kb ]] || printf 'Z|%s|%s\n' "$f" "$((kb / 1024))" && hist+="$((kb / 1024))|$f"$'\n'
 			done
 		done <"$TD/ls"
 		n=-1
@@ -497,6 +514,23 @@ scan_job() {
 			read -r _ tot _ free _ <<<"$l"
 			[[ -n ${dirs[n - 1]:-} && $free != *[!0-9]* ]] && printf 'F|%s|%s|%s\n' "${dirs[n - 1]}" "$free" "$tot"
 		done <"$TD/df"
+	fi
+
+	# The history knows distros, not files: a distro's disks count as one.
+	if [[ -n $hist && -n ${_UT_LIB_LOADED:-} ]]; then
+		for ((i = 0; i < ${#RG_NAME[@]}; i++)); do
+			[[ -n ${RG_NAME[$i]} && -n ${RG_BASE[$i]} ]] || continue
+			w2u "${RG_BASE[$i]}"
+			kb=0
+			while IFS='|' read -r tot f; do
+				[[ $f == "$WU/"* || $f == "${WU%/main}/disk/docker_data.vhdx" ]] && kb=$((kb + tot))
+			done <<<"${hist%$'\n'}"
+			((kb)) && printf '%s|%s\n' "$kb" "${RG_NAME[$i]}"
+		done >"$TD/hist"
+		ws_hist <"$TD/hist"
+	fi
+	if [[ -n ${_UT_LIB_LOADED:-} ]]; then
+		for ((i = 0; i < ${#RG_NAME[@]}; i++)); do ok_distro_name "${RG_NAME[$i]}" && ws_xjob "${RG_NAME[$i]}"; done
 	fi
 
 	# Config: .wslconfig, then each distro's /etc/wsl.conf (read only while
@@ -516,8 +550,10 @@ scan_job() {
 		if [[ $runs == *" $nm "* ]]; then
 			if [[ -n $FX ]]; then
 				wsl_run "conf.$nm" :
+				wsl_run "use.$nm" :
 			else
 				nt_nopc wsl.exe -d "$nm" -e cat /etc/wsl.conf >"$TD/conf.$nm" 2>/dev/null &
+				nt_nopc wsl.exe -d "$nm" -e sh -c "$WS_PROBE" >"$TD/use.$nm" 2>/dev/null &
 			fi
 		fi
 	done
@@ -527,6 +563,12 @@ scan_job() {
 		nm=${RG_NAME[$i]}
 		[[ -n $nm ]] || continue
 		n=$((n + 1))
+		if [[ -s $TD/use.$nm ]]; then
+			ws_parse "$TD/use.$nm"
+			# WSL 1 has no VM: its numbers are this PC's.
+			[[ ${RG_VER[$i]} == 1 ]] && PW_KB="" PW_AV="" PW_CPU=""
+			printf 'M|%s|%s|%s|%s|%s|%s\n' "$nm" "$PW_KB" "$PW_AV" "$PW_CPU" "$PW_MEM" "$PW_IN"
+		fi
 		if [[ $runs != *" $nm "* ]]; then
 			printf 'K|wsl.conf|/etc/wsl.conf|%s|unread\n' "$nm"
 		elif [[ -s $TD/conf.$nm ]] && conf_body "$TD/conf.$nm"; then
@@ -575,6 +617,9 @@ scan_apply() { # stdin: scan_job output
 	D_KB=() D_FREE=() D_TOT=() D_UID=() D_FLAGS=() D_OWNER=()
 	D_KALI=() D_KOSVER=() D_KUSER=() D_KEX=() D_KEXV=() D_KSWIN=() D_KSSL=() D_KSESM=()
 	K_NAME=() K_PATH=() K_DI=() K_ST=() K_BODY=()
+	D_EXT=() D_EKB=() D_MEM=() D_IN=() D_GKB=() D_GDAY=() D_HIST=()
+	D_XST=() D_XSC=() D_XDIR=() D_XKEEP=() D_XEV=() D_XAGE=() D_XRC=() D_XTX=()
+	HOST_KB="" HOST_CPU="" VM_KB="" VM_AV="" VM_CPU=""
 	WSL=ok WSL_ERR="" WSL_DEFVER="" PF_FREE="" PF_TOT=""
 	while IFS= read -r line; do
 		tag=${line%%|*}
@@ -611,9 +656,29 @@ scan_apply() { # stdin: scan_job output
 			fi
 			D_KOSVER+=("") D_KUSER+=("") D_KEX+=("no") D_KEXV+=("")
 			D_KSWIN+=(0) D_KSSL+=(0) D_KSESM+=(0)
+			D_EXT+=("") D_EKB+=("") D_MEM+=("") D_IN+=("") D_GKB+=("") D_GDAY+=("") D_HIST+=("")
+			D_XST+=("") D_XSC+=("") D_XDIR+=("") D_XKEEP+=("") D_XEV+=("") D_XAGE+=("") D_XRC+=("") D_XTX+=("")
+			;;
+		H) HOST_KB=$a HOST_CPU=$b ;;
+		X | M | G | P)
+			for ((k = 0; k < ${#D_NAME[@]}; k++)); do
+				[[ ${D_NAME[$k]} == "$a" ]] || continue
+				case $tag in
+				X) D_EXT[k]=$b ;;
+				M)
+					[[ -n $b ]] && VM_KB=$b VM_AV=$c VM_CPU=$d
+					D_MEM[k]=$e D_IN[k]=$f
+					;;
+				G) D_GKB[k]=$b D_GDAY[k]=$c D_HIST[k]=$d ;;
+				P) D_XST[k]=$b D_XSC[k]=$c D_XDIR[k]=$d D_XKEEP[k]=$e D_XEV[k]=$f D_XAGE[k]=$g D_XRC[k]=$h D_XTX[k]=$i ;;
+				esac
+			done
 			;;
 		Z)
-			for ((k = 0; k < ${#D_VHD[@]}; k++)); do [[ ${D_VHD[$k]} == "$a" ]] && D_KB[k]=$b; done
+			for ((k = 0; k < ${#D_VHD[@]}; k++)); do
+				[[ ${D_VHD[$k]} == "$a" ]] && D_KB[k]=$b
+				[[ ${D_EXT[$k]} == "$a" ]] && D_EKB[k]=$b
+			done
 			;;
 		F)
 			for ((k = 0; k < ${#D_BASE[@]}; k++)); do
@@ -648,6 +713,7 @@ scan_apply() { # stdin: scan_job output
 		esac
 	done
 	((got)) || return 1
+	ws_limits "${K_BODY[0]:-}"
 	return 0
 }
 
@@ -710,15 +776,15 @@ disk_code() { # distro index -> SC (y when its drive is under 10 % free)
 
 sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
 	case $SHEET in
-	0) COLH=(DISTRO STATE VERSION DISK:7:r "DRIVE FREE:10:r" "MANAGED BY:16" FOLDER:60) ;;
-	1) COLH=(DISTRO SIZE DRIVE "DRIVE FREE:10:r" STATE:10 FILE:60) ;;
+	0) COLH=(DISTRO STATE VERSION DISK:7:r MEMORY:7:r "DRIVE FREE:10:r" "MANAGED BY:16" FOLDER:60) ;;
+	1) COLH=(DISTRO SIZE DRIVE "DRIVE FREE:10:r" GROWTH:20 STATE:10 FILE:60) ;;
 	2) COLH=("CONFIG FILE" STATE "" KEYS:4:r PATH:60) ;;
 	3) COLH=(DISTRO STATE VERSION RELEASE:10 USER:14 WIN-KEX:14 DISK:7:r) ;;
 	esac
 }
 
 row_cols() { # item index -> ROWC
-	local i=$1 a="" b="" n l
+	local i=$1 a="" b="" c="" n l
 	((i >= 0)) || return 0
 	if ((SHEET == 2)); then
 		n=0
@@ -732,8 +798,14 @@ row_cols() { # item index -> ROWC
 	[[ -n ${D_KB[i]} ]] && kb_human "${D_KB[i]}" && a=$KBH
 	[[ ${D_FREE[i]} =~ ^[0-9]+$ ]] && kb_human "${D_FREE[i]}" && b=$KBH
 	case $SHEET in
-	0) ROWC=("$a" "$b" "${D_OWNER[i]}" "${D_BASE[i]}") ;;
-	1) ROWC=("$b" "${D_STATE[i]}" "${D_VHD[i]}") ;;
+	0)
+		[[ -n ${D_MEM[i]:-} ]] && kb_human "${D_MEM[i]}" && c=$KBH
+		ROWC=("$a" "$c" "$b" "${D_OWNER[i]}" "${D_BASE[i]}")
+		;;
+	1)
+		ws_grown "$i"
+		ROWC=("$b" "$WG_T" "${D_STATE[i]}" "${D_VHD[i]}")
+		;;
 	3)
 		b=""
 		[[ ${D_KEX[i]:-} == yes ]] && b=${D_KEXV[i]:-installed}
@@ -790,6 +862,7 @@ build_list() {
 				[[ ${K_ST[$i]} == present ]] && SC=g
 				st=${K_ST[$i]}
 				[[ $st == unread ]] && st=stopped
+				((K_DI[i] < 0 && ${#WC_BAD[@]})) && SC=y
 				add_row "$i" "${K_NAME[$i]}" "$st" "$SC" "" "${K_NAME[$i]} ${K_BODY[$i]}"
 			done
 			;;
@@ -1048,9 +1121,9 @@ det_shell_keys() { # [index [kali]] : the generic distro keys (sheets 01 + 04)
 	cta_mark
 	dl_cta "$SC" "${D_STATE[$i]}" "open a shell"
 	if ((D_RUN[i])); then
-		keys=("t|terminate" "D|default" "E|export" "d|unregister" "K|shutdown")
+		keys=("t|terminate" "D|default" "E|export" "A|scheduled export" "d|unregister" "K|shutdown")
 	else
-		keys=("t|start" "D|default" "E|export" "d|unregister" "c|compact")
+		keys=("t|start" "D|default" "E|export" "A|scheduled export" "d|unregister" "c|compact")
 	fi
 	[[ $kali == kali ]] && {
 		kali_w_label "$i"
@@ -1075,6 +1148,7 @@ det_distro() {
 		dl_wrap "$YE" "Stopping or removing it breaks ${D_OWNER[$i]}."
 	fi
 	det_disk_fields "$i"
+	det_use "$i"
 	if [[ -n ${D_UID[$i]} ]]; then
 		st=${D_UID[$i]}
 		[[ $st == 0 ]] && st+=" (root)"
@@ -1098,6 +1172,7 @@ det_kali() { # sheet 04 : the candidate distro, Kali-first
 		dl_wrap "$YE" "Stopping or removing it breaks ${D_OWNER[$i]}."
 	fi
 	det_disk_fields "$i"
+	det_use "$i"
 	det_shell_keys "$i" kali
 }
 
@@ -1144,6 +1219,8 @@ det_disk() {
 	det_field file "${D_VHD[$i]}"
 	((D_RUN[i])) && run=running
 	det_field distro "${D_NAME[$i]} ($run)"
+	det_inside "$i"
+	det_use "$i"
 	if [[ -n ${D_FREE[$i]} ]]; then
 		kb_human "${D_TOT[$i]:-0}"
 		det_sub "host drive · $KBH"
@@ -1154,7 +1231,7 @@ det_disk() {
 	dl_wrap "$DI" "A .vhdx grows as files are written and does not shrink on its own; c compacts it (elevated shell, WSL shut down first)."
 	cta_mark
 	dl_cta "$SC" "${D_NAME[$i]}" "open the folder"
-	dl_keys "c|compact" "E|export" "K|shutdown"
+	dl_keys "c|compact" "E|export" "A|scheduled export" "K|shutdown"
 }
 
 det_config() {
@@ -1168,6 +1245,7 @@ det_config() {
 	det_field file "${K_PATH[$i]}"
 	if ((K_DI[i] < 0)); then
 		dl_wrap "$DI" "Global settings for the WSL 2 VM (memory, processors, networking). Changes apply after K (wsl --shutdown)."
+		det_limits
 	else
 		dl_wrap "$DI" "Settings inside the distro (boot, automount, default user). Changes apply after the distro restarts (t twice)."
 		[[ ${K_ST[$i]} == unread ]] && dl_wrap "$DI" "Reading it would start the distro; e opens it (and starts it)."
@@ -1219,14 +1297,14 @@ build_details() { # [visible rows]
 sheet_keys() {
 	case $SHEET in
 	0)
-		KK=("t|start/stop" "D|default" "E|export" "I|import" "d|unregister" "K|shutdown" "c|compact" "m|move")
+		KK=("t|start/stop" "D|default" "E|export" "A|scheduled export" "I|import" "d|unregister" "K|shutdown" "c|compact" "m|move")
 		sel_gi && ((D_VER[GI] == 1)) && KK+=("u|upgrade to 2")
 		;;
-	1) KK=("c|compact" "E|export" "K|shutdown") ;;
+	1) KK=("c|compact" "E|export" "A|scheduled export" "K|shutdown") ;;
 	2) KK=("e|edit" "v|view" "K|shutdown") ;;
 	3)
 		kali_w_label
-		KK=("w|$KWL" "I|install Kali" "U|default user" "W|uninstall Win-KeX" "t|start/stop" "D|default" "E|export" "d|unregister" "K|shutdown" "c|compact" "m|move" "p|WT profile" "P|remove WT profile")
+		KK=("w|$KWL" "I|install Kali" "U|default user" "W|uninstall Win-KeX" "t|start/stop" "D|default" "E|export" "A|scheduled export" "d|unregister" "K|shutdown" "c|compact" "m|move" "p|WT profile" "P|remove WT profile")
 		sel_gi && ((D_VER[GI] == 1)) && KK+=("u|upgrade to 2")
 		sel_gi && kali_sessions_armed "$GI" && KK+=("S|Win-KeX sessions")
 		;;
@@ -1302,10 +1380,12 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it
 	local w
 	[[ $1 == nt_nopc || $1 == wsl_tty ]] && shift
 	[[ $1 == wsl.exe ]] && set -- wsl "${@:2}"
+	[[ $1 == sc_win_put ]] && set -- schtasks /Create "${@:4}" /TN "$2" /TR "$3"
+	[[ $1 == sc_remove ]] && set -- schtasks /Delete /TN "$2"
 	SHOWN=""
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -1334,6 +1414,7 @@ draw_help() {
 		""
 		"${A}distros${R}        ${B}Enter${R} shell ${DI}·${R} ${B}t${R} start/terminate ${DI}·${R} ${B}D${R} default"
 		"               ${B}E${R} export .tar ${DI}·${R} ${B}I${R} import .tar (Kali rootfs too) ${DI}·${R} ${B}d${R} unregister"
+		"               ${B}A${R} export on a schedule ${DI}(distros, disks, kali)${R}"
 		"${A}disks${R}          ${B}Enter${R} open folder ${DI}·${R} ${B}c${R} compact (elevated)"
 		"${A}config${R}         ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
 		"${A}KALI${R}           ${B}I${R} install Kali ${DI}·${R} ${B}U${R} default user ${DI}·${R} ${B}Enter${R} create its user"
@@ -3088,6 +3169,7 @@ handle_ev() {
 	KEY:t) do_toggle ;;
 	KEY:D) do_default ;;
 	KEY:E) do_export ;;
+	KEY:A) do_auto ;;
 	KEY:I)
 		if ((SHEET == 3)); then do_kali_install; else do_import; fi
 		;;
@@ -3125,10 +3207,14 @@ EOF
 		[[ $WSL == other ]]
 		return
 	fi
+	js_val host_memory_kb# "$HOST_KB" host_cpus# "$HOST_CPU" limit_memory_kb# "$WC_MEM" limit_cpus# "$WC_CPU" limit_swap_kb# "$WC_SWAP" \
+		vm_memory_kb# "$VM_KB" vm_available_kb# "$VM_AV" limits_note "${WC_BAD[0]:-}"
 	js_table distros
 	for ((i = 0; i < ${#D_NAME[@]}; i++)); do
 		js_row name "${D_NAME[$i]}" state "${D_STATE[$i]}" wsl "${D_VER[$i]}" default? "$((D_DEF[i] ? 1 : 0))" \
-			managed_by "${D_OWNER[$i]}" kali "${D_KALI[$i]:-no}" disk "${D_VHD[$i]}" disk_kb# "${D_KB[$i]}" free_kb# "${D_FREE[$i]}"
+			managed_by "${D_OWNER[$i]}" kali "${D_KALI[$i]:-no}" disk "${D_VHD[$i]}" disk_kb# "${D_KB[$i]}" free_kb# "${D_FREE[$i]}" \
+			files_kb# "${D_IN[$i]}" data_disk "${D_EXT[$i]}" data_disk_kb# "${D_EKB[$i]}" memory_kb# "${D_MEM[$i]}" \
+			growth_kb# "${D_GKB[$i]}" growth_days# "${D_GDAY[$i]}" export_every "${D_XEV[$i]}" export_state "${D_XST[$i]}" export_last "${D_XTX[$i]}"
 	done
 	js_table config
 	for ((i = 0; i < ${#K_NAME[@]}; i++)); do
@@ -3196,7 +3282,16 @@ EOF
 	for ((i = 0; i < ${#D_NAME[@]}; i++)); do
 		[[ -n ${D_VHD[$i]} ]] || continue
 		printf '  %-24s %-9s %-9s %s\n' "${D_NAME[$i]}" "${D_KB[$i]:-?}" "${D_FREE[$i]:-?}" "${D_VHD[$i]}"
+		[[ -n ${D_EKB[$i]} ]] && printf '  %-24s %-9s %-9s %s\n' "  its data" "${D_EKB[$i]}" "" "${D_EXT[$i]}"
 	done
+
+	printf '\n  LIMITS (KB)\n'
+	printf '  %-10s %-12s %s\n' "" "WSL 2" "THIS PC"
+	printf '  %-10s %-12s %s\n' memory "${WC_MEM:-?}" "${HOST_KB:-?}"
+	printf '  %-10s %-12s %s\n' processors "${WC_CPU:-?}" "${HOST_CPU:-?}"
+	printf '  %-10s %-12s %s\n' swap "${WC_SWAP:-?}" "-"
+	[[ -n $VM_KB ]] && printf '  %-10s %-12s %s\n' "in use" "$((VM_KB - ${VM_AV:-0}))" "-"
+	for st in ${WC_BAD[@]+"${WC_BAD[@]}"}; do printf '  %s\n' "$st"; done
 
 	printf '\n  CONFIG (%s)\n' "${#K_NAME[@]}"
 	printf '  %-36s %-8s %s\n' NAME STATE FILE
@@ -3242,6 +3337,7 @@ main() {
 	trap on_signal INT TERM HUP
 	printf '\e[2J\e[H'
 	build_list
+	WS_REC=1
 	start_scan
 
 	sheet_loop
@@ -3258,9 +3354,14 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	--check) # never fall through to the list: its exit 0 would read as "ok"
-		printf 'wsl: nothing to check here (no --check)\n' >&2
-		exit 3
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
+		;;
+	--export-now)
+		export_now "${2:-}"
+		exit $?
 		;;
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi

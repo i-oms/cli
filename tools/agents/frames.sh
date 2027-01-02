@@ -47,7 +47,7 @@ frames_seed() {
 
 frames_states() {
 	# The dispatcher's list also names busy; here it is real (SIZES_PENDING).
-	printf '%s\n' list help settings search noresults toast busy compact smallfull tiny
+	printf '%s\n' list help settings search noresults toast busy compact smallfull tiny updates updmarks updcompact asking
 	((FR_QUICK)) && return 0
 	printf '%s\n' installed end
 }
@@ -77,6 +77,20 @@ frames_apply() { # STATE
 	FR_ROWS=""
 	SIZES_PENDING=0
 	BUSY_MSG=""
+	UPD_OLD=() UPD_NEW=() UPD_ASKED=0 UPD_ON=0 AMARK=" "
+	case $st in
+	updates | updmarks | updcompact)
+		UPD_ASKED=1
+		UPD_OLD[0]=1.14.22 UPD_NEW[0]=1.15.0 UPD_OLD[3]=0.128.0-beta.20261201 UPD_NEW[3]=0.129.0
+		UPD_OLD[6]=1.0.9 UPD_NEW[6]=2.0.0
+		[[ $st == updates ]] || AMARK=" 0 3 24 "
+		[[ $st == updcompact ]] && DENSITY=compact
+		;;
+	asking)
+		UPD_ON=1
+		BUSY_MSG="asking npm for newer versions…"
+		;;
+	esac
 	case $st in
 	help) HELP=1 ;;
 	settings)

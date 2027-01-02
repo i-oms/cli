@@ -21,14 +21,14 @@ if [[ -n ${_EXPORT_LIB_LOADED:-} ]]; then return 0; fi
 _EXPORT_LIB_LOADED=1
 
 EX_SPEC=" settings.conf hosts.conf \
-tools/backup/jobs.conf tools/db/connections.conf tools/db/queries.conf \
-tools/disk/bookmarks.conf tools/disk/caches.local.conf tools/disk/excludes.conf \
+tools/backup/jobs.conf tools/db/connections.conf tools/db/queries.conf tools/db/checks.conf \
+tools/disk/bookmarks.conf tools/disk/caches.local.conf tools/disk/excludes.conf tools/disk/rules.conf \
 tools/firewall/presets.conf tools/git/roots.conf tools/health/checks.conf \
-tools/health/custom.conf tools/hosts/profiles/index.conf tools/logs/searches.conf \
-tools/logs/watch.conf tools/net/net.conf tools/net/watch.conf tools/ports/watch.conf \
-tools/runners/runners.conf tools/runners/targets.conf tools/secrets/roots.conf tools/ssh/tunnels.conf tools/ssl/roots.conf "
+tools/health/custom.conf tools/hosts/profiles/index.conf tools/logs/searches.conf tools/logs/incidents.conf \
+tools/logs/watch.conf tools/net/net.conf tools/net/watch.conf tools/ports/watch.conf tools/ports/baseline.conf tools/proc/watch.conf \
+tools/runners/runners.conf tools/runners/targets.conf tools/secrets/roots.conf tools/services/watch.conf tools/ssh/tunnels.conf tools/ssl/roots.conf "
 # Never exported: secrets, state, and two files of the ssl tool nothing reads any more.
-EX_NOT=" notify.conf tools/fleet/state.conf tools/net/state.conf tools/ssl/hosts.conf tools/ssl/paths.conf "
+EX_NOT=" notify.conf tools/fleet/state.conf tools/net/state.conf tools/ports/state.conf tools/ssh/facts.conf tools/ssl/hosts.conf tools/ssl/paths.conf "
 EX_MAX=67108864      # bytes an archive may unpack to
 EX_MAX_FILE=1048576  # bytes of one file; EX_MAX_HOSTS for a hosts profile
 EX_MAX_HOSTS=16777216
@@ -282,7 +282,7 @@ ex_show() { # name old-file new-file : what changes, as - and + lines ; 1 = it c
 	local l m n=0 k=0 plain=0 max=$EX_LINES
 	# Nobody can say yes to a line that is masked or left out: what may run is shown as
 	# it is, and before a question all of it.
-	case $1 in *.hosts | */custom.conf | */jobs.conf | */caches.local.conf | */queries.conf) plain=1 ;; esac
+	case $1 in *.hosts | */custom.conf | */jobs.conf | */caches.local.conf | */queries.conf | */checks.conf) plain=1 ;; esac
 	((EX_YES)) || [[ $GATE == dry ]] || max=1000000000
 	# -u: busybox knows no other form. Its first two lines name the files.
 	while IFS= read -r l; do
@@ -310,6 +310,10 @@ ex_commands() { # name file : the commands in it, and when they would run
 	tools/health/custom.conf) why="health runs none of them until you confirm the file: toolbox health --trust" ;;
 	tools/backup/jobs.conf) why="A job with one that is new here does not run until you confirm it: toolbox backup --trust" ;;
 	tools/disk/caches.local.conf) why="They run when you clean that cache" ;;
+	tools/db/checks.conf)
+		printf '\n    It holds queries that run as checks: none runs until A on the QUERIES sheet of db confirms them.\n'
+		return 0
+		;;
 	tools/db/queries.conf)
 		printf '\n    It holds queries: each runs only when you run it, so read one first.\n'
 		return 0
@@ -349,9 +353,9 @@ ex_commands() { # name file : the commands in it, and when they would run
 	((n == 0)) || printf '    %s.\n' "$why"
 }
 
-ex_hooks() { # new jobs.conf : hooks that are new here wait for `backup --trust` (bk_unc_load there)
+ex_hooks() { # new jobs.conf : hooks, copy targets and encryption keys that are new here wait for `backup --trust` (bk_unc_load there)
 	local m=$ROOT/tools/backup/state/hooks.unconfirmed
-	grep -Eq '(pre|post|drill_query)=' "$1" || return 0
+	grep -Eq '(pre|post|drill_query|copy|encrypt)=' "$1" || return 0
 	ex_linked tools/backup/state/hooks.unconfirmed && return 1
 	# An older one stays: what came with that import is not confirmed yet either.
 	[[ ! -e $m ]] || return 0
@@ -361,6 +365,8 @@ ex_hooks() { # new jobs.conf : hooks that are new here wait for `backup --trust`
 		printf '# imported hooks wait for: toolbox backup --trust. Until then only these run:\n'
 		[[ ! -e $ROOT/tools/backup/jobs.conf ]] || tr -d '\r' <"$ROOT/tools/backup/jobs.conf" |
 			sed '/^[[:space:]]*#/d' | cut -d'|' -f8 | tr ';' '\n' | sed -n -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*pre=//p' -e 's/^[[:space:]]*post=//p' -e 's/^[[:space:]]*\(drill_query=\)/\1/p'
+		[[ ! -e $ROOT/tools/backup/jobs.conf ]] || tr -d '\r' <"$ROOT/tools/backup/jobs.conf" |
+			sed '/^[[:space:]]*#/d' | cut -s -d'|' -f9- | tr '|' '\n' | sed -n -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*\(copy=\)/\1/p' -e 's/^[[:space:]]*\(encrypt=\)/\1/p'
 	} >"$m" && own_like "$m"
 }
 

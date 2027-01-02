@@ -2,22 +2,23 @@
 # ============================================================================
 #  LOGS MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
 #  Every log in one place: read, follow, search, count errors, free space.
-#  Sheets 01 sources   02 errors   03 space (rotation)   04 saved searches
+#  Sheets 01 sources  02 errors  03 space  04 searches  05 access  06 shipping
 #  Keys   ↑↓ / j k  move   ←→ / Tab / h l  sheet   Space / a  mark sources
-#         Enter  view (pager)   L / f  follow live   F  search in the logs
-#         D export a time range   v details   y copy the path   S scan as root
-#         x empty a file   d remove (watch entry · old rotated files · search)
-#         c journal vacuum   R force logrotate   z compress a rotated file
-#         i add (watched path · saved search)   e edit   E edit the conf file
-#         T count a saved search   r refresh   / find   ? help   s settings
+#         Enter  view (pager)   L / f  follow live   F  search   m  rate chart
+#         D export a range / incident   v details   y copy   S scan as root
+#         x empty a file   d remove   c journal vacuum   z compress a rotated file
+#         R force logrotate   B bookmark an incident   A schedule a saved search
+#         i add (watched path · search)   e edit (search · rule, limits)
+#         E edit the conf file   T count   r refresh   / find   ? help   s settings
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Flags  -l / --list [--json]  plain tables, or JSON; exit 1: no source
-#         --check [NAME]  count saved searches; exit 1 when over a threshold
-#         -h / --help   this text
-#  Env    LOGS_DIRS (a:b folders), LOGS_WATCH, LOGS_SEARCHES, LOGS_TAIL (500),
-#         LOGS_SCAN_MB (16), LOGS_EXPORT_DIR, LOGS_NO_DOCKER, LOGS_BACKEND
+#         --check [NAME…] [--quiet] [--json] [--notify CHANNEL]  count the saved
+#         searches; exit 1 when one is over its threshold     -h / --help
+#  Env    LOGS_DIRS (a:b folders), LOGS_WATCH, LOGS_SEARCHES, LOGS_INCIDENTS,
+#         LOGS_STATE, LOGS_TAIL (500), LOGS_SCAN_MB (16), LOGS_EXPORT_DIR,
+#         LOGS_NO_DOCKER, LOGS_BACKEND
 #  Needs  tail, awk, find; optional journalctl, docker, logrotate, wevtutil
-#  Config settings.conf, watch.conf, searches.conf next to this script
+#  Config settings.conf, watch.conf, searches.conf, incidents.conf next to this script
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || {
@@ -39,6 +40,8 @@ fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 WATCH_FILE=${LOGS_WATCH:-${SCRIPT_DIR}/watch.conf}
 SEARCH_FILE=${LOGS_SEARCHES:-${SCRIPT_DIR}/searches.conf}
+INC_FILE=${LOGS_INCIDENTS:-${SCRIPT_DIR}/incidents.conf}
+STATE_DIR=${LOGS_STATE:-${SCRIPT_DIR}/state}
 
 # Shared TUI runtime, resolved from this script (never $PWD). --list, --check
 # and --help work from a lone copy of this folder; only the TUI needs it.
@@ -52,7 +55,7 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 # §8): dates (dt_civil), the docker wrapper (dk), the watchdog (ut_tmo; the
 # stand-in runs the command without one) and Git Bash's argument conversion
 # switch (nt_nopc, for wevtutil's /c: /q: /f: arguments).
-for _lg_l in dates docker util net; do
+for _lg_l in dates docker util net check notify sched files access; do
 	# shellcheck disable=SC1090
 	[[ -r ${SCRIPT_DIR}/../../lib/${_lg_l}.sh ]] && . "${SCRIPT_DIR}/../../lib/${_lg_l}.sh"
 done
@@ -74,14 +77,18 @@ unset _lg_l
 # copy: scan_job/errs_job also run under --list with no library and no bar.
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
+# --check's flags: a lone copy takes one search name and nothing else.
+[[ -n ${_CHECK_LIB_LOADED:-} ]] || ck_begin() { CK_QUIET=0 CK_JSON=0 CK_CH="" CK_ONLY=(${2:+"$2"}) CK_HIT=(0) && [[ ${2:-} != -* ]]; }
+[[ -n ${_CHECK_LIB_LOADED:-} ]] || ck_want() { [[ -z ${CK_ONLY[0]:-} || ${CK_ONLY[0]} == "$1" ]]; }
+[[ -n ${_CHECK_LIB_LOADED:-} ]] || ck_add() { :; }
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 
 # --- State ------------------------------------------------------------------
-SHEETS=4 # 0 sources  1 errors  2 space  3 saved searches
+SHEETS=6 # 0 sources  1 errors  2 space  3 saved searches  4 web access  5 shipping
 SHEET=0
-SEL_MEM=(0 0 0 0)
+SEL_MEM=(0 0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -94,9 +101,9 @@ TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Logs Manager"
 SUBTITLE="read, follow, search, clean"
-SHEET_FULL=(SOURCES ERRORS SPACE SEARCHES)
-SHEET_ABBR=(SRC ERR SPC SAVED)
-SHEET_COUNTED=(1 1 0 1)
+SHEET_FULL=(SOURCES ERRORS SPACE SEARCHES ACCESS SHIPPING)
+SHEET_ABBR=(SRC ERR SPC SAVED WEB SHIP)
+SHEET_COUNTED=(1 1 0 1 1 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -115,11 +122,12 @@ TAB_HITS=()
 TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
-CNT=(0 0 0 0)
+CNT=(0 0 0 0 0 0)
 
 LOADED=0     # 1 after the first scan
 ERR_STATE="" # "" not run · pending · done
-JOB=""       # scan | errs | count | act
+JOB=""       # scan | errs | count | access | act
+AC_STATE=""  # the ACCESS sheet: "" not read · done
 RESUME=""    # the job term_open interrupted (on_return starts it again)
 DIRTY=0      # 1 when an action changed something a rescan must pick up
 BUSY_MSG=""
@@ -152,23 +160,34 @@ EXPORT_DIR=${LOGS_EXPORT_DIR:-$HOME/log-exports}
 #   journal id = unit ("" = the whole journal; BY = its disk usage)
 #   docker  id = container name; ST state, P1 image, P2 log driver, P3 max-size,
 #           P4 max-file, P5 log path, BY bytes of the log file (-1 unknown)
+#   kernel  the kernel log; P1 journal | dmesg (where it is read from)
 #   event   id = channel; P1 enabled, P2 max bytes, P3 mode, P4 records,
 #           P5 ok|denied, BY file size, MT last write
 S_KIND=() S_ID=() S_NAME=() S_KEY=() S_ORG=() S_ROOT=() S_LABEL=() S_BY=() S_MT=() S_MTS=()
 S_RN=() S_RBY=() S_ROT=() S_RD=() S_ST=() S_P1=() S_P2=() S_P3=() S_P4=() S_P5=() S_LR=()
 S_E1=() S_W1=() S_E24=() S_W24=() S_EFL=() S_LN=()
+# The last hour in 20 steps: lines and errors per minute; a spike "l|e minutes-ago
+# value usual"; the field names of a JSON log.
+S_ML=() S_ME=() S_SP=() S_JK=()
 S_L24=() S_HE=() S_HW=() # lines in 24 h, and errors / warnings per hour of it ("n n …", oldest first)
 SP_ORD=()                # source indices by size, largest first (SPACE sheet)
 NSRC=0
 # Top repeated error / warning messages (errs_apply), most frequent first.
-T_CNT=() T_SRC=() T_LVL=() T_C1=() T_FIRST=() T_LAST=() T_MSG=() T_EX1=() T_EX2=()
+T_CNT=() T_SRC=() T_LVL=() T_C1=() T_FIRST=() T_LAST=() T_MSG=() T_EX1=() T_EX2=() T_HW=() # T_HW 1 = hardware
 # logrotate stanzas and journald limits.
 G_FILE=() G_PATS=() G_FREQ=() G_ROT=() G_COMP=() G_SIZE=() G_AGE=() G_DEXT=()
 J_STATE=none J_NOTE="" J_USE=-1 J_MAXUSE="" J_KEEP="" J_RET="" J_STORE=""
 D_STATE=none
+# Log shippers found here: name, running | stopped, config file, targets (PS between), last error.
+V_NAME=() V_ST=() V_CONF=() V_TGT=() V_ERR=()
+J_FWD=""
 # watch.conf and searches.conf (parsed, never sourced).
 W_PATH=() W_LABEL=() W_LINE=() W_BADN=0 W_BAD=()
 Q_NAME=() Q_SRC=() Q_MODE=() Q_WIN=() Q_SEV=() Q_THR=() Q_PAT=() Q_BAD=() Q_LINE=() Q_LAST=()
+Q_CH=() Q_QM=() Q_SCH=() # alert channel, quiet minutes, schedule ("" = none)
+C_NAME=() C_EXPR=()      # the scheduled searches (scan)
+# incidents.conf: a time range of some sources, with a note.
+I_NAME=() I_FROM=() I_TO=() I_SRC=() I_NOTE=() I_BAD=() I_LINE=()
 ROOTS=()
 
 # ============================================================================
@@ -393,6 +412,15 @@ lg_floor() { # word -> FL (the weakest level that still passes; 9 = any); 1 when
 # converted with tzm (minutes east). Levels: 2 crit 3 err 4 warn 5 notice
 # 6 info 7 debug. POSIX awk only (mawk, busybox, BWK): no intervals, no
 # character classes, no gawk extensions.
+# More modes: k = `dmesg -r` (needs boot, local seconds of the start).
+#   op=rate   R|bucket|lines|errors, bn buckets of bw seconds from `since` on
+#   op=key    time|name|line of every line, at once (the merged follow)
+#   tkey=1    op=find prints time|sequence|… in front, for sort
+# op=find also: ctx = lines shown around a match ("name: " a match, "name- "
+# its context; with one source "> " and "  "), jf = 1 the pattern is a list
+# of conditions on JSON fields, LG_SHOW = the fields to print ("*" = each on
+# its own line). Hardware errors in kernel lines are H instead of T in scan
+# (kidx = the kernel log's own index: its copies elsewhere are not counted).
 IFS= read -r -d '' LG_AWK <<'AWK'
 function dfc(y, m, d,    era, yoe, doy) {
 	if (m <= 2) y -= 1
@@ -503,7 +531,174 @@ function ts(l,    p, s, t, y, mo, d, rest) { # -> local seconds or -1; TSE = end
 	}
 	if (substr(l, 1, 1) == "{" && match(l, /"(ts|time|timestamp|@timestamp)":[ ]*1[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]/))
 		return substr(l, RSTART + RLENGTH - 10, 10) + tzm * 60
+	if (match(l, /msg=audit\(1[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]/))
+		return substr(l, RSTART + RLENGTH - 10, 10) + tzm * 60
 	return -1
+}
+function jat(l) { # the JSON object of a line: all of it, or what follows the time stamp ("" = none)
+	if (substr(l, 1, 1) == "{") return l
+	if (TSE > 0 && substr(l, TSE + 1, 2) == " {") return substr(l, TSE + 2)
+	return ""
+}
+function jstr(s,    v) { # the string at the start of s -> JSV (new lines as \002) and JSR, the rest
+	if (!match(s, /^"([^"\\]|\\.)*"/)) return 0
+	v = substr(s, 2, RLENGTH - 2)
+	JSR = substr(s, RLENGTH + 1)
+	if (index(v, "\\")) {
+		gsub(/\\\\/, "\001", v)
+		gsub(/\\n/, "\002", v)
+		gsub(/\\[rt]/, " ", v)
+		gsub(/\\"/, "\"", v)
+		gsub(/\\\//, "/", v)
+		gsub(/\001/, "\\", v)
+	}
+	JSV = v
+	return 1
+}
+function jflat(s,    d, c, cur, st, n) { # a JSON object -> JK[1..JN] and JV[path] ("a.b.0"); 0 = it is not one
+	split("", JV)
+	JN = d = 0
+	cur = ""
+	st = "v"
+	while (n++ < 4000) {
+		sub(/^[ \t]+/, "", s)
+		c = substr(s, 1, 1)
+		if (c == "") return 0
+		if (c == "}" || c == "]") {
+			if (!d || st == "v" && T[d] != "[") return 0
+			s = substr(s, 2)
+			if (!--d) return (s ~ /^[ \t]*$/)
+			st = ","
+		} else if (st == ",") {
+			if (c != ",") return 0
+			s = substr(s, 2)
+			st = "k"
+			if (T[d] == "[") {
+				cur = PX[d] (++I[d])
+				st = "v"
+			}
+		} else if (st == "k") {
+			if (!jstr(s)) return 0
+			cur = PX[d] JSV
+			s = JSR
+			if (!sub(/^[ \t]*:/, "", s)) return 0
+			st = "v"
+		} else if (c == "{" || c == "[") {
+			T[++d] = c
+			I[d] = 0
+			PX[d] = (d > 1 ? cur "." : "")
+			s = substr(s, 2)
+			st = "k"
+			if (c == "[") {
+				if (d == 1) return 0
+				cur = PX[d] "0"
+				st = "v"
+			}
+		} else {
+			if (!d) return 0
+			if (c == "\"") {
+				if (!jstr(s)) return 0
+				s = JSR
+			} else {
+				if (!match(s, /^[-+.0-9A-Za-z]+/)) return 0
+				JSV = substr(s, 1, RLENGTH)
+				s = substr(s, RLENGTH + 1)
+			}
+			if (!(cur in JV)) JK[++JN] = cur
+			JV[cur] = JSV
+			st = ","
+		}
+	}
+	return 0
+}
+function jpart(line,    p) { # a JSON object anywhere near the start -> JV, JHEAD (what stood before it)
+	p = index(line, "{")
+	if (!p || p > 200) return 0
+	JHEAD = substr(line, 1, p - 1)
+	return jflat(substr(line, p))
+}
+function jconds(s,    w, o) { # k=v k!=v k~v k>=v … -> CN, CK, CO, CV
+	CN = 0
+	while (match(s, /^ *[^ =!~<>]+(!=|>=|<=|=|~|<|>)("[^"]*"|[^ "]*)/)) {
+		w = substr(s, 1, RLENGTH)
+		s = substr(s, RLENGTH + 1)
+		sub(/^ +/, "", w)
+		match(w, /(!=|>=|<=|=|~|<|>)/)
+		CN++
+		CK[CN] = substr(w, 1, RSTART - 1)
+		CO[CN] = substr(w, RSTART, RLENGTH)
+		o = substr(w, RSTART + RLENGTH)
+		gsub(/^"|"$/, "", o)
+		CV[CN] = o
+	}
+}
+function jmatch(line,    i, k, v, o, w, ok) { # every condition holds
+	if (!jpart(line)) return 0
+	for (i = 1; i <= CN; i++) {
+		k = CK[i]
+		o = CO[i]
+		w = CV[i]
+		if (!(k in JV)) {
+			if (o == "!=") continue
+			return 0
+		}
+		v = JV[k]
+		gsub(/\002/, " ", v)
+		if (ci) v = tolower(v)
+		if (o == "=") ok = (v "" == w "")
+		else if (o == "!=") ok = (v "" != w "")
+		else if (o == "~") ok = (index(v, w) > 0)
+		else if (v !~ /^-?[0-9.]+$/) ok = 0
+		else if (o == ">=") ok = (v + 0 >= w + 0)
+		else if (o == "<=") ok = (v + 0 <= w + 0)
+		else if (o == "<") ok = (v + 0 < w + 0)
+		else ok = (v + 0 > w + 0)
+		if (!ok) return 0
+	}
+	return 1
+}
+function shown(line,    i, o, k, v, n, p) { # the line with only the wanted fields (LG_SHOW)
+	if (!jpart(line)) return clean(line)
+	o = clean(JHEAD)
+	if (show == "*") {
+		for (i = 1; i <= JN; i++) {
+			v = JV[JK[i]]
+			n = split(v, p, "\002")
+			o = o "\n    " clean(JK[i]) ": " clean(p[1])
+			for (k = 2; k <= n; k++) o = o "\n        " clean(p[k])
+		}
+		return o
+	}
+	for (i = 1; i <= SN; i++) {
+		if (!(SF[i] in JV)) continue
+		v = JV[SF[i]]
+		gsub(/\002/, " ", v)
+		if (v ~ /[ ="]/ || v == "") v = "\"" v "\""
+		o = o SF[i] "=" v "  "
+	}
+	sub(/ +$/, "", o)
+	return clean(o)
+}
+function emit(line, t, nm, hit,    p) {
+	p = (multi ? nm (hit ? ": " : "- ") : (ctx ? (hit ? "> " : "  ") : ""))
+	if (tkey) p = t "\037" NR "\037" p
+	print p (show == "" ? clean(line) : shown(line))
+}
+function hwerr(low) { # a kernel message that means failing hardware
+	if (low ~ /machine check|hardware error|mce: .*(error|corrected)|edac .*(ce|ue|error)|uncorrect(ed|able)|i\/o error|medium error|critical (medium|target|nvme) error/) return 1
+	if (low ~ /ata[0-9.]+: .*(exception|failed command|hard resetting|link is slow|sata link down|error)|nvme[0-9n]*.*(timeout|resetting controller|controller is down|abort)|reset (high|super)-?speed usb/) return 1
+	return (low ~ /(link is|nic link is|link) down|temperature above threshold|cpu clock throttled|pcie bus error|aer: .*error|nmi: .*(parity|memory)|rejecting i\/o to offline device/)
+}
+function spike(v, least,    i, j, x, s, m, b) { # v[0..59], newest first -> "minute value usual" ("" = none)
+	for (i = 0; i < 60; i++) {
+		x = v[i] + 0
+		for (j = i; j > 0 && s[j - 1] > x; j--) s[j] = s[j - 1]
+		s[j] = x
+	}
+	m = s[30]
+	b = -1
+	for (i = 0; i < 60; i++) if (v[i] + 0 >= least && v[i] + 0 >= 4 * (m + 1) && (b < 0 || v[i] + 0 > v[b] + 0)) b = i
+	return (b < 0 ? "" : b " " v[b] + 0 " " m)
 }
 function jget(l, k,    p, s, out, i, q) { # the value of "k": in a JSON line ("" when absent)
 	p = index(l, "\"" k "\":")
@@ -543,7 +738,10 @@ function lname(w) {
 	return 0
 }
 function lvl(l, low,    v, n, w, pl) {
-	if (substr(l, 1, 1) == "{") {
+	v = jat(l)
+	if (v != "") {
+		l = v
+		low = tolower(l)
 		v = jget(l, "level")
 		if (v == "") v = jget(l, "severity")
 		if (v == "") v = jget(l, "lvl")
@@ -563,6 +761,9 @@ function lvl(l, low,    v, n, w, pl) {
 			if (n) return n
 		}
 	}
+	# The audit log: what was denied or failed.
+	if (substr(l, 1, 5) == "type=" && index(l, " msg=audit("))
+		return (low ~ /^type=anom_|denied|res=failed|res=0( |$)|success=no/ ? 4 : 6)
 	# macOS `log show --style compact`: a type column after the time stamp.
 	if (l ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9:.]+ +(E|F|Df|I|Db|A) /) {
 		w = l
@@ -603,7 +804,8 @@ function clean(s) {
 }
 function norm(l,    m, v) { # the message of a line with numbers, ids and addresses collapsed
 	m = l
-	if (substr(l, 1, 1) == "{") {
+	if (jat(l) != "") {
+		l = jat(l)
 		v = jget(l, "msg")
 		if (v == "") v = jget(l, "message")
 		if (v == "") v = jget(l, "MESSAGE")
@@ -627,10 +829,27 @@ function norm(l,    m, v) { # the message of a line with numbers, ids and addres
 	m = clean(substr(m, 1, 160))
 	return (m == "" ? "(empty)" : m)
 }
-function handle(line, low, t, lv, i, nm, notop,    k, key, msg, hh) {
+function handle(line, low, t, lv, i, nm, notop,    k, key, msg, hh, hw, ok) {
 	if (op == "scan") {
 		lines[i]++
 		if (t < 0 || t >= now - 86400) l24[i]++
+		if (t >= now - 3600 && t <= now + 300) {
+			hh = (t > now ? 0 : int((now - t) / 60))
+			if (hh > 59) hh = 59
+			if (mode == "t" || mode == "k") ml[i, hh]++
+			if (lv <= 3) me[i, hh]++
+			hot[i] = 1
+		}
+		if (mode == "t") {
+			if (jat(line) != "") {
+				njs[i]++
+				lastj[i] = jat(line)
+			}
+			if (line ~ /" [1-5][0-9][0-9] [0-9-]+( |$)/ || index(line, "http.log.access") || index(line, "\"DownstreamStatus\"") || line ~ /"status": ?"?[1-5][0-9][0-9]"?[,}]/ && line ~ /"(request|request_uri|uri|path)":/) nac[i]++
+		}
+		hw = 0
+		if (i == kidx || index(low, " kernel:") && kidx == "") hw = hwerr(low)
+		if (hw && lv > 4) lv = 4
 		if (lv > 4) return
 		if (t > now + 300) t = now
 		k = (lv <= 3 ? "e" : "w")
@@ -658,21 +877,81 @@ function handle(line, low, t, lv, i, nm, notop,    k, key, msg, hh) {
 		if (t >= now - 3600) m1[key]++
 		mlast[key] = t
 		mex2[key] = line
+		if (hw) mhw[key] = 1
 		return
 	}
-	if (t >= 0) {
-		if (since && t < since) return
-		if (until && t > until) return
-	} else if (since || until) undated++
-	if (force != "p" && lv > floor) return
-	if (pat != "") {
-		if (re) {
-			if ((ci ? low : line) !~ pat) return
-		} else if (!index((ci ? low : line), pat)) return
+	if (op == "key") {
+		print t "\037" nm "\037" clean(substr(line, 1, 3900))
+		fflush()
+		return
 	}
-	cnt++
-	per[i]++
-	if (op == "find") print (multi ? nm ": " : "") clean(line)
+	if (op == "rate") {
+		if (t < since || t >= since + bn * bw) return
+		k = int((t - since) / bw)
+		rl[k]++
+		if (lv <= 3) re_[k]++
+		return
+	}
+	ok = passes(line, low, t, lv)
+	if (ok) {
+		cnt++
+		per[i]++
+	}
+	if (op != "find") return
+	if (!ctx) {
+		if (ok) emit(line, t, nm, 1)
+		return
+	}
+	if (ok) {
+		if (gap && shownany) print "--"
+		for (k = hn - 1; k >= 0; k--) emit(hl[(hp - k + ctx) % ctx], ht[(hp - k + ctx) % ctx], nm, 0)
+		hn = gap = 0
+		shownany = 1
+		emit(line, t, nm, 1)
+		after = ctx
+	} else if (after > 0) {
+		after--
+		emit(line, t, nm, 0)
+	} else {
+		hp = (hp + 1) % ctx
+		hl[hp] = line
+		ht[hp] = t
+		if (hn < ctx) hn++
+		else gap = 1
+	}
+}
+function passes(line, low, t, lv) {
+	if (t >= 0) {
+		if (since && t < since) return 0
+		if (until && t > until) return 0
+	} else if (since || until) undated++
+	if (force != "p" && lv > floor) return 0
+	if (jf) return jmatch(line)
+	if (pat != "") {
+		if (re) return ((ci ? low : line) ~ pat)
+		return (index((ci ? low : line), pat) > 0)
+	}
+	return 1
+}
+function kline(l,    lv, t, line) { # <6>[  123.456789] text
+	lv = 6
+	if (match(l, /^<[0-9]+>/)) {
+		lv = substr(l, 2, RLENGTH - 2) % 8
+		if (lv < 2) lv = 2
+		l = substr(l, RLENGTH + 1)
+	}
+	t = last
+	if (match(l, /^\[ *[0-9]+\.[0-9]+\] ?/)) {
+		t = substr(l, 2, RLENGTH - 2)
+		sub(/^ +/, "", t)
+		t = boot + int(t + 0)
+		l = substr(l, RLENGTH + 1)
+	}
+	last = t
+	line = fmt(t) " kernel: " l
+	TSE = 19
+	TSF = 0
+	handle(line, tolower(line), t, lv, idx, name, 0)
 }
 function jline(l,    v, t, lv, u, id, m, line) {
 	v = jget(l, "__REALTIME_TIMESTAMP")
@@ -691,7 +970,7 @@ function jline(l,    v, t, lv, u, id, m, line) {
 		handle(line, tolower(line), t, lv, idx, name, 1)
 		TSE = 19
 		handle(line, tolower(line), t, lv, umap[u], u, 0)
-	} else handle(line, tolower(line), t, lv, idx, name, 0)
+	} else handle(line, tolower(line), t, lv, idx, name, (id == "kernel" && kidx != "" && idx != kidx))
 }
 function wev(e,    lvn, t, prov, id, msg, p, q, w, lv, rid) {
 	p = index(e, "<Level>")
@@ -766,6 +1045,10 @@ BEGIN {
 	ridmax = 0
 	floor += 0
 	if (!floor) floor = 9
+	ctx += 0
+	show = ENVIRON["LG_SHOW"]
+	if (show != "" && show != "*") SN = split(show, SF, /[ ,]+/)
+	if (jf) jconds(pat)
 }
 {
 	if (substr($0, 1, 1) == "\001" && index($0, mk) == 1) {
@@ -777,6 +1060,11 @@ BEGIN {
 		skip1 = f[5] + 0
 		force = f[6]
 		last = -1
+		if (idx != wasidx) {
+			hn = after = 0
+			gap = 1
+		}
+		wasidx = idx
 		nsrc++
 		seen[idx] = 1
 		# The journal was read for every unit: a unit without lines counted 0.
@@ -800,6 +1088,10 @@ BEGIN {
 		jline($0)
 		next
 	}
+	if (mode == "k") {
+		kline($0)
+		next
+	}
 	t = ts($0)
 	if (t < 0) t = last
 	else last = t
@@ -818,12 +1110,41 @@ END {
 					he = he (hh < 23 ? " " : "") (hb[i, "e", hh] + 0)
 					hw = hw (hh < 23 ? " " : "") (hb[i, "w", hh] + 0)
 				}
-			printf "C%s%s%s%d%s%d%s%d%s%d%s%s%s%d%s%d%s%s%s%s\n", US, i, US, c1[i, "e"], US, c1[i, "w"], US, c24[i, "e"], US, c24[i, "w"], US, (und[i] ? "u" : ""), US, lines[i], US, l24[i], US, he, US, hw
+			# The last hour: lines and errors per minute, as 20 steps of 3 minutes.
+			mls = mes = sp = keys = ""
+			if (i in hot) {
+				lsum = 0
+				for (hh = 0; hh < 60; hh++) {
+					va[hh] = ml[i, hh] + 0
+					vb[hh] = me[i, hh] + 0
+					lsum += va[hh]
+				}
+				for (hh = 57; hh >= 0; hh -= 3) {
+					if (lsum) mls = mls (hh < 57 ? " " : "") int((va[hh] + va[hh + 1] + va[hh + 2] + 2) / 3)
+					mes = mes (hh < 57 ? " " : "") int((vb[hh] + vb[hh + 1] + vb[hh + 2] + 2) / 3)
+				}
+				sp = spike(vb, 5)
+				if (sp != "") sp = "e " sp
+				else {
+					sp = spike(va, 20)
+					if (sp != "") sp = "l " sp
+				}
+			}
+			fl = (und[i] ? "u" : "")
+			if (njs[i] * 2 > lines[i]) {
+				fl = fl "j"
+				if (jflat(lastj[i])) for (k = 1; k <= JN && k <= 16; k++) keys = keys (k > 1 ? " " : "") clean(JK[k])
+			}
+			if (nac[i] * 2 > lines[i]) fl = fl "a"
+			printf "C%s%s%s%d%s%d%s%d%s%d%s%s%s%d%s%d%s%s%s%s", US, i, US, c1[i, "e"], US, c1[i, "w"], US, c24[i, "e"], US, c24[i, "w"], US, fl, US, lines[i], US, l24[i], US, he, US, hw
+			printf "%s%s%s%s%s%s%s%s\n", US, mls, US, mes, US, sp, US, keys
 		}
 		for (key in mc) {
 			split(key, kp, SUBSEP)
-			printf "T%s%d%s%s%s%s%s%d%s%d%s%d%s%s%s%s%s%s\n", US, mc[key], US, kp[1], US, kp[2], US, m1[key], US, mfirst[key], US, mlast[key], US, kp[3], US, mex1[key], US, clean(substr(mex2[key], 1, 300))
+			printf "%s%s%d%s%s%s%s%s%d%s%d%s%d%s%s%s%s%s%s\n", (key in mhw ? "H" : "T"), US, mc[key], US, kp[1], US, kp[2], US, m1[key], US, mfirst[key], US, mlast[key], US, kp[3], US, mex1[key], US, clean(substr(mex2[key], 1, 300))
 		}
+	} else if (op == "rate") {
+		for (k = 0; k < bn; k++) printf "R%s%d%s%d%s%d\n", US, k, US, rl[k], US, re_[k]
 	} else if (op == "count") {
 		print cnt + 0, undated + 0, nsrc + 0
 	} else if (sum != "") {
@@ -1038,7 +1359,7 @@ lg_key_ok() { # key : 0 when it names a source the feeders understand
 	local re_u='^[A-Za-z0-9@:._\\-]+$' re_d='^[A-Za-z0-9][A-Za-z0-9_.-]*$' re_e='^[A-Za-z0-9][A-Za-z0-9 /_.-]*$'
 	case $1 in
 	file:/*) [[ $id != *[\;\|]* ]] ;;
-	journal: | oslog:) return 0 ;;
+	journal: | oslog: | kernel:) return 0 ;;
 	journal:*) [[ $id =~ $re_u ]] ;;
 	docker:*) [[ $id =~ $re_d ]] ;;
 	event:*) [[ $id =~ $re_e ]] ;;
@@ -1049,15 +1370,27 @@ lg_key_ok() { # key : 0 when it names a source the feeders understand
 # searches.conf: name|sources|mode|window|severity|threshold|pattern
 #   name       letters, digits, . _ - (at most 40)
 #   sources    ;-separated keys: file:/path  journal:  journal:UNIT
-#              docker:NAME  event:CHANNEL  oslog:
-#   mode       text | text-cs | regex | regex-cs   (-cs = case-sensitive)
-#   window     30m 1h 7d 1w | today | all
+#              docker:NAME  event:CHANNEL  kernel:  oslog:
+#   mode       text | text-cs | regex | regex-cs | json | json-cs
+#              (-cs = case-sensitive; json: the pattern is conditions on fields)
+#   window     30m 1h 7d 1w | today | all | new (what came since the last --check)
 #   severity   any debug info notice warn err crit   (this level or worse)
-#   threshold  --check exits 1 when the count is above it
+#   threshold  --check exits 1 when the count is above it; options may follow:
+#              5,notify=CHANNEL,quiet=60  (alert there, at most once in 60 minutes)
 #   pattern    the rest of the line (may hold |); empty = every line
-lg_sq_parse() { # line -> P_NAME P_SRC P_MODE P_WIN P_SEV P_THR P_PAT; 1 + P_BAD when invalid
+lg_json_ok() { # text : 0 when it is a list of conditions ("status>=500 level=error")
+	local t=$1 re='^ *[^ =!~<>"]+(!=|>=|<=|=|~|<|>)("[^"]*"|[^ "]*)( +|$)'
+	[[ -n $t ]] || return 1
+	while [[ -n $t ]]; do
+		[[ $t =~ $re ]] || return 1
+		t=${t:${#BASH_REMATCH[0]}}
+	done
+	return 0
+}
+
+lg_sq_parse() { # line -> P_NAME P_SRC P_MODE P_WIN P_SEV P_THR P_CH P_QM P_PAT; 1 + P_BAD when invalid
 	local rest k re_n='^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$' re_w='^[0-9]{1,6}[mhdw]$' re_t='^[0-9]{1,9}$'
-	P_BAD="" P_NAME="" P_SRC="" P_MODE="" P_WIN="" P_SEV="" P_THR="" P_PAT=""
+	P_BAD="" P_NAME="" P_SRC="" P_MODE="" P_WIN="" P_SEV="" P_THR="" P_PAT="" P_CH="" P_QM=""
 	if [[ $1 == *[[:cntrl:]]* ]]; then
 		P_BAD="control characters"
 		return 1
@@ -1083,14 +1416,14 @@ EOF
 			return 1
 		}
 	done
-	case $P_MODE in text | text-cs | regex | regex-cs) ;; *)
-		P_BAD="mode must be text, text-cs, regex or regex-cs"
+	case $P_MODE in text | text-cs | regex | regex-cs | json | json-cs) ;; *)
+		P_BAD="mode must be text, regex or json, or one of them with -cs"
 		return 1
 		;;
 	esac
-	case $P_WIN in all | today) ;; *)
+	case $P_WIN in all | today | new) ;; *)
 		[[ $P_WIN =~ $re_w ]] || {
-			P_BAD="window must be like 30m, 1h, 7d, today or all"
+			P_BAD="window must be like 30m, 1h, 7d, today, all or new"
 			return 1
 		}
 		;;
@@ -1099,10 +1432,25 @@ EOF
 		P_BAD="severity must be any, debug, info, notice, warn, err or crit"
 		return 1
 	}
+	rest=""
+	[[ $P_THR == *,* ]] && rest=${P_THR#*,} P_THR=${P_THR%%,*}
 	[[ $P_THR =~ $re_t ]] || {
 		P_BAD="threshold must be a number"
 		return 1
 	}
+	while [[ -n $rest ]]; do
+		k=${rest%%,*}
+		if [[ $k == "$rest" ]]; then rest=""; else rest=${rest#*,}; fi
+		case $k in
+		notify=*) P_CH=${k#*=} ;;
+		quiet=*) P_QM=${k#*=} ;;
+		*) P_CH="?" ;;
+		esac
+	done
+	if [[ -n $P_CH && ! $P_CH =~ $re_n || -n $P_QM && ! $P_QM =~ ^[0-9]{1,5}$ ]]; then
+		P_BAD="threshold options are notify=CHANNEL and quiet=MINUTES"
+		return 1
+	fi
 	if [[ $P_MODE == regex* && -n $P_PAT ]]; then
 		[[ "" =~ $P_PAT ]] 2>/dev/null
 		if (($? == 2)); then
@@ -1110,13 +1458,17 @@ EOF
 			return 1
 		fi
 	fi
+	if [[ $P_MODE == json* ]] && ! lg_json_ok "$P_PAT"; then
+		P_BAD="a json pattern is conditions like status>=500 level=error"
+		return 1
+	fi
 	return 0
 }
 
 load_searches() { # searches.conf -> Q_*; a bad line stays listed (Q_BAD), never run
 	local line t n=0 i dup
 	local -a old_n=("${Q_NAME[@]}") old_l=("${Q_LAST[@]}")
-	Q_NAME=() Q_SRC=() Q_MODE=() Q_WIN=() Q_SEV=() Q_THR=() Q_PAT=() Q_BAD=() Q_LINE=() Q_LAST=()
+	Q_NAME=() Q_SRC=() Q_MODE=() Q_WIN=() Q_SEV=() Q_THR=() Q_PAT=() Q_BAD=() Q_LINE=() Q_LAST=() Q_CH=() Q_QM=() Q_SCH=()
 	[[ -r $SEARCH_FILE ]] || return 0
 	while IFS= read -r line || [[ -n $line ]]; do
 		n=$((n + 1))
@@ -1142,7 +1494,70 @@ load_searches() { # searches.conf -> Q_*; a bad line stays listed (Q_BAD), never
 		t=""
 		for ((i = 0; i < ${#old_n[@]}; i++)); do [[ ${old_n[$i]} == "$P_NAME" ]] && t=${old_l[$i]}; done
 		Q_LAST+=("$t")
+		Q_CH+=("$P_CH")
+		Q_QM+=("$P_QM")
 	done <"$SEARCH_FILE"
+	lg_q_sched
+	return 0
+}
+
+lg_q_sched() { # the schedules the scan found -> Q_SCH
+	local i k
+	Q_SCH=()
+	for ((i = 0; i < ${#Q_NAME[@]}; i++)); do
+		Q_SCH[i]=""
+		for ((k = 0; k < ${#C_NAME[@]}; k++)); do [[ ${C_NAME[$k]} == "${Q_NAME[$i]}" ]] && Q_SCH[i]=${C_EXPR[$k]}; done
+	done
+	return 0
+}
+
+# incidents.conf: name|from|to|sources|note, one per line, parsed like the others.
+#   from, to   YYYY-MM-DD HH:MM (local time)
+lg_inc_parse() { # line -> P_NAME P_FROM P_TO P_SRC P_PAT (the note); 1 + P_BAD when invalid
+	local rest k a re_n='^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$' re_d='^[0-9]{4}-'
+	P_BAD="" P_NAME="" P_FROM="" P_TO="" P_SRC="" P_PAT=""
+	if [[ $1 == *[[:cntrl:]]* ]]; then
+		P_BAD="control characters"
+		return 1
+	fi
+	IFS='|' read -r P_NAME P_FROM P_TO P_SRC P_PAT <<EOF
+$1
+EOF
+	[[ $P_NAME =~ $re_n ]] || {
+		P_BAD="bad name"
+		P_NAME=${P_NAME:0:40}
+		return 1
+	}
+	if [[ $P_FROM =~ $re_d && $P_TO =~ $re_d ]] && lg_tpoint "$P_FROM" && a=$TP && lg_tpoint "$P_TO" && ((TP >= a)); then
+		:
+	else
+		P_BAD="from and to must be YYYY-MM-DD HH:MM, in that order"
+		return 1
+	fi
+	rest=$P_SRC
+	[[ -n $rest ]] || P_BAD="no sources"
+	while [[ -n $rest ]]; do
+		k=${rest%%;*}
+		if [[ $k == "$rest" ]]; then rest=""; else rest=${rest#*;}; fi
+		lg_key_ok "$k" || P_BAD="bad source \"$k\""
+	done
+	[[ -z $P_BAD ]]
+}
+
+load_incidents() { # incidents.conf -> I_*; a bad line stays listed
+	local line t n=0
+	I_NAME=() I_FROM=() I_TO=() I_SRC=() I_NOTE=() I_BAD=() I_LINE=()
+	[[ -r $INC_FILE ]] || return 0
+	while IFS= read -r line || [[ -n $line ]]; do
+		n=$((n + 1))
+		line=${line%$'\r'}
+		lg_trim t "$line"
+		[[ -z $t || $t == \#* ]] && continue
+		lg_inc_parse "$line"
+		[[ -n $P_BAD && -z $P_NAME ]] && P_NAME="line $n"
+		I_NAME+=("$P_NAME") I_FROM+=("$P_FROM") I_TO+=("$P_TO") I_SRC+=("$P_SRC") I_NOTE+=("$P_PAT")
+		I_BAD+=("${P_BAD:+line $n: $P_BAD}") I_LINE+=("$line")
+	done <"$INC_FILE"
 	return 0
 }
 
@@ -1192,12 +1607,371 @@ lg_sibs() { # live path -> SIB_P / SIB_BY / SIB_T / SIB_C, its rotated siblings,
 	return 0
 }
 
-F_SINCE=0 F_UNTIL=0 F_FLOOR=9 F_PAT="" F_RE=0 F_CI=1
+# The kernel log: from the journal when there is one, else the ring buffer.
+KERN="" BOOT=0
+lg_kern() { # -> KERN (journal | dmesg), BOOT (local seconds of the start, for dmesg)
+	local up=0 f=/proc/uptime
+	KERN=dmesg
+	[[ -n ${LOGS_FIXTURES:-} ]] && f=$LOGS_FIXTURES/uptime
+	if [[ -z ${LOGS_NO_JOURNAL:-} ]] && lg_has journalctl && [[ -n ${LOGS_FIXTURES:-} || -d /run/log/journal || -d /var/log/journal ]]; then
+		KERN=journal
+	elif [[ -r $f ]]; then
+		read -r up _ <"$f"
+		up=${up%%.*}
+		[[ $up =~ ^[0-9]+$ ]] && BOOT=$((NOWL - up))
+	fi
+}
+
+# What a search looks for. lg_f_reset before every use: no filter of the last one stays.
 FS_KEYS=() FS_NAMES=()
+lg_f_reset() {
+	F_SINCE=0 F_UNTIL=0 F_FLOOR=9 F_PAT="" F_RE=0 F_CI=1
+	F_JSON=0 F_CTX=0 F_SHOW="" F_SORT=0 F_NEW=0
+}
+lg_f_reset
+
+# --- "New since the last check" --------------------------------------------------
+# --check keeps a position per source of a search in STATE_DIR/NAME.pos and reads
+# on from there. A file is known by its first and last 256 bytes before the
+# position, not by size or name: renamed by logrotate, compressed, copied and
+# truncated or emptied, its unread rest is found, then every copy made since, then
+# the live file. The position moves only after the count is finished, so a run that
+# is stopped loses nothing. A last line without its end waits for the next check.
+#   NW_T/p.N   the new position of source N (absent: the old one stays)
+#   NW_T/gap.N retry.N fail.N first.N   what happened, for the caller
+NW_T="" NW_KEY=() NW_POS=() NW_AT=0 NW_HELD=0
+
+lg_pos_file() { # search name -> NF: capitals marked, since a disk may not tell them apart
+	local i c
+	NF=""
+	for ((i = 0; i < ${#1}; i++)); do
+		c=${1:i:1}
+		case $c in [[:upper:]]) c+="=" ;; esac
+		NF+=$c
+	done
+	NF="$STATE_DIR/$NF.pos"
+}
+
+lg_pos_load() { # search name -> NW_KEY / NW_POS, NW_AT (last alert), NW_HELD (matches not told yet)
+	local a b
+	NW_KEY=() NW_POS=() NW_AT=0 NW_HELD=0
+	lg_pos_file "$1"
+	[[ -r $NF ]] || return 0
+	while IFS= read -r a; do
+		b=${a#* }
+		case $a in
+		"at "*) [[ $b =~ ^[1-9][0-9]{0,11}$ ]] && NW_AT=$b ;;
+		"held "*) [[ $b =~ ^[1-9][0-9]{0,11}$ ]] && NW_HELD=$b ;;
+		"pos "*)
+			NW_KEY+=("${b%%"$US"*}")
+			NW_POS+=("${b#*"$US"}")
+			;;
+		esac
+	done <"$NF"
+	return 0
+}
+
+lg_pos_of() { # key -> NWP, its saved position; 1 when there is none
+	local k
+	NWP=""
+	for ((k = 0; k < ${#NW_KEY[@]}; k++)); do
+		[[ ${NW_KEY[$k]} == "$1" ]] && NWP=${NW_POS[$k]} && return 0
+	done
+	return 1
+}
+
+lg_pos_save() { # search name : NW_AT, NW_HELD and the new positions, in one step
+	local i p t NWP
+	[[ -n ${GATE:-} ]] && return 0 # a dry run or read-only: the position stays
+	lg_pos_file "$1"
+	t="$NF.tmp.$$"
+	(
+		umask 077
+		mkdir -p -- "$STATE_DIR" && {
+			printf 'at %s\nheld %s\n' "$NW_AT" "$NW_HELD"
+			for ((i = 0; i < ${#FS_KEYS[@]}; i++)); do
+				p=""
+				if [[ -n $NW_T && -s $NW_T/p.$i ]]; then
+					p=$(<"$NW_T/p.$i")
+				elif lg_pos_of "${FS_KEYS[$i]}"; then
+					p=$NWP
+				fi
+				[[ -n $p ]] && printf 'pos %s%s%s\n' "${FS_KEYS[$i]}" "$US" "$p"
+			done
+			true
+		} >"$t"
+	) 2>/dev/null && mv -f -- "$t" "$NF" 2>/dev/null && return 0
+	rm -f -- "$t" 2>/dev/null
+	return 1
+}
+
+lg_pos_lock() { # search name -> LOCK ("" = none needed); 1 = another check of it runs, or no folder
+	LOCK=""
+	[[ -n ${GATE:-} ]] || lg_mode_on && return 0
+	declare -F ut_lock >/dev/null || return 0
+	lg_pos_file "$1"
+	mkdir -p -- "$STATE_DIR" 2>/dev/null
+	ut_lock "$NF.lock" 30 || return 1
+	LOCK=$NF.lock
+}
+
+lg_stat() { # file -> ST_I (inode), ST_S (bytes); 1 when it is not there
+	ST_I="" ST_S=""
+	read -r ST_I _ _ _ _ ST_S _ < <(lg_rd "$1" env LC_ALL=C ls -dlniL -- "$1" 2>/dev/null)
+	[[ $ST_I =~ ^[0-9]+$ && $ST_S =~ ^[0-9]+$ ]]
+}
+
+lg_range() { # file start count(- = to the end) : these bytes of it, unpacked when it is compressed
+	local -a cut=(head -c "$3")
+	[[ $3 == - ]] && cut=(cat)
+	lg_catv "$1"
+	if [[ ${CATV[0]} == cat ]]; then
+		lg_rd "$1" tail -c "+$(($2 + 1))" -- "$1" | "${cut[@]}"
+	else
+		lg_rd "$1" "${CATV[@]}" | tail -c "+$(($2 + 1))" | "${cut[@]}"
+	fi
+}
+
+lg_print_of() { # file bytes -> FP, the sums of the first and the last 256 of its first BYTES bytes
+	local n=$(($2 < 256 ? $2 : 256))
+	FP=$({
+		lg_range "$1" 0 "$n" | cksum
+		lg_range "$1" $(($2 - n)) "$n" | cksum
+	} 2>/dev/null)
+	FP=${FP//[$'\n\t ']/-}
+}
+
+lg_line_end() { # file start size -> LE, where the last complete line of that part ends
+	local a=$(($2 > $3 - 65536 ? $2 : $3 - 65536)) l=0 n=0
+	LE=$3
+	((LE > $2)) || return 0
+	read -r l n < <({
+		lg_range "$1" "$a" $(($3 - a)) | LC_ALL=C tr '\000' '?'
+		printf x
+	} 2>/dev/null | LC_ALL=C awk -v BINMODE=3 '{ l = length($0) } END { print l - 1, NR }')
+	# A line longer than 64 KB is taken in pieces: it must not stop the log.
+	((n <= 1 && a > $2)) || LE=$(($3 - l))
+}
+
+lg_new_part() { # file start count : that part behind a marker
+	[[ $3 == 0 ]] && return 0
+	lg_mark "$NWN" "$NWM" t 0 ""
+	lg_range "$1" "$2" "$3"
+}
+
+lg_new_file() { # path : its new lines
+	local f=$1 ino="" off=0 fp="" i base=-1 st=0 live=1 q lastp=""
+	local -a sp=()
+	lg_stat "$f" || live=0
+	LE=0
+	if [[ -z $NWP ]]; then # the first time: from here on
+		: >"$TD/first.$NWN"
+		((live)) && lg_line_end "$f" 0 "$ST_S"
+	else
+		IFS=$US read -r ino off fp <<<"$NWP"
+		[[ $off =~ ^[0-9]{1,18}$ ]] || off=0
+		FP=""
+		((live && ST_S >= off)) && lg_print_of "$f" "$off"
+		if ((live && ST_S >= off)) && [[ $ST_I == "$ino" && $FP == "$fp" ]]; then
+			st=$off
+		else
+			# Rotated or emptied. A copy that is being compressed has a twin: one is enough.
+			lg_sibs "$f"
+			for ((i = 0; i < ${#SIB_P[@]}; i++)); do
+				q=${SIB_P[$i]%.*}
+				((SIB_C[i])) && [[ $q != "$f" && -e $q ]] && continue
+				sp+=("${SIB_P[$i]}")
+			done
+			for ((i = ${#sp[@]} - 1; i >= 0 && base < 0; i--)); do
+				if ((off == 0)); then
+					lg_stat "${sp[$i]}" && [[ $ST_I == "$ino" ]] && base=$i
+				else
+					lg_print_of "${sp[$i]}" "$off"
+					[[ $FP == "$fp" ]] && base=$i
+				fi
+			done
+			live=1
+			lg_stat "$f" || live=0
+			if ((base < 0 && live && off > 0 && ST_S >= off)); then
+				lg_print_of "$f" "$off"
+				[[ $FP == "$fp" ]] && st=$off base=-2 # the same text in a new file
+			fi
+			if ((base >= 0)); then
+				lg_new_part "${sp[$base]}" "$off" -
+				lastp=${sp[$base]}
+			elif ((base == -1 && off > 0)); then
+				: >"$TD/gap.$NWN" # what was unread of the old file is gone
+			fi
+			for ((i = (base < 0 ? 0 : base + 1); i < ${#sp[@]} && base != -2; i++)); do
+				# Nothing matched: what was written since the last check is new.
+				((base < 0)) && [[ $NF -nt ${sp[$i]} ]] && continue
+				lg_new_part "${sp[$i]}" 0 -
+				lastp=${sp[$i]}
+			done
+		fi
+		LE=$st
+		if ((live)); then
+			lg_line_end "$f" "$st" "$ST_S"
+			lg_new_part "$f" "$st" $((LE - st))
+		fi
+	fi
+	FP=""
+	if ((live)); then
+		ino=$ST_I
+		lg_print_of "$f" "$LE"
+		# Rotated or emptied while it was read: this count is not trusted.
+		if ! lg_stat "$f" || [[ $ST_I != "$ino" ]] || ((ST_S < LE)); then
+			: >"$TD/retry.$NWN"
+			return 0
+		fi
+	elif lg_stat "$f"; then
+		: >"$TD/retry.$NWN"
+		return 0
+	elif [[ -n $lastp ]]; then # no live file yet: the position is the end of the newest copy
+		LE=$(lg_range "$lastp" 0 - 2>/dev/null | wc -c)
+		LE=${LE//[!0-9]/}
+		lg_print_of "$lastp" "$LE"
+		lg_stat "$lastp"
+		ino=$ST_I
+	elif [[ -n $NWP ]]; then
+		return 0 # nothing there, nothing to move
+	fi
+	printf '%s%s%s%s%s\n' "$ino" "$US" "$LE" "$US" "$FP" >"$TD/p.$NWN"
+}
+
+lg_new_journal() { # kind unit : by cursor
+	local tf="$TD/c.$NWN" lv=""
+	local -a cmd=(journalctl --no-pager -q -o short-iso --show-cursor)
+	if [[ $1 == kernel ]]; then cmd+=(_TRANSPORT=kernel); elif [[ -n $2 ]]; then cmd+=(-u "$2"); fi
+	((F_FLOOR <= 7)) && cmd+=(-p "$F_FLOOR") lv=p
+	[[ $LG_ELEV == n ]] && cmd=(sudo -n "${cmd[@]}")
+	: >"$tf"
+	if [[ -z $NWP ]]; then
+		: >"$TD/first.$NWN"
+		"${cmd[@]}" -n 1 >"$tf.1" 2>"$tf.e"
+		[[ -s $tf.e ]] && : >"$TD/fail.$NWN"
+		LC_ALL=C awk '/^-- cursor: / { c = substr($0, 12) } END { print (c == "" ? "-" : c) }' "$tf.1" >"$tf"
+	else
+		[[ $NWP != - ]] && cmd+=(--after-cursor "$NWP")
+		lg_mark "$NWN" "$NWM" t 0 "$lv"
+		"${cmd[@]}" 2>"$tf.e" | LC_ALL=C awk -v f="$tf" '/^-- cursor: / { print substr($0, 12) >f; next } { print }'
+		[[ -s $tf.e ]] && : >"$TD/fail.$NWN"
+	fi
+	[[ -s $tf && ! -e $TD/fail.$NWN ]] && cat -- "$tf" >"$TD/p.$NWN"
+	return 0
+}
+
+lg_new_docker() { # container : by the time stamp of its last line and how many lines had it
+	local tf="$TD/d.$NWN" at n
+	if [[ -z $NWP ]]; then
+		: >"$TD/first.$NWN"
+		ut_tmo 60 dk logs --timestamps --tail 1 "$1" >"$tf" 2>&1 || {
+			: >"$TD/fail.$NWN"
+			return 0
+		}
+		LC_ALL=C awk '/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ { t = $1 } END { print (t == "" ? "-" : t " 1") }' "$tf" >"$TD/p.$NWN"
+		return 0
+	fi
+	read -r at n <<<"$NWP"
+	local -a cmd=(logs --timestamps)
+	[[ $at == - ]] || cmd+=(--since "$at")
+	lg_mark "$NWN" "$NWM" t 0 ""
+	{ ut_tmo 120 dk "${cmd[@]}" "$1" 2>&1 || : >"$TD/fail.$NWN"; } | LC_ALL=C awk -v at="$at" -v n="${n:-0}" -v f="$tf" '
+		!/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ { print; next }
+		at != "-" && $1 "" < at "" { next }
+		at != "-" && $1 == at && s < n { s++; next }
+		{ if ($1 == l) c++; else { l = $1; c = ($1 == at ? n + 1 : 1) }; print }
+		END { if (l != "") print l, c >f }'
+	[[ -s $tf && ! -e $TD/fail.$NWN ]] && cat -- "$tf" >"$TD/p.$NWN"
+	return 0
+}
+
+lg_new_dmesg() { # the ring buffer: by the time in front of its last line and how many had it
+	local at n b boot=-
+	[[ -r /proc/sys/kernel/random/boot_id ]] && read -r boot </proc/sys/kernel/random/boot_id
+	lg_cap dmesg lg_el dmesg -r >"$TD/k.$NWN" 2>/dev/null || {
+		: >"$TD/fail.$NWN"
+		return 0
+	}
+	read -r at n b <<<"$NWP"
+	[[ -z $at ]] && : >"$TD/first.$NWN"
+	lg_mark "$NWN" "$NWM" k 0 ""
+	[[ -n $at && $b != "$boot" ]] && at=0 n=0 # a restart: the times start over, everything is new
+	LC_ALL=C awk -v id="$boot" -v at="${at:-0}" -v n="${n:-0}" -v first="$((${#at} == 0))" -v f="$TD/p.$NWN" '
+		{
+			r[NR] = $0
+			x = $0
+			sub(/^<[0-9]+>/, "", x)
+			sub(/^\[ */, "", x)
+			sub(/\].*$/, "", x)
+			t[NR] = p = (x ~ /^[0-9]+\.[0-9]+$/ ? x : p)
+		}
+		END {
+			if (NR && t[NR] + 0 < at + 0) at = n = 0
+			for (i = 1; i <= NR; i++) {
+				if (!first && (t[i] + 0 > at + 0 || t[i] + 0 == at + 0 && ++s > n)) print r[i]
+				if (i > 1 && t[i] == t[i - 1]) c++
+				else c = 1
+			}
+			print (NR ? t[NR] : 0), c + 0, id >f
+		}' "$TD/k.$NWN"
+}
+
+lg_new_event() { # channel : by record number
+	local a last=0
+	# The newest record first: in a log that was cleared the numbers may start over.
+	nt_nopc wevtutil qe "$1" /f:RenderedXml /c:1 /rd:true >"$TD/e.$NWN" 2>/dev/null || {
+		: >"$TD/fail.$NWN"
+		return 0
+	}
+	a=$(LC_ALL=C awk 'match($0, /<EventRecordID>[0-9]+/) { print substr($0, RSTART + 15, RLENGTH - 15); exit }' "$TD/e.$NWN")
+	[[ $a =~ ^[0-9]{1,18}$ ]] || a=0
+	if [[ -z $NWP ]]; then
+		: >"$TD/first.$NWN"
+	else
+		[[ $NWP =~ ^[0-9]{1,18}$ ]] && ((NWP <= a)) && last=$NWP
+		# One block at most, the oldest first; the next check goes on from there.
+		((last > 0 && a - last > ${LOGS_EVENT_MAX:-5000})) && a=$((last + ${LOGS_EVENT_MAX:-5000}))
+		lg_mark "$NWN" "$NWM" w 0 ""
+		((a > last)) && nt_nopc wevtutil qe "$1" /f:RenderedXml /rd:true "/c:${LOGS_EVENT_MAX:-5000}" \
+			"/q:*[System[EventRecordID>$last and EventRecordID<=$a]]" 2>/dev/null
+	fi
+	printf '%s\n' "$a" >"$TD/p.$NWN"
+}
+
+lg_new() { # key ord name : lg_feed for the window "new"
+	local key=$1 id=${1#*:} NWN=$2 NWM=$3 NWP="" a TD=$NW_T
+	lg_pos_of "$key"
+	case $key in
+	file:*) lg_new_file "$id" ;;
+	journal:*) lg_new_journal journal "$id" ;;
+	kernel:) if [[ $KERN == journal ]]; then lg_new_journal kernel ""; else lg_new_dmesg; fi ;;
+	docker:*) lg_new_docker "$id" ;;
+	event:*) lg_new_event "$id" ;;
+	oslog:)
+		a=$((NOWL - TZOFF * 60 - 5)) # the log is written with a short delay
+		if [[ $NWP =~ ^[0-9]{1,12}$ ]]; then
+			lg_mark "$NWN" "$NWM" t 0 ""
+			ut_tmo 180 log show --style compact --start "@$NWP" --end "@$a" || {
+				: >"$TD/fail.$NWN"
+				return 0
+			}
+		else
+			: >"$TD/first.$NWN"
+		fi
+		printf '%s\n' "$a" >"$TD/p.$NWN"
+		;;
+	esac
+	return 0
+}
 
 lg_feed() { # key ord name : one source's lines behind a marker (find / count / export)
-	local key=$1 n=$2 nm=$3 kind=${1%%:*} id=${1#*:} i e1 e2 force="" q="" lv=""
+	local key=$1 n=$2 nm=$3 kind=${1%%:*} id=${1#*:} i e1 e2 force="" q="" lv="" md=t
 	local -a cmd
+	if ((F_NEW)); then
+		lg_new "$key" "$n" "$nm"
+		return
+	fi
 	e1=$((F_SINCE - TZOFF * 60)) e2=$((F_UNTIL - TZOFF * 60))
 	case $kind in
 	file)
@@ -1215,16 +1989,25 @@ lg_feed() { # key ord name : one source's lines behind a marker (find / count / 
 			lg_rd "$id" cat -- "$id"
 		fi
 		;;
-	journal)
+	journal | kernel)
+		if [[ $kind == kernel && $KERN == dmesg ]]; then
+			lg_mark "$n" "$nm" k 0 ""
+			lg_cap dmesg lg_el dmesg -r
+			return 0
+		fi
+		# Lines around a match need every level, so its JSON with the level of each.
+		((F_CTX && F_FLOOR <= 7)) && md=j
 		cmd=(journalctl --no-pager -q -o short-iso)
+		[[ $md == j ]] && cmd=(journalctl --no-pager -q -o json)
 		[[ -n $id ]] && cmd+=(-u "$id")
+		[[ $kind == kernel ]] && cmd+=(_TRANSPORT=kernel)
 		((F_SINCE > 0)) && cmd+=(--since "@$e1")
 		((F_UNTIL > 0)) && cmd+=(--until "@$e2")
-		if ((F_FLOOR <= 7)); then
+		if ((F_FLOOR <= 7)) && [[ $md == t ]]; then
 			cmd+=(-p "$F_FLOOR")
 			force=p
 		fi
-		lg_mark "$n" "$nm" t 0 "$force"
+		lg_mark "$n" "$nm" "$md" 0 "$force"
 		if [[ $LG_ELEV == n ]]; then
 			lg_cap journal-find sudo -n "${cmd[@]}"
 		else
@@ -1245,7 +2028,7 @@ lg_feed() { # key ord name : one source's lines behind a marker (find / count / 
 		3) lv="(Level=1 or Level=2)" ;;
 		4) lv="(Level=1 or Level=2 or Level=3)" ;;
 		esac
-		[[ -n $lv ]] && q="${q:+$q and }$lv"
+		[[ -n $lv ]] && ((! F_CTX)) && q="${q:+$q and }$lv"
 		[[ -n ${EV_AFTER:-} ]] && q="${q:+$q and }EventRecordID>$EV_AFTER" # follow_events: only what is new
 		[[ -n ${EV_BEFORE:-} ]] && q="${q:+$q and }EventRecordID<$EV_BEFORE"
 		cmd=(wevtutil qe "$id" /f:RenderedXml "/c:${LOGS_EVENT_MAX:-5000}" "/rd:${EV_NEWEST:-true}")
@@ -1258,7 +2041,7 @@ lg_feed() { # key ord name : one source's lines behind a marker (find / count / 
 		i=60
 		((F_SINCE > 0)) && i=$(((NOWL - F_SINCE) / 60 + 1))
 		cmd=(log show --style compact --last "${i}m")
-		if ((F_FLOOR <= 3)); then
+		if ((F_FLOOR <= 3 && ! F_CTX)); then
 			cmd+=(--predicate 'messageType == error OR messageType == fault')
 			force=p
 		fi
@@ -1273,10 +2056,11 @@ lg_find_run() { # op out sum : FS_KEYS / FS_NAMES through the parser with the F_
 	local op=$1 out=$2 sum=$3 i multi=0
 	((${#FS_KEYS[@]} > 1)) && multi=1
 	LG_NONCE="$RANDOM$RANDOM$RANDOM"
+	for i in "${FS_KEYS[@]}"; do [[ $i == kernel: ]] && lg_kern; done
 	{
 		for ((i = 0; i < ${#FS_KEYS[@]}; i++)); do lg_feed "${FS_KEYS[$i]}" "$i" "${FS_NAMES[$i]}"; done
-	} 2>/dev/null | LG_NONCE=$LG_NONCE LG_PAT=$F_PAT LG_MAP="" LC_ALL=C awk -v op="$op" -v now="$NOWL" -v tzm="$TZOFF" \
-		-v cy="$CY" -v cm="$CM" -v cd="$CD" -v since="$F_SINCE" -v until="$F_UNTIL" -v floor="$F_FLOOR" \
+	} 2>/dev/null | LG_NONCE=$LG_NONCE LG_PAT=$F_PAT LG_SHOW=$F_SHOW LG_MAP="" LC_ALL=C awk -v op="$op" -v now="$NOWL" -v tzm="$TZOFF" \
+		-v jf="$F_JSON" -v ctx="$F_CTX" -v tkey="$F_SORT" -v boot="$BOOT" -v kidx="" -v bn="${F_BN:-0}" -v bw="${F_BW:-0}" -v cy="$CY" -v cm="$CM" -v cd="$CD" -v since="$F_SINCE" -v until="$F_UNTIL" -v floor="$F_FLOOR" \
 		-v re="$F_RE" -v ci="$F_CI" -v multi="$multi" -v sum="$sum" -v ridf="${LG_RIDF:-}" "$LG_AWK" >"$out"
 }
 
@@ -1292,6 +2076,7 @@ lg_keys_split() { # "k1;k2" -> FS_KEYS and FS_NAMES (a short name per key)
 		file:*) FS_NAMES+=("${k##*/}") ;;
 		journal:) FS_NAMES+=("journal") ;;
 		oslog:) FS_NAMES+=("unified log") ;;
+		kernel:) FS_NAMES+=("kernel") ;;
 		*) FS_NAMES+=("${k#*:}") ;;
 		esac
 	done
@@ -1301,6 +2086,7 @@ lg_key_usable() { # key : 0 when its lines can be fetched here and now
 	case $1 in
 	file:*) [[ -r ${1#file:} ]] || { [[ $LG_ELEV == n ]] && sudo -n true 2>/dev/null; } ;;
 	journal:*) lg_has journalctl ;;
+	kernel:) lg_has dmesg || lg_has journalctl ;;
 	docker:*) lg_has docker ;;
 	event:*) lg_has wevtutil ;;
 	oslog:) lg_has log ;;
@@ -1309,17 +2095,132 @@ lg_key_usable() { # key : 0 when its lines can be fetched here and now
 }
 
 lg_mode_set() { # saved-search mode -> F_RE / F_CI
-	F_RE=0 F_CI=1
-	case $1 in regex*) F_RE=1 ;; esac
+	F_RE=0 F_CI=1 F_JSON=0
+	case $1 in regex*) F_RE=1 ;; json*) F_JSON=1 ;; esac
 	case $1 in *-cs) F_CI=0 ;; esac
 }
 
-# --check [NAME]: count the saved searches without a terminal. One line each:
+lg_q_set() { # saved-search index : its filters -> F_*, FS_*; 1 when the window is bad
+	lg_f_reset
+	if [[ ${Q_WIN[$1]} == new ]]; then
+		F_NEW=1
+	else
+		lg_window "${Q_WIN[$1]}" || return 1
+		F_SINCE=$W_SINCE F_UNTIL=$W_UNTIL
+	fi
+	lg_floor "${Q_SEV[$1]}" || return 1
+	F_FLOOR=$FL
+	F_PAT=${Q_PAT[$1]}
+	lg_mode_set "${Q_MODE[$1]}"
+	lg_keys_split "${Q_SRC[$1]}"
+}
+
+lg_new_open() { # search name : its positions, and a folder for the new ones
+	lg_pos_load "$1"
+	NW_T=""
+	lg_tmpdir || return 1
+	NW_T=$TMPJ
+}
+
+lg_new_close() {
+	local TD=$NW_T
+	[[ -n $TD ]] && rm -rf -- "${TD:?}" 2>/dev/null
+	NW_T="" F_NEW=0
+}
+
+lg_q_count() { # the search of lg_q_set -> QCNT ("" = failed); QFIRST 1 = every source is seen for the first time; QNOTE
+	local und ns i try f=0 n=0 TD=$NW_T
+	QCNT="" QFIRST=0 QNOTE=""
+	for try in 1 2 3; do
+		if ((F_NEW)); then # each try has its own folder
+			NW_T="$TD/$try"
+			mkdir -- "$TD/$try" 2>/dev/null || return 1
+		fi
+		read -r QCNT und ns <<EOF
+$(lg_find_run count /dev/stdout "")
+EOF
+		((F_NEW)) || break
+		# A log was rotated while it was read: count again, nothing was kept yet.
+		f=0
+		for i in "$NW_T"/retry.*; do [[ -e $i ]] && f=1; done
+		((f)) || break
+	done
+	case $QCNT in "" | *[!0-9]*) QCNT="" ;; esac
+	((F_NEW)) || return 0
+	((f)) && QCNT="" QNOTE="a log keeps changing while it is read"
+	for ((i = 0; i < ${#FS_KEYS[@]}; i++)); do
+		[[ -e $NW_T/first.$i ]] && n=$((n + 1))
+		[[ -e $NW_T/gap.$i ]] && QNOTE+="${QNOTE:+; }${FS_NAMES[$i]} was emptied or its old copy is gone, unread lines may be lost"
+		[[ -e $NW_T/fail.$i ]] && QNOTE+="${QNOTE:+; }${FS_NAMES[$i]} could not be read"
+	done
+	((n == ${#FS_KEYS[@]})) && QFIRST=1
+	return 0
+}
+
+# Tell the channel of a search. In the quiet time after an alert, or when the
+# sending failed, the matches of a "new" search are kept (NW_HELD) and told with
+# the next alert. The lines themselves are never sent: they can hold secrets.
+lg_alert() { # saved-search index count over(0/1) -> QALERT, what to say about it
+	local q=$1 n=$2 ch=${CK_CH:-${Q_CH[$1]}} qm=$((10#${Q_QM[$1]:-0})) rc=1 tot=$2 b
+	QALERT="" UT_AT=0
+	[[ -n $ch ]] || return 0
+	[[ ${Q_WIN[$q]} == new ]] && tot=$((n + NW_HELD))
+	(($3 || tot > n)) || return 0
+	if [[ -n ${GATE:-} ]] || lg_mode_on; then
+		QALERT="dry run or read-only, not sent to $ch"
+		return 0
+	fi
+	declare -F ut_now >/dev/null && ut_now
+	NT_ERR="needs lib/notify.sh from the toolbox"
+	if ((qm > 0 && UT_AT >= NW_AT && UT_AT - NW_AT < qm * 60)); then
+		rc=3
+	elif [[ -n ${_NOTIFY_LIB_LOADED:-} ]]; then
+		b="$tot matches in ${Q_WIN[$q]} (threshold ${Q_THR[$q]})"
+		[[ ${Q_WIN[$q]} == new ]] && b="$tot new matches (threshold ${Q_THR[$q]})"
+		((tot > n)) && b+=", $NW_HELD of them from earlier checks"
+		b+=$'\n'"in: ${Q_SRC[$q]//;/, }"$'\n'"See them: logs, sheet SEARCHES, Enter on ${Q_NAME[$q]}"
+		nt_init "$SCRIPT_DIR/../.."
+		if nt_load; then
+			nt_send "$ch" "${HOSTNAME:-host}: logs: ${Q_NAME[$q]}" "$b" warn
+			rc=$?
+		fi
+	fi
+	NW_HELD=$tot
+	case $rc in
+	0)
+		NW_AT=$UT_AT NW_HELD=0
+		QALERT="sent to $ch"
+		;;
+	3) QALERT="held back for $ch (quiet time)" ;;
+	*) QALERT="not sent to $ch: $NT_ERR" ;;
+	esac
+}
+
+lg_mode_on() { # 0 in a dry run or in read-only mode: nothing is written then
+	local v
+	[[ -n ${GATE:-} ]] && return 0
+	for v in "${TOOLBOX_DRY:-}" "${TOOLBOX_READONLY:-}"; do
+		case $v in "" | 0 | no | off | false) ;; *) return 0 ;; esac
+	done
+	return 1
+}
+
+lg_say_q() { # level name text : a line of the plain form (only problems with --quiet) and a finding
+	((CK_JSON)) || { ((CK_QUIET)) && [[ $1 == ok ]]; } || printf '%s: %s\n' "$2" "$3"
+	ck_add "$1" "$2" "$3"
+}
+
+# --check [NAME…] [--quiet] [--json] [--notify CHANNEL]: count the saved searches
+# without a terminal. One line each:
 #   NAME: N matches in WINDOW (threshold T) ok|OVER
 # Exit 1 when a count is over its threshold; else 2 for an unknown name or a
-# bad line, 3 when a search had no usable source, 0 when all is well.
-lg_check() { # [name] -> the exit status
-	local want=${1:-} i k rc=0 over=0 bad=0 nosrc=0 hit=0 cnt und ns ok
+# bad line, 3 when a search could not be counted, 0 when all is well (older than
+# the codes of lib/check.sh, and scripts use them).
+lg_check() { # args -> the exit status
+	local i k o over=0 bad=0 nosrc=0 hit=0 ok w LOCK=""
+	ck_begin logs "$@" || return 2
+	# cron starts with a short PATH; docker and dmesg often live outside it.
+	PATH="$PATH:/usr/local/bin:/usr/sbin:/sbin"
 	lg_bk
 	load_searches
 	if ((${#Q_NAME[@]} == 0)); then
@@ -1328,46 +2229,74 @@ lg_check() { # [name] -> the exit status
 	fi
 	lg_now
 	for ((i = 0; i < ${#Q_NAME[@]}; i++)); do
-		[[ -n $want && ${Q_NAME[$i]} != "$want" ]] && continue
+		ck_want "${Q_NAME[$i]}" || continue
 		hit=1
 		if [[ -n ${Q_BAD[$i]} ]]; then
-			printf '%s: bad line, not run (%s)\n' "${Q_NAME[$i]}" "${Q_BAD[$i]}"
+			lg_say_q unknown "${Q_NAME[$i]}" "bad line, not run (${Q_BAD[$i]})"
 			bad=1
 			continue
 		fi
-		lg_window "${Q_WIN[$i]}" || {
-			printf '%s: bad window\n' "${Q_NAME[$i]}"
+		lg_q_set "$i" || {
+			lg_say_q unknown "${Q_NAME[$i]}" "bad window"
 			bad=1
 			continue
 		}
-		F_SINCE=$W_SINCE F_UNTIL=$W_UNTIL
-		lg_floor "${Q_SEV[$i]}"
-		F_FLOOR=$FL
-		F_PAT=${Q_PAT[$i]}
-		lg_mode_set "${Q_MODE[$i]}"
-		lg_keys_split "${Q_SRC[$i]}"
 		ok=0
 		for k in "${FS_KEYS[@]}"; do lg_key_usable "$k" && ok=1; done
-		if ((! ok)); then
-			printf '%s: no usable source (%s)\n' "${Q_NAME[$i]}" "${Q_SRC[$i]}"
+		if ((! ok)) && { ((! F_NEW)) || [[ ${Q_SRC[$i]} != *file:* ]]; }; then
+			lg_say_q unknown "${Q_NAME[$i]}" "no usable source (${Q_SRC[$i]})"
 			nosrc=1
 			continue
 		fi
-		cnt=0 und=0 ns=0
-		read -r cnt und ns <<EOF
-$(lg_find_run count /dev/stdout "")
-EOF
-		case $cnt in "" | *[!0-9]*) cnt=0 ;; esac
-		if ((cnt > Q_THR[i])); then
-			over=1
-			printf '%s: %s matches in %s (threshold %s) OVER\n' "${Q_NAME[$i]}" "$cnt" "${Q_WIN[$i]}" "${Q_THR[$i]}"
-		else
-			printf '%s: %s matches in %s (threshold %s) ok\n' "${Q_NAME[$i]}" "$cnt" "${Q_WIN[$i]}" "${Q_THR[$i]}"
+		LOCK="" NW_AT=0 NW_HELD=0 NW_T=""
+		if ((F_NEW)) || [[ -n ${CK_CH:-${Q_CH[$i]}} ]]; then
+			lg_pos_lock "${Q_NAME[$i]}" || {
+				lg_say_q unknown "${Q_NAME[$i]}" "not checked: another check of it is running, or $STATE_DIR cannot be written"
+				nosrc=1
+				continue
+			}
+			lg_new_open "${Q_NAME[$i]}"
 		fi
+		k=$NW_T
+		lg_q_count
+		if [[ -z $QCNT ]]; then
+			lg_say_q unknown "${Q_NAME[$i]}" "could not be counted${QNOTE:+ ($QNOTE)}"
+			nosrc=1
+		else
+			o=0
+			((QCNT > Q_THR[i])) && o=1 over=1
+			w="$QCNT matches in ${Q_WIN[$i]}"
+			((F_NEW)) && w="$QCNT new matches"
+			((QFIRST)) && w="first check, counting from now on"
+			w+=" (threshold ${Q_THR[$i]}) "
+			if ((o)); then w+=OVER; else w+=ok; fi
+			lg_alert "$i" "$QCNT" "$o"
+			w+="${QNOTE:+ · $QNOTE}${QALERT:+ · $QALERT}"
+			if [[ -n $k ]] && ! lg_mode_on && ! lg_pos_save "${Q_NAME[$i]}"; then
+				w+=" · the position could not be saved in $STATE_DIR"
+				nosrc=1
+			fi
+			if ((o)); then
+				lg_say_q warn "${Q_NAME[$i]}" "$w"
+			elif [[ $QNOTE == *"could not be read"* ]]; then
+				lg_say_q unknown "${Q_NAME[$i]}" "$w"
+				nosrc=1
+			else
+				lg_say_q ok "${Q_NAME[$i]}" "$w"
+			fi
+		fi
+		NW_T=$k
+		lg_new_close
+		[[ -n $LOCK ]] && ut_unlock "$LOCK"
 	done
-	if ((! hit)); then
-		printf 'logs: no saved search named "%s" in %s\n' "$want" "$SEARCH_FILE" >&2
-		return 2
+	for ((i = 0; i < ${#CK_ONLY[@]}; i++)); do
+		((CK_HIT[i] || (hit && ${#CK_ONLY[@]} == 1))) && continue
+		printf 'logs: no saved search named "%s" in %s\n' "${CK_ONLY[$i]}" "$SEARCH_FILE" >&2
+		bad=1
+	done
+	if ((CK_JSON)); then
+		CK_CH=""
+		ck_end
 	fi
 	((over)) && return 1
 	((bad)) && return 2
@@ -1384,7 +2313,10 @@ EOF
 #   m|name                 the macOS unified log
 #   o|i1 i2 …              source indices by size, largest first
 #   g|conf|patterns|freq|rotate|compress|size|maxage|dateext   logrotate stanza
-#   u|usage|SystemMaxUse|SystemKeepFree|MaxRetentionSec|Storage   journald
+#   k|journal or dmesg|ok/denied     the kernel log
+#   c|name|cron expression           a scheduled saved search
+#   v|name|state|config file|targets|last error   a log shipper
+#   u|usage|SystemMaxUse|SystemKeepFree|MaxRetentionSec|Storage|ForwardToSyslog   journald
 #   b|backend|now|tz|journal state|journal note|docker state
 CHANNELS=()
 lg_channels() { # -> CHANNELS (Windows event log channels to list)
@@ -1570,7 +2502,7 @@ lg_lr_scan() { # logrotate.conf and the stanza files it includes
 
 lg_jconf() { # journald.conf and its drop-ins (the last value wins) -> JC_*
 	local f line k v
-	JC_MU="" JC_KF="" JC_RET="" JC_ST=""
+	JC_MU="" JC_KF="" JC_RET="" JC_ST="" JC_FW=""
 	for f in ${LOGS_JOURNALD_CONF:-/etc/systemd/journald.conf /usr/lib/systemd/journald.conf.d/*.conf /etc/systemd/journald.conf.d/*.conf}; do
 		[[ -r $f ]] || continue
 		while IFS= read -r line || [[ -n $line ]]; do
@@ -1584,9 +2516,180 @@ lg_jconf() { # journald.conf and its drop-ins (the last value wins) -> JC_*
 			SystemKeepFree) JC_KF=$v ;;
 			MaxRetentionSec) JC_RET=$v ;;
 			Storage) JC_ST=$v ;;
+			ForwardToSyslog) JC_FW=$v ;;
 			esac
 		done <"$f"
 	done
+}
+
+# --- Log shippers (read only) ----------------------------------------------------
+# Where the logs of this machine are sent: the targets of a shipper's config on
+# stdin, one "target" per line. k = rsyslog | syslog-ng | url (promtail, alloy,
+# vector, filebeat: YAML, TOML or River, by key) | fluent-bit. Comments are
+# skipped; a user and password or a query in a URL never leave this awk.
+IFS= read -r -d '' LG_SHIP_AWK <<'AWK'
+function val(s, k) { # k="v" or k(v) in s
+	if (!match(s, k "[ \t]*[=(][ \t]*\"?[^\" \t);]+")) return ""
+	s = substr(s, RSTART, RLENGTH)
+	sub("^" k "[ \t]*[=(][ \t]*\"?", "", s)
+	return s
+}
+function put(t) {
+	gsub(/[]["\047,]/, "", t) # "]" first: busybox knows no escape in a set
+	sub(/^[ \t]+/, "", t)
+	sub(/[ \t]+$/, "", t)
+	if (match(t, /:\/\/[^\/@]*@/)) t = substr(t, 1, RSTART + 2) substr(t, RSTART + RLENGTH)
+	sub(/^[^ \/@]*@/, "", t)
+	sub(/[?#].*$/, "", t)
+	gsub(/[\001-\037\177|]/, "?", t)
+	if (t != "" && !(t in had)) { had[t] = 1; print substr(t, 1, 120) }
+}
+function action(s,    t, p) { # rsyslog action(type="omfwd" …)
+	t = val(s, "type")
+	p = val(s, "port")
+	if (t == "omfwd" || t == "omrelp") put(val(s, "target") (p != "" ? ":" p : "") " " (t == "omrelp" ? "relp" : (tolower(val(s, "protocol")) == "tcp" ? "tcp" : "udp")))
+	else if (t == "omelasticsearch" || t == "omhttp") put(val(s, "server") " " substr(t, 3))
+	else if (t == "omkafka") put(val(s, "broker") " kafka")
+}
+function flushout() {
+	if (nm != "" && nm !~ /^(null|stdout|file|counter)$/) put(nm (host != "" ? " " host (port != "" ? ":" port : "") : ""))
+	nm = host = port = ""
+}
+{ sub(/\r$/, "") }
+k != "syslog-ng" && /^[ \t]*[#;]/ { next }
+k == "rsyslog" {
+	l = $0
+	sub(/[ \t]#.*$/, "", l)
+	if (acc != "" || l ~ /action[ \t]*\(/) {
+		acc = acc " " l
+		if (index(l, ")")) { action(acc); acc = "" }
+		next
+	}
+	if (match(l, /(^|[ \t-])@@?[^ \t;]+/)) {
+		t = substr(l, RSTART, RLENGTH)
+		sub(/^[ \t-]/, "", t)
+		p = (t ~ /^@@/ ? "tcp" : "udp")
+		sub(/^@@?(\([^)]*\))?/, "", t)
+		put(t " " p)
+	}
+	next
+}
+k == "syslog-ng" {
+	l = $0
+	sub(/#.*$/, "", l)
+	all = all " " l
+	next
+}
+k == "fluent-bit" {
+	l = $0
+	if (l ~ /^\[/) { flushout(); sec = (tolower(l) ~ /^\[output\]/) }
+	else if (l ~ /^[a-z]/ || l ~ /^ *(inputs|filters|outputs):/) { flushout(); sec = (l ~ /outputs:/) ; if (l ~ /outputs:/) next }
+	if (!sec) next
+	gsub(/[:"]/, " ", l)
+	sub(/^[ \t]*-?[ \t]*/, "", l)
+	split(l, w, /[ \t]+/)
+	w[1] = tolower(w[1])
+	if (w[1] == "name") { if (nm != "") flushout(); nm = w[2] }
+	else if (w[1] == "host") host = w[2]
+	else if (w[1] == "port") port = w[2]
+	next
+}
+{ # keys that hold an address; only below "outputs", "sinks" or "clients" where a format has sources too
+	l = $0
+	if (l ~ /^\[/) toml = 1
+	if (l ~ /^\[/ || (!toml && l ~ /^[A-Za-z_]/)) {
+		top = l
+		want = (l ~ /^(output\.|output:|clients:|sinks:|\[sinks\.|loki\.write|otelcol\.exporter|prometheus\.remote)/)
+		if (l ~ /^(server|positions|scrape_configs|sources|transforms|filebeat|setup|\[sources|\[transforms|loki\.source|local\.)/) want = 0
+		list = 0
+	}
+	if (!want) next
+	if (list && l ~ /^[ \t]*-/) { t = l; sub(/^[ \t]*-[ \t]*/, "", t); if (t !~ /^[a-z_]+:/) { put(t); next } }
+	list = 0
+	if (match(l, /(^|[ \t{.-])"?(url|endpoint|endpoints|address|hosts|uri|bootstrap_servers)"?[ \t]*[:=]/)) {
+		t = substr(l, RSTART + RLENGTH)
+		if (t ~ /^[ \t]*\[?[ \t]*$/) { list = 1; next }
+		sub(/[ \t]#.*$/, "", t)
+		n = split(t, w, ",")
+		for (i = 1; i <= n; i++) put(w[i])
+	}
+}
+END {
+	if (k == "fluent-bit") flushout()
+	if (k != "syslog-ng") exit
+	n = split(all, d, /destination[ \t]+/)
+	for (i = 2; i <= n; i++) {
+		s = d[i]
+		sub(/}[ \t]*;.*$/, "}", s)
+		while (match(s, /(network|syslog|tcp6?|udp6?)[ \t]*\([ \t]*"[^"]+"/)) {
+			t = substr(s, RSTART, RLENGTH)
+			s = substr(s, RSTART + RLENGTH)
+			p = t
+			sub(/[ \t]*\(.*$/, "", p)
+			sub(/^[^"]*"/, "", t)
+			if (p !~ /^(tcp|udp)/) p = (val(s, "transport") != "" ? val(s, "transport") : "tcp")
+			put(t (val(s, "port") != "" ? ":" val(s, "port") : "") " " p)
+		}
+		while (match(s, /url[ \t]*\([ \t]*"[^"]+"/)) {
+			t = substr(s, RSTART, RLENGTH)
+			s = substr(s, RSTART + RLENGTH)
+			sub(/^[^"]*"/, "", t)
+			put(t)
+		}
+	}
+}
+AWK
+
+lg_ship_one() { # name parser conf-glob… : its v line, when it is installed
+	local n=$1 k=$2 f conf="" st=stopped tg="" err="" l
+	local -a fs=()
+	shift 2
+	for f in "$@"; do
+		f=${LOGS_SHIP_ROOT:-}$f
+		[[ -f $f ]] || continue
+		fs+=("$f")
+		[[ -n $conf ]] || conf=$f
+	done
+	case $SHIP_PS in *" $n "*) st=running ;; esac
+	[[ -n $conf || $st == running ]] || return 0
+	if ((${#fs[@]})); then
+		while IFS= read -r l; do tg+="${tg:+$PS}$l"; done < <(
+			for f in "${fs[@]}"; do [[ -r $f ]] && cat -- "$f" && printf '\n'; done | LC_ALL=C awk -v k="$k" "$LG_SHIP_AWK"
+		)
+		for f in "${fs[@]}"; do [[ -r $f ]] || tg+="${tg:+$PS}(${f##*/}: no access)"; done
+	fi
+	# Its last warning or error of the week.
+	if [[ $KERN == journal ]]; then
+		err=$(lg_cap "ship-err-$n" lg_el journalctl --no-pager -q -u "$n" -p warning --since "7 days ago" -n 1 -o short-iso 2>/dev/null)
+	else
+		for f in /var/log/syslog /var/log/messages; do
+			f=${LOGS_SHIP_ROOT:-}$f
+			[[ -r $f ]] || continue
+			err=$(tail -c 262144 "$f" | LC_ALL=C grep -E " ${n}d?(\\[[0-9]+\\])?: " | LC_ALL=C grep -iE 'error|fail|suspend|cannot|could not|refused|timeout' | tail -n 1)
+			break
+		done
+	fi
+	err=${err##*$'\n'}
+	err=${err//[[:cntrl:]]/?}
+	printf 'v%s%s%s%s%s%s%s%s%s%s\n' "$US" "$n" "$US" "$st" "$US" "$conf" "$US" "$tg" "$US" "${err:0:300}"
+}
+
+ship_scan() { # v lines of every shipper
+	local a
+	SHIP_PS=" "
+	while read -r a _; do
+		a=${a##*/}
+		a=${a%:}
+		[[ $a == rsyslogd ]] && a=rsyslog
+		SHIP_PS+="$a "
+	done < <(lg_cap ship-ps ps -A -o args= 2>/dev/null || ps -o args 2>/dev/null)
+	lg_ship_one rsyslog rsyslog /etc/rsyslog.conf /etc/rsyslog.d/*.conf
+	lg_ship_one syslog-ng syslog-ng /etc/syslog-ng/syslog-ng.conf /etc/syslog-ng/conf.d/*.conf
+	lg_ship_one promtail url /etc/promtail/config.yml /etc/promtail/config.yaml /etc/promtail/promtail.yaml /etc/promtail/promtail-config.yaml
+	lg_ship_one alloy url /etc/alloy/config.alloy
+	lg_ship_one vector url /etc/vector/vector.yaml /etc/vector/vector.toml
+	lg_ship_one fluent-bit fluent-bit /etc/fluent-bit/fluent-bit.conf /etc/fluent-bit/fluent-bit.yaml
+	lg_ship_one filebeat url /etc/filebeat/filebeat.yml
 }
 
 lg_iso_local() { # 2026-12-11T06:05:37.21Z (UTC) -> IL, local wall-clock seconds (0 when not a stamp)
@@ -1631,6 +2734,25 @@ scan_job() {
 			n=$((n + 1))
 		done
 	fi
+	# The kernel log, the schedules of saved searches, the log shippers.
+	lg_kern
+	if [[ $BK == linux && $KERN == dmesg ]] && lg_has dmesg; then
+		if lg_cap dmesg lg_el dmesg -r >/dev/null 2>&1; then a=ok; else a=denied; fi
+		printf 'k%sdmesg%s%s\n' "$US" "$US" "$a" >"$T/kern"
+	elif [[ $BK == linux && $KERN == journal ]]; then
+		printf 'k%sjournal%sok\n' "$US" "$US" >"$T/kern"
+	fi
+	if [[ -s $SEARCH_FILE ]] && declare -F sc_backend >/dev/null; then
+		sc_backend
+		if [[ $SC_BE == schtasks ]]; then
+			lg_cap schtasks nt_nopc schtasks.exe /Query /FO CSV /NH 2>/dev/null |
+				LC_ALL=C awk -F '"' '$2 ~ /^\\cli-toolbox-logs-/ { print "c\037" substr($2, 19) "\037on" }' >"$T/sched" &
+		elif [[ $SC_BE == crontab ]]; then
+			lg_cap crontab crontab -l 2>/dev/null | LC_ALL=C awk '/^[^#].* # cli-toolbox-logs-[A-Za-z0-9._-]+$/ {
+				print "c\037" substr($NF, 18) "\037" ($1 ~ /^@/ ? $1 : $1 " " $2 " " $3 " " $4 " " $5) }' >"$T/sched" &
+		fi
+	fi
+	[[ $BK == windows ]] || ship_scan >"$T/ship" 2>/dev/null &
 	lg_ls_roots | LC_ALL=C awk -v cy="$CY" -v cm="$CM" -v cd="$CD" -v only="" "$LG_LS_AWK" | LC_ALL=C sort >"$T/src"
 	wait
 
@@ -1702,6 +2824,12 @@ scan_job() {
 		jst=empty
 		[[ -s $T/jue ]] && IFS= read -r jnote <"$T/jue"
 		jnote=${jnote//$US/ }
+	fi
+
+	# The kernel log, and an audit log this user cannot even list.
+	[[ -s $T/kern ]] && cat "$T/kern" >>"$T/src"
+	if [[ $BK == linux && -z ${LOGS_DIRS+x} && -d /var/log/audit && ! -x /var/log/audit ]] && ((! SUDO_SCAN)); then
+		printf 'f%s1%s/var/log/audit/audit.log%s0%sdir%s/var/log%s%s0%s0%s%s0%s0\n' "$US" "$US" "$US" "$US" "$US" "$US" "$US" "$US" "$US" "$US" "$US" "$US" >>"$T/src"
 	fi
 
 	# docker: one source per container.
@@ -1787,12 +2915,13 @@ scan_job() {
 		}' "$T/src" | LC_ALL=C sort -k1,1nr -k2,2n >"$T/ord"
 	line=""
 	while read -r a b; do line+="$b "; done <"$T/ord"
+	cat "$T/sched" "$T/ship" 2>/dev/null
 	printf 'o%s%s\n' "$US" "$line"
 	if [[ $BK != windows ]]; then
 		lg_lr_scan
 		if [[ $jst == ok ]]; then
 			lg_jconf
-			printf 'u%s%s%s%s%s%s%s%s%s%s\n' "$US" "$use" "$US" "$JC_MU" "$US" "$JC_KF" "$US" "$JC_RET" "$US" "$JC_ST"
+			printf 'u%s%s%s%s%s%s%s%s%s%s%s%s\n' "$US" "$use" "$US" "$JC_MU" "$US" "$JC_KF" "$US" "$JC_RET" "$US" "$JC_ST" "$US" "$JC_FW"
 		fi
 	fi
 	printf 'b%s%s%s%s%s%s%s%s%s%s%s%s\n' "$US" "$BK" "$US" "$NOWL" "$US" "$TZOFF" "$US" "$jst" "$US" "$jnote" "$US" "$dst"
@@ -1806,6 +2935,7 @@ src_add() { # kind id name : a new source at index NSRC with empty fields
 	S_ORG[n]="" S_ROOT[n]="" S_LABEL[n]="" S_BY[n]=-1 S_MT[n]=0 S_MTS[n]="" S_RN[n]=0 S_RBY[n]=0 S_ROT[n]=""
 	S_RD[n]=1 S_ST[n]="" S_P1[n]="" S_P2[n]="" S_P3[n]="" S_P4[n]="" S_P5[n]="" S_LR[n]=""
 	S_E1[n]="" S_W1[n]="" S_E24[n]="" S_W24[n]="" S_EFL[n]="" S_LN[n]="" S_L24[n]="" S_HE[n]="" S_HW[n]=""
+	S_ML[n]="" S_ME[n]="" S_SP[n]="" S_JK[n]=""
 	NSRC=$((n + 1))
 }
 
@@ -1814,7 +2944,9 @@ scan_apply() { # stdin: scan_job output -> S_*, G_*, J_*; 1 when the job said no
 	S_KIND=() S_ID=() S_NAME=() S_KEY=() S_ORG=() S_ROOT=() S_LABEL=() S_BY=() S_MT=() S_MTS=()
 	S_RN=() S_RBY=() S_ROT=() S_RD=() S_ST=() S_P1=() S_P2=() S_P3=() S_P4=() S_P5=() S_LR=()
 	S_E1=() S_W1=() S_E24=() S_W24=() S_EFL=() S_LN=() S_L24=() S_HE=() S_HW=()
+	S_ML=() S_ME=() S_SP=() S_JK=()
 	SP_ORD=() NSRC=0
+	C_NAME=() C_EXPR=() V_NAME=() V_ST=() V_CONF=() V_TGT=() V_ERR=() J_FWD=""
 	G_FILE=() G_PATS=() G_FREQ=() G_ROT=() G_COMP=() G_SIZE=() G_AGE=() G_DEXT=()
 	J_STATE=none J_NOTE="" J_USE=-1 J_MAXUSE="" J_KEEP="" J_RET="" J_STORE="" D_STATE=none
 	while IFS=$US read -r tag a b c d e f g h i j k l; do
@@ -1859,6 +2991,14 @@ scan_apply() { # stdin: scan_job output -> S_*, G_*, J_*; 1 when the job said no
 			[[ $h == ok ]] || S_RD[n]=0
 			;;
 		m) src_add oslog "" "$a" ;;
+		k)
+			n=$NSRC
+			src_add kernel "" "kernel log"
+			S_P1[n]=$a
+			[[ $b == ok ]] || S_RD[n]=0
+			;;
+		c) C_NAME+=("$a") C_EXPR+=("$b") ;;
+		v) V_NAME+=("$a") V_ST+=("$b") V_CONF+=("$c") V_TGT+=("$d") V_ERR+=("$e") ;;
 		o)
 			read -r -a SP_ORD <<EOF
 $a
@@ -1874,7 +3014,7 @@ EOF
 			G_AGE+=("$g")
 			G_DEXT+=("${h:-0}")
 			;;
-		u) J_USE=${a:--1} J_MAXUSE=$b J_KEEP=$c J_RET=$d J_STORE=$e ;;
+		u) J_USE=${a:--1} J_MAXUSE=$b J_KEEP=$c J_RET=$d J_STORE=$e J_FWD=$f ;;
 		b)
 			BK=$a SCAN_NOW=${b:-0} TZOFF=${c:-0} J_STATE=$d J_NOTE=$e D_STATE=$f
 			got=1
@@ -1882,6 +3022,7 @@ EOF
 		esac
 	done
 	((got)) || return 1
+	lg_q_sched
 	return 0
 }
 
@@ -1897,9 +3038,10 @@ FNR == 1 { while (k < ARGC && ARGV[++k] != FILENAME) ; print ""; print M[k] }
 { print }'
 
 errs_job() {
-	local i n=0 pgd=0 T map="" cut rot rt line a b c d bm=""
+	local i n=0 pgd=0 T map="" cut rot rt line a b c d bm="" kidx=""
 	local -a bf=()
 	lg_now
+	lg_kern
 	lg_tmpdir || return 1
 	T=$TMPJ
 	LG_NONCE="$RANDOM$RANDOM$RANDOM"
@@ -1944,6 +3086,24 @@ errs_job() {
 					"/q:*[System[(Level=1 or Level=2 or Level=3) and TimeCreated[timediff(@SystemTime) <= 86400000]]]" \
 					/f:RenderedXml "/c:${LOGS_EVENT_MAX:-5000}" /rd:true
 			} >"$T/s.$i" 2>/dev/null &
+			;;
+		kernel)
+			((S_RD[i])) || {
+				prog_step
+				continue
+			}
+			kidx=$i pgd=$((pgd + 1))
+			if [[ ${S_P1[$i]} == journal ]]; then
+				{
+					lg_mark "$i" kernel j 0 ""
+					lg_cap kernel-json lg_el journalctl _TRANSPORT=kernel --since "24 hours ago" -o json --no-pager -q -n "${LOGS_JOURNAL_MAX:-20000}"
+				} >"$T/s.$i" 2>/dev/null &
+			else
+				{
+					lg_mark "$i" kernel k 0 ""
+					lg_cap dmesg lg_el dmesg -r
+				} >"$T/s.$i" 2>/dev/null &
+			fi
 			;;
 		oslog)
 			pgd=$((pgd + 1))
@@ -2013,24 +3173,26 @@ EOF
 		done
 		((${#bf[@]})) && LG_BM=$bm LC_ALL=C awk "$LG_CAT_AWK" "${bf[@]}"
 	} 2>/dev/null | LG_NONCE=$LG_NONCE LG_PAT="" LG_MAP=$map LC_ALL=C awk -v op=scan -v now="$NOWL" -v tzm="$TZOFF" \
-		-v cy="$CY" -v cm="$CM" -v cd="$CD" "$LG_AWK" | LC_ALL=C sort -t "$US" -k1,1 -k2,2nr
+		-v cy="$CY" -v cm="$CM" -v cd="$CD" -v boot="$BOOT" -v kidx="$kidx" "$LG_AWK" | LC_ALL=C sort -t "$US" -k1,1 -k2,2nr
 	rm -rf -- "$T" 2>/dev/null
 	return 0
 }
 
 errs_apply() { # stdin: errs_job output -> S_E1 … S_HW and T_*
-	local tag a b c d e f g h i j n=0 k
+	local tag a b c d e f g h i j l m o p n=0 k
+	T_HW=()
 	T_CNT=() T_SRC=() T_LVL=() T_C1=() T_FIRST=() T_LAST=() T_MSG=() T_EX1=() T_EX2=()
-	for ((k = 0; k < NSRC; k++)); do S_E1[k]="" S_W1[k]="" S_E24[k]="" S_W24[k]="" S_EFL[k]="" S_LN[k]="" S_L24[k]="" S_HE[k]="" S_HW[k]=""; done
-	while IFS=$US read -r tag a b c d e f g h i j; do
+	for ((k = 0; k < NSRC; k++)); do S_E1[k]="" S_W1[k]="" S_E24[k]="" S_W24[k]="" S_EFL[k]="" S_LN[k]="" S_L24[k]="" S_HE[k]="" S_HW[k]="" S_ML[k]="" S_ME[k]="" S_SP[k]="" S_JK[k]=""; done
+	while IFS=$US read -r tag a b c d e f g h i j l m o p; do
 		case $tag in
 		C)
 			case $a in "" | *[!0-9]*) continue ;; esac
 			((a < NSRC)) || continue
 			S_E1[a]=$b S_W1[a]=$c S_E24[a]=$d S_W24[a]=$e S_EFL[a]=$f S_LN[a]=$g
 			S_L24[a]=$h S_HE[a]=$i S_HW[a]=$j
+			S_ML[a]=$l S_ME[a]=$m S_SP[a]=$o S_JK[a]=$p
 			;;
-		T)
+		H | T) # H: a hardware error in the kernel log; sort puts these first
 			((n < 300)) || continue
 			case $b in "" | *[!0-9]*) continue ;; esac
 			((b < NSRC)) || continue
@@ -2043,6 +3205,7 @@ errs_apply() { # stdin: errs_job output -> S_E1 … S_HW and T_*
 			T_MSG+=("$g")
 			T_EX1+=("$h")
 			T_EX2+=("$i")
+			if [[ $tag == H ]]; then T_HW+=(1); else T_HW+=(0); fi
 			n=$((n + 1))
 			;;
 		esac
@@ -2051,6 +3214,70 @@ errs_apply() { # stdin: errs_job output -> S_E1 … S_HW and T_*
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
+# --- Web access logs (lib/access.sh reads them) ---------------------------------
+# The last 24 h of every source that looks like an access log, for sheet ACCESS.
+AX_N=() AX_UN=() AX_BY=() AX_A=() AX_B=() AX_H=() AX_HE=() AX_C=() AX_TOP=()
+ax_is() { # source index : does it look like an access log?
+	((S_RD[$1])) || return 1
+	case ${S_KIND[$1]} in
+	file) ((S_BY[$1] > 0)) || return 1 ;;
+	docker) [[ ${S_ST[$1]} == running ]] || return 1 ;;
+	*) return 1 ;;
+	esac
+	[[ ${S_EFL[$1]} == *a* || ${S_KIND[$1]} == file && ${S_NAME[$1]} == *access* ]]
+}
+
+ax_feed() { # source index since : its lines behind a marker, the rotated copies first
+	local i=$1 f=${S_ID[$1]} k max=$SCAN_MAX
+	printf '\001%s\037%s\n' "$AL_NONCE" "$i"
+	if [[ ${S_KIND[$i]} == docker ]]; then
+		ut_tmo 30 dk logs --tail 50000 "$f" 2>&1
+		return
+	fi
+	lg_sibs "$f"
+	for ((k = 0; k < ${#SIB_P[@]}; k++)); do
+		((SIB_T[k] >= $2)) || continue
+		lg_catv "${SIB_P[$k]}"
+		lg_rd "${SIB_P[$k]}" "${CATV[@]}" 2>/dev/null | tail -c "$max"
+	done
+	if ((S_BY[i] > max)); then
+		lg_rd "$f" tail -c "$max" -- "$f" 2>/dev/null | sed 1d
+	else
+		lg_rd "$f" cat -- "$f" 2>/dev/null
+	fi
+}
+
+access_job() {
+	local i
+	lg_now
+	AL_NONCE="$RANDOM$RANDOM$RANDOM"
+	export AL_NONCE
+	for ((i = 0; i < NSRC; i++)); do ax_is "$i" && ax_feed "$i" $((NOWL - 86400)); done |
+		al_scan "$NOWL" "$TZOFF" $((NOWL - 86400)) 0 8
+}
+
+access_apply() { # stdin: the records of lib/access.sh -> AX_*, by source index
+	local t i a b c d e f got=0 c1 c2 c3 c4 c5
+	AX_N=() AX_UN=() AX_BY=() AX_A=() AX_B=() AX_H=() AX_HE=() AX_C=() AX_TOP=()
+	while IFS=$US read -r t i a b c d e f; do
+		[[ $i =~ ^[0-9]{1,6}$ ]] || continue
+		case $t in
+		A)
+			got=1
+			AX_N[i]=$a AX_UN[i]=$b AX_BY[i]=$c AX_A[i]=$d AX_B[i]=$e AX_C[i]="0 0 0 0 0"
+			;;
+		H) # one step of 24: classes a … f are step 1xx 2xx 3xx 4xx 5xx
+			AX_H[i]+="${AX_H[i]:+ }$((b + c + d + e + f))"
+			AX_HE[i]+="${AX_HE[i]:+ }$((e + f))"
+			read -r c1 c2 c3 c4 c5 <<<"${AX_C[i]:-0 0 0 0 0}"
+			AX_C[i]="$((c1 + b)) $((c2 + c)) $((c3 + d)) $((c4 + e)) $((c5 + f))"
+			;;
+		*) AX_TOP[i]+="$t$US$a$US$b$US$c$US$d"$'\n' ;;
+		esac
+	done
+	((got))
+}
+
 lg_cell() { # var text width : left-aligned, cut to width (ASCII tables only)
 	local _t=${2//[[:cntrl:]]/?}
 	((${#_t} > $3)) && _t="${_t:0:$(($3 - 1))}~"
@@ -2086,12 +3313,16 @@ EOF
 	for ((i = 0; i < ${#T_CNT[@]}; i++)); do
 		lv=warning
 		[[ ${T_LVL[$i]} == e ]] && lv=error
-		js_row count# "${T_CNT[$i]}" level "$lv" source "${S_NAME[${T_SRC[$i]}]}" message "${T_MSG[$i]}"
+		js_row count# "${T_CNT[$i]}" level "$lv" hardware? "${T_HW[$i]:-0}" source "${S_NAME[${T_SRC[$i]}]}" message "${T_MSG[$i]}"
 	done
 	js_table searches
 	for ((i = 0; i < ${#Q_NAME[@]}; i++)); do
 		js_row name "${Q_NAME[$i]}" window "${Q_WIN[$i]}" severity "${Q_SEV[$i]}" threshold# "${Q_THR[$i]}" \
-			pattern "${Q_PAT[$i]}" problem "${Q_BAD[$i]}"
+			pattern "${Q_PAT[$i]}" notify "${Q_CH[$i]}" quiet_minutes# "${Q_QM[$i]}" schedule "${Q_SCH[$i]}" problem "${Q_BAD[$i]}"
+	done
+	js_table shippers
+	for ((i = 0; i < ${#V_NAME[@]}; i++)); do
+		js_row name "${V_NAME[$i]}" state "${V_ST[$i]}" config "${V_CONF[$i]}" targets "${V_TGT[$i]//$PS/, }" last_error "${V_ERR[$i]}"
 	done
 	js_close
 }
@@ -2174,6 +3405,12 @@ EOF
 			fi
 		done
 	fi
+	if ((${#V_NAME[@]})); then
+		printf '\n  LOG SHIPPING\n'
+		for ((i = 0; i < ${#V_NAME[@]}; i++)); do
+			printf '  %-12s %-8s %s\n' "${V_NAME[$i]}" "${V_ST[$i]}" "${V_TGT[$i]:+to ${V_TGT[$i]//$PS/, }}"
+		done
+	fi
 	for t in ${W_BAD[@]+"${W_BAD[@]}"}; do printf '\n  watch.conf %s (skipped)' "$t"; done
 	((${#W_BAD[@]})) && printf '\n'
 	printf '\n  %s\n\n' "Run ./cli.sh logs in a terminal for the interactive UI."
@@ -2181,12 +3418,12 @@ EOF
 	return 0
 }
 
-usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
+usage() { # header lines 5-21 without the leading "# " (no sed: two forks)
 	local l n=0
 	while IFS= read -r l; do
 		n=$((n + 1))
 		((n < 5)) && continue
-		((n > 20)) && break
+		((n > 21)) && break
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
@@ -2196,10 +3433,10 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 #  The TUI (needs lib/tui.sh; everything above works without it)
 # ============================================================================
 # --- Job control ----------------------------------------------------------------
-SG_WATCH=() SG_FILE=() SG_JOUR=() SG_DOCK=() SG_EVT=() SG_OS=()
+SG_WATCH=() SG_FILE=() SG_JOUR=() SG_DOCK=() SG_EVT=() SG_OS=() SG_KERN=() S_RULE=()
 src_groups() { # the sources of each kind, for the grouped SOURCES list
-	local i
-	SG_WATCH=() SG_FILE=() SG_JOUR=() SG_DOCK=() SG_EVT=() SG_OS=()
+	local i LRI
+	SG_WATCH=() SG_FILE=() SG_JOUR=() SG_DOCK=() SG_EVT=() SG_OS=() SG_KERN=() S_RULE=()
 	for ((i = 0; i < NSRC; i++)); do
 		case ${S_KIND[$i]} in
 		file) if [[ ${S_ORG[$i]} == watch* ]]; then SG_WATCH+=("$i"); else SG_FILE+=("$i"); fi ;;
@@ -2207,7 +3444,17 @@ src_groups() { # the sources of each kind, for the grouped SOURCES list
 		docker) SG_DOCK+=("$i") ;;
 		event) SG_EVT+=("$i") ;;
 		oslog) SG_OS+=("$i") ;;
+		kernel) SG_KERN+=("$i") ;;
 		esac
+		# Who rotates it: a rule written here (own), another one, nobody.
+		S_RULE[i]=""
+		if [[ ${S_KIND[$i]} == file && $BK == linux ]]; then
+			S_RULE[i]=none
+			if lr_of "$i"; then
+				S_RULE[i]=${G_FREQ[$LRI]:-rule}
+				[[ ${G_FILE[$LRI]} == */cli-toolbox-* ]] && S_RULE[i]+=" own"
+			fi
+		fi
 	done
 }
 
@@ -2219,6 +3466,8 @@ start_scan() { # [toast when finished]
 	RESUME=""
 	load_watch
 	load_searches
+	load_incidents
+	AC_STATE=""
 	prog_end
 	prog_begin
 	((UI_ACTIVE)) && render # paint before forking: a fork alone is ~250 ms on Windows
@@ -2249,32 +3498,57 @@ start_errs() { # count errors and warnings of every source (background)
 	prog_end
 }
 
-count_job() { # saved search index : its match count ("count undated sources")
-	local q=$1
+start_access() { # read the access logs (background); once per scan, when the sheet is opened
+	local i n=0
+	((LOADED)) && [[ $ERR_STATE == done && -z $AC_STATE ]] || return 0
+	bg_busy && return 0
+	for ((i = 0; i < NSRC; i++)); do ax_is "$i" && n=$((n + 1)); done
+	if ((n == 0)) || ! declare -F al_scan >/dev/null; then
+		AC_STATE=done
+		return 0
+	fi
+	BUSY_MSG="reading access logs…"
+	JOB=access
+	AC_STATE=pending
+	bg_start access_job && return 0
+	JOB=""
+	AC_STATE=""
+}
+
+count_job() { # saved search index : "count undated sources first" ("new" searches look, and keep their position)
 	lg_now
-	lg_window "${Q_WIN[$q]}" || return 1
-	F_SINCE=$W_SINCE F_UNTIL=$W_UNTIL
-	lg_floor "${Q_SEV[$q]}" || return 1
-	F_FLOOR=$FL
-	F_PAT=${Q_PAT[$q]}
-	lg_mode_set "${Q_MODE[$q]}"
-	lg_keys_split "${Q_SRC[$q]}"
-	lg_find_run count /dev/stdout ""
+	lg_q_set "$1" || return 1
+	if ((F_NEW)); then
+		lg_new_open "${Q_NAME[$1]}" || return 1
+		local base=$NW_T
+		lg_q_count
+		NW_T=$base
+		lg_new_close
+		printf '%s 0 0 %s\n' "$QCNT" "$QFIRST"
+	else
+		lg_find_run count /dev/stdout ""
+	fi
 }
 
 count_apply() { # BG_OUT of count_job -> the row's count and a toast
-	local cnt="" und ns q=$COUNT_QI
-	read -r cnt und ns <"$BG_OUT"
+	local cnt="" und ns first=0 q=$COUNT_QI w
+	read -r cnt und ns first <"$BG_OUT"
 	case $cnt in "" | *[!0-9]*)
 		toast "✖ ${Q_NAME[$q]:-search}: the count failed" "$RE"
 		return
 		;;
 	esac
+	if ((${first:-0})); then
+		toast "${Q_NAME[$q]}: no --check has run yet — the first one starts the count" "$YE"
+		return
+	fi
 	Q_LAST[q]=$cnt
+	w="matches in ${Q_WIN[$q]}"
+	[[ ${Q_WIN[$q]} == new ]] && w="matches since the last check"
 	if ((cnt > ${Q_THR[$q]:-0})); then
-		toast "✖ ${Q_NAME[$q]}: $cnt matches in ${Q_WIN[$q]} — over the threshold of ${Q_THR[$q]}" "$RE"
+		toast "✖ ${Q_NAME[$q]}: $cnt $w — over the threshold of ${Q_THR[$q]}" "$RE"
 	else
-		toast "✔ ${Q_NAME[$q]}: $cnt matches in ${Q_WIN[$q]} (threshold ${Q_THR[$q]})" "$GR"
+		toast "✔ ${Q_NAME[$q]}: $cnt $w (threshold ${Q_THR[$q]})" "$GR"
 	fi
 }
 
@@ -2308,6 +3582,12 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 			ERR_STATE=""
 			toast "the error count failed — r on ERRORS tries again" "$RE"
 		fi
+		build_list
+		((SHEET == 4)) && start_access
+		;;
+	access)
+		if ((rc == 0)); then access_apply <"$BG_OUT"; else toast "the access logs could not be read" "$RE"; fi
+		AC_STATE=done
 		build_list
 		;;
 	count)
@@ -2371,6 +3651,10 @@ src_code() { # source index -> SC (dot code) and SW (the state in words)
 		lg_n SW "$w24" warning
 		SW+=" in the last 24 h"
 	fi
+	if [[ -n ${S_SP[$i]:-} ]]; then
+		[[ $SC == g ]] && SC=y
+		SW+=" · spike"
+	fi
 }
 
 src_row() { # source index : its SOURCES row
@@ -2393,6 +3677,10 @@ src_row() { # source index : its SOURCES row
 	docker) st=${S_ST[$i]:--} ;;
 	event)
 		if ((S_RD[i])); then lg_hum st "${S_BY[$i]}"; else st="no access"; fi
+		;;
+	kernel)
+		st=live
+		((S_RD[i])) || st="no access"
 		;;
 	*) st=live ;;
 	esac
@@ -2419,8 +3707,10 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 	case $SHEET in
 	0) COLH=(SOURCE SIZE "LAST 1H" "ERR 24H:7:r" "WARN 24H:8:r" WRITTEN:7:r OLD:4:r LABEL:14 PATH:50) ;;
 	1) COLH=("SOURCE / MESSAGE" COUNT LAST SOURCE:20 "FIRST SEEN:10:r" "ERR 1H:6:r" "WARN 1H:7:r") ;;
-	2) COLH=(SOURCE TOTAL KIND "LIVE LOG:8:r" ROTATED:7:r "OLD FILES:9:r" LIMIT:12 PATH:50) ;;
-	3) COLH=(CHECK RESULT WINDOW LIMIT:6:r MODE:8 SEVERITY:8 PATTERN:36 SOURCES:36) ;;
+	2) COLH=(SOURCE TOTAL KIND RULE:11 "LIVE LOG:8:r" ROTATED:7:r "OLD FILES:9:r" LIMIT:12 PATH:50) ;;
+	3) COLH=(CHECK RESULT WINDOW LIMIT:6:r ALERT:12 SCHEDULE:14 MODE:8 SEVERITY:8 PATTERN:36 SOURCES:36) ;;
+	4) COLH=("ACCESS LOG" REQUESTS FAILED 2XX:7:r 3XX:7:r 4XX:7:r 5XX:7:r BYTES:7:r PATH:50) ;;
+	5) COLH=(SHIPPER STATE TARGETS "SENT TO:50" CONFIG:40) ;;
 	esac
 }
 
@@ -2453,12 +3743,24 @@ row_cols() { # item index -> ROWC
 		[[ ${S_KIND[i]} == journal ]] && c=$J_MAXUSE
 		ROWA=${S_KIND[i]}
 		((S_RN[i] > 0)) && d=${S_RN[i]}
-		ROWC=("$a" "$b" "$d" "$c" "${S_ID[i]}")
+		ROWC=("${S_RULE[i]}" "$a" "$b" "$d" "$c" "${S_ID[i]}")
 		;;
 	3)
+		if ((i >= 100000)); then
+			ROWC=("" "" "" "" "" "${I_NOTE[i - 100000]}" "${I_SRC[i - 100000]//;/, }")
+			return 0
+		fi
 		[[ -z ${Q_BAD[i]} ]] || return 0
-		ROWC=("${Q_THR[i]}" "${Q_MODE[i]}" "${Q_SEV[i]}" "${Q_PAT[i]}" "${Q_SRC[i]//;/, }")
+		ROWC=("${Q_THR[i]}" "${Q_CH[i]}" "${Q_SCH[i]}" "${Q_MODE[i]}" "${Q_SEV[i]}" "${Q_PAT[i]}" "${Q_SRC[i]//;/, }")
 		;;
+	4)
+		[[ -n ${AX_C[i]:-} ]] || return 0
+		local -a x
+		read -r -a x <<<"${AX_C[i]}"
+		lg_hum d "${AX_BY[i]}"
+		ROWC=("${x[1]}" "${x[2]}" "${x[3]}" "${x[4]}" "$d" "${S_ID[i]}")
+		;;
+	5) ROWC=("${V_TGT[i]//$PS/, }" "${V_CONF[i]}") ;;
 	esac
 }
 
@@ -2467,7 +3769,9 @@ build_list() {
 	NMARK=0
 	NHEAD=0
 	local i k t st code aux n tot nocase=0
-	CNT=("$NSRC" "${#T_CNT[@]}" "" "${#Q_NAME[@]}")
+	CNT=("$NSRC" "${#T_CNT[@]}" "" "$((${#Q_NAME[@]} + ${#I_NAME[@]}))" "" "${#V_NAME[@]}")
+	for ((i = n = 0; i < NSRC; i++)); do ax_is "$i" && n=$((n + 1)); done
+	CNT[4]=$n
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
@@ -2482,6 +3786,9 @@ build_list() {
 		add_head_end
 		add_head JOURNAL
 		for i in ${SG_JOUR[@]+"${SG_JOUR[@]}"}; do src_row "$i"; done
+		add_head_end
+		add_head KERNEL
+		for i in ${SG_KERN[@]+"${SG_KERN[@]}"}; do src_row "$i"; done
 		add_head_end
 		add_head DOCKER
 		for i in ${SG_DOCK[@]+"${SG_DOCK[@]}"}; do src_row "$i"; done
@@ -2514,16 +3821,19 @@ build_list() {
 			add_row "$i" "${S_NAME[$i]}" "$st" "$code" "$aux" "${S_NAME[$i]} ${S_KIND[$i]}"
 		done
 		add_head_end
-		add_head "TOP MESSAGES"
-		for ((t = 0; t < ${#T_CNT[@]}; t++)); do
-			cnt_short n "${T_CNT[$t]}"
-			code=y
-			[[ ${T_LVL[$t]} == e ]] && code=r
-			aux="-"
-			((T_LAST[t] > 0)) && lg_age aux $((SCAN_NOW - T_LAST[t]))
-			add_row $((100000 + t)) "${T_MSG[$t]}" "${n}x" "$code" "$aux" "${T_MSG[$t]} ${S_NAME[${T_SRC[$t]}]}"
+		for k in 1 0; do
+			if ((k)); then add_head HARDWARE; else add_head "TOP MESSAGES"; fi
+			for ((t = 0; t < ${#T_CNT[@]}; t++)); do
+				((${T_HW[t]:-0} == k)) || continue
+				cnt_short n "${T_CNT[$t]}"
+				code=y
+				[[ ${T_LVL[$t]} == e ]] && code=r
+				aux="-"
+				((T_LAST[t] > 0)) && lg_age aux $((SCAN_NOW - T_LAST[t]))
+				add_row $((100000 + t)) "${T_MSG[$t]}" "${n}x" "$code" "$aux" "${T_MSG[$t]} ${S_NAME[${T_SRC[$t]}]}"
+			done
+			add_head_end
 		done
-		add_head_end
 		;;
 	2)
 		for i in ${SP_ORD[@]+"${SP_ORD[@]}"}; do
@@ -2551,10 +3861,36 @@ build_list() {
 				[[ ${S_BY[$i]} == -1 ]] && st="?" code=d
 				[[ ${S_P2[$i]} == json-file && -z ${S_P3[$i]} ]] && code=y
 			fi
-			add_row "$i" "${S_NAME[$i]}" "$st" "$code" "$aux" "${S_NAME[$i]} ${S_ID[$i]} ${S_KIND[$i]}"
+			add_row "$i" "${S_NAME[$i]}" "$st" "$code" "$aux" "${S_NAME[$i]} ${S_ID[$i]} ${S_KIND[$i]} rule:${S_RULE[$i]}"
+		done
+		;;
+	4)
+		for ((i = 0; i < NSRC; i++)); do
+			ax_is "$i" || continue
+			st="-" code=d aux="-"
+			[[ $AC_STATE == pending ]] && st="…"
+			if [[ -n ${AX_N[i]:-} ]]; then
+				cnt_short st "${AX_N[i]}"
+				if ((AX_N[i] > 0)); then
+					read -r _ _ _ k t <<<"${AX_C[i]}"
+					code=g
+					((t > 0 || (k + t) * 5 > AX_N[i])) && code=y
+					((t * 20 > AX_N[i])) && code=r
+					aux="$(((k + t) * 100 / AX_N[i]))%"
+					[[ $aux == 0% ]] && ((k + t > 0)) && aux="<1%"
+				fi
+			fi
+			add_row "$i" "${S_NAME[$i]}" "$st" "$code" "$aux" "${S_NAME[$i]} ${S_ID[$i]}"
+		done
+		;;
+	5)
+		for ((i = 0; i < ${#V_NAME[@]}; i++)); do
+			ship_code "$i"
+			add_row "$i" "${V_NAME[$i]}" "${V_ST[$i]}" "$SC" "$VN" "${V_NAME[$i]} ${V_TGT[$i]} ${V_CONF[$i]}"
 		done
 		;;
 	3)
+		add_head SEARCHES
 		for ((i = 0; i < ${#Q_NAME[@]}; i++)); do
 			if [[ -n ${Q_BAD[$i]} ]]; then
 				st="bad line" code=r
@@ -2568,6 +3904,16 @@ build_list() {
 			fi
 			add_row "$i" "${Q_NAME[$i]}" "$st" "$code" "${Q_WIN[$i]}" "${Q_NAME[$i]} ${Q_PAT[$i]} ${Q_SRC[$i]}"
 		done
+		add_head_end
+		add_head INCIDENTS
+		for ((i = 0; i < ${#I_NAME[@]}; i++)); do
+			st=${I_FROM[$i]#*-} code=d
+			st=${st%% *}
+			aux=${I_FROM[$i]##* }
+			[[ -n ${I_BAD[$i]} ]] && st="bad line" aux="" code=r
+			add_row $((100000 + i)) "${I_NAME[$i]}" "$st" "$code" "$aux" "${I_NAME[$i]} ${I_NOTE[$i]} ${I_SRC[$i]} ${I_FROM[$i]}"
+		done
+		add_head_end
 		;;
 	esac
 	((nocase)) && shopt -u nocasematch
@@ -2595,13 +3941,33 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	if ! sel_gi; then
 		PRIM=refresh
 		((SHEET == 3)) && PRIM="new search"
+		((SHEET == 4 || SHEET == 5)) && PRIM=refresh
 		return
 	fi
 	case $SHEET in
 	1) if ((GI >= 100000)); then PRIM=examples; else PRIM="its errors"; fi ;;
 	2) PRIM=details ;;
-	3) PRIM=run ;;
+	3) if ((GI >= 100000)); then PRIM=view; else PRIM=run; fi ;;
+	4) PRIM=report ;;
+	5) PRIM=details ;;
 	esac
+}
+
+ship_code() { # shipper index -> SC (dot code), SW (words), VN (number of targets)
+	local t=${V_TGT[$1]}
+	VN=0
+	while [[ -n $t ]]; do
+		VN=$((VN + 1))
+		if [[ $t == *"$PS"* ]]; then t=${t#*"$PS"}; else t=""; fi
+	done
+	SC=g SW="running"
+	if ((VN == 0)); then
+		SC=d SW="${V_ST[$1]}, sends nothing away"
+	elif [[ ${V_ST[$1]} != running ]]; then
+		SC=r SW="stopped: nothing is sent"
+	elif [[ -n ${V_ERR[$1]} ]]; then
+		SC=y SW="running, with errors this week"
+	fi
 }
 
 lr_of() { # source index -> LRI, the logrotate stanza covering it; 1 when none
@@ -2701,6 +4067,22 @@ lg_space_bars() { # source index : the largest sources (live + rotated), the sel
 	det_bars 0 "${bars[@]}"
 }
 
+det_rate() { # source index : the last hour, per minute, and a spike in it
+	local i=$1 a b c d t
+	[[ -n ${S_ML[$i]:-}${S_ME[$i]:-} ]] || return 0
+	det_sub "last hour, per minute"
+	[[ -n ${S_ML[$i]} ]] && det_spark_row lines "S_ML[$i]" "${S_ML[$i]##* }" 0
+	[[ -n ${S_ME[$i]} ]] && det_spark_row errors "S_ME[$i]" "${S_ME[$i]##* }" 0 r
+	if [[ -n ${S_SP[$i]} ]]; then
+		read -r a b c d <<<"${S_SP[$i]}"
+		t=$((SCAN_NOW - b * 60))
+		t=$((t % 86400))
+		[[ $a == e ]] && a=errors || a=lines
+		printf -v t '%02d:%02d' $((t / 3600)) $((t % 3600 / 60))
+		dl_wrap "$YE" "spike at $t: $c $a in a minute, usually $d"
+	fi
+}
+
 det_errs() { # source index : the error rows of a detail pane
 	local i=$1 hm hw
 	if [[ -n ${S_E1[$i]} ]]; then
@@ -2725,6 +4107,11 @@ det_errs() { # source index : the error rows of a detail pane
 		local o=$((${S_L24[$i]:-0} - S_E24[i] - S_W24[i]))
 		if ((o > 0)); then
 			det_stack "by level" "error|${S_E24[$i]}|r" "warning|${S_W24[$i]}|y" "other|$o|d"
+		fi
+		det_rate "$i"
+		if [[ -n ${S_JK[$i]:-} ]]; then
+			det_sub "JSON fields (F searches them)"
+			dl_wrap "$TX" "${S_JK[$i]}" 4
 		fi
 	elif ((S_RD[i])); then
 		if [[ $ERR_STATE == pending ]]; then det_field errors "counting…"; else det_field errors "not counted"; fi
@@ -2763,6 +4150,7 @@ det_source() { # source index [space-sheet view]
 			det_field "" "${G_FILE[$LRI]}"
 		elif [[ $BK != windows ]]; then
 			det_field rotation "no logrotate rule covers it"
+			((sp)) && [[ $BK == linux ]] && dl_wrap "$YE" "Nothing rotates this file: it grows until the disk is full. e makes a rule."
 		fi
 		if ((sp)); then lg_space_bars "$i"; else det_errs "$i"; fi
 		tot=${S_BY[$i]}
@@ -2777,10 +4165,10 @@ det_source() { # source index [space-sheet view]
 		cta_mark
 		if ((sp)); then
 			dl_cta "$SC" "$SW" "the file list"
-			dl_keys "x|empty the file" "d|delete old rotated" "z|compress one" "R|force logrotate" "y|copy path"
+			dl_keys "x|empty the file" "d|delete old rotated" "z|compress one" "e|rotation rule" "R|force logrotate" "y|copy path"
 		else
 			dl_cta "$SC" "$SW" "${act:-view (opens at the end)}"
-			dl_keys "L|follow" "F|search" "D|export" "v|details" "x|empty" "y|copy path"
+			dl_keys "L|follow" "F|search" "D|export" "m|rate chart" "B|bookmark" "v|details" "x|empty" "y|copy path"
 		fi
 		;;
 	journal)
@@ -2792,6 +4180,7 @@ det_source() { # source index [space-sheet view]
 			[[ -n $J_KEEP ]] && det_field "keep free" "$J_KEEP"
 			det_field retention "${J_RET:-not limited by age}"
 			[[ -n $J_STORE ]] && det_field storage "$J_STORE"
+			[[ -n $J_FWD ]] && det_field "to syslog" "$J_FWD"
 			[[ $J_NOTE == limited ]] && dl_wrap "$YE" "Only your own entries are visible; S reads the journal as root."
 		else
 			det_field kind "systemd journal · one unit"
@@ -2801,7 +4190,7 @@ det_source() { # source index [space-sheet view]
 		cta_mark
 		if ((sp)); then
 			dl_cta "$SC" "$SW" "details"
-			dl_keys "c|vacuum (time or size)"
+			dl_keys "c|vacuum (time or size)" "e|limits"
 		else
 			dl_cta "$SC" "$SW" "${act:-view the log, newest lines first}"
 			dl_keys "L|follow" "F|search" "D|export" "c|vacuum"
@@ -2826,7 +4215,7 @@ det_source() { # source index [space-sheet view]
 		fi
 		if ((sp)); then lg_space_bars "$i"; else det_errs "$i"; fi
 		((sp)) && [[ ${S_P2[$i]} == json-file && -z ${S_P3[$i]} ]] &&
-			dl_wrap "$YE" "Set max-size / max-file in daemon.json or the compose file; the docker tool's x empties container logs."
+			dl_wrap "$YE" "e sets max-size / max-file for new containers (daemon.json); the docker tool's x empties container logs."
 		cta_mark
 		dl_cta "$SC" "$SW" "${act:-view the log, newest lines first}"
 		dl_keys "L|follow" "F|search" "D|export" "v|log config"
@@ -2850,6 +4239,19 @@ det_source() { # source index [space-sheet view]
 		dl_cta "$SC" "$SW" "${act:-view the events, newest first}"
 		dl_keys "L|follow" "F|search" "D|export" "v|channel config"
 		;;
+	kernel)
+		det_field kind "kernel log"
+		if [[ ${S_P1[$i]} == journal ]]; then det_field read "from the journal"; else det_field read "the ring buffer (dmesg), since the start"; fi
+		if ((S_RD[i])); then
+			dl_wrap "$TX" "Disks, memory, network links, the OOM killer. Hardware errors have their own group on ERRORS."
+			det_errs "$i"
+		else
+			dl_wrap "$YE" "Only root may read it here; S reads as root."
+		fi
+		cta_mark
+		dl_cta "$SC" "$SW" "${act:-view the log, newest lines last}"
+		dl_keys "L|follow" "F|search" "D|export" "m|rate chart"
+		;;
 	*)
 		det_field kind "macOS unified log"
 		dl_wrap "$TX" "Read with log show; without a window a search covers the last hour."
@@ -2866,6 +4268,7 @@ det_msg() { # top-message index
 	[[ ${T_LVL[$t]} == e ]] && code=r lv=error
 	det_head "$lv ×${T_CNT[$t]}"
 	det_state "$code" "${T_CNT[$t]} times in 24 h · ${T_C1[$t]} in the last hour"
+	((${T_HW[t]:-0})) && dl_wrap "$YE" "Points at failing or overloaded hardware: check the disk (storage), the cable or the memory."
 	det_field source "${S_NAME[$s]:-?}"
 	if ((T_FIRST[t] > 0)); then
 		lg_age ag $((SCAN_NOW - T_FIRST[t]))
@@ -2891,7 +4294,97 @@ det_msg() { # top-message index
 	det_long "" "${T_EX2[$t]}" 4
 	cta_mark
 	dl_cta "$code" "$lv" "examples"
-	dl_keys "F|search the source" "L|follow it" "y|copy the message"
+	dl_keys "F|search the source" "L|follow it" "B|bookmark its time" "y|copy the message"
+}
+
+det_incident() { # incident index
+	local i=$1
+	det_head "${I_NAME[$i]}"
+	if [[ -n ${I_BAD[$i]} ]]; then
+		det_state r "bad line"
+		dl_wrap "$RE" "${I_BAD[$i]}"
+		det_long line "${I_LINE[$i]}" 3
+		cta_mark
+		dl_keys "E|edit incidents.conf" "d|delete the line"
+		return
+	fi
+	det_field kind "bookmarked time range"
+	det_field from "${I_FROM[$i]}"
+	det_field to "${I_TO[$i]}"
+	det_list sources "${I_SRC[$i]}" ";"
+	if [[ -n ${I_NOTE[$i]} ]]; then
+		det_sub note
+		dl_wrap "$TX" "${I_NOTE[$i]}"
+	fi
+	cta_mark
+	dl_cta d "incident" "read all its sources, in time order"
+	dl_keys "D|one archive of it" "e|edit" "d|delete" "E|edit the file"
+}
+
+det_access() { # source index (sheet ACCESS)
+	local i=$1 c1 c2 c3 c4 c5 hm t a b c d list k
+	local -a bars
+	det_head "${S_NAME[$i]}"
+	det_long path "${S_ID[$i]}" 2
+	if [[ -z ${AX_N[i]:-} ]]; then
+		if [[ $AC_STATE == done ]]; then det_state d "not read"; else det_state d "reading…"; fi
+		return
+	fi
+	read -r c1 c2 c3 c4 c5 <<<"${AX_C[i]}"
+	SC=g
+	((c5 > 0 || (c4 + c5) * 5 > AX_N[i])) && SC=y
+	((c5 * 20 > AX_N[i])) && SC=r
+	((AX_N[i])) || SC=d
+	det_state "$SC" "${AX_N[i]} requests in 24 h · $c5 server errors"
+	lg_hum hm "${AX_BY[i]}"
+	det_field sent "$hm"
+	((AX_UN[i] > 0)) && det_field unread "${AX_UN[i]} lines in another format"
+	if ((AX_N[i] > 0)); then
+		det_spark_row "per hour" "AX_H[$i]" "${AX_H[i]##* }" 0
+		det_spark_row "4xx+5xx" "AX_HE[$i]" "${AX_HE[i]##* }" 0 r
+		det_stack status "2xx|$c2|g" "3xx|$c3|c" "4xx|$c4|y" "5xx|$c5|r" "1xx|$c1|d"
+		for k in "P:busiest paths" "F:failed answers" "S:slowest (ms)" "I:addresses" "E:addresses with errors" "G:programs"; do
+			bars=() list=${AX_TOP[i]}
+			while [[ -n $list ]]; do
+				IFS=$US read -r t a b c d <<<"${list%%$'\n'*}"
+				list=${list#*$'\n'}
+				[[ $t == "${k%%:*}" ]] && ((${#bars[@]} < 5)) || continue
+				hm=$a
+				case $t in
+				P) c=$d ;;
+				F) c="$b $c" ;;
+				S) c=$d ;;
+				G) c=$b ;;
+				E) hm=$((a + b)) ;;
+				esac
+				ctl_clean c "$c"
+				bars+=("${c//|//}|$hm|$hm|c")
+			done
+			((${#bars[@]})) || continue
+			det_sub "${k#*:}"
+			det_bars 0 "${bars[@]}"
+		done
+	fi
+	cta_mark
+	dl_cta "$SC" "access log" "the report of a time range"
+	dl_keys "F|search" "L|follow" "y|copy path"
+}
+
+det_ship() { # shipper index
+	local i=$1
+	det_head "${V_NAME[$i]}"
+	ship_code "$i"
+	det_state "$SC" "$SW"
+	det_field process "${V_ST[$i]}"
+	det_long config "${V_CONF[$i]:--}" 2
+	det_list "sends to" "${V_TGT[$i]}" "$PS"
+	if [[ -n ${V_ERR[$i]} ]]; then
+		det_sub "last error"
+		det_long "" "${V_ERR[$i]}" 5
+	fi
+	dl_wrap "$DI" "Read from its config files; passwords in an address are never shown. Nothing is changed here."
+	cta_mark
+	dl_cta "$SC" "$SW" "details and its last lines"
 }
 
 det_search() { # saved-search index
@@ -2912,7 +4405,7 @@ det_search() { # saved-search index
 	det_state "$code" "$st"
 	det_long pattern "${Q_PAT[$q]:-(every line)}" 2
 	det_field mode "${Q_MODE[$q]}"
-	det_field window "${Q_WIN[$q]}"
+	if [[ ${Q_WIN[$q]} == new ]]; then det_field window "new since the last check"; else det_field window "${Q_WIN[$q]}"; fi
 	det_field severity "${Q_SEV[$q]} or worse"
 	det_field threshold "${Q_THR[$q]}"
 	# The last count against the threshold (over it from the second mark).
@@ -2923,10 +4416,12 @@ det_search() { # saved-search index
 		det_ruler_row "last run" "${Q_LAST[$q]}" $((Q_THR[q] * 8 / 10)) "${Q_THR[$q]}" "$qm" "${Q_LAST[$q]} of ${Q_THR[$q]}" "$qc"
 	fi
 	det_list sources "${Q_SRC[$q]}" ";"
+	det_field schedule "${Q_SCH[$q]:-none (A sets one)}"
+	det_field alert "${Q_CH[$q]:-nobody}${Q_QM[$q]:+ · at most every ${Q_QM[$q]} min}"
 	det_long check "logs --check ${Q_NAME[$q]}" 2
 	cta_mark
 	dl_cta "$code" "$st" "run and page the result"
-	dl_keys "T|count" "e|edit" "d|delete" "i|new" "E|edit the file"
+	dl_keys "T|count" "A|schedule" "e|edit" "d|delete" "i|new" "E|edit the file"
 }
 
 det_empty() {
@@ -2968,6 +4463,18 @@ det_empty() {
 		dl_wrap "$TX" "A saved search has a name, sources, a pattern, a window and a threshold. logs --check NAME prints the count and exits 1 above the threshold, for cron or monitoring."
 		DL+=("")
 		dl_keys "i|new search" "F|search first (SOURCES)"
+		DL+=("")
+		dl_wrap "$TX" "B on SOURCES or ERRORS bookmarks a time range with a note: an incident."
+		;;
+	4)
+		DL+=("${DI}no web access logs found${R}")
+		DL+=("")
+		dl_wrap "$TX" "Logs of nginx, Apache, Caddy or Traefik show here: requests per hour, status codes, busiest and slowest paths. i on SOURCES adds a folder."
+		;;
+	5)
+		DL+=("${DI}no log shipper found${R}")
+		DL+=("")
+		dl_wrap "$TX" "rsyslog, syslog-ng, promtail, alloy, vector, fluent-bit and filebeat are looked for. The logs of this machine stay on it."
 		;;
 	esac
 }
@@ -2983,7 +4490,9 @@ build_details() { # [visible rows]
 	0) det_source "$GI" ;;
 	1) if ((GI >= 100000)); then det_msg $((GI - 100000)); else det_source "$GI"; fi ;;
 	2) det_source "$GI" 1 ;;
-	3) det_search "$GI" ;;
+	3) if ((GI >= 100000)); then det_incident $((GI - 100000)); else det_search "$GI"; fi ;;
+	4) det_access "$GI" ;;
+	5) det_ship "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -2991,10 +4500,12 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("L|follow" "F|search" "Space|mark" "i|watch" "D|export" "v|details" "x|empty" "d|unwatch" "S|root" "y|copy") ;;
-	1) KK=("F|search" "L|follow" "v|details" "y|copy") ;;
-	2) KK=("x|empty" "d|del rotated" "c|vacuum" "R|logrotate" "z|compress" "v|details") ;;
-	3) KK=("T|count" "i|new" "e|edit" "d|delete" "E|file") ;;
+	0) KK=("L|follow" "F|search" "Space|mark" "i|watch" "D|export" "m|rate" "B|bookmark" "v|details" "x|empty" "d|unwatch" "S|root" "y|copy") ;;
+	1) KK=("F|search" "L|follow" "m|rate" "B|bookmark" "v|details" "y|copy") ;;
+	2) KK=("e|rule / limits" "x|empty" "d|del rotated" "c|vacuum" "R|logrotate" "z|compress" "v|details") ;;
+	3) KK=("T|count" "A|schedule" "i|new" "e|edit" "d|delete" "D|archive" "E|file") ;;
+	4) KK=("F|search" "L|follow" "y|copy") ;;
+	5) KK=("y|copy") ;;
 	esac
 }
 
@@ -3011,6 +4522,14 @@ sheet_legend() {
 	2)
 		ST_C="  ${RE}●${R}${DI} over 1G  ${R}${YE}●${R}${DI} over ${LOGS_BIG_MB}M / no limit  ${R}${GR}●${R}${DI} fine  ${R}${DI}○ empty${R}"
 		ST_P="  ● over 1G  ● over ${LOGS_BIG_MB}M / no limit  ● fine  ○ empty"
+		;;
+	4)
+		ST_C="  ${RE}●${R}${DI} over 5% 5xx  ${R}${YE}●${R}${DI} some 5xx or many 4xx  ${R}${GR}●${R}${DI} fine  · 24 h${R}"
+		ST_P="  ● over 5% 5xx  ● some 5xx or many 4xx  ● fine  · 24 h"
+		;;
+	5)
+		ST_C="  ${GR}●${R}${DI} sending  ${R}${YE}●${R}${DI} with errors  ${R}${RE}●${R}${DI} stopped  ${R}${DI}○ sends nothing${R}"
+		ST_P="  ● sending  ● with errors  ● stopped  ○ sends nothing"
 		;;
 	*)
 		ST_C="  ${GR}●${R}${DI} within threshold  ${R}${RE}●${R}${DI} over / bad line  ${R}${DI}○ not run${R}"
@@ -3061,6 +4580,8 @@ empty_msg() {
 		0) EMSG="no log sources — i watches a file or folder" ;;
 		1) if [[ $ERR_STATE == done ]]; then EMSG="no errors or warnings in the last 24 h"; elif [[ $ERR_STATE == pending ]]; then EMSG="counting errors…"; else EMSG="not counted yet — r counts"; fi ;;
 		3) EMSG="no saved searches — i adds one" ;;
+		4) EMSG="no web access logs found" ;;
+		5) EMSG="no log shipper found" ;;
 		*) EMSG="nothing here" ;;
 		esac
 	fi
@@ -3068,6 +4589,8 @@ empty_msg() {
 
 on_return() { # after term_close: pick up changes, restart what was interrupted
 	load_searches
+	load_incidents
+	[[ $AC_STATE == pending ]] && AC_STATE=""
 	if ((DIRTY)) || [[ $RESUME == scan ]] || ((! LOADED)); then
 		start_scan
 		return
@@ -3078,11 +4601,27 @@ on_return() { # after term_close: pick up changes, restart what was interrupted
 	fi
 	RESUME=""
 	build_list
+	((SHEET == 4)) && start_access
 }
 
 cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies)
 	local pre="" w
 	case $1 in
+	sc_cron_put) # tag schedule command
+		SHOWN="crontab: add the line  $3 $4 # $2"
+		return
+		;;
+	sc_win_put) # tag tr args...
+		w=$2 pre=$3
+		shift 3
+		SHOWN="schtasks /Create /F $* /TN $w /TR $pre"
+		return
+		;;
+	sc_remove)
+		sc_backend
+		if [[ $SC_BE == schtasks ]]; then SHOWN="schtasks /Delete /F /TN $2"; else SHOWN="crontab: remove the line ending in  # $2"; fi
+		return
+		;;
 	as_root)
 		pre=${SUDO:+sudo }
 		shift
@@ -3106,7 +4645,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 	SHOWN=$pre
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&\*\(\)\[]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&\*\(\)\[]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -3126,21 +4665,23 @@ draw_help() {
 	BOX=(
 		""
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}4${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}6${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      view in the pager (footer shows it)"
 		"${B}/${R}  ${B}r${R}           search this list · refresh"
 		""
 		"${A}read${R}           ${B}L${R} ${DI}/${R} ${B}f${R} follow live (Ctrl-C returns)"
-		"               ${B}F${R} search in the logs: text or regex,"
-		"               time window, severity floor"
+		"               ${B}F${R} search: text, regex or JSON fields, a"
+		"               window, a level, lines around a match"
 		"               ${B}D${R} export a window to a file ${DI}·${R} ${B}v${R} details"
+		"               ${B}m${R} lines and errors per minute ${DI}·${R} ${B}B${R} bookmark"
 		"${A}marks${R}          ${B}Space${R} mark ${DI}·${R} ${B}a${R} all/none ${DI}·${R} ${B}Esc${R} drop:"
 		"               ${B}F${R} ${B}D${R} ${B}L${R} then cover every marked source"
 		"${A}errors${R}         same message counted once; ${B}Enter${R} examples"
 		"${A}space${R}          ${B}x${R} empty a file in place ${DI}·${R} ${B}z${R} compress"
 		"               ${B}d${R} delete old rotated files ${DI}·${R} ${B}c${R} journal"
-		"               vacuum ${DI}·${R} ${B}R${R} force logrotate"
+		"               vacuum ${DI}·${R} ${B}R${R} force logrotate ${DI}·${R} ${B}e${R} rule"
 		"${A}saved${R}          ${B}Enter${R} run ${DI}·${R} ${B}T${R} count ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}d${R} del"
+		"               ${B}A${R} schedule with alerts ${DI}·${R} ${B}D${R} archive (incident)"
 		"${A}sources${R}        ${B}i${R} watch a path ${DI}·${R} ${B}d${R} unwatch ${DI}·${R} ${B}E${R} conf file"
 		"               ${B}S${R} scan as root ${DI}·${R} ${B}y${R} copy the path"
 		"${A}safety${R}         every change shows its command and asks"
@@ -3173,10 +4714,10 @@ sel_src() { # -> SI, the source behind the selection; 1 (and a toast) when there
 		return 1
 	}
 	case $SHEET in
-	0 | 2) SI=$GI ;;
+	0 | 2 | 4) SI=$GI ;;
 	1) if ((GI >= 100000)); then SI=${T_SRC[GI - 100000]}; else SI=$GI; fi ;;
 	*)
-		toast "pick a source on SOURCES, ERRORS or SPACE first" "$YE"
+		toast "pick a source on SOURCES, ERRORS, SPACE or ACCESS first" "$YE"
 		return 1
 		;;
 	esac
@@ -3283,7 +4824,7 @@ lg_event_blocks() { # op cursor : the event log of EV_CH, by record number
 	next) EV_NEWEST=false EV_AFTER=$2 ;;
 	prev) EV_BEFORE=$2 ;;
 	esac
-	F_SINCE=0 F_UNTIL=0 F_FLOOR=9 F_PAT="" F_RE=0 F_CI=1
+	lg_f_reset
 	FS_KEYS=("event:$EV_CH") FS_NAMES=("$EV_CH")
 	: >"$f.id"
 	LG_RIDF="$f.id" LOGS_EVENT_MAX=$LOGS_TAIL lg_find_run find "$f" ""
@@ -3347,21 +4888,112 @@ lg_os_blocks() { # op cursor(epoch) : ten minutes of the unified log
 	return 0
 }
 
-lg_follow_one() { # source index : its new lines until Ctrl-C
+# Live output line by line: tr and mawk keep what comes through a pipe until
+# their buffer is full, so awk flushes and mawk gets its switch.
+LG_LIVE=()
+lg_live() { # -> LG_LIVE, the awk for live output
+	((${#LG_LIVE[@]})) && return 0
+	LG_LIVE=(awk)
+	case $(awk -W version 2>&1 </dev/null) in mawk*) LG_LIVE=(awk -W interactive) ;; esac
+}
+
+lg_fclean() { # stdin -> stdout, at once : lg_clean for a live log
+	lg_live
+	LC_ALL=C "${LG_LIVE[@]}" '{ gsub(/\r/, ""); gsub(/[\001-\010\013\014\016-\037\177]/, "?"); print; fflush() }'
+}
+
+lg_raw_follow() { # source index [1 = as the line parser reads it] : its new lines until it is stopped
 	local f=${S_ID[$1]}
 	local -a cmd
 	case ${S_KIND[$1]} in
-	file) r_root "$f" tail -n 50 -F -- "$f" 2>&1 | lg_clean ;;
-	journal)
+	file) r_root "$f" tail -n 50 -F -- "$f" 2>&1 ;;
+	journal | kernel)
+		if [[ ${S_KIND[$1]} == kernel && ${S_P1[$1]} != journal ]]; then
+			cmd=(dmesg -w)
+			((${2:-0})) && cmd=(dmesg -r -w)
+			((SUDO_SCAN)) && cmd=(sudo -n "${cmd[@]}")
+			"${cmd[@]}" 2>&1
+			return
+		fi
 		cmd=(journalctl -f -n 50 -o short-iso)
 		[[ -n $f ]] && cmd+=(-u "$f")
+		[[ ${S_KIND[$1]} == kernel ]] && cmd+=(_TRANSPORT=kernel)
 		((SUDO_SCAN)) && cmd=(sudo -n "${cmd[@]}")
-		"${cmd[@]}" 2>&1 | lg_clean
+		"${cmd[@]}" 2>&1
 		;;
-	docker) dk logs -f --tail 50 --timestamps "$f" 2>&1 | lg_clean ;;
+	docker) dk logs -f --tail 50 --timestamps "$f" 2>&1 ;;
 	event) follow_events "$f" ;;
-	*) log stream --style compact 2>&1 | lg_clean ;;
+	*) log stream --style compact 2>&1 ;;
 	esac
+}
+
+lg_follow_one() { # source index : its new lines until Ctrl-C
+	if [[ ${S_KIND[$1]} == event ]]; then follow_events "${S_ID[$1]}"; else lg_raw_follow "$1" | lg_fclean; fi
+}
+
+# Several sources in one view: each one's lines get their time from the line
+# parser and go into one pipe; once a second what came in is put in time order.
+lg_follow_many() { # source index…
+	local i p tf="$BG_DIR/follow.$RANDOM" m w=0
+	local -a pids=()
+	lg_now
+	lg_live
+	for i in "$@"; do
+		[[ ${S_KIND[$i]} == kernel ]] && lg_kern
+		((${#S_NAME[i]} > w)) && w=${#S_NAME[$i]}
+	done
+	((w > 20)) && w=20
+	mkfifo -m 600 "$tf" 2>/dev/null || {
+		printf '  %sno pipe could be made in %s%s\n' "$RE" "$BG_DIR" "$R"
+		return 1
+	}
+	LG_NONCE="$RANDOM$RANDOM$RANDOM"
+	for i in "$@"; do
+		m=t
+		[[ ${S_KIND[$i]} == kernel && ${S_P1[$i]} != journal ]] && m=k
+		{
+			{
+				lg_mark "$i" "${S_NAME[$i]}" "$m" 0 ""
+				lg_raw_follow "$i" 1
+			} | LG_NONCE=$LG_NONCE LC_ALL=C "${LG_LIVE[@]}" -v op=key -v now="$NOWL" -v tzm="$TZOFF" -v boot="$BOOT" -v kidx="" \
+				-v cy="$CY" -v cm="$CM" -v cd="$CD" "$LG_AWK"
+		} >"$tf" 2>/dev/null &
+		pids+=("$!")
+	done
+	while sleep 1; do printf '\001\n'; done >"$tf" 2>/dev/null &
+	pids+=("$!")
+	LC_ALL=C "${LG_LIVE[@]}" -v w="$w" -v c="$A" -v r="$R" '
+		function put(    i, j, t, l) {
+			for (i = 2; i <= n; i++) {
+				t = T[i]; l = L[i]
+				for (j = i - 1; j > 0 && T[j] > t; j--) { T[j + 1] = T[j]; L[j + 1] = L[j] }
+				T[j + 1] = t; L[j + 1] = l
+			}
+			for (i = 1; i <= n; i++) print L[i]
+			if (n) fflush()
+			n = 0
+		}
+		$0 == "\001" { put(); next }
+		{
+			a = index($0, "\037"); b = index(substr($0, a + 1), "\037")
+			t = substr($0, 1, a - 1) + 0
+			nm = substr($0, a + 1, b - 1)
+			gsub(/[\001-\037\177]/, "?", nm)
+			if (t < 0) t = last[nm] + 0
+			last[nm] = t
+			n++
+			T[n] = t
+			L[n] = c sprintf("%-" w "s", substr(nm, 1, w)) r "  " substr($0, a + b + 1)
+			if (n >= 2000) put()
+		}' <"$tf"
+	for p in "${pids[@]}"; do
+		ut_kids "$p"
+		# shellcheck disable=SC2086 # a list of numbers
+		kill "$p" $KIDS 2>/dev/null
+	done
+	wait "${pids[@]}" 2>/dev/null
+	rm -f -- "$tf"
+	return 0
 }
 
 do_view() { # Enter on a source : the whole log, opened at its newest lines
@@ -3393,6 +5025,21 @@ do_view() { # Enter on a source : the whole log, opened at its newest lines
 		EV_CH=$f
 		page_blocks lg_event_blocks end
 		;;
+	kernel)
+		if [[ ${S_P1[$i]} == journal ]]; then
+			cmd=(journalctl --no-pager -q -o short-iso _TRANSPORT=kernel)
+			((SUDO_SCAN)) && cmd=(sudo -n "${cmd[@]}")
+			page_journal "${cmd[@]}"
+		else
+			lg_now
+			lg_f_reset
+			((SUDO_SCAN)) && LG_ELEV=n
+			FS_KEYS=(kernel:) FS_NAMES=(kernel)
+			lg_find_run find "$BG_DIR/kern" ""
+			LG_ELEV=""
+			PAGE_END=1 page cat -- "$BG_DIR/kern"
+		fi
+		;;
 	*) page_blocks lg_os_blocks end ;;
 	esac
 	term_close
@@ -3403,7 +5050,7 @@ follow_events() { # channel : print new events every 2 s until Ctrl-C (wevtutil 
 	local ch=$1 last=0 n stop=0 tf
 	tf=$(mktemp "${TMPDIR:-/tmp}/logs-rid.XXXXXX" 2>/dev/null) || return 1
 	lg_now
-	F_SINCE=0 F_UNTIL=0 F_FLOOR=9 F_PAT="" F_RE=0 F_CI=1
+	lg_f_reset
 	FS_KEYS=("event:$ch") FS_NAMES=("$ch")
 	LG_RIDF=$tf LOGS_EVENT_MAX=20 lg_find_run find /dev/stdout ""
 	read -r last _ <"$tf"
@@ -3427,14 +5074,9 @@ do_follow() { # f / L : follow live; Ctrl-C comes back to the TUI
 	need_loaded || return
 	action_busy && return
 	targets || return
-	local i=${TG[0]} f k allfiles=1
-	local -a files=() cmd
-	for k in "${TG[@]}"; do
-		[[ ${S_KIND[$k]} == file && -e ${S_ID[$k]} ]] || allfiles=0
-		files+=("${S_ID[$k]}")
-	done
-	if ((${#TG[@]} > 1 && ! allfiles)); then
-		toast "following several sources at once works for log files only" "$YE"
+	local i=${TG[0]} f k
+	if ((${#TG[@]} > 12)); then
+		toast "at most 12 sources can be followed at once" "$YE"
 		return
 	fi
 	f=${S_ID[$i]}
@@ -3446,8 +5088,8 @@ do_follow() { # f / L : follow live; Ctrl-C comes back to the TUI
 	((${#TG[@]} > 1)) && k=" + $((${#TG[@]} - 1)) more"
 	t_open "Follow — ${S_NAME[$i]}$k"
 	printf '  %sthe last lines, then live · Ctrl-C stops and returns%s\n\n' "$DI" "$R"
-	if ((${#files[@]} > 1)); then
-		r_root "$f" tail -n 50 -F -- "${files[@]}" 2>&1 | lg_clean
+	if ((${#TG[@]} > 1)); then
+		lg_follow_many "${TG[@]}"
 	else
 		lg_follow_one "$i"
 	fi
@@ -3494,8 +5136,9 @@ sq_header() {
 	printf '%s\n' "# Saved searches of the logs tool — one per line, parsed (never run as code):" \
 		"#   name|sources|mode|window|severity|threshold|pattern" \
 		"# sources: ;-separated  file:/path  journal:  journal:UNIT  docker:NAME  event:CHANNEL" \
-		"# mode: text | text-cs | regex | regex-cs    window: 30m 1h 7d 1w today all" \
-		"# severity: any debug info notice warn err crit    threshold: --check exits 1 above it"
+		"# mode: text | regex | json, or one of them with -cs    window: 30m 1h 7d 1w today all new" \
+		"# severity: any debug info notice warn err crit    threshold: --check exits 1 above it" \
+		"#   options after the threshold: 5,notify=CHANNEL,quiet=60 (minutes)"
 }
 
 conf_put() { # file new-line [old-line] : append, or replace / delete (new-line "") the old line
@@ -3505,6 +5148,8 @@ conf_put() { # file new-line [old-line] : append, or replace / delete (new-line 
 		if [[ ! -e $file ]]; then
 			if [[ $file == "$SEARCH_FILE" ]]; then
 				sq_header >"$file" 2>/dev/null
+			elif [[ $file == "$INC_FILE" ]]; then
+				printf '%s\n' "# Incidents of the logs tool: name|from|to|sources|note (times: YYYY-MM-DD HH:MM)" >"$file" 2>/dev/null
 			else
 				printf '%s\n' "# Watched logs of the logs tool: path|label per line (a file or a folder; label optional)." >"$file" 2>/dev/null
 			fi
@@ -3534,7 +5179,7 @@ conf_put() { # file new-line [old-line] : append, or replace / delete (new-line 
 sq_name_ok() { # line old-index : 0 when the one parser takes it and the name is free ; 1 after form_bad
 	local i
 	lg_sq_parse "$1" || {
-		case $P_BAD in *name*) form_bad sq_n "$P_BAD" ;; *thresh*) form_bad sq_t "$P_BAD" ;; *) form_bad FORM_WIN "$P_BAD" ;; esac
+		case $P_BAD in *name*) form_bad sq_n "$P_BAD" ;; *thresh*) form_bad sq_t "$P_BAD" ;; *json*) form_bad FORM_PAT "$P_BAD" ;; *) form_bad FORM_WIN "$P_BAD" ;; esac
 		return 1
 	}
 	for ((i = 0; i < ${#Q_NAME[@]}; i++)); do
@@ -3548,12 +5193,12 @@ sq_name_ok() { # line old-index : 0 when the one parser takes it and the name is
 
 sq_rel_win() { # window : 0 when a saved search can use it
 	local re_w='^[0-9]{1,6}[mhdw]$'
-	[[ $1 == all || $1 == today || $1 =~ $re_w ]]
+	[[ $1 == all || $1 == today || $1 == new || $1 =~ $re_w ]]
 }
 
 sq_save_check() {
 	sq_rel_win "$FORM_WIN" || {
-		form_bad FORM_WIN "a relative window (30m, 1h, 7d), today or all"
+		form_bad FORM_WIN "a relative window (30m, 1h, 7d), today, all or new"
 		return 1
 	}
 	sq_name_ok "$sq_n|$keys|$FORM_MODE|$FORM_WIN|$FORM_SEV|$sq_t|$FORM_PAT" ""
@@ -3565,7 +5210,7 @@ sq_save_form() { # keys : the search just run (FORM_*) as a saved one: ask the r
 	form_new
 	form_note "Text, severity and sources stay as you searched."
 	form_add sq_n name text "" "letters, digits, . _ -"
-	form_add FORM_WIN window text "$FORM_WIN" "30m · 1h · 7d · today · all"
+	form_add FORM_WIN window text "$FORM_WIN" "30m · 1h · 7d · today · all · new (since the last check)"
 	form_add sq_t threshold text 0 "--check exits 1 above this count"
 	form_run Save sq_save_check || return 1
 	sq_write "$sq_n|$keys|$FORM_MODE|$FORM_WIN|$FORM_SEV|$sq_t|$FORM_PAT"
@@ -3597,12 +5242,12 @@ sq_write() { # line [old index] : into searches.conf
 }
 
 FORM_PAT="" FORM_MODE="" FORM_WIN="" FORM_SEV=""
-find_fields() { # [pattern mode window severity] : the search part of a form; the caller owns f_re f_cs
-	local dre=n dcs=n
-	case ${2:-} in regex*) dre=y ;; esac
+find_fields() { # [pattern mode window severity] : the search part of a form; the caller owns f_kind f_cs
+	local k=text dcs=n
+	case ${2:-} in regex*) k=regex ;; json*) k="json fields" ;; esac
 	case ${2:-} in *-cs) dcs=y ;; esac
+	form_add f_kind "search for" pick "$k" "json fields: status>=500 level=error msg~timeout" "text|regex|json fields"
 	form_add FORM_PAT "text to find" text "${1:-}" "empty = every line"
-	form_add f_re "regular expr." yn "$dre"
 	form_add f_cs "case-sensitive" yn "$dcs"
 	form_add FORM_WIN window text "${3:-24h}" "30m 1h 2d 1w · today · yesterday · 2026-12-10 · 2026-12-10 10:00..11:00 · all"
 	form_add FORM_SEV "from severity" pick "${4:-any}" "" "any|info|notice|warn|err|crit"
@@ -3611,8 +5256,10 @@ find_fields() { # [pattern mode window severity] : the search part of a form; th
 find_live() { # form hook
 	local x=0
 	[[ -n $FORM_PAT ]] || x=1
-	form_off f_re "$x"
 	form_off f_cs "$x"
+	x=1
+	[[ $f_kind == json* ]] && x=0
+	form_off f_show "$x"
 }
 
 find_check() { # form check -> F_*, FORM_MODE
@@ -3620,9 +5267,10 @@ find_check() { # form check -> F_*, FORM_MODE
 		form_bad FORM_PAT "control characters cannot be searched for"
 		return 1
 	fi
-	F_RE=0 F_CI=1 FORM_MODE=text
+	lg_f_reset
+	FORM_MODE=text
 	if [[ -n $FORM_PAT ]]; then
-		[[ $f_re == y ]] && F_RE=1 FORM_MODE=regex
+		case $f_kind in regex) F_RE=1 FORM_MODE=regex ;; json*) F_JSON=1 FORM_MODE=json ;; esac
 		[[ $f_cs == y ]] && F_CI=0 FORM_MODE+=-cs
 		if ((F_RE)); then
 			[[ "" =~ $FORM_PAT ]] 2>/dev/null
@@ -3631,27 +5279,43 @@ find_check() { # form check -> F_*, FORM_MODE
 				return 1
 			fi
 		fi
+		if ((F_JSON)) && ! lg_json_ok "$FORM_PAT"; then
+			form_bad FORM_PAT "conditions like  status>=500 level=error msg~\"timed out\""
+			return 1
+		fi
 	fi
 	lg_now
-	lg_window "$FORM_WIN" || {
-		form_bad FORM_WIN "\"$FORM_WIN\" is not a time window"
-		return 1
-	}
-	F_SINCE=$W_SINCE F_UNTIL=$W_UNTIL
+	if [[ $FORM_WIN != new || -z ${sq_n+x} ]]; then
+		lg_window "$FORM_WIN" || {
+			form_bad FORM_WIN "\"$FORM_WIN\" is not a time window"
+			return 1
+		}
+		F_SINCE=$W_SINCE F_UNTIL=$W_UNTIL
+	fi
 	lg_floor "$FORM_SEV" || {
 		form_bad FORM_SEV "\"$FORM_SEV\" is not a severity"
 		return 1
 	}
 	F_FLOOR=$FL
 	F_PAT=$FORM_PAT
+	if [[ -n ${f_ctx:-} ]]; then
+		[[ $f_ctx =~ ^[0-9]{1,2}$ ]] && ((10#$f_ctx <= 50)) || {
+			form_bad f_ctx "a number from 0 to 50"
+			return 1
+		}
+		F_CTX=$((10#$f_ctx))
+	fi
+	[[ $f_kind == json* ]] && F_SHOW=${f_show:-}
 	return 0
 }
 
 find_form() { # [note] : ask the search fields -> F_* and FORM_*; 1 = cancelled
-	local a f_re f_cs
+	local a f_kind f_cs f_ctx="" f_show=""
 	form_new
 	[[ -n ${1:-} ]] && form_note "$1"
 	find_fields
+	form_add f_ctx "lines around" text 0 "that many lines before and after each match, 0-50"
+	form_add f_show "fields shown" text "" "time level msg · * = every field on its own line · empty = the whole line"
 	form_run Search find_check find_live || return 1
 	if ((F_SINCE > 0)); then
 		lg_stamp a "$F_SINCE"
@@ -3747,18 +5411,25 @@ sq_run() { # Enter on a saved search: run it, page the result
 	fi
 	t_open "Saved search — ${Q_NAME[$q]}"
 	lg_now
-	lg_window "${Q_WIN[$q]}"
-	F_SINCE=$W_SINCE F_UNTIL=$W_UNTIL
-	lg_floor "${Q_SEV[$q]}"
-	F_FLOOR=$FL
-	F_PAT=${Q_PAT[$q]}
-	lg_mode_set "${Q_MODE[$q]}"
-	lg_keys_split "${Q_SRC[$q]}"
+	lg_q_set "$q"
 	printf '  pattern  : %s\n  window   : %s · %s or worse · threshold %s\n  sources  : %s\n' \
 		"${Q_PAT[$q]:-(every line)}" "${Q_WIN[$q]}" "${Q_SEV[$q]}" "${Q_THR[$q]}" "${Q_SRC[$q]//;/  }"
 	LG_ELEV=""
 	((SUDO_SCAN)) && LG_ELEV=n
+	if ((F_NEW)); then
+		lg_new_open "${Q_NAME[$q]}"
+		if ((${#NW_KEY[@]})); then
+			printf '  %snew since the last check; looking here does not move its position.%s\n' "$DI" "$R"
+		else
+			lg_new_close
+			LG_ELEV=""
+			printf '\n  %sNo --check has run yet: the first one only notes where each log ends.%s\n' "$YE" "$R"
+			term_close "${Q_NAME[$q]}: not checked yet"
+			return
+		fi
+	fi
 	find_run_show 0 "${Q_NAME[$q]}"
+	lg_new_close
 	Q_LAST[q]=$FOUND
 	LG_ELEV=""
 	if ((FOUND > Q_THR[q])); then
@@ -3779,6 +5450,10 @@ sq_count() { # T : count a saved search in the background
 		toast "wait — ${BUSY_MSG}" "$YE"
 		return
 	fi
+	if ((GI >= 100000)); then
+		toast "counting works on a saved search" "$YE"
+		return
+	fi
 	if [[ -n ${Q_BAD[$GI]} ]]; then
 		toast "a bad line is never run — E edits searches.conf" "$RE"
 		return
@@ -3797,6 +5472,7 @@ sq_count() { # T : count a saved search in the background
 
 sq_check() { # form check of sq_new
 	local k rest=$keys
+	sq_opt=""
 	[[ -n $rest ]] || {
 		form_bad keys "at least one source"
 		return 1
@@ -3811,28 +5487,142 @@ sq_check() { # form check of sq_new
 	done
 	find_check || return 1
 	sq_rel_win "$FORM_WIN" || {
-		form_bad FORM_WIN "a saved search needs a relative window (30m, 1h, 7d), today or all"
+		form_bad FORM_WIN "a saved search needs a relative window (30m, 1h, 7d), today, all or new"
 		return 1
 	}
-	sq_name_ok "$sq_n|$keys|$FORM_MODE|$FORM_WIN|$FORM_SEV|$sq_t|$FORM_PAT" "$old"
+	sq_opt=""
+	[[ $sq_ch == none ]] || sq_opt+=",notify=$sq_ch"
+	if [[ -n $sq_qm ]]; then
+		[[ $sq_qm =~ ^[0-9]{1,5}$ ]] || {
+			form_bad sq_qm "minutes, a whole number"
+			return 1
+		}
+		sq_opt+=",quiet=$sq_qm"
+	fi
+	if [[ -n $old && -n ${Q_SCH[$old]} && $sq_n != "${Q_NAME[$old]}" ]]; then
+		form_bad sq_n "it is scheduled under this name: A removes the schedule first"
+		return 1
+	fi
+	sq_name_ok "$sq_n|$keys|$FORM_MODE|$FORM_WIN|$FORM_SEV|$sq_t$sq_opt|$FORM_PAT" "$old"
+}
+
+sq_forget() { # search name : its position file goes with it
+	lg_pos_file "$1"
+	[[ -e $NF ]] || return 0
+	gate "remove $NF" || return 0
+	rm -f -- "$NF"
+}
+
+# --- The schedule of a saved search (lib/sched.sh) -------------------------------
+LG_TAG=cli-toolbox-logs-
+sq_sched_check() { # form check
+	[[ $sq_act == remove ]] && return 0
+	ce_parse "$sq_cron" || {
+		form_bad sq_cron "$CE_ERR"
+		return 1
+	}
+	sc_backend
+	if [[ $SC_BE == schtasks ]] && ! sc_win_sched "$sq_cron"; then
+		form_bad sq_cron "$SC_WERR"
+		return 1
+	fi
+	return 0
+}
+
+sq_sched() { # A : run --check of this search at set times
+	local q sq_cron sq_act="" tag
+	((SHEET == 3)) || {
+		not_here A "a schedule belongs to a saved search (SEARCHES)"
+		return
+	}
+	sel_gi || return
+	action_busy && return
+	q=$GI
+	if ((q >= 100000)) || [[ -n ${Q_BAD[$q]} ]]; then
+		toast "only a valid saved search can be scheduled" "$YE"
+		return
+	fi
+	if ! declare -F sc_cmd >/dev/null; then
+		toast "scheduling needs lib/sched.sh — run logs from the toolbox" "$YE"
+		return
+	fi
+	if [[ -n ${LOGS_SEARCHES:-}${LOGS_STATE:-} ]]; then
+		toast "the searches come from LOGS_SEARCHES: a scheduled run would not see them" "$YE"
+		return
+	fi
+	tag=$LG_TAG${Q_NAME[$q]}
+	sc_backend
+	if [[ $SC_BE == none ]]; then
+		toast "no crontab and no Task Scheduler here" "$YE"
+		return
+	fi
+	t_open "Schedule — ${Q_NAME[$q]}"
+	sc_where "$tag"
+	form_new
+	form_note "Runs  logs --check --quiet ${Q_NAME[$q]}  from $SC_WHERE."
+	[[ -n ${Q_CH[$q]} ]] || form_note "No alert channel is set for this search: a scheduled run would tell nobody. e sets one."
+	[[ ${Q_WIN[$q]} == new ]] || form_note "Tip: with the window \"new\" each line is counted once."
+	[[ -n ${Q_SCH[$q]} ]] && form_add sq_act "do what" pick change "" "change|remove"
+	sq_cron=${Q_SCH[$q]}
+	[[ $sq_cron == on ]] && sq_cron="" # Task Scheduler does not keep the expression
+	form_add sq_cron when text "${sq_cron:-*/15 * * * *}" "minute hour day month weekday · */15 * * * * = every 15 minutes"
+	form_run Save sq_sched_check || {
+		term_close "cancelled"
+		return
+	}
+	if [[ $sq_act == remove ]]; then
+		if run_shown sc_remove "$tag"; then
+			DIRTY=1
+			term_close "schedule removed" "$GR"
+		else
+			term_close "could not remove the schedule" "$RE"
+		fi
+		return
+	fi
+	ce_words "$sq_cron"
+	printf '  %s\n\n' "$CE_WORDS"
+	if [[ $SC_BE == crontab ]]; then
+		sc_cmd "$SCRIPT_DIR/run.sh" --check --quiet "${Q_NAME[$q]}"
+		if confirm_yes "  Add it to your crontab? [y/N] " && run_shown sc_cron_put "$tag" "$sq_cron" "$SC_CRON >/dev/null 2>&1"; then
+			DIRTY=1
+			term_close "scheduled: $CE_WORDS" "$GR"
+			return
+		fi
+	elif confirm_yes "  Add the task? [y/N] " && gate "schedule ${Q_NAME[$q]}"; then
+		mkdir -p -- "$STATE_DIR" 2>/dev/null
+		if sc_win_tr "$STATE_DIR/sched-${Q_NAME[$q]}.sh" "written by the logs tool for its Task Scheduler entry" \
+			"$SCRIPT_DIR/run.sh" --check --quiet "${Q_NAME[$q]}" && run_shown sc_win_put "$tag" "$SC_WIN" "${SC_WARGS[@]}"; then
+			DIRTY=1
+			term_close "scheduled: $CE_WORDS" "$GR"
+			return
+		fi
+	fi
+	term_close "not scheduled"
 }
 
 sq_new() { # i / e on SEARCHES : the whole form (e: the selected search as defaults)
-	local old=${1:-} keys dk="" sq_n="" sq_t=0 f_re f_cs
+	local old=${1:-} keys dk="" sq_n="" sq_t=0 f_kind f_cs sq_ch=none sq_qm="" chans=none f_ctx="" k sq_opt=""
 	action_busy && return
 	if [[ -n $old && -n ${Q_BAD[$old]} ]]; then
 		toast "a bad line has no fields to edit — E edits searches.conf" "$RE"
 		return
 	fi
 	if [[ -n $old ]]; then
-		dk=${Q_SRC[$old]} sq_n=${Q_NAME[$old]} sq_t=${Q_THR[$old]}
+		dk=${Q_SRC[$old]} sq_n=${Q_NAME[$old]} sq_t=${Q_THR[$old]} sq_ch=${Q_CH[$old]:-none} sq_qm=${Q_QM[$old]}
 		t_open "Edit saved search — $sq_n"
 	else
 		((NSRC > 0)) && [[ -n ${S_KEY[${SEL_SRC:-0}]:-} ]] && dk=${S_KEY[${SEL_SRC:-0}]}
 		t_open "New saved search"
 	fi
 	form_new
-	form_note "sources: file:/path · journal: · journal:UNIT · docker:NAME · event:CHANNEL"
+	form_note "sources: file:/path · journal: · journal:UNIT · kernel: · docker:NAME · event:CHANNEL"
+	if [[ -n ${_NOTIFY_LIB_LOADED:-} ]]; then
+		nt_init "$SCRIPT_DIR/../.."
+		if nt_load; then
+			for k in ${NT_NAME[@]+"${NT_NAME[@]}"}; do chans+="|$k"; done
+		fi
+	fi
+	[[ "|$chans|" == *"|$sq_ch|"* ]] || chans+="|$sq_ch"
 	[[ -n $old ]] || form_note "Tip: F on SOURCES searches the marked sources and offers to save that search."
 	form_add sq_n name text "$sq_n" "letters, digits, . _ -"
 	form_add keys sources text "$dk" "keys separated by ;"
@@ -3842,35 +5632,351 @@ sq_new() { # i / e on SEARCHES : the whole form (e: the selected search as defau
 		find_fields
 	fi
 	form_add sq_t threshold text "$sq_t" "--check exits 1 above this count"
+	form_add sq_ch "alert to" pick "$sq_ch" "channels come from: toolbox notify" "$chans"
+	form_add sq_qm "quiet minutes" text "$sq_qm" "after an alert, none for so long (empty = the channel's own)"
 	form_run Save sq_check find_live || {
 		term_close "cancelled"
 		return
 	}
-	if sq_write "$sq_n|$keys|$FORM_MODE|$FORM_WIN|$FORM_SEV|$sq_t|$FORM_PAT" "$old"; then
+	if sq_write "$sq_n|$keys|$FORM_MODE|$FORM_WIN|$FORM_SEV|$sq_t$sq_opt|$FORM_PAT" "$old"; then
+		if [[ -n $old && $sq_n != "${Q_NAME[$old]}" ]]; then sq_forget "${Q_NAME[$old]}"; fi
 		term_close "saved" "$GR"
 	else
 		term_close "not saved" "$RE"
 	fi
 }
 
-sq_delete() { # d on SEARCHES
-	local q
+sq_delete() { # d on SEARCHES : a saved search or an incident
+	local q f=$SEARCH_FILE nm line
 	sel_gi || return
 	action_busy && return
 	q=$GI
-	t_open "Delete saved search — ${Q_NAME[$q]}"
-	printf '  %s\n\n' "${Q_LINE[$q]//[[:cntrl:]]/?}"
-	if confirm_yes "  Remove this line from searches.conf? [y/N] "; then
-		conf_put "$SEARCH_FILE" "" "${Q_LINE[$q]}"
-		case $? in
-		0) term_close "${Q_NAME[$q]} deleted" "$GR" ;;
-		2) term_close "searches.conf changed since it was read — press r" "$RE" ;;
-		*) term_close "could not write searches.conf" "$RE" ;;
-		esac
+	if ((q >= 100000)); then
+		q=$((q - 100000)) f=$INC_FILE
+		nm=${I_NAME[$q]} line=${I_LINE[$q]}
+		t_open "Delete incident — $nm"
 	else
+		nm=${Q_NAME[$q]} line=${Q_LINE[$q]}
+		t_open "Delete saved search — $nm"
+	fi
+	printf '  %s\n\n' "${line//[[:cntrl:]]/?}"
+	if ! confirm_yes "  Remove this line from ${f##*/}? [y/N] "; then
 		printf '  cancelled — nothing changed.\n'
 		term_close "cancelled"
+		return
 	fi
+	if [[ $f == "$SEARCH_FILE" && -n ${Q_SCH[$q]} ]]; then
+		if ! run_shown sc_remove "$LG_TAG$nm"; then
+			term_close "its schedule could not be removed — nothing deleted" "$RE"
+			return
+		fi
+		DIRTY=1
+	fi
+	conf_put "$f" "" "$line"
+	case $? in
+	0)
+		[[ $f == "$SEARCH_FILE" ]] && sq_forget "$nm"
+		term_close "$nm deleted" "$GR"
+		;;
+	2) term_close "${f##*/} changed since it was read — press r" "$RE" ;;
+	*) term_close "could not write ${f##*/}" "$RE" ;;
+	esac
+}
+
+# --- The rate chart (m) ------------------------------------------------------------
+do_rate() { # m : lines and errors over a window, in 60 steps
+	need_loaded || return
+	action_busy && return
+	sel_src || return
+	local i=$SI rw f k a b c n=0 max=0 emax=0 tl=0 te=0 med s1 s2 w lab j x ls="" es=""
+	local -a vl=() ve=() so=()
+	t_open "Rate — ${S_NAME[$i]}"
+	form_new
+	form_add rw window pick 1h "the chart has 60 steps" "1h|6h|24h|7d|30d"
+	form_run Show || {
+		term_close "cancelled"
+		return
+	}
+	TG=("$i")
+	elev_setup
+	lg_now
+	lg_f_reset
+	case $rw in 1h) F_BW=60 lab="1 minute" ;; 6h) F_BW=360 lab="6 minutes" ;; 24h) F_BW=1440 lab="24 minutes" ;;
+	7d) F_BW=10080 lab="2.8 hours" ;; *) F_BW=43200 lab="12 hours" ;; esac
+	F_BN=60
+	F_SINCE=$((NOWL - 60 * F_BW))
+	FS_KEYS=("${S_KEY[$i]}") FS_NAMES=("${S_NAME[$i]}")
+	f="$BG_DIR/rate"
+	printf '  %sreading…%s\n\n' "$DI" "$R"
+	lg_find_run rate "$f" ""
+	x=$F_BW F_BN=0 F_BW=0 LG_ELEV=""
+	while IFS=$US read -r a k b c; do
+		[[ $a == R ]] || continue
+		vl+=("$b") ve+=("$c")
+		ls+="$b " es+="$c "
+		tl=$((tl + b)) te=$((te + c)) n=$((n + 1))
+		((b > max)) && max=$b
+		((c > emax)) && emax=$c
+		for ((j = ${#so[@]}; j > 0 && so[j - 1] > b; j--)); do so[j]=${so[j - 1]}; done
+		so[j]=$b
+	done <"$f"
+	if ((n == 0 || tl == 0)); then
+		printf '  no dated lines in this window.\n'
+		term_close "nothing in $rw"
+		return
+	fi
+	med=${so[n / 2]}
+	w=$((COLS - 30))
+	((w > 60)) && w=60
+	((w < 10)) && w=10
+	spark_to s1 "$w" "$ls" 0
+	spark_to s2 "$w" "$es" 0 r
+	printf '  lines   %s  peak %s\n' "$s1" "$max"
+	printf '  errors  %s  peak %s\n' "$s2" "$emax"
+	printf '\n  %sone step = %s, the newest on the right · %s lines, %s errors · a usual step: %s lines%s\n' \
+		"$DI" "$lab" "$tl" "$te" "$med" "$R"
+	a=0
+	for ((k = 0; k < n; k++)); do
+		((vl[k] >= 20 && vl[k] >= 4 * (med + 1))) || ((ve[k] >= 5 && ve[k] * 2 > emax && ve[k] * n > te * 4)) || continue
+		((a++)) || printf '\n  %sspikes%s\n' "$YE" "$R"
+		((a > 15)) && break
+		lg_stamp b $((NOWL - (n - k) * x))
+		printf '  %s  %8s lines  %6s errors\n' "$b" "${vl[$k]}" "${ve[$k]}"
+	done
+	((a)) || printf '\n  no spike: no step stands out.\n'
+	term_close
+}
+
+# --- Incidents: a time range of some sources, with a note --------------------------
+inc_check() { # form check
+	local i
+	in_note=${in_note//[[:cntrl:]]/ }
+	lg_inc_parse "$in_n|$in_from|$in_to|$keys|$in_note" || {
+		case $P_BAD in *name*) form_bad in_n "letters, digits, . _ - (40 at most)" ;; *from*) form_bad in_from "$P_BAD" ;; *) form_bad keys "$P_BAD" ;; esac
+		return 1
+	}
+	for ((i = 0; i < ${#I_NAME[@]}; i++)); do
+		[[ ${I_NAME[$i]} == "$in_n" && $i != "$old" ]] && {
+			form_bad in_n "the name \"$in_n\" is taken"
+			return 1
+		}
+	done
+	return 0
+}
+
+inc_form() { # [incident index] : B on SOURCES / ERRORS makes one, e on SEARCHES edits it
+	local old=${1:-} keys="" in_n="" in_from="" in_to="" in_note="" i t
+	need_loaded || return
+	action_busy && return
+	lg_now
+	if [[ -n $old ]]; then
+		if [[ -n ${I_BAD[$old]} ]]; then
+			toast "a bad line has no fields to edit — E edits incidents.conf" "$RE"
+			return
+		fi
+		in_n=${I_NAME[$old]} in_from=${I_FROM[$old]} in_to=${I_TO[$old]} keys=${I_SRC[$old]} in_note=${I_NOTE[$old]}
+		t_open "Edit incident — $in_n"
+	else
+		if ((SHEET > 1)); then
+			not_here B "bookmark a time range on SOURCES or ERRORS"
+			return
+		fi
+		targets || return
+		for i in "${TG[@]}"; do
+			lg_key_ok "${S_KEY[$i]}" && keys+="${keys:+;}${S_KEY[$i]}"
+		done
+		lg_stamp in_from $((NOWL - 3600))
+		lg_stamp in_to "$NOWL"
+		if ((SHEET == 1 && GI >= 100000)); then # a message: from its first to its last time
+			t=$((GI - 100000))
+			((T_FIRST[t] > 0)) && lg_stamp in_from "${T_FIRST[$t]}"
+			((T_LAST[t] > 0)) && lg_stamp in_to $((T_LAST[t] + 60))
+		fi
+		t_open "Bookmark a time range"
+	fi
+	form_new
+	form_add in_n name text "$in_n" "like db-outage-12-20"
+	form_add in_from from text "$in_from" "YYYY-MM-DD HH:MM"
+	form_add in_to to text "$in_to" "YYYY-MM-DD HH:MM"
+	form_add keys sources text "$keys" "keys separated by ;"
+	form_add in_note note text "$in_note" "what happened, what helped"
+	form_run Save inc_check || {
+		term_close "cancelled"
+		return
+	}
+	if conf_put "$INC_FILE" "$in_n|$in_from|$in_to|$keys|$in_note" "${old:+${I_LINE[$old]}}"; then
+		MARKS=" "
+		term_close "incident $in_n saved (sheet SEARCHES)" "$GR"
+	else
+		term_close "not saved: ${INC_FILE##*/} changed or cannot be written" "$RE"
+	fi
+}
+
+inc_read() { # incident index out-file : every line of its range, in time order, each with its source
+	local i=$1 tf=$2
+	lg_f_reset
+	lg_tpoint "${I_FROM[$i]}"
+	F_SINCE=$TP
+	lg_tpoint "${I_TO[$i]}"
+	F_UNTIL=$((TP + 59))
+	lg_keys_split "${I_SRC[$i]}"
+	((SUDO_SCAN)) && LG_ELEV=n
+	F_SORT=1
+	lg_find_run find "$tf.raw" "$tf.sum"
+	LC_ALL=C sort -t "$US" -k1,1n -k2,2n "$tf.raw" | LC_ALL=C cut -d "$US" -f 3- >"$tf"
+	LG_ELEV="" F_SORT=0
+}
+
+inc_view() { # incident index : Enter
+	local i=$1 f n
+	if [[ -n ${I_BAD[$i]} ]]; then
+		toast "a bad line is never read — E edits incidents.conf" "$RE"
+		return
+	fi
+	action_busy && return
+	t_open "Incident — ${I_NAME[$i]}"
+	printf '  %s to %s\n  %s\n\n  %sreading…%s\n' "${I_FROM[$i]}" "${I_TO[$i]}" "${I_NOTE[$i]}" "$DI" "$R"
+	lg_now
+	f="$BG_DIR/inc"
+	inc_read "$i" "$f"
+	n=0
+	read -r n _ <"$f.sum"
+	if ((${n:-0})); then page cat -- "$f"; else printf '  no lines in that range (rotated files that are gone cannot be read).\n'; fi
+	term_close "$n lines"
+}
+
+inc_bundle() { # incident index : D, one archive with every source of the range
+	local i=$1 tmp f k n=0 path a nm c
+	local -a keys names
+	if [[ -n ${I_BAD[$i]} ]]; then
+		toast "a bad line is never read — E edits incidents.conf" "$RE"
+		return
+	fi
+	action_busy && return
+	command -v tar >/dev/null 2>&1 || {
+		toast "tar is not installed" "$RE"
+		return
+	}
+	t_open "Archive — ${I_NAME[$i]}"
+	lg_now
+	path="$EXPORT_DIR/incident-${I_NAME[$i]}.tar.gz"
+	printf '  One archive: the note, all lines in time order, one file per source.\n  %sLogs can hold addresses, names and tokens: look at it before you send it on.%s\n\n' "$YE" "$R"
+	ask a "  write it to: " "$path"
+	[[ -n $a ]] || {
+		term_close "cancelled"
+		return
+	}
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/logs-inc.XXXXXX" 2>/dev/null) || {
+		term_close "no temporary folder" "$RE"
+		return
+	}
+	nm="incident-${I_NAME[$i]}"
+	(umask 077 && mkdir -- "$tmp/$nm") || {
+		rm -rf -- "${tmp:?}"
+		term_close "no temporary folder" "$RE"
+		return
+	}
+	printf '  %sreading…%s\n' "$DI" "$R"
+	f="$tmp/merged"
+	inc_read "$i" "$f"
+	read -r n _ <"$f.sum"
+	(
+		umask 077
+		printf 'incident: %s\nhost:     %s\nfrom:     %s\nto:       %s\nsources:  %s\nlines:    %s\nnote:     %s\n' \
+			"${I_NAME[$i]}" "${HOSTNAME:-}" "${I_FROM[$i]}" "${I_TO[$i]}" "${I_SRC[$i]//;/, }" "${n:-0}" "${I_NOTE[$i]}" >"$tmp/$nm/incident.txt"
+		cat -- "$f" >"$tmp/$nm/merged.log"
+	)
+	keys=("${FS_KEYS[@]}") names=("${FS_NAMES[@]}")
+	for ((k = 0; k < ${#keys[@]}; k++)); do
+		FS_KEYS=("${keys[$k]}") FS_NAMES=("${names[$k]}")
+		lg_safe_name c "${names[$k]##*/}"
+		F_SORT=0
+		((SUDO_SCAN)) && LG_ELEV=n
+		(umask 077 && lg_find_run find "$tmp/$nm/$((k + 1))-${c%.log}.log" "")
+		LG_ELEV=""
+	done
+	if (umask 077 && cd -- "$tmp" && tar -czf out.tar.gz "$nm") && save_result "$tmp/out.tar.gz" "$a"; then
+		rm -rf -- "${tmp:?}"
+		term_close "archive written, ${n:-0} lines" "$GR"
+	else
+		rm -rf -- "${tmp:?}"
+		term_close "no archive written" "$RE"
+	fi
+}
+
+# --- Reports of the ACCESS and SHIPPING sheets -------------------------------------
+ax_print() { # source index : AX_* as tables
+	local i=$1 c1 c2 c3 c4 c5 hm k t a b c d list
+	read -r c1 c2 c3 c4 c5 <<<"${AX_C[i]:-0 0 0 0 0}"
+	lg_hum hm "${AX_BY[i]:-0}"
+	printf '  %s requests · %s sent · %s lines in another format\n' "${AX_N[i]:-0}" "$hm" "${AX_UN[i]:-0}"
+	printf '  2xx %s · 3xx %s · 4xx %s · 5xx %s · 1xx %s\n' "$c2" "$c3" "$c4" "$c5" "$c1"
+	for k in "P:REQUESTS     4XX     5XX  PATH" "F:   COUNT  STATUS          PATH" "S: SLOW MS  AVG MS   COUNT  PATH" \
+		"I:REQUESTS  FAILED          ADDRESS" "E:     4XX     5XX          ADDRESS" "G:REQUESTS                  PROGRAM"; do
+		list=${AX_TOP[i]:-} t=""
+		[[ $'\n'$list == *$'\n'"${k%%:*}$US"* ]] || continue
+		printf '\n  %s%s%s\n' "$A" "${k#*:}" "$R"
+		while [[ -n $list ]]; do
+			IFS=$US read -r t a b c d <<<"${list%%$'\n'*}"
+			list=${list#*$'\n'}
+			[[ $t == "${k%%:*}" ]] || continue
+			case $t in
+			P | S) printf '  %8s %7s %7s  %s\n' "$a" "$b" "$c" "$d" ;;
+			G) printf '  %8s %7s %7s  %s\n' "$a" "" "" "$b" ;;
+			*) printf '  %8s %7s %7s  %s\n' "$a" "$b" "" "$c" ;;
+			esac
+		done
+	done
+}
+
+ax_page() { (access_apply <"$1" && ax_print "$2"); } # records source-index
+
+ax_report() { # source index : Enter on ACCESS
+	local i=$1 aw tf
+	action_busy && return
+	t_open "Access report — ${S_NAME[$i]}"
+	form_new
+	form_add aw window text 24h "30m 1h 2d 1w · today · yesterday · 2026-12-10 10:00..11:00 · all"
+	form_run Show ax_check || {
+		term_close "cancelled"
+		return
+	}
+	TG=("$i")
+	elev_setup
+	tf="$BG_DIR/access"
+	printf '  %sreading…%s\n' "$DI" "$R"
+	AL_NONCE="$RANDOM$RANDOM$RANDOM"
+	export AL_NONCE
+	ax_feed "$i" "$W_SINCE" | al_scan "$NOWL" "$TZOFF" "$((W_SINCE > 0 ? W_SINCE : 1))" "$W_UNTIL" 25 >"$tf"
+	LG_ELEV=""
+	page ax_page "$tf" "$i"
+	term_close
+}
+
+ax_check() { # form check -> W_*
+	lg_now
+	lg_window "$aw" && return 0
+	form_bad aw "\"$aw\" is not a time window"
+	return 1
+}
+
+ship_info() { # shipper index : Enter on SHIPPING
+	local i=$1 t
+	action_busy && return
+	t_open "Log shipping — ${V_NAME[$i]}"
+	ship_code "$i"
+	printf '  state     : %s\n  config    : %s\n' "$SW" "${V_CONF[$i]:--}"
+	t=${V_TGT[$i]}
+	while [[ -n $t ]]; do
+		printf '  sends to  : %s\n' "${t%%"$PS"*}"
+		if [[ $t == *"$PS"* ]]; then t=${t#*"$PS"}; else t=""; fi
+	done
+	[[ -n ${V_ERR[$i]} ]] && printf '\n  last error of the week\n  %s\n' "${V_ERR[$i]}"
+	printf '\n'
+	if [[ $J_STATE == ok ]]; then
+		run_read journalctl --no-pager -q -u "${V_NAME[$i]}" -n 20 -o short-iso | lg_clean
+	fi
+	term_close
 }
 
 # --- Guards for anything that changes a file ------------------------------------
@@ -4170,6 +6276,483 @@ do_rotate() { # R : logrotate -f for the config file that covers the selection
 	fi
 }
 
+# --- Limits (e on SPACE): a logrotate rule, journald's size, docker's defaults -----
+LR_DIR=/etc/logrotate.d
+LG_HEAD="# written by the logs tool of cli-toolbox"
+
+lr_word() { # directive text : its value in a rule text -> LW; 1 = it is not there
+	local l k v
+	LW=""
+	while IFS= read -r l; do
+		read -r k v <<<"$l"
+		if [[ $k == "$1" ]]; then
+			LW=$v
+			return 0
+		fi
+	done <<<"$2"
+	return 1
+}
+
+lr_rule() { # path : the rule of the form's fields -> RULE
+	local o g d=${1%/*} m=""
+	RULE="$LG_HEAD"$'\n'"\"$1\" {"$'\n'
+	case $lr_when in
+	size) RULE+=$'\t'"size $lr_size"$'\n' ;;
+	*)
+		RULE+=$'\t'"$lr_when"$'\n'
+		[[ -n $lr_size ]] && RULE+=$'\t'"maxsize $lr_size"$'\n'
+		;;
+	esac
+	RULE+=$'\t'"rotate $lr_keep"$'\n'$'\t'"missingok"$'\n'$'\t'"notifempty"$'\n'
+	[[ $lr_comp == y ]] && RULE+=$'\t'"compress"$'\n'$'\t'"delaycompress"$'\n'
+	if [[ $lr_how == copytruncate ]]; then
+		RULE+=$'\t'"copytruncate"$'\n'
+	elif [[ -n $lr_cmd ]]; then
+		RULE+=$'\t'"sharedscripts"$'\n'$'\t'"postrotate"$'\n'$'\t\t'"$lr_cmd"$'\n'$'\t'"endscript"$'\n'
+	fi
+	# A folder that is not root's alone: logrotate works there as its owner,
+	# else whoever owns it could lead root to another file.
+	read -r m _ o g _ < <(LC_ALL=C ls -ldL -- "${d:-/}" 2>/dev/null)
+	if [[ $o != root || ${m:5:1} == w || ${m:8:1} == w ]]; then
+		[[ $o =~ ^[a-zA-Z_][a-zA-Z0-9._-]*$ && $g =~ ^[a-zA-Z_][a-zA-Z0-9._-]*$ ]] && RULE+=$'\t'"su $o $g"$'\n'
+	fi
+	RULE+="}"$'\n'
+}
+
+lr_test() { # rule-text : logrotate -d on a copy of root's own; 1 = it found a mistake. Nothing is rotated
+	local out rc=0
+	printf '  %s$ logrotate -d (the new text)%s\n\n' "$DI" "$R"
+	# shellcheck disable=SC2016
+	out=$(as_root sh -c 'umask 077; t=$(mktemp) || exit 1; printf %s "$1" >"$t"; logrotate -d "$t" 2>&1; r=$?; rm -f "$t"; exit $r' sh "$1") || rc=$?
+	printf '%s\n' "$out" | lg_clean | LC_ALL=C awk 'NR <= 40 { print "    " $0 }'
+	if ((rc)) || [[ $out == *error:* ]]; then
+		printf '\n  %s✖ logrotate does not accept it: nothing is written.%s\n' "$RE" "$R"
+		return 1
+	fi
+	printf '\n  %s✔ logrotate accepts it%s\n' "$GR" "$R"
+	return 0
+}
+
+sys_put() { # new-text target old-text question : show the difference, ask, write with a backup
+	local tf rc=1 tmp
+	WF_DIR="$SCRIPT_DIR/backups"
+	tmp=$(mktemp "${TMPDIR:-/tmp}/logs-old.XXXXXX" 2>/dev/null) || return 1
+	printf '%s' "$3" >"$tmp"
+	if wf_new < <(printf '%s' "$1"); then
+		tf=$TMPF
+		printf '\n  %s%s%s' "$B" "$2" "$R"
+		wf_diff "$tmp" "$tf"
+		if ! confirm_yes "  $4 [y/N] "; then
+			printf '  cancelled — nothing changed.\n'
+			rc=2
+		elif ! wf_get "$2"; then
+			:
+		elif [[ $WF_OLD != "$3" ]]; then
+			printf '  %s%s changed meanwhile: nothing is written. Press r and try again.%s\n' "$RE" "$2" "$R"
+		else
+			rc=0
+			if [[ ! -d ${2%/*} ]]; then run_shown as_root mkdir -p -m 755 -- "${2%/*}" || rc=1; fi
+			((rc)) || wf_put "$tf" "$2" || rc=1
+		fi
+		rm -f -- "$tf"
+	fi
+	rm -f -- "$tmp"
+	return $rc
+}
+
+lr_check() { # form check of a rule
+	local re_s='^[1-9][0-9]{0,8}[kMG]?$'
+	if [[ $lr_when == size && -z $lr_size || -n $lr_size && ! $lr_size =~ $re_s ]]; then
+		form_bad lr_size "a size like 100M or 1G"
+		return 1
+	fi
+	[[ $lr_keep =~ ^[0-9]{1,4}$ ]] || {
+		form_bad lr_keep "how many old files stay, a number"
+		return 1
+	}
+	if [[ $lr_cmd == *[[:cntrl:]]* || $lr_cmd == *endscript* ]]; then
+		form_bad lr_cmd "one command line"
+		return 1
+	fi
+	return 0
+}
+
+lr_live() { # form hook
+	local x=0
+	[[ $lr_how == copytruncate ]] && x=1
+	form_off lr_cmd "$x"
+}
+
+do_rule() { # the rule of the selected log file: made or changed by a form, a rule of others in the editor
+	local f=${S_ID[$SI]} t nm tf rc old="" LRI lr_when=weekly lr_size="" lr_keep=4 lr_comp=y lr_how=copytruncate lr_cmd="" RULE=""
+	command -v logrotate >/dev/null 2>&1 || {
+		toast "logrotate is not installed" "$RE"
+		return
+	}
+	if [[ $f == *[[:cntrl:]\"\\*?\[\]{}]* || $f != /* ]]; then
+		toast "a path with quotes or wildcards cannot be put into a rule" "$YE"
+		return
+	fi
+	t_open "Rotation rule — $f"
+	[[ -n $SUDO ]] && { run_read sudo -v || {
+		term_close "needs root" "$RE"
+		return
+	}; }
+	if lr_of "$SI"; then
+		t=${G_FILE[$LRI]}
+		wf_get "$t" || {
+			term_close "$t cannot be read" "$RE"
+			return
+		}
+		old=$WF_OLD
+	else
+		nm=${f#/}
+		nm=${nm//[!A-Za-z0-9]/_}
+		t="$LR_DIR/cli-toolbox-${nm:0:120}"
+		wf_get "$t" || {
+			term_close "$t cannot be read" "$RE"
+			return
+		}
+		if [[ -n $WF_OLD ]]; then
+			printf '  %s%s exists, but the last scan did not find it. Press r first.%s\n' "$YE" "$t" "$R"
+			term_close "nothing changed"
+			return
+		fi
+	fi
+	if [[ -n $old && $old != "$LG_HEAD"* ]]; then
+		# Written by a package or by hand: all of it, in the editor, on a copy.
+		printf '  The rule is in %s, which was not written here.\n  A copy opens in your editor; it is tested before anything is written.\n\n' "$t"
+		GATE_READ=1
+		confirm_yes "  Open it? [y/N] " || {
+			GATE_READ=0
+			term_close "cancelled"
+			return
+		}
+		wf_new < <(printf '%s' "$old") || {
+			term_close "nothing changed" "$RE"
+			return
+		}
+		tf=$TMPF
+		GATE_READ=1
+		edit_file "$tf"
+		RULE=$(cat -- "$tf" && printf x)
+		RULE=${RULE%x}
+		rm -f -- "$tf"
+		if [[ $RULE == "$old" ]]; then
+			term_close "unchanged"
+			return
+		fi
+	else
+		if [[ -n $old ]]; then
+			lr_size=""
+			for lr_when in daily weekly monthly size; do lr_word "$lr_when" "$old" && break; done
+			lr_word size "$old" && lr_size=$LW
+			lr_word maxsize "$old" && lr_size=$LW
+			lr_word rotate "$old" && lr_keep=$LW
+			lr_word compress "$old" || lr_comp=n
+			if ! lr_word copytruncate "$old"; then
+				lr_how="new file"
+				[[ $old == *postrotate$'\n'* ]] && lr_cmd=${old#*postrotate$'\n'} && lr_cmd=${lr_cmd%%$'\n'*} && lg_trim lr_cmd "$lr_cmd"
+			fi
+		fi
+		form_new
+		form_note "copytruncate works with every program, but lines written in that moment are lost. \"new file\" loses nothing when the command tells the program to open its log again."
+		form_add lr_when rotate pick "$lr_when" "" "daily|weekly|monthly|size"
+		form_add lr_size "at this size" text "$lr_size" "100M, 1G · with daily, weekly or monthly: also when it is larger"
+		form_add lr_keep "keep old files" text "$lr_keep"
+		form_add lr_comp compress yn "$lr_comp"
+		form_add lr_how method pick "$lr_how" "" "copytruncate|new file"
+		form_add lr_cmd "then run (root)" text "$lr_cmd" "systemctl reload nginx"
+		form_run Next lr_check lr_live || {
+			term_close "cancelled"
+			return
+		}
+		lr_rule "$f"
+	fi
+	lr_test "$RULE" || {
+		term_close "the rule has a mistake — nothing written" "$RE"
+		return
+	}
+	sys_put "$RULE" "$t" "$old" "Write this rule?"
+	rc=$?
+	case $rc in
+	0)
+		DIRTY=1
+		term_close "rule written: ${t##*/}" "$GR"
+		;;
+	2) term_close "cancelled" ;;
+	*) term_close "the rule was not written" "$RE" ;;
+	esac
+}
+
+JD_FILE=/etc/systemd/journald.conf.d/50-cli-toolbox.conf
+jd_check() { # form check
+	local re_s='^[1-9][0-9]{0,8}[KMGT]?$' re_t='^[1-9][0-9]{0,5}(s|m|min|h|day|days|d|week|weeks|w|month|months|year|years)?$'
+	if [[ -n $jd_max && ! $jd_max =~ $re_s ]]; then
+		form_bad jd_max "a size like 500M or 2G, or empty"
+		return 1
+	fi
+	if [[ -n $jd_ret && ! $jd_ret =~ $re_t ]]; then
+		form_bad jd_ret "a time like 2weeks or 30day, or empty"
+		return 1
+	fi
+	return 0
+}
+
+do_journal_limits() { # a drop-in of its own; the restart is a question of its own
+	local old new jd_max jd_ret jd_fwd=default k
+	t_open "Journal limits"
+	wf_get "$JD_FILE" || {
+		term_close "$JD_FILE cannot be read" "$RE"
+		return
+	}
+	old=$WF_OLD
+	if [[ -n $old && $old != "$LG_HEAD"* ]]; then
+		printf '  %s%s was not written here: it is left alone.%s\n' "$YE" "$JD_FILE" "$R"
+		term_close "nothing changed"
+		return
+	fi
+	jd_max=$J_MAXUSE jd_ret=$J_RET
+	case $J_FWD in yes | true | 1 | on) jd_fwd=yes ;; no | false | 0 | off) jd_fwd=no ;; esac
+	form_new
+	form_note "Empty = the system's own default: 10 % of the disk (4G at most), no age limit."
+	form_add jd_max "size at most" text "$jd_max" "500M, 2G"
+	form_add jd_ret "keep at most" text "$jd_ret" "2weeks, 30day"
+	form_add jd_fwd "send to syslog" pick "$jd_fwd" "also to rsyslog or syslog-ng" "default|yes|no"
+	form_run Next jd_check || {
+		term_close "cancelled"
+		return
+	}
+	new="$LG_HEAD"$'\n'"[Journal]"$'\n'
+	[[ -n $jd_max ]] && new+="SystemMaxUse=$jd_max"$'\n'
+	[[ -n $jd_ret ]] && new+="MaxRetentionSec=$jd_ret"$'\n'
+	[[ $jd_fwd == default ]] || new+="ForwardToSyslog=$jd_fwd"$'\n'
+	if [[ $new == "$old" ]]; then
+		term_close "unchanged"
+		return
+	fi
+	sys_put "$new" "$JD_FILE" "$old" "Write these limits?"
+	k=$?
+	if ((k)); then
+		((k == 2)) && term_close "cancelled" || term_close "not written" "$RE"
+		return
+	fi
+	DIRTY=1
+	printf '\n  journald reads the file when it starts. Entries over the new limit are deleted then.\n'
+	if confirm_extra "  Restart systemd-journald now? [y/N] "; then
+		if run_shown as_root systemctl restart systemd-journald; then
+			term_close "limits written, journald restarted" "$GR"
+		else
+			term_close "limits written, but journald did not restart" "$RE"
+		fi
+	else
+		term_close "limits written; they count from journald's next start" "$YE"
+	fi
+}
+
+# daemon.json without a JSON tool: checks the whole text, then prints it with the
+# log settings changed and every other member as it was written.
+#   op=get  driver, max-size, max-file, one per line     op=set  the new text
+# Exit 1: not valid JSON, or not an object.
+IFS= read -r -d '' LG_DJ_AWK <<'AWK'
+function ws() { while (p <= n && index(" \t\r\n", substr(s, p, 1))) p++ }
+function bad() { er = 1; p = n + 1 }
+function str(    a, c) {
+	a = p
+	if (substr(s, p, 1) != "\"") { bad(); return "" }
+	for (p++; p <= n; p++) {
+		c = substr(s, p, 1)
+		if (c == "\\") p++
+		else if (c == "\"") { p++; return substr(s, a, p - a) }
+		else if (c < " ") break
+	}
+	bad()
+	return ""
+}
+function val(    a, c, r) {
+	ws()
+	a = p
+	c = substr(s, p, 1)
+	if (c == "\"") return str()
+	if (c == "{" || c == "[") {
+		p++
+		ws()
+		if (substr(s, p, 1) == (c == "{" ? "}" : "]")) { p++; return substr(s, a, p - a) }
+		while (!er) {
+			if (c == "{") { ws(); str(); ws(); if (substr(s, p, 1) != ":") { bad(); break }; p++ }
+			val()
+			ws()
+			r = substr(s, p, 1)
+			p++
+			if (r == (c == "{" ? "}" : "]")) return substr(s, a, p - a)
+			if (r != ",") bad()
+		}
+		return ""
+	}
+	if (match(substr(s, p, 400), /^(true|false|null|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?)/)) { p += RLENGTH; return substr(s, a, p - a) }
+	bad()
+	return ""
+}
+function members(text, K, V,    m, k) { # the members of an object that was checked already
+	s = text; n = length(s); p = 2; m = 0
+	while (!er) {
+		ws()
+		if (substr(s, p, 1) == "}") break
+		k = str()
+		ws(); p++
+		m++
+		K[m] = k
+		V[m] = val()
+		ws()
+		if (substr(s, p, 1) == ",") p++
+	}
+	return m
+}
+function put(K, V, m, k, v,    i) { # set (v "" = remove) -> the new count
+	for (i = 1; i <= m; i++) if (K[i] == k) { V[i] = v; return m }
+	if (v == "") return m
+	K[m + 1] = k; V[m + 1] = v
+	return m + 1
+}
+function plain(v) { gsub(/"/, "", v); return v }
+{ all = all $0 "\n" }
+END {
+	if (all ~ /^[ \t\r\n]*$/) all = "{}"
+	s = all; n = length(s); p = 1
+	ws(); a = p
+	if (substr(s, p, 1) != "{") exit 1
+	top = val()
+	ws()
+	if (er || p <= n) exit 1
+	N = members(top, K, V)
+	for (i = 1; i <= N; i++) {
+		if (seen[K[i]]++) exit 1
+		if (K[i] == "\"log-driver\"") drv = plain(V[i])
+		if (K[i] == "\"log-opts\"") { if (substr(V[i], 1, 1) != "{") exit 1; opts = V[i] }
+	}
+	M = (opts == "" ? 0 : members(opts, OK, OV))
+	if (op == "get") {
+		for (i = 1; i <= M; i++) { if (OK[i] == "\"max-size\"") a1 = plain(OV[i]); if (OK[i] == "\"max-file\"") a2 = plain(OV[i]) }
+		print drv; print a1; print a2
+		exit 0
+	}
+	M = put(OK, OV, M, "\"max-size\"", size == "" ? "" : "\"" size "\"")
+	M = put(OK, OV, M, "\"max-file\"", files == "" ? "" : "\"" files "\"")
+	o = ""
+	for (i = 1; i <= M; i++) if (OV[i] != "") o = o (o == "" ? "" : ",") "\n    " OK[i] ": " OV[i]
+	N = put(K, V, N, "\"log-driver\"", "\"" driver "\"")
+	N = put(K, V, N, "\"log-opts\"", o == "" ? "" : "{" o "\n  }")
+	o = ""
+	for (i = 1; i <= N; i++) if (V[i] != "") o = o (o == "" ? "" : ",") "\n  " K[i] ": " V[i]
+	print "{" o "\n}"
+}
+AWK
+
+DJ_FILE=/etc/docker/daemon.json
+dj_check() { # form check
+	[[ $dj_size =~ ^[1-9][0-9]{0,8}[kmg]$ ]] || {
+		form_bad dj_size "a size like 10m or 1g"
+		return 1
+	}
+	[[ $dj_num =~ ^[1-9][0-9]{0,2}$ ]] || {
+		form_bad dj_num "a number from 1 on"
+		return 1
+	}
+}
+
+do_docker_limits() { # the engine's log defaults in daemon.json; its restart is a question of its own
+	local old new dj_drv dj_size dj_num cur k tf
+	if [[ ! -d /etc/docker ]] && ! command -v dockerd >/dev/null 2>&1; then
+		toast "the docker engine does not run on this system itself: set its log limits where it runs" "$YE"
+		return
+	fi
+	t_open "Docker log defaults — $DJ_FILE"
+	wf_get "$DJ_FILE" || {
+		term_close "$DJ_FILE cannot be read" "$RE"
+		return
+	}
+	old=$WF_OLD
+	cur=$(printf '%s' "$old" | LC_ALL=C awk -v op=get "$LG_DJ_AWK") || {
+		printf '  %s%s is not valid JSON: it is left alone. Docker would not start with it either.%s\n' "$RE" "$DJ_FILE" "$R"
+		term_close "daemon.json is not valid JSON" "$RE"
+		return
+	}
+	{
+		IFS= read -r dj_drv
+		IFS= read -r dj_size
+		IFS= read -r dj_num
+	} <<<"$cur"
+	form_new
+	[[ -n $dj_drv && $dj_drv != json-file && $dj_drv != local ]] &&
+		form_note "The default driver is \"$dj_drv\" now. These limits need json-file or local."
+	case $dj_drv in json-file | local) ;; *) dj_drv=json-file ;; esac
+	form_note "For containers made from now on; the ones that exist keep their settings until they are created again."
+	form_add dj_drv driver pick "$dj_drv" "local is smaller and faster; some log shippers read json-file only" "json-file|local"
+	form_add dj_size "file size" text "${dj_size:-10m}" "10m, 1g"
+	form_add dj_num "files kept" text "${dj_num:-3}"
+	form_run Next dj_check || {
+		term_close "cancelled"
+		return
+	}
+	new=$(printf '%s' "$old" | LC_ALL=C awk -v op=set -v driver="$dj_drv" -v size="$dj_size" -v files="$dj_num" "$LG_DJ_AWK") &&
+		printf '%s' "$new" | LC_ALL=C awk -v op=get "$LG_DJ_AWK" >/dev/null || {
+		term_close "the new text is not valid JSON — nothing written" "$RE"
+		return
+	}
+	new+=$'\n'
+	if [[ $new == "$old" ]]; then
+		term_close "unchanged"
+		return
+	fi
+	if command -v dockerd >/dev/null 2>&1; then
+		tf=$(mktemp "${TMPDIR:-/tmp}/logs-dj.XXXXXX" 2>/dev/null) || {
+			term_close "no temporary file" "$RE"
+			return
+		}
+		printf '%s' "$new" >"$tf"
+		if ! run_read dockerd --validate --config-file "$tf"; then
+			rm -f -- "$tf"
+			term_close "dockerd does not accept it — nothing written" "$RE"
+			return
+		fi
+		rm -f -- "$tf"
+	fi
+	sys_put "$new" "$DJ_FILE" "$old" "Write daemon.json?"
+	k=$?
+	if ((k)); then
+		((k == 2)) && term_close "cancelled" || term_close "not written" "$RE"
+		return
+	fi
+	DIRTY=1
+	printf '\n  The engine reads the file when it starts. %sA restart stops every running container,\n  unless live-restore is on; only those with a restart policy come back.%s\n' "$YE" "$R"
+	if confirm_extra "  Restart the docker engine now? [y/N] "; then
+		if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+			run_shown as_root systemctl restart docker
+		else
+			run_shown as_root service docker restart
+		fi
+		if ((RC == 0)); then term_close "written, docker restarted" "$GR"; else term_close "written, but docker did not restart" "$RE"; fi
+	else
+		term_close "written; it counts from the engine's next start" "$YE"
+	fi
+}
+
+do_limits() { # e on SPACE : by what the selection is
+	need_loaded || return
+	action_busy && return
+	sel_src || return
+	if [[ $BK != linux || -z ${_FILES_LIB_LOADED:-} ]]; then
+		not_here e "rules and limits are for Linux (logrotate, journald, docker)"
+		return
+	fi
+	case ${S_KIND[$SI]} in
+	file) do_rule ;;
+	journal) do_journal_limits ;;
+	docker) do_docker_limits ;;
+	*) not_here e "nothing limits this log here" ;;
+	esac
+}
+
 do_info() { # v : everything about the source, in the open terminal
 	need_loaded || return
 	action_busy && return
@@ -4220,6 +6803,7 @@ do_info() { # v : everything about the source, in the open terminal
 		run_read nt_nopc wevtutil gl "$f" | lg_clean
 		run_read nt_nopc wevtutil gli "$f" | lg_clean
 		;;
+	kernel) printf '  The kernel log, read from the %s. F searches it, L follows it.\n' "${S_P1[$i]}" ;;
 	*) printf '  The macOS unified log: log show / log stream.\n' ;;
 	esac
 	term_close
@@ -4248,7 +6832,8 @@ do_src_errors() { # Enter on a BY SOURCE row: its warnings and errors of the las
 	action_busy && return
 	t_open "Errors and warnings, last 24 h — ${S_NAME[$i]}"
 	lg_now
-	F_SINCE=$((NOWL - 86400)) F_UNTIL=0 F_FLOOR=4 F_PAT="" F_RE=0 F_CI=1
+	lg_f_reset
+	F_SINCE=$((NOWL - 86400)) F_FLOOR=4
 	FS_KEYS=("${S_KEY[$i]}") FS_NAMES=("${S_NAME[$i]}")
 	TG=("$i")
 	elev_setup
@@ -4263,7 +6848,8 @@ do_copy() { # y : the path / unit / message to the clipboard
 	local t
 	case $SHEET in
 	1) if ((GI >= 100000)); then t=${T_MSG[GI - 100000]}; else t=${S_ID[$GI]:-${S_NAME[$GI]}}; fi ;;
-	3) t="logs --check ${Q_NAME[$GI]}" ;;
+	3) if ((GI >= 100000)); then t="${I_FROM[GI - 100000]} .. ${I_TO[GI - 100000]}"; else t="logs --check ${Q_NAME[$GI]}"; fi ;;
+	5) t=${V_CONF[$GI]:-${V_NAME[$GI]}} ;;
 	*) t=${S_ID[$GI]:-${S_NAME[$GI]}} ;;
 	esac
 	if ! declare -F ut_clip >/dev/null; then
@@ -4365,6 +6951,7 @@ do_edit_conf() { # E : watch.conf (SOURCES) or searches.conf (SEARCHES) in the e
 	action_busy && return
 	local f=$WATCH_FILE
 	((SHEET == 3)) && f=$SEARCH_FILE
+	((SHEET == 3)) && sel_gi && ((GI >= 100000)) && f=$INC_FILE
 	((SHEET == 0 || SHEET == 3)) || {
 		not_here E "the conf files belong to SOURCES (watch.conf) and SEARCHES (searches.conf)"
 		return
@@ -4432,13 +7019,14 @@ do_remove() { # d : by sheet
 	0) do_unwatch ;;
 	2) do_del_rot ;;
 	3) sq_delete ;;
-	*) not_here d "nothing to remove on ERRORS" ;;
+	*) not_here d "nothing to remove on this sheet" ;;
 	esac
 }
 
 do_new() { # i : by sheet
 	case $SHEET in
 	3) sq_new ;;
+	5) not_here i "shippers are shown only" ;;
 	*) do_add_watch ;;
 	esac
 }
@@ -4456,7 +7044,9 @@ activate() { # Enter / o / second click
 	0) do_view ;;
 	1) if ((GI >= 100000)); then do_examples $((GI - 100000)); else do_src_errors "$GI"; fi ;;
 	2) do_info ;;
-	3) sq_run "$GI" ;;
+	3) if ((GI >= 100000)); then inc_view $((GI - 100000)); else sq_run "$GI"; fi ;;
+	4) ax_report "$GI" ;;
+	5) ship_info "$GI" ;;
 	esac
 }
 
@@ -4465,13 +7055,19 @@ handle_ev() {
 	((SHEET == 0)) && sel_gi && SEL_SRC=$GI
 	sheet_ev
 	case $? in
-	0) return 0 ;;
+	0)
+		((SHEET == 4)) && start_access
+		return 0
+		;;
 	1) return 1 ;;
 	esac
 	case "$EV" in
 	KEY:f | KEY:L) do_follow ;;
 	KEY:F) do_find 0 ;;
-	KEY:D) do_find 1 ;;
+	KEY:D) if ((SHEET == 3)) && sel_gi && ((GI >= 100000)); then inc_bundle $((GI - 100000)); else do_find 1; fi ;;
+	KEY:m) do_rate ;;
+	KEY:B) inc_form ;;
+	KEY:A) sq_sched ;;
 	KEY:v) do_info ;;
 	KEY:x) do_empty ;;
 	KEY:d) do_remove ;;
@@ -4482,9 +7078,11 @@ handle_ev() {
 	KEY:i) do_new ;;
 	KEY:e)
 		if ((SHEET == 3)); then
-			sel_gi && sq_new "$GI"
+			sel_gi && if ((GI >= 100000)); then inc_form $((GI - 100000)); else sq_new "$GI"; fi
+		elif ((SHEET == 2)); then
+			do_limits
 		else
-			not_here e "editing works on SEARCHES (E opens the conf file)"
+			not_here e "editing works on SPACE and SEARCHES (E opens the conf file)"
 		fi
 		;;
 	KEY:E) do_edit_conf ;;
@@ -4516,6 +7114,8 @@ main() {
 	fi
 	TUI_TITLE="LOGS MANAGER"
 	TUI_DWG="LOG-019"
+	# shellcheck disable=SC2034 # the viewer of lib/tui.sh colors lines by severity
+	VW_SEV=1
 	shopt -s checkwinsize 2>/dev/null
 	load_settings
 	detect_colors
@@ -4552,7 +7152,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		exit $?
 		;;
 	--check)
-		lg_check "${2:-}"
+		lg_check "${@:2}"
 		exit $?
 		;;
 	"") ;;

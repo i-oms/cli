@@ -22,12 +22,13 @@ fr_db_reset() {
 	T_SCH=() T_NAME=() T_ROWS=() T_DATA=() T_IDX=() T_EXTRA=() T_KIND=() T_DEAD=() T_EXACT=()
 	X_ID=() X_USER=() X_DB=() X_CLI=() X_STATE=() X_SECS=() X_WAIT=() X_APP=() X_QUERY=() X_XACT=() X_BORN=()
 	zv_reset
-	SVIEW=s OADV=0 ZTRY="" ZSEL=""
+	SVIEW=s OADV=0 TADV=0 DADV=0 ZTRY="" ZSEL=""
 	U_NAME=() U_SUPER=() U_LOGIN=() U_CDB=() U_CROLE=() U_REPL=() U_MEMBER=() U_VALID=()
 	U_GRANT=()
 	N_DB=() N_NAME=() N_OWNER=() N_TBL=() N_SIZE=()
 	O_KIND=() O_SCH=() O_NAME=() O_TBL=() O_SIZE=() O_INFO=() O_INFO2=() O_FLAG=() O_ID=()
 	Q_KIND=() Q_ENG=() Q_SRV=() Q_DB=() Q_AT=() Q_SECS=() Q_RC=() Q_RES=() Q_NAME=() Q_SQL=()
+	K_NAME=() K_SRV=() K_DB=() K_WHAT=() K_OP=() K_W=() K_C=() K_CH=() K_CRON=() K_SQL=() K_BAD=()
 	sr_reset
 	SR_OKIND="" SR_OKIND_FOR=""
 	DB_READONLY=0
@@ -230,7 +231,12 @@ fr_z_add() {
 fr_db_view() { # view : on the shop cluster
 	local q="UPDATE products SET price = price * 1.1 WHERE sku LIKE 'A%' AND discontinued = false"
 	SHEET=4 SVIEW=$1
-	[[ $1 == i ]] && SHEET=3 SVIEW=s OADV=1
+	case $1 in
+	i) SHEET=3 SVIEW=s OADV=1 ;;
+	b) SHEET=3 SVIEW=s OADV=2 ;;
+	g) SHEET=2 SVIEW=s TADV=1 ;;
+	c | m) SHEET=1 SVIEW=s DADV=1 ;;
+	esac
 	ZFOR="$1|$CURN|$CURDB"
 	case $1 in
 	l)
@@ -262,6 +268,37 @@ fr_db_view() { # view : on the shop cluster
 		fr_z_add UNUSED 0 idx_products_sku 8.0M y products U:1 "" 0 "table~products~size~8.0M~#index~btree (sku)~counted~for 42d3h~!~No query on this server used it in that time.~"
 		fr_z_add "FOREIGN KEY WITHOUT INDEX" 0 order_items_product_fkey 1.2G y order_items F:1 "" 0 "table~app.order_items~columns~product_id~points to~products~"
 		fr_z_add "OFTEN READ WHOLE" 0 audit_log "9.1M rows" d 210x M:1 "" 0 "rows~about 4.5M~full~210 full reads, 9.1M rows~"
+		;;
+	b)
+		fr_z_add TABLES 0 app.audit_log 2.6G y 43% t:app.audit_log "" 0 "size~6.0G~free~about 2.6G (43%)~rows~about 4.5M~dead~1.2M~vacuum~2026-12-12 23:00~!~New rows fill this space, so it costs nothing if the table grows back.~"
+		fr_z_add INDEXES 0 orders_customer_id_created_at_an_index_with_a_very_long_name 210.4M y 61% i:x "" 0 "table~orders~size~344.9M~free~about 210.4M (61%)~"
+		fr_z_add INDEXES 0 idx_products_sku 3.1M d 42% i:y "" 0 "table~products~size~7.4M~"
+		Z_NOTE="An estimate from the column statistics: no table is read."$'\n'
+		;;
+	g)
+		fr_z_add "WHOLE DATABASE" 0 "all listed tables" +212.4M/day y 48.0G "*" "" 0 "now~48.0G~then~41.8G (30d ago)~change~+6.2G (+15%)~a day~+212.4M~30 days~54.2G~"
+		fr_z_add GROWS 0 app.audit_log +190.0M/day y 7.0G app.audit_log "" 0 "now~7.0G~a day~+190.0M~30 days~12.6G~doubles~in 38 days at this pace~#sizes~7.0G 0d ago · 6.8G 1d ago~!~It grows by a third or more in a month.~"
+		fr_z_add GROWS 0 a_table_with_a_really_long_name_that_does_not_fit_2026 +1.2M/day g 300.0M x "" 0 "now~300.0M~30 days~336.0M~"
+		fr_z_add SHRINKS 0 order_items -3.0M/day g 1.6G y "" 0 "now~1.6G~"
+		fr_z_add UNCHANGED 0 products same d 420.0M z "" 0 "now~420.0M~"
+		Z_NOTE="Table and index sizes, remembered once a day when this database is opened here."$'\n'
+		;;
+	c)
+		fr_z_add "WORTH A LOOK" 0 fsync off r "" A:fsync "" 0 "now~off~set by~configuration file (/var/lib/postgresql/data/postgresql.conf:238)~default~on~memory~15.6G in the server~!~A crash of the machine can destroy every database of this server.~"
+		fr_z_add "WORTH A LOOK" 0 shared_buffers low y 128.0M A:sb "" 0 "now~128.0M~!~128.0M is 1% of the memory. The usual start is a quarter (3.9G).~"
+		fr_z_add "WAITS FOR A RESTART" 0 max_connections restart y "" R:mc "" 0 "now~100~"
+		fr_z_add "EXTENSION UPDATES" 0 postgis "3.4.0 → 3.5.1" y public X:postgis "" 0 "version~3.4.0~on disk~3.5.1~"
+		fr_z_add "CHANGED FROM THE DEFAULT" 0 log_line_prefix "%m [%p] %q%u@%d of a long value" g "%m [%p]" S:llp "" 0 "value~%m [%p] %q%u@%d~changes~with a reload~"
+		;;
+	m)
+		fr_z_add STATE 0 memory 91% y 1.2G memory "" 0 "used~1.2G~limit~1.3G~policy~noeviction~!~At the limit every write fails with an error: the policy is noeviction.~"
+		fr_z_add PERSISTENCE 0 "snapshot (RDB)" failed r "" rdb "" 0 "result~err~"
+		fr_z_add PERSISTENCE 0 "append-only file (AOF)" off d "" aof "" 0 "rule~save 3600 1~"
+		fr_z_add "LARGEST KEYS OF THE SAMPLE" 0 "cache:products:by-category:2026:with-a-very-long-name" 48.0M y list K:x "" 0 "type~list~memory~48.0M~"
+		fr_z_add "BY PREFIX (SAMPLE)" 0 "session:*" 8.1M g "1204 keys" P:s "" 0 "keys~1204~"
+		fr_z_add SETTINGS 0 maxmemory-policy noeviction g "" C:maxmemory-policy "" 0 "value~noeviction~change~E~"
+		fr_z_add SETTINGS 0 requirepass "***" g "" C:requirepass "" 0 "value~***~"
+		Z_NOTE="2000 of 15230 keys of db0 looked at (SCAN, at most 2000, DB_SAMPLE)."$'\n'
 		;;
 	esac
 }
@@ -296,7 +333,7 @@ fr_db_search() { # the yellow elastic (index 8) is current: its indexes and fiel
 
 frames_states() {
 	printf '%s\n' servers srsearch sridx srfld srobj srobjkind srtsk srusr srqry databases tables objects sessions users queries search \
-		vlock vtx vrepl vslow vidx vempty \
+		vlock vtx vrepl vslow vidx vbloat vgrow vconf vmem qrycheck vempty \
 		noresults help settings pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' sridxclosed srts srsearcherr srauth srdocker srdown srsqlite srpend dbtpl schrow schon \
@@ -375,6 +412,13 @@ frames_apply() { # STATE
 	vrepl | vslot) fr_db_view r ;;
 	vslow) fr_db_view q ;;
 	vidx) fr_db_view i ;;
+	vbloat) fr_db_view b ;;
+	vgrow) fr_db_view g ;;
+	vconf) fr_db_view c ;;
+	vmem)
+		fr_db_redis
+		fr_db_view m
+		;;
 	vempty)
 		fr_db_view q
 		zv_reset
@@ -421,6 +465,12 @@ frames_apply() { # STATE
 	queries | qrysaved | qryerr | qrylong)
 		SHEET=6
 		fr_db_queries
+		;;
+	qrycheck)
+		SHEET=6
+		fr_db_queries
+		K_NAME=("${Q_NAME[0]// /_}") K_SRV=(prod-cluster-eu-west-1-primary) K_DB=(shopdb) K_WHAT=(rows) K_OP=(ge) K_W=(10) K_C=(100)
+		K_CH=(ops-channel) K_CRON=("*/15 * * * *") K_SQL=("select 1") K_BAD=("")
 		;;
 	qryempty) SHEET=6 ;;
 	qryro)
@@ -534,7 +584,7 @@ frames_apply() { # STATE
 	usrlogin) fr_db_pick 3 ;;
 	usrsel) fr_db_pick 0 ;;
 	redis) fr_db_pick 1 ;;
-	qrysaved | qryro | qrynosrv) fr_db_pick 0 ;;
+	qrysaved | qrycheck | qryro | qrynosrv) fr_db_pick 0 ;;
 	qryerr) fr_db_pick 4 ;;
 	qrylong) fr_db_pick 5 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;

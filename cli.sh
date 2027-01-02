@@ -1469,7 +1469,7 @@ rt_files() { # -> RT_F: what is copied, relative to ROOT. An allow-list: a new f
 		d=tools/${T_NAMES[$i]}
 		RT_F+=("$d/tool.conf" "$d/${T_ENTRIES[$i]}")
 	done
-	for f in "$ROOT"/tools/agents/agents.conf "$ROOT"/tools/db/search.sh "$ROOT"/tools/db/insight.sh "$ROOT"/tools/env/runtimes.conf "$ROOT"/tools/cloud/providers/*.sh; do
+	for f in "$ROOT"/tools/agents/agents.conf "$ROOT"/tools/db/search.sh "$ROOT"/tools/db/{insight,advice,change}.sh "$ROOT"/tools/cron/runner.sh "$ROOT"/tools/backup/{store,engine}.sh "$ROOT"/tools/runners/{clean,hub,gitlab}.sh "$ROOT"/tools/wsl/watch.sh "$ROOT"/tools/env/runtimes.conf "$ROOT"/tools/health/eol.conf "$ROOT"/tools/cloud/providers/*.sh; do
 		[[ -f $f ]] && RT_F+=("${f#"$ROOT"/}")
 	done
 }
@@ -1754,14 +1754,22 @@ cmd_remote() { # @hosts args…
 	load_settings
 	while [[ -n $spec ]]; do
 		h=${spec%%,*}
-		if [[ $h == tag:* ]]; then # lib/fleet.sh: the machines of hosts.conf with that tag
+		if [[ $h == tag:* ]]; then # lib/fleet.sh: the machines with that tag
 			# shellcheck source=lib/fleet.sh
-			. "$ROOT/lib/fleet.sh" || return 1
+			. "$ROOT/lib/fleet.sh" && . "$ROOT/lib/sshkeys.sh" || return 1
 			fl_load "${TOOLBOX_HOSTS:-$ROOT/hosts.conf}"
+			fl_ssh "$HOME/.ssh/config"
 			fl_tag "${h#tag:}" || {
-				printf 'cli: no host has the tag "%s" (%s; toolbox fleet)\n' "${h#tag:}" "${TOOLBOX_HOSTS:-$ROOT/hosts.conf}" >&2
+				printf 'cli: no host has the tag "%s" (%s, or "# tags:" in ~/.ssh/config; toolbox fleet)\n' "${h#tag:}" "${TOOLBOX_HOSTS:-$ROOT/hosts.conf}" >&2
 				return 2
 			}
+			if [[ -t 2 ]]; then
+				n=""
+				for ((i = 0; i < ${#FL_NAME[@]}; i++)); do
+					[[ -n ${FL_SRC[$i]} && " ${FL_HIT[*]} " == *" ${FL_NAME[$i]} "* ]] && n+=" ${FL_NAME[$i]}"
+				done
+				[[ -z $n ]] || printf 'cli: %s from ~/.ssh/config:%s\n' "$h" "$n" >&2
+			fi
 			for h in "${FL_HIT[@]}"; do [[ " ${hosts[*]:-} " == *" $h "* ]] || hosts+=("$h"); done
 		else [[ -n $h && " ${hosts[*]:-} " == *" $h "* ]] || hosts+=("$h"); fi
 		[[ $spec == *,* ]] || break
@@ -2340,7 +2348,16 @@ cmd_uninstall() {
 		# or — after `./cli.sh install` from a clone you work in — the work
 		# itself. So it is named and asked for; without a terminal it stays
 		# unless --yes was given.
-		if ((! yes)); then
+		# A certificate authority made by the ssl tool: nobody can make its key again.
+		for a in "$ROOT"/tools/ssl/certs/ca/*/ca.key; do
+			[[ -f $a ]] || continue
+			printf '  The key of a certificate authority is in it: %s\n' "$a"
+			((yes)) && printf '  So --yes does not delete the folder: copy the key away first.\n'
+			yes=$((yes ? 2 : 0))
+		done
+		if ((yes == 2)); then
+			yes=0
+		elif ((! yes)); then
 			if [[ -t 0 ]]; then
 				printf '  Install folder: %s\n' "$ROOT"
 				[[ -e $ROOT/.git ]] && printf '  It is a git checkout: local commits and changes in it go too.\n'

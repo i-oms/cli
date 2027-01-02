@@ -5,7 +5,7 @@
 #  For changes that can cut the session that makes them (firewall rules, network
 #  settings of the kernel). A background sh, started as root, sleeps and then
 #  runs the restore text; it survives the session. Keeping the change removes its
-#  token. Used by firewall, system and security. Needs lib/tui.sh (run_shown, as_root, gate).
+#  token. Used by firewall, system, security, vpn and net. Needs lib/tui.sh (run_shown, as_root, gate).
 #
 #    UN_DIR UN_SECS UN_WHAT UN_KEEP   set by the tool: its state folder, the
 #                      seconds to answer, "firewall", and the command line that
@@ -32,7 +32,7 @@ UN_REST=""  # what it runs
 UN_AT=0     # $SECONDS when it started
 
 un_arm() { # restore-text stamp : start the timer -> UN_ON=1 ; 1 = there is none
-	local sc tok log at
+	local sc tok log at q
 	UN_ON=0
 	mkdir -p "$UN_DIR" 2>/dev/null || return 1
 	# One script and token per change: an older timer still sleeping is never
@@ -42,13 +42,13 @@ un_arm() { # restore-text stamp : start the timer -> UN_ON=1 ; 1 = there is none
 	sc="$UN_DIR/rollback-$2.sh"
 	# When it is over, by the timer that was started with it.
 	printf '%s\n' "$(($(date +%s) + UN_SECS + 15))" >"$tok" || return 1
-	shq "$tok"
+	q=\'${tok//\'/\'\\\'\'}\' # single-quoted for sh
 	at=$(date +%H:%M:%S)
 	{
 		printf '#!/bin/sh\n# cli-toolbox %s: undo the change armed at %s unless it is kept\n' "$UN_WHAT" "$at"
 		printf 'sleep %s\n' "$((UN_SECS + 5))"
 		# rm without -f is the claim: only one of the timer and the answer gets it.
-		printf 'rm %s 2>/dev/null </dev/null || exit 0\n' "$SQ"
+		printf 'rm %s 2>/dev/null </dev/null || exit 0\n' "$q"
 		# The log must not claim an undo that failed.
 		printf 'if (\n%s\n); then\n' "$1"
 		printf '\techo "$(date) rolled back by the timer (armed %s)"\n' "$at"

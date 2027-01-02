@@ -8,18 +8,23 @@
 #         i new job  e edit  E edit jobs.conf  C duplicate  d delete
 #         t schedule on/off  R run in the open  V verify  D drill  U restore
 #         c apply retention  T confirm imported hooks  v view  L log  r refresh  / find  ? help  s set
+#         F copies on the other machine  W 3-2-1 report  P ping address  H point in time
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #         click a sheet tab = switch
 #  Flags  -l / --list [--json] jobs and snapshots; --check: problems only
-#         --run ID [-v]        run one job now (what the scheduler calls)
+#         --run ID [-v]        run one job now (what the scheduler calls); --now ignores window=
 #         --verify ID [FILE]   check a job's newest (or FILE) snapshot
 #         --drill ID           restore its newest snapshot into a scratch copy
 #         --trust              let hooks run that came with toolbox import
+#         --copy ID [NAME]  --fetch ID [NAME]   a snapshot to / from the job's copy=
+#         --ping ID            set the secret address called after a good run
+#         --report [--json]    3-2-1: copies, places, off-site;  --pitr ID  (key H)
 #         --jobs FILE  --state DIR   another jobs file / state folder
 #                              (also env BACKUP_JOBS, BACKUP_STATE)
 #  Needs  tar + gzip; rsync for snapshot mode; pg_dump, mysqldump, sqlite3,
-#         redis-cli or docker for database jobs. jobs.conf / settings.conf here
+#         redis-cli or docker for database jobs; age or gpg, rclone, restic or
+#         borg when a job asks for them. jobs.conf / settings.conf here
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || {
@@ -59,6 +64,10 @@ CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 SC_LIB="${SCRIPT_DIR}/../../lib/sched.sh"
 # shellcheck source=../../lib/sched.sh
 [[ -r $SC_LIB ]] && . "$SC_LIB"
+# shellcheck source=store.sh
+. "${SCRIPT_DIR}/store.sh" || exit 1
+# shellcheck source=engine.sh
+. "${SCRIPT_DIR}/engine.sh" || exit 1
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -75,6 +84,9 @@ BK_TAG=cli-toolbox-backup # scheduler tag prefix: cli-toolbox-backup-<id>
 BK_MINFREE_MB=${BACKUP_MIN_FREE_MB:-10}
 BK_LOG_ROWS=300
 BK_VERB=0
+BK_NOW=0 # --now: a run by hand does not wait for its window=
+BK_MINUTE=${BACKUP_MINUTE_SECS:-60} # timeout= counts in these (tests shorten it)
+[[ $BK_MINUTE =~ ^[1-9][0-9]?$ ]] || BK_MINUTE=60
 # Left by `toolbox import` (lib/export.sh) beside the jobs.conf it writes, wherever
 # --state points: until --trust or T only the hooks listed in it may run.
 BK_UNC=$SCRIPT_DIR/state/hooks.unconfirmed
@@ -128,7 +140,7 @@ J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=()
 J_STRIP=() J_HIST=() # per job: run results oldest first (g y r d), snapshot sizes in KB
 J_QC=() J_QN=() J_QW=() J_QT=() # the restore drill: dot code, days between, two words, a sentence
 J_MNT=() J_MPRE=()              # the mount point that is gone ; "pre" when a hook may mount it
-J_TR=() J_UKB=() J_USEC=() J_DHIST=() J_FULL=() J_FC=() # size trend, usual size and seconds, run times, days until full, 1 = there is a forecast
+J_TR=() J_UKB=() J_USEC=() J_DHIST=() J_FULL=() J_FC=() J_CRC=() J_CN=() J_CAGO=() J_CMSG=() J_WARN=() # the last copy=, how many, what is left undone ; size trend, usual size and seconds, run times, days until full, 1 = there is a forecast
 BK_HV=""             # the size history det_spark_row reads
 P_JOB=() P_PATH=() P_KB=() P_FILES=() P_VER=() P_VMSG=()
 G_WHEN=() G_ID=() G_ST=() G_MSG=()
@@ -244,8 +256,8 @@ bk_opt() { # options key -> BO (value, "" when unset)
 }
 
 # --- jobs.conf ------------------------------------------------------------------
-# id | type | source | destination | schedule | keep | excludes | options
-# (schema in the header the tool writes, and in AGENTS.md §5p)
+# id | type | source | destination | schedule | keep | excludes | options [| key=value]…
+# (schema in the header the tool writes, and in AGENTS.md §5p; the last part: store.sh)
 bk_parse_line() { # raw -> BJ_* ; 1 + BJ_BAD when not a valid job
 	local raw=$1 n
 	local -a f=()
@@ -262,7 +274,7 @@ bk_parse_line() { # raw -> BJ_* ; 1 + BJ_BAD when not a valid job
 	BJ_SCHED=${f[4]:-manual} BJ_KEEP=${f[5]:-7} BJ_EXCL=${f[6]:-} BJ_OPT=${f[7]:-}
 	bk_unwin "$BJ_DEST"
 	BJ_DEST=$BU
-	if [[ $BJ_TYPE == folder || $BJ_TYPE == sqlite ]]; then
+	if [[ $BJ_TYPE == folder || $BJ_TYPE == sqlite || $BJ_TYPE == config ]]; then
 		bk_unwin "$BJ_SRC"
 		BJ_SRC=$BU
 	fi
@@ -272,17 +284,21 @@ bk_parse_line() { # raw -> BJ_* ; 1 + BJ_BAD when not a valid job
 		BJ_BAD="needs at least 5 fields (id|type|source|dest|schedule)"
 	elif ! bk_ok_id "$BJ_ID"; then
 		BJ_BAD="bad id \"$BJ_ID\" (letters, digits, . _ -)"
-	elif [[ $BJ_TYPE != folder && $BJ_TYPE != postgres && $BJ_TYPE != mysql && $BJ_TYPE != sqlite && $BJ_TYPE != redis ]]; then
+	elif [[ $BJ_TYPE != folder && $BJ_TYPE != postgres && $BJ_TYPE != mysql && $BJ_TYPE != sqlite && $BJ_TYPE != redis && $BJ_TYPE != volume && $BJ_TYPE != config ]]; then
 		BJ_BAD="unknown type \"$BJ_TYPE\""
 	elif [[ -z $BJ_SRC ]]; then
 		BJ_BAD="no source"
+	elif [[ $BJ_TYPE == volume && ! $BJ_SRC =~ ^[A-Za-z0-9][A-Za-z0-9_.-]+$ ]]; then
+		BJ_BAD="\"$BJ_SRC\" is not the name of a docker volume"
+	elif [[ $BJ_TYPE == config && $BJ_SRC != /?* ]]; then
+		BJ_BAD="a config job needs a folder like /etc"
 	elif [[ $BJ_DEST != /* ]]; then
 		BJ_BAD="destination must be an absolute path"
 	elif [[ ! $BJ_KEEP =~ ^[0-9]+$ ]]; then
 		BJ_BAD="keep must be a number (0 = all)"
 	elif ! bk_cparse "$BJ_SCHED"; then
 		BJ_BAD="schedule: $BC_ERR"
-	fi
+	else bk_xcheck "$raw"; fi
 	[[ -z $BJ_BAD ]]
 }
 
@@ -330,8 +346,9 @@ BK_HEADER='# Backup jobs for the CLI Toolbox backup tool (tools/backup/run.sh).
 # One job per line, 8 fields separated by |  (spaces around | are ignored):
 #   id | type | source | destination | schedule | keep | excludes | options
 # id           letters, digits, . _ -   (snapshots are named <id>-YYYYmmdd-HHMMSS.*)
-# type         folder | postgres | mysql | sqlite | redis
-# source       folder: a path · sqlite: the database file
+# type         folder | postgres | mysql | sqlite | redis | volume | config
+# source       folder: a path · sqlite: the database file · volume: a docker volume
+#              config: /etc (with the package list, crontabs and toolbox settings)
 #              postgres/mysql: dbname, [user@]host[:port]/dbname, or docker:CONTAINER/dbname
 #              redis: host[:port] or docker:CONTAINER
 # destination  an absolute folder; snapshots and their .manifest files go there
@@ -346,14 +363,47 @@ BK_HEADER='# Backup jobs for the CLI Toolbox backup tool (tools/backup/run.sh).
 #              drill_space=unchecked  when free space or memory cannot be seen
 #              mount=/mnt/disk  refuse to run unless that is mounted (mount=no: never
 #              refuse; without it, what the last good run was written to counts)
+# After these, each in a field of its own ( | key=value | key=value ), in any order.
+# A job with one that is unknown or not usable does not run:
+#   encrypt=age:FILE | age:age1… | gpg:FINGERPRINT | gpg:FILE   public keys; or pass:FILE
+#                      (a passphrase, mode 600). Without the private key all is lost.
+#   identity=FILE      age private key (600), only to check and restore here
+#   copy=rsync:[user@]host:/folder | rclone:remote:folder   a second copy of each snapshot
+#   copy_keep=N        copies to keep there (default: as here)   bwlimit=KB per second
+#   keep_daily=N  keep_weekly=N  keep_monthly=N  keep_yearly=N   beside "keep"; only
+#                      snapshots that passed a check count
+#   engine=restic|borg  password=FILE   folder jobs: a repository in the destination
+#   notify=CHANNEL  notify_when=problem|always   (toolbox notify)
+#   ping=yes           call a secret address after a good run (toolbox backup --ping ID)
+#   timeout=MINUTES  window=HH:MM-HH:MM  outside=skip|wait  nice=0-19  ionice=idle|low
+#   image=NAME@sha256:…   the helper image of volume jobs
 # No passwords here: use ~/.pgpass, ~/.my.cnf, REDISCLI_AUTH, or the
 # container'"'"'s own environment for docker: sources.'
+
+bk_jobs_backup() { # a copy of the jobs file before it is changed: state/jobs-YYYYmmdd-HHMMSS.bak, the newest 10
+	local f n=0
+	local -a old=()
+	mkdir -p -- "$BK_STATE" 2>/dev/null
+	bk_stamp
+	f="$BK_STATE/jobs-$BK_TS.bak"
+	[[ -e $f ]] || (umask 077 && cat -- "$BK_JOBS" >"$f") || return 1
+	for f in "$BK_STATE"/jobs-[0-9]*.bak; do [[ -f $f ]] && old+=("$f"); done
+	for ((n = 0; n < ${#old[@]} - 10; n++)); do rm -f -- "${old[n]:?}"; done
+	return 0
+}
 
 bk_write_jobs() { # op line-no new-raw expected-raw : set | del | add -> rewrites the jobs file
 	local op=$1 no=$2 new=$3 want=$4 raw n=0 tmp hit=0
 	BW_ERR=""
 	gate "write $BK_JOBS" || return 1
 	tmp="${BK_JOBS}.tmp.$$"
+	if [[ -s $BK_JOBS ]]; then
+		bk_jobs_backup || {
+			BW_ERR="cannot keep a copy of $BK_JOBS in $BK_STATE: nothing was written"
+			return 1
+		}
+		cp -p -- "$BK_JOBS" "$tmp" || return 1 # its mode stays
+	fi
 	{
 		if [[ ! -s $BK_JOBS ]]; then
 			printf '%s\n' "$BK_HEADER"
@@ -386,8 +436,9 @@ bk_write_jobs() { # op line-no new-raw expected-raw : set | del | add -> rewrite
 	mv -f -- "$tmp" "$BK_JOBS"
 }
 
-bk_line_of() { # id type src dest sched keep excl opt -> BL
+bk_line_of() { # id type src dest sched keep excl opt [" | key=value"…] -> BL
 	BL="$1 | $2 | $3 | $4 | $5 | $6 | $7 | $8"
+	[[ -z ${9:-} ]] || { BL+=$9 && return 0; }
 	BL=${BL%" | "}
 	BL=${BL%" | "}
 }
@@ -518,6 +569,7 @@ bk_ext() { # type options -> BX (archive suffix; "" = an rsync snapshot folder)
 		bk_opt "$2" mode
 		if [[ $BO == rsync ]]; then BX=""; else BX=".tar.gz"; fi
 		;;
+	volume | config) BX=".tar.gz" ;;
 	postgres) BX=".dump" ;;
 	mysql) BX=".sql.gz" ;;
 	sqlite) BX=".sqlite.gz" ;;
@@ -530,7 +582,7 @@ bk_is_snap() { # basename id -> 0 when it is one of that job's snapshots
 	[[ $1 == "$2-"* ]] || return 1
 	rest=${1#"$2-"}
 	case $rest in *.manifest | *.part | *.part.*) return 1 ;; esac
-	local re='^[0-9]{8}-[0-9]{6}(\.tar\.gz|\.dump|\.sql\.gz|\.sqlite\.gz|\.rdb\.gz)?$'
+	local re='^[0-9]{8}-[0-9]{6}((\.tar\.gz|\.dump|\.sql\.gz|\.sqlite\.gz|\.rdb\.gz)(\.age|\.gpg)?)?$'
 	[[ $rest =~ $re ]]
 }
 
@@ -665,7 +717,10 @@ bk_manifest() { # snapshot type mode source names-file -> writes snapshot.manife
 	local snap=$1 n=0 line
 	{
 		printf '# cli-toolbox backup manifest v1\n'
-		printf 'id=%s\ntype=%s\nmode=%s\nsource=%s\ncreated=%s\n' "$BK_ID" "$2" "$3" "$4" "$BK_HUMAN"
+		if [[ -n $CR_KIND ]]; then # names and paths are content too
+			printf 'id=%s\ntype=%s\nmode=%s\nsource=-\ncreated=%s\nencrypted=%s\n' "$BK_ID" "$2" "$3" "$BK_HUMAN" "$CR_KIND"
+			printf '# The file names are in the encrypted file only.\n'
+		else printf 'id=%s\ntype=%s\nmode=%s\nsource=%s\ncreated=%s\n' "$BK_ID" "$2" "$3" "$4" "$BK_HUMAN"; fi
 		if [[ -f $snap ]]; then
 			bk_cksum "$snap"
 			printf 'cksum=%s\n' "$BCK"
@@ -675,7 +730,7 @@ bk_manifest() { # snapshot type mode source names-file -> writes snapshot.manife
 		fi
 		printf 'files=%s\n--\n' "$n"
 		BMAN=$n
-		[[ -n ${5:-} && -f $5 ]] && cat -- "$5"
+		[[ -n ${5:-} && -f $5 && -z $CR_KIND ]] && cat -- "$5"
 	} >"$snap.manifest"
 }
 
@@ -689,13 +744,32 @@ bk_last_kb() { # id -> BLKB (size of the last good snapshot, "" when none)
 	IFS='|' read -r _ _ _ _ BLKB _ <<<"$l"
 }
 
-bk_retain() { # id dest keep -> BRM (snapshots past the keep count, oldest first)
+bk_retain() { # id dest keep raw-line -> BRM (snapshots to remove, oldest first) ; PLAN with age classes
 	BRM=()
-	local n i
+	PLAN=""
+	local n i e good
 	(($3 > 0)) || return 0
 	bk_snaps "$1" "$2"
 	n=${#BS[@]}
+	((n)) || return 0
+	if bk_classes "${4:-}"; then
+		good=$(bk_good "$1")
+		bk_plan_of "$1" "$3" "$good" "${BS[@]}"
+		bk_plan_gone
+		for e in ${PG[@]+"${PG[@]}"}; do BRM+=("$2/$e"); done
+		return 0
+	fi
 	for ((i = 0; i < n - $3; i++)); do BRM+=("${BS[$i]}"); done
+	((${#BRM[@]})) && [[ -r $BK_STATE/verify.list ]] || return 0
+	# When every one that stays was found damaged, the newest that passed a check stays too.
+	good=$(LC_ALL=C awk -F '|' '{ v[$1] = $2 } END { for (n in v) print (v[n] == "sum" ? "ok" : v[n]) "|" n }' "$BK_STATE/verify.list")
+	for ((i = n - $3; i < n; i++)); do [[ $'\n'$good$'\n' == *$'\n'"bad|${BS[i]##*/}"$'\n'* ]] || return 0; done
+	for ((i = ${#BRM[@]} - 1; i >= 0; i--)); do
+		[[ $'\n'$good$'\n' == *$'\n'"ok|${BRM[i]##*/}"$'\n'* ]] || continue
+		unset "BRM[i]"
+		BRM=(${BRM[@]+"${BRM[@]}"})
+		break
+	done
 	return 0
 }
 
@@ -705,11 +779,11 @@ bk_unc_load() { # -> UNC (1 = imported hooks wait for a yes), UNC_OK (those that
 	[[ -e $BK_UNC || -L $BK_UNC ]] || return 0
 	UNC=1
 	[[ -r $BK_UNC ]] || return 0
-	while IFS= read -r l || [[ -n $l ]]; do [[ $l == /* || $l == drill_query=* ]] && UNC_OK+=("$l"); done <"$BK_UNC"
+	while IFS= read -r l || [[ -n $l ]]; do [[ $l == /* || $l == drill_query=* || $l == copy=* || $l == encrypt=* ]] && UNC_OK+=("$l"); done <"$BK_UNC"
 	return 0
 }
 
-bk_blocked() { # options : after bk_unc_load -> UNC_BAD ("pre /x, post /y") ; 1 = every hook may run
+bk_blocked() { # options raw-line : after bk_unc_load -> UNC_BAD ("pre /x, post /y") ; 1 = every hook may run
 	local w o
 	UNC_BAD=""
 	((UNC)) || return 1
@@ -717,6 +791,12 @@ bk_blocked() { # options : after bk_unc_load -> UNC_BAD ("pre /x, post /y") ; 1 
 		bk_opt "$1" "$w" && [[ -n $BO ]] || continue
 		for o in ${UNC_OK[@]+"${UNC_OK[@]}"}; do [[ $o == "$BO" ]] && continue 2; done
 		UNC_BAD+="${UNC_BAD:+, }$w $BO"
+	done
+	# Where the data goes and who can read it is a matter of trust as well.
+	for w in copy encrypt; do
+		bk_x "${2:-}" "$w" || continue
+		for o in ${UNC_OK[@]+"${UNC_OK[@]}"}; do [[ $o == "$w=$XO" ]] && continue 2; done
+		UNC_BAD+="${UNC_BAD:+, }$w=$XO"
 	done
 	[[ -n $UNC_BAD ]]
 }
@@ -777,7 +857,7 @@ bk_dest_ready() { # id source dest type:mode options -> 0 ; 1 / 4 (no space) + B
 	bk_last_kb "$1"
 	if [[ -n $BLKB ]]; then
 		need=$((BLKB + BLKB / 4))
-	elif [[ $4 == folder:* || $4 == sqlite:* ]]; then
+	elif [[ $4 == folder:* || $4 == sqlite:* || $4 == config:* ]]; then
 		read -r kb _ <<<"$(du -sk "$2" 2>/dev/null)"
 		[[ $kb =~ ^[0-9]+$ ]] && need=$((kb / 2))
 		[[ $4 == *:rsync ]] && need=$kb
@@ -794,7 +874,80 @@ bk_dest_ready() { # id source dest type:mode options -> 0 ; 1 / 4 (no space) + B
 	return 0
 }
 
-bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no space)
+bk_clear() { # what an unfinished run left: its .part, its manifest, the work folder, the helper container
+	[[ -z ${BK_PART:-} ]] || rm -rf -- "${BK_PART:?}" "${BK_PART:?}.manifest" 2>/dev/null
+	[[ -z ${BK_RAW:-} ]] || rm -f -- "${BK_RAW:?}" 2>/dev/null
+	[[ -z ${BK_WORK:-} ]] || rm -rf -- "${BK_WORK:?}" 2>/dev/null
+	BK_PART="" BK_RAW="" BK_WORK=""
+	[[ -z $BK_VCT ]] || vol_drop
+}
+
+bk_sweep() { # id dest : what killed runs left, with the lock held. At the destination only after
+	# a day: another machine may write there under the same name right now.
+	local f n
+	for f in "${BK_STATE:?}"/.err."$1".* "$BK_STATE"/.names."$1".* "$BK_STATE"/.copy."$1".* "$BK_STATE"/.eng."$1".*; do
+		n=${f##*.}
+		[[ -f $f && $n =~ ^[0-9]+$ && $n != "$$" && $f == "$BK_STATE"/.[a-z]*."$1.$n" ]] && rm -f -- "${f:?}"
+	done
+	for f in "$2/.$1-"[0-9]*.part; do
+		n=${f##*/.}
+		n=${n%.part}
+		[[ -e $f ]] && bk_is_snap "$n" "$1" && [[ -n $(find "$f" -prune -mtime +1 2>/dev/null) ]] && rm -rf -- "${f:?}" "${f:?}.manifest"
+	done
+	return 0
+}
+
+bk_stop() { # a signal or the time limit: no half snapshot stays, and the end is written down
+	# bk_tell runs in ( ): in a trap of bash 5.2 a plain "return" gives the status of what
+	# ran before the signal, and the checks of lib/notify.sh end with one.
+	local late=0 m=interrupted kbh
+	trap '' INT TERM HUP
+	bk_limit_off
+	[[ -n ${BK_LATE:-} && -e $BK_LATE ]] && late=1 m="stopped at its time limit (timeout=)" && rm -f -- "${BK_LATE:?}"
+	bk_clear
+	rm -f -- "${BK_STATE:?}/.err.$BK_ID.$$" "${BK_STATE:?}/.names.$BK_ID.$$" "${BK_STATE:?}/.copy.$BK_ID.$$"
+	if [[ -n $BK_WHOLE ]]; then
+		# The snapshot is complete and in its place; what came after it was cut short.
+		m="the snapshot is complete, but the run was $m before the copy and the clean-up were done"
+		bk_kbh "$BK_WHOLE_KB"
+		kbh=$BKH
+		printf '10|%s|%s|%s|%s|%s|%s\n' "$BK_EPOCH" "$BK_HUMAN" 0 "$BK_WHOLE_KB" "$BK_WHOLE" "$kbh — $m" >"$BK_STATE/$BK_ID.last"
+		bk_log "$BK_ID" warn "$m → ${BK_WHOLE##*/}"
+		BK_NOPING=1
+		(bk_tell "$BK_ID" warn "$m")
+	elif ((late)); then
+		printf '1|%s|%s|0|||%s\n' "$BK_EPOCH" "$BK_HUMAN" "$m" >"$BK_STATE/$BK_ID.last"
+		bk_log "$BK_ID" failed "$m"
+		(bk_tell "$BK_ID" crit "$m")
+	else
+		bk_log "$BK_ID" failed "$m"
+		(bk_tell "$BK_ID" crit "$m")
+	fi
+	printf '%s: %s\n' "$BK_ID" "$m"
+	bk_unlock
+	((late)) || exit 130
+	[[ -n $BK_WHOLE ]] && exit 0
+	exit 1
+}
+
+bk_pack() { # level : stdin compressed, and encrypted when the job asks ; fails when either step does
+	local -a p
+	gzip -"$1" | bk_enc
+	p=("${PIPESTATUS[@]}")
+	((p[0] == 0 && p[1] == 0))
+}
+
+bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no space, 5 outside its window)
+	local rc
+	BK_RAWL="" BK_TOLD="" BK_NOPING="" BK_END="" BK_WHOLE="" BK_WHOLE_KB="" BK_LATE="" BK_DOG="" BK_PART="" BK_RAW="" BK_WORK=""
+	bk_run_do "$1"
+	rc=$?
+	bk_limit_off
+	case $rc in 1 | 2 | 4) bk_tell "$1" crit "${BK_END:-it did not run}" ;; esac
+	return "$rc"
+}
+
+bk_run_do() {
 	BK_ID=$1
 	BR_MSG=""
 	bk_path_fix
@@ -806,25 +959,40 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 		printf '%s: no such job in %s\n' "$1" "$BK_JOBS"
 		return 2
 	}
-	local i=$BI type=${J_TYPE[$BI]} src=${J_SRC[$BI]} dest=${J_DEST[$BI]} opts=${J_OPT[$BI]}
-	local keep=${J_KEEP[$BI]} lvl=6 mode=dump part snap err names rc=0 warn="" kb t0 msg
+	local i=$BI type=${J_TYPE[$BI]} src=${J_SRC[$BI]} dest=${J_DEST[$BI]} opts=${J_OPT[$BI]} raw=${J_RAW[$BI]}
+	local keep=${J_KEEP[$BI]} lvl=6 mode=dump part snap err names rc=0 warn="" kb t0 msg win=""
+	BK_RAWL=$raw
 	bk_stamp
 	if [[ -n ${J_BAD[$i]} ]]; then
-		printf '%s: bad job line: %s\n' "$1" "${J_BAD[$i]}"
-		bk_log "$1" failed "bad job line: ${J_BAD[$i]}"
+		BK_END="bad job line: ${J_BAD[$i]}"
+		printf '%s: %s\n' "$1" "$BK_END"
+		bk_log "$1" failed "$BK_END"
 		return 2
 	fi
 	bk_unc_load
-	if bk_blocked "$opts"; then
+	if bk_blocked "$opts" "$raw"; then
 		# Not a run without the hook: a dump without its "pre" may be useless.
-		printf '%s: not run, imported and not confirmed: %s (toolbox backup --trust)\n' "$1" "$UNC_BAD"
-		bk_log "$1" failed "not run, imported and not confirmed: $UNC_BAD (--trust)"
+		BK_END="not run, imported and not confirmed: $UNC_BAD"
+		printf '%s: %s (toolbox backup --trust)\n' "$1" "$BK_END"
+		bk_log "$1" failed "$BK_END (--trust)"
 		return 1
 	fi
 	bk_gate "back up $src to $dest" || {
 		bk_log "$1" skipped "dry run or read-only mode"
+		BK_TOLD=1 # nothing to report
 		return 1
 	}
+	if ((!BK_NOW)) && bk_x "$raw" window; then
+		win=$XO
+		bk_x "$raw" outside || XO=skip
+		if ! bk_in_window "$win" "${BK_HUMAN:11:5}"; then
+			if [[ $XO == skip ]]; then
+				printf '%s: not now, it runs between %s and %s (--now runs it anyway)\n' "$1" "${win%-*}" "${win#*-}"
+				bk_log "$1" skipped "outside its window $win"
+				return 5
+			fi
+		else win=""; fi
+	fi
 	mkdir -p -- "$BK_STATE" 2>/dev/null
 	if ! bk_lock "$1"; then
 		printf '%s: already running (pid %s) — not started twice\n' "$1" "$BK_LOCKPID"
@@ -832,16 +1000,42 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 		return 3
 	fi
 	trap 'bk_unlock' EXIT
-	# A run that is interrupted takes its unfinished files with it.
-	BK_PART="" BK_RAW=""
-	trap 'rm -rf -- ${BK_PART:+"$BK_PART"} ${BK_RAW:+"$BK_RAW"} 2>/dev/null; bk_unlock; exit 130' INT TERM HUP
+	trap 'bk_stop' INT TERM HUP
+	if [[ -n $win ]]; then
+		bk_log "$1" waiting "for its window $win"
+		bk_say "waiting  for $win …"
+		while ! bk_in_window "$win" "${BK_HUMAN:11:5}"; do
+			sleep 20
+			bk_stamp
+		done
+	fi
 	t0=$BK_EPOCH
+	if bk_x "$raw" timeout; then
+		if ! declare -F ut_kids >/dev/null; then
+			BK_END="timeout= needs lib/util.sh from the toolbox"
+			printf '%s: %s\n' "$1" "$BK_END"
+			bk_log "$1" failed "$BK_END"
+			return 1
+		fi
+		bk_limit_on $((10#$XO * BK_MINUTE))
+	fi
+	bk_be_nice "$raw"
+	if [[ -n $BN_MSG ]]; then # a slower disk is no reason to have no backup, but it is said
+		printf '%s: %s\n' "$1" "$BN_MSG"
+		bk_log "$1" note "$BN_MSG"
+	fi
 	bk_opt "$opts" level && [[ $BO =~ ^[1-9]$ ]] && lvl=$BO
-	if [[ $type == folder ]]; then
+	case $type in
+	folder)
 		mode=tar
 		bk_opt "$opts" mode && [[ $BO == rsync ]] && mode=rsync
-	fi
+		;;
+	volume | config) mode=tar ;;
+	esac
+	en_conf "$raw" "$1" "$dest" && mode=$EN_KIND
+	bk_crypt_conf "$raw"
 	bk_ext "$type" "$opts"
+	BX+=$CR_X
 	# Snapshot names have one-second resolution: never reuse one.
 	local tries=0
 	while [[ -e $dest/$1-$BK_TS$BX ]] && ((tries < 3)); do
@@ -851,28 +1045,48 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 	done
 	snap="$dest/$1-$BK_TS$BX"
 	part="$dest/.$1-$BK_TS$BX.part"
-	BK_PART=$part
-	err="$BK_STATE/.err.$1.$$"
-	names="$BK_STATE/.names.$1.$$"
+	[[ -n $EN_KIND ]] || BK_PART=$part
+	err="${BK_STATE:?}/.err.$1.$$"
+	names="${BK_STATE:?}/.names.$1.$$"
 	: >"$err"
 	: >"$names"
-	bk_say "job      $1 ($type${mode:+, $mode})"
+	bk_say "job      $1 ($type${mode:+, $mode}${CR_KIND:+, encrypted with ${CR_KIND/pass/gpg}})"
 	bk_say "source   $src"
-	bk_say "snapshot $snap"
+	[[ -n $EN_KIND ]] || bk_say "snapshot $snap"
 
 	# Source checks.
-	if [[ $type == folder || $type == sqlite ]]; then
+	if [[ $type == folder || $type == sqlite || $type == config ]]; then
 		[[ -e $src ]] || {
 			BR_MSG="source not found: $src"
 			bk_fail "$1" "$err" "$names"
 			return 1
 		}
 	fi
-	if [[ $type == folder ]] && bk_inside "$dest" "$src"; then
+	if [[ $type == folder || $type == config ]] && bk_inside "$dest" "$src"; then
 		BR_MSG="destination is inside the source — the backup would contain itself"
 		bk_fail "$1" "$err" "$names"
 		return 1
 	fi
+	# What the job asks for and this machine cannot do: before anything is made.
+	if ! bk_enc_ready || { [[ -n $EN_KIND ]] && ! en_ready; }; then
+		bk_fail "$1" "$err" "$names"
+		return 1
+	fi
+	if [[ -n $CR_KIND || $type == config ]]; then
+		# Plain data that has to touch a disk lies here, never at the destination. What a
+		# killed run left goes first: the lock is ours, nobody works in it.
+		BK_WORK="${BK_STATE:?}/.work.${1:?}"
+		rm -rf -- "${BK_WORK:?}"
+		(umask 077 && mkdir -- "$BK_WORK") || {
+			BR_MSG="cannot make $BK_WORK"
+			bk_fail "$1" "$err" "$names"
+			return 1
+		}
+		rm -f -- "${names:?}"
+		names="$BK_WORK/names" # file names are content too
+		: >"$names"
+	fi
+	bk_sweep "$1" "$dest"
 
 	# A "pre" hook may be what mounts the destination: then it runs first.
 	local late=0 rc2
@@ -898,12 +1112,15 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 	fi
 
 	local -a ex=() cmd=() rcs=()
-	local e prev=""
+	local e prev="" um rawd=$dest lp
+	um=$(umask)
+	[[ -z $CR_KIND && $type != config && $type != volume ]] || umask 077
+	[[ -z $CR_KIND ]] || rawd=$BK_WORK
 	if [[ -n ${J_EXCL[$i]} ]]; then
 		IFS=';' read -r -a ex <<<"${J_EXCL[$i]}"
 	fi
 	case $type:$mode in
-	folder:tar)
+	folder:tar | config:tar | volume:tar)
 		local parent base
 		parent=${src%/*}
 		base=${src##*/}
@@ -913,19 +1130,73 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 		cmd=(tar -C "$parent" -cf -)
 		for e in ${ex[@]+"${ex[@]}"}; do [[ -n $e ]] && cmd+=("--exclude=$e"); done
 		cmd+=("$base")
-		bk_say "writing  tar | gzip -$lvl …"
-		"${cmd[@]}" 2>"$err" | gzip -"$lvl" >"$part"
-		rcs=("${PIPESTATUS[@]}")
-		if ((rcs[1] != 0)); then
+		if [[ $type == config ]]; then
+			cfg_stage "$BK_WORK" || BR_MSG="cannot put the package list together"
+			cmd+=(-C "$BK_WORK" toolbox-config)
+		elif [[ $type == volume ]]; then
+			vol_image "$raw"
+			if ! command -v docker >/dev/null 2>&1; then
+				BR_MSG="docker is not installed"
+			elif ! vol_there "$src"; then
+				BR_MSG="docker has no volume $src (or does not answer)"
+			else vol_name || BR_MSG="no random name for the helper container"; fi
+			cmd=(vol_tar "$src" "$VI")
+		fi
+		if [[ -n $BR_MSG ]]; then
+			:
+		elif [[ -z $CR_KIND ]]; then
+			bk_say "writing  tar | gzip -$lvl …"
+			"${cmd[@]}" 2>"$err" | gzip -"$lvl" >"$part"
+			rcs=("${PIPESTATUS[@]}")
+		else
+			# The file cannot be read back without the private key, so a second tar reads the
+			# stream on its way: it proves the archive is whole and gives the names.
+			bk_say "writing  tar | gzip -$lvl | ${CR_KIND/pass/gpg} …"
+			mkfifo "$BK_WORK/list" 2>"$err" || BR_MSG="cannot make a pipe in $BK_WORK"
+			if [[ -z $BR_MSG ]]; then
+				(
+					tar -tf -
+					e=$?
+					cat >/dev/null
+					exit $e
+				) <"$BK_WORK/list" >"$names" 2>/dev/null &
+				lp=$!
+				"${cmd[@]}" 2>"$err" | tee "$BK_WORK/list" | bk_pack "$lvl" 2>>"$err" >"$part"
+				rcs=("${PIPESTATUS[@]}")
+				wait "$lp" || BR_MSG="the archive does not read back"
+				((rcs[1] == 0 || rcs[2] != 0)) || BR_MSG="tar could not be read (code ${rcs[1]})"
+				((rcs[2] == 0)) || BR_MSG="gzip or ${CR_KIND/pass/gpg} failed"
+				rcs=("${rcs[0]}" "${rcs[2]}")
+			fi
+		fi
+		if [[ $type == volume && -s $err ]]; then # the line that says why, not the one about --help
+			grep -v "^Run 'docker run" "$err" >"$err.$$"
+			mv -f -- "$err.$$" "$err"
+		fi
+		if [[ -n $BR_MSG ]]; then
+			:
+		elif ((rcs[1] != 0)); then
 			BR_MSG="gzip failed (code ${rcs[1]})"
-		elif ((rcs[0] == 1)); then
+			[[ -z $CR_KIND ]] || BR_MSG="gzip or ${CR_KIND/pass/gpg} failed"
+		elif ((rcs[0] == 1)) && [[ $type != volume ]]; then
 			warn="tar: some files changed or could not be read"
 		elif ((rcs[0] != 0)); then
 			BR_MSG="tar failed (code ${rcs[0]})"
+			[[ $type != config || ${EUID:-0} == 0 ]] || BR_MSG+=", a config job usually has to run as root"
 		fi
-		if [[ -z ${BR_MSG:-} ]]; then
+		if [[ -z ${BR_MSG:-} && -z $CR_KIND ]]; then
 			gzip -dc "$part" 2>>"$err" | tar -tf - >"$names" 2>>"$err" || BR_MSG="the new archive does not read back"
 		fi
+		if [[ -z $BR_MSG && $type == config ]] && ! { grep -q '^toolbox-config/packages.txt' "$names" && grep -q "^$base/" "$names"; }; then
+			BR_MSG="this tar cannot put two folders into one archive (busybox): install GNU tar"
+		fi
+		BK_VCT=""
+		;;
+	folder:restic | folder:borg)
+		en_repo "$err" "$1" && en_run "$1" "$src" "${J_EXCL[$i]}" "$err" || {
+			bk_fail "$1" "$err" "$names"
+			return 1
+		}
 		;;
 	folder:rsync)
 		command -v rsync >/dev/null 2>&1 || {
@@ -967,7 +1238,10 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 			cmd+=(-w "$BD_DB")
 		fi
 		bk_say "writing  pg_dump -Fc $BD_DB …"
-		"${cmd[@]}" >"$part" 2>"$err" || BR_MSG="pg_dump failed"
+		"${cmd[@]}" 2>"$err" | bk_enc 2>>"$err" >"$part"
+		rcs=("${PIPESTATUS[@]}")
+		((rcs[0] == 0)) || BR_MSG="pg_dump failed"
+		[[ -n $BR_MSG ]] || ((rcs[1] == 0)) || BR_MSG="the dump could not be written"
 		;;
 	mysql:*)
 		bk_dbsrc "$src" mysql
@@ -989,7 +1263,7 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 			cmd+=("$BD_DB")
 		fi
 		bk_say "writing  mysqldump $BD_DB | gzip -$lvl …"
-		"${cmd[@]}" 2>"$err" | gzip -"$lvl" >"$part"
+		"${cmd[@]}" 2>"$err" | bk_pack "$lvl" 2>>"$err" >"$part"
 		rcs=("${PIPESTATUS[@]}")
 		((rcs[0] == 0 && rcs[1] == 0)) || BR_MSG="mysqldump failed (code ${rcs[0]})"
 		;;
@@ -999,21 +1273,30 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 			bk_fail "$1" "$err" "$names"
 			return 1
 		}
-		local raw="$dest/.$1-$BK_TS.sqlite.tmp"
-		BK_RAW=$raw
+		if [[ -n $CR_KIND ]]; then # the plain copy lies in the state folder: is there room
+			ut_free "$BK_WORK"
+			read -r e _ <<<"$(du -sk "$src" 2>/dev/null)"
+			[[ -z $BFREE || ! $e =~ ^[0-9]+$ ]] || ((BFREE > e + 1024)) || {
+				BR_MSG="not enough space in $BK_STATE for a copy before it is encrypted"
+				bk_fail "$1" "$err" "$names"
+				return 4
+			}
+		fi
+		local tmpf="$rawd/.$1-$BK_TS.sqlite.tmp"
+		BK_RAW=$tmpf
 		bk_say "writing  sqlite3 .backup | gzip -$lvl …"
-		if (cd -- "$dest" && sqlite3 "$src" ".backup '${raw##*/}'") 2>"$err"; then
-			gzip -"$lvl" -c "$raw" >"$part" 2>>"$err" || BR_MSG="gzip failed"
+		if (cd -- "$rawd" && sqlite3 "$src" ".backup '${tmpf##*/}'") 2>"$err"; then
+			(bk_pack "$lvl") <"$tmpf" >"$part" 2>>"$err" || BR_MSG="gzip failed"
 		else
 			BR_MSG="sqlite3 .backup failed"
 		fi
-		rm -f -- "$raw"
+		rm -f -- "${tmpf:?}"
 		;;
 	redis:*)
 		bk_dbsrc "$src" redis
 		if [[ -n $BD_DOCKER ]]; then
 			bk_say "writing  redis-cli --rdb (in $BD_DOCKER) | gzip -$lvl …"
-			bk_dk exec "$BD_DOCKER" sh -c 'f=$(mktemp /tmp/.cli-toolbox-backup.XXXXXX 2>/dev/null) || f=/tmp/.cli-toolbox-backup.rdb; redis-cli --rdb "$f" >/dev/null || exit $?; cat "$f"; rc=$?; rm -f "$f"; exit $rc' 2>"$err" | gzip -"$lvl" >"$part"
+			bk_dk exec "$BD_DOCKER" sh -c 'f=$(mktemp /tmp/.cli-toolbox-backup.XXXXXX 2>/dev/null) || f=/tmp/.cli-toolbox-backup.rdb; redis-cli --rdb "$f" >/dev/null || exit $?; cat "$f"; rc=$?; rm -f "$f"; exit $rc' 2>"$err" | bk_pack "$lvl" 2>>"$err" >"$part"
 			rcs=("${PIPESTATUS[@]}")
 			((rcs[0] == 0 && rcs[1] == 0)) || BR_MSG="redis-cli --rdb failed (code ${rcs[0]})"
 		else
@@ -1022,42 +1305,56 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 				bk_fail "$1" "$err" "$names"
 				return 1
 			}
-			local raw="$dest/.$1-$BK_TS.rdb.tmp"
-			BK_RAW=$raw
+			local tmpf="$rawd/.$1-$BK_TS.rdb.tmp"
+			BK_RAW=$tmpf
 			cmd=(redis-cli)
 			[[ -n $BD_HOST ]] && cmd+=(-h "$BD_HOST")
 			[[ -n $BD_PORT ]] && cmd+=(-p "$BD_PORT")
 			bk_say "writing  redis-cli --rdb | gzip -$lvl …"
-			if "${cmd[@]}" --rdb "$raw" >/dev/null 2>"$err"; then
-				gzip -"$lvl" -c "$raw" >"$part" 2>>"$err" || BR_MSG="gzip failed"
+			if "${cmd[@]}" --rdb "$tmpf" >/dev/null 2>"$err"; then
+				(bk_pack "$lvl") <"$tmpf" >"$part" 2>>"$err" || BR_MSG="gzip failed"
 			else
 				BR_MSG="redis-cli --rdb failed"
 			fi
-			rm -f -- "$raw"
+			rm -f -- "${tmpf:?}"
 		fi
 		;;
 	esac
-
+	if [[ -z $BR_MSG && -n $CR_KIND ]] && bk_key_ok "$part"; then
+		bk_dec "$part" >/dev/null 2>>"$err" || BR_MSG="the encrypted file does not read back"
+	fi
 	if [[ -n ${BR_MSG:-} ]]; then
 		bk_fail "$1" "$err" "$names"
 		return 1
 	fi
-	mv -f -- "$part" "$snap" || {
-		BR_MSG="could not rename the finished snapshot"
-		bk_fail "$1" "$err" "$names"
-		return 1
-	}
-	bk_manifest "$snap" "$type" "$mode" "$src" "$names"
-	rm -f -- "$names"
-	read -r kb _ <<<"$(du -sk "$snap" 2>/dev/null)"
+	if [[ -z $EN_KIND ]]; then
+		# The manifest gets its name first: a snapshot is never there without it.
+		bk_manifest "$part" "$type" "$mode" "$src" "$names"
+		mv -f -- "$part.manifest" "$snap.manifest" && mv -f -- "$part" "$snap" || {
+			rm -f -- "${snap:?}.manifest"
+			BR_MSG="could not rename the finished snapshot"
+			bk_fail "$1" "$err" "$names"
+			return 1
+		}
+		read -r kb _ <<<"$(du -sk "$snap" 2>/dev/null)"
+	else
+		kb=$ER_KB
+		BMAN=$ER_FILES
+	fi
+	BK_WHOLE=$snap BK_WHOLE_KB=$kb BK_PART=""
+	bk_clear
+	umask "$um"
+	rm -f -- "${names:?}"
 
 	# The destination's mount point, for the next run (bk_mount_gone), and the size
 	# against the runs before.
-	local end dur cfg bytes add=$kb gone=0 prevs=""
+	local end dur cfg bytes add=$kb gone=0 prevs="" ran="" good=1
 	ut_free "$dest"
 	[[ -n $BMNT ]] && printf '%s|%s\n' "$dest" "$BMNT" >"$BK_STATE/$1.mount"
 	read -r cfg _ <<<"$(printf '%s|%s|%s|%s|%s' "$type" "$src" "${J_EXCL[$i]}" "$mode" "$lvl" | cksum)"
-	bytes=${BCK#* }
+	if [[ -n $EN_KIND ]]; then
+		bytes=$ER_BYTES
+	else bytes=${BCK#* }; fi
 	if [[ -d $snap ]]; then
 		bytes=$((${kb:-0} * 1024))
 		if [[ -n $prev ]]; then # unchanged files are hard links: what this one added
@@ -1067,18 +1364,59 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 	fi
 	[[ $bytes =~ ^[0-9]+$ ]] || bytes=$((${kb:-0} * 1024))
 	bk_shrunk "$1" "$cfg" "$bytes" "${BMAN:-0}"
-	[[ $BSH == 1 ]] && warn="${warn:+$warn; }far smaller than the runs before: $BSH_MSG"
+	if [[ $BSH == 1 ]]; then
+		warn="${warn:+$warn; }far smaller than the runs before: $BSH_MSG"
+		BK_NOPING=1
+		printf '%s\n' "${snap##*/}" >>"$BK_STATE/$1.small"
+	fi
+
+	# With age classes only a checked snapshot counts, so this one is checked now.
+	if [[ -z $EN_KIND ]] && bk_classes "$raw"; then
+		bk_say "checking ${snap##*/} …"
+		bk_verify_file "$snap" "$type" "$src" || good=0
+		bk_verdict "$1" "$snap" $((1 - good))
+		((good)) || {
+			warn="${warn:+$warn; }it did not pass its check: $BV_MSG"
+			BK_NOPING=1
+		}
+	fi
+	e=$BSH
+	((good)) || e=1
+	if ! bk_copy "$1" "$snap" "$keep" "$raw" "$e"; then
+		warn="${warn:+$warn; }not copied to $CO_TO: $CO_ERR"
+		BK_NOPING=1
+	fi
 
 	# Retention only after a good run. One that is far smaller may be half a backup:
 	# it must not push out the last whole one, so the old ones stay this time.
 	BRM=()
-	[[ $BSH == 1 ]] || bk_retain "$1" "$dest" "$keep"
+	if [[ $e == 1 || -n $EN_KIND ]]; then
+		if [[ $e != 1 && $EN_BAD == 0 ]] && ((keep > 0)); then
+			bk_list "$i"
+			gone=${#BS[@]}
+			# Never thrown away from a repository that is not sound.
+			if en_check >/dev/null 2>&1 && en_keep "$keep" "$raw" >/dev/null 2>"$err" && en_list "$1"; then
+				bk_list "$i"
+				gone=$((gone - ${#BS[@]}))
+			else
+				gone=0
+				warn="${warn:+$warn; }the repository did not pass its check, or the clean-up failed: nothing more was removed"
+				BK_NOPING=1
+			fi
+		fi
+	else bk_retain "$1" "$dest" "$keep" "$raw"; fi
 	for e in ${BRM[@]+"${BRM[@]}"}; do
-		rm -rf -- "$e" "$e.manifest" && gone=$((gone + 1))
+		bk_is_snap "${e##*/}" "$1" && [[ $e != "$snap" ]] || continue
+		rm -rf -- "${e:?}" "${e:?}.manifest" && gone=$((gone + 1))
 	done
-	((gone)) && bk_say "retention: removed $gone old snapshot(s) (keep $keep)"
+	ran="keep $keep"
+	bk_classes "$raw" && ran+=" and ${GC//|//} by day/week/month/year"
+	((gone > 0)) && bk_say "retention: removed $gone old snapshot(s) ($ran)"
 
-	bk_opt "$opts" post && { bk_hook post "$BO" "$1" "$snap" || warn="${warn:+$warn; }$BR_MSG"; }
+	bk_opt "$opts" post && { bk_hook post "$BO" "$1" "$snap" || {
+		warn="${warn:+$warn; }$BR_MSG"
+		BK_NOPING=1
+	}; }
 
 	end=${EPOCHSECONDS:-$(date +%s)}
 	dur=$((end - t0))
@@ -1089,13 +1427,17 @@ bk_run() { # id -> exit code (0 ok/warnings, 1 failed, 2 unknown, 3 locked, 4 no
 	printf '%s|%s|%s|%s|%s|%s|%s\n' "$rc" "$t0" "$BK_HUMAN" "$dur" "${kb:-}" "$snap" "${msg//|/!}" >"$BK_STATE/$1.last"
 	if [[ -n $warn ]]; then bk_log "$1" warn "$msg → ${snap##*/}"; else bk_log "$1" ok "$msg → ${snap##*/}"; fi
 	bk_hist_add "$1" "$t0|$cfg|$bytes|${add:-0}|$dur|${BMAN:-0}|$BSH"
-	((gone)) && bk_log "$1" retain "removed $gone old snapshot(s), keep $keep"
+	((gone > 0)) && bk_log "$1" retain "removed $gone old snapshot(s), $ran"
 	[[ -s $err ]] && ((BK_VERB)) && sed 's/^/  ! /' "$err" | tail -n 5
-	rm -f -- "$err"
+	rm -f -- "${err:?}"
+	BK_WHOLE="" # from here on a signal has nothing to tell about this run
+	bk_limit_off
 	printf 'backed up %s: %s → %s\n' "$1" "$msg" "${snap##*/}"
+	if [[ -n $warn ]]; then e=warn; else e=ok; fi
+	bk_tell "$1" "$e" "$msg → ${snap##*/}"
 	# A due drill, after the lock is gone: the next backup does not wait for it, and
 	# its result does not change this one's.
-	bk_drill_conf "$opts" "$type" "${J_RAW[$i]}"
+	bk_drill_conf "$opts" "$type"
 	bk_drill_read "$1"
 	if [[ -z $DC_ERR ]] && bk_drill_due "${EPOCHSECONDS:-$(date +%s)}"; then
 		bk_unlock
@@ -1110,7 +1452,7 @@ bk_trust_show() { # the hooks that wait, after bk_unc_load -> UNC_SEEN, the mark
 	printf '\n  %s has commands that came with an import. They run as you:\n\n' "$BK_JOBS"
 	bk_load
 	for ((i = 0; i < ${#J_ID[@]}; i++)); do
-		bk_blocked "${J_OPT[$i]}" || UNC_BAD=""
+		bk_blocked "${J_OPT[$i]}" "${J_RAW[$i]}" || UNC_BAD=""
 		bk_seg "${J_OPT[$i]}" drill_query && bk_blocked_sql "$BO" && UNC_BAD+="${UNC_BAD:+, }drill_query $BO"
 		[[ -n $UNC_BAD ]] || continue
 		n=$((n + 1))
@@ -1163,13 +1505,14 @@ bk_fail() { # id err-file names-file : record a failed run
 			[[ -n $line ]] && last=$line
 		done <"$2"
 	fi
-	[[ -n ${part:-} ]] && rm -rf -- "$part"
-	rm -f -- "$2" "$3"
+	bk_clear
+	rm -f -- "${2:?}" "${3:?}"
 	local m=${BR_MSG:-failed}
 	[[ -n $last ]] && m="$m: $last"
 	printf '%s|%s|%s|%s|%s|%s|%s\n' 1 "${BK_EPOCH:-0}" "${BK_HUMAN:-?}" 0 "" "" "${m//|/!}" >"$BK_STATE/$1.last"
 	bk_log "$1" failed "$m"
 	printf '%s: %s\n' "$1" "$m"
+	BK_END=$m
 }
 
 # --- Verify (--verify, V) -----------------------------------------------------------
@@ -1189,9 +1532,9 @@ bk_mf_read() { # manifest -> BMF_CK BMF_FILES BMF_SRC (header only)
 	return 0
 }
 
-bk_verify_file() { # snapshot type source -> 0 ok / 1 bad ; BV_MSG
+bk_verify_file() { # snapshot type source -> 0 ok / 1 bad ; BV_MSG ; the keys: after bk_crypt_conf
 	local f=$1 type=$2 n=0 line h
-	BV_MSG=""
+	BV_MSG="" BV_ST=ok
 	[[ -e $f ]] || {
 		BV_MSG="snapshot not found"
 		return 1
@@ -1204,14 +1547,28 @@ bk_verify_file() { # snapshot type source -> 0 ok / 1 bad ; BV_MSG
 			return 1
 		}
 	fi
-	case $f in
+	if ! bk_key_ok "$f"; then
+		[[ $BMF_CK == *" "* ]] || {
+			BV_MSG="encrypted, without a manifest, and it cannot be opened here: $KEY_WHY"
+			return 1
+		}
+		BV_ST=sum
+		BV_MSG="ok — the checksum fits; the content was not looked at: $KEY_WHY"
+		return 0
+	fi
+	case ${f%.age} in *.gpg) h=${f%.gpg} ;; *) h=${f%.age} ;; esac
+	if [[ $h != "$f" ]] && ! bk_dec "$f" >/dev/null 2>&1; then
+		BV_MSG="it does not decrypt to its end: damaged"
+		return 1
+	fi
+	case $h in
 	*.tar.gz)
-		gzip -t "$f" 2>/dev/null || {
+		bk_unz "$f" >/dev/null 2>&1 || {
 			BV_MSG="gzip: the archive is damaged"
 			return 1
 		}
 		local list
-		list=$(gzip -dc "$f" 2>/dev/null | tar -tf - 2>/dev/null) || {
+		list=$(bk_unz "$f" 2>/dev/null | tar -tf - 2>/dev/null) || {
 			BV_MSG="tar cannot read the archive to its end"
 			return 1
 		}
@@ -1225,7 +1582,7 @@ bk_verify_file() { # snapshot type source -> 0 ok / 1 bad ; BV_MSG
 		;;
 	*.dump)
 		if command -v pg_restore >/dev/null 2>&1; then
-			n=$(pg_restore -l "$f" 2>/dev/null | grep -vc '^;') || {
+			n=$(bk_toc "$f" 2>/dev/null | grep -vc '^;') || {
 				BV_MSG="pg_restore cannot read the dump"
 				return 1
 			}
@@ -1233,14 +1590,14 @@ bk_verify_file() { # snapshot type source -> 0 ok / 1 bad ; BV_MSG
 		else
 			bk_dbsrc "${3:-$BMF_SRC}" postgres
 			if [[ -n $BD_DOCKER ]] && command -v docker >/dev/null 2>&1; then
-				n=$(bk_dk exec -i "$BD_DOCKER" pg_restore -l <"$f" 2>/dev/null | grep -vc '^;')
+				n=$(bk_dec "$f" 2>/dev/null | bk_dk exec -i "$BD_DOCKER" sh -c "$BK_DRAIN" sh pg_restore -l 2>/dev/null | grep -vc '^;')
 				((n > 0)) || {
 					BV_MSG="pg_restore (in $BD_DOCKER) cannot read the dump"
 					return 1
 				}
 				BV_MSG="ok — pg_restore (in $BD_DOCKER) lists $n objects"
 			else
-				h=$(head -c 5 "$f" 2>/dev/null)
+				h=$(bk_dec "$f" 2>/dev/null | head -c 5)
 				[[ $h == PGDMP ]] || {
 					BV_MSG="not a pg_dump custom-format file"
 					return 1
@@ -1250,11 +1607,11 @@ bk_verify_file() { # snapshot type source -> 0 ok / 1 bad ; BV_MSG
 		fi
 		;;
 	*.sql.gz)
-		gzip -t "$f" 2>/dev/null || {
+		bk_unz "$f" >/dev/null 2>&1 || {
 			BV_MSG="gzip: the dump is damaged"
 			return 1
 		}
-		h=$(gzip -dc "$f" 2>/dev/null | tail -n 3)
+		h=$(bk_unz "$f" 2>/dev/null | tail -n 3)
 		[[ $h == *"Dump completed"* ]] || {
 			BV_MSG="the dump has no \"Dump completed\" line — it was cut short"
 			return 1
@@ -1262,16 +1619,20 @@ bk_verify_file() { # snapshot type source -> 0 ok / 1 bad ; BV_MSG
 		BV_MSG="ok — gzip intact, dump completed"
 		;;
 	*.sqlite.gz)
-		gzip -t "$f" 2>/dev/null || {
+		bk_unz "$f" >/dev/null 2>&1 || {
 			BV_MSG="gzip: the copy is damaged"
 			return 1
 		}
 		if command -v sqlite3 >/dev/null 2>&1; then
-			local t="$BK_STATE/.verify.$$.sqlite"
+			# A plain copy for a moment: for this user only, and gone after Ctrl-C too.
+			local t="${BK_STATE:?}/.verify.$$.sqlite"
 			mkdir -p -- "$BK_STATE"
-			gzip -dc "$f" >"$t" 2>/dev/null
-			h=$(cd -- "$BK_STATE" && sqlite3 "${t##*/}" 'PRAGMA integrity_check;' 2>&1)
-			rm -f -- "$t"
+			h=$(
+				trap 'rm -f -- "${t:?}"' EXIT
+				trap 'exit 130' INT TERM HUP
+				(umask 077 && bk_unz "$f" >"$t" 2>/dev/null)
+				cd -- "$BK_STATE" && sqlite3 "${t##*/}" 'PRAGMA integrity_check;' 2>&1
+			)
 			[[ $h == ok ]] || {
 				BV_MSG="integrity_check: ${h%%$'\n'*}"
 				return 1
@@ -1282,11 +1643,11 @@ bk_verify_file() { # snapshot type source -> 0 ok / 1 bad ; BV_MSG
 		fi
 		;;
 	*.rdb.gz)
-		gzip -t "$f" 2>/dev/null || {
+		bk_unz "$f" >/dev/null 2>&1 || {
 			BV_MSG="gzip: the dump is damaged"
 			return 1
 		}
-		h=$(gzip -dc "$f" 2>/dev/null | head -c 5)
+		h=$(bk_unz "$f" 2>/dev/null | head -c 5)
 		[[ $h == REDIS ]] || {
 			BV_MSG="not a Redis RDB file"
 			return 1
@@ -1322,6 +1683,21 @@ bk_verify_file() { # snapshot type source -> 0 ok / 1 bad ; BV_MSG
 	return 0
 }
 
+bk_verdict() { # id snapshot 0|1 : after a check, its result in state/verify.list and the log
+	local st=$BV_ST # ok, or sum: an encrypted file that is as it was written, and no more is known
+	(($3)) && st=bad
+	mkdir -p -- "$BK_STATE"
+	printf '%s|%s|%s|%s\n' "${2##*/}" "$st" "$BK_EPOCH" "${BV_MSG//|/!}" >>"$BK_STATE/verify.list"
+	bk_log "$1" verify "${2##*/}: $BV_MSG"
+}
+
+bk_toc() { # dump : what pg_restore lists ; it stops early, the rest is read and dropped
+	local -a p
+	if [[ -n ${2:-} ]]; then bk_dec "$1" | bk_dk exec -i "$2" sh -c "$BK_DRAIN" sh pg_restore -l; else bk_dec "$1" | sh -c "$BK_DRAIN" sh pg_restore -l; fi
+	p=("${PIPESTATUS[@]}")
+	((p[0] == 0 && p[1] == 0))
+}
+
 bk_verify() { # id [file] -> exit code ; records the result in state/verify.list
 	bk_path_fix
 	bk_load || return 2
@@ -1330,13 +1706,20 @@ bk_verify() { # id [file] -> exit code ; records the result in state/verify.list
 		return 2
 	}
 	local f=${2:-} rc st
+	bk_crypt_conf "${J_RAW[$BI]}"
+	bk_list "$BI"
 	if [[ -z $f ]]; then
-		bk_snaps "$1" "${J_DEST[$BI]}"
 		((${#BS[@]})) || {
 			printf '%s: no snapshots yet\n' "$1"
 			return 1
 		}
 		f=${BS[${#BS[@]} - 1]}
+	elif [[ -n $EN_KIND ]]; then
+		f="$EN_KIND:/${f##*/}"
+		en_row "$1" "${f##*/}" || {
+			printf '%s: no snapshot named %s\n' "$1" "$2"
+			return 2
+		}
 	else
 		[[ $f == */* ]] || f="${J_DEST[$BI]%/}/$f" # the name --list shows
 		[[ -e $f ]] || { # a wrong name says nothing about the snapshot: not recorded
@@ -1345,13 +1728,12 @@ bk_verify() { # id [file] -> exit code ; records the result in state/verify.list
 		}
 	fi
 	bk_stamp
-	bk_verify_file "$f" "${J_TYPE[$BI]}" "${J_SRC[$BI]}"
+	BV_ST=ok
+	if [[ -n $EN_KIND ]]; then en_verify "$1" "$f"; else bk_verify_file "$f" "${J_TYPE[$BI]}" "${J_SRC[$BI]}"; fi
 	rc=$?
 	st=ok
 	((rc)) && st=bad
-	mkdir -p -- "$BK_STATE"
-	printf '%s|%s|%s|%s\n' "${f##*/}" "$st" "$BK_EPOCH" "${BV_MSG//|/!}" >>"$BK_STATE/verify.list"
-	bk_log "$1" verify "${f##*/}: $BV_MSG"
+	bk_verdict "$1" "$f" "$rc"
 	printf '%s %s: %s\n' "${f##*/}" "$st" "$BV_MSG"
 	return "$rc"
 }
@@ -1372,7 +1754,7 @@ bk_seg() { # options key -> BO ; as bk_opt, but spaces around a part do not hide
 	return 1
 }
 
-bk_drill_conf() { # options type raw-line -> DC_DAYS (0 = no schedule) DC_SQL DC_ERR (a setting that is not usable)
+bk_drill_conf() { # options type -> DC_DAYS (0 = no schedule) DC_SQL DC_ERR (a setting that is not usable)
 	local p k rest="$1;"
 	DC_DAYS=0 DC_SQL="" DC_ERR=""
 	while [[ -n $rest ]]; do # a misspelled key must not pass for "no drill wanted"
@@ -1396,12 +1778,9 @@ bk_drill_conf() { # options type raw-line -> DC_DAYS (0 = no schedule) DC_SQL DC
 	bk_seg "$1" drill_space && [[ $BO != unchecked ]] && DC_ERR="drill_space=$BO: only \"unchecked\" is known"
 	bk_seg "$1" drill_query || return 0
 	local re='^([Ss][Ee][Ll][Ee][Cc][Tt]|[Ww][Ii][Tt][Hh])[[:space:](]'
-	p=${3//[!|]/}
 	case $2 in
 	postgres | mysql | sqlite)
-		if ((${#p} > 7)); then
-			DC_ERR="drill_query: a | or ; cannot appear in it"
-		elif [[ ! $BO =~ $re || $BO == *\\* || $BO == *[[:cntrl:]]* ]]; then
+		if [[ ! $BO =~ $re || $BO == *\\* || $BO == *[[:cntrl:]]* ]]; then
 			DC_ERR="drill_query: one SELECT without a backslash"
 		else DC_SQL=$BO; fi
 		;;
@@ -1687,16 +2066,15 @@ dr_my() { # db args... : the mysql client of the job's server ; db "" = none
 	"$m" ${c[@]+"${c[@]}"} --connect-timeout=10 -A -N -B "$@" ${d:+"$d"}
 }
 
-dr_pg_load() { dr_pg pg_restore "$DR_NAME" --exit-on-error --no-owner --no-privileges --no-comments --no-security-labels --no-publications --no-subscriptions --no-tablespaces <"$1"; }
-dr_my_load() { gzip -dc "$1" | dr_my "$DR_NAME" --binary-mode; }
-dr_my_look() { gzip -dc "$1" | LC_ALL=C awk "$BK_MY_AWK"; }
+dr_pg_load() { dr_pg pg_restore "$DR_NAME" --exit-on-error --no-owner --no-privileges --no-comments --no-security-labels --no-publications --no-subscriptions --no-tablespaces < <(bk_dec "$1"); }
+dr_my_load() { bk_unz "$1" | dr_my "$DR_NAME" --binary-mode; }
+dr_my_look() { bk_unz "$1" | LC_ALL=C awk "$BK_MY_AWK"; }
 dr_cksum() { cksum <"$1"; }
-dr_toc() { if [[ -n $BD_DOCKER ]]; then bk_dk exec -i "$BD_DOCKER" sh -c "$BK_DRAIN" sh pg_restore -l <"$1"; else pg_restore -l "$1"; fi; }
-dr_untar() { gzip -dc "$1" | tar -xof - -C "$2"; }
-dr_unzip() { gzip -dc "$1" >"$2"; }
+dr_untar() { bk_unz "$1" | tar -xof - -C "$2"; }
+dr_unzip() { bk_unz "$1" >"$2"; }
 dr_bytes() { # file : the size it unpacks to ; fails when gzip does
 	local -a p
-	gzip -dc "$1" | wc -c
+	bk_unz "$1" | wc -c
 	p=("${PIPESTATUS[@]}")
 	return "${p[0]}"
 }
@@ -1708,7 +2086,7 @@ dr_sqlite() { # folder sql : no ~/.sqliterc, which could open another file
 	cd -- "$1" && HOME="$1" XDG_CONFIG_HOME="$1" sqlite3 -batch -readonly copy.sqlite "$2"
 }
 dr_redis_dk() { # image file name KB : a container of the live one's image, without a network
-	bk_dk run --rm -i --network none --name "$3" --entrypoint sh "$1" -c "$BK_RD_SH" sh "/tmp/$3" in "$4" "$DR_ANY" < <(gzip -dc "$2")
+	bk_dk run --rm -i --network none --name "$3" --entrypoint sh "$1" -c "$BK_RD_SH" sh "/tmp/$3" in "$4" "$DR_ANY" < <(bk_unz "$2")
 }
 
 dr_room() { # KB needed, free KB (or ""), where : 1 + skip when it does not fit or nobody can tell
@@ -1923,7 +2301,7 @@ dr_postgres() { # snapshot
 		dr_say skip "psql and pg_restore are not installed"
 		return
 	fi
-	dr_do dr_toc "$1" || {
+	dr_do bk_toc "$1" "$BD_DOCKER" || {
 		dr_err "pg_restore cannot read the dump"
 		return
 	}
@@ -2186,7 +2564,7 @@ bk_drill() { # id -> 0 passed, 1 failed, 2 unknown job, 3 already running, 5 not
 	trap 'bk_unlock' EXIT
 	trap 'i=130; [[ -e $DR_T.late ]] && i=5; dr_end "interrupted"; exit "$i"' INT TERM HUP
 	rm -f -- "$BK_STATE/.drill.$1~"* 2>/dev/null # "~": job a must not match job a.b
-	bk_drill_conf "${J_OPT[$i]}" "$type" "${J_RAW[$i]}"
+	bk_drill_conf "${J_OPT[$i]}" "$type"
 	bk_unc_load
 	if [[ -n $DC_ERR ]]; then
 		dr_end "a setting is not usable: $DC_ERR"
@@ -2209,7 +2587,8 @@ bk_drill() { # id -> 0 passed, 1 failed, 2 unknown job, 3 already running, 5 not
 			return
 		}
 	fi
-	bk_snaps "$1" "$DR_DEST"
+	bk_crypt_conf "${J_RAW[$i]}"
+	bk_list "$i"
 	((${#BS[@]})) || {
 		dr_end "there is no snapshot"
 		return
@@ -2242,14 +2621,18 @@ bk_drill() { # id -> 0 passed, 1 failed, 2 unknown job, 3 already running, 5 not
 	bk_say "drill    ${DR_SNAP##*/} as $DR_NAME …"
 	# The manifest proves that this is the file the run wrote.
 	bk_mf_read "$DR_SNAP.manifest"
-	if [[ ! $BMF_FILES =~ ^[0-9]+$ || ($BMF_CK != *" "* && ! -d $DR_SNAP) ]]; then
+	if [[ -n $EN_KIND ]]; then
+		dr_engine "$DR_SNAP"
+	elif [[ ! $BMF_FILES =~ ^[0-9]+$ || ($BMF_CK != *" "* && ! -d $DR_SNAP) ]]; then
 		dr_say skip "the snapshot has no manifest to compare with"
 	elif [[ ! -d $DR_SNAP ]] && dr_do dr_cksum "$DR_SNAP" && dr_out && [[ $DRO != "$BMF_CK" ]]; then
 		dr_say bad "the checksum differs from the manifest: the file changed or is damaged"
+	elif ! bk_key_ok "$DR_SNAP"; then
+		dr_say skip "it is encrypted: $KEY_WHY"
 	else
 		bk_dbsrc "$DR_SRC" "$type"
 		bk_opt "${J_OPT[$i]}" user && BD_USER=$BO
-		case $type in folder) dr_folder "$DR_SNAP" ;; sqlite) dr_lite "$DR_SNAP" ;; *) "dr_$type" "$DR_SNAP" ;; esac
+		case $type in folder | volume | config) dr_folder "$DR_SNAP" ;; sqlite) dr_lite "$DR_SNAP" ;; *) "dr_$type" "$DR_SNAP" ;; esac
 		# A failure of the server is none of the snapshot.
 		if [[ $DR_RES == bad ]]; then
 			case $type in
@@ -2259,7 +2642,7 @@ bk_drill() { # id -> 0 passed, 1 failed, 2 unknown job, 3 already running, 5 not
 		fi
 	fi
 	# Retention of a run that started meanwhile, or a disk that went away.
-	[[ $DR_RES != bad || -e $DR_SNAP ]] || dr_say skip "the snapshot was removed meanwhile"
+	[[ $DR_RES != bad || -n $EN_KIND || -e $DR_SNAP ]] || dr_say skip "the snapshot was removed meanwhile"
 	dr_end
 }
 
@@ -2416,6 +2799,7 @@ EOF
 	fi
 	printf 'S|%s\n' "$be"
 	bk_unc_load
+	local chans="?" wt
 
 	local -a dests=() dfree=()
 	n=${#J_ID[@]}
@@ -2424,7 +2808,7 @@ EOF
 		id=${J_ID[$i]}
 		printf 'J|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "${J_LINE[$i]}" "$id" "${J_TYPE[$i]}" "${J_SRC[$i]}" \
 			"${J_DEST[$i]}" "${J_SCHED[$i]}" "${J_KEEP[$i]}" "${J_EXCL[$i]}" "${J_OPT[$i]}" "${J_BAD[$i]//|/!}" "${J_RAW[$i]//|/¦}"
-		bk_blocked "${J_OPT[$i]}" && printf 'H|%s|%s\n' "$i" "$UNC_BAD"
+		bk_blocked "${J_OPT[$i]}" "${J_RAW[$i]}" && printf 'H|%s|%s\n' "$i" "$UNC_BAD"
 		# Schedule in words and the next run.
 		if [[ -z ${J_BAD[$i]} ]]; then
 			bk_cwords "${J_SCHED[$i]}"
@@ -2466,7 +2850,7 @@ EOF
 		fi
 		# The drill: what it found, or why there is none.
 		if [[ -z ${J_BAD[$i]} ]]; then
-			bk_drill_conf "${J_OPT[$i]}" "${J_TYPE[$i]}" "${J_RAW[$i]}"
+			bk_drill_conf "${J_OPT[$i]}" "${J_TYPE[$i]}"
 			a1=0
 			[[ -r $BK_STATE/$id.last ]] && a1=1
 			if ((DC_DAYS)) && bk_blocked_sql "$DC_SQL"; then
@@ -2479,12 +2863,34 @@ EOF
 				printf 'M|%s|%s|%s\n' "$i" "$BO" "$BMG"
 			fi
 		fi
+		# The copy on the other machine, and what would be left undone without a word.
+		wt=""
+		if [[ -z ${J_BAD[$i]} ]]; then
+			if bk_x "${J_RAW[$i]}" copy && co_conf "$XO"; then
+				co_known "$id"
+				a1="" a2="" a3="" a4="" a5=""
+				[[ -r $BK_STATE/$id.copy ]] && IFS='|' read -r a1 a2 a3 _ a4 a5 <"$BK_STATE/$id.copy"
+				BAGO=""
+				[[ $a2 =~ ^[0-9]+$ ]] && bk_ago $((ep - a2))
+				printf 'C|%s|%s|%s|%s|%s|%s|%s\n' "$i" "$a1" "${#CK[@]}" "$a3" "$BAGO" "$a4" "${a5//|/!}"
+			fi
+			bk_old_unknown "${J_OPT[$i]}" && wt+="; not known in the options field, so ignored: $OU"
+			bk_x "${J_RAW[$i]}" ping && [[ ! -e $BK_STATE/$id.ping ]] && wt+="; no ping address is set (P, or --ping $id)"
+			if bk_x "${J_RAW[$i]}" notify; then
+				if [[ $chans == "?" ]]; then
+					chans=" "
+					[[ -n ${_NOTIFY_LIB_LOADED:-} ]] && nt_init "$SCRIPT_DIR/../.." && nt_load && chans=" ${NT_NAME[*]:-} "
+				fi
+				[[ $chans == *" $XO "* ]] || wt+="; there is no channel $XO (toolbox notify)"
+			fi
+			[[ -z $wt ]] || printf 'W|%s|%s\n' "$i" "${wt#; }"
+		fi
 		# Running now?
 		bk_running "$id" && printf 'K|%s|%s\n' "$i" "$BK_LOCKPID"
 		prog_step
 		# Snapshots.
 		[[ -z ${J_BAD[$i]} ]] || continue
-		bk_snaps "$id" "${J_DEST[$i]}"
+		bk_list "$i"
 		nsn[i]=${#BS[@]}
 		for snaps in ${BS[@]+"${BS[@]}"}; do all+=("$i|$snaps"); done
 		dests+=("${J_DEST[$i]}")
@@ -2505,13 +2911,14 @@ EOF
 		a1=$BK_MINFREE_MB a2=tar
 		bk_opt "${J_OPT[$i]}" min_free && [[ $BO =~ ^[0-9]{1,9}$ ]] && a1=$((10#$BO))
 		bk_opt "${J_OPT[$i]}" mode && [[ $BO == rsync ]] && a2=rsync
+		bk_x "${J_RAW[$i]}" engine && a2=rsync # like it, each run adds what changed
 		trend+="J|$i|${J_KEEP[$i]}|${nsn[i]:-0}|$a2|$BFREE|$BMNT|$((a1 * 1024))"$'\n'
 		trend+=$(tail -n 200 "$BK_STATE/${J_ID[$i]}.hist" 2>/dev/null | sed "s/^/H|$i|/")$'\n'
 	done
 	[[ -z $trend ]] || printf '%s' "$trend" | LC_ALL=C awk "$BK_TREND_AWK"
 	local du_out="" e
 	local -a paths=()
-	for e in ${all[@]+"${all[@]}"}; do paths+=("${e#*|}"); done
+	for e in ${all[@]+"${all[@]}"}; do [[ ${e#*|} != /* ]] || paths+=("${e#*|}"); done
 	((${#paths[@]})) && du_out=$(du -sk "${paths[@]}" 2>/dev/null)
 	# Verify results: the last line per snapshot name wins.
 	local vlist=""
@@ -2522,7 +2929,7 @@ EOF
 		path=${e#*|}
 		base=${path##*/}
 		kbv=""
-		while IFS=$'\t' read -r kb p; do [[ $p == "$path" ]] && kbv=$kb && break; done <<<"$du_out"
+		[[ $path == /* ]] && while IFS=$'\t' read -r kb p; do [[ $p == "$path" ]] && kbv=$kb && break; done <<<"$du_out"
 		vs="" vm=""
 		while IFS= read -r line; do
 			[[ $line == "$base|"* ]] || continue
@@ -2531,7 +2938,10 @@ EOF
 			vm=${line##*|}
 		done <<<"$vlist"
 		files=""
-		if [[ -r $path.manifest ]]; then
+		if [[ $path != /* ]]; then
+			en_row "${J_ID[$ji]}" "$base"
+			kbv=$ER_KB files=$ER_FILES
+		elif [[ -r $path.manifest ]]; then
 			while IFS= read -r line; do
 				[[ $line == -- ]] && break
 				[[ $line == files=* ]] && files=${line#files=}
@@ -2561,6 +2971,7 @@ scan_apply() { # stdin: scan_job output (fork-free)
 	J_FREE=() J_RC=() J_WHEN=() J_AGO=() J_DUR=() J_LKB=() J_LARCH=() J_LMSG=() J_PID=()
 	J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=() J_STRIP=() J_HIST=() J_UNC=()
 	J_QC=() J_QN=() J_QW=() J_QT=() J_MNT=() J_MPRE=() J_TR=() J_UKB=() J_USEC=() J_DHIST=() J_FULL=() J_FC=()
+	J_CRC=() J_CN=() J_CAGO=() J_CMSG=() J_WARN=()
 	P_JOB=() P_PATH=() P_KB=() P_FILES=() P_VER=() P_VMSG=()
 	G_WHEN=() G_ID=() G_ST=() G_MSG=()
 	JOBS_ERR=""
@@ -2579,8 +2990,11 @@ scan_apply() { # stdin: scan_job output (fork-free)
 			J_PID+=("") J_WORDS+=("") J_NEXT+=("") J_INST+=("na") J_ISCHED+=("") J_NSNAP+=(0) J_TOT+=(0)
 			J_STRIP+=("") J_HIST+=("") J_UNC+=("")
 			J_QC+=("") J_QN+=("") J_QW+=("") J_QT+=("") J_MNT+=("") J_MPRE+=("")
+			J_CRC+=("") J_CN+=("") J_CAGO+=("") J_CMSG+=("") J_WARN+=("")
 			J_TR+=("") J_UKB+=("") J_USEC+=("") J_DHIST+=("") J_FULL+=("") J_FC+=("")
 			;;
+		C) IFS='|' read -r a b c d e f g <<<"$rest" && J_CRC[a]=$b J_CN[a]=$c J_CAGO[a]=$e J_CMSG[a]=$g ;;
+		W) J_WARN[${rest%%|*}]=${rest#*|} ;;
 		H) J_UNC[${rest%%|*}]=${rest#*|} ;;
 		Q) IFS='|' read -r a b c d e <<<"$rest" && J_QC[a]=$b J_QN[a]=$c J_QW[a]=$d J_QT[a]=$e ;;
 		M) IFS='|' read -r a b c <<<"$rest" && J_MNT[a]=$c J_MPRE[a]=$b ;;
@@ -2651,6 +3065,7 @@ job_code() { # job index -> JC (dot code) / JS (status word)
 ver_code() { # verify state -> VC / VS
 	case $1 in
 	ok) VC=g VS=verified ;;
+	sum) VC=g VS="checksum ok" ;;
 	bad) VC=r VS=damaged ;;
 	nomanifest) VC=y VS="no manifest" ;;
 	*) VC=d VS=unchecked ;;
@@ -2658,10 +3073,10 @@ ver_code() { # verify state -> VC / VS
 }
 
 # --- Non-interactive tables (no lib/tui.sh) ---------------------------------------
-cli_verb() { # run|verify|drill job [snapshot] : (act_cli, lib/tui.sh)
+cli_verb() { # run|verify|drill|copy|fetch job [snapshot] : (act_cli, lib/tui.sh)
 	local rc
 	BK_VERB=1
-	case $1 in run) bk_run "$2" ;; drill) bk_drill "$2" ;; *) bk_verify "$2" "${3:-}" ;; esac
+	case $1 in run) bk_run "$2" ;; drill) bk_drill "$2" ;; copy) bk_copy_by_hand "$2" "${3:-}" ;; fetch) bk_fetch "$2" "${3:-}" ;; *) bk_verify "$2" "${3:-}" ;; esac
 	rc=$?
 	((GATE_HIT)) && rc=0
 	cli_done "$rc"
@@ -2714,6 +3129,12 @@ EOF
 			fi
 			;;
 		esac
+		if [[ ${J_CRC[$i]} == 1 ]]; then
+			ck_add warn "$n" "the copy failed ${J_CAGO[$i]}: ${J_CMSG[$i]}" && more=1
+		elif [[ -z ${J_CRC[$i]} && -n ${J_CN[$i]} ]] && ((J_NSNAP[i] > 0)); then
+			ck_add warn "$n" "nothing was copied to the other machine yet (--copy $n)" && more=1
+		fi
+		[[ -z ${J_WARN[$i]} ]] || { ck_add warn "$n" "${J_WARN[$i]}" && more=1; }
 		if [[ -n ${J_FULL[$i]} ]] && ((J_FULL[i] <= full)); then
 			if ((J_FULL[i] == 0)); then
 				ck_add warn "$n" "the destination has no room for the next run"
@@ -2780,14 +3201,21 @@ EOF
 		return 1
 	fi
 	js_table jobs
+	local enc cpy eng
 	for ((i = 0; i < ${#J_ID[@]}; i++)); do
 		job_code "$i"
+		bk_x "${J_RAW[$i]}" encrypt && enc=${XO%%:*} || enc=""
+		bk_x "${J_RAW[$i]}" engine && eng=$XO || eng=""
+		bk_x "${J_RAW[$i]}" copy && cpy=$XO || cpy=""
+		k=""
+		[[ -z ${J_CRC[$i]} ]] || k=$((J_CRC[i] == 0))
 		js_row id "${J_ID[$i]}" type "${J_TYPE[$i]}" source "${J_SRC[$i]}" destination "${J_DEST[$i]}" \
 			schedule "${J_SCHED[$i]}" keep# "${J_KEEP[$i]}" last_result "$JS" last_run "${J_WHEN[$i]}" \
 			last_message "${J_LMSG[$i]}" next_run "${J_NEXT[$i]}" snapshots# "${J_NSNAP[$i]}" total_kb# "${J_TOT[$i]}" \
 			problem "${J_BAD[$i]:-${J_UNC[$i]:+not confirmed: ${J_UNC[$i]}}}" \
 			drill_days# "${J_QN[$i]}" drill "${J_QW[$i]}" drill_text "${J_QT[$i]}" size_trend "${J_TR[$i]}" \
-			usual_kb# "${J_UKB[$i]}" usual_seconds# "${J_USEC[$i]}" full_in_days# "${J_FULL[$i]}" not_mounted "${J_MNT[$i]}"
+			usual_kb# "${J_UKB[$i]}" usual_seconds# "${J_USEC[$i]}" full_in_days# "${J_FULL[$i]}" not_mounted "${J_MNT[$i]}" \
+			encrypted "$enc" engine "$eng" copy_to "$cpy" copy_ok? "$k" copies# "${J_CN[$i]}" copy_text "${J_CMSG[$i]}" left_undone "${J_WARN[$i]}"
 	done
 	js_table snapshots
 	for ((k = ${#P_PATH[@]} - 1; k >= 0; k--)); do
@@ -2827,6 +3255,9 @@ EOF
 			[[ -n ${J_UNC[$i]} ]] && printf '  %-18s does not run, imported and not confirmed: %s (--trust)\n' "" "${J_UNC[$i]}"
 			[[ -n ${J_MNT[$i]} ]] && printf '  %-18s not mounted: %s\n' "" "${J_MNT[$i]}"
 			[[ -n ${J_QC[$i]} ]] && printf '  %-18s restore drill, %s: %s\n' "" "${J_QW[$i]}" "${J_QT[$i]}"
+			[[ -z ${J_BAD[$i]} ]] && bk_x "${J_RAW[$i]}" encrypt && printf '  %-18s encrypted with %s: %s\n' "" "$([[ $XO == age:* ]] && echo age || echo gpg)" "$BK_LOSS"
+			[[ -n ${J_CRC[$i]} ]] && printf '  %-18s copy %s, %s: %s\n' "" "$([[ ${J_CRC[$i]} == 0 ]] && echo ok || echo failed)" "${J_CAGO[$i]}" "${J_CMSG[$i]}"
+			[[ -n ${J_WARN[$i]} ]] && printf '  %-18s %s\n' "" "${J_WARN[$i]}"
 			[[ ${J_TR[$i]} == smaller ]] && printf '  %-18s the last snapshot is far smaller than the ones before\n' ""
 			[[ -n ${J_FULL[$i]} ]] && printf '  %-18s the destination is full in about %s day(s) at this growth\n' "" "${J_FULL[$i]}"
 			[[ -n ${J_BAD[$i]} ]] && printf '  %-18s line %s: %s\n' "" "${J_LINE[$i]}" "${J_BAD[$i]}"
@@ -2846,12 +3277,12 @@ EOF
 	return 0
 }
 
-usage() { # header lines 5-22 without the leading "# " (no sed: two forks)
+usage() { # header lines 5-27 without the leading "# " (no sed: two forks)
 	local l n=0
 	while IFS= read -r l; do
 		n=$((n + 1))
 		((n < 5)) && continue
-		((n > 22)) && break
+		((n > 27)) && break
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
@@ -3022,8 +3453,44 @@ type_text() { # job index -> TT
 	mysql) TT="mysql · mysqldump | gzip -$lv" ;;
 	sqlite) TT="sqlite · .backup | gzip -$lv" ;;
 	redis) TT="redis · RDB | gzip -$lv" ;;
+	volume) TT="docker volume · tar.gz (gzip -$lv)" ;;
+	config) TT="configuration, packages, crontabs · tar.gz" ;;
 	*) TT=${J_TYPE[$i]:--} ;;
 	esac
+	bk_x "${J_RAW[$i]}" engine && TT="folder · $XO repository"
+}
+
+keep_text() { # job index -> KT, what the job keeps
+	local -a c=()
+	local k w="dwmy"
+	KT=${J_KEEP[$1]}
+	[[ $KT == 0 ]] && KT=all
+	bk_classes "${J_RAW[$1]}" || return 0
+	IFS='|' read -r -a c <<<"$GC"
+	for k in 0 1 2 3; do ((c[k] == 0)) || KT+=" · ${c[k]}${w:k:1}"; done
+}
+
+det_more() { # job index : the options after field 8
+	local i=$1 raw=${J_RAW[$1]} v="" k
+	if bk_x "$raw" encrypt; then
+		det_field encrypt "$XO"
+		dl_wrap "$YE" "Be sure: $BK_LOSS."
+		if [[ $XO == age:* ]] && ! bk_x "$raw" identity; then det_field checks "checksum only, no private key"; fi
+	fi
+	if bk_x "$raw" copy; then
+		det_field copy "$XO"
+		if [[ ${J_CRC[$i]} == 1 ]]; then
+			dl_wrap "$RE" "The copy failed ${J_CAGO[$i]}: ${J_CMSG[$i]}"
+		else det_field "" "${J_CN[$i]:-0} there${J_CAGO[$i]:+ · the last one ${J_CAGO[$i]}}"; fi
+	fi
+	for k in timeout window nice ionice; do bk_x "$raw" "$k" && v+="${v:+ · }$k $XO"; done
+	[[ -z $v ]] || det_field limits "$v"
+	v=""
+	bk_x "$raw" notify && v="$XO" && { bk_x "$raw" notify_when && [[ $XO == always ]] && v+=" (always)" || v+=" (problems)"; }
+	bk_x "$raw" ping && v+="${v:+ · }ping after a good run"
+	[[ -z $v ]] || det_field tells "$v"
+	[[ -z ${J_WARN[$i]} ]] || dl_wrap "$YE" "${J_WARN[$i]}"
+	return 0
 }
 
 det_job() {
@@ -3076,6 +3543,7 @@ det_job() {
 	elif [[ -n ${J_TR[$i]} ]]; then
 		det_field full "too few runs to tell"
 	fi
+	det_more "$i"
 	det_sub "schedule"
 	det_field schedule "${J_WORDS[$i]:-${J_SCHED[$i]}}"
 	[[ -n ${J_NEXT[$i]} ]] && det_field next "${J_NEXT[$i]}"
@@ -3124,6 +3592,10 @@ det_job() {
 	fi
 	if [[ ${J_KEEP[$i]} == 0 ]]; then
 		det_field snaps "${J_NSNAP[$i]}$v · keep all"
+	elif bk_classes "${J_RAW[$i]}"; then
+		keep_text "$i"
+		det_field snaps "${J_NSNAP[$i]}$v"
+		det_field keep "$KT"
 	elif [[ ${J_KEEP[$i]} =~ ^[0-9]+$ ]]; then
 		# Retention as a meter: full means the next run removes the oldest;
 		# amber when more are on disk than the job keeps (c prunes).
@@ -3162,7 +3634,7 @@ det_job() {
 	bk_opt "${J_OPT[$i]}" post && det_field post "$BO"
 	cta_mark
 	dl_cta "$JC" "$JS" "run now"
-	dl_keys "R|run (output)" "V|verify" "D|drill" "U|restore" "t|schedule" "e|edit" "C|copy" "c|prune" "d|delete"
+	dl_keys "R|run (output)" "V|verify" "D|drill" "U|restore" "t|schedule" "e|edit" "C|copy" "c|prune" "d|delete" "F|off-site copies" "W|3-2-1"
 }
 
 det_snap() {
@@ -3310,7 +3782,7 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("i|new" "R|run+show" "t|schedule" "V|verify" "D|drill" "U|restore" "e|edit" "d|delete" "C|copy" "c|prune" "L|log" "v|view") ;;
+	0) KK=("i|new" "R|run+show" "t|schedule" "V|verify" "D|drill" "U|restore" "e|edit" "d|delete" "C|copy" "c|prune" "F|off-site" "W|3-2-1" "P|ping" "H|point in time" "L|log" "v|view") ;;
 	1) KK=("V|verify" "U|restore" "d|delete" "v|manifest" "c|prune") ;;
 	2) KK=("v|whole log" "L|job log") ;;
 	esac
@@ -3385,6 +3857,10 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it
 		shift
 		SHOWN="docker "
 		;;
+	# The repository and its password file are in the environment.
+	en_check) SHOWN="$EN_KIND check" && return ;;
+	en_keep) SHOWN="$EN_KIND $([[ $EN_KIND == restic ]] && echo "forget --prune --tag $EN_TAG --host $EN_HOST" || echo "prune --glob-archives '$EN_GLOB'") (keep $KT)" && return ;;
+	en_get) SHOWN="$EN_KIND restore ${2:0:8} into $5${6:+, only $6}" && return ;;
 	sc_cron_put) # tag schedule command
 		SHOWN="crontab: add the line  $3 $4 # $2"
 		return
@@ -3404,7 +3880,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it
 	esac
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&\*]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&\*]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -3431,7 +3907,8 @@ draw_help() {
 		"${A}jobs${R}           ${B}Enter${R} run now ${DI}·${R} ${B}R${R} run with output ${DI}·${R} ${B}i${R} new"
 		"               ${B}e${R} edit ${DI}·${R} ${B}E${R} edit jobs.conf ${DI}·${R} ${B}C${R} duplicate ${DI}·${R} ${B}d${R} delete"
 		"               ${B}t${R} schedule on/off ${DI}·${R} ${B}T${R} confirm imported hooks"
-		"               ${B}c${R} apply retention ${DI}·${R} ${B}L${R} log"
+		"               ${B}c${R} apply retention ${DI}·${R} ${B}L${R} log ${DI}·${R} ${B}P${R} ping address"
+		"               ${B}F${R} off-site copies ${DI}·${R} ${B}W${R} 3-2-1 report ${DI}·${R} ${B}H${R} point in time"
 		"${A}snapshots${R}      ${B}Enter${R} contents ${DI}·${R} ${B}V${R} verify ${DI}·${R} ${B}U${R} restore ${DI}·${R} ${B}d${R} delete"
 		"${A}log${R}            ${B}Enter${R} read ${DI}·${R} ${B}v${R} whole log"
 		"               ${B}D${R} restore drill: the newest snapshot into a scratch copy"
@@ -3496,7 +3973,7 @@ do_run_open() { # R : run in the open terminal, with progress
 	good_job && hooks_ok || return
 	run_args
 	term_open "Run — ${J_ID[$JI]}"
-	if run_shown bash "$SELF_ABS" --run "${J_ID[$JI]}" -v "${RA[@]}"; then
+	if run_shown bash "$SELF_ABS" --run "${J_ID[$JI]}" --now -v "${RA[@]}"; then
 		term_close "${J_ID[$JI]} backed up" "$GR"
 	elif ((RC == 3)); then
 		term_close "${J_ID[$JI]} is already running" "$YE"
@@ -3548,7 +4025,7 @@ do_drill() { # D : restore the newest snapshot into a scratch copy, look at it, 
 	case ${J_TYPE[$JI]} in
 	postgres | mysql) printf '  That is a new database on the same server (toolbox_drill_…): %s\n\n' "${J_SRC[$JI]}" ;;
 	redis) printf '  That is a redis server of its own; the live one is not asked.\n\n' ;;
-	*) printf '  That is a hidden folder in %s\n\n' "${J_DEST[$JI]}" ;;
+	*) printf '  That is a hidden folder in %s (plain files, also when the job encrypts)\n\n' "${J_DEST[$JI]}" ;;
 	esac
 	confirm_yes "  Start it? [y/N] " || {
 		term_close "no drill"
@@ -3562,14 +4039,49 @@ do_drill() { # D : restore the newest snapshot into a scratch copy, look at it, 
 	esac
 }
 
+snap_names() { bk_unz "$1" | tar -tf -; }
+
+open_key() { # before an encrypted snapshot of job JI is read by hand : asks for the key file when the job names none
+	local k
+	bk_crypt_conf "${J_RAW[$JI]}"
+	CR_ASK=1
+	GPG_TTY=$(tty 2>/dev/null)
+	export GPG_TTY
+	if [[ $SP == *.age && -z $CR_ID ]]; then
+		ask k "  This is encrypted. The file with its age private key (empty = none here): "
+		[[ -z $k ]] || { bk_abs "$k" && CR_ID=$BA; }
+	fi
+	bk_key_ok "$SP" && return 0
+	printf '  %sIt cannot be opened: %s%s\n' "$YE" "$KEY_WHY" "$R"
+	return 1
+}
+
 do_contents() { # Enter on a snapshot / v : the manifest (or the dump's table of contents)
 	snap_sel || return
-	if [[ ! -e $SP ]]; then
+	if [[ $SP == /* && ! -e $SP ]]; then
 		toast "${SP##*/} is gone — r refreshes" "$YE"
 		return
 	fi
 	term_open "Contents — ${SP##*/}"
+	if en_conf "${J_RAW[$JI]}" "${J_ID[$JI]}" "${J_DEST[$JI]}"; then
+		en_row "${J_ID[$JI]}" "${SP##*/}"
+		en_time "${SP##*/}" "${J_ID[$JI]}"
+		if [[ $EN_KIND == restic ]]; then page bk_eng restic ls "$ER_ID"; else page bk_eng borg list "::${J_ID[$JI]}@$EN_HOST-$ET"; fi
+		term_close
+		return
+	fi
 	case $SP in
+	*.age | *.gpg)
+		if ! open_key; then
+			page cat -- "$SP.manifest"
+		else
+			case $SP in
+			*.tar.gz.*) page snap_names "$SP" ;;
+			*.dump.*) page bk_toc "$SP" ;;
+			*) page cat -- "$SP.manifest" ;;
+			esac
+		fi
+		;;
 	*.dump)
 		if command -v pg_restore >/dev/null 2>&1; then
 			page pg_restore -l "$SP"
@@ -3676,6 +4188,8 @@ do_delete() { # d : a job (and maybe its snapshots) / a snapshot
 			run_shown sc_remove "$BK_TAG-$id"
 			rm -f -- "$BK_STATE/sched-$id.sh"
 		fi
+		bk_x "${J_RAW[$JI]}" engine && printf '  The %s repository in %s stays as it is.\n' "$XO" "${J_DEST[$JI]}"
+		bk_x "${J_RAW[$JI]}" copy && printf '  The copies at %s stay as they are.\n' "$XO"
 		if [[ -z ${J_BAD[$JI]} ]]; then
 			bk_snaps "$id" "${J_DEST[$JI]}"
 			n=${#BS[@]}
@@ -3693,11 +4207,15 @@ do_delete() { # d : a job (and maybe its snapshots) / a snapshot
 				fi
 			fi
 		fi
-		for a in last hist mount drill; do rm -f -- "$BK_STATE/$id.$a"; done # not .scratch: it names what is left to remove
+		for a in last hist mount drill copy up remote small snaps ping; do rm -f -- "${BK_STATE:?}/${id:-.none}.$a"; done # not .scratch: it names what is left to remove
 		term_close "$id deleted" "$GR"
 		;;
 	1)
 		snap_sel || return
+		if [[ $SP != /* ]]; then
+			toast "a snapshot inside a repository goes by retention (c), not one by one" "$YE"
+			return
+		fi
 		term_open "Delete snapshot — ${SP##*/}"
 		printf '  %s\n  %s.manifest\n\n' "$SP" "$SP"
 		if ! { confirm_yes "  Delete this snapshot? [y/N] " && gate "rm -rf $SP"; }; then
@@ -3726,24 +4244,162 @@ do_prune() { # c : apply retention now
 	}
 	sel_job || return
 	good_job || return
-	local id=${J_ID[$JI]} e
-	bk_retain "$id" "${J_DEST[$JI]}" "${J_KEEP[$JI]}"
-	if ((${#BRM[@]} == 0)); then
+	local id=${J_ID[$JI]} e left=0 raw=${J_RAW[$JI]}
+	keep_text "$JI"
+	if en_conf "$raw" "$id" "${J_DEST[$JI]}"; then
+		((J_KEEP[JI] > 0)) || {
+			toast "$id keeps every snapshot (keep 0)"
+			return
+		}
+		term_open "Retention — $id (keep $KT)"
+		if ! en_ready; then
+			printf '  %s\n' "$BR_MSG"
+			term_close "nothing removed" "$YE"
+			return
+		fi
+		printf '  Only snapshots of this job and this machine are looked at. What would go:\n\n'
+		en_keep "${J_KEEP[$JI]}" "$raw" dry 2>&1 | act_list
+		if ! { confirm_yes "  Check the repository and do it? [y/N] " && gate "apply retention to $EN_REPO"; }; then
+			term_close "nothing removed"
+			return
+		fi
+		if run_shown en_check && run_shown en_keep "${J_KEEP[$JI]}" "$raw" && en_list "$id"; then
+			bk_stamp
+			bk_log "$id" retain "retention applied by hand, keep $KT"
+			term_close "$id: retention applied" "$GR"
+		else term_close "$id: the repository is not sound, or it did not work" "$RE"; fi
+		return
+	fi
+	bk_retain "$id" "${J_DEST[$JI]}" "${J_KEEP[$JI]}" "$raw"
+	if ((${#BRM[@]} == 0)) && [[ -z $PLAN ]]; then
 		if [[ ${J_KEEP[$JI]} == 0 ]]; then toast "$id keeps every snapshot (keep 0)"; else toast "$id has ${J_NSNAP[$JI]} snapshot(s), keep ${J_KEEP[$JI]} — nothing to remove" "$GR"; fi
 		return
 	fi
-	term_open "Retention — $id (keep ${J_KEEP[$JI]})"
-	printf '  These %s snapshot(s) are older than the newest %s:\n\n' "${#BRM[@]}" "${J_KEEP[$JI]}"
-	for e in "${BRM[@]}"; do printf '    %s\n' "${e##*/}"; done | act_list
+	term_open "Retention — $id (keep $KT)"
+	if [[ -n $PLAN ]]; then
+		plan_show | act_list
+		[[ $PLAN != *"U|"* ]] || left=1
+		((left == 0)) || printf '\n  %sThose without a good check fill no place and stay. V on a snapshot checks it.%s\n' "$YE" "$R"
+		if ((${#BRM[@]} == 0)); then
+			term_close "nothing to remove" "$GR"
+			return
+		fi
+	else
+		printf '  These %s snapshot(s) are older than the newest %s:\n\n' "${#BRM[@]}" "${J_KEEP[$JI]}"
+		for e in "${BRM[@]}"; do printf '    %s\n' "${e##*/}"; done | act_list
+	fi
 	printf '\n'
-	if ! { confirm_yes "  Delete them? [y/N] " && gate "delete ${#BRM[@]} old snapshot(s) of $id"; }; then
+	if ! { confirm_yes "  Delete the ${#BRM[@]} that go? [y/N] " && gate "delete ${#BRM[@]} old snapshot(s) of $id"; }; then
 		term_close "nothing removed"
 		return
 	fi
-	for e in "${BRM[@]}"; do rm -rf -- "$e" "$e.manifest"; done
+	for e in "${BRM[@]}"; do bk_is_snap "${e##*/}" "$id" && rm -rf -- "${e:?}" "${e:?}.manifest"; done
 	bk_stamp
-	bk_log "$id" retain "removed ${#BRM[@]} old snapshot(s), keep ${J_KEEP[$JI]}"
+	bk_log "$id" retain "removed ${#BRM[@]} old snapshot(s), keep $KT"
 	term_close "removed ${#BRM[@]} old snapshot(s)" "$GR"
+}
+
+plan_show() { # PLAN, one line per snapshot
+	local t n w
+	while IFS='|' read -r t n w; do
+		case $t in
+		K) printf '  %sstays%s  %s  %s%s%s\n' "$GR" "$R" "$n" "$DI" "$w" "$R" ;;
+		D) printf '  %sgoes%s   %s\n' "$RE" "$R" "$n" ;;
+		U) printf '  %sstays%s  %s  %s%s%s\n' "$YE" "$R" "$n" "$YE" "$w" "$R" ;;
+		esac
+	done <<<"$PLAN"
+}
+
+do_offsite() { # F : the copies on the other machine: list them, copy the newest, bring one back
+	action_busy && return
+	((SHEET <= 1)) || {
+		not_here F "copies belong to jobs and snapshots"
+		return
+	}
+	sel_job || return
+	good_job && hooks_ok || return
+	local id=${J_ID[$JI]} a
+	bk_x "${J_RAW[$JI]}" copy || {
+		toast "$id has no second place yet: e, then \"copy to\"" "$YE"
+		return
+	}
+	run_args
+	term_open "Copies — $id"
+	GATE_READ=1 run_shown bash "$SELF_ABS" --fetch "$id" "${RA[@]}"
+	printf '  c copies the newest snapshot there; a name brings that one back to %s\n' "${J_DEST[$JI]}"
+	ask a "  c, a name, or empty to leave: "
+	case $a in
+	"") term_close ;;
+	c)
+		if run_shown bash "$SELF_ABS" --copy "$id" -v "${RA[@]}"; then term_close "$id copied" "$GR"; else term_close "$id: not copied" "$RE"; fi
+		;;
+	*)
+		if run_shown bash "$SELF_ABS" --fetch "$id" "$a" "${RA[@]}"; then term_close "$a is back" "$GR"; else term_close "nothing was fetched" "$YE"; fi
+		;;
+	esac
+}
+
+do_report() { # W
+	action_busy && return
+	term_open "3-2-1 report"
+	page bk_report
+	term_close
+}
+
+do_pitr() { # H
+	action_busy && return
+	((SHEET == 0)) || {
+		not_here H "the point-in-time check is for database jobs"
+		return
+	}
+	sel_job || return
+	good_job || return
+	case ${J_TYPE[$JI]} in postgres | mysql) ;; *)
+		toast "the point-in-time check is for postgres and mysql jobs" "$YE"
+		return
+		;;
+	esac
+	run_args
+	term_open "Point in time — ${J_ID[$JI]}"
+	GATE_READ=1 run_shown bash "$SELF_ABS" --pitr "${J_ID[$JI]}" "${RA[@]}"
+	term_close
+}
+
+do_ping() { # P : the address that is called after each good run
+	action_busy && return
+	((SHEET == 0)) || {
+		not_here P "a ping address belongs to a job"
+		return
+	}
+	sel_job || return
+	good_job || return
+	local id=${J_ID[$JI]} u had=0
+	[[ -e $BK_STATE/$id.ping ]] && had=1
+	term_open "Ping address — $id"
+	printf '  A watcher like healthchecks.io gives you an address and raises the alarm when\n  nobody calls it in time: that way a run that never starts is noticed too.\n  The address is a secret. It stays in a file only you can read.\n\n'
+	((had == 0)) || printf '  An address is set. Empty removes it.\n'
+	ask_secret u "  address (https://…): "
+	if [[ -z $u && $had == 0 ]]; then
+		term_close "no address set"
+		return
+	fi
+	gate "keep a ping address for $id" || {
+		term_close
+		return
+	}
+	bk_ping_put "$id" "$u" || {
+		term_close "$NT_ERR" "$RE"
+		return
+	}
+	if [[ -n $u ]] && ! bk_x "${J_RAW[$JI]}" ping && confirm_yes "  Add ping=yes to the job, so that it is used? [y/N] "; then
+		bk_xtail "${J_RAW[$JI]}"
+		bk_line_of "$id" "${J_TYPE[$JI]}" "${J_SRC[$JI]}" "${J_DEST[$JI]}" "${J_SCHED[$JI]}" "${J_KEEP[$JI]}" "${J_EXCL[$JI]}" "${J_OPT[$JI]}" "$XT | ping=yes"
+		bk_write_jobs set "${J_LINE[$JI]}" "$BL" "${J_RAW[$JI]}" || {
+			term_close "${BW_ERR:-could not write $BK_JOBS}" "$RE"
+			return
+		}
+	fi
+	if [[ -n $u ]]; then term_close "$id: ping address kept" "$GR"; else term_close "$id: ping address removed"; fi
 }
 
 # --- Scheduling ---------------------------------------------------------------
@@ -3963,7 +4619,8 @@ do_schedule() { # t : scheduler entry on/off
 			term_close "nothing scheduled"
 			return
 		}
-		bk_line_of "$id" "${J_TYPE[$JI]}" "${J_SRC[$JI]}" "${J_DEST[$JI]}" "$SCHED" "${J_KEEP[$JI]}" "${J_EXCL[$JI]}" "${J_OPT[$JI]}"
+		bk_xtail "${J_RAW[$JI]}"
+		bk_line_of "$id" "${J_TYPE[$JI]}" "${J_SRC[$JI]}" "${J_DEST[$JI]}" "$SCHED" "${J_KEEP[$JI]}" "${J_EXCL[$JI]}" "${J_OPT[$JI]}" "$XT"
 		if ! bk_write_jobs set "${J_LINE[$JI]}" "$BL" "${J_RAW[$JI]}"; then
 			printf '  %s%s%s\n' "$RE" "${BW_ERR:-could not write $BK_JOBS}" "$R"
 			term_close "nothing scheduled" "$RE"
@@ -4001,12 +4658,17 @@ docker_dbs() { # type -> DKDB, running containers that look like that database (
 
 job_live() { # form hook: the fields of this type and schedule
 	local f
-	for f in w_dir w_file w_db w_redis excl mode lvl user mf drill dsql pre post; do form_off "$f" 1; done
+	for f in w_dir w_file w_db w_redis w_vol w_cfg excl mode lvl user mf drill dsql pre post $XF; do form_off "$f" 1; done
 	case $type in
 	folder)
 		form_off w_dir 0
 		form_off excl 0
-		form_off mode 0
+		[[ $adv2 == y && $x_engine != none ]] || form_off mode 0
+		;;
+	volume) form_off w_vol 0 ;;
+	config)
+		form_off w_cfg 0
+		form_off excl 0
 		;;
 	sqlite) form_off w_file 0 ;;
 	redis) form_off w_redis 0 ;;
@@ -4018,11 +4680,32 @@ job_live() { # form hook: the fields of this type and schedule
 		[[ $type != postgres && ($type != folder || $mode != rsync) ]] && form_off lvl 0
 		case $type in postgres | mysql) form_off user 0 ;; esac
 	fi
-	[[ $type == "$JT_LAST" ]] || SF_LAST="-"
-	JT_LAST=$type
+	if [[ $adv2 == y ]]; then
+		for f in x_keep_daily x_keep_weekly x_keep_monthly x_keep_yearly x_notify x_ping x_timeout x_window x_nice x_ionice; do form_off "$f" 0; done
+		[[ $type != folder ]] || form_off x_engine 0
+		[[ $type != volume ]] || form_off x_image 0
+		if [[ $type == folder && $x_engine != none ]]; then
+			form_off x_password 0
+		elif [[ $type != folder || $mode != rsync ]]; then
+			form_off x_encrypt 0
+			form_off x_copy 0
+			[[ $x_encrypt != age:* && -z $x_identity ]] || form_off x_identity 0
+			[[ -z $x_copy ]] || { form_off x_copy_keep 0 && form_off x_bwlimit 0; }
+		fi
+		[[ -z $x_notify ]] || form_off x_notify_when 0
+		[[ -z $x_window ]] || form_off x_outside 0
+	fi
+	f="$type|${x_encrypt:+1}|${x_copy:+1}|$x_engine|$x_ping"
+	[[ $f == "$JT_LAST" ]] || SF_LAST="-"
+	JT_LAST=$f
 	f=$SF_LAST
 	sched_live
 	[[ $SF_LAST == "$f" ]] && return 0
+	[[ -z $x_encrypt ]] || form_note "Encrypted: $BK_LOSS."
+	[[ $x_engine == none ]] || form_note "$x_engine makes its own encrypted repository in the destination. Without the password file it cannot be read: keep a copy of it elsewhere."
+	[[ -z $x_copy || -n $x_encrypt ]] || form_note "The copies leave this machine unencrypted: \"encrypt for\" changes that."
+	[[ $type != config || -n $x_encrypt ]] || form_note "A configuration holds passwords and keys: encrypt it."
+	[[ $x_ping != y ]] || form_note "P on the job sets the address to call."
 	docker_dbs "$type"
 	[[ -z $DKDB ]] || form_note "running here: $DKDB"
 }
@@ -4062,6 +4745,22 @@ job_check() { # form check -> src, dst (absolute), SCHED, pre, post
 			return 1
 		}
 		;;
+	volume)
+		v=w_vol src=$w_vol
+		[[ $src =~ ^[A-Za-z0-9][A-Za-z0-9_.-]+$ ]] || {
+			form_bad "$v" "the name of a docker volume"
+			return 1
+		}
+		;;
+	config)
+		v=w_cfg
+		bk_abs "$w_cfg"
+		src=$BA
+		[[ -d $src && $src != / ]] || {
+			form_bad "$v" "a folder that exists, like /etc"
+			return 1
+		}
+		;;
 	redis) v=w_redis src=${w_redis:-127.0.0.1:6379} ;;
 	*)
 		v=w_db src=$w_db
@@ -4082,7 +4781,7 @@ job_check() { # form check -> src, dst (absolute), SCHED, pre, post
 		form_bad dest "| and quotes cannot appear in the destination"
 		return 1
 	}
-	if [[ $type == folder && -d $src && ($dst == "$src" || $dst == "$src"/*) ]]; then
+	if [[ ($type == folder || $type == config) && -d $src ]] && bk_inside "$dst" "$src"; then
 		form_bad dest "inside the folder being backed up — every run would copy the old snapshots"
 		return 1
 	fi
@@ -4097,6 +4796,7 @@ job_check() { # form check -> src, dst (absolute), SCHED, pre, post
 	case $type in postgres | mysql) ;; *) user="" ;; esac
 	case $type in postgres | mysql | sqlite) ;; *) dsql="" ;; esac
 	[[ $type == postgres || ($type == folder && $mode == rsync) ]] && lvl=""
+	x_check || return 1
 	[[ $adv == y ]] || return 0
 	[[ -z $lvl || $lvl =~ ^[1-9]$ ]] || {
 		form_bad lvl "a level from 1 to 9"
@@ -4112,12 +4812,12 @@ job_check() { # form check -> src, dst (absolute), SCHED, pre, post
 			return 1
 		}
 	done
-	bk_drill_conf "drill=$drill" "$type" ""
+	bk_drill_conf "drill=$drill" "$type"
 	[[ -z $DC_ERR ]] || {
 		form_bad drill "$DC_ERR"
 		return 1
 	}
-	[[ -z $dsql ]] || bk_drill_conf "drill_query=$dsql" "$type" ""
+	[[ -z $dsql ]] || bk_drill_conf "drill_query=$dsql" "$type"
 	[[ -z $DC_ERR ]] || {
 		form_bad dsql "$DC_ERR"
 		return 1
@@ -4125,14 +4825,78 @@ job_check() { # form check -> src, dst (absolute), SCHED, pre, post
 	return 0
 }
 
-job_wizard() { # new|edit|dup id type src dest sched keep excl opt -> WL (the new line) ; 1 = cancelled
+# The options after field 8, as the form asks for them: key|label|kind|choices or hint
+X_FORM="engine|stored by|pick|none|restic|borg
+password|its password file|text|full path, mode 600
+encrypt|encrypt for|text|age:FILE, age:age1…, gpg:FINGERPRINT, gpg:FILE, or pass:FILE
+identity|age private key|text|a file with mode 600; only to check and restore here, better kept elsewhere
+copy|copy to|text|rsync:[user@]host:/folder or rclone:remote:folder
+copy_keep|copies to keep there|text|empty = as here; 0 = all
+bwlimit|upload limit|text|KB per second; empty = none
+keep_daily|keep daily|text|beside \"keep\": the newest of each of the last N days
+keep_weekly|keep weekly|text|of each of the last N weeks
+keep_monthly|keep monthly|text|of each of the last N months
+keep_yearly|keep yearly|text|of each of the last N years
+notify|tell|text|a channel of toolbox notify
+notify_when|tell about|pick|problem|always
+ping|call an address|yn|after each good run
+timeout|time limit|text|minutes; empty = none
+window|only between|text|HH:MM-HH:MM
+outside|at other times|pick|skip|wait
+nice|priority (nice)|text|1 (a little lower) to 19 (lowest)
+ionice|disk priority|pick|normal|low|idle
+image|helper image|text|empty = $BK_VOL_IMG"
+
+x_tail() { # the x_* fields of the form -> XT (" | key=value"…), only those that are shown
+	local k v kind _
+	XT=""
+	while IFS='|' read -r k _ kind _; do
+		v=x_$k
+		v=${!v}
+		case $k:$v in engine:none | ionice:normal | ping:n | *:) continue ;; ping:y) v=yes ;; esac
+		case $k in
+		engine) [[ $type == folder ]] || continue ;;
+		password) [[ $type == folder && $x_engine != none ]] || continue ;;
+		encrypt | identity | copy) [[ $type != folder || $x_engine == none ]] || continue ;;
+		copy_keep | bwlimit) [[ -n $x_copy && ($type != folder || $x_engine == none) ]] || continue ;;
+		notify_when) [[ -n $x_notify && $v != problem ]] || continue ;;
+		outside) [[ -n $x_window && $v != skip ]] || continue ;;
+		image) [[ $type == volume ]] || continue ;;
+		esac
+		XT+=" | $k=$v"
+	done <<<"$X_FORM"
+}
+
+x_check() { # form check of these fields -> XT
+	local BJ_OPT="" BJ_TYPE=$type BJ_KEEP=$keep BJ_ID=$id BJ_BAD="" v
+	for v in $XF; do
+		[[ ${!v} != *"|"* ]] || {
+			form_bad "$v" "| cannot appear here"
+			return 1
+		}
+	done
+	[[ $type != folder || $mode != rsync || $x_engine != none ]] || BJ_OPT="mode=rsync"
+	x_tail
+	v=$XT
+	bk_xcheck "|||||||$v" && XT=$v && return 0
+	XT=$v
+	v=x_${BJ_BAD%%=*}
+	[[ " $XF " == *" $v "* && $adv2 == y ]] || v=adv2
+	form_bad "$v" "$BJ_BAD"
+	return 1
+}
+
+job_wizard() { # new|edit|dup id type src dest sched keep excl opt raw-line -> WL (the new line) ; 1 = cancelled
 	local jid=$2 id=$2 type=${3:-folder} src=$4 dest=$5 keep=${7:-7} excl=$8 opt=$9 dst=""
 	local w_dir=$HOME/Documents w_file="" w_db="" w_redis=127.0.0.1:6379 mode="" mch="tar.gz" lvl="" pre="" post="" user="" mf="" adv
 	local drill="" dsql="" o_mnt="" o_spc=""
 	local sk sn sf sd sm st sx NOWP JT_LAST="-" DKPS="?" DKDB=""
+	local XF="" k l kind v w_vol="" w_cfg=/etc adv2 xraw=${10:-}
+	local x_engine x_password x_encrypt x_identity x_copy x_copy_keep x_bwlimit x_keep_daily x_keep_weekly x_keep_monthly x_keep_yearly
+	local x_notify x_notify_when x_ping x_timeout x_window x_outside x_nice x_ionice x_image
 	NOWP=$(date '+%Y %m %d %H %M')
 	if [[ -n $src ]]; then
-		case $type in folder) w_dir=$src ;; sqlite) w_file=$src ;; redis) w_redis=$src ;; *) w_db=$src ;; esac
+		case $type in folder) w_dir=$src ;; volume) w_vol=$src ;; config) w_cfg=$src ;; sqlite) w_file=$src ;; redis) w_redis=$src ;; *) w_db=$src ;; esac
 	fi
 	[[ $1 == new ]] && excl="node_modules;.cache;__pycache__;*.tmp"
 	bk_opt "$opt" mode && mode=$BO
@@ -4150,10 +4914,12 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt -> WL (the ne
 	local o_lvl=$lvl o_user=$user o_mf=$mf o_pre=$pre o_post=$post
 	form_new
 	[[ -n $jid ]] || form_add id "job id" text "" "e.g. home-docs, shop-db"
-	form_add type type pick "$type" "" "folder|postgres|mysql|sqlite|redis"
+	form_add type type pick "$type" "" "folder|postgres|mysql|sqlite|redis|volume|config"
 	form_add w_dir folder text "$w_dir" "the folder to back up"
 	form_add w_file "database file" text "$w_file"
 	form_add w_db database text "$w_db" "dbname, [user@]host[:port]/dbname or docker:CONTAINER/dbname"
+	form_add w_vol volume text "$w_vol" "the name docker volume ls shows; a container that writes meanwhile is copied as it is"
+	form_add w_cfg folder text "$w_cfg" "with the list of packages, the crontabs and the toolbox settings; run it as root"
 	form_add w_redis server text "$w_redis" "host[:port] or docker:CONTAINER"
 	form_add dest "save to" text "$dest" "empty = ~/backups/<job id>"
 	form_add excl exclude text "$excl" "names or patterns separated by ; — empty = nothing"
@@ -4168,14 +4934,27 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt -> WL (the ne
 	form_add dsql "must count" text "$dsql" "a SELECT that gives a number above 0 in the restored copy; empty = none"
 	form_add pre "run before" text "$pre" "a script; empty = none"
 	form_add post "run after" text "$post" "a script, gets: id snapshot; empty = none"
+	v=n
+	bk_xtail "$xraw"
+	[[ -z $XT ]] || v=y
+	form_add adv2 "off-site, encryption, limits" yn "$v" "a copy elsewhere, encryption, age classes, restic / borg, alerts, time limits"
+	while IFS='|' read -r k l kind v; do
+		XF+="${XF:+ }x_$k"
+		bk_x "$xraw" "$k"
+		[[ $k == ping && -n $XO ]] && XO=y
+		if [[ $kind == pick ]]; then form_add "x_$k" "$l" pick "$XO" "" "$v"; else form_add "x_$k" "$l" "$kind" "$XO" "$v"; fi
+	done <<<"$X_FORM"
 	form_run Continue job_check job_live || return 1
+	[[ $type != config ]] || excl=${excl//|/}
 	if [[ $type == folder ]]; then
 		excl=${excl//|/}
+		[[ $x_engine == none ]] || mode=""
 		[[ $mode == rsync ]] || mode=""
 		[[ $mode == rsync ]] && ! command -v rsync >/dev/null 2>&1 &&
 			printf '  %srsync is not installed here: mode=rsync runs will fail%s\n' "$YE" "$R"
 	else
-		excl="" mode=""
+		[[ $type == config ]] || excl=""
+		mode=""
 	fi
 	if [[ $adv == y && -n $pre ]]; then
 		bk_abs "$pre"
@@ -4203,7 +4982,8 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt -> WL (the ne
 	[[ -n $o_mnt ]] && opt+=";mount=$o_mnt"
 	opt=${opt#;}
 	opt=${opt//|/}
-	bk_line_of "$id" "$type" "$src" "$dst" "$SCHED" "$keep" "$excl" "$opt"
+	x_tail
+	bk_line_of "$id" "$type" "$src" "$dst" "$SCHED" "$keep" "$excl" "$opt" "$XT"
 	bk_parse_line "$BL" || {
 		printf '\n  %s%s%s\n' "$RE" "$BJ_BAD" "$R"
 		return 1
@@ -4211,6 +4991,7 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt -> WL (the ne
 	WL=$BL
 	WID=$id
 	printf '\n  %s%s%s\n\n' "$B" "$WL" "$R"
+	[[ -z $x_encrypt ]] || printf '  %sEncrypted: %s.%s\n  Backups made before this stay as they are. A restore drill (D) proves that the key works.\n\n' "$YE" "$BK_LOSS" "$R"
 	return 0
 }
 
@@ -4240,7 +5021,7 @@ do_edit() { # e
 	local i=$JI
 	term_open "Edit job — ${J_ID[$i]}"
 	if ! job_wizard edit "${J_ID[$i]}" "${J_TYPE[$i]}" "${J_SRC[$i]}" "${J_DEST[$i]}" "${J_SCHED[$i]}" \
-		"${J_KEEP[$i]}" "${J_EXCL[$i]}" "${J_OPT[$i]}"; then
+		"${J_KEEP[$i]}" "${J_EXCL[$i]}" "${J_OPT[$i]}" "${J_RAW[$i]}"; then
 		term_close "edit cancelled"
 		return
 	fi
@@ -4262,7 +5043,7 @@ do_dup() { # C
 	local i=$JI
 	term_open "Duplicate job — ${J_ID[$i]}"
 	if ! job_wizard dup "" "${J_TYPE[$i]}" "${J_SRC[$i]}" "" "${J_SCHED[$i]}" \
-		"${J_KEEP[$i]}" "${J_EXCL[$i]}" "${J_OPT[$i]}"; then
+		"${J_KEEP[$i]}" "${J_EXCL[$i]}" "${J_OPT[$i]}" "${J_RAW[$i]}"; then
 		term_close "duplicate cancelled"
 		return
 	fi
@@ -4325,6 +5106,10 @@ do_raw() { # E : jobs.conf in the editor
 			return
 		}
 	fi
+	bk_jobs_backup || {
+		term_close "cannot keep a copy of $BK_JOBS in $BK_STATE first" "$RE"
+		return
+	}
 	edit_file "$BK_JOBS"
 	case $? in
 	1)
@@ -4367,10 +5152,77 @@ guard_source() { # target source : 0 when allowed (the user typed the source pat
 	return 0
 }
 
+restore_engine() { # restic:/NAME job-index
+	local id=${J_ID[$2]} name=${1##*/} tgt pat
+	en_ready || {
+		printf '  %s%s%s\n' "$RE" "$BR_MSG" "$R"
+		return 2
+	}
+	en_row "$id" "$name" || {
+		printf '  %sthe list of snapshots does not name it: r refreshes%s\n' "$YE" "$R"
+		return 1
+	}
+	en_time "$name" "$id"
+	printf '  job      %s (%s)\n  source   %s\n  snapshot %s, %s file(s)\n\n' "$id" "$EN_KIND" "${J_SRC[$2]}" "$name" "${ER_FILES:-?}"
+	printf '  %sIts files come with their full path below the folder you choose.%s\n' "$DI" "$R"
+	ask pat "  only files or folders with this name (pattern, empty = all): "
+	ask tgt "  restore into " "${J_DEST[$2]%/*}/restore-$id-$ET"
+	bk_abs "$tgt"
+	tgt=$BA
+	guard_source "$tgt" "${J_SRC[$2]}" || return 1
+	if inside "$tgt" "$EN_REPO"; then
+		printf '  %sthat is inside the repository itself%s\n' "$YE" "$R"
+		return 1
+	fi
+	if [[ -d $tgt && -n $(ls -A -- "$tgt" 2>/dev/null) ]]; then
+		confirm_yes "  $tgt is not empty — files with the same names are overwritten. Go on? [y/N] " || return 1
+	fi
+	gate "restore $name into $tgt" || return 1
+	mkdir -p -- "$tgt" || return 2
+	run_shown en_get "$ER_ID" "$ET" "$id" "$tgt" "$pat" || return 2
+	RESTORED=$tgt
+}
+
+restore_volume() { # snapshot job-index : into a new volume, never over one that is there
+	local sp=$1 raw=${J_RAW[$2]} a tgt rc
+	ask a "  restore into a new docker (v)olume, or a (f)older " v
+	if [[ $a == [fF]* ]]; then
+		restore_folder "$sp" "$2"
+		return
+	fi
+	ask tgt "  name of the new volume " "${J_SRC[$2]}_restore"
+	[[ $tgt =~ ^[A-Za-z0-9][A-Za-z0-9_.-]+$ ]] || {
+		printf '  %sthat is no name for a volume%s\n' "$YE" "$R"
+		return 1
+	}
+	a=$(bk_dk volume ls -q 2>/dev/null) || {
+		printf '  %sdocker does not answer%s\n' "$RE" "$R"
+		return 2
+	}
+	if [[ $'\n'$a$'\n' == *$'\n'"$tgt"$'\n'* ]]; then
+		printf '  %sThe volume %s exists. This tool restores into a new one only; point the container at it.%s\n' "$YE" "$tgt" "$R"
+		return 1
+	fi
+	vol_image "$raw"
+	gate "restore ${sp##*/} into a new volume $tgt" || return 1
+	run_shown bk_dk volume create "$tgt" && vol_name || return 2
+	printf '  %s$ gzip -dc %s | docker run … -v %s:/v %s tar -C / -xf -%s\n\n' "$DI" "${sp##*/}" "$tgt" "$VI" "$R"
+	bk_unz "$sp" | vol_untar "$tgt" "$VI"
+	rc=$((PIPESTATUS[0] + PIPESTATUS[1]))
+	BK_VCT=""
+	((rc == 0)) || {
+		printf '  %s✖ it did not work (code %s). The unfinished volume %s is still there.%s\n' "$RE" "$rc" "$tgt" "$R"
+		return 2
+	}
+	RESTORED="volume $tgt"
+}
+
 restore_folder() { # snapshot job-index
 	local sp=$1 i=$2 what pat tgt a n=0 list member
 	bk_snap_time "${sp##*/}" "${J_ID[$i]}"
 	local def="${J_DEST[$i]}/restore-${J_ID[$i]}-${sp##*"${J_ID[$i]}-"}"
+	def=${def%.age}
+	def=${def%.gpg}
 	def=${def%.tar.gz}
 	ask what "  restore (a)ll, or (f)iles matching a pattern " a
 	list="${TMPDIR:-/tmp}/bk-restore.$$"
@@ -4378,7 +5230,13 @@ restore_folder() { # snapshot job-index
 	if [[ $what == [fF]* ]]; then
 		ask pat "  pattern (glob on the stored path, e.g. */config/*.yml or *report*) "
 		[[ -n $pat ]] || return 1
-		if [[ -r $sp.manifest ]]; then
+		if [[ $sp == *.age || $sp == *.gpg ]]; then
+			while IFS= read -r member; do
+				[[ -n $member && $member != */ ]] || continue
+				# shellcheck disable=SC2053
+				[[ $member == $pat || ${member##*/} == $pat ]] && printf '%s\n' "$member" >>"$list" && n=$((n + 1))
+			done <<<"$(snap_names "$sp" 2>/dev/null)"
+		elif [[ -r $sp.manifest ]]; then
 			local body=0
 			while IFS= read -r member; do
 				if ((! body)); then
@@ -4437,9 +5295,9 @@ restore_folder() { # snapshot job-index
 	else
 		printf '  %s$ gzip -dc %s | tar -xf - -C %s%s\n\n' "$DI" "$sp" "$tgt" "$R"
 		if [[ $what == [fF]* ]]; then
-			gzip -dc "$sp" | tar -xf - -C "$tgt" -T "$list"
+			bk_unz "$sp" | tar -xf - -C "$tgt" -T "$list"
 		else
-			gzip -dc "$sp" | tar -xf - -C "$tgt"
+			bk_unz "$sp" | tar -xf - -C "$tgt"
 		fi
 		local rc=$?
 		if ((rc)); then
@@ -4480,7 +5338,7 @@ restore_db() { # snapshot job-index
 		fi
 		[[ $type == sqlite ]] && { guard_source "$tgt" "${J_SRC[$i]}" || return 1; }
 		gate "write $tgt from ${sp##*/}" || return 1
-		gzip -dc "$sp" >"$tgt" || return 2
+		(umask 077 && bk_unz "$sp" >"$tgt") || return 2
 		printf '  %s✔ %s written%s\n' "$GR" "$tgt" "$R"
 		[[ $type == redis ]] && printf '  %sTo load it: stop redis, replace its dump.rdb (CONFIG GET dir) with this file, start redis.%s\n' "$DI" "$R"
 		RESTORED=$tgt
@@ -4527,7 +5385,7 @@ restore_db() { # snapshot job-index
 				run_shown bk_dk exec "$BD_DOCKER" createdb -U "$user" "$tgt" || ((there == 2)) || return 2
 			fi
 			printf '  %s$ docker exec -i %s pg_restore -U %s -d %s --no-owner --clean --if-exists < %s%s\n\n' "$DI" "$BD_DOCKER" "$user" "$tgt" "${sp##*/}" "$R"
-			bk_dk exec -i "$BD_DOCKER" pg_restore -U "$user" -d "$tgt" --no-owner --clean --if-exists <"$sp"
+			bk_dk exec -i "$BD_DOCKER" pg_restore -U "$user" -d "$tgt" --no-owner --clean --if-exists < <(bk_dec "$sp")
 			rc=$?
 		else
 			local -a c=()
@@ -4537,7 +5395,12 @@ restore_db() { # snapshot job-index
 			if ((there)); then
 				run_shown createdb ${c[@]+"${c[@]}"} "$tgt" || ((there == 2)) || return 2
 			fi
-			run_shown pg_restore ${c[@]+"${c[@]}"} -d "$tgt" --no-owner --clean --if-exists "$sp"
+			if [[ $sp == *.dump ]]; then
+				run_shown pg_restore ${c[@]+"${c[@]}"} -d "$tgt" --no-owner --clean --if-exists "$sp"
+			else
+				printf '  %s$ … | pg_restore -d %s --no-owner --clean --if-exists%s\n\n' "$DI" "$tgt" "$R"
+				bk_dec "$sp" | pg_restore ${c[@]+"${c[@]}"} -d "$tgt" --no-owner --clean --if-exists
+			fi
 			rc=$?
 		fi
 	else
@@ -4546,7 +5409,7 @@ restore_db() { # snapshot job-index
 			printf '  %s$ docker exec %s mysql -e "CREATE DATABASE IF NOT EXISTS `%s`"%s\n' "$DI" "$BD_DOCKER" "$tgt" "$R"
 			bk_dk exec "$BD_DOCKER" sh -c "$BK_MY_SH" sh "$user" -e "CREATE DATABASE IF NOT EXISTS \`$tgt\`" || return 2
 			printf '  %s$ gzip -dc %s | docker exec -i %s mysql %s%s\n\n' "$DI" "${sp##*/}" "$BD_DOCKER" "$tgt" "$R"
-			gzip -dc "$sp" | bk_dk exec -i "$BD_DOCKER" sh -c "$BK_MY_SH" sh "$user" "$tgt"
+			bk_unz "$sp" | bk_dk exec -i "$BD_DOCKER" sh -c "$BK_MY_SH" sh "$user" "$tgt"
 			rc=$?
 		else
 			local m
@@ -4561,7 +5424,7 @@ restore_db() { # snapshot job-index
 			[[ -n $BD_USER ]] && c+=(-u "$BD_USER")
 			run_shown "$m" ${c[@]+"${c[@]}"} -e "CREATE DATABASE IF NOT EXISTS \`$tgt\`" || return 2
 			printf '  %s$ gzip -dc %s | mysql %s%s\n\n' "$DI" "${sp##*/}" "$tgt" "$R"
-			gzip -dc "$sp" | "$m" ${c[@]+"${c[@]}"} "$tgt"
+			bk_unz "$sp" | "$m" ${c[@]+"${c[@]}"} "$tgt"
 			rc=$?
 		fi
 	fi
@@ -4582,9 +5445,22 @@ do_restore() { # U
 	}
 	snap_sel || return
 	good_job || return
-	local rc
 	term_open "Restore — ${SP##*/}"
+	if en_conf "${J_RAW[$JI]}" "${J_ID[$JI]}" "${J_DEST[$JI]}"; then
+		RESTORED=""
+		restore_engine "$SP" "$JI"
+		restore_end $?
+		return
+	fi
 	printf '  job      %s (%s)\n  source   %s\n  snapshot %s\n\n' "${J_ID[$JI]}" "${J_TYPE[$JI]}" "${J_SRC[$JI]}" "$SP"
+	bk_crypt_conf "${J_RAW[$JI]}"
+	case $SP in *.age | *.gpg)
+		open_key || {
+			term_close "not restored: no key" "$RE"
+			return
+		}
+		;;
+	esac
 	printf '  %sChecking the snapshot first…%s\n' "$DI" "$R"
 	if bk_verify_file "$SP" "${J_TYPE[$JI]}" "${J_SRC[$JI]}"; then
 		printf '  %s✔ %s%s\n\n' "$GR" "$BV_MSG" "$R"
@@ -4596,10 +5472,17 @@ do_restore() { # U
 		}
 	fi
 	RESTORED=""
-	if [[ ${J_TYPE[$JI]} == folder ]]; then restore_folder "$SP" "$JI"; else restore_db "$SP" "$JI"; fi
-	rc=$?
+	case ${J_TYPE[$JI]} in
+	folder | config) restore_folder "$SP" "$JI" ;;
+	volume) restore_volume "$SP" "$JI" ;;
+	*) restore_db "$SP" "$JI" ;;
+	esac
+	restore_end $?
+}
+
+restore_end() { # 0|1|2 : how a restore of SP ended
 	bk_stamp
-	case $rc in
+	case $1 in
 	0)
 		bk_log "${J_ID[$JI]}" restore "${SP##*/} → $RESTORED"
 		term_close "restored to $RESTORED" "$GR"
@@ -4648,6 +5531,10 @@ handle_ev() {
 	KEY:D) do_drill ;;
 	KEY:U) do_restore ;;
 	KEY:c) do_prune ;;
+	KEY:F) do_offsite ;;
+	KEY:W) do_report ;;
+	KEY:P) do_ping ;;
+	KEY:H) do_pitr ;;
 	KEY:v) do_view ;;
 	KEY:L) do_log ;;
 	KEY:r)
@@ -4704,7 +5591,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 			;;
 		-l | --list) ACT=list ;;
 		--trust) ACT=trust ;;
-		--json) ACT=list A_JSON=1 ;;
+		--json)
+			A_JSON=1
+			[[ -n $ACT ]] || ACT=list
+			;;
 		--check)
 			shift
 			tool_check "$@"
@@ -4737,8 +5627,24 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 			A_ID=${2:-}
 			(($# > 1)) && shift
 			;;
+		--copy | --fetch)
+			ACT=${1#--}
+			A_ID=${2:-}
+			(($# > 1)) && shift
+			if [[ -n ${2:-} && ${2:-} != -* ]]; then
+				A_FILE=$2
+				shift
+			fi
+			;;
+		--ping | --pitr)
+			ACT=${1#--}
+			A_ID=${2:-}
+			(($# > 1)) && shift
+			;;
+		--report) ACT=report ;;
+		--now) BK_NOW=1 ;;
 		-v | --verbose) BK_VERB=1 ;;
-		run | verify | drill)
+		run | verify | drill | copy | fetch)
 			if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
 				act_cli backup "$@"
 				exit $?
@@ -4780,6 +5686,26 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 			exit 2
 		}
 		bk_verify "$A_ID" "$A_FILE"
+		exit $?
+		;;
+	copy | fetch | ping | pitr)
+		[[ -n $A_ID && $A_ID != -* ]] || {
+			printf 'usage: run.sh --%s ID [--jobs FILE] [--state DIR]\n' "$ACT" >&2
+			exit 2
+		}
+		case $ACT in
+		copy) bk_copy_by_hand "$A_ID" "$A_FILE" ;;
+		fetch) bk_fetch "$A_ID" "$A_FILE" ;;
+		ping) bk_ping_set "$A_ID" ;;
+		*) bk_pitr "$A_ID" ;;
+		esac
+		exit $?
+		;;
+	report)
+		scan_apply <<EOF
+$(scan_job)
+EOF
+		bk_report "$A_JSON"
 		exit $?
 		;;
 	list)

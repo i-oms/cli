@@ -249,7 +249,8 @@ backup `BAK-016`, db `DBS-017`, users `USR-018`, toolbox `TBX-000`.
 dim. Counts are part of the label. Degrade in this order: full labels with
 counts → abbreviated labels with counts (`INSTALLED` → `INST`) → numbered
 labels alone → bare labels → (tools with more than four sheets) the active
-tab keeps `NN LABEL` and the others show only their number (`01`), so the row
+tab keeps `NN LABEL` and the others show only their number (`01`, or one digit where even that is too
+wide), so the row
 never overflows. Clicking a tab switches the filter. A tool may also bind the
 digit keys `1`…`n` to its sheets.
 
@@ -449,7 +450,7 @@ add it as the value). It always comes with the number next to it
 (`████░░░░ 52 %`); color alone never carries the value.
 
 **Sparkline** — a short history of one number (CPU %, latency):
-`spark_to var width "v1 v2 …" [max]` in `lib/tui.sh` draws the newest
+`spark_to var width "v1 v2 …" [max] [code]` in `lib/tui.sh` draws the newest
 `width` values (integers, oldest first) as `▁▂▃▄▅▆▇█`, scaled to `max` (or,
 without it, to the largest value shown; all-zero draws `▁`). Missing history
 on the left is dim `·`, and so is a `-` among the values: nothing was measured
@@ -473,7 +474,7 @@ glyphs, built cell by cell, never through a `printf` field width, capped at
 
 Detail rows for the three: `det_meter_row label pct text [code]`,
 `det_ruler_row label value warn crit max text [code]` and `det_spark_row
-label histvar value max` (`lib/tui.sh`) put the bar, ruler or line after the
+label histvar value max [code]` (`lib/tui.sh`) put the bar, ruler or line after the
 padded label and the number after it, capped at 20 / 24 / 24 cells and falling
 back to a plain `det_field` row when the pane is too narrow (< 4 cells
 for the graphic). `det_long label text [rows]` wraps a long value (a
@@ -497,7 +498,7 @@ then a legend `● name text` wrapped under it (text defaults to the share in
 plain `-` row.
 
 **History strip** — pass/fail over time (backup runs, checks, jobs):
-`det_strip label codes [text]` draws one colored `▌` per run, oldest first
+`det_strip label codes [text] [nopad]` draws one colored `▌` per run, oldest first
 (the newest that fit, at most 30), missing history as dim `·`.
 
 Codes for the three (`code_color` → `CC`): `g` mint, `y` amber, `r` coral,
@@ -570,7 +571,8 @@ bold label, the input or result, and a dim key line. Inside it:
   terminal themselves keep it as their output (`act_direct` in `lib/tui.sh`).
 - **Viewer** — `page CMD…`: long text, scrolled both ways, `/` `n` `N` search,
   `q` back; a short answer is just printed. `PAGE_END=1` opens at the end.
-  Control sequences other than colors are made harmless. No `less`.
+  The search term stands out; a tool that shows logs sets `VW_SEV=1` once, and
+  lines with an error are coral, with a warning amber. Control sequences other than colors are made harmless. No `less`.
 - **Nothing is cut off, nothing is loaded whole** — a log, a table or a file
   opens through `page_file FILE [end]`, `page_journal journalctl …` or
   `page_blocks FN [end]`: the viewer reads a block at a time when the view
@@ -656,14 +658,20 @@ line with aligned descriptions; closes with `?` or `Esc`.
   start/stop, `R` restart, `p` pause/resume (compose: pull), `K` kill, `d`
   remove (compose: down), `e` shell, `L` logs, `x` clear logs, `v` inspect,
   `H` image history, `S` live stats, `X` switch context, `y` copy files in or
-  out, `E` limits and restart policy (not "the whole file"), `1`–`6` sheets.
+  out, `E` limits and restart policy (not "the whole file"), `n` rename or tag, `C`
+  commit, `w` shell as another user, `m` networks of a container (compose and
+  swarm: one service), `W` events, `P` push, `B` back up or save, `U` restore,
+  load or roll back, `T` scan an image, `f` browse a volume or the compose
+  files and `e` on compose edit them, `1`–`6` sheets (`7` in a swarm).
   The nginx tool keeps `t` = on/off (site enable/disable, service
   start/stop), `e` edit, `v` view, `L` follow logs, `x` empty a log, `i` new
   site, `d` remove a site, and adds `I` import an existing config file (the
   capital of `i`, like `R`/`T`), `C` copy a site (`c` stays "clear"), `n`
   rename, `R` test + reload and `T` config test (capital: `t` and `r` are
   taken), `A` attach a certificate (HTTPS), `P` ask (probe) a site, `D`
-  differences to the last backup, `U` restore a backup, `1`–`4` sheets. An
+  differences to the last backup, `U` restore a backup, `S` settings, `M`
+  maintenance, `V` requests, `c` empty a cache, `t` on an upstream server takes
+  it out, `1`–`5` sheets. An
   enabled site with a finding has the amber dot, one whose certificate is
   missing or runs out the coral one. A site row whose symlinked file is gone uses the
   coral dot (`broken`), the same token as a failed state.
@@ -671,29 +679,36 @@ line with aligned descriptions; closes with `?` or `Esc`.
   API key), and adds `R` renew, `E` change domains (capital: `e` is per-tool),
   `I` install + reload hook, `A` auto-renew on/off, `T` dry run / test the
   API key, `X` revoke, `L` renewal history, `v` inspect the row and `V`
-  inspect any file or server, `1`–`4` sheets. On its inventory `i` adds a
-  folder to search and `d` takes one off.
+  inspect any file or server, `C` a request (CSR) and `F` another file format,
+  `1`–`5` sheets. On its inventory `i` adds a folder to search, `d` takes one
+  off and `I` installs a signed certificate. On the ca sheet `i` new, `X`
+  revoke and `R` write the revocation list.
   The ssh tool keeps `i` new (host / key / host key / tunnel), `e` edit (a
   host block; a key's comment), `d` remove, `v` view, `c` clear (the agent),
   `n` rename and `C` duplicate (as in nginx), and adds `T` test a login, `R`
   test every host, `K` copy a key to the host, `P` passphrase, `x` fix
   permissions, `a` start the agent / add all keys, `A` agent autostart,
-  `H` hash `known_hosts`, `y` copy to the clipboard ("yank"), `1`–`5` sheets.
+  `H` hash `known_hosts`, `y` copy to the clipboard ("yank"), `Space`/`a` marks (hosts), `X`
+  run a command, `F` facts, `f` files, `t` tags, `V` audit, `S` sign and `R`
+  replace (keys) and `A` start by itself (tunnels), `1`–`5` sheets.
   The services tool keeps `t` = start/stop (as docker and nginx), `R`
   restart, `L` follow logs, `v` view the unit, `e` edit (an override, never
   the vendor file), `i` new from a template, `d` remove (own units only),
   `c` clear (the failed state), `D` dependencies and `T` test (verify the
   unit file), and adds `A` start at boot on/off (`b` is "back"), `M` mask, `E` edit the
-  full unit and `S` system/user scope (`u` stays "uninstall"), `1`–`4`
-  sheets. Boot times use the state dots by threshold: mint under 5 s,
+  full unit and `S` system/user scope (`u` stays "uninstall"), `m` limits,
+  `V` environment, `H` restart history, `X` hardening, `f` the log by boot, time
+  or priority, `W` must run, `F` recovery actions (Windows), `1`–`5` sheets.
+  Boot times use the state dots by threshold: mint under 5 s,
   amber under 30 s, coral slower.
   The ports tool keeps `K` kill (as docker), `t` stop (the owner, through
   its unit / container / service — the same "on/off" key), `v` view (the
   process), `i` add and `d` remove (a watched port), `R` the capital "do it
   for all" (probe every watched port), `S` scope-like switch (the scan as
   root, as services' system/user) and `A` auto (as ssl's auto-renew: here
-  auto-refresh), and adds `f` find a free port and `p` hide loopback,
-  `1`–`3` sheets. Listener dots: mint listening, amber `exposed` (a
+  auto-refresh), and adds `f` find a free port, `p` hide loopback, `w` one row per
+  remote address, `x` deny that address (opens firewall), `M` traffic, `C`
+  capture, `B` save the baseline and `N` the scheduled check, `1`–`4` sheets. Listener dots: mint listening, amber `exposed` (a
   usually-local service on every interface), coral for services that must
   never be public (Docker API 2375, telnet, memcached); connections: amber
   for close-wait and half-open states.
@@ -701,7 +716,9 @@ line with aligned descriptions; closes with `?` or `Esc`.
   "bigger" variant), `t` on/off (an entry or a whole group), `d` remove,
   `v` view (or the diff against a profile / backup), `U` restore a backup, `n` rename (a group),
   `p` save (a profile, as in "snapshot"), `I` import (as nginx's), `T`
-  test (resolve the name) and `F` flush (the DNS cache), and adds `m` move
+  test (resolve the name), `F` flush (the DNS cache), `R` check all entries
+  (on GROUPS: download the group's list again), `A` the scheduled refresh and
+  `C` copy a group to other machines, and adds `m` move
   to a group, `x` split a line and `f` fold / unfold a big group, `1`–`4`
   sheets. `g`, `l` and `b` keep their shared meanings (first row,
   navigation, back to the toolbox), which is why "group" is `m`; `Enter`
@@ -712,7 +729,10 @@ line with aligned descriptions; closes with `?` or `Esc`.
   The disk tool keeps `d` delete (trash first; on DUPES "keep one copy"),
   `c` clean (a cache, with its own tool), `v` view, `x` exclude (`X` shows
   excluded rows), `p` show every filesystem, `S` the size threshold, `R`
-  measure / search again and `O` open in the file manager, `1`–`6` sheets.
+  measure / search again, `O` open in the file manager (volumes: storage; HELD:
+  services or proc), `f` filter large files, `I` folders with the most entries,
+  `H` checksum, `W` owner, `D` compare two folders, `1`–`7` sheets. On RULES
+  `i` `e` `d` as elsewhere, `c` clean now and `t` the schedule.
   Its FILES sheet (a file manager) keeps `i` new, `n` rename, `e` edit,
   `C` duplicate (as nginx and ssh) and `y` copy ("yank", as ssh), and adds `m`
   move (cut), `P` paste, `A` permissions, `z` / `Z` pack / unpack, `.`
@@ -729,7 +749,9 @@ line with aligned descriptions; closes with `?` or `Esc`.
   run-parts script its execute bit; a timer or task on/off), `d` remove,
   `v` view, `L` log, `C` duplicate, `p` show Windows system tasks, and adds
   `E` edit the whole crontab, `R` run now, `N` the next-run calculator and
-  `U` restore a backup, `H` record a job's last run on/off, `1`–`4` sheets. `c` stays "clean" (unused here) and
+  `U` restore a backup, `H` record a job's runs (a form: also one at a time, time
+  limit, output, ping), `V` a setting line, `W` busy hours, `m` turn a job into a
+  timer, `S` another user's crontab, `1`–`4` sheets. `c` stays "clean" (unused here) and
   `u` "uninstall", hence `U`. The list's status column is the next run in
   the shortest form that is still exact: `14:05` today, `Thu 03:17` this
   week, `31 Dec` later, else `paused` / `invalid` / `at boot`; the narrow
@@ -741,7 +763,8 @@ line with aligned descriptions; closes with `?` or `Esc`.
   `e` edit, `d` delete, `t` on/off (a rule on Windows, an app's allow/block
   on macOS, the firewall itself on the status sheet), `v` view, `L` follow
   the log, `p` show every rule, `S` rescan as root, `X` switch backend
-  (as docker's context), `U` restore (as cron), and adds `B` back up and `K` / `J`
+  (as docker's context), `U` restore (as cron; `v` on a backup compares it),
+  and adds `B` back up, `E` the rules as a script and `K` / `J`
   move a rule up / down (as env's PATH entries). `c`
   stays "clean" (unused here). Status rows put the value in the name column
   and a one-word state on the right (`on`, `deny`, `armed`, `saved`, …);
@@ -759,33 +782,41 @@ line with aligned descriptions; closes with `?` or `Esc`.
   on/off), `L` follow (the auth log) and `S` rescan as root (as in ports and
   firewall), and adds `A` sudo/admin grant/revoke (`S` was taken), `K` add an
   SSH key to the selected user, `P` set the password, `W` must change it,
-  `E` account expiry, `T` check sudoers, `p` system accounts, `1`–`5` sheets.
+  `E` account expiry, `T` check sudoers, `p` system accounts, `c` clear failed
+  logins, `X` offboard, `I` import, `M` measure the homes, `V` password policy,
+  `H` sudo use, `w` whose address, and `K` end / `m` message on sessions,
+  `1`–`7` sheets.
   The proc tool keeps `K` kill (as docker and ports: TERM, then KILL after a
   second yes), `t` on/off (pause / resume: STOP / CONT), `T` the capital
   "all of it" (kill the whole tree), `v` view, `S` sort cycle (`s` stays
   settings), `A` auto-refresh (as ports), `p` show the hidden kind (kernel
   threads), `Space`/`a`/`Esc` marks on top and apps, and adds `x` any
   signal, `N` nice / priority, `f` follow a subtree and `m` only mine,
-  `1`–`4` sheets. On the tree sheet `Space` folds a subtree (`[+n]` after
+  `C` CPUs, `I` I/O priority, `H` threads and `D` trace, `1`–`7` sheets. On the
+  rules sheet `i`/`e`/`d`/`E` work as for net's checks and `t` is the schedule;
+  on crashes `d` removes a dump and `c` the old ones. On the tree sheet `Space` folds a subtree (`[+n]` after
   the name) and `a` unfolds all. Tree lines are ASCII (`|- `, `` `- ``,
   `|  `) because they pass through the padded name field. Process dots:
   mint active, amber heavy (≥ 25 % of a core) or stopped, coral hot
   (≥ 80 %) or zombie, dim idle; the detail pane's CPU row is a Sparkline
   (max 100 = one core).
-  The net tool keeps `i` new (lookup / check / trace), `e` edit, `d`
+  The net tool keeps `i` new (lookup / check / trace), `e` edit (also an interface, Linux), `d`
   remove, `c` clear (lookups, a check's history), `t` on/off (pause a
   check, stop a trace), `v` raw output, `r` refresh, and adds `E` edit
   watch.conf, `R` run all checks / probe every hop, `m` compare resolvers,
   `A` auto-check interval, `p` ping, `T` trace, `w` whois, `W` watch the
-  selection, `y` copy, `F` flush the DNS cache (as hosts), `P` public IP, `1`–`5`
-  sheets. Its check and hop histories use the Sparkline (§5); the Wi-Fi
+  selection, `y` copy, `F` flush the DNS cache (as hosts), `P` public IP, on
+  checks `m` mute and `S` schedule, `t` live rates, `C` capture, `M` path MTU,
+  `x` port scan, `B` throughput, `1`–`6` sheets. Its check and hop histories use the Sparkline (§5); the Wi-Fi
   signal uses the Meter showing what is missing (100 − signal %), next to
   the number.
   The env tool keeps `i` install / add, `d` remove (uninstall a version,
   remove a PATH entry or variable), `e` edit, `v` view, `r` refresh, and adds
   `p` pin a version for a project, `K` / `J` move a PATH entry up / down
   (capitals: `k`/`j` are movement), `x` fix (dedupe PATH, the selected doctor
-  issue), `E` edit the profile, `1`–`5` sheets. Secret-looking variable
+  issue), `E` edit the profile, `S` this account / whole system (as services), `P`
+  proxy, `R` ask the registries for newer packages, `m` compare, `U` restore a
+  backup, `1`–`6` sheets. Secret-looking variable
   values (KEY, TOKEN, SECRET, PASS, AUTH, CREDENTIAL, PRIVATE) are masked in
   the detail pane and `--list`; `v` shows them on request.
   The git tool (Repos) keeps `t` = on/off (stage/unstage a file; a
@@ -805,7 +836,8 @@ line with aligned descriptions; closes with `?` or `Esc`.
   remote-tracking), `M` merge, `R` rebase (typed name; never a pushed
   branch), `y`/`Y` cherry-pick/revert,
   `X` abort operation, `W` worktrees menu, `m` update submodules,
-  `K` housekeeping menu, `1`–`7` sheets. `Space`/`a` marks work on 01 only; `F`/`P` act on the
+  `K` housekeeping menu, `1`–`8` sheets; on 08 REPORT `Enter` measures the
+  history or asks about the pull request. `Space`/`a` marks work on 01 only; `F`/`P` act on the
   marks. Repo dots: mint clean and in sync, amber attention (dirty,
   ahead/behind, detached, gone or missing upstream, no remote), coral
   blocked (conflict, rebase/merge in progress, unsafe owner, unreadable),
@@ -819,7 +851,8 @@ line with aligned descriptions; closes with `?` or `Esc`.
   `C` duplicate, `d` delete (job or snapshot), `t` schedule on/off, `v`
   view, `L` log, `r` refresh, and adds `R` run in the open terminal (Enter
   runs in the background), `V` verify, `U` restore (`u` stays "uninstall")
-  and `c` apply retention (its "clean"), `1`–`3` sheets.
+  and `c` apply retention (its "clean"), `W` copies per source (3-2-1), `H`
+  point-in-time readiness, `1`–`3` sheets.
   Snapshot rows use the verify state for their dot: mint verified, coral
   damaged, dim unchecked; job rows: mint ok, amber running or warnings, coral
   failed or a bad line, dim never run.
@@ -829,7 +862,10 @@ line with aligned descriptions; closes with `?` or `Esc`.
   refresh, and adds `D` dump and `U` restore (cron's `U` = restore too), `x`
   maintenance (vacuum / analyze / optimize), `K` cancel a query (twice: end
   the session — docker's `K` kill), `P` set a password, `A` a session-only
-  password, `T` test the servers, `1`–`6` sheets, `S` the schema filter
+  password, `T` test the servers, `X` explain a query, `a` advice and facts
+  about what the sheet shows, `C` copy to another server, `E` rights (on USERS),
+  a Redis setting or one value of a row, `A` on a saved query makes it a check,
+  `1`–`7` sheets, `S` the schema filter
   (other tools' `S` is also a scope switch: sudo scan, user scope), `f` the
   object-kind filter (disk's `f` folds) and `c` an exact row count in the
   background (it cleans nothing here). `Enter` drills down servers →
@@ -840,13 +876,19 @@ line with aligned descriptions; closes with `?` or `Esc`.
   The row browser is a loop in the open terminal that ends on its own `q`,
   so it sets `TERM_NOWAIT=1` and `term_close` skips the "Press Enter" step
   once; its pages go through `page` (§5 "Action screen").
+  The health tool adds `M` a maintenance window, `B` the runbook of a check
+  and `O` the tool that knows more.
+  The agents tool has `R` look for newer versions (asks npm) and `U` update the
+  marked or all outdated agents, with `Space`/`a` marks; the wsl tool `A` for the
+  scheduled export of a distro.
   The runners tool keeps `i` new (a runner: download, register, service),
   `I` adopt an existing folder (nginx's `I` import), `t` start/stop, `R`
   restart, `L` follow logs, `v` view, `e` edit (the runner's `.env`), `c`
   clean (the work folder), `d` remove (unregister a runner; delete a
   registration on the github sheet), and adds `S` service install / remove
   (services' `S` is a scope switch; here it switches how the runner is
-  started) and `E` labels (ssl's `E`: change what is registered), `1`–`4`
+  started) `E` labels (ssl's `E`: change what is registered), `m` move to a
+  runner group and `T` verify (gitlab), `Space`/`a` marks on github. `1`–`6`
   sheets. Runner dots: mint running, amber busy or not set up, dim stopped,
   coral failed or broken; registrations: mint online, amber busy, dim
   offline, coral for a scope that could not be read; jobs: mint succeeded,
@@ -878,7 +920,7 @@ all/none  d remove all`; in compact layout the counter becomes
   cloud → dns, ssh or firewall. The detail pane shows `O open <tool>` only when
   there is one; elsewhere the key says what it is for. `q` comes back with a
   rescan and the toast `back from <tool>`, `Q` quits everything. The target
-  opens on its default sheet. (The disk tool's `O` is the file manager.)
+  opens on its default sheet. (The disk tool's `O` is the file manager, except on volumes, HELD and RULES.)
 - **One screen, no shell in between.** Opening a tool from the toolbox never
   leaves the alternate screen: the toolbox calls `term_suspend` (raw mode and
   mouse off, screen kept) and `draw_handoff` (`<title>  › <tool>`, a rule, and

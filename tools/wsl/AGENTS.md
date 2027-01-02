@@ -10,10 +10,14 @@ Entry: `tools/wsl/run.sh` (`./cli.sh wsl`, or directly). Drawing number
 `.vhdx` disks and their config. Flags: `--list`/`-l` (plain tables of the
 three sheets; exit 0, 1 when `wsl.exe` is missing; off Windows it prints
 "Windows only" and exits 0), `--help`/`-h` (header lines 5–20). No TTY →
-`--list`. Both work from a lone copy of the folder: everything above the
+`--list`. `--check [NAME]` (lib/check.sh; 3 off Windows): `.wslconfig` against
+this PC, each distro's drive, its scheduled export. `--export-now NAME` is what
+an export schedule starts. `run.sh` sources `watch.sh` (`ws_*`: limits, memory,
+disk history, scheduled export). `--list` works from a lone copy of the folder: everything above the
 "Job control" banner is library-free, with a `[[`-guarded one-line
 `nt_nopc`. Env: `WSL_CONFIG` (the `.wslconfig` path), `WSL_FIXTURES=DIR`
-(replay recorded output; implies Windows and turns every change off).
+(replay recorded output; implies Windows and turns every change off),
+`WSL_STATE` (another `state/`, tests).
 
 **Sources** (`scan_job`, one background job). `export WSL_UTF8=1` at the
 top makes `wsl.exe` write UTF-8; the parsers still drop NULs (bash's
@@ -48,6 +52,37 @@ by an app (Docker Desktop by the registry value or
 the `docker-desktop*` name, `rancher-desktop*`, `podman-machine*`) carry a
 `managed` field and a warning.
 
+**Limits** (`ws_limits`, the `.wslconfig` row; also `--list`, `--json`,
+`--check`). `memory`, `processors` and `swap` under `[wsl2]` against this PC
+(`/proc/meminfo` of Git Bash, `NUMBER_OF_PROCESSORS`); without a value WSL's
+default counts: half the memory, all processors, swap a quarter of the memory
+rounded up to a GB. Named: a value that is no size or number, more than this PC
+has, less than a quarter left for Windows, under 1 GB, a key outside `[wsl2]`,
+and a running VM that still has other limits (its `MemTotal` differs by more
+than the few percent its kernel keeps).
+
+**Use per distro** (`WS_PROBE`, one `sh -c` in each **running** distro, no `$`
+in it; a stopped one is never started). Memory is resident less shared of the
+processes it can see (`/proc/*/statm`), not the VM's file cache. `df /` inside
+gives the files; the `.vhdx` minus that is what `c` could free. Docker Desktop's
+`../disk/docker_data.vhdx` shows as `data` and counts in the growth and
+`--check` figure.
+
+**Growth** (`state/disks.hist`: `DAY|KB|NAME`, one line per distro and day, a
+year kept). Written by the screen, `--check` and nothing else; not in dry-run or
+read-only mode. Shown from the second day, against the oldest line of the last
+30 days.
+
+**Scheduled export (`A`).** `lib/sched.sh`, tag `cli-toolbox-wsl-export-NAME`,
+daily or weekly at a time, into a folder, keeping N. `state/export-NAME.conf`
+(`dir|`, `keep|`, `every|`) runs only as confirmed (`ut_trust_*`). `export_now`
+wants the distro registered, the folder there and room (110 % of the last
+export, or of the whole `.vhdx` the first time), writes
+`NAME-YYYYMMDD-HHMMSS.tar.part`, renames it, and only then deletes the oldest of
+that exact name pattern beyond N; a `.part` goes when it is a day old. Result in
+`.last`; `--check` warns on a failed, late, changed or unscheduled one. Distros
+of an app (Docker Desktop) are refused: their data is not in the export.
+
 **Detail graphs** (from the scan's `Z` / `F` rows, no extra fork): a
 distro with a `.vhdx` gets a `drive` Meter (host drive used, free beside
 it, amber under 10 % free). A disk row gets a `host drive · SIZE` section
@@ -65,7 +100,7 @@ under mintty when present) / open the folder in Explorer (disks) / edit
 an idle distro again) or terminate (confirmed) · `D` set default (quick) ·
 `K` `wsl --shutdown` (lists what is running, confirmed) · `E` export to
 `DIR/NAME.tar`, written as `NAME.tar.part` and renamed after success,
-never over an existing file · `I` import a `.tar` / `.tar.gz`
+never over an existing file · `A` export on a schedule, or stop that · `I` import a `.tar` / `.tar.gz`
 (`pick_file`, name checked against `[A-Za-z0-9._-]`, install folder
 default `%USERPROFILE%\WSL\NAME`, must be empty or new) · `c` compact
 (elevated shell only, else a toast: `wsl --shutdown`, then `diskpart /s`
@@ -213,7 +248,19 @@ passed/4 skipped; check-frames --quick wsl 1566 frames, 0 failures;
 `--list` and `--help` exit 0. No Kali on this host: a real Win-KeX desktop
 is still K16.
 
-**Known limitations.** Not run: a real TTY (mouse, truecolor, alt-screen
+Limits, use, growth, scheduled export 2027-01-02: fixtures for every limit
+finding (CRLF, comments, other case, wrong section, running VM different) and the
+history (old, foreign and broken lines); the live host read-only
+(`docker-desktop`: VM memory, distro memory, files, data disk). The export with
+`wsl.exe`, `schtasks.exe` and `reg.exe` replaced by shell functions: set up, dry
+run, read-only, done, rotation that leaves foreign files alone, failed, no room,
+distro gone, changed file, stop. bash 3.2.57 and 5.x; check-frames --quick wsl
+1806 frames, 0 failures. Not run: a real scheduled `wsl --export`, a real Task
+Scheduler entry.
+
+**Known limitations.** A scheduled export runs as you, while you are signed in
+(Task Scheduler's default); a missed time is skipped. WSL exports a running
+distro as it is at that moment. Not run: a real TTY (mouse, truecolor, alt-screen
 restore, the interactive shell and editor round trip, winpty under
 mintty), `c` compact in an elevated shell, and the Explorer jump. K9 live
 start/stop/reconnect/passwd not exercised headlessly (needs a real WSL/Kali

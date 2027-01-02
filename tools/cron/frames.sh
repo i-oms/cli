@@ -16,9 +16,11 @@ frames_seed() {
 }
 
 fr_cron_reset() {
-	CT_RAW=() CT_ENV=()
+	CT_RAW=() CT_ENV=() CT_USER="" CZ_KNOWN=0 AT_OK=1
+	CAL_L=() CAL_C=() CAL_T=() CAL_P=()
 	J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
 	J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=() J_REC=() J_RC=() J_RUN=() J_END=()
+	J_PRE=() J_OPT=() J_DUR=() J_STRIP=() J_MISS=() J_MAT=() J_OLDMISS=() J_SKIP=() J_TOOK=() J_TZ=()
 	S_FILE=() S_LN=() S_USER=() S_SCHED=() S_CMD=() S_ST=() S_KIND=() S_WORDS=()
 	S_NEXT=() S_FREQ=() S_WARN=() S_CODE=()
 	T_UNIT=() T_ACT=() T_NEXT=() T_LEFT=() T_LAST=() T_SCOPE=() T_CAL=() T_ST=()
@@ -33,6 +35,7 @@ fr_cron_reset() {
 	NOW_YMDHM="2026 12 13 12 00"
 	ce_days 2026 12 13
 	NOW_MIN=$((CE_DAYS * 1440 + 720))
+	NOW_S=1798112521 # three hours after the first job's recorded end
 	LOADED=1
 	JOB=""
 	BUSY_MSG=""
@@ -71,11 +74,20 @@ fr_cron_crontab() {
 			J_LN+=("$i") J_ST+=("$st") J_KIND+=("$PL_KIND") J_SCHED+=("$PL_SCHED")
 			J_CMD+=("$PL_CMD") J_TAG+=("$PL_TAG") J_DESC+=("$desc") J_WORDS+=("$CI_WORDS")
 			J_NEXT+=("$CI_NEXT") J_FREQ+=("$CI_FREQ") J_WARN+=("$CL_WARN")
-			if ((${#J_REC[@]} == 0)); then # the first job is recorded and failed
+			if ((${#J_REC[@]} == 0)); then # the first job is wrapped with everything, and failed
 				code=r
-				J_REC+=("/home/u/.local/state/cli-toolbox-cron/runs/20261224030000-12345") J_RC+=(failed)
+				J_REC+=("/home/u/.local/state/cli-toolbox-cron/jobs-1000/20261224030000-12345") J_RC+=(failed)
 				J_RUN+=("exit 2 · took 14s · 3h ago") J_END+=(1798101721)
+				J_PRE+=("x") J_OPT+=("20261224030000-12345 lock tmo=5400 log=512 ping")
+				J_DUR+=("12 11 14 - 12 13 40 12 9 14") J_STRIP+=(gggygggrgr) J_MISS+=(2) J_MAT+=("2026-12-13 02:30")
+				J_OLDMISS+=(3) J_SKIP+=(1) J_TOOK+=(14) J_TZ+=("")
+			elif ((${#J_REC[@]} == 1)); then # the second one has an earlier release's prefix and runs in another zone
+				J_REC+=("/home/u/.local/state/cli-toolbox-cron/runs/20261224030000-9") J_RC+=(ok)
+				J_RUN+=("exit 0 · took 1s · 4m ago") J_END+=(1798112281)
+				J_PRE+=("x") J_OPT+=(old) J_DUR+=("") J_STRIP+=("") J_MISS+=(0) J_MAT+=("") J_OLDMISS+=(0) J_SKIP+=(0) J_TOOK+=(1)
+				J_TZ+=("America/Argentina/ComodRivadavia")
 			else
+				J_PRE+=("") J_OPT+=("") J_DUR+=("") J_STRIP+=("") J_MISS+=(0) J_MAT+=("") J_OLDMISS+=(0) J_SKIP+=(0) J_TOOK+=("") J_TZ+=("")
 				J_REC+=("") J_RC+=("") J_RUN+=("") J_END+=("")
 			fi
 			J_CODE+=("$code") J_LOG+=("$CL_LOG")
@@ -87,6 +99,9 @@ fr_cron_crontab() {
 # Shop jobs (managed below)
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 SHELL=/bin/bash
+MAILTO=ops-team@shop.example.com,second-address@shop.example.com
+CRON_TZ=America/Argentina/ComodRivadavia
+DEPLOY_TOKEN=not-shown-anywhere
 # nightly backup of the shop database
 30 2 * * * /usr/local/bin/shop-backup.sh >> /var/log/shop-backup.log 2>&1 # shop-backup
 */15 * * * * curl -fsS https://health.internal/ping >/dev/null
@@ -101,6 +116,15 @@ SHELL=/bin/bash
 */5 11-13 * * * /usr/bin/run-parts /etc/cron.quarterly
 EOF_CRONTAB
 	return 0
+}
+
+fr_cron_days() { # the busy-hours map
+	local d
+	CAL_L=() CAL_C=() CAL_T=()
+	for d in "Sun 13" "Mon 14" "Tue 15" "Wed 16" "Thu 17" "Fri 18" "Sat 19"; do
+		CAL_L+=("$d") CAL_C+=(dgyrgggddyyrrrgggddddddg) CAL_T+=("0 1 2 4 1 1 1 0 0 3 3 5 6 4 1 1 1 0 0 0 0 0 0 1")
+	done
+	CAL_P=("3${US}03:00${US}Sun Mon${US}shop-backup, logrotate, certbot")
 }
 
 fr_s_add() { # file ln user sched cmd st kind
@@ -130,6 +154,7 @@ fr_w_add() {
 fr_cron_linux() {
 	fr_cron_reset
 	fr_cron_crontab
+	fr_cron_days
 
 	fr_s_add /etc/crontab 12 root "*/30 * * * *" "/usr/sbin/run-parts --report /etc/cron.hourly" "" line
 	fr_s_add /etc/cron.d/certbot 3 root "0 */12 * * *" "certbot -q renew" "" line
@@ -149,6 +174,10 @@ fr_cron_linux() {
 	fr_t_add cleanup.timer cleanup.service "2026-12-14 04:00:00" "16h left" \
 		"2026-12-13 04:00:00" user "*-*-* 04:00:00" active /home/dev/.config/systemd/user/cleanup.timer success enabled
 
+	fr_t_add "at 12" www-data "2026-12-14 09:00" "" "" at once active "" "" ""
+	fr_t_add "anacron cron.daily" "run-parts --report /etc/cron.daily" "2026-12-12" overdue "2026-12-11" anacron \
+		"every day, 5 min after start" active /etc/anacrontab "" ""
+
 	fr_w_add '\Shop\NightlyBackup' "12/14/2026 2:30:00 AM" Ready "12/13/2026 2:30:01 AM" 0 \
 		"DESKTOP-DEV\\dev" "C:\\tools\\shop-backup.cmd" "C:\\tools" "Nightly shop backup" Enabled \
 		"DESKTOP-DEV\\dev" Daily "12/1/2026" "Every day" Disabled 0 "Interactive only"
@@ -162,10 +191,10 @@ fr_cron_linux() {
 }
 
 frames_states() {
-	printf '%s\n' crontab system timers windows search noresults help settings \
+	printf '%s\n' crontab env system timers windows search noresults help settings \
 		pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
-	printf '%s\n' joboff jobcommented jobbad jobreboot jobwarn syspaused \
+	printf '%s\n' joboff jobcommented jobbad jobreboot jobwarn jobold otheruser envsecret timerat timeranacron syspaused \
 		sysscript sysexec sysbad sysnoread timerdis timeruser windis winsys \
 		noct ctdenied nowin end
 }
@@ -213,9 +242,10 @@ frames_apply() { # STATE
 	fr_cron_linux
 
 	case $st in
-	crontab | joboff | jobcommented | jobbad | jobreboot | jobwarn) SHEET=0 ;;
+	crontab | joboff | jobcommented | jobbad | jobreboot | jobwarn | jobold | env | envsecret) SHEET=0 ;;
+	otheruser) CT_USER=a-rather-long-account-name ;;
 	system | syspaused | sysscript | sysexec | sysbad | sysnoread) SHEET=1 ;;
-	timers | timerdis | timeruser) SHEET=2 ;;
+	timers | timerdis | timeruser | timerat | timeranacron) SHEET=2 ;;
 	windows | windis | winsys) SHEET=3 ;;
 	search)
 		SHEET=0
@@ -240,18 +270,21 @@ frames_apply() { # STATE
 	empty)
 		J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
 		J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=() J_REC=() J_RC=() J_RUN=() J_END=()
+		J_PRE=() J_OPT=() J_DUR=() J_STRIP=() J_MISS=() J_MAT=() J_OLDMISS=() J_SKIP=() J_TOOK=() J_TZ=()
 		CT_RAW=() CT_ENV=()
 		CT_STATE=ok
 		;;
 	noct)
 		J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
 		J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=() J_REC=() J_RC=() J_RUN=() J_END=()
+		J_PRE=() J_OPT=() J_DUR=() J_STRIP=() J_MISS=() J_MAT=() J_OLDMISS=() J_SKIP=() J_TOOK=() J_TZ=()
 		CT_RAW=() CT_ENV=()
 		CT_STATE=none
 		;;
 	ctdenied)
 		J_LN=() J_ST=() J_KIND=() J_SCHED=() J_CMD=() J_TAG=() J_DESC=() J_WORDS=()
 		J_NEXT=() J_FREQ=() J_WARN=() J_CODE=() J_LOG=() J_REC=() J_RC=() J_RUN=() J_END=()
+		J_PRE=() J_OPT=() J_DUR=() J_STRIP=() J_MISS=() J_MAT=() J_OLDMISS=() J_SKIP=() J_TOOK=() J_TZ=()
 		CT_RAW=() CT_ENV=()
 		CT_STATE=denied
 		CT_MSG="crontab: /var/spool/cron: Permission denied"
@@ -289,6 +322,11 @@ frames_apply() { # STATE
 
 	case $st in
 	joboff) fr_cron_pick 2 ;;
+	jobold) fr_cron_pick 1 ;;
+	env) fr_cron_pick $((ENV0 + 3)) ;;
+	envsecret) fr_cron_pick $((ENV0 + 4)) ;;
+	timerat) fr_cron_pick 4 ;;
+	timeranacron) fr_cron_pick 5 ;;
 	jobcommented) fr_cron_pick 3 ;;
 	jobbad) fr_cron_pick 5 ;;
 	jobreboot) fr_cron_pick 6 ;;

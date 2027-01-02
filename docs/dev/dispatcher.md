@@ -134,6 +134,8 @@ through to the plain list would exit 0. `check.sh` runs all of them. Two older
 forms differ and stay, since scripts use them: `logs` (1 = over the threshold,
 2 = bad search, 3 = no source) and `health` (same codes, its own metric names;
 it has its own checks, and asks backup, ssl, docker and cron for theirs).
+`net --check --notify` tells the channel only when a check changes between up and
+down, not on every failing run.
 
 **Action log.** `run_shown` and `quick` (`lib/tui.sh`) record what they ran
 through `act_log` into `actions.log` at the root: `time|tool|exit|command`,
@@ -283,7 +285,8 @@ with nothing installed there; it needs `sh`, `bash`, `tar`, `gzip` and `mktemp`.
   patterns as `TOOLBOX_PROD_NAMES`: `prod_set` compares them with the remote's own
   name and with the name used here.
 - **Tags:** `tag:NAME` in the host list stands for the hosts of `hosts.conf` with
-  that tag (`lib/fleet.sh`); `all` is every one. `TOOLBOX_RT_BATCH=1` (the fleet
+  that tag (`lib/fleet.sh`) and those with a `# tags:` comment in `~/.ssh/config`
+  (`fl_ssh`, read only; `hosts.conf` wins); `all` is every one of `hosts.conf`. `TOOLBOX_RT_BATCH=1` (the fleet
   tool) never lets `ssh` ask and keeps the codes 255 and 92 with `--check`.
 - **`--clean`** removes `app` and its temporary folders only. `RT_DATA` lists the
   data, the edited program files and the cron lines, and ends with `end`: without

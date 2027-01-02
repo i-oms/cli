@@ -9,7 +9,9 @@ Entry: `tools/vpn/run.sh` (`./cli.sh vpn`, or directly). Drawing number
 `VPN-024`, `group=network`. Manages **WireGuard** (`wg`, `wg-quick`;
 WireGuard for Windows' `wg.exe` / `wireguard.exe`) and **Tailscale**
 (`tailscale`) on Linux, macOS and Windows: tunnels, peers, configs and the
-system around them. Flags: `--list`/`-l` (plain tables of the four sheets;
+system around them. **OpenVPN** servers and **strongSwan** (`swanctl`) are read, not
+run: the services tool starts and stops them, and the one change here is revoking an
+OpenVPN client. Flags: `--list`/`-l` (plain tables of the four sheets;
 exit 0, also with nothing installed), `--help`/`-h` (header lines 5–20). No
 TTY → `--list`. Both work from a lone copy of the folder: `--list` calls
 no `lib/tui.sh` function, and the libraries it can use are guarded by `[[`-guarded one-liners for
@@ -18,11 +20,16 @@ can tell the tunnel, so the guards ask); Tailscale
 needs `UT_FLAT_AWK` from `lib/util.sh` and says "needs lib/util.sh"
 without it. Env: `VPN_WG_DIR` (config folder; default `/etc/wireguard`, on
 macOS the first of `/opt/homebrew/etc/wireguard`, `/usr/local/etc/wireguard`
-that exists), `VPN_FIXTURES=DIR` (replay recorded output; turns every
+that exists), `VPN_STALE` (15 minutes without a handshake), `VPN_EXPIRE_WARN`
+(7 days), `VPN_EASYRSA` (the easy-rsa folder, when it is not found by itself),
+`VPN_IP_URL` (who answers the leak test with the public address; default
+`https://api.ipify.org`), `VPN_FIXTURES=DIR` (replay recorded output; turns every
 change off).
 
 **Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `up` / `down
-TUNNEL`. A Tailscale login needs a terminal.
+TUNNEL`, `peer-on` / `peer-off PEER`, `expire PEER DATE`, `expire-run`, `auto-on` /
+`auto-off`, `lookup [PEER]`, `revoke CLIENT`, `leak-test` (exit 1 on a leak). A peer is
+named by its name, its key or `TUNNEL/NAME`. A Tailscale login needs a terminal.
 
 **Secrets (the rule this tool is built around).** A server's private key
 and every preshared key are never shown, logged, passed as an argument or
@@ -38,7 +45,10 @@ at the end of the action and in the EXIT trap) and hand it to `wg set` and
 the config writers by file path. The one exception: `i` prints the new
 peer's own client config once on the action screen (not through `page`,
 whose viewer keeps a copy until the tool exits), since it has to be handed over;
-saving it (0600, never over an existing file) or copying it is optional.
+saving it (0600, never over an existing file) or copying it is optional. The QR code
+(`vp_qr`, asked first with the warning that whoever photographs it has the key) gets
+the config through qrencode's stdin, is drawn by `run_tty` outside the frame, and the
+screen and its scrollback are cleared after Enter; nothing is stored.
 
 **Sources** (`scan_job`, one background job, one batch and one `wait`).
 Root-only data is read as root, through `sudo -n` when sudo is cached
@@ -69,6 +79,33 @@ the scan never prompts. In parallel: `wg show all dump` (`X|wg|ok` /
   case), config-only peers of down tunnels,
   the tailnet and its nodes, then the SYSTEM rows.
 
+More of the scan: `V/W/J` OpenVPN (`VP_OVPN_SH`: server configs, status file v1–v3,
+the easy-rsa `index.txt`, days left of the revocation list), `D/H` strongSwan
+(`swanctl --list-sas` / `--list-conns`), `w` what `tailscale serve` / funnel publish,
+`E` the expiry schedule, `T` traffic. `scan_traffic` keeps
+`state/traffic` (`key|first|last|rx|tx|day:bytes …`, 0600, under `ut_lock`): the growth
+of the counters since the last scan goes to the UTC day, a counter that went back counts
+from zero, 30 days are kept and a peer not seen for 90 is dropped. It only knows what a
+scan saw: between two scans the bytes go to the day of the second.
+
+**Comments the tool keeps in a config**, with the position rule of `# Name`:
+`# Expires = YYYY-MM-DD` (works until the end of that local day) and `# Since = DATE`
+(when the key was made; written by `i`, `N` and `K`). A peer that is **off** is its
+`[Peer]` block, header to last key line, behind `#~ `; the name above it stays. The edits
+(`VP_PEER_AWK`, run by `VP_EDIT_SH`) find the block in the file as it is now by public key
+and expected state, and change nothing when it is not there as it was read. A config with
+`SaveConfig = true` is refused, since wg-quick would write over it.
+
+**The expiry rule** (`VP_DUE_AWK`). A peer whose last day is over is switched off, with
+two exceptions: one that carries an SSH session at that moment stays until a later run,
+and the last peer that is on in a tunnel is never switched off (when all have expired,
+the one with the latest date stays). Neither is silent: each run says it in
+`.toolbox-expire.log` next to the configs and in syslog, and `--check` is critical while
+an expired peer is on. The schedule (`A`) is a root-owned `sh` script in the config
+folder, so it does not depend on this checkout, and one hourly line
+(`# cli-toolbox-vpn-expire`) in root's crontab; it is refused when somebody other than
+root can change the folder or the way to it. `expire-run` runs the same code once.
+
 **Sheets** (`1`–`4`): tunnels (dot green up, dim down, yellow for a
 tailnet that needs a login; aux `wireguard` / `tailscale`), peers (WireGuard:
 green handshake within 180 s, yellow older, dim never or tunnel down, the
@@ -86,6 +123,17 @@ folder is `/etc/wireguard`; a live interface without a config is deleted
 with `ip link delete` (Linux); Windows `wireguard.exe
 /installtunnelservice PATH` / `/uninstalltunnelservice NAME` (elevated
 only); Tailscale `tailscale up` / `down` (root on Linux). Down is confirmed
+· on a peer `t` switches it on or off: in the config, and live with `wg set … remove` /
+`wg addconf` · `X` end date (a date, a number of days or `never`) · `A` the hourly expiry
+check, on or off · `N` new tunnel (`do_new_tunnel`): name, address range (the next free
+one is offered; one that overlaps an existing route, address or config is refused), port,
+NAT or not; the config, NAT and forwarding lines are shown before the write (0600, never
+over an existing file), then the firewall tool opens the port and the tunnel can be
+started, over SSH with the `lib/undo.sh` timer · `R` looks the host name of an endpoint up
+again and sets the new address after asking (wg resolves only once) · `T` leak test:
+routes, IPv6 and DNS are read here; the public address is asked only after a question that
+names the service · `d` on an OpenVPN client revokes it: name typed, `easyrsa revoke` and
+`gen-crl`, and the server's copy of the list replaced
 · `x` Tailscale exit node: a numbered list of the nodes that offer one, `0`
 clears; on the peers sheet it picks the selected node; `tailscale set
 --exit-node=IP` · `i` new peer (configs with a `ListenPort`, not Windows):
@@ -104,7 +152,7 @@ MTU need `t`) · `v` masked view (sudo -v first when the file needs root) ·
 `chmod 600`, `mv`), `wg set IF private-key FILE` when up, the new public key
 shown and offered for the clipboard (a key file that cannot be read or
 is not base64 leaves the config untouched, exit 3) · `d` remove a WireGuard peer: from the
-config by `VP_DELPEER_AWK` (the block and the name comments right above
+config by `VP_PEER_AWK` (the block and the name comments right above
 it; other comments and blank lines stay)
 only when the config lists it, and live with `wg set IF peer KEY remove` ·
 `p` ping (`tailscale ping -c 3`, or `ping -c 3` / `-n 3` the peer's first
@@ -115,7 +163,7 @@ peers). Config writes are `vp_*` functions run through `run_shown`, which
 `cmd_label` prints in words (`append [Peer] “tablet” (AbCdEfGh…) to
 /etc/wireguard/wg0.conf`); every write goes through `w_root`.
 
-**Backups.** Before `i`, `e`, `K` and `d`: `cp -p` to
+**Backups.** Before `i`, `e`, `K`, `t`, `X` and `d`: `cp -p` to
 `.NAME.conf.bak-YYYYmmdd-HHMMSS` next to the config, the newest 5 kept
 (sorted by name: `cp -p` keeps the original's mtime, so `ls -t` cannot
 order them). Key material never leaves the config folder.
@@ -132,9 +180,22 @@ client, when the config cannot be read, and for tailscale always over SSH
 [Peer] blocks that hold the client changed, or the tunnel's keys or port while the
 session is on it (`own_part`). `d` wants the peer's name typed when its AllowedIPs hold
 the client; a full-tunnel peer when the session is on the tunnel and no other peer
-is more exact. Any exit-node change over SSH
+is more exact. Switching a peer off has the guard of `d`. Any exit-node change over SSH
 wants `tailscale` typed (routing can cut the session). Every change is off
 while `VPN_FIXTURES` is set.
+
+**Verification log (2027-01-02, VPN-1 to VPN-9).** Live in throwaway containers
+(Debian 12 as server, Alpine as client and IPsec peer; kernel WireGuard), by verb and
+through a scripted pty. Done, refused, `--dry-run` and `--read-only`: peer on / off, end
+date, expiry run and schedule, endpoint lookup, revoke, leak test (a stub server), new
+tunnel and new peer. Also: the name typed with a faked `SSH_CONNECTION`; the expiry rule
+with a real SSH session through the tunnel, with all peers expired and with one left,
+under dash and busybox ash; a tunnel started over SSH and undone by "no"; a config
+changed between scan and action; a sudo user and a user without rights; traffic totals
+across a tunnel restart. A search for the generated server and preshared keys found none
+in the screen logs, the action log, the state or temp folders; the QR code's terminal log
+holds the code but not the key as text. Fixtures under `bash:3.2`. `check-frames.sh
+--quick vpn` 1,506 frames on bash 5 and 3.2, `check-theme`, `check-keys` clean.
 
 **Verification log (2026-12-17, Windows 11 Git Bash bash 5.3 + Docker
 29.10.1 on a 6.6 WSL2 kernel with WireGuard built in).** `bash -n`,
@@ -185,8 +246,10 @@ paths) and Windows `wireguard.exe` beyond fixtures, a live tailnet (`x`,
 IPv6-only tunnels get no next free address in `i` (IPv4 only). Windows
 configs are encrypted by WireGuard for Windows: names only, no `i` / `e` /
 `K`, and no addresses for the SSH guard there. The macOS App Store
-WireGuard app (Network Extension) is invisible to `wg`. OpenVPN and IPsec
-are out of scope.
+WireGuard app (Network Extension) is invisible to `wg`. Tailscale's serve, funnel, routes
+and key expiry were read from hand-made output in the documented shape, never from a live
+tailnet. Nobody has scanned the QR code with a phone. `N`, `A` and peer on / off are not
+offered on Windows, whose configs are encrypted. With NAT, `N` covers IPv4 only.
 
 **List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
 from data the scan already holds. Address, peers, last handshake, endpoint and

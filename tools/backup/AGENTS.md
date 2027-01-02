@@ -8,10 +8,14 @@ file's working agreement, invariants, verification and pitfalls apply here.
 Entry: `tools/backup/run.sh` (`./cli.sh backup`, or directly). Drawing number
 `BAK-016`. Flags: `--list`/`-l`, `--run ID [-v]` (the runner the scheduler
 calls), `--verify ID [FILE]`, `--drill ID` (below), `--jobs FILE` / `--state DIR` (also
-`BACKUP_JOBS` / `BACKUP_STATE`), `--trust` (below), `--help`/`-h` (header lines 5–22). No TTY →
+`BACKUP_JOBS` / `BACKUP_STATE`), `--trust`, `--copy ID [NAME]`, `--fetch ID [NAME]`, `--ping ID`,
+`--report [--json]`, `--pitr ID` (all below), `--run ID --now` (ignores `window=`),
+`--help`/`-h` (header lines 5–27). No TTY →
 `--list`. `--list`, `--run`, `--verify` and `--drill` need neither a TTY nor
 `lib/tui.sh`: everything above the "The TUI" banner in `run.sh` is
-library-free (`bk_*`), so a lone copy of the folder and the scheduler both
+library-free (`bk_*`), as are `store.sh` (the options after field 8: encryption, copies,
+age classes, limits, telling) and `engine.sh` (restic / borg, volume and config jobs, the
+3-2-1 report, the point-in-time check), which `run.sh` sources; so a lone copy of the folder and the scheduler both
 work. `BACKUP_MIN_FREE_MB` (default 10) is the default free-space margin,
 `BACKUP_DRILL_MIN` (240) ends a drill that takes longer, `BACKUP_FULL_DAYS` (14) is when
 `--check` warns of a full destination.
@@ -20,14 +24,14 @@ Free space and mount points come from `ut_free` (`lib/util.sh`): a lone copy of 
 them, so there the free-space check and the "not mounted" refusal are left out.
 
 **Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `run JOB`,
-`verify JOB [SNAPSHOT]`, `drill JOB`: `bk_run` / `bk_verify` / `bk_drill`, as `--run` /
-`--verify` / `--drill`, but a dry run exits 0. `--jobs` / `--state` go before the verb.
+`verify JOB [SNAPSHOT]`, `drill JOB`, `copy JOB [SNAPSHOT]`, `fetch JOB [SNAPSHOT]`: as the flags
+of the same names, but a dry run exits 0. `--jobs` / `--state` go before the verb.
 
 **jobs.conf** (one job per line, `|`-separated, blank lines and `#`
 comments ignored, CR stripped; the tool writes a commented schema header
 when it creates the file): `id | type | source | destination | schedule |
-keep | excludes | options`. `id` = `[A-Za-z0-9][A-Za-z0-9._-]*` (≤ 40,
-unique); `type` = `folder|postgres|mysql|sqlite|redis`; `destination`
+keep | excludes | options [| key=value]…`. `id` = `[A-Za-z0-9][A-Za-z0-9._-]*` (≤ 40,
+unique); `type` = `folder|postgres|mysql|sqlite|redis|volume|config`; `destination`
 absolute (Windows `C:\x` / `C:/x` are normalized fork-free to `/c/x`);
 `schedule` = `manual`, 5 cron fields or `@hourly|@daily|@midnight|@weekly|
 @monthly|@yearly` (`@reboot` refused); `keep` = count, 0 = all; `excludes`
@@ -40,7 +44,32 @@ starts to run that did not before) and judged by `bk_drill_conf`: a value or a
 `drill*` / `mount*` key it does not know is the drill state "bad setting", never a bad
 job line. A bad line is kept and listed with its reason (coral), never
 dropped. Writes rewrite only the job's line, through a temp file + `mv`, and
-are refused when that line changed since it was read.
+are refused when that line changed since it was read. Before each write (and before `E`) the
+file is copied to `state/jobs-<ts>.bak` (0600, newest 10); its mode stays. Nothing else
+rewrites it, so an old file stays as it is until the user edits a job.
+
+**Options after field 8** (`bk_xcheck`, `bk_x`, `store.sh`). One `key=value` per field, any
+order. New options go here; the format itself needs no further change. Two readings:
+
+- *Field 8 stays lenient*, as before: a key nobody knows is ignored, but `--check` (warn), the
+  list and the detail pane name it (`bk_old_unknown`).
+- *Fields 9 and up are strict*: unknown, doubled, empty or unusable makes a bad line, so the
+  job does not run (exit 2, logged, `--check` crit). So does one of these names in field 8, and
+  a field 8 name here. A backup without its encryption is not the backup that was asked for.
+
+| Key | Value |
+| --- | --- |
+| `encrypt` | `age:FILE`, `age:age1…`, `gpg:FINGERPRINT` (40 / 64 hex), `gpg:FILE` (a public key), `pass:FILE` (0600) |
+| `identity` | age private key file (0600), only to check and restore here |
+| `copy`, `copy_keep`, `bwlimit` | `rsync:[user@]host:/folder` or `rclone:remote:folder`; count there; KB/s |
+| `keep_daily` … `keep_yearly` | age classes beside `keep` (the newest N), which must be 1 or more |
+| `engine`, `password` | `restic` or `borg`, folder jobs only; password file (0600) |
+| `notify`, `notify_when`, `ping` | channel of `lib/notify.sh`; `problem` or `always`; `yes` |
+| `timeout`, `window`, `outside` | minutes; `HH:MM-HH:MM`; `skip` or `wait` |
+| `nice`, `ionice` | 0-19; `idle` or `low` |
+| `image` | helper image of volume jobs |
+
+`bk_xtail` carries these through every rewrite of a line (schedule, form, ping).
 
 **Runner** (`bk_run`): path fix for cron/Task Scheduler (`/usr/local/bin`,
 `/opt/homebrew/bin`, `/usr/bin`, `/bin`, `/mingw64/bin` appended) → lock
@@ -52,11 +81,15 @@ Windows/macOS; the restore guard's `inside` uses it too) → free space (`df
 -kP` of the nearest existing folder ≥ last snapshot × 1.25, or ½ the
 source's `du -sk` the first time, + `min_free`; `bk_dest_ready`, which also makes
 the destination, after the mount check below) → `pre` hook → write
-`.<id>-<ts><ext>.part` → rename → manifest → retention (oldest beyond
+`.<id>-<ts><ext>.part` → rename → manifest → copy → retention (oldest beyond
 `keep`, only after success) → `post` hook → `state/<id>.last`
 (`rc|epoch|when|secs|kb|path|msg`, rc 0 ok / 10 warnings / else failed) +
 `state/backup.log` (`when|id|status|msg`). Exit 0 ok/warnings, 1 failed, 2
-unknown id or bad line, 3 already running, 4 not enough space. Snapshot
+unknown id or bad line, 3 already running, 4 not enough space, 5 outside its window. The
+manifest is renamed before the snapshot, so a snapshot never appears without one. A signal
+or the time limit ends in `bk_stop`: an unfinished snapshot goes; one that is complete stays and
+the run ends with warnings. `bk_sweep` clears what killed runs left (at the destination
+after a day). Snapshot
 names have one-second resolution; a clash waits for the next second.
 Folder: `tar -C parent -cf - [--exclude…] base | gzip -N` (GNU, bsdtar and
 busybox tar), tar rc 1 = warnings; then the archive is read back (`gzip -dc
@@ -69,6 +102,58 @@ busybox tar), tar rc 1 = warnings; then the archive is read back (`gzip -dc
 `bk_dk` (MSYS path conversion off); MySQL reads the password from the
 container's `MYSQL_ROOT_PASSWORD`/`MARIADB_*` env into `MYSQL_PWD`, never
 argv.
+
+**Encryption** (`bk_enc`, `bk_dec`). The stream is encrypted before it reaches the destination
+(`.age` / `.gpg` after the usual suffix). Public keys are enough to write, so a scheduled run
+holds no secret. `bk_enc_ready` tries it out first: no program, no key or a key file that
+others can change means no run. A second `tar` reads the archive through a pipe on its way,
+since it cannot be read back without the key. sqlite and redis need a plain copy for a moment:
+it lies in `state/.work.<id>` (0700), never at the destination; after SIGKILL or a power cut it
+stays there until the next run of the job. The manifest then has no source and no names.
+Without a private key, `verify` compares the checksum only (`sum` in `verify.list`, "checksum ok")
+and a drill is "not drilled". A drill and a test restore write plain files. Scheduled checks
+take only age keys without a passphrase; the restore screen may ask (`CR_ASK`).
+
+**Copies** (`co_*`). Order of a run: snapshot, check (age classes), copy, retention, `post`. Upload
+as `.<name>.part`, compared there (`cksum` over ssh; rclone: a hash the storage keeps, else read
+back), then renamed, manifest first. `state/<id>.remote` lists what arrived; retention there
+touches only these names, and only for the same target. `state/<id>.up` names a broken upload, which
+the next one removes. A name that is there with other content is left alone. A failed copy gives
+warnings (rc 10) and no ping; nothing is removed there. `--fetch` brings one back and checks it. ssh runs
+with `BatchMode`; host keys and rclone remotes are the user's to set up. No `:` starts an
+rclone path and no `,` is in it (connection strings can name commands).
+
+**Age classes** (`BK_KEEP_AWK`, `bk_plan_of`). Each class counts periods with a good snapshot, newest
+first, and keeps the newest of each; `keep` counts the newest good ones. Good = the last check
+was `ok` or `sum` and it is not in `state/<id>.small`. Unchecked, damaged, too small and
+future-dated ones fill no slot, are never removed and are shown as such (`c` previews every
+snapshot with its reason). Nothing goes unless a good one stays. Days are those in the
+name. Without classes `keep` works as before, except: when every kept one was found damaged,
+the newest good one stays too. borg counts classes after `keep`, so it may keep more.
+
+**Engines** (`en_*`). A repository of restic or borg 1.x in the destination (local only), made
+on the first run and only in an empty folder; a lost one is never made anew when
+`state/<id>.snaps` is filled. Tag `toolbox-<id>` + host, or archives `<id>@<host>-<ts>`;
+`forget` / `prune` look at these only, after `check`, and not after an
+incomplete or far smaller run. Snapshots stand in the lists as `restic:/<id>-<ts>.<short id>`, which is no path.
+Single ones cannot be deleted here. Verify reads all data; a drill counts files.
+
+**volume / config** jobs. Volume: `tar` in a helper container (`--network none`, read-only,
+image pinned by digest, pulled when missing; `image=` names another); restore only into a new
+volume, or a folder. Containers that write meanwhile are not stopped. Config: the folder plus
+`toolbox-config/` (packages, crontabs, enabled units, `toolbox export`); 0600; needs GNU tar or
+bsdtar, busybox cannot join two folders and the run is refused.
+
+**Limits and telling.** `timeout=` is a watchdog in the run (`bk_limit_on`, needs
+`lib/util.sh`). `window=` outside: `skip` (exit 5) or `wait`. `nice` / `ionice` that the system cannot do (Git Bash: both;
+macOS: ionice) are logged and the backup runs. `bk_tell` uses `nt_send`; the ping address is in
+`state/<id>.ping`, a 0600 curl config file, and is called only after a run without a
+serious warning. Both run in `( )` from a trap: bash 5.2 gives a bare `return` the
+wrong status there.
+
+**`--report` (`W`)**: per source the copies, places (mount points and targets), off-site, newest good
+check. rclone aliases are "unknown". **`--pitr` (`H`)**, read only: Postgres `wal_level`, archiving and its
+last result; MySQL binary log and its age against the last dump. Exit 0, 1 (problem), 5 (cannot ask).
 
 **Restore drills** (`bk_drill`, `dr_*`). The newest snapshot is restored into a scratch copy,
 looked at and removed. Three results: `ok`; `bad` (it does not restore); `skip` = "not
@@ -147,7 +232,8 @@ are not in it. Full = a run would fail the free-space check.
 without its hook), and `--check`, the list and the detail pane say so. A list of what may run, so that a
 line the two parsers read differently is blocked, not run. `--trust` or `T` shows the jobs, asks and removes
 it, unless the jobs or the marker changed meanwhile. Hooks written by hand need no
-confirmation without an import. A `drill_query` counts as one (`bk_blocked_sql`; its marker
+confirmation without an import. `copy=` and `encrypt=` count as hooks too (marker lines
+`copy=…`, `encrypt=…`): they say where data goes and who can read it. A `drill_query` counts as one (`bk_blocked_sql`; its marker
 line is `drill_query=…`), but it stops only the drill, not the backup.
 
 **Manifest** (`<snapshot>.manifest`): `# cli-toolbox backup manifest v1`,
@@ -157,7 +243,7 @@ line is `drill_query=…`), but it stops only the drill, not the backup.
 tar listing with the count compared; `pg_restore -l` locally or in the
 container, else the `PGDMP` header; `-- Dump completed` tail; sqlite
 `integrity_check`; `REDIS` magic; rsync = every manifest path exists).
-Results append to `state/verify.list` (`name|ok|bad|epoch|msg`, last wins).
+Results append to `state/verify.list` (`name|ok, sum or bad|epoch|msg`, last wins).
 
 **Schedules.** `lib/sched.sh`'s cron evaluator (the cron tool's, Vixie
 rules: a day-of-month or weekday field that starts with `*` — also `*/N` —
@@ -233,6 +319,17 @@ database (refused); real `crond` with a due drill; tmpfs unmounted before, durin
 a drill and during a run; a hook that mounts. Git Bash: folder jobs and a missing drive. Not
 verified: macOS, a real full disk, NFS / SMB, timescaledb or citus servers, and the
 forecast against real weeks (synthetic history only).
+
+Verified (2027-01-02), options after field 8, in containers (Alpine bash 5.2 and `bash:3.2`,
+Debian, docker:29-dind): an old file gives the same output, names and jobs.conf as the version
+before; mixed and new files; unknown, doubled, misplaced and unusable options refused. age, gpg, passphrase: run, verify,
+drill, damage, encrypter that dies, Ctrl-C / TERM at many moments, KILL, no plain text left
+at the destination. Copies: rsync to a second container over ssh, rclone local
+backend: broken, changed and foreign files, retention. Age classes: 93,000 generated names
+against a second implementation. restic 0.18 and borg 1.4: retention, wrong password, damage, lost repository,
+foreign host. Volumes, config set, postgres 18, MariaDB 11.8. Git Bash: folder job with a
+passphrase. Not verified: macOS, real cloud storage, ssh that drops for minutes, `ionice`
+effect, multi-GB uploads, age on Windows.
 
 **List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
 from data the scan already holds. JOBS: last and next run, snapshots kept /

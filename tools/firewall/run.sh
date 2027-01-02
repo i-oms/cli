@@ -2,11 +2,11 @@
 # ============================================================================
 #  FIREWALL MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
 #  ufw, firewalld, nftables, iptables, the macOS and the Windows firewall.
-#  Sheets 01 status  02 rules  03 exposure (listening × rules)  04 presets
-#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–4  a sheet
+#  Sheets 01 status 02 rules 03 exposure 04 presets 05 sets 06 forwards
+#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–6  a sheet
 #         Enter  set (status) · view (rules) · allow/deny (exposure) · apply
 #         i add a rule (presets: new preset)  e edit  d delete  t on/off
-#         v raw rules  L the log  B back up  U restore a backup
+#         v raw rules  L the log  B back up  U restore  E rules as a script
 #         X switch backend  S rescan as root  p every rule (not just inbound)
 #         K / J move a rule up / down where the order decides
 #         r refresh  / find  ? help  s settings
@@ -15,9 +15,9 @@
 #         back; risky changes roll back on their own unless you keep them
 #  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
 #         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
+#         --export  the rules as a script of the backend, on stdout
 #  Env    FW_BACKEND=ufw|firewalld|nft|iptables|macos|netsh  FW_ROLLBACK=60
-#  Needs  root (Linux, macOS) or an elevated Git Bash; lib/ports.sh: exposure
-#  Config settings.conf, presets.conf, backups/, state/ next to this script
+#  Needs  root (Linux, macOS) or an elevated Git Bash; files next to this script
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || {
@@ -70,9 +70,9 @@ TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- State ------------------------------------------------------------------
-SHEETS=4 # 0 status  1 rules  2 exposure  3 presets
+SHEETS=6 # 0 status  1 rules  2 exposure  3 presets  4 sets  5 forwards
 SHEET=0
-SEL_MEM=(0 0 0 0)
+SEL_MEM=(0 0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -85,9 +85,9 @@ TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Firewall Manager"
 SUBTITLE="rules, exposure, presets, lockout guard"
-SHEET_FULL=(STATUS RULES EXPOSURE PRESETS)
-SHEET_ABBR=(STAT RULE EXPO PRST)
-SHEET_COUNTED=(0 1 1 1)
+SHEET_FULL=(STATUS RULES EXPOSURE PRESETS SETS FORWARDS)
+SHEET_ABBR=(STAT RULE EXPO PRST SETS FWD)
+SHEET_COUNTED=(0 1 1 1 1 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -132,7 +132,7 @@ JOB="" # scan | act
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
-CNT=("" 0 0 0)
+CNT=("" 0 0 0 0 0)
 SHOW_ALL=0 # p: every rule (outbound, disabled, non-input chains)
 HAVE_PT=0  # lib/ports.sh present: exposure works
 ROLLBACK=${FW_ROLLBACK:-60}
@@ -150,7 +150,8 @@ T_KEY=() T_LBL=() T_VAL=() T_CODE=() T_HINT=()
 U_ID=() U_ACT=() U_DIR=() U_PROTO=() U_PORTS=() U_SRC=() U_IF=() U_CMT=()
 U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=()
 U_PROG=() U_SVC=() # Windows: the rule only covers this program / service ("" = any)
-U_UNK=()           # 1 = the rule has conditions nobody here can judge, 2 = only a source port, 3 = a rate limit
+U_UNK=()           # 1 = the rule has conditions nobody here can judge, 2 = only a source port, 3 = a rate limit, 4 = only a set
+U_TILL=()          # a timed rule: "on 2027-01-02 14:30" | "over …" ("" = it has no end)
 U_JMP=()           # where a rule without a verdict goes: a chain, "=chain" (goto), "<" (return), "?" (nobody can tell)
 U_CNT=()           # packets the rule has counted ("" = it has no counter)
 U_SHD=()           # an earlier rule that surely takes everything this one is for ("" = none)
@@ -169,6 +170,14 @@ GAP6=0                                                      # 1 = IPv6 lets in w
 EV_PROC="" EV_SVCS="" # the listening program (lower case) a Windows evaluation is for
 # Exposure rows
 E_PORT=() E_PROTO=() E_NAME=() E_VERD=() E_CODE=() E_RULE=() E_LI=() E_WHY=() E_DK=()
+# Address sets: where it lives ("inet filter office", or the name), name, 4 | 6, type, entries,
+# flags (net timeout ro), references the kernel counts, 1 | 0 | "" this session's address is in it, comment
+SE_KEY=() SE_NAME=() SE_FAM=() SE_KIND=() SE_N=() SE_FLAG=() SE_REF=() SE_IN=() SE_CMT=()
+# Forwards: id, forward | masquerade | snat | sysctl, 4 | 6 | "", protocol, ports, where to, interface,
+# 1 = it can be deleted here, comment, raw text
+NA_ID=() NA_KIND=() NA_FAM=() NA_PROTO=() NA_PORTS=() NA_TO=() NA_IF=() NA_OWN=() NA_CMT=() NA_RAW=()
+IPF4="" IPF6="" # net.ipv4.ip_forward and its IPv6 twin ("" = not known)
+POL_FWD="" POL_FWD6="" # iptables: the forward policies
 # Presets: name | description | rules ("act proto ports [from src]" ;-separated)
 PR_NAME=() PR_DESC=() PR_RULES=() PR_OWN=() PR_HAVE=() PR_TOT=()
 # Backups of this backend (newest first)
@@ -270,7 +279,7 @@ trim_to() {                                                    # var text : lead
 	_t=${_t%"${_t##*[![:space:]]}"}
 	printf -v "$1" '%s' "$_t"
 }
-shq() { SQ="'${1//\'/\'\\\'\'}'"; } # text -> SQ, single-quoted for sh
+shq() { SQ=\'${1//\'/\'\\\'\'}\'; } # text -> SQ, single-quoted for sh
 
 findx() { # name -> FX, its path (PATH, then sbin dirs root uses); 1 when missing
 	FX=""
@@ -365,6 +374,7 @@ detect_bins() { # -> BINS, AVAIL
 		findx ip6tables-restore && BINS+=" ip6tables-restore=$FX"
 	fi
 	findx systemctl && BINS+=" systemctl=$FX"
+	findx ipset && BINS+=" ipset=$FX"
 	findx netfilter-persistent && BINS+=" netfilter-persistent=$FX"
 	AVAIL=${AVAIL# }
 	BINS=${BINS# }
@@ -413,7 +423,21 @@ sshd_ports() { # -> P| line from sshd_config (+ its .d drop-ins)
 	printf 'P|%s\n' "${ports# }"
 }
 
-emit_u() { # id act dir proto ports src if comment en v6 group catch main profiles raw program service unknown jump packets
+# A timed rule carries its end twice: as a condition the kernel checks by itself (nft
+# "meta time <", iptables --datestop; an absolute time, so a restart or the end of this
+# tool change nothing) and as "timed-EPOCH" in its comment, which is what is read here.
+till_of() { # comment, raw text -> TILL "on …" | "over …" | "" ; TCMT, the comment without the mark
+	local e d=""
+	TILL="" TCMT=$1
+	[[ $1 =~ ^timed-([0-9]{9,11})(\ (.*))?$ ]] || return 0
+	case $2 in *"meta time "* | *--datestop*) ;; *) return 0 ;; esac
+	e=${BASH_REMATCH[1]} TCMT=${BASH_REMATCH[3]}
+	d=$(date -d "@$e" '+%Y-%m-%d %H:%M' 2>/dev/null)
+	TILL="on ${d:-@$e}"
+	(($(date +%s) < e)) || TILL="over ${d:-@$e}"
+}
+
+emit_u() { # id act dir proto ports src if comment en v6 group catch main profiles raw program service unknown jump packets until
 	local a=("$@") i
 	for ((i = 0; i < ${#a[@]}; i++)); do a[i]=${a[i]//|/!}; done
 	printf 'U'
@@ -651,6 +675,9 @@ scan_ufw() {
 	done </etc/default/ufw
 	[[ -n $lg ]] || lg="off"
 	printf 'S|%s|%s|%s|%s|\n' "${st:-unknown}" "$din" "$dout" "$lg"
+	[[ $st != on ]] || ufw_timed
+	scan_nat4
+	bin_of ufw
 	# Rules from "show added": works while inactive, in the user's order.
 	out=$("${PRE[@]}" "$BN" show added 2>&1)
 	ufw_list "$("${PRE[@]}" cat /etc/ufw/user.rules 2>/dev/null)"
@@ -706,13 +733,15 @@ scan_ufw() {
 NO_VERDICT="LOG NFLOG ULOG AUDIT TRACE MARK CONNMARK SECMARK CONNSECMARK SET CT NOTRACK TCPMSS CHECKSUM DSCP TOS TTL HL"
 
 nft_rule() { # rule text (no handle) chain-key hook -> one U line
-	local r=$1 key=$2 hook=$3 proto=any ports="" src="" ifc="" cmt="" act=other ct=0 catch=0 w v6=0 dir jmp="" cat=0
+	local r=$1 key=$2 hook=$3 proto=any ports="" src="" ifc="" cmt="" act=other ct=0 catch=0 w v6=0 dir jmp="" cat=0 TILL="" TCMT
 	local -a t
 	case $hook in input) dir=in ;; output) dir=out ;; forward) dir=fwd ;; prerouting | postrouting) dir=nat ;; *) dir=jump ;; esac
 	if [[ $r == *'comment "'* ]]; then
 		cmt=${r#*comment \"}
 		cmt=${cmt%%\"*}
 		r=${r%%comment \"*}
+		till_of "$cmt" "$r"
+		cmt=$TCMT
 	fi
 	if [[ $r == *'log prefix "'* ]]; then # its text is no condition
 		w=${r#*log prefix \"}
@@ -747,7 +776,7 @@ nft_rule() { # rule text (no handle) chain-key hook -> one U line
 			sport)
 				i=$((i + 2))
 				[[ ${t[$i]:-} == "!=" ]] && i=$((i + 1))
-				((unk)) || unk=2
+				case $unk in 0) unk=2 ;; 4) unk=1 ;; esac
 				;;
 			*) unk=1 ;;
 			esac
@@ -764,6 +793,7 @@ nft_rule() { # rule text (no handle) chain-key hook -> one U line
 		icmp | icmpv6 | igmp | sctp | dccp | udplite | esp | ah) proto=$w unk=1 ;; # never TCP or UDP
 		ip | ip6)
 			[[ $w == ip6 ]] && v6=1
+			[[ -z $src ]] || unk=1
 			if [[ ${t[$((i + 1))]:-} == saddr ]]; then
 				src=${t[$((i + 2))]:-}
 				i=$((i + 2))
@@ -771,7 +801,9 @@ nft_rule() { # rule text (no handle) chain-key hook -> one U line
 					i=$((i + 1))
 					src="!${t[$i]:-}"
 				fi
-				[[ $src == *[!0-9A-Fa-f.:/,]* ]] && unk=1
+				if [[ ${src#!} =~ ^@[A-Za-z0-9_./-]+$ ]]; then
+					((unk)) || unk=4
+				elif [[ $src == *[!0-9A-Fa-f.:/,]* ]]; then unk=1; fi
 			else unk=1; fi
 			;;
 		iif | iifname | oif | oifname)
@@ -839,6 +871,7 @@ nft_rule() { # rule text (no handle) chain-key hook -> one U line
 			;;
 		queue) jmp="?" ;;
 		*limitrateover* | *ctcountover*) lim=1 ;; # "add @set { ip saddr limit rate over … }"
+		time) if [[ -n $TILL && ${t[$((i + 1))]:-} == "<" ]]; then i=$((i + 3)); else unk=1; fi ;;
 		meta | burst | packets | bytes | [0-9]*) ;;
 		*) unk=1 ;;
 		esac
@@ -860,13 +893,85 @@ nft_rule() { # rule text (no handle) chain-key hook -> one U line
 	((ct)) && cmt=${cmt:-connection state}
 	local main=0
 	[[ $dir == in ]] && main=1
-	emit_u "$key $HANDLE" "$AN" "$dir" "$proto" "${ports//:/-}" "${src:-any}" "$ifc" "$cmt" 1 "$v6" "$key" "$catch" "$main" "" "$1" "" "" "$unk" "$jmp"
+	emit_u "$key $HANDLE" "$AN" "$dir" "$proto" "${ports//:/-}" "${src:-any}" "$ifc" "$cmt" 1 "$v6" "$key" "$catch" "$main" "" "$1" "" "" "$unk" "$jmp" "" "$TILL"
+}
+
+nat_row() { # id kind fam proto ports to interface own comment raw
+	local a=("$@") i
+	for ((i = 0; i < ${#a[@]}; i++)); do a[i]=${a[i]//|/!}; done
+	printf 'F'
+	printf '|%s' "${a[@]}"
+	printf '\n'
+}
+
+nft_nat() { # rule text, chain key : a forward or an address change -> F line
+	local r=$1 key=$2 cmt="" p="" po="" to="" ifc="" fam="" kind="" own=1
+	if [[ $r == *'comment "'* ]]; then
+		cmt=${r#*comment \"}
+		cmt=${cmt%%\"*}
+		r=${r%%comment \"*}
+	fi
+	r=" $r "
+	r=${r/ ct status dnat / } # a condition, not what it does
+	case $r in
+	*" dnat "*) kind=forward to=${r#* dnat } ;;
+	*" redirect "*) kind=forward to=${r#* redirect } ;;
+	*" masquerade "*)
+		kind=masquerade
+		[[ $r != *" daddr "* ]] || to=${r#* daddr }
+		;;
+	*" snat "*) kind=snat to=${r#* snat } ;;
+	*) return 0 ;;
+	esac
+	case $to in "ip to "*) fam=4 ;; "ip6 to "*) fam=6 ;; esac
+	to=${to#ip }
+	to=${to#ip6 }
+	to=${to#to }
+	to=${to%% *}
+	case "$key$r" in "ip "* | *" ip daddr "* | *" ip saddr "* | *" nfproto ipv4 "*) fam=4 ;; "ip6 "* | *" ip6 daddr "* | *" ip6 saddr "* | *" nfproto ipv6 "*) fam=6 ;; esac
+	case $key in "ip nat "[A-Z]* | "ip6 nat "[A-Z]*) own=0 ;; esac # made with iptables
+	case $r in *" tcp dport "*) p=tcp ;; *" udp dport "*) p=udp ;; *" th dport "*) p=any ;; esac
+	if [[ $r == *" dport "* ]]; then
+		po=${r#* dport }
+		if [[ $po == "{"* ]]; then
+			po=${po#\{}
+			po=${po%%\}*}
+			po=${po// /}
+		else po=${po%% *}; fi
+	fi
+	[[ $r =~ \ [io]if(name)?\ \"?([^\"\ ]+) ]] && ifc=${BASH_REMATCH[2]}
+	nat_row "$key $HANDLE" "$kind" "$fam" "$p" "$po" "$to" "$ifc" "$own" "$cmt" "$1"
+}
+
+SET_COUNT='/elements = \{/ { on = 1; sub(/.*elements = \{/, "") } on { e = sub(/\}.*/, ""); k = split($0, a, ","); for (i = 1; i <= k; i++) if (a[i] ~ /[^ \t]/) n++; if (e) on = 0 } END { print n + 0 }'
+
+nft_set_row() { # family table name type flags comment -> Y line
+	local f=$1 t=$2 n=$3 ty=$4 fl=$5 cmt=$6 fam="" x="" c="" in=""
+	[[ $n != cli_rate* ]] || return 0
+	case $ty in ipv4_addr) fam=4 ;; ipv6_addr) fam=6 ;; *) x=ro ;; esac
+	case $fl in *interval*) x+=" net" ;; esac
+	case $fl in *timeout*) x+=" timeout" ;; esac
+	case $fl in *dynamic* | *constant*) x+=" ro" ;; esac
+	c=$("${PRE[@]}" "$BN" list set "$f" "$t" "$n" 2>/dev/null | awk "$SET_COUNT")
+	if set_mine "$fam"; then
+		in=0
+		"${PRE[@]}" "$BN" get element "$f" "$t" "$n" "{ $SMA }" >/dev/null 2>&1 && in=1
+	fi
+	printf 'Y|%s|%s|%s|%s|%s|%s||%s|%s\n' "$f $t $n" "$n" "$fam" "$ty" "$c" "${x# }" "$in" "${cmt//|/!}"
+}
+
+set_mine() { # 4|6 : 0 when this session's address is of that version -> SMA
+	SMA=${NT_SSH_FROM#::ffff:}
+	SMA=${SMA%%%*}
+	[[ -n $SMA && $SMA != *[!0-9A-Fa-f.:]* ]] || return 1
+	if [[ $SMA == *:* ]]; then [[ $1 == 6 ]]; else [[ $1 == 4 ]]; fi
 }
 
 scan_nft() {
 	local out rc line fam="" tab="" ch="" hook="" pol="" key="" t
 	bin_of nft
-	out=$("${PRE[@]}" "$BN" -a list ruleset 2>&1)
+	# -t leaves the contents of the sets out: a list of a country has thousands.
+	out=$("${PRE[@]}" "$BN" -a -t list ruleset 2>&1) || out=$("${PRE[@]}" "$BN" -a list ruleset 2>&1)
 	rc=$?
 	if ((rc != 0)); then
 		printf 'S|unknown||||\n'
@@ -876,15 +981,25 @@ scan_nft() {
 		esac
 		return 0
 	fi
-	local -a hk=() hp=() hc=()
-	local first_in="" first_out="" in_pol="" any_in=0 obj=0 dorm=0 DK_SEEN=0
+	local sn="" sty="" sfl="" scm=""
+	local first_in="" first_out="" in_pol="" out_pol=accept any_in=0 obj=0 dorm=0 DK_SEEN=0
 	findx docker || [[ -S /var/run/docker.sock ]] && findx iptables && DK_SEEN=1
 	while IFS= read -r line; do
 		line=${line%$'\r'}
 		trim_to t "$line"
 		if [[ -n $tab && -z $ch && $t == *"{"* && $t != *"}"* && $t != "chain "* && $t != "table "* ]]; then
 			obj=1 # a set, a map …: its "}" does not close the table
+			sn="" sty="" sfl="" scm=""
+			[[ $t != "set "* ]] || { sn=${t#set } sn=${sn%% *}; }
 			continue
+		fi
+		if ((obj)) && [[ -n $sn ]]; then
+			case $t in
+			"type "* | "typeof "*) sty=${t#type } ;;
+			"flags "*) sfl=${t#flags } ;;
+			"comment "*) scm=${t#comment \"} scm=${scm%\"} ;;
+			"}"*) nft_set_row "$fam" "$tab" "$sn" "$sty" "$sfl" "$scm" ;;
+			esac
 		fi
 		case $t in
 		"table "*)
@@ -916,7 +1031,7 @@ scan_nft() {
 					in_pol=$pol
 				fi
 			fi
-			[[ $t == output && -z $first_out ]] && first_out=$key
+			[[ $t == output && -z $first_out ]] && first_out=$key out_pol=$pol
 			;;
 		*"# handle "*)
 			[[ -n $ch ]] || continue
@@ -927,15 +1042,18 @@ scan_nft() {
 			[[ $tab != docker-bridges ]] || continue # Docker's own, and it writes them anew
 			[[ $key == "ip filter DOCKER-USER" || $key == "ip6 filter DOCKER-USER" ]] && ((DK_SEEN)) && continue # scan_docker reads them
 			nft_rule "$t" "$key" "${hook:-}"
+			[[ $hook != prerouting && $hook != postrouting && $hook != output ]] || nft_nat "$t" "$key"
 			;;
 		"}"*) if ((obj)); then obj=0; elif [[ -n $ch ]]; then ch=""; else tab=""; fi ;;
 		esac
 	done <<<"$out"
+	act_norm "$out_pol"
+	out_pol=$AN
 	act_norm "$in_pol"
 	local on=on
 	((any_in)) || on=off
 	[[ -n $in_pol ]] || AN=""
-	printf 'S|%s|%s|%s|%s|%s\n' "$on" "$AN" "" "log rules" "$first_in"
+	printf 'S|%s|%s|%s|%s|%s\n' "$on" "$AN" "$out_pol" "log rules" "$first_in"
 	printf 'T|target|New rules go to|%s|d|the first input chain (inet preferred)\n' "${first_in:-(none — one will be created)}"
 	[[ -n $first_out ]] && printf 'T|targetout|New out rules go to|%s|d|\n' "$first_out"
 	local persist="not saved"
@@ -945,7 +1063,7 @@ scan_nft() {
 
 IPT_CNT='^(.*) -c ([0-9]+) ([0-9]+)( -[jg] .*)?$'
 ipt_one() { # 4|6 output-of-S
-	local fam=$1 out=$2 hit du line ch n act proto ports src ifc cmt catch main dir unk lim ct neg i w jmp names=" "
+	local TILL TCMT fam=$1 out=$2 hit du line ch n act proto ports src ifc cmt catch main dir unk lim ct neg i w jmp names=" "
 	local -a t
 	local cnt_in=0 cnt_out=0 cnt_fwd=0
 	local -a chains=() counts=()
@@ -986,7 +1104,7 @@ ipt_one() { # 4|6 output-of-S
 			chains+=("$ch")
 			counts+=(1)
 		fi
-		act=other proto=any ports="" src=any ifc="" cmt="" catch=0 unk=0 lim=0 ct=0 neg="" jmp=""
+		act=other proto=any ports="" src=any ifc="" cmt="" catch=0 unk=0 lim=0 ct=0 neg="" jmp="" TILL=""
 		for ((i = 2; i < ${#t[@]}; i++)); do
 			w=${t[$((i + 1))]:-}
 			case ${t[$i]} in
@@ -1011,6 +1129,17 @@ ipt_one() { # 4|6 output-of-S
 			-s) src=$neg$w; [[ -z $neg ]] || unk=1 ;;
 			-i | -o) ifc=$neg$w ;;
 			--comment) cmt=$w ;;
+			--datestop)
+				i=$((i + 1))
+				[[ " ${t[*]} " == *" timed-"* && -z $neg ]] || unk=1
+				continue
+				;;
+			--match-set)
+				[[ ${t[$((i + 2))]:-} == src && $src == any ]] || unk=1
+				src=$neg@$w
+				((unk)) || unk=4
+				i=$((i + 1))
+				;;
 			--ctstate | --state) # ct: 1 = a new connection never matches, 2 = it does
 				[[ ",$w," == *,NEW,* ]] && w=new || { ((du)) && [[ ",$w," == *,DNAT,* ]] && w=dnat; } || w=""
 				[[ $neg$w != dnat ]] || { # a published port, which is what this chain is about
@@ -1024,7 +1153,7 @@ ipt_one() { # 4|6 output-of-S
 			--dst-type) [[ $neg$w == LOCAL ]] || unk=1 ;; # LOCAL: this machine, so always here
 			-m) case $w in socket | rpfilter | eui64 | cpu | u32 | bpf) unk=1 ;; esac ;; # some of them need no option
 			--limit | --limit-burst | --hitcount | --hashlimit-above | --hashlimit-upto | --connlimit-above) lim=1 ;;
-			--sport | --sports) ((unk)) || unk=2 ;;
+			--sport | --sports) case $unk in 0) unk=2 ;; 4) unk=1 ;; esac ;;
 			-j | -g)
 				act=$w
 				if [[ $names == *" $w "* ]]; then
@@ -1043,6 +1172,11 @@ ipt_one() { # 4|6 output-of-S
 			neg=""
 			i=$((i + 1))
 		done
+		[[ $cmt != timed-* ]] || {
+			till_of "$cmt" "$line"
+			cmt=$TCMT
+			[[ -n $TILL ]] || unk=1
+		}
 		act_norm "$act"
 		if ((du)) && [[ $act == RETURN ]]; then AN=allow jmp=""; fi # back to Docker, which lets it in
 		[[ $jmp == DOCKER-USER && $ch != FORWARD ]] && jmp="?"
@@ -1054,8 +1188,98 @@ ipt_one() { # 4|6 output-of-S
 		((du)) && [[ $act == RETURN && $proto$ports$ifc == any && $src == any ]] && ((!unk && !ct)) && catch=1
 		case $ch in DOCKER-USER) dir=docker main=0 ;; INPUT) dir=in main=1 ;; OUTPUT) dir=out main=0 ;; FORWARD) dir=fwd main=0 ;; *) dir=jump main=0 ;; esac
 		b01 [ "$fam" = 6 ]
-		emit_u "$fam $ch $n" "$AN" "$dir" "$proto" "${ports//:/-}" "$src" "$ifc" "$cmt" 1 "$B01" \
-			"$ch" "$catch" "$main" "" "$line" "" "" "$unk" "$jmp" "$hit"
+		n="$fam $ch $n"
+		if [[ $BKC == ufw && $ch == ufw*-user-* ]]; then # a timed rule, in front of ufw's own; 4: for IPv4 only
+			n="t:$fam ${line#-A }" dir=out main=0
+			[[ $ch != *-input ]] || dir=in main=1
+			((B01)) || B01=4
+			ch=user
+		fi
+		emit_u "$n" "$AN" "$dir" "$proto" "${ports//:/-}" "$src" "$ifc" "$cmt" 1 "$B01" \
+			"$ch" "$catch" "$main" "" "$line" "" "" "$unk" "$jmp" "$hit" "$TILL"
+	done <<<"$out"
+}
+
+ufw_timed() { # the timed rules: they stand in the kernel only, ufw does not know them
+	local b out l mine
+	for b in iptables:4:ufw ip6tables:6:ufw6; do
+		bin_of "${b%%:*}" || continue
+		mine=""
+		out=$("${PRE[@]}" "$BN" -v -S 2>/dev/null) || continue
+		while IFS= read -r l; do
+			[[ $l == "-A ${b##*:}-user-"*put\ *--datestop*timed-* ]] && mine+=$l$'\n'
+		done <<<"$out"
+		b=${b#*:}
+		[[ -z $mine ]] || ipt_one "${b%:*}" "$mine"
+	done
+}
+
+ipt_nat() { # 4|6 output of -t nat -S -> F lines: forwards and address changes (the chains of Docker & co. are theirs)
+	local fam=$1 line ch p po to ifc cmt kind i own w
+	while IFS= read -r line; do
+		case $line in "-A PREROUTING "* | "-A POSTROUTING "* | "-A OUTPUT "*) ;; *) continue ;; esac
+		split_words "$line"
+		ch=${WORDS[1]} p="" po="" to="" ifc="" cmt="" kind="" own=1
+		for ((i = 2; i < ${#WORDS[@]}; i++)); do
+			w=${WORDS[$((i + 1))]:-}
+			case ${WORDS[$i]} in
+			-p) p=$w ;;
+			--dport | --dports) po=$w ;;
+			-i | -o)
+				ifc=$w
+				[[ ${WORDS[$((i - 1))]} != "!" ]] || ifc="!$w"
+				;;
+			--comment) cmt=$w ;;
+			--to-destination | --to-source) to=$w ;;
+			--to-ports) to=:$w ;;
+			-j)
+				case $w in DNAT | REDIRECT) kind=forward ;; MASQUERADE) kind=masquerade ;; SNAT) kind=snat ;; esac
+				continue
+				;;
+			*) continue ;;
+			esac
+			i=$((i + 1))
+		done
+		[[ -n $kind ]] || continue
+		# "! -o docker0": what Docker set up for one of its networks.
+		case $ifc in "!docker"* | "!br-"* | "!virbr"* | "!cni"* | "!podman"*) own=0 ;; esac
+		[[ $BKC == iptables ]] || own=0
+		nat_row "$fam ${line#-A }" "$kind" "$fam" "$p" "${po//:/-}" "$to" "$ifc" "$own" "$cmt" "$line"
+	done <<<"$2"
+}
+
+scan_nat4() { # the nat tables of iptables
+	local out b
+	for b in iptables:4 ip6tables:6; do
+		bin_of "${b%:*}" || continue
+		out=$("${PRE[@]}" "$BN" -t nat -S 2>/dev/null) && ipt_nat "${b#*:}" "$out"
+	done
+}
+
+scan_ipsets() { # ipset -> Y lines
+	local out l v n="" ty="" hd="" rf="" x fam in
+	bin_of ipset || return 0
+	out=$("${PRE[@]}" "$BN" list -t 2>/dev/null) || return 0
+	while IFS= read -r l; do
+		v=${l#*: }
+		case $l in
+		"Name: "*) n=$v ty="" hd="" rf="" ;;
+		"Type: "*) ty=$v ;;
+		"Header: "*) hd=" $v " ;;
+		"References: "*) rf=$v ;;
+		"Number of entries: "*)
+			fam=4 x=""
+			[[ $hd != *" family inet6 "* ]] || fam=6
+			case $ty in hash:net) x=net ;; hash:ip) [[ $hd != *" netmask "* ]] || x=ro ;; *) x=ro ;; esac
+			[[ $hd != *" timeout "* ]] || x+=" timeout"
+			in=""
+			if [[ $x != ro* ]] && set_mine "$fam"; then
+				in=0
+				"${PRE[@]}" "$BN" -q test "$n" "$SMA" && in=1
+			fi
+			printf 'Y|%s|%s|%s|%s|%s|%s|%s|%s|\n' "$n" "$n" "$fam" "$ty" "$v" "${x# }" "$rf" "$in"
+			;;
+		esac
 	done <<<"$out"
 }
 
@@ -1077,6 +1301,8 @@ scan_ipt() {
 ' # the Q lines (policies) follow
 	ipt_one 4 "$out"
 	[[ -n $out6 ]] && ipt_one 6 "$out6"
+	scan_nat4
+	scan_ipsets
 	local persist="not saved"
 	if bin_of netfilter-persistent; then
 		persist="netfilter-persistent"
@@ -1086,8 +1312,140 @@ scan_ipt() {
 	printf 'T|persist|Saved for boot|%s|d|Enter saves the live rules for the next boot\n' "$persist"
 }
 
+# --- Lists of addresses: reading one ---------------------------------------------
+# A file or a download is data: every line has to be an address or a network. awk does
+# the whole file in one pass, entries cleaned and each once:
+#   file lines -> OUT (one entry per line) and a summary on stdout.
+SET_MAX=${FW_SET_MAX:-100000}      # entries
+SET_BYTES=${FW_SET_BYTES:-4194304} # of a file or a download
+[[ $SET_MAX =~ ^[0-9]{1,7}$ ]] || SET_MAX=100000
+[[ $SET_BYTES =~ ^[0-9]{1,9}$ ]] || SET_BYTES=4194304
+SET_AWK='
+function v4(s,  p, i, n) {
+	if (s !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) return -1
+	split(s, p, "."); n = 0
+	for (i = 1; i <= 4; i++) {
+		if (length(p[i]) > 3 || p[i] + 0 > 255 || p[i] ~ /^0./) return -1
+		n = n * 256 + p[i]
+	}
+	return n
+}
+function dot(n,  a, b, c) {
+	a = int(n / 16777216); n -= a * 16777216; b = int(n / 65536); n -= b * 65536; c = int(n / 256)
+	return a "." b "." c "." (n - c * 256)
+}
+function groups(s, a,  n, i) { # "" = no good, else the digits
+	if (s == "") return 0
+	n = split(s, a, ":")
+	for (i = 1; i <= n; i++) if (a[i] !~ /^[0-9a-f]+$/ || length(a[i]) > 4) return -1
+	return n
+}
+function v6(s,  i, l, r, nl, nr, a, b, o) { # -> 32 hex digits or ""
+	s = tolower(s)
+	if (s !~ /^[0-9a-f:]+$/ || s !~ /:/) return ""
+	i = index(s, "::")
+	if (i) { l = substr(s, 1, i - 1); r = substr(s, i + 2) } else { l = s; r = "" }
+	nl = groups(l, a); nr = groups(r, b)
+	if (nl < 0 || nr < 0 || nl + nr > 8 || (i && nl + nr > 7) || (!i && nl != 8)) return ""
+	o = ""
+	for (i = 1; i <= nl; i++) o = o substr("0000" a[i], length(a[i]) + 1)
+	for (i = nl + nr; i < 8; i++) o = o "0000"
+	for (i = 1; i <= nr; i++) o = o substr("0000" b[i], length(b[i]) + 1)
+	return o
+}
+function cut6(h, b,  k, d, m, o) { # the network of an address
+	k = int(b / 4); o = substr(h, 1, k)
+	if (b % 4) { d = index("0123456789abcdef", substr(h, k + 1, 1)) - 1; m = 2 ^ (4 - b % 4); d -= d % m; o = o substr("0123456789abcdef", d + 1, 1) }
+	while (length(o) < 32) o = o "0"
+	return o
+}
+function text6(h,  i, g, o, n) {
+	n = 8
+	while (n > 0 && substr(h, n * 4 - 3, 4) == "0000") n--
+	o = ""
+	for (i = 1; i <= n; i++) { g = substr(h, i * 4 - 3, 4); sub(/^0+/, "", g); o = o (i > 1 ? ":" : "") (g == "" ? "0" : g) }
+	if (n == 0) return "::"
+	if (n == 8) return o
+	return o (n == 7 ? ":0" : "::")
+}
+function inside(n, z, a, b,  m) { m = v4(a); return n + z > m && n < m + 2 ^ (32 - b) }
+function bad(t) { nbad++; if (nbad <= 3) print "line " NR ": " substr(t, 1, 60) }
+BEGIN {
+	if (addr != "") { if (fam == 4) me = v4(addr); else me = v6(addr) }
+}
+{
+	sub(/[#;].*/, ""); gsub(/[ \t\r]/, "")
+	if ($0 == "") next
+	lines++
+	t = $0; b = (fam == 4) ? 32 : 128; a = t
+	o4 = v4(t) >= 0 || t ~ /^[0-9.]+\/[0-9]+$/
+	if (t ~ /\//) {
+		if (split(t, q, "/") != 2 || q[2] !~ /^[0-9]+$/ || length(q[2]) > 3) { bad(t); next }
+		a = q[1]
+		w = q[2] + 0
+	} else w = o4 ? 32 : 128
+	if (o4) { n = v4(a); if (n < 0 || w > 32) { bad(t); next } f = 4 }
+	else { h = v6(a); if (h == "" || w > 128) { bad(t); next } f = 6 }
+	if (f != fam) { noth++; next }
+	if (w == 0) { nall++; next }
+	if (f == 4) {
+		z = 2 ^ (32 - w); n -= n % z; e = dot(n); key = e "/" w
+		if (w < 8) nwide++
+		if (inside(n, z, "10.0.0.0", 8) || inside(n, z, "172.16.0.0", 12) || inside(n, z, "192.168.0.0", 16) ||
+			inside(n, z, "127.0.0.0", 8) || inside(n, z, "169.254.0.0", 16) || inside(n, z, "100.64.0.0", 10)) { npriv++; if (priv == "") priv = key }
+		if (addr != "" && me >= n && me < n + z) hit = key
+	} else {
+		h = cut6(h, w); e = text6(h); key = e "/" w
+		if (w < 16) nwide++
+		if (h ~ /^f[cd]/ || h ~ /^fe[89ab]/ || h ~ /^00000000000000000000000000000001$/) { npriv++; if (priv == "") priv = key }
+		if (addr != "" && cut6(me, w) == h) hit = key
+	}
+	if (key in seen) { ndup++; next }
+	seen[key] = 1; cnt++
+	if (w == b) key = e
+	else nnet++
+	if (cnt <= max) print key > out
+}
+END { printf "= %d %d %d %d %d %d %d %d %s %s\n", cnt, nbad, noth, nall, npriv, nwide, ndup, nnet, (priv == "" ? "-" : priv), (hit == "" ? "-" : hit) }'
+
+set_read() { # 4|6 OUT [address] < lines -> SP_N entries, SP_BAD (SP_LINES: the first), SP_OTH, SP_ALL, SP_PRIV (SP_P1), SP_WIDE, SP_NET, SP_HIT, the entry that holds the address
+	local l
+	SP_N=0 SP_BAD=0 SP_OTH=0 SP_ALL=0 SP_PRIV=0 SP_WIDE=0 SP_NET=0 SP_P1="" SP_HIT="" SP_LINES=()
+	while IFS= read -r l; do
+		case $l in
+		"= "*) read -r _ SP_N SP_BAD SP_OTH SP_ALL SP_PRIV SP_WIDE _ SP_NET SP_P1 SP_HIT <<<"$l" ;;
+		*) SP_LINES+=("$l") ;;
+		esac
+	done < <(LC_ALL=C awk -v fam="$1" -v out="$2" -v addr="${3:-}" -v max="$SET_MAX" "$SET_AWK" 2>/dev/null)
+	[[ $SP_HIT != - ]] || SP_HIT=""
+	return 0
+}
+
+FWD_OUT=toolbox-out # the policy "deny what goes out" makes
+fwd_sets() { # firewalld's ipsets -> Y lines
+	local n out l ty="" op="" x fam in
+	for n in $("${PRE[@]}" "$fc" --get-ipsets 2>/dev/null); do
+		out=$("${PRE[@]}" "$fc" --info-ipset="$n" 2>/dev/null | awk '
+			/^ *type: / { print "t " $2 } /^ *options: / { sub(/^ *options: */, ""); print "o " $0 }
+			/^ *entries: / { print "n " NF - 1 }')
+		x="" fam=4 in="" op="" ty=""
+		while IFS= read -r l; do
+			case $l in "t "*) ty=${l#t } ;; "o "*) op=${l#o } ;; "n "*) in=${l#n } ;; esac
+		done <<<"$out"
+		[[ $op != *family=inet6* ]] || fam=6
+		case $ty in hash:net) x=net ;; hash:ip) ;; *) x=ro ;; esac
+		l=""
+		if [[ $x != ro ]] && set_mine "$fam"; then
+			l=0
+			set_read "$fam" /dev/null "$SMA" < <("${PRE[@]}" "$fc" --ipset="$n" --get-entries 2>/dev/null)
+			[[ -z $SP_HIT ]] || l=1
+		fi
+		printf 'Y|%s|%s|%s|%s|%s|%s||%s|\n' "$n" "$n" "$fam" "$ty" "${in:-0}" "$x" "$l"
+	done
+}
+
 fwd_list() { # zone list-all output -> U lines for that zone
-	local z=$1 out=$2 line v w tgt="" rich=0 a i
+	local z=$1 out=$2 line v w tgt="" rich=0 fwp=0 a i
 	while IFS= read -r line; do
 		line=${line%$'\r'}
 		if ((rich)) && [[ $line == $'\t'* || $line == "        "* ]]; then
@@ -1098,7 +1456,8 @@ fwd_list() { # zone list-all output -> U lines for that zone
 			for ((i = 0; i < ${#WORDS[@]}; i++)); do
 				w=${WORDS[$i]}
 				case $w in
-				rule | family=* | log | audit | nflog) ctx=$w ;;
+				rule) rn="rich rule" ;;
+				family=* | log | audit | nflog) ctx=$w ;;
 				source | port | service | protocol) ctx=$w ;;
 				NOT | not | invert=True | invert=yes) neg="!" unk=1 ;;
 				icmp-type | icmp-block) ctx=$w rpr=icmp ;;
@@ -1110,24 +1469,33 @@ fwd_list() { # zone list-all output -> U lines for that zone
 					rp=$SPP rpr=$SPR
 					[[ -n $rp ]] || unk=1
 				fi ;;
-				value=*) if [[ $ctx == protocol ]]; then rpr=${w#*=}; elif [[ $ra == reject || $ra == deny ]]; then lim=1; fi ;;
+				value=*) if [[ $ctx == protocol ]]; then rpr=${w#*=}; elif [[ $ra == reject || $ra == deny ]]; then lim=1; else rn+=", at most ${w#*=}"; fi ;;
 				accept) ra=allow ctx="" ;;
 				reject) ra=reject ctx="" ;;
 				drop) ra=deny ctx="" ;;
 				limit | priority=* | prefix=* | level=* | type=* | group=* | queue-size=*) ;;
-				ipset=* | mac=*) rs=$w unk=1 ;;
+				ipset=*) rs=@${w#*=} unk=4 ;;
+				mac=*) rs=$w unk=1 ;;
 				*) ctx=$w unk=1 ;; # a destination, a source port …
 				esac
 			done
 			((lim)) && unk=1
 			B01=0
 			[[ $v == *ipv6* ]] && B01=1
-			emit_u "$z#rich#$v" "$ra" in "$rpr" "${rp//:/-}" "$neg$rs" "" "rich rule" 1 "$B01" "$z" 0 1 "" "$v" "" "" "$unk"
+			emit_u "$z#rich#$v" "$ra" in "$rpr" "${rp//:/-}" "$neg$rs" "" "$rn" 1 "$B01" "$z" 0 1 "" "$v" "" "" "$unk"
 			continue
 		fi
 		rich=0
 		trim_to v "$line"
+		if [[ $v == port=*:proto=* ]]; then # below "forward-ports:", or behind it
+			a=${v#port=}
+			w=${v#*:proto=}
+			i=${v#*:toport=}
+			nat_row "$z#forward-port#$v" forward "" "${w%%:*}" "${a%%:*}" "${v#*:toaddr=}:${i%%:*}" "zone $z" 1 "" "forward-port $v"
+			continue
+		fi
 		case $v in
+		"masquerade: yes") nat_row "$z#masquerade#" masquerade 4 "" "" "" "zone $z" 1 "" masquerade ;;
 		"target: "*) tgt=${v#target: } ;;
 		"services: "* | "services:")
 			for w in ${v#services:}; do
@@ -1199,12 +1567,20 @@ scan_fwd() {
 	done <<<"$out"
 	[[ -n $dz && " $zones " != *" $dz "* ]] && zones+=" $dz"
 	lg=$("${PRE[@]}" "$fc" --get-log-denied 2>/dev/null)
-	printf 'S|on|||%s|%s\n' "${lg:-off}" "$dz"
+	# What this machine opens itself is filtered by a policy of its own (firewalld 0.9).
+	w=""
+	if out=$("${PRE[@]}" "$fc" --get-policies 2>/dev/null); then
+		w=allow
+		if [[ " ${out%$'\r'} " == *" $FWD_OUT "* ]]; then
+			case $("${PRE[@]}" "$fc" --info-policy="$FWD_OUT" 2>/dev/null) in *"target: DROP"*) w=deny ;; *"target: REJECT"*) w=reject ;; esac
+		fi
+	fi
+	printf 'S|on||%s|%s|%s\n' "$w" "${lg:-off}" "$dz"
+	fwd_sets
 	for z in $zones; do
 		out=$("${PRE[@]}" "$fc" --list-all --zone="$z" 2>/dev/null)
 		rt=$(fwd_list "$z" "$out")
 		printf '%s\n' "$rt"
-		((NT_SSH_IN)) || continue
 		perm=$'\n'$(fwd_list "$z" "$("${PRE[@]}" "$fc" --permanent --list-all --zone="$z" 2>/dev/null)")$'\n'
 		while IFS= read -r line; do
 			[[ $line != U\|* || $perm == *$'\n'"$line"$'\n'* ]] && continue
@@ -1263,12 +1639,16 @@ scan_netsh() {
 	printf 'S|%s|%s|%s|%s|%s\n' "$s" "$pin" "$pout" "${lg:-off}" "$cur"
 	out=$(nt_nopc netsh.exe advfirewall firewall show rule name=all verbose 2>/dev/null)
 	name=""
-	local prog="" svc="" unk=0
+	local prog="" svc="" unk=0 rport=""
 	flush_rule() {
 		[[ -n $name ]] || return 0
 		act_norm "$act"
 		local d=in m=0
 		[[ $dir == Out ]] && d=out
+		# What a rule for the way out is about is the port over there.
+		if [[ $d == out && ($lport == Any || -z $lport) ]]; then
+			lport=$rport
+		elif [[ $d == out || (-n $rport && $rport != Any) ]]; then unk=1; fi
 		[[ $d == in && $en == Yes ]] && m=1
 		local pr=any
 		case $proto in TCP) pr=tcp ;; UDP) pr=udp ;; Any) pr=any ;; *) pr=$proto ;; esac
@@ -1297,7 +1677,7 @@ scan_netsh() {
 		"Rule Name:"*)
 			flush_rule
 			trim_to name "${line#Rule Name:}"
-			en="" dir="" prof="" grp="" lip="" rip="" proto="" lport="" act="" prog="" svc="" unk=0
+			en="" dir="" prof="" grp="" lip="" rip="" proto="" lport="" rport="" act="" prog="" svc="" unk=0
 			;;
 		"Enabled:"*) trim_to en "${line#*:}" ;;
 		"Direction:"*) trim_to dir "${line#*:}" ;;
@@ -1307,12 +1687,22 @@ scan_netsh() {
 		"Protocol:"*) trim_to proto "${line#*:}" ;;
 		"LocalPort:"*) trim_to lport "${line#*:}" ;;
 		"Action:"*) trim_to act "${line#*:}" ;;
-		"LocalIP:"* | "RemotePort:"* | "InterfaceTypes:"*) [[ $line == *[[:space:]]Any* ]] || unk=1 ;;
+		"RemotePort:"*) trim_to rport "${line#*:}" ;;
+		"LocalIP:"* | "InterfaceTypes:"*) [[ $line == *[[:space:]]Any* ]] || unk=1 ;;
 		"Program:"*) trim_to prog "${line#*:}" ;;
 		"Service:"*) trim_to svc "${line#*:}" ;;
 		esac
 	done <<<"$out"
 	flush_rule
+	# Forwards of TCP ports (the service "IP Helper"): the titles are translated, the rows are not.
+	out=$(nt_nopc netsh.exe interface portproxy show all 2>/dev/null)
+	while read -r k v act cur _; do
+		cur=${cur%$'\r'}
+		[[ $v =~ ^[0-9]+$ && $cur =~ ^[0-9]+$ ]] || continue
+		i=4
+		[[ $k != *:* ]] || i=6
+		nat_row "$k $v $act" forward "$i" tcp "$v" "$act:$cur" "$([[ $k == [*] || $k == 0.0.0.0 || $k == :: ]] || printf '%s' "$k")" 1 "" "portproxy $k:$v -> $act:$cur"
+	done <<<"$out"
 	return 0
 }
 
@@ -1416,6 +1806,10 @@ host_facts() { # -> I| line: 1 when IPv6 reaches further than the local link, ou
 	[[ -r /proc/uptime ]] && read -r up _ </proc/uptime
 	DK_IFS=${ifs# }
 	printf 'I|%s|%s|%s\n' "$i6" "${ifs# }" "${up%%.*}"
+	a="" scope=""
+	{ read -r a </proc/sys/net/ipv4/ip_forward; } 2>/dev/null
+	{ read -r scope </proc/sys/net/ipv6/conf/all/forwarding; } 2>/dev/null
+	printf 'W|%s|%s\n' "$a" "$scope"
 }
 
 dk_hit() { # rule text, proto, host ip ("" = any), port, container ip, container port -> 0 when a new connection from outside may match ; DM 1 = only perhaps, DS its source, DT its target, DO 1 = it names the bridge it goes out to
@@ -1800,12 +2194,15 @@ scan_job() {  # -> B, S/T/U/H/Z/Q, L, P lines
 
 # --- Applying the scan (fork-free) ----------------------------------------------
 scan_apply() { # stdin: scan_job output
-	local tag a b c d e f g h i j k l m n o q w y z cc got=0 v x
+	local tag a b c d e f g h i j k l m n o q w y z cc dd got=0 v x
 	for v in $VARS; do unset "$v"; done
 	VARS=""
 	T_KEY=() T_LBL=() T_VAL=() T_CODE=() T_HINT=()
 	U_ID=() U_ACT=() U_DIR=() U_PROTO=() U_PORTS=() U_SRC=() U_IF=() U_CMT=()
-	U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=() U_JMP=() U_CNT=() U_SHD=() U_PAR=()
+	U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=() U_JMP=() U_CNT=() U_SHD=() U_PAR=() U_TILL=()
+	SE_KEY=() SE_NAME=() SE_FAM=() SE_KIND=() SE_N=() SE_FLAG=() SE_REF=() SE_IN=() SE_CMT=()
+	NA_ID=() NA_KIND=() NA_FAM=() NA_PROTO=() NA_PORTS=() NA_TO=() NA_IF=() NA_OWN=() NA_CMT=() NA_RAW=()
+	IPF4="" IPF6="" POL_FWD="" POL_FWD6=""
 	D_FAM=() D_PROTO=() D_IP=() D_PORT=() D_CIP=() D_CPORT=() D_NAME=() D_VERD=() D_SRC=()
 	DK_ST="" DK_VER="" DK_IPT="" DK_IPT6="" DK_DRV="" DK_NOTE="" DK_STRICT=0 IP6_ON=0 DK_IFS="" CNT_UP="" GAP6=0
 	H_KEY=() H_HOOK=() H_POL=()
@@ -1814,8 +2211,21 @@ scan_apply() { # stdin: scan_job output
 	Z_KEY=() Z_POL=() POL_IN6="" POL_OUT6="" SES_ZONE="" RT_IDX=" "
 	FW_ON="" POL_IN="" POL_OUT="" LOGV="" BK_NOTE="" NEED_ROOT=0 ZONE="" NFT_T="" NFT_TO="" PROFILE="" PROF_OFF=0
 	SSHD_PORTS=22
-	while IFS='|' read -r tag a b c d e f g h i j k l m n o q w y z cc; do
+	while IFS='|' read -r tag a b c d e f g h i j k l m n o q w y z cc dd; do
 		case $tag in
+		W)
+			IPF4=$a IPF6=$b
+			NA_ID+=(ipf4) NA_KIND+=(sysctl) NA_FAM+=(4) NA_PROTO+=("") NA_PORTS+=("") NA_TO+=("") NA_IF+=("") NA_OWN+=(0) NA_CMT+=("") NA_RAW+=("net.ipv4.ip_forward = $a")
+			[[ -z $b ]] || { NA_ID+=(ipf6) NA_KIND+=(sysctl) NA_FAM+=(6) NA_PROTO+=("") NA_PORTS+=("") NA_TO+=("") NA_IF+=("") NA_OWN+=(0) NA_CMT+=("") NA_RAW+=("net.ipv6.conf.all.forwarding = $b"); }
+			;;
+		F)
+			NA_ID+=("$a") NA_KIND+=("$b") NA_FAM+=("$c") NA_PROTO+=("$d") NA_PORTS+=("$e") NA_TO+=("$f") NA_IF+=("$g")
+			NA_OWN+=("${h:-0}") NA_CMT+=("$i") NA_RAW+=("$j")
+			;;
+		Y)
+			SE_KEY+=("$a") SE_NAME+=("$b") SE_FAM+=("$c") SE_KIND+=("$d") SE_N+=("${e:-0}") SE_FLAG+=("$f") SE_REF+=("$g")
+			SE_IN+=("$h") SE_CMT+=("$i")
+			;;
 		I) IP6_ON=${a:-0} DK_IFS=$b CNT_UP=$c ;;
 		O)
 			DK_ST=$a DK_VER=$b DK_IPT=$c DK_IPT6=$d DK_DRV=$e DK_NOTE=$f
@@ -1862,7 +2272,7 @@ scan_apply() { # stdin: scan_job output
 			[[ $a == ipv6 && $c == no ]] && POL_IN6=closed
 			;;
 		Q)
-			case $a in INPUT) POL_IN=$b ;; OUTPUT) POL_OUT=$b ;; INPUT6) POL_IN6=$b ;; OUTPUT6) POL_OUT6=$b ;; esac
+			case $a in INPUT) POL_IN=$b ;; OUTPUT) POL_OUT=$b ;; INPUT6) POL_IN6=$b ;; OUTPUT6) POL_OUT6=$b ;; FORWARD) POL_FWD=$b ;; FORWARD6) POL_FWD6=$b ;; esac
 			;;
 		Z)
 			Z_KEY+=("$a")
@@ -1885,6 +2295,8 @@ scan_apply() { # stdin: scan_job output
 			U_SRC+=("${f:-any}")
 			U_IF+=("$g")
 			U_CMT+=("$h")
+			[[ $dd != over* ]] || i=0 # its time is up: it matches nothing any more
+			U_TILL+=("$dd")
 			U_EN+=("${i:-1}")
 			U_V6+=("${j:-0}")
 			U_GRP+=("$k")
@@ -1966,11 +2378,12 @@ scan_apply() { # stdin: scan_job output
 # arrays: one line per variable, array values joined with \037. Splitting such
 # a line is about ten times faster than a `read` per rule.
 FW_VALS="BK BK_NOTE AVAIL ROOTOK BINS ADMIN FW_ON POL_IN POL_OUT POL_IN6 POL_OUT6 SES_ZONE RT_IDX LOGV NEED_ROOT ZONE NFT_T NFT_TO PROFILE PROF_OFF
-SSHD_PORTS EXT DK_ST DK_VER DK_IPT DK_IPT6 DK_DRV DK_NOTE DK_STRICT IP6_ON DK_IFS CNT_UP GAP6 TA_ALLOW TA_LIMIT TA_DENY TA_REJ TA_OTH TA_OFF TE_R TE_U TE_O TE_B TE_L TE_I TE_K TE_Y"
+SSHD_PORTS EXT DK_ST DK_VER DK_IPT DK_IPT6 DK_DRV DK_NOTE DK_STRICT IP6_ON DK_IFS CNT_UP GAP6 IPF4 IPF6 POL_FWD POL_FWD6 TA_ALLOW TA_LIMIT TA_DENY TA_REJ TA_OTH TA_OFF TE_R TE_U TE_O TE_B TE_L TE_I TE_K TE_Y"
 FW_ARRS="Z_KEY Z_POL T_KEY T_LBL T_VAL T_CODE T_HINT U_ID U_ACT U_DIR U_PROTO U_PORTS U_SRC U_IF U_CMT U_EN U_V6
 U_GRP U_CATCH U_MAIN U_RAW U_PROF U_PROG U_SVC U_UNK U_JMP H_KEY H_HOOK H_POL X_PROTO X_PORT X_ADDRS X_NAME X_PID
 X_SC X_LC X_SVCS E_PORT E_PROTO E_NAME E_VERD E_CODE E_RULE E_LI E_WHY E_DK U_CNT U_SHD U_PAR
-D_FAM D_PROTO D_IP D_PORT D_CIP D_CPORT D_NAME D_VERD D_SRC PR_HAVE PR_TOT TG_NAME TG_N
+D_FAM D_PROTO D_IP D_PORT D_CIP D_CPORT D_NAME D_VERD D_SRC U_TILL SE_KEY SE_NAME SE_FAM SE_KIND SE_N SE_FLAG SE_REF SE_IN SE_CMT
+NA_ID NA_KIND NA_FAM NA_PROTO NA_PORTS NA_TO NA_IF NA_OWN NA_CMT NA_RAW PR_HAVE PR_TOT TG_NAME TG_N
 TG_HL U_GI U_POS U_HIT"
 
 scan_full() { # the TUI's job: scan, parse, derive -> V|name|value and A|name|v<US>v<US>
@@ -2098,6 +2511,16 @@ src_in() { # address rule-source -> 0 when the rule's source covers the address
 	return 1
 }
 
+set_knows() { # rule source ("@office", "!@office"), address -> SK 1 in it, 0 not, "" nobody looked
+	local i n=${1#!}
+	SK=""
+	[[ -n $2 && $2 == "${NT_SSH_FROM#::ffff:}" ]] || return 0
+	for ((i = 0; i < ${#SE_NAME[@]}; i++)); do
+		[[ @${SE_NAME[$i]} == "$n" ]] && SK=${SE_IN[$i]}
+	done
+	[[ $1 != "!"* || -z $SK ]] || SK=$((1 - SK))
+}
+
 rule_hits() { # index proto port src -> 0 when inbound rule i matches a new packet ; RH_MAY 0 surely, 1 perhaps, 2 perhaps and it is about this port, interface or source
 	local i=$1 u=${U_UNK[$1]} raw
 	RH_MAY=0
@@ -2114,6 +2537,7 @@ rule_hits() { # index proto port src -> 0 when inbound rule i matches a new pack
 		;;
 	*) RH_MAY=1 ;;
 	esac
+	[[ -z ${U_TILL[$i]} ]] || ((!EV_G)) || RH_MAY=1 # a session must not hang on a rule that ends
 	if [[ $4 == *:* ]]; then
 		[[ $BK == iptables && ${U_V6[$i]} == 0 || ${U_V6[$i]} == 4 ]] && return 1
 	else
@@ -2142,7 +2566,12 @@ rule_hits() { # index proto port src -> 0 when inbound rule i matches a new pack
 			[[ " ${EV_SVCS//,/ } " == *" ${U_SVC[$i]} "* ]] || return 1
 		fi
 	fi
-	if ! src_in "$4" "${U_SRC[$i]}"; then
+	SK=""
+	((u != 4)) || set_knows "${U_SRC[$i]}" "$4"
+	if [[ -n $SK ]]; then
+		((SK)) || return 1
+		u=0
+	elif ! src_in "$4" "${U_SRC[$i]}"; then
 		# A set or "not from": may hold the address. A set never means everybody.
 		if ! ((u)) || [[ ${U_SRC[$i]} != "!"* && (-z $4 || (${U_SRC[$i]} != *[!0-9A-Fa-f.:/,]* && ${U_SRC[$i]} != */*.*)) ]]; then
 			[[ -z $4 && ${U_ACT[$i]} == allow ]] && EVS=$i
@@ -2419,7 +2848,7 @@ net_in() { # source, source of a wider rule : 0 when it surely holds all of them
 
 ends_it() { # rule : 0 when it surely decides about whatever matches it, and everything about the match is known
 	local raw=${U_RAW[$1]}
-	((U_EN[$1])) && [[ ${U_UNK[$1]} == 0 && -z ${U_JMP[$1]} ]] || return 1
+	((U_EN[$1])) && [[ ${U_UNK[$1]} == 0 && -z ${U_JMP[$1]} && -z ${U_TILL[$1]} ]] || return 1
 	case ${U_ACT[$1]} in allow | limit | deny | reject) ;; *) return 1 ;; esac
 	[[ $BK != ufw || ${U_DIR[$1]} == docker ]] || return 0
 	# "new only" and "this machine's address" are not in the fields.
@@ -2535,6 +2964,8 @@ rule_notes() { # rule -> RN, what is wrong with it in a few words ("" = nothing)
 		;;
 	open) RN+="${RN:+, }open over the other IP version" ;;
 	esac
+	[[ $BK != firewalld || $RT_IDX != *" $1 "* ]] || RN+="${RN:+, }for a time: not in firewalld's files"
+	case ${U_TILL[$1]:-} in "on "*) RN+="${RN:+, }until ${U_TILL[$1]#on }" ;; "over "*) RN+="${RN:+, }over since ${U_TILL[$1]#over }" ;; esac
 }
 
 # --- Exposure: ports of Docker ----------------------------------------------------
@@ -2737,7 +3168,7 @@ preset_rule() { # "act proto ports [from src]" -> PA PP PPORTS PS
 	fi
 }
 
-rule_present() { # act proto ports src -> 0 when enabled inbound rules already do this
+rule_present() { # act proto ports src [out] -> 0 when enabled rules already do this
 	local a=$1 p=$2 ports=$3 s=$4 i k ok
 	local -a ks
 	[[ $a == limit ]] && a=allow
@@ -2745,8 +3176,9 @@ rule_present() { # act proto ports src -> 0 when enabled inbound rules already d
 	for k in "${ks[@]}"; do
 		ok=0
 		for ((i = 0; i < ${#U_ID[@]}; i++)); do
-			[[ ${U_DIR[$i]} == in && ${U_EN[$i]} == 1 && (-z ${U_IF[$i]} || ${U_IF[$i]} == "ct new") ]] && ((!U_UNK[i] || U_UNK[i] == 3)) || continue
+			[[ ${U_DIR[$i]} == "${5:-in}" && ${U_EN[$i]} == 1 && -z ${U_TILL[$i]} && (-z ${U_IF[$i]} || ${U_IF[$i]} == "ct new") ]] && ((!U_UNK[i] || U_UNK[i] == 3)) || continue
 			local ua=${U_ACT[$i]}
+			[[ ${U_UNK[$i]} == 0 || $ua != deny && $ua != reject ]] || continue # it stops the excess only
 			[[ $ua == limit ]] && ua=allow
 			[[ $ua == reject ]] && ua=deny
 			[[ $ua == "$a" ]] || continue
@@ -2817,12 +3249,12 @@ build_status() {
 		[[ $POL_IN == allow ]] && c=r
 		[[ -z $POL_IN ]] && c=y
 		srow pin "Incoming default" "$PW" "$c" "what happens to traffic no rule matches" "${POL_IN:-?}"
-		if [[ $BK != firewalld ]]; then
+		if [[ $BK != firewalld || -n $POL_OUT ]]; then
 			pol_word "$POL_OUT"
 			c=g
 			[[ $POL_OUT == deny ]] && c=y
 			[[ -z $POL_OUT ]] && c=d
-			srow pout "Outgoing default" "$PW" "$c" "" "${POL_OUT:-?}"
+			srow pout "Outgoing default" "$PW" "$c" "deny asks first what has to get out: DNS, time, web, packages" "${POL_OUT:-?}"
 		fi
 	fi
 	c=d
@@ -2932,6 +3364,7 @@ rule_label() { # index -> RL (the list name), RS (state word), RC (code)
 	case $RS in
 	allow) RC=g ;; limit) RC=g RS=limit ;; deny) RC=r RS=deny ;; reject) RC=r ;; *) RC=d ;;
 	esac
+	[[ $RC != r || ${U_UNK[$i]} != 3 ]] || RC=g RS=limit # only what comes too often is stopped
 	if ((! U_EN[i])); then
 		RS=off RC=d
 	fi
@@ -2952,6 +3385,8 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 	1) COLH=(RULE ACTION DIR PROTO:6 PORTS:16 FROM:20 HITS:7:r GROUP:22 PROGRAM:36) ;;
 	2) COLH=("PORT PROCESS" STATE PROTO SERVICE:16 PID:7:r "BOUND TO:24" RULE:34) ;;
 	3) COLH=(PRESET STATE RULES APPLIED:7 OPENS:34 ABOUT:48) ;;
+	4) COLH=(SET STATE ENTRIES VERSION:7 TYPE:14 WHERE:24 NOTE:30) ;;
+	5) COLH=("HERE -> THERE" STATE PROTO VERSION:7 ON:16 "HIDES:6" NOTE:30) ;;
 	esac
 }
 
@@ -2974,7 +3409,60 @@ row_cols() { # item index -> ROWC
 		ROWC=("$PT_WK" "$p" "$h" "$RL")
 		;;
 	3) ROWC=("${PR_HAVE[i]}/${PR_TOT[i]}" "${PR_RULES[i]//;/, }" "${PR_DESC[i]}") ;;
+	4) ROWC=("${SE_FAM[i]:+IPv${SE_FAM[i]}}" "${SE_KIND[i]}" "${SE_KEY[i]% *}" "${SE_CMT[i]}") ;;
+	5)
+		x=""
+		[[ ${NA_KIND[i]} != forward ]] || fwd_masq "$i" && [[ ${NA_KIND[i]} == forward ]] && x=yes
+		ROWC=("${NA_FAM[i]:+IPv${NA_FAM[i]}}" "${NA_IF[i]}" "$x" "${NA_CMT[i]}")
+		;;
 	esac
+}
+
+set_state() { # set -> SS, its state word ; SSC
+	set_use "$1"
+	SS=unused SSC=d
+	((SU_X < 0)) && [[ -z $SU_T ]] || SS=used SSC=g
+	((SU_A < 0)) || SS=allow SSC=g
+	((SU_D < 0)) || SS=block SSC=r
+	((SE_N[$1])) || ((SU_D + SU_A + SU_X == -3)) || SS=empty SSC=y # a rule that is about nobody
+}
+
+fwd_masq() { # forward : 0 when its source is hidden (a masquerade with the same mark)
+	local k
+	[[ -n ${NA_CMT[$1]} ]] || return 1
+	for ((k = 0; k < ${#NA_ID[@]}; k++)); do
+		[[ ${NA_KIND[$k]} == masquerade && ${NA_CMT[$k]} == "${NA_CMT[$1]}" ]] && return 0
+	done
+	return 1
+}
+
+fwd_dead() { # forward to another machine : 0 when IP forwarding is off, so nothing arrives
+	local on=$IPF4
+	[[ ${NA_KIND[$1]} == forward && -n ${NA_TO[$1]} && ${NA_TO[$1]} != :* && $BK != netsh ]] || return 1
+	[[ ${NA_FAM[$1]} != 6 ]] || on=$IPF6
+	[[ $on == 0 ]]
+}
+
+fwd_label() { # forward -> NL, NS (state word), NC
+	local i=$1
+	NS=on NC=g
+	case ${NA_KIND[$i]} in
+	sysctl)
+		NL="IP forwarding for IPv${NA_FAM[$i]}"
+		[[ ${NA_RAW[$i]} == *"= 1" ]] || NS=off NC=d
+		[[ ${NA_RAW[$i]} != *"= " ]] || NS="?"
+		;;
+	forward)
+		NL="${NA_PORTS[$i]:-any} -> ${NA_TO[$i]/#:/this machine:}"
+		! fwd_dead "$i" || NS=dead NC=y
+		;;
+	masquerade)
+		NL="masquerade${NA_IF[$i]:+ on ${NA_IF[$i]}}"
+		[[ -z ${NA_PORTS[$i]} ]] || NL+=" for port ${NA_PORTS[$i]}"
+		;;
+	*) NL="source becomes ${NA_TO[$i]}${NA_IF[$i]:+ on ${NA_IF[$i]}}" ;;
+	esac
+	((NA_OWN[i])) || [[ ${NA_KIND[$i]} == sysctl || $NC == y ]] || NC=d
 }
 
 build_list() {
@@ -2982,7 +3470,7 @@ build_list() {
 	NMARK=0
 	local i nm aux hay nocase=0 nr=0
 	for ((i = 0; i < ${#U_ID[@]}; i++)); do rule_shown "$i" && nr=$((nr + 1)); done
-	CNT=("" "$nr" "${#E_PORT[@]}" "${#PR_NAME[@]}")
+	CNT=("" "$nr" "${#E_PORT[@]}" "${#PR_NAME[@]}" "${#SE_NAME[@]}" "${#NA_ID[@]}")
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
@@ -3032,6 +3520,18 @@ build_list() {
 				[[ ${PR_TOT[$i]} == 1 ]] && hay="1 rule"
 				add_row "$i" "${PR_NAME[$i]}" "$nm" "$aux" "$hay" \
 					"${PR_NAME[$i]} ${PR_DESC[$i]} ${PR_RULES[$i]}"
+			done
+			;;
+		4)
+			for ((i = 0; i < ${#SE_NAME[@]}; i++)); do
+				set_state "$i"
+				add_row "$i" "${SE_NAME[$i]}" "$SS" "$SSC" "${SE_N[$i]}" "${SE_NAME[$i]} ${SE_KIND[$i]} ${SE_KEY[$i]} ${SE_CMT[$i]} $SS"
+			done
+			;;
+		5)
+			for ((i = 0; i < ${#NA_ID[@]}; i++)); do
+				fwd_label "$i"
+				add_row "$i" "$NL" "$NS" "$NC" "${NA_PROTO[$i]}" "$NL ${NA_KIND[$i]} ${NA_CMT[$i]} ${NA_IF[$i]}"
 			done
 			;;
 		esac
@@ -3141,6 +3641,8 @@ sel_key() { # -> SK2, the selection's identity (kept across rescans)
 	1) SK2=${U_ID[$GI]} ;;
 	2) SK2="${E_PROTO[$GI]}/${E_PORT[$GI]}" ;;
 	3) SK2=${PR_NAME[$GI]} ;;
+	4) SK2=${SE_KEY[$GI]} ;;
+	5) SK2=${NA_ID[$GI]} ;;
 	esac
 }
 
@@ -3153,6 +3655,8 @@ restore_sel() { # key : select the row with that identity again
 		0) [[ ${S_KEY[$i]} == "$k" ]] ;;
 		1) [[ ${U_ID[$i]} == "$k" ]] ;;
 		2) [[ "${E_PROTO[$i]}/${E_PORT[$i]}" == "$k" ]] ;;
+		4) [[ ${SE_KEY[$i]} == "$k" ]] ;;
+		5) [[ ${NA_ID[$i]} == "$k" ]] ;;
 		*) [[ ${PR_NAME[$i]} == "$k" ]] ;;
 		esac && {
 			SEL=$r
@@ -3214,7 +3718,7 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	esac
 	if ! sel_gi; then
 		PRIM=refresh
-		((SHEET == 3)) && PRIM="new preset"
+		case $SHEET in 3) PRIM="new preset" ;; 4) PRIM="new set" ;; esac
 		return
 	fi
 	case $SHEET in
@@ -3237,6 +3741,12 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		[[ -z ${E_DK[$GI]:-} ]] || PRIM="limit it"
 		;;
 	3) PRIM=apply ;;
+	4) PRIM="view / change" ;;
+	5)
+		PRIM=view
+		[[ ${NA_KIND[$GI]} != sysctl ]] || PRIM="turn on"
+		[[ ${NA_RAW[$GI]} != *"= 1" || ${NA_KIND[$GI]} != sysctl ]] || PRIM="turn off"
+		;;
 	esac
 }
 
@@ -3316,6 +3826,20 @@ det_empty() {
 			dl_wrap "$TX" "No listening sockets were found (or they need root: S)."
 		fi
 		;;
+	4)
+		DL+=("${DI}no address sets${R}")
+		DL+=("")
+		if set_can; then
+			dl_wrap "$TX" "A set is a named list of addresses for rules: an office, a blocklist, a country. i makes one from a file or an https address; a rule uses it as @name."
+			DL+=("")
+			dl_keys "i|new set"
+		else dl_wrap "$TX" "$MSG."; fi
+		;;
+	5)
+		DL+=("${DI}no forwards${R}")
+		DL+=("")
+		if fwd_can; then dl_wrap "$TX" "i makes a port of this machine lead to another machine or port."; else dl_wrap "$TX" "$MSG."; fi
+		;;
 	*) DL+=("${DI}nothing here${R}") ;;
 	esac
 }
@@ -3329,7 +3853,7 @@ det_status() {
 	case $k in
 	fw)
 		det_field incoming "${POL_IN:-?}"
-		[[ $BK != firewalld && $BK != macos ]] && det_field outgoing "${POL_OUT:-?}"
+		[[ $BK != macos && ($BK != firewalld || -n $POL_OUT) ]] && det_field outgoing "${POL_OUT:-?}"
 		det_field rules "${#U_ID[@]}"
 		[[ -n $ZONE ]] && det_field zone "$ZONE (changes go here)"
 		[[ -n $PROFILE ]] && det_field profile "$PROFILE (active)"
@@ -3364,8 +3888,8 @@ det_status() {
 	prim_label
 	dl_cta "${S_CODE[$i]}" "${S_VAL[$i]}" "$PRIM"
 	case $k in
-	backup:*) dl_keys "U|restore" "d|delete" "B|new backup" ;;
-	*) dl_keys "B|back up" "v|raw status" "L|log" "X|backend" ;;
+	backup:*) dl_keys "U|restore" "v|compare" "d|delete" "B|new backup" ;;
+	*) dl_keys "B|back up" "E|as a script" "v|raw status" "L|log" "X|backend" ;;
 	esac
 }
 
@@ -3417,7 +3941,11 @@ det_rule() {
 	closed) dl_wrap "$YE" "only for IPv$FM: over the other IP version this port is refused" ;;
 	open) dl_wrap "$RE" "only for IPv$FM: over the other IP version this port is open" ;;
 	esac
-	case ${U_UNK[$i]} in 0) ;; 3) dl_wrap "$DI" "with a rate limit: see raw" ;; *) dl_wrap "$YE" "has conditions this tool cannot judge: see raw" ;; esac
+	case ${U_TILL[$i]} in
+	"on "*) dl_wrap "$YE" "ends ${U_TILL[$i]}: the kernel checks the time by itself" ;;
+	"over "*) dl_wrap "$YE" "over since ${U_TILL[$i]#over }: it lets nothing in any more, d takes it off the list" ;;
+	esac
+	case ${U_UNK[$i]} in 0) ;; 3) dl_wrap "$DI" "with a rate limit: only what comes too often is stopped" ;; 4) dl_wrap "$DI" "about the addresses of a set: sheet 5" ;; *) dl_wrap "$YE" "has conditions this tool cannot judge: see raw" ;; esac
 	((U_CATCH[i])) && dl_wrap "$DI" "catch-all: new rules are inserted above it"
 	det_long raw "${U_RAW[$i]}" 3
 	det_fw_place "$i"
@@ -3555,6 +4083,62 @@ det_preset() {
 	if ((PR_OWN[i])); then dl_keys "i|new preset" "d|delete preset"; else dl_keys "i|new preset"; fi
 }
 
+det_set() {
+	local i=$1 k
+	set_state "$i"
+	det_head "${SE_NAME[$i]}"
+	det_state "$SSC" "${SU_T:-no rule uses it}"
+	det_field entries "${SE_N[$i]}"
+	[[ -z ${SE_FAM[$i]} ]] || det_field version "IPv${SE_FAM[$i]} only"
+	det_field type "${SE_KIND[$i]}"
+	[[ $BK != nft ]] || det_field table "${SE_KEY[$i]% *}"
+	[[ -z ${SE_CMT[$i]} ]] || det_long note "${SE_CMT[$i]}" 2
+	k=no
+	[[ ${SE_FLAG[$i]} != *timeout* ]] || k="yes, each may have its own"
+	det_field "time" "$k"
+	[[ ${SE_IN[$i]} != 1 ]] || dl_wrap "$YE" "your own address ($NT_SSH_FROM) is in it: it cannot be blocked from this session"
+	[[ $SS != empty ]] || dl_wrap "$YE" "a rule uses it, but it is empty: that rule is about nobody"
+	[[ ${SE_FLAG[$i]} != *ro* ]] || dl_wrap "$DI" "made by another program: only shown"
+	for k in $SU_D $SU_A $SU_X; do
+		((k >= 0)) || continue
+		rule_label "$k"
+		det_long rule "${U_ACT[$k]} $RL" 2
+	done
+	dl_wrap "$DI" "A rule names it as @${SE_NAME[$i]}."
+	cta_mark
+	dl_cta "$SSC" "$SS" "view / change"
+	dl_keys "i|new set" "d|delete"
+}
+
+det_fwd() {
+	local i=$1
+	fwd_label "$i"
+	det_head "$NL"
+	det_state "$NC" "$NS"
+	if [[ ${NA_KIND[$i]} == sysctl ]]; then
+		dl_wrap "$TX" "Lets this machine pass packets on between its networks. Forwards to other machines, containers and VPNs need it."
+		det_long value "${NA_RAW[$i]}" 2
+		if [[ ${NA_FAM[$i]} == 4 && -n $POL_FWD ]]; then det_field policy "$POL_FWD (forward)"; fi
+	else
+		det_field kind "${NA_KIND[$i]}"
+		[[ -z ${NA_PROTO[$i]} ]] || det_field proto "${NA_PROTO[$i]}"
+		[[ -z ${NA_PORTS[$i]} ]] || det_field "port" "${NA_PORTS[$i]}"
+		[[ -z ${NA_TO[$i]} ]] || det_field to "${NA_TO[$i]/#:/this machine:}"
+		[[ -z ${NA_IF[$i]} ]] || det_field on "${NA_IF[$i]}"
+		[[ -z ${NA_CMT[$i]} ]] || det_long note "${NA_CMT[$i]}" 2
+		if [[ ${NA_KIND[$i]} == forward && -n ${NA_TO[$i]} && ${NA_TO[$i]} != :* && $BK != netsh ]]; then
+			! fwd_dead "$i" || dl_wrap "$YE" "IP forwarding is off: nothing gets through. Enter on its row turns it on"
+			if fwd_masq "$i"; then dl_wrap "$DI" "the source is hidden: the target sees this machine's address"; else dl_wrap "$DI" "the target sees the real source: its answers have to come back through this machine"; fi
+		fi
+		((NA_OWN[i])) || dl_wrap "$DI" "made by another program or with other commands: only shown"
+		det_long raw "${NA_RAW[$i]}" 3
+	fi
+	cta_mark
+	prim_label
+	dl_cta "$NC" "$NS" "$PRIM"
+	dl_keys "i|new forward" "d|delete"
+}
+
 build_details() { # [visible rows]
 	DL=()
 	CTA_AT=-1
@@ -3571,6 +4155,8 @@ build_details() { # [visible rows]
 	1) det_rule "$GI" ;;
 	2) det_expo "$GI" ;;
 	3) det_preset "$GI" ;;
+	4) det_set "$GI" ;;
+	5) det_fwd "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -3578,7 +4164,7 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("t|on/off" "B|back up" "U|restore" "v|raw" "L|log" "X|backend" "S|sudo") ;;
+	0) KK=("t|on/off" "B|back up" "U|restore" "v|raw" "E|script" "L|log" "X|backend" "S|sudo") ;;
 	1)
 		case $BK in
 		netsh | macos) KK=("i|add" "d|delete" "t|on/off" "e|edit" "p|all" "v|view" "L|log") ;;
@@ -3588,6 +4174,8 @@ sheet_keys() {
 		;;
 	2) KK=("i|add rule" "v|process" "B|back up") ;;
 	3) KK=("i|new preset" "d|delete" "B|back up") ;;
+	4) KK=("i|new set" "d|delete" "B|back up") ;;
+	5) KK=("i|new forward" "d|delete" "B|back up") ;;
 	esac
 }
 
@@ -3604,6 +4192,14 @@ sheet_legend() {
 	2)
 		ST_C="  ${GR}●${R}${DI} open by rule  ${R}${YE}●${R}${DI} unfiltered / idle  ${R}${RE}●${R}${DI} exposed${R}"
 		ST_P="  ● open by rule  ● unfiltered / idle  ● exposed"
+		;;
+	4)
+		ST_C="  ${GR}●${R}${DI} allows  ${R}${RE}●${R}${DI} blocks  ${R}${YE}●${R}${DI} empty  ${R}${DI}○ unused${R}"
+		ST_P="  ● allows  ● blocks  ● empty  ○ unused"
+		;;
+	5)
+		ST_C="  ${GR}●${R}${DI} on  ${R}${YE}●${R}${DI} goes nowhere  ${R}${DI}○ off / not ours${R}"
+		ST_P="  ● on  ● goes nowhere  ○ off / not ours"
 		;;
 	*)
 		ST_C="  ${GR}●${R}${DI} applied  ${R}${YE}●${R}${DI} partly  ${R}${DI}○ not applied${R}"
@@ -3634,6 +4230,14 @@ sheet_counts() {
 	2)
 		for ((i = 0; i < ${#E_CODE[@]}; i++)); do [[ ${E_CODE[$i]} == r ]] && x=$((x + 1)); done
 		CNP="${COUNT} ports  ·  ${x} exposed"
+		;;
+	4)
+		for ((i = 0; i < ${#SE_N[@]}; i++)); do a=$((a + SE_N[i])); done
+		CNP="${COUNT} sets  ·  ${a} entries"
+		;;
+	5)
+		for ((i = 0; i < ${#NA_KIND[@]}; i++)); do [[ ${NA_KIND[$i]} == forward ]] && a=$((a + 1)); done
+		CNP="${a} forwards  ·  ${COUNT} rows"
 		;;
 	*)
 		for ((i = 0; i < ${#PR_NAME[@]}; i++)); do ((PR_HAVE[i] == PR_TOT[i] && PR_TOT[i] > 0)) && a=$((a + 1)); done
@@ -3682,6 +4286,9 @@ empty_msg() {
 			EMSG="rules need root — S rescans with sudo"
 		elif ((SHEET == 1)); then
 			EMSG="no rules — i adds one"
+		elif ((SHEET == 4)); then
+			EMSG="no address sets"
+			! set_can || EMSG+=" — i makes one"
 		else
 			EMSG="nothing here"
 		fi
@@ -3707,7 +4314,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 	SHOWN=$pre
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&\{\}\(\)\*]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&\{\}\(\)\*]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -3727,7 +4334,7 @@ draw_help() {
 	BOX=(
 		""
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}4${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}6${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      set · view · allow/deny · apply"
 		"${B}/${R}              search this sheet"
 		"${B}r${R}              refresh"
@@ -3738,7 +4345,10 @@ draw_help() {
 		"               ${B}p${R} every rule ${DI}·${R} ${B}v${R} raw ${DI}·${R} ${B}L${R} the log"
 		"${A}exposure${R}       ${B}Enter${R} allow or deny a port; limit one of Docker"
 		"${A}presets${R}        ${B}Enter${R} apply ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}d${R} delete your own"
+		"${A}sets${R}           ${B}i${R} new ${DI}·${R} ${B}Enter${R} view, add, load, block ${DI}·${R} ${B}d${R} delete"
+		"${A}forwards${R}       ${B}i${R} new ${DI}·${R} ${B}d${R} delete ${DI}·${R} ${B}Enter${R} IP forwarding on/off"
 		"${A}safety${R}         ${B}B${R} back up ${DI}·${R} ${B}U${R} restore ${DI}·${R} ${B}X${R} backend ${DI}·${R} ${B}S${R} sudo"
+		"               ${B}v${R} on a backup compares ${DI}·${R} ${B}E${R} rules as a script"
 		"               risky changes undo themselves in ${ROLLBACK}s unless kept"
 		"               over SSH, cutting your session needs the port typed"
 		""
@@ -3809,14 +4419,110 @@ catch_of() { # group v6 -> CI (index of the first catch-all rule there; -1)
 	return 1
 }
 
+front_of() { # group v6 -> FI, the first rule there that lets strangers in (not loopback, not what is connected already) ; -1
+	local i
+	FI=-1
+	for ((i = 0; i < ${#U_ID[@]}; i++)); do
+		[[ ${U_GRP[$i]} == "$1" && (-z ${2:-} || ${U_V6[$i]} == "$2") ]] || continue
+		case "${U_ACT[$i]}|${U_IF[$i]}|${U_PROTO[$i]}" in
+		deny* | reject* | "allow|lo|"* | "allow|ct|"* | *icmp*) ;;
+		*)
+			FI=$i
+			return 0
+			;;
+		esac
+	done
+	return 1
+}
+
+# What a new rule may ask for besides its fields (set around plan_add):
+PA_TILL=""  # it ends at this time (epoch)
+PA_RATE=""  # limit: new connections per minute and address
+PA_FRONT="" # 1 = in front of the first allow, where a rule that stops a list of addresses has to be
+PA_SFAM=""  # the IP version of a set that is made by the same plan
+
+set_ver() { # "@name" -> SV 4 | 6
+	SV=$PA_SFAM
+	[[ -n $SV ]] || { set_find "${1#@}" && SV=${SE_FAM[$SI]}; }
+	SV=${SV:-4}
+}
+
+ipt_match() { # 4|6 proto ports src -> IM, the match of a rule ; 1 = it is for the other IP version
+	IM=()
+	[[ $2 == any ]] || IM+=(-p "$2")
+	case $4 in
+	any) ;;
+	@*)
+		set_ver "$4"
+		[[ $SV == "$1" ]] || return 1
+		IM+=(-m set --match-set "${4#@}" src)
+		;;
+	*) IM+=(-s "$4") ;;
+	esac
+	if [[ -n $3 ]]; then
+		if [[ $3 == *,* ]]; then IM+=(-m multiport --dports "${3//-/:}"); else IM+=(-m "$2" --dport "${3//-/:}"); fi
+	fi
+	return 0
+}
+
+till_opts() { # comment -> TO, the options that end a rule at PA_TILL, and its comment
+	TO=()
+	[[ -n $PA_TILL ]] || {
+		[[ -z $1 ]] || TO=(-m comment --comment "$1")
+		return 0
+	}
+	TO=(-m time --datestop "$(date -u -d "@$PA_TILL" +%Y-%m-%dT%H:%M:%S)" -m comment --comment "timed-$PA_TILL${1:+ $1}")
+}
+
 plan_add() { # act dir proto ports src comment -> PLAN entries; 1 + MSG when unsupported
-	local act=$1 dir=$2 proto=$3 ports=$4 src=$5 cmt=$6 b x fam
-	local -a a parts
+	local act=$1 dir=$2 proto=$3 ports=$4 src=$5 cmt=$6 b x fam n
+	local -a a parts ins
 	MSG=""
 	[[ $ports == any ]] && ports=""
 	any_src "$src" && src=any
+	if [[ -n $PA_TILL ]]; then
+		cmt=${cmt//[\"\\\']/}
+		case $BK in
+		ufw | nft | iptables | firewalld) ;;
+		*)
+			MSG="this firewall has no rules that end by themselves: nothing would take the rule away for sure"
+			return 1
+			;;
+		esac
+	fi
+	if [[ $src == @* ]]; then
+		case $BK in nft | iptables | firewalld) ;; *)
+			MSG="this firewall has no rules with a set"
+			return 1
+			;;
+		esac
+	fi
 	case $BK in
 	ufw)
+		if [[ -n $PA_TILL ]]; then
+			[[ $FW_ON == on ]] || {
+				MSG="ufw is off: a rule that ends by itself stands in the kernel, so ufw has to be on first"
+				return 1
+			}
+			local -a fams=(iptables:4:ufw)
+			[[ $src == any || $src == *:* ]] && [[ $POL_IN6 != closed ]] && bin_of ip6tables && fams+=(ip6tables:6:ufw6)
+			[[ $src != *:* ]] || fams=("${fams[@]:1}")
+			((${#fams[@]})) || {
+				MSG="ufw drops all IPv6 (IPV6=no in /etc/default/ufw)"
+				return 1
+			}
+			till_opts "$cmt"
+			for x in "${fams[@]}"; do
+				bin_of "${x%%:*}" || {
+					MSG="${x%%:*} is missing"
+					return 1
+				}
+				fam=${x#*:}
+				ipt_match "${fam%:*}" "$proto" "$ports" "$src" || continue
+				pl R "$BN" -I "${x##*:}-user-${dir}put" 1 ${IM[@]+"${IM[@]}"} "${TO[@]}" -j ACCEPT
+			done
+			return 0
+		fi
 		bin_of ufw
 		a=(R "$BN")
 		[[ $dir == fwd ]] && a+=(route)
@@ -3839,23 +4545,35 @@ plan_add() { # act dir proto ports src comment -> PLAN entries; 1 + MSG when uns
 		[[ $act == deny ]] && verdict=drop
 		[[ $act == reject ]] && verdict=reject
 		IFS=, read -r -a parts <<<"$ports"
-		if [[ $verdict == accept && $src == any && -n $ports && $proto != any ]]; then
-			a=(R "$b" --permanent "--zone=${ZONE:-public}")
+		# A rule with an end is firewalld's own: it is never written to its files.
+		local perm=--permanent
+		[[ -z $PA_TILL ]] || perm=--timeout=$((PA_TILL - $(date +%s)))
+		if [[ $act != limit && $verdict == accept && $src == any && -n $ports && $proto != any ]]; then
+			a=(R "$b" "$perm" "--zone=${ZONE:-public}")
 			for x in "${parts[@]}"; do a+=("--add-port=$x/$proto"); done
 			pl "${a[@]}"
 		else
 			fam=ipv4
 			[[ $src == *:* ]] && fam=ipv6
+			if [[ $src == @* ]]; then
+				set_ver "$src"
+				[[ $SV == 4 ]] || fam=ipv6
+			fi
 			((${#parts[@]})) || parts=("")
 			for x in "${parts[@]}"; do
 				local rr="rule"
-				[[ $src != any ]] && rr+=" family=\"$fam\" source address=\"$src\""
+				case $src in
+				any) ;;
+				@*) rr+=" family=\"$fam\" source ipset=\"${src#@}\"" ;;
+				*) rr+=" family=\"$fam\" source address=\"$src\"" ;;
+				esac
 				[[ -n $x ]] && rr+=" port port=\"$x\" protocol=\"${proto/any/tcp}\""
 				rr+=" $verdict"
-				pl R "$b" --permanent "--zone=${ZONE:-public}" "--add-rich-rule=$rr"
+				[[ $act != limit ]] || rr+=" limit value=\"$PA_RATE/m\""
+				pl R "$b" "$perm" "--zone=${ZONE:-public}" "--add-rich-rule=$rr"
 			done
 		fi
-		pl R "$b" --reload
+		[[ -n $PA_TILL ]] || pl R "$b" --reload
 		;;
 	nft)
 		bin_of nft
@@ -3876,7 +4594,15 @@ plan_add() { # act dir proto ports src comment -> PLAN entries; 1 + MSG when uns
 			tgt="inet filter input"
 		fi
 		local -a e=()
-		if [[ $src != any ]]; then
+		read -r -a parts <<<"$tgt"
+		if [[ $src == @* ]]; then
+			[[ -n $PA_SFAM ]] || set_find "${src#@}" "${parts[0]} ${parts[1]}" || {
+				MSG="the set ${src#@} is not in the table ${parts[0]} ${parts[1]}, where this rule goes"
+				return 1
+			}
+			set_ver "$src"
+			if [[ $SV == 6 ]]; then e+=(ip6 saddr "$src"); else e+=(ip saddr "$src"); fi
+		elif [[ $src != any ]]; then
 			if [[ $src == *:* ]]; then e+=(ip6 saddr "$src"); else e+=(ip saddr "$src"); fi
 		fi
 		if [[ -n $ports ]]; then
@@ -3885,10 +4611,32 @@ plan_add() { # act dir proto ports src comment -> PLAN entries; 1 + MSG when uns
 		elif [[ $proto != any ]]; then
 			e+=(meta l4proto "$proto")
 		fi
+		if [[ $act == limit ]]; then
+			# What is too much is stopped in front of the rule that lets it in, per address.
+			ins=(add rule "${parts[@]}")
+			front_of "$tgt" || { catch_of "$tgt" && FI=$CI; }
+			((FI < 0)) || ins=(insert rule "${parts[@]}" position "${U_ID[$FI]##* }")
+			for fam in 4:ip:ipv4 6:ip6:ipv6; do
+				x=${fam#*:}
+				case ${parts[0]}/${fam%%:*} in ip/6 | ip6/4) continue ;; esac
+				case $src/${fam%%:*} in any/*) ;; @*) [[ $SV == "${fam%%:*}" ]] || continue ;; *:*/4) continue ;; *:*/6) ;; */6) continue ;; esac
+				b="cli_rate${fam%%:*}_${proto}_${ports%%[,-]*}"
+				pl R "$BN" add set "${parts[0]}" "${parts[1]}" "$b" "{ type ${x#*:}_addr ; flags dynamic, timeout ; timeout 5m ; size 65535 ; }"
+				pl R "$BN" "${ins[@]}" "${e[@]}" ct state new add "@$b" "{ ${x%:*} saddr limit rate over $PA_RATE/minute burst $PA_RATE packets }" \
+					drop comment "\"at most $PA_RATE a minute per address\""
+			done
+			b=$BN
+			if rule_present allow "$proto" "$ports" "$src"; then return 0; fi
+		fi
+		[[ -z $PA_TILL ]] || {
+			e+=(meta time "<" "$PA_TILL")
+			cmt="timed-$PA_TILL${cmt:+ $cmt}"
+		}
 		case $act in allow | limit) e+=(accept) ;; deny) e+=(drop) ;; reject) e+=(reject) ;; esac
 		[[ -n $cmt ]] && e+=(comment "\"${cmt//\"/}\"")
-		read -r -a parts <<<"$tgt"
-		if catch_of "$tgt"; then
+		if [[ -n $PA_FRONT ]] && front_of "$tgt"; then
+			pl R "$b" insert rule "${parts[@]}" position "${U_ID[$FI]##* }" "${e[@]}"
+		elif catch_of "$tgt"; then
 			pl R "$b" insert rule "${parts[@]}" position "${U_ID[$CI]##* }" "${e[@]}"
 		else
 			pl R "$b" add rule "${parts[@]}" "${e[@]}"
@@ -3903,27 +4651,35 @@ plan_add() { # act dir proto ports src comment -> PLAN entries; 1 + MSG when uns
 			[[ ${U_V6[$EDITED]} == 1 ]] && fams=(6) # the rule of the other family is one of its own
 		elif bin_of ip6tables && [[ $src == any ]]; then fams+=(6); fi
 		[[ $src == *:* ]] && fams=(6)
+		[[ $src != @* ]] || { set_ver "$src" && fams=("$SV"); }
+		till_opts "$cmt"
 		for fam in "${fams[@]}"; do
 			if [[ $fam == 6 ]]; then bin_of ip6tables; else bin_of iptables; fi
+			ipt_match "$fam" "$proto" "$ports" "$src"
 			a=(R "$BN")
-			if catch_of "$ch" "$([[ $fam == 6 ]] && printf 1 || printf 0)"; then
-				x=${U_ID[$CI]##* }
+			n=0 FI=-1
+			[[ $act != limit && -z $PA_FRONT ]] || front_of "$ch" $((fam == 6))
+			if [[ $act == limit ]]; then
+				((FI >= 0)) || ! catch_of "$ch" $((fam == 6)) || FI=$CI
+				ins=(-A "$ch")
+				((FI < 0)) || ins=(-I "$ch" "${U_ID[$FI]##* }") n=1
+				pl R "$BN" "${ins[@]}" "${IM[@]}" -m conntrack --ctstate NEW -m hashlimit --hashlimit-name "cli-${ports%%[,-]*}-$proto" \
+					--hashlimit-mode srcip --hashlimit-above "$PA_RATE/min" --hashlimit-burst "$PA_RATE" \
+					-m comment --comment "at most $PA_RATE a minute per address" -j DROP
+				if rule_present allow "$proto" "$ports" "$src"; then continue; fi
+				FI=-1
+			fi
+			if ((FI >= 0)); then
+				a+=(-I "$ch" "${U_ID[$FI]##* }")
+			elif catch_of "$ch" $((fam == 6)); then
+				x=$((${U_ID[$CI]##* } + n))
 				# An edit deletes its rule first: what follows moves up by one.
 				[[ -n ${EDITED:-} && ${U_GRP[$EDITED]} == "$ch" && ${U_V6[$EDITED]} == "${U_V6[$CI]}" ]] && ((EDITED < CI)) && x=$((x - 1))
 				a+=(-I "$ch" "$x")
 			else
 				a+=(-A "$ch")
 			fi
-			[[ $proto != any ]] && a+=(-p "$proto")
-			[[ $src != any ]] && a+=(-s "$src")
-			if [[ -n $ports ]]; then
-				if [[ $ports == *,* ]]; then
-					a+=(-m multiport --dports "${ports//-/:}")
-				else
-					a+=(-m "$proto" --dport "${ports//-/:}")
-				fi
-			fi
-			[[ -n $cmt ]] && a+=(-m comment --comment "$cmt")
+			a+=(${IM[@]+"${IM[@]}"} ${TO[@]+"${TO[@]}"})
 			case $act in allow | limit) a+=(-j ACCEPT) ;; deny) a+=(-j DROP) ;; reject) a+=(-j REJECT) ;; esac
 			pl "${a[@]}"
 		done
@@ -3935,7 +4691,8 @@ plan_add() { # act dir proto ports src comment -> PLAN entries; 1 + MSG when uns
 		a=(W netsh.exe advfirewall firewall add rule "name=$nm" "dir=$dir")
 		case $act in allow | limit) a+=(action=allow) ;; *) a+=(action=block) ;; esac
 		a+=("protocol=$pr")
-		[[ -n $ports && $pr != any ]] && a+=("localport=$ports")
+		# On the way out it is the port over there.
+		[[ -n $ports && $pr != any ]] && a+=("$([[ $dir == out ]] && printf remote || printf local)port=$ports")
 		a+=("remoteip=$src")
 		pl "${a[@]}"
 		;;
@@ -3959,6 +4716,12 @@ plan_del() { # rule index -> PLAN; 1 + MSG when it cannot be deleted here
 	fi
 	case $BK in
 	ufw)
+		if [[ $id == t:* ]]; then # a timed rule: by its text, it stands in the kernel only
+			split_words "${id#t:? }"
+			if [[ $id == t:6* ]]; then bin_of ip6tables; else bin_of iptables; fi
+			pl R "$BN" -D "${WORDS[@]}"
+			return 0
+		fi
 		bin_of ufw
 		split_words "${id#s:}"
 		if [[ ${WORDS[0]} == route ]]; then
@@ -3973,6 +4736,11 @@ plan_del() { # rule index -> PLAN; 1 + MSG when it cannot be deleted here
 		k=${id#*#}
 		v=${k#*#}
 		k=${k%%#*}
+		if [[ $RT_IDX == *" $i "* ]]; then # not in its files: taken out as it stands
+			case $k in rich) k=rich-rule ;; esac
+			pl R "$BN" "--zone=$z" "--remove-$k=$v"
+			return 0
+		fi
 		case $k in
 		port) pl R "$BN" --permanent "--zone=$z" "--remove-port=$v" ;;
 		service) pl R "$BN" --permanent "--zone=$z" "--remove-service=$v" ;;
@@ -3997,7 +4765,7 @@ plan_del() { # rule index -> PLAN; 1 + MSG when it cannot be deleted here
 		case ${U_PROTO[$i]} in
 		tcp | udp)
 			a+=("protocol=${U_PROTO[$i]}")
-			[[ -n ${U_PORTS[$i]} ]] && a+=("localport=${U_PORTS[$i]}")
+			[[ -n ${U_PORTS[$i]} ]] && a+=("$([[ ${U_DIR[$i]} == out && ${U_UNK[$i]} == 0 ]] && printf remote || printf local)port=${U_PORTS[$i]}")
 			;;
 		esac
 		pl "${a[@]}"
@@ -4063,6 +4831,12 @@ plan_policy() { # in|out allow|deny|reject -> PLAN; 1 + MSG
 		;;
 	firewalld)
 		bin_of firewall-cmd
+		if [[ $d == out ]]; then # refusing is do_out's
+			[[ $v == allow ]] || return 1
+			pl R "$BN" --permanent "--delete-policy=$FWD_OUT"
+			pl R "$BN" --reload
+			return 0
+		fi
 		local t=default
 		[[ $v == allow ]] && t=ACCEPT
 		[[ $v == deny ]] && t=DROP
@@ -4111,6 +4885,9 @@ plan_policy() { # in|out allow|deny|reject -> PLAN; 1 + MSG
 	return 0
 }
 
+# "ipset save" -> lines that give every set its old contents back in one step each (swap).
+SETS_BACK='function end() { if (t != "") print "swap " t " " n "\ndestroy " t } /^create / { end(); n = $2; t = "cli_undo" ++k; x = $0; sub(/^create [^ ]+ /, "", x); print "create " n " " x "\ncreate " t " " x "\nflush " t } /^add / { sub(/^add [^ ]+ /, "add " t " "); print } END { end() }'
+
 # --- Snapshots: back up and restore the whole firewall (sh text, run as root) --
 snap_text() { # file -> SNAP_T (makes the snapshot) and REST_T (restores it)
 	local f=$1 q q6 b w
@@ -4146,7 +4923,8 @@ snap_text() { # file -> SNAP_T (makes the snapshot) and REST_T (restores it)
 		shq "$BN"
 		b=$SQ
 		SNAP_T="tar czf $q -C / etc/firewalld"
-		REST_T="tar xzf $q -C / && { $b --state >/dev/null 2>&1 && $b --reload >/dev/null || :; }"
+		# What was made since (the first change of a zone makes its file) has to go too.
+		REST_T="tar xzf $q -C / && for x in /etc/firewalld/zones/*.xml /etc/firewalld/policies/*.xml /etc/firewalld/ipsets/*.xml; do [ ! -f \"\$x\" ] || tar tzf $q | grep -qxF \"\${x#/}\" || rm -f \"\$x\"; done && { $b --state >/dev/null 2>&1 && $b --reload >/dev/null || :; }"
 		;;
 	nft)
 		bin_of nft
@@ -4164,6 +4942,20 @@ snap_text() { # file -> SNAP_T (makes the snapshot) and REST_T (restores it)
 		bin_of iptables-restore && shq "$BN" && REST_T="$SQ < $q" && SNAP_T+=" && $SQ --test < $q"
 		bin_of ip6tables-restore && shq "$BN" && REST_T+=" && { [ -s $q6 ] && $SQ < $q6 || :; }"
 		[[ -n $SNAP_T && -n $REST_T ]] || return 1
+		if bin_of ipset; then # the sets first: a rule cannot be loaded without its set
+			shq "$BN"
+			b=$SQ
+			shq "${f%.v4}.sets"
+			SNAP_T+=" && $b save > $SQ"
+			REST_T="{ [ ! -s $SQ ] || awk '$SETS_BACK' $SQ | $b -exist restore; } && $REST_T"
+		fi
+		;;
+	portproxy) # the forwards of Windows are not part of its firewall
+		w=$f
+		command -v cygpath >/dev/null 2>&1 && w=$(cygpath -w "$f")
+		SNAP_T="MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' netsh.exe interface portproxy dump > $q"
+		shq "$w"
+		REST_T="MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' netsh.exe -f $SQ"
 		;;
 	netsh)
 		w=$f
@@ -4201,6 +4993,7 @@ arm_rollback() { # -> UN_ON=1 and UN_REST; 1 when no safety net could be set up
 		printf '  %sthe snapshot file was not written%s\n' "$RE" "$R"
 		return 1
 	}
+	[[ -z ${AP_REST:-} ]] || REST_T="$REST_T; r=\$?; $AP_REST; [ \$r = 0 ]" # what the change touched besides the rules
 	un_arm "$REST_T" "$STAMP"
 }
 
@@ -4508,7 +5301,38 @@ rule_check() { # form check
 			return 1
 		}
 	fi
+	if [[ $F_ACT == limit && $BK != ufw ]]; then
+		[[ ${F_RATE:-} =~ ^[1-9][0-9]{0,3}$ ]] || {
+			form_bad F_RATE "how many new connections a minute, 1 to 9999"
+			return 1
+		}
+		[[ $F_PROTO != any && $F_PORTS != any && $F_DIR == in ]] || {
+			form_bad F_PORTS "a limit needs a port, tcp or udp, and the direction in"
+			return 1
+		}
+	fi
+	if [[ -n ${F_FOR:-} && $F_FOR != never ]]; then
+		dur_secs "$F_FOR" || {
+			form_bad F_FOR "a time like 30m, 2h or 1d, at most 30 days; empty = it stays"
+			return 1
+		}
+		[[ $F_ACT == allow && ${F_TO:-} != containers ]] || {
+			form_bad F_FOR "only an allow for this machine can end by itself"
+			return 1
+		}
+	fi
 	F_SRC=${F_SRC:-any}
+	if [[ $F_SRC == @* ]]; then
+		if [[ ${F_TO:-} == containers || $F_DIR != in ]] || ! set_can; then
+			form_bad F_SRC "${MSG:-a set works for incoming rules of this machine only}"
+			return 1
+		fi
+		set_find "${F_SRC#@}" && [[ -n ${SE_FAM[$SI]} ]] || {
+			form_bad F_SRC "there is no address set called ${F_SRC#@} (sheet 5)"
+			return 1
+		}
+		return 0
+	fi
 	valid_src "$F_SRC" || {
 		form_bad F_SRC "\"$F_SRC\" is not an address or a network"
 		return 1
@@ -4521,10 +5345,17 @@ rule_check() { # form check
 	return 0
 }
 
+rule_live() { # the fields that belong to the action
+	form_off F_RATE $([[ $F_ACT == limit ]] && printf 0 || printf 1)
+	form_off F_FOR $([[ $F_ACT == allow ]] && printf 0 || printf 1)
+	[[ $F_ACT == allow ]] || F_FOR=""
+}
+
 form_rule() { # [act] [dir] [proto] [ports] [src] [comment] -> F_*; 1 when cancelled. RULE_NOW: a note
 	local acts="allow|deny|reject"
 	F_ACT=${1:-allow} F_DIR=${2:-in} F_PROTO=${3:-tcp} F_PORTS=${4:-} F_SRC=${5:-any} F_CMT=${6:-}
-	[[ $BK == ufw ]] && acts+="|limit"
+	case $BK in ufw) acts+="|limit" ;; nft | iptables | firewalld) [[ -n ${RULE_NOW:-} ]] || acts+="|limit" ;; esac
+	F_RATE=${RULE_RATE:-10} F_FOR=${RULE_FOR:-}
 	case "|$acts|" in *"|$F_ACT|"*) ;; *) if [[ $F_ACT == limit ]]; then F_ACT=allow; else F_ACT=deny; fi ;; esac
 	form_new
 	[[ -n ${RULE_NOW:-} ]] && form_note "$RULE_NOW"
@@ -4543,7 +5374,11 @@ form_rule() { # [act] [dir] [proto] [ports] [src] [comment] -> F_*; 1 when cance
 	fi
 	form_add F_PROTO protocol pick "$F_PROTO" "" "tcp|udp|any"
 	form_add F_PORTS ports text "$F_PORTS" "80 · 80,443 · 8000-8100 · any$([[ -n $DK_IPT$DK_IPT6 ]] && printf ' · containers: the published port')"
-	form_add F_SRC from text "$F_SRC" "any · an address · a network (10.0.0.0/8)"
+	form_add F_SRC from text "$F_SRC" "any · an address · a network (10.0.0.0/8)$([[ ${#SE_NAME[@]} == 0 ]] || printf ' · @set')"
+	if [[ -z ${RULE_NOW:-} ]]; then
+		case $BK in nft | iptables | firewalld) form_add F_RATE "per minute" text "$F_RATE" "$([[ $BK == firewalld ]] && printf 'new connections, all addresses together' || printf 'new connections one address may open')" ;; esac
+		case $BK in ufw | nft | iptables | firewalld) form_add F_FOR "ends after" text "$F_FOR" "30m · 2h · 1d · empty = it stays" ;; esac
+	fi
 	if [[ $BK == netsh ]]; then
 		form_add F_CMT "rule name" text "$F_CMT" "empty = cli-toolbox <ports>/<protocol>"
 	elif [[ $BK != firewalld ]]; then
@@ -4554,7 +5389,7 @@ form_rule() { # [act] [dir] [proto] [ports] [src] [comment] -> F_*; 1 when cance
 			cli_bad "$FORM_ERR"
 			return 1
 		}
-	else form_run Continue rule_check || return 1; fi
+	else form_run Continue rule_check rule_live || return 1; fi
 	[[ $BK == netsh ]] && F_CMT=${F_CMT:-cli-toolbox $F_PORTS/$F_PROTO}
 	F_CMT=${F_CMT//|/}
 	return 0
@@ -4629,10 +5464,12 @@ same_name() { # rule [any] -> SAME " 3 7 ", the other rules a netsh command by n
 
 do_add() { # i
 	need_write || return
-	if ((SHEET == 3)); then
-		do_new_preset
-		return
-	fi
+	case $SHEET in
+	3) do_new_preset ;;
+	4) do_set_new ;;
+	5) do_fwd_new ;;
+	esac
+	((SHEET < 3)) || return
 	need_rules || return
 	if [[ $BK == macos ]]; then
 		do_add_app
@@ -4656,17 +5493,64 @@ add_body() { # defaults… (open terminal not yet)
 		term_close "add cancelled"
 		return
 	fi
+	rule_apply
+}
+
+rule_apply() { # F_* : the plan, the guard, the change (the screen is open)
+	local PA_TILL="" PA_RATE=${F_RATE:-} PA_FRONT="" risky=0 k skip=-1
+	PLAN=()
 	if [[ $F_TO == containers ]]; then
 		dk_add
 		return
 	fi
+	[[ $F_ACT == allow || $F_ACT == limit ]] || risky=1
+	MSG=""
+	if [[ $F_SRC == @* ]] && ((risky)); then
+		PA_FRONT=1
+		set_find "${F_SRC#@}"
+		if [[ ${SE_IN[$SI]} == 1 ]]; then
+			MSG="refused: ${F_SRC#@} holds this session's own address ($NT_SSH_FROM). Blocking it would lock you out"
+		elif ((NT_SSH_IN)) && [[ -z $NT_SSH_FROM ]] && ! ssh_ack "Nobody can tell whether your address is in this set."; then
+			MSG="cancelled: it may cut your SSH session"
+		fi
+	fi
 	[[ $F_DIR == in ]] && dk_warn "${F_PORTS%any}" "$F_PROTO"
-	if ! plan_rule; then
+	if [[ -z $MSG && -n ${F_FOR:-} ]] && dur_secs "$F_FOR" && ((DS)); then
+		PA_TILL=$(($(date +%s) + DS))
+		printf '\n  This rule ends %s.\n' "$(date -d "@$PA_TILL" '+on %Y-%m-%d at %H:%M')"
+		case $BK in
+		firewalld) printf '  %sfirewalld takes it out by itself. A reload (any other change here makes one) or a restart ends it sooner.%s\n' "$DI" "$R" ;;
+		*) printf '  %sThe rule carries the time and the kernel checks it: it ends also when this tool is gone, or after a restart.%s\n' "$DI" "$R" ;;
+		esac
+		[[ $BK != ufw ]] || printf '  %sIt stands in the kernel, not in the files of ufw: a reload of ufw or a restart ends it sooner.%s\n' "$DI" "$R"
+	fi
+	if [[ -z $MSG && $F_ACT == limit && $BK != ufw ]]; then
+		risky=1
+		if [[ $BK == firewalld ]]; then
+			printf '\n  %s! firewalld counts all addresses together: one busy address can use the limit up for everybody, you too.%s\n' "$YE" "$R"
+			for ((k = 0; k < ${#U_ID[@]}; k++)); do
+				[[ ${U_GRP[$k]} == "$ZONE" && ${U_ACT[$k]} == allow && ${U_UNK[$k]} == 0 && ${U_DIR[$k]} == in ]] && any_src "${U_SRC[$k]}" || continue
+				case ${U_PROTO[$k]} in any | "$F_PROTO") ;; *) continue ;; esac
+				[[ ${U_RAW[$k]} != "source "* ]] && port_in "${F_PORTS%%[,-]*}" "${U_PORTS[$k]}" || continue
+				if [[ ${U_PORTS[$k]} == "$F_PORTS" && ${U_PROTO[$k]} == "$F_PROTO" ]] && ((skip < 0)); then
+					skip=$k
+					plan_del "$k"
+					PLAN=("${PLAN[@]:0:${#PLAN[@]}-1}") # one reload is enough
+					printf '  The rule without a limit (%s) goes.\n' "${U_RAW[$k]}"
+				else
+					printf '  %s! "%s" lets this port in without a limit: while it is there, the limit does nothing.%s\n' "$YE" "${U_RAW[$k]}" "$R"
+				fi
+			done
+		else printf '\n  One address may open %s at once and then %s a minute; what is more is dropped. What is connected stays.\n' "$F_RATE" "$F_RATE"; fi
+	fi
+	if [[ -n $MSG ]] || ! plan_rule; then
 		printf '\n  %s%s%s\n' "$YE" "$MSG" "$R"
+		((!CLI_ON)) || cli_bad "${MSG:-not supported here}"
 		term_close "${MSG:-not supported here}" "$YE"
 		return
 	fi
 	deny_model
+	EVO_SKIP=$skip
 	if ! guard; then
 		ev_clear
 		printf '\n  cancelled — nothing changed.\n'
@@ -4674,8 +5558,6 @@ add_body() { # defaults… (open terminal not yet)
 		return
 	fi
 	ev_clear
-	local risky=0
-	[[ $F_ACT != allow && $F_ACT != limit ]] && risky=1
 	apply_change "rule added" "$risky"
 }
 
@@ -5197,6 +6079,10 @@ do_move() { # -1 up | 1 down
 	}
 	need_rules || return
 	sel_gi || return
+	if [[ -n ${U_TILL[$GI]} && $BK == ufw ]]; then
+		toast "a timed rule stands in front of the rules of ufw and has no place among them" "$MU"
+		return
+	fi
 	local i=$GI j k a b rc=0 AP_PRE="" AP_POST="" AP_HINT="" AP_RULES="" EXP4="" EXP6="" UL4="" UL6=""
 	case $BK/${U_DIR[$i]} in
 	*/docker | ufw/in | ufw/out | iptables/in | iptables/out | nft/in | nft/out) ;;
@@ -5220,6 +6106,7 @@ do_move() { # -1 up | 1 down
 	j=-1
 	for ((k = i + $1; k >= 0 && k < ${#U_ID[@]}; k += $1)); do
 		[[ ${U_GRP[$k]} == "${U_GRP[$i]}" && ${U_DIR[$k]} == "${U_DIR[$i]}" ]] || continue
+		[[ $BK != ufw || -z ${U_TILL[$k]} ]] || continue
 		[[ $BK != iptables && ${U_DIR[$i]} != docker ]] || [[ ${U_V6[$k]} == "${U_V6[$i]}" ]] || continue
 		j=$k
 		break
@@ -5298,6 +6185,11 @@ do_delete() { # d
 		return
 		;;
 	1) ;;
+	4 | 5)
+		need_rules || return
+		if ((SHEET == 4)); then set_delete; else fwd_delete; fi
+		return
+		;;
 	*)
 		not_here d "delete works on rules (sheet 2)"
 		return
@@ -5305,6 +6197,16 @@ do_delete() { # d
 	esac
 	need_rules || return
 	sel_gi || return
+	local DEL_TWIN=$DEL_TWIN k
+	# A timed rule of ufw and a limit are one per IP version, made together.
+	((DEL_TWIN < 0)) && for ((k = 0; k < ${#U_ID[@]}; k++)); do
+		((k != GI)) || continue
+		if [[ $BK == ufw && -n ${U_TILL[$GI]} && -n ${U_TILL[$k]} ]]; then
+			[[ ${U_RAW[$k]#-A ufw*-user-} != "${U_RAW[$GI]#-A ufw*-user-}" ]] || DEL_TWIN=$k
+		elif [[ ${U_CMT[$GI]} == "at most "*" a minute per address" && ${U_CMT[$k]} == "${U_CMT[$GI]}" ]]; then
+			[[ "${U_PROTO[$k]} ${U_PORTS[$k]} ${U_SRC[$k]}" != "${U_PROTO[$GI]} ${U_PORTS[$GI]} ${U_SRC[$GI]}" ]] || DEL_TWIN=$k
+		fi
+	done
 	local i=$GI AP_PRE="" AP_RULES=$GI
 	if [[ ${U_DIR[$i]} == docker ]]; then
 		dk_delete "$i"
@@ -5362,6 +6264,10 @@ do_edit() { # e : delete + add (Windows: set rule … new …)
 		return
 		;;
 	esac
+	if [[ -n ${U_TILL[$i]} ]]; then
+		toast "a timed rule is not changed: delete it and add a new one" "$YE"
+		return
+	fi
 	if ((U_CATCH[i] || U_UNK[i])) || [[ -n ${U_IF[$i]} || ${U_PORTS[$i]} == app ]]; then
 		toast "this rule is not a port rule — edit it with the backend's own tools (v shows it)" "$YE"
 		return
@@ -5398,7 +6304,7 @@ do_edit() { # e : delete + add (Windows: set rule … new …)
 		[[ $F_PROTO == udp ]] && p2=UDP
 		case $F_ACT in allow | limit) a+=(action=allow) ;; *) a+=(action=block) ;; esac
 		a+=("protocol=$p2")
-		[[ $F_PORTS != any && $p2 != any ]] && a+=("localport=$F_PORTS")
+		[[ $F_PORTS != any && $p2 != any ]] && a+=("$([[ ${U_DIR[$i]} == out ]] && printf remote || printf local)port=$F_PORTS")
 		a+=("remoteip=$F_SRC")
 		[[ -n $F_CMT && $F_CMT != "${U_ID[$i]}" ]] && a+=("name=$F_CMT")
 		pl "${a[@]}"
@@ -5529,7 +6435,7 @@ do_fw() { # the firewall on/off (safe apply)
 choose_policy() { # in|out -> PCH; 1 when cancelled
 	local a cur=$POL_IN
 	[[ $1 == out ]] && cur=$POL_OUT
-	ask a "  $1coming traffic no rule matches: (a)llow (d)eny (r)eject " "${cur:0:1}"
+	ask a "  $([[ $1 == out ]] && printf outgoing || printf incoming) traffic no rule matches: (a)llow (d)eny (r)eject " "${cur:0:1}"
 	case $a in [aA]*) PCH=allow ;; [dD]*) PCH=deny ;; [rR]*) PCH=reject ;; *) return 1 ;; esac
 	[[ $BK == nft || $BK == iptables ]] && [[ $PCH == reject ]] && PCH=deny
 	return 0
@@ -5548,6 +6454,14 @@ status_enter() { # Enter / t on a status row
 		term_open "Default policy ($d) — $BKL"
 		if ! choose_policy "$d"; then
 			term_close "cancelled"
+			return
+		fi
+		if [[ $BK != macos && $d == out && $PCH != allow && $POL_OUT != deny && $POL_OUT != reject ]]; then
+			do_out "$PCH"
+			return
+		fi
+		if [[ $BK == firewalld && $d == out && $PCH == "$POL_OUT" || $BK/$d/$PCH == firewalld/out/deny || $BK/$d/$PCH == firewalld/out/reject ]]; then
+			term_close "it is $POL_OUT already" "$MU"
 			return
 		fi
 		PLAN=()
@@ -5700,8 +6614,15 @@ do_logging() {
 	apply_change "logging $v" 0
 }
 
+timed_note() { # rules that end are not written for the next boot: a clock that is wrong at the start would open them again
+	local i n=0
+	for ((i = 0; i < ${#U_TILL[@]}; i++)); do [[ -z ${U_TILL[$i]} ]] || n=$((n + 1)); done
+	((n == 0)) || printf '  %sRules that end by themselves (%s) are left out.%s\n' "$DI" "$n" "$R"
+}
+
 do_persist() { # save the live nft / iptables rules for the next boot
 	need_write || return
+	local s4 s6
 	PLAN=()
 	case $BK in
 	nft)
@@ -5709,17 +6630,31 @@ do_persist() { # save the live nft / iptables rules for the next boot
 		shq "$BN"
 		term_open "Save the rules for boot — nftables"
 		printf '  %sThe live ruleset replaces /etc/nftables.conf (the old file is kept as .bak).%s\n' "$DI" "$R"
+		timed_note
 		# Checked first: a file that does not load means no firewall after a restart.
-		pl R sh -c "t=/etc/nftables.conf.new; { echo '#!/usr/sbin/nft -f'; echo 'flush ruleset'; $SQ list ruleset; } > \$t && $SQ -c -f \$t || { rm -f \$t; echo 'nft cannot load its own listing again (rules made by iptables?): nothing was saved' >&2; exit 1; }; [ ! -f /etc/nftables.conf ] || cp -p /etc/nftables.conf /etc/nftables.conf.bak; cat \$t > /etc/nftables.conf && rm -f \$t"
+		pl R sh -c "t=/etc/nftables.conf.new; { echo '#!/usr/sbin/nft -f'; echo 'flush ruleset'; $SQ list ruleset | grep -v 'comment \"timed-[0-9]'; } > \$t && $SQ -c -f \$t || { rm -f \$t; echo 'nft cannot load its own listing again (rules made by iptables?): nothing was saved' >&2; exit 1; }; [ ! -f /etc/nftables.conf ] || cp -p /etc/nftables.conf /etc/nftables.conf.bak; cat \$t > /etc/nftables.conf && rm -f \$t"
 		;;
 	iptables)
 		term_open "Save the rules for boot — iptables"
+		# Rules that name a set do not load when the set is not there yet: then no rule loads at all.
+		for ((s4 = 0; s4 < ${#U_RAW[@]}; s4++)); do
+			[[ ${U_RAW[$s4]} == *"--match-set "* ]] || continue
+			for s6 in /usr/share/netfilter-persistent/plugins.d/*ipset*; do [[ -e $s6 ]] && break 2; done
+			MSG="a rule uses a set, and nothing here loads sets at boot: the whole firewall would then stay empty. Install ipset-persistent (Debian, Ubuntu) first"
+			printf '\n  %s%s%s\n' "$YE" "$MSG" "$R"
+			term_close "$MSG" "$YE"
+			return
+		done
 		if bin_of netfilter-persistent; then
+			timed_note
 			pl R "$BN" save
+			# It saves everything; the rules that end come out again.
+			pl R sh -c "for f in /etc/iptables/rules.v4 /etc/iptables/rules.v6; do if grep -q -- '--comment \"*timed-[0-9]' \$f 2>/dev/null; then grep -v -- '--comment \"*timed-[0-9]' \$f > \$f.new && cat \$f.new > \$f; rm -f \$f.new; fi; done"
 		else
-			local s4="" s6=""
-			bin_of iptables-save && shq "$BN" && s4=$SQ
-			bin_of ip6tables-save && shq "$BN" && s6=$SQ
+			s4="" s6=""
+			bin_of iptables-save && shq "$BN" && s4="$SQ | grep -v -- '--comment \"*timed-[0-9]'"
+			bin_of ip6tables-save && shq "$BN" && s6="$SQ | grep -v -- '--comment \"*timed-[0-9]'"
+			timed_note
 			pl R sh -c "mkdir -p /etc/iptables && $s4 > /etc/iptables/rules.v4${s6:+ && $s6 > /etc/iptables/rules.v6}"
 			printf '  %sWritten to /etc/iptables/; install iptables-persistent (or your distro'"'"'s service) to load it at boot.%s\n' "$DI" "$R"
 		fi
@@ -5770,6 +6705,7 @@ do_restore() { # [backup index] : U / Enter on a backup row
 			local f tk=""
 			for f in "$STATE_DIR"/rollback-*.token; do [[ -e $f ]] && tk=$f; done
 			if [[ -n $tk && -f ${tk%.token}.dkr ]]; then local BK=dkuser EXT=dkr; fi
+			if [[ -n $tk && -f ${tk%.token}.pp ]]; then local BK=portproxy EXT=pp; fi
 			if [[ -n $tk && -f ${tk%.token}.$EXT ]]; then
 				snap_text "${tk%.token}.$EXT"
 				UN_REST=$REST_T
@@ -5812,7 +6748,7 @@ del_backup() { # index
 	term_open "Delete a backup"
 	printf '  %s\n\n' "$f"
 	if confirm_yes "  Delete it? [y/N] " && gate "rm $f"; then
-		rm -f -- "$f" "${f%.v4}.v6"
+		rm -f -- "$f" "${f%.v4}.v6" "${f%.v4}.sets"
 		term_close "✔ backup deleted" "$GR"
 	else
 		term_close "cancelled"
@@ -5995,6 +6931,1223 @@ do_expo_enter() { # Enter on EXPOSURE: allow / deny this port
 	apply_change "port ${E_PORT[$i]} $act" "$([[ $act == deny ]] && printf 1 || printf 0)"
 }
 
+# --- Address sets (sheet 5) ---------------------------------------------------------
+# A named list of addresses a rule can use as its source ("@office"): an nft set in the
+# table the rules are in, an ipset, or an ipset of firewalld. A set holds one IP version.
+set_find() { # name [family table] -> SI ; 1
+	for ((SI = 0; SI < ${#SE_NAME[@]}; SI++)); do
+		[[ ${SE_NAME[$SI]} == "$1" ]] && [[ -z ${2:-} || ${SE_KEY[$SI]} == "$2 $1" ]] && return 0
+	done
+	SI=-1
+	return 1
+}
+
+set_can() { # 0 when this firewall has sets to change, else MSG
+	MSG=""
+	case $BK in
+	nft | firewalld) ;;
+	iptables) bin_of ipset || MSG="sets need the program ipset, which is not installed (package ipset)" ;;
+	ufw) MSG="ufw has no command for rules with a set: block single addresses, or use nftables or firewalld for long lists" ;;
+	netsh) MSG="Windows Firewall has no sets: a rule holds its own list of addresses" ;;
+	*) MSG="this firewall has no sets" ;;
+	esac
+	[[ -z $MSG ]]
+}
+
+set_use() { # set -> SU_D a rule that stops who is in it, SU_A one that lets them in (SU_AL " 3 7 " all of them), SU_X another use (-1 = none), SU_T in words
+	local i n=@${SE_NAME[$1]} k=${SE_KEY[$1]% *} s a
+	SU_D=-1 SU_A=-1 SU_AL=" " SU_X=-1 SU_T=""
+	for ((i = 0; i < ${#U_ID[@]}; i++)); do
+		s=${U_SRC[$i]} a=${U_ACT[$i]}
+		[[ "$s ${U_RAW[$i]} " == *"$n"[!A-Za-z0-9_./-]* || ${U_RAW[$i]} == *"--match-set ${n#@} "* ]] || continue
+		[[ $BK != nft || ${U_GRP[$i]} == "$k "* ]] || continue
+		case "$s/$a" in
+		"$n/deny" | "$n/reject" | "!$n/allow" | "!$n/limit") SU_D=$i ;;
+		"$n/allow" | "$n/limit" | "!$n/deny" | "!$n/reject") SU_A=$i SU_AL+="$i " ;;
+		*) SU_X=$i ;;
+		esac
+	done
+	((SU_D < 0)) || SU_T="blocks"
+	((SU_A < 0)) || SU_T+="${SU_T:+, }lets in"
+	((SU_X < 0)) || SU_T+="${SU_T:+, }used"
+	[[ -n $SU_T ]] || { [[ ${SE_REF[$1]:-0} != [1-9]* ]] || SU_T="used elsewhere"; }
+}
+
+set_edit() { # set : 0 when its entries can be changed here
+	set_can || {
+		toast "$MSG" "$YE"
+		return 1
+	}
+	[[ ${SE_FLAG[$1]} != *ro* ]] && return 0
+	toast "a set of this kind (${SE_KIND[$1]}) is not changed here: it belongs to another program" "$YE"
+	return 1
+}
+
+dur_secs() { # "30m", "2h", "1d", "90" (minutes) -> DS, seconds (0 = no end) ; 1 = not a time, or longer than 30 days
+	local n u
+	DS=0
+	case $1 in "" | never | no) return 0 ;; esac
+	[[ $1 =~ ^([0-9]{1,5})([mhd]?)$ ]] || return 1
+	n=$((10#${BASH_REMATCH[1]})) u=${BASH_REMATCH[2]}
+	case $u in h) n=$((n * 60)) ;; d) n=$((n * 1440)) ;; esac
+	((n >= 1 && n <= 43200)) || return 1
+	DS=$((n * 60))
+}
+
+set_curl() { # url out : the limit on the size also holds when the server does not name it
+	(ulimit -f $((SET_BYTES / 1024 + 1)) 2>/dev/null
+		curl -q -fsSL -g --proto '=https' --proto-redir '=https' --max-redirs 3 --connect-timeout 10 --max-time 60 \
+			--max-filesize "$SET_BYTES" -o "$2" -- "$1")
+}
+
+set_fetch() { # file or https address -> SF, a copy of it ; 1 + MSG
+	local w=$1 n
+	MSG="" SF=""
+	bg_dir || {
+		MSG="no temporary folder"
+		return 1
+	}
+	SF="$BG_DIR/set.in"
+	: >"$BG_DIR/set.in"
+	case $w in
+	https://*)
+		[[ $w =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^[:space:][:cntrl:]]*)?$ ]] || {
+			MSG="not an address this tool takes (https://host/path, without a name or password in it)"
+			return 1
+		}
+		command -v curl >/dev/null 2>&1 || {
+			MSG="a download needs curl, which is not installed: fetch the file yourself and give its path"
+			return 1
+		}
+		printf '\n  %sThis downloads:%s %s\n  %sat most %s KB, within 60 seconds, as you and without sudo%s\n' "$B" "$R" "$w" "$DI" "$((SET_BYTES / 1024))" "$R"
+		confirm_yes "  Download it? [y/N] " || {
+			MSG="nothing was downloaded"
+			return 1
+		}
+		shq "$w"
+		SHOWN_AS="curl -fsSL --proto '=https' --max-time 60 --max-filesize $SET_BYTES $SQ"
+		run_read set_curl "$w" "$SF" || {
+			MSG="the download failed"
+			return 1
+		}
+		;;
+	*://*)
+		MSG="only https:// addresses are fetched"
+		return 1
+		;;
+	*)
+		[[ $w != "~/"* ]] || w=$HOME/${w#"~/"}
+		[[ -f $w && -r $w ]] || {
+			MSG="no such file, or it cannot be read: $w"
+			return 1
+		}
+		head -c $((SET_BYTES + 1)) <"$w" >"$BG_DIR/set.in"
+		;;
+	esac
+	n=$(wc -c <"$SF")
+	((n <= SET_BYTES)) && return 0
+	MSG="the file is larger than $((SET_BYTES / 1024)) KB"
+	return 1
+}
+
+set_check() { # 4|6 : SF -> ST (the cleaned entries) and what is in it, said ; 1 + MSG = not taken
+	local l
+	MSG="" ST="$BG_DIR/set.ok"
+	: >"$BG_DIR/set.ok"
+	set_mine "$1" || SMA=""
+	set_read "$1" "$ST" "$SMA" <"$SF"
+	if ((SP_BAD)); then
+		printf '\n  %s✖ No address and no network, lines: %s%s\n' "$RE" "$SP_BAD" "$R"
+		for l in ${SP_LINES[@]+"${SP_LINES[@]}"}; do
+			ctl_clean l "$l"
+			printf '    %s\n' "$l"
+		done
+		MSG="the list was not taken: every line has to be an address or a network (# and ; start a comment)"
+		return 1
+	fi
+	((SP_N > 0)) || {
+		MSG="no IPv$1 address in it"
+		((SP_OTH == 0)) || MSG+=" ($SP_OTH of the other version: they need a set of their own)"
+		((SP_ALL == 0)) || MSG+=" (a network that means everybody is never taken)"
+		return 1
+	}
+	((SP_N <= SET_MAX)) || {
+		MSG="$SP_N entries are more than the limit of $SET_MAX (FW_SET_MAX)"
+		return 1
+	}
+	printf '\n  %s entries for IPv%s, %s of them networks\n' "$SP_N" "$1" "$SP_NET"
+	((SP_ALL == 0)) || printf '  %s! Left out: everybody (0.0.0.0/0 or ::/0), lines: %s.%s\n' "$YE" "$SP_ALL" "$R"
+	((SP_PRIV == 0)) || printf '  %s! Private or local: %s, the first is %s. That may be your own network.%s\n' "$YE" "$SP_PRIV" "$SP_P1" "$R"
+	((SP_WIDE == 0)) || printf '  %s! Very large (a /%s or more): %s.%s\n' "$YE" "$([[ $1 == 4 ]] && printf 7 || printf 15)" "$SP_WIDE" "$R"
+	((SP_OTH == 0)) || printf '  %s! Left out: the other IP version, lines: %s. They need a set of their own.%s\n' "$YE" "$SP_OTH" "$R"
+	return 0
+}
+
+set_guard() { # set, "entry that will hold this session" ("" = none), 1 = a change that only adds : 0 to go ahead, 1 + MSG
+	local i=$1
+	MSG=""
+	set_use "$i"
+	if [[ -n $2 ]] && ((SU_D >= 0)); then
+		MSG="refused: $2 holds this session's own address, and a rule blocks who is in ${SE_NAME[$i]}"
+		return 1
+	fi
+	((NT_SSH_IN && SU_D + SU_A + SU_X > -3)) || return 0
+	if [[ -z $NT_SSH_FROM ]] || ((SU_X >= 0)); then
+		ssh_ack "A rule uses this set, and nobody can tell here whether that is about your session." && return 0
+	elif ((SU_A < 0)) || [[ ${3:-0} == 1 || -n $2 || ${SE_IN[$i]} == 0 ]]; then
+		return 0
+	else
+		ev_clear
+		EVO_SKIP=$SU_A EVO_SKIP2=$SU_AL # as if the rules were not there
+		guard && return 0
+	fi
+	MSG="cancelled: it may cut your SSH session"
+	return 1
+}
+
+set_fill() { # name, table key or "", 4|6, type, flags : ST replaces what is in it -> PLAN
+	local n=$1 t=$2 b q o mx=$((SET_MAX > 65536 ? SET_MAX : 65536))
+	case $BK in
+	nft) # one transaction: the old list counts until the new one is there
+		bin_of nft
+		awk -v s="$t $n" 'BEGIN { print "flush set " s } { if (NR % 1000 == 1) printf "%sadd element %s { ", (NR > 1 ? " }\n" : ""), s; else printf ", "; printf "%s", $0 } END { print " }" }' "$ST" >"$BG_DIR/set.nft"
+		pl R "$BN" -f "$BG_DIR/set.nft"
+		;;
+	iptables) # a second set is filled, then the two change names
+		bin_of ipset
+		shq "$BN"
+		b=$SQ
+		o="$4 family $([[ $3 == 6 ]] && printf inet6 || printf inet) hashsize 4096 maxelem $mx"
+		[[ $5 != *timeout* ]] || o+=" timeout 0"
+		awk -v n="$n" -v o="$o" 'BEGIN { print "create cli_new " o } { print "add cli_new " $0 } END { print "swap cli_new " n "\ndestroy cli_new" }' "$ST" >"$BG_DIR/set.ips"
+		shq "$BG_DIR/set.ips"
+		pl R sh -c "f=$SQ; $b -q destroy cli_new; $b -exist restore < \$f"
+		;;
+	firewalld) # its files first; the reload then takes the whole new state at once
+		bin_of firewall-cmd
+		pl R "$BN" --permanent "--delete-ipset=$n"
+		set_make "$n" "$3" "$4"
+		pl R "$BN" --permanent "--ipset=$n" "--add-entries-from-file=$ST"
+		pl R "$BN" --reload
+		;;
+	esac
+}
+
+set_make() { # name 4|6 [type] -> PLAN: an empty set
+	local n=$1 v=$2 mx=$((SET_MAX > 65536 ? SET_MAX : 65536)) fam=inet
+	local -a t
+	[[ $v == 4 ]] || fam=inet6
+	case $BK in
+	nft)
+		bin_of nft
+		read -r -a t <<<"${NFT_T:-inet filter}"
+		[[ -n $NFT_T ]] || pl R "$BN" add table inet filter
+		pl R "$BN" add set "${t[0]}" "${t[1]}" "$n" "{ type ipv${v}_addr ; flags interval, timeout ; auto-merge ; }"
+		;;
+	iptables)
+		bin_of ipset
+		pl R "$BN" create "$n" hash:net family "$fam" maxelem "$mx" timeout 0
+		;;
+	firewalld)
+		bin_of firewall-cmd
+		pl R "$BN" --permanent "--new-ipset=$n" "--type=${3:-hash:net}" "--option=family=$fam" "--option=maxelem=$mx"
+		;;
+	esac
+}
+
+set_saved() { # what is left after a restart
+	case $BK in
+	nft | iptables) printf '  %sAfter a restart only what "Saved for boot" (status sheet) has saved is there.%s\n' "$DI" "$R" ;;
+	esac
+}
+
+set_form() { # check of the new-set form
+	[[ $F_NAME =~ ^[A-Za-z][A-Za-z0-9_-]{0,24}$ && $F_NAME != cli_* ]] || {
+		form_bad F_NAME "letters, digits, - and _, at most 25, a letter first"
+		return 1
+	}
+	! set_find "$F_NAME" || {
+		form_bad F_NAME "there is a set with this name already"
+		return 1
+	}
+	[[ $F_USE != block* || -n $F_FROM ]] || {
+		form_bad F_FROM "a list to block needs its addresses: a file or an https:// address"
+		return 1
+	}
+	return 0
+}
+
+do_set_new() { # i on SETS: a set, filled from a file, and blocked when asked (a country, a blocklist)
+	need_rules || return
+	set_can || {
+		toast "$MSG" "$YE"
+		return
+	}
+	local v t risky=0
+	term_open "New address set"
+	form_new
+	form_add F_NAME name text "" "a rule uses it as @name"
+	form_add F_VER version pick IPv4 "a set holds one IP version" "IPv4|IPv6"
+	form_add F_FROM entries text "" "a file, or an https:// address; one address or network per line; empty = add them later"
+	form_add F_USE use pick "nothing yet" "block: everything that comes from these addresses" "nothing yet|block them"
+	form_run Continue set_form || {
+		term_close "cancelled"
+		return
+	}
+	v=${F_VER#IPv}
+	PLAN=()
+	set_make "$F_NAME" "$v"
+	if [[ -n $F_FROM ]]; then
+		if ! set_fetch "$F_FROM" || ! set_check "$v"; then
+			printf '\n  %s%s%s\n' "$YE" "$MSG" "$R"
+			term_close "$MSG" "$YE"
+			return
+		fi
+		t=${NFT_T% *}
+		if [[ $BK == firewalld ]]; then
+			pl R "$BN" --permanent "--ipset=$F_NAME" "--add-entries-from-file=$ST"
+		else set_fill "$F_NAME" "${t:-inet filter}" "$v" hash:net timeout; fi
+	fi
+	if [[ $F_USE == block* ]]; then
+		risky=1
+		if [[ -n $SP_HIT ]]; then
+			MSG="refused: $SP_HIT holds this session's own address ($SMA). Blocking it would lock you out"
+		elif ((NT_SSH_IN)) && [[ -z $NT_SSH_FROM ]] && ! ssh_ack "Nobody can tell whether your address is in this list."; then
+			MSG="cancelled: it may cut your SSH session"
+		elif PA_SFAM=$v PA_FRONT=1 && plan_add deny in any "" "@$F_NAME" "$([[ $BK == firewalld ]] || printf '%s' "$F_NAME")"; then
+			MSG=""
+		fi
+		PA_SFAM="" PA_FRONT=""
+		if [[ -n $MSG ]]; then
+			printf '\n  %s%s%s\n' "$YE" "$MSG" "$R"
+			term_close "$MSG" "$YE"
+			return
+		fi
+		printf '  %sThe rule stands in front of the ones that let something in. It is about IPv%s only.%s\n' "$DI" "$v" "$R"
+		dk_warn "" any
+	elif [[ $BK == firewalld ]]; then pl R "$BN" --reload; fi
+	set_saved
+	if [[ $BK == firewalld ]] && ! guard; then # it reloads
+		term_close "cancelled: it would cut your SSH session" "$YE"
+		return
+	fi
+	apply_change "set $F_NAME made" "$risky"
+}
+
+set_entry() { # set, add | remove, address [time] : (the screen is open)
+	local i=$1 w=$2 e=$3 v=${SE_FAM[$1]} n=${SE_NAME[$1]} f=${SE_FLAG[$1]} why="" hit
+	local -a t
+	MSG=""
+	bg_dir && SF="$BG_DIR/set.in" && printf '%s\n' "$e" >"$BG_DIR/set.in" || MSG="no temporary folder"
+	if [[ -n $MSG ]] || ! set_check "$v" >/dev/null; then
+		((SP_BAD == 0)) || MSG="\"$e\" is not an address or a network"
+		why=$MSG
+	elif ! dur_secs "${4:-}"; then
+		why="the time is like 30m, 2h or 1d, at most 30 days"
+	elif ((DS)) && [[ $BK == firewalld ]]; then
+		why="firewalld keeps no entries that end by themselves: nothing would take it out for sure"
+	elif ((DS)) && [[ $f != *timeout* ]]; then
+		why="this set was made without times for its entries"
+	fi
+	IFS= read -r e <"$ST"
+	[[ -n $why || $f == *net* || $e != */* ]] || why="this set holds single addresses only"
+	if [[ -z $why && $BK == nft ]]; then # its sets merge ranges, and an entry inside one is silently ignored
+		bin_of nft
+		read -r -a t <<<"${SE_KEY[$i]}"
+		hit=$(as_root "$BN" get element "${t[@]}" "{ $e }" 2>/dev/null | tr '\n' ' ')
+		if [[ -z $hit ]]; then
+			[[ $w == add ]] || why="$e is not in this set"
+		elif [[ $w == add ]]; then
+			why="$e is in this set already; to change how long it stays, take it out first"
+		else
+			hit=${hit#*elements = \{ }
+			hit=${hit%% *}
+			[[ $hit == "${e%/32}" || $hit == "${e%/128}" || $hit == "$e" ]] || why="$e is a part of $hit, and nft takes out whole entries only: load the list again without it"
+		fi
+	fi
+	if [[ -z $why ]]; then
+		((SP_PRIV == 0)) || printf '  %s! %s is a private or local address.%s\n' "$YE" "$e" "$R"
+		hit=$SP_HIT
+		if [[ $w == add ]]; then
+			set_guard "$i" "$hit" 1 || why=$MSG
+		elif [[ -n $hit ]]; then
+			SE_IN[i]=1
+			set_guard "$i" "" || why=$MSG
+		fi
+	fi
+	if [[ -n $why ]]; then
+		ctl_clean why "$why"
+		if ((CLI_ON)); then cli_bad "$why"; else printf '\n  %s%s%s\n' "$YE" "$why" "$R"; fi
+		term_close "$why" "$YE"
+		return 1
+	fi
+	PLAN=()
+	case $BK in
+	nft)
+		bin_of nft
+		read -r -a t <<<"${SE_KEY[$i]}"
+		f="{ $e }"
+		((DS == 0)) || f="{ $e timeout ${DS}s }"
+		if [[ $w == add ]]; then pl R "$BN" add element "${t[@]}" "$f"; else pl R "$BN" delete element "${t[@]}" "$f"; fi
+		;;
+	iptables)
+		bin_of ipset
+		t=()
+		((DS == 0)) || t=(timeout "$DS")
+		if [[ $w == add ]]; then pl R "$BN" -exist add "$n" "$e" ${t[@]+"${t[@]}"}; else pl R "$BN" del "$n" "$e"; fi
+		;;
+	firewalld)
+		bin_of firewall-cmd
+		pl R "$BN" --permanent "--ipset=$n" "--$w-entry=$e"
+		pl R "$BN" --reload
+		ev_clear
+		guard || {
+			term_close "cancelled: it would cut your SSH session" "$YE"
+			return 1
+		}
+		;;
+	esac
+	((DS == 0)) || printf '  The kernel takes it out again after %s, also when this tool is gone.\n' "$4"
+	set_saved
+	# It can only cut something when a rule uses the set.
+	apply_change "$e $([[ $w == add ]] && printf 'added to' || printf 'taken out of') $n" "$((SU_D + SU_A + SU_X > -3))"
+}
+
+set_load() { # set, file or address : its contents are replaced (the screen is open)
+	local i=$1 v=${SE_FAM[$1]} n=${SE_NAME[$1]}
+	if ! set_fetch "$2" || ! set_check "$v"; then :
+	elif [[ ${SE_FLAG[$i]} != *net* ]] && ((SP_NET)); then
+		MSG="this set holds single addresses only, and the list has networks"
+	elif set_guard "$i" "$SP_HIT"; then MSG=""; fi
+	if [[ -n $MSG ]]; then
+		ctl_clean MSG "$MSG"
+		if ((CLI_ON)); then cli_bad "$MSG"; else printf '\n  %s%s%s\n' "$YE" "$MSG" "$R"; fi
+		term_close "$MSG" "$YE"
+		return 1
+	fi
+	printf '  They replace the %s entries of %s in one step; entries with a time go too.\n' "${SE_N[$i]}" "$n"
+	set_saved
+	PLAN=()
+	set_fill "$n" "${SE_KEY[$i]% *}" "$v" "${SE_KIND[$i]}" "${SE_FLAG[$i]}"
+	if [[ $BK == firewalld ]]; then
+		ev_clear
+		guard || {
+			term_close "cancelled: it would cut your SSH session" "$YE"
+			return 1
+		}
+	fi
+	apply_change "$n loaded" "$((SU_D + SU_A + SU_X > -3))"
+}
+
+set_list() { # set : all of its entries
+	local -a t
+	case $BK in
+	nft)
+		read -r -a t <<<"${SE_KEY[$1]}"
+		bin_of nft
+		as_root "$BN" list set "${t[@]}"
+		;;
+	firewalld)
+		bin_of firewall-cmd
+		as_root "$BN" "--ipset=${SE_NAME[$1]}" --get-entries
+		;;
+	*)
+		bin_of ipset
+		as_root "$BN" list "${SE_NAME[$1]}"
+		;;
+	esac
+}
+
+set_enter() { # Enter on a set
+	sel_gi || return
+	local i=$GI a e t
+	term_open "Set ${SE_NAME[$i]}"
+	set_use "$i"
+	printf '  %s entries for IPv%s · %s\n\n' "${SE_N[$i]}" "${SE_FAM[$i]:-?}" "${SU_T:-no rule uses it}"
+	ask a "  (v)iew · (a)dd an address · (r)emove one · (l)oad a file or https address · (b)lock them · (c)ancel " v
+	case $a in
+	[vV]*)
+		page set_list "$i"
+		term_close
+		return
+		;;
+	[aArRlLbB]*) ;;
+	*)
+		term_close "cancelled"
+		return
+		;;
+	esac
+	if ! need_write || ! need_rules || ! set_edit "$i"; then
+		term_close "$TOAST" "$YE"
+		return
+	fi
+	case $a in
+	[aA]*)
+		ask e "  address or network "
+		[[ $BK == firewalld || ${SE_FLAG[$i]} != *timeout* ]] || ask t "  for how long (30m, 2h, 1d; empty = for good) "
+		set_entry "$i" add "$e" "${t:-}"
+		;;
+	[rR]*)
+		ask e "  address or network to take out "
+		set_entry "$i" remove "$e"
+		;;
+	[lL]*)
+		ask e "  file, or https:// address "
+		set_load "$i" "$e"
+		;;
+	*)
+		if ((SU_D >= 0)); then
+			term_close "a rule blocks them already" "$MU"
+			return
+		fi
+		F_ACT=deny F_DIR=in F_PROTO=any F_PORTS=any F_SRC=@${SE_NAME[$i]} F_CMT="" F_FOR="" F_TO="this machine"
+		[[ $BK == firewalld ]] || F_CMT=${SE_NAME[$i]}
+		rule_apply
+		;;
+	esac
+}
+
+set_delete() { # d on SETS
+	sel_gi || return
+	local i=$GI n=${SE_NAME[$GI]}
+	local -a t
+	set_edit "$i" || return
+	set_use "$i"
+	if [[ -n $SU_T ]]; then
+		toast "a rule uses it ($SU_T): delete the rule first" "$YE"
+		return
+	fi
+	term_open "Delete the set $n"
+	printf '  %s entries go with it.\n' "${SE_N[$i]}"
+	PLAN=()
+	case $BK in
+	nft)
+		bin_of nft
+		read -r -a t <<<"${SE_KEY[$i]}"
+		pl R "$BN" delete set "${t[@]}"
+		;;
+	iptables)
+		bin_of ipset
+		pl R "$BN" destroy "$n"
+		;;
+	firewalld)
+		bin_of firewall-cmd
+		pl R "$BN" --permanent "--delete-ipset=$n"
+		pl R "$BN" --reload
+		ev_clear
+		guard || {
+			term_close "cancelled: it would cut your SSH session" "$YE"
+			return
+		}
+		;;
+	esac
+	apply_change "set $n deleted" 0
+}
+
+# --- Forwards (sheet 6) ---------------------------------------------------------------
+# A port of this machine that leads to another machine or port (DNAT), and a connection
+# shared with the networks behind it (masquerade). What belongs together (the forward,
+# its masquerade, the rule that lets it pass) has the same comment and goes together.
+fwd_can() { # 0 or MSG
+	MSG=""
+	case $BK in
+	nft | iptables | firewalld | netsh) ;;
+	ufw) MSG="ufw has no command for forwards: they are written into /etc/ufw/before.rules by hand" ;;
+	*) MSG="forwards are not supported on this firewall" ;;
+	esac
+	[[ -z $MSG ]]
+}
+
+fwd_check() {
+	F_ADDR=${F_ADDR#\[}
+	F_ADDR=${F_ADDR%\]}
+	if [[ $F_KIND == masq* ]]; then
+		[[ $BK == firewalld || $F_IFC =~ ^[A-Za-z0-9_.@-]{1,15}$ ]] || {
+			form_bad F_IFC "the interface that leads outside, for example ${DK_IFS%% *}"
+			return 1
+		}
+		return 0
+	fi
+	F_PORTS=${F_PORTS//:/-} F_TPORT=${F_TPORT:-}
+	[[ $F_PORTS != *,* ]] && valid_ports "$F_PORTS" || {
+		form_bad F_PORTS "one port or one range (8000-8010)"
+		return 1
+	}
+	[[ -z $F_TPORT || ($F_TPORT != *[!0-9]* && $F_PORTS != *-*) ]] && { [[ -z $F_TPORT ]] || valid_ports "$F_TPORT"; } || {
+		form_bad F_TPORT "one port, or empty: the same (a range keeps its ports)"
+		return 1
+	}
+	[[ -z $F_ADDR || $F_ADDR != */* ]] && { [[ -z $F_ADDR ]] || { valid_src "$F_ADDR" && ! any_src "$F_ADDR"; }; } || {
+		form_bad F_ADDR "one address, or empty: this machine"
+		return 1
+	}
+	if [[ -z $F_ADDR && -z $F_TPORT ]]; then
+		form_bad F_TPORT "a port on this machine needs another port to lead to"
+		return 1
+	fi
+	local i
+	for ((i = 0; i < ${#NA_ID[@]}; i++)); do
+		[[ ${NA_KIND[$i]} == forward && ${NA_PROTO[$i]} == "$F_PROTO" && ${NA_IF[$i]} == "" ]] && port_in "${F_PORTS%%-*}" "${NA_PORTS[$i]}" || continue
+		[[ -n ${NA_FAM[$i]} && ${NA_FAM[$i]} != "$([[ $F_ADDR == *:* ]] && printf 6 || printf 4)" ]] || {
+			form_bad F_PORTS "this port leads somewhere already (${NA_TO[$i]}): delete that one first"
+			return 1
+		}
+	done
+	case $BK in
+	firewalld) [[ $F_ADDR != *:* ]] || {
+		form_bad F_ADDR "firewalld forwards to IPv4 addresses only this way"
+		return 1
+	} ;;
+	netsh) [[ $F_PROTO == tcp && $F_PORTS != *-* ]] || {
+		form_bad F_PROTO "Windows forwards single TCP ports only"
+		return 1
+	} ;;
+	esac
+	return 0
+}
+
+fwd_live() { # the fields that belong to the kind
+	local p=0 m=1
+	[[ $F_KIND != masq* ]] || p=1 m=0
+	form_off F_PROTO $p
+	form_off F_PORTS $p
+	form_off F_ADDR $p
+	form_off F_TPORT $p
+	form_off F_MASQ $p
+	form_off F_IFC $m
+}
+
+fwd_pass() { # 4|6 tag : a forward policy that refuses needs a rule that lets it pass -> PLAN
+	local v=$1 tag=$2 i k a=ip pol=$POL_FWD est
+	local -a t
+	[[ $v == 4 ]] || a=ip6 pol=$POL_FWD6
+	case $BK in
+	iptables)
+		case $pol in deny | reject) ;; *) return 0 ;; esac
+		if [[ $v == 6 ]]; then bin_of ip6tables; else bin_of iptables; fi
+		est=0
+		for ((i = 0; i < ${#U_ID[@]}; i++)); do
+			[[ ${U_GRP[$i]} == FORWARD && ${U_V6[$i]} == $((v == 6)) && ${U_ACT[$i]} == allow && ${U_IF[$i]} == ct && ${U_RAW[$i]} == *ESTABLISHED* ]] && est=1
+		done
+		pl R "$BN" -I FORWARD 1 -d "$F_ADDR" -p "$F_PROTO" -m "$F_PROTO" --dport "${to//-/:}" -m conntrack --ctstate DNAT -m comment --comment "$tag" -j ACCEPT
+		((est)) || pl R "$BN" -I FORWARD 1 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+		;;
+	nft)
+		for ((i = 0; i < ${#H_KEY[@]}; i++)); do
+			k=${H_KEY[$i]}
+			[[ ${H_HOOK[$i]} == forward && ${H_POL[$i]} == deny ]] || continue
+			case $k in inet* | "$a "*) ;; *) continue ;; esac
+			if [[ $k == "ip filter FORWARD" || $k == "ip6 filter FORWARD" ]]; then
+				printf '  %s! The chain FORWARD of iptables (Docker?) refuses what it does not know: allow %s there with the iptables backend (X).%s\n' "$YE" "$F_ADDR" "$R"
+				continue
+			fi
+			read -r -a t <<<"$k"
+			pl R "$BN" insert rule "${t[@]}" "$a" daddr "$F_ADDR" "$F_PROTO" dport "$to" ct status dnat accept comment "\"$tag\""
+			pl R "$BN" insert rule "${t[@]}" ct state established,related accept
+		done
+		;;
+	esac
+}
+
+fwd_plan() { # F_* -> PLAN ; 1 + MSG
+	local tag v a to=${F_TPORT:-$F_PORTS} t
+	MSG=""
+	if [[ $F_KIND == masq* ]]; then
+		tag=masq-$F_IFC
+		case $BK in
+		nft)
+			fwd_base
+			pl R "$BN" add rule inet cli_nat postrouting meta nfproto ipv4 oifname "\"$F_IFC\"" masquerade comment "\"$tag\""
+			;;
+		iptables)
+			bin_of iptables
+			pl R "$BN" -t nat -A POSTROUTING -o "$F_IFC" -m comment --comment "$tag" -j MASQUERADE
+			;;
+		firewalld)
+			bin_of firewall-cmd
+			pl R "$BN" --permanent "--zone=$ZONE" --add-masquerade
+			pl R "$BN" --reload
+			;;
+		*)
+			MSG="Windows shares a connection with its own settings (ICS, or New-NetNat), not here"
+			return 1
+			;;
+		esac
+		return 0
+	fi
+	tag=fwd-$F_PROTO-$F_PORTS
+	v=4
+	[[ $F_ADDR != *:* ]] || v=6
+	case $BK in
+	nft)
+		fwd_base
+		if [[ -z $F_ADDR ]]; then
+			pl R "$BN" add rule inet cli_nat prerouting "$F_PROTO" dport "$F_PORTS" redirect to ":$to" comment "\"$tag\""
+			return 0
+		fi
+		a=ip t=$F_ADDR
+		[[ $v == 4 ]] || a=ip6 t="[$F_ADDR]"
+		[[ -z $F_TPORT ]] || t+=:$F_TPORT
+		[[ $v == 4 || -n $F_TPORT ]] || t=$F_ADDR
+		pl R "$BN" add rule inet cli_nat prerouting meta nfproto "ipv$v" "$F_PROTO" dport "$F_PORTS" dnat "$a" to "$t" comment "\"$tag\""
+		[[ $F_MASQ != y ]] || pl R "$BN" add rule inet cli_nat postrouting "$a" daddr "$F_ADDR" "$F_PROTO" dport "$to" ct status dnat masquerade comment "\"$tag\""
+		fwd_pass "$v" "$tag"
+		;;
+	iptables)
+		if [[ -z $F_ADDR ]]; then
+			for t in iptables ip6tables; do
+				bin_of "$t" || continue
+				pl R "$BN" -t nat -A PREROUTING -p "$F_PROTO" -m "$F_PROTO" --dport "${F_PORTS//-/:}" -m comment --comment "$tag" -j REDIRECT --to-ports "$to"
+			done
+			return 0
+		fi
+		t=$F_ADDR
+		if [[ $v == 6 ]]; then
+			t="[$F_ADDR]"
+			bin_of ip6tables || MSG="ip6tables is missing"
+		else bin_of iptables; fi
+		[[ -z $MSG ]] || return 1
+		[[ -n $F_TPORT ]] && t+=:$F_TPORT || t=$F_ADDR
+		pl R "$BN" -t nat -A PREROUTING -p "$F_PROTO" -m "$F_PROTO" --dport "${F_PORTS//-/:}" -m comment --comment "$tag" -j DNAT --to-destination "$t"
+		[[ $F_MASQ != y ]] || pl R "$BN" -t nat -A POSTROUTING -d "$F_ADDR" -p "$F_PROTO" -m "$F_PROTO" --dport "${to//-/:}" -m conntrack --ctstate DNAT -m comment --comment "$tag" -j MASQUERADE
+		fwd_pass "$v" "$tag"
+		;;
+	firewalld)
+		bin_of firewall-cmd
+		pl R "$BN" --permanent "--zone=$ZONE" "--add-forward-port=port=$F_PORTS:proto=$F_PROTO${F_TPORT:+:toport=$F_TPORT}${F_ADDR:+:toaddr=$F_ADDR}"
+		[[ $F_MASQ != y || -z $F_ADDR ]] || pl R "$BN" --permanent "--zone=$ZONE" --add-masquerade
+		pl R "$BN" --reload
+		;;
+	netsh)
+		pl W netsh.exe interface portproxy add "v4tov$v" "listenaddress=0.0.0.0" "listenport=$F_PORTS" "connectaddress=${F_ADDR:-127.0.0.1}" "connectport=$to"
+		;;
+	esac
+}
+
+fwd_base() { # nft: a table of our own for the forwards
+	bin_of nft
+	pl R "$BN" add table inet cli_nat
+	pl R "$BN" add chain inet cli_nat prerouting "{ type nat hook prerouting priority -100 ; policy accept ; }"
+	pl R "$BN" add chain inet cli_nat postrouting "{ type nat hook postrouting priority 100 ; policy accept ; }"
+}
+
+fwd_ssh() { # proto ports : 0 to go ahead; a forward of the SSH port leads new sessions away
+	local p hit=""
+	[[ $1 == tcp ]] || return 0
+	for p in ${NT_SSH_PORT:-$SSHD_PORTS}; do port_in "$p" "$2" && hit=$p; done
+	[[ -n $hit ]] || return 0
+	printf '\n  %s! sshd answers on port %s: after this, new sessions to it go to the new target instead.%s\n' "$YE" "$hit" "$R"
+	ssh_ack "Your session goes on, but you could not open another one."
+}
+
+fwd_apply() { # label risky : Windows has a snapshot of its own for this
+	if [[ $BK == netsh ]]; then
+		local BK=portproxy EXT=pp
+	fi
+	apply_change "$@"
+}
+
+do_fwd_new() { # i on FORWARDS
+	need_rules || return
+	fwd_can || {
+		toast "$MSG" "$YE"
+		return
+	}
+	local AP_REST="" v=4 on
+	bk_label
+	term_open "New forward — $BKL"
+	form_new
+	F_KIND="a port"
+	[[ $BK == netsh ]] || form_add F_KIND what pick "a port" "masquerade: networks behind this machine use its address" "a port|masquerade"
+	form_add F_PROTO protocol pick tcp "" "tcp|udp"
+	form_add F_PORTS "port here" text "" "the port others connect to: 8080, or 8000-8010"
+	form_add F_ADDR "to address" text "" "the machine or container behind it; empty = this machine"
+	form_add F_TPORT "to port" text "" "empty = the same"
+	if [[ $BK == netsh ]]; then F_MASQ=n; else
+		form_add F_MASQ "hide the source" yn y "yes: answers always find the way back, but the target sees this machine's address"
+	fi
+	form_add F_IFC interface text "${DK_IFS%% *}" "$([[ $BK == firewalld ]] && printf 'not used: it is for the whole zone %s' "$ZONE" || printf 'the one that leads outside')"
+	form_run Continue fwd_check fwd_live || {
+		term_close "cancelled"
+		return
+	}
+	PLAN=()
+	if ! fwd_plan; then
+		printf '\n  %s%s%s\n' "$YE" "$MSG" "$R"
+		term_close "$MSG" "$YE"
+		return
+	fi
+	if [[ $F_KIND != masq* ]] && ! fwd_ssh "$F_PROTO" "$F_PORTS"; then
+		term_close "cancelled: it would take the SSH port" "$YE"
+		return
+	fi
+	[[ $F_ADDR != *:* ]] || v=6
+	on=$IPF4
+	[[ $v == 4 ]] || on=$IPF6
+	case $BK in
+	nft | iptables)
+		if [[ $on == 0 && ($F_KIND == masq* || -n $F_ADDR) ]]; then
+			printf '\n  %s! IP forwarding is off for IPv%s: nothing gets through until it is on.%s\n' "$YE" "$v" "$R"
+			if [[ $v == 4 ]] && confirm_extra "  Turn it on too, now and after a restart? [y/N] "; then ipf_plan 4 1; fi
+		fi
+		set_saved
+		;;
+	firewalld) [[ -z $F_ADDR && $F_KIND != masq* ]] || printf '  %sfirewalld turns IP forwarding on by itself for this. Hiding the source is a setting of the whole zone %s.%s\n' "$DI" "$ZONE" "$R" ;;
+	netsh) printf '  %sThe service "IP Helper" does this, and it has to run. The firewall also has to let port %s in (i on the rules sheet).%s\n' "$DI" "$F_PORTS" "$R" ;;
+	esac
+	[[ $BK == netsh || $F_KIND == masq* || -n $F_ADDR ]] || printf '  %sThe rules for incoming traffic see the new port (%s), not %s.%s\n' "$DI" "$F_TPORT" "$F_PORTS" "$R"
+	if [[ $BK == firewalld ]] && ! guard; then
+		term_close "cancelled: it would cut your SSH session" "$YE"
+		return
+	fi
+	fwd_apply "forward added" 0
+}
+
+fwd_delete() { # d on FORWARDS
+	sel_gi || return
+	local i=$GI k c z f
+	local -a w
+	if [[ ${NA_KIND[$i]} == sysctl ]]; then
+		toast "Enter turns IP forwarding on or off" "$MU"
+		return
+	fi
+	fwd_can || {
+		toast "$MSG" "$YE"
+		return
+	}
+	((NA_OWN[i])) || {
+		toast "this one was made by another program (Docker, libvirt …) or with iptables (X switches)" "$YE"
+		return
+	}
+	c=${NA_CMT[$i]}
+	case $c in fwd-* | masq-*) ;; *) c="" ;; esac
+	term_open "Delete a forward"
+	printf '  %s\n' "${NA_RAW[$i]}"
+	PLAN=()
+	for ((k = 0; k < ${#NA_ID[@]}; k++)); do
+		((k == i)) || [[ -n $c && ${NA_CMT[$k]} == "$c" && ${NA_OWN[$k]} == 1 ]] || continue
+		case $BK in
+		nft)
+			bin_of nft
+			read -r -a w <<<"${NA_ID[$k]}"
+			pl R "$BN" delete rule "${w[0]}" "${w[1]}" "${w[2]}" handle "${w[3]}"
+			;;
+		iptables)
+			f=${NA_ID[$k]%% *}
+			if [[ $f == 6 ]]; then bin_of ip6tables; else bin_of iptables; fi
+			split_words "${NA_ID[$k]#* }"
+			pl R "$BN" -t nat -D "${WORDS[@]}"
+			;;
+		firewalld)
+			bin_of firewall-cmd
+			z=${NA_ID[$k]%%#*}
+			if [[ ${NA_KIND[$k]} == masquerade ]]; then
+				printf '  %sForwards of this zone that hid their source stop doing that.%s\n' "$DI" "$R"
+				pl R "$BN" --permanent "--zone=$z" --remove-masquerade
+			else pl R "$BN" --permanent "--zone=$z" "--remove-forward-port=${NA_ID[$k]##*#}"; fi
+			pl R "$BN" --reload
+			;;
+		netsh)
+			read -r -a w <<<"${NA_ID[$k]}"
+			f=v4
+			[[ ${w[0]} != *:* ]] || f=v6
+			[[ ${w[2]} == *:* ]] && f+=tov6 || f+=tov4
+			pl W netsh.exe interface portproxy delete "$f" "listenaddress=${w[0]}" "listenport=${w[1]}"
+			;;
+		esac
+	done
+	[[ -z $c ]] || for ((k = 0; k < ${#U_ID[@]}; k++)); do
+		[[ ${U_CMT[$k]} == "$c" && ${U_DIR[$k]} == fwd ]] || continue
+		if [[ $BK == iptables ]]; then
+			if [[ ${U_V6[$k]} == 1 ]]; then bin_of ip6tables; else bin_of iptables; fi
+			split_words "${U_RAW[$k]#-A }"
+			pl R "$BN" -D "${WORDS[@]}"
+		else plan_del "$k"; fi
+	done
+	((${#PLAN[@]} < 2)) || [[ $BK == firewalld ]] || printf '  %sWhat was made with it goes too.%s\n' "$DI" "$R"
+	if [[ $BK == firewalld ]] && ! guard; then
+		term_close "cancelled: it would cut your SSH session" "$YE"
+		return
+	fi
+	fwd_apply "forward deleted" 0
+}
+
+ipf_plan() { # 4|6 0|1 -> PLAN and AP_REST
+	local k=net.ipv4.ip_forward f old=$IPF4
+	[[ $1 == 4 ]] || k=net.ipv6.conf.all.forwarding old=$IPF6
+	f=${FW_SYSCTL_DIR:-/etc/sysctl.d}/90-cli-toolbox-forward$1.conf
+	pl R sysctl -w "$k=$2"
+	shq "$f"
+	if [[ $2 == 1 ]]; then
+		pl R sh -c "echo '$k = 1' > $SQ"
+		AP_REST="rm -f $SQ; sysctl -w $k=$old"
+	else
+		pl R rm -f "$f"
+		AP_REST="sysctl -w $k=$old"
+		[[ ! -e $f ]] || AP_REST+=" && echo '$k = 1' > $SQ"
+	fi
+}
+
+fwd_enter() { # Enter on FORWARDS: the switch, or the rule itself
+	sel_gi || return
+	local i=$GI v to=1 AP_REST=""
+	if [[ ${NA_KIND[$i]} != sysctl ]]; then
+		term_open "Forward"
+		printf '  %s\n\n' "${NA_RAW[$i]}"
+		[[ -z ${NA_CMT[$i]} ]] || printf '  comment: %s\n' "${NA_CMT[$i]}"
+		term_close
+		return
+	fi
+	need_write || return
+	v=${NA_FAM[$i]}
+	[[ ${NA_RAW[$i]} != *"= 1" ]] || to=0
+	term_open "IP forwarding for IPv$v: $([[ $to == 1 ]] && printf on || printf off)"
+	if ((to)); then
+		printf '  This machine then passes packets on between its networks, as a router does.\n'
+		printf '  The forward rules decide which ones: forward policy here: %s.\n' "${POL_FWD:-see FORWARD / the forward chains}"
+	else
+		printf '  %sForwards, containers, virtual machines and VPNs of this machine stop working.%s\n' "$YE" "$R"
+		printf '  %sAnother file in /etc/sysctl.d (or Docker at its start) can turn it on again.%s\n' "$DI" "$R"
+	fi
+	if [[ $v == 6 && $to == 1 ]]; then
+		printf '  %s! The kernel then ignores router advertisements: an IPv6 default route learned that way is lost (accept_ra=2 keeps it).%s\n' "$YE" "$R"
+		if [[ ${NT_SSH_FROM:-:} == *:* && ${NT_SSH_FROM#::ffff:} != *.* ]] && ! ssh_ack "Your session may come over such a route."; then
+			term_close "cancelled: it may cut your SSH session" "$YE"
+			return
+		fi
+	fi
+	PLAN=()
+	ipf_plan "$v" "$to"
+	apply_change "IP forwarding for IPv$v $([[ $to == 1 ]] && printf on || printf off)" "$((1 - to))"
+}
+
+# --- Outgoing traffic: refuse what is not named --------------------------------------
+pkg_ports() { # -> PKP, ports the package sources of this machine use besides 80 and 443
+	local p
+	PKP=""
+	for p in $(cat /etc/apt/sources.list /etc/apt/sources.list.d/* /etc/yum.repos.d/*.repo /etc/zypp/repos.d/*.repo \
+		/etc/apk/repositories /etc/pacman.d/mirrorlist 2>/dev/null |
+		awk '!/^[ \t]*#/ { while (match($0, /(https?|ftp):\/\/[^\/ ]+:[0-9]+/)) { u = substr($0, RSTART, RLENGTH); sub(/.*:/, "", u); print u; $0 = substr($0, RSTART + RLENGTH) } }' | sort -u); do
+		valid_ports "$p" && [[ $p != 80 && $p != 443 ]] && PKP+="${PKP:+,}$p"
+	done
+}
+
+out_check() {
+	F_MORE=${F_MORE//:/-}
+	[[ -z $F_MORE ]] || valid_ports "$F_MORE" || {
+		form_bad F_MORE "ports like 25,587 or 5000-5010"
+		return 1
+	}
+}
+
+out_allow() { # proto ports name -> PLAN
+	local x
+	if [[ $BK == firewalld ]]; then
+		for x in ${2//,/ }; do pl R "$BN" --permanent "--policy=$FWD_OUT" "--add-port=$x/$1"; done
+		return 0
+	fi
+	rule_present allow "$1" "$2" any out || plan_add allow out "$1" "$2" any "out $3"
+}
+
+do_out() { # the outgoing policy becomes "deny": what has to get out is allowed first
+	local b i f base=0 pol=$1
+	local -a t
+	pkg_ports
+	form_new
+	form_note "Answers to connections from outside (your SSH session too) always get out, and so does this machine to itself."
+	form_add F_DNS "DNS" yn y "port 53: without it no name is found"
+	form_add F_NTP "time (NTP)" yn y "port 123: a wrong clock breaks certificates"
+	form_add F_DHCP "DHCP" yn y "ports 67 and 547: without it the address of this machine may run out"
+	form_add F_WEB "web" yn y "ports 80 and 443, also UDP 443 (HTTP/3)"
+	form_add F_PKG "package mirrors" yn y "ports 80 and 443${PKP:+ and $PKP}: by port, not by name, since the addresses of mirrors change"
+	case $BK in nft | iptables | firewalld) form_add F_PING "ping" yn y "ICMP: also tells this machine about packet sizes" ;; *) F_PING=n ;; esac
+	form_add F_MORE "more TCP ports" text "" "for example 22,587 (SSH and mail to other machines)"
+	form_run Continue out_check || {
+		term_close "cancelled"
+		return
+	}
+	[[ $F_DNS == y ]] || printf '  %s! Without DNS nothing finds a name, unless the resolver runs on this machine.%s\n' "$YE" "$R"
+	PLAN=()
+	local NFT_TO=$NFT_TO
+	case $BK in
+	nft)
+		bin_of nft
+		b=$BN
+		if [[ -z $NFT_TO ]]; then
+			NFT_TO="${NFT_T% *}"
+			NFT_TO="${NFT_TO:-inet filter} output"
+			read -r -a t <<<"$NFT_TO"
+			[[ -n $NFT_T ]] || pl R "$b" add table inet filter
+			pl R "$b" add chain "${t[@]}" "{ type filter hook output priority 0 ; policy accept ; }"
+		fi
+		read -r -a t <<<"$NFT_TO"
+		# In front of everything, so an older rule cannot stop the answers.
+		pl R "$b" insert rule "${t[@]}" meta l4proto "{ icmp, ipv6-icmp }" accept comment '"out icmp"'
+		pl R "$b" insert rule "${t[@]}" ct state established,related accept comment '"out answers"'
+		pl R "$b" insert rule "${t[@]}" oifname '"lo"' accept comment '"out local"'
+		# Neighbour discovery is ICMP too: without it IPv6 stops. So only echo is left out.
+		[[ $F_PING == y ]] || pl R "$b" insert rule "${t[@]}" icmp type echo-request drop comment '"out no ping"'
+		;;
+	iptables)
+		for i in iptables:icmp ip6tables:ipv6-icmp; do
+			bin_of "${i%%:*}" || continue
+			f=${i#*:}
+			pl R "$BN" -I OUTPUT 1 -p "$f" -m comment --comment "out icmp" -j ACCEPT
+			[[ $F_PING == y || $f != icmp ]] || pl R "$BN" -I OUTPUT 1 -p icmp -m icmp --icmp-type echo-request -m comment --comment "out no ping" -j DROP
+			pl R "$BN" -I OUTPUT 1 -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "out answers" -j ACCEPT
+			pl R "$BN" -I OUTPUT 1 -o lo -m comment --comment "out local" -j ACCEPT
+		done
+		;;
+	firewalld)
+		bin_of firewall-cmd
+		b=DROP
+		[[ $pol != reject ]] || b=REJECT
+		pl R "$BN" --permanent "--new-policy=$FWD_OUT"
+		pl R "$BN" --permanent "--policy=$FWD_OUT" --add-ingress-zone=HOST
+		pl R "$BN" --permanent "--policy=$FWD_OUT" --add-egress-zone=ANY
+		pl R "$BN" --permanent "--policy=$FWD_OUT" "--set-target=$b"
+		# Neighbour discovery is ICMP too: without it IPv6 stops.
+		pl R "$BN" --permanent "--policy=$FWD_OUT" --add-protocol=ipv6-icmp
+		[[ $F_PING != y ]] || pl R "$BN" --permanent "--policy=$FWD_OUT" --add-protocol=icmp
+		;;
+	esac
+	if [[ $F_DNS == y ]]; then
+		out_allow udp 53 DNS
+		out_allow tcp 53 DNS
+	fi
+	[[ $F_NTP != y ]] || out_allow udp 123 NTP
+	[[ $F_DHCP != y ]] || out_allow udp 67,547 DHCP
+	if [[ $F_WEB == y ]]; then
+		out_allow tcp 80,443 web
+		out_allow udp 443 web
+	elif [[ $F_PKG == y ]]; then out_allow tcp 80,443 packages; fi
+	[[ $F_PKG != y || -z $PKP ]] || out_allow tcp "$PKP" packages
+	[[ -z $F_MORE ]] || out_allow tcp "$F_MORE" more
+	case $BK in
+	firewalld) pl R "$BN" --reload ;;
+	*) plan_policy out "$pol" || {
+		term_close "$MSG" "$YE"
+		return
+	} ;;
+	esac
+	[[ -z $DK_ST || $DK_ST == vm ]] || printf '  %sContainers are not affected: what they send is forwarded, not sent by this machine.%s\n' "$DI" "$R"
+	case $BK in nft | iptables) set_saved ;; esac
+	if [[ $BK == firewalld ]] && ! guard; then
+		term_close "cancelled: it would cut your SSH session" "$YE"
+		return
+	fi
+	apply_change "default out policy: $pol" 1
+}
+
+# --- Compare with a backup, write the rules as a script -------------------------------
+rules_norm() { # < rules : without what changes by itself (counters, times left, dates)
+	sed -E -e '/^#/d' -e 's/counter packets [0-9]+ bytes [0-9]+/counter/g' -e 's/ expires [0-9a-z]+//g' -e 's/^(:[^ ]+ [^ ]+) \[[0-9]+:[0-9]+\]/\1/' -e 's/^\[[0-9]+:[0-9]+\] //' -e 's/^(add .* timeout) [1-9][0-9]*/\1 …/'
+}
+
+cmp_text() { # old new : what differs, - gone since the backup and + new since then ; 1 = the same
+	local l n=0
+	while IFS= read -r l; do
+		n=$((n + 1))
+		((n > 2)) || continue
+		ctl_clean l "${l//$'\t'/  }"
+		case $l in
+		@@*) printf '  %s…%s\n' "$DI" "$R" ;;
+		-*) printf '  %s%s%s\n' "$RE" "$l" "$R" ;;
+		+*) printf '  %s%s%s\n' "$GR" "$l" "$R" ;;
+		*) printf '  %s\n' "$l" ;;
+		esac
+	done < <(diff -U 1 "$1" "$2" 2>/dev/null)
+	((n > 0))
+}
+
+do_compare() { # v on a backup : the live rules against it
+	need_bk || return
+	action_busy && return
+	local f=${K_FILE[$1]} TD x any=0 name
+	local -a parts=()
+	bk_label
+	term_open "Compare — $BKL"
+	case $BK in netsh)
+		term_close "a Windows backup cannot be read: compare two of them after a restore on a test machine" "$YE"
+		return
+		;;
+	esac
+	if ! command -v diff >/dev/null 2>&1 || ! bg_dir; then
+		term_close "the program diff is missing" "$YE"
+		return
+	fi
+	TD="$BG_DIR/cmp"
+	mkdir -p "$TD" && : >"$TD/old" && : >"$TD/new" || return
+	printf '  backup: %s\n  %s- was in the backup   + is there now%s\n' "${f##*/}" "$DI" "$R"
+	case $BK in
+	ufw) parts=(etc/ufw/user.rules etc/ufw/user6.rules etc/ufw/before.rules etc/ufw/before6.rules etc/ufw/after.rules etc/ufw/after6.rules etc/ufw/ufw.conf etc/ufw/sysctl.conf etc/default/ufw) ;;
+	firewalld)
+		while IFS= read -r x; do
+			[[ $x == */ || $x == *.old ]] || parts+=("$x")
+		done < <({ as_root tar tzf "$f"; as_root find /etc/firewalld -type f | sed 's|^/||'; } 2>/dev/null | sort -u)
+		;;
+	nft) parts=(rules) ;;
+	iptables) parts=(IPv4 IPv6 sets) ;;
+	*) parts=(state) ;;
+	esac
+	for x in "${parts[@]}"; do
+		case $BK in
+		ufw | firewalld)
+			as_root test -L "/$x" && continue
+			as_root tar xzOf "$f" "$x" 2>/dev/null >"$TD/old"
+			as_root cat "/$x" 2>/dev/null >"$TD/new"
+			;;
+		nft)
+			bin_of nft
+			as_root cat "$f" | grep -v '^flush ruleset$' | rules_norm >"$TD/old"
+			as_root "$BN" list ruleset 2>/dev/null | rules_norm >"$TD/new"
+			;;
+		iptables)
+			case $x in IPv4) name=$f ;; IPv6) name=${f%.v4}.v6 ;; *) name=${f%.v4}.sets ;; esac
+			as_root cat "$name" 2>/dev/null | rules_norm >"$TD/old"
+			case $x in IPv4) bin_of iptables-save ;; IPv6) bin_of ip6tables-save ;; *) bin_of ipset ;; esac || continue
+			if [[ $x == sets ]]; then as_root "$BN" save; else as_root "$BN"; fi 2>/dev/null | rules_norm >"$TD/new"
+			if [[ $x == sets ]]; then # listed in no order
+				sort -o "$TD/old" "$TD/old"
+				sort -o "$TD/new" "$TD/new"
+			fi
+			;;
+		*)
+			bin_of alf
+			as_root cat "$f" >"$TD/old"
+			{ "$BN" --getglobalstate; "$BN" --getstealthmode; "$BN" --getblockall; } >"$TD/new" 2>&1
+			;;
+		esac
+		cmp -s "$TD/old" "$TD/new" && continue
+		any=1
+		printf '\n  %s%s%s\n' "$B" "$x" "$R"
+		cmp_text "$TD/old" "$TD/new"
+	done
+	if ((any)); then term_close "the rules differ from the backup" "$YE"; else term_close "✔ nothing has changed since this backup" "$GR"; fi
+}
+
+xw() { # words -> XL, one shell line
+	local w
+	XL=""
+	for w in "$@"; do
+		case $w in "" | *[!A-Za-z0-9_./:,=@%+-]*) shq "$w" ;; *) SQ=$w ;; esac
+		XL+="${XL:+ }$SQ"
+	done
+}
+
+export_rules() { # stdout: the live rules as a script of the backend itself ; 1 + MSG on stderr
+	local i l z k v n
+	local -a w
+	case $BK in
+	nft)
+		bin_of nft
+		printf '#!/usr/sbin/nft -f\n# Firewall rules of %s. Running this replaces every rule.\nflush ruleset\n' "${HOSTNAME%%.*}"
+		as_root "$BN" list ruleset || return 1
+		;;
+	iptables)
+		printf '#!/bin/sh\n# Firewall rules of %s. Running this replaces every rule.\nset -e\n' "${HOSTNAME%%.*}"
+		if bin_of ipset; then
+			l=$(as_root "$BN" save) || return 1
+			[[ -z $l ]] || printf "ipset -exist restore <<'END_OF_SETS'\n%s\nEND_OF_SETS\n" "$l"
+		fi
+		for i in iptables ip6tables; do
+			bin_of "$i-save" || continue
+			l=$(as_root "$BN") || return 1
+			printf "%s-restore <<'END_OF_RULES'\n%s\nEND_OF_RULES\n" "$i" "$l"
+		done
+		;;
+	ufw)
+		bin_of ufw
+		l=$(as_root "$BN" show added) || return 1
+		printf '#!/bin/sh\n# ufw rules of %s, as commands. They are added to what is there:\n# "ufw reset" first for the same rules and no others.\nset -e\n' "${HOSTNAME%%.*}"
+		[[ -z $POL_IN ]] || printf 'ufw default %s incoming\n' "$POL_IN"
+		[[ -z $POL_OUT ]] || printf 'ufw default %s outgoing\n' "$POL_OUT"
+		while IFS= read -r i; do
+			[[ $i == "ufw "* ]] || continue
+			n=""
+			if [[ $i == *" comment '"* ]]; then
+				n=${i#* comment \'}
+				n=${n%\'}
+				i=${i%% comment \'*}
+			fi
+			split_words "$i"
+			xw "${WORDS[@]}" ${n:+comment "$n"}
+			printf '%s\n' "$XL"
+		done <<<"$l"
+		printf '# ufw --force enable   # allow SSH first\n'
+		;;
+	firewalld)
+		bin_of firewall-cmd
+		printf '#!/bin/sh\n# firewalld rules of %s, as commands. They are added to what is there.\nset -e\n' "${HOSTNAME%%.*}"
+		for ((i = 0; i < ${#SE_NAME[@]}; i++)); do
+			n=${SE_NAME[$i]}
+			printf 'firewall-cmd --permanent --new-ipset=%s --type=%s --option=family=%s --option=maxelem=%s || :\n' "$n" "${SE_KIND[$i]}" \
+				"$([[ ${SE_FAM[$i]} == 6 ]] && printf inet6 || printf inet)" "$((SE_N[i] > 65536 ? SE_N[i] : 65536))"
+			printf "firewall-cmd --permanent --ipset=%s --add-entries-from-file=/dev/stdin <<'END_OF_SET'\n" "$n"
+			as_root "$BN" "--ipset=$n" --get-entries || return 1
+			printf 'END_OF_SET\n'
+		done
+		for ((i = 0; i < ${#Z_KEY[@]}; i++)); do
+			z=${Z_KEY[$i]}
+			case ${Z_POL[$i]} in allow) v=ACCEPT ;; deny) v=DROP ;; *) v=default ;; esac
+			printf 'firewall-cmd --permanent --zone=%s --set-target=%s\n' "$z" "$v"
+		done
+		for ((i = 0; i < ${#U_ID[@]}; i++)); do
+			[[ ${U_ID[$i]} == *"#"* && $RT_IDX != *" $i "* ]] || continue
+			z=${U_ID[$i]%%#*} k=${U_ID[$i]#*#}
+			v=${k#*#} k=${k%%#*}
+			[[ $k != rich ]] || k=rich-rule
+			xw firewall-cmd --permanent "--zone=$z" "--add-$k=$v"
+			printf '%s\n' "$XL"
+		done
+		for ((i = 0; i < ${#NA_ID[@]}; i++)); do
+			case ${NA_ID[$i]} in
+			*"#masquerade#") printf 'firewall-cmd --permanent --zone=%s --add-masquerade\n' "${NA_ID[$i]%%#*}" ;;
+			*"#forward-port#"*) printf "firewall-cmd --permanent --zone=%s --add-forward-port='%s'\n" "${NA_ID[$i]%%#*}" "${NA_ID[$i]##*#}" ;;
+			esac
+		done
+		printf 'firewall-cmd --reload\n'
+		[[ $POL_OUT != deny && $POL_OUT != reject ]] || printf '# not in here: the policy %s for what this machine opens itself\n' "$FWD_OUT"
+		;;
+	*)
+		printf 'this firewall cannot be written as a script: B makes a backup in its own format\n' >&2
+		return 1
+		;;
+	esac
+}
+
+do_export() { # E : the rules as a script, into a file
+	need_bk && need_rules || return
+	action_busy && return
+	case $BK in netsh | macos)
+		toast "this firewall cannot be written as a script: B makes a backup in its own format" "$YE"
+		return
+		;;
+	esac
+	local f
+	bk_label
+	term_open "Write the rules as a script — $BKL"
+	printf '  The script of the firewall itself, to read, keep in git or run on another machine.\n\n'
+	stamp
+	ask f "  file " "$HOME/firewall-$BK-$STAMP.$([[ $BK == nft ]] && printf nft || printf sh)"
+	[[ $f != "~/"* ]] || f=$HOME/${f#"~/"}
+	if [[ -z $f || -e $f || -L $f ]]; then
+		term_close "cancelled: ${f:+there is already a file }$f" "$YE"
+		return
+	fi
+	gate "write $f" || {
+		term_close
+		return
+	}
+	if (umask 077 && set -C && export_rules >"$f"); then
+		printf '  %s lines. Only you can read it.\n' "$(wc -l <"$f" | tr -d ' ')"
+		term_close "✔ written: $f" "$GR"
+	else
+		rm -f -- "$f"
+		term_close "✖ could not write it" "$RE"
+	fi
+}
+
 raw_status() { # stdout: the backend's own full listing
 	case $BK in
 	ufw)
@@ -6086,6 +8239,16 @@ do_view() { # v
 		term_close
 		;;
 	*)
+		if ((SHEET == 0)) && sel_gi && [[ ${S_KEY[$GI]} == backup:* ]]; then
+			do_compare "${S_KEY[$GI]#backup:}"
+			return
+		fi
+		if ((SHEET == 4)) && sel_gi; then
+			term_open "Set ${SE_NAME[$GI]}"
+			page set_list "$GI"
+			term_close
+			return
+		fi
 		bk_label
 		term_open "Raw status — $BKL"
 		page raw_status
@@ -6202,7 +8365,7 @@ activate() { # Enter / o / second click
 	fi
 	[[ $BK == pending ]] && return
 	if ! sel_gi; then
-		if ((SHEET == 3)); then do_add; else start_scan "refreshed"; fi
+		if ((SHEET == 3 || SHEET == 4)); then do_add; else start_scan "refreshed"; fi
 		return
 	fi
 	case $SHEET in
@@ -6210,6 +8373,8 @@ activate() { # Enter / o / second click
 	1) do_view ;;
 	2) do_expo_enter ;;
 	3) do_apply_preset ;;
+	4) set_enter ;;
+	5) fwd_enter ;;
 	esac
 }
 
@@ -6227,6 +8392,7 @@ handle_ev() {
 	KEY:L) do_log ;;
 	KEY:B) do_backup ;;
 	KEY:U) do_restore ;;
+	KEY:E) do_export ;;
 	KEY:X) do_switch ;;
 	KEY:S) do_sudo ;;
 	KEY:p) do_all ;;
@@ -6243,8 +8409,86 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (no library needed; exposure needs lib/ports.sh) --
-cli_verb() { # verb port[/proto] [from] : (act_cli, lib/tui.sh)
-	local v=$1 port=${2:-} proto="" src=${3:-any} i gi=-1 f
+cli_scan() {
+	nt_ssh_session
+	load_presets
+	scan_apply <<EOF
+$(scan_job)
+EOF
+}
+
+cli_wait() { # 0 when no change waits for its undo timer: a second one would bring the first back with its own undo
+	local f
+	[[ -z $GATE ]] || return 0
+	for f in "$STATE_DIR"/rollback-*.token; do
+		[[ -e $f ]] || continue
+		cli_bad "an earlier change still waits for its undo timer: run \"toolbox firewall keep\" first, or let it be undone"
+		return 1
+	done
+}
+
+cli_set() { # set-add | set-remove | set-load, name, address or file, [time]
+	local i w=${1#set-}
+	cli_wait || return
+	cli_scan
+	SHEET=4
+	rebuild
+	need_write && need_rules || return
+	set_can || {
+		cli_bad "$MSG"
+		return
+	}
+	i=-1
+	if [[ $BK == nft && -n $NFT_T ]] && set_find "$2" "${NFT_T% *}" || set_find "$2"; then i=$SI; fi
+	if ((i < 0)); then
+		cli_bad "there is no address set called $2"
+		return
+	fi
+	set_edit "$i" || {
+		CLI_REF=1
+		return
+	}
+	term_open "Set $2"
+	if [[ $w == load ]]; then set_load "$i" "$3"; else set_entry "$i" "$w" "$3" "${4:-}"; fi
+}
+
+cli_preset() { # name, or rules
+	local i
+	cli_wait || return
+	cli_scan
+	if [[ $1 == *" "* ]]; then
+		local n=rules r=$1
+		preset_check || {
+			cli_bad "$FORM_ERR"
+			return
+		}
+		PR_NAME+=(rules) PR_DESC+=("rules from the command line") PR_RULES+=("$r") PR_OWN+=(1)
+	fi
+	SHEET=3
+	rebuild
+	need_write && need_rules || return
+	for ((i = 0; i < ${#PR_NAME[@]}; i++)); do
+		[[ ${PR_NAME[$i]} == "$1" || ($1 == *" "* && $i == $((${#PR_NAME[@]} - 1))) ]] || continue
+		cli_sel "$i" && do_apply_preset
+		return
+	done
+	cli_bad "there is no preset called $1 (see --list), and it is no list of rules (\"allow tcp 80,443;deny udp 53\")"
+}
+
+cli_verb() { # verb port[/proto] [from] [time or rate] : (act_cli, lib/tui.sh)
+	local v=$1 port=${2:-} proto="" src=${3:-any} i gi=-1 f RULE_FOR="" RULE_RATE=""
+	case $v in
+	set-*)
+		cli_set "$@"
+		return
+		;;
+	preset)
+		cli_preset "$2"
+		return
+		;;
+	allow) RULE_FOR=${4:-} ;;
+	limit) RULE_RATE=${3:-10} src=any ;;
+	esac
 	if [[ $v == keep ]]; then # the undo timer of an earlier call
 		for f in "$STATE_DIR"/rollback-*.token; do [[ -e $f ]] && gi=0; done
 		if ((gi < 0)); then
@@ -6269,30 +8513,31 @@ cli_verb() { # verb port[/proto] [from] : (act_cli, lib/tui.sh)
 		cli_bad "\"$port\" is not a port, a list or a range"
 		return
 	fi
-	valid_src "$src" || {
+	[[ $src == @* ]] || valid_src "$src" || {
 		cli_bad "\"$src\" is not an address or a network"
 		return
 	}
+	if [[ -n $RULE_FOR ]] && ! dur_secs "$RULE_FOR"; then
+		cli_bad "\"$RULE_FOR\" is not a time like 30m, 2h or 1d (at most 30 days)"
+		return
+	fi
 	# A second change would snapshot the first one, and its undo would bring that
 	# back after the first undo: a lockout for good.
-	if [[ -z $GATE ]]; then
-		for f in "$STATE_DIR"/rollback-*.token; do
-			[[ -e $f ]] || continue
-			cli_bad "an earlier change still waits for its undo timer: run \"toolbox firewall keep\" first, or let it be undone"
-			return
-		done
-	fi
-	nt_ssh_session
-	load_presets
-	scan_apply <<EOF
-$(scan_job)
-EOF
+	cli_wait || return
+	cli_scan
 	SHEET=1
 	rebuild
 	need_write && need_rules || return
 	if [[ $BK == macos ]]; then
 		cli_bad "the macOS firewall knows applications, not ports"
 	elif [[ $v != delete ]]; then
+		case $BK in ufw | nft | iptables | firewalld) ;; *)
+			[[ $v != limit && -z $RULE_FOR ]] || {
+				cli_bad "this firewall has no $([[ $v == limit ]] && printf 'rate limits' || printf 'rules that end by themselves')"
+				return
+			}
+			;;
+		esac
 		add_body "$v" in "${proto:-tcp}" "$port" "$src" ""
 	else cli_delete; fi
 }
@@ -6314,6 +8559,7 @@ cli_delete() { # cli_verb's port, proto, src : the one rule they name (and its I
 		[[ -z ${U_IF[$i]} && ${U_PROTO[$i]} == "$proto" ]] || continue
 		s=${U_SRC[$i]%/32}
 		if any_src "$src"; then any_src "$s" || continue; else [[ ${s%/128} == "$one" ]] || continue; fi
+		[[ ${U_UNK[$i]} != 3 || $BK == ufw ]] || continue # the limit goes in the tool
 		if [[ ${U_V6[$i]} == 1 ]]; then b=$i n6=$((n6 + 1)); else a=$i n4=$((n4 + 1)); fi
 	done
 	if ((n4 > 1 || n6 > 1)); then
@@ -6326,7 +8572,7 @@ cli_delete() { # cli_verb's port, proto, src : the one rule they name (and its I
 	DEL_TWIN=-1
 	if ((a < 0)); then
 		a=$b
-	elif ((b >= 0)) && [[ $BK != ufw && $BK != netsh ]]; then # ufw deletes both by itself
+	elif ((b >= 0)) && [[ ($BK != ufw || -n ${U_TILL[$a]}) && $BK != netsh ]]; then # ufw deletes both by itself
 		DEL_TWIN=$b
 		# The guard looks at the rule that carries this session.
 		[[ ${NT_SSH_FROM:-} == *:* ]] && DEL_TWIN=$a a=$b
@@ -6370,6 +8616,15 @@ EOF
 			fi
 			[[ ${E_VERD[$i]} == exposed || ${E_VERD[$i]} == bypass ]] || continue
 			ck_add warn "${E_PORT[$i]}/${E_PROTO[$i]}" "${E_NAME[$i]} is reachable: ${E_WHY[$i]}"
+		done
+		for ((i = 0; i < ${#NA_ID[@]}; i++)); do
+			fwd_dead "$i" || continue
+			fwd_label "$i"
+			ck_add warn forward "$NL goes nowhere: IP forwarding is off for IPv${NA_FAM[$i]:-4}"
+		done
+		for ((i = 0; i < ${#SE_NAME[@]}; i++)); do
+			set_state "$i"
+			[[ $SS != empty ]] || ck_add warn set "${SE_NAME[$i]} is empty, and a rule depends on it"
 		done
 		[[ $DK_ST != unknown ]] || ck_add unknown docker "$DK_NOTE"
 		case $GAP6 in
@@ -6419,7 +8674,20 @@ EOF
 		js_row id "${U_ID[$i]}" action "${U_ACT[$i]}" direction "${U_DIR[$i]}" proto "${U_PROTO[$i]}" \
 			ports "${U_PORTS[$i]:-any}" source "${U_SRC[$i]}" interface "${U_IF[$i]}" comment "${U_CMT[$i]}" \
 			catch_all? "$((U_CATCH[i] ? 1 : 0))" conditional? "$((U_UNK[i] ? 1 : 0))" \
-			packets# "${U_CNT[$i]}" shadowed_by "$st" other_ip_version "${U_PAR[$i]}"
+			packets# "${U_CNT[$i]}" shadowed_by "$st" other_ip_version "${U_PAR[$i]}" \
+			until "$([[ ${U_TILL[$i]} != "on "* ]] || printf '%s' "${U_TILL[$i]#on }")" expired? "$([[ ${U_TILL[$i]} == over* ]] && printf 1 || printf 0)" \
+			rate_limit? "$((U_UNK[i] == 3 ? 1 : 0))"
+	done
+	js_table sets
+	for ((i = 0; i < ${#SE_NAME[@]}; i++)); do
+		set_state "$i"
+		js_row name "${SE_NAME[$i]}" ip_version# "${SE_FAM[$i]}" type "${SE_KIND[$i]}" entries# "${SE_N[$i]}" use "$SS" where "${SE_KEY[$i]}" comment "${SE_CMT[$i]}"
+	done
+	js_table forwards
+	for ((i = 0; i < ${#NA_ID[@]}; i++)); do
+		fwd_label "$i"
+		js_row kind "${NA_KIND[$i]/sysctl/ip_forwarding}" ip_version# "${NA_FAM[$i]}" proto "${NA_PROTO[$i]}" ports "${NA_PORTS[$i]}" to "${NA_TO[$i]}" \
+			interface "${NA_IF[$i]}" state "$NS" comment "${NA_CMT[$i]}"
 	done
 	js_table exposure
 	for ((i = 0; i < ${#E_PORT[@]}; i++)); do
@@ -6473,7 +8741,7 @@ EOF
 		((U_CATCH[i])) && nt="(everything else)"
 		[[ ${U_IF[$i]} == ct ]] && nt="(connection state)"
 		case ${U_IF[$i]} in "" | ct | "ct new") ;; *) nt+="${nt:+ · }on ${U_IF[$i]#ct }" ;; esac
-		((U_UNK[i])) && nt+="${nt:+ · }with conditions"
+		((U_UNK[i] && U_UNK[i] != 4)) && nt+="${nt:+ · }with conditions"
 		rule_notes "$i"
 		[[ ${U_CNT[$i]} != 0 ]] || RN+="${RN:+, }never matched"
 		[[ -z $RN ]] || nt+="${nt:+ · }$RN"
@@ -6490,6 +8758,20 @@ EOF
 		done
 	else
 		printf '\n  EXPOSURE: needs lib/ports.sh from the toolbox (skipped).\n'
+	fi
+	if ((${#SE_NAME[@]})); then
+		printf '\n  ADDRESS SETS\n  %-26s %-7s %-8s %-8s %s\n' NAME VERSION ENTRIES USE TYPE
+		for ((i = 0; i < ${#SE_NAME[@]}; i++)); do
+			set_state "$i"
+			printf '  %-26s %-7s %-8s %-8s %s\n' "${SE_NAME[$i]}" "${SE_FAM[$i]:+IPv${SE_FAM[$i]}}" "${SE_N[$i]}" "$SS" "${SE_KIND[$i]}"
+		done
+	fi
+	if ((${#NA_ID[@]})); then
+		printf '\n  FORWARDS\n  %-7s %-5s %-7s %s\n' STATE PROTO VERSION "HERE -> THERE"
+		for ((i = 0; i < ${#NA_ID[@]}; i++)); do
+			fwd_label "$i"
+			printf '  %-7s %-5s %-7s %s\n' "$NS" "${NA_PROTO[$i]:--}" "${NA_FAM[$i]:+IPv${NA_FAM[$i]}}" "$NL${NA_CMT[$i]:+  # ${NA_CMT[$i]}}"
+		done
 	fi
 	printf '\n  PRESETS\n'
 	for ((i = 0; i < ${#PR_NAME[@]}; i++)); do
@@ -6557,6 +8839,18 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	-h | --help)
 		usage
 		exit 0
+		;;
+	--export)
+		scan_apply <<EOF
+$(scan_job)
+EOF
+		declare -F pick_sudo >/dev/null || as_root() { ${PRE[@]+"${PRE[@]}"} "$@"; }
+		((!NEED_ROOT)) || {
+			printf 'firewall: the rules can only be read as root\n' >&2
+			exit 1
+		}
+		export_rules
+		exit $?
 		;;
 	--check)
 		shift

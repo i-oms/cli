@@ -11,8 +11,8 @@ read-only, records nothing; exit 0), `--check [NAME…]` (one line per finding
 and a summary; exit 0 ok / 1 warning / 2 critical / 3 usage or cut short;
 `--quiet` prints only warnings and criticals; a full run appends
 `state/history`, rewrites `state/last` and feeds the notify hook; a run for
-named checks records nothing), `--report [--md]` (the last recorded run,
-plain or Markdown), `--trust` (confirm `custom.conf` from a terminal),
+named checks records nothing), `--report [--md | --html | --prom]` (the last recorded run: plain, Markdown,
+one static page, Prometheus text), `--trust` (confirm `custom.conf` from a terminal),
 `--conf FILE` / `--custom FILE` / `--state DIR`, `--help`/`-h` (header lines
 5–20). No TTY → `--list`. Env: `HEALTH_CONF`, `HEALTH_CUSTOM`,
 `HEALTH_STATE`, `HEALTH_TMO` (seconds per probe, default 12; 60 on Windows),
@@ -33,8 +33,11 @@ warning, unknown, ok, muted; `p` adds rows that are off, hidden or not
 applicable), checks (the catalog with its thresholds, and under each check
 its overrides `>` and mutes `x`; bad lines of `checks.conf` at the end),
 custom (your checks and the notify hook; bad lines), history (state changes,
-newest first), schedule (six fixed rows: scheduled check, interval, notify
-hook, last recorded run, run now, last report).
+newest first), schedule (ten fixed rows: scheduled check, interval, notify
+hook, last recorded run, run now, last report, message rules, digest,
+heartbeat, Prometheus file; then the maintenance windows, row index from
+`IX_WIN`). On every sheet `M` starts a window; on 01 / 02 `B` links a runbook
+and `O` opens the owner tool. Actions: `verbs=` in `tool.conf` (`cli_verb`).
 
 **Data path.** `hl_collect [ids] [custom names]` is the one collector: the
 start phase launches every probe at once through `hl_cap NAME cmd…` (output
@@ -129,7 +132,9 @@ listeners on every interface (ports), `docker` restarting / unhealthy /
 exited with an error 1 / 5 (docker), `backup` the backup tool's
 verdict per job, no age limit of its own (backup), `tasks` failed jobs / timers / tasks
 (cron), `logins` 20 / 200 failed logins (users), `accounts` 14 / 3 days to
-a password or account expiry (users), `authkeys` 1 / - weak keys, DSA or
+a password or account expiry (users), `files` and `conntrack` 80 / 95 % of
+the kernel's limit (`/proc`, read in bash), `smart`, `raid` (storage), `temp`
+(system), `eol` 90 / 0 days (updates), `trend` 14 / 3 days (metrics), `authkeys` 1 / - weak keys, DSA or
 RSA < 2048 = critical (users), `sudoers` 1 / - rules (users), `nopass` 1 / 1
 accounts with an empty password (users), `sshperms` 1 / - loose modes (ssh),
 `fail2ban` installed but not running (security), and — only with network checks on —
@@ -183,14 +188,18 @@ root). Not on Windows, which has ACLs. `nopass` and `fail2ban` are Linux
 only (a starting fail2ban is `unknown`). Names and notes pass `hl_m`, which
 turns control characters into `?`. `f` on sheet 01 (`SEC_ONLY`, `sec_id`)
 keeps only the security checks, these five plus updates_sec, certs,
-firewall, sshd, ports, logins and accounts; a new security check must be
+firewall, sshd, ports, logins, accounts and eol; a new security check must be
 added to `sec_id`.
 
 **`checks.conf`** (git-ignored, parsed never sourced; `|`-separated, `#`
 comments; the tool writes a commented header):
 `set|KEY|VALUE` (`network on|off`, `auto 0|10|30|60|300`, `history
 100-20000` lines, `every MINUTES`, `dns_name HOST`, `outbound HOST:PORT`),
-`check|ID|on/off|WARN|CRIT` (empty = built-in, `-` = never),
+also `hold 1-20`, `recover on|off`, `remind 0-720`, `digest daily|mon…sun
+HH:MM`, `prom /FILE.prom`, written only when they differ from the built-in
+value), `window|WHAT|FROM|UNTIL|NOTE` (epoch seconds, at most 31 days; WHAT is
+`*` or a comma list of check ids and `security`), `runbook|ID|INSTANCE or
+*|NAME`, `check|ID|on/off|WARN|CRIT` (empty = built-in, `-` = never),
 `over|ID|INSTANCE|WARN|CRIT` (one volume / certificate / job; WARN `off`
 hides it), `mute|ID|INSTANCE or *|YYYY-MM-DD or forever|NOTE`. Durations
 take `14d`, `2w`, `36h`. A line that does not parse is kept, listed (sheet
@@ -235,9 +244,55 @@ task) tagged `cli-toolbox-health-check` through `lib/sched.sh`
 `sc_remove`): `bash run.sh --check --quiet [--conf … --custom … --state …]`
 every 1–59 minutes or every 1, 2, 3, 4, 6, 8, 12 or 24 hours. The notify
 hook (`custom.conf`, kind `notify`, trusted like the rest) gets the plain
-report on stdin with `HEALTH_WORST`, `HEALTH_NEW`, `HEALTH_NEW_NAMES` only
-when a full `--check` finds a problem that was not one in the previous run
-(warning → critical counts; a muted finding does not).
+report on stdin with `HEALTH_WORST`, `HEALTH_NEW`, `HEALTH_NEW_NAMES` and
+`HEALTH_KIND` (`new`, `again`, `up`, `digest`) after a full `--check`, by the
+rules of the next section.
+
+**What is told** (`hl_tell`, `lib/told.sh`, `state/told`). Only a full `--check`
+tells. A finding is told when it is worse than what was told last, once.
+`hold`: after that many runs in a row; `recover`: also when it is fine again;
+`remind`: again after N hours. With all three at their built-in value `unknown`
+ends a problem; with any of them on it changes nothing. `skipped` never
+changes anything. What a channel refused or `quiet=` held is due again at the
+next run; a command hook counts as told whatever its exit code. In a window
+nothing is told but every look counts, so what still holds at its end is told
+then; the window is compared with the clock at each run, nothing has to end
+it. States, counts, history and the exit code never change. What was held back
+and why: `--list`, the `message` row of the finding, the header. No file yet:
+the last run's problems count as told (`hl_told_seed`). Removing the hook
+removes the file. A lone copy has no `told.sh` and compares with the last run
+(`hl_new_problems`), without hold, windows, digest or heartbeat.
+
+**Digest, heartbeat, Prometheus** run in `hl_cli_check`, never in a dry run.
+Digest: `state/digest` holds `DAY|EPOCH` of the last one; the first run after
+the due time sends it, a new setting or a clock that went back only sets the
+mark, a `*` window holds it. Heartbeat: last step, only when `state/last` was
+written; the address is a secret, kept as a curl config in `state/heartbeat`
+(0600), https only, no redirects, shown as `https://host/***`. Prometheus:
+`hl_prom` prints `toolbox_health_state` (0-3), `_muted`, `_value{unit}` and
+`_last_run_timestamp_seconds`; the file is replaced with `mv` and is 0644.
+`--html` hands `lib/report.sh`'s `rp_page` its own table (`HL_HTML_SPEC`).
+
+**Dependency.** `hl_net_down`: `outbound` fails and no custom `http` / `tcp` /
+`tls` check that leaves the network got any answer. Then failing `dns` and
+failing outside checks are `unknown` with the text `skipped`; `outbound` is the
+one problem left. Local and private targets (`hl_near`) are never skipped. Not
+in a run of named checks without `outbound`, or with it switched off.
+
+**Other tools' readings.** `smart`, `raid`, `temp` and the clock offset (in
+`timesync`, Linux) are `storage --check smart raid` and `system --check
+temperature offset`, run with a `sudo` that refuses, so no check calls sudo.
+`eol`: `SUPPORT_END` of os-release, then `eol.conf` (dated, its source in the
+header; update it there when a release appears), `BUILD_ID=rolling` never ends,
+everything else is `unknown`, never a guess. `trend`: the metrics tool's
+`state/forecast` younger than 3 hours, else a straight line through 14 days of
+`state/history` (at least 72 h, 24 runs, r² 50 %, at most 90 days ahead). No
+entropy check: current kernels report a constant 256.
+
+**Runbook.** `Enter` on a finding with a link asks: walk it, read it or open the
+tool. It starts `cli.sh runbook run NAME`; `lib/runbooks.sh` keeps its own
+confirmation. **CVEs:** `v` on the update rows offers debsecan (Debian only),
+arch-audit (both ask, naming the site) or dnf's cached advisories.
 
 **Network.** Off by default. `N` lists what would be contacted (the
 resolver for `dns_name`, a TCP connect to `outbound`, the custom network
@@ -265,7 +320,17 @@ includes), the verifier's 36 sudoers cases and 33 alias / host cases against `vi
 `bash:3.2`, a lone copy; fail2ban with a stub `rc-service` and systemd
 fixtures only. Not verified: a Mac, a real fail2ban.
 
-Limitations: the Windows scan takes about a minute (one PowerShell start;
+HLT-1 to 12 (2027-01-02): `debian:12` (mawk), `rockylinux:9` (gawk) and
+`bash:3.2` (busybox): rules, windows, digest, seeding, channels that refuse, a
+network that is down, a TLS stub for the heartbeat, `promtool check metrics`,
+every new form done, refused, dry and read-only on a pty; debsecan as a stub,
+`dnf -C updateinfo` real. SMART, RAID, temperature and offset: fixtures only.
+Not run: a Mac, arch-audit, a real disk.
+
+Limitations: smartctl needs root, so `smart` is unknown for another account;
+the availability counts runs, not minutes; on bash 3.2 a shown time beyond a
+change to or from summer time is an hour off (the window itself is not); the
+Windows scan takes about a minute (one PowerShell start;
 without `powershell.exe` those checks are `unknown`; `schtasks`/`w32tm`
 output is parsed in English); failed logins from a log file count matches in
 its last 5,000 lines (a volume, not a rate); pending updates come from the

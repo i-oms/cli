@@ -158,18 +158,8 @@ Steps for every new tool:
   URL or address, shows the generated command, and saves it as the
   existing `notify` line (so trust, masking and tests stay as they are).
   The URL is a secret: `0600` on `custom.conf`, masked in `cmd_label`.
-- **S2 backup: encryption and remote destinations.** Options
-  `encrypt=age:RECIPIENT` / `gpg:KEYID` (public-key only: no passphrase to
-  store; verify and restore then need the private key and say so) and
-  `remote=rsync:user@host:/path` / `rclone:remote:path` as a copy step
-  after a successful local snapshot (retention applied remotely too).
-  Schema change (invariant 10): `jobs.conf` header, §5p, the wizard.
 - **S3 runners: manual upgrade and just-in-time runners** — both listed
   as out of scope in §5u; take them up only with a real registration test.
-- **S4 agents: update all.** Check first whether an update action exists;
-  if not: outdated detection in the background scan (`npm outdated -g
---json` is slow — one call, never on start-up; on demand with a key),
-  `U` updates the marked / all outdated agents after one confirmation.
 - **S5 deploy tool** (the older idea: release folders with a `current`
   link, hooks, health check, one-key rollback) — design it after R8, since
   remote mode decides whether it deploys locally or over ssh.
@@ -180,10 +170,6 @@ Steps for every new tool:
 The confirmed defects of that audit are fixed (CHANGELOG "Security"). These
 smaller, confirmed items were left; each is a task of its own when taken up:
 
-- docker: helper image `alpine` is unpinned and the size pass mounts
-  read-write; compose up/stop/restart run from label-derived files without
-  showing them.
-- nginx: no backup before edit, toggle, rename or remove.
 - ssl: the revoke prompt shows only the name; delete is a plain y/N.
 - ssh: a ProxyJump hop `user@host` whose user contains the old host name
   gets the user rewritten; hops in other Include files are not followed; an
@@ -194,16 +180,11 @@ smaller, confirmed items were left; each is a task of its own when taken up:
   is dropped), with no backup of the old value; `line_disable` comments out
   a line number without re-checking the line.
 - hosts: bulk-copied rows bypass `ctl_clean`.
-- Detail panes (U1 follow-ups, each needs data the scans do not gather
-  yet): nginx HTTP status-code stack and requests per hour (read the access
-  log in the scan); ssl renewal history (acme.sh `Le_CertCreateTime`); ssh
-  key age (an ISO date from the scan); git commits per week (a `git log`
-  per repo); firewall iptables hit counters (`iptables -v -S`); net
+- Detail panes (U1 follow-ups, each needs data the scans do not gather yet):
+  ssl renewal history (acme.sh `Le_CertCreateTime`); ssh key age (an ISO date
+  from the scan); firewall iptables hit counters (`iptables -v -S`); net
   interface throughput history; wsl `.wslconfig` limits vs host RAM / CPU;
   services: read a timer's `Unit=` instead of assuming `<name>.service`.
-- Library (U1 follow-ups): an optional color code for `spark_to` /
-  `det_spark_row` (errors coral, warnings amber; logs asks); a `det_strip`
-  option without the left `·` padding (an hour / weekday map for cron).
 
 Not verified for the fixes: macOS and Linux runs (the `/proc` and `ps`
 branches of `pk_keep_same` / `pk_stamp` beyond Git Bash's `/proc`), an

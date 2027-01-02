@@ -879,7 +879,7 @@ cmd_label() { # cmd… -> SHOWN, as the user would type it
 	fi
 	for w; do
 		case $w in
-		"" | *[[:space:]\"\'\$\>\<\|\;\&\*]*) SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		"" | *[[:space:]\"\'\$\>\<\|\;\&\*]*) SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done

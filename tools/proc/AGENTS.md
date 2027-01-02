@@ -8,12 +8,17 @@ file's working agreement, invariants, verification and pitfalls apply here.
 Entry: `tools/proc/run.sh` (`./cli.sh proc`, or directly). Drawing number
 `PRC-012`. Flags: `--list`/`-l` (system summary, top 25 by CPU, top 10 apps
 by memory; two samples 1 s apart so CPU is current; exit 1 when no process
-table can be read), `--help`/`-h` (header lines 5–20). No TTY → `--list`.
+table can be read), `--list --json`, `--check [rules] [NAME…]`
+(`lib/check.sh`; names `files`, `oom`, `pressure` and `kind:process` per rule;
+`rules` = the rules only), `--help`/`-h` (the header block). No TTY → `--list`.
 Env: `PROC_BACKEND` (`linux`, `bsd`, `win`, `winlite`) forces a backend,
-`PROC_REFRESH` (`0`, `2`, `5`, `10`; default 5, 10 on Windows).
+`PROC_REFRESH` (`0`, `2`, `5`, `10`; default 5, 10 on Windows), `PROC_RULES`
+(another rules file), `PROC_OOM_HOURS` (24), `PROC_CGROUP` (tests: another
+cgroup root).
 
-**Sheets** (`1`–`4`): top, tree, apps, system. Marks (`Space`, `a`, `Esc`)
-on top and apps; on the tree `Space` folds and `a` unfolds all.
+**Sheets** (`1`–`7`): top, tree, apps, system, groups, crashes, rules. Marks
+(`Space`, `a`, `Esc`) on top, apps and the dumps; on the tree `Space` folds and
+`a` unfolds all.
 
 **Data path.** One background `scan_job` per refresh, in two awk stages and
 one `sort`:
@@ -53,6 +58,43 @@ set — Windows reuses pids, so a stale parent link can form a loop; leftover
 rows become roots). The first scan is followed by a quick one after 1 s
 (real CPU numbers); then `sheet_idle` rescans every `AUTO` seconds.
 
+**What a scan reads beyond that.** `scan_job MODE FLAGS`, flags from
+`pr_flags`, so the expensive parts run only for the view that needs them:
+
+- `x` (full scans, or every scan while the list is sorted by I/O, swap or
+  files): swap, open files and their limit, I/O rates and CPUs, as
+  `X|pid|…` → `_XT_<pid>`, `_XF_<pid>` (% of the limit, from 80). Other
+  users' I/O and files are unknown without root, and shown as such.
+- `g` (groups sheet only): memory, limit, peak, kills, CPU, quota and tasks per
+  cgroup, v1 and v2, `G|…`. `s`: the schedule's state, `w|…`.
+- `r`: the kernel log through `sudo -n`, once the user asked for it.
+- The kernel log (journal, else `dmesg`) is parsed again only when `oom_kill` in
+  `/proc/vmstat` moved (cache `$STATE_DIR/oom`). `PR_AWK_OOM` reads the
+  cgroup v1, v2 and machine-wide forms. Pressure (`Z|…`) comes with every scan.
+
+Cost with 355 processes (debian:12 container, 15 rounds, two runs, before →
+after): `scan_job quick` 27/44 → 29/48 ms, `full` 40/41 → 48/45 ms, with `x`
+67/73 ms, with `x` and `g` 73/73 ms; `scan_apply full` 47/61 → 59/54 ms, with
+`x` 76/63 ms.
+
+**Rules.** `watch.conf` (git-ignored), one `kind|process|limit|minutes` per line:
+`run` (at least N), `cpu` (%), `mem` (MB); `~text` matches the command line, all
+matches count together. Written through the gate with a checksum test; a
+file with unreadable lines is not rewritten. `watch.state` holds since when a
+limit is passed; only `--check` writes it, and a gap between checks starts the
+count anew. `t` schedules `--check rules --quiet --notify CHANNEL` through
+`lib/sched.sh` (tag `cli-toolbox-proc-watch`).
+
+**Crashes.** Dumps come from the systemd, apport, abrt, Windows and macOS places
+and from `core_pattern` when that names one folder. Deleting skips a file that changed
+since the scan. A dump is never opened, only `file` / `coredumpctl info`.
+
+**Inspecting and tuning.** `C` `taskset -a`, `I` `ionice` on every thread, `H`
+threads on demand. `D` attaches for 1–60 s after a warning: `strace -c -f`
+(counts only) or a gdb backtrace without values; nothing is saved, and anything
+`pr_guard` refuses or wants typed is never attached to. `K` on a zombie names
+the parent, offers CHLD, then ending the parent through the guarded path.
+
 **Actions.** Every target list goes through `pr_guard`: refused — pid 0/1
 (2 on Linux, 4 on Windows), kernel threads, this toolbox and its children
 (from the table: `$$`, Windows: `/proc/$$/winpid`); typed pid (or count) —
@@ -81,6 +123,22 @@ on a recorded-format fixture; event driving 37/37; frames 5,820 (4,644
 synthetic Linux + 588 on a captured Windows table + 588 on the macOS
 fixture), 0 failures. Not verified: a real Mac, a real TTY (mouse, `less`,
 the sparkline glyphs in a real font).
+
+Verified (2027-01-02), in containers on processes the test started: debian:12
+as root 36/36 (`C`, `I`, `D` with strace and gdb, `H`, zombies, dumps, groups;
+done, refused, dry-run, read-only; pid 1 and an `sshd` never attached to),
+rules and schedule 28/28 (a real crontab and a `command` channel), a user with
+sudo 10/10; alpine with a real memory kill found in `dmesg`; bash 3.2 for
+`--list`, `--json`, `--check`, a lone copy; 231 keys on all sheets without an
+error line; recorded kernel logs and a made-up cgroup v1 tree; Windows `--list`,
+`--json`, `--check` and the `C` command as a dry run. Frames 1,386, 0
+failures. Not verified: the journal as source on a live host, the kernel log
+through sudo, Windows CPU affinity for real, the Task Scheduler entry, the new
+parts on a Mac.
+
+Limits: no history of kills beyond what the kernel log keeps; `D` is Linux only
+(`dtruss` could not be tested); files against a limit, pressure, cgroups and
+kills are Linux only; a dump in the folder of its program is not searched for.
 
 Ending a process goes through `lib/procs.sh`, shared with ports — see
 §5g "Ending a process" (`pk_escalate`, guards, `PK_WIN_FN` = `pr_wbk`,

@@ -1932,7 +1932,7 @@ meter_to() { # var width pct [code] : a usage bar (DESIGN.md §5 "Meter"), color
 	printf -v "$1" '%s%s%s%s%s%s' "$_c" "$_a" "$R" "$DI" "$_b" "$R"
 }
 
-spark_to() { # var width "v1 v2 …" [max] : a history line (DESIGN.md §5 "Sparkline"); "-" = nothing was measured
+spark_to() { # var width "v1 v2 …" [max] [code] : a history line (DESIGN.md §5 "Sparkline"); "-" = nothing was measured
 	local _w=$2 _m=${4:-0} _top _i _n _v _l _c _s="" _pad=""
 	local -a _vs=() _g=("▁" "▂" "▃" "▄" "▅" "▆" "▇" "█")
 	read -r -a _vs <<<"$3"
@@ -1955,6 +1955,10 @@ spark_to() { # var width "v1 v2 …" [max] : a history line (DESIGN.md §5 "Spar
 	if ((_m > 0 && _n > 0)) && [[ ${_vs[_n - 1]} != - ]]; then
 		_v=$((${_vs[_n - 1]} * 100 / _m))
 		if ((_v >= 90)); then _c=$RE; elif ((_v >= 75)); then _c=$YE; fi
+	fi
+	if [[ -n ${5:-} ]]; then
+		code_color "$5"
+		_c=$CC
 	fi
 	printf -v "$1" '%s%s%s%s%s%s' "$DI" "$_pad" "$R" "$_c" "$_s" "$R"
 }
@@ -2031,7 +2035,7 @@ det_ruler_row() { # label value warn crit max text [code] : a detail row "label 
 	DL+=("${DI}${lbl}${R}${rl} ${MU}${txt}${R}")
 }
 
-det_spark_row() { # label histvar value max : a detail row "label   ▂▃▅▇ value"
+det_spark_row() { # label histvar value max [code] : a detail row "label   ▂▃▅▇ value"
 	# histvar names a variable holding the history ("v1 v2 …", oldest first).
 	local lbl w sp hv=$2
 	printf -v lbl '%-9s' "$1"
@@ -2041,7 +2045,7 @@ det_spark_row() { # label histvar value max : a detail row "label   ▂▃▅▇
 		det_field "$1" "$3"
 		return
 	fi
-	spark_to sp "$w" "${!hv:-}" "$4"
+	spark_to sp "$w" "${!hv:-}" "$4" "${5:-}"
 	DL+=("${DI}${lbl}${R}${sp} ${MU}${3}${R}")
 }
 
@@ -2476,10 +2480,11 @@ det_stack() { # label "name|value|code[|text]"... : one proportion bar and its l
 	return 0
 }
 
-det_strip() { # label codes [text] : a history strip, one cell per run, oldest first
+det_strip() { # label codes [text] [nopad] : a history strip, one cell per run, oldest first
 	# codes is a string of state codes (code_color: g ok, y warn, r failed,
 	# d skipped/unknown); the newest that fit are drawn as colored "▌" cells,
 	# missing history on the left as dim "·" (like the Sparkline).
+	# "nopad" leaves that padding out: a fixed map (hours, weekdays) is not a history.
 	local lbl codes=$2 t=${3:-} w n i s="" pad=""
 	printf -v lbl '%-9s' "$1"
 	w=$((DET_W - 10 - ${#t}))
@@ -2493,7 +2498,7 @@ det_strip() { # label codes [text] : a history strip, one cell per run, oldest f
 		codes=${codes:n-w}
 		n=$w
 	fi
-	for ((i = n; i < w; i++)); do pad+="·"; done
+	[[ ${4:-} == nopad ]] || for ((i = n; i < w; i++)); do pad+="·"; done
 	for ((i = 0; i < n; i++)); do
 		code_color "${codes:i:1}"
 		s+="${CC}▌${R}"
@@ -2938,13 +2943,14 @@ sheet_line() { # list line (0 = the first) -> LR, that line of the left pane; 1 
 # only and shows the others by number.
 sheet_tabs() {
 	local style i label x no cnt
-	for style in counts abbr numbered bare active; do
+	for style in counts abbr numbered bare active digits; do
 		TB="  "
 		TBP="  "
 		TAB_HITS=()
 		x=2
 		for ((i = 0; i < SHEETS; i++)); do
 			no="0$((i + 1))"
+			[[ $style == digits ]] && no=$((i + 1)) # eight tabs in 40 columns
 			cnt=""
 			if ((${SHEET_COUNTED[i]:-1})); then
 				cnt=${CNT[$i]}
@@ -2963,7 +2969,7 @@ sheet_tabs() {
 			elif [[ $style == bare ]]; then
 				TB+="${DI}${label}${R}"
 			else
-				TB+=" ${A}${no}${R}${DI}${label:3}${R}"
+				TB+=" ${A}${no}${R}${DI}${label:${#no} + 1}${R}"
 			fi
 			TAB_HITS+=("$((x + 1)):$((x + ${#label})):$i")
 			x=$((x + ${#label}))
@@ -2974,6 +2980,7 @@ sheet_tabs() {
 			fi
 		done
 		((${#TBP} <= COLS - 14)) && return 0
+		[[ $style == active ]] && ((${#TBP} <= COLS)) && return 0
 	done
 	return 0
 }
@@ -4414,11 +4421,40 @@ pb_search() { # text from step : past the loaded lines when needed -> _top ; 1 =
 	return "$_rc"
 }
 
+# How the viewer colors a line of plain text, without a fork: the search term
+# stands out, and with VW_SEV=1 (a tool that shows logs sets it once) a line
+# with an error is red, one with a warning yellow. nocasematch is on.
+VW_SEV=0
+VW_ERE='(^|[^a-zA-Z])(err|error|crit|critical|alert|emerg|fatal|panic|fail|failed|failure|exception|traceback)([^a-zA-Z]|$)|" 5[0-9][0-9] '
+VW_WRE='(^|[^a-zA-Z])(warn|warning|deprecated|denied|timeout|timed out)([^a-zA-Z]|$)|" 4[0-9][0-9] '
+vw_paint() { # var text term-as-regex ("" = none)
+	local _t=$2 _o="" _c="" _n=0 _m _u
+	if ((VW_SEV)); then
+		if [[ $_t =~ $VW_ERE ]]; then _c=$RE; elif [[ $_t =~ $VW_WRE ]]; then _c=$YE; fi
+	fi
+	while [[ -n $3 && -n $_t && $_t =~ $3 ]] && ((_n++ < 50)); do
+		_m=${BASH_REMATCH[0]}
+		_u=${_t%%"$_m"*}
+		_o+="$_u$R$A$B$_m$R$_c"
+		_t=${_t:${#_u}+${#_m}}
+	done
+	printf -v "$1" '%s' "$_c$_o$_t"
+}
+
+vw_term() { # var text : the text as a regex that matches only itself
+	local _i _x="" _ch
+	for ((_i = 0; _i < ${#2}; _i++)); do
+		_ch=${2:_i:1}
+		case $_ch in [][\\.^\$*+?\(\)\{\}\|]) _x+="\\$_ch" ;; *) _x+=$_ch ;; esac
+	done
+	printf -v "$1" '%s' "$_x"
+}
+
 # It draws in the body, so what it showed last stays on the screen for a
 # question that follows. Keys are read from the terminal even when the caller's
 # stdin is a file.
 act_view() { # title [end] : show VW, or the block source PB_FN
-	local _t=$1 _top=0 _left=0 _h _n=${#VW[@]} _i _l _b _w _q="" _s _a _z _k _f _p="" _hit=-1 EV_TICK=0
+	local _t=$1 _top=0 _left=0 _h _n=${#VW[@]} _i _l _b _w _q="" _s _a _z _k _f _p="" _hit=-1 _qr="" EV_TICK=0
 	act_raw
 	_h=$((ACT_BOT - ACT_TOP + 1))
 	if [[ -n $PB_FN ]]; then
@@ -4437,7 +4473,7 @@ act_view() { # title [end] : show VW, or the block source PB_FN
 		if ((BASH_VERSINFO[0] < 4)) || ! read -t 0; then
 			_b=$'\e[?7l'
 			_a=0
-			[[ -n $_q ]] && ! shopt -q nocasematch && _a=1 && shopt -s nocasematch
+			[[ -n $_q || $VW_SEV == 1 ]] && ! shopt -q nocasematch && _a=1 && shopt -s nocasematch
 			for ((_i = 0; _i < _h; _i++)); do
 				_b+=$'\e['"$((ACT_TOP + _i));1H"
 				if ((_top + _i < _n)); then
@@ -4453,6 +4489,7 @@ act_view() { # title [end] : show VW, or the block source PB_FN
 						fi
 					else
 						_l=${_l:_left:_w}
+						[[ -n $_q || $VW_SEV == 1 ]] && vw_paint _l "$_l" "$_qr"
 					fi
 					_b+="$_s$_l$R"
 				fi
@@ -4514,6 +4551,7 @@ act_view() { # title [end] : show VW, or the block source PB_FN
 			if [[ $EV == KEY:/ ]]; then
 				act_edit 0 "Search (empty: no search)" ""
 				_q=$AE_VAL _a=$_top
+				vw_term _qr "$_q"
 			else
 				# From the last hit while it is in view: near the end it is not at the top.
 				[[ $EV == KEY:N ]] && _z=-1 _a=$((_top - 1))

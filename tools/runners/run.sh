@@ -2,21 +2,21 @@
 # ============================================================================
 #  RUNNERS  (part of CLI TOOLBOX; shows the toolbox release version)
 #  GitHub Actions self-hosted runners: create, run, watch and remove them.
-#  Sheets 01 runners   02 github (registrations)   03 jobs   04 setup
+#  Sheets 01 runners   02 github (registrations)   03 jobs   04 setup   05 queue
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
 #         Enter  main action: start/stop · register · job log · setup row
 #         i new runner (download, register, service)   I adopt a folder
-#         t start/stop  R restart  S service install/remove  L logs
-#         v view  e edit .env  E labels  c clean the work folder  d remove
-#         O a job on GitHub  r refresh  / find  ? help  s settings
-#         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
-#  Mouse  click row = select · click again = Enter · wheel = scroll
+#         t start/stop  R restart  S service install/remove  L logs  v view
+#         e edit .env  E labels  m runner group (Space / a mark several)
+#         c clean work folder and tool cache   d remove   O a job on GitHub
+#         r refresh  / find  ? help  s settings  q quit (toolbox: q b Q)
 #  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
 #         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
+#         --clean-idle    what the disk guard's schedule starts
 #  Env    RUNNERS_HOME (~/actions-runners; root: /opt/actions-runners),
-#         RUNNERS_{CONF,UNITS,TARGETS,CACHE}, GH_TOKEN / GITHUB_TOKEN, GH_HOST
+#         RUNNERS_{CONF,UNITS,TARGETS,CACHE,STATE}, GH_TOKEN / GITHUB_TOKEN, GH_HOST
 #  Needs  curl + tar (unzip on Windows); gh or a token for the GitHub API.
-#         Nothing contacts GitHub until you open sheet 02 or run an action.
+#         Nothing contacts GitHub until you open sheet 02 or 05 or run an action.
 #  Config settings.conf next to this script (saved by s)
 # ============================================================================
 
@@ -57,6 +57,9 @@ CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 # shellcheck source=../../lib/check.sh
 [[ -r $CK_LIB ]] && . "$CK_LIB"
 
+# shellcheck source=../../lib/sched.sh
+[[ -r ${SCRIPT_DIR}/../../lib/sched.sh ]] && . "${SCRIPT_DIR}/../../lib/sched.sh"
+
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 
@@ -85,6 +88,14 @@ if [[ -z ${RUNNERS_HOME:-} ]]; then
 	fi
 fi
 rn_win() { [[ $RN_OS == windows ]]; }
+
+# The parts of this tool in files of their own.
+# shellcheck source=clean.sh
+. "${SCRIPT_DIR}/clean.sh" || exit 1
+# shellcheck source=hub.sh
+. "${SCRIPT_DIR}/hub.sh" || exit 1
+# shellcheck source=gitlab.sh
+. "${SCRIPT_DIR}/gitlab.sh" || exit 1
 
 CFG_SCRIPT=config.sh RUN_SCRIPT=run.sh LISTENER=bin/Runner.Listener
 if rn_win; then CFG_SCRIPT=config.cmd RUN_SCRIPT=run.cmd LISTENER=bin/Runner.Listener.exe; fi
@@ -272,6 +283,7 @@ END { if (started) flush() }
 #   U|idx|dir|state|name|url|pool|work|agent id|ephemeral|service|service state|pid|busy (worker pid, 0 = idle)|version|source|wrapper pids
 #       state: new (not registered) · running · stopped · broken (no config script)
 #   J|idx|start|end|result|job        newest first
+#   A| C| L|   the GitLab runners (gl_scan)
 rn_scan() {
 	local i d n=0 st name url pool work id eph svc svst pid busy ver wp plat arch gh=none
 	local line p a lbl files f k
@@ -428,21 +440,24 @@ rn_scan() {
 		LC_ALL=C awk -F'|' '{ k = $4; if (k == "") k = $3; print k "\t" $0 }' "$RT_DIR/jobs" |
 			LC_ALL=C sort -r | LC_ALL=C cut -f2- | LC_ALL=C awk 'NR <= 300'
 	fi
+	gl_scan
 	rm -rf "$RT_DIR"
 	return 0
 }
 
 # Folder sizes take a walk over every work folder, so they are a job of
-# their own: Z|idx|runner KB|work KB   and   C|cache KB
+# their own: Z|idx|runner KB|work KB|volume % used|free KB   T|idx|KB|kind|name
+# (an entry of the work folder)   C|cache KB   K|… the disk guard (gd_job)
 rn_sizes() { # "idx|dir|workdir"...
-	local e i d w kb p
+	local e i d w kb p n
 	local -a all=() works=()
 	rn_tmp
 	prog_total "$#"
 	for e in "$@"; do
 		IFS='|' read -r i d w <<<"$e"
 		all+=("$d")
-		[[ -d $w ]] && works+=("$w")
+		[[ -d $w ]] || continue
+		for p in "$w"/* "$w"/.[!.]*; do [[ -e $p && ! -L $p ]] && works+=("$p"); done
 	done
 	((${#all[@]})) && du -sk "${all[@]}" >"$RT_DIR/a" 2>/dev/null &
 	((${#works[@]})) && du -sk "${works[@]}" >"$RT_DIR/w" 2>/dev/null &
@@ -454,15 +469,27 @@ rn_sizes() { # "idx|dir|workdir"...
 		if [[ -r $RT_DIR/a ]]; then
 			while IFS=$'\t' read -r kb p; do [[ $p == "$d" ]] && ka=$kb; done <"$RT_DIR/a"
 		fi
-		if [[ -r $RT_DIR/w ]]; then
-			while IFS=$'\t' read -r kb p; do [[ $p == "$w" ]] && kw=$kb; done <"$RT_DIR/w"
+		WD_PCT="" WD_FREE=""
+		if [[ -d $w ]]; then
+			kw=0
+			if [[ -r $RT_DIR/w ]]; then
+				while IFS=$'\t' read -r kb p; do
+					n=${p#"$w"/}
+					[[ $p != "$n" && $n != */* && $kb =~ ^[0-9]+$ ]] || continue
+					kw=$((kw + kb))
+					wk_kind "$w" "$n"
+					printf 'T|%s|%s|%s|%s\n' "$i" "$kb" "$WKK" "${n//[|[:cntrl:]]/?}"
+				done <"$RT_DIR/w"
+			fi
+			wk_df "$w"
 		fi
-		printf 'Z|%s|%s|%s\n' "$i" "$ka" "$kw"
+		printf 'Z|%s|%s|%s|%s|%s\n' "$i" "$ka" "$kw" "$WD_PCT" "$WD_FREE"
 		prog_step
 	done
 	kb=0
 	[[ -r $RT_DIR/c ]] && IFS=$'\t' read -r kb p <"$RT_DIR/c"
 	printf 'C|%s\n' "${kb:-0}"
+	gd_job
 	rm -rf "$RT_DIR"
 }
 
@@ -757,42 +784,54 @@ rn_api() { # METHOD HOST PATH [JSON] -> the answer on stdout; 0 on a 2xx status
 # The runners GitHub knows for each scope:
 #   G|scope url|id|name|os|status|busy|labels (comma separated)
 #   X|scope url|why it could not be read        Y|scope url|total
+rn_gh_rows() { # scope-url flattened-answer : its Y and G lines
+	LC_ALL=C awk -F'\t' -v sc="${1//|/!}" '
+		{ gsub(/\|/, "!", $2) }
+		$1 == "total_count" { print "Y|" sc "|" $2; next }
+		{
+			n = split($1, a, ".")
+			if (a[1] != "runners") next
+			k = a[2] + 0
+			if (k > max) max = k
+			seen[k] = 1
+			if (n == 3) f[k, a[3]] = $2
+			else if (n == 5 && a[3] == "labels" && a[5] == "name") lab[k] = lab[k] (lab[k] == "" ? "" : ",") $2
+		}
+		END {
+			for (k = 0; k <= max; k++) if (seen[k])
+				print "G|" sc "|" f[k, "id"] "|" f[k, "name"] "|" f[k, "os"] "|" f[k, "status"] "|" f[k, "busy"] "|" lab[k]
+		}' "$2"
+}
+
+rn_remote_one() { # index : SC_*'s runners, 100 a page -> RT_DIR/o<index>.f, .2.f …
+	local n t
+	hq_get "o$1" "$SC_HOST" "$SC_API/actions/runners?per_page=100" || return
+	while IFS=$'\t' read -r n t; do [[ $n == total_count ]] && break; done <"$RT_DIR/o$1.f"
+	[[ $n == total_count && $t =~ ^[0-9]{1,6}$ ]] || return
+	for ((n = 2; n <= 10 && (n - 1) * 100 < t; n++)); do
+		hq_get "o$1.$n" "$SC_HOST" "$SC_API/actions/runners?per_page=100&page=$n" || return
+	done
+}
+
 rn_remote() { # scope-url...
-	local u i=0
+	local u i=0 n
 	rn_tmp
 	prog_total "$#"
 	for u in "$@"; do
-		rn_scope "$u" || {
-			i=$((i + 1))
-			continue
-		}
-		rn_api GET "$SC_HOST" "$SC_API/actions/runners?per_page=100" >"$RT_DIR/o$i" 2>"$RT_DIR/e$i" &
+		rn_scope "$u" && rn_remote_one "$i" &
 		i=$((i + 1))
 	done
 	wait
 	i=0
 	for u in "$@"; do
-		if [[ -s $RT_DIR/o$i ]] && LC_ALL=C awk "$UT_FLAT_AWK" "$RT_DIR/o$i" >"$RT_DIR/f$i" 2>/dev/null &&
-			grep -q '^total_count' "$RT_DIR/f$i"; then
-			LC_ALL=C awk -F'\t' -v sc="${u//|/!}" '
-				{ gsub(/\|/, "!", $2) }
-				$1 == "total_count" { print "Y|" sc "|" $2; next }
-				{
-					n = split($1, a, ".")
-					if (a[1] != "runners") next
-					k = a[2] + 0
-					if (k > max) max = k
-					seen[k] = 1
-					if (n == 3) f[k, a[3]] = $2
-					else if (n == 5 && a[3] == "labels" && a[5] == "name") lab[k] = lab[k] (lab[k] == "" ? "" : ",") $2
-				}
-				END {
-					for (k = 0; k <= max; k++) if (seen[k])
-						print "G|" sc "|" f[k, "id"] "|" f[k, "name"] "|" f[k, "os"] "|" f[k, "status"] "|" f[k, "busy"] "|" lab[k]
-				}' "$RT_DIR/f$i"
+		if [[ -s $RT_DIR/o$i.f ]] && grep -q '^total_count' "$RT_DIR/o$i.f"; then
+			rn_gh_rows "$u" "$RT_DIR/o$i.f"
+			for ((n = 2; n <= 10; n++)); do
+				[[ ! -s $RT_DIR/o$i.$n.f ]] || rn_gh_rows "$u" "$RT_DIR/o$i.$n.f" | LC_ALL=C grep '^G'
+			done
 		else
 			local why=""
-			[[ -r $RT_DIR/e$i ]] && IFS= read -r why <"$RT_DIR/e$i"
+			[[ -r $RT_DIR/o$i.e ]] && IFS= read -r why <"$RT_DIR/o$i.e"
 			why=${why//|/!}
 			printf 'X|%s|%s\n' "${u//|/!}" "${why:-no answer}"
 		fi
@@ -895,6 +934,8 @@ rn_sha256() { # file -> SHA ("" when no tool can compute it)
 PLAT="" # linux-x64, osx-arm64, win-x64 …
 U_DIR=() U_STATE=() U_NAME=() U_URL=() U_POOL=() U_WORK=() U_ID=() U_EPH=() U_SVC=()
 U_SVST=() U_PID=() U_BUSY=() U_VER=() U_SRC=() U_WP=() U_KB=() U_WKB=() U_SHORT=()
+U_VPCT=() U_VFREE=()                # the volume of the work folder: % used, KB free
+WE_U=() WE_KB=() WE_KIND=() WE_NAME=() # what the work folders hold
 J_U=() J_START=() J_END=() J_RES=() J_NAME=()
 G_SCOPE=() G_ID=() G_NAME=() G_OS=() G_ST=() G_BUSY=() G_LABELS=() G_KIND=()
 SCAN_OK=0
@@ -1009,8 +1050,10 @@ scan_apply() { # stdin: rn_scan output
 	J_U=() J_START=() J_END=() J_RES=() J_NAME=()
 	meta_reset
 	gh_reset
+	gl_reset
 	local -a okb=("${U_KB[@]}") owkb=("${U_WKB[@]}")
-	U_KB=() U_WKB=()
+	U_KB=() U_WKB=() U_VPCT=() U_VFREE=()
+	WE_U=() WE_KB=() WE_KIND=() WE_NAME=()
 	while IFS="|" read -r tag a b c d e f g h i j k l m n o p; do
 		case $tag in
 		B)
@@ -1046,9 +1089,12 @@ scan_apply() { # stdin: rn_scan output
 			J_RES+=("$d")
 			J_NAME+=("$e")
 			;;
+		A | C | L) gl_line "$tag" "$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" ;;
 		esac
 	done
 	((got)) || return 1
+	SHEETS=$((5 + GL_ON))
+	((SHEET < SHEETS)) || SHEET=0
 	SCAN_OK=1
 	return 0
 }
@@ -1104,7 +1150,47 @@ EOF
 			;;
 		esac
 	done
+	if ((GL_ON)); then
+		if [[ $GL_RUN == down ]]; then
+			ck_add crit gitlab-runner "its service is enabled and does not run"
+		else ck_add ok gitlab-runner "$GL_RUN"; fi
+	fi
+	if [[ -e $GD_CONF ]]; then
+		n=$(gd_job)
+		gd_apply "${n#K|}"
+		if [[ $GD_ST != ok ]]; then
+			ck_add warn "disk guard" "its file changed or cannot be read: it removes nothing until it is confirmed again"
+		elif [[ $GD_SC != on ]]; then
+			ck_add warn "disk guard" "its schedule is gone"
+		elif gd_late; then
+			ck_add warn "disk guard" "no run for longer than its schedule says"
+		elif [[ ${GD_CODE:-0} != 0 ]]; then
+			ck_add warn "disk guard" "$GD_TEXT"
+		else
+			ck_add ok "disk guard" "${GD_TEXT:-no run yet}"
+		fi
+	fi
 	ck_end
+}
+
+cli_verb() { # clean RUNNER (act_cli, lib/tui.sh)
+	local i k=-1
+	scan_apply <<<"$(rn_scan)"
+	LOADED=1
+	for ((i = 0; i < ${#U_DIR[@]}; i++)); do
+		[[ ${U_NAME[$i]} == "$2" || ${U_DIR[$i]} == "$2" ]] || continue
+		if ((k >= 0)); then
+			cli_bad "two runners are called \"$2\": give the folder"
+			return 1
+		fi
+		k=$i
+	done
+	build_list
+	if ((k < 0)) || ! cli_sel "$k"; then
+		cli_bad "no runner here is called \"$2\""
+		return 1
+	fi
+	do_clean
 }
 
 print_json() { # --list --json : the plain tables as JSON, nothing cut
@@ -1129,6 +1215,13 @@ EOF
 		[[ -n ${U_SVC[$i]} ]] && w=${U_SVST[$i]:-unknown}
 		js_row name "${U_NAME[$i]}" state "$SW" service "$w" runner_version "${U_VER[$i]}" scope "${U_SHORT[$i]}" folder "${U_DIR[$i]}"
 	done
+	if ((GL_ON)); then
+		js_table gitlab
+		for ((i = 0; i < ${#GL_NAME[@]}; i++)); do
+			gl_state "$i"
+			js_row name "${GL_NAME[$i]}" state "$SW" executor "${GL_EXE[$i]}" server "${GL_URL[$i]}" id "${GL_ID[$i]}" image "${GL_IMG[$i]}"
+		done
+	fi
 	js_table jobs
 	for ((i = 0; i < ${#J_NAME[@]}; i++)); do
 		d=""
@@ -1166,6 +1259,17 @@ EOF
 				"${U_SHORT[$i]:--}" "${U_DIR[$i]}"
 		done
 	fi
+	if ((GL_ON)); then
+		printf '\n  GITLAB RUNNERS (%s)\n' "${#GL_NAME[@]}"
+		((GL_OK)) || printf '  %s can only be read by root\n' "$GL_CFG"
+		((${#GL_NAME[@]})) && printf '  %-24s %-11s %-10s %s\n' NAME STATE EXECUTOR SERVER
+		for ((i = 0; i < ${#GL_NAME[@]}; i++)); do
+			gl_state "$i"
+			n=${GL_NAME[$i]}
+			((${#n} > 24)) && n="${n:0:23}~"
+			printf '  %-24s %-11s %-10s %s\n' "$n" "$SW" "${GL_EXE[$i]}" "${GL_URL[$i]}"
+		done
+	fi
 	printf '\n  RECENT JOBS (%s, from the runners'"'"' own logs)\n' "${#J_NAME[@]}"
 	if ((${#J_NAME[@]})); then
 		printf '  %-20s %-10s %-8s %-20s %-24s %s\n' "WHEN (UTC)" RESULT TOOK RUNNER REPO JOB
@@ -1198,6 +1302,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	[[ -z ${_TUI_LIB_LOADED:-} ]] || cli_help
 }
 
 # ============================================================================
@@ -1205,9 +1310,9 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 # ============================================================================
 [[ -n ${_NT_LIB_LOADED:-} ]] || nt_is_admin() { MSYS_NO_PATHCONV=1 net session >/dev/null 2>&1; }
 
-SHEETS=4 # 0 runners  1 github  2 jobs  3 setup
+SHEETS=5 # 0 runners  1 github  2 jobs  3 setup  4 queue  5 gitlab (only with gitlab-runner, scan_apply)
 SHEET=0
-SEL_MEM=(0 0 0 0)
+SEL_MEM=(0 0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -1220,9 +1325,9 @@ TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Runners"
 SUBTITLE="github actions self-hosted runners"
-SHEET_FULL=(RUNNERS GITHUB JOBS SETUP)
-SHEET_ABBR=(RUN HUB JOBS SET)
-SHEET_COUNTED=(1 1 1 0)
+SHEET_FULL=(RUNNERS GITHUB JOBS SETUP QUEUE GITLAB)
+SHEET_ABBR=(RUN HUB JOBS SET QUE GL)
+SHEET_COUNTED=(1 1 1 0 1 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -1230,7 +1335,8 @@ DET_W=30
 NAMEW=20
 SHOW_AUX=0
 PRIM="start"
-MARKS=" " # no multi-select in this tool
+MARKS=" " # registrations on the GITHUB sheet
+MARK_ACT="E labels of all"
 NMARK=0
 F_MK=()
 F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=()
@@ -1246,7 +1352,7 @@ JOB="" # scan | sizes | remote | latest | act
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
-CNT=(0 0 0 0)
+CNT=(0 0 0 0 0 0)
 REMOTE=idle # idle (never asked) | pending | loaded
 WANT_REMOTE=0
 WANT_SIZES=0
@@ -1256,7 +1362,7 @@ SCOPES=() # every scope url: the local runners' and the watched ones
 T_URLS=() # targets.conf
 LATEST_VER="" LATEST_SHA=""
 CACHE_KB=""
-V_ROWS=("GitHub access" "Latest runner" "Runners folder" "Download cache" "Watched scopes")
+V_ROWS=("GitHub access" "Latest runner" "Runners folder" "Download cache" "Watched scopes" "Disk guard")
 RN_TOK=""   # a registration / removal token, only while its command runs
 RN_ROOTOK=0 # the user agreed to run the runner as root
 RN_AS=""    # root on Linux: the account the new runner belongs to ("" = us)
@@ -1380,6 +1486,15 @@ next_job() { # the follow-up jobs, one at a time: GitHub, the jobs' worker logs,
 			return 0
 		fi
 	fi
+	if ((WANT_QUEUE)); then
+		WANT_QUEUE=0
+		QUEUE=pending
+		JOB=queue
+		BUSY_MSG="asking GitHub for waiting jobs…"
+		prog_begin
+		bg_start rn_queue && return 0
+		JOB=""
+	fi
 	if ((WANT_META)); then
 		WANT_META=0
 		meta_args
@@ -1407,6 +1522,10 @@ next_job() { # the follow-up jobs, one at a time: GitHub, the jobs' worker logs,
 
 want_remote() { # the GITHUB sheet needs its list (first visit, r, after a change)
 	WANT_REMOTE=1
+	want_drop
+}
+
+want_drop() { # a local job gives way to what the user asked for, and runs again later
 	case $JOB in
 	sizes | meta)
 		bg_stop
@@ -1420,7 +1539,7 @@ want_remote() { # the GITHUB sheet needs its list (first visit, r, after a chang
 
 job_collect() { # apply a finished job's result; 0 when the screen changed
 	bg_busy || return 1
-	local rc=0 j tag a b c
+	local rc=0 j tag a b c d
 	bg_poll || rc=$?
 	((rc == 1)) && return 1
 	j=$JOB
@@ -1449,13 +1568,22 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		;;
 	sizes)
 		if ((rc == 0)); then
-			while IFS='|' read -r tag a b c; do
+			WE_U=() WE_KB=() WE_KIND=() WE_NAME=()
+			while IFS='|' read -r tag a b c d; do
 				case $tag in
 				Z)
 					U_KB[a]=$b
-					U_WKB[a]=$c
+					U_WKB[a]=${c%%|*}
+					IFS='|' read -r U_VPCT[a] U_VFREE[a] <<<"$d"
+					;;
+				T)
+					WE_U+=("$a")
+					WE_KB+=("$b")
+					WE_KIND+=("$c")
+					WE_NAME+=("$d")
 					;;
 				C) CACHE_KB=$a ;;
+				K) gd_apply "$a|$b|$c|$d" ;;
 				esac
 			done <"$BG_OUT"
 			SIZES_KNOWN=1
@@ -1465,6 +1593,11 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 	remote)
 		REMOTE=loaded
 		if ((rc == 0)); then remote_apply <"$BG_OUT"; else toast "could not ask GitHub — press r to retry" "$RE"; fi
+		build_list
+		;;
+	queue)
+		QUEUE=loaded
+		if ((rc == 0)); then queue_apply <"$BG_OUT"; else toast "could not ask GitHub — press r to retry" "$RE"; fi
 		build_list
 		;;
 	latest)
@@ -1531,6 +1664,16 @@ setup_row() { # row -> SR_ST / SR_C
 		SR_ST="${#T_URLS[@]}"
 		((${#T_URLS[@]})) && SR_C=g
 		;;
+	5)
+		if ((! GD_SEEN)); then
+			((LOADED)) && SR_ST="…"
+		elif [[ $GD_ST == off ]]; then
+			SR_ST=off
+		elif [[ $GD_ST == ok && $GD_SC == on ]]; then
+			SR_ST="from $GD_PCT%" SR_C=g
+			if [[ ${GD_CODE:-0} != 0 ]] || gd_late; then SR_C=y; fi
+		else SR_ST=stopped SR_C=r; fi
+		;;
 	esac
 }
 
@@ -1540,6 +1683,8 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 	1) COLH=(RUNNER STATE OS LABELS:40 HERE:4 ID:7:r) ;;
 	2) COLH=(JOB RESULT TIME BRANCH:22 STARTED:16 WORKFLOW:20 BY:16 REPOSITORY:28) ;;
 	3) COLH=(ITEM STATE "") ;;
+	5) COLH=(RUNNER STATE EXECUTOR SERVER:32 IMAGE:28 ID:8:r) ;;
+	4) COLH=(JOB STATE WAITS LABELS:34 WORKFLOW:20 BRANCH:20) ;;
 	esac
 }
 
@@ -1561,6 +1706,8 @@ row_cols() { # item index -> ROWC
 		ROWC=("${G_LABELS[i]//,/, }" "$a" "${G_ID[i]}")
 		;;
 	2) ROWC=("${J_HREF[i]:-${J_REF[i]-}}" "${J_START[i]:0:16}" "${J_WF[i]-}" "${J_ACTOR[i]-}" "${J_REPO[i]-}") ;;
+	5) ROWC=("${GL_URL[i]}" "${GL_IMG[i]}" "${GL_ID[i]}") ;;
+	4) ROWC=("${QJ_LAB[i]//,/, }" "${QJ_WF[i]}" "${QJ_REF[i]}") ;;
 	esac
 }
 
@@ -1570,7 +1717,7 @@ build_list() {
 	NHEAD=0
 	local i s code aux st nocase=0 nr=0
 	for ((i = 0; i < ${#G_KIND[@]}; i++)); do [[ ${G_KIND[$i]} == runner ]] && nr=$((nr + 1)); done
-	CNT=("${#U_DIR[@]}" "$nr" "${#J_NAME[@]}" "")
+	CNT=("${#U_DIR[@]}" "$nr" "${#J_NAME[@]}" "" "${#QJ_REPO[@]}" "${#GL_NAME[@]}")
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
@@ -1634,6 +1781,8 @@ build_list() {
 			add_row "$i" "${V_ROWS[$i]}" "$SR_ST" "$SR_C" "" "${V_ROWS[$i]}"
 		done
 		;;
+	4) queue_rows ;;
+	5) gl_rows ;;
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
@@ -1655,6 +1804,8 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		case $SHEET in
 		0) PRIM="new runner" ;;
 		1) [[ $REMOTE == idle ]] && PRIM="ask GitHub" ;;
+		4) PRIM="ask GitHub" ;;
+		5) PRIM=register ;;
 		esac
 		return
 	fi
@@ -1675,6 +1826,8 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		esac
 		;;
 	2) PRIM="job log" ;;
+	4) PRIM="ask again" ;;
+	5) PRIM=verify ;;
 	3)
 		case $GI in
 		0) PRIM="test access" ;;
@@ -1682,6 +1835,7 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		2) PRIM="adopt a folder" ;;
 		3) PRIM="clear" ;;
 		4) PRIM="edit the list" ;;
+		5) if [[ $GD_ST == ok && $GD_SC == on ]]; then PRIM="see or switch off"; else PRIM="set up"; fi ;;
 		esac
 		;;
 	esac
@@ -1725,6 +1879,20 @@ det_empty() {
 		det_head "no jobs"
 		dl_wrap "$TX" "Jobs appear here once a runner on this machine has run one (read from its _diag logs)."
 		;;
+	4)
+		det_head "queue"
+		if [[ $QUEUE == pending || $JOB == remote ]]; then
+			DL+=("${TX}Asking GitHub…${R}")
+		elif [[ $QUEUE == idle ]]; then
+			dl_wrap "$TX" "Jobs that wait for a self-hosted runner, and whether one of yours can take them. Nothing was asked yet."
+		else
+			dl_wrap "$TX" "No job waits for a self-hosted runner."
+			queue_note
+		fi
+		DL+=("")
+		dl_keys "Enter|ask GitHub"
+		;;
+	5) det_gl_empty ;;
 	esac
 }
 
@@ -1830,8 +1998,33 @@ det_rn_disk() { # runner index : program vs work folder, and every runner's size
 		t=$KBH
 		kb_human "$w"
 		det_stack space "runner|$((U_KB[i] - w))|c|$t" "work|$w|y|$KBH"
+		det_rn_work "$i"
 	fi
 	((n > 1)) && det_bars 0 "${it[@]}"
+	return 0
+}
+
+det_rn_work() { # runner index : the volume, and the work folder by kind
+	local i=$1 k x c
+	local -a kb=(0 0 0 0 0) it=() nm=("checkouts" "tool cache" "actions" "temporary" "other")
+	if [[ -n ${U_VPCT[i]-} ]]; then
+		c=g
+		((U_VPCT[i] >= 85)) && c=y
+		((U_VPCT[i] >= 95)) && c=r
+		kb_human "${U_VFREE[i]}"
+		det_meter_row volume "${U_VPCT[i]}" "${U_VPCT[i]}% · $KBH free" "$c"
+	fi
+	for ((k = 0; k < ${#WE_U[@]}; k++)); do
+		[[ ${WE_U[$k]} == "$i" ]] || continue
+		case ${WE_KIND[$k]} in checkout) x=0 ;; cache) x=1 ;; actions) x=2 ;; temp | left) x=3 ;; *) x=4 ;; esac
+		kb[x]=$((kb[x] + WE_KB[k]))
+	done
+	for ((k = 0; k < 5; k++)); do
+		((kb[k])) || continue
+		kb_human "${kb[$k]}"
+		it+=("${nm[$k]}|${kb[$k]}|$KBH|y")
+	done
+	((${#it[@]} > 1)) && det_bars 0 "${it[@]}"
 	return 0
 }
 
@@ -1898,7 +2091,7 @@ det_runner() {
 	cta_mark
 	if [[ $st == running ]]; then
 		dl_cta "$SWC" "$SW" "stop"
-		dl_keys "R|restart" "L|logs" "v|view" "E|labels" "e|.env" "S|service" "d|remove"
+		dl_keys "R|restart" "L|logs" "v|view" "E|labels" "e|.env" "S|service" "c|clean work" "d|remove"
 	else
 		dl_cta "$SWC" "$SW" "start"
 		dl_keys "L|logs" "v|view" "E|labels" "e|.env" "S|service" "c|clean work" "d|remove"
@@ -1946,7 +2139,7 @@ det_github() {
 
 	cta_mark
 	dl_cta "$code" "${G_ST[$i]}" "view"
-	dl_keys "E|labels" "d|delete the registration"
+	dl_keys "E|labels" "m|group" "Space|mark" "d|delete the registration"
 }
 
 det_gh_scope() { # registration index : the scope's runners by state (online, busy, offline)
@@ -2172,6 +2365,20 @@ det_setup() {
 		det_list scopes "${T_URLS[*]}" " "
 		dl_wrap "$DI" "Extra repositories or organizations listed on the GITHUB sheet, besides those of the runners here."
 		;;
+	5)
+		if ((GD_SEEN)) && [[ $GD_ST != off ]]; then
+			case $GD_ST in
+			ok) [[ $GD_SC == on ]] || dl_wrap "$RE" "Its schedule is gone: nothing runs. Enter sets it up again." ;;
+			changed) dl_wrap "$RE" "Its file changed since it was confirmed: nothing is removed until you confirm it again." ;;
+			*) dl_wrap "$RE" "Its file cannot be read. Enter sets it up again." ;;
+			esac
+			gd_word "$GD_EVERY"
+			[[ -n $GD_PCT ]] && det_field limit "$GD_PCT% used · looks $GW_W"
+			det_long "last run" "${GD_TEXT:-none yet}" 4
+			gd_late && dl_wrap "$YE" "It has not run for longer than its schedule says."
+		fi
+		dl_wrap "$DI" "Removes checkouts, downloaded actions and temporary files of idle runners when their volume fills up, the biggest first. Never while a job runs."
+		;;
 	esac
 	cta_mark
 	prim_label
@@ -2190,6 +2397,8 @@ build_details() { # [visible rows]
 	1) det_github "$GI" ;;
 	2) det_job "$GI" ;;
 	3) det_setup "$GI" ;;
+	4) det_queue "$GI" ;;
+	5) det_gitlab "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -2198,9 +2407,11 @@ build_details() { # [visible rows]
 sheet_keys() {
 	case $SHEET in
 	0) KK=("i|new" "t|start/stop" "L|logs" "d|remove" "R|restart" "S|service" "E|labels" "c|clean" "v|view" "I|adopt" "e|.env") ;;
-	1) KK=("E|labels" "d|delete" "v|view" "i|new") ;;
+	1) KK=("E|labels" "m|group" "Space|mark" "d|delete" "v|view" "i|new") ;;
 	2) KK=("L|runner log" "v|view") ;;
 	3) KK=("i|new" "I|adopt") ;;
+	4) KK=("r|ask again" "i|new") ;;
+	5) KK=("i|register" "T|verify" "d|unregister") ;;
 	esac
 }
 
@@ -2217,6 +2428,14 @@ sheet_legend() {
 	2)
 		ST_C="  ${GR}●${R}${DI} succeeded  ${R}${YE}●${R}${DI} running / canceled  ${R}${RE}●${R}${DI} failed${R}"
 		ST_P="  ● succeeded  ● running / canceled  ● failed"
+		;;
+	5)
+		ST_C="  ${GR}●${R}${DI} running  ${R}${DI}○ stopped  ${R}${RE}●${R}${DI} down / rejected${R}"
+		ST_P="  ● running  ○ stopped  ● down / rejected"
+		;;
+	4)
+		ST_C="  ${GR}●${R}${DI} can start  ${R}${YE}●${R}${DI} all busy  ${R}${RE}●${R}${DI} no online runner${R}"
+		ST_P="  ● can start  ● all busy  ● no online runner"
 		;;
 	*)
 		ST_C="  ${GR}●${R}${DI} ready  ${R}${YE}●${R}${DI} attention  ${R}${DI}○ nothing yet${R}"
@@ -2269,6 +2488,8 @@ empty_msg() {
 		0) EMSG="no runners yet — i creates one" ;;
 		1) if [[ $REMOTE == idle ]]; then EMSG="Enter asks GitHub"; else EMSG="nothing registered"; fi ;;
 		2) EMSG="no jobs in the runners' logs" ;;
+		4) case $QUEUE in idle) EMSG="Enter asks GitHub" ;; pending) EMSG="asking GitHub…" ;; *) EMSG="no job is waiting" ;; esac ;;
+		5) if ((GL_OK)); then EMSG="no GitLab runner yet — i registers one"; else EMSG="only root can read its config"; fi ;;
 		*) EMSG="nothing here" ;;
 		esac
 	fi
@@ -2288,7 +2509,7 @@ draw_help() {
 		""
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
 		"${B}g${R} / ${B}G${R}          first / last"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}4${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}6${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
 		"${B}/${R}              search this sheet"
 		"${B}r${R}              refresh"
@@ -2297,11 +2518,14 @@ draw_help() {
 		"               ${B}I${R} adopt a folder ${DI}·${R} ${B}t${R} start/stop ${DI}·${R} ${B}R${R} restart"
 		"               ${B}S${R} service install/remove ${DI}·${R} ${B}L${R} logs"
 		"               ${B}v${R} view ${DI}·${R} ${B}e${R} edit .env ${DI}·${R} ${B}E${R} labels"
-		"               ${B}c${R} clean the work folder ${DI}·${R} ${B}d${R} remove"
-		"${A}github${R}         ${B}E${R} labels ${DI}·${R} ${B}d${R} delete a registration"
+		"               ${B}c${R} clean work and tool cache ${DI}·${R} ${B}d${R} remove"
+		"${A}github${R}         ${B}E${R} labels ${DI}·${R} ${B}m${R} runner group ${DI}·${R} ${B}d${R} delete"
+		"               ${B}Space${R} ${B}a${R} mark several for ${B}E${R} and ${B}m${R}"
 		"${A}jobs${R}           ${B}Enter${R} the job's log ${DI}·${R} ${B}L${R} its runner's log ${DI}·${R} ${B}O${R} ask GitHub"
 		"${A}setup${R}          ${B}Enter${R} runs the row"
-		"${A}network${R}        only sheet 02 and your own actions ask GitHub"
+		"${A}queue${R}          jobs that wait, and why"
+		"${A}gitlab${R}         ${B}i${R} register ${DI}·${R} ${B}T${R} verify ${DI}·${R} ${B}d${R} unregister ${DI}(with gitlab-runner)${R}"
+		"${A}network${R}        only GITHUB, QUEUE and your own actions ask GitHub"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
 		"${B}?${R}              toggle this help"
@@ -2647,6 +2871,29 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 		fi
 		return
 		;;
+	wk_do)
+		SHOWN="rm -rf --"
+		for w in "${@:4}"; do [[ $w == *[!A-Za-z0-9._-]* ]] && SHOWN+=" '"${w//\'/\'\\\'\'}\' || SHOWN+=" $w"; done
+		SHOWN+="    (in $3, while no job runs)"
+		return
+		;;
+	gl_reg)
+		pre=""
+		[[ $GL_CFG == /etc/* ]] && pre=${SUDO:+sudo }
+		SHOWN="${pre}gitlab-runner register --non-interactive ${*:2}    (token in the environment)"
+		return
+		;;
+	gl_unreg | gl_verify)
+		pre=""
+		[[ $GL_CFG == /etc/* ]] && pre=${SUDO:+sudo }
+		SHOWN="${pre}gitlab-runner verify"
+		[[ $1 == gl_unreg ]] && SHOWN="${pre}gitlab-runner unregister --name '$2'"
+		return
+		;;
+	wk_rest)
+		SHOWN="${SUDO:+sudo }rm -rf -- $2/$WK_TRASH.*"
+		return
+		;;
 	as_root)
 		pre=${SUDO:+sudo }
 		shift
@@ -2669,7 +2916,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 	SHOWN=$pre
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -3192,43 +3439,6 @@ do_labels() { # E : the custom labels of a registration (through the API)
 	fi
 }
 
-do_clean() { # c : empty a stopped runner's work folder
-	local i w
-	sel_runner || return
-	i=$RI
-	configured "$i" || return
-	if [[ ${U_STATE[$i]} == running ]]; then
-		toast "stop ${U_NAME[$i]} first (t) — a job could start while the folder is emptied" "$YE"
-		return
-	fi
-	work_dir "$i"
-	w=$WD
-	[[ -d $w ]] || {
-		toast "${U_NAME[$i]} has no work folder yet" "$YE"
-		return
-	}
-	guard_dir "$w" || {
-		toast "not emptied: $GW" "$RE"
-		return
-	}
-	term_open "Clean — ${U_NAME[$i]}"
-	kb_human "${U_WKB[$i]:--1}"
-	printf '  work folder : %s\n  size        : %s\n\n' "$w" "$KBH"
-	printf '  Checkouts, downloaded actions and tool caches of past jobs. The next job\n  downloads what it needs again.\n\n'
-	if confirm_yes "  Empty it? [y/N] "; then
-		printf '\n'
-		# The folder stays (its owner and mode with it); sh, so sudo can run it.
-		if run_shown w_root "$w" sh -c 'rm -rf -- "$1"/* "$1"/.[!.]* "$1"/..?*' sh "$w"; then
-			term_close "${U_NAME[$i]}: work folder emptied" "$GR"
-		else
-			term_close "${U_NAME[$i]}: some files could not be removed" "$RE"
-		fi
-	else
-		printf '  cancelled — nothing changed.\n'
-		term_close "cancelled"
-	fi
-}
-
 conf_forget() { # dir : drop it from runners.conf
 	local line tmp=$CONF_FILE.tmp.$$
 	[[ -r $CONF_FILE ]] || return 0
@@ -3292,6 +3502,7 @@ do_remove() { # d
 	case $SHEET in
 	0) sel_gi && remove_runner "$GI" ;;
 	1) sel_gi && remove_registration "$GI" ;;
+	5) do_gl_remove ;;
 	*) not_here d "remove works on runners and registrations" ;;
 	esac
 }
@@ -4073,6 +4284,8 @@ activate() { # Enter / o / second click
 		case $SHEET in
 		0) do_new ;;
 		1) want_remote ;;
+		4) want_queue ;;
+		5) do_gl_new ;;
 		*) start_scan "refreshed" ;;
 		esac
 		return
@@ -4092,6 +4305,8 @@ activate() { # Enter / o / second click
 		esac
 		;;
 	2) do_joblog ;;
+	4) want_queue ;;
+	5) do_gl_verify ;;
 	3)
 		action_busy && return
 		case $GI in
@@ -4100,6 +4315,7 @@ activate() { # Enter / o / second click
 		2) do_adopt ;;
 		3) do_cache ;;
 		4) do_scopes ;;
+		5) do_guard ;;
 		esac
 		;;
 	esac
@@ -4111,14 +4327,16 @@ handle_ev() {
 	sheet_ev
 	case $? in
 	0)
-		# The GITHUB sheet asks GitHub the first time it is shown, never before.
+		# GITHUB and QUEUE ask GitHub the first time they are shown, never before.
 		if ((SHEET == 1 && before != 1)) && [[ $REMOTE == idle ]] && ((LOADED)); then want_remote; fi
+		if ((SHEET == 4 && before != 4)) && [[ $QUEUE == idle ]] && ((LOADED)); then want_queue; fi
 		return 0
 		;;
 	1) return 1 ;;
 	esac
 	case "$EV" in
-	KEY:i) do_new ;;
+	KEY:i) if ((SHEET == 5)); then do_gl_new; else do_new; fi ;;
+	KEY:T) if ((SHEET == 5)); then do_gl_verify; else not_here T "verifies the runners on the GITLAB sheet"; fi ;;
 	KEY:I) do_adopt ;;
 	KEY:t) do_toggle ;;
 	KEY:R) do_ctl restart ;;
@@ -4127,13 +4345,17 @@ handle_ev() {
 	KEY:O) do_ghjob ;;
 	KEY:v) do_view ;;
 	KEY:e) do_env ;;
-	KEY:E) do_labels ;;
+	KEY:E) if ((NMARK)); then do_labels_many; else do_labels; fi ;;
+	KEY:m) do_group ;;
+	"KEY: ") toggle_mark ;;
+	KEY:a) mark_all ;;
 	KEY:c) do_clean ;;
 	KEY:d) do_remove ;;
 	KEY:r)
 		action_busy || {
 			toast "" ""
 			[[ $SHEET == 1 || $REMOTE == loaded ]] && WANT_REMOTE=1
+			((SHEET == 4)) && WANT_REMOTE=1 WANT_QUEUE=1
 			start_scan "refreshed"
 		}
 		;;
@@ -4186,11 +4408,23 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		tool_check "$@"
 		exit $?
 		;;
+	--clean-idle) # what the disk guard's schedule starts
+		clean_idle
+		exit $?
+		;;
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
 	"") ;;
+	[a-z]*)
+		if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
+			printf 'runners: actions need lib/tui.sh from the toolbox\n' >&2
+			exit 2
+		fi
+		act_cli runners "$@"
+		exit $?
+		;;
 	*)
 		printf 'runners: unknown argument "%s" (see --help)\n' "$1" >&2
 		exit 2

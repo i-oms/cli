@@ -2,9 +2,9 @@
 # ============================================================================
 #  REPOS  (part of CLI TOOLBOX; shows the toolbox release version)
 #  Every git repository under your folders: status, branches, stashes, sync.
-#  Sheets 01 repos  02 changes  03 branches  04 stashes  05 tags  06 history  07 remotes
-#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–7  a sheet
-#         Enter  shell in the repo · diff a file · log a branch · show stash
+#  Sheets 01 repos  02 changes  03 branches  04 stashes  05 tags  06 history  07 remotes  08 report
+#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–8  a sheet
+#         Enter  shell in the repo · diff a file · log a branch · show stash · measure / ask about the pull request (08)
 #         F fetch  P pull --ff-only  (Space marks, a all: both act on marks)
 #         t stage/unstage a file · apply/pop a stash   w switch branch
 #         d discard a file · delete a branch · drop a stash   c prune gone (03)
@@ -14,9 +14,9 @@
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
 #         -h / --help   this text
-#  Env    GIT_TOOL_ROOTS, GIT_TOOL_DEPTH (3), GIT_TOOL_JOBS (8), GIT_TOOL_HERE=0
-#  Needs  git. Scans never take locks and never touch the network; only
-#         F / P / i (clone) do, and only when you press them.
+#  Env    GIT_TOOL_ROOTS, GIT_TOOL_DEPTH (3), GIT_TOOL_JOBS (8), GIT_TOOL_HERE=0, GIT_TOOL_BIG_MB (500), GIT_TOOL_TIMEOUT (120 s)
+#  Needs  git (gh / glab for pull requests). Scans never take locks or touch the
+#         network; only F / P / p / i (clone) and Enter on 08 do, when pressed.
 #  Roots  the folder it is opened in (its repo's top) + roots.conf (path|depth)
 # ============================================================================
 
@@ -45,6 +45,10 @@ DEF_DEPTH=${GIT_TOOL_DEPTH:-3}
 [[ $DEF_DEPTH =~ ^[0-9]+$ ]] || DEF_DEPTH=3
 PAR=${GIT_TOOL_JOBS:-8}
 [[ $PAR =~ ^[1-9][0-9]*$ ]] || PAR=8
+BIG_MB=${GIT_TOOL_BIG_MB:-500} # a .git above this is "big" on sheet 08
+[[ $BIG_MB =~ ^[1-9][0-9]{0,8}$ ]] || BIG_MB=500
+GT_TMO=${GIT_TOOL_TIMEOUT:-120} # seconds for reading a whole history
+[[ $GT_TMO =~ ^[1-9][0-9]{0,5}$ ]] || GT_TMO=120
 
 # Shared TUI runtime, resolved from this script (never $PWD). A lone copy of
 # this folder still prints its table with --list; only the TUI needs it.
@@ -63,11 +67,16 @@ TOOLBOX_VERSION=dev
 
 # Scans read only: no index refresh writes, no lock files, English messages.
 export GIT_OPTIONAL_LOCKS=0
+# core.fsmonitor can name a program, and a scan must start nothing that an
+# unpacked archive with a .git in it asks for. Git before 2.31 ignores this.
+[[ ${GIT_CONFIG_COUNT:-0} =~ ^[0-9]+$ ]] || GIT_CONFIG_COUNT=0
+export GIT_CONFIG_COUNT=$((${GIT_CONFIG_COUNT:-0} + 1))
+export "GIT_CONFIG_KEY_$((GIT_CONFIG_COUNT - 1))=core.fsmonitor" "GIT_CONFIG_VALUE_$((GIT_CONFIG_COUNT - 1))=false"
 
 # --- State ------------------------------------------------------------------
-SHEETS=7 # 0 repos  1 changes  2 branches  3 stashes  4 tags  5 history  6 remotes
+SHEETS=8 # 0 repos  1 changes  2 branches  3 stashes  4 tags  5 history  6 remotes  7 report
 SHEET=0
-SEL_MEM=(0 0 0 0 0 0 0)
+SEL_MEM=(0 0 0 0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -80,9 +89,9 @@ TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Repos"
 SUBTITLE="git repositories: status, branches, sync"
-SHEET_FULL=(REPOS CHANGES BRANCHES STASHES TAGS HISTORY REMOTES)
-SHEET_ABBR=(REP CHG BRN STA TAG HIS REM) # 3 chars: 7 tabs must fit 40 cols (db precedent)
-SHEET_COUNTED=(1 1 1 1 1 1 1)
+SHEET_FULL=(REPOS CHANGES BRANCHES STASHES TAGS HISTORY REMOTES REPORT)
+SHEET_ABBR=(REP CHG BRN STA TAG HIS REM RPT) # 3 chars: 8 tabs must fit 40 cols (db precedent)
+SHEET_COUNTED=(1 1 1 1 1 1 1 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -98,12 +107,12 @@ MG=()
 
 GITOK=pending # pending | ok | missing
 LOADED=0
-JOB="" # find | scan | detail | act
+JOB="" # find | scan | detail | hist | remt | insp | size | pr | act
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
 ACT_PATHS=() # repos an action touched: only these are probed again
-CNT=(0 0 0 0 0 0 0)
+CNT=(0 0 0 0 0 0 0 0)
 NOW=0
 SORT=state # state | name | recent
 
@@ -114,7 +123,7 @@ MISSING_ROOTS=()
 R_PATH=() R_NAME=() R_ST=() R_BR=() R_DET=() R_OID=() R_UP=() R_AH=() R_BH=()
 R_GONE=() R_STG=() R_UNS=() R_UNT=() R_CON=() R_STASH=() R_OP=() R_CT=()
 R_AU=() R_SUB=() R_URL=() R_NREM=() R_DEF=() R_NBR=() R_NGONE=() R_ERR=()
-R_FETCH=() R_CODE=() R_WORD=() R_SYNC=()
+R_FETCH=() R_BARE=() R_CODE=() R_WORD=() R_SYNC=()
 ORD=() # display order of R_* (by SORT)
 
 # The picked repo (sheets 02-04) and what the detail job found in it
@@ -123,6 +132,7 @@ CURI=-1   # its R_* index
 DCUR=""   # the path the detail arrays belong to
 DSTATE="" # "" | pending | ok | failed
 D_GITKB=""
+D_WEEKS="" D_WKSUM=0 D_WKLAST=0 # commits per week of HEAD, oldest first
 C_XY=() C_PATH=() C_ORIG=() C_KIND=() C_ADD=() C_DEL=()
 B_NAME=() B_OID=() B_CT=() B_UP=() B_TRACK=() B_AU=() B_SUB=() B_HEAD=() B_MERGED=()
 T_NAME=() T_OID=() T_PEEL=() T_TYPE=() T_CT=() T_AU=() T_SUB=() T_HEAD=()
@@ -133,6 +143,10 @@ HCUR="" HSTATE=""     # history job state, like DCUR/DSTATE (sheet 06)
 REMCUR="" REMSTATE="" # remotes job state, like DCUR/DSTATE (sheet 07)
 H_OID=() H_CT=() H_AU=() H_SUB=() H_DEC=() H_PAR=()
 RMT_NAME=() RMT_URL=() RMT_PUSH=() RMT_SPEC=() RMT_NBR=() # URLs masked by gt_mask in the job
+XCUR="" XSTATE="" XROWS="" # sheet 08: what opens with it (insp job)
+ZCUR="" ZSTATE="" ZROWS="" #   sizes, on Enter (size job)
+PCUR="" PSTATE="" PROWS="" #   pull request and runs, on Enter (pr job)
+Q_GRP=() Q_NAME=() Q_ST=() Q_CODE=() Q_SIZE=() Q_VAL=() Q_NOTE=() Q_ACT=()
 D_GEN=0                                                   # bumped by detail_apply: the pane's cached tallies (gt_tally) follow it
 GT_TK=""                                                  # the data set GT_* below were counted for
 GT_CS=0 GT_CM=0 GT_CN=0 GT_CU=0 GT_TOP=()
@@ -171,7 +185,7 @@ gt_here() { # -> HERE: the folder the toolbox was opened in, as a root ("" = non
 	HERE=""
 	[[ ${GIT_TOOL_HERE:-1} == 0 || -z $d || ! -d $PWD ]] && return 0
 	while [[ -n $d ]]; do
-		if [[ -e $d/.git ]]; then
+		if [[ -e $d/.git ]] || { [[ $d == *.git && $d != */.git ]] && gt_is_bare "$d"; }; then
 			HERE=$d
 			break
 		fi
@@ -209,9 +223,17 @@ gt_roots_load() { # [here] ROOTS_FILE -> ROOT_PATH / ROOT_DEPTH; ROOT_HERE=1 whe
 	done <"$ROOTS_FILE"
 }
 
-gt_gitdir() { # repo -> GD (its git dir) and GC (the common dir); 1 when not a repo
+gt_is_bare() { # folder -> 0 when it is a repository without a working tree
+	[[ ! -e $1/.git && -f $1/HEAD && -d $1/objects && -d $1/refs ]]
+}
+
+gt_gitdir() { # repo -> GD (its git dir), GC (the common dir) and GBARE; 1 when not a repo
 	local l
-	GD="$1/.git" GC=""
+	GD="$1/.git" GC="" GBARE=0
+	if gt_is_bare "$1"; then
+		GD=$1 GC=$1 GBARE=1
+		return 0
+	fi
 	if [[ -f $GD ]]; then # a worktree or submodule: ".git" names the real dir
 		l=""
 		{ IFS= read -r l || true; } <"$GD"
@@ -350,8 +372,13 @@ gt_find_job() { # -> D|path|name for every repo under every root, X|root for mis
 			args+=(-name "$a")
 		done
 		set +f
+		# A bare repository (name.git) is found by its objects folder.
 		while IFS= read -r p; do
 			p=${p%$'\r'}
+			if [[ $p == *.git/objects ]]; then
+				p=${p%/objects}
+				gt_is_bare "$p" || continue
+			fi
 			p=${p%/.git}
 			[[ -n $p ]] || continue
 			case $seen in *"|$p|"*) continue ;; esac
@@ -363,7 +390,8 @@ gt_find_job() { # -> D|path|name for every repo under every root, X|root for mis
 				n=${p#"$r"/}
 			fi
 			printf 'D|%s|%s\n' "${p//|/!}" "${n//|/!}"
-		done < <(find "$r" -maxdepth "$((d + 1))" \( "${args[@]}" \) -prune -o -name .git -print -prune 2>/dev/null | LC_ALL=C sort)
+		done < <(find "$r" -maxdepth "$((d + 1))" \( "${args[@]}" \) -prune -o -name .git -print -prune \
+			-o -path '*.git/objects' -print -prune -o -path '*.git/refs' -prune 2>/dev/null | LC_ALL=C sort)
 	done
 	return 0
 }
@@ -377,13 +405,18 @@ gt_probe() { # repo -> one R| line (two git processes, run side by side)
 		printf 'R|%s|error||||||||||||||||||||||not a git directory\n' "$r"
 		return 0
 	fi
-	LC_ALL=C git -C "$r" -c core.quotePath=false status --porcelain=v2 --branch >"$t.s" 2>&1 &
+	if ((GBARE)); then # no working tree, so no status: only the commit
+		LC_ALL=C git -C "$r" rev-parse -q --verify HEAD >"$t.s" 2>&1 &
+	else
+		LC_ALL=C git -C "$r" -c core.quotePath=false status --porcelain=v2 --branch >"$t.s" 2>&1 &
+	fi
 	local p1=$!
 	LC_ALL=C git -C "$r" for-each-ref --format='%(refname:short)%1f%(committerdate:unix)%1f%(upstream:track)%1f%(authorname)%1f%(subject)' refs/heads >"$t.r" 2>/dev/null &
 	local p2=$!
 	local src=0
 	wait "$p1" || src=$?
 	wait "$p2"
+	((GBARE && src == 1)) && src=0 # no commit yet
 	if ((src != 0)); then
 		while IFS= read -r line || [[ -n $line ]]; do
 			line=${line%$'\r'}
@@ -413,6 +446,13 @@ gt_probe() { # repo -> one R| line (two git processes, run side by side)
 		"? "*) unt=$((unt + 1)) ;;
 		esac
 	done <"$t.s"
+	if ((GBARE)); then
+		{ IFS= read -r oid || true; } <"$t.s"
+		oid=${oid%$'\r'}
+		{ IFS= read -r head || true; } <"$GD/HEAD"
+		head=${head%$'\r'}
+		if [[ $head == "ref: refs/heads/"* ]]; then head=${head#"ref: refs/heads/"}; else head="(detached)"; fi
+	fi
 	if [[ $head == "(detached)" ]]; then
 		det=1
 		head=""
@@ -443,10 +483,11 @@ gt_probe() { # repo -> one R| line (two git processes, run side by side)
 	gt_stashes "$GC"
 	gt_remotes "$GC"
 	gt_default "$GC" "$RM_NAME"
-	printf 'R|%s|ok|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|\n' \
+	((GBARE && RM_N == 0)) && [[ -n $head ]] && DB=$head
+	printf 'R|%s|ok|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s||%s\n' \
 		"$r" "${head//|/!}" "$det" "${oid:0:7}" "${up//|/!}" "$ah" "$bh" "$gone" \
 		"$stg" "$uns" "$unt" "$con" "$NS" "$OP" "$ct" "${au//|/!}" "${sub//|/!}" \
-		"${RM_URL//|/!}" "$RM_N" "${DB//|/!}" "$nbr" "$ngone"
+		"${RM_URL//|/!}" "$RM_N" "${DB//|/!}" "$nbr" "$ngone" "$GBARE"
 }
 
 gt_par_run() { # tmpdir fn item... : fn item tmpdir/N >tmpdir/N.out, PAR at a time
@@ -541,7 +582,7 @@ gt_row_reset() { # index : an unprobed row
 	R_ST[i]=pending R_BR[i]="" R_DET[i]=0 R_OID[i]="" R_UP[i]="" R_AH[i]=0 R_BH[i]=0
 	R_GONE[i]=0 R_STG[i]=0 R_UNS[i]=0 R_UNT[i]=0 R_CON[i]=0 R_STASH[i]=0 R_OP[i]=""
 	R_CT[i]="" R_AU[i]="" R_SUB[i]="" R_URL[i]="" R_NREM[i]=0 R_DEF[i]="" R_NBR[i]=0
-	R_NGONE[i]=0 R_ERR[i]="" R_FETCH[i]=""
+	R_NGONE[i]=0 R_ERR[i]="" R_FETCH[i]="" R_BARE[i]=0
 }
 
 find_apply() { # stdin: gt_find_job output -> R_PATH / R_NAME (known rows keep their data)
@@ -552,7 +593,7 @@ find_apply() { # stdin: gt_find_job output -> R_PATH / R_NAME (known rows keep t
 	local -a ount=("${R_UNT[@]}") ocon=("${R_CON[@]}") ostash=("${R_STASH[@]}") oop=("${R_OP[@]}")
 	local -a oct=("${R_CT[@]}") oau=("${R_AU[@]}") osub=("${R_SUB[@]}") ourl=("${R_URL[@]}")
 	local -a onrem=("${R_NREM[@]}") odef=("${R_DEF[@]}") onbr=("${R_NBR[@]}") ongone=("${R_NGONE[@]}")
-	local -a oerr=("${R_ERR[@]}") ofetch=("${R_FETCH[@]}")
+	local -a oerr=("${R_ERR[@]}") ofetch=("${R_FETCH[@]}") obare=("${R_BARE[@]}")
 	R_PATH=() R_NAME=()
 	MISSING_ROOTS=()
 	local n=0
@@ -575,6 +616,7 @@ find_apply() { # stdin: gt_find_job output -> R_PATH / R_NAME (known rows keep t
 				R_STASH[n]=${ostash[$j]} R_OP[n]=${oop[$j]} R_CT[n]=${oct[$j]} R_AU[n]=${oau[$j]}
 				R_SUB[n]=${osub[$j]} R_URL[n]=${ourl[$j]} R_NREM[n]=${onrem[$j]} R_DEF[n]=${odef[$j]}
 				R_NBR[n]=${onbr[$j]} R_NGONE[n]=${ongone[$j]} R_ERR[n]=${oerr[$j]} R_FETCH[n]=${ofetch[$j]}
+				R_BARE[n]=${obare[$j]}
 			fi
 			n=$((n + 1))
 			;;
@@ -583,7 +625,7 @@ find_apply() { # stdin: gt_find_job output -> R_PATH / R_NAME (known rows keep t
 	# Drop leftovers beyond the new count.
 	local k
 	for k in R_ST R_BR R_DET R_OID R_UP R_AH R_BH R_GONE R_STG R_UNS R_UNT R_CON R_STASH \
-		R_OP R_CT R_AU R_SUB R_URL R_NREM R_DEF R_NBR R_NGONE R_ERR R_FETCH; do
+		R_OP R_CT R_AU R_SUB R_URL R_NREM R_DEF R_NBR R_NGONE R_ERR R_FETCH R_BARE; do
 		eval "$k=(\"\${$k[@]:0:$n}\")"
 	done
 	gt_derive
@@ -610,7 +652,7 @@ scan_apply() { # stdin: gt_scan_job output -> merged into R_*
 			R_UNS[i]=${f[11]:-0} R_UNT[i]=${f[12]:-0} R_CON[i]=${f[13]:-0} R_STASH[i]=${f[14]:-0}
 			R_OP[i]=${f[15]:-} R_CT[i]=${f[16]:-} R_AU[i]=${f[17]:-} R_SUB[i]=${f[18]:-}
 			R_URL[i]=${f[19]:-} R_NREM[i]=${f[20]:-0} R_DEF[i]=${f[21]:-} R_NBR[i]=${f[22]:-0}
-			R_NGONE[i]=${f[23]:-0} R_ERR[i]=${f[24]:-}
+			R_NGONE[i]=${f[23]:-0} R_ERR[i]=${f[24]:-} R_BARE[i]=${f[25]:-0}
 			;;
 		esac
 	done
@@ -632,6 +674,9 @@ gt_classify() { # index -> R_CODE / R_WORD / R_SYNC for that row
 			w=${R_OP[$i]} c=r
 			[[ $w == cherry-pick ]] && w=picking
 			[[ $w == bisect ]] && c=y
+		elif ((R_BARE[i])); then
+			w=bare c=g
+			[[ -z ${R_OID[$i]} ]] && w=empty c=d
 		elif ((R_DET[i])); then
 			w=detached c=y
 		elif ((R_STG[i] + R_UNS[i] + R_UNT[i] > 0)); then
@@ -772,6 +817,7 @@ gt_detail_job() { # repo default-branch upstream-of-default -> C| N| B| M| S| K|
 	LC_ALL=C git -C "$r" tag --points-at HEAD >"$TMPD/pa" 2>/dev/null &
 	LC_ALL=C git -C "$r" worktree list --porcelain >"$TMPD/wt" 2>/dev/null &
 	LC_ALL=C git -C "$r" submodule status >"$TMPD/sm" 2>/dev/null &
+	gt_ro "$r" rev-list --since=24.weeks --format=%ct HEAD -- >"$TMPD/g" 2>/dev/null &
 	du -sk "$GC" >"$TMPD/k" 2>/dev/null &
 	wait
 	while IFS= read -r line || [[ -n $line ]]; do
@@ -877,6 +923,9 @@ gt_detail_job() { # repo default-branch upstream-of-default -> C| N| B| M| S| K|
 		done <"$TMPD/sm"
 	fi
 	read -r a b <"$TMPD/k" 2>/dev/null && printf 'K|%s\n' "$a"
+	LC_ALL=C awk -v now="${EPOCHSECONDS:-$(date +%s 2>/dev/null)}" '
+		/^[0-9]+/ { w = int((now - $1) / 604800); if (w < 0) w = 0; if (w < 24) { n[w]++; sum++ } }
+		END { for (w = 23; w >= 0; w--) s = s (w < 23 ? " " : "") (n[w] + 0); printf "G|%s|%d|%d\n", s, sum, n[0] }' "$TMPD/g"
 	rm -rf -- "$TMPD" 2>/dev/null
 	return 0
 }
@@ -889,7 +938,7 @@ detail_apply() { # stdin: gt_detail_job output
 	W_PATH=() W_OID=() W_BR=() W_FLAGS=()
 	SUB_ST=() SUB_OID=() SUB_PATH=()
 	S_REF=() S_CT=() S_MSG=()
-	D_GITKB=""
+	D_GITKB="" D_WEEKS="" D_WKSUM=0 D_WKLAST=0
 	D_GEN=$((D_GEN + 1))
 	local merged="|"
 	local -a nw=() ni=()
@@ -916,6 +965,7 @@ detail_apply() { # stdin: gt_detail_job output
 			SUB_ST+=("$a") SUB_OID+=("$b") SUB_PATH+=("$c")
 			;;
 		K) D_GITKB=$a ;;
+		G) D_WEEKS=$a D_WKSUM=${b:-0} D_WKLAST=${c:-0} ;;
 		esac
 	done
 	# Line counts per file: working tree + index, summed; "-" for binary.
@@ -1032,6 +1082,646 @@ remt_apply() { # stdin: gt_remt_job output -> RMT_* (already masked)
 	return 0
 }
 
+# --- Report (sheet 08): signing, the server side, size, pull request -------------
+# Every line is Q|group|name|word|code|size|value|note|action. Three jobs fill
+# the sheet: gt_insp_job when it opens; gt_size_job and gt_forge_job only when
+# Enter asks for them.
+
+gt_ro() { # repo git-args... : a read that starts no program the repository's config names, and never fetches
+	# core.fsmonitor may be a command, and a partial clone fetches missing objects
+	# by itself. Only plumbing goes through here: `git log` would start gpg.program
+	# when log.showSignature is set.
+	local r=$1
+	shift
+	GIT_ALLOW_PROTOCOL=none GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 LC_ALL=C \
+		git --no-pager --literal-pathspecs -c core.fsmonitor=false -C "$r" "$@"
+}
+
+gt_q() { # group name word code size value note action -> one Q| line
+	local o="Q" v
+	for v in "$@"; do
+		v=${v//$'\n'/ }
+		o+="|${v//|/!}"
+	done
+	printf '%s\n' "$o"
+}
+
+gt_true() { # git config value -> 0 when it means yes
+	case $1 in [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss] | [Oo][Nn] | 1) return 0 ;; esac
+	return 1
+}
+
+GT_HOOKS=" applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg post-commit pre-rebase post-checkout post-merge pre-push pre-receive update proc-receive post-receive post-update reference-transaction push-to-checkout pre-auto-gc post-rewrite sendemail-validate fsmonitor-watchman post-index-change "
+GT_SIGN_N=200 # commits of the default branch looked at for a signature
+
+# rev-list --format=raw on stdin -> total|unsigned|newest unsigned commit.
+# The message is indented, so a gpgsig line at column 1 is a real header.
+# shellcheck disable=SC2016
+GT_SIGN_AWK='
+function done_one() { if (n && !s) { u++; if (u == 1) first = substr(h, 1, 7) " " m } }
+/^commit [0-9a-f]+$/ { done_one(); n++; h = $2; s = 0; m = ""; head = 1; next }
+head && /^gpgsig/ { s = 1 }
+head && $0 == "" { head = 0; next }
+!head && m == "" && /^    ./ { m = substr($0, 5) }
+END { done_one(); printf "%d|%d|%s\n", n, u, first }'
+
+gt_sign_rows() { # repo ref : commit and tag signing, the key, commits without a signature
+	local r=$1 ref=$2 l k v cs="" ts="" fmt=openpgp key="" w c n u first
+	while IFS= read -r -d '' l; do
+		k=${l%%$'\n'*}
+		v=true # "gpgsign" alone on its line
+		[[ $l == *$'\n'* ]] && v=${l#*$'\n'}
+		case $k in
+		commit.gpgsign) cs=$v ;;
+		tag.gpgsign) ts=$v ;;
+		gpg.format) fmt=$v ;;
+		user.signingkey) key=$v ;;
+		esac
+	done < <(gt_ro "$r" config -z --get-regexp '^(commit\.gpgsign|tag\.gpgsign|gpg\.format|user\.signingkey)$' 2>/dev/null)
+	if gt_true "$cs"; then
+		gt_q signing "commit signing" on g "" "$fmt" "Every commit made here is signed (commit.gpgsign)." ""
+	else
+		gt_q signing "commit signing" off d "" "" "commit.gpgsign is not on: a commit is signed only with git commit -S." ""
+	fi
+	if gt_true "$ts"; then
+		gt_q signing "tag signing" on g "" "$fmt" "Annotated tags are signed (tag.gpgsign)." ""
+	else
+		gt_q signing "tag signing" off d "" "" "tag.gpgsign is not on: a tag is signed only with git tag -s." ""
+	fi
+	if [[ -n $key ]]; then
+		w=set c=g l="user.signingkey"
+		if [[ $fmt == ssh ]]; then
+			case $key in
+			key::* | ssh-* | ecdsa-* | sk-*) l="The public key itself is in user.signingkey." ;;
+			*)
+				v=$key
+				[[ $v == "~/"* ]] && v="$HOME/${v#\~/}"
+				[[ -f $v ]] || w=missing c=r l="user.signingkey names a file that is not there: signing fails."
+				;;
+			esac
+		fi
+		gt_q signing "signing key" "$w" "$c" "" "$key" "$l" ""
+	elif gt_true "$cs" || gt_true "$ts"; then
+		if [[ $fmt == ssh ]]; then
+			gt_q signing "signing key" none y "" "" "Signing is on, but user.signingkey is not set. SSH signing then needs gpg.ssh.defaultKeyCommand." ""
+		else
+			gt_q signing "signing key" default d "" "" "user.signingkey is not set: gpg picks the key of your user.email." ""
+		fi
+	fi
+	[[ -n $ref ]] || return 0
+	IFS='|' read -r n u first < <(gt_ro "$r" rev-list --format=raw -n "$GT_SIGN_N" "$ref" -- 2>/dev/null | LC_ALL=C awk "$GT_SIGN_AWK")
+	[[ ${n:-0} -gt 0 ]] || return 0
+	l="Looks for a signature, does not verify it."
+	if ((u == 0)); then
+		gt_q signing "signed commits" all g "$n" "the last $n on $ref" "$l" ""
+	else
+		c=d
+		gt_true "$cs" && c=y
+		gt_q signing "signed commits" unsigned "$c" "$u" "$u of the last $n on $ref have no signature" "Newest without: $first. $l" ""
+	fi
+}
+
+gt_ssh_keys() { # ssh command line -> KEYS, the key files it names (-i, IdentityFile)
+	# Read as text, never evaluated: git hands this string to a shell.
+	local s=" $1" v re
+	re="( -i *|[Ii][Dd][Ee][Nn][Tt][Ii][Tt][Yy][Ff][Ii][Ll][Ee][= ]+)(\"([^\"]*)\"|'([^']*)'|([^ \"']+))"
+	KEYS=()
+	while [[ $s =~ $re ]]; do
+		v=${BASH_REMATCH[3]}${BASH_REMATCH[4]}${BASH_REMATCH[5]}
+		s=${s#*"${BASH_REMATCH[0]}"}
+		[[ -n $v ]] && KEYS+=("$v")
+	done
+	return 0
+}
+
+gt_server_rows() { # repo : bare or not, hooks, the ssh key, passwords in addresses, safe.directory
+	local r=$1 d f n w c l v ssh="" any=0 re='^[A-Za-z0-9+.-]+://([^/@:]*)(:[^@]*)?@'
+	gt_gitdir "$r" || return 0
+	if ((GBARE)); then
+		gt_q "server side" repository bare g "" "$GD" "No working tree: people push to it and clone from it." ""
+	elif [[ $GD != "$GC" ]]; then
+		gt_q "server side" repository worktree d "" "$GC" "A linked worktree: hooks, remotes and config belong to the main repository." ""
+	else
+		gt_q "server side" repository normal d "" "$GD" "With a working tree." ""
+	fi
+	d=$(gt_ro "$r" rev-parse --git-path hooks 2>/dev/null)
+	d=${d%$'\r'}
+	[[ -z $d || $d == /* || $d == [A-Za-z]:* ]] || d="$r/$d"
+	if gt_ro "$r" config --get core.hooksPath >/dev/null 2>&1; then
+		w=custom c=d l="core.hooksPath: git runs the hooks of this folder."
+		[[ -d $d ]] || w=missing c=y l="core.hooksPath names a folder that is not there: no hook runs."
+		gt_q "server side" "hooks folder" "$w" "$c" "" "$d" "$l" ""
+	fi
+	for f in "$d"/*; do
+		n=${f##*/}
+		[[ -f $f && $GT_HOOKS == *" $n "* ]] || continue
+		any=1
+		if [[ -x $f ]]; then
+			gt_q "server side" "hook $n" runs g "" "$f" "" ""
+		else
+			gt_q "server side" "hook $n" skipped y "" "$f" "Not executable: git ignores this hook. chmod +x turns it on." ""
+		fi
+	done
+	((any)) || gt_q "server side" hooks none d "" "" "No hook is installed (the .sample files do nothing)." ""
+	while IFS= read -r -d '' l; do
+		n=${l%%$'\n'*}
+		v=""
+		[[ $l == *$'\n'* ]] && v=${l#*$'\n'}
+		if [[ $n == core.sshcommand ]]; then
+			ssh=$v
+			continue
+		fi
+		# A name alone (git@) is no secret, unless it is as long as a token.
+		[[ $v =~ $re ]] || continue
+		[[ -n ${BASH_REMATCH[2]} ]] || [[ $v == http* && ${#BASH_REMATCH[1]} -ge 20 ]] || continue
+		gt_mask "$v"
+		act_mask "$MURL"
+		n=${n#remote.}
+		gt_q "server side" "remote ${n%.*}" password y "" "$ACT_AM" "A password or token is saved in the address, in plain text in the config. A credential helper keeps it out." ""
+	done < <(gt_ro "$r" config -z --get-regexp '^(core\.sshcommand|remote\..*\.(url|pushurl))$' 2>/dev/null)
+	if [[ -n $ssh ]]; then
+		act_mask "$ssh"
+		gt_q "server side" "ssh command" set d "" "$ACT_AM" "core.sshCommand: what git connects with." ""
+		gt_ssh_keys "$ssh"
+		for v in ${KEYS[@]+"${KEYS[@]}"}; do
+			f=$v
+			[[ $f == "~/"* ]] && f="$HOME/${f#\~/}"
+			w=key c=g l="The key git logs in with (core.sshCommand)."
+			if [[ ! -e $f ]]; then
+				w=missing c=r l="core.sshCommand names a key file that is not there."
+			elif ! gt_win; then
+				n=$(ls -ldL -- "$f" 2>/dev/null)
+				[[ ${n:4:6} == ------ ]] || w="too open" c=y l="Others may read this key, so ssh refuses it: chmod 600."
+			fi
+			gt_q "server side" "deploy key" "$w" "$c" "" "$v" "$l" ""
+		done
+	else
+		gt_q "server side" "deploy key" none d "" "" "core.sshCommand is not set: ssh takes its key from ~/.ssh/config or the agent (the ssh tool shows both)." ""
+	fi
+}
+
+gt_safe_rows() { # repo : the safe.directory entries of this machine and this account
+	local r=$1 s v w c l i
+	local -a sv=() sf=()
+	for s in system global; do
+		while IFS= read -r -d '' v; do
+			if [[ -z $v ]]; then # an empty entry drops those before it
+				sv=() sf=()
+				continue
+			fi
+			sv+=("$v")
+			sf+=("$s")
+		done < <(gt_ro "$r" config "--$s" -z --get-all safe.directory 2>/dev/null)
+	done
+	for ((i = 0; i < ${#sv[@]}; i++)); do
+		v=${sv[$i]}
+		w=trusted c=d l="Git reads this repository whoever owns it"
+		case $v in
+		"*") w="all" c=y l="Git reads every repository whoever owns it: another user can plant one that runs commands" ;;
+		*"/*") l="Git reads every repository below this folder whoever owns it" ;;
+		"~/"* | %* | .) ;;
+		*)
+			if [[ $v -ef $r ]]; then
+				w="this one" c=g
+			elif [[ ! -d $v ]]; then
+				w=gone l="This folder is not there any more"
+			fi
+			;;
+		esac
+		gt_q safe.directory "$v" "$w" "$c" "" "${sf[$i]} config" "$l (git config --${sf[$i]})." ""
+	done
+	((${#sv[@]})) || gt_q safe.directory "no entries" none d "" "" "Git reads only repositories that belong to you." ""
+}
+
+gt_insp_job() { # repo default-branch-ref -> Q| lines that need no long read
+	gt_sign_rows "$1" "$2"
+	gt_server_rows "$1"
+	gt_safe_rows "$1"
+	return 0
+}
+
+GT_TOP_N=10
+# "type oid size disk path" lines on stdin -> the files that take the most room,
+# all their versions added up: packed|versions|largest version|path.
+# shellcheck disable=SC2016
+GT_TOP_AWK='
+$1 == "blob" {
+	p = $0
+	sub(/^[^ ]+ [^ ]+ [^ ]+ [^ ]+ ?/, "", p)
+	d[p] += $4
+	c[p]++
+	if ($3 + 0 > m[p]) m[p] = $3 + 0
+}
+END {
+	for (p in d) {
+		z = d[p]
+		if (z < 102400 || (k == N && z <= sz[N])) continue
+		if (k < N) k++
+		for (i = k; i > 1 && sz[i - 1] < z; i--) { sz[i] = sz[i - 1]; li[i] = li[i - 1] }
+		sz[i] = z
+		li[i] = p
+	}
+	for (i = 1; i <= k; i++) printf "%.0f|%d|%.0f|%s\n", sz[i], c[li[i]], m[li[i]], li[i]
+}'
+
+gt_size_read() { # repo : everything the size rows need, in files of TMPD
+	local r=$1 p
+	local -a miss=()
+	gt_gitdir "$r" || return 1
+	du -sk "$GC" >"$TMPD/k" 2>/dev/null
+	[[ -d $GC/lfs ]] && du -sk "$GC/lfs" >"$TMPD/l" 2>/dev/null
+	gt_ro "$r" count-objects -v >"$TMPD/c" 2>/dev/null
+	if ((GBARE)); then
+		gt_ro "$r" cat-file blob HEAD:.gitattributes >"$TMPD/a" 2>/dev/null
+	else
+		# The attr magic is no literal pathspec, so this one is written out.
+		git --no-pager -c core.fsmonitor=false -C "$r" ls-files -z -- ':(attr:filter=lfs)' 2>/dev/null | tr '\0\n' '\n?' >"$TMPD/f"
+	fi
+	# A partial clone lacks objects; they are not fetched, only left out.
+	for p in "$GC"/objects/pack/*.promisor; do [[ -e $p ]] && miss=(--missing=allow-any) && : >"$TMPD/p"; done
+	gt_ro "$r" rev-list --objects --all ${miss[@]+"${miss[@]}"} 2>/dev/null |
+		gt_ro "$r" cat-file --batch-check='%(objecttype) %(objectname) %(objectsize) %(objectsize:disk) %(rest)' 2>/dev/null |
+		LC_ALL=C awk -v N="$GT_TOP_N" "$GT_TOP_AWK" >"$TMPD/o"
+	gt_ro "$r" ls-tree -r -z --name-only --full-tree HEAD 2>/dev/null | tr '\0\n' '\n?' |
+		LC_ALL=C awk 'NR == FNR { sub(/^[^|]*[|][^|]*[|][^|]*[|]/, ""); w[$0] = 1; next } $0 in w' "$TMPD/o" - >"$TMPD/h"
+	: >"$TMPD/done"
+}
+
+gt_bytes() { # bytes -> KBH
+	kb_human $((($1 + 1023) / 1024))
+}
+
+gt_size_job() { # repo -> Q| lines: .git, packs, LFS, the largest files of all commits
+	local r=$1 l k=0 v w c n loose=0 lsz=0 pack=0 psz=0 garb=0 heads sz disk p
+	gt_tmpdir || return 1
+	trap 'rm -rf -- "$TMPD"' EXIT
+	trap 'exit 1' TERM
+	ut_tmo "$GT_TMO" gt_size_read "$r" 2>/dev/null
+	gt_gitdir "$r" || return 1
+	[[ -r $TMPD/k ]] && read -r k l <"$TMPD/k"
+	[[ $k =~ ^[0-9]+$ ]] || k=0
+	if ((k > 0)); then
+		kb_human "$k"
+		if ((k > BIG_MB * 1024)); then
+			gt_q size "git folder" big y "$KBH" "$GC" "More than $BIG_MB MB (GIT_TOOL_BIG_MB): every full clone downloads most of it." size
+		else
+			gt_q size "git folder" ok g "$KBH" "$GC" "" size
+		fi
+	fi
+	if [[ -r $TMPD/c ]]; then
+		while read -r l v; do
+			v=${v%$'\r'}
+			[[ $v =~ ^[0-9]+$ ]] || continue
+			case $l in
+			count:) loose=$v ;;
+			size:) lsz=$v ;;
+			in-pack:) n=$v ;;
+			packs:) pack=$v ;;
+			size-pack:) psz=$v ;;
+			size-garbage:) garb=$v ;;
+			esac
+		done <"$TMPD/c"
+		kb_human "$psz"
+		w=ok c=g l=""
+		((pack > 50)) && w=many c=y l="Git packs them together above 50: K on 01 runs git gc --auto."
+		gt_q size packs "$w" "$c" "$KBH" "$pack with ${n:-0} objects" "$l" ""
+		kb_human "$lsz"
+		w=ok c=g l=""
+		((loose > 6700)) && w=many c=y l="Git packs them above about 6700: K on 01 runs git gc --auto."
+		gt_q size "loose objects" "$w" "$c" "$KBH" "$loose" "$l" ""
+		if ((garb > 0)); then
+			kb_human "$garb"
+			gt_q size garbage found y "$KBH" "$GC/objects" "Files git does not know, often from a clone or gc that was cut off." ""
+		fi
+	fi
+	n=0
+	if [[ -r $TMPD/a ]]; then
+		while IFS= read -r l || [[ -n $l ]]; do [[ $l != \#* && $l == *filter=lfs* ]] && n=$((n + 1)); done <"$TMPD/a"
+		v="patterns in .gitattributes: $n"
+	else
+		[[ -r $TMPD/f ]] && while IFS= read -r l || [[ -n $l ]]; do n=$((n + 1)); done <"$TMPD/f"
+		v="files of this checkout: $n"
+	fi
+	KBH=""
+	[[ -r $TMPD/l ]] && read -r k l <"$TMPD/l" && [[ $k =~ ^[0-9]+$ ]] && kb_human "$k"
+	if [[ ! -e $TMPD/a && ! -e $TMPD/f ]]; then
+		: # the time was up before this was read
+	elif ((n == 0)) && [[ -z $KBH ]]; then
+		gt_q size LFS off d "" "" "No file goes through Git LFS." ""
+	elif ! command -v git-lfs >/dev/null 2>&1; then
+		gt_q size LFS "no git-lfs" y "$KBH" "$v" "git-lfs is not installed here: these files are small pointers, not their content." ""
+	else
+		gt_q size LFS used g "$KBH" "$v" "" ""
+	fi
+	if [[ ! -e $TMPD/done ]]; then
+		gt_q size "largest files" stopped y "" "" "Not finished after $GT_TMO seconds (GIT_TOOL_TIMEOUT)." size
+		return 0
+	fi
+	heads=$'\n'
+	while IFS= read -r l; do heads+="$l"$'\n'; done <"$TMPD/h"
+	n=0
+	while IFS='|' read -r disk v sz p; do
+		[[ $sz =~ ^[0-9]+$ ]] || continue
+		n=$((n + 1))
+		gt_bytes "$sz"
+		if ((v == 1)); then v="1 version, $KBH unpacked"; else v="$v versions, the largest $KBH unpacked"; fi
+		gt_bytes "$disk"
+		w=current c=d l="Packed size of all versions of this file, on every branch."
+		[[ $heads == *$'\n'"$p"$'\n'* ]] || w=deleted l="Not in the current commit, but every full clone still downloads it. Only rewriting the history (git filter-repo) removes it."
+		((sz >= 52428800)) && c=y l+=" 50 MB or more: GitHub warns about such a file, from 100 MB it refuses the push."
+		gt_q size "${p:-(no name)}" "$w" "$c" "$KBH" "$v" "$l" "${p:+path}"
+	done <"$TMPD/o"
+	if [[ -e $TMPD/p ]]; then
+		gt_q size "largest files" partial d "" "a partial clone" "Files that were never fetched are not counted, and nothing was fetched to count them." ""
+	elif ((n == 0)); then
+		gt_q size "largest files" ok g "" "none above 100 KB" "" ""
+	fi
+	return 0
+}
+
+gt_forge_addr() { # remote address -> FH (host) and FP (owner/name); 1 when it is no server
+	local u=$1 h p
+	FH="" FP=""
+	case $u in
+	file://*) return 1 ;;
+	*://*/*)
+		u=${u#*://}
+		h=${u%%/*} p=${u#*/}
+		h=${h##*@}
+		h=${h%%:*}
+		;;
+	[A-Za-z]:* | /* | .*) return 1 ;;
+	*:*)
+		h=${u%%:*} p=${u#*:}
+		h=${h##*@}
+		;;
+	*) return 1 ;;
+	esac
+	p=${p#/}
+	p=${p%/}
+	p=${p%.git}
+	case $h in # a name without a dot is an alias of ~/.ssh/config
+	ssh.github.com | github | github[-_]*) h=github.com ;;
+	altssh.gitlab.com | gitlab | gitlab[-_]*) h=gitlab.com ;;
+	esac
+	[[ $h =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && $p =~ ^[A-Za-z0-9_.][A-Za-z0-9_.-]*(/[A-Za-z0-9_.][A-Za-z0-9_.-]*)+$ ]] || return 1
+	FH=$h FP=$p
+}
+
+gt_forge_known() { # host file... : 0 when a CLI's own config lists this host (keys only are looked at)
+	local h=${1//./\\.}
+	shift
+	grep -qsE "^ *\"?$h\"?: *\$" "$@"
+}
+
+gt_forge_cli() { # host -> FC (gh | glab); 1 when neither knows this host
+	# A host neither CLI was logged in to is never asked: a repository's address
+	# could otherwise make gh hand an enterprise token to any server.
+	local h=$1 c=${XDG_CONFIG_HOME:-$HOME/.config}
+	FC=""
+	case $h in
+	github.com | *.ghe.com) FC=gh ;;
+	gitlab.com) FC=glab ;;
+	*)
+		if [[ ${GH_HOST:-} == "$h" ]] || gt_forge_known "$h" "${GH_CONFIG_DIR:-$c/gh}/hosts.yml" "${APPDATA:-$c}/GitHub CLI/hosts.yml"; then
+			FC=gh
+		elif [[ ${GITLAB_HOST:-} == "$h" || ${GITLAB_HOST:-} == "https://$h" ]] ||
+			gt_forge_known "$h" "${GLAB_CONFIG_DIR:-$c/glab-cli}/config.yml" "$HOME/Library/Application Support/glab-cli/config.yml"; then
+			FC=glab
+		fi
+		;;
+	esac
+	[[ -n $FC ]]
+}
+
+gt_forge_run() { # out-file cmd... : one question to gh / glab, without prompts, updates or a pager
+	local out=$1
+	shift
+	(
+		# An empty folder: neither CLI may pick up this repository's config.
+		cd -- "$TMPD" || exit 1
+		unset GH_DEBUG GLAB_DEBUG_HTTP DEBUG GH_REPO GITLAB_REPO
+		export NO_COLOR=1 PAGER=cat GH_PAGER=cat GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
+			GLAB_CHECK_UPDATE=false CHECK_UPDATE=false GLAB_SEND_TELEMETRY=false GLAB_NO_PROMPT=1 DO_NOT_TRACK=1
+		ut_tmo 30 "$@"
+	) >"$out" 2>"$out.err" </dev/null
+}
+
+gt_forge_fail() { # exit-code err-file : the row that says why there is no answer
+	local l msg="" login="glab auth login"
+	[[ $FC == gh ]] && login="gh auth login"
+	[[ $FH == github.com || $FH == gitlab.com ]] || login+=" --hostname $FH"
+	while IFS= read -r l || [[ -n $l ]]; do
+		gt_trim l "$l"
+		[[ -z $l || $l == ERROR ]] && continue
+		msg+="${msg:+ }$l"
+	done <"$2"
+	act_mask "${msg:0:300}"
+	case "$1 $msg" in
+	124*) gt_q "pull request" "no answer" "timed out" r "" "$FH" "$FC gave no answer within 30 seconds." pr ;;
+	4\ * | *"auth login"* | *401* | *nauthorized* | *nauthenticated*)
+		gt_q "pull request" "not logged in" "no login" y "" "$FC does not have a valid login for $FH" "Log in with: $login" pr
+		;;
+	*404* | *"not found"* | *"Could not resolve to a Repository"*)
+		gt_q "pull request" "not found" "no access" y "" "$FH/$FP" "$FC cannot see this project: it does not exist, or the login has no access ($login)." pr
+		;;
+	*) gt_q "pull request" "no answer" failed r "" "$FH" "$FC: ${ACT_AM:-exit code $1}" pr ;;
+	esac
+}
+
+# Flattened JSON (UT_FLAT_AWK) -> Q| lines. OWN is the owner of the branch's
+# remote, so that a same-named branch of somebody else's fork is not taken for it.
+# shellcheck disable=SC2016
+GT_FORGE_AWK='
+function un(v) { gsub(/\\"/, "\"", v); gsub(/\\\//, "/", v); gsub(/\\[nrt]/, " ", v); gsub(/\\\\/, "\\", v); gsub(/\|/, "!", v); return v }
+function q(a, b, c, d, e, f, g) { printf "Q|pull request|%s|%s|%s|%s|%s|%s|%s\n", a, b, c, d, e, f, g }
+function word(s) { # result of a run or pipeline -> W, C
+	s = tolower(s)
+	if (s ~ /^success/) { W = "passed"; C = "g" }
+	else if (s ~ /^(failure|failed|timed_out|startup_failure|error)$/) { W = "failed"; C = "r" }
+	else if (s ~ /^(cancelled|canceled|skipped|neutral|stale)$/) { W = s; C = "d" }
+	else if (s ~ /^(action_required|manual)$/) { W = "waiting"; C = "y" }
+	else { W = "running"; C = "y" }
+}
+BEGIN { FS = "\t" }
+{
+	i = $1; sub(/\..*/, "", i)
+	k = $1; sub(/^[^.]*\.?/, "", k)
+	if (i !~ /^[0-9]+$/) next
+	if (i + 0 >= n) n = i + 1
+	v = $0; sub(/^[^\t]*\t/, "", v)
+	if (v == "null") v = ""
+	J[i, k] = un(v)
+	if (k ~ /^statusCheckRollup\.[0-9]+\./) { split(k, a, "."); if (a[2] + 1 > nc[i]) nc[i] = a[2] + 1 }
+}
+function checks(i,   j, r, s, ok, bad, run, names) {
+	for (j = 0; j < nc[i]; j++) {
+		r = "statusCheckRollup." j "."
+		s = J[i, r "conclusion"]
+		if (s == "") s = J[i, r "state"]
+		word(s)
+		if (C == "r") { bad++; if (bad <= 3) names = names "" (names == "" ? "" : ", ") "" (J[i, r "name"] != "" ? J[i, r "name"] : J[i, r "context"]) }
+		else if (C == "y") run++
+		else ok++
+	}
+	if (nc[i] == 0) return
+	q("checks", bad ? "failed" : run ? "running" : "passed", bad ? "r" : run ? "y" : "g", ok + 0 "/" nc[i], bad ? "failed: " names : run ? run " still running" : "", "Passed or skipped / all checks of the pull request.", "")
+}
+END {
+	if (KIND == "pr" || KIND == "mr") {
+		b = -1
+		for (i = 0; i < n; i++) {
+			if (KIND == "pr" && tolower(J[i, "headRepositoryOwner.login"]) != tolower(OWN)) continue
+			if (KIND == "mr" && (J[i, "source_project_id"] == J[i, "target_project_id"]) != (UP == 0)) continue
+			if (b < 0 || (tolower(J[i, "state"]) ~ /^open/ && tolower(J[b, "state"]) !~ /^open/)) b = i
+		}
+		if (b < 0) exit 1
+		s = tolower(J[b, "state"]); if (s == "opened") s = "open"
+		c = s == "open" ? "g" : "d"
+		if (s == "open" && (J[b, "isDraft"] == "true" || J[b, "draft"] == "true")) { s = "draft"; c = "d" }
+		if (KIND == "pr") { id = "#" J[b, "number"]; u = J[b, "url"]; who = J[b, "author.login"]; m = J[b, "mergeStateStatus"]; r = J[b, "reviewDecision"] }
+		else { id = "!" J[b, "iid"]; u = J[b, "web_url"]; who = J[b, "author.username"]; m = J[b, "detailed_merge_status"]; r = "" }
+		gsub(/_/, " ", m); gsub(/_/, " ", r)
+		t = "By " who "."
+		if (s == "open" || s == "draft") {
+			if (r != "") t = t " Review: " tolower(r) "."
+			if (m != "") t = t " Merge: " tolower(m) "."
+		}
+		q(id " " J[b, "title"], s, c, "", u, t, "pr")
+		if (KIND == "pr") checks(b)
+		exit 0
+	}
+	for (i = 0; i < n; i++) {
+		if (KIND == "run") {
+			w = J[i, "workflowName"]; if (w == "") w = "workflow"
+			if (seen[w]++) continue
+			word(J[i, "conclusion"] != "" ? J[i, "conclusion"] : J[i, "status"])
+			q("run: " w, W, C, "", J[i, "displayTitle"], J[i, "url"], "")
+		} else if (i < 5) {
+			word(J[i, "status"])
+			q("pipeline #" J[i, "id"], W, C, "", J[i, "ref"] " " substr(J[i, "sha"], 1, 7), J[i, "web_url"], "")
+		}
+	}
+}'
+
+gt_forge_job() { # repo branch upstream -> Q| lines: the pull / merge request and the last runs
+	local r=$1 b=$2 up=$3 rem="" u rc own base hit=0 rn x
+	if [[ -z $b ]]; then
+		gt_q "pull request" "no branch" none d "" "" "HEAD is detached: a pull request belongs to a branch." pr
+		return 0
+	fi
+	gt_tmpdir || return 1
+	trap 'rm -rf -- "$TMPD"' EXIT
+	trap 'exit 1' TERM
+	gt_gitdir "$r" || return 1
+	gt_remotes "$GC"
+	rem=$RM_NAME
+	if [[ $up == */* ]] && gt_ro "$r" config --get "remote.${up%%/*}.url" >/dev/null 2>&1; then
+		rem=${up%%/*}
+		b=${up#*/} # its name on the server
+	fi
+	if [[ -z $rem ]]; then
+		gt_q "pull request" "no remote" none d "" "" "This repository has no remote." pr
+		return 0
+	fi
+	u=$(gt_ro "$r" remote get-url "$rem" 2>/dev/null)
+	u=${u%$'\r'}
+	if ! gt_forge_addr "$u"; then
+		gt_q "pull request" "no server" none d "" "remote $rem" "Its address is no GitHub or GitLab project." pr
+		return 0
+	fi
+	if ! gt_forge_cli "$FH"; then
+		gt_q "pull request" "not logged in" "no login" y "" "$FH" "Neither gh nor glab is logged in to $FH, so it was not asked. Log in with: gh auth login --hostname $FH, or glab auth login --hostname $FH" pr
+		return 0
+	fi
+	if ! command -v "$FC" >/dev/null 2>&1; then
+		x="GitHub CLI, cli.github.com"
+		[[ $FC == glab ]] && x="GitLab CLI, gitlab.com/gitlab-org/cli"
+		gt_q "pull request" "$FC not installed" missing y "" "$FH" "Needs $FC ($x)." pr
+		return 0
+	fi
+	own=${FP%%/*} base="$FH/$FP"
+	# A fork's pull request lives in the project it was forked from.
+	for rn in "$rem" upstream; do
+		if [[ $rn == upstream ]]; then
+			[[ $rem != upstream ]] || continue
+			u=$(gt_ro "$r" remote get-url upstream 2>/dev/null) || continue
+			x=$FH
+			gt_forge_addr "${u%$'\r'}" && [[ $FH == "$x" ]] || {
+				FH=$x
+				continue
+			}
+		fi
+		rc=0
+		if [[ $FC == gh ]]; then
+			gt_forge_run "$TMPD/p" gh pr list "--repo=$FH/$FP" "--head=$b" --state=all --limit=20 \
+				--json=number,title,state,isDraft,reviewDecision,mergeStateStatus,url,statusCheckRollup,headRepositoryOwner,author || rc=$?
+		else
+			gt_forge_run "$TMPD/p" glab mr list "--repo=https://$FH/$FP" "--source-branch=$b" --all --per-page=20 --output=json || rc=$?
+		fi
+		if ((rc)); then
+			gt_forge_fail "$rc" "$TMPD/p.err"
+			return 0
+		fi
+		x=pr
+		[[ $FC == glab ]] && x=mr
+		if LC_ALL=C awk "$UT_FLAT_AWK" "$TMPD/p" | LC_ALL=C awk -v KIND="$x" -v OWN="$own" -v UP="$([[ $rn == "$rem" ]] && echo 0 || echo 1)" "$GT_FORGE_AWK"; then
+			hit=1
+			break
+		fi
+	done
+	((hit)) || gt_q "pull request" "no pull request" none d "" "branch $b" "$base has none for this branch." pr
+	rc=0 FP=${base#*/}
+	if [[ $FC == gh ]]; then
+		gt_forge_run "$TMPD/c" gh run list "--repo=$base" "--branch=$b" --limit=20 \
+			--json=status,conclusion,workflowName,displayTitle,url || rc=$?
+		x=run
+	else
+		gt_forge_run "$TMPD/c" glab ci list "--repo=https://$base" "--ref=$b" --per-page=5 --output=json || rc=$?
+		x=ci
+	fi
+	if ((rc)); then
+		gt_forge_fail "$rc" "$TMPD/c.err"
+	else LC_ALL=C awk "$UT_FLAT_AWK" "$TMPD/c" | LC_ALL=C awk -v KIND="$x" "$GT_FORGE_AWK"; fi
+	return 0
+}
+
+rep_apply() { # insp|size|pr, stdin: that job's output -> its part of the sheet
+	local l t=""
+	while IFS= read -r l || [[ -n $l ]]; do [[ $l == Q\|* ]] && t+="$l"$'\n'; done
+	case $1 in
+	insp) XROWS=$t ;;
+	size) ZROWS=$t ;;
+	pr) PROWS=$t ;;
+	esac
+}
+
+rep_rows() { # the three parts of the picked repo -> Q_* ; what was not asked for yet gets a row that says so
+	local t="" tag a b c d e f g h w
+	Q_GRP=() Q_NAME=() Q_ST=() Q_CODE=() Q_SIZE=() Q_VAL=() Q_NOTE=() Q_ACT=()
+	[[ -n $CUR && $XCUR == "$CUR" ]] || return 0
+	if [[ $ZCUR == "$CUR" && $ZSTATE == ok ]]; then
+		t+=$ZROWS
+	else
+		w="not read"
+		[[ $ZCUR == "$CUR" && $ZSTATE == pending ]] && w="reading…"
+		t+="Q|size|size and largest files|$w|d|||Enter reads the whole history: how big it is, its largest files, Git LFS. This can take a while on a big repository; Esc cancels.|size"$'\n'
+	fi
+	if [[ $PCUR == "$CUR" && $PSTATE == ok ]]; then
+		t+=$PROWS
+	else
+		w="not asked"
+		[[ $PCUR == "$CUR" && $PSTATE == pending ]] && w="asking…"
+		t+="Q|pull request|pull request and pipelines|$w|d|||Enter asks GitHub or GitLab about the current branch, through gh or glab and its login. It only reads.|pr"$'\n'
+	fi
+	t+=$XROWS
+	while IFS='|' read -r tag a b c d e f g h; do
+		[[ $tag == Q ]] || continue
+		Q_GRP+=("$a") Q_NAME+=("$b") Q_ST+=("$c") Q_CODE+=("$d") Q_SIZE+=("$e") Q_VAL+=("$f") Q_NOTE+=("$g") Q_ACT+=("$h")
+	done <<<"$t"
+	return 0
+}
+
 # --- Job control ------------------------------------------------------------------
 start_scan() { # [toast when finished] : discovery, then every repo is probed
 	SCAN_DONE_MSG=${1:-}
@@ -1116,6 +1806,44 @@ start_remotes() { # sheet 07 data for the picked repo (lazy; start_detail shape)
 	build_list
 }
 
+start_report() { # sheet 08 data for the picked repo (lazy; start_detail shape)
+	gt_cur || return 1
+	local base=""
+	gt_base && base=$BASE
+	XSTATE=pending
+	XCUR=$CUR
+	BUSY_MSG="reading ${R_NAME[$CURI]}…"
+	JOB=insp
+	bg_start gt_insp_job "$CUR" "$base" && return 0
+	JOB=""
+	rep_apply insp < <(gt_insp_job "$CUR" "$base")
+	XSTATE=ok
+	build_list
+}
+
+start_ask() { # size|pr : the two parts of 08 that only Enter starts
+	gt_cur || return 1
+	if bg_busy; then
+		toast "still busy: ${BUSY_MSG%…} — try again in a moment" "$YE"
+		return
+	fi
+	JOB=$1
+	if [[ $1 == size ]]; then
+		ZSTATE=pending ZCUR=$CUR
+		BUSY_MSG="measuring ${R_NAME[$CURI]}…"
+		bg_start gt_size_job "$CUR" || JOB=""
+	else
+		PSTATE=pending PCUR=$CUR
+		BUSY_MSG="asking about ${R_BR[$CURI]:-HEAD}…"
+		bg_start gt_forge_job "$CUR" "${R_BR[$CURI]}" "${R_UP[$CURI]}" || JOB=""
+	fi
+	if [[ -z $JOB ]]; then
+		ZSTATE="" PSTATE=""
+		toast "no temporary folder — nothing was read" "$RE"
+	fi
+	build_list
+}
+
 gt_cur() { # CUR -> CURI, its row; 1 when the picked repo is gone
 	if [[ -z $CUR ]] || ! gt_find_idx "$CUR"; then
 		CURI=-1
@@ -1158,6 +1886,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		case $SHEET in
 		5) [[ $HCUR != "$CUR" || $HSTATE != ok ]] && start_history ;;
 		6) [[ $REMCUR != "$CUR" || $REMSTATE != ok ]] && start_remotes ;;
+		7) [[ $XCUR != "$CUR" || $XSTATE != ok ]] && start_report ;;
 		*) ((SHEET > 0)) && [[ $DCUR != "$CUR" || $DSTATE != ok ]] && start_detail ;;
 		esac
 		;;
@@ -1194,6 +1923,27 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		fi
 		build_list
 		;;
+	insp)
+		if ((rc == 0)); then
+			rep_apply insp <"$BG_OUT"
+			XSTATE=ok
+		else
+			XROWS="" XSTATE=failed
+		fi
+		build_list
+		;;
+	size | pr)
+		if ((rc == 0)); then
+			rep_apply "$j" <"$BG_OUT"
+			if [[ $j == size ]]; then ZSTATE=ok; else PSTATE=ok; fi
+		elif [[ $j == size ]]; then
+			ZSTATE=""
+		else
+			PSTATE=""
+		fi
+		build_list
+		gt_need_detail # another sheet may have waited for this job
+		;;
 	act)
 		if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
 		after_change ${ACT_PATHS[@]+"${ACT_PATHS[@]}"}
@@ -1206,6 +1956,7 @@ after_change() { # repo... : probe them again (and the picked repo's detail afte
 	DSTATE=""
 	HSTATE=""
 	REMSTATE=""
+	XSTATE="" ZSTATE="" PSTATE=""
 	start_probe "$@"
 }
 
@@ -1219,6 +1970,7 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 	4) COLH=(TAG TYPE AGE BY:16 TARGET:7 MESSAGE:44) ;;
 	5) COLH=(MESSAGE AGE COMMIT AUTHOR:18 REFS:36) ;;
 	6) COLH=(REMOTE STATE BRANCH URL:60) ;;
+	7) COLH=(CHECK STATE SIZE VALUE:60) ;;
 	esac
 }
 
@@ -1252,17 +2004,20 @@ row_cols() { # item index -> ROWC
 		;;
 	5) ROWC=("${H_AU[i]}" "${H_DEC[i]}") ;;
 	6) ROWC=("${RMT_URL[i]}") ;;
+	7) ROWC=("${Q_VAL[i]}") ;;
 	esac
 }
 
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
-	NMARK=0
+	NMARK=0 NHEAD=0
 	local i k st code aux nocase=0 nm
-	CNT=("${#R_PATH[@]}" "${#C_PATH[@]}" "${#B_NAME[@]}" "${#S_REF[@]}" "${#T_NAME[@]}" "${#H_OID[@]}" "${#RMT_NAME[@]}")
+	((SHEET == 7)) && rep_rows
+	CNT=("${#R_PATH[@]}" "${#C_PATH[@]}" "${#B_NAME[@]}" "${#S_REF[@]}" "${#T_NAME[@]}" "${#H_OID[@]}" "${#RMT_NAME[@]}" "${#Q_NAME[@]}")
 	if [[ $DCUR != "$CUR" || -z $CUR ]]; then CNT[1]="" CNT[2]="" CNT[3]="" CNT[4]=""; fi
 	[[ $HCUR == "$CUR" && -n $CUR ]] || CNT[5]=""
 	[[ $REMCUR == "$CUR" && -n $CUR ]] || CNT[6]=""
+	((SHEET == 7 && ${#Q_NAME[@]})) || CNT[7]=""
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
@@ -1332,6 +2087,24 @@ build_list() {
 					add_row "$i" "${RMT_NAME[$i]}" "$st" "$code" "${RMT_NBR[$i]}" "${RMT_NAME[$i]} ${RMT_URL[$i]}"
 				done
 			fi
+			;;
+		7)
+			nm=""
+			for ((i = 0; i < ${#Q_NAME[@]}; i++)); do
+				if [[ ${Q_GRP[$i]} != "$nm" ]]; then
+					add_head_end
+					nm=${Q_GRP[$i]}
+					case $nm in
+					signing) add_head SIGNING ;;
+					"server side") add_head "SERVER SIDE" ;;
+					safe.directory) add_head SAFE.DIRECTORY ;;
+					size) add_head SIZE ;;
+					*) add_head "PULL REQUEST" ;;
+					esac
+				fi
+				add_row "$i" "${Q_NAME[$i]}" "${Q_ST[$i]}" "${Q_CODE[$i]}" "${Q_SIZE[$i]}" "$nm ${Q_NAME[$i]} ${Q_ST[$i]} ${Q_VAL[$i]}"
+			done
+			add_head_end
 			;;
 		esac
 	fi
@@ -1434,6 +2207,16 @@ prim_label() { # -> PRIM
 	4) PRIM=show ;;
 	5) PRIM=show ;;
 	6) PRIM=view ;;
+	7) gt_rep_prim "$GI" ;;
+	esac
+}
+
+gt_rep_prim() { # report row -> PRIM, what Enter does on it
+	case ${Q_ACT[$1]} in
+	size) if [[ $ZSTATE == ok ]]; then PRIM="measure again"; else PRIM=measure; fi ;;
+	pr) if [[ $PSTATE == ok ]]; then PRIM="ask again"; else PRIM=ask; fi ;;
+	path) PRIM=commits ;;
+	*) PRIM=show ;;
 	esac
 }
 
@@ -1553,6 +2336,7 @@ det_empty() {
 			((SHEET == 4)) && what=tags
 			((SHEET == 5)) && what=history
 			((SHEET == 6)) && what=remotes
+			((SHEET == 7)) && what=report
 			dl_wrap "$TX" "Select a repository on 01 REPOS, then come back to see its ${what}."
 		elif ! gt_cur; then
 			DL+=("${DI}${CUR##*/} cannot be read${R}")
@@ -1560,9 +2344,11 @@ det_empty() {
 			DL+=("${DI}reading ${R_NAME[$CURI]}…${R}")
 		elif [[ $SHEET == 6 && ($REMCUR != "$CUR" || $REMSTATE == pending) ]]; then
 			DL+=("${DI}reading ${R_NAME[$CURI]}…${R}")
-		elif [[ $SHEET != 5 && $SHEET != 6 && ($DCUR != "$CUR" || $DSTATE == pending) ]]; then
+		elif [[ $SHEET == 7 && $XSTATE != failed ]]; then
 			DL+=("${DI}reading ${R_NAME[$CURI]}…${R}")
-		elif [[ ($SHEET == 5 && $HSTATE == failed) || ($SHEET == 6 && $REMSTATE == failed) || ($SHEET != 5 && $SHEET != 6 && $DSTATE == failed) ]]; then
+		elif [[ $SHEET -lt 5 && ($DCUR != "$CUR" || $DSTATE == pending) ]]; then
+			DL+=("${DI}reading ${R_NAME[$CURI]}…${R}")
+		elif [[ ($SHEET == 5 && $HSTATE == failed) || ($SHEET == 6 && $REMSTATE == failed) || $SHEET == 7 || ($SHEET -lt 5 && $DSTATE == failed) ]]; then
 			DL+=("${DI}${R_NAME[$CURI]} was not read${R}")
 			DL+=("")
 			dl_keys "r|read it again"
@@ -1608,6 +2394,7 @@ det_repo() {
 	esac
 	det_state "$code" "${R_WORD[$i]}"
 	det_field path "${R_PATH[$i]}"
+	((R_BARE[i])) && det_field kind "bare, no working tree"
 	if ((R_DET[i])); then
 		det_field branch "detached at ${R_OID[$i]}"
 	else
@@ -1620,8 +2407,10 @@ det_repo() {
 	else
 		det_field commit "none yet"
 	fi
-	det_sub "sync"
-	if ((R_GONE[i])); then
+	if ((R_BARE[i] == 0)); then det_sub "sync"; fi
+	if ((R_BARE[i])); then
+		:
+	elif ((R_GONE[i])); then
 		det_field upstream "${R_UP[$i]} (gone)"
 	elif [[ -n ${R_UP[$i]} ]]; then
 		t=""
@@ -1634,8 +2423,10 @@ det_repo() {
 	fi
 	gt_fetch_word "${R_FETCH[$i]}"
 	((R_NREM[i])) && det_field fetched "$FW"
-	det_sub "working tree"
-	if ((R_STG[i] + R_UNS[i] + R_UNT[i] + R_CON[i] > 0)); then
+	((R_BARE[i])) || det_sub "working tree"
+	if ((R_BARE[i])); then
+		:
+	elif ((R_STG[i] + R_UNS[i] + R_UNT[i] + R_CON[i] > 0)); then
 		det_stack files "staged|${R_STG[$i]}|g|${R_STG[$i]}" "changed|${R_UNS[$i]}|y|${R_UNS[$i]}" \
 			"new|${R_UNT[$i]}|c|${R_UNT[$i]}" "conflict|${R_CON[$i]}|r|${R_CON[$i]}"
 	else
@@ -1655,6 +2446,11 @@ det_repo() {
 	if [[ $DCUR == "${R_PATH[$i]}" && -n $D_GITKB ]]; then
 		kb_human "$D_GITKB"
 		det_field ".git" "$KBH"
+	fi
+	if [[ $DCUR == "${R_PATH[$i]}" && -n $D_WEEKS && -n ${R_CT[$i]} ]]; then
+		det_sub "activity"
+		det_spark_row "per week" D_WEEKS "$D_WKLAST in 7 days" 0
+		det_field commits "$D_WKSUM in 24 weeks"
 	fi
 	# Read on 02-04 for this repo already: every branch and stash.
 	if [[ $DCUR == "${R_PATH[$i]}" && $DSTATE != pending && $DSTATE != failed ]]; then
@@ -1695,14 +2491,14 @@ det_repo() {
 	((R_CON[i])) && dl_wrap "$RE" "${R_CON[$i]} conflicted file(s) — resolve, then t on 02 CHANGES."
 	((R_DET[i])) && dl_wrap "$YE" "Detached HEAD: new commits here belong to no branch."
 	((R_GONE[i])) && dl_wrap "$YE" "The upstream branch was deleted on the remote."
-	((R_NREM[i] == 0)) && [[ -n ${R_OID[$i]} ]] && dl_wrap "$YE" "No remote: nothing here is backed up anywhere."
-	((R_NREM[i] > 0 && R_DET[i] == 0 && R_GONE[i] == 0)) && [[ -z ${R_UP[$i]} && -n ${R_OID[$i]} ]] &&
+	((R_NREM[i] == 0 && R_BARE[i] == 0)) && [[ -n ${R_OID[$i]} ]] && dl_wrap "$YE" "No remote: nothing here is backed up anywhere."
+	((R_NREM[i] > 0 && R_DET[i] == 0 && R_GONE[i] == 0 && R_BARE[i] == 0)) && [[ -z ${R_UP[$i]} && -n ${R_OID[$i]} ]] &&
 		dl_wrap "$YE" "Branch has no upstream: its commits are only local (push -u)."
 	((R_UNT[i] > 200)) && dl_wrap "$YE" "${R_UNT[$i]} untracked entries — a .gitignore may be missing."
 	[[ ${R_FETCH[$i]} == old || ${R_FETCH[$i]} == never ]] && ((R_NREM[i])) && dl_wrap "$DI" "Ahead/behind is from the last fetch (the ? in the list) — F fetches."
 	cta_mark
 	dl_cta "$code" "${R_WORD[$i]}" "shell here"
-	dl_keys "F|fetch" "P|pull" "p|push" "A|amend" "X|abort" "W|worktrees" "c|clean" "v|status+log" "L|graph" "e|editor" "2|changes" "Space|mark"
+	dl_keys "F|fetch" "P|pull" "p|push" "A|amend" "X|abort" "W|worktrees" "c|clean" "v|status+log" "L|graph" "e|editor" "2|changes" "8|report" "Space|mark"
 }
 
 det_change() {
@@ -1861,6 +2657,27 @@ det_remt() {
 	dl_keys "i|add" "n|rename" "e|set-url" "d|delete" "F|fetch" "p|push" "v|view"
 }
 
+det_rep() {
+	local i=$1 act=show
+	det_head "${Q_NAME[$i]}"
+	det_state "${Q_CODE[$i]}" "${Q_ST[$i]}"
+	[[ -n ${Q_SIZE[$i]} ]] && case ${Q_NAME[$i]} in
+	"signed commits") ;;
+	checks) det_field passed "${Q_SIZE[$i]}" ;;
+	*) det_field size "${Q_SIZE[$i]}" ;;
+	esac
+	[[ -n ${Q_VAL[$i]} ]] && det_long value "${Q_VAL[$i]}" 4
+	det_field repo "${R_NAME[$CURI]:-${CUR##*/}}"
+	if [[ -n ${Q_NOTE[$i]} ]]; then
+		DL+=("")
+		dl_wrap "$TX" "${Q_NOTE[$i]}"
+	fi
+	gt_rep_prim "$i"
+	act=$PRIM
+	cta_mark
+	dl_cta "${Q_CODE[$i]}" "${Q_ST[$i]}" "$act"
+}
+
 build_details() { # [visible rows]
 	DL=()
 	CTA_AT=-1
@@ -1877,6 +2694,7 @@ build_details() { # [visible rows]
 		4) det_tag "$GI" ;;
 		5) det_hist "$GI" ;;
 		6) det_remt "$GI" ;;
+		7) det_rep "$GI" ;;
 		esac
 	fi
 	det_trim "${1:-0}"
@@ -1892,6 +2710,7 @@ sheet_keys() {
 	4) KK=("i|new" "p|push" "v|show" "d|delete") ;;
 	5) KK=("v|show" "y|cherry-pick" "Y|revert" "f|search" "X|abort" "L|graph") ;;
 	6) KK=("i|add" "n|rename" "e|set-url" "d|delete" "F|fetch" "p|push" "v|view") ;;
+	7) KK=("v|show" "L|graph" "F|fetch") ;;
 	esac
 }
 
@@ -1920,6 +2739,10 @@ sheet_legend() {
 	5)
 		ST_C="  ${DI}○ commit · newest first${R}"
 		ST_P="  ○ commit · newest first"
+		;;
+	7)
+		ST_C="  ${GR}●${R}${DI} fine  ${R}${YE}●${R}${DI} look at it  ${R}${RE}●${R}${DI} broken  ○ for information${R}"
+		ST_P="  ● fine  ● look at it  ● broken  ○ for information"
 		;;
 	*)
 		ST_C="  ${DI}○ remote${R}"
@@ -1951,6 +2774,10 @@ sheet_counts() {
 	3) CNP="${COUNT} stashes" ;;
 	4) CNP="${COUNT} tags" ;;
 	5) CNP="${COUNT} commits" ;;
+	7)
+		for ((i = 0; i < ${#Q_CODE[@]}; i++)); do [[ ${Q_CODE[$i]} == [ry] ]] && a=$((a + 1)); done
+		CNP="$((COUNT - NHEAD)) rows  ·  ${a} to look at"
+		;;
 	*) CNP="${COUNT} remotes" ;;
 	esac
 }
@@ -1988,6 +2815,8 @@ empty_msg() {
 		if ((${#ROOT_PATH[@]} == 0)); then EMSG="no folders yet — i adds one"; else EMSG="no repositories found"; fi
 	elif [[ -z $CUR ]]; then
 		EMSG="pick a repository on 01 REPOS"
+	elif ((SHEET == 7)); then
+		if [[ $XSTATE == failed ]]; then EMSG="not read — r tries again"; else EMSG="reading…"; fi
 	elif [[ $DCUR != "$CUR" || $DSTATE == pending ]]; then
 		EMSG="reading…"
 	elif [[ $DSTATE == failed ]]; then
@@ -2002,7 +2831,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it
 	SHOWN=""
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&\*\?]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&\*\?]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -2022,7 +2851,7 @@ draw_help() {
 	BOX=(
 		""
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}7${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}8${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
 		"${B}/${R}              search  ${DI}·${R}  ${B}r${R} rescan  ${DI}·${R}  ${B}S${R} sort"
 		""
@@ -2037,6 +2866,7 @@ draw_help() {
 		"${A}tags${R}           ${B}i${R} new ${DI}·${R} ${B}p${R} push ${DI}·${R} ${B}T${R} push all ${DI}·${R} ${B}d${R} delete"
 		"${A}history${R}        ${B}v${R} show commit ${DI}·${R} ${B}y${R} cherry-pick ${DI}·${R} ${B}Y${R} revert ${DI}·${R} ${B}f${R} search history ${DI}·${R} ${B}L${R} graph"
 		"${A}remotes${R}        ${B}v${R} view remotes (credentials masked)"
+		"${A}report${R}         ${B}Enter${R} measure the history ${DI}·${R} ask about the pull request"
 		"${A}safety${R}         scans never lock or fetch; pulls are fast-forward only"
 		""
 		"${B}s${R}              settings ${DI}·${R} ${B}?${R} toggle this help"
@@ -2117,6 +2947,11 @@ need_git() {
 	[[ $GITOK == ok ]] && return 0
 	toast "git not found — install it, then press r" "$RE"
 	return 1
+}
+
+gt_bare_stop() { # 0 (and a toast) when the picked repository has no working tree
+	((R_BARE[CURI])) || return 1
+	toast "${R_NAME[$CURI]} is bare: there is no working tree" "$YE"
 }
 
 gt_targets() { # -> TG, R_* indices to act on: the marks, else the selected / picked repo
@@ -2245,6 +3080,8 @@ gt_pull_block() { # index -> PB, why a fast-forward pull is refused ("" = allowe
 	PB=""
 	if [[ ${R_ST[$i]} != ok ]]; then
 		PB="not readable"
+	elif ((R_BARE[i])); then
+		PB="a bare repository has no working tree"
 	elif ((R_CON[i])) || [[ -n ${R_OP[$i]} ]]; then
 		PB="${R_OP[$i]:-conflicts} in progress"
 	elif ((R_DET[i])); then
@@ -2293,6 +3130,8 @@ gt_push_block() { # index -> PB, why a push is refused ("" = allowed)
 	PB=""
 	if [[ ${R_ST[$i]} != ok ]]; then
 		PB="not readable"
+	elif ((R_BARE[i])); then
+		PB="a bare repository has no working tree"
 	elif ((R_CON[i])) || [[ -n ${R_OP[$i]} ]]; then
 		PB="${R_OP[$i]:-conflicts} in progress"
 	elif ((R_DET[i])); then
@@ -2421,6 +3260,7 @@ do_amend() { # A on 01/03 : rewrite HEAD (tier3; never a pushed HEAD)
 	need_git || return
 	action_busy && return
 	gt_cur || return
+	gt_bare_stop && return
 	if ((R_DET[CURI])); then
 		toast "detached HEAD — amend it in a shell (Enter on 01)" "$YE"
 		return
@@ -3003,9 +3843,21 @@ gt_view_remotes() { # repo : remotes with credentials masked (never raw remote -
 	done < <(git -C "$1" remote -v 2>&1)
 }
 
+gt_view_path() { # repo path : every commit that touched it, on any branch
+	gt_ro "$1" rev-list --all --pretty=format:'%h  %cd  %an  %s' --date=short -- "$2" 2>&1 | LC_ALL=C grep -v '^commit [0-9a-f]*$'
+}
+
+gt_view_report() { # report row : its texts in full
+	printf '%s: %s %s\n\n' "${Q_NAME[$1]}" "${Q_ST[$1]}" "${Q_SIZE[$1]}"
+	[[ -n ${Q_VAL[$1]} ]] && printf '%s\n\n' "${Q_VAL[$1]}"
+	printf '%s\n' "${Q_NOTE[$1]}"
+}
+
 gt_view_repo() { # repo : status and recent history (for the pager)
-	git -C "$1" -c color.ui=always status 2>&1
-	printf '\n'
+	if ! gt_is_bare "$1"; then
+		git -C "$1" -c color.ui=always status 2>&1
+		printf '\n'
+	fi
 	git -C "$1" log --color=always --oneline --graph --decorate -40 2>&1
 }
 
@@ -3041,6 +3893,10 @@ do_view() { # v / Enter on 02-04
 	need_git || return
 	action_busy && return
 	sel_gi || return
+	if ((SHEET == 7)) && [[ ${Q_ACT[$GI]} == size || ${Q_ACT[$GI]} == pr ]]; then
+		start_ask "${Q_ACT[$GI]}"
+		return
+	fi
 	RET_MODE=none
 	case $SHEET in
 	0)
@@ -3079,6 +3935,12 @@ do_view() { # v / Enter on 02-04
 	6)
 		term_open "Remotes — ${R_NAME[$CURI]}"
 		page gt_view_remotes "$CUR"
+		;;
+	7)
+		term_open "Report — ${Q_NAME[$GI]}"
+		if [[ ${Q_ACT[$GI]} == path ]]; then
+			page gt_view_path "$CUR" "${Q_NAME[$GI]}"
+		else page gt_view_report "$GI"; fi
 		;;
 	esac
 	term_close
@@ -3309,6 +4171,8 @@ gt_op_block() { # index -> PB, why a merge-family action is refused ("" = allowe
 	PB=""
 	if [[ ${R_ST[$i]} != ok ]]; then
 		PB="not readable"
+	elif ((R_BARE[i])); then
+		PB="a bare repository has no working tree"
 	elif ((R_CON[i])); then
 		PB="conflicts present"
 	elif [[ -n ${R_OP[$i]} ]]; then
@@ -3839,6 +4703,7 @@ do_stash_new() { # i on 04 : stash current changes (message + untracked choice)
 	need_git || return
 	action_busy && return
 	gt_cur || return
+	gt_bare_stop && return
 	if ((R_CON[CURI])) || [[ -n ${R_OP[$CURI]} ]]; then
 		toast "finish the ${R_OP[CURI]:-conflict resolution} first" "$YE"
 		return
@@ -3873,6 +4738,7 @@ do_switch() { # w : check out another local branch, or track a remote one
 	}
 	gt_cur || return
 	sel_gi || return
+	gt_bare_stop && return
 	local b=${B_NAME[$GI]} which=""
 	if [[ -n ${R_OP[$CURI]} ]] || ((R_CON[CURI])); then
 		toast "finish the ${R_OP[$CURI]:-conflict resolution} first" "$YE"
@@ -4213,10 +5079,23 @@ activate() { # Enter / o / a second click
 	esac
 }
 
-gt_need_detail() { # sheets 02-07 show the picked repo: read it when needed
+gt_need_detail() { # sheets 02-08 show the picked repo: read it when needed
+	# An action screen stops the running job: what it was reading will not come.
+	if [[ $XSTATE == pending && $JOB != insp || $ZSTATE == pending && $JOB != size || $PSTATE == pending && $JOB != pr ]]; then
+		[[ $XSTATE == pending && $JOB != insp ]] && XSTATE=""
+		[[ $ZSTATE == pending && $JOB != size ]] && ZSTATE=""
+		[[ $PSTATE == pending && $JOB != pr ]] && PSTATE=""
+		build_list
+	fi
 	((SHEET > 0)) || return 0
 	[[ -n $CUR ]] || return 0
 	case $SHEET in
+	7)
+		[[ $XCUR == "$CUR" && -n $XSTATE ]] && return 0
+		bg_busy && return 0
+		gt_cur || return 0
+		start_report
+		;;
 	5)
 		[[ $HCUR == "$CUR" && -n $HSTATE ]] && return 0
 		if bg_busy && [[ $JOB != hist ]]; then return 0; fi
@@ -4400,6 +5279,7 @@ handle_ev() {
 				DSTATE=""
 				HSTATE=""
 				REMSTATE=""
+				XSTATE="" ZSTATE="" PSTATE=""
 				start_scan "refreshed"
 			}
 			;;
@@ -4431,7 +5311,7 @@ print_json() { # --list --json : the plain tables as JSON, nothing cut
 	js_table repositories
 	for k in ${ORD[@]+"${ORD[@]}"}; do
 		js_row name "${R_NAME[$k]}" path "${R_PATH[$k]}" state "${R_WORD[$k]}" sync "${R_SYNC[$k]}" branch "${R_BR[$k]}" \
-			commit "${R_OID[$k]}" detached? "$((R_DET[k] ? 1 : 0))" last_commit_at# "${R_CT[$k]}" staged# "${R_STG[$k]}" \
+			commit "${R_OID[$k]}" detached? "$((R_DET[k] ? 1 : 0))" bare? "$((R_BARE[k] ? 1 : 0))" last_commit_at# "${R_CT[$k]}" staged# "${R_STG[$k]}" \
 			modified# "${R_UNS[$k]}" untracked# "${R_UNT[$k]}" conflicts# "${R_CON[$k]}" error "${R_ERR[$k]}"
 	done
 	js_close
@@ -4464,7 +5344,7 @@ print_plain() {
 		((R_DET[k])) && t="(${R_OID[$k]})"
 		((${#t} > 20)) && t="${t:0:19}~"
 		ch="-"
-		if [[ ${R_ST[$k]} == ok ]]; then
+		if [[ ${R_ST[$k]} == ok ]] && ((R_BARE[k] == 0)); then
 			ch="${R_STG[$k]}s ${R_UNS[$k]}m ${R_UNT[$k]}n"
 			((R_CON[k])) && ch+=" ${R_CON[$k]}c"
 		fi

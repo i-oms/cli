@@ -36,9 +36,9 @@ if [ -n "${1:-}" ] && [ -n "${2:-}" ]; then
 		install) TBW="--name --bin --help" ;;
 		uninstall) TBW="--name --bin --yes --help" ;;
 		update) TBW="--check --force --help" ;;
-		backup) TBW="--list --json --check --quiet --notify --run --verify --jobs --state --help" ;;
+		backup) TBW="--list --json --check --quiet --notify --run --verify --drill --trust --copy --fetch --ping --report --pitr --now --jobs --state --help" ;;
 		health) TBW="--list --json --check --quiet --report --md --trust --conf --custom --state --help" ;;
-		logs) TBW="--list --json --check --help" ;;
+		logs) TBW="--list --json --check --quiet --notify --help" ;;
 		agents | env | git | hosts | proc | ssh | wsl) TBW="--list --json --help" ;;
 		*) TBW="--list --json --check --quiet --notify --help" ;;
 		esac

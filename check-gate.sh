@@ -21,14 +21,15 @@ cd -- "$ROOT" || exit 1
 # (*_job, scan_*, *_scan) write temp files and caches only and are skipped.
 ALLOW='
 # the tool'"'"'s own state, caches and settings
-backup:bk_fail backup:bk_lock backup:bk_log backup:bk_running backup:bk_unlock backup:bk_verify db:q_write health:hl_hist_append
-backup:bk_hist_add backup:dr_note backup:dr_write backup:dr_end
-health:hl_hist_trim health:hl_state_dir health:hl_write_last net:save_conf net:save_state proc:pr_state_dir
+backup:bk_fail backup:bk_lock backup:bk_log backup:bk_running backup:bk_unlock db:q_write health:hl_hist_append
+backup:bk_hist_add backup:bk_verdict backup:bk_jobs_backup backup:bk_sweep backup:bk_job_open backup:en_list backup:dr_note backup:dr_write backup:dr_end
+health:hl_hist_trim health:hl_state_dir health:hl_write_last net:save_conf net:save_state proc:pr_state_dir proc:pr_oom proc:pr_cgroups proc:tool_check
 fleet:save_state storage:save_smart security:files_store metrics:shrink metrics:tidy metrics:prom_file metrics:do_sample
 # bodies that only run through run_shown / quick / w_root, or after a gate
 backup:bk_dest_ready backup:dr_pg backup:dr_my backup:dr_mkdir backup:dr_drop backup:dr_folder backup:dr_redis
-backup:dr_unzip backup:dr_toc backup:dr_kill
-backup:bk_manifest cron:ct_backup cron:ct_install db:db_client db:db_sql db:db_tool db:sr_do disk:do_archive
+backup:dr_unzip backup:dr_kill
+backup:bk_manifest backup:bk_clear backup:bk_stop backup:bk_copy backup:co_put backup:co_prune backup:co_unfinished backup:bk_limit_on backup:bk_limit_off
+backup:bk_ping_put backup:en_run backup:cfg_stage cron:ct_backup cron:ct_install db:db_client db:db_sql db:db_tool db:sr_do disk:do_archive
 docker:bulk_stop_paused docker:stop_paused env:backup_file firewall:arm_rollback firewall:do_persist hosts:hf_backup
 runners:do_new runners:new_one runners:pkg_get runners:pkg_unpack runners:rn_as runners:rn_bg_start
 runners:rn_bg_stop runners:rn_svc runners:rn_unit services:win_backup services:win_restart services:win_stop_wait
@@ -36,25 +37,25 @@ ssh:tun_down ssl:acme_manual ssl:acme_tee ssl:ini_write vpn:vp_append_peer vpn:v
 vpn:vp_set_privkey mail:ex_bg queues:bk_sh queues:bk_http wsl:do_compact wsl:wt_backup wsl:wt_write cron:run_cronlike
 db:sr_http docker:log_helper firewall:do_restore runners:rn_token updates:apt_lists
 # scripts that only read, and checks the user wrote
-health:hl_custom_start vpn:vp_confs system:show_raw storage:users_of security:collect_linux security:key_in
+health:hl_custom_start vpn:vp_confs vpn:vp_ovpn system:show_raw storage:users_of security:collect_linux security:key_in
 # temp files, and helper processes the function started itself
-backup:bk_verify_file cron:do_restore db:b64 db:db_page_filter db:db_qz db:db_tmp_trap db:dr_rows db:q
+backup:bk_verify_file backup:bk_toc cron:do_restore db:b64 db:db_page_filter db:db_qz db:db_tmp_trap net:ni_rest db:dr_rows db:q
 db:q_editor db:q_exec db:sr_doc_fetch db:sr_doc_one db:sr_doc_page db:sr_edit_send db:sr_new_index db:sr_q_exec
 disk:watch_run disk:x_entry docker:job_dir fleet:check_one fleet:tool_check git:do_amend git:do_clean git:do_commit git:do_revert git:do_tag_new
 git:gt_edit_msg git:gt_ensure_detail git:gt_net_one git:gt_probe health:hl_collect health:hl_prog_add
-health:main hosts:do_import hosts:do_raw hosts:hf_emit hosts:main hosts:print_json hosts:print_plain
-hosts:cli_verb hosts:replace_with logs:find_run_show logs:lg_event_blocks logs:lg_find_run logs:lg_os_blocks logs:lg_tmpdir
+agents:upd_cmd runners:hq_get runners:rn_queue runners:hg_list health:main hosts:do_import hosts:do_raw hosts:hf_emit hosts:get hosts:note hosts:run hosts:rf_do hosts:tool_check hosts:main hosts:print_json hosts:print_plain
+hosts:cli_verb ports:save_state hosts:replace_with logs:find_run_show logs:lg_event_blocks logs:lg_find_run logs:lg_follow_many logs:lr_test logs:lg_os_blocks logs:lg_tmpdir
 net:job_collect net:nk_cap_dns net:nk_cert_fetch net:start_trace net:stop_trace net:stop_trace_quiet
 ports:docker_map proc:main proc:pr_dk_names proc:pr_raw_linux proc:print_json proc:print_plain runners:rn_ghjob
 cloud:cl_err cloud:cl_na cloud:cl_who cloud:cl_map cloud:cl_bucket cloud:fresh
 apps:conf_diff apps:user_argv apps:ap_cat
 security:drop_tmp storage:fstab_new metrics:now_rows metrics:show_prom map:ask_dns map:read_tools
 runners:rn_meta runners:rn_procs runners:rn_remote runners:rn_sizes runners:rn_tmp
-services:do_verify services:sysv_text ssh:derive ssh:test_one ssl:pv_test_run ssl:hist_read users:us_win_ps vpn:vp_ts
+services:do_verify services:sysv_text ssh:derive ssl:pv_test_run ssl:hist_read users:us_win_ps users:us_root_way vpn:vp_ts
 wsl:do_kali_first_run wsl:kali_refresh_probe
 '
 
-files=(tools/*/run.sh tools/db/search.sh tools/db/insight.sh tools/*/providers/*.sh)
+files=(tools/*/run.sh tools/backup/{store,engine}.sh tools/db/search.sh tools/db/insight.sh tools/db/advice.sh tools/db/change.sh tools/runners/{clean,hub,gitlab}.sh tools/wsl/watch.sh tools/*/providers/*.sh)
 if [[ ${1:-} == --names ]]; then
 	shift
 	NAMES=1

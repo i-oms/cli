@@ -39,6 +39,15 @@ fr_runners_reset() {
 	SCAN_DONE_MSG=""
 	WANT_REMOTE=0
 	WANT_SIZES=0
+	WANT_QUEUE=0
+	QUEUE=loaded
+	queue_apply </dev/null
+	gl_reset
+	GL_V=()
+	SHEETS=6
+	gl_line A /etc/gitlab-runner/config.toml running 19.6.2 1 "" "" "" ""
+	gd_apply "ok|on|85|30m|900|0|removed 3 folders, 12.4G"
+	U_VPCT=() U_VFREE=() WE_U=() WE_KB=() WE_KIND=() WE_NAME=()
 	RUNNERS_HOME=/home/dev/actions-runners
 	CONF_FILE=/home/dev/.config/cli-toolbox-runners.conf
 	CACHE_DIR=/home/dev/.cache/cli-toolbox/runners
@@ -170,16 +179,35 @@ fr_runners_linux() {
 		aaaabbbbccccddddeeeeffff0000111122223333 schedule "" "" ""
 	W_U=(0 0) W_REPO=(web web-platform-with-a-very-long-repository-name) W_KB=(1843200 524288)
 	META_KNOWN=1
+	# What the sizes job adds: the volume and the work folder's entries.
+	U_VPCT=(91 97 40) U_VFREE=(8400000 1200000 88000000)
+	WE_U=(0 0 0 0 1) WE_KB=(90000 70000 15000 5000 90000)
+	WE_KIND=(checkout cache actions temp checkout) WE_NAME=(web _tool _actions _temp web)
+	queue_apply <<'EOT'
+Q|https://github.com/acme/web|build-and-test-a-very-long-job-name-that-must-clip|5400|self-hosted,Linux,X64,gpu,very-long-label-name-for-wrapping|CI|feature/very-long-branch-name-for-wrapping|https://github.com/acme/web/actions/runs/9876543210/job/55512345678|r|no runner|No online runner has: gpu, very-long-label-name-for-wrapping.
+Q|https://github.com/acme/web|lint|42|self-hosted,Linux|CI|main|https://github.com/acme/web/actions/runs/1/job/2|y|all busy|1 runner(s) have these labels, every one with a job.
+Q|https://github.com/acme/infra|ビルド日本語|190000|self-hosted,jp|Nightly|main|https://github.com/acme/infra/actions/runs/1/job/2|g|can start|1 idle runner(s) have these labels. When it still waits, their group does not admit this repository.
+Q|https://github.com/acme/infra|bare||  |||https://github.com/acme/infra/actions/runs/1/job/3|d|by group|It names a runner group and no label; GitHub does not say which one.
+X|https://github.com/acme/secret|gh: Must have admin rights to Repository. (HTTP 403)
+M|20|3|1
+EOT
+	gl_line C 4
+	gl_line L "docker-box" https://gitlab.com 77 docker alpine:latest true 2 2027-03-01
+	gl_line L "shell-runner-with-a-very-long-name-for-clipping" https://gitlab.example.com:8443/sub/path 12345 shell "" false "" ""
+	gl_line L "" https://gitlab.com "" docker registry.example.com/group/project/image-with-a-long-name:1.2.3 false 0 ""
+	GL_V=("ok docker-box" "bad shell-runner-with-a-very-long-name-for-clipping")
 	return 0
 }
 
 frames_states() {
 	printf '%s\n' runners github jobs setup search noresults help settings \
-		pending empty emptygh ghpending toast busy actbusy compact smallfull tiny
+		pending empty emptygh ghpending toast busy actbusy compact smallfull tiny \
+		queue gitlab guard marks
 	((FR_QUICK)) && return 0
 	printf '%s\n' runlong orphan failed new1 broken eph cjk ghbusy ghoff \
 		ghelse gherr ghempty ghnone jobrun jobfail jobunk joblong jobpend jobgh jobgherr setuplatest \
-		setupfolder setupcache setupscopes setupnone end
+		setupfolder setupcache setupscopes setupnone end queueempty queuehold queueerr queuegrp \
+		glbad gldown glempty glroot nogitlab guardoff guardbad guardlate
 }
 
 frames_deep() {
@@ -309,6 +337,25 @@ frames_apply() { # STATE
 		J_GH[1]=err
 		J_GERR[1]="HTTP 403: Resource not accessible by integration (a very long reason that wraps)"
 		;;
+	marks)
+		SHEET=1
+		MARKS=" https://github.com/acme/web#42 https://github.com/acme/web#88 "
+		;;
+	queueempty) queue_apply <<<"M|4|0|0" ;;
+	queuehold)
+		queue_apply </dev/null
+		QUEUE=pending
+		;;
+	gldown) GL_RUN=down GL_V=() ;;
+	glempty) GL_NAME=() ;;
+	glroot) GL_NAME=() GL_OK=0 ;;
+	nogitlab)
+		gl_reset
+		SHEETS=5
+		;;
+	guardoff) gd_apply "off|off|||||" ;;
+	guardbad) gd_apply "changed|off|85|1d|90000|2|refused: clean.conf changed since it was confirmed" ;;
+	guardlate) gd_apply "ok|on|85|30m|90000|1|removed 1 folders, 2.8G (ci-linux-1: not all of web could be removed)" ;;
 	ghnone)
 		SHEET=1
 		fr_runners_reset
@@ -319,10 +366,13 @@ frames_apply() { # STATE
 	esac
 
 	case $st in
-	github | ghbusy | ghoff | ghelse | gherr | ghempty) SHEET=1 ;;
+	queue | queueempty | queuehold | queueerr | queuegrp) SHEET=4 ;;
+	gitlab | glbad | gldown | glempty | glroot) SHEET=5 ;;
+	guard | guardoff | guardbad | guardlate) SHEET=3 ;;
+	marks | github | ghbusy | ghoff | ghelse | gherr | ghempty) SHEET=1 ;;
 	jobs | jobrun | jobfail | jobunk | joblong | jobpend | jobgh | jobgherr) SHEET=2 ;;
 	setup | setuplatest | setupfolder | setupcache | setupscopes | setupnone) SHEET=3 ;;
-	*) [[ $SHEET != 1 && $SHEET != 2 && $SHEET != 3 ]] && SHEET=0 ;;
+	*) ((SHEET < SHEETS)) || SHEET=0 ;;
 	esac
 	build_list
 
@@ -349,6 +399,10 @@ frames_apply() { # STATE
 	setupfolder) fr_rn_pick 2 ;;
 	setupcache) fr_rn_pick 3 ;;
 	setupscopes) fr_rn_pick 4 ;;
+	guard | guardoff | guardbad | guardlate) fr_rn_pick 5 ;;
+	queueerr) fr_rn_pick 4 ;;
+	queuegrp) fr_rn_pick 3 ;;
+	glbad) fr_rn_pick 1 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))

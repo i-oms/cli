@@ -1127,7 +1127,7 @@ cmd_label() { # cmd… -> SHOWN, as the user would type it
 	case $1 in bk | kf_reset | rd_do | kf_purge) [[ -n $BC ]] && c=(docker exec "$BC" "${c[@]}") ;; esac
 	SHOWN=""
 	for w in "${c[@]}"; do
-		case $w in "" | *[[:space:]\"\'\$\>\<\|\;\&\*\(\\]*) SHOWN+="'${w//\'/\'\\\'\'}' " ;; *) SHOWN+="$w " ;; esac
+		case $w in "" | *[[:space:]\"\'\$\>\<\|\;\&\*\(\\]*) SHOWN+=\'${w//\'/\'\\\'\'}"' " ;; *) SHOWN+="$w " ;; esac
 	done
 	act_mask "${SHOWN% }"
 	SHOWN=$ACT_AM

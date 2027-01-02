@@ -9,12 +9,17 @@
 #         t on/off (entry or group)  d remove  m move to a group  x split
 #         T resolve the name now  I import names into a group (file / URL)
 #         p save the file as a profile  n rename a group  f fold a group
+#         R check every entry · on a group: refresh its list  A refresh by itself
+#         C copy a group to other machines over ssh
 #         F flush the DNS cache  U restore a backup  v view / diff  r refresh  / find  ? help
 #         q quit (toolbox: q / b back, Q / Ctrl-C quit all)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
+#         --check [NAME…]  for cron and monitoring: the file, refused lists;
+#         "entries" or a host name: does it answer, and what does DNS say
 #         -h / --help   this text
-#  Env    HOSTS_FILE (the file to manage), HOSTS_BACKUPS, HOSTS_PROFILES
+#  Env    HOSTS_FILE (the file to manage), HOSTS_BACKUPS, HOSTS_PROFILES,
+#         HOSTS_DNS (the DNS server R and --check ask)
 #  Needs  awk; sudo on Linux/macOS (an elevated Git Bash on Windows) to write
 #         the system file. Every write is backed up first (newest 10 kept).
 #  Config settings.conf, backups/ and profiles/ next to this script
@@ -43,8 +48,9 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 BACKUP_DIR=${HOSTS_BACKUPS:-"${SCRIPT_DIR}/backups"}
 PROFILE_DIR=${HOSTS_PROFILES:-"${SCRIPT_DIR}/profiles"}
 BACKUP_KEEP=10
+BK_TAG="" # "-refresh" while a list is refreshed
 FOLD_AT=300                              # groups with more names than this fold into one row
-SCAN_DIR="${TMPDIR:-/tmp}/hosts-scan.$$" # the scanner's array files
+SCAN_DIR="" # the scanner's array files (tmp_dir)
 
 # Shared TUI runtime and the shared resolver helpers (lib/net.sh: DNS flush,
 # resolution check, Windows elevation), both resolved from this script. A
@@ -58,6 +64,16 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 [[ -r $UT_LIB ]] && . "$UT_LIB"
 # shellcheck source=../../lib/net.sh
 [[ -r $NT_LIB ]] && . "$NT_LIB"
+SC_LIB="${SCRIPT_DIR}/../../lib/sched.sh"
+# shellcheck source=../../lib/sched.sh
+[[ -r $SC_LIB ]] && . "$SC_LIB"
+WF_LIB="${SCRIPT_DIR}/../../lib/files.sh"
+# shellcheck source=../../lib/files.sh
+[[ -r $WF_LIB ]] && . "$WF_LIB"
+CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r $CK_LIB ]] && . "$CK_LIB"
+WF_DIR=$BACKUP_DIR
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -111,7 +127,9 @@ NOW=0
 FL_LABEL="" FL_ROOT=0
 FL_CMDS=()
 E_LN=() E_IP=() E_NM=() E_ON=() E_G=() E_NN=() E_POS=() E_FL=() E_OT=() E_FIRST=() E_CM=()
-G_NAME=() G_S=() G_E=() G_N=() G_ON=() G_CF=() G_DUP=() G_FOLD=() G_KIND=()
+G_NAME=() G_S=() G_E=() G_N=() G_ON=() G_CF=() G_DUP=() G_FOLD=() G_KIND=() G_SRC=()
+RL_G=() RL_S=() RL_T=() # the last scheduled refreshes: group, status, words
+RL_ON=0                 # 1 = they are scheduled
 G_TOP="" # the 8 largest groups (indices, largest first), once per scan
 R_IDX=() R_NM=() R_ST=() R_DC=() R_AUX=() R_HAY=()
 X_LN=() X_KIND=() X_TXT=()
@@ -251,7 +269,7 @@ valid_name() { # name -> 0 ok; VN_WHY says why not
 }
 
 # --- The scanner: one awk pass (POSIX awk; [ \t] instead of classes) ---------
-# Output ('|' in a value becomes '!'):
+# Output ('|' in a value becomes '!', a control character '?'):
 #   T|lines|names|enabled|comments|blank|bad|groups|crlf lines|bom|shown entries
 #   A|<array>|v1<US>v2…     whole arrays in one line each (US = \037), or
 #                           "@file" holding that line; OT, CM and RAUX carry a
@@ -259,7 +277,8 @@ valid_name() { # name -> 0 ok; VN_WHY says why not
 #                           LN IP NM ON G NN POS FL OT FS CM
 #                           for the shown entries, and RIDX RNM RST RDC RAUX
 #                           RHAY = the ENTRIES rows, already in file order
-#   G|#|name|start|end (0 = unclosed)|names|enabled|conflicts|dups|fold|kind
+#   G|#|name|start|end (0 = unclosed)|names|enabled|conflicts|dups|fold|kind|
+#     address and URL of its "# refresh" line
 #   X|line|kind|text           (bad, unclosed, stray, dupgroup)
 #   M|ip|name                  a default entry that is missing
 # flag: ok | dup | conflict | badname. fold: 0 small, 1 folded, 2 expanded.
@@ -283,7 +302,8 @@ function isv6(s,  t, c) {
 	return 1
 }
 function fam(ip) { return index(ip, ":") ? 6 : 4 }
-function cl(s) { gsub(/\|/, "!", s); return s }
+# These values go to bash in bulk, past add_row, so they are cleaned here.
+function cl(s) { gsub(/\|/, "!", s); gsub(/\t/, " ", s); gsub(/[\001-\037\177]/, "?", s); gsub(/\302[\200-\237]/, "?", s); return s }
 function prob(ln, kind, txt) { nx++; x_ln[nx] = ln; x_k[nx] = kind; x_t[nx] = substr(cl(txt), 1, 200) }
 BEGIN { ne = 0; ng = 0; cur = 0; nx = 0; nen = 0; ncm = 0; nbl = 0; nbad = 0; ncr = 0; bom = 0 }
 {
@@ -296,7 +316,7 @@ BEGIN { ne = 0; ng = 0; cur = 0; nx = 0; nen = 0; ncm = 0; nbl = 0; nbad = 0; nc
 	if (s == "") { nbl++; next }
 	if (s ~ /^#[ \t]*>>>[ \t]*group[ \t]/) {
 		n = s
-		sub(/^#[ \t]*>>>[ \t]*group[ \t]+/, "", n)
+		sub(/^#[ \t]*>>>[ \t]*group[ \t]+/, "", n); n = cl(n)
 		if (cur) { prob(gs[cur], "unclosed", "group " gname[cur] " has no end marker before line " NR); cur = 0 }
 		ng++; gname[ng] = n; gs[ng] = NR; ge[ng] = 0; gn[ng] = 0; gon[ng] = 0; cur = ng
 		if (n in gseen) prob(NR, "dupgroup", "group " n " appears twice")
@@ -305,14 +325,19 @@ BEGIN { ne = 0; ng = 0; cur = 0; nx = 0; nen = 0; ncm = 0; nbl = 0; nbad = 0; nc
 	}
 	if (s ~ /^#[ \t]*<<<[ \t]*group[ \t]/) {
 		n = s
-		sub(/^#[ \t]*<<<[ \t]*group[ \t]+/, "", n)
+		sub(/^#[ \t]*<<<[ \t]*group[ \t]+/, "", n); n = cl(n)
 		if (cur && n == gname[cur]) { ge[cur] = NR; cur = 0 }
 		else prob(NR, "stray", "end marker of group " n " without its start")
 		next
 	}
 	on = 1
 	if (substr(s, 1, 2) == "#~") { on = 0; s = substr(s, 3); sub(/^[ \t]+/, "", s) }
-	else if (substr(s, 1, 1) == "#") { ncm++; next }
+	else if (substr(s, 1, 1) == "#") {
+		ncm++
+		# The address a group is refreshed from (RF_AWK reads it the same way).
+		if (cur && s ~ /^# refresh [0-9:.]+ https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?(\/[A-Za-z0-9._~%\/?=&+,:;-]*)?$/) gsrc[cur] = substr(s, 11)
+		next
+	}
 	cm = ""
 	p = index(s, "#")
 	if (p) { cm = substr(s, p + 1); sub(/^[ \t]+/, "", cm); s = substr(s, 1, p - 1); sub(/[ \t]+$/, "", s) }
@@ -429,7 +454,7 @@ END {
 	arr("NN", v_nn, no, ""); arr("POS", v_pos, no, ""); arr("FL", v_fl, no, ""); arr("OT", v_ot, no, "_"); arr("FS", v_fs, no, "")
 	arr("CM", v_cm, no, "_")
 	for (g = 1; g <= ngt; g++)
-		printf "G|%d|%s|%d|%d|%d|%d|%d|%d|%d|%s\n", g, cl(gname[g]), gs[g], gend[g], gn[g], gon[g], gcf[g] + 0, gdu[g] + 0, fold[g], gkind[g]
+		printf "G|%d|%s|%d|%d|%d|%d|%d|%d|%d|%s|%s\n", g, cl(gname[g]), gs[g], gend[g], gn[g], gon[g], gcf[g] + 0, gdu[g] + 0, fold[g], gkind[g], gsrc[g]
 	for (i = 1; i <= nx; i++) printf "X|%d|%s|%s\n", x_ln[i], x_k[i], x_t[i]
 	# ENTRIES rows in file order: shown entries, folded groups/runs, problems.
 	nrow = 0; k = 1; xi = 1
@@ -502,6 +527,8 @@ is_sys_hosts() { # 0 when HF is the system file (Windows needs elevation for it)
 	return 1
 }
 
+tmp_dir() { SCAN_DIR=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/hosts-scan.XXXXXX") || SCAN_DIR=""; }
+
 scan_job() {
 	prog_total 3
 	local st=ok ck="" bytes=0 w=0 adm=0 sys=0 f c dir
@@ -534,7 +561,12 @@ scan_job() {
 	else
 		printf 'D|unknown (lib/net.sh missing)|0\n'
 	fi
-	for f in "$BACKUP_DIR"/hosts-*; do
+	if ((sys)) && [[ -e $RF_DIR/hosts-refresh ]]; then
+		printf 'K|1\n'
+		tail -n 60 "$RF_DIR/hosts-refresh.log" 2>/dev/null | sed 's/^/J|/'
+	fi
+	for f in "$BACKUP_DIR"/hosts-* "$RF_DIR"/hosts-*-refresh*; do
+		[[ $f == "$RF_DIR"/* ]] && ((! sys)) && continue
 		[[ -f $f ]] && printf 'B|%s\n' "$f"
 	done
 	prog_step
@@ -558,7 +590,7 @@ scan_job() {
 	fi
 	prog_step
 	if [[ $st == ok ]]; then
-		mkdir -p "$SCAN_DIR" 2>/dev/null || SCAN_DIR=""
+		[[ -d $SCAN_DIR ]] || SCAN_DIR=""
 		scan_file "$HF" "$FOLD_AT" "$EXPANDED" "$SCAN_DIR"
 	fi
 	prog_step
@@ -580,7 +612,7 @@ scan_apply() { # stdin: scan_job output
 	local tag a b c d e f g h i j k v line got=0 cur=" "
 	E_LN=() E_IP=() E_NM=() E_ON=() E_G=() E_NN=() E_POS=() E_FL=() E_OT=() E_FIRST=() E_CM=()
 	R_IDX=() R_NM=() R_ST=() R_DC=() R_AUX=() R_HAY=()
-	G_NAME=() G_S=() G_E=() G_N=() G_ON=() G_CF=() G_DUP=() G_FOLD=() G_KIND=()
+	G_NAME=() G_S=() G_E=() G_N=() G_ON=() G_CF=() G_DUP=() G_FOLD=() G_KIND=() G_SRC=() RL_G=() RL_S=() RL_T=() RL_ON=0
 	X_LN=() X_KIND=() X_TXT=() M_IP=() M_NM=() B_FILE=() FL_CMDS=()
 	P_NAME=() P_AT=() P_N=() P_WHEN=() P_NOTE=() P_CUR=()
 	T_LINES=0 T_NE=0 T_ON=0 T_CM=0 T_BL=0 T_BAD=0 T_NG=0 T_CR=0 T_BOM=0
@@ -620,12 +652,19 @@ scan_apply() { # stdin: scan_job output
 			G_DUP+=("$h")
 			G_FOLD+=("$i")
 			G_KIND+=("$j")
+			G_SRC+=("${k:-}")
+			;;
+		J) # epoch when group status old new added removed yours elsewhere unreadable why
+			rf_words "${a:-0}" "$d" "$e" "$f" "$g" "$h" "${k##*|}"
+			RL_G+=("$c") RL_S+=("$d")
+			RL_T+=("${RFW//[[:cntrl:]]/?}")
 			;;
 		X)
 			X_LN+=("$a")
 			X_KIND+=("$b")
 			X_TXT+=("$c")
 			;;
+		K) RL_ON=1 ;;
 		M)
 			M_IP+=("$a")
 			M_NM+=("$b")
@@ -727,6 +766,18 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 			toast "$a → $b" "$GR"
 		fi
 		;;
+	check)
+		((rc == 0)) || {
+			toast "the check could not run" "$RE"
+			return 0
+		}
+		hc_apply <"$BG_OUT"
+		a="$HC_N checked"
+		((HC_MORE)) && a+=", $HC_MORE left out (limit $HC_MAX names, $HC_SECS s)"
+		if ((HC_BAD)); then
+			toast "$a · $HC_BAD to look at: column CHECK, = sorts by it" "$YE"
+		else toast "$a, nothing to report" "$GR"; fi
+		;;
 	act)
 		if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
 		start_scan
@@ -768,8 +819,12 @@ group_code() { # group index -> GC / GST
 
 sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
 	case $SHEET in
-	0) COLH=(NAME ADDRESS GROUP STATE:9 COMMENT:28 LINE:6:r) ;;
-	1) COLH=(GROUP STATE NAMES LINES:13) ;;
+	0)
+		if ((HC_N)); then
+			COLH=(NAME ADDRESS GROUP STATE:9 CHECK:12 COMMENT:28 LINE:6:r)
+		else COLH=(NAME ADDRESS GROUP STATE:9 COMMENT:28 LINE:6:r); fi
+		;;
+	1) COLH=(GROUP STATE NAMES LINES:13 "LAST REFRESH:40") ;;
 	2) COLH=(PROFILE NAMES SAVED NOTE:40) ;;
 	3) COLH=(ITEM STATE "") ;;
 	esac
@@ -783,7 +838,10 @@ row_cols() { # item index -> ROWC
 		case $RK in
 		e)
 			entry_code "$RI"
-			ROWC=("$EST" "${E_CM[RI]}" "${E_LN[RI]}")
+			if ((HC_N)); then
+				hc_get "${E_IP[RI]}" "${E_NM[RI]}"
+				ROWC=("$EST" "$HC_CODE" "${E_CM[RI]}" "${E_LN[RI]}")
+			else ROWC=("$EST" "${E_CM[RI]}" "${E_LN[RI]}"); fi
 			;;
 		g)
 			group_code "$RI"
@@ -791,8 +849,16 @@ row_cols() { # item index -> ROWC
 			;;
 		x) ROWC=("" "" "${X_LN[RI]}") ;;
 		esac
+		[[ $RK != e ]] && ((HC_N)) && ROWC=("${ROWC[0]}" "" "${ROWC[@]:1}")
 		;;
-	1) ((G_E[i])) && ROWC=("${G_S[i]}–${G_E[i]}") ;;
+	1)
+		ROWC=("" "")
+		((G_E[i])) && ROWC[0]="${G_S[i]}–${G_E[i]}"
+		if [[ -n ${G_SRC[i]} ]]; then
+			rf_last "${G_NAME[i]}"
+			ROWC[1]=$RFW
+		fi
+		;;
 	2) ROWC=("${P_NOTE[i]}") ;;
 	esac
 }
@@ -952,10 +1018,29 @@ det_entry() {
 			det_field resolves "$RES_VAL (not this line)"
 		fi
 	fi
+	if hc_get "${E_IP[$i]}" "${E_NM[$i]}"; then
+		det_sub "checked"
+		case $HC_UP in
+		-) ;;
+		"") det_field answers "no: ping and TCP 443, 22, 80, 445" ;;
+		*) det_field answers "yes ($HC_UP)" ;;
+		esac
+		case $HC_DNS in
+		ok) det_field DNS "the same address" ;;
+		differs) det_field DNS "$HC_AT" ;;
+		none) det_field DNS "does not know the name" ;;
+		fail) det_field DNS "no answer from the DNS server" ;;
+		na) det_field DNS "not asked: needs dig or nslookup" ;;
+		esac
+		case $HC_CODE in
+		moved) dl_wrap "$YE" "The address is silent and DNS has the name elsewhere: this line is probably out of date." ;;
+		"DNS differs") dl_wrap "$TX" "This line overrides DNS. Fine when that is what you want." ;;
+		esac
+	fi
 	cta_mark
 	dl_cta "$EC" "$EST" "edit"
 	if ((E_ON[i])); then
-		dl_keys "t|off" "d|remove" "m|group" "T|resolve" "x|split" "F|flush DNS"
+		dl_keys "t|off" "d|remove" "m|group" "T|resolve" "R|check all" "x|split" "F|flush DNS"
 	else
 		dl_keys "t|on" "d|remove" "m|group" "x|split"
 	fi
@@ -1075,11 +1160,23 @@ det_group() {
 	1) det_field view "folded (f unfolds)" ;;
 	2) det_field view "expanded (f folds)" ;;
 	esac
+	det_source "$g"
 	((G_FOLD[g] == 1)) || hs_members "$g"
 	hs_groupbars "$g"
 	cta_mark
 	dl_cta "$GC" "$GST" "show its entries"
-	dl_keys "t|all on/off" "n|rename" "d|delete" "I|import into it"
+	if [[ -n ${G_SRC[$g]} ]]; then
+		dl_keys "t|all on/off" "R|refresh" "A|by itself" "C|to other machines" "n|rename" "d|delete"
+	else dl_keys "t|all on/off" "n|rename" "d|delete" "I|import into it" "C|to other machines"; fi
+}
+
+det_source() { # group : where its list comes from and how the last refresh went
+	[[ -n ${G_SRC[$1]} ]] || return 0
+	det_long list "${G_SRC[$1]#* }"
+	rf_last "${G_NAME[$1]}"
+	det_long refresh "$RFW"
+	case $RFS in "" | ok | same) ;; *) dl_wrap "$YE" "The last scheduled refresh did not change the group. R shows why and lets you decide." ;; esac
+	return 0
 }
 
 det_profile() {
@@ -1288,8 +1385,8 @@ prim_label() { # -> PRIM, what Enter does for the selection
 
 sheet_keys() {
 	case $SHEET in
-	0) KK=("t|on/off" "i|add" "d|remove" "m|group" "E|edit file" "T|resolve" "F|flush DNS" "I|import" "p|profile" "x|split" "v|view") ;;
-	1) KK=("t|on/off" "i|new group" "d|delete" "n|rename" "I|import" "f|fold" "F|flush DNS") ;;
+	0) KK=("t|on/off" "i|add" "d|remove" "m|group" "E|edit file" "T|resolve" "R|check all" "F|flush DNS" "I|import" "p|profile" "x|split" "v|view") ;;
+	1) KK=("t|on/off" "i|new group" "d|delete" "n|rename" "I|import" "R|refresh" "A|auto refresh" "C|to machines" "f|fold" "F|flush DNS") ;;
 	2) KK=("p|save" "v|diff" "d|delete" "F|flush DNS") ;;
 	3) KK=("F|flush DNS" "E|edit file" "v|view" "U|restore" "d|delete backup") ;;
 	esac
@@ -1380,11 +1477,23 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 		shift 2
 		;;
 	esac
-	[[ $1 == wcmd ]] && shift
+	case $1 in
+	wcmd) shift ;;
+	rf_do)
+		SHOWN="curl --proto =https $3"
+		return
+		;;
+	rf_cron)
+		if [[ $2 == off ]]; then SHOWN="${SUDO:+sudo }crontab: without the line # $RF_TAG"; else
+			SHOWN="${SUDO:+sudo }crontab: $2, sh $RF_DIR/hosts-refresh   # $RF_TAG"
+		fi
+		return
+		;;
+	esac
 	SHOWN=$pre
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -1414,8 +1523,11 @@ draw_help() {
 		"${A}entries${R}        ${B}i${R} add ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}d${R} remove"
 		"               ${B}m${R} move to a group ${DI}·${R} ${B}x${R} split the line"
 		"               ${B}T${R} resolve now ${DI}·${R} ${B}E${R} edit the whole file"
+		"               ${B}R${R} check all: does it answer, what says DNS"
 		"${A}groups${R}         ${B}t${R} all on/off ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}d${R} delete"
 		"               ${B}I${R} import a list ${DI}·${R} ${B}f${R} fold / unfold"
+		"               ${B}R${R} refresh its list ${DI}·${R} ${B}A${R} do it by itself"
+		"               ${B}C${R} copy it to other machines"
 		"${A}profiles${R}       ${B}p${R} save ${DI}·${R} ${B}Enter${R} apply ${DI}·${R} ${B}v${R} diff ${DI}·${R} ${B}d${R} delete"
 		"${A}system${R}         ${B}F${R} flush DNS ${DI}·${R} ${B}U${R} restore a backup"
 		"${A}writes${R}         backed up first; refused if the file changed"
@@ -1535,7 +1647,11 @@ line_toggle() { # 0-based index on|off : add or drop the "#~ " marker in place
 	esac
 }
 
-mk_tmp() { TMPF="${TMPDIR:-/tmp}/hosts-tool.$$.$RANDOM"; }
+# Names nobody can guess: as root, a file planted in /tmp would end up in the hosts file.
+mk_tmp() { # -> TMPF, a file only we can read (no such path when /tmp is full)
+	TMPF="$SCAN_DIR/tmp.$RANDOM$RANDOM" # removed with the folder when the tool ends
+	[[ -n $SCAN_DIR && -d $SCAN_DIR ]] || TMPF=$(umask 077 && mktemp "${TMPDIR:-/tmp}/hosts-tool.XXXXXX") || TMPF=/dev/null/none
+}
 
 hf_fresh() { # 0 when the file is what the last scan saw
 	local ck=""
@@ -1566,15 +1682,20 @@ hf_backup() { # copy HF into BACKUP_DIR first (newest BACKUP_KEEP kept) -> BK_MA
 	BK_MADE=""
 	[[ -e $HF ]] || return 0
 	mkdir -p "$BACKUP_DIR" 2>/dev/null || return 1
-	local ts f i
+	local ts f i k=$BACKUP_KEEP
 	local -a all=()
 	ts=$(date +%Y%m%d-%H%M%S)
-	f="$BACKUP_DIR/hosts-$ts"
+	f="$BACKUP_DIR/hosts-$ts$BK_TAG"
 	[[ -e $f ]] && f="$f-$$$RANDOM"
 	r_root "$HF" cp -- "$HF" "$f" || return 1
 	BK_MADE=$f
-	for f in "$BACKUP_DIR"/hosts-*; do [[ -f $f ]] && all+=("$f"); done
-	for ((i = 0; i < ${#all[@]} - BACKUP_KEEP; i++)); do rm -f -- "${all[$i]}"; done
+	# Refreshed lists have three of their own, so they never push yours out.
+	[[ -n $BK_TAG ]] && k=3
+	for f in "$BACKUP_DIR"/hosts-*; do
+		[[ -f $f ]] || continue
+		if [[ $f == *-refresh* ]]; then [[ -n $BK_TAG ]]; else [[ -z $BK_TAG ]]; fi && all+=("$f")
+	done
+	for ((i = 0; i < ${#all[@]} - k; i++)); do rm -f -- "${all[$i]}"; done
 	return 0
 }
 
@@ -2277,6 +2398,11 @@ do_flush() { # F
 import_live() { # form hook: what to do with a group that exists
 	group_index "$grp"
 	form_off how $?
+	# Only a whole block list can be downloaded again: nothing else is ever
+	# written by a refresh.
+	local off=1
+	case $ip in 0.0.0.0 | 127.0.0.1 | :: | ::1) [[ $src =~ $RE_URL ]] && { ! group_index "$grp" || [[ $how == replace ]]; } && off=0 ;; esac
+	form_off keep $off
 }
 
 import_check() {
@@ -2328,7 +2454,7 @@ entry_check() { # form check of do_add and do_edit: ip, names, and grp when aske
 do_import() { # I : names from a file or URL into a group
 	need_file || return
 	ready || return
-	local src grp ip how a n=0 bad=0 mode=new list tmp size line
+	local src grp ip how keep=n a n=0 bad=0 mode=new list tmp size line
 	local -a nl=()
 	if ((SHEET == 1)) && sel_gi; then
 		grp=${G_NAME[$GI]}
@@ -2348,7 +2474,8 @@ do_import() { # I : names from a file or URL into a group
 	}
 	mk_tmp
 	list=$TMPF
-	tmp="$TMPF.src"
+	mk_tmp
+	tmp=$TMPF
 	case $src in
 	http://*)
 		# Names from a list anyone on the way can change must not reach the hosts file.
@@ -2428,6 +2555,7 @@ do_import() { # I : names from a file or URL into a group
 	form_add grp group text "$grp" "letters, digits, dot, hyphen, underscore"
 	form_add ip address text 0.0.0.0 "0.0.0.0 blocks the names"
 	form_add how "its names" pick replace "the group exists already" "replace|append"
+	form_add keep "keep its address" yn y "in the group's first line: R downloads the list again, A does it by itself"
 	form_run Continue import_check import_live || {
 		term_close "import cancelled"
 		return
@@ -2438,7 +2566,19 @@ do_import() { # I : names from a file or URL into a group
 		return
 	}
 	hf_load
+	n=${#nl[@]}
 	for ((a = 0; a < n; a++)); do nl[a]="${ip} ${nl[$a]}${HL_EOL}"; done
+	case $ip in 0.0.0.0 | 127.0.0.1 | :: | ::1) ;; *) keep=n ;; esac
+	[[ $keep == y && $mode != append && $src =~ $RE_URL ]] && nl=("# refresh $ip $src$HL_EOL" "${nl[@]}")
+	if [[ $mode == append && -n ${G_SRC[$GX]} ]]; then
+		printf '  %sThe address of its list is no longer kept: a refresh would take these names out again.%s\n' "$YE" "$R"
+		for ((a = G_S[GX]; a < G_E[GX] - 1; a++)); do
+			[[ ${HL[$a]} == "# refresh "* ]] || continue
+			hl_del "$a"
+			G_E[GX]=$((G_E[GX] - 1))
+			break
+		done
+	fi
 	case $mode in
 	replace) HL=("${HL[@]:0:G_S[GX]}" "${nl[@]}" "${HL[@]:G_E[GX]-1}") ;;
 	append) hl_ins $((G_E[GX] - 1)) "${nl[@]}" ;;
@@ -2451,6 +2591,871 @@ do_import() { # I : names from a file or URL into a group
 	hf_emit "$TMPF"
 	printf '\n'
 	if commit_open "$TMPF"; then term_close "✔ $n names imported into $grp" "$GR"; else term_close "✖ not written" "$RE"; fi
+}
+
+# --- Lists that stay fresh (HST-2) ----------------------------------------------
+# A group that came from https keeps its address in its own first line, so it
+# goes wherever the group goes, and only who may write the hosts file can change
+# what a run as root downloads:
+#   # >>> group ads
+#   # refresh 0.0.0.0 https://example.org/hosts.txt
+# RF_AWK reads all files with getline. Modes:
+#   M=src   HF          -> "ip url group" of every group with such a line
+#   M=make  HF G LIST NL FORCE OWN, writes OUT
+#           -> STATUS|old|new|added|removed|yours|elsewhere|unreadable|why
+#              STATUS: same | ok | size (shrank or grew too much) | refused
+# Only blocking addresses are ever written. A name that is blocked no more, or
+# that the list sends somewhere else, is left out, and so is every name you
+# give an address yourself. A name you switched off stays off.
+# No single quote may stand in RF_AWK and RF_SH: they are also installed as a file.
+RE_URL='^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~%/?=&+,:;-]*)?$'
+RF_DIR=/etc/cli-toolbox
+RF_TAG=cli-toolbox-hosts-refresh
+RF_AWK=""
+read -r -d '' RF_AWK <<'AWK'
+function blk(a) { return a == "0.0.0.0" || a == "127.0.0.1" || a == "::" || a == "::1" }
+function isip(s) { return s ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || (index(s, ":") && s ~ /^[0-9A-Fa-f:.]+(%[A-Za-z0-9._-]+)?$/) }
+function trim(s) { sub(/\r$/, "", s); sub(/^\357\273\277/, "", s); gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+function mark(s, w) { # the group name of a start (>>>) or end (<<<) marker, else ""
+	if (s !~ ("^#[ \t]*" w "[ \t]*group[ \t]")) return ""
+	sub("^#[ \t]*" w "[ \t]*group[ \t]+", "", s)
+	return s
+}
+function source(s,  f) { # -> SIP SURL
+	if (split(s, f, /[ \t]+/) != 4 || f[1] != "#" || f[2] != "refresh" || !blk(f[3])) return 0
+	if (f[4] !~ /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?(\/[A-Za-z0-9._~%\/?=&+,:;-]*)?$/) return 0
+	SIP = f[3]; SURL = f[4]
+	return 1
+}
+function entry(s) { # -> EN fields in F, EON; 0 = no entry
+	EON = 1
+	if (substr(s, 1, 2) == "#~") { EON = 0; s = trim(substr(s, 3)) }
+	sub(/#.*/, "", s); s = trim(s)
+	EN = split(s, F, /[ \t]+/)
+	return EN > 1 && isip(F[1])
+}
+function done(st, why) {
+	printf "%s|%d|%d|%d|%d|%d|%d|%d|%s\n", st, no, nw, add, del, yours, other, bad, why
+	exit
+}
+BEGIN {
+	while ((getline l < HF) > 0) {
+		L[++n] = l
+		t = trim(l)
+		if (cur != "") ing[n] = 1
+		if ((g = mark(t, ">>>")) != "") { cur = g; if (g == G) { s = n; ns++ } }
+		else if ((g = mark(t, "<<<")) != "") { if (g == G && cur == G && !e) e = n; cur = "" }
+		else if (cur != "" && source(t)) {
+			if (M == "src" && cur ~ /^[A-Za-z0-9._-]+$/ && !(cur in had)) { had[cur] = 1; print SIP, SURL, cur }
+			if (cur == G) { ip = SIP; url = SURL }
+		}
+	}
+	close(HF)
+	if (M == "src") exit
+	if (ns != 1 || e < s) done("refused", "the group is not there once, with both markers")
+	if (ip == "") done("refused", "no address to refresh from is kept with the group")
+	if (OWN != "") mine[tolower(OWN)] = 1
+	h = url; sub(/^https:\/\//, "", h); sub(/[:\/].*/, "", h); mine[tolower(h)] = 1
+	for (i = 1; i <= n; i++) {
+		t = trim(L[i]); in_g = (i > s && i < e)
+		if (!entry(t)) { if (in_g) keep[++nk] = L[i]; continue }
+		if (in_g && F[1] == ip) {
+			for (k = 2; k <= EN; k++) { x = tolower(F[k]); if (!(x in old)) no++; old[x] = EON; if (EON) non++ }
+			continue
+		}
+		if (in_g) keep[++nk] = L[i]
+		if (EON && (!blk(F[1]) || (!(i in ing) && F[1] ~ /1$/))) for (k = 2; k <= EN; k++) mine[tolower(F[k])] = 1
+	}
+	while ((getline l < LIST) > 0) {
+		t = trim(l); sub(/#.*/, "", t); t = trim(t)
+		if (t == "") continue
+		nf = split(t, F, /[ \t]+/)
+		a = isip(F[1]); st = a ? 2 : 1
+		if (!a && nf > 1) { bad++; continue }
+		for (k = st; k <= nf; k++) {
+			h = tolower(F[k])
+			if (h ~ /^(localhost|localhost\.localdomain|local|broadcasthost|ip6-.*|0\.0\.0\.0)$/) continue
+			if (h !~ /^[a-z0-9._-]+$/ || h !~ /\./ || h ~ /^[.-]/ || h ~ /[.-]$/ || h ~ /\.\./ || length(h) > 253 || isip(h)) { bad++; continue }
+			if (a && !blk(F[1])) { other++; continue }
+			if (h in want) continue
+			if (h in mine) { yours++; continue }
+			want[h] = 1; W[++nw] = h
+			if (!(h in old)) add++
+		}
+	}
+	for (x in old) if (!(x in want)) del++
+	if (!nw) done("refused", "the download holds no names to block")
+	if (bad > 20 && bad * 10 > nw) done("refused", "it does not look like a hosts list (" bad " unreadable names)")
+	if (nw > 300000) done("refused", "more than 300000 names")
+	if (!add && !del) done("same", "")
+	d = nw - no; if (d < 0) d = -d
+	if (!FORCE && no && d >= 50 && (nw * 2 < no || nw > no * 2)) done("size", "from " no " to " nw " names at once")
+	eol = (L[s] ~ /\r$/) ? "\r" : ""
+	m = 0
+	for (i = 1; i <= s; i++) R[++m] = L[i]
+	for (i = 1; i <= nk; i++) R[++m] = keep[i]
+	for (i = 1; i <= nw; i++) {
+		x = W[i]
+		R[++m] = (((x in old) ? old[x] : (!no || non)) ? "" : "#~ ") ip " " x eol
+	}
+	for (i = e; i <= n; i++) R[++m] = L[i]
+	printf "" > OUT
+	for (i = 1; i <= m; i++) printf "%s%s", R[i], (i < m || NL) ? "\n" : "" > OUT
+	if (close(OUT)) done("refused", "the new file could not be written")
+	done("ok", "")
+}
+AWK
+
+# sh FILE OP …   (the scheduled run is the installed copy of this)
+#   get URL OUT                        download, 50 MB and 2 minutes at most
+#   src HOSTS                          the groups that have an address
+#   make HOSTS GROUP LIST OUT [FORCE]  RF_AWK M=make
+#   run HOSTS DIR                      every such group; backups and log in DIR
+RF_SH=""
+read -r -d '' RF_SH <<'SH'
+LC_ALL=C; export LC_ALL
+PATH=$PATH:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin:/opt/homebrew/bin
+get() {
+	command -v curl >/dev/null 2>&1 || { echo "curl is not installed" >&2; return 1; }
+	{
+		curl -q -fsSL --proto "=https" --proto-redir "=https" --max-redirs 5 --max-time 120 --max-filesize 52428800 "$1" </dev/null
+		echo "$?" >"$2.rc"
+	} | head -c 52428801 >"$2"
+	r=$(cat "$2.rc"); rm -f "$2.rc"
+	[ "$r" = 0 ] || return 1
+	[ "$(wc -c <"$2")" -le 52428800 ] || { echo "more than 50 MB" >&2; return 1; }
+}
+src() { awk -v BINMODE=3 -v M=src -v HF="$1" "$RF_AWK"; }
+make() {
+	nl=1
+	[ "$(tail -c 1 "$1" | wc -l)" -gt 0 ] || nl=0
+	awk -v BINMODE=3 -v M=make -v HF="$1" -v G="$2" -v LIST="$3" -v OUT="$4" -v FORCE="${5:-0}" -v NL="$nl" -v OWN="$(uname -n)" "$RF_AWK"
+}
+note() { # group "status|…"
+	echo "$1|$2"
+	echo "$(date +%s)|$(date "+%Y-%m-%d %H:%M")|$1|$2" >>"$DIR/hosts-refresh.log"
+}
+run() {
+	HF=$1 DIR=$2 rc=0
+	umask 077
+	T=$(mktemp -d "${TMPDIR:-/tmp}/hosts-refresh.XXXXXX") || return 1
+	trap "rm -rf \"$T\"" 0
+	trap "exit 1" 1 2 15
+	umask 022
+	src "$HF" >"$T/src"
+	while read -r ip url g <&3; do
+		if ! get "$url" "$T/list" 2>"$T/err"; then
+			note "$g" "failed|0|0|0|0|0|0|0|download: $(head -n 1 "$T/err" | tr -d "|" | tr -c "[:print:]\n" "?" | cut -c 1-160)"
+			rc=1
+			continue
+		fi
+		sum=$(cksum <"$HF")
+		rm -f "$T/new"
+		st=$(make "$HF" "$g" "$T/list" "$T/new")
+		case $st in
+		same\|*) note "$g" "$st"; continue ;;
+		ok\|*) ;;
+		"") st="failed|0|0|0|0|0|0|0|the list could not be read"; note "$g" "$st"; rc=1; continue ;;
+		*) note "$g" "$st"; rc=1; continue ;;
+		esac
+		b=$DIR/hosts-$(date +%Y%m%d-%H%M%S)-refresh
+		[ ! -e "$b" ] || b=$b-$$
+		if ! cp "$HF" "$b" || ! cmp -s "$HF" "$b"; then
+			note "$g" "failed|0|0|0|0|0|0|0|no backup could be made, nothing written"; rm -f "$b"; rc=1; continue
+		fi
+		if [ "$sum" != "$(cksum <"$HF")" ]; then
+			note "$g" "failed|0|0|0|0|0|0|0|the hosts file was changed meanwhile, nothing written"; rm -f "$b"; rc=1; continue
+		fi
+		if cat "$T/new" >"$HF" && cmp -s "$T/new" "$HF"; then note "$g" "$st"
+		else
+			cat "$b" >"$HF"
+			note "$g" "failed|0|0|0|0|0|0|0|it could not be written, the old file was put back"; rc=1
+		fi
+		set -- "$DIR"/hosts-*-refresh*
+		while [ $# -gt 3 ]; do rm -f "$1"; shift; done
+	done 3<"$T/src"
+	if [ -f "$DIR/hosts-refresh.log" ] && [ "$(wc -l <"$DIR/hosts-refresh.log")" -gt 400 ]; then
+		tail -n 300 "$DIR/hosts-refresh.log" >"$T/log" && cat "$T/log" >"$DIR/hosts-refresh.log"
+	fi
+	return $rc
+}
+op=$1; shift
+case $op in get | src | make | run) "$op" "$@" ;; *) exit 2 ;; esac
+SH
+
+rf_script() { # stdout: the whole thing, for a file or for sh -c
+	printf '#!/bin/sh\n# cli-toolbox hosts: refreshes the block lists of the hosts file ("# refresh ADDRESS URL").\n'
+	printf '# Written by the hosts tool (key A), run from the crontab of root.\n'
+	printf "RF_AWK='%s'\n\n%s" "$RF_AWK" "$RF_SH"
+}
+rf_do() { sh -c "$(rf_script)" sh "$@"; }
+
+rf_parse() { # the record of "make" -> RF_ST RF_OLD RF_NEW RF_ADD RF_DEL RF_YOURS RF_OTHER RF_BAD RF_WHY
+	IFS='|' read -r RF_ST RF_OLD RF_NEW RF_ADD RF_DEL RF_YOURS RF_OTHER RF_BAD RF_WHY <<<"$1"
+	ctl_clean RF_WHY "$RF_WHY"
+	[[ -n $RF_ST ]] || RF_ST=refused RF_WHY="the list could not be read"
+}
+
+rf_words() { # epoch status old new add del why -> RFW, one line about a run
+	case $2 in
+	ok) RFW="$4 names, +$5 -$6" ;;
+	same) RFW="nothing new" ;;
+	size) RFW="not applied: $7" ;;
+	refused) RFW="not applied: $7" ;;
+	*) RFW="failed: $7" ;;
+	esac
+	if ((NOW > $1 && $1 > 0)); then
+		age_h $((NOW - $1))
+		[[ $AGE == now ]] || RFW="$AGE ago: $RFW"
+	fi
+}
+
+rf_last() { # group name -> RFW and RFS (status) of its last scheduled run, "" when none
+	local i
+	RFW="" RFS=""
+	for ((i = 0; i < ${#RL_G[@]}; i++)); do
+		[[ ${RL_G[$i]} == "$1" ]] || continue
+		RFW=${RL_T[$i]} RFS=${RL_S[$i]}
+	done
+	[[ -n $RFW ]] || { ((RL_ON)) && RFW="scheduled, not run yet"; } || RFW="by hand (R)"
+}
+
+refresh_one() { # group index, on an open action screen -> 0 written, 1 not, 2 nothing new ; RF_MSG
+	local tmpd rc
+	RF_MSG="no temporary folder could be made"
+	tmpd=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/hosts-refresh.XXXXXX") || return 1
+	refresh_in "$1" "$tmpd/f"
+	rc=$?
+	rm -rf -- "$tmpd"
+	return $rc
+}
+
+refresh_in() { # group index, start of the temporary names
+	local n=${G_NAME[$1]} tmp=$2 rec url=${G_SRC[$1]#* }
+	RF_MSG=""
+	if ! run_read rf_do get "$url" "$tmp.list"; then
+		RF_MSG="$n: the download failed, nothing changed"
+		printf '  %s%s%s\n' "$YE" "$RF_MSG" "$R"
+		cli_done 1
+		return 1
+	fi
+	rec=$(rf_do make "$HF" "$n" "$tmp.list" "$tmp.new")
+	rf_parse "$rec"
+	if [[ $RF_ST == size ]]; then
+		printf '\n  %sThe list went %s. That is either a new kind of list or a broken one.%s\n' "$YE" "$RF_WHY" "$R"
+		if confirm_extra "  Use it all the same? [y/N] "; then
+			rec=$(rf_do make "$HF" "$n" "$tmp.list" "$tmp.new" 1)
+			rf_parse "$rec"
+		fi
+	fi
+	((RF_BAD + RF_OTHER + RF_YOURS == 0)) ||
+		printf '  %sleft out: %s unreadable, %s sent to another address, %s you map yourself%s\n' "$DI" "$RF_BAD" "$RF_OTHER" "$RF_YOURS" "$R"
+	case $RF_ST in
+	ok) ;;
+	same)
+		RF_MSG="$n: nothing new ($RF_NEW names)"
+		printf '  %s%s%s\n' "$DI" "$RF_MSG" "$R"
+		return 2
+		;;
+	*)
+		RF_MSG="$n not refreshed: $RF_WHY"
+		printf '  %s%s%s\n' "$YE" "$RF_MSG" "$R"
+		cli_done 1
+		return 1
+		;;
+	esac
+	printf '\n'
+	show_diff "$tmp.new" "$n"
+	if ! confirm_yes "  Write group $n: $RF_NEW names, $RF_ADD new, $RF_DEL gone? [y/N] "; then
+		RF_MSG="$n: nothing changed"
+		return 1
+	fi
+	BK_TAG=-refresh
+	commit_open "$tmp.new" && RF_MSG="✔ $n: $RF_NEW names, +$RF_ADD -$RF_DEL"
+	rec=$?
+	BK_TAG=""
+	[[ -n $RF_MSG ]] || RF_MSG="✖ $n not written"
+	return "$rec"
+}
+
+do_refresh() { # R on GROUPS : download the group's list again
+	need_file || return
+	ready || return
+	sel_gi || return
+	if [[ -z ${G_SRC[$GI]} ]]; then
+		toast "no list address is kept with ${G_NAME[$GI]}: I imports from https and keeps it" "$YE"
+		return
+	fi
+	term_open "Refresh ${G_NAME[$GI]}"
+	local c=$YE rc
+	refresh_one "$GI"
+	rc=$?
+	case $rc in 0) c=$GR ;; 2) c=$DI ;; esac
+	term_close "$RF_MSG" "$c"
+}
+
+rf_cron() { # when | off : the line in the crontab of root (lib/sched.sh, through sudo)
+	local rc=0
+	crontab() { as_root env crontab "$@"; }
+	if [[ $1 == off ]]; then sc_remove "$RF_TAG" || rc=1; else
+		sc_cron_put "$RF_TAG" "$1" "/bin/sh '$RF_DIR/hosts-refresh' run /etc/hosts '$RF_DIR' >/dev/null 2>&1" || rc=1
+	fi
+	unset -f crontab
+	return $rc
+}
+
+rf_can() { # 0 when a scheduled refresh can be set up here, else MSG
+	MSG=""
+	if is_win; then
+		MSG="not on Windows: an elevated task would run a script your other programs can change; use R in an elevated Git Bash"
+	elif [[ $HF != /etc/hosts ]]; then
+		MSG="only for /etc/hosts itself (HOSTS_FILE is set)"
+	elif ! declare -F sc_cmd >/dev/null || ! declare -F wf_set >/dev/null; then
+		MSG="needs lib/sched.sh and lib/files.sh from the toolbox"
+	elif ! command -v crontab >/dev/null 2>&1; then
+		MSG="no crontab here"
+	elif [[ ${EUID:-1} != 0 && -z $SUDO ]]; then
+		MSG="needs root, and sudo is missing"
+	fi
+	[[ -z $MSG ]]
+}
+
+rf_sched() { # daily|weekly|off, asked already : 0 done
+	local tmp e
+	RC=0
+	if [[ $1 == off ]]; then
+		run_shown rf_cron off || return 1
+		wf_rm "$RF_DIR/hosts-refresh"
+		return "$RC"
+	fi
+	# Root will run this file, so nobody else may be able to change it: it is a
+	# copy in a folder of root, not this checkout.
+	if ! wf_may "$RF_DIR"; then
+		printf '  %s%s%s\n' "$RE" "$WF_WHY" "$R"
+		cli_done 1
+		return 1
+	fi
+	e="$((RANDOM % 60)) $((RANDOM % 4 + 2)) * * "
+	if [[ $1 == weekly ]]; then e+=$((RANDOM % 7)); else e+="*"; fi
+	wf_new < <(rf_script) || return 1
+	tmp=$TMPF
+	if [[ -d $RF_DIR ]] || run_shown as_root mkdir -m 755 "$RF_DIR"; then
+		wf_set "$tmp" "$RF_DIR/hosts-refresh"
+	fi
+	rm -f -- "$tmp"
+	((RC == 0)) && run_shown rf_cron "$e"
+}
+
+rf_explain() { # printer : what a scheduled refresh is, and what it may do
+	"$1" "Root's crontab downloads the list of every group that keeps its address, also while this tool is closed, and writes only 0.0.0.0, 127.0.0.1, :: or ::1."
+	"$1" "A list that is suddenly less than half or more than twice as long is not applied. Three backups and a log are in $RF_DIR, and \"hosts --check\" says what was refused."
+	"$1" "Root runs a copy of the script in $RF_DIR, which only root can change, never this folder."
+}
+dl_say() { # text, wrapped on an action screen
+	local w
+	local -a words
+	local l="" m=$((${COLS:-80} - 6))
+	((m > 90)) && m=90
+	((m < 30)) && m=30
+	read -ra words <<<"$1"
+	for w in "${words[@]}"; do
+		if ((${#l} + ${#w} + 1 > m)); then
+			printf '  %s%s%s\n' "$DI" "$l" "$R"
+			l=""
+		fi
+		l+="${l:+ }$w"
+	done
+	printf '  %s%s%s\n' "$DI" "$l" "$R"
+}
+
+do_auto() { # A : the scheduled refresh
+	need_file || return
+	action_busy && return
+	local i n=0 ev=off
+	if ! rf_can; then
+		toast "$MSG" "$YE"
+		return
+	fi
+	for ((i = 0; i < ${#G_SRC[@]}; i++)); do [[ -n ${G_SRC[$i]} ]] && n=$((n + 1)); done
+	term_open "Refresh the lists by themselves"
+	if ((n == 0)) && [[ ! -e $RF_DIR/hosts-refresh ]]; then
+		term_close "no group keeps the address of its list yet: I imports one from https" "$YE"
+		return
+	fi
+	[[ -e $RF_DIR/hosts-refresh ]] && ev=daily
+	form_new
+	form_add ev refresh pick "$ev" "$n group(s) keep the address of their list" "off|daily|weekly"
+	rf_explain form_note
+	form_run Save || {
+		term_close "schedule unchanged"
+		return
+	}
+	if [[ $ev == off && ! -e $RF_DIR/hosts-refresh ]]; then
+		term_close "nothing is scheduled"
+	elif rf_sched "$ev"; then
+		if [[ $ev == off ]]; then term_close "the scheduled refresh is removed" "$GR"; else term_close "the lists are refreshed $ev" "$GR"; fi
+	else
+		term_close "the schedule was not changed" "$RE"
+	fi
+}
+
+# --- Checking the entries (HST-1) --------------------------------------------------
+# On demand only. Every enabled entry with a real address: does the address
+# answer (a ping, else TCP 443, 22, 80, 445: a refused connection is an answer
+# too), and what does DNS say about the name, asked past the hosts file. Names
+# sent to this machine are only looked up; blocked ones (0.0.0.0, ::) are left out.
+HC_MAX=200  # names per run
+HC_SECS=90  # and seconds
+HC_N=0 HC_BAD=0 HC_MORE=0
+HC_ALL=$'\n' # "address name|code|answers|dns" per line (fork-free lookups while drawing)
+
+hc_server() { # -> HC_NS, the DNS server to ask ("" = the system's own choice)
+	# systemd-resolved answers from the hosts file itself: ask who it asks.
+	local l
+	HC_NS=${HOSTS_DNS:-}
+	[[ -z $HC_NS && -r /run/systemd/resolve/resolv.conf && -r /etc/resolv.conf ]] || return 0
+	[[ $(</etc/resolv.conf) == *"127.0.0.53"* ]] || return 0
+	while read -r l HC_NS _; do
+		[[ $l == nameserver ]] && return 0
+	done </run/systemd/resolve/resolv.conf
+	HC_NS=""
+	return 0
+}
+
+hc_parse() { # stdin: dig (+comments +answer) or nslookup -> HC_ST ok|none|fail, HC_IPS
+	local l a b c d e mode="" seen=" "
+	HC_ST=fail HC_IPS=""
+	while IFS= read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		case $l in
+		*"status: NOERROR"* | *"status: NXDOMAIN"*) HC_ST=none ;;
+		*NXDOMAIN* | *"Non-existent"* | *"No answer"* | *"No data"*) HC_ST=none ;;
+		"Name:"*) mode=n ;;
+		*[Aa]"ddress"*)
+			[[ $mode == n ]] || continue
+			l=${l#*:}
+			read -r a _ <<<"$l"
+			[[ $a =~ ^[0-9]+$ ]] || hc_ip "$a"
+			;;
+		[[:space:]]*)
+			[[ $mode == n ]] || continue
+			read -r a _ <<<"$l"
+			hc_ip "$a"
+			;;
+		";"* | "") ;;
+		*)
+			read -r a b c d e _ <<<"$l"
+			[[ $c == IN && ($d == A || $d == AAAA) ]] && hc_ip "$e"
+			;;
+		esac
+	done
+	[[ -z $HC_IPS ]] || HC_ST=ok
+	return 0
+}
+hc_ip() { # address : into HC_IPS once (hc_parse)
+	[[ -n $1 ]] && valid_ip "$1" && [[ $seen != *" $1 "* ]] && seen+="$1 " HC_IPS+="${HC_IPS:+,}$1"
+}
+
+hc_dns() { # name ip : "Q|name|ip|ok|none|fail|differs|addresses"
+	local t=A st
+	[[ $2 == *:* ]] && t=AAAA
+	if command -v dig >/dev/null 2>&1; then
+		hc_parse < <(ut_tmo 6 dig +noall +comments +answer +time=2 +tries=2 ${HC_NS:+"@$HC_NS"} "$1" "$t" 2>/dev/null)
+	elif command -v nslookup >/dev/null 2>&1; then
+		hc_parse < <(ut_tmo 6 nslookup "-type=$t" "$1" ${HC_NS:+"$HC_NS"} 2>&1)
+	else
+		HC_ST=na HC_IPS=""
+	fi
+	st=$HC_ST
+	[[ $st == ok && ",$HC_IPS," != *",$2,"* ]] && st=differs
+	printf 'Q|%s|%s|%s|%s\n' "$1" "$2" "$st" "$HC_IPS"
+}
+
+hc_up() { # ip : "U|ip|how it answered" ("" = it did not)
+	local ip=$1 how="" o
+	if is_win; then
+		o=$(ut_tmo 5 ping -n 1 -w 2000 "$ip" 2>/dev/null </dev/null)
+		[[ $o == *TTL=* || ($ip == *:* && $o == *"ms"*"Packets:"*"Received = 1"*) ]] && how=ping
+	elif [[ $ip == *:* ]] && command -v ping6 >/dev/null 2>&1; then
+		ut_tmo 3 ping6 -c 1 "$ip" >/dev/null 2>&1 </dev/null && how=ping
+	elif command -v ping >/dev/null 2>&1; then
+		ut_tmo 3 ping -c 1 "$ip" >/dev/null 2>&1 </dev/null && how=ping
+	fi
+	if [[ -z $how ]]; then
+		# All at once: a silent address costs one wait, not four.
+		# shellcheck disable=SC2016
+		o=$(LC_ALL=C ut_tmo 4 bash -c 'for p in 443 22 80 445; do
+			{ if e=$( (exec 3<>"/dev/tcp/$1/$p") 2>&1); then echo "TCP $p"; else case $e in *efused*) echo "TCP $p refused" ;; esac; fi; } &
+		done; wait' _ "$ip" 2>/dev/null </dev/null)
+		how=${o%%$'\n'*}
+	fi
+	printf 'U|%s|%s\n' "$ip" "$how"
+}
+
+hc_job() { # [name] : check the entries the scan found
+	local i n ip k=0 more=0 par=16 pass seen=" " ips=() names=() nips=() dir
+	is_win && par=6
+	dir=$(mktemp -d "${TMPDIR:-/tmp}/hosts-check.XXXXXX") || return 1
+	# Real addresses first: with many entries they matter most.
+	for pass in 1 2; do
+		for ((i = 0; i < ${#E_LN[@]}; i++)); do
+			((E_ON[i])) || continue
+			n=${E_NM[$i]} ip=${E_IP[$i]}
+			[[ $n =~ $RE_NAME && $n != -* && $ip != *%* ]] || continue
+			[[ -z ${1:-} || $n == "$1" ]] || continue
+			case $ip in
+			0.0.0.0 | :: | 255.255.255.255 | 22[4-9].* | 23[0-9].* | [fF][fF]*:* | [fF][eE]00*) continue ;;
+			127.* | ::1)
+				((pass == 2)) || continue
+				# A name of this machine alone is no business of DNS.
+				case $n in *.local | *.localhost | *.localdomain | *.test | *.invalid | *.example | *.internal) continue ;; *.*) ;; *) continue ;; esac
+				;;
+			*) ((pass == 1)) || continue ;;
+			esac
+			((k++ < HC_MAX)) || {
+				more=$((more + 1))
+				continue
+			}
+			names+=("$n") nips+=("$ip")
+			[[ $pass == 1 && $seen != *" $ip "* ]] && seen+="$ip " ips+=("$ip")
+		done
+	done
+	prog_total $((${#names[@]} + ${#ips[@]} + 1))
+	hc_server
+	SECONDS=0
+	for ((i = 0; i < ${#ips[@]} + ${#names[@]}; i++)); do
+		((SECONDS < HC_SECS)) || break
+		if ((i < ${#ips[@]})); then
+			hc_up "${ips[$i]}" >"$dir/$i" &
+		else
+			n=${names[i - ${#ips[@]}]}
+			if [[ $n == *.* && $n != *.local ]]; then hc_dns "$n" "${nips[i - ${#ips[@]}]}" >"$dir/$i" & else
+				printf 'Q|%s|%s|own|\n' "$n" "${nips[i - ${#ips[@]}]}" >"$dir/$i"
+			fi
+		fi
+		(((i + 1) % par)) || wait
+		prog_step
+	done
+	wait
+	((more += ${#ips[@]} + ${#names[@]} - i))
+	printf 'W|%s\n' "$more"
+	((i)) && cat "$dir"/* 2>/dev/null
+	rm -rf -- "$dir"
+	return 0
+}
+
+hc_apply() { # stdin: hc_job's lines -> HC_ALL HC_N HC_BAD HC_MORE ; HC_BADL "level address name text" lines
+	local t a b c d up=$'\n' u code txt q=()
+	HC_ALL=$'\n' HC_N=0 HC_BAD=0 HC_MORE=0 HC_BADL=()
+	while IFS='|' read -r t a b c d; do
+		case $t in
+		U) up+="$a|$b"$'\n' ;;
+		Q) q+=("$a|$b|$c|$d") ;;
+		W) HC_MORE=$a ;;
+		esac
+	done
+	for t in ${q[@]+"${q[@]}"}; do
+		IFS='|' read -r a b c d <<<"$t"
+		u="-" code=ok txt=""
+		if [[ $up == *$'\n'"$b|"* ]]; then
+			u=${up#*$'\n'"$b|"}
+			u=${u%%$'\n'*}
+			[[ -n $u ]] || code="no answer" txt="$b does not answer"
+		fi
+		if [[ $c == differs ]]; then
+			if [[ $code == ok ]]; then code="DNS differs"; else code=moved; fi
+			txt+="${txt:+, }DNS has it at ${d//,/ }"
+		fi
+		HC_N=$((HC_N + 1))
+		HC_ALL+="$b $a|$code|$u|$c|${d//,/ }"$'\n'
+		if [[ -n $txt ]]; then
+			HC_BAD=$((HC_BAD + 1))
+			case $code in "DNS differs") t=ok ;; *) t=warn ;; esac
+			HC_BADL+=("$t|$a|$a: $txt")
+		fi
+	done
+}
+
+hc_get() { # address name -> HC_CODE ("" = not checked) HC_UP HC_DNS HC_AT
+	HC_CODE="" HC_UP="" HC_DNS="" HC_AT=""
+	[[ $HC_ALL == *$'\n'"$1 $2|"* ]] || return 1
+	local l=${HC_ALL#*$'\n'"$1 $2|"}
+	IFS='|' read -r HC_CODE HC_UP HC_DNS HC_AT <<<"${l%%$'\n'*}"
+}
+
+do_check() { # R on ENTRIES : all of them, in the background
+	need_file || return
+	declare -F ut_tmo >/dev/null || {
+		toast "checking needs lib/util.sh from the toolbox" "$RE"
+		return
+	}
+	action_busy && return
+	[[ $JOB == scan ]] && {
+		toast "wait — still reading the hosts file" "$YE"
+		return
+	}
+	BUSY_MSG="checking the entries: DNS and a ping…"
+	JOB=check
+	prog_begin
+	bg_start hc_job || JOB=""
+}
+
+# --- A group to other machines (HST-3) ------------------------------------------------
+# Plain ssh and sh, no copy of the toolbox there. SY_READ prints a mark, the
+# name, how to become root, the checksum and the file; SY_WRITE gets the new
+# file as a here-document, and writes only over what was read.
+SY_MARK="@@toolbox-hosts@@"
+SY_READ='LC_ALL=C; export LC_ALL
+f=/etc/hosts
+echo "@@toolbox-hosts@@"; uname -n
+if [ "$(id -u)" = 0 ]; then echo root; elif sudo -n true 2>/dev/null; then echo sudo; else echo none; fi
+cksum <"$f" || exit 4
+cat "$f"'
+# sum= (what was read) and want= (what is sent) come before it, then the file.
+SY_W1='LC_ALL=C; export LC_ALL
+f=/etc/hosts
+umask 077
+t=$(mktemp "${TMPDIR:-/tmp}/hosts-sync.XXXXXX") || exit 6
+trap "rm -f \"$t\"" 0'
+SY_W2='[ "$(cksum <"$t")" = "$want" ] || { echo "it did not arrive whole: nothing written" >&2; exit 6; }
+[ "$(cksum <"$f")" = "$sum" ] || { echo "it was changed there meanwhile: nothing written" >&2; exit 5; }
+b=$f.toolbox-$(date +%Y%m%d-%H%M%S)
+[ ! -e "$b" ] || b=$b-$$
+cp -p "$f" "$b" && cmp -s "$f" "$b" || { rm -f "$b"; echo "no backup could be made: nothing written" >&2; exit 6; }
+if cat "$t" >"$f" && cmp -s "$t" "$f"; then echo "backup there: $b"
+else cat "$b" >"$f"; echo "could not write $f: the old one was put back" >&2; exit 6; fi
+set -- "$f".toolbox-*
+while [ $# -gt 3 ]; do rm -f "$1"; shift; done'
+
+# The group of BLOCK (a file of its lines) into the hosts file RF -> OUT ;
+# prints same|ok|refused, "why", then up to five names mapped elsewhere there.
+read -r -d '' SY_AWK <<'AWK'
+function mark(s, w) {
+	sub(/\r$/, "", s); gsub(/^[ \t]+|[ \t]+$/, "", s)
+	if (s !~ ("^#[ \t]*" w "[ \t]*group[ \t]")) return ""
+	sub("^#[ \t]*" w "[ \t]*group[ \t]+", "", s)
+	return s
+}
+function names(s, on) { # an entry that is on -> F, NF_
+	sub(/\r$/, "", s); sub(/#.*/, "", s); gsub(/^[ \t]+|[ \t]+$/, "", s)
+	return split(s, F, /[ \t]+/)
+}
+function fam(a) { return index(a, ":") ? 6 : 4 }
+BEGIN {
+	while ((getline l < BLOCK) > 0) { sub(/\r$/, "", l); B[++nb] = l; k = names(l); for (i = 2; i <= k; i++) at[tolower(F[i]) SUBSEP fam(F[1])] = F[1] }
+	while ((getline l < RF) > 0) {
+		L[++n] = l
+		if (mark(l, ">>>") == G) { s = n; ns++ }
+		if (mark(l, "<<<") == G) { e = n; ne++ }
+	}
+	if (ns > 1 || ne > 1 || ns != ne || e < s) { print "refused|group " G " has broken markers there"; exit }
+	same = (ns == 1 && e - s + 1 == nb)
+	for (i = 1; i <= nb && same; i++) { l = L[s + i - 1]; sub(/\r$/, "", l); if (l != B[i]) same = 0 }
+	if (same) { print "same|"; exit }
+	for (i = 1; i <= n; i++) {
+		if (ns && i >= s && i <= e) continue
+		k = names(L[i])
+		for (j = 2; j <= k; j++) { x = tolower(F[j]) SUBSEP fam(F[1]); if (x in at && at[x] != F[1] && c < 5) cf[++c] = F[1] " " F[j] " (line " i ")" }
+	}
+	printf "" > OUT
+	if (ns) {
+		for (i = 1; i < s; i++) print L[i] > OUT
+		for (i = 1; i <= nb; i++) print B[i] > OUT
+		for (i = e + 1; i <= n; i++) print L[i] > OUT
+	} else {
+		for (i = 1; i <= n; i++) print L[i] > OUT
+		if (n && L[n] !~ /^[ \t\r]*$/) print "" > OUT
+		for (i = 1; i <= nb; i++) print B[i] > OUT
+	}
+	close(OUT)
+	print "ok|"
+	for (i = 1; i <= c; i++) print cf[i]
+}
+AWK
+
+sy_ssh() { # host remote-command, stdin passed on
+	ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 "$@"
+}
+
+sy_hosts() { # text "a,user@b,tag:web" -> SY_H ; 1 + MSG
+	local h t s=${1//[[:space:]]/,} IFS=$' \t\n'
+	SY_H=() MSG=""
+	while [[ -n $s ]]; do
+		h=${s%%,*}
+		if [[ $s == *,* ]]; then s=${s#*,}; else s=""; fi
+		[[ -n $h ]] || continue
+		if [[ $h == tag:* ]]; then
+			# shellcheck source=../../lib/fleet.sh disable=SC1091
+			. "$SCRIPT_DIR/../../lib/fleet.sh" 2>/dev/null && . "$SCRIPT_DIR/../../lib/sshkeys.sh" 2>/dev/null || {
+				MSG="tags need lib/fleet.sh from the toolbox"
+				return 1
+			}
+			fl_load "${TOOLBOX_HOSTS:-$SCRIPT_DIR/../../hosts.conf}"
+			fl_ssh "$HOME/.ssh/config"
+			fl_tag "${h#tag:}" || {
+				MSG="no machine has the tag ${h#tag:} (see ./cli.sh fleet)"
+				return 1
+			}
+			for t in "${FL_HIT[@]}"; do [[ " ${SY_H[*]:-} " == *" $t "* ]] || SY_H+=("$t"); done
+		elif [[ $h =~ ^([A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_:][A-Za-z0-9_.:-]*$ ]]; then
+			[[ " ${SY_H[*]:-} " == *" $h "* ]] || SY_H+=("$h")
+		else
+			MSG="\"$h\" is not a host name"
+			return 1
+		fi
+	done
+	((${#SY_H[@]})) || MSG="no machine named"
+	[[ -z $MSG ]]
+}
+
+sy_one() { # host dir index : ask, write -> SY_R (what happened), 0 = fine
+	local h=$1 d=$2 i=$3 name="" how="" sum="" l="" st why sfx
+	while IFS= read -r l; do
+		[[ $l == "$SY_MARK" ]] && break
+	done <"$d/$i.raw"
+	if [[ ${l:-} != "$SY_MARK" ]]; then
+		why=""
+		while IFS= read -r l; do # the last line says why it ended
+			l=${l%$'\r'}
+			[[ -z $l ]] || why=$l
+		done <"$d/$i.err"
+		ctl_clean why "${why:-it gave no answer}"
+		SY_R="not reached: ${why:0:100}"
+		return 1
+	fi
+	{
+		while IFS= read -r l; do [[ $l == "$SY_MARK" ]] && break; done
+		IFS= read -r name
+		IFS= read -r how
+		IFS= read -r sum
+	} <"$d/$i.raw"
+	if ! [[ $sum =~ ^[0-9]+\ [0-9]+\ *$ ]]; then
+		SY_R="its /etc/hosts cannot be read"
+		return 1
+	fi
+	LC_ALL=C awk -v BINMODE=3 -v M="$SY_MARK" 'p && ++n > 3 { print } $0 == M { p = 1 }' "$d/$i.raw" >"$d/$i.old"
+	st=$(LC_ALL=C awk -v BINMODE=3 -v G="$SY_G" -v BLOCK="$d/block" -v RF="$d/$i.old" -v OUT="$d/$i.new" "$SY_AWK")
+	why=${st#*|}
+	why=${why%%$'\n'*}
+	case $st in
+	same*)
+		SY_R="already the same"
+		printf '  %salready the same%s\n' "$DI" "$R"
+		return 0
+		;;
+	ok*) ;;
+	*)
+		SY_R=${why:-"could not be compared"}
+		return 1
+		;;
+	esac
+	show_diff "$d/$i.new" "$h after" "$d/$i.old" "$h now"
+	if [[ $st == *$'\n'* ]]; then
+		printf '  %sOther lines there give these names another address, and the first line wins:%s\n' "$YE" "$R"
+		while IFS= read -r l; do
+			ctl_clean l "$l"
+			printf '    %s\n' "$l"
+		done <<<"${st#*$'\n'}"
+		printf '\n'
+	fi
+	if [[ $how == none ]]; then
+		SY_R="no root rights there (sudo asks for a password): use root@$h or an account with sudo -n"
+		return 1
+	fi
+	# The name of that machine decides whether it is a production one, not ours.
+	ctl_clean name "$name"
+	HOSTNAME=$name TOOLBOX_REMOTE=$h prod_set
+	((PROD_ON)) && PROD_HOST=${h##*@}
+	if ! confirm_yes "  Write group $SY_G to $h? [y/N] "; then
+		SY_R="left as it is"
+		((CLI_ON)) && [[ $GATE != ro ]] && return 1
+		return 0
+	fi
+	sfx="END-$RANDOM$RANDOM$RANDOM"
+	{
+		printf 'sum="%s"\nwant="%s"\n%s\ncat >"$t" <<"%s"\n' "$sum" "$(cksum <"$d/$i.new")" "$SY_W1" "$sfx"
+		cat "$d/$i.new"
+		printf '%s\n%s\n' "$sfx" "$SY_W2"
+	} >"$d/$i.sh"
+	st="sh -s"
+	[[ $how == sudo ]] && st="sudo -n sh -s"
+	SHOWN_AS="ssh $h '$st'   # a backup there, then /etc/hosts"
+	if run_shown sy_send "$h" "$st" "$d/$i.sh"; then
+		SY_R="written"
+		[[ -z $GATE ]] || SY_R="not written (dry run)"
+		return 0
+	fi
+	SY_R="not written (see above)"
+	return 1
+}
+sy_send() { sy_ssh "$1" "$2" <"$3"; }
+
+sync_go() { # group index, hosts in SY_H, on an open action screen -> SY_BAD ; the summary is printed
+	local g=$1 tmpd i k n=${#SY_H[@]} h res=()
+	SY_G=${G_NAME[$g]} SY_BAD=0
+	tmpd=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/hosts-sync.XXXXXX") || {
+		SY_BAD=$n
+		return 1
+	}
+	hf_load
+	for ((i = G_S[g] - 1; i < G_E[g]; i++)); do printf '%s\n' "${HL[$i]}"; done >"$tmpd/block"
+	printf '  %sreading /etc/hosts of %s…%s\n' "$DI" "${SY_H[*]}" "$R"
+	for ((i = 0; i < n; i++)); do
+		printf '%s\n' "$SY_READ" | sy_ssh "${SY_H[$i]}" "sh -s" >"$tmpd/$i.raw" 2>"$tmpd/$i.err" &
+		(((i + 1) % 8)) || wait
+	done
+	wait
+	for ((i = 0; i < n; i++)); do
+		h=${SY_H[$i]}
+		printf '\n  %s%s%s\n' "$B" "$h" "$R"
+		if sy_one "$h" "$tmpd" "$i"; then k=ok; else
+			k=bad
+			SY_BAD=$((SY_BAD + 1))
+		fi
+		res+=("$k|$h|$SY_R")
+	done
+	rm -rf -- "$tmpd"
+	prod_set
+	printf '\n  %sgroup %s%s\n' "$B" "$SY_G" "$R"
+	for k in "${res[@]}"; do
+		IFS='|' read -r i h SY_R <<<"$k"
+		if [[ $i == ok ]]; then i=$GR; else i=$RE; fi
+		printf '  %s●%s %-24s %s\n' "$i" "$R" "$h" "$SY_R"
+	done
+	if ((SY_BAD)); then cli_done 1; else cli_done 0; fi
+	return 0
+}
+
+do_sync() { # C on GROUPS : the group to other machines
+	need_file || return
+	action_busy && return
+	sel_gi || return
+	local g=$GI to="" n names="" i
+	if ((G_E[g] == 0)) || ! [[ ${G_NAME[$g]} =~ $RE_WORD ]]; then
+		toast "fix the markers of ${G_NAME[$g]} first (E)" "$YE"
+		return
+	fi
+	command -v ssh >/dev/null 2>&1 || {
+		toast "ssh is not installed" "$YE"
+		return
+	}
+	term_open "Copy group ${G_NAME[$g]} to other machines"
+	form_new
+	form_add to machines text "" "host, user@host, or tag:NAME from hosts.conf; several with commas"
+	form_note "Each machine is read first and you see what would change there. Then each one is asked for; its file is backed up before it is written."
+	form_note "It needs a login without a password question, and root or sudo without one."
+	form_run Compare sync_check || {
+		term_close "nothing copied"
+		return
+	}
+	sync_go "$g"
+	n=${#SY_H[@]}
+	if ((SY_BAD)); then term_close "$SY_BAD of $n machine(s) not done" "$YE"; else term_close "${G_NAME[$g]}: $n machine(s) done" "$GR"; fi
+}
+sync_check() {
+	sy_hosts "$to" && return 0
+	form_bad to "$MSG"
+	return 1
 }
 
 do_rename() { # n : a group
@@ -2579,9 +3584,9 @@ remove_profile() { # profile index
 	term_close "✔ profile ${P_NAME[$i]} deleted" "$GR"
 }
 
-show_diff() { # file label : a short unified diff against the hosts file
-	local f=$1 out n=0 add=0 del=0 line
-	out=$(diff -u "$HF" "$f" 2>/dev/null)
+show_diff() { # file label [old-file old-label] : a short unified diff against the hosts file
+	local f=$1 old=${3:-$HF} out n=0 add=0 del=0 line
+	out=$(diff -u "$old" "$f" 2>/dev/null)
 	if [[ -z $out ]]; then
 		printf '  %sidentical to the hosts file.%s\n' "$DI" "$R"
 		return 1
@@ -2593,15 +3598,16 @@ show_diff() { # file label : a short unified diff against the hosts file
 		-*) del=$((del + 1)) ;;
 		esac
 	done <<<"$out"
-	printf '  %s+%s lines  -%s lines%s (%s → %s)\n\n' "$TX" "$add" "$del" "$R" "$HF" "$2"
+	printf '  %s+%s lines  -%s lines%s (%s → %s)\n\n' "$TX" "$add" "$del" "$R" "${4:-$HF}" "$2"
 	while IFS= read -r line; do
 		n=$((n + 1))
 		((n > 3)) || continue
 		((n > 33)) && {
-			printf '  %s… v shows the whole diff%s\n' "$DI" "$R"
+			printf '  %s… and more%s\n' "$DI" "$R"
 			break
 		}
 		line=${line%$'\r'}
+		ctl_clean line "${line//$'\t'/ }"
 		case $line in
 		+*) printf '  %s%s%s\n' "$GR" "$line" "$R" ;;
 		-*) printf '  %s%s%s\n' "$RE" "$line" "$R" ;;
@@ -2746,6 +3752,11 @@ handle_ev() {
 	KEY:m) do_move ;;
 	KEY:x) do_split ;;
 	KEY:T) do_test ;;
+	KEY:R)
+		case $SHEET in 0) do_check ;; 1) do_refresh ;; *) not_here R "checks the entries (01) or refreshes a group's list (02)" ;; esac
+		;;
+	KEY:A) if ((SHEET == 1)); then do_auto; else not_here A "lists refreshed by themselves: sheet 02"; fi ;;
+	KEY:C) if ((SHEET == 1)); then do_sync; else not_here C "copies a group to other machines: sheet 02"; fi ;;
 	KEY:F) do_flush ;;
 	KEY:I) do_import ;;
 	KEY:n) do_rename ;;
@@ -2774,10 +3785,11 @@ print_json() { # --list --json : the plain tables as JSON, nothing cut
 	fi
 	hosts_default
 	sys_defaults
+	tmp_dir
 	scan_apply <<EOF
 $(scan_job)
 EOF
-	rm -rf "$SCAN_DIR"
+	rm -rf -- "${SCAN_DIR:-/dev/null/none}"
 	js_open hosts
 	js_val file "$HF" state "$HF_STATE" writable? "$((HF_W ? 1 : 0))" dns_cache "$FL_LABEL"
 	if [[ $HF_STATE != ok ]]; then
@@ -2793,7 +3805,8 @@ EOF
 	done
 	js_table groups
 	for ((i = 0; i < ${#G_NAME[@]}; i++)); do
-		js_row name "${G_NAME[$i]}" kind "${G_KIND[$i]}" names# "${G_N[$i]}" on# "${G_ON[$i]}"
+		js_row name "${G_NAME[$i]}" kind "${G_KIND[$i]}" names# "${G_N[$i]}" on# "${G_ON[$i]}" \
+			list_url "${G_SRC[$i]#* }"
 	done
 	js_table problems
 	for ((i = 0; i < ${#X_LN[@]}; i++)); do
@@ -2802,21 +3815,84 @@ EOF
 	js_close
 }
 
+cli_lists() { # refresh GROUP|all
+	local n found=0 rc again=0 names=()
+	for ((rc = 0; rc < ${#G_NAME[@]}; rc++)); do
+		[[ ${G_KIND[$rc]} == group && ($1 == all || $1 == "${G_NAME[$rc]}") ]] || continue
+		found=1
+		[[ -n ${G_SRC[$rc]} ]] && names+=("${G_NAME[$rc]}")
+	done
+	if ((${#names[@]} == 0)); then
+		if [[ $1 != all ]] && ((! found)); then cli_bad "no group named \"$1\" (see --list)"; else
+			cli_bad "no address of a list is kept with ${1/#all/any group} (I in the tool imports from https and keeps it)"
+		fi
+		return
+	fi
+	ready || return
+	for n in "${names[@]}"; do
+		if ((again)); then # the write before moved the lines
+			printf '\n'
+			scan_apply <<EOF
+$(scan_job)
+EOF
+		fi
+		again=1
+		group_index "$n" || continue
+		refresh_one "$GX"
+		rc=$?
+		((rc == 2)) && cli_done 0
+		((rc == 0)) && printf '  %s%s%s\n' "$GR" "$RF_MSG" "$R"
+	done
+}
+
 cli_verb() { # verb args… : (act_cli, lib/tui.sh)
-	local v=$1 n=$2 ip=${3:-} i gi=-1 hits=0 to=0
+	local v=$1 n=${2:-} ip=${3:-} i gi=-1 hits=0 to=0
 	FOLD_AT=999999999 # every entry has a row of its own
 	hosts_default
 	sys_defaults
+	tmp_dir
 	scan_apply <<EOF
 $(scan_job)
 EOF
-	rm -rf "$SCAN_DIR"
+	rm -rf -- "${SCAN_DIR:-/dev/null/none}"
 	LOADED=1
 	if [[ $v == flush ]]; then
 		if ((${#FL_CMDS[@]})); then do_flush; else cli_same "no local DNS cache: changes apply at once"; fi
 		return
 	fi
 	need_file || return
+	case $v in
+	refresh)
+		cli_lists "$n"
+		rm -rf -- "${SCAN_DIR:-/dev/null/none}"
+		return
+		;;
+	schedule | unschedule)
+		if [[ $v == schedule && ! $n =~ ^(daily|weekly)$ ]]; then
+			cli_bad "schedule daily or weekly"
+		elif ! rf_can; then
+			cli_bad "$MSG"
+		elif [[ $v == unschedule ]]; then
+			if [[ ! -e $RF_DIR/hosts-refresh ]]; then cli_same "no refresh is scheduled"; else
+				confirm_yes "  Remove the scheduled refresh? [y/N] " && rf_sched off
+			fi
+		else
+			rf_explain dl_say
+			confirm_yes "  Set it up, $n? [y/N] " && rf_sched "$n"
+		fi
+		return
+		;;
+	sync)
+		if ! group_index "$n" || ((G_E[GX] == 0)); then
+			cli_bad "no whole group named \"$n\" (see --list)"
+		elif ! sy_hosts "$ip"; then
+			cli_bad "$MSG"
+		elif ! command -v ssh >/dev/null 2>&1; then
+			cli_bad "ssh is not installed"
+		else sync_go "$GX"; fi
+		return
+		;;
+	esac
 	if [[ $v == profile ]]; then
 		for ((i = 0; i < ${#P_NAME[@]}; i++)); do [[ $n == "${P_NAME[$i]}" ]] && gi=$i; done
 		if ((gi < 0)); then
@@ -2858,14 +3934,83 @@ EOF
 	fi
 }
 
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i n l t all=0
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'hosts: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin hosts "$@" || return "$CK_RC"
+	FOLD_AT=999999999
+	hosts_default
+	sys_defaults
+	tmp_dir
+	scan_apply <<EOF
+$(scan_job)
+EOF
+	rm -rf -- "${SCAN_DIR:-/dev/null/none}"
+	if [[ $HF_STATE != ok ]]; then
+		ck_add unknown file "$HF is $HF_STATE"
+		ck_end
+		return
+	fi
+	n=0
+	for ((i = 0; i < ${#X_LN[@]}; i++)); do
+		[[ ${X_KIND[$i]} == bad ]] && n=$((n + 1)) && continue
+		ck_add warn file "line ${X_LN[$i]}: ${X_TXT[$i]}"
+	done
+	if ((n)); then ck_add warn file "$n line(s) the system cannot read"; else ck_add ok file "$T_NE names"; fi
+	n="" l=0
+	for ((i = 0; i < ${#E_LN[@]}; i++)); do
+		[[ ${E_FL[$i]} == conflict && " $n " != *" ${E_NM[$i]} "* ]] || continue
+		l=$((l + 1))
+		((l <= 5)) && n+="${n:+ }${E_NM[$i]}"
+	done
+	((l)) && ck_add warn file "$l name(s) with two addresses, the first line wins: $n"
+	# The last scheduled refresh of every list that is still there.
+	for ((i = 0; i < ${#G_NAME[@]}; i++)); do
+		[[ -n ${G_SRC[$i]} ]] || continue
+		rf_last "${G_NAME[$i]}"
+		case $RFS in
+		"" | ok | same) ck_add ok "${G_NAME[$i]}" "$RFW" ;;
+		*) ck_add warn "${G_NAME[$i]}" "scheduled refresh: $RFW" ;;
+		esac
+	done
+	# Asking DNS and the addresses takes time and traffic: only when named.
+	for n in ${CK_ONLY[@]+"${CK_ONLY[@]}"}; do
+		if [[ $n == entries ]]; then
+			all=1 t=""
+		else
+			t=$n
+			for ((i = 0; i < ${#E_NM[@]}; i++)); do [[ ${E_NM[$i]} == "$n" ]] && break; done
+			((i < ${#E_NM[@]})) || continue
+		fi
+		if ! declare -F ut_tmo >/dev/null; then
+			ck_add unknown "$n" "needs lib/util.sh from the toolbox"
+			continue
+		fi
+		hc_apply <<EOF
+$(hc_job "$t")
+EOF
+		for l in ${HC_BADL[@]+"${HC_BADL[@]}"}; do
+			IFS='|' read -r i _ l <<<"$l"
+			ck_add "$i" "$n" "$l"
+		done
+		((HC_BAD)) || ck_add ok "$n" "$HC_N checked"
+		((HC_MORE == 0)) || ck_add unknown "$n" "$HC_MORE entries not checked (limit $HC_MAX names, $HC_SECS s)"
+	done
+	ck_end
+}
+
 print_plain() {
 	local i n g st
 	hosts_default
 	sys_defaults
+	tmp_dir
 	scan_apply <<EOF
 $(scan_job)
 EOF
-	rm -rf "$SCAN_DIR"
+	rm -rf -- "${SCAN_DIR:-/dev/null/none}"
 	printf '\n  %s %s\n' "HOSTS MANAGER" "$TOOLBOX_VERSION"
 	if [[ $HF_STATE != ok ]]; then
 		printf '  %s is %s\n\n' "$HF" "$HF_STATE"
@@ -2911,12 +4056,12 @@ EOF
 	return 0
 }
 
-usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
+usage() { # the header from line 5 without the leading "# " (no sed: two forks)
 	local l n=0
 	while IFS= read -r l; do
 		n=$((n + 1))
 		((n < 5)) && continue
-		((n > 20)) && break
+		[[ $l == '# ===='* ]] && break
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
@@ -2941,10 +4086,11 @@ main() {
 	pick_sudo
 	hosts_default
 	sys_defaults
+	tmp_dir
 
 	init_term
 	refresh_size
-	trap 'bg_cleanup; rm -rf "$SCAN_DIR"; restore_term' EXIT
+	trap 'bg_cleanup; rm -rf -- "${SCAN_DIR:-/dev/null/none}"; restore_term' EXIT
 	trap on_signal INT TERM HUP
 	printf '\e[2J\e[H'
 	build_list
@@ -2964,9 +4110,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	--check) # never fall through to the list: its exit 0 would read as "ok"
-		printf 'hosts: nothing to check here (no --check)\n' >&2
-		exit 3
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
 		;;
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi

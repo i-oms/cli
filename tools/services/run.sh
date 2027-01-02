@@ -2,12 +2,14 @@
 # ============================================================================
 #  SERVICES MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
 #  systemd, OpenRC, launchd, SysV init and Windows services from one screen.
-#  Sheets 01 services  02 failed  03 timers  04 boot (startup time)
-#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–4  a sheet
+#  Sheets 01 services  02 failed  03 timers  04 boot (startup time)  05 sockets
+#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–5  a sheet
 #         Enter  status + actions (start, stop, restart, reload, boot, logs)
 #         t start/stop  R restart  A start at boot on/off  M mask  c clear failed
 #         L logs  v view unit  e edit override  E edit the full unit
-#         D dependencies  T verify unit  S system / user scope
+#         m limits  X hardening  V environment  H why it restarted  f log by time
+#         W mark as must run  F recovery (Windows)  S system / user scope
+#         D dependencies  T verify unit
 #         i new service from a template  d remove a service you created
 #         r refresh  / find  ? help  s settings  q quit (toolbox: q/b back, Q all)
 #  Mouse  click row = select · click again = Enter · wheel = scroll
@@ -53,15 +55,18 @@ CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 # shellcheck source=../../lib/check.sh
 [[ -r $CK_LIB ]] && . "$CK_LIB"
 
+# shellcheck source=../../lib/files.sh
+[[ -r ${TUI_LIB%/*}/files.sh ]] && . "${TUI_LIB%/*}/files.sh"
+
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_step() { :; }
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- State ------------------------------------------------------------------
-SHEETS=4 # 0 services  1 failed  2 timers  3 boot
+SHEETS=5 # 0 services  1 failed  2 timers  3 boot  4 sockets and paths
 SHEET=0
-SEL_MEM=(0 0 0 0)
+SEL_MEM=(0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -73,10 +78,10 @@ TOAST=""
 TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Services Manager"
-SUBTITLE="services, failures, timers, boot"
-SHEET_FULL=(SERVICES FAILED TIMERS BOOT)
-SHEET_ABBR=(SVC FAIL TIMR BOOT)
-SHEET_COUNTED=(1 1 1 0)
+SUBTITLE="services, failures, timers, boot, sockets"
+SHEET_FULL=(SERVICES FAILED TIMERS BOOT SOCKETS)
+SHEET_ABBR=(SVC FAIL TIMR BOOT SOCK)
+SHEET_COUNTED=(1 1 1 0 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -100,15 +105,18 @@ JOB="" # scan | act
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
-CNT=(0 0 0 0)
+CNT=(0 0 0 0 0)
 RUNLEVEL=${RUNLEVEL:-default}
 # SysV init scripts: Debian keeps /etc/init.d, Red Hat /etc/rc.d/init.d.
 # SERVICES_INITD overrides the folder (fixtures and unusual hosts).
 if [[ -z ${SERVICES_INITD:-} ]]; then
 	if [[ -d /etc/init.d ]]; then SERVICES_INITD=/etc/init.d; else SERVICES_INITD=/etc/rc.d/init.d; fi
 fi
+# Copies of changed drop-ins and environment files (one folder per unit) and
 # Windows SCM records saved before a delete (the binary stays on disk).
 SVC_BACKUPS=${SVC_BACKUPS:-${SCRIPT_DIR}/backups}
+MUST_FILE=${SERVICES_WATCH:-${SCRIPT_DIR}/watch.conf} # the services that must run
+MUST=$'\n'
 
 # Services (scan_apply): one entry per service / template
 V_UNIT=() V_NAME=() V_KIND=() V_ACT=() V_SUB=() V_BOOT=() V_DESC=() V_PID=()
@@ -118,6 +126,7 @@ V_ORD=() FAIL_ORD=()
 G_UNIT=() G_TEXT=()                                                                     # recent log lines of failed units
 T_UNIT=() T_NAME=() T_ACT=() T_BOOT=() T_NEXT=() T_LAST=() T_TRIG=() T_CAL=() T_DESC=() # timers
 A_TIME=() A_UNIT=() A_MS=()                                                             # boot blame
+K_UNIT=() K_KIND=() K_ACT=() K_SUB=() K_BOOT=() K_WHAT=() K_RUNS=() K_CON=() K_ACC=() K_PATH=() K_DESC=() # sockets, paths
 BOOT_PARTS=() BOOT_MS=0 BOOT_TOP="" MEM_TOP=""                                          # svc_summary, per scan
 SUM_RUN=0 SUM_FAIL=0 SUM_STOP=0 SUM_MID=0
 
@@ -132,7 +141,9 @@ LIST_BOTTOM=21
 # Units whose loss cuts the operator off or breaks the system: stop, restart,
 # mask and disable ask first (DESIGN.md §6 "confirm before anything
 # destructive").
-CRITICAL=" dbus systemd-journald systemd-logind systemd-udevd systemd-networkd systemd-resolved NetworkManager networking network wpa_supplicant ssh sshd udev devfs localmount "
+CRITICAL=" dbus systemd-journald systemd-logind systemd-udevd systemd-networkd systemd-resolved NetworkManager networking network wpa_supplicant ssh sshd udev devfs localmount systemd-udevd-control systemd-udevd-kernel systemd-journald-dev-log "
+# The same for Windows: RPC and the service host, logon, events, firewall, network, remote desktop.
+CRITICAL+="RpcSs RpcEptMapper DcomLaunch LSM BrokerInfrastructure SystemEventsBroker CoreMessagingRegistrar PlugPlay Power SamSs Netlogon NTDS gpsvc ProfSvc UserManager CryptSvc KeyIso EventLog Winmgmt Schedule BFE mpssvc Dhcp Dnscache NlaSvc netprofm nsi WlanSvc dot3svc LanmanServer LanmanWorkstation TermService UmRdpService SessionEnv vmms vmcompute "
 
 # --- Platform helpers (tool-local: --list runs without lib/tui.sh) ----------
 svc_on_win() {
@@ -186,6 +197,7 @@ strip_wday() { # "Tue 2026-12-02 06:03:28 UTC" -> SW "2026-12-02 06:03:28 UTC"
 # V|unit|name|kind|active|sub|boot|desc|pid|memKB|cpuNs|since|restarts|path|dropins|policy|vendor|extra|result
 # G|unit|log line      M|unit|name|active|boot|next|last|triggers|schedule|desc
 # Z|boot total|parts   A|time|unit       E|none|message
+# K|unit|socket or path|active|sub|boot|listens on or watches|starts|open|accepted|file|desc
 SD_PROPS=Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,MemoryCurrent,CPUUsageNSec,ActiveEnterTimestamp,NRestarts,FragmentPath,DropInPaths,Restart,Result,ExecMainStatus
 
 scan_job() {
@@ -282,6 +294,20 @@ sd_scan() {
 	if ((${#tnames[@]})); then
 		out=$(sd show -p Id,Description,ActiveState,UnitFileState,NextElapseUSecRealtime,LastTriggerUSec,Triggers,TimersCalendar,TimersMonotonic -- "${tnames[@]}" 2>/dev/null)
 		tm_emit <<<"$out"
+	fi
+	# Socket and path units: what they wait for and what they start.
+	tnames=() seen=" "
+	while read -r u _; do
+		case $u in *@.* | [!A-Za-z0-9_-]*) continue ;; *.socket | *.path) ;; *) continue ;; esac
+		case $seen in *" $u "*) continue ;; esac
+		tnames+=("$u")
+		seen+="$u "
+	done < <(
+		sd list-unit-files --type=socket,path --no-legend --no-pager 2>/dev/null
+		sd list-units --type=socket,path --all --no-legend --no-pager --plain 2>/dev/null
+	)
+	if ((${#tnames[@]})); then
+		sk_emit < <(sd show -p Id,Description,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,Triggers,Listen,Paths,NConnections,NAccepted -- "${tnames[@]}" 2>/dev/null)
 	fi
 	# Boot timing (fails in containers and without systemd-analyze: no rows).
 	if command -v systemd-analyze >/dev/null 2>&1; then
@@ -403,6 +429,40 @@ tm_line() {
 	last=$SW
 	printf 'M|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$id" "${id%.timer}" "$act" "${ufs:--}" "$next" "$last" \
 		"${trig//|/!}" "${sch//|/!}" "${desc//|/!}"
+}
+
+sk_emit() { # stdin: systemctl show blocks of sockets and paths -> K lines
+	local line k v id="" desc="" load="" act="" sub="" ufs="" path="" trig="" what="" con="" acc="" seen=" "
+	while IFS= read -r line || [[ -n $line ]]; do
+		if [[ -z $line ]]; then
+			sk_line
+			id="" desc="" load="" act="" sub="" ufs="" path="" trig="" what="" con="" acc=""
+			continue
+		fi
+		k=${line%%=*}
+		v=${line#*=}
+		case $k in
+		Id) id=$v ;;
+		Description) desc=$v ;;
+		LoadState) load=$v ;;
+		ActiveState) act=$v ;;
+		SubState) sub=$v ;;
+		UnitFileState) ufs=$v ;;
+		FragmentPath) path=$v ;;
+		Triggers) trig=$v ;;
+		Listen | Paths) [[ -n $v ]] && what+="${what:+; }$v" ;;
+		NConnections) con=$v ;;
+		NAccepted) acc=$v ;;
+		esac
+	done
+	sk_line
+}
+sk_line() { # the locals of sk_emit
+	[[ -n $id && $load != not-found && $seen != *" $id "* ]] || return 0
+	seen+="$id "
+	[[ $load == masked ]] && ufs=masked
+	printf 'K|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$id" "${id##*.}" "$act" "$sub" "${ufs:--}" \
+		"${what//|/!}" "$trig" "$con" "$acc" "$path" "${desc//|/!}"
 }
 
 op_scan() {
@@ -567,6 +627,7 @@ ld_scan() {
 		seen+="$label "
 		ld_row "$pid" "$code" "$label"
 	done <<<"$out"
+	[[ $SCOPE == user ]] && ld_brew
 	for p in "${dirs[@]}"; do
 		for f in "$p"/*.plist; do
 			[[ -f $f ]] || continue
@@ -597,6 +658,21 @@ ld_scan() {
 		done
 	done
 	return 0
+}
+
+ld_brew() { # Homebrew formulas with a service that launchd does not know yet (ld_scan's locals)
+	local name st file
+	command -v brew >/dev/null 2>&1 || return 0
+	while read -r name st _; do
+		[[ -n $name && $name != Name && $name =~ ^[A-Za-z0-9][A-Za-z0-9@+._-]*$ ]] || continue
+		label=homebrew.mxcl.$name
+		case $seen in *" $label "*) continue ;; esac
+		[[ -f $HOME/Library/LaunchAgents/$label.plist ]] && continue # listed below, as not loaded
+		seen+="$label "
+		file=inactive
+		[[ $st == error ]] && file=failed
+		printf 'V|%s|%s|svc|%s|%s|disabled|Homebrew formula %s|||||||||1|%s|\n' "$label" "$label" "$file" "not started" "$name" "$dom"
+	done < <(HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 brew services list 2>/dev/null)
 }
 
 w_scan() {
@@ -880,6 +956,7 @@ scan_apply() { # stdin: scan_job output
 	G_UNIT=() G_TEXT=()
 	T_UNIT=() T_NAME=() T_ACT=() T_BOOT=() T_NEXT=() T_LAST=() T_TRIG=() T_CAL=() T_DESC=()
 	A_TIME=() A_UNIT=() A_MS=()
+	K_UNIT=() K_KIND=() K_ACT=() K_SUB=() K_BOOT=() K_WHAT=() K_RUNS=() K_CON=() K_ACC=() K_PATH=() K_DESC=()
 	BOOT_TOTAL="" BK_NOTE="" BOOT_PARTS=()
 	while IFS='|' read -r tag a b c d e f g h i j k l m n o p q r; do
 		case $tag in
@@ -924,6 +1001,19 @@ scan_apply() { # stdin: scan_job output
 			T_CAL+=("$h")
 			T_DESC+=("$i")
 			;;
+		K)
+			K_UNIT+=("$a")
+			K_KIND+=("$b")
+			K_ACT+=("$c")
+			K_SUB+=("$d")
+			K_BOOT+=("$e")
+			K_WHAT+=("$f")
+			K_RUNS+=("$g")
+			K_CON+=("$h")
+			K_ACC+=("$i")
+			K_PATH+=("$j")
+			K_DESC+=("$k")
+			;;
 		Z)
 			BOOT_TOTAL=$a
 			svc_boot_parts "$b"
@@ -937,20 +1027,31 @@ scan_apply() { # stdin: scan_job output
 		esac
 	done
 	((got)) || return 1
-	# Order: failed, then running, then the rest (each in scan order = by name).
+	# A marked service that is gone stays visible, so that it is missed (and W can unmark it).
+	must_load
+	if ((${#V_UNIT[@]})) && [[ $MUST != $'\n' ]]; then
+		while IFS='|' read -r a b; do
+			[[ $a == "$SCOPE" ]] || continue
+			for ((x = 0; x < ${#V_UNIT[@]}; x++)); do [[ ${V_UNIT[x]} == "$b" ]] && continue 2; done
+			V_UNIT+=("$b") V_NAME+=("${b%.service}") V_KIND+=(svc) V_ACT+=(missing) V_SUB+=("")
+			V_BOOT+=(-) V_DESC+=("marked as must run, but there is no such service") V_PID+=("") V_MEM+=("") V_CPU+=("")
+			V_SINCE+=("") V_RST+=("") V_PATH+=("") V_DROP+=("") V_POL+=("") V_VEND+=(1) V_EXTRA+=("") V_RES+=("")
+		done <<<"$MUST"
+	fi
+	# Order: failed or missed, then running, then the rest (each in scan order = by name).
 	local pass
 	for pass in 0 1 2; do
 		for ((x = 0; x < ${#V_UNIT[@]}; x++)); do
 			case $pass in
-			0) [[ ${V_ACT[$x]} == failed ]] || continue ;;
+			0) [[ ${V_ACT[$x]} == failed ]] || must_down "$x" || continue ;;
 			1) [[ ${V_ACT[$x]} != failed && ${V_SUB[$x]} == running ]] || continue ;;
-			*) [[ ${V_ACT[$x]} != failed && ${V_SUB[$x]} != running ]] || continue ;;
+			*) [[ ${V_ACT[$x]} != failed && ${V_SUB[$x]} != running ]] && ! must_down "$x" || continue ;;
 			esac
 			V_ORD+=("$x")
 		done
 	done
 	for x in ${V_ORD[@]+"${V_ORD[@]}"}; do
-		if [[ ${V_ACT[$x]} == failed ]]; then
+		if [[ ${V_ACT[$x]} == failed ]] || must_down "$x"; then
 			FAIL_ORD+=("$x")
 		elif [[ ${V_RST[$x]} =~ ^[0-9]+$ ]] && ((V_RST[x] > 3)); then
 			FAIL_ORD+=("$x")
@@ -1111,6 +1212,21 @@ svc_state() { # index -> SS (status word) and SC2 (dot code)
 		SS=looping
 		SC2=y
 	fi
+	if [[ $SC2 != r ]] && must_down "$i"; then SS=down SC2=r; fi
+}
+
+sock_state() { # index -> SS / SC2
+	case ${K_ACT[$1]} in
+	active)
+		SC2=g SS=${K_SUB[$1]}
+		[[ $SS == running ]] && SS="in use"
+		;;
+	failed) SS=failed SC2=r ;;
+	activating) SS=starting SC2=y ;;
+	*) SS=stopped SC2=d ;;
+	esac
+	[[ ${K_BOOT[$1]} == masked && ${K_ACT[$1]} != active ]] && SS=masked
+	return 0
 }
 
 timer_state() { # index -> SS / SC2
@@ -1146,6 +1262,7 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 	1) COLH=(SERVICE STATE BOOT RESULT:14 SINCE:16 RESTARTS:8:r ABOUT:48) ;;
 	2) COLH=(TIMER STATE BOOT NEXT:16 LAST:16 SCHEDULE:28 RUNS:24) ;;
 	3) COLH=(UNIT TIME "" SHARE:5:r STATE:10 ABOUT:48) ;;
+	4) COLH=(UNIT STATE BOOT STARTS:28 "WAITS FOR:40" OPEN:5:r ABOUT:40) ;;
 	esac
 }
 
@@ -1183,6 +1300,11 @@ row_cols() { # item index -> ROWC
 		done
 		ROWC=("$m" "" "")
 		;;
+	4)
+		k=${K_CON[i]}
+		[[ $k == 0 ]] && k=""
+		ROWC=("${K_RUNS[i]}" "${K_WHAT[i]}" "$k" "${K_DESC[i]}")
+		;;
 	esac
 }
 
@@ -1190,7 +1312,7 @@ build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
 	local i nocase=0
-	CNT=("${#V_UNIT[@]}" "${#FAIL_ORD[@]}" "${#T_UNIT[@]}" "")
+	CNT=("${#V_UNIT[@]}" "${#FAIL_ORD[@]}" "${#T_UNIT[@]}" "" "${#K_UNIT[@]}")
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
@@ -1225,6 +1347,14 @@ build_list() {
 			boot_word "${A_MS[$i]}"
 			boot_code "${A_MS[$i]}"
 			add_row "$i" "${A_UNIT[$i]%.service}" "$BW" "$SC2" "" "${A_UNIT[$i]}"
+		done
+		;;
+	4)
+		for ((i = 0; i < ${#K_UNIT[@]}; i++)); do
+			sock_state "$i"
+			boot_short "${K_BOOT[$i]}"
+			add_row "$i" "${K_UNIT[$i]}" "$SS" "$SC2" "$BS" \
+				"${K_UNIT[$i]} ${K_RUNS[$i]} ${K_WHAT[$i]} ${K_DESC[$i]} $SS"
 		done
 		;;
 	esac
@@ -1281,6 +1411,7 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		;;
 	2) PRIM="run now" ;;
 	3) PRIM="critical chain" ;;
+	4) PRIM=status ;;
 	esac
 }
 
@@ -1338,6 +1469,11 @@ det_empty() {
 		DL+=("")
 		dl_wrap "$TX" "Startup times come from systemd-analyze (systemd hosts; not inside most containers)."
 		;;
+	4)
+		DL+=("${DI}no socket or path units${R}")
+		DL+=("")
+		dl_wrap "$TX" "systemd can wait on a port or a file for a service and start it on first use. Other service managers have no such units."
+		;;
 	esac
 }
 
@@ -1374,6 +1510,10 @@ det_svc() {
 	fi
 	[[ -n ${V_SINCE[$i]} ]] && det_field since "${V_SINCE[$i]}"
 	det_field boot "${V_BOOT[$i]:--}"
+	must_on "${V_UNIT[$i]}" && det_field mark "must run"
+	for ((k = 0; k < ${#K_UNIT[@]}; k++)); do
+		[[ " ${K_RUNS[$k]} " == *" ${V_UNIT[$i]} "* && ${K_ACT[$k]} == active ]] && det_field "${K_KIND[$k]}" "${K_UNIT[$k]} starts it"
+	done
 	[[ -n ${V_DESC[$i]} && ${V_DESC[$i]} != "${V_NAME[$i]}" ]] && det_field about "${V_DESC[$i]}"
 	[[ -n ${V_PID[$i]}${V_CPU[$i]}${V_RES[$i]} || ${V_RST[$i]:-0} != 0 ]] && det_sub "process"
 	[[ -n ${V_PID[$i]} ]] && det_field pid "${V_PID[$i]}"
@@ -1464,14 +1604,14 @@ det_svc() {
 	case $BK in
 	systemd)
 		if [[ ${V_ACT[$i]} == failed ]]; then
-			dl_keys "$tk" "L|logs" "c|clear failed" "R|restart" "v|view" "e|override" "$bk" "O|open $JT tool"
+			dl_keys "$tk" "L|logs" "c|clear failed" "R|restart" "H|why" "v|view" "e|override" "$bk" "O|open $JT tool"
 		else
-			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|override" "D|deps" "O|open $JT tool"
+			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|override" "m|limits" "V|env" "X|harden" "D|deps" "O|open $JT tool"
 		fi
 		;;
 	openrc) dl_keys "$tk" "R|restart" "$bk" "v|view" "e|conf.d" "L|logs" "O|open $JT tool" ;;
 	launchd) dl_keys "$tk" "R|restart" "$bk" "v|view" "e|plist" "L|logs" "O|open $JT tool" ;;
-	windows) dl_keys "$tk" "R|restart" "A|start type" "v|view" "e|config" "d|remove" "D|deps" "L|events" "O|open $JT tool" ;;
+	windows) dl_keys "$tk" "R|restart" "A|start type" "v|view" "e|config" "F|recovery" "d|remove" "D|deps" "L|events" "O|open $JT tool" ;;
 	sysv)
 		if ((V_VEND[i])); then
 			dl_keys "$tk" "R|restart" "L|logs" "$bk" "v|view" "e|script" "D|deps" "T|verify" "i|new" "O|open $JT tool"
@@ -1493,9 +1633,10 @@ det_timer() {
 	det_field triggers "${T_TRIG[$i]:--}"
 	det_field boot "${T_BOOT[$i]:--}"
 	[[ -n ${T_DESC[$i]} ]] && det_field about "${T_DESC[$i]}"
-	# The service it runs (foo.timer -> foo.service, the systemd default),
-	# when the scan has it: its state and how the last run ended.
-	local k u=${T_UNIT[$i]%.timer}.service
+	# The service it runs (Unit=, else foo.timer -> foo.service), when the scan
+	# has it: its state and how the last run ended.
+	local k u=${T_TRIG[$i]%% *}
+	[[ -n $u ]] || u=${T_UNIT[$i]%.timer}.service
 	for ((k = 0; k < ${#V_UNIT[@]}; k++)); do
 		[[ ${V_UNIT[$k]} == "$u" ]] || continue
 		det_sub "runs"
@@ -1506,6 +1647,34 @@ det_timer() {
 		timer_state "$i"
 		break
 	done
+	cta_mark
+	prim_label
+	dl_cta "$SC2" "$SS" "$PRIM"
+	dl_keys "t|start/stop" "A|boot" "v|view" "L|logs"
+}
+
+det_sock() {
+	local i=$1 k u
+	sock_state "$i"
+	det_head "${K_UNIT[$i]}"
+	det_state "$SC2" "$SS"
+	if [[ ${K_KIND[$i]} == path ]]; then det_list watches "${K_WHAT[$i]}" ";"; else det_list listens "${K_WHAT[$i]}" ";"; fi
+	[[ ${K_CON[$i]:-0} == 0 ]] || det_field open "${K_CON[$i]} connections"
+	[[ ${K_ACC[$i]:-0} == 0 ]] || det_field accepted "${K_ACC[$i]} since it started"
+	det_field boot "${K_BOOT[$i]:--}"
+	[[ -n ${K_DESC[$i]} ]] && det_field about "${K_DESC[$i]}"
+	det_field unit "${K_PATH[$i]:--}"
+	det_sub "starts"
+	[[ -n ${K_RUNS[$i]} ]] || DL+=("${DI}an instance for each connection${R}")
+	for u in ${K_RUNS[$i]}; do
+		SS=""
+		for ((k = 0; k < ${#V_UNIT[@]}; k++)); do
+			[[ ${V_UNIT[$k]} == "$u" ]] && svc_state "$k" && break
+		done
+		det_field unit "$u"
+		[[ -n $SS ]] && det_field state "$SS"
+	done
+	sock_state "$i"
 	cta_mark
 	prim_label
 	dl_cta "$SC2" "$SS" "$PRIM"
@@ -1583,6 +1752,7 @@ build_details() { # [visible rows]
 	0 | 1) det_svc "$GI" ;;
 	2) det_timer "$GI" ;;
 	3) det_boot "$GI" ;;
+	4) det_sock "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -1592,15 +1762,15 @@ sheet_keys() {
 	case $SHEET in
 	0 | 1)
 		case $BK in
-		systemd) KK=("t|start/stop" "R|restart" "L|logs" "A|boot" "v|view" "e|override" "c|clear" "i|new" "d|remove" "M|mask" "D|deps" "T|verify" "S|scope") ;;
-		openrc) KK=("t|start/stop" "R|restart" "L|logs" "A|boot" "v|view" "e|conf.d" "c|clear" "i|new" "d|remove" "D|deps" "T|verify") ;;
-		launchd) KK=("t|start/stop" "R|restart" "L|logs" "A|boot" "v|view" "e|plist" "i|new" "d|remove" "T|verify" "S|scope") ;;
-		windows) KK=("t|start/stop" "R|restart" "A|start type" "L|events" "v|view" "e|config" "D|deps" "T|verify" "i|new" "d|remove") ;;
-		sysv) KK=("t|start/stop" "R|restart" "L|logs" "A|boot" "v|view" "e|script" "i|new" "d|remove" "D|deps" "T|verify") ;;
+		systemd) KK=("t|start/stop" "R|restart" "L|logs" "A|boot" "v|view" "e|override" "m|limits" "V|env" "H|restarts" "X|harden" "W|must run" "f|log by time" "c|clear" "i|new" "d|remove" "M|mask" "D|deps" "T|verify" "S|scope") ;;
+		openrc) KK=("t|start/stop" "R|restart" "L|logs" "A|boot" "v|view" "e|conf.d" "W|must run" "c|clear" "i|new" "d|remove" "D|deps" "T|verify") ;;
+		launchd) KK=("t|start/stop" "R|restart" "L|logs" "A|boot" "v|view" "e|plist" "W|must run" "i|new" "d|remove" "T|verify" "S|scope") ;;
+		windows) KK=("t|start/stop" "R|restart" "A|start type" "L|events" "v|view" "e|config" "F|recovery" "H|stops" "W|must run" "D|deps" "T|verify" "i|new" "d|remove") ;;
+		sysv) KK=("t|start/stop" "R|restart" "L|logs" "A|boot" "v|view" "e|script" "W|must run" "i|new" "d|remove" "D|deps" "T|verify") ;;
 		*) KK=() ;;
 		esac
 		;;
-	2) KK=("t|start/stop" "A|boot" "v|view" "L|logs") ;;
+	2 | 4) KK=("t|start/stop" "A|boot" "v|view" "L|logs" "f|log by time") ;;
 	3) KK=("v|blame") ;;
 	esac
 }
@@ -1614,6 +1784,10 @@ sheet_legend() {
 	2)
 		ST_C="  ${GR}●${R}${DI} waiting  ${R}${RE}●${R}${DI} failed  ${R}${DI}○ stopped${R}"
 		ST_P="  ● waiting  ● failed  ○ stopped"
+		;;
+	4)
+		ST_C="  ${GR}●${R}${DI} listening / in use  ${R}${RE}●${R}${DI} failed  ${R}${DI}○ stopped${R}"
+		ST_P="  ● listening / in use  ● failed  ○ stopped"
 		;;
 	*)
 		ST_C="  ${GR}●${R}${DI} under 5s  ${R}${YE}●${R}${DI} under 30s  ${R}${RE}●${R}${DI} slower${R}"
@@ -1704,7 +1878,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 	for w in "$@"; do
 		case $w in
 		"&&") SHOWN+="&& " ;;
-		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -1725,7 +1899,7 @@ draw_help() {
 		""
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
 		"${B}PgUp PgDn${R}      jump one page"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}4${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}5${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      status + actions menu"
 		"${B}/${R}              search this sheet"
 		"${B}r${R}              refresh"
@@ -1737,7 +1911,11 @@ draw_help() {
 		"               ${B}E${R} edit the full unit (systemd)"
 		"               ${B}M${R} mask ${DI}·${R} ${B}c${R} clear failed ${DI}·${R} ${B}T${R} verify the unit"
 		"               ${B}i${R} new from a template ${DI}·${R} ${B}d${R} remove your own"
+		"               ${B}m${R} limits ${DI}·${R} ${B}V${R} environment ${DI}·${R} ${B}X${R} hardening"
+		"               ${B}H${R} why it restarted ${DI}·${R} ${B}f${R} log by time"
+		"               ${B}W${R} must run ${DI}·${R} ${B}F${R} recovery (Windows)"
 		"${A}timers${R}         ${B}Enter${R} run now ${DI}·${R} ${B}t${R} start/stop ${DI}·${R} ${B}A${R} boot"
+		"${A}sockets${R}        ${B}Enter${R} status ${DI}·${R} ${B}t${R} start/stop ${DI}·${R} ${B}A${R} boot"
 		"${A}boot${R}           ${B}Enter${R} critical chain ${DI}·${R} ${B}v${R} full blame"
 		"${A}scope${R}          ${B}S${R} system ↔ user services (systemd, launchd)"
 		"${A}safety${R}         sshd is tested (sshd -t) before a restart"
@@ -1798,7 +1976,8 @@ sel_svc() { # -> GI on the services/failed sheets
 }
 
 is_ssh_unit() {
-	case ${1%.service} in ssh | sshd | openssh | openssh-server) return 0 ;; esac
+	local u=${1%.service}
+	case ${u%.socket} in ssh | sshd | openssh | openssh-server | com.openssh.sshd) return 0 ;; esac
 	return 1
 }
 
@@ -1830,6 +2009,17 @@ svc_cmd() { # verb unit [index] -> SC (array) and NR (1 = system scope, runs thr
 		[[ $SCOPE == system ]] && NR=1
 		local plist=""
 		((i >= 0)) && plist=${V_PATH[$i]}
+		if [[ $u == homebrew.mxcl.* && $SCOPE == user ]]; then
+			# brew writes and removes the plist itself: start also means at login.
+			case $v in
+			start | stop | restart) SC=(brew services "$v" "${u#homebrew.mxcl.}") ;;
+			enable | disable)
+				if [[ -n $plist ]]; then SC=(launchctl "$v" "$LDD/$u"); elif [[ $v == enable ]]; then SC=(brew services start "${u#homebrew.mxcl.}"); else return 1; fi
+				;;
+			*) return 1 ;;
+			esac
+			return 0
+		fi
 		case $v in
 		start)
 			if ((i >= 0)) && [[ ${V_SUB[$i]} == unloaded ]]; then
@@ -1922,11 +2112,17 @@ verb_done() { # verb -> VD ("started", …)
 }
 
 needs_guard() { # verb unit -> 0 when the change could cut the operator off
-	local u=${2%.service}
+	local u=${2%.service} nc=0 rc=1
+	u=${u%.socket}
 	case $1 in stop | restart | mask | disable) ;; *) return 1 ;; esac
 	if is_ssh_unit "$u" && [[ -n ${SSH_CONNECTION:-} ]]; then return 0; fi
-	case $CRITICAL in *" $u "*) return 0 ;; esac
-	return 1
+	if [[ $BK == windows ]] && ! shopt -q nocasematch; then # one name, written in different cases
+		shopt -s nocasematch
+		nc=1
+	fi
+	case $CRITICAL in *" $u "*) rc=0 ;; esac
+	((nc)) && shopt -u nocasematch
+	return "$rc"
 }
 
 guard_run() { # verb unit (open terminal) -> 0 to go ahead
@@ -1935,10 +2131,16 @@ guard_run() { # verb unit (open terminal) -> 0 to go ahead
 		if [[ -n ${SSH_CONNECTION:-} ]]; then
 			printf '  %sYou are connected over SSH (%s).%s\n' "$YE" "${SSH_CONNECTION%% *}" "$R"
 		fi
-		if command -v sshd >/dev/null 2>&1 || [[ -x /usr/sbin/sshd ]]; then
+		local sb=""
+		if [[ $BK == windows ]]; then # not the sshd that Git Bash brings: it has another config
+			sb=${SYSTEMROOT:-C:/Windows}
+			sb=${sb//\\//}/System32/OpenSSH/sshd.exe
+			[[ -x $sb ]] || sb=""
+		elif command -v sshd >/dev/null 2>&1; then
+			sb=sshd
+		elif [[ -x /usr/sbin/sshd ]]; then sb=/usr/sbin/sshd; fi
+		if [[ -n $sb ]]; then
 			printf '  %sTesting the sshd config first…%s\n' "$DI" "$R"
-			local sb=sshd
-			command -v sshd >/dev/null 2>&1 || sb=/usr/sbin/sshd
 			if ! run_read as_root "$sb" -t; then
 				printf '  %sThe sshd config test failed — not touching the service.%s\n' "$RE" "$R"
 				return 1
@@ -2001,8 +2203,12 @@ do_verb() { # verb : t / R / A / M / c on the selected service (or timer)
 		sel_gi || return
 		u=${T_UNIT[$GI]}
 		;;
+	4)
+		sel_gi || return
+		u=${K_UNIT[$GI]}
+		;;
 	*)
-		not_here "${2:-$v}" "works on services and timers"
+		not_here "${2:-$v}" "works on services, timers and sockets"
 		return
 		;;
 	esac
@@ -2070,8 +2276,12 @@ do_toggle() { # t
 		sel_gi || return
 		act=${T_ACT[$GI]}
 		;;
+	4)
+		sel_gi || return
+		act=${K_ACT[$GI]}
+		;;
 	*)
-		not_here t "start/stop works on services and timers"
+		not_here t "start/stop works on services, timers and sockets"
 		return
 		;;
 	esac
@@ -2094,8 +2304,12 @@ do_boot() { # [enable|disable] : A ; without a verb, the other state
 		sel_gi || return
 		b=${T_BOOT[$GI]}
 		;;
+	4)
+		sel_gi || return
+		b=${K_BOOT[$GI]}
+		;;
 	*)
-		not_here A "boot on/off works on services and timers"
+		not_here A "boot on/off works on services, timers and sockets"
 		return
 		;;
 	esac
@@ -2130,6 +2344,10 @@ win_start_type() { # A on Windows : auto / delayed-auto / demand / disabled
 		return
 		;;
 	esac
+	if [[ $t == disabled ]] && needs_guard disable "$n" && ! guard_run disable "$n"; then
+		term_close "cancelled"
+		return
+	fi
 	if run_shown wsc config "$n" start= "$t"; then term_close "✔ $n start type: $t" "$GR"; else term_close "✖ could not change $n" "$RE"; fi
 }
 
@@ -2170,7 +2388,7 @@ win_edit() { # e on Windows : change the SCM record with sc config
 		if ! run_shown wsc config "$n" binPath= "$vb"; then
 			bad=1
 		elif confirm_yes "  Restart $n to use the new binary path? [y/N] "; then
-			run_shown win_restart "$n" || bad=1
+			run_verb restart "$n" "$GI" || bad=1 # with the guard of a core service
 		fi
 	fi
 	if ((bad)); then term_close "✖ $n: a change failed — see the output" "$RE"; else term_close "✔ $n changed" "$GR"; fi
@@ -2225,24 +2443,26 @@ svc_logfile() { # name : its own log file in the viewer, else the system log's l
 	PAGE_END=1 page sysv_log "$1"
 }
 
+log_unit() { # -> LU, whose log the selection means: for a timer or socket, what it starts
+	LU=""
+	((SHEET != 3)) && sel_gi || return 1
+	case $SHEET in
+	0 | 1) LU=${V_UNIT[$GI]} ;;
+	2) LU=${T_TRIG[$GI]%% *} ;;
+	4) LU=${K_RUNS[$GI]%% *} LU=${LU:-${K_UNIT[$GI]}} ;;
+	esac
+	[[ -n $LU ]]
+}
+
 do_logs() { # L : the selection's whole log, opened at its newest lines
 	need_bk || return
 	action_busy && return
-	local u="" f
-	case $SHEET in
-	0 | 1)
-		sel_svc || return
-		u=${V_UNIT[$GI]}
-		;;
-	2)
-		sel_gi || return
-		u=${T_TRIG[$GI]%% *}
-		;;
-	*)
-		not_here L "logs work on services and timers"
+	local u
+	log_unit || {
+		not_here L "logs work on services, timers and sockets"
 		return
-		;;
-	esac
+	}
+	u=$LU
 	case $BK in
 	systemd)
 		term_open "Logs — ${u%.service}"
@@ -2268,19 +2488,21 @@ do_logs() { # L : the selection's whole log, opened at its newest lines
 	esac
 }
 
-win_events() { # name display : Service Control Manager events that mention it
-	local line blk="" hit=0
+WIN_STOPS=" and (EventID=7000 or EventID=7009 or EventID=7022 or EventID=7023 or EventID=7024 or EventID=7031 or EventID=7032 or EventID=7034)"
+win_events() { # name display [more of the query] : Service Control Manager events that mention it
+	local line blk="" hit=0 any=0
 	while IFS= read -r line; do
 		line=${line%$'\r'}
 		if [[ $line == Event\[* ]]; then
-			((hit)) && printf '%s\n' "$blk"
+			((hit)) && any=1 && printf '%s\n' "$blk"
 			blk=$line hit=0
 			continue
 		fi
 		blk+=$'\n'"$line"
 		[[ $line == *"$1"* || (-n $2 && $line == *"$2"*) ]] && hit=1
-	done < <(wcmd wevtutil.exe qe System "/q:*[System[Provider[@Name='Service Control Manager']]]" /c:4000 /rd:true /f:text 2>&1)
-	((hit)) && printf '%s\n' "$blk"
+	done < <(wcmd wevtutil.exe qe System "/q:*[System[Provider[@Name='Service Control Manager']${3:-}]]" /c:4000 /rd:true /f:text 2>&1)
+	((hit)) && any=1 && printf '%s\n' "$blk"
+	((any)) || printf '  nothing about %s in the system event log.\n' "$1"
 	return 0
 }
 
@@ -2311,6 +2533,10 @@ do_view() { # v
 		systemd) page sd cat "$u" ;;
 		launchd) page cat "${T_DESC[$GI]}" ;;
 		esac
+		return
+		;;
+	4)
+		sel_gi && page sd cat "${K_UNIT[$GI]}"
 		return
 		;;
 	esac
@@ -2503,6 +2729,7 @@ do_edit() { # e : an override that survives package updates
 			term_close "✖ override not saved" "$RE"
 			return
 		fi
+		printf '\n  %ssystemctl edit already ran daemon-reload.%s\n' "$DI" "$R"
 		restart_after "$u"
 		;;
 	openrc)
@@ -2587,12 +2814,28 @@ do_edit() { # e : an override that survives package updates
 	esac
 }
 
+up_after() { # unit seconds -> UP_SUB ; 1 = since its restart it failed, or systemd had to start it again
+	local i s n
+	# The count may be above 0 here: systemd keeps it when the restart came between a crash and its own.
+	n=$(sd show -p NRestarts -- "$1" 2>/dev/null)
+	for ((i = 0; i < $2; i++)); do
+		sleep 1
+		s=$'\n'$(sd show -p ActiveState -p SubState -p NRestarts -- "$1" 2>/dev/null)$'\n'
+		UP_SUB=${s##*$'\n'SubState=} UP_SUB=${UP_SUB%%$'\n'*}
+		[[ $UP_SUB != auto-restart && $s != *$'\n'ActiveState=failed$'\n'* ]] || return 1
+		[[ -z $n || $s == *$'\n'"$n"$'\n'* ]] || return 1
+	done
+}
 restart_after() { # unit (open terminal) : offer the restart that applies a change
 	local a u=$1
-	[[ $BK == systemd ]] && printf '\n  %ssystemctl edit already ran daemon-reload.%s\n' "$DI" "$R"
 	ask a "  Restart ${u%.service} to apply it? [y/N] "
 	if [[ $a == [yY]* ]]; then
 		if run_verb restart "$u" -1; then
+			if [[ $BK == systemd && -z $GATE ]] && ! up_after "$u" 2; then
+				show_status "$u"
+				term_close "✖ saved, but ${u%.service} does not stay up: see its log (L)" "$RE"
+				return
+			fi
 			show_status "$u"
 			term_close "✔ ${u%.service} saved and restarted" "$GR"
 		else
@@ -2634,6 +2877,7 @@ do_edit_full() { # E : systemctl edit --full (systemd only)
 		term_close "✖ not saved" "$RE"
 		return
 	}
+	printf '\n  %ssystemctl edit already ran daemon-reload.%s\n' "$DI" "$R"
 	restart_after "$u"
 }
 
@@ -2649,7 +2893,7 @@ do_scope() { # S : system <-> user scope
 	if [[ $SCOPE == system ]]; then SCOPE=user; else SCOPE=system; fi
 	SEL=0
 	OFF=0
-	SEL_MEM=(0 0 0 0)
+	SEL_MEM=(0 0 0 0 0)
 	start_scan "scope: $SCOPE services"
 }
 
@@ -2763,6 +3007,1002 @@ do_timer_now() { # Enter on a timer : run its service now
 do_chain() { # Enter on the boot sheet
 	sel_gi || return
 	page sda critical-chain --no-pager "${A_UNIT[$GI]}"
+}
+
+# --- What a service may use, what it gets, why it restarts (systemd) ----------------
+# Drop-ins of this tool have names of their own, so `systemctl edit` (override.conf,
+# read after them) always has the last word and ours can be taken away again.
+need_sd() { # key what : 0 on a systemd service row (-> GI, u); else a toast
+	need_bk || return 1
+	action_busy && return 1
+	sel_svc || {
+		not_here "$1" "$2 works on services"
+		return 1
+	}
+	u=${V_UNIT[$GI]}
+	if [[ $BK != systemd ]]; then
+		toast "$2: systemd only" "$YE"
+		return 1
+	elif [[ ${V_KIND[$GI]} == tpl ]]; then
+		toast "$u is a template: pick one of its instances" "$YE"
+		return 1
+	fi
+}
+
+jc_set() { # -> JC, journalctl for this scope, as root when that shows more
+	JC=(jctl)
+	[[ $SCOPE == system && -n $SUDO ]] && JC=(as_root journalctl)
+	return 0
+}
+jc_open() { # asks for the password here, where it can be typed
+	jc_set
+	[[ ${JC[0]} != as_root ]] || as_root journalctl -n 0 -q >/dev/null || {
+		printf '  %snot opened, it needs root%s\n' "$YE" "$R"
+		return 1
+	}
+}
+
+drop_file() { # unit name -> DF, and WF_DIR for the copies of that unit's files
+	local d=/etc/systemd/system
+	[[ $SCOPE == user ]] && d=$HOME/.config/systemd/user
+	DF=$d/$1.d/50-toolbox-$2.conf
+	WF_DIR=$SVC_BACKUPS/$1
+}
+drop_may() { # 1 = root must not write there (said)
+	if [[ $SCOPE == user ]] || wf_may "$DF"; then return 0; fi
+	toast "$WF_WHY" "$RE"
+	return 1
+}
+drop_show() { # old new-file : what changes
+	printf '  %s%s%s\n' "$B" "$DF" "$R"
+	bg_dir && printf '%s' "$1" >"$BG_DIR/drop.old" && wf_diff "$BG_DIR/drop.old" "$2"
+}
+drop_put() { # new-file old-text : write DF, unless somebody else did since it was read
+	wf_get "$DF" || return 1
+	if [[ $WF_OLD != "$2" ]]; then
+		printf '  %s✖ %s changed meanwhile: nothing was written%s\n' "$RE" "$DF" "$R"
+		return 1
+	fi
+	[[ $SCOPE != user || -d ${DF%/*} ]] || run_shown mkdir -p "${DF%/*}" || return 1
+	wf_put "$1" "$DF"
+}
+drop_rm() { { [[ -n $GATE ]] || wf_save "$DF"; } && wf_rm "$DF"; }
+sd_reload() {
+	if [[ $SCOPE == system ]]; then run_shown as_root systemctl daemon-reload; else run_shown sd daemon-reload; fi
+}
+
+# Resource limits (m) ------------------------------------------------------------
+size_kb() { # 512M | 2G | 1048576 -> SKB, "" for a share or no limit
+	local n=${1%[KMGT]}
+	SKB=""
+	[[ $n =~ ^[0-9]{1,12}$ ]] || return 0
+	n=$((10#$n))
+	case $1 in *K) SKB=$n ;; *M) SKB=$((n * 1024)) ;; *G) SKB=$((n * 1048576)) ;; *T) SKB=$((n * 1073741824)) ;; *) SKB=$((n / 1024)) ;; esac
+}
+lim_read() { # unit -> LM_* : what is in force and in use
+	local l k v t0="" t1=""
+	LM_MAX="" LM_HIGH="" LM_CPU="" LM_TMAX="" LM_NF="" LM_NFS="" LM_MEM="" LM_PEAK="" LM_TASKS="" LM_PID="" LM_USE="" LM_FD=""
+	while IFS= read -r l; do
+		k=${l%%=*} v=${l#*=}
+		[[ $v == infinity || $v == 18446744073709551615 || $v == "[not set]" ]] && v=""
+		case $k in
+		MemoryMax) LM_MAX=$v ;;
+		MemoryHigh) LM_HIGH=$v ;;
+		CPUQuotaPerSecUSec) LM_CPU=$v ;;
+		TasksMax) LM_TMAX=$v ;;
+		LimitNOFILE) LM_NF=$v ;;
+		LimitNOFILESoft) LM_NFS=$v ;;
+		MemoryCurrent) LM_MEM=$v ;;
+		MemoryPeak) LM_PEAK=$v ;;
+		TasksCurrent) LM_TASKS=$v ;;
+		CPUUsageNSec) t0=$v ;;
+		MainPID) LM_PID=${v#0} ;;
+		esac
+	done < <(sd show -p MemoryMax,MemoryHigh,CPUQuotaPerSecUSec,TasksMax,LimitNOFILE,LimitNOFILESoft,MemoryCurrent,MemoryPeak,TasksCurrent,CPUUsageNSec,MainPID -- "$1" 2>/dev/null)
+	if [[ -n $LM_CPU ]]; then # "500ms" of each second
+		dur_ms "$LM_CPU"
+		LM_CPU=$((DM / 10))%
+	fi
+	[[ -n $LM_PID && -z ${2:-} ]] || return 0
+	if [[ $t0 =~ ^[0-9]{1,18}$ ]]; then
+		sleep 1
+		t1=$(sd show -p CPUUsageNSec -- "$1" 2>/dev/null)
+		t1=${t1#*=}
+		[[ $t1 =~ ^[0-9]{1,18}$ ]] && LM_USE=$(((t1 - t0) / 10000000))%
+	fi
+	LM_FD=$(r_root "/proc/$LM_PID/fd" ls "/proc/$LM_PID/fd" 2>/dev/null | wc -l)
+	LM_FD=${LM_FD//[!0-9]/}
+	[[ $LM_FD != 0 ]] || LM_FD=""
+}
+lim_size() { # bytes -> LS
+	LS=none
+	[[ $1 =~ ^[0-9]{1,18}$ ]] || return 0
+	kb_human $(($1 / 1024))
+	LS=$KBH
+}
+lim_check() {
+	local k hi=""
+	for k in l_max l_high; do
+		[[ -z ${!k} || ${!k} =~ ^([1-9][0-9]{0,11}[KMGT]?|[1-9][0-9]?%|100%|infinity)$ ]] || {
+			form_bad "$k" "a size such as 512M or 2G, a share such as 40%, or infinity"
+			return 1
+		}
+		size_kb "${!k}"
+		if [[ -n $SKB ]] && ((SKB < 1024)); then
+			form_bad "$k" "less than 1M stops every service: did you mean ${!k}M?"
+			return 1
+		fi
+		[[ $k == l_max ]] && hi=$SKB
+	done
+	if [[ -n $hi && -n $SKB ]] && ((SKB > hi)); then
+		form_bad l_high "it must be below the hard limit ($l_max)"
+		return 1
+	fi
+	[[ -z $l_cpu || $l_cpu =~ ^[1-9][0-9]{0,5}%$ ]] || {
+		form_bad l_cpu "a share such as 50% (200% = two whole CPUs)"
+		return 1
+	}
+	[[ -z $l_tasks || $l_tasks =~ ^([1-9][0-9]{0,8}|[1-9][0-9]?%|infinity)$ ]] || {
+		form_bad l_tasks "a number, a share such as 10%, or infinity"
+		return 1
+	}
+	[[ -z $l_files || $l_files =~ ^([1-9][0-9]{0,8}(:[1-9][0-9]{0,8})?|infinity)$ ]] || {
+		form_bad l_files "a number, or soft:hard such as 1024:65536"
+		return 1
+	}
+	if [[ $l_files == *:* ]] && ((${l_files%:*} > ${l_files#*:})); then
+		form_bad l_files "the first number (soft) must not be above the second (hard)"
+		return 1
+	fi
+	return 0
+}
+lim_text() { # the drop-in ; nothing at all when every field is empty
+	[[ -n $l_max$l_high$l_cpu$l_tasks$l_files ]] || return 0
+	printf '# Resource limits set with the toolbox (services tool, key m).\n[Service]\n'
+	[[ -z $l_max ]] || printf 'MemoryMax=%s\n' "$l_max"
+	[[ -z $l_high ]] || printf 'MemoryHigh=%s\n' "$l_high"
+	[[ -z $l_cpu ]] || printf 'CPUQuota=%s\n' "$l_cpu"
+	[[ -z $l_tasks ]] || printf 'TasksMax=%s\n' "$l_tasks"
+	[[ -z $l_files ]] || printf 'LimitNOFILE=%s\n' "$l_files"
+}
+do_limits() { # m
+	local u l old l_max="" l_high="" l_cpu="" l_tasks="" l_files="" of="" n f run=0
+	need_sd m "resource limits" && writes_ok || return
+	drop_file "$u" limits
+	drop_may || return
+	[[ ${V_ACT[$GI]} == active ]] && run=1
+	term_open "Resource limits — ${u%.service}"
+	if ! wf_get "$DF"; then
+		term_close "nothing changed" "$RE"
+		return
+	fi
+	old=$WF_OLD
+	while IFS= read -r l; do
+		case $l in
+		MemoryMax=*) l_max=${l#*=} ;;
+		MemoryHigh=*) l_high=${l#*=} ;;
+		CPUQuota=*) l_cpu=${l#*=} ;;
+		TasksMax=*) l_tasks=${l#*=} ;;
+		LimitNOFILE=*) l_files=${l#*=} of=$l_files ;;
+		esac
+	done <<<"$old"
+	lim_read "$u"
+	form_new
+	lim_size "$LM_MEM"
+	n=$LS
+	lim_size "$LM_PEAK"
+	[[ -z $LM_PEAK ]] || n+=" (at most $LS since it started)"
+	((run)) || n="not running"
+	lim_size "$LM_MAX"
+	f=$LS
+	lim_size "$LM_HIGH"
+	form_note "memory: $n · hard limit now $f, soft $LS"
+	form_note "CPU: ${LM_USE:-not measured} of one CPU · limit now ${LM_CPU:-none}"
+	form_note "tasks: ${LM_TASKS:--} · limit now ${LM_TMAX:-none}"
+	form_note "open files: ${LM_FD:--} in the main process · limit now ${LM_NFS:-none}, which it may raise to ${LM_NF:-none}"
+	form_note "An empty field is not set here: the unit's own value or the system default counts."
+	form_add l_max "memory, hard" text "$l_max" "512M, 2G or 40% — above it the service is killed"
+	form_add l_high "memory, soft" text "$l_high" "above it the service is slowed down"
+	form_add l_cpu "CPU" text "$l_cpu" "50% = half of one CPU, 200% = two CPUs"
+	form_add l_tasks "tasks" text "$l_tasks" "processes and threads together"
+	form_add l_files "open files" text "$l_files" "a number, or soft:hard"
+	form_run Continue lim_check || {
+		term_close "limits unchanged"
+		return
+	}
+	if ! wf_new < <(lim_text); then
+		term_close "nothing changed" "$RE"
+		return
+	fi
+	if [[ $(<"$TMPF") == "${old%$'\n'}" ]]; then
+		rm -f -- "$TMPF"
+		term_close "limits unchanged"
+		return
+	fi
+	drop_show "$old" "$TMPF"
+	size_kb "$l_max"
+	if [[ -n $SKB && $LM_MEM =~ ^[0-9]{1,18}$ ]] && ((SKB < LM_MEM / 1024)); then
+		lim_size "$LM_MEM"
+		printf '  %sIt uses %s now, more than the hard limit %s: the kernel may kill it at once.%s\n\n' "$YE" "$LS" "$l_max" "$R"
+	fi
+	if [[ $l_tasks =~ ^[0-9]+$ && $LM_TASKS =~ ^[0-9]+$ ]] && ((l_tasks < LM_TASKS)); then
+		printf '  %sIt has %s tasks now, more than %s: it cannot start new ones.%s\n\n' "$YE" "$LM_TASKS" "$l_tasks" "$R"
+	fi
+	n="Write it?"
+	[[ -s $TMPF ]] || n="Every field is empty. Remove the file?"
+	if ! confirm_yes "  $n [y/N] "; then
+		rm -f -- "$TMPF"
+		term_close "limits unchanged"
+		return
+	fi
+	if [[ -s $TMPF ]]; then drop_put "$TMPF" "$old"; else drop_rm; fi
+	n=$?
+	rm -f -- "$TMPF"
+	if ((n)); then
+		term_close "✖ nothing was written" "$RE"
+		return
+	elif ! sd_reload; then
+		term_close "✖ written, but systemd did not read it again" "$RE"
+		return
+	fi
+	if [[ -n $GATE ]]; then
+		term_close
+		return
+	fi
+	lim_read "$u" quick
+	lim_won "$l_max" "$LM_MAX" MemoryMax
+	lim_won "$l_high" "$LM_HIGH" MemoryHigh
+	[[ -z $l_cpu || $l_cpu == "$LM_CPU" ]] || lim_lost CPUQuota "${LM_CPU:-none}"
+	[[ ! $l_tasks =~ ^[0-9]+$ || $l_tasks == "$LM_TMAX" ]] || lim_lost TasksMax "${LM_TMAX:-none}"
+	[[ -z $l_files || $l_files == infinity || ${l_files#*:} == "$LM_NF" ]] || lim_lost LimitNOFILE "${LM_NF:-none}"
+	if ((!run)); then
+		term_close "✔ limits saved: they count from the next start" "$GR"
+	elif [[ $of == "$l_files" ]]; then
+		printf '  Memory, CPU and tasks are limited from now on: no restart is needed.\n'
+		show_status "$u"
+		term_close "✔ limits of ${u%.service} are in force" "$GR"
+	else
+		printf '  Memory, CPU and tasks are limited from now on; the open files only after a restart.\n'
+		restart_after "$u"
+	fi
+}
+lim_won() { # wanted in-force name : compared when both are sizes
+	size_kb "$1"
+	[[ -z $SKB || ($2 =~ ^[0-9]{1,18}$ && $SKB == $(($2 / 1024))) ]] && return 0
+	lim_size "$2"
+	lim_lost "$3" "$LS"
+}
+lim_lost() { # name in-force
+	printf '  %s%s is %s, not what you asked for: a later drop-in sets it too (v shows them all).%s\n' "$YE" "$1" "$2" "$R"
+}
+
+# Why it restarted (H) --------------------------------------------------------------
+# stdin: what systemd itself logged about one unit (short-iso) -> newest first
+# "time  what  why". A failure waits for the next line, which tells what came of it.
+# The start of a unit without a "Scheduled restart job" before it was asked for.
+RST_AWK='
+function put(what, why) { ev[++n] = sprintf("%s  %-22s %s", ts, what, why) }
+function flush(   now) { # a failure or an end that nothing followed, at its own time
+	if (why != "" && (bad || ended)) { now = ts; ts = at_end; put(bad ? "failed" : "ended", why); ts = now }
+	why = ""; bad = ended = 0
+}
+function secs(t) { return substr(t, 12, 2) * 3600 + substr(t, 15, 2) * 60 + substr(t, 18, 2) }
+/^-- Boot / { flush(); auto = stopt = 0; boot = 1; next }
+!/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ { next }
+{
+	gsub(/[[:cntrl:]]/, "?")
+	ts = substr($1, 1, 10) " " substr($1, 12, 8)
+	m = $0
+	sub(/^[^ ]+ [^ ]+ [^ ]+: /, "", m)
+}
+m ~ /killed by the OOM killer/ { oom = 1; next }
+m ~ /: Watchdog timeout/ { dog = 1; next }
+m ~ / timed out\. / { slow = 1; next }
+m ~ /: Sent signal SIG[A-Z0-9]+ to / { s = m; sub(/.*Sent signal /, "", s); sub(/ .*/, "", s); hand = s; next }
+m ~ /(Main|Control) process exited, code=/ {
+	c = m; sub(/.*code=/, "", c); sub(/,.*/, "", c)
+	s = m; sub(/.*status=/, "", s)
+	k = s; sub(/\/.*/, "", k); sub(/^[^\/]*\/?/, "", s)
+	if (c == "exited") why = k == 0 ? "by itself, without an error" : "exit code " k (s == "" || s == "n/a" ? "" : " (" s ")")
+	else why = (c == "dumped" ? "crashed with SIG" : "killed by SIG") s (c == "dumped" ? ", core dumped" : "")
+	if (m ~ /Control process/) why = "a command around the main one: " why
+	next
+}
+m ~ /: Deactivated successfully|: Succeeded/ {
+	if (why == "") why = "by itself, without an error"
+	ended = !stopt; at_end = ts
+	next
+}
+m ~ /: Failed with result / {
+	r = m; sub(/.*Failed with result ./, "", r); sub(/[^a-z-]*$/, "", r)
+	if (gave) { gave = 0; next }
+	if (oom || r == "oom-kill") why = "out of memory: the kernel killed it"
+	else if (dog || r == "watchdog") why = "it stopped answering (watchdog)"
+	else if (slow || r == "timeout") why = "it took too long to start or stop"
+	else if (hand != "") why = "killed with systemctl kill (" hand ")"
+	else if (why == "") why = r
+	oom = dog = slow = 0; hand = ""; bad = 1; at_end = ts
+	next
+}
+m ~ /: Scheduled restart job/ {
+	c = m; sub(/.*counter is at /, "", c); sub(/[^0-9].*/, "", c)
+	if (why == "") why = "no reason in the journal"
+	put("restarted by systemd", why (c == "" ? "" : "   (no. " c " in a row)"))
+	cnt[why]++; total++; auto = 1; why = ""; bad = ended = 0; oom = dog = slow = 0; hand = ""
+	next
+}
+m ~ /: Start request repeated too quickly/ { why = ""; bad = ended = 0; auto = 0; gave = 1; put("gave up", "too many restarts in a short time"); next }
+m ~ /^Starting / { flush(); next }
+m ~ /^Stopping / { flush(); stopt = 1; next }
+m ~ /^Stopped / {
+	if (auto) next
+	if (stopt) { at = secs($1); day = substr($1, 1, 10); put("stopped", "asked for"); stopt = 0; was = n }
+	why = ""; bad = ended = 0
+	next
+}
+m ~ /^(Started|Finished) / {
+	if (auto) { auto = 0; next }
+	if (m ~ /^Finished/) { why = ""; ended = 0 }
+	flush()
+	if (was && was == n && day == substr($1, 1, 10) && secs($1) - at <= 5) { n--; put("restarted", "asked for") }
+	else put(m ~ /^Finished/ ? "ran to its end" : "started", boot ? "when the system started" : "asked for, or needed by another unit")
+	boot = was = 0
+	next
+}
+m ~ /^Failed to start / { auto = 0; next }
+END {
+	flush()
+	if (!n) { print "The journal has no start, stop or restart of this service."; exit }
+	if (total) {
+		printf "%d restart%s by systemd:", total, total == 1 ? "" : "s"
+		for (k in cnt) printf "  %d x %s", cnt[k], k
+		print ""
+	} else print "systemd never had to restart it in this part of the journal."
+	print ""
+	for (i = n; i > 0 && i > n - max; i--) print ev[i]
+	if (n > max) printf "\n(the newest %d of %d)\n", max, n
+}'
+svc_restarts() { # unit ; JC is set
+	local -a own=(_PID=1) # what systemd says, not what the service prints
+	[[ $SCOPE == user ]] && own=(-t systemd)
+	"${JC[@]}" -u "$1" "${own[@]}" -n 5000 -o short-iso --no-pager 2>/dev/null | LC_ALL=C awk -v max=100 "$RST_AWK"
+}
+do_restarts() { # H
+	local u
+	if [[ $BK == windows ]] && sel_svc; then
+		action_busy && return
+		u=${V_UNIT[$GI]}
+		term_open "Stops and restarts — $u"
+		page win_events "$u" "${V_DESC[$GI]}" "$WIN_STOPS"
+		term_close
+		return
+	fi
+	need_sd H "restart history" || return
+	term_open "Stops and restarts — ${u%.service}"
+	jc_open && page svc_restarts "$u"
+	term_close
+}
+
+# The log of one boot, since a time, by priority (f) ----------------------------------
+logq_check() {
+	[[ -z $q_boot || $q_boot =~ ^-?[0-9]{1,4}$ ]] || {
+		form_bad q_boot "a number: 0 is this start, -1 the one before"
+		return 1
+	}
+	[[ -z $q_since || $(journalctl --since="$q_since" -n 0 -q 2>&1) != *"arse timestamp"* ]] || {
+		form_bad q_since "not a time: try 1 hour ago, yesterday or 2027-01-31 14:00"
+		return 1
+	}
+}
+do_log_query() { # f
+	local u q_boot="" q_since="" q_prio=""
+	local -a a=()
+	need_bk || return
+	action_busy && return
+	log_unit || {
+		not_here f "logs work on services, timers and sockets"
+		return
+	}
+	[[ $BK == systemd ]] || {
+		toast "only the systemd journal can be asked this way — L shows the log" "$YE"
+		return
+	}
+	u=$LU
+	term_open "Log by time — ${u%.service}"
+	form_new
+	form_add q_boot "system start" text "" "0 = this one, -1 = the one before; empty = all"
+	form_add q_since since text "" "1 hour ago, yesterday, 2027-01-31 14:00; empty = all"
+	form_add q_prio "how bad" pick all "" "all|err|warning|notice|info"
+	form_note "err and warning also show what is worse."
+	form_run Show logq_check || {
+		term_close
+		return
+	}
+	jc_open || {
+		term_close
+		return
+	}
+	if [[ -n $q_boot ]]; then
+		if ! "${JC[@]}" --boot="$q_boot" -n 0 -q >/dev/null 2>&1; then
+			printf '  %sThe journal has no start %s. It has:%s\n\n' "$YE" "$q_boot" "$R"
+			"${JC[@]}" --list-boots --no-pager 2>/dev/null | tail -n 10 | sed 's/^/  /'
+			printf '\n  Without the folder /var/log/journal (or Storage=persistent in journald.conf)\n  the journal is lost at every start.\n'
+			term_close
+			return
+		fi
+		a+=("--boot=$q_boot")
+	fi
+	[[ $q_prio == all ]] || a+=(-p "$q_prio")
+	if [[ -n $q_since ]]; then # --since cannot be combined with the viewer's cursors
+		PAGE_END=1 page "${JC[@]}" -u "$u" ${a[@]+"${a[@]}"} --since="$q_since" -o short-iso --no-pager
+	elif [[ -z $("${JC[@]}" -u "$u" ${a[@]+"${a[@]}"} -n 1 -q --no-pager 2>/dev/null) ]]; then
+		printf '  nothing in the journal matches.\n'
+	else
+		PB_FOLLOW=("${JC[@]}" -u "$u" ${a[@]+"${a[@]}"} -n 50 -f --no-pager)
+		page_journal "${JC[@]}" --no-pager -q -o short-iso -u "$u" ${a[@]+"${a[@]}"}
+	fi
+	term_close
+}
+
+# Environment (V) --------------------------------------------------------------------
+env_mask() { # name value -> EM, *** when the name or the value looks like a secret
+	local LC_ALL=C
+	EM='***'
+	act_mask "$1=x" # the toolbox's own rule (lib/tui.sh), asked about the name alone
+	case $ACT_AM$1 in *'***'* | *[Kk][Ee][Yy]* | *[Ss][Aa][Ll][Tt]* | *[Dd][Ss][Nn]*) return 0 ;; esac
+	# A long random word: letters and digits, no path and no host name.
+	if [[ $2 =~ ^[A-Za-z0-9+/=_-]{20,}$ && $2 == *[0-9]* && $2 == *[A-Za-z]* && $2 != /* || $2 == eyJ*.* ]]; then return 0; fi
+	act_mask "$1=$2"
+	EM=${ACT_AM#"$1="}
+}
+# A property of systemctl show: words in shell quotes -> one NAME=value per line.
+ENV_AWK='{
+	s = s (NR > 1 ? "\n" : "") $0
+}
+END {
+	n = length(s); q = ""; w = ""; on = 0
+	for (i = 1; i <= n; i++) {
+		c = substr(s, i, 1)
+		if (c == "\\" && q != "\047") { i++; c = substr(s, i, 1); w = w (c == "n" ? "\\n" : c); on = 1; continue }
+		if (q != "") { if (c == q) q = ""; else w = w c; continue }
+		if (c == "$" && !on && substr(s, i + 1, 1) == "\047") continue
+		if (c == "\"" || c == "\047") { q = c; on = 1; continue }
+		if (c == " " || c == "\n") { if (on) print w; w = ""; on = 0; continue }
+		w = w c; on = 1
+	}
+	if (on && q == "") print w
+}'
+env_lines() { # stdin: an env file -> EF_N EF_V (names, values), EF_BAD (lines systemd leaves out)
+	local l n v k=0
+	EF_N=() EF_V=() EF_BAD=""
+	while IFS= read -r l || [[ -n $l ]]; do
+		k=$((k + 1))
+		l=${l#"${l%%[![:space:]]*}"}
+		l=${l%$'\r'}
+		case $l in "" | \#* | \;*) continue ;; esac
+		n=${l%%=*} v=${l#*=}
+		n=${n%"${n##*[![:space:]]}"}
+		if [[ $l != *=* || ! $n =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+			EF_BAD+="${EF_BAD:+, }$k"
+			continue
+		fi
+		v=${v#"${v%%[![:space:]]*}"}
+		v=${v%"${v##*[![:space:]]}"}
+		case $v in \"*\" | \'*\') v=${v:1:${#v}-2} ;; esac
+		EF_N+=("$n") EF_V+=("$v")
+	done
+}
+env_read() { # unit -> EV_UNIT (lines), EV_FILE (paths), EV_OPT (1 = may be missing), EV_PID
+	local l
+	EV_UNIT="" EV_FILE=() EV_OPT=() EV_PID=""
+	while IFS= read -r l; do
+		case $l in
+		EnvironmentFiles=?*)
+			l=${l#*=}
+			EV_FILE+=("${l% (ignore_errors=*}")
+			if [[ $l == *"ignore_errors=yes)" ]]; then EV_OPT+=(1); else EV_OPT+=(0); fi
+			;;
+		MainPID=*) EV_PID=${l#MainPID=} EV_PID=${EV_PID#0} ;;
+		esac
+	done < <(sd show -p EnvironmentFiles -p MainPID -- "$1" 2>/dev/null)
+	EV_UNIT=$(sd show -p Environment -- "$1" 2>/dev/null)
+	EV_UNIT=$(awk "$ENV_AWK" <<<"${EV_UNIT#Environment=}")
+}
+env_text() { # unit ; env_read was called
+	local l n v i k note live="" odd=""
+	local -a pn=() pv=()
+	printf '*** stands for a value that looks like a secret.\n'
+	if [[ -n $EV_PID ]]; then
+		printf '\n# What the running process got when it started (pid %s)\n' "$EV_PID"
+		while IFS= read -r -d '' l; do
+			# nginx, sshd and others write their title over this block: then it says nothing.
+			[[ $l == *=* && ${l%%=*} =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] || {
+				odd=1
+				break
+			}
+			pn+=("${l%%=*}") pv+=("${l#*=}")
+			env_mask "${l%%=*}" "${l#*=}"
+			printf '  %s=%s\n' "${l%%=*}" "$EM"
+			live=1
+		done < <(r_root "/proc/$EV_PID/environ" cat "/proc/$EV_PID/environ" 2>/dev/null)
+		if [[ -n $odd ]]; then
+			printf '  (the process has overwritten it)\n'
+			live=""
+		elif [[ -z $live ]]; then printf '  (cannot be read)\n'; fi
+	else printf '\n# It is not running: this is what the next start would give it.\n'; fi
+	printf '\n# Set in the unit (Environment=)\n'
+	[[ -n $EV_UNIT ]] || printf '  (nothing)\n'
+	while IFS= read -r l; do
+		[[ $l == *=* ]] || continue
+		env_mask "${l%%=*}" "${l#*=}"
+		printf '  %s=%s\n' "${l%%=*}" "$EM"
+	done <<<"$EV_UNIT"
+	for ((i = 0; i < ${#EV_FILE[@]}; i++)); do
+		printf '\n# From the file %s\n' "${EV_FILE[i]}"
+		if [[ ${EV_FILE[i]} == *[*?[]* ]]; then
+			printf '  (a pattern: several files)\n'
+			continue
+		elif ! wf_there "${EV_FILE[i]}"; then
+			if ((EV_OPT[i])); then printf '  (not there; the unit allows that)\n'; else printf '  (NOT THERE: the service cannot start)\n'; fi
+			continue
+		fi
+		env_lines < <(r_root "${EV_FILE[i]}" cat -- "${EV_FILE[i]}" 2>/dev/null)
+		((${#EF_N[@]})) || printf '  (no variable in it)\n'
+		for ((k = 0; k < ${#EF_N[@]}; k++)); do
+			n=${EF_N[k]} v=${EF_V[k]} note=""
+			if [[ -n $live && $v != *\\* ]]; then
+				note="   <- not in the running process: it needs a restart"
+				for ((l = 0; l < ${#pn[@]}; l++)); do
+					[[ ${pn[l]} == "$n" ]] || continue
+					note=""
+					[[ ${pv[l]} == "$v" ]] || note="   <- the running process has another value"
+				done
+			fi
+			env_mask "$n" "$v"
+			printf '  %s=%s%s\n' "$n" "$EM" "$note"
+		done
+		[[ -z $EF_BAD ]] || printf '  (systemd does not understand line %s)\n' "$EF_BAD"
+	done
+}
+env_names() { # old-text new-text : what changes, by name only
+	local i k s
+	local -a on=() ov=()
+	env_lines <<<"$1"
+	on=(${EF_N[@]+"${EF_N[@]}"}) ov=(${EF_V[@]+"${EF_V[@]}"})
+	env_lines <<<"$2"
+	printf '\n'
+	for ((i = 0; i < ${#EF_N[@]}; i++)); do
+		s="+ ${EF_N[i]} (new)"
+		for ((k = 0; k < ${#on[@]}; k++)); do
+			[[ ${on[k]} == "${EF_N[i]}" ]] || continue
+			s=""
+			[[ ${ov[k]} == "${EF_V[i]}" ]] || s="~ ${EF_N[i]} (another value)"
+		done
+		[[ -z $s ]] || printf '  %s%s%s\n' "$GR" "$s" "$R"
+	done
+	for ((k = 0; k < ${#on[@]}; k++)); do
+		s=1
+		for ((i = 0; i < ${#EF_N[@]}; i++)); do [[ ${EF_N[i]} == "${on[k]}" ]] && s=""; done
+		[[ -z $s ]] || printf '  %s- %s (gone)%s\n' "$RE" "${on[k]}" "$R"
+	done
+	[[ -z $EF_BAD ]] || printf '  %ssystemd does not understand line %s and leaves it out%s\n' "$YE" "$EF_BAD" "$R"
+	printf '\n'
+}
+do_env() { # V
+	local u f="" i a
+	local -a e=()
+	need_sd V environment || return
+	term_open "Environment — ${u%.service}"
+	env_read "$u"
+	page env_text "$u"
+	for ((i = 0; i < ${#EV_FILE[@]}; i++)); do
+		[[ ${EV_FILE[i]} != *[*?[]* ]] && wf_there "${EV_FILE[i]}" && e+=("${EV_FILE[i]}")
+	done
+	if ((${#e[@]} == 0)); then
+		term_close "" ""
+		return
+	fi
+	printf '\n'
+	for ((i = 0; i < ${#e[@]}; i++)); do
+		ctl_clean a "${e[i]}"
+		printf '  %s  %s\n' "$((i + 1))" "$a"
+	done
+	printf '\n'
+	ask a "  A number edits that file, Enter goes back: "
+	[[ $a =~ ^[1-9][0-9]?$ ]] && ((a <= ${#e[@]})) && f=${e[a - 1]}
+	if [[ -n $f ]] && writes_ok; then env_edit "$u" "$f"; else
+		TERM_NOWAIT=1
+		term_close "" ""
+	fi
+}
+env_edit() { # unit file (open terminal) : in a copy, with a backup, the mode kept
+	local u=$1 f=$2 t old new
+	if [[ -n $GATE ]]; then
+		gate "edit $f"
+		term_close
+		return
+	fi
+	if ! wf_may "$f"; then
+		printf '  %s✖ %s%s\n' "$RE" "$WF_WHY" "$R"
+		term_close "nothing changed" "$RE"
+		return
+	elif ! wf_get "$f" || ! bg_dir || ! mkdir -p "$BG_DIR/edit"; then
+		term_close "nothing changed" "$RE"
+		return
+	fi
+	old=$WF_OLD t=$BG_DIR/edit/${f##*/}
+	if ! (umask 077 && printf '%s' "$old" >"$t"); then
+		term_close "✖ no copy for the editor could be written" "$RE"
+		return
+	fi
+	GATE_READ=1 edit_file "$t"
+	new=$(cat -- "$t" && printf x)
+	new=${new%x}
+	if [[ $new == "$old" ]]; then
+		rm -f -- "$t"
+		term_close "${f##*/} unchanged"
+		return
+	fi
+	env_names "$old" "$new"
+	if ! confirm_yes "  Write $f? [y/N] "; then
+		rm -f -- "$t"
+		term_close "${f##*/} unchanged"
+		return
+	fi
+	WF_DIR=$SVC_BACKUPS/$u
+	if ! wf_get "$f" || [[ $WF_OLD != "$old" ]]; then
+		rm -f -- "$t"
+		term_close "✖ $f changed meanwhile: nothing was written" "$RE"
+		return
+	elif ! wf_put "$t" "$f"; then
+		rm -f -- "$t"
+		term_close "✖ $f was not written" "$RE"
+		return
+	fi
+	rm -f -- "$t"
+	[[ -z $WF_MADE ]] || printf '  The old file is %s\n' "$WF_MADE"
+	if [[ -n $EV_PID ]]; then restart_after "$u"; else term_close "✔ saved: it counts from the next start" "$GR"; fi
+}
+
+# Hardening (X) ------------------------------------------------------------------------
+# Only what takes away something no normal service uses. Left out on purpose: ProtectClock
+# closes every device, PrivateTmp hides sockets others look for in /tmp, RemoveIPC breaks
+# PostgreSQL, ProtectSystem and ProtectHome depend on where the service writes.
+HARD_SET=(ProtectControlGroups ProtectKernelTunables ProtectKernelModules ProtectKernelLogs
+	ProtectHostname LockPersonality RestrictRealtime RestrictSUIDSGID)
+hard_odd() { # unit : 0 = it runs other people's programs, or is part of the system itself
+	needs_guard restart "$1" && return 0
+	case ${1%.service} in
+	cron | crond | anacron | atd | ssh@* | sshd@* | *getty@* | user@* | user-* | systemd-* | dbus-* | polkit | sudo* | \
+		docker | containerd | podman* | kubelet | k3s* | crio | libvirt* | virt* | lxc* | lxd* | incus* | pve* | snap* | \
+		*dm | display-manager | packagekit | unattended-upgrades | apt-* | dnf* | supervisor* | pm2* | \
+		rsyslog | syslog* | klogd | auditd | ufw | firewalld | *tables | fail2ban | wg-quick@* | openvpn* | strongswan* | ipsec | tailscaled | \
+		chrony* | ntp* | rtkit* | pipewire* | pulse* | jack* | *runner* | jenkins* | cockpit* | webmin)
+		return 0
+		;;
+	esac
+	return 1
+}
+hard_rows() { # stdin: systemd-analyze security -> weight, setting and text, worst first, between tabs ; the last line: -1, S, score
+	LC_ALL=C awk '
+	/Overall exposure level/ { sub(/.*: /, ""); split($0, a, " "); s = a[1] " " a[2]; next }
+	/[ \t][0-9]+\.[0-9]+[ \t]*$/ {
+		w = $NF; sub(/^[ \t]*[^ \t]+[ \t]+/, ""); sub(/[ \t]+[0-9.]+[ \t]*$/, "")
+		k = $1; sub(/^[^ \t]+[ \t]+/, ""); gsub(/\t/, " ")
+		sub(/^CapabilityBoundingSet=~/, "", k); print w "\t" k "\t" $0
+	}
+	END { if (s != "") print "-1\tS\t" s }' | LC_ALL=C sort -t $'\t' -k1,1rn
+}
+hard_read() { # unit -> HR (finding lines), HS (score)
+	local l
+	HR=() HS=""
+	while IFS= read -r l; do
+		case $l in $'-1\tS\t'*) HS=${l##*$'\t'} ;; *) HR+=("$l") ;; esac
+	done < <(env COLUMNS=250 systemd-analyze security --no-pager "$1" 2>/dev/null | hard_rows)
+}
+hard_pick() { # unit -> HP (settings to add), HX (only when it never uses sudo), HU (user), HN (left out: the unit says no)
+	local l k v show cat nnp=no w
+	HP=() HX=() HU="" HN=""
+	show=$(sd show -p "User,DynamicUser,NoNewPrivileges,$(IFS=, && printf '%s' "${HARD_SET[*]}")" -- "$1" 2>/dev/null)
+	cat=$(sd cat "$1" 2>/dev/null)
+	while IFS='=' read -r k v; do
+		case $k in
+		User) HU=$v ;;
+		NoNewPrivileges) nnp=$v ;;
+		esac
+	done <<<"$show"
+	[[ $HU == root || $HU == 0 ]] && HU=""
+	[[ $'\n'$show$'\n' == *$'\nDynamicUser=yes\n'* ]] && nnp=yes
+	for w in "${HARD_SET[@]}"; do
+		[[ $'\n'$show$'\n' == *$'\n'"$w=no"$'\n'* ]] || continue # on already, or unknown to this systemd
+		l=$(grep -E "^[[:space:]]*$w[[:space:]]*=" <<<"$cat" | tail -n 1)
+		if [[ -n $l ]]; then # somebody wrote "no" there for a reason
+			HN+="${HN:+, }$w"
+		# For a service with a user of its own all but this one also bring NoNewPrivileges.
+		elif [[ -z $HU || $nnp == yes || $w == ProtectControlGroups ]]; then
+			HP+=("$w")
+		else HX+=("$w"); fi
+	done
+}
+hard_alive() { up_after "$1" 5 && [[ $UP_SUB == running ]]; } # unit : 0 = it still runs 5 seconds after the restart
+hard_back() { # unit old-text : the drop-in as it was before
+	if [[ -n $2 ]]; then wf_set "$WF_MADE" "$DF"; else wf_rm "$DF"; fi
+	sd_reload
+	run_shown as_root systemctl reset-failed "$1" >/dev/null 2>&1
+	run_shown as_root systemctl restart "$1"
+}
+do_harden() { # X
+	local u old l w i a="" tt rc=0
+	need_sd X hardening || return
+	if [[ $SCOPE == user ]]; then
+		toast "user services cannot use these settings — S switches to the system services" "$YE"
+		return
+	fi
+	drop_file "$u" hardening
+	term_open "Hardening — ${u%.service}"
+	printf '  asking systemd-analyze security…\n'
+	hard_read "$u"
+	if [[ -n $HS ]]; then
+		printf '\n  exposure: %s%s%s   (0 = locked in, 10 = may do everything its user may)\n\n' "$B" "$HS" "$R"
+		for ((i = 0; i < ${#HR[@]} && i < 10; i++)); do
+			IFS=$'\t' read -r w l tt <<<"${HR[i]}"
+			ctl_clean tt "$tt"
+			clip_to tt "$tt" $((COLS > 60 ? COLS - 53 : 8))
+			printf '  %4s  %-41s  %s\n' "$w" "${l:0:41}" "$tt"
+		done
+		((${#HR[@]} <= 10)) || printf '  %sand %s smaller ones: systemd-analyze security %s%s\n' "$DI" "$((${#HR[@]} - 10))" "$u" "$R"
+	else printf '  %sthis systemd cannot rate services (systemd-analyze security).%s\n' "$YE" "$R"; fi
+	printf '\n'
+	if ! writes_ok || ! drop_may || ! wf_get "$DF"; then
+		term_close "${TOAST:-nothing changed}" "$YE"
+		return
+	fi
+	old=$WF_OLD
+	hard_pick "$u"
+	if hard_odd "$u"; then
+		printf '  %sThis service runs programs of others or belongs to the system: it needs rights that\n  a normal service does not. Nothing is offered here; e writes your own drop-in.%s\n' "$YE" "$R"
+		a=none
+	elif [[ ${V_SUB[$GI]} != running ]]; then
+		printf '  %sIt does not run now, and only a restart can show that it still works with less.%s\n' "$YE" "$R"
+		a=none
+	elif ((${#HP[@]} + ${#HX[@]} == 0)); then
+		printf '  Everything that is safe for a normal service is on already.\n'
+		a=none
+	fi
+	[[ -z $HN ]] || printf '  Left alone, because the unit sets it itself: %s\n' "$HN"
+	if [[ -n $old ]]; then
+		if [[ $a == none ]]; then l="t takes the settings of this tool back"; else l="h adds what is missing, t takes the settings of this tool back"; fi
+		ask a "  $l, Enter goes back: "
+		case $a in
+		[tT])
+			hard_take "$u"
+			return
+			;;
+		[hH]) ((${#HP[@]} + ${#HX[@]})) && ! hard_odd "$u" && [[ ${V_SUB[$GI]} == running ]] || a=none ;;
+		*) a=none ;;
+		esac
+	fi
+	if [[ $a == none ]]; then
+		term_close "" ""
+		return
+	fi
+	if ((${#HX[@]})); then
+		printf '  It runs as %s. These also stop it from using sudo or any other setuid program:\n' "$HU"
+		printf '    %s\n' "${HX[@]}"
+		confirm_extra "  Does it never use one, so that they can go in too? [y/N] " && HP+=("${HX[@]}")
+	fi
+	if ((${#HP[@]} == 0)); then
+		term_close "nothing changed"
+		return
+	fi
+	if ! wf_new < <(
+		if [[ -n $old ]]; then printf '%s' "$old"; else printf '# Hardening set with the toolbox (services tool, key X).\n[Service]\n'; fi
+		printf '%s=yes\n' "${HP[@]}"
+	); then
+		term_close "nothing changed" "$RE"
+		return
+	fi
+	drop_show "$old" "$TMPF"
+	printf '  The service is restarted to test it. When it does not stay up for 5 seconds, this is\n  taken back and it is started as before. Look at what it does for you afterwards too.\n\n'
+	if ! confirm_yes "  Write it and restart ${u%.service}? [y/N] "; then
+		rm -f -- "$TMPF"
+		term_close "nothing changed"
+		return
+	fi
+	drop_put "$TMPF" "$old" || rc=1
+	rm -f -- "$TMPF"
+	if ((rc)); then
+		term_close "✖ nothing was written" "$RE"
+		return
+	fi
+	if sd_reload && run_verb restart "$u" "$GI" && { [[ -n $GATE ]] || hard_alive "$u"; }; then
+		if [[ -z $GATE ]]; then
+			l=$HS
+			hard_read "$u"
+			printf '  exposure: %s, before %s\n' "$HS" "$l"
+			show_status "$u"
+		fi
+		term_close "✔ ${u%.service} runs with the new settings" "$GR"
+		return
+	fi
+	printf '  %s✖ it did not stay up: the settings are taken back.%s\n\n' "$RE" "$R"
+	hard_back "$u" "$old"
+	if hard_alive "$u"; then
+		term_close "nothing changed: ${u%.service} does not work with these settings" "$RE"
+	else
+		show_status "$u"
+		term_close "✖ the settings are gone again, but ${u%.service} does not run: see its log (L)" "$RE"
+	fi
+}
+hard_take() { # unit (open terminal) : our drop-in goes
+	drop_show "$old" /dev/null
+	if ! confirm_yes "  Remove $DF? [y/N] "; then
+		term_close "nothing changed"
+	elif drop_rm && sd_reload; then
+		if [[ ${V_SUB[$GI]} == running ]]; then restart_after "$1"; else term_close "✔ the settings are gone" "$GR"; fi
+	else term_close "✖ it could not be removed" "$RE"; fi
+}
+
+# Must run (W) ---------------------------------------------------------------------------
+must_load() { # -> MUST, "scope|unit" lines between line feeds
+	local l
+	MUST=$'\n'
+	[[ -r $MUST_FILE ]] || return 0
+	while IFS= read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		case $l in system\|?* | user\|?*) MUST+="$l"$'\n' ;; esac
+	done <"$MUST_FILE"
+}
+must_on() { [[ $MUST == *$'\n'"$SCOPE|$1"$'\n'* ]]; } # unit
+must_down() {                                          # index : marked, and it does not run
+	case ${V_ACT[$1]} in active | activating | reloading) return 1 ;; esac
+	must_on "${V_UNIT[$1]}"
+}
+do_must() { # W
+	local u k a t=$MUST_FILE.$$.tmp
+	need_bk || return
+	sel_svc || {
+		not_here W "the mark is for services"
+		return
+	}
+	u=${V_UNIT[$GI]}
+	if [[ ${V_KIND[$GI]} == tpl ]]; then
+		toast "$u is a template: mark one of its instances" "$YE"
+		return
+	fi
+	must_load # another window may have changed it
+	k="$SCOPE|$u"
+	if must_on "$u"; then
+		gate "unmark $u" || return
+		MUST=${MUST/$'\n'"$k"$'\n'/$'\n'}
+		a="${u%.service} is a service like any other again"
+	else
+		gate "mark $u as must run" || return
+		MUST+="$k"$'\n'
+		a="${u%.service} must run: --check is critical when it does not"
+	fi
+	if printf '# services tool: services that must run, scope|unit%s' "$MUST" >"$t" && mv -f -- "$t" "$MUST_FILE"; then
+		toast "$a" "$GR"
+	else
+		rm -f -- "$t"
+		must_load
+		toast "✖ $MUST_FILE could not be written" "$RE"
+		return
+	fi
+	start_scan "$a"
+}
+
+# Windows recovery actions (F) --------------------------------------------------------
+rcv_read() { # stdin: sc qfailure -> RV_RESET, RV_CMD, RV_ACT ("restart 5000" …)
+	local l v on=0
+	RV_RESET=0 RV_CMD="" RV_ACT=()
+	while IFS= read -r l; do
+		l=${l%$'\r'}
+		v=${l#*: }
+		case $l in
+		*RESET_PERIOD*:*) RV_RESET=${v//[!0-9]/} on=0 ;;
+		*COMMAND_LINE*:*) RV_CMD=${v%"${v##*[![:space:]]}"} on=0 ;;
+		*REBOOT_MESSAGE*:*) on=0 ;;
+		*FAILURE_ACTIONS*:*) on=1 ;;
+		esac
+		((on)) && [[ $l == *"-- Delay = "* ]] || continue
+		v=${l##*Delay = }
+		v=${v%%[!0-9]*}
+		case $l in
+		*RESTART*) RV_ACT+=("restart ${v:-0}") ;;
+		*REBOOT*) RV_ACT+=("reboot ${v:-0}") ;;
+		*RUN*) RV_ACT+=("run ${v:-0}") ;;
+		*) RV_ACT+=("nothing 0") ;;
+		esac
+	done
+	[[ $RV_CMD == *:* && $RV_CMD == *COMMAND_LINE* ]] && RV_CMD=""
+	RV_RESET=${RV_RESET:-0}
+}
+rcv_check() {
+	if [[ $r_1 == nothing && $r_2$r_3 != nothingnothing ]] || [[ $r_2 == nothing && $r_3 != nothing ]]; then
+		form_bad r_3 "after a failure where nothing happens it stays down: the later ones must be nothing too"
+		return 1
+	fi
+	[[ $r_d =~ ^[0-9]{1,5}$ ]] || {
+		form_bad r_d "a number of seconds"
+		return 1
+	}
+	[[ $r_r =~ ^[0-9]{1,8}$ ]] || {
+		form_bad r_r "a number of seconds (86400 = a day)"
+		return 1
+	}
+}
+rcv_arg() { # actions delay-ms -> RA, what sc failure wants after actions=
+	local a
+	RA=""
+	[[ $1 == nothing* ]] && return 0
+	for a in $1; do
+		if [[ $a == nothing ]]; then RA+="//0"; else RA+="${RA:+/}$a/$2"; fi
+	done
+}
+do_recovery() { # F on Windows
+	local n i r_1 r_2 r_3 r_d r_r r_e flag=n bad=0 opts="nothing|restart|reboot"
+	need_bk || return
+	[[ $BK == windows ]] || {
+		toast "recovery actions belong to Windows — here Restart= in the unit decides (e)" "$YE"
+		return
+	}
+	sel_svc || {
+		not_here F "recovery works on services"
+		return
+	}
+	action_busy && return
+	n=${V_UNIT[$GI]}
+	term_open "When it fails — $n"
+	rcv_read < <(wsc qfailure "$n" 8192)
+	[[ $(wsc qfailureflag "$n" 2>/dev/null) == *TRUE* ]] && flag=y
+	for ((i = 0; i < ${#RV_ACT[@]}; i++)); do
+		printf '  failure %s: %s after %s s\n' "$((i + 1))" "${RV_ACT[i]% *}" "$((${RV_ACT[i]#* } / 1000))"
+	done
+	if ((${#RV_ACT[@]})); then
+		printf '  later ones do the same as the last; counting starts again after %s s without a failure\n' "$RV_RESET"
+	else printf '  Windows does nothing when it fails.\n'; fi
+	[[ -z $RV_CMD ]] || printf '  the program to run: %s\n' "$RV_CMD"
+	printf '\n'
+	if ! ((ADMIN)); then
+		printf '  %sTo change it, start Git Bash as administrator.%s\n' "$YE" "$R"
+		term_close "" ""
+		return
+	fi
+	r_1=${RV_ACT[0]:-nothing 0}
+	r_2=${RV_ACT[1]:-$r_1}
+	r_3=${RV_ACT[2]:-$r_2}
+	r_d=$((${r_1#* } / 1000))
+	[[ -z $RV_CMD ]] || opts+="|run"
+	form_new
+	form_add r_1 "1st failure" pick "${r_1% *}" "" "$opts"
+	form_add r_2 "2nd failure" pick "${r_2% *}" "" "$opts"
+	form_add r_3 "later ones" pick "${r_3% *}" "" "$opts"
+	form_add r_d "after (seconds)" text "$r_d" "the wait before each action"
+	form_add r_r "count again after" text "$([[ $RV_RESET == 0 ]] && echo 86400 || echo "$RV_RESET")" "seconds without a failure"
+	form_add r_e "also on errors" yn "$flag" "when it stops with an error code, not only when it crashes"
+	form_run Continue rcv_check || {
+		term_close "nothing changed"
+		return
+	}
+	[[ $r_1$r_2$r_3 != *reboot* ]] || printf '  %sreboot restarts the whole machine when this service fails.%s\n' "$YE" "$R"
+	rcv_arg "$r_1 $r_2 $r_3" $((10#$r_d * 1000))
+	[[ -n $RA ]] || r_r=0
+	printf '  on failure: %s, %s, then %s\n' "$r_1" "$r_2" "$r_3"
+	if ! confirm_yes "  Change it? [y/N] "; then
+		term_close "nothing changed"
+		return
+	fi
+	if [[ -z $GATE ]] && ! win_backup "$n"; then
+		term_close "✖ the old record could not be saved: nothing changed" "$RE"
+		return
+	fi
+	run_shown wsc failure "$n" reset= "$((10#$r_r))" actions= "$RA" || bad=1
+	if [[ $r_e != "$flag" ]]; then
+		run_shown wsc failureflag "$n" "$([[ $r_e == y ]] && echo 1 || echo 0)" || bad=1
+	fi
+	[[ -n $GATE ]] || run_read wsc qfailure "$n" 8192
+	if ((bad)); then term_close "✖ Windows refused a change — see the output" "$RE"; else term_close "✔ $n: recovery changed" "$GR"; fi
 }
 
 # New services ----------------------------------------------------------------
@@ -3251,6 +4491,12 @@ activate() { # Enter / o / second click
 	0 | 1) do_menu ;;
 	2) do_timer_now ;;
 	3) do_chain ;;
+	4)
+		action_busy && return
+		term_open "${K_UNIT[$GI]}"
+		run_read sd status --no-pager -n 10 -l "${K_UNIT[$GI]}"
+		term_close "" ""
+		;;
 	esac
 }
 
@@ -3275,6 +4521,13 @@ handle_ev() {
 	KEY:O) sheet_jump "opens the logs tool from a service, apps for pm2 and supervisord" ;;
 	KEY:T) do_verify ;;
 	KEY:S) do_scope ;;
+	KEY:m) do_limits ;;
+	KEY:H) do_restarts ;;
+	KEY:f) do_log_query ;;
+	KEY:V) do_env ;;
+	KEY:X) do_harden ;;
+	KEY:W) do_must ;;
+	KEY:F) do_recovery ;;
 	KEY:i) do_new ;;
 	KEY:d) do_remove ;;
 	KEY:r)
@@ -3333,6 +4586,8 @@ EOF
 		((${#CK_ONLY[@]})) && ! ck_want "$n" && n=${V_UNIT[$i]}
 		if [[ ${V_ACT[$i]} == failed ]]; then
 			ck_add crit "$n" "failed${V_RES[$i]:+: ${V_RES[$i]}}"
+		elif must_down "$i"; then
+			ck_add crit "$n" "must run, but is $([[ ${V_ACT[$i]} == missing ]] && echo "not installed any more" || echo "${V_ACT[$i]}")"
 		elif [[ ${V_RST[$i]} =~ ^[0-9]+$ ]] && ((V_RST[i] > 3)); then
 			ck_add warn "$n" "restarted ${V_RST[$i]} times"
 		elif ((${#CK_ONLY[@]})) && [[ ${V_ACT[$i]} != active && ${V_ACT[$i]} != running ]]; then
@@ -3345,7 +4600,7 @@ EOF
 }
 
 print_json() { # --list --json : the plain tables as JSON, nothing cut
-	local i
+	local i m
 	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
 		printf 'services: --json needs lib/util.sh from the toolbox\n' >&2
 		return 1
@@ -3361,13 +4616,21 @@ EOF
 	fi
 	js_table services
 	for i in ${V_ORD[@]+"${V_ORD[@]}"}; do
+		m=""
+		must_on "${V_UNIT[$i]}" && m=yes
 		js_row name "${V_NAME[$i]}" unit "${V_UNIT[$i]}" description "${V_DESC[$i]}" state "${V_ACT[$i]}" \
 			sub_state "${V_SUB[$i]}" boot "${V_BOOT[$i]}" pid# "${V_PID[$i]}" memory_kb# "${V_MEM[$i]}" \
-			restarts# "${V_RST[$i]}" result "${V_RES[$i]}" file "${V_PATH[$i]}"
+			restarts# "${V_RST[$i]}" result "${V_RES[$i]}" file "${V_PATH[$i]}" \
+			must_run "$m"
 	done
 	js_table timers
 	for ((i = 0; i < ${#T_UNIT[@]}; i++)); do
 		js_row name "${T_NAME[$i]}" unit "${T_UNIT[$i]}" state "${T_ACT[$i]}" next "${T_NEXT[$i]}" runs "${T_TRIG[$i]}"
+	done
+	js_table sockets
+	for ((i = 0; i < ${#K_UNIT[@]}; i++)); do
+		js_row unit "${K_UNIT[$i]}" kind "${K_KIND[$i]}" state "${K_ACT[$i]}" sub_state "${K_SUB[$i]}" boot "${K_BOOT[$i]}" \
+			waits_for "${K_WHAT[$i]}" starts "${K_RUNS[$i]}" connections# "${K_CON[$i]}"
 	done
 	js_table boot
 	for ((i = 0; i < ${#A_UNIT[@]}; i++)); do
@@ -3404,7 +4667,9 @@ EOF
 	if ((${#FAIL_ORD[@]})); then
 		printf '\n  FAILED (%s)\n' "${#FAIL_ORD[@]}"
 		for i in "${FAIL_ORD[@]}"; do
-			printf '  %-36s %s\n' "${V_NAME[$i]}" "${V_RES[$i]:-${V_SUB[$i]}}"
+			n=${V_RES[$i]:-${V_SUB[$i]}}
+			must_down "$i" && n="must run, but is ${V_ACT[$i]}"
+			printf '  %-36s %s\n' "${V_NAME[$i]}" "$n"
 		done
 	fi
 	if ((${#T_UNIT[@]})); then
@@ -3412,6 +4677,13 @@ EOF
 		printf '  %-30s %-9s %-26s %s\n' TIMER STATE NEXT RUNS
 		for ((i = 0; i < ${#T_UNIT[@]}; i++)); do
 			printf '  %-30s %-9s %-26s %s\n' "${T_NAME[$i]}" "${T_ACT[$i]:--}" "${T_NEXT[$i]:--}" "${T_TRIG[$i]:--}"
+		done
+	fi
+	if ((${#K_UNIT[@]})); then
+		printf '\n  SOCKETS AND PATHS (%s)\n' "${#K_UNIT[@]}"
+		printf '  %-36s %-9s %-28s %s\n' UNIT STATE STARTS "WAITS FOR"
+		for ((i = 0; i < ${#K_UNIT[@]}; i++)); do
+			printf '  %-36s %-9s %-28s %s\n' "${K_UNIT[$i]}" "${K_SUB[$i]:--}" "${K_RUNS[$i]:--}" "${K_WHAT[$i]:--}"
 		done
 	fi
 	if ((${#A_UNIT[@]})); then
@@ -3424,12 +4696,12 @@ EOF
 	return 0
 }
 
-usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
+usage() { # header lines 5-22 without the leading "# " (no sed: two forks)
 	local l n=0
 	while IFS= read -r l; do
 		n=$((n + 1))
 		((n < 5)) && continue
-		((n > 20)) && break
+		((n > 22)) && break
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"

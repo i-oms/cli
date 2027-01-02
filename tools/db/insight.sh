@@ -5,6 +5,8 @@
 #
 #  SESSIONS  f   sessions → locks → transactions → replication → slow queries
 #  OBJECTS   a   index advice (postgres, mysql, mariadb)
+#  The views of advice.sh (settings, redis, growth, reclaimable space) use the
+#  same frame.
 #
 #  A view is a list of its own on that sheet. Its queries run only when it is
 #  opened (and, for locks, transactions and replication, every DB_AUTO s), in
@@ -21,7 +23,9 @@
 # ============================================================================
 
 SVIEW=s  # the view of SESSIONS: s l t r q (zv_views)
-OADV=0   # 1 = OBJECTS shows the index advice
+OADV=0   # OBJECTS: 1 = index advice, 2 = reclaimable space
+TADV=0   # 1 = TABLES shows the growth
+DADV=0   # 1 = DATABASES shows the settings view
 SCAN_ZV="" # the view the running scan reads
 ZFOR=""  # "view|server|database" the rows below belong to
 ZTRY=""  # the last one asked for: a failed read is not repeated on its own
@@ -57,16 +61,19 @@ zv_views() { # engine -> ZVS, the views of SESSIONS in the order of f
 zv_cur() { # 0 when the current sheet shows a view -> ZV (and CI)
 	ZV=""
 	case $SHEET in
-	3) ((OADV)) && ZV=i ;;
+	1) ((DADV)) && ZV=c ;;
+	2) ((TADV)) && ZV=g ;;
+	3) case $OADV in 1) ZV=i ;; 2) ZV=b ;; esac ;;
 	4) [[ $SVIEW == s ]] || ZV=$SVIEW ;;
 	esac
 	[[ -n $ZV ]] && cur_ok || {
 		ZV=""
 		return 1
 	}
+	[[ $ZV == c && ${C_ENG[$CI]} == redis ]] && ZV=m
 	case $ZV:${C_ENG[$CI]} in
-	i:postgres | i:mysql | i:mariadb) return 0 ;;
-	i:*) ;;
+	[igb]:postgres | [igb]:mysql | [igb]:mariadb | g:sqlite | c:postgres | m:redis) return 0 ;;
+	[igbcm]:*) ;;
 	*)
 		zv_views "${C_ENG[$CI]}"
 		[[ $ZVS == *"$ZV"* ]] && return 0
@@ -83,6 +90,10 @@ zv_word() { # view -> ZW
 	r) ZW="replication" ;;
 	q) ZW="slowest queries" ;;
 	i) ZW="index advice" ;;
+	b) ZW="reclaimable space" ;;
+	g) ZW="table growth" ;;
+	c) ZW="extensions and settings" ;;
+	m) ZW="memory, persistence and settings" ;;
 	*) ZW="sessions" ;;
 	esac
 }
@@ -152,6 +163,7 @@ function ms(x) {
 }
 function by(b) {
 	if (b == "") return "?"
+	b += 0 # a piece of a longer string would be compared as text
 	if (b < 0) b = 0
 	if (b < 1024) return sprintf("%.0fB", b)
 	if (b < 1048576) return sprintf("%.1fK", b / 1024)
@@ -160,6 +172,7 @@ function by(b) {
 }
 function num(n) {
 	if (n == "") return "?"
+	n += 0
 	if (n < 10000) return sprintf("%.0f", n)
 	if (n < 1000000) return sprintf("%.0fk", n / 1000)
 	return sprintf("%.1fM", n / 1000000)
@@ -224,6 +237,11 @@ zv_job() { # idx db view : its Z / M lines
 	q:*) zv_slow_my "$1" ;;
 	i:postgres) zv_idx_pg "$1" "$2" ;;
 	i:*) zv_idx_my "$1" "$2" ;;
+	b:postgres) ad_bloat_pg "$1" "$2" ;;
+	b:*) ad_bloat_my "$1" "$2" ;;
+	g:*) ad_grow_job "$1" "$2" ;;
+	c:*) ad_conf_pg "$1" "$2" ;;
+	m:*) ad_redis "$1" "$2" ;;
 	esac | zv_hush
 }
 
@@ -907,6 +925,10 @@ zv_columns() {
 	t) COLH=("TRANSACTION" "AGE" "STATE" "QUERY:70") ;;
 	r) COLH=("LINK" "STATE" "BEHIND") ;;
 	q) COLH=("QUERY" "TOTAL" "CALLS" "AVERAGE:9:r" "SLOWEST:9:r" "DATABASE:16") ;;
+	b) COLH=("TABLE OR INDEX" "FREE" "SHARE" "SIZE:9:r") ;;
+	g) COLH=("TABLE" "CHANGE" "SIZE NOW" "IN 30 DAYS:10:r") ;;
+	c) COLH=("NAME" "VALUE" "DEFAULT / SCHEMA") ;;
+	m) COLH=("WHAT" "VALUE" "DETAIL") ;;
 	*) COLH=("INDEX" "SIZE" "TABLE" "DEFINITION:50") ;;
 	esac
 }
@@ -928,6 +950,8 @@ zv_row_cols() { # row -> ROWC
 	t) w=("#query") ;;
 	q) w=(average slowest database) ;;
 	i) w=("#index") ;;
+	b) w=(size) ;;
+	g) w=("30 days") ;;
 	esac
 	for l in ${w[@]+"${w[@]}"}; do
 		zv_val "$1" "$l"
@@ -998,7 +1022,11 @@ zv_keyhints() { # -> KK
 		KK+=("c|count again")
 		[[ ${C_ENG[$CI]} == postgres ]] && KK=("i|set up" "${KK[@]}")
 		;;
-	i) KK=("v|view" "a|back to objects") ;;
+	i) KK=("v|view" "a|reclaimable space") ;;
+	b) KK=("v|view" "a|back to objects") ;;
+	g) KK=("v|view" "a|back to tables") ;;
+	c) KK=("v|view" "a|back to databases") ;;
+	m) KK=("v|view" "E|change a setting" "a|back to databases") ;;
 	esac
 	return 0
 }
@@ -1016,6 +1044,18 @@ zv_legend() {
 			ST_C="  ${GR}●${R}${DI} short  ${R}${YE}●${R}${DI} > 10 ms  ${R}${RE}●${R}${DI} > 100 ms${R}"
 			ST_P="  ● short  ● > 10 ms  ● > 100 ms"
 		fi
+		;;
+	g)
+		ST_C="  ${GR}●${R}${DI} changes  ${R}${YE}●${R}${DI} a third more in a month  ${R}${DI}○ steady or new${R}"
+		ST_P="  ● changes  ● a third more in a month  ○ steady or new"
+		;;
+	c | m)
+		ST_C="  ${GR}●${R}${DI} fine  ${R}${YE}●${R}${DI} worth a look  ${R}${RE}●${R}${DI} data at risk  ${R}${DI}○ hint${R}"
+		ST_P="  ● fine  ● worth a look  ● data at risk  ○ hint"
+		;;
+	b)
+		ST_C="  ${YE}●${R}${DI} worth a look  ${R}${DI}○ normal${R}"
+		ST_P="  ● worth a look  ○ normal"
 		;;
 	*)
 		ST_C="  ${YE}●${R}${DI} worth a look  ${R}${RE}●${R}${DI} invalid  ${R}${DI}○ hint${R}"
@@ -1065,18 +1105,25 @@ do_sess_view() { # f on SESSIONS : the next view
 	zv_open
 }
 
-do_advice() { # a on OBJECTS : the index advice, and back
-	((SHEET == 3)) || {
-		not_here a "index advice works on OBJECTS"
+do_advice() { # a : the advice view of this sheet, and back
+	local e
+	((SHEET >= 1 && SHEET <= 3)) || {
+		not_here a "advice is on DATABASES, TABLES and OBJECTS"
 		return 0
 	}
 	need_cur || return 0
-	case ${C_ENG[$CI]} in postgres | mysql | mariadb) ;; *)
-		toast "no index advice for ${C_ENG[$CI]}" "$YE"
+	e=${C_ENG[$CI]}
+	case $SHEET:$e in
+	1:postgres | 1:redis) DADV=$((1 - DADV)) ;;
+	2:postgres | 2:mysql | 2:mariadb | 2:sqlite) TADV=$((1 - TADV)) ;;
+	3:postgres | 3:mysql | 3:mariadb) OADV=$(((OADV + 1) % 3)) ;;
+	2:redis) not_here a "memory by key and prefix is on DATABASES" && return 0 ;;
+	*)
+		toast "no advice for $e on this sheet" "$YE"
 		return 0
 		;;
 	esac
-	OADV=$((1 - OADV))
+	zv_cur && zv_word "$ZV" && toast "$ZW" "$MU"
 	zv_open
 }
 
@@ -1085,13 +1132,15 @@ zv_key() { # EV : 0 when the key was handled, or has no meaning in a view
 	[[ $EV == KEY:* ]] && zv_cur || return 1
 	case $ZV:$k in
 	[ltrq]:f) do_sess_view ;;
-	i:a) do_advice ;;
+	[igbcm]:a) do_advice ;;
+	m:E) ad_rset ;;
 	[lt]:K) do_kill ;;
 	q:c) zv_reset_stats ;;
 	q:i) zv_enable ;;
 	?:v) zv_view ;;
-	?:[rReWAT]) return 1 ;;
-	i:?) not_here "$k" "a goes back to the objects" ;;
+	?:[rReWATX]) return 1 ;;
+	i:?) not_here "$k" "a goes on to the reclaimable space, then back to the objects" ;;
+	[gbcm]:?) not_here "$k" "a goes back to the list" ;;
 	*) not_here "$k" "f goes on to the other views and back to the sessions" ;;
 	esac
 	return 0

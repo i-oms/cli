@@ -7,7 +7,10 @@ file's working agreement, invariants, verification and pitfalls apply here.
 
 Entry: `tools/runners/run.sh` (`./cli.sh runners`, or directly). Drawing
 number `RUN-021`. GitHub Actions **self-hosted runners**: create, register,
-run, watch and remove them. Flags: `--list`/`-l` (plain tables of the
+run, clean, watch and remove them, plus the queue that waits for them and the
+runners of an installed `gitlab-runner`. `run.sh` sources `clean.sh` (`wk_*`
+cleaning, `gd_*` disk guard), `hub.sh` (`hq_*` queue, `hb_*` several
+registrations, `hg_*` groups) and `gitlab.sh` (`gl_*`). Flags: `--list`/`-l` (plain tables of the
 runners on this machine and their recent jobs; local only, no network;
 exit 0), `--help`/`-h` (header lines 5–20). No TTY → `--list`. Both work
 from a lone copy of the folder: everything above the "The TUI" banner is
@@ -16,7 +19,11 @@ library-free (`rn_*`), with a `[[`-guarded one-line `nt_nopc`. Env:
 on Linux `/opt/actions-runners`; root's `~/actions-runners` stays listed),
 `RUNNERS_CONF`, `RUNNERS_TARGETS`, `RUNNERS_CACHE` (file overrides, used by
 every test), `GH_TOKEN` / `GITHUB_TOKEN`, `GH_HOST` (default host for a
-bare `owner/repo`), `RUNNERS_OS` (`linux`|`macos`|`windows`, tests).
+bare `owner/repo`), `RUNNERS_OS` (`linux`|`macos`|`windows`, tests),
+`RUNNERS_STATE` (the disk guard's folder, default `state/`),
+`GITLAB_RUNNER_CONFIG`. Also `--check [NAME]` (runners, gitlab-runner, disk
+guard), `--clean-idle` (what the guard's schedule starts) and the action
+`clean RUNNER`.
 
 **Facts about GitHub's runner the tool relies on** (read from the
 `actions/runner` source, 2026-12-11): the config script takes any argument
@@ -34,14 +41,15 @@ the key case ignored); logs are `_diag/Runner_YYYYMMDD-HHMMSS-utc.log`
 and `Worker_…`, and the listener log carries `…Z: Running job: NAME` and
 `…Z: Job NAME completed with result: RESULT` lines.
 
-**Sheets** (`1`–`4`): runners (the folders: `running`, `busy`, `stopped`,
+**Sheets** (`1`–`5`, `6` with gitlab-runner): runners (the folders: `running`, `busy`, `stopped`,
 `failed`, `not set up` = unpacked but not registered, `broken` = no config
 script), github (the registrations GitHub has for each scope, grouped under
 headings: `online`, `busy`, `offline`; an unreadable scope is one coral
 row with the API's reason), jobs (recent jobs from the runners' own logs,
 newest first, at most 300; a row is `job · repo`, result, duration,
-with the runner's name as a dim second line), setup (five rows: GitHub access, latest runner
-release, runners folder, download cache, watched scopes).
+with the runner's name as a dim second line), setup (GitHub access, latest runner
+release, runners folder, download cache, watched scopes, disk guard), queue,
+gitlab.
 
 **Where runners are.** `rn_dirs`: the lines of `runners.conf` (adopted
 folders, `I`), every folder in `RUNNERS_HOME` that holds `config.sh` /
@@ -69,7 +77,7 @@ read (they once showed up as the listener's pid). Jobs come from one awk
 (`RN_JOBS_AWK`, POSIX) over the newest four listener logs of every runner,
 then one `sort`. Three follow-up jobs run one at a time (`next_job`): `remote`
 (`rn_remote`, one API call per scope side by side, parsed by the generic
-JSON flattener `UT_FLAT_AWK` in `lib/util.sh` — no `jq`; first 100 runners per scope) and
+JSON flattener `UT_FLAT_AWK` in `lib/util.sh` — no `jq`; pages of 100, at most 1000 runners per scope) and
 `meta` (`rn_meta`: one awk, `RN_META_AWK`, over the listed jobs' `Worker_*`
 logs and the newest four listener logs per runner — the job message's
 `github` context (repository, workflow, run id / number / attempt, ref, sha,
@@ -86,8 +94,8 @@ utime+stime in `CLK_TCK` ticks, Windows `Win32_Process` user+kernel time in
 `…` until then). Render reads arrays only.
 
 **Network.** The start-up scan is local. GitHub is contacted only when the
-GITHUB sheet is first shown (`want_remote`; after that a rescan refreshes
-it), by `Enter` on "Latest runner", by `O` on a job (`rn_ghjob`: the run attempt's job list, background job `ghjob`), and by the actions that say so (a
+GITHUB or QUEUE sheet is first shown (`want_remote`, `want_queue`; after that a
+rescan refreshes it), by `Enter` on "Latest runner", by `O` on a job (`rn_ghjob`: the run attempt's job list, background job `ghjob`), and by the actions that say so (a
 token for register / remove, labels, deleting a registration, the package
 download). `--list` never does.
 
@@ -169,13 +177,53 @@ listener log (and the worker's while a job runs), `v` pages a report,
 `Enter` on a job pages its worker log (the last `Worker_*` file started
 before the job ended); every log line goes through `rn_clean`, so control
 characters show as `?`. `e` edits the runner's `.env`. `E` sets the custom
-labels through `PUT …/actions/runners/ID/labels`. `c` empties the work
-folder of a stopped runner. `d` removes a runner — its name typed, then
+labels through `PUT …/actions/runners/ID/labels`. `c` cleans (below). `d` removes a runner — its name typed, then
 stop, `svc.sh uninstall`, `config.sh remove` with a removal token
 (`--local` after a second yes when no token can be had: GitHub then keeps
 an offline entry), then optionally the folder — or, on the GITHUB sheet,
 deletes a registration that lives elsewhere (name typed; a local one is
 refused with a pointer to sheet 01). `I` adopts a folder.
+
+**Cleaning (`c`, `clean RUNNER`, `wk_*`).** Only while no job runs, and only
+what the runner made in its own work folder: `_tool` (tool cache), `_actions`,
+`_temp`, checkouts (`REPO/REPO`) and its own leftovers. Links, other folders,
+`_update*` and `_PipelineMapping` stay. There is no way to pause a runner, so
+`wk_run` first **renames** each folder into `_work/.toolbox-clean.PID`, reads
+the process list again, and puts everything back when a job started meanwhile;
+only then it deletes. `wk_guard` / `wk_mounted` / `wk_busy` refuse: a link as
+work folder, one shared with or nested in another runner's, a mount below it, a
+worker whose path cannot be read (a runner in a container, `hidepid`). In
+another account's folder it runs as that account; root removes only the folder
+that was set aside. Files of root's (Docker jobs) that stay are named, code 4.
+A tool cache outside the work folder (`RUNNER_TOOL_CACHE`) is never touched.
+
+**Disk guard (SETUP, `gd_*`).** When the volume of a runner is at N % or more,
+the scheduled `--clean-idle` removes the biggest folders of idle runners first,
+the tool cache only if allowed and last, until it is below. Written by
+`lib/sched.sh` under the tag `cli-toolbox-runners-clean`. `state/clean.conf`
+(`percent|`, `every|30m,1h,1d`, `toolcache|`, `runner|DIR|WORK`) runs only as it
+was confirmed (`clean.ok`, `ut_trust_*`); `clean.last` holds the last result,
+`cleaned.log` what went. `--check` warns when it is late, changed or its schedule
+is gone.
+
+**Queue (`hub.sh`).** The jobs that wait in up to 20 repositories (a watched
+organization: its 10 most recently pushed), 20 runs per status, longest wait
+first. `hq_why` compares a job's labels with the registered runners: can start,
+all busy, offline, no runner (and which label is missing, or that no single
+runner has them all). GitHub-hosted jobs are left out. A group's repository list
+and a runner's other limits are not known to it: "can start" says so.
+
+**Several registrations.** `Space` / `a` mark rows on 02; `E` adds, removes or
+replaces labels on all of them, `m` moves them to a runner group (organization
+or enterprise; one scope at a time). One confirmation, one result per runner.
+
+**GitLab (`gitlab.sh`).** Sheet 06, only where `gitlab-runner` is installed.
+`GL_AWK` reads `config.toml` itself and never its tokens (`gitlab-runner list`
+prints them). `i` registers (the token is typed hidden and reaches the program
+as `CI_SERVER_TOKEN`, never in argv), `T` verifies, `d` removes after the name
+is typed. A `glrt-` token is shared: unregistering drops this machine only, the
+runner stays in GitLab, and the text says so. Service start and stop belong to
+the `services` tool.
 
 **Detail graphs** (from the scan's `J` and `Z` rows, no extra fork). A
 runner pane has a `jobs` section — the last job, a result strip
@@ -267,8 +315,22 @@ unchanged. `bash check.sh --quick --no-frames`: 11 passed; frames: the quick
 grid 1,326 and the 40-200 x 8-50 sweep (now with `jobs`) 20,769, 0 failures.
 Not verified: a real terminal, macOS and `/bin/bash` 3.2.
 
-Limitations: no manual upgrade (a registered runner updates itself); the
-first 100 runners per scope; a Windows service can only be chosen when the
+Verified (2027-01-02, cleaning, guard, queue, groups, GitLab): Debian 12 and
+Alpine containers. Clean: done, no `--yes`, `--dry-run`, `--read-only`, busy,
+unreadable worker, mount below, link and shared work folder refused, a job that
+starts after the rename gets its folders back, root's files reported. Guard with
+a real crontab on a tmpfs volume: 87 % to 61 %, second run nothing, changed file
+refused. Queue, labels and groups with a stub `gh` (paging, 404, 422, mixed
+scopes). GitLab with the real gitlab-runner 19.6.2 against a stub server:
+register, rejected, verify, unregister; no token in output, `argv` or the action
+log. Windows Git Bash on scratch folders: busy refused, clean done, the target
+of an NTFS junction untouched. bash 3.2.57: `--help`, `--list`, `--json`,
+`--check`, frames (quick, 1566). Not verified: GitHub's and GitLab's real
+answers, the guard through Task Scheduler, macOS.
+
+Limitations: no manual upgrade (a registered runner updates itself) and no
+just-in-time (`--jitconfig`) runners: both need a real registration to test; at
+most 1000 runners per scope; a Windows service can only be chosen when the
 runner is registered and from an elevated shell; a runner started by hand
 on Windows may end when its console closes; jobs are read from the newest
 four listener logs (the runner deletes logs after 30 days) and their times
@@ -277,8 +339,7 @@ context as `k`/`v` pairs) comes from the `actions/runner` source, not from a
 real log; macOS cpu % is `ps`'s decaying one-minute average; `O` reads the first
 100 jobs of a run and needs read access to the repository (classic token:
 `repo` for a private one; without gh or a token it says so); a service that runs as another user leaves files `c` and `d` need
-sudo for; just-in-time (`--jitconfig`) runners and runner-group management
-are out of scope.
+sudo for; the queue shows waiting jobs as GitHub lists them at that moment.
 
 **List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
 from data the scan already holds. Scope, version and last job of a runner;

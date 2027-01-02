@@ -7,19 +7,22 @@
 #         07 queries (saved and recent)
 #  Keys   ↑↓ / j k  move    ←→ / Tab / h l  switch sheet    1–7  a sheet
 #         Enter  servers → databases / schemas → tables → rows · run a query
-#         R run a query   E edit   w save   W read-only mode   e engine shell
+#         R run a query   E edit · a row (row browser) · rights   w save
+#         X explain   W read-only mode   e engine shell   C copy to a server
 #         i new   d remove / drop   v settings · structure · definition · grants
-#         S schema filter   f object kind · sessions: locks, slow queries …
-#         a index advice   c exact row count   + load more
+#         S schema filter   f object kind · sessions: locks …   c row count
+#         a advice: settings · growth · indexes, free space   + load more
 #         D dump / CSV  U restore  x maintain  t lock/unlock  P / A password
+#         A on a saved query: a check with limits, alerts and a schedule
 #         K cancel (twice: end session)  T test  r refresh  / find  q quit
 #  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
-#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
+#         --check [SERVER | query:NAME]  problems, exit 0-3  -h / --help  this
 #  Env    DB_CONF  DB_QUERIES  DB_TMO / DB_QTMO (s)  DB_READONLY=1  DB_DUMP_DIR
 #         DB_DOCKER_FILTER  DB_NO_DOCKER=1  DB_AUTO (s)  DB_ROWS (page, 100)
+#         DB_CHECKS  DB_XTMO (s, explain)  DB_SAMPLE (redis keys looked at)
 #  Needs  psql / mysql / redis-cli / sqlite3 / curl, or docker for containers
 #         (docker exec, no client needed). Passwords are never stored.
-#  Config settings.conf, connections.conf next to this script
+#  Config settings.conf, connections.conf, queries.conf, checks.conf, state/
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || {
@@ -42,6 +45,7 @@ elif [[ $SCRIPT_DIR != /* ]]; then
 	SCRIPT_DIR=$PWD/$SCRIPT_DIR
 fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
+DB_CONF_SET=${DB_CONF:+1}
 DB_CONF=${DB_CONF:-"${SCRIPT_DIR}/connections.conf"}
 DB_TMO=${DB_TMO:-20}
 DB_AUTO=${DB_AUTO:-5}
@@ -49,6 +53,9 @@ DB_DUMP_DIR=${DB_DUMP_DIR:-"${HOME:-.}/db-dumps"}
 DB_ROWS=${DB_ROWS:-100} # rows per page of the table browser
 [[ $DB_ROWS =~ ^[1-9][0-9]{0,4}$ ]] || DB_ROWS=100
 DB_QUERIES=${DB_QUERIES:-"${SCRIPT_DIR}/queries.conf"} # saved and recent queries
+DB_CHECKS_SET=${DB_CHECKS:+1}
+DB_CHECKS=${DB_CHECKS:-"${SCRIPT_DIR}/checks.conf"} # saved queries as checks (change.sh)
+DB_STATE=${DB_STATE:-"${SCRIPT_DIR}/state"}         # table sizes over time, what was confirmed
 DB_QTMO=${DB_QTMO:-0}                                  # a query's time limit (s); 0 = none, Ctrl-C cancels
 [[ $DB_QTMO =~ ^[0-9]{1,6}$ ]] || DB_QTMO=0
 DB_READONLY=${DB_READONLY:-0} # 1 = start with read-only mode on (W)
@@ -79,6 +86,9 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 # shellcheck source=../../lib/check.sh
 [[ -r $CK_LIB ]] && . "$CK_LIB"
+# Schedules of the query checks.
+# shellcheck source=../../lib/sched.sh
+[[ -r ${SCRIPT_DIR}/../../lib/sched.sh ]] && . "${SCRIPT_DIR}/../../lib/sched.sh"
 [[ -n ${_DK_LIB_LOADED:-} ]] || dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
 [[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() {
 	shift
@@ -94,6 +104,11 @@ declare -F ut_free >/dev/null || ut_free() { BFREE=""; }
 # advice) live in theirs.
 # shellcheck source=insight.sh
 . "${SCRIPT_DIR}/insight.sh" || exit 1
+# Settings, growth, free space; then explain, checks, copy, rights, row edits.
+# shellcheck source=advice.sh
+. "${SCRIPT_DIR}/advice.sh" || exit 1
+# shellcheck source=change.sh
+. "${SCRIPT_DIR}/change.sh" || exit 1
 
 # --- State ------------------------------------------------------------------
 SHEETS=7 # 0 servers  1 databases  2 tables  3 objects  4 sessions  5 users  6 queries
@@ -280,7 +295,8 @@ db_qi() { # engine name -> QI, a quoted identifier
 db_ql() { # engine text -> QL, a quoted string literal
 	local s=$2
 	case $1 in mysql | mariadb) s=${s//\\/\\\\} ;; esac
-	QL="'${s//\'/\'\'}'"
+	s=${s//\'/\'\'} # not inside double quotes: bash 3.2 would keep the backslashes
+	QL="'$s'"
 }
 db_qr() { # text -> QR, a redis-cli argument in double quotes
 	local s=${1//\\/\\\\}
@@ -402,12 +418,25 @@ db_discover() { # saved-names -> "C|…" lines
 	done
 }
 
-db_tmp_trap() { # in a client's subshell: its password file DB_TF goes however the subshell ends
+db_tmp_trap() { # in a MySQL client's subshell: PWV in a 0600 options file DB_TF, never in argv; it goes however the subshell ends
+	local w
 	DB_TF=""       # not a local: bash 3.2 drops locals before it runs the EXIT trap
 	trap '[[ -n $DB_TF ]] && rm -f "$DB_TF"' EXIT
 	trap 'exit 129' HUP
 	trap : INT # the client's own key (it cancels a query); if it dies of it, the subshell ends too
 	trap 'exit 143' TERM
+	DB_TF=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
+	chmod 600 "$DB_TF"
+	w=${PWV//\\/\\\\}
+	w=${w//\"/\\\"}
+	{
+		# ~/.my.cnf is read after this file, and a password there would win: it is
+		# read in here instead, and not found a second time. Windows clients do not read it.
+		if [[ $OS_NAME != Windows && -r ${HOME:-/}/.my.cnf ]]; then printf '!include %s\n' "$HOME/.my.cnf"; fi
+		printf '[client]\npassword="%s"\n' "$w"
+	} >"$DB_TF"
+	export MYSQL_HISTFILE="${MYSQL_HISTFILE:-${HOME:-}/.mysql_history}"
+	[[ $OS_NAME == Windows ]] || export HOME=$DB_TF
 }
 
 # --- Running a client ---------------------------------------------------------------
@@ -423,12 +452,34 @@ f=${MYSQL_ROOT_PASSWORD_FILE:-${MARIADB_ROOT_PASSWORD_FILE:-}}
 umask 077; t=$(mktemp /tmp/.dbtool.XXXXXX 2>/dev/null) || t=/tmp/.dbtool.$$
 trap "rm -f $t" EXIT; trap "exit 129" HUP; trap : INT; trap "exit 143" TERM
 printf "[client]\nuser=%s\npassword=%s\n" "$u" "$p" >"$t"
-"$c" --defaults-extra-file="$t" ${d:+"--database=$d"} "$@"; r=$?; exit $r'
+"$c" --defaults-extra-file="$t" --default-character-set=utf8mb4 ${d:+"--database=$d"} "$@"; r=$?; exit $r'
 DB_SH_RD='n=${1:-0}; shift 2
 [ -n "${REDIS_PASSWORD:-}" ] && export REDISCLI_AUTH="$REDIS_PASSWORD"
 c=redis-cli; command -v redis-cli >/dev/null 2>&1 || c=valkey-cli
 exec "$c" --no-auth-warning -n "$n" "$@"'
 DB_SH_DUMP_PG='u=${2:-${POSTGRES_USER:-postgres}}; d=$1; shift 2; exec "$@" -U "$u" ${d:+"$d"}'
+
+db_my_args() { # idx client : in a client's subshell; the login and address options -> MYA. PWV from db_pw
+	local o=${C_OPT[$1]} h=${C_HOST[$1]} p=${C_PORT[$1]}
+	MYA=()
+	if [[ -n $PWV ]]; then
+		db_tmp_trap
+		MYA=("--defaults-extra-file=$DB_TF")
+	fi
+	if db_opt "$o" socket; then
+		MYA+=("--socket=$OV")
+	elif [[ $h == /* ]]; then
+		MYA+=("--socket=$h")
+	else
+		[[ -n $h ]] && MYA+=(-h "$h" --protocol=TCP)
+		[[ -n $p ]] && MYA+=(-P "$p")
+	fi
+	[[ -n ${C_USER[$1]} ]] && MYA+=(-u "${C_USER[$1]}")
+	if db_opt "$o" ssl; then # MySQL 8 dropped --ssl, MariaDB never had --ssl-mode
+		if [[ $("$2" --version 2>/dev/null) == *MariaDB* ]]; then MYA+=(--ssl); else MYA+=(--ssl-mode=REQUIRED); fi
+	fi
+	return 0
+}
 
 db_client() { # idx db mode args... : run the engine client; stdin/stdout pass through
 	# mode: q = batch (rows on stdout, never prompts)   i = interactive shell
@@ -496,26 +547,11 @@ db_client() { # idx db mode args... : run the engine client; stdin/stdout pass t
 			return 127
 		}
 		(
-			# The password goes through a 0600 defaults file, never argv.
-			if [[ -n $PWV ]]; then
-				db_tmp_trap
-				DB_TF=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
-				chmod 600 "$DB_TF"
-				printf '[client]\npassword=%s\n' "$PWV" >"$DB_TF"
-				a=("--defaults-extra-file=$DB_TF")
-			fi
-			if db_opt "$o" socket; then
-				a+=("--socket=$OV")
-			elif [[ $h == /* ]]; then
-				a+=("--socket=$h")
-			else
-				[[ -n $h ]] && a+=(-h "$h" --protocol=TCP)
-				[[ -n $p ]] && a+=(-P "$p")
-			fi
-			[[ -n $u ]] && a+=(-u "$u")
-			db_opt "$o" ssl && a+=(--ssl)
-			a+=(--connect-timeout=5)
+			db_my_args "$i" "$c"
+			a=(${MYA[@]+"${MYA[@]}"} --connect-timeout=5)
 			[[ -n $db ]] && a+=("--database=$db")
+			# Else it follows the locale: text sent from a C locale would be stored wrong.
+			[[ $mode == i ]] || a+=(--default-character-set=utf8mb4)
 			case $mode in q) a+=(-N -B --force) ;; t) a+=(--table) ;; esac
 			"$c" "${a[@]}" "$@"
 			r=$? # not the last command: an exec in its place would skip the trap
@@ -702,6 +738,7 @@ db_probe() { # idx -> one "P|name|st|ver|up|conn|max|size|role|err|curdb|curuser
 			Threads_connected\|*) conn=${line#*|} ;;
 			S\|*) size=${line#*|} ;;
 			R) rep=1 ;;
+			Z) rep=0 ;; # the marker of db_qz
 			*) ((rep)) && [[ -n $line ]] && role=replica ;;
 			esac
 		done <<<"$out"
@@ -1070,7 +1107,12 @@ scan_job() { # mode: full | det | sess
 	db_idx "$CURN" || return 0
 	printf 'K|%s|%s\n' "$CURN" "$CURDB"
 	[[ $mode == sess ]] && printf 'M|sess\n'
-	[[ $mode == sess && -n $SCAN_ZV ]] || db_details "$CI" "$CURDB" "$mode" </dev/null
+	if [[ $mode == det ]] && ad_sample_due "$CURN" "$CURDB"; then
+		local out
+		out=$(db_details "$CI" "$CURDB" "$mode" </dev/null)
+		printf '%s\n' "$out"
+		ad_sample_job "$CURN" "$CURDB" <<<"$out"
+	elif [[ $mode != sess || -z $SCAN_ZV ]]; then db_details "$CI" "$CURDB" "$mode" </dev/null; fi
 	if [[ -n $SCAN_ZV ]]; then
 		printf 'M|view|%s|%s|%s\n' "$SCAN_ZV" "$CURN" "$CURDB"
 		zv_job "$CI" "$CURDB" "$SCAN_ZV" </dev/null
@@ -1184,6 +1226,9 @@ scan_apply() { # [mode] ; stdin: scan_job output
 		esac
 	done
 	if [[ $mode != sess ]]; then
+		if [[ $mode == det && -z $DET_ERR && -z $CURSCH ]] && ((${#T_NAME[@]})) && [[ $AD_SEEN != *"|$DET_FOR|"* ]]; then
+			AD_SEEN+="${DET_FOR/|//}|"
+		fi
 		CAP_T=0 CAP_O=0 LIST_CAPPED=0
 		if db_idx "${DET_FOR%%|*}" && [[ ${C_ENG[$CI]} != sqlite ]]; then
 			[[ ${C_ENG[$CI]} == m* ]] && ni=$((ni / 2)) # its index cap is twice as high
@@ -1338,7 +1383,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 }
 
 sheet_idle() { # SESSIONS refreshes itself every DB_AUTO seconds (lib idle tick)
-	((SHEET == 4 || SHEET == 3)) || return 1
+	((SHEET >= 1 && SHEET <= 4)) || return 1
 	((HELP || SETTINGS || SEARCHING)) && return 1
 	[[ -z $JOB && -n $CURN ]] || return 1
 	if zv_cur; then
@@ -2205,7 +2250,7 @@ det_user() {
 	[[ ${U_NAME[$i]} == "${C_CUSR[$CI]}" || ${U_NAME[$i]} == "${C_CUSR[$CI]%%@*}" ]] && DL+=("${YE}this is the user the tool connects as${R}")
 	cta_mark
 	dl_cta "$code" "$st" "view grants"
-	dl_keys "v|grants" "t|lock" "P|password" "i|new" "d|drop"
+	dl_keys "v|grants" $([[ $e == redis ]] || printf 'E|rights') "t|lock" "P|password" "i|new" "d|drop"
 }
 
 q_mode_note() { # the detail rows on where R runs and in which mode
@@ -2229,6 +2274,12 @@ det_query() { # Q_* index
 	det_field "last run" "${at:--}${Q_SECS[$i]:+ · ${Q_SECS[$i]}}"
 	det_field "ran on" "${Q_SRV[$i]:--}${Q_DB[$i]:+ / ${Q_DB[$i]}} ($EL)"
 	q_mode_note
+	if [[ ${Q_KIND[$i]} == s ]] && kc_find "${Q_NAME[$i]// /_}"; then
+		kc_line "$KI"
+		det_field check "${K_BAD[$KI]:-$KL}"
+		[[ -n ${K_CRON[$KI]} ]] && det_field runs "${K_CRON[$KI]}${K_CH[$KI]:+ · alerts ${K_CH[$KI]}}"
+		[[ ${K_SQL[$KI]} == "${Q_SQL[$i]}" ]] || DL+=("${YE}the check runs an older text (A)${R}")
+	fi
 	det_sub query
 	rest=${Q_SQL[$i]}
 	while [[ -n $rest ]] && ((n < 12)); do
@@ -2240,7 +2291,7 @@ det_query() { # Q_* index
 	[[ -n $rest ]] && DL+=("${DI}… v shows all of it${R}")
 	cta_mark
 	dl_cta "$code" "$st" "run it on ${CURN:-the current server}"
-	dl_keys "E|edit" "w|save" "v|view" "D|csv" "d|delete" "R|new"
+	dl_keys "E|edit" "w|save" "X|explain" "A|check" "v|view" "D|csv" "d|delete" "R|new"
 }
 
 build_details() { # [visible rows]
@@ -2285,16 +2336,22 @@ sheet_keys() {
 	fi
 	case $SHEET in
 	0) KK=("i|new" "e|shell" "T|test" "D|dump" "A|password" "v|settings" "d|remove") ;;
-	1) KK=("e|shell" "D|dump" "U|restore" "x|maintain" "i|new" "d|drop" "v|info") ;;
-	2) if is_redis; then KK=("v|value" "d|delete" "e|shell"); else KK=("v|structure" "S|schema" "c|count" "D|dump" "x|maintain" "d|drop" "e|shell"); fi ;;
+	1)
+		KK=("e|shell" "D|dump" "U|restore" "C|copy" "x|maintain" "i|new" "d|drop" "v|info")
+		if is_redis; then KK=("a|memory" "e|shell" "D|dump" "d|drop" "v|info"); elif cur_ok && [[ ${C_ENG[$CI]} == postgres ]]; then KK+=("a|settings"); fi
+		;;
+	2) if is_redis; then KK=("v|value" "d|delete" "e|shell"); else KK=("v|structure" "S|schema" "c|count" "D|dump" "C|copy" "a|growth" "x|maintain" "d|drop" "e|shell"); fi ;;
 	3) KK=("v|definition" "f|kind" "S|schema" "d|drop" "x|reindex" "e|shell")
-		cur_ok && [[ ${C_ENG[$CI]} == postgres || ${C_ENG[$CI]} == m[ya][sr]* ]] && KK+=("a|index advice")
+		cur_ok && [[ ${C_ENG[$CI]} == postgres || ${C_ENG[$CI]} == m[ya][sr]* ]] && KK+=("a|indexes, free space")
 		;;
 	4) KK=("K|cancel" "v|query" "f|locks, slow queries…" "e|shell") ;;
-	5) KK=("i|new" "t|lock" "P|password" "v|grants" "d|drop") ;;
-	6) KK=("R|new" "E|edit" "w|save" "W|read-only" "v|view" "D|csv" "d|delete") ;;
+	5)
+		KK=("i|new" "t|lock" "P|password" "v|grants" "d|drop")
+		is_redis || KK=("i|new" "E|rights" "${KK[@]:1}")
+		;;
+	6) KK=("R|new" "E|edit" "w|save" "X|explain" "A|check" "W|read-only" "v|view" "D|csv" "d|delete") ;;
 	esac
-	((SHEET > 0 && SHEET < 5)) && KK+=("R|query")
+	((SHEET > 0 && SHEET < 5)) && KK+=("R|query" "X|explain")
 	(((SHEET == 2 && CAP_T) || (SHEET == 3 && CAP_O))) && KK=("+|load more" "${KK[@]}")
 	sr_keys
 	return 0
@@ -2430,6 +2487,22 @@ RETURN_SCAN=""
 cmd_label() { # cmd... -> SHOWN, as the user would type it
 	local w
 	case $1 in
+	sc_cron_put)
+		SHOWN="crontab: add the line  $3 $4 # $2"
+		return
+		;;
+	sc_win_put)
+		SHOWN="schtasks /Create /F ${*:4} /TN $2 /TR $3"
+		return
+		;;
+	sc_remove)
+		SHOWN="remove the schedule $2"
+		return
+		;;
+	cp_pipe)
+		SHOWN=$DB_SHOW
+		return
+		;;
 	db_sql)
 		SHOWN="${DB_SHOW_PREFIX}${DB_SHOW:-$4}"
 		return
@@ -2439,7 +2512,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it
 		SHOWN="${DB_SHOW_PREFIX}${DB_SHOW:-redis command}"
 		return
 		;;
-	db_pipe_to)
+	db_pipe_to | db_feed_to)
 		SHOWN="${DB_SHOW:-$*}"
 		return
 		;;
@@ -2451,7 +2524,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it
 	SHOWN=""
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -2476,16 +2549,18 @@ draw_help() {
 		"${B}/${R}  ${B}r${R}           search · refresh"
 		""
 		"${A}servers${R}        ${B}i${R} new ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}T${R} test ${DI}·${R} ${B}A${R} password"
-		"${A}databases${R}      ${B}i${R} create (or a schema) ${DI}·${R} ${B}d${R} drop ${DI}·${R} ${B}U${R} restore"
-		"${A}tables${R}         ${B}v${R} structure ${DI}·${R} ${B}c${R} count ${DI}·${R} ${B}x${R} maintain ${DI}·${R} ${B}d${R} drop"
-		"${A}objects${R}        ${B}f${R} kind ${DI}·${R} ${B}v${R} definition ${DI}·${R} ${B}x${R} reindex ${DI}·${R} ${B}d${R} drop ${DI}·${R} ${B}a${R} index advice"
+		"${A}databases${R}      ${B}i${R} create (or a schema) ${DI}·${R} ${B}d${R} drop ${DI}·${R} ${B}U${R} restore ${DI}·${R} ${B}C${R} copy"
+		"${A}tables${R}         ${B}v${R} structure ${DI}·${R} ${B}c${R} count ${DI}·${R} ${B}x${R} maintain ${DI}·${R} ${B}C${R} copy ${DI}·${R} ${B}d${R} drop"
+		"${A}table rows${R}     ${B}w${R} filter ${DI}·${R} ${B}o${R} order ${DI}·${R} ${B}E${R} change one value"
+		"${A}objects${R}        ${B}f${R} kind ${DI}·${R} ${B}v${R} definition ${DI}·${R} ${B}x${R} reindex ${DI}·${R} ${B}d${R} drop"
+		"${A}advice ${R}${B}a${R}       settings ${DI}·${R} redis memory ${DI}·${R} growth ${DI}·${R} indexes, free space"
 		"${A}schema${R}         ${B}S${R} next schema, then all ${DI}·${R} ${B}+${R} load more of a cut list"
 		"${A}sessions${R}       ${B}K${R} cancel query ${DI}·${R} ${B}K K${R} end session ${DI}·${R} ${B}f${R} next view"
 		"${A}its views${R}      locks ${DI}·${R} transactions ${DI}·${R} replication ${DI}·${R} slow queries"
 		"${A}slow queries${R}   ${B}c${R} count again ${DI}·${R} ${B}i${R} set up pg_stat_statements"
-		"${A}users${R}          ${B}i${R} new ${DI}·${R} ${B}t${R} lock ${DI}·${R} ${B}P${R} password ${DI}·${R} ${B}d${R} drop"
-		"${A}queries${R}        ${B}Enter${R} run ${DI}·${R} ${B}E${R} edit ${DI}·${R} ${B}w${R} save ${DI}·${R} ${B}D${R} csv ${DI}·${R} ${B}d${R} delete"
-		"${A}anywhere${R}       ${B}R${R} query ${DI}·${R} ${B}W${R} read-only ${DI}·${R} ${B}e${R} shell ${DI}·${R} ${B}D${R} dump ${DI}·${R} ${B}v${R} view"
+		"${A}users${R}          ${B}i${R} new ${DI}·${R} ${B}E${R} rights ${DI}·${R} ${B}t${R} lock ${DI}·${R} ${B}P${R} password ${DI}·${R} ${B}d${R} drop"
+		"${A}queries${R}        ${B}Enter${R} run ${DI}·${R} ${B}E${R} edit ${DI}·${R} ${B}w${R} save ${DI}·${R} ${B}D${R} csv ${DI}·${R} ${B}A${R} check"
+		"${A}anywhere${R}       ${B}R${R} query ${DI}·${R} ${B}X${R} explain ${DI}·${R} ${B}W${R} read-only ${DI}·${R} ${B}e${R} shell ${DI}·${R} ${B}D${R} dump ${DI}·${R} ${B}v${R} view"
 		"${A}search${R}         ${B}x${R} index actions ${DI}·${R} ${B}a${R} alias ${DI}·${R} ${B}E${R} document / edit ${DI}·${R} ${B}D${R} ${B}U${R} jsonl"
 		"${A}safety${R}         drops need the typed name; system DBs refused"
 		""
@@ -2549,26 +2624,32 @@ db_tool() { # idx prog args... : a server tool (pg_dump, pg_restore, psql, mysql
 	mysql | mariadb)
 		(
 			local r
-			local -a a=()
-			if [[ -n $PWV ]]; then
-				db_tmp_trap
-				DB_TF=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX") || exit 1
-				chmod 600 "$DB_TF"
-				printf '[client]\npassword=%s\n' "$PWV" >"$DB_TF"
-				a=("--defaults-extra-file=$DB_TF")
-			fi
-			if db_opt "$o" socket; then a+=("--socket=$OV"); elif [[ $h == /* ]]; then a+=("--socket=$h"); else
-				[[ -n $h ]] && a+=(-h "$h" --protocol=TCP)
-				[[ -n $p ]] && a+=(-P "$p")
-			fi
-			[[ -n $u ]] && a+=(-u "$u")
-			"$prog" "${a[@]}" "$@"
+			db_my_args "$i" "$prog"
+			"$prog" ${MYA[@]+"${MYA[@]}"} "$@"
 			r=$?
 			exit $r
 		)
 		;;
 	*) return 127 ;;
 	esac
+}
+
+db_my_part() { # idx -> MYP, what mysqldump needs for a part of a server
+	# Tablespaces would need the PROCESS privilege. With GTIDs on, MySQL also writes the
+	# transaction state of the whole server: the dump could not be restored where it came from.
+	MYP=(--no-tablespaces)
+	[[ $(db_tool "$1" mysqldump --help </dev/null 2>/dev/null) == *set-gtid-purged* ]] && MYP+=(--set-gtid-purged=OFF)
+	return 0
+}
+
+db_gen_bad() { # idx db table : 0 when the dump would hold what MySQL refuses to take back
+	# MariaDB's mysqldump writes the values of generated columns; only MariaDB ignores them.
+	local w="TABLE_SCHEMA NOT IN ('mysql','sys','information_schema','performance_schema')"
+	[[ $(db_tool "$1" mysqldump --version </dev/null 2>/dev/null) == *MariaDB* ]] || return 1
+	[[ -n $2 ]] && db_ql mysql "$2" && w="TABLE_SCHEMA=$QL"
+	[[ -n $3 ]] && db_ql mysql "$3" && w+=" AND TABLE_NAME=$QL"
+	db_qz "$1" "" "SELECT 'G', COUNT(*) FROM information_schema.COLUMNS WHERE $w AND EXTRA LIKE '% GENERATED%';" || return 1
+	[[ $'\n'$QZ == *$'\n'G\|[1-9]* ]]
 }
 
 db_sql() { # idx db sql : run statements in the open terminal (stops at the first error)
@@ -2959,7 +3040,9 @@ select datname as database, has_database_privilege($QL, datname, 'CONNECT') as c
 		a=$QL
 		db_ql mysql "$MU_H"
 		b=$QL
-		db_sql "$i" "" "SHOW GRANTS FOR $a@$b;"
+		a+="@$b"
+		[[ ${C_ENG[$i]} == mariadb && -z $MU_H ]] && db_qi mysql "$MU_N" && a=$QI # a role
+		db_sql "$i" "" "SHOW GRANTS FOR $a;"
 		;;
 	redis)
 		db_qr "$u"
@@ -3153,7 +3236,11 @@ do_new_user() {
 		sql="CREATE USER $qa@$qb IDENTIFIED BY $QL;"
 		shown="CREATE USER $qa@$qb IDENTIFIED BY '***';"
 		if [[ -n $CURDB && $g == [rwa]* ]]; then
-			db_qi mysql "$CURDB"
+			gr_my_db "$CURDB" "$n" "$h" 0 || {
+				term_close "the server did not answer — nothing created" "$RE"
+				return
+			}
+			db_qi mysql "$GDB"
 			case $g in r*) g="SELECT" ;; w*) g="SELECT, INSERT, UPDATE, DELETE" ;; a*) g="ALL PRIVILEGES" ;; esac
 			sql+=" GRANT $g ON $QI.* TO $qa@$qb;"
 			shown+=" GRANT $g ON $QI.* TO $qa@$qb;"
@@ -3347,6 +3434,7 @@ do_drop_user() {
 		a=$QL
 		db_ql mysql "$MU_H"
 		sql="DROP USER $a@$QL;"
+		[[ $e == mariadb && -z $MU_H ]] && db_qi mysql "$MU_N" && sql="DROP ROLE $QI;"
 		;;
 	redis)
 		db_qr "$n"
@@ -3678,12 +3766,22 @@ do_dump() { # [database] : D ; the argument comes from cli_verb
 		fi
 		;;
 	mysql | mariadb)
-		local -a args=(mysqldump --single-transaction --routines --triggers --events)
+		local -a args=(mysqldump --single-transaction --triggers)
+		[[ $scope == table ]] || args+=(--routines --events)
 		if [[ $scope == all ]]; then
 			args+=(--all-databases)
 		else
-			args+=("$db")
+			db_my_part "$CI"
+			args+=("${MYP[@]}" "$db")
 			[[ -n $tbl ]] && args+=("${T_NAME[$tbl]}")
+		fi
+		if [[ $e == mysql ]] && db_gen_bad "$CI" "$db" "${tbl:+${T_NAME[$tbl]}}"; then
+			printf '  %sThis mysqldump is the one of MariaDB. It writes the values of generated columns, and MySQL\n  refuses them: the dump could not be restored there. MySQL'"'"'s own mysqldump does it right.%s\n\n' "$YE" "$R"
+			confirm_yes "  Dump anyway? [y/N] " || {
+				RETURN_SCAN=none
+				term_close "no dump made — install the client tools of MySQL" "$YE"
+				return
+			}
 		fi
 		DB_SHOW="${args[*]} | gzip > $f"
 		run_shown db_pipe_to "$part" gz db_tool "$CI" "${args[@]}"
@@ -3872,7 +3970,10 @@ do_restore() { # U : a dump file into a database (new or the selected one)
 		;;
 	*)
 		DB_SHOW="mysql $target < $f"
-		run_shown db_feed_to "$f" db_tool "$CI" mysql "$target"
+		DB_NOSAND=0
+		[[ $e != mysql ]] || DB_NOSAND=1
+		run_shown db_feed_to "$f" db_tool "$CI" mysql --default-character-set=utf8mb4 "$target"
+		DB_NOSAND=0
 		;;
 	esac
 	if ((RC == 0)); then term_close "restored into $target" "$GR"; else term_close "restore reported errors — check the output" "$RE"; fi
@@ -3882,7 +3983,10 @@ db_feed_to() { # file cmd... : the file (gunzipped) on cmd's stdin
 	local f=$1 rc
 	shift
 	set -o pipefail
-	db_feed "$f" | "$@"
+	if ((${DB_NOSAND:-0})); then
+		# The first line of a MariaDB dump: MySQL's client stops at its "\-".
+		db_feed "$f" | LC_ALL=C sed -e '1{' -e '/enable the sandbox mode/d' -e '}' | "$@"
+	else db_feed "$f" | "$@"; fi
 	rc=$?
 	set +o pipefail
 	return $rc
@@ -4893,7 +4997,7 @@ do_query_new() { # R : a query typed on one line, or in the editor, on the curre
 	sr_is "${C_ENG[$CI]}" && lab="METHOD /path (a body: the editor)"
 	term_open "Query — ${C_NAME[$CI]}${QDBN:+ / $QDBN}"
 	printf '  %sOne line here, or Enter on an empty line for the editor (several statements).%s\n\n' "$DI" "$R"
-	if ! act_edit 0 "$lab on ${C_NAME[$CI]}${QDBN:+ / $QDBN} — empty: open the editor" ""; then
+	if ! cs_edit "$lab on ${C_NAME[$CI]}${QDBN:+ / $QDBN} — empty: open the editor" ""; then
 		RETURN_SCAN=none
 		term_close "cancelled"
 		return
@@ -4991,6 +5095,10 @@ do_query_del() { # d on QUERIES
 	local what="this history entry"
 	if [[ ${Q_KIND[$GI]} == s ]]; then
 		what="the saved query “${Q_NAME[$GI]}”"
+		if kc_find "${Q_NAME[$GI]// /_}"; then
+			toast "it is a check — A removes that first" "$YE"
+			return
+		fi
 		term_open "Delete saved query"
 		q_preview "${Q_SQL[$GI]}"
 		if ! { confirm_yes "  Delete $what? [y/N] " && gate "delete $what"; }; then
@@ -5258,6 +5366,15 @@ dr_key() { # key : the browser's own keys -> 0 = read again
 		fi
 		return 1
 		;;
+	E)
+		act_resized # its own page: the viewer draws itself again after it
+		act_cooked
+		re_edit
+		act_raw
+		act_resized
+		PB_NOTE=$RMSG
+		return 0
+		;;
 	*) return 2 ;;
 	esac
 	if [[ $AE_VAL == *";"* ]]; then
@@ -5283,7 +5400,7 @@ do_data() { # Enter on TABLES : all the table's rows in the viewer, read a page 
 	[[ $DR_N =~ ^[0-9]+$ ]] || DR_N=0
 	term_open "Rows — ${T_NAME[$GI]}"
 	[[ ${T_KIND[$GI]} == v ]] || dr_order
-	PB_KEYFN=dr_key PB_HINT="w filter · o order · x expand · c count"
+	PB_KEYFN=dr_key PB_HINT="w filter · o order · x expand · c count · E edit"
 	page_blocks dr_rows
 	RETURN_SCAN=none
 	term_close
@@ -5588,6 +5705,7 @@ cur_db_follow() { # $1 = SEL before the event: the DATABASES selection switches 
 	((SHEET == 1 && SEL != $1)) || return 0
 	((SEARCHING || HELP || SETTINGS)) && return 0
 	cur_ok || return 0
+	zv_cur && return 0 # its rows are no databases
 	case ${C_ENG[$CI]} in postgres | mysql | mariadb | redis | elastic | opensearch | typesense | meili) ;; *) return 0 ;; esac
 	sel_gi || return 0
 	local ndb=""
@@ -5628,7 +5746,7 @@ handle_ev() {
 	KEY:K) do_kill ;;
 	KEY:t) do_lock ;;
 	KEY:P) do_passwd ;;
-	KEY:A) do_auth ;;
+	KEY:A) if ((SHEET == 6)); then do_qcheck; else do_auth; fi ;;
 	KEY:T) do_test ;;
 	KEY:S) do_schema ;;
 	KEY:f) if ((SHEET == 4)); then do_sess_view; else do_kind; fi ;;
@@ -5636,7 +5754,9 @@ handle_ev() {
 	KEY:+) do_more ;;
 	KEY:c) do_count ;;
 	KEY:R) do_query_new ;;
-	KEY:E) if ((SHEET == 6)); then do_query_edit; else not_here E "edit works on QUERIES (7)"; fi ;;
+	KEY:E) case $SHEET in 5) do_grant ;; 6) do_query_edit ;; *) not_here E "edit works on QUERIES and USERS (rights), and in the rows of a table" ;; esac ;;
+	KEY:X) do_explain ;;
+	KEY:C) do_copy ;;
 	KEY:w) if ((SHEET == 6)); then do_query_save; else not_here w "save works on QUERIES (7)"; fi ;;
 	KEY:W) do_readonly ;;
 	KEY:r)
@@ -5819,6 +5939,7 @@ EOF
 		*) ck_add unknown "$n" "$s${C_ERR[$i]:+: ${C_ERR[$i]}}" ;;
 		esac
 	done
+	kc_check
 	ck_end
 }
 
@@ -5892,12 +6013,12 @@ EOS
 	return 0
 }
 
-usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
+usage() { # header lines 5-22 without the leading "# " (no sed: two forks)
 	local l n=0
 	while IFS= read -r l; do
 		n=$((n + 1))
 		((n < 5)) && continue
-		((n > 20)) && break
+		((n > 22)) && break
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
@@ -5927,6 +6048,7 @@ main() {
 	trap on_signal INT TERM HUP
 	printf '\e[2J\e[H'
 	q_load
+	kc_load
 	build_list
 	start_scan
 

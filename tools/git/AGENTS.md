@@ -10,7 +10,9 @@ Entry: `tools/git/run.sh` (`./cli.sh git`, or directly). Drawing number
 repository; works from a lone copy of the folder, no library needed),
 `--help`/`-h` (header lines 5–20). No TTY → `--list`. Env:
 `GIT_TOOL_ROOTS` (the roots file), `GIT_TOOL_DEPTH` (default 3),
-`GIT_TOOL_JOBS` (probes side by side, default 8).
+`GIT_TOOL_JOBS` (probes side by side, default 8), `GIT_TOOL_BIG_MB` (500: a
+`.git` above it is `big` on 08), `GIT_TOOL_TIMEOUT` (120 s for reading a whole
+history on 08).
 
 **Invariant 11 and this tool.** Invariant 11 binds agents, not the user:
 Repos runs mutating git commands (fetch, pull, stage, discard, branch
@@ -33,6 +35,16 @@ root (so worktrees and submodules, whose `.git` is a file, are found),
 pruning `node_modules`, `vendor`, `.venv`/`venv`, `.tox`, `.cache`,
 `bower_components`, `Library`, `AppData`, the recycle bin and `.Trash`,
 sorted with `LC_ALL=C sort` and de-duplicated across overlapping roots.
+Bare repositories are found in the same `find` by `*.git/objects` (so only
+folders named `….git`), then `gt_is_bare` checks `HEAD`, `objects`, `refs`.
+
+**Bare repositories** (`R_BARE`, `GBARE` from `gt_gitdir`, field 25 of an `R|`
+line): the probe runs `rev-parse HEAD` in place of `status`, the branch is read
+from `HEAD`, the state is `bare` (mint) or `empty`, no upstream or "no remote"
+warning. Always read with `git -C`, never `--git-dir`: naming the git dir skips
+git's owner check. Pull, push, amend, commit, clean, switch, merge, rebase,
+stash, pick and revert are refused (`gt_pull_block`, `gt_push_block`,
+`gt_op_block`, `gt_bare_stop`).
 
 **Data path — two git processes per repository.** Forks cost ~1 s each on
 the Windows host, so a probe runs exactly `git status --porcelain=v2
@@ -54,7 +66,7 @@ are probed; after an action only the repositories it touched are probed
 again and merged in (`scan_apply` matches by path), and known rows keep
 their data across a rediscovery.
 
-**Sheets 02–07** show the repository that was selected on 01 (`CUR`). The
+**Sheets 02–08** show the repository that was selected on 01 (`CUR`). The
 detail job (02–05) runs `status --porcelain=v2`, `diff --numstat` (worktree and
 `--cached`, `--no-renames`), `for-each-ref` for branches (with `%(HEAD)` and
 `upstream:track`) and for tags (`refs/tags`, peeled target, object type and
@@ -85,8 +97,49 @@ Worktrees and submodules list under their own `det_sub` sections on 01 when
 the detail data is loaded: worktree branch (or detached) plus flags, and
 submodule state char + short oid + path. The tallies and the top-5 ranking (`gt_tally`) are cached
 per detail data set (`D_GEN`, bumped by `detail_apply`), not per frame. No
-extra git calls; a commits-per-week sparkline would need a `git log` per
-repository and was left out.
+extra git calls, except one: the detail job counts the commits of `HEAD` per
+week over 24 weeks by committer date (`G|` line, `D_WEEKS`), the "activity"
+sparkline on 01. It is there once 02-05 was opened for the repository; the scan
+of all repositories does not count.
+
+**Sheet 08 REPORT** (`Q_*`, lines `Q|group|name|word|code|size|value|note|action`).
+Three jobs fill it, each with its own owner path and state; `rep_rows` joins them:
+
+- `insp` (`gt_insp_job`, when the sheet opens): signing (config, and how many of
+  the last 200 commits of the default branch carry a `gpgsig` header, counted
+  from the raw commits; no signature is verified and gpg is never started);
+  the server side (bare or not, hooks by name and whether they are executable,
+  `core.hooksPath`, `core.sshCommand` and the keys it names with their mode,
+  passwords saved in remote addresses); `safe.directory` of the system and global
+  config. Hooks are never run and key files never opened. `gt_mask` +
+  `act_mask` mask in the job, before any array.
+- `size` (Enter): `du`, `count-objects`, LFS, and the ten files that take the
+  most packed room over all versions (`rev-list --objects --all` into
+  `cat-file --batch-check`; 100 KB up). `ut_tmo` bounds it, Esc cancels; a
+  part that did not finish says so. Enter on a file lists its commits.
+- `pr` (Enter, network): the pull / merge request of the current branch and its
+  runs, through `gh` or `glab` with `--repo`, from an empty folder, 30 s per
+  question (at most three). Only github.com, `*.ghe.com`, gitlab.com and hosts that stand in
+  the CLI's own config (or `GH_HOST` / `GITLAB_HOST`) are asked: an address in a
+  repository must not choose where a token goes. A pull request counts only when its head
+  belongs to the owner of the branch's remote; a remote named `upstream` is
+  asked second (forks). No token is read, passed or shown; `gh auth token` /
+  `auth status` are never called.
+
+Nothing there starts by itself except `insp`, and a running job is never stopped
+for another of these. `gt_need_detail` drops a `pending` state whose job an action
+screen has stopped.
+
+**What a repository's own config may run.** Every new read goes through `gt_ro`:
+plumbing only, `core.fsmonitor=false`, `GIT_ALLOW_PROTOCOL=none` and
+`GIT_NO_LAZY_FETCH=1` (a partial clone fetches nothing), no pager, no
+textconv, no `log` (`log.showSignature` starts `gpg.program`). Use it for any
+further read. The older scan and
+detail jobs run `git status` and `git diff` plainly; `core.fsmonitor=false` reaches
+them through `GIT_CONFIG_COUNT` at the top of `run.sh` (git 2.31+). **Known gap:**
+`filter.*.clean` of a repository below a scanned folder still runs, because without it
+`status` is wrong for LFS files. Git's owner check is the only guard, and it does not
+help for an unpacked archive that contains a `.git` folder.
 
 **Guards.** `P` (pull) is `--ff-only` and refused on staged/unstaged
 changes, conflicts, an operation in progress, a detached HEAD, no
@@ -228,3 +281,17 @@ via `file://`; init mode. Frames 1266 clean.
 from data the scan already holds. Branch, commit age, author and message, from
 the fields the scan already holds. `S` (`do_sort`) clears the column sort.
 Remote URLs keep their masked credentials.
+
+Sheet 08, bare repositories and the sparkline (2027-01-02): Alpine (git 2.56,
+bash 5) and `bash:3.2` (busybox userland) containers, on repositories made there: signed and
+unsigned commits (ssh), a `gpgsig` line in a message, hooks with and without the
+execute bit, keys missing / too open / with a space, a password in
+`core.sshCommand` and in an address, a worktree named `x.git`, a bare repository as
+root, a partial clone, a time limit of 1 s, Esc during a request, read-only mode.
+A repository whose config names a program in every place above started none of them from
+the new reads, and did from the old scan. `gh` and `glab` answers came from
+stubs; the real `gh` 2.106 and `glab` 1.133 were run only without network (flags,
+`gh`'s missing login). Parsers also under gawk, mawk and busybox awk. Frames:
+1446 clean, bash 5 and 3.2, with the `digits` tab style in `lib/tui.sh` that
+eight sheets need at 40 columns. Not verified: a real answer of GitHub or GitLab, macOS, hooks
+named only in the config (`hook.<name>.command`; they are not listed).

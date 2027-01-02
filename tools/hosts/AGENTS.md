@@ -8,14 +8,15 @@ file's working agreement, invariants, verification and pitfalls apply here.
 Entry: `tools/hosts/run.sh` (`./cli.sh hosts`, or directly). Drawing number
 `HST-008`. Flags: `--list`/`-l` (plain tables: entries, groups and runs,
 problems, missing defaults; exit 1 when the file is missing or unreadable),
-`--help`/`-h` (header lines 5–20). No TTY → `--list`. Env: `HOSTS_FILE`
+`--check [NAME…]`, `--help`/`-h` (the header up to its closing line). No TTY → `--list`. Env: `HOSTS_FILE`
 (the file to manage; default `/etc/hosts`, Windows
 `$SYSTEMROOT/System32/drivers/etc/hosts` as a `/c/...` path),
-`HOSTS_BACKUPS`, `HOSTS_PROFILES`. **Tests must always set `HOSTS_FILE` to a
+`HOSTS_BACKUPS`, `HOSTS_PROFILES`, `HOSTS_DNS` (the server `R` asks). **Tests must always set `HOSTS_FILE` to a
 scratch file** — never write this machine's real hosts file.
 
 **Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `add ADDRESS
-NAME`, `remove` / `on` / `off NAME [ADDRESS]`, `profile NAME`, `flush`. `on` /
+NAME`, `remove` / `on` / `off NAME [ADDRESS]`, `profile NAME`, `flush`,
+`refresh GROUP|all`, `sync GROUP HOST[,HOST…]`, `schedule daily|weekly`, `unschedule`. `on` /
 `off` fall back to a group of that name. The flush offer after a write is
 `confirm_extra` (no).
 
@@ -68,6 +69,49 @@ pasted block list) fold into one row that the scan does not expand at all;
 again. 50k-line file: folded scan ~4 s in the background (mostly forks:
 `net session`, `cksum`, `date`, awk), apply ~10 ms; expanded ~5 s + 1.5 s.
 
+These arrays go past `add_row`, so the scanner's `cl()` cleans every name,
+comment, group name and problem text itself: control characters become `?`.
+
+**`--check`** reads the file only: unreadable lines, broken groups, names with two
+addresses, and every group whose last scheduled refresh was refused or failed.
+DNS and the addresses are asked only for a host name given to it, or for
+`entries` (all). `DNS differs` alone is no finding there: overriding DNS is what
+a hosts file is for.
+
+**Checking entries** (`R`, `hc_*`). At most `HC_MAX` (200) names and `HC_SECS`
+(90) seconds, 16 at a time (6 on Windows). Answering = a ping, else TCP 443, 22, 80
+or 445, where a refused connection counts. DNS goes past the hosts file through
+`dig` or `nslookup`; systemd-resolved answers from the hosts file itself, so then
+its upstream servers are asked (`hc_server`). A local dnsmasq that reads the
+hosts file cannot be told apart: set `HOSTS_DNS`. Names with no dot and `.local`
+are not looked up. Results live in one string, `HC_ALL`, so drawing looks them up
+without a fork; they are kept by address and name across scans.
+
+**Refreshed lists** (`rf_*`). The first line of the group holds the source:
+`# refresh 0.0.0.0 https://…`. It is in the hosts file on purpose: only who may
+write that file decides what a run as root downloads, and it follows the group
+through rename, profiles and sync. `RF_AWK` + `RF_SH` are the whole
+implementation, plain sh and POSIX awk, used by `R` and by the scheduled run.
+`size` (under half or over twice, from 50 names on) needs a yes that `--yes` does
+not give; `refused` cannot be overruled. Keep the rules there: only the four
+blocking addresses, https on redirects too, 50 MB, 300,000 names, no name the user
+maps himself, no name the list sends elsewhere, a name switched off stays off.
+Curl only: wget cannot promise https on a redirect.
+
+**Scheduled** (`A`): `/etc/cli-toolbox/hosts-refresh`, a copy of that script, run
+from root's crontab (tag `cli-toolbox-hosts-refresh`), because root must never run
+a file from a checkout that a user can write; `wf_may` refuses a folder that is
+not root's alone. Its log (`hosts-refresh.log`, 300 lines) and three backups are
+there too. **After a change to `RF_AWK` or `RF_SH`, installed copies stay old
+until `A` is saved again.** Not on Windows: a task with administrator rights would
+run Git Bash and a script that the user's programs can change.
+
+**To other machines** (`C`, `sy_*`): plain `ssh HOST 'sh -s'`, `BatchMode`, no
+copy of the toolbox there. `SY_READ` brings the file and its checksum, `SY_AWK`
+puts the group in, and the write script refuses when the checksum changed, when
+the text did not arrive whole or when no backup could be made. `prod_set` runs
+with the name of each machine. `SY_BAD` counts the ones not done.
+
 **Shared library `lib/net.sh`** (data only, guarded by `check-theme`):
 `nt_flush_plan` (Windows `ipconfig /flushdns`; macOS `dscacheutil` +
 `killall -HUP mDNSResponder`; Linux systemd-resolved, nscd or dnsmasq, else
@@ -111,3 +155,15 @@ writing the Windows file, a real TTY.
 line for the visible rows only, so a 50k-entry file costs nothing extra. The
 fixture rows (`fr_r_add`) must keep the scanner's shape: the address, not the
 state word, is the second column.
+
+Verified (2027-01-02) for check, refresh, schedule and sync: unit tests of both awk
+programs, the DNS parsers and the cleaned scanner with mawk, gawk, BWK awk and
+busybox awk, on bash 5, bash 3.2 and Git Bash; live between two containers (a https list
+server, dnsmasq, sshd): every action done, refused, with `--dry-run` and
+`--read-only`; a redirect to http, a 404, an HTML page and a list that grew too much
+changed nothing; a run by the real cron daemon; as root and as a user with sudo; a
+folder others can write refused; sync to root, a sudo account, one without sudo, a
+dead host and a production name; a file changed meanwhile not overwritten.
+A 60,000-name refresh takes 2 s. Frames: 16,432, 0 failures. Windows 11: `--check`, `--check NAME`,
+`--list --json`. Not verified: macOS, root's crontab there, IPv6 addresses live,
+a host behind systemd-resolved.

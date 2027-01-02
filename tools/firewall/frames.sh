@@ -22,9 +22,12 @@ fr_fw_reset() {
 	VARS=""
 	T_KEY=() T_LBL=() T_VAL=() T_CODE=() T_HINT=()
 	U_ID=() U_ACT=() U_DIR=() U_PROTO=() U_PORTS=() U_SRC=() U_IF=() U_CMT=()
-	U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=() U_JMP=() U_CNT=() U_SHD=() U_PAR=()
+	U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=() U_JMP=() U_CNT=() U_SHD=() U_PAR=() U_TILL=()
 	D_FAM=() D_PROTO=() D_IP=() D_PORT=() D_CIP=() D_CPORT=() D_NAME=() D_VERD=() D_SRC=()
 	DK_ST="" DK_VER="" DK_IPT="" DK_IPT6="" DK_DRV="" DK_NOTE="" DK_STRICT=0 IP6_ON=0 DK_IFS="" CNT_UP="" GAP6=0 MV_GRP=""
+	SE_KEY=() SE_NAME=() SE_FAM=() SE_KIND=() SE_N=() SE_FLAG=() SE_REF=() SE_IN=() SE_CMT=()
+	NA_ID=() NA_KIND=() NA_FAM=() NA_PROTO=() NA_PORTS=() NA_TO=() NA_IF=() NA_OWN=() NA_CMT=() NA_RAW=()
+	IPF4="" IPF6="" POL_FWD="" POL_FWD6=""
 	H_KEY=() H_HOOK=() H_POL=()
 	X_PROTO=() X_PORT=() X_ADDRS=() X_NAME=() X_PID=() X_SC=() X_LC=() X_SVCS=()
 	E_PORT=() E_PROTO=() E_NAME=() E_VERD=() E_CODE=() E_RULE=() E_LI=() E_WHY=() E_DK=()
@@ -126,6 +129,38 @@ EOF
 	return 0
 }
 
+# nftables with a timed rule, a rate limit, rules on address sets and forwards, one of
+# them to another machine while IP forwarding is off.
+fr_fw_sets() {
+	fr_fw_reset
+	NT_SSH=1 NT_SSH_IN=1 NT_SSH_FROM=203.0.113.9 NT_SSH_PORT=22
+	scan_apply <<'EOF'
+B|nft|nft|1|/usr/sbin/nft
+S|on|deny|deny|log rules|inet filter input
+H|inet filter input|input|drop
+H|inet filter output|output|drop
+W|0|1
+U|inet filter input 4|deny|in|any||@a-blocklist-with-25-chars||the list from the office firewall|1|0|inet filter input|0|1||ip saddr @a-blocklist-with-25-chars drop||4
+U|inet filter input 5|deny|in|tcp|22|any||at most 10 a minute per address|1|0|inet filter input|0|1||tcp dport 22 ct state new add @cli_rate4_tcp_22 { ip saddr limit rate over 10/minute burst 10 packets } drop||3
+U|inet filter input 6|allow|in|tcp|22|any|||1|0|inet filter input|0|1||tcp dport 22 accept||
+U|inet filter input 7|allow|in|tcp|8080|any||demo|1|0|inet filter input|0|1||tcp dport 8080 meta time < 1893456000 accept||1|||||on 2030-01-01 00:00
+U|inet filter input 8|allow|in|tcp|9000|any|||1|0|inet filter input|0|1||tcp dport 9000 meta time < 1700000000 accept||1|||||over 2023-11-14 22:13
+U|inet filter input 9|allow|in|tcp|5432|@office|||1|0|inet filter input|0|1||ip saddr @office tcp dport 5432 accept||4
+Y|inet filter a-blocklist-with-25-chars|a-blocklist-with-25-chars|4|ipv4_addr|48211|net,timeout|1|0|
+Y|inet filter office|office|4|ipv4_addr|0|net,timeout|1|0|the office
+Y|inet filter old|old|6|ipv6_addr|12|net,timeout|0|0|
+Y|inet filter mine|mine|4|ipv4_addr|3|net|0|1|
+F|inet cli_nat prerouting 4|forward|4|tcp|8080|10.0.0.5:80||1|fwd-tcp-8080|meta nfproto ipv4 tcp dport 8080 dnat ip to 10.0.0.5:80
+F|inet cli_nat postrouting 5|masquerade|4|tcp|80||10.0.0.5|1|fwd-tcp-8080|ip daddr 10.0.0.5 tcp dport 80 ct status dnat masquerade
+F|inet cli_nat prerouting 6|forward||udp|5353|:53||1|fwd-udp-5353|udp dport 5353 redirect to :53
+F|ip nat DOCKER 7|forward|4|tcp|49153|172.17.0.2:80||0||tcp dport 49153 dnat to 172.17.0.2:80
+L|tcp|4|0.0.0.0|22|900|sshd|root
+EOF
+	load_presets
+	rebuild
+	return 0
+}
+
 # macOS application firewall: only the status sheet has rows.
 fr_fw_mac() {
 	fr_fw_reset
@@ -185,7 +220,8 @@ frames_states() {
 	((FR_QUICK)) && return 0
 	printf '%s\n' rulelimit ruledb rulecatch ruledis expopub expoidle \
 		presetweb presetpart presetno sshrisk winfw macfw nftstatus nftrule \
-		dkstatus dkrule dkshadow dkgap dkbypass dkclosed end
+		dkstatus dkrule dkshadow dkgap dkbypass dkclosed \
+		sets setempty setmine setnone forwards fwddead fwdother ruletimed ruleover rulerate ruleset end
 }
 
 frames_deep() {
@@ -258,7 +294,7 @@ frames_apply() { # STATE
 	empty)
 		SHEET=1
 		U_ID=() U_ACT=() U_DIR=() U_PROTO=() U_PORTS=() U_SRC=() U_IF=() U_CMT=()
-		U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=() U_JMP=() U_CNT=() U_SHD=() U_PAR=()
+		U_EN=() U_V6=() U_GRP=() U_CATCH=() U_MAIN=() U_RAW=() U_PROF=() U_PROG=() U_SVC=() U_UNK=() U_JMP=() U_CNT=() U_SHD=() U_PAR=() U_TILL=()
 		build_presets
 		;;
 	toast)
@@ -314,6 +350,19 @@ frames_apply() { # STATE
 		SHEET=2
 		fr_fw_docker
 		;;
+	ruletimed | ruleover | rulerate | ruleset)
+		SHEET=1
+		fr_fw_sets
+		;;
+	sets | setempty | setmine)
+		SHEET=4
+		fr_fw_sets
+		;;
+	setnone) SHEET=4 ;;
+	forwards | fwddead | fwdother)
+		SHEET=5
+		fr_fw_sets
+		;;
 	end) SHEET=3 ;;
 	esac
 
@@ -337,6 +386,15 @@ frames_apply() { # STATE
 	dkrule) fr_fw_pick 5 ;;
 	dkbypass) fr_fw_pick 1 ;;
 	dkclosed) fr_fw_pick 3 ;;
+	sets | forwards) fr_fw_pick 0 ;;
+	setempty) fr_fw_pick 1 ;;
+	setmine) fr_fw_pick 3 ;;
+	fwddead) fr_fw_pick 2 ;;
+	fwdother) fr_fw_pick 5 ;;
+	ruletimed) fr_fw_pick 3 ;;
+	ruleover) fr_fw_pick 4 ;;
+	rulerate) fr_fw_pick 1 ;;
+	ruleset) fr_fw_pick 0 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))

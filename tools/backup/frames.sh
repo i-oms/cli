@@ -19,6 +19,7 @@ fr_bk_reset() {
 	J_FREE=() J_RC=() J_WHEN=() J_AGO=() J_DUR=() J_LKB=() J_LARCH=() J_LMSG=() J_PID=()
 	J_WORDS=() J_NEXT=() J_INST=() J_ISCHED=() J_NSNAP=() J_TOT=()
 	J_QC=() J_QN=() J_QW=() J_QT=() J_MNT=() J_MPRE=() J_TR=() J_UKB=() J_USEC=() J_DHIST=() J_FULL=() J_FC=()
+	J_CRC=() J_CN=() J_CAGO=() J_CMSG=() J_WARN=()
 	P_JOB=() P_PATH=() P_KB=() P_FILES=() P_VER=() P_VMSG=()
 	G_WHEN=() G_ID=() G_ST=() G_MSG=()
 	SJ=0
@@ -110,8 +111,49 @@ EOF
 	return 0
 }
 
+# Jobs with options after field 8: encrypted, off-site and age classes (the copy failed), one
+# whose copies are fine, a restic repository, a docker volume; snapshots without a key here.
+fr_bk_more() {
+	fr_bk_reset
+	scan_apply <<'EOF'
+N|2026-12-13 12:00:00
+S|crontab
+J|3|offsite|folder|/home/dev/projects|/mnt/backup/shop|30 2 * * *|7|*.log|||offsite¦folder¦/home/dev/projects¦/mnt/backup/shop¦30 2 * * *¦7¦*.log¦¦encrypt=age:/home/dev/.config/backup-keys/backup.pub¦copy=rsync:backup@nas.example.net:/volume1/backups/dev¦keep_daily=7¦keep_weekly=4¦keep_monthly=12¦keep_yearly=3¦notify=ops¦ping=yes¦timeout=90¦window=01:00-05:00¦nice=10¦ionice=idle
+J|4|etc|config|/etc|/mnt/backup/etc|@daily|7||||etc¦config¦/etc¦/mnt/backup/etc¦@daily¦7¦¦¦encrypt=pass:/root/.backup-pass¦copy=rclone:b2:dev/etc¦notify=ops¦notify_when=always
+J|5|media|folder|/home/dev/media|/mnt/backup/media|@weekly|4||||media¦folder¦/home/dev/media¦/mnt/backup/media¦@weekly¦4¦¦¦engine=restic¦password=/home/dev/.restic-pass
+J|6|grafana-data|volume|grafana_data|/mnt/backup/vol|manual|3||||grafana-data¦volume¦grafana_data¦/mnt/backup/vol¦manual¦3¦¦
+X|0|daily at 02:30|2026-12-14 02:30
+X|1|daily at 00:00|2026-12-14 00:00
+X|2|weekly on Sun at 00:00|2026-12-20 00:00
+X|3|manual|
+I|0|on|30 2 * * *
+I|1|on|@daily
+I|2|off|
+I|3|off|
+T|0|10|2026-12-13 02:30:04|9h ago|42s|482344|offsite-20261213-023004.tar.gz.age|470.9M in 42s — not copied to rsync:backup@nas.example.net:/volume1/backups/dev: the upload failed
+T|1|0|2026-12-13 00:00:01|12h ago|3s|2048|etc-20261213-000001.tar.gz.gpg|2.0M in 3s
+T|2|0|2026-12-13 00:00:01|12h ago|9s|5120|restic:/media-20261213-000001.4c413533|5.0M in 9s
+C|0|1|11|2026-12-13 02:30:40|9h ago|offsite-20261213-023004.tar.gz.age|the upload failed: rsync: [sender] write error: Broken pipe (32)
+C|1|0|7|2026-12-13 00:00:03|12h ago|etc-20261213-000001.tar.gz.gpg|copied to rclone:b2:dev/etc, 1 old one(s) removed there
+W|0|no ping address is set (P, or --ping offsite); there is no channel ops (toolbox notify)
+D|0|512000000
+D|1|512000000
+D|2|512000000
+P|0|/mnt/backup/shop/offsite-20261212-023002.tar.gz.age|479000|511|sum|ok — the checksum fits; the content was not looked at: no private key here (identity=FILE)
+P|0|/mnt/backup/shop/offsite-20261213-023004.tar.gz.age|482344|512|sum|ok — the checksum fits; the content was not looked at: no private key here (identity=FILE)
+P|1|/mnt/backup/etc/etc-20261213-000001.tar.gz.gpg|2048|396|ok|
+P|2|restic:/media-20261206-000001.dab99feb|4884000|9120|ok|
+P|2|restic:/media-20261213-000001.4c413533|5120|9131||
+G|2026-12-13 02:30:46|offsite|warn|470.9M in 42s — not copied → offsite-20261213-023004.tar.gz.age
+G|2026-12-13 02:30:46|offsite|failed|copy of offsite-20261213-023004.tar.gz.age: the upload failed
+G|2026-12-13 00:00:04|etc|copy|etc-20261213-000001.tar.gz.gpg: copied to rclone:b2:dev/etc
+G|2026-12-12 12:00:00|etc|waiting|for its window 01:00-05:00
+EOF
+	return 0
+}
+
 frames_states() {
-	printf '%s\n' jobs snapshots log search noresults help settings \
+	printf '%s\n' jobs joboff jobcopied jobengine snapcrypt snapshots log search noresults help settings \
 		pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' jobunc jobwarn jobfail jobrun jobnever jobbad joblong snapbad \
@@ -174,6 +216,10 @@ frames_apply() { # STATE
 		SEARCHING=1
 		QUERY="zzzz-no-job"
 		;;
+	joboff | jobcopied | jobengine | snapcrypt)
+		fr_bk_more
+		[[ $st != snapcrypt ]] || SHEET=1
+		;;
 	help) HELP=1 ;;
 	settings)
 		SETTINGS=1
@@ -217,6 +263,9 @@ EOF
 	build_list
 
 	case $st in
+	joboff | snapcrypt) fr_bk_pick 0 ;;
+	jobcopied) fr_bk_pick 1 ;;
+	jobengine) fr_bk_pick 2 ;;
 	jobunc) fr_bk_pick 1 ;;
 	jobwarn) fr_bk_pick 1 ;;
 	jobfail) fr_bk_pick 2 ;;

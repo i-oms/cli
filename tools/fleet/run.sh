@@ -15,8 +15,8 @@
 #  Env    FLEET_TMO=90 seconds one host may take   FLEET_STATE=FILE
 #         TOOLBOX_HOSTS=FILE instead of hosts.conf
 #  Needs  ssh with a key or an agent: a check never asks for a password
-#  Config hosts.conf (name|tags|note) in the toolbox folder; the last results
-#         in state.conf next to this script
+#  Config hosts.conf (name|tags|note) in the toolbox folder; for tag:TAG also
+#         "# tags:" lines in ~/.ssh/config; the last results in state.conf here
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || {
@@ -42,6 +42,7 @@ SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 ROOT_DIR="${SCRIPT_DIR%/*/*}"
 HOSTS_CONF=${TOOLBOX_HOSTS:-"$ROOT_DIR/hosts.conf"}
 STATE_FILE=${FLEET_STATE:-"${SCRIPT_DIR}/state.conf"}
+SSH_CONF="${HOME:-}/.ssh/config" # read for its "# tags:" comments and host names, never written
 TMO=${FLEET_TMO:-90}
 [[ $TMO =~ ^[1-9][0-9]{0,3}$ ]] || TMO=90
 
@@ -92,6 +93,9 @@ ASKED=()
 BUSY_MSG=""
 CNT=(0)
 
+# FL_NAME holds the machines of hosts.conf (FL_SRC empty), then those that only a
+# tag in ~/.ssh/config names (FL_SRC "ssh"): these are shown and asked only when
+# their tag is asked for.
 # Per host of FL_NAME, from state.conf: its state (ok warn crit unknown down,
 # "" = never asked), when it was asked and when it last answered (epoch), its
 # system, the counts and what is wrong ("level<US>text" lines)
@@ -101,9 +105,10 @@ NOW0=0 # epoch when SECONDS was 0
 if [[ -n ${EPOCHSECONDS:-} ]]; then NOW0=$((EPOCHSECONDS - SECONDS)); else NOW0=$(($(date +%s) - SECONDS)); fi
 
 # --- Data --------------------------------------------------------------------
-load_hosts() { # hosts.conf and the last results
+load_hosts() { # hosts.conf, the tags of ~/.ssh/config and the last results
 	local i
 	fl_load "$HOSTS_CONF"
+	fl_ssh "$SSH_CONF"
 	H_ST=() H_AT=() H_SEEN=() H_SYS=() H_NC=() H_NW=() H_NU=() H_NO=() H_TXT=() H_F=()
 	for ((i = 0; i < ${#FL_NAME[@]}; i++)); do
 		H_ST+=("") H_AT+=("") H_SEEN+=("") H_SYS+=("") H_NC+=(0) H_NW+=(0) H_NU+=(0) H_NO+=(0) H_TXT+=("") H_F+=("")
@@ -116,6 +121,8 @@ host_idx() { # name -> HI ; 1 when it is not on the list
 	for ((HI = 0; HI < ${#FL_NAME[@]}; HI++)); do [[ ${FL_NAME[$HI]} == "$1" ]] && return 0; done
 	return 1
 }
+
+on_list() { host_idx "$1" && [[ -z ${FL_SRC[$HI]} ]]; } # name : 0 when hosts.conf has it
 
 cnt() { # array index text : a count a machine sent; "08" or a word is 0
 	[[ $3 =~ ^(0|[1-9][0-9]{0,8})$ ]] && eval "$1[$2]=$3" || eval "$1[$2]=0"
@@ -299,7 +306,10 @@ job_collect() { # apply a finished check; 0 when the screen changed
 	if ((rc == 0)); then res_take "$BG_OUT" "${ASKED[@]}"; fi
 	build_list
 	sel_restore "$SK2"
-	for ((i = 0; i < ${#H_ST[@]}; i++)); do case ${H_ST[$i]} in crit | warn | unknown | down) n=$((n + 1)) ;; esac done
+	for ((i = 0; i < ${#H_ST[@]}; i++)); do
+		[[ -z ${FL_SRC[$i]} || " ${ASKED[*]} " == *" ${FL_NAME[$i]} "* ]] || continue
+		case ${H_ST[$i]} in crit | warn | unknown | down) n=$((n + 1)) ;; esac
+	done
 	if ((rc)); then
 		toast "✖ the check failed" "$RE"
 	elif ((n)); then
@@ -344,24 +354,28 @@ row_cols() { # item index -> ROWC
 	a=$AG
 	ago_of "${H_SEEN[$1]}"
 	ROWC=("$a" "$AG" "${FL_TAGS[$1]}" "${FL_NOTE[$1]}")
+	[[ -z ${FL_SRC[$1]} ]] || ROWC[3]="tag from ~/.ssh/config"
 }
 
 build_list() {
-	local i t hay nocase=0
+	local i hay nocase=0 n=0 ssh=0
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
-	CNT=("${#FL_NAME[@]}")
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
 	}
+	[[ $QUERY == *tag:?* ]] && ssh=1
 	for ((i = 0; i < ${#FL_NAME[@]}; i++)); do
+		[[ -z ${FL_SRC[$i]} ]] || ((ssh)) || continue
+		n=$((n + 1))
 		h_state "$i"
 		prob_of "$i"
 		hay="${FL_NAME[$i]} $SS ${FL_NOTE[$i]} ${H_SYS[$i]}"
 		hay+=" tag:${FL_TAGS[$i]// / tag:}"
 		add_row "$i" "${FL_NAME[$i]}" "$SS" "$SC2" "$PB" "$hay"
 	done
+	CNT=("$n")
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
 	list_sort
@@ -383,6 +397,7 @@ build_details() { # [visible rows]
 			dl_wrap "$TX" "Nothing matches “${QUERY}”. Esc clears the search."
 		else
 			dl_wrap "$TX" "List the machines you reach with ssh: a adds one from ~/.ssh/config. R then asks every one of them for its health."
+			((${#FL_NAME[@]})) && dl_wrap "$DI" "${#FL_NAME[@]} more in ~/.ssh/config have tags (${FL_NAME[0]}: ${FL_TAGS[0]}). Search for tag:NAME to see and ask them."
 		fi
 		return
 	fi
@@ -391,6 +406,11 @@ build_details() { # [visible rows]
 	det_head "${FL_NAME[$i]}"
 	det_state "$SC2" "$SS"
 	[[ -n ${FL_TAGS[$i]} ]] && det_field tags "${FL_TAGS[$i]}"
+	if [[ -n ${FL_SRC[$i]} ]]; then
+		det_field from "~/.ssh/config, not on your list: asked only by its tag"
+	elif [[ -n ${FL_STAG[$i]} && ${FL_STAG[$i]} != "${FL_TAGS[$i]}" ]]; then
+		det_field unused "${FL_STAG[$i]} (~/.ssh/config; hosts.conf wins)"
+	fi
 	[[ -n ${FL_NOTE[$i]} ]] && det_field note "${FL_NOTE[$i]}"
 	[[ -n ${H_SYS[$i]} ]] && det_field system "${H_SYS[$i]}"
 	if [[ -n ${H_AT[$i]} ]]; then
@@ -414,7 +434,7 @@ build_details() { # [visible rows]
 	fi
 	cta_mark
 	dl_cta "$SC2" "$SS" "open its toolbox"
-	dl_keys "c|check" "R|check all" "e|tags, note" "d|take off"
+	if [[ -z ${FL_SRC[$i]} ]]; then dl_keys "c|check" "R|check all" "e|tags, note" "d|take off"; else dl_keys "c|check" "R|check shown" "a|add to the list"; fi
 	det_trim "${1:-0}"
 }
 
@@ -427,7 +447,7 @@ sheet_legend() {
 
 sheet_counts() {
 	local i n=0
-	for ((i = 0; i < ${#H_ST[@]}; i++)); do [[ ${H_ST[$i]} == ok ]] && n=$((n + 1)); done
+	for i in ${F_IDX[@]+"${F_IDX[@]}"}; do [[ ${H_ST[$i]} == ok ]] && n=$((n + 1)); done
 	CNP="${COUNT} shown  ·  ${n} ok"
 }
 
@@ -465,7 +485,8 @@ draw_help() {
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
 		"${B}PgUp PgDn${R}      jump one page"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      open the toolbox on that machine"
-		"${B}/${R}              search (name, state, note, tag:web)"
+		"${B}/${R}              search (name, state, note, tag:web); a tag also"
+		"               finds ${DI}# tags:${R} lines of ~/.ssh/config"
 		"${B}r${R}              reload the list"
 		""
 		"${A}health${R}         ${B}c${R} ask this host ${DI}·${R} ${B}R${R} ask all of them"
@@ -547,14 +568,19 @@ tags_ok() { # text : words of letters, digits, dot, dash, underscore
 	for w in ${ws[@]+"${ws[@]}"}; do fl_name_ok "$w" && [[ $w != all ]] || return 1; done
 }
 
-hf_live() { if [[ $pick == another ]]; then form_off name 0; else form_off name 1; fi; }
+hf_live() {
+	if [[ $pick == another ]]; then form_off name 0; else form_off name 1; fi
+	FORM_NOTES=()
+	host_idx "$pick" && form_note "~/.ssh/config gives it: ${FL_TAGS[$HI]}. Once it is on the list, only the tags you type here count."
+	return 0
+}
 hf_check() { # form check of add_host and edit_host
 	[[ $pick == another ]] || name=$pick
 	fl_name_ok "$name" || {
 		form_bad name "a name as in ~/.ssh/config, without user@ or a port"
 		return 1
 	}
-	if [[ $mode == add ]] && host_idx "$name"; then
+	if [[ $mode == add ]] && on_list "$name"; then
 		form_bad "$([[ $pick == another ]] && printf name || printf pick)" "$name is on the list already"
 		return 1
 	fi
@@ -577,9 +603,9 @@ add_host() { # a
 	local mode=add pick="" name="" tags="" note="" h names=""
 	action_busy && return
 	term_open "Add a host"
-	sk_hosts "$HOME/.ssh/config"
+	sk_hosts "$SSH_CONF"
 	for h in ${SK_HOSTS[@]+"${SK_HOSTS[@]}"}; do
-		fl_name_ok "$h" && ! host_idx "$h" && names+="$h|"
+		fl_name_ok "$h" && ! on_list "$h" && names+="$h|"
 	done
 	form_new
 	form_add pick "host" pick "" "from ~/.ssh/config" "${names}another"
@@ -589,10 +615,17 @@ add_host() { # a
 	if form_run Add hf_check hf_live; then host_save added; else term_close "unchanged"; fi
 }
 
+conf_row() { # 0 when the selected host is one of hosts.conf
+	sel_gi || return 1
+	[[ -n ${FL_SRC[$GI]} ]] || return 0
+	toast "its tag is in ~/.ssh/config: t in the ssh tool changes it · a puts the host on this list" "$YE"
+	return 1
+}
+
 edit_host() { # e
 	local mode=edit pick="" name="" tags="" note=""
 	action_busy && return
-	sel_gi || return
+	conf_row || return
 	pick=${FL_NAME[$GI]} name=$pick
 	term_open "Tags and note — $name"
 	form_new
@@ -604,7 +637,7 @@ edit_host() { # e
 drop_host() { # d
 	local n
 	action_busy && return
-	sel_gi || return
+	conf_row || return
 	n=${FL_NAME[$GI]}
 	term_open "Take $n off the list"
 	printf '  Only the line in %s goes; nothing on %s changes.\n\n' "$HOSTS_CONF" "$n"
@@ -644,25 +677,38 @@ handle_ev() {
 
 # --- Without a terminal -----------------------------------------------------------
 need_libs() { # flag
-	[[ -n ${_FLEET_LIB_LOADED:-} && -n ${_UT_LIB_LOADED:-} && -n ${_CHECK_LIB_LOADED:-} ]] && return 0
+	if [[ -n ${_FLEET_LIB_LOADED:-} && -n ${_SK_LIB_LOADED:-} && -n ${_UT_LIB_LOADED:-} && -n ${_CHECK_LIB_LOADED:-} ]]; then
+		[[ -z ${_TUI_LIB_LOADED:-} ]] || load_settings # prod=, for fl_ssh
+		return 0
+	fi
 	printf 'fleet: %s needs lib/ from the toolbox\n' "$1" >&2
 	return 1
 }
 
 tool_check() { # --check [NAME | tag:TAG]… : lib/check.sh holds the contract
-	local a f i lv
+	local a f i lv t by=" "
 	local -a args=() ask=()
 	need_libs --check || return 3
 	load_hosts
 	for a; do
-		if [[ $a == tag:* ]] && fl_tag "${a#tag:}"; then ask=("${FL_HIT[@]}"); else ask=("$a"); fi
+		if [[ $a == tag:* ]] && fl_tag "${a#tag:}"; then
+			ask=("${FL_HIT[@]}")
+			by+="${FL_HIT[*]} "
+		else ask=("$a"); fi
 		# Two tags, or a tag and a name, may mean the same host.
 		for i in "${ask[@]}"; do [[ " ${args[*]:-} " == *" $i "* ]] || args+=("$i"); done
 	done
 	ask=()
 	ck_begin fleet ${args[@]+"${args[@]}"} || return "$CK_RC"
-	for a in ${FL_NAME[@]+"${FL_NAME[@]}"}; do ck_want "$a" && ask+=("$a"); done
-	((${#FL_NAME[@]})) || ck_add unknown - "no hosts in $HOSTS_CONF"
+	for ((i = 0; i < ${#FL_NAME[@]}; i++)); do
+		a=${FL_NAME[$i]}
+		if [[ -z ${FL_SRC[$i]} || $by == *" $a "* ]]; then
+			ck_want "$a" && ask+=("$a")
+		elif ((${#args[@]})); then
+			ck_add unknown "$a" "only ~/.ssh/config has it: ask for its tag (${FL_TAGS[$i]}), or add it to $HOSTS_CONF"
+		fi
+	done
+	((${#ask[@]})) || [[ -n ${FL_NAME[0]:-} && -z ${FL_SRC[0]} ]] || ck_add unknown - "no hosts in $HOSTS_CONF"
 	((FL_BAD)) && ck_add unknown - "$FL_BAD line(s) of $HOSTS_CONF cannot be used"
 	if ((${#ask[@]})); then
 		f=$(mktemp "${TMPDIR:-/tmp}/fleet.XXXXXX") || return 3
@@ -674,11 +720,12 @@ tool_check() { # --check [NAME | tag:TAG]… : lib/check.sh holds the contract
 		res_take "$f" "${ask[@]}"
 		for a in "${ask[@]}"; do
 			host_idx "$a"
-			i=$HI lv=${H_ST[$HI]}
+			i=$HI lv=${H_ST[$HI]} t=""
+			[[ -z ${FL_SRC[$i]} ]] || t=" (tag from ~/.ssh/config)"
 			case $lv in
-			ok) ck_add ok "$a" "${H_NO[$i]} checks passed" ;;
-			down) ck_add crit "$a" "no contact: ${H_TXT[$i]:-ssh failed}" ;;
-			*) ck_add "${lv:-unknown}" "$a" "${H_TXT[$i]:-no answer}" ;;
+			ok) ck_add ok "$a" "${H_NO[$i]} checks passed$t" ;;
+			down) ck_add crit "$a" "no contact: ${H_TXT[$i]:-ssh failed}$t" ;;
+			*) ck_add "${lv:-unknown}" "$a" "${H_TXT[$i]:-no answer}$t" ;;
 			esac
 		done
 	fi
@@ -693,32 +740,41 @@ print_json() { # --list --json : the last known state, nobody is asked
 	js_val unusable_lines# "$FL_BAD"
 	js_table hosts
 	for ((i = 0; i < ${#FL_NAME[@]}; i++)); do
+		[[ -z ${FL_SRC[$i]} ]] || continue
 		js_row name "${FL_NAME[$i]}" tags "${FL_TAGS[$i]}" note "${FL_NOTE[$i]}" state "${H_ST[$i]}" \
 			critical# "${H_NC[$i]}" warning# "${H_NW[$i]}" unknown# "${H_NU[$i]}" ok# "${H_NO[$i]}" \
 			system "${H_SYS[$i]}" text "${H_TXT[$i]}" checked_at# "${H_AT[$i]}" last_contact# "${H_SEEN[$i]}"
 	done
 	js_table problems
 	for ((i = 0; i < ${#FL_NAME[@]}; i++)); do
+		[[ -z ${FL_SRC[$i]} ]] || continue
 		while IFS= read -r l; do
 			[[ -n $l ]] && js_row host "${FL_NAME[$i]}" level "${l%%"$US"*}" text "${l#*"$US"}"
 		done <<<"${H_F[$i]}"
+	done
+	js_table ssh_config_hosts # asked only by tag
+	for ((i = 0; i < ${#FL_NAME[@]}; i++)); do
+		[[ -n ${FL_SRC[$i]} ]] || continue
+		js_row name "${FL_NAME[$i]}" tags "${FL_TAGS[$i]}" state "${H_ST[$i]}" text "${H_TXT[$i]}" checked_at# "${H_AT[$i]}"
 	done
 	js_close
 }
 
 print_plain() {
-	local i a
+	local i a n=0
 	need_libs --list || return 1
 	load_hosts
 	printf '\n  %s %s\n' "FLEET MANAGER" "$TOOLBOX_VERSION"
+	while ((n < ${#FL_NAME[@]})) && [[ -z ${FL_SRC[$n]} ]]; do n=$((n + 1)); done # those of hosts.conf
 	if ((${#FL_NAME[@]} == 0)); then
 		printf '  no hosts yet: add name|tags|note lines to %s\n\n' "$HOSTS_CONF"
 		return 0
 	fi
-	printf '  %s hosts · the last known state, --check asks them now%s\n' "${#FL_NAME[@]}" \
+	printf '  %s hosts · the last known state, --check asks them now%s\n' "$n" \
 		"$( ((FL_BAD)) && printf ' · %s unusable line(s)' "$FL_BAD")"
 	printf '\n  %-24s %-11s %8s %8s  %-20s %s\n' HOST STATE CHECKED CONTACT TAGS PROBLEMS
 	for ((i = 0; i < ${#FL_NAME[@]}; i++)); do
+		((i != n)) || printf '\n  only tagged in ~/.ssh/config: asked by tag (--check tag:NAME), never by a plain --check\n'
 		h_state "$i"
 		ago_of "${H_AT[$i]}"
 		a=$AG
@@ -741,7 +797,7 @@ usage() { # header lines 5-19 without the leading "# " (no sed: two forks)
 
 # --- Main -------------------------------------------------------------------
 main() {
-	if [[ -z ${_TUI_LIB_LOADED:-} || -z ${_FLEET_LIB_LOADED:-} || -z ${_UT_LIB_LOADED:-} ]]; then
+	if [[ -z ${_TUI_LIB_LOADED:-} || -z ${_FLEET_LIB_LOADED:-} || -z ${_SK_LIB_LOADED:-} || -z ${_UT_LIB_LOADED:-} ]]; then
 		printf 'fleet: missing shared libraries in %s\n' "$SCRIPT_DIR/../../lib" >&2
 		printf 'fleet: the TUI needs the toolbox root (lib/ two levels up).\n' >&2
 		exit 1

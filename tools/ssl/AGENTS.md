@@ -6,9 +6,10 @@ file's working agreement, invariants, verification and pitfalls apply here.
 ## 5d. The `ssl` tool
 
 Entry: `tools/ssl/run.sh` (`./cli.sh ssl`, or directly). Drawing number
-`SSL-004`. **Requests and renews Let's Encrypt certificates only** (since
-2026-12-09 it makes no self-signed ones); every other certificate it only
-reads (inventory, inspect). Flags: `--list`/`-l` (certificates, DNS API keys, renewal jobs;
+`SSL-004`. Requests and renews Let's Encrypt certificates (through acme.sh
+also ZeroSSL), makes requests (CSR) for commercial CAs and installs what they
+sign, converts formats, and runs an own CA (sheet `ca`). It makes no single
+self-signed certificates. Flags: `--list`/`-l` (certificates, DNS API keys, renewal jobs;
 read-only, no network, works from a lone folder), `--help`/`-h` (header lines
 5–22), `--renew-due` (kept only so the old self-signed daily job does not
 fail: prints a notice, exit 0). No TTY → `--list`. Env: `CERTBOT_DIR`
@@ -21,14 +22,17 @@ fail: prints a notice, exit 0). No TTY → `--list`. Env: `CERTBOT_DIR`
 CERTIFICATE`, never forced; acme.sh's code 2 (not due yet) counts as 0.
 Manual-DNS certificates are refused. `inspect FILE-OR-HOST:PORT [KEY]` exits
 0, or 1 when something is wrong (a red line) or nothing could be read; it is a
-read and works in every mode. `fix-chain FILE [NEW]` writes a new file. There
-is no verb for revoke and delete; both ask through `ask_name` and `prod_typed`,
+read and works in every mode. `fix-chain FILE [NEW]` writes a new file. `csr
+NAMES [FOLDER] [KEY-TYPE]`, `install CERTIFICATE KEY [CHAIN]` (to `KEY` with
+`.crt`) and `convert FILE NEW-FILE [KEY]` (the ending of the new file decides;
+a password needs a terminal, so a PFX cannot be made without one). There
+is no verb for the own CA, revoke and delete; both ask through `ask_name` and `prod_typed`,
 and "also delete" through `confirm_extra`, so `--yes` would answer neither.
 
 **Two engines, one row model.** certbot (runs through `as_root`, as before)
 and acme.sh (runs **as the user**, `"$AC_BIN" --home "$ACME_HOME" …`, never
 sudo). acme.sh's own default CA is ZeroSSL, so every issue passes
-`--server letsencrypt` (`letsencrypt_test` for staging); the installer row
+`--server` with the CA of the form (`letsencrypt_test` for staging); the installer row
 also runs `--set-default-ca --server letsencrypt`. `scan_job` prints one
 `X|eng|name|dir|ecc|method|installed|cert|domains|st|auto|ca|next|hook|keyfile|<record>`
 line per certificate: certbot from `renewal/*.conf` (authenticator,
@@ -43,12 +47,12 @@ Methods are normalized to `dns:<provider>`, `dns:manual`, `nginx`,
 parser, `parse_x509`: the first match of a field counts); a lone copy
 defines the `[[`-guarded `dt_civil`.
 
-**Sheets** (`1`–`4`): certs, dns (one row per provider in the
+**Sheets** (`1`–`5`): certs, dns (one row per provider in the
 `EOF_PROVIDERS` heredoc of `lib/dnskeys.sh`, which also reads the saved keys: `id|name|acme dnsapi|variables|certbot plugin|ini
 map|test|help`; `+VAR` = not secret, `VAR?` = optional), setup (certbot,
 certbot renewal, acme.sh, acme.sh renewal cron, and the old self-signed job
 while it is still installed — `lib/sched.sh`'s `sc_state`/`sc_remove` find
-and remove `cli-toolbox-ssl-autorenew`), inventory.
+and remove `cli-toolbox-ssl-autorenew`), inventory, ca.
 
 **Inventory** (sheet 4, `inv_scan`, in the scan job). Certificates no engine
 holds: first every file a configuration names, then `*.pem crt cer cert der
@@ -115,8 +119,53 @@ the `--dns-<id>` shorthand exists only for official plugins). The scan
 prints provider state (`P|i|saved|ini`) and saved variable **names**
 (`N|VAR`), never values. `T` tests GoDaddy (`/v1/domains`, `sso-key`) and
 Cloudflare (`/user/tokens/verify`) keys with `curl -H @<0600 header file>`;
+DigitalOcean, Linode, Vultr, Porkbun, Namecheap and Route 53 (`aws`) by listing
+the zones with the code of the dns tool: `pv_test_zones` sources
+`tools/dns/run.sh` in a subshell, so from a lone folder these have no test. OVH,
+NameSilo and DuckDNS have none. `DNS_TEST_API` (loopback only) points it at a stub;
 GoDaddy 403 = the account is not allowed to use the DNS API (GoDaddy's
 policy), explained on screen.
+
+**Choice of CA** (`ca_pick`, acme.sh only). Let's Encrypt (default) or ZeroSSL,
+plus the CA a certificate already comes from (google, sslcom, actalis) on `E`.
+Names from acme.sh's wiki page "Server". Buypass is left out on purpose: it
+issues no certificates since 2025-10-31 (its notice "discontinues issuance of
+TLS/SSL certificates") and acme.sh dropped it. ZeroSSL needs an account, so the
+e-mail is required until `ca/acme.zerossl.com/v2/DV90/account.json` exists; it
+has no staging CA.
+
+**Requests for a commercial CA** (`C` on any sheet: `csr_*`; `I` on INVENTORY:
+`sg_*`). Folder: `/etc/ssl/<name>` as root, else `~/certs/<name>`; it joins
+`roots.conf`, so the request stands on INVENTORY as `request` until a
+certificate lies beside it. `sg_install` reads PEM, DER and P7B, compares the key
+(an encrypted one through the request), orders the chain with `x_chain`, drops
+the root, refuses an expired certificate, a target that holds a private key and
+a target changed meanwhile, and replaces through `wf_put` (backups in
+`certs/backups`). Nothing is reloaded: the two paths are shown.
+
+**Formats** (`F`: `cv_*`, `pfx_*`). New PFX form: AES-256 + SHA-256; "for old
+systems": 3DES + SHA-1, named by algorithm, so `-legacy` and its provider are not
+needed. The new file is opened with its password before it counts as made, and
+removed when that fails.
+
+**Files and passwords.** `x_make` creates exclusively under an umask (keys and
+PFX 077) and never overwrites. Passwords are two lines on stdin (`pw_feed`:
+`-passin stdin -passout stdin`), never argv, environment, file or action log.
+
+**Own CA** (sheet 5: `ca_*`). One folder per CA under `certs/ca` (`SSL_CA_DIR`;
+git-ignored; `toolbox uninstall` with its folder removes it, so the screen says to
+keep a copy): `ca.key`, `ca.crt`, openssl's database, `newcerts/` (by serial),
+`certs/` (certificate, key, PFX), `issued` (kind and name by serial), `limits`,
+`crl.pem`. All changes run through `openssl ca` under `ut_lock` (`ca_locked`).
+Passphrase by default (8+ characters, AES-256), `pathlen:0`, optional name
+constraints (`limits`: names and networks; the address family not named is
+excluded whole), random 128-bit serials, leaves 1–825 days and never longer than
+the CA. Names outside the limits are refused before anything is made (`lim_ok`) and
+the finished certificate is verified again. `X` wants the name typed, asks a reason
+and writes the CRL at once; the CRL is valid `CRL_DAYS` (365), its end is on
+screen and in `--check`, as is every CA and leaf that ends soon (revoked, replaced
+and long expired ones are not judged). No trust store is ever changed, and there
+is no delete: `d` only says so.
 
 **Requests (`i`, `E`).** `le_new [index]`, one form
 (`le_new_live` shows the fields in use, `le_new_check` validates): domains (validated, split with
@@ -173,7 +222,18 @@ acme.sh 3.1.8 with failed renewals, revoke and delete through the screen;
 inspect with OpenSSL 3.5 and 1.1.1 and LibreSSL 4.4; bash 3.2.57. Not verified:
 macOS, Traefik / Caddy / Apache as running programs (their files only).
 
-Limitations: acme.sh is read from one home (`ACME_HOME`); certificates made
+Verified (2027-01-02, containers; CSR, install, formats, own CA): OpenSSL 3.5.10
+and 1.1.1w, LibreSSL 4.4.1, bash 5.2 and 3.2.57, and the same functions with
+OpenSSL 3.5.7 under Git Bash; the screen through a pty; each action done, refused,
+`--dry-run` and `--read-only`; no password in argv, environment or `actions.log`;
+a client certificate accepted by `openssl s_server` with the CRL, and refused after
+`X`; key tests and ZeroSSL against a stub server and a stub acme.sh (the account
+path read in the source of 3.1.8). Not verified: a real
+commercial CA, ZeroSSL or provider, a PFX opened by Windows, macOS or Java.
+
+Limitations: LibreSSL holds the CN of a client certificate without an e-mail
+address against the limits of its CA and refuses a single word (the form says so);
+OpenSSL accepts it. acme.sh is read from one home (`ACME_HOME`); certificates made
 by root's acme.sh (`/root/.acme.sh`) are not listed for another user.
 `/etc/letsencrypt/live` is root-only, so certbot rows then say `root only`
 without days left. GoDaddy's DNS API is restricted by GoDaddy for some

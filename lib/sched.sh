@@ -49,7 +49,7 @@ sc_on_win() {
 }
 
 sc_sq() { # text -> SC_SQ, single-quoted for sh
-	SC_SQ="'${1//\'/\'\\\'\'}'"
+	SC_SQ=\'${1//\'/\'\\\'\'}\'
 }
 
 sc_backend() { # -> SC_BE

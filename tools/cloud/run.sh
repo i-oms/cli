@@ -999,7 +999,7 @@ cmd_label() { # cmd… -> SHOWN, as the user would type it
 	else c=("$@"); fi
 	SHOWN=""
 	for w in "${c[@]}"; do
-		case $w in "" | *[[:space:]\"\'\$\>\<\|\;\&\*\(]*) SHOWN+="'${w//\'/\'\\\'\'}' " ;; *) SHOWN+="$w " ;; esac
+		case $w in "" | *[[:space:]\"\'\$\>\<\|\;\&\*\(]*) SHOWN+=\'${w//\'/\'\\\'\'}"' " ;; *) SHOWN+="$w " ;; esac
 	done
 	act_mask "${SHOWN% }"
 	SHOWN=$ACT_AM

@@ -106,7 +106,7 @@ printf 'CLI Toolbox checks (bash %s)\nchecking: %s\n' "$BASH_VERSION" "$ROOT"
 
 # --- Syntax -----------------------------------------------------------------
 section "syntax"
-files=(cli.sh bootstrap.sh check*.sh completions/*.bash lib/*.sh tools/*/run.sh tools/*/providers/*.sh tools/db/search.sh tools/db/insight.sh frames.sh tools/*/frames.sh)
+files=(cli.sh bootstrap.sh check*.sh completions/*.bash lib/*.sh tools/*/*.sh tools/*/providers/*.sh frames.sh)
 n=0
 badn=0
 for f in "${files[@]}"; do
@@ -145,7 +145,7 @@ if ((${#scan[@]})); then
 	fi
 fi
 
-crlf=(cli.sh bootstrap.sh check*.sh completions/*.bash lib/*.sh tools/*/run.sh tools/*/providers/*.sh tools/db/search.sh tools/db/insight.sh frames.sh tools/*/frames.sh .gitattributes .github/workflows/*.yml)
+crlf=(cli.sh bootstrap.sh check*.sh completions/*.bash lib/*.sh tools/*/*.sh tools/*/providers/*.sh frames.sh .gitattributes .github/workflows/*.yml)
 scan=()
 for f in "${crlf[@]}"; do
 	[[ -f $f ]] && scan+=("$f")
@@ -504,10 +504,14 @@ else skipped "remote files (not a git checkout)"; fi
 section "tool --list"
 # Scratch paths so a run never reads the developer's watch lists, saved
 # searches, thresholds or repo roots, and never probes their watched hosts.
-export LOGS_SEARCHES="$SCRATCH/logs-searches.conf"
-export PORTS_WATCH="$SCRATCH/ports-watch.conf"
+export LOGS_SEARCHES="$SCRATCH/logs-searches.conf" LOGS_STATE="$SCRATCH/logs-state" LOGS_INCIDENTS="$SCRATCH/logs-incidents.conf"
+export PORTS_WATCH="$SCRATCH/ports-watch.conf" PORTS_BASELINE="$SCRATCH/ports-baseline.conf" PORTS_STATE="$SCRATCH/ports-state.conf"
 export NET_WATCH="$SCRATCH/net-watch.conf"
 export NET_CONF="$SCRATCH/net.conf"
+export DISK_RULES="$SCRATCH/disk-rules.conf" DISK_STATE="$SCRATCH/disk-state"
+export WSL_STATE="$SCRATCH/wsl-state" RUNNERS_STATE="$SCRATCH/runners-state"
+export DB_CHECKS="$SCRATCH/db-checks.conf" DB_STATE="$SCRATCH/db-state"
+export PROC_RULES="$SCRATCH/proc-watch.conf"
 export NET_STATE="$SCRATCH/net-state.conf"
 export HEALTH_STATE="$SCRATCH/health-state"
 export TOOLBOX_HOSTS="$SCRATCH/hosts.conf"
@@ -667,7 +671,7 @@ for d in tools/*/; do
 	# CLOUD_TARGETS empty: a test run asks no cloud provider
 	env CLOUD_TARGETS= ${acme:+"ACME_HOME=$acme"} ${kube:+"KUBECONFIG=$kube"} "$BASH_BIN" ./cli.sh "$name" --check --quiet --json >"$SCRATCH/json" 2>"$SCRATCH/out" </dev/null
 	rc=$?
-	if grep -q '^tool_check()' "${d}run.sh"; then
+	if grep -q '^tool_check()' "$d"*.sh; then
 		if rc_ok "$rc" "0 1 2 3" && { [[ -z $JCHK ]] || json_ok "$SCRATCH/json" "$name" 2>>"$SCRATCH/out"; }; then
 			n=$((n + 1))
 			continue

@@ -17,12 +17,17 @@ frames_seed() {
 }
 
 fr_net_reset() {
+	nk_epoch
 	BK=pending NOS="" BKL="" HOSTN="" DOMAIN=""
 	GW4="" GW4IF="" GW6="" DNS_SRV="" DNS_VIA="" PROXY="" SCAN_NOTE=""
 	PUB4="" PUB6="" PUB_ERR="" PUB_AT=0
 	AUTO=0 PUBLIC=0
 	WATCH_BAD=0
-	FL_LABEL="systemd-resolved"
+	NLIVE=0 EVERY=0 NCHAN="" SCHED_ST="" PM_HOST="" PM_TXT=""
+	I_PAR=() I_LINK=() I_MST=() I_TREE=() NB_VEN=()
+	RA_KEY=() RA_RX=() RA_TX=() RA_IN=() RA_OUT=() RA_HI=() RA_HO=()
+	WK_NAME=() WK_MAC=() WK_BC=() WK_VEN=()
+	FL_LABEL="systemd-resolved" NI_RUN=/run/cli-toolbox-net
 	I_NAME=() I_STATE=() I_KIND=() I_V4=() I_V6=() I_MAC=() I_MTU=() I_GW=()
 	I_DNS=() I_DHCP=() I_DESC=() I_LEASE=() I_RX=() I_TX=() I_ORD=()
 	RT_DST=() RT_GW=() RT_IF=() RT_MET=() RT_FAM=()
@@ -60,6 +65,10 @@ A|192.168.1.99|aa:bb:cc:dd:ee:63|eth0|STALE
 R|eth0|1.1.1.1 8.8.8.8
 W|eth0|HomeNet|82|866.7 Mbps|5 GHz|Wi-Fi 6|36
 U|203.0.113.44|||0
+V|aa:bb:cc|Example Networks GmbH
+L|docker0||bridge · STP off|
+L|veth0|docker0|veth pair|forwarding
+L|tun0||tun device|
 EOF
 
 	W_KEY=("http:https://api.example.com/health" "tcp:db.internal:5432"
@@ -99,18 +108,19 @@ EOF
 }
 
 frames_states() {
-	printf '%s\n' ifaces dns checks path info search noresults help settings \
+	printf '%s\n' ifaces dns checks path info lan search noresults help settings \
 		pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' iflo ifdown ifvirt dnsovr dnscmp dnsnx chkhttp chkwarn \
-		chkdown chknew chkpause hopstar hoploss hopok infopub infowifi end
+		chkdown chknew chkpause hopstar hoploss hopok infopub infowifi end \
+		live bond ifkeep lansaved lannone chkmute chkmask infosched pathmtu
 }
 
 frames_deep() {
 	# The full 40-200 x 8-50 geometry sweep covers these states; every other
 	# state gets the boundary grid. ifaces carries both layouts (auto
 	# switches at 64x16), the help overlay has to fit at every size.
-	printf '%s\n' ifaces help
+	printf '%s\n' ifaces help bond
 }
 
 fr_net_pick() { # f_idx value : select the row holding it
@@ -124,8 +134,28 @@ fr_net_pick() { # f_idx value : select the row holding it
 	return 1
 }
 
+fr_net_bond() { # a bond with a dead member under a bridge, a VLAN on top, and a loop that must not hang
+	scan_apply <<'EOF'
+B|linux|ip addr|server|home|192.168.1.1|vlan10||1.1.1.1|/etc/resolv.conf||
+I|eth0|up|eth|||aa:bb:cc:dd:ee:02|1500||||||5|5
+I|eth1|down|eth|||aa:bb:cc:dd:ee:03|1500||||||5|5
+I|bond0|up|eth|||aa:bb:cc:dd:ee:02|1500||||||10|10
+I|bond0.10|up|eth|192.168.1.5/24||aa:bb:cc:dd:ee:02|1500|192.168.1.1|||||10|10
+I|br0|up|eth|||aa:bb:cc:dd:ee:02|1500||||||10|10
+I|a0|up|eth||||1500||||||0|0
+I|b0|up|eth||||1500||||||0|0
+L|eth0|bond0||active
+L|eth1|bond0||member down
+L|bond0|br0|bond · active-backup · active eth0 · 1 of 2 members up|degraded
+L|bond0.10|bond0|VLAN 10|
+L|br0||bridge · STP on|
+L|a0|b0|macvlan bridge|
+L|b0|a0|macvlan bridge|
+EOF
+}
+
 frames_apply() { # STATE
-	local st=$1
+	local st=$1 k
 	SHEET=0
 	SEL=0
 	OFF=0
@@ -154,6 +184,31 @@ frames_apply() { # STATE
 	checks | chkhttp | chkwarn | chkdown | chknew | chkpause) SHEET=2 ;;
 	path | hopstar | hoploss | hopok) SHEET=3 ;;
 	info | infopub | infowifi) SHEET=4 ;;
+	infosched) SHEET=4 SCHED_ST=on EVERY=5 NCHAN=a-rather-long-channel-name ;;
+	chkmute) SHEET=2 W_OPT[2]="mute=2999-12-31 23:59" ;;
+	chkmask)
+		SHEET=2
+		W_TGT[0]="https://monitor:fixture-password@api.example.com/health?token=fixture-token&verbose" W_LBL[0]=""
+		W_OPT[0]="header=Authorization: Bearer fixture-token"
+		;;
+	pathmtu) SHEET=3 PM_HOST=$TR_TGT PM_TXT="1412 bytes · TCP data 1372" ;;
+	bond) fr_net_bond ;;
+	ifkeep) # a changed interface waits for its "keep"
+		bg_dir && NI_RUN=$BG_DIR && : >"$BG_DIR/meta"
+		;;
+	live)
+		NLIVE=1
+		rate_put 0 eth0 1000 1000 0
+		for k in 200000 999999999 5000 0 70000000; do
+			rate_put 0 eth0 $((RA_RX[0] + k)) $((RA_TX[0] + k / 7)) 2000
+		done
+		;;
+	lan | lansaved | lannone)
+		SHEET=5
+		WK_NAME=(nas "a device name of exactly forty characters") WK_MAC=(aa:bb:cc:dd:ee:63 00:11:22:33:44:55)
+		WK_BC=(192.168.1.255 255.255.255.255) WK_VEN=("Example Networks GmbH" "")
+		[[ $st == lannone ]] && WK_NAME=() WK_MAC=() WK_BC=() NB_IP=() NB_MAC=() NB_IF=() NB_ST=()
+		;;
 	search)
 		SHEET=0
 		SEARCHING=1
@@ -179,6 +234,7 @@ frames_apply() { # STATE
 		I_DNS=() I_DHCP=() I_DESC=() I_LEASE=() I_RX=() I_TX=() I_ORD=()
 		RT_DST=() RT_GW=() RT_IF=() RT_MET=() RT_FAM=()
 		NB_IP=() NB_MAC=() NB_IF=() NB_ST=()
+		I_PAR=() I_LINK=() I_MST=() I_TREE=()
 		Q_NAME=() Q_TYPE=() Q_SRV=() Q_USED=() Q_ST=() Q_ANS=() Q_TTL=() Q_MS=()
 		Q_AT=() Q_TOOL=() Q_SYS=() Q_CMP=() Q_ERR=()
 		W_KEY=() W_KIND=() W_TGT=() W_LBL=() W_OPT=()
@@ -217,7 +273,7 @@ frames_apply() { # STATE
 	dnsovr) fr_net_pick 1 ;;
 	dnscmp) fr_net_pick 0 ;;
 	dnsnx) fr_net_pick 2 ;;
-	chkhttp) fr_net_pick 0 ;;
+	chkhttp | chkmask) fr_net_pick 0 ;;
 	chkwarn) fr_net_pick 1 ;;
 	chkdown) fr_net_pick 2 ;;
 	chknew) fr_net_pick 3 ;;
@@ -227,6 +283,11 @@ frames_apply() { # STATE
 	hopok) fr_net_pick 3 ;;
 	infopub) fr_net_pick 3 ;;
 	infowifi) fr_net_pick 4 ;;
+	infosched) fr_net_pick 10 ;;
+	chkmute) fr_net_pick 2 ;;
+	bond) fr_net_pick 2 ;;
+	ifkeep) fr_net_pick 1 ;;
+	lansaved) fr_net_pick "$((IX_SAVED + 1))" ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))

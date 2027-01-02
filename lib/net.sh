@@ -38,6 +38,10 @@
 #    nt_win_val LABEL TEXT -> WV, the value after net.exe's 29-cell label
 #                       column ("Full Name", "Account active", …); 1 = absent
 #
+#    nt_for SECS CMD…   -> NT_FOR_CMD, an argv that ends CMD after SECS seconds
+#    nt_cap_plan, nt_cap_run   a packet capture with tcpdump (the contract is
+#                       above them) — net, ports
+#
 #  Bash 3.2-safe; BSD and busybox userland.
 # ============================================================================
 
@@ -305,5 +309,109 @@ nt_win_val() { # label text -> WV (the value after the 29-cell label column)
 			return 0
 		fi
 	done <<<"$2"
+	return 1
+}
+
+# --- A command with a time limit, and packet capture -----------------------------
+# nt_for SECS CMD… -> NT_FOR_CMD, an argv that runs CMD for at most SECS seconds.
+#   The limit belongs to the command, not to the caller: it also ends when the
+#   tool is killed or its terminal closes, and under sudo the watchdog runs as
+#   root too (a user cannot signal a root process). Ctrl-C ends it at once. It
+#   gets no input.
+#
+# nt_cap_plan IFACE SECS PACKETS KB [FILTER WORD…]
+#   Plans a tcpdump capture: 0 and NT_CAP_CMD (argv), NT_CAP_SHOW (as a person
+#   would type it) and NT_CAP_KB; 1 and NT_CAP_ERR when it is not installed or an
+#   argument is no good. The filter is one argument per word, as `read -r -a`
+#   splits a typed line; never build a shell string from it. A word that starts
+#   with "-" is refused: tcpdump would take it as an option, and some options run
+#   programs. Limits: 1-3600 s, 1-1000000 packets, 1-1048576 KB.
+# nt_cap_run FILE [PREFIX…]
+#   Runs the plan into FILE, which must not exist yet; it is created 0600 and owned
+#   by the caller. PREFIX is how the caller becomes root (as_root). Ends at
+#   whichever limit comes first; the size limit is exact, so the last packet may be
+#   cut. 0 when a packet was captured; NT_CAP_BYTES is the size of the file,
+#   NT_CAP_ERR says what went wrong; a file without a packet is removed.
+# The caller's part: gate the change, show NT_CAP_SHOW before it runs, and say
+# $NT_CAP_NOTE.
+NT_FOR_CMD=() NT_CAP_CMD=() NT_CAP_SHOW="" NT_CAP_ERR="" NT_CAP_KB=0 NT_CAP_BYTES=0
+NT_CAP_NOTE="A capture holds what was sent: passwords, cookies and keys of unencrypted traffic can be read from the file. Share it with care and delete it when you are done."
+# shellcheck disable=SC2016 # sh expands it
+NT_FOR_SH='t=$1; shift
+"$@" </dev/null & p=$!
+trap "kill $p 2>/dev/null" HUP INT TERM
+(trap "" HUP INT TERM; n=0
+while [ "$n" -lt "$t" ] && kill -0 "$p" 2>/dev/null; do sleep 1; n=$((n + 1)); done
+kill "$p" 2>/dev/null && sleep 2 && kill -9 "$p") </dev/null >/dev/null 2>&1 &
+wait "$p"; r=$?
+kill -0 "$p" 2>/dev/null && { wait "$p"; r=$?; }
+exit "$r"'
+
+nt_for() { # seconds cmd... -> NT_FOR_CMD
+	NT_FOR_CMD=(sh -c "$NT_FOR_SH" sh "$@")
+}
+
+nt_cap_plan() { # iface seconds packets kb [filter word...] -> NT_CAP_CMD NT_CAP_SHOW NT_CAP_KB ; 1 + NT_CAP_ERR
+	local ifc=$1 s=$2 n=$3 kb=$4 w bin=""
+	shift 4
+	NT_CAP_ERR="" NT_CAP_CMD=() NT_CAP_SHOW="" NT_CAP_KB=0
+	if ! [[ $ifc =~ ^[A-Za-z0-9_][A-Za-z0-9_.:@-]{0,63}$ ]]; then
+		NT_CAP_ERR="not an interface name: $ifc"
+	elif ! [[ $s =~ ^[1-9][0-9]{0,3}$ ]] || ((s > 3600)); then
+		NT_CAP_ERR="the time limit is 1 to 3600 seconds"
+	elif ! [[ $n =~ ^[1-9][0-9]{0,6}$ ]] || ((n > 1000000)); then
+		NT_CAP_ERR="the packet limit is 1 to 1000000"
+	elif ! [[ $kb =~ ^[1-9][0-9]{0,6}$ ]] || ((kb > 1048576)); then
+		NT_CAP_ERR="the size limit is 1 KB to 1 GB"
+	fi
+	for w in "$@"; do
+		[[ $w != -* && $w != *[[:cntrl:]]* ]] || NT_CAP_ERR="a filter word cannot start with \"-\": $w"
+	done
+	[[ -z $NT_CAP_ERR ]] || return 1
+	# Debian keeps it in /usr/sbin, which is not on a user's PATH.
+	for w in "$(command -v tcpdump 2>/dev/null)" /usr/sbin/tcpdump /sbin/tcpdump /usr/bin/tcpdump; do
+		[[ -n $w && -x $w ]] && bin=$w && break
+	done
+	if [[ -z $bin ]]; then
+		NT_CAP_ERR="tcpdump is not installed"
+		return 1
+	fi
+	# -p: the interface is not put into promiscuous mode. To stdout: tcpdump gives
+	# up root before it opens a file, and AppArmor limits where it may write.
+	nt_for "$s" "$bin" -p -nn -U -i "$ifc" -c "$n" -w - -- "$@"
+	NT_CAP_CMD=("${NT_FOR_CMD[@]}") NT_CAP_KB=$kb
+	w="$*"
+	w=${w//\'/\'\\\'\'}
+	NT_CAP_SHOW="tcpdump -p -nn -i $ifc -c $n${w:+ '$w'}   # at most $s s and $kb KB"
+}
+
+nt_cap_run() { # file [prefix...] -> NT_CAP_BYTES ; 1 + NT_CAP_ERR
+	local f=$1 rc
+	shift
+	NT_CAP_ERR="" NT_CAP_BYTES=0
+	if ((${#NT_CAP_CMD[@]} == 0)); then
+		NT_CAP_ERR="nothing was planned"
+	elif [[ -e $f || -L $f ]]; then
+		NT_CAP_ERR="$f exists already"
+	fi
+	[[ -z $NT_CAP_ERR ]] || return 1
+	(
+		umask 077
+		set -C # never into a file or a link that appeared meanwhile
+		{ exec 7>"$f"; } 2>/dev/null || exit 97
+		"$@" "${NT_CAP_CMD[@]}" | head -c "$((NT_CAP_KB * 1024))" >&7
+		exit "${PIPESTATUS[0]}"
+	)
+	rc=$?
+	if ((rc == 97)); then
+		NT_CAP_ERR="cannot write $f"
+		return 1
+	fi
+	NT_CAP_BYTES=$(wc -c <"$f" 2>/dev/null)
+	NT_CAP_BYTES=$((NT_CAP_BYTES + 0))
+	((NT_CAP_BYTES > 24)) && return 0 # 24 bytes are the header alone
+	rm -f -- "$f"
+	NT_CAP_BYTES=0
+	if ((rc)); then NT_CAP_ERR="tcpdump failed (code $rc)"; else NT_CAP_ERR="no packet matched"; fi
 	return 1
 }

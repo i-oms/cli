@@ -6,14 +6,19 @@ file's working agreement, invariants, verification and pitfalls apply here.
 ## 5e. The `ssh` tool
 
 Entry: `tools/ssh/run.sh` (`./cli.sh ssh`, or directly). Drawing number
-`SSH-005`. Flags: `--list`/`-l`, `--help`/`-h` (header lines 5–20). No TTY →
+`SSH-005`. Flags: `--list`/`-l`, `--help`/`-h` (header lines 5–27), `--check [HOST | KEY]…` (lib/check.sh). No TTY →
 `--list`. Env: `SSH_TOOL_DIR` (default `~/.ssh`; when set, every ssh call
 gets `-F <dir>/config -o UserKnownHostsFile=<dir>/known_hosts`, because
 ssh reads the account's passwd home, not `$HOME`, in Git Bash),
-`SSH_TOOL_TUNNELS` (default `tools/ssh/tunnels.conf`, git-ignored).
+`SSH_TOOL_TUNNELS` (default `tools/ssh/tunnels.conf`, git-ignored),
+`SSH_TOOL_FACTS` (default `tools/ssh/facts.conf`, a cache, 0600), `SSH_CERT_WARN`
+(14 days), `SSH_KEY_HOSTS` (5: a key for that many hosts gets a note).
 
 **Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `test HOST`
-(an alias of the config, not a pattern): exit 0 when the login works, else 1.
+(an alias of the config, not a pattern): exit 0 when the login works, else 1;
+`run HOSTS COMMAND`, `facts HOSTS`, `tag HOSTS TAGS`, `send HOST FILE [FOLDER]`,
+`fetch HOST PATH [FOLDER]`, `boot-on|boot-off TUNNEL`. HOSTS is `all` or names and
+`tag:NAME` with commas between (`hosts_named`).
 
 **Sheets** (`1`–`5`): hosts, keys, agent, known, tunnels. Hosts come from a
 bash parser of `~/.ssh/config` plus `Include` files (globs, depth 4), one
@@ -42,14 +47,17 @@ its line, a missing final newline is remembered); actions change only their
 block (`blk_range`: the `Host` line to its last option, plus the comment
 lines directly above it), `block_check` refuses when the file changed since
 the scan, and `cfg_save` writes a 0600 temp file, runs `ssh -G -F <temp>`,
-keeps `<file>.bak-<time>` (newest 10), then moves it in (a symlinked config
-is written through). New hosts go before the first `Host *` block. Renaming a
-host rewrites `ProxyJump` hops through it and saved tunnels; renaming a key
+keeps `<file>.bak-<time>` (newest 10; for an included file in `~/.ssh` itself,
+since `Include config.d/*` would read a backup beside it), then moves it in (a
+symlinked config is written through). New hosts go before the first `Host *` block. Renaming a
+host rewrites `ProxyJump` hops through it (`jump_lines`: host part only, in every
+config file) and saved tunnels; renaming a key
 rewrites matching `IdentityFile` lines in every config file.
 
 **Tunnels**: `ssh -f -N -M -S <sock> -o ExitOnForwardFailure=yes` with
 `ServerAliveInterval`; the pid comes from `ssh -S <sock> -O check`, both
-live in `${TMPDIR}/cli-toolbox-ssh-$UID/`; stop is `-O exit` (kill as the
+live in `${TMPDIR}/cli-toolbox-ssh-$UID/` (refused when it is a link, not ours or
+writable by others: `tun_dir_ok`, `tun_dir_make`); stop is `-O exit` (kill as the
 fallback) through `quick`. Config forwards appear as `cfg:<alias>` tunnels.
 Starting runs in the open terminal (a passphrase or password may be asked).
 
@@ -93,10 +101,58 @@ the host with their state. KEYS: sections key / used by, the private and
 public file paths, and the tunnels through hosts that use the key. AGENT:
 comment and hosts of the key. KNOWN: the whole file as two `det_stack`s
 (lines ok / hashed / dup / bad / CA; types ed25519 / ecdsa / rsa / other).
-TUNNELS: the host's address and its last test state. Key age is not shown:
-`K_DATE` is `ls` text (a time instead of a year for recent files), not a
-date.
+TUNNELS: the host's address and its last test state. Key age comes
+from `stat` (`K_EPOCH`), not from the `ls` text in `K_DATE`.
 
 **List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
 from data the scan already holds. Address, users of a key, comment and
 fingerprint. Never a private key's content.
+
+**Runs on hosts.** Everything nobody watches goes through `ssh_q`: BatchMode,
+`ConnectTimeout`, `StrictHostKeyChecking=yes`, `ForwardAgent=no`, no terminal, a
+`ut_tmo` limit. `fan` starts one job per host (in a subshell: a bare `wait` in
+`run_shown` would wait for its helper too). Output passes `text_clean` /
+`ctl_clean`. Scripts go over stdin (`sh -s`), wrapped in `main() { }`. `why_of`
+turns ssh's words into a state; it reads the whole output.
+
+**Tags** (`# tags:` directly above the `Host` line, `tags_line`, `tags_write`)
+belong to this tool. `hosts.conf` tags are read with `fl_load` and shown, never
+written; lib/fleet.sh does not read the comment.
+
+**Audit** (`audit`, in `derive`, fork-free): own block plus the matching `Host`
+patterns, the global options and `Match all`; other `Match` blocks are not judged.
+crit / warn feed `--check`; notes never do. It fills `K_ALL` (hosts that name a
+key) and `K_MAY` (hosts naming none, for the default key names).
+
+**Rotation** (`key_rotate`). `ROT_SH` adds the new line with the options of the old
+one; `only_login` proves the key: a config written from `ssh -G` with that one
+IdentityFile, no agent for a key without a passphrase, and "publickey" in
+`ssh -v`. The old line goes only over such a login, only when exactly one line
+holds it, and another login follows. Forced commands, CA lines, links and several
+lines are left alone. Interrupted runs resume: `NAME.new` is reused, `R` on
+`NAME.old-<time>` finishes the removal. `~/.ssh/authorized_keys.bak-cli-toolbox`
+on the host is the file before the last step.
+
+**Certificates.** `cert_scan` parses `ssh-keygen -L`; `key_sign` refuses an empty
+list of names (valid for everybody) and keeps the old certificate.
+
+**Boot tunnels** (`boot_*`, `BK` by `$OSTYPE`): `cli-toolbox-tunnel-NAME.service`
+in the user's systemd folder, `com.cli-toolbox.tunnel.NAME.plist`, or a task of
+that name (XML, `conhost --headless`, logon trigger repeated every 5 minutes
+because Task Scheduler does not restart a program that ended). A file without our
+mark is never touched. `autossh` on Linux / macOS when present. Names and
+paths for the task must be ASCII.
+
+Verified (2027-01-02), OpenSSH 9.2 in Debian 12 with sshd in the same container,
+and bash 3.2.57 with OpenSSH 10.6 in Alpine: test, run, facts, tag (LF and CRLF
+round trip identical), send / fetch with rsync and scp, each refused, `--dry-run`
+and `--read-only`; rename through two hops in an included file; signing, and a
+login with the certificate; rotation with and without passphrase, resumed,
+finished later, and left alone for two lines, a link, a forced command, a dead
+host and a new line that was gone; tunnel folder as a link, foreign, writable;
+boot tunnels with systemd 252 (Debian only): killed ssh comes back with and
+without `autossh`, and after a container restart without a login.
+
+Not run: the launchd agent (text parsed by `plistlib`, states from recorded
+output), the Windows task (XML accepted by Task Scheduler's parser, never
+registered), a real terminal (tmux only), rotation on a host without `awk`.

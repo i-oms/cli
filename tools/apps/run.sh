@@ -1618,7 +1618,7 @@ cmd_label() { # cmd… -> SHOWN, as the user would type it, secrets masked
 			w=${w%%=*}=***
 		elif [[ $1 == p2_* && $w == -p?* && ! $w =~ ^-p[0-9]{1,5}$ ]]; then w="-p***"; fi
 		case $w in
-		"" | *[[:space:]\"\'\$\>\<\|\;\&\*]*) SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		"" | *[[:space:]\"\'\$\>\<\|\;\&\*]*) SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done

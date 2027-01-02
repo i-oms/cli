@@ -125,13 +125,13 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`net`](docs/tools.md#net-interfaces-dns-checks-and-trace-route)                           | Interfaces, DNS lookups, ping, trace route and watched checks                         |
 | [`nginx`](docs/tools.md#nginx-manage-sites-config-logs-and-the-service)                    | Sites, config, logs and the service                                                   |
 | [`ports`](docs/tools.md#ports-what-is-listening-who-owns-it-and-live-connections)          | What is listening, who owns it, and live connections                                  |
-| [`proc`](docs/tools.md#proc-processes-cpu-and-memory-trees-signals-and-priorities)         | Processes, CPU and memory, trees, signals and priorities                              |
+| [`proc`](docs/tools.md#proc-processes-cpu-and-memory-trees-signals-crashes-and-watch-rules)         | Processes, CPU and memory, trees, signals, crashes, watch rules                         |
 | [`proxy`](docs/tools.md#proxy-apache-caddy-haproxy-traefik-and-php-fpm)                    | Apache, Caddy, HAProxy and Traefik sites, HAProxy servers, php-fpm pools              |
 | [`queues`](docs/tools.md#queues-rabbitmq-kafka-nats-and-redis-streams)                     | RabbitMQ, Kafka, NATS and Redis streams: depth, rates, consumer lag, peek and purge   |
-| [`runners`](docs/tools.md#runners-github-actions-self-hosted-runners)                      | GitHub Actions self-hosted runners: download, register, service, jobs                 |
+| [`runners`](docs/tools.md#runners-github-actions-self-hosted-runners-and-gitlabs)                      | GitHub Actions self-hosted runners: download, register, service, jobs                 |
 | [`services`](docs/tools.md#services-start-stop-enable-and-inspect-system-services)         | systemd, OpenRC, launchd and Windows services                                         |
 | [`ssh`](docs/tools.md#ssh-hosts-keys-agent-known-hosts-and-tunnels)                        | Hosts, keys, the agent, known hosts and tunnels in `~/.ssh`                           |
-| [`ssl`](docs/tools.md#ssl-lets-encrypt-certificates-certbot-and-acmesh-wildcards-included) | Let's Encrypt certificates with certbot or acme.sh, wildcards included; inspects any other certificate |
+| [`ssl`](docs/tools.md#ssl-certificates-lets-encrypt-requests-for-other-cas-formats-your-own-ca) | Let's Encrypt certificates with certbot or acme.sh, wildcards included; inspects any other certificate |
 | [`storage`](docs/tools.md#storage-disks-raid-volumes-mounts-and-shares)                    | Disks and SMART, RAID, LVM, mounts and fstab, live I/O and network shares             |
 | [`secrets`](docs/tools.md#secrets-env-files-keys-and-what-leaked)                          | Env files, keys and credential files: modes, git, leaks, age; values stay hidden      |
 | [`security`](docs/tools.md#security-hardening-score-bans-and-sshd)                         | Hardening score, bans (fail2ban, CrowdSec), sshd settings, SELinux / AppArmor, risky files|
@@ -139,7 +139,7 @@ manages (`docker`, `nginx`, `certbot`, …); the full list is in
 | [`updates`](docs/tools.md#updates-pending-package-updates)                                 | Pending package updates, security first; holds, history, restart needed               |
 | [`users`](docs/tools.md#users-accounts-groups-sudo-ssh-keys-and-logins)                    | Accounts, groups, sudo rights, SSH keys and logins, with lockout guards               |
 | [`vm`](docs/tools.md#vm-virtual-machines-and-system-containers)                            | Guests of libvirt, Proxmox, LXD / Incus, Podman, Multipass, Hyper-V; snapshots        |
-| [`vpn`](docs/tools.md#vpn-wireguard-and-tailscale)                                         | WireGuard tunnels, peers and configs, and the Tailscale tailnet                       |
+| [`vpn`](docs/tools.md#vpn-wireguard-tailscale-openvpn-and-ipsec)                                         | WireGuard tunnels and peers, the Tailscale tailnet, OpenVPN and IPsec                 |
 | [`wsl`](docs/tools.md#wsl-wsl-distros-windows)                                             | WSL distros, their disks and config (Windows)                                         |
 
 Want your own? Drop a folder into `tools/` and it shows up:

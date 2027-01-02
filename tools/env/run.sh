@@ -2,22 +2,22 @@
 # ============================================================================
 #  DEV ENVIRONMENT  (part of CLI TOOLBOX; shows the toolbox release version)
 #  Runtimes, version managers, PATH and environment variables in one place.
-#  Sheets 01 runtimes  02 versions  03 path  04 vars  05 doctor
-#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–5  a sheet
-#         Enter  versions · use as default · list a folder · edit · go to it
-#         i install / add (version, runtime, PATH folder, variable)  d remove
-#         p pin a version for the project   e edit a variable / its source
-#         K / J  move a PATH entry up / down   x fix (dedupe PATH, doctor)
-#         v view (copies, available versions, a folder, a value)  E profile
-#         r refresh  / find  ? help  s settings
-#         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
+#  Sheets 01 runtimes  02 versions  03 path  04 vars  05 doctor  06 packages
+#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–6  a sheet
+#         Enter  versions · use as default · list a folder · edit · update
+#         i install / add     d remove     e edit     v view     E profile
+#         p pin a version for the project     K / J  move a PATH entry
+#         x fix (dedupe PATH, doctor)     U restore a backup
+#         S your own PATH and variables / those of the whole system
+#         P proxy settings     m compare with a profile or another machine
+#         R ask the registries for newer packages     r refresh  / find
+#         ? help  s settings  q quit;  from the toolbox: q / b back,  Q quit all
 #  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
-#         -h / --help   this text
+#         --check [NAME…]  ended support, broken runtimes, PATH, pins, proxy
 #  Env    ENV_PROFILE (profile file to manage), ENV_PROJECT (project folder),
 #         ENV_TMO (version probe timeout, s), ENV_CATALOG (runtimes.conf)
-#  Edits  only inside the "# >>> cli-toolbox env >>>" block of the profile
-#         (backed up first); Windows user variables through the registry.
-#  Config settings.conf next to this script (saved by s)
+#  Edits  the "# >>> cli-toolbox env >>>" block of the profile (backed up first),
+#         /etc/environment, /etc/profile.d/zz-toolbox-env.sh, Windows variables
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || {
@@ -42,6 +42,11 @@ fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 CATALOG_FILE=${ENV_CATALOG:-"${SCRIPT_DIR}/runtimes.conf"}
 BACKUP_DIR="${SCRIPT_DIR}/backups"
+PROFILE_DIR="${SCRIPT_DIR}/profiles" # saved runtime profiles (m)
+# The system-wide files (S). "zz-": profile.d is read in order of name, and the
+# last one to set a variable wins.
+SYS_ENV=/etc/environment
+SYS_BLK=/etc/profile.d/zz-toolbox-env.sh
 
 # Shared TUI runtime, resolved from this script (never $PWD). A lone copy of
 # this folder still prints its tables with --list; only the TUI needs it.
@@ -51,6 +56,13 @@ TUI_LIB="${SCRIPT_DIR}/../../lib/tui.sh"
 UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 # shellcheck source=../../lib/util.sh
 [[ -r $UT_LIB ]] && . "$UT_LIB"
+# Changing files of the system, elevation on Windows, the --check contract.
+# shellcheck source=../../lib/files.sh
+[[ -r ${SCRIPT_DIR}/../../lib/files.sh ]] && . "${SCRIPT_DIR}/../../lib/files.sh"
+# shellcheck source=../../lib/net.sh
+[[ -r ${SCRIPT_DIR}/../../lib/net.sh ]] && . "${SCRIPT_DIR}/../../lib/net.sh"
+# shellcheck source=../../lib/check.sh
+[[ -r ${SCRIPT_DIR}/../../lib/check.sh ]] && . "${SCRIPT_DIR}/../../lib/check.sh"
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -58,9 +70,10 @@ TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- State ------------------------------------------------------------------
-SHEETS=5 # 0 runtimes  1 versions  2 path  3 vars  4 doctor
+SHEETS=6 # 0 runtimes  1 versions  2 path  3 vars  4 doctor  5 packages
 SHEET=0
-SEL_MEM=(0 0 0 0 0)
+SCOPE=0 # path and vars show: 0 yours, 1 the whole system's
+SEL_MEM=(0 0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -73,9 +86,9 @@ TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Dev Environment"
 SUBTITLE="runtimes, versions, PATH, variables"
-SHEET_FULL=(RUNTIMES VERSIONS PATH VARS DOCTOR)
-SHEET_ABBR=(RUN VER PATH VARS DOC)
-SHEET_COUNTED=(1 1 1 1 1)
+SHEET_FULL=(RUNTIMES VERSIONS PATH VARS DOCTOR PACKAGES)
+SHEET_ABBR=(RUN VER PATH VARS DOC PKG)
+SHEET_COUNTED=(1 1 1 1 1 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -91,7 +104,7 @@ LOADED=0
 JOB="" # scan
 BUSY_MSG=""
 SCAN_DONE_MSG=""
-CNT=(0 0 0 0 0)
+CNT=(0 0 0 0 0 0)
 EV_TMO=${ENV_TMO:-12}
 EV_PROJ=${ENV_PROJECT:-$PWD}
 
@@ -106,9 +119,13 @@ M_ID=() M_RT=() M_PATH=() M_INIT=() M_PROF=()             # managers
 V_RT=() V_MGR=() V_VER=() V_DEF=() V_CUR=() V_PATH=()     # versions
 Q_RT=() Q_FILE=() Q_VAL=()                                # project pins
 P_DIR=() P_OK=() P_NBIN=() P_DUP=() P_SRC=() P_SHD=() P_SHS=() P_EX=() P_BY=() P_OV=()
-E_NAME=() E_VAL=() E_SRC=() E_LINE=() E_KIND=() E_ISSUE=() E_TYPE=() # variables
+E_NAME=() E_VAL=() E_SRC=() E_LINE=() E_KIND=() E_ISSUE=() E_TYPE=() E_SYS=() # variables
 X_SEV=() X_TEXT=() X_SHEET=() X_KEY=() X_FIX=()                      # doctor
 U_RAW=() U_UNIX=() U_TYPE=""                                         # Windows user PATH
+S_DIR=() S_RAW=() S_SRC=() S_OK=()                                   # the system's PATH
+G_MGR=() G_NAME=() G_VER=() G_SRC=() G_DIR=() G_NEW=()               # global packages
+NW_KEY=() NW_VER=() NW_AT=""                                         # what the registries said (R)
+R_EOL=() V_EOL=()                                                    # "ended|date", "until|date" or ""
 B_FILE="" B_EXISTS=0 B_HAS=0 B_DEDUP=0 B_FRONT="" B_INITS=""
 BV_NAME=() BV_VAL=() B_EXTRA=()
 
@@ -142,27 +159,19 @@ ev_up() { # text -> EU in upper case (bash 3.2 has no case-changing expansion)
 	while [[ -n $s ]]; do
 		c=${s:0:1}
 		s=${s:1}
-		case $c in
-		[a-z])
-			p=${lo%%"$c"*}
-			c=${UP:${#p}:1}
-			;;
-		esac
+		p=${lo%%"$c"*} # no "case": it would follow nocasematch
+		((${#p} < 26)) && c=${UP:${#p}:1}
 		EU+=$c
 	done
 }
 
 ev_w2u() { # Windows path -> EWU (C:\a\b -> /c/a/b); other paths unchanged
-	local p=$1 d
+	local p=$1 d q lo=abcdefghijklmnopqrstuvwxyz UP=ABCDEFGHIJKLMNOPQRSTUVWXYZ
 	case $p in
 	[A-Za-z]:\\* | [A-Za-z]:/* | [A-Za-z]:)
 		d=${p:0:1}
-		case $d in [A-Z])
-			local lo=abcdefghijklmnopqrstuvwxyz UP=ABCDEFGHIJKLMNOPQRSTUVWXYZ q
-			q=${UP%%"$d"*}
-			d=${lo:${#q}:1}
-			;;
-		esac
+		q=${UP%%"$d"*}
+		((${#q} < 26)) && d=${lo:${#q}:1}
 		p=${p:2}
 		p=${p//\\//}
 		EWU="/$d$p"
@@ -214,11 +223,41 @@ ev_secret() { # name : 0 when the value should be masked
 	return 1
 }
 
-ev_mask() { # name value -> EVM (masked when the name looks secret)
+ev_url_mask() { # text -> EUM, passwords in addresses (scheme://user:password@host) as ***
+	local r=$1 w re='^[^[:space:]/@:]*:[^[:space:]]*@'
+	EUM=""
+	while [[ $r == *://* ]]; do
+		EUM+="${r%%://*}://"
+		r=${r#*://}
+		[[ $r =~ $re ]] || continue
+		w=${BASH_REMATCH[0]}
+		EUM+="${w%%:*}:***@"
+		r=${r#"$w"}
+	done
+	EUM+=$r
+}
+
+ev_url_pass() { # text : 0 when an address in it carries a password
+	ev_url_mask "$1"
+	[[ $EUM != "$1" ]]
+}
+
+ev_mask() { # name value -> EVM (masked when the name looks secret, or a password is in an address)
 	if ev_secret "$1" && [[ -n $2 ]]; then
 		EVM="${2:0:2}… (${#2} chars, hidden — v shows it)"
 	else
-		EVM=$2
+		ev_url_mask "$2"
+		EVM=$EUM
+	fi
+}
+
+ev_mask_line() { # line of a shell file or of a diff -> EML, secret values as ***
+	local re='^([-+ ]?[[:space:]]*#?[^=]*[^A-Za-z0-9_]|[-+ ]?)([A-Za-z_][A-Za-z0-9_]*)=(.+)$'
+	if [[ $1 =~ $re ]] && ev_secret "${BASH_REMATCH[2]}"; then
+		EML="${BASH_REMATCH[1]}${BASH_REMATCH[2]}=***"
+	else
+		ev_url_mask "$1"
+		EML=$EUM
 	fi
 }
 
@@ -305,6 +344,213 @@ mgr_rt() { # manager -> MRT, the runtime it manages
 	rustup) MRT=rust ;;
 	*) MRT="" ;;
 	esac
+}
+
+# --- Support dates ----------------------------------------------------------------
+# When upstream support of each release line ends. Every date was taken from the
+# project's own page on EV_EOL_AT and compared with https://endoflife.date:
+#   node     https://github.com/nodejs/Release (schedule.json)
+#   python   https://devguide.python.org/versions/
+#   go       https://go.dev/doc/devel/release: a release ends with the second newer
+#            one, so the two newest have no date
+#   java     https://adoptium.net/support/ (Eclipse Temurin; "at least", a month:
+#            its last day stands here). Other vendors differ.
+#   ruby     https://www.ruby-lang.org/en/downloads/branches/ (none yet for 3.4 on)
+#   php      https://www.php.net/supported-versions.php and /eol.php
+#   dotnet   https://dotnet.microsoft.com/platform/support/policy/dotnet-core
+#   kubectl  https://kubernetes.io/releases/patch-releases/
+# A line that is not here gets no mark: unknown is not "supported".
+# To renew it: check each page, change the dates and EV_EOL_AT together.
+EV_EOL_AT=2027-01-02
+EV_EOL=(
+	"node 27=2030-04-30 26=2029-04-30 25=2026-06-01 24=2028-04-30 23=2025-06-01 22=2027-04-30 21=2024-06-01 20=2026-04-30 19=2023-06-01 18=2025-04-30 17=2022-06-01 16=2023-09-11 15=2021-06-01 14=2023-04-30 13=2020-06-01 12=2022-04-30 11=2019-06-01 10=2021-04-30 9=2018-06-30 8=2019-12-31 7=2017-06-30 6=2019-04-30 5=2016-06-30 4=2018-04-30"
+	"python 3.15=2031-10-31 3.14=2030-10-31 3.13=2029-10-31 3.12=2028-10-31 3.11=2027-10-31 3.10=2026-10-01 3.9=2025-10-31 3.8=2024-10-07 3.7=2023-06-27 3.6=2021-12-23 3.5=2020-09-30 3.4=2019-03-18 3.3=2017-09-29 3.2=2016-02-20 3.1=2012-04-09 3.0=2009-06-27 2.7=2020-01-01 2.6=2013-10-29"
+	"go 1.25=2026-08-19 1.24=2026-02-10 1.23=2025-08-12 1.22=2025-02-11 1.21=2024-08-13 1.20=2024-02-06 1.19=2023-08-08 1.18=2023-02-01 1.17=2022-08-02 1.16=2022-03-15 1.15=2021-08-16 1.14=2021-02-16 1.13=2020-08-11 1.12=2020-02-25 1.11=2019-09-03 1.10=2019-02-25 1.9=2018-08-24 1.8=2018-02-16"
+	"java 27=2027-03-31 26=2026-09-30 25=2033-09-30 24=2025-09-30 23=2025-03-31 22=2024-09-30 21=2031-09-30 20=2023-09-30 19=2023-03-31 18=2022-09-30 17=2029-01-31 16=2021-09-30 11=2032-01-31 8=2032-12-31"
+	"ruby 3.3=2027-03-31 3.2=2026-04-01 3.1=2025-03-26 3.0=2024-04-23 2.7=2023-03-31 2.6=2022-04-12 2.5=2021-04-05 2.4=2020-03-31 2.3=2019-03-31 2.2=2018-03-31 2.1=2017-03-31 2.0=2016-02-24 1.9=2015-02-23"
+	"php 8.6=2030-12-31 8.5=2029-12-31 8.4=2028-12-31 8.3=2027-12-31 8.2=2026-12-31 8.1=2025-12-31 8.0=2023-11-26 7.4=2022-11-28 7.3=2021-12-06 7.2=2020-11-30 7.1=2019-12-01 7.0=2019-01-10 5.6=2018-12-31 5.5=2016-07-21 5.4=2015-09-03 5.3=2014-08-14"
+	"dotnet 11=2028-11-14 10=2028-11-14 9=2026-11-10 8=2026-11-10 7=2024-05-14 6=2024-11-12 5=2022-05-10 3.1=2022-12-13 3.0=2020-03-03 2.2=2019-12-23 2.1=2021-08-21 2.0=2018-10-01 1.1=2019-06-27 1.0=2019-06-27"
+	"kubectl 1.38=2028-02-28 1.37=2027-10-28 1.36=2027-06-28 1.35=2027-02-28 1.34=2026-10-27 1.33=2026-06-28 1.32=2026-02-28 1.31=2025-11-11 1.30=2025-07-15 1.29=2025-02-28 1.28=2024-10-22 1.27=2024-07-16 1.26=2024-02-28 1.25=2023-10-28 1.24=2023-07-28 1.23=2023-02-28 1.22=2022-12-08 1.21=2022-06-28 1.20=2022-02-28"
+)
+EV_TODAY=""
+
+ev_today() { # -> EV_TODAY (a fork only before bash 4.2), EV_EOL_OLD=1 when the table is over a year old
+	[[ -n $EV_TODAY ]] || printf -v EV_TODAY '%(%Y-%m-%d)T' -1 2>/dev/null || EV_TODAY=$(date +%Y-%m-%d)
+	local due=$((${EV_EOL_AT%%-*} + 1))${EV_EOL_AT#????}
+	EV_EOL_OLD=0
+	[[ $EV_TODAY > $due ]] && EV_EOL_OLD=1
+	return 0
+}
+
+ev_eol() { # runtime version -> EOL: "ended|date", "until|date", or "" when the table does not say
+	local l k re='([0-9]+)(\.([0-9]+))?'
+	EOL=""
+	[[ $2 =~ $re ]] || return 0
+	k=${BASH_REMATCH[1]}
+	case $1 in
+	node) ;;
+	java) [[ $k == 1 ]] && k=${BASH_REMATCH[3]} ;; # 1.8.0 is Java 8
+	dotnet) ((k < 5)) && k+=".${BASH_REMATCH[3]}" ;;
+	*) k+=".${BASH_REMATCH[3]}" ;;
+	esac
+	for l in "${EV_EOL[@]}"; do
+		[[ $l == "$1 "* && $l == *" $k="* ]] || continue
+		l=${l#*" $k="}
+		l=${l%% *}
+		if [[ $EV_TODAY > $l ]]; then EOL="ended|$l"; else EOL="until|$l"; fi
+		return 0
+	done
+}
+
+ev_eol_word() { # EOL value -> EW, for a list column
+	EW=${1/ended|/ended }
+	EW=${EW/until|/to }
+}
+
+ev_distro() { # path : 0 when the system's own packages put it there, and may still patch it
+	[[ $H_OS != windows ]] || return 1
+	case $1 in /usr/bin/* | /bin/* | /usr/sbin/* | /usr/lib/* | /usr/lib64/* | /usr/libexec/*) return 0 ;; esac
+	return 1
+}
+
+# --- Global packages --------------------------------------------------------------
+# Each reader takes a manager's own list on stdin -> G|manager|name|version|source|folder
+GP_RE='^[A-Za-z0-9@][A-Za-z0-9._/@+~-]*$' # a name that may go into a command
+
+gp_row() { # manager name version source folder
+	[[ $2 =~ $GP_RE && $3 =~ ^[A-Za-z0-9][A-Za-z0-9.+_~-]*$ ]] || return 0
+	printf 'G|%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "${4//|/!}" "${5//|/!}"
+}
+
+gp_npm() { # npm ls -g --depth=0 --parseable --long : FOLDER:NAME@VERSION[:…]
+	local l re='^(.+):((@[^/:@]+/)?[^/:@]+)@([^:@]+)'
+	while IFS= read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		[[ $l =~ $re ]] || continue
+		l=${BASH_REMATCH[1]}
+		gp_row npm "${BASH_REMATCH[2]}" "${BASH_REMATCH[4]}" "" "${l%[/\\]node_modules[/\\]*}"
+	done
+}
+
+gp_pipx() { # pipx list --short : NAME VERSION
+	local n v x
+	while read -r n v x; do [[ -n $v && -z $x ]] && gp_row pipx "$n" "${v%$'\r'}" "" ""; done
+	return 0
+}
+
+gp_cargo() { # cargo install --list : NAME vVERSION[ (SOURCE)]: then its programs, indented
+	local l n v x
+	while IFS= read -r l; do
+		l=${l%$'\r'}
+		[[ $l == [A-Za-z0-9]*" v"*: ]] || continue
+		l=${l%:}
+		read -r n v x <<<"$l"
+		x=${x#\(}
+		gp_row cargo "$n" "${v#v}" "${x%\)}" ""
+	done
+}
+
+gp_go() { # go version -m FOLDER : FILE: goVERSION, then "path" and "mod" lines
+	local l f="" p="" a b c d
+	while IFS= read -r l; do
+		l=${l%$'\r'}
+		case $l in
+		$'\t'path$'\t'*) p=${l#$'\t'path$'\t'} ;;
+		$'\t'mod$'\t'*)
+			IFS=$'\t' read -r a b c d <<<"${l#$'\t'}"
+			[[ -n $f && -n $p ]] && gp_row go "$p" "${c//[()]/}" "$b" "$f"
+			f=""
+			;;
+		[!$'\t']*": go"*) f=${l%: go*} p="" ;;
+		esac
+	done
+}
+
+gp_gem() { # gem list --local : NAME (VERSION, default: VERSION) ; the folder is $1
+	local l n v
+	while IFS= read -r l; do
+		l=${l%$'\r'}
+		[[ $l == *" ("*")" ]] || continue
+		n=${l%% (*}
+		v=${l#* (}
+		v=${v%%[,)]*}
+		[[ $v == default:* ]] && continue # comes with Ruby
+		gp_row gem "$n" "${v%% *}" "" "$1"
+	done
+}
+
+gp_scan() { # manager program : its list, from this machine only
+	local d l=""
+	cd / || return 1
+	export LC_ALL=C.UTF-8 npm_config_update_notifier=false GOTOOLCHAIN=local
+	case $1 in
+	npm) "$2" ls -g --depth=0 --parseable --long 2>/dev/null | gp_npm ;;
+	pipx) "$2" list --short 2>/dev/null | gp_pipx ;;
+	cargo) "$2" install --list 2>/dev/null | gp_cargo ;;
+	go)
+		{ IFS= read -r d && IFS= read -r l; } < <("$2" env GOBIN GOPATH 2>/dev/null)
+		d=${d%$'\r'} l=${l%$'\r'}
+		if [[ -z $d ]]; then
+			if ev_win; then l=${l%%;*}; else l=${l%%:*}; fi
+			[[ -n $l ]] && d=$l/bin
+		fi
+		[[ -n $d && -d $d ]] && "$2" version -m "$d" 2>/dev/null | gp_go
+		;;
+	gem)
+		d=$("$2" env gemdir 2>/dev/null)
+		"$2" list --local 2>/dev/null | gp_gem "${d%$'\r'}"
+		;;
+	esac
+	return 0
+}
+
+# What the registries offer -> N|manager|name|newest. Asked only on R.
+gp_new_npm() { # npm outdated -g --parseable : FOLDER:NAME@WANTED:NAME@HERE:NAME@NEWEST:…
+	local l re=':((@[^/:@]+/)?[^/:@]+)@[^:@]*:[^:]*:((@[^/:@]+/)?[^/:@]+)@([^:@]+)(:|$)'
+	while IFS= read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		[[ $l =~ $re ]] && printf 'N|npm|%s|%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[5]}"
+	done
+	return 0
+}
+gp_new_gem() { # gem outdated : NAME (HERE < NEWEST)
+	local n h o v
+	while read -r n h o v; do
+		v=${v%$'\r'}
+		[[ $o == "<" ]] && printf 'N|gem|%s|%s\n' "$n" "${v%)}"
+	done
+	return 0
+}
+gp_new_cargo() { # cargo search NAME --limit 1, for the package $1 : NAME = "VERSION"  # …
+	local n e v
+	while read -r n e v; do
+		v=${v#\"}
+		[[ $n == "$1" && $e == "=" ]] && printf 'N|cargo|%s|%s\n' "$n" "${v%%\"*}"
+	done
+	return 0
+}
+gp_new_pypi() { # https://pypi.org/pypi/NAME/json, for the package $1
+	local v
+	# The description before it is text with escaped quotes (\"), so it cannot match.
+	v=$(LC_ALL=C grep -oE '[,{] *"version": *"[^"\\]+"' | head -n 1)
+	v=${v%\"}
+	v=${v##*\"}
+	[[ -n $v ]] && printf 'N|pipx|%s|%s\n' "$1" "$v"
+	return 0
+}
+
+ver_lt() { # a b : 0 when version a is older than b (numbers only; 1.2.0-rc1 counts as older than 1.2.0)
+	local a=${1#v} b=${2#v} x y i
+	local -a A B
+	IFS=. read -r -a A <<<"${a%%[-+]*}"
+	IFS=. read -r -a B <<<"${b%%[-+]*}"
+	for ((i = 0; i < ${#A[@]} || i < ${#B[@]}; i++)); do
+		x=${A[i]:-0} y=${B[i]:-0}
+		x=${x%%[!0-9]*} y=${y%%[!0-9]*}
+		((10#${x:-0} < 10#${y:-0})) && return 0
+		((10#${x:-0} > 10#${y:-0})) && return 1
+	done
+	[[ $a == *-* && $b != *-* ]]
 }
 
 # --- The toolbox block in the profile -------------------------------------------
@@ -751,6 +997,63 @@ ev_reg_parse() { # one `reg query` value line -> RQN RQT RQV (1 when not a value
 	return 0
 }
 
+ev_plain() { # text : 0 when reg.exe printed it as it is
+	local LC_ALL=C
+	[[ $1 != *[!\ -~]* && $1 != *\?* ]]
+}
+
+ev_sys_rows() { # PATH-like list, source -> S|folder|as written|source|ok
+	local e ok
+	[[ -n $1 ]] || return 0
+	ev_split_path "$1"
+	for e in "${EP[@]}"; do
+		ok=1
+		[[ -d $e ]] || ok=0
+		[[ -n $e ]] || ok=2
+		printf 'S|%s|%s|%s|%s\n' "${e//|/!}" "${e//|/!}" "$2" "$ok"
+	done
+}
+
+etc_env_get() { # NAME ; stdin: /etc/environment -> EG, its value there ("" = not set); the last one wins
+	local l re="^[[:space:]]*(export[[:space:]]+)?$1=(.*)\$"
+	EG=""
+	while IFS= read -r l || [[ -n $l ]]; do
+		[[ ${l%%#*} =~ $re ]] || continue
+		ev_trim "${BASH_REMATCH[2]}"
+		ev_unquote "$ET"
+		EG=$UQ
+	done
+}
+
+ev_unquote() { # value -> UQ without one pair of quotes around it
+	UQ=$1
+	case $UQ in \"*\") UQ=${UQ#\"} UQ=${UQ%\"} ;; \'*\') UQ=${UQ#\'} UQ=${UQ%\'} ;; esac
+}
+
+ev_file_vars() { # file kind system(1/"") : its assignments as E| lines; adds their names to seen
+	local ln=0 inb=0 sect="" line nm val kind re='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
+	while IFS= read -r line || [[ -n $line ]]; do
+		ln=$((ln + 1))
+		line=${line%$'\r'}
+		[[ $line == "$BLK_OPEN" ]] && inb=1 && continue
+		[[ $line == "$BLK_CLOSE" ]] && inb=0 && continue
+		if ((inb)); then
+			case $line in "# init: "* | "# dedupe PATH") sect=x ;; "# end init") sect="" && continue ;; esac
+			[[ -n $sect ]] && continue
+		fi
+		[[ $line =~ $re ]] || continue
+		nm=${BASH_REMATCH[2]}
+		val=${BASH_REMATCH[3]}
+		[[ $nm == PATH ]] && continue
+		ev_unquote "$val"
+		ev_tilde "$1"
+		kind=$2
+		((inb)) && kind=block
+		printf 'E|%s|%s|%s|%s|%s||%s\n' "$nm" "${UQ//|/!}" "$ETL" "$ln" "$kind" "$3"
+		[[ -n $3 ]] || seen+="$nm "
+	done <"$1"
+}
+
 scan_job() {
 	prog_total 3
 	local os=linux sh T n i j k d f b c v m line w kind owner first ok nb dup src pl_seen_list=""
@@ -857,14 +1160,26 @@ scan_job() {
 		done
 	fi
 
+	# Global packages, in the same batch.
+	local -a pk_id=()
+	if [[ -n $T ]]; then
+		for m in npm pipx cargo go gem; do
+			ev_find "$m" || continue
+			[[ $m == cargo && ! -s ${CARGO_HOME:-$h/.cargo}/.crates.toml ]] && continue
+			pk_id+=("$m")
+			gp_scan "$m" "$EF" >"${T}g$m" 2>/dev/null </dev/null &
+			pids+=($!)
+		done
+	fi
+
 	# Windows: the registry's user and system PATH and user variables, read in
 	# the background with the probes.
 	local ureg="" sreg="" utype=""
-	local -a regv_n=() regv_t=() regv_v=()
+	local -a regv_n=() regv_t=() regv_v=() sysv_n=() sysv_t=() sysv_v=()
 	if [[ $os == windows && -n $T ]]; then
 		MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' reg query 'HKCU\Environment' >"${T}ru" 2>/dev/null &
 		pids+=($!)
-		MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' reg query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' /v Path >"${T}rs" 2>/dev/null &
+		MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' reg query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' >"${T}rs" 2>/dev/null &
 		pids+=($!)
 	fi
 	# PATH entries: existence, duplicates, executables (for the shadow map).
@@ -910,7 +1225,7 @@ scan_job() {
 			for k in "${pids[@]}"; do
 				kill -0 "$k" 2>/dev/null && printf '%s\n' "$k" >>"${T}killed" && kill "$k" 2>/dev/null
 			done
-		) &
+		) >/dev/null 2>&1 & # its sleep outlives it and must not hold a $(…) around the scan
 		local wd=$!
 		wait "${pids[@]}" 2>/dev/null
 		kill "$wd" 2>/dev/null
@@ -929,8 +1244,17 @@ scan_job() {
 		done <"${T}ru"
 		while IFS= read -r line; do
 			ev_reg_parse "$line" || continue
-			[[ $RQN == Path ]] && sreg=$RQV
+			if [[ $RQN == Path ]]; then
+				sreg=$RQV
+			else
+				sysv_n+=("$RQN")
+				sysv_t+=("$RQT")
+				sysv_v+=("$RQV")
+			fi
 		done <"${T}rs"
+		# reg.exe prints letters outside its code page as others, or as "?".
+		ev_plain "$ureg" || { reg_read user Path >/dev/null 2>&1 && ureg=$RV_VAL; }
+		ev_plain "$sreg" || { reg_read machine Path >/dev/null 2>&1 && sreg=$RV_VAL; }
 	fi
 
 	prog_step
@@ -962,7 +1286,11 @@ scan_job() {
 	# Where each PATH entry comes from: profile lines, the block, the registry.
 	local -a pl_file=() pl_no=() pl_text=() pl_blk=()
 	local pfile ln inb hpre="${HOME:-/nonexistent}"
-	for pfile in "$h/.bashrc" "$h/.bash_profile" "$h/.bash_login" "$h/.profile" "$h/.zshrc" "$h/.zprofile" "$h/.zshenv" "$PF"; do
+	local -a etc_f=()
+	if [[ $os == linux ]]; then
+		for pfile in /etc/profile.d/*.sh; do [[ -r $pfile && $pfile != "$SYS_BLK" ]] && etc_f+=("$pfile"); done
+	fi
+	for pfile in "$h/.bashrc" "$h/.bash_profile" "$h/.bash_login" "$h/.profile" "$h/.zshrc" "$h/.zprofile" "$h/.zshenv" "$PF" ${etc_f[@]+"${etc_f[@]}"}; do
 		[[ -r $pfile ]] || continue
 		case " ${pl_seen_list:-} " in *" $pfile "*) continue ;; esac
 		pl_seen_list="${pl_seen_list:-} $pfile"
@@ -1005,6 +1333,23 @@ scan_job() {
 			ev_expand "$e"
 			ev_w2u "$EXP"
 			su+=("$EWU")
+			ok=1
+			[[ -d $EWU ]] || ok=0
+			printf 'S|%s|%s|system registry|%s\n' "${EWU//|/!}" "${e//|/!}" "$ok"
+		done
+	fi
+	# The system's own PATH settings.
+	if [[ $os == linux ]]; then
+		if [[ -r $SYS_ENV ]]; then
+			etc_env_get PATH <"$SYS_ENV"
+			ev_sys_rows "$EG" "$SYS_ENV"
+		fi
+		block_read "$SYS_BLK"
+		ev_sys_rows "$B_FRONT" "$SYS_BLK"
+	elif [[ $os == macos ]]; then
+		for f in /etc/paths /etc/paths.d/*; do
+			[[ -r $f ]] || continue
+			while IFS= read -r line || [[ -n $line ]]; do ev_sys_rows "$line" "$f"; done <"$f"
 		done
 	fi
 	local fm1 fm2 fm3 fm4 mg
@@ -1178,43 +1523,36 @@ scan_job() {
 
 	ev_pins "$EV_PROJ"
 
+	for m in ${pk_id[@]+"${pk_id[@]}"}; do
+		while IFS= read -r line || [[ -n $line ]]; do printf '%s\n' "$line"; done <"${T}g$m"
+	done
+
 	# Variables: profile assignments, the block, the registry, well-known env.
-	local re='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$' nm val seen=" "
+	local nm val seen=" "
 	pl_seen_list=""
 	for pfile in "$h/.bashrc" "$h/.bash_profile" "$h/.bash_login" "$h/.profile" "$h/.zshrc" "$h/.zprofile" "$h/.zshenv" "$PF"; do
 		[[ -r $pfile ]] || continue
 		case " ${pl_seen_list:-} " in *" $pfile "*) continue ;; esac
 		pl_seen_list="${pl_seen_list:-} $pfile"
-		ln=0 inb=0
-		local sect=""
-		while IFS= read -r line || [[ -n $line ]]; do
-			ln=$((ln + 1))
-			line=${line%$'\r'}
-			[[ $line == "$BLK_OPEN" ]] && inb=1 && continue
-			[[ $line == "$BLK_CLOSE" ]] && inb=0 && continue
-			if ((inb)); then
-				case $line in "# init: "* | "# dedupe PATH") sect=x ;; "# end init") sect="" && continue ;; esac
-				[[ -n $sect ]] && continue
-			fi
-			[[ $line =~ $re ]] || continue
-			nm=${BASH_REMATCH[2]}
-			val=${BASH_REMATCH[3]}
-			[[ $nm == PATH ]] && continue
-			case $val in \"*\") val=${val#\"} && val=${val%\"} ;; \'*\') val=${val#\'} && val=${val%\'} ;; esac
-			ev_tilde "$pfile"
-			kind=profile
-			((inb)) && kind=block
-			printf 'E|%s|%s|%s|%s|%s|\n' "$nm" "${val//|/!}" "$ETL" "$ln" "$kind"
-			seen+="$nm "
-		done <"$pfile"
+		ev_file_vars "$pfile" profile ""
 	done
 	for ((j = 0; j < ${#regv_n[@]}; j++)); do
 		printf 'E|%s|%s|user registry|0|registry|%s\n' "${regv_n[$j]}" "${regv_v[$j]//|/!}" "${regv_t[$j]}"
 		seen+="${regv_n[$j]} "
 	done
+	for ((j = 0; j < ${#sysv_n[@]}; j++)); do
+		printf 'E|%s|%s|system registry|0|registry|%s|1\n' "${sysv_n[$j]}" "${sysv_v[$j]//|/!}" "${sysv_t[$j]}"
+	done
+	if [[ $os == linux ]]; then
+		[[ -r $SYS_ENV ]] && ev_file_vars "$SYS_ENV" envfile 1
+		for pfile in "$SYS_BLK" ${etc_f[@]+"${etc_f[@]}"}; do
+			[[ -r $pfile ]] && ev_file_vars "$pfile" profile 1
+		done
+	fi
 	for nm in JAVA_HOME GOPATH GOROOT NVM_DIR PYENV_ROOT CARGO_HOME RUSTUP_HOME ANDROID_HOME \
 		ANDROID_SDK_ROOT DOTNET_ROOT VOLTA_HOME SDKMAN_DIR CONDA_PREFIX VIRTUAL_ENV PIPX_HOME \
-		GEM_HOME NODE_OPTIONS EDITOR VISUAL LANG; do
+		GEM_HOME NODE_OPTIONS EDITOR VISUAL LANG http_proxy https_proxy no_proxy all_proxy \
+		HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY; do
 		[[ -n ${!nm:-} ]] || continue
 		case $seen in *" $nm "*) continue ;; esac
 		val=${!nm}
@@ -1247,7 +1585,9 @@ scan_apply() { # stdin: scan_job output
 	V_RT=() V_MGR=() V_VER=() V_DEF=() V_CUR=() V_PATH=()
 	Q_RT=() Q_FILE=() Q_VAL=()
 	P_DIR=() P_OK=() P_NBIN=() P_DUP=() P_SRC=() P_SHD=() P_SHS=() P_EX=() P_BY=() P_OV=()
-	E_NAME=() E_VAL=() E_SRC=() E_LINE=() E_KIND=() E_ISSUE=() E_TYPE=()
+	E_NAME=() E_VAL=() E_SRC=() E_LINE=() E_KIND=() E_ISSUE=() E_TYPE=() E_SYS=()
+	S_DIR=() S_RAW=() S_SRC=() S_OK=()
+	G_MGR=() G_NAME=() G_VER=() G_SRC=() G_DIR=()
 	X_SEV=() X_TEXT=() X_SHEET=() X_KEY=() X_FIX=()
 	U_RAW=() U_UNIX=() U_TYPE=""
 	EV_BPROF=0
@@ -1310,6 +1650,20 @@ scan_apply() { # stdin: scan_job output
 			E_KIND+=("$e")
 			E_ISSUE+=("")
 			E_TYPE+=("$f")
+			E_SYS+=("${g:-0}")
+			;;
+		S)
+			S_DIR+=("$a")
+			S_RAW+=("$b")
+			S_SRC+=("$c")
+			S_OK+=("$d")
+			;;
+		G)
+			G_MGR+=("$a")
+			G_NAME+=("$b")
+			G_VER+=("$c")
+			G_SRC+=("$d")
+			G_DIR+=("$e")
 			;;
 		U)
 			U_RAW+=("$a")
@@ -1325,9 +1679,29 @@ scan_apply() { # stdin: scan_job output
 	return 0
 }
 
+gp_merge() { # G_NEW: what the registries said, for packages still at an older version
+	local i k
+	G_NEW=()
+	for ((i = 0; i < ${#G_NAME[@]}; i++)); do
+		G_NEW+=("")
+		for ((k = 0; k < ${#NW_KEY[@]}; k++)); do
+			[[ ${NW_KEY[k]} == "${G_MGR[i]}|${G_NAME[i]}" ]] && ver_lt "${G_VER[i]}" "${NW_VER[k]}" && G_NEW[i]=${NW_VER[k]}
+		done
+	done
+	return 0
+}
+
 derive() { # cross-references and the doctor list (fork-free)
 	local i j k m rt v hit wm
 	X_SEV=() X_TEXT=() X_SHEET=() X_KEY=() X_FIX=()
+	ev_today
+	gp_merge
+	R_EOL=() V_EOL=()
+	for ((j = 0; j < ${#V_VER[@]}; j++)); do
+		EOL=""
+		[[ ${V_VER[$j]} == env:* ]] || ev_eol "${V_RT[$j]}" "${V_VER[$j]}"
+		V_EOL+=("$EOL")
+	done
 	# Which version row is the one in use?
 	for ((j = 0; j < ${#V_VER[@]}; j++)); do
 		cat_index "${V_RT[$j]}" || continue
@@ -1353,6 +1727,13 @@ derive() { # cross-references and the doctor list (fork-free)
 	# Runtimes.
 	for ((i = 0; i < ${#C_ID[@]}; i++)); do
 		rt=${C_ID[$i]}
+		ev_eol "$rt" "${R_VER[$i]}"
+		R_EOL[i]=$EOL
+		if [[ $EOL == ended* ]]; then
+			v="${C_NAME[$i]} ${R_VER[$i]}: upstream support ended ${EOL#*|}"
+			ev_distro "${R_PATH[$i]}" && v+=" (the system's package may still get fixes)"
+			xadd y "$v" 0 "$rt" ""
+		fi
 		case ${R_STATE[$i]} in
 		broken) xadd r "${C_NAME[$i]}: ${R_NOTE[$i]}" 0 "$rt" "" ;;
 		alias) xadd y "${C_NAME[$i]}: only the Microsoft Store alias is on PATH" 0 "$rt" "" ;;
@@ -1430,6 +1811,12 @@ derive() { # cross-references and the doctor list (fork-free)
 			xadd r "${E_NAME[$k]} points at a missing folder ($EXP)" 3 "${E_NAME[$k]}|${E_SRC[$k]}" ""
 		fi
 	done
+	# A password in a proxy address: every program started from there reads it.
+	for ((k = 0; k < ${#E_NAME[@]}; k++)); do
+		px_name "${E_NAME[$k]}" && ev_url_pass "${E_VAL[$k]}" || continue
+		E_ISSUE[k]="holds a password in readable form"
+		xadd y "${E_NAME[$k]} holds a password in readable form (${E_SRC[$k]})" 3 "${E_NAME[$k]}|${E_SRC[$k]}" ""
+	done
 	((EV_BPROF)) && xadd y "~/.bash_profile does not read ~/.bashrc (login shells miss it)" 4 "" "bashprofile"
 	return 0
 }
@@ -1477,6 +1864,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 			toast "could not read the environment — press r to retry" "$RE"
 		fi
 		;;
+	outdated) out_apply "$rc" ;;
 	esac
 	return 0
 }
@@ -1497,11 +1885,12 @@ rt_code() { # catalog index -> RC (dot) and RS (status word)
 
 sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
 	case $SHEET in
-	0) COLH=(RUNTIME VERSION FROM PINNED:10 BINARY:50 NOTE:50) ;;
-	1) COLH=("RUNTIME VERSION" STATE MANAGER PATH:60) ;;
-	2) COLH=("# FOLDER" STATE PROGS "ADDED BY:36" HIDDEN:6:r "HIDES:6:r") ;;
+	0) COLH=(RUNTIME VERSION FROM SUPPORT:16 PINNED:10 BINARY:50 NOTE:50) ;;
+	1) COLH=("RUNTIME VERSION" STATE MANAGER SUPPORT:16 PATH:60) ;;
+	2) if ((SCOPE)); then COLH=("# FOLDER" STATE "" "SET IN:44"); else COLH=("# FOLDER" STATE PROGS "ADDED BY:36" HIDDEN:6:r "HIDES:6:r"); fi ;;
 	3) COLH=(VARIABLE KIND "" VALUE:48 "SET IN:36" ISSUE:36) ;;
 	4) COLH=(FINDING LEVEL FIX SHEET:12) ;;
+	5) COLH=(PACKAGE VERSION MANAGER NEWEST:14 SOURCE:50) ;;
 	esac
 }
 
@@ -1513,13 +1902,19 @@ row_cols() { # item index -> ROWC (a secret's value stays masked, ev_mask)
 			[[ ${Q_RT[k]} == "${C_ID[i]}" ]] && a=${Q_VAL[k]} && break
 		done
 		ev_tilde "${R_PATH[i]}"
-		ROWC=("$a" "$ETL" "${R_NOTE[i]}")
+		ev_eol_word "${R_EOL[i]:-}"
+		ROWC=("$EW" "$a" "$ETL" "${R_NOTE[i]}")
 		;;
 	1)
 		ev_tilde "${V_PATH[i]}"
-		ROWC=("$ETL")
+		ev_eol_word "${V_EOL[i]:-}"
+		ROWC=("$EW" "$ETL")
 		;;
 	2)
+		if ((SCOPE)); then
+			ROWC=("${S_SRC[i]}")
+			return 0
+		fi
 		((${P_SHD[i]:-0})) && a=${P_SHD[i]}
 		((${P_SHS[i]:-0})) && b=${P_SHS[i]}
 		ROWC=("${P_SRC[i]}" "$a" "$b")
@@ -1532,6 +1927,7 @@ row_cols() { # item index -> ROWC (a secret's value stays masked, ev_mask)
 		ROWC=("$EVM" "$ETL" "${E_ISSUE[i]}")
 		;;
 	4) ROWC=("${SHEET_FULL[${X_SHEET[i]}]}") ;;
+	5) ROWC=("${G_NEW[i]:-}" "${G_SRC[i]}") ;;
 	esac
 }
 
@@ -1540,7 +1936,9 @@ build_list() {
 	NMARK=0
 	local i st code aux nocase=0 nm n=0 ok=0
 	for ((i = 0; i < ${#C_ID[@]}; i++)); do [[ ${R_STATE[$i]:-missing} != missing ]] && n=$((n + 1)); done
-	CNT=("$n" "${#V_VER[@]}" "${#P_DIR[@]}" "${#E_NAME[@]}" "${#X_SEV[@]}")
+	CNT=("$n" "${#V_VER[@]}" "${#P_DIR[@]}" 0 "${#X_SEV[@]}" "${#G_NAME[@]}")
+	((SCOPE)) && CNT[2]=${#S_DIR[@]}
+	for ((i = 0; i < ${#E_NAME[@]}; i++)); do ((${E_SYS[$i]:-0} == SCOPE)) && CNT[3]=$((CNT[3] + 1)); done
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
@@ -1553,8 +1951,9 @@ build_list() {
 				for ((i = 0; i < ${#C_ID[@]}; i++)); do
 					if ((ok)); then [[ ${R_STATE[$i]} == missing ]] && continue; else [[ ${R_STATE[$i]} != missing ]] && continue; fi
 					rt_code "$i"
+					[[ $RC == g && ${R_EOL[$i]:-} == ended* ]] && RC=y
 					add_row "$i" "${C_NAME[$i]}" "$RS" "$RC" "${R_OWNER[$i]}" \
-						"${C_ID[$i]} ${C_NAME[$i]} ${R_VER[$i]} ${R_OWNER[$i]} ${R_STATE[$i]} ${C_MGRS[$i]}"
+						"${C_ID[$i]} ${C_NAME[$i]} ${R_VER[$i]} ${R_OWNER[$i]} ${R_STATE[$i]} ${C_MGRS[$i]} ${R_EOL[$i]:-}"
 				done
 			done
 			;;
@@ -1563,12 +1962,19 @@ build_list() {
 				st=installed code=d
 				((V_DEF[i])) && st=default code=g
 				((V_CUR[i])) && st=current code=g
+				[[ ${V_EOL[$i]:-} == ended* ]] && code=y
 				add_row "$i" "${V_RT[$i]} ${V_VER[$i]}" "$st" "$code" "${V_MGR[$i]}" \
-					"${V_RT[$i]} ${V_VER[$i]} ${V_MGR[$i]} $st"
+					"${V_RT[$i]} ${V_VER[$i]} ${V_MGR[$i]} $st ${V_EOL[$i]:-}"
 			done
 			;;
 		2)
-			for ((i = 0; i < ${#P_DIR[@]}; i++)); do
+			for ((i = 0; SCOPE && i < ${#S_DIR[@]}; i++)); do
+				st=ok code=g
+				case ${S_OK[$i]} in 0) st=missing code=y ;; 2) st=empty code=r ;; esac
+				nm=${S_DIR[$i]}
+				add_row "$i" "$((i + 1)) ${nm:-(empty = current folder)}" "$st" "$code" "" "$nm ${S_SRC[$i]} $st"
+			done
+			for ((i = 0; ! SCOPE && i < ${#P_DIR[@]}; i++)); do
 				ev_tilde "${P_DIR[$i]}"
 				nm=$ETL
 				[[ -z $nm ]] && nm="(empty = current folder)"
@@ -1584,6 +1990,7 @@ build_list() {
 			;;
 		3)
 			for ((i = 0; i < ${#E_NAME[@]}; i++)); do
+				((${E_SYS[$i]:-0} == SCOPE)) || continue
 				code=g
 				[[ ${E_KIND[$i]} == inherited ]] && code=d
 				[[ -n ${E_ISSUE[$i]} ]] && code=r
@@ -1599,6 +2006,13 @@ build_list() {
 				aux=""
 				[[ -n ${X_FIX[$i]} ]] && aux=fix
 				add_row "$i" "${X_TEXT[$i]}" "$st" "${X_SEV[$i]}" "$aux" "${X_TEXT[$i]} $st"
+			done
+			;;
+		5)
+			for ((i = 0; i < ${#G_NAME[@]}; i++)); do
+				code=g st=""
+				[[ -n ${G_NEW[$i]:-} ]] && code=y st=outdated
+				add_row "$i" "${G_NAME[$i]}" "${G_VER[$i]}" "$code" "${G_MGR[$i]}" "${G_NAME[$i]} ${G_MGR[$i]} ${G_VER[$i]} $st"
 			done
 			;;
 		esac
@@ -1647,6 +2061,7 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	2) PRIM="list files" ;;
 	3) PRIM=edit ;;
 	4) PRIM="go to it" ;;
+	5) PRIM=update ;;
 	esac
 }
 
@@ -1674,7 +2089,12 @@ det_empty() {
 	3)
 		DL+=("${DI}no variables set in your profile${R}")
 		DL+=("")
-		dl_keys "i|add a variable"
+		dl_keys "i|add a variable" "S|yours / the system's"
+		;;
+	5)
+		DL+=("${DI}no global packages found${R}")
+		DL+=("")
+		dl_wrap "$TX" "npm -g, pipx, cargo install, go install and gem are read when they are on PATH."
 		;;
 	4)
 		DL+=("${GR}●${R}${TX} nothing to fix${R}")
@@ -1723,6 +2143,7 @@ det_runtime() {
 		det_field owner "${R_OWNER[$i]}"
 	fi
 	[[ -n ${R_NOTE[$i]} ]] && dl_wrap "$YE" "${R_NOTE[$i]}"
+	det_eol "$rt" "${R_EOL[$i]:-}" "${R_PATH[$i]}"
 	for ((k = 0; k < ${#W_RT[@]}; k++)); do
 		[[ ${W_RT[$k]} == "$i" ]] || continue
 		n=$((n + 1))
@@ -1767,6 +2188,18 @@ det_runtime() {
 	fi
 }
 
+det_eol() { # runtime, EOL value, path : when support ends, and how old the table is
+	[[ -n $2 ]] || return 0
+	det_field support "${2%%|*} ${2#*|}"
+	if [[ $2 == ended* ]]; then
+		dl_wrap "$YE" "Upstream makes no more security fixes for this release."
+		ev_distro "$3" && dl_wrap "$MU" "It is the system's own package: your distribution may still patch it."
+	fi
+	[[ $1 == java ]] && dl_wrap "$MU" "Dates of Eclipse Temurin; other vendors differ."
+	((EV_EOL_OLD)) && dl_wrap "$YE" "The support dates are from $EV_EOL_AT, over a year old: update the toolbox."
+	return 0
+}
+
 ev_ver_rows() { # runtime id, selected version row (-1 none) : one row per version a manager holds
 	local j lbl v n=0 more=0
 	for ((j = 0; j < ${#V_VER[@]}; j++)); do
@@ -1780,6 +2213,7 @@ ev_ver_rows() { # runtime id, selected version row (-1 none) : one row per versi
 		((V_DEF[j])) && lbl=default
 		((V_CUR[j])) && lbl="in use"
 		v="${V_VER[$j]}  ${V_MGR[$j]}"
+		[[ ${V_EOL[$j]:-} == ended* ]] && v+="  ended ${V_EOL[$j]#*|}"
 		((j == $2)) && v+="  < this"
 		det_field "$lbl" "$v"
 	done
@@ -1811,6 +2245,7 @@ det_version() {
 	done
 	ev_tilde "$EV_PROJ"
 	det_field project "$ETL"
+	det_eol "${V_RT[$i]}" "${V_EOL[$i]:-}" ""
 	rt_versions "${V_RT[$i]}"
 	if ((RVN > 1)); then
 		det_sub "all ${V_RT[$i]} versions ($RVN)"
@@ -1819,6 +2254,39 @@ det_version() {
 	cta_mark
 	dl_cta "$code" "${V_MGR[$i]}" "use as default"
 	dl_keys "p|pin here" "i|install" "d|uninstall" "v|available"
+}
+
+det_sys_path() {
+	local i=$1 code=g st=ok
+	case ${S_OK[$i]} in 0) code=y st=missing ;; 2) code=r st=empty ;; esac
+	det_head "#$((i + 1)) of ${#S_DIR[@]}"
+	det_state "$code" "$st"
+	det_field folder "${S_DIR[$i]:-(empty)}"
+	[[ ${S_RAW[$i]} != "${S_DIR[$i]}" ]] && det_field written "${S_RAW[$i]}"
+	det_field "set in" "${S_SRC[$i]}"
+	dl_wrap "$MU" "Every user of this machine gets it in new logins and programs."
+	cta_mark
+	dl_cta "$code" "$st" "list files"
+	dl_keys "K|up" "J|down" "d|remove" "i|add" "S|yours" "U|restore"
+}
+
+det_package() {
+	local i=$1 code=g st="installed"
+	[[ -n ${G_NEW[$i]:-} ]] && code=y st="a newer version is out"
+	det_head "${G_NAME[$i]}"
+	det_state "$code" "$st"
+	det_field version "${G_VER[$i]}"
+	[[ -n ${G_NEW[$i]:-} ]] && det_field newest "${G_NEW[$i]}"
+	det_field manager "${G_MGR[$i]}"
+	[[ -n ${G_SRC[$i]} ]] && det_field source "${G_SRC[$i]}"
+	if [[ -n ${G_DIR[$i]} ]]; then
+		ev_tilde "${G_DIR[$i]}"
+		det_field in "$ETL"
+	fi
+	if [[ -n $NW_AT ]]; then det_field asked "$NW_AT"; else dl_wrap "$MU" "R asks the registries what is newer (only the package names are sent)."; fi
+	cta_mark
+	dl_cta "$code" "$st" "update"
+	dl_keys "d|uninstall" "v|details" "R|check for newer"
 }
 
 det_path() {
@@ -1855,7 +2323,7 @@ det_path() {
 	st=ok
 	case ${P_OK[$i]} in 0) st=missing code=y ;; 2) st=empty code=y ;; esac
 	dl_cta "$code" "$st" "list files"
-	dl_keys "K|up" "J|down" "d|remove" "x|dedupe" "i|add" "e|source"
+	dl_keys "K|up" "J|down" "d|remove" "x|dedupe" "i|add" "e|source" "S|system"
 }
 
 det_path_all() { # selected entry : the whole PATH — entry states, and the folders with most programs
@@ -1915,7 +2383,7 @@ det_var() {
 	det_field value "${EVM:-(empty)}"
 	if ! ev_secret "${E_NAME[$i]}"; then
 		ev_expand "${E_VAL[$i]}"
-		[[ $EXP != "${E_VAL[$i]}" ]] && det_field expands "$EXP"
+		[[ $EXP != "${E_VAL[$i]}" ]] && ev_url_mask "$EXP" && det_field expands "$EUM"
 	fi
 	if ((E_LINE[i] > 0)); then
 		det_field file "${E_SRC[$i]}:${E_LINE[$i]}"
@@ -1927,14 +2395,15 @@ det_var() {
 	if [[ ${E_NAME[$i]} == *PATH* || ${E_NAME[$i]} == *Path* ]] && ! ev_secret "${E_NAME[$i]}"; then
 		local sep=":"
 		[[ ${E_VAL[$i]} == *";"* ]] && sep=";"
-		if [[ ${E_VAL[$i]} == *"$sep"* ]] && ! [[ $sep == ":" && ${E_VAL[$i]} == [A-Za-z]:[\\/]* ]]; then
+		[[ ${E_VAL[$i]} == *://* ]] && sep=""
+		if [[ -n $sep && ${E_VAL[$i]} == *"$sep"* ]] && ! [[ $sep == ":" && ${E_VAL[$i]} == [A-Za-z]:[\\/]* ]]; then
 			det_sub "entries"
 			det_list "" "${E_VAL[$i]}" "$sep"
 		fi
 	fi
 	cta_mark
 	dl_cta "$code" "${E_KIND[$i]}" "edit"
-	dl_keys "e|edit" "d|remove" "v|reveal" "i|add"
+	dl_keys "e|edit" "d|remove" "v|reveal" "i|add" "P|proxy" "S|scope"
 }
 
 det_doctor() {
@@ -1979,9 +2448,10 @@ build_details() { # [visible rows]
 	case $SHEET in
 	0) det_runtime "$GI" ;;
 	1) det_version "$GI" ;;
-	2) det_path "$GI" ;;
+	2) if ((SCOPE)); then det_sys_path "$GI"; else det_path "$GI"; fi ;;
 	3) det_var "$GI" ;;
 	4) det_doctor "$GI" ;;
+	5) det_package "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -1989,23 +2459,24 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("i|install" "p|pin" "v|copies" "E|profile") ;;
-	1) KK=("i|install" "d|uninstall" "p|pin" "v|available") ;;
-	2) KK=("K|up" "J|down" "d|remove" "x|dedupe" "i|add" "e|source" "v|list") ;;
-	3) KK=("i|add" "e|edit" "d|remove" "v|reveal") ;;
+	0) KK=("i|install" "p|pin" "v|copies" "E|profile" "m|compare") ;;
+	1) KK=("i|install" "d|uninstall" "p|pin" "v|available" "m|compare") ;;
+	2) KK=("K|up" "J|down" "d|remove" "x|dedupe" "i|add" "e|source" "v|list" "S|scope" "U|restore") ;;
+	3) KK=("i|add" "e|edit" "d|remove" "v|reveal" "P|proxy" "S|scope" "U|restore") ;;
 	4) KK=("x|fix" "E|profile") ;;
+	5) KK=("d|uninstall" "R|check for newer" "v|details" "m|compare") ;;
 	esac
 }
 
 sheet_legend() {
 	case $SHEET in
 	0)
-		ST_C="  ${GR}●${R}${DI} installed  ${R}${YE}●${R}${DI} shadowed  ${R}${RE}●${R}${DI} broken  ○ missing${R}"
-		ST_P="  ● installed  ● shadowed  ● broken  ○ missing"
+		ST_C="  ${GR}●${R}${DI} installed  ${R}${YE}●${R}${DI} shadowed / support ended  ${R}${RE}●${R}${DI} broken  ○ missing${R}"
+		ST_P="  ● installed  ● shadowed / support ended  ● broken  ○ missing"
 		;;
 	1)
-		ST_C="  ${GR}●${R}${DI} in use / default  ○ installed${R}"
-		ST_P="  ● in use / default  ○ installed"
+		ST_C="  ${GR}●${R}${DI} in use / default  ${R}${YE}●${R}${DI} support ended  ○ installed${R}"
+		ST_P="  ● in use / default  ● support ended  ○ installed"
 		;;
 	2)
 		ST_C="  ${GR}●${R}${DI} ok  ${R}${YE}●${R}${DI} missing / duplicate  ${R}${RE}●${R}${DI} empty${R}"
@@ -2015,6 +2486,10 @@ sheet_legend() {
 		ST_C="  ${GR}●${R}${DI} set by you  ${R}${RE}●${R}${DI} problem  ○ inherited${R}"
 		ST_P="  ● set by you  ● problem  ○ inherited"
 		;;
+	5)
+		ST_C="  ${GR}●${R}${DI} installed  ${R}${YE}●${R}${DI} newer version out${R}"
+		ST_P="  ● installed  ● newer version out"
+		;;
 	*)
 		ST_C="  ${YE}●${R}${DI} warning  ${R}${RE}●${R}${DI} problem${R}"
 		ST_P="  ● warning  ● problem"
@@ -2023,11 +2498,14 @@ sheet_legend() {
 }
 
 sheet_counts() {
+	local sc=yours
+	((SCOPE)) && sc="whole system"
 	case $SHEET in
 	0) CNP="${CNT[0]} of ${#C_ID[@]} installed" ;;
 	1) CNP="${COUNT} shown  ·  ${#M_ID[@]} managers" ;;
-	2) CNP="${COUNT} entries" ;;
-	3) CNP="${COUNT} variables" ;;
+	2) CNP="${COUNT} entries  ·  $sc" ;;
+	3) CNP="${COUNT} variables  ·  $sc" ;;
+	5) CNP="${COUNT} packages" ;;
 	*) CNP="${COUNT} issues" ;;
 	esac
 }
@@ -2065,6 +2543,7 @@ empty_msg() {
 		EMSG="nothing matches “${QUERY}” — Esc clears"
 	else
 		EMSG="nothing here"
+		((SCOPE && (SHEET == 2 || SHEET == 3))) && EMSG="nothing set for the whole system — i adds, S goes back to yours"
 	fi
 }
 
@@ -2082,15 +2561,15 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it
 		SHOWN="$1 ${*:3}"
 		return
 		;;
-	reg_q)
-		shift
-		pre="reg "
+	ev_gem)
+		[[ $2 == as_root ]] && pre=${SUDO:+sudo } && shift
+		set -- gem "${@:2}"
 		;;
 	esac
 	SHOWN=$pre
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -2110,9 +2589,10 @@ draw_help() {
 	BOX=(
 		""
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}5${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}6${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
 		"${B}/${R}  search   ${B}r${R}  refresh   ${B}E${R}  edit the profile"
+		"${B}m${R}  compare with a saved profile or another machine"
 		""
 		"${A}runtimes${R}       ${B}i${R} install ${DI}·${R} ${B}p${R} pin ${DI}·${R} ${B}v${R} every copy"
 		"${A}versions${R}       ${B}Enter${R} default ${DI}·${R} ${B}i${R} install ${DI}·${R} ${B}d${R} uninstall"
@@ -2120,8 +2600,10 @@ draw_help() {
 		"${A}path${R}           ${B}K${R}/${B}J${R} up/down ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}i${R} add"
 		"               ${B}x${R} dedupe ${DI}·${R} ${B}e${R} its source ${DI}·${R} ${B}v${R} files"
 		"${A}vars${R}           ${B}i${R} add ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}v${R} reveal"
+		"               ${B}S${R} yours / system ${DI}·${R} ${B}P${R} proxy ${DI}·${R} ${B}U${R} restore"
+		"${A}packages${R}       ${B}Enter${R} update ${DI}·${R} ${B}d${R} uninstall ${DI}·${R} ${B}R${R} newer?"
 		"${A}doctor${R}         ${B}Enter${R} go to it ${DI}·${R} ${B}x${R} fix it"
-		"${A}edits${R}          only in the toolbox block, backed up first"
+		"${A}edits${R}          shown first, backed up, your own lines kept"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
 		"${B}?${R}              toggle this help"
@@ -2335,7 +2817,8 @@ do_remove() { # d
 	1) version_remove ;;
 	2) path_remove ;;
 	3) var_remove ;;
-	*) not_here d "remove works on versions, PATH and variables" ;;
+	5) gp_act remove ;;
+	*) not_here d "remove works on versions, PATH, variables and packages" ;;
 	esac
 }
 
@@ -2390,20 +2873,35 @@ do_view() { # v
 		term_close
 		;;
 	2)
-		if ((P_OK[i] != 1)); then
+		local d=${P_DIR[$i]:-}
+		((SCOPE)) && d=${S_DIR[$i]}
+		if [[ -z $d || ! -d $d ]]; then
 			toast "nothing to list: the folder does not exist" "$YE"
 			return
 		fi
-		term_open "Programs in ${P_DIR[$i]}"
-		page ls -1 -- "${P_DIR[$i]}"
+		term_open "Programs in $d"
+		page ls -1 -- "$d"
 		term_close
 		;;
 	3)
 		term_open "Variable — ${E_NAME[$i]}"
-		printf '  %s=%s\n' "${E_NAME[$i]}" "${E_VAL[$i]}"
+		local d
+		ctl_clean d "${E_VAL[$i]}"
+		printf '  %s=%s\n' "${E_NAME[$i]}" "$d"
 		ev_expand "${E_VAL[$i]}"
-		[[ $EXP != "${E_VAL[$i]}" ]] && printf '  %sexpands to%s %s\n' "$DI" "$R" "$EXP"
+		[[ $EXP != "${E_VAL[$i]}" ]] && ctl_clean d "$EXP" && printf '  %sexpands to%s %s\n' "$DI" "$R" "$d"
 		printf '  %ssource%s %s%s\n' "$DI" "$R" "${E_SRC[$i]}" "$( ((E_LINE[i] > 0)) && printf ':%s' "${E_LINE[$i]}")"
+		term_close
+		;;
+	5)
+		term_open "Package — ${G_NAME[$i]}"
+		case ${G_MGR[$i]} in
+		npm) page npm ls -g --depth=1 "${G_NAME[$i]}" ;;
+		pipx) page pipx list ;;
+		cargo) page cargo install --list ;;
+		go) page go version -m "${G_DIR[$i]}" ;;
+		gem) page gem list --local --details --exact "${G_NAME[$i]}" ;;
+		esac
 		term_close
 		;;
 	*) do_goto ;;
@@ -2411,34 +2909,91 @@ do_view() { # v
 }
 
 # --- Writing the profile block --------------------------------------------------
+ev_tmp() { # -> ETF, a temporary file nobody else can read or plant ; 1 = none (said)
+	ETF=$(mktemp "${TMPDIR:-/tmp}/ctb-env.XXXXXX" 2>/dev/null) && return 0
+	printf '  %s✖ no temporary file could be made in %s%s\n' "$RE" "${TMPDIR:-/tmp}" "$R"
+	return 1
+}
+
 backup_file() { # file -> a copy in BACKUP_DIR (newest 10 kept per file name)
 	local f=$1 b n=0 ts k
 	[[ -f $f ]] || return 0
 	mkdir -p "$BACKUP_DIR" || return 1
 	ts=$(date +%Y%m%d-%H%M%S)
 	b="$BACKUP_DIR/${f##*/}.$ts"
+	while [[ -e $b ]]; do b+=_; done # two writes within a second
 	cp -p -- "$f" "$b" || return 1
 	local -a all=()
-	for k in "$BACKUP_DIR/${f##*/}".*; do [[ -f $k ]] && all+=("$k"); done
+	for k in "$BACKUP_DIR/${f##*/}".[0-9]*; do [[ -f $k ]] && all+=("$k"); done
 	n=${#all[@]}
 	for ((k = 0; k < n - 10; k++)); do rm -f -- "${all[$k]}"; done
 	BK=$b
 }
 
-write_preview() { # file newfile title : diff, confirm, back up, write -> 0 when written
-	local f=$1 nf=$2
-	printf '  %sChanges to %s:%s\n\n' "$DI" "$f" "$R"
-	if command -v diff >/dev/null 2>&1; then
-		if [[ -f $f ]]; then diff -u -- "$f" "$nf" | sed '1,2d; s/^/    /'; else sed 's/^/    + /' "$nf"; fi
-	else
-		sed 's/^/    /' "$nf"
-	fi
+show_diff() { # old new : the changed lines and their neighbours, secrets as ***
+	local l n=0 a=/dev/null
+	[[ -f $1 ]] && a=$1
+	while IFS= read -r l; do
+		n=$((n + 1))
+		((n < 3)) && continue
+		ev_mask_line "${l%$'\r'}"
+		ctl_clean l "$EML"
+		case $l in
+		+*) printf '    %s%s%s\n' "$GR" "$l" "$R" ;;
+		-*) printf '    %s%s%s\n' "$RE" "$l" "$R" ;;
+		*) printf '    %s\n' "$l" ;;
+		esac
+	done < <(if command -v diff >/dev/null 2>&1; then diff -u -- "$a" "$2"; else printf '\n\n' && sed 's/^/+/' "$2"; fi)
 	printf '\n'
+}
+
+sh_syntax() { # file, name it gets : 0 when the shell that reads it can parse it
+	case $2 in
+	/etc/profile.d/*.sh | */.profile) sh -n "$1" 2>/dev/null ;;
+	*/.zsh* | */.zprofile) ! command -v zsh >/dev/null 2>&1 || zsh -n "$1" 2>/dev/null ;;
+	*/.bash*) "$BASH" -n "$1" 2>/dev/null ;;
+	esac
+}
+
+write_preview() { # file newfile [private] : diff, confirm, back up, write -> 0 when written
+	local f=$1 nf=$2 sum l
+	if ! sh_syntax "$nf" "$f"; then
+		# A file that was broken before may be written: the change is not to blame.
+		if [[ ! -f $f || $f == /etc/* ]] || sh_syntax "$f" "$f"; then
+			printf '  %s✖ %s would not be valid shell any more: nothing was written.%s\n' "$RE" "$f" "$R"
+			return 1
+		fi
+	fi
+	sum=$(cat -- "$f" 2>/dev/null | cksum)
+	printf '  %sChanges to %s:%s\n\n' "$DI" "$f" "$R"
+	show_diff "$f" "$nf"
 	if ! { confirm_yes "  Write it? [y/N] " && gate "write $f"; }; then
 		printf '  cancelled — nothing written.\n'
 		return 1
 	fi
+	if [[ $(cat -- "$f" 2>/dev/null | cksum) != "$sum" ]]; then
+		printf '  %s✖ %s changed in the meantime: nothing was written. Try again.%s\n' "$RE" "$f" "$R"
+		return 1
+	fi
+	if [[ $f == /etc/* ]]; then
+		sys_put "$f" "$nf"
+		return
+	fi
 	BK=""
+	if [[ -n ${3:-} ]] && ! ev_win; then # before the secret is in it
+		if [[ ! -e $f ]]; then
+			(umask 077 && : >"$f") 2>/dev/null
+		else
+			l=$(LC_ALL=C ls -ldL -- "$f" 2>/dev/null)
+			if [[ ${l:4:6} == *[rwx]* ]]; then
+				chmod go-rwx "$f" 2>/dev/null || {
+					printf '  %s✖ others can read %s and that could not be changed: nothing was written.%s\n' "$RE" "$f" "$R"
+					return 1
+				}
+				printf '  %s%s holds a secret: only you can read it now (chmod go-rwx).%s\n' "$DI" "$f" "$R"
+			fi
+		fi
+	fi
 	backup_file "$f" || {
 		printf '  %scould not back up %s — nothing written.%s\n' "$RE" "$f" "$R"
 		return 1
@@ -2454,6 +3009,155 @@ write_preview() { # file newfile title : diff, confirm, back up, write -> 0 when
 	return 1
 }
 
+# --- Files for the whole system (Linux) --------------------------------------------
+sys_login() { # 0 when a login shell still starts and finds its programs
+	[[ $(ut_tmo 10 env -i HOME=/nonexistent TERM=dumb PATH=/usr/bin:/bin sh -l -c 'command -v ls >/dev/null && echo fine' </dev/null 2>/dev/null) == *fine ]]
+}
+
+sys_put() { # file newfile : back up and write as root, then try a login and undo when that broke
+	local f=$1 was=0
+	WF_DIR=$BACKUP_DIR
+	sys_login && was=1
+	if [[ $f == "$SYS_BLK" && ! -s $2 ]]; then
+		wf_save "$f" && wf_rm "$f" || return 1
+	else
+		wf_put "$2" "$f" || return 1
+	fi
+	[[ -n $WF_MADE ]] && printf '  %sbackup: %s%s\n' "$DI" "$WF_MADE" "$R"
+	if ((was)) && ! sys_login; then
+		printf '\n  %s✖ A login shell does not start any more: the change is taken back.%s\n' "$RE" "$R"
+		if [[ -n $WF_MADE ]]; then wf_set "$WF_MADE" "$f"; else wf_rm "$f"; fi ||
+			printf '  %s✖ That failed too. Put it back by hand before you log out: %s%s\n' "$RE" "${WF_MADE:-remove $f}" "$R"
+		return 1
+	fi
+	printf '  %sNew logins get it. Try one in a second terminal before you close this one.%s\n' "$DI" "$R"
+	[[ -z $WF_MADE ]] || printf '  %sU puts the old file back.%s\n' "$DI" "$R"
+}
+
+sys_edit() { # file : in the editor, on a copy; then checked, shown and written like any change
+	local rc=1
+	wf_get "$1" || return 1
+	ev_tmp || return 1
+	local tmp=$ETF
+	printf '%s' "$WF_OLD" >"$tmp"
+	GATE_READ=1 edit_file "$tmp"
+	if [[ $(cat -- "$tmp" && printf x) == "${WF_OLD}x" ]]; then
+		printf '  nothing was changed.\n'
+	else
+		write_preview "$1" "$tmp"
+		rc=$?
+	fi
+	rm -f -- "$tmp"
+	return $rc
+}
+
+# /etc/environment is read by PAM at every login, not by a shell: NAME=VALUE, no
+# variables, and a "#" ends the value even inside quotes.
+EE_N=() EE_V=() EE_DEL=() # names, values, 1 = take the line out
+etc_env_add() { # name value [1 = remove]
+	EE_N+=("$1")
+	EE_V+=("$2")
+	EE_DEL+=("${3:-}")
+}
+
+etc_env_bad() { # value : 0 when that file cannot hold it
+	case $1 in *[\"\'\`\\\$#]* | *[[:cntrl:]]*) return 0 ;; esac
+	((${#1} > 900))
+}
+
+etc_env_apply() { # EE_* -> /etc/environment (preview + confirm)
+	local l k nm out="" used=" " rc tmp re='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)='
+	for ((k = 0; k < ${#EE_N[@]}; k++)); do
+		[[ -n ${EE_DEL[k]} ]] && continue
+		if etc_env_bad "${EE_V[k]}"; then
+			printf '  %s✖ %s cannot hold that value of %s: no quotes, backslash, backtick, $ or #, at most 900 characters.%s\n' "$RE" "$SYS_ENV" "${EE_N[k]}" "$R"
+			return 1
+		fi
+		[[ ${EE_V[k]} == *[[:space:]]* ]] && EE_V[k]="\"${EE_V[k]}\""
+	done
+	wf_get "$SYS_ENV" || return 1
+	if [[ -n $WF_OLD ]]; then
+		while IFS= read -r l; do
+			if [[ $l =~ $re ]]; then
+				nm=${BASH_REMATCH[2]}
+				for ((k = 0; k < ${#EE_N[@]}; k++)); do [[ ${EE_N[k]} == "$nm" ]] && break; done
+				if ((k < ${#EE_N[@]})); then
+					# The last line wins there, so one line stays, the others go.
+					[[ -n ${EE_DEL[k]} || $used == *" $nm "* ]] && continue
+					used+="$nm "
+					l="$nm=${EE_V[k]}"
+				fi
+			fi
+			out+="$l"$'\n'
+		done <<<"${WF_OLD%$'\n'}"
+	fi
+	for ((k = 0; k < ${#EE_N[@]}; k++)); do
+		[[ -n ${EE_DEL[k]} || $used == *" ${EE_N[k]} "* ]] || out+="${EE_N[k]}=${EE_V[k]}"$'\n'
+	done
+	if [[ $out == "$WF_OLD" ]]; then
+		printf '  nothing to change.\n'
+		return 1
+	fi
+	wf_new < <(printf '%s' "$out") || return 1
+	tmp=$TMPF
+	write_preview "$SYS_ENV" "$tmp"
+	rc=$?
+	rm -f -- "$tmp"
+	return $rc
+}
+
+etc_path_edit() { # remove|up|down|first|last|dedupe folder : the PATH line of /etc/environment
+	local k=-1 i j new="" t
+	wf_get "$SYS_ENV" || return 1
+	etc_env_get PATH <<<"$WF_OLD"
+	ev_split_path "$EG"
+	for ((i = 0; i < ${#EP[@]}; i++)); do [[ ${EP[i]} == "$2" ]] && k=$i && break; done
+	case $1 in
+	first | last)
+		if ((k >= 0)); then
+			printf '  %s is there already.\n' "$2"
+			return 1
+		fi
+		if [[ $1 == first ]]; then new="$2:$EG"; else new="$EG:$2"; fi
+		;;
+	dedupe)
+		for ((i = 0; i < ${#EP[@]}; i++)); do
+			[[ -n ${EP[i]} ]] || continue
+			case ":$new:" in *":${EP[i]}:"*) ;; *) new+="${new:+:}${EP[i]}" ;; esac
+		done
+		;;
+	*)
+		if ((k < 0)); then
+			printf '  %s%s is not in %s any more: press r.%s\n' "$YE" "$2" "$SYS_ENV" "$R"
+			return 1
+		fi
+		j=$k
+		[[ $1 == up ]] && j=$((k - 1))
+		[[ $1 == down ]] && j=$((k + 1))
+		if ((j < 0 || j >= ${#EP[@]})); then
+			printf '  it is already at that end.\n'
+			return 1
+		fi
+		t=${EP[k]}
+		EP[k]=${EP[j]}
+		EP[j]=$t
+		for ((i = 0; i < ${#EP[@]}; i++)); do
+			[[ $1 == remove && $i == "$k" ]] && continue
+			new+="${EP[i]}:"
+		done
+		new=${new%:}
+		;;
+	esac
+	case ":$new:" in *:/usr/bin:* | *:/bin:*) ;; *)
+		printf '  %s✖ Without /usr/bin and /bin nobody could work after a login: refused.%s\n' "$RE" "$R"
+		return 1
+		;;
+	esac
+	EE_N=() EE_V=() EE_DEL=()
+	etc_env_add PATH "$new"
+	etc_env_apply
+}
+
 block_apply() { # the block state (BV_*, B_*) -> PF rewritten with it (preview + confirm)
 	# The block is replaced where it stands; a new one goes at the end, after
 	# one blank line. Lines outside it are copied byte for byte, and removing
@@ -2461,8 +3165,13 @@ block_apply() { # the block state (BV_*, B_*) -> PF rewritten with it (preview +
 	# tool put before it, so add + remove leaves the file as it was.
 	local tmp line inb=0 eol="" n=0 last="" done=0 k
 	local -a pend=() # blank lines not written yet
-	tmp="${TMPDIR:-/tmp}/ctb-env-profile.$$"
+	local priv=""
+	ev_tmp || return 1
+	tmp=$ETF
 	block_text
+	for ((k = 0; k < ${#BV_NAME[@]}; k++)); do
+		if ev_secret "${BV_NAME[$k]}" || ev_url_pass "${BV_VAL[$k]}"; then priv=1; fi
+	done
 	{
 		if [[ -f $PF ]]; then
 			while IFS= read -r line || [[ -n $line ]]; do
@@ -2505,28 +3214,50 @@ block_apply() { # the block state (BV_*, B_*) -> PF rewritten with it (preview +
 		printf '  nothing to change.\n'
 		return 1
 	fi
-	write_preview "$PF" "$tmp"
+	write_preview "$PF" "$tmp" "$priv"
 	local rc=$?
 	rm -f -- "$tmp"
 	return $rc
 }
 
-block_load() { # re-read the profile right before a change (the scan may be stale)
-	ev_profile
+block_load() { # re-read the block right before a change (the scan may be stale)
+	if ((SCOPE)); then PF=$SYS_BLK; else ev_profile; fi
 	block_read "$PF"
 }
 
-line_disable() { # file line : comment one of the user's lines out (preview + confirm)
-	local f=$1 no=$2 tmp line n=0
-	tmp="${TMPDIR:-/tmp}/ctb-env-line.$$"
+line_fits() { # line path:DIR|var:NAME : is it still the line the scan saw?
+	local d re
+	if [[ $2 == var:* ]]; then
+		re="^[[:space:]]*(export[[:space:]]+)?${2#var:}="
+		[[ $1 =~ $re ]]
+		return
+	fi
+	d=${2#path:}
+	[[ $1 == *PATH* && ${1#"${1%%[![:space:]]*}"} != \#* ]] || return 1
+	[[ $1 == *"$d"* ]] && return 0
+	[[ $d == "${HOME:-/nonexistent}"/* ]] || return 1
+	d=${d#"$HOME"}
+	[[ $1 == *"\$HOME$d"* || $1 == *"\${HOME}$d"* || $1 == *"~$d"* ]]
+}
+
+line_disable() { # file line path:DIR|var:NAME : comment one of the user's lines out (preview + confirm)
+	local f=$1 no=$2 tmp line n=0 hit=0
+	ev_tmp || return 1
+	tmp=$ETF
 	while IFS= read -r line || [[ -n $line ]]; do
 		n=$((n + 1))
 		if ((n == no)); then
+			line_fits "$line" "$3" && hit=1
 			printf '# (disabled by toolbox env) %s\n' "$line"
 		else
 			printf '%s\n' "$line"
 		fi
 	done <"$f" >"$tmp"
+	if ((! hit)); then
+		rm -f -- "$tmp"
+		printf '  %s✖ Line %s of %s is another one now: nothing was written. Press r and try again.%s\n' "$RE" "$no" "$f" "$R"
+		return 1
+	fi
 	write_preview "$f" "$tmp"
 	local rc=$?
 	rm -f -- "$tmp"
@@ -2543,53 +3274,282 @@ src_file() { # "~/.bashrc:12" -> SFF (file) SFL (line); 1 when not a file:line s
 }
 
 # --- Windows registry ---------------------------------------------------------------
-reg_q() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' reg "$@"; }
+# One PowerShell process reads, compares and writes. Names and values travel as
+# base64 on its stdin: no secret stands in an argument list, no code page changes
+# a letter, and a value that is not the one shown any more is not overwritten.
+# Lines: get|set|del, user|machine, name, the value it must still have, type, value.
+# A value is "-" (none) or "TYPE|base64". It answers OK value, NOW value or ERR text.
+IFS= read -r -d '' EV_PS <<'PS'
+$ErrorActionPreference='Stop'
+function D($s){[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s))}
+function E($s){[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s))}
+function S{
+  if($k.GetValueNames() -notcontains $n){return '-'}
+  $t=''+$k.GetValueKind($n)
+  if($t -eq 'String'){$t='REG_SZ'}elseif($t -eq 'ExpandString'){$t='REG_EXPAND_SZ'}else{return $t+'|'}
+  $t+'|'+(E $k.GetValue($n,$null,'DoNotExpandEnvironmentNames'))
+}
+try{
+  $q=[Console]::In.ReadToEnd().Replace([string][char]13,'').Split([char]10)
+  $op=$q[0];$n=D $q[2]
+  if($q[1] -eq 'machine'){$b=[Microsoft.Win32.Registry]::LocalMachine;$p='SYSTEM\CurrentControlSet\Control\Session Manager\Environment'}
+  else{$b=[Microsoft.Win32.Registry]::CurrentUser;$p='Environment'}
+  $k=$b.OpenSubKey($p,($op -ne 'get'))
+  $s=S
+  if($op -eq 'get'){'OK '+$s;exit}
+  if($s -cne $q[3]){'NOW '+$s;exit}
+  if($op -eq 'del'){$w='-';$k.DeleteValue($n,$false)}
+  else{
+    $w=$q[4]+'|'+$q[5]
+    if($q[4] -eq 'REG_SZ'){$t='String'}else{$t='ExpandString'}
+    $k.SetValue($n,(D $q[5]),$t)
+  }
+  $k.Flush()
+  if((S) -cne $w){'ERR '+(E 'the registry holds something else after the write');exit}
+  # Tells running programs; the name does not exist, so nothing is written.
+  try{[Environment]::SetEnvironmentVariable('CTB_ENV_REFRESH',$null,'User')}catch{}
+  'OK '+$w
+}catch{'ERR '+(E $_.Exception.Message)}
+PS
 
-reg_broadcast() { # tell running programs the environment changed (setx does it)
-	[[ -z $GATE ]] || return 0
-	MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' setx CTB_ENV_REFRESH 1 >/dev/null 2>&1
-	reg_q delete 'HKCU\Environment' /v CTB_ENV_REFRESH /f >/dev/null 2>&1
-	return 0
+win_ps() { # its stdin lines
+	printf '%s\n' "$@" | MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command "$EV_PS" 2>/dev/null | tr -d '\r'
 }
 
-reg_set() { # name type value
-	run_shown reg_q add 'HKCU\Environment' /v "$1" /t "$2" /d "$3" /f || return 1
-	reg_broadcast
+ev_b64() { EB=$(printf '%s' "$1" | base64 | tr -d '\r\n'); } # text -> EB
+
+reg_state() { # "-" or TYPE|base64 -> RV_STATE RV_HAS RV_TYPE RV_VAL ; 1 = not a text value
+	RV_STATE=$1 RV_HAS=0 RV_TYPE="" RV_VAL=""
+	[[ $1 == - ]] && return 0
+	RV_HAS=1 RV_TYPE=${1%%|*}
+	[[ $RV_TYPE == REG_SZ || $RV_TYPE == REG_EXPAND_SZ ]] || return 1
+	RV_VAL=$(printf '%s' "${1#*|}" | base64 -d)
 }
 
-reg_path_write() { # new list (;-joined) : preview the user PATH change, then write it
-	local new=$1 e r
-	printf '  %sUser PATH (registry), new order:%s\n' "$DI" "$R"
-	r="$new;"
-	while [[ -n $r ]]; do
-		e=${r%%;*}
-		r=${r#*;}
-		[[ -n $e ]] && printf '    %s\n' "$e"
-	done
-	printf '\n  %sOnly new terminals and programs see it.%s\n' "$DI" "$R"
-	confirm_yes "  Write the user PATH? [y/N] " || {
-		printf '  cancelled — nothing written.\n'
-		return 1
-	}
-	reg_set Path "${U_TYPE:-REG_EXPAND_SZ}" "$new"
+reg_said() { # an answer that is not OK : say why
+	case $1 in
+	"NOW "*) printf '  %s✖ Another program changed it since it was shown: nothing was written. Try again.%s\n' "$RE" "$R" ;;
+	"ERR "*) printf '  %s✖ %s%s\n' "$RE" "$(printf '%s' "${1#ERR }" | base64 -d | tr '[:cntrl:]' ' ')" "$R" ;;
+	*) printf '  %s✖ PowerShell gave no answer: nothing was written.%s\n' "$RE" "$R" ;;
+	esac
 }
 
-user_index() { # unix dir -> UI (index in U_UNIX); 1 when not in the user PATH
-	local k
-	for ((k = 0; k < ${#U_UNIX[@]}; k++)); do
-		[[ ${U_UNIX[$k]} == "${1%/}" ]] && UI=$k && return 0
-	done
+reg_read() { # user|machine name -> RV_* as it is now ; 1 = could not be read (said)
+	local o
+	ev_b64 "$2"
+	o=$(win_ps get "$1" "$EB")
+	if [[ $o == "OK "* ]]; then
+		reg_state "${o#OK }" && return 0
+		printf '  %s✖ %s is of type %s, not text: it is left alone.%s\n' "$RE" "$2" "$RV_TYPE" "$R"
+	else reg_said "$o"; fi
 	return 1
 }
 
-user_join() { # U list with one index left out (-1 = none) -> UJ
-	local k skip=$1
-	UJ=""
-	for ((k = 0; k < ${#U_RAW[@]}; k++)); do
-		((k == skip)) && continue
-		UJ+="${U_RAW[$k]};"
+reg_commit() { # reg_write's locals
+	local o nb
+	ev_b64 "$name"
+	nb=$EB
+	EB=""
+	[[ $op == set ]] && ev_b64 "$val"
+	o=$(win_ps "$op" "$scope" "$nb" "$RV_STATE" "$type" "$EB")
+	[[ $o == "OK "* ]] && return 0
+	reg_said "$o"
+	return 1
+}
+
+reg_secret() { # name : 0 (said) when the value RV_* holds is a secret. Windows has no file mode that hides a copy
+	((RV_HAS)) && { ev_secret "$1" || ev_url_pass "$RV_VAL"; } || return 1
+	printf '  %sThe old value of %s is a secret: no backup of it is made.%s\n' "$YE" "$1" "$R"
+}
+
+reg_backup() { # scope name : RV_* -> a file in BACKUP_DIR (newest 10 kept) ; 1 = not written
+	local f k b="$BACKUP_DIR/win-$1.${2//[!A-Za-z0-9_-]/_}"
+	local -a all=()
+	[[ -z $GATE ]] && ((RV_HAS)) || return 0
+	reg_secret "$2" >/dev/null && return 0
+	mkdir -p "$BACKUP_DIR" || return 1
+	f="$b.$(date +%Y%m%d-%H%M%S)"
+	while [[ -e $f ]]; do f+=_; done
+	(umask 077 && printf '%s\n' "$1" "$2" "$RV_TYPE" "$RV_VAL" >"$f") || return 1
+	printf '  %sold value kept in %s%s\n' "$DI" "$f" "$R"
+	for k in "$b".[0-9]*; do [[ -f $k ]] && all+=("$k"); done
+	for ((k = 0; k < ${#all[@]} - 10; k++)); do rm -f -- "${all[k]}"; done
+	return 0
+}
+
+reg_write() { # set|del user|machine name type value : over the value reg_read just gave
+	local op=$1 scope=$2 name=$3 type=${4:-} val=${5:-}
+	# An environment variable holds at most 32,767 characters.
+	if ((${#val} > 32760)); then
+		printf '  %s✖ That value is too long for Windows (%s characters, at most 32760): nothing was written.%s\n' "$RE" "${#val}" "$R"
+		return 1
+	fi
+	reg_backup "$scope" "$name" || {
+		printf '  %s✖ The old value could not be backed up: nothing was written.%s\n' "$RE" "$R"
+		return 1
+	}
+	SHOWN_AS="set the $scope variable $name in the registry"
+	[[ $op == del ]] && SHOWN_AS="delete${SHOWN_AS#set}"
+	run_shown reg_commit
+}
+
+win_scope() { # -> WSC (user or machine) ; 1 = the machine's needs an elevated shell (said)
+	WSC=user
+	((SCOPE)) || return 0
+	WSC=machine
+	[[ -n $GATE ]] || nt_is_admin && return 0
+	toast "the system's variables need an elevated shell — run Git Bash as administrator" "$YE"
+	cli_done 1
+	return 1
+}
+
+win_split() { # a PATH value -> WL (its parts, byte for byte), WU (as shell paths)
+	local r="$1;" e
+	WL=() WU=()
+	[[ -n $1 ]] || return 0
+	while [[ -n $r ]]; do
+		e=${r%%;*}
+		r=${r#*;}
+		WL+=("$e")
+		ev_expand "$e"
+		EWU=""
+		[[ -n $EXP ]] && ev_w2u "$EXP"
+		WU+=("$EWU")
 	done
-	UJ=${UJ%;}
+}
+
+win_new() { # op folder [1 = the last of several] : RV_VAL -> NV, NM (the part that moved) ; 1 = it does not fit (said)
+	local i j k=-1 w seen=$'\n'
+	local -a drop=()
+	NV="" NM=""
+	win_split "$RV_VAL"
+	for ((i = 0; i < ${#WL[@]}; i++)); do
+		if [[ -n ${WU[i]} && ${WU[i]} == "${2%/}" ]]; then
+			((k < 0)) || [[ -n ${3:-} ]] && k=$i
+		fi
+	done
+	case $1 in
+	first | last)
+		if ((k >= 0)); then
+			printf '  %s is in it already.\n' "$2"
+			return 1
+		fi
+		w=$(cygpath -w -- "$2" 2>/dev/null) || w=$2
+		if [[ $w == *";"* ]]; then
+			printf '  %sA folder name with ";" cannot go into PATH.%s\n' "$YE" "$R"
+			return 1
+		fi
+		NM=$w
+		if [[ -z $RV_VAL ]]; then
+			NV=$w
+		elif [[ $1 == first ]]; then
+			NV="$w;$RV_VAL"
+		else NV="${RV_VAL%;};$w"; fi
+		return 0
+		;;
+	dedupe)
+		if [[ $WSC == user ]]; then # what the system's PATH has already comes first anyway
+			for ((i = 0; i < ${#S_DIR[@]}; i++)); do seen+="${S_DIR[i]%/}"$'\n'; done
+		fi
+		for ((i = 0; i < ${#WL[@]}; i++)); do
+			drop[i]=0
+			[[ -z ${WL[i]} || $seen == *$'\n'"${WU[i]}"$'\n'* ]] && drop[i]=1
+			seen+="${WU[i]}"$'\n'
+		done
+		;;
+	*)
+		if ((k < 0)); then
+			printf '  %s✖ %s is not in it any more: nothing was written. Press r.%s\n' "$RE" "$2" "$R"
+			return 1
+		fi
+		NM=${WL[k]}
+		if [[ $1 == remove ]]; then
+			case $WSC:${WU[k]} in machine:*/windows | machine:*/system32 | machine:*/[Ww]bem | machine:*/[Ww]indows[Pp]ower[Ss]hell/v1.0)
+				printf '  %s✖ Windows itself needs %s: refused.%s\n' "$RE" "$NM" "$R"
+				return 1
+				;;
+			esac
+			drop[k]=1
+		else
+			j=$k
+			while :; do # an empty part is not a place
+				if [[ $1 == up ]]; then j=$((j - 1)); else j=$((j + 1)); fi
+				((j < 0 || j >= ${#WL[@]})) && break
+				[[ -n ${WL[j]} ]] && break
+			done
+			if ((j < 0 || j >= ${#WL[@]})); then
+				printf '  it is already at that end.\n'
+				return 1
+			fi
+			WL[k]=${WL[j]}
+			WL[j]=$NM
+		fi
+		;;
+	esac
+	for ((i = 0; i < ${#WL[@]}; i++)); do
+		[[ ${drop[i]:-0} == 1 ]] || NV+="${WL[i]};"
+	done
+	NV=${NV%;}
+	# A ";" at the end was there before: only the asked change is made.
+	[[ $1 != dedupe && $RV_VAL == *";" && $NV != *";" ]] && NV+=";"
+	return 0
+}
+
+win_path_edit() { # op folder [1 = the last of several] : one change to the user's or the system's PATH, on the value it has now
+	local nc=0 rc e old g
+	reg_read "$WSC" Path || return 1
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nc=1
+	}
+	win_new "$@"
+	rc=$?
+	((nc)) && shopt -u nocasematch
+	((rc)) && return 1
+	if [[ $NV == "$RV_VAL" ]]; then
+		printf '  nothing to change.\n'
+		return 1
+	fi
+	printf '  %sPATH of the %s (registry), new order:%s\n\n' "$DI" "$WSC" "$R"
+	old=";$RV_VAL;"
+	win_split "$NV"
+	for e in ${WL[@]+"${WL[@]}"}; do
+		[[ -n $e ]] || continue
+		ctl_clean g "$e"
+		if [[ $old != *";$e;"* ]]; then
+			printf '    %s+ %s%s\n' "$GR" "$g" "$R"
+		elif [[ $e == "$NM" ]]; then
+			printf '    %s> %s%s\n' "$A" "$g" "$R"
+		else printf '      %s\n' "$g"; fi
+		old=${old/";$e;"/;}
+	done
+	win_split "$old" # what is left of the old value goes
+	for e in ${WL[@]+"${WL[@]}"}; do
+		[[ -n $e ]] || continue
+		ctl_clean g "$e"
+		printf '    %s- %s%s\n' "$RE" "$g" "$R"
+	done
+	((${#NV} > 2047 && ${#NV} > ${#RV_VAL})) &&
+		printf '\n  %sIt is %s characters long. Some programs stop at 2,047, setx cuts it at 1,024.%s\n' "$YE" "${#NV}" "$R"
+	printf '\n  %sOnly new terminals and programs see it.%s\n' "$DI" "$R"
+	confirm_yes "  Write the $WSC PATH? [y/N] " || {
+		printf '  cancelled — nothing written.\n'
+		return 1
+	}
+	reg_write set "$WSC" Path "${RV_TYPE:-REG_EXPAND_SZ}" "$NV"
+}
+
+win_needs() { # name : 0 (said) when Windows itself needs this variable of the system
+	local nc=0 rc=1
+	[[ $WSC == machine ]] || return 1
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nc=1
+	}
+	case $1 in ComSpec | windir | SystemRoot | PATHEXT | OS | DriverData | PSModulePath | TEMP | TMP | NUMBER_OF_PROCESSORS | PROCESSOR_*) rc=0 ;; esac
+	((nc)) && shopt -u nocasematch
+	((rc)) || printf '  %s✖ Windows itself needs %s: it is not changed here.%s\n' "$RE" "$1" "$R"
+	return $rc
 }
 
 # --- PATH actions -------------------------------------------------------------------
@@ -2610,6 +3570,7 @@ front_ok() { # dir -> 0 when it can be written into the block's PATH line
 
 front_form() { # dir -> FF, the dir as the block writes it ($HOME for the home folder)
 	FF=$1
+	((SCOPE)) && return 0 # a file of the system has no home folder
 	[[ -n ${HOME:-} && $FF == "$HOME"/* ]] && FF="\$HOME${FF#"$HOME"}"
 }
 
@@ -2639,9 +3600,20 @@ front_index() { # dir -> FI (index in FL, matching $HOME forms); 1 when absent
 	return 1
 }
 
+path_row() { # the selected row -> d (folder), src (where it is set), dup
+	dup=""
+	if ((SCOPE)); then
+		d=${S_DIR[$GI]} src=${S_SRC[$GI]}
+		[[ $src == "$SYS_BLK" ]] && src=block
+	else d=${P_DIR[$GI]} src=${P_SRC[$GI]} dup=${P_DUP[$GI]}; fi
+	return 0
+}
+
 path_remove() {
 	sel_gi || return
-	local i=$GI d=${P_DIR[$GI]} src=${P_SRC[$GI]}
+	local d src dup what="in new terminals"
+	path_row
+	((SCOPE)) && what="in new logins"
 	case $src in
 	block)
 		term_open "Remove from PATH — $d"
@@ -2654,7 +3626,7 @@ path_remove() {
 			FL=(${keep[@]+"${keep[@]}"})
 			front_join
 			block_apply && {
-				term_close "$d leaves PATH in new terminals" "$GR"
+				term_close "$d leaves PATH $what" "$GR"
 				return
 			}
 			term_close "nothing changed"
@@ -2663,20 +3635,24 @@ path_remove() {
 			term_close "not removed" "$YE"
 		fi
 		;;
-	"user registry")
-		user_index "$d" || {
-			toast "not found in the user PATH" "$YE"
+	"$SYS_ENV")
+		term_open "Remove from the system PATH — $d"
+		if etc_path_edit remove "$d"; then term_close "$d leaves PATH $what" "$GR"; else term_close "nothing changed"; fi
+		;;
+	"user registry" | "system registry")
+		if [[ $src == system* ]] && ((! SCOPE)); then
+			toast "$d is in the system's PATH — S shows it" "$YE"
 			return
-		}
-		term_open "Remove from the user PATH — $d"
-		user_join "$UI"
-		if reg_path_write "$UJ"; then term_close "removed from the user PATH" "$GR"; else term_close "nothing changed"; fi
+		fi
+		win_scope || return
+		term_open "Remove from the $WSC PATH — $d"
+		if win_path_edit remove "$d" "$dup"; then term_close "removed from the $WSC PATH" "$GR"; else term_close "nothing changed"; fi
 		;;
 	*)
-		if src_file "$src"; then
+		if ((! SCOPE)) && src_file "$src"; then
 			term_open "Remove from PATH — $d"
 			printf '  %s%s comes from %s. That line is commented out (nothing deleted).%s\n\n' "$DI" "$d" "$src" "$R"
-			if line_disable "$SFF" "$SFL"; then term_close "line disabled — new terminals drop $d" "$GR"; else term_close "nothing changed"; fi
+			if line_disable "$SFF" "$SFL" "path:$d"; then term_close "line disabled — new terminals drop $d" "$GR"; else term_close "nothing changed"; fi
 			return
 		fi
 		toast "$d comes from $src — it cannot be removed here" "$YE"
@@ -2693,24 +3669,18 @@ path_move() { # -1 up / +1 down
 		return
 	}
 	sel_gi || return
-	local d=${P_DIR[$GI]} src=${P_SRC[$GI]} k t end=last
-	(($1 < 0)) && end=first
-	if [[ $src == "user registry" ]]; then
-		user_index "$d" || return
-		k=$((UI + $1))
-		if ((k < 0 || k >= ${#U_RAW[@]})); then
-			toast "already the $end user PATH entry" "$YE"
-			return
-		fi
-		term_open "Move in the user PATH — $d"
-		t=${U_RAW[$UI]}
-		U_RAW[UI]=${U_RAW[$k]}
-		U_RAW[k]=$t
-		t=${U_UNIX[$UI]}
-		U_UNIX[UI]=${U_UNIX[$k]}
-		U_UNIX[k]=$t
-		user_join -1
-		if reg_path_write "$UJ"; then term_close "user PATH reordered" "$GR"; else term_close "nothing changed"; fi
+	local d src dup k t end=last op=down
+	(($1 < 0)) && end=first op=up
+	path_row
+	if [[ $src == "user registry" || ($src == "system registry" && $SCOPE == 1) ]]; then
+		win_scope || return
+		term_open "Move in the $WSC PATH — $d"
+		if win_path_edit "$op" "$d" "$dup"; then term_close "$WSC PATH reordered" "$GR"; else term_close "nothing changed"; fi
+		return
+	fi
+	if [[ $src == "$SYS_ENV" ]] && ((SCOPE)); then
+		term_open "Move in the system PATH — $d"
+		if etc_path_edit "$op" "$d"; then term_close "the order changes for new logins" "$GR"; else term_close "nothing changed"; fi
 		return
 	fi
 	block_load
@@ -2729,12 +3699,16 @@ path_move() { # -1 up / +1 down
 		if block_apply; then term_close "PATH order changed for new terminals" "$GR"; else term_close "nothing changed"; fi
 		return
 	fi
+	if ((SCOPE)); then
+		toast "$d is set in $src — e edits that file" "$YE"
+		return
+	fi
 	if (($1 > 0)); then
 		toast "$d comes from $src — only block and user-registry entries move down" "$YE"
 		return
 	fi
 	if ev_win && [[ $src == "system registry" ]]; then
-		toast "the system PATH needs an administrator — add it to the block instead (i)" "$YE"
+		toast "that is the system's PATH — S shows and changes it, or add the folder to the block (i)" "$YE"
 		return
 	fi
 	front_ok "$d" || {
@@ -2751,7 +3725,7 @@ path_move() { # -1 up / +1 down
 }
 
 path_add_live() { # form hook
-	[[ $where == "user registry" ]]
+	[[ $where == "user registry" || $where == "$SYS_ENV" || $where == "" ]]
 	form_off pos $?
 }
 
@@ -2779,11 +3753,32 @@ var_add_check() { # form check
 }
 
 path_add() {
-	local d where="" pos=last
-	term_open "Add a folder to PATH"
+	local d where="" pos=last src
+	if ((SCOPE)); then
+		case $H_OS in
+		windows) win_scope || return ;;
+		linux) ;;
+		*)
+			toast "the system's PATH is not written here — put a file into /etc/paths.d" "$YE"
+			return
+			;;
+		esac
+	fi
+	term_open "Add a folder to PATH$( ((SCOPE)) && printf ' of every user')"
 	form_new
 	form_add d folder text "" "an existing folder, ~/… works"
-	if ev_win; then
+	if ((SCOPE)); then
+		where=$SYS_BLK
+		if [[ $H_OS == windows ]]; then
+			where=""
+		else
+			for src in ${S_SRC[@]+"${S_SRC[@]}"}; do [[ $src == "$SYS_ENV" ]] && where="" && break; done
+			if [[ -z $where ]]; then
+				form_add where where pick "$SYS_ENV" "every login reads $SYS_ENV; the other file is read by login shells only" "$SYS_ENV|$SYS_BLK"
+			fi
+		fi
+		[[ $where == "$SYS_BLK" ]] || form_add pos position pick last "in the system's PATH" "last|first"
+	elif ev_win; then
 		form_add where where pick "this shell's block" "the block in $PF is for Git Bash; the registry is for all programs" "this shell's block|user registry"
 		form_add pos position pick last "in the user PATH" "last|first"
 	fi
@@ -2798,12 +3793,13 @@ path_add() {
 			return
 		}
 	fi
-	if [[ $where == "user registry" ]]; then
-		local w
-		w=$(cygpath -w -- "$d" 2>/dev/null || printf '%s' "$d")
-		user_join -1
-		if [[ $pos == first ]]; then UJ="$w${UJ:+;$UJ}"; else UJ="${UJ:+$UJ;}$w"; fi
-		if reg_path_write "$UJ"; then term_close "added to the user PATH" "$GR"; else term_close "nothing changed"; fi
+	if [[ $where == "user registry" || $where == "" && $H_OS == windows ]]; then
+		win_scope
+		if win_path_edit "$pos" "$d"; then term_close "added to the $WSC PATH" "$GR"; else term_close "nothing changed"; fi
+		return
+	fi
+	if [[ $where == "$SYS_ENV" ]]; then
+		if etc_path_edit "$pos" "$d"; then term_close "$d added for new logins" "$GR"; else term_close "nothing changed"; fi
 		return
 	fi
 	block_load
@@ -2830,26 +3826,29 @@ do_fix() { # x
 }
 
 path_dedupe() {
-	local a k j dup new=""
-	term_open "Dedupe PATH"
-	if ev_win && ((${#U_RAW[@]})); then
-		# User entries that repeat, or that the system PATH already has.
-		local -a keep=()
-		for ((k = 0; k < ${#U_UNIX[@]}; k++)); do
-			dup=0
-			for ((j = 0; j < k; j++)); do [[ ${U_UNIX[$j]} == "${U_UNIX[$k]}" ]] && dup=1; done
-			for ((j = 0; j < ${#P_DIR[@]}; j++)); do
-				[[ ${P_SRC[$j]} == "system registry" && ${P_DIR[$j]%/} == "${U_UNIX[$k]}" ]] && dup=1
-			done
-			((dup)) || new+="${U_RAW[$k]};"
-		done
-		new=${new%;}
-		user_join -1
-		if [[ $new != "$UJ" ]]; then
-			printf '  %sThe user PATH (registry) repeats entries.%s\n' "$DI" "$R"
-			reg_path_write "$new" && printf '\n'
-		fi
+	if ((SCOPE)) && [[ $H_OS == macos ]]; then
+		toast "the system's PATH is not written here — e edits its file" "$YE"
+		return
 	fi
+	if ((SCOPE)) && [[ $H_OS == linux ]]; then
+		term_open "Dedupe the system PATH"
+		if etc_path_edit dedupe ""; then term_close "PATH deduped for new logins" "$GR"; else term_close "nothing changed"; fi
+		return
+	fi
+	if ev_win; then
+		win_scope || return
+		term_open "Dedupe PATH"
+		printf '  %sThe %s PATH in the registry:%s\n' "$DI" "$WSC" "$R"
+		if win_path_edit dedupe ""; then
+			term_close "$WSC PATH deduped" "$GR"
+			return
+		fi
+		if ((SCOPE)); then
+			term_close "nothing changed"
+			return
+		fi
+		printf '\n'
+	else term_open "Dedupe PATH"; fi
 	block_load
 	if ((B_DEDUP)); then
 		printf '  %sThe block already dedupes PATH for every new shell.%s\n' "$DI" "$R"
@@ -2905,7 +3904,11 @@ doctor_fix() {
 	bashprofile)
 		term_open "~/.bash_profile → ~/.bashrc"
 		local bp="${HOME:-}/.bash_profile" tmp
-		tmp="${TMPDIR:-/tmp}/ctb-env-bp.$$"
+		ev_tmp || {
+			term_close "nothing changed"
+			return
+		}
+		tmp=$ETF
 		{
 			cat -- "$bp"
 			printf '\n%s\n%s\n%s\n' "$BLK_OPEN" '[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"' "$BLK_CLOSE"
@@ -2920,6 +3923,10 @@ doctor_fix() {
 do_goto() { # Enter on DOCTOR: the item the issue is about
 	sel_gi || return
 	local s=${X_SHEET[$GI]} key=${X_KEY[$GI]} k
+	SCOPE=0
+	for ((k = 0; s == 3 && k < ${#E_NAME[@]}; k++)); do
+		[[ "${E_NAME[$k]}|${E_SRC[$k]}" == "$key" ]] && SCOPE=${E_SYS[$k]:-0} && break
+	done
 	set_sheet "$s"
 	[[ -n $key ]] || return 0
 	for ((k = 0; k < COUNT; k++)); do
@@ -2964,71 +3971,179 @@ var_drop_block() { # name -> removed from the block state; 1 when absent
 	return $found
 }
 
+var_now() { # variable index -> VN, its value as it is now (the list shows "|" as "!")
+	local i=$1 k line
+	VN=${E_VAL[$1]}
+	case ${E_KIND[$i]} in
+	block)
+		block_load
+		for ((k = 0; k < ${#BV_NAME[@]}; k++)); do [[ ${BV_NAME[k]} == "${E_NAME[i]}" ]] && VN=${BV_VAL[k]}; done
+		;;
+	envfile)
+		wf_get "$SYS_ENV" || return 1
+		etc_env_get "${E_NAME[$i]}" <<<"$WF_OLD"
+		VN=$EG
+		;;
+	registry)
+		reg_read "$WSC" "${E_NAME[$i]}" || return 1
+		((RV_HAS)) && VN=$RV_VAL
+		;;
+	profile)
+		src_file "${E_SRC[$i]}:${E_LINE[$i]}" || return 0
+		k=0
+		while IFS= read -r line || [[ -n $line ]]; do
+			k=$((k + 1))
+			((k == SFL)) || continue
+			line_fits "$line" "var:${E_NAME[$i]}" && ev_trim "${line#*=}" && ev_unquote "$ET" && VN=$UQ
+			break
+		done <"$SFF"
+		;;
+	*) k=${E_NAME[$i]} && VN=${!k:-$VN} ;;
+	esac
+	return 0
+}
+
+ask_value() { # name value-now -> VA ; 1 = cancelled. A secret is neither shown nor echoed
+	VA=""
+	if ev_secret "$1" || ev_url_pass "$2"; then
+		ask_secret VA "  new value (hidden, empty cancels) "
+		[[ -n $VA ]] && return 0
+		printf '  cancelled.\n'
+		return 1
+	fi
+	ask VA "  value        " "$2"
+}
+
+sys_secret() { # name value : 0 = may go where every user reads it
+	((SCOPE)) || return 0
+	if ev_url_pass "$2"; then
+		printf '  %s✖ That value holds a password, and every user of this machine can read it there. Set it for one user (S).%s\n' "$RE" "$R"
+		return 1
+	fi
+	ev_secret "$1" || return 0
+	printf '  %s%s looks like a secret. Every user of this machine can read it there.%s\n' "$YE" "$1" "$R"
+	confirm_extra "  Write it anyway? [y/N] "
+}
+
+var_put() { # name value -> into the block, previewed and written ; the toast is $3
+	sys_secret "$1" "$2" || {
+		term_close "nothing changed"
+		return
+	}
+	block_load
+	var_put_block "$1" "$2"
+	printf '\n'
+	if block_apply; then term_close "$3" "$GR"; else term_close "nothing changed"; fi
+}
+
+var_put_win() { # name value : RV_* holds the value it replaces
+	sys_secret "$1" "$2" || {
+		term_close "nothing changed"
+		return
+	}
+	reg_secret "$1"
+	confirm_yes "  Write $1 to the $WSC environment? [y/N] " || {
+		term_close "nothing changed"
+		return
+	}
+	if reg_write set "$WSC" "$1" "${RV_TYPE:-REG_EXPAND_SZ}" "$2"; then term_close "$1 set for new programs" "$GR"; else term_close "could not set $1" "$RE"; fi
+}
+
 var_add() {
-	local n v where=""
-	term_open "Add a variable"
+	local n v where="" k
+	if ((SCOPE)); then
+		case $H_OS in
+		windows) win_scope || return ;;
+		linux) ;;
+		*)
+			toast "this system has no common file for variables of every user" "$YE"
+			return
+			;;
+		esac
+	fi
+	term_open "Add a variable$( ((SCOPE)) && printf ' for every user')"
 	form_new
 	form_add n name text
 	form_add v value text "" "\$ stays live in the block: \$HOME expands when the shell starts"
-	ev_win && form_add where where pick "user registry" "the registry is for all programs; the block in $PF is for Git Bash" "user registry|this shell's block"
+	if ((SCOPE)); then
+		where="system registry"
+		[[ $H_OS == windows ]] || form_add where where pick "$SYS_BLK" "$SYS_BLK: login shells · $SYS_ENV: every login, plain values only" "$SYS_BLK|$SYS_ENV"
+	elif ev_win; then
+		form_add where where pick "user registry" "the registry is for all programs; the block in $PF is for Git Bash" "user registry|this shell's block"
+	fi
 	form_run Add var_add_check || {
 		term_close "add cancelled"
 		return
 	}
-	if [[ $where == "user registry" ]]; then
-		if reg_set "$n" REG_EXPAND_SZ "$v"; then term_close "$n set for new programs" "$GR"; else term_close "could not set $n" "$RE"; fi
-		return
-	fi
-	block_load
-	var_put_block "$n" "$v"
-	printf '  %s$ stays live in the value ($HOME expands when the shell starts).%s\n\n' "$DI" "$R"
-	if block_apply; then term_close "$n set for new terminals" "$GR"; else term_close "nothing changed"; fi
+	case $where in
+	*registry)
+		win_scope
+		if win_needs "$n" || ! reg_read "$WSC" "$n"; then
+			term_close "nothing changed" "$YE"
+			return
+		fi
+		if ((RV_HAS)); then
+			ev_mask "$n" "$RV_VAL"
+			ctl_clean k "$EVM"
+			printf '  %sIt is set already and would be replaced:%s %s\n' "$YE" "$R" "$k"
+		fi
+		var_put_win "$n" "$v"
+		;;
+	"$SYS_ENV")
+		sys_secret "$n" "$v" || {
+			term_close "nothing changed"
+			return
+		}
+		EE_N=() EE_V=() EE_DEL=()
+		etc_env_add "$n" "$v"
+		if etc_env_apply; then term_close "$n set for new logins" "$GR"; else term_close "nothing changed"; fi
+		;;
+	*)
+		printf '  %s$ stays live in the value ($HOME expands when the shell starts).%s\n' "$DI" "$R"
+		var_put "$n" "$v" "$n set for new terminals"
+		;;
+	esac
 }
 
 var_edit() { # e on VARS
 	sel_gi || return
-	local i=$GI n=${E_NAME[$GI]} v a
+	local i=$GI n=${E_NAME[$GI]} a
+	[[ ${E_KIND[$i]} != registry ]] || win_scope || return
+	term_open "Edit — $n"
+	if [[ ${E_KIND[$i]} == registry ]] && win_needs "$n" || ! var_now "$i"; then
+		term_close "nothing changed" "$YE"
+		return
+	fi
 	case ${E_KIND[$i]} in
-	block)
-		term_open "Edit — $n"
-		ask v "  value        " "${E_VAL[$i]}"
-		block_load
-		var_put_block "$n" "$v"
-		printf '\n'
-		if block_apply; then term_close "$n changed for new terminals" "$GR"; else term_close "nothing changed"; fi
-		;;
-	registry)
-		term_open "Edit — $n (user registry)"
-		ask v "  value        " "${E_VAL[$i]}"
-		printf '\n'
-		if reg_set "$n" "${E_TYPE[$i]:-REG_EXPAND_SZ}" "$v"; then term_close "$n changed for new programs" "$GR"; else term_close "could not set $n" "$RE"; fi
-		;;
 	profile)
-		term_open "Edit — $n"
-		printf '  %s%s is set in %s:%s (your own line).%s\n' "$DI" "$n" "${E_SRC[$i]}" "${E_LINE[$i]}" "$R"
+		printf '  %s%s is set in %s:%s (not by this tool).%s\n' "$DI" "$n" "${E_SRC[$i]}" "${E_LINE[$i]}" "$R"
 		printf '  %s(o)verride it in the toolbox block (later, so it wins), or (E)dit the file.%s\n' "$DI" "$R"
 		ask a "  choice       " o
 		if [[ $a == [eE]* ]]; then
 			src_file "${E_SRC[$i]}:${E_LINE[$i]}" || return
-			edit_file "$SFF"
-			term_close "${SFF##*/} edited"
+			if [[ $SFF == /etc/* ]]; then sys_edit "$SFF"; else edit_file "$SFF"; fi
+			term_close "${SFF##*/} closed"
 			return
 		fi
-		ask v "  value        " "${E_VAL[$i]}"
-		block_load
-		var_put_block "$n" "$v"
-		printf '\n'
-		if block_apply; then term_close "$n overridden for new terminals" "$GR"; else term_close "nothing changed"; fi
 		;;
-	*)
-		term_open "Set — $n"
-		printf '  %s%s is inherited from the environment; set it in the block.%s\n' "$DI" "$n" "$R"
-		ask v "  value        " "${E_VAL[$i]}"
-		block_load
-		var_put_block "$n" "$v"
-		printf '\n'
-		if block_apply; then term_close "$n set for new terminals" "$GR"; else term_close "nothing changed"; fi
+	inherited) printf '  %s%s is inherited from the environment; set it in the block.%s\n' "$DI" "$n" "$R" ;;
+	esac
+	ask_value "$n" "$VN" || {
+		term_close "nothing changed"
+		return
+	}
+	case ${E_KIND[$i]} in
+	registry) var_put_win "$n" "$VA" ;;
+	envfile)
+		sys_secret "$n" "$VA" || {
+			term_close "nothing changed"
+			return
+		}
+		EE_N=() EE_V=() EE_DEL=()
+		etc_env_add "$n" "$VA"
+		if etc_env_apply; then term_close "$n changed for new logins" "$GR"; else term_close "nothing changed"; fi
 		;;
+	*) var_put "$n" "$VA" "$n changed for new terminals" ;;
 	esac
 }
 
@@ -3046,27 +4161,733 @@ var_remove() {
 		}
 		if block_apply; then term_close "$n removed for new terminals" "$GR"; else term_close "nothing changed"; fi
 		;;
+	envfile)
+		term_open "Remove — $n"
+		EE_N=() EE_V=() EE_DEL=()
+		etc_env_add "$n" "" 1
+		if etc_env_apply; then term_close "$n removed for new logins" "$GR"; else term_close "nothing changed"; fi
+		;;
 	registry)
-		term_open "Remove — $n (user registry)"
-		confirm_yes "  Delete $n from the user environment? [y/N] " || {
+		win_scope || return
+		term_open "Remove — $n ($WSC registry)"
+		if win_needs "$n" || ! reg_read "$WSC" "$n"; then
+			term_close "nothing changed" "$YE"
+			return
+		fi
+		if ((! RV_HAS)); then
+			printf '  it is gone already.\n'
+			term_close "nothing changed"
+			return
+		fi
+		reg_secret "$n"
+		confirm_yes "  Delete $n from the $WSC environment? [y/N] " || {
 			term_close "remove cancelled"
 			return
 		}
-		if run_shown reg_q delete 'HKCU\Environment' /v "$n" /f; then
-			reg_broadcast
-			term_close "$n removed for new programs" "$GR"
-		else
-			term_close "could not remove $n" "$RE"
-		fi
+		if reg_write del "$WSC" "$n"; then term_close "$n removed for new programs" "$GR"; else term_close "could not remove $n" "$RE"; fi
 		;;
 	profile)
 		src_file "${E_SRC[$i]}:${E_LINE[$i]}" || return
 		term_open "Remove — $n"
 		printf '  %sThat line in %s is commented out (nothing deleted).%s\n\n' "$DI" "${E_SRC[$i]}" "$R"
-		if line_disable "$SFF" "$SFL"; then term_close "$n disabled for new terminals" "$GR"; else term_close "nothing changed"; fi
+		if line_disable "$SFF" "$SFL" "var:$n"; then term_close "$n disabled for new terminals" "$GR"; else term_close "nothing changed"; fi
 		;;
 	*) toast "$n is inherited from the environment — nothing to remove here" "$YE" ;;
 	esac
+}
+
+do_scope() { # S
+	((SHEET == 2 || SHEET == 3)) || {
+		not_here S "S switches PATH and variables between yours and the system's"
+		return
+	}
+	SCOPE=$((! SCOPE))
+	SEL=0 OFF=0
+	build_list
+	if ((SCOPE)); then toast "what every user of this machine gets"; else toast "your own"; fi
+}
+
+# --- Proxy settings (P) -------------------------------------------------------------
+px_name() { # name : 0 when it is one of the proxy variables
+	case $1 in http_proxy | https_proxy | no_proxy | all_proxy | HTTP_PROXY | HTTPS_PROXY | NO_PROXY | ALL_PROXY) return 0 ;; esac
+	return 1
+}
+
+px_now() { # lower-case name -> VN, its value in this scope ("" = not set)
+	local i nc=0 hit=-1 want=$1
+	VN=""
+	shopt -q nocasematch || {
+		shopt -s nocasematch
+		nc=1
+	}
+	for ((i = 0; i < ${#E_NAME[@]}; i++)); do
+		[[ ${E_NAME[i]} == "$want" && ${E_SYS[i]:-0} == "$SCOPE" ]] || continue
+		((hit < 0)) || [[ ${E_KIND[i]} == block ]] && hit=$i
+	done
+	((nc)) && shopt -u nocasematch
+	((hit >= 0)) || return 0
+	WSC=user
+	((SCOPE)) && WSC=machine
+	var_now "$hit" >/dev/null || VN=${E_VAL[hit]}
+}
+
+px_split() { # address -> PX_U (user), PX_P (password), PX_H (the address without them)
+	local r=$1 sch="" w
+	PX_U="" PX_P=""
+	[[ $r == *://* ]] && sch=${r%%://*}:// r=${r#*://}
+	if [[ $r == *@* ]]; then
+		w=${r%@*} r=${r##*@}
+		PX_U=${w%%:*}
+		[[ $w == *:* ]] && PX_P=${w#*:}
+	fi
+	PX_H=$sch$r
+}
+
+px_enc() { # text -> PE, for the user and password part of an address
+	local LC_ALL=C s=$1 c n
+	PE=""
+	while [[ -n $s ]]; do
+		c=${s:0:1} s=${s:1}
+		case $c in
+		[A-Za-z0-9._~-]) PE+=$c ;;
+		*)
+			printf -v n '%d' "'$c"
+			printf -v c '%%%02X' "$((n & 255))"
+			PE+=$c
+			;;
+		esac
+	done
+}
+
+px_url() { # var : the address in it, with http:// when it has no scheme
+	local u=${!1}
+	[[ -n $u ]] || return 0
+	[[ $u == *://* ]] || u="http://$u"
+	if [[ $u == *@* ]]; then
+		form_bad "$1" "user and password have their own fields"
+		return 1
+	fi
+	[[ $u =~ ^(http|https|socks4|socks4a|socks5|socks5h)://[][A-Za-z0-9.:_-]+/?$ ]] || {
+		form_bad "$1" "not a proxy address, like http://proxy.example.com:3128"
+		return 1
+	}
+	printf -v "$1" '%s' "$u"
+}
+
+px_check() { # form check
+	px_url http || return 1
+	px_url https || return 1
+	[[ $no =~ ^[][A-Za-z0-9.:_*/,-]*$ ]] || {
+		form_bad no "names separated by commas, without spaces"
+		return 1
+	}
+	if [[ -n $pass && -z $user ]]; then
+		form_bad user "a password needs a user"
+		return 1
+	fi
+	[[ -n $user ]] || return 0
+	if [[ -n $pass$op && $where == "the whole system" ]]; then
+		form_bad where "every user could read the password there: keep it for one user"
+		return 1
+	fi
+	return 0
+}
+
+do_proxy() { # P
+	need_loaded || return
+	local http https no user pass="" where="" op ou i t a ns verb
+	local -a names vals
+	px_now no_proxy
+	no=$VN
+	px_now https_proxy
+	px_split "$VN"
+	https=$PX_H
+	px_now http_proxy
+	px_split "$VN"
+	http=$PX_H user=$PX_U op=$PX_P ou=$PX_U
+	[[ $https == "$http" ]] && https=""
+	term_open "Proxy settings"
+	form_new
+	form_add http "http proxy" text "$http" "http://proxy.example.com:3128 — empty takes the setting out"
+	form_add https "https proxy" text "$https" "empty = the same address"
+	form_add user user text "$user" "only when the proxy asks for one"
+	a="kept in readable form: every program you start must read it"
+	[[ -n $op ]] && a="one is stored; empty keeps it"
+	form_add pass password secret "" "$a"
+	form_add no "no proxy for" text "${no:-localhost,127.0.0.1}" "names and addresses reached directly, separated by commas"
+	a="only me"
+	ev_win && a="only me|this shell's block"
+	((SCOPE)) && where="the whole system"
+	form_add where where pick "${where:-only me}" "" "$a|the whole system"
+	FORM_NOTES=("" "Set now:")
+	for ((i = 0; i < ${#E_NAME[@]}; i++)); do
+		px_name "${E_NAME[i]}" || continue
+		ev_mask "${E_NAME[i]}" "${E_VAL[i]}"
+		form_note "${E_NAME[i]}=$EVM  (${E_SRC[i]})"
+		ev_url_pass "${E_VAL[i]}" && form_note "  ! holds a password in readable form"
+	done
+	((${#FORM_NOTES[@]} > 2)) || FORM_NOTES+=("nothing")
+	form_run Set px_check || {
+		term_close "nothing changed"
+		return
+	}
+	[[ -n $https ]] || https=$http
+	if [[ -n $user ]]; then
+		[[ $user == "$ou" ]] || { px_enc "$user" && user=$PE; }
+		if [[ -n $pass ]]; then px_enc "$pass" && pass=$PE; elif [[ $user == "$ou" ]]; then pass=$op; fi
+		t="$user${pass:+:$pass}@"
+		[[ -n $http ]] && http="${http%%://*}://$t${http#*://}"
+		[[ -n $https ]] && https="${https%%://*}://$t${https#*://}"
+	fi
+	[[ -n $http$https ]] || no=""
+	# Some programs read the small names, some the capitals; Windows makes no difference.
+	names=(http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY)
+	vals=("$http" "$https" "$no" "$http" "$https" "$no")
+	SCOPE=0
+	[[ $where == "the whole system" ]] && SCOPE=1
+	ns=0
+	if ev_win && [[ $where != "this shell's block" ]]; then
+		ns=3
+	elif ev_win; then
+		names=("${names[@]:0:3}")
+	fi
+	[[ -n $pass && -n $http$https ]] && printf '  %sThe password will stand there in readable form, and every program you start gets it.%s\n\n' "$YE" "$R"
+	if ((ns)); then
+		win_scope || {
+			term_close "nothing changed" "$YE"
+			return
+		}
+		for ((i = ns; i < 6; i++)); do
+			ev_url_mask "${vals[i]}"
+			printf '  %-12s %s\n' "${names[i]}" "${EUM:-(taken out)}"
+		done
+		[[ -n $op ]] && printf '  %sThe old values hold a password: no backup of them is made.%s\n' "$YE" "$R"
+		confirm_yes "  Write them to the $WSC environment? [y/N] " || {
+			term_close "nothing changed"
+			return
+		}
+		for ((i = ns; i < 6; i++)); do
+			reg_read "$WSC" "${names[i]}" || break
+			verb=set
+			[[ -n ${vals[i]} ]] || verb=del
+			if [[ $verb == del ]] && ((! RV_HAS)) || [[ $verb == set && $RV_VAL == "${vals[i]}" ]]; then continue; fi
+			reg_write "$verb" "$WSC" "${names[i]}" "${RV_TYPE:-REG_SZ}" "${vals[i]}" || break
+		done
+		if ((i == 6)); then term_close "proxy settings written for new programs" "$GR"; else term_close "not everything was written" "$RE"; fi
+		return
+	fi
+	if ((SCOPE)) && [[ $H_OS != linux ]]; then
+		term_close "this system has no common file for variables of every user" "$YE"
+		return
+	fi
+	if ((SCOPE)) && [[ -e $SYS_ENV ]]; then
+		EE_N=() EE_V=() EE_DEL=()
+		for ((i = 0; i < ${#names[@]}; i++)); do
+			if [[ -n ${vals[i]} ]]; then etc_env_add "${names[i]}" "${vals[i]}"; else etc_env_add "${names[i]}" "" 1; fi
+		done
+		if etc_env_apply; then term_close "proxy settings written for new logins" "$GR"; else term_close "nothing changed"; fi
+		return
+	fi
+	block_load
+	for ((i = 0; i < ${#names[@]}; i++)); do
+		if [[ -n ${vals[i]} ]]; then var_put_block "${names[i]}" "${vals[i]}"; else var_drop_block "${names[i]}"; fi
+	done
+	if block_apply; then term_close "proxy settings written for new terminals" "$GR"; else term_close "nothing changed"; fi
+}
+
+# --- Backups (U) --------------------------------------------------------------------
+do_restore() { # U
+	need_loaded || return
+	local f b n list="" pick tgt tmp i
+	local -a L4=()
+	ev_profile
+	for f in "$BACKUP_DIR"/* "$BACKUP_DIR"/.[!.]*; do
+		b=${f##*/}
+		[[ -f $f && $b != *.own ]] || continue
+		case $b in
+		"${PF##*/}".[0-9]* | environment.[0-9]* | *.sh.[0-9]* | win-*) list="$b${list:+|$list}" ;;
+		esac
+	done
+	if [[ -z $list ]]; then
+		toast "no backups yet: one is made before every change" "$YE"
+		return
+	fi
+	term_open "Restore a backup"
+	form_new
+	form_add pick backup pick "" "the file name ends with the day and time it was made" "$list"
+	form_run Show || {
+		term_close "nothing changed"
+		return
+	}
+	f="$BACKUP_DIR/$pick"
+	if [[ -z $pick || ! -f $f ]]; then
+		term_close "that backup is gone" "$YE"
+		return
+	fi
+	case $pick in
+	win-*)
+		n=0
+		while IFS= read -r b || [[ -n $b ]]; do
+			L4[n]=$b
+			n=$((n + 1))
+		done <"$f"
+		if ((n != 4)) || [[ ${L4[0]} != user && ${L4[0]} != machine || ${L4[2]} != REG_* ]]; then
+			printf '  %sthat file is no backup of this tool.%s\n' "$YE" "$R"
+			term_close "nothing changed" "$YE"
+			return
+		fi
+		SCOPE=0
+		[[ ${L4[0]} == machine ]] && SCOPE=1
+		win_scope && reg_read "$WSC" "${L4[1]}" || {
+			term_close "nothing changed" "$YE"
+			return
+		}
+		for i in now:"$RV_VAL" back:"${L4[3]}"; do
+			ev_mask "${L4[1]}" "${i#*:}"
+			ctl_clean b "$EVM"
+			printf '  %s%-5s%s %s\n' "$DI" "${i%%:*}" "$R" "$b"
+		done
+		if confirm_yes "  Put the old value of ${L4[1]} back? [y/N] " && reg_write set "$WSC" "${L4[1]}" "${L4[2]}" "${L4[3]}"; then
+			term_close "${L4[1]} has its old value for new programs" "$GR"
+		else term_close "nothing changed"; fi
+		return
+		;;
+	"${PF##*/}".[0-9]*) tgt=$PF ;;
+	environment.*) tgt=$SYS_ENV ;;
+	*) tgt=/etc/profile.d/${pick%.sh.*}.sh ;;
+	esac
+	wf_open "$f" || {
+		term_close "nothing changed" "$RE"
+		return
+	}
+	tmp=$TMPF
+	if write_preview "$tgt" "$tmp"; then term_close "${tgt##*/} is as it was" "$GR"; else term_close "nothing changed"; fi
+	rm -f -- "$tmp"
+}
+
+# --- Global packages ----------------------------------------------------------------
+ev_gem() { # [as_root] args... : a question of gem would stay unseen; without input it answers no
+	if [[ $1 == as_root ]]; then as_root gem "${@:2}" </dev/null; else gem "$@" </dev/null; fi
+}
+
+gp_cmd() { # index update|remove -> MC ; 1 with MCW (why not)
+	local i=$1 n=${G_NAME[$1]} d=${G_DIR[$1]} root=""
+	MC=() MCW=""
+	case ${G_MGR[$i]}:$2 in
+	npm:remove)
+		MC=(npm uninstall -g "$n")
+		case $n in npm | corepack) MCW="$n belongs to Node.js itself" ;; esac
+		;;
+	npm:update) MC=(npm install -g "$n@latest") ;;
+	pipx:update) MC=(pipx upgrade "$n") ;;
+	pipx:remove) MC=(pipx uninstall "$n") ;;
+	cargo:update)
+		MC=(cargo install "$n")
+		[[ -z ${G_SRC[$i]} ]] || MCW="$n was installed from ${G_SRC[$i]}, not from crates.io"
+		;;
+	cargo:remove) MC=(cargo uninstall "$n") ;;
+	go:update)
+		MC=(go install "$n@latest")
+		[[ ${G_VER[$i]} != devel ]] || MCW="$n was built here, from no released version"
+		;;
+	go:remove) MC=(rm -- "$d") ;;
+	gem:update) MC=(ev_gem update "$n") ;;
+	gem:remove) MC=(ev_gem uninstall "$n" --all --executables) ;;
+	esac
+	case ${G_MGR[$i]} in
+	npm) root=$d/node_modules ;;
+	gem) root=$d ;;
+	esac
+	if [[ -n $root && -n $SUDO && ! -w $root ]]; then
+		if [[ ${MC[0]} == ev_gem ]]; then MC=(ev_gem as_root "${MC[@]:1}"); else MC=(as_root "${MC[@]}"); fi
+	fi
+	[[ -z $MCW ]]
+}
+
+gp_act() { # update|remove
+	sel_gi || return
+	local i=$GI n=${G_NAME[$GI]} q=Uninstall done=uninstalled asr=""
+	[[ $1 == update ]] && q=Update done=updated
+	term_open "$q — $n"
+	gp_cmd "$i" "$1" || {
+		printf '  %s%s%s\n' "$YE" "$MCW" "$R"
+		cli_done 1
+		term_close "nothing changed" "$YE"
+		return
+	}
+	[[ "${MC[0]} ${MC[1]}" == *as_root* ]] && asr=", as root"
+	if [[ $1 == update ]]; then
+		printf '  %s %s → %s\n' "$n" "${G_VER[$i]}" "${G_NEW[$i]:-the newest version}"
+		printf '  %sInstalling can run code of that package on this machine%s.%s\n' "$DI" "$asr" "$R"
+	elif [[ ${G_MGR[$i]} == gem ]]; then
+		printf '  %sAll its versions and programs go. A gem that others need is kept by gem itself.%s\n' "$DI" "$R"
+	fi
+	cmd_label "${MC[@]}"
+	printf '  %s\n\n' "$SHOWN"
+	if ! confirm_yes "  $q $n (${G_MGR[$i]})? [y/N] "; then
+		printf '  cancelled.\n'
+		term_close "nothing changed"
+		return
+	fi
+	if run_shown "${MC[@]}"; then
+		term_close "$n: $done" "$GR"
+	else
+		term_close "${G_MGR[$i]} failed (exit $RC)" "$RE"
+	fi
+}
+
+out_job() { # R : what is newer, from each manager's registry -> N| lines, F|manager|why
+	local m i o e d
+	prog_total 5
+	cd / || return 1
+	e=$(mktemp "${TMPDIR:-/tmp}/ctb-env.XXXXXX") || return 1
+	export LC_ALL=C.UTF-8 npm_config_update_notifier=false GOFLAGS=-mod=mod GOTOOLCHAIN=local
+	for m in npm pipx cargo go gem; do
+		case " ${G_MGR[*]} " in *" $m "*) ;; *)
+			prog_step
+			continue
+			;;
+		esac
+		d=0
+		case $m in
+		npm) # exit 1 also means "something is outdated"
+			o=$(ut_tmo 60 npm outdated -g --parseable </dev/null 2>"$e")
+			gp_new_npm <<<"$o"
+			[[ -z $o && -s $e ]] && d=1
+			;;
+		gem)
+			o=$(ut_tmo 60 gem outdated </dev/null 2>"$e") || d=1
+			gp_new_gem <<<"$o"
+			;;
+		*)
+			if [[ $m == pipx ]] && ! command -v curl >/dev/null 2>&1; then
+				printf 'F|pipx|curl is needed to ask pypi.org\n'
+				prog_step
+				continue
+			fi
+			for ((i = 0; i < ${#G_NAME[@]}; i++)); do
+				[[ ${G_MGR[i]} == "$m" ]] || continue
+				case $m in
+				pipx) o=$(curl -fsS --max-time 15 "https://pypi.org/pypi/${G_NAME[i]}/json" 2>"$e") && gp_new_pypi "${G_NAME[i]}" <<<"$o" ;;
+				cargo) [[ -n ${G_SRC[i]} ]] || { o=$(ut_tmo 30 cargo search --limit 1 "${G_NAME[i]}" </dev/null 2>"$e") && gp_new_cargo "${G_NAME[i]}" <<<"$o"; } ;;
+				go) [[ ${G_VER[i]} == devel || -z ${G_SRC[i]} ]] || { o=$(ut_tmo 30 go list -m -f '{{.Version}}' "${G_SRC[i]}@latest" </dev/null 2>"$e") && printf 'N|go|%s|%s\n' "${G_NAME[i]}" "$o"; } ;;
+				esac || d=1
+			done
+			;;
+		esac
+		if ((d)); then
+			o=""
+			IFS= read -r o <"$e"
+			printf 'F|%s|%s\n' "$m" "${o:-no answer}"
+		fi
+		prog_step
+	done
+	rm -f -- "$e"
+	return 0
+}
+
+do_outdated() { # R
+	need_loaded || return
+	((SHEET == 5)) || {
+		not_here R "R asks for newer versions on the PACKAGES sheet"
+		return
+	}
+	if ((${#G_NAME[@]} == 0)); then
+		toast "no global packages to ask for" "$YE"
+		return
+	fi
+	bg_busy && return
+	BUSY_MSG="asking the registries…"
+	prog_begin
+	JOB=outdated
+	bg_start out_job || {
+		JOB=""
+		prog_end
+		toast "cannot start a background job" "$RE"
+	}
+}
+
+out_apply() { # exit code ; BG_OUT of out_job
+	local t m n v bad="" k=0 i
+	if (($1)); then
+		toast "the registries could not be asked" "$RE"
+		return
+	fi
+	NW_KEY=() NW_VER=()
+	while IFS='|' read -r t m n v; do
+		case $t in
+		N)
+			NW_KEY+=("$m|$n")
+			NW_VER+=("$v")
+			;;
+		F) bad+="${bad:+, }$m ($n)" ;;
+		esac
+	done <"$BG_OUT"
+	now_text NW_AT
+	gp_merge
+	for ((i = 0; i < ${#G_NEW[@]}; i++)); do [[ -n ${G_NEW[i]} ]] && k=$((k + 1)); done
+	build_list
+	if [[ -n $bad ]]; then toast "$k newer — no answer from $bad" "$YE"; else toast "$k of ${#G_NAME[@]} packages have a newer version" "$GR"; fi
+}
+
+# --- Comparing machines (m) ---------------------------------------------------------
+# A profile holds names and versions, one per line: kind|name|version. Kinds:
+# runtime (what runs), version (what a manager holds), package (global packages).
+# Never a variable or its value.
+snap_print() { # the scan as a profile's lines
+	local i
+	for ((i = 0; i < ${#C_ID[@]}; i++)); do
+		[[ ${R_STATE[$i]} == missing ]] || printf 'runtime|%s|%s\n' "${C_ID[$i]}" "${R_VER[$i]:-?}"
+	done
+	for ((i = 0; i < ${#V_VER[@]}; i++)); do printf 'version|%s %s (%s)|installed\n' "${V_RT[$i]}" "${V_VER[$i]}" "${V_MGR[$i]}"; done
+	for ((i = 0; i < ${#G_NAME[@]}; i++)); do printf 'package|%s %s|%s\n' "${G_MGR[$i]}" "${G_NAME[$i]}" "${G_VER[$i]}"; done
+	return 0
+}
+
+snap_json() { # another machine's --list --json on stdin -> a profile's lines
+	LC_ALL=C awk "$UT_ROWS_AWK"'
+		ut_row($0) == 1 {
+			if (UTB == "runtimes" && J["state"] != "missing") print "runtime|" J["id"] "|" (J["runtime_version"] == "" ? "?" : J["runtime_version"])
+			if (UTB == "versions") print "version|" J["runtime"] " " J["installed"] " (" J["manager"] ")|installed"
+			if (UTB == "packages") print "package|" J["manager"] " " J["name"] "|" J["package_version"]
+		}'
+}
+
+snap_diff() { # profile-file its-name : what differs, as text ; 1 = something does, 2 = not a profile
+	{
+		snap_print
+		printf -- '--\n'
+		cat -- "$1"
+	} | LC_ALL=C awk -F'|' -v there="$2" '
+		$0 == "--" { two = 1; next }
+		/^#/ || NF != 3 || $1 !~ /^(runtime|version|package)$/ { next }
+		{ gsub(/[[:cntrl:]]/, "?"); k = $1 "|" $2 }
+		!two { if (!(k in a)) { a[k] = $3; oa[++na] = k } ; next }
+		{ if (!(k in b)) { b[k] = $3; ob[++nb] = k } }
+		function name(k) { return substr(k, index(k, "|") + 1) }
+		function kind(k) { return substr(k, 1, index(k, "|") - 1) }
+		function head(t) { if (!shown[t]++) printf "\n  %s\n", t }
+		END {
+			if (!nb) exit 2
+			for (i = 1; i <= na; i++) if (oa[i] in b) {
+				if (a[oa[i]] == b[oa[i]]) same++
+				else { head("DIFFERENT"); printf "  %-8s %-34s here %-16s there %s\n", kind(oa[i]), name(oa[i]), a[oa[i]], b[oa[i]]; d++ }
+			}
+			for (i = 1; i <= na; i++) if (!(oa[i] in b)) { head("ONLY HERE"); printf "  %-8s %-34s %s\n", kind(oa[i]), name(oa[i]), a[oa[i]]; d++ }
+			for (i = 1; i <= nb; i++) if (!(ob[i] in a)) { head("ONLY IN " there); printf "  %-8s %-34s %s\n", kind(ob[i]), name(ob[i]), b[ob[i]]; d++ }
+			printf "\n  %d the same, %d different\n", same, d
+			exit d > 0
+		}'
+}
+
+snap_name_ok() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$ ]]; }
+
+snap_save() { # name
+	local f="$PROFILE_DIR/$1.conf" d
+	if [[ -e $f ]]; then
+		confirm_yes "  Replace the saved profile $1? [y/N] " || {
+			printf '  cancelled.\n'
+			return 1
+		}
+	fi
+	gate "save the profile $1" || return 1
+	now_text d
+	if mkdir -p "$PROFILE_DIR" && {
+		printf '# toolbox env profile: names and versions, kind|name|version\n# %s, saved %s\n' "$H_OS" "$d"
+		snap_print
+	} >"$f.tmp" && mv -f -- "$f.tmp" "$f"; then
+		act_log 0 "save the env profile $1"
+		cli_done 0
+		printf '  %s✔ saved in %s%s\n' "$GR" "$f" "$R"
+		return 0
+	fi
+	printf '  %s✖ %s could not be written%s\n' "$RE" "$f" "$R"
+	cli_done 1
+	return 1
+}
+
+snap_compare() { # PROFILE or @HOST -> SD (0 the same, 1 different, 2 could not compare)
+	local f rc=0 host="" tmp
+	SD=2
+	if [[ $1 == @* ]]; then
+		host=${1#@}
+		if [[ ! $host =~ ^[A-Za-z0-9_][A-Za-z0-9_.@:-]*$ ]]; then
+			printf '  %s"%s" is not a host name.%s\n' "$YE" "$host" "$R"
+			return 1
+		fi
+		ev_tmp || return 1
+		tmp=$ETF
+		printf '  %s$ toolbox @%s env --list --json%s\n' "$DI" "$host" "$R"
+		"$BASH" "$SCRIPT_DIR/../../cli.sh" --read-only "@$host" env --list --json >"$tmp"
+		rc=$?
+		if ((rc)); then
+			printf '  %s✖ %s did not answer (code %s)%s\n' "$RE" "$host" "$rc" "$R"
+			rm -f -- "$tmp"
+			return 1
+		fi
+		f=$(snap_json <"$tmp")
+		printf '%s\n' "$f" >"$tmp"
+		f=$tmp
+	else
+		f="$PROFILE_DIR/$1.conf"
+		if ! snap_name_ok "$1" || [[ ! -r $f ]]; then
+			printf '  %sno saved profile named "%s"%s\n' "$YE" "$1" "$R"
+			return 1
+		fi
+	fi
+	printf '  this machine and %s\n' "$1"
+	if ((ACT_ON)) && bg_dir; then
+		snap_diff "$f" "$1" >"$BG_DIR/cmp"
+		SD=$?
+		page cat -- "$BG_DIR/cmp"
+	else
+		snap_diff "$f" "$1"
+		SD=$?
+	fi
+	[[ -n $host ]] && rm -f -- "$tmp"
+	if ((SD == 2)); then
+		printf '  %sthere is nothing in it to compare with%s\n' "$YE" "$R"
+		return 1
+	fi
+	return 0
+}
+
+cmp_live() { # form hook
+	[[ $what == "with a saved profile" ]]
+	form_off prof $?
+	[[ $what == "save this machine as a profile" ]]
+	form_off name $?
+	[[ $what == "with another machine" ]]
+	form_off host $?
+}
+
+cmp_check() { # form check
+	case $what in
+	save*)
+		snap_name_ok "$name" && return 0
+		form_bad name "letters, digits, dot, dash and underscore"
+		return 1
+		;;
+	*machine)
+		[[ -n $host ]] && return 0
+		form_bad host "which machine?"
+		return 1
+		;;
+	esac
+}
+
+do_compare() { # m
+	need_loaded || return
+	local what prof="" name="" host="" f list="" opts="save this machine as a profile|with another machine"
+	for f in "$PROFILE_DIR"/*.conf; do
+		[[ -f $f ]] || continue
+		f=${f##*/}
+		list+="${list:+|}${f%.conf}"
+	done
+	[[ -n $list ]] && opts="with a saved profile|$opts"
+	term_open "Compare runtimes and packages"
+	form_new
+	form_add what compare pick "" "names and versions only, never the value of a variable" "$opts"
+	form_add prof profile pick "" "a file in tools/env/profiles" "${list:-none}"
+	form_add name name text "${HOSTNAME%%.*}"
+	form_add host host text "" "a name from your ssh config or user@address; the toolbox copies itself there and only reads"
+	form_run Go cmp_check cmp_live || {
+		term_close "nothing compared"
+		return
+	}
+	case $what in
+	save*) if snap_save "$name"; then term_close "profile $name saved" "$GR"; else term_close "nothing saved"; fi ;;
+	*)
+		[[ $what == *machine ]] && prof="@${host#@}"
+		if ! snap_compare "$prof"; then
+			term_close "could not compare" "$YE"
+		elif ((SD)); then
+			term_close "this machine and $prof differ"
+		else term_close "the same runtimes and packages" "$GR"; fi
+		;;
+	esac
+}
+
+# --- Actions without the screen (tool.conf verbs=) -----------------------------------
+cli_verb() {
+	local i gi=-1
+	if [[ $1 == save ]] && ! snap_name_ok "$2"; then
+		cli_bad "a profile name has letters, digits, dot, dash and underscore"
+		return
+	fi
+	if [[ $1 == compare && $2 != @* && ! -r $PROFILE_DIR/$2.conf ]]; then
+		cli_bad "no saved profile named \"$2\""
+		return
+	fi
+	scan_apply <<EOT
+$(scan_job)
+EOT
+	LOADED=1
+	case $1 in
+	save) snap_save "$2" ;;
+	compare)
+		snap_compare "$2"
+		cli_done "$SD"
+		;;
+	update | remove)
+		for ((i = 0; i < ${#G_NAME[@]}; i++)); do [[ ${G_MGR[i]} == "$2" && ${G_NAME[i]} == "$3" ]] && gi=$i && break; done
+		SHEET=5
+		build_list
+		if ((gi < 0)) || ! cli_sel "$gi"; then
+			cli_bad "$2 has no global package \"$3\" here (see --list)"
+			return
+		fi
+		gp_act "$1"
+		;;
+	esac
+}
+
+tool_check() { # --check [NAME...] : lib/check.sh holds the contract
+	local i k n t path="" npin=0
+	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
+		printf 'env: --check needs lib/check.sh from the toolbox\n' >&2
+		return 3
+	fi
+	ck_begin env "$@" || return "$CK_RC"
+	scan_apply <<EOT
+$(scan_job)
+EOT
+	for ((i = 0; i < ${#C_ID[@]}; i++)); do
+		n=${C_ID[$i]} t="${C_NAME[$i]} ${R_VER[$i]}"
+		case ${R_STATE[$i]}:${R_EOL[$i]:-} in
+		missing:* | alias:* | stub:*) ;;
+		broken:*) ck_add warn "$n" "${R_NOTE[$i]}" ;;
+		*:ended*)
+			if ev_distro "${R_PATH[$i]}"; then
+				ck_add ok "$n" "$t: upstream support ended ${R_EOL[$i]#*|}; it is the system's own package"
+			else
+				((EV_EOL_OLD)) && t+=" (dates of $EV_EOL_AT)"
+				ck_add warn "$n" "$t: support ended ${R_EOL[$i]#*|}"
+			fi
+			;;
+		*) ck_add ok "$n" "$t" ;;
+		esac
+	done
+	for ((i = 0; i < ${#P_DIR[@]}; i++)); do
+		case ${P_OK[$i]} in
+		0) [[ ${P_SRC[$i]} == "Git Bash" ]] || path+="${path:+, }${P_DIR[$i]} does not exist" ;; # Git Bash adds its own unasked
+		2) path+="${path:+, }an empty entry (the current folder is searched)" ;;
+		esac
+	done
+	if [[ -n $path ]]; then ck_add warn path "$path"; else ck_add ok path "${#P_DIR[@]} entries"; fi
+	for ((i = 0; i < ${#X_FIX[@]}; i++)); do
+		[[ ${X_FIX[$i]} == pin:* ]] && ck_add warn pin "${X_TEXT[$i]}" && npin=1
+	done
+	((npin)) || ck_add ok pin "every version the project wants is here (${#Q_RT[@]})"
+	k=0
+	for ((i = 0; i < ${#E_NAME[@]}; i++)); do
+		if [[ ${E_ISSUE[$i]} == *password* ]]; then
+			ck_add warn proxy "${E_NAME[$i]} holds a password in readable form (${E_SRC[$i]})"
+			k=1
+		elif [[ -n ${E_ISSUE[$i]} ]]; then ck_add warn "${E_NAME[$i]}" "${E_ISSUE[$i]} (${E_SRC[$i]})"; fi
+	done
+	((k)) || ck_add ok proxy "no password in a proxy address"
+	ck_end
 }
 
 do_edit() { # e
@@ -3075,9 +4896,15 @@ do_edit() { # e
 	3) var_edit ;;
 	2)
 		sel_gi || return
-		if src_file "${P_SRC[$GI]}"; then
+		if ((SCOPE)); then
+			if [[ ${S_SRC[$GI]} == /* ]]; then
+				term_open "Edit — ${S_SRC[$GI]}"
+				sys_edit "${S_SRC[$GI]}"
+				term_close "${S_SRC[$GI]##*/} closed"
+			else toast "that is in the registry — K, J, d and i change it" "$YE"; fi
+		elif src_file "${P_SRC[$GI]}"; then
 			term_open "Edit — ${SFF##*/}"
-			edit_file "$SFF"
+			if [[ $SFF == /etc/* ]]; then sys_edit "$SFF"; else edit_file "$SFF"; fi
 			term_close "${SFF##*/} edited"
 		elif [[ ${P_SRC[$GI]} == block ]]; then
 			do_profile
@@ -3090,6 +4917,16 @@ do_edit() { # e
 }
 
 do_profile() { # E
+	if ((SCOPE && (SHEET == 2 || SHEET == 3))); then
+		if [[ $H_OS != linux ]]; then
+			toast "there is no file for it on this system" "$YE"
+			return
+		fi
+		term_open "Edit — $SYS_ENV"
+		sys_edit "$SYS_ENV"
+		term_close "${SYS_ENV##*/} closed"
+		return
+	fi
 	ev_profile
 	term_open "Edit — $PF"
 	printf '  %sThe toolbox block is rewritten by this tool; edit around it.%s\n' "$DI" "$R"
@@ -3156,7 +4993,11 @@ do_pin() { # p
 		return
 	}
 	f="$d/$PNF"
-	tmp="${TMPDIR:-/tmp}/ctb-env-pin.$$"
+	ev_tmp || {
+		term_close "nothing changed"
+		return
+	}
+	tmp=$ETF
 	case $PNK in
 	plain) printf '%s\n' "$v" >"$tmp" ;;
 	toml) printf '[toolchain]\nchannel = "%s"\n' "$v" >"$tmp" ;;
@@ -3219,6 +5060,7 @@ activate() { # Enter / o / second click
 	2) do_view ;;
 	3) do_edit ;;
 	4) do_goto ;;
+	5) gp_act update ;;
 	esac
 }
 
@@ -3239,6 +5081,11 @@ handle_ev() {
 	KEY:K) path_move -1 ;;
 	KEY:J) path_move 1 ;;
 	KEY:x) do_fix ;;
+	KEY:S) do_scope ;;
+	KEY:U) do_restore ;;
+	KEY:P) do_proxy ;;
+	KEY:R) do_outdated ;;
+	KEY:m) do_compare ;;
 	KEY:r)
 		toast "" ""
 		[[ $JOB == scan ]] || start_scan "refreshed"
@@ -3258,16 +5105,20 @@ print_json() { # --list --json : the plain tables as JSON, nothing cut
 $(scan_job)
 EOF
 	js_open env
-	js_val system "$H_OS" shell "$H_SHELL" profile "$H_PROFILE" package_manager "$H_PM" project "$EV_PROJ"
+	js_val system "$H_OS" shell "$H_SHELL" profile "$H_PROFILE" package_manager "$H_PM" project "$EV_PROJ" \
+		support_dates_from "$EV_EOL_AT"
 	js_table runtimes
 	for ((i = 0; i < ${#C_ID[@]}; i++)); do
+		st=""
+		[[ -n ${R_EOL[$i]} ]] && st=0
+		[[ ${R_EOL[$i]} == ended* ]] && st=1
 		js_row id "${C_ID[$i]}" name "${C_NAME[$i]}" state "${R_STATE[$i]}" runtime_version "${R_VER[$i]}" \
-			owner "${R_OWNER[$i]}" path "${R_PATH[$i]}"
+			owner "${R_OWNER[$i]}" path "${R_PATH[$i]}" support_ends "${R_EOL[$i]#*|}" support_ended? "$st"
 	done
 	js_table versions
 	for ((i = 0; i < ${#V_VER[@]}; i++)); do
 		js_row runtime "${V_RT[$i]}" installed "${V_VER[$i]}" manager "${V_MGR[$i]}" default? "$((V_DEF[i] ? 1 : 0))" \
-			current? "$((V_CUR[i] ? 1 : 0))"
+			current? "$((V_CUR[i] ? 1 : 0))" support_ends "${V_EOL[$i]#*|}"
 	done
 	js_table path
 	for ((i = 0; i < ${#P_DIR[@]}; i++)); do
@@ -3279,7 +5130,17 @@ EOF
 	js_table variables # secrets masked, as everywhere in this tool
 	for ((i = 0; i < ${#E_NAME[@]}; i++)); do
 		ev_mask "${E_NAME[$i]}" "${E_VAL[$i]}"
-		js_row name "${E_NAME[$i]}" kind "${E_KIND[$i]}" source "${E_SRC[$i]}" value "$EVM"
+		js_row name "${E_NAME[$i]}" kind "${E_KIND[$i]}" source "${E_SRC[$i]}" value "$EVM" whole_system? "${E_SYS[$i]:-0}"
+	done
+	js_table system_path
+	for ((i = 0; i < ${#S_DIR[@]}; i++)); do
+		st=ok
+		case ${S_OK[$i]} in 0) st=missing ;; 2) st=empty ;; esac
+		js_row position# "$((i + 1))" folder "${S_DIR[$i]}" state "$st" source "${S_SRC[$i]}"
+	done
+	js_table packages
+	for ((i = 0; i < ${#G_NAME[@]}; i++)); do
+		js_row manager "${G_MGR[$i]}" name "${G_NAME[$i]}" package_version "${G_VER[$i]}" source "${G_SRC[$i]}"
 	done
 	js_table doctor
 	for ((i = 0; i < ${#X_SEV[@]}; i++)); do
@@ -3302,7 +5163,7 @@ EOF
 	k=0
 	for ((i = 0; i < ${#C_ID[@]}; i++)); do [[ ${R_STATE[$i]} == missing ]] || k=$((k + 1)); done
 	printf '\n  RUNTIMES (%s of %s installed)\n' "$k" "${#C_ID[@]}"
-	printf '  %-18s %-16s %-10s %s\n' NAME VERSION OWNER PATH
+	printf '  %-18s %-16s %-10s %-16s %s\n' NAME VERSION OWNER SUPPORT PATH
 	for ((i = 0; i < ${#C_ID[@]}; i++)); do
 		[[ ${R_STATE[$i]} == missing ]] && continue
 		ev_cell c1 "${C_NAME[$i]}" 18
@@ -3311,20 +5172,23 @@ EOF
 		ev_cell c2 "$v" 16
 		ev_cell c3 "${R_OWNER[$i]:--}" 10
 		ev_tilde "${R_PATH[$i]}"
-		printf '  %s %s %s %s\n' "$c1" "$c2" "$c3" "${ETL:--}"
+		ev_eol_word "${R_EOL[$i]:-}"
+		printf '  %s %s %s %-16s %s\n' "$c1" "$c2" "$c3" "${EW:--}" "${ETL:--}"
 	done
+	((EV_EOL_OLD)) && printf '  support dates are from %s, over a year old: update the toolbox\n' "$EV_EOL_AT"
 	v=""
 	for ((i = 0; i < ${#C_ID[@]}; i++)); do [[ ${R_STATE[$i]} == missing ]] && v+="${C_ID[$i]} "; done
 	[[ -n $v ]] && printf '  not found: %s\n' "$v"
 
 	printf '\n  VERSIONS (%s, managers: %s)\n' "${#V_VER[@]}" "${M_ID[*]:-none}"
-	printf '  %-8s %-24s %-12s %s\n' RUNTIME VERSION MANAGER STATE
+	printf '  %-8s %-24s %-12s %-10s %s\n' RUNTIME VERSION MANAGER STATE SUPPORT
 	for ((i = 0; i < ${#V_VER[@]}; i++)); do
 		v=installed
 		((V_DEF[i])) && v=default
 		((V_CUR[i])) && v=current
 		ev_cell c1 "${V_VER[$i]}" 24
-		printf '  %-8s %s %-12s %s\n' "${V_RT[$i]}" "$c1" "${V_MGR[$i]}" "$v"
+		ev_eol_word "${V_EOL[$i]:-}"
+		printf '  %-8s %s %-12s %-10s %s\n' "${V_RT[$i]}" "$c1" "${V_MGR[$i]}" "$v" "$EW"
 	done
 	for ((i = 0; i < ${#Q_RT[@]}; i++)); do
 		printf '  pinned: %s %s (%s)\n' "${Q_RT[$i]}" "${Q_VAL[$i]}" "${Q_FILE[$i]}"
@@ -3342,6 +5206,15 @@ EOF
 		printf '  %-3s %s %-6s %s %s\n' "$((i + 1))" "$c1" "${P_NBIN[$i]}" "$c2" "$ETL"
 	done
 
+	if ((${#S_DIR[@]})); then
+		printf '\n  PATH FOR EVERY USER (%s entries)\n' "${#S_DIR[@]}"
+		for ((i = 0; i < ${#S_DIR[@]}; i++)); do
+			v=ok
+			case ${S_OK[$i]} in 0) v=missing ;; 2) v=empty ;; esac
+			printf '  %-3s %-10s %-24s %s\n' "$((i + 1))" "$v" "${S_SRC[$i]}" "${S_DIR[$i]}"
+		done
+	fi
+
 	printf '\n  VARIABLES (%s)\n' "${#E_NAME[@]}"
 	printf '  %-24s %-10s %-22s %s\n' NAME KIND SOURCE VALUE
 	for ((i = 0; i < ${#E_NAME[@]}; i++)); do
@@ -3351,6 +5224,12 @@ EOF
 		ev_cell c2 "$v" 22
 		ev_mask "${E_NAME[$i]}" "${E_VAL[$i]}"
 		printf '  %s %-10s %s %s\n' "$c1" "${E_KIND[$i]}" "$c2" "$EVM"
+	done
+
+	printf '\n  GLOBAL PACKAGES (%s)\n' "${#G_NAME[@]}"
+	for ((i = 0; i < ${#G_NAME[@]}; i++)); do
+		ev_cell c1 "${G_NAME[$i]}" 40
+		printf '  %-6s %s %s%s\n' "${G_MGR[$i]}" "$c1" "${G_VER[$i]}" "${G_SRC[$i]:+  (${G_SRC[$i]})}"
 	done
 
 	printf '\n  DOCTOR (%s)\n' "${#X_SEV[@]}"
@@ -3373,6 +5252,7 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	[[ -z ${_TUI_LIB_LOADED:-} ]] || cli_help
 }
 
 load_catalog
@@ -3417,9 +5297,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		usage
 		exit 0
 		;;
-	--check) # never fall through to the list: its exit 0 would read as "ok"
-		printf 'env: nothing to check here (no --check)\n' >&2
-		exit 3
+	--check)
+		shift
+		tool_check "$@"
+		exit $?
 		;;
 	-l | --list | --json)
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
@@ -3427,6 +5308,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		;;
 	"") ;;
 	*)
+		if [[ -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli env "$@"
+			exit $?
+		fi
 		printf 'env: unknown argument "%s" (see --help)\n' "$1" >&2
 		exit 2
 		;;

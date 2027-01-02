@@ -372,6 +372,17 @@ pk_reboot() { # flag-file packages-file needs-restarting-rc kernel modules-dir a
 		fi
 	fi
 	case $3 in 124 | 137 | 143) PK_RB="" PK_RBT="needs-restarting gave no answer in time" PK_RBF=1 && return ;; esac
-	(($6)) && PK_RB=0 PK_RBT="no /var/run/reboot-required"
+	(($6)) || return 0
+	PK_RB=0 PK_RBT="no /var/run/reboot-required"
+	# Plain Debian writes no marker: look for a newer kernel of the same flavour (-amd64, -cloud-amd64 …).
+	if [[ $4 =~ ^[0-9][0-9.]*([-+][0-9][0-9.]*)?(.*)$ ]]; then
+		l=${BASH_REMATCH[2]}
+		d=$(for d in "$5"/*/kernel; do
+			d=${d%/kernel} && d=${d##*/}
+			[[ $d =~ ^[0-9][0-9.]*([-+][0-9][0-9.]*)?(.*)$ && ${BASH_REMATCH[2]} == "$l" ]] && printf '%s\n' "$d"
+		done | sort -V 2>/dev/null | tail -n 1)
+		[[ -z $d || $d == "$4" ]] || [[ $(printf '%s\n%s\n' "$d" "$4" | sort -V | tail -n 1) == "$4" ]] ||
+			PK_RB=1 PK_RBT="kernel $d is installed, $4 still runs"
+	fi
 	return 0
 }

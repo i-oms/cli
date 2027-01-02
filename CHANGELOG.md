@@ -7,6 +7,434 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`ssh` on many hosts:** `Space` and `a` mark hosts. `X` runs one command on all of them at once
+  and shows exit codes and output per host (`ssh run HOSTS COMMAND`).
+- **`ssh` facts** (`F`, `ssh facts HOSTS`): system, kernel, uptime, load, memory and disk of a host,
+  kept with the time they were asked.
+- **`ssh` tags** (`t`, `ssh tag HOSTS TAGS`): kept as a `# tags:` comment above the host in your
+  config; `/` finds `tag:web`. The tags of the `fleet` tool are shown too.
+- **`ssh` file copies** (`f`, `ssh send`, `ssh fetch`): files and folders to or from a host with
+  progress. Replacing something asks for its name.
+- **`ssh` key age and replacement:** `R` on a key makes a new one, adds it to every host that uses
+  the old one, and removes the old one only where a login with just the new key worked.
+- **`ssh` certificates:** `S` signs a user or host key with a CA key. Certificates are listed with
+  their names and validity.
+- **`ssh` tunnels that start by themselves** (`A` on a tunnel, `ssh boot-on` / `boot-off`): a systemd
+  user service, a launchd agent or a scheduled task, shown before it is installed.
+- **`ssh` audit** (`V`) and **`ssh --check`:** host key checking turned off, agent forwarding to every
+  host, keys used by many hosts, certificates that end soon or ended, changed host keys.
+- **`ssh --list --json`:** new `tags`, `fleet_tags`, `age_days`, `starts_itself`, `certificates`,
+  `facts` and `findings`.
+- **`services` limits** (`m`): memory, CPU, tasks and open files of a systemd service, with what it
+  uses now beside each field. They are kept in a file of their own; empty fields remove it.
+- **`services` restart history** (`H`): when and why a service stopped or restarted: exit code,
+  signal, out of memory, watchdog, or because somebody asked. On Windows from the event log.
+- **`services` environment** (`V`): what the running process got, the unit and its environment files,
+  secrets hidden. Says when the process still has an old value, and edits a file with a copy kept.
+- **`services` hardening** (`X`): the exposure score and largest findings of a systemd service, and
+  settings that a normal service does not notice. They are taken back when it does not stay up.
+- **`services` log by time** (`f`): one system start, since a time, or from a priority up.
+- **`services` must run** (`W`): marked services show as `down`, and `--check` is critical, when they
+  do not run or are gone.
+- **`services` sockets:** sheet 5 lists systemd socket and path units and what they start.
+- **`services` on Windows:** `F` shows and changes what happens after a failure.
+- **`services` on macOS:** Homebrew formulas with a service are listed and started through `brew services`.
+- `services --list --json` has `sockets` and `must_run`.
+- **cron: a real run history.** `H` records every run of a crontab job: start, end and exit code. The list shows the last run, its result and how long it took; the detail pane adds a strip of the last runs. The command itself does not change, and `H` takes the record off again without a trace in the line.
+- **cron: guards on the same key.** One run at a time, a time limit (the job is ended, exit code 124), its output kept in a file with a size cap, and a ping address called after each successful run. The address is masked everywhere and never appears in the process list.
+- **cron: missed runs.** A recorded job that did not start when it was due is marked, and `--check` reports it. A run that took longer than the time between two runs is marked too.
+- **cron: another user's crontab** with `S`, root first, with the same backups and checks as your own.
+- **cron: setting lines as rows.** `MAILTO`, `CRON_TZ`, `PATH`, `SHELL` and others can be edited and removed, `V` adds one. Next runs follow `CRON_TZ` where the installed cron does.
+- **cron: busy hours** with `W`: jobs per weekday and hour, and the minutes several jobs share.
+- **cron: `at` and anacron jobs** on the timers sheet: view, remove, and add a new `at` job.
+- **cron: a crontab job becomes a systemd timer** with `m`. The old line is paused only once the timer is on and due at the same time. New timers can also catch up, wait a random delay and start a unit on failure.
+- **logs**: a saved search can count only what is new since the last check, also when the log was rotated, compressed or emptied in between. It can alert a `toolbox notify` channel, with a quiet time, and `A` schedules it. `--check` takes several names, `--quiet`, `--json` and `--notify CHANNEL`.
+- **logs**: lines and errors per minute of the last hour for every source, with a sudden jump named as a spike, and a chart over 1 hour to 30 days (`m`).
+- **logs**: searches can show lines before and after each match.
+- **logs**: new sheet **access** for the logs of nginx, Apache, Caddy and Traefik: requests per hour, status codes, busiest and slowest paths, addresses and programs.
+- **logs**: the kernel log is a source, and hardware errors (disk, memory, network link) have their own group on **errors**.
+- **logs**: JSON logs can be searched by field (`status>=500 level=error`), with only the fields you want to see.
+- **logs**: `e` on **space** makes or changes the logrotate rule of a file, the journal's limits and docker's log defaults. Files that nothing rotates are marked.
+- **logs**: several marked sources of any kind can be followed in one view, in time order.
+- **logs**: new sheet **shipping** shows where rsyslog, syslog-ng, promtail, alloy, vector, fluent-bit or filebeat send the logs, whether they run and their last error.
+- **logs**: `B` bookmarks a time range with a note; `Enter` shows all its sources in time order, `D` packs them into one archive.
+- **`users` review** (sheet 7): accounts without a password, a second root, sudo rules that give
+  more than they say, one SSH key on several accounts, accounts that never logged in or not for 90
+  days, passwords that never expire, and every administrator. `v` shows it as one report.
+- **`users` sessions** (sheet 6): who is logged in, on which terminal, from where and idle for how
+  long. `K` ends a session, `m` writes a message to it. The session the toolbox runs in is never
+  ended, also behind ssh, sudo, su, tmux and screen.
+- **`users` lockouts:** failed logins and how long an account is still locked out; `c` lets it try
+  again.
+- **`users` sudo rules** for single commands can get a name (`Cmnd_Alias`), and a command that gives
+  a shell anyway (editors, pagers, interpreters, wildcards) is named before the rule is installed
+  and in the list. `H` shows who ran what with sudo and who was refused.
+- **`users` offboarding** (`X`, Linux): lock, end sessions, archive and verify the home folder,
+  remove crontab and keys, list files elsewhere. Every step asks.
+- **`users` accounts from a file** (`I`, `users import FILE`, Linux): `name|groups|public key` per
+  line, checked and shown first.
+- **`users`** shows the size and newest change of home folders (`M`), the password policy (`V`),
+  whether a second factor is set up, and the name and country of an address (`w` on logins).
+- **`users` from a script:** `end-session`, `clear-fails` and `import`. `--list --json` has the new
+  tables `sessions` and `review`.
+- **`users --check`** warns about administrators nobody uses, a second root and locked-out accounts.
+- **`proc` crashes** (sheet 6): which processes the kernel killed for lack of memory, with size, group
+  and the limit that was hit, and the core dumps on this machine. `d` deletes dumps, `c` the old
+  ones. A process whose name was killed before says so in its details.
+- **`proc` open files, I/O and swap:** new columns and sort orders on Linux, with a warning from 80 %
+  of the limit of open files. Windows shows I/O and open handles.
+- **`proc` watch rules** (sheet 7): "must run", "under N % CPU" or "under N MB", if you like only after
+  some minutes. `proc --check` reports them, and `t` checks them on a schedule and sends a
+  notification.
+- **`proc --check`** also warns about processes near their limit of open files, recent memory kills and
+  high pressure.
+- **`proc` zombies:** `K` names the parent that did not collect the process and offers to remind it
+  or to end it.
+- **`proc` groups** (sheet 5): memory, limit, peak, CPU and kills per control group (v1 and v2).
+- **`proc` pressure:** how long programs waited for CPU, memory and I/O, on the system sheet (Linux).
+- **`proc` tuning:** `C` picks the processors a process may use (Linux, Windows), `I` its I/O
+  priority (Linux), `H` lists its threads.
+- **`proc` trace** (`D`, Linux): which system calls a process makes, or where each thread stands,
+  through strace or gdb. It asks first, shows no arguments and saves nothing.
+- **`proc --list --json`:** new `oom_kills`, `core_dumps`, `cgroups`, `rules` and `pressure_*`, and
+  swap, I/O and open files per process.
+- **`net` tells you when a check goes down or comes back:** `S` (or `net schedule 5 ops`) runs the
+  watched checks every 1 to 60 minutes, also while the tool is closed, and tells a notify channel
+  once per change. `--check --notify` does the same: it no longer repeats what is still down.
+- **`net` mute:** `m` on a check, or `net mute CHECK 2h`, silences one check or all until a time.
+  It keeps running and keeps its history.
+- **`net` response times:** 50th, 95th and 99th percentile of every check, and 100 runs of history
+  instead of 30.
+- **`net` live rates:** `t` shows what every interface receives and sends per second, with a graph;
+  `O` opens metrics for the longer view.
+- **`net` bridges, bonds, VLANs and tunnels** are a tree with the state of each member. `--check`
+  warns when a bond has lost a member (Linux).
+- **`net` LAN sheet:** the devices this machine talked to, with the maker of the network card, and
+  saved devices that `Enter` or `net wake NAME` wakes up.
+- **`net` packet capture** (`C`, `net capture`): tcpdump on an interface with a filter and limits on
+  time, packets and size, into a file only you can read.
+- **`net` path MTU** (`M`): the largest packet that reaches a host, and a warning when larger ones
+  vanish silently.
+- **`net` port scan** (`x`): which TCP ports of one of your own hosts accept a connection.
+- **`net` throughput** (`B`): an iperf3 test, an iperf3 server here for a set time, or the speed and
+  timings of a download.
+- **`net --list --json`:** new `neighbours`, `saved_devices`, `part_of`, `link`, `p50_ms`, `p95_ms`
+  and `muted_until`.
+- **`net` hides passwords and tokens in watched addresses:** `user:pass@`, every query value and the
+  value of `header=` show as `***` in the sheets, `--list`, `--json`, `--check`, the raw view,
+  `state.conf` and messages. They were printed whole, and every user of the machine could read them
+  in the `curl` command line; `curl` now gets them on its input. `watch.conf` is written so that only
+  you can read it. A check no longer reads `~/.curlrc`.
+- **`net --check NAME`** also takes a check's label, and says "paused" (unknown, exit 3) for a paused
+  check instead of ok. `--list --json` has the `label` of every check.
+- **`net`:** changing an option in an open window no longer undoes a `net schedule` made meanwhile.
+- **`fleet` and `@tag:NAME` read the tags of `~/.ssh/config`,** the `# tags: web prod` comments the
+  `ssh` tool keeps. A machine known only from there joins when its tag is asked for, never a plain
+  `fleet --check` or `@tag:all`; `hosts.conf` wins where it lists the same machine, and `fleet` shows
+  where a tag comes from. `fleet --list --json` lists these machines as `ssh_config_hosts`.
+- **`users` password policy** (`V`, Linux): after the view you can change the minimum password
+  length, the maximum age for new accounts, and after how many wrong tries an account is locked and
+  for how long. The difference is shown first, weaker or risky values get a warning, and an older
+  copy can be put back. PAM files are never changed; the page says when PAM does not use a setting.
+- **`users` password policy** shows which file each of these values comes from, drop-in files and
+  PAM lines included.
+- **`env` support dates:** runtimes and versions show when their support ends, amber once it has.
+  The list of dates says so when it is over a year old.
+- **`env` global packages** (sheet 6): what npm, pipx, cargo, go and gem installed. `R` asks the
+  registries for newer versions, `Enter` updates, `d` uninstalls (`env update`, `env remove`).
+- **`env` for the whole system** (`S`): PATH and variables of every user, in `/etc/environment`,
+  `/etc/profile.d` or the Windows system registry. On Linux a change that breaks the login is taken
+  back at once.
+- **`env` compare** (`m`, `env save`, `env compare`): runtimes and packages against a saved profile
+  or another machine, names and versions only.
+- **`env` proxy settings** (`P`): see, set and remove `http_proxy`, `https_proxy` and `no_proxy`. A
+  password in a proxy address is hidden and warned about.
+- **`env` backups** (`U`) can be put back, and `env --check` reports runtimes out of support, broken
+  PATH entries, missing pins and proxy passwords.
+- **`disk` deleted files that are still open** (HELD): space that comes back only when a program restarts,
+  with its size and owner; `O` opens that service or process. `disk --check` warns above 1 GB.
+- **`disk` growth:** EXPLORE shows how much a folder grew since it was first measured, VOLUMES in how many
+  days a volume is full (from the `metrics` recorder).
+- **`disk` filter for large files** (`f`): older than N days, by last change or last read, by ending.
+- **`disk` entries** (`I`): the folders with the most files, for a volume that runs out of inodes.
+- **`disk` cleanup rules** (RULES, `disk clean RULE`): remove files by folder, pattern and age, with a
+  list first, limits per run, a log, and a schedule once you confirmed the rule.
+- **`disk` files:** change the owner (`W`), make a link (`i`), SHA-256 to the clipboard (`H`), compare two
+  folders (`D`).
+- **`disk` volumes:** `O` opens `storage`; your quota shows where quotas are on.
+- **`disk --list --json`:** new `deleted`, `rules`, `inodes_percent` and `full_in_days`.
+- **`vpn` peers on and off** (`t` on a peer, `vpn peer-on` / `peer-off NAME`): switches one peer off
+  without deleting it. Its keys and address stay in the config.
+- **`vpn` end dates** (`X`, `vpn expire NAME DATE`): a peer for a guest works until a day. `A` sets up
+  an hourly check that switches expired peers off. It never switches off the last peer of a tunnel or
+  one that carries an SSH session, and `--check` is critical until such a peer is dealt with.
+- **`vpn` QR code:** after `i` the new client config can be shown as a QR code for a phone. The tool
+  asks first, and clears the screen and scrollback afterwards (needs `qrencode`).
+- **`vpn` traffic and silence:** bytes per peer over 7 days with a graph of 14, the age of each key,
+  and a warning for a keepalive peer without a handshake for `VPN_STALE` minutes.
+- **`vpn` new tunnel** (`N`): a WireGuard server step by step: a free address range, a port, internet
+  access for its peers, and the port through the firewall tool. Over SSH the start undoes itself
+  unless you keep it.
+- **`vpn` endpoint lookup** (`R`, `vpn lookup`): looks the host name of a peer up again when its
+  address has changed.
+- **`vpn` Tailscale:** shows what `serve` and `funnel` publish (funnel in coral, it is public), routes
+  that wait for approval, when keys expire, and whether Tailscale SSH is on.
+- **`vpn` leak test** (`T`, `vpn leak-test`): whether traffic, IPv6 or DNS goes around the tunnel. It
+  asks an outside service for your public address only after you agree.
+- **`vpn` OpenVPN and strongSwan:** servers, clients and sessions are listed. `d` revokes an OpenVPN
+  client through easy-rsa, after its name is typed.
+- **`vpn --list --json`:** peers have `off`, `ends`, `key_since`, `bytes_7_days` and `routes`; new
+  table `served`.
+- **`ports` baseline:** `B` (or `ports baseline`) saves what listens now. A new sheet, `--list` and
+  `--check` then show what is new, reachable more widely, owned by another program or gone. `Enter`
+  accepts one change.
+- **`ports` tells you:** `N` (or `ports schedule 5 ops`) checks watched ports and the baseline every 1
+  to 60 minutes, also while the tool is closed, and tells a notify channel once per change. Watched
+  ports now keep a history of their last runs and outages.
+- **`ports` by remote address:** `w` on connections shows one row per address with what it is
+  connected to. `x` hands an address to the firewall tool to deny it; never the one of your SSH session.
+- **`ports` traffic:** `M` shows bytes in and out per second per port and connection (Linux TCP, macOS
+  per process).
+- **`ports` packet capture:** `C` (or `ports capture 443 file.pcap 30`) records one port with tcpdump.
+- **`ports`** says what a port is usually used for, and `--check` and `--list --json` cover the baseline.
+- **`hosts` checks every entry:** `R` (or `hosts --check entries`) says which addresses do not answer and
+  which names DNS has somewhere else.
+- **`hosts` block lists stay fresh:** an imported list can keep its address. `R` on the group (or
+  `hosts refresh ads`) downloads it again and shows what is new and gone; `A` does it daily or weekly on
+  Linux and macOS. Only blocking addresses are written, and a list that suddenly shrinks or grows is
+  not applied.
+- **`hosts` copies a group to other machines:** `C` (or `hosts sync team web1,tag:lab`) shows a diff per
+  machine, asks for each, and backs up the file there.
+- **`hosts --check`** now works: lines the system cannot read, broken groups, names with two addresses
+  and lists that were refused.
+- **`hosts`** no longer passes control characters from names, comments and group names in the file to the
+  terminal.
+- **`git` report** (sheet 08) about the selected repository. **Size:** how big `.git` is, loose objects,
+  Git LFS, and the ten files that take the most room over all their versions, also those deleted long
+  ago. `Enter` on a file lists its commits. **Pull request:** the pull or merge request of the current
+  branch, its review, checks and last runs, through `gh` or `glab`. Both start only when you press `Enter`.
+- **`git` report, signing:** whether commits and tags are signed, with which key, and how many of the
+  last 200 commits of the default branch have no signature.
+- **`git` report, server side:** the installed hooks and whether git runs them, the key files in
+  `core.sshCommand` and whether ssh would refuse them, passwords saved in remote addresses, and the
+  `safe.directory` entries, with a warning for `*`.
+- **`git` lists bare repositories** (`name.git` folders on a server) as `bare`; `--list --json` has
+  a `bare` field. They were skipped.
+- **`git` commits per week** as a small graph over 24 weeks in the detail pane.
+- **ssl: certificates from a commercial CA.** `C` makes a key and a request
+  (CSR), and the request stays on the inventory sheet until it is answered. `I`
+  installs what the CA sent (PEM, DER or P7B): only when it belongs to the key,
+  with the chain in the right order and a copy of the file it replaces. Also
+  `toolbox ssl csr` and `toolbox ssl install`.
+- **ssl: other formats.** `F` makes a PFX for Windows and Java, also in the older
+  form that old systems need, takes a PFX apart, and converts PEM and DER. Also
+  `toolbox ssl convert`.
+- **ssl: your own CA.** The new `ca` sheet makes a certificate authority for
+  internal names and client certificates (mTLS): passphrase by default, limits to
+  your names and networks, server and client certificates (PFX too), revocation
+  and its list. `--list` and `--check` cover it. It never changes what a machine
+  trusts.
+- **ssl: ZeroSSL as a second choice** for certificates through acme.sh.
+- **ssl: `T` tests more API keys**: DigitalOcean, Linode, Vultr, Porkbun,
+  Namecheap and Route 53, besides GoDaddy and Cloudflare.
+- **nginx**: `S` sets what a site needs without writing nginx lines: security headers and HSTS, gzip and Brotli, a request limit, the largest upload, an address list, a login, and how long browsers keep static files. It is one marked block; switched off, the file is as it was. `toolbox nginx set SITE SETTING VALUE` does the same.
+- **nginx**: `M` puts a site in maintenance: a short page with the code 503 and a time to come back, while the addresses you name see the site. Certificates still renew. `toolbox nginx maintenance SITE on`.
+- **nginx**: new sheet **upstreams** shows every server behind nginx and whether it answers. `t` takes one out before you work on it. `--check` reports servers that do not answer.
+- **nginx**: `V` shows the requests of a site: per hour by status, errors by address and path, slowest paths, busiest paths, addresses and programs. The **logs** sheet has the last 24 hours.
+- **nginx**: live connections and requests per second on the **server** sheet, and a status page for it that only this machine can reach.
+- **nginx**: `c` empties a cache of nginx, after showing its folder, size and number of files.
+- **nginx**: new templates for PHP-FPM, single-page apps, several servers in turn, WebSocket only, and TCP proxies.
+- **`uninstall --yes`** keeps the install folder when a certificate authority made by `ssl` is in it: its key cannot be made again.
+- **runners: a clean that is safe beside jobs.** `c` (also `toolbox runners clean NAME`) lists checkouts, downloaded actions, temporary files and the tool cache with their sizes, and removes them only while the runner has no job. If a job starts in that moment, the folders are put back. Links and folders the runner did not make are never touched.
+- **runners: a disk guard.** On SETUP you can let the toolbox clean idle runners by itself when their disk is fuller than a limit, biggest folders first. It runs only as you confirmed it, keeps a log, and `runners --check` warns when it stops.
+- **runners: QUEUE**, the jobs that wait for a runner and why: all matching runners busy, offline, or a label no runner has.
+- **runners: several registrations at once.** Mark them with `Space` or `a`, then add, remove or replace labels (`E`) or move them to a runner group (`m`).
+- **runners: GitLab runners** on their own sheet where `gitlab-runner` is installed: register, verify and remove. Tokens never appear on a command line, on the screen or in the log.
+- **wsl: what WSL may take of this PC.** The `.wslconfig` row compares memory, processors and swap with what the PC has, shows what the running VM uses now, and names values that are too high, too low, not readable, in the wrong section, or not applied yet.
+- **wsl: memory and disk per distro.** How much a running distro's own programs use, how its disk grew over the last weeks, how much of the disk is files, and what compacting could free. Docker Desktop's data disk is shown too.
+- **wsl: exports on a schedule** with `A`: every day or week into a folder you choose, keeping the newest few. It checks for room first, and an older export goes only after the new one is complete.
+- **wsl `--check`:** limits that do not fit this PC, a drive that runs full, an export that failed or is late.
+- **wsl `--list` and `--list --json`** include the limits, memory, growth and exports.
+- **agents: updates.** `R` asks npm which installed agents have a newer version (only when you press it), and the list marks them. `U` updates all of them, or the ones you marked with `Space` or `a`, after one question, with a result for each agent.
+- **`docker` compose files** (`f`, `e`, `U`): the files of a project are shown, with secrets hidden,
+  before up, stop, restart or down runs. Edit one: compose checks it, the old file is kept, and `U`
+  puts it back. `m` starts, restarts, stops or scales one service.
+- **`docker` volume files** (`f`, `B`, `U`): look into a volume, back it up to a `.tar.gz` that is read
+  back before it counts, and restore it into a new volume or, with its name typed, an existing one.
+- **`docker` events** (`W`): watch starts, exits, out-of-memory kills and failing health checks live; the
+  details of a container count them.
+- **`docker` images** (`n`, `P`, `B`, `U`): give an image another name, push it, save it to a file and load
+  one. `C` makes an image from a container.
+- **`docker` image scan** (`T`): known weak spots with `trivy` or `grype`, when one is installed.
+- **`docker` rename and shell** (`n`, `w`): rename a container, open a shell as a user and in a folder you name.
+- **`docker` networks** (`m`): connect and disconnect containers.
+- **`docker` registry logins** (system sheet): which registries this account is logged in to, log in and out.
+- **`docker` swarm** (sheet 7, when the machine is in one): services, tasks and nodes; scale, roll back, logs.
+  `--check` reports services with too few containers and nodes that are down.
+- **firewall: rules that end by themselves.** An allow can last 30 minutes, 2 hours, up to 30 days; the kernel (or firewalld) ends it, also when the toolbox is gone. `toolbox firewall allow 8080 any 30m`. Not on Windows and macOS, and the tool says so.
+- **firewall: address sets.** Named lists of addresses for rules on nftables, iptables and firewalld: add and remove entries (also for a time), or load a file or an `https` address in one step. A set can block a country or a blocklist from a list you supply. A set that holds your own address cannot be blocked.
+- **firewall: limits** on nftables, iptables and firewalld too: so many new connections a minute, per address (firewalld: all together). `toolbox firewall limit 22 10`.
+- **firewall: forwards.** A new sheet shows the ports that lead to another machine or port, adds and removes them, and turns IP forwarding on or off. On Windows with `netsh interface portproxy`.
+- **firewall: outgoing traffic.** Setting the outgoing default to deny asks first what has to get out (DNS, time, DHCP, web, package mirrors, ping, your own ports).
+- **firewall: compare and export.** `v` on a backup shows what changed since; `E` or `--export` writes the rules as a script of the firewall itself.
+- **firewall: more actions from scripts**, also on another machine: `limit`, `preset NAME`, `set-add`, `set-remove`, `set-load`. `toolbox @web1 firewall preset web` keeps the lockout protection and the undo timer there; `toolbox @web1 firewall keep` keeps the change.
+- **firewall: `--check`** warns about a forward that goes nowhere because IP forwarding is off, and about an empty set a rule depends on.
+- **`backup` encryption:** `encrypt=` with an age or gpg public key, or a passphrase file. A scheduled run
+  needs no secret. Verify, drill and restore read encrypted snapshots. Without the private key these backups
+  are lost, and the screen says so.
+- **`backup` copies elsewhere:** `copy=` sends each snapshot to another machine (rsync over ssh) or to cloud
+  storage (rclone), compares it there, and keeps its own number of copies. `F` or `--fetch` brings one back.
+- **`backup` keeps by age:** so many daily, weekly, monthly and yearly snapshots. Only checked ones count, and
+  `c` shows what stays and what goes, and why.
+- **`backup` with restic or borg:** a folder job can keep its snapshots in a repository of one of them.
+- **`backup` tells you:** a message through `toolbox notify` when a run fails (or always), and a secret address
+  called after each good run (`P`), so that a run that never starts is noticed too.
+- **`backup` limits:** a longest run time, a time window, and a lower CPU and disk priority.
+- **`backup` Docker volumes and configuration:** job types `volume` (restored into a new volume) and `config`
+  (`/etc` with the package list, crontabs and toolbox settings).
+- **`backup` 3-2-1 report** (`W`, `--report`): copies, places and off-site copies of each source.
+- **`backup` point in time** (`H`, `--pitr`): whether a Postgres or MySQL server could go back to any moment.
+  It only looks.
+- **`backup --list --json`:** new `encrypted`, `engine`, `copy_to`, `copy_ok`, `copies`, `copy_text` and
+  `left_undone`.
+- **`db` query plans** (`X`): how the server would run a query. After a yes it also measures it, only for
+  a statement that certainly reads, in a read-only transaction with a time limit that is rolled back.
+- **`db` Redis view** (`a` on databases): memory and limit, hit rate, snapshots and append-only file,
+  cluster and Sentinel state, largest keys and key prefixes from a sample (`DB_SAMPLE`), settings. `E` changes
+  a setting; writing it to the config file is a question of its own.
+- **`db` table growth** (`a` on tables): sizes are remembered once a day when you open a database; the view
+  shows the change per day and where it leads in 30 days.
+- **`db` saved queries as checks** (`A` on queries): warn or alert when a query gives too many rows or a
+  number crosses a limit, with `db --check query:NAME` or at set times. A checks file changed from outside
+  does not run until you confirm it.
+- **`db` Postgres settings and extensions** (`a` on databases): advice with the numbers behind it, what waits
+  for a restart, extensions older than the files on the server.
+- **`db` reclaimable space** (`a` twice on objects): tables and indexes with much free space (Postgres
+  estimated without reading the tables, MySQL / MariaDB as the server counts it).
+- **`db` copy** (`C`): a database or a table to another server or another database. Copying onto itself is
+  refused, the target is typed, and a copy that stops half-way says what is left there.
+- **`db` rights** (`E` on users): grant or revoke for a database, a schema, tables or tables made later.
+- **`db` change one value** (`E` in the rows of a table): by the full primary key, written only if nobody
+  changed the row meanwhile and exactly one row is hit.
+- `health`: **fewer, better messages.** Set how many runs a problem must last before
+  you hear of it, whether you hear when it is fine again, and after how many hours a
+  standing problem is repeated (sheet 05, Message rules). The built-in rules stay as
+  they were. A message that could not be sent is tried again at the next run.
+- `health`: **maintenance windows** (`M`, or `toolbox health window-start 2h`): no
+  message about everything, the security checks or single checks until a time. The
+  states stay visible, the window ends by itself, and what is still wrong then is told.
+- `health`: when the network is down, that is one problem. The DNS, HTTP, TCP and TLS
+  checks behind it say `skipped`.
+- `health`: new checks: disk health (SMART), RAID and pools, temperature, clock offset,
+  open files, the firewall's connection table, and the end of support of the system
+  (from a dated table for Debian and Ubuntu, or from what the system says itself).
+- `health`: "Filling up" warns days before a volume is full, from the metrics recorder
+  or from its own history. Each check shows its trend and how often it was ok in 7 and
+  30 days.
+- `health`: a daily or weekly digest, a heartbeat for a monitor elsewhere, a file for
+  Prometheus, and the last run as one web page (`--report --html`).
+- `health`: link a runbook to a check (`B`); `Enter` on the finding offers it. `O` opens
+  the tool that owns the check. `v` on the update rows lists the CVEs behind them.
+- **`net` changes an interface** (`e`, Linux): address or DHCP, gateway, DNS servers and MTU, through
+  netplan, systemd-networkd or NetworkManager. You see the exact change first. It takes itself back
+  after 120 seconds unless you keep it, also when the connection is lost, the tool is killed or the
+  machine restarts. The interface of your SSH session needs its address typed; `net keep` keeps a
+  change from a new connection. When it is unclear which program runs the interface, or cloud-init
+  writes its file, nothing is changed and the tool says why.
+
+### Changed
+
+- `services` asks before it stops, restarts or disables a core Windows service, also after an edit of
+  its record, and before it stops the socket of a core service on Linux.
+- **cron: `H` opens a form** instead of adding the record at once. Jobs recorded by 1.5.0 keep working; the next `H` moves them to the new record.
+- **cron: backups of a crontab** can be read by you only.
+- **`env` on Windows** reads a registry value again right before it writes, keeps the old one in a
+  backup and refuses when another program changed it. PATH entries keep their `%VARIABLES%`.
+- **`disk --list`** gives each cache 20 seconds instead of 60 and says "not measured" for the rest.
+- **nginx**: `--check` can now report more than before: a site in maintenance, and servers behind nginx that do not answer.
+- **runners: `c` works on a running runner** as long as it has no job; before, the runner had to be stopped. It no longer empties the whole work folder, only what the runner made.
+- **runners: GITHUB lists up to 1000 runners** per repository or organization instead of 100.
+- **`docker` helper image**: the small container that reads logs and volumes is now one fixed build of
+  `alpine` instead of whatever the tag points to, and measuring logs can no longer write to them.
+- **`docker` compose** (`t`, `R`, `Enter`): asks before it runs. The resolved config (`v`) hides secrets.
+- **`backup` jobs file:** options may follow the eighth field, one `key=value` each. Existing files work as
+  before. A job whose new options are unknown or not usable does not run. Text after the eighth field was
+  ignored until now; it stops the job.
+- **`backup`** keeps a copy of `jobs.conf` before each change, and says which words in the options field it
+  does not know.
+
+### Fixed
+
+- On bash 3.2 (macOS), a path or name with an apostrophe broke scheduled jobs, generated scripts
+  and the undo timer, and the commands shown on screen were quoted wrong.
+- **`db`:** on MySQL and MariaDB, text with accents or emoji could be stored wrong when the client
+  ran without a UTF-8 locale, as in the `mysql` container.
+- **`db`:** a dump of one database from a MySQL server with GTIDs can be restored on that server again;
+  a dump of one table no longer holds the routines and events of the database.
+- **`db`:** a dump made by MariaDB's tools can be restored into MySQL with MySQL's own client; it
+  stopped at the first line.
+- **`db`:** a dump made with MariaDB's `mysqldump` from a MySQL database with generated columns asks
+  first, because MySQL cannot restore it.
+- **`db`:** `ssl=1` works with MySQL's own client and also counts for dumps and restores; a password
+  typed with `A` wins over `~/.my.cnf` and may hold `#`, quotes and backslashes.
+- **`db`:** MySQL and MariaDB servers are no longer all shown as "replica"; rights given to a new user
+  on `my_app` no longer also cover names like `myXapp`; MariaDB roles can be dropped.
+- `system`, `health`, `updates`: on Debian without a reboot marker, a newer installed kernel now
+  counts as "restart needed"; before, they said no restart was needed.
+- **`ssh`:** a changed host key is reported as changed; it was shown as "down".
+- **`ssh`:** renaming a host also rewrites `ProxyJump` hops in files read through `Include`, and no
+  longer changes a user name in a hop that looks like the host.
+- **`ssh`:** the backup of a file read through `Include` is kept in `~/.ssh`. Beside the file, a line
+  like `Include config.d/*` made ssh read the backup too.
+- **`ssh`:** no tunnel is started or stopped through a folder that is a link, belongs to someone else
+  or can be written to by others.
+- `services` shows the service a timer really starts when its name differs.
+- `services` no longer tests Git Bash's own sshd config before it restarts the Windows sshd.
+- **cron: a new timer whose command holds `%` or `$`** got a changed command, because systemd replaces both.
+- **cron: `--list` from a copy of the folder alone** printed "command not found" lines.
+- **logs**: lines appeared late when a log was followed live on Debian and Ubuntu.
+- **`users`:** accounts of a directory (LDAP, Active Directory) were shown as having an empty
+  password. They are marked `directory` now and cannot be edited here.
+- **`users`:** the account you came in through with `su` can no longer be locked, deleted or expired.
+- **`users`, security:** SSH keys of another account were written as root inside a folder that the
+  account controls. By swapping a link at the right moment, a local user could make root overwrite
+  or give away any file, or copy a file only root may read into their own. The work is now done with
+  the rights of that account.
+- **`users`:** an `authorized_keys` that could not be read was treated as empty, so adding a key
+  could remove the others. It is refused now.
+- **`users`:** a full disk can no longer leave half an `authorized_keys`; the old file stays.
+- **`users`:** keys can be changed again for accounts whose `authorized_keys` is a link inside their
+  home folder.
+- **`users`, BusyBox:** deleting a home folder is refused while programs of that account still run,
+  because they could lead root to other folders.
+- **`env`** comments a profile line out only when it is still the line you saw, and refuses a change
+  that would leave the profile with a syntax error.
+- **`env`** showed secrets in the preview of a change and passed them to `reg` on the command line.
+- **`env`** replaced `|` with `!` in a value you edited, and did not see some secret names on Windows.
+- **`disk`:** `.` (hide dot files) and bookmarks (`B`) work again; both broke when FILES became part of
+  EXPLORE. An excluded path with `[`, `*` or `?` in its name is now really excluded. A folder that holds a second
+  mount of the same disk can no longer be deleted. Help shows all seven sheets.
+- **`services`** says so when a service does not stay up after the restart that applies a change, instead
+  of reporting success. Hardening (`X`) no longer takes good settings back after a restart by systemd itself.
+- **`git`** no longer starts the program a repository names as `core.fsmonitor` while it scans (git 2.31 or
+  newer). Programs for `filter.*.clean` still run, as with `git status` itself.
+- **firewall: undo with firewalld** left files in place that the change had made, so the first change of a zone was not undone. They are removed now.
+- **firewall: the outgoing default of nftables** was shown as "?".
+- **firewall: outgoing rules on Windows** named the port of this machine instead of the port of the other side.
+- **`backup`** never removes the last good snapshot when all newer ones were found damaged.
+- **`backup`** writes the manifest before the snapshot gets its name, so a run that is cut short leaves no
+  snapshot without one.
+- **`db`:** the result of a query typed on one line (`R`) was not shown when it fitted on the screen.
+- **`db` on bash 3.2 (macOS):** names and values with an apostrophe were quoted wrongly.
+- `health`: the notify hook, `v` on the schedule and `--report` got the help text of
+  `toolbox report` instead of the health report.
+- `health`: on the bash 3.2 of macOS, the saved check interval was rejected with
+  "division by 0", and times were shown without the hour.
+- `health`: a problem that the open screen saw first is now also told by the next
+  scheduled run.
+
 ## [1.5.0] — 2027-01-02
 
 ### Added

@@ -12,9 +12,24 @@ tools/ssl/roots.conf.tmp.*
 
 # ssh tool: the user's saved tunnels (hosts and ports).
 tools/ssh/tunnels.conf
+# ssh tool: what the hosts answered (names, uptime, disk), a cache.
+tools/ssh/facts.conf
+tools/ssh/facts.conf.*
 
 # ports tool: the user's watched ports and hosts.
 tools/ports/watch.conf
+# its baseline, and what the scheduled check remembers.
+tools/ports/baseline.conf
+tools/ports/baseline.conf.tmp.*
+tools/ports/state.conf
+tools/ports/state.conf.tmp.*
+tools/ports/state.conf.lock*
+
+# proc tool: your watch rules, and since when one is broken.
+tools/proc/watch.conf
+tools/proc/watch.conf.tmp.*
+tools/proc/watch.state
+tools/proc/watch.state.tmp.*
 
 # hosts tool: backups of the hosts file and saved profiles (whole copies).
 tools/hosts/backups/
@@ -23,6 +38,10 @@ tools/hosts/profiles/
 # disk tool: the user's excluded paths and extra cache entries.
 tools/disk/excludes.conf
 tools/disk/caches.local.conf
+# its cleanup rules, folder sizes and the log of removed files.
+tools/disk/rules.conf
+tools/disk/rules.conf.tmp
+tools/disk/state/
 tools/disk/bookmarks.conf
 
 # Release stamp: the vX.Y.Z tag this copy is on (+ its commit). Written by
@@ -106,8 +125,11 @@ tools/firewall/state/
 tools/net/watch.conf
 tools/net/net.conf
 tools/net/state.conf
+# vpn tool: traffic per peer over time.
+tools/vpn/state/
 # env tool: profile backups.
 tools/env/backups/
+tools/env/profiles/
 # git tool (Repos): the folders it scans.
 tools/git/roots.conf
 # backup tool: job definitions and run state.
@@ -118,14 +140,22 @@ tools/db/connections.conf
 # db tool: saved and recent queries (0600; secrets are never written).
 tools/db/queries.conf
 tools/db/queries.conf.tmp.*
-# services tool: SCM records saved before a Windows service is deleted.
+# services tool: copies of SCM records, drop-ins and environment files (these can hold secrets); must-run marks.
 tools/services/backups/
+tools/services/watch.conf
+tools/services/watch.conf.*.tmp
 
 # Copies of supervisor and ecosystem files (may hold secrets)
 tools/apps/backups/
-# logs tool: watched paths and saved searches.
+# users tool: copies of password policy files and of key files outside the homes.
+tools/users/backups/
+
+# logs tool: watched paths, saved searches, incidents, where each search stopped, copies of changed files.
 tools/logs/watch.conf
 tools/logs/searches.conf
+tools/logs/incidents.conf
+tools/logs/state/
+tools/logs/backups/
 # toolbox report: snapshots and the accepted baseline; what an import replaced;
 # confirmed runbooks; which tools are open now.
 /state/
@@ -140,5 +170,17 @@ tools/health/state/
 tools/runners/runners.conf
 tools/runners/targets.conf
 tools/runners/cache/
+tools/runners/state/
+# wsl tool: disk sizes over time and scheduled exports.
+tools/wsl/state/
 # Local session context (handoff between agent sessions; not project docs).
 CONTEXT.md
+# docker tool: compose and env files as they were before an edit (may hold passwords).
+tools/docker/backups/
+# db tool: saved queries that run as checks, table sizes over time.
+tools/db/checks.conf
+tools/db/checks.conf.tmp.*
+tools/db/state/
+
+# net tool: backups of network files, they can hold Wi-Fi passwords.
+tools/net/state/

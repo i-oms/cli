@@ -22,7 +22,10 @@
 #                            nothing when ssh-keygen is missing
 #
 #    sk_hosts FILE           -> SK_HOSTS, the Host names of an ssh config and
-#                            its Include files, without patterns
+#                            its Include files, without patterns; and
+#                            SK_TAGGED, "names|tags" per Host line with a tags
+#                            comment above it
+#    sk_tags_line LINE       0 for a "# tags: web prod" comment -> SK_TL "web prod"
 #
 #  Bash 3.2-safe; BSD and busybox userland.
 # ============================================================================
@@ -131,16 +134,34 @@ sk_fp_batch() { # file n -> SK_BITS / SK_FPS for the file's "type base64" lines
 	rm -f -- "$tmp"
 }
 
-sk_hosts() { # config [depth] -> SK_HOSTS (fork-free)
-	local f=$1 d=${2:-0} raw k v w nc=0
-	((d)) || SK_HOSTS=()
+sk_tags_line() { # line -> SK_TL, the tags of a "# tags: web prod" comment; 1 when it is none
+	local l=${1%$'\r'} w
+	local -a ws=()
+	l=${l#"${l%%[![:space:]#]*}"}
+	case $l in [Tt][Aa][Gg][Ss]:*) ;; *) return 1 ;; esac
+	SK_TL=""
+	IFS=$' \t,' read -r -a ws <<<"${l#*:}"
+	for w in ${ws[@]+"${ws[@]}"}; do
+		[[ $w =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ && " $SK_TL " != *" $w "* ]] && SK_TL+="${SK_TL:+ }$w"
+	done
+	return 0
+}
+
+sk_hosts() { # config [depth] -> SK_HOSTS SK_TAGGED (fork-free)
+	local f=$1 d=${2:-0} raw k v w nc=0 tg="" ns
+	((d)) || SK_HOSTS=() SK_TAGGED=()
 	[[ -r $f && $d -lt 5 ]] || return 0
 	shopt -q nocasematch || nc=1
 	shopt -s nocasematch
 	while IFS= read -r raw || [[ -n $raw ]]; do
 		raw=${raw%$'\r'}
 		raw=${raw#"${raw%%[![:space:]]*}"}
+		if [[ $raw == \#* ]]; then # the tags stand among the comments right above a Host
+			sk_tags_line "$raw" && tg=$SK_TL
+			continue
+		fi
 		k=${raw%%[[:space:]=]*}
+		[[ $k == host ]] || tg=""
 		[[ $k == host || $k == include ]] || continue
 		v=${raw#"$k"}
 		v=${v/=/ }
@@ -159,10 +180,13 @@ sk_hosts() { # config [depth] -> SK_HOSTS (fork-free)
 			set +f
 			continue
 		fi
+		ns=""
 		for w in ${v//\"/}; do
-			[[ $w == *[*?!%]* || $w == -* ]] || SK_HOSTS+=("$w")
+			[[ $w == *[*?!%]* || $w == -* ]] || SK_HOSTS+=("$w") ns+="${ns:+ }$w"
 		done
 		set +f
+		[[ -z $ns || -z $tg ]] || SK_TAGGED+=("$ns|$tg")
+		tg=""
 	done <"$f"
 	((nc)) && shopt -u nocasematch
 	return 0

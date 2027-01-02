@@ -22,7 +22,7 @@ fr_git_seed() {
 	local v
 	for v in R_PATH R_NAME R_ST R_BR R_DET R_OID R_UP R_AH R_BH R_GONE R_STG R_UNS \
 		R_UNT R_CON R_STASH R_OP R_CT R_AU R_SUB R_URL R_NREM R_DEF R_NBR \
-		R_NGONE R_ERR R_FETCH; do
+		R_NGONE R_ERR R_FETCH R_BARE; do
 		eval "$v=(x)"
 	done
 }
@@ -30,7 +30,7 @@ fr_git_seed() {
 fr_git_reset() {
 	R_PATH=() R_NAME=() R_ST=() R_BR=() R_DET=() R_OID=() R_UP=() R_AH=() R_BH=()
 	R_GONE=() R_STG=() R_UNS=() R_UNT=() R_CON=() R_STASH=() R_OP=() R_CT=()
-	R_AU=() R_SUB=() R_URL=() R_NREM=() R_DEF=() R_NBR=() R_NGONE=() R_ERR=() R_FETCH=()
+	R_AU=() R_SUB=() R_URL=() R_NREM=() R_DEF=() R_NBR=() R_NGONE=() R_ERR=() R_FETCH=() R_BARE=()
 	R_CODE=() R_WORD=() R_SYNC=()
 	ORD=()
 	C_XY=() C_PATH=() C_ORIG=() C_KIND=() C_ADD=() C_DEL=()
@@ -43,6 +43,9 @@ fr_git_reset() {
 	RMT_NAME=() RMT_URL=() RMT_PUSH=() RMT_SPEC=() RMT_NBR=()
 	CUR="" CURI=-1 DCUR="" DSTATE="" D_GITKB=""
 	HCUR="" HSTATE="" REMCUR="" REMSTATE=""
+	XCUR="" XSTATE="" XROWS="" ZCUR="" ZSTATE="" ZROWS="" PCUR="" PSTATE="" PROWS=""
+	Q_GRP=() Q_NAME=() Q_ST=() Q_CODE=() Q_SIZE=() Q_VAL=() Q_NOTE=() Q_ACT=()
+	D_WEEKS="" D_WKSUM=0 D_WKLAST=0
 	ROOT_PATH=(/home/dev/projects)
 	ROOT_HERE=1
 	MISSING_ROOTS=()
@@ -78,6 +81,7 @@ D|/home/dev/very-long-repository-name-that-must-clip-in-the-row|very-long-reposi
 D|/home/dev/projects/merge-conflict|merge-conflict
 D|/home/dev/projects/gone-upstream|gone-upstream
 D|/home/dev/projects/no-upstream|no-upstream
+D|/srv/git/app.git|app.git
 EOF
 	scan_apply <<'EOF'
 T|1797163200
@@ -97,6 +101,7 @@ R|/home/dev/projects/unsafe-repo|unsafe||||||||||||||||||||||
 R|/home/dev/projects/merge-conflict|ok|main|0|ddd4444|origin/main|0|1|0|1|2|3|2|0|merge|1797158000|Dev|merge feature into main|https://github.com/acme/merge-conflict.git|1|main|4|0|
 R|/home/dev/projects/gone-upstream|ok|feature-x|0|eee5555|origin/feature-x|0|0|1|0|0|0|0|0||1796800000|Dev|old feature work|https://github.com/acme/gone-upstream.git|1|main|3|2|
 R|/home/dev/projects/no-upstream|ok|scratch|0|fff6666||0|0|0|0|0|0|0|0||1797140000|Dev|scratch branch|https://github.com/acme/no-upstream.git|1|main|2|0|
+R|/srv/git/app.git|ok|main|0|abc1234||0|0|0|0|0|0|0|0||1797162000|Dev|feat: checkout flow||0|main|6|0||1
 EOF
 
 	CUR=/home/dev/projects/shop-api
@@ -134,6 +139,7 @@ W|/home/dev/projects/shop-api-wt|def2345|feature/checkout|locked
 SUB| |abc1234|libs/api-client
 SUB|-|9999999|libs/unused
 K|214848
+G|0 0 3 5 2 0 0 1 8 13 2 4 0 0 0 1 2 6 7 3 9 12 4 6|88|6
 EOF
 	HCUR="$CUR"
 	HSTATE=ok
@@ -148,15 +154,30 @@ EOF
 RMT|origin|https://github.com/acme/shop-api.git|https://github.com/acme/shop-api.git|+refs/heads/*:refs/remotes/origin/*|6
 RMT|upstream|https://***@github.com/acme/shop-api.git|https://***@github.com/acme/shop-api.git|+refs/heads/*:refs/remotes/upstream/*|3
 EOF
+	XCUR="$CUR"
+	XSTATE=ok
+	rep_apply insp <<'EOF'
+Q|signing|commit signing|on|g||ssh|Every commit made here is signed (commit.gpgsign).|
+Q|signing|tag signing|off|d|||tag.gpgsign is not on: a tag is signed only with git tag -s.|
+Q|signing|signing key|missing|r||~/.ssh/id_sign.pub|user.signingkey names a file that is not there: signing fails.|
+Q|signing|signed commits|unsigned|y|12|12 of the last 200 on origin/main have no signature|Newest without: 9999999 try thing. Looks for a signature, does not verify it.|
+Q|server side|repository|normal|d||/home/dev/projects/shop-api/.git|With a working tree.|
+Q|server side|hook pre-commit|runs|g||/home/dev/projects/shop-api/.git/hooks/pre-commit||
+Q|server side|hook pre-push|skipped|y||/home/dev/projects/shop-api/.git/hooks/pre-push|Not executable: git ignores this hook. chmod +x turns it on.|
+Q|server side|ssh command|set|d||ssh -i ~/.ssh/deploy_shop -o IdentitiesOnly=yes|core.sshCommand: what git connects with.|
+Q|server side|deploy key|too open|y||~/.ssh/deploy_shop|Others may read this key, so ssh refuses it: chmod 600.|
+Q|safe.directory|/home/dev/a-very-long-folder-name/that/does-not-fit/in-the-list|trusted|d||global config|Git reads this repository whoever owns it (git config --global).|
+Q|safe.directory|*|all|y||global config|Git reads every repository whoever owns it (git config --global).|
+EOF
 	return 0
 }
 
 frames_states() {
-	printf '%s\n' repos changes branches stashes tags hist histempty remotes search noresults help \
+	printf '%s\n' repos changes branches stashes tags hist histempty remotes report reportall reportbusy search noresults help \
 		settings pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' repbehind repdetached repdiverged replocal repgone \
-		repconflict reperror repunsafe reppending repuntracked chnew \
+		repconflict reperror repunsafe reppending repuntracked repbare reportempty reportfail rptfile rptpr chnew \
 		chconflict chrename chbinary chstaged brgone brmerged brlocal \
 		brbehind stashold tagold tagempty missroot nogit end
 }
@@ -205,7 +226,7 @@ frames_apply() { # STATE
 
 	case $st in
 	repos | repbehind | repdetached | repdiverged | replocal | repgone | \
-		repconflict | reperror | repunsafe | reppending | repuntracked) SHEET=0 ;;
+		repconflict | reperror | repunsafe | reppending | repuntracked | repbare) SHEET=0 ;;
 	changes | chnew | chconflict | chrename | chbinary | chstaged) SHEET=1 ;;
 	branches | brgone | brmerged | brlocal | brbehind) SHEET=2 ;;
 	stashes | stashold) SHEET=3 ;;
@@ -220,6 +241,37 @@ frames_apply() { # STATE
 		H_OID=() H_CT=() H_AU=() H_SUB=() H_DEC=() H_PAR=()
 		;;
 	remotes) SHEET=6 ;;
+	report) SHEET=7 ;;
+	reportbusy)
+		SHEET=7
+		ZCUR=$CUR ZSTATE=pending
+		BG_PID=$$
+		JOB=size
+		BUSY_MSG="measuring shop-api…"
+		;;
+	reportempty)
+		SHEET=7
+		CUR="" XCUR=""
+		;;
+	reportfail)
+		SHEET=7
+		XCUR="" XSTATE=failed
+		;;
+	reportall | rptfile | rptpr)
+		SHEET=7
+		ZCUR=$CUR ZSTATE=ok PCUR=$CUR PSTATE=ok
+		rep_apply size <<'EOF'
+Q|size|git folder|big|y|1.2G|/home/dev/projects/shop-api/.git|More than 500 MB (GIT_TOOL_BIG_MB): every full clone downloads most of it.|size
+Q|size|packs|ok|g|1.1G|3 with 48210 objects||
+Q|size|LFS|no git-lfs|y|210M|files of this checkout: 14|git-lfs is not installed here: these files are small pointers, not their content.|
+Q|size|assets/video/introduction-with-a-long-name-2023-final.mp4|deleted|y|480M|3 versions, the largest 210M unpacked|Not in the current commit, but every full clone still downloads it. Only rewriting the history (git filter-repo) removes it. 50 MB or more: GitHub warns about such a file, from 100 MB it refuses the push.|path
+EOF
+		rep_apply pr <<'EOF'
+Q|pull request|#128 Checkout: split the payment step and show taxes before the address|open|g||https://github.com/acme/shop-api/pull/128|By dev. Review: review required. Merge: behind.|pr
+Q|pull request|checks|failed|r|7/9|failed: lint, e2e (chromium)|Passed or skipped / all checks of the pull request.|
+Q|pull request|run: CI|running|y||Checkout: split the payment step|https://github.com/acme/shop-api/actions/runs/1|
+EOF
+		;;
 	search)
 		SHEET=0
 		SEARCHING=1
@@ -291,6 +343,9 @@ EOF
 	repunsafe) fr_git_pick 7 ;;
 	reppending) fr_git_pick 8 ;;
 	repuntracked) fr_git_pick 5 ;;
+	repbare) fr_git_pick 12 ;;
+	rptfile) fr_git_pick 3 ;;
+	rptpr) fr_git_pick 4 ;;
 	chnew) fr_git_pick 6 ;;
 	chconflict) fr_git_pick 7 ;;
 	chrename) fr_git_pick 5 ;;

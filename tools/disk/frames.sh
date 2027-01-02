@@ -29,8 +29,17 @@ fr_disk_reset() {
 	FM_STATE=none FM_ERR="" FM_HIDDEN=0
 	EX_LIST=()
 	CLIP=() CLIP_MODE=""
+	V_DAYS=() V_RATE=() V_QUOTA=() X_GROW=() X_GSEC=()
+	HO_KB=() HO_BYTES=() HO_BY=() HO_PATH=() HELD_STATE=done HELD_WHY="" HELD_AS=""
+	EN_N=() EN_PATH=() EN_ROOT=/home/dev EN_WANT="" EN_TOTAL=0 EN_STATE=done
+	RU_NAME=() RU_DAYS=() RU_PAT=() RU_MAXN=() RU_MAXS=() RU_DIR=() RU_LINE=() RU_BAD=()
+	RU_SC=() RU_TR=() RU_AGE=() RU_RC=() RU_RN=() RU_RK=() RU_TXT=() RU_WHY=()
+	RULES_STATE=done RULES_OLD=""
+	LG_AGE="" LG_BY="last change" LG_EXT=""
 	SHOW_PSEUDO=0
 	SHOW_EX=0
+	HIDE_DOT=0
+	LG_ENT=0
 	LOADED=1
 	CACHES_STATE=done
 	JOB=""
@@ -58,6 +67,13 @@ fr_k_add() { # id label kind clean paths pkb kb
 	local i=${#K_ID[@]}
 	K_ID[i]=$1 K_LABEL[i]=$2 K_KIND[i]=$3 K_CLEAN[i]=$4 K_PATHS[i]=$5 K_PKB[i]=$6 K_KB[i]=$7
 	K_NOTE[i]=""
+}
+
+fr_rule_add() { # name days pattern files size dir bad sched trust age rc n kb text why
+	local i=${#RU_NAME[@]}
+	RU_NAME[i]=$1 RU_DAYS[i]=$2 RU_PAT[i]=$3 RU_MAXN[i]=$4 RU_MAXS[i]=$5 RU_DIR[i]=$6 RU_BAD[i]=$7
+	RU_LINE[i]="$1|$2|$3|$4|$5|$6"
+	RU_SC[i]=$8 RU_TR[i]=$9 RU_AGE[i]=${10} RU_RC[i]=${11} RU_RN[i]=${12} RU_RK[i]=${13} RU_TXT[i]=${14} RU_WHY[i]=${15}
 }
 
 # One Linux host: four real volumes (one at 88%, one at 97%) and two pseudo
@@ -118,16 +134,33 @@ fr_disk_linux() {
 		"/home/dev/media/film.mkv${US}/srv/media/film.mkv${US}/home/dev/Downloads/film.mkv"
 		"/home/dev/a/report.pdf${US}/home/dev/b/report.pdf${US}/home/dev/c/report.pdf")
 	D_GONE=(0 0 0)
+
+	V_DAYS=("" 12 0 "" "" "") V_RATE=("" 1.5 4 "" "" "") V_QUOTA=("" "7340032|10485760" "" "" "" "")
+	X_GROW=(1258291 -524288 "" "" "" "" "" 0 2048) X_GSEC=(259200 90000 "" "" "" "" "" 7200 400)
+
+	HO_KB=(6291456 20480 4)
+	HO_BYTES=(6442450944 20971520 12)
+	HO_BY=("812 java app-svc orders.service${US}1422 java app-svc orders.service" "77 nginx www-data docker:0123456789ab" "4100 python3 dev -")
+	HO_PATH=("/var/log/orders/app-2026-12-13 | old.log" /var/log/nginx/access-日本語.log /tmp/tmp.Qx81)
+	EN_N=(1204331 88120 300)
+	EN_PATH=(/home/dev/projects/shop/var/sessions "/home/dev/.cache/日本語 very long folder name that clips" /home/dev)
+	EN_TOTAL=1299021
+	fr_rule_add app-logs 30 "*.log" 1000 10G /srv/orders/logs "" on ok 30000 0 41 882000 "removed 41 files, 861.3M" ""
+	fr_rule_add exports 90 "export-*.csv.gz" 500 2G /srv/exports "" on changed 86400 0 2 100 "removed 2 files, 100K" ""
+	fr_rule_add cores-with-a-very-long-rule-na 7 "core.*" 100 20G /home/dev/projects/game/build "" off new 400000 2 0 0 "1204 files match, over the limit of 100: nothing was removed" ""
+	fr_rule_add etc 30 "*" 100 1G /etc "" off new "" "" "" "" "" "/etc is a system folder"
+	fr_rule_add Bad 0 "*" 100 1G /srv "the age is a number of days, 1 to 9999" off new "" "" "" "" "" ""
 	return 0
 }
 
 frames_states() {
-	printf '%s\n' volumes explore caches large dupes search noresults \
+	printf '%s\n' volumes explore caches large dupes held entries rules search noresults \
 		help settings pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' vol85 vol95 pvol xdir xpart xmeas xexcl xlink cachebig \
 		cachemeas cacheunk cachesys nocache large1 largesmall dupe1 dupe2 \
-		xerr clip lgrun dprun end
+		xerr clip lgrun dprun end xgrow1 dothide filter filternone held2 heldrun heldwin heldnone \
+		entrun entnone rulelook rulewhy rulebad ruleconf rulenone
 }
 
 frames_deep() {
@@ -182,6 +215,35 @@ frames_apply() { # STATE
 	caches | cachebig | cachemeas | cacheunk | cachesys) SHEET=2 ;;
 	large | large1 | largesmall) SHEET=3 ;;
 	dupes | dupe1 | dupe2) SHEET=4 ;;
+	held | held2) SHEET=5 ;;
+	heldrun | heldwin | heldnone)
+		SHEET=5
+		HO_KB=() HO_BYTES=() HO_BY=() HO_PATH=()
+		[[ $st == heldrun ]] && HELD_STATE=running
+		[[ $st == heldwin ]] && HELD_WHY="Windows does not delete a file while a program has it open"
+		;;
+	entries) SHEET=3 LG_ENT=1 ;;
+	entrun | entnone)
+		SHEET=3 LG_ENT=1
+		EN_N=() EN_PATH=() EN_TOTAL=0
+		[[ $st == entrun ]] && EN_STATE=running
+		;;
+	rules | rulelook | rulewhy | rulebad | ruleconf) SHEET=6 ;;
+	rulenone)
+		SHEET=6
+		RU_NAME=()
+		;;
+	xgrow1) SHEET=1 ;;
+	dothide)
+		SHEET=1
+		SHOW_EX=1
+		HIDE_DOT=1
+		;;
+	filter | filternone)
+		SHEET=3
+		LARGE_KB=0 LG_AGE=90 LG_BY="last read" LG_EXT="log,tar.gz"
+		[[ $st == filternone ]] && G_PATH=() G_BYTES=() G_MT=() G_GONE=()
+		;;
 	search)
 		SHEET=1
 		SEARCHING=1
@@ -276,6 +338,12 @@ frames_apply() { # STATE
 	largesmall) fr_disk_pick 4 ;;
 	dupe1) fr_disk_pick 0 ;;
 	dupe2) fr_disk_pick 2 ;;
+	held2) fr_disk_pick 1 ;;
+	xgrow1) fr_disk_pick 1 ;;
+	ruleconf) fr_disk_pick 1 ;;
+	rulelook) fr_disk_pick 2 ;;
+	rulewhy) fr_disk_pick 3 ;;
+	rulebad) fr_disk_pick 4 ;;
 	clip) fr_disk_pick 3 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac

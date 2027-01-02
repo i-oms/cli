@@ -6,7 +6,7 @@ file's working agreement, invariants, verification and pitfalls apply here.
 ## 5b. The `docker` tool
 
 Entry: `tools/docker/run.sh` (`./cli.sh docker`, or directly). Drawing number
-`DKR-002`. Flags: `--list`/`-l` (plain tables of all six sheets; exit 1 when
+`DKR-002`. Flags: `--list`/`-l` (plain tables of every sheet; exit 1 when
 the engine is down or docker is missing), `--help`/`-h` (header lines 5–20,
 same rule as the agents tool). No TTY → `--list`.
 
@@ -18,7 +18,8 @@ On a production machine `stop` and `restart` ask too (`cli_prod`), so they need 
 the keys `t` and `R` on the screen do not ask.
 
 **Sheets** (tabs `01`–`06`, also keys `1`–`6`): containers, images, volumes,
-networks, compose, system. Compose projects are **derived from container
+networks, compose, system; `07` swarm exists only while the scan sees a network
+of scope `swarm` (`derive` sets `SWARM` and `SHEETS`). Compose projects are **derived from container
 labels** (`com.docker.compose.project`, `.working_dir`, `.config_files`,
 `.service`), so listing needs no compose plugin. Usage counts (image → its
 containers, volume/network → members) are computed in `derive`, fork-free.
@@ -37,7 +38,8 @@ costs 1–6 s from Git Bash on Windows (≈0.5 s from PowerShell; `docker info`
   each one is seconds on Windows.
 - `extra_job` follows: `system df` + `stats --no-stream`, filling the
   system sheet, the CPU column and the memory/net/disk details (`…` until
-  then, `EXTRA_PENDING`).
+  then, `EXTRA_PENDING`); also `ev_count` (events), `reg_list` (a file read)
+  and, in a swarm only, `swarm_scan`.
 - `inspect_job` follows the selection: one `docker inspect --size
 --format <F_X>` call for the shown container (state, config, env, labels,
   mounts, networks, published ports, HostConfig limits), started by
@@ -60,8 +62,7 @@ costs 1–6 s from Git Bash on Windows (≈0.5 s from PowerShell; `docker info`
 **Actions.** `JOB` is `scan`, `extra`, `act` or `inspect`; only one
 background job runs, and `inspect` is the lowest priority (it starts only
 when the other three are idle).
-Quick state changes (`t`, `R`, `p`, `Enter` on a stopped container, compose
-up/stop/restart) go through `quick` → `act_job` with the spinner and a
+Quick state changes (`t`, `R`, `p`, `Enter` on a stopped container) go through `quick` → `act_job` with the spinner and a
 `✔`/`✖` toast, then a rescan; while one runs, other actions and `r` are
 refused with a toast. Everything interactive or destructive (`e` shell, `L`
 logs, `v` raw inspect, `S` stats, `i` run/pull/create, `d` remove/down, `K` kill,
@@ -69,9 +70,7 @@ logs, `v` raw inspect, `S` stats, `i` run/pull/create, `d` remove/down, `K` kill
 DESIGN.md §5): the exact command printed by `run_shown`, `confirm_yes` before
 anything destructive (named volumes and "all unused images" are separate
 questions), Enter to return. `term_open` traps INT to a no-op, so Ctrl-C ends
-`logs -f`/`stats`, not the tool. Compose commands run through `compose_in`,
-which `cd`s into the project's working dir and passes its existing config
-files, so a compose file in the caller's directory is never used. Built-in
+`logs -f`/`stats`, not the tool. Built-in
 networks (`bridge`, `host`, `none`) cannot be removed.
 
 **Marks (multi-select).** `Space` marks, `a` marks all shown / none, `Esc`
@@ -154,8 +153,67 @@ ports come from the `-p` / `--publish` flags or from `docker compose config`
 `docker ps` and, only when the engine is on this machine (`engine_local`), from
 `lib/ports.sh`. Address, family, protocol and ranges count; ports of the same
 compose project are no conflict. A conflict asks, it does not forbid. What could
-not be checked is said. Compose runs the check as a background job (`up_job`)
-whose output `up_result` reads; without the screen (`--yes` verbs) it is not run.
+not be checked is said. Compose runs it in `cf_ports`, before the question.
+
+**Compose files (DKR-12).** Where the files are comes from container labels, which
+anybody who can start a container writes. So `compose_go` (`up` / `stop` /
+`restart` / `down`) and `do_svc` (`m`) print the files first (`cf_show`), masked,
+once per session and content (`CF_SEEN` holds a checksum; a change shows them
+again). `compose_in` passes exactly the labelled files, `--project-directory` and
+`--env-file`; when one of them is gone it works from `/` by project name alone,
+which compose allows for everything but `up`. `CF_AWK` hides values under
+`environment` / `args` / `content`, of capital keys and of secret-sounding keys,
+in `x-` blocks and comments too; env files show names only. It hides too much
+rather than too little, so a change of a secret alone is not listed in a diff.
+`e` edits a copy (`wf_new`), `config -q` must accept it, `cf_put` refuses when
+the file changed since it was read, backs up to `backups/<path, / as %>/` (0600
+files, git-ignored: they hold secrets) and writes through `lib/files.sh`; `U`
+goes the same way with a backup. `v` is the resolved config, masked.
+
+**Volumes (DKR-9).** `f` browse, `B` back up, `U` restore, all through `vol_run`:
+the pinned helper image, one volume, no network, read-only root, all capabilities
+dropped but the few needed; the volume itself is mounted read-only except for
+a restore. Browse prints `D` / `F` / `N` first and follows links only inside `/v`.
+A backup is written 0600 under a temporary name in the target folder, read back
+(`gzip -t`, entry count) and only then named `VOLUME-DATE.tar.gz`. A restore
+refuses absolute and `..` names, goes to a new volume by default (removed again
+when it fails); an existing one wants its name typed, is refused while a container
+that is not stopped uses it, and keeps its content until the archive is unpacked
+beside it. Limits: sockets are skipped, busybox tar keeps no extended attributes,
+ACLs, owners of symbolic links or folder times, and a new volume is a plain local
+one without compose labels or driver options.
+
+**Images (DKR-4, DKR-11).** `n` name, `P` push (registry, repository, tag and
+login state first; a docker.io name without a user is refused), `B` save (marks
+count; written in a temporary folder, read back, 0600), `U` load (names from
+`manifest.json` first). `T` scans with trivy or grype when one is installed and
+only after saying that it downloads its database; results live in `VS_*` for the
+session, by image id. Tested with a stub, not with the real scanners.
+
+**Containers (DKR-2, DKR-3, DKR-8).** `n` rename, `C` commit, `w` shell as
+user / in folder, `m` networks (from a network: its members). Taking a running
+container out of its last network wants its name typed.
+
+**Events (DKR-10).** `W` streams `docker events` through `ev_show` (every field
+`ctl_clean`ed, local time from `date +%z`). `ev_count` counts exits, out of memory
+and "unhealthy" per container for the pane; the engine keeps its newest 256 events
+only, so the time they cover is shown with them.
+
+**Registry logins (DKR-5, system row).** `reg_list` prints the names in
+`config.json` and where the password is kept; no value under `auths` leaves that
+awk. Login goes through `--password-stdin`, user and registry in argv.
+
+**Swarm (DKR-13).** Services and nodes as groups, tasks in the pane. `m` scales a
+replicated service, `U` rolls back after showing now and before, `L` logs. A
+worker shows the engine's message. `--check`: a service below its wanted number
+is a warning, at 0 critical; a node that is not Ready critical.
+
+**Verified 2027-01-02** in a `docker:29-dind` engine (29.10.2, compose 5.8.1,
+one-node swarm, `registry:2` with a password) through tmux: each action of the
+paragraphs above done once, the refusals they name seen; dry run and read-only left containers,
+volumes, files and services unchanged; PROD asked for the host; list, `--check`,
+compose restart, browse, backup and restore under bash 3.2. Not run: a real
+trivy / grype, a swarm of several nodes, a real macOS, Docker Desktop.
 
 **Verified 2027-01-01** in separate engines (`docker:dind` containers, never the
 host's): every prune kind and variant, 19 cases each, predicted against what went,
@@ -167,8 +225,9 @@ networks, a real macOS, podman's docker shim.
 
 **Container logs (`x`, system row "Container logs").** On Docker Desktop the
 log files live inside the engine's VM, unreachable from the host. `log_helper`
-runs `alpine` (`DOCKER_TOOL_HELPER_IMAGE` overrides it) with
-`--rm --network none --log-driver none -v <DockerRootDir>/containers:/c` and
+runs the helper image (`LOG_IMAGE`: alpine, pinned by digest;
+`DOCKER_TOOL_HELPER_IMAGE` overrides it) with `--rm --network none --log-driver
+none -v <DockerRootDir>/containers:/c` (read-only for `size`) and
 the `LOG_SH` script: `size` sums `*-json.log*` (json-file driver) and
 `local-logs/` (local driver, Docker Desktop's default); `clear` empties the
 live file with `: >` and deletes rotated files. Verified on Docker 29 with

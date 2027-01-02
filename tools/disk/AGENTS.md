@@ -8,20 +8,24 @@ file's working agreement, invariants, verification and pitfalls apply here.
 Entry: `tools/disk/run.sh` (`./cli.sh disk`, or directly). Drawing number
 `DSK-009`. Flags: `--list`/`-l` (volumes and the size of every known cache;
 works from a lone folder — the catalog, parsers and size helpers are all
-tool-local), `--help`/`-h` (header lines 5–20). No TTY → `--list`. Env:
+tool-local), `--check`, `--run-rule NAME` (for the scheduler), `clean RULE` (scriptable action),
+`--help`/`-h` (the header). No TTY → `--list`. Env:
 `DISK_ROOT` (EXPLORE's first folder, default `~`), `DISK_LARGE` (100M),
 `DISK_DUPE_MIN` (1M), `DISK_JOBS` (parallel `du` runs, 4), `DISK_EXCLUDES`,
 `DISK_BOOKMARKS`, `DISK_TMO` (`--list` only: seconds per cache `du`, default
-60, `0` = no limit; `cache_job` runs the `du` under `watch_run` when
-`CACHE_TMO` > 0 and prints `P|i|-2`, which `--list` shows as `timeout` — a
+20, `0` = no limit; `cache_job` runs the `du` under `watch_run` when
+`CACHE_TMO` > 0 and prints `P|i|-2`, which `--list` shows as `not measured` — a
 cache with several paths still adds the ones that finished to the total).
+`DISK_RULES`, `DISK_STATE` (where the rules and the state live; no rule can be scheduled while one is
+set), `DISK_CMP_MAX` (200000 entries per side), `DISK_HELD_WARN` (1G), `DISK_FORECAST` (tests).
+`VIEW` is the sheet, or 7 while LARGE shows ENTRIES (`LG_ENT`): views are switched on `VIEW`.
 The TUI measures without a limit (its sheet fills in live).
 
-**Sheets** (`1`–`5`): volumes (`df -kP` + `mount` for type/options, `df
+**Sheets** (`1`–`7`): volumes (`df -kP` + `mount` for type/options, `df
 -iP` inodes on Linux; pseudo filesystems, size-0 mounts, macOS system
 volumes, Docker's bind-mounted files and Git Bash's second `C:` row are
 hidden until `p`; Windows rows show `C: /c` and explore `/c`), explore,
-caches, large, dupes. Detail graphs (DESIGN.md §5): a volume shows used / free
+caches, large (or entries), dupes, held, rules. Detail graphs (DESIGN.md §5): a volume shows used / free
 as a stack and every volume's use as bars; explore, caches and large show
 the six largest entries as bars with the selection in accent (it takes the
 last bar when it is not among them); dupes show kept vs wasted. `top_n`
@@ -100,6 +104,48 @@ other copy with `cmp -s` against the kept one right before removing it.
 measured, hidden on EXPLORE (`X` shows them) and pruned from LARGE/DUPES
 `find` runs. Keys: `o` stays the Enter alias and `u` "uninstall", so jump is
 `J` and up is `Backspace` (or `Enter` on `..`); `O` opens or views the selection.
+
+**Growth.** `explore_job` hands the sizes it measured itself (never partial ones) to `sizes_job`, which
+keeps `state/sizes.tsv` (time, KB, encoded path; 10 per folder, at least 6 h apart) and prints
+`G|idx|KB|seconds` against the oldest kept size. "Full in N days" is not computed here: `scan_forecast`
+reads `tools/metrics/state/forecast`, only when younger than 3 h and with a fit of 50 or more.
+`scan_quota` asks `quota` only when a mount option says quotas are on.
+
+**Held** (deleted files still open): `HELD_SH` reads `/proc/*/fd` on Linux, `lsof +L1` elsewhere; one row
+per file, all its holders in `HO_BY`. `S` looks as root. `O` opens services for a file held by a unit,
+else proc. Nothing is ever truncated or killed here. Windows has no such files.
+
+**Entries** (`I`): `find -xdev` counted per direct parent folder in awk, the top ones kept.
+
+**Rules** (`rules.conf`, git-ignored: `name|days|pattern|files|size|folder`). The riskiest part; keep all of:
+- `rule_ok` (absolute, no `|`, `.`, `..`, trailing `/`; 1 day or more) and `rule_guard`: the list of `d`, plus no
+  link as the folder, no home folder or its main folders (`HOME_MAIN`), nothing that holds a mount point
+  (`MNT_ALL`, since `df` hides a second mount of one device). Unreadable mounts = refused.
+- `rule_find`: `-xdev`, regular files only, `.ssh .gnupg .git .svn .hg` and the excludes pruned, `-mmin` and
+  `-cmin` (BusyBox: `-ctime`), so a freshly unpacked or replaced file is new whatever its date says.
+- Over the file or size limit nothing at all is removed (exit 2).
+- `rule_batch` enters each folder with `cd -P`, which must be the listed path, then tests inode, size, date
+  and age again right before `rm`. What changed stays and is counted (exit 1).
+- Without a writable `state/removed.log` nothing is removed.
+- Unattended (`--run-rule`) only when `state/NAME.ok` holds the exact line that was previewed and
+  confirmed (`t`); any edit asks again. One run at a time (`ut_lock`). Tag `cli-toolbox-disk-NAME`.
+
+**Files.** `W` runs `chown -h`, and inside folders `chown -hRP`, after counting what is inside; hard links are
+pointed out. `D` compares names, types, sizes, link targets, then contents with `cmp` if asked. `H` is the
+SHA-256. `i` also makes a link.
+
+**`--check`:** volumes and inodes, `deleted` (`na` unless root, when nothing large was seen), `rule:NAME` (warn:
+last run failed, or scheduled but not confirmed as it is now).
+
+Verified (2027-01-02, Debian 12 in tmux and Alpine with bash 3.2): held files against real open ones and the
+`lsof` parser; growth, forecast and quota parsers on recorded text; each new action done, refused, with
+dry run and read-only; rules with odd names, links swapped in, files written, replaced and removed
+between list and removal, limits, excludes, a real crontab line run with cron's environment. Age by
+`-cmin`: removal with the real `find` under `faketime +40d` (links, `.git` and other names stayed). Frames: 0 failures (`--quick`). `--list` on Windows: 1.5 min.
+Not run: macOS, Task Scheduler, a file system with quotas on, a real TTY.
+
+Limits: a rule cannot clean `/var/log` or anything else below `/var` except `/var/tmp`, since the list of `d`
+refuses it (logrotate's job). `HELD` needs root to see other users' programs.
 
 Verified (2026-12-02): `--list` on Windows (real volumes and 13 caches,
 read-only; ~3 min, mostly `du` of a large temp folder) and in Debian/Alpine

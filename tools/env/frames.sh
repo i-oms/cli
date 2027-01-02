@@ -2,7 +2,7 @@
 #
 # Sourced by ../../check-frames.sh after run.sh. Fixtures only: the Linux
 # set is fed through scan_apply exactly as scan_job output would be
-# (H/R/W/M/V/Q/P/E/B/Z/U lines — derive() then computes the current rows,
+# (H/R/W/M/V/Q/P/S/E/G/B/Z/U lines — derive() then computes the current rows,
 # the shadow state and the doctor list for real). Nothing here probes a
 # version, reads a profile or writes a file. See CONTRIBUTING.md
 # "Frame check".
@@ -23,7 +23,12 @@ fr_env_reset() {
 	V_RT=() V_MGR=() V_VER=() V_DEF=() V_CUR=() V_PATH=()
 	Q_RT=() Q_FILE=() Q_VAL=()
 	P_DIR=() P_OK=() P_NBIN=() P_DUP=() P_SRC=() P_SHD=() P_SHS=() P_EX=()
-	E_NAME=() E_VAL=() E_SRC=() E_LINE=() E_KIND=() E_ISSUE=() E_TYPE=()
+	E_NAME=() E_VAL=() E_SRC=() E_LINE=() E_KIND=() E_ISSUE=() E_TYPE=() E_SYS=()
+	S_DIR=() S_RAW=() S_SRC=() S_OK=()
+	G_MGR=() G_NAME=() G_VER=() G_SRC=() G_DIR=() G_NEW=()
+	NW_KEY=() NW_VER=() NW_AT=""
+	EV_TODAY=2027-01-02
+	SCOPE=0
 	X_SEV=() X_TEXT=() X_SHEET=() X_KEY=() X_FIX=()
 	U_RAW=() U_UNIX=() U_TYPE=""
 	B_FILE="" B_EXISTS=0 B_HAS=0 B_DEDUP=0 B_FRONT="" B_INITS=""
@@ -93,6 +98,19 @@ E|EDITOR|vim|environment|0|inherited|
 E|PYTHONPATH|/home/dev/lib:/opt/py/site|/home/dev/.bashrc|14|profile|
 E|MY_TOKEN|secret123|/home/dev/.bashrc|30|block|
 E|GRADLE_USER_HOME|/definitely/missing/gradle|/home/dev/.bashrc|8|profile|
+E|HTTPS_PROXY|http://bob:secret@proxy.example.com:3128|/home/dev/.bashrc|31|block|
+E|LANG|en_US.UTF-8|/etc/environment|0|envfile||1
+E|CORP_MIRROR|https://mirror.example.com/a/very/long/path/that/does/not/fit|/etc/profile.d/zz-toolbox-env.sh|3|block||1
+S|/usr/local/sbin|/usr/local/sbin|/etc/environment|1
+S|/usr/bin|/usr/bin|/etc/environment|1
+S|/opt/a-folder-with-a-very-long-name/that/is/not/there/any/more/bin|/opt/a-folder-with-a-very-long-name/that/is/not/there/any/more/bin|/etc/profile.d/zz-toolbox-env.sh|0
+S|||/etc/environment|2
+G|npm|@scope/a-package-with-quite-a-long-name-for-one-column|1.5.0||/home/dev/.nvm/versions/node/v22.11.0/lib
+G|npm|npm|10.9.0||/home/dev/.nvm/versions/node/v22.11.0/lib
+G|pipx|cowsay|5.0||/home/dev/.local/share/pipx/venvs/cowsay
+G|cargo|ripgrep|14.1.0||/home/dev/.cargo/bin
+G|go|golang.org/x/tools/gopls|v0.16.1|golang.org/x/tools|/home/dev/go/bin/gopls
+G|gem|rake|13.0.0||/var/lib/gems/3.1.0
 B|/home/dev/.bashrc|1|1|0|/opt/homebrew/bin|nvm pyenv
 Z|bashprofile
 U|/opt/homebrew/bin:/home/dev/bin:/usr/local/bin:/usr/bin:/bin|/opt/homebrew/bin:/home/dev/bin:/usr/local/bin:/usr/bin:/bin
@@ -103,10 +121,12 @@ EOF
 
 frames_states() {
 	printf '%s\n' runtimes versions path vars doctor search noresults help \
-		settings pending empty toast busy compact smallfull tiny
+		settings pending empty toast busy compact smallfull tiny \
+		packages pkgnew syspath sysvars sysempty asking
 	((FR_QUICK)) && return 0
 	printf '%s\n' rtshadow rtbroken rtstub rtalias rtmissing vernode verpy \
-		pathdup pathempty varmissing varblock docrust docmgr docpin docpath end
+		pathdup pathempty varmissing varblock docrust docmgr docpin docpath end \
+		rtended pathsysgone varproxy pkgnone
 }
 
 frames_deep() {
@@ -123,6 +143,15 @@ fr_env_pick() { # f_idx value : select the row holding it
 			SEL=$k
 			return 0
 		}
+	done
+	return 1
+}
+
+fr_env_doc() { # pattern : select the first doctor row that fits it
+	local k
+	for ((k = 0; k < ${#X_TEXT[@]}; k++)); do
+		# shellcheck disable=SC2053
+		[[ ${X_TEXT[$k]} == $1 ]] && fr_env_pick "$k" && return 0
 	done
 	return 1
 }
@@ -156,6 +185,21 @@ frames_apply() { # STATE
 	versions | vernode | verpy) SHEET=1 ;;
 	path | pathdup | pathempty) SHEET=2 ;;
 	vars | varmissing | varblock) SHEET=3 ;;
+	packages | pkgnew | pkgnone) SHEET=5 ;;
+	syspath | pathsysgone) SHEET=2 SCOPE=1 ;;
+	sysvars) SHEET=3 SCOPE=1 ;;
+	varproxy) SHEET=3 ;;
+	rtended) SHEET=0 ;;
+	sysempty)
+		SHEET=2 SCOPE=1
+		S_DIR=() S_RAW=() S_SRC=() S_OK=()
+		;;
+	asking)
+		SHEET=5
+		BG_PID=$$
+		JOB=outdated
+		BUSY_MSG="asking the registries…"
+		;;
 	doctor | docrust | docmgr | docpin | docpath) SHEET=4 ;;
 	search)
 		SHEET=0
@@ -204,6 +248,13 @@ EOF
 	end) SHEET=4 ;;
 	esac
 
+	case $st in
+	pkgnew)
+		NW_KEY=("npm|@scope/a-package-with-quite-a-long-name-for-one-column" "gem|rake") NW_VER=(2.0.0 13.3.0) NW_AT="2027-01-02 10:00"
+		gp_merge
+		;;
+	pkgnone) G_MGR=() G_NAME=() G_VER=() G_SRC=() G_DIR=() G_NEW=() ;;
+	esac
 	build_list
 
 	case $st in
@@ -218,10 +269,13 @@ EOF
 	pathempty) fr_env_pick 4 ;;
 	varmissing) fr_env_pick 1 ;;
 	varblock) fr_env_pick 3 ;;
-	docrust) fr_env_pick 2 ;;
-	docmgr) fr_env_pick 4 ;;
-	docpin) fr_env_pick 6 ;;
-	docpath) fr_env_pick 9 ;;
+	rtended) fr_env_pick 1 ;;
+	pathsysgone) fr_env_pick 2 ;;
+	varproxy) fr_env_pick 6 ;;
+	docrust) fr_env_doc "Rust:*" ;;
+	docmgr) fr_env_doc "pyenv is*" ;;
+	docpin) fr_env_doc "*3.11.9*" ;;
+	docpath) fr_env_doc "PATH:*" ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))

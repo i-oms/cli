@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # ============================================================================
 #  NETWORK TOOLKIT  (part of CLI TOOLBOX; shows the toolbox release version)
-#  Interfaces, DNS, watched checks, trace route and network info.
-#  Sheets 01 interfaces  02 dns  03 checks  04 path  05 info
-#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–5  a sheet
-#         Enter  view · re-run query · check now · probe hop · row action
-#         i new query / check / trace   e edit   d remove   c clear history
-#         R run all checks (CHECKS) · ping every hop (PATH)   m compare resolvers
-#         t pause a check / stop a trace   A auto-check off/30/60/300 s
-#         p ping  T trace  w whois  W watch it  y copy  v raw output
-#         F flush the DNS cache   P public IP (asks first)   r refresh
+#  Interfaces, DNS, watched checks, trace route, network info, local devices.
+#  Sheets 01 interfaces  02 dns  03 checks  04 path  05 info  06 lan
+#  Keys   ↑↓ / j k  move   ←→ / Tab / 1–6  sheet   Enter / o  the action shown
+#         i new   e edit (INTERFACES: address, DNS, MTU; undoes itself unless kept)
+#         d remove   c clear history   v raw output   y copy
+#         R run all checks / ping every hop   A auto-check off/30/60/300 s
+#         m compare resolvers (DNS) / mute until a time (CHECKS)   W watch it
+#         t pause a check / stop a trace / live rates (INTERFACES)   r refresh
+#         S check in the background, tell a channel   p ping  T trace  w whois
+#         C capture packets  M path MTU  B throughput  x scan ports of a host
+#         O open metrics / dns   F flush DNS cache   P public IP (asks first)
 #         / find  ? help  s settings  q quit (toolbox: q / b back, Q quit all)
-#  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
-#         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
-#  Env    NET_WATCH NET_CONF NET_STATE override the files below, NET_IP4_URL
-#         NET_IP6_URL (public IP services), NET_TIMEOUT (default 5 s)
-#  Needs  ping, nslookup or dig, curl (HTTP checks), traceroute or tracert;
-#         nothing leaves this machine unless you ask (offline by default)
+#  Flags  -h  -l / --list [--json]  --check [NAME] [--notify CHANNEL]  exit 0-3
+#  Env    NET_WATCH NET_CONF NET_STATE files, NET_TIMEOUT (5 s), NET_ROLLBACK (the
+#         undo, 120 s), NET_OUI vendor list, NET_IP4_URL NET_IP6_URL
+#  Needs  ping, nslookup or dig; curl, traceroute, tcpdump, iperf3 for their part
 #  Config watch.conf (kind|target|label|options), net.conf, state.conf
 # ============================================================================
 
@@ -62,9 +62,25 @@ PT_LIB="${SCRIPT_DIR}/../../lib/ports.sh"
 UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 # shellcheck source=../../lib/util.sh
 [[ -r $UT_LIB ]] && . "$UT_LIB"
+DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
+# shellcheck source=../../lib/dates.sh
+[[ -r $DT_LIB ]] && . "$DT_LIB"
+SC_LIB="${SCRIPT_DIR}/../../lib/sched.sh"
+# shellcheck source=../../lib/sched.sh
+[[ -r $SC_LIB ]] && . "$SC_LIB"
 CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 # shellcheck source=../../lib/check.sh
 [[ -r $CK_LIB ]] && . "$CK_LIB"
+# What a change of an interface needs: the undo timer and safe file writes.
+UN_LIB="${SCRIPT_DIR}/../../lib/undo.sh"
+# shellcheck source=../../lib/undo.sh
+[[ -r $UN_LIB ]] && . "$UN_LIB"
+WF_LIB="${SCRIPT_DIR}/../../lib/files.sh"
+# shellcheck source=../../lib/files.sh
+[[ -r $WF_LIB ]] && . "$WF_LIB"
+UN_DIR="${SCRIPT_DIR}/state" UN_SECS=${NET_ROLLBACK:-120} UN_WHAT="network settings" UN_KEEP="toolbox net keep"
+[[ $UN_SECS =~ ^[0-9]{1,3}$ ]] && UN_SECS=$((10#$UN_SECS)) && ((UN_SECS >= 10 && UN_SECS <= 900)) || UN_SECS=120
+WF_DIR="$UN_DIR/backups" # lib/files.sh
 [[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() {
 	shift
 	"$@"
@@ -79,9 +95,9 @@ TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 
 # --- State ------------------------------------------------------------------
-SHEETS=5 # 0 interfaces  1 dns  2 checks  3 path  4 info
+SHEETS=6 # 0 interfaces  1 dns  2 checks  3 path  4 info  5 lan
 SHEET=0
-SEL_MEM=(0 0 0 0 0)
+SEL_MEM=(0 0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -94,9 +110,9 @@ TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Network Toolkit"
 SUBTITLE="interfaces, dns, checks, path"
-SHEET_FULL=(INTERFACES DNS CHECKS PATH INFO)
-SHEET_ABBR=(IF DNS CHK PATH INFO)
-SHEET_COUNTED=(1 1 1 1 0)
+SHEET_FULL=(INTERFACES DNS CHECKS PATH INFO LAN)
+SHEET_ABBR=(IF DNS CHK PATH INFO LAN)
+SHEET_COUNTED=(1 1 1 1 0 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -107,38 +123,53 @@ PRIM="view"
 MARKS=" " # no multi-select in this tool
 NMARK=0
 F_MK=()
-CNT=(0 0 0 0 0)
+CNT=(0 0 0 0 0 0)
 
 NOS=""     # win | mac | linux (set by the scan; NET_OS overrides for tests)
 BK=pending # pending | ok | none
 BKL=""     # what the scan used ("ipconfig", "ip", "ifconfig")
 SCAN_NOTE=""
 LOADED=0
-JOB="" # scan | check | dns | trace | hops | public
+JOB="" # scan | check | dns | trace | hops | public | rate
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 EPOCH0=0 # wall clock at start; now = EPOCH0 + SECONDS (no fork per frame)
+LOC0=0   # the same for local time, as seconds of a clock without a zone (mutes)
 LAST_AUTO=0
 TO=${NET_TIMEOUT:-5}
 [[ $TO =~ ^[0-9]+$ ]] && ((TO > 0 && TO <= 60)) || TO=5
 IDLE_EVERY=1 # the idle tick drives auto-checks (sheet_idle)
 
-# net.conf (key=value): interval, public, resolvers, hist
+# net.conf (key=value): interval, public, resolvers, hist, live, every, notify,
+# and one wake=NAME|MAC|BROADCAST line per saved device
 AUTO=0                              # auto-check every N seconds (0 = off)
 PUBLIC=0                            # 1 = look up the public IP on every scan
 RESOLVERS="1.1.1.1 8.8.8.8 9.9.9.9" # compared by m
-HISTN=30                            # samples kept per check
+HISTN=100                           # samples kept per check
+NLIVE=0                              # 1 = traffic rates on the interfaces sheet
+EVERY=0                             # the background check, in minutes (0 = none)
+NCHAN=""                            # the notify channel it tells
 IP4_URL=${NET_IP4_URL:-https://api.ipify.org}
 IP6_URL=${NET_IP6_URL:-https://api6.ipify.org}
 
 # Interfaces (I_ORD = display order)
 I_NAME=() I_STATE=() I_KIND=() I_V4=() I_V6=() I_MAC=() I_MTU=() I_GW=()
 I_DNS=() I_DHCP=() I_DESC=() I_LEASE=() I_RX=() I_TX=() I_ORD=()
+# How they hang together: the interface above it, what it is, its state as a
+# member, and the tree lines in front of its name
+I_PAR=() I_LINK=() I_MST=() I_TREE=()
+# Live rates: counters at the last sample, bytes/s now and before (RA_KEEP)
+RA_KEY=() RA_RX=() RA_TX=() RA_IN=() RA_OUT=() RA_HI=() RA_HO=()
+RA_T=0 RA_AT=0 RA_KEEP=60
 # Routes and neighbours
 RT_DST=() RT_GW=() RT_IF=() RT_MET=() RT_FAM=()
-NB_IP=() NB_MAC=() NB_IF=() NB_ST=()
+NB_IP=() NB_MAC=() NB_IF=() NB_ST=() NB_VEN=()
+# Saved devices for wake-on-LAN (wake= in net.conf)
+WK_NAME=() WK_MAC=() WK_BC=() WK_VEN=()
+IX_SAVED=100000 # LAN rows: neighbours from 0, saved devices from here
 # Host-wide facts
 HOSTN="" DOMAIN="" GW4="" GW4IF="" GW6="" DNS_SRV="" DNS_VIA="" PROXY=""
+SCHED_ST="" # on | off | "" (the scan asks the scheduler)
 WIFI_IF="" WIFI_SSID="" WIFI_SIG="" WIFI_RATE="" WIFI_BAND="" WIFI_RADIO="" WIFI_CH=""
 PUB4="" PUB6="" PUB_AT=0 PUB_ERR=""
 # DNS queries (oldest first; shown newest first)
@@ -148,11 +179,16 @@ Q_AT=() Q_TOOL=() Q_SYS=() Q_CMP=() Q_ERR=()
 W_KIND=() W_TGT=() W_LBL=() W_OPT=() W_KEY=()
 R_KEY=() R_RES=() R_MS=() R_MSG=() R_AT=() R_HIST=() R_INFO=()
 WATCH_BAD=0
+WATCH_TXT="" # watch.conf as it was read: a write is refused when it changed since
+W_ERR=""
+# What each notify channel was told last about a check: up | down
+TL_CH=() TL_KEY=() TL_ST=()
 # Trace route
 TR_TGT="" TR_IP="" TR_ST="" TR_TOOL="" TR_AT=0 TR_MSG="" TR_SEEN=0
+PM_HOST="" PM_TXT="" # the last path MTU found, and to where
 H_N=() H_IP=() H_MS=() H_SENT=() H_RECV=() H_AVG=() H_HIST=()
 INFO_ROWS=("Hostname" "Default route" "DNS resolvers" "Public IP" "Wi-Fi"
-	"Routes" "Neighbours" "Proxy" "DNS cache" "Outside traffic")
+	"Routes" "Neighbours" "Proxy" "DNS cache" "Outside traffic" "Background checks")
 
 F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=()
 DL=()
@@ -279,11 +315,138 @@ nk_valid_host() { # name or address -> 0 when it is safe to pass to a command
 	[[ $h =~ ^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_.])?$ ]]
 }
 
+nk_mac() { # any common spelling -> MAC (aa:bb:cc:dd:ee:ff) ; 1 when it is not one
+	local m=$1 p o="" i
+	local -a g
+	case $m in
+	*[:-]*)
+		IFS=':-' read -r -a g <<<"$m"
+		((${#g[@]} == 6)) || return 1
+		for p in "${g[@]}"; do # macOS drops leading zeros
+			((${#p} == 1)) && p=0$p
+			((${#p} == 2)) || return 1
+			o+=$p
+		done
+		;;
+	*) o=${m//./} ;;
+	esac
+	[[ $o =~ ^[0-9A-Fa-f]{12}$ ]] || return 1
+	MAC=""
+	for ((i = 0; i < 12; i += 2)); do
+		printf -v p '%02x' "$((16#${o:i:2}))"
+		MAC+="${MAC:+:}$p"
+	done
+}
+
+wake_ok() { # name mac broadcast -> MAC ; 1 when a saved device is not usable
+	[[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._\ -]{0,39}$ ]] && nk_mac "$2" && ((16#${MAC:1:1} % 2 == 0)) &&
+		[[ $MAC != 00:00:00:00:00:00 && $3 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+}
+
 nk_valid_url() { # url -> 0 for http(s)://host[...] without spaces or quotes
 	# The pattern lives in a variable: quoted characters inside [[ =~ ]]
 	# are treated differently across bash 3.2 and 5.
 	local re='^https?://[^[:space:]"`<>]+$'
 	[[ $1 =~ $re && $1 != *\'* ]]
+}
+
+# Which query value is a token nobody can tell (sig=, k=, a bare word): all of
+# them are hidden. Masking twice changes nothing.
+nk_url_mask() { # url, or a path of one -> UM without what may be a password or a token
+	local u=$1 p="" h="" q="" x f=""
+	[[ $u == *"#"* ]] && f="#***" u=${u%%"#"*}
+	if [[ $u == *\?* ]]; then
+		x=${u#*\?}
+		u=${u%%\?*}
+		while :; do
+			case ${x%%&*} in
+			"") ;;
+			?*=*[!=]*) q+="${x%%=*}=***" ;;
+			*) q+="***" ;; # no name, or only the = signs base64 ends with
+			esac
+			[[ $x == *"&"* ]] || break
+			q+="&"
+			x=${x#*&}
+		done
+		q="?$q"
+	fi
+	if [[ $u == *://* ]]; then
+		p="${u%%://*}://"
+		u=${u#*://}
+		h=${u%%/*}
+		u=${u#"$h"}
+		x=${h#\[*\]} # the port, behind an IPv6 address too
+		x=${x#*:}
+		if [[ $h == *@* ]]; then
+			h="***@${h##*@}"
+		elif [[ $h == *:* && ($u == *@* || $x == *[!0-9]*) ]]; then
+			h="***" # user:password with a / ? or # in the password
+			[[ $u == *@* ]] && h+="@${u##*@}" u=""
+		fi
+		case $h$u in # here the path is the secret
+		*hooks.slack.com/?* | *discord*.com/api/webhooks/?* | *.webhook.office.com/?* | *api.telegram.org/bot?*) u="/***" ;;
+		esac
+	fi
+	UM="$p$h$u$q$f"
+}
+
+nk_mask_words() { # text -> MT, every address and path in it masked (words end at a blank or ^)
+	local r=$1 w
+	MT=""
+	while [[ -n $r ]]; do
+		w=${r%%[ ^]*}
+		r=${r#"$w"}
+		case $w in
+		*://* | *\?* | */*"#"*) nk_url_mask "$w" && MT+=$UM ;;
+		*) MT+=$w ;;
+		esac
+		MT+=${r:0:1}
+		r=${r:1}
+	done
+}
+
+w_names() { # watch index -> WT (its target as it is shown) WN (its label, else the target)
+	WT=${W_TGT[$1]}
+	[[ ${W_KIND[$1]} == http ]] && nk_url_mask "$WT" && WT=$UM
+	WN=${W_LBL[$1]:-$WT}
+	[[ $WN == *://* ]] && nk_mask_words "$WN" && WN=$MT
+	return 0
+}
+
+w_opts() { # watch index -> WO, its options as they are shown: the header's value may be a token
+	WO=${W_OPT[$1]}
+	nk_opt "$WO" header ""
+	[[ -n $OV ]] || return 0
+	[[ $OV == *:* ]] && OV="${OV%%:*}: ***" || OV="***"
+	nk_opt_set "$WO" header "$OV"
+	WO=$NEWO
+}
+
+nk_curl_cfg() { # url [header] -> CFG for curl -K - : in argv, every user of the machine could read it
+	local a b='\' q='"'
+	CFG=""
+	for a in "url=$1" ${2:+"header=$2"}; do
+		a=${a//"$b"/"$b$b"}
+		a=${a//"$q"/"$b$q"}
+		CFG+="${a%%=*} = \"${a#*=}\""$'\n'
+	done
+}
+
+nk_curl_mask() { # stdin: what curl -v says -> without passwords, cookies and tokens
+	local l nc=0
+	shopt -q nocasematch || nc=1
+	shopt -s nocasematch
+	while IFS= read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		if [[ $l =~ (authorization|cookie):\  || $l =~ \ with\ user\  ]]; then
+			l="${l%%"${BASH_REMATCH[0]}"*}${BASH_REMATCH[0]}***"
+		fi
+		nk_mask_words "$l"
+		act_mask "$MT"
+		printf '%s\n' "$ACT_AM"
+	done
+	((nc)) && shopt -u nocasematch
+	return 0
 }
 
 nk_url_host() { # url -> UH (host) UP (port)
@@ -318,6 +481,58 @@ nk_opt() { # options key [default] -> OV
 	esac
 }
 
+nk_opt_set() { # options key value ("" drops it) -> NEWO
+	local it
+	local -a p
+	NEWO=""
+	IFS=';' read -r -a p <<<"$1"
+	for it in ${p[@]+"${p[@]}"}; do
+		[[ -z $it || $it == "$2="* ]] || NEWO+="${NEWO:+;}$it"
+	done
+	[[ -n $3 ]] && NEWO+="${NEWO:+;}$2=$3"
+	return 0
+}
+
+nk_loc() { # "YYYY-MM-DD HH:MM" -> LOC_T (on the clock of LOC0) ; 1 when it is not one
+	local re='^([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2})$'
+	[[ $1 =~ $re ]] || return 1
+	local y=${BASH_REMATCH[1]} mo=$((10#${BASH_REMATCH[2]})) d=$((10#${BASH_REMATCH[3]}))
+	local h=$((10#${BASH_REMATCH[4]})) mi=$((10#${BASH_REMATCH[5]}))
+	((mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h < 24 && mi < 60)) || return 1
+	nk_civil "$y" "$mo" "$d"
+	LOC_T=$((CV * 86400 + h * 3600 + mi * 60))
+}
+
+nk_mute() { # options -> MUTE (the end of the mute) ; 0 while it applies
+	nk_opt "$1" mute ""
+	MUTE=$OV
+	[[ -n $MUTE ]] && nk_loc "$MUTE" && ((LOC_T > LOC0 + SECONDS))
+}
+
+nk_mute_end() { # 30m | 2h | 3d | 18:30 | 2027-01-03 [18:30] -> MUTE (YYYY-MM-DD HH:MM) ; 1 when it is no time ahead
+	local a=$1 now=$((LOC0 + SECONDS)) t h re='^([0-9]{1,2}):([0-9]{2})$'
+	nk_trim a "$a"
+	if [[ $a =~ ^([0-9]{1,5})([mhd])$ ]]; then
+		t=$((10#${BASH_REMATCH[1]}))
+		case ${BASH_REMATCH[2]} in h) t=$((t * 60)) ;; d) t=$((t * 1440)) ;; esac
+		((t > 0)) || return 1
+		t=$(((now + 59) / 60 * 60 + t * 60))
+	elif [[ $a =~ $re ]]; then
+		h=$((10#${BASH_REMATCH[1]})) t=$((10#${BASH_REMATCH[2]}))
+		((h < 24 && t < 60)) || return 1
+		t=$((now / 86400 * 86400 + h * 3600 + t * 60))
+		((t > now)) || t=$((t + 86400))
+	elif nk_loc "$a 00:00"; then # a date: that whole day
+		t=$((LOC_T + 86400))
+	else
+		nk_loc "$a" || return 1
+		t=$LOC_T
+	fi
+	((t > now)) || return 1
+	dt_to_iso $((t / 86400))
+	printf -v MUTE '%s %02d:%02d' "$DT" $((t % 86400 / 3600)) $((t % 3600 / 60))
+}
+
 nk_safe() { # text -> SV ("|" and newlines made harmless for scan lines)
 	SV=${1//|/!}
 	SV=${SV//$'\n'/ }
@@ -350,8 +565,10 @@ nk_have() {
 }
 
 # --- Config files -------------------------------------------------------------
+SCHED_MIN="1 2 5 10 15 20 30 60" # steps both crontab and Task Scheduler can say
 load_conf() {
-	local line k v
+	local line k v n m b
+	WK_NAME=() WK_MAC=() WK_BC=()
 	[[ -r $CONF_FILE ]] || return 0
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
@@ -368,16 +585,40 @@ load_conf() {
 			for r in $v; do nk_is_ip "$r" && ok+="${ok:+ }$r"; done
 			[[ -n $ok ]] && RESOLVERS=$ok
 			;;
-		hist) [[ $v =~ ^[0-9]+$ ]] && ((v >= 5 && v <= 200)) && HISTN=$v ;;
+		hist) [[ $v =~ ^[0-9]{1,4}$ ]] && ((10#$v >= 5 && 10#$v <= 1000)) && HISTN=$((10#$v)) ;;
+		live) case $v in 0 | 1) NLIVE=$v ;; esac ;;
+		every) case " 0 $SCHED_MIN " in *" $v "*) EVERY=$v ;; esac ;;
+		notify) [[ -z $v || $v =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && NCHAN=$v ;;
+		wake)
+			IFS='|' read -r n m b <<<"$v"
+			wake_ok "$n" "$m" "$b" && WK_NAME+=("$n") WK_MAC+=("$MAC") WK_BC+=("$b")
+			;;
 		esac
 	done <"$CONF_FILE"
 }
 
+conf_set() { # variable value... : over what the file says now (net schedule or another window may have written it)
+	load_conf
+	while (($#)); do
+		printf -v "$1" '%s' "$2"
+		shift 2
+	done
+	save_conf
+}
+
 save_conf() {
+	local i tmp="${CONF_FILE}.tmp.$$"
 	{
-		printf '# Network Toolkit options (edited by the tool: A, P)\n'
+		printf '# Network Toolkit options (edited by the tool: A, P, S, t, and i on LAN)\n'
 		printf 'interval=%s\npublic=%s\nresolvers=%s\nhist=%s\n' "$AUTO" "$PUBLIC" "$RESOLVERS" "$HISTN"
-	} >"$CONF_FILE" 2>/dev/null
+		printf 'live=%s\nevery=%s\nnotify=%s\n' "$NLIVE" "$EVERY" "$NCHAN"
+		for ((i = 0; i < ${#WK_NAME[@]}; i++)); do
+			printf 'wake=%s|%s|%s\n' "${WK_NAME[$i]}" "${WK_MAC[$i]}" "${WK_BC[$i]}"
+		done
+	} 2>/dev/null >"$tmp" && cat "$tmp" 2>/dev/null >"$CONF_FILE"
+	i=$?
+	rm -f -- "$tmp"
+	return "$i"
 }
 
 # watch.conf: one target per line, `kind|target|label|options`.
@@ -386,6 +627,7 @@ save_conf() {
 #   label    free text shown instead of the target (may be empty)
 #   options  key=value pairs separated by ";" (all optional):
 #            timeout=S  slow=MS  paused=1
+#            mute=YYYY-MM-DD HH:MM (local time: it runs, but counts for nothing)
 #            http: expect=200,3xx  contains=TEXT  method=GET|HEAD|POST
 #                  header=Name: value  follow=1|0  insecure=0|1  cert=DAYS
 #            dns:  type=A|AAAA|CNAME|MX|TXT|NS|SOA|CAA|SRV|PTR  server=IP
@@ -417,11 +659,15 @@ watch_valid() { # kind target -> 0 when the pair is usable
 	esac
 }
 
+# W_KEY names a check in state.conf and in every job: kind:target, the target as
+# it is shown, so no password gets there. Checks that differ only in what is
+# hidden get ~2, ~3 in the order of the file.
 load_watch() {
-	local line k t l o
+	local line k t l o key base n seen=" "
 	W_KIND=() W_TGT=() W_LBL=() W_OPT=() W_KEY=()
-	WATCH_BAD=0
+	WATCH_BAD=0 WATCH_TXT=""
 	[[ -r $WATCH_FILE ]] || return 0
+	WATCH_TXT=$(<"$WATCH_FILE")
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
 		nk_trim line "$line"
@@ -431,18 +677,40 @@ load_watch() {
 		nk_trim t "$t"
 		nk_trim l "$l"
 		nk_trim o "$o"
-		if ! watch_valid "$k" "$t" || [[ " ${W_KEY[*]-} " == *" $k:$t "* ]]; then
+		if ! watch_valid "$k" "$t" || [[ $seen == *" $k:$t "* ]]; then
 			# invalid, or the same kind+target twice (results are kept per target)
 			WATCH_BAD=$((WATCH_BAD + 1))
 			continue
 		fi
-		W_KIND+=("$k") W_TGT+=("$t") W_LBL+=("$l") W_OPT+=("$o") W_KEY+=("$k:$t")
+		seen+="$k:$t "
+		base="$k:$t" n=1
+		[[ $k == http ]] && nk_url_mask "$t" && base="http:$UM"
+		key=$base
+		while [[ " ${W_KEY[*]-} " == *" $key "* ]]; do
+			n=$((n + 1))
+			key="$base~$n"
+		done
+		W_KIND+=("$k") W_TGT+=("$t") W_LBL+=("$l") W_OPT+=("$o") W_KEY+=("$key")
 	done <"$WATCH_FILE"
 }
 
+watch_shut() { # watch.conf exists, and only its owner can read it
+	[[ -z $GATE ]] || return 1 # the caller has asked; no second message
+	[[ -e $WATCH_FILE ]] || (umask 077 && : >"$WATCH_FILE") 2>/dev/null || return 1
+	chmod 600 "$WATCH_FILE" 2>/dev/null
+	declare -F own_like >/dev/null && own_like "$WATCH_FILE"
+	return 0
+}
+
 save_watch() { # rewrite watch.conf from W_* (comments above the first target kept)
-	local i head="" line tmp="${WATCH_FILE}.tmp.$$"
+	local i head="" line now="" tmp="${WATCH_FILE}.tmp.$$"
+	W_ERR="could not write $WATCH_FILE"
 	gate "write $WATCH_FILE" || return 1
+	[[ -r $WATCH_FILE ]] && now=$(<"$WATCH_FILE")
+	if [[ $now != "$WATCH_TXT" ]]; then
+		W_ERR="watch.conf was changed meanwhile: read again, nothing was written"
+		return 1
+	fi
 	if [[ -r $WATCH_FILE ]]; then
 		while IFS= read -r line || [[ -n $line ]]; do
 			line=${line%$'\r'}
@@ -451,14 +719,14 @@ save_watch() { # rewrite watch.conf from W_* (comments above the first target ke
 		done <"$WATCH_FILE"
 	fi
 	[[ -n $head ]] || head="$WATCH_HEAD"$'\n'
-	{
+	( # an address or a header may hold a password: closed to others
+		umask 077
+		exec >"$tmp" || exit 1
 		printf '%s' "$head"
 		for ((i = 0; i < ${#W_KIND[@]}; i++)); do
 			printf '%s|%s|%s|%s\n' "${W_KIND[$i]}" "${W_TGT[$i]}" "${W_LBL[$i]}" "${W_OPT[$i]}"
 		done
-	} >"$tmp" 2>/dev/null || return 1
-	# cat over the old file keeps its owner and mode; no mv fork either way.
-	cat "$tmp" >"$WATCH_FILE" 2>/dev/null || {
+	) 2>/dev/null && watch_shut && cat "$tmp" >"$WATCH_FILE" 2>/dev/null || { # cat keeps the owner
 		rm -f -- "$tmp"
 		return 1
 	}
@@ -467,19 +735,41 @@ save_watch() { # rewrite watch.conf from W_* (comments above the first target ke
 
 # state.conf: results and history that survive a restart (tool-written).
 #   H|key|res|ms|msg|at|hist|info      one per watched target
+#   N|channel|key|up or down           what a notify channel was told last
 #   Q|name|type|srv|used|st|ans|ttl|ms|at|tool|sys|cmp|err   DNS history
 #   U|v4|v6|at                         the last public-IP answer
-load_state() {
+# A scheduled --check writes it while the TUI is open. So whoever changes H or N
+# calls state_open first (lock, read those again), and save_state ends it.
+state_key() { # key read from state.conf -> SK, its W_KEY (older versions wrote the whole address)
+	local i
+	SK=$1
+	[[ $SK == http:* && " ${W_KEY[*]-} " != *" $SK "* ]] || return 0
+	for ((i = 0; i < ${#W_KEY[@]}; i++)); do
+		[[ "${W_KIND[$i]}:${W_TGT[$i]}" == "$SK" ]] && SK=${W_KEY[$i]} && return 0
+	done
+}
+
+load_state() { # [checks] : with "checks" only H and N
 	local tag a b c d e f g h i j k l m n
 	[[ -r $STATE_FILE ]] || return 0
 	R_KEY=() R_RES=() R_MS=() R_MSG=() R_AT=() R_HIST=() R_INFO=()
-	Q_NAME=() Q_TYPE=() Q_SRV=() Q_USED=() Q_ST=() Q_ANS=() Q_TTL=() Q_MS=()
-	Q_AT=() Q_TOOL=() Q_SYS=() Q_CMP=() Q_ERR=()
+	TL_CH=() TL_KEY=() TL_ST=()
+	if [[ -z ${1:-} ]]; then
+		Q_NAME=() Q_TYPE=() Q_SRV=() Q_USED=() Q_ST=() Q_ANS=() Q_TTL=() Q_MS=()
+		Q_AT=() Q_TOOL=() Q_SYS=() Q_CMP=() Q_ERR=()
+	fi
 	while IFS='|' read -r tag a b c d e f g h i j k l m n; do
+		[[ -n ${1:-} && $tag == [QU] ]] && continue
 		case $tag in
 		H)
 			[[ $e =~ ^[0-9]+$ ]] || e=0
-			R_KEY+=("$a") R_RES+=("$b") R_MS+=("$c") R_MSG+=("$d") R_AT+=("$e") R_HIST+=("$f") R_INFO+=("$g")
+			[[ $a == http:* ]] && nk_mask_words "$g" && g=$MT
+			state_key "$a"
+			R_KEY+=("$SK") R_RES+=("$b") R_MS+=("$c") R_MSG+=("$d") R_AT+=("$e") R_HIST+=("$f") R_INFO+=("$g")
+			;;
+		N)
+			state_key "$b"
+			[[ $c == up || $c == down ]] && TL_CH+=("$a") TL_KEY+=("$SK") TL_ST+=("$c")
 			;;
 		Q)
 			[[ $i =~ ^[0-9]+$ ]] || i=0
@@ -494,16 +784,32 @@ load_state() {
 	done <"$STATE_FILE"
 }
 
+ST_OPEN=0
+state_open() { # [all] : lock state.conf and read what another process may have written
+	local k=checks
+	[[ ${1:-} == all ]] && k=""
+	# Without the lock the worst case is one lost sample: never a reason to stop.
+	declare -F ut_lock >/dev/null && ut_lock "$STATE_FILE.lock" 2 2>/dev/null
+	load_state "$k"
+	ST_OPEN=1
+}
+
 save_state() {
-	local i keep=" " start=0
+	local i keep=" " start=0 tmp="${STATE_FILE}.tmp.$$"
+	((ST_OPEN)) || state_open
 	for ((i = 0; i < ${#W_KEY[@]}; i++)); do keep+="${W_KEY[$i]} "; done
 	((${#Q_NAME[@]} > 40)) && start=$((${#Q_NAME[@]} - 40))
-	{
+	( # what you watch and look up is nobody else's business
+		umask 077
+		exec >"$tmp" || exit 1
 		printf '# Network Toolkit state (written by the tool)\n'
 		for ((i = 0; i < ${#R_KEY[@]}; i++)); do
 			[[ $keep == *" ${R_KEY[$i]} "* ]] || continue
 			printf 'H|%s|%s|%s|%s|%s|%s|%s\n' "${R_KEY[$i]}" "${R_RES[$i]}" "${R_MS[$i]}" \
 				"${R_MSG[$i]}" "${R_AT[$i]}" "${R_HIST[$i]}" "${R_INFO[$i]}"
+		done
+		for ((i = 0; i < ${#TL_KEY[@]}; i++)); do
+			[[ $keep == *" ${TL_KEY[$i]} "* ]] && printf 'N|%s|%s|%s\n' "${TL_CH[$i]}" "${TL_KEY[$i]}" "${TL_ST[$i]}"
 		done
 		for ((i = start; i < ${#Q_NAME[@]}; i++)); do
 			printf 'Q|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "${Q_NAME[$i]}" "${Q_TYPE[$i]}" \
@@ -511,7 +817,18 @@ save_state() {
 				"${Q_AT[$i]}" "${Q_TOOL[$i]}" "${Q_SYS[$i]}" "${Q_CMP[$i]}" "${Q_ERR[$i]}"
 		done
 		[[ -n $PUB4$PUB6 ]] && printf 'U|%s|%s|%s\n' "$PUB4" "$PUB6" "$PUB_AT"
-	} >"$STATE_FILE" 2>/dev/null
+		:
+	) 2>/dev/null && mv -f -- "$tmp" "$STATE_FILE" 2>/dev/null
+	i=$?
+	if ((i)); then rm -f -- "$tmp" 2>/dev/null; else own_state; fi
+	declare -F ut_unlock >/dev/null && ut_unlock "$STATE_FILE.lock"
+	ST_OPEN=0
+	return "$i"
+}
+
+own_state() { # run as root, the file still belongs to the owner of the toolbox
+	declare -F own_like >/dev/null && own_like "$STATE_FILE"
+	return 0
 }
 
 # --- Parsers (job side: they may fork, never on the render path) --------------
@@ -826,6 +1143,138 @@ nk_if_emit_linux() { # adds /sys facts (wireless, byte counters) on Linux
 	nk_if_emit
 }
 
+nk_link_put() { # the link read so far -> LK_* (nk_parse_links)
+	[[ -n $n ]] || return 0
+	[[ -n $mas ]] && { [[ $info == VLAN* && -n $par ]] && info+=" on $par"; par=$mas; }
+	LK_N+=("$n") LK_P+=("$par") LK_I+=("${info//|/!}") LK_S+=("$st")
+}
+
+nk_parse_links() { # `ip -d link show` file -> L|name|parent|what it is|state lines
+	local line n="" par="" mas="" info="" st="" w i j up all
+	local re='^[0-9]+: ([^:@ ]+)(@([^:]*))?: <[^>]*>(.*)$'
+	local -a t LK_N=() LK_P=() LK_I=() LK_S=()
+	while IFS= read -r line || [[ -n $line ]]; do
+		if [[ $line =~ $re ]]; then
+			nk_link_put
+			n=${BASH_REMATCH[1]} par=${BASH_REMATCH[3]} w=${BASH_REMATCH[4]} mas="" info="" st=""
+			# The other end of a veth pair elsewhere ("if12") and NONE are no parents.
+			[[ $par == NONE || $par =~ ^if[0-9]+$ || $n == veth* ]] && par=""
+			[[ $w =~ \ master\ ([^ ]+) ]] && mas=${BASH_REMATCH[1]}
+			continue
+		fi
+		read -r -a t <<<"$line"
+		w=""
+		case ${t[0]:-} in
+		vlan) [[ $line =~ \ id\ ([0-9]+) ]] && info="VLAN ${BASH_REMATCH[1]}" ;;
+		macvlan | macvtap | ipvlan | ipvtap) info="${t[0]} ${t[2]:-}" ;;
+		veth) par="" info="veth pair" ;;
+		bridge)
+			info="bridge · STP off"
+			[[ $line == *" stp_state 1 "* ]] && info="bridge · STP on"
+			[[ $line == *" vlan_filtering 1 "* ]] && info+=" · VLAN aware"
+			;;
+		bond)
+			info="bond · ${t[2]:-}"
+			[[ $line =~ \ active_slave\ ([^ ]+) ]] && info+=" · active ${BASH_REMATCH[1]}"
+			;;
+		team) info="team" ;;
+		vxlan | geneve)
+			[[ $line =~ \ id\ ([0-9]+) ]] && w=${BASH_REMATCH[1]}
+			info="${t[0]} $w"
+			[[ $line =~ \ (remote|group)\ ([^ ]+) ]] && info+=" to ${BASH_REMATCH[2]}"
+			[[ $line =~ \ dev\ ([^ ]+) ]] && par=${BASH_REMATCH[1]}
+			;;
+		gre | gretap | ipip | sit | erspan | vti | vti6 | ip6gre | ip6gretap | ip6tnl)
+			info="${t[0]} tunnel"
+			[[ $line != *" remote any "* && $line =~ \ remote\ ([^ ]+)\ local\ ([^ ]+) ]] && info+=" ${BASH_REMATCH[2]} to ${BASH_REMATCH[1]}"
+			[[ $line =~ \ dev\ ([^ ]+) ]] && par=${BASH_REMATCH[1]}
+			;;
+		wireguard) info="WireGuard tunnel" ;;
+		tun) info="${t[2]:-tun} device" ;;
+		bridge_slave | team_slave) [[ $line =~ \ state\ ([a-z]+) ]] && st=${BASH_REMATCH[1]} ;;
+		bond_slave)
+			st=backup
+			[[ $line == *" state ACTIVE "* ]] && st=active
+			[[ $line == *" mii_status UP "* ]] || st="member down"
+			;;
+		esac
+	done <"$1"
+	nk_link_put
+	for ((i = 0; i < ${#LK_N[@]}; i++)); do
+		if [[ ${LK_I[$i]} == bond* ]]; then
+			up=0 all=0
+			for ((j = 0; j < ${#LK_N[@]}; j++)); do
+				[[ ${LK_P[$j]} == "${LK_N[$i]}" && -n ${LK_S[$j]} ]] || continue
+				all=$((all + 1))
+				[[ ${LK_S[$j]} == "member down" ]] || up=$((up + 1))
+			done
+			LK_I[i]+=" · $up of $all members up"
+			if ((up == 0)); then LK_S[i]="no member"; elif ((up < all)); then LK_S[i]=degraded; fi
+		fi
+		[[ -z ${LK_P[$i]}${LK_I[$i]} ]] || printf 'L|%s|%s|%s|%s\n' "${LK_N[$i]}" "${LK_P[$i]}" "${LK_I[$i]}" "${LK_S[$i]}"
+	done
+}
+
+nk_parse_links_bsd() { # ifconfig -a file (macOS, BSD) -> the same L lines
+	local line n="" w
+	while IFS= read -r line || [[ -n $line ]]; do
+		if [[ $line != [[:space:]]* ]]; then
+			n=${line%%:*}
+			[[ $n == bridge[0-9]* ]] && printf 'L|%s||bridge|\n' "$n"
+			continue
+		fi
+		nk_trim line "$line"
+		case $line in
+		"member: "*)
+			w=${line#member: }
+			printf 'L|%s|%s|bridge member|\n' "${w%% *}" "$n"
+			;;
+		"laggport: "*)
+			w=${line#laggport: }
+			w=${w%% *}
+			printf 'L|%s|%s|link aggregate member|%s\n' "$w" "$n" "$([[ $line == *ACTIVE* ]] && printf active || printf 'member down')"
+			;;
+		"bond interfaces: "*) for w in ${line#bond interfaces: }; do printf 'L|%s|%s|bond member|\n' "$w" "$n"; done ;;
+		"vlan: "*" parent interface: "*)
+			w=${line#vlan: }
+			printf 'L|%s|%s|VLAN %s|\n' "$n" "${line##*: }" "${w%% *}"
+			;;
+		esac
+	done <"$1"
+}
+
+nk_vendors() { # a file of A| lines -> V|aa:bb:cc|vendor lines, from a list this machine has
+	local f tag m want=" " _
+	while IFS='|' read -r tag _ m _; do
+		[[ $tag == A ]] && nk_mac "$m" && [[ $want != *" ${MAC:0:8} "* ]] && want+="${MAC:0:8} "
+	done <"$1"
+	for m in ${WK_MAC[@]+"${WK_MAC[@]}"}; do [[ $want == *" ${m:0:8} "* ]] || want+="${m:0:8} "; done
+	[[ $want != " " ]] || return 0
+	for f in "${NET_OUI:-}" /usr/share/ieee-data/oui.txt /var/lib/ieee-data/oui.txt /usr/share/hwdata/oui.txt \
+		/usr/share/misc/oui.txt /usr/share/arp-scan/ieee-oui.txt /usr/share/nmap/nmap-mac-prefixes \
+		/usr/share/wireshark/manuf /usr/local/share/nmap/nmap-mac-prefixes /opt/homebrew/share/nmap/nmap-mac-prefixes \
+		"/c/Program Files (x86)/Nmap/nmap-mac-prefixes" "/c/Program Files/Wireshark/manuf"; do
+		[[ -n $f && -f $f && -r $f ]] || continue
+		LC_ALL=C awk -v want="$want" '
+			BEGIN { n = split(want, a, " "); for (i = 1; i <= n; i++) { k = toupper(a[i]); gsub(/:/, "", k); w[k] = a[i] } }
+			/^#/ { next }
+			{
+				sub(/\r$/, "")
+				k = toupper($1); gsub(/[:-]/, "", k)
+				if (length(k) != 6 || !(k in w)) next
+				v = $0
+				sub(/^[ \t]*[^ \t]+[ \t]+/, "", v)
+				sub(/^\((hex|base 16)\)[ \t]+/, "", v)
+				sub(/^.*\t/, "", v) # wireshark: short name, tab, full name
+				gsub(/[|\001-\037]/, " ", v)
+				print "V|" w[k] "|" v
+				delete w[k]
+				if (--n == 0) exit
+			}' "$f"
+		return 0
+	done
+}
+
 nk_parse_ip_route() { # `ip route show` / `ip -6 route show` file fam -> T| lines, GW4/GW6
 	local line w prev dst gw dev met
 	local -a t
@@ -1127,6 +1576,7 @@ scan_job() {
 			done <"$TD/ssid"
 		fi
 		nk_parse_ifconfig "$TD/ifc" >>"$out"
+		nk_parse_links_bsd "$TD/ifc" >>"$out"
 		nk_parse_route_unix "$TD/rt4" 4 >>"$out"
 		nk_parse_route_unix "$TD/rt6" 6 >>"$out"
 		nk_parse_arp "$TD/arp" >>"$out"
@@ -1140,7 +1590,10 @@ scan_job() {
 			nk_cap rt4 ip route show &
 			nk_cap rt6 ip -6 route show &
 			nk_cap nb ip neigh show &
+			nk_cap links ip -d link show &
 			wait
+			[[ -s $TD/links ]] || nk_cap links ip link show # busybox
+			nk_parse_links "$TD/links" >>"$out"
 			nk_parse_ip_addr "$TD/addr" >>"$out"
 			nk_parse_ip_route "$TD/rt4" 4 >>"$out"
 			nk_parse_ip_route "$TD/rt6" 6 >>"$out"
@@ -1188,6 +1641,8 @@ scan_job() {
 		fi
 		;;
 	esac
+	nk_vendors "$out" >"$TD/ven"
+	while IFS= read -r l; do printf '%s\n' "$l"; done <"$TD/ven" >>"$out"
 	[[ -z $proxy ]] && proxy=${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-}}}}
 	[[ -n $proxy && $proxy != direct* && $proxy != system:* ]] && proxy="env: $proxy"
 	[[ -z $proxy ]] && proxy="none"
@@ -1196,7 +1651,10 @@ scan_job() {
 	printf 'B|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$NOS" "$bk" "${HOSTN//|/!}" "${DOMAIN//|/!}" \
 		"$GW4" "$GW4IF" "$GW6" "$DNS_SRV" "$via" "$proxy" "$note"
 	while IFS= read -r l || [[ -n $l ]]; do printf '%s\n' "$l"; done <"$out"
-	((PUBLIC)) && [[ -z ${NET_FIXTURES:-} ]] && public_job
+	if [[ -z ${NET_FIXTURES:-} ]]; then
+		((PUBLIC)) && public_job
+		declare -F sc_state >/dev/null && sc_state "$SC_TAG" && printf 'J|%s\n' "$SC_ST"
+	fi
 	rm -rf -- "$TD"
 	return 0
 }
@@ -1663,7 +2121,7 @@ check_http() { # index -> RES MS MSG INFO
 	fi
 	# Bare file names inside the job dir: Git Bash's curl.exe is a native
 	# program and cannot open /tmp/... paths (and MSYS conversion is off).
-	c=(curl -sS -o "$b.body" -D "$b.hdr" --max-time "$to" -A "cli-toolbox-net/1"
+	c=(curl -q -sS -o "$b.body" -D "$b.hdr" --max-time "$to" -A "cli-toolbox-net/1"
 		-w '%{http_code}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_starttransfer}|%{time_total}|%{num_redirects}|%{url_effective}|%{size_download}|%{remote_ip}')
 	[[ $fol != 0 ]] && c+=(-L --max-redirs 10)
 	[[ $ins == 1 ]] && c+=(-k)
@@ -1672,7 +2130,7 @@ check_http() { # index -> RES MS MSG INFO
 	HEAD) c+=(-I) ;;
 	*) c+=(-X "$meth") ;;
 	esac
-	[[ -n $hdr ]] && c+=(-H "$hdr")
+	nk_curl_cfg "$u" "$hdr"
 	if [[ -n ${NET_FIXTURES:-} ]]; then
 		nk_cap_dns "$d.hdr" http hdr
 		nk_cap_dns "$d.body" http body
@@ -1680,7 +2138,7 @@ check_http() { # index -> RES MS MSG INFO
 		[[ -r $NET_FIXTURES/http.w ]] && IFS= read -r out <"$NET_FIXTURES/http.w"
 		rc=0
 	else
-		out=$(cd "$TD" && nk_w "${c[@]}" "$u" 2>"$b.err")
+		out=$(cd "$TD" && printf '%s' "$CFG" | nk_w "${c[@]}" -K - 2>"$b.err")
 		rc=$?
 	fi
 	IFS='|' read -r code tn tc ta tf tt nr ue sz ip <<<"$out"
@@ -1769,7 +2227,11 @@ check_one() { # index -> one K| line
 	to=$OV
 	[[ $to =~ ^[0-9]+$ ]] && ((to > 0)) || to=$TO
 	case $k in
-	http) check_http "$i" ;;
+	http)
+		check_http "$i"
+		nk_mask_words "$INFO" # the addresses it was sent to
+		INFO=$MT
+		;;
 	ping)
 		nk_opt "$o" count 3
 		cnt=$OV
@@ -2052,14 +2514,110 @@ public_job() { # -> U|v4|v6|err (the only call that leaves this machine on its o
 	printf 'U|%s|%s|%s|%s\n' "$a" "$b" "$e" "$NOWJ"
 }
 
+# --- Live rates: the byte counters, read again and again ----------------------------
+rate_ms() { # -> RA_NOW (milliseconds; whole seconds before bash 5)
+	if [[ -n ${EPOCHREALTIME:-} ]]; then
+		RA_NOW=${EPOCHREALTIME/[.,]/}
+		RA_NOW=$((RA_NOW / 1000))
+	else
+		RA_NOW=$((SECONDS * 1000))
+	fi
+}
+
+rate_job() { # Windows, macOS, BSD -> Y|milliseconds, then C|interface|bytes in|bytes out
+	local i line o
+	local -a t
+	nk_os
+	nk_tmpd || return 0
+	if [[ $NOS == win ]]; then
+		nk_cap sub netsh interface ipv4 show subinterfaces
+		nk_parse_subif "$TD/sub"
+		rate_ms
+		printf 'Y|%s\n' "$RA_NOW"
+		for ((i = 0; i < ${#SB_N[@]}; i++)); do printf 'C|%s|%s|%s\n' "${SB_N[$i]}" "${SB_RX[$i]}" "${SB_TX[$i]}"; done
+	else
+		nk_cap ib netstat -ibn
+		rate_ms
+		printf 'Y|%s\n' "$RA_NOW"
+		while IFS= read -r line; do
+			read -r -a t <<<"$line"
+			[[ ${t[2]:-} == "<Link"* ]] || continue
+			o=6 # some have no address column
+			((${#t[@]} >= 11)) || o=5
+			printf 'C|%s|%s|%s\n' "${t[0]%\*}" "${t[$o]:-}" "${t[$((o + 3))]:-}"
+		done <"$TD/ib"
+	fi
+	rm -rf -- "$TD"
+}
+
+rate_of() { # interface [index to try first] -> RA_I or 1
+	RA_I=${2:-0}
+	[[ ${RA_KEY[$RA_I]:-} == "$1" ]] && return 0
+	for ((RA_I = 0; RA_I < ${#RA_KEY[@]}; RA_I++)); do [[ ${RA_KEY[$RA_I]} == "$1" ]] && return 0; done
+	return 1
+}
+
+rate_hist() { # "v1 v2 ..." new -> RH, the newest RA_KEEP of them
+	set -- $1 "$2"
+	(($# > RA_KEEP)) && shift
+	RH="$*"
+}
+
+rate_put() { # index-to-try interface bytes-in bytes-out ms (since the last sample; 0 = a new start)
+	local i rx=$3 tx=$4 dt=$5
+	[[ $rx =~ ^[0-9]+$ && $tx =~ ^[0-9]+$ ]] || return 0
+	if ! rate_of "$2" "$1"; then
+		RA_KEY+=("$2") RA_RX+=("$rx") RA_TX+=("$tx") RA_IN+=("") RA_OUT+=("") RA_HI+=("") RA_HO+=("")
+		return 0
+	fi
+	i=$RA_I
+	if ((dt > 0 && rx >= RA_RX[i] && tx >= RA_TX[i])); then # smaller: the counter began again
+		RA_IN[i]=$(((rx - RA_RX[i]) * 1000 / dt)) RA_OUT[i]=$(((tx - RA_TX[i]) * 1000 / dt))
+		rate_hist "${RA_HI[$i]}" "${RA_IN[$i]}"
+		RA_HI[i]=$RH
+		rate_hist "${RA_HO[$i]}" "${RA_OUT[$i]}"
+		RA_HO[i]=$RH
+	fi
+	RA_RX[i]=$rx RA_TX[i]=$tx
+}
+
+rate_step() { # milliseconds now -> RA_DT, 0 when the last sample is too old for one bar
+	RA_DT=$(($1 - RA_T))
+	((RA_T > 0 && RA_DT < 20000)) || RA_DT=0
+	RA_T=$1
+}
+
+rate_read() { # Linux: straight from /sys, no fork
+	local x s rx tx
+	rate_ms
+	rate_step "$RA_NOW"
+	for ((x = 0; x < ${#I_NAME[@]}; x++)); do
+		s=/sys/class/net/${I_NAME[$x]}/statistics
+		[[ -r $s/rx_bytes ]] || continue
+		read -r rx <"$s/rx_bytes" && read -r tx <"$s/tx_bytes" && rate_put "$x" "${I_NAME[$x]}" "$rx" "$tx" "$RA_DT"
+	done 2>/dev/null
+}
+
+rate_apply() { # stdin: rate_job output
+	local tag a b c x=0
+	RA_DT=0
+	while IFS='|' read -r tag a b c; do
+		case $tag in
+		Y) rate_step "$a" ;;
+		C) rate_put "$x" "$a" "$b" "$c" "$RA_DT" && x=$((x + 1)) ;;
+		esac
+	done
+}
+
 # --- Applying job output (fork-free) ------------------------------------------------
 scan_apply() { # stdin: scan_job output
 	local tag a b c d e f g h i j k l m n got=0 x y
-	local -a rdn=() rdv=() o0=() o1=() o2=() o3=() o4=()
+	local -a rdn=() rdv=() o0=() o1=() o2=() o3=() o4=() ln=() lp=() li=() ls=() vp=() vn=()
 	I_NAME=() I_STATE=() I_KIND=() I_V4=() I_V6=() I_MAC=() I_MTU=() I_GW=()
 	I_DNS=() I_DHCP=() I_DESC=() I_LEASE=() I_RX=() I_TX=() I_ORD=()
 	RT_DST=() RT_GW=() RT_IF=() RT_MET=() RT_FAM=()
-	NB_IP=() NB_MAC=() NB_IF=() NB_ST=()
+	NB_IP=() NB_MAC=() NB_IF=() NB_ST=() NB_VEN=()
+	I_PAR=() I_LINK=() I_MST=() I_TREE=()
 	WIFI_IF="" WIFI_SSID="" WIFI_SIG="" WIFI_RATE="" WIFI_BAND="" WIFI_RADIO="" WIFI_CH=""
 	while IFS='|' read -r tag a b c d e f g h i j k l m n; do
 		case $tag in
@@ -2074,10 +2632,16 @@ scan_apply() { # stdin: scan_job output
 			I_RX+=("$m") I_TX+=("$n")
 			;;
 		T) RT_DST+=("$a") RT_GW+=("$b") RT_IF+=("$c") RT_MET+=("$d") RT_FAM+=("$e") ;;
-		A) NB_IP+=("$a") NB_MAC+=("$b") NB_IF+=("$c") NB_ST+=("$d") ;;
+		A)
+			nk_mac "$b" && b=$MAC
+			NB_IP+=("$a") NB_MAC+=("$b") NB_IF+=("$c") NB_ST+=("$d")
+			;;
+		L) ln+=("$a") lp+=("$b") li+=("$c") ls+=("$d") ;;
+		V) vp+=("$a") vn+=("$b") ;;
 		W) WIFI_IF=$a WIFI_SSID=$b WIFI_SIG=$c WIFI_RATE=$d WIFI_BAND=$e WIFI_RADIO=$f WIFI_CH=$g ;;
 		R) rdn+=("$a") rdv+=("$b") ;;
 		U) public_apply_line "$a" "$b" "$c" "$d" ;;
+		J) SCHED_ST=$a ;;
 		esac
 	done
 	((got)) || return 1
@@ -2095,6 +2659,15 @@ scan_apply() { # stdin: scan_job output
 				[[ ${rdn[$y]} == "${I_NAME[$x]}" ]] && I_DNS[x]=${rdv[$y]}
 			done
 		fi
+		I_PAR[x]="" I_LINK[x]="" I_MST[x]="" I_TREE[x]=""
+		for ((y = 0; y < ${#ln[@]}; y++)); do
+			[[ ${ln[$y]} == "${I_NAME[$x]}" ]] || continue
+			# macOS says "bridge" and "member of" on two lines.
+			I_PAR[x]=${lp[$y]:-${I_PAR[$x]}} I_LINK[x]=${li[$y]} I_MST[x]=${ls[$y]}
+			if [[ ${I_KIND[$x]} == eth ]]; then
+				case ${li[$y]} in bridge*member) ;; bridge*) I_KIND[x]=bridge ;; bond*up) I_KIND[x]=bond ;; VLAN*) I_KIND[x]=vlan ;; *tunnel* | vxlan* | geneve*) I_KIND[x]=vpn ;; esac
+			fi
+		done
 		# macOS: networksetup said which device is the Wi-Fi one.
 		[[ -n $WIFI_IF && ${I_NAME[$x]} == "$WIFI_IF" && ${I_KIND[$x]} == eth ]] && I_KIND[x]=wifi
 		# Windows names the default route's interface by address.
@@ -2111,7 +2684,16 @@ scan_apply() { # stdin: scan_job output
 			o0+=("$x")
 		fi
 	done
-	I_ORD=(${o0[@]+"${o0[@]}"} ${o1[@]+"${o1[@]}"} ${o2[@]+"${o2[@]}"} ${o3[@]+"${o3[@]}"} ${o4[@]+"${o4[@]}"})
+	if_tree ${o0[@]+"${o0[@]}"} ${o1[@]+"${o1[@]}"} ${o2[@]+"${o2[@]}"} ${o3[@]+"${o3[@]}"} ${o4[@]+"${o4[@]}"}
+	WK_VEN=()
+	for ((x = 0; x < ${#NB_MAC[@]}; x++)); do
+		mac_vendor "${NB_MAC[$x]}"
+		NB_VEN[x]=$VEN
+	done
+	for ((x = 0; x < ${#WK_MAC[@]}; x++)); do
+		mac_vendor "${WK_MAC[$x]}"
+		WK_VEN[x]=$VEN
+	done
 	# Windows: the resolvers are per adapter; the default route's adapter wins.
 	if [[ -z $DNS_SRV ]]; then
 		for x in ${I_ORD[@]+"${I_ORD[@]}"}; do
@@ -2124,6 +2706,41 @@ scan_apply() { # stdin: scan_job output
 		done
 	fi
 	return 0
+}
+
+mac_vendor() { # mac -> VEN, from scan_apply's vp / vn
+	local y
+	VEN=""
+	[[ $1 == ??:??:??:??:??:?? ]] || return 0
+	for ((y = 0; y < ${#vp[@]}; y++)); do
+		[[ ${1:0:8} == "${vp[$y]}" ]] && VEN=${vn[$y]} && return 0
+	done
+	# Second digit 2, 6, a or e: made up by the system, no vendor to look for.
+	case ${1:1:1} in 2 | 6 | a | e) VEN="(set locally)" ;; esac
+}
+
+if_tree() { # index... in display order -> I_ORD with members under what holds them, and I_TREE
+	local x y seen=" "
+	local -a kid=() has=()
+	for x in "$@"; do
+		[[ -n ${I_PAR[$x]} ]] || continue
+		for y in "$@"; do
+			[[ ${I_NAME[$y]} == "${I_PAR[$x]}" && $x != "$y" ]] && kid[y]="${kid[y]:-} $x" && has[x]=1
+		done
+	done
+	I_ORD=()
+	for x in "$@"; do [[ -n ${has[x]:-} ]] || if_tree_put "$x" 0; done
+	for x in "$@"; do if_tree_put "$x" 0; done # a loop has no top: nothing may go missing
+}
+
+if_tree_put() { # index depth : it and its members (the locals of if_tree)
+	local x=$1 d=$2 p="" y
+	[[ $seen != *" $x "* ]] || return 0
+	seen+="$x "
+	I_ORD+=("$x")
+	((d)) && printf -v p '%*s|- ' $((d * 3 - 3)) ""
+	I_TREE[x]=$p
+	for y in ${kid[x]:-}; do if_tree_put "$y" $((d + 1)); done
 }
 
 if_has_addr() { # index -> 0 when it has an IPv4 or a non-link-local IPv6 address
@@ -2157,6 +2774,13 @@ watch_of() { # key -> WI or 1
 	return 1
 }
 
+watch_tgt() { # kind target (the real one) -> WI or 1
+	for ((WI = 0; WI < ${#W_KEY[@]}; WI++)); do
+		[[ ${W_KIND[$WI]} == "$1" && ${W_TGT[$WI]} == "$2" ]] && return 0
+	done
+	return 1
+}
+
 CHG_DOWN="" CHG_UP=""
 check_apply() { # stdin: check_job output
 	local tag key res ms msg info at s h n old
@@ -2181,13 +2805,88 @@ check_apply() { # stdin: check_job output
 		set -- $h
 		while (($# > HISTN)); do shift; done
 		R_HIST[RI]="$*"
-		watch_of "$key" && n=${W_LBL[$WI]:-${W_TGT[$WI]}} || n=$key
+		n=$key
+		if watch_of "$key"; then
+			w_names "$WI"
+			n=$WN
+			nk_mute "${W_OPT[$WI]}" && continue
+		fi
 		if [[ $res == fail && ($old == ok || $old == warn) ]]; then
 			CHG_DOWN+="${CHG_DOWN:+, }$n"
 		elif [[ $old == fail && $res != fail ]]; then
 			CHG_UP+="${CHG_UP:+, }$n"
 		fi
 	done
+}
+
+# --- Telling a channel (lib/notify.sh) ------------------------------------------------
+# What a channel was told last is kept per check in state.conf, so a change is
+# told once, however many runs of --check see it. A muted check is left out: a
+# change during the mute is told when it ends, if it still holds.
+nk_channels() { # read notify.conf -> NT_NAME ; 1 + NT_ERR
+	local root="${SCRIPT_DIR}/../.."
+	NT_ERR="needs lib/notify.sh from the toolbox"
+	# shellcheck source=../../lib/notify.sh
+	[[ -r $root/lib/notify.sh ]] && . "$root/lib/notify.sh"
+	[[ -n ${_NOTIFY_LIB_LOADED:-} ]] && nt_init "$root" && nt_load
+}
+
+told_of() { # channel key -> TI or 1
+	for ((TI = 0; TI < ${#TL_KEY[@]}; TI++)); do
+		[[ ${TL_KEY[$TI]} == "$2" && ${TL_CH[$TI]} == "$1" ]] && return 0
+	done
+	return 1
+}
+
+told_set() { # channel key up|down
+	if told_of "$1" "$2"; then TL_ST[TI]=$3; else TL_CH+=("$1") TL_KEY+=("$2") TL_ST+=("$3"); fi
+}
+
+tell_plan() { # channel index... -> T_DN (went down) T_UP (came back) ; noted as told
+	local ch=$1 i now was
+	shift
+	T_DN=() T_UP=()
+	for i in "$@"; do
+		nk_mute "${W_OPT[$i]}" && continue
+		res_of "${W_KEY[$i]}" || continue
+		now=up was=up # never told about: down is news, up is not
+		[[ ${R_RES[$RI]} == fail ]] && now=down
+		told_of "$ch" "${W_KEY[$i]}" && was=${TL_ST[$TI]}
+		told_set "$ch" "${W_KEY[$i]}" "$now"
+		[[ $now == "$was" ]] && continue
+		if [[ $now == down ]]; then T_DN+=("$i"); else T_UP+=("$i"); fi
+	done
+}
+
+tell_send() { # channel down|up index... : 0 told (or the channel does not want it), 1 = due again next time
+	local ch=$1 st=$2 i names="" body="" lv=crit w="net down"
+	shift 2
+	[[ $st == up ]] && lv=ok w="net back up"
+	for i in "$@"; do
+		res_of "${W_KEY[$i]}" || continue
+		w_names "$i"
+		names+="${names:+, }$WN"
+		body+="$st  ${W_KIND[$i]} $WT: ${R_MSG[$RI]}${R_MS[$RI]:+ (${R_MS[$RI]} ms)}"$'\n'
+	done
+	nk_channels || {
+		printf 'net: not sent to %s: %s\n' "$ch" "$NT_ERR" >&2
+		return 1
+	}
+	if nt_find "$ch"; then
+		# Below the channel's min= it is never sent: that counts as told.
+		nt_opt "${NT_OPT[$NT_I]}" min ok
+		nt_rank "$NT_OV"
+		i=$NT_RK
+		nt_rank "$lv"
+		((NT_RK < i)) && return 0
+	fi
+	nt_send "$ch" "${HOSTNAME:-host}: $w: $names" "$body" "$lv"
+	case $? in
+	0) return 0 ;;
+	3) return 1 ;; # held back by quiet= (or a dry run): the next run tries again
+	esac
+	printf 'net: not sent to %s: %s\n' "$ch" "$NT_ERR" >&2
+	return 1
 }
 
 dns_apply() { # stdin: dns_job output -> newest query (replaces a re-run of the same one)
@@ -2274,6 +2973,11 @@ hops_apply() { # stdin: hops_job output
 # --- Job control ----------------------------------------------------------------
 job_free() { # 0 when no job runs (else a toast saying which one)
 	[[ -z $JOB ]] && return 0
+	if [[ $JOB == rate ]]; then # reads again in a moment: never in the way
+		bg_stop
+		JOB=""
+		return 0
+	fi
 	if [[ $JOB == trace ]]; then
 		toast "a trace is running — t on PATH stops it" "$YE"
 	else
@@ -2379,6 +3083,7 @@ sel_key() { # -> SK2, the selection's identity
 	2) SK2=${W_KEY[$GI]} ;;
 	3) SK2=${H_N[$GI]} ;;
 	4) SK2=$GI ;;
+	5) if ((GI >= IX_SAVED)); then SK2="s ${WK_NAME[$((GI - IX_SAVED))]}"; else SK2="n ${NB_IP[$GI]}"; fi ;;
 	esac
 }
 
@@ -2392,6 +3097,7 @@ restore_sel() { # key
 		1) [[ "${Q_NAME[$i]}/${Q_TYPE[$i]}/${Q_SRV[$i]}" == "$k" ]] ;;
 		2) [[ ${W_KEY[$i]} == "$k" ]] ;;
 		3) [[ ${H_N[$i]} == "$k" ]] ;;
+		5) if ((i >= IX_SAVED)); then [[ "s ${WK_NAME[$((i - IX_SAVED))]}" == "$k" ]]; else [[ "n ${NB_IP[$i]}" == "$k" ]]; fi ;;
 		*) [[ $i == "$k" ]] ;;
 		esac && {
 			SEL=$r
@@ -2419,6 +3125,7 @@ job_collect() { # apply a finished job (or a trace's new hops); 0 when the scree
 	case $j in
 	scan)
 		LOADED=1
+		load_state checks # what scheduled runs found meanwhile
 		if ((rc == 0)) && scan_apply <"$BG_OUT"; then
 			[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
 		else
@@ -2426,6 +3133,7 @@ job_collect() { # apply a finished job (or a trace's new hops); 0 when the scree
 		fi
 		;;
 	check)
+		state_open
 		((rc == 0)) && check_apply <"$BG_OUT"
 		save_state
 		check_toast
@@ -2448,6 +3156,7 @@ job_collect() { # apply a finished job (or a trace's new hops); 0 when the scree
 		: >"$TR_PIDF" 2>/dev/null
 		trace_toast
 		;;
+	rate) ((rc == 0)) && rate_apply <"$BG_OUT" ;;
 	hops)
 		((rc == 0)) && hops_apply <"$BG_OUT"
 		toast "✔ probed every hop (5 pings each)" "$GR"
@@ -2474,7 +3183,8 @@ job_collect() { # apply a finished job (or a trace's new hops); 0 when the scree
 check_toast() {
 	local i o=0 w=0 f=0
 	if [[ -n $FOCUS ]] && res_of "$FOCUS" && watch_of "$FOCUS"; then
-		local n=${W_LBL[$WI]:-${W_TGT[$WI]}}
+		w_names "$WI"
+		local n=$WN
 		case ${R_RES[$RI]} in
 		ok) toast "✔ $n: ${R_MSG[$RI]}${R_MS[$RI]:+ · ${R_MS[$RI]} ms}" "$GR" ;;
 		warn) toast "$n: ${R_MSG[$RI]}${R_MS[$RI]:+ · ${R_MS[$RI]} ms}" "$YE" ;;
@@ -2535,7 +3245,22 @@ trace_toast() {
 }
 
 AUTO_RUN=0
-sheet_idle() { # auto-checks: every AUTO seconds, quietly (lib idle tick)
+sheet_idle() { # live rates on the interfaces sheet, and auto-checks every AUTO seconds (lib idle tick)
+	if ((NLIVE && SHEET == 0 && ! HELP && ! SETTINGS && ! SEARCHING)) && [[ -z $JOB && $BK == ok ]]; then
+		if [[ $NOS == linux && -d /sys/class/net ]]; then
+			if ((SECONDS - RA_AT >= 2)); then
+				RA_AT=$SECONDS
+				rate_read
+				return 0
+			fi
+		elif ((SECONDS - RA_AT >= 5)); then
+			RA_AT=$SECONDS
+			BUSY_MSG="reading the counters…"
+			JOB=rate
+			bg_start rate_job || JOB=""
+			return 1
+		fi
+	fi
 	((AUTO > 0 && ${#W_KEY[@]} > 0)) || return 1
 	((HELP || SETTINGS || SEARCHING)) && return 1
 	[[ -z $JOB ]] || return 1
@@ -2556,10 +3281,26 @@ sheet_idle() { # auto-checks: every AUTO seconds, quietly (lib idle tick)
 # --- Lists ------------------------------------------------------------------
 i_state() { # iface index -> SS / SC2
 	local i=$1
+	case ${I_MST[$i]:-} in
+	"member down" | "no member")
+		SS=${I_MST[$i]} SC2=r
+		return
+		;;
+	degraded | listening | learning | blocking)
+		SS=${I_MST[$i]} SC2=y
+		return
+		;;
+	active | backup | forwarding)
+		if [[ ${I_STATE[$i]} == up ]]; then
+			SS=${I_MST[$i]} SC2=g
+			return
+		fi
+		;;
+	esac
 	if [[ ${I_STATE[$i]} != up ]]; then
 		SS=down SC2=d
 		[[ ${I_KIND[$i]} == wifi || ${I_KIND[$i]} == eth ]] && SS=unplugged
-	elif ! if_has_addr "$i"; then
+	elif ! if_has_addr "$i" && [[ -z ${I_PAR[$i]:-} || ${I_KIND[$i]} == vlan ]]; then
 		SS="no address" SC2=y
 	else
 		SS=up SC2=g
@@ -2592,6 +3333,10 @@ w_state() { # watch index -> SS / SC2
 	nk_opt "${W_OPT[$i]}" paused 0
 	if [[ $OV == 1 ]]; then
 		SS=paused SC2=d
+		return
+	fi
+	if nk_mute "${W_OPT[$i]}"; then
+		SS=muted SC2=d
 		return
 	fi
 	if ! res_of "${W_KEY[$i]}"; then
@@ -2640,6 +3385,7 @@ info_state() { # row -> SS / SC2
 	7) if [[ $PROXY == none || $PROXY == direct* ]]; then SS=none SC2=d; else SS=set SC2=y; fi ;;
 	8) if [[ ${FL_LABEL:-none} == none ]]; then SS="no cache" SC2=d; else SS=flushable SC2=g; fi ;;
 	9) if ((AUTO || PUBLIC)); then SS=online SC2=y; else SS=offline SC2=g; fi ;;
+	10) if [[ $SCHED_ST == on ]]; then SS="every ${EVERY}m" SC2=g; else SS=off SC2=d; fi ;;
 	esac
 	[[ -n $SS ]] || SS="-"
 }
@@ -2651,11 +3397,16 @@ first_v4() { # iface index -> FV (first IPv4 without the prefix, "" none)
 
 sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
 	case $SHEET in
-	0) COLH=("INTERFACE ADDRESS" STATE KIND GATEWAY:16 IN:9:r OUT:9:r DNS:24 MAC:17 MTU:5:r ADAPTER:40) ;;
+	0)
+		COLH=("INTERFACE ADDRESS" STATE KIND)
+		((NLIVE)) && COLH+=(IN/S:9:r OUT/S:9:r)
+		COLH+=(GATEWAY:16 IN:9:r OUT:9:r DNS:24 MAC:17 MTU:5:r ADAPTER:40)
+		;;
 	1) COLH=("LOOKUP" RESULT TIME ASKED:20 TTL:7:r WHEN:10:r SYSTEM:10) ;;
 	2) COLH=(TARGET STATE TIME KIND:6 CHECKED:10:r MESSAGE:36 ADDRESS:40) ;;
 	3) COLH=("HOP ADDRESS" STATE TRACE REPLIES:7:r AVERAGE:7:r) ;;
 	4) COLH=(ITEM STATE "" VALUE:60) ;;
+	5) COLH=(DEVICE STATE KIND MAC:17 VENDOR:30 ADDRESS:24 INTERFACE:14) ;;
 	esac
 }
 
@@ -2665,7 +3416,16 @@ row_cols() { # item index -> ROWC
 	0)
 		[[ -n ${I_RX[i]} ]] && nk_bytes "${I_RX[i]}" && a=$NB
 		[[ -n ${I_TX[i]} ]] && nk_bytes "${I_TX[i]}" && b=$NB
-		ROWC=("${I_GW[i]%% *}" "$a" "$b" "${I_DNS[i]}" "${I_MAC[i]}" "${I_MTU[i]}" "${I_DESC[i]}")
+		ROWC=()
+		if ((NLIVE)); then
+			if rate_of "${I_NAME[i]}" "$i" && [[ -n ${RA_IN[RA_I]} ]]; then
+				nk_bytes "${RA_IN[RA_I]}"
+				ROWC+=("$NB")
+				nk_bytes "${RA_OUT[RA_I]}"
+				ROWC+=("$NB")
+			else ROWC+=("" ""); fi
+		fi
+		ROWC+=("${I_GW[i]%% *}" "$a" "$b" "${I_DNS[i]}" "${I_MAC[i]}" "${I_MTU[i]}" "${I_DESC[i]:-${I_LINK[i]:-}}")
 		;;
 	1)
 		nk_ago "${Q_AT[i]}"
@@ -2678,7 +3438,8 @@ row_cols() { # item index -> ROWC
 			nk_ago "${R_AT[RI]}"
 			a=$AGO b=${R_MSG[RI]}
 		fi
-		ROWC=("${W_KIND[i]}" "$a" "$b" "${W_TGT[i]}")
+		w_names "$i"
+		ROWC=("${W_KIND[i]}" "$a" "$b" "$WT")
 		;;
 	3)
 		[[ -n ${H_RECV[i]} ]] && a="${H_RECV[i]}/${H_SENT[i]}"
@@ -2696,9 +3457,55 @@ row_cols() { # item index -> ROWC
 			[[ $a == *://*@* ]] && a="${a%%://*}://***@${a##*@}" # never the password
 			;;
 		8) a=$FL_LABEL ;;
+		10) [[ $SCHED_ST == on ]] && a="tells ${NCHAN:-nobody}" ;;
 		esac
 		ROWC=("${a# · }")
 		;;
+	5)
+		if ((i >= IX_SAVED)); then
+			i=$((i - IX_SAVED))
+			lan_seen "$i"
+			ROWC=("${WK_MAC[i]}" "${WK_VEN[i]:-}" "${LAN_IP%% *}" "$LAN_IF")
+		else
+			ROWC=("${NB_MAC[i]}" "${NB_VEN[i]:-}" "${NB_IP[i]}" "${NB_IF[i]}")
+		fi
+		;;
+	esac
+}
+
+lan_seen() { # saved device -> LAN_IP (its addresses now) LAN_IF LAN_ST (the neighbour row) ; 1 = not there
+	local y
+	LAN_IP="" LAN_IF="" LAN_ST=-1
+	for ((y = 0; y < ${#NB_MAC[@]}; y++)); do
+		[[ ${NB_MAC[$y]} == "${WK_MAC[$1]}" ]] || continue
+		LAN_IP+="${LAN_IP:+ }${NB_IP[$y]}" LAN_IF=${NB_IF[$y]}
+		((LAN_ST < 0)) && LAN_ST=$y
+	done
+	((LAN_ST >= 0))
+}
+
+lan_saved() { # mac -> LAN_I or 1
+	for ((LAN_I = 0; LAN_I < ${#WK_MAC[@]}; LAN_I++)); do [[ ${WK_MAC[$LAN_I]} == "$1" ]] && return 0; done
+	return 1
+}
+
+lan_state() { # row -> SS / SC2
+	local s
+	if (($1 >= IX_SAVED)); then
+		if ! lan_seen $(($1 - IX_SAVED)); then
+			SS="not seen" SC2=d
+			return
+		fi
+		s=${NB_ST[$LAN_ST]}
+	else
+		s=${NB_ST[$1]}
+	fi
+	case $s in
+	REACHABLE | DELAY | PROBE) SS=reachable SC2=g ;;
+	dynamic | "") SS=seen SC2=g ;;
+	FAILED | INCOMPLETE) SS="no answer" SC2=r ;;
+	PERMANENT | NOARP | static) SS=static SC2=d ;;
+	*) SS=stale SC2=d ;;
 	esac
 }
 
@@ -2706,7 +3513,10 @@ build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
 	local i nm aux hay nocase=0 a n
-	CNT=("${#I_NAME[@]}" "${#Q_NAME[@]}" "${#W_KEY[@]}" "${#H_N[@]}" "")
+	CNT=("${#I_NAME[@]}" "${#Q_NAME[@]}" "${#W_KEY[@]}" "${#H_N[@]}" "" 0)
+	n=${#WK_MAC[@]}
+	for a in ${NB_MAC[@]+"${NB_MAC[@]}"}; do lan_saved "$a" || n=$((n + 1)); done
+	CNT[5]=$n
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
@@ -2719,8 +3529,10 @@ build_list() {
 				first_v4 "$i"
 				nm=${I_NAME[$i]}
 				[[ -n $FV ]] && nm+="  $FV"
+				# Sorted by a column, the tree has no meaning.
+				((${SORT_C[0]:-0})) || nm="${I_TREE[$i]:-}$nm"
 				add_row "$i" "$nm" "$SS" "$SC2" "${I_KIND[$i]}" \
-					"${I_NAME[$i]} ${I_V4[$i]} ${I_V6[$i]} ${I_MAC[$i]} ${I_KIND[$i]} ${I_DESC[$i]} $SS"
+					"${I_LINK[$i]:-} ${I_PAR[$i]:-} ${I_NAME[$i]} ${I_V4[$i]} ${I_V6[$i]} ${I_MAC[$i]} ${I_KIND[$i]} ${I_DESC[$i]} $SS"
 			done
 		fi
 		;;
@@ -2740,7 +3552,8 @@ build_list() {
 	2)
 		for ((i = 0; i < ${#W_KEY[@]}; i++)); do
 			w_state "$i"
-			nm=${W_LBL[$i]:-${W_TGT[$i]}}
+			w_names "$i"
+			nm=$WN
 			aux=${W_KIND[$i]}
 			if res_of "${W_KEY[$i]}" && [[ -n ${R_MS[$RI]} && $SS != paused ]]; then aux="${R_MS[$RI]}ms"; fi
 			add_row "$i" "$nm" "$SS" "$SC2" "$aux" \
@@ -2760,6 +3573,21 @@ build_list() {
 		for ((i = 0; i < ${#INFO_ROWS[@]}; i++)); do
 			info_state "$i"
 			add_row "$i" "${INFO_ROWS[$i]}" "$SS" "$SC2" "" "${INFO_ROWS[$i]} $SS"
+		done
+		;;
+	5)
+		for ((i = 0; i < ${#WK_NAME[@]}; i++)); do
+			lan_state $((i + IX_SAVED))
+			add_row $((i + IX_SAVED)) "${WK_NAME[$i]}" "$SS" "$SC2" saved \
+				"${WK_NAME[$i]} ${WK_MAC[$i]} ${WK_VEN[$i]:-} $LAN_IP $SS saved"
+		done
+		for ((i = 0; i < ${#NB_IP[@]}; i++)); do
+			lan_saved "${NB_MAC[$i]}" && continue # its addresses stand in the saved row
+			lan_state "$i"
+			aux=ipv4
+			[[ ${NB_IP[$i]} == *:* ]] && aux=ipv6
+			add_row "$i" "${NB_IP[$i]}" "$SS" "$SC2" "$aux" \
+				"${NB_IP[$i]} ${NB_MAC[$i]} ${NB_VEN[$i]:-} ${NB_IF[$i]} $SS"
 		done
 		;;
 	esac
@@ -2802,9 +3630,9 @@ det_empty() {
 	1)
 		DL+=("${DI}no lookups yet${R}")
 		DL+=("")
-		dl_wrap "$TX" "Ask any record type (A, AAAA, CNAME, MX, TXT, NS, SOA, CAA, SRV, PTR) from the system resolver or a server you name; m compares the answer across resolvers (${RESOLVERS})."
+		dl_wrap "$TX" "Ask any record type (A, AAAA, CNAME, MX, TXT, NS, SOA, CAA, SRV, PTR) from the system resolver or a server you name; m compares the answer across resolvers (${RESOLVERS}). The dns tool checks a zone's mail records (SPF, DKIM, DMARC) and DNSSEC."
 		DL+=("")
-		dl_keys "i|new lookup"
+		dl_keys "i|new lookup" "O|open dns"
 		;;
 	2)
 		DL+=("${DI}nothing watched${R}")
@@ -2822,14 +3650,36 @@ det_empty() {
 			DL+=("")
 			dl_wrap "$TX" "Shows every router between this machine and a host, hop by hop as they answer; R then pings every hop to find where packets are lost."
 			DL+=("")
-			dl_keys "i|new trace"
+			dl_keys "i|new trace" "M|path MTU" "B|throughput" "x|scan ports"
 		fi
+		;;
+	5)
+		DL+=("${DI}no neighbours${R}")
+		DL+=("")
+		dl_wrap "$TX" "Devices this machine talked to lately (ARP / NDP) stand here, and those you saved to wake them up."
+		DL+=("")
+		dl_keys "i|save a device"
 		;;
 	esac
 }
 
+det_rates() { # interface index : the live rates and how they went
+	local nk_hist
+	if rate_of "${I_NAME[$1]}" "$1" && [[ -n ${RA_IN[$RA_I]} ]]; then
+		det_sub "traffic now"
+		nk_bytes "${RA_IN[$RA_I]}"
+		nk_hist=${RA_HI[$RA_I]} # det_spark_row (lib/tui.sh) reads it by name
+		det_spark_row in nk_hist "$NB/s" 0
+		nk_bytes "${RA_OUT[$RA_I]}"
+		nk_hist=${RA_HO[$RA_I]}
+		det_spark_row out nk_hist "$NB/s" 0 c
+	else
+		det_field "traffic" "measuring…"
+	fi
+}
+
 det_iface() {
-	local i=$1 v
+	local i=$1 v x
 	i_state "$i"
 	det_head "${I_NAME[$i]}"
 	det_state "$SC2" "$SS"
@@ -2837,6 +3687,13 @@ det_iface() {
 	case $v in eth) v=ethernet ;; wifi) v=Wi-Fi ;; virt) v=virtual ;; lo) v=loopback ;; vpn) v=tunnel/VPN ;; bt) v=bluetooth ;; esac
 	det_field type "$v"
 	[[ -n ${I_DESC[$i]} ]] && det_field adapter "${I_DESC[$i]}"
+	[[ -n ${I_LINK[$i]:-} ]] && det_field link "${I_LINK[$i]}"
+	[[ -n ${I_PAR[$i]:-} ]] && det_field "part of" "${I_PAR[$i]}${I_MST[$i]:+ · ${I_MST[$i]}}"
+	v=""
+	for ((x = 0; x < ${#I_NAME[@]}; x++)); do
+		[[ ${I_PAR[$x]:-} == "${I_NAME[$i]}" && $x != "$i" ]] && v+="${v:+ }${I_NAME[$x]}"
+	done
+	[[ -n $v ]] && det_list holds "$v" " "
 	det_list ipv4 "${I_V4[$i]}" " "
 	[[ -n ${I_V6[$i]} ]] && det_list ipv6 "${I_V6[$i]}" " "
 	[[ -n ${I_GW[$i]} ]] && det_list gateway "${I_GW[$i]}" " "
@@ -2856,13 +3713,15 @@ det_iface() {
 		[[ -n $WIFI_SIG ]] && det_field signal "$WIFI_SIG${WIFI_RATE:+ · $WIFI_RATE}"
 		[[ -n $WIFI_BAND$WIFI_RADIO ]] && det_field band "${WIFI_BAND}${WIFI_RADIO:+ · $WIFI_RADIO}${WIFI_CH:+ · ch $WIFI_CH}"
 	fi
+	[[ -e $NI_RUN/meta ]] && det_field settings "a change waits to be kept (e), else it undoes itself"
+	((NLIVE)) && det_rates "$i"
 	det_if_traffic "$i"
 	cta_mark
 	dl_cta "$SC2" "$SS" "view raw"
 	if [[ -n ${I_GW[$i]} ]]; then
-		dl_keys "p|ping gateway" "W|watch gateway" "T|trace" "y|copy ip" "v|raw"
+		dl_keys "e|settings" "t|live rates" "C|capture" "p|ping gateway" "W|watch gateway" "T|trace" "y|copy ip" "v|raw" "O|history"
 	else
-		dl_keys "y|copy ip" "v|raw" "F|flush dns"
+		dl_keys "e|settings" "t|live rates" "C|capture" "y|copy ip" "v|raw" "F|flush dns" "O|history"
 	fi
 }
 
@@ -2942,7 +3801,7 @@ det_query() {
 	fi
 	cta_mark
 	dl_cta "$SC2" "$SS" "ask again"
-	dl_keys "m|compare" "i|new" "p|ping" "T|trace" "W|watch" "w|whois" "y|copy" "d|remove"
+	dl_keys "m|compare" "i|new" "p|ping" "T|trace" "W|watch" "w|whois" "y|copy" "d|remove" "O|dns: SPF, DKIM, DMARC, DNSSEC"
 }
 
 nk_pick() { # "T a^T b" type -> PA (the first answer of that type, else the first)
@@ -2969,8 +3828,9 @@ nk_same_set() { # "T a^T b" "T a^T b" -> 0 when both hold the same data values
 }
 
 hist_stats() { # "samples" -> HS_N HS_FAIL HS_MIN HS_AVG HS_MAX (of the good ones)
-	local s sum=0
-	HS_N=0 HS_FAIL=0 HS_MIN="" HS_AVG="" HS_MAX="" HS_CODES=""
+	local s sum=0 k=0 g
+	local -a by=() # samples counted by value: the indexes come back in order
+	HS_N=0 HS_FAIL=0 HS_MIN="" HS_AVG="" HS_MAX="" HS_CODES="" HS_P50="" HS_P95="" HS_P99=""
 	for s in $1; do
 		HS_N=$((HS_N + 1))
 		if ((s < 0)); then
@@ -2980,10 +3840,20 @@ hist_stats() { # "samples" -> HS_N HS_FAIL HS_MIN HS_AVG HS_MAX (of the good one
 		fi
 		HS_CODES+=g
 		sum=$((sum + s))
+		by[s]=$((${by[s]:-0} + 1))
 		[[ -z $HS_MIN || $s -lt $HS_MIN ]] && HS_MIN=$s
 		[[ -z $HS_MAX || $s -gt $HS_MAX ]] && HS_MAX=$s
 	done
-	((HS_N - HS_FAIL > 0)) && HS_AVG=$((sum / (HS_N - HS_FAIL)))
+	g=$((HS_N - HS_FAIL))
+	((g > 0)) || return 0
+	HS_AVG=$((sum / g))
+	# Nearest rank: the smallest sample that at least P percent do not exceed.
+	for s in "${!by[@]}"; do
+		k=$((k + by[s]))
+		[[ -z $HS_P50 ]] && ((k * 100 >= g * 50)) && HS_P50=$s
+		[[ -z $HS_P95 ]] && ((k * 100 >= g * 95)) && HS_P95=$s
+		[[ -z $HS_P99 ]] && ((k * 100 >= g * 99)) && HS_P99=$s
+	done
 	return 0
 }
 
@@ -2995,6 +3865,7 @@ det_spark() {     # samples [nostrip] : the history rows (sparkline, numbers, re
 	det_spark_row latency nk_hist "$HS_N runs" 0
 	if [[ -n $HS_AVG ]]; then
 		det_field "" "min $HS_MIN · avg $HS_AVG · max $HS_MAX ms"
+		((HS_N - HS_FAIL >= 5)) && det_field percent "p50 $HS_P50 · p95 $HS_P95 · p99 $HS_P99 ms"
 	fi
 	# one cell per run: answered (mint) or failed (coral)
 	if [[ -n ${2:-} ]]; then
@@ -3028,10 +3899,13 @@ det_http_time() { # dns connect tls ttfb total (cumulative ms, curl) : where the
 det_check() {
 	local i=$1 k=${W_KIND[$1]} info code fin nr chain dn co tl tf tt sz ip cd cok exp
 	w_state "$i"
-	det_head "${W_LBL[$i]:-${W_TGT[$i]}}"
+	w_names "$i"
+	w_opts "$i"
+	det_head "$WN"
 	det_state "$SC2" "$SS"
-	det_field check "$k ${W_TGT[$i]}"
-	[[ -n ${W_OPT[$i]} ]] && det_field options "${W_OPT[$i]}"
+	det_field check "$k $WT"
+	[[ -n $WO ]] && det_field options "$WO"
+	nk_mute "${W_OPT[$i]}" && det_field muted "until $MUTE: it runs, but counts for nothing"
 	if res_of "${W_KEY[$i]}"; then
 		det_field result "${R_MSG[$RI]}"
 		[[ -n ${R_MS[$RI]} ]] && det_field time "${R_MS[$RI]} ms"
@@ -3042,7 +3916,7 @@ det_check() {
 		http)
 			IFS='^' read -r code fin nr chain dn co tl tf tt sz ip cd cok exp <<<"$info"
 			[[ -n $code && $code != 000 ]] && det_field status "$code (want $exp)"
-			[[ -n $fin && $fin != "${W_TGT[$i]}" ]] && det_field final "$fin"
+			[[ -n $fin && $fin != "$WT" ]] && det_field final "$fin"
 			[[ -n $nr && $nr != 0 ]] && det_field redirs "$nr: $chain"
 			if ! det_http_time "$dn" "$co" "$tl" "$tf" "$tt"; then
 				[[ -n $dn ]] && det_field dns "$dn ms"
@@ -3074,7 +3948,7 @@ det_check() {
 	fi
 	cta_mark
 	dl_cta "$SC2" "$SS" "check now"
-	dl_keys "R|all" "t|pause" "e|edit" "d|remove" "v|verbose" "c|clear" "A|auto"
+	dl_keys "R|all" "t|pause" "m|mute" "e|edit" "d|remove" "v|verbose" "c|clear" "A|auto" "S|background"
 }
 
 det_hop() {
@@ -3093,12 +3967,13 @@ det_hop() {
 	det_sub "trace"
 	det_field target "$TR_TGT${TR_IP:+ ($TR_IP)}"
 	det_field trace "${TR_ST}${TR_TOOL:+ · $TR_TOOL}${TR_MSG:+ · $TR_MSG}"
+	[[ -n $PM_TXT && $PM_HOST == "$TR_TGT" ]] && det_field "path mtu" "$PM_TXT"
 	cta_mark
 	dl_cta "$SC2" "$SS" "probe every hop"
 	if [[ $TR_ST == running ]]; then
 		dl_keys "t|stop" "p|ping" "w|whois"
 	else
-		dl_keys "R|probe" "i|new trace" "p|ping" "W|watch" "w|whois" "y|copy"
+		dl_keys "R|probe" "i|new trace" "M|path MTU" "B|throughput" "p|ping" "W|watch" "w|whois" "y|copy"
 	fi
 }
 
@@ -3229,7 +4104,51 @@ det_info() {
 		dl_cta "$SC2" "$SS" "change"
 		dl_keys "A|auto checks" "P|public ip"
 		;;
+	10)
+		det_state "$SC2" "$SS"
+		if [[ $SCHED_ST == on ]]; then
+			det_field tells "${NCHAN:-nobody}"
+			for x in ${R_AT[@]+"${R_AT[@]}"}; do ((x > n)) && n=$x; done
+			nk_ago "$n"
+			det_field "last run" "$AGO"
+		fi
+		dl_wrap "$DI" "Runs the checks from the system's scheduler, also while this tool is closed, keeps their history and tells a notify channel once when a check goes down or comes back."
+		cta_mark
+		dl_cta "$SC2" "$SS" "change"
+		dl_keys "S|change"
+		;;
 	esac
+}
+
+det_lan() { # row
+	local i=$1 s
+	lan_state "$i"
+	if ((i >= IX_SAVED)); then
+		s=$((i - IX_SAVED))
+		det_head "${WK_NAME[$s]}"
+		det_state "$SC2" "$SS"
+		det_field mac "${WK_MAC[$s]}"
+		[[ -n ${WK_VEN[$s]:-} ]] && det_field vendor "${WK_VEN[$s]}"
+		if lan_seen "$s"; then
+			det_list address "$LAN_IP" " "
+			det_field on "$LAN_IF"
+		fi
+		det_field "wake to" "${WK_BC[$s]} (UDP 9 and 7)"
+		dl_wrap "$DI" "The packet reaches this network only, and the device must allow wake-on-LAN in its firmware and system. Nothing tells us whether it woke up: r shows when it answers."
+		cta_mark
+		dl_cta "$SC2" "$SS" "wake it"
+		dl_keys "e|edit" "d|remove" "p|ping" "y|copy mac" "x|scan ports"
+		return
+	fi
+	det_head "${NB_IP[$i]}"
+	det_state "$SC2" "$SS"
+	det_field mac "${NB_MAC[$i]:-unknown}"
+	det_field vendor "${NB_VEN[$i]:-not in a list on this machine}"
+	det_field on "${NB_IF[$i]:--}"
+	dl_wrap "$DI" "From the neighbour (ARP / NDP) table: devices this machine talked to lately, not every device there is."
+	cta_mark
+	dl_cta "$SC2" "$SS" "save for wake-on-LAN"
+	dl_keys "p|ping" "W|watch" "C|capture" "T|trace" "y|copy mac" "v|table"
 }
 
 build_details() { # [visible rows]
@@ -3249,6 +4168,7 @@ build_details() { # [visible rows]
 	2) det_check "$GI" ;;
 	3) det_hop "$GI" ;;
 	4) det_info "$GI" ;;
+	5) det_lan "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -3256,7 +4176,7 @@ build_details() { # [visible rows]
 prim_label() { # -> PRIM, what Enter does for the selection
 	if ! sel_gi; then
 		case $SHEET in
-		1) PRIM="new lookup" ;; 2) PRIM="add a check" ;; 3) PRIM="new trace" ;; *) PRIM=refresh ;;
+		1) PRIM="new lookup" ;; 2) PRIM="add a check" ;; 3) PRIM="new trace" ;; 5) PRIM="save a device" ;; *) PRIM=refresh ;;
 		esac
 		return
 	fi
@@ -3268,26 +4188,28 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	4)
 		case $GI in
 		1) PRIM="ping gateway" ;; 2) PRIM="new lookup" ;; 3) PRIM="look up" ;;
-		5 | 6) PRIM=view ;; 8) PRIM=flush ;; 9) PRIM=change ;; *) PRIM=view ;;
+		5 | 6) PRIM=view ;; 8) PRIM=flush ;; 9 | 10) PRIM=change ;; *) PRIM=view ;;
 		esac
 		;;
+	5) if ((GI >= IX_SAVED)); then PRIM=wake; else PRIM="save device"; fi ;;
 	esac
 }
 
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("p|ping gw" "W|watch gw" "T|trace" "y|copy" "v|raw" "F|flush dns") ;;
-	1) KK=("i|new" "m|compare" "d|remove" "p|ping" "T|trace" "W|watch" "w|whois" "c|clear") ;;
-	2) KK=("R|run all" "i|add" "e|edit" "t|pause" "d|remove" "A|auto" "v|verbose" "c|clear") ;;
+	0) KK=("t|live" "e|settings" "C|capture" "p|ping gw" "W|watch gw" "T|trace" "y|copy" "v|raw" "B|throughput" "O|history" "F|flush dns") ;;
+	1) KK=("i|new" "m|compare" "d|remove" "p|ping" "T|trace" "W|watch" "w|whois" "O|dns tool" "c|clear") ;;
+	2) KK=("R|run all" "i|add" "e|edit" "t|pause" "m|mute" "S|background" "d|remove" "A|auto" "v|verbose" "c|clear") ;;
 	3)
 		if [[ $TR_ST == running ]]; then
 			KK=("t|stop" "p|ping" "w|whois")
 		else
-			KK=("i|new trace" "R|probe" "p|ping" "W|watch" "w|whois" "d|clear")
+			KK=("i|new trace" "R|probe" "M|mtu" "B|throughput" "x|scan ports" "p|ping" "W|watch" "w|whois" "d|clear")
 		fi
 		;;
-	4) KK=("P|public ip" "F|flush dns" "A|auto" "v|view" "i|lookup") ;;
+	5) KK=("i|save" "e|edit" "d|remove" "p|ping" "W|watch" "C|capture" "x|scan ports" "y|copy mac" "v|table") ;;
+	4) KK=("P|public ip" "F|flush dns" "A|auto" "S|background" "v|view" "i|lookup") ;;
 	esac
 }
 
@@ -3308,6 +4230,10 @@ sheet_legend() {
 	3)
 		ST_C="  ${GR}●${R}${DI} reply  ${R}${YE}●${R}${DI} slow / loss  ${R}${DI}○ no reply${R}"
 		ST_P="  ● reply  ● slow / loss  ○ no reply"
+		;;
+	5)
+		ST_C="  ${GR}●${R}${DI} seen  ${R}${RE}●${R}${DI} no answer  ${R}${DI}○ stale / static${R}"
+		ST_P="  ● seen  ● no answer  ○ stale / static"
 		;;
 	*)
 		ST_C="  ${GR}●${R}${DI} ok  ${R}${YE}●${R}${DI} attention  ${R}${DI}○ off${R}"
@@ -3335,6 +4261,7 @@ sheet_counts() {
 		CNP="${COUNT} watched  ·  ${u} up  ·  ${d} down"
 		;;
 	3) CNP="${COUNT} hops${TR_TGT:+  ·  $TR_ST}" ;;
+	5) CNP="${COUNT} devices  ·  ${#WK_NAME[@]} saved" ;;
 	*) CNP="" ;;
 	esac
 }
@@ -3342,6 +4269,7 @@ sheet_counts() {
 header_right2() { # cols -> H2 / H2P
 	local mode=offline
 	((AUTO)) && mode="auto ${AUTO}s"
+	[[ $SCHED_ST == on ]] && mode+=" · cron ${EVERY}m"
 	((PUBLIC)) && mode+=" · public ip"
 	case $BK in
 	pending)
@@ -3355,7 +4283,7 @@ header_right2() { # cols -> H2 / H2P
 	*)
 		H2P="${BKL}  ·  ${mode}"
 		(($1 < 100)) && H2P=$mode
-		if ((AUTO || PUBLIC)); then
+		if [[ $mode != offline ]]; then
 			H2="${DI}${H2P%%"$mode"}${R}${YE}${mode}${R}"
 		else
 			H2="${DI}${H2P}${R}"
@@ -3374,6 +4302,7 @@ empty_msg() {
 	1) EMSG="no lookups — i asks one" ;;
 	2) EMSG="nothing watched — i adds a check" ;;
 	3) if [[ $TR_ST == running ]]; then EMSG="tracing ${TR_TGT}…"; else EMSG="no trace — i starts one"; fi ;;
+	5) EMSG="no neighbours — i saves a device" ;;
 	*) EMSG="nothing here" ;;
 	esac
 }
@@ -3389,11 +4318,31 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 		;;
 	esac
 	[[ $1 == nk_w ]] && shift
+	case $1 in
+	sc_cron_put) SHOWN="crontab: add the line  $3 $4 # $2" && return ;;
+	sc_remove)
+		SHOWN="crontab: remove the line ending in  # $2"
+		[[ $SC_BE == schtasks ]] && SHOWN="schtasks /Delete /F /TN $2"
+		return
+		;;
+	sc_win_put)
+		SHOWN="schtasks /Create /F ${*:4} /TN $2 /TR $3"
+		return
+		;;
+	nk_wake)
+		SHOWN="wake-on-LAN: send the magic packet of $2 to $3, UDP ports 9 and 7"
+		return
+		;;
+	nt_cap_run)
+		SHOWN="${SUDO:+sudo }${NT_CAP_SHOW%%   #*} -w '$2'   #${NT_CAP_SHOW#*   #}"
+		return
+		;;
+	esac
 	set -- "${1%.exe}" "${@:2}"
 	SHOWN=$pre
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -3413,15 +4362,20 @@ draw_help() {
 	BOX=(
 		""
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}5${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}6${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      the action the footer shows"
 		"${B}/${R}              search this sheet"
 		"${B}r${R}              re-read interfaces and routes"
 		""
-		"${A}dns${R}            ${B}i${R} new lookup ${DI}·${R} ${B}m${R} compare resolvers ${DI}·${R} ${B}c${R} clear"
+		"${A}interfaces${R}     ${B}t${R} live rates ${DI}·${R} ${B}C${R} capture packets ${DI}·${R} ${B}O${R} history (metrics)"
+		"               ${B}e${R} address, gateway, DNS, MTU (undoes itself unless kept)"
+		"${A}dns${R}            ${B}i${R} new lookup ${DI}·${R} ${B}m${R} compare resolvers ${DI}·${R} ${B}c${R} clear ${DI}·${R} ${B}O${R} dns tool"
 		"${A}checks${R}         ${B}i${R} add ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}E${R} watch.conf ${DI}·${R} ${B}t${R} pause"
 		"               ${B}R${R} run all ${DI}·${R} ${B}A${R} auto 30/60/300 s ${DI}·${R} ${B}v${R} verbose"
+		"               ${B}m${R} mute until a time ${DI}·${R} ${B}S${R} in the background, tell a channel"
 		"${A}path${R}           ${B}i${R} new trace ${DI}·${R} ${B}t${R} stop ${DI}·${R} ${B}R${R} ping every hop"
+		"${A}lan${R}            ${B}Enter${R} save / wake a device ${DI}·${R} ${B}i${R} add ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}d${R} remove"
+		"${A}measure${R}        ${B}M${R} path MTU ${DI}·${R} ${B}B${R} throughput ${DI}·${R} ${B}x${R} ports of one of your hosts"
 		"${A}anywhere${R}       ${B}p${R} ping ${DI}·${R} ${B}T${R} trace ${DI}·${R} ${B}W${R} watch it ${DI}·${R} ${B}w${R} whois"
 		"               ${B}y${R} copy ${DI}·${R} ${B}F${R} flush DNS ${DI}·${R} ${B}P${R} public IP"
 		"${A}privacy${R}        offline until you ask: lookups, checks, traces"
@@ -3481,6 +4435,15 @@ sel_host() { # -> SH (the host a ping / trace / whois / watch would use), SY (wh
 		2) SH=${DNS_SRV%% *} SY=$DNS_SRV ;;
 		3) SY=${PUB4:-$PUB6} ;;
 		esac
+		;;
+	5)
+		if ((GI >= IX_SAVED)); then
+			lan_seen $((GI - IX_SAVED))
+			SH=${LAN_IP%% *} SY=${WK_MAC[$((GI - IX_SAVED))]}
+		else
+			SH=${NB_IP[$GI]} SY=${NB_MAC[$GI]}
+		fi
+		[[ $SH == fe80:* ]] && ((GI < IX_SAVED)) && SH+="%${NB_IF[$GI]}"
 		;;
 	esac
 	return 0
@@ -3548,7 +4511,11 @@ do_copy() { # y
 		return
 	}
 	busy_note "copying…"
-	if ! ut_clip "$SY"; then
+	local r=0
+	ut_clip "$SY" || r=1
+	# The whole address is copied; the screen does not show its password.
+	((SHEET == 2)) && w_names "$GI" && SY=$WT
+	if ((r)); then
 		toast "no clipboard tool found" "$YE"
 	elif [[ $UT_CLIPW == clipboard ]]; then
 		toast "✔ copied: $SY" "$GR"
@@ -3593,6 +4560,14 @@ do_watch() { # W : watch the selection
 		}
 		k=ping t=$SH l="hop ${H_N[$GI]} to $TR_TGT"
 		;;
+	5)
+		[[ -n $SH ]] || {
+			toast "its address is not known: it was not seen" "$YE"
+			return
+		}
+		k=ping t=$SH
+		((GI >= IX_SAVED)) && l=${WK_NAME[$((GI - IX_SAVED))]}
+		;;
 	*)
 		not_here W "already a check — e edits it"
 		return
@@ -3602,7 +4577,7 @@ do_watch() { # W : watch the selection
 	case $? in
 	0) toast "✔ watching $t — CHECKS sheet, Enter checks it" "$GR" ;;
 	1) toast "$t is already watched" "$YE" ;;
-	*) toast "could not write $WATCH_FILE" "$RE" ;;
+	*) toast "$W_ERR" "$RE" ;;
 	esac
 }
 
@@ -3627,6 +4602,11 @@ do_raw() { # v
 	3)
 		term_open "Trace — $TR_TGT"
 		page print_hops
+		term_close
+		;;
+	5)
+		term_open "Neighbours (ARP / NDP)"
+		page print_neigh
 		term_close
 		;;
 	4)
@@ -3682,19 +4662,29 @@ raw_dns() { # name type server : the lookup's own output, in the open terminal
 	term_close
 }
 
+nk_raw_http() { # curl... : with CFG on stdin, its output masked
+	printf '%s' "$CFG" | nk_w "$@" -K - 2>&1 | nk_curl_mask
+	return "${PIPESTATUS[1]}"
+}
+
 raw_check() { # index : run the check verbosely in the open terminal
-	local i=$1 t=${W_TGT[$1]} o=${W_OPT[$1]} h p
+	local i=$1 t=${W_TGT[$1]} o=${W_OPT[$1]} h p nul=/dev/null
 	local -a c
+	w_names "$i"
 	case ${W_KIND[$i]} in
 	http)
 		nk_opt "$o" timeout 10
-		c=(curl -sS -v -o /dev/null --max-time "$OV")
+		nk_os
+		[[ $NOS == win ]] && nul=NUL
+		c=(curl -q -sS -v -o "$nul" --max-time "$OV")
 		nk_opt "$o" follow 1
 		[[ $OV != 0 ]] && c+=(-L --max-redirs 10)
 		nk_opt "$o" insecure 0
 		[[ $OV == 1 ]] && c+=(-k)
-		term_open "HTTP — $t"
-		run_read nk_w "${c[@]}" "$t"
+		nk_curl_cfg "$t"
+		term_open "HTTP — $WT"
+		SHOWN_AS="${c[*]} $WT"
+		run_read nk_raw_http "${c[@]}"
 		term_close
 		;;
 	ping)
@@ -3737,9 +4727,9 @@ print_routes() {
 
 print_neigh() {
 	local x
-	printf '%-40s %-20s %-24s %s\n' ADDRESS MAC INTERFACE STATE
+	printf '%-40s %-18s %-16s %-11s %s\n' ADDRESS MAC INTERFACE STATE VENDOR
 	for ((x = 0; x < ${#NB_IP[@]}; x++)); do
-		printf '%-40s %-20s %-24s %s\n' "${NB_IP[$x]}" "${NB_MAC[$x]:--}" "${NB_IF[$x]:--}" "${NB_ST[$x]:--}"
+		printf '%-40s %-18s %-16s %-11s %s\n' "${NB_IP[$x]}" "${NB_MAC[$x]:--}" "${NB_IF[$x]:--}" "${NB_ST[$x]:--}" "${NB_VEN[$x]:--}"
 	done
 }
 
@@ -3803,8 +4793,7 @@ do_public() { # P
 	case $a in
 	[yY]*) term_close "" && start_public ;;
 	[aA]*)
-		PUBLIC=1
-		save_conf
+		conf_set PUBLIC 1
 		term_close "public IP lookup on (P/INFO turns it off)" "$YE"
 		start_public
 		;;
@@ -3816,27 +4805,119 @@ do_privacy() { # Enter on INFO "Outside traffic"
 	local a
 	term_open "Outside traffic"
 	printf '  auto-checks     %s\n' "$( ((AUTO)) && printf 'every %ss' "$AUTO" || printf 'off')"
+	printf '  background      %s\n' "$([[ $SCHED_ST == on ]] && printf 'every %s min, also while this tool is closed (S)' "$EVERY" || printf 'off')"
 	printf '  public IP       %s\n\n' "$( ((PUBLIC)) && printf 'looked up on every scan' || printf 'only when you ask (P)')"
 	printf '  Lookups, checks and traces always run when you ask for them.\n\n'
 	ask a "  [o]ffline (auto-checks and public IP off), [p]ublic IP on every scan, Enter keeps "
 	case $a in
 	[oO]*)
-		AUTO=0 PUBLIC=0
-		save_conf
+		conf_set AUTO 0 PUBLIC 0
 		term_close "offline mode: nothing runs on its own" "$GR"
 		;;
 	[pP]*)
-		PUBLIC=1
-		save_conf
+		conf_set PUBLIC 1
 		term_close "public IP lookup on every scan" "$YE"
 		;;
 	*) term_close ;;
 	esac
 }
 
+SC_TAG=cli-toolbox-net-checks
+sched_put() { # minutes (0 = remove) channel : 1 when the scheduler did not take it
+	local m=$1 ch=$2 e
+	local -a a=("$SCRIPT_DIR/${SELF##*/}" --check --quiet)
+	if ((m == 0)); then
+		run_shown sc_remove "$SC_TAG" || return 1
+	else
+		[[ -n $ch ]] && a+=(--notify "$ch")
+		e="*/$m * * * *"
+		((m == 60)) && e="0 * * * *"
+		sc_backend
+		sc_cmd "${a[@]}"
+		case $SC_BE in
+		crontab) run_shown sc_cron_put "$SC_TAG" "$e" "$SC_CRON >/dev/null 2>&1" || return 1 ;;
+		schtasks)
+			if ((${#SC_WIN} > 255)) || ! sc_win_sched "$e"; then
+				say "the command is too long for Task Scheduler"
+				return 1
+			fi
+			run_shown sc_win_put "$SC_TAG" "$SC_WIN" "${SC_WARGS[@]}" || return 1
+			;;
+		*) return 1 ;;
+		esac
+	fi
+	[[ -z $GATE ]] || return 0
+	SCHED_ST=on
+	((m)) || SCHED_ST=off
+	conf_set EVERY "$m" NCHAN "$ch"
+}
+
+sched_ok() { # -> 1 + W_ERR when nothing can be scheduled here
+	W_ERR=""
+	if ! declare -F sc_cmd >/dev/null; then
+		W_ERR="needs lib/sched.sh from the toolbox"
+	elif [[ -n ${NET_WATCH:-}${NET_CONF:-}${NET_STATE:-} ]]; then
+		W_ERR="NET_WATCH, NET_CONF or NET_STATE is set: a scheduled run would not see them"
+	else
+		sc_backend
+		[[ $SC_BE == none ]] && W_ERR="no scheduler here (crontab or schtasks)"
+	fi
+	[[ -z $W_ERR ]]
+}
+
+do_sched() { # S : run the checks without the tool, and tell a channel
+	local ev=off ch=none names="" i n=0
+	if ! sched_ok; then
+		toast "$W_ERR" "$YE"
+		return
+	fi
+	nk_channels || names="" # the reason is said below
+	for i in ${NT_NAME[@]+"${NT_NAME[@]}"}; do names+="|$i"; done
+	for ((i = 0; i < ${#W_KEY[@]}; i++)); do
+		nk_opt "${W_OPT[$i]}" paused 0
+		[[ $OV == 1 ]] || n=$((n + 1))
+	done
+	term_open "Check in the background"
+	load_conf # net schedule may have changed it meanwhile
+	sc_state "$SC_TAG"
+	SCHED_ST=$SC_ST
+	[[ $SCHED_ST == on && $EVERY != 0 ]] && ev="$EVERY min"
+	[[ -n $NCHAN && "$names|" == *"|$NCHAN|"* ]] && ch=$NCHAN
+	form_new
+	form_add ev run pick "$ev" "" "off|1 min|2 min|5 min|10 min|15 min|20 min|30 min|60 min"
+	form_add ch tell pick "$ch" "when a check goes down or comes back" "none$names"
+	sc_where "$SC_TAG"
+	form_note "Runs \"net --check\" from $SC_WHERE, also while this tool is closed: each run contacts the $n watched target(s) that are not paused."
+	if [[ -n ${NT_ERR:-} ]]; then
+		form_note "No channel: $NT_ERR"
+	elif [[ -z $names ]]; then
+		form_note "No channel yet: ./cli.sh notify add makes one."
+	fi
+	form_run Save || {
+		term_close "schedule unchanged"
+		return
+	}
+	[[ $ch == none ]] && ch=""
+	ev=${ev% min}
+	[[ $ev == off ]] && ev=0
+	if ((ev == 0)) && [[ $SCHED_ST != on ]]; then
+		term_close "nothing is scheduled"
+		return
+	fi
+	if ! sched_put "$ev" "$ch"; then
+		term_close "the schedule was not changed" "$RE"
+	elif ((ev)); then
+		term_close "checks run every $ev min${ch:+ and tell $ch}" "$GR"
+	else
+		term_close "the background check is removed" "$GR"
+	fi
+	build_list
+}
+
 do_auto() { # A
-	case $AUTO in 0) AUTO=30 ;; 30) AUTO=60 ;; 60) AUTO=300 ;; *) AUTO=0 ;; esac
-	save_conf
+	case $AUTO in 0) set -- 30 ;; 30) set -- 60 ;; 60) set -- 300 ;; *) set -- 0 ;; esac
+	conf_set AUTO "$1"
+	build_list
 	if ((AUTO)); then
 		LAST_AUTO=$((SECONDS - AUTO))
 		toast "auto-checks every ${AUTO}s (contacts every watched target)" "$YE"
@@ -3861,8 +4942,9 @@ do_new() { # i
 	1) new_lookup ;;
 	2) check_form -1 ;;
 	3) new_trace ;;
-	4) if sel_gi && ((GI == 2)); then new_lookup; else not_here i "i adds on DNS, CHECKS and PATH"; fi ;;
-	*) not_here i "i adds on DNS, CHECKS and PATH" ;;
+	4) if sel_gi && ((GI == 2)); then new_lookup; else not_here i "i adds on DNS, CHECKS, PATH and LAN"; fi ;;
+	5) lan_form -1 ;;
+	*) not_here i "i adds on DNS, CHECKS, PATH and LAN" ;;
 	esac
 }
 
@@ -3964,7 +5046,7 @@ check_check() { # form check -> v (the target), l, newo (the options)
 		form_bad v "\"$v\" is not a valid $k target"
 		return 1
 	}
-	if [[ "$k:$v" != "$curkey" ]] && watch_of "$k:$v"; then
+	if [[ "$k:$v" != "$curkey" ]] && watch_tgt "$k" "$v"; then
 		form_bad v "already watched"
 		return 1
 	fi
@@ -4008,9 +5090,12 @@ check_form() { # index (-1 = new) : add or edit a watched target in the open ter
 	local i=$1 k=http v="" l="" o="" a x curkey="" newo="" more=n
 	local o_expect o_contains o_method o_header o_follow o_insecure o_cert o_type o_server o_count o_slow o_timeout
 	if ((i >= 0)); then
-		k=${W_KIND[$i]} v=${W_TGT[$i]} l=${W_LBL[$i]} o=${W_OPT[$i]} curkey=${W_KEY[$i]}
-		[[ -n $o && $o != paused=1 ]] && more=y
-		term_open "Edit check — ${l:-$v}"
+		k=${W_KIND[$i]} v=${W_TGT[$i]} l=${W_LBL[$i]} o=${W_OPT[$i]} curkey="${W_KIND[$i]}:${W_TGT[$i]}"
+		nk_opt_set "$o" paused ""
+		nk_opt_set "$NEWO" mute ""
+		[[ -n $NEWO ]] && more=y
+		w_names "$i"
+		term_open "Edit check — $WN"
 	else
 		term_open "New check"
 	fi
@@ -4049,6 +5134,8 @@ check_form() { # index (-1 = new) : add or edit a watched target in the open ter
 	l=${l//|/!}
 	nk_opt "$o" paused 0
 	[[ $OV == 1 ]] && newo+="${newo:+;}paused=1"
+	nk_opt "$o" mute ""
+	[[ -n $OV ]] && newo+="${newo:+;}mute=$OV"
 	if ((i >= 0)); then
 		W_KIND[i]=$k W_TGT[i]=$v W_LBL[i]=$l W_OPT[i]=$newo W_KEY[i]="$k:$v"
 	else
@@ -4056,21 +5143,37 @@ check_form() { # index (-1 = new) : add or edit a watched target in the open ter
 	fi
 	if ! save_watch; then
 		load_watch
-		term_close "could not write $WATCH_FILE" "$RE"
+		term_close "$W_ERR" "$RE"
 		return
 	fi
 	load_watch
-	printf '\n  %s|%s|%s|%s\n' "$k" "$v" "$l" "$newo"
+	watch_tgt "$k" "$v" || {
+		term_close "saved, but not found in $WATCH_FILE" "$YE"
+		build_list
+		return
+	}
+	i=$WI
+	w_names "$i"
+	w_opts "$i"
+	printf '\n  %s|%s|%s|%s\n' "$k" "$WT" "${l:+$WN}" "$WO"
 	ask a "  Check it now? [Y/n] "
-	term_close "✔ saved ${l:-$v}" "$GR"
+	term_close "✔ saved $WN" "$GR"
 	build_list
-	restore_sel "$k:$v"
-	if [[ $a != [nN]* ]] && watch_of "$k:$v" && job_free; then start_checks "$k:$v" "$WI"; fi
+	restore_sel "${W_KEY[$i]}"
+	if [[ $a != [nN]* ]] && job_free; then start_checks "${W_KEY[$i]}" "$i"; fi
 }
 
 do_edit() { # e
+	if ((SHEET == 0)); then
+		do_iface
+		return
+	fi
+	if ((SHEET == 5)); then
+		sel_gi && ((GI >= IX_SAVED)) && lan_form $((GI - IX_SAVED)) || not_here e "only a saved device can be edited"
+		return
+	fi
 	((SHEET == 2)) || {
-		not_here e "e edits a check (CHECKS sheet)"
+		not_here e "e edits an interface, a check (CHECKS) or a saved device (LAN)"
 		return
 	}
 	sel_gi || return
@@ -4083,7 +5186,7 @@ do_edit_file() { # E : watch.conf in the editor
 		return
 	}
 	gate "edit $WATCH_FILE" || return
-	[[ -e $WATCH_FILE ]] || printf '%s\n' "$WATCH_HEAD" >"$WATCH_FILE"
+	watch_shut && [[ ! -s $WATCH_FILE ]] && printf '%s\n' "$WATCH_HEAD" >"$WATCH_FILE"
 	term_open "Edit — ${WATCH_FILE##*/}"
 	edit_file "$WATCH_FILE"
 	load_watch
@@ -4107,9 +5210,12 @@ do_remove() { # d
 		;;
 	2)
 		sel_gi || return
-		local i=$GI n=${W_LBL[$GI]:-${W_TGT[$GI]}} x
+		local i=$GI n x
+		w_names "$i"
+		w_opts "$i"
+		n=$WN
 		term_open "Remove check — $n"
-		printf '  %s|%s|%s|%s\n\n' "${W_KIND[$i]}" "${W_TGT[$i]}" "${W_LBL[$i]}" "${W_OPT[$i]}"
+		printf '  %s|%s|%s|%s\n\n' "${W_KIND[$i]}" "$WT" "${W_LBL[$i]:+$n}" "$WO"
 		if ! confirm_yes "  Remove it (and its history)? [y/N] "; then
 			term_close "kept $n"
 			return
@@ -4127,7 +5233,7 @@ do_remove() { # d
 			term_close "removed $n" "$GR"
 		else
 			load_watch
-			term_close "could not write $WATCH_FILE" "$RE"
+			term_close "$W_ERR" "$RE"
 		fi
 		build_list
 		;;
@@ -4141,7 +5247,14 @@ do_remove() { # d
 		build_list
 		toast "trace cleared" "$MU"
 		;;
-	*) not_here d "d removes lookups, checks and traces" ;;
+	5)
+		if ! sel_gi || ((GI < IX_SAVED)); then
+			not_here d "only a saved device can be removed"
+			return
+		fi
+		lan_drop $((GI - IX_SAVED))
+		;;
+	*) not_here d "d removes lookups, checks, traces and saved devices" ;;
 	esac
 }
 
@@ -4162,6 +5275,7 @@ do_clear() { # c
 		;;
 	2)
 		sel_gi || return
+		state_open
 		if res_of "${W_KEY[$GI]}"; then
 			R_HIST[RI]="" R_RES[RI]="" R_MS[RI]="" R_MSG[RI]="" R_AT[RI]=0 R_INFO[RI]=""
 			local x
@@ -4173,10 +5287,11 @@ do_clear() { # c
 			done
 			R_KEY=(${a1[@]+"${a1[@]}"}) R_RES=(${a2[@]+"${a2[@]}"}) R_MS=(${a3[@]+"${a3[@]}"}) R_MSG=(${a4[@]+"${a4[@]}"})
 			R_AT=(${a5[@]+"${a5[@]}"}) R_HIST=(${a6[@]+"${a6[@]}"}) R_INFO=(${a7[@]+"${a7[@]}"})
-			save_state
 		fi
+		save_state
 		build_list
-		toast "history cleared for ${W_LBL[$GI]:-${W_TGT[$GI]}}" "$MU"
+		w_names "$GI"
+		toast "history cleared for $WN" "$MU"
 		;;
 	*) not_here c "c clears lookups (DNS) or a check's history (CHECKS)" ;;
 	esac
@@ -4186,21 +5301,20 @@ do_toggle() { # t
 	case $SHEET in
 	2)
 		sel_gi || return
-		local o=${W_OPT[$GI]} n=${W_LBL[$GI]:-${W_TGT[$GI]}} new="" p it
-		nk_opt "$o" paused 0
+		local n p
+		w_names "$GI"
+		n=$WN
+		nk_opt "${W_OPT[$GI]}" paused 0
 		p=$OV
-		local IFS=';'
-		for it in $o; do [[ $it == paused=* || -z $it ]] || new+="${new:+;}$it"; done
-		unset IFS
-		[[ $p == 1 ]] || new+="${new:+;}paused=1"
-		W_OPT[GI]=$new
+		if [[ $p == 1 ]]; then nk_opt_set "${W_OPT[$GI]}" paused ""; else nk_opt_set "${W_OPT[$GI]}" paused 1; fi
+		W_OPT[GI]=$NEWO
 		if save_watch; then
 			load_watch
 			build_list
 			if [[ $p == 1 ]]; then toast "resumed $n" "$GR"; else toast "paused $n (auto-checks and R skip it)" "$MU"; fi
 		else
 			load_watch
-			toast "could not write $WATCH_FILE" "$RE"
+			toast "$W_ERR" "$RE"
 		fi
 		;;
 	3)
@@ -4212,7 +5326,12 @@ do_toggle() { # t
 			not_here t "no trace is running"
 		fi
 		;;
-	*) not_here t "t pauses a check (CHECKS) or stops a trace (PATH)" ;;
+	0)
+		RA_T=0 RA_AT=0
+		conf_set NLIVE $((1 - NLIVE))
+		if ((NLIVE)); then toast "live rates on: the first ones in a few seconds" "$GR"; else toast "live rates off" "$MU"; fi
+		;;
+	*) not_here t "t pauses a check (CHECKS), stops a trace (PATH) or shows live rates (INTERFACES)" ;;
 	esac
 }
 
@@ -4241,14 +5360,1753 @@ do_run_all() { # R
 	esac
 }
 
+mute_apply() { # end ("" = unmute) index... : write it into watch.conf
+	local u=$1 i
+	shift
+	for i in "$@"; do
+		nk_opt_set "${W_OPT[$i]}" mute "$u"
+		W_OPT[i]=$NEWO
+	done
+	save_watch
+	i=$?
+	load_watch
+	return "$i"
+}
+
+mute_check() { # form check -> MUTE
+	nk_mute_end "$until" && return 0
+	form_bad until "30m, 2h, 3d, 18:30, 2027-01-31 or 2027-01-31 18:30, and ahead of now"
+	return 1
+}
+
+do_mute() { # m on CHECKS : mute a check until a time, or end its mute
+	local i n until="" all="this one"
+	local -a ix=()
+	sel_gi || return
+	w_names "$GI"
+	n=$WN
+	if nk_mute "${W_OPT[$GI]}"; then
+		if mute_apply "" "$GI"; then toast "$n counts again" "$GR"; else toast "$W_ERR" "$RE"; fi
+		build_list
+		return
+	fi
+	term_open "Mute — $n"
+	form_new
+	form_add until until text "2h" "30m, 2h, 3d, 18:30, or a date and time"
+	form_add all which pick "this one" "" "this one|every check"
+	form_note "A muted check still runs and keeps its history, but it does not count in --check and no channel is told about it."
+	if ! form_run Mute mute_check; then
+		term_close "nothing muted"
+		return
+	fi
+	ix=("$GI")
+	if [[ $all == every* ]]; then
+		ix=() n="every check"
+		for ((i = 0; i < ${#W_KEY[@]}; i++)); do ix+=("$i"); done
+	fi
+	if mute_apply "$MUTE" "${ix[@]}"; then
+		term_close "muted $n until $MUTE" "$GR"
+	else
+		term_close "$W_ERR" "$RE"
+	fi
+	build_list
+}
+
 do_compare() { # m
+	if ((SHEET == 2)); then
+		do_mute
+		return
+	fi
 	((SHEET == 1)) || {
-		not_here m "m compares resolvers for a DNS lookup"
+		not_here m "m compares resolvers (DNS) or mutes a check (CHECKS)"
 		return
 	}
 	sel_gi || return
 	job_free || return
 	start_dns "${Q_NAME[$GI]}" "${Q_TYPE[$GI]}" "${Q_SRV[$GI]}" compare
+}
+
+do_jump() { # O
+	local n=""
+	case $SHEET in 0) n=metrics ;; 1) n=dns ;; esac
+	if [[ -z $n ]]; then
+		not_here O "opens metrics (INTERFACES: traffic over days) or dns (DNS: mail records, DNSSEC)"
+		return
+	fi
+	sheet_open_tool "$n" && ((! QUIT_NOW)) && start_scan "back from $n"
+	return 0
+}
+
+# --- Saved devices and wake-on-LAN ----------------------------------------------------
+nk_bcast() { # interface name -> BC, the broadcast address of its IPv4 network
+	local x n
+	BC=255.255.255.255
+	declare -F nt_ip4 >/dev/null || return 0
+	for ((x = 0; x < ${#I_NAME[@]}; x++)); do
+		first_v4 "$x"
+		[[ -n $FV ]] && [[ ${I_NAME[$x]} == "$1" || $FV == "$1" ]] && nt_ip4 "$FV" || continue
+		n=${I_V4[$x]%% *}
+		n=${n#*/}
+		[[ $n =~ ^[0-9]{1,2}$ ]] && ((n > 0 && n < 31)) || return 0
+		n=$((I4 | ((1 << (32 - n)) - 1)))
+		BC="$((n >> 24 & 255)).$((n >> 16 & 255)).$((n >> 8 & 255)).$((n & 255))"
+		return 0
+	done
+}
+
+lan_check() { # form check -> MAC
+	local i
+	nk_trim name "$name"
+	nk_trim mac "$mac"
+	nk_trim bc "$bc"
+	if ! nk_mac "$mac"; then
+		form_bad mac "six pairs of hex digits, like 00:11:22:aa:bb:cc"
+	elif ! wake_ok x "$mac" 0.0.0.0; then
+		form_bad mac "that is a group address, not one device"
+	elif ! wake_ok "$name" "$mac" 0.0.0.0; then
+		form_bad name "letters, digits, space . _ -, at most 40"
+	elif ! { nt_ip4 "$bc" && wake_ok "$name" "$mac" "$bc"; }; then
+		form_bad bc "an IPv4 address; 255.255.255.255 when in doubt"
+	else
+		for ((i = 0; i < ${#WK_NAME[@]}; i++)); do
+			((i == idx)) && continue
+			[[ ${WK_NAME[$i]} == "$name" ]] && form_bad name "this name is taken" && return 1
+			[[ ${WK_MAC[$i]} == "$MAC" ]] && form_bad mac "already saved as ${WK_NAME[$i]}" && return 1
+		done
+		return 0
+	fi
+	return 1
+}
+
+lan_form() { # saved index (-1 = new) [neighbour it comes from]
+	local idx=$1 name="" mac="" bc
+	if ((idx >= 0)); then
+		name=${WK_NAME[$idx]} mac=${WK_MAC[$idx]} bc=${WK_BC[$idx]}
+		term_open "Edit device — $name"
+	else
+		nk_bcast "$GW4IF"
+		if [[ -n ${2:-} ]]; then
+			mac=${NB_MAC[$2]}
+			nk_bcast "${NB_IF[$2]}"
+		fi
+		bc=$BC
+		term_open "Save a device"
+	fi
+	form_new
+	form_add name name text "$name"
+	form_add mac "MAC address" text "$mac"
+	form_add bc broadcast text "$bc" "where the wake-up packet goes"
+	if ! form_run Save lan_check; then
+		term_close "nothing saved"
+		return
+	fi
+	if ! gate "write $CONF_FILE"; then
+		term_close "" ""
+		return
+	fi
+	load_conf # another copy of the tool may have saved one meanwhile
+	((idx >= ${#WK_NAME[@]})) && idx=-1
+	if ((idx < 0)); then
+		WK_NAME+=("$name") WK_MAC+=("$MAC") WK_BC+=("$bc") WK_VEN+=("")
+	else
+		WK_NAME[idx]=$name WK_MAC[idx]=$MAC WK_BC[idx]=$bc
+	fi
+	if save_conf; then term_close "✔ saved $name" "$GR"; else term_close "could not write $CONF_FILE" "$RE"; fi
+	build_list
+}
+
+lan_drop() { # saved index
+	local s=$1 n=${WK_NAME[$1]} x
+	local -a a=() b=() c=() v=()
+	term_open "Remove device — $n"
+	printf '  %s  %s\n\n' "$n" "${WK_MAC[$s]}"
+	if ! confirm_yes "  Forget this device? [y/N] "; then
+		term_close "kept $n"
+		return
+	fi
+	gate "write $CONF_FILE" || {
+		term_close "" ""
+		return
+	}
+	for ((x = 0; x < ${#WK_NAME[@]}; x++)); do
+		((x == s)) && continue
+		a+=("${WK_NAME[$x]}") b+=("${WK_MAC[$x]}") c+=("${WK_BC[$x]}") v+=("${WK_VEN[$x]:-}")
+	done
+	WK_NAME=(${a[@]+"${a[@]}"}) WK_MAC=(${b[@]+"${b[@]}"}) WK_BC=(${c[@]+"${c[@]}"}) WK_VEN=(${v[@]+"${v[@]}"})
+	if save_conf; then term_close "removed $n" "$GR"; else term_close "could not write $CONF_FILE" "$RE"; fi
+	build_list
+}
+
+# Six times ff, then the MAC 16 times. Bash cannot send it: a broadcast needs a
+# socket option that /dev/udp does not set.
+# shellcheck disable=SC2016 # perl and PowerShell expand these
+WAKE_PL='my ($m, $to) = @ARGV; $m =~ s/://g;
+socket(S, PF_INET, SOCK_DGRAM, 17) or die "$!\n"; setsockopt(S, SOL_SOCKET, SO_BROADCAST, 1) or die "$!\n";
+my $d = (chr(255) x 6) . (pack("H12", $m) x 16);
+for my $p (9, 7) { defined(send(S, $d, 0, sockaddr_in($p, inet_aton($to)))) or die "$!\n" }'
+WAKE_PS='$ErrorActionPreference = "Stop"; $b = [byte[]](@(255) * 6)
+for ($r = 0; $r -lt 16; $r++) { for ($i = 0; $i -lt 12; $i += 2) { $b += [Convert]::ToByte("@MAC@".Substring($i, 2), 16) } }
+$u = New-Object Net.Sockets.UdpClient; $u.EnableBroadcast = $true
+foreach ($p in 9, 7) { [void]$u.Send($b, $b.Length, "@TO@", $p) }; $u.Close()'
+nk_wake() { # mac broadcast : both checked by wake_ok, so they are only hex digits and dots
+	local ps=${WAKE_PS//@MAC@/${1//:/}}
+	if [[ $NOS == win ]]; then
+		powershell.exe -NoProfile -NonInteractive -Command "${ps//@TO@/$2}"
+	elif command -v perl >/dev/null 2>&1; then
+		perl -MSocket -e "$WAKE_PL" "$1" "$2"
+	elif command -v ether-wake >/dev/null 2>&1; then
+		as_root ether-wake -b ${GW4IF:+-i "$GW4IF"} "$1"
+	elif command -v etherwake >/dev/null 2>&1; then
+		as_root etherwake -b ${GW4IF:+-i "$GW4IF"} "$1"
+	else
+		say "needs perl, ether-wake or etherwake"
+		return 127
+	fi
+}
+
+do_wake() { # name mac broadcast
+	nk_os
+	term_open "Wake — $1"
+	printf '  Sends the wake-on-LAN packet of %s to %s. If the device allows it, it starts.\n\n' "$2" "$3"
+	if ! confirm_yes "  Wake $1? [y/N] "; then
+		term_close "not sent"
+		return
+	fi
+	if run_shown nk_wake "$2" "$3"; then
+		term_close "✔ sent to $1: give it a minute, then r" "$GR"
+	else
+		term_close "the packet was not sent" "$RE"
+	fi
+}
+
+# --- Packet capture (nt_cap_*, lib/net.sh) ----------------------------------------------
+capture_go() { # interface file seconds packets kb "filter"
+	local f=$2
+	local -a fw=()
+	read -r -a fw <<<"$6"
+	case $f in "~/"*) f=$HOME/${f#"~/"} ;; esac
+	[[ $f == /* || $f == [A-Za-z]:/* ]] || f=$PWD/$f
+	CAP_FILE=$f
+	if ! nt_cap_plan "$1" "$3" "$4" "$5" ${fw[@]+"${fw[@]}"}; then
+		W_ERR=$NT_CAP_ERR
+		return 2
+	elif [[ -e $f || -L $f ]]; then
+		W_ERR="$f exists already"
+		return 2
+	elif [[ ! -d ${f%/*}/ ]]; then
+		W_ERR="no folder ${f%/*}"
+		return 2
+	fi
+	printf '  %s\n\n  %s%s%s\n\n' "$NT_CAP_SHOW" "$YE" "$NT_CAP_NOTE" "$R"
+	W_ERR="nothing was captured"
+	confirm_yes "  Capture into $f? [y/N] " || return 1
+	run_shown nt_cap_run "$f" as_root
+	if ((RC)); then
+		W_ERR=$NT_CAP_ERR
+		return 1
+	fi
+	return 0
+}
+
+cap_check() { # form check
+	local -a fw=()
+	nk_trim ifc "$ifc"
+	nk_trim f "$f"
+	read -r -a fw <<<"$flt"
+	[[ $mb =~ ^[1-9][0-9]{0,2}$ ]] || {
+		form_bad mb "1 to 999"
+		return 1
+	}
+	if ! nt_cap_plan "$ifc" "$sec" "$pk" $((mb * 1024)) ${fw[@]+"${fw[@]}"}; then
+		case $NT_CAP_ERR in
+		*interface*) form_bad ifc "$NT_CAP_ERR" ;;
+		*time*) form_bad sec "$NT_CAP_ERR" ;;
+		*packet*) form_bad pk "$NT_CAP_ERR" ;;
+		*) form_bad flt "$NT_CAP_ERR" ;;
+		esac
+		return 1
+	fi
+	[[ -n $f ]] && return 0
+	form_bad f "a file name"
+	return 1
+}
+
+do_capture() { # C : on the selected interface, or the traffic of the selected neighbour
+	local ifc=$GW4IF f="" sec=30 pk=10000 mb=10 flt="" a rc t
+	if sel_gi; then
+		case $SHEET in
+		0) ifc=${I_NAME[$GI]} ;;
+		5) ((GI < IX_SAVED)) && ifc=${NB_IF[$GI]} flt="host ${NB_IP[$GI]}" ;;
+		esac
+	fi
+	if ! declare -F nt_cap_plan >/dev/null || ! nt_cap_plan lo 1 1 1; then
+		toast "${NT_CAP_ERR:-needs lib/net.sh from the toolbox}" "$YE"
+		return
+	fi
+	now_text t
+	t=${t//[^0-9]/}
+	f="~/capture-${ifc//[^A-Za-z0-9]/_}-$t.pcap"
+	term_open "Capture packets"
+	form_new
+	form_add ifc interface text "$ifc"
+	form_add flt filter text "$flt" "tcpdump's own words: port 443 and host 192.0.2.7"
+	form_add sec "at most seconds" text "$sec"
+	form_add pk "at most packets" text "$pk"
+	form_add mb "at most MB" text "$mb"
+	form_add f "into file" text "$f"
+	form_note "$NT_CAP_NOTE"
+	if ! form_run Capture cap_check; then
+		term_close "nothing was captured"
+		return
+	fi
+	capture_go "$ifc" "$f" "$sec" "$pk" $((mb * 1024)) "$flt"
+	rc=$?
+	if ((rc)); then
+		term_close "$W_ERR" "$YE"
+		return
+	fi
+	if [[ -n $GATE ]]; then
+		term_close "" ""
+		return
+	fi
+	nk_bytes "$NT_CAP_BYTES"
+	a="✔ $NB in $CAP_FILE"
+	GATE_READ=1
+	if confirm_yes "  Look at it now? [y/N] "; then
+		page "${NT_FOR_CMD[5]}" -nn -r "$CAP_FILE"
+	fi
+	GATE_READ=0
+	term_close "$a" "$GR"
+}
+
+# --- Path MTU ------------------------------------------------------------------------------
+nk_df_ping() { # host data-bytes : two pings that may not be split -> PM_R (ok | big | lost | flag), PM_HINT (the MTU a router named)
+	local out l re='[Mm][Tt][Uu][ =]+([0-9]+)'
+	local -a v=()
+	case $NOS in
+	win) out=$(nk_w ping -4 -f -l "$2" -n 2 -w 1500 "$1" 2>&1) ;;
+	mac) out=$(ping -n -D -s "$2" -c 2 -t 3 "$1" 2>&1) ;;
+	*)
+		nk_is_ip "$1" || v=(-4)
+		out=$(ping ${v[@]+"${v[@]}"} -n -M "do" -s "$2" -c 2 -W 2 "$1" 2>&1)
+		;;
+	esac
+	PM_R=lost PM_HINT=0
+	while IFS= read -r l; do
+		case $l in
+		*nreachable* | *"TTL expired"*) ;;
+		*"time="* | *"time<"*) PM_R=ok && return ;;
+		*"Frag needed"* | *"frag needed"* | *"essage too long"* | *"needs to be fragmented"* | *"acket too big"*)
+			PM_R=big
+			[[ $l =~ $re ]] && PM_HINT=${BASH_REMATCH[1]}
+			;;
+		*"nvalid option"* | *"nrecognized option"* | *"llegal option"* | *"BusyBox"*) PM_R=flag ;;
+		*"not known"* | *"could not find host"* | *"bad address"* | *"cannot resolve"* | *"o address associated"*) PM_R=name ;;
+		esac
+	done <<<"$out"
+}
+
+nk_mtu() { # host highest : narrows it down -> PM_MTU PM_TOP (1 = not below the highest) PM_HOLE ; 1 + PM_ERR
+	local h=$1 hi=$2 lo=576 hdr=28 m hint=0 big=0 lost=0 n=0 w
+	[[ $h == *:* ]] && hdr=48 lo=1280
+	PM_MTU="" PM_TOP=0 PM_HOLE=0 PM_ERR="" PM_STOP=0
+	trap 'PM_STOP=1' INT
+	while ((hi - lo > 1 || n < 2)); do
+		if ((n == 0)); then
+			m=$lo
+		elif ((n == 1)); then
+			m=$hi
+		elif ((hint > lo && hint < hi)); then
+			m=$hint
+		else
+			m=$(((lo + hi) / 2))
+		fi
+		n=$((n + 1))
+		nk_df_ping "$h" $((m - hdr))
+		((PM_STOP)) && PM_ERR=stopped && break
+		case $PM_R in
+		flag) PM_ERR="this ping cannot forbid splitting packets (iputils can)" ;;
+		name) PM_ERR="cannot resolve $h" ;;
+		esac
+		[[ -z $PM_ERR ]] || break
+		if [[ $PM_R == ok ]]; then
+			printf '  %5s bytes  arrive\n' "$m"
+			if ((n == 2)); then
+				lo=$hi PM_TOP=1
+				break
+			fi
+			lo=$m
+			((m == hint)) && break # the router said so, and it holds
+			continue
+		fi
+		if ((n == 1)); then
+			PM_ERR="$h does not answer pings of $lo bytes: nothing can be measured"
+			break
+		fi
+		if [[ $PM_R == big ]]; then
+			w=""
+			((PM_HINT)) && w=", the way takes $PM_HINT"
+			printf '  %5s bytes  too big%s\n' "$m" "$w"
+			big=1
+			((PM_HINT >= lo)) && hint=$PM_HINT
+			((hint == lo)) && break
+		else
+			printf '  %5s bytes  no answer\n' "$m"
+			lost=1
+		fi
+		hi=$m
+	done
+	trap ':' INT
+	[[ -z $PM_ERR ]] || return 1
+	PM_MTU=$lo
+	((lost && ! big)) && PM_HOLE=1
+	return 0
+}
+
+do_mtu() { # M : the largest packet that reaches a host unsplit
+	local h hi=1500 x mss
+	sel_host
+	h=$SH
+	((SHEET == 3)) && h=${TR_TGT:-$SH}
+	term_open "Path MTU"
+	printf '  %sThe largest packet that reaches a host without being split, found with pings that\n  forbid it. Empty cancels.%s\n\n' "$DI" "$R"
+	ask h "  host or address " "$h"
+	nk_trim h "$h"
+	if [[ -z $h ]] || ! nk_valid_host "$h"; then
+		term_close "${h:+not a host name or address: $h}" "$YE"
+		return
+	fi
+	nk_os
+	if [[ $h == *:* && $NOS != linux ]]; then
+		term_close "IPv6 is measured on Linux only" "$YE"
+		return
+	fi
+	for ((x = 0; x < ${#I_NAME[@]}; x++)); do
+		[[ ${I_KIND[$x]} != lo && ${I_STATE[$x]} == up && ${I_MTU[$x]} =~ ^[0-9]{3,5}$ ]] || continue
+		((I_MTU[x] > hi && I_MTU[x] <= 9216)) && hi=${I_MTU[$x]}
+	done
+	SHOWN_AS="ping $h, 576 to $hi bytes, do not split"
+	if ! run_read nk_mtu "$h" "$hi"; then
+		term_close "${PM_ERR:-not measured}" "$YE"
+		return
+	fi
+	mss=$((PM_MTU - 40))
+	[[ $h == *:* ]] && mss=$((PM_MTU - 60))
+	PM_HOST=$h PM_TXT="$PM_MTU bytes · TCP data $mss"
+	say "$h: packets of $PM_MTU bytes arrive whole (TCP segments of $mss bytes)."
+	if ((PM_HOLE)); then
+		say "${YE}Bigger ones vanish and no router says why (an MTU black hole): connections can open${R}"
+		say "${YE}and then hang on the first large answer. Allow ICMP \"fragmentation needed\" on the way,${R}"
+		say "${YE}or lower the MTU / clamp the MSS of the tunnel.${R}"
+	elif ((! PM_TOP && PM_MTU < 1500)); then
+		say "Below 1500: a tunnel, VPN or PPPoE link lies on the way. The routers report it, so TCP adapts."
+	fi
+	term_close "path MTU to $h: $PM_MTU" "$([[ $PM_HOLE == 1 ]] && printf '%s' "$YE" || printf '%s' "$GR")"
+}
+
+# --- Throughput -------------------------------------------------------------------------------
+speed_live() { # form hook
+	local x
+	for x in host port sec rev url; do form_off "$x" 1; done
+	FORM_NOTES=()
+	case $how in
+	"iperf3 to"*)
+		for x in host port sec rev; do form_off "$x" 0; done
+		form_note "The other side must run an iperf3 server. The test fills the line for its whole time."
+		;;
+	"iperf3 server"*)
+		for x in port sec; do form_off "$x" 0; done
+		form_note "Listens on ALL addresses of this machine, without a password, and ends by itself after that time, also when this tool is closed. The firewall may have to let the port in."
+		;;
+	*)
+		form_off url 0
+		form_note "Downloads from the URL for 30 seconds at most and keeps nothing."
+		;;
+	esac
+}
+
+speed_check() { # form check
+	case $how in
+	iperf3*)
+		command -v iperf3 >/dev/null 2>&1 || {
+			form_bad how "iperf3 is not installed"
+			return 1
+		}
+		if ! [[ $port =~ ^[1-9][0-9]{0,4}$ ]] || ((port > 65535)); then
+			form_bad port "1 to 65535"
+			return 1
+		fi
+		if ! [[ $sec =~ ^[1-9][0-9]{0,3}$ ]] || ((sec > 3600)) || [[ $how == "iperf3 to"* && $sec -gt 60 ]]; then
+			form_bad sec "1 to 60 for a test, to 3600 for the server"
+			return 1
+		fi
+		[[ $how == "iperf3 server"* ]] && return 0
+		nk_trim host "$host"
+		nk_valid_host "$host" && return 0
+		form_bad host "a host name or address"
+		;;
+	*)
+		nk_trim url "$url"
+		[[ -n $url && $url != *://* ]] && url="https://$url"
+		if ! command -v curl >/dev/null 2>&1; then
+			form_bad how "curl is not installed"
+		elif nk_valid_url "$url"; then
+			return 0
+		else form_bad url "an http:// or https:// address"; fi
+		;;
+	esac
+	return 1
+}
+
+nk_serve() { # seconds port : an iperf3 server that ends by itself
+	local s0=$SECONDS rc
+	nt_for "$1" iperf3 -s -p "$2"
+	"${NT_FOR_CMD[@]}"
+	rc=$?
+	((SECONDS - s0 + 1 >= $1)) && rc=0 # stopped by its clock, as planned
+	return "$rc"
+}
+
+nk_mbit() { # bytes per second -> MBIT ("93.4 Mbit/s")
+	MBIT="$(($1 * 8 / 1000000)).$(($1 * 8 % 1000000 / 100000)) Mbit/s"
+}
+
+nk_download() { # url : timings of one download, 30 s at most
+	local out rc code dn co tl tf tt sz sp nul=/dev/null
+	[[ $NOS == win ]] && nul=NUL
+	# The URL goes in on stdin: in argv, every user of the machine could read it.
+	out=$(printf 'url = "%s"\n' "${1//\\/\\\\}" | nk_w curl -sS -L --max-redirs 10 --proto '=http,https' --proto-redir '=http,https' -o "$nul" --max-time 30 \
+		-w '%{http_code}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_starttransfer}|%{time_total}|%{size_download}|%{speed_download}' -K -)
+	rc=$?
+	IFS='|' read -r code dn co tl tf tt sz sp <<<"$out"
+	sz=${sz%%[.,]*} sp=${sp%%[.,]*}
+	if ((rc != 0 && rc != 28)) || ! [[ $sz =~ ^[0-9]+$ && $sp =~ ^[0-9]+$ ]] || ((sz == 0)); then
+		nk_curl_err "$rc"
+		((rc)) || CE="the answer was empty"
+		say "$CE${code:+ (HTTP $code)}"
+		return 1
+	fi
+	nk_bytes "$sz"
+	nk_mbit "$sp"
+	SPEED="$MBIT"
+	say "speed       $MBIT ($NB in ${tt}s, HTTP $code)"
+	((rc == 28)) && say "            stopped after 30 s: the file is larger"
+	say "name        ${dn}s"
+	say "connected   ${co}s"
+	[[ $tl == 0 || $tl == 0.000000 ]] || say "TLS ready   ${tl}s"
+	say "first byte  ${tf}s"
+}
+
+do_speed() { # B
+	local how="iperf3 to a server" host="" port=5201 sec=10 rev=n url=""
+	local -a c
+	sel_host
+	((SHEET == 0 || SHEET == 1)) || host=$SH
+	command -v iperf3 >/dev/null 2>&1 || how="download a URL"
+	nk_os
+	term_open "Throughput test"
+	form_new
+	form_add how test pick "$how" "" "iperf3 to a server|iperf3 server here|download a URL"
+	form_add host server text "$host"
+	form_add url URL text ""
+	form_add port port text "$port"
+	form_add sec seconds text "$sec"
+	form_add rev "other direction" yn n "y: the server sends"
+	if ! form_run Start speed_check speed_live; then
+		term_close "no test was run"
+		return
+	fi
+	case $how in
+	"iperf3 to"*)
+		c=(iperf3 -c "$host" -p "$port" -t "$sec" --forceflush)
+		[[ $rev == y ]] && c+=(-R)
+		if run_read "${c[@]}"; then term_close "tested against $host" "$GR"; else term_close "no result from $host:$port" "$YE"; fi
+		;;
+	"iperf3 server"*)
+		say "It listens on all addresses, port $port, until Ctrl-C or for $sec seconds."
+		printf '\n'
+		SHOWN_AS="iperf3 -s -p $port   # for $sec s"
+		if run_shown nk_serve "$sec" "$port"; then term_close "the iperf3 server has ended" "$GR"; else term_close "the iperf3 server did not run" "$RE"; fi
+		;;
+	*)
+		SPEED=""
+		nk_url_mask "$url"
+		SHOWN_AS="curl $UM"
+		if run_read nk_download "$url"; then term_close "$SPEED" "$GR"; else term_close "no download" "$YE"; fi
+		;;
+	esac
+}
+
+# --- Ports of one host (TCP connect, nothing else) ------------------------------------------------
+PS_MAX=1024 # ports in one scan
+PS_JOBS=32  # connections at the same time
+PS_TIME=180 # seconds for the whole scan
+nk_ports() { # "22,80 8000-8100" -> PORTS (sorted, once each) ; 1 + PO_ERR
+	local w a b
+	local -a p=() want=()
+	PORTS=() PO_ERR=""
+	read -r -a want <<<"${1//,/ }"
+	for w in ${want[@]+"${want[@]}"}; do
+		a=${w%%-*} b=${w#*-}
+		if ! [[ $a =~ ^[0-9]{1,5}$ && $b =~ ^[0-9]{1,5}$ ]]; then
+			PO_ERR="not a port or a range: $w"
+			return 1
+		fi
+		a=$((10#$a)) b=$((10#$b))
+		if ((a < 1 || b > 65535 || a > b)); then
+			PO_ERR="not a port or a range: $w"
+			return 1
+		fi
+		if ((b - a >= PS_MAX)); then
+			PO_ERR="at most $PS_MAX ports at once"
+			return 1
+		fi
+		for (( ; a <= b; a++)); do p[a]=1; done
+	done
+	PORTS=(${p[@]+"${!p[@]}"})
+	if ((${#PORTS[@]} == 0)); then
+		PO_ERR="at least one port"
+	elif ((${#PORTS[@]} > PS_MAX)); then PO_ERR="at most $PS_MAX ports at once"; fi
+	[[ -z $PO_ERR ]]
+}
+
+nk_scan() { # address seconds : tries PORTS -> PS_OPEN PS_SHUT PS_QUIET PS_LEFT
+	local h=$1 to=$2 s0=$SECONDS k=0 i p r n=${#PORTS[@]}
+	local -a pid
+	PS_OPEN=0 PS_SHUT=0 PS_QUIET=0 PS_LEFT=0 PS_STOP=0
+	nk_tmpd || return 1
+	trap 'PS_STOP=1' INT
+	while ((k < n && ! PS_STOP && SECONDS - s0 < PS_TIME)); do
+		pid=()
+		for ((i = k; i < n && i < k + PS_JOBS; i++)); do
+			(
+				pt_tcp_probe "$h" "${PORTS[$i]}" "$to"
+				printf '%s %s\n' "$PT_PR" "${PT_MS:--}" >"$TD/${PORTS[$i]}"
+			) 2>/dev/null &
+			pid+=($!)
+		done
+		wait "${pid[@]}" # only these: the action screen has a job of its own
+		((PS_STOP)) && break # this round was cut short: its answers mean nothing
+		for ((; k < i; k++)); do
+			p=${PORTS[$k]} r=""
+			[[ -r $TD/$p ]] && read -r r _ <"$TD/$p"
+			case $r in
+			open)
+				PS_OPEN=$((PS_OPEN + 1))
+				pt_wellknown "$p"
+				pt_risk "$p"
+				r=""
+				((PT_RK == 2)) && r="${RE}must never be reachable from outside$R"
+				((PT_RK == 1)) && r="${YE}usually for the machine itself only$R"
+				printf '  %5s  open  %-16s %s\n' "$p" "$PT_WK" "$r"
+				;;
+			timeout) PS_QUIET=$((PS_QUIET + 1)) ;;
+			*) PS_SHUT=$((PS_SHUT + 1)) ;;
+			esac
+		done
+	done
+	trap ':' INT
+	PS_LEFT=$((n - k))
+	rm -rf -- "$TD"
+	return 0
+}
+
+ports_check() { # form check
+	nk_trim host "$host"
+	if ! nk_valid_host "$host"; then
+		form_bad host "one host name or address"
+	elif ! nk_ports "$list"; then
+		form_bad list "$PO_ERR"
+	elif ! [[ $sec =~ ^[1-9]$ ]]; then
+		form_bad sec "1 to 9"
+	else return 0; fi
+	return 1
+}
+
+do_ports() { # x : which TCP ports of one host accept a connection
+	local host="" list="21-23 25 53 80 110 143 443 445 465 587 993 995 2375 3000 3306 3389 5432 5672 5900 6379 8000 8080 8443 9000 9200 11211 15672 27017" sec=2 a
+	if ! declare -F pt_tcp_probe >/dev/null; then
+		toast "needs lib/ports.sh from the toolbox" "$YE"
+		return
+	fi
+	term_open "Ports of a host"
+	form_new
+	form_add host host text "" "typed each time, never taken from a list"
+	form_add list ports text "$list" "80 443 8000-8100, at most $PS_MAX"
+	form_add sec "seconds per port" text "$sec"
+	form_note "Scan only hosts that are your own: others see it as an attack. It opens a plain TCP connection to each port and closes it; the host's log shows this machine."
+	if ! form_run Scan ports_check; then
+		term_close "nothing was scanned"
+		return
+	fi
+	a=$host SHOWN_AS=""
+	if ! nk_is_ip "$host"; then
+		# Once, here: a name that does not resolve would read as "all closed".
+		if ! nt_resolve "$host"; then
+			term_close "cannot resolve $host" "$YE"
+			return
+		fi
+		a=${NT_RES%% *}
+		SHOWN_AS=" ($a)"
+	fi
+	SHOWN_AS="connect to ${#PORTS[@]} TCP port(s) of $host$SHOWN_AS, $PS_JOBS at a time"
+	run_read nk_scan "$a" "$sec"
+	say "$PS_OPEN open · $PS_SHUT closed · $PS_QUIET without an answer (a firewall drops them)"
+	((PS_LEFT)) && say "${YE}$PS_LEFT port(s) were not tried: stopped, or longer than $PS_TIME s.$R"
+	((PS_QUIET == ${#PORTS[@]})) && say "No port answered at all: the host may be off, or a firewall hides it."
+	term_close "$host: $PS_OPEN open port(s)" "$GR"
+}
+
+# --- Settings of an interface (e on INTERFACES) -------------------------------
+# A wrong value here cuts people off, so three things hold for every change:
+#  - one manager is asked, the one that really runs the interface. When that is
+#    unclear, or the settings hold something this code does not know, nothing is done.
+#  - until "keep" only the running state changes. The new settings stand in /run
+#    (netplan, networkd) or in NetworkManager's memory, where a restart drops them,
+#    and the file in /etc is the old one. So the undo is the same as a restart:
+#    take the copy in /run away and let the manager read its files again.
+#  - the undo timer (lib/undo.sh) runs before the first command.
+# macOS and Windows write their settings at once, so a restart would keep a bad
+# one: there the tool only says where to change them.
+NI_RUN=/run/cli-toolbox-net # root's: meta (who, what), old, new; gone after a restart
+NI_IF="" NI_MGR="" NI_WHY="" NI_FILE="" NI_OVR="" NI_UUID="" NI_TEXT="" NI_NEW="" NI_MAX=65535
+NI_MODE="" NI_ADDR="" NI_GW="" NI_DNS="" NI_MTU="" # as they are set now
+NI_RMTU="" NI_RADDR="" NI_OTHER="" NI_CARRY=0 NI_ARGS=()
+
+shq() { SQ=\'${1//\'/\'\\\'\'}\'; } # text -> SQ, single-quoted for sh (lib/undo.sh needs it too)
+
+ni_no() { # why : nothing can be changed here
+	NI_WHY=$1
+	return 1
+}
+
+# The two files are read and written by the same program. get prints facts:
+# D dhcp, A address, G gateway, N dns, M mtu, X why it is not for us. put prints
+# the file with only the changed keys written again. The values come from a file
+# of root or passed the form, and are put into awk with ENVIRON, not into code.
+# shellcheck disable=SC2016
+NI_ND_AWK='
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+function x(s) { if (op == "get") print "X " s }
+function is4(s) { return s ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/ }
+function is6(s) { return s ~ /^[0-9A-Fa-f:.]+(\/[0-9]+)?$/ && s ~ /:.*:/ }
+function fresh(   a, n, i) { # the new lines of [Network]
+	if (c_mode) { if (mode == "dhcp") print "DHCP=" (v6d ? "yes" : "ipv4"); else if (v6d) print "DHCP=ipv6" }
+	if (c_addr) { n = split(addr, a, " "); for (i = 1; i <= n; i++) print "Address=" a[i] }
+	if (c_gw && gw != "") print "Gateway=" gw
+	if (c_dns) { n = split(dns, a, " "); for (i = 1; i <= n; i++) print "DNS=" a[i] }
+}
+BEGIN {
+	op = ENVIRON["NI_OP"]; ifc = ENVIRON["NI_IF"]
+	mode = ENVIRON["N_MODE"]; addr = ENVIRON["N_ADDR"]; gw = ENVIRON["N_GW"]; dns = ENVIRON["N_DNS"]; mtu = ENVIRON["N_MTU"]
+	c_mode = ENVIRON["C_MODE"]; c_addr = ENVIRON["C_ADDR"]; c_gw = ENVIRON["C_GW"]; c_dns = ENVIRON["C_DNS"]; c_mtu = ENVIRON["C_MTU"]
+	v6d = ENVIRON["NI_V6D"]
+}
+{ l = trim($0); drop = 0 }
+l ~ /^\[/ {
+	sec = l
+	if (l == "[Address]" || l == "[Route]" || l == "[RoutingPolicyRule]") x("it has a section " l)
+	if (op == "put") {
+		print
+		if (l == "[Network]" && !net) fresh()
+		if (l == "[Link]" && !lnk && c_mtu && mtu != "") print "MTUBytes=" mtu
+	}
+	if (l == "[Network]") net = 1
+	if (l == "[Link]") lnk = 1
+	next
+}
+l != "" && l !~ /^[#;]/ {
+	if (l ~ /\\$/) x("a line of it goes on in the next one")
+	k = l; sub(/[ \t]*=.*/, "", k)
+	v = l; sub(/^[^=]*=[ \t]*/, "", v)
+	if (sec == "[Match]" && k == "Name") { names++; if (v == ifc) own = 1 }
+	if (sec == "[Match]" && k ~ /^(Permanent)?MACAddress$/) { macs++; if (v ~ /^[0-9A-Fa-f:.-]+$/) mac = 1 }
+	if (sec == "[Network]") {
+		if (k ~ /^(Address|Gateway|DNS|DHCP)$/ && v == "") x(k "= is empty")
+		if (k ~ /^(Bridge|Bond|VRF)$/) x("the interface is part of " v)
+		if (k == "DHCP") { d = tolower(v); drop = c_mode }
+		if (k == "Address") {
+			if (is4(v) && v ~ /\//) { print4("A", v); drop = c_addr }
+			else if (!is6(v)) x("the address " v " is not a plain one")
+		}
+		if (k == "Gateway") {
+			if (is4(v)) { print4("G", v); drop = c_gw }
+			else if (!is6(v)) x("the gateway is " v)
+		}
+		if (k == "DNS") {
+			n = split(v, a, /[ \t]+/)
+			for (i = 1; i <= n; i++) if (is4(a[i]) || is6(a[i])) print4("N", a[i]); else x("the DNS server " a[i] " is more than an address")
+			drop = c_dns
+		}
+	}
+	if (sec == "[Link]" && k == "MTUBytes") {
+		if (v ~ /^[0-9]+$/) print4("M", v); else x("the MTU is " v)
+		drop = c_mtu
+	}
+	if (sec == "[Link]" && k == "Unmanaged" && tolower(v) ~ /^(yes|true|1|on)$/) x("it says Unmanaged")
+}
+op == "put" && !drop { print }
+function print4(t, v) { if (op == "get") print t " " v }
+END {
+	if (op == "put") { if (!lnk && c_mtu && mtu != "") printf "\n[Link]\nMTUBytes=%s\n", mtu; exit }
+	if (!net) x("it has no [Network] section")
+	if (!((own && names == 1) || (mac && macs == 1))) x("it is for more interfaces than " ifc ": give " ifc " a file of its own first")
+	if (d ~ /^(yes|true|1|on|both)$/) { print "D dhcp"; print "6 1" }
+	else if (d ~ /^(ipv4|v4)$/) print "D dhcp"
+	else { print "D static"; if (d ~ /^(ipv6|v6)$/) print "6 1"; else if (d !~ /^(no|false|0|off|none|)$/) x("DHCP=" d) }
+}'
+# YAML is read only as far as netplan files are usually written: nested blocks with
+# spaces, lists on one line or one item a line. Everything else is refused, and
+# netplan itself checks the result (ni_np_scan).
+# shellcheck disable=SC2016
+NI_NP_AWK='
+function x(s) { if (op == "get" && !xs[s]++) print "X " s }
+function is4(s) { return s ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/ }
+function is6(s) { return s ~ /^[0-9A-Fa-f:.]+(\/[0-9]+)?$/ && s ~ /:.*:/ }
+function code(s) { if (match(s, /(^|[ \t])#/)) s = substr(s, 1, RSTART - 1); sub(/[ \t\r]+$/, "", s); return s }
+function ind(s) { match(s, /^ */); return RLENGTH }
+function bare(s) { sub(/^[ ]+/, "", s); sub(/[ ]+$/, "", s); if (s ~ /^".*"$/ || s ~ /^\047.*\047$/) s = substr(s, 2, length(s) - 2); return s }
+function keyof(s) { sub(/:( .*)?$/, "", s); return bare(s) }
+function valof(s) { sub(/^[^:]*:/, "", s); return bare(s) }
+function sp(n,   s) { while (n-- > 0) s = s " "; return s }
+function q(s) { return s ~ /:/ ? "\"" s "\"" : s }
+# The items of a list in lines a..b whose key line is a: on one line, or "- x" lines. -> IT[1..n], IL[line of each]
+function list(a, b, v,   i, t, n, p, m) {
+	n = 0
+	if (v != "") {
+		if (v !~ /^\[.*\]$/) { x("a list is written in a way this tool does not read: " v); return 0 }
+		m = split(substr(v, 2, length(v) - 2), p, ",")
+		for (i = 1; i <= m; i++) if (bare(p[i]) != "") { IT[++n] = bare(p[i]); IL[n] = a }
+		return n
+	}
+	for (i = a + 1; i <= b; i++) {
+		if (C[i] == "") continue
+		t = C[i]; sub(/^ */, "", t)
+		if (t !~ /^- /) { x("a list holds more than plain values: " t); continue }
+		IT[++n] = bare(substr(t, 3)); IL[n] = i
+	}
+	return n
+}
+BEGIN {
+	op = ENVIRON["NI_OP"]; ifc = ENVIRON["NI_IF"]
+	mode = ENVIRON["N_MODE"]; addr = ENVIRON["N_ADDR"]; gw = ENVIRON["N_GW"]; dns = ENVIRON["N_DNS"]; mtu = ENVIRON["N_MTU"]
+	c_mode = ENVIRON["C_MODE"]; c_addr = ENVIRON["C_ADDR"]; c_gw = ENVIRON["C_GW"]; c_dns = ENVIRON["C_DNS"]; c_mtu = ENVIRON["C_MTU"]
+}
+{ raw[NR] = $0; C[NR] = code($0) }
+END {
+	for (i = 1; i <= NR; i++) {
+		if (C[i] == "") continue
+		if (C[i] ~ /^ *\t/) x("it has tabs")
+		n = ind(C[i]); t = substr(C[i], n + 1)
+		if (t == "---" && !net) continue
+		if (n == 0) { inty = inif = 0; if (t == "network:" && !net++) { innet = 1; continue } innet = 0; x("it is not one plain \"network:\" block"); continue }
+		if (!innet) continue
+		if (!n1) n1 = n
+		if (n <= n1) { inif = 0; ty = keyof(t); inty = (t ~ /:$/); n2 = 0; if (!inty && ty ~ /^(ethernets|bridges|bonds|vlans|wifis)$/) x(ty " is written on one line"); continue }
+		if (!inty) continue
+		if (!n2) n2 = n
+		if (n <= n2) {
+			inif = (keyof(t) == ifc)
+			if (inif) { if (first) x(ifc " is in it twice"); first = last = i; type = ty; n3 = 0; if (t !~ /:$/) x(ifc " is written on one line") }
+			continue
+		}
+		if (!inif) continue
+		if (t ~ /(^|[][ :{,])[&*][A-Za-z]/ || t ~ /<<:/) x("it uses YAML anchors")
+		if (!n3) n3 = n
+		last = i
+		if (n == n3 && t !~ /^-( |$)/) {
+			g = keyof(t)
+			if (t !~ /^["\047]?[A-Za-z0-9_-]+["\047]?:( |$)/) x("a line is not read: " t)
+			if (g in A1) x(g " is in it twice")
+			A1[g] = i; V[g] = valof(t)
+		}
+		G[i] = g; B1[g] = i
+	}
+	if (!first) { x("no " ifc " in it"); exit }
+	if (!n3) { n3 = n2 + n2 - n1 }
+	if (type != "ethernets" && type != "bridges") x(ifc " is one of its " type ", and only ethernets and bridges can be changed here")
+	if ("match" in A1) {
+		for (i = A1["match"] + 1; i <= B1["match"]; i++) if (C[i] != "") { t = C[i]; if (keyof(substr(t, ind(t) + 1)) == "macaddress") okm = 1; else if (valof(t) != ifc) okm = okm + 0 }
+		if (!okm) x("its match: may mean more interfaces than " ifc)
+	}
+	dh = tolower(V["dhcp4"]); dh = (dh ~ /^(true|yes|on|y)$/)
+	if (op == "get") print "D " (dh ? "dhcp" : "static")
+	if ("addresses" in A1) {
+		n = list(A1["addresses"], B1["addresses"], V["addresses"])
+		for (i = 1; i <= n; i++) if (is4(IT[i]) && IT[i] ~ /\//) { if (op == "get") print "A " IT[i] } else if (is6(IT[i])) six[++n6] = IT[i]; else x("the address " IT[i] " is not a plain one")
+	}
+	if ("gateway4" in A1) { ng++; if (op == "get") print "G " V["gateway4"] }
+	if ("routes" in A1) {
+		if (V["routes"] != "") x("its routes are written on one line")
+		it = 0
+		for (i = A1["routes"] + 1; i <= B1["routes"]; i++) {
+			if (C[i] == "") continue
+			n = ind(C[i]); t = substr(C[i], n + 1)
+			if (t ~ /^- /) { it++; ri = n; sub(/^- */, "", t) }
+			if (t ~ /[{}]/ || !it) { x("its routes are written on one line"); continue }
+			R[i] = it
+			if (keyof(t) == "to") to[it] = valof(t); else if (keyof(t) == "via") via[it] = valof(t); else extra[it] = keyof(t)
+		}
+		for (i = 1; i <= it; i++) if ((to[i] == "default" && !is6(via[i])) || to[i] == "0.0.0.0/0") {
+			def[i] = 1; ng++
+			if (extra[i] != "") x("its default route has " extra[i])
+			if (op == "get") print "G " via[i]
+		} else others++
+	}
+	if (ng > 1) x("it has more than one default route")
+	if ("nameservers" in A1) {
+		if (V["nameservers"] != "") x("its nameservers are written on one line")
+		for (i = A1["nameservers"] + 1; i <= B1["nameservers"]; i++) {
+			if (C[i] == "") continue
+			n = ind(C[i]); t = substr(C[i], n + 1)
+			if (!nsi) nsi = n
+			if (n == nsi && t !~ /^-( |$)/) { s = keyof(t); if (s == "addresses") { na = i; nv = valof(t) } else keep++ }
+			if (s == "addresses") { NS[i] = 1; nb = i }
+		}
+		if (na) { n = list(na, nb, nv); for (i = 1; i <= n; i++) if (is4(IT[i]) || is6(IT[i])) { if (op == "get") print "N " IT[i] } else x("the DNS server " IT[i] " is not an address") }
+	}
+	if ("mtu" in A1) { if (V["mtu"] !~ /^[0-9]+$/) x("the MTU is " V["mtu"]); else if (op == "get") print "M " V["mtu"] }
+	if (op == "get") exit
+	# --- put: what goes, then the new lines, each where the old ones were
+	p = sp(n3); step = n3 - n2; if (step < 2) step = 2; p2 = sp(n3 + step)
+	if (c_mode) { del["dhcp4"] = 1; new["dhcp4"] = p "dhcp4: " (mode == "dhcp" ? "true" : "false") "\n" }
+	if (c_addr) {
+		del["addresses"] = 1
+		n = split(addr, a, " ")
+		if (n + n6) new["addresses"] = p "addresses:\n"
+		for (i = 1; i <= n; i++) new["addresses"] = new["addresses"] p2 "- " a[i] "\n"
+		for (i = 1; i <= n6; i++) new["addresses"] = new["addresses"] p2 "- " q(six[i]) "\n"
+	}
+	if (c_gw) {
+		del["gateway4"] = 1
+		if (gw != "") { ri = others ? ri : n3 + step; item = sp(ri) "- to: default\n" sp(ri) "  via: " gw "\n" }
+		if (!others) { del["routes"] = 1; if (gw != "") new["routes"] = p "routes:\n" item }
+	}
+	if (c_dns) {
+		n = split(dns, a, " ")
+		if (!nsi) nsi = n3 + step
+		if (n) ns = sp(nsi) "addresses:\n"
+		for (i = 1; i <= n; i++) ns = ns sp(nsi + step) "- " q(a[i]) "\n"
+		if (!keep) { del["nameservers"] = 1; if (n) new["nameservers"] = p "nameservers:\n" ns }
+	}
+	if (c_mtu) { del["mtu"] = 1; if (mtu != "") new["mtu"] = p "mtu: " mtu "\n" }
+	for (i = 1; i <= NR; i++) {
+		g = G[i]
+		if (i > first && i <= last && g != "") {
+			if (i == A1[g] && (g in new)) { printf "%s", new[g]; delete new[g] }
+			gone = (C[i] != "") && ((g in del) || (c_gw && g == "routes" && def[R[i]]) || (c_dns && g == "nameservers" && NS[i]))
+			if (!gone) print raw[i]
+			if (c_dns && g == "nameservers" && keep && i == A1[g]) printf "%s", ns
+			if (c_gw && g == "routes" && others && i == B1[g]) printf "%s", item
+		} else print raw[i]
+		if (i == last) for (k = 1; k <= 5; k++) { g = substr("dhcp4      addresses  routes     nameserversmtu        ", k * 11 - 10, 11); sub(/ +$/, "", g); if (g in new) printf "%s", new[g] }
+	}
+}'
+# What netplan makes of the files: as they are (it must be what runs now) and with
+# the new one (only this interface may differ). All in a folder of its own.
+# shellcheck disable=SC2016
+NI_NP_SH='
+umask 077
+t=$(mktemp -d) || exit 9
+trap "rm -rf \"$t\"" EXIT
+for k in a b; do
+	mkdir -p "$t/$k/etc" && cp -R /etc/netplan "$t/$k/etc/" || exit 9
+	for d in lib usr/lib; do [ ! -d "/$d/netplan" ] || { mkdir -p "$t/$k/$d" && cp -R "/$d/netplan" "$t/$k/$d/"; } || exit 9; done
+done
+cat >"$t/b/etc/netplan/$2" || exit 9
+netplan generate --root-dir "$t/a" >/dev/null 2>"$t/err" || { cat "$t/err"; exit 1; }
+[ -n "$3" ] || { netplan generate --root-dir "$t/b" >/dev/null 2>"$t/err" || { cat "$t/err"; exit 2; }; }
+sums() { cd "$1/run/systemd/network" 2>/dev/null || return 0; for f in 10-netplan-*; do case $f in "10-netplan-$2."*) ;; *) [ ! -e "$f" ] || cksum "$f" ;; esac; done; }
+[ "$(sums "$t/a" "")" = "$(sums "" "")" ] || exit 3
+[ -n "$3" ] || [ "$(sums "$t/a" "$1")" = "$(sums "$t/b" "$1")" ] || exit 4
+'
+ni_np_scan() { # interface file-name [only-the-present] : stdin is the new text ; 1 + NI_WHY
+	local out rc
+	out=$(as_root sh -c "$NI_NP_SH" sh "$@")
+	rc=$?
+	out=${out##*$'\n'}
+	case $rc in
+	0) return 0 ;;
+	1) ni_no "netplan does not accept its own files now: $out" ;;
+	2) ni_no "netplan does not accept the new settings: $out" ;;
+	3) ni_no "the netplan files were changed and not applied yet: this would apply that too. Run netplan try first" ;;
+	4) ni_no "the new file would change other interfaces too" ;;
+	*) ni_no "the netplan files could not be checked" ;;
+	esac
+}
+
+ni_cloud() { # file text : 0 when cloud-init writes this file again, with CLOUD_OFF the way out
+	local f
+	[[ $1 == *cloud-init* || $2 == *"cloud-init"* || $2 == *"by the datasource"* ]] || return 1
+	[[ -e /etc/cloud/cloud-init.disabled ]] && return 1
+	for f in /etc/cloud/cloud.cfg /etc/cloud/cloud.cfg.d/*.cfg; do
+		[[ -r $f ]] && LC_ALL=C awk '/^network:/ { n = 1; if ($0 ~ /config: *["\047]?disabled/) ok = 1; next } n && /^[ \t]+config: *["\047]?disabled/ { ok = 1 } /^[^ \t#]/ { n = 0 } END { exit !ok }' "$f" && return 1
+	done
+	NI_WHY="cloud-init writes $1 and may put the old settings back at a start. Nothing was changed. To take it over, put this line into /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg, then press e again:  network: {config: disabled}"
+	return 0
+}
+
+ni_owner() { # interface -> NI_MGR NI_FILE NI_UUID ; 1 + NI_WHY. Reads as root where the files are root's
+	local i=$1 st="" out f own="" l k v n
+	local -a yam=()
+	NI_IF=$i NI_MGR="" NI_FILE="" NI_UUID="" NI_OVR="" NI_WHY=""
+	[[ $NOS == linux ]] || ni_no "the settings can be changed here on Linux only" || return 1
+	[[ $i =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && -d /sys/class/net/$i && $i != lo ]] || ni_no "$i has no settings of its own" || return 1
+	nk_have ip || ni_no "needs ip (iproute2)" || return 1
+	if [[ -e /sys/class/net/$i/master ]]; then
+		out=$(readlink "/sys/class/net/$i/master")
+		ni_no "$i is part of ${out##*/}: that one has the settings"
+		return 1
+	fi
+	if nk_have nmcli; then
+		out=$(LC_ALL=C nmcli -g GENERAL.STATE,GENERAL.CON-UUID device show "$i" 2>/dev/null)
+		st=${out%%$'\n'*}
+		if [[ $st =~ ^[1-9][0-9]*\  && $st != 10\ * && $st != *externally* ]]; then
+			own+=" NetworkManager"
+			[[ $out == *$'\n'* ]] && NI_UUID=${out#*$'\n'}
+		fi
+	fi
+	if nk_have networkctl; then
+		out=$(LC_ALL=C networkctl --no-pager status "$i" 2>/dev/null)
+		f="" st=""
+		while IFS= read -r l; do
+			case $l in
+			*"Network File: "*) f=${l#*: } ;;
+			*" State: "*) [[ -n $st ]] || st=${l#*: } ;;
+			esac
+		done <<<"$out"
+		if [[ $f == /* && $st != *unmanaged* ]]; then
+			NI_FILE=$f
+			if [[ $f == /run/systemd/network/10-netplan-* ]]; then own+=" netplan"; else own+=" systemd-networkd"; fi
+		fi
+	fi
+	for f in /etc/network/interfaces /etc/network/interfaces.d/*; do
+		[[ -r $f ]] && grep -Eq "^[[:space:]]*iface[[:space:]]+$i([[:space:]]|\$)" "$f" 2>/dev/null && own+=" ifupdown" && break
+	done
+	if [[ $own != *NetworkManager* ]] && ps -eo args 2>/dev/null | grep -Eq "^[^ ]*(dhclient|dhcpcd|udhcpc)( .*)? $i( |\$)"; then own+=" a-DHCP-client-of-its-own"; fi
+	own=${own# }
+	case $own in
+	"") ni_no "nothing this tool knows how to change runs $i (NetworkManager, netplan or systemd-networkd)" ;;
+	*" "*) ni_no "more than one program claims $i: ${own// /, }. Settle that first: a change here could be undone by the other one" ;;
+	ifupdown) ni_no "ifupdown runs $i (/etc/network/interfaces). It cannot try a change: the interface has to go down for it, with all its scripts. Edit the file, then run ifdown $i && ifup $i from a console" ;;
+	NetworkManager)
+		NI_MGR=nm
+		[[ $NI_UUID =~ ^[0-9a-f-]{36}$ ]] || ni_no "NetworkManager has no active profile for $i" || return 1
+		while IFS= read -r l; do
+			l=${l//\\:/:}
+			[[ ${l%%:*} == "$NI_UUID" ]] && NI_FILE=${l#*:}
+		done < <(nmcli -g UUID,FILENAME connection show 2>/dev/null)
+		case $NI_FILE in
+		*/netplan-*) ni_no "netplan hands $i to NetworkManager: change it with netplan or nmcli" ;;
+		/etc/*) ;;
+		*) ni_no "the NetworkManager profile of $i is not a file in /etc (${NI_FILE:-none}): it was not made to last" ;;
+		esac || return 1
+		n=0
+		while IFS= read -r l; do [[ $l == "$NI_UUID" ]] && n=$((n + 1)); done < <(nmcli -g UUID,DEVICE connection show --active 2>/dev/null | sed 's/:.*//')
+		((n == 1)) || ni_no "the NetworkManager profile of $i runs on $n interfaces"
+		;;
+	netplan)
+		NI_MGR=netplan
+		[[ $NI_FILE == */"10-netplan-$i.network" ]] || ni_no "netplan has another name for $i (${NI_FILE##*/}): change it by hand" || return 1
+		NI_FILE=""
+		[[ -z $(as_root ls -A /run/netplan 2>/dev/null) ]] || ni_no "/run/netplan is not empty: it stands over the files in /etc/netplan" || return 1
+		n=0
+		while IFS= read -r f; do
+			[[ -n $f ]] || continue
+			out=$(as_root cat "$f" 2>/dev/null)
+			[[ $out == *"$i"* ]] || continue
+			out=$(NI_OP=get NI_IF=$NI_IF LC_ALL=C awk "$NI_NP_AWK" <<<"$out")
+			[[ $out == "X no $i in it" ]] && continue
+			n=$((n + 1)) NI_FILE=$f
+		done < <(as_root find -L /etc/netplan /lib/netplan -name '*.yaml' 2>/dev/null)
+		((n)) || ni_no "no netplan file names $i itself" || return 1
+		((n == 1)) || ni_no "$i is in $n netplan files" || return 1
+		[[ $NI_FILE == /etc/netplan/* ]] || ni_no "$NI_FILE is not in /etc/netplan" || return 1
+		NI_OVR=/run/netplan/${NI_FILE##*/}
+		;;
+	*)
+		[[ $own == systemd-networkd ]] || ni_no "a DHCP client of its own runs for $i" || return 1
+		NI_MGR=networkd
+		[[ $NI_FILE == /etc/systemd/network/* ]] || ni_no "$i is set by $NI_FILE, which is not a file in /etc" || return 1
+		for f in /etc /run /usr/lib /usr/local/lib; do
+			[[ ! -d $f/systemd/network/${NI_FILE##*/}.d ]] || ni_no "$NI_FILE has additions in $f/systemd/network/${NI_FILE##*/}.d" || return 1
+		done
+		# The first file that matches wins, and "-" sorts before every digit.
+		NI_OVR=/run/systemd/network/0-cli-toolbox.network
+		;;
+	esac
+}
+
+ni_running() { # -> NI_RADDR (fixed IPv4) NI_RDYN (from DHCP) NI_RMTU NI_RGW NI_OTHER NI_MAX NI_HAND ; 1 + NI_WHY
+	local l a d
+	NI_RADDR="" NI_RDYN="" NI_RGW="" NI_OTHER=" " NI_RMTU="" NI_MAX=65535 NI_HAND=""
+	while IFS= read -r l; do
+		read -r _ d _ a _ <<<"$l"
+		d=${d%%@*}
+		if [[ $d != "$NI_IF" ]]; then
+			NI_OTHER+="${a%/*} "
+		elif [[ $l == *" peer "* ]]; then
+			ni_no "$NI_IF is a point-to-point link"
+			return 1
+		elif [[ $l == *" dynamic "* ]]; then
+			NI_RDYN+=" $a"
+		elif [[ $a != 169.254.* ]]; then NI_RADDR+=" $a"; fi
+	done < <(ip -4 -o addr show 2>/dev/null)
+	while IFS= read -r l; do
+		[[ $l =~ ^default\ via\ ([0-9.]+) ]] && NI_RGW=${BASH_REMATCH[1]}
+		[[ -z $l || $l == *" proto "* ]] && continue
+		NI_HAND=$l
+	done < <(ip -4 route show dev "$NI_IF" 2>/dev/null)
+	{ read -r NI_RMTU <"/sys/class/net/$NI_IF/mtu"; } 2>/dev/null
+	[[ $NI_RMTU =~ ^[0-9]+$ ]] || ni_no "the MTU of $NI_IF cannot be read" || return 1
+	l=$(ip -d link show dev "$NI_IF" 2>/dev/null)
+	[[ $l =~ maxmtu\ ([0-9]+) ]] && ((BASH_REMATCH[1] > 0)) && NI_MAX=${BASH_REMATCH[1]}
+	return 0
+}
+
+ni_facts() { # the facts of get -> NI_MODE NI_ADDR NI_GW NI_DNS NI_MTU NI_V6D ; 1 + NI_WHY
+	local k v
+	NI_MODE="" NI_ADDR="" NI_GW="" NI_DNS="" NI_MTU="" NI_V6D=""
+	while read -r k v; do
+		case $k in
+		D) NI_MODE=$v ;;
+		A) NI_ADDR+="${NI_ADDR:+ }$v" ;;
+		G) NI_GW+="${NI_GW:+ }$v" ;;
+		N) NI_DNS+="${NI_DNS:+ }$v" ;;
+		M) NI_MTU=$v ;;
+		6) NI_V6D=1 ;;
+		X)
+			ni_no "$NI_FILE: $v. Change it by hand"
+			return 1
+			;;
+		esac
+	done <<<"$1"
+	[[ -n $NI_MODE ]] || ni_no "$NI_FILE could not be read"
+}
+
+ni_nm_facts() { # the profile of NetworkManager -> the same facts
+	local o k
+	local -a f=()
+	for k in connection.type connection.multi-connect ipv4.method ipv4.addresses ipv4.gateway ipv4.dns 802-3-ethernet.mtu; do
+		o=$(LC_ALL=C nmcli -g "$k" connection show uuid "$NI_UUID" 2>/dev/null) || {
+			[[ $k == 802* ]] || ni_no "NetworkManager does not show the profile of $NI_IF" || return 1
+			o=""
+		}
+		o=${o//, /,}
+		f+=("${o//,/ }")
+	done
+	[[ ${f[0]} == 802-3-ethernet ]] || ni_no "a NetworkManager profile of the type ${f[0]:-unknown}: only ethernet can be changed here" || return 1
+	case ${f[1]} in "" | 0 | 1 | 0\ * | 1\ * | default | single) ;; *) ni_no "its NetworkManager profile is for more than one interface" || return 1 ;; esac
+	case ${f[2]} in auto) NI_MODE=dhcp ;; manual) NI_MODE=static ;; *) ni_no "its IPv4 method in NetworkManager is ${f[2]}" || return 1 ;; esac
+	NI_ADDR=${f[3]} NI_GW=${f[4]} NI_DNS=${f[5]} NI_MTU=${f[6]} NI_V6D=""
+	case $NI_MTU in 0 | auto) NI_MTU="" ;; esac
+	[[ -z $NI_MTU || $NI_MTU =~ ^[0-9]+$ ]] || ni_no "its MTU in NetworkManager is $NI_MTU"
+}
+
+ni_read() { # the settings as they are written -> NI_MODE … NI_TEXT ; 1 + NI_WHY. They must be the ones that run
+	local out a
+	NI_TEXT=""
+	if [[ $NI_MGR == nm ]]; then
+		ni_nm_facts || return 1
+	else
+		NI_TEXT=$(as_root cat "$NI_FILE" 2>/dev/null && printf x) || ni_no "$NI_FILE cannot be read" || return 1
+		NI_TEXT=${NI_TEXT%x}
+		if [[ $NI_MGR == netplan ]]; then out=$NI_NP_AWK; else out=$NI_ND_AWK; fi
+		out=$(NI_OP=get NI_IF=$NI_IF LC_ALL=C awk "$out" <<<"$NI_TEXT")
+		ni_facts "$out" || return 1
+	fi
+	a=$NI_TEXT
+	[[ $NI_MGR != nm ]] || a=$(as_root cat "$NI_FILE" 2>/dev/null)
+	ni_cloud "$NI_FILE" "$a" && return 1
+	[[ $NI_MODE != dhcp || -z $NI_ADDR$NI_GW ]] || ni_no "$NI_IF has both DHCP and a fixed address or gateway. Change that by hand" || return 1
+	ni_running || return 1
+	[[ -z $NI_HAND ]] || ni_no "a route was added by hand ($NI_HAND): neither a change nor its undo would bring it back" || return 1
+	for a in $NI_ADDR; do [[ " $NI_RADDR " == *" $a "* ]] || ni_no "$a is written in the settings, but $NI_IF does not have it: they were changed and not applied, or something else runs it" || return 1; done
+	for a in $NI_RADDR; do [[ " $NI_ADDR " == *" $a "* ]] || ni_no "$NI_IF has $a, which is not in its settings: neither a change nor its undo would bring it back" || return 1; done
+	[[ -z $NI_MTU || $NI_MTU == "$NI_RMTU" ]] || ni_no "the MTU in the settings is $NI_MTU, but $NI_IF runs with $NI_RMTU" || return 1
+	[[ $NI_MGR != netplan ]] || ni_np_scan "$NI_IF" "${NI_FILE##*/}" 1 </dev/null
+}
+
+ni_carries() { # -> NI_CARRY 1 = this interface may be what this session comes in on, NI_SADDR the address to type
+	local d="" e x p
+	nt_ssh_session
+	NI_CARRY=0 NI_SADDR=""
+	((NT_SSH_IN)) || return 0
+	p=${NT_SSH_LADDR#::ffff:}
+	p=${p%%%*}
+	[[ -z $p ]] || while read -r _ x _ e _; do [[ ${e%/*} == "$p" ]] && d+=" ${x%%@*}"; done < <(ip -o addr show 2>/dev/null)
+	x=${NT_SSH_FROM#::ffff:}
+	[[ -z $x ]] || [[ ! $(ip route get "${x%%%*}" 2>/dev/null) =~ \ dev\ ([^ ]+) ]] || d+=" ${BASH_REMATCH[1]}"
+	# An interface under it (the port of a bridge, the card of a VLAN) counts too.
+	# shellcheck disable=SC2086
+	set -- $d
+	while (($#)); do
+		for e in "/sys/class/net/$1"/lower_*; do [[ -e $e ]] && d+=" ${e##*/lower_}" && set -- "$@" "${e##*/lower_}"; done
+		shift
+	done
+	[[ -n $d && " $d " != *" $NI_IF "* ]] && return 0
+	NI_CARRY=1
+	for e in $NI_RADDR $NI_RDYN; do
+		[[ -n $NI_SADDR && ${e%/*} != "$p" ]] || NI_SADDR=${e%/*}
+	done
+	[[ -n $NI_SADDR ]] || NI_SADDR=$NI_IF
+}
+
+ni_way() { # the new values may change the way the answers to this session take, also on an interface it does not use
+	local a x=${NT_SSH_FROM#::ffff:}
+	((NT_SSH_IN && ! NI_CARRY)) || return 1
+	[[ -n $C_GW && -n $gw || -n $C_MODE && $mode == dhcp ]] && return 0
+	[[ -n $C_ADDR ]] && for a in $addr; do [[ -z $x ]] || nt_in_net "${x%%%*}" "$a" && return 0; done
+	return 1
+}
+
+ni_text() { # text color : wrapped between words
+	local t
+	ctl_clean t "$1"
+	printf '\n%s' "$2"
+	fold -s -w $((COLS > 24 ? COLS - 4 : 20)) <<<"$t" | while IFS= read -r t; do printf '  %s\n' "$t"; done
+	printf '%s' "$R"
+}
+
+ni_list() { # words with blanks or commas -> NI_L, once each, one blank between
+	local w
+	NI_L=""
+	set -f
+	for w in ${1//,/ }; do [[ " $NI_L " == *" $w "* ]] || NI_L+="${NI_L:+ }$w"; done
+	set +f
+}
+
+ni_addr_ok() { # address/prefix -> NI_A, written plainly ; 1 + NI_E
+	local p h m
+	NI_E="like 192.0.2.10/24"
+	[[ $1 == */* ]] && nt_ip4 "${1%/*}" || return 1
+	p=${1#*/}
+	[[ $p =~ ^[0-9]{1,2}$ ]] && p=$((10#$p)) && ((p >= 1 && p <= 32)) || return 1
+	NI_A="$((I4 >> 24)).$((I4 >> 16 & 255)).$((I4 >> 8 & 255)).$((I4 & 255))/$p"
+	NI_E="$NI_A is no address for one machine"
+	h=$((I4 >> 24))
+	((h != 0 && h != 127 && h < 224)) || return 1
+	((p < 31)) || return 0
+	m=$(((1 << (32 - p)) - 1))
+	NI_E="$NI_A is the network itself, not an address in it"
+	(((I4 & m) != 0)) || return 1
+	NI_E="$NI_A is the broadcast address of its network"
+	(((I4 & m) != m))
+}
+
+ni_check() { # form check -> mode addr gw dns mtu, written plainly
+	local a o="" ok=0
+	nk_trim gw "$gw"
+	nk_trim mtu "$mtu"
+	if [[ $mode == dhcp ]]; then
+		addr="" gw=""
+	else
+		ni_list "$addr"
+		for a in $NI_L; do
+			ni_addr_ok "$a" || {
+				form_bad addr "$NI_E"
+				return 1
+			}
+			if [[ $NI_OTHER == *" ${NI_A%/*} "* ]]; then
+				form_bad addr "${NI_A%/*} is on another interface of this machine"
+				return 1
+			fi
+			[[ " $o" != *" ${NI_A%/*}/"* ]] || {
+				form_bad addr "${NI_A%/*} is there twice"
+				return 1
+			}
+			o+="${o:+ }$NI_A"
+			[[ -n $gw ]] && nt_in_net "$gw" "$NI_A" && ok=1
+			[[ $gw != "${NI_A%/*}" ]] || ok=2
+		done
+		addr=$o
+		[[ -n $addr ]] || {
+			form_bad addr "an address and its prefix, like 192.0.2.10/24"
+			return 1
+		}
+		if [[ -n $gw ]]; then
+			if ! nt_ip4 "$gw"; then
+				form_bad gw "an IPv4 address, or nothing when this is not the way out"
+				return 1
+			elif ((ok != 1)); then
+				form_bad gw "$([[ $ok == 2 ]] && printf 'that is this machine itself' || printf 'it is not in the network of %s' "$addr")"
+				return 1
+			fi
+			gw="$((I4 >> 24)).$((I4 >> 16 & 255)).$((I4 >> 8 & 255)).$((I4 & 255))"
+			for a in $addr; do
+				nt_in_net "$gw" "$a" && ((${a#*/} < 31)) && ! ni_addr_ok "$gw/${a#*/}" && form_bad gw "$NI_E" && return 1
+			done
+		fi
+	fi
+	ni_list "$dns"
+	dns=$NI_L
+	for a in $dns; do
+		if nt_ip4 "$a"; then
+			((I4 >> 24 != 0 && I4 >> 24 < 224)) && continue
+		elif nt_ip6 "$a" && [[ $a != *%* ]]; then
+			[[ $NI_MGR != nm ]] && continue
+			form_bad dns "NetworkManager keeps IPv6 servers apart: only IPv4 ones here"
+			return 1
+		fi
+		form_bad dns "$a is not the address of a server"
+		return 1
+	done
+	[[ -z $mtu ]] && return 0
+	[[ $mtu =~ ^[0-9]{1,6}$ ]] && mtu=$((10#$mtu)) && ((mtu >= 1280 && mtu <= NI_MAX)) && return 0
+	form_bad mtu "1280 to $NI_MAX (IPv6 stops below 1280), or nothing for the usual one"
+	return 1
+}
+
+ni_live() { # form hook
+	local h=0
+	[[ $mode == dhcp ]] && h=1
+	form_off addr $h
+	form_off gw $h
+	FORM_NOTES=()
+	((h)) && form_note "Address and gateway come from the DHCP server. DNS servers named here are used beside the ones it gives."
+	form_note "Only IPv4 addresses are changed; IPv6 ones stay as they are."
+	form_note "The change is tried first and takes itself back after ${UN_SECS}s unless you keep it. A restart before that also brings the old settings back."
+}
+
+ni_changed() { # -> C_MODE C_ADDR C_GW C_DNS C_MTU ("" or 1) ; 1 = nothing is different
+	C_MODE="" C_ADDR="" C_GW="" C_DNS="" C_MTU=""
+	[[ $mode == "$NI_MODE" ]] || C_MODE=1
+	[[ $addr == "$NI_ADDR" ]] || C_ADDR=1
+	[[ $gw == "$NI_GW" ]] || C_GW=1
+	[[ $dns == "$NI_DNS" ]] || C_DNS=1
+	[[ $mtu == "$NI_MTU" ]] || C_MTU=1
+	[[ -n $C_MODE$C_ADDR$C_GW$C_DNS$C_MTU ]]
+}
+
+ni_plan() { # the changed values -> NI_NEW (the file) or NI_ARGS (nmcli) ; 1 + NI_WHY
+	local p
+	NI_NEW="" NI_ARGS=()
+	if [[ $NI_MGR == nm ]]; then
+		p=auto
+		[[ $mode == dhcp ]] || p=manual
+		[[ -z $C_MODE$C_ADDR$C_GW ]] || NI_ARGS+=(ipv4.method "$p" ipv4.addresses "${addr// /,}" ipv4.gateway "$gw")
+		[[ -z $C_DNS ]] || NI_ARGS+=(ipv4.dns "${dns// /,}")
+		[[ -z $C_MTU ]] || NI_ARGS+=(802-3-ethernet.mtu "${mtu:-0}")
+		return 0
+	fi
+	if [[ $NI_MGR == netplan ]]; then p=$NI_NP_AWK; else p=$NI_ND_AWK; fi
+	NI_NEW=$(NI_OP=put NI_IF=$NI_IF N_MODE=$mode N_ADDR=$addr N_GW=$gw N_DNS=$dns N_MTU=$mtu \
+		C_MODE=$C_MODE C_ADDR=$C_ADDR C_GW=$C_GW C_DNS=$C_DNS C_MTU=$C_MTU NI_V6D=$NI_V6D \
+		LC_ALL=C awk "$p" <<<"${NI_TEXT%$'\n'}" && printf x) || ni_no "the new file could not be made" || return 1
+	NI_NEW=${NI_NEW%x}
+	# Read it back: it has to say what was asked for.
+	p=$(NI_OP=get NI_IF=$NI_IF LC_ALL=C awk "$p" <<<"$NI_NEW")
+	(
+		ni_facts "$p" && [[ $NI_MODE == "$mode" && $NI_ADDR == "$addr" && $NI_GW == "$gw" && $NI_DNS == "$dns" && $NI_MTU == "$mtu" ]]
+	) || ni_no "the new file does not read back as it should" || return 1
+	[[ $NI_MGR != netplan ]] || ni_np_scan "$NI_IF" "${NI_FILE##*/}" <<<"${NI_NEW%$'\n'}"
+}
+
+ni_arp() { # address -> 0 when a machine on the link of NI_IF has it, NI_MAC
+	local o
+	NI_MAC=""
+	if nk_have arping && [[ $(arping -V 2>&1) == *iputils* ]]; then
+		o=$(as_root arping -D -c 2 -w 3 -I "$NI_IF" "$1" 2>/dev/null)
+		[[ $o =~ \[([0-9A-Fa-f:]{17})\] ]] && NI_MAC=${BASH_REMATCH[1]}
+	else # the ping makes the kernel ask; the answer stands in its table also when ping gets none
+		ping -c 1 -W 1 -I "$NI_IF" "$1" >/dev/null 2>&1
+		o=$(ip neigh show "$1" dev "$NI_IF" 2>/dev/null)
+		[[ $o =~ lladdr\ ([0-9A-Fa-f:]{17}) && $o != *FAILED* ]] && NI_MAC=${BASH_REMATCH[1]}
+	fi
+	[[ -n $NI_MAC ]]
+}
+
+ni_probe() { # what the link says about the new values ; 1 + NI_WHY
+	local a up=""
+	{ read -r up <"/sys/class/net/$NI_IF/carrier"; } 2>/dev/null
+	if [[ $up != 1 ]]; then
+		say "The link is down: nobody can say whether the address is free."
+		return 0
+	fi
+	for a in $addr; do
+		[[ " $NI_ADDR " == *" ${a%/*}/"* ]] && continue
+		ni_arp "${a%/*}" && {
+			ni_no "${a%/*} is in use: $NI_MAC answers for it"
+			return 1
+		}
+		say "${a%/*} is free: nobody on the link answers for it."
+	done
+	[[ -z $gw || (-z $C_GW && -z $C_ADDR) ]] || ni_arp "$gw" || printf '  %s! Nobody on the link answers for the gateway %s.%s\n' "$YE" "$gw" "$R"
+	return 0
+}
+
+ni_same() { # 0 when the settings are still what the form showed
+	local a="$NI_MODE|$NI_ADDR|$NI_GW|$NI_DNS|$NI_MTU"
+	if [[ $NI_MGR == nm ]]; then
+		ni_nm_facts && [[ $a == "$NI_MODE|$NI_ADDR|$NI_GW|$NI_DNS|$NI_MTU" ]]
+	else
+		[[ $(as_root cat "$NI_FILE" 2>/dev/null && printf x) == "${NI_TEXT}x" ]]
+	fi
+}
+
+ni_line() { # label old new
+	[[ $2 == "$3" ]] || printf '  %-10s %s → %s%s%s\n' "$1" "${2:-none}" "$B" "${3:-none}" "$R"
+}
+ni_show() { # what the change is
+	local tmp a
+	printf '  %s%s%s · %s\n\n' "$B" "$NI_IF" "$R" "$NI_FILE"
+	ni_line address "$([[ $NI_MODE == dhcp ]] && printf 'DHCP (%s)' "${NI_RDYN# }" || printf '%s' "$NI_ADDR")" "$([[ $mode == dhcp ]] && printf 'DHCP%s' "$([[ $NI_MODE != dhcp ]] || printf ' (%s)' "${NI_RDYN# }")" || printf '%s' "$addr")"
+	ni_line gateway "${NI_GW:-$([[ $NI_MODE == dhcp ]] && printf DHCP)}" "${gw:-$([[ $mode == dhcp ]] && printf DHCP)}"
+	ni_line dns "$NI_DNS" "$dns"
+	ni_line mtu "${NI_MTU:-usual}" "${mtu:-usual}"
+	if [[ $NI_MGR == nm ]]; then
+		printf '\n  %sNow, in memory only:%s\n' "$B" "$R"
+		cmd_label as_root nmcli device modify "$NI_IF" "${NI_ARGS[@]}"
+		printf '  %s\n  %sAfter you keep it:%s\n' "$SHOWN" "$B" "$R"
+		cmd_label as_root nmcli connection modify uuid "$NI_UUID" "${NI_ARGS[@]}"
+		printf '  %s\n\n' "$SHOWN"
+	else
+		wf_new < <(printf '%s' "$NI_TEXT") || return 1
+		tmp=$TMPF
+		wf_new < <(printf '%s' "$NI_NEW") || {
+			rm -f -- "$tmp"
+			return 1
+		}
+		wf_diff "$tmp" "$TMPF"
+		rm -f -- "$tmp" "$TMPF"
+		say "Now it stands in $NI_OVR, which a restart drops; in the file itself only after you keep it."
+		printf '\n'
+	fi
+	[[ -z $NI_GW || -n $gw || $mode == dhcp ]] || printf '  %s! Without a gateway this interface is no way out of its own network any more.%s\n' "$YE" "$R"
+	while IFS= read -r a; do
+		[[ -z $a || $a == *" dev $NI_IF "* || -z $gw || -z $C_GW ]] || printf '  %s! There is a way out already (%s). Two of them get in the way of each other.%s\n' "$YE" "${a%% proto*}" "$R"
+	done < <(ip -4 route show default 2>/dev/null)
+	[[ -n $mtu || -z $C_MTU ]] || say "The usual MTU comes back with the next start; until then it stays $NI_RMTU."
+}
+
+# As root: FILE OVERRIDE INTERFACE, the new text from stdin.
+# shellcheck disable=SC2016
+NI_PUT_SH='umask 077; mkdir -p "${2%/*}" && chmod 755 "${2%/*}" && cp -p "$1" "$2" && cat >"$2" || exit 1'
+NI_LOAD='networkctl reload && networkctl reconfigure'
+
+ni_apply() { # the running state only
+	local r="$NI_LOAD $NI_IF"
+	[[ -z $GATE ]] || return 1
+	if [[ $NI_MGR == nm ]]; then
+		as_root nmcli device modify "$NI_IF" "${NI_ARGS[@]}"
+		return
+	fi
+	[[ $NI_MGR == networkd ]] || r="netplan generate && $r"
+	as_root sh -c "$NI_PUT_SH"$'\n'"$r" sh "$NI_FILE" "$NI_OVR" "$NI_IF" < <(printf '%s' "$NI_NEW")
+}
+
+ni_works() { # wait until the interface has what was asked for ; 1 + NI_WHY
+	local n a ok
+	local end=$((SECONDS + 20))
+	while :; do
+		ok=1 NI_WHY=""
+		ni_running || return 1
+		if [[ $mode == dhcp ]]; then
+			[[ -n $NI_RDYN ]] || ok=0 NI_WHY="no DHCP server gave it an address"
+		else
+			for a in $addr; do [[ " $NI_RADDR " == *" $a "* ]] || ok=0 NI_WHY="$NI_IF did not get $a"; done
+			[[ -z $gw || $NI_RGW == "$gw" ]] || ok=0 NI_WHY="the way out through $gw was not set"
+		fi
+		[[ -z $mtu || $NI_RMTU == "$mtu" ]] || ok=0 NI_WHY="the MTU is still $NI_RMTU"
+		((ok)) && return 0
+		((SECONDS < end)) || return 1
+		sleep 1
+	done
+}
+
+ni_rest() { # -> NI_REST, sh that brings the old settings back, files and running state. Safe to run twice, and after a keep
+	local i=$NI_IF
+	shq "$NI_OVR"
+	NI_REST="r=0; rm -rf $NI_RUN"
+	case $NI_MGR in
+	nm) NI_REST+="; nmcli device reapply $i || nmcli connection up uuid $NI_UUID ifname $i || r=1" ;;
+	netplan) NI_REST+="; rm -f $SQ || r=1; netplan generate || r=1; $NI_LOAD $i || r=1" ;;
+	*) NI_REST+="; rm -f $SQ || r=1; $NI_LOAD $i || r=1" ;;
+	esac
+	# Nobody sets an MTU back that is not in the settings. After a keep the new one is.
+	[[ -z $C_MTU ]] || NI_REST+="; [ -e $NI_RUN.kept ] || ip link set dev $i mtu $NI_RMTU || r=1"
+	NI_REST+='; [ $r = 0 ]'
+}
+
+# As root: the folder of the change that waits. old and new may hold secrets of other
+# interfaces, so they never go through argv; meta is for everybody, so that "net keep"
+# of any session finds it. Only the one who made the folder takes it away again.
+# shellcheck disable=SC2016
+NI_META_SH='d=$1; rm -f "$d.kept"; mkdir "$d" && chmod 755 "$d" || exit 1
+umask 077; { [ -z "$3" ] || cat "$3" >"$d/old"; } && cat >"$d/new" && printf "%s\n" "$4" >"$d/undo" &&
+	printf "%s" "$2" >"$d/meta" && chmod 644 "$d/meta" && exit 0
+rm -rf "$d"; exit 1'
+
+ni_meta() { # stamp : write down what "keep" needs
+	local m a
+	[[ -z $GATE ]] || return 1
+	m="mgr=$NI_MGR"$'\n'"if=$NI_IF"$'\n'"file=$NI_FILE"$'\n'"ovr=$NI_OVR"$'\n'"uuid=$NI_UUID"$'\n'"token=$UN_DIR/rollback-$1.token"$'\n'"was=$NI_MODE|$NI_ADDR|$NI_GW|$NI_DNS|$NI_MTU"$'\n'
+	for a in ${NI_ARGS[@]+"${NI_ARGS[@]}"}; do m+="arg=$a"$'\n'; done
+	as_root sh -c "$NI_META_SH" sh "$NI_RUN" "$m" "$([[ $NI_MGR == nm ]] || printf '%s' "$NI_FILE")" "$NI_REST" < <(printf '%s' "$NI_NEW")
+}
+
+ni_pending() { # 0 = a change waits to be kept -> NI_MGR NI_IF NI_FILE NI_OVR NI_UUID NI_ARGS P_TOKEN P_WAS
+	local k v
+	[[ -r $NI_RUN/meta ]] || return 1
+	NI_ARGS=() P_TOKEN="" P_WAS=""
+	while IFS='=' read -r k v; do
+		case $k in
+		mgr) NI_MGR=$v ;; if) NI_IF=$v ;; file) NI_FILE=$v ;; ovr) NI_OVR=$v ;; uuid) NI_UUID=$v ;;
+		token) P_TOKEN=$v ;; was) P_WAS=$v ;; arg) NI_ARGS+=("$v") ;;
+		esac
+	done <"$NI_RUN/meta"
+	[[ -n $P_TOKEN ]]
+}
+
+ni_keep() { # make the change that waits permanent -> 0 ; 1 + W_ERR
+	local r="networkctl reload" ok=1
+	ni_pending || {
+		W_ERR="no change waits to be kept: there was none, or it has been undone"
+		return 1
+	}
+	W_ERR="" TMPF=""
+	gate "keep the new settings of $NI_IF" || return 1
+	as_root true || {
+		W_ERR="this needs root"
+		return 1
+	}
+	# Somebody else wrote the settings meanwhile: the new file would drop that.
+	if [[ $NI_MGR == nm ]]; then
+		ni_nm_facts && [[ "$NI_MODE|$NI_ADDR|$NI_GW|$NI_DNS|$NI_MTU" == "$P_WAS" ]] || ok=0
+	else as_root cmp -s "$NI_RUN/old" "$NI_FILE" || ok=0; fi
+	((ok)) || {
+		W_ERR="$NI_FILE was changed meanwhile: not kept, and the timer undoes the change"
+		return 1
+	}
+	# A claim that was cut off before the file was written may be finished.
+	if [[ -e $P_TOKEN || ! -e $NI_RUN/claimed ]]; then
+		UN_TOKEN=$P_TOKEN
+		[[ ! -e $P_TOKEN || -w ${P_TOKEN%/*} ]] || {
+			W_ERR="another user made this change: only that user or root can keep it"
+			return 1
+		}
+		if ! un_disarm; then
+			W_ERR="too late: the timer has already undone it"
+			return 1
+		fi
+		as_root touch "$NI_RUN/claimed"
+	fi
+	if [[ $NI_MGR == nm ]]; then
+		wf_save "$NI_FILE" && run_shown as_root nmcli connection modify uuid "$NI_UUID" "${NI_ARGS[@]}"
+	else
+		[[ $NI_MGR == networkd ]] || r="netplan generate && $r"
+		wf_new < <(as_root cat "$NI_RUN/new") && [[ -s $TMPF ]] && wf_put "$TMPF" "$NI_FILE"
+	fi || {
+		[[ -z ${TMPF:-} ]] || rm -f -- "$TMPF"
+		W_ERR="$NI_FILE could not be written. The new settings run until a restart; $UN_KEEP tries it again"
+		return 2
+	}
+	[[ -z ${TMPF:-} ]] || rm -f -- "$TMPF"
+	if [[ $NI_MGR != nm ]]; then
+		SHOWN_AS="${SUDO:+sudo }sh: rm $NI_OVR; ${r//&&/;}"
+		run_shown as_root sh -c "rm -f \"\$1\" && $r" sh "$NI_OVR"
+	fi
+	as_root sh -c 'printf "%s\n" "$2" >"$1.kept"; rm -rf "$1"' sh "$NI_RUN" "$P_TOKEN"
+	return 0
+}
+
+ni_undo() { # label [why]
+	cli_done 1
+	if un_now; then
+		term_close "$1: ${2:+$2. }The old settings are back" "$YE"
+	else
+		term_close "✖ $1: the undo failed, look at $NI_IF. A restart also brings the old settings back" "$RE"
+	fi
+}
+
+ni_ask() { # label : keep it? No answer is a no
+	local a="" left=$((UN_SECS - (SECONDS - UN_AT))) t=$UN_TOKEN
+	if ((left > 0)); then
+		printf '\n  %sStill connected and working as expected?%s Keep it? [y/N] %s(undo in %ss)%s ' "$B" "$R" "$DI" "$left" "$R"
+		read -r -t "$left" a || a=""
+		printf '\n'
+	fi
+	if [[ $a == [yY]* ]]; then
+		if ni_keep; then
+			term_close "✔ $1 — kept" "$GR"
+			return 0
+		fi
+		printf '  %s✖ %s%s\n' "$RE" "$W_ERR" "$R"
+		UN_REST=$NI_REST
+	elif [[ ! -e $t ]]; then # the timer was faster, or another session kept it
+		sleep 1
+		if [[ $(as_root cat "$NI_RUN.kept" 2>/dev/null) == "$t" ]]; then
+			UN_ON=0 UN_TOKEN=""
+			term_close "✔ $1 — kept from another session" "$GR"
+			return 0
+		fi
+	fi
+	ni_undo "$1"
+}
+
+ni_waiting() { # a change waits already: 0 = said or settled
+	ni_pending || return 1
+	term_open "Settings — $NI_IF"
+	say "A change of $NI_IF waits to be kept. Until then it is not permanent and undoes itself."
+	if confirm_yes "  Keep it? [y/N] "; then
+		if ni_keep; then
+			term_close "✔ the new settings of $NI_IF are permanent" "$GR"
+			start_scan
+		else term_close "$W_ERR" "$YE"; fi
+	elif confirm_yes "  Undo it now? [y/N] " && gate "undo the change of $NI_IF"; then
+		UN_TOKEN=$P_TOKEN UN_REST=$(as_root cat "$NI_RUN/undo" 2>/dev/null)
+		if [[ -n $UN_REST ]]; then ni_undo "$NI_IF"; else term_close "it has been undone already"; fi
+		start_scan
+	else term_close "it is still waiting" "$YE"; fi
+	return 0
+}
+
+do_iface() { # e on INTERFACES
+	local mode addr gw dns mtu t a x
+	local C_MODE C_ADDR C_GW C_DNS C_MTU
+	sel_gi || return
+	case $NOS in
+	linux) ;;
+	mac) toast "on macOS only System Settings or networksetup change this: a bad value could not undo itself" "$YE" ;;
+	win) toast "on Windows only Settings or netsh change this: a bad value could not undo itself" "$YE" ;;
+	*) toast "still reading the interfaces…" "$YE" ;;
+	esac
+	[[ $NOS == linux ]] || return
+	if [[ -z ${_UN_LIB_LOADED:-} || -z ${_FILES_LIB_LOADED:-} || -z ${_NT_LIB_LOADED:-} ]]; then
+		toast "needs lib/undo.sh, lib/files.sh and lib/net.sh from the toolbox" "$YE"
+		return
+	fi
+	ni_waiting && return
+	job_free || return
+	t=${I_NAME[$GI]}
+	term_open "Settings — $t"
+	if needs_sudo && ! as_root true; then
+		term_close "reading and changing the settings needs root" "$YE"
+		return
+	fi
+	say "Reading who runs $t…"
+	if ! ni_owner "$t" || ! ni_read; then
+		ni_text "$NI_WHY" "$YE"
+		term_close "$t was not touched" "$YE"
+		return
+	fi
+	ni_carries
+	case $NI_MGR in nm) a="NetworkManager" ;; netplan) a=netplan ;; *) a=systemd-networkd ;; esac
+	form_new
+	form_add mode IPv4 pick "$NI_MODE" "$a runs $t: $NI_FILE" "static|dhcp"
+	form_add addr address text "$NI_ADDR" "with its prefix, like 192.0.2.10/24; more than one with a blank between"
+	form_add gw gateway text "$NI_GW" "empty when this interface is not the way out"
+	form_add dns "DNS servers" text "$NI_DNS" "their addresses, with a blank between"
+	form_add mtu MTU text "$NI_MTU" "empty for the usual one; now $NI_RMTU"
+	if ! form_run Review ni_check ni_live; then
+		term_close "nothing changed"
+		return
+	fi
+	if ! ni_changed; then
+		term_close "these are the settings already"
+		return
+	fi
+	say "Checking…"
+	if ! ni_plan || ! ni_probe; then
+		ni_text "✖ $NI_WHY" "$RE"
+		term_close "$t was not touched" "$YE"
+		return
+	fi
+	printf '\n'
+	x=$NI_CARRY
+	ni_way && NI_CARRY=1
+	a=${NI_RADDR:-$NI_RDYN}
+	a=${a# }
+	[[ -n $NI_SADDR ]] || NI_SADDR=${a%%/*}
+	[[ -n $NI_SADDR ]] || NI_SADDR=$t
+	ni_show || {
+		term_close "$t was not touched" "$RE"
+		return
+	}
+	if ((NI_CARRY && ! x)); then
+		printf '  %s! The answers to your SSH session could take the way over %s then. That cuts it.%s\n\n' "$YE" "$t" "$R"
+	elif ((NI_CARRY)); then
+		printf '  %s! Your SSH session comes in over %s%s. A wrong value cuts it.%s\n' "$YE" "$t" "${NT_SSH_FROM:+, from $NT_SSH_FROM}" "$R"
+		[[ -z $C_ADDR$C_MODE ]] || printf '  After an address change this session stands still: connect to the new one and run  %s\n' "$UN_KEEP"
+		printf '\n'
+	fi
+	if ! confirm_yes "  Try it, with an undo after ${UN_SECS}s? [y/N] "; then
+		term_close "nothing changed"
+		return
+	fi
+	if ((NI_CARRY)) && [[ $GATE != ro ]]; then
+		ask_name a "  Type $NI_SADDR, the address you would risk, to go on: " "$NI_SADDR"
+		if [[ $a != "$NI_SADDR" ]]; then
+			term_close "not confirmed: nothing changed" "$YE"
+			return
+		fi
+	fi
+	ni_go "$t"
+}
+
+ni_armed() { # stamp : 0 when the undo really waits: its script is whole and a process runs it
+	local f="$UN_DIR/rollback-$1.sh" n
+	shq "$UN_TOKEN"
+	grep -qF "rm $SQ" "$f" && grep -qF "$NI_REST" "$f" && sh -n "$f" || return 1
+	for n in 1 2 3; do
+		ps -eo args 2>/dev/null | grep -F "$f" | grep -qv grep && return 0
+		sleep 1
+	done
+	return 1
+}
+
+ni_go() { # interface : arm, change, ask
+	local t=$1 a
+	gate "change the settings of $t, with an undo after ${UN_SECS}s" || {
+		term_close "" ""
+		return
+	}
+	# The questions took their time.
+	if ! ni_same; then
+		term_close "the settings of $t were changed meanwhile: nothing was done, try again" "$RE"
+		return
+	fi
+	if [[ $(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager KillUserProcesses 2>/dev/null) == "b true" ]] && { needs_sudo || [[ -n ${SUDO_USER:-} ]]; }; then
+		ni_text "When a session ends, this system ends every program it started (KillUserProcesses in logind.conf). The undo would end with it. Log in as root for this." "$RE"
+		term_close "$t was not touched" "$YE"
+		return
+	fi
+	if [[ -e $NI_RUN ]] || un_pending; then
+		term_close "an earlier change still waits to be kept or undone: nothing was done" "$YE"
+		return
+	fi
+	for a in "$UN_DIR"/rollback-*.sh; do # of timers that are over
+		[[ -e $a && ! -e ${a%.sh}.token ]] && rm -f -- "$a" "${a%.sh}.at"
+	done
+	UN_TOKEN=""
+	wf_stamp
+	ni_rest
+	if ! ni_meta "$STAMP"; then
+		term_close "✖ $NI_RUN could not be written: nothing was changed" "$RE"
+		return
+	elif ! un_arm "$NI_REST" "$STAMP" || ! ni_armed "$STAMP"; then
+		[[ -z $UN_TOKEN ]] || un_disarm
+		as_root rm -rf "$NI_RUN"
+		term_close "✖ the undo timer could not be started: nothing was changed" "$RE"
+		return
+	fi
+	say "The undo runs in $((UN_SECS + 5))s, also without this session. Changing $t now."
+	case $NI_MGR in nm) ;; *) SHOWN_AS="${SUDO:+sudo }sh: write $NI_OVR; $([[ $NI_MGR == networkd ]] || printf 'netplan generate; ')networkctl reload; networkctl reconfigure $t" ;; esac
+	[[ $NI_MGR != nm ]] || { cmd_label as_root nmcli device modify "$NI_IF" "${NI_ARGS[@]}" && SHOWN_AS=$SHOWN; }
+	if ! run_shown ni_apply; then
+		ni_undo "$t" "the change failed"
+	elif ! ni_works; then
+		printf '\n  %s✖ %s%s\n' "$RE" "$NI_WHY" "$R"
+		ni_undo "$t" "$NI_WHY"
+	else
+		[[ -z $gw ]] || ni_arp "$gw" || printf '  %s! The gateway %s does not answer.%s\n' "$YE" "$gw" "$R"
+		a="$addr"
+		[[ $mode != dhcp ]] || a=${NI_RDYN# }
+		printf '  %s%s has %s now.%s\n' "$GR" "$t" "${a// /, }" "$R"
+		((! NI_CARRY)) || say "From a new connection to ${a%%/*} you can keep it with:  $UN_KEEP"
+		ni_ask "settings of $t"
+	fi
+	start_scan
 }
 
 activate() { # Enter / o / second click
@@ -4257,6 +7115,7 @@ activate() { # Enter / o / second click
 		1) new_lookup ;;
 		2) check_form -1 ;;
 		3) new_trace ;;
+		5) lan_form -1 ;;
 		*) job_free && start_scan "refreshed" ;;
 		esac
 		return
@@ -4286,9 +7145,11 @@ activate() { # Enter / o / second click
 		3) do_public ;;
 		8) do_flush ;;
 		9) do_privacy ;;
+		10) do_sched ;;
 		*) do_raw ;;
 		esac
 		;;
+	5) if ((GI >= IX_SAVED)); then do_wake "${WK_NAME[$((GI - IX_SAVED))]}" "${WK_MAC[$((GI - IX_SAVED))]}" "${WK_BC[$((GI - IX_SAVED))]}"; else lan_form -1 "$GI"; fi ;;
 	esac
 }
 
@@ -4315,6 +7176,12 @@ handle_ev() {
 	KEY:v) do_raw ;;
 	KEY:F) do_flush ;;
 	KEY:P) do_public ;;
+	KEY:S) do_sched ;;
+	KEY:C) do_capture ;;
+	KEY:M) do_mtu ;;
+	KEY:B) do_speed ;;
+	KEY:x) do_ports ;;
+	KEY:O) do_jump ;;
 	KEY:r)
 		job_free && {
 			toast "" ""
@@ -4326,40 +7193,197 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (no lib/tui.sh needed) ------------------------------
+check_links() { # --check : a bond that lost a member still works, so nobody notices
+	local tag n par what st TD
+	nk_os
+	[[ $NOS == linux ]] && nk_have ip && nk_tmpd || return 0
+	nk_cap links ip -d link show
+	while IFS='|' read -r tag n par what st; do
+		[[ $what == bond*up ]] || continue
+		case $st in
+		degraded) ck_add warn "$n" "${what##* · }" ;;
+		"no member") ck_add crit "$n" "no member is up" ;;
+		*) ck_add ok "$n" "${what##* · }" ;;
+		esac
+	done <<<"$(nk_parse_links "$TD/links")"
+	rm -rf -- "$TD"
+}
+
+cli_checks() { # a check's target (also as it is shown), label or kind:target, or "all" -> CX (indexes) ; 1 = none
+	local i
+	CX=()
+	for ((i = 0; i < ${#W_KEY[@]}; i++)); do
+		w_names "$i"
+		case $1 in
+		all | "${W_TGT[$i]}" | "${W_LBL[$i]}" | "${W_KIND[$i]}:${W_TGT[$i]}" | "${W_KEY[$i]}" | "$WT" | "$WN") CX+=("$i") ;;
+		esac
+	done
+	((${#CX[@]}))
+}
+
+cli_mute() { # check end ("" = unmute)
+	if ! cli_checks "$1"; then
+		nk_mask_words "$1"
+		cli_bad "no check named \"$MT\" (see --list)"
+	elif [[ -n $2 ]] && ! nk_mute_end "$2"; then
+		cli_bad "\"$2\" is no time ahead: 30m, 2h, 3d, 18:30, 2027-01-31 or \"2027-01-31 18:30\""
+	else
+		[[ -n $2 ]] || MUTE=""
+		if mute_apply "$MUTE" "${CX[@]}"; then
+			if [[ -n $MUTE ]]; then toast "muted ${#CX[@]} check(s) until $MUTE" "$GR"; else toast "${#CX[@]} check(s) count again" "$GR"; fi
+			cli_done 0
+		elif ((! GATE_HIT)); then
+			toast "$W_ERR" "$RE"
+			cli_done 1
+		fi
+	fi
+}
+
+cli_verb() { # one of tool.conf's verbs= (act_cli, lib/tui.sh)
+	local v=$1 i
+	shift
+	nk_os
+	nk_epoch
+	load_conf
+	load_watch
+	case $v in
+	keep) # the change of an interface that waits, also from another session
+		if [[ -z ${_UN_LIB_LOADED:-} || -z ${_FILES_LIB_LOADED:-} ]]; then
+			cli_bad "needs lib/undo.sh and lib/files.sh from the toolbox"
+		elif ! ni_pending; then
+			cli_bad "no change waits to be kept: there was none, or it has been undone"
+		elif ni_keep; then
+			toast "✔ kept: the new settings of $NI_IF are permanent" "$GR"
+			cli_done 0
+		elif [[ -z $GATE ]]; then
+			toast "✖ $W_ERR" "$RE"
+			cli_done 1
+		fi
+		;;
+	mute) cli_mute "$1" "$2" ;;
+	unmute) cli_mute "$1" "" ;;
+	schedule)
+		if ! sched_ok; then
+			cli_bad "$W_ERR"
+		elif [[ " $SCHED_MIN " != *" $1 "* ]]; then
+			cli_bad "minutes: one of $SCHED_MIN"
+		elif [[ -n ${2:-} ]] && ! { nk_channels && nt_find "$2"; }; then
+			cli_bad "${NT_ERR:-no channel named $2 (./cli.sh notify list)}"
+		else
+			sc_where "$SC_TAG"
+			say "Every $1 min from $SC_WHERE${2:+, telling $2}."
+			confirm_yes "  Install it? [y/N] " && sched_put "$1" "${2:-}"
+		fi
+		;;
+	unschedule)
+		if ! sched_ok; then
+			cli_bad "$W_ERR"
+			return
+		fi
+		sc_state "$SC_TAG"
+		if [[ $SC_ST != on ]]; then
+			cli_same "no background check is scheduled"
+		else
+			confirm_yes "  Remove the background check? [y/N] " && sched_put 0 "$NCHAN"
+		fi
+		;;
+	wake)
+		for ((i = 0; i < ${#WK_NAME[@]}; i++)); do
+			[[ $1 == "${WK_NAME[$i]}" ]] && break
+		done
+		if ((i < ${#WK_NAME[@]})); then
+			do_wake "${WK_NAME[$i]}" "${WK_MAC[$i]}" "${WK_BC[$i]}"
+		elif wake_ok device "$1" 255.255.255.255; then
+			do_wake "$MAC" "$MAC" 255.255.255.255
+		else
+			cli_bad "no saved device named \"$1\", and no MAC address"
+		fi
+		;;
+	capture)
+		capture_go "$1" "$2" "$3" 1000000 102400 "${4:-}"
+		case $? in
+		0) [[ -n $GATE ]] || { nk_bytes "$NT_CAP_BYTES" && toast "$NB in $CAP_FILE" "$GR"; } ;;
+		2) cli_bad "$W_ERR" ;;
+		*) ((CLI_RAN)) && toast "$W_ERR" "$YE" ;;
+		esac
+		;;
+	esac
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
-	local i n
+	local i n ch out
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
 		printf 'net: --check needs lib/check.sh from the toolbox\n' >&2
 		return 3
 	fi
 	ck_begin net "$@" || return "$CK_RC"
+	ch=$CK_CH CK_CH="" # told here, and only when a check goes down or comes back
+	nk_os
+	nk_epoch
 	load_conf
 	load_watch
-	load_state
-	scan_apply <<EOF
-$(scan_job)
-EOF
-	local -a ix=()
-	for ((i = 0; i < ${#W_KEY[@]}; i++)); do
-		ck_want "${W_TGT[$i]}" || continue
-		nk_opt "${W_OPT[$i]}" paused 0
-		[[ $OV == 1 ]] || ix+=("$i")
+	local -a names=(${CK_ONLY[@]+"${CK_ONLY[@]}"}) ask=() ix=() down=() up=()
+	if ((${#names[@]} == 0)); then
+		cli_checks all
+		ask=(${CX[@]+"${CX[@]}"})
+	fi
+	# lib/check.sh prints and compares names: it gets them as they are shown.
+	for ((n = 0; n < ${#names[@]}; n++)); do
+		if [[ ${names[$n]} == all ]] || ! cli_checks "${names[$n]}"; then
+			nk_mask_words "${names[$n]}"
+			CK_ONLY[n]=$MT
+			continue
+		fi
+		CK_HIT[n]=1
+		for i in "${CX[@]}"; do
+			w_names "$i"
+			CK_ONLY+=("$WT") CK_HIT+=(1)
+			[[ " ${ask[*]-} " == *" $i "* ]] || ask+=("$i")
+		done
 	done
-	((${#ix[@]})) && check_apply <<EOF
-$(check_job "${ix[@]}")
-EOF
+	for i in ${ask[@]+"${ask[@]}"}; do
+		nk_opt "${W_OPT[$i]}" paused 0
+		if [[ $OV != 1 ]]; then
+			ix+=("$i")
+		elif ((${#names[@]})); then # asked for by name: silence would read as "ok"
+			w_names "$i"
+			ck_add unknown "$WT" "paused, not checked (t in the tool resumes it)"
+		fi
+	done
+	if ((${#ix[@]})); then
+		out=$(check_job "${ix[@]}")
+		state_open all
+		check_apply <<<"$out"
+		if [[ -n $ch ]]; then
+			tell_plan "$ch" "${ix[@]}"
+			down=(${T_DN[@]+"${T_DN[@]}"}) up=(${T_UP[@]+"${T_UP[@]}"})
+		fi
+		save_state || printf 'net: cannot write %s: no history, and a change may be told twice\n' "$STATE_FILE" >&2
+		n=0
+		((${#down[@]} == 0)) || tell_send "$ch" down "${down[@]}" || n=1
+		((${#up[@]} == 0)) || tell_send "$ch" up "${up[@]}" || n=$((n + 2))
+		if ((n)); then # not told after all
+			state_open all
+			((n & 1)) && for i in "${down[@]}"; do told_set "$ch" "${W_KEY[$i]}" up; done
+			((n & 2)) && for i in "${up[@]}"; do told_set "$ch" "${W_KEY[$i]}" down; done
+			save_state
+		fi
+	fi
 	for i in ${ix[@]+"${ix[@]}"}; do
 		w_state "$i"
-		n="${W_KIND[$i]} ${W_TGT[$i]}"
-		((${#CK_ONLY[@]})) && n=${W_TGT[$i]}
+		w_names "$i"
+		n="${W_KIND[$i]} $WT"
+		((${#names[@]})) && n=$WT
 		res_of "${W_KEY[$i]}" || RI=-1
 		case $SS in
 		up) ck_add ok "$n" "up" ;;
+		muted) ck_add ok "$n" "muted until $MUTE" ;;
 		slow) ck_add warn "$n" "${R_MSG[$RI]:-slow}" ;;
 		down) ck_add crit "$n" "${R_MSG[$RI]:-down}" ;;
 		*) ck_add unknown "$n" "not checked" ;;
 		esac
 	done
+	check_links
 	((WATCH_BAD)) && ck_add warn - "$WATCH_BAD line(s) of watch.conf could not be read"
 	ck_end
 }
@@ -4370,6 +7394,7 @@ print_json() { # --list --json : the plain tables as JSON, nothing cut
 		printf 'net: --json needs lib/util.sh from the toolbox\n' >&2
 		return 1
 	fi
+	nk_epoch
 	load_conf
 	load_watch
 	load_state
@@ -4388,20 +7413,34 @@ EOF
 	for i in ${I_ORD[@]+"${I_ORD[@]}"}; do
 		i_state "$i"
 		first_v4 "$i"
-		js_row name "${I_NAME[$i]}" state "$SS" kind "${I_KIND[$i]}" ipv4 "$FV" gateway "${I_GW[$i]}" mac "${I_MAC[$i]}"
+		js_row name "${I_NAME[$i]}" state "$SS" kind "${I_KIND[$i]}" ipv4 "$FV" gateway "${I_GW[$i]}" mac "${I_MAC[$i]}" \
+			part_of "${I_PAR[$i]}" link "${I_LINK[$i]}"
 	done
 	js_table checks # the last results: --json probes nothing
 	for ((i = 0; i < ${#W_KEY[@]}; i++)); do
 		w_state "$i"
-		ms="" msg=""
-		res_of "${W_KEY[$i]}" && ms=${R_MS[$RI]} msg=${R_MSG[$RI]}
-		js_row kind "${W_KIND[$i]}" target "${W_TGT[$i]}" state "$SS" ms# "$ms" result "$msg"
+		w_names "$i"
+		ms="" msg="" HS_P50="" HS_P95=""
+		res_of "${W_KEY[$i]}" && ms=${R_MS[$RI]} msg=${R_MSG[$RI]} && hist_stats "${R_HIST[$RI]}"
+		[[ $SS == muted ]] || MUTE=""
+		js_row kind "${W_KIND[$i]}" target "$WT" label "${W_LBL[$i]:+$WN}" state "$SS" ms# "$ms" result "$msg" \
+			p50_ms# "$HS_P50" p95_ms# "$HS_P95" muted_until "$MUTE"
+	done
+	js_table neighbours
+	for ((i = 0; i < ${#NB_IP[@]}; i++)); do
+		js_row ip "${NB_IP[$i]}" mac "${NB_MAC[$i]}" vendor "${NB_VEN[$i]:-}" interface "${NB_IF[$i]}" state "${NB_ST[$i]}"
+	done
+	js_table saved_devices
+	for ((i = 0; i < ${#WK_NAME[@]}; i++)); do
+		lan_seen "$i"
+		js_row name "${WK_NAME[$i]}" mac "${WK_MAC[$i]}" address "$LAN_IP"
 	done
 	js_close
 }
 
 print_plain() {
 	local i x st t gw n
+	nk_epoch
 	load_conf
 	load_watch
 	load_state
@@ -4424,6 +7463,12 @@ EOF
 		gw=${I_GW[$i]%% *}
 		printf '  %-28s %-10s %-6s %-20s %-18s %s\n' "$n" "$SS" "${I_KIND[$i]}" "${FV:--}" "${gw:--}" "${I_MAC[$i]:--}"
 	done
+	n=0
+	for i in ${I_ORD[@]+"${I_ORD[@]}"}; do
+		[[ -n ${I_PAR[$i]}${I_LINK[$i]} ]] || continue
+		((n++)) || printf '\n  LINKS\n'
+		printf '  %s%s  %s%s%s\n' "${I_TREE[$i]}" "${I_NAME[$i]}" "${I_LINK[$i]}" "${I_PAR[$i]:+${I_LINK[$i]:+ · }part of ${I_PAR[$i]}}" "${I_MST[$i]:+ · ${I_MST[$i]}}"
+	done
 	printf '\n  default route  %s%s\n' "${GW4:-none}" "${GW4IF:+ via $GW4IF}"
 	[[ -n $GW6 ]] && printf '  ipv6 route     %s\n' "$GW6"
 	printf '  dns servers    %s (%s)\n' "${DNS_SRV:-none}" "${DNS_VIA:-?}"
@@ -4444,7 +7489,8 @@ EOF
 		printf '  %-5s %-40s %-9s %-7s %s\n' KIND TARGET STATE MS RESULT
 		for ((i = 0; i < ${#W_KEY[@]}; i++)); do
 			w_state "$i"
-			t=${W_TGT[$i]}
+			w_names "$i"
+			t=$WT
 			((${#t} > 40)) && t="${t:0:39}~"
 			x="" st=""
 			if res_of "${W_KEY[$i]}"; then
@@ -4476,17 +7522,22 @@ usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	if declare -F cli_help >/dev/null; then cli_help; fi
 }
 
-nk_epoch() { # -> EPOCH0 (wall clock minus SECONDS)
-	if [[ -n ${EPOCHSECONDS:-} ]]; then
-		EPOCH0=$((EPOCHSECONDS - SECONDS))
+nk_epoch() { # -> EPOCH0 LOC0 (the clock and the local time, minus SECONDS)
+	local s=${EPOCHSECONDS:-} d="" y mo h mi se
+	if [[ -n $s ]]; then
+		printf -v d '%(%Y %m %d %H %M %S)T' "$s"
+		d="$s $d"
 	else
-		local d
-		d=$(date +%s 2>/dev/null)
-		[[ $d =~ ^[0-9]+$ ]] || d=0
-		EPOCH0=$((d - SECONDS))
+		d=$(date '+%s %Y %m %d %H %M %S' 2>/dev/null)
 	fi
+	read -r s y mo d h mi se <<<"$d"
+	[[ $s$y$mo$d$h$mi$se =~ ^[0-9]{15,}$ ]] || s=0 y=1970 mo=1 d=1 h=0 mi=0 se=0
+	EPOCH0=$((s - SECONDS))
+	nk_civil "$y" "$mo" "$d"
+	LOC0=$((CV * 86400 + 10#$h * 3600 + 10#$mi * 60 + 10#$se - SECONDS))
 }
 
 FL_LABEL=none FL_ROOT=0 FL_CMDS=()
@@ -4564,6 +7615,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		;;
 	"") ;;
 	*)
+		if [[ $1 != -* && -n ${_TUI_LIB_LOADED:-} ]]; then
+			act_cli net "$@"
+			exit $?
+		fi
 		printf 'net: unknown argument "%s" (see --help)\n' "$1" >&2
 		exit 2
 		;;

@@ -77,6 +77,28 @@ The plain `--list` table has a `SIZE` column too.
   (`~/.cache`, `~/.config`, `~/.local`, `~/.local/share`, `~/.local/state`,
   `~/.npm`). Both restore the terminal, print what will change and require `y`.
 
+**Newer versions** (`upd_*`). Nothing asks a registry at start-up, on refresh or
+in `--list`. `R` runs one `npm outdated -g --parseable PKG…` (90 s limit) in the
+background for the agents whose package folder is in the global `node_modules`;
+an agent on `PATH` that npm did not install belongs to its own updater, since npm
+would add a second copy. Copies nested in other packages are skipped, and a
+version ahead of the newest release is no update (`upd_lt`). `U` takes the
+marked agents (`Space`, `a`), else all with a newer version, and asks `R`'s
+question first when nobody has. It lists old and new version and each command,
+asks once, then runs them one by one: `npm install -g PKG@VERSION` (through
+`sudo` when the global folder is not writable, shown before the question),
+`pipx upgrade`, `uv tool upgrade`. npm's exit code is not enough: the version in
+the package folder decides. Failed agents stay marked; Ctrl-C stops the rest.
+pipx and uv agents are never reported as outdated, only updated when marked;
+script installs are named and skipped.
+
+Verified 2027-01-02 in a `node:22` container against the npm registry with small
+packages in a scratch catalog: outdated found, declined, `--dry-run`,
+`--read-only`, marked, all, a failing pipx, no registry (the reason is shown), an
+npm that reports success without a change, `sudo` for a normal user. Quick frames
+726, 0 failures; bash 3.2.57 `--help`, `--list`, `--json`. Not verified: updating
+a real agent, an update on Windows while the agent runs, real `uv` / `pipx`.
+
 **Settings (`settings.conf`)** — `key=value` lines, written only when changed
 from the settings overlay. Inside the toolbox this is the shared root file
 (DESIGN.md §7); the one in this folder is used only when it runs on its own.
@@ -116,6 +138,9 @@ Invalid values are ignored on load, so a corrupt file cannot crash startup.
 | `i`                                 | install selected                                            |
 | `d`, `u`                            | uninstall selected (confirms with a dialog)                 |
 | `c`                                 | clear the selected agent's cache (confirms with a dialog)   |
+| `R`                                 | ask npm for newer versions                                  |
+| `U`                                 | update the marked agents, or all with a newer version       |
+| `Space`, `a`                        | mark an agent / all installed (`Esc` clears)                |
 | `r`                                 | re-detect installed state                                   |
 | `/`                                 | search (typing edits the query, Enter keeps it, Esc clears) |
 | `s`                                 | settings overlay                                            |

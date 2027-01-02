@@ -14,7 +14,7 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 - [`apps`: pm2 and supervisord apps](#apps-pm2-and-supervisord-apps)
 - [`docker`: manage containers, images, volumes, networks and compose](#docker-manage-containers-images-volumes-networks-and-compose)
 - [`nginx`: manage sites, config, logs and the service](#nginx-manage-sites-config-logs-and-the-service)
-- [`ssl`: Let's Encrypt certificates (certbot and acme.sh), wildcards included](#ssl-lets-encrypt-certificates-certbot-and-acmesh-wildcards-included)
+- [`ssl`: certificates: Let's Encrypt, requests for other CAs, formats, your own CA](#ssl-certificates-lets-encrypt-requests-for-other-cas-formats-your-own-ca)
 - [`ssh`: hosts, keys, agent, known hosts and tunnels](#ssh-hosts-keys-agent-known-hosts-and-tunnels)
 - [`services`: start, stop, enable and inspect system services](#services-start-stop-enable-and-inspect-system-services)
 - [`ports`: what is listening, who owns it, and live connections](#ports-what-is-listening-who-owns-it-and-live-connections)
@@ -22,7 +22,7 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 - [`disk`: where the space went, and getting it back safely](#disk-where-the-space-went-and-getting-it-back-safely)
 - [`cron`: scheduled jobs on every system](#cron-scheduled-jobs-on-every-system)
 - [`firewall`: rules, exposure, presets and lockout protection](#firewall-rules-exposure-presets-and-lockout-protection)
-- [`proc`: processes, CPU and memory, trees, signals and priorities](#proc-processes-cpu-and-memory-trees-signals-and-priorities)
+- [`proc`: processes, CPU and memory, trees, signals, crashes and watch rules](#proc-processes-cpu-and-memory-trees-signals-crashes-and-watch-rules)
 - [`net`: interfaces, DNS, checks and trace route](#net-interfaces-dns-checks-and-trace-route)
 - [`env`: runtimes, version managers, PATH and variables](#env-runtimes-version-managers-path-and-variables)
 - [`git`: every repository under your folders](#git-every-repository-under-your-folders)
@@ -31,8 +31,9 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 - [`users`: accounts, groups, sudo, SSH keys and logins](#users-accounts-groups-sudo-ssh-keys-and-logins)
 - [`logs`: read, follow, search and clean logs](#logs-read-follow-search-and-clean-logs)
 - [`health`: one status sheet for the machine](#health-one-status-sheet-for-the-machine)
-- [`runners`: GitHub Actions self-hosted runners](#runners-github-actions-self-hosted-runners)
+- [`runners`: GitHub Actions self-hosted runners, and GitLab's](#runners-github-actions-self-hosted-runners-and-gitlabs)
 - [`wsl`: WSL distros (Windows)](#wsl-wsl-distros-windows)
+- [`vpn`: WireGuard, Tailscale, OpenVPN and IPsec](#vpn-wireguard-tailscale-openvpn-and-ipsec)
 - [`fleet`: all your machines over SSH](#fleet-all-your-machines-over-ssh)
 - [`updates`: pending package updates](#updates-pending-package-updates)
 - [`dns`: zones, records and what the world sees](#dns-zones-records-and-what-the-world-sees)
@@ -73,6 +74,9 @@ while a spinner runs, and the keys keep working.
 | <kbd>i</kbd>                                                                                           | install                              |
 | <kbd>d</kbd> · <kbd>u</kbd>                                                                            | uninstall (asks first)               |
 | <kbd>c</kbd>                                                                                           | clear the agent's cache (asks first) |
+| <kbd>R</kbd>                                                                                           | ask npm for newer versions           |
+| <kbd>U</kbd>                                                                                           | update marked or all outdated agents |
+| <kbd>Space</kbd> · <kbd>a</kbd>                                                                        | mark one / all installed             |
 | <kbd>r</kbd>                                                                                           | re-detect what is installed          |
 | <kbd>←</kbd> <kbd>→</kbd> · <kbd>h</kbd> <kbd>l</kbd> · <kbd>Tab</kbd> <kbd>Shift</kbd>+<kbd>Tab</kbd> | switch tab                           |
 
@@ -81,6 +85,12 @@ work the same as in the toolbox. Opened from the toolbox, <kbd>q</kbd> /
 <kbd>b</kbd> go back to the tool list and <kbd>Q</kbd> /
 <kbd>Ctrl</kbd>+<kbd>C</kbd> quit everything; run on its own, <kbd>q</kbd>
 quits.
+
+<kbd>R</kbd> asks npm once, in the background, which installed agents have a
+newer version; nothing asks at start-up. <kbd>U</kbd> then lists old and new
+versions, asks once, updates them one after another and gives a result for each.
+Agents installed with pipx or `uv` are updated when you mark them. An agent from
+its vendor's own installer is left to its own updater.
 
 Cache cleanup only touches regenerable data such as caches, logs and temp
 files. Credentials, settings and session history are never counted and never
@@ -151,38 +161,46 @@ toolbox docker stop web     # an action from a script (guide.md "Actions from sc
 
 It also runs on its own: `tools/docker/run.sh`. Needs the `docker` CLI and a
 running engine (Docker Desktop or Docker Engine); compose actions use
-`docker compose` (v2) or `docker-compose`.
+`docker compose` (v2) or `docker-compose`. Optional: `trivy` or `grype` for image scans.
 
 Six sheets: **containers** (state, health, ports, CPU and memory), **images** (size,
 which containers use them, dangling ones), **volumes** and **networks** (who
 uses them), **compose** projects (found from container labels, with per-service
-state), and **system** (disk usage and what can be reclaimed, plus container logs). The list stays
+state), **system** (disk usage and what can be reclaimed, container logs, registry logins) and, when the
+machine is in a swarm, **swarm** (services and nodes). The list stays
 usable while Docker is queried in the background; CPU, memory and disk usage
 follow a moment later.
 
-| Key                                              | Action                                                                                                                                                                                                             |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| <kbd>Enter</kbd> · <kbd>o</kbd>                  | main action, shown in the footer: shell into a running container or start a stopped one · run a container from an image · inspect a volume or network · `up -d` or logs for a compose project · prune a system row |
-| <kbd>t</kbd>                                     | start / stop (compose: up / stop)                                                                                                                                                                                  |
-| <kbd>R</kbd>                                     | restart                                                                                                                                                                                                            |
-| <kbd>p</kbd>                                     | pause / resume (compose: pull images)                                                                                                                                                                              |
-| <kbd>e</kbd> · <kbd>L</kbd>                      | shell (bash if the image has it, else sh) · the whole log, opened at its newest line, scroll back to the start, <kbd>f</kbd> follows live (compose: follow)                                                        |
-| <kbd>v</kbd>                                     | inspect (compose: resolved config; system: `docker info`)                                                                                                                                                          |
-| <kbd>i</kbd>                                     | new: run a container (image, name, ports, env, options, command), pull an image, create a volume or network                                                                                                        |
-| <kbd>K</kbd> · <kbd>d</kbd>                      | kill · remove (compose: `down`); both ask first                                                                                                                                                                    |
-| <kbd>c</kbd>                                     | prune what the sheet lists: names everything that goes before it asks, looks again just before it removes, asks separately before touching named volumes or all unused images, and takes a minimum age (`12h`, `7d`; anything else cancels) |
-| <kbd>x</kbd>                                     | clear container logs: the selected or marked containers, or all of them from the system sheet; shows each log's size first                                                                                         |
-| <kbd>y</kbd>                                     | copy a file or folder out of the container or into it, also a stopped one: shows the size and what it would replace first; a copy out stays inside the folder you name |
-| <kbd>E</kbd>                                     | limits: restart policy, memory and CPU limit, shown as now → new; a memory limit below what the container uses is refused |
-| <kbd>Space</kbd> · <kbd>a</kbd> · <kbd>Esc</kbd> | mark a row · mark all / none · drop the marks; <kbd>d</kbd> <kbd>t</kbd> <kbd>R</kbd> <kbd>K</kbd> <kbd>x</kbd> then act on every marked row with one confirmation                                                 |
-| <kbd>H</kbd>                                     | image layer history                                                                                                                                                                                                |
-| <kbd>S</kbd> · <kbd>X</kbd>                      | live `docker stats` · switch docker context                                                                                                                                                                        |
-| <kbd>1</kbd>–<kbd>6</kbd>                        | jump to a sheet                                                                                                                                                                                                    |
+| Key | Action |
+| --- | --- |
+| <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: shell into a running container or start a stopped one · run a container from an image · inspect a volume or network · `up -d` or logs for a compose project · prune a system row |
+| <kbd>t</kbd> | start / stop (compose: up / stop) |
+| <kbd>R</kbd> | restart |
+| <kbd>p</kbd> | pause / resume (compose: pull images) |
+| <kbd>e</kbd> · <kbd>L</kbd> | shell (bash if the image has it, else sh) · the whole log, opened at its newest line, scroll back to the start, <kbd>f</kbd> follows live (compose: follow) |
+| <kbd>v</kbd> | inspect (compose: resolved config, secrets hidden; system: `docker info`) |
+| <kbd>i</kbd> | new: run a container (image, name, ports, env, options, command), pull an image, create a volume or network |
+| <kbd>K</kbd> · <kbd>d</kbd> | kill · remove (compose: `down`); both ask first |
+| <kbd>c</kbd> | prune what the sheet lists: names everything that goes before it asks, looks again just before it removes, asks separately before touching named volumes or all unused images, and takes a minimum age (`12h`, `7d`; anything else cancels) |
+| <kbd>x</kbd> | clear container logs: the selected or marked containers, or all of them from the system sheet; shows each log's size first |
+| <kbd>y</kbd> | copy a file or folder out of the container or into it, also a stopped one: shows the size and what it would replace first; a copy out stays inside the folder you name |
+| <kbd>E</kbd> | limits: restart policy, memory and CPU limit, shown as now → new; a memory limit below what the container uses is refused |
+| <kbd>Space</kbd> · <kbd>a</kbd> · <kbd>Esc</kbd> | mark a row · mark all / none · drop the marks; <kbd>d</kbd> <kbd>t</kbd> <kbd>R</kbd> <kbd>K</kbd> <kbd>x</kbd> then act on every marked row with one confirmation |
+| <kbd>n</kbd> · <kbd>C</kbd> · <kbd>w</kbd> | containers: rename · make an image of it · shell as a user and in a folder you name |
+| <kbd>m</kbd> | containers and networks: connect / disconnect · compose: start, restart, stop or scale one service · swarm: scale a service |
+| <kbd>n</kbd> · <kbd>P</kbd> · <kbd>B</kbd> · <kbd>U</kbd> · <kbd>T</kbd> | images: give another name · push · save to a `.tar` · load one · scan for known weak spots |
+| <kbd>f</kbd> · <kbd>B</kbd> · <kbd>U</kbd> | volumes: browse the files (read only) · back up to a `.tar.gz` · restore one |
+| <kbd>f</kbd> · <kbd>e</kbd> · <kbd>U</kbd> | compose: show the files (secrets hidden) · edit one · put a backup back |
+| <kbd>U</kbd> | swarm: roll a service back |
+| <kbd>W</kbd> | watch what the engine reports: starts, exits, out of memory, unhealthy |
+| <kbd>H</kbd> | image layer history |
+| <kbd>S</kbd> · <kbd>X</kbd> | live `docker stats` · switch docker context |
+| <kbd>1</kbd>–<kbd>7</kbd> | jump to a sheet |
 
-Quick changes (start, stop, restart, pause, compose up/stop/restart) run in
+Quick changes (start, stop, restart, pause) run in
 the background with a spinner and report back in the footer. Anything
 interactive or destructive leaves the full-screen view, prints what it runs,
-and returns on <kbd>Enter</kbd>. Log cleanup runs a short-lived `alpine`
+and returns on <kbd>Enter</kbd>. Log cleanup runs a short-lived helper
 container that mounts Docker's container directory (the only way to reach the
 files on Docker Desktop); it empties the live log and deletes rotated ones,
 and the containers keep running and logging. On Windows, a docker command can take a
@@ -201,6 +219,23 @@ and entries shared with images. Docker cannot remove a limit from a container ag
 needs a new container. On Windows, folders with links in them may fail to copy out, because
 creating links needs a privilege there.
 
+Before a compose command runs, the tool shows the files it uses, because where they are is
+read from the containers' labels. Values that may be secret are shown as `***`. An edit
+is checked by compose, the old file is kept in `tools/docker/backups/`, and you are asked before
+it is applied. Those copies can hold passwords: keep the folder private.
+
+Volumes are read through a small helper container (`alpine`, pinned to one build, fetched once)
+that sees only that volume. A backup is read back before it gets its name. A restore goes into a
+new volume unless you name an existing one; that one has to be unused and its name typed, and
+everything in it is replaced. A volume that is being written to, a database above all, can come out
+broken: stop the container, or dump it with the `db` or `backup` tool. Extended attributes and ACLs
+are not kept.
+
+The system sheet shows which registries this account is logged in to and logs in or out; passwords are
+typed hidden and never shown. An image scan needs `trivy` or `grype`; they download a database of some
+hundred MB first. The details of a container count its exits and out-of-memory kills as far back as the
+engine remembers (its newest 256 events).
+
 ## `nginx`: manage sites, config, logs and the service
 
 ```sh
@@ -210,6 +245,10 @@ toolbox nginx --help        # usage and key map
 toolbox nginx reload        # an action from a script (guide.md "Actions from scripts")
 toolbox nginx ask shop      # does the site answer on this machine? status, certificate, redirects
 toolbox nginx lint          # what nginx -t does not say
+toolbox nginx traffic shop 7d                 # requests, errors, slowest paths
+toolbox nginx maintenance shop on 192.0.2.7   # closed (503) for all others; off opens it
+toolbox nginx set shop gzip on                # headers, hsts, gzip, rate, body, allow, cache, login
+toolbox nginx mark app 10.0.0.5:3000 down     # no new requests for one server
 ```
 
 It also runs on its own: `tools/nginx/run.sh`. Finds nginx on `PATH` or in
@@ -218,18 +257,19 @@ the Debian `sites-available` / `sites-enabled` layout, `conf.d`, Alpine's
 `http.d` and Homebrew's `servers`. System installs need `sudo`; it is used
 only for the step that needs it, and every such command is printed first.
 
-Four sheets: **sites** (enabled or disabled, server names, ports, TLS, proxy
+Five sheets: **sites** (enabled or disabled, server names, ports, TLS, proxy
 target or web root, log files), **config** (`nginx.conf`, includes, snippets,
-modules), **logs** (size of every access and error log) and **server**
-(service state, reload, config test, `nginx -T`, `nginx -V`, lint). A site's details
+modules), **logs** (size of every access and error log, and the requests of the last 24
+hours), **server** (service state, reload, config test, `nginx -T`, `nginx -V`, lint, live
+status, caches) and **upstreams** (every server behind nginx, and whether it answers). A site's details
 show how long its certificate is still valid, what the lint found in its file, and the last change.
 
 | Key                             | Action                                                                                                                                                                            |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: edit a site or config file · open a log · run a server row                                                                                      |
-| <kbd>t</kbd>                    | enable / disable a site (symlink in `sites-enabled`, or rename to `*.disabled`) · start / stop the service                                                                        |
+| <kbd>t</kbd>                    | enable / disable a site (symlink in `sites-enabled`, or rename to `*.disabled`) · start / stop the service · take a server of an upstream out, or back in |
 | <kbd>e</kbd> · <kbd>v</kbd>     | edit in `$VISUAL` / `$EDITOR` (`sudo -e` for system files) · view in a pager                                                                                                      |
-| <kbd>i</kbd>                    | new site from a template: static files, reverse proxy (with forwarded and websocket headers) or redirect, with the option to edit it before it is tested; never overwrites a file |
+| <kbd>i</kbd>                    | new site from a template (below), with the option to edit it before it is tested; never overwrites a file |
 | <kbd>I</kbd>                    | import a config file you already have (any path): copy it in, or link to it so your file stays the one you edit; enable now or later                                              |
 | <kbd>C</kbd> · <kbd>n</kbd>     | copy a site under a new name (written disabled, opens the editor) · rename a site (its `sites-enabled` link follows)                                                              |
 | <kbd>d</kbd>                    | remove a site (asks first; for a linked file only the link goes)                                                                                                                  |
@@ -238,9 +278,12 @@ show how long its certificate is still valid, what the lint found in its file, a
 | <kbd>P</kbd>                    | ask the site, on this machine and without DNS: status, time, certificate, redirects                                                                                               |
 | <kbd>D</kbd> · <kbd>U</kbd>     | what the last change did, and the history · put a backup back (shown first, then tested)                                                                                          |
 | <kbd>R</kbd> · <kbd>T</kbd>     | test the config, then reload only if it passed · run the config test                                                                                                              |
-| <kbd>1</kbd>–<kbd>4</kbd>       | jump to a sheet                                                                                                                                                                   |
+| <kbd>S</kbd> · <kbd>M</kbd>     | settings of a site · maintenance on / off |
+| <kbd>V</kbd> · <kbd>c</kbd>     | requests of a site or a log · empty a cache (asks with number and size) |
+| <kbd>1</kbd>–<kbd>5</kbd>       | jump to a sheet                                                                                                                                                                   |
 
-Every change (enable, disable, new, import, copy, rename, edit, remove, restore, HTTPS)
+Every change (enable, disable, new, import, copy, rename, edit, remove, restore, HTTPS,
+settings, maintenance, a server marked down)
 first copies the file to `tools/nginx/backups/`, then runs `nginx -t` and offers a reload
 only when the test passes. When it fails, everything is put back as it was, and an edit can
 be corrected. The same happens when nginx refuses the config at the reload, for example
@@ -255,6 +298,32 @@ block and, if you want, sends HTTP to HTTPS; `/.well-known/acme-challenge/` stay
 renewing goes on working. You see the lines before they are written. It refuses, with the
 reason, what it cannot edit safely: more than one `server` block in the file, parts in an
 include, HTTPS that is there already, or an address that other sites use differently.
+
+**Settings** (`S`) switches on, for one site: security headers and HSTS, compression (Brotli
+too when nginx has the module), a limit of requests per second and address, the largest upload,
+how long browsers keep static files, a list of addresses that may come in, and a login with
+name and password. All of it is one marked block; switch it off and the file is as it was. The
+password is typed hidden and only its hash is stored. Renewing a certificate over HTTP goes on
+behind a login or an address list. Where nginx would not do what you expect, for example in a
+location with headers of its own, the tool names the place before it writes.
+
+**Maintenance** (`M`) answers visitors with a short page, code 503 and the time to come back,
+so search engines keep the site. Addresses you name see the site as usual. `M` opens it again.
+
+**Upstreams** lists every server behind nginx and connects to each one. `t` marks one `down`
+before you work on it; when no other server answers, you type the upstream's name.
+`--check` warns when a server does not answer and is critical when none of an upstream does.
+
+**Requests** (`V`, and the details of a log): per hour by status, addresses and paths with
+errors, slowest paths (when the log has times), busiest paths, addresses and programs. Rotated
+copies are read too, at most 20 MB per log (`NGX_SCAN_MB`).
+
+**Live status** (server sheet) shows connections and requests per second. It needs nginx's
+status page; `Enter` adds one that only this machine can reach.
+
+**Templates** (`i`): static files, reverse proxy, redirect, PHP through PHP-FPM, a single-page app,
+several servers in turn, WebSocket only, and a TCP proxy for anything that is not HTTP (a
+database, for example; needs nginx's stream module).
 
 **Lint** (`Enter` on its row of the server sheet) finds server names that are served twice,
 blocks that never get a request, a missing `default_server`, old TLS versions, `server_tokens`,
@@ -273,7 +342,7 @@ the import, it is undone, and you can import the file switched off instead. A li
 file was later deleted shows as **broken** (coral); `Enter` or `d` removes it.
 Links someone made by hand in `sites-enabled` show up as **linked**.
 
-## `ssl`: Let's Encrypt certificates (certbot and acme.sh), wildcards included
+## `ssl`: certificates: Let's Encrypt, requests for other CAs, formats, your own CA
 
 ```sh
 toolbox ssl                 # open the SSL manager
@@ -283,25 +352,30 @@ toolbox ssl renew example.com # an action from a script (guide.md "Actions from 
 toolbox ssl inspect /etc/ssl/site.crt   # chain, names, key, expiry of any certificate file
 toolbox ssl inspect example.com:443     # the same for a server, with protocols and stapling
 toolbox ssl fix-chain /etc/ssl/site.crt # the chain in the right order, as a new file
+toolbox ssl csr "shop.example.com www.shop.example.com"   # a key and a request (CSR)
+toolbox ssl install signed.crt shop.example.com.key chain.crt # the answer of the CA, checked
+toolbox ssl convert shop.example.com.crt shop.pfx             # PEM, DER, PFX, P7B
 ```
 
 It also runs on its own: `tools/ssl/run.sh`. It requests and renews
-**Let's Encrypt certificates only**, through either of two engines:
+**Let's Encrypt** certificates through either of two engines:
 
 - **certbot** (Linux, macOS; runs through `sudo` when you are not root), and
 - **acme.sh** (a shell script, no Python, runs as you; about 150 DNS
-  providers built in, GoDaddy included). The tool always asks it for
-  Let's Encrypt (`--server letsencrypt`), not acme.sh's default CA.
+  providers built in, GoDaddy included). Here you can choose **ZeroSSL**
+  instead; it wants an e-mail address once. Buypass is not offered: it stopped
+  issuing TLS certificates on 31 October 2025.
 
 `openssl` reads the certificates, `curl` to install acme.sh and
 to test an API key.
 
-Four sheets: **certs** (every Let's Encrypt certificate from both engines:
+Five sheets: **certs** (every Let's Encrypt certificate from both engines:
 days left, names, method, how it renews, where it is installed), **dns** (API
 keys per DNS provider: GoDaddy, Cloudflare, DigitalOcean, Route 53,
 Namecheap, Linode, OVH, Porkbun, NameSilo, Vultr, DuckDNS), **setup**
-(install certbot or acme.sh, turn their renewal job on) and **inventory**
-(every other certificate on the machine). Expiry shows as
+(install certbot or acme.sh, turn their renewal job on), **inventory**
+(every other certificate on the machine, and open requests) and **ca** (your
+own certificate authority). Expiry shows as
 green, amber within 30 days, coral once expired.
 
 | Key                             | Action                                                                                                                                                           |
@@ -311,13 +385,18 @@ green, amber within 30 days, coral once expired.
 | <kbd>R</kbd>                    | renew now (optionally forced); a manual-DNS certificate walks through its TXT records again                                                                      |
 | <kbd>E</kbd>                    | change a certificate's domains (requested again with the same engine and key)                                                                                    |
 | <kbd>I</kbd>                    | install: acme.sh copies key + full chain into a folder and runs a reload command after every renewal; certbot gets a deploy hook (e.g. `systemctl reload nginx`) |
+| <kbd>I</kbd> (inventory)        | install the certificate a commercial CA sent: checked against the key, chain put in order, the old file copied first                                             |
+| <kbd>C</kbd>                    | new key and certificate request (CSR) for a commercial CA, from any sheet                                                                                        |
+| <kbd>F</kbd>                    | another format: PFX (also for old systems), PEM, DER                                                                                                             |
+| ca: <kbd>i</kbd>                | new CA, or a server or client certificate from it                                                                                                                |
+| ca: <kbd>X</kbd> · <kbd>R</kbd> | revoke a certificate · write the revocation list (CRL) again                                                                                                     |
 | <kbd>A</kbd>                    | certbot auto-renew on/off (its `autorenew` switch; offers to enable a disabled timer)                                                                            |
-| <kbd>T</kbd>                    | certs: `certbot renew --dry-run` · dns: test the API key (GoDaddy, Cloudflare)                                                                                   |
+| <kbd>T</kbd>                    | certs: `certbot renew --dry-run` · dns: test the API key (all but OVH, NameSilo, DuckDNS)                                                                               |
 | <kbd>X</kbd>                    | revoke: shows names, serial, expiry and which configurations use it, then wants the name typed; optionally deletes it                                            |
 | <kbd>L</kbd>                    | renewal history: when it was renewed, why a renewal failed, when the next one is due                                                                             |
 | <kbd>v</kbd> · <kbd>V</kbd>     | inspect the selected certificate · any file or `host:port`                                                                                                       |
 | <kbd>d</kbd>                    | delete a certificate (the name typed) · forget a saved API key · inventory: stop searching a folder (<kbd>i</kbd> adds one)                                       |
-| <kbd>1</kbd>–<kbd>4</kbd>       | jump to a sheet                                                                                                                                                  |
+| <kbd>1</kbd>–<kbd>5</kbd>       | jump to a sheet                                                                                                                                                  |
 
 **Inventory.** Lists the certificates certbot and acme.sh do not hold: what
 the configuration of nginx, Apache, HAProxy, Caddy and Traefik names, and the
@@ -326,6 +405,29 @@ add. It shows days left, whether the key belongs to the certificate and who
 uses it, and says what it could not read. "In no config" means that none of
 those five names the file; another program may still use it. Keys are compared
 through their public half and never shown; an encrypted key is "not compared".
+
+**A certificate from a commercial CA.** <kbd>C</kbd> asks for the names and
+makes a key (only its owner can read it) and the request, and shows the text to
+paste into the form of the CA. The request stands on **inventory** until it is
+answered. <kbd>I</kbd> there takes the file the CA sent (PEM, DER or P7B) and
+its chain: it goes in only when it belongs to the key. The tool names the two
+files for your server; reloading it is up to you.
+
+**Other formats.** <kbd>F</kbd> makes a PFX (`.pfx`, `.p12`) for Windows and
+Java, takes one apart into certificate and key, and turns PEM into DER and back.
+A PFX of today's form is not read by old Windows (before 10 1709 / Server 2019)
+and old Java (before 8u301); they say that the password is wrong. Choose "for
+old systems" there, with a long password, because that form is weaker.
+
+**Your own CA.** For names no public CA signs (`nas.internal`, `10.0.0.5`) and
+for client certificates (mTLS). **Whoever has the key of a CA can impersonate any
+site on machines that trust it.** So the key gets a passphrase, and "only for"
+limits the CA to your names and networks. The tool never makes a machine trust
+it: import `ca.crt` there yourself. A revocation counts only on servers that
+have the list: copy `crl.pem` to them, and again before its date (shown, and
+watched by `--check`), because after it they refuse every client. Everything is
+in `tools/ssl/certs/ca/`. Keep a copy of it in a safe place; deleting the
+toolbox folder deletes it too.
 
 **Inspect.** Order of the chain, names, issuer, key, signature, expiry, and
 for a server the trust of this machine, the name, OCSP stapling and TLS 1.0 to
@@ -374,7 +476,7 @@ HTTP methods (`nginx`, `webroot`, `standalone`) work for names that point at
 this machine.
 
 Earlier versions also made self-signed certificates and watched HTTPS
-hosts. That is gone; files in `tools/ssl/certs/` are left untouched, and if
+hosts. That is gone; their files in `tools/ssl/certs/` are left untouched, and if
 the old daily self-signed renewal job is still installed the **setup** sheet
 offers to remove it.
 
@@ -384,29 +486,43 @@ offers to remove it.
 toolbox ssh                 # open the SSH manager
 toolbox ssh --list          # plain tables: hosts, keys, agent, known hosts, tunnels
 toolbox ssh --help          # usage and key map
+toolbox ssh --check         # exit 1/2 on risky settings, expiring certificates, changed host keys
 toolbox ssh test web        # an action from a script (guide.md "Actions from scripts")
+toolbox ssh run tag:web 'uptime' --yes     # one command on many hosts at once
+toolbox ssh facts all                      # system, uptime, load and disk of every host
+toolbox ssh tag web,db prod                # tags: +x adds, -x removes, "" clears
+toolbox ssh send web ./site /var/www       # fetch web /etc/hosts ./here copies back
+toolbox ssh boot-on my-tunnel --yes        # boot-off takes it away again
 ```
 
 It also runs on its own: `tools/ssh/run.sh`. Needs the OpenSSH client (`ssh`,
-`ssh-keygen`, `ssh-add`; Git for Windows ships them). Everything it changes
+`ssh-keygen`, `ssh-add`; Git for Windows ships them); `rsync` and `autossh` are
+used when they are there. Everything it changes
 lives in `~/.ssh` (`SSH_TOOL_DIR` points it at another folder).
 
 Five sheets: **hosts** (every `Host` block in `~/.ssh/config` and the files it
 `Include`s: address, key, ProxyJump chain, forwards, other options, and the
-result of the last login test), **keys** (key pairs with type, size,
-fingerprint, passphrase yes/no, permissions, which hosts use them and whether
+result of the last login test, tags and facts), **keys** (key pairs and
+certificates with type, size, age, fingerprint, passphrase yes/no, permissions, which hosts use them and whether
 the agent holds them; weak RSA, DSA, loose permissions and missing `.pub`
 files are flagged), **agent** (what `ssh-agent` holds), **known** (each
 `known_hosts` line; duplicates and hosts whose key changed are flagged) and
 **tunnels** (local `-L`, remote `-R` and SOCKS `-D` forwards that keep running
-after you leave the tool).
+after you leave the tool, or start by themselves).
 
 | Key                                        | Action                                                                                                                                                                                                                                             |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | <kbd>Enter</kbd> · <kbd>o</kbd>            | connect to the host · show a key (fingerprints, random art) · add/remove a key in the agent · start/stop a tunnel                                                                                                                                  |
 | <kbd>i</kbd>                               | new host (address, user, port, key picker, ProxyJump, agent forwarding, keep-alive, any extra option) · generate a key (ed25519, ed25519-sk hardware key, ecdsa, rsa 4096) · add a host key (`ssh-keyscan`, fingerprints shown first) · new tunnel |
 | <kbd>e</kbd> · <kbd>C</kbd> · <kbd>n</kbd> | edit a host block in your editor · duplicate it · rename it (ProxyJump lines that hop through it follow); on keys: change the comment · rename (IdentityFile lines follow)                                                                         |
-| <kbd>T</kbd> · <kbd>R</kbd>                | test the login of one host (or a tunnel's port) · test every host at once, in parallel                                                                                                                                                             |
+| <kbd>T</kbd> · <kbd>R</kbd>                | test the login of one host (or a tunnel's port) · test every host at once, in parallel; on keys <kbd>R</kbd> replaces the key on every host                                                                                                        |
+| <kbd>Space</kbd> · <kbd>a</kbd>            | mark hosts · mark every host shown (none when all are marked). `T`, `X`, `F` and `t` then work on the marked ones                                                                                                                                  |
+| <kbd>X</kbd>                               | run one command on the marked hosts at once: shown and asked once, a time limit per host, exit codes in a table, then the output per host                                                                                                          |
+| <kbd>F</kbd> · <kbd>t</kbd>                | ask a host for its system, kernel, uptime, load, memory and disk (kept with the time) · set tags; `/` finds `tag:web`                                                                                                                              |
+| <kbd>f</kbd>                               | copy a file or folder to or from the host, with progress (`rsync`, else `scp`); replacing something asks for its name                                                                                                                              |
+| <kbd>V</kbd>                               | audit: risky settings, keys used by many hosts, certificates that ended                                                                                                                                                                  |
+| <kbd>S</kbd>                               | on keys: sign a user or host key with a CA key (names, validity, identity)                                                                                                                                                                         |
+| <kbd>A</kbd> (tunnels)                     | start a saved tunnel by itself at login or boot, or stop doing so                                                                                                                                                                                  |
 | <kbd>K</kbd>                               | copy a public key to the host's `authorized_keys` (`ssh-copy-id`, or a portable fallback)                                                                                                                                                          |
 | <kbd>P</kbd> · <kbd>x</kbd>                | change or remove a key's passphrase · fix permissions (`700`/`600`/`644`; on Windows also NTFS rights with `icacls`)                                                                                                                               |
 | <kbd>a</kbd> · <kbd>c</kbd> · <kbd>A</kbd> | start an agent / add every key (optional lifetime) · clear the agent · agent autostart in your shell profile, or `AddKeysToAgent yes`                                                                                                              |
@@ -418,13 +534,32 @@ after you leave the tool).
 **Config edits are safe.** Only the lines of the block you change are
 rewritten: comments, other hosts, odd spacing and Windows line endings stay
 as they were. The result is checked with `ssh -G` before it replaces the
-file, and the old file is kept as `config.bak-<time>` (the newest 10). New
+file, and the old file is kept as `~/.ssh/<file>.bak-<time>` (the newest 10). New
 hosts go above any `Host *` block, because ssh uses the first value it finds.
 
 **Tunnels** run as `ssh -f -N` with a control socket, so they survive the
 tool and Enter stops them cleanly; saved ones (in `tools/ssh/tunnels.conf`,
 git-ignored) can be restarted later. `LocalForward`/`DynamicForward` lines
-in the config show up as tunnels too.
+in the config show up as tunnels too. With `A` a saved tunnel starts by itself
+and comes back when it ends: a systemd user service (Linux), a launchd agent
+(macOS) or a scheduled task (Windows), shown before it is installed. It needs a
+key without a passphrase. On Linux it runs from boot on only if systemd keeps
+your services without a login (`loginctl enable-linger`, offered).
+
+**Tags** are a comment above the host: `# tags: web prod`. The tags the `fleet`
+tool keeps in `hosts.conf` are shown and found here too, but changed there.
+`fleet` and `toolbox @tag:NAME` read the comment too; where `hosts.conf` lists the
+machine, its tags count.
+
+**Replacing a key** (`R` on a key) never locks you out of a host: the new key is
+added next to the old one, a login with only the new key is tried, and only
+then, after you agree, the old line is removed, over that same login. A host
+that does not answer, or whose `authorized_keys` is unusual, keeps its old line
+and is named. The old key stays here as `NAME.old-<time>`; `R` on it goes on
+later. Machines and Git hosts that are not in your config are not known to it.
+
+**Runs on hosts** never use agent forwarding, never ask for a password and never
+accept a host key that is new or changed.
 
 **Login tests never prompt or change anything:** they use `BatchMode`,
 strict host key checking and a time limit, and report "logs in", "key not
@@ -434,8 +569,9 @@ accepted", "host key unknown", "host key changed" or "down".
 
 ```sh
 toolbox services            # open the Services manager
-toolbox services --list     # plain tables: services, failed, timers, boot time
+toolbox services --list     # plain tables: services, failed, timers, sockets, boot time
 toolbox services --help     # usage and key map
+toolbox services --check    # failed, crash-looping and missing services, for cron and CI
 toolbox services restart nginx # an action from a script (guide.md "Actions from scripts")
 ```
 
@@ -448,12 +584,15 @@ changes need Git Bash started as administrator (it says so instead of
 failing halfway). SysV has no supervisor, so a service made there runs in
 the background and is stopped by pid.
 
-Four sheets: **services** (failed first, then running; state, start at
+Five sheets: **services** (failed first, then running; state, start at
 boot, PID, memory, CPU time, restarts, restart policy, unit file and
 drop-ins), **failed** (failed and crash-looping services with their last log
-lines), **timers** (systemd timers and launchd interval jobs: next and last
-run, schedule, what they start) and **boot** (the slowest units from
-`systemd-analyze blame`).
+lines, and services you marked as "must run" that do not), **timers** (systemd timers and launchd interval jobs: next and last
+run, schedule, what they start), **boot** (the slowest units from
+`systemd-analyze blame`) and **sockets** (systemd socket and path units: what
+they wait for and which service they start). On macOS the user services include
+the Homebrew formulas that have a service; starting and stopping them goes
+through `brew services`.
 
 | Key                             | Action                                                                                                                                                                                                                                                                |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -466,10 +605,18 @@ run, schedule, what they start) and **boot** (the slowest units from
 | <kbd>M</kbd> · <kbd>c</kbd>     | mask / unmask (asks first; systemd only) · clear a failed state (`reset-failed`, OpenRC `zap`)                                                                                                                                                                        |
 | <kbd>T</kbd>                    | verify the unit file (`systemd-analyze verify`, `sh -n`, `plutil -lint`, the Windows SCM record and its binary)                                                                                                                                                       |
 | <kbd>i</kbd> · <kbd>d</kbd>     | new service from a template (command, user, working folder, restart policy, type, environment, wait for the network) · remove a service you created (never one a package installed; on Windows `sc delete` after saving the SCM record, and the binary stays on disk) |
+| <kbd>m</kbd> | limits for memory, CPU, tasks and open files, with the current use beside them (systemd); they go into a file of their own, and empty fields remove it again |
+| <kbd>V</kbd> | environment: what the running process got, the unit and its environment files, with secrets as `***`; a file can be edited (copy kept, same mode) (systemd) |
+| <kbd>H</kbd> | why it stopped or restarted: exit code, signal, out of memory, watchdog, or asked for, newest first (systemd; on Windows the event log) |
+| <kbd>f</kbd> | the log of one system start, since a time, or from a priority up (systemd) |
+| <kbd>X</kbd> | hardening: the exposure score and the largest findings of `systemd-analyze security`, and a set of settings that a normal service does not notice. The service is restarted to test them; when it does not stay up they are taken back (systemd) |
+| <kbd>W</kbd> | mark as "must run": `--check` is critical when it does not (saved in `tools/services/watch.conf`) |
+| <kbd>F</kbd> | Windows: what happens after the first, second and later failures, the wait, and when counting starts again |
 | <kbd>S</kbd>                    | switch between system and user services (systemd, launchd)                                                                                                                                                                                                            |
 
 **Safety.** Stopping, restarting, masking or disabling a core service (dbus,
-journald, logind, networking, sshd, …) asks first. Restarting `sshd` runs
+journald, logind, networking, sshd, …; on Windows RPC, the event log, the
+firewall, DHCP, DNS, remote desktop, …) asks first. Restarting `sshd` runs
 `sshd -t` first when sshd is found and is refused when the config test fails;
 stopping or masking it asks you to type its name. Template units (`name@.service`)
 appear once, with their running instances; Enter starts a new one.
@@ -478,7 +625,10 @@ appear once, with their running instances; Enter starts a new one.
 
 ```sh
 toolbox ports               # open the Ports manager
-toolbox ports --list        # plain tables: listeners, connections, watched ports
+toolbox ports --list        # plain tables: listeners, connections, watched ports, baseline
+toolbox ports --check       # watched ports and the baseline, exit 0-3 for monitoring
+toolbox ports baseline      # save what listens now as the normal state
+toolbox ports schedule 5 ops    # check every 5 minutes, tell the channel "ops"
 toolbox ports --help        # usage and key map
 ```
 
@@ -490,13 +640,14 @@ Linux and macOS only show the owners of your own sockets; `S` rescans
 through `sudo`. The parser lives in `lib/ports.sh`, so the tool needs the
 toolbox folder (a lone copy of `tools/ports` says so and exits).
 
-Three sheets: **listening** (one row per port and owner: bound addresses,
+Four sheets: **listening** (one row per port and owner: bound addresses,
 IPv4/IPv6, process, pid, user, uptime, command line, systemd unit, Docker
 container that published the port, Windows services, clients connected now),
 **connections** (grouped by process and remote address: established,
-close-wait and other states, remote and local ports) and **check** (ports
+close-wait and other states, remote and local ports), **check** (ports
 you watch: a local port is listening or free; a remote `host:port` is
-probed only when you ask). The list refreshes itself every 5 seconds on
+probed only when you ask or on a schedule; with a history of its last runs) and
+**baseline** (what should be listening, and what differs from it). The list refreshes itself every 5 seconds on
 the first two sheets (`A` changes it).
 
 | Key                                        | Action                                                                                                                                                                                                       |
@@ -507,6 +658,11 @@ the first two sheets (`A` changes it).
 | <kbd>v</kbd>                               | the full process view: command line, status, open network files (`lsof -p`) or `tasklist /V`                                                                                                                 |
 | <kbd>i</kbd> · <kbd>d</kbd>                | watch a port or `host:port` (saved in `tools/ports/watch.conf`) · stop watching it                                                                                                                           |
 | <kbd>R</kbd>                               | probe every watched port in parallel (3 s timeout each)                                                                                                                                                      |
+| <kbd>B</kbd> · <kbd>Enter</kbd>            | save what listens now as the baseline · on a row of the baseline sheet: accept that one change                                                                                                               |
+| <kbd>N</kbd>                               | check by itself every 1 to 60 minutes, also while the tool is closed, and tell a notify channel (`toolbox notify`)                                                                                            |
+| <kbd>w</kbd> · <kbd>x</kbd>                | connections: one row per remote address, busiest first · deny that address: opens the firewall tool with the rule filled in                                                                                   |
+| <kbd>M</kbd>                               | traffic: bytes in and out per second for each port and connection (Linux TCP; macOS per process)                                                                                                              |
+| <kbd>C</kbd>                               | capture the packets of a port with tcpdump, with limits on time, packets and size, into a file only you can read                                                                                              |
 | <kbd>f</kbd>                               | find the next free ports from a number, and offer to watch the first                                                                                                                                         |
 | <kbd>p</kbd> · <kbd>S</kbd> · <kbd>A</kbd> | hide loopback-only rows · rescan as root (every owner) · auto-refresh off / 2 / 5 / 10 s                                                                                                                     |
 
@@ -517,12 +673,35 @@ and the toolbox itself are never killed; system processes (sshd, systemd,
 dockerd, svchost, lsass, …) and the SSH server carrying your session need
 their pid typed back.
 
+**Baseline.** <kbd>B</kbd> remembers every listener: protocol, port, program
+and how widely it can be reached. From then on the tool and `--check` report
+what is new, what is reachable more widely than before, what belongs to
+another program and what is gone. A new port is a warning; one that should
+never be public and is reachable from outside is critical. Ports that the
+system hands out at random are compared by program. Without a baseline nothing
+is compared. Save it with the rights you check with: as a normal user Linux
+and macOS hide some owners.
+
+**Told once.** With a channel, the scheduled check sends one message when
+something changes and one when it is back to normal, not one per run. A
+message that could not be sent is tried again. The detail pane of a watched
+port shows its last runs and when it was down.
+
+**Deny an address.** `ports` writes no firewall rule itself: <kbd>x</kbd> hands
+the address to the `firewall` tool, which shows the rule and asks. The address
+of your own SSH session and those of this machine are never offered.
+Connections that are already open may go on until they are closed.
+
 ## `hosts`: the hosts file, entries, groups, profiles and the DNS cache
 
 ```sh
 toolbox hosts               # open the Hosts manager
 toolbox hosts --list        # plain tables: entries, groups and runs, problems
 toolbox hosts --help        # usage and key map
+toolbox hosts --check       # problems in the file and refused lists, exit 0-3
+toolbox hosts --check entries   # also ask DNS and every address
+toolbox hosts refresh ads   # download a group's block list again
+toolbox hosts sync team web1,tag:lab    # copy a group to other machines
 toolbox hosts add 10.0.0.5 app.test # an action from a script (guide.md "Actions from scripts")
 ```
 
@@ -551,6 +730,10 @@ every backup).
 | <kbd>m</kbd> · <kbd>x</kbd>     | move an entry into a group (a new name makes one; `-` takes it out) · split a line into one name per line                                      |
 | <kbd>I</kbd>                    | import a hosts file or block list (file or https URL) into a group: replace, append or new, with a preview and a size guard                    |
 | <kbd>T</kbd>                    | resolve the name now through the system resolver                                                                                               |
+| <kbd>R</kbd> (entries)          | check every entry: does the address answer, and does DNS have the name somewhere else                                                            |
+| <kbd>R</kbd> (groups)           | download the group's list again: shows what is new and gone, then asks                                                                          |
+| <kbd>A</kbd>                    | refresh the lists by themselves, daily or weekly (Linux, macOS)                                                                                 |
+| <kbd>C</kbd>                    | copy a group to other machines over SSH: a diff for each, then a question for each                                                              |
 | <kbd>p</kbd> · <kbd>v</kbd>     | save the file as a profile · view the file, or the diff against a profile or backup                                                            |
 | <kbd>n</kbd> · <kbd>f</kbd>     | rename a group · fold / unfold a big group                                                                                                     |
 | <kbd>U</kbd>                    | restore the selected backup (shows the difference first)                                                                                       |
@@ -563,29 +746,63 @@ explanation. **Big lists.** A group of more than 300 names, or a long run of
 lines pointing at one address (a pasted block list), folds into one row so a
 50,000-line file opens as fast as a short one; <kbd>Enter</kbd> expands it.
 
+**Checking entries.** <kbd>R</kbd> tests up to 200 switched-on entries at once,
+90 seconds at most. `no answer` means no ping and no answer on TCP 443, 22, 80 or
+445; `DNS differs` means the line overrides DNS; `moved` means both, which is
+usually a line that is out of date. Blocked names (`0.0.0.0`) are left out. DNS
+is asked past the hosts file, with `dig` or `nslookup`; `HOSTS_DNS=ADDRESS`
+picks the server.
+
+**Lists that stay fresh.** <kbd>I</kbd> with an `https` address can keep that
+address in the first line of the group. A refresh writes only blocking addresses
+(`0.0.0.0`, `127.0.0.1`, `::`, `::1`) and never follows a list that sends a name
+somewhere else. Names you switched off stay off, names you map yourself are left
+out, and your own lines and notes in the group stay. A list that is suddenly less
+than half or more than twice as long is not applied unless you say so.
+
+**By itself.** Writing the system hosts file needs root, so <kbd>A</kbd> puts a
+line in root's crontab and a copy of the refresh script in `/etc/cli-toolbox`,
+which only root can change. Three backups and a log are kept there, and
+`--check` warns when a list was refused or could not be downloaded. On Windows
+this is not offered: an elevated task would run a script that your other programs
+can change. Use <kbd>R</kbd> in an elevated Git Bash there.
+
+**Other machines.** <kbd>C</kbd> needs an SSH login that asks for no password,
+and root or `sudo` without a password on the other side. Each machine is read
+first and only the group changes. Names that other lines there map elsewhere are
+pointed out. The file is backed up as `/etc/hosts.toolbox-DATE` (three are kept),
+a production machine needs its name typed, and one that fails does not stop the
+others.
+
 ## `disk`: where the space went, and getting it back safely
 
 ```sh
 toolbox disk                # open the Disk manager
 toolbox disk --list         # plain tables: volumes and the size of every known cache
-DISK_TMO=10 toolbox disk --list   # give each cache 10 s to be measured (default 60; 0 = no limit)
+DISK_TMO=60 toolbox disk --list   # give each cache 60 s to be measured (default 20; 0 = no limit)
+toolbox disk --check        # for cron: full volumes, deleted files still open, cleanup rules
+toolbox disk clean app-logs --yes # run a cleanup rule (--dry-run only lists the files)
 toolbox disk --help         # usage and key map
 ```
 
 In `--list`, a cache that takes longer than `DISK_TMO` seconds to measure
-shows `timeout` instead of a size. It also runs on its own: `tools/disk/run.sh` (`--list` works even from a copy
-of the folder alone). Six sheets: **volumes** (size, used, free, a usage
-meter, filesystem type, mount options and, on Linux, inode use), **explore**
+shows `not measured` instead of a size. It also runs on its own: `tools/disk/run.sh` (`--list` works even from a copy
+of the folder alone). Seven sheets: **volumes** (size, used, free, a usage
+meter, filesystem type, mount options, inode use, your quota where quotas are on, and "full in N days"
+while the `metrics` recorder runs), **explore**
 (the folder you are in, biggest first; folders are measured in the
 background a few at a time and fill in as they finish, and a folder you
-already measured opens instantly), **caches** (the caches of npm, Yarn,
+already measured opens instantly; CHANGE says how much a folder grew since
+the tool first measured it), **caches** (the caches of npm, Yarn,
 pnpm, Bun, pip, uv, Poetry, Cargo, Go, Gradle, Maven, Composer, NuGet, Deno,
 Playwright, Hugging Face, VS Code, Chrome, Edge, Firefox, Homebrew, Xcode,
 Android, apt, dnf, apk, pacman, the systemd journal, Docker's build cache,
 the trash and old temp files, whichever exist here), **large** (the biggest
-files over a size you choose) and **dupes** (identical files: same size,
-then the same checksum; hard links are not counted as waste) and **files**, a
-file manager (below).
+files over a size you choose, or with `I` the folders with the most entries),
+**dupes** (identical files: same size, then the same checksum; hard links are
+not counted as waste), **held** (deleted files that a program still has open:
+their space is free only after a restart of that program) and **rules** (old
+files removed by rule, below).
 
 | Key                                 | Action                                                                                                                                                                                                                                                |
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -596,26 +813,28 @@ file manager (below).
 | <kbd>x</kbd> · <kbd>X</kbd>         | exclude a folder from listings and searches (saved in `excludes.conf`) · show excluded rows again                                                                                                                                                     |
 | <kbd>S</kbd> · <kbd>R</kbd>         | minimum size for LARGE / DUPES · measure or search again                                                                                                                                                                                              |
 | <kbd>O</kbd> · <kbd>v</kbd>         | open the folder in Explorer / Finder / your file manager · view a file (its start, with control characters shown) or a folder listing                                                                                                                 |
+| <kbd>f</kbd> | filter LARGE: size, older than N days (last change or last read), endings like `log,gz` |
+| <kbd>I</kbd> | the folders with the most files in them, for a volume that runs out of inodes; again on LARGE: back to the files |
+| <kbd>O</kbd> on other sheets | VOLUMES: open `storage`; HELD: open `services` or `proc` at the program that holds the file. <kbd>S</kbd> on HELD looks as root |
 | <kbd>p</kbd>                        | show system filesystems too (tmpfs, snaps, macOS system volumes)                                                                                                                                                                                      |
 | <kbd>B</kbd>                        | bookmark the folder you are in (`J` then lists bookmarks by number; saved in `bookmarks.conf`)                                                                                                                                                        |
 
-**FILES** lists a folder at once (one `ls`, nothing is measured): folders
-first, then files, sorted by name, size, date or type (`S`), hidden entries
-(dot names, and on Windows the hidden attribute) on `.`. Owners show by
-name; names with odd characters are listed, control characters drawn as
+**Files on EXPLORE.** `.` hides names that start with a dot; names with odd characters are listed, control characters drawn as
 `?`. `Space` marks entries (`a` all, `Esc` none); the actions below take
 the marks, or the selected entry when nothing is marked.
 
 | Key                                        | Action                                                                                                                                                                                                                                                                                  |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | <kbd>Enter</kbd> · <kbd>Backspace</kbd>    | open a folder, view a file, list an archive · up one folder                                                                                                                                                                                                                             |
-| <kbd>i</kbd> · <kbd>n</kbd> · <kbd>e</kbd> | new folder or empty file · rename · edit in `$VISUAL` / `$EDITOR` (`sudo -e` when the file is not yours)                                                                                                                                                                                |
+| <kbd>i</kbd> · <kbd>n</kbd> · <kbd>e</kbd> | new folder, empty file or link · rename · edit in `$VISUAL` / `$EDITOR` (`sudo -e` when the file is not yours)                                                                                                                                                                                |
 | <kbd>y</kbd> · <kbd>m</kbd> · <kbd>P</kbd> | copy · cut · paste here; a name that is already there asks: overwrite a file, merge a folder into the one there, keep both (`name (copy).ext`) or skip, a capital answer for all the rest; a folder is never pasted into itself. Copies and moves show their progress; Ctrl-C stops one |
 | <kbd>C</kbd>                               | duplicate next to the original (`name (copy).ext`, `name (copy 2).ext`, …)                                                                                                                                                                                                              |
 | <kbd>d</kbd>                               | delete: trash first, or permanently (a folder needs `yes` typed); each entry passes the same safety rules as EXPLORE                                                                                                                                                                    |
 | <kbd>z</kbd> · <kbd>Z</kbd>                | pack into a `.tar.gz`, `.tgz`, `.tar` or `.zip` · unpack an archive (or a `.gz`) into a new folder next to it                                                                                                                                                                           |
 | <kbd>A</kbd>                               | permissions (`chmod`: `644`, `u+x`, …; optionally inside folders too); not on Windows, where ACLs apply                                                                                                                                                                                 |
 | <kbd>O</kbd> · <kbd>Y</kbd>                | open with its app (a folder: the file manager) · copy the path to the clipboard                                                                                                                                                                                                         |
+| <kbd>W</kbd> | owner and group (`bob`, `bob:www`, `:www`; optionally inside folders too, after showing how many files that is); a link itself changes, never what it points to |
+| <kbd>H</kbd> · <kbd>D</kbd> | SHA-256 of a file to the clipboard · compare two folders (mark two, or select one and type the other): names, sizes, and the contents if you want |
 
 Every change runs on the plain terminal with the command shown, and uses
 `sudo` only when the folder is not writable.
@@ -624,11 +843,23 @@ LARGE and DUPES search the folder that is open on EXPLORE (the header says
 which). **Safety.** `d` never removes `/`, a drive or mount point, your home
 folder or anything above it, your main folders (Documents, Downloads, …),
 `~/.ssh`, system folders (`/usr`, `/etc`, `C:\Windows`, `Program Files`, …)
-or this toolbox — FILES' move, rename and delete follow the same rules. A cache is only emptied when it is at least two levels
+or this toolbox — move, rename and delete follow the same rules. A cache is only emptied when it is at least two levels
 inside your home folder (never `~/.cache` itself) or a system cache under
 `/var/cache`. Before a duplicate is removed it is compared byte by byte with
 the copy you keep. Add your own caches in `tools/disk/caches.local.conf`, one
 line each in the format documented above the table in `run.sh`.
+
+**Cleanup rules.** A rule is a folder, a pattern (`*.log`), an age in days and two limits.
+`i` makes one, `Enter` lists exactly which files would go and asks, `t` lets cron or the Task
+Scheduler run it, `v` shows what it removed.
+
+- A rule runs by itself only as you saw and confirmed it. After any edit you confirm it again.
+- More files or bytes than the limit: nothing is removed and `--check` warns.
+- Age counts from the last change, and from when the file arrived: a file unpacked today is new.
+- Links are not followed, other volumes, `.ssh`, `.gnupg` and `.git` are skipped, and a file that
+  changed since the list was made stays. The folders `d` refuses are refused here too, so `/var/log`
+  stays with logrotate.
+- Files are deleted for good, not moved to the trash. `tools/disk/state/removed.log` keeps the list.
 
 ## `cron`: scheduled jobs on every system
 
@@ -644,21 +875,26 @@ of the folder alone). Four sheets: **crontab** (your jobs, with the schedule
 in words, the next three runs and what each line is waiting for: paused,
 invalid, or a warning), **system** (`/etc/crontab`, `/etc/cron.d` and the
 `cron.hourly/daily/weekly/monthly` scripts), **timers** (systemd timers,
-system and user, including disabled ones; launchd agents on macOS) and
+system and user, including disabled ones; launchd agents on macOS; `at` and
+anacron jobs) and
 **windows** (Task Scheduler; your tasks, `p` adds the Windows system ones).
 On Windows it opens on the Task Scheduler sheet.
 
 | Key                             | Action                                                                                                                                                                                                                                                                                         |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | <kbd>Enter</kbd> · <kbd>e</kbd> | edit a job (schedule presets or any expression, the next runs shown before saving) · edit a system file, a timer unit or a task's command and start time                                                                                                                                       |
-| <kbd>i</kbd>                    | new job: every N minutes, hourly, daily, weekdays, weekly, monthly, at boot, or any cron expression; optional working folder and log file; a new `cron.d` file, systemd timer (OnCalendar checked by `systemd-analyze`) or Task Scheduler task (a program, or a bash command through Git Bash) |
+| <kbd>i</kbd>                    | new job: every N minutes, hourly, daily, weekdays, weekly, monthly, at boot, or any cron expression; optional working folder and log file; a new `cron.d` file, systemd timer (OnCalendar checked by `systemd-analyze`; catch up, random delay, on failure), one-time `at` job or Task Scheduler task (a program, or a bash command through Git Bash) |
 | <kbd>E</kbd>                    | edit the whole crontab in your editor; every line is checked before it is installed                                                                                                                                                                                                            |
 | <kbd>t</kbd>                    | pause / resume a job (a `#~ ` marker, so it comes back exactly as it was) · a run-parts script's execute bit · a timer on/off · a task enabled/disabled                                                                                                                                        |
 | <kbd>R</kbd>                    | run it now; crontab jobs can run with cron's own environment (`env -i`, the crontab's `PATH`/`SHELL`, `%` as stdin) to find "works in my shell, not in cron" problems                                                                                                                          |
 | <kbd>d</kbd> · <kbd>C</kbd>     | remove (with the comment above it, if you like) · duplicate a job, paused by default                                                                                                                                                                                                           |
 | <kbd>L</kbd> · <kbd>v</kbd>     | the job's log file, or cron's own log / the timer's journal: opened at its newest line, scroll back to the start, <kbd>f</kbd> follows live · view the line, the next 10 runs, its environment and checks                                                                                      |
 | <kbd>N</kbd>                    | next-run calculator: type any cron expression and see it in words with its next 10 runs                                                                                                                                                                                                        |
-| <kbd>H</kbd>                    | record a job's last run (exit code, duration, when), or stop: adds one fixed prefix to the line and takes it out again; the command does not change                                                                                                                                            |
+| <kbd>H</kbd> | record every run of a job and guard it: one run at a time, a time limit, output kept in a file with a size cap, a ping address called after each success; or take all of it off again |
+| <kbd>V</kbd> | add a setting line (`MAILTO`, `CRON_TZ`, `PATH`, `SHELL`, …); existing ones are rows: <kbd>e</kbd> edits, <kbd>d</kbd> removes |
+| <kbd>W</kbd> | busy hours: jobs per weekday and hour for the next 7 days, and the minutes several jobs share |
+| <kbd>m</kbd> | turn a crontab job into a systemd timer; the old line is paused once the timer is on and due at the same time |
+| <kbd>S</kbd> | show and change another user's crontab, root first (needs root or sudo) |
 | <kbd>U</kbd>                    | restore a crontab backup (shows the diff first)                                                                                                                                                                                                                                                |
 
 **Checks on every job:** an unescaped `%` (cron cuts the command there), a
@@ -673,13 +909,30 @@ switched off rather than deleted; Windows system tasks are never deleted
 here. Windows asks for the account password when a task is changed;
 "Interactive only" tasks are changed without one.
 
+**Recorded jobs** show their last run, result and duration in the list, and a
+strip of the last runs in the detail pane. A run that did not start when it was
+due is marked as missed, and `--check` reports it. `H` puts one short prefix in
+front of the command; what it needs lies in `~/.local/state/cli-toolbox-cron`,
+not in the toolbox folder. If that folder is ever missing, the command still
+runs, just without the record and the guards. Jobs whose command uses `exec` or
+`trap` itself cannot be recorded. With "keep output" on, cron has nothing left
+to mail.
+
+`CRON_TZ` works only with cronie (Fedora, RHEL, Arch); Debian's cron and busybox
+ignore it, and the tool says so.
+
 ## `firewall`: rules, exposure, presets and lockout protection
 
 ```sh
 toolbox firewall            # open the Firewall manager
 toolbox firewall --list     # plain tables: status, rules, exposure, presets
 toolbox firewall --help     # usage and key map
+toolbox firewall --export   # the live rules as a script of the firewall itself, on stdout
 toolbox firewall allow 443/tcp # an action from a script (guide.md "Actions from scripts")
+toolbox firewall allow 8080 any 30m              # open for 30 minutes, then shut again by itself
+toolbox firewall limit 22 10                     # 10 new connections a minute per address
+toolbox firewall set-load blocked list.txt       # replace the addresses in a set
+toolbox @web1 firewall preset web                # a preset on another machine, then: toolbox @web1 firewall keep
 ```
 
 It also runs on its own: `tools/firewall/run.sh` (`--list` works from a
@@ -691,7 +944,7 @@ Defender Firewall**; `X` switches when several are installed. Reading the
 rules needs root on Linux: the tool uses `sudo -n` when that works without
 a password, otherwise `S` asks for sudo once.
 
-Four sheets: **status** (on/off, default policies, logging, profiles or
+Six sheets: **status** (on/off, default policies, logging, profiles or
 zones, your SSH session, other backends, backups, a running undo timer),
 **rules** (normalized: action, direction, protocol, ports, source, comment;
 `p` adds outbound, disabled and non-input-chain rules), **exposure** (every
@@ -700,15 +953,18 @@ _exposed_ when a database-like service is reachable with no rule, _bypass_
 when Docker publishes a port past rules that block it, _idle_
 when a rule allows a port nothing listens on, _local_ for loopback) and
 **presets** (web, ssh, mail, dns, keep-databases-local, Docker Swarm,
-Kubernetes node, WireGuard, RDP-from-LAN, plus your own in `presets.conf`).
+Kubernetes node, WireGuard, RDP-from-LAN, plus your own in `presets.conf`),
+**sets** (named lists of addresses for rules) and **forwards** (ports that lead to
+another machine or port, masquerade, and the IP forwarding switch).
 
 | Key                                        | Action                                                                                                                                                                                                                                        |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd>                           | status: turn on/off, set a default policy, logging, a profile or zone target, save for boot, restore a backup · rules: view · exposure: allow (anywhere or from a source) or deny that port · presets: apply (only the missing rules)         |
-| <kbd>i</kbd>                               | add a rule: allow / deny / reject (ufw: limit), in / out, tcp / udp / any (any becomes a TCP and a UDP rule), a port, list or range, from anywhere or an address or network, a comment (Windows: the rule name) · presets sheet: a new preset |
-| <kbd>e</kbd> · <kbd>d</kbd> · <kbd>t</kbd> | edit a rule (Windows: in place; elsewhere delete + add, shown together) · delete a rule, a backup or your preset · turn a rule on/off (Windows; macOS: allow/block an app) or the firewall itself                                             |
+| <kbd>Enter</kbd>                           | status: turn on/off, set a default policy, logging, a profile or zone target, save for boot, restore a backup · rules: view · exposure: allow (anywhere or from a source) or deny that port · presets: apply (only the missing rules) · sets: view, add or remove an address, load a file, block them · forwards: IP forwarding on or off         |
+| <kbd>i</kbd>                               | add a rule: allow / deny / reject / limit (not on Windows), and for an allow how long it lasts, in / out, tcp / udp / any (any becomes a TCP and a UDP rule), a port, list or range, from anywhere or an address or network, a comment (Windows: the rule name) · presets, sets and forwards sheet: a new one |
+| <kbd>e</kbd> · <kbd>d</kbd> · <kbd>t</kbd> | edit a rule (Windows: in place; elsewhere delete + add, shown together) · delete a rule, a backup your preset, a set no rule uses or a forward · turn a rule on/off (Windows; macOS: allow/block an app) or the firewall itself                                             |
 | <kbd>B</kbd> · <kbd>U</kbd>                | back up every rule (backend-native: `/etc/ufw` or `/etc/firewalld` archive, `nft list ruleset`, `iptables-save`, `netsh advfirewall export`) · restore a backup, or undo the last change now                                                  |
 | <kbd>v</kbd> · <kbd>L</kbd>                | the backend's own listing (a rule's chain, a Windows rule in full, the process behind an exposed port) · the firewall log, opened at its newest line, scroll back to the start, <kbd>f</kbd> follows live                                     |
+| <kbd>v</kbd> on a backup · <kbd>E</kbd> | what differs between the backup and the rules now · write the rules as a script (an nft file, `iptables-restore`, `ufw` or `firewall-cmd` commands) |
 | <kbd>K</kbd> · <kbd>J</kbd> | move a rule up · down, where the order decides |
 | <kbd>X</kbd> · <kbd>S</kbd> · <kbd>p</kbd> | switch backend · rescan as root · every rule, not only inbound                                                                                                                                                                                |
 
@@ -745,11 +1001,41 @@ rules with a `counter`, and start again when the rules are loaded. <kbd>K</kbd> 
 move a rule up and down (ufw, nftables, iptables, `DOCKER-USER`), with the lockout protection and the
 undo timer. firewalld zones and Windows have no order: there a deny wins.
 
-## `proc`: processes, CPU and memory, trees, signals and priorities
+**Rules that end by themselves.** An allow can last 30 minutes, 2 hours, up to 30 days
+(ufw, nftables, iptables, firewalld). The time is part of the rule and the kernel or firewalld
+watches it, so the port shuts also when the toolbox is gone. It may shut earlier, never later: with ufw
+the rule stands in the kernel only, so a reload of ufw or a restart ends it, and with firewalld any
+change that reloads it does. "Save for boot" leaves such rules out. Windows and macOS have nothing like it, and
+there the tool says so and adds nothing.
+
+**Limits.** `limit` lets one address open so many new connections a minute and drops what is
+more; what is connected stays. firewalld can only count all addresses together, and the form says that.
+
+**Address sets and countries.** A set (nftables, iptables with `ipset`, firewalld) holds IPv4 or
+IPv6 addresses and networks. <kbd>i</kbd> fills one from a file or an `https://` address, one
+entry per line, and can block all of them at once: for a country, download its list of networks and load that
+file. Nothing is downloaded before you see the address and say yes. The list is refused when one line is not an address, when it has
+more than 100,000 entries (`FW_SET_MAX`) or 4 MB; a line that means everybody is left out, private networks
+are pointed out. A new list replaces the old one in one step. An entry can have its own time (not with firewalld).
+A rule uses a set as its source: `@office`. A set with your own address in it cannot be blocked, and the set
+that lets your session in cannot lose it without the port typed back. ufw and Windows have no sets.
+
+**Forwards.** <kbd>i</kbd> leads a port to another machine or port, hides the source if you want it to, and
+adds the rule that lets it pass when the forward policy refuses. IP forwarding is shown and only
+changed when you say so. What Docker made is shown and never touched. On Windows this is `netsh interface
+portproxy` (TCP only). ufw has no command for forwards, so there they are only shown.
+
+**Outgoing traffic.** Set the outgoing default to deny on the status sheet and the tool first asks what has to get
+out: DNS, time, DHCP, web, package mirrors, ping, and ports of your own. Answers to connections from outside always
+get out, so your SSH session stays. The undo timer runs as for every risky change.
+
+## `proc`: processes, CPU and memory, trees, signals, crashes and watch rules
 
 ```sh
 toolbox proc                # open the Process manager
 toolbox proc --list         # system summary, top processes by CPU, apps by memory
+toolbox proc --check        # watch rules, open files, memory kills, pressure
+toolbox proc --check rules  # the watch rules only
 toolbox proc --help         # usage and key map
 ```
 
@@ -761,14 +1047,26 @@ CPU % is measured between two scans, like `top`: per core, so a busy
 multi-threaded process can pass 100 %. The list refreshes itself every
 5 seconds (10 on Windows; `A` changes it).
 
-Four sheets: **top** (every process, sorted by CPU, memory, pid, name or CPU
+Seven sheets: **top** (every process, sorted by CPU, memory, pid, name or CPU
 time), **tree** (parents and children, foldable), **apps** (processes
-grouped by name: count, total CPU and memory) and **system** (CPU and memory
-with history, swap, load, uptime, process counts, the top consumers). The
+grouped by name: count, total CPU and memory), **system** (CPU and memory
+with history, swap, load, pressure, uptime, process counts, the top consumers),
+**groups** (Linux control groups: memory, limit, peak, CPU, kills), **crashes**
+(processes killed for lack of memory, and core dumps) and **rules**. The
 detail pane shows a CPU sparkline per process, memory, user, threads,
 priority, start time, CPU time, the parent chain, children, the systemd
 unit or container (Linux), the Windows services inside a `svchost`, the
-ports it listens on and the full command line.
+ports it listens on and the full command line. On Linux it adds open files
+against their limit, I/O, swap and the processors it may use; I/O and files of
+other users' processes need root. The kernel log often needs root too: the
+crashes sheet then says so, and Enter on that row reads it with `sudo`.
+
+**Watch rules.** A rule says that a process must run, or must stay under an
+amount of CPU or memory, if you like only after some minutes. A name that starts
+with `~` is looked for in the whole command line. The rules are in
+`tools/proc/watch.conf`, which stays out of git. `t` checks them on a schedule and
+reports to a channel of `toolbox notify`. `--check` exits 0, 1, 2 or 3 for ok,
+warning, critical or unknown.
 
 | Key                                        | Action                                                                                                                                          |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -781,6 +1079,11 @@ ports it listens on and the full command line.
 | <kbd>f</kbd>                               | follow: show only the selection and its descendants (again: all)                                                                                |
 | <kbd>Space</kbd> · <kbd>a</kbd>            | mark / mark all for one bulk kill, signal, pause or nice (top, apps) · fold / unfold all (tree)                                                 |
 | <kbd>S</kbd> · <kbd>m</kbd> · <kbd>p</kbd> | sort · only my processes · show kernel threads (Windows: the idle process)                                                                      |
+| <kbd>C</kbd> · <kbd>I</kbd> | the processors it may run on (Linux `taskset`, Windows) · I/O priority (Linux `ionice`); both until it ends |
+| <kbd>H</kbd> · <kbd>D</kbd> | its threads · trace for some seconds (Linux): `strace` counts system calls, `gdb` shows where each thread stands |
+| <kbd>i</kbd> · <kbd>e</kbd> · <kbd>d</kbd> · <kbd>E</kbd> | rules: new · edit · delete · open the file |
+| <kbd>t</kbd> (rules) | check the rules on a schedule, or stop that |
+| <kbd>d</kbd> · <kbd>c</kbd> | crashes: delete the selected or marked dumps · delete dumps older than some days |
 | <kbd>w</kbd> | what was running at a time, from the `metrics` recorder |
 | <kbd>v</kbd> · <kbd>A</kbd>                | everything about the process (`/proc` status, cwd, open files, limits, cgroup; `lsof -p`; `tasklist /V`) · auto-refresh off / 2 / 5 / 10 s      |
 
@@ -791,11 +1094,24 @@ dockerd, svchost, lsass, explorer, …) need their pid typed back — or, for
 several at once, their count. Other users' processes go through `sudo`, and
 the exact command is printed first.
 
+A zombie has ended already: <kbd>K</kbd> names its parent and offers to remind
+it (CHLD) or to end it. A trace slows the process down and is never attached to
+system processes or your session; it shows no arguments and saves nothing. A
+core dump holds the memory of the program, passwords included: the tool never
+opens one and says when other users can read it.
+
 ## `net`: interfaces, DNS, checks and trace route
 
 ```sh
 toolbox net                 # open the Network Toolkit
 toolbox net --list          # plain tables: interfaces, routes, DNS servers, watched checks
+toolbox net --check         # run the watched checks: exit 0 ok, 1 warning, 2 critical, 3 unknown
+toolbox net --check --notify ops      # and tell a channel, once, when one goes down or comes back
+toolbox net schedule 5 ops  # do that every 5 minutes, also while the tool is closed (unschedule ends it)
+toolbox net mute "api health" 2h      # planned work: no alarm until then (or 18:30, 2027-01-31; "all"; unmute)
+toolbox net wake nas        # wake-on-LAN for a saved device, or a MAC address
+toolbox net keep            # keep a changed interface setting, also from a new connection
+toolbox net capture eth0 /tmp/web.pcap 30 "port 443"   # record packets for 30 s at most
 toolbox net --help          # usage and key map
 ```
 
@@ -804,56 +1120,123 @@ It also runs on its own: `tools/net/run.sh`. It reads the interfaces with
 when it is installed, otherwise with `nslookup` (Windows, macOS and busybox
 all have one). **Nothing leaves this machine until you ask**: lookups,
 checks and traces run when you press a key, and the header says `offline`
-until you switch on auto-checks (`A`) or the public-IP lookup (`P`).
+until you switch on auto-checks (`A`), a background check (`S`) or the
+public-IP lookup (`P`).
 
-Five sheets: **interfaces** (addresses, gateway, DNS, MAC, MTU, DHCP lease,
-traffic, Wi-Fi network and signal), **dns** (a lookup console: A, AAAA,
+Six sheets: **interfaces** (addresses, gateway, DNS, MAC, MTU, DHCP lease,
+traffic, Wi-Fi network and signal; bridges, bonds, VLANs and tunnels as a tree
+with the state of each member, and `t` for the rates per second), **dns** (a lookup console: A, AAAA,
 CNAME, MX, TXT, NS, SOA, CAA, SRV, PTR from the system resolver or a server
 you name, with the answer compared across 1.1.1.1, 8.8.8.8 and 9.9.9.9 and
 a warning when the hosts file or a cache answers differently), **checks**
 (watched targets with status, latency history and a sparkline), **path**
 (trace route, hop by hop as the routers answer, then 5 pings per hop to see
-where packets are lost) and **info** (hostname, default route, resolvers,
-public IP, Wi-Fi, routes, neighbours, proxy, DNS cache).
+where packets are lost), **info** (hostname, default route, resolvers,
+public IP, Wi-Fi, routes, neighbours, proxy, DNS cache, background checks) and
+**lan** (devices this machine talked to lately, with the maker of their network
+card when a list of makers is installed, and the devices you saved to wake up).
 
-| Key                                        | Action                                                                                                                 |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd> · <kbd>o</kbd>            | main action, shown in the footer: raw interface view · ask again · check now · probe every hop · the info row's action |
-| <kbd>i</kbd>                               | new DNS lookup (DNS) · add a check (CHECKS) · new trace (PATH)                                                         |
-| <kbd>e</kbd> · <kbd>E</kbd>                | edit a check (a form; Enter keeps a value, `-` clears it) · open `watch.conf` in your editor                           |
-| <kbd>d</kbd> · <kbd>c</kbd>                | remove a lookup, a check (asks) or the trace · clear the lookups / a check's history                                   |
-| <kbd>t</kbd>                               | pause / resume a check · stop a running trace                                                                          |
-| <kbd>R</kbd>                               | run every check (CHECKS) · ping every hop 5 times (PATH)                                                               |
-| <kbd>m</kbd>                               | compare a lookup across the system resolver and 1.1.1.1, 8.8.8.8, 9.9.9.9                                              |
-| <kbd>A</kbd>                               | auto-checks off / every 30 / 60 / 300 s (a toast names a target that goes down or comes back)                          |
-| <kbd>p</kbd> · <kbd>T</kbd> · <kbd>w</kbd> | ping · trace route · whois the selection (gateway, name, target or hop)                                                |
-| <kbd>W</kbd> · <kbd>y</kbd>                | watch the selection (a gateway, a lookup, a hop) · copy it to the clipboard                                            |
-| <kbd>v</kbd>                               | raw output: the interface, the lookup, a verbose `curl -v`, the route or neighbour table                               |
-| <kbd>F</kbd> · <kbd>P</kbd>                | flush the DNS cache (asks; needs root or an elevated shell) · look up the public IP (asks first, or "always")          |
-| <kbd>1</kbd>–<kbd>5</kbd>                  | jump to a sheet                                                                                                        |
+| Key                                        | Action                                                                                                                                         |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> · <kbd>o</kbd>            | main action, shown in the footer: raw interface view · ask again · check now · probe every hop · save or wake a device · the info row's action |
+| <kbd>i</kbd>                               | new DNS lookup (DNS) · add a check (CHECKS) · new trace (PATH) · save a device (LAN)                                                           |
+| <kbd>e</kbd> · <kbd>E</kbd>                | edit a check or a saved device · open `watch.conf` in your editor                                                                              |
+| <kbd>d</kbd> · <kbd>c</kbd>                | remove a lookup, a check, a saved device (asks) or the trace · clear the lookups / a check's history                                           |
+| <kbd>t</kbd>                               | live rates on / off (INTERFACES) · pause / resume a check · stop a running trace                                                               |
+| <kbd>R</kbd>                               | run every check (CHECKS) · ping every hop 5 times (PATH)                                                                                       |
+| <kbd>m</kbd>                               | compare a lookup across the system resolver and 1.1.1.1, 8.8.8.8, 9.9.9.9 (DNS) · mute a check, or all, until a time; again ends it (CHECKS)   |
+| <kbd>e</kbd> (INTERFACES)                 | address or DHCP, gateway, DNS servers and MTU of the interface (Linux). It takes itself back unless you keep it                                |
+| <kbd>A</kbd> · <kbd>S</kbd>                | auto-checks while the tool is open: off / every 30 / 60 / 300 s · checks in the background every 1 to 60 minutes, telling a notify channel     |
+| <kbd>p</kbd> · <kbd>T</kbd> · <kbd>w</kbd> | ping · trace route · whois the selection (gateway, name, target, hop or device)                                                                |
+| <kbd>M</kbd>                               | path MTU: the largest packet that reaches a host unsplit, and whether bigger ones vanish without a word                                        |
+| <kbd>B</kbd>                               | throughput: an iperf3 test against a server, an iperf3 server here for a set time, or the speed of a download                                  |
+| <kbd>x</kbd>                               | which TCP ports of one of your own hosts accept a connection (a list or ranges, 1024 at most)                                                  |
+| <kbd>C</kbd>                               | capture packets with tcpdump: interface, filter, limits on time, packets and size                                                              |
+| <kbd>O</kbd>                               | open metrics for the traffic of days and weeks (INTERFACES) · open dns for SPF, DKIM, DMARC and DNSSEC (DNS)                                   |
+| <kbd>W</kbd> · <kbd>y</kbd>                | watch the selection (a gateway, a lookup, a hop, a device) · copy it to the clipboard                                                          |
+| <kbd>v</kbd>                               | raw output: the interface, the lookup, a verbose `curl -v`, the route or neighbour table                                                       |
+| <kbd>F</kbd> · <kbd>P</kbd>                | flush the DNS cache (asks; needs root or an elevated shell) · look up the public IP (asks first, or "always")                                  |
+| <kbd>1</kbd>–<kbd>6</kbd>                  | jump to a sheet                                                                                                                                |
+
+**Changing an interface** (`e`, Linux) works through the program that runs it:
+netplan (with systemd-networkd), systemd-networkd or NetworkManager. The form
+starts with the present settings; before the question you see what changes, as a
+diff of the file or as `nmcli` commands, and the tool has asked the link whether
+a new address is free.
+
+- The change is only tried at first. It undoes itself after 120 seconds
+  (`NET_ROLLBACK`, 10 to 900) unless you answer "keep", also when the connection
+  drops or the tool ends. The file in `/etc` is written only when you keep it, so
+  a restart before that brings the old settings back too.
+- The interface your SSH session uses needs its address typed. After a change of
+  that address the session stands still: connect to the new address and run
+  `toolbox net keep` there.
+- When a file is replaced, the old one is kept in `tools/net/state/backups`.
+- It changes nothing and says why when more than one program claims the
+  interface, when cloud-init writes the file (it shows how to take it over), when
+  addresses or routes were added by hand, or when the file holds something it does
+  not understand.
+- Only IPv4 addresses, DNS servers and the MTU; IPv6 addresses stay as they are.
+  Not for Wi-Fi, bonds and VLANs, netplan with NetworkManager, or ifupdown
+  (`/etc/network/interfaces`): that one cannot try a change without taking the
+  interface down.
+- macOS and Windows are read-only here: they store a setting at once, so a
+  restart would keep a bad one.
 
 **Checks** live in `watch.conf` next to the tool, one per line:
 `kind|target|label|options`, kind `ping`, `tcp` (`host:port`), `http`
 (`http(s)://…`) or `dns` (a name). Options are `key=value` pairs separated
-by `;`: `timeout`, `slow` (ms before it counts as slow), `paused=1`; HTTP
+by `;`: `timeout`, `slow` (ms before it counts as slow), `paused=1`, `mute=YYYY-MM-DD HH:MM`; HTTP
 `expect=200,3xx`, `contains=TEXT`, `method`, `header=Name: value`,
 `follow=0`, `insecure=1`, `cert=DAYS` (warn when the certificate expires
 sooner); DNS `type`, `server`, `expect=ANSWER`; ping `count`; TCP
 `expect=closed`. An HTTP check records status, final URL and the redirect
 chain, DNS/connect/TLS/first-byte/total times, size, server address and
-days until the certificate expires. Results and the last 30 samples per
+days until the certificate expires. Results and the last 100 samples per
 check are kept in `state.conf`, options (auto interval, public IP,
 resolvers to compare) in `net.conf`; all three files are git-ignored.
+
+**Passwords and tokens in an address** (`https://user:pass@host/`, `?token=…`)
+stay in `watch.conf`, which only you can read, and in the edit form. Everywhere
+else `net` shows `https://***@host/?token=***`: the sheets, `--list`, `--json`,
+`--check`, `curl -v` output, `state.conf` and messages to a channel. All query
+values are hidden, because nobody can tell which one is a secret, and so is the
+value of `header=`. `curl` gets the address and the header on its input, not on
+its command line, and does not read your `~/.curlrc`. `net --check` and `net mute`
+take a check by its label, its real address or the address as it is shown; give
+two checks that differ only in a hidden value a label. `y` copies the real address.
+
+A check's history (100 runs, `hist=` in `net.conf`, up to 1000) also gives the
+response times that 50, 95 and 99 percent of the runs stayed under. `--check`
+records its results too, so the history grows while the tool is closed. A muted
+check still runs, but it counts as fine and nobody is told; what is still down
+when the mute ends is told then. Every channel hears about a change once. The
+channel's own `quiet=` still applies: a check that goes down again within those
+minutes (15 by default) is told when they are over. Channels are set up with
+`toolbox notify add`.
+
+`net --check NAME` of a paused check answers that it is paused (unknown, exit 3),
+not ok. A plain `net --check` leaves paused checks out.
+
+**Capture files** hold whatever was sent, passwords of unencrypted traffic
+included. They are readable by you only; delete them when you are done. Capturing
+needs root or `sudo`, and is not offered where `tcpdump` is missing (Windows).
+The iperf3 server listens on all addresses without a password and ends by
+itself. Scan only hosts that are your own.
 
 ## `env`: runtimes, version managers, PATH and variables
 
 ```sh
 toolbox env                 # open the Dev Environment manager
 toolbox env --list          # plain tables: runtimes, versions, PATH, variables, doctor
+toolbox env --check         # exit 1 when a runtime is out of support, PATH is broken, …
+toolbox env save work       # keep this machine's runtimes and packages as a profile
+toolbox env compare work    # what differs from it (or from a machine: compare @web1)
+toolbox env update npm typescript   # or remove; npm, pipx, cargo, go, gem
 toolbox env --help          # usage and key map
 ```
 
-It also runs on its own: `tools/env/run.sh`. Five sheets: **runtimes** (every
+It also runs on its own: `tools/env/run.sh`. Six sheets: **runtimes** (every
 copy of node, python, go, java, ruby, rust, php, .NET, deno, bun, git, docker,
 kubectl, terraform and the cloud CLIs on PATH, with its version, which copy
 wins and who put it there: a version manager, brew, winget, the system),
@@ -862,20 +1245,29 @@ use, the project's pin files), **path** (every PATH entry in order: missing
 folders, duplicates, programs hidden by an earlier entry, and the profile
 line or registry key it comes from), **vars** (variables from your shell
 profiles, the Windows user registry and the usual `*_HOME` ones, secrets
-masked) and **doctor** (everything that looks wrong, most with a one-key
-fix).
+masked), **doctor** (everything that looks wrong, most with a one-key
+fix) and **packages** (what npm, pipx, cargo, go and gem installed globally).
+
+Runtimes show when their support ends, amber once it has. The dates come with
+the toolbox; when they are over a year old, the tool says so. Java's are those
+of Eclipse Temurin.
 
 | Key                             | Action                                                                                                                                                                                       |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | <kbd>Enter</kbd> · <kbd>o</kbd> | main action, shown in the footer: a runtime's versions · use a version as the default · list a PATH folder · edit a variable · go to the issue                                               |
 | <kbd>i</kbd>                    | install a version through its manager (`nvm install --lts`, `pyenv install 3.13`, …), or the runtime itself through winget / brew / apt-get / dnf / apk · add a PATH folder · add a variable |
-| <kbd>d</kbd>                    | uninstall a version (asks first) · remove a PATH entry · remove a variable                                                                                                                   |
+| <kbd>d</kbd>                    | uninstall a version or a global package (asks first) · remove a PATH entry · remove a variable                                                                                                                   |
 | <kbd>p</kbd>                    | pin a version for a project folder (`.nvmrc`, `.python-version`, `.ruby-version`, `.go-version`, `.java-version` / `.sdkmanrc`, `rust-toolchain.toml`, or the line in `.tool-versions`)      |
 | <kbd>K</kbd> · <kbd>J</kbd>     | move a PATH entry up / down (anything else can be put first)                                                                                                                                 |
 | <kbd>x</kbd>                    | fix: dedupe PATH · the selected doctor issue (set up a manager, install a pinned version, …)                                                                                                 |
 | <kbd>e</kbd> · <kbd>E</kbd>     | edit a variable, or the profile line a PATH entry comes from · edit the profile                                                                                                              |
 | <kbd>v</kbd>                    | every copy with its full version output · versions a manager can install · a folder's programs · a masked value                                                                              |
-| <kbd>1</kbd>–<kbd>5</kbd>       | jump to a sheet                                                                                                                                                                              |
+| <kbd>1</kbd>–<kbd>6</kbd>       | jump to a sheet                                                                                                                                                                              |
+| <kbd>S</kbd>                    | switch PATH and variables between yours and those of every user (`/etc/environment`, `/etc/profile.d`, the Windows system registry) |
+| <kbd>P</kbd>                    | set or remove the proxy (`http_proxy`, `https_proxy`, `no_proxy`) for you or the whole system |
+| <kbd>R</kbd>                    | ask the package registries which global packages have a newer version (on the packages sheet) |
+| <kbd>m</kbd>                    | save this machine as a profile, or compare it with a profile or another machine |
+| <kbd>U</kbd>                    | put a backup back: the profile, a system file or a registry value |
 
 **Your profile is safe.** Everything the tool writes goes into one marked
 block (`# >>> cli-toolbox env >>>` … `# <<< cli-toolbox env <<<`) in
@@ -884,7 +1276,20 @@ backed up to `tools/env/backups/` (newest 10 kept). Removing the last thing
 in it removes the block and leaves the file as it was. Your own lines are
 never rewritten; removing one comments it out after showing the diff. On
 Windows, PATH entries and variables can also go to the user registry (every
-program sees them), written with `reg` and announced to running programs.
+program sees them), written to the registry and announced to running programs.
+
+Changes for the whole system need root, or Git Bash run as administrator on
+Windows. On Linux the tool starts a login shell after each one and takes the
+change back when that fails. Keep a second terminal open anyway. On macOS the
+system's PATH is shown, not changed.
+
+A proxy password is stored in readable form, because every program you start
+has to read it. The tool hides it on screen, makes your profile readable by
+you only, and refuses to store it for the whole system. On Windows the old
+value of a secret is not backed up.
+
+Profiles hold names and versions, never a variable. Comparing with another
+machine copies the toolbox there, as `toolbox @HOST` does, and only reads.
 
 ## `git`: every repository under your folders
 
@@ -901,19 +1306,37 @@ not for `/` or a drive root; `GIT_TOOL_HERE=0` turns it off), so `cd
 with `i` (or edit `tools/git/roots.conf`: one `path|depth` per line,
 depth = folder levels searched, default 3; `~` is your home). Every
 repository below those folders shows up — worktrees and nested repos too;
-`node_modules`, `vendor`, virtualenvs and caches are skipped.
+`node_modules`, `vendor`, virtualenvs and caches are skipped. Bare
+repositories (a server's `name.git` folders) are listed as `bare`; what needs a
+working tree is refused there.
 
-Seven sheets: **repos** (state, ahead/behind, branch, last commit, remote,
+Eight sheets: **repos** (state, ahead/behind, branch, last commit, remote,
 default branch, stashes, when it was last fetched, and what needs
 attention), then **changes**, **branches**, **stashes** and **tags** of the
 repository selected on the first sheet, plus **history** (recent commits) and
 **remotes** (masked URLs and tracking-branch counts; add, rename, edit,
 delete, fetch and push there). Worktrees and submodules of the selected
-repository list in its detail pane (`W`/`m` act there).
+repository list in its detail pane (`W`/`m` act there), with the commits per week
+of the last 24 weeks once one of the sheets 02-05 was open.
+
+The eighth, **report**, looks at the selected repository as a whole:
+
+- **size** (press `Enter` on it): how big `.git` is, loose objects, Git LFS, and the
+  ten files that take the most room over all their versions, deleted ones
+  included. `Enter` on a file lists its commits. A `.git` above 500 MB is marked
+  (`GIT_TOOL_BIG_MB`); reading stops after 120 seconds (`GIT_TOOL_TIMEOUT`), `Esc` cancels.
+- **pull request** (press `Enter` on it): the pull or merge request of the current
+  branch, its review and checks, and the last runs, through `gh` or `glab` and the login they
+  have. It only reads, and only when you ask. A server neither of them is logged in to is not asked.
+- **signing**: whether commits and tags are signed, with which key, and how many of the last
+  200 commits of the default branch have no signature (it does not verify them).
+- **server side**: bare or not, which hooks are installed and whether git runs them, the
+  key files in `core.sshCommand`, and passwords saved in remote addresses (masked).
+- **safe.directory**: the folders git trusts whoever owns them; `*` is marked.
 
 | Key                                                                      | Action                                                                                                                                                                                                                                            |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd> · <kbd>o</kbd>                                          | repos: a shell in the repository · changes: diff · branches: log · stashes: show · tags: show · history: show commit · remotes: view (masked)                                                                                                     |
+| <kbd>Enter</kbd> · <kbd>o</kbd>                                          | repos: a shell in the repository · changes: diff · branches: log · stashes: show · tags: show · history: show commit · remotes: view (masked) · report: measure / ask / show                                                                                                     |
 | <kbd>F</kbd> · <kbd>P</kbd>                                              | fetch (`--all --prune`) · pull, fast-forward only; with marks (<kbd>Space</kbd>, <kbd>a</kbd>) on every marked repository. A pull is refused on uncommitted changes, conflicts, a rebase/merge in progress, a detached HEAD or a missing upstream |
 | <kbd>t</kbd>                                                             | changes: stage / unstage (a conflict: mark resolved) · stashes: apply or pop                                                                                                                                                                      |
 | <kbd>d</kbd>                                                             | changes: discard (untracked folders need their name typed) · branches: delete (unmerged ones need the name typed) · stashes: drop · tags: delete local tag (name typed; a pushed copy survives) · remotes: delete (name typed)                    |
@@ -931,7 +1354,7 @@ repository list in its detail pane (`W`/`m` act there).
 | <kbd>i</kbd> · <kbd>E</kbd> · <kbd>S</kbd>                               | add a folder, clone a URL (depth / branch / single-branch / submodules options), or init a new repository · edit `roots.conf` · sort (attention / name / last commit)                                                                             |
 
 The scan never takes a lock (`GIT_OPTIONAL_LOCKS=0`) and never touches the
-network: ahead/behind is as fresh as your last fetch, and the detail pane
+network (only the pull request row of the report does, when you ask): ahead/behind is as fresh as your last fetch, and the detail pane
 says when that was. Fetches, pulls and tag pushes run without prompts in the
 background (`GIT_TERMINAL_PROMPT=0`, ssh in batch mode); a repository that
 needs a password reports it — press `Enter` for a shell there. Remote URLs
@@ -947,6 +1370,11 @@ toolbox backup --list               # plain tables: jobs and snapshots
 toolbox backup --run home-docs -v   # run one job now (what the scheduler calls)
 toolbox backup --verify home-docs   # check the newest snapshot of a job
 toolbox backup --drill home-docs    # restore the newest snapshot into a scratch copy, check it, remove it
+toolbox backup --copy home-docs     # copy the newest snapshot to the job's second place now
+toolbox backup --fetch home-docs    # list the copies there; with a name: bring that one back
+toolbox backup --ping home-docs     # set the secret address that is called after a good run
+toolbox backup --report             # 3-2-1: copies, places and off-site copies per source
+toolbox backup --pitr shop-db       # could this database go back to any moment? (only looks)
 toolbox backup --trust              # let scripts of imported jobs run (T in the screen)
 toolbox backup --jobs FILE --state DIR --list   # another jobs file / state folder (or BACKUP_JOBS, BACKUP_STATE)
 toolbox backup --help               # usage and key map
@@ -971,6 +1399,8 @@ Snapshots are plain, standard files, usable without this tool:
 | mysql / mariadb | `mysqldump --single-transaction --routines --triggers` → `.sql.gz`                                                                                                                               |
 | sqlite          | `sqlite3 .backup` (safe while the database is in use) → `.sqlite.gz`                                                                                                                             |
 | redis           | `redis-cli --rdb` → `.rdb.gz`                                                                                                                                                                    |
+| volume          | a Docker volume, read by a helper container without a network → `.tar.gz`                                                                                                                        |
+| config          | a folder like `/etc` with the package list, crontabs and toolbox settings → `.tar.gz`, closed to others; run it as root, and encrypt it                                                          |
 
 Each snapshot gets a `.manifest` next to it (source, time, checksum, file
 list). Database sources are `dbname`, `[user@]host[:port]/dbname`, or
@@ -989,7 +1419,9 @@ environment). Passwords are never stored: use `~/.pgpass`, `~/.my.cnf`,
 | <kbd>V</kbd>                               | verify: checksum against the manifest, then `gzip -t` + a full `tar` read, `pg_restore -l`, the dump's "completed" line, sqlite `integrity_check`, the RDB header, or every file of an rsync snapshot                                                                  |
 | <kbd>D</kbd>                               | restore drill: restores the newest snapshot into a scratch copy, checks it and removes it (below)                                                                                                                                                                      |
 | <kbd>U</kbd>                               | restore: verifies first; a whole snapshot or only files matching a pattern, into a new folder (default) — writing over the original source needs its path typed; databases restore into a new database (default `<db>_restore`), the live one, or any other that exists, only with its name typed |
-| <kbd>c</kbd>                               | apply retention now (lists what goes first)                                                                                                                                                                                                                            |
+| <kbd>F</kbd>                               | copies at the job's second place: list them, copy the newest one now, bring one back |
+| <kbd>W</kbd> · <kbd>H</kbd> · <kbd>P</kbd> | 3-2-1 report · point-in-time check of a Postgres or MySQL job · the address called after a good run |
+| <kbd>c</kbd>                               | apply retention now (shows first what stays and what goes)                                                                                                                                                                                                                            |
 | <kbd>d</kbd>                               | delete a job (its scheduler entry too; its snapshots only if you type the job id) · delete one snapshot                                                                                                                                                                |
 | <kbd>v</kbd> · <kbd>L</kbd>                | the job's line and recent log · a snapshot's manifest · the whole log · this job's log                                                                                                                                                                                 |
 
@@ -1027,11 +1459,39 @@ destination is full at this growth.
 is refused instead of filling the disk underneath. `mount=/mnt/disk` in the options asks for it
 from the first run on; `mount=no` switches the check off.
 
+**More options of a job.** "off-site, encryption, limits" in the job form sets them. In `jobs.conf` they follow
+the options field, one per field. A job with one that is unknown or not usable does not run:
+
+```text
+docs | folder | /home/me/docs | /mnt/backup | @daily | 7 | *.tmp | level=6 | encrypt=age:/home/me/backup.pub | copy=rsync:me@nas:/backups | keep_weekly=4
+```
+
+| Option | Meaning |
+| --- | --- |
+| `encrypt=` | `age:FILE`, `age:age1…`, `gpg:FINGERPRINT`, `gpg:FILE` (public keys) or `pass:FILE` (a passphrase, mode 600) |
+| `identity=FILE` | the age private key (mode 600), only needed to check and restore on this machine |
+| `copy=` | `rsync:[user@]host:/folder` or `rclone:remote:folder`; with `copy_keep=N` and `bwlimit=KB` |
+| `keep_daily=N` `keep_weekly=N` `keep_monthly=N` `keep_yearly=N` | kept beside the newest `keep`; only snapshots that passed a check count |
+| `engine=restic` or `borg`, `password=FILE` | a folder job in a repository at the destination; it encrypts by itself |
+| `notify=CHANNEL`, `notify_when=problem` or `always`, `ping=yes` | tell somebody (`toolbox notify`), and call a secret address after a good run |
+| `timeout=MINUTES`, `window=HH:MM-HH:MM`, `outside=skip` or `wait` | longest run time; only run at these times |
+| `nice=0-19`, `ionice=idle` or `low` | lower priority; `ionice` exists on Linux only, Git Bash has neither. The log says what was not done |
+
+- **Keep the private key (or passphrase file) in a second place.** Without it an encrypted backup is lost, and
+  nobody can help. Without a private key on this machine a check compares the checksum only.
+- SQLite and Redis need an unencrypted copy for a moment. It lies in the tool's state folder, closed to others,
+  and a crash can leave it there until the next run.
+- A copy gets its name only after it was compared at the other place. Only copies this machine made for this job
+  are ever removed there. The ssh login or rclone remote has to work without a question.
+- restic and borg repositories are local folders here. Remote ones are not supported.
+- A volume is copied while its containers run. Stop them first when that matters.
+
 ## `db`: Postgres, MySQL/MariaDB, Redis, SQLite and search engines
 
 ```sh
 toolbox db                  # open the Database Manager
 toolbox db --list           # plain table of every server it can see (read-only)
+toolbox db --check          # problems with exit code 0-3; also query:NAME
 toolbox db --help           # usage and key map
 toolbox db dump shop        # an action from a script (guide.md "Actions from scripts")
 ```
@@ -1080,24 +1540,37 @@ cancels a running query; `DB_QTMO` sets a time limit. Queries go to
 looks like it holds a password or key (`PASSWORD`, `IDENTIFIED BY`,
 `AUTH`, `ACL SETUSER` …) is never written there.
 
+**Plans.** <kbd>X</kbd> shows how the server would run the selected query, or one you type; the
+query does not run for that. If it certainly only reads, you can have it measured: it then runs for real, in
+a read-only transaction that is rolled back, for at most 30 s (`DB_XTMO`). SQLite only plans.
+
+**Queries as checks.** <kbd>A</kbd> on a saved query turns it into a check: warn when it gives at least, or fewer
+than, so many rows, or when the one number it returns crosses a limit. `toolbox db --check` then judges it
+(`query:NAME` alone). Give it times (`*/15 * * * *`) and a channel of `toolbox notify`, and it runs and alerts by itself.
+Only a single reading statement is taken, and the server enforces that. The checks are in `tools/db/checks.conf`
+(git-ignored); after a change from outside none of them runs until <kbd>A</kbd> has shown them to you. A
+scheduled run has no password typed with <kbd>A</kbd>: use `~/.pgpass` or `~/.my.cnf`.
+
 | Key                         | Action                                                                                                                                                                                                                                                                                                                                                                                            |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd>            | servers → databases (or one schema) → tables → **rows**: all of a table's data: scroll on and the next page is read (`DB_ROWS`, default 100), <kbd>g</kbd> / <kbd>G</kbd> first / last, <kbd>w</kbd> a `WHERE` condition, <kbd>o</kbd> an `ORDER BY`, <kbd>x</kbd> one field per line, <kbd>c</kbd> a count; an object's definition; a key's value, a query, a user's grants                      |
+| <kbd>Enter</kbd>            | servers → databases (or one schema) → tables → **rows**: all of a table's data: scroll on and the next page is read (`DB_ROWS`, default 100), <kbd>g</kbd> / <kbd>G</kbd> first / last, <kbd>w</kbd> a `WHERE` condition, <kbd>o</kbd> an `ORDER BY`, <kbd>x</kbd> one field per line, <kbd>c</kbd> a count, <kbd>E</kbd> change one value; an object's definition; a key's value, a query, a user's grants                      |
 | <kbd>S</kbd>                | schema filter on tables and objects (Postgres): the next schema, then all again — or press <kbd>Enter</kbd> on a schema row under its database                                                                                                                                                                                                                                                    |
 | <kbd>f</kbd>                | objects: show one kind — indexes, functions, procedures, aggregates, triggers, sequences, events — then all again · sessions: **locks** (who blocks whom), open **transactions**, **replication**, **slowest queries**, then the sessions again                                                                                                                                                   |
-| <kbd>a</kbd>                | objects (Postgres, MySQL, MariaDB): **index advice**, and back                                                                                                                                                                                                                                                                                                                                    |
+| <kbd>a</kbd>                | databases: **settings and extensions** (Postgres), **memory and settings** (Redis; <kbd>E</kbd> changes one) · tables: **growth** · objects (Postgres, MySQL, MariaDB): **index advice**, **reclaimable space**, and back                                                                                                                                                                                                                                                                                                                                    |
 | <kbd>v</kbd>                | server settings · database or schema info · table **structure** (columns, indexes, constraints, foreign keys, then the DDL) · an object's definition (`CREATE INDEX`, the function or procedure source, the trigger and its function, sequence settings) · key value · full query · grants                                                                                                        |
 | <kbd>c</kbd>                | exact row count of the selected table, in the background (the list shows the catalog's estimate)                                                                                                                                                                                                                                                                                                  |
 | <kbd>i</kbd>                | new connection · create a database or, for Postgres, a schema in the current one · new user (password asked twice, hidden; optional grant)                                                                                                                                                                                                                                                        |
 | <kbd>d</kbd>                | remove a saved connection · drop a database / schema / table / index / function / procedure / trigger / sequence / event / user — you type the name; system databases, the `public` schema, primary keys and built-in or in-use accounts are refused; a Postgres table or schema other objects depend on can be dropped with `CASCADE` after a second yes · delete a Redis key · flush a keyspace |
 | <kbd>e</kbd>                | open the engine's own shell (`psql`, `mysql`, `redis-cli`, `sqlite3`) on the selection                                                                                                                                                                                                                                                                                                            |
 | <kbd>D</kbd> · <kbd>U</kbd> | dump a server, database, schema or table (`pg_dump` custom or plain, `mysqldump`, Redis RDB, SQLite `.backup`) to `~/db-dumps`, or only a table's rows as CSV (MySQL: tab-separated) · restore a `.dump`/`.sql`/`.sql.gz` into a new database or (typed name) an existing one                                                                                                                     |
+| <kbd>C</kbd>                | copy a database or a table to another server, or another database (Postgres to Postgres, MySQL / MariaDB to each other) |
+| <kbd>X</kbd>                | the plan of a query, and its measured run |
 | <kbd>x</kbd>                | maintenance: Postgres analyze / vacuum / full vacuum / reindex (on objects: rebuild one index, concurrently on 12+), MySQL analyze / optimize / check, SQLite vacuum / analyze / integrity check                                                                                                                                                                                                  |
 | <kbd>K</kbd>                | cancel the selected session's query; <kbd>K</kbd> again within 10 s ends the session (Redis: disconnect the client) · in the locks view also the blocker, asked again first |
-| <kbd>t</kbd> · <kbd>P</kbd> | lock / unlock a user · set a user's password                                                                                                                                                                                                                                                                                                                                                      |
+| <kbd>t</kbd> · <kbd>P</kbd> | lock / unlock a user · set a user's password · <kbd>E</kbd> on users: grant or revoke rights                                                                                                                                                                                                                                                                                                                                                      |
 | <kbd>A</kbd> · <kbd>T</kbd> | password for this session · test the servers again                                                                                                                                                                                                                                                                                                                                                |
 | <kbd>R</kbd> · <kbd>W</kbd> | run a query on the current database (one line, or the editor) · read-only mode on / off                                                                                                                                                                                                                                                                                                           |
-| queries                     | <kbd>Enter</kbd> run the selected query again · <kbd>E</kbd> edit it, then run · <kbd>w</kbd> save it under a name · <kbd>v</kbd> the whole text · <kbd>D</kbd> its rows as CSV (MySQL: TSV) to `~/db-dumps` (one `SELECT`) · <kbd>d</kbd> delete                                                                                                                                                 |
+| queries                     | <kbd>Enter</kbd> run the selected query again · <kbd>E</kbd> edit it, then run · <kbd>w</kbd> save it under a name · <kbd>v</kbd> the whole text · <kbd>D</kbd> its rows as CSV (MySQL: TSV) to `~/db-dumps` (one `SELECT`) · <kbd>A</kbd> use it as a check · <kbd>d</kbd> delete                                                                                                                                                 |
 | <kbd>1</kbd>–<kbd>7</kbd>   | jump to a sheet                                                                                                                                                                                                                                                                                                                                                                                   |
 
 **What slows a server down.** <kbd>f</kbd> on sessions goes through four views, each read only when you
@@ -1119,6 +1592,26 @@ open it, with a time limit on the server:
 <kbd>a</kbd> on objects gives **index advice**: invalid and duplicate indexes, those a longer one covers, those
 no query used, foreign keys without an index, tables that are often read whole. It says since when the server
 counts, and changes nothing: a replica has its own count, and a monthly job may need what looks unused.
+
+**Settings, growth, space.** <kbd>a</kbd> opens a view with advice on three sheets; none of them changes anything.
+
+- databases, Postgres: settings worth a look with the numbers behind the advice, those that wait for a restart,
+  extensions older than the files on the server. Sizes are judged only when the login may read the server's memory.
+- databases, Redis: memory against its limit, hit rate, snapshots and append-only file, cluster or Sentinel
+  state, the largest keys and key prefixes from a sample (`DB_SAMPLE`, 2000 keys), settings. <kbd>E</kbd>
+  changes a setting until the next restart, and asks again before it writes the server's config file.
+- tables: the change per day and the size in 30 days. The sizes are remembered once a day when you open the
+  database here, in `tools/db/state/`, so the view has something to say from the second day on.
+- objects, second press: tables and indexes with much free space inside. Postgres is an estimate from its statistics
+  and no table is read; MySQL and MariaDB give their own figure.
+
+**Copy.** <kbd>C</kbd> sends a database or a table to another server through this machine, without a file. The same
+database under another name is noticed and refused, as is a database that holds the same tables; you type the target. On
+Postgres the target gets all or nothing. MySQL cannot do that: if the copy stops, the tool names what is left
+there. A table that exists in the target is replaced only after you typed its name.
+
+**One value.** <kbd>E</kbd> in the rows of a table asks for the primary key, the column and the new value (`\N` is NULL)
+and shows the `UPDATE`. It is written only if the row is still as you saw it and exactly one row is hit.
 
 Before a dump the free space of the folder is compared with a rough guess of its size; when it
 may not fit you are asked.
@@ -1167,9 +1660,13 @@ ask. Read-only mode (<kbd>W</kbd>) refuses every change here too.
 
 ```sh
 toolbox users               # open the Users manager
-toolbox users --list        # plain tables: users, groups, keys, sudo rules, failed logins
+toolbox users --list        # plain tables: users, sessions, groups, keys, sudo rules, failed logins, account review
 toolbox users --help        # usage and key map
+toolbox users --check       # empty passwords, locked-out accounts, administrators nobody uses
 toolbox users lock bob      # an action from a script (guide.md "Actions from scripts")
+toolbox users clear-fails bob       # let bob log in again after too many failed logins
+toolbox users end-session pts/3     # end one login session
+toolbox users import team.txt       # create accounts from a file (name|groups|public key)
 ```
 
 It also runs on its own: `tools/users/run.sh`. Works with the shadow tools
@@ -1183,15 +1680,27 @@ log). Sudo rules written for other hosts (`bob db1 = ALL`) grant nothing
 here; a rule for an IP, network or netgroup shows as `sudo?` and is not
 counted as an admin.
 
-Five sheets: **users** (state: can log in, keys only, locked, expired, empty
+Seven sheets: **users** (state: can log in, keys only, locked, expired, empty
 password, must change; uid, groups, sudo and how it is granted, password age,
 account expiry, last login, keys, what sshd's `AllowUsers`/`AllowGroups`/
 `PermitRootLogin` say about it), **groups** (members, primary group of,
 grants sudo), **keys** (every `authorized_keys` line of every account:
 type and size, SHA256 fingerprint, options such as `from=`, `restrict`,
 `expiry-time=`; weak RSA/DSA flagged), **logins** (failed attempts per
-source address from the auth log, then recent sessions from `last`) and
-**sudo** (every sudoers rule, `NOPASSWD` flagged, drop-ins this tool wrote).
+source address from the auth log, then recent sessions from `last`),
+**sudo** (every sudoers rule, `NOPASSWD` flagged, drop-ins this tool wrote, and
+a warning when a "single command" gives a shell anyway: editors, pagers,
+interpreters, wildcards), **sessions** (who is logged in now, on which terminal,
+from where, idle for how long) and **review** (accounts without a password, a
+second root, risky sudo rules, one SSH key on several accounts, accounts that
+never logged in or not for 90 days (`USERS_IDLE_DAYS`), passwords that never
+expire, every administrator).
+
+A user's details also show failed logins and lockouts (`pam_faillock`,
+`pam_tally2`), whether a second factor (Google Authenticator) is set up, and the
+size and newest change of its home folder after <kbd>M</kbd>. Accounts of a
+directory (LDAP, Active Directory) are marked `directory`: they are shown, and
+changed in the directory only.
 
 | Key                                        | Action                                                                                                                                                                     |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1204,15 +1713,49 @@ source address from the auth log, then recent sessions from `last`) and
 | <kbd>P</kbd> · <kbd>W</kbd> · <kbd>E</kbd> | set the password · must change it at next login · account expiry date                                                                                                      |
 | <kbd>d</kbd>                               | delete a user (typed name; home folder optional) · group · key · sudo drop-in                                                                                              |
 | <kbd>v</kbd> · <kbd>T</kbd> · <kbd>L</kbd> | view details (`id`, `chage -l`, `sudo -l -U`) · check sudoers (`visudo -c`) · the auth log, opened at its newest line, scroll back to the start, <kbd>f</kbd> follows live |
+| <kbd>K</kbd> · <kbd>m</kbd> (sessions)     | end the selected session (never the one this runs in) · write a message to its terminal                                                                                   |
+| <kbd>c</kbd> · <kbd>X</kbd>                | forget failed logins so a locked-out user can try again · offboard somebody step by step (Linux)                                                                          |
+| <kbd>I</kbd> · <kbd>M</kbd> · <kbd>V</kbd> | create accounts from a file (Linux) · measure the home folders · password policy, change it                                                                                   |
+| <kbd>H</kbd> · <kbd>w</kbd>                | who ran what with sudo (sudo sheet) · name and country of an address (logins sheet)                                                                                       |
 | <kbd>S</kbd> · <kbd>p</kbd>                | rescan as root · show system accounts                                                                                                                                      |
+
+**Offboarding** (<kbd>X</kbd>) asks at each of six steps: lock and expire the
+account; end its sessions and programs; archive the home folder to
+`/var/backups/users` and compare the archive with it; remove its crontab (a copy
+is kept); take its keys out; list the files it owns elsewhere. Crontab and keys
+are only removed after the archive was verified. The account itself stays until
+you delete it with <kbd>d</kbd>.
+
+**Accounts from a file** (<kbd>I</kbd>): one per line, `name|groups|public key`,
+for example `anna|sudo www-data|ssh-ed25519 AAAA… anna@laptop`. Groups and key
+may be empty. Every line is checked and shown before anything is created. New
+accounts get no password, and a password in the file is refused.
+
+**Password policy** (<kbd>V</kbd>) shows which rules count and which file they
+come from. On Linux you can then change four of them: the minimum length
+(`minlen`), the maximum age (`PASS_MAX_DAYS`, for new accounts only), and after
+how many wrong tries an account is locked and for how long (`deny`,
+`unlock_time`). You see the difference before anything is written, with a warning
+when a value is weaker than now or can lock people out, root included. "undo a
+change" puts an older copy back. PAM files are never changed: when PAM does not
+use a file, or a PAM line sets the same value, the page says that the change has
+no effect.
+
+**Address details** (<kbd>w</kbd>) ask your DNS resolver for the name, and only
+when you press the key. The country needs a database on this machine
+(`mmdblookup` with `GeoLite2-Country.mmdb`, or `geoiplookup`).
 
 **Guards.** Root, the account you are using (`$SUDO_USER` or `$USER`) and
 the last admin who can still log in cannot be deleted, locked, expired or
-lose sudo, and the key your current SSH session logged in with (found in the
+lose sudo, nor can the account you came in through with `su` or `sudo`, and the key your current SSH session logged in with (found in the
 auth log) cannot be removed or turned off; when that key cannot be known,
 removing one of your own keys over SSH asks you to type your account name.
-`authorized_keys` writes keep a backup (newest 5), the owner and `0600`
-(`.ssh` `0700`), and refuse when the file changed since the scan. A sudo
+`authorized_keys` writes keep a backup (newest 5) and `0600` (`.ssh` `0700`),
+and refuse when the file changed since the scan. They are made with the rights of
+the account, never as root inside its home folder, so a `.ssh` that belongs to
+root is refused with the reason. Key files in a folder of root
+(`AuthorizedKeysFile /etc/ssh/keys/%u`) are written as root; their backups are in
+`tools/users/backups`, like those of the policy files. A sudo
 rule is checked with `visudo -cf` before it is installed (`0440`, root),
 then the whole configuration with `visudo -c`; a failure removes it again.
 New key-only accounts get `*` as password (not `!`), so sshd without PAM
@@ -1225,6 +1768,7 @@ toolbox logs                # open the Logs manager
 toolbox logs --list         # plain tables: sources, error counts, top messages, rotation
 toolbox logs --check        # count every saved search; exit 1 when one is over its threshold
 toolbox logs --check NAME   # one saved search (for cron or monitoring)
+toolbox logs --check --json --notify ops   # as JSON, and alert the channel "ops"
 toolbox logs --help         # usage and key map
 ```
 
@@ -1232,46 +1776,71 @@ It also runs on its own: `tools/logs/run.sh`. One list for every kind of
 log on the machine: files under `/var/log` (macOS: also `/Library/Logs` and
 `~/Library/Logs`; Windows: `C:\Windows\Logs`) with their rotated copies
 folded in, journald (the whole journal and each unit), docker containers,
-Windows event log channels and the macOS unified log — plus any file or
+the kernel log (Linux), Windows event log channels and the macOS unified log — plus any file or
 folder you add with <kbd>i</kbd>. Nothing is changed without a
 confirmation, and root-only logs are read only after you press
 <kbd>S</kbd>.
 
-Four sheets: **sources** (size or state, errors and warnings of the last
-hour), **errors** (counts per source for the last hour and 24 hours, then
-the most repeated messages with numbers and addresses collapsed, so "the
+Six sheets: **sources** (size or state, errors and warnings of the last
+hour), **errors** (counts per source for the last hour and 24 hours,
+hardware errors from the kernel log, then the most repeated messages with numbers and addresses collapsed, so "the
 same error 3,000 times" is one row), **space** (everything by size with
 rotated copies, the logrotate rule that covers a file, journald usage and
-limits, a container's log driver and `max-size`) and **searches** (saved
-searches with a threshold).
+limits, a container's log driver and `max-size`; files that nothing rotates are
+marked), **searches** (saved searches with a threshold, and bookmarked incidents),
+**access** (web access logs of nginx, Apache, Caddy and Traefik: requests per hour,
+status codes, busiest and slowest paths, addresses, programs) and **shipping**
+(where rsyslog, syslog-ng, promtail, alloy, vector, fluent-bit or filebeat send the
+logs, whether they run, their last error; read only).
 
-| Key                                        | Action                                                                                   |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd> · <kbd>o</kbd>            | view a log at its end · a source's errors · a message's examples · run a saved search    |
-| <kbd>L</kbd> · <kbd>f</kbd>                | follow live (<kbd>Ctrl-C</kbd> returns)                                                  |
-| <kbd>F</kbd>                               | search in the logs: text or regex, time window, severity floor; over every marked source |
-| <kbd>D</kbd>                               | export a time window to a file                                                           |
-| <kbd>Space</kbd> · <kbd>a</kbd>            | mark sources · all / none                                                                |
-| <kbd>x</kbd>                               | empty a log file in place (the program writing it keeps going)                           |
-| <kbd>d</kbd>                               | delete rotated copies older than N days · stop watching a path · delete a saved search   |
-| <kbd>z</kbd> · <kbd>R</kbd> · <kbd>c</kbd> | compress a rotated copy · force logrotate · journal vacuum (by age or size)              |
-| <kbd>i</kbd> · <kbd>e</kbd> · <kbd>E</kbd> | watch a path / new saved search · edit a search · open the conf file                     |
-| <kbd>T</kbd>                               | count a saved search in the background                                                   |
-| <kbd>v</kbd> · <kbd>y</kbd> · <kbd>S</kbd> | details (rotated copies, rotation rule) · copy the path · scan as root                   |
+A source's details show lines and errors per minute of the last hour; a sudden jump
+is named as a spike with its time.
+
+| Key                                        | Action                                                                                                             |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| <kbd>Enter</kbd> · <kbd>o</kbd>            | view a log at its end · a source's errors · examples · run a search · an incident in time order · an access report |
+| <kbd>L</kbd> · <kbd>f</kbd>                | follow live (<kbd>Ctrl-C</kbd> returns); several marked sources in one view, in time order                         |
+| <kbd>F</kbd>                               | search: text, regex or JSON fields, a time window, a level, lines around each match; over every marked source      |
+| <kbd>D</kbd>                               | export a time window to a file · an incident as one archive                                                        |
+| <kbd>m</kbd>                               | chart of lines and errors over 1 hour to 30 days                                                                   |
+| <kbd>B</kbd>                               | bookmark a time range with a note (an incident)                                                                    |
+| <kbd>Space</kbd> · <kbd>a</kbd>            | mark sources · all / none                                                                                          |
+| <kbd>x</kbd>                               | empty a log file in place (the program writing it keeps going)                                                     |
+| <kbd>d</kbd>                               | delete rotated copies older than N days · stop watching a path · delete a saved search or incident                 |
+| <kbd>z</kbd> · <kbd>R</kbd> · <kbd>c</kbd> | compress a rotated copy · force logrotate · journal vacuum (by age or size)                                        |
+| <kbd>e</kbd>                               | on **space**: a file's rotation rule, the journal's limits, docker's log defaults · on **searches**: edit          |
+| <kbd>i</kbd> · <kbd>E</kbd>                | watch a path / new saved search · open the conf file                                                               |
+| <kbd>T</kbd> · <kbd>A</kbd>                | count a saved search in the background · schedule it                                                               |
+| <kbd>v</kbd> · <kbd>y</kbd> · <kbd>S</kbd> | details (rotated copies, rotation rule) · copy the path · scan as root                                             |
 
 **Search windows.** `30m`, `1h`, `2d`, `1w`, `today`, `yesterday`, a date
 (`2026-12-10`), a range (`2026-12-10 10:00..11:00`) or `all`. Rotated
 copies are searched too (`.gz`, `.bz2`, `.xz`, `.zst` unpacked on the fly);
 with several sources every line is prefixed with its source.
 
+**JSON logs.** Choose "json fields" in the search and write conditions:
+`status>=500 level=error msg~timeout` (`=`, `!=`, `~` contains, `>`, `>=`, `<`, `<=`;
+fields inside fields with a dot: `req.id`). "fields shown" picks what is printed; `*`
+puts every field on its own line.
+
 **Saved searches and monitoring.** After a search, answer `y` to keep it:
 it gets a name and a threshold. `toolbox logs --check NAME` prints
 `NAME: 12 matches in 1h (threshold 5) OVER` and exits 1 when the count is
 over the threshold (0 when not, 2 for an unknown name or a bad line, 3 when
-no source could be read), so one cron line can alert on it. Searches live
+no source could be read). With the window `new` a check counts only what was
+written since the last one, also when the log was rotated, compressed or emptied
+in between. Give the search an alert channel (made with `toolbox notify`) and a
+quiet time, then press <kbd>A</kbd> to run it from your crontab or Task Scheduler.
+An alert names the search and the count, never the log lines. Searches live
 in `tools/logs/searches.conf` (`name|sources|mode|window|severity|
 threshold|pattern`), watched paths in `tools/logs/watch.conf`
-(`path|label`); both are plain text, validated on load and never executed.
+(`path|label`), incidents in `tools/logs/incidents.conf`; all are plain text, validated on load and never executed.
+
+**Rotation and limits (Linux).** <kbd>e</kbd> on **space** makes a logrotate rule
+for a file (how often or at which size, how many copies, compressed or not), sets how
+much the journal may keep, or docker's log limits for new containers. You see the
+difference first, the rule is tested, the old file is kept in `tools/logs/backups/`,
+and restarting journald or docker is asked separately.
 
 **Guards.** A file is only emptied, deleted or compressed when it is a
 regular file (not a symlink) inside a scanned log folder or a watched path;
@@ -1289,27 +1858,35 @@ toolbox health                    # open the Health sheet
 toolbox health --list             # everything, plain
 toolbox health --check --quiet    # for cron: only problems; exit 0 / 1 / 2
 toolbox health --report --md      # the last recorded run as Markdown
+toolbox health --report --html > health.html   # one page without scripts
+toolbox health --report --prom    # for Prometheus
+toolbox health window-start 2h    # no message for two hours (also: window-start 06:00 disk "new disk")
+toolbox health window-end         # messages again
 toolbox health --trust            # confirm custom.conf (its commands) from a terminal
 toolbox health --conf FILE --custom FILE --state DIR --list   # other files (or HEALTH_CONF, HEALTH_CUSTOM, HEALTH_STATE)
 toolbox health --help             # usage and key map
 ```
 
-One status sheet for the machine. Health runs about thirty read-only
+One status sheet for the machine. Health runs about forty read-only
 checks — load, memory and swap, disk and inode fill, read-only or missing
 mounts, failed services, zombies, the top memory and CPU process, time sync,
 pending and security updates, a pending reboot, uptime, TLS certificates
 (certbot, acme.sh), the firewall, sshd settings, risky public ports, Docker
 containers, every backup job (failed, late, damaged), failed cron jobs, timers and tasks,
 failed logins, expiring accounts, weak `authorized_keys`, passwordless and
-full sudo rules, empty passwords, loose modes in `~/.ssh` and a stopped
-fail2ban — and shows them worst first. What an account may not read is
+full sudo rules, empty passwords, loose modes in `~/.ssh`, a stopped
+fail2ban, and on Linux open files, the firewall's connection table, disk health
+(SMART), RAID, temperatures and the end of support of the system — and shows them worst first. What an account may not read is
 `unknown`, never `ok`: run it as root for the whole picture.
 
 - **01 OVERVIEW** — a row per finding; the detail pane says what was found,
   the threshold, what to do, and `Enter` opens the tool that owns it (disk,
   services, ssl, firewall, ports, docker, backup, …). `R` re-runs one check,
   `m` mutes it until a date (or forever) with a note, `f` shows only the
-  security checks.
+  security checks. The details show how often it was ok in the last 7 and 30
+  days and where its number is going; "Filling up" warns days before a volume is
+  full. `B` links one of your runbooks: `Enter` then offers it. `v` on the
+  update rows lists the CVEs behind them, with debsecan, arch-audit or dnf.
 - **02 CHECKS** — switch checks on and off, edit warning / critical
   thresholds, override them for one volume, certificate or job, or hide it.
 - **03 CUSTOM** — your own checks: a command, an HTTP status, a TCP port or
@@ -1318,17 +1895,31 @@ fail2ban — and shows them worst first. What an account may not read is
 - **04 HISTORY** — every state change with its time; sparklines per check.
 - **05 SCHEDULE** — a cron line or Task Scheduler task that runs
   `--check` every N minutes, and an optional notify hook that gets the report
-  when something gets worse (`T` tests it).
+  when something gets worse (`T` tests it). More rows below them:
+  - **Message rules**: tell a problem only after it lasted some runs, tell when
+    it is fine again, repeat it after some hours.
+  - **Digest**: a summary once a day or a week.
+  - **Heartbeat**: an https address of a monitor elsewhere, asked after every
+    finished run. When the calls stop, the monitor knows this machine is down.
+  - **Prometheus file**: every state and value for node_exporter's textfile
+    collector.
+
+`M` on any sheet starts a **maintenance window**: no message about everything,
+the security checks or one check until a time. The states stay on the screen and
+in the exit code. It ends by itself, and what is still wrong then is told.
 
 Nothing contacts another host until you turn network checks on (`N`):
-DNS, outbound reachability and the HTTP / TCP / TLS custom checks. Settings
+DNS, outbound reachability and the HTTP / TCP / TLS custom checks. When nothing
+outside answers, that is one problem, and the checks behind it say `skipped`. Settings
 live in `tools/health/checks.conf` and `custom.conf` (git-ignored).
 
-## `runners`: GitHub Actions self-hosted runners
+## `runners`: GitHub Actions self-hosted runners, and GitLab's
 
 ```sh
 toolbox runners                   # open the Runners sheet
 toolbox runners --list            # runners on this machine and their jobs, plain
+toolbox runners --check           # runners down, disk guard late: exit 0-3
+toolbox runners clean web-1       # clean one runner's work folder (asks; --dry-run)
 toolbox runners --help            # usage and key map
 ```
 
@@ -1340,12 +1931,14 @@ and Linux.
   organization, a name and labels, downloads the newest runner release
   (SHA-256 checked), registers it and installs it as a service or starts it
   in the background. `t` start/stop, `R` restart, `S` service on/off, `L`
-  follow the log, `e` edit its `.env`, `E` labels, `c` empty the work
+  follow the log, `e` edit its `.env`, `E` labels, `c` clean its work
   folder, `d` remove (unregister, then optionally delete the folder), `I`
   adopt a runner folder you already have.
 - **02 GITHUB** — the runners GitHub has registered for your repositories
   and organizations: online, busy, offline, with labels. `d` deletes a
-  registration that is left over from another machine.
+  registration that is left over from another machine. Mark several with
+  `Space` or `a`: `E` adds, removes or replaces labels on all of them, `m`
+  moves them to another runner group.
 - **03 JOBS** — recent jobs, read from the runners' own logs: the job and
   its repository, the result and how long it took. The detail pane adds the
   workflow, run number and attempt, branch (or PR head and base), commit,
@@ -1358,14 +1951,27 @@ and Linux.
   GitHub's own step times (needs `gh` or a token with read access to the
   repository).
 - **04 SETUP** — GitHub access, the latest runner release, the download
-  cache, extra repositories to list.
+  cache, extra repositories to list, and the disk guard.
+- **05 QUEUE** — jobs that wait for a runner, longest wait first, and why: all
+  matching runners are busy or offline, or no runner has a label the job asks
+  for (the label is named). Needs `gh` or a token that can read the repository.
+- **06 GITLAB** — only when `gitlab-runner` is installed: its registered
+  runners. `i` registers one (the token is typed hidden), `T` asks GitLab
+  whether each is still valid, `d` removes one.
+
+**Cleaning.** `c` removes old checkouts, downloaded actions, temporary files and,
+if you want, the tool cache. It lists the sizes first and works only while the
+runner has no job; if a job starts in that moment, everything is put back. Links
+and folders the runner did not make stay. The **disk guard** does the same on a
+schedule when a runner's disk is fuller than the limit you set, biggest folders
+first, in the folders you confirmed. `--check` tells when it stops working.
 
 For tokens the tool uses the GitHub CLI (`gh auth login`) or `GH_TOKEN`;
 without either it asks you to paste the registration token from the
 repository's or organization's _Settings › Actions › Runners_ page (it prints
 the link). Tokens are never stored
 and never put on a command line. Nothing contacts GitHub until you open
-sheet 02 or run an action. New runners go to `~/actions-runners`
+sheet 02 or 05 or run an action. New runners go to `~/actions-runners`
 (`RUNNERS_HOME`).
 
 On a Linux server you can run it as root or with `sudo`: `i` then asks which
@@ -1381,6 +1987,7 @@ because its members can become root.
 ```sh
 toolbox wsl                       # open the WSL sheet
 toolbox wsl --list                # distros, disks and config, plain
+toolbox wsl --check               # limits, drives, scheduled exports: exit 0-3
 toolbox wsl --help                # usage and key map
 ```
 
@@ -1390,15 +1997,21 @@ it says "Windows only" and exits.
 - **01 DISTROS** — every distro: running or stopped, WSL 1 or 2, the
   default, and the app that manages it (Docker Desktop, Rancher Desktop,
   Podman). `Enter` opens a shell, `t` starts or terminates it, `D` makes it
-  the default, `E` exports it to a `.tar`, `I` imports one, `d`
+  the default, `E` exports it to a `.tar`, `A` exports it every day or week
+  into a folder and keeps the newest few, `I` imports one, `d`
   unregisters it (you type the name; its disk is deleted), `K` shuts WSL
-  down.
+  down. The detail pane shows how much memory a running distro's own programs
+  use.
 - **02 DISKS** — each distro's `ext4.vhdx`: size on the host and free
   space on that drive. `c` compacts it (in an elevated Git Bash; WSL is
-  shut down first).
+  shut down first). It also shows how much a disk grew over the last weeks (from
+  the second day on), how much of it is files and what compacting could free,
+  and the size of Docker Desktop's data disk.
 - **03 CONFIG** — `.wslconfig` and each running distro's `/etc/wsl.conf`.
-  `e` edits them (`wsl.conf` as root inside the distro).
-
+  `e` edits them (`wsl.conf` as root inside the distro). For `.wslconfig` it
+  compares the memory, processors and swap WSL may take with what this PC has,
+  and points out values that are too high, too low, misspelled or not applied
+  yet.
 - **04 KALI** — Kali Linux distro (when one is installed). `I` installs
   Kali (`wsl --install -d kali-linux`), `U` sets its default user, `Enter`
   creates its first user, `w` opens the Win-KeX desktop
@@ -1417,41 +2030,71 @@ it says "Windows only" and exits.
   offered when Kali is running and Win-KeX is installed; stopped Kali says
   "start Kali to manage Win-KeX".
 
-## `vpn`: WireGuard and Tailscale
+A scheduled export runs as you while you are signed in. It checks for room first,
+deletes an older export only after the new one is complete, and never touches
+other files in that folder. Bring one back with `I`. Docker Desktop's distro is
+left out, because its images and volumes are not in such an export.
+
+## `vpn`: WireGuard, Tailscale, OpenVPN and IPsec
 
 ```sh
 toolbox vpn                       # open the VPN sheet
 toolbox vpn --list                # tunnels, peers, configs and system, plain
-toolbox vpn --help                # usage and key map
+toolbox vpn --check               # exit 2 when a tunnel is down or an expired peer is still on
 toolbox vpn up wg0                # an action from a script (guide.md "Actions from scripts")
+toolbox vpn peer-off phone        # switch one peer off, keep its keys
+toolbox vpn expire guest 14       # the peer works for 14 more days
+toolbox vpn leak-test             # does anything go around the tunnel?
 ```
 
 WireGuard tunnels (`wg`, `wg-quick`, or WireGuard for Windows) and your
-Tailscale tailnet in one place. Private and preshared keys are never shown:
-the tool reads around them, and `v` shows a config with them hidden.
-WireGuard details need root: without it you see what is up, and `S` asks
-for the sudo password once and rescans.
+Tailscale tailnet in one place, with OpenVPN servers and strongSwan
+connections beside them to read. A server's keys are never shown: the tool
+reads around them, and `v` shows a config with them hidden. WireGuard
+details need root: without it you see what is up, and `S` asks for the sudo
+password once and rescans.
 
-- **01 TUNNELS**: every WireGuard interface or config, and the tailnet.
-  `Enter` lists its peers, `t` brings it up or down (`wg-quick`, the
-  `wg-quick@` service when it is enabled, or the Windows tunnel service),
-  `x` picks a Tailscale exit node.
-- **02 PEERS**: WireGuard peers with their last handshake, endpoint,
-  allowed IPs and traffic, named from a `# Name = …` comment in the config,
-  and Tailscale nodes (online, direct or relayed, exit node). `Enter` / `p`
-  pings, `d` removes a WireGuard peer (from the live tunnel and the
-  config), `y` copies a key or IP.
+- **01 TUNNELS**: every WireGuard interface or config, the tailnet, and
+  OpenVPN and IPsec. `Enter` lists its peers, `t` brings it up or down
+  (`wg-quick`, the `wg-quick@` service when it is enabled, or the Windows
+  tunnel service), `x` picks a Tailscale exit node. `N` sets up a new
+  WireGuard server: it offers a free address range and port, shows the whole
+  config with its NAT and forwarding lines before writing it, and opens the
+  port through the firewall tool. For Tailscale the details show what `serve`
+  and `funnel` publish (coral: public on the internet), routes that wait for
+  approval and the day the key expires.
+- **02 PEERS**: WireGuard peers with their last handshake, endpoint, allowed
+  IPs, traffic over 7 days and key age, named from a `# Name = …` comment in
+  the config; Tailscale nodes; OpenVPN clients. `t` switches a WireGuard peer
+  off or on, `X` gives it an end date, `R` looks the host name of its endpoint
+  up again. `Enter` / `p` pings, `d` removes a WireGuard peer (from the live
+  tunnel and the config) or revokes an OpenVPN client (you type the name),
+  `y` copies a key or IP.
 - **03 CONFIGS**: `*.conf` in `/etc/wireguard` (`VPN_WG_DIR` for another
-  folder). `i` adds a peer: the next free address, a key pair and a
-  preshared key, and the client config shown once to save or copy. `e`
-  edits (then applies it without dropping the tunnel), `K` rotates the
-  key (you type the name). A file others can read is flagged.
+  folder). `i` adds a peer: the next free address, a key pair and a preshared
+  key, an end date if you want one, and the client config once, as a QR code
+  for a phone (with `qrencode`), as text, or saved to a file. Whoever
+  photographs the code has the key, so it is asked first and the screen is
+  cleared afterwards. `e` edits (then applies it without dropping the
+  tunnel), `K` rotates the key (you type the name). A file others can read is
+  flagged.
 - **04 SYSTEM**: versions, the kernel module, IP forwarding, Tailscale
-  health, and each listen port (`O` opens the firewall tool).
+  health, the expiry check, how long an OpenVPN revocation list is still
+  good, and each listen port (`O` opens the firewall tool).
+
+**End dates.** `A` sets up an hourly check in root's crontab that switches off
+peers whose last day is over. It never switches off the last peer of a tunnel,
+nor one that carries an SSH session at that moment; `--check` stays critical
+and `/etc/wireguard/.toolbox-expire.log` says why. Without `A`, run
+`toolbox vpn expire-run` yourself.
+
+**Leak test.** `T` reads the routes, IPv6 and DNS on this machine. Your public
+address can only be learned from outside: the tool names the service and asks
+before it sends that one request (`VPN_IP_URL` for another service).
 
 Every change backs the config up next to it first (the newest 5 are kept).
-Taking down the tunnel your SSH session uses, or removing the peer it comes
-from, wants the name typed.
+Taking down the tunnel your SSH session uses, or switching off or removing the
+peer it comes from, wants the name typed.
 
 ## `fleet`: all your machines over SSH
 
@@ -1477,6 +2120,15 @@ what is wrong there.
 
 - The list is `hosts.conf` in the toolbox folder: `name|tags|note`, one host per
   line. It holds no address, user or key: those stay in `~/.ssh/config`.
+- **Tags in `~/.ssh/config`** count too: a comment `# tags: web prod` directly above
+  a `Host` line, as <kbd>t</kbd> in the `ssh` tool writes it. `fleet` only reads them.
+  - A machine that only has such a tag joins when its tag is asked for (`--check tag:web`,
+    `@tag:web`, or a search for `tag:web`), never a plain `--check`, `R` on the whole
+    list or `@tag:all`. <kbd>a</kbd> puts it on the list for good.
+  - Where `hosts.conf` lists the machine, its tags there are the ones that count.
+  - The list, the pane and `--list` say which tags come from `~/.ssh/config`.
+  - `Host` patterns such as `*.example.com` are never machines. Of several names on one
+    `Host` line the first is used, or the one on your `prod=` list.
 - A check never asks for a password, so it needs a key or an agent, and a host
   key you have accepted before. A host that does not answer is critical; one that
   answers but cannot run the toolbox is unknown, with the reason.
@@ -2050,13 +2702,13 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
 - `curl` + `tar`: for the bootstrap when git is absent.
 - `npm` (with `node`): for installing coding agents with the `agents` tool.
 - `pm2` (`npm install -g pm2`) or `supervisorctl` (the package `supervisor`), `sudo` for the apps of other users: for the `apps` tool.
-- `docker` (and its compose plugin): for the `docker` tool.
+- `docker` (and its compose plugin), `trivy` or `grype` to scan an image: for the `docker` tool.
 - `nginx` (and `sudo` for a system install; `openssl` for certificates, `curl` to ask a site): for the `nginx` tool.
 - `certbot` or `acme.sh` (the `ssl` tool can install acme.sh), plus `openssl` for expiry dates: for the `ssl` tool.
 - The OpenSSH client (`ssh`, `ssh-keygen`, `ssh-add`): for the `ssh` tool.
 - `systemctl`, `rc-service`, `service`, `launchctl` or `sc.exe` (and `sudo` for system services): for the `services` tool.
-- `ss`, `netstat` or `lsof` (Windows: the built-in `netstat` and `tasklist`; `sudo` to see other users' sockets): for the `ports` tool.
-- `awk` (every system has one; `sudo` on Linux and macOS, an elevated Git Bash on Windows, to write the system file; `curl` or `wget` to import a list from a URL): for the `hosts` tool.
+- `ss`, `netstat` or `lsof` (Windows: the built-in `netstat` and `tasklist`; `sudo` to see other users' sockets), and `tcpdump` to record packets: for the `ports` tool.
+- `awk` (every system has one; `sudo` on Linux and macOS, an elevated Git Bash on Windows, to write the system file; `curl` or `wget` to import a list from a URL, `curl` to refresh one; `ssh` to copy a group to other machines; `dig` or `nslookup` to check names against DNS): for the `hosts` tool.
 - `df`, `du`, `find`, `ls`, `cksum`, `cmp` and `tar` (every system has them; `gio`, `trash-put`, `trash` or PowerShell for the trash; `zip` / `unzip` or bsdtar — Windows' own `tar.exe`, macOS `tar` — for `.zip` archives): for the `disk` tool.
 - `crontab` (cronie, cron or busybox crond), `systemctl` for timers, `launchctl` (macOS) or Windows `schtasks` (built in): for the `cron` tool.
 - `ufw`, `firewall-cmd`, `nft` or `iptables` (`sudo` to read and change the rules; macOS `pfctl` and Windows `netsh`: built in, an elevated Git Bash for Windows changes): for the `firewall` tool.
@@ -2064,12 +2716,12 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
 - `ps` and `/proc` (Linux), `ps`, `sysctl` and `vm_stat` (macOS), or
   `powershell.exe` (Windows; `tasklist.exe` alone gives a reduced view):
   for the `proc` tool. `sudo` to act on other users' processes.
-- `ping` and `nslookup` (or `dig`), `traceroute`/`tracepath` (`tracert` on Windows) and `curl` for HTTP checks: for the `net` tool. Nothing else is needed; `ip` or `ifconfig` reads the interfaces (`ipconfig` on Windows).
+- `ping` and `nslookup` (or `dig`), `traceroute`/`tracepath` (`tracert` on Windows) and `curl` for HTTP checks: for the `net` tool; `tcpdump` (captures) and `iperf3` (throughput) are optional. Nothing else is needed; `ip` or `ifconfig` reads the interfaces (`ipconfig` on Windows).
 - Nothing extra for `env`. It uses whatever version managers it finds (nvm, fnm, volta,
   nvm-windows, pyenv, pyenv-win, uv, conda, goenv, sdkman, jenv, rbenv, rvm,
   rustup) and the OS package manager (winget, brew, apt-get, dnf, apk) for
   runtime installs. On Windows it reads the user and system PATH with `reg`.
-- `git`: for the `git` (Repos) tool.
+- `git`; `gh` or `glab` for the pull request of a branch, `git-lfs` where a repository uses it: for the `git` (Repos) tool.
 - `ssh`, `tar` and `gzip` here, `bash`, `tar` and `gzip` on the other machines: for the `fleet` tool and `toolbox @host`.
 - One of `apt-get`, `dnf`, `yum`, `apk`, `pacman`, `zypper`, `brew`, `winget`, `scoop`, `choco` (`sudo` for changes on Linux): for the `updates` tool.
 - `lsblk` and `findmnt` (every Linux has them); `smartctl` (smartmontools) for disk health, `lvm2`, `zpool`, `btrfs`, `growpart`, `mount.nfs` where you use them; `sudo` for SMART, LVM and changes: for the `storage` tool.
@@ -2087,16 +2739,19 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
 - `curl` for HTTP checks and the notify hook, `openssl` for certificate
   checks, `docker` for container checks: for the `health` tool. Each is optional.
 - `awk` (every system has one); `gzip` for rotated files, `journalctl` for the
-  journal and `docker` for container logs: for the `logs` tool.
+  journal and `docker` for container logs: for the `logs` tool. `logrotate` tests and runs rotation rules.
 - `curl` and `tar`; `gh` (optional) for the GitHub side: for the `runners` tool.
 - `wsl.exe` (Windows only): for the `wsl` tool.
 - `tar` and `gzip` for the `backup` tool; `rsync` for its snapshot mode, and
   `pg_dump`/`pg_restore`, `mysqldump` (or `mariadb-dump`), `sqlite3`, `redis-cli` (or `docker`,
   for databases in containers) for database jobs; their restore drills also use `psql`, `mysql`
-  (or `mariadb`) and `redis-server`.
+  (or `mariadb`) and `redis-server`. Optional: `age` or `gpg` to encrypt, `ssh` (with `rsync`) or
+  `rclone` for copies elsewhere, `restic` or `borg` as the engine of a folder job, `curl` for messages.
 - `wg` and `wg-quick` (wireguard-tools; WireGuard for Windows on Windows)
   and/or `tailscale`: for the `vpn` tool. Root (sudo) or an elevated Git
-  Bash for WireGuard details and changes.
+  Bash for WireGuard details and changes. It also reads `openvpn` and
+  `swanctl` (strongSwan) when they are there; `qrencode` shows a new client as
+  a QR code.
 - `psql` / `mysql` (or `mariadb`) / `redis-cli` / `sqlite3` for the `db` tool —
   or just `docker` for database containers (it talks to them through
   `docker exec`, no client needed); `pg_dump`/`mysqldump`/`mariadb-dump` for dumps of

@@ -2,14 +2,16 @@
 # ============================================================================
 #  DOCKER MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
 #  Containers, images, volumes, networks and compose projects from one screen.
-#  Sheets 01 containers  02 images  03 volumes  04 networks
-#         05 compose     06 system (disk usage, prune)
-#  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
-#         Enter  main action: shell/start · run · inspect · up/logs · prune
-#         t start/stop  R restart  p pause/resume  K kill  d remove / down
-#         e shell  L logs  x clear logs  v raw  I details  H history  S stats  X context
-#         y copy files in / out  E limits + restart policy
-#         i new: run a container · pull an image · create volume/network
+#  Sheets 01 containers  02 images  03 volumes  04 networks  05 compose
+#         06 system (disk usage, prune, logins)  07 swarm (when in one)
+#  Keys   ↑↓ / j k  move  ←→ / Tab / h l  sheet  Enter  main action  ? all keys
+#         t start/stop  R restart  p pause / pull  K kill  d remove / down
+#         e shell  w shell as  L logs  x clear logs  v raw  I details  S stats
+#         y copy files  E limits  n rename / tag  C commit to an image
+#         images  P push  B save  U load  T scan  H history
+#         volumes f browse  B back up  U restore    networks m members
+#         compose f files  e edit  U restore a file  m one service, scale
+#         W events  X context  i new: container, image, volume, network
 #         c prune (min. age)  Space mark  a all  r refresh  / find  ? help  s set
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click = select · again = Enter · wheel = scroll · click a tab = switch
@@ -73,6 +75,9 @@ PT_LIB="${SCRIPT_DIR}/../../lib/ports.sh"
 DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
 # shellcheck source=../../lib/dates.sh
 [[ -r $DT_LIB ]] && . "$DT_LIB"
+WF_LIB="${SCRIPT_DIR}/../../lib/files.sh"
+# shellcheck source=../../lib/files.sh
+[[ -r $WF_LIB ]] && . "$WF_LIB"
 [[ -n ${_DK_LIB_LOADED:-} ]] || dk() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker "$@"; }
 
 # Compose: the v2 plugin (`docker compose`), or the standalone docker-compose.
@@ -89,7 +94,7 @@ dkc() {
 # Go templates for every listing. Fields are `|`-separated, and the one that
 # may contain anything (the command) always comes last, so `read` keeps it
 # whole. `|` cannot occur in names, states, ports, labels or sizes.
-F_C='{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{.Status}}|{{.Ports}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}|{{.Label "com.docker.compose.service"}}|{{.RunningFor}}|{{.Networks}}|{{.Mounts}}|{{.Command}}'
+F_C='{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{.Status}}|{{.Ports}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}|{{.Label "com.docker.compose.service"}}|{{.RunningFor}}|{{.Networks}}|{{.Mounts}}|{{.Label "com.docker.compose.project.environment_file"}}|{{.Command}}'
 F_I='{{.ID}}|{{.Repository}}|{{.Tag}}|{{.Size}}|{{.CreatedSince}}'
 F_V='{{.Name}}|{{.Driver}}|{{.Mountpoint}}|{{.Label "com.docker.compose.project"}}'
 F_N='{{.ID}}|{{.Name}}|{{.Driver}}|{{.Scope}}|{{.Internal}}'
@@ -105,9 +110,9 @@ F_S='{{.ID}}|{{.CPUPerc}}|{{.MemUsage}}|{{.MemPerc}}|{{.NetIO}}|{{.BlockIO}}|{{.
 F_X='{{printf "H|%s|%s|%s|%s|%s|%s|%s|%s|%s\n" .Id .Created .Image .Driver .Platform .RestartCount .SizeRw .SizeRootFs .Name}}{{printf "S|%s|%s|%s|%s|%v|%s|%s\n" .State.Status .State.StartedAt .State.FinishedAt .State.ExitCode .State.OOMKilled .State.Pid .State.Error}}{{printf "C|%s|%s|%s\n" .Config.User .Config.Hostname .Config.WorkingDir}}{{printf "N|"}}{{range $i,$e := .Config.Entrypoint}}{{if $i}} {{end}}{{$e}}{{end}}{{printf "\n"}}{{printf "D|"}}{{range $i,$e := .Config.Cmd}}{{if $i}} {{end}}{{$e}}{{end}}{{printf "\n"}}{{printf "G|%s|%s|%s|%s|%v|%s|%s|%s|%s|%s\n" .HostConfig.Memory .HostConfig.NanoCpus .HostConfig.RestartPolicy.Name .HostConfig.RestartPolicy.MaximumRetryCount .HostConfig.Privileged .HostConfig.NetworkMode .HostConfig.LogConfig.Type .HostConfig.PidMode .HostConfig.IpcMode .HostConfig.CpuShares}}{{with index .State "Health"}}{{printf "L|%s|%v\n" .Status .FailingStreak}}{{range .Log}}{{printf "J|%v|" .ExitCode}}{{json .Output}}{{printf "\n"}}{{end}}{{end}}{{range .Config.Env}}{{printf "E|%s\n" .}}{{end}}{{range $k,$v := .Config.Labels}}{{printf "B|%s=%s\n" $k $v}}{{end}}{{range .Mounts}}{{printf "M|%s|%s|" .Type .Destination}}{{with index . "Mode"}}{{.}}{{end}}{{printf "|"}}{{with index . "RW"}}{{.}}{{end}}{{printf "|"}}{{with index . "Name"}}{{.}}{{end}}{{printf "|%s\n" .Source}}{{end}}{{with index .HostConfig "Tmpfs"}}{{range $d,$o := .}}{{printf "T|%s|%s\n" $d $o}}{{end}}{{end}}{{range $n,$w := .NetworkSettings.Networks}}{{printf "W|%s|" $n}}{{with index $w "IPAddress"}}{{.}}{{end}}{{printf "|"}}{{with index $w "IPv6Address"}}{{.}}{{end}}{{printf "|"}}{{with index $w "MacAddress"}}{{.}}{{end}}{{printf "|"}}{{with index $w "Aliases"}}{{range $i,$a := .}}{{if $i}},{{end}}{{$a}}{{end}}{{end}}{{printf "\n"}}{{end}}{{range $p,$bs := .HostConfig.PortBindings}}{{range $bs}}{{printf "P|%s|%s|%s\n" $p .HostIp .HostPort}}{{end}}{{end}}'
 
 # --- State ------------------------------------------------------------------
-SHEETS=6 # 0 containers  1 images  2 volumes  3 networks  4 compose  5 system
+SHEETS=6 # 0 containers  1 images  2 volumes  3 networks  4 compose  5 system  6 swarm (only in one)
 SHEET=0
-SEL_MEM=(0 0 0 0 0 0) # each sheet keeps its own selection
+SEL_MEM=(0 0 0 0 0 0 0) # each sheet keeps its own selection
 SEL=0
 OFF=0
 QUERY=""
@@ -120,9 +125,9 @@ TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Docker Manager"
 SUBTITLE="containers, images, volumes, networks, compose"
-SHEET_FULL=(CONTAINERS IMAGES VOLUMES NETWORKS COMPOSE SYSTEM)
-SHEET_ABBR=(CTRS IMGS VOLS NETS COMP SYS)
-SHEET_COUNTED=(1 1 1 1 1 0)
+SHEET_FULL=(CONTAINERS IMAGES VOLUMES NETWORKS COMPOSE SYSTEM SWARM)
+SHEET_ABBR=(CTRS IMGS VOLS NETS COMP SYS SWM)
+SHEET_COUNTED=(1 1 1 1 1 0 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -143,11 +148,13 @@ BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
 NRUN=0
-CNT=(0 0 0 0 0 0)
+CNT=(0 0 0 0 0 0 0)
 
 C_ID=() C_FULL=() C_NAME=() C_STATE=() C_IMAGE=() C_STATUS=() C_PORTS=()
-C_PROJ=() C_WDIR=() C_CFG=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
+C_PROJ=() C_WDIR=() C_CFG=() C_ENVF=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
 C_CPU=() C_MEM=() C_MEMP=() C_NETIO=() C_BLK=() C_PIDS=()
+C_EV=()    # "2x exited, last code 1 · 1x out of memory", from the engine's events
+EV_SPAN="" # the time those events cover
 C_HLTH=()  # healthy | unhealthy | starting | "" (no health check, or not running)
 HAS_HLTH=0 # some container has a health check: the list shows the column
 # CPU / memory % per refresh, kept across scans by full container id (the
@@ -157,9 +164,14 @@ HS_KEEP=24
 I_ID=() I_REPO=() I_TAG=() I_SIZE=() I_AGE=() I_USED=() I_USERS=()
 V_NAME=() V_DRV=() V_MP=() V_PROJ=() V_USED=() V_USERS=()
 N_ID=() N_NAME=() N_DRV=() N_SCOPE=() N_INT=() N_USED=() N_USERS=()
-P_NAME=() P_WDIR=() P_CFG=() P_RUN=() P_TOT=() P_SVCS=()
+P_NAME=() P_WDIR=() P_CFG=() P_ENVF=() P_RUN=() P_TOT=() P_SVCS=()
 D_TYPE=(Images Containers "Local Volumes" "Build Cache")
 D_TOTAL=() D_ACTIVE=() D_SIZE=() D_RECL=()
+REG_NAME=() REG_KIND=() REG_STORE="" # registry logins: names and where the password is kept
+SWARM=0 SW_ERR=""                     # 1: this node is in a swarm
+SV_ID=() SV_NAME=() SV_MODE=() SV_RUN=() SV_WANT=() SV_IMG=() SV_PORTS=()
+ND_ID=() ND_HOST=() ND_ST=() ND_AV=() ND_MGR=() ND_VER=() ND_SELF=()
+TK_NAME=() TK_NODE=() TK_WANT=() TK_ST=() TK_ERR=()
 
 # Per-container inspect cache, parallel to C_* (filled by the background
 # inspect job for the selected container only; every scan clears it).
@@ -312,8 +324,9 @@ scan_job() { # full (1/0)
 	return 0
 }
 
-# Phase 2: D|… per `system df` row, S|… per running container's stats.
-extra_job() { # running-container count
+# Phase 2: D|… per `system df` row, S|… per running container's stats, K|… and V|…
+# the counted events, L|… the registry logins, W| Q| T| Y| the swarm.
+extra_job() { # running-container count, in-a-swarm (1/0)
 	local o
 	job_dir || return 0
 	o="$JD/x"
@@ -322,9 +335,14 @@ extra_job() { # running-container count
 	if ((${1:-0} > 0)); then
 		dk stats --no-stream --no-trunc --format "$F_S" >"$o.s" 2>/dev/null &
 	fi
+	ev_count >"$o.v" &
+	reg_list >"$o.l" 2>/dev/null &
+	((${2:-0})) && swarm_scan "$o" >"$o.w" &
 	wait
 	emit D "$o.d"
 	emit S "$o.s"
+	cat -- "$o.v" "$o.l"
+	((${2:-0})) && cat -- "$o.w"
 	prog_step
 	prog_step
 	[[ $JD == */dkm.* ]] && rm -rf -- "$JD"
@@ -349,9 +367,9 @@ stop_paused() { # id : a paused container must be resumed before it can stop
 
 # --- Applying job output (fork-free) --------------------------------------------
 scan_apply() { # stdin: scan_job output -> every list, then the derived counts
-	local tag a b c d e f g h i j k l m n got=0
+	local tag a b c d e f g h i j k l m v n got=0
 	C_ID=() C_FULL=() C_NAME=() C_STATE=() C_IMAGE=() C_STATUS=() C_PORTS=()
-	C_PROJ=() C_WDIR=() C_CFG=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
+	C_PROJ=() C_WDIR=() C_CFG=() C_ENVF=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
 	X_ID=() X_CREATED=() X_IMGID=() X_DRIVER=() X_PLATFORM=() X_RSTART=()
 	X_SRW=() X_SROOT=() X_STATUS=() X_STARTED=() X_FINISHED=() X_EXIT=()
 	X_ERR=() X_OOM=() X_PID=() X_HEALTH=() X_FAILS=() X_PROBE=() X_USER=() X_HOST=()
@@ -363,7 +381,7 @@ scan_apply() { # stdin: scan_job output -> every list, then the derived counts
 	V_NAME=() V_DRV=() V_MP=() V_PROJ=()
 	N_ID=() N_NAME=() N_DRV=() N_SCOPE=() N_INT=()
 	ENGINE=ok ENGINE_ERR=""
-	while IFS='|' read -r tag a b c d e f g h i j k l m n; do
+	while IFS='|' read -r tag a b c d e f g h i j k l m v n; do
 		case $tag in
 		E)
 			ENGINE=$a ENGINE_ERR=$b ENGINE_VER="…" got=1
@@ -393,6 +411,7 @@ scan_apply() { # stdin: scan_job output -> every list, then the derived counts
 			C_AGE+=("$k")
 			C_NETS+=("$l")
 			C_MNT+=("$m")
+			C_ENVF+=("$v")
 			n=${n#\"}
 			C_CMD+=("${n%\"}")
 			;;
@@ -460,10 +479,14 @@ derive() {
 	local i j n=${#C_ID[@]} cnt names ref k
 	NRUN=0
 	C_CPU=() C_MEM=() C_MEMP=() C_NETIO=() C_BLK=() C_PIDS=()
-	C_HLTH=() HAS_HLTH=0
+	C_HLTH=() HAS_HLTH=0 C_EV=() EV_SPAN=""
+	SWARM=0
+	for ((i = 0; i < ${#N_SCOPE[@]}; i++)); do [[ ${N_SCOPE[$i]} == swarm ]] && SWARM=1; done
+	SHEETS=$((6 + SWARM))
+	((SHEET < SHEETS)) || SHEET=5 SEL=0 OFF=0
 	for ((i = 0; i < n; i++)); do
 		[[ ${C_STATE[$i]} == running ]] && NRUN=$((NRUN + 1))
-		C_CPU[i]="" C_MEM[i]="" C_MEMP[i]="" C_NETIO[i]="" C_BLK[i]="" C_PIDS[i]=""
+		C_CPU[i]="" C_MEM[i]="" C_MEMP[i]="" C_NETIO[i]="" C_BLK[i]="" C_PIDS[i]="" C_EV[i]=""
 		X_ID[i]="" X_CREATED[i]="" X_IMGID[i]="" X_DRIVER[i]="" X_PLATFORM[i]="" X_RSTART[i]=""
 		X_SRW[i]="" X_SROOT[i]="" X_STATUS[i]="" X_STARTED[i]="" X_FINISHED[i]="" X_EXIT[i]=""
 		X_ERR[i]="" X_OOM[i]="" X_PID[i]="" X_HEALTH[i]="" X_FAILS[i]="" X_PROBE[i]="" C_HLTH[i]="" X_USER[i]="" X_HOST[i]=""
@@ -517,7 +540,7 @@ derive() {
 		N_USERS+=("$names")
 	done
 
-	P_NAME=() P_WDIR=() P_CFG=() P_RUN=() P_TOT=() P_SVCS=()
+	P_NAME=() P_WDIR=() P_CFG=() P_ENVF=() P_RUN=() P_TOT=() P_SVCS=()
 	for ((j = 0; j < n; j++)); do
 		[[ -n ${C_PROJ[$j]} ]] || continue
 		k=-1
@@ -529,6 +552,7 @@ derive() {
 			P_NAME+=("${C_PROJ[$j]}")
 			P_WDIR+=("${C_WDIR[$j]}")
 			P_CFG+=("${C_CFG[$j]}")
+			P_ENVF+=("${C_ENVF[$j]:-}")
 			P_RUN+=(0)
 			P_TOT+=(0)
 			P_SVCS+=("")
@@ -542,6 +566,10 @@ derive() {
 extra_apply() { # stdin: extra_job output -> disk usage rows and live stats
 	local tag a b c d e f g i
 	D_TOTAL=() D_ACTIVE=() D_SIZE=() D_RECL=()
+	REG_NAME=() REG_KIND=() REG_STORE="" SW_ERR=""
+	SV_ID=() SV_NAME=() SV_MODE=() SV_RUN=() SV_WANT=() SV_IMG=() SV_PORTS=()
+	ND_ID=() ND_HOST=() ND_ST=() ND_AV=() ND_MGR=() ND_VER=() ND_SELF=()
+	TK_NAME=() TK_NODE=() TK_WANT=() TK_ST=() TK_ERR=()
 	while IFS='|' read -r tag a b c d e f g; do
 		case $tag in
 		D)
@@ -558,6 +586,43 @@ extra_apply() { # stdin: extra_job output -> disk usage rows and live stats
 				hist_push "${C_FULL[$i]}" "${b%%.*}" "${d%%.*}"
 				break
 			done
+			;;
+		V) # the engine keeps its newest 256 events only
+			EV_SPAN="24h"
+			if ((a >= 250)); then
+				i=$(((c - b) / 60))
+				EV_SPAN="${i} min"
+				((i >= 120)) && EV_SPAN="$((i / 60))h"
+			fi
+			;;
+		K)
+			for ((i = 0; i < ${#C_FULL[@]}; i++)); do
+				[[ ${C_FULL[$i]} == "$a" ]] || continue
+				f=""
+				((b)) && f="${b}x exited, last code ${e:-?}"
+				((c)) && f+="${f:+ · }${c}x out of memory"
+				((d)) && f+="${f:+ · }${d}x unhealthy"
+				C_EV[i]=$f
+				break
+			done
+			;;
+		L) if [[ -n $a ]]; then REG_NAME+=("$a") REG_KIND+=("$b"); else REG_STORE=$b; fi ;;
+		Y) SW_ERR=$a ;;
+		W)
+			SV_ID+=("$a") SV_NAME+=("$b") SV_MODE+=("$c") SV_IMG+=("$e") SV_PORTS+=("$f")
+			d=${d%% *}
+			i=${d%%/*} d=${d#*/}
+			[[ $i =~ ^[0-9]{1,9}$ ]] || i=0
+			[[ $d =~ ^[0-9]{1,9}$ ]] || d=0
+			SV_RUN+=("$i") SV_WANT+=("$d")
+			;;
+		Q)
+			ND_ID+=("$a") ND_HOST+=("$b") ND_ST+=("$c") ND_AV+=("$d") ND_MGR+=("$e") ND_VER+=("$f")
+			[[ $g == true ]] && ND_SELF+=(1) || ND_SELF+=("")
+			;;
+		T)
+			a=${a##*[ _\\]}
+			TK_NAME+=("$a") TK_NODE+=("$b") TK_WANT+=("$c") TK_ST+=("$d") TK_ERR+=("$e")
 			;;
 		esac
 	done
@@ -785,7 +850,7 @@ start_extra() {
 	BUSY_MSG="measuring disk usage and stats…"
 	JOB=extra
 	prog_begin
-	bg_start extra_job "$NRUN" || {
+	bg_start extra_job "$NRUN" "$SWARM" || {
 		JOB=""
 		EXTRA_PENDING=0
 		prog_end
@@ -870,7 +935,6 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		build_list
 		;;
 	act)
-		((rc == 0)) && up_result && return 0
 		if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
 		start_scan
 		;;
@@ -907,11 +971,16 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 		((HAS_HLTH)) && COLH+=(HEALTH:9)
 		COLH+=(IMAGE:28 PORTS:26 STATUS:24)
 		;;
-	1) COLH=(IMAGE STATE SIZE CREATED:14 "USED BY:28") ;;
+	1)
+		COLH=(IMAGE STATE SIZE)
+		((${#VS_ID[@]})) && COLH+=("CRIT/HIGH:9:r")
+		COLH+=(CREATED:14 "USED BY:28")
+		;;
 	2) COLH=(VOLUME STATE DRIVER "USED BY:28" PROJECT:20) ;;
 	3) COLH=(NETWORK STATE DRIVER "USED BY:28" SCOPE:6) ;;
 	4) COLH=(PROJECT STATE UP FOLDER:48) ;;
 	5) COLH=(TYPE RECLAIM SIZE ACTIVE:9:r) ;;
+	6) COLH=(NAME STATE UP "IMAGE / ENGINE:36" "PORTS / TAKES:24") ;;
 	esac
 }
 
@@ -924,24 +993,43 @@ row_cols() { # item index -> ROWC
 		((HAS_HLTH)) && ROWC+=("${C_HLTH[i]:-}")
 		ROWC+=("${C_IMAGE[i]}" "${PC//0.0.0.0:/}" "${C_STATUS[i]}")
 		;;
-	1) ROWC=("${I_AGE[i]}" "${I_USERS[i]//,/, }") ;;
+	1)
+		ROWC=()
+		if ((${#VS_ID[@]})); then vs_of "${I_ID[i]}" && ROWC+=("${VS_CNT[VS]}") || ROWC+=(""); fi
+		ROWC+=("${I_AGE[i]}" "${I_USERS[i]//,/, }")
+		;;
 	2) ROWC=("${V_USERS[i]//,/, }" "${V_PROJ[i]}") ;;
 	3) ROWC=("${N_USERS[i]//,/, }" "${N_SCOPE[i]}") ;;
 	4) ROWC=("${P_WDIR[i]}") ;;
 	5) [[ -n ${D_TOTAL[i]:-} ]] && ROWC=("${D_ACTIVE[i]:-0}/${D_TOTAL[i]}") ;;
+	6)
+		if ((i < ${#SV_ID[@]})); then
+			ROWC=("${SV_IMG[i]}" "${SV_PORTS[i]//\*:/}")
+		else
+			i=$((i - ${#SV_ID[@]}))
+			ROWC=("${ND_VER[i]}" "${ND_AV[i]}")
+		fi
+		;;
 	esac
 }
 
 sort_key() { # column index : health sorts by need, not by letter
-	[[ ${COLH[$1 - 1]%%:*} == HEALTH ]] || return 0
+	case ${COLH[$1 - 1]%%:*} in
+	HEALTH) ;;
+	CRIT/HIGH) # critical ones first, then high ones
+		[[ $SKEY =~ ^([0-9]+)/([0-9]+)$ ]] && SKEY=$((BASH_REMATCH[1] * 100000 + BASH_REMATCH[2]))
+		return 0
+		;;
+	*) return 0 ;;
+	esac
 	case $SKEY in unhealthy) SKEY=1 ;; starting) SKEY=2 ;; healthy) SKEY=3 ;; esac
 }
 
 build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
-	NMARK=0
+	NMARK=0 NHEAD=0 HEAD_AT=-1
 	local i n aux st code nm nocase=0
-	CNT=("${#C_ID[@]}" "${#I_ID[@]}" "${#V_NAME[@]}" "${#N_NAME[@]}" "${#P_NAME[@]}" "$((${#D_TYPE[@]} + 2))")
+	CNT=("${#C_ID[@]}" "${#I_ID[@]}" "${#V_NAME[@]}" "${#N_NAME[@]}" "${#P_NAME[@]}" "$((${#D_TYPE[@]} + 3))" "$((${#SV_ID[@]} + ${#ND_ID[@]}))")
 	# Bash 3.2 has no lowercase expansion; nocasematch does the same job and
 	# is restored right after the loop.
 	shopt -q nocasematch || {
@@ -1019,6 +1107,27 @@ build_list() {
 			done
 			add_row "$n" "Container logs" "on demand" y "" "container logs clear truncate"
 			add_row "$((n + 1))" "Everything unused" "prune" y "" "everything system prune"
+			st=none code=d
+			((${#REG_NAME[@]})) && st="${#REG_NAME[@]} saved" code=g
+			((EXTRA_PENDING)) && st="…" code=d
+			add_row "$((n + 2))" "Registry logins" "$st" "$code" "" "registry logins login logout ${REG_NAME[*]-}"
+			;;
+		6)
+			n=${#SV_ID[@]}
+			add_head SERVICES
+			for ((i = 0; i < n; i++)); do
+				sw_code "${SV_RUN[$i]}" "${SV_WANT[$i]}"
+				st=running
+				case $SC in r) st=down ;; y) st=partial ;; d) st=off ;; esac
+				add_row "$i" "${SV_NAME[$i]}" "$st" "$SC" "${SV_RUN[$i]}/${SV_WANT[$i]}" "${SV_NAME[$i]} ${SV_IMG[$i]} ${SV_PORTS[$i]} $st"
+			done
+			add_head_end
+			add_head NODES
+			for ((i = 0; i < ${#ND_ID[@]}; i++)); do
+				sw_node "$i"
+				add_row "$((n + i))" "${ND_HOST[$i]}" "${ND_ST[$i]}" "$SC" "${ND_MGR[$i]:-worker}" "${ND_HOST[$i]} ${ND_ID[$i]} ${ND_MGR[$i]} ${ND_ST[$i]}"
+			done
+			add_head_end
 			;;
 		esac
 	fi
@@ -1031,6 +1140,7 @@ build_list() {
 	else
 		((SEL >= COUNT)) && SEL=$((COUNT - 1))
 		((SEL < 0)) && SEL=0
+		sel_skip 1
 	fi
 	return 0
 }
@@ -1130,7 +1240,9 @@ name_of() { # full container id -> NM, its name (the id when unknown)
 # The engine keeps appending to the emptied file, so `docker logs` and new
 # output keep working (verified with both drivers on Docker 29).
 LOG_ROOT=""
-LOG_IMAGE=${DOCKER_TOOL_HELPER_IMAGE:-alpine}
+# One fixed build, for every platform it comes for: it sees volumes and logs, so a
+# tag that somebody can move is not enough.
+LOG_IMAGE=${DOCKER_TOOL_HELPER_IMAGE:-alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f}
 LOG_SH='mode=$1; shift
 [ "$1" = all ] && set -- $(ls /c)
 for id in "$@"; do
@@ -1154,8 +1266,10 @@ log_root() { # -> LOG_ROOT, the engine's data dir (asked once: docker info is sl
 }
 
 log_helper() { # size|clear ids...|all -> "fullid kb" lines
+	local ro=:ro
+	[[ $1 == clear ]] && ro=""
 	dk run --rm --network none --log-driver none \
-		-v "$LOG_ROOT/containers:/c" "$LOG_IMAGE" sh -c "$LOG_SH" sh "$@"
+		-v "$LOG_ROOT/containers:/c$ro" "$LOG_IMAGE" sh -c "$LOG_SH" sh "$@"
 }
 
 # --- Rendering (fork-free) --------------------------------------------------
@@ -1186,7 +1300,9 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	5)
 		PRIM=prune
 		((GI == ${#D_TYPE[@]})) && PRIM="clear logs"
+		((GI == ${#D_TYPE[@]} + 2)) && PRIM="log in / out"
 		;;
+	6) if ((GI < ${#SV_ID[@]})); then PRIM=tasks; else PRIM=inspect; fi ;;
 	esac
 }
 
@@ -1229,7 +1345,7 @@ det_engine() {
 }
 
 det_empty() {
-	local -a what=(containers images volumes networks "compose projects" "rows")
+	local -a what=(containers images volumes networks "compose projects" "rows" "services")
 	if [[ -n $QUERY ]]; then
 		DL+=("${DI}nothing matches “${QUERY}”${R}")
 		DL+=("")
@@ -1244,6 +1360,9 @@ det_empty() {
 	1) dl_keys "i|pull an image" ;;
 	2 | 3) dl_keys "i|create one" ;;
 	4) dl_wrap "$TX" "Projects appear here once docker compose has started their containers." ;;
+	6)
+		if ((EXTRA_PENDING)); then DL+=("${DI}reading the swarm…${R}"); elif [[ -n $SW_ERR ]]; then dl_wrap "$YE" "$SW_ERR"; fi
+		;;
 	esac
 }
 
@@ -1275,6 +1394,7 @@ det_container() {
 		[[ ${X_OOM[$i]:-} == true ]] && det_field oom "killed"
 		[[ -n ${X_ERR[$i]} ]] && det_field error "${X_ERR[$i]}"
 	fi
+	[[ -n ${C_EV[$i]:-} ]] && det_field events "${C_EV[$i]} (last $EV_SPAN)"
 	ports_clean "${C_PORTS[$i]}"
 	det_list ports "$PC" ", "
 	[[ -n ${C_PROJ[$i]} ]] && det_field compose "${C_PROJ[$i]}${C_SVC[$i]:+ / ${C_SVC[$i]}}"
@@ -1362,15 +1482,15 @@ det_container() {
 	case $st in
 	running)
 		dl_cta g running "shell"
-		dl_keys "t|stop" "R|restart" "p|pause" "L|logs" "x|clear logs" "y|copy files" "E|limits" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark" "O|open logs tool"
+		dl_keys "t|stop" "R|restart" "p|pause" "L|logs" "x|clear logs" "y|copy files" "w|shell as" "E|limits" "m|networks" "W|events" "n|rename" "C|commit" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark" "O|open logs tool"
 		;;
 	paused)
 		dl_cta y paused "resume"
-		dl_keys "t|stop" "L|logs" "x|clear logs" "y|copy files" "E|limits" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark" "O|open logs tool"
+		dl_keys "t|stop" "L|logs" "x|clear logs" "y|copy files" "E|limits" "m|networks" "W|events" "n|rename" "C|commit" "I|inspect" "v|raw JSON" "K|kill" "d|remove" "Space|mark" "O|open logs tool"
 		;;
 	*)
 		dl_cta d "$st" "start"
-		dl_keys "L|logs" "x|clear logs" "y|copy files" "E|limits" "I|inspect" "v|raw JSON" "d|remove" "Space|mark" "O|open logs tool"
+		dl_keys "L|logs" "x|clear logs" "y|copy files" "E|limits" "m|networks" "W|events" "n|rename" "C|commit" "I|inspect" "v|raw JSON" "d|remove" "Space|mark" "O|open logs tool"
 		;;
 	esac
 }
@@ -1391,10 +1511,11 @@ det_image() {
 	det_field created "${I_AGE[$i]}"
 	det_state "$code" "$st"
 	det_list "used by" "${I_USERS[$i]}" ","
+	vs_of "${I_ID[$i]}" && det_long scan "${VS_TXT[$VS]}"
 	det_image_sizes "$i"
 	cta_mark
 	dl_cta "$code" "$st" "run a container"
-	dl_keys "i|pull" "H|history" "v|inspect" "d|remove" "c|prune" "Space|mark"
+	dl_keys "i|pull" "n|name it" "P|push" "B|save to a file" "U|load a file" "T|scan" "H|history" "v|inspect" "d|remove" "c|prune" "Space|mark"
 }
 
 det_image_sizes() { # index : this image's share of all images, and the largest five
@@ -1441,7 +1562,7 @@ det_volume() {
 	det_list "used by" "${V_USERS[$i]}" ","
 	cta_mark
 	dl_cta "$code" "$st" "inspect"
-	dl_keys "i|create" "d|remove" "c|prune" "Space|mark"
+	dl_keys "f|browse" "B|back up" "U|restore" "i|create" "d|remove" "c|prune" "Space|mark"
 }
 
 det_network() {
@@ -1461,8 +1582,9 @@ det_network() {
 	cta_mark
 	dl_cta "$code" "$st" "inspect"
 	case ${N_NAME[$i]} in
-	bridge | host | none) dl_keys "i|create" "c|prune" ;;
-	*) dl_keys "i|create" "d|remove" "c|prune" "Space|mark" ;;
+	host | none) dl_keys "i|create" "c|prune" ;;
+	bridge) dl_keys "m|members" "i|create" "c|prune" ;;
+	*) dl_keys "m|members" "i|create" "d|remove" "c|prune" "Space|mark" ;;
 	esac
 }
 
@@ -1502,10 +1624,10 @@ det_compose() {
 	fi
 	if ((P_RUN[i] > 0)); then
 		dl_cta "$code" "$st" "logs"
-		dl_keys "t|stop" "R|restart" "p|pull" "v|config" "d|down"
+		dl_keys "t|stop" "R|restart" "m|one service, scale" "f|files" "e|edit" "U|restore a file" "p|pull" "v|config" "d|down"
 	else
 		dl_cta d stopped "up -d"
-		dl_keys "L|logs" "p|pull" "v|config" "d|down"
+		dl_keys "L|logs" "m|one service" "f|files" "e|edit" "U|restore a file" "p|pull" "v|config" "d|down"
 	fi
 }
 
@@ -1533,8 +1655,19 @@ det_system() {
 	local i=$1 n=${#D_TYPE[@]} act=prune p rp
 	if ((i == n)); then
 		det_head "Container logs"
-		dl_wrap "$TX" "The log files Docker keeps for every container (json-file and local drivers). Sizes are measured on demand by a short-lived alpine container, then you confirm before anything is emptied."
+		dl_wrap "$TX" "The log files Docker keeps for every container (json-file and local drivers). Sizes are measured on demand by a short-lived helper container, then you confirm before anything is emptied."
 		act="measure + clear"
+	elif ((i == n + 2)); then
+		det_head "Registry logins"
+		dl_wrap "$TX" "The registries this account has a saved login for. The passwords are never read."
+		act=""
+		for ((p = 0; p < ${#REG_NAME[@]}; p++)); do act+="${act:+$US}${REG_NAME[$p]} · ${REG_KIND[$p]}"; done
+		det_list saved "$act" "$US"
+		cta_mark
+		rp=d
+		((${#REG_NAME[@]})) && rp=g
+		dl_cta "$rp" "${#REG_NAME[@]} saved" "log in or out"
+		return
 	elif ((i > n)); then
 		det_head "Everything unused"
 		dl_wrap "$TX" "docker system prune: stopped containers, unused networks, dangling images and build cache. Asks about all unused images, volumes and a minimum age."
@@ -1586,6 +1719,7 @@ build_details() { # [visible rows]
 	3) det_network "$GI" ;;
 	4) det_compose "$GI" ;;
 	5) det_system "$GI" ;;
+	6) det_swarm "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -1923,10 +2057,12 @@ insp_ev() { # keys while the inspect screen is open (checked before sheet_ev)
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() { # -> KK, this sheet's footer keys by priority
 	case $SHEET in
-	0) KK=("t|start/stop" "L|logs" "d|remove" "Space|mark" "x|clear logs" "i|run" "I|inspect") ;;
-	1) KK=("i|pull" "d|remove" "c|prune" "Space|mark" "H|history") ;;
-	2 | 3) KK=("i|create" "d|remove" "c|prune" "Space|mark") ;;
-	4) KK=("t|up/stop" "L|logs" "d|down") ;;
+	0) KK=("t|start/stop" "L|logs" "d|remove" "Space|mark" "x|clear logs" "i|run" "I|inspect" "W|events" "y|copy") ;;
+	1) KK=("i|pull" "d|remove" "P|push" "n|name" "B|save" "U|load" "T|scan" "c|prune" "Space|mark" "H|history") ;;
+	2) KK=("f|browse" "B|back up" "U|restore" "i|create" "d|remove" "c|prune" "Space|mark") ;;
+	3) KK=("m|members" "i|create" "d|remove" "c|prune" "Space|mark") ;;
+	4) KK=("t|up/stop" "e|edit" "f|files" "m|service" "L|logs" "d|down") ;;
+	6) KK=("m|scale" "U|roll back" "L|logs" "v|raw") ;;
 	5) KK=("x|clear logs" "v|info" "S|stats") ;;
 	esac
 }
@@ -1953,6 +2089,10 @@ sheet_legend() { # -> ST_C / ST_P, the dot legend of this sheet
 		ST_C="  ${YE}●${R}${DI} reclaimable  ${R}${DI}○ nothing to reclaim${R}"
 		ST_P="  ● reclaimable  ○ nothing to reclaim"
 		;;
+	6)
+		ST_C="  ${GR}●${R}${DI} running  ${R}${YE}●${R}${DI} partly  ${R}${RE}●${R}${DI} down  ${R}${DI}○ off${R}"
+		ST_P="  ● running  ● partly  ● down  ○ off"
+		;;
 	*)
 		ST_C="  ${GR}●${R}${DI} in use  ${R}${DI}○ unused${R}"
 		ST_P="  ● in use  ○ unused"
@@ -1960,7 +2100,7 @@ sheet_legend() { # -> ST_C / ST_P, the dot legend of this sheet
 	esac
 }
 
-sheet_counts() { CNP="${COUNT} shown  ·  ${NRUN} running"; }
+sheet_counts() { CNP="$((COUNT - NHEAD)) shown  ·  ${NRUN} running"; }
 
 empty_msg() { # -> EMSG, the compact layout's empty-list line
 	case $ENGINE in
@@ -1977,6 +2117,11 @@ cmd_label() { # cmd... -> SHOWN, the command as the user would type it
 	case $1 in
 	dk | dk_tty) SHOWN="docker ${*:2}" ;;
 	compose_in) SHOWN="${COMPOSE_CMD:-docker compose} -p ${P_NAME[$2]} ${*:3}" ;;
+	vol_tar) SHOWN="docker run --rm (volume $2, read only) tar -czf - . > $3" ;;
+	vol_untar) SHOWN="docker run --rm (volume $2) tar -xzf - < $3" ;;
+	reg_login) SHOWN="docker login $2 --username $3 --password-stdin" ;;
+	reg_logout) SHOWN="docker logout $2" ;;
+	vs_run) SHOWN="$2 $([[ $2 == trivy ]] && echo "image $3" || echo "docker:$3")" ;;
 	*) SHOWN="$*" ;;
 	esac
 }
@@ -2032,16 +2177,17 @@ draw_help() {
 		"${A}containers${R}     ${B}t${R} start/stop ${DI}·${R} ${B}R${R} restart ${DI}·${R} ${B}p${R} pause"
 		"               ${B}e${R} shell ${DI}·${R} ${B}L${R} logs ${DI}·${R} ${B}K${R} kill ${DI}·${R} ${B}d${R} remove"
 		"               ${B}x${R} clear logs ${DI}·${R} ${B}i${R} run a new container ${DI}·${R} ${B}I${R} inspect screen"
-		"               ${B}y${R} copy files in / out ${DI}·${R} ${B}E${R} limits, restart policy"
-		"               ${B}O${R} open the logs tool"
-		"${A}images${R}         ${B}Enter${R} run ${DI}·${R} ${B}i${R} pull ${DI}·${R} ${B}d${R} remove"
-		"               ${B}H${R} layer history"
-		"${A}volumes${R}        ${B}i${R} create ${DI}·${R} ${B}d${R} remove"
-		"${A}networks${R}       ${B}i${R} create ${DI}·${R} ${B}d${R} remove"
-		"${A}compose${R}        ${B}t${R} up/stop ${DI}·${R} ${B}R${R} restart ${DI}·${R} ${B}L${R} logs"
-		"               ${B}p${R} pull ${DI}·${R} ${B}v${R} config ${DI}·${R} ${B}d${R} down"
-		"${A}system${R}         ${B}Enter${R} prune the row ${DI}·${R} ${B}x${R} clear all logs"
-		"${A}any sheet${R}      ${B}v${R} raw inspect ${DI}·${R} ${B}c${R} prune ${DI}·${R} ${B}S${R} live stats"
+		"               ${B}w${R} shell as a user ${DI}·${R} ${B}y${R} copy files ${DI}·${R} ${B}E${R} limits ${DI}·${R} ${B}m${R} networks"
+		"               ${B}n${R} rename ${DI}·${R} ${B}C${R} make an image of it ${DI}·${R} ${B}O${R} logs tool"
+		"${A}images${R}         ${B}Enter${R} run ${DI}·${R} ${B}i${R} pull ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}H${R} history"
+		"               ${B}n${R} name it ${DI}·${R} ${B}P${R} push ${DI}·${R} ${B}B${R} save ${DI}·${R} ${B}U${R} load ${DI}·${R} ${B}T${R} scan"
+		"${A}volumes${R}        ${B}f${R} browse ${DI}·${R} ${B}B${R} back up ${DI}·${R} ${B}U${R} restore ${DI}·${R} ${B}i${R} create ${DI}·${R} ${B}d${R} remove"
+		"${A}networks${R}       ${B}m${R} connect / disconnect ${DI}·${R} ${B}i${R} create ${DI}·${R} ${B}d${R} remove"
+		"${A}compose${R}        ${B}t${R} up/stop ${DI}·${R} ${B}R${R} restart ${DI}·${R} ${B}L${R} logs ${DI}·${R} ${B}p${R} pull ${DI}·${R} ${B}d${R} down"
+		"               ${B}m${R} one service, scale ${DI}·${R} ${B}f${R} files ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}U${R} restore a file"
+		"${A}system${R}         ${B}Enter${R} prune, registry logins ${DI}·${R} ${B}x${R} clear all logs"
+		"${A}swarm${R}          ${B}m${R} scale ${DI}·${R} ${B}U${R} roll back ${DI}·${R} ${B}L${R} logs (sheet 7, when in one)"
+		"${A}any sheet${R}      ${B}v${R} raw inspect ${DI}·${R} ${B}c${R} prune ${DI}·${R} ${B}S${R} stats ${DI}·${R} ${B}W${R} events"
 		"               ${B}X${R} switch docker context"
 		"${A}bulk${R}           ${B}Space${R} mark ${DI}·${R} ${B}a${R} all/none ${DI}·${R} ${B}Esc${R} clear marks"
 		"               ${B}d t R K x${R} act on every marked row"
@@ -2060,24 +2206,559 @@ draw_help() {
 
 # --- Leaving the TUI (term_open, term_close, run_shown in lib/tui.sh) ----------
 
-# Compose commands run from the project's own directory with its files, so a
-# compose file in the caller's directory can never be picked up instead.
-compose_in() { # project-index cmd... (compose args)
-	local i=$1 dir f s
-	shift
-	local -a ca=(-p "${P_NAME[$i]}")
-	dir=${P_WDIR[$i]//\\//}
-	s=${P_CFG[$i]}
+# --- Compose files ----------------------------------------------------------------
+# Where a project's files are is read from the labels of its containers, and
+# anybody who can start a container writes those. So no compose command runs
+# before the file it uses was on the screen, and a folder without the named files
+# is never searched for another one.
+CF=() EF=()          # the compose files and env files of a project that are here
+CF_GONE="" EF_GONE="" # those its labels name that are not
+CF_SEEN=$US          # "project|checksum" of what was shown and agreed to in this session
+CF_BACKUPS="${SCRIPT_DIR}/backups"
+
+compose_files() { # project index -> CF EF CF_GONE EF_GONE
+	local s=${P_CFG[$1]//\\//} f
+	CF=() EF=() CF_GONE="" EF_GONE=""
 	while [[ -n $s ]]; do
 		f=${s%%,*}
 		if [[ $f == "$s" ]]; then s=""; else s=${s#*,}; fi
-		f=${f//\\//}
-		[[ -n $f && -f $f ]] && ca+=(-f "$f")
+		[[ -n $f ]] || continue
+		if [[ -f $f ]]; then CF+=("$f"); else CF_GONE+="${CF_GONE:+, }$f"; fi
 	done
+	s=${P_ENVF[$1]:-}
+	s=${s//\\//}
+	while [[ -n $s ]]; do
+		f=${s%%,*}
+		if [[ $f == "$s" ]]; then s=""; else s=${s#*,}; fi
+		[[ -n $f ]] || continue
+		if [[ -f $f ]]; then EF+=("$f"); else EF_GONE+="${EF_GONE:+, }$f"; fi
+	done
+	return 0
+}
+
+compose_in() { # project-index cmd... (compose args)
+	local i=$1 dir f
+	shift
+	local -a ca=(-p "${P_NAME[$i]}")
+	compose_files "$i"
+	dir=${P_WDIR[$i]//\\//}
+	if ((${#CF[@]})) && [[ -z $CF_GONE && -d $dir ]]; then
+		ca+=(--project-directory "$dir")
+		for f in "${CF[@]}"; do ca+=(-f "$f"); done
+		for f in ${EF[@]+"${EF[@]}"}; do ca+=(--env-file "$f"); done
+	else
+		dir=/ # by its name alone: no file of another project may be picked up
+	fi
 	(
-		cd -- "$dir" 2>/dev/null || cd -- "$SCRIPT_DIR" || exit 1
+		cd -- "$dir" 2>/dev/null || exit 1
 		dkc "${ca[@]}" "$@"
 	)
+}
+
+# What may be shown of a file: in env files only the names; in YAML every value
+# under environment / args, of a key in capitals, and of a key that sounds like a
+# secret. ${NAME} alone tells nothing and stays. Rather too much hidden than too little.
+CF_AWK='
+function keep(v) {
+	sub(/[ \t]+$/, "", v)
+	return v == "" || v ~ /^["\047]?[$][{]?[A-Za-z_][A-Za-z0-9_]*[}]?["\047]?$/ || v ~ /^[&*][A-Za-z0-9_.-]+$/
+}
+{ sub(/\r$/, "") }
+kind == "env" {
+	if (q != "") { if (index($0, q)) q = ""; print "***"; next }
+	if ($0 ~ /^[ \t]*$/) { print; next }
+	if (match($0, /^[ \t]*#?[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_.-]*[ \t]*[=:]/)) {
+		k = substr($0, 1, RLENGTH); v = substr($0, RLENGTH + 1)
+		t = v; sub(/^[ \t]+/, "", t)
+		c = substr(t, 1, 1)
+		if ((c == "\"" || c == "\047") && !index(substr(t, 2), c) && k !~ /#/) q = c
+		print k (keep(v) ? v : "***")
+	} else print ($0 ~ /^[ \t]*#/ ? $0 : "***")
+	next
+}
+{
+	match($0, /^[ \t]*/); n = RLENGTH; t = substr($0, n + 1)
+	if (t == "") { print; next }
+	if (blk != "") {
+		if (n > blk + 0) { print substr($0, 1, n) "***"; next }
+		blk = ""
+	}
+	if (env != "" && !(n > env + 0 || (n == env + 0 && t ~ /^(-|#)/))) env = ""
+	pre = substr($0, 1, n); at = n; note = 0
+	if (t ~ /^#/) { match(t, /^#[# \t]*/); pre = pre substr(t, 1, RLENGTH); t = substr(t, RLENGTH + 1); note = 1 }
+	while (match(t, /^-[ \t]+/)) { pre = pre substr(t, 1, RLENGTH); at = at + RLENGTH; t = substr(t, RLENGTH + 1) }
+	if (match(t, /^("[^"]*"|\047[^\047]*\047|[^] \t"\047{}[#:=][^ \t:=]*)[ \t]*:([ \t]+|$)/)) form = 1
+	else if (match(t, /^["\047]?[A-Za-z_][A-Za-z0-9_.-]*=/)) form = 2
+	else { print ((env != "" && t !~ /^[*]/) ? pre "***" : $0); next }
+	k = substr(t, 1, RLENGTH); v = substr(t, RLENGTH + 1)
+	name = k; gsub(/[ \t"\047:=]/, "", name); low = tolower(name)
+	if (!note && form == 1 && (low == "environment" || low == "args") && env == "") {
+		if (v == "" || v ~ /^[&*#]/) { env = at; print; next }
+		print pre k "***"; blk = at; next
+	}
+	hide = env != "" || name ~ /^[A-Z][A-Z0-9_]*$/ || low ~ /pass|secret|token|api.?key|credential|private|auth|^content$/
+	if (!hide || keep(v) || (low == "secrets" && v ~ /^\[/)) { print; next }
+	print pre k "***"
+	if (!note) blk = n
+}'
+
+cf_mask() { # env|yaml : stdin with its secrets as ***, line by line
+	local l
+	LC_ALL=C awk -v kind="$1" "$CF_AWK" | while IFS= read -r l || [[ -n $l ]]; do
+		act_mask "$l"
+		[[ $ACT_AM == "(not recorded"* ]] && ACT_AM="${l%%[! ]*}*** (the line is hidden: it may hold a secret)"
+		printf '%s\n' "$ACT_AM"
+	done
+}
+
+cf_kind() { # file -> CFK : is it one of the compose files, or an env file?
+	local f
+	CFK=env
+	for f in ${CF[@]+"${CF[@]}"}; do [[ $f == "$1" ]] && CFK=yaml; done
+	return 0
+}
+
+cf_text() { # file : its masked text, under its name
+	cf_kind "$1"
+	printf '%s\n' "--- $1"
+	cf_mask "$CFK" <"$1"
+	printf '\n'
+}
+
+cf_sum() { # -> CFS, the checksum of CF and EF
+	CFS=""
+	((${#CF[@]})) && CFS=$(cat -- "${CF[@]}" ${EF[@]+"${EF[@]}"} 2>/dev/null | cksum)
+	return 0
+}
+
+cf_extra() { # -> CX : the .env file of the folder and the env_file: entries that exist, without EF
+	local i=$1 f d l k
+	CX=()
+	d=${P_WDIR[$i]//\\//}
+	while IFS= read -r l; do
+		[[ -n $l && $l != *'$'* ]] || continue
+		[[ $l == /* || $l == [A-Za-z]:* ]] || l="$d/${l#./}"
+		[[ -f $l ]] || continue
+		k=0
+		for f in ${EF[@]+"${EF[@]}"} ${CX[@]+"${CX[@]}"}; do [[ $f == "$l" ]] && k=1; done
+		((k)) || CX+=("$l")
+	done < <(
+		((${#EF[@]})) || echo .env # compose reads it by itself unless another one was named
+		((${#CF[@]})) && LC_ALL=C awk '
+			function out(s) { gsub(/^[ \t"\047]+|[ \t"\047\r]+$/, "", s); sub(/[ \t]+#.*/, "", s); if (s != "") print s }
+			{ match($0, /^[ \t]*/); n = RLENGTH; t = substr($0, n + 1) }
+			t ~ /^env_file:/ {
+				sub(/^env_file:[ \t]*/, "", t)
+				if (t == "" || t ~ /^#/) { on = 1; at = n; next }
+				gsub(/[][]/, "", t); c = split(t, a, ","); for (i = 1; i <= c; i++) out(a[i])
+				on = 0; next
+			}
+			on && t != "" && (n > at || (n == at && t ~ /^-/)) {
+				sub(/^-[ \t]*/, "", t)
+				if (t ~ /^path:/) { sub(/^path:/, "", t); out(t) } else if (t !~ /^[a-z]+:/) out(t)
+				next
+			}
+			t != "" { on = 0 }' "${CF[@]}"
+	)
+	fd_sweep
+	return 0
+}
+
+cf_show() { # project index : what a compose command is about to use ; 1 = the files are not here
+	local f t k
+	compose_files "$1"
+	ctl_clean t "${P_WDIR[$1]}"
+	printf '  folder : %s\n' "$t"
+	if ((${#CF[@]} == 0)) || [[ -n $CF_GONE || ! -d ${P_WDIR[$1]//\\//} ]]; then
+		ctl_clean t "${CF_GONE:-${P_WDIR[$1]:-its folder}}"
+		printf '  %sNot on this machine: %s%s\n' "$YE" "$t" "$R"
+		printf '  Compose can then only work with the containers it finds by the project name.\n\n'
+		CFS=""
+		return 1
+	fi
+	cf_sum
+	if [[ $CF_SEEN == *"$US${P_NAME[$1]}|$CFS$US"* ]]; then
+		for f in "${CF[@]}" ${EF[@]+"${EF[@]}"}; do
+			ctl_clean t "$f"
+			printf '  file   : %s\n' "$t"
+		done
+		printf '  %sunchanged since you saw it here · f on the list shows it again%s\n\n' "$DI" "$R"
+		return 0
+	fi
+	printf '\n'
+	for f in "${CF[@]}" ${EF[@]+"${EF[@]}"}; do cf_text "$f"; done | act_list
+	cf_extra "$1"
+	for f in ${CX[@]+"${CX[@]}"}; do
+		k=$(LC_ALL=C grep -c '^[[:space:]]*[A-Za-z_]' "$f" 2>/dev/null)
+		ctl_clean t "$f"
+		printf '  %salso read: %s (%s values)%s\n' "$DI" "$t" "${k:-?}" "$R"
+	done
+	printf '  %sValues that may be secret are shown as ***.%s\n\n' "$DI" "$R"
+	return 0
+}
+
+cf_same() { # project index : after the question: are the files still those that were shown?
+	local was=$CFS
+	compose_files "$1"
+	cf_sum
+	[[ -n $CF_GONE ]] && CFS=""
+	if [[ $was != "$CFS" ]]; then
+		printf '\n  %sThe files changed meanwhile: nothing was done. Look at them again.%s\n' "$YE" "$R"
+		return 1
+	fi
+	[[ -n $CFS && $CF_SEEN != *"$US${P_NAME[$1]}|$CFS$US"* ]] && CF_SEEN+="${P_NAME[$1]}|$CFS$US"
+	return 0
+}
+
+cf_ports() { # project index : the port check before a start ; 1 = the user gives up
+	local out
+	PW_IP=() PW_LO=() PW_HI=() PW_PR=() PW_ANY=() PC_NOTE="" PC_HIT=()
+	act_status "checking the ports…"
+	# The output may hold secrets of the project: it stays in this variable.
+	if out=$(ut_tmo 60 compose_in "$1" config 2>/dev/null); then
+		compose_ports <<<"$out"
+		if ((${#PW_LO[@]})); then
+			ports_held "${P_NAME[$1]}"
+			ports_compare
+		fi
+	else
+		PC_NOTE="compose could not read the project, so its ports were not checked"
+	fi
+	ports_ask
+}
+
+compose_go() { # project-index up|stop|restart|down : show the files, ask, run
+	local i=$1 act=$2 nm=${P_NAME[$1]} q done
+	local -a args=("$2")
+	[[ -n $COMPOSE_CMD ]] || {
+		toast "docker compose not found — install the compose plugin" "$RE"
+		return
+	}
+	action_busy && return
+	term_open "Compose $act — $nm"
+	if ! cf_show "$i" && [[ $act == up ]]; then
+		term_close "cannot start $nm: its compose file is not here" "$RE"
+		return
+	elif [[ $act == up && -n $EF_GONE ]]; then
+		ctl_clean q "$EF_GONE"
+		printf '  %sIts env file is gone: %s%s\n' "$RE" "$q" "$R"
+		term_close "cannot start $nm: its env file is not here" "$RE"
+		return
+	fi
+	case $act in
+	up)
+		args=(up -d)
+		q="Create and start $nm?" done="$nm is up"
+		if ! cf_ports "$i"; then
+			printf '  cancelled — nothing started.\n'
+			term_close "$nm not started: a port is taken" "$YE"
+			return
+		fi
+		;;
+	stop) q="Stop ${P_RUN[$i]} container(s) of $nm?" done="$nm stopped" ;;
+	restart)
+		printf '  Restarts the containers as they are; a change in the file needs up (m).\n\n'
+		q="Restart $nm?" done="$nm restarted"
+		;;
+	down)
+		printf '  Stops and removes the project'"'"'s containers and networks.\n\n'
+		q="Take $nm down?" done="$nm is down"
+		;;
+	esac
+	if ! confirm_yes "  $q [y/N] "; then
+		printf '  cancelled — nothing changed.\n'
+		term_close "$act cancelled"
+		return
+	fi
+	[[ $act == down ]] && confirm_yes "  Also delete its named volumes (data)? [y/N] " && args+=(-v)
+	if ! cf_same "$i"; then
+		term_close "the compose files changed — try again" "$YE"
+		return
+	fi
+	printf '\n'
+	if run_shown compose_in "$i" "${args[@]}"; then term_close "$done" "$GR"; else term_close "compose $act failed" "$RE"; fi
+}
+
+do_svc() { # m on a project : one service of it
+	local i=$GI nm=${P_NAME[$GI]} svc act num="" list="" s j cur=0 here=1
+	[[ -n $COMPOSE_CMD ]] || {
+		toast "docker compose not found" "$RE"
+		return
+	}
+	action_busy && return
+	term_open "One service — $nm"
+	cf_show "$i" || here=0
+	act_status "reading the services…"
+	# With the file all its services; without it those that have a container.
+	if ((here)); then
+		while IFS= read -r s; do
+			s=${s%$'\r'}
+			[[ $s =~ ^[A-Za-z0-9._-]+$ ]] && list+="${list:+|}$s"
+		done <<<"$(ut_tmo 60 compose_in "$i" config --services 2>/dev/null)"
+	fi
+	if [[ -z $list ]]; then
+		here=0
+		for j in ${P_SVCS[$i]}; do
+			s=${C_SVC[$j]}
+			[[ -n $s && "|$list|" != *"|$s|"* ]] && list+="${list:+|}$s"
+		done
+	fi
+	if [[ -z $list ]]; then
+		term_close "no service of $nm could be read" "$RE"
+		return
+	fi
+	form_new
+	form_add svc service pick "" "←→ choose" "$list"
+	if ((here)); then
+		form_add act action pick "" "start takes over changes of the file" "start or update|restart|stop|scale"
+		form_add num containers text "" "how many of this service should run"
+	else
+		form_add act action pick "" "starting needs the compose file" "restart|stop"
+	fi
+	if ! form_run "Go on" svc_check svc_live; then
+		term_close "nothing changed"
+		return
+	fi
+	local -a args=()
+	for j in ${P_SVCS[$i]}; do [[ ${C_SVC[$j]} == "$svc" ]] && cur=$((cur + 1)); done
+	printf '  service : %s (%s container(s) now)\n\n' "$svc" "$cur"
+	case $act in
+	start*) args=(up -d "$svc") s="Start or update $svc? What it depends on is started too." ;;
+	restart) args=(restart "$svc") s="Restart $svc?" ;;
+	stop) args=(stop "$svc") s="Stop $svc?" ;;
+	scale)
+		num=$((10#$num))
+		args=(up -d --no-recreate --scale "$svc=$num" "$svc")
+		s="Run $num container(s) of $svc?"
+		((num < cur)) && printf '  %s%s container(s) are removed, with what is stored only in them.%s\n' "$YE" "$((cur - num))" "$R"
+		printf '  %sHolds until the next up: to keep it, write it into the file (deploy: replicas).%s\n\n' "$DI" "$R"
+		;;
+	esac
+	if [[ ${args[0]} == up && -n $EF_GONE ]]; then
+		term_close "its env file is not here: $EF_GONE" "$RE"
+		return
+	elif [[ $act == start* ]] && ! cf_ports "$i"; then
+		term_close "$svc not started: a port is taken" "$YE"
+		return
+	elif ! confirm_yes "  $s [y/N] "; then
+		printf '  cancelled — nothing changed.\n'
+		term_close "nothing changed"
+		return
+	elif ! cf_same "$i"; then
+		term_close "the compose files changed — try again" "$YE"
+		return
+	fi
+	printf '\n'
+	if run_shown compose_in "$i" "${args[@]}"; then term_close "$svc: done" "$GR"; else term_close "$svc: compose failed" "$RE"; fi
+}
+
+svc_live() { # form hook of do_svc
+	if [[ $act == scale ]]; then form_off num 0; else form_off num 1; fi
+}
+
+svc_check() { # form check of do_svc
+	[[ $act != scale || $num =~ ^[0-9]{1,3}$ ]] && return 0
+	form_bad num "a number from 0 to 999"
+	return 1
+}
+
+cf_view() { # f on a project : its files as they are written, values hidden
+	local i=$GI f t
+	action_busy && return
+	compose_files "$i"
+	cf_extra "$i"
+	if ((${#CF[@]} + ${#EF[@]} + ${#CX[@]} == 0)); then
+		toast "the files of ${P_NAME[$i]} are not on this machine" "$YE"
+		return
+	fi
+	term_open "Files — ${P_NAME[$i]}"
+	page cf_all
+	term_close
+}
+
+cf_all() {
+	local f
+	for f in ${CF[@]+"${CF[@]}"} ${EF[@]+"${EF[@]}"} ${CX[@]+"${CX[@]}"}; do cf_text "$f"; done
+}
+
+cf_config() { # project index : compose's own view of the project, values hidden
+	compose_in "$1" config 2>&1 | cf_mask yaml
+}
+
+cf_pick() { # project index, what for -> CFP, one of its files ; 1 = cancelled (on an open action screen)
+	local i=$1 f list=""
+	compose_files "$i"
+	cf_extra "$i"
+	CFP=""
+	for f in ${CF[@]+"${CF[@]}"} ${EF[@]+"${EF[@]}"} ${CX[@]+"${CX[@]}"}; do
+		[[ $f == *"|"* ]] && continue
+		list+="${list:+|}$f"
+	done
+	if [[ -z $list ]]; then
+		printf '  The files of this project are not on this machine.\n'
+		return 1
+	elif [[ $list != *"|"* ]]; then
+		CFP=$list
+	else
+		form_new
+		form_add CFP file pick "" "←→ choose" "$list"
+		form_run "$2" || return 1
+	fi
+	ctl_clean f "$CFP"
+	printf '  file : %s\n\n' "$f"
+}
+
+cf_check() { # project-index new-content file : compose's own check with the new text in place of the file
+	local i=$1 new=$2 f=$3 dir=${P_WDIR[$1]//\\//} g t near="" rc out
+	local -a ca=(-p "${P_NAME[$1]}" --project-directory "$dir")
+	compose_files "$i"
+	cf_kind "$f"
+	t=$new
+	# include: and extends: are looked up beside the file, so the copy has to be there.
+	if [[ $CFK == yaml && -z $GATE ]] && near=$(mktemp "${f%/*}/.toolbox-check.XXXXXX" 2>/dev/null); then
+		cat -- "$new" >"$near" && t=$near
+	fi
+	cp_host t "$t"
+	for g in ${CF[@]+"${CF[@]}"}; do if [[ $g == "$f" ]]; then ca+=(-f "$t"); else ca+=(-f "$g"); fi; done
+	for g in ${EF[@]+"${EF[@]}"}; do if [[ $g == "$f" ]]; then ca+=(--env-file "$t"); else ca+=(--env-file "$g"); fi; done
+	if [[ $CFK == env && " ${EF[*]-} " != *" $f "* ]]; then
+		[[ ${#EF[@]} == 0 && -f $dir/.env && $f != "$dir/.env" ]] && ca+=(--env-file "$dir/.env")
+		ca+=(--env-file "$t") # also one of a service: the same format, so it is at least read once
+	fi
+	act_status "checking with compose…"
+	out=$(cd -- "$dir" 2>/dev/null && ut_tmo 60 dkc "${ca[@]}" config -q 2>&1)
+	rc=$?
+	[[ -n $near ]] && rm -f -- "$near"
+	if ((rc == 0)); then
+		printf '  %s✔ compose accepts it%s\n' "$GR" "$R"
+		return 0
+	fi
+	printf '  %s✖ compose does not accept it:%s\n' "$RE" "$R"
+	while IFS= read -r t; do
+		act_mask "$t"
+		[[ -n $ACT_AM ]] && printf '    %s\n' "${ACT_AM//$near/$f}"
+	done <<<"$out"
+	return 1
+}
+
+cf_diff() { # old new file : the difference, values hidden
+	cf_kind "$3"
+	cf_mask "$CFK" <"$1" >"$BG_DIR/cf.a"
+	cf_mask "$CFK" <"$2" >"$BG_DIR/cf.b"
+	if cmp -s "$BG_DIR/cf.a" "$BG_DIR/cf.b"; then
+		printf '\n  Only values that are not shown here change.\n\n'
+	else
+		wf_diff "$BG_DIR/cf.a" "$BG_DIR/cf.b"
+		printf '  %sValues that may be secret are shown as ***; a change of one alone is not listed.%s\n\n' "$DI" "$R"
+	fi
+}
+
+cf_put() { # project-index new-content file old-text : ask, look again, back up, write, offer up ; closes the screen
+	local i=$1 new=$2 f=$3 old=$4 b=${3//\//%}
+	if ! confirm_yes "  Write it? The old file is kept as a backup. [y/N] "; then
+		printf '  cancelled — the file is as it was.\n'
+		term_close "nothing changed"
+		return
+	fi
+	if ! wf_get "$f" || [[ $WF_OLD != "$old" ]]; then
+		printf '\n  %sSomebody else changed the file meanwhile: nothing was written.%s\n' "$YE" "$R"
+		term_close "${f##*/} changed meanwhile — try again" "$YE"
+		return
+	fi
+	WF_DIR="$CF_BACKUPS/${b//:/%}"
+	printf '\n'
+	if ! wf_put "$new" "$f"; then
+		term_close "${f##*/} was not written" "$RE"
+		return
+	fi
+	if [[ -n $GATE ]]; then
+		term_close
+		return
+	fi
+	printf '  %sbackup: %s · U puts it back%s\n\n' "$DI" "${WF_MADE##*/}" "$R"
+	# Said yes to this very text, so it need not be shown again before the up.
+	compose_files "$i"
+	cf_sum
+	if [[ -n $CF_GONE$EF_GONE ]] || ! confirm_yes "  Apply it now (up -d: changed services are replaced)? [y/N] "; then
+		term_close "${f##*/} saved" "$GR"
+	elif cf_same "$i" && cf_ports "$i" && printf '\n' && run_shown compose_in "$i" up -d; then
+		term_close "${f##*/} saved, ${P_NAME[$i]} is up to date" "$GR"
+	else
+		term_close "${f##*/} saved, but not applied" "$YE"
+	fi
+}
+
+do_cf_edit() { # e on a project : edit a copy, check it, back up, replace
+	local i=$GI f old tmp rc
+	[[ -n $COMPOSE_CMD ]] || {
+		toast "docker compose not found" "$RE"
+		return
+	}
+	action_busy && return
+	term_open "Edit — ${P_NAME[$i]}"
+	if ! cf_pick "$i" "Edit"; then
+		term_close "nothing changed"
+		return
+	fi
+	f=$CFP
+	if ! wf_get "$f" || [[ -z $WF_OLD ]] || ! wf_new < <(printf '%s' "$WF_OLD"); then
+		term_close "${f##*/} could not be read" "$RE"
+		return
+	fi
+	old=$WF_OLD tmp=$TMPF
+	while :; do
+		GATE_READ=1 edit_file "$tmp"
+		rc=$?
+		if ((rc == 2)) || [[ $(cat -- "$tmp" && printf x) == "${old}x" ]]; then
+			rm -f -- "$tmp"
+			term_close "nothing changed"
+			return
+		fi
+		cf_diff <(printf '%s' "$old") "$tmp" "$f"
+		cf_check "$i" "$tmp" "$f" && break
+		printf '\n'
+		if ! GATE_READ=1 confirm_yes "  Edit it again? (no = forget the change) [y/N] "; then
+			rm -f -- "$tmp"
+			term_close "nothing changed: compose did not accept it" "$YE"
+			return
+		fi
+	done
+	printf '\n'
+	cf_put "$i" "$tmp" "$f" "$old"
+	rm -f -- "$tmp"
+}
+
+do_cf_restore() { # U on a project : an older copy of one of its files
+	local i=$GI f old b pick tmp
+	[[ -n $COMPOSE_CMD ]] || {
+		toast "docker compose not found" "$RE"
+		return
+	}
+	action_busy && return
+	term_open "Restore a file — ${P_NAME[$i]}"
+	if ! cf_pick "$i" "Go on"; then
+		term_close "nothing changed"
+		return
+	fi
+	f=$CFP b=${CFP//\//%}
+	WF_DIR="$CF_BACKUPS/${b//:/%}"
+	wf_backups "${f##*/}.[0-9]*"
+	if [[ -z $WF_LIST ]]; then
+		term_close "no backup of ${f##*/} yet: the tool makes one before it writes" "$YE"
+		return
+	fi
+	form_new
+	form_add pick backup pick "" "the newest comes first; ←→ choose" "$WF_LIST"
+	if ! form_run "Show the change" || ! wf_get "$f" || ! wf_open "$WF_DIR/$pick"; then
+		term_close "nothing changed"
+		return
+	fi
+	old=$WF_OLD tmp=$TMPF
+	cf_diff <(printf '%s' "$old") "$tmp" "$f"
+	cf_check "$i" "$tmp" "$f"
+	printf '\n'
+	cf_put "$i" "$tmp" "$f" "$old"
+	rm -f -- "$tmp"
 }
 
 # --- Actions ----------------------------------------------------------------
@@ -2119,9 +2800,13 @@ activate() { # Enter / o
 	1) do_run "${I_REPO[$GI]}:${I_TAG[$GI]}" ;;
 	2 | 3) do_inspect ;;
 	4)
-		if ((P_RUN[GI] > 0)); then do_logs; else compose_quick up; fi
+		if ((P_RUN[GI] > 0)); then do_logs; else compose_go "$GI" up; fi
 		;;
 	5) do_prune_row "$GI" ;;
+	6)
+		SI=$GI
+		if ((GI < ${#SV_ID[@]})); then do_sw_tasks; else do_inspect; fi
+		;;
 	esac
 }
 
@@ -2141,7 +2826,7 @@ toggle() { # t : start/stop a container, up/stop a compose project
 		*) quick "starting ${nm}…" "$nm started" dk start "$id" ;;
 		esac
 		;;
-	4) if ((P_RUN[GI] > 0)); then compose_quick stop; else compose_quick up; fi ;;
+	4) if ((P_RUN[GI] > 0)); then compose_go "$GI" stop; else compose_go "$GI" up; fi ;;
 	*) not_here t "start/stop works on containers and compose" ;;
 	esac
 }
@@ -2290,13 +2975,11 @@ do_clear_logs() { # x : measure, confirm, empty container log files
 		;;
 	esac
 	term_open "Clear container logs — $scope"
-	# Only the download of a missing helper image is a change here.
-	if [[ -n $GATE ]] && ! dk image inspect "$LOG_IMAGE" >/dev/null 2>&1; then
-		gate "pull $LOG_IMAGE, which measures the logs"
-		term_close
+	if ! helper_ok; then
+		term_close "the helper image is not here" "$RE"
 		return
 	fi
-	printf '  %sMeasuring with a short-lived %s container (pulled once if missing)…%s\n\n' "$DI" "$LOG_IMAGE" "$R"
+	printf '  %sMeasuring with a short-lived helper container that can only read them…%s\n\n' "$DI" "$R"
 	log_root
 	local out rc line id kb total=0 n=0
 	out=$(log_helper size "${ids[@]}" 2>&1)
@@ -2378,19 +3061,6 @@ ask_age() { # -> PV_CUT ("" = any age), the moment an item must be older than; 1
 	return 1
 }
 
-compose_quick() { # up | stop | restart
-	[[ -n $COMPOSE_CMD ]] || {
-		toast "docker compose not found — install the compose plugin" "$RE"
-		return
-	}
-	local nm=${P_NAME[$GI]}
-	case $1 in
-	up) compose_up "$GI" ;;
-	stop) quick "stopping ${nm}…" "$nm stopped" compose_in "$GI" stop ;;
-	restart) quick "restarting ${nm}…" "$nm restarted" compose_in "$GI" restart ;;
-	esac
-}
-
 restart() { # R
 	need_engine || return
 	if ((SHEET == 0)) && marked_list; then
@@ -2406,7 +3076,7 @@ restart() { # R
 	sel_gi || return
 	case $SHEET in
 	0) quick "restarting ${C_NAME[$GI]}…" "${C_NAME[$GI]} restarted" dk restart "${C_ID[$GI]}" ;;
-	4) compose_quick restart ;;
+	4) compose_go "$GI" restart ;;
 	*) not_here R "restart works on containers and compose" ;;
 	esac
 }
@@ -2436,6 +3106,7 @@ pause_key() { # p : pause/resume a container, pull a compose project
 	esac
 }
 
+SHELL_SH='if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'
 do_shell() { # container index
 	local i=$1
 	[[ ${C_STATE[$i]} == running ]] || {
@@ -2445,7 +3116,7 @@ do_shell() { # container index
 	action_busy && return
 	term_open "Shell — ${C_NAME[$i]}"
 	printf '  %sbash when the image has it, else sh · exit to return%s\n\n' "$DI" "$R"
-	run_tty dk_tty exec -it "${C_ID[$i]}" sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'
+	run_tty dk_tty exec -it "${C_ID[$i]}" sh -c "$SHELL_SH"
 	TERM_NOWAIT=1 # the user left the shell; run_tty already held an error
 	term_close "left ${C_NAME[$i]}"
 }
@@ -2477,7 +3148,15 @@ do_logs() { # L : the whole log, opened at its newest lines; f follows live
 		compose_in "$GI" logs -f --tail 100
 		term_close
 		;;
-	*) not_here L "logs work on containers and compose" ;;
+	6)
+		sw_sel L || return
+		term_open "Logs — ${SV_NAME[$SI]}"
+		PAGE_END=1
+		page dk service logs --timestamps --tail 2000 "${SV_ID[$SI]}"
+		PAGE_END=0
+		term_close
+		;;
+	*) not_here L "logs work on containers, compose and swarm services" ;;
 	esac
 }
 
@@ -2514,7 +3193,16 @@ do_inspect() { # v
 			return
 		}
 		term_open "Config — ${P_NAME[$GI]}"
-		page compose_in "$GI" config
+		page cf_config "$GI"
+		;;
+	6)
+		if ((GI < ${#SV_ID[@]})); then
+			term_open "Inspect — ${SV_NAME[$GI]}"
+			page dk service inspect "${SV_ID[$GI]}"
+		else
+			term_open "Inspect — ${ND_HOST[GI - ${#SV_ID[@]}]}"
+			page dk node inspect "${ND_ID[GI - ${#SV_ID[@]}]}"
+		fi
 		;;
 	esac
 	term_close
@@ -2802,75 +3490,1248 @@ compose_ports() { # stdin: compose config -> PW_*
 	return 0
 }
 
-# `up` runs behind the spinner and so does its port check: up_job prints
-# "U|project" first, which tells job_collect (up_result) that this was only the
-# check. Without a conflict the real `up` follows by itself.
-compose_up() { # project index
-	local nm=${P_NAME[$1]}
-	if [[ -n $GATE ]] || ((CLI_ON)); then
-		quick "starting ${nm}…" "$nm is up" compose_in "$1" up -d
+# --- Containers: another name, an image of it, a shell as somebody -----------------
+name_ok() { [[ $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]+$ ]]; } # what the engine takes for containers, volumes and networks
+
+do_rename() { # n : a container's name, or one more name for an image
+	need_engine || return
+	sel_gi || return
+	case $SHEET in
+	0) ;;
+	1)
+		do_tag
+		return
+		;;
+	*)
+		not_here n "renames a container, gives an image another name"
+		return
+		;;
+	esac
+	action_busy && return
+	local id=${C_ID[$GI]} old=${C_NAME[$GI]} new i
+	term_open "Rename — $old"
+	[[ -n ${C_PROJ[$GI]} ]] && printf '  %sIt belongs to the compose project %s: the next up may make a new one under the old name.%s\n\n' "$YE" "${C_PROJ[$GI]}" "$R"
+	ask new "  new name " "$old"
+	if [[ $new == "$old" ]]; then
+		term_close "nothing changed"
+		return
+	elif ! name_ok "$new"; then
+		term_close "a name has letters, digits, _ . - and starts with a letter or digit" "$RE"
 		return
 	fi
-	action_busy && return
-	BUSY_MSG="checking the ports of ${nm}…"
-	BUSY_PCT=-1
-	BUSY_PFILE=""
-	ACT_OK="$nm checked"
-	ACT_SHOWN="port check of $nm"
-	JOB=act
-	toast "" ""
-	bg_start up_job "$1" || {
-		JOB=""
-		toast "cannot start a background job" "$RE"
-	}
+	for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+		[[ ${C_NAME[$i]} == "$new" ]] || continue
+		term_close "$new is taken" "$RE"
+		return
+	done
+	printf '\n  Other containers that reach it by its name have to be told.\n\n'
+	if ! confirm_yes "  Rename $old to $new? [y/N] "; then
+		term_close "nothing changed"
+		return
+	fi
+	printf '\n'
+	if run_shown dk rename "$id" "$new"; then term_close "$old is $new now" "$GR"; else term_close "rename failed" "$RE"; fi
 }
 
-up_job() { # project index -> U|name, then H|conflict and W|what was not checked
-	local out h
-	PW_IP=() PW_LO=() PW_HI=() PW_PR=() PW_ANY=() PC_NOTE="" PC_HIT=()
-	printf 'U|%s\n' "${P_NAME[$1]}"
-	# The output may hold secrets of the project: it stays in this variable.
-	if out=$(ut_tmo 60 compose_in "$1" config 2>/dev/null); then
-		compose_ports <<<"$out"
-		if ((${#PW_LO[@]})); then
-			ports_held "${P_NAME[$1]}"
-			ports_compare
-		fi
-	else
-		PC_NOTE="the compose file could not be read, so its ports were not checked"
+ref_ok() { # image name : plausible, and never an option
+	[[ $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$ && $1 != *[/:] && ${#1} -le 255 ]]
+}
+
+ref_split() { # image name -> RF_REG (registry) RF_REPO RF_TAG
+	local r=$1 a=${1%%/*}
+	RF_REG=docker.io RF_TAG=latest
+	if [[ $r == */* && ($a == *.* || $a == *:* || $a == localhost) ]]; then
+		RF_REG=$a
+		r=${r#*/}
 	fi
-	for h in ${PC_HIT[@]+"${PC_HIT[@]}"}; do printf 'H|%s\n' "$h"; done
-	[[ -n $PC_NOTE ]] && printf 'W|%s\n' "$PC_NOTE"
+	[[ ${r##*/} == *:* ]] && RF_TAG=${r##*:} && r=${r%:*}
+	RF_REPO=$r
+}
+
+ref_owner() { # image name -> RO, the id of the image that has that name now ("" = none)
+	local i n=$1
+	RO=""
+	[[ ${n##*/} == *:* ]] || n+=":latest"
+	for ((i = 0; i < ${#I_ID[@]}; i++)); do
+		[[ "${I_REPO[$i]}:${I_TAG[$i]}" == "$n" ]] && RO=${I_ID[$i]}
+	done
 	return 0
 }
 
-up_result() { # BG_OUT of up_job : go on with the `up`, or ask; 1 when it was another action
-	local tag rest nm="" i gi=-1
-	PC_HIT=() PC_NOTE=""
-	while IFS='|' read -r tag rest; do
-		case $tag in
-		U) nm=$rest ;;
-		H) PC_HIT+=("$rest") ;;
-		W) PC_NOTE=$rest ;;
-		*) return 1 ;;
-		esac
-	done <"$BG_OUT"
-	[[ -n $nm ]] || return 1
-	for ((i = 0; i < ${#P_NAME[@]}; i++)); do [[ ${P_NAME[$i]} == "$nm" ]] && gi=$i; done
-	((gi >= 0)) || return 1
-	if ((${#PC_HIT[@]} == 0)); then
-		quick "starting ${nm}…" "$nm is up${PC_NOTE:+ (ports: $PC_NOTE)}" compose_in "$gi" up -d
+ref_ask() { # var prompt : a new image name; says when it moves ; 1 = no usable answer
+	local _r
+	ask _r "$2"
+	[[ -n $_r ]] || return 1
+	if ! ref_ok "$_r"; then
+		printf '  %sThat is no image name like user/app:1.2 or registry.example.com/app:1.2%s\n' "$RE" "$R"
+		return 1
+	fi
+	ref_owner "$_r"
+	[[ -n $RO ]] && printf '\n  %s%s is the name of the image %s now: it moves to the new one.%s\n' "$YE" "$_r" "$RO" "$R"
+	printf -v "$1" '%s' "$_r"
+}
+
+do_commit() { # C : an image from a container as it is now
+	need_engine || return
+	((SHEET == 0)) || {
+		not_here C "makes an image from a container"
+		return
+	}
+	sel_gi || return
+	action_busy && return
+	local id=${C_ID[$GI]} nm=${C_NAME[$GI]} ref
+	term_open "Image from $nm"
+	printf '  Takes the files of the container as they are now, with its settings.\n'
+	printf '  %sNot in it: what is in volumes and mounted folders.%s\n' "$DI" "$R"
+	printf '  %sIn it, for everybody who gets the image: its environment and its files, secrets too.%s\n\n' "$YE" "$R"
+	if ! ref_ask ref "  name of the new image (name:tag, empty cancels) "; then
+		term_close "no image made"
+		return
+	fi
+	printf '\n'
+	[[ ${C_STATE[$GI]} == running ]] && printf '  The container is paused while it is read.\n'
+	if ! confirm_yes "  Make the image $ref from $nm? [y/N] "; then
+		term_close "no image made"
+		return
+	fi
+	printf '\n'
+	if run_shown dk commit "$id" "$ref"; then term_close "image $ref made" "$GR"; else term_close "commit failed" "$RE"; fi
+}
+
+who_check() { # form check of do_shell_as
+	if [[ -n $user && ! $user =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$ ]]; then
+		form_bad user "a name or number, with :group when you want one"
+	elif [[ -n $dir && ($dir != /* || $dir == *[[:cntrl:]]*) ]]; then
+		form_bad dir "an absolute path in the container"
+	else
 		return 0
 	fi
-	term_open "Start — $nm"
-	if ports_ask; then
-		printf '\n'
-		if run_shown compose_in "$gi" up -d; then term_close "$nm is up" "$GR"; else term_close "$nm did not start" "$RE"; fi
-	else
-		printf '  cancelled — nothing started.\n'
-		term_close "$nm not started: a port is taken" "$YE"
+	return 1
+}
+
+do_shell_as() { # w : a shell as a chosen user, in a chosen folder
+	need_engine || return
+	((SHEET == 0)) || {
+		not_here w "opens a shell in a container as a user you name"
+		return
+	}
+	sel_gi || return
+	local i=$GI user="" dir=""
+	local -a o=()
+	[[ ${C_STATE[$i]} == running ]] || {
+		toast "${C_NAME[$i]} is not running — press t to start it" "$YE"
+		return
+	}
+	action_busy && return
+	term_open "Shell as — ${C_NAME[$i]}"
+	form_new
+	form_add user user text "${X_USER[$i]:-}" "name or number, also user:group; empty = the image's own"
+	form_add dir folder text "${X_WDIR[$i]:-}" "where it starts; empty = the image's own"
+	if ! form_run "Open the shell" who_check; then
+		term_close "no shell opened"
+		return
 	fi
+	[[ -n $user ]] && o+=(-u "$user")
+	[[ -n $dir ]] && o+=(-w "$dir")
+	run_tty dk_tty exec -it ${o[@]+"${o[@]}"} "${C_ID[$i]}" sh -c "$SHELL_SH"
+	TERM_NOWAIT=1
+	term_close "left ${C_NAME[$i]}"
+}
+
+# --- Images: another name, push, save, load, scan ------------------------------------
+do_tag() { # n on images
+	local id=${I_ID[$GI]} ref
+	action_busy && return
+	item_key 1 "$GI"
+	term_open "Another name — $IK"
+	printf '  The image gets one more name; the old one stays until you remove it (d).\n'
+	printf '  %sTo push it, the name starts with the registry: registry.example.com/team/app:1.2%s\n\n' "$DI" "$R"
+	if ! ref_ask ref "  new name (empty cancels) "; then
+		term_close "nothing changed"
+		return
+	fi
+	printf '\n'
+	if ! confirm_yes "  Name it $ref? [y/N] "; then
+		term_close "nothing changed"
+		return
+	fi
+	printf '\n'
+	if run_shown dk tag "$id" "$ref"; then term_close "named $ref" "$GR"; else term_close "the name was not taken" "$RE"; fi
+}
+
+do_push() { # P on images
+	need_engine || return
+	((SHEET == 1)) || {
+		not_here P "pushes an image to its registry"
+		return
+	}
+	sel_gi || return
+	action_busy && return
+	local ref="${I_REPO[$GI]}:${I_TAG[$GI]}" i kind="no login is saved for it here (system sheet: Registry logins)"
+	if [[ $ref == *"<none>"* ]]; then
+		toast "it has no name yet — n gives it one" "$YE"
+		return
+	fi
+	ref_split "$ref"
+	term_open "Push — $ref"
+	for ((i = 0; i < ${#REG_NAME[@]}; i++)); do [[ ${REG_NAME[$i]} == "$RF_REG" ]] && kind="saved, ${REG_KIND[$i]}"; done
+	ctl_clean kind "$kind"
+	printf '  registry   : %s%s%s\n  repository : %s\n  tag        : %s\n  image      : %s (%s)\n  login      : %s\n\n' \
+		"$B" "$RF_REG" "$R" "$RF_REPO" "$RF_TAG" "${I_ID[$GI]}" "${I_SIZE[$GI]}" "$kind"
+	if [[ $RF_REG == docker.io && $RF_REPO != */* ]]; then
+		printf '  %sThe names without a user belong to Docker. Name it you/%s first (n).%s\n' "$RE" "$RF_REPO" "$R"
+		term_close "not pushed: the name has no user or registry" "$YE"
+		return
+	fi
+	printf '  Everybody who may read that repository gets the image. What the tag holds\n  there now is replaced.\n\n'
+	if ! confirm_yes "  Push to $RF_REG/$RF_REPO:$RF_TAG? [y/N] "; then
+		term_close "not pushed"
+		return
+	fi
+	printf '\n'
+	if run_shown dk push "$ref"; then term_close "pushed $ref" "$GR"; else term_close "push failed" "$RE"; fi
+}
+
+dest_check() { # form check: dest -> real, a folder here that can be written
+	local p
+	pf_typed p "$dest" "$PWD"
+	if ! pf_real real "$p"; then
+		form_bad dest "no such folder on this machine"
+	elif [[ ! -w $real ]]; then
+		form_bad dest "this folder is not writable"
+	else
+		return 0
+	fi
+	return 1
+}
+
+dest_ask() { # button -> dest, real (the caller's) ; 1 = cancelled
+	form_new
+	form_add dest "folder here" text "$PWD" "the file goes into this folder; nothing there is replaced"
+	form_run "$1" dest_check
+}
+
+dest_free() { # needed-kb : says what is free in $real ; 1 when it is not enough
+	local need
+	ut_free "$real"
+	[[ -n $BFREE ]] || {
+		printf '  free   : not known\n\n'
+		return 0
+	}
+	kb_human "$1"
+	need=$KBH
+	kb_human "$BFREE"
+	printf '  free   : %s\n\n' "$KBH"
+	((BFREE > $1)) && return 0
+	printf '  %sIt needs up to %s: that does not fit there.%s\n' "$RE" "$need" "$R"
+	return 1
+}
+
+do_save() { # B on images : the selected or the marked ones, in one file
+	local dest real="" i out kb=0 n name stage host
+	local -a refs=()
+	if marked_list; then :; else
+		sel_gi || return
+		MG=("$GI")
+	fi
+	action_busy && return
+	for i in "${MG[@]}"; do
+		item_key 1 "$i"
+		refs+=("$IK")
+	done
+	n=${#refs[@]}
+	term_open "Save to a file — $([[ $n == 1 ]] && printf '%s' "${refs[0]}" || printf '%s images' "$n")"
+	if ! dest_ask "Go on"; then
+		term_close "nothing saved"
+		return
+	fi
+	act_status "measuring…"
+	if ! out=$(ut_tmo 60 dk image inspect --format '{{.Size}}' "${refs[@]}" 2>&1); then
+		ctl_clean out "${out%%$'\n'*}"
+		printf '  %s\n' "$out"
+		term_close "the image could not be read" "$RE"
+		return
+	fi
+	for i in $out; do
+		i=${i%$'\r'}
+		[[ $i =~ ^[0-9]{1,15}$ ]] && kb=$((kb + i / 1024 + 1))
+	done
+	now_text out
+	out=${out//[-:]/}
+	name="images-$n-${out/ /-}.tar"
+	if ((n == 1)); then
+		name=${refs[0]##*/}
+		name="${name//[!a-zA-Z0-9._-]/-}-${out/ /-}.tar"
+	fi
+	kb_human "$kb"
+	ctl_clean out "$real/$name"
+	printf '  image  : %s\n' "${refs[@]}" | act_list
+	printf '  file   : %s\n  size   : up to %s\n' "$out" "$KBH"
+	if ! dest_free "$kb"; then
+		term_close "not enough room there" "$RE"
+		return
+	elif ! confirm_yes "  Save it? [y/N] "; then
+		term_close "nothing saved"
+		return
+	fi
+	printf '\n'
+	if ! gate "docker save -o $real/$name ${refs[*]}"; then
+		term_close
+		return
+	fi
+	stage=$(mktemp -d "$real/.toolbox-save.XXXXXX") || {
+		term_close "no folder can be made in $real" "$RE"
+		return
+	}
+	cp_host host "$stage"
+	if ! run_shown dk save -o "$host/$name" "${refs[@]}"; then
+		rm -rf -- "$stage"
+		term_close "save failed — nothing was kept" "$RE"
+		return
+	fi
+	chmod 600 "$stage/$name" 2>/dev/null # an image may hold secrets
+	act_status "reading it back…"
+	if ! img_names "$stage/$name"; then
+		rm -rf -- "$stage"
+		term_close "the file could not be read back — nothing was kept" "$RE"
+	elif [[ -e $real/$name || -L $real/$name ]] || ! mv -- "$stage/$name" "$real/$name"; then
+		term_close "$name is there already; the new file is in $stage" "$YE"
+	else
+		rm -rf -- "$stage"
+		clear_marks
+		printf '  %s✔ read back: %s%s\n' "$GR" "$out" "$R"
+		term_close "saved to $out" "$GR"
+	fi
+}
+
+img_names() { # archive -> IMN, the image names in it ; 1 = it is no whole image archive
+	local out l
+	IMN=()
+	out=$(
+		set -o pipefail
+		tar -tf "$1" 2>/dev/null | LC_ALL=C grep -x 'manifest.json'
+	) || return 1
+	out=$(tar -xOf "$1" manifest.json 2>/dev/null) || return 1
+	while IFS= read -r l; do
+		ref_ok "$l" && IMN+=("$l")
+	done < <(printf '%s\n' "$out" | tr '\n' ' ' | LC_ALL=C awk '{
+		while (match($0, /"RepoTags"[ ]*:[ ]*\[[^]]*\]/)) {
+			t = substr($0, RSTART, RLENGTH); $0 = substr($0, RSTART + RLENGTH)
+			sub(/^[^[]*\[/, "", t)
+			while (match(t, /"[^"]*"/)) { print substr(t, RSTART + 1, RLENGTH - 2); t = substr(t, RSTART + RLENGTH) }
+		}
+	}')
 	return 0
+}
+
+do_load() { # U on images
+	local f t l kb
+	action_busy && return
+	term_open "Load images from a file"
+	if ! pick_file f "$PWD" '*.tar*'; then
+		term_close "nothing loaded"
+		return
+	fi
+	act_status "looking into the file…"
+	if ! img_names "$f"; then
+		printf '  %sIt is no image archive, or it is damaged (docker save makes them).%s\n' "$RE" "$R"
+		term_close "nothing loaded" "$RE"
+		return
+	fi
+	kb=$(wc -c <"$f")
+	kb=$((${kb//[!0-9]/} / 1024))
+	kb_human "$kb"
+	printf '  size   : %s\n  holds  :\n' "$KBH"
+	((${#IMN[@]})) || printf '    images without a name\n'
+	for l in ${IMN[@]+"${IMN[@]}"}; do
+		ref_owner "$l"
+		printf '    %s%s\n' "$l" "${RO:+   now the name of $RO, and then of this image}"
+	done | act_list
+	t="not known from here"
+	if engine_local && [[ $OS_NAME == Linux ]]; then
+		log_root
+		ut_free "$LOG_ROOT"
+		[[ -n $BFREE ]] && kb_human "$BFREE" && t="$KBH in $LOG_ROOT"
+		if [[ -n $BFREE ]] && ((BFREE <= kb)); then
+			printf '  %sOnly %s is free for the engine: it does not fit.%s\n' "$RE" "$KBH" "$R"
+			term_close "not enough room for the engine" "$RE"
+			return
+		fi
+	fi
+	printf '  free   : %s\n\n  Only load files from a source you trust: what you start from them runs here.\n\n' "$t"
+	if ! confirm_yes "  Load it? [y/N] "; then
+		term_close "nothing loaded"
+		return
+	fi
+	cp_host f "$f"
+	printf '\n'
+	if run_shown dk load -i "$f"; then term_close "images loaded" "$GR"; else term_close "load failed" "$RE"; fi
+}
+
+VS_ID=() VS_CNT=() VS_TXT=() # scanned images of this session: id, "critical/high", one line for the pane
+VS_TPL_T='{{ range . }}{{ range .Vulnerabilities }}{{ .Vulnerability.Severity }}|{{ .VulnerabilityID }}|{{ .PkgName }}|{{ .InstalledVersion }}|{{ .FixedVersion }}{{ println }}{{ end }}{{ end }}'
+VS_TPL_G='{{ range .Matches }}{{ .Vulnerability.Severity }}|{{ .Vulnerability.ID }}|{{ .Artifact.Name }}|{{ .Artifact.Version }}|{{ range .Vulnerability.Fix.Versions }}{{ . }} {{ end }}{{ println }}{{ end }}'
+
+vs_of() { # image id -> VS, its index in VS_* ; 1 = not scanned
+	for ((VS = 0; VS < ${#VS_ID[@]}; VS++)); do [[ ${VS_ID[$VS]} == "$1" ]] && return 0; done
+	return 1
+}
+
+vs_run() { # trivy|grype image : its findings to BG_DIR/vs, what it says to the screen
+	local h=${DOCKER_HOST:-}
+	# The scanners know DOCKER_HOST, not docker's contexts.
+	[[ -n $h || $CTX == default ]] || h=$(dk context inspect --format '{{.Endpoints.docker.Host}}' "$CTX" 2>/dev/null)
+	h=${h%$'\r'}
+	[[ -n $h ]] && local -x DOCKER_HOST=$h
+	if [[ $1 == trivy ]]; then
+		trivy image --image-src docker --scanners vuln --format template --template "$VS_TPL_T" "$2" >"$BG_DIR/vs"
+	else
+		printf '%s' "$VS_TPL_G" >"$BG_DIR/vs.tpl"
+		grype "docker:$2" -o template -t "$BG_DIR/vs.tpl" >"$BG_DIR/vs"
+	fi
+}
+
+vs_read() { # findings on stdin -> "critical high medium other", then the sorted table
+	LC_ALL=C awk -F'|' '
+		NF >= 4 {
+			s = tolower($1)
+			r = s == "critical" ? 1 : s == "high" ? 2 : s == "medium" ? 3 : 4
+			if (seen[$0]++) next
+			c[r]++
+			l[r, c[r]] = sprintf("%-9s %-20s %-28s %-20s %s", s, $2, $3, $4, $5 == "" || $5 == " " ? "no fix yet" : "fixed in " $5)
+		}
+		END {
+			print c[1] + 0, c[2] + 0, c[3] + 0, c[4] + 0
+			for (r = 1; r <= 4; r++) for (i = 1; i <= c[r]; i++) print l[r, i]
+		}'
+}
+
+do_scan() { # T on images : known weak spots, with the scanner that is installed
+	need_engine || return
+	((SHEET == 1)) || {
+		not_here T "looks for known weak spots in an image"
+		return
+	}
+	sel_gi || return
+	action_busy && return
+	local id=${I_ID[$GI]} p="" c h m o t
+	command -v grype >/dev/null 2>&1 && p=grype
+	command -v trivy >/dev/null 2>&1 && p=trivy
+	item_key 1 "$GI"
+	term_open "Scan — $IK"
+	if [[ -z $p ]]; then
+		printf '  Neither trivy nor grype is installed. One of them is enough:\n'
+		printf '    https://trivy.dev     https://github.com/anchore/grype\n'
+		term_close "no scanner installed" "$YE"
+		return
+	fi
+	printf '  %s reads the image through docker and compares it with its database of known\n  weak spots. It downloads that database first when it is missing or old: some\n  hundred MB, kept in its own cache. A large image takes minutes.\n\n' "$p"
+	if ! confirm_yes "  Scan $IK with $p? [y/N] "; then
+		term_close "not scanned"
+		return
+	fi
+	printf '\n'
+	if ! run_shown vs_run "$p" "$IK"; then
+		term_close "$p could not scan it" "$RE"
+		return
+	elif [[ -n $GATE ]]; then
+		term_close
+		return
+	fi
+	vs_read <"$BG_DIR/vs" >"$BG_DIR/vs.list"
+	read -r c h m o <"$BG_DIR/vs.list"
+	now_text t
+	vs_of "$id"
+	VS_ID[VS]=$id VS_CNT[VS]="$c/$h"
+	VS_TXT[VS]="$c critical · $h high · $m medium · $o other ($p, ${t:11:5})"
+	printf '  %s\n\n' "${VS_TXT[$VS]}"
+	((c + h + m + o)) && page sed 1d "$BG_DIR/vs.list"
+	if ((c)); then term_close "$c critical, $h high" "$RE"; elif ((h)); then term_close "$h high" "$YE"; else term_close "nothing critical or high" "$GR"; fi
+}
+
+# --- Volumes: browse, back up, restore ---------------------------------------------
+# Everything goes through a container of the pinned helper image that sees this one
+# volume, no network and nothing else, so it works wherever the engine keeps it.
+vol_run() { # ro|rw volume script args…
+	local o=",readonly" s=$3
+	local -a c=(--cap-add DAC_READ_SEARCH)
+	if [[ $1 == rw ]]; then
+		o=""
+		c=(--cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add FSETID --cap-add MKNOD)
+	fi
+	set -- "$2" "${@:4}"
+	dk run -i --rm --name "toolbox-helper-$$-$RANDOM" --network none --log-driver none --read-only --cap-drop ALL "${c[@]}" \
+		--security-opt no-new-privileges --user 0 --entrypoint sh \
+		--mount "type=volume,src=$1,dst=/v$o" "$LOG_IMAGE" -c "$s" sh "${@:2}"
+}
+
+# shellcheck disable=SC2016
+VOL_LS='p=/v$1
+r=$(readlink -f "$p")
+case $r in /v | /v/*) ;; *) echo N; echo "$1 is a link out of the volume, to $(readlink "$p")"; exit ;; esac
+if [ -d "$r" ]; then
+	echo D; echo "folder $1"; echo; ls -lAh "$r/"
+elif [ -f "$r" ]; then
+	echo F; echo "file $1 ($(wc -c <"$r") bytes)"; echo
+	if [ "$(head -c 4096 "$r" | wc -c)" != "$(head -c 4096 "$r" | tr -d "\000" | wc -c)" ]; then
+		echo "not a text; the first 4 KB:"; hexdump -C -n 4096 "$r"
+	else
+		head -c 1048576 "$r"
+		[ "$(wc -c <"$r")" -le 1048576 ] || { echo; echo "… only the first MB is shown"; }
+	fi
+elif [ -e "$r" ]; then echo N; echo "$1 is neither a file nor a folder"
+else echo N; echo "$1 is not there"; fi'
+# shellcheck disable=SC2016
+VOL_SIZE='echo "$(du -sk /v | cut -f1) $(find /v -mindepth 1 ! -type s -print0 | tr -dc "\000" | wc -c)"'
+# The old content goes only after the whole archive is unpacked beside it.
+# shellcheck disable=SC2016
+VOL_IN='set -e
+t=$(mktemp -d /v/.toolbox-restore.XXXXXX)
+trap "rm -rf \"$t\"" EXIT
+tar -xzf - -C "$t"
+find /v -mindepth 1 -maxdepth 1 ! -path "$t" -exec rm -rf {} +
+chown "$(stat -c %u:%g "$t")" /v
+chmod "$(stat -c %a "$t")" /v
+find "$t" -mindepth 1 -maxdepth 1 -exec mv {} /v/ \;'
+
+helper_ok() { # the helper image is here, or is fetched once ; 1 = no (said)
+	dk image inspect "$LOG_IMAGE" >/dev/null 2>&1 && return 0
+	printf '  %sThis uses a small helper image, fetched once (4 MB).%s\n' "$DI" "$R"
+	run_shown dk pull "$LOG_IMAGE" || return 1
+	[[ -z $GATE ]] || return 1 # a dry run did not fetch it, so nothing can be read
+	printf '\n'
+}
+
+vol_users() { # volume -> VU_RUN VU_OFF, its containers that run / do not ; 1 = the engine did not say
+	local out n s
+	VU_RUN="" VU_OFF=""
+	out=$(ut_tmo 30 dk ps -a --filter "volume=$1" --format '{{.Names}}|{{.State}}' 2>/dev/null) || return 1
+	while IFS='|' read -r n s; do
+		[[ -n $n && $n != toolbox-helper-* ]] || continue # ours may still be on its way out
+		case ${s%$'\r'} in
+		exited | created | dead) VU_OFF+="${VU_OFF:+, }$n" ;;
+		*) VU_RUN+="${VU_RUN:+, }$n" ;;
+		esac
+	done <<<"$out"
+	return 0
+}
+
+vol_there() { # volume -> VT = yes | no | unknown
+	local out
+	VT=yes
+	out=$(ut_tmo 30 dk volume inspect --format '{{.Name}}' "$1" 2>&1) && return 0
+	case $out in *"o such volume"* | *"not found"*) VT=no ;; *) VT=unknown ;; esac
+}
+
+do_vol_browse() { # f on volumes : read only
+	local v=${V_NAME[$GI]} p=/ a k
+	action_busy && return
+	term_open "Browse — $v"
+	if ! helper_ok; then
+		term_close "the helper image is not here" "$RE"
+		return
+	fi
+	while :; do
+		act_status "reading…"
+		if ! vol_run ro "$v" "$VOL_LS" "$p" </dev/null >"$BG_DIR/vb" 2>"$BG_DIR/vb.err"; then
+			IFS= read -r a <"$BG_DIR/vb.err"
+			ctl_clean a "$a"
+			printf '  %s\n' "$a"
+			term_close "the volume could not be read" "$RE"
+			return
+		fi
+		IFS= read -r k <"$BG_DIR/vb"
+		page sed 1d "$BG_DIR/vb"
+		[[ $k == D ]] || p=${p%/*}
+		[[ -n $p ]] || p=/
+		printf '\n'
+		ctl_clean a "$p"
+		ask a "  open what in $a (a name, a path, .. = up; empty = done) "
+		[[ -n $a ]] || break
+		[[ $a == /* ]] || a="$p/$a"
+		cp_norm p "$a"
+		printf '\n'
+	done
+	TERM_NOWAIT=1
+	term_close
+}
+
+vol_tar() { # volume file : the volume as a .tar.gz
+	vol_run ro "$1" 'tar -C /v -czf - .' </dev/null >"$2"
+}
+
+vol_untar() { # volume file
+	vol_run rw "$1" "$VOL_IN" <"$2"
+}
+
+tgz_read() { # file -> TGN entries below the top, their names in BG_DIR/tgz ; 1 = damaged or no .tar.gz
+	gzip -t <"$1" 2>/dev/null || return 1
+	(
+		set -o pipefail
+		gzip -dc <"$1" | tar -tf - 2>/dev/null >"$BG_DIR/tgz"
+	) || return 1
+	TGN=$(LC_ALL=C grep -vcx '\./*' "$BG_DIR/tgz")
+	return 0
+}
+
+do_vol_backup() { # B on volumes
+	local v=${V_NAME[$GI]} dest real="" kb="" n="" name ts shown f
+	action_busy && return
+	term_open "Back up a volume — $v"
+	if ! helper_ok; then
+		term_close "the helper image is not here" "$RE"
+		return
+	elif ! dest_ask "Go on"; then
+		term_close "nothing backed up"
+		return
+	fi
+	act_status "measuring the volume…"
+	read -r kb n < <(vol_run ro "$v" "$VOL_SIZE" </dev/null 2>"$BG_DIR/vb.err")
+	if [[ ! $kb =~ ^[0-9]{1,15}$ || ! $n =~ ^[0-9]{1,12}$ ]]; then
+		IFS= read -r f <"$BG_DIR/vb.err"
+		ctl_clean f "$f"
+		printf '  %s\n' "$f"
+		term_close "the volume could not be read" "$RE"
+		return
+	fi
+	now_text ts
+	ts=${ts//[-:]/}
+	name="$v-${ts/ /-}.tar.gz"
+	ctl_clean shown "$real/$name"
+	kb_human "$kb"
+	printf '  volume : %s (%s, %s files and folders)\n  file   : %s\n' "$v" "$KBH" "$n" "$shown"
+	if ! dest_free "$kb"; then
+		term_close "not enough room there" "$RE"
+		return
+	fi
+	if ! vol_users "$v"; then
+		printf '  %sWhich containers use it could not be read.%s\n\n' "$YE" "$R"
+		VU_RUN="?"
+	elif [[ -n $VU_RUN ]]; then
+		printf '  %sIn use by %s: a file that changes while it is read can be broken in\n  the backup. Stop it first, and dump a database with the db or backup tool.%s\n\n' "$YE" "$VU_RUN" "$R"
+	fi
+	if ! confirm_yes "  Back it up? [y/N] "; then
+		term_close "nothing backed up"
+		return
+	fi
+	printf '\n'
+	gate "back up the volume $v to $real/$name" || {
+		term_close
+		return
+	}
+	f=$(umask 077 && mktemp "$real/.toolbox-backup.XXXXXX") || {
+		term_close "no file can be made in $real" "$RE"
+		return
+	}
+	if ! run_shown vol_tar "$v" "$f"; then
+		rm -f -- "$f"
+		term_close "the backup failed — nothing was kept" "$RE"
+		return
+	fi
+	act_status "reading it back…"
+	if ! tgz_read "$f" || ((TGN < n && ${#VU_RUN} == 0)); then
+		rm -f -- "$f"
+		printf '  %sRead back, it is not complete (%s of %s entries): nothing was kept.%s\n' "$RE" "${TGN:-0}" "$n" "$R"
+		term_close "the backup was not complete — nothing was kept" "$RE"
+		return
+	fi
+	if [[ -e $real/$name || -L $real/$name ]] || ! mv -- "$f" "$real/$name"; then
+		term_close "$name is there already; the new file is ${f##*/}" "$YE"
+		return
+	fi
+	file_kbh "$real/$name"
+	printf '  %s✔ read back: %s files and folders, %s%s\n' "$GR" "$TGN" "$KBH" "$R"
+	((TGN == n)) || printf '  %s(%s when it was measured: the volume is in use)%s\n' "$YE" "$n" "$R"
+	term_close "backed up to $shown" "$GR"
+}
+
+file_kbh() { # file -> KBH, its size
+	local b
+	b=$(wc -c <"$1" 2>/dev/null)
+	kb_human $(((${b//[!0-9]/} + 1023) / 1024))
+}
+
+do_vol_restore() { # U on volumes : into a new one; an existing one is replaced
+	local f v def was made=0 l
+	action_busy && return
+	term_open "Restore a volume"
+	if ! helper_ok; then
+		term_close "the helper image is not here" "$RE"
+		return
+	fi
+	printf '  Choose the .tar.gz to restore from.\n'
+	if ! pick_file f "$PWD" '*.tar.gz'; then
+		term_close "nothing restored"
+		return
+	fi
+	act_status "checking the file…"
+	if ! tgz_read "$f"; then
+		term_close "it is damaged, or no .tar.gz" "$RE"
+		return
+	elif LC_ALL=C grep -qE '^/|(^|/)\.\.(/|$)' "$BG_DIR/tgz"; then
+		printf '  %sIt holds paths that lead out of the volume (/… or ..).%s\n' "$RE" "$R"
+		term_close "nothing restored: not a backup of a volume" "$RE"
+		return
+	fi
+	file_kbh "$f"
+	printf '  %s files and folders, %s packed. At the top:\n' "$TGN" "$KBH"
+	LC_ALL=C awk '{ sub(/^\.\//, ""); sub(/\/.*/, "") } $0 != "" && $0 != "." && !s[$0]++ && ++n <= 200' "$BG_DIR/tgz" |
+		while IFS= read -r l; do
+			ctl_clean l "$l"
+			printf '    %s\n' "$l"
+		done | act_list
+	def=${f##*/}
+	def=${def%.tar.gz}
+	[[ $def =~ ^(.+)-[0-9]{8}-[0-9]{6}$ ]] && def=${BASH_REMATCH[1]}
+	def=${def//[!a-zA-Z0-9_.-]/_}
+	vol_there "$def"
+	[[ $VT == no ]] || def+="-restored"
+	printf '\n'
+	ask v "  restore into the volume " "$def"
+	if ! name_ok "$v"; then
+		term_close "no volume can have that name" "$RE"
+		return
+	fi
+	vol_there "$v"
+	was=$VT
+	if [[ $was == unknown ]] || ! vol_users "$v"; then
+		term_close "the engine did not say what uses $v — nothing was done" "$RE"
+		return
+	elif [[ -n $VU_RUN ]]; then
+		printf '\n  %sRunning containers use %s: %s. Stop them first.%s\n' "$RE" "$v" "$VU_RUN" "$R"
+		term_close "$v is in use — nothing was done" "$YE"
+		return
+	fi
+	printf '\n'
+	if [[ $was == yes ]]; then
+		printf '  %s%s exists. Everything in it is deleted and replaced by the backup.%s\n' "$YE" "$v" "$R"
+		[[ -n $VU_OFF ]] && printf '  Stopped containers that use it: %s\n' "$VU_OFF"
+		printf '  To keep what it holds now, back it up first (B).\n\n'
+	fi
+	if ! confirm_yes "  Restore into $v? [y/N] "; then
+		term_close "nothing restored"
+		return
+	fi
+	if [[ $was == yes ]]; then
+		ask_name l "  type the volume's name to replace its content: " "$v"
+		if [[ $l != "$v" ]]; then
+			term_close "not confirmed — nothing was done" "$YE"
+			return
+		fi
+	fi
+	# The questions may have been open for a while.
+	vol_there "$v"
+	if [[ $VT != "$was" ]] || ! vol_users "$v" || [[ -n $VU_RUN ]]; then
+		term_close "$v changed meanwhile, or is in use now — nothing was done" "$YE"
+		return
+	fi
+	printf '\n'
+	if [[ $was == no ]]; then
+		if ! run_shown dk volume create "$v"; then
+			term_close "the volume could not be made" "$RE"
+			return
+		fi
+		[[ -n $GATE ]] || made=1
+		printf '\n'
+	fi
+	if ! run_shown vol_untar "$v" "$f"; then
+		if ((made)); then
+			run_shown dk volume rm "$v"
+			term_close "the restore failed — the new volume was removed again" "$RE"
+		else
+			term_close "the restore failed" "$RE"
+		fi
+		return
+	elif [[ -n $GATE ]]; then
+		term_close
+		return
+	fi
+	act_status "counting…"
+	read -r _ l < <(vol_run ro "$v" "$VOL_SIZE" </dev/null 2>/dev/null)
+	if [[ $l == "$TGN" ]]; then
+		printf '  %s✔ %s files and folders are in it%s\n' "$GR" "$l" "$R"
+		term_close "restored into $v" "$GR"
+	else
+		printf '  %sThe file has %s entries, the volume %s now: look at it (f).%s\n' "$YE" "$TGN" "${l:-?}" "$R"
+		term_close "restored into $v, but the numbers differ" "$YE"
+	fi
+}
+
+# --- Networks: who is in them -------------------------------------------------------
+mem_live() { # form hook of do_member: only the field of the chosen direction
+	local o=0
+	[[ $dir == connect ]] && o=1
+	form_off away $o
+	form_off new $((1 - o))
+	form_off alias $((1 - o))
+}
+
+mem_check() { # form check of do_member
+	if [[ $dir == connect && -n $alias && ! $alias =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+		form_bad alias "one name: letters, digits, _ . -"
+		return 1
+	elif [[ $dir == connect && -z $new ]] || [[ $dir != connect && -z $away ]]; then
+		form_bad dir "there is nothing to ${dir} here"
+		return 1
+	fi
+}
+
+do_member() { # m on networks and containers : docker network connect / disconnect
+	local dir="" new="" away="" alias="" i in="" out="" c n run nets l cnt
+	action_busy && return
+	if ((SHEET == 0)); then
+		c=${C_NAME[$GI]}
+		term_open "Networks of $c"
+		for ((i = 0; i < ${#N_NAME[@]}; i++)); do
+			n=${N_NAME[$i]}
+			if has_item "${C_NETS[$GI]}" "$n"; then
+				in+="${in:+|}$n"
+			elif [[ $n != host && $n != none ]]; then
+				out+="${out:+|}$n"
+			fi
+		done
+		l=network
+	else
+		n=${N_NAME[$GI]}
+		case $n in host | none)
+			toast "$n is no network one can join or leave" "$YE"
+			return
+			;;
+		esac
+		term_open "Members of $n"
+		for ((i = 0; i < ${#C_NAME[@]}; i++)); do
+			if has_item "${C_NETS[$i]}" "$n"; then in+="${in:+|}${C_NAME[$i]}"; else out+="${out:+|}${C_NAME[$i]}"; fi
+		done
+		l=container
+	fi
+	form_new
+	form_add dir action pick "" "" "connect|disconnect"
+	form_add new "$l" pick "" "←→ choose" "$out"
+	form_add alias "also known as" text "" "one more name for it in that network; may stay empty"
+	form_add away "$l" pick "" "←→ choose" "$in"
+	if ! form_run "Go on" mem_check mem_live; then
+		term_close "nothing changed"
+		return
+	fi
+	[[ $dir == connect ]] && away=$new
+	if [[ $l == network ]]; then n=$away; else c=$away; fi
+	if ! nets=$(ut_tmo 30 dk inspect --format '{{.State.Running}}|{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$c" 2>/dev/null); then
+		term_close "$c could not be read" "$RE"
+		return
+	fi
+	nets=${nets%$'\r'}
+	run=${nets%%|*} nets=${nets#*|}
+	set -- $nets
+	cnt=$#
+	printf '  container : %s (%s)\n  networks  : %s\n\n' "$c" "$([[ $run == true ]] && echo running || echo "not running")" "${nets:-none}"
+	local -a args=(network "$dir")
+	if [[ $dir == connect ]]; then
+		[[ -n $alias ]] && args+=(--alias "$alias")
+		printf '  It can then reach the members of %s, and they can reach it.\n\n' "$n"
+		l="Connect $c to $n?"
+	else
+		printf '  Open connections through %s break. Published ports stop when they went through it.\n\n' "$n"
+		l="Take $c out of $n?"
+	fi
+	if ! confirm_yes "  $l [y/N] "; then
+		term_close "nothing changed"
+		return
+	fi
+	if [[ $dir != connect && $run == true ]] && ((cnt <= 1)); then
+		printf '  %sIt is the last network of a running container: nothing reaches it afterwards.%s\n' "$YE" "$R"
+		ask_name l "  type the container's name to go on: " "$c"
+		if [[ $l != "$c" ]]; then
+			term_close "not confirmed — nothing was done" "$YE"
+			return
+		fi
+	fi
+	printf '\n'
+	if run_shown dk "${args[@]}" "$n" "$c"; then term_close "$dir: $c, $n" "$GR"; else term_close "$dir failed" "$RE"; fi
+}
+
+# --- Events -------------------------------------------------------------------------
+F_E='{{.Time}}|{{.Type}}|{{.Actor.ID}}|{{with index .Actor.Attributes "name"}}{{.}}{{end}}|{{with index .Actor.Attributes "exitCode"}}{{.}}{{end}}|{{.Action}}'
+
+ev_show() { # problems|important|everything docker-events-args… : one line each, until it ends
+	local w=$1 off t ty id nm ex ac c d
+	shift
+	off=$(date +%z)
+	d=1
+	[[ $off == -* ]] && d=-1
+	off=$((d * (10#${off:1:2} * 3600 + 10#${off:3:2} * 60)))
+	dk events --format "$F_E" "$@" | while IFS='|' read -r t ty id nm ex ac; do
+		if [[ ! $t =~ ^[0-9]{9,11}$ ]]; then
+			ctl_clean t "$t"
+			printf '  %s\n' "$t"
+			continue
+		fi
+		ac=${ac%$'\r'} c=$MU
+		case $ac in
+		oom | "health_status: unhealthy") c=$RE ;;
+		die) if [[ $ex == 0 ]]; then c=$DI; else c=$RE; fi ;;
+		kill | stop | pause | destroy | delete | remove | disconnect | untag) c=$YE ;;
+		start | unpause | create | "health_status: healthy") c=$GR ;;
+		esac
+		case $w in
+		problems) [[ $c == "$RE" ]] || continue ;;
+		important) [[ $ac != exec_* && $ac != top ]] || continue ;;
+		esac
+		t=$((t + off))
+		dt_to_iso $((t / 86400))
+		[[ -n $ex && $ac == die ]] && ac+=" (exit $ex)"
+		ctl_clean nm "${nm:-${id:0:12}}"
+		ctl_clean ac "$ac"
+		printf '  %s%s %02d:%02d:%02d%s  %-9s %s%s%s  %s\n' "$DI" "$DT" $((t % 86400 / 3600)) $((t % 3600 / 60)) $((t % 60)) "$R" \
+			"$ty" "$c" "$ac" "$R" "$nm"
+	done
+}
+
+ev_check() { # form check of do_events
+	if [[ ! $since =~ ^[0-9]{1,4}[smh]$ ]]; then
+		form_bad since "a time like 30s, 10m or 24h"
+	elif [[ -n $only && ! $only =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]; then
+		form_bad only "the name or id of one container"
+	else
+		return 0
+	fi
+	return 1
+}
+
+do_events() { # W : what the engine reports, live
+	need_engine || return
+	action_busy && return
+	local what only="" since
+	local -a a=()
+	((SHEET == 0)) && sel_gi && only=${C_NAME[$GI]}
+	term_open "Events"
+	form_new
+	form_add what show pick important "problems: exits with an error, out of memory, unhealthy" "important|problems|everything"
+	form_add only container text "$only" "empty = everything in the engine"
+	form_add since "start with the last" text 1h "30s, 10m, 24h; the engine keeps only its newest 256 events"
+	if ! form_run "Watch" ev_check; then
+		term_close
+		return
+	fi
+	a=(--since "$since")
+	[[ -n $only ]] && a+=(--filter "container=$only")
+	printf '  %slive · Ctrl-C to stop%s\n\n' "$DI" "$R"
+	ev_show "$what" "${a[@]}"
+	term_close "events closed"
+}
+
+# Counted for the detail pane, in the background: exits, out-of-memory kills and
+# "unhealthy" per container. Health checks fill the engine's 256 places with their
+# own exec events, so the time they cover is part of the answer.
+ev_count() { # -> V|events|oldest|now, K|id|exits|oom|unhealthy|last exit code
+	local now=${EPOCHSECONDS:-$(date +%s)}
+	dk events --since 24h --until "$now" --format '{{.Time}}|{{.Type}}|{{.Actor.ID}}|{{with index .Actor.Attributes "exitCode"}}{{.}}{{end}}|{{.Action}}' 2>/dev/null |
+		LC_ALL=C awk -F'|' -v now="$now" '
+			NR == 1 { old = $1 }
+			{ n++; sub(/\r$/, "", $5) }
+			$2 != "container" { next }
+			$5 == "die" { d[$3]++; x[$3] = $4; id[$3] = 1 }
+			$5 == "oom" { o[$3]++; id[$3] = 1 }
+			$5 == "health_status: unhealthy" { u[$3]++; id[$3] = 1 }
+			END {
+				if (n) print "V|" n "|" old "|" now
+				for (i in id) print "K|" i "|" d[i] + 0 "|" o[i] + 0 "|" u[i] + 0 "|" x[i]
+			}'
+}
+
+# --- Registry logins --------------------------------------------------------------------
+# Only the names leave this function: the values beside them are secrets.
+reg_list() { # -> L|registry|where its password is kept
+	local f="${DOCKER_CONFIG:-${HOME:-}/.docker}/config.json"
+	[[ -r $f ]] || return 0
+	LC_ALL=C awk '
+		{ s = s $0 "\n" }
+		END {
+			n = length(s); d = 0
+			for (p = 1; p <= n; p++) {
+				c = substr(s, p, 1)
+				if (c == "\"") {
+					v = ""
+					for (q = p + 1; q <= n; q++) {
+						h = substr(s, q, 1)
+						if (h == "\\") { q++; v = v substr(s, q, 1); continue }
+						if (h == "\"") break
+						v = v h
+					}
+					p = q
+					if (val) {
+						if (d == 1 && key[1] == "credsStore") store = v
+						else if (d == 2 && key[1] == "credHelpers") own[key[2]] = v
+						else if (d == 3 && key[1] == "auths" && v != "" && key[3] != "email") has[key[2]] = 1
+						val = 0
+						continue
+					}
+					key[d] = v
+					if (d == 2 && (key[1] == "auths" || key[1] == "credHelpers") && !(v in at)) { at[v] = 1; list[++m] = v }
+				} else if (c == ":") val = 1
+				else if (c == "{" || c == "[") { d++; val = 0; key[d] = "" }
+				else if (c == "}" || c == "]") { d--; val = 0 }
+				else if (c == ",") val = 0
+			}
+			for (i = 1; i <= m; i++) {
+				r = list[i]
+				if (r ~ /\/(access|refresh)-token$/) continue
+				w = (r in own) ? "kept by docker-credential-" own[r] : store != "" ? "kept by docker-credential-" store : has[r] ? "readable in config.json" : ""
+				if (w == "") continue
+				if (r ~ /index\.docker\.io/) r = "docker.io"
+				sub(/^https?:\/\//, "", r); gsub(/[|[:cntrl:]]/, "?", r); gsub(/[|[:cntrl:]]/, "?", w)
+				print "L|" r "|" w
+			}
+			if (store != "") print "L||" store
+		}' "$f"
+}
+
+reg_args() { # registry -> RA : docker takes Docker Hub as no name at all
+	RA=()
+	[[ $1 == docker.io ]] || RA=("$1")
+}
+
+reg_login() { # registry user : the password is in REG_PW, and reaches docker on stdin only
+	reg_args "$1"
+	printf '%s' "$REG_PW" | dk login --username "$2" --password-stdin ${RA[@]+"${RA[@]}"}
+}
+
+reg_logout() { # registry
+	reg_args "$1"
+	dk logout ${RA[@]+"${RA[@]}"}
+}
+
+reg_live() { # form hook of do_registry
+	local o=0
+	[[ $act == "log in" ]] || o=1
+	form_off reg $o
+	form_off user $o
+	form_off REG_PW $o
+	form_off gone $((1 - o))
+}
+
+reg_check() { # form check of do_registry
+	if [[ $act != "log in" ]]; then
+		[[ -n $gone ]] && return 0
+		form_bad act "there is no login to end"
+		return 1
+	fi
+	reg=${reg#http*://}
+	reg=${reg%/}
+	if [[ ! $reg =~ ^[A-Za-z0-9][A-Za-z0-9.:/_-]*$ ]]; then
+		form_bad reg "a host like ghcr.io or registry.example.com:5000"
+	elif [[ -z $user || $user == *[[:cntrl:]]* ]]; then
+		form_bad user "the account there"
+	elif [[ -z $REG_PW ]]; then
+		form_bad REG_PW "a password or, better, an access token"
+	else
+		return 0
+	fi
+	return 1
+}
+
+do_registry() { # Enter on "Registry logins"
+	local act reg="" user="" gone="" REG_PW="" i list="" t
+	action_busy && return
+	term_open "Registry logins"
+	for ((i = 0; i < ${#REG_NAME[@]}; i++)); do list+="${list:+|}${REG_NAME[$i]}"; done
+	form_new
+	form_add act action pick "" "" "log in|log out"
+	form_add reg registry text docker.io "ghcr.io, registry.example.com:5000, …"
+	form_add user user text ""
+	form_add REG_PW "password or token" secret "" "hidden; a token that may only do what you need is safer"
+	form_add gone registry pick "" "←→ choose" "$list"
+	[[ -n $REG_STORE ]] || form_note "Without a credential helper (credsStore) docker keeps the password in its config.json, readable for this account and root."
+	if ! form_run "Go on" reg_check reg_live; then
+		REG_PW=""
+		term_close "nothing changed"
+		return
+	fi
+	printf '\n'
+	if [[ $act == "log in" ]]; then
+		ctl_clean t "$user"
+		if ! confirm_yes "  Log in to $reg as $t? [y/N] "; then
+			REG_PW=""
+			term_close "nothing changed"
+			return
+		fi
+		printf '\n'
+		run_shown reg_login "$reg" "$user"
+		i=$?
+		REG_PW=""
+		if ((i == 0)); then term_close "logged in to $reg" "$GR"; else term_close "the login failed" "$RE"; fi
+	else
+		if ! confirm_yes "  Forget the login for $gone? [y/N] "; then
+			term_close "nothing changed"
+			return
+		fi
+		printf '\n'
+		if run_shown reg_logout "$gone"; then term_close "logged out of $gone" "$GR"; else term_close "the logout failed" "$RE"; fi
+	fi
+}
+
+# --- Swarm --------------------------------------------------------------------------------
+# A node in a swarm has a network of swarm scope (ingress), which the scan reads
+# anyway; only then these calls are made and sheet 07 exists.
+swarm_scan() { # file prefix -> Y|error, W| a service, Q| a node, T| a task
+	local d=$1 ids
+	if ! dk service ls --format '{{.ID}}|{{.Name}}|{{.Mode}}|{{.Replicas}}|{{.Image}}|{{.Ports}}' >"$d.sv" 2>"$d.se"; then
+		ids=""
+		{ IFS= read -r ids <"$d.se"; } 2>/dev/null
+		printf 'Y|%s\n' "${ids:-the services could not be read}"
+		return 0
+	fi
+	dk node ls --format '{{.ID}}|{{.Hostname}}|{{.Status}}|{{.Availability}}|{{.ManagerStatus}}|{{.EngineVersion}}|{{.Self}}' >"$d.nd" 2>/dev/null &
+	ids=$(cut -d'|' -f1 <"$d.sv")
+	if [[ -n $ids ]]; then
+		# shellcheck disable=SC2086
+		dk service ps --no-trunc --format '{{.Name}}|{{.Node}}|{{.DesiredState}}|{{.CurrentState}}|{{.Error}}' $ids >"$d.tk" 2>/dev/null
+	fi
+	wait
+	emit W "$d.sv"
+	emit Q "$d.nd"
+	emit T "$d.tk"
+}
+
+swarm_job() { # the same, for --check
+	job_dir || return 0
+	swarm_scan "$JD/k"
+	[[ $JD == */dkm.* ]] && rm -rf -- "$JD"
+	return 0
+}
+
+sw_tasks() { # service index -> TKL, lines for the pane, and TKE, the newest error
+	local i s=${SV_NAME[$1]}
+	TKL="" TKE=""
+	for ((i = 0; i < ${#TK_NAME[@]}; i++)); do
+		[[ ${TK_NAME[$i]%.*} == "$s" ]] || continue
+		[[ -z $TKE && -n ${TK_ERR[$i]} ]] && TKE=${TK_ERR[$i]}
+		[[ ${TK_WANT[$i]} == Running || ${TK_WANT[$i]} == Ready ]] || continue
+		TKL+="${TKL:+$US}${TK_NAME[$i]##*.} ${TK_NODE[$i]} · ${TK_ST[$i]}"
+	done
+	return 0
+}
+
+det_swarm() { # sheet index
+	local i=$1 n=${#SV_ID[@]}
+	if ((i >= n)); then
+		i=$((i - n))
+		det_head "${ND_HOST[$i]}"
+		det_field node "${ND_ID[$i]:0:12}${ND_SELF[$i]:+ · this one}"
+		sw_node "$i"
+		det_state "$SC" "${ND_ST[$i]}"
+		det_field takes "${ND_AV[$i]}"
+		det_field role "${ND_MGR[$i]:-worker}"
+		det_field engine "${ND_VER[$i]}"
+		cta_mark
+		dl_cta "$SC" "${ND_ST[$i]}" "inspect"
+		return
+	fi
+	det_head "${SV_NAME[$i]}"
+	sw_code "${SV_RUN[$i]}" "${SV_WANT[$i]}"
+	det_state "$SC" "${SV_RUN[$i]} of ${SV_WANT[$i]} running"
+	det_field mode "${SV_MODE[$i]}"
+	det_field image "${SV_IMG[$i]}"
+	det_list ports "${SV_PORTS[$i]//\*:/}" ","
+	sw_tasks "$i"
+	det_list tasks "$TKL" "$US"
+	[[ -n $TKE ]] && det_long "last error" "$TKE"
+	cta_mark
+	dl_cta "$SC" "${SV_RUN[$i]}/${SV_WANT[$i]}" "tasks"
+	dl_keys "m|scale" "U|roll back" "L|logs" "v|raw JSON"
+}
+
+sw_code() { # running wanted -> SC
+	if (($1 >= $2)); then SC=g; elif (($1 == 0)); then SC=r; else SC=y; fi
+	(($2 == 0)) && SC=d
+	return 0
+}
+
+sw_node() { # node index -> SC
+	SC=g
+	[[ ${ND_AV[$1]} == Active ]] || SC=y
+	[[ ${ND_ST[$1]} == Ready ]] || SC=r
+}
+
+sw_sel() { # -> SI, the selected service ; 1 (and a toast) on a node
+	sel_gi || return 1
+	SI=$GI
+	((GI < ${#SV_ID[@]})) && return 0
+	toast "$1 works on a service" "$YE"
+	return 1
+}
+
+do_sw_tasks() { # Enter on a service : its tasks with their history
+	action_busy && return
+	term_open "Tasks — ${SV_NAME[$SI]}"
+	page dk service ps --no-trunc --format 'table {{.Name}}\t{{.Node}}\t{{.DesiredState}}\t{{.CurrentState}}\t{{.Error}}' "${SV_ID[$SI]}"
+	term_close
+}
+
+F_SV='{{with .Spec.Mode.Replicated}}{{.Replicas}}{{end}}|{{.Spec.TaskTemplate.ContainerSpec.Image}}|{{with .PreviousSpec}}yes|{{with .Mode.Replicated}}{{.Replicas}}{{end}}|{{.TaskTemplate.ContainerSpec.Image}}{{end}}'
+do_sw_scale() { # m on a service
+	local nm=${SV_NAME[$SI]} id=${SV_ID[$SI]} n cur
+	[[ ${SV_MODE[$SI]} == replicated ]] || {
+		toast "$nm runs as ${SV_MODE[$SI]}: its number follows from the nodes" "$YE"
+		return
+	}
+	action_busy && return
+	term_open "Scale — $nm"
+	cur=$(ut_tmo 30 dk service inspect --format "$F_SV" "$id" 2>/dev/null)
+	cur=${cur%%|*}
+	if [[ ! $cur =~ ^[0-9]{1,9}$ ]]; then
+		term_close "$nm could not be read" "$RE"
+		return
+	fi
+	printf '  %s of %s running\n\n' "${SV_RUN[$SI]}" "$cur"
+	ask n "  how many should run " "$cur"
+	if [[ ! $n =~ ^[0-9]{1,4}$ ]]; then
+		term_close "that is no number — nothing changed" "$YE"
+		return
+	elif ((10#$n == cur)); then
+		term_close "nothing changed"
+		return
+	fi
+	n=$((10#$n))
+	((n == 0)) && printf '  %sWith 0 the service is off.%s\n' "$YE" "$R"
+	if ! confirm_yes "  Change $nm from $cur to $n? [y/N] "; then
+		term_close "nothing changed"
+		return
+	fi
+	printf '\n'
+	if run_shown dk service scale -d "$nm=$n"; then
+		term_close "$nm goes to $n — r shows how far it is" "$GR"
+	else
+		term_close "scale failed" "$RE"
+	fi
+}
+
+do_sw_rollback() { # U on a service
+	local nm=${SV_NAME[$SI]} id=${SV_ID[$SI]} out now img prev pn pimg
+	action_busy && return
+	term_open "Roll back — $nm"
+	if ! out=$(ut_tmo 30 dk service inspect --format "$F_SV" "$id" 2>/dev/null); then
+		term_close "$nm could not be read" "$RE"
+		return
+	fi
+	IFS='|' read -r now img prev pn pimg <<<"${out%$'\r'}"
+	if [[ $prev != yes ]]; then
+		term_close "$nm was not changed yet: there is nothing to go back to" "$YE"
+		return
+	fi
+	ctl_clean img "${img%@*}"
+	ctl_clean pimg "${pimg%@*}"
+	printf '  now    : %s%s\n  before : %s%s\n\n' "$img" "${now:+ x $now}" "$pimg" "${pn:+ x $pn}"
+	printf '  All settings of the service go back to those before its last change, the\n  environment and mounts too. A second rollback undoes this one.\n\n'
+	if ! confirm_yes "  Roll $nm back? [y/N] "; then
+		term_close "nothing changed"
+		return
+	fi
+	printf '\n'
+	if run_shown dk service rollback -d "$nm"; then
+		term_close "$nm goes back — r shows how far it is" "$GR"
+	else
+		term_close "rollback failed" "$RE"
+	fi
 }
 
 # --- Limits and restart policy (docker update) -----------------------------------
@@ -3762,22 +5623,7 @@ do_remove() { # d : remove the selection (compose: down), always confirmed
 		fi
 		;;
 	4)
-		[[ -n $COMPOSE_CMD ]] || {
-			toast "docker compose not found" "$RE"
-			return
-		}
-		local nm=${P_NAME[$GI]}
-		term_open "Compose down — $nm"
-		printf '  Stops and removes the project'"'"'s containers and networks.\n\n'
-		args=(down)
-		if confirm_yes "  Take $nm down? [y/N] "; then
-			confirm_yes "  Also delete its named volumes (data)? [y/N] " && args+=(-v)
-			printf '\n'
-			if run_shown compose_in "$GI" "${args[@]}"; then term_close "$nm is down" "$GR"; else term_close "down failed" "$RE"; fi
-		else
-			printf '  cancelled — nothing changed.\n'
-			term_close "down cancelled"
-		fi
+		compose_go "$GI" down
 		;;
 	*) not_here d "remove works on containers, images, volumes, networks, compose" ;;
 	esac
@@ -4423,6 +6269,9 @@ do_prune_row() { # system row index: df types, then logs, then everything
 	if ((i == n)); then
 		do_clear_logs
 		return
+	elif ((i == n + 2)); then
+		do_registry
+		return
 	fi
 	case ${D_TYPE[$i]:-all} in
 	Images) prune_kind images ;;
@@ -4490,7 +6339,13 @@ handle_ev() {
 	KEY:p) pause_key ;;
 	KEY:K) do_kill ;;
 	KEY:e)
-		if ((SHEET == 0)) && need_engine && sel_gi; then do_shell "$GI"; else not_here e "shell works on a running container"; fi
+		if ((SHEET == 4)) && need_engine && sel_gi; then
+			do_cf_edit
+		elif ((SHEET == 0)) && need_engine && sel_gi; then
+			do_shell "$GI"
+		else
+			not_here e "opens a shell in a container, edits the file of a project"
+		fi
 		;;
 	KEY:L) do_logs ;;
 	KEY:x) do_clear_logs ;;
@@ -4503,6 +6358,47 @@ handle_ev() {
 	KEY:X) do_context ;;
 	KEY:y) do_copy ;;
 	KEY:E) do_update ;;
+	KEY:w) do_shell_as ;;
+	KEY:n) do_rename ;;
+	KEY:C) do_commit ;;
+	KEY:P) do_push ;;
+	KEY:T) do_scan ;;
+	KEY:W) do_events ;;
+	KEY:B)
+		need_engine || return 0
+		case $SHEET in
+		1) do_save ;;
+		2) sel_gi && do_vol_backup ;;
+		*) not_here B "saves images and backs up volumes" ;;
+		esac
+		;;
+	KEY:U)
+		need_engine || return 0
+		case $SHEET in
+		1) do_load ;;
+		2) do_vol_restore ;;
+		4) sel_gi && do_cf_restore ;;
+		6) sw_sel U && do_sw_rollback ;;
+		*) not_here U "loads images, restores volumes and compose files" ;;
+		esac
+		;;
+	KEY:f)
+		need_engine || return 0
+		case $SHEET in
+		2) sel_gi && do_vol_browse ;;
+		4) sel_gi && cf_view ;;
+		*) not_here f "shows the files of a volume or a compose project" ;;
+		esac
+		;;
+	KEY:m)
+		need_engine || return 0
+		case $SHEET in
+		0 | 3) sel_gi && do_member ;;
+		4) sel_gi && do_svc ;;
+		6) sw_sel m && do_sw_scale ;;
+		*) not_here m "networks of a container, members of a network, services" ;;
+		esac
+		;;
 	KEY:O) sheet_jump "opens the logs tool from a container" ;;
 	KEY:i) new_item ;;
 	KEY:d) do_remove ;;
@@ -4602,6 +6498,24 @@ EOF
 		*) if ((${#CK_ONLY[@]})); then ck_add crit "$n" "${C_STATE[$i]}: $s"; else ck_add ok "$n" "$s"; fi ;;
 		esac
 	done
+	if ((SWARM)); then
+		extra_apply <<EOF
+$(swarm_job)
+EOF
+		# A worker cannot see the services; that is the managers' check then.
+		[[ -n $SW_ERR && $SW_ERR != *anager* ]] && ck_add unknown swarm "$SW_ERR"
+		for ((i = 0; i < ${#SV_ID[@]}; i++)); do
+			sw_code "${SV_RUN[$i]}" "${SV_WANT[$i]}"
+			s="${SV_RUN[$i]} of ${SV_WANT[$i]} running"
+			case $SC in r) n=crit ;; y) n=warn ;; *) n=ok ;; esac
+			ck_add "$n" "service ${SV_NAME[$i]}" "$s"
+		done
+		for ((i = 0; i < ${#ND_ID[@]}; i++)); do
+			sw_node "$i"
+			case $SC in r) n=crit ;; *) n=ok ;; esac
+			ck_add "$n" "node ${ND_HOST[$i]}" "${ND_ST[$i]}, ${ND_AV[$i]}"
+		done
+	fi
 	ck_end
 }
 
@@ -4623,7 +6537,7 @@ EOF
 		return 1
 	fi
 	extra_apply <<EOF
-$(extra_job "$NRUN")
+$(extra_job "$NRUN" "$SWARM")
 EOF
 	js_val engine_version "$ENGINE_VER" platform "$ENGINE_OS" context "$CTX" compose_version "$COMPOSE_VER"
 	js_table containers
@@ -4656,6 +6570,18 @@ EOF
 		js_row type "${D_TYPE[$i]}" total# "${D_TOTAL[$i]:-}" active# "${D_ACTIVE[$i]:-}" size "${D_SIZE[$i]:-}" \
 			reclaimable "${D_RECL[$i]:-}"
 	done
+	js_table registry_logins
+	for ((i = 0; i < ${#REG_NAME[@]}; i++)); do js_row registry "${REG_NAME[$i]}" password "${REG_KIND[$i]}"; done
+	js_table swarm_services
+	for ((i = 0; i < ${#SV_ID[@]}; i++)); do
+		js_row name "${SV_NAME[$i]}" mode "${SV_MODE[$i]}" running# "${SV_RUN[$i]}" wanted# "${SV_WANT[$i]}" \
+			image "${SV_IMG[$i]}" ports "${SV_PORTS[$i]}"
+	done
+	js_table swarm_nodes
+	for ((i = 0; i < ${#ND_ID[@]}; i++)); do
+		js_row name "${ND_HOST[$i]}" state "${ND_ST[$i]}" availability "${ND_AV[$i]}" role "${ND_MGR[$i]:-worker}" \
+			engine "${ND_VER[$i]}"
+	done
 	js_close
 }
 
@@ -4667,7 +6593,7 @@ print_plain() {
 $(scan_job)
 EOF
 	[[ $ENGINE == ok ]] && extra_apply <<EOF
-$(extra_job "$NRUN")
+$(extra_job "$NRUN" "$SWARM")
 EOF
 	printf '\n  %s %s\n' "DOCKER MANAGER" "$TOOLBOX_VERSION"
 	if [[ $ENGINE != ok ]]; then
@@ -4721,6 +6647,26 @@ EOF
 		printf '  %-16s %-7s %-7s %-10s %s\n' "${D_TYPE[$i]}" "${D_TOTAL[$i]:--}" \
 			"${D_ACTIVE[$i]:--}" "${D_SIZE[$i]:--}" "${D_RECL[$i]:--}"
 	done
+
+	printf '\n  REGISTRY LOGINS (%s)\n' "${#REG_NAME[@]}"
+	for ((i = 0; i < ${#REG_NAME[@]}; i++)); do
+		cell a "${REG_NAME[$i]}" 36
+		printf '  %s %s\n' "$a" "${REG_KIND[$i]}"
+	done
+
+	if ((SWARM)); then
+		printf '\n  SWARM (%s services, %s nodes)%s\n' "${#SV_ID[@]}" "${#ND_ID[@]}" "${SW_ERR:+  $SW_ERR}"
+		printf '  %-32s %-10s %-8s %s\n' SERVICE MODE RUNNING IMAGE
+		for ((i = 0; i < ${#SV_ID[@]}; i++)); do
+			cell a "${SV_NAME[$i]}" 32
+			printf '  %s %-10s %-8s %s\n' "$a" "${SV_MODE[$i]}" "${SV_RUN[$i]}/${SV_WANT[$i]}" "${SV_IMG[$i]}"
+		done
+		printf '  %-32s %-10s %-8s %s\n' NODE STATE TAKES ROLE
+		for ((i = 0; i < ${#ND_ID[@]}; i++)); do
+			cell a "${ND_HOST[$i]}" 32
+			printf '  %s %-10s %-8s %s\n' "$a" "${ND_ST[$i]}" "${ND_AV[$i]}" "${ND_MGR[$i]:-worker}"
+		done
+	fi
 	printf '\n  %s\n\n' "Run ./cli.sh docker in a terminal for the interactive UI."
 	return "$rc"
 }
@@ -4753,6 +6699,7 @@ main() {
 	detect_colors
 	make_blanks
 	detect_os
+	pick_sudo # a compose file may belong to root
 	docker_context
 
 	init_term

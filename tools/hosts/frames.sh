@@ -18,7 +18,9 @@ frames_seed() {
 fr_hosts_reset() {
 	E_LN=() E_IP=() E_NM=() E_ON=() E_G=() E_NN=() E_POS=() E_FL=() E_OT=() E_FIRST=() E_CM=()
 	R_IDX=() R_NM=() R_ST=() R_DC=() R_AUX=() R_HAY=()
-	G_NAME=() G_S=() G_E=() G_N=() G_ON=() G_CF=() G_DUP=() G_FOLD=() G_KIND=()
+	G_NAME=() G_S=() G_E=() G_N=() G_ON=() G_CF=() G_DUP=() G_FOLD=() G_KIND=() G_SRC=()
+	RL_G=() RL_S=() RL_T=() RL_ON=0
+	HC_ALL=$'\n' HC_N=0 HC_BAD=0 HC_MORE=0
 	X_LN=() X_KIND=() X_TXT=()
 	M_IP=() M_NM=()
 	P_NAME=() P_AT=() P_N=() P_WHEN=() P_NOTE=() P_CUR=()
@@ -53,7 +55,7 @@ fr_r_add() { # idx name status code aux hay
 fr_g_add() { # name start end names on conflicts dups fold kind
 	local i=${#G_NAME[@]}
 	G_NAME[i]=$1 G_S[i]=$2 G_E[i]=$3 G_N[i]=$4 G_ON[i]=$5 G_CF[i]=$6 G_DUP[i]=$7
-	G_FOLD[i]=$8 G_KIND[i]=$9
+	G_FOLD[i]=$8 G_KIND[i]=$9 G_SRC[i]=${10:-}
 }
 
 fr_x_add() { # line kind text
@@ -94,7 +96,8 @@ fr_hosts_linux() {
 
 	fr_g_add dev-block 12 14 3 2 0 0 0 group
 	fr_g_add "203.0.113.0 list" 16 18 400 380 2 1 1 run
-	fr_g_add ads-blocklist 20 38 1200 1200 0 0 1 group
+	fr_g_add ads-blocklist 20 38 1200 1200 0 0 1 group \
+		"0.0.0.0 https://raw.lists.example.org/some/quite/long/path/hosts-unified.txt"
 
 	fr_x_add 40 unclosed "# >>> group broken-link"
 	fr_x_add 44 bad "this line is not valid at all"
@@ -139,11 +142,12 @@ fr_hosts_linux() {
 
 frames_states() {
 	printf '%s\n' entries groups profiles system search noresults help \
-		settings pending empty toast busy compact smallfull tiny
+		settings pending empty toast busy compact smallfull tiny \
+		checked refresh
 	((FR_QUICK)) && return 0
 	printf '%s\n' enmulti encomment enoff enconf enconf2 endup enbad \
 		engroup enfold enprob enunclosed profold sysdns sysdefs sysbackup \
-		resolved resmiss nofile end
+		resolved resmiss nofile end chkdiff chkgone chkfold refbad refnew
 }
 
 frames_deep() {
@@ -191,7 +195,17 @@ frames_apply() { # STATE
 	case $st in
 	entries | enmulti | encomment | enoff | enconf | enconf2 | endup | enbad | \
 		engroup | enfold | enprob | enunclosed | resolved | resmiss) SHEET=0 ;;
+	checked | chkdiff | chkgone | chkfold)
+		hc_apply <<<$'U|10.0.0.14|ping\nU|192.168.1.50|\nU|10.0.0.20|\nU|10.0.0.21|TCP 22 refused
+Q|db.internal|10.0.0.14|ok|10.0.0.14\nQ|nas.local|192.168.1.50|own|\nQ|queue.local|10.0.0.21|none|
+Q|cache.local|10.0.0.20|differs|203.0.113.20,203.0.113.21\nQ|api.dev.local|127.0.0.1|differs|198.51.100.7'
+		;;
 	groups) SHEET=1 ;;
+	refresh | refbad | refnew)
+		SHEET=1 RL_ON=1
+		[[ $st == refresh ]] && RL_G=(ads-blocklist) RL_S=(ok) RL_T=("3h ago: 1200 names, +14 -2")
+		[[ $st == refbad ]] && RL_G=(ads-blocklist) RL_S=(size) RL_T=("2d ago: not applied: from 1200 to 12 names at once")
+		;;
 	profiles | profold) SHEET=2 ;;
 	system | sysdns | sysdefs | sysbackup) SHEET=3 ;;
 	search)
@@ -274,6 +288,11 @@ frames_apply() { # STATE
 	sysbackup) fr_hosts_pick 3 ;;
 	resolved) fr_hosts_pick 6 ;;
 	resmiss) fr_hosts_pick 8 ;;
+	checked) fr_hosts_pick 14 ;;
+	chkdiff) fr_hosts_pick 5 ;;
+	chkgone) fr_hosts_pick 9 ;;
+	chkfold) fr_hosts_pick 19 ;;
+	refresh | refbad | refnew) fr_hosts_pick 2 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))

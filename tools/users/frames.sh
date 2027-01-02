@@ -25,6 +25,9 @@ fr_users_reset() {
 	R_FILE=() R_LINE=() R_KIND=() R_WHO=() R_NOPW=() R_TEXT=()
 	H_KEY=() H_VAL=()
 	L_KIND=() L_USER=() L_FROM=() L_WHEN=() L_N=() L_EXTRA=()
+	S_USER=() S_TTY=() S_FROM=() S_WHEN=() S_IDLE=() S_ID=() S_MINE=() S_NP=() S_WHAT=()
+	V_KIND=() V_WHO=() V_CODE=() V_TEXT=() V_UI=()
+	HM_N=() HM_KB=() HM_T=() HM_PART=()
 	UOS="" TOOLSET="" ME="" OP=""
 	HAS_SUDO=0 HAS_VISUDO=0 SHADOW_OK=0 SUDOERS_OK=0
 	UID_MIN=1000 TODAY=20790 ADMIN_GRP=""
@@ -44,6 +47,8 @@ fr_users_reset() {
 # locked service account whose keys still log in, an empty-password temp
 # account, must-change and expired passwords, a nologin system bot, a
 # long-named user and one whose home is gone. sshd allows dev+deploy only.
+# An account of a directory, one locked out by failed logins, second factors,
+# five sessions (one is ours) and everything the review can find.
 fr_users_linux() {
 	fr_users_reset
 	scan_apply <<'EOF'
@@ -59,6 +64,9 @@ U|pwxp|1006|1006||/home/pwxp|/bin/bash|1|$6$hashhash|20600|0|30||
 U|sysbot|999|999||/var/lib/sysbot|/usr/sbin/nologin|1|*|0|0|99999||
 U|very-long-username-that-must-clip|1007|1007||/home/very-long-username-that-must-clip|/bin/bash|1|$6$hashhash|20780|0|99999||
 U|misshome|1008|1008||/home/gone|/bin/bash|0|$6$hashhash|20780|0|99999||
+U|jdoe@corp.example|70001|70001|Jane Doe|/home/jdoe|/bin/bash|1|dir|||||
+U|toor|0|0||/root|/bin/bash|1|$6$hashhash|20780|0|99999||
+U|ops|1009|1009||/home/ops|/bin/bash|1|$6$hashhash|20780|0|99999||
 G|root|0|
 G|sudo|27|dev
 G|dev|1000|
@@ -76,6 +84,24 @@ R|/etc/sudoers.d/backup|1|rule|backup|1|backup ALL=(ALL) NOPASSWD: /usr/bin/rsyn
 R|/etc/sudoers|5|alias|ADMINS|0|User_Alias ADMINS = dev, deploy
 R|/etc/sudoers.d/deploy|1|rule|ADMINS|0|ADMINS ALL=(ALL) ALL
 R|/etc/sudoers|9|defaults||0|Defaults env_reset, mail_badpass
+R|/etc/sudoers.d/ops|2|rule|ops|1|ops ALL=(ALL) NOPASSWD: /usr/bin/vim /etc/hosts, /usr/bin/systemctl restart *, /usr/bin/less
+K|ops|/home/ops/.ssh/authorized_keys|1|0||ED25519||SHA256:DeployKeyFingerprintValue12345678|ci deploy|AAAAC3NzaC1lZDI1NTE5AAAAJ.example|ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAJ.example ci deploy
+D|u|jdoe@corp.example|sss
+Q|sshd|pam_google_authenticator.so|nullok
+T|dev|yes
+T|deploy|no
+M|dev|20790
+M|deploy|20600
+M|pwxp|0
+M||20100
+F|-|3|600|faillock
+F|ops|4|2026-12-13 11:58:00|198.51.100.7|8
+Y|dev|pts/0|10.0.0.14|Dec 13 11:58|active|12|1|3|bash
+Y|deploy|pts/1|build-runner-07.a-rather-long-name.example.com|Dec 13 11:20|00:38|14|0|2|rsync
+Y|ops|pts/2|10.0.0.9|Dec 10 08:00|>1 day|3|0|1|vim
+Y|jdoe@corp.example||10.0.0.77|2026-12-13 09:00||21|0|0|
+Y|dev|pts/4|10.0.0.14|Dec 13 11:59|00:01||2|1|tmux: client
+B|dev
 H|PermitRootLogin|prohibit-password
 H|PasswordAuthentication|yes
 H|AllowUsers|dev deploy
@@ -93,9 +119,11 @@ EOF
 fr_users_win() {
 	fr_users_reset
 	scan_apply <<'EOF'
-O|windows|net|dev|dev|1|1|0|0|0|1|windows|1000|0|Administrators|1
-U|dev|-|-|Dev Ops|C:/Users/dev||1|win|||||active=Yes;pwset=12/1/2026;pwexp=Never;last=12/13/2026 11:58 AM;exp=Never
-U|guest|-|-|Guest|C:/Users/Guest||1|win|||||active=No;pwset=Never;pwexp=Never;last=Never;exp=Never
+O|windows|net|dev|dev|1|1|0|0|0|1|windows|1000|20790|Administrators|1
+U|dev|-|-|Dev Ops|C:/Users/dev||1|win|||||active=Yes;pwset=12/1/2026;pwexp=Never;last=12/13/2026 11:58 AM;exp=Never;lday=2026-12-13
+U|guest|-|-|Guest|C:/Users/Guest||1|win|||||active=No;pwset=Never;pwexp=Never;last=Never;exp=Never;lday=Never
+Y|dev|console||12/13/2026 11:58 AM|active|1|1|0|Active
+Y|guest|||12/12/2026 8:00 AM|1+02:10|2|0|0|Disc
 G|Administrators|-|dev
 G|Users|-|dev,guest
 G|Guests|-|guest
@@ -105,12 +133,13 @@ EOF
 }
 
 frames_states() {
-	printf '%s\n' users groups keys logins sudo search noresults help settings \
+	printf '%s\n' users groups keys logins sudo sessions review search noresults help settings \
 		pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' usrroot usrdeploy usrlocked usrempty usrmust usrexp usrpwxp \
 		usrmisshome usrlong showsys grpsudo grpempty keyweak keydeploy \
-		logok sudonopw sudoalias winacc end
+		logok sudonopw sudoalias winacc end usrdir usr2fa usrtries usrhome \
+		sudorisk sesother sesidle sesnotty sesmaybe seswin revkey revsudo revadmin revempty
 }
 
 frames_deep() {
@@ -215,6 +244,22 @@ EOF
 		SHEET=0
 		fr_users_win
 		;;
+	usrdir | usr2fa | usrtries) SHEET=0 ;;
+	usrhome)
+		SHEET=0
+		HM_N=(dev deploy) HM_KB=(5242880 812) HM_T=(2026-12-13 2025-02-01) HM_PART=(0 1)
+		;;
+	sudorisk) SHEET=4 ;;
+	sessions | sesother | sesidle | sesnotty | sesmaybe) SHEET=5 ;;
+	seswin)
+		SHEET=5
+		fr_users_win
+		;;
+	review | revkey | revsudo | revadmin) SHEET=6 ;;
+	revempty)
+		SHEET=6
+		V_KIND=() V_WHO=() V_CODE=() V_TEXT=() V_UI=()
+		;;
 	end) SHEET=4 ;;
 	esac
 
@@ -238,6 +283,18 @@ EOF
 	logok) fr_users_pick 3 ;;
 	sudonopw) fr_users_pick 2 ;;
 	sudoalias) fr_users_pick 3 ;;
+	usrdir) fr_users_pick 11 ;;
+	usr2fa) fr_users_pick 2 ;;
+	usrtries) fr_users_pick 13 ;;
+	usrhome) fr_users_pick 2 ;;
+	sudorisk) fr_users_pick 6 ;;
+	sesother | seswin) fr_users_pick 1 ;;
+	sesidle) fr_users_pick 2 ;;
+	sesnotty) fr_users_pick 3 ;;
+	sesmaybe) fr_users_pick 4 ;;
+	revsudo) fr_users_pick 2 ;;
+	revkey) fr_users_pick 3 ;;
+	revadmin) fr_users_pick 9 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))

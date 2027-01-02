@@ -7,12 +7,12 @@
 #         r rescan  R re-run one check  v view  m mute  t on/off  e edit
 #         i new (override / custom check)  d remove  E edit the conf file
 #         T trust custom.conf · test the hook (05)  N network checks  A auto-refresh  p hidden rows
-#         c clear history  f security only  / find  ? help  s settings
-#         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
+#         M maintenance window  B runbook of a check  O open its tool  c clear
+#         f security only  / find  ? help  s settings  q quit (b, Q: the toolbox)
 #  Flags  -l / --list      plain report of every check (also without a TTY)
 #         --check [NAME…]  one line per finding; exit 0 ok, 1 warn, 2 critical
-#           --quiet        only problems     --report [--md]  the last run
-#         --json  --list, --check or --report as JSON    --trust  confirm custom.conf
+#           --quiet        only problems     --trust  confirm custom.conf
+#         --report [--md | --html | --prom]  the last run     --json  any of these
 #         --conf FILE  --custom FILE  --state DIR  (or HEALTH_CONF, …)
 #         -h / --help      this text
 #  Env    HEALTH_OS=linux|macos|windows + HEALTH_FIXTURES=DIR replay captured
@@ -51,11 +51,14 @@ HL_ROOT="${SCRIPT_DIR}/../.."
 TUI_LIB="${HL_ROOT}/lib/tui.sh"
 # shellcheck source=../../lib/tui.sh
 [[ -r $TUI_LIB ]] && . "$TUI_LIB"
-for HL_L in util dates ports sched docker sshkeys pkgs; do
+for HL_L in util dates ports sched docker sshkeys pkgs told; do
 	# shellcheck disable=SC1090
 	[[ -r ${HL_ROOT}/lib/${HL_L}.sh ]] && . "${HL_ROOT}/lib/${HL_L}.sh"
 done
 unset HL_L
+# The dry-run / read-only gate, which a lone copy has to read itself.
+[[ -n ${_TUI_LIB_LOADED:-} ]] || GATE=${TOOLBOX_DRY:+dry}
+[[ -n ${_TUI_LIB_LOADED:-} || -n $GATE ]] || GATE=${TOOLBOX_READONLY:+ro}
 [[ -n ${_UT_LIB_LOADED:-} ]] || ut_tmo() {
 	shift
 	"$@"
@@ -174,10 +177,17 @@ services|Failed services|services|hi|1|5|n|lmw|0|0|Services that failed, crashed
 zombies|Zombie processes|proc|hi|5|50|n|lm|0|0|Ended processes whose parent never collected them.|A few are harmless; many point at a broken parent process.
 hog_mem|Top memory process|proc|hi|50|80|%|lmw|0|0|The one process holding the most memory, as a share of all memory.|Restart or limit it when it keeps growing.
 hog_cpu|Top CPU process|proc|hi|90|-|%|lm|0|0|The one process using the most CPU, in percent of one core.|Check whether it is supposed to be that busy.
-timesync|Time sync|system|hi|1|-|f|lmw|0|0|Whether the clock is kept in step by NTP. A drifting clock breaks TLS, logins and logs.|Linux: timedatectl set-ntp true (or chrony). Windows: w32tm /resync.
+files|Open files|system|hi|80|95|%|l|0|0|File handles in use, as a share of what the kernel allows for the whole system (fs.file-max).|Find the program that leaks them: proc shows the open files of a process.
+conntrack|Connection table|net|hi|80|95|%|l|0|0|Entries in the firewall's table of connections. When it is full, new connections are dropped.|Raise net.netfilter.nf_conntrack_max in the system tool, or find who opens so many (net, ports).
+smart|Disk health|storage|hi|1|-|n|lm|0|0|What the disks say about themselves (SMART): the verdict, unreadable sectors, error counters that rise.|Back up now, then look at the disk on the storage tool's SMART sheet.
+raid|RAID and pools|storage|hi|1|-|n|l|0|0|Arrays, ZFS pools and btrfs volumes that miss a disk or count errors.|The storage tool's RAID sheet names the disk to replace.
+temp|Temperature|system|hi|1|-|n|l|0|0|Sensors above the limit their own chip gives.|Check the fans, the air flow and what keeps the processor busy.
+trend|Filling up|metrics|lo|14|3|d|lmw|0|1|Days until a volume is full if it goes on like this: from the metrics tool's recorder, or else from the runs recorded here.|See what grows with the disk tool before it is full.
+timesync|Time sync|system|hi|1|-|f|lmw|0|0|Whether the clock is kept in step by NTP, and (Linux) how far off it is. A drifting clock breaks TLS, logins and logs.|Linux: timedatectl set-ntp true (or chrony). Windows: w32tm /resync.
 updates|Pending updates|updates|hi|50|-|n|lmw|0|0|Packages with a newer version in the package index already on this machine (no download).|Install them with the package manager.
 updates_sec|Security updates|updates|hi|1|20|n|l|0|0|Pending updates that come from a security repository.|Install them soon; then check "Reboot required".
 reboot|Reboot required|system|hi|1|-|f|lw|0|0|An installed update needs a restart to take effect.|Plan a restart.
+eol|End of support|updates|lo|90|0|d|l|0|0|Days until this release of the system gets no more free security updates: its own SUPPORT_END, or the dated table eol.conf.|Plan the upgrade to the next release.
 uptime|Uptime and kernel|system|hi|180|-|d|lmw|0|0|Days since boot. A very long uptime usually means kernel updates were never activated.|Restart during a maintenance window.
 certs|TLS certificates|ssl|lo|21|7|d|lmw|0|1|Days left on each Let's Encrypt certificate (certbot, acme.sh), and whether something renews it.|Renew in the ssl tool; check why auto-renew did not run.
 firewall|Firewall|firewall|hi|1|-|f|lmw|0|0|Whether a host firewall is on.|Turn it on in the firewall tool (it guards the SSH session).
@@ -213,7 +223,12 @@ hl_kidx() { # id -> KI (catalog index); 1 when unknown
 #   set|KEY|VALUE                     network (on|off), auto (0|10|30|60|300),
 #                                     history (lines kept, 100-20000),
 #                                     every (minutes between scheduled runs),
-#                                     dns_name (HOST), outbound (HOST:PORT)
+#                                     dns_name (HOST), outbound (HOST:PORT),
+#                                     hold (1-20 runs a state must last before it
+#                                     is told), recover (on|off: tell when it is
+#                                     fine again), remind (hours, 0-720: tell a
+#                                     standing problem again), digest (daily|mon…sun
+#                                     HH:MM), prom (FILE.prom after every full run)
 #   check|ID|on|WARN|CRIT             off disables the check; empty WARN/CRIT
 #                                     keep the built-in value, "-" = never
 #   over|ID|INSTANCE|WARN|CRIT        thresholds for one instance (a volume,
@@ -221,11 +236,20 @@ hl_kidx() { # id -> KI (catalog index); 1 when unknown
 #   mute|ID|INSTANCE|UNTIL|NOTE       INSTANCE "*" = every instance; UNTIL is
 #                                     YYYY-MM-DD (muted up to and including
 #                                     that day) or "forever"
+#   window|WHAT|FROM|UNTIL|NOTE       a maintenance window: nothing is sent between
+#                                     FROM and UNTIL (seconds since 1970, at most
+#                                     31 days) about WHAT: "*", or a comma list of
+#                                     check ids and "security". States, counts and
+#                                     exit codes stay as they are
+#   runbook|ID|INSTANCE or *|NAME     runbooks/NAME.md is offered on Enter
 # A line that does not parse is listed (sheet 02, --list) and never applied.
 C_ON=() C_WARN=() C_CRIT=()
 O_ID=() O_INST=() O_WARN=() O_CRIT=()
 MU_ID=() MU_INST=() MU_UNTIL=() MU_NOTE=()
+WN_WHAT=() WN_FROM=() WN_TO=() WN_NOTE=()
+BK_ID=() BK_INST=() BK_NAME=()
 BAD_LINE=() BAD_WHY=()
+HL_HOLD=1 HL_RECOVER=0 HL_REMIND=0 HL_DIGEST="" HL_PROM=""
 HL_NET=0
 HL_AUTO=60
 HL_HCAP=2000
@@ -263,7 +287,10 @@ hl_defaults() {
 	fi
 	O_ID=() O_INST=() O_WARN=() O_CRIT=()
 	MU_ID=() MU_INST=() MU_UNTIL=() MU_NOTE=()
+	WN_WHAT=() WN_FROM=() WN_TO=() WN_NOTE=()
+	BK_ID=() BK_INST=() BK_NAME=()
 	BAD_LINE=() BAD_WHY=()
+	HL_HOLD=1 HL_RECOVER=0 HL_REMIND=0 HL_DIGEST="" HL_PROM=""
 	HL_NET=0 HL_AUTO=60 HL_HCAP=2000 HL_EVERY=15 HL_DNS_NAME=example.com HL_OUT=1.1.1.1:443
 	# A scan takes about a minute on Windows (one PowerShell start): refresh less often.
 	[[ $HL_OS == windows ]] && HL_AUTO=300
@@ -313,6 +340,15 @@ hl_date_ok() { # YYYY-MM-DD : 0 when it is a calendar-shaped date
 	((m >= 1 && m <= 12 && d >= 1 && d <= 31))
 }
 
+hl_what_ok() { # a window's WHAT : "*", or check ids and "security" with commas
+	local w IFS=,
+	[[ $1 == "*" ]] && return 0
+	[[ $1 =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]] || return 1
+	for w in $1; do [[ $w == security ]] || hl_kidx "$w" || return 1; done
+}
+
+hl_prom_ok() { [[ $1 == /*.prom || $1 == [A-Za-z]:/*.prom ]] && [[ $1 != *[[:cntrl:]\|]* ]]; } # file
+
 hl_conf_line() { # one checks.conf line -> applied, or HB = why not
 	local line=$1 tag a b c d w cr
 	HB=""
@@ -331,7 +367,7 @@ hl_conf_line() { # one checks.conf line -> applied, or HB = why not
 			case $b in 0 | 10 | 30 | 60 | 300) HL_AUTO=$b ;; *) HB="auto is 0, 10, 30, 60 or 300" ;; esac
 			;;
 		every)
-			if [[ $b =~ ^[0-9]{1,4}$ ]] && ((10#$b >= 1 && 10#$b <= 1440)) && ((10#$b < 60 || (10#$b % 60 == 0 && 24 % (10#$b / 60) == 0))); then HL_EVERY=$((10#$b)); else HB="every is 1-59 minutes, or 60, 120, 180, 240, 360, 480, 720 or 1440"; fi
+			if [[ $b =~ ^[0-9]{1,4}$ ]] && ((10#$b >= 1 && 10#$b <= 1440)) && ((10#$b < 60 || (10#$b % 60 == 0 && 1440 % 10#$b == 0))); then HL_EVERY=$((10#$b)); else HB="every is 1-59 minutes, or 60, 120, 180, 240, 360, 480, 720 or 1440"; fi
 			;;
 		history)
 			if [[ $b =~ ^[0-9]{3,5}$ ]] && ((10#$b >= 100 && 10#$b <= 20000)); then HL_HCAP=$((10#$b)); else HB="history is 100-20000"; fi
@@ -341,6 +377,21 @@ hl_conf_line() { # one checks.conf line -> applied, or HB = why not
 			;;
 		outbound)
 			if [[ $b =~ ^[A-Za-z0-9.-]{1,253}:[0-9]{1,5}$ ]]; then HL_OUT=$b; else HB="outbound is HOST:PORT"; fi
+			;;
+		hold)
+			if [[ $b =~ ^[0-9]{1,2}$ ]] && ((10#$b >= 1 && 10#$b <= 20)); then HL_HOLD=$((10#$b)); else HB="hold is 1-20 runs"; fi
+			;;
+		recover)
+			case $b in on) HL_RECOVER=1 ;; off) HL_RECOVER=0 ;; *) HB="recover is on or off" ;; esac
+			;;
+		remind)
+			if [[ $b =~ ^[0-9]{1,3}$ ]] && ((10#$b <= 720)); then HL_REMIND=$((10#$b)); else HB="remind is 0-720 hours"; fi
+			;;
+		digest)
+			if [[ $b == off ]]; then HL_DIGEST=""; elif [[ $b =~ ^(daily|mon|tue|wed|thu|fri|sat|sun)\ ([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; then HL_DIGEST=$b; else HB="digest is \"daily HH:MM\", \"mon HH:MM\" (or another day) or off"; fi
+			;;
+		prom)
+			if hl_prom_ok "$b"; then HL_PROM=$b; else HB="prom is the full path of a .prom file"; fi
 			;;
 		*) HB="unknown setting \"$a\"" ;;
 		esac
@@ -393,12 +444,67 @@ hl_conf_line() { # one checks.conf line -> applied, or HB = why not
 			MU_ID+=("$a") MU_INST+=("$b") MU_UNTIL+=("$c") MU_NOTE+=("$d")
 		fi
 		;;
+	window)
+		if ! hl_what_ok "$a"; then
+			HB="a window is for *, security or check ids with commas"
+		elif [[ ! $b =~ ^[0-9]{1,11}$ || ! $c =~ ^[0-9]{1,11}$ ]] || ((10#$c <= 10#$b || 10#$c - 10#$b > 2678400)); then
+			HB="from and until are seconds since 1970, at most 31 days apart"
+		else
+			WN_WHAT+=("$a") WN_FROM+=("$((10#$b))") WN_TO+=("$((10#$c))") WN_NOTE+=("$d")
+		fi
+		;;
+	runbook)
+		if ! hl_kidx "$a"; then
+			HB="unknown check \"$a\""
+		elif [[ -z $b ]]; then
+			HB="no instance (use * for all)"
+		elif ! hl_book_ok "$c"; then
+			HB="not the name of a runbook"
+		else
+			BK_ID+=("$a") BK_INST+=("$b") BK_NAME+=("$c")
+		fi
+		;;
 	*) HB="unknown record \"$tag\"" ;;
 	esac
 	[[ -z $HB ]]
 }
 
-hl_load_conf() { # checks.conf -> C_*, O_*, MU_*, HL_*; bad lines -> BAD_*
+hl_book_ok() { # name : what lib/runbooks.sh takes as one
+	local re='^(examples/)?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+	[[ $1 =~ $re ]]
+}
+
+hl_book() { # id inst -> BOOK, the runbook linked to it (one for the instance wins) ; 1 = none
+	local i
+	BOOK=""
+	for ((i = 0; i < ${#BK_ID[@]}; i++)); do
+		[[ ${BK_ID[i]} == "$1" ]] || continue
+		[[ ${BK_INST[i]} == "$2" ]] && BOOK=${BK_NAME[i]} && return 0
+		[[ ${BK_INST[i]} == "*" ]] && BOOK=${BK_NAME[i]}
+	done
+	[[ -n $BOOK ]]
+}
+
+sec_id() { # check id : 0 when it is a security check (the f filter, a window for "security")
+	case $1 in
+	updates_sec | certs | firewall | sshd | ports | logins | accounts | authkeys | sudoers | nopass | sshperms | fail2ban | eol) return 0 ;;
+	esac
+	return 1
+}
+
+hl_window() { # [id] -> WI, a window that is on now and covers the check ("" = covers everything) ; 1 = none
+	local i w=",${1:-}," best=-1 end=0
+	for ((i = 0; i < ${#WN_WHAT[@]}; i++)); do
+		((WN_FROM[i] <= HL_NOW && HL_NOW < WN_TO[i])) || continue
+		[[ ${WN_WHAT[i]} == "*" || (-n ${1:-} && ",${WN_WHAT[i]}," == *"$w"*) ]] ||
+			{ [[ -n ${1:-} && ",${WN_WHAT[i]}," == *,security,* ]] && sec_id "$1"; } || continue
+		((WN_TO[i] > end)) && best=$i end=${WN_TO[i]}
+	done
+	WI=$best
+	((best >= 0))
+}
+
+hl_load_conf() { # checks.conf -> C_*, O_*, MU_*, WN_*, BK_*, HL_*; bad lines -> BAD_*
 	local line
 	hl_defaults
 	CONF_RAW=""
@@ -425,10 +531,20 @@ hl_conf_text() { # the file as the tool writes it (stdout)
 		"# check|ID|on|WARN|CRIT    off disables; empty WARN/CRIT = built-in; - = never" \
 		"# over|ID|INSTANCE|WARN|CRIT   one volume / certificate / job; WARN \"off\" hides it" \
 		"# mute|ID|INSTANCE|UNTIL|NOTE  INSTANCE * = all; UNTIL YYYY-MM-DD or forever" \
+		"# window|WHAT|FROM|UNTIL|NOTE  no message from FROM to UNTIL (epoch seconds);" \
+		"#                          WHAT * or check ids and security, with commas" \
+		"# runbook|ID|INSTANCE|NAME  runbooks/NAME.md, offered on Enter" \
+		"# Messages: set|hold|RUNS, set|recover|on, set|remind|HOURS," \
+		"#           set|digest|daily HH:MM (or mon HH:MM), set|prom|/dir/FILE.prom" \
 		"# Durations (certs, accounts, uptime: days; backup: hours) also take 14d, 2w, 36h." \
 		""
 	if ((HL_NET)); then printf 'set|network|on\n'; else printf 'set|network|off\n'; fi
 	printf 'set|auto|%s\nset|history|%s\nset|every|%s\nset|dns_name|%s\nset|outbound|%s\n' "$HL_AUTO" "$HL_HCAP" "$HL_EVERY" "$HL_DNS_NAME" "$HL_OUT"
+	((HL_HOLD == 1)) || printf 'set|hold|%s\n' "$HL_HOLD"
+	((HL_RECOVER)) && printf 'set|recover|on\n'
+	((HL_REMIND)) && printf 'set|remind|%s\n' "$HL_REMIND"
+	[[ -n $HL_DIGEST ]] && printf 'set|digest|%s\n' "$HL_DIGEST"
+	[[ -n $HL_PROM ]] && printf 'set|prom|%s\n' "$HL_PROM"
 	local on w c dw dc
 	for ((i = 0; i < ${#K_ID[@]}; i++)); do
 		[[ ${K_ID[$i]} == custom ]] && continue
@@ -447,6 +563,12 @@ hl_conf_text() { # the file as the tool writes it (stdout)
 	done
 	for ((i = 0; i < ${#MU_ID[@]}; i++)); do
 		printf 'mute|%s|%s|%s|%s\n' "${MU_ID[$i]}" "${MU_INST[$i]}" "${MU_UNTIL[$i]}" "${MU_NOTE[$i]}"
+	done
+	for ((i = 0; i < ${#WN_WHAT[@]}; i++)); do
+		printf 'window|%s|%s|%s|%s\n' "${WN_WHAT[i]}" "${WN_FROM[i]}" "${WN_TO[i]}" "${WN_NOTE[i]}"
+	done
+	for ((i = 0; i < ${#BK_ID[@]}; i++)); do
+		printf 'runbook|%s|%s|%s\n' "${BK_ID[i]}" "${BK_INST[i]}" "${BK_NAME[i]}"
 	done
 	if ((${#BAD_LINE[@]})); then
 		printf '# lines the tool could not read (fix or delete them):\n'
@@ -725,10 +847,17 @@ hl_cap() { # name cmd... : start it in the background; output -> ${TD}name, stat
 # --- The tools' own checks ------------------------------------------------------
 # `<tool> --check --json` is one more probe. The tool decides the state (the
 # floor of the row); numbers, thresholds and mutes stay health's.
-hl_tool_run() { # tool -> stdout: "level|name|text" per finding, then "Z"
-	local out rc
+hl_tool_run() { # tool [check…] -> stdout: "level|name|text" per finding, then "Z"
+	local out rc t=$1
+	shift
+	# No check here calls sudo: storage and system would try it on every run.
+	case $t in storage | system)
+		sudo() { return 1; }
+		export -f sudo
+		;;
+	esac
 	# 0 0: the days left are judged by health's own thresholds.
-	out=$(SSL_WARN=0 SSL_CRIT=0 BACKUP_STATE=$HL_BACKUP_STATE "$BASH" "$HL_ROOT/tools/$1/run.sh" --check --json 2>/dev/null </dev/null)
+	out=$(SSL_WARN=0 SSL_CRIT=0 BACKUP_STATE=$HL_BACKUP_STATE "$BASH" "$HL_ROOT/tools/$t/run.sh" --check "$@" --json 2>/dev/null </dev/null)
 	rc=$?
 	((rc < 4)) && [[ $out == "{"*"}" ]] || return 1
 	printf '%s\n' "$out" | LC_ALL=C awk "$UT_FLAT_AWK" | LC_ALL=C awk -F '\t' '
@@ -880,6 +1009,8 @@ hl_certdays() { # "Dec 11 12:00:00 2027 GMT" -> CD (days left), CI (ISO date); 1
 # --- Start phase ------------------------------------------------------------------
 hl_start_linux() {
 	local f
+	if hl_want smart || hl_want raid; then hl_tool_ok storage && hl_cap tool_storage hl_tool_run storage smart raid; fi
+	if hl_want temp || hl_want timesync; then hl_tool_ok system && hl_cap tool_system hl_tool_run system temperature offset; fi
 	hl_want disk && hl_cap df_k df -kP
 	hl_want inodes && hl_cap df_i df -iP
 	if hl_want zombies || hl_want hog_mem || hl_want hog_cpu; then
@@ -941,6 +1072,7 @@ hl_start_linux() {
 }
 
 hl_start_macos() {
+	hl_want smart && hl_tool_ok storage && hl_cap tool_storage hl_tool_run storage smart
 	if hl_want load || hl_want memory || hl_want swap || hl_want uptime || hl_want hog_mem; then
 		hl_cap sysctl sysctl -n hw.ncpu vm.loadavg hw.memsize kern.boottime vm.swapusage kern.osrelease
 	fi
@@ -1107,37 +1239,69 @@ hl_hist_trim() { # keep the newest HL_HCAP lines once the file is 10 % over
 
 # History file: one line per run, "epoch|source|worst|key=s:value;key=s:value…"
 # (key = id or id:instance, s = o w c u). The digest is one awk over it:
-#   HN|lines   HS|key|since|state|v1 v2 …(last 30)|codes   HE|epoch|key|from|to|value
+#   HN|lines|first epoch   HE|epoch|key|from|to|value
+#   HS|key|since|state|v1 v2 …(last 30)|codes|numbers
 #   HW|codes   (codes: one strip cell per run, g ok y warn r crit d unknown,
 #   oldest first, the last HL_SKEEP; HS per finding, HW the run's worst)
+#   numbers: runs ok and runs known in 7 days, the same in 30 days, then a
+#   straight line through the last 14 days: change per day x 1000, its fit
+#   (r2, %), the hours it covers, the last value. A drop of more than a tenth
+#   starts the line again: somebody cleaned up, or the disk got bigger.
+HL_ITEM_AWK='
+function item(p,   j, e) { # "key=s:value" -> K S V ; 0 when it is none
+	e = 0
+	for (j = length(p); j > 0; j--) if (substr(p, j, 1) == "=") { e = j; break }
+	if (!e) return 0
+	K = substr(p, 1, e - 1); S = substr(p, e + 1, 1); V = substr(p, e + 3)
+	return 1
+}'
 hl_hist_digest() {
 	[[ -r $HL_STATE/history ]] || return 0
 	hl_hist_trim
-	awk -F'|' -v keep="$HL_SKEEP" '
+	LC_ALL=C awk -F'|' -v keep="$HL_SKEEP" -v now="$HL_NOW" "$HL_ITEM_AWK"'
 	function cd(s) { return s == "o" ? "g" : s == "w" ? "y" : s == "c" ? "r" : "d" }
+	$1 !~ /^[0-9]+$/ { next }
 	{
 		t = $1; n = split($4, it, ";"); lines++
+		if (!first || t < first) first = t
 		wr = wr cd($3); if (length(wr) > keep) wr = substr(wr, 2)
 		for (i = 1; i <= n; i++) {
-			p = it[i]; if (p == "") continue
-			e = 0
-			for (j = length(p); j > 0; j--) if (substr(p, j, 1) == "=") { e = j; break }
-			if (!e) continue
-			k = substr(p, 1, e - 1); s = substr(p, e + 1, 1); v = substr(p, e + 3)
+			if (!item(it[i])) continue
+			k = K; s = S; v = V
 			if (!(k in st)) { since[k] = t; order[++nk] = k }
 			else if (st[k] != s) { ne++; ev[ne] = t "|" k "|" st[k] "|" s "|" v; since[k] = t }
 			st[k] = s
 			cs[k] = cs[k] cd(s); if (length(cs[k]) > keep) cs[k] = substr(cs[k], 2)
+			if (s != "u" && t <= now) {
+				if (now - t < 604800) { n7[k]++; if (s == "o") o7[k]++ }
+				if (now - t < 2592000) { n30[k]++; if (s == "o") o30[k]++ }
+			}
 			if (v != "") {
 				c[k]++; vals[k] = vals[k] " " v
 				if (c[k] > 30) { sub(/^ [^ ]+/, "", vals[k]); c[k]-- }
+				if (now - t < 1209600 && t <= now) {
+					d = lv[k] - v
+					if (!(k in x0) || (d > 10 && d * 10 > lv[k])) { x0[k] = t; sn[k] = sx[k] = sy[k] = sxx[k] = sxy[k] = syy[k] = 0 }
+					x = (t - x0[k]) / 86400
+					sn[k]++; sx[k] += x; sy[k] += v; sxx[k] += x * x; sxy[k] += x * v; syy[k] += v * v
+					x1[k] = t; lv[k] = v
+				}
 			}
 		}
 	}
 	END {
-		printf "HN|%d\n", lines
+		printf "HN|%d|%d\n", lines, first
 		printf "HW|%s\n", wr
-		for (i = 1; i <= nk; i++) { k = order[i]; printf "HS|%s|%s|%s|%s|%s\n", k, since[k], st[k], substr(vals[k], 2), cs[k] }
+		for (i = 1; i <= nk; i++) {
+			k = order[i]; a = r2 = 0
+			if (sn[k] >= 24) {
+				dx = sn[k] * sxx[k] - sx[k] * sx[k]; dy = sn[k] * syy[k] - sy[k] * sy[k]; q = sn[k] * sxy[k] - sx[k] * sy[k]
+				if (dx > 0) a = q / dx
+				if (dx > 0 && dy > 0) r2 = 100 * q * q / dx / dy
+			}
+			printf "HS|%s|%s|%s|%s|%s|%d %d %d %d %d %d %d %s\n", k, since[k], st[k], substr(vals[k], 2), cs[k], \
+				o7[k], n7[k], o30[k], n30[k], a * 1000, r2, (x1[k] - x0[k]) / 3600, (k in lv) ? lv[k] : "-"
+		}
 		lo = ne - 299; if (lo < 1) lo = 1
 		for (i = ne; i >= lo; i--) print "HE|" ev[i]
 	}' "$HL_STATE/history" 2>/dev/null
@@ -1312,9 +1476,9 @@ hl_start_common() {
 		hl_cap outbound hl_tcp "${h%:*}" "${h##*:}" 5
 	fi
 	hl_want custom && hl_custom_start
-	if [[ -z $HL_ONLY && -z $HL_FX ]]; then
-		hl_cap sched hl_sched_state
-		hl_cap histdig hl_hist_digest
+	if [[ -z $HL_FX ]]; then
+		[[ -z $HL_ONLY ]] && hl_cap sched hl_sched_state
+		if [[ -z $HL_ONLY ]] || hl_want trend; then hl_cap histdig hl_hist_digest; fi
 	fi
 	return 0
 }
@@ -1607,7 +1771,7 @@ hl_p_services_linux() { # also the failed timers (tasks)
 }
 
 hl_p_timesync_linux() {
-	local line sync="" svc="" off=""
+	local line sync="" svc="" off="" i
 	if hl_out timedatectl && [[ ${HRC:-0} == 0 ]]; then
 		while IFS= read -r line; do
 			case $line in
@@ -1625,6 +1789,13 @@ hl_p_timesync_linux() {
 			esac
 		done <"$HO"
 		svc=chrony
+	fi
+	if [[ $sync == yes ]] && hl_tool system; then # how far off, by the system tool's limit
+		for ((i = 0; i < ${#TF_N[@]}; i++)); do
+			[[ ${TF_N[i]} == offset && ${TF_L[i]} == w ]] || continue
+			hl_m timesync "" 1 "off" "${TF_T[i]}${svc:+ (NTP service: $svc)}"
+			return
+		done
 	fi
 	case $sync in
 	yes) hl_m timesync "" 0 "in sync" "the clock is synchronized${svc:+ (NTP service: $svc)}${off:+, $off}" ;;
@@ -1833,6 +2004,98 @@ hl_p_fail2ban_linux() {
 		activating | reloading | starting) hl_m fail2ban "" "" "$st" "fail2ban is $st; run the check again in a moment" u ;;
 		*) hl_m fail2ban "" "" "" "fail2ban is installed, but no systemd or OpenRC answered for it" u ;;
 		esac
+	fi
+}
+
+hl_p_proc_linux() { # file handles, the connection table
+	local a b _
+	if hl_want files; then
+		hl_path file_nr /proc/sys/fs/file-nr
+		a="" b=""
+		[[ -r $HP ]] && read -r a _ b <"$HP"
+		if [[ ! $a =~ ^[0-9]+$ || ! $b =~ ^[1-9][0-9]*$ ]]; then
+			hl_m files "" "" "" "cannot read /proc/sys/fs/file-nr" u
+		elif ((${#b} > 15)); then # newer kernels: as good as no limit
+			hl_m files "" 0 "0%" "$a open, the kernel sets no real limit"
+		else hl_m files "" "$((a * 100 / b))" "$((a * 100 / b))%" "$a open of $b"; fi
+	fi
+	hl_want conntrack || return 0
+	a="" b=""
+	hl_path ct_count /proc/sys/net/netfilter/nf_conntrack_count
+	[[ -r $HP ]] && read -r a <"$HP"
+	hl_path ct_max /proc/sys/net/netfilter/nf_conntrack_max
+	[[ -r $HP ]] && read -r b <"$HP"
+	if [[ $a =~ ^[0-9]+$ && $b =~ ^[1-9][0-9]*$ ]]; then
+		hl_m conntrack "" "$((a * 100 / b))" "$((a * 100 / b))%" "$a of $b connections"
+	else hl_m conntrack "" "" "none" "the firewall tracks no connections here" n; fi
+}
+
+hl_p_eol_linux() { # when free security updates end for this release
+	local line k v id="" ver="" end="" roll="" f=$SCRIPT_DIR/eol.conf a b c d e src="" note=""
+	hl_path os_release /etc/os-release
+	[[ -r $HP ]] && while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		k=${line%%=*} v=${line#*=}
+		v=${v#[\"\']} v=${v%[\"\']}
+		case $k in ID) id=$v ;; VERSION_ID) ver=$v ;; SUPPORT_END) end=$v ;; BUILD_ID) roll=$v ;; esac
+	done <"$HP"
+	if [[ $roll == rolling ]]; then
+		hl_m eol "" 99999 "rolling" "$id has no releases: it is supported as long as it is updated"
+		return
+	fi
+	if hl_date_ok "$end"; then
+		src="by its own os-release"
+	else
+		end=""
+		[[ -r $f ]] && while IFS='|' read -r a b c d e; do
+			[[ -n $ver && $a == "$id" && $b == "$ver" ]] && hl_date_ok "$c" || continue
+			end=$c src="eol.conf"
+			e=${e%$'\r'}
+			[[ $d != "$c" && ! $HL_ISO < $d ]] && note="; regular support ended on $d, what follows is long-term support"
+			[[ -n $e ]] && note+="; paid or extended support until $e"
+		done <"$f"
+	fi
+	if [[ -z $end ]]; then
+		hl_m eol "" "" "" "no end date known for ${id:-this system}${ver:+ $ver}: it names none itself, and eol.conf does not list it" u
+		return
+	fi
+	dt_civil "${end%%-*}" "${end:5:2}" "${end:8:2}"
+	k=$((CIV - HL_TODAY))
+	if ((k < 0)); then
+		hl_m eol "" "$k" "ended" "no free security updates since $end ($src)$note"
+	else hl_m eol "" "$k" "${k}d" "free security updates until $end ($src)$note"; fi
+}
+
+hl_p_hw() { # id tool finding-name : what the storage or system tool says about it
+	local i why=""
+	local -a l=() t=() n=()
+	hl_want "$1" || return 0
+	if ! hl_tool_ok "$2"; then
+		hl_m "$1" "" "" "none" "needs the $2 tool of the toolbox" n
+		return
+	elif ! hl_tool "$2"; then
+		hl_m "$1" "" "" "" "the $2 tool gave no answer" u
+		return
+	fi
+	for ((i = 0; i < ${#TF_N[@]}; i++)); do
+		[[ ${TF_N[i]} == "$3" ]] || continue
+		# lib/check.sh answers "unknown" when asked by name for what is not there.
+		case ${TF_T[i]} in "nothing of this kind here"* | "no sensor here"*) why=${TF_T[i]} && continue ;; esac
+		l+=("${TF_L[i]}") t+=("${TF_T[i]}") n+=(-)
+	done
+	if ((${#l[@]} == 0)); then
+		hl_m "$1" "" "" "none" "${why:-the $2 tool did not look at it}" n
+		return
+	fi
+	TF_L=("${l[@]}") TF_T=("${t[@]}") TF_N=("${n[@]}")
+	hl_tool_sum
+	if [[ $TS_FL == u ]]; then
+		hl_m "$1" "" "" "" "$TS_TXT" u
+	elif ((TS_N)); then
+		hl_m "$1" "" "$TS_N" "$TS_N of ${#TF_L[@]}" "$TS_TXT" "$TS_FL"
+	else
+		for ((i = 0; i < ${#TF_T[@]} && i < 6; i++)); do why+="${why:+, }${TF_T[i]}"; done
+		hl_m "$1" "" 0 "ok" "$why"
 	fi
 }
 
@@ -2195,6 +2458,52 @@ hl_p_misc_windows() { # time sync, firewall profiles, scheduled tasks
 			HL_TASKS=("" "" "schtasks gave nothing" u)
 		fi
 	fi
+}
+
+hl_trend() { # "… slope r2 hours last" limit -> TR_D days until the limit ("" = no steady rise), TR_S "+1.2"
+	local a b c d s r h v
+	TR_D="" TR_S=""
+	read -r a b c d s r h v <<<"$1"
+	[[ $s$r$h =~ ^-?[0-9]+$ && $v =~ ^[0-9]+$ ]] && ((h >= 72 && r >= 50 && s >= 5)) || return 1
+	printf -v TR_S '+%d.%02d' "$((s / 1000))" "$((s % 1000 / 10))"
+	((v >= $2)) && TR_D=0 && return 0
+	TR_D=$((($2 - v) * 1000 / s))
+}
+
+hl_p_trend() { # volumes that will be full soon
+	local f="$HL_ROOT/tools/metrics/state/forecast" m p a t r _ n=0 seen=0 tag k b c d e nums have=$'\n' src
+	[[ -n $HL_FX ]] && f="$HL_FX/forecast"
+	# The metrics tool samples every few minutes: it knows better, as long as it records.
+	if [[ -r $f ]] && [[ -n $HL_FX || -n $(find "$f" -mmin -180 2>/dev/null) ]]; then
+		while IFS=$'\t' read -r m p a t r _; do
+			[[ -n $m && $t =~ ^-?[0-9]+$ && $r =~ ^[0-9]+$ ]] || continue
+			seen=$((seen + 1))
+			have+="$m"$'\n'
+			((t >= 0 && t <= 90 && r >= 50)) || continue
+			hl_m trend "space $m" "$t" "${t}d" "$m is ${p%.*}% full and grows $a points a day (the metrics recorder)"
+			n=$((n + 1))
+		done <"$f"
+	fi
+	if [[ -n $HL_FX ]]; then src=$HL_FX/histdig; else
+		hl_out histdig
+		src=$HO
+	fi
+	[[ -r $src ]] && while IFS='|' read -r tag k a b c d e; do
+		[[ $tag == HS ]] || continue
+		nums=$e
+		case $k in disk:?*) m="space ${k#*:}" ;; inodes:?*) m="inodes ${k#*:}" ;; *) continue ;; esac
+		[[ $m == space\ * && $have == *$'\n'"${k#*:}"$'\n'* ]] && continue
+		[[ $HL_OS == macos && $m == "space /System/"* && $have == *$'\n/\n'* ]] && continue # metrics calls it "/"
+		read -r _ _ _ _ _ _ t p <<<"$nums"
+		[[ $t =~ ^[0-9]+$ ]] && ((t >= 72)) && seen=$((seen + 1))
+		hl_trend "$nums" 100 && ((TR_D <= 90)) || continue
+		hl_m trend "$m" "$TR_D" "${TR_D}d" "${k#*:} is $p% full and grows ${TR_S#+} points a day (from the runs recorded here)"
+		n=$((n + 1))
+	done <"$src"
+	((n)) && return 0
+	if ((seen)); then
+		hl_m trend "" 99999 "none" "no volume fills up within 90 days"
+	else hl_m trend "" "" "none" "needs three days of recorded runs, or the metrics recorder" n; fi
 }
 
 # --- Parse phase: every system ----------------------------------------------------
@@ -3007,6 +3316,39 @@ hl_p_drift() { # what `toolbox report --diff` found
 	else hl_m drift "" 0 "no change" "as in the report you accepted"; fi
 }
 
+hl_near() { # host : 0 when reaching it does not need the way out (this machine, private addresses, local names)
+	case $1 in
+	localhost | 127.* | 10.* | 192.168.* | 169.254.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) return 0 ;;
+	*.local | *.lan | *.internal | *.home.arpa) return 0 ;;
+	*.* | *:*) return 1 ;;
+	esac
+	return 0 # a name without a dot
+}
+
+HL_DOWN=0
+hl_net_down() { # -> HL_DOWN=1 when nothing outside answers: the outbound probe failed, and every custom check that goes out
+	local i n out h
+	HL_DOWN=0
+	hl_want outbound && hl_out outbound && read -r out _ <"$HO" || return 0
+	[[ $out == closed || $out == timeout ]] || return 0
+	if [[ $HL_TRUST == ok ]] && hl_want custom; then
+		for ((i = 0; i < ${#U_NAME[@]}; i++)); do
+			n=${U_NAME[i]} h=${U_TGT[i]#*://}
+			h=${h%%[/?#]*}
+			h=${h##*@}
+			h=${h%%:*}
+			((U_ON[i])) && ! hl_near "$h" && hl_out "cu.$n" || continue
+			out=$(<"$HO")
+			case ${U_KIND[i]} in # any answer at all, the wrong one too
+			http) [[ $out == [1-5][0-9][0-9]* ]] && return 0 ;;
+			tcp) [[ $out == open* ]] && return 0 ;;
+			tls) [[ $out == *notAfter=* ]] && return 0 ;;
+			esac
+		done
+	fi
+	HL_DOWN=1
+}
+
 hl_p_net() {
 	local txt st ms
 	if hl_want dns; then
@@ -3014,6 +3356,8 @@ hl_p_net() {
 		if hl_out dns; then txt=$(<"$HO"); fi
 		if [[ -n $txt && ${HRC:-0} == 0 && $txt != *"can't find"* && $txt != *NXDOMAIN* ]] && [[ $txt != *Server:* || $txt == *Name:* ]] && [[ $txt == *[0-9a-f][.:][0-9a-f]* ]]; then
 			hl_m dns "" 0 "resolves" "$HL_DNS_NAME resolves"
+		elif ((HL_DOWN)); then
+			hl_m dns "" "" "skipped" "the network is down (see Outbound reachability): $HL_DNS_NAME does not resolve" u
 		else
 			hl_m dns "" 1 "fails" "$HL_DNS_NAME does not resolve"
 		fi
@@ -3116,6 +3460,8 @@ hl_p_custom() {
 		esac
 		if ((ok)); then
 			hl_m custom "$n" 0 "ok" "$why"
+		elif ((HL_DOWN)) && [[ $kind != cmd && $exp != closed ]] && d=${U_TGT[$i]#*://} && d=${d%%[/?#]*} && d=${d##*@} && ! hl_near "${d%%:*}"; then
+			hl_m custom "$n" "" "skipped" "the network is down (see Outbound reachability): $why" u
 		else
 			floor=""
 			[[ $sev == crit ]] && floor=c
@@ -3154,6 +3500,8 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 		hl_want mounts && hl_p_mounts
 		if hl_want zombies || hl_want hog_mem || hl_want hog_cpu; then hl_p_procs_linux; fi
 		if hl_want services || hl_want tasks; then hl_p_services_linux; fi
+		if hl_want files || hl_want conntrack; then hl_p_proc_linux; fi
+		hl_want eol && hl_p_eol_linux
 		hl_want timesync && hl_p_timesync_linux
 		if hl_want updates || hl_want updates_sec; then hl_p_updates_linux; fi
 		hl_want reboot && hl_p_reboot_linux
@@ -3162,6 +3510,9 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 		hl_want accounts && hl_p_accounts_linux
 		hl_want nopass && hl_p_nopass_linux
 		hl_want fail2ban && hl_p_fail2ban_linux
+		hl_p_hw temp system temperature
+		hl_p_hw smart storage smart
+		hl_p_hw raid storage raid
 		;;
 	macos)
 		hl_p_sys_macos
@@ -3169,6 +3520,7 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 		hl_want inodes && hl_p_inodes
 		if hl_want zombies || hl_want hog_mem || hl_want hog_cpu; then hl_p_procs_macos; fi
 		hl_want services && hl_p_services_macos
+		hl_p_hw smart storage smart
 		hl_p_misc_macos
 		;;
 	windows)
@@ -3186,6 +3538,8 @@ hl_collect() { # [ids] [custom names] -> lines on stdout (the background job; --
 	hl_want docker && hl_p_docker
 	hl_want backup && hl_p_backup
 	hl_want drift && hl_p_drift
+	hl_want trend && hl_p_trend
+	hl_net_down
 	hl_p_net
 	hl_want custom && hl_p_custom
 	if [[ -z $HL_ONLY ]]; then
@@ -3218,7 +3572,7 @@ HL_RUN_AT=0
 HL_OSNAME="" HL_KERNEL=""
 SCHED_ST=""
 H_N=0
-H_KEY=() H_SINCE=() H_ST=() H_VALS=() H_STR=()
+H_KEY=() H_SINCE=() H_ST=() H_VALS=() H_STR=() H_NUM=() H_FIRST=0
 HL_WSTR=""  # the worst state of each recorded run, as strip codes (HW)
 HL_SKEEP=60 # strip cells kept per finding and for the runs
 E_T=() E_KEY=() E_FROM=() E_TO=() E_VAL=()
@@ -3254,11 +3608,11 @@ hl_apply_line() {                                # one collector line -> M_* (sh
 	X) HL_TRUST=$a ;;
 	S) SCHED_ST=$a ;;
 	HN)
-		H_N=$a HL_WSTR=""
-		H_KEY=() H_SINCE=() H_ST=() H_VALS=() H_STR=()
+		H_N=$a HL_WSTR="" H_FIRST=${b:-0}
+		H_KEY=() H_SINCE=() H_ST=() H_VALS=() H_STR=() H_NUM=()
 		E_T=() E_KEY=() E_FROM=() E_TO=() E_VAL=()
 		;;
-	HS) H_KEY+=("$a") H_SINCE+=("$b") H_ST+=("$c") H_VALS+=("$d") H_STR+=("$e") ;;
+	HS) H_KEY+=("$a") H_SINCE+=("$b") H_ST+=("$c") H_VALS+=("$d") H_STR+=("$e") H_NUM+=("$f") ;;
 	HW) HL_WSTR=$a ;;
 	HE) E_T+=("$a") E_KEY+=("$b") E_FROM+=("$c") E_TO+=("$d") E_VAL+=("$e") ;;
 	Z) HL_APPLY_OK=1 ;;
@@ -3507,14 +3861,19 @@ hl_new_problems() { # -> HL_NEW: findings that got worse since the last run
 }
 
 # --- Plain output ---------------------------------------------------------------------
-hl_when() { # epoch -> HW ("2026-12-11 14:05" where bash can, else the date)
+HL_TZ=""
+hl_when() { # epoch -> HW ("2026-12-11 14:05", local time)
 	HW=""
 	[[ $1 =~ ^[0-9]+$ ]] && (($1 > 0)) || return 0
 	if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2))); then
 		printf -v HW '%(%Y-%m-%d %H:%M)T' "$1"
-	else
-		dt_to_iso $(($1 / 86400))
-		HW=$DT
+	else # bash 3.2: by the offset of now, so an hour off beyond a change to or from summer time
+		if [[ -z $HL_TZ ]]; then
+			HL_TZ=$(date +%z)
+			[[ $HL_TZ =~ ^([+-])([0-9][0-9])([0-9][0-9])$ ]] && HL_TZ=$((${BASH_REMATCH[1]}(10#${BASH_REMATCH[2]} * 3600 + 10#${BASH_REMATCH[3]} * 60))) || HL_TZ=0
+		fi
+		dt_to_iso $((($1 + HL_TZ) / 86400))
+		printf -v HW '%s %02d:%02d' "$DT" $((($1 + HL_TZ) % 86400 / 3600)) $((($1 + HL_TZ) % 3600 / 60))
 	fi
 }
 
@@ -3547,6 +3906,7 @@ hl_print_rows() { # quiet(0/1) : one line per finding, worst first
 
 hl_side_notes() { # what was left out, and why (plain lines)
 	local i off="" na="" net="" x
+	hl_now
 	for ((i = 0; i < ${#K_ID[@]}; i++)); do
 		x=${K_ID[$i]}
 		[[ $x == custom ]] && continue
@@ -3567,6 +3927,17 @@ hl_side_notes() { # what was left out, and why (plain lines)
 	for ((i = 0; i < ${#UBAD_LINE[@]}; i++)); do
 		printf '  custom.conf, not applied: %s  (%s)\n' "${UBAD_LINE[$i]}" "${UBAD_WHY[$i]}"
 	done
+	for ((i = 0; i < ${#WN_WHAT[@]}; i++)); do
+		((WN_FROM[i] <= HL_NOW && HL_NOW < WN_TO[i])) || continue
+		hl_when "${WN_TO[i]}"
+		printf '  maintenance until %s (%s)%s: no message is sent\n' "$HW" "${WN_WHAT[i]/#\*/everything}" "${WN_NOTE[i]:+, ${WN_NOTE[i]}}"
+	done
+	if [[ -n $HL_HOOK && -n ${_TOLD_LIB_LOADED:-} ]]; then
+		td_load "$HL_STATE/told"
+		for ((i = 0; i < ${#TD_KEY[@]}; i++)); do
+			[[ -n ${TD_WAIT[i]} ]] && printf '  message not sent, %s: %s\n' "${TD_KEY[i]}" "${TD_WAIT[i]}"
+		done
+	fi
 	[[ $HL_TRUST == changed ]] && printf '  custom.conf is not confirmed: its checks did not run (--trust, or T on sheet 03)\n'
 	[[ -n ${_PT_LIB_LOADED:-} ]] || printf '  lone copy: no lib/ports.sh, so the risky-ports check is skipped\n'
 	return 0
@@ -3602,10 +3973,11 @@ hl_report() { # plain | md : the results in M_* / R_* as a report
 			last=$sec
 		fi
 		hl_label "${M_ID[$k]}" "${M_INST[$k]}"
+		[[ $st == [wc] ]] && hl_book "${M_ID[$k]}" "${M_INST[$k]}" && BOOK=" (runbook: $BOOK)" || BOOK=""
 		if ((md)); then
-			printf '| %s | %s | %s |\n' "$HLB" "${M_TXT[$k]:--}" "${M_NOTE[$k]}"
+			printf '| %s | %s | %s |\n' "$HLB" "${M_TXT[$k]:--}" "${M_NOTE[$k]}$BOOK"
 		else
-			printf '  %-30s %-14s %s\n' "$HLB" "${M_TXT[$k]:--}" "${M_NOTE[$k]}"
+			printf '  %-30s %-14s %s\n' "$HLB" "${M_TXT[$k]:--}" "${M_NOTE[$k]}$BOOK"
 		fi
 	done
 	printf '\n'
@@ -3620,7 +3992,7 @@ hl_run() { # [ids] [custom names] : one collector run in this shell -> M_*, R_*;
 }
 
 hl_print_json() { # quiet(0/1) : the run as JSON (--list / --check / --report --json)
-	local k mut
+	local k mut until=""
 	if [[ -z ${_UT_LIB_LOADED:-} ]]; then
 		printf 'health: --json needs lib/util.sh from the toolbox\n' >&2
 		return 1
@@ -3629,6 +4001,8 @@ hl_print_json() { # quiet(0/1) : the run as JSON (--list / --check / --report --
 	js_open health
 	js_val host "${HL_LAST_HOST:-${HOSTNAME:-}}" system "${HL_OSNAME:-$HL_OS}" kernel "$HL_KERNEL" run_at# "$HL_RUN_AT" \
 		result "$WW" critical# "$N_CRIT" warnings# "$N_WARN" ok# "$N_OK" unknown# "$N_UNK" muted# "$N_MUTED"
+	hl_window && until=${WN_TO[WI]}
+	js_val messages_stop_until# "$until"
 	js_table findings
 	for k in ${ORD[@]+"${ORD[@]}"}; do
 		mut=0
@@ -3637,8 +4011,12 @@ hl_print_json() { # quiet(0/1) : the run as JSON (--list / --check / --report --
 			[[ ${R_ST[$k]} == [wc] ]] && ((! mut)) || continue
 		fi
 		hl_word "${R_ST[$k]}" 0
+		hl_book "${M_ID[$k]}" "${M_INST[$k]}"
+		hl_key "${M_ID[$k]}" "${M_INST[$k]}"
+		hl_pct "$HKEY"
 		js_row check "${M_ID[$k]}" instance "${M_INST[$k]}" state "$SW" muted? "$mut" value "${M_VAL[$k]}" \
-			text "${M_TXT[$k]}" note "${M_NOTE[$k]}" warning_at "${R_W[$k]#-}" critical_at "${R_C[$k]#-}"
+			text "${M_TXT[$k]}" note "${M_NOTE[$k]}" warning_at "${R_W[$k]#-}" critical_at "${R_C[$k]#-}" \
+			ok_7_days "$P7" ok_30_days "$P30" runbook "$BOOK"
 	done
 	js_close
 }
@@ -3667,19 +4045,29 @@ hl_cli_list() { # --list
 	return 0
 }
 
-hl_notify() { # the report on stdin of the hook, when a scheduled run found new problems
-	[[ -n $HL_HOOK && $HL_TRUST == ok ]] || return 0
+HL_WHY=""
+hl_notify() { # kind (new | again | up | digest) title-part names count body : 0 = told, 1 = due again next time (HL_WHY)
+	local lv=warn title="${HOSTNAME:-host}: health $2"
+	HL_WHY=""
 	hl_worst_word
+	case $1$WW in up*) lv=ok ;; *CRITICAL) lv=crit ;; digestOK) lv=info ;; *OK) lv=ok ;; esac
 	if [[ $HL_HOOK == @* ]]; then
-		hl_channel "$(hl_report plain)" "$HL_NEW_NAMES" >/dev/null 2>&1
-		return
+		hl_channels || {
+			HL_WHY=$NT_ERR
+			return 1
+		}
+		td_send "${HL_HOOK#@}" "$title" "$5" "$lv" >/dev/null 2>&1 && return 0
+		HL_WHY=${NT_ERR:-the channel said the same just now (its quiet=)}
+		return 1
 	fi
 	# A command of the user's may change anything. stderr: stdout is the report.
-	if [[ -n ${GATE-${TOOLBOX_DRY:-}${TOOLBOX_READONLY:-}} ]]; then
+	if [[ -n $GATE ]]; then
 		printf 'health: the notify hook was not run (dry run or read-only mode)\n' >&2
-		return 0
+		HL_WHY="read-only mode"
+		return 1
 	fi
-	hl_report plain | HEALTH_WORST=$WW HEALTH_NEW=$HL_NEW HEALTH_NEW_NAMES=$HL_NEW_NAMES ut_tmo 60 bash -c "$HL_HOOK" >/dev/null 2>&1
+	printf '%s\n' "$5" | HEALTH_KIND=$1 HEALTH_WORST=$WW HEALTH_NEW=$4 HEALTH_NEW_NAMES=$3 ut_tmo 60 bash -c "$HL_HOOK" >/dev/null 2>&1
+	return 0
 }
 
 hl_channels() { # -> NT_NAME, the channels of ./cli.sh notify ; 1 + NT_ERR
@@ -3698,8 +4086,339 @@ hl_channel() { # report new-names [force] : "@NAME" hooks, a channel of ./cli.sh
 	nt_send "${HL_HOOK#@}" "${HOSTNAME:-host}: health $WW${2:+ ($2)}" "$1" "$lv" "${3:-}"
 }
 
+# What the hook was told is kept in state/told (lib/told.sh): a state is told when
+# it has lasted "hold" runs, once; "recover" and "remind" add the way back and a
+# repeat. In a maintenance window nothing is told, but every look still counts, so
+# what is still wrong when the window ends is told then.
+hl_told_seed() { # no file yet: what the last run already showed is not news
+	local l
+	while IFS= read -r l; do
+		[[ $l == *=[wc] ]] && td_step "${l%=*}" "${l##*=}" "$HL_NOW" && td_done "$TD_I" "${l##*=}" "$HL_NOW"
+	done <<<"$HL_PREV"
+}
+
+hl_tell() { # after a full --check
+	local i k st act names n body seen=$'\n' held="" quiet=1
+	local -a ix=() at=() ti=() tw=()
+	[[ $GATE == dry ]] && return 0
+	if [[ -z $HL_HOOK ]]; then
+		rm -f -- "$HL_STATE/told" 2>/dev/null
+		return 0
+	fi
+	[[ $HL_TRUST == ok ]] || return 0
+	td_load "$HL_STATE/told" || hl_told_seed
+	# With the built-in rules "unknown" ends a problem, as it always did; with any
+	# of the others it says nothing, so a slow probe is no recovery.
+	((HL_HOLD > 1 || HL_RECOVER || HL_REMIND)) && quiet=0
+	for ((i = 0; i < ${#M_ID[@]}; i++)); do
+		hl_key "${M_ID[i]}" "${M_INST[i]}"
+		k=$HKEY st=${R_ST[i]}
+		if [[ $st == x ]] || ((R_MUTE[i])); then
+			td_drop "$k"
+			continue
+		fi
+		seen+="$k"$'\n'
+		[[ $st == [owc] || ${M_TXT[i]} == skipped ]] || { ((quiet)) && st=o; }
+		td_step "$k" "$st" "$HL_NOW" "$HL_HOLD" $((HL_REMIND * 3600))
+		[[ -n $TD_ACT ]] || continue
+		if [[ $TD_ACT == up ]] && ((! HL_RECOVER)); then
+			td_done "$TD_I" o "$HL_NOW"
+		elif hl_window "${M_ID[i]}"; then
+			hl_when "${WN_TO[WI]}"
+			td_wait "$TD_I" "held back, maintenance until $HW"
+		else
+			ix+=("$i") at+=("$TD_ACT") ti+=("$TD_I") tw+=("$TD_WANT")
+		fi
+	done
+	for ((i = 0; i < ${#TD_KEY[@]}; i++)); do
+		[[ $seen == *$'\n'"${TD_KEY[i]}"$'\n'* ]] || TD_KEY[i]="" # gone: unplugged, switched off, renamed
+	done
+	hl_worst_word
+	for act in new again up; do
+		names="" n=0 body=""
+		for ((i = 0; i < ${#ix[@]}; i++)); do
+			[[ ${at[i]} == "$act" ]] || continue
+			k=${ix[i]}
+			n=$((n + 1))
+			hl_label "${M_ID[k]}" "${M_INST[k]}"
+			names+="${names:+, }$HLB"
+			hl_word "${R_ST[k]}" 0
+			hl_ago $((HL_NOW - TD_AT[ti[i]]))
+			printf -v body '%s%-9s %-30s %-14s %s\n' "$body" "$SW" "$HLB" "${M_TXT[k]:--}" "${M_NOTE[k]}"
+			[[ $act == new ]] || body+="          told $HA ago"$'\n'
+		done
+		((n)) || continue
+		case $act in
+		new) hl_notify new "$WW ($names)" "$names" "$n" "$(hl_report plain)" ;;
+		again) hl_notify again "still not fine ($names)" "$names" 0 "$body" ;;
+		up) hl_notify up "fine again ($names)" "$names" 0 "$body" ;;
+		esac
+		k=$?
+		for ((i = 0; i < ${#ix[@]}; i++)); do
+			[[ ${at[i]} == "$act" ]] || continue
+			if ((k)); then td_wait "${ti[i]}" "not sent: $HL_WHY"; else td_done "${ti[i]}" "${tw[i]}" "$HL_NOW"; fi
+		done
+	done
+	td_save || printf 'health: cannot write %s: a change may be told twice\n' "$HL_STATE/told" >&2
+	return 0
+}
+
+# --- The digest -------------------------------------------------------------------
+hl_clock() { # epoch -> LC_D "2027-01-02" LC_T "08:30" LC_W 1-7 (Monday 1), local time
+	local x
+	if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2))); then
+		printf -v x '%(%Y-%m-%d %H:%M %u)T' "$1"
+	else x=$(date -r "$1" '+%Y-%m-%d %H:%M %u' 2>/dev/null || date -d "@$1" '+%Y-%m-%d %H:%M %u' 2>/dev/null); fi
+	read -r LC_D LC_T LC_W <<<"$x"
+}
+
+hl_digest_day() { # -> DG_DAY, the day of the last time the digest was due ; 1 = none is set
+	local w=${HL_DIGEST%% *} at=${HL_DIGEST##* } back=0
+	[[ -n $HL_DIGEST ]] || return 1
+	hl_clock "$HL_NOW"
+	[[ -n ${LC_W:-} ]] || return 1
+	if [[ $w == daily ]]; then
+		[[ $LC_T < $at ]] && back=1
+	else
+		case $w in mon) w=1 ;; tue) w=2 ;; wed) w=3 ;; thu) w=4 ;; fri) w=5 ;; sat) w=6 ;; sun) w=7 ;; esac
+		back=$(((LC_W - w + 7) % 7))
+		((back == 0)) && [[ $LC_T < $at ]] && back=7
+	fi
+	dt_civil "${LC_D%%-*}" "${LC_D:5:2}" "${LC_D:8:2}"
+	dt_to_iso $((CIV - back))
+	DG_DAY=$DT
+}
+
+hl_digest_text() { # epoch : what happened since then, as plain text
+	local l ok bad ch st k k2 n=0 runs=0 rest=0
+	hl_worst_word
+	hl_summary
+	hl_when "$1"
+	printf 'Since %s\n\nNow: %s (%s)\n' "$HW" "$WW" "$HSUM"
+	hl_print_rows 1
+	LC_ALL=C awk -F'|' -v from="$1" -v now="$HL_NOW" "$HL_ITEM_AWK"'
+		$1 >= from && $1 <= now {
+			runs++; n = split($4, it, ";")
+			for (i = 1; i <= n; i++) {
+				if (!item(it[i]) || S == "u") continue
+				t[K]++
+				if (S == "o") ok[K]++; else if (bad[K] != "c") bad[K] = S
+				if ((K in st) && st[K] != S) ch[K]++
+				st[K] = S
+			}
+		}
+		END {
+			printf "0|%d||||\n", runs
+			for (k in t) printf "1|%d|%s|%d|%s|%s\n", 1000 * ok[k] / t[k], bad[k], ch[k], st[k], k
+		}' "$HL_STATE/history" 2>/dev/null | LC_ALL=C sort -t '|' -k1,1n -k2,2n -k6,6 | {
+		while IFS='|' read -r l ok bad ch st k; do
+			if [[ $l == 0 ]]; then
+				runs=$ok
+				continue
+			fi
+			if ((ok == 1000)); then
+				rest=$((rest + 1))
+				continue
+			fi
+			((n)) || printf '\nNot always fine (share of %s runs that were ok)\n' "$runs"
+			n=$((n + 1))
+			((n <= 20)) || continue
+			k2=""
+			[[ $k == *:* ]] && k2=${k#*:}
+			hl_label "${k%%:*}" "$k2"
+			hl_word "$bad" 0
+			l=$SW
+			hl_word "$st" 0
+			printf '  %3d.%d%%  %-30s worst: %s, changed %s times, last: %s\n' "$((ok / 10))" "$((ok % 10))" "$HLB" "$l" "$ch" "$SW"
+		done
+		((n > 20)) && printf '  … and %s more\n' "$((n - 20))"
+		printf '\nAlways fine: %s (over %s runs)\n' "$rest" "$runs"
+	}
+}
+
+hl_digest() { # after a full --check: send the digest when its time has passed since the last one
+	local day="" at=""
+	hl_digest_day || return 0
+	[[ -n $HL_HOOK && $HL_TRUST == ok && $GATE != dry ]] || return 0
+	[[ -r $HL_STATE/digest ]] && IFS='|' read -r day at <"$HL_STATE/digest"
+	if [[ ! $at =~ ^[0-9]{1,12}$ || $day > $DG_DAY ]] || ((at > HL_NOW)); then # just switched on, or the clock went back
+		printf '%s|%s\n' "$DG_DAY" "$HL_NOW" >"$HL_STATE/digest" 2>/dev/null
+		return 0
+	fi
+	[[ $day < $DG_DAY ]] || return 0
+	hl_window && return 0 # due again when the window is over
+	((HL_NOW - at > 691200)) && at=$((HL_NOW - 691200))
+	hl_worst_word
+	hl_notify digest "digest, $DG_DAY: $WW" "" 0 "$(hl_digest_text "$at")" || return 0
+	printf '%s|%s\n' "$DG_DAY" "$HL_NOW" >"$HL_STATE/digest" 2>/dev/null
+	return 0
+}
+
+# --- For other programs: Prometheus, a monitor elsewhere, one HTML page -----------------
+hl_prom() { # the run in M_* / R_* as the text format of Prometheus
+	local i u
+	for ((i = 0; i < ${#M_ID[@]}; i++)); do
+		[[ ${R_ST[i]} == [owcu] ]] || continue
+		u=""
+		hl_kidx "${M_ID[i]}" && u=${K_UNIT[KI]}
+		printf '%s|%s|%s|%s|%s|%s\n' "${M_ID[i]}" "$u" "${R_ST[i]}" "${R_MUTE[i]}" "${M_VAL[i]}" "${M_INST[i]}"
+	done | LC_ALL=C awk -F'|' -v at="$HL_RUN_AT" '
+		function put(s, c,   o, i) { # a backslash before every c ; gsub() replacements differ between awks
+			o = ""
+			while ((i = index(s, c))) { o = o substr(s, 1, i - 1) "\\" c; s = substr(s, i + 1) }
+			return o s
+		}
+		function esc(s) {
+			# One byte that is not UTF-8 makes the collector refuse the whole file.
+			if (s !~ /^([\001-\177]|[\302-\337][\200-\277]|[\340-\357][\200-\277][\200-\277]|[\360-\364][\200-\277][\200-\277][\200-\277])*$/) gsub(/[\200-\377]/, "?", s)
+			gsub(/[\001-\037\177]/, " ", s)
+			return put(put(s, "\\"), "\"")
+		}
+		{
+			l = "{check=\"" esc($1) "\",instance=\"" esc($6) "\""
+			if (l in dup) next
+			dup[l] = 1
+			n++
+			s[n] = l "} " ($3 == "o" ? 0 : $3 == "w" ? 1 : $3 == "c" ? 2 : 3)
+			m[n] = l "} " ($4 == 1 ? 1 : 0)
+			if ($5 ~ /^-?[0-9]+$/) v[++k] = l ",unit=\"" ($2 == "%" ? "percent" : $2 == "d" ? "days" : $2 == "h" ? "hours" : $2 == "f" ? "flag" : "count") "\"} " $5
+		}
+		END {
+			print "# HELP toolbox_health_state State of a check: 0 ok, 1 warning, 2 critical, 3 unknown.\n# TYPE toolbox_health_state gauge"
+			for (i = 1; i <= n; i++) print "toolbox_health_state" s[i]
+			print "# HELP toolbox_health_muted Whether the check is muted.\n# TYPE toolbox_health_muted gauge"
+			for (i = 1; i <= n; i++) print "toolbox_health_muted" m[i]
+			print "# HELP toolbox_health_value The number a check judges, in its unit.\n# TYPE toolbox_health_value gauge"
+			for (i = 1; i <= k; i++) print "toolbox_health_value" v[i]
+			print "# HELP toolbox_health_last_run_timestamp_seconds When the checks ran last.\n# TYPE toolbox_health_last_run_timestamp_seconds gauge"
+			print "toolbox_health_last_run_timestamp_seconds " at + 0
+		}'
+}
+
+hl_prom_file() { # after a full --check: the collector must never read half a file
+	local tmp="$HL_PROM.$$"
+	[[ -n $HL_PROM && $GATE != dry ]] || return 0
+	(set -C && hl_prom >"$tmp") 2>/dev/null && chmod 644 "$tmp" && mv -f -- "$tmp" "$HL_PROM" 2>/dev/null && return 0
+	rm -f -- "$tmp" 2>/dev/null
+	printf 'health: cannot write %s\n' "$HL_PROM" >&2
+	return 1
+}
+
+hl_ping() { # after a full --check that is on disk: tell the monitor elsewhere that this machine is alive
+	[[ -n ${_TOLD_LIB_LOADED:-} && -r $HL_STATE/heartbeat && $GATE != dry ]] || return 0
+	td_ping "$HL_STATE/heartbeat"
+	printf '%s|%s\n' "$HL_NOW" "$TD_RC" >"$HL_STATE/heartbeat.last" 2>/dev/null
+	return 0
+}
+
+hl_pct() { # key -> P7 P30 ("99.2%"), the share of its runs that were ok ("" = none known), N7 N30
+	local j a b c d _
+	P7="" P30="" N7=0 N30=0 NUMS=""
+	for ((j = 0; j < ${#H_KEY[@]}; j++)); do
+		[[ ${H_KEY[j]} == "$1" ]] || continue
+		NUMS=${H_NUM[j]:-}
+		read -r a b c d _ <<<"$NUMS"
+		[[ $d =~ ^[0-9]+$ ]] || return 0
+		N7=$b N30=$d
+		((b)) && P7="$((a * 1000 / b / 10)).$((a * 1000 / b % 10))%"
+		((d)) && P30="$((c * 1000 / d / 10)).$((c * 1000 / d % 10))%"
+		return 0
+	done
+}
+
+# One static page through the writer of `toolbox report`, fed with another table.
+HL_HTML_SPEC='health|result|result|Result|name* value
+health|critical|critical|Critical|check* value note since ok_7_days ok_30_days runbook
+health|warning|warning|Warnings|check* value note since ok_7_days ok_30_days runbook
+health|unknown|unknown|Unknown|check* value note since ok_7_days ok_30_days
+health|ok|ok|Fine|check* value note since ok_7_days ok_30_days
+health|muted|muted|Muted|check* value note until reason
+health|windows|windows|Maintenance windows|what* from until reason
+health|changes|changes|Changes|when* check was now value'
+hl_html() { # the recorded run in M_* / R_*
+	local i k st tab last="" d="" since x
+	# shellcheck source=../../lib/report.sh
+	[[ -r $HL_ROOT/lib/report.sh ]] && . "$HL_ROOT/lib/report.sh"
+	if [[ -z ${_RP_LIB_LOADED:-} || -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'health: --html needs lib/report.sh from the toolbox\n' >&2
+		return 1
+	fi
+	hl_worst_word
+	hl_summary
+	hl_when "$HL_RUN_AT"
+	{
+		js_open report
+		js_val host "${HL_LAST_HOST:-${HOSTNAME:-}}: health $WW" taken "$HW" user "${USER:-${USERNAME:-unknown}}" toolbox "$TOOLBOX_VERSION"
+		js_table result
+		js_row name Checks value "$HSUM"
+		js_row name System value "${HL_OSNAME}${HL_KERNEL:+, kernel $HL_KERNEL}"
+		((H_FIRST)) && hl_when "$H_FIRST" && js_row name "Recorded runs" value "$H_N, the first on $HW"
+		for k in ${ORD[@]+"${ORD[@]}"}; do
+			st=${R_ST[k]}
+			[[ ${R_MUTE[k]} == 1 ]] && st=m
+			case $st in c) tab=critical ;; w) tab=warning ;; u) tab=unknown ;; o) tab=ok ;; m) tab=muted ;; *) continue ;; esac
+			[[ $tab == "$last" ]] || js_table "$tab"
+			last=$tab
+			hl_label "${M_ID[k]}" "${M_INST[k]}"
+			if [[ $tab == muted ]]; then
+				hl_muted "${M_ID[k]}" "${M_INST[k]}" || MN=-1
+				x="" d=""
+				((MN >= 0)) && x=${MU_UNTIL[MN]} d=${MU_NOTE[MN]}
+				js_row check "$HLB" value "${M_TXT[k]}" note "${M_NOTE[k]}" until "$x" reason "$d"
+				continue
+			fi
+			hl_key "${M_ID[k]}" "${M_INST[k]}"
+			since=""
+			for ((i = 0; i < ${#H_KEY[@]}; i++)); do
+				[[ ${H_KEY[i]} == "$HKEY" ]] && hl_when "${H_SINCE[i]}" && since=$HW && break
+			done
+			hl_pct "$HKEY"
+			hl_book "${M_ID[k]}" "${M_INST[k]}"
+			js_row check "$HLB" value "${M_TXT[k]}" note "${M_NOTE[k]}" since "$since" ok_7_days "$P7" ok_30_days "$P30" runbook "$BOOK"
+		done
+		if ((${#WN_WHAT[@]})); then
+			js_table windows
+			for ((i = 0; i < ${#WN_WHAT[@]}; i++)); do
+				hl_when "${WN_FROM[i]}"
+				x=$HW
+				hl_when "${WN_TO[i]}"
+				js_row what "${WN_WHAT[i]/#\*/everything}" from "$x" until "$HW" reason "${WN_NOTE[i]}"
+			done
+		fi
+		if ((${#E_T[@]})); then
+			js_table changes
+			for ((i = 0; i < ${#E_T[@]} && i < 100; i++)); do
+				k=${E_KEY[i]} x=""
+				[[ $k == *:* ]] && x=${k#*:}
+				hl_label "${k%%:*}" "$x"
+				hl_when "${E_T[i]}"
+				hl_word "${E_FROM[i]}" 0
+				st=$SW
+				hl_word "${E_TO[i]}" 0
+				js_row when "$HW" check "$HLB" was "$st" now "$SW" value "${E_VAL[i]}"
+			done
+		fi
+		js_close
+	} | RP_SPEC=$HL_HTML_SPEC rp_page html -
+}
+
+hl_msg_state() { # key id -> MSG_T: what the notify hook knows about this finding ("" = no hook)
+	MSG_T=""
+	[[ -n $HL_HOOK && -n ${_TOLD_LIB_LOADED:-} ]] || return 0
+	if td_find "$1"; then
+		if [[ -n ${TD_WAIT[TD_I]} ]]; then
+			MSG_T=${TD_WAIT[TD_I]}
+		elif [[ ${TD_SAID[TD_I]} != o ]]; then
+			hl_ago $((HL_NOW - TD_AT[TD_I]))
+			MSG_T="told $HA ago"
+		fi
+	fi
+	[[ -z $MSG_T ]] && hl_window "$2" && hl_when "${WN_TO[WI]}" && MSG_T="maintenance until $HW: nothing is sent"
+	return 0
+}
+
 hl_cli_check() { # quiet names... : --check ; exit 0 ok / 1 warn / 2 critical / 3 usage
-	local quiet=$1 n ids="" cus="" i hit
+	local quiet=$1 n ids="" cus="" i hit=""
 	shift
 	hl_os
 	hl_load_conf
@@ -3733,10 +4452,10 @@ hl_cli_check() { # quiet names... : --check ; exit 0 ok / 1 warn / 2 critical / 
 		return 3
 	}
 	if [[ -z $ids ]]; then
-		hl_new_problems
 		hl_hist_append check
 		hl_hist_trim
-		hl_write_last check
+		hl_write_last check && hit=ok
+		hl_prom_file
 	fi
 	if ((HL_JSON)); then
 		hl_print_json "$quiet" || return 3
@@ -3748,19 +4467,38 @@ hl_cli_check() { # quiet names... : --check ; exit 0 ok / 1 warn / 2 critical / 
 		hl_worst_word
 		printf 'health: %s (%s)\n' "$WW" "$HSUM"
 	fi
-	[[ -z $ids ]] && ((HL_NEW > 0)) && hl_notify
+	if [[ -z $ids ]]; then
+		if [[ -n ${_TOLD_LIB_LOADED:-} ]]; then
+			hl_tell
+			hl_digest
+		else # a lone copy: what is worse than in the last run
+			hl_new_problems
+			hl_worst_word
+			[[ -n $HL_HOOK && $HL_TRUST == ok ]] && ((HL_NEW > 0)) && hl_notify new "$WW" "$HL_NEW_NAMES" "$HL_NEW" "$(hl_report plain)"
+		fi
+		[[ $hit == ok ]] && hl_ping # last: it says that all of the above is done
+	fi
 	case $HL_WORST in c) return 2 ;; w) return 1 ;; esac
 	return 0
 }
 
-hl_cli_report() { # plain | md : --report, the last recorded run
+hl_cli_report() { # plain | md | html | prom : --report, the last recorded run
+	local l
 	hl_os
+	hl_load_conf
 	hl_now
 	if ! hl_read_last; then
 		printf 'health: no run recorded yet in %s (run --check first)\n' "$HL_STATE" >&2
 		return 1
 	fi
-	if ((HL_JSON)); then hl_print_json 0; else hl_report "$1"; fi
+	if ((HL_JSON)) || [[ $1 == html ]]; then
+		while IFS= read -r l; do hl_apply_line "$l"; done < <(hl_hist_digest)
+	fi
+	if ((HL_JSON)); then
+		hl_print_json 0
+		return
+	fi
+	case $1 in html) hl_html ;; prom) hl_prom ;; *) hl_report "$1" ;; esac
 }
 
 hl_cli_trust() { # --trust : show what custom.conf would run, then remember the file
@@ -3788,7 +4526,7 @@ hl_cli_trust() { # --trust : show what custom.conf would run, then remember the 
 	for ((i = 0; i < ${#UBAD_LINE[@]}; i++)); do
 		printf '  not applied: %s  (%s)\n' "${UBAD_LINE[$i]//[[:cntrl:]]/?}" "${UBAD_WHY[$i]//[[:cntrl:]]/?}"
 	done
-	if [[ -n ${GATE-${TOOLBOX_DRY:-}${TOOLBOX_READONLY:-}} ]]; then
+	if [[ -n $GATE ]]; then
 		printf '\n  health: nothing was confirmed (dry run or read-only mode)\n' >&2
 		return 1
 	fi
@@ -3871,7 +4609,9 @@ RET_SCAN="" # what on_return rescans: "" nothing, "full", or check ids
 RET_CUS=""
 SELK=""
 SPARK_VALS=""
-V_ROWS=("Scheduled check" "Interval" "Notify hook" "Last recorded run" "Run the check now" "Last report")
+V_ROWS=("Scheduled check" "Interval" "Notify hook" "Last recorded run" "Run the check now" "Last report" "Message rules" "Digest" "Heartbeat" "Prometheus file")
+IX_WIN=100 # the maintenance windows, below them
+HB_SHOW="" HB_LAST="" # the heartbeat address (masked), "epoch|curl code" of the last one
 # Row index ranges on the CHECKS and CUSTOM sheets (one list, several kinds).
 IX_OVER=1000
 IX_MUTE=2000
@@ -3962,10 +4702,18 @@ start_scan() { # [toast when finished] [check ids] [custom names] [busy label]
 	toast "cannot start a background job" "$RE"
 }
 
+side_load() { # what the scheduled runs left in state/ (builtins only)
+	HB_SHOW="" HB_LAST=""
+	td_load "$HL_STATE/told"
+	[[ -r $HL_STATE/heartbeat ]] && td_ping_show "$HL_STATE/heartbeat" && HB_SHOW=$TD_SH
+	[[ -n $HB_SHOW && -r $HL_STATE/heartbeat.last ]] && IFS= read -r HB_LAST <"$HL_STATE/heartbeat.last"
+	return 0
+}
+
 live_scan() { # the quiet auto-refresh: never a check that contacts another host
 	local i ids="" cus=""
 	for ((i = 0; i < ${#K_ID[@]}; i++)); do
-		((K_NET[i])) || [[ ${K_ID[$i]} == custom ]] || ids+="${ids:+ }${K_ID[$i]}"
+		((K_NET[i])) || [[ ${K_ID[$i]} == custom || ${K_ID[$i]} == smart || ${K_ID[$i]} == raid || ${K_ID[$i]} == trend ]] || ids+="${ids:+ }${K_ID[$i]}"
 	done
 	for ((i = 0; i < ${#U_NAME[@]}; i++)); do
 		[[ ${U_KIND[$i]} == cmd ]] && ((U_ON[i])) && cus+="${cus:+ }${U_NAME[$i]}"
@@ -4044,7 +4792,7 @@ tui_record() { # after an evaluation: state changes become events, values join t
 		case $st in o) sc=g ;; w) sc=y ;; c) sc=r ;; *) sc=d ;; esac
 		if ((found < 0)); then
 			hit+=("${#H_KEY[@]}") hcode+=("$sc")
-			H_KEY+=("$HKEY") H_SINCE+=("$HL_NOW") H_ST+=("$st") H_VALS+=("${M_VAL[$i]}") H_STR+=("")
+			H_KEY+=("$HKEY") H_SINCE+=("$HL_NOW") H_ST+=("$st") H_VALS+=("${M_VAL[$i]}") H_STR+=("") H_NUM+=("")
 			changed=1
 			continue
 		fi
@@ -4111,6 +4859,7 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 			hl_now
 			hl_eval
 			tui_record
+			side_load
 			build_list
 			sel_restore
 			[[ -n $SCAN_DONE_MSG ]] && toast "$SCAN_DONE_MSG" "$GR"
@@ -4218,14 +4967,32 @@ sched_row() { # schedule row -> SR_ST / SR_C
 		;;
 	4) SR_ST="--check" ;;
 	5) SR_ST=view ;;
+	6) if ((HL_HOLD > 1 || HL_RECOVER || HL_REMIND)); then SR_ST=own; else SR_ST=built-in; fi ;;
+	7) if [[ -n $HL_DIGEST ]]; then
+		SR_ST=$HL_DIGEST SR_C=g
+		[[ -n $HL_HOOK && $HL_TRUST == ok ]] || SR_C=y
+	else SR_ST=off; fi ;;
+	8) if [[ -z $HB_SHOW ]]; then SR_ST=off; elif [[ -z $HB_LAST ]]; then
+		SR_ST=set
+	elif [[ ${HB_LAST#*|} == 0 ]]; then
+		hl_ago $((HL_NOW - ${HB_LAST%%|*}))
+		SR_ST="$HA ago" SR_C=g
+	else SR_ST=failed SR_C=r; fi ;;
+	9) if [[ -n $HL_PROM ]]; then SR_ST=on SR_C=g; else SR_ST=off; fi ;;
+	*) win_state $(($1 - IX_WIN)) ;;
 	esac
 }
 
-sec_id() { # check id : 0 when it is a security check (the f filter)
-	case $1 in
-	updates_sec | certs | firewall | sshd | ports | logins | accounts | authkeys | sudoers | nopass | sshperms | fail2ban) return 0 ;;
-	esac
-	return 1
+win_state() { # window index -> SR_ST SR_C
+	if ((HL_NOW >= WN_TO[$1])); then
+		SR_ST=ended SR_C=d
+	elif ((HL_NOW < WN_FROM[$1])); then
+		SR_ST=planned SR_C=y
+	else SR_ST=on SR_C=y; fi
+}
+
+win_name() { # window index -> WNM
+	WNM="Maintenance: ${WN_WHAT[$1]/#\*/everything}${WN_NOTE[$1]:+ (${WN_NOTE[$1]})}"
 }
 
 sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
@@ -4234,7 +5001,7 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 	1) COLH=(CHECK STATE LIMITS "BAD WHEN:26" "CHECKS:70") ;;
 	2) COLH=(CHECK STATE KIND EXPECT:16 TIMEOUT:7:r SEVERITY:8 TARGET:60) ;;
 	3) COLH=(CHANGE AGO VALUE WHEN:16) ;;
-	4) COLH=(ITEM STATE "") ;;
+	4) COLH=(ITEM STATE "" "ABOUT:60") ;;
 	esac
 }
 
@@ -4273,6 +5040,16 @@ row_cols() { # item index -> ROWC
 	3)
 		hl_when "${E_T[i]}"
 		ROWC=("$HW")
+		;;
+	4)
+		case $i in
+		2) a=$HL_HOOK ;;
+		6) rules_text && a=$RULES ;;
+		8) a=$HB_SHOW ;;
+		9) a=$HL_PROM ;;
+		*) ((i >= IX_WIN)) && hl_when "${WN_FROM[i - IX_WIN]}" && a=$HW && hl_when "${WN_TO[i - IX_WIN]}" && a+=" to $HW" ;;
+		esac
+		ROWC=("$a")
 		;;
 	esac
 }
@@ -4380,6 +5157,11 @@ build_list() {
 			sched_row "$i"
 			add_row "$i" "${V_ROWS[$i]}" "$SR_ST" "$SR_C" "" "${V_ROWS[$i]}"
 		done
+		for ((i = 0; i < ${#WN_WHAT[@]}; i++)); do
+			sched_row $((IX_WIN + i))
+			win_name "$i"
+			add_row $((IX_WIN + i)) "$WNM" "$SR_ST" "$SR_C" "" "$WNM window"
+		done
 		;;
 	esac
 	((nocase)) && shopt -u nocasematch
@@ -4406,6 +5188,8 @@ prim_label() { # -> PRIM, what Enter does for the selection
 			PRIM="switch on"
 		elif [[ ${M_ID[$GI]} == drift ]]; then
 			PRIM="show the changes"
+		elif hl_book "${M_ID[$GI]}" "${M_INST[$GI]}"; then
+			PRIM="runbook or tool"
 		elif hl_kidx "${M_ID[$GI]}" && [[ ${K_OWNER[$KI]} != - ]]; then
 			PRIM="open ${K_OWNER[$KI]}"
 		fi
@@ -4426,9 +5210,32 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		1 | 2) PRIM=edit ;;
 		3 | 5) PRIM="view the report" ;;
 		4) PRIM=run ;;
+		6 | 7 | 8 | 9) PRIM=edit ;;
+		*) PRIM="end it" && win_state $((GI - IX_WIN)) && [[ $SR_ST == ended ]] && PRIM=remove ;;
 		esac
 		;;
 	esac
+}
+
+rules_text() { # -> RULES, the message rules in words
+	RULES="told at once"
+	((HL_HOLD > 1)) && RULES="told after $HL_HOLD runs in a row"
+	((HL_RECOVER)) && RULES+=", and when it is fine again"
+	((HL_REMIND)) && RULES+=", again every $HL_REMIND h"
+	return 0
+}
+
+det_rate() { # history key, unit, warn, crit : how often it was ok, and where its number goes
+	local days=30 lim=100 w=${3:--} c=${4:--} u=""
+	hl_pct "$1"
+	((H_FIRST > 0 && HL_NOW - H_FIRST < 30 * 86400)) && days=$(((HL_NOW - H_FIRST) / 86400 + 1))
+	if ((days > 7)) && [[ -n $P30 && -n $P7 ]]; then
+		det_field ok "$P7 in 7d · $P30 in ${days}d ($N30 runs)"
+	elif [[ -n $P30 ]]; then det_field ok "$P30 in ${days}d ($N30 runs)"; fi
+	case $2 in %) u="%" ;; n) lim="" ;; *) return 0 ;; esac
+	if [[ $c =~ ^[0-9]+$ ]]; then lim=$c; elif [[ $w =~ ^[0-9]+$ ]]; then lim=$w; fi
+	[[ -n $lim ]] && hl_trend "$NUMS" "$lim" || return 0
+	if ((TR_D)); then det_field trend "$TR_S$u a day · $lim$u in ${TR_D}d"; else det_field trend "$TR_S$u a day"; fi
 }
 
 det_since() { # history key -> a "since" row, the series for the sparkline and the state strip (HSTR)
@@ -4509,6 +5316,10 @@ det_finding() { # metric index
 		[[ $SPARK_VALS == *-* ]] || det_spark_row history SPARK_VALS "$RA" "$max"
 	fi
 	det_hstrip states "$HSTR"
+	det_rate "$HKEY" "$u" "${R_W[$k]:-}" "${R_C[$k]:-}"
+	hl_msg_state "$HKEY" "$id"
+	[[ -n $MSG_T ]] && det_field message "$MSG_T"
+	hl_book "$id" "${M_INST[$k]}" && det_field runbook "$BOOK"
 	if ((R_MUTE[k])) && hl_muted "$id" "${M_INST[$k]}"; then
 		hl_word "${R_ST[$k]}" 0
 		det_field muted "until ${MU_UNTIL[$MN]} (is: $SW)${MU_NOTE[$MN]:+ — ${MU_NOTE[$MN]}}"
@@ -4529,9 +5340,9 @@ det_finding() { # metric index
 	prim_label
 	dl_cta "$SC2" "$SW" "$PRIM"
 	if ((R_MUTE[k])); then
-		dl_keys "R|re-run" "m|unmute" "e|limits" "t|off" "v|view"
+		dl_keys "R|re-run" "m|unmute" "e|limits" "t|off" "v|view" "B|runbook"
 	else
-		dl_keys "R|re-run" "m|mute" "e|limits" "t|off" "v|view"
+		dl_keys "R|re-run" "m|mute" "e|limits" "t|off" "v|view" "B|runbook"
 	fi
 }
 
@@ -4739,6 +5550,7 @@ det_event() { # event index
 	det_since "$key" >/dev/null
 	[[ -n $SPARK_VALS && $SPARK_VALS != *-* ]] && det_spark_row history SPARK_VALS "${SPARK_VALS##* }" 0
 	det_hstrip states "$HSTR"
+	det_rate "$key" "$u" "${w:-}" "${c:-}"
 	cta_mark
 	dl_cta "$SC2" "$sw" "show this check's timeline"
 	dl_keys "v|the last report" "c|clear the history"
@@ -4746,6 +5558,10 @@ det_event() { # event index
 
 det_sched() { # schedule row
 	local i=$1 el per pct
+	if ((i >= IX_WIN)); then
+		det_win $((i - IX_WIN))
+		return
+	fi
 	det_head "${V_ROWS[$i]}"
 	sched_row "$i"
 	det_state "$SR_C" "${SR_ST:--}"
@@ -4795,12 +5611,50 @@ det_sched() { # schedule row
 		det_stack checks "ok|$N_OK|g" "warning|$N_WARN|y" "critical|$N_CRIT|r" "unknown|$N_UNK|d" "muted|$N_MUTED|c"
 		;;
 	4) dl_wrap "$TX" "Runs --check in the open terminal, exactly as the scheduler would (exit 0 ok, 1 warning, 2 critical)." ;;
-	5) dl_wrap "$TX" "The report of the last recorded run, as --report prints it (add --md for Markdown)." ;;
+	5) dl_wrap "$TX" "The report of the last recorded run, as --report prints it (--md Markdown, --html one page, --prom Prometheus)." ;;
+	6)
+		rules_text
+		det_long problem "$RULES" 3
+		DL+=("")
+		dl_wrap "$TX" "When the notify hook hears of a problem: only after it has lasted some scheduled runs, when it is fine again, and again while it lasts. In a maintenance window (M) nothing is sent; what is still wrong when it ends is told then."
+		;;
+	7)
+		dl_wrap "$TX" "A summary for the notify hook, once a day or a week: what is wrong now, what was not always fine since the last one. The first scheduled run after that time sends it."
+		[[ -n $HL_HOOK ]] || dl_wrap "$YE" "It needs a notify hook."
+		;;
+	8)
+		[[ -n $HB_SHOW ]] && det_field address "$HB_SHOW"
+		[[ -n $HB_LAST && ${HB_LAST#*|} != 0 ]] && det_field last "failed (curl error ${HB_LAST#*|})"
+		DL+=("")
+		dl_wrap "$TX" "An address of a monitor elsewhere, asked after every scheduled run that finished, whatever it found. When the calls stop, this machine or its schedule is down, and the monitor says so."
+		;;
+	9)
+		[[ -n $HL_PROM ]] && det_long file "$HL_PROM" 3
+		dl_wrap "$TX" "Every state and value for the textfile collector of node_exporter, written after each full run."
+		;;
 	esac
 	cta_mark
 	prim_label
 	dl_cta "$SR_C" "${SR_ST:-ready}" "$PRIM"
-	dl_keys "t|install/remove" "e|edit" "T|test the hook" "v|report"
+	dl_keys "t|install/remove" "e|edit" "T|test the hook" "v|report" "M|maintenance"
+}
+
+det_win() { # window index
+	win_name "$1"
+	det_head "${WNM%% (*}"
+	win_state "$1"
+	det_state "$SR_C" "$SR_ST"
+	hl_when "${WN_FROM[$1]}"
+	det_field from "$HW"
+	hl_when "${WN_TO[$1]}"
+	det_field until "$HW"
+	det_field note "${WN_NOTE[$1]:--}"
+	DL+=("")
+	dl_wrap "$TX" "No message about it is sent in this time. The sheets, the history and the exit code of --check stay as they are."
+	cta_mark
+	prim_label
+	dl_cta "$SR_C" "$SR_ST" "$PRIM"
+	dl_keys "M|new window" "d|remove"
 }
 
 det_empty() {
@@ -4870,13 +5724,13 @@ build_details() { # [visible rows]
 sheet_keys() {
 	case $SHEET in
 	0)
-		KK=("R|re-run" "m|mute" "e|limits" "t|on/off" "v|view" "N|network" "A|auto" "f|security" "p|hidden")
+		KK=("R|re-run" "m|mute" "e|limits" "t|on/off" "v|view" "M|maintenance" "B|runbook" "O|tool" "N|network" "A|auto" "f|security" "p|hidden")
 		sel_gi && ((GI < IX_CAT)) && [[ ${M_ID[$GI]} == drift ]] && KK=("a|accept" "${KK[@]}")
 		;;
-	1) KK=("t|on/off" "e|edit" "i|override" "m|mute" "d|remove" "E|file") ;;
+	1) KK=("t|on/off" "e|edit" "i|override" "m|mute" "d|remove" "B|runbook" "E|file") ;;
 	2) KK=("i|new" "e|edit" "t|on/off" "d|remove" "T|confirm" "E|file" "v|view") ;;
 	3) KK=("v|report" "c|clear") ;;
-	4) KK=("t|install/remove" "e|edit" "T|test hook" "v|report") ;;
+	4) KK=("t|install/remove" "e|edit" "M|maintenance" "d|remove" "T|test hook" "v|report") ;;
 	esac
 }
 
@@ -4903,11 +5757,23 @@ sheet_counts() {
 	CNP="$((COUNT - NHEAD)) $w  ·  $((N_CRIT + N_WARN)) problems"
 }
 
+hl_maint() { # -> HW, the end of the longest window that is on ; 1 = none
+	local i e=0
+	for ((i = 0; i < ${#WN_WHAT[@]}; i++)); do
+		((WN_FROM[i] <= HL_NOW && HL_NOW < WN_TO[i] && WN_TO[i] > e)) && e=${WN_TO[i]}
+	done
+	((e)) || return 1
+	hl_when "$e"
+	((e - HL_NOW < 72000)) && HW=${HW#* }
+	return 0
+}
+
 header_right2() { # cols -> H2 / H2P
 	local w c tail
 	tail="auto ${HL_AUTO}s"
 	((HL_AUTO)) || tail="auto off"
 	if ((HL_NET)); then tail+="  ·  net on"; else tail+="  ·  net off"; fi
+	hl_maint && tail="maintenance until $HW  ·  $tail"
 	if ((! LOADED)); then
 		H2P="checking …  ·  $tail"
 		H2="${DI}${H2P}${R}"
@@ -4974,7 +5840,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would read it
 	esac
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -5004,12 +5870,14 @@ draw_help() {
 		"               ${B}e${R} thresholds ${DI}·${R} ${B}t${R} check on/off ${DI}·${R} ${B}p${R} hidden rows"
 		"               ${B}N${R} network checks ${DI}·${R} ${B}A${R} auto-refresh ${DI}·${R} ${B}f${R} security"
 		"               ${B}a${R} accept the changes since the baseline"
+		"               ${B}B${R} link a runbook ${DI}·${R} ${B}O${R} open the tool"
 		"${A}checks${R}         ${B}t${R} on/off ${DI}·${R} ${B}e${R} thresholds ${DI}·${R} ${B}i${R} override one"
 		"               volume / job ${DI}·${R} ${B}m${R} mute ${DI}·${R} ${B}d${R} remove / reset"
 		"${A}custom${R}         ${B}i${R} new ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}t${R} on/off ${DI}·${R} ${B}d${R} remove"
 		"               ${B}Enter${R} run now ${DI}·${R} ${B}T${R} confirm custom.conf"
 		"${A}history${R}        ${B}Enter${R} timeline ${DI}·${R} ${B}v${R} last report ${DI}·${R} ${B}c${R} clear"
 		"${A}schedule${R}       ${B}t${R} install / remove ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}T${R} test the hook"
+		"${A}every sheet${R}    ${B}M${R} maintenance window: no message until it ends"
 		"${A}files${R}          ${B}E${R} checks.conf / custom.conf in your editor"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -5148,6 +6016,7 @@ print_finding() { # metric index : the whole finding, plain
 		say "limits   $HLM"
 	fi
 	say "note     ${M_NOTE[$k]}"
+	hl_book "${M_ID[$k]}" "${M_INST[$k]}" && say "runbook  $BOOK  (Enter on the row offers it)"
 	if [[ ${M_ID[$k]} == custom ]]; then
 		custom_idx "${M_INST[$k]}" && say "${U_KIND[$CI2]}      ${U_TGT[$CI2]}"
 	else
@@ -5191,6 +6060,7 @@ do_view() { # v
 			hl_label "${M_ID[$MI]}" "${M_INST[$MI]}"
 			t_open "$HLB"
 			print_finding "$MI"
+			case ${M_ID[$MI]} in updates | updates_sec) cve_list ;; esac
 			term_close
 		elif ((SHEET == 2)) && sel_gi && ((GI < IX_BAD)); then
 			t_open "${U_NAME[$GI]}"
@@ -5215,11 +6085,11 @@ do_report() { # the last recorded run, as --report prints it
 	term_close
 }
 
-hl_report() { REPORT_DIR=$HL_REPORTS "$BASH" "$HL_ROOT/cli.sh" report "$@" </dev/null; }
+hl_mreport() { REPORT_DIR=$HL_REPORTS "$BASH" "$HL_ROOT/cli.sh" report "$@" </dev/null; }
 
 do_drift() { # Enter on the drift row
 	t_open "Changes since the baseline"
-	if hl_drift_ok; then page hl_report --diff; else say "no baseline yet: a keeps the state of now"; fi
+	if hl_drift_ok; then page hl_mreport --diff; else say "no baseline yet: a keeps the state of now"; fi
 	term_close
 }
 
@@ -5235,7 +6105,7 @@ do_accept() { # a : what is accepted is exactly the state that was shown
 		return 0
 	fi
 	say "reading this machine…"
-	new=$(hl_report --snapshot 2>/dev/null)
+	new=$(hl_mreport --snapshot 2>/dev/null)
 	if [[ ! $new =~ ^[0-9]+-[0-9]+$ ]]; then
 		term_close "the report could not be made: toolbox report --snapshot says why" "$RE"
 		return 0
@@ -5243,11 +6113,11 @@ do_accept() { # a : what is accepted is exactly the state that was shown
 	old=""
 	[[ -r $HL_REPORTS/accepted ]] && old=$(<"$HL_REPORTS/accepted")
 	if [[ -n $old && -f $HL_REPORTS/$old.json ]]; then
-		page hl_report --diff "$old" "$new"
+		page hl_mreport --diff "$old" "$new"
 	else say "there is no baseline to compare with: toolbox report shows what you accept"; fi
 	printf '\n'
 	if confirm_yes "  Is this right? Later comparisons start from here. [y/N] "; then
-		if hl_report --accept "$new" >/dev/null; then
+		if hl_mreport --accept "$new" >/dev/null; then
 			RET_SCAN=drift
 			term_close "baseline accepted" "$GR"
 		else term_close "could not save it in $HL_REPORTS" "$RE"; fi
@@ -5704,7 +6574,8 @@ do_remove() { # d : an override, a mute, a bad line, a custom check; on a check 
 		fi
 		;;
 	2) custom_remove ;;
-	*) not_here d "removes rows on sheets 02 and 03" ;;
+	4) if ((GI >= IX_WIN)); then win_end $((GI - IX_WIN)); else not_here d "removes a maintenance window here"; fi ;;
+	*) not_here d "removes rows on sheets 02, 03 and 05" ;;
 	esac
 }
 
@@ -6051,6 +6922,367 @@ do_clear() { # c : forget the history
 	fi
 }
 
+# --- Maintenance windows, what the hook is told, runbooks ------------------------------
+conf_close() { # text : save checks.conf and leave the action screen
+	local rc=0
+	if hl_save_conf; then term_close "$1" "$GR"; else
+		[[ $GATE == dry ]] || rc=1
+		hl_load_conf
+		term_close "${HB:-nothing was changed}" "${HB:+$RE}"
+	fi
+	cli_done "$rc"
+}
+
+to_epoch() { # "YYYY-MM-DD" "HH:MM", local time -> EPO ; 1 = no such time
+	EPO=$(date -d "$1 $2:00" +%s 2>/dev/null || date -j -f '%Y-%m-%d %H:%M:%S' "$1 $2:00" +%s 2>/dev/null)
+	[[ $EPO =~ ^[0-9]+$ ]]
+}
+
+ask_time() { # text base-epoch -> EPO ; 1 = not a time. 2h, now, 22:00 (the next one after base), 2027-01-02 22:00
+	local hm='([01]?[0-9]|2[0-3]):([0-5][0-9])' d
+	if [[ $1 == now ]]; then
+		EPO=$HL_NOW
+	elif [[ $1 =~ ^([0-9]{1,4})([mhd])$ ]]; then
+		EPO=$((10#${BASH_REMATCH[1]}))
+		case ${BASH_REMATCH[2]} in m) EPO=$((EPO * 60)) ;; h) EPO=$((EPO * 3600)) ;; d) EPO=$((EPO * 86400)) ;; esac
+		EPO=$((EPO + $2))
+	elif [[ $1 =~ ^$hm$ ]]; then
+		hl_clock "$2"
+		d=$LC_D
+		to_epoch "$d" "$1" || return 1
+		((EPO > $2)) && return 0
+		dt_from_iso "$d" && dt_to_iso $((CIV + 1)) && to_epoch "$DT" "$1"
+	elif [[ $1 =~ ^([0-9-]{10})\ $hm$ ]] && hl_date_ok "${BASH_REMATCH[1]}"; then
+		to_epoch "${BASH_REMATCH[1]}" "${1#* }"
+	else return 1; fi
+}
+
+win_check() { # what from until -> WF WT ; 1 = FORM_BAD and FORM_ERR say why
+	hl_now
+	if ! hl_what_ok "$1"; then
+		form_bad what "* for everything, or security and check ids (sheet 02) with commas"
+	elif ! ask_time "$2" "$HL_NOW"; then
+		form_bad from "now, 2h, 22:00 or 2027-01-02 22:00"
+	elif WF=$EPO && ! ask_time "$3" "$WF"; then
+		form_bad till "2h, 1d, 06:00 or 2027-01-03 06:00"
+	elif WT=$EPO && ((WT <= WF || WT <= HL_NOW)); then
+		form_bad till "that is over already"
+	elif ((WT - WF > 2678400)); then
+		form_bad till "at most 31 days: a forgotten window would hide real trouble"
+	else return 0; fi
+	return 1
+}
+win_form() { win_check "${what/#everything/*}" "$from" "$till"; }
+
+win_add() { # what from until note : WF and WT are set ; those that are over go
+	local i note=${4//|//}
+	local -a a=() b=() c=() d=()
+	note=${note//[[:cntrl:]]/ }
+	for ((i = 0; i < ${#WN_WHAT[@]}; i++)); do
+		((WN_TO[i] > HL_NOW)) || continue
+		a+=("${WN_WHAT[i]}") b+=("${WN_FROM[i]}") c+=("${WN_TO[i]}") d+=("${WN_NOTE[i]}")
+	done
+	WN_WHAT=(${a[@]+"${a[@]}"} "$1") WN_FROM=(${b[@]+"${b[@]}"} "$WF") WN_TO=(${c[@]+"${c[@]}"} "$WT") WN_NOTE=(${d[@]+"${d[@]}"} "$note")
+	hl_when "$WT"
+}
+
+do_window() { # M : a maintenance window
+	local what=everything from=now till=2h note=""
+	((SHEET < 2)) && sel_check && [[ ${K_ID[SKI]} != custom ]] && what=${K_ID[SKI]}
+	t_open "Maintenance window"
+	form_new
+	form_add what "about" pick everything "" "everything|security$([[ $what == everything ]] || printf '|%s' "$what")"
+	form_add from "from" text now "now, 22:00 or 2027-01-02 22:00"
+	form_add till "until" text 2h "30m, 2h, 1d after its start; 06:00; 2027-01-03 06:00"
+	form_add note "note" text "" "why; optional"
+	form_note "No message is sent in this time. The states stay on the screen, in the history and in the exit code of --check. What is still wrong at the end is told then. It ends by itself."
+	form_run Start win_form || {
+		term_close "no window"
+		return 0
+	}
+	win_add "${what/#everything/*}" "$WF" "$WT" "$note" # WF and WT are from the check of the form
+	conf_close "maintenance until $HW"
+}
+
+win_del() { # index
+	local i
+	local -a a=() b=() c=() d=()
+	for ((i = 0; i < ${#WN_WHAT[@]}; i++)); do
+		((i == $1)) && continue
+		a+=("${WN_WHAT[i]}") b+=("${WN_FROM[i]}") c+=("${WN_TO[i]}") d+=("${WN_NOTE[i]}")
+	done
+	WN_WHAT=(${a[@]+"${a[@]}"}) WN_FROM=(${b[@]+"${b[@]}"}) WN_TO=(${c[@]+"${c[@]}"}) WN_NOTE=(${d[@]+"${d[@]}"})
+}
+
+win_end() { # index : d / Enter on a window
+	win_name "$1"
+	win_state "$1"
+	t_open "$WNM"
+	hl_when "${WN_TO[$1]}"
+	say "$SR_ST, until $HW"
+	printf '\n'
+	if confirm_yes "  Remove it? Messages go out again. [y/N] "; then
+		win_del "$1"
+		conf_close "window removed"
+	else term_close "kept"; fi
+}
+
+rules_edit() { # when the hook hears of something
+	local hold rec remind
+	t_open "What the notify hook is told"
+	form_new
+	form_add hold "runs in a row" text "$HL_HOLD" "1-20: a state must last this long before it is told"
+	form_add rec "tell when fine again" yn "$( ((HL_RECOVER)) && echo y || echo n)"
+	form_add remind "remind after (hours)" text "$HL_REMIND" "0-720; 0 = a standing problem is told once"
+	form_note "A run is one scheduled check (now every $HL_EVERY min). 1, no and 0 are the built-in rules."
+	form_run Save rules_check || {
+		term_close "unchanged"
+		return 0
+	}
+	HL_HOLD=$((10#$hold)) HL_REMIND=$((10#$remind)) HL_RECOVER=0
+	[[ $rec == y ]] && HL_RECOVER=1
+	rules_text
+	conf_close "a problem is $RULES"
+}
+rules_check() {
+	[[ $hold =~ ^[0-9]{1,2}$ ]] && ((10#$hold >= 1 && 10#$hold <= 20)) || { form_bad hold "1 to 20" && return 1; }
+	[[ $remind =~ ^[0-9]{1,3}$ ]] && ((10#$remind <= 720)) || { form_bad remind "0 to 720" && return 1; }
+}
+
+digest_edit() {
+	local day at cur=off
+	[[ -n $HL_DIGEST ]] && cur=${HL_DIGEST%% *}
+	at=${HL_DIGEST##* }
+	t_open "Digest"
+	form_new
+	form_add day "send it" pick "$cur" "" "off|daily|mon|tue|wed|thu|fri|sat|sun"
+	form_add at "at" text "${at:-08:00}" "HH:MM; the first scheduled run after it sends the digest"
+	form_note "It goes to the notify hook. A channel with min=warn gets it only when something is wrong."
+	form_run Save digest_check || {
+		term_close "unchanged"
+		return 0
+	}
+	HL_DIGEST=""
+	[[ $day == off ]] || HL_DIGEST="$day $at"
+	conf_close "digest: ${HL_DIGEST:-off}"
+}
+digest_check() {
+	[[ $day == off || $at =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] && return 0
+	form_bad at "HH:MM, like 08:00"
+	return 1
+}
+
+ping_edit() { # the address is a secret: never shown, kept in its own closed file
+	local url="" host
+	t_open "Heartbeat"
+	say "An https address of a monitor elsewhere (healthchecks, Uptime Kuma, …). It is"
+	say "asked after every full --check that finished; the monitor alarms when that stops."
+	[[ -n $HB_SHOW ]] && say "now: $HB_SHOW"
+	say "${DI}It is kept in state/heartbeat, readable by you only, and never shown again.${R}"
+	printf '\n'
+	ask_secret url "  Address (empty$([[ -n $HB_SHOW ]] && printf ' = choose whether to remove it' || printf ' cancels')): "
+	if [[ -z $url ]]; then
+		if [[ -n $HB_SHOW ]] && confirm_yes "  Remove the heartbeat? [y/N] "; then
+			rm -f -- "$HL_STATE/heartbeat" "$HL_STATE/heartbeat.last"
+			side_load
+			term_close "heartbeat removed" "$GR"
+		else term_close "unchanged"; fi
+		return 0
+	fi
+	host=${url#https://}
+	host=${host%%/*}
+	if ! td_ping_ok "$url"; then
+		term_close "not saved: it must be an https:// address without blanks or quotes" "$RE"
+	elif ! confirm_yes "  Ask https://$host/… after every full check? [y/N] "; then
+		term_close "unchanged"
+	elif gate "save the heartbeat address" && hl_state_dir && td_ping_set "$url" "$HL_STATE/heartbeat"; then
+		rm -f -- "$HL_STATE/heartbeat.last"
+		side_load
+		term_close "heartbeat saved" "$GR"
+	else term_close "cannot write $HL_STATE/heartbeat" "$RE"; fi
+}
+
+prom_edit() {
+	local file
+	t_open "Prometheus file"
+	form_new
+	form_add file "file" text "$HL_PROM" "full path ending in .prom; empty = none"
+	form_note "node_exporter reads it with --collector.textfile.directory. /var/lib/prometheus/node-exporter is a common folder; the account of the scheduled check must be able to write there."
+	form_run Save prom_check || {
+		term_close "unchanged"
+		return 0
+	}
+	HL_PROM=$file
+	conf_close "${HL_PROM:+written after every full run: }${HL_PROM:-no Prometheus file}"
+}
+prom_check() {
+	if [[ -z $file ]]; then return 0; fi
+	if ! hl_prom_ok "$file"; then
+		form_bad file "a full path that ends in .prom"
+	elif [[ ! -d ${file%/*} ]]; then
+		form_bad file "there is no folder ${file%/*}"
+	else return 0; fi
+	return 1
+}
+
+books() { # -> BOOKS, the names of the runbooks, "|" between them
+	local f d=${RUNBOOKS_DIR:-$HL_ROOT/runbooks}
+	BOOKS=""
+	for f in "$d"/*.md "$d"/examples/*.md; do
+		[[ -f $f ]] || continue
+		f=${f#"$d/"}
+		hl_book_ok "${f%.md}" && BOOKS+="|${f%.md}"
+	done
+}
+
+do_book() { # B : link a runbook to the selected check
+	local id inst name one=n i
+	sel_check || {
+		not_here B "links a runbook to the selected check"
+		return 0
+	}
+	id=${K_ID[SKI]} inst=$SIN
+	[[ $inst == "*" ]] && inst=""
+	hl_book "$id" "$inst"
+	name=${BOOK:-none}
+	hl_label "$id" "$inst"
+	t_open "Runbook — $HLB"
+	books
+	if [[ -z $BOOKS ]]; then
+		say "There is no runbook yet: R in the toolbox, or ./cli.sh runbook, makes one."
+		term_close "no runbook"
+		return 0
+	fi
+	form_new
+	form_add name "runbook" pick "$name" "" "none$BOOKS"
+	[[ -n $inst ]] && form_add one "only for $inst" yn y
+	form_note "Enter on the finding then offers it. A runbook asks for its own confirmation before it runs anything."
+	form_run Save || {
+		term_close "unchanged"
+		return 0
+	}
+	[[ $one == y ]] || inst="*"
+	local -a a=() b=() c=()
+	for ((i = 0; i < ${#BK_ID[@]}; i++)); do
+		[[ ${BK_ID[i]} == "$id" && ${BK_INST[i]} == "$inst" ]] && continue
+		a+=("${BK_ID[i]}") b+=("${BK_INST[i]}") c+=("${BK_NAME[i]}")
+	done
+	BK_ID=(${a[@]+"${a[@]}"}) BK_INST=(${b[@]+"${b[@]}"}) BK_NAME=(${c[@]+"${c[@]}"})
+	if [[ $name == none ]]; then conf_close "no runbook for $HLB"; else
+		BK_ID+=("$id") BK_INST+=("$inst") BK_NAME+=("$name")
+		conf_close "runbook $name linked"
+	fi
+}
+
+do_walk() { # Enter on a finding with a runbook : it is offered, never just run
+	local how id=${M_ID[$GI]} name=$BOOK tool="" opts
+	hl_kidx "$id" && [[ ${K_OWNER[KI]} != - ]] && tool=${K_OWNER[KI]}
+	hl_label "$id" "${M_INST[$GI]}"
+	opts="walk the runbook $name|read the runbook${tool:+|open the $tool tool}"
+	t_open "$HLB"
+	form_new
+	form_add how "what now" pick "" "" "$opts"
+	form_note "${M_NOTE[$GI]}"
+	form_run Continue || {
+		term_close
+		return 0
+	}
+	case $how in
+	walk*)
+		RET_SCAN=$id
+		[[ $id == custom ]] && RET_CUS=${M_INST[$GI]}
+		run_tty "$BASH" "$HL_ROOT/cli.sh" runbook run "$name"
+		term_close
+		;;
+	read*)
+		page "$BASH" "$HL_ROOT/cli.sh" runbook show "$name"
+		term_close
+		;;
+	*)
+		TERM_NOWAIT=1
+		term_close
+		open_tool "$tool"
+		;;
+	esac
+}
+
+cve_list() { # v on the update rows : which holes the pending updates close, from a program that knows
+	local cmd="" site="" code="" os=""
+	local -a c=()
+	[[ $HL_OS == linux && -r /etc/os-release ]] || return 0
+	read -r os code <<<"$(. /etc/os-release && printf '%s' "${ID:-} ${VERSION_CODENAME:-}")"
+	if [[ $os == debian ]] && command -v debsecan >/dev/null 2>&1; then # its data is Debian's: wrong for Ubuntu
+		[[ $code =~ ^[a-z]+$ ]] || code=""
+		c=(debsecan --only-fixed --format detail ${code:+--suite "$code"}) site=security-tracker.debian.org
+	elif command -v dnf >/dev/null 2>&1; then
+		c=(dnf -C -q updateinfo list --with-cve) # from the cache: nothing is downloaded
+		[[ $(readlink -f "$(command -v dnf)" 2>/dev/null) == *dnf5* ]] && c=(dnf5 -C -q advisory list --security) # few of Fedora's name a CVE
+	elif command -v arch-audit >/dev/null 2>&1; then
+		c=(arch-audit --upgradable) site=security.archlinux.org
+	else
+		[[ $os == debian ]] && say "${DI}debsecan would list the CVEs behind them${R}"
+		command -v pacman >/dev/null 2>&1 && say "${DI}arch-audit would list the CVEs behind them${R}"
+		return 0
+	fi
+	cmd_label "${c[@]}"
+	printf '\n'
+	if [[ -n $site ]]; then
+		GATE_READ=1
+		confirm_yes "  List the CVEs? $SHOWN downloads them from $site. [y/N] "
+		cmd=$?
+		GATE_READ=0
+		((cmd == 0)) || return 0
+	fi
+	say "${DI}$SHOWN${R}"
+	page cve_run "${c[@]}"
+}
+cve_run() { # cmd… : in the viewer, at most a minute
+	local rc
+	ut_tmo 60 "$@" 2>&1
+	rc=$?
+	((rc == 0)) || printf '\n(exit code %s%s)\n' "$rc" "$([[ $rc == 124 ]] && printf ', no answer within a minute')"
+}
+
+cli_verb() { # one of tool.conf's verbs= (act_cli, lib/tui.sh) ; no check runs for them
+	local i n=0
+	hl_os
+	hl_now
+	hl_load_conf
+	FORM_ERR=""
+	case $1 in
+	window-start) # TIME [WHAT] [NOTE]
+		win_check "${3:-*}" now "$2" || {
+			cli_bad "$FORM_ERR"
+			return 0
+		}
+		t_open "Maintenance window"
+		hl_when "$WT"
+		say "about ${3:-*} until $HW${4:+: $4}"
+		say "No message is sent in this time; states and exit codes stay as they are."
+		if confirm_yes "  Start it? [y/N] "; then
+			win_add "${3:-*}" "$WF" "$WT" "${4:-}"
+			conf_close "maintenance until $HW"
+		else term_close "no window"; fi
+		;;
+	window-end) # [WHAT]
+		for ((i = ${#WN_WHAT[@]} - 1; i >= 0; i--)); do
+			[[ -z ${2:-} || ${WN_WHAT[i]} == "$2" ]] && ((WN_FROM[i] <= HL_NOW && HL_NOW < WN_TO[i])) && n=$((n + 1))
+		done
+		if ((n == 0)); then
+			cli_same "no maintenance window${2:+ for $2} is on"
+			return 0
+		fi
+		t_open "End the maintenance"
+		if confirm_yes "  End $n window$( ((n > 1)) && printf s)? Messages go out again. [y/N] "; then
+			for ((i = ${#WN_WHAT[@]} - 1; i >= 0; i--)); do
+				[[ -z ${2:-} || ${WN_WHAT[i]} == "$2" ]] && ((WN_FROM[i] <= HL_NOW && HL_NOW < WN_TO[i])) && win_del "$i"
+			done
+			conf_close "maintenance ended"
+		else term_close "kept"; fi
+		;;
+	esac
+}
+
 # --- Schedule ---------------------------------------------------------------------
 sched_expr() { # minutes -> SXP (cron), SXW (schtasks arguments); 1 when not expressible
 	local n=$1
@@ -6064,7 +7296,7 @@ sched_expr() { # minutes -> SXP (cron), SXW (schtasks arguments); 1 when not exp
 	elif ((n == 60)); then
 		SXP="0 * * * *"
 		SXW=(/SC HOURLY /MO 1)
-	elif ((n > 60 && n < 1440 && n % 60 == 0 && 24 % (n / 60) == 0)); then # 2, 3, 4, 6, 8, 12 h: even steps in a day
+	elif ((n > 60 && n < 1440 && n % 60 == 0 && 1440 % n == 0)); then # 2, 3, 4, 6, 8, 12 h: even steps in a day
 		SXP="0 */$((n / 60)) * * *"
 		SXW=(/SC HOURLY /MO "$((n / 60))")
 	elif ((n == 1440)); then
@@ -6161,7 +7393,7 @@ sched_toggle() { # t / Enter on row 0
 	fi
 }
 
-sched_edit() { # e / Enter on rows 1 and 2
+sched_edit() { # e / Enter on rows 1, 2 and 6 to 9
 	local a i
 	sel_gi || return 0
 	case $GI in
@@ -6233,7 +7465,11 @@ sched_edit() { # e / Enter on rows 1 and 2
 			term_close "$HB" "$RE"
 		fi
 		;;
-	*) not_here e "edits the interval or the hook" ;;
+	6) rules_edit ;;
+	7) digest_edit ;;
+	8) ping_edit ;;
+	9) prom_edit ;;
+	*) if ((GI >= IX_WIN)); then win_end $((GI - IX_WIN)); else not_here e "edits the interval, the hook or what it is told"; fi ;;
 	esac
 }
 
@@ -6298,6 +7534,8 @@ activate() { # Enter / o / second click
 			do_toggle
 		elif [[ ${M_ID[$GI]} == drift ]]; then
 			do_drift
+		elif hl_book "${M_ID[$GI]}" "${M_INST[$GI]}"; then
+			do_walk
 		elif hl_kidx "${M_ID[$GI]}" && [[ ${K_OWNER[$KI]} != - ]]; then
 			open_tool "${K_OWNER[$KI]}"
 		else
@@ -6313,6 +7551,7 @@ activate() { # Enter / o / second click
 		1 | 2) sched_edit ;;
 		3 | 5) do_report ;;
 		4) sched_run_now ;;
+		*) sched_edit ;;
 		esac
 		;;
 	esac
@@ -6341,6 +7580,11 @@ handle_ev() {
 	KEY:T) if ((SHEET == 4)); then hook_test; else do_trust; fi ;;
 	KEY:N) do_net ;;
 	KEY:A) do_auto ;;
+	KEY:M) do_window ;;
+	KEY:B) do_book ;;
+	KEY:O)
+		if sel_check && [[ ${K_OWNER[SKI]} != - ]]; then open_tool "${K_OWNER[SKI]}"; else not_here O "opens the tool of a check"; fi
+		;;
 	KEY:a) do_accept ;;
 	KEY:c) do_clear ;;
 	KEY:f)
@@ -6393,6 +7637,7 @@ main() {
 	hl_now
 	hl_load_conf
 	hl_load_custom
+	side_load
 	IDLE_EVERY=1
 
 	init_term
@@ -6427,7 +7672,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		--report) HL_MODE=report ;;
 		--trust) HL_MODE=trust ;;
 		--quiet | -q) HL_QUIET=1 ;;
-		--md) HL_MD=md ;;
+		--md | --html | --prom) HL_MD=${1#--} ;;
 		--json) HL_JSON=1 ;;
 		--conf | --custom | --state)
 			if [[ -z ${2:-} ]]; then
@@ -6446,7 +7691,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 			[[ $HL_MODE == check ]] && exit 3 # --check's "unknown"
 			exit 2
 			;;
-		*) HL_NAMES+=("$1") ;;
+		*)
+			if [[ -z $HL_MODE && -n ${_TUI_LIB_LOADED:-} ]]; then # an action (tool.conf verbs=)
+				act_cli health "$@"
+				exit $?
+			fi
+			HL_NAMES+=("$1")
+			;;
 		esac
 		shift
 	done

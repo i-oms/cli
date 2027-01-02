@@ -10,8 +10,8 @@ Entry: `tools/cron/run.sh` (`./cli.sh cron`, or directly). Drawing number
 Scheduler; works from a lone folder: without `lib/sched.sh` the tables
 show schedules as written, with no next runs and no expression
 validation — `CE_OK=0`), `--help`/`-h` (header lines 5–20). No TTY → `--list`. Env:
-`CRON_ETC` (default `/etc`, for the system sheet), `CRON_TOOL_STATE` (backups
-and job logs, default `~/.local/state/cli-toolbox-cron`). On Windows the TUI
+`CRON_ETC` (default `/etc`, for the system sheet), `CRON_SPOOL` (anacron's
+last-run dates), `CRON_TOOL_STATE` (backups, job logs, job records, default `~/.local/state/cli-toolbox-cron`). On Windows the TUI
 opens on sheet 04.
 
 **Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `run` /
@@ -102,8 +102,8 @@ scan now computes 5 runs per job (`cl_sched_info`, was 3; pure bash, in
 the background scan, no new fork). Every sheet ends with a `det_stack` of
 its items by state (jobs active / warning / problem / off, timers active /
 failed / inactive, tasks ready / last fail / disabled), counted once in
-`build_list` (`cn_count` → `CN_G/Y/R/D`), never per frame. No run
-history exists for cron jobs (cron keeps none), so there is no strip.
+`build_list` (`cn_count` → `CN_G/Y/R/D`), never per frame.
+Recorded jobs add a strip of their last runs and the busy-hours map (below).
 
 Verified (2026-12-02): evaluator 47/47 against an independent brute-force
 reference (36 expressions × 5 runs, 11 invalid ones rejected); Debian 12
@@ -132,15 +132,66 @@ from data the scan already holds. The schedule in words, last run and result.
 `sort_key` orders NEXT by the full date, because the cell shows `Mon 02:30`.
 Task Scheduler dates are in the system's locale and marked `:n`.
 
-**Recorded runs (`H`).** `rec_prefix` puts one fixed prefix between schedule
-and command: it writes `run START` to `$STATE_DIR/runs/ID`, and an EXIT trap
-writes `CODE START END` and keeps the exit code. Only the last run is kept.
-`rec_split` accepts nothing but the exact prefix, so `J_CMD` is always the bare
-command and editing, copying and running a job never see it (a copy is not
-recorded). Refused: a command with its own `exec` or `trap`, a `SHELL=` that is
-not sh-like, a line over 900 characters (vixie-cron stops at 1000). A job
-killed with its shell leaves "no end recorded". Verified with real cron on
-Debian 12 and in sh (busybox, dash), bash 3.2 / 5, zsh and ksh (2026-12-24).
+**The wrapper (`H`): record, lock, limit, output, ping.** One prefix between
+schedule and command, so the command, its `%` text, quoting and tag stay as
+they are and taking it out restores the line byte for byte (`rec_split` accepts
+nothing but the exact prefix; `J_CMD` is always the bare command):
+
+```sh
+_cw='STATE/jobs-UID/run.sh' _cj='ID lock tmo=SECS log=KB ping'; [ -O "$_cw" ] && . "$_cw"; COMMAND
+```
+
+- `runner.sh` is copied to `jobs-UID/run.sh` (folder 700, files 600), so the
+  toolbox folder is not needed at run time. The line loads it only when the
+  user owns it, and it stops when the folder is not the user's: a missing or
+  foreign runner means the bare command runs. Plain sh: no bashism in it.
+- Files per job: `ID.hist` (lines `s` start, `e` end, `k` left out, `p` ping
+  failed; trimmed by itself), `ID.since` (schedule, zone and on/off it was last
+  seen with), `ID.log` + `.log.1`, `ID.ping`, `ID.lock`.
+- Lock: a symlink `PID:START-TIME`, not `flock`, because a daemon the job starts
+  would inherit the descriptor and hold the lock for ever. One left by a crash
+  is taken over. A left-out run exits 0. A limit exits 124: TERM to the tree,
+  KILL 10 s later. The log cap applies after a run, so one run may pass it.
+- The ping address is a secret: cron hands the whole line to `sh -c`, so it
+  would show in `ps`. It lives only in `ID.ping`, read by `curl -q -K`.
+- Missed runs: due times since `ID.since` without a recorded start, 2 minutes'
+  grace. `--check`: missed or never-ended = warning, late or failed = critical.
+- Refused: the command uses `exec` / `trap`, a `SHELL=` that is not sh-like, a
+  line over 900 characters, another user's crontab.
+- The prefix of 1.5.0 (`runs/ID`, an EXIT trap, last run only) is still read and
+  taken out; the next `H` replaces it.
+
+**Setting lines** (`MAILTO`, `CRON_TZ`, `PATH`, `SHELL`, …) are rows after the
+jobs, index `ENV0 + n`; every action branches on `env_sel` first. Values whose
+name looks secret are masked. `CRON_TZ` counts only when the cron binary holds
+that string (cronie does; Debian's cron and busybox do not, and the row says
+so). The zone's offset is today's: runs beyond a clock change are an hour off.
+
+**Another user's crontab (`S`).** `CT_USER`; reads use `sudo -n` (the scan has
+no terminal), writes `crontab -u` with the same re-read guard, own backups
+`crontab-u-USER@TIME.bak`. `R` runs as that user through `su`.
+
+**`at` and anacron** are rows of sheet 03 (`T_SCOPE` `at` / `anacron`): view,
+remove, run (anacron), new `at` job (`i`; the command goes in on stdin).
+
+**Crontab job to timer (`m`).** `oc_from` turns the expression into
+`OnCalendar` (day-of-month OR weekday = two lines; `@reboot` = `OnBootSec`).
+Environment lines, limit and ping go along (the ping as a copy,
+`timer-NAME.ping`); a unit holding a secret is mode 600. The old line is paused
+only after systemd reports the timer active with the same next run as cron; a
+mismatch, or a crontab changed meanwhile, takes the timer back. Refused: `%`
+text on stdin. `sd_esc` / `sd_sh` quote unit files (`\`, `"`, `%`, `$`).
+
+**Busy hours (`W`)**: runs per weekday and hour for 7 days, in the detail pane
+too, and the minutes several jobs share.
+
+Verified (2027-01-02): `runner.sh` 43/43 in dash, bash, zsh, mksh and busybox
+sh; 42/43 in ksh93 (a child that ignores TERM: the shell exits 252, the record
+says 124). Actions 61/61 (bash 5.2, Alpine, bash 3.2) and 24/24 (other user,
+`at`, anacron), with dry run, read-only, refusal and stale crontab. Real runs by
+Debian cron, busybox crond and cronie (with `CRON_TZ`). Timers on systemd 252:
+28/28 as root and as a user. Frames 1,086 clean (`--quick`). Not verified:
+macOS, a real TTY, real mail.
 
 **Daemon state** comes from systemd, `ps` or `/proc/*/comm`; when none can tell,
 it stays empty instead of `stopped`.

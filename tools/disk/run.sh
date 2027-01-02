@@ -3,22 +3,27 @@
 #  DISK MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
 #  Where the space went, and getting it back safely.
 #  Sheets 01 volumes 02 explore 03 caches 04 large 05 dupes
-#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–5  a sheet
+#         06 held (deleted, still open)  07 rules (old files)
+#  Keys   ↑↓ / j k  move     ←→ / Tab / h l  switch sheet     1–7  a sheet
 #         Enter  explore a volume · open a folder · clean a cache · view
-#         Bksp up  J jump (bookmarks)  B bookmark  O open
+#         Bksp up  J jump (bookmarks)  B bookmark  O open (the other tool)
 #         d delete (trash first)  c clean a cache  x exclude  X show excluded
-#         S min size (large, dupes)  + find more  R re-measure  p all fs
-#  Explore (folded in file ops)  i new  n rename  e edit  C duplicate
+#         S min size (held: as root)  f filter large files by age and ending
+#         + find more  R re-measure  p all fs  I most entries (inodes)
+#  Explore (folded in file ops)  i new, link  n rename  e edit  C duplicate
 #         y copy  m move  P paste  Space mark  a all  A chmod  z/Z archive/extract
-#         . hidden  Y copy path  v view  r refresh  / find  ? help  s settings
-#         q quit (toolbox: q b Q)
-#  Mouse  click row = select · click again = Enter · wheel = scroll
-#  Flags  -l / --list [--json]  volumes and caches   --check   -h / --help
+#         . hidden  Y copy path  H sha256  W owner  D compare two folders
+#  Rules  Enter preview, then clean   i new  e edit  d delete  t schedule  v log
+#         v view  r refresh  / find  ? help  s settings  q quit (toolbox: q b Q)
+#  Flags  -l / --list [--json]   --check   --run-rule NAME (scheduler)   -h / --help
 #  Env    DISK_ROOT (start folder, ~)  DISK_LARGE (100M)  DISK_DUPE_MIN (1M)
-#         DISK_JOBS (du runs, 4)  DISK_BOOKMARKS (file)  DISK_TMO (--list: s per du, 60)
+#         DISK_JOBS (du runs, 4)  DISK_TMO (--list: s per du, 20)  DISK_CMP_MAX
+#         DISK_HELD_WARN (--check: deleted files holding more than this, 1G)
+#         DISK_BOOKMARKS DISK_EXCLUDES DISK_RULES (files)  DISK_STATE (folder)
 #  Needs  df, du, find, ls, tar; trash: gio, trash-put, trash or PowerShell
 #  Safety never deletes /, ~, mount points, system folders or this toolbox
-#  Config settings.conf, excludes.conf, caches.local.conf, bookmarks.conf here
+#  Config settings.conf, excludes.conf, caches.local.conf, bookmarks.conf,
+#         rules.conf, state/ here
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || {
@@ -43,6 +48,11 @@ fi
 SETTINGS_FILE="${SCRIPT_DIR}/settings.conf"
 EXCL_FILE=${DISK_EXCLUDES:-"${SCRIPT_DIR}/excludes.conf"}
 LOCAL_CAT="${SCRIPT_DIR}/caches.local.conf"
+RULES_FILE=${DISK_RULES:-"${SCRIPT_DIR}/rules.conf"}
+DSK_STATE=${DISK_STATE:-"${SCRIPT_DIR}/state"} # sizes over time, what the rules did
+REMOVED_LOG="$DSK_STATE/removed.log"           # time|rule|bytes|path
+RULE_TAG=cli-toolbox-disk
+BOOK_FILE=${DISK_BOOKMARKS:-"${SCRIPT_DIR}/bookmarks.conf"}
 TOOLBOX_ROOT="" # physical path of the toolbox (guard_path); no fork either
 if [[ -d $PWD && -x $PWD ]] && CDPATH='' cd -P -- "${SCRIPT_DIR}/../.." 2>/dev/null; then
 	TOOLBOX_ROOT=$PWD
@@ -61,6 +71,9 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 # shellcheck source=../../lib/check.sh
 [[ -r $CK_LIB ]] && . "$CK_LIB"
+SC_LIB="${SCRIPT_DIR}/../../lib/sched.sh"
+# shellcheck source=../../lib/sched.sh
+[[ -r $SC_LIB ]] && . "$SC_LIB"
 # prog_step/prog_total count a background job's units for the busy bar
 # (lib/tui.sh); cache_job also runs under --list without the library, where
 # counting is a no-op (there is no busy bar outside the main UI).
@@ -71,9 +84,11 @@ TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
 
 # --- State ------------------------------------------------------------------
-SHEETS=5 # 0 volumes  1 explore  2 caches  3 large  4 dupes
+SHEETS=7 # 0 volumes  1 explore  2 caches  3 large (or entries)  4 dupes  5 held  6 rules
+VIEW=0   # SHEET, or 7 while LARGE shows the folders with the most entries (I)
+LG_ENT=0
 SHEET=0
-SEL_MEM=(0 0 0 0 0)
+SEL_MEM=(0 0 0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -86,9 +101,9 @@ TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Disk Manager"
 SUBTITLE="volumes, folders, caches, cleanup"
-SHEET_FULL=(VOLUMES EXPLORE CACHES LARGE DUPES)
-SHEET_ABBR=(VOL DIR CACHE BIG DUP)
-SHEET_COUNTED=(1 1 1 1 1)
+SHEET_FULL=(VOLUMES EXPLORE CACHES LARGE DUPES HELD RULES)
+SHEET_ABBR=(VOL DIR CAC BIG DUP HLD RUL) # 3 letters: 7 tabs must fit 40 cells
+SHEET_COUNTED=(1 1 1 1 1 1 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -107,9 +122,9 @@ TAB_HITS=()
 TAB_Y=4
 LIST_TOP=6
 LIST_BOTTOM=21
-CNT=("" "" "" "" "")
+CNT=("" "" "" "" "" "" "")
 LOADED=0
-JOB=""   # scan | caches | explore | large | dupes | act
+JOB=""   # scan | caches | explore | large | dupes | held | entries | rules | act
 JOBQ=" " # queued jobs, run in order when the current one ends
 BUSY_MSG=""
 ACT_OK=""
@@ -128,14 +143,19 @@ esac
 
 case ${DISK_JOBS:-4} in [1-9] | [1-9][0-9]) PAR=${DISK_JOBS:-4} ;; *) PAR=4 ;; esac
 SHOW_PSEUDO=0 # p: list pseudo / system filesystems too
+BOOK=()        # bookmarked folders
+HIDE_DOT=0    # .: leave out names that start with a dot
 SHOW_EX=0     # X: show excluded rows (dim) so x can bring them back
 
 # Volumes
 V_DEV=() V_MNT=() V_GO=() V_SHOW=() V_KB=() V_USED=() V_FREE=() V_PCT=()
 V_FS=() V_OPT=() V_INO=() V_PSEUDO=()
+V_DAYS=() V_RATE=() V_QUOTA=() # full in N days at so many % a day (metrics); your quota
+MNT_ALL=()                     # every mount point, also those df leaves out
 # Explore: the children of X_DIR
 X_DIR=""
 X_NAME=() X_TYPE=() X_BYTES=() X_MT=() X_LINK=() X_KB=() X_PART=() X_EXCL=()
+X_GROW=() X_GSEC=() # change in KB since the size that was remembered, and how long ago
 X_ORD=()
 X_STATE=none # none | listing | measuring | done | error
 X_ERR=""
@@ -156,6 +176,21 @@ LG_ROOT="" LG_STATE=none LG_FOUND=0 # none | running | done
 D_BYTES=() D_N=() D_PATHS=() D_WASTE=() D_GONE=()
 DP_ROOT="" DP_STATE=none DP_STAGE=""
 US=$'\x1f'
+TAB=$'\t'
+LG_AGE="" LG_BY="last change" LG_EXT="" # f: the filter of LARGE
+# Deleted files that are still open
+HO_KB=() HO_BYTES=() HO_BY=() HO_PATH=()
+HELD_STATE=none HELD_WHY="" HELD_AS="" # none | running | done; root after S
+# Folders with the most entries
+EN_N=() EN_PATH=() EN_ROOT="" EN_WANT="" EN_TOTAL=0 EN_STATE=none
+# Cleanup rules (rules.conf) and what rules_job says about each
+RU_NAME=() RU_DAYS=() RU_PAT=() RU_MAXN=() RU_MAXS=() RU_DIR=() RU_LINE=() RU_BAD=()
+RU_SC=() RU_TR=() RU_AGE=() RU_RC=() RU_RN=() RU_RK=() RU_TXT=() RU_WHY=()
+RULES_STATE=none RULES_OLD="" RUN_F="" CMP_STOP=""
+RL_P=() RL_I=() RL_B=() RL_D=() RL_KB=0 RAGE=()
+# The main folders of a home folder: never deleted or cleaned as a whole.
+HOME_MAIN=(Desktop Documents Downloads Pictures Music Videos Movies Library AppData OneDrive
+	Applications Public .config .local .cache)
 
 # Files: removed (sheet 6 folded into EXPLORE)
 
@@ -458,17 +493,16 @@ load_catalog() { # -> K_* and CP_* for the entries that exist on this host
 # a file name survives (`read` gives the rest of the line to the last name).
 
 watch_run() { # seconds outfile cmd... : run cmd with a watchdog (macOS has no timeout)
-	local t=$1 out=$2 pid n=0
+	local t=$1 out=$2 pid t0=$SECONDS
 	shift 2
 	"$@" >"$out" 2>/dev/null &
 	pid=$!
 	while kill -0 "$pid" 2>/dev/null; do
-		((n >= t)) && {
+		((SECONDS - t0 >= t)) && { # by the clock: a fork can take a second itself
 			kill "$pid" 2>/dev/null
 			break
 		}
 		sleep 1
-		n=$((n + 1))
 	done
 	wait "$pid" 2>/dev/null
 }
@@ -503,7 +537,48 @@ EOF
 $(LC_ALL=C df -iP 2>/dev/null)
 EOF
 	fi
+	scan_forecast
+	scan_quota
 	printf 'Q|volumes\n'
+	return 0
+}
+
+scan_forecast() { # W|days|percent per day|mount : what the metrics tool worked out from its records
+	local f=${DISK_FORECAST:-"$SCRIPT_DIR/../metrics/state/forecast"} m r d t _
+	[[ -r $f && -n $(find "$f" -mmin -180 2>/dev/null) ]] || return 0 # the recorder stopped
+	while IFS=$'\t' read -r m _ r d t _; do
+		# A line that fits badly is a guess, as in metrics and health.
+		[[ $d =~ ^[0-9]+$ && $t =~ ^[0-9]+$ ]] && ((t >= 50)) && printf 'W|%s|%s|%s\n' "$d" "$r" "$m"
+	done <"$f"
+}
+
+QUOTA_RE='(^|,)(usrquota|uquota|usrjquota=[^,]*|quota|grpquota|gquota|prjquota|pquota|with quotas)(,|$)'
+
+scan_quota() { # asks only where a volume has quotas switched on
+	command -v quota >/dev/null 2>&1 || return 0
+	LC_ALL=C mount 2>/dev/null | sed 's/^.*(\(.*\))$/\1/; s/, /,/g' | grep -E "$QUOTA_RE" >/dev/null || return 0
+	watch_run 5 "${BG_OUT:-${TMPDIR:-/tmp}/disk-q.$$}.q" env LC_ALL=C quota
+	quota_rows <"${BG_OUT:-${TMPDIR:-/tmp}/disk-q.$$}.q"
+	rm -f -- "${BG_OUT:-${TMPDIR:-/tmp}/disk-q.$$}.q"
+}
+
+quota_rows() { # stdin: `quota` -> U|used KB|limit KB|device or mount point
+	local a b c d held=""
+	while read -r a b c d _; do
+		[[ $a == Filesystem ]] && continue
+		if [[ -n $held && $a =~ ^[0-9]+\*?$ ]]; then # a long name has the numbers on the next line
+			d=$c c=$b b=$a a=$held
+		fi
+		held=""
+		[[ $a == /* || $a == *:/* ]] || continue
+		if [[ -z $b ]]; then
+			held=$a
+			continue
+		fi
+		[[ ${b%\*} =~ ^[0-9]+$ && $c =~ ^[0-9]+$ && $d =~ ^[0-9]+$ ]] || continue
+		((d)) || d=$c # only a soft limit
+		((d)) && printf 'U|%s|%s|%s\n' "${b%\*}" "$d" "$a"
+	done
 	return 0
 }
 
@@ -733,6 +808,8 @@ EOF
 		if memo_get "$p"; then
 			printf 'Z|%s|%s|%s\n' "${di[$i]}" "$MKB" "$MPART"
 			printf '%s|%s\n' "$MKB" "${di[$i]}" >>"$zf"
+			nm_enc "$p"
+			((MPART)) || printf '%s\t%s\t%s\n' "${di[$i]}" "$MKB" "$NE" >>"$zf.g"
 			prog_step
 			continue
 		fi
@@ -743,6 +820,8 @@ EOF
 			[[ $kb =~ ^[0-9]+$ ]] || kb=0
 			((rc)) && rc=1
 			printf 'Z|%s|%s|%s\n' "${di[$i]}" "$kb" "$rc"
+			nm_enc "$p"
+			((rc)) || printf '%s 1\t%s\t%s\n' "${di[$i]}" "$kb" "$NE" >>"$zf.g"
 			printf '%s|%s\n' "$kb" "${di[$i]}" >>"$zf"
 			prog_step
 		) &
@@ -758,7 +837,8 @@ EOF
 	while IFS='|' read -r kb i; do line+="$i "; done <<EOF
 $(sort -t'|' -k1,1nr -- "$zf" 2>/dev/null)
 EOF
-	rm -f -- "$zf"
+	[[ -s $zf.g ]] && sizes_job "$zf.g"
+	rm -f -- "$zf" "$zf.g"
 	printf 'O|%s\n' "$line"
 	return 0
 }
@@ -817,6 +897,9 @@ prune_args() { # -> PA: find arguments that skip excluded folders
 	((${#EX_LIST[@]})) || return 0
 	PA=("(")
 	for e in "${EX_LIST[@]}"; do
+		if [[ $e == *[\\\[\*\?]* ]]; then # -path takes a pattern, this is a name
+			e=${e//\\/\\\\} e=${e//\[/\\[} e=${e//\*/\\*} e=${e//\?/\\?}
+		fi
 		((${#PA[@]} > 1)) && PA+=(-o)
 		PA+=(-path "$e")
 	done
@@ -835,11 +918,27 @@ dupes_entry() { # ls_read callback of dupes_job
 }
 
 large_job() { # root minkb : files over the threshold, biggest first (the top LG_CAP)
-	local root=$1 min=$2 line tmp b
+	local root=$1 min=$2 line tmp b e f=-lnid
+	local -a la=()
+	if [[ -n $LG_AGE ]]; then # minutes: BSD and GNU round days differently
+		b=-mmin
+		[[ $LG_BY == "last read" ]] && b=-amin f=-lnidu
+		la+=("$b" +"$((LG_AGE * 1440))")
+	fi
+	if [[ -n $LG_EXT ]]; then
+		la+=("(")
+		e="$LG_EXT,"
+		while [[ -n $e ]]; do
+			la+=(-iname "*.${e%%,*}")
+			e=${e#*,}
+			[[ -n $e ]] && la+=(-o)
+		done
+		la+=(")")
+	fi
 	tmp="${BG_OUT:-${TMPDIR:-/tmp}/disk-l.$$}.l"
 	: >"$tmp"
 	prune_args
-	ls_read "" large_entry < <(LC_ALL=C find "$root" -xdev ${PA[@]+"${PA[@]}"} -type f -size +"${min}k" -exec ls -lnid -- {} + 2>/dev/null)
+	ls_read "" large_entry < <(LC_ALL=C find "$root" -xdev ${PA[@]+"${PA[@]}"} -type f -size +"${min}k" ${la[@]+"${la[@]}"} -exec ls "$f" -- {} + 2>/dev/null)
 	while IFS= read -r line; do
 		printf 'F|%s\n' "$line"
 	done <<EOF
@@ -945,6 +1044,468 @@ EOF
 	return 0
 }
 
+# --- Sizes over time (EXPLORE "CHANGE") ------------------------------------------
+# state/sizes.tsv: epoch, KB, path (nm_enc), tab-separated; up to 10 records per
+# folder, 6 hours apart. Volumes over time belong to the metrics tool.
+GROW_AWK='
+BEGIN { FS = "\t"; OFS = "\t" }
+{ p = $0; sub(/^[^\t]*\t[^\t]*\t/, "", p) }
+FILENAME == hist {
+	if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || p == "" || now - $1 > 34560000 || $1 > now) next
+	k = ++n[p]; T[p, k] = $1; K[p, k] = $2; if (k == 1) O[++c] = p
+	next
+}
+{ # index KB, or "index fresh" and KB for a size that was measured just now
+	split($1, a, " "); b = 0
+	for (i = n[p]; i > 0; i--) if (now - T[p, i] >= 21600) { b = i; break }
+	if (!b && n[p] && now - T[p, 1] >= 60) b = 1
+	if (b) print "G|" a[1] "|" ($2 - K[p, b]) "|" (now - T[p, b])
+	if (a[2] && (!n[p] || now - T[p, n[p]] >= 21600)) {
+		k = ++n[p]; T[p, k] = now; K[p, k] = $2; new = 1; if (k == 1) O[++c] = p
+	}
+}
+END {
+	if (!new) exit
+	for (j = 1; j <= c; j++) {
+		p = O[j]
+		for (i = n[p] > 10 ? n[p] - 9 : 1; i <= n[p]; i++) print T[p, i], K[p, i], p > out
+	}
+}'
+
+rule_state_dir() { # the folder for what the rules remember
+	[[ -z $GATE ]] || return 1
+	[[ -d $DSK_STATE ]] || (umask 077 && mkdir -p -- "$DSK_STATE") 2>/dev/null
+}
+
+sizes_job() { # measured-file : G|index|change KB|seconds, and the new sizes remembered
+	local h="$DSK_STATE/sizes.tsv" now=${EPOCHSECONDS:-}
+	[[ -d $DSK_STATE ]] || (umask 077 && mkdir -p -- "$DSK_STATE") 2>/dev/null || return 0
+	[[ -n $now ]] || now=$(date +%s)
+	[[ -e $h ]] || (umask 077 && : >"$h") 2>/dev/null || return 0
+	LC_ALL=C awk -v now="$now" -v hist="$h" -v out="$h.$$" "$GROW_AWK" "$h" "$1" 2>/dev/null
+	[[ -s $h.$$ ]] || return 0
+	# The newest 20000 records are enough for every folder somebody looks at.
+	(umask 077 && LC_ALL=C sort -t "$TAB" -k1,1nr -- "$h.$$" | head -n 20000 | LC_ALL=C sort -t "$TAB" -k1,1n >"$h.$$.s") 2>/dev/null &&
+		[[ -s $h.$$.s ]] && mv -f -- "$h.$$.s" "$h"
+	rm -f -- "$h.$$" "$h.$$.s"
+}
+
+# --- Deleted files that are still open (HELD) ------------------------------------
+# A file without a name keeps its space until the last process closes it. Both
+# sources print the same lines for held_rows:
+#   F|pid|device:inode|KB|bytes|path     P|pid|command     U|pid|user     C|pid|service or docker:ID
+# The Linux part is one sh script, so that S can run all of it through sudo.
+HELD_SH='LC_ALL=C; export LC_ALL
+L=$(ls -l /proc/[0-9]*/fd 2>/dev/null | awk '\''
+/^\/proc\/[0-9]+\/fd:$/ { p = substr($0, 1, length($0) - 1); next }
+/ -> \/.* \(deleted\)$/ {
+	i = index($0, " -> "); t = substr($0, i + 4); n = split(substr($0, 1, i - 1), f, " ")
+	if (t !~ /^\/(memfd:|SYSV|dev\/|anon_hugepage|\[aio\])/) print p "/" f[n] "|" substr(t, 1, length(t) - 10)
+}'\'')
+[ -n "$L" ] || exit 0
+printf "%s\n" "$L" | sed "s/^/N|/"
+printf "%s\n" "$L" | cut -d "|" -f 1 | xargs stat -L -c "S|%n|%d:%i|%b|%B|%s|%F" 2>/dev/null
+for p in $(printf "%s\n" "$L" | cut -d / -f 3 | sort -u); do
+	c=""; read -r c <"/proc/$p/comm" && printf "P|%s|%s\n" "$p" "$c"
+	sed -n "s/^[0-9]*:[^:]*:/G|$p|/p" "/proc/$p/cgroup"
+	stat -c "U|$p|%U" "/proc/$p"
+done 2>/dev/null'
+
+HELD_LINUX_AWK='
+{ t = $1 }
+t == "N" { p = $0; sub(/^N\|[^|]*\|/, "", p); path[$2] = p }
+t == "S" && $NF ~ /^regular/ && $6 > 0 { split($2, a, "/"); printf "F|%s|%s|%.0f|%.0f|%s\n", a[3], $3, int(($4 * $5 + 1023) / 1024), $6, path[$2] }
+t == "P" || t == "U" { print }
+t == "G" {
+	g = $0; sub(/^G\|[^|]*\|/, "", g); u = ""
+	if (match(g, /docker[-\/][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/)) u = "docker:" substr(g, RSTART + 7, 12)
+	else { n = split(g, a, "/"); for (i = 1; i <= n; i++) if (a[i] ~ /\.service$/ && a[i] !~ /^user@/) u = a[i] }
+	if (u != "" && !($2 in done)) { done[$2] = 1; print "C|" $2 "|" u }
+}'
+
+# lsof -F: p, c and L per process, then f, t, D, s, i, n per file.
+HELD_LSOF_AWK='
+function flush() {
+	if (ino != "" && ty ~ /REG$/ && sz > 0 && nm !~ /^\/(dev\/|memfd:|SYSV)/) printf "F|%s|%s:%s|%.0f|%.0f|%s\n", pid, dv, ino, int((sz + 1023) / 1024), sz, nm
+	ino = ty = nm = dv = ""; sz = 0
+}
+{ k = substr($0, 1, 1); v = substr($0, 2) }
+k == "p" { flush(); pid = v }
+k == "c" { print "P|" pid "|" v }
+k == "L" { print "U|" pid "|" v }
+k == "f" { flush() }
+k == "t" { ty = v }
+k == "D" { dv = v }
+k == "s" { sz = v + 0 }
+k == "i" { ino = v }
+k == "n" { nm = v; sub(/ \(deleted\)$/, "", nm) }
+END { flush() }'
+
+# One row per file: H|KB|bytes|holders|path, the largest first. A holder is
+# "pid command user service", US between two of them.
+HELD_ROWS_AWK='
+{ v = $0; sub(/^[^|]*\|[^|]*\|/, "", v) }
+$1 == "P" { gsub(/[ |]/, "_", v); c[$2] = v }
+$1 == "U" { gsub(/[ |]/, "_", v); u[$2] = v }
+$1 == "C" { gsub(/[ |]/, "_", v); s[$2] = v }
+$1 == "F" {
+	if (!($3 in kb)) { o[++n] = $3; kb[$3] = $4; by[$3] = $5; p = $0; for (i = 0; i < 5; i++) sub(/^[^|]*\|/, "", p); path[$3] = p }
+	if (!(($3, $2) in h)) { h[$3, $2] = 1; who[$3] = who[$3] " " $2 }
+}
+END {
+	for (i = 1; i <= n; i++) {
+		k = o[i]; m = split(who[k], a, " "); t = ""
+		for (j = 1; j <= m; j++) t = t (j > 1 ? "\037" : "") a[j] " " (c[a[j]] == "" ? "?" : c[a[j]]) " " (u[a[j]] == "" ? "-" : u[a[j]]) " " (s[a[j]] == "" ? "-" : s[a[j]])
+		print "H|" kb[k] "|" by[k] "|" t "|" path[k]
+	}
+}'
+
+held_rows() { LC_ALL=C awk -F'|' "$HELD_ROWS_AWK" | LC_ALL=C sort -t'|' -k2,2nr | head -n 500; }
+
+held_job() { # [root] : H| rows, or X|why there are none to see
+	local -a pre=()
+	[[ ${1:-} == root ]] && pre=(sudo -n)
+	case $OSK in
+	linux) ${pre[@]+"${pre[@]}"} sh -c "$HELD_SH" 2>/dev/null | LC_ALL=C awk -F'|' "$HELD_LINUX_AWK" | held_rows ;;
+	win) printf 'X|Windows does not delete a file while a program has it open\n' ;;
+	*)
+		if ! command -v lsof >/dev/null 2>&1; then
+			printf 'X|this needs lsof, which is not installed\n'
+			return 0
+		fi
+		${pre[@]+"${pre[@]}"} lsof -nP +L1 -F pcLftDsin 2>/dev/null | LC_ALL=C awk "$HELD_LSOF_AWK" | held_rows
+		;;
+	esac
+	return 0
+}
+
+# --- Folders with the most entries (ENTRIES) -------------------------------------
+# Every file, folder and link takes an inode; a volume can run out of them with
+# space left. Lines are counted per parent folder, on one file system only.
+ENT_AWK='
+index($0, root) != 1 { next } # the rest of a name with a line break
+{
+	p = $0
+	if (!sub(/\/[^\/]*$/, "", p)) next
+	if (p == "") p = "/"
+	c[p]++
+	if (++t % 20000 == 0) { print "S|" t; fflush() }
+}
+END { print "T|" t + 0; for (p in c) print "N|" c[p] "|" p | "LC_ALL=C sort -t\"|\" -k2,2nr | head -n 200" }'
+
+entries_job() { # folder : S| progress, then T|total and N|entries|folder, the most first
+	local root=$1
+	prune_args
+	# No -print after -prune: an excluded folder is left out with all it holds.
+	LC_ALL=C find "$root" -xdev ${PA[@]+"${PA[@]}"} -print 2>/dev/null |
+		LC_ALL=C awk -v root="${root%/}/" "$ENT_AWK"
+	return 0
+}
+
+# --- Cleanup rules ---------------------------------------------------------------
+# rules.conf: name|days|pattern|files|size|folder, one rule per line. A rule
+# removes regular files below the folder whose name matches the pattern and that
+# were not touched for that many days. More files or more bytes than the limits:
+# nothing is removed. Nobody watches a scheduled run, so it only follows a rule
+# whose line stands word for word in state/NAME.ok, written after a preview.
+# Never entered: another file system, a link, and these folders:
+RULE_KEEP=(.ssh .gnupg .git .svn .hg)
+
+load_rules() { # -> RU_*, RULES_OLD (the file as it was read)
+	local l n d p f s dir i j LC_ALL=C
+	RU_NAME=() RU_DAYS=() RU_PAT=() RU_MAXN=() RU_MAXS=() RU_DIR=() RU_LINE=() RU_BAD=()
+	RULES_OLD=""
+	[[ -r $RULES_FILE ]] || return 0
+	RULES_OLD=$(<"$RULES_FILE")
+	while IFS= read -r l || [[ -n $l ]]; do
+		l=${l%$'\r'}
+		[[ -z $l || $l == \#* ]] && continue
+		IFS='|' read -r n d p f s dir <<<"$l"
+		rule_ok "$n" "$d" "$p" "$f" "$s" "$dir"
+		i=${#RU_NAME[@]}
+		for ((j = 0; j < i; j++)); do [[ ${RU_NAME[$j]} == "$n" ]] && RWHY="two rules have this name" && RU_BAD[j]=$RWHY; done
+		RU_NAME[i]=$n RU_DAYS[i]=$d RU_PAT[i]=$p RU_MAXN[i]=$f RU_MAXS[i]=$s RU_DIR[i]=$dir RU_LINE[i]=$l RU_BAD[i]=$RWHY
+	done <<<"$RULES_OLD"
+	return 0
+}
+
+rule_ok() { # name days pattern files size folder -> 0, else RWHY (and RBAD, the field)
+	RWHY="" RBAD=n
+	if [[ ! $1 =~ ^[a-z0-9][a-z0-9_-]*$ ]] || ((${#1} > 30)); then
+		RWHY="the name takes small letters, digits, - and _ (30 at most)"
+	elif [[ ! $2 =~ ^[1-9][0-9]{0,3}$ ]]; then
+		RBAD=d RWHY="the age is a number of days, 1 to 9999"
+	elif [[ -z $3 || $3 == *[/\|[:cntrl:]]* ]]; then
+		RBAD=p RWHY="the pattern is a file name like *.log, without / or |"
+	elif [[ ! $4 =~ ^[1-9][0-9]{0,4}$ ]]; then
+		RBAD=f RWHY="the file limit is a number, 1 to 99999"
+	elif ! size_arg "$5"; then
+		RBAD=s RWHY="the size limit is a size like 500M or 10G"
+	elif [[ $6 != /* ]]; then
+		RBAD=dir RWHY="the folder is a full path"
+	elif [[ $6 != / ]] && [[ $6 == *[\|[:cntrl:]]* || $6/ == *//* || $6/ == */./* || $6/ == */../* ]]; then
+		RBAD=dir RWHY="the folder is written without |, . or .. and without a / at the end"
+	fi
+	[[ -z $RWHY ]]
+}
+
+rule_guard() { # folder -> 0 when a rule may clean below it, else GUARD_WHY
+	local rc nc=0
+	if [[ $OSK == win || $OSK == mac ]]; then
+		shopt -q nocasematch || nc=1
+		shopt -s nocasematch
+	fi
+	rule_guard_in "$1"
+	rc=$?
+	((nc)) && shopt -u nocasematch
+	return $rc
+}
+
+rule_guard_in() { # the list of d, and what an unattended run must not touch
+	local p=$1 e h
+	if [[ ! -d $p || -L $p ]]; then
+		GUARD_WHY="$p is not a folder"
+		return 1
+	fi
+	if ! real_dir "$p" || [[ $RD != "$p" ]]; then
+		GUARD_WHY="$p goes through a link, write the real folder: ${RD:-unknown}"
+		return 1
+	fi
+	if ((${#V_MNT[@]} == 0)); then
+		GUARD_WHY="the mounted volumes could not be read"
+		return 1
+	fi
+	guard_path "$p" || return 1
+	# Every home folder, not only yours: a rule often runs as root.
+	if [[ $p =~ ^((/[A-Za-z])?/(home|Users)/[^/]+) ]]; then
+		h=${BASH_REMATCH[1]}
+		if [[ $p == "$h" ]]; then
+			GUARD_WHY="$p is a home folder, take a folder inside it"
+			return 1
+		fi
+		for e in "${HOME_MAIN[@]}"; do
+			[[ $p == "$h/$e" ]] || continue
+			GUARD_WHY="$p is a main folder of a home folder, take one inside it"
+			return 1
+		done
+	fi
+	for e in "${RULE_KEEP[@]}"; do
+		if [[ $p/ == */"$e"/* ]]; then
+			GUARD_WHY="nothing below $e is ever cleaned"
+			return 1
+		fi
+	done
+	return 0
+}
+
+rule_age() { # days -> RAGE, the find tests for "untouched that long"
+	# -mmin, not -mtime: BSD and GNU round days differently. -cmin: a file that
+	# was unpacked, moved or replaced lately is new here, whatever its date says.
+	RAGE=(-mmin +"$(($1 * 1440))")
+	# BusyBox has only -ctime, in whole days: up to a day later.
+	if find / -prune -cmin +0 >/dev/null 2>&1; then RAGE+=(-cmin +"$(($1 * 1440))"); else RAGE+=(-ctime +"$1"); fi
+}
+
+rule_find() { # index file : the rule's files as ls lines in FILE -> RFN files ; 1 = stopped
+	local i=$1 tmp=$2 e rc
+	local -a k=()
+	for e in "${RULE_KEEP[@]}"; do
+		((${#k[@]})) && k+=(-o)
+		k+=(-name "$e")
+	done
+	prune_args
+	rule_age "${RU_DAYS[$i]}"
+	LC_ALL=C find "${RU_DIR[$i]}" -xdev ${PA[@]+"${PA[@]}"} -type d "(" "${k[@]}" ")" -prune -o \
+		-type f -name "${RU_PAT[$i]}" "${RAGE[@]}" -exec ls -lnid -- {} + >"$tmp" 2>/dev/null
+	rc=$?
+	RFN=$(LC_ALL=C grep -c '^ *[0-9][0-9]* -' "$tmp") # a name with a line break has more lines
+	((rc < 128))
+}
+
+rl_entry() { # ls_read callback : one file of a rule
+	[[ $LE_TYPE == f ]] || return 0
+	RL_P+=("$LE_NAME") RL_I+=("$LE_INO") RL_B+=("$LE_SIZE") RL_D+=("$LE_DATE")
+	RL_KB=$((RL_KB + (LE_SIZE + 1023) / 1024))
+}
+
+rule_plan() { # index file : what the rule would remove -> RL_*, RL_KB ; 1 + RWHY = it must not run
+	local i=$1
+	RL_P=() RL_I=() RL_B=() RL_D=() RL_KB=0 RWHY=""
+	if [[ -n ${RU_BAD[$i]} ]]; then
+		RWHY=${RU_BAD[$i]}
+		return 1
+	fi
+	if ! rule_guard "${RU_DIR[$i]}"; then
+		RWHY="refused: $GUARD_WHY"
+		return 1
+	fi
+	if ! rule_find "$i" "$2"; then
+		RWHY="stopped while searching, nothing was removed"
+		return 1
+	fi
+	if ((RFN > RU_MAXN[i])); then
+		RWHY="$RFN files match, over the limit of ${RU_MAXN[$i]}: nothing was removed"
+		return 1
+	fi
+	ls_read "" rl_entry <"$2"
+	size_arg "${RU_MAXS[$i]}"
+	if ((RL_KB > SA)); then
+		hum "$RL_KB"
+		RWHY="$HU match, over the limit of ${RU_MAXS[$i]}: nothing was removed"
+		return 1
+	fi
+	return 0
+}
+
+rk_entry() { # ls_read callback : a file that still meets the rule just before it goes
+	local j
+	for ((j = a; j < b; j++)); do
+		[[ ${RL_P[$j]##*/} == "${LE_NAME#./}" && ${RL_I[$j]} == "$LE_INO" && ${RL_B[$j]} == "$LE_SIZE" && ${RL_D[$j]} == "$LE_DATE" ]] && go+=("$LE_NAME") gx+="$j "
+	done
+	return 0
+}
+
+rule_batch() { # from to : remove RL_* [from,to), all in one folder ; prints the indexes it took ; runs in a subshell, after rule_plan (RAGE)
+	# The folder is entered for real and must be the one that was listed, so a
+	# link put in its place leads nowhere. Names are then relative to it.
+	local a=$1 b=$2 d j gx=""
+	local -a n=() go=()
+	d=${RL_P[$a]%/*}
+	[[ $OSK == win || $OSK == mac ]] && shopt -s nocasematch
+	CDPATH='' cd -P -- "$d" 2>/dev/null && [[ $PWD == "$d" ]] || return 1
+	shopt -u nocasematch
+	for ((j = a; j < b; j++)); do n+=("./${RL_P[$j]##*/}"); done
+	ls_read . rk_entry < <(LC_ALL=C find "${n[@]}" -prune -type f "${RAGE[@]}" -exec ls -lnid -- {} + 2>/dev/null)
+	((${#go[@]})) || return 0
+	gate "remove ${#go[@]} files from $d" || return 1
+	rm -f -- "${go[@]}" 2>/dev/null
+	printf '%s' "$gx"
+}
+
+rule_remove() { # index : remove RL_* -> RDN files, RDK KB, RLEFT still there ; each one is logged
+	local i=$1 a b d now j got
+	RDN=0 RDK=0 RLEFT=0
+	[[ -z $GATE ]] || return 1
+	now_text now
+	for ((a = 0; a < ${#RL_P[@]}; a = b)); do
+		d=${RL_P[$a]%/*}
+		for ((b = a + 1; b < ${#RL_P[@]} && b - a < 100; b++)); do [[ ${RL_P[$b]%/*} == "$d" ]] || break; done
+		got=" $(rule_batch "$a" "$b")"
+		for ((j = a; j < b; j++)); do
+			if [[ -e ${RL_P[$j]} || -L ${RL_P[$j]} ]]; then
+				RLEFT=$((RLEFT + 1))
+				continue
+			fi
+			[[ $got == *" $j "* ]] || continue # somebody else removed it
+			RDN=$((RDN + 1))
+			RDK=$((RDK + (RL_B[j] + 1023) / 1024))
+			nm_enc "${RL_P[$j]}"
+			printf '%s|%s|%s|%s\n' "$now" "${RU_NAME[$i]}" "${RL_B[$j]}" "$NE"
+		done >>"$REMOVED_LOG"
+	done
+	return 0
+}
+
+rule_note() { # index code files KB text : how the last run went
+	[[ -z $GATE ]] || return 1
+	ut_now
+	printf '%s|%s|%s|%s|%s\n' "$UT_AT" "$2" "$3" "$4" "$5" >"$DSK_STATE/${RU_NAME[$1]}.last"
+}
+
+rule_trust() { # index -> RTR: ok, changed or new (never confirmed)
+	local f="$DSK_STATE/${RU_NAME[$1]}.ok"
+	RTR=new
+	[[ -r $f ]] || return 1
+	RTR=changed
+	[[ $(<"$f") == "${RU_LINE[$1]}" ]] && RTR=ok
+}
+
+rule_run() { # index file : do what rule_plan found -> RTXT, RCODE (0 done, 1 something stayed)
+	local i=$1 a
+	[[ -z $GATE ]] || return 1
+	RCODE=0
+	if ! rule_state_dir || ! { (umask 077 && : >>"$REMOVED_LOG"); } 2>/dev/null; then
+		RCODE=2 RTXT="$REMOVED_LOG cannot be written, nothing was removed"
+		return 1
+	fi
+	rule_remove "$i"
+	hum "$RDK"
+	RTXT="removed $RDN files, $HU"
+	((RLEFT)) && RCODE=1 RTXT+="; $RLEFT stayed (changed meanwhile, or not yours to delete)"
+	((RDN)) && act_log "$RCODE" "disk: cleanup rule ${RU_NAME[$i]}: $RTXT"
+	rule_note "$i" "$RCODE" "$RDN" "$RDK" "$RTXT"
+	# Keep the log readable: the newest 20000 lines.
+	a=$(wc -l <"$REMOVED_LOG")
+	if ((a > 25000)); then
+		(umask 077 && tail -n 20000 -- "$REMOVED_LOG" >"$REMOVED_LOG.$$") && mv -f -- "$REMOVED_LOG.$$" "$REMOVED_LOG"
+	fi
+	return "$RCODE"
+}
+
+rule_index() { # name -> RI ; 1 when there is no such rule
+	for ((RI = 0; RI < ${#RU_NAME[@]}; RI++)); do [[ ${RU_NAME[$RI]} == "$1" ]] && return 0; done
+	return 1
+}
+
+run_rule() { # name : --run-rule, what the scheduler starts -> 0 done, 1 something stayed, 2 refused
+	local rc=2
+	PATH=$PATH:/usr/sbin:/sbin # cron leaves them out; macOS keeps mount there
+	if [[ -z ${_TUI_LIB_LOADED:-} || -z ${_UT_LIB_LOADED:-} ]]; then
+		printf 'disk: --run-rule needs lib/ from the toolbox\n' >&2
+		return 2
+	fi
+	load_settings
+	load_rules
+	if ! rule_index "$1"; then
+		printf 'disk: no cleanup rule is called "%s"\n' "${1//[[:cntrl:]]/?}" >&2
+		return 2
+	fi
+	rule_state_dir
+	if ! rule_trust "$RI"; then
+		RTXT="refused: the rule was never confirmed"
+		[[ $RTR == changed ]] && RTXT="refused: the rule changed since it was confirmed (t on RULES shows and confirms it)"
+	elif ! UT_LOCK_AGE=86400 ut_lock "$DSK_STATE/clean.lock"; then
+		printf 'disk: another cleanup is running\n' >&2
+		return 2
+	else
+		scan_apply <<<"$(scan_job)"
+		RUN_F="$DSK_STATE/run.$$"
+		trap 'rm -f -- "${RUN_F:?}"; ut_unlock "$DSK_STATE/clean.lock"' EXIT
+		trap 'exit 130' INT TERM HUP
+		if ! rule_plan "$RI" "$RUN_F"; then
+			RTXT=$RWHY
+		elif gate "remove ${#RL_P[@]} files by the rule $1"; then
+			rule_run "$RI"
+			rc=$RCODE
+			printf 'disk: %s: %s\n' "$1" "$RTXT"
+			return "$rc"
+		else
+			[[ $GATE == dry ]] && return 0
+			return 2
+		fi
+	fi
+	rule_note "$RI" 2 0 0 "$RTXT"
+	printf 'disk: %s: %s\n' "$1" "$RTXT" >&2
+	return 2
+}
+
+rules_job() { # Q|index|schedule|trust|age of the last run|code|files|KB|text|why it may not run
+	local i st at c n k t age why
+	ut_now
+	for ((i = 0; i < ${#RU_NAME[@]}; i++)); do
+		st=off why=${RU_BAD[$i]} at="" c="" n="" k="" t="" age=""
+		if [[ -z $why ]]; then
+			rule_guard "${RU_DIR[$i]}" || why=$GUARD_WHY
+			if declare -F sc_state >/dev/null; then sc_state "$RULE_TAG-${RU_NAME[$i]}" && st=$SC_ST; else st=na; fi
+			[[ -r $DSK_STATE/${RU_NAME[$i]}.last ]] && IFS='|' read -r at c n k t <"$DSK_STATE/${RU_NAME[$i]}.last"
+			[[ $at =~ ^[0-9]+$ ]] && age=$((UT_AT - at))
+		fi
+		rule_trust "$i"
+		printf 'Q|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$i" "$st" "$RTR" "$age" "$c" "$n" "$k" "${t//|/!}" "${why//|/!}"
+	done
+	return 0
+}
+
 # --- Applying job output (fork-free) -------------------------------------------
 kb_add() { # cp-index kb : fold one cache path's size into its entry (-1 = unknown)
 	local k n
@@ -991,7 +1552,8 @@ caches_apply() { # stdin: cache_job output (P| lines); PROG_N were applied live
 
 scan_apply() { # stdin: scan_job output (volumes only; caches come from cache_job)
 	local tag a b c d e f i j k got=0
-	local -a mfs=() mopt=() mmp=() ip=() imp=()
+	local -a mfs=() mopt=() mmp=() ip=() imp=() fd=() fr=() fm=() qu=() ql=() qm=()
+	V_DAYS=() V_RATE=() V_QUOTA=()
 	V_DEV=() V_MNT=() V_GO=() V_SHOW=() V_KB=() V_USED=() V_FREE=() V_PCT=()
 	V_FS=() V_OPT=() V_INO=() V_PSEUDO=()
 	while IFS='|' read -r tag a b c d e f; do
@@ -1014,9 +1576,12 @@ scan_apply() { # stdin: scan_job output (volumes only; caches come from cache_jo
 			ip+=("$a")
 			imp+=("$b")
 			;;
+		W) fd+=("$a") fr+=("$b") fm+=("$c") ;;
+		U) qu+=("$a") ql+=("$b") qm+=("$c") ;;
 		Q) got=1 ;;
 		esac
 	done
+	MNT_ALL=(${mmp[@]+"${mmp[@]}"})
 	# Filesystem type, options and inodes per mount; Windows drive letters.
 	for ((i = 0; i < ${#V_MNT[@]}; i++)); do
 		V_FS[i]=""
@@ -1027,6 +1592,16 @@ scan_apply() { # stdin: scan_job output (volumes only; caches come from cache_jo
 		done
 		for ((j = 0; j < ${#imp[@]}; j++)); do
 			[[ ${imp[$j]} == "${V_MNT[$i]}" ]] && V_INO[i]=${ip[$j]}
+		done
+		# macOS: the volume that fills is Data, metrics calls it "/".
+		d=${V_MNT[$i]}
+		[[ $d == /System/Volumes/Data ]] && d=/
+		V_DAYS[i]="" V_RATE[i]="" V_QUOTA[i]=""
+		for ((j = 0; j < ${#fm[@]}; j++)); do
+			[[ ${fm[$j]} == "$d" || (-n ${fm[$j]} && ${fm[$j]} == "${V_DEV[$i]}") ]] && V_DAYS[i]=${fd[$j]} && V_RATE[i]=${fr[$j]}
+		done
+		for ((j = 0; j < ${#qm[@]}; j++)); do
+			[[ ${qm[$j]} == "${V_MNT[$i]}" || ${qm[$j]} == "${V_DEV[$i]}" ]] && V_QUOTA[i]="${qu[$j]}|${ql[$j]}"
 		done
 		V_GO[i]=${V_MNT[$i]}
 		V_SHOW[i]=${V_MNT[$i]}
@@ -1061,6 +1636,7 @@ scan_apply() { # stdin: scan_job output (volumes only; caches come from cache_jo
 x_reset() { # dir : forget the listing (a new folder is being read)
 	X_DIR=$1
 	X_NAME=() X_TYPE=() X_BYTES=() X_MT=() X_LINK=() X_KB=() X_PART=() X_EXCL=()
+	X_GROW=() X_GSEC=()
 	X_ORD=()
 	X_STATE=listing
 	X_ERR=""
@@ -1104,6 +1680,7 @@ x_line() { # one explore_job line -> X_* (0 when it changed something)
 		fi
 		X_DONE=$((X_DONE + 1))
 		;;
+	G) X_GROW[a]=$b X_GSEC[a]=$c ;;
 	O)
 		read -ra X_ORD <<<"$a"
 		x_total
@@ -1212,6 +1789,23 @@ run_job() { # job : start it now (nothing else may be running)
 		BUSY_MSG="duplicates: listing files…"
 		prog_begin # dupes_job sets the total when the comparing stage starts
 		;;
+	held)
+		HELD_STATE=running
+		HO_KB=() HO_BYTES=() HO_BY=() HO_PATH=()
+		BUSY_MSG="looking for deleted files that are still open…"
+		;;
+	entries)
+		EN_ROOT=${EN_WANT:-$X_TARGET}
+		EN_STATE=running
+		EN_N=() EN_PATH=() EN_TOTAL=0
+		home_short "$EN_ROOT"
+		BUSY_MSG="counting entries below ${HSP}…"
+		;;
+	rules)
+		rules_reload
+		RULES_STATE=running
+		BUSY_MSG="checking the cleanup rules…"
+		;;
 	esac
 	if ((UI_ACTIVE)); then # paint before forking (a fork is slow on Windows)
 		build_list
@@ -1223,6 +1817,9 @@ run_job() { # job : start it now (nothing else may be running)
 	explore) bg_start explore_job "$X_DIR" ;;
 	large) bg_start large_job "$LG_ROOT" "$LARGE_KB" ;;
 	dupes) bg_start dupes_job "$DP_ROOT" "$DUPE_KB" ;;
+	held) bg_start held_job "$HELD_AS" ;;
+	entries) bg_start entries_job "$EN_ROOT" ;;
+	rules) bg_start rules_job ;;
 	esac && return 0
 	# No temp dir for a background job: run it in the foreground.
 	BG_OUT="${TMPDIR:-/tmp}/disk-fg.$$"
@@ -1232,6 +1829,9 @@ run_job() { # job : start it now (nothing else may be running)
 	explore) explore_job "$X_DIR" >"$BG_OUT" ;;
 	large) large_job "$LG_ROOT" "$LARGE_KB" >"$BG_OUT" ;;
 	dupes) dupes_job "$DP_ROOT" "$DUPE_KB" >"$BG_OUT" ;;
+	held) held_job "$HELD_AS" >"$BG_OUT" ;;
+	entries) entries_job "$EN_ROOT" >"$BG_OUT" ;;
+	rules) rules_job >"$BG_OUT" ;;
 	esac
 	JOB=""
 	sel_key
@@ -1267,6 +1867,9 @@ want_job() { # job : run it now, or after the current one
 		case $cur in
 		large) LG_STATE=none ;;
 		dupes) DP_STATE=none ;;
+		held) HELD_STATE=none ;;
+		entries) EN_STATE=none ;;
+		rules) RULES_STATE=none ;;
 		scan) q_add scan front ;;
 		caches)
 			CACHES_STATE=none
@@ -1295,18 +1898,24 @@ next_job() { # start the first queued job; 1 when none
 
 lazy_job() { # the visible sheet needs data nobody asked for yet; 1 when not
 	[[ -z $JOB ]] || return 1
-	case $SHEET in
+	case $VIEW in
 	1) [[ $X_STATE == none ]] || return 1 ;;
 	2) [[ $CACHES_STATE == none ]] || return 1 ;;
 	3) [[ $LG_STATE == none ]] || return 1 ;;
 	4) [[ $DP_STATE == none ]] || return 1 ;;
+	5) [[ $HELD_STATE == none ]] || return 1 ;;
+	7) [[ $EN_STATE == none ]] || return 1 ;;
+	6) [[ $RULES_STATE == none ]] || return 1 ;;
 	*) return 1 ;;
 	esac
-	case $SHEET in
+	case $VIEW in
 	1) run_job explore ;;
 	2) run_job caches ;;
 	3) run_job large ;;
 	4) run_job dupes ;;
+	5) run_job held ;;
+	7) run_job entries ;;
+	6) run_job rules ;;
 	esac
 	return 0
 }
@@ -1333,6 +1942,10 @@ feed() { # job line : one line of progress -> 0 when it changed something
 		[[ $2 == "S|"* ]] || return 1
 		DP_STAGE=${2#S|}
 		BUSY_MSG="duplicates: ${DP_STAGE}…"
+		;;
+	entries)
+		[[ $2 == "S|"* ]] || return 1
+		BUSY_MSG="counting entries: ${2#S|}…"
 		;;
 	*) return 1 ;;
 	esac
@@ -1384,12 +1997,15 @@ progress() { # apply the new complete lines of the running job's output
 sel_key() { # -> SK2, the selection's identity on its sheet (kept across rebuilds)
 	SK2=""
 	sel_gi || return 1
-	case $SHEET in
+	case $VIEW in
 	0) SK2=${V_MNT[$GI]} ;;
 	1) if ((GI < 0)); then SK2=".."; else SK2=${X_NAME[$GI]}; fi ;;
 	2) SK2=${K_ID[$GI]} ;;
 	3) SK2=${G_PATH[$GI]} ;;
 	4) SK2=${D_PATHS[$GI]%%"$US"*} ;;
+	5) SK2=${HO_PATH[$GI]} ;;
+	7) SK2=${EN_PATH[$GI]} ;;
+	6) SK2=${RU_NAME[$GI]} ;;
 	esac
 	return 0
 }
@@ -1399,11 +2015,14 @@ restore_sel() { # key : select the row with that identity again
 	[[ -n $k ]] || return 0
 	for ((r = 0; r < COUNT; r++)); do
 		i=${F_IDX[$r]}
-		case $SHEET in
+		case $VIEW in
 		0) [[ ${V_MNT[$i]} == "$k" ]] ;;
 		1) if ((i < 0)); then [[ $k == ".." ]]; else [[ ${X_NAME[$i]} == "$k" ]]; fi ;;
 		2) [[ ${K_ID[$i]} == "$k" ]] ;;
 		3) [[ ${G_PATH[$i]} == "$k" ]] ;;
+		5) [[ ${HO_PATH[$i]} == "$k" ]] ;;
+		7) [[ ${EN_PATH[$i]} == "$k" ]] ;;
+		6) [[ ${RU_NAME[$i]} == "$k" ]] ;;
 		*) [[ ${D_PATHS[$i]%%"$US"*} == "$k" ]] ;;
 		esac && {
 			SEL=$r
@@ -1444,6 +2063,9 @@ job_finish() { # job file : apply a finished job's output
 	files) fm_apply <"$f" ;;
 	large) large_apply <"$f" ;;
 	dupes) dupes_apply <"$f" ;;
+	held) held_apply <"$f" ;;
+	entries) entries_apply <"$f" ;;
+	rules) rules_apply <"$f" ;;
 	act) act_apply ;;
 	esac
 	return 0
@@ -1485,7 +2107,7 @@ job_collect() { # apply a finished job (or new progress); 0 when the screen chan
 			prog_close
 			prog_end
 			toast "✖ the $j job stopped unexpectedly — press R to retry" "$RE"
-			case $j in scan) LOADED=1 ;; large) LG_STATE=done ;; dupes) DP_STATE=done ;; explore) X_STATE=done ;; caches) CACHES_STATE=done CLEAN_ID="" ;; esac
+			case $j in scan) LOADED=1 ;; large) LG_STATE=done ;; dupes) DP_STATE=done ;; held) HELD_STATE=done ;; entries) EN_STATE=done ;; rules) RULES_STATE=done ;; explore) X_STATE=done ;; caches) CACHES_STATE=done CLEAN_ID="" ;; esac
 		fi
 		job_after "$j" "$k"
 		next_job || lazy_job
@@ -1494,6 +2116,90 @@ job_collect() { # apply a finished job (or new progress); 0 when the screen chan
 	next_job && return 0
 	lazy_job && return 0
 	return 1
+}
+
+# --- Applying the jobs of HELD, ENTRIES and RULES ----------------------------------
+held_apply() { # stdin: held_job output
+	local tag kb b by p
+	HO_KB=() HO_BYTES=() HO_BY=() HO_PATH=() HELD_WHY=""
+	while IFS='|' read -r tag kb b by p; do
+		case $tag in
+		H) HO_KB+=("$kb") HO_BYTES+=("$b") HO_BY+=("$by") HO_PATH+=("$p") ;;
+		X) HELD_WHY=$kb ;;
+		esac
+	done
+	HELD_STATE=done
+}
+
+entries_apply() { # stdin: entries_job output
+	local tag n p
+	EN_N=() EN_PATH=() EN_TOTAL=0
+	while IFS='|' read -r tag n p; do
+		case $tag in
+		T) EN_TOTAL=$n ;;
+		N) EN_N+=("$n") EN_PATH+=("$p") ;;
+		esac
+	done
+	EN_STATE=done
+}
+
+rules_apply() { # stdin: rules_job output
+	local tag i st tr age c n k t why
+	while IFS='|' read -r tag i st tr age c n k t why; do
+		[[ $tag == Q && $i =~ ^[0-9]+$ ]] && ((i < ${#RU_NAME[@]})) || continue
+		RU_SC[i]=$st RU_TR[i]=$tr RU_AGE[i]=$age RU_RC[i]=$c RU_RN[i]=$n RU_RK[i]=$k RU_TXT[i]=$t RU_WHY[i]=$why
+	done
+	RULES_STATE=done
+}
+
+ago_text() { # seconds -> AGO ("3 days")
+	local n=$(($1 / 86400)) u=day
+	((n)) || n=$(($1 / 3600)) u=hour
+	((n)) || n=$(($1 / 60)) u=minute
+	AGO="$n $u"
+	((n == 1)) || AGO+=s
+}
+
+grow_text() { # child index -> GRT ("+1.2G"), GRL ("+1.2G in 3 days (+400M a day)"), "" when not known
+	local d=${X_GROW[$1]:-} s=${X_GSEC[$1]:-0} g=+
+	GRT="" GRL=""
+	[[ -n $d ]] || return 0
+	((d < 0)) && g=- d=$((-d))
+	if ((d == 0)); then
+		GRT="0" GRL="none"
+	else
+		kb_human "$d"
+		GRT="$g$KBH" GRL="$g$KBH"
+	fi
+	ago_text "$s"
+	GRL+=" in $AGO"
+	if ((d && s >= 172800)); then
+		kb_human $((d * 86400 / s))
+		GRL+=" ($g$KBH a day)"
+	fi
+	return 0
+}
+
+held_first() { # index -> HFP (pid) HFN (command) HFS (service, docker:ID or -) of the first holder
+	local _
+	read -r HFP HFN _ HFS <<<"${HO_BY[$1]%%"$US"*}"
+}
+
+rule_state() { # index -> RST (status) RDC (dot)
+	local i=$1
+	if [[ -n ${RU_BAD[$i]}${RU_WHY[$i]:-} ]]; then
+		RST="refused" RDC=r
+	elif [[ -z ${RU_SC[$i]:-} ]]; then
+		RST="…" RDC=d
+	elif [[ ${RU_SC[$i]} == on && ${RU_TR[$i]} != ok ]]; then
+		RST="confirm" RDC=y
+	elif [[ ${RU_RC[$i]:-} == [12] ]]; then
+		RST="look" RDC=y
+	elif [[ ${RU_SC[$i]} == on ]]; then
+		RST="on" RDC=g
+	else
+		RST="by hand" RDC=d
+	fi
 }
 
 # --- Lists ------------------------------------------------------------------
@@ -1541,24 +2247,32 @@ x_row() { # child index -> XS (status) XC (dot code) XA (aux)
 }
 
 sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
-	case $SHEET in
-	0) COLH=(VOLUME USED FREE SIZE:7:r TYPE:8 INODES:6:r DEVICE:28 "MOUNTED ON:28") ;;
-	1) COLH=(NAME SIZE SHARE MODIFIED:16 "LINKS TO:36") ;;
+	case $VIEW in
+	0) COLH=(VOLUME USED FREE SIZE:7:r "FULL IN:8:r" TYPE:8 INODES:6:r DEVICE:28 "MOUNTED ON:28") ;;
+	1) COLH=(NAME SIZE SHARE CHANGE:8:r MODIFIED:16 "LINKS TO:36") ;;
 	2) COLH=(CACHE SIZE KIND PLACES:6:r FOLDER:44) ;;
 	3) COLH=(FILE SIZE TYPE MODIFIED:16 FOLDER:60) ;;
 	4) COLH=(FILE WASTED COPIES EACH:7:r "FIRST COPY IN:60") ;;
+	5) COLH=(FILE SIZE PID PROGRAM:16 SERVICE:28 WAS:60) ;;
+	7) COLH=(FOLDER ENTRIES SHARE PATH:60) ;;
+	6) COLH=(RULE STATE AGE FILES:14 "LAST RUN:10" REMOVED:8:r FOLDER:50) ;;
 	esac
 }
 
 row_cols() { # item index -> ROWC
 	local i=$1 p n=0
 	((i >= 0)) || return 0
-	case $SHEET in
+	case $VIEW in
 	0)
 		kb_human "${V_KB[i]}"
-		ROWC=("$KBH" "${V_FS[i]}" "${V_INO[i]:+${V_INO[i]}%}" "${V_DEV[i]}" "${V_MNT[i]}")
+		p=${V_DAYS[i]:-}
+		case $p in "") ;; 0) p=today ;; 1) p="1 day" ;; *) if ((p > 999)); then p=""; else p+=" days"; fi ;; esac
+		ROWC=("$KBH" "$p" "${V_FS[i]}" "${V_INO[i]:+${V_INO[i]}%}" "${V_DEV[i]}" "${V_MNT[i]}")
 		;;
-	1) ROWC=("${X_MT[i]}" "${X_LINK[i]}") ;;
+	1)
+		grow_text "$i"
+		ROWC=("$GRT" "${X_MT[i]}" "${X_LINK[i]}")
+		;;
 	2)
 		p=${K_PATHS[i]//[!;]/}
 		n=$((${#p} + 1))
@@ -1577,10 +2291,35 @@ row_cols() { # item index -> ROWC
 		home_short "${p%/*}"
 		ROWC=("$KBH" "$HSP")
 		;;
+	5)
+		held_first "$i"
+		home_short "${HO_PATH[i]}"
+		[[ $HFS == - ]] && HFS=""
+		ROWC=("$HFN" "$HFS" "$HSP")
+		;;
+	7)
+		home_short "${EN_PATH[i]}"
+		ROWC=("$HSP")
+		;;
+	6)
+		p="" n=""
+		if [[ -n ${RU_AGE[i]:-} ]]; then
+			ago_text "${RU_AGE[i]}"
+			p=$AGO
+			hum "${RU_RK[i]:-0}"
+			n=$HU
+		fi
+		home_short "${RU_DIR[i]}"
+		ROWC=("${RU_PAT[i]}" "$p" "$n" "$HSP")
+		;;
 	esac
 }
 
 build_list() {
+	VIEW=$SHEET
+	((SHEET == 3 && LG_ENT)) && VIEW=7
+	SHEET_FULL[3]=LARGE SHEET_ABBR[3]=BIG
+	((LG_ENT)) && SHEET_FULL[3]=ENTRIES SHEET_ABBR[3]=ENT
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
 	local i n code st nocase=0 nm
@@ -1605,7 +2344,15 @@ build_list() {
 	CNT[4]=""
 	[[ $DP_STATE == done ]] && CNT[4]=$n
 	[[ $DP_STATE == running ]] && CNT[4]="…"
-	case $SHEET in
+	CNT[5]="" CNT[6]=""
+	[[ $HELD_STATE == done ]] && CNT[5]=${#HO_PATH[@]}
+	if ((VIEW == 7)); then
+		CNT[3]=""
+		[[ $EN_STATE == done ]] && CNT[3]=${#EN_N[@]}
+		[[ $EN_STATE == running ]] && CNT[3]="…"
+	fi
+	[[ $RULES_STATE == none ]] || CNT[6]=${#RU_NAME[@]}
+	case $VIEW in
 	0)
 		for ((i = 0; i < ${#V_MNT[@]}; i++)); do
 			((V_PSEUDO[i] && ! SHOW_PSEUDO)) && continue
@@ -1629,6 +2376,7 @@ build_list() {
 		for ((i = 0; i < ${#X_NAME[@]}; i++)); do ((${seen[i]:-0})) || ord+=("$i"); done
 		for i in ${ord[@]+"${ord[@]}"}; do
 			((i < ${#X_NAME[@]})) || continue
+			((HIDE_DOT)) && [[ ${X_NAME[$i]} == .* ]] && continue
 			if ((! SHOW_EX)); then
 				((X_EXCL[i])) && continue
 				[[ ${X_KB[$i]} == -2 ]] && continue
@@ -1679,6 +2427,33 @@ build_list() {
 			nm=${D_PATHS[$i]%%"$US"*}
 			vis_name "${nm##*/}"
 			add_row "$i" "$VN" "$KBH" "$code" "x${D_N[$i]}" "${D_PATHS[$i]//$US/ }"
+		done
+		;;
+	5)
+		for ((i = 0; i < ${#HO_PATH[@]}; i++)); do
+			kb_human "${HO_KB[$i]}"
+			code=g
+			((HO_KB[i] >= 1048576)) && code=y
+			held_first "$i"
+			vis_name "${HO_PATH[$i]##*/}"
+			add_row "$i" "$VN" "$KBH" "$code" "$HFP" "${HO_PATH[$i]} ${HO_BY[$i]//$US/ }"
+		done
+		;;
+	7)
+		for ((i = 0; i < ${#EN_N[@]}; i++)); do
+			nm=${EN_PATH[$i]##*/}
+			vis_name "${nm:-/}"
+			n=""
+			((EN_TOTAL > 0)) && n="$((EN_N[i] * 100 / EN_TOTAL))%"
+			code=g
+			((EN_N[i] >= 100000)) && code=y
+			add_row "$i" "$VN/" "${EN_N[$i]}" "$code" "$n" "${EN_PATH[$i]}"
+		done
+		;;
+	6)
+		for ((i = 0; i < ${#RU_NAME[@]}; i++)); do
+			rule_state "$i"
+			add_row "$i" "${RU_NAME[$i]:-?}" "$RST" "$RDC" "${RU_DAYS[$i]}d" "${RU_LINE[$i]}"
 		done
 		;;
 	esac
@@ -1778,7 +2553,7 @@ top_bars() { # title array sel kind : bars of the 6 largest (kind x/k/g), the se
 }
 
 det_volume() {
-	local i=$1 code=g
+	local i=$1 code=g vc
 	((V_PCT[i] >= 85)) && code=y
 	((V_PCT[i] >= 95)) && code=r
 	det_head "${V_SHOW[$i]}"
@@ -1794,9 +2569,20 @@ det_volume() {
 	det_field device "${V_DEV[$i]}"
 	det_field mount "${V_MNT[$i]}"
 	[[ -n ${V_INO[$i]} ]] && det_field inodes "${V_INO[$i]}% used"
+	case ${V_DAYS[$i]:-} in
+	"") ;;
+	0) det_field "full in" "less than a day" ;;
+	*) det_field "full in" "${V_DAYS[$i]} days (+${V_RATE[$i]} % a day)" ;;
+	esac
+	if [[ -n ${V_QUOTA[$i]:-} ]]; then
+		kb_human "${V_QUOTA[$i]%|*}"
+		vc=$KBH
+		kb_human "${V_QUOTA[$i]#*|}"
+		det_field "your quota" "$vc of $KBH"
+	fi
 	[[ -n ${V_OPT[$i]} ]] && det_field options "${V_OPT[$i]}"
 	((V_PCT[i] >= 95)) && DL+=("${RE}almost full — see CACHES and LARGE${R}")
-	local uh fh k vc
+	local uh fh k
 	kb_human "${V_USED[$i]}"
 	uh=$KBH
 	kb_human "${V_FREE[$i]}"
@@ -1816,7 +2602,7 @@ det_volume() {
 	fi
 	cta_mark
 	dl_cta "$code" "${V_PCT[$i]}% used" "explore"
-	dl_keys "p|all filesystems" "J|jump" "R|re-measure"
+	dl_keys "O|storage" "I|count entries" "p|all filesystems" "J|jump" "R|re-measure"
 }
 
 det_child() {
@@ -1841,6 +2627,8 @@ det_child() {
 		det_meter_row share $((X_KB[i] * 100 / X_TOTAL)) "$((X_KB[i] * 100 / X_TOTAL)) %"
 	fi
 	[[ ${X_TYPE[$i]} != d ]] && det_field bytes "${X_BYTES[$i]}"
+	grow_text "$i"
+	[[ -n $GRL ]] && det_field change "$GRL"
 	det_field modified "${X_MT[$i]}"
 	vis_name "${X_LINK[$i]}"
 	[[ -n $VN ]] && det_field target "$VN"
@@ -1858,7 +2646,7 @@ det_child() {
 	else
 		dl_cta "$XC" "$what" "view"
 	fi
-	dl_keys "d|delete" "x|exclude" "M|files" "O|file manager" "Bksp|up"
+	dl_keys "d|delete" "x|exclude" "D|compare" "I|count entries" "W|owner" "O|file manager" "Bksp|up"
 }
 
 is_archive() { # name -> 0 for a format Z can extract (AK = tgz tar zip gz)
@@ -1926,14 +2714,14 @@ det_large() {
 	det_head "${G_PATH[$i]##*/}"
 	det_state "$code" "$KBH"
 	det_field bytes "${G_BYTES[$i]}"
-	det_field modified "${G_MT[$i]}"
+	if [[ $LG_BY == "last read" && -n $LG_AGE ]]; then det_field read "${G_MT[$i]}"; else det_field modified "${G_MT[$i]}"; fi
 	home_short "${G_PATH[$i]%/*}"
 	det_field folder "$HSP"
 	local sz=$KBH
 	top_bars "largest files" G_BYTES "$i" g
 	cta_mark
 	dl_cta "$code" "$sz" "view"
-	dl_keys "d|delete" "x|exclude" "O|file manager" "S|min size"
+	dl_keys "d|delete" "x|exclude" "H|sha256" "O|file manager" "f|filter" "S|min size"
 }
 
 det_dupe() {
@@ -1964,6 +2752,92 @@ det_dupe() {
 	dl_keys "d|keep one" "S|min size" "R|search again"
 }
 
+det_held() {
+	local i=$1 rest h pid nm us sv
+	vis_name "${HO_PATH[$i]##*/}"
+	det_head "$VN"
+	kb_human "${HO_KB[$i]}"
+	local sz=$KBH code=g
+	((HO_KB[i] >= 1048576)) && code=y
+	det_state "$code" "deleted · $sz still used"
+	home_short "${HO_PATH[$i]}"
+	det_field was "$HSP"
+	det_field bytes "${HO_BYTES[$i]}"
+	det_sub "held open by"
+	rest=${HO_BY[$i]}
+	while [[ -n $rest ]]; do
+		h=${rest%%"$US"*}
+		if [[ $h == "$rest" ]]; then rest=""; else rest=${rest#*"$US"}; fi
+		read -r pid nm us sv <<<"$h"
+		det_field "pid $pid" "$nm ($us)"
+		[[ $sv == - ]] || det_field "" "$sv"
+	done
+	dl_wrap "$TX" "The space is free again when every program above has closed the file, which a restart of its service does."
+	jump_to "$i"
+	cta_mark
+	dl_cta "$code" "$sz" "open $JT"
+	dl_keys "O|$JT" "v|list" "S|as root" "R|look again"
+}
+
+det_entries() {
+	local i=$1 k c
+	local -a items=()
+	vis_name "${EN_PATH[$i]##*/}"
+	det_head "${VN:-/}"
+	det_state g "${EN_N[$i]} entries"
+	home_short "${EN_PATH[$i]}"
+	vis_name "$HSP"
+	det_field folder "$VN"
+	((EN_TOTAL > 0)) && det_meter_row share $((EN_N[i] * 100 / EN_TOTAL)) "$((EN_N[i] * 100 / EN_TOTAL)) % of $EN_TOTAL"
+	for ((k = 0; k < ${#EN_N[@]} && k < 6; k++)); do
+		vis_name "${EN_PATH[$k]##*/}"
+		c=g
+		((k == i)) && c=a
+		items+=("${VN//|/!}|${EN_N[$k]}|${EN_N[$k]}|$c")
+	done
+	det_sub "most entries"
+	det_bars "${EN_N[0]}" "${items[@]}"
+	dl_wrap "$DI" "Files, folders and links directly in it. Each one takes an inode, and a volume can run out of them with space left."
+	cta_mark
+	dl_cta g "${EN_N[$i]} entries" "open"
+	dl_keys "R|count again" "J|other folder"
+}
+
+det_rule() {
+	local i=$1
+	rule_state "$i"
+	vis_name "${RU_NAME[$i]}"
+	det_head "$VN"
+	det_state "$RDC" "$RST"
+	if [[ -n ${RU_BAD[$i]} ]]; then
+		dl_wrap "$RE" "${RU_BAD[$i]}"
+		det_field line "${RU_LINE[$i]}"
+	else
+		home_short "${RU_DIR[$i]}"
+		det_field folder "$HSP"
+		det_field files "${RU_PAT[$i]}"
+		det_field age "${RU_DAYS[$i]} days"
+		det_field "at most" "${RU_MAXN[$i]} files, ${RU_MAXS[$i]}"
+		[[ -n ${RU_WHY[$i]:-} ]] && dl_wrap "$RE" "${RU_WHY[$i]}"
+		case ${RU_SC[$i]:-} in
+		on) if [[ ${RU_TR[$i]} == ok ]]; then det_field schedule "on"; else dl_wrap "$YE" "It is scheduled, but it changed since you confirmed it: it removes nothing until t shows it to you again."; fi ;;
+		off) det_field schedule "off" ;;
+		esac
+		det_sub "last run"
+		if [[ -n ${RU_AGE[$i]:-} ]]; then
+			ago_text "${RU_AGE[$i]}"
+			det_field when "$AGO ago"
+			if [[ ${RU_RC[$i]} == 0 ]]; then dl_wrap "$TX" "${RU_TXT[$i]}"; else dl_wrap "$YE" "${RU_TXT[$i]}"; fi
+		else
+			DL+=("${DI}never${R}")
+		fi
+	fi
+	dl_wrap "$DI" "Age counts from the last change, move or unpacking. Links, other volumes, .ssh, .gnupg and .git are left alone."
+	cta_mark
+	dl_cta "$RDC" "$RST" "preview"
+	dl_keys "c|clean now" "t|schedule" "e|edit" "d|delete rule" "v|what it removed"
+}
+
 det_empty() {
 	if [[ -n $QUERY ]]; then
 		DL+=("${DI}nothing matches “${QUERY}”${R}")
@@ -1973,7 +2847,7 @@ det_empty() {
 		return
 	fi
 	local t
-	case $SHEET in
+	case $VIEW in
 	0) if ((LOADED)); then DL+=("${DI}no volumes${R}"); else DL+=("${DI}reading volumes…${R}"); fi ;;
 	1)
 		home_short "$X_TARGET"
@@ -1991,15 +2865,15 @@ det_empty() {
 		dl_wrap "$TX" "Add your own in caches.local.conf (same format as the table in run.sh)."
 		;;
 	3)
-		hum "$LARGE_KB"
+		lg_filter_text
 		home_short "${LG_ROOT:-$X_TARGET}"
 		t=$HSP
 		case $LG_STATE in
-		running) dl_wrap "$TX" "Searching $t for files over ${HU}… found $LG_FOUND so far." ;;
-		*) dl_wrap "$TX" "No files over $HU under $t." ;;
+		running) dl_wrap "$TX" "Searching $t for files ${LGF}… found $LG_FOUND so far." ;;
+		*) dl_wrap "$TX" "No files $LGF under $t." ;;
 		esac
 		DL+=("")
-		dl_keys "S|min size" "R|search again" "J|other folder"
+		dl_keys "f|filter" "S|min size" "R|search again" "J|other folder"
 		;;
 	4)
 		hum "$DUPE_KB"
@@ -2012,6 +2886,31 @@ det_empty() {
 		DL+=("")
 		dl_keys "S|min size" "R|search again" "J|other folder"
 		;;
+	5)
+		if [[ $HELD_STATE != done ]]; then
+			dl_wrap "$TX" "Looking for deleted files that a program still has open…"
+		elif [[ -n $HELD_WHY ]]; then
+			dl_wrap "$TX" "$HELD_WHY."
+		else
+			dl_wrap "$TX" "No deleted file holds space here."
+			if [[ -z $HELD_AS && ${EUID:-1} != 0 ]]; then
+				DL+=("")
+				dl_wrap "$DI" "Only your own programs were looked at. Root sees all of them."
+				dl_keys "S|as root"
+			fi
+		fi
+		;;
+	7)
+		home_short "${EN_ROOT:-$X_TARGET}"
+		if [[ $EN_STATE == done ]]; then dl_wrap "$TX" "Nothing could be counted below $HSP."; else dl_wrap "$TX" "Counting files and folders below ${HSP}…"; fi
+		DL+=("")
+		dl_keys "J|other folder"
+		;;
+	6)
+		dl_wrap "$TX" "A rule removes old files below one folder: a pattern, an age, and limits. You see every file before it goes, and can let it run on a schedule after that."
+		DL+=("")
+		dl_keys "i|new rule"
+		;;
 	esac
 }
 
@@ -2022,12 +2921,15 @@ build_details() { # [visible rows]
 		det_empty
 		return
 	fi
-	case $SHEET in
+	case $VIEW in
 	0) det_volume "$GI" ;;
 	1) det_child "$GI" ;;
 	2) det_cache "$GI" ;;
 	3) det_large "$GI" ;;
 	4) det_dupe "$GI" ;;
+	5) det_held "$GI" ;;
+	7) det_entries "$GI" ;;
+	6) det_rule "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -2038,7 +2940,7 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		PRIM=refresh
 		return
 	fi
-	case $SHEET in
+	case $VIEW in
 	0) PRIM=explore ;;
 	1)
 		if ((GI < 0)); then
@@ -2052,26 +2954,35 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	2) PRIM=clean ;;
 	3) PRIM=view ;;
 	4) PRIM="list copies" ;;
+	5)
+		jump_to "$GI"
+		PRIM="open $JT"
+		;;
+	7) PRIM=open ;;
+	6) PRIM=preview ;;
 	esac
 }
 
 # --- Sheet-layer hooks ----------------------------------------------------------
 sheet_keys() {
-	case $SHEET in
-	0) KK=("p|all fs" "J|jump" "R|re-measure") ;;
+	case $VIEW in
+	0) KK=("O|storage" "I|entries" "p|all fs" "J|jump" "R|re-measure") ;;
 	1)
 		KK=("d|delete" "Bksp|up" "J|jump" "x|exclude" "O|open" "v|view" "B|bookmark" "R|re-measure" "X|excluded")
 		((${#CLIP[@]})) && KK+=("P|paste")
-		KK+=("i|new" "n|rename" "y|copy" "m|move" "e|edit" "Space|mark" "z|archive" "C|duplicate" "A|mode")
+		KK+=("i|new" "n|rename" "y|copy" "m|move" "e|edit" "Space|mark" "z|archive" "C|duplicate" "A|mode" "W|owner" "D|compare" "H|sha256" "I|entries")
 		;;
 	2) KK=("c|clean" "v|view" "R|re-measure") ;;
-	3) KK=("d|delete" "S|min size" "x|exclude" "R|search" "O|open" "v|view") ;;
+	3) KK=("d|delete" "f|filter" "S|min size" "x|exclude" "R|search" "O|open" "v|view") ;;
 	4) KK=("d|keep one" "S|min size" "R|search" "v|view") ;;
+	5) KK=("O|open tool" "S|as root" "v|view" "R|look again") ;;
+	7) KK=("J|jump" "R|count again") ;;
+	6) KK=("i|new" "c|clean" "t|schedule" "e|edit" "d|delete" "v|log" "R|check again") ;;
 	esac
 }
 
 sheet_legend() {
-	case $SHEET in
+	case $VIEW in
 	0)
 		ST_C="  ${GR}●${R}${DI} ok  ${R}${YE}●${R}${DI} over 85%  ${R}${RE}●${R}${DI} over 95%${R}"
 		ST_P="  ● ok  ● over 85%  ● over 95%"
@@ -2080,9 +2991,13 @@ sheet_legend() {
 		ST_C="  ${GR}●${R}${DI} folder  ${R}${DI}○ file  ${R}${YE}●${R}${DI} partly unreadable${R}"
 		ST_P="  ● folder  ○ file  ● partly unreadable"
 		;;
-	5)
-		ST_C="  ${GR}●${R}${DI} folder  ${R}${DI}○ file  ${R}${YE}●${R}${DI} executable${R}"
-		ST_P="  ● folder  ○ file  ● executable"
+	7)
+		ST_C="  ${GR}●${R}${DI} folder  ${R}${YE}●${R}${DI} over 100000 entries${R}"
+		ST_P="  ● folder  ● over 100000 entries"
+		;;
+	6)
+		ST_C="  ${GR}●${R}${DI} scheduled  ${R}${DI}○ by hand  ${R}${YE}●${R}${DI} look  ${R}${RE}●${R}${DI} refused${R}"
+		ST_P="  ● scheduled  ○ by hand  ● look  ● refused"
 		;;
 	2)
 		ST_C="  ${GR}●${R}${DI} cache  ${R}${YE}●${R}${DI} over 1G  ${R}${DI}○ empty / unknown${R}"
@@ -2097,7 +3012,7 @@ sheet_legend() {
 
 sheet_counts() {
 	local i t=0
-	case $SHEET in
+	case $VIEW in
 	0)
 		for ((i = 0; i < ${#V_MNT[@]}; i++)); do
 			((V_PSEUDO[i] && ! SHOW_PSEUDO)) || t=$((t + V_FREE[i]))
@@ -2134,17 +3049,30 @@ sheet_counts() {
 		CNP="${COUNT} groups  ·  ${KBH} wasted"
 		((${#D_N[@]} >= DP_CAP)) && CNP+="  ·  + more"
 		;;
+	5)
+		for ((i = 0; i < ${#HO_KB[@]}; i++)); do t=$((t + HO_KB[i])); done
+		kb_human "$t"
+		CNP="${COUNT} files  ·  ${KBH} held"
+		[[ $HELD_AS == root || ${EUID:-1} == 0 ]] || CNP+="  ·  your programs only"
+		;;
+	7) CNP="${EN_TOTAL} entries in all" ;;
+	6) CNP="${COUNT} rules" ;;
 	esac
 }
 
 header_right2() { # cols -> H2 / H2P
 	local p=$X_TARGET m
-	case $SHEET in
+	case $VIEW in
 	3) p=${LG_ROOT:-$X_TARGET} ;;
 	4) p=${DP_ROOT:-$X_TARGET} ;;
+	7) p=${EN_ROOT:-${EN_WANT:-$X_TARGET}} ;;
 	esac
 	home_short "$p"
 	p=$HSP
+	if ((VIEW == 3)) && [[ -n $LG_AGE$LG_EXT ]]; then
+		lg_filter_text
+		p+=", $LGF"
+	fi
 	m=$(($1 / 2 - 6))
 	((m < 8)) && m=8
 	((${#p} > m)) && p="…${p:$((${#p} - m + 1))}"
@@ -2157,12 +3085,15 @@ empty_msg() {
 		EMSG="nothing matches “${QUERY}” — Esc clears"
 		return
 	fi
-	case $SHEET in
+	case $VIEW in
 	0) EMSG="reading volumes…" ;;
 	1) if [[ $X_STATE == done ]]; then EMSG="empty folder — Bksp goes up"; else EMSG="reading the folder…"; fi ;;
 	2) EMSG="no known caches here" ;;
 	3) if [[ $LG_STATE == running ]]; then EMSG="searching for large files…"; else EMSG="no large files — S lowers the bar"; fi ;;
 	4) if [[ $DP_STATE == running ]]; then EMSG="looking for duplicates…"; else EMSG="no duplicates found"; fi ;;
+	5) if [[ $HELD_STATE == done ]]; then EMSG=${HELD_WHY:-no deleted file holds space here}; else EMSG="looking for deleted files that are still open…"; fi ;;
+	7) if [[ $EN_STATE == done ]]; then EMSG="nothing counted"; else EMSG="counting entries…"; fi ;;
+	6) EMSG="no cleanup rules yet — i makes one" ;;
 	esac
 }
 
@@ -2197,6 +3128,19 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 		shift 2
 		;;
 	wcmd) shift ;; # MSYS path conversion off: not part of the command
+	sc_cron_put) # tag schedule command
+		SHOWN="crontab: add the line  $3 $4 # $2"
+		return
+		;;
+	sc_win_put) # tag tr args...
+		SHOWN="schtasks /Create /F ${*:4} /TN $2 /TR $3"
+		return
+		;;
+	sc_remove)
+		sc_backend
+		if [[ $SC_BE == schtasks ]]; then SHOWN="schtasks /Delete /F /TN $2"; else SHOWN="crontab: remove the line ending in  # $2"; fi
+		return
+		;;
 	esac
 	if [[ $1 == sh && $2 == -c && $3 == "$RMC" ]]; then
 		SHOWN="${pre}rm -rf -- '$5'/* (everything inside)"
@@ -2220,7 +3164,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 	SHOWN=$pre
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&\(\)]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&\(\)]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -2240,22 +3184,24 @@ draw_help() {
 	BOX=(
 		""
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}6${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}7${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
 		"${B}/${R}              search this sheet"
 		"${B}r${R} ${DI}/${R} ${B}R${R}          refresh / measure again"
 		""
-		"${A}volumes${R}        ${B}Enter${R} explore ${DI}·${R} ${B}p${R} all filesystems"
+		"${A}volumes${R}        ${B}Enter${R} explore ${DI}·${R} ${B}O${R} storage ${DI}·${R} ${B}I${R} count entries ${DI}·${R} ${B}p${R} all"
 		"${A}explore${R}        ${B}Enter${R} open ${DI}·${R} ${B}Bksp${R} up ${DI}·${R} ${B}J${R} jump to a path"
 		"               ${B}d${R} delete ${DI}(trash first)${R} ${DI}·${R} ${B}x${R} exclude ${DI}·${R} ${B}X${R} show excluded"
 		"               ${B}O${R} file manager ${DI}·${R} ${B}v${R} view"
 		"${A}caches${R}         ${B}c${R} ${DI}/${R} ${B}Enter${R} clean with the tool's own command"
 		"${A}large${R} ${DI}·${R} ${A}dupes${R}  search the EXPLORE folder ${DI}·${R} ${B}S${R} min size ${DI}·${R} ${B}+${R} find more"
-		"               ${B}d${R} delete ${DI}/${R} keep one copy (checked with cmp)"
+		"               ${B}d${R} delete ${DI}/${R} keep one copy (checked with cmp) ${DI}·${R} ${B}f${R} filter large"
+		"${A}held${R}           deleted but open ${DI}·${R} ${B}O${R} restart its owner ${DI}·${R} ${B}S${R} as root"
+		"${A}rules${R}          ${B}Enter${R} preview, clean ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}t${R} schedule ${DI}·${R} ${B}v${R} log"
 		"${A}files${R}          ${B}Enter${R} open ${DI}·${R} ${B}i${R} new ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}C${R} duplicate"
 		"               ${B}Space${R} mark ${DI}·${R} ${B}a${R} all ${DI}·${R} ${B}y${R} copy ${DI}·${R} ${B}m${R} move ${DI}·${R} ${B}P${R} paste here"
 		"               ${B}d${R} delete ${DI}·${R} ${B}A${R} chmod ${DI}·${R} ${B}z${R} archive ${DI}·${R} ${B}Z${R} extract"
-		"               ${B}.${R} hidden ${DI}·${R} ${B}O${R} open with app ${DI}·${R} ${B}Y${R} copy path"
+		"               ${B}.${R} hidden ${DI}·${R} ${B}W${R} owner ${DI}·${R} ${B}D${R} compare ${DI}·${R} ${B}H${R} sha256 ${DI}·${R} ${B}Y${R} path"
 		"${A}folders${R}        ${B}J${R} jump ${DI}(bookmark numbers)${R} ${DI}·${R} ${B}B${R} bookmark"
 		"${A}never${R}          /, ~, mount points, system folders, this toolbox"
 		""
@@ -2345,6 +3291,12 @@ guard_path_in() { # guard_path's checks (case rules set by the caller)
 			return 1
 		fi
 	done
+	for e in ${MNT_ALL[@]+"${MNT_ALL[@]}"}; do # df leaves out a second mount of one file system
+		if [[ $e == "$r" || $e == "$r"/* ]]; then
+			GUARD_WHY="$r is or holds a mount point ($e)"
+			return 1
+		fi
+	done
 	if [[ -n $h ]] && [[ $r == "$h" || $h == "$r"/* ]]; then
 		GUARD_WHY="that is your home folder (or above it)"
 		return 1
@@ -2354,8 +3306,7 @@ guard_path_in() { # guard_path's checks (case rules set by the caller)
 		return 1
 	fi
 	if [[ -n $h ]]; then
-		for e in Desktop Documents Downloads Pictures Music Videos Movies Library AppData OneDrive \
-			Applications Public .config .local .cache; do
+		for e in "${HOME_MAIN[@]}"; do
 			if [[ $r == "$h/$e" ]]; then
 				GUARD_WHY="~/$e is one of your main folders — delete inside it instead"
 				return 1
@@ -2606,7 +3557,9 @@ fm_join() { # dir name -> FJ
 
 new_live() { # form hook
 	form_off ed 1
+	form_off to 1
 	[[ $k == file ]] && form_off ed 0
+	[[ $k == link ]] && form_off to 0
 	return 0
 }
 
@@ -2621,6 +3574,11 @@ new_check() { # form check -> p
 		form_bad n "$n already exists"
 		return 1
 	fi
+	[[ $k == link ]] || return 0
+	if [[ -z $to || $to == *[[:cntrl:]]* ]]; then
+		form_bad to "where does it point?"
+		return 1
+	fi
 }
 
 do_new() { # i : a new folder or an empty file here
@@ -2629,8 +3587,9 @@ do_new() { # i : a new folder or an empty file here
 	home_short "$X_DIR"
 	t_open "New — in $HSP"
 	form_new
-	form_add k create pick folder "" "folder|file"
+	form_add k create pick folder "" "folder|file|link"
 	form_add n name text
+	form_add to "points to" text "" "a full path, or one from this folder"
 	form_add ed "open in editor" yn n
 	form_run Create new_check new_live || {
 		term_close "nothing created"
@@ -2638,11 +3597,15 @@ do_new() { # i : a new folder or an empty file here
 	}
 	if [[ $k == folder ]]; then
 		run_shown w_root "$X_DIR" mkdir -- "$p"
+	elif [[ $k == link ]]; then
+		if [[ $to == /* ]]; then [[ -e $to ]]; else [[ -e ${X_DIR%/}/$to ]]; fi ||
+			printf '  %s%s does not exist (yet): the link leads nowhere.%s\n\n' "$YE" "$to" "$R"
+		run_shown w_root "$X_DIR" ln -s -- "$to" "$p"
 	else
 		run_shown w_root "$X_DIR" touch -- "$p"
 	fi
 	x_done "$n"
-	if [[ ! -e $p ]]; then
+	if [[ ! -e $p && ! -L $p ]]; then
 		term_close "could not create $n" "$RE"
 		return
 	fi
@@ -3228,6 +4191,711 @@ do_copy_path() { # Y : the selected entry's path on the clipboard
 	fi
 }
 
+# --- HELD, ENTRIES, RULES and the file tools ----------------------------------------
+jump_to() { # index -> JT : the tool that owns more of this row
+	JT=""
+	case $VIEW in
+	0) JT=storage ;;
+	5)
+		held_first "$1"
+		case $HFS in docker:*) JT=docker ;; *.service) JT=services ;; *) JT=proc ;; esac
+		;;
+	esac
+}
+
+do_open_other() { # O : the tool that owns the row, or the folder in the file manager
+	case $VIEW in
+	0) sheet_jump "opens storage for a volume" ;;
+	5)
+		HELD_STATE=none # what is restarted there is no longer held
+		sheet_jump "opens the tool that can restart the program"
+		;;
+	6) not_here O "there is nothing to open for a rule" ;;
+	*) do_open_fm ;;
+	esac
+}
+
+do_held_root() { # S on HELD : look at every process, through sudo -n
+	if [[ $OSK == win || ${EUID:-1} == 0 ]]; then
+		toast "every process is already looked at" "$DI"
+		return
+	fi
+	if [[ -n $HELD_AS ]]; then
+		HELD_AS=""
+		toast "back to your own processes" "$DI"
+	elif ! needs_sudo; then
+		toast "sudo is not installed" "$RE"
+		return
+	else
+		t_open "Look at every process"
+		printf '  %sOnly root may see which files the programs of other users hold.%s\n\n' "$DI" "$R"
+		if ! run_read sudo -v; then
+			term_close "sudo failed: still your own processes" "$RE"
+			return
+		fi
+		HELD_AS=root
+		HELD_STATE=none
+		RET_JOB=held
+		term_close "looking as root; S again goes back" "$GR"
+		return
+	fi
+	HELD_STATE=none
+	want_job held
+}
+
+do_entries() { # I : the folders with the most entries below this volume or folder; on LARGE: and back
+	local root=""
+	case $VIEW in
+	0)
+		sel_gi || return
+		root=${V_GO[$GI]}
+		;;
+	1)
+		root=$X_DIR
+		if sel_gi && ((GI >= 0)); then
+			x_path "$GI"
+			[[ -d $XP && ! -L $XP ]] && root=$XP
+		fi
+		;;
+	3) ;;
+	7)
+		LG_ENT=0 SEL=0
+		build_list
+		lazy_job
+		return
+		;;
+	*)
+		not_here I "counts entries below a volume or a folder"
+		return
+		;;
+	esac
+	LG_ENT=1
+	if [[ -n $root ]]; then
+		EN_WANT=$root
+		EN_STATE=none
+	fi
+	((SHEET == 3)) || set_sheet 3
+	SEL=0
+	build_list
+	[[ $EN_STATE == none ]] && want_job entries
+	return 0
+}
+
+ok_ext() { [[ $1 =~ ^[A-Za-z0-9_.+~-]+(,[A-Za-z0-9_.+~-]+)*$ ]]; } # "log,gz"
+
+filter_check() { # form check
+	size_arg "$sz" || [[ $sz == 0 ]] || {
+		form_bad sz "a size like 500M, 2G or 100k; 0 for every size"
+		return 1
+	}
+	[[ -z $ag || $ag =~ ^[1-9][0-9]{0,3}$ ]] || {
+		form_bad ag "a number of days, or empty"
+		return 1
+	}
+	ex=,${ex// /}
+	ex=${ex//,./,}
+	ex=${ex#,}
+	[[ -z $ex ]] || ok_ext "$ex" || {
+		form_bad ex "endings like log,gz,tar.gz, or empty"
+		return 1
+	}
+}
+
+filter_live() { # form hook
+	FORM_NOTES=()
+	[[ $by == "last read" ]] && form_note "Many systems do not record every read (noatime, relatime): a file that is read each day can look a day older, or never read at all."
+	return 0
+}
+
+do_filter() { # f on LARGE : by size, age and ending
+	local sz ag by ex
+	((VIEW == 3)) || {
+		not_here f "filters the files of LARGE"
+		return
+	}
+	hum "$LARGE_KB"
+	((LARGE_KB)) || HU=0
+	t_open "Which files"
+	form_new
+	form_add sz "larger than" text "$HU" "500M, 2G, 100k; 0 = every size"
+	form_add ag "older than days" text "$LG_AGE" "empty = any age"
+	form_add by "age counts from" pick "$LG_BY" "" "last change|last read"
+	form_add ex endings text "$LG_EXT" "log,gz; empty = all"
+	form_run Search filter_check filter_live || {
+		TERM_NOWAIT=1
+		term_close "filter unchanged"
+		return
+	}
+	LARGE_KB=0
+	size_arg "$sz" && LARGE_KB=$SA
+	LG_AGE=$ag LG_BY=$by LG_EXT=$ex
+	LG_STATE=none
+	TERM_NOWAIT=1
+	term_close "searching again"
+}
+
+lg_filter_text() { # -> LGF, the filter in words
+	hum "$LARGE_KB"
+	LGF="over $HU"
+	((LARGE_KB)) || LGF="of any size"
+	[[ -n $LG_EXT ]] && LGF+=", .${LG_EXT//,/ .}"
+	[[ -n $LG_AGE ]] || return 0
+	if [[ $LG_BY == "last read" ]]; then LGF+=", not read for $LG_AGE days"; else LGF+=", unchanged for $LG_AGE days"; fi
+}
+
+do_hash() { # H : SHA-256 of the selected file, to the clipboard
+	local p o
+	local -a c=()
+	case $VIEW in
+	1)
+		sel_gi && ((GI >= 0)) || return
+		x_path "$GI"
+		p=$XP
+		;;
+	3)
+		sel_gi || return
+		p=${G_PATH[$GI]}
+		;;
+	*)
+		not_here H "the checksum is for a file on EXPLORE or LARGE"
+		return
+		;;
+	esac
+	[[ -f $p ]] || {
+		toast "H: select a file" "$YE"
+		return
+	}
+	if command -v sha256sum >/dev/null 2>&1; then
+		c=(sha256sum)
+	elif command -v shasum >/dev/null 2>&1; then
+		c=(shasum -a 256)
+	elif command -v openssl >/dev/null 2>&1; then
+		c=(openssl dgst -sha256 -r)
+	else
+		toast "no sha256sum, shasum or openssl here" "$RE"
+		return
+	fi
+	t_open "SHA-256 — ${p##*/}"
+	act_status "reading ${p##*/}… (Ctrl-C stops)"
+	if [[ -r $p ]]; then o=$("${c[@]}" <"$p" 2>/dev/null); else o=$(as_root "${c[@]}" "$p" 2>/dev/null); fi
+	o=${o#\\}
+	o=${o%%[[:space:]]*}
+	if [[ ! $o =~ ^[0-9a-f]{64}$ ]]; then
+		term_close "no checksum: stopped, or the file cannot be read" "$RE"
+		return
+	fi
+	vis_name "$p"
+	printf '  %s\n\n  %s%s%s\n' "$VN" "$B" "$o" "$R"
+	if declare -F ut_clip >/dev/null && ut_clip "$o"; then term_close "SHA-256 copied ($UT_CLIPW)" "$GR"; else term_close "no clipboard tool found" "$YE"; fi
+}
+
+ok_owner() { # text -> 0 for USER, USER:GROUP or :GROUP
+	[[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.@-]*(:[A-Za-z0-9_][A-Za-z0-9_.@-]*)?$ || $1 =~ ^:[A-Za-z0-9_][A-Za-z0-9_.@-]*$ ]]
+}
+
+# Below a folder, from `ls -lnd`: files folders links hard-linked-files owner:group…
+OWN_AWK='
+$1 ~ /^[-dlbcps]/ {
+	t = substr($1, 1, 1)
+	if (t == "d") d++; else if (t == "l") l++; else { f++; if ($2 > 1) h++ }
+	k = $3 ":" $4; if (!(k in s) && n < 5) { s[k] = 1; o = o " " k; n++ }
+}
+END { print f + 0, d + 0, l + 0, h + 0 o }'
+
+do_owner() { # W : owner and group of the targets
+	local i w dirs=0 n=0 bad=0 rec=0 f d l h o
+	explore_need W || return
+	if [[ $OSK == win ]]; then
+		toast "Windows keeps owners in ACLs: chown does not change them here" "$YE"
+		return
+	fi
+	explore_targets || return
+	t_open "Owner — ${#FT[@]} item(s)"
+	for i in "${FT[@]}"; do
+		x_path "$i"
+		vis_name "${X_NAME[$i]}"
+		read -r _ _ o h _ <<<"$(LC_ALL=C ls -ld -- "$XP" 2>/dev/null)"
+		printf '  -  %s  %s%s:%s%s\n' "$VN" "$DI" "$o" "$h" "$R"
+		[[ ${X_TYPE[$i]} == d ]] && dirs=1
+	done
+	printf '\n  %sUSER, USER:GROUP or :GROUP, names or numbers.%s\n\n' "$DI" "$R"
+	ask w "  new owner: "
+	if ! ok_owner "$w"; then
+		term_close "\"$w\" is not an owner; unchanged" "$YE"
+		return
+	fi
+	if ((dirs)); then
+		printf '\n'
+		for i in "${FT[@]}"; do
+			[[ ${X_TYPE[$i]} == d ]] || continue
+			x_path "$i"
+			act_status "counting ${X_NAME[$i]}… (Ctrl-C stops)"
+			read -r f d l h o <<<"$(LC_ALL=C find "$XP" -xdev -exec ls -lnd -- {} + 2>/dev/null | LC_ALL=C awk "$OWN_AWK")"
+			vis_name "${X_NAME[$i]}"
+			printf '  %s holds %s files, %s folders, %s links; owned by %s\n' "$VN" "${f:-?}" "${d:-?}" "${l:-?}" "${o:-?}"
+			((${h:-0})) && printf '  %s%s of the files have a second name (hard link), maybe elsewhere: it changes too.%s\n' "$YE" "$h" "$R"
+		done
+		printf '\n'
+		confirm_extra "  Change everything inside the folders too? [y/N] " && rec=1
+	fi
+	printf '\n'
+	for i in "${FT[@]}"; do
+		x_path "$i"
+		if ! guard_path "$XP"; then
+			printf '  %s✖ %s — %s%s\n' "$RE" "${X_NAME[$i]}" "$GUARD_WHY" "$R"
+			bad=$((bad + 1))
+			continue
+		fi
+		# -h: a link itself, never what it points to. -P: no link is followed.
+		if ((rec)) && [[ ${X_TYPE[$i]} == d ]]; then
+			run_shown as_root chown -hRP "$w" -- "$XP"
+		else
+			run_shown as_root chown -h "$w" -- "$XP"
+		fi
+		if ((RC == 0)); then n=$((n + 1)); else bad=$((bad + 1)); fi
+	done
+	x_done ""
+	if ((bad)); then term_close "$n changed, $bad failed or refused" "$RE"; else term_close "✔ owner $w on $n item(s)" "$GR"; fi
+}
+
+# --- Comparing two folders (D) -----------------------------------------------------
+CMP_MAX=${DISK_CMP_MAX:-200000} # entries read per side
+[[ $CMP_MAX =~ ^[1-9][0-9]{0,7}$ ]] || CMP_MAX=200000
+
+# ls -ln lines of one side -> type TAB size or link target TAB name. A name that
+# goes on after a line break gets "\n"; sockets, pipes and devices are type "o".
+CMP_LIST_AWK='
+function out() { if (have) print ty "\t" sz "\t" nm; have = 0 }
+/^[-dlbcps][-rwxsStTlL]+[^ ]* +[0-9]+ / {
+	out(); l = $0; ty = substr(l, 1, 1); sz = $5
+	k = 8; if ($5 ~ /,$/) { k = 9; sz = $5 $6 }
+	for (i = 0; i < k; i++) sub(/^[^ ]+ +/, "", l)
+	sub(/^\.\//, "", l); nm = l; gsub(/\t/, "?", nm); have = 1
+	if (ty == "l" && (i = index(nm, " -> "))) { sz = substr(nm, i + 4); nm = substr(nm, 1, i - 1) }
+	else if (ty == "-") ty = "f"
+	else if (ty != "d") ty = "o"
+	if (ty == "d") sz = ""
+	next
+}
+have { nm = nm "\\n" $0 }
+END { out() }'
+
+CMP_AWK='
+BEGIN { FS = "\t" }
+FILENAME == fa { ta[$3] = $1; sa[$3] = $2; next }
+{
+	if (!($3 in ta)) { print "B\t" $1 "\t" $2 "\t" $3; next }
+	if (ta[$3] != $1) print "T\t" ta[$3] "\t" $1 "\t" $3
+	else if (sa[$3] != $2) print (($1 == "l") ? "L" : "S") "\t" sa[$3] "\t" $2 "\t" $3
+	else print "E\t" $1 "\t" $2 "\t" $3
+	delete ta[$3]
+}
+END { for (p in ta) print "A\t" ta[p] "\t" sa[p] "\t" p }'
+
+cmp_list() { # folder out : 0 complete, 1 cut at CMP_MAX, 2 stopped
+	local n tmp=$2
+	(
+		CDPATH='' cd -- "$1" 2>/dev/null || exit 1
+		LC_ALL=C find . -xdev ! -name . -exec ls -lnd -- {} + 2>/dev/null
+	) | head -n "$((CMP_MAX + 1))" >"$tmp.raw"
+	((PIPESTATUS[0] == 130)) && return 2
+	n=$(wc -l <"$tmp.raw")
+	LC_ALL=C awk "$CMP_LIST_AWK" "$tmp.raw" >"$tmp"
+	((n <= CMP_MAX))
+}
+
+cmp_sums() { # a b names-file : D| lines for files that differ, U| for unreadable ones ; 1 = stopped
+	local p
+	while IFS= read -r p; do
+		[[ -n $CMP_STOP ]] && return 1
+		cmp -s -- "$1/$p" "$2/$p"
+		case $? in
+		0) ;;
+		1) printf 'D\t\t\t%s\n' "$p" ;;
+		*) if [[ -r $1/$p && -r $2/$p ]]; then return 1; else printf 'U\t\t\t%s\n' "$p"; fi ;;
+		esac
+	done <"$3"
+}
+
+cmp_part() { # file letter title : one block of the report
+	local n
+	n=$(LC_ALL=C grep -c "^$2$TAB" "$1")
+	((n)) || return 0
+	printf '\n%s (%s)\n' "$3" "$n"
+	LC_ALL=C awk -F '\t' -v w="$2" '$1 == w {
+		x = ""
+		if (w == "S") x = "   " $2 " -> " $3 " bytes"
+		if (w == "L") x = "   points to " $2 " -> " $3
+		if (w == "T") x = "   " $2 " -> " $3
+		if ((w == "A" || w == "B") && $2 == "f") x = "   " $3 " bytes"
+		print "  " $4 (($2 == "d" && w != "T") ? "/" : "") x }' "$1" | LC_ALL=C sort | head -n 5000
+}
+
+cmp_report() { # a b result cut(0|1) contents-compared(0|1)
+	local n d
+	printf 'A  %s\nB  %s\n' "$1" "$2"
+	(($4)) && printf '\nOnly the first %s entries of a side were read (DISK_CMP_MAX), so "only in" may be wrong.\n' "$CMP_MAX"
+	cmp_part "$3" A "only in A"
+	cmp_part "$3" B "only in B"
+	cmp_part "$3" T "another type (f file, d folder, l link), A -> B"
+	cmp_part "$3" S "another size, A -> B"
+	cmp_part "$3" L "a link to somewhere else, A -> B"
+	cmp_part "$3" D "same size, other content"
+	cmp_part "$3" U "could not be read"
+	n=$(LC_ALL=C grep -c "^E$TAB" "$3")
+	d=$(LC_ALL=C grep -c "^[ABTSLDU]$TAB" "$3")
+	printf '\n%s names with the same type and size on both sides, %s differences.\n' "$n" "$d"
+	(($5)) || printf 'The contents were not compared.\n'
+}
+
+do_compare() { # D : what differs between two folders
+	local a b="" p tmp cut=0 n kb sums=0 rc i
+	explore_need D || return
+	explore_targets || return
+	x_path "${FT[0]}"
+	a=$XP
+	if ((${#FT[@]} == 2)); then
+		x_path "${FT[1]}"
+		b=$XP
+	elif ((${#FT[@]} > 2)); then
+		toast "D: mark two folders, or none and select one" "$YE"
+		return
+	fi
+	if [[ ! -d $a || (-n $b && ! -d $b) ]]; then
+		toast "D: select a folder (or mark two)" "$YE"
+		return
+	fi
+	t_open "Compare — ${a##*/}"
+	if ! bg_dir; then
+		term_close "no folder for temporary files" "$RE"
+		return
+	fi
+	if [[ -z $b ]]; then
+		for ((i = 0; i < ${#BOOK[@]}; i++)); do
+			home_short "${BOOK[$i]}"
+			printf '  %s%3d%s  %s\n' "$A" $((i + 1)) "$R" "$HSP"
+		done
+		home_short "$X_DIR"
+		printf '  %sThe other folder: a bookmark number, a full path, or a path relative to %s.%s\n\n' "$DI" "$HSP" "$R"
+		ask p "  compare with: "
+		if [[ $p =~ ^[0-9]+$ ]] && ((p >= 1 && p <= ${#BOOK[@]})); then p=${BOOK[$((p - 1))]}; fi
+		[[ $p == "~" || $p == "~/"* ]] && p="$HOME${p#\~}"
+		upath "$p"
+		p=$UP
+		[[ -n $p && $p != /* ]] && p="${X_DIR%/}/$p"
+		if [[ -z $p || ! -d $p ]]; then
+			term_close "not a folder: ${p:-nothing typed}" "$YE"
+			return
+		fi
+		b=$p
+	fi
+	if [[ $a -ef $b ]]; then
+		term_close "both are the same folder" "$YE"
+		return
+	fi
+	tmp="$BG_DIR/cmp"
+	for p in a b; do
+		act_status "reading ${!p}… (Ctrl-C stops)"
+		cmp_list "${!p}" "$tmp.$p"
+		rc=$?
+		if ((rc == 2)); then
+			term_close "stopped" "$YE"
+			return
+		fi
+		((rc)) && cut=1
+	done
+	LC_ALL=C awk -v fa="$tmp.a" "$CMP_AWK" "$tmp.a" "$tmp.b" >"$tmp"
+	LC_ALL=C awk -F '\t' '$1 == "E" && $2 == "f" && $3 > 0 { print $4 }' "$tmp" >"$tmp.same"
+	read -r n kb <<<"$(LC_ALL=C awk -F '\t' '$1 == "E" && $2 == "f" && $3 > 0 { n++; b += $3 } END { printf "%.0f %.0f\n", n, int((b + 1023) / 1024) }' "$tmp")"
+	if ((n)) && command -v cmp >/dev/null 2>&1; then
+		hum "$kb"
+		printf '  %s files have the same name and size on both sides.\n\n' "$n"
+		if confirm_extra "  Compare their contents too (up to $HU to read on each side)? [y/N] "; then
+			act_status "comparing $n files… (Ctrl-C stops)"
+			CMP_STOP=""
+			trap 'CMP_STOP=1' INT
+			if cmp_sums "$a" "$b" "$tmp.same" >>"$tmp"; then sums=1; else printf '  %sstopped: the contents are not compared completely%s\n' "$YE" "$R"; fi
+			trap ':' INT
+		fi
+	fi
+	page cmp_report "$a" "$b" "$tmp" "$cut" "$sums"
+	term_close
+}
+
+# --- Cleanup rules: the screen ------------------------------------------------------
+rules_reload() { # read rules.conf again; the job then asks the scheduler
+	load_rules
+	RU_SC=() RU_TR=() RU_AGE=() RU_RC=() RU_RN=() RU_RK=() RU_TXT=() RU_WHY=()
+	RULES_STATE=none
+}
+
+save_rules() { # new-content : RULES_FILE, unless somebody changed it since it was read
+	local now=""
+	gate "write $RULES_FILE" || return 1
+	[[ -r $RULES_FILE ]] && now=$(<"$RULES_FILE")
+	if [[ $now != "$RULES_OLD" ]]; then
+		printf '  %s%s changed meanwhile; nothing was written.%s\n' "$RE" "$RULES_FILE" "$R"
+		return 1
+	fi
+	(umask 077 && printf '%s\n' "$1" >"$RULES_FILE.tmp") 2>/dev/null && mv -f -- "$RULES_FILE.tmp" "$RULES_FILE" || {
+		printf '  %scannot write %s%s\n' "$RE" "$RULES_FILE" "$R"
+		return 1
+	}
+	act_log 0 "edit $RULES_FILE"
+}
+
+rule_check() { # form check
+	local j
+	upath "$dir"
+	dir=$UP
+	[[ $dir == "~/"* ]] && dir="$HOME/${dir#\~/}"
+	[[ $dir == / ]] || dir=${dir%/}
+	if ! rule_ok "$n" "$d" "$p" "$f" "$s" "$dir"; then
+		form_bad "$RBAD" "$RWHY"
+		return 1
+	fi
+	for ((j = 0; j < ${#RU_NAME[@]}; j++)); do
+		[[ ${RU_NAME[$j]} == "$n" && $j != "$ri" ]] || continue
+		form_bad n "there is a rule with this name"
+		return 1
+	done
+	# /tmp is a link on macOS, for one: the rule keeps the real folder.
+	[[ -d $dir ]] && real_dir "$dir" && dir=$RD
+	if ! rule_guard "$dir"; then
+		form_bad dir "$GUARD_WHY"
+		return 1
+	fi
+}
+
+do_rule_edit() { # index, or -1 for a new rule
+	local ri=$1 n="" d=30 p="*.log" f=1000 s=10G dir old="" new l out="" found=0
+	if ((ri >= 0)); then
+		n=${RU_NAME[$ri]} d=${RU_DAYS[$ri]} p=${RU_PAT[$ri]} f=${RU_MAXN[$ri]} s=${RU_MAXS[$ri]} dir=${RU_DIR[$ri]}
+		old=${RU_LINE[$ri]}
+		if [[ ${RU_SC[$ri]:-off} == on ]]; then
+			toast "switch its schedule off first (t), then edit it" "$YE"
+			return
+		fi
+	else
+		dir=${X_DIR:-$X_TARGET}
+	fi
+	t_open "Cleanup rule${n:+ — $n}"
+	form_new
+	form_add n name text "$n"
+	form_add dir folder text "$dir" "everything below it"
+	form_add p files text "$p" "*.log, core.*, * for all"
+	form_add d "older than days" text "$d"
+	form_add f "at most files" text "$f" "more than that: nothing is removed"
+	form_add s "at most size" text "$s"
+	form_run Save rule_check || {
+		term_close "nothing changed"
+		return
+	}
+	new="$n|$d|$p|$f|$s|$dir"
+	if [[ -z $RULES_OLD ]]; then
+		out="# Cleanup rules of the disk tool: name|days|pattern|files|size|folder"$'\n'
+	else
+		while IFS= read -r l; do
+			l=${l%$'\r'}
+			[[ -n $old && $l == "$old" ]] && l=$new found=1
+			out+="$l"$'\n'
+		done <<<"$RULES_OLD"
+	fi
+	((found)) || out+="$new"$'\n'
+	if save_rules "${out%$'\n'}"; then
+		RET_JOB=rules
+		term_close "✔ $n saved; Enter shows what it would remove" "$GR"
+	else
+		term_close "not saved" "$RE"
+	fi
+}
+
+do_rule_drop() { # index : d, the rule and its schedule
+	local i=$1 n=${RU_NAME[$1]} out="" l e
+	t_open "Delete rule — $n"
+	printf '  %s\n\n  The files are not touched, only the rule and its schedule go.\n\n' "${RU_LINE[$i]}"
+	if ! confirm_yes "  Delete the rule? [y/N] "; then
+		term_close "nothing changed"
+		return
+	fi
+	if [[ ${RU_SC[$i]:-} == on ]] && ! run_shown sc_remove "$RULE_TAG-$n"; then
+		term_close "its schedule could not be removed; the rule stays" "$RE"
+		return
+	fi
+	while IFS= read -r l; do [[ ${l%$'\r'} == "${RU_LINE[$i]}" ]] || out+="$l"$'\n'; done <<<"$RULES_OLD"
+	if save_rules "${out%$'\n'}"; then
+		if [[ -z $GATE && -z ${RU_BAD[$i]} ]]; then # a usable name, so a plain file name too
+			for e in ok last; do rm -f -- "${DSK_STATE:?}/${n:?}.$e"; done
+		fi
+		RET_JOB=rules
+		term_close "✔ rule $n deleted" "$GR"
+	else
+		term_close "not deleted" "$RE"
+	fi
+}
+
+rule_show() { # index file : print what the rule would remove ; 1 = it must not run (said)
+	local i=$1 j
+	printf '  folder : %s\n  files  : %s, not touched for %s days\n  limit  : %s files, %s\n\n' \
+		"${RU_DIR[$i]}" "${RU_PAT[$i]}" "${RU_DAYS[$i]}" "${RU_MAXN[$i]}" "${RU_MAXS[$i]}"
+	((ACT_ON)) && act_status "searching ${RU_DIR[$i]}… (Ctrl-C stops)"
+	if ! rule_plan "$i" "$2"; then
+		printf '  %s%s%s\n' "$RE" "$RWHY" "$R"
+		return 1
+	fi
+	if ((${#RL_P[@]} == 0)); then
+		printf '  %sNo file is that old: nothing to remove now.%s\n' "$DI" "$R"
+		return 0
+	fi
+	hum "$RL_KB"
+	printf '  %s%s files, %s:%s\n\n' "$B" "${#RL_P[@]}" "$HU" "$R"
+	for ((j = 0; j < ${#RL_P[@]}; j++)); do
+		vis_name "${RL_P[$j]#"${RU_DIR[$i]}"/}"
+		hum $(((RL_B[j] + 1023) / 1024))
+		printf '    %8s  %s  %s\n' "$HU" "${RL_D[$j]}" "$VN"
+	done | act_list
+	printf '\n'
+}
+
+do_rule_run() { # index : Enter / c on RULES, `disk clean RULE`; preview, ask, remove
+	local i=$1 n=${RU_NAME[$1]} f
+	t_open "Clean — $n"
+	if ! bg_dir; then
+		term_close "no folder for temporary files" "$RE"
+		return 1
+	fi
+	f="$BG_DIR/rule"
+	if ! rule_show "$i" "$f"; then
+		cli_done 2
+		term_close "$n: $RWHY" "$RE"
+		return 1
+	fi
+	if ((${#RL_P[@]} == 0)); then
+		cli_done 0
+		term_close "$n: nothing to remove" "$GR"
+		return 0
+	fi
+	hum "$RL_KB"
+	if ! confirm_yes "  Delete these ${#RL_P[@]} files ($HU) for good? [y/N] "; then
+		term_close "nothing removed"
+		return 1
+	fi
+	if ! gate "delete ${#RL_P[@]} files by the rule $n"; then
+		term_close "nothing removed" "$YE"
+		return 1
+	fi
+	((ACT_ON)) && act_status "removing ${#RL_P[@]} files…"
+	rule_run "$i"
+	cli_done "$RCODE"
+	memo_drop_down "${RU_DIR[$i]}"
+	memo_drop_up "${RU_DIR[$i]}"
+	RET_JOB=rules
+	if ((RCODE)); then term_close "$n: $RTXT" "$YE"; else term_close "✔ $n: $RTXT" "$GR"; fi
+}
+
+rule_sched_check() { # form check
+	if ! ce_parse "$when" || ((CE_REBOOT)); then
+		form_bad when "${CE_ERR:-a time, not the start of the system}"
+		return 1
+	fi
+	sc_backend
+	if [[ $SC_BE == schtasks ]] && ! sc_win_sched "$when"; then
+		form_bad when "$SC_WERR"
+		return 1
+	fi
+}
+
+rule_sched_live() { # form hook
+	FORM_NOTES=()
+	ce_words "$when" && form_note "Runs: $CE_WORDS"
+	return 0
+}
+
+do_rule_sched() { # index : t, let the scheduler run the rule, or stop that
+	local i=$1 n=${RU_NAME[$1]} when="30 3 * * *" f
+	if ! declare -F sc_cmd >/dev/null || [[ ${RU_SC[$i]:-na} == na ]]; then
+		toast "no scheduler here (no crontab, no schtasks)" "$YE"
+		return
+	fi
+	if [[ ${RU_SC[$i]} == on && ${RU_TR[$i]} == ok ]]; then
+		t_open "Schedule off — $n"
+		if run_shown sc_remove "$RULE_TAG-$n"; then
+			[[ -n $GATE ]] || rm -f -- "${DSK_STATE:?}/${n:?}.ok"
+			RET_JOB=rules
+			term_close "$n: only by hand from now on" "$GR"
+		else
+			term_close "the schedule could not be removed" "$RE"
+		fi
+		return
+	fi
+	if [[ $RULES_FILE != "$SCRIPT_DIR/rules.conf" || $DSK_STATE != "$SCRIPT_DIR/state" ]]; then
+		toast "DISK_RULES or DISK_STATE is set: a scheduled run would not see it" "$YE"
+		return
+	fi
+	t_open "Schedule — $n"
+	if ! bg_dir; then
+		term_close "no folder for temporary files" "$RE"
+		return
+	fi
+	f="$BG_DIR/rule"
+	if ! rule_show "$i" "$f"; then
+		term_close "$n: $RWHY" "$RE"
+		return
+	fi
+	if ! confirm_yes "  Let it remove such files by itself, without asking? [y/N] "; then
+		term_close "nothing changed"
+		return
+	fi
+	form_new
+	form_add when "when (cron)" text "$when" "minute hour day month weekday"
+	form_run Schedule rule_sched_check rule_sched_live || {
+		term_close "nothing changed"
+		return
+	}
+	if ! gate "schedule the rule $n ($when)"; then
+		term_close "nothing changed" "$YE"
+		return
+	fi
+	# Exactly the line that was shown: after any edit it is asked for again.
+	if ! rule_state_dir || ! (umask 077 && printf '%s\n' "${RU_LINE[$i]}" >"$DSK_STATE/$n.ok") 2>/dev/null; then
+		term_close "cannot write $DSK_STATE; not scheduled" "$RE"
+		return
+	fi
+	if [[ $SC_BE == crontab ]]; then
+		sc_cmd "$SCRIPT_DIR/run.sh" --run-rule "$n"
+		run_shown sc_cron_put "$RULE_TAG-$n" "$when" "$SC_CRON >/dev/null 2>&1"
+	elif sc_win_tr "$DSK_STATE/sched-$n.sh" "written by the disk tool for its Task Scheduler entry" "$SCRIPT_DIR/run.sh" --run-rule "$n"; then
+		run_shown sc_win_put "$RULE_TAG-$n" "$SC_WIN" "${SC_WARGS[@]}"
+	else
+		RC=1
+	fi
+	RET_JOB=rules
+	if ((RC)); then term_close "not scheduled" "$RE"; else term_close "✔ $n runs by itself; disk --check tells when it stops" "$GR"; fi
+}
+
+rule_log() { # name : what the rule removed, the newest last
+	local t n b p
+	printf 'Removed by the rule %s\n\n' "$1"
+	[[ -r $REMOVED_LOG ]] || return 0
+	while IFS='|' read -r t n b p; do
+		[[ $n == "$1" ]] || continue
+		vis_name "$p"
+		hum $(((b + 1023) / 1024))
+		printf '%s  %8s  %s\n' "$t" "$HU" "$VN"
+	done <"$REMOVED_LOG"
+}
+
+cli_verb() { # clean RULE (act_cli, lib/tui.sh)
+	load_excludes
+	load_rules
+	rule_index "$2" || {
+		cli_bad "no cleanup rule is called \"$2\""
+		return 1
+	}
+	scan_apply <<<"$(scan_job)"
+	do_rule_run "$RI"
+}
+
 # --- Actions ----------------------------------------------------------------------
 t_open() { # title : open an action screen (term_open stops the job: queue it to run again)
 	prog_close
@@ -3242,6 +4910,9 @@ t_open() { # title : open an action screen (term_open stops the job: queue it to
 	files) q_add files front ;;
 	large) LG_STATE=none ;;
 	dupes) DP_STATE=none ;;
+	held) HELD_STATE=none ;;
+	entries) EN_STATE=none ;;
+	rules) RULES_STATE=none ;;
 	esac
 	term_open "$1"
 }
@@ -3390,9 +5061,19 @@ dupe_info() { # group index
 	done
 }
 
+held_info() { # index : the file and every process that has it open
+	local rest=${HO_BY[$1]} h
+	printf '%s\n%s bytes, deleted. Open in (pid, program, user, service):\n\n' "${HO_PATH[$1]}" "${HO_BYTES[$1]}"
+	while [[ -n $rest ]]; do
+		h=${rest%%"$US"*}
+		if [[ $h == "$rest" ]]; then rest=""; else rest=${rest#*"$US"}; fi
+		printf '  %s\n' "$h"
+	done
+}
+
 do_view() { # v (and Enter on files, large files and duplicate groups)
 	sel_gi || return
-	case $SHEET in
+	case $VIEW in
 	0)
 		t_open "Volume — ${V_SHOW[$GI]}"
 		page vol_info "$GI"
@@ -3414,6 +5095,18 @@ do_view() { # v (and Enter on files, large files and duplicate groups)
 	4)
 		t_open "Duplicates — ${D_N[$GI]} copies"
 		page dupe_info "$GI"
+		;;
+	5)
+		t_open "Held open"
+		page held_info "$GI"
+		;;
+	7)
+		t_open "Entries — ${EN_PATH[$GI]}"
+		page ls -la -- "${EN_PATH[$GI]}"
+		;;
+	6)
+		t_open "Removed by ${RU_NAME[$GI]}"
+		page rule_log "${RU_NAME[$GI]}"
 		;;
 	esac
 	term_close
@@ -3447,7 +5140,7 @@ archive_list() { # file : what is inside an archive
 sel_folder() { # -> SFD, the folder that belongs to the selection
 	SFD=$X_DIR
 	sel_gi || return 0
-	case $SHEET in
+	case $VIEW in
 	0) SFD=${V_GO[$GI]} ;;
 	1) if ((GI >= 0)); then
 		x_path "$GI"
@@ -3527,11 +5220,15 @@ do_jump() { # J : list any folder (a bookmark by its number)
 	fi
 }
 
-do_delete() { # d on EXPLORE and LARGE (DUPES: keep one copy)
+do_delete() { # d on EXPLORE and LARGE (DUPES: keep one copy; RULES: the rule)
 	local p kb gi what=file big=0
 	sel_gi || return
+	if ((SHEET == 6)); then
+		do_rule_drop "$GI"
+		return
+	fi
 	gi=$GI
-	case $SHEET in
+	case $VIEW in
 	1)
 		((GI < 0)) && {
 			toast "d: select a file or folder (not ..)" "$YE"
@@ -3717,9 +5414,13 @@ clean_plan() { # cache index -> CP_MODE (cmd rm old none missing), CP_CMD, CPT, 
 	return 0
 }
 
-do_clean() { # c / Enter on CACHES
+do_clean() { # c / Enter on CACHES and RULES
+	if ((SHEET == 6)); then
+		sel_gi && do_rule_run "$GI"
+		return
+	fi
 	((SHEET == 2)) || {
-		not_here c "clean works on the CACHES sheet"
+		not_here c "clean works on CACHES and RULES"
 		return
 	}
 	action_busy && return
@@ -3835,7 +5536,7 @@ do_exclude() { # x : exclude a path from listings and searches, or include it ag
 	local p e i found=0
 	local -a keep=()
 	sel_gi || return
-	case $SHEET in
+	case $VIEW in
 	1)
 		((GI < 0)) && return
 		x_path "$GI"
@@ -3880,9 +5581,9 @@ do_exclude() { # x : exclude a path from listings and searches, or include it ag
 	fi
 }
 
-do_size() { # S : the minimum size on LARGE / DUPES
+do_size() { # S : the minimum size on LARGE / DUPES; HELD: as root
 	local v cur what
-	case $SHEET in
+	case $VIEW in
 	3)
 		cur=$LARGE_KB
 		what="Large files: list files over"
@@ -3890,6 +5591,10 @@ do_size() { # S : the minimum size on LARGE / DUPES
 	4)
 		cur=$DUPE_KB
 		what="Duplicates: compare files over"
+		;;
+	5)
+		do_held_root
+		return
 		;;
 	*)
 		not_here S "the size threshold is for LARGE and DUPES"
@@ -3916,12 +5621,22 @@ do_size() { # S : the minimum size on LARGE / DUPES
 	term_close "searching again: over $HU"
 }
 
+do_hidden() { # . : names that start with a dot, shown or not
+	((SHEET == 1)) || {
+		not_here . "hides dot files on EXPLORE"
+		return
+	}
+	HIDE_DOT=$((! HIDE_DOT))
+	build_list
+	if ((HIDE_DOT)); then toast "names with a dot in front are hidden; their size still counts"; else toast "every name is shown"; fi
+}
+
 do_more() { # + : the same search again, keeping twice as many rows
-	if ((SHEET == 3 && ${#G_PATH[@]} >= LG_CAP)); then
+	if ((VIEW == 3 && ${#G_PATH[@]} >= LG_CAP)); then
 		LG_CAP=$((LG_CAP * 2))
 	elif ((SHEET == 4 && ${#D_N[@]} >= DP_CAP)); then
 		DP_CAP=$((DP_CAP * 2))
-	elif ((SHEET == 3 || SHEET == 4)); then
+	elif ((VIEW == 3 || VIEW == 4)); then
 		toast "everything that was found is in the list"
 		return
 	else
@@ -3932,7 +5647,7 @@ do_more() { # + : the same search again, keeping twice as many rows
 }
 
 do_remeasure() { # R : measure the visible sheet again (memoised sizes dropped)
-	case $SHEET in
+	case $VIEW in
 	0) want_job scan ;;
 	2)
 		CACHES_STATE=none
@@ -3960,6 +5675,9 @@ do_remeasure() { # R : measure the visible sheet again (memoised sizes dropped)
 			want_job dupes
 		fi
 		;;
+	5) want_job held ;;
+	7) want_job entries ;;
+	6) want_job rules ;;
 	esac
 	build_list
 }
@@ -3975,6 +5693,7 @@ do_refresh() { # r : volumes again; caches on their sheet; the open folder from 
 		X_TARGET=$X_DIR
 		want_job explore
 	fi
+	case $VIEW in 5) want_job held ;; 6) want_job rules ;; esac
 	build_list
 }
 
@@ -3983,7 +5702,7 @@ activate() { # Enter / o / second click
 		do_refresh
 		return
 	fi
-	case $SHEET in
+	case $VIEW in
 	0)
 		X_WANT=""
 		set_sheet 1
@@ -3997,7 +5716,18 @@ activate() { # Enter / o / second click
 		x_path "$GI"
 		if [[ -d $XP ]]; then go_dir "$XP"; else do_view; fi
 		;;
-	2) do_clean ;;
+	2 | 6) do_clean ;;
+	5) do_open_other ;;
+	7)
+		X_WANT=""
+		if [[ -d ${EN_PATH[$GI]} ]]; then
+			local d=${EN_PATH[$GI]}
+			set_sheet 1
+			go_dir "$d"
+		else
+			toast "that folder is gone; R counts again" "$YE"
+		fi
+		;;
 	*) do_view ;;
 	esac
 }
@@ -4011,7 +5741,7 @@ handle_ev() {
 	esac
 	case "$EV" in
 	BACKSPACE)
-		case $SHEET in
+		case $VIEW in
 		1) go_up ;;
 		*) not_here Bksp "up one folder works on EXPLORE" ;;
 		esac
@@ -4020,9 +5750,15 @@ handle_ev() {
 	KEY:a) mark_all ;;
 	KEY:.) do_hidden ;;
 	KEY:B) do_bookmark ;;
-	KEY:i) do_new ;;
+	KEY:i) if ((SHEET == 6)); then do_rule_edit -1; else do_new; fi ;;
 	KEY:n) do_rename ;;
-	KEY:e) do_edit ;;
+	KEY:e) if ((SHEET != 6)); then do_edit; elif sel_gi; then do_rule_edit "$GI"; fi ;;
+	KEY:t) if ((SHEET != 6)); then not_here t "schedules a rule on RULES"; elif sel_gi; then do_rule_sched "$GI"; fi ;;
+	KEY:f) do_filter ;;
+	KEY:I) do_entries ;;
+	KEY:H) do_hash ;;
+	KEY:W) do_owner ;;
+	KEY:D) do_compare ;;
 	KEY:C) do_duplicate ;;
 	KEY:y) do_clip copy ;;
 	KEY:m) do_clip move ;;
@@ -4041,7 +5777,7 @@ handle_ev() {
 		if ((SHOW_EX)); then toast "showing excluded rows (dim)"; else toast "excluded rows hidden"; fi
 		;;
 	KEY:J) do_jump ;;
-	KEY:O) do_open_fm ;;
+	KEY:O) do_open_other ;;
 	KEY:S) do_size ;;
 	KEY:R) do_remeasure ;;
 	KEY:+) do_more ;;
@@ -4060,6 +5796,50 @@ handle_ev() {
 }
 
 # --- Non-interactive tables (work without lib/tui.sh) ---------------------------
+check_held() { # "deleted": space that is gone until a program is restarted
+	local i t=0
+	ck_want deleted || return 0
+	size_arg "${DISK_HELD_WARN:-1G}" || SA=1048576
+	held_apply <<<"$(held_job)"
+	if [[ -n $HELD_WHY ]]; then
+		ck_add na deleted "$HELD_WHY"
+		return 0
+	fi
+	for ((i = 0; i < ${#HO_KB[@]}; i++)); do t=$((t + HO_KB[i])); done
+	hum "$t"
+	if ((t >= SA)); then
+		held_first 0
+		ck_add warn deleted "$HU in ${#HO_KB[@]} deleted files that are still open, the largest in $HFN (pid $HFP)"
+	elif [[ ${EUID:-1} == 0 ]]; then
+		ck_add ok deleted "$HU in deleted files that are still open"
+	else
+		ck_add na deleted "only root sees the files of every program"
+	fi
+}
+
+check_rules() { # "rule:NAME" for each scheduled cleanup rule
+	local i n
+	load_rules
+	((${#RU_NAME[@]})) && [[ -n ${_UT_LIB_LOADED:-} && -n ${_SC_LIB_LOADED:-} ]] || return 0
+	rules_apply <<<"$(rules_job)"
+	for ((i = 0; i < ${#RU_NAME[@]}; i++)); do
+		n="rule:${RU_NAME[$i]}"
+		if [[ -n ${RU_BAD[$i]} ]]; then
+			ck_add warn "$n" "${RU_BAD[$i]}"
+		elif [[ ${RU_SC[$i]:-} != on ]]; then
+			ck_add ok "$n" "runs by hand"
+		elif [[ ${RU_TR[$i]} != ok ]]; then
+			ck_add warn "$n" "is scheduled but was not confirmed as it is now"
+		elif [[ -n ${RU_WHY[$i]} ]]; then
+			ck_add warn "$n" "${RU_WHY[$i]}"
+		elif [[ ${RU_RC[$i]} == [12] ]]; then
+			ck_add warn "$n" "${RU_TXT[$i]}"
+		else
+			ck_add ok "$n" "${RU_TXT[$i]:-has not run yet}"
+		fi
+	done
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 	local i n warn crit t
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
@@ -4089,6 +5869,8 @@ EOF
 		fi
 		ck_add "$CK_LV" "$n" "$t"
 	done
+	check_held
+	check_rules
 	ck_end
 }
 
@@ -4103,7 +5885,7 @@ print_json() { # --list --json : the plain tables as JSON, nothing cut
 $(scan_job)
 EOF
 	PROG_N=0
-	case ${DISK_TMO:-60} in 0 | [1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9]) CACHE_TMO=${DISK_TMO:-60} ;; *) CACHE_TMO=60 ;; esac
+	case ${DISK_TMO:-20} in 0 | [1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9]) CACHE_TMO=${DISK_TMO:-20} ;; *) CACHE_TMO=20 ;; esac
 	caches_apply <<EOF
 $(cache_job)
 EOF
@@ -4111,7 +5893,8 @@ EOF
 	js_table volumes
 	for ((i = 0; i < ${#V_MNT[@]}; i++)); do
 		js_row mount "${V_MNT[$i]}" type "${V_FS[$i]}" size_kb# "${V_KB[$i]}" used_kb# "${V_USED[$i]}" \
-			free_kb# "${V_FREE[$i]}" used_percent# "${V_PCT[$i]}" system? "$((V_PSEUDO[i] ? 1 : 0))"
+			free_kb# "${V_FREE[$i]}" used_percent# "${V_PCT[$i]}" system? "$((V_PSEUDO[i] ? 1 : 0))" \
+			inodes_percent# "${V_INO[$i]}" full_in_days# "${V_DAYS[$i]}"
 	done
 	js_table caches
 	for ((i = 0; i < ${#K_ID[@]}; i++)); do
@@ -4119,6 +5902,21 @@ EOF
 		tm=0
 		[[ -n ${K_TMO[$i]:-} ]] && tm=1
 		js_row id "${K_ID[$i]}" name "${K_LABEL[$i]}" size_kb# "${n#-1}" timed_out? "$tm" paths "${K_PATHS[$i]}"
+	done
+	held_apply <<<"$(held_job)"
+	js_table deleted
+	for ((i = 0; i < ${#HO_KB[@]}; i++)); do
+		held_first "$i"
+		js_row path "${HO_PATH[$i]}" size_kb# "${HO_KB[$i]}" pid# "$HFP" program "$HFN" service "${HFS#-}"
+	done
+	load_rules
+	rules_apply <<<"$(rules_job)"
+	js_table rules
+	for ((i = 0; i < ${#RU_NAME[@]}; i++)); do
+		tm=0
+		[[ ${RU_SC[$i]:-} == on ]] && tm=1
+		js_row name "${RU_NAME[$i]}" folder "${RU_DIR[$i]}" pattern "${RU_PAT[$i]}" days# "${RU_DAYS[$i]}" scheduled? "$tm" \
+			problem "${RU_BAD[$i]:-${RU_WHY[$i]:-}}" last_run_seconds_ago# "${RU_AGE[$i]:-}" last_exit# "${RU_RC[$i]:-}" last_result "${RU_TXT[$i]:-}"
 	done
 	js_close
 }
@@ -4132,13 +5930,13 @@ EOF
 	# Caches are measured separately in the TUI; --list wants all of them,
 	# each du bounded by DISK_TMO seconds (0 = no limit).
 	PROG_N=0
-	case ${DISK_TMO:-60} in 0 | [1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9]) CACHE_TMO=${DISK_TMO:-60} ;; *) CACHE_TMO=60 ;; esac
+	case ${DISK_TMO:-20} in 0 | [1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9]) CACHE_TMO=${DISK_TMO:-20} ;; *) CACHE_TMO=20 ;; esac
 	caches_apply <<EOF
 $(cache_job)
 EOF
 	printf '\n  %s %s\n' "DISK MANAGER" "$TOOLBOX_VERSION"
 	printf '\n  VOLUMES\n'
-	printf '  %-26s %-8s %8s %8s %8s %5s\n' MOUNT TYPE SIZE USED FREE USE%
+	printf '  %-26s %-8s %8s %8s %8s %5s  %s\n' MOUNT TYPE SIZE USED FREE USE% 'FULL IN'
 	for ((i = 0; i < ${#V_MNT[@]}; i++)); do
 		((V_PSEUDO[i])) && continue
 		nm=${V_SHOW[$i]}
@@ -4148,14 +5946,14 @@ EOF
 		hum "${V_USED[$i]}"
 		p=$HU
 		hum "${V_FREE[$i]}"
-		printf '  %-26s %-8s %8s %8s %8s %4s%%\n' "$nm" "${V_FS[$i]:--}" "$n" "$p" "$HU" "${V_PCT[$i]}"
+		printf '  %-26s %-8s %8s %8s %8s %4s%%  %s\n' "$nm" "${V_FS[$i]:--}" "$n" "$p" "$HU" "${V_PCT[$i]}" "${V_DAYS[$i]:+${V_DAYS[$i]} days}"
 	done
 	printf '\n  CACHES\n'
-	printf '  %-28s %8s %-8s %s\n' NAME SIZE KIND PATH
+	printf '  %-28s %12s %-8s %s\n' NAME SIZE KIND PATH
 	for ((i = 0; i < ${#K_ID[@]}; i++)); do
 		n=${K_KB[$i]:--1}
 		if [[ -n ${K_TMO[$i]:-} ]]; then
-			HU="timeout"
+			HU="not measured"
 			((n > 0)) && t=$((t + n))
 		elif ((n >= 0)); then
 			hum "$n"
@@ -4176,22 +5974,57 @@ EOF
 		esac
 		nm=${K_LABEL[$i]}
 		((${#nm} > 28)) && nm="${nm:0:27}~"
-		printf '  %-28s %8s %-8s %s%s\n' "$nm" "$HU" "$KS" "$HSP" "$more"
+		printf '  %-28s %12s %-8s %s%s\n' "$nm" "$HU" "$KS" "$HSP" "$more"
 	done
 	hum "$t"
-	printf '\n  up to %s in %s caches can be reclaimed (toolbox disk, sheet 3).\n\n' "$HU" "${#K_ID[@]}"
+	printf '\n  up to %s in %s caches can be reclaimed (toolbox disk, sheet 3).\n' "$HU" "${#K_ID[@]}"
+	for ((i = 0; i < ${#K_ID[@]}; i++)); do
+		[[ -n ${K_TMO[$i]:-} ]] || continue
+		printf '  "not measured": it took longer than %s s; DISK_TMO=0 waits as long as it takes.\n' "$CACHE_TMO"
+		break
+	done
+	held_apply <<<"$(held_job)"
+	if ((${#HO_KB[@]})); then
+		printf '\n  DELETED, BUT STILL OPEN\n'
+		printf '  %8s %8s %-16s %-28s %s\n' SIZE PID PROGRAM SERVICE 'FILE (BEFORE)'
+		for ((i = 0; i < ${#HO_KB[@]}; i++)); do
+			hum "${HO_KB[$i]}"
+			held_first "$i"
+			vis_name "${HO_PATH[$i]}"
+			printf '  %8s %8s %-16s %-28s %s\n' "$HU" "$HFP" "${HFN//[[:cntrl:]]/?}" "$HFS" "$VN"
+		done
+	fi
+	load_rules
+	if ((${#RU_NAME[@]})); then
+		[[ -n ${_UT_LIB_LOADED:-} ]] && rules_apply <<<"$(rules_job)"
+		printf '\n  CLEANUP RULES\n'
+		printf '  %-20s %-8s %6s %-16s %s\n' NAME STATE DAYS FILES FOLDER
+		for ((i = 0; i < ${#RU_NAME[@]}; i++)); do
+			rule_state "$i"
+			vis_name "${RU_NAME[$i]}"
+			nm=$VN
+			vis_name "${RU_PAT[$i]}"
+			p=$VN
+			vis_name "${RU_DIR[$i]}"
+			printf '  %-20s %-8s %6s %-16s %s\n' "$nm" "$RST" "${RU_DAYS[$i]//[[:cntrl:]]/?}" "$p" "$VN"
+			vis_name "${RU_BAD[$i]:-${RU_WHY[$i]:-${RU_TXT[$i]:-}}}"
+			[[ -z $VN ]] || printf '  %-20s %s\n' '' "$VN"
+		done
+	fi
+	printf '\n'
 	return 0
 }
 
-usage() { # header lines 5-20 without the leading "# " (no sed: two forks)
+usage() { # header lines 5-26 without the leading "# " (no sed: two forks)
 	local l n=0
 	while IFS= read -r l; do
 		n=$((n + 1))
 		((n < 5)) && continue
-		((n > 20)) && break
+		((n > 26)) && break
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"
+	[[ -z ${_TUI_LIB_LOADED:-} ]] || cli_help
 }
 
 # --- Main -------------------------------------------------------------------
@@ -4246,10 +6079,23 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		if [[ $1 == --json || ${2:-} == --json ]]; then print_json; else print_plain; fi
 		exit $?
 		;;
+	--run-rule)
+		if (($# != 2)); then
+			printf 'disk: usage: --run-rule NAME\n' >&2
+			exit 2
+		fi
+		load_excludes
+		run_rule "$2"
+		exit $?
+		;;
 	"") ;;
 	*)
-		printf 'disk: unknown argument "%s" (see --help)\n' "$1" >&2
-		exit 2
+		if [[ -z ${_TUI_LIB_LOADED:-} ]]; then
+			printf 'disk: unknown argument "%s" (see --help)\n' "$1" >&2
+			exit 2
+		fi
+		act_cli disk "$@"
+		exit $?
 		;;
 	esac
 	if [[ ! -t 0 || ! -t 1 ]]; then

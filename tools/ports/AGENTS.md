@@ -6,12 +6,14 @@ file's working agreement, invariants, verification and pitfalls apply here.
 ## 5g. The `ports` tool
 
 Entry: `tools/ports/run.sh` (`./cli.sh ports`, or directly). Drawing number
-`PRT-007`. Flags: `--list`/`-l` (plain tables of listeners, connections and
-watched ports; probes the watched remote `host:port`s; exit 1 when no socket
-table can be read), `--help`/`-h` (header lines 5–20). No TTY → `--list`.
+`PRT-007`. Flags: `--list`/`-l` (plain tables of listeners, connections,
+watched ports and the baseline; probes the watched remote `host:port`s; exit 1 when no socket
+table can be read), `--check [NAME] [--notify CHANNEL]`, `--help`/`-h` (the header up to its closing line). No TTY → `--list`.
 Env: `PORTS_BACKEND` (`ss`, `netstat`, `lsof`, `win`) forces a collector,
 `PORTS_REFRESH` (`0`, `2`, `5`, `10`; default 5) the auto-refresh interval,
-`PORTS_WATCH` the watch file (tests).
+`PORTS_WATCH`, `PORTS_BASELINE`, `PORTS_STATE` the three data files (tests).
+Actions without the TUI: `baseline`, `capture PORT[/PROTO] FILE SECONDS`,
+`schedule MINUTES [CHANNEL]`, `unschedule`.
 
 **Shared parser: `lib/ports.sh`.** The socket table is data, not UI, and the
 `firewall` (EXPOSURE) and `proc` (ports of a process) tools will need it, so
@@ -36,7 +38,7 @@ tool cannot redefine a `pt_*` function either. **Decision (invariants 3 vs
 "needs lib/ports.sh from the toolbox" and exits 1 instead of carrying a
 second parser. `--help` still works alone.
 
-**Sheets** (`1`–`3`): listening, connections, check. `scan_job [full|quick]`
+**Sheets** (`1`–`4`): listening, connections, check, baseline. `scan_job [full|quick]`
 (background) prints `B|backend|admin|mode|sudo|note`, the `L|`/`N|` lines,
 `O|pid|user|etime|unit|cmd` from **one** `ps -eo pid=,user=,etime=,args=`
 (busybox: `ps -o …` with a header) plus the systemd unit read from
@@ -81,6 +83,38 @@ local connect on lsof without root, where the table is incomplete) and
 offers to watch the first. `S` runs `sudo -v` in the open terminal, then
 scans with `sudo -n` (S again goes back; an expired sudo falls back with a
 note). `p` hides loopback-only rows, `A` cycles off/2/5/10 s.
+
+**Baseline** (`B`, sheet 4). `baseline.conf` (git-ignored): one line per
+listener with proto, port, scope and program. `base_eval` compares after every
+scan: `new`, `wider` (a broader scope than saved), `owner` (another program),
+`gone`, `same`. Warn; crit when `pt_risk` is 2 and the port is reachable from
+outside. TCP ports of the dynamic range are matched by program, UDP ones are left
+out: their numbers are random. Owners that the scan cannot see are not compared,
+and `BASE_LOST` says so when the baseline was saved with more rights (`lsof`).
+`Enter` accepts one row, `B` all. Nothing is compared, here or in `--check`,
+until a baseline was saved. `--check` names them `tcp/8080`.
+
+**Told once** (`N`, `--check --notify`; the design of `net`). `state.conf`
+(git-ignored, 0600, `ut_lock`): `H|` the last runs of a watched port, `N|` what a
+channel was told, `S|` the schedule. A change is told once, a message that failed
+or was held back by `quiet=` is due again at the next run, and the return to
+normal is told too. The job is the tag `cli-toolbox-ports-check`
+(`lib/sched.sh`, the user's own crontab or Task Scheduler). It is refused while
+a `PORTS_` variable is set, which a scheduled run would not see.
+
+**Remote addresses** (`w`, `x`). `w` groups the connections by remote address
+(`RM_*`, built in `scan_apply`). `x` opens `firewall deny any/any ADDR` through
+`sheet_host`: no rule is written here. `deny_ok` refuses the address of the SSH
+session (`nt_ssh_session`), any address while that one is unknown, loopback and
+this machine's own. `firewall` allows or denies new connections; open ones may
+go on.
+
+**Traffic** (`M`). Two readings one second apart: `ss -Htinp`
+(`bytes_sent` / `bytes_received`), `nettop` per process on macOS. TCP only; a
+port's number is the sum of its connections, so a connection that began and ended
+between the readings is missed. Windows and `netstat` have no counters: it says so.
+
+**Capture** (`C`): `nt_cap_plan` / `nt_cap_run` of `lib/net.sh`, as in `net`.
 
 **Jump** (`O`, `jump_to`, AGENTS.md §8 `host_tool`): docker for a port published by a container, else firewall; listeners only.
 
@@ -139,3 +173,13 @@ detail row is the sheet layer's `det_long` (`lib/tui.sh`).
 
 **List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
 from data the scan already holds. Pid, address, clients and service.
+
+Verified (2027-01-02) for baseline, schedule, traffic, deny and capture: unit
+tests of the parsers and of `base_eval` on bash 5 and bash 3.2; live in `debian:12`
+(baseline, new / wider / gone, each action once done, refused, with `--dry-run`
+and `--read-only`; messages against a local webhook: once per change, tried again
+after a 500, back to normal; a run by the real cron daemon; the deny as a ufw rule
+through the firewall tool; a 0600 capture); the `ss`, `netstat` and `lsof`
+collectors there; Windows 11: `baseline`, `--check`, `--list --json`. Frames:
+16,492, 0 failures. Not verified: macOS (`nettop` is parsed from its documented
+output only), a Task Scheduler run.

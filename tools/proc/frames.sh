@@ -20,11 +20,21 @@ fr_proc_reset() {
 	[[ -n $VARS ]] && unset $VARS
 	[[ -n $XVARS ]] && unset $XVARS
 	[[ -n $HVARS ]] && unset $HVARS
-	VARS="" XVARS="" HVARS=""
+	[[ -n $XTVARS ]] && unset $XTVARS
+	[[ -n $OVARS ]] && unset $OVARS
+	VARS="" XVARS="" HVARS="" XTVARS="" OVARS=""
+	G_PATH=() G_MEM=() G_MAX=() G_PEAK=() G_OOM=() G_CPU=() G_QUO=() G_PIDS=()
+	G_LOADED=0 G_ROOT="" G_VER=""
+	O_T=() O_PID=() O_NM=() O_KB=() O_CG=() O_SC=() O_LIM=() O_SRC="" O_ROOT=0
+	CO_T=() CO_SZ=() CO_MODE=() CO_UID=() CO_PID=() CO_NM=() CO_F=() CO_WHERE="" CO_NOTE=""
+	RU_KIND=() RU_NAME=() RU_LIM=() RU_MIN=() RU_V=() RU_ST=() RU_SINCE=() RU_LAST=()
+	RU_HEAD="" RU_BAD=0 RU_SCHED="" RU_EVERY="" RU_CH=""
+	PSI_cpu="" PSI_memory="" PSI_io="" SY_NOW=0
 	X_PID=() X_PPID=() X_USER=() X_CPU=() X_MEM=() X_RSS=() X_ET=() X_ST=()
 	X_NICE=() X_THR=() X_K=() X_ACC=() X_COMM=() X_ARGS=()
 	A_NAME=() A_N=() A_CPU=() A_RSS=() A_MEM=() A_PIDS=() A_K=()
 	ORD_c="" ORD_m="" ORD_p="" ORD_n="" ORD_t=""
+	ORD_i="" ORD_w="" ORD_f=""
 	ORD_ac="" ORD_am="" ORD_an="" ORD_ak=""
 	T_ORD=() T_PFX=() T_NF=()
 	SY_NCPU=0 SY_LOAD="" SY_MT=0 SY_MA=0 SY_ST=0 SY_SF=0 SY_UP=0 SY_CPU=0
@@ -115,16 +125,46 @@ fr_proc_linux() {
 	H_SMEM="60 61 62 62 63" _HN_SMEM=5
 	HVARS=" _H_812 _HN_812 _H_1204 _HN_1204 _H_5200 _HN_5200 _H_a_node _HN_a_node _H_a_postgres _HN_a_postgres H_SCPU _HN_SCPU H_SMEM _HN_SMEM"
 
+	# Files, i/o and swap; kills, dumps, groups and rules go through scan_apply's
+	# own variables, as it leaves them.
+	_XT_812="204800|912|1024|18432|2048|99999999999|88888888|0-3" _XF_812=89
+	_XT_1204="0|84|65536|120|900|5000000|70000000|0-7"
+	_XT_8300="1200|40||0|0|0|0|0-7"
+	XTVARS=" _XT_812 _XF_812 _XT_1204 _XT_8300"
+	ORD_i="2 4 12" ORD_w="2 12 4" ORD_f="2 4 12"
+	SY_NOW=1798800000
+	PSI_cpu="125|88|40||" PSI_memory="312|155|90|121|60" PSI_io="720|810|650|500|480"
+	H_PCPU="2 4 9 12" H_PMEM="0 0 12 31" H_PIO="10 40 66 72"
+	local c=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+	G_LOADED=1 G_VER=2 G_ROOT=/sys/fs/cgroup
+	G_PATH=(/ /system.slice "/system.slice/docker-9b2e44c1d2e3${c:12}.scope" /user.slice/user-1000.slice/user@1000.service/app.slice/app-a-very-long-unit-name-indeed.scope)
+	G_MEM=(8388608 4194304 1992294 65536) G_MAX=("" "" 2097152 "") G_PEAK=("" 5242880 2097152 "")
+	G_OOM=(0 0 3 0) G_CPU=(1342 804 1530 "") G_QUO=("" "" 2000 "") G_PIDS=(210 120 38 4)
+	O_SRC=journal
+	O_T=(1798796000 1798100000) O_PID=(4711 312) O_NM=(node "a very long process name") O_KB=(1843200 524288)
+	O_CG=("/system.slice/docker-9b2e44c1d2e3${c:12}.scope" /user.slice/user-1000.slice) O_SC=(group machine)
+	O_LIM=(/system.slice "")
+	_ON_node=2 OVARS=" _ON_node"
+	CO_WHERE=systemd-coredump CO_NOTE="kept in /var/lib/systemd/coredump, old ones are removed by systemd"
+	CO_T=(1798790000 1796000000) CO_SZ=(52428800 900) CO_MODE=(640 644) CO_UID=(0 1000) CO_PID=(812 "") CO_NM=(node core)
+	CO_F=("/var/lib/systemd/coredump/core.node.1000.0123456789abcdef.812.1798790000000000.zst" "/srv/dumps/core")
+	RU_KIND=(run cpu mem run) RU_NAME=(nginx node "~/srv/api/worker.js --with a long tail" backup-agent) RU_LIM=(1 80 2048 2) RU_MIN=(0 10 5 0)
+	RU_V=(0 1074 262144 "") RU_ST=(bad wait ok "") RU_SINCE=(1798700000 1798799700 "" "") RU_LAST=(1798800000 1798800000 "" "")
+	RU_SCHED=on RU_EVERY=5 RU_CH=phone
+
 	pr_tree
 	return 0
 }
 
 frames_states() {
 	printf '%s\n' top tree apps system search noresults help settings \
-		pending empty toast busy compact smallfull tiny missing
+		pending empty toast busy compact smallfull tiny missing \
+		groups grpnone crashes dump rules
 	((FR_QUICK)) && return 0
 	printf '%s\n' hog kid zombie paused kernel dock mine follow sortmem \
-		appnode appdock sysmem sysload sysproc fold end
+		appnode appdock sysmem sysload sysproc fold end \
+		grplimit grpother grpempty klog dumpopen dumpwhere nodumps psimem psiio \
+		rulewait ruletext rulesched norules sortio
 }
 
 frames_deep() {
@@ -173,7 +213,15 @@ frames_apply() { # STATE
 	top | hog | kid | zombie | paused | kernel | dock | mine | follow | sortmem) SHEET=0 ;;
 	tree | fold) SHEET=1 ;;
 	apps | appnode | appdock) SHEET=2 ;;
-	system | sysmem | sysload | sysproc) SHEET=3 ;;
+	system | sysmem | sysload | sysproc | psimem | psiio) SHEET=3 ;;
+	groups | grplimit | grpother) SHEET=4 ;;
+	grpnone) SHEET=4 G_LOADED=0 G_PATH=() ;;
+	grpempty) SHEET=4 G_PATH=() BK=win ;;
+	crashes | dump | dumpopen | dumpwhere) SHEET=5 ;;
+	klog | nodumps) SHEET=5 O_SRC=denied O_T=() CO_T=() CO_F=() ;;
+	rules | rulewait | ruletext | rulesched) SHEET=6 ;;
+	norules) SHEET=6 RU_KIND=() RU_SCHED="" RU_BAD=2 ;;
+	sortio) SORT_T=i ;;
 	search)
 		SHEET=0
 		SEARCHING=1
@@ -256,6 +304,18 @@ frames_apply() { # STATE
 	sysmem) fr_proc_pick 1 ;;
 	sysload) fr_proc_pick 3 ;;
 	sysproc) fr_proc_pick 5 ;;
+	grplimit) fr_proc_pick 2 ;;
+	grpother) fr_proc_pick 3 ;;
+	klog) fr_proc_pick "$ROW_X" ;;
+	crashes) fr_proc_pick 0 ;;
+	dump) fr_proc_pick "$CO_AT" ;;
+	dumpopen) fr_proc_pick $((CO_AT + 1)) ;;
+	dumpwhere | nodumps) fr_proc_pick "$ROW_W" ;;
+	psimem) fr_proc_pick 9 ;;
+	psiio) fr_proc_pick 10 ;;
+	rulewait) fr_proc_pick 1 ;;
+	ruletext) fr_proc_pick 2 ;;
+	rulesched | norules) fr_proc_pick "$ROW_X" ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))

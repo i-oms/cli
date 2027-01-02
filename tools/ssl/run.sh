@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # ============================================================================
 #  SSL MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
-#  Let's Encrypt certificates through certbot and acme.sh, wildcards included.
-#  Sheets 01 certs (every Let's Encrypt certificate)  02 dns (provider API keys)
-#         03 setup (certbot, acme.sh, renewal jobs)  04 inventory (every other one)
+#  Let's Encrypt (acme.sh: ZeroSSL too), certificates of other CAs, and your own CA.
+#  Sheets 01 certs (certbot, acme.sh)  02 dns (provider API keys)  03 setup (renewal)
+#         04 inventory (every other certificate and request)  05 ca (your own CA)
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
 #         Enter  details · set the key · run the setup step · inspect
 #         i new certificate (wildcard: DNS API key or manual TXT records)
 #         R renew  E change domains  I install + reload hook  A auto-renew
 #         T dry run / test the API key  X revoke  d delete / forget the key
+#         C request (CSR) for a commercial CA  I install what it sent (inventory)
+#         F other format: PFX, PEM, DER  ca sheet: i new, X revoke, R write the CRL
 #         v inspect the row  V inspect a file or host:port  L renewal history
-#         r refresh  / find  ? help  s settings  1-4 sheets
-#         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
-#  Mouse  click row = select · click again = Enter · wheel = scroll
+#         r refresh  / find  ? help  s settings  1-5 sheets  q quit (toolbox: q / b back)
 #  Flags  -l / --list [--json]  plain tables, or JSON; --check; -h / --help
 #  Needs  certbot (via sudo) or acme.sh (as you); openssl to read certificates; curl
 #  Store  API keys: ~/.acme.sh/account.conf, /etc/letsencrypt/<provider>.ini
-#  CA     always Let's Encrypt (acme.sh gets --server letsencrypt); staging on request
+#         your own CA: certs/ca beside this script (SSL_CA_DIR)
 #  Env    CERTBOT_DIR (default /etc/letsencrypt)  ACME_HOME (default ~/.acme.sh)
 #         SSL_ROOTS (your folders, default roots.conf)  SSL_ETC (default /etc)
 #         Deletes, revokes and every certbot / acme.sh change ask first.
@@ -47,6 +47,8 @@ ACME_HOME=${ACME_HOME:-${LE_WORKING_DIR:-${HOME:-}/.acme.sh}}
 ACME_HOME=${ACME_HOME%/}
 ACCT="" # lib/dnskeys.sh
 CB_LOG_DIR=${CERTBOT_LOGS:-/var/log/letsencrypt}
+CA_HOME=${SSL_CA_DIR:-$SCRIPT_DIR/certs/ca} # the own CA; git-ignored with the rest of certs/
+CA_HOME=${CA_HOME%/}
 ROOTS_FILE=${SSL_ROOTS:-$SCRIPT_DIR/roots.conf} # folders the user added to the inventory
 # Where the configuration of the web servers and the usual certificate folders are.
 ETCS=(/etc /usr/local/etc /opt/homebrew/etc)
@@ -68,6 +70,9 @@ UT_LIB="${SCRIPT_DIR}/../../lib/util.sh"
 NT_LIB="${SCRIPT_DIR}/../../lib/net.sh" # nt_ip4 / nt_ip6, for inspect
 # shellcheck source=../../lib/net.sh
 [[ -r $NT_LIB ]] && . "$NT_LIB"
+WF_LIB="${SCRIPT_DIR}/../../lib/files.sh" # backup and replace, for an installed certificate
+# shellcheck source=../../lib/files.sh
+[[ -r $WF_LIB ]] && . "$WF_LIB"
 CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 # shellcheck source=../../lib/check.sh
 [[ -r $CK_LIB ]] && . "$CK_LIB"
@@ -112,9 +117,9 @@ ossl() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' openssl "$@"; }
 # calls pick_sudo. Nothing on the --list path elevates.
 
 # --- State ------------------------------------------------------------------
-SHEETS=4 # 0 certs  1 dns  2 setup  3 inventory
+SHEETS=5 # 0 certs  1 dns  2 setup  3 inventory  4 ca
 SHEET=0
-SEL_MEM=(0 0 0 0)
+SEL_MEM=(0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -127,9 +132,9 @@ TOASTC=""
 TOAST_ACK=""
 TUI_NAME="SSL Manager"
 SUBTITLE="Let's Encrypt: certbot, acme.sh, DNS API keys"
-SHEET_FULL=(CERTS DNS SETUP INVENTORY)
-SHEET_ABBR=(CERT DNS SET INV)
-SHEET_COUNTED=(1 1 0 1)
+SHEET_FULL=(CERTS DNS SETUP INVENTORY CA)
+SHEET_ABBR=(CERT DNS SET INV CA)
+SHEET_COUNTED=(1 1 0 1 1)
 MARKS=" "
 NMARK=0
 COUNT=0
@@ -152,7 +157,7 @@ BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
 NEXP=0
-CNT=(0 0 0 0)
+CNT=(0 0 0 0 0)
 SCHED="" SCHED_UNIT="" # certbot's renewal scheduler
 AC_CRON=off            # acme.sh's cron job: on | off | na
 LEGACY=off             # the old self-signed daily job: on | off
@@ -166,6 +171,9 @@ LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
 LE_DOMS=() LE_ST=() LE_AUTO=() LE_CA=() LE_NEXT=() LE_HOOK=() LE_KEYF=() LE_REC=()
 LE_USE=() LE_HT=() LE_HS=() LE_HR=() # configurations that name it; its newest event in the log: time, ok|fail, reason
 IV_PATH=() IV_ST=() IV_FMT=() IV_KEY=() IV_KEYF=() IV_USE=() IV_REC=() INV_W=()
+# The own CA: a CA, then what it issued. CR_CRL.. (until, days), CR_LIM: of a CA only.
+CR_T=() CR_CA=() CR_SER=() CR_NAME=() CR_FILE=() CR_ST=() CR_RV=() CR_WHY=()
+CR_KEY=() CR_KEYF=() CR_CRL=() CR_CRLD=() CR_LIM=() CR_REC=()
 PV_SAVED=()  # per provider: 2 all required variables saved for acme.sh, 1 some, 0 none
 PV_HASINI=() # per provider: 1 when the certbot credentials file exists
 SU_ID=()     # setup rows: certbot cbsched acme accron legacy
@@ -355,6 +363,7 @@ b64_dec() { # acme.sh's __ACME_BASE64__START_…_END_ -> B64 (plain when not enc
 #   P|index|saved|ini              provider credentials (no values)
 #   S|sched|unit  Y|on/off/na  J|on/off
 #   G| I| W|                       inv_scan (not with SCAN_LITE=1)
+#   C|ca/server/client|ca id|serial|name|file|ok/revoked|date|reason|key state|key file|crl until|crl days|limits|<record>
 #   H|name|time|ok/fail|reason     newest renewal in an engine's log, after K|certbot or K|acme
 SCAN_LITE=0
 scan_job() {
@@ -569,6 +578,7 @@ EOF
 		hist_read acme 1
 	fi
 	inv_scan "$TODAY" "$have"
+	ca_scan "$TODAY" "$have"
 	prog_step
 	return 0
 }
@@ -1036,7 +1046,7 @@ inv_scan() { # today openssl(0/1)
 			files+=("$l") uses+=("") keys+=("")
 		done <<EOF
 $(LC_ALL=C ut_tmo "$INV_SECS" find "${look[@]}" -maxdepth 6 \( -name .git -o -name node_modules \) -prune -o \
-			\( -type f -o -type l \) -size -2048 \( -name '*.pem' -o -name '*.crt' -o -name '*.cer' -o -name '*.cert' -o -name '*.der' -o -name '*.p12' -o -name '*.pfx' \) -print 2>&1 |
+			\( -type f -o -type l \) -size -2048 \( -name '*.pem' -o -name '*.crt' -o -name '*.cer' -o -name '*.cert' -o -name '*.der' -o -name '*.p12' -o -name '*.pfx' -o -name '*.csr' \) -print 2>&1 |
 			LC_ALL=C awk '/^\// { print; next } /^timed out/ { print "!"; next } /[Pp]ermission denied/ { sub(/^[^:]*: */, ""); sub(/: *[Pp]ermission denied.*/, ""); gsub(/\047/, ""); gsub(/\|/, "!"); print "!" $0 " (no permission)" }' | LC_ALL=C sort)
 EOF
 	fi
@@ -1048,6 +1058,19 @@ EOF
 			break
 		fi
 		f=${files[i]} use=${uses[i]} CF="" KST="" FMT="" PUB="" KF=${keys[i]} KG=0 st=noread
+		if [[ $f == *.csr && -z $use ]]; then
+			# A request waits until the certificate stands beside it.
+			[[ -e ${f%.*}.crt || -e ${f%.*}.pem || -e ${f%.*}.cer || ! -r $f ]] && continue
+			(($2)) || continue
+			OUT=$(ossl req -noout -nameopt RFC2253 -pubkey -text <"$f" 2>/dev/null)
+			parse_x509 "" <<<"$OUT" || continue
+			pub_of "$OUT"
+			KST=none
+			key_near "$f" && key_cmp "$KF" "$PUB"
+			((KG)) && [[ $KST != match ]] && KST=none KF=""
+			printf 'I|%s|request|csr|%s|%s||%s\n' "$f" "$KST" "${KF//|/!}" "$CF"
+			continue
+		fi
 		if [[ ! -e $f ]]; then
 			# A folder we may not enter hides the file: that is not "missing".
 			d=${f%/*}
@@ -1149,6 +1172,8 @@ scan_apply() { # stdin: scan_job output
 	local -a f=()
 	LE_ENG=() LE_NAME=() LE_DIRN=() LE_ECC=() LE_METH=() LE_INST=() LE_CERT=()
 	LE_DOMS=() LE_ST=() LE_AUTO=() LE_CA=() LE_NEXT=() LE_HOOK=() LE_KEYF=() LE_REC=()
+	CR_T=() CR_CA=() CR_SER=() CR_NAME=() CR_FILE=() CR_ST=() CR_RV=() CR_WHY=()
+	CR_KEY=() CR_KEYF=() CR_CRL=() CR_CRLD=() CR_LIM=() CR_REC=()
 	PV_SAVED=() PV_HASINI=() ACCT_NAMES=" "
 	LE_USE=() LE_HT=() LE_HS=() LE_HR=()
 	IV_PATH=() IV_ST=() IV_FMT=() IV_KEY=() IV_KEYF=() IV_USE=() IV_REC=() INV_W=()
@@ -1204,6 +1229,17 @@ scan_apply() { # stdin: scan_job output
 			IV_PATH+=("${f[0]}") IV_ST+=("${f[1]}") IV_FMT+=("${f[2]}") IV_KEY+=("${f[3]}")
 			IV_KEYF+=("${f[4]}") IV_USE+=("${f[5]}") IV_REC+=("$line")
 			;;
+		C)
+			f=()
+			for ((i = 0; i < 13; i++)); do
+				f[i]=${line%%|*}
+				line=${line#*|}
+			done
+			# What is issued has no key state: its key file is there, or the field is empty.
+			CR_T+=("${f[0]}") CR_CA+=("${f[1]}") CR_SER+=("${f[2]}") CR_NAME+=("${f[3]}") CR_FILE+=("${f[4]}")
+			CR_ST+=("${f[5]}") CR_RV+=("${f[6]}") CR_WHY+=("${f[7]}") CR_KEY+=("${f[8]}") CR_KEYF+=("${f[9]}")
+			CR_CRL+=("${f[10]}") CR_CRLD+=("${f[11]}") CR_LIM+=("${f[12]}") CR_REC+=("$line")
+			;;
 		W) INV_W+=("$line") ;;
 		P)
 			IFS='|' read -r i f[0] f[1] <<EOF
@@ -1246,7 +1282,7 @@ recount() { # -> CNT per sheet, NEXP (certificates with ≤ 30 days left)
 		rec_split "${LE_REC[$i]}"
 		[[ -n $CUR_DAYS ]] && ((CUR_DAYS <= 30)) && NEXP=$((NEXP + 1))
 	done
-	CNT=("${#LE_NAME[@]}" "${#PV_ID[@]}" 0 "${#IV_PATH[@]}")
+	CNT=("${#LE_NAME[@]}" "${#PV_ID[@]}" 0 "${#IV_PATH[@]}" "${#CR_T[@]}")
 }
 
 days_txt() { # days -> DT (10-cell status), DCODE (g y r d), DLONG
@@ -1368,6 +1404,7 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 	1) COLH=(PROVIDER STATE FOR "ACME.SH:12" "CERTBOT:28") ;;
 	2) COLH=(ITEM STATE INFO) ;;
 	3) COLH=(CERTIFICATE "DAYS LEFT" KEY FILE:44 "USED BY:36" UNTIL:12 ISSUER:24) ;;
+	4) COLH=(NAME "DAYS LEFT" KIND UNTIL:12 CA:20 NAMES:36 KEY:10 SERIAL:34) ;;
 	esac
 }
 
@@ -1376,6 +1413,7 @@ sort_key() { # DAYS LEFT: "expired" comes before 0 days (list_sort)
 	case $SHEET in
 	0) [[ ${LE_ST[$2]} == ok ]] && rec_split "${LE_REC[$2]}" || return 0 ;;
 	3) [[ ${IV_ST[$2]} == ok ]] && rec_split "${IV_REC[$2]}" || return 0 ;;
+	4) rec_split "${CR_REC[$2]}" ;;
 	*) return 0 ;;
 	esac
 	SKEY=$CUR_DAYS
@@ -1398,6 +1436,10 @@ row_cols() { # item index -> ROWC
 		k=$CUR_ISS
 		((CUR_SELF)) && k="self-signed"
 		ROWC=("${IV_PATH[i]}" "${IV_USE[i]//$'\t'/, }" "$CUR_UNTIL" "$k")
+		;;
+	4)
+		rec_split "${CR_REC[i]}"
+		ROWC=("$CUR_UNTIL" "${CR_CA[i]}" "${CUR_SANS//,/, }" "$CUR_ALG${CUR_BITS:+ $CUR_BITS}" "${CR_SER[i]}")
 		;;
 	esac
 }
@@ -1422,6 +1464,7 @@ iv_words() { # index -> IVN (name) IVS (status) IVC (code) IVK (key, in the list
 		;;
 	noread) IVS="no access" IVC=d ;;
 	locked) IVS=password IVC=d ;;
+	request) IVS=request IVC=d ;;
 	missing) IVS=missing IVC=r ;;
 	*) IVS=unreadable IVC=r ;;
 	esac
@@ -1485,6 +1528,14 @@ build_list() {
 			add_row "$i" "$IVN" "$IVS" "$IVC" "$IVK" "$IVN ${IV_PATH[i]} $CUR_SANS $CUR_ISS ${IV_USE[i]} $IVS $IVK"
 		done
 		;;
+	4)
+		for ((i = 0; i < ${#CR_T[@]}; i++)); do
+			cr_words "$i"
+			st=${CR_NAME[i]}
+			[[ ${CR_T[i]} == ca ]] || st="  $st"
+			add_row "$i" "$st" "$CRS" "$CRC" "${CR_T[i]}" "${CR_NAME[i]} ${CR_CA[i]} ${CR_T[i]} $CUR_SANS ${CR_SER[i]} $CRS"
+		done
+		;;
 	esac
 	((nocase)) && shopt -u nocasematch
 	COUNT=${#F_IDX[@]}
@@ -1504,13 +1555,14 @@ prim_label() { # -> PRIM, what Enter does for the selection
 	if ! sel_gi; then
 		case $SHEET in
 		0) PRIM="new cert" ;;
+		4) PRIM="new CA" ;;
 		*) PRIM=refresh ;;
 		esac
 		return
 	fi
 	case $SHEET in
 	0) PRIM=details ;;
-	3) PRIM=inspect ;;
+	3 | 4) PRIM=inspect ;;
 	1) PRIM="set key" ;;
 	2)
 		case ${SU_ID[$GI]} in
@@ -1683,6 +1735,7 @@ det_inv() {
 	ok) det_state "$DCODE" "$DLONG" ;;
 	noread) det_state d "not readable by you" ;;
 	locked) det_state d "a PFX file with a password" ;;
+	request) det_state d "a request (CSR): waits for the certificate" ;;
 	missing) det_state r "named by a configuration, but there is no such file" ;;
 	*) det_state r "no certificate in it" ;;
 	esac
@@ -1703,6 +1756,17 @@ det_inv() {
 	*) det_state d "none found beside it" ;;
 	esac
 	[[ -n ${IV_KEYF[i]} ]] && det_long "" "${IV_KEYF[i]}" 2
+	if [[ ${IV_ST[i]} == request ]]; then
+		x=${CUR_SANS//[!,]/}
+		[[ -n $CUR_SANS ]] && x+=,
+		det_sub "names (${#x})"
+		det_list "" "$CUR_SANS" ","
+		det_field "key type" "${CUR_ALG:-?}${CUR_BITS:+ $CUR_BITS bit}"
+		cta_mark
+		dl_cta d request inspect
+		dl_keys "I|install what the CA sent" "C|new request"
+		return
+	fi
 	det_sub "used by"
 	if [[ -n ${IV_USE[i]} ]]; then
 		det_list "" "${IV_USE[i]}" $'\t'
@@ -1721,7 +1785,7 @@ det_inv() {
 	cta_mark
 	iv_words "$i"
 	dl_cta "$IVC" "$IVS" inspect
-	dl_keys "V|any file or server" "i|add a folder" "d|take a folder off"
+	dl_keys "I|install a new one" "F|other format" "C|new request" "V|any file or server" "i|add a folder" "d|take a folder off"
 }
 
 det_pv() {
@@ -1764,7 +1828,8 @@ det_pv() {
 	dl_wrap "$TX" "${PV_HELP[$i]}"
 	cta_mark
 	if [[ ${PV_SAVED[$i]} == 2 ]] || ((PV_HASINI[i])); then dl_cta g saved "change the key"; else dl_cta d "not set" "set the key"; fi
-	if [[ -n ${PV_TEST[$i]} ]]; then
+	pv_tester "$i"
+	if [[ -n $PT ]]; then
 		dl_keys "T|test the key" "d|forget it" "i|new cert"
 	else
 		dl_keys "d|forget it" "i|new cert"
@@ -1875,6 +1940,14 @@ det_empty() {
 		dl_keys "i|add a folder" "V|inspect a file or server"
 		return
 	fi
+	if ((SHEET == 4)); then
+		DL+=("${DI}no CA of your own${R}")
+		DL+=("")
+		dl_wrap "$TX" "For names no public CA signs (example.internal, 10.0.0.5) and for client certificates (mTLS). Whoever has the key of a CA can impersonate any site on machines that trust it, so it gets a passphrase and, better, limits. No trust store is changed here."
+		DL+=("")
+		dl_keys "i|new CA"
+		return
+	fi
 	if [[ -z $CB_VER && -z $AC_BIN ]]; then
 		DL+=("${DI}no certbot and no acme.sh${R}")
 		DL+=("")
@@ -1900,6 +1973,7 @@ build_details() { # [visible rows]
 	1) det_pv "$GI" ;;
 	2) det_setup "$GI" ;;
 	3) det_inv "$GI" ;;
+	4) det_ca "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -1910,7 +1984,8 @@ sheet_keys() { # -> KK, this sheet's footer keys by priority
 	0) KK=("i|new" "R|renew" "E|domains" "I|install" "d|delete" "A|auto" "X|revoke" "T|dry run" "L|history" "v|inspect") ;;
 	1) KK=("T|test" "d|forget" "i|new cert") ;;
 	2) KK=() ;;
-	3) KK=("V|any file or server" "i|add a folder" "d|take one off") ;;
+	3) KK=("I|install" "C|request" "F|format" "V|any file or server" "i|add a folder" "d|take one off") ;;
+	4) KK=("i|new" "X|revoke" "R|CRL" "F|format" "v|inspect") ;;
 	esac
 }
 
@@ -1928,6 +2003,10 @@ sheet_legend() { # -> ST_C / ST_P
 		ST_C="  ${GR}●${R}${DI} fine  ${R}${YE}●${R}${DI} ≤ 30 days  ${R}${RE}●${R}${DI} broken  ${R}${DI}○ in no config${R}"
 		ST_P="  ● fine  ● ≤ 30 days  ● broken  ○ in no config"
 		;;
+	4)
+		ST_C="  ${GR}●${R}${DI} valid  ${R}${YE}●${R}${DI} ends soon  ${R}${RE}●${R}${DI} expired  ${R}${DI}○ revoked, replaced${R}"
+		ST_P="  ● valid  ● ends soon  ● expired  ○ revoked, replaced"
+		;;
 	*)
 		ST_C="  ${GR}●${R}${DI} valid  ${R}${YE}●${R}${DI} ≤ 30 days  ${R}${RE}●${R}${DI} expired${R}"
 		ST_P="  ● valid  ● ≤ 30 days  ● expired"
@@ -1937,7 +2016,7 @@ sheet_legend() { # -> ST_C / ST_P
 
 sheet_counts() {
 	CNP="${COUNT} shown  ·  ${NEXP} expiring"
-	((SHEET == 3)) && CNP="${COUNT} shown"
+	((SHEET >= 3)) && CNP="${COUNT} shown"
 	return 0
 }
 
@@ -1948,6 +2027,8 @@ empty_msg() { # -> EMSG
 		EMSG="nothing matches “${QUERY}” — Esc clears"
 	elif ((SHEET == 3)); then
 		EMSG="no other certificates — i adds a folder"
+	elif ((SHEET == 4)); then
+		EMSG="no CA of your own — i makes one"
 	elif [[ -z $CB_VER && -z $AC_BIN ]]; then
 		EMSG="no certbot or acme.sh — see SETUP (3)"
 	else
@@ -1976,7 +2057,7 @@ q_arg() { # word -> QA, quoted for display when it needs it
 	if [[ $1 =~ ^[-A-Za-z0-9_./:=@%+,]+$ ]]; then
 		QA=$1
 	else
-		QA="'${1//\'/\'\\\'\'}'"
+		QA=\'${1//\'/\'\\\'\'}\'
 	fi
 }
 
@@ -2032,7 +2113,7 @@ draw_help() {
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
 		"${B}PgUp PgDn${R}      jump one page"
 		"${B}g${R} / ${B}G${R}          first / last"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}-${B}4${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}-${B}5${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
 		"${B}/${R}              search this sheet"
 		"${B}r${R}              re-read everything"
@@ -2044,7 +2125,10 @@ draw_help() {
 		"${A}dns${R}            ${B}Enter${R} set the API key ${DI}·${R} ${B}T${R} test ${DI}·${R} ${B}d${R} forget"
 		"${A}setup${R}          ${B}Enter${R} install / upgrade / renewal job on-off"
 		"${A}inventory${R}      ${B}Enter${R} inspect ${DI}·${R} ${B}i${R} add a folder ${DI}·${R} ${B}d${R} take it off"
-		"${A}anywhere${R}       ${B}V${R} inspect a file or host:port"
+		"               ${B}I${R} install the signed certificate a CA sent"
+		"${A}ca${R}             ${B}i${R} new CA or certificate ${DI}·${R} ${B}X${R} revoke ${DI}·${R} ${B}R${R} write the CRL"
+		"${A}anywhere${R}       ${B}V${R} inspect a file or host:port ${DI}·${R} ${B}C${R} request (CSR)"
+		"               ${B}F${R} another format: PFX, PEM, DER"
 		"${A}status${R}         ${GR}●${R} valid  ${YE}●${R} ≤ 30 days  ${RE}●${R} expired"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -2231,9 +2315,10 @@ pv_set() { # Enter / i on the DNS sheet
 		ask a "  Also write certbot's ${LE_DIR}/${PV_ID[$i]}.ini? [Y/n] "
 		[[ $a == [nN]* ]] || cred_save_ini "$i"
 	fi
-	if [[ -n ${PV_TEST[$i]} ]]; then
+	pv_tester "$i"
+	if [[ -n $PT ]]; then
 		ask a "  Test the key now? [Y/n] "
-		[[ $a == [nN]* ]] || pv_test_run "${PV_TEST[$i]}"
+		[[ $a == [nN]* ]] || pv_test_run "$PT"
 	fi
 	term_close "${PV_NAME[$i]} key saved" "$GR"
 }
@@ -2269,11 +2354,17 @@ pv_forget() { # d on the DNS sheet
 
 # A key check without the secret in argv: the header goes in a 0600 file
 # that curl reads with -H @file (curl 7.55+).
-pv_test_run() { # gd | cf : uses EXP_N/EXP_V
+pv_test_run() { # gd | cf | dns:PROVIDER : uses EXP_N/EXP_V
 	local kind=$1 hdr body code url j k="" s="" t=""
-	if ! command -v curl >/dev/null 2>&1; then
+	if ! command -v curl >/dev/null 2>&1 && [[ $kind != dns:route53 ]]; then
 		printf '  %scurl is not installed — cannot test.%s\n' "$YE" "$R"
 		return 1
+	fi
+	if [[ $kind == dns:* ]]; then
+		printf '\n'
+		((ACT_ON)) && act_status "asking ${kind#dns:}…"
+		pv_test_zones "${kind#dns:}"
+		return
 	fi
 	for ((j = 0; j < ${#EXP_N[@]}; j++)); do
 		case ${EXP_N[$j]} in
@@ -2326,11 +2417,45 @@ pv_test_run() { # gd | cf : uses EXP_N/EXP_V
 	esac
 }
 
+# The other providers: the key is good when it lists the zones. The dns tool has
+# the requests and hands the key to curl through stdin; its code is loaded in a
+# subshell instead of being copied here.
+DNS_RUN="$SCRIPT_DIR/../dns/run.sh"
+pv_tester() { # provider-index -> PT ("" = no test)
+	PT=${PV_TEST[$1]}
+	[[ -z $PT && -r $DNS_RUN ]] || return 0
+	case ${PV_ID[$1]} in digitalocean | linode | vultr | porkbun | namecheap | route53) PT="dns:${PV_ID[$1]}" ;; esac
+}
+pv_test_zones() ( # provider
+	# shellcheck source=../dns/run.sh
+	. "$DNS_RUN"
+	prov_keys() { # the values typed or saved here, not only those in account.conf
+		local v n=0 j
+		K1="" K2="" K3=""
+		prov_vars "$1"
+		for v in $PVV; do
+			n=$((n + 1))
+			for ((j = 0; j < ${#EXP_N[@]}; j++)); do [[ ${EXP_N[j]} == "$v" ]] && printf -v "K$n" '%s' "${EXP_V[j]}"; done
+			v=K$n
+			[[ -n ${!v} ]] || return 1
+		done
+	}
+	bg_dir && TD=$BG_DIR
+	if ! read_pages zones "$1" "" ""; then
+		ctl_clean AE "$AE"
+		printf '  %s✖ %s%s\n' "$RE" "$AE" "$R"
+		exit 1
+	fi
+	printf '  %s✔ the key works: it lists %s zone(s).%s\n' "$GR" "${#RP_L[@]}" "$R"
+	printf '  %sWhether it may change records too is not tested.%s\n' "$DI" "$R"
+)
+
 pv_test() { # T on the DNS sheet
 	sel_gi || return
 	action_busy && return
 	local i=$GI
-	if [[ -z ${PV_TEST[$i]} ]]; then
+	pv_tester "$i"
+	if [[ -z $PT ]]; then
 		toast "T: no key test for ${PV_NAME[$i]} — a real request (i) will tell" "$YE"
 		return
 	fi
@@ -2339,7 +2464,7 @@ pv_test() { # T on the DNS sheet
 		term_close "test cancelled" "$RE"
 		return
 	fi
-	if pv_test_run "${PV_TEST[$i]}"; then term_close "test done"; else term_close "test failed" "$RE"; fi
+	if pv_test_run "$PT"; then term_close "test done"; else term_close "test failed" "$RE"; fi
 }
 
 # --- New certificate (also E: change the domains of one) ------------------------
@@ -2349,11 +2474,37 @@ le_prov_ready() { # provider-index : its key is saved for the engine in use (or 
 	[[ $eng != certbot && ${PV_SAVED[$1]} == 2 ]] || [[ $eng != acme && ${PV_HASINI[$1]} == 1 ]]
 }
 
+ca_pick() { # certificate-index|- -> CAW, acme.sh's name of its CA ; CAL, those to choose from
+	# The names are acme.sh's (wiki "Server"). Buypass is not among them: it issues
+	# no certificates since 2025-10-31 (buypass.com).
+	CAW=letsencrypt CAL="letsencrypt|zerossl"
+	[[ $1 != - ]] || return 0
+	case ${LE_CA[$1]} in
+	*zerossl.com) CAW=zerossl ;;
+	dv.acme-v02.api.pki.goog) CAW=google ;;
+	acme.ssl.com) CAW=sslcom ;;
+	*actalis.com) CAW=actalis ;;
+	esac
+	case "|$CAL|" in *"|$CAW|"*) ;; *) CAL+="|$CAW" ;; esac
+}
+zs_account() { [[ -s $ACME_HOME/ca/acme.zerossl.com/v2/DV90/account.json ]]; } # acme.sh has an account at ZeroSSL
+
 le_new_live() { # form hook: the fields the method and engine use
 	local f e=${eng:-${eng_f%.sh}} PVI=-1
 	local -a dl=()
-	for f in prov api_o w em ksc ksr cn_f dw al pc; do form_off "$f" 1; done
+	for f in prov api_o w em ksc ksr cn_f dw al pc cas; do form_off "$f" 1; done
+	form_off st 0
 	FORM_NOTES=()
+	if [[ $e == acme ]]; then
+		form_off cas 0
+		[[ $cas == letsencrypt ]] || form_off st 1
+		if [[ $cas == zerossl ]]; then
+			form_off em 0
+			if zs_account; then f="Leave the e-mail empty to keep the account."; else f="acme.sh makes an account there with your e-mail address first."; fi
+			form_note "ZeroSSL: free, 90 days, no test CA. $f"
+		fi
+		[[ $ei == - || $cas == "$CAW" ]] || form_note "It comes from $CAW now: with this request it moves to $cas."
+	fi
 	case $m in
 	api)
 		form_off prov 0
@@ -2386,7 +2537,7 @@ le_new_live() { # form hook: the fields the method and engine use
 	fi
 	[[ $more == y ]] || return 0
 	form_off em 0
-	form_off pc 0
+	[[ $e == certbot || $cas == letsencrypt ]] && form_off pc 0
 	[[ $kt == ec ]] && form_off ksc 0
 	[[ $kt == rsa ]] && form_off ksr 0
 	[[ $e == certbot && $ei == - ]] && form_off cn_f 0
@@ -2432,11 +2583,16 @@ EOF2
 		form_bad w "an absolute path"
 		return 1
 	fi
-	[[ $more == y ]] || return 0
+	if [[ $e == acme && $cas == zerossl && -z $em ]] && ! zs_account; then
+		form_bad em "ZeroSSL needs an e-mail address for the account"
+		return 1
+	fi
+	[[ $more == y || ($e == acme && $cas == zerossl) ]] || return 0
 	if [[ -n $em && ! $em =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
 		form_bad em "\"$em\" is not an e-mail address"
 		return 1
 	fi
+	[[ $more == y ]] || return 0
 	if [[ $e == certbot && -n $cn_f && ! $cn_f =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
 		form_bad cn_f "letters, digits, dot, dash and underscore"
 		return 1
@@ -2458,7 +2614,7 @@ EOF2
 
 le_new() { # [index to change] : the request wizard
 	local ei=${1:--} eng="" doms="" d m mdef p pdef="" pch="" w kt="" st a cname="" oecc=0 obits="" curve srv=letsencrypt
-	local eng_f=acme.sh prov api_o="" more em ks="" ksc ksr cn_f dw al pc
+	local eng_f=acme.sh prov api_o="" more em ks="" ksc ksr cn_f dw al pc cas=letsencrypt CAW CAL
 	local -a dl=() args=()
 	[[ $ei != - ]] && oecc=${LE_ECC[$ei]}
 	need_engine || return
@@ -2471,7 +2627,7 @@ le_new() { # [index to change] : the request wizard
 		doms=${doms//,/ }
 		term_open "Change domains — $cname"
 	else
-		term_open "New Let's Encrypt certificate"
+		term_open "New certificate"
 		if [[ -z $AC_BIN ]]; then eng=certbot; elif [[ -z $CB_VER ]]; then eng=acme; fi
 	fi
 	# The default method: what it uses now, else what this machine can do.
@@ -2495,6 +2651,8 @@ le_new() { # [index to change] : the request wizard
 	form_new
 	form_add doms domains text "$doms" "space-separated, e.g. example.com *.example.com"
 	[[ -n $eng ]] || form_add eng_f engine pick acme.sh "" "acme.sh|certbot"
+	ca_pick "$ei"
+	form_add cas CA pick "$CAW" "Let's Encrypt unless you have a reason" "$CAL"
 	form_add m "prove by" pick "$mdef" "" "api|manual|nginx|webroot|standalone"
 	form_add prov "DNS provider" pick "${pdef:-godaddy}" "its API key is asked next when it is not saved" "$pch"
 	form_add api_o "acme.sh DNS API" text "$api_o" "its name in the acme.sh wiki: dns_xxx"
@@ -2529,6 +2687,9 @@ EOF2
 		dl=("${re[@]}")
 		printf '  %s(%s stays first: acme.sh names the certificate after it)%s\n' "$DI" "$cname" "$R"
 	fi
+	[[ $eng == acme ]] || cas=letsencrypt
+	srv=$cas
+	[[ $cas == letsencrypt ]] || st=n pc=""
 	[[ $st == y ]] && srv=letsencrypt_test
 	if [[ $st == y ]]; then st=1; else st=0; fi
 	if [[ $more == y ]]; then
@@ -2538,7 +2699,8 @@ EOF2
 		if [[ $m == api && -n $dw ]]; then dw=$((10#$dw)); else dw=""; fi
 		[[ $eng == acme && ($m == api || $m == manual) ]] || al=""
 	else
-		em="" dw="" al="" pc=""
+		[[ $cas == zerossl ]] || em=""
+		dw="" al="" pc=""
 	fi
 	local pvi=-1 api="" ini=""
 	if [[ $m == api ]]; then
@@ -2847,8 +3009,12 @@ x_file() { # file -> X_* ; 1 with X_ERR
 	}; fi
 	x_split < <(x_read "$1")
 	X_KIND=PEM
-	l=$(x_read "$1" | LC_ALL=C awk '/^-----BEGIN [A-Z ]*PRIVATE KEY-----/ { k = 1 } /^-----BEGIN [A-Z ]*-----/ { t = $0 } END { gsub(/-----(BEGIN )?/, "", t); print k + 0, t }')
+	l=$(x_read "$1" | LC_ALL=C awk '/^-----BEGIN [A-Z ]*PRIVATE KEY-----/ { k = 1 } /^-----BEGIN [A-Z0-9 ]*-----/ { t = $0 } END { gsub(/-----(BEGIN )?/, "", t); print k + 0, t }')
 	X_KEY=${l%% *}
+	if ((XN == 0)) && [[ ${l#* } == PKCS*7* ]]; then
+		X_KIND=P7B
+		x_split < <(x_read "$1" | ossl pkcs7 -print_certs 2>/dev/null)
+	fi
 	if ((XN == 0)) && [[ -z ${l#* } ]]; then
 		# PFX first: OpenSSL 3 reads one as "DER" too, but only its first certificate.
 		X_KIND=PFX e=""
@@ -2868,7 +3034,11 @@ x_file() { # file -> X_* ; 1 with X_ERR
 			x_split < <(x_read "$1" | ossl x509 -inform DER 2>/dev/null)
 		fi
 		if ((XN == 0)); then
-			X_ERR="no certificate in $1 (not PEM, DER or PFX)"
+			X_KIND=P7B
+			x_split < <(x_read "$1" | ossl pkcs7 -inform DER -print_certs 2>/dev/null)
+		fi
+		if ((XN == 0)); then
+			X_ERR="no certificate in $1 (not PEM, DER, PFX or P7B)"
 			[[ -s $1 || ! -r $1 ]] || X_ERR="$1 is empty"
 			x_read "$1" >/dev/null || X_ERR="$1 cannot be read"
 			return 1
@@ -3261,13 +3431,11 @@ x_run() { # target key-file("" = look beside it) : load, judge, print ; 1 with X
 	page x_show
 }
 
-x_put() { # new-file : stdin into a file that does not exist yet
+x_put() { # new-file [umask] : stdin into a file that does not exist yet
 	gate "write $1" || return 1
-	if [[ -w ${1%/*} ]]; then
-		(set -C && umask 022 && cat >"$1")
-	else
-		as_root sh -c 'set -C; umask 022; cat >"$1"' sh "$1"
-	fi
+	local -a as=(as_root)
+	[[ -w ${1%/*} ]] && as=(command)
+	"${as[@]}" sh -c 'umask "$2"; set -C; : >"$1" || exit 1; set +C; cat >"$1" && exit; rm -f -- "$1"; exit 1' sh "$1" "${2:-022}"
 }
 x_copy() { x_put "$2" <"$1"; } # from new-file
 
@@ -3309,9 +3477,19 @@ inspect() { # v: the selected row ; V: ask for a file or host:port
 		3)
 			sel_gi || return
 			t=${IV_PATH[$GI]} key=${IV_KEYF[$GI]}
+			if [[ ${IV_ST[$GI]} == request ]]; then
+				term_open "Request — ${t##*/}"
+				page csr_text "$t"
+				term_close
+				return
+			fi
+			;;
+		4)
+			sel_gi || return
+			t=${CR_FILE[$GI]} key=${CR_KEYF[$GI]}
 			;;
 		*)
-			not_here v "it inspects a certificate: CERTS (1) or INVENTORY (4), or V for any file or server"
+			not_here v "it inspects a certificate: CERTS (1), INVENTORY (4) or CA (5), or V for any file or server"
 			return
 			;;
 		esac
@@ -3338,6 +3516,7 @@ inspect() { # v: the selected row ; V: ask for a file or host:port
 	fi
 	if ((X_RC)); then term_close "problems found" "$RE"; elif ((X_WARN)); then term_close "worth a look" "$YE"; else term_close "looks good" "$GR"; fi
 }
+csr_text() { x_read "$1" | ossl req -noout -text -nameopt RFC2253 2>/dev/null | LC_ALL=C tr -c '\11\12\40-\176' '?'; } # file
 x_form() {
 	[[ -n $t ]] && return 0
 	form_bad t "which file or server?"
@@ -3497,15 +3676,19 @@ root_add() { # i on the inventory sheet
 		term_close "$d is on the list already"
 		return
 	done
-	if ! gate "add $d to ${ROOTS_FILE##*/}"; then
+	if [[ -n $GATE ]]; then
+		gate "add $d to ${ROOTS_FILE##*/}"
 		term_close
-		return
-	fi
-	[[ -s $ROOTS_FILE && -n $(tail -c 1 "$ROOTS_FILE") ]] && t=$'\n' || t=""
-	if (umask 077 && printf '%s%s\n' "$t" "$d" >>"$ROOTS_FILE") 2>/dev/null; then
-		act_log 0 "add $d to ${ROOTS_FILE##*/}"
+	elif root_put "$d"; then
 		term_close "$d is searched from now on" "$GR"
 	else term_close "$ROOTS_FILE cannot be written" "$RE"; fi
+}
+root_put() { # folder
+	local t=""
+	gate "add $1 to ${ROOTS_FILE##*/}" || return 1
+	[[ -s $ROOTS_FILE && -n $(tail -c 1 "$ROOTS_FILE") ]] && t=$'\n'
+	(umask 077 && printf '%s%s\n' "$t" "$1" >>"$ROOTS_FILE") 2>/dev/null || return 1
+	act_log 0 "add $1 to ${ROOTS_FILE##*/}"
 }
 root_remove() { # d on the inventory sheet
 	local d="" l t pick=""
@@ -3542,16 +3725,1164 @@ root_remove() { # d on the inventory sheet
 	fi
 }
 
+# --- Requests, signed certificates, other formats, and the own CA: what they share ---
+# A private key goes from openssl into a file that is 0600 before the first byte,
+# and nowhere else. Passwords reach openssl through stdin only: PW_IN opens what is
+# there, PW_OUT protects what is made (openssl reads them in this order).
+PW_IN="" PW_OUT=""
+pw_feed() { printf '%s\n%s\n' "$PW_IN" "$PW_OUT"; }
+pw_bad() { # password : why it cannot be used -> QW
+	QW=""
+	if ((${#1} < 8)); then QW="at least 8 characters"; elif ((${#1} > 200)) || [[ $1 == *[[:cntrl:]]* ]]; then QW="at most 200 characters, no control characters"; fi
+	[[ -n $QW ]]
+}
+op() { # path -> OP, as openssl takes it in an argument (see ossl)
+	OP=$1
+	if is_win && command -v cygpath >/dev/null 2>&1; then OP=$(cygpath -m -- "$1"); fi
+}
+k_ossl() { # file args... : openssl, as root only when file is not readable
+	local f=$1
+	shift
+	if [[ -r $f ]]; then ossl "$@"; else as_root openssl "$@"; fi
+}
+x_make() { # new-file umask cmd... : what cmd prints becomes the file; nothing stays when cmd fails
+	local f=$1 m=$2
+	local -a ps
+	shift 2
+	gate "write $f" || return 1
+	"$@" | x_put "$f" "$m"
+	ps=("${PIPESTATUS[@]}")
+	((ps[1])) && return 1
+	((ps[0] == 0)) && return 0
+	w_root "${f%/*}/." rm -f -- "$f"
+	return 1
+}
+new_ok() { # file : may it be made? Its folder is made when it is missing ; 1 (said)
+	local d=${1%/*} p
+	if [[ -e $1 || -L $1 ]] || { [[ -d $d && ! -x $d ]] && wf_there "$1"; }; then
+		no_say "$1 is there already: nothing was written"
+		return 1
+	fi
+	p=${d:-/}
+	while [[ ! -d $p ]]; do
+		p=${p%/*}
+		p=${p:-/}
+	done
+	if ! wf_may "${p%/}/x"; then
+		no_say "not written there: $WF_WHY"
+		return 1
+	fi
+	[[ -d ${d:-/} ]] || run_shown w_root "${p%/}/." mkdir -p -- "$d"
+}
+no_say() { # why : on the action screen, or for a script
+	if ((CLI_ON)); then cli_bad "$1"; else printf '  %s✖ %s%s\n' "$RE" "$1" "$R"; fi
+	return 0
+}
+key_args() { # ec256 ec384 rsa2048… -> KA, the arguments of genpkey
+	case $1 in
+	ec256) KA=(-algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve) ;;
+	ec384) KA=(-algorithm EC -pkeyopt ec_paramgen_curve:secp384r1 -pkeyopt ec_param_enc:named_curve) ;;
+	*) KA=(-algorithm RSA -pkeyopt "rsa_keygen_bits:${1#rsa}") ;;
+	esac
+}
+key_gen() { ossl genpkey "${KA[@]}" 2>/dev/null; }
+
+# openssl reads these texts from a configuration file: what has a meaning there is refused.
+cnf_ok() { [[ $1 != *[[:cntrl:]\\\"\'\$\#\;]* && $1 != *"|"* && $1 != " "* && $1 != *" " ]]; }
+names_read() { # "a b,c" [loose: names without a dot too] -> QN (names), QB (a file name from the first), QS (subjectAltName) ; 1 with QW
+	local d re='^(\*\.)?([A-Za-z0-9_]([-A-Za-z0-9_]*[A-Za-z0-9_])?\.)*[A-Za-z0-9_]([-A-Za-z0-9_]*[A-Za-z0-9_])?$'
+	QN=() QB="" QS="" QW=""
+	read -ra QN <<<"${1//,/ }"
+	((${#QN[@]})) || {
+		QW="which names?"
+		return 1
+	}
+	for d in "${QN[@]}"; do
+		if nt_ip4 "$d" || nt_ip6 "$d"; then
+			QS+="${QS:+,}IP:$d"
+		elif ((${#d} <= 253)) && [[ $d =~ $re && ! $d =~ ^[0-9.]+$ ]] && { [[ -n ${2:-} ]] || dom_ok "$d"; }; then
+			QS+="${QS:+,}DNS:$d"
+		else
+			QW="\"$d\" is not a name or address"
+			return 1
+		fi
+	done
+	((${#QN[0]} <= 64)) || {
+		QW="the first name may have 64 characters at most"
+		return 1
+	}
+	QB=${QN[0]/#\*./wildcard.}
+	QB=${QB//:/-}
+}
+req_cnf() { # file common-name extension-lines [O L ST C] : the configuration of openssl req
+	{
+		printf '[req]\nprompt = no\nutf8 = yes\nstring_mask = utf8only\ndistinguished_name = dn\n'
+		[[ -n $3 ]] && printf 'req_extensions = ext\n'
+		printf '[dn]\n'
+		[[ -n ${7:-} ]] && printf 'C = %s\n' "$7"
+		[[ -n ${6:-} ]] && printf 'ST = %s\n' "$6"
+		[[ -n ${5:-} ]] && printf 'L = %s\n' "$5"
+		[[ -n ${4:-} ]] && printf 'O = %s\n' "$4"
+		printf 'CN = %s\n[ext]\n%s\n' "$2" "$3"
+	} >"$TMPD/req.cnf"
+}
+
+# --- A request (CSR) for a commercial CA (C), and the signed certificate back (I) -------
+csr_make() { # key-kind-or-file folder [O L ST C] ; the names in QN QB QS ; 1 = not made
+	local kind=$1 d=$2 key csr cnf made=0
+	shift 2
+	csr="${d%/}/$QB.csr"
+	key="${d%/}/$QB.key"
+	[[ $kind == /* ]] && key=$kind
+	if [[ $kind != /* ]] && ! new_ok "$key"; then return 1; fi
+	new_ok "$csr" || return 1
+	x_begin || return 1
+	# Without the company fields a CA that checks the domain only ignores the rest.
+	req_cnf ignored "${QN[0]}" "subjectAltName = $QS" "$@"
+	if [[ $kind != /* ]]; then
+		key_args "$kind"
+		SHOWN_AS="openssl genpkey … > $key   (mode 0600)"
+		run_shown x_make "$key" 077 key_gen || return 1
+		[[ -n $GATE ]] || made=1
+	fi
+	op "$TMPD/req.cnf"
+	cnf=$OP
+	op "$key"
+	SHOWN_AS="openssl req -new -key $key -subj /CN=${QN[0]} -addext subjectAltName=$QS > $csr"
+	if ! run_shown x_make "$csr" 022 csr_run "$key" req -new -sha256 -config "$cnf" -key "$OP" -passin stdin; then
+		((made)) && w_root "${key%/*}/." rm -f -- "$key" && say "The new key was removed again."
+		return 1
+	fi
+	CSR_F=$csr CSR_K=$key
+}
+csr_run() { # key args...
+	local k=$1
+	shift
+	pw_feed | k_ossl "$k" "$@"
+}
+csr_after() { # the request made by csr_make
+	[[ -z $GATE ]] || return 0
+	say "Key      $CSR_K (never send it to anybody)"
+	say "Request  $CSR_F"
+	printf '\n  Paste this text into the form of the CA:\n\n'
+	page cat -- "$CSR_F"
+	printf '\n'
+	local d=${CSR_F%/*} x
+	load_roots
+	for x in ${RT_P[@]+"${RT_P[@]}"}; do [[ $d/ == "${x%/}"/* ]] && return 0; done
+	for x in "${ETCS[@]}"; do [[ $d/ == "$x"/ssl/* || $d/ == "$x"/pki/tls/* ]] && return 0; done
+	pf_real x "$d/" && root_put "$x" && say "$x is searched from now on: the request stands on INVENTORY (4) until it is signed."
+}
+csr_live() {
+	local f
+	FORM_NOTES=()
+	form_off kf 1
+	[[ $kt == existing ]] && form_off kf 0
+	for f in o l st c; do
+		form_off "$f" 1
+		[[ $more == y ]] && form_off "$f" 0
+	done
+	names_read "$nms" || return 0
+	csr_dir
+	if [[ $kt == existing ]]; then
+		form_note "writes $dir/$QB.csr, the request; the key stays where it is."
+	else
+		form_note "writes $dir/$QB.csr, the request, and $QB.key beside it. The key has no passphrase, so that a server can start by itself; only its owner can read it (0600)."
+	fi
+}
+csr_dir() { # -> dir, a full path
+	dir=$dirf
+	if [[ -z $dir ]]; then
+		dir="${HOME:-}/certs/$QB"
+		((${EUID:-1} == 0)) && dir="/etc/ssl/$QB"
+	fi
+	pf_typed dir "$dir" "$PWD"
+	dir=${dir%/}
+}
+csr_check() {
+	local f
+	names_read "$nms" || {
+		form_bad nms "$QW"
+		return 1
+	}
+	if [[ $kt == existing ]]; then
+		pf_typed f "$kf" "$PWD"
+		[[ -n $kf ]] && { [[ -f $f ]] || wf_there "$f"; } || {
+			form_bad kf "no such file"
+			return 1
+		}
+	fi
+	[[ $more == y ]] || return 0
+	for f in o l st; do
+		cnf_ok "${!f}" && ((${#f} <= 64)) || {
+			form_bad "$f" "without quotes, \\ \$ # ; | and blanks at the ends"
+			return 1
+		}
+	done
+	[[ -z $c || $c =~ ^[A-Za-z][A-Za-z]$ ]] || {
+		form_bad c "two letters, such as OM or DE"
+		return 1
+	}
+}
+csr_new() { # C
+	local nms="" kt kf dirf dir more o l st c a
+	action_busy && return
+	term_open "Certificate request (CSR)"
+	form_new
+	form_add nms names text "" "example.com www.example.com; the first is the main one"
+	form_add kt key pick rsa2048 "" "rsa2048|rsa3072|rsa4096|ec256|ec384|existing"
+	form_add kf "key file" text "" "a private key that is there already"
+	form_add dirf folder text "" "empty = the folder below"
+	form_add more "company fields" yn n "for a certificate that names your company (OV, EV)"
+	form_add o organization text "" "its registered name"
+	form_add l city text ""
+	form_add st "state or region" text ""
+	form_add c country text "" "two letters"
+	form_run "Make the request" csr_check csr_live || {
+		term_close "cancelled"
+		return
+	}
+	names_read "$nms"
+	csr_dir
+	[[ $more == y ]] || o="" l="" st="" c=""
+	case $c in *[a-z]*) c=$(printf '%s' "$c" | LC_ALL=C tr 'a-z' 'A-Z') ;; esac
+	PW_IN="" PW_OUT=""
+	if [[ $kt == existing ]]; then
+		pf_typed kt "$kf" "$PWD"
+		key_pass "$kt" || {
+			term_close "nothing was written" "$RE"
+			return
+		}
+	fi
+	printf '\n'
+	if csr_make "$kt" "$dir" "$o" "$l" "$st" "$c"; then
+		csr_after
+		term_close "the request is ready: send it to the CA" "$GR"
+	else term_close "no request was made" "$RE"; fi
+	PW_IN=""
+}
+key_pass() { # key-file -> PW_IN when it has a passphrase ; 1 = it does not open (said)
+	local f=$1 o
+	PW_IN=""
+	if [[ ! -r $f ]]; then as_root true; fi
+	o=$(r_root "$f" cat -- "$f" 2>/dev/null | LC_ALL=C awk '/^Proc-Type:.*ENCRYPTED|^-----BEGIN ENCRYPTED/ { e = 1 } /^-----BEGIN [A-Z ]*PRIVATE KEY-----/ { k = 1 } END { print k + 0, e + 0 }')
+	case $o in
+	"1 0") return 0 ;;
+	"1 1") ;;
+	*)
+		no_say "$f holds no private key that can be read (PEM)"
+		return 1
+		;;
+	esac
+	ask_secret PW_IN "  passphrase of ${f##*/} "
+	op "$f"
+	pw_feed | k_ossl "$f" pkey -in "$OP" -noout -passin stdin 2>/dev/null && return 0
+	PW_IN=""
+	no_say "the passphrase does not open $f"
+	return 1
+}
+
+sg_load() { # certificate chain("" = none) : both files together -> X_* ; 1 with X_ERR
+	local f i
+	bg_dir || return 1
+	(umask 077 && : >"$BG_DIR/signed") || return 1
+	for f in "$1" ${2:+"$2"}; do
+		x_begin && x_file "$f" || return 1
+		for ((i = 1; i <= XN; i++)); do cat -- "$TMPD/c$i.pem"; done >>"$BG_DIR/signed"
+	done
+	x_begin && x_file "$BG_DIR/signed" && x_chain
+}
+sg_fits() { # key request : does the key belong to the server certificate? 1 with X_ERR
+	local want=${X_PUB[${X_ORD[0]}]} got
+	if [[ -r $1 ]]; then key_cmp "$1" "$want"; else key_cmp "$1" "$want" as_root; fi
+	case $KST in
+	match) return 0 ;;
+	differs) X_ERR="the key $1 does not belong to this certificate" ;;
+	encrypted) # the request was signed with that key: its public half says the same
+		X_ERR="$1 has a passphrase and there is no request beside it: whether it fits cannot be checked"
+		[[ -f $2 ]] || return 1
+		got=$(x_read "$2" | ossl req -noout -pubkey 2>/dev/null)
+		[[ -n $got && ${got//$'\r'/} == "$want" ]] && return 0
+		X_ERR="the request $2 is not the one this certificate was made from"
+		;;
+	*) X_ERR="$1 holds no private key that can be read" ;;
+	esac
+	return 1
+}
+sg_install() { # certificate chain key request target ; 1 = not installed
+	local key=$3 new=$5 i n old="" q TMPF=""
+	if ! sg_load "$1" "$2"; then
+		no_say "$X_ERR"
+		return 1
+	fi
+	if ((X_LEAFS == 0)); then
+		no_say "there is no server certificate in it, only those of a CA"
+		return 1
+	fi
+	rec_split "${X_REC[${X_ORD[0]}]}"
+	if [[ ! $CUR_DAYS =~ ^[0-9]+$ ]]; then
+		no_say "the certificate has expired (or its date cannot be read)"
+		return 1
+	fi
+	if ! sg_fits "$key" "$4"; then
+		no_say "$X_ERR"
+		return 1
+	fi
+	n=${#X_ORD[@]}
+	for ((i = 0; i < n; i++)); do
+		((i && i == n - 1)) && [[ ${X_SUBJ[${X_ORD[i]}]} == "${X_ISSU[${X_ORD[i]}]}" ]] && continue # the root: clients have it
+		cat -- "$TMPD/c${X_ORD[i]}.pem"
+	done >"$BG_DIR/signed"
+	# What is judged and shown is the file as it will be written.
+	x_begin && x_file "$BG_DIR/signed" && x_chain || return 1
+	x_report "$new" "$key"
+	page x_show
+	wf_get "$new" || return 1
+	old=$WF_OLD
+	if [[ $old == *"PRIVATE KEY-----"* ]]; then
+		no_say "$new holds a private key too: put the certificate in by hand"
+		return 1
+	fi
+	if [[ -n $old && ${old//$'\r'/} == "$(<"$BG_DIR/signed")"$'\n' ]]; then
+		cli_same "$new holds this certificate already"
+		return 0
+	fi
+	q="  Write it to $new? [y/N] "
+	[[ -n $old ]] && q="  Replace $new (the old file is kept as a copy)? [y/N] "
+	confirm_yes "$q" || return 1
+	if [[ -z $old ]]; then
+		new_ok "$new" || return 1
+	else
+		wf_get "$new" || return 1
+		[[ $WF_OLD == "$old" ]] || {
+			no_say "$new was changed meanwhile: nothing was written"
+			return 1
+		}
+	fi
+	WF_DIR="$SCRIPT_DIR/certs/backups" # git-ignored with the rest of certs/
+	wf_new <"$BG_DIR/signed" || return 1
+	wf_put "$TMPF" "$new"
+	i=$?
+	rm -f -- "$TMPF"
+	((i == 0)) || return 1
+	[[ -n $GATE ]] && return 0
+	[[ -n $WF_MADE ]] && say "The old file: $WF_MADE"
+	if [[ -n $old ]]; then
+		say "Reload the server that uses it: until then it serves the old certificate."
+	else
+		say "Point the server at these two files, then reload it:"
+		say "  certificate  $new"
+		say "  key          $key"
+	fi
+}
+sg_form() { # I on the inventory sheet
+	local cf="" ch="" key="" csr="" new="" t=""
+	action_busy && return
+	if sel_gi; then
+		t=${IV_PATH[$GI]} key=${IV_KEYF[$GI]}
+		case ${IV_ST[$GI]} in
+		request) csr=$t new="${t%.*}.crt" ;;
+		ok | missing) [[ ${IV_FMT[$GI]} == pfx || ${IV_FMT[$GI]} == der || $key == "$t" ]] || new=$t ;;
+		esac
+	fi
+	term_open "Install a signed certificate"
+	form_new
+	form_note "The certificate goes in only when it belongs to the key. The chain is put in the right order; a file that is replaced is copied first."
+	form_add cf certificate text "" "the file the CA sent (PEM, DER or P7B)"
+	form_add ch "chain file" text "" "the intermediates, when they came apart (ca-bundle)"
+	form_add key "private key" text "$key" "the one the request was made with"
+	form_add new "write to" text "$new" "empty = beside the key, with .crt"
+	form_run Check sg_check || {
+		term_close "cancelled"
+		return
+	}
+	pf_typed cf "$cf" "$PWD"
+	[[ -n $ch ]] && pf_typed ch "$ch" "$PWD"
+	pf_typed key "$key" "$PWD"
+	[[ -n $new ]] || new="${key%.*}.crt"
+	pf_typed new "$new" "$PWD"
+	[[ -n $csr ]] || csr="${key%.*}.csr"
+	if sg_install "$cf" "$ch" "$key" "$csr" "$new"; then term_close "${new##*/} is in place" "$GR"; else term_close "nothing was installed" "$RE"; fi
+}
+sg_check() {
+	[[ -n $cf ]] || {
+		form_bad cf "which file?"
+		return 1
+	}
+	[[ -n $key ]] || {
+		form_bad key "which key?"
+		return 1
+	}
+}
+
+# --- Other formats (F): PEM <-> PFX (PKCS#12), DER ---------------------------------------
+# AES and SHA-256 are asked for by name: OpenSSL 1.1 and LibreSSL would still use RC2.
+# The old form is the one Windows before Server 2019 / 10 1709 and Java before 8u301 read.
+PFX_NEW=(-keypbe AES-256-CBC -certpbe AES-256-CBC -macalg sha256)
+PFX_OLD=(-keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1)
+pfx_make() { # certificate-file key new-file old(0/1) : PW_IN opens the key, PW_OUT protects the file
+	local i k c o
+	local -a how=("${PFX_NEW[@]}")
+	(($4)) && how=("${PFX_OLD[@]}")
+	if ! x_begin || ! x_file "$1"; then
+		no_say "${X_ERR:-no folder for temporary files}"
+		return 1
+	fi
+	x_chain
+	for i in "${X_ORD[@]}"; do cat -- "$TMPD/c$i.pem"; done >"$TMPD/chain.pem"
+	new_ok "$3" || return 1
+	rec_split "${X_REC[${X_ORD[0]}]}"
+	op "$2"
+	k=$OP
+	op "$TMPD/chain.pem"
+	c=$OP
+	op "$TMPD/new.pfx"
+	o=$OP
+	SHOWN_AS="openssl pkcs12 -export -in $1 -inkey $2 -out $3 ${how[*]}   (passwords through stdin)"
+	run_shown pfx_run "$2" "$3" pkcs12 -export -in "$c" -inkey "$k" -passin stdin -passout stdin "${how[@]}" -name "${CUR_CN:-certificate}" -out "$o"
+}
+pfx_run() { # key new-file args… : made in our own folder (it is encrypted), opened once, then put in place
+	local k=$1 new=$2 rc=0
+	shift 2
+	(umask 077 && : >"$TMPD/new.pfx") || return 1
+	pw_feed | k_ossl "$k" "$@" || {
+		echo "the key does not belong to the certificate, or its passphrase is wrong"
+		return 1
+	}
+	printf '%s\n' "$PW_OUT" | ossl pkcs12 -in "${@: -1}" -noout -passin stdin || {
+		echo "the new file could not be opened again: nothing was written"
+		return 1
+	}
+	r_root "$TMPD/new.pfx" cat -- "$TMPD/new.pfx" | x_put "$new" 077 || rc=1
+	rm -f -- "$TMPD/new.pfx"
+	return $rc
+}
+pfx_open() { # file : PW_IN -> X_* from a PFX file, PL (-legacy when it needs that) ; 1 with X_ERR
+	local o e=""
+	op "$1"
+	for PL in "" -legacy; do
+		o=$(pw_feed | k_ossl "$1" pkcs12 $PL -in "$OP" -nokeys -passin stdin 2>&1)
+		x_split <<<"$o"
+		((XN)) && X_KIND=PFX && x_parse && return 0
+		e+=$o
+	done
+	X_ERR="no certificate could be read from $1"
+	case $e in *[Mm]"ac verify"* | *"invalid password"*) X_ERR="the password does not open $1" ;; esac
+	return 1
+}
+pfx_key() { # file : its private key as PEM, on stdout
+	op "$1"
+	pw_feed | k_ossl "$1" pkcs12 $PL -in "$OP" -nocerts -nodes -passin stdin 2>/dev/null |
+		LC_ALL=C awk '/^-----BEGIN [A-Z ]*PRIVATE KEY-----/ { on = 1 } on { print } /^-----END [A-Z ]*PRIVATE KEY-----/ { if (on) { ok = 1; exit } } END { exit !ok }'
+}
+cv_cat() { # the chain in order, from X_ORD
+	local i
+	for i in "${X_ORD[@]}"; do cat -- "$TMPD/c$i.pem"; done
+}
+cv_der() { x_ossl x509 -outform DER <"$TMPD/c${X_ORD[0]}.pem"; }
+cv_run() { # file to new key old(0/1) with-key(0/1) : PW_IN PW_OUT ; 1 = not done (said)
+	local f=$1 to=$2 new=$3 k
+	if [[ $to == pfx ]]; then
+		pfx_make "$f" "$4" "$new" "$5" || return 1
+		[[ -n $GATE ]] || say "It holds the private key: only its password protects it on the way."
+		return 0
+	fi
+	x_begin || return 1
+	if [[ $f == *.[pP]12 || $f == *.[pP][fF][xX] ]]; then
+		pfx_open "$f"
+	else x_file "$f"; fi || {
+		no_say "$X_ERR"
+		return 1
+	}
+	x_chain
+	if [[ $to == der ]]; then
+		new_ok "$new" || return 1
+		SHOWN_AS="openssl x509 -in $f -outform DER > $new"
+		run_shown x_make "$new" 022 cv_der || return 1
+		((XN > 1)) && say "A DER file holds one certificate: the chain is not in it."
+		return 0
+	fi
+	if [[ $X_KIND == PEM ]]; then
+		no_say "$f is PEM already"
+		return 1
+	fi
+	new_ok "$new" || return 1
+	k="${new%.*}.key"
+	if (($6)); then new_ok "$k" || return 1; fi
+	SHOWN_AS="openssl … -in $f > $new   (${#X_ORD[@]} certificates, no key)"
+	run_shown x_make "$new" 022 cv_cat || return 1
+	(($6)) || return 0
+	SHOWN_AS="openssl pkcs12 -in $f -nocerts -nodes > $k   (mode 0600, password through stdin)"
+	if ! run_shown x_make "$k" 077 pfx_key "$f"; then
+		say "There is no private key in $f, or it cannot be read."
+		return 1
+	fi
+	[[ -n $GATE ]] && return 0
+	say "$k has no passphrase: a server can start with it, and whoever can read it can use it."
+}
+cv_to() { # -> PFXS=1 when the source is a PFX file ; NEWF, the file it makes
+	PFXS=0
+	[[ $src == *.[pP]12 || $src == *.[pP][fF][xX] ]] && PFXS=1
+	NEWF=$new
+	[[ -n $NEWF ]] && return 0
+	NEWF=${base:-$src}
+	[[ ${NEWF##*/} == *.* && -z $base ]] && NEWF=${NEWF%.*}
+	NEWF+=.$to
+}
+cv_live() {
+	local f
+	cv_to
+	FORM_NOTES=()
+	for f in key kp old p1 p2 sp wk; do form_off "$f" 1; done
+	if [[ $to == pfx ]]; then
+		for f in key kp old p1 p2; do form_off "$f" 0; done
+		form_note "A PFX made by OpenSSL 3 (AES, SHA-256) is not read by old Windows (before 10 1709 / Server 2019) and old Java (before 8u301): \"no password matches\" is what they say. Choose \"for old systems\" there; it is the weaker form, so use a long password."
+	elif ((PFXS)); then
+		form_off sp 0
+		[[ $to == pem ]] && form_off wk 0
+	fi
+	f=""
+	[[ $to == pem && $PFXS == 1 && $wk == y ]] && f=" and the key as .key"
+	[[ -n $src ]] && form_note "writes $NEWF$f"
+	return 0
+}
+cv_check() {
+	local f
+	cv_to
+	pf_typed f "$src" "$PWD"
+	[[ -n $src ]] && { [[ -f $f ]] || wf_there "$f"; } || {
+		form_bad src "no such file"
+		return 1
+	}
+	if [[ $to == pfx ]]; then
+		((PFXS)) && form_bad to "it is a PFX file already" && return 1
+		[[ -n $key ]] || {
+			form_bad key "a PFX file needs the private key"
+			return 1
+		}
+		pw_bad "$p1" && form_bad p1 "$QW" && return 1
+		[[ $p1 == "$p2" ]] || {
+			form_bad p2 "the two passwords differ"
+			return 1
+		}
+	fi
+	return 0
+}
+cv_form() { # F
+	local src="" to key="" kp old p1 p2 sp wk new PFXS NEWF rc base=""
+	action_busy && return
+	if sel_gi; then
+		case $SHEET in
+		0) # never into the folder of the engine
+			src=${LE_CERT[$GI]%/*}/fullchain.pem key=${LE_KEYF[$GI]}
+			base="${HOME:-}/${LE_NAME[$GI]/#\*./wildcard.}"
+			;;
+		3) [[ ${IV_ST[$GI]} == ok || ${IV_ST[$GI]} == locked ]] && src=${IV_PATH[$GI]} key=${IV_KEYF[$GI]} ;;
+		4) src=${CR_FILE[$GI]} key=${CR_KEYF[$GI]} ;;
+		esac
+		((SHEET == 0)) && [[ ${LE_ENG[$GI]} == acme ]] && src=${src%.pem}.cer
+		[[ $SHEET == 4 && ${CR_T[$GI]} == ca ]] && key="" # the key of a CA leaves only by hand
+	fi
+	to=pfx
+	[[ $src == *.[pP]12 || $src == *.[pP][fF][xX] || $src == *.der ]] && to=pem
+	term_open "Another format"
+	form_new
+	form_add src file text "$src" "a certificate: PEM, DER, P7B, or a .pfx / .p12"
+	form_add to to pick "$to" "" "pfx|pem|der"
+	form_add key "private key" text "$key"
+	form_add kp "key passphrase" secret "" "only when the key has one"
+	form_add old "for old systems" yn n "3DES and SHA-1 instead of AES: old Windows, old Java"
+	form_add p1 "new password" secret "" "at least 8 characters"
+	form_add p2 "once more" secret ""
+	form_add sp "its password" secret "" "empty = it has none"
+	form_add wk "the key too" yn y "as a file of its own, 0600 and without a passphrase"
+	form_add new "write to" text "" "empty = the name below"
+	form_run Convert cv_check cv_live || {
+		term_close "cancelled"
+		return
+	}
+	cv_to
+	pf_typed src "$src" "$PWD"
+	pf_typed NEWF "$NEWF" "$PWD"
+	[[ -n $key ]] && pf_typed key "$key" "$PWD"
+	PW_IN=$sp PW_OUT=""
+	[[ $to == pfx ]] && PW_IN=$kp PW_OUT=$p1
+	kp="" p1="" p2="" sp=""
+	[[ $old == y ]] && old=1 || old=0
+	[[ $wk == y && $PFXS == 1 ]] && wk=1 || wk=0
+	if ! { [[ -r $src ]] && { [[ -z $key || -r $key ]] || [[ $to != pfx ]]; }; } && needs_sudo; then as_root true; fi
+	printf '\n'
+	cv_run "$src" "$to" "$NEWF" "$key" "$old" "$wk"
+	rc=$?
+	PW_IN="" PW_OUT=""
+	if ((rc)); then term_close "nothing was converted" "$RE"; else term_close "${NEWF##*/} is ready" "$GR"; fi
+}
+
+# --- The own CA (sheet 5) ------------------------------------------------------------------
+# One folder per CA in CA_HOME: ca.key (encrypted unless it was refused), ca.crt, the
+# files of "openssl ca" (index.txt, serial, crlnumber, newcerts/), crl.pem, limits (the
+# names it may sign), certs/ with what was issued, and "issued", one line each:
+# serial|kind|name|file|<record without the days>. No trust store is ever changed.
+CA_WARN=90 CRL_DAYS=365
+c_ossl() { # ca-id args... : openssl inside the folder of that CA
+	local d="$CA_HOME/$1"
+	shift
+	(cd -- "$d" && ossl "$@")
+}
+ca_scan() { # today openssl(0/1) : prints C| lines, one per CA, each followed by its certificates
+	local d id k crl cd lim l ser kind nm f st rv why rec
+	for d in "$CA_HOME"/*/; do
+		[[ -d $d ]] || continue
+		d=${d%/} id=${d##*/}
+		if [[ ! -r $d/ca.crt ]]; then
+			printf 'W|the CA in %s cannot be read\n' "${d//[|[:cntrl:]]/?}"
+			continue
+		fi
+		[[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+		CF=""
+		(($2)) && cert_fields "$d/ca.crt" "$1"
+		k=missing crl="" cd="" lim=""
+		if [[ -e $d/ca.key ]]; then
+			k=noread
+			{ read -r l <"$d/ca.key"; } 2>/dev/null && k=plain && [[ $l == *ENCRYPTED* ]] && k=locked
+		fi
+		[[ -r $d/limits ]] && { read -r lim <"$d/limits"; }
+		if [[ -r $d/crl.pem ]] && (($2)); then
+			l=$(ossl crl -noout -nextupdate <"$d/crl.pem" 2>/dev/null)
+			if cert_date "${l#*=}"; then crl=$ISO cd=$((DAYN - $1)); fi
+		fi
+		rec_split "$CF"
+		printf 'C|ca|%s||%s|%s|ok|||%s|%s|%s|%s|%s|%s\n' "$id" "${CUR_CN:-$id}" "$d/ca.crt" "$k" "$d/ca.key" "$crl" "$cd" "${lim//|/ }" "$CF"
+		[[ -r $d/issued && -r $d/index.txt ]] || continue
+		while IFS='|' read -r ser kind nm f st rv why rec; do
+			[[ -n $rec ]] || continue
+			rec_split "$rec"
+			cd=""
+			iso_days "$CUR_UNTIL" && cd=$((ISD - $1))
+			rec="$CUR_CN|$CUR_ISS|$CUR_FROM|$CUR_UNTIL|$cd|$CUR_ALG|$CUR_BITS|$CUR_SELF|$CUR_CA|$CUR_FP|$CUR_SANS"
+			l=""
+			[[ -f $d/certs/$f.key ]] && l="$d/certs/$f.key"
+			printf 'C|%s|%s|%s|%s|%s|%s|%s|%s||%s||||%s\n' "$kind" "$id" "$ser" "$nm" "$d/certs/$f.crt" "$st" "$rv" "$why" "$l" "$rec"
+		done <<EOF
+$(LC_ALL=C awk -F'\t' '{ sub(/\r$/, "") }
+			FNR == NR { split($3, r, ","); d = r[1]; S[toupper($4)] = $1; if (d != "") { if (length(d) == 13) d = "20" d; D[toupper($4)] = substr(d, 1, 4) "-" substr(d, 5, 2) "-" substr(d, 7, 2); Y[toupper($4)] = r[2] } next }
+			{ split($0, p, "|"); s = toupper(p[1]); i = length(p[1] p[2] p[3] p[4]) + 5; if (s in S) L[++n] = p[1] "|" p[2] "|" p[3] "|" p[4] "|" (S[s] == "R" ? "revoked" : "ok") "|" D[s] "|" Y[s] "|" substr($0, i) }
+			END { while (n) print L[n--] }' "$d/index.txt" "$d/issued" 2>/dev/null)
+EOF
+	done
+}
+cr_words() { # index -> CRS (status) CRC (code), CUR_* of the row
+	local i=$1
+	rec_split "${CR_REC[i]}"
+	days_txt "$CUR_DAYS"
+	CRS=$DT CRC=$DCODE
+	if [[ ${CR_ST[i]} == revoked ]]; then CRS=revoked CRC=d
+	elif [[ ${CR_T[i]} == ca ]]; then
+		[[ $DCODE == g ]] && ((CUR_DAYS <= CA_WARN)) && CRC=y
+	elif cr_newer "$i"; then CRC=d; fi
+	return 0
+}
+cr_newer() { # index : a later certificate for the same name took its place ; keeps CUR_*
+	local i=$1 j u=$CUR_UNTIL s
+	for ((j = 0; j < ${#CR_T[@]}; j++)); do
+		((j == i)) && continue
+		[[ ${CR_CA[j]} == "${CR_CA[i]}" && ${CR_T[j]} == "${CR_T[i]}" && ${CR_NAME[j]} == "${CR_NAME[i]}" && ${CR_ST[j]} != revoked ]] || continue
+		s=${CR_REC[j]#*|*|*|}
+		[[ ${s%%|*} > $u ]] && return 0
+	done
+	return 1
+}
+det_ca() {
+	local i=$1 x n k=0
+	cr_words "$i"
+	det_head "${CR_NAME[i]}"
+	if [[ ${CR_T[i]} == ca ]]; then
+		det_state "$CRC" "$DLONG"
+		dl_wrap "$YE" "Whoever has its key can impersonate any ${CR_LIM[i]:+of its }site${CR_LIM[i]:+s} on machines that trust it."
+		det_sub "private key"
+		case ${CR_KEY[i]} in
+		locked) det_state g "protected by a passphrase" ;;
+		plain) det_state y "without a passphrase" ;;
+		missing) det_state d "not here: nothing can be issued or revoked" ;;
+		*) det_state d "not readable by you" ;;
+		esac
+		det_long "" "${CR_KEYF[i]}" 2
+		det_sub "signs for"
+		if [[ -n ${CR_LIM[i]} ]]; then det_list "" "${CR_LIM[i]}" " "; else dl_wrap "$TX" "any name (no limit was set)"; fi
+		det_sub "revocation list (CRL)"
+		if [[ -n ${CR_CRL[i]} ]]; then
+			n=g
+			((CR_CRLD[i] <= 21)) && n=y
+			((CR_CRLD[i] < 0)) && n=r
+			det_state "$n" "valid until ${CR_CRL[i]}"
+			dl_wrap "$TX" "Copy it to every server that checks client certificates. After that date such a server refuses everybody: R writes it again."
+		else dl_wrap "$TX" "none yet: it is written after the first revocation, or with R."; fi
+		for ((n = 0; n < ${#CR_T[@]}; n++)); do [[ ${CR_T[n]} != ca && ${CR_CA[n]} == "${CR_CA[i]}" ]] && k=$((k + 1)); done
+		det_sub "issued ($k)"
+	else
+		if [[ ${CR_ST[i]} == revoked ]]; then
+			det_state d "revoked ${CR_RV[i]}${CR_WHY[i]:+ · ${CR_WHY[i]}}"
+		else
+			det_state "$DCODE" "$DLONG"
+			cr_newer "$i" && det_state d "a newer one took its place"
+		fi
+		det_field use "${CR_T[i]} certificate"
+		det_field serial "${CR_SER[i]}"
+		det_sub names
+		det_list "" "${CUR_SANS:-$CUR_CN}" ","
+	fi
+	det_life
+	det_field issuer "$CUR_ISS"
+	det_field key "${CUR_ALG:-?}${CUR_BITS:+ $CUR_BITS bit}"
+	det_sub files
+	det_long cert "${CR_FILE[i]}" 3
+	[[ ${CR_T[i]} != ca && -n ${CR_KEYF[i]} ]] && det_long key "${CR_KEYF[i]}" 3
+	[[ -n $CUR_FP ]] && det_long sha256 "$CUR_FP" 3
+	if [[ ${CR_T[i]} == ca ]]; then
+		dl_wrap "$TX" "Trusting it is up to you: this tool never changes a trust store. nginx asks for client certificates with ssl_client_certificate ca.crt; ssl_verify_client on; ssl_crl crl.pem;"
+	fi
+	cta_mark
+	dl_cta "$CRC" "$CRS" inspect
+	if [[ ${CR_T[i]} == ca ]]; then dl_keys "i|new" "R|write the CRL"; else dl_keys "i|new" "X|revoke" "F|as PFX"; fi
+}
+ca_slug() { # text -> SL
+	local s=$1 re='^[^A-Za-z0-9]*(.*[A-Za-z0-9])'
+	s=${s//[!A-Za-z0-9._-]/-}
+	[[ $s =~ $re ]] && s=${BASH_REMATCH[1]} || s=ca
+	SL=${s:0:60}
+}
+ca_serial() { # -> SER, 16 random bytes, positive
+	local h
+	SER=$(ossl rand -hex 16 2>/dev/null)
+	SER=${SER%$'\r'}
+	[[ $SER =~ ^[0-9a-f]{32}$ ]] || return 1
+	h=$(((16#${SER:0:1} & 7) | 4)) # the first bit off (no negative number), the second on (no leading zeros)
+	SER=$(printf '%s' "$h${SER:1}" | LC_ALL=C tr 'a-f' 'A-F')
+}
+ca_limits() { # "example.com 10.0.0.0/8" -> QL, the nameConstraints value ("" = no limit) ; 1 with QW
+	local w n=0 ip4=0 ip6=0 a b m i
+	local -a ws=()
+	QL="" QW=""
+	read -ra ws <<<"${1//,/ }"
+	((${#ws[@]})) || return 0
+	for w in "${ws[@]}"; do
+		if [[ $w == */* ]] && nt_ip4 "${w%/*}" && [[ ${w#*/} =~ ^[0-9]{1,2}$ ]] && ((10#${w#*/} <= 32)); then
+			a=$((10#${w#*/})) m=""
+			for i in 1 2 3 4; do
+				b=$((a > 8 ? 8 : (a < 0 ? 0 : a)))
+				a=$((a - 8))
+				m+="${m:+.}$((256 - (1 << (8 - b))))"
+			done
+			QL+=",permitted;IP:${w%/*}/$m" ip4=1
+		elif names_read "$w" loose && [[ $w != *"*"* && $QS == DNS:* ]]; then
+			QL+=",permitted;DNS:$w" n=1
+		else
+			QW="\"$w\" is no domain and no IPv4 range (10.0.0.0/8)"
+			return 1
+		fi
+	done
+	((n)) || {
+		QW="a domain is needed beside the address ranges"
+		return 1
+	}
+	# What is not mentioned would stay allowed.
+	((ip4)) || QL+=",excluded;IP:0.0.0.0/0.0.0.0"
+	QL="critical$QL,excluded;IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0"
+}
+lim_ok() { # limits : may a CA with these limits sign for every name in QN? 1 with QW
+	local d w ok
+	[[ -n $1 ]] || return 0
+	for d in "${QN[@]}"; do
+		ok=0
+		for w in $1; do
+			if [[ $w == */* ]]; then nt_ip4 "$d" && nt_in_net "$d" "$w" && ok=1
+			else [[ ${d#\*.} == "$w" || $d == *".$w" ]] && ok=1; fi
+		done
+		((ok)) && continue
+		QW="this CA may not sign for $d (only $1)"
+		return 1
+	done
+}
+ca_make() { # id name org years key-kind limits : PW_OUT is the passphrase ("" = none)
+	local id=$1 tmpd
+	x_begin && ca_serial && ca_limits "$6" || {
+		no_say "${QW:-the CA could not be prepared}"
+		return 1
+	}
+	key_args "$5"
+	{
+		printf '[req]\nprompt = no\nutf8 = yes\nstring_mask = utf8only\ndistinguished_name = dn\nx509_extensions = ext\n[dn]\n'
+		[[ -n $3 ]] && printf 'O = %s\n' "$3"
+		printf 'CN = %s\n[ext]\nbasicConstraints = critical,CA:TRUE,pathlen:0\nkeyUsage = critical,keyCertSign,cRLSign\nsubjectKeyIdentifier = hash\n' "$2"
+		[[ -n $QL ]] && printf 'nameConstraints = %s\n' "$QL"
+	} >"$TMPD/ca.cnf"
+	SHOWN_AS="openssl req -x509 …   (a new CA in $CA_HOME/$id; passphrase through stdin)"
+	run_shown ca_make_run "$id" "$(($4 * 365))" "$6"
+}
+ca_make_run() { # id days limits
+	local d="$CA_HOME/$1" t="$CA_HOME/.new.$$" rc=1
+	gate "make $d" || return 1
+	(umask 077 && mkdir -p -- "$CA_HOME" && mkdir -- "$t" "$t/certs" "$t/newcerts") || return 1
+	op "$TMPD/ca.cnf"
+	PW_IN=$PW_OUT
+	if x_make "$t/ca.key" 077 ca_key &&
+		pw_feed | (cd -- "$t" && umask 022 && ossl req -x509 -new -sha256 -config "$OP" -key ./ca.key -passin stdin -set_serial "0x$SER" -days "$2" -out ./ca.crt) &&
+		[[ -s $t/ca.crt ]] &&
+		(umask 077 && : >"$t/index.txt" && : >"$t/issued" && printf 'unique_subject = no\n' >"$t/index.txt.attr" && printf '1000\n' >"$t/crlnumber" && printf '%s\n' "$3" >"$t/limits") &&
+		[[ ! -e $d ]] && mv -- "$t" "$d"; then rc=0; fi
+	((rc)) && rm -rf -- "$t"
+	return $rc
+}
+ca_key() { # the new key of a CA, encrypted when there is a passphrase
+	if [[ -n $PW_OUT ]]; then printf '%s\n' "$PW_OUT" | ossl genpkey "${KA[@]}" -aes-256-cbc -pass stdin 2>/dev/null; else key_gen; fi
+}
+ca_pass() { # row of the CA -> PW_IN ; 1 (said)
+	PW_IN=""
+	case ${CR_KEY[$1]} in
+	plain) return 0 ;;
+	locked) ;;
+	*)
+		no_say "the key of this CA is not here, or not readable by you: ${CR_KEYF[$1]}"
+		return 1
+		;;
+	esac
+	[[ $GATE == "" ]] || return 0
+	ask_secret PW_IN "  passphrase of ${CR_NAME[$1]} "
+	pw_feed | c_ossl "${CR_CA[$1]}" pkey -in ./ca.key -noout -passin stdin 2>/dev/null && return 0
+	PW_IN=""
+	no_say "the passphrase does not open the key"
+	return 1
+}
+ca_row() { # ca-id -> CRI ; 1 when there is none
+	for ((CRI = 0; CRI < ${#CR_T[@]}; CRI++)); do [[ ${CR_T[CRI]} == ca && ${CR_CA[CRI]} == "$1" ]] && return 0; done
+	return 1
+}
+ca_cnf() { # extension lines : the configuration of openssl ca, paths relative to the folder of the CA
+	{
+		printf '[ca]\ndefault_ca = d\n[d]\ndatabase = ./index.txt\nserial = ./serial\ncrlnumber = ./crlnumber\nnew_certs_dir = ./newcerts\n'
+		printf 'certificate = ./ca.crt\nprivate_key = ./ca.key\ndefault_md = sha256\ndefault_days = 365\ndefault_crl_days = %s\n' "$CRL_DAYS"
+		printf 'unique_subject = no\npreserve = yes\npolicy = p\ncopy_extensions = none\nstring_mask = utf8only\nx509_extensions = ext\ncrl_extensions = crlx\n'
+		printf '[p]\ncommonName = supplied\n[crlx]\nauthorityKeyIdentifier = keyid:always\n'
+		printf '[ext]\nbasicConstraints = critical,CA:FALSE\nsubjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid\n%s\n' "$1"
+	} >"$TMPD/ca.cnf"
+	op "$TMPD/ca.cnf"
+}
+ca_issue() { # row-of-the-CA server|client name san days key-kind -> CI_B, the files' path without extension ; 1 = not done
+	local id=${CR_CA[$1]} d="$CA_HOME/${CR_CA[$1]}" kind=$2 nm=$3 san=$4 days=$5 use=serverAuth ku=digitalSignature f
+	rec_split "${CR_REC[$1]}"
+	[[ $CUR_DAYS =~ ^[0-9]+$ ]] && ((CUR_DAYS > 0)) || {
+		no_say "the CA itself has expired"
+		return 1
+	}
+	# A certificate that outlives its CA stops with it, and its date would lie.
+	((days > CUR_DAYS)) && days=$CUR_DAYS && say "Valid for $days days only: the CA ends then."
+	x_begin && ca_serial || return 1
+	ca_slug "$nm"
+	f="$SL-${SER:0:8}"
+	CI_B="$d/certs/$f"
+	[[ $kind == client ]] && use=clientAuth
+	[[ $6 == rsa* ]] && ku+=,keyEncipherment
+	key_args "$6"
+	req_cnf ignored "$nm" ""
+	ca_cnf "keyUsage = critical,$ku"$'\n'"extendedKeyUsage = $use${san:+$'\n'subjectAltName = $san}"
+	SHOWN_AS="openssl ca -in … -days $days -extensions $use > $CI_B.crt   (the key beside it, mode 0600)"
+	run_shown ca_locked "$id" ca_issue_run "$id" "$f" "$kind" "$nm" "$days"
+}
+ca_locked() { # ca-id cmd... : one at a time, or index.txt could lose a line
+	local l="$CA_HOME/$1/.lock" rc
+	shift
+	gate "write $l" || return 1
+	ut_lock "$l" 5 || {
+		echo "another run is using this CA"
+		return 1
+	}
+	"$@"
+	rc=$?
+	ut_unlock "$l"
+	return $rc
+}
+ca_issue_run() { # id file kind name days
+	local d="$CA_HOME/$1" b="$CA_HOME/$1/certs/$2" cnf=$OP req purp=sslserver out
+	gate "write $b.crt" || return 1
+	[[ ! -e $b.key && ! -e $b.crt ]] || return 1
+	x_make "$b.key" 077 key_gen || return 1
+	op "$TMPD/req.cnf"
+	req=$OP
+	op "$TMPD/req.csr"
+	out=$OP
+	if ! (cd -- "$d/certs" && ossl req -new -sha256 -config "$req" -key "./$2.key" -out "$out") ||
+		! printf '%s\n' "$SER" >"$d/serial" ||
+		! pw_feed | c_ossl "$1" ca -batch -notext -config "$cnf" -in "$out" -days "$5" -passin stdin -out "./certs/$2.new"; then
+		rm -f -- "$b.key" "$b.new"
+		return 1
+	fi
+	# The certificate, then its CA: what a server or an application wants in one file.
+	(umask 022 && set -C && cat -- "$b.new" "$d/ca.crt" >"$b.crt") || return 1
+	rm -f -- "$b.new"
+	today_days
+	cert_fields "$b.crt" "$TODAY" || return 1
+	rec_split "$CF"
+	(umask 077 && printf '%s|%s|%s|%s|%s|%s|%s|%s||%s|%s|%s|%s|%s|%s\n' "$SER" "$3" "$4" "$2" "$CUR_CN" "$CUR_ISS" "$CUR_FROM" "$CUR_UNTIL" \
+		"$CUR_ALG" "$CUR_BITS" "$CUR_SELF" "$CUR_CA" "$CUR_FP" "$CUR_SANS" >>"$d/issued") || return 1
+	[[ $3 == client ]] && purp=sslclient
+	c_ossl "$1" verify -CAfile ./ca.crt -purpose "$purp" "./certs/$2.crt" && return 0
+	echo "openssl does not accept the new certificate (the limits of this CA?): do not use it, revoke it"
+	return 1
+}
+ca_crl_run() { # id [serial reason] : revoke first, then write the list
+	local d="$CA_HOME/$1" cnf=$OP id=$1 rs=${3:-}
+	gate "write $d/crl.pem" || return 1
+	if [[ -n ${2:-} ]]; then
+		pw_feed | c_ossl "$id" ca -batch -config "$cnf" -revoke "./newcerts/$2.pem" ${rs:+-crl_reason "$rs"} -passin stdin || return 1
+	fi
+	pw_feed | c_ossl "$id" ca -batch -config "$cnf" -gencrl -passin stdin -out ./crl.new && [[ -s $d/crl.new ]] && mv -f -- "$d/crl.new" "$d/crl.pem" && return 0
+	rm -f -- "$d/crl.new"
+	[[ -n ${2:-} ]] && echo "it is revoked, but the list could not be written: press R on the CA"
+	return 1
+}
+ca_crl_say() { # ca-id
+	local l
+	[[ -z $GATE ]] || return 0
+	l=$(ossl crl -noout -nextupdate <"$CA_HOME/$1/crl.pem" 2>/dev/null)
+	cert_date "${l#*=}" && say "The list: $CA_HOME/$1/crl.pem, valid until ${B}$ISO$R"
+	say "It counts only on servers that have it: copy it there and reload them. After its"
+	say "date they refuse every client; R writes it again, --check warns before."
+}
+ca_live() {
+	local f
+	FORM_NOTES=()
+	for f in cn org yrs ck lim enc p1 p2 caid nms days lk pfx old q1 q2; do form_off "$f" 1; done
+	if [[ $what == "new CA" ]]; then
+		for f in cn org yrs ck lim enc; do form_off "$f" 0; done
+		form_note "Whoever has the key of a CA can impersonate any site on machines that trust it. Limits make that smaller: outside them its certificates are refused."
+		if [[ $enc == y ]]; then
+			form_off p1 0
+			form_off p2 0
+			form_note "Nobody can recover the passphrase. It is asked for every certificate."
+		else form_note "Without a passphrase everybody who can read the file is the CA."; fi
+		form_note "No machine trusts it until you import its ca.crt there yourself."
+		return 0
+	fi
+	for f in caid nms days lk; do form_off "$f" 0; done
+	if [[ $what == client ]]; then
+		form_off pfx 0
+		form_note "A client certificate proves who connects (mTLS): one name, a person or a device."
+		ca_row "$caid" && [[ -n ${CR_LIM[CRI]} ]] && form_note "This CA has limits: take an e-mail address. LibreSSL (macOS) holds a single word against them like a host name."
+		if [[ $pfx == y ]]; then
+			for f in old q1 q2; do form_off "$f" 0; done
+			form_note "A PFX of OpenSSL 3 is not read by old Windows (before 10 1709), old Java (before 8u301) and older macOS: choose \"for old systems\" there, with a long password."
+		fi
+	else form_note "All names and addresses the server is reached by: example.internal 10.0.0.5"; fi
+	return 0
+}
+ca_check() {
+	local re='^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$'
+	if [[ $what == "new CA" ]]; then
+		[[ -n $cn && $cn != *[,/+=]* ]] && cnf_ok "$cn" && ((${#cn} <= 64)) || {
+			form_bad cn "a name without quotes, \\ \$ # ; | , / + = (64 characters)"
+			return 1
+		}
+		ca_slug "$cn"
+		[[ ! -e $CA_HOME/$SL ]] || {
+			form_bad cn "there is a CA in $CA_HOME/$SL"
+			return 1
+		}
+		cnf_ok "$org" && ((${#org} <= 64)) || {
+			form_bad org "without quotes, \\ \$ # ; |"
+			return 1
+		}
+		ca_limits "$lim" || {
+			form_bad lim "$QW"
+			return 1
+		}
+		[[ $enc == y ]] || return 0
+		pw_bad "$p1" && form_bad p1 "$QW" && return 1
+		[[ $p1 == "$p2" ]] && return 0
+		form_bad p2 "the two differ"
+		return 1
+	fi
+	ca_row "$caid" || return 1
+	[[ $days =~ ^[0-9]{1,3}$ ]] && ((10#$days >= 1 && 10#$days <= 825)) || {
+		form_bad days "1 to 825 (Apple refuses more)"
+		return 1
+	}
+	if [[ $what == server ]]; then
+		names_read "$nms" loose && lim_ok "${CR_LIM[CRI]}" && return 0
+		form_bad nms "$QW"
+		return 1
+	fi
+	[[ -n $nms && $nms != *[,/+=]* ]] && cnf_ok "$nms" && ((${#nms} <= 64)) || {
+		form_bad nms "one name without quotes, \\ \$ # ; | , / + = (64 characters)"
+		return 1
+	}
+	if [[ $nms == *@* && ! $nms =~ $re ]]; then
+		form_bad nms "not an e-mail address"
+		return 1
+	fi
+	# openssl takes a name with a dot for a host name and holds it against the limits.
+	if [[ -n ${CR_LIM[CRI]} && $nms != *@* && $nms != *" "* && $nms == *.* ]]; then
+		form_bad nms "without a dot: this CA is limited to host names"
+		return 1
+	fi
+	[[ $pfx == y ]] || return 0
+	pw_bad "$q1" && form_bad q1 "$QW" && return 1
+	[[ $q1 == "$q2" ]] && return 0
+	form_bad q2 "the two passwords differ"
+	return 1
+}
+ca_new() { # i on the ca sheet
+	local what="new CA" cn org yrs ck lim enc p1 p2 caid="" nms days lk pfx old q1 q2 ids="" kinds="new CA" i san="" ok=0
+	action_busy && return
+	if [[ -z ${_FILES_LIB_LOADED:-} || $OSSL != ok ]]; then
+		toast "openssl and the shared files of the toolbox are needed" "$RE"
+		return
+	fi
+	for ((i = 0; i < ${#CR_T[@]}; i++)); do [[ ${CR_T[i]} == ca && ${CR_KEY[i]} != missing ]] && ids+="${ids:+|}${CR_CA[i]}"; done
+	if [[ -n $ids ]]; then
+		what=server kinds="server|client|new CA" caid=${ids%%|*}
+		sel_gi && [[ "|$ids|" == *"|${CR_CA[$GI]}|"* ]] && caid=${CR_CA[$GI]}
+	fi
+	term_open "Own CA"
+	form_new
+	form_add what make pick "$what" "" "$kinds"
+	form_add cn name text "" "such as: Example internal CA"
+	form_add org organization text "" "optional"
+	form_add yrs years pick 10 "" "10|5|3|15|20"
+	form_add ck key pick ec384 "rsa4096 for very old devices" "ec384|ec256|rsa4096|rsa3072"
+	form_add lim "only for" text "" "recommended: your domains and ranges, internal.example 10.0.0.0/8; empty = any name"
+	form_add enc "lock the key" yn y "with a passphrase, asked for every certificate"
+	form_add p1 "passphrase" secret "" "at least 8 characters, better a sentence"
+	form_add p2 "once more" secret ""
+	form_add caid CA pick "$caid" "" "$ids"
+	form_add nms "name" text ""
+	form_add days "days valid" text 365 "at most 825"
+	form_add lk key pick ec256 "rsa2048 for old programs" "ec256|ec384|rsa2048|rsa3072"
+	form_add pfx "PFX file too" yn y "one file with key and certificate, for browsers and phones"
+	form_add old "for old systems" yn n "3DES and SHA-1 instead of AES"
+	form_add q1 "PFX password" secret "" "at least 8 characters"
+	form_add q2 "once more" secret ""
+	form_run Make ca_check ca_live || {
+		term_close "cancelled"
+		return
+	}
+	printf '\n'
+	if [[ $what == "new CA" ]]; then
+		ca_slug "$cn"
+		PW_IN="" PW_OUT=""
+		[[ $enc == y ]] && PW_OUT=$p1
+		p1="" p2=""
+		read -ra QN <<<"${lim//,/ }"
+		ca_make "$SL" "$cn" "$org" "$yrs" "$ck" "${QN[*]-}" && ok=1
+		PW_IN="" PW_OUT=""
+		if ((ok)) && [[ -z $GATE ]]; then
+			say "Its certificate, for the machines that shall trust it: $CA_HOME/$SL/ca.crt"
+			say "Keep a copy of $CA_HOME/$SL in a safe place: the key exists only there."
+			[[ -n $lim ]] || say "${YE}It has no limits: its key can sign for any site. Guard it.$R"
+		fi
+	else
+		ca_row "$caid"
+		if ca_pass "$CRI"; then
+			if [[ $what == server ]]; then
+				names_read "$nms" loose
+				nms=${QN[0]} san=$QS
+			elif [[ $nms == *@* ]]; then san="email:$nms"; fi
+			printf '\n'
+			ca_issue "$CRI" "$what" "$nms" "$san" "$((10#$days))" "$lk" && ok=1
+			if ((ok)) && [[ -z $GATE ]]; then
+				if [[ $what == client && $pfx == y ]]; then
+					PW_IN="" PW_OUT=$q1
+					[[ $old == y ]] && i=1 || i=0
+					pfx_make "$CI_B.crt" "$CI_B.key" "$CI_B.pfx" "$i" || ok=0
+				fi
+				say "Certificate  $CI_B.crt"
+				say "Key          $CI_B.key"
+				[[ -f $CI_B.pfx ]] && say "PFX          $CI_B.pfx"
+			fi
+		fi
+		PW_IN="" PW_OUT="" q1="" q2=""
+	fi
+	if ((ok)); then term_close "done" "$GR"; else term_close "not made" "$RE"; fi
+}
+ca_crl() { # R on the ca sheet
+	sel_gi || return
+	action_busy && return
+	ca_row "${CR_CA[$GI]}" || return
+	term_open "Revocation list — ${CR_NAME[CRI]}"
+	say "Writes the list of revoked certificates again, valid for $CRL_DAYS days from now."
+	printf '\n'
+	if ! confirm_yes "  Write it? [y/N] " || ! ca_pass "$CRI"; then
+		term_close "cancelled"
+		return
+	fi
+	x_begin && ca_cnf "" || return
+	printf '\n'
+	SHOWN_AS="openssl ca -gencrl -out $CA_HOME/${CR_CA[CRI]}/crl.pem"
+	if run_shown ca_locked "${CR_CA[CRI]}" ca_crl_run "${CR_CA[CRI]}"; then
+		ca_crl_say "${CR_CA[CRI]}"
+		term_close "the list is written" "$GR"
+	else term_close "the list was not written" "$RE"; fi
+	PW_IN=""
+}
+ca_revoke() { # X on the ca sheet
+	sel_gi || return
+	action_busy && return
+	local i=$GI why rs
+	if [[ ${CR_T[i]} == ca ]]; then
+		toast "X: a CA cannot be revoked here; take its ca.crt off the machines that trust it" "$YE"
+		return
+	fi
+	if [[ ${CR_ST[i]} == revoked ]]; then
+		toast "it is revoked already" "$YE"
+		return
+	fi
+	ca_row "${CR_CA[i]}" || return
+	term_open "Revoke — ${CR_NAME[i]}"
+	rec_split "${CR_REC[i]}"
+	det_say names "${CUR_SANS:-$CUR_CN}"
+	det_say serial "${CR_SER[i]}"
+	det_say until "$CUR_UNTIL"
+	say ""
+	say "${YE}This cannot be undone. It works only where the new list (crl.pem) is used;"
+	say "browsers and most programs do not ask for it.$R"
+	printf '\n'
+	form_new
+	form_add why reason pick unspecified "" "unspecified|the key leaked|replaced|no longer used|the person left"
+	form_run Continue || {
+		term_close "cancelled"
+		return
+	}
+	case $why in "the key leaked") rs=keyCompromise ;; replaced) rs=superseded ;; "no longer used") rs=cessationOfOperation ;; "the person left") rs=affiliationChanged ;; *) rs="" ;; esac
+	if ! typed_name "${CR_NAME[i]}"; then
+		term_close "nothing was revoked"
+		return
+	fi
+	if ! ca_pass "$CRI" || ! x_begin || ! ca_cnf ""; then
+		term_close "nothing was revoked" "$RE"
+		return
+	fi
+	printf '\n'
+	SHOWN_AS="openssl ca -revoke ${CR_SER[i]}.pem ${rs:+-crl_reason $rs }&& openssl ca -gencrl"
+	if run_shown ca_locked "${CR_CA[i]}" ca_crl_run "${CR_CA[i]}" "${CR_SER[i]}" "$rs"; then
+		ca_crl_say "${CR_CA[i]}"
+		term_close "${CR_NAME[i]} is revoked" "$GR"
+	else term_close "the revocation did not finish" "$RE"; fi
+	PW_IN=""
+}
+
 # --- Certificate actions -------------------------------------------------------
 activate() { # Enter / o
 	if ! sel_gi; then
 		case $SHEET in
 		0) le_new ;;
+		4) ca_new ;;
 		*) start_scan "refreshed" ;;
 		esac
 		return
 	fi
-	((SHEET == 3)) && inspect row && return
+	if ((SHEET >= 3)); then
+		inspect row
+		return
+	fi
 	action_busy && return
 	case $SHEET in
 	0) le_view "$GI" ;;
@@ -3678,7 +5009,7 @@ acme_install_body() { # main ecc dir reload : acme.sh --install-cert (prints)
 
 le_install() { # I
 	((SHEET == 0)) || {
-		not_here I "install works on the certs sheet"
+		not_here I "install works on CERTS (1), and on INVENTORY (4) for what a CA sent"
 		return
 	}
 	sel_gi || return
@@ -4025,6 +5356,7 @@ new_item() { # i
 	case $SHEET in
 	0 | 1) le_new ;;
 	3) root_add ;;
+	4) ca_new ;;
 	2) sel_gi && setup_run "${SU_ID[$GI]}" ;;
 	esac
 }
@@ -4035,6 +5367,7 @@ do_remove() { # d
 	0) le_delete ;;
 	1) pv_forget ;;
 	3) root_remove ;;
+	4) toast "d: nothing is deleted here. X revokes; the files are in $CA_HOME" "$YE" ;;
 	*) not_here d "delete works on certificates and saved keys" ;;
 	esac
 }
@@ -4049,12 +5382,14 @@ handle_ev() {
 	case "$EV" in
 	KEY:i) new_item ;;
 	KEY:d) do_remove ;;
-	KEY:R) le_renew ;;
+	KEY:R) if ((SHEET == 4)); then ca_crl; else le_renew; fi ;;
 	KEY:E) le_domains ;;
-	KEY:I) le_install ;;
+	KEY:I) if ((SHEET == 3)); then sg_form; else le_install; fi ;;
+	KEY:C) csr_new ;;
+	KEY:F) cv_form ;;
 	KEY:A) le_auto ;;
 	KEY:T) le_dry ;;
-	KEY:X) le_revoke ;;
+	KEY:X) if ((SHEET == 4)); then ca_revoke; else le_revoke; fi ;;
 	KEY:v) inspect row ;;
 	KEY:V) inspect any ;;
 	KEY:L) le_history ;;
@@ -4113,9 +5448,85 @@ cli_fix() { # file [new-file]
 	fi
 }
 
+cli_csr() { # names [folder] [key kind]
+	local dirf=${2:-} dir
+	case ${3:-rsa2048} in rsa2048 | rsa3072 | rsa4096 | ec256 | ec384) ;; *)
+		cli_bad "the key is one of rsa2048 rsa3072 rsa4096 ec256 ec384"
+		return
+		;;
+	esac
+	names_read "$1" || {
+		cli_bad "$QW"
+		return
+	}
+	csr_dir
+	cli_ok "Make a new key and a request for ${QN[*]} in $dir?" || return
+	csr_make "${3:-rsa2048}" "$dir" && csr_after
+}
+cli_install() { # certificate key [chain]
+	local c k h=${3:-}
+	pf_typed c "$1" "$PWD"
+	pf_typed k "$2" "$PWD"
+	[[ -n $h ]] && pf_typed h "$h" "$PWD"
+	sg_install "$c" "$h" "$k" "${k%.*}.csr" "${k%.*}.crt"
+}
+cli_convert() { # file new-file [key]
+	local f n k=${3:-} to old=0 wk=0 p2
+	pf_typed f "$1" "$PWD"
+	pf_typed n "$2" "$PWD"
+	case $n in
+	*.[pP]12 | *.[pP][fF][xX]) to=pfx ;;
+	*.der) to=der ;;
+	*.pem | *.crt) to=pem ;;
+	*)
+		cli_bad "the new file ends in .pfx, .p12, .der, .pem or .crt: that says what it becomes"
+		return
+		;;
+	esac
+	PW_IN="" PW_OUT=""
+	if [[ $to == pfx ]]; then
+		[[ -n $k ]] || { key_near "$f" && k=$KF; }
+		[[ -n $k ]] || {
+			cli_bad "a PFX file needs the private key as the third argument"
+			return
+		}
+		pf_typed k "$k" "$PWD"
+		cli_ok "Write $n with the certificate and the key $k?" || return
+		if [[ -z $GATE ]]; then
+			key_pass "$k" || return
+			ask_secret PW_OUT "  password for the new file "
+			((CLI_REF)) && return
+			pw_bad "$PW_OUT" && cli_bad "the password: $QW" && return
+			ask_secret p2 "  once more "
+			[[ $PW_OUT == "$p2" ]] || {
+				cli_bad "the two passwords differ"
+				return
+			}
+		fi
+		confirm_extra "  For old systems (3DES and SHA-1; Windows before 10 1709, Java before 8u301)? [y/N] " && old=1
+	else
+		cli_ok "Write $n?" || return
+		if [[ $f == *.[pP]12 || $f == *.[pP][fF][xX] ]]; then
+			x_begin && ! pfx_open "$f" && ask_secret PW_IN "  password of ${f##*/} "
+			((CLI_REF)) && return
+			[[ $to == pem ]] && confirm_extra "  Write its private key too (${n%.*}.key, no passphrase)? [y/N] " && wk=1
+		fi
+	fi
+	cv_run "$f" "$to" "$n" "$k" "$old" "$wk"
+	PW_IN="" PW_OUT=""
+}
+
 cli_verb() { # renew certificate | inspect … | fix-chain … : (act_cli, lib/tui.sh)
 	local n=$2 i hits=0
 	case $1 in
+	csr | install | convert)
+		if [[ -z ${_FILES_LIB_LOADED:-} ]] || ! command -v openssl >/dev/null 2>&1; then
+			cli_bad "openssl and lib/files.sh are needed"
+			return
+		fi
+		"cli_$1" "${@:2}"
+		return
+		;;
 	inspect)
 		cli_inspect "$2" "${3:-}"
 		return
@@ -4207,8 +5618,35 @@ EOF
 				ck_add warn "$n" "expires in $CUR_DAYS day(s)$use"
 			else ck_add ok "$n" "$CUR_DAYS days left$use"; fi
 			;;
+		request) ck_add ok "$n" "a request that waits for its certificate" ;;
 		*) ck_add unknown "$n" "cannot be read$use" ;;
 		esac
+	done
+	# The own CA, as "ca-id" and "ca-id/name".
+	for ((i = 0; i < ${#CR_T[@]}; i++)); do
+		cr_words "$i"
+		n=${CR_CA[$i]}
+		[[ ${CR_T[$i]} == ca ]] || n+="/${CR_NAME[$i]}"
+		if [[ ${CR_T[$i]} == ca && -n ${CR_CRLD[$i]} ]]; then
+			use="its revocation list ends ${CR_CRL[$i]} (R on the ca sheet writes it again)"
+			if ((CR_CRLD[i] < 0)); then
+				ck_add crit "$n" "its revocation list ended ${CR_CRL[$i]}: servers that use it refuse every client"
+			elif ((CR_CRLD[i] <= crit)); then
+				ck_add crit "$n" "$use"
+			elif ((CR_CRLD[i] <= warn)); then ck_add warn "$n" "$use"; fi
+		fi
+		[[ $CRS == revoked ]] && continue
+		if [[ ! $CUR_DAYS =~ ^-?[0-9]+$ ]]; then
+			ck_add unknown "$n" "its expiry date cannot be read"
+		elif [[ ${CR_T[$i]} != ca ]] && { cr_newer "$i" || ((CUR_DAYS < -30)); }; then
+			: # replaced, or ended so long ago that nobody waits for it
+		elif ((CUR_DAYS < 0)); then
+			ck_add crit "$n" "expired $((-CUR_DAYS)) day(s) ago"
+		elif ((CUR_DAYS <= crit)); then
+			ck_add crit "$n" "expires in $CUR_DAYS day(s)"
+		elif ((CUR_DAYS <= warn)) || { [[ ${CR_T[$i]} == ca ]] && ((CUR_DAYS <= CA_WARN)); }; then
+			ck_add warn "$n" "expires in $CUR_DAYS day(s)"
+		else ck_add ok "$n" "$CUR_DAYS days left"; fi
 	done
 	ck_end
 }
@@ -4249,6 +5687,13 @@ EOF
 		js_row file "${IV_PATH[$i]}" state "${IV_ST[$i]}" name "$CUR_CN" days_left# "$CUR_DAYS" until "$CUR_UNTIL" \
 			names "$CUR_SANS" issuer "$CUR_ISS" self_signed? "$est" \
 			key_state "${IV_KEY[$i]}" key_file "${IV_KEYF[$i]}" used_by "${IV_USE[$i]//$'\t'/, }"
+	done
+	js_table own_ca
+	for ((i = 0; i < ${#CR_T[@]}; i++)); do
+		rec_split "${CR_REC[$i]}"
+		js_row kind "${CR_T[$i]}" ca "${CR_CA[$i]}" name "${CR_NAME[$i]}" state "${CR_ST[$i]}" days_left# "$CUR_DAYS" until "$CUR_UNTIL" \
+			names "$CUR_SANS" serial "${CR_SER[$i]}" revoked "${CR_RV[$i]}" reason "${CR_WHY[$i]}" certificate "${CR_FILE[$i]}" \
+			limits "${CR_LIM[$i]}" key_state "${CR_KEY[$i]}" crl_until "${CR_CRL[$i]}"
 	done
 	js_table notes
 	for ((i = 0; i < ${#INV_W[@]}; i++)); do js_row text "${INV_W[$i]}"; done
@@ -4306,6 +5751,16 @@ EOF
 		printf '  %s %s %-11s %-9s %s%s\n' "$a" "$b" "${CUR_UNTIL:--}" "$IVK" "${IV_PATH[$i]}" "${c:+ ($c)}"
 	done
 	for ((i = 0; i < ${#INV_W[@]}; i++)); do printf '  note: %s\n' "${INV_W[$i]}"; done
+
+	((${#CR_T[@]})) && printf '\n  OWN CA\n  %-30s %-10s %-11s %-9s %s\n' NAME LEFT UNTIL KIND FILE
+	for ((i = 0; i < ${#CR_T[@]}; i++)); do
+		cr_words "$i"
+		a=${CR_NAME[$i]}
+		[[ ${CR_T[$i]} == ca ]] || a="  $a"
+		cell a "$a" 30
+		cell b "$CRS" 10
+		printf '  %s %s %-11s %-9s %s\n' "$a" "$b" "${CUR_UNTIL:--}" "${CR_T[$i]}" "${CR_FILE[$i]}"
+	done
 
 	printf '\n  DNS API KEYS\n'
 	printf '  %-18s %-14s %-10s %s\n' PROVIDER ACME.SH CERTBOT PLUGIN

@@ -91,6 +91,13 @@ M|ports||3|3 risky listeners|Bind them to 127.0.0.1 or block them in the firewal
 M|docker||0|0 problems|Read their logs in the docker tool.|
 M|backup|db|20|20h ago|Open the backup tool: read the log, run the job.|
 M|backup|files|170|170h ago|Open the backup tool: read the log, run the job.|c
+M|files||3|3%|9300 open of 300000|
+M|conntrack||81|81%|212000 of 262144 connections|
+M|smart||2|2 of 3|sdb: the drive says it is failing, sda: 3 unreadable sectors|c
+M|raid||0|ok|md0: in sync|
+M|temp|||none|no sensor here|n
+M|eol||150|150d|free security updates until 2027-06-01 (eol.conf); paid or extended support until 2032-04-21|
+M|trend|space /home|3|3d|/home is 96% full and grows 1.33 points a day (from the runs recorded here)|
 M|drift||2|2 changed|Listening ports: tcp · 8080 · 0.0.0.0 added, Accounts: deploy removed|
 M|backup|weekly|30|30h ago|Open the backup tool: read the log, run the job.|
 M|tasks||0|ok|Open the cron tool and read the job's log.|
@@ -103,6 +110,7 @@ M|sshperms||1|1 loose|id_rsa (-rw-r--r--)|
 M|fail2ban||0|running|fail2ban is running|
 M|custom|api-health|0|ok|exit 0 (expected exit 0)|
 M|custom|cert-expiry|1|failed|the certificate of example.com:443 expires on 2026-12-22 (9 days; limit 30)|w
+M|custom|shop||skipped|the network is down (see Outbound reachability): no HTTP answer from https://shop.example.com/|u
 Z|done
 EOF
 	hl_eval
@@ -116,6 +124,15 @@ EOF
 	# State strips (one cell per recorded run) and the runs' worst state.
 	H_STR=(ggggyyy gggyyrrr ggyyrr yyyy ggggygg)
 	HL_WSTR=gggyggyyyryyrrrr
+	# Runs ok / known in 7 and 30 days, then the line through the last 14 days.
+	H_FIRST=$((HL_NOW - 40 * 86400))
+	H_NUM=("600 672 2800 2880 0 0 300 124" "0 672 90 2880 400 80 300 91" "672 672 2880 2880 1330 93 320 72" "0 672 0 2880 -1000 99 320 12" "670 672 2870 2880 0 0 300 0")
+
+	# What the hook was told, a planned window, a runbook, the heartbeat.
+	BK_ID=(disk) BK_INST=("*") BK_NAME=(disk-full)
+	WN_WHAT=(disk,security) WN_FROM=($((HL_NOW + 7200))) WN_TO=($((HL_NOW + 14400))) WN_NOTE=("new disk array")
+	TD_KEY=("disk:/home" memory) TD_SAID=(c o) TD_ST=(c c) TD_N=(9 1) TD_BAD=(9 1) TD_AT=($((HL_NOW - 7200)) 0) TD_WAIT=("" "")
+	HB_SHOW="" HB_LAST=""
 
 	# State changes, newest first.
 	E_T=($((HL_NOW - 600)) $((HL_NOW - 3600)) $((HL_NOW - 7200)) $((HL_NOW - 86400)))
@@ -131,7 +148,7 @@ fr_health_clear() {
 	R_ST=() R_MUTE=() R_W=() R_C=() ORD=()
 	N_OK=0 N_WARN=0 N_CRIT=0 N_UNK=0 N_MUTED=0
 	HL_WORST=o
-	H_KEY=() H_SINCE=() H_ST=() H_VALS=() H_STR=() HL_WSTR=""
+	H_KEY=() H_SINCE=() H_ST=() H_VALS=() H_STR=() H_NUM=() H_FIRST=0 HL_WSTR=""
 	E_T=() E_KEY=() E_FROM=() E_TO=() E_VAL=()
 }
 
@@ -162,7 +179,7 @@ fr_health_sel_gi() { # a row index range / table index (checks, custom, history)
 }
 
 frames_states() {
-	printf '%s\n' overview checks custom history schedule search noresults help settings pending empty toast busy compact smallfull tiny hidden muted override mute badline security secfind hook untrusted event schedrun
+	printf '%s\n' overview checks custom history schedule search noresults help settings pending empty toast busy compact smallfull tiny hidden muted override mute badline security secfind hook untrusted event schedrun window winend winpast rules digest heartbeat pingfail prom trend linked held skipped smart
 	((FR_QUICK)) && return 0
 	printf '%s\n' warnfind okfind hidden-end end
 }
@@ -255,7 +272,22 @@ frames_apply() { # STATE
 		HL_TRUST=changed
 		;;
 	event) SHEET=3 ;;
-	schedrun) SHEET=4 ;;
+	schedrun | winend | rules | digest | heartbeat | pingfail | prom) SHEET=4 ;;
+	winpast)
+		SHEET=4
+		WN_FROM=($((HL_NOW - 7200))) WN_TO=($((HL_NOW - 60)))
+		;;
+	esac
+	case $st in
+	window | winend | held) # everything, on now
+		WN_WHAT=("*") WN_FROM=($((HL_NOW - 600))) WN_TO=($((HL_NOW + 6600)))
+		TD_WAIT=("held back, maintenance until 2026-12-13 13:50" "")
+		;;
+	rules) HL_HOLD=3 HL_RECOVER=1 HL_REMIND=24 ;;
+	digest) HL_DIGEST="mon 08:00" ;;
+	heartbeat) HB_SHOW="https://hc-ping.example.com/***" HB_LAST="$((HL_NOW - 840))|0" ;;
+	pingfail) HB_SHOW="https://hc-ping.example.com/***" HB_LAST="$((HL_NOW - 840))|28" ;;
+	prom) HL_PROM=/var/lib/prometheus/node-exporter/toolbox-health.prom ;;
 	esac
 
 	build_list
@@ -270,6 +302,16 @@ frames_apply() { # STATE
 	hook) fr_health_sel_gi 2 ;;
 	event) fr_health_sel_gi 1 ;;
 	schedrun) fr_health_sel_gi 3 ;;
+	winend | winpast) fr_health_sel_gi "$IX_WIN" ;;
+	rules) fr_health_sel_gi 6 ;;
+	digest) fr_health_sel_gi 7 ;;
+	heartbeat | pingfail) fr_health_sel_gi 8 ;;
+	prom) fr_health_sel_gi 9 ;;
+	trend) fr_health_sel_metric trend "space /home" ;;
+	linked) fr_health_sel_metric disk / ;;
+	held) fr_health_sel_metric disk /home ;;
+	skipped) fr_health_sel_metric custom shop ;;
+	smart) fr_health_sel_metric smart "" ;;
 	hidden-end)
 		SHOW_HID=1
 		build_list

@@ -42,6 +42,7 @@ stale branches, stashes, last commit, remote — with safe bulk actions
 | 05 | TAGS | tags of the selected repo (`for-each-ref refs/tags`, newest first) | type (annotated/lightweight/at HEAD), creator+age, message subject, peeled target |
 | 06 | HISTORY | last 1000 commits (`log --all`, lazy job) | oid, author, age, parents, decorations; `v` shows the commit |
 | 07 | REMOTES | every remote of the selected repo (config parse, masked) | masked fetch/push URLs, fetch refspec, tracking-branch count |
+| 08 | REPORT | what makes the selected repo big, and what its history holds | size, value, note, suggested action |
 
 ## Keys
 

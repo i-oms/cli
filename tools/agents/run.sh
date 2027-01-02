@@ -8,11 +8,11 @@
 #    · alternate screen, cursor hidden, single buffered repaint (no flicker)
 #    · semantic color: green = ready, yellow = action needed, magenta = paid
 #    · no painted background, so light and dark terminal themes both work
-#    · mouse and keyboard are equal citizens; 3-5 core keys always on screen
-#    · catalog is grouped behind filter tabs, details shown on demand
+#    · mouse and keyboard are equal citizens; filter tabs, details on demand
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  filter
 #         Enter      open (installs first if needed)
 #         i install  d / u uninstall  c clear cache   o open
+#         R newer versions?  U update the marked (Space / a) or all of them
 #         r refresh  / search    ? help  s settings  q quit  PgUp PgDn
 #         from the toolbox: q / b back to its list, Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = open · wheel = scroll
@@ -241,6 +241,136 @@ detect_installed() {
 	done
 }
 
+# --- Newer versions -----------------------------------------------------------
+# Asked only on R (or U before any answer): one `npm outdated` for the agents
+# npm installed. Per catalog index: UPD_OLD / UPD_NEW, "" when nothing is newer.
+UPD_OLD=()
+UPD_NEW=()
+UPD_ASKED=0
+UPD_ON=0 # 1 while npm is asked
+AMARK=" " # marked catalog indices, " 3 7 "
+
+upd_kind() { # catalog index -> UK, what can update it: npm | pipx | uv | "" (its own updater, or not installed)
+	local id name cat pkg _r
+	UK=""
+	[[ ${INSTALLED[$1]:-0} == 1 ]] || return 0
+	IFS='|' read -r id name cat pkg _r <<<"${TOOLS[$1]}"
+	# A program on PATH that npm did not install (a vendor's own installer) has
+	# no folder there: npm would only add a second copy.
+	pkg_dir "$pkg"
+	[[ -z $PD ]] || UK=$PK_KIND
+}
+
+upd_lt() { # a b : 0 when version a is older than b (1.2.0-rc1 counts as older than 1.2.0)
+	local a=${1%%+*} b=${2%%+*} x y i
+	local -a A B
+	IFS=. read -r -a A <<<"${a%%-*}"
+	IFS=. read -r -a B <<<"${b%%-*}"
+	for ((i = 0; i < ${#A[@]} || i < ${#B[@]}; i++)); do
+		x=${A[i]:-0} y=${B[i]:-0}
+		x=${x%%[!0-9]*} y=${y%%[!0-9]*}
+		((10#${x:-0} < 10#${y:-0})) && return 0
+		((10#${x:-0} > 10#${y:-0})) && return 1
+	done
+	[[ $a == *-* && $b != *-* ]]
+}
+
+upd_parse() { # npm outdated --parseable on stdin (FOLDER:NAME@WANTED:NAME@HERE:NAME@NEWEST) -> N|name|here|newest
+	local l n b c d re='^(.*[/\\]node_modules[/\\].*):((@[^/:@]+/)?[^/:@]+)@[^:@]*:(@[^/:@]+/)?[^/:@]+@([^:@]+):(@[^/:@]+/)?[^/:@]+@([^:@]+)(:|$)'
+	while IFS= read -r l || [[ -n $l ]]; do
+		[[ ${l%$'\r'} =~ $re ]] || continue
+		d=${BASH_REMATCH[1]//\\//} n=${BASH_REMATCH[2]} b=${BASH_REMATCH[5]} c=${BASH_REMATCH[7]}
+		# npm also names copies inside other packages: only the global one counts.
+		[[ ${d%"/node_modules/$n"} == "$d" || ${d%"/node_modules/$n"} == */node_modules/* ]] ||
+			printf 'N|%s|%s|%s\n' "$n" "$b" "$c"
+	done
+	return 0
+}
+
+upd_job() { # package... : in the background -> N| lines, or E|reason
+	local d o rc l why=""
+	d=$(mktemp "${TMPDIR:-/tmp}/agents-upd.XXXXXX") || return 1
+	o=$(ut_tmo 90 npm outdated -g --parseable "$@" 2>"$d" </dev/null)
+	rc=$?
+	# npm exits 1 when something is outdated and when it failed.
+	if ((rc)) && [[ -z $o ]]; then
+		while IFS= read -r l; do
+			l=${l%$'\r'}
+			case $l in *"npm error code"* | *"npm ERR! code"*) why=${l##* } && break ;; esac
+		done <"$d"
+		((rc == 124)) && why="no answer in 90 seconds"
+		printf 'E|%s\n' "${why:-npm failed (code $rc)}"
+	else
+		printf 'K|\n'
+		upd_parse <<<"$o"
+	fi
+	rm -f -- "$d"
+}
+
+upd_apply() { # stdin: upd_job output -> UPD_*, UPD_N ; 1 + UPD_ERR when npm gave no answer
+	local tag a b c i id name cat pkg _r ok=0
+	UPD_ERR="npm gave no answer" UPD_N=0
+	local -a old=() new=()
+	for ((i = 0; i < ${#TOOLS[@]}; i++)); do old+=("") new+=(""); done
+	while IFS='|' read -r tag a b c; do
+		case $tag in
+		K) ok=1 ;;
+		E) ctl_clean UPD_ERR "$a" ;;
+		N)
+			# A pre-release can be ahead of the newest release: not an update.
+			[[ $b$c != *[!0-9A-Za-z.+-]* ]] && upd_lt "$b" "$c" || continue
+			for ((i = 0; i < ${#TOOLS[@]}; i++)); do
+				IFS='|' read -r id name cat pkg _r <<<"${TOOLS[$i]}"
+				[[ $pkg == "$a" ]] && old[i]=$b new[i]=$c UPD_N=$((UPD_N + 1))
+			done
+			;;
+		esac
+	done
+	((ok)) || return 1
+	UPD_OLD=("${old[@]}") UPD_NEW=("${new[@]}") UPD_ASKED=1
+}
+
+upd_toast() { # the answer in one line
+	if ((UPD_N == 0)); then
+		toast "no newer version on npm" "$GR"
+	elif ((UPD_N == 1)); then
+		toast "1 agent has a newer version — U updates it" "$YE"
+	else
+		toast "$UPD_N agents have a newer version — U updates them" "$YE"
+	fi
+}
+
+check_updates() { # R
+	local i id name cat pkg _r
+	local -a names=()
+	if bg_busy; then
+		toast "busy — try again in a moment" "$YE"
+		return
+	fi
+	if ! has_npm || [[ -z ${_UT_LIB_LOADED:-} ]]; then
+		toast "npm is not installed" "$YE"
+		return
+	fi
+	for ((i = 0; i < ${#TOOLS[@]}; i++)); do
+		upd_kind "$i"
+		[[ $UK == npm ]] || continue
+		IFS='|' read -r id name cat pkg _r <<<"${TOOLS[$i]}"
+		names+=("$pkg")
+	done
+	if ((${#names[@]} == 0)); then
+		toast "no agent here was installed with npm" "$YE"
+		return
+	fi
+	toast "" ""
+	UPD_ON=1
+	BUSY_MSG="asking npm for newer versions…"
+	prog_begin
+	bg_start upd_job "${names[@]}" && return 0
+	UPD_ON=0
+	prog_end
+	toast "no temp folder to work in" "$RE"
+}
+
 # --- Disk usage -------------------------------------------------------------
 # "Cache" here means regenerable data only: subdirectories these CLIs rebuild
 # on the next run. Credentials, settings, session history and project data are
@@ -449,6 +579,7 @@ scan_apply() { # stdin: scan_job output -> versions, NPM_ROOT, INSTALLED, sizes
 # Refresh: installed state now (fast), sizes and versions in the background.
 start_scan() { # [toast when finished] [busy label]
 	SCAN_DONE_MSG=${1:-}
+	UPD_ON=0
 	BUSY_MSG=${2:-measuring disk usage…}
 	detect_installed
 	SIZES_PENDING=1
@@ -468,10 +599,25 @@ EOF
 }
 
 scan_collect() { # main loop: apply the job's result once it has finished
-	bg_busy || return 0
+	bg_busy || {
+		UPD_ON=0 # an action screen stopped the question
+		return 0
+	}
 	local rc=0
 	bg_poll || rc=$?
 	((rc == 1)) && return 0
+	if ((UPD_ON)); then
+		UPD_ON=0
+		prog_end
+		if ((rc == 0)) && upd_apply <"$BG_OUT"; then
+			build_list
+			upd_toast
+		else
+			((rc)) && UPD_ERR="it was stopped"
+			toast "npm was not asked: $UPD_ERR" "$RE"
+		fi
+		return 0
+	fi
 	if ((rc == 0)) && scan_apply <"$BG_OUT"; then
 		prog_end
 		build_list
@@ -586,9 +732,13 @@ list_row() { # filtered index -> LR is exactly the left pane width
 	local name="${F_NAME[$i]}" cat="${F_CAT[$i]}" ins="${F_STATUS[$i]}"
 	local sel=0
 	((i == SEL)) && sel=1
-	local nm st status sc dotc dot sz=""
+	local nm st status sc dotc dot sz="" mk=" "
+	[[ $AMARK == *" $gi "* ]] && mk="${A}✔${R}"
 	fit_to nm "$name" "$NAMEW"
-	if ((ins)); then
+	if ((ins)) && [[ -n ${UPD_NEW[$gi]:-} ]]; then
+		status="update"
+		sc=$YE
+	elif ((ins)); then
 		status="installed"
 		sc=$GR
 	else
@@ -604,10 +754,11 @@ list_row() { # filtered index -> LR is exactly the left pane width
 		sz=$HU
 	fi
 	if ((sel)); then
-		LR="${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${sc}${st}${R}"
+		[[ $mk == " " ]] || mk+=$SB
+		LR="${SB}${A}▌${R}${SB}${mk}${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${sc}${st}${R}"
 		((SHOW_SIZE)) && LR+="${SB} ${DI}${sz}${R}"
 	else
-		LR="  ${dotc}${dot}${R} ${TX}${nm}${R} ${sc}${st}${R}"
+		LR=" ${mk}${dotc}${dot}${R} ${TX}${nm}${R} ${sc}${st}${R}"
 		((SHOW_SIZE)) && LR+=" ${DI}${sz}${R}"
 	fi
 }
@@ -649,6 +800,9 @@ build_details() {
 	else
 		DL+=("${DI}${lbl}${R}${YE}○ not installed${R}")
 	fi
+	if [[ ${F_STATUS[$SEL]} == 1 && -n ${UPD_NEW[$idx]:-} ]]; then
+		DL+=("${DI}update   ${R}${YE}${UPD_OLD[$idx]} → ${UPD_NEW[$idx]}${R}")
+	fi
 	if [[ ${F_STATUS[$SEL]} == 1 ]] && ((SIZES_PENDING)); then
 		det_field size "…"
 		det_field cache "…"
@@ -676,8 +830,14 @@ build_details() {
 	fi
 	DL+=("")
 	if [[ ${F_STATUS[$SEL]} == 1 ]]; then
+		if [[ -n ${UPD_NEW[$idx]:-} ]]; then
+			line="${B}U${R}${DI} update${R}"
+		else
+			line="${B}R${R}${DI} newer version?${R}"
+		fi
 		DL+=("${GR}●${R}${TX} ready${R}  ${DI}·${R}  ${B}Enter${R}${DI} to launch${R}")
 		DL+=("${B}d${R}${TX} uninstall${R}  ${DI}·${R}  ${B}c${R}${DI} clear cache${R}")
+		DL+=("$line")
 	else
 		DL+=("${YE}○${R}${TX} install${R}  ${DI}·${R}  ${B}Enter${R}${DI} to get + open${R}")
 	fi
@@ -780,7 +940,7 @@ render_compact() {
 
 	LIST_TOP=5
 	LIST_BOTTOM=$((rows - 2))
-	local k fi name cat ins nm st sc tier tierc dot dotc namew gi sz
+	local k fi name cat ins nm st sc tier tierc dot dotc namew gi sz mk
 	SHOW_SIZE=0
 	namew=$((cols - 21))
 	if ((cols >= 76)); then
@@ -799,7 +959,12 @@ render_compact() {
 		cat="${F_CAT[$fi]}"
 		ins="${F_STATUS[$fi]}"
 		fit_to nm "$name" "$namew"
-		if ((ins)); then
+		mk=" "
+		[[ $AMARK == *" ${F_IDX[$fi]} "* ]] && mk="${A}✔${R}"
+		if ((ins)) && [[ -n ${UPD_NEW[${F_IDX[$fi]}]:-} ]]; then
+			st="update"
+			sc=$YE
+		elif ((ins)); then
 			st="installed"
 			sc=$GR
 		else
@@ -819,13 +984,14 @@ render_compact() {
 			sz=" ${DI}${HU}${R}"
 		fi
 		if ((fi == SEL)); then
+			[[ $mk == " " ]] || mk+=$SB
 			if ((SHOW_SIZE)); then
-				L+=("${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${tierc}${tier}${R}${SB} ${sc}${st}${R}${SB}${sz}${R}")
+				L+=("${SB}${A}▌${R}${SB}${mk}${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${tierc}${tier}${R}${SB} ${sc}${st}${R}${SB}${sz}${R}")
 			else
-				L+=("${SB}${A}▌${R}${SB} ${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${tierc}${tier}${R}${SB} ${sc}${st}${R}")
+				L+=("${SB}${A}▌${R}${SB}${mk}${dotc}${dot}${R}${SB} ${B}${TX}${nm}${R}${SB} ${tierc}${tier}${R}${SB} ${sc}${st}${R}")
 			fi
 		else
-			L+=("  ${dotc}${dot}${R} ${TX}${nm}${R} ${tierc}${tier}${R} ${sc}${st}${R}${sz}")
+			L+=(" ${mk}${dotc}${dot}${R} ${TX}${nm}${R} ${tierc}${tier}${R} ${sc}${st}${R}${sz}")
 		fi
 	done
 
@@ -847,7 +1013,7 @@ render_compact() {
 		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help${R}"
 		kp="  ↑↓ move  ⏎ open  / find  ? help"
 	fi
-	if ((SIZES_PENDING)); then
+	if ((SIZES_PENDING || UPD_ON)); then
 		# Compact has no status line: the busy indicator takes the legend's place.
 		local bm=${TOAST:-$BUSY_MSG}
 		((${#bm} > cols - 6)) && clip_to bm "$bm" $((cols - 6))
@@ -872,7 +1038,7 @@ render_compact() {
 # The full footer's last line (busy spinner, toast or the counters).
 agents_status_line() { # cols -> SL
 	local cols=$1 status statusp sn rinf rinfp
-	if ((SIZES_PENDING)); then
+	if ((SIZES_PENDING || UPD_ON)); then
 		# Busy indicator (DESIGN.md §5): spinner, then the toast or the job label.
 		busy_hint
 		((${#TOAST} + ${#BUSY_MSG} + ${#BH} + 6 <= cols)) || BH=""
@@ -886,6 +1052,11 @@ agents_status_line() { # cols -> SL
 	elif [[ -n $TOAST ]]; then
 		status="${TOASTC}  ${TOAST}${R}"
 		statusp="  ${TOAST}"
+	elif [[ $AMARK != " " ]]; then
+		local -a mk
+		read -r -a mk <<<"$AMARK"
+		status="  ${A}✔${R}${DI} ${#mk[@]} marked  ·  U update  ·  Space toggle  ·  Esc clear${R}"
+		statusp="  ✔ ${#mk[@]} marked  ·  U update  ·  Space toggle  ·  Esc clear"
 	elif ((cols >= 106)); then
 		status="  ${DI}${CY}●${R}${DI} free  ${R}${A2}●${R}${DI} paid  ·  ${GR}●${R}${DI} installed  ·  click a row to select, click again to open${R}"
 		statusp="  ● free  ● paid  ·  ● installed  ·  click a row to select, click again to open"
@@ -930,7 +1101,7 @@ agents_status_line_compact() { # cols -> SL
 		keys="  ${B}↑↓${R}${DI} move  ${R}${B}⏎${R}${DI} open  ${R}${B}/${R}${DI} find  ${R}${B}?${R}${DI} help${R}"
 		kp="  ↑↓ move  ⏎ open  / find  ? help"
 	fi
-	if ((SIZES_PENDING)); then
+	if ((SIZES_PENDING || UPD_ON)); then
 		# Compact has no status line: the busy indicator takes the legend's place.
 		local bm=${TOAST:-$BUSY_MSG}
 		((${#bm} > cols - 6)) && clip_to bm "$bm" $((cols - 6))
@@ -1095,6 +1266,9 @@ draw_help() {
 		"${B}i${R}              install selected agent"
 		"${B}d${R} / ${B}u${R}          uninstall selected agent"
 		"${B}c${R}              clear its cache (regenerable only)"
+		"${B}R${R}              ask npm for newer versions"
+		"${B}U${R}              update the marked agents, or all with a newer version"
+		"${B}Space${R} / ${B}a${R}      mark an agent / all installed"
 		"${B}o${R}              open selected agent"
 		"${B}/${R}              search the catalog"
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -1202,12 +1376,144 @@ do_install() {
 			printf '  %s%s is not on PATH yet — open a new terminal if it does not show as installed.%s\n' "$DI" "$bin" "$R"
 	else printf '  %s✖ Install failed.%s %s\n' "$RE" "$R" "$why"; fi
 	[[ $why == Cancelled* ]] || act_log "$((1 - ok))" "install $name ($PK_LABEL)"
+	((ok)) && UPD_NEW[idx]=""
 	if ((ok)); then ACT_RES="$GR✔ $name installed$R"; else ACT_RES="$RE✖ not installed$R"; fi
 	term_close
 	start_scan
 	if ((ok)); then
 		toast "$name installed — press Enter to launch" "$GR"
 	else toast "install of $name failed" "$RE"; fi
+}
+
+upd_cmd() { # catalog index -> UC, the command that updates it
+	local id name cat pkg _r
+	UC=()
+	upd_kind "$1"
+	IFS='|' read -r id name cat pkg _r <<<"${TOOLS[$1]}"
+	case $UK in
+	npm)
+		# A global folder of root's: root's npm has to write there.
+		[[ -w $NPM_ROOT ]] || on_windows || ! command_exists sudo || UC=(sudo)
+		UC+=(npm install -g "$PK_NAME@${UPD_NEW[$1]:-latest}")
+		;;
+	pipx) UC=(pipx upgrade "$PK_NAME") ;;
+	uv) UC=(uv tool upgrade "$PK_NAME") ;;
+	esac
+}
+
+do_update() { # U : the marked agents, or every one with a newer version
+	local i k name rc n=0 bad=0 stop=0 res="" v id cat pkg _r
+	local -a todo=() mk=()
+	if ((UPD_ON)); then
+		toast "still asking npm — press U again in a moment" "$YE"
+		return
+	fi
+	if [[ $AMARK == " " ]] && ((!UPD_ASKED)); then
+		check_updates
+		return
+	fi
+	read -r -a mk <<<"$AMARK"
+	if ((${#mk[@]} == 0)); then
+		for ((i = 0; i < ${#TOOLS[@]}; i++)); do
+			[[ ${INSTALLED[$i]:-0} == 1 && -n ${UPD_NEW[$i]:-} ]] && mk+=("$i")
+		done
+	fi
+	if ((${#mk[@]} == 0)); then
+		toast "nothing to update — R asks npm again" "$GR"
+		return
+	fi
+	term_open "Update agents"
+	for i in "${mk[@]}"; do
+		IFS='|' read -r id name _r <<<"${TOOLS[$i]}"
+		upd_kind "$i"
+		v="newest version"
+		if [[ -z $UK ]]; then
+			printf '  %s-%s %-22s %snot from npm, pipx or uv: use its own updater%s\n' "$YE" "$R" "$name" "$DI" "$R"
+			continue
+		elif [[ -n ${UPD_NEW[$i]:-} ]]; then
+			v="${UPD_OLD[$i]} → ${UPD_NEW[$i]}"
+		elif [[ $UK == npm ]] && ((UPD_ASKED)); then
+			printf '  %s✔%s %-22s %salready the newest%s\n' "$GR" "$R" "$name" "$DI" "$R"
+			AMARK=${AMARK/" $i "/ }
+			continue
+		fi
+		upd_cmd "$i"
+		printf '  %s●%s %-22s %s\n      %s%s%s\n' "$A" "$R" "$name" "$v" "$DI" "${UC[*]}" "$R"
+		todo+=("$i")
+	done
+	printf '\n'
+	if ((${#todo[@]} == 0)); then
+		term_close "nothing to update" "$GR"
+		((SIZES_PENDING)) && start_scan
+		return
+	fi
+	printf '  %sClose these agents first: one that runs keeps its old files in use.%s\n\n' "$DI" "$R"
+	if ! confirm_yes "  Update ${#todo[@]} agent(s)? [y/N] " || ! gate "update ${#todo[@]} agent(s)"; then
+		term_close "nothing updated"
+		((SIZES_PENDING)) && start_scan
+		return
+	fi
+	for ((k = 0; k < ${#todo[@]}; k++)); do
+		i=${todo[$k]}
+		IFS='|' read -r id name cat pkg _r <<<"${TOOLS[$i]}"
+		if ((stop)); then
+			res+="  $YE-$R $name: not started"$'\n'
+			continue
+		fi
+		((ACT_ON)) && act_status "$((k + 1)) of ${#todo[@]}: $name"
+		upd_cmd "$i"
+		printf '\n  %s$ %s%s\n\n' "$DI" "${UC[*]}" "$R"
+		"${UC[@]}"
+		rc=$?
+		v=""
+		if [[ $UK == npm ]]; then
+			# npm's word is not enough: the version that is there now decides.
+			json_version "$NPM_ROOT/$PK_NAME/package.json" && v=$JV
+			ctl_clean v "$v"
+			((rc == 0)) && [[ -n ${UPD_NEW[$i]:-} && $v != "${UPD_NEW[$i]}" ]] && rc=1
+		fi
+		act_log "$rc" "${UC[*]}"
+		if ((rc == 0)); then
+			n=$((n + 1))
+			res+="  $GR✔$R $name${v:+ $v}"$'\n'
+			AMARK=${AMARK/" $i "/ }
+			UPD_NEW[i]=""
+		else
+			bad=$((bad + 1))
+			res+="  $RE✖$R $name: failed (code $rc)${v:+, still $v}"$'\n'
+			((rc == 130)) && stop=1
+		fi
+	done
+	printf '\n%s' "$res"
+	v="$n updated"
+	((bad)) && v+=", $bad failed"
+	((stop)) && v+=", stopped"
+	if ((bad)); then term_close "$v" "$RE"; else term_close "$v" "$GR"; fi
+	start_scan
+	if ((bad)); then toast "$v" "$RE"; else toast "$v" "$GR"; fi
+}
+
+toggle_mark() { # Space : the selected agent, then one down
+	((COUNT)) || return 0
+	local i=${F_IDX[$SEL]}
+	if [[ $AMARK == *" $i "* ]]; then
+		AMARK=${AMARK/" $i "/ }
+	elif [[ ${INSTALLED[$i]:-0} == 1 ]]; then
+		AMARK+="$i "
+	else
+		toast "only installed agents can be marked" "$YE"
+		return 0
+	fi
+	move_sel 1
+}
+
+mark_all() { # a : every installed agent in this list, or none of them
+	local i k=0
+	for i in ${F_IDX[@]+"${F_IDX[@]}"}; do
+		[[ ${INSTALLED[$i]:-0} == 1 && $AMARK != *" $i "* ]] && AMARK+="$i " k=1
+	done
+	((k)) || AMARK=" "
+	return 0
 }
 
 do_open() {
@@ -1460,7 +1766,7 @@ handle_ev() {
 		return 1
 		;;
 	ESC)
-		((HELP)) || search_drop || job_cancel
+		((HELP)) || search_drop || job_cancel || AMARK=" "
 		HELP=0
 		SETTINGS=0
 		;;
@@ -1476,6 +1782,10 @@ handle_ev() {
 	ENTER | KEY:o) activate_selected ;;
 	KEY:i) ((COUNT > 0)) && do_install "${F_IDX[$SEL]}" ;;
 	KEY:d | KEY:u) ((COUNT > 0)) && do_uninstall "${F_IDX[$SEL]}" ;;
+	KEY:R) check_updates ;;
+	KEY:U) do_update ;;
+	"KEY: ") toggle_mark ;;
+	KEY:a) mark_all ;;
 	KEY:c) ((COUNT > 0)) && do_clear_cache "${F_IDX[$SEL]}" ;;
 	KEY:r)
 		toast "" ""

@@ -1096,13 +1096,13 @@ cmd_label() { # cmd… -> SHOWN, as the user would type it
 	fi
 	for w; do
 		case $w in
-		"" | *[[:space:]\"\'\$\>\<\|\;\&\*]*) SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		"" | *[[:space:]\"\'\$\>\<\|\;\&\*]*) SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
 	SHOWN=${SHOWN% }
 }
-shq() { SQ="'${1//\'/\'\\\'\'}'"; } # text -> SQ, single-quoted for sh
+shq() { SQ=\'${1//\'/\'\\\'\'}\'; } # text -> SQ, single-quoted for sh
 
 draw_help() {
 	local -a leave

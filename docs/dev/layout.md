@@ -72,6 +72,7 @@ tools/
     └── cron/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh)
+        ├── runner.sh       put in front of a recorded job; copied to the state folder, plain sh
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
@@ -87,6 +88,7 @@ tools/
     └── users/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/sshkeys.sh, lib/dates.sh)
+        ├── backups/        copies of policy files and central key files; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
@@ -102,6 +104,7 @@ tools/
         ├── watch.conf      watched checks; created on first add, git-ignored
         ├── net.conf        auto interval, public IP, resolvers; git-ignored
         ├── state.conf      check results/history, DNS lookups; git-ignored
+        ├── state/          undo timer of an interface change, backups of network files; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
@@ -123,6 +126,8 @@ tools/
     └── backup/
         ├── tool.conf       module metadata
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh); --run / --verify runner
+        ├── store.sh        job options, encryption, retention classes, copies, limits, messages; sourced
+        ├── engine.sh       restic and borg, docker volumes, config sets, the two reports; sourced
         ├── jobs.conf       backup jobs; created on first save, git-ignored
         ├── state/          logs, last-run records, size history, drill results, locks, verify results; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
@@ -133,6 +138,10 @@ tools/
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/docker.sh, lib/util.sh)
         ├── search.sh       the search engines over HTTP (sourced by run.sh)
         ├── insight.sh      locks, transactions, replication, slow queries, index advice (sourced by run.sh)
+        ├── advice.sh       Redis facts, settings advice, bloat, table growth (sourced by run.sh)
+        ├── change.sh       explain, query checks, copies, rights, row editing (sourced by run.sh)
+        ├── checks.conf     saved queries that run as checks; git-ignored
+        ├── state/          table sizes over time, what was confirmed; git-ignored
         ├── connections.conf saved connections, no passwords; git-ignored
         ├── queries.conf    saved and recent queries (0600, no secrets); git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
@@ -148,16 +157,21 @@ tools/
         └── PLAN.md         work plan, decisions, verification log
     └── health/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/dates.sh, lib/ports.sh, lib/sched.sh, lib/docker.sh); --check / --report runner
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/util.sh, lib/dates.sh, lib/ports.sh, lib/sched.sh, lib/docker.sh, lib/told.sh); --check / --report runner
+        ├── eol.conf        end-of-life dates of Linux releases; refresh when one comes out
         ├── checks.conf     settings, thresholds, overrides, mutes; created on first change, git-ignored
         ├── custom.conf     your own checks + the notify hook; created on first save, git-ignored
-        ├── state/          history, last run, custom.conf trust, schedule launcher; git-ignored
+        ├── state/          history, last run, custom.conf trust, what was told, the heartbeat address, schedule launcher; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── runners/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/util.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/util.sh, lib/sched.sh, lib/check.sh)
+        ├── clean.sh        work folders: cleaning them, the disk guard; sourced
+        ├── hub.sh          waiting jobs, labels and groups at GitHub; sourced
+        ├── gitlab.sh       the GITLAB sheet; sourced
+        ├── state/          the disk guard's rule, its log; git-ignored
         ├── runners.conf    adopted runner folders, one path per line; git-ignored
         ├── targets.conf    extra GitHub scopes to list; git-ignored
         ├── cache/          downloaded runner packages; git-ignored
@@ -271,14 +285,17 @@ tools/
         └── PLAN.md         work plan, decisions
     └── wsl/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/util.sh, lib/sched.sh, lib/check.sh)
+        ├── watch.sh        limits, disk growth, the scheduled export; sourced
+        ├── state/          disk sizes over time, scheduled exports; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
     └── vpn/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/util.sh, lib/dates.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/util.sh, lib/dates.sh, lib/sched.sh, lib/undo.sh, lib/files.sh, lib/check.sh)
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
+        ├── state/          traffic per peer over time; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log
 ```

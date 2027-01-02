@@ -995,7 +995,7 @@ cmd_label() { # cmd… -> SHOWN, as the user would type it
 	fi
 	for w; do
 		case $w in
-		"" | *[[:space:]\"\'\$\>\<\|\;\&\*]*) SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		"" | *[[:space:]\"\'\$\>\<\|\;\&\*]*) SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -1036,7 +1036,7 @@ draw_help() {
 }
 
 # --- Writing files ----------------------------------------------------------------
-shq() { SQ="'${1//\'/\'\\\'\'}'"; }             # text -> SQ, single-quoted for sh
+shq() { SQ=\'${1//\'/\'\\\'\'}\'; }             # text -> SQ, single-quoted for sh
 
 # --- Actions --------------------------------------------------------------------
 need_linux() { # key what : 0 on Linux

@@ -33,8 +33,8 @@ fr_docker_fixture() {
 	SCAN_DONE_MSG=""
 	MARKS=" "
 	NMARK=0
-	SEL_MEM=(0 0 0 0 0 0)
-	CNT=(0 0 0 0 0 0)
+	SEL_MEM=(0 0 0 0 0 0 0)
+	CNT=(0 0 0 0 0 0 0)
 
 	C_ID=(a1b2c3d4e5f6 b2c3d4e5f6a1 c3d4e5f6a1b2 d4e5f6a1b2c3 e5f6a1b2c3d4 f6a1b2c3d4e5 0a1b2c3d4e5f 1b2c3d4e5f6a 2c3d4e5f6a1b)
 	C_FULL=()
@@ -50,6 +50,7 @@ fr_docker_fixture() {
 	C_SVC=(web db worker api "" "" legacy "" "")
 	C_WDIR=(/home/dev/shop /home/dev/shop /home/dev/shop /home/dev/blog "" "" /srv/legacy "" "")
 	C_CFG=(/home/dev/shop/compose.yaml /home/dev/shop/compose.yaml /home/dev/shop/compose.yaml /home/dev/blog/docker-compose.yml "" "" /srv/legacy/docker-compose.yml "" "")
+	C_ENVF=("" "" "" "" "" "" "" "" "")
 	C_AGE=("2 hours ago" "2 hours ago" "3 hours ago" "About an hour ago" "About an hour ago" "1 month ago" "3 days ago" "5 minutes ago" "3 minutes ago")
 	C_NETS=(shop_default shop_default shop_default blog_default "" "" legacy_default "" "")
 	C_MNT=(shop_data shop_data "" "" "" "" legacy_www "" "")
@@ -80,6 +81,13 @@ fr_docker_fixture() {
 
 	# Usage counts and the compose projects come from the container list.
 	derive
+
+	C_EV=("" "" "3x exited, last code 137 · 2x out of memory · 1x unhealthy" "" "" "" "" "" "")
+	EV_SPAN=24h
+	REG_NAME=(docker.io ghcr.io registry.example.com:5000/a-long-name)
+	REG_KIND=("kept by docker-credential-desktop" "readable in config.json" "kept by docker-credential-ecr-login")
+	REG_STORE=""
+	VS_ID=() VS_CNT=() VS_TXT=()
 
 	C_CPU=(0.09% 0.21% "" 0.00% "" "" "" 0.04% 0.01%)
 	C_MEM=(24.5MiB 48.2MiB "" 31MiB "" "" "" 22.1MiB 18.7MiB)
@@ -136,7 +144,7 @@ fr_docker_fixture() {
 # The empty data set: no containers, images, volumes, networks or projects.
 fr_docker_empty() {
 	C_ID=() C_FULL=() C_NAME=() C_STATE=() C_IMAGE=() C_STATUS=() C_PORTS=()
-	C_PROJ=() C_WDIR=() C_CFG=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
+	C_PROJ=() C_WDIR=() C_CFG=() C_ENVF=() C_EV=() C_SVC=() C_AGE=() C_NETS=() C_MNT=() C_CMD=()
 	C_CPU=() C_MEM=() C_MEMP=() C_NETIO=() C_BLK=() C_PIDS=()
 	C_HLTH=() HAS_HLTH=0
 	X_ID=() X_CREATED=() X_IMGID=() X_DRIVER=() X_PLATFORM=() X_RSTART=()
@@ -150,13 +158,14 @@ fr_docker_empty() {
 	I_ID=() I_REPO=() I_TAG=() I_SIZE=() I_AGE=() I_USED=() I_USERS=()
 	V_NAME=() V_DRV=() V_MP=() V_PROJ=() V_USED=() V_USERS=()
 	N_ID=() N_NAME=() N_DRV=() N_SCOPE=() N_INT=() N_USED=() N_USERS=()
-	P_NAME=() P_WDIR=() P_CFG=() P_RUN=() P_TOT=() P_SVCS=()
+	P_NAME=() P_WDIR=() P_CFG=() P_ENVF=() P_RUN=() P_TOT=() P_SVCS=()
+	REG_NAME=() REG_KIND=()
 	D_TYPE=() D_TOTAL=() D_ACTIVE=() D_SIZE=() D_RECL=()
 	NRUN=0
 }
 
 frames_states() {
-	printf '%s\n' containers images volumes networks compose system search noresults help settings measuring pending missing offline empty toast busy marked compact smallfull tiny insp inspwait unhealthy inspprobe
+	printf '%s\n' containers images volumes networks compose system search noresults help settings measuring pending missing offline empty toast busy marked compact smallfull tiny insp inspwait unhealthy inspprobe swarm swarmnode swarmworker events scanned registry
 	((FR_QUICK)) && return 0
 	printf '%s\n' longname cjk end dangling stoppedcompose nocompose emptycompose
 }
@@ -307,6 +316,35 @@ frames_apply() { # STATE
 			INSP_ID=${C_FULL[0]}
 		fi
 		;;
+	swarm | swarmnode | swarmworker)
+		N_NAME+=(ingress) N_ID+=(8d9e0f1a2b3c) N_DRV+=(overlay) N_SCOPE+=(swarm) N_INT+=(0)
+		derive
+		SHEET=6
+		SV_ID=() SV_NAME=() SV_MODE=() SV_RUN=() SV_WANT=() SV_IMG=() SV_PORTS=()
+		ND_ID=() ND_HOST=() ND_ST=() ND_AV=() ND_MGR=() ND_VER=() ND_SELF=()
+		TK_NAME=() TK_NODE=() TK_WANT=() TK_ST=() TK_ERR=()
+		SW_ERR=""
+		if [[ $st == swarmworker ]]; then
+			SW_ERR="Error response from daemon: This node is not a swarm manager. Worker nodes can't be used to view or modify cluster state."
+		else
+			SV_ID=(a1 b2 c3 d4) SV_NAME=(shop_web shop_api agent a-very-long-service-name-that-has-to-be-cut-somewhere)
+			SV_MODE=(replicated replicated global replicated) SV_RUN=(3 1 2 0) SV_WANT=(3 4 2 2)
+			SV_IMG=(nginx:1.27 registry.example.com:5000/shop/api:2027-01-02 agent:3 日本語:latest)
+			SV_PORTS=("*:80->80/tcp, *:443->443/tcp" "" "" "")
+			ND_ID=(u5iceituip2g v6jdfjuvjq3h) ND_HOST=(node-a node-b) ND_ST=(Ready Down) ND_AV=(Active Drain)
+			ND_MGR=(Leader "") ND_VER=(29.1.0 27.4.0) ND_SELF=(1 "")
+			TK_NAME=(shop_api.1 shop_api.2 shop_api.2) TK_NODE=(node-a node-b node-b) TK_WANT=(Running Ready Shutdown)
+			TK_ST=("Running 2 hours ago" "Ready 3 seconds ago" "Failed 9 seconds ago")
+			TK_ERR=("" "" '"task: non-zero exit (1): a message that is long enough to need more than one line"')
+		fi
+		;;
+	events) SHEET=0 ;;
+	scanned)
+		SHEET=1
+		VS_ID=("${I_ID[0]}" "${I_ID[2]}") VS_CNT=(2/14 0/0)
+		VS_TXT=("2 critical · 14 high · 31 medium · 80 other (trivy, 10:22)" "0 critical · 0 high · 0 medium · 0 other (trivy, 10:25)")
+		;;
+	registry) SHEET=5 ;;
 	inspwait)
 		INSP=1
 		INSP_ID=${C_FULL[3]}
@@ -322,7 +360,10 @@ frames_apply() { # STATE
 	cjk) SEL=8 ;;
 	end) ((COUNT > 0)) && SEL=$((COUNT - 1)) ;;
 	dangling) SEL=6 ;;
-	stoppedcompose) SEL=2 ;;
+	stoppedcompose | events) SEL=2 ;;
+	swarm) SEL=2 ;;
+	swarmnode) SEL=6 ;;
+	registry) SEL=6 ;;
 	esac
 	((COUNT > 0 && SEL >= COUNT)) && SEL=$((COUNT - 1))
 	((SEL < 0)) && SEL=0

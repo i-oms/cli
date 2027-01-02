@@ -14,12 +14,14 @@ frames_seed() {
 
 fr_vpn_clear() {
 	T_BK=() T_NAME=() T_IF=() T_UP=() T_ADDR=() T_PORT=() T_PUB=() T_NPEER=()
-	T_RX=() T_TX=() T_HS=() T_CONF=() T_AUTO=()
+	T_RX=() T_TX=() T_HS=() T_CONF=() T_AUTO=() T_NOTE=()
+	P_OFF=() P_CFG=() P_EXP=() P_SINCE=() P_FIRST=() P_WEEK=() P_DAYS=() P_ROUTE=()
 	P_BK=() P_TUN=() P_NAME=() P_PUB=() P_EP=() P_ALLOW=() P_HS=() P_RX=() P_TX=()
 	P_KA=() P_ON=() P_OS=() P_DNS=() P_EXIT=() P_RELAY=() P_CUR=() P_LAST=() P_LIVE=()
 	C_NAME=() C_PATH=() C_MODE=() C_UID=() C_ADDR=() C_PORT=() C_NPEER=() C_DNS=()
-	C_PRIV=() C_PUB=() C_AUTO=() C_TI=()
-	N_CONF=() N_PUB=() N_NAME=() N_ALLOW=() N_EP=() N_KA=()
+	C_PRIV=() C_PUB=() C_AUTO=() C_TI=() C_SAVE=() C_SINCE=()
+	N_CONF=() N_PUB=() N_NAME=() N_ALLOW=() N_EP=() N_KA=() N_OFF=() N_EXP=() N_SINCE=()
+	W_HP=() W_PUB=() W_PATH=() W_TO=()
 	Y_KEY=() Y_VAL=() Y_SC=() Y_NOTE=() Y_JT=()
 }
 
@@ -33,7 +35,8 @@ fr_vpn_fixture() {
 	WG=/usr/bin/wg WGQ=/usr/bin/wg-quick TS=/usr/bin/tailscale WGEXE=""
 	VP_DIR=/etc/wireguard
 	VP_VIA=root WG_ST=ok WG_ERR="" CONF_ST=ok TS_ST=ok TS_ERR=""
-	NOW=1797501600
+	NOW=1797501600 TODAY=2026-12-17 TODAYC=20804 EX_JOB=on EX_LOG="2026-12-16 09:07 wg0: guest has expired and is switched off" CRL_LEFT=""
+	TS_KEYX="" TS_SSH=false TS_ADV="" TS_APP=""
 	TS_STATE=Running TS_NET=dev@example.com TS_HOST=build-box
 	TS_IPS="100.101.1.5 fd7a:115c:a1e0::5" TS_DNS=build-box.tail1234.ts.net. TS_VER=1.90.1
 	TS_HEALTH="Some peers are advertising routes but --accept-routes is false" TS_AUTH=""
@@ -72,7 +75,19 @@ fr_vpn_fixture() {
 	P_CUR=("" "" "" "" "" "" "")
 	P_LAST=("" "" "" "" "" "" "2026-12-15T08:30:00Z")
 
+	T_NOTE=("" "" "" "")
+	P_OFF=(0 0 0 0 0 0 0)
+	P_CFG=(0 1 -1 2 -1 -1 -1)
+	P_EXP=("" 2026-12-20 "" "" 2027-03-01 "" "")
+	P_SINCE=(2026-11-07 "" "" "" "" "" "")
+	P_FIRST=(1796000000 1796000000 "" "" 1796000000 "" "")
+	P_WEEK=(734003200 0 "" "" 52428800 "" "")
+	P_DAYS=("- - - 0 1048576 52428800 9437184 0 0 104857600 314572800 209715200 52428800 73400320" "" "" "" "- - - - - - - - - - - 0 1048576 52428800" "" "")
+	P_ROUTE=("" "" "" "" "192.168.7.0/24" "" "")
+
 	C_NAME=(wg0 lab)
+	C_SAVE=(0 1)
+	C_SINCE=(2026-10-01 "")
 	C_PATH=(/etc/wireguard/wg0.conf /etc/wireguard/lab.conf)
 	C_MODE=(-rw------- -rw-r--r--)
 	C_UID=(0 0)
@@ -90,6 +105,9 @@ fr_vpn_fixture() {
 	N_ALLOW=("10.8.0.2/32" "10.8.0.3/32,fd00:8::3/128,192.168.50.0/24" "10.9.0.2/32")
 	N_EP=("" "" "")
 	N_KA=("" "" 25)
+	N_OFF=(0 0 0)
+	N_EXP=("" 2026-12-20 "")
+	N_SINCE=(2026-11-07 "" "")
 
 	Y_KEY=(wireguard-tools wg-quick "kernel module" "forwarding IPv4" "forwarding IPv6" access "config folder" tailscale "tailscale health" "port wg0" "port lab")
 	Y_VAL=(v1.0.20210914 /usr/bin/wg-quick loaded on off root /etc/wireguard Running warnings 51820/udp 51821/udp)
@@ -103,7 +121,28 @@ fr_vpn_fixture() {
 	return 0
 }
 
+# What one more server adds: OpenVPN and strongSwan, and something in public.
+fr_vpn_more() {
+	T_BK+=(ov ip) T_NAME+=(office branch-to-the-main-office) T_IF+=(office branch-to-the-main-office) T_UP+=(1 1)
+	T_ADDR+=(udp "'gw-a' @ 172.17.0.4[4500]") T_PORT+=(1194 "") T_PUB+=("" "") T_NPEER+=(1 1)
+	T_RX+=(3134 84) T_TX+=(3132 84) T_HS+=(0 0) T_CONF+=(-1 -1) T_AUTO+=("" "")
+	T_NOTE+=("/etc/openvpn/server/office.conf|/etc/openvpn/server/crl.pem|/etc/openvpn/easy-rsa|server" "IKEv2|'gw-b' @ 172.17.0.2[4500]")
+	CRL_LEFT=3
+	local n
+	for n in "ov 4 alice 127.0.0.1:50134 10.44.0.6/32 3134 3132 1 1 1797498000 0 2029-04-06" \
+		"ov 4 bob - - 0 0 0 0 - 1 2029-04-06" "ip 5 lan - 10.62.0.0/24 84 84 1 1 1797498000 0 -"; do
+		# shellcheck disable=SC2086 # words on purpose
+		set -- $n
+		P_BK+=("$1") P_TUN+=("$2") P_NAME+=("$3") P_PUB+=("") P_EP+=("${4#-}") P_ALLOW+=("${5#-}") P_HS+=("") P_RX+=("$6") P_TX+=("$7")
+		P_KA+=("") P_ON+=("$8") P_LIVE+=("$9") P_LAST+=("${10#-}") P_OFF+=("${11}") P_EXP+=("${12#-}")
+		P_OS+=("") P_DNS+=("") P_EXIT+=(0) P_RELAY+=("") P_CUR+=("") P_CFG+=(-1) P_SINCE+=("") P_FIRST+=("") P_WEEK+=("") P_DAYS+=("") P_ROUTE+=("10.61.0.0/24")
+	done
+	TS_KEYX=2026-12-20T10:00:00Z TS_SSH=true TS_ADV="10.5.0.0/24 192.168.9.0/24" TS_APP=10.5.0.0/24
+	W_HP=(build-box.tail1234.ts.net:443 :2222) W_PUB=(1 0) W_PATH=(/ tcp) W_TO=(http://127.0.0.1:3000 127.0.0.1:22)
+}
+
 frames_states() {
+	printf '%s\n' offpeer expired funnel openvpn ovpnclient ipsec
 	printf '%s\n' tunnels peers configs system search noresults help settings pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' tailnet exitnode stale neverpeer downpeer badmode longname ssh denied nothing end
@@ -134,8 +173,13 @@ frames_apply() { # STATE
 	fr_vpn_fixture
 
 	case $st in
-	tunnels | longname | ssh | tailnet) SHEET=0 ;;
-	peers | exitnode | stale | neverpeer | downpeer | end) SHEET=1 ;;
+	offpeer) P_OFF[1]=1 P_LIVE[1]=0 N_OFF[1]=1 ;;
+	expired) P_EXP[1]=2026-12-01 P_KA[1]=25 N_EP[1]=home.example.org:51820 EX_JOB=off ;;
+	funnel | openvpn | ovpnclient | ipsec) fr_vpn_more ;;
+	esac
+	case $st in
+	tunnels | longname | ssh | tailnet | funnel | openvpn | ipsec) SHEET=0 ;;
+	offpeer | expired | ovpnclient | peers | exitnode | stale | neverpeer | downpeer | end) SHEET=1 ;;
 	configs | badmode) SHEET=2 ;;
 	system) SHEET=3 ;;
 	search)
@@ -195,7 +239,11 @@ frames_apply() { # STATE
 	build_list
 	case $st in
 	longname) SEL=2 ;;
-	tailnet) SEL=3 ;;
+	tailnet | funnel) SEL=3 ;;
+	openvpn) SEL=4 ;;
+	ipsec) SEL=5 ;;
+	offpeer | expired) SEL=1 ;;
+	ovpnclient) SEL=7 ;;
 	exitnode) SEL=5 ;;
 	stale) SEL=1 ;;
 	neverpeer) SEL=2 ;;

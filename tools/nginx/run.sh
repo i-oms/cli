@@ -2,20 +2,22 @@
 # ============================================================================
 #  NGINX MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
 #  Sites, config files, logs and the nginx service from one screen.
-#  Sheets 01 sites   02 config   03 logs   04 server (service, test, reload)
+#  Sheets 01 sites  02 config  03 logs  04 server (service, caches)  05 upstreams
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
 #         Enter  main action: edit · open log · run the server row
-#         t enable/disable a site · start/stop the service
+#         t site on/off · service start/stop · server of an upstream down/up
 #         e edit  v view  L logs  x empty a log file
 #         i new site  I import your config file  C copy  n rename  d remove
 #         A HTTPS with a certificate  P ask the site here  D changes  U restore
+#         S settings of a site  M maintenance  V requests (access log)  c cache
 #         R test + reload  T config test  r refresh  / find  ? help  s set
 #         q quit;  from the toolbox: q / b back,  Q / Ctrl-C quit all
 #  Mouse  click row = select · click again = Enter · wheel = scroll
 #         click a sheet tab = switch
 #  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
 #         --check [NAME]  problems, exit 0-3 (docs/guide.md)  -h / --help  this
-#  Env    NGINX_BIN, NGINX_CONF override the detected binary and nginx.conf
+#  Env    NGINX_BIN, NGINX_CONF override the detected binary and nginx.conf;
+#         NGX_SCAN_MB: read at most that much of an access log (20)
 #  Needs  nginx; sudo for system installs. Every config change is backed up and
 #         tested (nginx -t), and taken back when the test fails.
 #  Config settings.conf, backups/ next to this script
@@ -57,6 +59,8 @@ CK_LIB="${SCRIPT_DIR}/../../lib/check.sh"
 [[ -r ${SCRIPT_DIR}/../../lib/dates.sh ]] && . "${SCRIPT_DIR}/../../lib/dates.sh"
 # shellcheck source=../../lib/files.sh
 [[ -r ${SCRIPT_DIR}/../../lib/files.sh ]] && . "${SCRIPT_DIR}/../../lib/files.sh"
+# shellcheck source=../../lib/access.sh
+[[ -r ${SCRIPT_DIR}/../../lib/access.sh ]] && . "${SCRIPT_DIR}/../../lib/access.sh"
 BACKUPS=${NGINX_BACKUPS:-"${SCRIPT_DIR}/backups"} # one folder per file (back_dir), history.log
 # shellcheck disable=SC2034
 WF_DIR=$BACKUPS # lib/files.sh
@@ -70,9 +74,9 @@ TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] || prog_total() { :; }
 
 # --- State ------------------------------------------------------------------
-SHEETS=4 # 0 sites  1 config  2 logs  3 server
+SHEETS=5 # 0 sites  1 config  2 logs  3 server  4 upstreams
 SHEET=0
-SEL_MEM=(0 0 0 0)
+SEL_MEM=(0 0 0 0 0)
 SEL=0
 OFF=0
 QUERY=""
@@ -84,10 +88,10 @@ TOAST=""
 TOASTC=""
 TOAST_ACK=""
 TUI_NAME="Nginx Manager"
-SUBTITLE="sites, config, logs, service"
-SHEET_FULL=(SITES CONFIG LOGS SERVER)
-SHEET_ABBR=(SITE CONF LOGS SRV)
-SHEET_COUNTED=(1 1 1 0)
+SUBTITLE="sites, config, logs, service, upstreams"
+SHEET_FULL=(SITES CONFIG LOGS SERVER UPSTREAMS)
+SHEET_ABBR=(SITE CONF LOGS SRV UPS)
+SHEET_COUNTED=(1 1 1 0 1)
 COUNT=0
 COLS=80
 ROWS=24
@@ -102,11 +106,12 @@ F_MK=()
 NGX=pending # pending | ok | missing
 NGX_ERR=""
 LOADED=0
-JOB="" # scan | act
+JOB="" # scan | act | traffic | stat
+IDLE_EVERY=1 # ticks: the requests of LOGS, the numbers of Live status (sheet_idle)
 BUSY_MSG=""
 SCAN_DONE_MSG=""
 ACT_OK=""
-CNT=(0 0 0 0)
+CNT=(0 0 0 0 0)
 
 # What the scan found (scan_apply)
 NGINX_BIN=${NGINX_BIN:-}
@@ -127,9 +132,16 @@ SITE_DIR="" # where `i` writes a new site
 
 S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
 S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
+S_SET=() S_MNT=() # the marker lines of our own blocks: settings, maintenance
 C_KIND=() C_PATH=() C_NAME=() C_KB=()
 G_KIND=() G_PATH=() G_KB=()
-V_ROWS=("Service" "Reload" "Config test" "Full config" "Version & modules" "Lint")
+V_BASE=("Service" "Reload" "Config test" "Full config" "Version & modules" "Lint" "Live status")
+V_ROWS=("${V_BASE[@]}")                                  # then one per cache
+O_ZONE=() O_PATH=() O_KB=()                              # the caches
+B_UP=() B_ADDR=() B_OPTS=() B_FILE=() B_LINE=() B_CTX=() # servers of the upstreams, and ("" = no upstream) direct targets
+B_DOWN=() B_ANS=()
+Y_URL="" Y_HOST="" # the status page
+NGX_SMOD=0 NGX_SDIR="" NGX_SHAS=0 NGX_BR=0 NGX_GRP="" NGX_STUB=0 MAINLOG=""
 W_CODE=() W_SITE=() W_AT=() W_TEXT=() # findings of the lint: code, site index ("" = none), file:line
 LINT=""                              # "" not run | ok | partly | test fails
 T_SITE=() T_PATH=() T_ST=() T_DAYS=() # certificates of the sites that are on
@@ -174,6 +186,15 @@ ngx_cmd() {
 #   R file line location root               "root" that repeats the location: is the folder there?
 #   A n file brace-line brace-column why    may HTTPS be added to it? "" = yes
 #   X file                                  not readable
+#   E n                                     this block only redirects
+#   D n file line where directive name      a directive that replaces those above it (n 0: http)
+#   U n name file line http|stream          an upstream
+#   Q n address options file line column start-line   its server; where its ";" stands
+#   J file line name address http|stream    a *_pass: as written, and with a port
+#   O folder zone                           a cache
+#   Y n modifier path                       a location with stub_status
+#   G "" | udp | pattern                    stream { }: is there, has UDP, includes this
+#   Z user group    B module                user, load_module
 # extra=FILE: a file nginx does not load, read as if it stood last in http { }.
 # shellcheck disable=SC2016
 TREE_AWK='
@@ -222,9 +243,13 @@ function parse(f,   i, line, n, j, c, q, t, got, esc, dol) {
 	deep++; was[f] = 1; fstack[deep] = f; q = ""; t = ""; got = 0
 	for (i = 1; i <= nl[f]; i++) {
 		line = L[f, i]
-		if (q == "" && !got && !lua && line ~ /^[ \t\r]*(#.*)?$/) continue
+		if (q == "" && !got && !lua && line ~ /^[ \t\r]*(#.*)?$/) {
+			if (index(line, "# >>> toolbox ")) ours = 1; else if (index(line, "# <<< toolbox ")) ours = 0
+			continue
+		}
 		if (q == "" && !got && !lua && line ~ /^[^"\047\\#{};]*;[ \t\r]*$/) { # the usual line, without the slow way
 			if (!nt) tl = i
+			match(line, /;[ \t\r]*$/); si = i; sc = RSTART
 			sub(/;[ \t\r]*$/, "", line); n = split(line, W, /[ \t\r]+/)
 			for (j = 1; j <= n; j++) if (W[j] != "") T[++nt] = W[j]
 			stmt(f); nt = 0; continue
@@ -242,7 +267,7 @@ function parse(f,   i, line, n, j, c, q, t, got, esc, dol) {
 			if (!got) {
 				if (c ~ /[ \t\r\n]/) continue
 				if (c == "#") break
-				if (c == ";") { stmt(f); nt = 0; continue }
+				if (c == ";") { si = i; sc = j; stmt(f); nt = 0; continue }
 				if (c == "{") { block(f, i, j); nt = 0; continue }
 				if (c == "}") { shut(); nt = 0; continue }
 				if (!nt) tl = i
@@ -273,6 +298,8 @@ function block(f, i, j,   k, a) {
 	k = T[1]; d++; st[d] = "-"
 	if (k ~ /_by_lua_block$/) lua = 1
 	if (k == "http" && d == 1) st[d] = "http"
+	else if (k == "stream" && d == 1) { st[d] = "stream"; out("G" S "") }
+	else if (k == "upstream" && !sdeep) { st[d] = "upstream"; nup++; out("U" S nup S T[2] S f S tl S st[d - 1]) }
 	else if (k == "server" && st[d - 1] == "http") {
 		st[d] = "server"; s = ++ns; sf[s] = f; sl[s] = tl; bl[s] = i; bc[s] = j; sdeep = d; loc = 0
 	} else if (sdeep && (k == "if" || k == "limit_except")) {
@@ -309,10 +336,37 @@ function httpsback(   i, x, n, k) { # does this send the visitor to https on the
 	}
 	return 0
 }
+function addr(a, p) { return a ~ /^unix:/ || a ~ /:[0-9]+$/ ? a : a ":" p }
+function target(k, v,   p) { # of a *_pass -> what an upstream would be called, and its address
+	p = k ~ /^memcached/ ? 11211 : 80
+	if (match(v, /^[a-z]+:\/\//)) { if (v ~ /^(https|grpcs):/) p = 443; v = substr(v, RLENGTH + 1) }
+	if (v ~ /^unix:/) { v = substr(v, 6); sub(/:.*/, "", v); return "unix:" v S "unix:" v }
+	sub(/\/.*/, "", v)
+	return v S addr(v, p)
+}
+function extras(f, k,   i, v) {
+	if (!d && k == "user") out("Z" S T[2] S (nt > 2 ? T[3] : ""))
+	else if (!d && k == "load_module") out("B" S T[2])
+	else if (st[1] == "stream" && k == "listen") { for (i = 3; i <= nt; i++) if (T[i] == "udp") out("G" S "udp") }
+	else if (k ~ /^(proxy|fastcgi|grpc|uwsgi|scgi|memcached)_pass$/) { if (T[2] !~ /\$/) out("J" S f S tl S target(k, T[2]) S (st[1] == "stream" ? "stream" : "http")) }
+	else if (k ~ /^(proxy|fastcgi|uwsgi|scgi)_cache_path$/) {
+		for (i = 3; i <= nt; i++) if (T[i] ~ /^keys_zone=/) { v = substr(T[i], 11); sub(/:.*/, "", v) }
+		out("O" S T[2] S v)
+	} else if (k == "stub_status" && sdeep) out("Y" S s S (loc ? lmod[loc] : "=") S (loc ? lpath[loc] : "/"))
+	else if (!ours && (sdeep || st[d] == "http") && k ~ /^(add_header|auth_basic|limit_req|expires|client_max_body_size)$/)
+		out("D" S (sdeep ? s : 0) S f S tl S (sdeep && loc ? lpath[loc] : sdeep ? "server" : "http") S k S T[2])
+	if (st[d] == "server" && k == "return" && !ours) rt[s] = 1
+}
 function stmt(f,   k, i, v) {
 	k = T[1]
 	if (!nt) return
-	if (k == "include") { v = T[2]; nt = 0; include(v); return }
+	if (k == "include") { v = T[2]; nt = 0; if (st[d] == "stream") out("G" S full(v)); include(v); return }
+	if (st[d] == "upstream") {
+		v = ""; for (i = 3; i <= nt; i++) v = v (i > 3 ? " " : "") T[i]
+		if (k == "server") out("Q" S nup S addr(T[2], 80) S v S f S si S sc S tl)
+		return
+	}
+	extras(f, k)
 	if (st[d] == "http") { if (!(k in H)) { H[k] = T[2]; for (i = 3; i <= nt; i++) H[k] = H[k] " " T[i] } return }
 	if (!sdeep) return
 	if (k ~ /^(return|rewrite)$/ && httpsback()) loops[s] = 1
@@ -472,6 +526,7 @@ END {
 		for (i = 1; i <= nlis[s]; i++) { u = lk[s, i]; out("N" S s S u S lo_[s, i] S (((u in gd) ? gd[u] : gm[u, 1]) == s) S gh[u] + 0) }
 		for (i = 1; i <= ncert[s]; i++) if (cert[s, i] !~ /\$|^(data|engine|store):/) { split(certl[s, i], a, S); out("K" S a[1] S a[2] S full(cert[s, i]) S (ckey[s, i] == "" ? "" : full(ckey[s, i]))) }
 		out("A" S s S sf[s] S bl[s] S bc[s] S why(s))
+		if (ret[s] || (rt[s] && loops[s])) out("E" S s)
 	}
 	if (ns && "ssl_certificate" in H && H["ssl_certificate"] !~ /\$/) out("K" S fo[1] S 1 S full(H["ssl_certificate"]) S "")
 	if (!partial && extra == "") lint()
@@ -548,7 +603,11 @@ BEGIN { SEC = "([a-z0-9_-]*(passw|pwd|secret|token|credential|authorization|bear
 #   C|kind|path|name|kb               G|kind|path|kb
 #   K|file|certificate|state|days     L|ok/partly/test fails
 #   W|code|file|line|text             H|file|time|action|outcome
-P_NAMES="" P_LISTEN="" P_SSL=0 P_ROOT="" P_PROXY="" P_CERT="" P_ALOG="" P_ELOG="" P_BLOCKS=0 P_PID="" P_LOCS=0 P_RET=""
+#   U|number|upstream|address|options|file|line|http or stream|marked down|answer
+#   O|zone|folder|kb                  Y|url of the status page|name to ask for
+#   M|stream module|folder that stream { } includes|stream { } is there|brotli|group of nginx|stub_status|main access log
+# An F line ends with the marker lines of our own blocks: settings, maintenance.
+P_NAMES="" P_LISTEN="" P_SSL=0 P_ROOT="" P_PROXY="" P_CERT="" P_ALOG="" P_ELOG="" P_BLOCKS=0 P_PID="" P_LOCS=0 P_RET="" P_SET="" P_MNT=""
 
 add_word() { # var word : append word to the space-separated list var once
 	local cur
@@ -564,13 +623,17 @@ first_word() { # text -> FW, its first whitespace-separated word
 
 parse_conf() { # file -> P_* (server names, ports, ssl, roots, proxies, cert, logs, locations)
 	local line st
-	P_NAMES="" P_LISTEN="" P_SSL=0 P_ROOT="" P_PROXY="" P_CERT="" P_ALOG="" P_ELOG="" P_BLOCKS=0 P_PID="" P_LOCS=0 P_RET=""
+	P_NAMES="" P_LISTEN="" P_SSL=0 P_ROOT="" P_PROXY="" P_CERT="" P_ALOG="" P_ELOG="" P_BLOCKS=0 P_PID="" P_LOCS=0 P_RET="" P_SET="" P_MNT=""
 	[[ -r $1 ]] || return 1
 	set -f # server_name *.example.com must not glob
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
-		line=${line%%#*}
 		line=${line//|/!}
+		case $line in
+		*"# >>> toolbox settings id="*) P_SET=${line#*"toolbox settings "} ;;
+		*"# >>> toolbox maintenance id="*) P_MNT=${line#*"toolbox maintenance "} ;;
+		esac
+		line=${line%%#*}
 		# One statement per `;`, and braces end statements too, so a one-line
 		# `server { listen 443 ssl; … }` parses like the usual long form.
 		line=${line//\{/\{;}
@@ -763,7 +826,7 @@ scan_job() {
 	cd=${conf%/*}
 	parse_conf "$conf"
 	local mainpid=$P_PID mainblocks=$P_BLOCKS
-	local -a mainrow=("$P_NAMES" "$P_LISTEN" "$P_SSL" "$P_ROOT" "$P_PROXY" "$P_CERT" "$P_ALOG" "$P_ELOG" "$P_BLOCKS" "" "$P_LOCS" "$P_RET")
+	local -a mainrow=("$P_NAMES" "$P_LISTEN" "$P_SSL" "$P_ROOT" "$P_PROXY" "$P_CERT" "$P_ALOG" "$P_ELOG" "$P_BLOCKS" "" "$P_LOCS" "$P_RET" "$P_SET" "$P_MNT")
 	[[ -n $mainpid ]] && pidp=$mainpid
 	[[ -z $pidp ]] && pidp=/run/nginx.pid
 	[[ $pidp == /* || $pidp == [A-Za-z]:* ]] || pidp="${prefix%/}/$pidp"
@@ -827,6 +890,39 @@ scan_job() {
 	fi
 	[[ -r $BACKUPS/history.log ]] && awk -F'|' 'NF >= 4 { l[$3] = $3 "|" $1 "|" $2 "|" $4 } END { for (k in l) print "H|" l[k] }' "$BACKUPS/history.log"
 
+	# Modules, caches, the status page, and who answers behind the sites.
+	local sdir="" shas=0 br=0 smod=0 stub=0 grp="" usr=""
+	v=" ${v//$'\n'/ } "
+	while IFS=$fs read -r a b c d _; do
+		case $a in
+		G)
+			shas=1
+			[[ $b == */\*.conf || $b == */\* ]] && [[ ${b%/*} != *[\*\?[]* && -z $sdir ]] && sdir=${b%/*}
+			;;
+		Z) usr=$b grp=${c:-$b} ;;
+		B) case $b in *brotli_filter*) br=1 ;; *ngx_stream_module*) smod=1 ;; esac ;;
+		esac
+	done <<<"$TREE"
+	[[ $v == *" --with-stream "* ]] && smod=1
+	[[ $v =~ \ --add-module=[^\ ]*brotli ]] && br=1
+	[[ $v == *--with-http_stub_status_module* ]] && stub=1
+	[[ -n $grp || ! $v =~ \ --group=([^\ ]+) ]] || grp=${BASH_REMATCH[1]}
+	[[ -n $grp || ! $v =~ \ --user=([^\ ]+) ]] || grp=${BASH_REMATCH[1]}
+	log_path "${mainrow[6]:-$alog}"
+	printf 'M|%s|%s|%s|%s|%s|%s|%s\n' "$smod" "$sdir" "$shas" "$br" "${grp:-nobody}" "$stub" "$LP"
+	ADDRS=""
+	stat_find
+	while IFS='|' read -r a b; do
+		[[ -n $b ]] || continue
+		c=""
+		if [[ -r $b && -x $b ]] && declare -F ut_tmo >/dev/null; then
+			c=$(ut_tmo 5 du -sk "$b" 2>/dev/null)
+			c=${c%%[!0-9]*}
+		fi
+		printf 'O|%s|%s|%s\n' "$a" "$b" "$c"
+	done <<<"$(cache_dirs)"
+	backends
+
 	prog_step
 	# Sites: name, state and what the file says.
 	local -a logs=()
@@ -835,14 +931,14 @@ scan_job() {
 		parse_conf "$3"
 		# A symlinked site (an imported file kept where it was): show its target.
 		[[ -L $3 ]] && lt=$(readlink "$3" 2>/dev/null)
-		printf 'F|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" \
+		printf 'F|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" \
 			"$P_NAMES" "$P_LISTEN" "$P_SSL" "$P_ROOT" "$P_PROXY" "$P_CERT" "$P_ALOG" "$P_ELOG" "$P_BLOCKS" "${lt//|/!}" \
-			"$P_LOCS" "$P_RET"
+			"$P_LOCS" "$P_RET" "$P_SET" "$P_MNT"
 		[[ -n $P_ALOG ]] && logs+=("access|$P_ALOG")
 		[[ -n $P_ELOG ]] && logs+=("error|$P_ELOG")
 	}
 	if ((mainblocks > 0)); then
-		printf 'F|main|enabled|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$conf" "${conf##*/}" "${mainrow[@]}"
+		printf 'F|main|enabled|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$conf" "${conf##*/}" "${mainrow[@]}"
 	fi
 	[[ -n ${mainrow[6]} ]] && logs+=("access|${mainrow[6]}")
 	[[ -n ${mainrow[7]} ]] && logs+=("error|${mainrow[7]}")
@@ -870,9 +966,11 @@ scan_job() {
 			fi
 		done
 	fi
-	for kind in conf.d http.d servers; do
-		[[ -d $cd/$kind ]] || continue
-		for f in "$cd/$kind"/*; do
+	for kind in conf.d http.d servers stream; do
+		v=$cd/$kind
+		[[ $kind != stream ]] || v=$sdir
+		[[ -d $v && ($kind != stream || $sdir != "$cd"/conf.d) ]] || continue
+		for f in "$v"/*; do
 			[[ -f $f || -L $f ]] || continue
 			n=${f##*/}
 			st=enabled
@@ -950,15 +1048,19 @@ scan_job() {
 
 # --- Applying the scan (fork-free) ----------------------------------------------
 scan_apply() { # stdin: scan_job output
-	local tag a b c d e f g h i j k l m n o p got=0
+	local tag a b c d e f g h i j k l m n o p q r got=0
 	S_KIND=() S_STATE=() S_PATH=() S_NAME=() S_NAMES=() S_LISTEN=() S_SSL=()
 	S_ROOT=() S_PROXY=() S_CERT=() S_ALOG=() S_ELOG=() S_BLOCKS=() S_LINK=() S_LOCS=() S_RET=()
+	S_SET=() S_MNT=()
+	B_UP=() B_ADDR=() B_OPTS=() B_FILE=() B_LINE=() B_CTX=() B_DOWN=() B_ANS=() O_ZONE=() O_PATH=() O_KB=()
+	Y_URL="" Y_HOST="" TR_STATE="" TR_N=() V_ROWS=("${V_BASE[@]}")
+	NGX_SMOD=0 NGX_SDIR="" NGX_SHAS=0 NGX_BR=0 NGX_GRP="" NGX_STUB=0 MAINLOG=""
 	C_KIND=() C_PATH=() C_NAME=() C_KB=()
 	G_KIND=() G_PATH=() G_KB=()
 	W_CODE=() W_SITE=() W_AT=() W_TEXT=() T_SITE=() T_PATH=() T_ST=() T_DAYS=() H_KEY=() H_TEXT=()
 	TEST="" TEST_MSG="" RUNNING="" NPID="" LINT=""
 	NGX=ok NGX_ERR=""
-	while IFS="|" read -r tag a b c d e f g h i j k l m n o p; do
+	while IFS="|" read -r tag a b c d e f g h i j k l m n o p q r; do
 		case $tag in
 		E) NGX=$a NGX_ERR=$b got=1 ;;
 		B)
@@ -972,6 +1074,10 @@ scan_apply() { # stdin: scan_job output
 		K) T_SITE+=("$a") T_PATH+=("$b") T_ST+=("$c") T_DAYS+=("$d") ;;
 		W) W_CODE+=("$a") W_SITE+=("$b") W_AT+=("$b:$c") W_TEXT+=("$d") ;;
 		H) H_KEY+=("$a") H_TEXT+=("$b  $c: $d") ;;
+		U) B_UP[a]=$b B_ADDR[a]=$c B_OPTS[a]=$d B_FILE[a]=$e B_LINE[a]=$f B_CTX[a]=$g B_DOWN[a]=$h B_ANS[a]=$i ;;
+		O) O_ZONE+=("$a") O_PATH+=("$b") O_KB+=("$c") V_ROWS+=("Cache $a") ;;
+		Y) Y_URL=$a Y_HOST=$b ;;
+		M) NGX_SMOD=$a NGX_SDIR=$b NGX_SHAS=$c NGX_BR=$d NGX_GRP=$e NGX_STUB=$f MAINLOG=$g ;;
 		F)
 			S_KIND+=("$a")
 			S_STATE+=("$b")
@@ -989,6 +1095,8 @@ scan_apply() { # stdin: scan_job output
 			S_LINK+=("$n")
 			S_LOCS+=("${o:-0}")
 			S_RET+=("$p")
+			S_SET+=("$q")
+			S_MNT+=("$r")
 			;;
 		C)
 			C_KIND+=("$a")
@@ -1065,8 +1173,32 @@ job_collect() { # apply a finished job's result; 0 when the screen changed
 		if ((rc == 0)); then act_apply; else toast "✖ action failed" "$RE"; fi
 		start_scan
 		;;
+	traffic)
+		TR_STATE=done
+		((rc == 0)) && traffic_apply <"$BG_OUT"
+		;;
+	stat)
+		Y_AT=$SECONDS
+		if ((rc == 0)); then stat_apply <"$BG_OUT"; fi
+		;;
 	esac
 	return 0
+}
+
+sheet_idle() { # lib idle tick: the requests for LOGS, once per scan; the live numbers every 2 s
+	((HELP || SETTINGS || SEARCHING)) && return 1
+	[[ -z $JOB && $NGX == ok ]] || return 1
+	if ((SHEET == 2)) && [[ -z $TR_STATE ]] && declare -F al_scan dt_civil >/dev/null; then
+		BUSY_MSG="reading the access logs…" JOB=traffic
+		bg_start traffic_job || JOB=""
+		return 0
+	fi
+	if ((SHEET == 3)) && [[ -n $Y_URL && $RUNNING == running ]] && sel_gi && ((GI == 6 && SECONDS - Y_AT >= 2)) && command -v curl >/dev/null 2>&1; then
+		BUSY_MSG="live…" JOB=stat
+		bg_start stat_job || JOB=""
+		return 0
+	fi
+	return 1
 }
 
 # --- Lists ------------------------------------------------------------------
@@ -1076,6 +1208,7 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 	1) COLH=(FILE KIND SIZE PATH:60) ;;
 	2) COLH=(LOG SIZE KIND "WRITTEN BY:28" PATH:48) ;;
 	3) COLH=(ITEM STATE "") ;;
+	4) COLH=(SERVER STATE KIND UPSTREAM:28 OPTIONS:28 "WRITTEN IN:44") ;;
 	esac
 }
 
@@ -1101,6 +1234,7 @@ row_cols() { # item index -> ROWC
 		done
 		ROWC=("$a" "${G_PATH[i]}")
 		;;
+	4) ROWC=("${B_UP[i]:--}" "${B_OPTS[i]}" "${B_FILE[i]#"$CD"/}:${B_LINE[i]}") ;;
 	esac
 }
 
@@ -1108,7 +1242,7 @@ build_list() {
 	F_IDX=() F_NAME=() F_ST=() F_DC=() F_AUX=() F_MK=()
 	NMARK=0
 	local i st code aux nocase=0
-	CNT=("${#S_NAME[@]}" "${#C_PATH[@]}" "${#G_PATH[@]}" "")
+	CNT=("${#S_NAME[@]}" "${#C_PATH[@]}" "${#G_PATH[@]}" "" "${#B_ADDR[@]}")
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nocase=1
@@ -1124,9 +1258,11 @@ build_list() {
 					site_mark "$i"
 					code=${SMK:-g}
 				fi
+				st=${S_STATE[$i]}
+				[[ $st != enabled || -z ${S_MNT[i]} ]] || { st="closed" && [[ $code == r ]] || code=y; }
 				aux=http
 				((S_SSL[i])) && aux=https
-				add_row "$i" "${S_NAME[$i]}" "${S_STATE[$i]}" "$code" "$aux" \
+				add_row "$i" "${S_NAME[$i]}" "$st" "$code" "$aux" \
 					"${S_NAME[$i]} ${S_NAMES[$i]} ${S_LISTEN[$i]} ${S_STATE[$i]} ${S_PROXY[$i]} ${S_ROOT[$i]}"
 			done
 			;;
@@ -1160,6 +1296,14 @@ build_list() {
 			for ((i = 0; i < ${#V_ROWS[@]}; i++)); do
 				srv_row "$i"
 				add_row "$i" "${V_ROWS[$i]}" "$SR_ST" "$SR_C" "" "${V_ROWS[$i]}"
+			done
+			;;
+		4)
+			for ((i = 0; i < ${#B_ADDR[@]}; i++)); do
+				be_row "$i"
+				aux=direct
+				[[ -z ${B_UP[i]} ]] || aux=upstream
+				add_row "$i" "${B_ADDR[i]}" "$BE_ST" "$BE_C" "$aux" "${B_ADDR[i]} ${B_UP[i]} $BE_ST ${B_FILE[i]}"
 			done
 			;;
 		esac
@@ -1212,6 +1356,16 @@ srv_row() { # server row -> SR_ST / SR_C, its status word and dot
 		"") SR_ST="-" ;;
 		esac
 		;;
+	6)
+		SR_ST="no page"
+		[[ -z $Y_URL ]] || SR_ST=on SR_C=g
+		[[ -z $Y_ERR ]] || SR_ST="no answer" SR_C=y
+		[[ $RUNNING == running ]] || SR_ST="-" SR_C=d
+		;;
+	*)
+		SR_ST="?" SR_C=d
+		[[ -z ${O_KB[$1 - ${#V_BASE[@]}]} ]] || { kb_human "${O_KB[$1 - ${#V_BASE[@]}]}" && SR_ST=$KBH SR_C=g; }
+		;;
 	esac
 }
 
@@ -1235,7 +1389,9 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		0) if [[ $RUNNING == running ]]; then PRIM=stop; else PRIM=start; fi ;;
 		1) PRIM="test + reload" ;;
 		2) PRIM=test ;;
-		*) PRIM=view ;;
+		3 | 4 | 5) PRIM=view ;;
+		6) if [[ -n $Y_URL ]]; then PRIM=refresh; else PRIM="add the page"; fi ;;
+		*) PRIM="empty it" ;;
 		esac
 		;;
 	esac
@@ -1278,6 +1434,11 @@ det_empty() {
 		fi
 		;;
 	1) DL+=("${DI}no config files${R}") ;;
+	4)
+		DL+=("${DI}nothing behind nginx${R}")
+		DL+=("")
+		dl_wrap "$TX" "Servers of upstream blocks and the targets of proxy_pass, fastcgi_pass and the like appear here, with whether they answer."
+		;;
 	2)
 		DL+=("${DI}no log files found${R}")
 		DL+=("")
@@ -1306,6 +1467,11 @@ det_site() {
 		dl_cta "$code" "$st" "remove the link"
 		dl_keys "d|remove link" "I|import" "R|reload"
 		return
+	fi
+	if [[ -n ${S_MNT[i]} ]]; then
+		dl_wrap "$YE" "In maintenance: visitors get the code 503."
+		mark_val "${S_MNT[i]}" allow
+		[[ -z $V ]] || det_list "open for" "$V" ","
 	fi
 	det_sub "server"
 	det_list names "${S_NAMES[$i]}" " "
@@ -1344,6 +1510,18 @@ det_site() {
 		log_kb "${S_ELOG[$i]}" && lk=$LKB && kb_human "$lk" && det_field "" "$KBH on disk"
 	fi
 	det_last "${S_PATH[$i]}"
+	if [[ -n ${S_SET[i]} ]]; then
+		det_sub "settings (S)"
+		for k in headers hsts gzip rate body cache allow login; do
+			mark_val "${S_SET[i]}" "$k"
+			case $k:$V in *: | *:n | *:off) continue ;; login:*) V="a user and a password" ;; rate:*/m) V="${V%/m} requests a minute" ;; rate:*) V+=" requests a second" ;; *:y) V=on ;; esac
+			det_field "$k" "$V"
+		done
+	fi
+	if log_of "$i" && [[ -n ${TR_N[LI]:-} ]]; then
+		det_sub "requests, 24 hours"
+		det_traffic "$LI"
+	fi
 	w=0
 	for ((k = 0; k < ${#W_SITE[@]}; k++)); do
 		[[ ${W_SITE[k]} == "$i" ]] || continue
@@ -1355,13 +1533,13 @@ det_site() {
 	dl_cta "$code" "$st" "$act"
 	jump_to "$i"
 	case ${S_KIND[$i]} in
-	main | enabled-only) dl_keys "v|view" "L|logs" "P|ask it" "A|https" "D|changes" "U|restore" "R|reload" "T|test" ${JT:+"O|open $JT"} ;;
-	linked) dl_keys "v|view" "L|logs" "P|ask it" "A|https" "D|changes" "U|restore" "d|remove link" "C|copy" "R|reload" ${JT:+"O|open $JT"} ;;
+	main | enabled-only) dl_keys "v|view" "S|settings" "M|maintenance" "V|requests" "L|logs" "P|ask it" "A|https" "D|changes" "U|restore" "R|reload" "T|test" ${JT:+"O|open $JT"} ;;
+	linked) dl_keys "v|view" "S|settings" "M|maintenance" "V|requests" "L|logs" "P|ask it" "A|https" "D|changes" "U|restore" "d|remove link" "C|copy" "R|reload" ${JT:+"O|open $JT"} ;;
 	*)
 		if [[ $st == enabled ]]; then
-			dl_keys "t|disable" "v|view" "L|logs" "P|ask it" "A|https" "D|changes" "U|restore" "C|copy" "n|rename" "d|remove" "R|reload" ${JT:+"O|open $JT"}
+			dl_keys "t|disable" "S|settings" "M|maintenance" "V|requests" "v|view" "L|logs" "P|ask it" "A|https" "D|changes" "U|restore" "C|copy" "n|rename" "d|remove" "R|reload" ${JT:+"O|open $JT"}
 		else
-			dl_keys "t|enable" "v|view" "A|https" "D|changes" "U|restore" "C|copy" "n|rename" "d|remove" "R|reload" ${JT:+"O|open $JT"}
+			dl_keys "t|enable" "S|settings" "v|view" "A|https" "D|changes" "U|restore" "C|copy" "n|rename" "d|remove" "R|reload" ${JT:+"O|open $JT"}
 		fi
 		;;
 	esac
@@ -1417,7 +1595,7 @@ det_log_users() { # log index : the sites whose access_log / error_log is this f
 		log_path "${S_ELOG[$k]}"
 		[[ -n $LP && $LP == "${G_PATH[$i]}" ]] && list+="${list:+$NL}${S_NAME[$k]}"
 	done
-	[[ -n $list ]] && det_list "written by" "$list" "$NL"
+	[[ -n $list ]] && det_list "site" "$list" "$NL"
 	return 0
 }
 
@@ -1452,6 +1630,78 @@ det_log_sizes() { # log index : this log among the largest logs (one scale, sele
 	det_bars 0 "${items[@]}"
 }
 
+det_traffic() { # log index : the last 24 hours, as far as they were read
+	local i=$1 c1 c2 c3 c4 c5
+	read -r c1 c2 c3 c4 c5 <<<"${TR_C[i]}"
+	if ((TR_N[i] == 0)); then
+		det_field requests 0
+		return
+	fi
+	det_spark_row "per hour" "TR_H[$i]" "${TR_H[i]##* }" 0
+	det_spark_row "4xx+5xx" "TR_HE[$i]" "${TR_HE[i]##* }" 0 r
+	det_stack status "2xx|$c2|g" "3xx|$c3|c" "4xx|$c4|y" "5xx|$c5|r" "1xx|$c1|d"
+}
+det_requests() { # log index : sheet LOGS
+	local i=$1 k t a b c d list
+	local -a bars
+	if [[ -z ${TR_N[i]:-} ]]; then
+		if [[ ${G_KB[i]} != -1 && ${G_KB[i]:-0} != 0 ]]; then
+			if [[ $TR_STATE != done ]]; then dl_wrap "$DI" "reading its requests…"; else dl_wrap "$DI" "Its requests were not read: V reads them, with sudo when that is needed."; fi
+		fi
+		return
+	fi
+	det_sub "requests, 24 hours"
+	det_field requests "${TR_N[i]}"
+	((TR_UN[i] == 0)) || det_field unread "${TR_UN[i]} lines in another format"
+	det_traffic "$i"
+	for k in "E:addresses with errors" "F:failed paths" "S:slowest (ms)" "P:paths" "I:addresses" "G:programs"; do
+		bars=() list=${TR_TOP[i]:-}
+		while [[ -n $list ]]; do
+			IFS=$US read -r t a b c d <<<"${list%%$'\n'*}"
+			list=${list#*$'\n'}
+			[[ $t == "${k%%:*}" ]] && ((${#bars[@]} < 5)) || continue
+			case $t in P | S) c=$d ;; F) c="$b $c" ;; G) c=$b ;; E) a=$((a + b)) ;; esac
+			ctl_clean c "$c"
+			bars+=("${c//|//}|$a|$a|c")
+		done
+		((${#bars[@]})) || continue
+		det_sub "${k#*:}"
+		det_bars 0 "${bars[@]}"
+	done
+}
+det_upstream() { # backend index
+	local i=$1 k up=${B_UP[$1]}
+	det_head "${B_ADDR[i]}"
+	be_row "$i"
+	det_state "$BE_C" "$BE_ST"
+	if [[ -n $up ]]; then
+		det_field upstream "$up"
+		[[ -z ${B_OPTS[i]} ]] || det_field options "${B_OPTS[i]}"
+	else det_field kind "a target in the site itself"; fi
+	((B_DOWN[i])) && [[ ${B_ANS[i]} != "not asked" ]] && det_field asked "${B_ANS[i]/up/it answers}"
+	det_field file "${B_FILE[i]}"
+	det_field line "${B_LINE[i]}"
+	case ${B_ANS[i]} in
+	"no answer") ((B_DOWN[i])) || dl_wrap "$RE" "No connection within 2 seconds: nginx answers 502 or 504 when it has no other server." ;;
+	"not asked") dl_wrap "$DI" "Not asked: only TCP addresses and sockets in a folder that can be seen are tried." ;;
+	esac
+	if [[ -n $up ]]; then
+		be_users "$up"
+		[[ -z $V ]] || det_list "used by" "$V" ", "
+		det_sub "servers of $up"
+		for ((k = 0; k < ${#B_UP[@]}; k++)); do
+			[[ ${B_UP[k]} == "$up" && ${B_CTX[k]} == "${B_CTX[i]}" ]] || continue
+			be_row "$k"
+			det_field "" "${B_ADDR[k]} · $BE_ST"
+		done
+		be_row "$i"
+	fi
+	cta_mark
+	dl_cta "$BE_C" "$BE_ST" "edit the file"
+	if [[ -z $up ]]; then
+		dl_keys "v|view the file" "r|ask again"
+	elif ((B_DOWN[i])); then dl_keys "t|back into the upstream" "v|view the file" "r|ask again"; else dl_keys "t|take it out (down)" "v|view the file" "r|ask again"; fi
+}
 det_log() {
 	local i=$1 code=g st
 	det_head "${G_PATH[$i]##*/}"
@@ -1471,11 +1721,12 @@ det_log() {
 		det_state "$code" "$st"
 		((${G_KB[i]:-0} >= 102400)) && dl_wrap "$DI" "Large: x empties it (nginx keeps writing to the same file)."
 	fi
+	[[ ${G_KIND[i]} != access ]] || det_requests "$i"
 	det_log_users "$i"
 	det_log_sizes "$i"
 	cta_mark
 	dl_cta "$code" "${G_KIND[$i]}" "open it, newest lines first"
-	dl_keys "v|view" "x|empty file"
+	if [[ ${G_KIND[i]} == access ]]; then dl_keys "V|requests" "v|view" "x|empty file"; else dl_keys "v|view" "x|empty file"; fi
 }
 
 det_overview() { # the whole setup at a glance: site states, TLS share, log space
@@ -1530,6 +1781,30 @@ det_server() {
 		esac
 		for ((i = 0; i < ${#W_CODE[@]}; i++)); do dl_wrap "$DI" "${W_CODE[i]}  ${W_AT[i]}"; done
 		;;
+	6)
+		det_state "$SR_C" "$SR_ST"
+		if [[ -n $Y_ERR ]]; then
+			det_field page "$Y_URL"
+			dl_wrap "$YE" "$Y_ERR"
+		elif [[ -z $Y_URL ]]; then
+			dl_wrap "$TX" "nginx has no status page (stub_status) that can be asked from here. Enter adds one: a small site on 127.0.0.1, for this machine only."
+		else
+			det_field page "$Y_URL"
+			if [[ -n $Y_ACT ]]; then
+				det_spark_row "requests" Y_H "${Y_RATE:-…}/s" 0
+				det_spark_row "connect." Y_HC "$Y_ACT" 0
+				det_stack now "working|$((Y_RD + Y_WR))|g" "waiting|$Y_WA|d"
+				det_field total "$Y_REQ requests since the start"
+				((Y_LOST == 0)) || det_field dropped "$Y_LOST connections: worker_connections is too small"
+			fi
+		fi
+		;;
+	[7-9] | [1-9][0-9]*)
+		det_state "$SR_C" "$SR_ST"
+		det_field folder "${O_PATH[i - ${#V_BASE[@]}]}"
+		dl_wrap "$TX" "Answers that nginx keeps, so that the server behind it is not asked again. Enter or c counts them and deletes them after a question."
+		[[ -n ${O_KB[i - ${#V_BASE[@]}]} ]] || dl_wrap "$DI" "Its size needs root; c counts it."
+		;;
 	esac
 	DL+=("")
 	det_field version "${NVER:--}"
@@ -1559,6 +1834,7 @@ build_details() { # [visible rows]
 	1) det_config "$GI" ;;
 	2) det_log "$GI" ;;
 	3) det_server "$GI" ;;
+	4) det_upstream "$GI" ;;
 	esac
 	det_trim "${1:-0}"
 }
@@ -1566,10 +1842,14 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("t|on/off" "i|new" "I|import" "d|remove" "R|reload" "A|https" "P|ask it" "C|copy" "n|rename" "L|logs" "v|view" "D|changes" "U|restore" "T|test") ;;
+	0) KK=("t|on/off" "i|new" "I|import" "d|remove" "R|reload" "S|settings" "M|maintenance" "A|https" "P|ask it" "V|requests" "C|copy" "n|rename" "L|logs" "v|view" "D|changes" "U|restore" "T|test") ;;
 	1) KK=("v|view" "D|changes" "U|restore" "R|reload" "T|test") ;;
-	2) KK=("x|empty" "v|view" "R|reload") ;;
-	3) KK=("t|start/stop" "R|reload" "T|test") ;;
+	2) KK=("V|requests" "x|empty" "v|view" "R|reload") ;;
+	3)
+		KK=("t|start/stop" "R|reload" "T|test")
+		((${#O_ZONE[@]} == 0)) || KK+=("c|empty cache")
+		;;
+	4) KK=("t|down/up" "v|view" "r|ask again" "R|reload" "T|test") ;;
 	esac
 }
 
@@ -1586,6 +1866,10 @@ sheet_legend() {
 	2)
 		ST_C="  ${GR}●${R}${DI} log  ${R}${YE}●${R}${DI} over 100M  ${R}${DI}○ missing${R}"
 		ST_P="  ● log  ● over 100M  ○ missing"
+		;;
+	4)
+		ST_C="  ${GR}●${R}${DI} answers  ${R}${RE}●${R}${DI} no answer  ${R}${DI}○ down, or not asked${R}"
+		ST_P="  ● answers  ● no answer  ○ down, or not asked"
 		;;
 	*)
 		ST_C="  ${GR}●${R}${DI} ok  ${R}${YE}●${R}${DI} attention  ${R}${RE}●${R}${DI} failed${R}"
@@ -1652,7 +1936,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 	SHOWN=$pre
 	for w in "$@"; do
 		case $w in
-		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+="'${w//\'/\'\\\'\'}' " ;;
+		*[[:space:]\"\'\$\>\<\|\;\&]* | "") SHOWN+=\'${w//\'/\'\\\'\'}"' " ;;
 		*) SHOWN+="$w " ;;
 		esac
 	done
@@ -1674,7 +1958,7 @@ draw_help() {
 		"${B}↑ ↓${R}${DI} / ${R}${B}j k${R}      move selection"
 		"${B}PgUp PgDn${R}      jump one page"
 		"${B}g${R} / ${B}G${R}          first / last"
-		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}4${R})"
+		"${B}← →${R} ${DI}/${R} ${B}Tab${R}      switch sheet (or ${B}1${R}–${B}5${R})"
 		"${B}Enter${R} ${DI}/${R} ${B}o${R}      main action (footer shows it)"
 		"${B}/${R}              search this sheet"
 		"${B}r${R}              refresh"
@@ -1684,10 +1968,13 @@ draw_help() {
 		"               ${B}C${R} copy ${DI}·${R} ${B}n${R} rename ${DI}·${R} ${B}d${R} remove ${DI}·${R} ${B}L${R} logs"
 		"               ${B}A${R} HTTPS with a certificate ${DI}·${R} ${B}O${R} the ssl tool"
 		"               ${B}P${R} ask the site, here, without DNS"
+		"               ${B}S${R} settings: headers, limits, login ${DI}·${R} ${B}M${R} maintenance"
+		"               ${B}V${R} its requests ${DI}(also on logs)${R}"
 		"${A}config${R}         ${B}e${R} edit ${DI}·${R} ${B}v${R} view"
 		"${A}both${R}           ${B}D${R} last change, history ${DI}·${R} ${B}U${R} restore a backup"
 		"${A}logs${R}           ${B}Enter${R} open ${DI}·${R} ${B}v${R} view ${DI}·${R} ${B}x${R} empty the file"
-		"${A}server${R}         ${B}t${R} start/stop ${DI}·${R} ${B}Enter${R} run the row"
+		"${A}server${R}         ${B}t${R} start/stop ${DI}·${R} ${B}Enter${R} run the row ${DI}·${R} ${B}c${R} empty a cache"
+		"${A}upstreams${R}      ${B}t${R} take a server out, or back in"
 		"${A}any sheet${R}      ${B}R${R} test + reload ${DI}·${R} ${B}T${R} config test"
 		"${A}changes${R}        are backed up and tested; taken back if it fails"
 		""
@@ -1848,7 +2135,7 @@ save() { # file [key] : a copy in the backups (-> WF_MADE), for key's folder
 sum_of() { # file -> SUM
 	SUM=$(r_root "$1" cat -- "$1" 2>/dev/null | cksum)
 }
-tx_put() { # new-content target
+tx_put() { # new-content target [mode owner, when it is a new file]
 	if [[ -n $GATE ]]; then
 		back_dir "$2"
 	elif wf_there "$2"; then
@@ -1858,7 +2145,7 @@ tx_put() { # new-content target
 		back_dir "$2"
 		TXS+=("rm|$2|")
 	fi
-	wf_set "$1" "$2" || return 1
+	if [[ -n ${3:-} ]]; then wf_do "write $2" put "$2" "$1" "$3" "${4:-}"; else wf_set "$1" "$2"; fi || return 1
 	[[ -n $GATE ]] || wf_trim "$2" "$1"
 }
 taken() { # path : 0 = something is there; said
@@ -2172,6 +2459,7 @@ sel_file() { # -> SF, the file behind the selection; 1 when none
 	0) SF=${S_PATH[$GI]} ;;
 	1) SF=${C_PATH[$GI]} ;;
 	2) SF=${G_PATH[$GI]} ;;
+	4) if tree_site "${B_FILE[$GI]}"; then SF=${S_PATH[TS]}; else SF=${B_FILE[$GI]}; fi ;;
 	*) return 1 ;;
 	esac
 }
@@ -2179,8 +2467,8 @@ sel_file() { # -> SF, the file behind the selection; 1 when none
 do_edit() { # e / Enter on sites and config
 	need_ngx || return
 	action_busy && return
-	((SHEET <= 1)) || {
-		not_here e "edit works on sites and config files"
+	((SHEET <= 1 || SHEET == 4)) || {
+		not_here e "edit works on sites, config files and upstreams"
 		return
 	}
 	sel_file || return
@@ -2334,7 +2622,8 @@ do_toggle() { # t : enable/disable a site, start/stop the service
 	case $SHEET in
 	0) site_toggle "$GI" ;;
 	3) service_toggle ;;
-	*) not_here t "on/off works on sites and the service" ;;
+	4) do_mark "$GI" ;;
+	*) not_here t "on/off works on sites, the service and upstreams" ;;
 	esac
 }
 
@@ -2484,8 +2773,19 @@ do_version() { # nginx -V, one build option per line
 	term_close
 }
 
-site_template() { # kind names port target -> the server block on stdout
-	local kind=$1 names=$2 port=$3 target=$4
+site_template() { # kind names port target [PHP address] -> the server block on stdout
+	local kind=$1 names=$2 port=$3 target=$4 a u
+	if [[ $kind == stream ]]; then
+		printf 'server {\n    listen %s;\n    listen [::]:%s;\n    proxy_pass %s;\n    proxy_connect_timeout 5s;\n}\n' "$port" "$port" "$target"
+		return
+	fi
+	if [[ $kind == balanced ]]; then
+		u=${names%% *}
+		u=${u//[!A-Za-z0-9]/_}_servers
+		printf 'upstream %s {\n' "$u"
+		for a in $target; do printf '    server %s;\n' "$a"; done
+		printf '    keepalive 16;\n}\n\n'
+	fi
 	printf 'server {\n    listen %s;\n    listen [::]:%s;\n    server_name %s;\n\n' "$port" "$port" "$names"
 	case $kind in
 	proxy)
@@ -2499,6 +2799,49 @@ site_template() { # kind names port target -> the server block on stdout
 		printf '        proxy_set_header Upgrade $http_upgrade;\n'
 		printf '        proxy_set_header Connection "upgrade";\n'
 		printf '    }\n'
+		;;
+	balanced)
+		printf '    location / {\n'
+		printf '        proxy_pass http://%s;\n' "$u"
+		printf '        proxy_http_version 1.1;\n'
+		printf '        proxy_set_header Connection "";\n'
+		printf '        proxy_set_header Host $host;\n'
+		printf '        proxy_set_header X-Real-IP $remote_addr;\n'
+		printf '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n'
+		printf '        proxy_set_header X-Forwarded-Proto $scheme;\n'
+		printf '    }\n'
+		;;
+	websocket)
+		printf '    location / {\n'
+		printf '        if ($http_upgrade !~* "^websocket$") { return 426; }\n'
+		printf '        proxy_pass %s;\n' "$target"
+		printf '        proxy_http_version 1.1;\n'
+		printf '        proxy_set_header Upgrade $http_upgrade;\n'
+		printf '        proxy_set_header Connection "upgrade";\n'
+		printf '        proxy_set_header Host $host;\n'
+		printf '        proxy_set_header X-Real-IP $remote_addr;\n'
+		printf '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n'
+		printf '        proxy_set_header X-Forwarded-Proto $scheme;\n'
+		printf '        proxy_read_timeout 1h;\n        proxy_send_timeout 1h;\n        proxy_buffering off;\n'
+		printf '    }\n'
+		;;
+	php)
+		printf '    root %s;\n    index index.php index.html;\n\n' "$target"
+		printf '    location / {\n        try_files $uri $uri/ /index.php?$args;\n    }\n'
+		printf '    location ~ \\.php$ {\n'
+		printf '        # only a script that is there: never a picture with .php behind its name\n'
+		printf '        try_files $uri =404;\n'
+		printf '        include fastcgi_params;\n'
+		printf '        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n'
+		printf '        fastcgi_pass %s;\n    }\n' "$5"
+		printf '    location ~ /\\.(?!well-known) {\n        deny all;\n    }\n'
+		;;
+	spa)
+		printf '    root %s;\n    index index.html;\n\n' "$target"
+		printf '    # every address that is no file is a page of the app\n'
+		printf '    location / {\n        try_files $uri $uri/ /index.html;\n    }\n'
+		printf '    # asked again each time, so that a new version shows at once\n'
+		printf '    location = /index.html {\n        add_header Cache-Control "no-cache";\n    }\n'
 		;;
 	redirect)
 		printf '    return 301 %s$request_uri;\n' "${target%/}"
@@ -2515,21 +2858,83 @@ site_live() { # form hook of do_new
 	form_off root 1
 	form_off up 1
 	form_off red 1
-	case $kind in proxy) form_off up 0 ;; redirect) form_off red 0 ;; *) form_off root 0 ;; esac
+	FORM_NOTES=()
+	[[ $kind == stream ]] || form_note "Written to $SITE_DIR."
+	form_off names 0
+	form_off php 1
+	form_off back 1
+	form_off to 1
+	case $kind in
+	proxy | websocket) form_off up 0 ;;
+	redirect) form_off red 0 ;;
+	balanced) form_off back 0 ;;
+	stream)
+		form_note "Written to ${NGX_SDIR:-$CD/stream.d}, outside http { }."
+		form_off to 0
+		form_off names 1
+		;;
+	php)
+		form_off root 0
+		form_off php 0
+		;;
+	*) form_off root 0 ;;
+	esac
 }
 
+good_addr() { # host:port or unix:/path
+	[[ $1 =~ ^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+):([0-9]{1,5})$ ]] && ((10#${BASH_REMATCH[2]} >= 1 && 10#${BASH_REMATCH[2]} <= 65535)) || [[ $1 =~ ^unix:/[A-Za-z0-9._/@+-]+$ ]]
+}
+php_addr() { # -> V, where PHP-FPM listens here
+	local f
+	V=127.0.0.1:9000
+	for f in /run/php/php*-fpm.sock /run/php-fpm/*.sock /run/php-fpm*/*.sock /var/run/php*.sock /opt/homebrew/var/run/php*.sock; do [[ -S $f ]] && V=unix:$f; done
+	good_addr "$V" || V=127.0.0.1:9000
+}
 site_check() { # form check of do_new -> file
+	local a k
 	ok_name "$name" || {
 		form_bad name "a plain file name"
 		return 1
 	}
 	file="$SITE_DIR/$name"
 	[[ $LAYOUT == sites-available || $name == *.conf ]] || file="$file.conf"
+	if [[ $kind == stream ]]; then
+		file="${NGX_SDIR:-$CD/stream.d}/${name%.conf}.conf"
+		if ((!NGX_SMOD)); then
+			form_bad kind "this nginx has no stream module (Debian, Ubuntu: libnginx-mod-stream; RHEL: nginx-mod-stream)"
+			return 1
+		elif ((NGX_SHAS)) && [[ -z $NGX_SDIR ]]; then
+			form_bad kind "${CONF##*/} has a stream { } that includes no folder: edit it by hand (sheet CONFIG)"
+			return 1
+		fi
+		for ((k = 0; k < ${#S_LISTEN[@]}; k++)); do [[ " ${S_LISTEN[k]} " != *" $port "* ]] || {
+			form_bad port "${S_NAME[k]} listens on $port already"
+			return 1
+		}; done
+		good_addr "$to" || {
+			form_bad to "host:port"
+			return 1
+		}
+	fi
+	if [[ $kind == balanced ]]; then
+		for a in $back; do good_addr "$a" || {
+			form_bad back "\"$a\" is not host:port"
+			return 1
+		}; done
+		[[ $back == *[!\ ]* ]] || {
+			form_bad back "at least one server"
+			return 1
+		}
+	fi
+	if [[ $kind == php ]] && ! good_addr "$php"; then
+		form_bad php "host:port or unix:/path/to/the.sock"
+		return 1
+	fi
 	if [[ -e $file || -e $file.disabled ]]; then
 		form_bad name "$file already exists"
 		return 1
 	fi
-	if [[ $kind == proxy && ! $up =~ ^https?://[^[:space:]]+$ ]]; then
+	if [[ ($kind == proxy || $kind == websocket) && ! $up =~ ^https?://[^[:space:]]+$ ]]; then
 		form_bad up "an http:// or https:// address"
 		return 1
 	fi
@@ -2561,15 +2966,18 @@ do_new() { # i : a new site from a template
 		toast "no sites folder (sites-available, conf.d, http.d, servers) — edit ${CONF##*/}" "$YE"
 		return
 	fi
-	local name names kind root up red port target file="" a tmp link
+	local name names kind root up red port target file="" a tmp link php back to main="" V
+	php_addr
 	term_open "New site"
 	form_new
-	form_note "Written to $SITE_DIR."
 	form_add name "file name" text "" "e.g. example.com"
 	form_add names "server names" text "" "space separated; empty = the file name"
-	form_add kind type pick static "" "static|proxy|redirect"
+	form_add kind type pick static "" "static|proxy|redirect|php|spa|balanced|websocket|stream"
 	form_add root "web root" text "" "empty = /var/www/<first server name>"
+	form_add php "PHP-FPM" text "$V" "unix:/path/to/the.sock or host:port"
 	form_add up "upstream URL" text http://127.0.0.1:3000
+	form_add back "servers" text "127.0.0.1:3000 127.0.0.1:3001" "host:port of each, space separated"
+	form_add to "forward to" text 127.0.0.1:5432 "TCP, any protocol: databases, mail, …"
 	form_add red "redirect to" text "" "scheme://host; empty = https://<first server name>"
 	form_add port "listen port" text 80
 	form_run Continue site_check site_live || {
@@ -2578,39 +2986,55 @@ do_new() { # i : a new site from a template
 	}
 	names=${names:-${name%.conf}}
 	case $kind in
-	proxy) target=$up ;;
+	proxy | websocket) target=$up ;;
+	balanced) target=$back ;;
+	stream) target=$to ;;
 	redirect) target=${red:-https://${names%% *}} ;;
 	*) target=${root:-/var/www/${names%% *}} ;;
 	esac
-	site_template "$kind" "$names" "$port" "$target" | sed 's/^/    /'
+	site_template "$kind" "$names" "$port" "$target" "$php" | sed 's/^/    /'
 	printf '\n'
+	if [[ $kind == stream ]] && ((!NGX_SHAS)); then
+		bg_dir
+		main="$BG_DIR/edit/main"
+		printf '  %s gets a stream { } for such files, at its end:\n\n    stream {\n        include %s/*.conf;\n    }\n\n' "$CONF" "${file%/*}"
+	fi
 	if ! confirm_yes "  Write $file? [y/N] "; then
 		printf '  cancelled — nothing written.\n'
 		term_close "new site cancelled"
 		return
 	fi
-	may "$file" || {
+	may "$file" && { [[ -z $main ]] || may "$CONF"; } || {
 		term_close "$WF_WHY" "$RE"
 		return
 	}
-	bg_dir && mkdir -p "$BG_DIR/edit" && tmp="$BG_DIR/edit/${file##*/}" && site_template "$kind" "$names" "$port" "$target" >"$tmp" || {
+	bg_dir && mkdir -p "$BG_DIR/edit" && tmp="$BG_DIR/edit/${file##*/}" && site_template "$kind" "$names" "$port" "$target" "$php" >"$tmp" || {
 		cli_done 1
 		term_close "no temporary file could be written" "$RE"
 		return
 	}
 	ask a "  Edit it before it is tested? [y/N] "
 	[[ $a != [yY]* ]] || GATE_READ=1 edit_file "$tmp"
+	if [[ -n $main ]]; then
+		wf_get "$CONF" || {
+			term_close "nothing changed: $CONF cannot be read" "$RE"
+			return
+		}
+		a=""
+		[[ $WF_OLD == *$'\n' ]] || a=$'\n'
+		printf '%s%s\n%s stream\nstream {\n    include "%s/*.conf";\n}\n%s stream\n' "$WF_OLD" "$a" "$MK_A" "${file%/*}" "$MK_Z" >"$main"
+	fi
 	link=""
-	if [[ $LAYOUT == sites-available ]]; then
+	if [[ $LAYOUT == sites-available && $kind != stream ]]; then
 		ask a "  Enable it now (link into sites-enabled)? [Y/n] "
 		[[ $a == [nN]* ]] || link="$CD/sites-enabled/$name"
 	fi
-	[[ $kind == static ]] && printf '  %sCreate %s and put an index.html there.%s\n' "$DI" "$target" "$R"
+	[[ $kind == static || $kind == php || $kind == spa ]] && printf '  %sCreate %s and put the files there.%s\n' "$DI" "$target" "$R"
 	while :; do
 		tx_begin new "$file"
-		[[ $LAYOUT != sites-available || -n $link ]] || TX_OFF=1
+		[[ $LAYOUT != sites-available || $kind == stream || -n $link ]] || TX_OFF=1
 		TX_STAY=1
-		if tx_put "$tmp" "$file" && { [[ -z $link ]] || tx_link "$file" "$link"; }; then
+		if tx_put "$tmp" "$file" && { [[ -z $link ]] || tx_link "$file" "$link"; } && { [[ -z $main ]] || tx_put "$main" "$CONF"; }; then
 			tx_end "$name created" && break
 		else tx_fail "$file could not be written"; fi
 		TX_STAY=0
@@ -2829,6 +3253,10 @@ do_copy() { # C : a site under a new name, written disabled
 		toast "$n is the main config — copy its server blocks by hand" "$YE"
 		return
 		;;
+	stream)
+		toast "$n is a stream proxy — make a new one with i" "$YE"
+		return
+		;;
 	esac
 	if [[ ${S_STATE[$i]} == broken ]]; then
 		toast "$n links to a file that is gone" "$YE"
@@ -2861,6 +3289,20 @@ do_copy() { # C : a site under a new name, written disabled
 	if ! tx_copy "$f" "$dest"; then
 		tx_fail "could not write $dest"
 		return
+	fi
+	if [[ -n ${S_SET[i]}${S_MNT[i]} && -z $GATE ]] && scratch "$dest" "${dest##*/}"; then
+		# Names of variables and zones are global in nginx: the copy gets its own.
+		for a in "${S_SET[i]}" "${S_MNT[i]}"; do
+			mark_val "$a" id
+			[[ $V =~ ^[0-9a-f]{8}$ ]] || continue
+			new_id
+			LC_ALL=C sed -e "s/\\(toolbox_[a-z]*_\\)$V/\\1$MID/g" -e "s/ id=$V / id=$MID /" "$tmp" >"$tmp.new" && cat -- "$tmp.new" >"$tmp"
+		done
+		tx_put "$tmp" "$dest" || {
+			tx_fail "could not write $dest"
+			return
+		}
+		rm -f -- "$tmp" "$tmp.new"
 	fi
 	tx_keep "from $n, switched off"
 	[[ -z $GATE ]] || {
@@ -2909,7 +3351,7 @@ do_rename() { # n : rename a site's file (its sites-enabled link follows)
 	sel_gi || return
 	local i=$GI n=${S_NAME[$GI]} f=${S_PATH[$GI]} st=${S_STATE[$GI]} name dest old new
 	case ${S_KIND[$i]} in
-	main | enabled-only | linked)
+	main | enabled-only | linked | stream)
 		toast "$n is not in ${SITE_DIR##*/} — rename it by hand" "$YE"
 		return
 		;;
@@ -3777,6 +4219,8 @@ do_probe() { # P
 	local n=${S_NAME[$GI]} i=$GI w=""
 	if [[ ${S_STATE[i]} != enabled ]]; then
 		w="$n is off: nginx does not serve it"
+	elif [[ ${S_KIND[i]} == stream ]]; then
+		w="$n is a stream (TCP) proxy: UPSTREAMS shows whether its target answers"
 	elif ! command -v curl >/dev/null 2>&1; then
 		w="curl is not installed"
 	elif [[ $RUNNING != running ]]; then w="nginx is not running"; fi
@@ -3801,6 +4245,1052 @@ do_probe() { # P
 		cli_done 0
 		term_close "$n answers" "$GR"
 	fi
+}
+
+# --- Our own lines in a site's file: settings (NGX-2) and maintenance (NGX-4) ---------
+# One marked block behind the "{" of every server block that serves the site, and one in
+# front of the first "server" for what nginx only takes at http level (geo, map, the zone of
+# limit_req). The first marker holds the values. Without its block the file is, byte for
+# byte, what it was. The names of variables and zones are global in nginx, hence the id.
+MK_A='# >>> toolbox' MK_Z='# <<< toolbox'
+# The request of a certificate renewal. Only its own kind of name, to the end: a path that a
+# server behind nginx reads differently ("/..;/admin") must not get past a login.
+ACME='"^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$"'
+
+marks() { # settings|maintenance file http-text server-text [line:column… line-of-"server"] : the file with these blocks instead of the old ones ("" = without)
+	# shellcheck disable=SC2016
+	{ cat -- "$2" && printf x; } | LC_ALL=C awk -v BINMODE=3 -v name="$1" -v hf="$3" -v sf="$4" -v at=" ${5:-} " -v first="${6:-0}" '
+		function put(s) { if (o) print h; h = s; o = 1 }
+		function lines(f,   l) { while ((getline l < f) > 0) put(l cr); close(f) }
+		{ s = $0; cr = ""; if (s ~ /\r$/) { cr = "\r"; sub(/\r$/, "", s) } }
+		s ~ "^[ \t]*# >>> toolbox " name "( |$)" { drop = 1 }
+		NR == first && hf != "" { if (s !~ /^[ \t]*server([ \t{]|$)/) bad = 1; lines(hf) }
+		{ if (!drop) put($0); else if (s ~ "^[ \t]*# <<< toolbox " name "$") drop = 0 }
+		(k = index(at, " " NR ":")) {
+			c = substr(at, k + length(NR) + 2) + 0
+			if (substr(s, c, 1) != "{" || substr(s, c + 1) !~ /^[ \t]*(#.*)?$/) bad = 1
+			if (sf != "") lines(sf)
+		}
+		END { if (bad || drop) exit 1; printf "%s", substr(h, 1, length(h) - 1) }'
+}
+new_id() { # -> MID, an id that no other site has
+	local i
+	while :; do
+		printf -v MID '%04x%04x' "$RANDOM" "$RANDOM"
+		for ((i = 0; i < ${#S_SET[@]}; i++)); do [[ "${S_SET[i]} ${S_MNT[i]}" == *"id=$MID"* ]] && continue 2; done
+		return 0
+	done
+}
+own_id() { # id site-index : is it a good one, and only of this site? (a file copied by hand has the same)
+	local i
+	[[ $1 =~ ^[0-9a-f]{8}$ ]] || return 1
+	for ((i = 0; i < ${#S_SET[@]}; i++)); do [[ $i != "$2" && "${S_SET[i]} ${S_MNT[i]}" == *"id=$1"* ]] && return 1; done
+	return 0
+}
+mark_val() { # marker-text key -> V, its value
+	V=" $1"
+	if [[ $V == *" $2="* ]]; then V=${V#*" $2="} V=${V%% *}; else V=""; fi
+}
+blocks_find() { # site index -> BF "line:column …" of every "{" that serves it, BF_S the line of the first "server", BF_IDS ; 1 = WHY
+	local i=$1 a b c d e g x="" skip=" " all="" n=0 fs=$'\034' f=${S_PATH[$1]}
+	local -a sl=()
+	WHY="" BF="" BF_S=0 BF_IDS=" "
+	a="$CD/sites-enabled/${S_NAME[i]}"
+	if [[ ${S_KIND[i]} == avail && -e $a && ! $a -ef $f ]]; then
+		WHY="sites-enabled/${S_NAME[i]} is a copy, not a link: nginx reads that one"
+		return 1
+	fi
+	[[ ${S_STATE[i]} == disabled ]] && x=$f
+	conf_tree 1 "$x"
+	while IFS=$fs read -r a b c d e g; do
+		case $a in
+		V) sl[b]=$d ;;
+		E) skip+="$b " ;;
+		A) tree_site "$c" && [[ $TS == "$i" ]] && all+=" $b:$d:$e" ;;
+		X) tree_site "$b" && [[ $TS == "$i" ]] && WHY="$b cannot be read" && return 1 ;;
+		esac
+	done <<<"$TREE"
+	for a in $all; do
+		b=${a%%:*}
+		n=$((n + 1))
+		[[ $skip != *" $b "* ]] || continue
+		((BF_S)) || BF_S=${sl[b]}
+		BF+="${BF:+ }${a#*:}" BF_IDS+="$b "
+	done
+	[[ -z $BF ]] || return 0
+	WHY="no server block of this file is in the config that nginx reads"
+	((n == 0)) || WHY="it only redirects: choose the site that it leads to"
+	return 1
+}
+addrs_ok() { # text -> ADS, the addresses and ranges in it, one blank between them ; 1 = V is none
+	local a p o
+	ADS=""
+	set -f
+	# shellcheck disable=SC2086
+	set -- ${1//,/ }
+	set +f
+	for a in "$@"; do
+		V=$a p=${a#*/} o=${a%%/*}
+		[[ $a == */* ]] || p=0
+		[[ $p =~ ^[0-9]{1,3}$ ]] || return 1
+		if [[ $o =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+			((10#${BASH_REMATCH[1]} < 256 && 10#${BASH_REMATCH[2]} < 256 && 10#${BASH_REMATCH[3]} < 256 && 10#${BASH_REMATCH[4]} < 256 && 10#$p < 33)) || return 1
+		else [[ $o =~ ^[0-9a-fA-F:.]{2,45}$ && $o == *:*:* ]] && ((10#$p < 129)) || return 1; fi
+		ADS+="${ADS:+ }$a"
+	done
+	return 0
+}
+geo_lines() { # variable : 1 for an address in ADS
+	local a
+	printf 'geo $%s {\n    default 0;\n' "$1"
+	for a in $ADS; do printf '    %s 1;\n' "$a"; done
+	printf '}\n'
+}
+# The text in $tmp with the new blocks, shown, asked, written, tested. PW_NEW: a new password
+# file for PW_F ; PW_OLD: one that is not needed any more.
+marks_write() { # settings|maintenance site-index action done-text
+	local f=${S_PATH[$2]} want h=$BG_DIR/m.http s=$BG_DIR/m.srv
+	scratch "$f" "${f##*/}" || {
+		term_close "could not read $f" "$RE"
+		return 1
+	}
+	sum_of "$f"
+	want=$SUM
+	[[ -s $h ]] || h=""
+	if [[ ! -s $s ]]; then
+		marks "$1" "$tmp" "" "" >"$tmp.new"
+	else marks "$1" "$tmp" "$h" "$s" "$BF" "$BF_S" >"$tmp.new"; fi || {
+		cli_done 1
+		rm -f -- "$tmp" "$tmp.new"
+		term_close "nothing changed: put a line break in front of \"server\" and behind its \"{\" first, and the two marker lines of the toolbox must be whole" "$RE"
+		return 1
+	}
+	if cmp -s "$tmp" "$tmp.new" && [[ -z $PW_NEW ]]; then
+		rm -f -- "$tmp" "$tmp.new"
+		cli_done 0
+		term_close "${S_NAME[$2]} is like that already"
+		return 0
+	fi
+	cmp -s "$tmp" "$tmp.new" || show_diff "$tmp" "$tmp.new"
+	[[ -z $PW_NEW ]] || printf '  %s: %s (only the hash is kept; for root and nginx to read)\n\n' "$PW_F" "$PW_WHAT"
+	[[ -z $NOTES ]] || printf '%s%s%s\n' "$YE" "$NOTES" "$R"
+	if ! confirm_yes "  Write this to $f? [y/N] "; then
+		rm -f -- "$tmp" "$tmp.new"
+		term_close "nothing changed"
+		return 1
+	fi
+	sum_of "$f"
+	if [[ $SUM != "$want" ]]; then
+		cli_done 1
+		rm -f -- "$tmp" "$tmp.new"
+		term_close "$f changed meanwhile: nothing written" "$YE"
+		return 1
+	fi
+	printf '\n'
+	tx_begin "$3" "$f"
+	file_off "$f"
+	if { [[ -z $PW_NEW ]] || tx_put "$PW_NEW" "$PW_F" "$PW_MODE" "$PW_OWN"; } && { cmp -s "$tmp" "$tmp.new" || tx_put "$tmp.new" "$f"; } &&
+		{ [[ -z $PW_OLD ]] || tx_del "$PW_OLD"; }; then
+		tx_end "$4"
+	else tx_fail "$f could not be written"; fi
+	rm -f -- "$tmp" "$tmp.new"
+}
+site_marks() { # what title : the checks in front of both ; -> i n
+	need_bin || return 1
+	action_busy && return 1
+	((SHEET == 0)) || {
+		not_here "$1" "$2 works on sites"
+		return 1
+	}
+	sel_gi || return 1
+	i=$GI n=${S_NAME[$GI]}
+	case ${S_STATE[i]}:${S_KIND[i]} in
+	broken:*) toast "$n links to a file that is gone" "$YE" ;;
+	*:stream) toast "$n is a stream (TCP) proxy: $2 is for web sites" "$YE" ;;
+	*)
+		may "${S_PATH[i]}"
+		return
+		;;
+	esac
+	cli_done 1
+	return 1
+}
+
+# --- Settings of a site ----------------------------------------------------------------
+GZ_TYPES="text/plain text/css text/xml text/javascript application/javascript application/json application/xml application/rss+xml application/manifest+json image/svg+xml font/ttf font/otf"
+Z_ID="" Z_HD=n Z_HS=off Z_GZ=n Z_RT="" Z_BD="" Z_AL="" Z_CA="" Z_PW="" Z_ON=n Z_USER="" Z_PASS="" Z_PASS2=""
+PW_F="" PW_NEW="" PW_OLD="" PW_MODE="" PW_OWN="" PW_WHAT="" NOTES=""
+set_read() { # marker-text -> Z_*
+	local k v
+	Z_ID="" Z_HD=n Z_HS=off Z_GZ=n Z_RT="" Z_BD="" Z_AL="" Z_CA="" Z_PW="" Z_ON=n Z_USER="" Z_PASS="" Z_PASS2=""
+	for k in ID:id HD:headers HS:hsts GZ:gzip RT:rate BD:body AL:allow CA:cache PW:login; do
+		mark_val "$1" "${k#*:}"
+		v=$V
+		case $k in HD:* | GZ:*) [[ $v == y ]] || v=n ;; HS:*) [[ $v == 1[dy] ]] || v=off ;; esac
+		printf -v "Z_${k%:*}" '%s' "$v"
+	done
+	Z_AL=${Z_AL//,/ }
+	[[ $Z_PW =~ ^toolbox-[A-Za-z0-9._-]+\.htpasswd$ ]] && Z_ON=y || Z_PW=""
+}
+set_check() { # form check : are the values ones that may stand in a config?
+	[[ -z $Z_RT || $Z_RT =~ ^[1-9][0-9]{0,4}(/m)?$ ]] || {
+		form_bad Z_RT "a number (requests per second), or 30/m (per minute)"
+		return 1
+	}
+	[[ -z $Z_BD || $Z_BD =~ ^[1-9][0-9]{0,5}[kKmMgG]?$ ]] || {
+		form_bad Z_BD "a size like 50m or 1g"
+		return 1
+	}
+	[[ -z $Z_CA || $Z_CA =~ ^[1-9][0-9]{0,3}[mhdwy]$ ]] || {
+		form_bad Z_CA "a time like 1h, 30d or 1y"
+		return 1
+	}
+	addrs_ok "$Z_AL" || {
+		form_bad Z_AL "\"$V\" is not an address or a range (10.0.0.0/8)"
+		return 1
+	}
+	Z_AL=$ADS
+	[[ $Z_ON == y ]] || return 0
+	[[ -n $Z_PW || -n $Z_USER ]] || {
+		form_bad Z_USER "the login needs a user"
+		return 1
+	}
+	[[ -n $Z_USER ]] || return 0
+	[[ $Z_USER =~ ^-?[A-Za-z0-9._@][A-Za-z0-9._@-]{0,63}$ ]] || {
+		form_bad Z_USER "letters, digits and . _ @ - only"
+		return 1
+	}
+	[[ $Z_USER != -* ]] || {
+		[[ -n $Z_PW ]] && return 0
+		form_bad Z_USER "there is no login yet"
+		return 1
+	}
+	command -v openssl >/dev/null 2>&1 || {
+		form_bad Z_USER "openssl is not installed: no password hash can be made"
+		return 1
+	}
+	[[ -n $Z_PASS ]] || {
+		form_bad Z_PASS "a password for $Z_USER"
+		return 1
+	}
+	[[ $Z_PASS == "$Z_PASS2" ]] || {
+		form_bad Z_PASS2 "not the same as the first"
+		return 1
+	}
+}
+set_live() { # form hook
+	local o=1
+	[[ $Z_ON == y ]] && o=0
+	form_off Z_USER $o
+	[[ $Z_USER == -* || -z $Z_USER ]] && o=1
+	form_off Z_PASS $o
+	form_off Z_PASS2 $o
+}
+pw_users() { # -> V, the names in the password file
+	V=""
+	[[ -z $Z_PW ]] || V=$(r_root "$CD/$Z_PW" cut -d: -f1 "$CD/$Z_PW" 2>/dev/null | tr '\n' ' ')
+	ctl_clean V "${V% }"
+}
+pw_make() { # site-name : PW_NEW with Z_USER added, changed or gone ; 1 = said
+	local h="" u=${Z_USER#-} a=-6 tf=$BG_DIR/pw.new
+	# macOS and Windows have no crypt() that knows $6$; nginx does $apr1$ by itself everywhere.
+	on_win || [[ ${OSTYPE:-} == darwin* ]] && a=-apr1
+	if [[ $Z_USER != -* ]]; then
+		h=$(printf '%s\n' "$Z_PASS" | openssl passwd "$a" -stdin 2>/dev/null)
+		[[ $h == \$6\$* || $a == -apr1 ]] || h=$(printf '%s\n' "$Z_PASS" | openssl passwd -apr1 -stdin 2>/dev/null)
+		Z_PASS="" Z_PASS2=""
+		if [[ $h != \$6\$* && $h != \$apr1\$* ]]; then
+			cli_done 1
+			term_close "nothing changed: openssl made no password hash" "$RE"
+			return 1
+		fi
+	fi
+	PW_WHAT="user $u"
+	if [[ -n $Z_PW ]]; then PW_F=$CD/$Z_PW; else
+		Z_PW="toolbox-${1//[!A-Za-z0-9._-]/_}-$Z_ID.htpasswd"
+		PW_F=$CD/$Z_PW
+	fi
+	[[ $Z_USER != -* ]] || PW_WHAT="without user $u"
+	wf_get "$PW_F" || { # else the users in it would be lost
+		term_close "nothing changed: $PW_F cannot be read" "$RE"
+		return 1
+	}
+	(
+		umask 077
+		printf '%s' "$WF_OLD" | awk -F: -v u="$u" '$1 != u && NF > 1' >"$tf"
+		[[ -z $h ]] || printf '%s:%s\n' "$u" "$h" >>"$tf"
+	)
+	if [[ ! -s $tf ]]; then
+		cli_done 1
+		term_close "nothing changed: $u is the only user. Switch the login off instead" "$YE"
+		return 1
+	fi
+	PW_NEW=$tf PW_MODE=600 PW_OWN=""
+	if [[ -n $SUDO || ${EUID:-1} == 0 ]] && [[ $SVC != brew ]]; then
+		if [[ -n $SUDO ]] && wf_mine "$PW_F"; then
+			cli_done 1
+			term_close "nothing changed: $CD belongs to you, so the password file cannot be given to the group of nginx" "$YE"
+			return 1
+		fi
+		PW_MODE=640 PW_OWN=root:$NGX_GRP
+	fi
+}
+nver_min() { # major minor patch : the version of nginx is at least that
+	local a b c
+	IFS=. read -r a b c <<<"${NVER%%[!0-9.]*}"
+	[[ $a =~ ^[0-9]+$ && $b =~ ^[0-9]+$ ]] || return 1
+	((a * 1000000 + b * 1000 + ${c:-0} >= $1 * 1000000 + $2 * 1000 + $3))
+}
+set_lines() { # -> the two texts in BG_DIR, NOTES (what nginx will not do as one may think)
+	local i="    " a b c d e g k=" " hs="" fs=$'\034' inh=0 own=0 top=0 x="" id=$Z_ID
+	NOTES=""
+	: >"$BG_DIR/m.http"
+	: >"$BG_DIR/m.srv"
+	[[ $Z_HD$Z_GZ$Z_ON == nnn && $Z_HS == off && -z $Z_RT$Z_BD$Z_AL$Z_CA ]] && return 0
+	# An add_header in a location drops those of the server block, and one in the server block
+	# those of http. From 1.29.3 nginx can be told to keep them.
+	while IFS=$fs read -r a b c d e g; do
+		[[ $a == D ]] || continue
+		x=${g#*"$fs"} g=${g%%"$fs"*}
+		if [[ $b == 0 ]]; then
+			[[ $g == add_header ]] && top=1
+			continue
+		fi
+		[[ $BF_IDS == *" $b "* ]] || continue
+		case $g:$e in
+		add_header:server) own=1 k+="$x " ;;
+		add_header:*) hs+="${hs:+, }${e}" ;;
+		limit_req:server | auth_basic:server | expires:server) ;;
+		client_max_body_size:server) [[ -z $Z_BD ]] || NOTES+="  Line $d sets client_max_body_size too: take that line out first, nginx refuses both."$'\n' ;;
+		limit_req:*) [[ -z $Z_RT ]] || NOTES+="  location $e has its own limit_req: only that one counts there."$'\n' ;;
+		auth_basic:*) [[ $Z_ON == n ]] || NOTES+="  location $e has its own auth_basic: only that one counts there."$'\n' ;;
+		client_max_body_size:*) [[ -z $Z_BD ]] || NOTES+="  location $e has its own client_max_body_size: only that one counts there."$'\n' ;;
+		expires:*) [[ -z $Z_CA ]] || NOTES+="  location $e has its own expires: only that one counts there."$'\n' ;;
+		esac
+	done <<<"$TREE"
+	k=$(printf '%s' "$k" | tr 'A-Z' 'a-z')
+	{
+		printf '%s settings (http)\n' "$MK_A"
+		ADS=$Z_AL
+		[[ -z $Z_AL ]] || geo_lines "toolbox_ok_$id"
+		[[ -z $Z_RT ]] || printf 'limit_req_zone $binary_remote_addr zone=toolbox_rate_%s:10m rate=%sr/%s;\n' "$id" "${Z_RT%/m}" "$([[ $Z_RT == */m ]] && printf m || printf s)"
+		# A map, no location: a location for pictures would take them away from a proxy_pass.
+		[[ -z $Z_CA ]] || printf 'map "$sent_http_cache_control|$uri" $toolbox_cache_%s {\n    default off;\n    "~*^\\|.*\\.(css|js|mjs|png|jpe?g|gif|webp|avif|ico|svg|woff2?|ttf|otf|mp4|webm)$" %s;\n}\n' "$id" "$Z_CA"
+		printf '%s settings\n' "$MK_Z"
+	} >"$BG_DIR/m.http"
+	[[ -n $Z_AL$Z_RT$Z_CA ]] || : >"$BG_DIR/m.http"
+	{
+		printf '%s%s settings id=%s headers=%s hsts=%s gzip=%s rate=%s body=%s allow=%s cache=%s login=%s (S in the nginx tool changes them)\n' \
+			"$i" "$MK_A" "$id" "$Z_HD" "$Z_HS" "$Z_GZ" "$Z_RT" "$Z_BD" "${Z_AL// /,}" "$Z_CA" "$([[ $Z_ON == n ]] || printf '%s' "$Z_PW")"
+		if [[ -n $Z_AL ]]; then
+			printf '%sset $toolbox_no 1;\n%sif ($toolbox_ok_%s) { set $toolbox_no 0; }\n' "$i" "$i" "$id"
+			printf '%sif ($uri ~ %s) { set $toolbox_no 0; }\n%sif ($toolbox_no) { return 403; }\n' "$i" "$ACME" "$i"
+		fi
+		if [[ $Z_ON == y ]]; then
+			printf '%sset $toolbox_login "Login";\n%sif ($uri ~ %s) { set $toolbox_login off; }\n' "$i" "$i" "$ACME"
+			printf '%sauth_basic $toolbox_login;\n%sauth_basic_user_file "%s/%s";\n' "$i" "$i" "$CD" "$Z_PW"
+		fi
+		if [[ -n $Z_RT ]]; then
+			a=${Z_RT%/m}
+			((a = a * 2, a > 1000)) && a=1000
+			printf '%slimit_req zone=toolbox_rate_%s burst=%s nodelay;\n%slimit_req_status 429;\n' "$i" "$id" "$a" "$i"
+		fi
+		[[ -z $Z_BD ]] || printf '%sclient_max_body_size %s;\n' "$i" "$Z_BD"
+		[[ -z $Z_CA ]] || printf '%sexpires $toolbox_cache_%s;\n' "$i" "$id"
+		if [[ $Z_GZ == y ]]; then
+			printf '%sgzip on;\n%sgzip_vary on;\n%sgzip_proxied any;\n%sgzip_comp_level 5;\n%sgzip_min_length 1024;\n%sgzip_types %s;\n' "$i" "$i" "$i" "$i" "$i" "$i" "$GZ_TYPES"
+			((NGX_BR)) && printf '%sbrotli on;\n%sbrotli_comp_level 5;\n%sbrotli_types %s;\n' "$i" "$i" "$i" "$GZ_TYPES"
+		fi
+		if [[ $Z_HD == y || $Z_HS != off ]]; then
+			nver_min 1 29 3 && ((!top || !own)) && inh=1
+			((inh)) && printf '%sadd_header_inherit merge;\n' "$i"
+			if [[ $Z_HD == y ]]; then
+				[[ $k == *" x-content-type-options "* ]] || printf '%sadd_header X-Content-Type-Options "nosniff" always;\n' "$i"
+				[[ $k == *" x-frame-options "* ]] || printf '%sadd_header X-Frame-Options "SAMEORIGIN" always;\n' "$i"
+				[[ $k == *" referrer-policy "* ]] || printf '%sadd_header Referrer-Policy "strict-origin-when-cross-origin" always;\n' "$i"
+			fi
+			a=86400
+			[[ $Z_HS == 1y ]] && a=31536000
+			[[ $Z_HS == off || $k == *" strict-transport-security "* ]] || printf '%sadd_header Strict-Transport-Security "max-age=%s" always;\n' "$i" "$a"
+		fi
+		printf '%s%s settings\n' "$i" "$MK_Z"
+	} >"$BG_DIR/m.srv"
+	if [[ $Z_HD == y || $Z_HS != off ]] && ((!inh)); then
+		[[ -z $hs ]] || NOTES+="  These locations have add_header lines of their own, and nginx then sends none of the new headers there: $hs."$'\n'
+		((top && !own)) && NOTES+="  ${CONF##*/} sets headers for all sites: with headers in this server block nginx leaves those out here."$'\n'
+	fi
+	[[ -z $Z_RT$Z_AL ]] || NOTES+="  Addresses are those that nginx sees: behind a proxy or a CDN that is the proxy, unless real_ip is set up."$'\n'
+	[[ $Z_HS != 1y ]] || NOTES+="  HSTS: browsers refuse plain HTTP for this name for a year, also when HTTPS breaks. There is no way back for them."$'\n'
+	return 0
+}
+do_settings() { # S [setting value]
+	local i n k
+	site_marks S settings || return
+	set_read "${S_SET[i]}"
+	term_open "Settings — $n"
+	if ! blocks_find "$i"; then
+		cli_done 1
+		term_close "not done: $WHY" "$YE"
+		return
+	fi
+	[[ $CD =~ ^([A-Za-z]:)?/[A-Za-z0-9._@+/\ -]+$ ]] || Z_PW="" # the path goes into the config
+	PW_NEW="" PW_OLD="" PW_F=""
+	k=$Z_PW
+	if (($#)); then
+		case $1 in
+		headers | gzip) [[ $2 == on || $2 == off ]] && { [[ $2 == on ]] && V=y || V=n; } ;;
+		hsts) [[ $2 == off || $2 == 1[dy] ]] && V=$2 ;;
+		rate | body | allow | cache) V=$2 && { [[ $2 != off ]] || V=""; } ;;
+		login | login-remove) V=$2 ;;
+		*) false ;;
+		esac || {
+			cli_bad "\"$1 $2\": headers, gzip on|off; hsts off|1d|1y; rate, body, allow, cache VALUE|off; login USER|off; login-remove USER"
+			return
+		}
+		case $1 in
+		headers) Z_HD=$V ;;
+		gzip) Z_GZ=$V ;;
+		hsts) Z_HS=$V ;;
+		rate) Z_RT=$V ;;
+		body) Z_BD=$V ;;
+		allow) Z_AL=$V ;;
+		cache) Z_CA=$V ;;
+		login-remove) Z_ON=y Z_USER=-$V ;;
+		login)
+			Z_ON=y Z_USER=$V
+			[[ $V == off ]] && Z_ON=n Z_USER=""
+			if [[ $Z_ON == y && -z $GATE ]]; then
+				ask_secret Z_PASS "  Password for $V: "
+				((!CLI_REF)) || return
+				ask_secret Z_PASS2 "  Again: "
+			fi
+			[[ -z $GATE ]] || Z_PASS=dry Z_PASS2=dry
+			;;
+		esac
+		FORM_ERR=""
+		set_check || {
+			cli_bad "$FORM_ERR"
+			return
+		}
+	else
+		pw_users
+		form_new
+		form_note "One marked block in ${S_PATH[i]}. Empty or \"no\" everywhere takes it out again."
+		form_add Z_HD "security headers" yn "$Z_HD" "nosniff, frames only from the same site, a short referrer"
+		((S_SSL[i])) && form_add Z_HS "HSTS" pick "$Z_HS" "browsers use only HTTPS for that long; try 1d first" "off|1d|1y"
+		form_add Z_GZ "compression" yn "$Z_GZ" "gzip$( ((NGX_BR)) && printf ' and brotli') for text, scripts, JSON, SVG"
+		form_add Z_RT "requests / s" text "$Z_RT" "per address; more get 429. 30/m = per minute; empty = no limit"
+		form_add Z_BD "largest upload" text "$Z_BD" "50m, 1g; empty = as now (nginx: 1m)"
+		form_add Z_CA "keep files" text "$Z_CA" "30d: browsers keep css, js, pictures, fonts that long, when the site says nothing itself"
+		form_add Z_AL "only from" text "$Z_AL" "addresses or ranges, all others get 403; empty = everybody"
+		form_add Z_ON "login" yn "$Z_ON" "a user and a password for the whole site"
+		form_add Z_USER "user" text "" "adds it or gives a new password; -name takes it out${V:+. Now: $V}"
+		form_add Z_PASS "password" secret "" "only its hash is kept"
+		form_add Z_PASS2 "again" secret ""
+		form_run Show set_check set_live || {
+			Z_PASS="" Z_PASS2=""
+			term_close "nothing changed"
+			return
+		}
+	fi
+	own_id "$Z_ID" "$i" || { new_id && Z_ID=$MID; }
+	if [[ $Z_ON == y && ! $CD =~ ^([A-Za-z]:)?/[A-Za-z0-9._@+/\ -]+$ ]]; then
+		cli_done 1
+		term_close "not done: the path of $CD cannot stand in a config" "$YE"
+		return
+	fi
+	if [[ $Z_ON == y && -n $Z_USER ]]; then
+		bg_dir
+		pw_make "$n" || return
+	elif [[ $Z_ON == n && -n $k ]] && wf_there "$CD/$k"; then
+		PW_OLD=$CD/$k # unless a copy of this site asks for the same users
+		for ((V = 0; V < ${#S_SET[@]}; V++)); do [[ $V != "$i" && "${S_SET[V]} " == *" login=$k "* ]] && PW_OLD=""; done
+	fi
+	bg_dir
+	set_lines
+	marks_write settings "$i" settings "$n has its settings"
+	[[ -z $PW_NEW ]] || rm -f -- "$BG_DIR/pw.new"
+	PW_NEW="" PW_OLD=""
+}
+
+# --- Maintenance -----------------------------------------------------------------------
+M_AL="" M_MIN=60 M_TXT=""
+maint_check() { # form check
+	addrs_ok "$M_AL" || {
+		form_bad M_AL "\"$V\" is not an address or a range (10.0.0.0/8)"
+		return 1
+	}
+	M_AL=$ADS
+	[[ $M_MIN =~ ^[1-9][0-9]{0,4}$ ]] || {
+		form_bad M_MIN "minutes, a number"
+		return 1
+	}
+	[[ -n $M_TXT && $M_TXT != *[\"\$\\\#\;\{\}\<\>\&[:cntrl:]]* ]] || {
+		form_bad M_TXT "a plain sentence, without \" \$ \\ # ; { } < > &"
+		return 1
+	}
+}
+maint_lines() { # id -> the two texts in BG_DIR
+	local i="    " m="$MK_A maintenance"
+	: >"$BG_DIR/m.http"
+	ADS=$M_AL
+	[[ -z $M_AL ]] || { printf '%s (http)\n' "$m" && geo_lines "toolbox_up_$1" && printf '%s maintenance\n' "$MK_Z"; } >"$BG_DIR/m.http"
+	{
+		printf '%s%s id=%s allow=%s (M in the nginx tool opens the site again)\n' "$i" "$m" "$1" "${M_AL// /,}"
+		printf '%sset $toolbox_closed 1;\n' "$i"
+		[[ -z $M_AL ]] || printf '%sif ($toolbox_up_%s) { set $toolbox_closed 0; }\n' "$i" "$1"
+		printf '%sif ($uri ~ %s) { set $toolbox_closed 0; }\n%sif ($toolbox_closed) { return 503; }\n' "$i" "$ACME" "$i"
+		printf '%serror_page 503 @toolbox_closed;\n%slocation @toolbox_closed {\n' "$i" "$i"
+		printf '%s    default_type text/html;\n%s    add_header Retry-After %s always;\n%s    add_header Cache-Control no-store always;\n' "$i" "$i" "$((M_MIN * 60))" "$i"
+		printf '%s    return 503 "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=width=device-width><title>503</title></head><body><p>%s</p></body></html>";\n%s}\n' "$i" "$M_TXT" "$i"
+		printf '%s%s maintenance\n' "$i" "$MK_Z"
+	} >"$BG_DIR/m.srv"
+}
+do_maint() { # M [on|off addresses]
+	local i n id
+	site_marks M maintenance || return
+	PW_NEW="" PW_OLD="" NOTES=""
+	bg_dir
+	if [[ -n ${S_MNT[i]} ]]; then
+		[[ ${1:-} != on ]] || {
+			cli_same "$n is in maintenance already (off first, to change its addresses)"
+			return
+		}
+		term_open "End of maintenance — $n"
+		: >"$BG_DIR/m.http"
+		: >"$BG_DIR/m.srv"
+		marks_write maintenance "$i" open "$n is open again"
+		return
+	fi
+	[[ ${1:-} != off ]] || {
+		cli_same "$n is not in maintenance"
+		return
+	}
+	if [[ ${S_STATE[i]} == disabled ]]; then
+		toast "$n is off: nobody gets it" "$YE"
+		cli_done 1
+		return
+	fi
+	term_open "Maintenance — $n"
+	if ! blocks_find "$i"; then
+		cli_done 1
+		term_close "not done: $WHY" "$YE"
+		return
+	fi
+	M_AL=${2:-} M_MIN=60 M_TXT="We are working on this site. Please try again later."
+	if (($#)); then
+		maint_check || {
+			cli_bad "$FORM_ERR"
+			return
+		}
+	else
+		form_new
+		form_note "Visitors get a short page with the code 503 until M opens the site again. Certificate renewal over HTTP goes on."
+		form_add M_TXT "text" text "$M_TXT"
+		form_add M_MIN "back in (min)" text "$M_MIN" "sent as Retry-After: search engines wait and keep the site"
+		form_add M_AL "open for" text "" "addresses or ranges that see the site as usual; empty = nobody"
+		form_run Show maint_check || {
+			term_close "nothing changed"
+			return
+		}
+	fi
+	[[ -z $M_AL ]] || NOTES="  Addresses are those that nginx sees: behind a proxy or a CDN that is the proxy, unless real_ip is set up."$'\n'
+	new_id
+	maint_lines "$MID"
+	marks_write maintenance "$i" close "$n is closed (503)"
+}
+
+# --- Upstreams (NGX-5) -------------------------------------------------------------------
+tcp_ask() { # address : up | no answer | not asked
+	local h p
+	case $1 in
+	unix:*)
+		p=${1#unix:}
+		if [[ -S $p ]]; then printf up; elif [[ $p == /* ]] && way_seen "$p"; then printf 'no answer'; else printf 'not asked'; fi
+		return
+		;;
+	esac
+	if [[ ! $1 =~ ^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+):([0-9]{1,5})$ ]] || ! declare -F ut_tmo >/dev/null; then
+		printf 'not asked'
+		return
+	fi
+	h=${BASH_REMATCH[1]#[} p=${BASH_REMATCH[2]}
+	# shellcheck disable=SC2016
+	if ut_tmo 2 "$BASH" -c 'exec 3<>"/dev/tcp/$1/$2"' _ "${h%]}" "$p" >/dev/null 2>&1; then printf up; else printf 'no answer'; fi
+}
+backends() { # TREE -> "U|number|upstream|address|options|file|line|http or stream|marked down|answer", all asked at once
+	local a b c d e f g h i n=0 names=" " seen=$'\n' udp=0 fs=$'\034' w
+	local -a un=() uc=() r=()
+	while IFS=$fs read -r a b c d e f g h; do
+		case $a in
+		U) un[b]=$c uc[b]=$f names+="$c " ;;
+		G) [[ $b == udp ]] && udp=1 ;;
+		Q) r+=("${un[b]}|$c|$d|$e|$h|${uc[b]}") ;;
+		esac
+	done <<<"$TREE"
+	while IFS=$fs read -r a b c d e f; do # a target that stands in the site itself
+		[[ $a == J && $names != *" $d "* && $seen != *$'\n'"$b $e"$'\n'* ]] || continue
+		seen+="$b $e"$'\n'
+		r+=("|$e||$b|$c|$f")
+	done <<<"$TREE"
+	for ((i = 0; i < ${#r[@]}; i++)); do
+		IFS='|' read -r a b c d e f <<<"${r[i]}"
+		(
+			w=$(tcp_ask "$b")
+			[[ $w == "no answer" && $f == stream ]] && ((udp)) && w="not asked"
+			case " $c " in *" down "*) n=1 ;; esac
+			printf 'U|%s|%s|%s|%s\n' "$i" "${r[i]}" "$n" "$w"
+		) &
+		((i % 16 != 15)) || wait
+	done
+	wait
+}
+be_row() { # backend index -> BE_ST BE_C
+	case ${B_DOWN[$1]}:${B_ANS[$1]} in
+	1:*) BE_ST="down" BE_C=d ;;
+	0:up) BE_ST=answers BE_C=g ;;
+	0:"no answer") BE_ST="no answer" BE_C=r ;;
+	*) BE_ST=${B_ANS[$1]:-?} BE_C=d ;;
+	esac
+}
+be_users() { # upstream -> V, the sites that send to it
+	local k w
+	V=""
+	for ((k = 0; k < ${#S_NAME[@]}; k++)); do
+		set -f
+		for w in ${S_PROXY[k]}; do
+			w=${w#*://}
+			[[ ${w%%/*} == "$1" ]] && V+="${V:+, }${S_NAME[k]}" && break
+		done
+		set +f
+	done
+}
+mark_line() { # file line column-of-";" on(1/0) : the file with "down" put in front of that ";", or taken out
+	{ cat -- "$1" && printf x; } | LC_ALL=C awk -v BINMODE=3 -v l="$2" -v c="$3" -v on="$4" '
+		function put(s) { if (o) print h; h = s; o = 1 }
+		NR == l {
+			a = substr($0, 1, c - 1); b = substr($0, c)
+			if (substr(b, 1, 1) != ";") bad = 1
+			else if (on) a = a " down"
+			else if (a ~ /[ \t]down$/) sub(/[ \t]down$/, "", a)
+			else if (match(a, /[ \t]down[ \t][^;{]*$/)) a = substr(a, 1, RSTART - 1) substr(a, RSTART + 5)
+			else bad = 1
+			$0 = a b; done = 1
+		}
+		{ put($0) }
+		END { if (bad || !done) exit 1; printf "%s", substr(h, 1, length(h) - 1) }'
+}
+do_mark() { # backend index : t on UPSTREAMS
+	local i=$1 up=${B_UP[$1]} ad=${B_ADDR[$1]} f=${B_FILE[$1]} on=1 a b c d e g h k live=0 hit="" un="" fs=$'\034' typed="" want tmp=""
+	need_bin || return
+	if [[ -z $up ]]; then
+		toast "$ad stands in the site itself, in no upstream block: switch the site off, or close it with M" "$YE"
+		cli_done 1
+		return
+	fi
+	((B_DOWN[i])) && on=0
+	tree_site "$f" && f=${S_PATH[TS]}
+	may "$f" || return
+	if ((on)); then term_open "Take $ad out of $up"; else term_open "Put $ad back into $up"; fi
+	conf_tree 1
+	while IFS=$fs read -r a b c d e g h k; do
+		[[ $a == U && $c == "$up" && $g == "${B_CTX[i]}" ]] && un=$b
+		[[ $a == Q && $b == "$un" && $c == "$ad" && $e == "${B_FILE[i]}" && $k == "${B_LINE[i]}" ]] && hit="$g $h"
+	done <<<"$TREE"
+	scratch "$f" "${f##*/}" || {
+		term_close "could not read $f" "$RE"
+		return
+	}
+	sum_of "$f"
+	want=$SUM
+	if [[ -z $hit ]] || ! mark_line "$tmp" "${hit% *}" "${hit#* }" "$on" >"$tmp.new"; then
+		cli_done 1
+		term_close "nothing changed: the line of $ad is not as it was read, or it goes over several lines (r reads again, e edits)" "$YE"
+		return
+	fi
+	show_diff "$tmp" "$tmp.new"
+	for ((k = 0; k < ${#B_UP[@]}; k++)); do [[ $k != "$i" && ${B_UP[k]} == "$up" && ${B_CTX[k]} == "${B_CTX[i]}" && ${B_DOWN[k]} == 0 && ${B_ANS[k]} == up ]] && live=$((live + 1)); done
+	if ((on)) && ((live == 0)); then
+		printf '  %sNo other server of %s answers: without %s its visitors get an error (502).%s\n' "$RE" "$up" "$ad" "$R"
+		ask_name typed "  Type $up to do it all the same: " "$up"
+		[[ $typed == "$up" ]]
+	else
+		((!on)) || printf '  %s more server(s) of %s answer. Requests that run now are finished.\n' "$live" "$up"
+		[[ $on == 1 || ${B_ANS[i]} == up ]] || printf '  %s%s does not answer yet.%s\n' "$YE" "$ad" "$R"
+		confirm_yes "  Write this to $f? [y/N] "
+	fi || {
+		term_close "nothing changed"
+		return
+	}
+	sum_of "$f"
+	if [[ $SUM != "$want" ]]; then
+		cli_done 1
+		term_close "$f changed meanwhile: nothing written" "$YE"
+		return
+	fi
+	printf '\n'
+	tx_begin "$( ((on)) && printf down || printf up)" "$f"
+	file_off "$f"
+	if tx_put "$tmp.new" "$f"; then
+		if ((on)); then tx_end "$ad gets no new requests"; else tx_end "$ad is back in $up"; fi
+	else tx_fail "$f could not be written"; fi
+	rm -f -- "$tmp" "$tmp.new"
+}
+
+# --- Requests from the access logs (NGX-7): lib/access.sh reads them ----------------------
+US=$'\037'
+SCAN_MB=${NGX_SCAN_MB:-20} # read at most the last N MB of a log (its rotated copies included)
+[[ $SCAN_MB =~ ^[1-9][0-9]{0,3}$ ]] || SCAN_MB=20
+TR_STATE="" # "" not read | done
+TR_N=() TR_UN=() TR_BY=() TR_A=() TR_H=() TR_HE=() TR_C=() TR_ROW=() TR_TOP=() TR_SL=()
+tr_now() { # -> NOWL (local seconds), TZOFF (minutes)
+	local y mo d h mi s z
+	read -r y mo d h mi s z <<<"$(date '+%Y %m %d %H %M %S %z')"
+	dt_civil "$y" "$mo" "$d"
+	NOWL=$((CIV * 86400 + 10#$h * 3600 + 10#$mi * 60 + 10#$s))
+	TZOFF=$((10#${z:1:2} * 60 + 10#${z:3:2}))
+	[[ $z != -* ]] || TZOFF=-$TZOFF
+}
+tr_feed() { # file id seconds-back : its lines behind a marker, the newest SCAN_MB of them ; with r_root on an action screen
+	local f=$1 left=$((SCAN_MB * 1048576)) s n c
+	printf '\001%s\037%s\n' "$AL_NONCE" "$2"
+	read -r s _ <<<"$(r_root "$f" wc -c "$f" 2>/dev/null)"
+	if ((${s:-0} > left)); then r_root "$f" tail -c "$left" "$f" | sed 1d; else r_root "$f" cat -- "$f"; fi 2>/dev/null
+	left=$((left - ${s:-0}))
+	# The rotated copies that were written to since then, newest first.
+	while IFS= read -r n; do
+		((left > 0)) || break
+		[[ $n =~ [.-][0-9]+(\.(gz|bz2|xz|zst))?$ ]] || continue
+		c=cat
+		case $n in *.gz) c="gzip -dc" ;; *.bz2) c="bzip2 -dc" ;; *.xz) c="xz -dc" ;; *.zst) c="zstd -dcq" ;; esac
+		read -r s _ <<<"$(r_root "$n" wc -c "$n" 2>/dev/null)"
+		[[ $c == cat ]] || s=$((${s:-0} * 10))
+		r_root "$n" cat -- "$n" 2>/dev/null | $c 2>/dev/null | tail -c "$left"
+		printf '\n'
+		left=$((left - ${s:-0}))
+	done < <(r_root "${f%/*}/." find "$f"[.-]* -prune -type f -mtime "-$(($3 / 86400 + 2))" -exec ls -1t {} + 2>/dev/null)
+}
+traffic_job() { # the last 24 hours of every access log that can be read
+	local i
+	tr_now
+	export AL_NONCE="$RANDOM$RANDOM$RANDOM"
+	for ((i = 0; i < ${#G_PATH[@]}; i++)); do
+		[[ ${G_KIND[i]} == access && -s ${G_PATH[i]} && -r ${G_PATH[i]} ]] && tr_feed "${G_PATH[i]}" "$i" 86400
+	done | al_scan "$NOWL" "$TZOFF" $((NOWL - 86400)) "$NOWL" 6
+}
+traffic_apply() { # stdin: the records of lib/access.sh -> TR_*, by log index
+	local t i a b c d e f got=0 c1 c2 c3 c4 c5
+	TR_N=() TR_UN=() TR_BY=() TR_A=() TR_H=() TR_HE=() TR_C=() TR_ROW=() TR_TOP=() TR_SL=()
+	while IFS=$US read -r t i a b c d e f; do
+		[[ $i =~ ^[0-9]{1,6}$ ]] || continue
+		case $t in
+		A) got=1 TR_N[i]=$a TR_UN[i]=$b TR_BY[i]=$c TR_A[i]=$d TR_SL[i]=$f TR_C[i]="0 0 0 0 0" ;;
+		H)
+			TR_H[i]+="${TR_H[i]:+ }$((b + c + d + e + f))"
+			TR_HE[i]+="${TR_HE[i]:+ }$((e + f))"
+			TR_ROW[i]+="$a $b $c $d $e $f"$'\n'
+			read -r c1 c2 c3 c4 c5 <<<"${TR_C[i]:-0 0 0 0 0}"
+			TR_C[i]="$((c1 + b)) $((c2 + c)) $((c3 + d)) $((c4 + e)) $((c5 + f))"
+			;;
+		*) TR_TOP[i]+="$t$US$a$US$b$US$c$US$d"$'\n' ;;
+		esac
+	done
+	((got))
+}
+traffic_late() { # log index since : 0 = the log begins later than that, or only its end was read ; V = from when
+	local s=${TR_A[$1]:-0}
+	((s > $2 + 3600)) || return 1
+	dt_to_iso $((s / 86400))
+	printf -v V '%s %02d:%02d' "$DT" $((s % 86400 / 3600)) $((s % 3600 / 60))
+}
+traffic_print() { # log index since until : the report
+	local i=$1 since=$2 st=$((($3 - $2) / 24)) c1 c2 c3 c4 c5 k t a b c d list q mx=1 bar
+	read -r c1 c2 c3 c4 c5 <<<"${TR_C[i]:-0 0 0 0 0}"
+	kb_human $((${TR_BY[i]:-0} / 1024))
+	printf '  %s requests · %s sent · 2xx %s · 3xx %s · 4xx %s · 5xx %s\n' "${TR_N[i]:-0}" "$KBH" "$c2" "$c3" "$c4" "$c5"
+	((${TR_UN[i]:-0} == 0)) || printf '  %s%s lines are in a format this tool does not read%s\n' "$YE" "${TR_UN[i]}" "$R"
+	((${TR_N[i]:-0})) || return 0
+	traffic_late "$i" "$since" && printf '  %sThe first request in it is of %s (at most %s MB are read, NGX_SCAN_MB).%s\n' "$DI" "$V" "$SCAN_MB" "$R"
+	for a in ${TR_H[i]}; do ((a <= mx)) || mx=$a; done
+	printf '\n  %s%-16s %8s %8s %8s %8s%s\n' "$A" FROM 2XX 3XX 4XX 5XX "$R"
+	while read -r k c1 c2 c3 c4 c5; do
+		[[ -n $k ]] || continue
+		q=$((since + k * st))
+		dt_to_iso $((q / 86400))
+		a=$((c1 + c2 + c3 + c4 + c5))
+		b=$((a * 24 / mx))
+		((a > 0 && b == 0)) && b=1
+		printf -v bar '%*s' "$b" ""
+		printf '  %s %02d:%02d %8s %8s %8s %8s  %s%s%s\n' "$DT" $((q % 86400 / 3600)) $((q % 3600 / 60)) "$c2" "$c3" "$c4" "$c5" "$DI" "${bar// /#}" "$R"
+	done <<<"${TR_ROW[i]}"
+	for k in "E:     4XX     5XX          ADDRESSES WITH ERRORS" "F:   COUNT  STATUS          FAILED PATHS" "S: SLOW MS  AVG MS   COUNT  SLOWEST PATHS" \
+		"P:REQUESTS     4XX     5XX  PATHS" "I:REQUESTS  FAILED          ADDRESSES" "G:REQUESTS                  PROGRAMS"; do
+		list=${TR_TOP[i]:-}
+		[[ $'\n'$list == *$'\n'"${k%%:*}$US"* ]] || continue
+		printf '\n  %s%s%s\n' "$A" "${k#*:}" "$R"
+		while [[ -n $list ]]; do
+			IFS=$US read -r t a b c d <<<"${list%%$'\n'*}"
+			list=${list#*$'\n'}
+			[[ $t == "${k%%:*}" ]] || continue
+			case $t in
+			P | S) printf '  %8s %7s %7s  %s\n' "$a" "$b" "$c" "$d" ;;
+			G) printf '  %8s %7s %7s  %s\n' "$a" "" "" "$b" ;;
+			*) printf '  %8s %7s %7s  %s\n' "$a" "$b" "" "$c" ;;
+			esac
+		done
+	done
+	((${TR_SL[i]:-0})) || printf '\n  %sNo times in this log: with $request_time at the end of its log_format the slowest paths show too.%s\n' "$DI" "$R"
+}
+win_secs() { # "30m" "24h" "7d" -> WS, seconds ; 1 = none
+	[[ $1 =~ ^([1-9][0-9]{0,3})([mhdw])$ ]] || return 1
+	case ${BASH_REMATCH[2]} in m) WS=60 ;; h) WS=3600 ;; d) WS=86400 ;; *) WS=604800 ;; esac
+	WS=$((WS * BASH_REMATCH[1]))
+	((WS >= 1440))
+}
+traffic_check() { win_secs "$tw" || { form_bad tw "a time like 1h, 24h or 7d (24m at least)" && return 1; }; }
+log_of() { # site index -> LI, the log index of its access log (without its own: the main one) ; 1 = none
+	local k
+	log_path "${S_ALOG[$1]}"
+	[[ -n $LP || -n ${S_ALOG[$1]} ]] || LP=$MAINLOG
+	for ((k = 0; k < ${#G_PATH[@]}; k++)); do [[ -n $LP && ${G_PATH[k]} == "$LP" ]] && LI=$k && return 0; done
+	return 1
+}
+do_traffic() { # V [log index, window]
+	local i=${1:-} tw=${2:-24h} f
+	need_ngx || return
+	action_busy && return
+	if [[ -z $i ]]; then
+		sel_gi || return
+		case $SHEET in
+		0) log_of "$GI" && i=$LI || {
+			toast "${S_NAME[$GI]} has no access log that is a file" "$YE"
+			return
+		} ;;
+		2) i=$GI ;;
+		*)
+			not_here V "the requests are read on sites and logs"
+			return
+			;;
+		esac
+	fi
+	f=${G_PATH[i]}
+	if [[ ${G_KIND[i]} != access || ! -e $f ]]; then
+		toast "${f##*/} is no access log with requests in it" "$YE"
+		cli_done 1
+		return
+	fi
+	term_open "Requests — ${f##*/}"
+	if [[ -z ${2:-} ]]; then
+		form_new
+		form_add tw "the last" text 24h "1h, 24h, 7d; rotated copies are read too"
+		form_run Show traffic_check || {
+			term_close
+			return
+		}
+	elif ! win_secs "$tw"; then
+		cli_bad "\"$tw\" is not a time like 1h, 24h or 7d"
+		return
+	fi
+	[[ -r $f ]] || as_root true
+	tr_now
+	export AL_NONCE="$RANDOM$RANDOM$RANDOM"
+	bg_dir
+	traffic_apply < <(tr_feed "$f" "$i" "$WS" | al_scan "$NOWL" "$TZOFF" $((NOWL - WS)) "$NOWL" 20)
+	TR_STATE="" # the sheet shows 24 hours: read again there
+	printf '  %s, the last %s\n' "$f" "$tw"
+	page traffic_print "$i" $((NOWL - WS)) "$NOWL"
+	TR_N=()
+	cli_done 0
+	term_close
+}
+
+# --- stub_status (NGX-6) ------------------------------------------------------------------
+stat_find() { # TREE -> "Y|url|name", the first status page that can be asked from here
+	local a b c d e g s="" l="" p="" m="" n="" fs=$'\034' o
+	while IFS=$fs read -r a b c d; do [[ $a == Y && $c != *'~'* && $d != *[!A-Za-z0-9._/-]* ]] && s=$b p=$d && break; done <<<"$TREE"
+	[[ -n $s ]] || return 0
+	while IFS=$fs read -r a b c d e g; do
+		[[ $a == V && $b == "$s" ]] && n=${e%% *}
+		[[ $a == N && $b == "$s" && $c == *:[0-9]* && $c != */udp && -z $l ]] || continue
+		o=${c%:*} m=$d
+		case $o in "*") o=127.0.0.1 ;; "[::]") o="[::1]" ;; esac
+		a=${o#[}
+		host_has "${a%]}" && l=$o:${c##*:}
+	done <<<"$TREE"
+	[[ -n $l ]] || return 0
+	o=http
+	case " $m " in *" ssl "*) o=https ;; esac
+	[[ $n =~ ^[a-z0-9.-]+$ ]] || n=localhost
+	printf 'Y|%s://%s%s|%s\n' "$o" "$l" "$p" "$n"
+}
+stat_job() { # one look at the page : "time-in-ms code" and its text
+	local t=${EPOCHREALTIME:-} o
+	t=${t//[!0-9]/}
+	if [[ -n $t ]]; then t=${t:0:${#t}-3}; else t=$(date +%s)000; fi
+	# -k: its own machine, and nothing secret is sent
+	o=$(curl -q -sS -k --noproxy '*' -m 3 -H "Host: $Y_HOST" -w '\n%{http_code}' --url "$Y_URL" 2>&1)
+	printf '%s %s\n%s\n' "$t" "${o##*$'\n'}" "${o%$'\n'*}"
+}
+stat_apply() { # stdin: stat_job -> Y_* numbers ; 1 = Y_ERR
+	local t c l a b q d
+	Y_ERR=""
+	read -r t c
+	while IFS= read -r l; do
+		l=${l%$'\r'}
+		if [[ $l =~ ^Active\ connections:\ ([0-9]+) ]]; then
+			Y_ACT=${BASH_REMATCH[1]}
+		elif [[ $l =~ ^\ *([0-9]+)\ ([0-9]+)\ ([0-9]+) ]]; then
+			a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]} q=${BASH_REMATCH[3]}
+		elif [[ $l =~ Reading:\ ([0-9]+)\ Writing:\ ([0-9]+)\ Waiting:\ ([0-9]+) ]]; then
+			Y_RD=${BASH_REMATCH[1]} Y_WR=${BASH_REMATCH[2]} Y_WA=${BASH_REMATCH[3]}
+		fi
+	done
+	if [[ -z ${q:-} ]]; then
+		Y_ERR="the page does not answer"
+		[[ $c =~ ^[1-5][0-9][0-9]$ ]] && Y_ERR="the page answers $c: was nginx reloaded since it was added?"
+		Y_T=0
+		return 1
+	fi
+	Y_LOST=$((a - b))
+	# This tool's own question and its connection are not counted.
+	((${Y_ACT:-0} > 0 && ${Y_WR:-0} > 0)) && Y_ACT=$((Y_ACT - 1)) Y_WR=$((Y_WR - 1))
+	if ((Y_T > 0 && t > Y_T && q > Y_REQ)); then
+		d=$(((q - Y_REQ - 1) * 10000 / (t - Y_T)))
+		Y_RATE="$((d / 10)).$((d % 10))"
+		Y_H+="${Y_H:+ }$((d / 10))"
+		Y_HC+="${Y_HC:+ }$Y_ACT"
+		while [[ $Y_H == *" "* ]] && ((${#Y_H} > 400)); do Y_H=${Y_H#* } Y_HC=${Y_HC#* }; done
+	fi
+	Y_T=$t Y_REQ=$q
+}
+stat_reset() { Y_T=0 Y_REQ=0 Y_RATE="" Y_H="" Y_HC="" Y_ACT="" Y_RD="" Y_WR="" Y_WA="" Y_LOST=0 Y_ERR="" Y_AT=-9; }
+stat_reset
+cli_status() { # the numbers, twice within a second
+	if [[ -z $Y_URL ]]; then
+		cli_bad "nginx has no status page (stub_status) that can be asked from here: status-page adds one"
+		return
+	fi
+	stat_apply < <(stat_job) && sleep 1 && stat_apply < <(stat_job)
+	if [[ -n $Y_ERR ]]; then
+		printf '  %s: %s\n' "$Y_URL" "$Y_ERR"
+		cli_done 1
+		return
+	fi
+	printf '  connections  %s (reading %s, writing %s, waiting %s)\n  requests     %s/s, %s since the start\n  dropped      %s connections\n' "$Y_ACT" "$Y_RD" "$Y_WR" "$Y_WA" "${Y_RATE:-0.0}" "$Y_REQ" "$Y_LOST"
+	cli_done 0
+}
+do_stat_add() { # Enter on its row when there is none : a page for this machine only
+	local p k l="" f tmp link=""
+	need_bin || return
+	action_busy && return
+	if ((!NGX_STUB)); then
+		toast "this nginx is built without stub_status: it has no such page" "$YE"
+		cli_done 1
+		return
+	fi
+	f="$SITE_DIR/toolbox-status"
+	[[ $LAYOUT == sites-available ]] && link="$CD/sites-enabled/toolbox-status" || f+=.conf
+	if [[ -z $SITE_DIR ]]; then
+		toast "no sites folder to put it in — edit ${CONF##*/}" "$YE"
+		cli_done 1
+		return
+	elif [[ -e $f || -e $f.disabled ]]; then
+		toast "${f##*/} is there already, but nginx does not show its page: is it switched off?" "$YE"
+		cli_done 1
+		return
+	fi
+	may "$f" || return
+	term_open "A status page for this machine"
+	for ((k = 0; k < ${#S_LISTEN[@]}; k++)); do l+=" ${S_LISTEN[k]}"; done
+	for ((p = 18080; p < 18100; p++)); do [[ "$l " != *" $p "* && $(tcp_ask "127.0.0.1:$p") != up ]] && break; done
+	nver_min 1 7 5 && k="stub_status" || k="stub_status on"
+	bg_dir || return
+	tmp=$BG_DIR/status
+	printf '# toolbox: the numbers of nginx, for this machine only\nserver {\n    listen 127.0.0.1:%s;\n    server_name localhost;\n    access_log off;\n\n    location = /nginx_status {\n        %s;\n        allow 127.0.0.1;\n        deny all;\n    }\n    location / {\n        return 404;\n    }\n}\n' "$p" "$k" >"$tmp"
+	sed 's/^/    /' "$tmp"
+	printf '\n'
+	if ! confirm_yes "  Write $f? [y/N] "; then
+		term_close "nothing changed"
+		return
+	fi
+	tx_begin new "$f"
+	if tx_put "$tmp" "$f" && { [[ -z $link ]] || tx_link "$f" "$link"; }; then tx_end "the status page is there"; else tx_fail "$f could not be written"; fi
+	rm -f -- "$tmp"
+}
+
+# --- Cache (NGX-10) -----------------------------------------------------------------------
+# sh, as root when needed: look|purge FOLDER CONFIG-FOLDER. It works from inside the folder,
+# follows no link, and touches only files named like nginx names them (32 hex digits).
+# Anything else in there means that the folder is no cache: refused.
+# shellcheck disable=SC2016
+CACHE_SH='
+set -f
+LC_ALL=C; export LC_ALL
+d=${2%/}
+refused() { echo "E $1"; exit 3; }
+[ ! -L "$d" ] || refused "$d is a link"
+[ -d "$d" ] || refused "$d is not there (nginx makes it at its start)"
+cd -P "$d/" 2>/dev/null || refused "$d cannot be entered"
+p=$(env pwd -P)
+case $p in /*/*) ;; *) refused "$p is too near to the root to be a cache" ;; esac
+case $3/ in "$p"/*) refused "the config of nginx is in $p" ;; esac
+h="[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]"; h=$h$h$h$h
+x=$(find . ! -type d ! -type f | head -n 1)
+[ -z "$x" ] || refused "$p holds something that is no file: $x"
+x=$(find . | grep -vE "^\.$|^\./(client|proxy|fastcgi|uwsgi|scgi)_temp(/[0-9]+)*$|^\./([0-9a-f]{1,2}/){0,2}[0-9a-f]{1,2}$|^\./([0-9a-f]{1,2}/){0,3}[0-9a-f]{32}(\.[0-9]+)?$" | head -n 1)
+[ -z "$x" ] || refused "$p is no cache folder: it holds $x"
+if [ "$1" = purge ]; then find . -xdev -type f -name "$h" -delete; exit; fi
+find . -xdev -type f -name "$h" -exec ls -ln {} + | awk -v p="$p" "{ n++; s += \$5 } END { printf \"%d %.0f %s\n\", n, s / 1024, p }"
+'
+cache_sh() { # look|purge folder
+	[[ $1 == look || -z $GATE ]] || return 1
+	if [[ -n $SUDO && ! ( -r $2 && -w $2 && -x $2 ) ]]; then as_root sh -c "$CACHE_SH" sh "$1" "$2" "$CD"; else sh -c "$CACHE_SH" sh "$1" "$2" "$CD"; fi
+}
+do_purge() { # cache index : c, Enter on its row
+	local i=$1 o n kb p z=${O_ZONE[$1]} f=${O_PATH[$1]}
+	need_bin || return
+	action_busy && return
+	term_open "Empty the cache $z"
+	# The folder must be one that nginx itself names now, not one from an old scan.
+	conf_tree 1
+	cache_dirs | grep -Fxq -- "$z|$f" && [[ $SEEN == nginx ]] || {
+		cli_done 1
+		term_close "not done: nginx -T does not name $f as a cache (any more)" "$YE"
+		return
+	}
+	printf '  %scounting…%s\n' "$DI" "$R"
+	o=$(cache_sh look "$f" 2>&1)
+	if [[ ! $o =~ ^([0-9]+)\ ([0-9]+)\ (/.*)$ ]]; then
+		ctl_clean o "${o#E }"
+		cli_done 1
+		term_close "not done: ${o:-the folder could not be read}" "$YE"
+		return
+	fi
+	n=${BASH_REMATCH[1]} kb=${BASH_REMATCH[2]} p=${BASH_REMATCH[3]}
+	kb_human "$kb"
+	printf '  folder : %s\n  holds  : %s answers, %s\n\n' "$p" "$n" "$KBH"
+	if ((n == 0)); then
+		cli_same "the cache $z is empty"
+		term_close "the cache $z is empty"
+		return
+	fi
+	printf '  nginx asks the server behind it again for each of them. Nothing else changes.\n\n'
+	if ! confirm_yes "  Delete these $n files ($KBH)? [y/N] "; then
+		term_close "nothing deleted"
+		return
+	fi
+	SHOWN_AS="empty $p ($n files)"
+	if run_shown cache_sh purge "$f"; then
+		term_close "the cache $z is empty: $KBH freed" "$GR"
+	else term_close "not everything could be deleted" "$RE"; fi
+}
+cache_dirs() { # TREE -> "zone|folder"
+	local a b c fs=$'\034'
+	while IFS=$fs read -r a b c _; do
+		[[ $a == O && $b != *'$'* ]] || continue
+		[[ $b == /* || $b == [A-Za-z]:* ]] || b=${PREFIX%/}/$b
+		printf '%s|%s\n' "${c:-?}" "$b"
+	done <<<"$TREE"
 }
 
 # --- NGX-11: what nginx -t does not say -----------------------------------------------
@@ -3871,8 +5361,11 @@ activate() { # Enter / o / second click
 		3) do_dump ;;
 		4) do_version ;;
 		5) do_lint ;;
+		6) if [[ -n $Y_URL ]]; then Y_AT=-9; else do_stat_add; fi ;;
+		*) do_purge $((GI - ${#V_BASE[@]})) ;;
 		esac
 		;;
+	4) do_edit ;;
 	esac
 }
 
@@ -3900,6 +5393,16 @@ handle_ev() {
 	KEY:P) do_probe ;;
 	KEY:D) do_diff ;;
 	KEY:U) do_restore ;;
+	KEY:S) do_settings ;;
+	KEY:M) do_maint ;;
+	KEY:V) do_traffic ;;
+	KEY:c)
+		if ((SHEET == 3)) && sel_gi && ((GI >= ${#V_BASE[@]})); then
+			do_purge $((GI - ${#V_BASE[@]}))
+		elif ((${#O_ZONE[@]} == 1)); then
+			do_purge 0
+		else not_here c "it empties a cache: select one on the SERVER sheet"; fi
+		;;
 	KEY:O) sheet_jump "opens ssl for a site with a certificate" ;;
 	KEY:r)
 		action_busy || {
@@ -3931,6 +5434,38 @@ EOF
 		;;
 	reload) do_reload ;;
 	lint) do_lint ;;
+	status)
+		need_bin || return
+		cli_status
+		;;
+	status-page)
+		if [[ -n $Y_URL ]]; then cli_same "there is a status page: $Y_URL"; else do_stat_add; fi
+		;;
+	mark)
+		case $4 in up | down) ;; *)
+			cli_bad "\"$4\": up or down"
+			return
+			;;
+		esac
+		for ((i = 0; i < ${#B_ADDR[@]}; i++)); do [[ ${B_UP[i]} == "$n" && ${B_ADDR[i]} == "$3" ]] && gi=$i hits=$((hits + 1)); done
+		if ((hits != 1)); then
+			cli_bad "$hits servers \"$3\" in an upstream \"$n\" (see --list)"
+		elif [[ ${B_DOWN[gi]} == $([[ $4 == down ]] && printf 1 || printf 0) ]]; then
+			cli_same "$3 is $4 in $n already"
+		else do_mark "$gi"; fi
+		return
+		;;
+	purge)
+		for ((i = 0; i < ${#O_ZONE[@]}; i++)); do [[ ${O_ZONE[i]} == "$n" ]] && gi=$i; done
+		if ((gi < 0)); then cli_bad "nginx has no cache \"$n\" (see --list)"; else do_purge "$gi"; fi
+		return
+		;;
+	traffic)
+		for ((i = 0; i < ${#G_PATH[@]}; i++)); do [[ $n == "${G_PATH[i]}" || $n == "${G_PATH[i]##*/}" ]] && gi=$i; done
+		for ((i = 0; gi < 0 && i < ${#S_NAME[@]}; i++)); do [[ $n == "${S_NAME[i]}" ]] && log_of "$i" && gi=$LI; done
+		if ((gi < 0)); then cli_bad "no site or access log \"$n\" (see --list)"; else do_traffic "$gi" "${3:-24h}"; fi
+		return
+		;;
 	start | stop)
 		case $v:$RUNNING in
 		start:running) cli_same "nginx is already running" ;;
@@ -3959,6 +5494,8 @@ EOF
 		fi
 	elif ((gi < 0)); then
 		cli_bad "no site named \"$n\" (see --list)"
+	elif [[ $v == maintenance && $3 != on && $3 != off ]]; then
+		cli_bad "\"$3\": on or off"
 	elif [[ $v != *able ]]; then
 		SHEET=0
 		build_list
@@ -3967,6 +5504,8 @@ EOF
 		ask) do_probe ;;
 		diff) do_diff ;;
 		https) do_attach "$3" ;;
+		set) do_settings "$3" "$4" ;;
+		maintenance) do_maint "$3" "${4:-}" ;;
 		restore) cli_restore "${S_PATH[$gi]}" "${3:-}" ;;
 		esac
 	elif [[ ${S_STATE[$gi]} == "${v}d" ]]; then
@@ -4060,7 +5599,32 @@ EOF
 			n=1
 			ck_add warn "${S_NAME[i]}" "line ${W_AT[k]##*:}: ${W_TEXT[k]}"
 		done
+		[[ -z ${S_MNT[i]} ]] || { n=1 && ck_add warn "${S_NAME[i]}" "in maintenance: visitors get 503"; }
 		((n)) || ck_add ok "${S_NAME[i]}" "nothing found"
+	done
+	# Who answers behind nginx. An upstream is down when none of its servers does.
+	local u seen=" "
+	for ((i = 0; i < ${#B_ADDR[@]}; i++)); do
+		u=${B_UP[i]}
+		if [[ -z $u ]]; then
+			case ${B_ANS[i]} in
+			up) ck_add ok "${B_ADDR[i]}" "answers" ;;
+			"no answer") ck_add warn "${B_ADDR[i]}" "no answer (${B_FILE[i]#"$CD"/}:${B_LINE[i]})" ;;
+			esac
+			continue
+		fi
+		[[ $seen != *" ${B_CTX[i]}/$u "* ]] || continue
+		seen+="${B_CTX[i]}/$u "
+		l="" n=0
+		for ((k = i; k < ${#B_ADDR[@]}; k++)); do
+			[[ ${B_UP[k]} == "$u" && ${B_CTX[k]} == "${B_CTX[i]}" && ${B_DOWN[k]} == 0 ]] || continue
+			if [[ ${B_ANS[k]} == "no answer" ]]; then l+="${l:+, }${B_ADDR[k]}"; else n=$((n + 1)); fi
+		done
+		if ((n == 0)); then
+			ck_add crit "upstream $u" "no server of it answers${l:+: $l}"
+		elif [[ -n $l ]]; then
+			ck_add warn "upstream $u" "no answer: $l"
+		else ck_add ok "upstream $u" "its servers answer"; fi
 	done
 	ck_end
 }
@@ -4209,7 +5773,7 @@ EOF
 	for ((i = 0; i < ${#S_NAME[@]}; i++)); do
 		js_row name "${S_NAME[$i]}" state "${S_STATE[$i]}" tls? "$((S_SSL[i] ? 1 : 0))" listen "${S_LISTEN[$i]}" \
 			server_names "${S_NAMES[$i]}" proxy "${S_PROXY[$i]}" root "${S_ROOT[$i]}" certificate "${S_CERT[$i]}" \
-			file "${S_PATH[$i]}"
+			file "${S_PATH[$i]}" maintenance? "$([[ -n ${S_MNT[$i]} ]] && printf 1 || printf 0)"
 	done
 	js_table servers # one per server block; "sites" is one per file
 	while IFS=$fs read -r a b c d e f g h k l m; do
@@ -4217,6 +5781,13 @@ EOF
 	done <<<"$bl"
 	js_table upstreams
 	while IFS=$fs read -r a b c d; do [[ $a == U ]] && js_row name "$c" servers "$d" state "$b"; done <<<"$bl"
+	js_table backends # one per server of an upstream, and per target that stands in a site
+	for ((i = 0; i < ${#B_ADDR[@]}; i++)); do
+		js_row upstream "${B_UP[i]}" address "${B_ADDR[i]}" options "${B_OPTS[i]}" down? "${B_DOWN[i]}" answer "${B_ANS[i]}" \
+			context "${B_CTX[i]}" file "${B_FILE[i]}" line# "${B_LINE[i]}"
+	done
+	js_table caches
+	for ((i = 0; i < ${#O_ZONE[@]}; i++)); do js_row zone "${O_ZONE[i]}" folder "${O_PATH[i]}" size_kb# "${O_KB[i]}"; done
 	js_table certificates # of the sites that are on
 	for ((i = 0; i < ${#T_SITE[@]}; i++)); do
 		a=""
@@ -4257,7 +5828,9 @@ EOF
 		((${#n} > 28)) && n="${n:0:27}~"
 		ssl=no
 		((S_SSL[i])) && ssl=yes
-		printf '  %-28s %-9s %-6s %-14s %s\n' "$n" "${S_STATE[$i]}" "$ssl" "${S_LISTEN[$i]:--}" "${S_NAMES[$i]:--}"
+		st=${S_STATE[$i]}
+		[[ $st != enabled || -z ${S_MNT[i]} ]] || st=closed
+		printf '  %-28s %-9s %-6s %-14s %s\n' "$n" "$st" "$ssl" "${S_LISTEN[$i]:--}" "${S_NAMES[$i]:--}"
 	done
 
 	for ((i = 0; i < ${#T_SITE[@]}; i++)); do
@@ -4269,6 +5842,18 @@ EOF
 		printf '\n  LINT (%s)\n' "${#W_CODE[@]}"
 		for ((i = 0; i < ${#W_CODE[@]}; i++)); do printf '  %-10s %s\n             %s\n' "${W_CODE[$i]}" "${W_AT[$i]}" "${W_TEXT[$i]}"; done
 	elif [[ $LINT != ok ]]; then printf '\n  LINT  %s\n' "${LINT:-not run}"; fi
+
+	if ((${#B_ADDR[@]})); then
+		printf '\n  UPSTREAMS (%s)\n  %-28s %-10s %-20s %s\n' "${#B_ADDR[@]}" SERVER STATE UPSTREAM FILE
+		for ((i = 0; i < ${#B_ADDR[@]}; i++)); do
+			be_row "$i"
+			printf '  %-28s %-10s %-20s %s\n' "${B_ADDR[i]}" "$BE_ST" "${B_UP[i]:--}" "${B_FILE[i]#"$CD"/}:${B_LINE[i]}"
+		done
+	fi
+	for ((i = 0; i < ${#O_ZONE[@]}; i++)); do
+		((i)) || printf '\n  CACHES (%s)\n  %-20s %-9s %s\n' "${#O_ZONE[@]}" ZONE SIZE_KB FOLDER
+		printf '  %-20s %-9s %s\n' "${O_ZONE[i]}" "${O_KB[i]:-?}" "${O_PATH[i]}"
+	done
 
 	printf '\n  CONFIG (%s)\n' "${#C_PATH[@]}"
 	printf '  %-9s %-9s %s\n' KIND SIZE_KB FILE
@@ -4287,12 +5872,12 @@ EOF
 	return 0
 }
 
-usage() { # header lines 5-21 without the leading "# " (no sed: two forks)
+usage() { # header lines 5-23 without the leading "# " (no sed: two forks)
 	local l n=0
 	while IFS= read -r l; do
 		n=$((n + 1))
 		((n < 5)) && continue
-		((n > 21)) && break
+		((n > 23)) && break
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"

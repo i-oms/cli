@@ -83,8 +83,7 @@ nt_url() { # url : https, or http to this machine only
 		localhost | 127.0.0.1 | '[::1]') return 0 ;;
 		localhost:* | 127.0.0.1:* | '[::1]:'*)
 			h=${h##*:}
-			[[ -n $h && $h != *[!0-9]* ]]
-			return
+			[[ -n $h && $h != *[!0-9]* ]] && return 0 # a bare return in a trap gives an older status
 			;;
 		esac
 		;;

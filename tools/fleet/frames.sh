@@ -12,6 +12,7 @@ frames_seed() {
 	TUI_DWG="FLT-039"
 	HOSTS_CONF="$SCRATCH/fleet-hosts.conf"
 	STATE_FILE="$SCRATCH/fleet-state.conf"
+	SSH_CONF="$SCRATCH/fleet-ssh-config"
 	return 0
 }
 
@@ -27,6 +28,14 @@ old-vm||switched off at night
 new-box|lab|
 not a|name|because of the space
 bad@host||
+EOF
+	cat >"$SSH_CONF" <<'EOF'
+# tags: web edge
+Host edge-proxy-with-a-rather-long-name.example.com edge
+# tags: web prod spare
+Host web1
+# tags: web
+Host *.web
 EOF
 	cat >"$STATE_FILE" <<EOF
 H|web1|ok|$((n - 20))|$((n - 20))|0|0|0|14|Debian GNU/Linux 12 (bookworm)|
@@ -45,7 +54,7 @@ EOF
 }
 
 frames_states() {
-	printf '%s\n' hosts problems down search noresults help settings empty toast busy compact smallfull tiny badge
+	printf '%s\n' hosts sshtag sshonly problems down search noresults help settings empty toast busy compact smallfull tiny badge
 	((FR_QUICK)) && return 0
 	printf '%s\n' noanswer notasked end
 }
@@ -62,11 +71,17 @@ frames_apply() { # STATE
 	fr_fleet_hosts
 	case $st in
 	search) SEARCHING=1 QUERY="tag:web" ;;
+	sshtag) QUERY="tag:edge" ;;
+	sshonly)
+		: >"$HOSTS_CONF"
+		load_hosts
+		;;
 	noresults) SEARCHING=1 QUERY="zzzz-no-host" ;;
 	help) HELP=1 ;;
 	settings) SETTINGS=1 SET_ROW=1 ;;
 	empty)
 		: >"$HOSTS_CONF"
+		: >"$SSH_CONF"
 		load_hosts
 		;;
 	toast) TOAST="checked: 4 hosts with problems" TOASTC=$YE ;;

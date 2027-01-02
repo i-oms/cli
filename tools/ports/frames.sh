@@ -23,9 +23,15 @@ fr_ports_reset() {
 	C_EST=() C_CW=() C_OTH=() C_ST=() C_ORD=()
 	O_PID=() O_USER=() O_ET=() O_UNIT=() O_CMD=()
 	K_PROTO=() K_PORT=() K_NAME=() K_CPORT=()
+	BL_PROTO=() BL_PORT=() BL_SC=() BL_NM=() BL_ADDR=()
+	DF_K=() DF_BL=() DF_GC=() P_DF=()
+	RM_RA=() RM_N=() RM_L=() RM_ORD=()
+	BASE_ON=0 BASE_AT=0 BASE_ROOT=0 BASE_LOST="" DYN=32768
+	BYR=0 BW=0 BW_ON=0
+	EPOCH0=1000000
 	HAVE_DOCKER=0
 	W_TGT=() W_LBL=() W_HOST=() W_PORT=() W_LOC=()
-	R_TGT=() R_RES=() R_MS=() R_AT=()
+	R_TGT=() R_RES=() R_MS=() R_AT=() R_SINCE=() R_HIST=() R_EV=()
 	BK=pending BK_NOTE=""
 	ADMIN=0
 	SUDO_SCAN=0
@@ -46,6 +52,12 @@ fr_ports_reset() {
 # FIN_WAIT aggregates.
 fr_ports_linux() {
 	fr_ports_reset
+	BASE_ON=${FR_BASE:-0} BASE_AT=$((EPOCH0 + SECONDS - 500000))
+	if ((BASE_ON)); then
+		BL_PROTO=(tcp tcp tcp udp tcp tcp) BL_PORT=(22 5432 2375 53 3000 7000)
+		BL_SC=(any loopback loopback any lan any) BL_NM=(sshd postgres dockerd named grafana-server old-server)
+		BL_ADDR=("0.0.0.0 ::" 127.0.0.1 127.0.0.1 0.0.0.0 192.168.1.20 "0.0.0.0 :: 192.168.100.200")
+	fi
 	scan_apply <<'EOF'
 B|ss|0|full|0|
 L|tcp|4|127.0.0.1|8080|1234|node|dev|http-alt
@@ -76,6 +88,10 @@ O|2345|postgres|7-00:00:00|postgresql.service|postgres: writer process
 O|8888|root|1-00:00:00||/usr/bin/docker-proxy -proto tcp -host-ip 0.0.0.0 -host-port 8081 -container-port 80
 D|
 K|tcp|8081|web|80
+T|on
+T|L|8080||4100|5900000
+T|C|1234|10.0.0.14|4100|5900000
+T|C|1234|203.0.113.9|120|0
 EOF
 
 	W_TGT=(8080 "db.internal:5432" 9999 "8.8.8.8:53")
@@ -86,16 +102,22 @@ EOF
 	R_TGT=("db.internal:5432" "8.8.8.8:53")
 	R_RES=(open timeout)
 	R_MS=(12 3000)
-	R_AT=($((SECONDS - 5)) $((SECONDS - 3600)))
+	at_now
+	R_AT=($((NOW - 5)) $((NOW - 3600)))
+	R_SINCE=($((NOW - 90000)) $((NOW - 3600)))
+	R_HIST=(uuuuuuuuudduuuuuuuuuuuuduuuuuuuuuuuuu uuud)
+	R_EV=("$((NOW - 180000)):d $((NOW - 179000)):u $((NOW - 90700)):d $((NOW - 90000)):u" "$((NOW - 3600)):d")
 	return 0
 }
 
 frames_states() {
 	printf '%s\n' listening connections check search noresults help settings \
-		pending empty toast busy compact smallfull tiny missing badge
+		pending empty toast busy compact smallfull tiny missing badge \
+		baseline nobase flagged remotes traffic
 	((FR_QUICK)) && return 0
 	printf '%s\n' lisdb lisdocker lisnopid lislong lisssh connclose connsyn \
-		watchremote watchfree watchdns hidelo sudo noconn end
+		watchremote watchfree watchdns hidelo sudo noconn end \
+		basenew basewide basegone baselost basesame remotemany trafficconn
 }
 
 frames_deep() {
@@ -114,6 +136,13 @@ fr_ports_pick() { # f_idx value : select the row holding it
 		}
 	done
 	return 1
+}
+
+fr_ports_row() { # kind : the first baseline row of that kind
+	local k
+	for ((k = 0; k < ${#DF_K[@]}; k++)); do
+		[[ ${DF_K[$k]} == "$1" ]] && fr_ports_pick "$k" && return
+	done
 }
 
 frames_apply() { # STATE
@@ -138,11 +167,22 @@ frames_apply() { # STATE
 	BUSY_PCT=-1
 	MARKS=" "
 	NMARK=0
+	FR_BASE=0
+	case $st in base* | flagged) FR_BASE=1 ;; esac
 	fr_ports_linux
 
+	if [[ $st == baselost ]]; then
+		BK=lsof BASE_ROOT=1
+		base_eval
+	fi
 	case $st in
 	listening | lisdb | lisdocker | lisnopid | lislong | lisssh | hidelo | sudo) SHEET=0 ;;
 	connections | connclose | connsyn | noconn) SHEET=1 ;;
+	base* | nobase) SHEET=3 ;;
+	flagged) SHEET=0 ;;
+	remotes | remotemany) SHEET=1 BYR=1 ;;
+	traffic) SHEET=0 BW=1 ;;
+	trafficconn) SHEET=1 BW=1 BYR=1 ;;
 	check | watchremote | watchfree | watchdns) SHEET=2 ;;
 	search)
 		SHEET=0
@@ -210,10 +250,17 @@ frames_apply() { # STATE
 		;;
 	end) SHEET=2 ;;
 	esac
+	[[ $st == empty ]] && RM_RA=() RM_N=() RM_L=() RM_ORD=()
 
 	build_list
 
 	case $st in
+	traffic) fr_ports_pick 0 ;;
+	flagged) fr_ports_pick 4 ;;
+	basewide) fr_ports_row wider ;;
+	basegone) fr_ports_row gone ;;
+	basesame) fr_ports_row same ;;
+	remotemany) fr_ports_pick 2 ;;
 	lisdb) fr_ports_pick 2 ;;
 	lisdocker) fr_ports_pick 9 ;;
 	lisnopid) fr_ports_pick 7 ;;

@@ -27,6 +27,12 @@ fr_ssh_reset() {
 	N_LINE=() N_MARK=() N_HOSTS=() N_TYPE=() N_FLAG=() N_TAIL=()
 	T_NAME=() T_KIND=() T_SPEC=() T_HOST=() T_ALIVE=() T_PID=() T_SRC=() T_SINCE=()
 	RC_A=() RC_S=() RC_M=()
+	H_TAGS=() H_FTAGS=() H_FACT=() K_EPOCH=() K_CERT=() K_ALL=() K_MAY=() T_BOOT=()
+	C_NAME=() C_KIND=() C_ID=() C_SERIAL=() C_FROM=() C_TO=() C_DAYS=() C_ST=() C_WHO=() C_CA=() C_OPT=()
+	FT_N=() FT_T=() AU_L=() AU_N=() AU_H=() AU_T=()
+	facts_reset
+	NOW=1799000000
+	OSTYPE=linux-gnu # the words for boot tunnels are the same on every host
 	SSHOK=ok
 	LOADED=1
 	SSH_VER="OpenSSH_10.3p1"
@@ -48,7 +54,7 @@ fr_h_add() {
 	local i=${#H_ALIAS[@]}
 	H_ALIAS[i]=$1 H_FILE[i]=$2 H_LINE[i]=$3 H_END[i]=$4 H_HN[i]=$5 H_USER[i]=$6
 	H_PORT[i]=$7 H_ID[i]=$8 H_JUMP[i]=$9 H_FWD[i]=${10} H_FA[i]=${11} H_OPTS[i]=${12}
-	H_WILD[i]=${13} H_KIND[i]=${14}
+	H_WILD[i]=${13} H_KIND[i]=${14} H_TAGS[i]=${15:-}
 }
 
 # name priv pub type bits fp comment pass perm date state
@@ -56,6 +62,7 @@ fr_k_add() {
 	local i=${#K_NAME[@]}
 	K_NAME[i]=$1 K_PRIV[i]=$2 K_PUB[i]=$3 K_TYPE[i]=$4 K_BITS[i]=$5 K_FP[i]=$6
 	K_CMT[i]=$7 K_PASS[i]=$8 K_PERM[i]=$9 K_DATE[i]=${10} K_STATE[i]=${11}
+	K_EPOCH[i]=$((NOW - 86400 * 37 * (i + 1)))
 }
 
 fr_a_add() { # bits fp comment type
@@ -71,7 +78,7 @@ fr_n_add() { # line mark hosts type flag tail
 fr_t_add() { # name kind spec host alive pid src since
 	local i=${#T_NAME[@]}
 	T_NAME[i]=$1 T_KIND[i]=$2 T_SPEC[i]=$3 T_HOST[i]=$4 T_ALIVE[i]=$5 T_PID[i]=$6
-	T_SRC[i]=$7 T_SINCE[i]=$8
+	T_SRC[i]=$7 T_SINCE[i]=$8 T_BOOT[i]=${9:-}
 }
 
 FP_ED="SHA256:Ab3dEf6Gh9JkLmNoPqRsTuVwXyZ0123456789abcd"
@@ -84,7 +91,7 @@ fr_ssh_linux() {
 	HOME=/home/dev # derive matches IdentityFile ~ against $HOME
 
 	fr_h_add web-prod /home/dev/.ssh/config 3 9 web.example.com deploy 22 \
-		"~/.ssh/id_ed25519" "" "" "" "" 0 host
+		"~/.ssh/id_ed25519" "" "" "" "StrictHostKeyChecking no${SEP}" 0 host "web prod a-rather-long-tag"
 	fr_h_add web-staging /home/dev/.ssh/config 11 16 staging.example.com deploy 2222 \
 		"~/.ssh/id_rsa" "" "" "" "" 0 host
 	fr_h_add db-admin /home/dev/.ssh/config 18 27 db.internal ops "" \
@@ -92,7 +99,7 @@ fr_ssh_linux() {
 		"L 5432 127.0.0.1:5432${SEP}D 1080" yes "ServerAliveInterval 60${SEP}" 0 host
 	fr_h_add bastion /home/dev/.ssh/config 29 33 bastion.example.com ec2-user 22 \
 		"" "" "" "" "" 0 host
-	fr_h_add "*.internal" /home/dev/.ssh/config 35 37 "" "" "" "" "" "" "" "" 1 host
+	fr_h_add "*.internal" /home/dev/.ssh/config 35 37 "" "" "" "" "" "" yes "StrictHostKeyChecking no${SEP}" 1 host
 	fr_h_add "(top of config)" /home/dev/.ssh/config 1 2 "" "" "" "" "" "" "" \
 		"ServerAliveInterval 60${SEP}HashKnownHosts yes${SEP}" 1 global
 	fr_h_add long-host-name-very-long-for-clipping.example.com /home/dev/.ssh/config.d/extra.conf 2 8 \
@@ -113,6 +120,17 @@ fr_ssh_linux() {
 		ED25519 "" "SHA256:PubOnlyKeyFingerprintValue1234567" "imported" "" "-rw-r--r--" "2024-03-11" pubonly
 	fr_k_add id_ecdsa /home/dev/.ssh/id_ecdsa /home/dev/.ssh/id_ecdsa.pub \
 		ECDSA 384 "$FP_ECDSA" "dev@laptop" yes "-rw-r--r--" "2026-02-14" ""
+	fr_k_add id_ed25519-cert.pub "" /home/dev/.ssh/id_ed25519-cert.pub \
+		ED25519-CERT 256 "$FP_ED" "dev@laptop" "" "-rw-r--r--" "2026-11-02" cert
+	fr_k_add id_rsa-cert.pub "" /home/dev/.ssh/id_rsa-cert.pub \
+		RSA-CERT 4096 "$FP_RSA" "" "" "-rw-r--r--" "2025-08-19" cert
+	C_NAME=(id_ed25519-cert.pub id_rsa-cert.pub) C_KIND=(user host) C_ID=("dev@laptop 2027" web) C_SERIAL=(1798000000 0)
+	C_FROM=("2026-12-31T05:43:00" "2025-01-01T00:00:00") C_TO=("2027-01-08T05:44:17" "2026-01-01T00:00:00")
+	C_DAYS=(4 0) C_ST=(ok expired) C_WHO=("deploy, root, a-long-principal-name.example.com" "")
+	C_CA=("ED25519 $FP_ED" "RSA $FP_RSA") C_OPT=("permit-pty, permit-port-forwarding" "")
+	FT_N=(web-prod bastion) FT_T=("prod eu" "jump")
+	facts_add web-prod $((NOW - 7300)) "Debian GNU/Linux 12 (bookworm)" "6.1.0-28-amd64 x86_64" 3900000 0.42 4 8000000 3100000 102400000 91
+	facts_add bastion $((NOW - 60)) "FreeBSD 14.1-RELEASE" "14.1-RELEASE amd64" 90 "" "" "" "" "" ""
 
 	fr_a_add 256 "$FP_ED" "dev@laptop" ED25519
 	fr_a_add 3072 "$FP_FOREIGN" "deploy@ci-runner" RSA
@@ -123,7 +141,7 @@ fr_ssh_linux() {
 	fr_n_add 9 "" old-server.example.com ssh-ed25519 changed "Qw12Er"
 	fr_n_add 12 "@revoked" revoked.example.com ssh-ed25519 revoked "Rr34Tt"
 
-	fr_t_add db-tunnel L "5433:127.0.0.1:5432" web-prod alive 5123 saved "10:42"
+	fr_t_add db-tunnel L "5433:127.0.0.1:5432" web-prod alive 5123 saved "10:42" on
 	fr_t_add socks-home D "1080" bastion dead "" saved ""
 	fr_t_add long-tunnel-name-for-clipping-2026 R "8080:localhost:80" db-admin dead "" saved ""
 
@@ -140,13 +158,13 @@ fr_ssh_linux() {
 }
 
 frames_states() {
-	printf '%s\n' hosts keys agent known tunnels search noresults help \
+	printf '%s\n' hosts marked keys keycert agent known tunnels search noresults help \
 		settings pending empty toast busy compact smallfull tiny missing
 	((FR_QUICK)) && return 0
 	printf '%s\n' hostauth hostnokey hostdown hostpat hostglobal hostlong \
 		keynopass keyweak keydsa keyorphan keypub keyperms agentforeign \
 		agentnone knownhashed knownchanged knownrevoked knowndup tunalive \
-		tunsocks tuncfg cfgbad end
+		tunsocks tuncfg cfgbad end hostfacts keycertold tagsearch
 }
 
 frames_deep() {
@@ -192,8 +210,16 @@ frames_apply() { # STATE
 	fr_ssh_linux
 
 	case $st in
-	hosts | hostauth | hostnokey | hostdown | hostpat | hostglobal | hostlong) SHEET=0 ;;
-	keys | keynopass | keyweak | keydsa | keyorphan | keypub | keyperms) SHEET=1 ;;
+	marked)
+		MARKS=" h:web-prod h:bastion "
+		NMARK=2
+		;;
+	tagsearch)
+		SEARCHING=1
+		QUERY="tag:prod"
+		;;
+	hosts | hostfacts | hostauth | hostnokey | hostdown | hostpat | hostglobal | hostlong) SHEET=0 ;;
+	keys | keycert | keycertold | keynopass | keyweak | keydsa | keyorphan | keypub | keyperms) SHEET=1 ;;
 	agent | agentforeign | agentnone) SHEET=2 ;;
 	known | knownhashed | knownchanged | knownrevoked | knowndup) SHEET=3 ;;
 	tunnels | tunalive | tunsocks | tuncfg) SHEET=4 ;;
@@ -252,6 +278,7 @@ frames_apply() { # STATE
 		A_BITS=() A_FP=() A_CMT=() A_TYPE=()
 		T_NAME=("${T_NAME[@]:0:3}") T_KIND=("${T_KIND[@]:0:3}") T_SPEC=("${T_SPEC[@]:0:3}")
 		T_HOST=("${T_HOST[@]:0:3}") T_ALIVE=("${T_ALIVE[@]:0:3}") T_PID=("${T_PID[@]:0:3}")
+		T_BOOT=("${T_BOOT[@]:0:3}")
 		T_SRC=("${T_SRC[@]:0:3}") T_SINCE=("${T_SINCE[@]:0:3}")
 		derive
 		H_IDOK=(1 0 1 1 1 1 1)
@@ -263,6 +290,9 @@ frames_apply() { # STATE
 
 	case $st in
 	hostauth) fr_ssh_pick 2 ;;
+	hostfacts) fr_ssh_pick 3 ;;
+	keycert) fr_ssh_pick 7 ;;
+	keycertold) fr_ssh_pick 8 ;;
 	hostnokey) fr_ssh_pick 1 ;;
 	hostdown) fr_ssh_pick 3 ;;
 	hostpat) fr_ssh_pick 4 ;;

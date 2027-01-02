@@ -7,12 +7,14 @@ file's working agreement, invariants, verification and pitfalls apply here.
 
 Entry: `tools/db/run.sh` (`./cli.sh db`, or directly). Drawing number
 `DBS-017`. Flags: `--list`/`-l` (plain servers table; probes every server
-read-only; rc 0), `--help`/`-h` (header lines 5–20). No TTY → `--list`.
+read-only; rc 0), `--help`/`-h` (header lines 5–22). No TTY → `--list`.
 Env: `DB_CONF` (connections file), `DB_TMO` (per-query watchdog, default
 20 s), `DB_DUMP_DIR` (default `~/db-dumps`), `DB_DOCKER_FILTER` (container
 name glob, default `*`), `DB_NO_DOCKER=1`, `DB_AUTO` (sessions refresh,
 default 5 s), `DB_QUERIES` (queries file), `DB_QTMO` (a query's time limit,
-default 0 = none), `DB_READONLY=1` (start in read-only mode).
+default 0 = none), `DB_READONLY=1` (start in read-only mode), `DB_CHECKS`
+(query checks file), `DB_STATE` (default `state/`), `DB_XTMO` (a measured
+plan, default 30 s), `DB_SAMPLE` (Redis keys looked at, default 2000).
 
 **Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `dump SERVER
 [DATABASE]` with the names of `--list`; format and folder are the defaults
@@ -101,9 +103,13 @@ stored: `~/.pgpass`/`~/.my.cnf`/`REDISCLI_AUTH`, or `A` (memory only;
 `PGPASSWORD`/`REDISCLI_AUTH` exported in a subshell, MySQL through a 0600
 `--defaults-extra-file`, removed by an `EXIT` trap that HUP and TERM reach
 too; only SIGKILL leaves it). Its path is the global `DB_TF`, not a local: bash
-3.2 drops locals before it runs the trap.
+3.2 drops locals before it runs the trap. `~/.my.cnf` is read after that file and its
+password would win, so the file includes it first and the client gets another `HOME`
+(`db_tmp_trap`; `db_my_args` is shared by `db_client` and `db_tool`).
 
 **Clients.** `db_client idx db mode` is the one way to talk to a server:
+The MySQL clients always get `--default-character-set=utf8mb4`: from a C locale (the
+`mysql` image) they would send text as latin1 and store it wrong.
 `q` = batch rows (`psql -At -F'|' -w`, `mysql -N -B --force` converted from
 tabs, `redis-cli`, `sqlite3 -batch -separator '|'`), `s` = statements shown
 to the user (stops at the first error), `i` = the interactive shell. SQL and
@@ -455,3 +461,65 @@ Postgres 12 and 18 with a streaming replica, inactive physical and logical slots
 blocker and a circle; MySQL 8.4 and MariaDB 11.8 with a broken applier and an unreachable channel;
 MariaDB 10.6 with `performance_schema`; Redis 7.4 with a replica; Valkey 8; logins without rights. Only with made-up
 rows: wraparound near its limit, lost slots.
+
+**Advice views** (`tools/db/advice.sh`, prefix `ad_`; the same frame, `a` opens them): DATABASES `c` (Postgres)
+or `m` (Redis), TABLES `g`, OBJECTS `i` then `b`. They are text only; `E` on a Redis setting is the one change.
+
+- _Settings (`c`)._ Values different from the default, those that wait for a restart, extensions against
+  the files on the server, and advice that names its numbers. The memory comes from the server's own
+  `/proc/meminfo` and cgroup limit (`pg_read_file`, the right asked first); a login without it gets no size
+  advice. Connection strings and values that look like a secret are `***`.
+- _Redis (`m`)._ `INFO`, `CONFIG GET *`, `CLUSTER INFO`, then `SCAN` (never `KEYS`) up to `DB_SAMPLE` keys with
+  `TYPE` / `MEMORY USAGE` / `TTL`: largest keys and prefixes, marked as a sample when they are one. Passwords
+  are "***" or "not set". `E` takes only the names in `RD_CAN` (no `dir`, `dbfilename`, passwords, network):
+  `CONFIG SET`, then `CONFIG REWRITE` as its own question, refused without a config file.
+- _Growth (`g`)._ `ad_sample_job` adds one sample per database and day to `state/sizes.conf` (0600, `ut_lock`) from
+  the rows of a `det` scan that ran anyway; not with a schema filter, in a dry run or in read-only mode of the toolbox.
+  Limits: 300 tables, 60 samples a database, 400 in all. The view compares the last with the oldest
+  one inside 30 days.
+- _Reclaimable space (`b`)._ Postgres: pages needed for the rows by `pg_stats` widths against `relpages`, tables and
+  btree indexes from 1M; not judged (never analyzed, hidden, expression index) is counted in the notes;
+  TOAST is left out. MySQL / MariaDB: `DATA_FREE`.
+
+**Actions of `tools/db/change.sh`**
+
+- _`X` explain (`xp_`)._ The plan alone first. Measuring runs the query, so it is offered only when the whole
+  statement is a read (`cs_read_one`: one statement, `SELECT` / `WITH` / `VALUES` / `TABLE`, `q_class` = read), in a
+  read-only transaction that is rolled back, with a statement timeout (MySQL ends `EXPLAIN ANALYZE` there with a
+  partial plan and only warning 1317, which is asked for). Left: functions that act outside the
+  transaction (`dblink`, ending a session), and the load. SQLite only plans; MySQL measures from 8.0.18.
+- _`A` on QUERIES: a saved query as a check (`kc_`)._ `checks.conf` (0600, git-ignored); it runs only while its
+  checksum is the one in `state/checks.trust` (`ut_trust_*`), else `query:NAME` is unknown until `A` shows the
+  checks and asks. Judged a read at save and at every run, and the server enforces it (read-only transaction,
+  timeout; SQLite `query_only` + `-safe`). `rows` counts on the server, `value` takes one number of one row.
+  Schedules through `lib/sched.sh` (`cli-toolbox-db-NAME` runs `--check --quiet [--notify CH] query:NAME`); refused
+  when `DB_CONF` or `DB_CHECKS` point elsewhere.
+- _`C` copy (`cp_`)._ Same engine family, through a pipe on this machine. The same database is found by identity
+  (start time + oids, system identifier; MySQL variables), not by name; a replica, a system database and a
+  database with the same tables are refused; the target is typed. One table that exists there needs its name typed
+  too. Postgres: `pg_restore --single-transaction`. MySQL has no such thing: a half copy is named table by table.
+  The `mysqldump` of MariaDB writes the values of generated columns, which MySQL refuses: that copy is
+  refused, that dump asked about (`db_gen_bad`). Nothing is dropped after a failure. Both exit codes and the dump's last line are checked; then objects or rows are compared.
+- _`E` on USERS: rights (`gr_`)._ Privileges come from a fixed list for each level. PUBLIC, superusers and the tool's own
+  login are called out; taking from the last, a role it is in, or PUBLIC needs the name typed. MySQL
+  database names get `\_` / `\%`, except with `partial_revokes`; a revoke uses the spelling of the stored grant, or both.
+  A role of MariaDB has no host. With `partial_revokes` a revoke also binds a superuser.
+- _`E` in the rows viewer: one value (`re_`)._ Full primary key, no views, InnoDB only on MySQL. Values travel as hex and
+  are decoded and cast by the server. The `WHERE` has the key and a digest of the whole row as it was read; the
+  transaction commits only when exactly one row was hit. The action log gets the statement without values. Binary,
+  generated and key columns, several lines and more than 2000 characters are refused.
+
+`cs_edit` is `act_edit` for a prompt between printed lines: without it the cursor stays in the dock and the output that
+follows is lost.
+
+Verified live (2027-01-02, throwaway Linux containers): Postgres 18 (two clusters, superuser and plain login), MariaDB 11.8
+(two servers), Redis 7.4 and 8.8 (with and without a config file), SQLite 3.49 and 3.54; each action done, refused, in a dry run
+and in read-only mode; SQLite and Redis parts and the frames under bash 3.2. MySQL 8.4.13 (2027-01-02, two servers, GTID off and on, `partial_revokes` off and on; bash 5.1 with
+MySQL's client, bash 5.2 with MariaDB's 10.11, and 11.8 for the cross checks; dump also through `docker exec` from
+Git Bash): scan, `--check`, views, kills, explain, query checks, copy, dump and restore compared by checksum, rights
+with roles, row editing of every type in the list above. MariaDB 11.8 again after the shared code changed. Not run: MySQL
+with `ANSI_QUOTES` / `NO_BACKSLASH_ESCAPES`, how a dump by a login without the rights to triggers ends
+(`mysqldump` says nothing about routines it may not see), Redis Cluster and Sentinel, a real crontab or Task Scheduler, copies through
+`docker exec`.
+
+Left out: PgBouncer / ProxySQL, MongoDB, SQL Server.

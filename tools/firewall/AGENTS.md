@@ -6,16 +6,18 @@ file's working agreement, invariants, verification and pitfalls apply here.
 ## 5k. The `firewall` tool
 
 Entry: `tools/firewall/run.sh` (`./cli.sh firewall`, or directly). Drawing
-number `FWL-011`. Flags: `--list`/`-l` (status, rules, exposure, presets;
+number `FWL-011`. Flags: `--export` (the rules as the backend's own script), `--list`/`-l` (status, rules, exposure, sets, forwards, presets;
 works from a lone folder, the exposure table needs `lib/ports.sh` and is
 skipped there), `--help`/`-h` (header lines 5–20). No TTY → `--list`. Env:
 `FW_BACKEND` (force one), `FW_ROLLBACK` (undo-timer seconds, 10–900,
 default 60), `FW_PRESETS`, `FW_BACKUPS`, `FW_STATE` (files next to the
 script by default), `FW_ALF` (the macOS socketfilterfw path, for tests),
-`FW_SSHD_CONFIG`, `FW_SYSTEMD_DIR`.
+`FW_SSHD_CONFIG`, `FW_SYSTEMD_DIR`, `FW_SYSCTL_DIR`, `FW_SET_MAX` (100000 entries),
+`FW_SET_BYTES` (4 MiB).
 
 **Actions without the TUI** (`cli_verb`, docs/dev/dispatcher.md): `allow` /
-`deny` / `delete PORT[/PROTO] [FROM]`, `keep`. Incoming rules only, tcp by
+`deny` / `delete PORT[/PROTO] [FROM]` (`allow … [FOR]`), `limit PORT [PER-MINUTE]`, `preset NAME` (or
+rule text, checked like a preset file), `set-add` / `set-remove` / `set-load`, `keep`. Incoming rules only, tcp by
 default, no macOS. `delete` needs exactly one match and takes the IPv6 twin
 along in the same plan (`DEL_TWIN`), so one undo restores both. Without a
 terminal `un_keep` (lib/undo.sh) leaves the timer armed and `keep` stops it (every
@@ -200,7 +202,39 @@ when that is not the wanted order. `AP_PRE` (the rules are still the listed ones
 (ufw put it where it should be) run inside `apply_change`; `AP_HINT` is the command that puts
 the rule back when the undo fails too. Every move has the undo timer.
 
-`--check` also warns about `bypass` ports, an IPv6 gap and a deny that an
+**What a rule can ask for besides its fields** goes into `plan_add` through `PA_TILL`, `PA_RATE`,
+`PA_FRONT` and `PA_SFAM`. Scripts of `cli.sh @host` copy only `run.sh`, so all of this stays in it.
+
+- **Timed rules** (`U_TILL`, comment mark `timed-EPOCH`): nft `meta time <`, iptables `-m time
+  --datestop` (UTC), ufw the same rule put live into `ufw(6)-user-*` (ids `t:F SPEC`; ufw does not know it),
+  firewalld a runtime rule with `--timeout`. The end is in the rule: no helper process, and it can only
+  come early. Windows and macOS are refused. The guard counts such an allow as "perhaps". Saving for boot leaves
+  them out (`netfilter-persistent` saves them, and they still end). They are not edited or moved.
+- **Limits** (`U_UNK` 3): one dropping rule per IP version in front of the first allow (`front_of`), nft with a dynamic
+  set `cli_rate4_PROTO_PORT` (hidden from the sheet; stays after the rule is deleted), iptables with
+  `hashlimit`; the two are deleted together (`DEL_TWIN`). firewalld only has `accept limit`, for all addresses
+  together, and it replaces the plain allow of that port.
+- **Sets** (`SE_*`, `Y|` lines; `U_UNK` 4 = the rule only adds a set as its source, `@name`): one IP version
+  each. nft sets have to be in the table of the input chain and use `auto-merge`, so the count can be lower than the
+  list and an entry inside a range cannot be taken out (said, not tried). `set_read` is the one parser of outside lists: one
+  bad line refuses the list, `/0` is left out. Loading is one `nft -f`, `ipset swap`, or `--permanent` files and one
+  reload. `set_use` finds the rules of a set (`SU_*`), `set_guard` refuses what puts the session's address into a
+  blocked set and asks the guard (all rules of the set skipped) when a letting set may lose it; a use it cannot
+  judge wants the port typed. The iptables snapshot holds the sets too (`SETS_BACK`), and rules with a set are not saved for
+  boot unless a netfilter-persistent ipset plugin is there: otherwise no rule would load.
+- **Forwards** (`NA_*`, `F|` lines): nft in our own table `inet cli_nat`; the parts of one forward share the comment
+  `fwd-PROTO-PORT` and are deleted together. `NA_OWN` 0 (chains of Docker & co., nft rules made by iptables) is read only.
+  ufw: read only. Windows: `portproxy`, with a snapshot of its own (`BK=portproxy`, `.pp`), since the firewall export does not
+  hold it. `ip_forward` changes only when asked, with a file in `/etc/sysctl.d`; `AP_REST` puts both back with the undo.
+- **Outgoing deny** (`do_out`): loopback, answers and ICMP first, then the named ports, the policy last. firewalld:
+  the policy `toolbox-out` (HOST to ANY). Package mirrors are allowed by port, since their addresses change.
+- **Compare and export**: `diff` of the native text (`rules_norm` drops counters and times left); ufw and firewalld by file.
+  A Windows backup cannot be read. Export is text of the backend, for the same backend.
+
+A preset on another machine is `cli.sh @host firewall preset NAME`: the guard, the timer and `keep` run there. One
+machine at a time, by design of the remote mode.
+
+`--check` also warns about a forward whose IP forwarding is off and an empty set that a rule uses, about `bypass` ports, an IPv6 gap and a deny that an
 earlier allow covers, and says "unknown" when Docker cannot be asked. Redundant rules, a missing
 IPv6 allow and "never matched" are only shown.
 
@@ -211,6 +245,14 @@ IPv6 proxy path, `StrictForwardPorts`, `--iptables=false`, no userland proxy, Do
 The undo timer, unanswered and with the session killed. Moves on ufw, iptables-nft,
 iptables-legacy and nft, with a failing second half (ufw, nft, iptables, `DOCKER-USER`), rules changed behind the
 list, and a refusal over (simulated) SSH. Bash 3.2 for ufw, iptables and nft. Only by stand-ins: macOS pf, Docker rootless not at all.
+
+Verified (2027-01-02, sets, limits, timed rules, forwards, outgoing): in containers on Debian 12 (nft 1.0.6, iptables 1.8.9,
+ipset 7.17, ufw 0.36) and Fedora 43 (firewalld), nft also with bash 3.2. With a second container as the client: a forward arrived, the 4th
+connection of a limit of 3 was dropped, a timed port shut after its minute, outgoing 853 and 8000 were shut and DNS and web open.
+Undo by the timer for a set, IP forwarding, the firewalld policy and its file. Downloads against a local
+https server (redirect to http, too large with and without a length, no length). A preset over real SSH with `keep`. Windows
+`portproxy` and outgoing rules against the recording stub only. Not verified: `ipset-persistent`, firewalld `hash:ip` sets, IPv6 forwards with
+traffic.
 
 Verified (2026-12-02): frames 11,808 (ufw full sweep, a 608-rule Windows
 fixture, nft, iptables, firewalld, macOS, small Windows, SSH-session
