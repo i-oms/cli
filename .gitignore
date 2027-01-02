@@ -142,3 +142,6 @@ tools/runners/targets.conf
 tools/runners/cache/
 # Local session context (handoff between agent sessions; not project docs).
 CONTEXT.md
+
+# users tool: copies of key files it changed in folders of root.
+tools/users/backups/

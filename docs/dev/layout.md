@@ -86,7 +86,8 @@ tools/
         └── PLAN.md         work plan, decisions, verification log
     └── users/
         ├── tool.conf       module metadata
-        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/sshkeys.sh, lib/dates.sh)
+        ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/net.sh, lib/sshkeys.sh, lib/dates.sh, lib/files.sh)
+        ├── backups/        copies of key files it changed in folders of root; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
         ├── frames.sh       frame fixtures for check-frames.sh (see §6)
         └── PLAN.md         work plan, decisions, verification log

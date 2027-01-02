@@ -50,7 +50,7 @@ cloud:cl_err cloud:cl_na cloud:cl_who cloud:cl_map cloud:cl_bucket cloud:fresh
 apps:conf_diff apps:user_argv apps:ap_cat
 security:drop_tmp storage:fstab_new metrics:now_rows metrics:show_prom map:ask_dns map:read_tools
 runners:rn_meta runners:rn_procs runners:rn_remote runners:rn_sizes runners:rn_tmp
-services:do_verify services:sysv_text ssh:derive ssh:test_one ssl:pv_test_run ssl:hist_read users:us_win_ps vpn:vp_ts
+services:do_verify services:sysv_text ssh:derive ssh:test_one ssl:pv_test_run ssl:hist_read users:us_win_ps users:us_root_way vpn:vp_ts
 wsl:do_kali_first_run wsl:kali_refresh_probe
 '
 

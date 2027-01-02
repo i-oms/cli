@@ -7,6 +7,23 @@ Notable user-facing changes. Format follows
 
 ## [Unreleased]
 
+## [1.5.1] — 2027-01-02
+
+### Security
+
+- **`users`:** when root added, changed or removed an SSH key of another account, it followed links
+  that this account had put in place of its `authorized_keys` or `.ssh`. A local user could so become
+  the owner of any file, for example `/etc/shadow`, as soon as an administrator changed their keys.
+  The work is now done with the rights of that account. Update if you manage other accounts with this
+  tool; on a machine with users you do not trust, also look for `authorized_keys` links that lead out
+  of their home folder.
+
+### Fixed
+
+- **`users`:** an `authorized_keys` that could not be read was treated as empty, so adding a key
+  could remove the others. It is refused now.
+- **`users`:** a full disk can no longer leave half an `authorized_keys`; the old file stays.
+
 ## [1.5.0] — 2027-01-02
 
 ### Added

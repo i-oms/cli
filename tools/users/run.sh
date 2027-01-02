@@ -63,6 +63,10 @@ DT_LIB="${SCRIPT_DIR}/../../lib/dates.sh"
 [[ -r $SK_LIB ]] && . "$SK_LIB"
 # shellcheck source=../../lib/dates.sh
 [[ -r $DT_LIB ]] && . "$DT_LIB"
+WF_LIB="${SCRIPT_DIR}/../../lib/files.sh"
+# shellcheck source=../../lib/files.sh
+[[ -r $WF_LIB ]] && . "$WF_LIB"
+US_BACKUPS="${SCRIPT_DIR}/backups" # lib/files.sh: a folder per key folder of root
 # A lone copy of this folder has no lib/ (invariant 6): these one-line
 # stand-ins keep --list running, reduced — no fingerprints or key sizes, no
 # weak-RSA rule, expiry shown as raw epoch days, Windows group members split
@@ -2092,64 +2096,217 @@ us_ak_path() { # user -> AKP, the authorized_keys file sshd reads for that accou
 	AKP=$t
 }
 
-us_ak_read() { # file -> AKL (its lines; empty when it does not exist)
-	local c line
-	AKL=()
-	if [[ -r $1 ]]; then
-		c=$(<"$1")
-	elif ! us_win; then
-		c=$(as_root cat -- "$1" 2>/dev/null)
+# Who writes an account's key file: never root inside a folder that the account controls.
+# A link put there between a check and the write would send root to any file, so the
+# account itself does the work, with its own rights; what it cannot do is refused.
+# No single quote may stand in these scripts. Exit 3: refused, 4: no such file.
+# shellcheck disable=SC2016
+US_AK_SH='
+	umask 077
+	op=$1 me=$2 p=$3 f=$3 t= n=0
+	no() { echo "refused: $1" >&2; exit 3; }
+	[ "$(id -u)" = "$me" ] || no "this does not run as uid $me"
+	while [ -L "$f" ]; do
+		n=$((n + 1))
+		[ $n -le 20 ] || no "$p: too many links"
+		l=$(readlink "$f") || exit 1
+		case $l in /*) f=$l ;; *) f=${f%/*}/$l ;; esac
+	done
+	d=${f%/*}
+	a=$d
+	while [ ! -e "$a" ] && [ -n "$a" ]; do a=${a%/*}; done
+	[ -x "${a:-/}" ] || no "the account may not enter $a"
+	if [ -e "$f" ]; then
+		[ -f "$f" ] || no "$f is no plain file"
+		[ -r "$f" ] || no "the account cannot read $f, so its keys do not work either: chown it to the account"
 	fi
+	case $op in
+	read)
+		[ -e "$f" ] || exit 4
+		cat "$f"
+		;;
+	write) # stamp bytes sum
+		if [ ! -d "$d" ]; then
+			[ -d "$a" ] && [ -w "$a" ] || no "the account may not make $d (it cannot write in ${a:-/})"
+			mkdir -p "$d" || exit 1
+		fi
+		case $d in */.ssh) chmod 700 "$d" 2>/dev/null ;; esac
+		[ -w "$d" ] || no "the account may not write in $d: chown it to the account"
+		gone() { [ -z "$t" ] || rm -f "$t"; }
+		trap gone EXIT
+		trap "exit 1" HUP INT TERM
+		t=$(mktemp "$d/.toolbox.XXXXXX") || exit 1
+		cat >"$t" || exit 1
+		[ "$(($(wc -c <"$t")))" = "$5" ] || no "the new text did not arrive whole"
+		s=none
+		[ ! -e "$f" ] || s=$(printf %s "$(cat "$f")" | cksum)
+		[ "$6" = any ] || [ "$s" = "$6" ] || no "$p changed meanwhile: press r and try again"
+		if [ -e "$f" ]; then
+			b=$p.bak-$4
+			while [ -e "$b" ] || [ -L "$b" ]; do b=$b-2; done
+			cat "$f" >"$b" || { rm -f "$b"; no "no backup could be made"; }
+		fi
+		mv -f "$t" "$f" || exit 1
+		t=
+		! command -v restorecon >/dev/null 2>&1 || restorecon "$d" "$f" >/dev/null 2>&1
+		[ -z "${b:-}" ] || echo "backup: ${b##*/} (newest 5 kept)"
+		ls -1t "$p".bak-* 2>/dev/null | tail -n +6 | while IFS= read -r x; do rm -f "$x"; done
+		exit 0
+		;;
+	esac
+'
+
+# As root: become that account for one script. Its own programs may trace ours, so
+# it gets no terminal, no open file and nothing of our environment.
+# shellcheck disable=SC2016
+US_AS_SH='
+	s=$1 o=$2 n=$3 g=$4 u=$5
+	shift 5
+	PATH=/usr/sbin:/usr/bin:/sbin:/bin
+	export PATH
+	if [ "$(uname)" = Darwin ]; then set -- sudo -n -u "#$n" sh -c "$s" sh "$o" "$n" "$@"
+	elif setpriv --reuid="$n" --regid="$g" --init-groups true 2>/dev/null; then
+		set -- setpriv --reuid="$n" --regid="$g" --init-groups sh -c "$s" sh "$o" "$n" "$@"
+	else set -- su -s /bin/sh -c "$s" "$u" sh "$o" "$n" "$@"; fi
+	! command -v timeout >/dev/null 2>&1 || set -- timeout -s KILL 30 "$@"
+	! command -v setsid >/dev/null 2>&1 || set -- setsid "$@"
+	set -- env -i PATH="$PATH" "$@"
+	if [ "$o" = read ]; then exec </dev/null; fi
+	out=$("$@" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-)
+	rc=$?
+	if [ "$o" = read ] && [ $rc = 0 ]; then
+		printf %s "$out"
+		exit 0
+	fi
+	[ -z "$out" ] || printf "%s\n" "$out" | LC_ALL=C tr -d "\000-\010\013-\037\177" >&2
+	[ $rc != 137 ] || echo "stopped: it took too long" >&2
+	exit $rc
+'
+
+us_root_way() { # path -> 0 when nobody but root can change the way to it, else AK_WHY ; reads only
+	AK_WHY=$(as_root sh -c "$WF_SH" sh may "$1" 2>&1) && return 0
+	AK_WHY=${AK_WHY#refused: }
+	return 1
+}
+
+us_ak_by() { # user file -> AK_BY (me, root, file = lib/files.sh as root, as = the account), AK_UID ; 1 + AK_WHY
+	local d=${2%/*}
+	AK_BY=me AK_WHY=""
+	us_win && return 0
+	AK_UID=$(id -u "$1" 2>/dev/null)
+	if [[ ! $AK_UID =~ ^[0-9]+$ || $2 != /* ]]; then
+		AK_WHY="there is no account $1"
+		return 1
+	fi
+	if [[ $AK_UID == "$EUID" && $AK_UID != 0 ]]; then
+		while [[ -n $d && ! -e $d ]]; do d=${d%/*}; done
+		[[ -w ${d:-/} ]] && return 0
+	fi
+	if [[ $EUID != 0 && -z $SUDO ]]; then
+		AK_WHY="this needs root"
+		return 1
+	fi
+	# Only where nobody but root can change the way to the file may root write.
+	if us_root_way "$2"; then
+		AK_BY=file
+		[[ $AK_UID == 0 ]] && AK_BY=root
+	elif [[ $AK_UID == 0 ]]; then
+		return 1
+	elif [[ $AK_UID != "$EUID" ]]; then AK_BY=as; fi
+	return 0
+}
+
+us_ak_sh() { # op user file args… : US_AK_SH as the one us_ak_by found
+	local op=$1 u=$2 g
+	[[ $op == read || -z $GATE ]] || return 1
+	shift 2
+	case $AK_BY in
+	me) sh -c "$US_AK_SH" sh "$op" "$AK_UID" "$@" ;;
+	root) as_root sh -c "$US_AK_SH" sh "$op" 0 "$@" ;;
+	as)
+		g=$(id -g "$u") || return 1
+		as_root sh -c "$US_AS_SH" sh "$US_AK_SH" "$op" "$AK_UID" "$g" "$u" "$@"
+		;;
+	esac
+}
+
+us_ak_read() { # user file -> AKL (its lines; empty when it does not exist), AK_SUM ; 1 = not readable, said
+	local c="" line rc=0
+	AKL=() AK_SUM=none
+	if us_win; then
+		[[ -r $2 ]] && c=$(<"$2")
+	else
+		if ! us_ak_by "$1" "$2"; then
+			rc=3
+			printf '  %srefused: %s%s\n' "$RE" "$AK_WHY" "$R"
+		elif [[ $AK_BY == file ]]; then c=$(wf_in "$2") || rc=$?; else c=$(us_ak_sh read "$1" "$2") || rc=$?; fi
+		if ((rc && rc != 4)); then
+			printf '  %s%s cannot be read: nothing was written.%s\n' "$RE" "$2" "$R"
+			cli_done 1
+			return 1
+		fi
+		((rc)) || AK_SUM=$(printf '%s' "$c" | cksum)
+	fi
+	[[ -n $c ]] || return 0
 	while IFS= read -r line; do AKL+=("${line%$'\r'}"); done <<<"$c"
-	# a missing file reads as one empty line: drop it
-	((${#AKL[@]} == 1)) && [[ -z ${AKL[0]} ]] && AKL=()
-	return 0
 }
 
-us_ak_write() { # user gid file : AKL -> the file (backup kept, owner, 0600, .ssh 0700)
-	local u=$1 g=$2 f=$3 d=${3%/*} tmp st own=0
+us_ak_text() { ((${#AKL[@]} == 0)) || printf '%s\n' "${AKL[@]}"; }
+
+us_ak_put() { # user file stamp
+	local LC_ALL=C t
+	t=$(us_ak_text && printf x)
+	us_ak_text | us_ak_sh write "$1" "$2" "$3" $((${#t} - 1)) "$AK_SUM"
+}
+
+us_ak_win() { # file stamp
+	local d=${1%/*} t
+	[[ -z $GATE ]] || return 1
+	mkdir -p -- "$d" && chmod 700 "$d" 2>/dev/null
+	[[ ! -e $1 ]] || cp -p -- "$1" "$1.bak-$2" || return 1
+	t=$(mktemp "${TMPDIR:-/tmp}/us-ak.XXXXXX") || return 1
+	us_ak_text >"$t" && run_shown cp -- "$t" "$1"
+	rm -f -- "$t"
+	((RC == 0)) || return 1
+	[[ ! -e $1.bak-$2 ]] || printf '  %sbackup: %s.bak-%s (newest 5 kept)%s\n' "$DI" "${1##*/}" "$2" "$R"
+	sh -c 'ls -1t "$1".bak-* 2>/dev/null | tail -n +6 | while IFS= read -r x; do rm -f -- "$x"; done' sh "$1"
+}
+
+us_ak_write() { # user file : AKL -> the file as us_ak_read found it (backup kept, 0600, .ssh 0700)
+	local u=$1 f=$2 st s rc=0
 	gate "write $f" || return 1
-	tmp=$(mktemp "${TMPDIR:-/tmp}/us-ak.XXXXXX") || return 1
-	if ((${#AKL[@]})); then printf '%s\n' "${AKL[@]}" >"$tmp"; else : >"$tmp"; fi
 	st=$(date +%Y%m%d-%H%M%S)
-	[[ $u == "$ME" ]] && own=1
-	if us_win || ((own)); then
-		mkdir -p -- "$d" && chmod 700 "$d" 2>/dev/null
-		[[ -e $f ]] && cp -p -- "$f" "$f.bak-$st"
-		run_shown cp -- "$tmp" "$f" || {
-			rm -f -- "$tmp"
-			return 1
-		}
-		us_win || chmod 600 "$f"
-	else
-		as_root sh -c '[ -d "$1" ] || { mkdir -p "$1" && chown "$2" "$1" && chmod 700 "$1"; }' sh "$d" "$u:$g" || {
-			rm -f -- "$tmp"
-			return 1
-		}
-		as_root sh -c '[ -e "$1" ] && cp -p "$1" "$1.bak-$2"; :' sh "$f" "$st"
-		run_shown as_root cp -- "$tmp" "$f" && run_shown as_root chown "$u:$g" "$f" &&
-			run_shown as_root chmod 600 "$f" || {
-			rm -f -- "$tmp"
-			return 1
-		}
+	if us_win; then
+		us_ak_win "$f" "$st"
+		return
 	fi
-	rm -f -- "$tmp"
-	# keep the newest 5 backups
-	if us_win || ((own)); then
-		sh -c 'ls -1t "$1".bak-* 2>/dev/null | tail -n +6 | while IFS= read -r x; do rm -f -- "$x"; done' sh "$f"
-	else
-		as_root sh -c 'ls -1t "$1".bak-* 2>/dev/null | tail -n +6 | while IFS= read -r x; do rm -f -- "$x"; done' sh "$f"
+	us_ak_by "$u" "$f" || {
+		printf '  %srefused: %s%s\n' "$RE" "$AK_WHY" "$R"
+		cli_done 1
+		return 1
+	}
+	if [[ $AK_BY != file ]]; then
+		SHOWN_AS="write $f"
+		[[ $AK_BY == as ]] && SHOWN_AS+=" (as $u)"
+		run_shown us_ak_put "$u" "$f" "$st"
+		return
 	fi
-	printf '  %sbackup: %s.bak-%s (newest 5 kept)%s\n' "$DI" "${f##*/}" "$st" "$R"
-	return 0
-}
-
-us_key_gid() { # user -> KG (the primary gid; looked up when the scan does not know it)
-	KG=""
-	us_uidx "$1" && KG=${U_GID[$UI]}
-	[[ -n $KG && $KG != - ]] && return 0
-	KG=$(id -g "$1" 2>/dev/null)
-	[[ -n $KG ]]
+	# A folder of root, for example /etc/ssh/keys.
+	s=$(wf_in "$f") || rc=$?
+	if ((rc == 4)); then s=none; elif ((rc)); then return 1; else s=$(printf '%s' "$s" | cksum); fi
+	if [[ $AK_SUM != any && $s != "$AK_SUM" ]]; then
+		printf '  %s%s changed meanwhile — press r and try again.%s\n' "$YE" "$f" "$R"
+		cli_done 1
+		return 1
+	fi
+	WF_DIR=${f%/*}
+	WF_DIR=$US_BACKUPS/${WF_DIR//\//%}
+	wf_new < <(us_ak_text) || return 1
+	rc=0
+	wf_put "$TMPF" "$f" || rc=1
+	rm -f -- "$TMPF"
+	[[ $rc == 1 || -z $WF_MADE ]] || printf '  %sbackup: %s%s\n' "$DI" "$WF_MADE" "$R"
+	return $rc
 }
 
 us_key_parse() { # a key line, or the path of a .pub file -> KLINE (type key comment), KFP; 1 + KERR
@@ -2233,8 +2390,7 @@ key_add_check() { # form check -> KLINE, KOPTS
 us_ak_add() { # user line : append a key line to the account's file
 	local u=$1 line=$2 l
 	us_ak_path "$u" || return 1
-	us_key_gid "$u" || us_win || return 1
-	us_ak_read "$AKP"
+	us_ak_read "$u" "$AKP" || return 1
 	sk_ksplit "$line"
 	local b=$KB
 	for l in ${AKL[@]+"${AKL[@]}"}; do
@@ -2245,7 +2401,7 @@ us_ak_add() { # user line : append a key line to the account's file
 		fi
 	done
 	AKL+=("$line")
-	us_ak_write "$u" "$KG" "$AKP"
+	us_ak_write "$u" "$AKP"
 }
 
 us_key_session() { # key index -> 0 when removing/disabling it may cut this session (asks)
@@ -2270,7 +2426,7 @@ us_key_unknown_session() { # key index -> 0 when the typed confirmation was give
 
 us_key_line_ok() { # key index -> 0 when the file still holds the scanned line (AKL loaded)
 	local i=$1 n=$((K_LINE[$1] - 1))
-	us_ak_read "${K_FILE[$i]}"
+	us_ak_read "${K_USER[$i]}" "${K_FILE[$i]}" || return 1
 	((n >= 0 && n < ${#AKL[@]})) && [[ ${AKL[$n]} == "${K_RAW[$i]}" ]] && return 0
 	printf '\n  %s%s changed since the scan — press r and try again.%s\n' "$YE" "${K_FILE[$i]}" "$R"
 	return 1
@@ -2735,13 +2891,12 @@ us_keys_all_off() { # user : every active key of the account gets the #~ marker
 		[[ ${K_USER[$j]} == "$u" ]] && f=${K_FILE[$j]} && break
 	done
 	[[ -n $f ]] || return 0
-	us_ak_read "$f"
+	us_ak_read "$u" "$f" || return 1
 	for ((n = 0; n < ${#AKL[@]}; n++)); do
 		sk_ksplit "${AKL[$n]}"
 		sk_ktype "$KT" && AKL[n]="#~ ${AKL[$n]}"
 	done
-	us_key_gid "$u"
-	us_ak_write "$u" "$KG" "$f"
+	us_ak_write "$u" "$f"
 }
 
 us_grant() { # user [quick] : sudo / admin rights
@@ -3168,7 +3323,7 @@ key_remove() {
 		return
 	}
 	us_key_line_ok "$i" || {
-		term_close "file changed — press r" "$YE"
+		term_close "nothing written — press r" "$YE"
 		return
 	}
 	n=$((K_LINE[i] - 1))
@@ -3176,8 +3331,7 @@ key_remove() {
 	local j
 	for ((j = 0; j < ${#AKL[@]}; j++)); do ((j == n)) || keep+=("${AKL[$j]}"); done
 	AKL=(${keep[@]+"${keep[@]}"})
-	us_key_gid "${K_USER[$i]}"
-	if us_ak_write "${K_USER[$i]}" "$KG" "${K_FILE[$i]}"; then
+	if us_ak_write "${K_USER[$i]}" "${K_FILE[$i]}"; then
 		term_close "key removed" "$GR"
 	else
 		term_close "could not write ${K_FILE[$i]}" "$RE"
@@ -3200,13 +3354,12 @@ key_toggle() { # t : #~ marker on/off
 		}
 	fi
 	us_key_line_ok "$i" || {
-		term_close "file changed — press r" "$YE"
+		term_close "nothing written — press r" "$YE"
 		return
 	}
 	n=$((K_LINE[i] - 1))
 	if ((K_OFF[i])); then AKL[n]=${AKL[$n]#'#~ '}; else AKL[n]="#~ ${AKL[$n]}"; fi
-	us_key_gid "${K_USER[$i]}"
-	if us_ak_write "${K_USER[$i]}" "$KG" "${K_FILE[$i]}"; then
+	if us_ak_write "${K_USER[$i]}" "${K_FILE[$i]}"; then
 		if ((K_OFF[i])); then term_close "key enabled" "$GR"; else term_close "key disabled (#~)" "$GR"; fi
 	else
 		term_close "could not write ${K_FILE[$i]}" "$RE"
@@ -3228,14 +3381,13 @@ key_options() { # e : the options in front of the key
 	}
 	[[ $v == - ]] && v=""
 	us_key_line_ok "$i" || {
-		term_close "file changed — press r" "$YE"
+		term_close "nothing written — press r" "$YE"
 		return
 	}
 	n=$((K_LINE[i] - 1))
 	((K_OFF[i])) && pre="#~ "
 	AKL[n]="${pre}${v:+$v }${K_TYPE[$i]} ${K_B64[$i]}${K_CMT[$i]:+ ${K_CMT[$i]}}"
-	us_key_gid "${K_USER[$i]}"
-	if us_ak_write "${K_USER[$i]}" "$KG" "${K_FILE[$i]}"; then
+	if us_ak_write "${K_USER[$i]}" "${K_FILE[$i]}"; then
 		term_close "options saved" "$GR"
 	else
 		term_close "could not write ${K_FILE[$i]}" "$RE"

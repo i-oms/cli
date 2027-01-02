@@ -107,11 +107,22 @@ password does not stop key logins; BusyBox cannot expire, so it offers to
 turn the account's keys off instead. Unlock clears both the `!` and the
 expiry.
 
-**Writes.** `authorized_keys`: read (through `as_root` when needed), the
-scanned line must still be there (else "changed — press r"), edited in
-memory, written through a temp file with a timestamped backup (newest 5),
-`chown user:gid`, `0600`, `.ssh` `0700`; the operator's own file is written
-without sudo. Keys are turned off with the marker `#~ ` (reversible).
+**Writes.** `authorized_keys`: root never reads or writes inside a folder that
+the account controls. `us_ak_by` picks who does the work (`AK_BY`): `me`; `file`,
+when only root can change the way to the file (`us_root_way`, the rule of
+`lib/files.sh`; `/etc/ssh/keys/%u`, a home of root): `wf_put`, backup in
+`backups/<folder>/`; `root` for uid 0; else `as`, the account itself. `US_AS_SH`
+switches with `setpriv`, `su -s /bin/sh` (BusyBox) or `sudo -u` (macOS) — no
+shell, password or expiry of the account matters — and gives the child no
+terminal, no open file, no environment, 30 seconds, since the account's programs
+may trace it. Its output is stripped of control characters. `US_AK_SH` follows
+links with the account's rights, compares `cksum` and length (`AK_SUM`: `none` =
+no file, `any` = do not compare), backs up (newest 5), and renames a `0600` temp
+file over the old one; `.ssh` gets `0700`, `restorecon` runs when there is one.
+What the account cannot read or write (a `.ssh` of root) is refused. Reading goes
+the same way: root following a link would copy a secret into the account's file.
+Windows keeps `cp` in place (`us_ak_win`), for the file's access list. Keys are
+turned off with the marker `#~ ` (reversible).
 `us_sudo_install` (asks before it installs a NOPASSWD rule and before it
 replaces a file, and puts the old one back when the result fails) writes `/etc/sudoers.d/<name>` only after `visudo -cf`,
 sets `0440 0:0`, runs `visudo -c` and removes the file on failure; names
