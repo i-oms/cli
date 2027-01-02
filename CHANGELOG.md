@@ -398,15 +398,6 @@ Notable user-facing changes. Format follows
 - **`users`:** accounts of a directory (LDAP, Active Directory) were shown as having an empty
   password. They are marked `directory` now and cannot be edited here.
 - **`users`:** the account you came in through with `su` can no longer be locked, deleted or expired.
-- **`users`, security:** SSH keys of another account were written as root inside a folder that the
-  account controls. By swapping a link at the right moment, a local user could make root overwrite
-  or give away any file, or copy a file only root may read into their own. The work is now done with
-  the rights of that account.
-- **`users`:** an `authorized_keys` that could not be read was treated as empty, so adding a key
-  could remove the others. It is refused now.
-- **`users`:** a full disk can no longer leave half an `authorized_keys`; the old file stays.
-- **`users`:** keys can be changed again for accounts whose `authorized_keys` is a link inside their
-  home folder.
 - **`users`, BusyBox:** deleting a home folder is refused while programs of that account still run,
   because they could lead root to other folders.
 - **`env`** comments a profile line out only when it is still the line you saw, and refuses a change
@@ -434,6 +425,23 @@ Notable user-facing changes. Format follows
   "division by 0", and times were shown without the hour.
 - `health`: a problem that the open screen saw first is now also told by the next
   scheduled run.
+
+## [1.5.1] — 2027-01-02
+
+### Security
+
+- **`users`:** when root added, changed or removed an SSH key of another account, it followed links
+  that this account had put in place of its `authorized_keys` or `.ssh`. A local user could so become
+  the owner of any file, for example `/etc/shadow`, as soon as an administrator changed their keys.
+  The work is now done with the rights of that account. Update if you manage other accounts with this
+  tool; on a machine with users you do not trust, also look for `authorized_keys` links that lead out
+  of their home folder.
+
+### Fixed
+
+- **`users`:** an `authorized_keys` that could not be read was treated as empty, so adding a key
+  could remove the others. It is refused now.
+- **`users`:** a full disk can no longer leave half an `authorized_keys`; the old file stays.
 
 ## [1.5.0] — 2027-01-02
 
