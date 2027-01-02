@@ -150,13 +150,20 @@ bsdtar, busybox cannot join two folders and the run is refused.
 `toolbox-databases/<db>.dump` or `.sql.gz` per database, made by the same `bk_dump_cmd` as the
 single jobs, and `globals.sql` (`pg_dumpall --globals-only`) or `accounts.sql` (`SHOW CREATE USER`,
 `SHOW GRANTS`). Accounts that the login may not read give a warning, a database that cannot be
-dumped fails the run. The single dumps lie beside the snapshot, or in the closed work folder when
+dumped fails the run. One account the server cannot show (`''@'host'` of `mariadb-install-db`) is named in the
+warning and the others are kept: a line of SQL per account, so the error's line number tells which. `databases.sql`
+has the `CREATE DATABASE` of each (character set, used by the restore). `al_scope` reads `SHOW GRANTS`: without
+SELECT on `*.*` a warning that only visible databases are in it; without EVENT, and for Postgres roles without
+passwords, `info` in the run's message (no warning: on hosted servers that is every run). `--events` is given only
+when the database has some (`my_events`), because it needs a right of its own. The single dumps lie beside the snapshot, or in the closed work folder when
 the job encrypts, until the tar is done. `excludes` leaves databases out. The dumps are one after the other: each is
 consistent in itself, not with the others. Restore: one database through `restore_db`, or the
-files; the accounts file is never run by the tool. A drill restores each in turn (`dr_all`).
+files; the accounts file is never run by the tool. A drill restores each in turn (`dr_all`), without events
+(`dr_my_text`): they would run on the live server.
 
 **mongodb** (`mg_*`). `mongodump --archive --gzip`, in the container or locally. It ends well for a
-database that is not there, so the run counts the collections it names. No `--oplog`: not a point
+database that is not there, so the run counts the collections it names; a whole server without `admin.*` in it is a warning (few rights).
+A restore reads mongorestore's last line: nothing restored, or documents refused, is an error. No `--oplog`: not a point
 in time of a replica set under writes. Verify: gzip and the archive's first bytes. Restore always
 asks for the typed name, since existing collections are dropped and the tool cannot list them;
 never into admin, config, local. Drill: `mongod` from the container's own image, without a
@@ -164,12 +171,13 @@ network; only for `docker:` sources.
 
 **elastic** (`el_*`, `EN_KIND=elastic`: it runs through the `en_*` functions). The server writes `<id>-<ts>` into a repository
 that is registered there; the tool never registers one. Names, states and ownership (metadata
-`toolbox_backup=<id>@<host>`) come from the repository, kept in `state/<id>.snaps`; retention touches only those. A cut run asks the server to
+`toolbox_backup=<id>@<host>`) come from the repository, kept in `state/<id>.snaps`; retention touches only those, and asks the repository again right
+before it decides (`el_keep`): others delete snapshots too. A cut run asks the server to
 DELETE its snapshot, which on a slow repository ends later than the run. The login goes to curl on stdin, over https only
-(http for localhost). On Windows `ca=` adds `--ssl-revoke-best-effort`: a private CA has no
+(http for localhost, and never through a proxy). On Windows `ca=` adds `--ssl-revoke-best-effort`: a private CA has no
 revocation address; the chain is still checked. Verify is the server's record plus `_verify` (`rec` in
 `verify.list`, "record ok"): the data was not read, so age classes count by the state SUCCESS and the 3-2-1
-report does not take it for a check. No drill, and `drill=` is a bad setting: it would fill the live cluster. Restore:
+report does not take it for a check. No answer, 401, 403, 429 or 502-504 is "not checked" (exit 2, not in `verify.list`). No drill, and `drill=` is a bad setting: it would fill the live cluster. Restore:
 under a new beginning that no index has, never in place. Repository types s3, gcs, azure, oss and
 cos count as off-site (an own MinIO is s3 too: not told apart), others as unknown (`state/<id>.repo`).
 
@@ -382,7 +390,9 @@ restore of postgres 16 (also TERM and KILL in a run and a drill), MariaDB 11.8, 
 the container, and with a password file over the network), Elasticsearch 8.15.1 (open; https with
 its own CA, password, API key, wrong login, a slow repository cut short); with and without
 encryption; from Git Bash, Debian bash 5 and `bash:3.2`. Old job lines run as before. wsl only
-against a stub `wsl.exe`. Not verified: a real WSL export or import, OpenSearch, MySQL itself for
+against a stub `wsl.exe`. After the review of 2027-01-02, again in containers: retention after two snapshots were
+removed at the server, a server that is away, logins with few rights, an account without a name, events, a
+latin1 database, an encrypted MongoDB restore of a wrong name, a login with `http_proxy` set. Not verified: a real WSL export or import, OpenSearch, MySQL itself for
 `mysql-all`, `mongodb+srv`, replica sets and shards, repositories other than `fs`, macOS. A
 `pg_dump` newer than the server writes settings the server does not know, and the drill says so.
 

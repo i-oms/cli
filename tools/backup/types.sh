@@ -82,8 +82,17 @@ ty_sql() { # job type -> KIND, the database program behind it ; 1 when it is non
 
 # --- Every database of a server -------------------------------------------------------
 
+my_events() { # after bk_dbsrc : does BD_DB hold scheduled events ? --events needs a right of its own, so only then
+	local n q="'"
+	[[ -n $BD_DOCKER ]] || command -v mysql >/dev/null 2>&1 || command -v mariadb >/dev/null 2>&1 || return 1
+	n=${BD_DB//\\/\\\\}
+	n=$(dr_my "" -e "SELECT count(*) FROM information_schema.events WHERE event_schema = '${n//$q/$q$q}'" 2>/dev/null </dev/null) || return 1
+	[[ ${n%$'\r'} =~ ^[1-9] ]]
+}
+
 bk_dump_cmd() { # postgres|mysql, after bk_dbsrc -> cmd, the dump of BD_DB ; 1 + BR_MSG
-	local e
+	local e ev=""
+	[[ $1 == postgres ]] || ! my_events || ev=--events
 	if [[ $1 == postgres ]]; then
 		if [[ -n $BD_DOCKER ]]; then
 			cmd=(bk_dk exec "$BD_DOCKER" pg_dump -U "${BD_USER:-postgres}" -Fc "$BD_DB")
@@ -102,7 +111,7 @@ bk_dump_cmd() { # postgres|mysql, after bk_dbsrc -> cmd, the dump of BD_DB ; 1 +
 	fi
 	if [[ -n $BD_DOCKER ]]; then
 		# The password comes from the container's own environment, never argv.
-		cmd=(bk_dk exec "$BD_DOCKER" sh -c 'D=$(command -v mysqldump || command -v mariadb-dump); [ -n "$D" ] || { echo "no mysqldump in the container" >&2; exit 127; }; if [ "$1" = root ]; then P="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; else P="${MYSQL_PASSWORD:-$MARIADB_PASSWORD}"; fi; MYSQL_PWD="$P" exec "$D" --single-transaction --routines --triggers -u"$1" "$2"' sh "${BD_USER:-root}" "$BD_DB")
+		cmd=(bk_dk exec "$BD_DOCKER" sh -c 'D=$(command -v mysqldump || command -v mariadb-dump); [ -n "$D" ] || { echo "no mysqldump in the container" >&2; exit 127; }; if [ "$1" = root ]; then P="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; else P="${MYSQL_PASSWORD:-$MARIADB_PASSWORD}"; fi; MYSQL_PWD="$P" exec "$D" --single-transaction --routines --triggers ${3:+"$3"} -u"$1" "$2"' sh "${BD_USER:-root}" "$BD_DB" "$ev")
 		return 0
 	fi
 	e=$(command -v mysqldump 2>/dev/null || command -v mariadb-dump 2>/dev/null)
@@ -110,7 +119,7 @@ bk_dump_cmd() { # postgres|mysql, after bk_dbsrc -> cmd, the dump of BD_DB ; 1 +
 		BR_MSG="mysqldump is not installed (or use a docker: source)"
 		return 1
 	}
-	cmd=("$e" --single-transaction --routines --triggers)
+	cmd=("$e" --single-transaction --routines --triggers ${ev:+"$ev"})
 	[[ -n $BD_HOST ]] && cmd+=(-h "$BD_HOST")
 	[[ -n $BD_PORT ]] && cmd+=(-P "$BD_PORT")
 	[[ -n $BD_USER ]] && cmd+=(-u "$BD_USER")
@@ -122,6 +131,25 @@ al_list() { # postgres|mysql : the databases of the server, one per line
 	if [[ $1 == postgres ]]; then
 		dr_pg psql postgres -c "$q" </dev/null || dr_pg psql template1 -c "$q" </dev/null
 	else dr_my "" -r -e "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys') ORDER BY schema_name" </dev/null; fi
+}
+
+al_scope() { # a mysql server : may this login see every database, and their events ; adds to warn / info
+	local g
+	g=$(dr_my "" -r -e "SHOW GRANTS" 2>/dev/null </dev/null | grep ' ON \*\.\* TO ')
+	if [[ ! $g =~ (GRANT |, )(ALL\ PRIVILEGES|SELECT|SHOW\ DATABASES)(,| ON) ]]; then
+		warn="${warn:+$warn; }only the databases this login sees are in it: it has no SELECT on the whole server"
+	elif [[ ! $g =~ (GRANT |, )(ALL\ PRIVILEGES|EVENT)(,| ON) ]]; then info="events may be missing: this login has no EVENT right"; fi
+}
+
+al_made() { # folder : how each database in it was made, its character set above all
+	local l n
+	dr_my "" -r -e "SELECT concat('CREATE DATABASE IF NOT EXISTS \`', replace(schema_name, '\`', '\`\`'), '\` DEFAULT CHARACTER SET ', default_character_set_name, ' COLLATE ', default_collation_name, ';') FROM information_schema.schemata ORDER BY schema_name" </dev/null |
+		while IFS= read -r l; do
+			l=${l%$'\r'}
+			n=${l#*\`}
+			n=${n%\`*}
+			[[ ! -e $1/${n//\`\`/\`}.sql.gz ]] || printf '%s\n' "$l"
+		done
 }
 
 al_globals() { # [option] : the roles and tablespaces of a postgres server
@@ -136,15 +164,32 @@ al_globals() { # [option] : the roles and tablespaces of a postgres server
 	pg_dumpall -w ${c[@]+"${c[@]}"} --globals-only "$@" </dev/null
 }
 
-al_accounts() { # the accounts of a mysql server as statements, without the server's own
-	local users u sql="/*!80017 SET SESSION print_identified_with_as_hex = ON */;" out
+al_accounts() { # the accounts of a mysql server as statements, without the server's own ; AL_MISS, those it cannot show
+	local users u out n bad
+	AL_MISS=""
 	users=$(dr_my "" -r -e "SELECT concat(quote(user), '@', quote(host)) FROM mysql.user WHERE host <> '' AND user NOT IN ('mysql.sys', 'mysql.session', 'mysql.infoschema', 'mariadb.sys')" </dev/null) || return 1
-	while IFS= read -r u; do [[ -z ${u%$'\r'} ]] || sql+=" SHOW CREATE USER ${u%$'\r'}; SHOW GRANTS FOR ${u%$'\r'};"; done <<<"$users"
-	out=$(printf '%s\n' "$sql" | dr_my "" -r) || return 1
+	out=$(al_show "$users" | dr_my "" -r 2>/dev/null) || {
+		# One that cannot be shown must not take the others along: a line each, so the errors name them.
+		out=$(al_show "$users" | dr_my "" -r --force 2>&1 >/dev/null)
+		bad=$(printf '%s\n' "$out" | sed -n 's/^ERROR .* at line \([0-9][0-9]*\).*/\1/p')
+		n=1 out=""
+		while IFS= read -r u; do
+			n=$((n + 1))
+			if [[ $'\n'$bad$'\n' == *$'\n'$n$'\n'* ]]; then AL_MISS+="${AL_MISS:+, }${u%$'\r'}"; else out+=$u$'\n'; fi
+		done <<<"$users"
+		[[ -n $AL_MISS && -n ${out//[[:space:]]/} ]] || return 1
+		out=$(al_show "$out" | dr_my "" -r) || return 1
+	}
 	while IFS= read -r u; do [[ -z ${u%$'\r'} ]] || printf '%s;\n' "${u%$'\r'}"; done <<<"$out"
 }
 
-al_stage() { # postgres|mysql folder gzip-level leave-out errfile : the dumps in FOLDER/toolbox-databases ; 1 (4 no room) + BR_MSG ; adds to warn
+al_show() { # accounts, one a line : the statements that show them, line N + 1 for account N
+	local u
+	printf '/*!80017 SET SESSION print_identified_with_as_hex = ON */;\n'
+	while IFS= read -r u; do [[ -z ${u%$'\r'} ]] || printf 'SHOW CREATE USER %s; SHOW GRANTS FOR %s;\n' "${u%$'\r'}" "${u%$'\r'}"; done <<<"$1"
+}
+
+al_stage() { # postgres|mysql folder gzip-level leave-out errfile : the dumps in FOLDER/toolbox-databases ; 1 (4 no room) + BR_MSG ; adds to warn and info
 	local d="$2/toolbox-databases" list db p x=.dump n=0 f
 	local -a cmd=() skip=() rcs=()
 	p=psql
@@ -209,13 +254,19 @@ al_stage() { # postgres|mysql folder gzip-level leave-out errfile : the dumps in
 		return 1
 	}
 	if [[ $1 == mysql ]]; then
-		al_accounts >"$d/accounts.sql" 2>"$5" && return 0
+		al_scope
+		al_made "$d" >"$d/databases.sql" 2>/dev/null
+		if al_accounts >"$d/accounts.sql" 2>"$5"; then
+			[[ -z $AL_MISS ]] || warn="${warn:+$warn; }accounts the server cannot show are not in it: $AL_MISS"
+			: >"$5"
+			return 0
+		fi
 		rm -f -- "$d/accounts.sql"
-		warn="the accounts are not in it, this login may not read them"
+		warn="${warn:+$warn; }the accounts are not in it, this login may not read them"
 	elif ! al_globals >"$d/globals.sql" 2>"$5"; then
 		# Only a superuser sees the password hashes, and hosted servers have none.
 		if al_globals --no-role-passwords >"$d/globals.sql" 2>"$5"; then
-			bk_log "$BK_ID" note "the roles are saved without their passwords: this login may not read them"
+			info="the roles are without their passwords, which only a superuser may read"
 			: >"$5"
 			return 0
 		fi
@@ -463,6 +514,8 @@ el_login() { # the login as a curl config on stdout
 
 el_req() { # method path [json] [seconds] -> EB (the answer) EC (its code) ; 0 on a 2xx
 	local -a c=(curl -q -sS -g --proto '=http,https' --connect-timeout 10 --max-time "${4:-60}" -X "$1" -K - -w '\n%{http_code}')
+	# http is for this machine only (el_ready), and a proxy would read the login.
+	[[ $EL_URL == https:* ]] || c+=(--noproxy '*')
 	if [[ -n $EL_CA ]]; then
 		c+=(--cacert "$EL_CA")
 		# A CA of one's own names no place to ask whether a certificate was revoked, and the curl
@@ -608,6 +661,12 @@ el_drop() { # the snapshot of a run that was cut short: a DELETE also ends one t
 el_keep() { # keep raw-line [dry] : remove what retention lets go ; only whole ones fill a place
 	local n st i k=0 good=""
 	local -a all=() gone=()
+	# Others remove snapshots too (ILM, SLM, an admin): one that is gone must not fill a place.
+	el_list "$EN_ID" || {
+		el_why "cannot ask the repository for its snapshots"
+		printf '%s\n' "$BR_MSG" >&2
+		return 1
+	}
 	while IFS='|' read -r n _ _ _ st; do
 		[[ -n $n ]] || continue
 		all+=("$n")
@@ -634,7 +693,11 @@ el_keep() { # keep raw-line [dry] : remove what retention lets go ; only whole o
 	done
 }
 
-el_verify() { # snapshot, after en_row -> 0 / 1, BV_MSG
+el_away() { # did the last request get no answer about the snapshot: no server, a refused login, too busy
+	[[ $EC != [245][0-9][0-9] || $EC == 401 || $EC == 403 || $EC == 429 || $EC == 50[234] ]]
+}
+
+el_verify() { # snapshot, after en_row -> 0 / 1 / 2 not checked, BV_MSG
 	local st n f
 	[[ $ER_ID == SUCCESS ]] || {
 		BV_MSG="the server calls it $ER_ID: shards are missing"
@@ -643,6 +706,7 @@ el_verify() { # snapshot, after en_row -> 0 / 1, BV_MSG
 	el_req GET "/_snapshot/$EL_REPO/${1##*/}/_status?filter_path=snapshots.state,snapshots.shards_stats" "" 600 || {
 		el_why "the server cannot read it"
 		BV_MSG=$BR_MSG
+		el_away && return 2
 		return 1
 	}
 	st=$(el_get snapshots.0.state) n=$(el_get snapshots.0.shards_stats.total) f=$(el_get snapshots.0.shards_stats.failed)
@@ -653,6 +717,7 @@ el_verify() { # snapshot, after en_row -> 0 / 1, BV_MSG
 	el_req POST "/_snapshot/$EL_REPO/_verify" "" 120 || {
 		el_why "its nodes do not reach the repository"
 		BV_MSG=$BR_MSG
+		el_away && return 2
 		return 1
 	}
 	BV_ST=rec

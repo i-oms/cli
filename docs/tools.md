@@ -1404,7 +1404,7 @@ Snapshots are plain, standard files, usable without this tool:
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | folder          | `<id>-YYYYmmdd-HHMMSS.tar.gz` (excludes like `node_modules;.cache;*.tmp`), or with `mode=rsync` a folder snapshot where unchanged files are hard links to the previous one (`rsync --link-dest`) |
 | postgres        | `pg_dump -Fc` → `.dump`                                                                                                                                                                          |
-| mysql / mariadb | `mysqldump --single-transaction --routines --triggers` → `.sql.gz`                                                                                                                               |
+| mysql / mariadb | `mysqldump --single-transaction --routines --triggers`, and `--events` when there are some → `.sql.gz`                                                                                            |
 | sqlite          | `sqlite3 .backup` (safe while the database is in use) → `.sqlite.gz`                                                                                                                             |
 | redis           | `redis-cli --rdb` → `.rdb.gz`                                                                                                                                                                    |
 | volume          | a Docker volume, read by a helper container without a network → `.tar.gz`                                                                                                                        |
@@ -1434,6 +1434,10 @@ ubuntu | wsl          | Ubuntu-24.04                       | /d/backups  | manua
 - **A whole server** is `local`, `[user@]host[:port]` or `docker:CONTAINER`. The excludes name databases to
   leave out. Each dump is consistent in itself, not with the others. `U` restores one database, or gives you
   the files; roles and accounts (`globals.sql`, `accounts.sql`) are yours to look at and run.
+  MySQL's `databases.sql` says how each database was made, and a restore uses its character set.
+- **A login with few rights** sees only some databases. The run then ends with a warning that says so (MySQL,
+  MongoDB). Without the right `EVENT` MySQL hides events, and without a superuser Postgres hides the passwords of
+  roles: both stand in the run's message. MySQL accounts the server itself cannot show are named in a warning.
 - **MongoDB**: with `docker:CONTAINER` the login comes from the container. Elsewhere `user=` and `password=FILE`
   (mode 600) go together; the file is a mongodump config file with the line `password: "…"`.
   The dump of a replica set that is written to is not one moment in time.
@@ -1474,7 +1478,9 @@ after the next good run. The live database and the source are never written to:
   (a container without a network, or a local one on a socket);
 - Postgres and MySQL / MariaDB go into a new database `toolbox_drill_…` on the same server. The
   job's user must be allowed to create one, and the server does the work of a restore.
-  A job of a whole server does this for each database in turn;
+  A job of a whole server does this for each database in turn. MySQL events are left out, or they would
+  start to run. When the tool runs inside the container of the Postgres server, start that container with
+  `docker run --init`: without it Postgres can take a program of the drill for one of its own and restart;
 - MongoDB goes into a server of its own, in a container without a network (`docker:` sources only). There is no
   drill for `elastic` and `wsl` jobs.
 
@@ -1485,6 +1491,9 @@ scratch copy (Postgres with `dblink`, `postgres_fdw`, `pg_cron` and the like; My
 name a database or set `GTID_PURGED`; for the last, put `set-gtid-purged=OFF` under
 `[mysqldump]` in `my.cnf`). Where free space or memory cannot be seen, `drill_space=unchecked`
 drills anyway. A drill ends after 240 minutes (`BACKUP_DRILL_MIN`).
+
+**A check that could not run** (no answer from the server, a refused login, a missing program) ends with code 2 and
+is not held against the snapshot.
 
 **Snapshots nobody checked.** `--check` reports a damaged newest snapshot as critical. One that was never
 verified or drilled is a warning for jobs with `keep_daily=` and the like, which count checked
@@ -1708,6 +1717,9 @@ databases, collections, objects (indexes), sessions, users and queries. <kbd>Ent
 deleting all documents needs the name typed. Dumps are `.archive.gz`; <kbd>U</kbd> lists what one holds, puts a single
 database under a new name if you like, and never deletes or replaces documents. <kbd>K</kbd> stops an operation, a second
 <kbd>K</kbd> ends its session. A user kept in another database than `admin` needs the option `authdb=NAME`. `mongodb+srv` addresses are not supported.
+A query that names a function without calling it, as in `find(db.orders.drop)`, asks first too. The password of a
+server that is not a container is typed on the screen (<kbd>A</kbd>) and kept nowhere, so `--check` and `db dump` can log in only to
+containers and to servers without a login. Names with a `|` or a control character are not listed; a note says how many.
 
 **SQL Server** goes through `sqlcmd` and is mostly for reading: lists, definitions, rows, counts, queries
 and <kbd>K</kbd> (twice) to end a session. Reading queries run in a transaction that is rolled back. Dumps, new and

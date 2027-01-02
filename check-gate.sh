@@ -29,7 +29,7 @@ fleet:save_state storage:save_smart security:files_store metrics:shrink metrics:
 backup:bk_dest_ready backup:dr_pg backup:dr_my backup:dr_mkdir backup:dr_drop backup:dr_folder backup:dr_redis
 backup:dr_unzip backup:dr_kill
 backup:bk_manifest backup:bk_clear backup:bk_stop backup:bk_copy backup:co_put backup:co_prune backup:co_unfinished backup:bk_limit_on backup:bk_limit_off
-backup:bk_ping_put backup:en_run backup:al_stage backup:el_repo backup:el_list backup:el_run backup:cfg_stage cron:ct_backup cron:ct_install db:db_client db:db_sql db:db_tool db:sr_do disk:do_archive
+backup:bk_ping_put backup:en_run backup:al_stage backup:el_repo backup:el_list backup:el_run backup:cfg_stage cron:ct_backup cron:ct_install db:db_private db:db_client db:db_sql db:db_tool db:sr_do disk:do_archive
 docker:bulk_stop_paused docker:stop_paused env:backup_file firewall:arm_rollback firewall:do_persist hosts:hf_backup
 runners:do_new runners:up_unpack runners:up_drop runners:new_one runners:pkg_get runners:pkg_unpack runners:rn_as runners:rn_bg_start
 runners:rn_bg_stop runners:rn_svc runners:rn_unit services:win_backup services:win_restart services:win_stop_wait

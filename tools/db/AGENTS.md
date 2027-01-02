@@ -530,18 +530,22 @@ or meaningless there (a toast), 1 = the tool's own action fits. `eng_keys` holds
 groups on SERVERS. A pattern like `m*` for MySQL would catch `mongodb` and `mssql` too: write the names.
 
 - _MongoDB._ Only `mongosh` (the old `mongo` shell: `noclient`), `mongodump`, `mongorestore`. A script travels on stdin into a 0600
-  file whose first line is `connect(uri, user, password)`; nothing secret is in argv. Names and values are JSON strings (`sr_jstr`).
+  file. `connect(uri, user, password)` is in a second one, loaded first (`--file` twice): a syntax error prints the lines around it, and
+  they must not hold the login. Nothing secret is in argv. Names and values are JSON strings (`sr_jstr`).
   Rows are printed by `L()` and end with `Z` (`mg_q`, as `db_qz`). Never call the server inside `map` / `forEach`: mongosh cannot
-  wait there. `__json` keeps 64-bit numbers that `EJSON.stringify` alone would round. `$collStats` / `$indexStats` are asked per
+  wait there; nor `return` a call straight out of a `try`, its error passes the `catch` by. A name that `C()` would change is counted, not listed
+  (`FINE`): the changed one could be another collection. `__json` keeps 64-bit numbers that `EJSON.stringify` alone would round. `$collStats` / `$indexStats` are asked per
   collection, for half of `DB_TMO`; the rest is listed without figures and a note says so.
   Sessions: `$currentOp` with idle connections; the id is the operation, `cN` a connection, `t…` a session with an open transaction.
   A driver's waiting `hello` counts as idle. `K` is `killOp`, checked against the connection; a second `K`
   `killAllSessionsByPattern` for that one session. `connect` uses `directConnection`: the member asked is the one shown.
-  Dump: `--archive --gzip` (`.archive.gz`), views and indexes included. Restore lists the archive first (`--dryRun`), never `--drop`; one database can
+  Dump: `mg_there` asks first if the name is there, since mongodump ends with 0 when not. `--archive --gzip` (`.archive.gz`), views and indexes included. Restore lists the archive first (`--dryRun`), never `--drop`; one database can
   go to a new name (`--nsFrom/--nsTo`), an existing target is typed; documents refused count as an error although the program ends with 0.
-  Queries: `MG_Q_AWK` allows only known read calls; anything assigned, defined, computed, `$out` or `$merge` asks as a write. This is
+  Queries: `MG_Q_AWK` allows only known read calls; anything assigned, defined, computed, `$out` or `$merge` asks as a write, and so does a function named without
+  a call (`bare()`, over tokens): `[{}].find(db.x.drop)` and `find(eval)` call it. A member that is not called must lead on to another or end the
+  query. This is
   a check in the tool: the server has no read-only session. `--check` adds the delay of replica set members (`mg_waits`).
-  Not here: `mongodb+srv`, sharding details, changing roles, locking a user, plans (`.explain()` in `R`), CSV, copy, query checks.
+  A password comes from the screen or the container only, so `--check` and `dump` cannot log in elsewhere. Not here: `mongodb+srv`, sharding details, changing roles, locking a user, plans (`.explain()` in `R`), CSV, copy, query checks.
 - _PgBouncer / ProxySQL._ Servers of the group POOLERS; DATABASES is the view `p` (`pl_pools`: pools, waiting clients, servers, hostgroups), SESSIONS
   the clients, the other sheets stay empty. PgBouncer answers only `SHOW`, so the marks are psql's `\echo` (`pl_ask`), and
   columns are read by name. In a container: the Unix socket as `pgbouncer` (same system user as the process), ProxySQL with the first pair of
@@ -549,7 +553,7 @@ groups on SERVERS. A pattern like `m*` for MySQL would catch `mongodb` and `mssq
   `t` pauses / resumes, always asked. A `PAUSE` that is not done after `DB_QTMO` (60 s when 0) stops being waited for and
   stays in force. ProxySQL does not report whether it is paused.
 - _SQL Server._ `sqlcmd`, in the container first (`SQLCMDPASSWORD`, `sa`, `-C` only there, over loopback). Read-mostly: lists from
-  catalog views, definitions, rows by primary key, counts, `R`, `K` (`KILL`, second press, checked by login time). Each list is a batch of its own, so a missing right
+  catalog views, definitions, rows by primary key (the page's count is `@@ROWCOUNT` in the same batch, never counted lines), counts, `R`, `K` (`KILL`, second press, checked by login time). Each list is a batch of its own, so a missing right
   takes only its own away. `-X` is not used: it makes sqlcmd ignore `SQLCMDPASSWORD`. So a query with a line for sqlcmd itself (`:r`, `:out`, `!!`) is
   refused, `GO` makes it a write, and names from the server arrive without line breaks. A read (`MS_Q_AWK`: starts with `SELECT` / `WITH`, no
   word that changes) runs in a transaction that is rolled back. On Windows the script's path is given with `\`: sqlcmd takes `/` for an option.
@@ -558,7 +562,8 @@ groups on SERVERS. A pattern like `m*` for MySQL would catch `mongodb` and `mssq
 Verified live (2027-01-02, throwaway Linux containers from Git Bash): Redis 7.4 cluster of six (healthy, failover, moving slot, lost slots) and
 three sentinels (with and without quorum), a Redis 6.2 node without slots; MongoDB 8 with a login (every action above, a password with `"`, `\` and `$`) and as a
 one-member replica set with a dead second member, also through a local `mongosh` on Linux; PgBouncer 1.25 and ProxySQL 3.1 in a container and over the
-network (waiting clients, pause, resume, refused logins). Under bash 3.2: parsing, `--list`, `--check`, the query checks, frames.
+network (waiting clients, pause, resume, refused logins). After the review of 2027-01-02: a MongoDB login with few rights, 59 queries for the read check,
+a syntax error beside the login, PgBouncer 1.18 with a database named `a/b`. Under bash 3.2: parsing, `--list`, `--check`, the query checks, frames.
 **SQL Server has never run against a real server**: only its client's arguments (sqlcmd 15 on Windows) and made-up answers.
-Not run: MongoDB with TLS, sharding or a login with few rights, MongoDB before 8, PgBouncer before 1.25. A MariaDB client from 11.4 on refuses ProxySQL's
+Not run: MongoDB with TLS, sharding, MongoDB before 8, PgBouncer before 1.25. A MariaDB client from 11.4 on refuses ProxySQL's
 self-made certificate; the tool does not turn that check off.

@@ -142,7 +142,7 @@ ms_details() { # idx db mode
 	[[ $3 == sess ]] && return 0
 	while IFS= read -r l; do
 		# "Msg 300, Level 14, …" and then the sentence
-		[[ -n ${l//[[:space:]]/} && $l != Msg\ * && $l != *STRING_AGG* ]] || continue
+		[[ -n ${l//[[:space:]]/} && $l != Msg\ * && $l != Warning:* && $l != *STRING_AGG* ]] || continue
 		printf 'E|%s\n' "${l//|/!}"
 		rc=0
 		break
@@ -256,21 +256,23 @@ ms_rows_page() { # op offset ; MR_REF from ms_rows
 		;;
 	esac
 	# Text past 256 characters is cut by sqlcmd; R shows a whole value.
-	out=$(ms_out "$CI" "$CURDB" "SELECT * FROM $MR_REF ORDER BY $MR_ORD OFFSET $off ROWS FETCH NEXT $lim ROWS ONLY;
-GO
-SELECT CONCAT('__PAGE__ ',@@ROWCOUNT*0);") || {
-		printf '%s\n' "$out"
-		return 1
-	}
-	[[ $out == *"__PAGE__ "* ]] || {
+	# One batch: a SELECT that is refused ends it, and one that fails later leaves its error number.
+	out=$(ms_out "$CI" "$CURDB" "DECLARE @n int, @e int;
+SELECT * FROM $MR_REF ORDER BY $MR_ORD OFFSET $off ROWS FETCH NEXT $lim ROWS ONLY;
+SELECT @n=@@ROWCOUNT, @e=@@ERROR;
+SELECT CONCAT('__PAGE__ ',@e,' ',@n) AS [__PAGE__H];") || {
 		printf '%s\n' "$out"
 		return 1
 	}
 	out=${out//$'\r'/}
-	out=${out%%$'\n\n'*__PAGE__*}
-	# the heading and its line of dashes, then the rows; a value may hold a line break, so this is an upper limit
-	n=$(printf '%s\n' "$out" | awk 'END { print (NR > 2 ? NR - 2 : 0) }')
-	((n > lim)) && n=$lim
+	n=${out##*$'\n'"__PAGE__ 0 "} # the server's own count: a value may hold line breaks
+	n=${n%%$'\n'*}
+	[[ $out == *$'\n'"__PAGE__ 0 "* && $n =~ ^[0-9]{1,9}$ ]] || {
+		printf '%s\n' "${out%$'\n'__PAGE__H*}"
+		return 1
+	}
+	out=${out%$'\n'__PAGE__H*}
+	while [[ $out == *$'\n' ]]; do out=${out%$'\n'}; done
 	if [[ $1 == first ]]; then
 		printf '%s$ SELECT * FROM %s%s\n' "$DI" "$MR_REF" "$R"
 		[[ $MR_ORD == "(SELECT NULL)" ]] && printf '%sNo primary key: rows can repeat or be missed between pages.%s\n' "$YE" "$R"

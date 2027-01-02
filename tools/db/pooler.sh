@@ -255,7 +255,8 @@ pl_pause() { # t : on a database of PgBouncer, or the whole pooler
 	if ((SHEET == 1)); then
 		sel_gi || return
 		db=${Z_ID[$GI]#?:}
-		db=${db%%/*}
+		# the row of a pool is DATABASE/USER, and both may hold a "/"
+		[[ ${Z_ID[$GI]} != P:* ]] || db=${db%"/${Z_NAME[$GI]}"}
 		on=${Z_BORN[$GI]:-0}
 	fi
 	DB_SHOW_PREFIX="${C_NAME[$CI]}> "

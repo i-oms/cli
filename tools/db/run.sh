@@ -2661,7 +2661,7 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it
 		SHOWN=$DB_SHOW_PREFIX$DB_SHOW
 		return
 		;;
-	db_pipe_to | db_feed_to | mg_restore_in)
+	db_pipe_to | db_rdb_to | db_sqlite_to | db_feed_to | mg_restore_in)
 		SHOWN="${DB_SHOW:-$*}"
 		return
 		;;
@@ -3954,7 +3954,7 @@ do_dump() { # [database] : D ; the argument comes from cli_verb
 		if db_is_docker "$CI"; then
 			run_shown db_pipe_to "$part" raw dk exec -i "$OV" sh -c "$DB_SH_RDB"
 		else
-			run_shown db_client "$CI" 0 q --rdb "$part"
+			run_shown db_rdb_to "$part"
 		fi
 		;;
 	sqlite)
@@ -3964,7 +3964,7 @@ do_dump() { # [database] : D ; the argument comes from cli_verb
 			;;
 		esac
 		DB_SHOW="sqlite3 ${C_HOST[$CI]} .backup $f"
-		run_shown db_client "$CI" "" x ".backup '$part'"
+		run_shown db_sqlite_to "$part"
 		;;
 	esac
 	if ((GATE_HIT)); then
@@ -3991,6 +3991,10 @@ do_dump() { # [database] : D ; the argument comes from cli_verb
 		cli_done 1 # also when the command said 0 and wrote nothing
 		term_close "dump failed — nothing kept" "$RE"
 	fi
+}
+
+db_sqlite_to() { # file : as db_rdb_to
+	db_private "$1" && db_client "$CI" "" x ".backup '$1'"
 }
 
 # Is there room for a dump? Its size is a guess: what the server uses (indexes and
@@ -4042,9 +4046,18 @@ db_room() { # folder scope format database table-index schema : 1 = stopped by t
 	confirm_yes "  Dump anyway? [y/N] "
 }
 
+db_private() { # file : empty, and closed to others before the first byte (a dump can hold password hashes)
+	rm -f -- "$1" && (umask 077 && : >"$1")
+}
+
+db_rdb_to() { # file : redis-cli makes the file itself
+	db_private "$1" && db_client "$CI" 0 q --rdb "$1"
+}
+
 db_pipe_to() { # file raw|gz cmd... : cmd's stdout into file (gzipped when gz)
 	local f=$1 how=$2 rc
 	shift 2
+	db_private "$f" || return 1
 	if [[ $how == gz ]]; then
 		set -o pipefail
 		"$@" </dev/null | gzip -c >"$f"

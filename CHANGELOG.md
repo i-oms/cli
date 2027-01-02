@@ -476,6 +476,13 @@ Notable user-facing changes. Format follows
   `--list` and `--json`; they show as `***` now.
 - **`runners`:** a runner started as root for another account kept the output of the calling script open.
 - **`runners`:** the group of some runners showed as `null`.
+- **`backup`:** Elasticsearch retention asks the repository right before it removes anything; a server that does not
+  answer no longer marks a snapshot as damaged, and its login never goes through an HTTP proxy.
+- **`backup`:** MySQL dumps hold scheduled events, and a whole server the character set of each database. An account
+  the server cannot show no longer takes the others out of the backup. A login that sees only some databases is a warning.
+- **`backup`:** a MongoDB restore that restored nothing, or refused documents, is an error.
+- **`db`:** dump files are closed to other users from the first byte, for every engine.
+- **`notify`:** a message to `http://localhost` no longer goes through an HTTP proxy.
 
 ## [1.5.1] — 2027-01-02
 

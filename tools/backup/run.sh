@@ -995,7 +995,7 @@ bk_run_do() {
 		return 2
 	}
 	local i=$BI type=${J_TYPE[$BI]} src=${J_SRC[$BI]} dest=${J_DEST[$BI]} opts=${J_OPT[$BI]} raw=${J_RAW[$BI]}
-	local keep=${J_KEEP[$BI]} lvl=6 mode=dump part snap err names rc=0 warn="" kb t0 msg win=""
+	local keep=${J_KEEP[$BI]} lvl=6 mode=dump part snap err names rc=0 warn="" info="" kb t0 msg win=""
 	BK_RAWL=$raw
 	bk_stamp
 	if [[ -n ${J_BAD[$i]} ]]; then
@@ -1237,7 +1237,7 @@ bk_run_do() {
 			# wsl.exe writes its reason where the archive should be.
 			[[ -s $err || -n $CR_KIND ]] || e=$(gzip -dc "$part" 2>/dev/null | head -c 300 | tr -d '\000\r' | tr '\n' ' ')
 			[[ -s $err || -n $CR_KIND || -z ${e//[[:space:]]/} || $e == *[[:cntrl:]]* ]] || printf '%s\n' "$e" >"$err"
-		elif ((rcs[0] == 1)) && [[ $type != volume ]]; then
+		elif ((rcs[0] == 1)) && [[ $type != volume && $type != *-all ]]; then # the dumps of an -all job are ours: nobody changes them
 			warn="tar: some files changed or could not be read"
 		elif ((rcs[0] != 0)); then
 			BR_MSG="tar failed (code ${rcs[0]})"
@@ -1324,7 +1324,12 @@ bk_run_do() {
 			BR_MSG="mongodump wrote nothing"
 		elif [[ ! -s $names ]]; then # it ends well for a database that is not there
 			BR_MSG="nothing was dumped: ${BD_DB:-the server} holds no collection, or this login may not read it"
-		else : >"$err"; fi # it tells its progress there
+		else
+			: >"$err" # it told its progress there
+			# Every server has admin.system.version, and who may read it all gets it.
+			[[ -n $BD_DB ]] || grep -q '^admin\.' "$names" ||
+				warn="the accounts (admin) are not in it, so this login may not see every database; it holds: $(sed 's/\..*$//' "$names" | sort -u | head -n 20 | tr '\n' ' ' | sed 's/ *$//')"
+		fi
 		;;
 	sqlite:*)
 		command -v sqlite3 >/dev/null 2>&1 || {
@@ -1482,7 +1487,7 @@ bk_run_do() {
 	bk_kbh "$kb"
 	rc=0
 	[[ -n $warn ]] && rc=10
-	msg="${BKH} in ${dur}s${warn:+ — $warn}"
+	msg="${BKH} in ${dur}s${info:+ ($info)}${warn:+ — $warn}"
 	printf '%s|%s|%s|%s|%s|%s|%s\n' "$rc" "$t0" "$BK_HUMAN" "$dur" "${kb:-}" "$snap" "${msg//|/!}" >"$BK_STATE/$1.last"
 	if [[ -n $warn ]]; then bk_log "$1" warn "$msg → ${snap##*/}"; else bk_log "$1" ok "$msg → ${snap##*/}"; fi
 	bk_hist_add "$1" "$t0|$cfg|$bytes|${add:-0}|$dur|${BMAN:-0}|$BSH"
@@ -1801,6 +1806,11 @@ bk_verify() { # id [file] -> exit code ; records the result in state/verify.list
 	BV_ST=ok
 	if [[ -n $EN_KIND ]]; then en_verify "$1" "$f"; else bk_verify_file "$f" "${J_TYPE[$BI]}" "${J_SRC[$BI]}"; fi
 	rc=$?
+	if ((rc == 2)); then # says nothing about the snapshot: not recorded as its state
+		bk_log "$1" verify "${f##*/}: not checked: $BV_MSG"
+		printf '%s not checked: %s\n' "${f##*/}" "$BV_MSG"
+		return 2
+	fi
 	st=ok
 	((rc)) && st=bad
 	bk_verdict "$1" "$f" "$rc"
@@ -2142,8 +2152,10 @@ dr_my() { # db args... : the mysql client of the job's server ; db "" = none
 }
 
 dr_pg_load() { dr_pg pg_restore "$DR_NAME" --exit-on-error --no-owner --no-privileges --no-comments --no-security-labels --no-publications --no-subscriptions --no-tablespaces < <(bk_dec "$1"); }
-dr_my_load() { bk_unz "$1" | dr_my "$DR_NAME" --binary-mode; }
-dr_my_look() { bk_unz "$1" | LC_ALL=C awk "$BK_MY_AWK"; }
+# A dump without its events: in a drill they would start to run, on the live server.
+dr_my_text() { bk_unz "$1" | LC_ALL=C awk '/^-- Dumping events for database/ { off = 1 } /^-- (Dumping routines for database|Dump completed)/ { off = 0 } !off'; }
+dr_my_load() { dr_my_text "$1" | dr_my "$DR_NAME" --binary-mode; }
+dr_my_look() { dr_my_text "$1" | LC_ALL=C awk "$BK_MY_AWK"; }
 dr_cksum() { cksum <"$1"; }
 dr_untar() { bk_unz "$1" | tar -xof - -C "$2"; }
 dr_unzip() { bk_unz "$1" >"$2"; }
@@ -2181,7 +2193,7 @@ dr_room() { # KB needed, free KB (or ""), where : 1 + skip when it does not fit 
 dr_note() { # kind : write down what is about to be made ; 1 when that cannot be written
 	local n=$DR_NAME
 	[[ $1 != dir ]] || n=$DR_DIR
-	printf '%s|%s|%s|%s\n' "$1" "$n" "$DR_SRC" "${BD_USER:-}" >"$DR_JRN" 2>/dev/null && return 0
+	printf '%s|%s|%s|%s|%s\n' "$1" "$n" "$DR_SRC" "${BD_USER:-}" "${DR_DIR:+dir}" >"$DR_JRN" 2>/dev/null && return 0
 	dr_say skip "cannot write $DR_JRN"
 }
 
@@ -2200,10 +2212,10 @@ dr_mkdir() { # the scratch folder, beside the snapshots -> DR_DIR
 }
 
 dr_drop() { # remove what $DR_JRN names, and only that ; 1 = DR_LEFT is still there
-	local kind name src user type i l
+	local kind name src user more type i l
 	DR_LEFT=""
 	[[ -e $DR_JRN ]] || return 0
-	IFS='|' read -r kind name src user <"$DR_JRN" || true
+	IFS='|' read -r kind name src user more <"$DR_JRN" || true
 	DR_LEFT=${name:-$DR_JRN}
 	case $kind in
 	dir)
@@ -2256,8 +2268,11 @@ dr_drop() { # remove what $DR_JRN names, and only that ; 1 = DR_LEFT is still th
 			printf 'dir|%s||\n' "$i" >"$DR_JRN" && DR_LEFT=""
 			return
 		fi
-		[[ -L $i || ! -d $i ]] || rm -rf -- "$i" 2>/dev/null
-		[[ ! -e $i ]] || return 1
+		if [[ -n $more || -d $i ]]; then # the same care as for any scratch folder: its disk may be away
+			printf 'dir|%s||\n' "$i" >"$DR_JRN" || return 1
+			dr_drop
+			return
+		fi
 		;;
 	*) return 1 ;;
 	esac
@@ -4388,6 +4403,11 @@ do_prune() { # c : apply retention now
 			term_close "nothing removed" "$YE"
 			return
 		fi
+		if ! en_list "$id"; then
+			printf '  The repository does not answer, so what is in it is not known.\n'
+			term_close "nothing removed" "$YE"
+			return
+		fi
 		printf '  Only snapshots of this job and this machine are looked at. What would go:\n\n'
 		en_keep "${J_KEEP[$JI]}" "$raw" dry 2>&1 | act_list
 		if ! { confirm_yes "  Check the repository and do it? [y/N] " && gate "apply retention to $EN_REPO"; }; then
@@ -5491,8 +5511,8 @@ db_there() { # type name : after bk_dbsrc -> 0 it exists, 1 it does not, 2 nobod
 }
 
 restore_all() { # snapshot job-index : one database of a -all job, or its files
-	local sp=$1 i=$2 id=${J_ID[$2]} a l d src x=.dump rc
-	local -a names=()
+	local sp=$1 i=$2 id=${J_ID[$2]} a l d src x=.dump rc RS_CS="" re='DEFAULT (CHARACTER SET [A-Za-z0-9_]+ COLLATE [A-Za-z0-9_]+);$'
+	local -a names=() more=()
 	ask a "  restore a (d)atabase, or the dumps and the accounts as (f)iles " d
 	if [[ $a == [fF]* ]]; then
 		restore_folder "$sp" "$i"
@@ -5501,6 +5521,7 @@ restore_all() { # snapshot job-index : one database of a -all job, or its files
 	ty_sql "${J_TYPE[$i]}"
 	[[ $KIND == postgres ]] || x=.sql.gz
 	while IFS= read -r l; do
+		[[ $l != toolbox-databases/databases.sql ]] || more=("$l")
 		[[ $l != toolbox-databases/*"$x" ]] || { l=${l#*/} && names+=("${l%"$x"}"); }
 	done <<<"$(snap_names "$sp" 2>/dev/null)"
 	((${#names[@]})) || {
@@ -5526,7 +5547,10 @@ restore_all() { # snapshot job-index : one database of a -all job, or its files
 	}
 	d="${BK_STATE:?}/.work.${id:?}"
 	rm -rf -- "${d:?}"
-	if (umask 077 && mkdir -- "$d") && bk_unz "$sp" | tar -xf - -C "$d" "toolbox-databases/$a$x" && [[ -s $d/toolbox-databases/$a$x ]]; then
+	if (umask 077 && mkdir -- "$d") && bk_unz "$sp" | tar -xf - -C "$d" "toolbox-databases/$a$x" ${more[@]+"${more[@]}"} && [[ -s $d/toolbox-databases/$a$x ]]; then
+		while IFS= read -r l; do
+			[[ $l != *" \`$a\` "* || ! $l =~ $re ]] || RS_CS=" DEFAULT ${BASH_REMATCH[1]}"
+		done <<<"$(cat -- "$d/toolbox-databases/databases.sql" 2>/dev/null)"
 		restore_db "$d/toolbox-databases/$a$x" "$i" "$KIND" "$src"
 		rc=$?
 	else
@@ -5539,7 +5563,7 @@ restore_all() { # snapshot job-index : one database of a -all job, or its files
 }
 
 restore_mongo() { # snapshot job-index : one database, under a new name unless asked otherwise
-	local sp=$1 i=$2 db tgt a
+	local sp=$1 i=$2 db tgt a l re rc
 	local -a cmd=() args=()
 	bk_dbsrc "${J_SRC[$i]}" mongodb
 	bk_opt "${J_OPT[$i]}" user && BD_USER=$BO
@@ -5589,10 +5613,27 @@ restore_mongo() { # snapshot job-index : one database, under a new name unless a
 	}
 	gate "restore ${sp##*/} into database $tgt" || return 1
 	printf '  %s$ mongorestore %s < %s%s\n\n' "$DI" "${args[*]}" "${sp##*/}" "$R"
-	"${cmd[@]}" < <(bk_dec "$sp") || {
+	l="${BK_STATE:?}/.mongo.$$"
+	"${cmd[@]}" < <(bk_dec "$sp") 2>&1 | tee -- "$l"
+	rc=${PIPESTATUS[0]}
+	a=$(grep 'document(s) restored successfully' "$l" | tail -n 1)
+	rm -f -- "$l"
+	if ((rc != 0)); then
 		printf '  %s✖ mongorestore did not finish%s\n' "$RE" "$R"
 		return 2
-	}
+	fi
+	# It ends with 0 too when it found nothing of that name, and when documents were refused.
+	re='([0-9]+) document\(s\) restored successfully\. ([0-9]+) document\(s\) failed'
+	if [[ ! $a =~ $re ]]; then
+		printf '  %s✖ mongorestore did not say what it restored%s\n' "$RE" "$R"
+		return 2
+	elif ((BASH_REMATCH[2] > 0)); then
+		printf '  %s✖ %s document(s) were refused%s\n' "$RE" "${BASH_REMATCH[2]}" "$R"
+		return 2
+	elif ((BASH_REMATCH[1] == 0)); then
+		printf '  %s✖ nothing was restored: no database %s is in it, or it holds no document%s\n' "$RE" "$db" "$R"
+		return 2
+	fi
 	RESTORED=$tgt
 }
 
@@ -5767,8 +5808,8 @@ restore_db() { # snapshot job-index [type source] : the last two for a dump out 
 	else
 		user=${BD_USER:-root}
 		if [[ -n $BD_DOCKER ]]; then
-			printf '  %s$ docker exec %s mysql -e "CREATE DATABASE IF NOT EXISTS `%s`"%s\n' "$DI" "$BD_DOCKER" "$tgt" "$R"
-			bk_dk exec "$BD_DOCKER" sh -c "$BK_MY_SH" sh "$user" -e "CREATE DATABASE IF NOT EXISTS \`$tgt\`" || return 2
+			printf '  %s$ docker exec %s mysql -e "CREATE DATABASE IF NOT EXISTS `%s`%s"%s\n' "$DI" "$BD_DOCKER" "$tgt" "${RS_CS:-}" "$R"
+			bk_dk exec "$BD_DOCKER" sh -c "$BK_MY_SH" sh "$user" -e "CREATE DATABASE IF NOT EXISTS \`$tgt\`${RS_CS:-}" || return 2
 			printf '  %s$ gzip -dc %s | docker exec -i %s mysql %s%s\n\n' "$DI" "${sp##*/}" "$BD_DOCKER" "$tgt" "$R"
 			bk_unz "$sp" | bk_dk exec -i "$BD_DOCKER" sh -c "$BK_MY_SH" sh "$user" "$tgt"
 			rc=$?
@@ -5783,7 +5824,7 @@ restore_db() { # snapshot job-index [type source] : the last two for a dump out 
 			[[ -n $BD_HOST ]] && c+=(-h "$BD_HOST")
 			[[ -n $BD_PORT ]] && c+=(-P "$BD_PORT")
 			[[ -n $BD_USER ]] && c+=(-u "$BD_USER")
-			run_shown "$m" ${c[@]+"${c[@]}"} -e "CREATE DATABASE IF NOT EXISTS \`$tgt\`" || return 2
+			run_shown "$m" ${c[@]+"${c[@]}"} -e "CREATE DATABASE IF NOT EXISTS \`$tgt\`${RS_CS:-}" || return 2
 			printf '  %s$ gzip -dc %s | mysql %s%s\n\n' "$DI" "${sp##*/}" "$tgt" "$R"
 			bk_unz "$sp" | "$m" ${c[@]+"${c[@]}"} "$tgt"
 			rc=$?

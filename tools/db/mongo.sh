@@ -4,9 +4,9 @@
 #  Sourced by run.sh, never run. Prefix mg_, constants MG_.
 #
 #  Everything goes through mongosh, and mongodump / mongorestore for dumps.
-#  A script travels on stdin into a 0600 file that also holds the login: the
-#  address, the name and the password are an argument of connect() in it, never
-#  one of a program. Names and values stand in a script as JSON strings (sr_jstr).
+#  A script travels on stdin into a 0600 file. The login (address, name, password)
+#  is an argument of connect() in a second one that is loaded before it, never one of
+#  a program: a syntax error prints the lines of its own file around it. Names and values stand in a script as JSON strings (sr_jstr).
 # ============================================================================
 
 # Inside a container: $1 f = a script from stdin, i = the shell, t = a program
@@ -26,12 +26,12 @@ if [ "$m" = t ]; then
 fi
 command -v mongosh >/dev/null 2>&1 || { echo "mongosh: command not found in this container" >&2; exit 127; }
 l=""; [ -n "$u" ] && l=", \"$(e "$u")\", \"$(e "$p")\""
-printf "db = connect(\"mongodb://127.0.0.1:%s/admin?directConnection=true&appName=cli-toolbox&serverSelectionTimeoutMS=5000\"%s).getSiblingDB(\"%s\");\n" "$o" "$l" "$(e "${d:-test}")" >"$t/s.js"
-if [ "$m" = i ]; then mongosh --nodb --shell "$t/s.js"; else
-	cat >>"$t/s.js"; HOME=$t mongosh --nodb --quiet --norc --file "$t/s.js"; fi
+printf "db = connect(\"mongodb://127.0.0.1:%s/admin?directConnection=true&appName=cli-toolbox&serverSelectionTimeoutMS=5000\"%s).getSiblingDB(\"%s\");\n" "$o" "$l" "$(e "${d:-test}")" >"$t/l.js"
+if [ "$m" = i ]; then mongosh --nodb --shell "$t/l.js"; else
+	cat >"$t/s.js"; HOME=$t mongosh --nodb --quiet --norc --file "$t/l.js" --file "$t/s.js"; fi
 r=$?; exit $r'
 
-mg_login() { # idx db -> MGL, the first line of a script on this host (the login is in it)
+mg_login() { # idx db -> MGL, the script that logs in on this host
 	local o=${C_OPT[$1]} u="mongodb://${C_HOST[$1]:-127.0.0.1}:${C_PORT[$1]:-27017}/" a=admin q
 	db_opt "$o" authdb && a=$OV
 	u+="$a?directConnection=true&appName=cli-toolbox&serverSelectionTimeoutMS=5000"
@@ -74,13 +74,13 @@ mg_client() { # idx db mode : q / s = the script on stdin, i = the shell
 	(
 		mg_tmp
 		mg_login "$1" "$2"
-		printf '%s\n' "$MGL" >"$DB_TF/s.js"
+		printf '%s\n' "$MGL" >"$DB_TF/l.js"
 		if [[ $3 == i ]]; then
-			mongosh --nodb --shell "$DB_TF/s.js"
+			mongosh --nodb --shell "$DB_TF/l.js"
 		else
-			cat >>"$DB_TF/s.js"
+			cat >"$DB_TF/s.js"
 			[[ $OS_NAME == Windows ]] || export HOME=$DB_TF
-			mongosh --nodb --quiet --norc --file "$DB_TF/s.js"
+			mongosh --nodb --quiet --norc --file "$DB_TF/l.js" --file "$DB_TF/s.js"
 		fi
 		r=$?
 		exit $r
@@ -120,14 +120,18 @@ const __json = (v, n) => EJSON.stringify(__big(v), null, n);
 '
 
 # What every script starts with. L prints a row: fields cleaned, joined by "|".
-# An API call is never made inside map / forEach: mongosh cannot wait there.
+# An API call is never made inside map / forEach: mongosh cannot wait there. Nor is one
+# returned straight out of a try: its error would pass the catch by.
 MG_JS=$MG_EJ'const C = s => String(s === undefined || s === null ? "" : s).replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\|/g, "!");
 const L = (...a) => print(a.map(C).join("|"));
 const N = x => x === undefined || x === null ? "" : Math.round(Number(x));
 const A = db.getSiblingDB("admin");
 const SYS = ["admin", "config", "local"];
+// A name that C changes would lead to another one: such a thing is counted, not listed.
+let odd = 0;
+const FINE = n => C(n) === String(n) || (odd++, false);
 const ERR = e => C(e && e.message ? e.message : e).slice(0, 300);
-const OPS = o => { try { return A.aggregate([{$currentOp: Object.assign({allUsers: true}, o)}]).toArray() } catch (e) { if (e.code !== 13) throw e; return A.aggregate([{$currentOp: Object.assign({allUsers: false}, o)}]).toArray() } };
+const OPS = o => { try { const r = A.aggregate([{$currentOp: Object.assign({allUsers: true}, o)}]).toArray(); return r } catch (e) { if (e.code !== 13) throw e; return A.aggregate([{$currentOp: Object.assign({allUsers: false}, o)}]).toArray() } };
 '
 
 mg_q() { # idx db script -> QZ (rows), QZE (errors) ; 1 when it did not end
@@ -213,11 +217,11 @@ for (const e of OPS({idleConnections: true})) {
 # $collStats and $indexStats need one call a collection: after TIME s the rest is
 # listed without figures (-1), and a note says so.
 MG_DET='const t0 = Date.now();
-try { for (const d of A.runCommand({listDatabases: 1}).databases) { let n = ""; try { n = db.getSiblingDB(d.name).getCollectionNames().filter(x => !x.startsWith("system.")).length } catch (e) {}
+try { for (const d of A.runCommand({listDatabases: 1}).databases) { if (!FINE(d.name)) continue; let n = ""; try { n = db.getSiblingDB(d.name).getCollectionNames().filter(x => !x.startsWith("system.")).length } catch (e) {}
 	L("D", d.name, N(d.sizeOnDisk || 0), "", d.empty ? "empty" : "", n, SYS.includes(d.name) ? "s" : "") } } catch (e) { L("E", ERR(e)) }
 try { const r = [], o = []; let late = 0;
 	for (const c of db.getCollectionInfos({}, {nameOnly: true, authorizedCollections: true})) {
-		if (c.name.startsWith("system.")) continue;
+		if (c.name.startsWith("system.") || !FINE(c.name)) continue;
 		if (r.length >= CAP) break;
 		const v = c.type === "view", row = [db.getName(), c.name, v ? 0 : -1, v ? 0 : -1, v ? 0 : -1, c.type === "timeseries" ? "time series" : "", v ? "v" : "r", 0];
 		r.push(row);
@@ -234,7 +238,7 @@ try { const r = [], o = []; let late = 0;
 		if (c.type === "timeseries") continue;
 		const use = {};
 		try { for (const i of k.aggregate([{$indexStats: {}}]).toArray()) use[i.name] = (use[i.name] || 0) + Number(i.accesses.ops) } catch (e) {}
-		try { for (const i of k.getIndexes()) o.push(["i", db.getName(), i.name, c.name, sz[i.name] || 0, (i.expireAfterSeconds !== undefined ? "ttl " : "") + (i.hidden ? "hidden " : "") + (i.partialFilterExpression ? "partial " : "") + (i.sparse ? "sparse " : "") + "(" + Object.entries(i.key).map(e => e[1] === 1 ? e[0] : e[0] + " " + e[1]).join(", ") + ")", i.name in use ? use[i.name] : "", i.name === "_id_" ? "pu" : i.unique ? "u" : "", ""]) } catch (e) {}
+		try { for (const i of k.getIndexes()) if (FINE(i.name)) o.push(["i", db.getName(), i.name, c.name, sz[i.name] || 0, (i.expireAfterSeconds !== undefined ? "ttl " : "") + (i.hidden ? "hidden " : "") + (i.partialFilterExpression ? "partial " : "") + (i.sparse ? "sparse " : "") + "(" + Object.entries(i.key).map(e => e[1] === 1 ? e[0] : e[0] + " " + e[1]).join(", ") + ")", i.name in use ? use[i.name] : "", i.name === "_id_" ? "pu" : i.unique ? "u" : "", ""]) } catch (e) {}
 	}
 	r.sort((a, b) => b[3] + b[4] - a[3] - a[4]); o.sort((a, b) => b[4] - a[4]);
 	for (const x of r) L("T", ...x);
@@ -242,9 +246,10 @@ try { const r = [], o = []; let late = 0;
 	if (late) L("E", late + " collections are listed without figures: reading them took longer than " + TIME + " s (DB_TMO)");
 } catch (e) { L("E", ERR(e)) }
 '
-MG_USERS='try { for (const u of A.runCommand({usersInfo: {forAllDBs: true}}).users) { const r = u.roles.map(x => x.role + "@" + x.db);
+MG_USERS='try { for (const u of A.runCommand({usersInfo: {forAllDBs: true}}).users) { if (!FINE(u.user)) continue; const r = u.roles.map(x => x.role + "@" + x.db);
 	L("U", u.user + "@" + u.db, r.some(x => /^(root|userAdminAnyDatabase|__system)@admin$/.test(x)) ? 1 : 0, 1, 0, 0, 0, r.join(" "), "");
 	if (r.length) L("G", u.user + "@" + u.db, r.join(" · ")) } } catch (e) { L("E", "users: " + ERR(e)) }
+if (odd) L("E", odd + " not listed: their names hold a vertical bar or a control character");
 '
 
 mg_details() { # idx db mode
@@ -265,10 +270,10 @@ mg_details() { # idx db mode
 }
 
 mg_waits() { # idx -> L / E lines for --check: how far the other members are behind the primary
-	mg_q "$1" "" 'try { const m = A.runCommand({replSetGetStatus: 1}).members, p = m.find(x => x.state === 1);
+	mg_q "$1" "" 'if (A.runCommand({hello: 1}).setName) try { const m = A.runCommand({replSetGetStatus: 1}).members, p = m.find(x => x.state === 1);
 	if (!p) L("E", "repl", "the replica set has no primary");
 	else for (const x of m) if (x !== p && x.state !== 7) L("L", "member " + x.name, x.optimeDate ? Math.max(0, N((p.optimeDate - x.optimeDate) / 1000)) : "", x.health === 1 && x.state === 2 ? "up" : "stopped", x.lastHeartbeatMessage || x.stateStr);
-} catch (e) { if (e.code !== 76) L("E", "repl", ERR(e)) }' # 76: no replica set
+} catch (e) { L("E", "repl", e.code === 13 ? "this login may not read it (it needs the role clusterMonitor)" : ERR(e)) }'
 	local l
 	while IFS= read -r l; do [[ $l == [LE]\|* ]] && printf '%s\n' "$l"; done <<<"$QZ"
 	return 0
@@ -654,6 +659,18 @@ mg_size() { # idx db [collection] -> MGN, the bytes its data takes on the disk (
 	while IFS= read -r l; do [[ $l == N\|* ]] && MGN=${l#N|}; done <<<"$QZ"
 }
 
+mg_there() { # database [collection] : does it hold something ; 1 + MGW
+	sr_jstr "${2:-}"
+	MGW="cannot ask the server for $1"
+	mg_q "$CI" "$1" "const c = db.getCollectionInfos({}, {nameOnly: true, authorizedCollections: true}); L(\"N\", c.filter(x => $JS === \"\" || x.name === $JS).length);" || {
+		MGW+=": ${QZE%%$'\n'*}"
+		return 1
+	}
+	[[ $'\n'$QZ != *$'\nN|0\n'* ]] && return 0
+	if [[ -n ${2:-} ]]; then MGW="no dump made — $1 has no collection $2"; else MGW="no dump made — there is no database $1, or it is empty"; fi
+	return 1
+}
+
 mg_dump() { # [database] : D on a server, a database, a collection
 	local db=${1:-} t="" scope=all dir f part
 	local -a a=()
@@ -687,6 +704,13 @@ mg_dump() { # [database] : D on a server, a database, a collection
 	f=$SF
 	[[ -n $db ]] && db_safe_file "$db" && f+="-$SF" && a+=("--db=$db")
 	[[ -n $t ]] && db_safe_file "$t" && f+="-$SF" && a+=("--collection=$t")
+	# mongodump ends well for a name that is not there.
+	if [[ -n $db ]] && ! mg_there "$db" "$t"; then
+		cli_done 1
+		RETURN_SCAN=none
+		term_close "$MGW" "$YE"
+		return
+	fi
 	db_stamp
 	f="$dir/$f-$STAMP.archive.gz"
 	part="$f.part"
@@ -703,7 +727,6 @@ mg_dump() { # [database] : D on a server, a database, a collection
 	if ((GATE_HIT)); then
 		term_close
 	elif ((RC == 0)) && [[ -s $part ]]; then
-		chmod 600 "$part" 2>/dev/null
 		mv -f -- "$part" "$f"
 		db_human "$(wc -c <"$f" | tr -dc 0-9)"
 		printf '  %s✔ %s (%s)%s\n' "$GR" "$f" "$HB" "$R"
@@ -797,10 +820,49 @@ mg_restore_in() { # idx file args... ; mongorestore ends with 0 when documents w
 # --- Queries -----------------------------------------------------------------------------
 # A query is JavaScript for mongosh, and the server has no read-only session. So a
 # query counts as a read only when every call in it is on a list, and nothing in it
-# is assigned, defined or reached by a computed name. Whatever else asks first.
+# is assigned, defined or reached by a computed name. Nor may it name a function without
+# calling it, since find(f) calls f: so a word that stands alone is db, a key or a constant,
+# and a member that is not called leads on to the next one or ends the query. Whatever
+# else asks first.
 MG_Q_AWK='BEGIN { RS = "\001"
 	n = split("find findOne aggregate countDocuments estimatedDocumentCount count distinct getIndexes getIndexKeys stats dataSize storageSize totalSize totalIndexSize latencyStats explain sort limit skip projection hint batchSize maxTimeMS collation allowDiskUse toArray pretty next hasNext min max comment itcount size isCapped getCollection getSiblingDB getCollectionNames getCollectionInfos getName version serverStatus hostInfo serverCmdLineOpts currentOp getUsers getUser getRoles getRole status conf hello isMaster getReplicationInfo ObjectId ISODate NumberLong NumberInt NumberDecimal Long Int32 Double Decimal128 UUID BinData Timestamp Date RegExp print printjson", a, " ")
-	for (i = 1; i <= n; i++) OK[a[i]] = 1 }
+	for (i = 1; i <= n; i++) OK[a[i]] = 1
+	n = split("db true false null undefined NaN Infinity MinKey MaxKey", a, " ")
+	for (i = 1; i <= n; i++) WORD[a[i]] = 1 }
+# the tokens of o: T[1..NT] ; a name, a number, "" for a text, or one character
+function tokens(s) {
+	NT = 0
+	while (s != "") {
+		if (match(s, /^[ \t\r\n]+/)) { s = substr(s, RLENGTH + 1); continue }
+		if (!match(s, /^[A-Za-z_$][A-Za-z0-9_$]*/) && !match(s, /^[0-9][0-9A-Za-z_.]*/) && !match(s, /^""/)) RLENGTH = 1
+		T[++NT] = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+	}
+	T[NT + 1] = ""
+}
+function ends(i) { # from T[i] on only members and [numbers] follow, to the end of the statement
+	while (1) {
+		if (T[i] == "" || T[i] == ";") return 1
+		if (T[i] == "." && T[i + 1] ~ /^[A-Za-z_$]/) i += 2
+		else if (T[i] == "[" && T[i + 1] ~ /^[0-9]+$/ && T[i + 2] == "]") i += 3
+		else return 0
+	}
+}
+function bare(   i, t, p, q) { # -> a name that stands where a function could be handed on
+	for (i = 1; i <= NT; i++) {
+		t = T[i]; p = T[i - 1]; q = T[i + 1]
+		if (t == "[" && p ~ /^([A-Za-z0-9_$"].*|[]})])$/) {
+			if (q ~ /^[0-9]+$/ && T[i + 2] == "]") continue
+			if (q == "\"\"" && T[i + 2] == "]" && (T[i + 3] == "." || T[i + 3] == "[" || ends(i + 3))) continue
+			return "a computed name"
+		}
+		if (t !~ /^[A-Za-z_$]/ || q == "(") continue
+		if (p == ".") { if (q == "." || q == "[" || ends(i + 1)) continue; return t }
+		if (t in WORD || q == ":" && (p == "{" || p == ",")) continue
+		if (t == "new" && q ~ /^(Date|ObjectId)$/ && T[i + 2] == "(") continue
+		return t
+	}
+	return ""
+}
 {
 	s = raw = $0; o = ""; why = ""
 	while (s != "") {
@@ -808,7 +870,7 @@ MG_Q_AWK='BEGIN { RS = "\001"
 		c = substr(s, RSTART, 1); o = o substr(s, 1, RSTART - 1); s = substr(s, RSTART + 1)
 		if (c == "/") {
 			p = o; gsub(/[ \t\r\n]/, "", p); p = substr(p, length(p))
-			if (p ~ /[:(,\[]/ && match(s, /^[^*\/"\047`\\\n][^\/"\047`\\\n]*\/[a-z]*/)) { s = substr(s, RLENGTH + 1); o = o "0"; continue }
+			if (p ~ /[:(,\[]/ && match(s, /^([^*\/"\047`\\\n[]|\[[^]\/"\047`\\\n[]+\])([^\/"\047`\\\n[]|\[[^]\/"\047`\\\n[]+\])*\/[a-z]*/)) { s = substr(s, RLENGTH + 1); o = o "0"; continue }
 			why = "a comment or a pattern this check cannot read"; continue
 		}
 		if (c == "`") why = "a template string"
@@ -824,6 +886,7 @@ MG_Q_AWK='BEGIN { RS = "\001"
 		o = o "\"\""
 	}
 	if (o ~ /\][ \t\r\n]*\(|\)[ \t\r\n]*\(|\?\./) why = "a call by a computed name"
+	tokens(o); loose = bare()
 	gsub(/(^|[^A-Za-z0-9_$.])new[ \t]+(Date|ObjectId)[ \t]*\(/, ":0(", o)
 	if (o ~ /(^|[^=!<>])=([^=]|$)|\+\+|--|=>/ || o ~ /(^|[^A-Za-z0-9_$.])(function|class|new|delete)([^A-Za-z0-9_$]|$)/) why = "it assigns or defines something"
 	if (o ~ /\][ \t\r\n]*:/) why = "a computed name"
@@ -835,8 +898,10 @@ MG_Q_AWK='BEGIN { RS = "\001"
 		f = substr(t, RSTART, RLENGTH - 1); t = substr(t, RSTART + RLENGTH); gsub(/[ \t\r\n]/, "", f)
 		if (!(f in OK)) { why = f "()"; break }
 	}
+	if (why == "" && loose != "") why = loose == "a computed name" ? loose : "it names " loose " without calling it"
 	bad = ""
-	if (match(raw, /(^|[^A-Za-z0-9_])(drop[A-Za-z]*|shutdown[A-Za-z]*)["\047 ]*[:(]/)) { bad = substr(raw, RSTART, RLENGTH); gsub(/[^A-Za-z]/, "", bad) }
+	if (loose ~ /^(drop[A-Za-z]*|shutdown[A-Za-z]*|deleteMany|remove)$/) bad = loose
+	else if (match(raw, /(^|[^A-Za-z0-9_])(drop[A-Za-z]*|shutdown[A-Za-z]*)["\047 ]*[:(]/)) { bad = substr(raw, RSTART, RLENGTH); gsub(/[^A-Za-z]/, "", bad) }
 	else if (o ~ /(deleteMany|remove)[ \t\r\n]*\([ \t\r\n]*(\{[ \t\r\n]*\})?[ \t\r\n]*[,)]/) bad = "it deletes every document of the collection"
 	m = o; sub(/[; \t\r\n]+$/, "", m)
 	print (bad != "" ? "danger" : why != "" ? "write" : "read")

@@ -248,6 +248,8 @@ nt_cq() { # text -> NT_CQ: a quoted value of a curl config file
 
 nt_post() { # url json token : 0 on a 2xx answer
 	local code rc
+	local -a np=()
+	[[ $1 != http:* ]] || np=(--noproxy '*') # to this machine only (nt_url): no proxy has to read it
 	if ! command -v curl >/dev/null 2>&1; then
 		NT_ERR="curl not found"
 		return 1
@@ -264,7 +266,7 @@ nt_post() { # url json token : 0 on a 2xx answer
 				nt_cq "Authorization: Bearer $3"
 				printf 'header = %s\n' "$NT_CQ"
 			fi
-		} | curl -q -s --globoff --proto '=http,https' --connect-timeout 5 --max-time "$NT_TMO" \
+		} | curl -q -s ${np[@]+"${np[@]}"} --globoff --proto '=http,https' --connect-timeout 5 --max-time "$NT_TMO" \
 			-o /dev/null -w '%{http_code}' -K - 2>/dev/null
 	)
 	rc=$?

@@ -212,12 +212,19 @@ en_check() { # [data] : is the repository sound ; with "data" every block is rea
 	else if [[ -n ${1:-} ]]; then bk_eng borg check --verify-data; else bk_eng borg check --repository-only; fi; fi
 }
 
-en_verify() { # id snapshot -> 0 / 1, BV_MSG
+en_verify() { # id snapshot -> 0 / 1 / 2 it could not be checked, BV_MSG
 	local e
 	en_ready || {
-		BV_MSG="not checked: $BR_MSG"
-		return 1
+		BV_MSG=$BR_MSG
+		return 2
 	}
+	# A repository on a disk that does not open is damage; a server that is away is not.
+	if [[ $EN_KIND == elastic ]] && ! en_list "$1"; then
+		el_why "cannot ask $EL_URL"
+		BV_MSG=$BR_MSG
+		el_away && return 2
+		return 1
+	fi
 	en_row "$1" "${2##*/}" && en_list "$1" && en_row "$1" "${2##*/}" || {
 		BV_MSG="$EN_KIND does not list this snapshot"
 		return 1
