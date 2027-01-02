@@ -61,7 +61,7 @@ zv_views() { # engine -> ZVS, the views of SESSIONS in the order of f
 zv_cur() { # 0 when the current sheet shows a view -> ZV (and CI)
 	ZV=""
 	case $SHEET in
-	1) ((DADV)) && ZV=c ;;
+	1) if cur_ok && pl_is "${C_ENG[$CI]}"; then ZV=p; elif ((DADV)); then ZV=c; fi ;;
 	2) ((TADV)) && ZV=g ;;
 	3) case $OADV in 1) ZV=i ;; 2) ZV=b ;; esac ;;
 	4) [[ $SVIEW == s ]] || ZV=$SVIEW ;;
@@ -72,7 +72,7 @@ zv_cur() { # 0 when the current sheet shows a view -> ZV (and CI)
 	}
 	[[ $ZV == c && ${C_ENG[$CI]} == redis ]] && ZV=m
 	case $ZV:${C_ENG[$CI]} in
-	[igb]:postgres | [igb]:mysql | [igb]:mariadb | g:sqlite | c:postgres | m:redis) return 0 ;;
+	[igb]:postgres | [igb]:mysql | [igb]:mariadb | g:sqlite | c:postgres | m:redis | p:pgbouncer | p:proxysql) return 0 ;;
 	[igbcm]:*) ;;
 	*)
 		zv_views "${C_ENG[$CI]}"
@@ -94,6 +94,7 @@ zv_word() { # view -> ZW
 	g) ZW="table growth" ;;
 	c) ZW="extensions and settings" ;;
 	m) ZW="memory, persistence and settings" ;;
+	p) ZW="pools and waiting clients" ;;
 	*) ZW="sessions" ;;
 	esac
 }
@@ -242,6 +243,7 @@ zv_job() { # idx db view : its Z / M lines
 	g:*) ad_grow_job "$1" "$2" ;;
 	c:*) ad_conf_pg "$1" "$2" ;;
 	m:*) ad_redis "$1" "$2" ;;
+	p:*) pl_pools "$1" ;;
 	esac | zv_hush
 }
 
@@ -602,11 +604,19 @@ zv_repl_my() { # idx
 
 zv_repl_rd() { # idx
 	local out
-	out=$(printf 'INFO replication\n' | db_q "$1" 0 2>&1)
-	[[ $out == *role:* ]] || {
+	out=$(printf 'INFO server\nINFO replication\nINFO cluster\n' | db_q "$1" 0 2>&1)
+	case $out in
+	*redis_mode:sentinel*)
+		zv_sentinel "$1"
+		return 0
+		;;
+	*role:*) ;;
+	*)
 		zv_err "replication" "${out%%$'\n'*}"
 		return 0
-	}
+		;;
+	esac
+	[[ $out == *cluster_enabled:1* ]] && zv_cluster "$1"
 	LC_ALL=C awk -F: -v lw="$LAG_W" -v lc="$LAG_C" "$ZV_AWK"'
 	{ sub(/\r$/, ""); k = $1; v = substr($0, length(k) + 2); V[k] = v; if (k ~ /^slave[0-9]+$/) S[++n] = v }
 	function kv(s, k,   a, i, c) { c = split(s, a, ","); for (i = 1; i <= c; i++) if (index(a[i], k "=") == 1) return substr(a[i], length(k) + 2); return "" }
@@ -630,6 +640,121 @@ zv_repl_rd() { # idx
 		}
 		msg("this server is no replica, and no replica reads from it")
 	}' <<<"$out"
+}
+
+# One line a node: id ip:port@bus[,name] flags master-id ping pong epoch link slot…
+# A node in front of its replicas. What is shown is how this node sees the cluster.
+zv_cluster() { # idx
+	local out
+	out=$(printf 'CLUSTER INFO\nCLUSTER NODES\n' | db_q "$1" 0 2>&1)
+	if [[ $out != *myself* ]]; then
+		zv_err "cluster" "${out%%$'\n'*}"
+		return 0
+	fi
+	LC_ALL=C awk "$ZV_AWK"'
+	function has(i, f) { return index("," FL[i] ",", "," f ",") }
+	function row(i, dep,   j, st, c, k, x) {
+		st = has(i, "fail") ? "failed" : has(i, "fail?") ? "maybe down" : has(i, "handshake") || has(i, "noaddr") ? "joining" : !has(i, "myself") && LN[i] != "connected" ? "no link" : "ok"
+		c = st == "failed" ? "r" : st == "ok" ? "g" : "y"
+		for (j = 1; j <= n; j++) if (MA[j] == ID[i]) k++
+		d("role", dep < 0 ? "replica" : dep ? "replica of " AD[BY[MA[i]]] : "master"); d("link", has(i, "myself") ? "this node" : LN[i]); d("flags", FL[i])
+		if (!dep) { d("slots", SC[i] " of 16384"); d("ranges", SL[i]); d("moving", MV[i]); d("replicas", k + 0 "") }
+		d("epoch", EP[i]); d("id", ID[i])
+		if (MV[i] != "") d("!", "Slots are on their way to or from another node. When nobody moves them any more, redis-cli --cluster fix ends it.")
+		if (!dep && SC[i] && !k) d("!", "No replica: when this node fails, its slots have no server and commands on their keys fail.")
+		if (!dep && !SC[i]) { if (c == "g") c = "d"; d("!", "A master without slots holds no keys.") }
+		if (dep < 0) d("!", "Its master is not known to this node.")
+		if (!dep && SC[i] && !k && c == "g") c = "y"
+		x = dep ? "replica" : SC[i] " slots"
+		z("CLUSTER", dep > 0 ? 1 : 0, AD[i] (has(i, "myself") ? " (this node)" : ""), st, c, x, "N:" ID[i], "", 0)
+		DONE[i] = 1
+	}
+	{ sub(/\r$/, "") }
+	/^cluster_[a-z_]+:/ { split($0, a, ":"); V[a[1]] = a[2]; next }
+	$3 ~ /master|slave/ {
+		n++; ID[n] = $1; BY[$1] = n; FL[n] = $3; MA[n] = $4 == "-" ? "" : $4; EP[n] = $7; LN[n] = $8
+		AD[n] = $2; sub(/@[^,]*/, "", AD[n]); sub(/,$/, "", AD[n]); if (AD[n] ~ /^:/) AD[n] = "unknown address " AD[n]
+		for (i = 9; i <= NF; i++) {
+			if ($i ~ /^\[/) { MV[n] = MV[n] (MV[n] == "" ? "" : " ") $i; continue }
+			SL[n] = SL[n] (SL[n] == "" ? "" : " ") $i
+			k = split($i, a, "-"); SC[n] += k > 1 ? a[2] - a[1] + 1 : 1
+		}
+		SC[n] += 0
+	}
+	END {
+		ok = V["cluster_state"] == "ok"
+		d("state", V["cluster_state"]); d("slots", V["cluster_slots_assigned"] " of 16384"); d("maybe", V["cluster_slots_pfail"] + 0 ? V["cluster_slots_pfail"] " slots on a node that may be down" : ""); d("failing", V["cluster_slots_fail"] + 0 ? V["cluster_slots_fail"] " slots" : "")
+		d("nodes", V["cluster_known_nodes"]); d("masters", V["cluster_size"] " with slots")
+		if (!ok) d("!", "Slots without a working server. Commands on their keys fail, and with cluster-require-full-coverage (the default) every other command does too.")
+		z("CLUSTER", 0, "cluster", ok ? "ok" : "failing", ok ? "g" : "r", V["cluster_slots_ok"] + 0 " slots up", "CLU", "", 0)
+		# masters by their first slot
+		for (i = 1; i <= n; i++) if (MA[i] == "") { X[++m] = i; F[i] = SL[i] == "" ? 99999 : SL[i] + 0 }
+		for (i = 2; i <= m; i++) { k = X[i]; for (j = i - 1; j >= 1 && F[X[j]] > F[k]; j--) X[j + 1] = X[j]; X[j + 1] = k }
+		for (i = 1; i <= m; i++) { row(X[i], 0); for (j = 1; j <= n; j++) if (MA[j] == ID[X[i]]) row(j, 1) }
+		for (j = 1; j <= n; j++) if (!DONE[j]) row(j, -1)
+		note("The cluster as this node sees it; another node can see it differently for a moment.")
+	}' <<<"$out"
+}
+
+# The answers are lists of "field", "value" lines; every entry starts with its name.
+zv_sentinel() { # idx
+	local out m k="" v cmds="" n=0
+	out=$(printf 'SENTINEL MASTERS\n' | db_q "$1" 0 2>&1)
+	out=${out//$'\r'/}
+	[[ $out == ERR* || $out == NO[AP]* ]] && {
+		zv_err "sentinel" "${out%%$'\n'*}"
+		return 0
+	}
+	while IFS= read -r k && IFS= read -r v; do
+		[[ $k == name ]] || continue
+		db_qr "$v"
+		# SLAVES, not REPLICAS: servers before 5.0 know only that name.
+		cmds+="ECHO __R__$n"$'\n'"SENTINEL SLAVES $QR"$'\n'"ECHO __S__$n"$'\n'"SENTINEL SENTINELS $QR"$'\n'"ECHO __Q__$n"$'\n'"SENTINEL CKQUORUM $QR"$'\n'
+		n=$((n + 1))
+	done <<<"$out"
+	{
+		printf '__M__\n%s\n' "$out"
+		[[ -n $cmds ]] && printf '%sECHO __E__\n' "$cmds" | db_q "$1" 0 2>&1
+	} | LC_ALL=C awk "$ZV_AWK"'
+	function bad(f) { return f ~ /o_down/ ? "r" : f ~ /s_down|disconnected/ ? "y" : "g" }
+	function word(f) { return f ~ /o_down/ ? "down" : f ~ /s_down/ ? "maybe down" : f ~ /disconnected/ ? "no link" : "ok" }
+	{ sub(/\r$/, "") }
+	# A sentinel has no ECHO: the marker stands in its error, which is enough.
+	match($0, /__[MRSQE]__[0-9]*/) { part = substr($0, RSTART + 2, 1); g = substr($0, RSTART + 5, RLENGTH - 5) + 0; odd = 0; next }
+	part == "Q" { if ($0 != "" && !(g in CK)) CK[g] = $0; next }
+	part ~ /[MRS]/ {
+		if (!odd) { if ($0 == "") next; if ($0 ~ /^(ERR|NOPERM|NOAUTH)/) { E[g] = $0; next } key = $0; odd = 1; next }
+		odd = 0
+		if (key == "name") { if (part == "M") { g = nm++; c = 0 } else c = ++N[part, g] }
+		V[part, g, c, key] = $0
+	}
+	END {
+		for (g = 0; g < nm; g++) {
+			f = V["M", g, 0, "flags"]; q = V["M", g, 0, "quorum"] + 0; all = N["S", g] + 1; okq = CK[g] ~ /^OK/
+			c = bad(f); st = word(f)
+			d("address", V["M", g, 0, "ip"] ":" V["M", g, 0, "port"]); d("quorum", q " of " all " sentinels"); d("check", CK[g]); d("replicas", N["R", g] + 0 "")
+			d("limit", ms(V["M", g, 0, "down-after-milliseconds"])); d("failover", ms(V["M", g, 0, "failover-timeout"]) " at most"); d("epoch", V["M", g, 0, "config-epoch"]); d("flags", f)
+			if (CK[g] != "" && !okq) { d("!", "Not enough sentinels can be reached: this master would not be replaced when it fails."); if (c == "g") { c = "r"; st = "no quorum" } }
+			else if (all < 3) { d("!", "Fewer than three sentinels: when the machine of one fails, the rest may not agree on a new master."); if (c == "g") c = "y" }
+			if (!N["R", g]) { d("!", "No replica is known: there is nothing to fail over to."); if (c == "g") c = "y" }
+			z("SENTINEL", 0, V["M", g, 0, "name"], st, c, "quorum " q "/" all, "M:" V["M", g, 0, "name"], "", 0)
+			for (i = 1; i <= N["R", g]; i++) {
+				f = V["R", g, i, "flags"]; lk = V["R", g, i, "master-link-status"]; c = bad(f); st = word(f)
+				if (c == "g" && lk != "ok") { c = "y"; st = "no link" }
+				d("role", "replica"); d("source", V["R", g, i, "master-host"] ":" V["R", g, i, "master-port"]); d("link", lk); d("priority", V["R", g, i, "slave-priority"]); d("offset", V["R", g, i, "slave-repl-offset"]); d("flags", f)
+				if (V["R", g, i, "slave-priority"] == "0") d("!", "Priority 0: it never becomes the master.")
+				z("SENTINEL", 1, V["R", g, i, "ip"] ":" V["R", g, i, "port"], st, c, "replica", "R:" g ":" V["R", g, i, "name"], "", 0)
+			}
+			for (i = 1; i <= N["S", g]; i++) {
+				f = V["S", g, i, "flags"]
+				d("role", "sentinel"); d("heard", ms(V["S", g, i, "last-hello-message"]) " ago"); d("flags", f); d("id", V["S", g, i, "runid"])
+				z("SENTINEL", 1, V["S", g, i, "ip"] ":" V["S", g, i, "port"], word(f), bad(f), "sentinel", "S:" g ":" V["S", g, i, "name"], "", 0)
+			}
+			if (g in E) note(V["M", g, 0, "name"] ": " E[g])
+		}
+		note("As this sentinel sees it. It counts itself in the number of sentinels, and is not listed.")
+		msg("this sentinel watches no master")
+	}'
 }
 
 # --- Slowest queries ------------------------------------------------------------------
@@ -929,6 +1054,7 @@ zv_columns() {
 	g) COLH=("TABLE" "CHANGE" "SIZE NOW" "IN 30 DAYS:10:r") ;;
 	c) COLH=("NAME" "VALUE" "DEFAULT / SCHEMA") ;;
 	m) COLH=("WHAT" "VALUE" "DETAIL") ;;
+	p) COLH=("POOL" "STATE" "CLIENTS") ;;
 	*) COLH=("INDEX" "SIZE" "TABLE" "DEFINITION:50") ;;
 	esac
 }
@@ -1027,13 +1153,14 @@ zv_keyhints() { # -> KK
 	g) KK=("v|view" "a|back to tables") ;;
 	c) KK=("v|view" "a|back to databases") ;;
 	m) KK=("v|view" "E|change a setting" "a|back to databases") ;;
+	p) KK=("v|view" "t|pause / resume") ;;
 	esac
 	return 0
 }
 
 zv_legend() {
 	case $ZV in
-	l | t | r)
+	l | t | r | p)
 		ST_C="  ${GR}●${R}${DI} fine  ${R}${YE}●${R}${DI} long  ${R}${RE}●${R}${DI} too long / broken${R}"
 		ST_P="  ● fine  ● long  ● too long / broken"
 		;;
@@ -1078,7 +1205,7 @@ zv_idle() { # the view needs reading: its first time, or its refresh (sheet_idle
 		[[ $ZTRY != "$ZV|$CURN|$CURDB" ]]
 		return
 	fi
-	[[ $ZV == [ltr] ]] && ((DB_AUTO > 0 && SECONDS - LAST_SCAN >= DB_AUTO))
+	[[ $ZV == [ltrp] ]] && ((DB_AUTO > 0 && SECONDS - LAST_SCAN >= DB_AUTO))
 }
 
 # --- Keys --------------------------------------------------------------------------------
@@ -1134,6 +1261,7 @@ zv_key() { # EV : 0 when the key was handled, or has no meaning in a view
 	[ltrq]:f) do_sess_view ;;
 	[igbcm]:a) do_advice ;;
 	m:E) ad_rset ;;
+	p:t) return 1 ;;
 	[lt]:K) do_kill ;;
 	q:c) zv_reset_stats ;;
 	q:i) zv_enable ;;
@@ -1141,6 +1269,7 @@ zv_key() { # EV : 0 when the key was handled, or has no meaning in a view
 	?:[rReWATX]) return 1 ;;
 	i:?) not_here "$k" "a goes on to the reclaimable space, then back to the objects" ;;
 	[gbcm]:?) not_here "$k" "a goes back to the list" ;;
+	p:?) not_here "$k" "t pauses and resumes, e opens the console" ;;
 	*) not_here "$k" "f goes on to the other views and back to the sessions" ;;
 	esac
 	return 0

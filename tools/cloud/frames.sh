@@ -43,6 +43,7 @@ Y|3|vol|vol-0123456789abcdef0|vol-0123456789abcdef0|unattached|y|vol-0123456789a
 Y|3|group|SNAPSHOTS|||h||
 Y|3|snap|before the upgrade|snap-1|completed|d|snap-1${u}900000${u}500${u}eu-central-1${u}vol-1|
 Y|3|err|volumes in eu-west-1|volumes|not allowed|r||An error occurred (UnauthorizedOperation) when calling the DescribeVolumes operation: You are not authorized to perform this operation.
+Y|3|na|backups of 12 Linodes||switched off|d||nobody can go back to an earlier state of them.
 "
 	FR_4="Y|4|total|month to date||1234.56 USD|g|1234.56${u}${u}USD|since 2026-12-01, before credits and tax are settled
 Y|4|forecast|until the end of the month||2345.67 USD|d|2345.67${u}${u}USD|

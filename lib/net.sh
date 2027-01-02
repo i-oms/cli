@@ -20,6 +20,8 @@
 #                       — vpn, security
 #    nt_addrs        this machine's own addresses on stdout, one per line, both
 #                       families, without prefix or zone — security, map
+#    nt_country ADDR -> NT_CC, the country from a database on this machine (mmdblookup
+#                       or geoiplookup); nobody is asked. 1 = not known — users, security
 #    nt_ssh_session  this shell's SSH session from SSH_CONNECTION, also when
 #                       sudo or su took that away (the parent processes know it):
 #                       NT_SSH (1 = came in over SSH), NT_SSH_FROM (client
@@ -249,6 +251,28 @@ nt_resolve() { # name -> NT_RES / NT_VIA through the system resolver (hosts file
 		NT_VIA="none"
 	fi
 	[[ -n $NT_RES ]]
+}
+
+nt_country() { # address -> NT_CC ; 1 = not known
+	local d f
+	NT_CC=""
+	if command -v mmdblookup >/dev/null 2>&1; then
+		for d in /usr/share/GeoIP /var/lib/GeoIP /usr/local/share/GeoIP /opt/homebrew/var/GeoIP; do
+			for f in "$d"/*Country*.mmdb "$d"/*City*.mmdb; do
+				[[ -r $f ]] || continue
+				# The answer looks like: "Germany" <utf8_string>
+				NT_CC=$(mmdblookup --file "$f" --ip "$1" country names en 2>/dev/null | awk -F'"' 'NF > 2 { print $2; exit }')
+				[[ -n $NT_CC ]] && break 2
+			done
+		done
+	fi
+	if [[ -z $NT_CC ]] && command -v geoiplookup >/dev/null 2>&1; then
+		f=geoiplookup
+		[[ $1 == *:* ]] && f=geoiplookup6
+		NT_CC=$("$f" "$1" 2>/dev/null | awk -F': ' '/Country/ && !/not found/ { print $2; exit }')
+	fi
+	NT_CC=${NT_CC//[[:cntrl:]]/?}
+	[[ -n $NT_CC ]]
 }
 
 # --- Windows command helpers (net.exe, netsh.exe) -------------------------------

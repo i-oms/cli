@@ -2,7 +2,8 @@
 # ============================================================================
 #  DATABASE MANAGER  (part of CLI TOOLBOX; shows the toolbox release version)
 #  Postgres, MySQL/MariaDB, Redis and SQLite through their own clients;
-#  Elasticsearch, OpenSearch, Typesense and Meilisearch over HTTP (search.sh).
+#  Elasticsearch, OpenSearch, Typesense and Meilisearch over HTTP (search.sh);
+#  MongoDB, SQL Server (mostly reading), PgBouncer and ProxySQL pools.
 #  Sheets 01 servers 02 databases 03 tables 04 objects 05 sessions 06 users
 #         07 queries (saved and recent)
 #  Keys   ↑↓ / j k  move    ←→ / Tab / h l  switch sheet    1–7  a sheet
@@ -12,7 +13,7 @@
 #         i new   d remove / drop   v settings · structure · definition · grants
 #         S schema filter   f object kind · sessions: locks …   c row count
 #         a advice: settings · growth · indexes, free space   + load more
-#         D dump / CSV  U restore  x maintain  t lock/unlock  P / A password
+#         D dump / CSV  U restore  x maintain  t (un)lock · pause pool  P / A password
 #         A on a saved query: a check with limits, alerts and a schedule
 #         K cancel (twice: end session)  T test  r refresh  / find  q quit
 #  Flags  -l / --list   plain tables (also without a TTY); --list --json: JSON
@@ -20,8 +21,8 @@
 #  Env    DB_CONF  DB_QUERIES  DB_TMO / DB_QTMO (s)  DB_READONLY=1  DB_DUMP_DIR
 #         DB_DOCKER_FILTER  DB_NO_DOCKER=1  DB_AUTO (s)  DB_ROWS (page, 100)
 #         DB_CHECKS  DB_XTMO (s, explain)  DB_SAMPLE (redis keys looked at)
-#  Needs  psql / mysql / redis-cli / sqlite3 / curl, or docker for containers
-#         (docker exec, no client needed). Passwords are never stored.
+#  Needs  psql / mysql / redis-cli / sqlite3 / mongosh / sqlcmd / curl, or docker
+#         (docker exec, no client here). Passwords are never stored.
 #  Config settings.conf, connections.conf, queries.conf, checks.conf, state/
 # ============================================================================
 
@@ -109,6 +110,13 @@ declare -F ut_free >/dev/null || ut_free() { BFREE=""; }
 . "${SCRIPT_DIR}/advice.sh" || exit 1
 # shellcheck source=change.sh
 . "${SCRIPT_DIR}/change.sh" || exit 1
+# MongoDB, SQL Server and the connection poolers: one file each.
+# shellcheck source=mongo.sh
+. "${SCRIPT_DIR}/mongo.sh" || exit 1
+# shellcheck source=mssql.sh
+. "${SCRIPT_DIR}/mssql.sh" || exit 1
+# shellcheck source=pooler.sh
+. "${SCRIPT_DIR}/pooler.sh" || exit 1
 
 # --- State ------------------------------------------------------------------
 SHEETS=7 # 0 servers  1 databases  2 tables  3 objects  4 sessions  5 users  6 queries
@@ -252,6 +260,8 @@ db_eng_label() { # engine -> EL: pg / mysql / maria / redis / sqlite
 	postgres) EL=pg ;;
 	mariadb) EL=maria ;;
 	elastic) EL=es ;;
+	mongodb) EL=mongo ;;
+	pgbouncer) EL=pgb ;;
 	opensearch) EL=os ;;
 	typesense) EL=ts ;;
 	*) EL=$1 ;;
@@ -263,6 +273,10 @@ db_default_port() { # engine -> DP
 	postgres) DP=5432 ;;
 	mysql | mariadb) DP=3306 ;;
 	redis) DP=6379 ;;
+	mongodb) DP=27017 ;;
+	mssql) DP=1433 ;;
+	pgbouncer) DP=6432 ;;
+	proxysql) DP=6032 ;;
 	elastic | opensearch) DP=9200 ;;
 	typesense) DP=8108 ;;
 	meili) DP=7700 ;;
@@ -289,6 +303,7 @@ db_ok_name() { [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]]; }
 db_qi() { # engine name -> QI, a quoted identifier
 	case $1 in
 	mysql | mariadb) QI="\`${2//\`/\`\`}\`" ;;
+	mssql) QI="[${2//]/]]}]" ;;
 	*) QI="\"${2//\"/\"\"}\"" ;;
 	esac
 }
@@ -327,23 +342,25 @@ db_is_docker() { db_opt "${C_OPT[$1]}" container; }
 # --- Connections file -----------------------------------------------------------
 # connections.conf (git-ignored), one connection per line, `|`-separated:
 #   name | engine | host | port | user | database | options
-# engine: postgres | mysql | mariadb | redis | sqlite | elastic | opensearch |
-# typesense | meili.  host: a name, an IP, a socket dir (postgres) / socket
+# engine: postgres | mysql | mariadb | redis | sqlite | mongodb | mssql |
+# elastic | opensearch | typesense | meili | pgbouncer | proxysql.  host: a name, an IP, a socket dir (postgres) / socket
 # file (mysql, also options socket=), or the database FILE for sqlite.
 # options: comma-separated key=value — sslmode= (postgres: disable|require|
 # verify-full …), ssl=1 (mysql/redis TLS), container=NAME (talk to that docker
 # container through `docker exec`), hostport=N (a container without curl:
 # its published API port), tls=1 / cacert=PATH (search over https),
-# apikey=1 (elastic/opensearch: the key is an API key, not a password).
+# apikey=1 (elastic/opensearch: the key is an API key, not a password),
+# authdb=NAME (mongodb: where the user is kept, admin by default).
 # Passwords are never written here: ~/.pgpass, ~/.my.cnf, REDISCLI_AUTH,
 # ELASTIC_PASSWORD, OPENSEARCH_PASSWORD, TYPESENSE_API_KEY, MEILI_MASTER_KEY,
 # or A in the TUI (kept in memory for the session only).
 DB_CONF_HEAD='# Database Manager connections (tools/db). One per line:
 #   name | engine | host | port | user | database | options
 # engine: postgres | mysql | mariadb | redis | sqlite (host = the .db file)
+#         mongodb | mssql (SQL Server) | pgbouncer | proxysql (admin console)
 #         elastic | opensearch | typesense | meili (search engines, over HTTP)
 # options: sslmode=require, ssl=1, socket=/path, container=NAME (docker exec)
-#          tls=1, cacert=/path, apikey=1 (search engines)
+#          tls=1, cacert=/path, apikey=1 (search engines), authdb=NAME (mongodb)
 # Passwords and keys are never stored here (use ~/.pgpass, ~/.my.cnf,
 # REDISCLI_AUTH, ELASTIC_PASSWORD, OPENSEARCH_PASSWORD, TYPESENSE_API_KEY,
 # MEILI_MASTER_KEY, or A in the tool).'
@@ -360,7 +377,9 @@ db_read_conf() { # -> "C|…" lines for the saved connections on stdout
 		e=$(db_trim_s "$e")
 		case $e in
 		postgres | postgresql | pg) e=postgres ;;
-		mysql | mariadb | redis | sqlite | elastic | opensearch | typesense | meili) ;;
+		mysql | mariadb | redis | sqlite | elastic | opensearch | typesense | meili | mongodb | mssql | pgbouncer | proxysql) ;;
+		mongo) e=mongodb ;;
+		sqlserver) e=mssql ;;
 		sqlite3) e=sqlite ;;
 		elasticsearch | es) e=elastic ;;
 		meilisearch) e=meili ;;
@@ -389,10 +408,17 @@ db_discover() { # saved-names -> "C|…" lines
 			[[ $n == ${DB_DOCKER_FILTER:-*} ]] || continue
 			local xo=""
 			case ${img##*/} in
+			*pgbouncer*) eng=pgbouncer ;;
+			proxysql*) eng=proxysql ;;
+			mongo | mongo:* | mongo@* | mongodb-*-server*) eng=mongodb ;;
 			postgres* | postgis* | timescale* | *pgvector*) eng=postgres ;;
 			mariadb*) eng=mariadb ;;
 			mysql* | percona*) eng=mysql ;;
 			redis* | valkey* | keydb*) eng=redis ;;
+			server | server:* | server@* | azure-sql-edge*)
+				[[ $img == mcr.microsoft.com/* ]] || continue
+				eng=mssql
+				;;
 			*)
 				sr_img_eng "$img" "$ports" || continue
 				eng=$SE
@@ -404,13 +430,14 @@ db_discover() { # saved-names -> "C|…" lines
 		done < <(dk ps --format '{{.Names}}|{{.Image}}|{{.Ports}}|{{.Status}}' 2>/dev/null)
 	fi
 	local p c e
-	for p in postgres:5432:psql mysql:3306:mysql redis:6379:redis-cli elastic:9200:curl typesense:8108:curl meili:7700:curl; do
+	for p in postgres:5432:psql mysql:3306:mysql redis:6379:redis-cli elastic:9200:curl typesense:8108:curl meili:7700:curl \
+		mongodb:27017:mongosh mssql:1433:sqlcmd pgbouncer:6432:psql proxysql:6032:mysql; do
 		e=${p%%:*}
 		c=${p##*:}
 		p=${p#*:}
 		p=${p%%:*}
 		command -v "$c" >/dev/null 2>&1 || {
-			[[ $e == mysql ]] && command -v mariadb >/dev/null 2>&1 || continue
+			[[ $c == mysql ]] && command -v mariadb >/dev/null 2>&1 || continue
 		}
 		case $saved in *" local:$e "*) continue ;; esac
 		(exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null || continue
@@ -453,10 +480,14 @@ umask 077; t=$(mktemp /tmp/.dbtool.XXXXXX 2>/dev/null) || t=/tmp/.dbtool.$$
 trap "rm -f $t" EXIT; trap "exit 129" HUP; trap : INT; trap "exit 143" TERM
 printf "[client]\nuser=%s\npassword=%s\n" "$u" "$p" >"$t"
 "$c" --defaults-extra-file="$t" --default-character-set=utf8mb4 ${d:+"--database=$d"} "$@"; r=$?; exit $r'
+# The port is the one in the server's process title ("redis-sentinel *:26379
+# [sentinel]"): a sentinel and many cluster nodes do not listen on 6379.
+DB_SH_RDP='p=$(tr "\0" " " </proc/1/cmdline 2>/dev/null | sed -n "s/^[^ ]*-se[a-z]* [^ ]*:\([0-9][0-9]*\) .*/\1/p"); p=${p:-6379}
+'
 DB_SH_RD='n=${1:-0}; shift 2
 [ -n "${REDIS_PASSWORD:-}" ] && export REDISCLI_AUTH="$REDIS_PASSWORD"
 c=redis-cli; command -v redis-cli >/dev/null 2>&1 || c=valkey-cli
-exec "$c" --no-auth-warning -n "$n" "$@"'
+'$DB_SH_RDP'exec "$c" --no-auth-warning -p "$p" -n "$n" "$@"'
 DB_SH_DUMP_PG='u=${2:-${POSTGRES_USER:-postgres}}; d=$1; shift 2; exec "$@" -U "$u" ${d:+"$d"}'
 
 db_my_args() { # idx client : in a client's subshell; the login and address options -> MYA. PWV from db_pw
@@ -487,6 +518,20 @@ db_client() { # idx db mode args... : run the engine client; stdin/stdout pass t
 	local i=$1 db=$2 mode=$3 e=${C_ENG[$1]} o=${C_OPT[$1]} h=${C_HOST[$1]} p=${C_PORT[$1]} u=${C_USER[$1]}
 	shift 3
 	local -a a=()
+	case $e in
+	mongodb)
+		mg_client "$i" "$db" "$mode"
+		return
+		;;
+	mssql)
+		ms_client "$i" "$db" "$mode" "$@"
+		return
+		;;
+	pgbouncer | proxysql)
+		pl_client "$i" "$mode" "$@"
+		return
+		;;
+	esac
 	if db_opt "$o" container; then
 		local ctr=$OV
 		local -a x=(exec -i)
@@ -590,7 +635,7 @@ db_q() { # idx db : stdin = SQL / redis commands -> rows on stdout, under DB_TMO
 	ut_tmo "$DB_TMO" db_client "$1" "$2" q "${@:3}"
 }
 
-db_qz() { # idx db sql [client-option...] -> QZ (rows; mysql tabs already `|`), QZE (stderr), rc
+db_qz() { # idx db sql [client-option...] -> QZ (rows; mysql and proxysql tabs already `|`), QZE (stderr), rc
 	# The script ends with a marker row; when it is missing the answer was cut
 	# short (docker exec on Windows can lose piped stdin under load) and the
 	# query runs once more. Refusals (auth, down, no client) are not retried.
@@ -606,7 +651,7 @@ db_qz() { # idx db sql [client-option...] -> QZ (rows; mysql tabs already `|`), 
 			rc=$?
 			QZE=""
 		fi
-		case $e in mysql | mariadb) QZ=$(printf '%s\n' "$QZ" | db_tab2bar) ;; esac
+		case $e in mysql | mariadb | proxysql) QZ=$(printf '%s\n' "$QZ" | db_tab2bar) ;; esac
 		if [[ $'\n'$QZ$'\n' == *$'\n'Z$'\n'* ]]; then
 			rc=0
 			break
@@ -623,9 +668,9 @@ db_qz() { # idx db sql [client-option...] -> QZ (rows; mysql tabs already `|`), 
 db_errclass() { # stderr text -> EC: auth | down | noclient | denied | error
 	case $1 in
 	*"command not found"* | *"not found"*"exec"* | *"executable file not found"*) EC=noclient ;;
-	*"password authentication failed"* | *"no password supplied"* | *"Access denied"* | *"NOAUTH"* | *"WRONGPASS"* | *"authentication failed"*) EC=auth ;;
-	*"Connection refused"* | *"could not connect"* | *"Can't connect"* | *"timed out"* | *"No such container"* | *"is not running"* | *"Could not connect"* | *"Name or service not known"* | *"could not translate host"* | *"unable to open database"*) EC=down ;;
-	*"permission denied"* | *"Permission denied"*) EC=denied ;;
+	*"password authentication failed"* | *"no password supplied"* | *"Access denied"* | *"Authentication failed"* | *"requires authentication"* | *"Login failed for user"* | *"ProxySQL Error: Access denied"* | *"NOAUTH"* | *"WRONGPASS"* | *"authentication failed"*) EC=auth ;;
+	*"Connection refused"* | *ECONNREFUSED* | *ENOTFOUND* | *"Login timeout expired"* | *"could not connect"* | *"Can't connect"* | *"timed out"* | *"No such container"* | *"is not running"* | *"Could not connect"* | *"Name or service not known"* | *"could not translate host"* | *"unable to open database"*) EC=down ;;
+	*"permission denied"* | *"Permission denied"* | *"not authorized on"* | *"permission was denied"* | *"FATAL:  not allowed"* | *"can only connect locally"*) EC=denied ;;
 	*) EC=error ;;
 	esac
 }
@@ -693,6 +738,20 @@ db_probe() { # idx -> one "P|name|st|ver|up|conn|max|size|role|err|curdb|curuser
 		sr_probe "$i"
 		return
 	fi
+	case $e in
+	mongodb)
+		mg_probe "$i"
+		return
+		;;
+	mssql)
+		ms_probe "$i"
+		return
+		;;
+	pgbouncer | proxysql)
+		pl_probe "$i"
+		return
+		;;
+	esac
 	tmp=$(mktemp "${TMPDIR:-/tmp}/dbtool.XXXXXX" 2>/dev/null) || tmp=/dev/null
 	case $e in
 	postgres | mysql | mariadb)
@@ -755,8 +814,10 @@ db_probe() { # idx -> one "P|name|st|ver|up|conn|max|size|role|err|curdb|curuser
 			maxclients) mx=$v ;;
 			used_memory) size=$v ;;
 			role) role=$v ;;
+			redis_mode) f=$v ;;
 			esac
 		done <<<"$out"
+		[[ -z $f || $f == standalone ]] || role+="${role:+ · }$f"
 		[[ -n $ver ]] || st=down
 		cdb=0
 		;;
@@ -850,6 +911,9 @@ db_details() { # idx db mode(full|sess) -> D/T/X/U lines (E|msg on failure)
 		;;
 	redis) db_redis_details "$i" "${db#db}" "$mode" ;;
 	elastic | opensearch | typesense | meili) sr_details "$i" "$db" "$mode" ;;
+	mongodb) mg_details "$i" "$db" "$mode" ;;
+	mssql) ms_details "$i" "$db" "$mode" ;;
+	pgbouncer | proxysql) pl_details "$i" ;;
 	sqlite)
 		[[ $mode == sess ]] && return 0
 		db_sqlite_details "$i"
@@ -1231,7 +1295,7 @@ scan_apply() { # [mode] ; stdin: scan_job output
 		fi
 		CAP_T=0 CAP_O=0 LIST_CAPPED=0
 		if db_idx "${DET_FOR%%|*}" && [[ ${C_ENG[$CI]} != sqlite ]]; then
-			[[ ${C_ENG[$CI]} == m* ]] && ni=$((ni / 2)) # its index cap is twice as high
+			[[ ${C_ENG[$CI]} == m[yao][srn]* ]] && ni=$((ni / 2)) # its index cap is twice as high
 			((${#T_NAME[@]} >= LIST_CAP)) && CAP_T=1
 			((ni >= LIST_CAP || nf >= LIST_CAP || nt >= LIST_CAP || ns >= LIST_CAP)) && CAP_O=1
 			LIST_CAPPED=$((CAP_T | CAP_O))
@@ -1441,6 +1505,7 @@ sess_state() { # idx -> SS / SC
 }
 
 is_redis() { cur_ok && [[ ${C_ENG[$CI]} == redis ]]; }
+is_mongo() { cur_ok && [[ ${C_ENG[$CI]} == mongodb ]]; }
 
 db_kind_word() { # object kind -> KW (word) KWP (plural) KWS (short) KWU (heading)
 	case $1 in
@@ -1465,7 +1530,7 @@ obj_state() { # object index, engine -> OS (state words) OC (dot code)
 		[[ $fl == *p* ]] && OS="primary key"
 		if [[ $fl == *x* ]]; then
 			OS="invalid index" OC=r
-		elif [[ $2 == postgres && $fl != *[puk]* && ${O_INFO2[$1]} == 0 ]]; then
+		elif [[ ($2 == postgres || $2 == mongodb || $2 == mssql) && $fl != *[puk]* && ${O_INFO2[$1]} == 0 ]]; then
 			# No scan since the statistics were last reset: a candidate to drop.
 			OS="$OS · never used" OC=y
 		fi
@@ -1509,7 +1574,10 @@ sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List colu
 	case $SHEET in
 	0) COLH=(SERVER STATE ENGINE VERSION:12 SESSIONS:9:r SIZE:7:r UPTIME:8:r HOST:30 USER:14 ROLE:10) ;;
 	1) COLH=(DATABASE SIZE TABLES OWNER:18 ENCODING:20) ;;
-	2) COLH=(TABLE SIZE ROWS DATA:7:r INDEXES:7:r KIND:10 SCHEMA:16) ;;
+	2)
+		COLH=(TABLE SIZE ROWS DATA:7:r INDEXES:7:r KIND:10 SCHEMA:16)
+		is_mongo && COLH=(COLLECTION SIZE DOCUMENTS DATA:7:r INDEXES:7:r KIND:10 DATABASE:16)
+		;;
 	3) COLH=(OBJECT INFO "BELONGS TO" DETAIL:44) ;;
 	4) COLH=(SESSION TIME STATE DATABASE:16 CLIENT:22 WAITING:18 APP:18 QUERY:70) ;;
 	5) COLH=(USER ACCESS RIGHTS "MEMBER OF:36" "VALID UNTIL:20") ;;
@@ -1595,8 +1663,8 @@ build_list() {
 	0)
 		# Grouped by type: RELATIONAL, KEY-VALUE, SEARCH (an empty group goes).
 		local fam
-		for fam in sql kv search; do
-			case $fam in sql) add_head RELATIONAL ;; kv) add_head KEY-VALUE ;; *) add_head SEARCH ;; esac
+		for fam in $DB_FAMS; do
+			case $fam in sql) add_head RELATIONAL ;; doc) add_head DOCUMENT ;; kv) add_head KEY-VALUE ;; pool) add_head POOLERS ;; *) add_head SEARCH ;; esac
 			for ((i = 0; i < ${#C_NAME[@]}; i++)); do
 				db_fam "${C_ENG[$i]}"
 				[[ $FAM == "$fam" ]] || continue
@@ -1643,6 +1711,7 @@ build_list() {
 				db_count "${T_ROWS[$i]}"
 				aux="$HN rows"
 				[[ $HN == 1 ]] && aux="1 row"
+				[[ $eng == mongodb ]] && aux="$HN docs"
 				[[ ${T_KIND[$i]} == v ]] && code=d aux=view
 				# Vacuum candidate: dead tuples over 20 % of the live ones.
 				[[ $eng == postgres ]] && ((T_DEAD[i] > 1000 && T_DEAD[i] * 5 > T_ROWS[i])) && code=y
@@ -1779,9 +1848,9 @@ prim_label() { # -> PRIM, what Enter does for the selection
 		return
 	fi
 	case $SHEET in
-	0) if [[ ${C_ST[$GI]} == ok ]] && sr_is "${C_ENG[$GI]}"; then PRIM="open indexes"; elif [[ ${C_ST[$GI]} == ok ]]; then PRIM="open databases"; elif [[ ${C_ST[$GI]} == auth ]]; then PRIM="enter password"; else PRIM="test again"; fi ;;
+	0) if [[ ${C_ST[$GI]} == ok ]] && sr_is "${C_ENG[$GI]}"; then PRIM="open indexes"; elif [[ ${C_ST[$GI]} == ok ]] && pl_is "${C_ENG[$GI]}"; then PRIM="open pools"; elif [[ ${C_ST[$GI]} == ok ]]; then PRIM="open databases"; elif [[ ${C_ST[$GI]} == auth ]]; then PRIM="enter password"; else PRIM="test again"; fi ;;
 	1) PRIM="open tables" ;;
-	2) if is_redis; then PRIM="view value"; else PRIM="browse rows"; fi ;;
+	2) if is_redis; then PRIM="view value"; elif is_mongo; then PRIM="browse documents"; else PRIM="browse rows"; fi ;;
 	3) PRIM="view definition" ;;
 	4) PRIM="view query" ;;
 	5) PRIM="view grants" ;;
@@ -1997,7 +2066,10 @@ det_server() {
 	cta_mark
 	prim_label
 	dl_cta "$SC" "$SS" "$PRIM"
-	if [[ ${C_ST[$i]} == ok ]]; then
+	if [[ ${C_ST[$i]} == ok ]] && eng_has; then
+		eng_keys
+		dl_keys "${KK[@]}"
+	elif [[ ${C_ST[$i]} == ok ]]; then
 		dl_keys "e|shell" "v|settings" "D|dump all" "T|test" "i|new" "d|remove"
 	else
 		dl_keys "A|password" "T|test" "e|shell" "i|new" "d|remove"
@@ -2034,6 +2106,11 @@ det_database() {
 	fi
 	cta_mark
 	dl_cta "$code" "${D_NAME[$i]}" "open tables"
+	if eng_has; then
+		eng_keys
+		dl_keys "${KK[@]}"
+		return
+	fi
 	case $e in
 	redis) dl_keys "e|shell" "D|dump" "d|flush" ;;
 	sqlite) dl_keys "e|shell" "D|backup" "x|vacuum" "v|info" ;;
@@ -2071,7 +2148,7 @@ det_object() {
 	case $k in
 	i)
 		[[ -n ${O_INFO[$i]} ]] && det_long columns "${O_INFO[$i]}"
-		if [[ $e == postgres ]]; then
+		if [[ $e == postgres || $e == mongodb || $e == mssql ]]; then
 			db_human "${O_SIZE[$i]}"
 			det_field size "$HB"
 			det_field scans "${O_INFO2[$i]:-0}"
@@ -2098,6 +2175,11 @@ det_object() {
 	esac
 	cta_mark
 	dl_cta "$OC" "$KW" "view definition"
+	if eng_has; then
+		eng_keys
+		dl_keys "${KK[@]}"
+		return
+	fi
 	if [[ $k == i && $e == postgres ]]; then
 		dl_keys "v|definition" "x|reindex" "d|drop" "f|kind" "S|schema"
 	else
@@ -2123,20 +2205,21 @@ det_table() {
 		dl_keys "v|value" "d|delete" "e|shell"
 		return
 	fi
-	local code=g st=table
+	local code=g st=table w="browse rows"
+	[[ $e == mongodb ]] && st=collection w="browse documents"
 	[[ ${T_KIND[$i]} == v ]] && st=view code=d
 	[[ ${T_KIND[$i]} == m ]] && st="materialized view"
 	[[ ${T_KIND[$i]} == p ]] && st="partitioned table"
 	[[ $e == postgres ]] && ((T_DEAD[i] > 1000 && T_DEAD[i] * 5 > T_ROWS[i])) && code=y st="$st · needs vacuum"
 	det_state "$code" "$st"
-	[[ -n ${T_SCH[$i]} ]] && det_field schema "${T_SCH[$i]}"
+	if [[ $e == mongodb ]]; then det_field database "${T_SCH[$i]}"; elif [[ -n ${T_SCH[$i]} ]]; then det_field schema "${T_SCH[$i]}"; fi
 	if [[ ${T_EXACT[$i]:-0} == 1 ]]; then
 		HN="${T_ROWS[$i]} (exact)"
 	else
 		db_count "${T_ROWS[$i]}"
 		[[ $e != sqlite ]] && HN+=" (estimate)"
 	fi
-	det_field rows "$HN"
+	if [[ $e == mongodb ]]; then det_field docs "$HN"; else det_field rows "$HN"; fi
 	s=$((T_DATA[i] + T_IDX[i]))
 	db_human "$s"
 	det_field total "$HB"
@@ -2167,6 +2250,11 @@ det_table() {
 		db_human "${T_DEAD[$i]}"
 		det_field free "$HB"
 		;;
+	mongodb | mssql)
+		[[ -n ${T_EXTRA[$i]} ]] && det_field about "${T_EXTRA[$i]}"
+		db_human "${T_DEAD[$i]}"
+		det_field free "$HB"
+		;;
 	esac
 	# Its indexes, from the OBJECTS list (fork-free).
 	local j ix="" nix=0
@@ -2181,7 +2269,12 @@ det_table() {
 		db_size_bars t "$i"
 	fi
 	cta_mark
-	dl_cta "$code" "$st" "browse rows"
+	dl_cta "$code" "$st" "$w"
+	if eng_has; then
+		eng_keys
+		dl_keys "${KK[@]}"
+		return
+	fi
 	dl_keys "v|structure" "c|count" "x|maintain" "D|dump / CSV" "S|schema" "d|drop" "e|shell"
 }
 
@@ -2198,7 +2291,7 @@ det_session() {
 	[[ -n ${X_XACT[$i]:-} ]] && db_dur "${X_XACT[$i]}" && det_field "tx open" "$HD"
 	if [[ ${X_STATE[$i]} == "idle in transaction"* ]] && ((X_SECS[i] >= 60)); then
 		DL+=("")
-		dl_wrap "$TX" "It waits for its program with a transaction open: its locks stay and vacuum is held back. K has no query to cancel; K a second time ends the session and rolls back."
+		dl_wrap "$TX" "It waits for its program with a transaction open: its locks stay, and old row versions cannot be cleaned up. K has no query to cancel; K a second time ends the session and rolls back."
 	fi
 	if [[ -n ${X_QUERY[$i]} ]]; then
 		det_sub "query"
@@ -2222,6 +2315,11 @@ det_session() {
 	fi
 	cta_mark
 	dl_cta "$SC" "$SS" "view query"
+	if eng_has; then
+		eng_keys
+		dl_keys "${KK[@]}"
+		return
+	fi
 	dl_keys "K|cancel" "K K|end session" "v|query"
 }
 
@@ -2250,6 +2348,11 @@ det_user() {
 	[[ ${U_NAME[$i]} == "${C_CUSR[$CI]}" || ${U_NAME[$i]} == "${C_CUSR[$CI]%%@*}" ]] && DL+=("${YE}this is the user the tool connects as${R}")
 	cta_mark
 	dl_cta "$code" "$st" "view grants"
+	if eng_has; then
+		eng_keys
+		dl_keys "${KK[@]}"
+		return
+	fi
 	dl_keys "v|grants" $([[ $e == redis ]] || printf 'E|rights') "t|lock" "P|password" "i|new" "d|drop"
 }
 
@@ -2327,11 +2430,52 @@ build_details() { # [visible rows]
 	det_trim "${1:-0}"
 }
 
+# --- Engines with keys of their own (mongo.sh, mssql.sh, pooler.sh) ------------
+eng_has() { # 0 when this sheet belongs to one of them -> EH (its prefix), CI
+	local i=-1
+	if ((SHEET == 0)); then sel_gi && i=$GI; elif cur_ok; then i=$CI; fi
+	((i >= 0)) || return 1
+	case ${C_ENG[$i]} in
+	mongodb) EH=mg ;;
+	mssql) EH=ms ;;
+	pgbouncer | proxysql) EH=pl ;;
+	*) return 1 ;;
+	esac
+	CI=$i
+}
+
+eng_act() { # EV : 0 when the key was done by the engine's own file, or means nothing for it
+	[[ $EV == KEY:* ]] && eng_has && "${EH}_act" "${EV#KEY:}"
+}
+
+eng_keys() { # -> KK, the keys of this sheet for the engine EH
+	case $EH:$SHEET in
+	m?:0) KK=("i|new" "e|shell" "v|settings" "T|test" "A|password" "d|remove") ;;
+	mg:1) KK=("e|shell" "D|dump" "U|restore" "i|new" "d|drop" "v|info") ;;
+	ms:1) KK=("e|shell" "v|info") ;;
+	mg:2) KK=("v|structure" "c|count" "D|dump" "d|drop" "e|shell") ;;
+	ms:2) KK=("v|structure" "c|count" "e|shell") ;;
+	mg:3) KK=("v|definition" "d|drop" "e|shell") ;;
+	ms:3) KK=("v|definition" "f|kind" "e|shell") ;;
+	mg:4) KK=("K|stop" "K K|end session" "v|query" "e|shell") ;;
+	ms:4) KK=("K K|end session" "v|query" "e|shell") ;;
+	mg:5) KK=("i|new" "P|password" "v|grants" "d|drop") ;;
+	ms:5) KK=("v|grants" "e|shell") ;;
+	pl:0) KK=("i|new" "e|console" "v|settings" "t|pause / resume" "T|test" "A|password" "d|remove") ;;
+	pl:4) KK=("v|view" "e|console") ;;
+	pl:*) KK=("e|console") ;;
+	*) KK=("R|new" "E|edit" "w|save" "W|read-only" "v|view" "d|delete") ;;
+	esac
+	[[ $EH == mg && $SHEET == 0 ]] && KK=("D|dump" "${KK[@]}")
+	[[ $EH != pl && $SHEET == [1-5] ]] && KK+=("R|query")
+	return 0
+}
+
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	if zv_cur; then
 		zv_keyhints
-		KK+=("R|query" "e|shell")
+		if [[ $ZV == p ]]; then KK+=("e|console"); else KK+=("R|query" "e|shell"); fi
 		return 0
 	fi
 	case $SHEET in
@@ -2352,6 +2496,7 @@ sheet_keys() {
 	6) KK=("R|new" "E|edit" "w|save" "X|explain" "A|check" "W|read-only" "v|view" "D|csv" "d|delete") ;;
 	esac
 	((SHEET > 0 && SHEET < 5)) && KK+=("R|query" "X|explain")
+	eng_has && eng_keys
 	(((SHEET == 2 && CAP_T) || (SHEET == 3 && CAP_O))) && KK=("+|load more" "${KK[@]}")
 	sr_keys
 	return 0
@@ -2512,7 +2657,11 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it
 		SHOWN="${DB_SHOW_PREFIX}${DB_SHOW:-redis command}"
 		return
 		;;
-	db_pipe_to | db_feed_to)
+	mg_do | mg_kill_job | ms_kill_job | pl_do)
+		SHOWN=$DB_SHOW_PREFIX$DB_SHOW
+		return
+		;;
+	db_pipe_to | db_feed_to | mg_restore_in)
 		SHOWN="${DB_SHOW:-$*}"
 		return
 		;;
@@ -2587,7 +2736,7 @@ printf "[client]\nuser=%s\npassword=%s\n" "$u" "$w" >"$t"
 DB_SH_RDB='f=$(mktemp /tmp/.dbtool.XXXXXX 2>/dev/null) || f=/tmp/.dbtool.$$.rdb
 [ -n "${REDIS_PASSWORD:-}" ] && export REDISCLI_AUTH="$REDIS_PASSWORD"
 c=redis-cli; command -v redis-cli >/dev/null 2>&1 || c=valkey-cli
-"$c" --no-auth-warning --rdb "$f" >&2 && cat "$f"; r=$?; rm -f "$f"; exit $r'
+'$DB_SH_RDP'"$c" --no-auth-warning -p "$p" --rdb "$f" >&2 && cat "$f"; r=$?; rm -f "$f"; exit $r'
 
 db_tool() { # idx prog args... : a server tool (pg_dump, pg_restore, psql, mysqldump, mysql)
 	# with the connection's host/port/user; stdin/stdout pass through.
@@ -2694,7 +2843,7 @@ db_feed() { # file -> its content on stdout (gunzip for .gz)
 
 db_show() { # idx db [display] -> DB_SHOW_PREFIX (and DB_SHOW) for cmd_label
 	local e=${C_ENG[$1]} c
-	case $e in postgres) c=psql ;; mysql | mariadb) c=mysql ;; redis) c=redis-cli ;; *) c=sqlite3 ;; esac
+	case $e in postgres) c=psql ;; mysql | mariadb) c=mysql ;; redis) c=redis-cli ;; mongodb) c=mongosh ;; mssql) c=sqlcmd ;; *) c=sqlite3 ;; esac
 	DB_SHOW_PREFIX="$c ${C_NAME[$1]}${2:+/$2}> "
 	DB_SHOW=${3:-}
 }
@@ -2775,7 +2924,7 @@ conn_live() { # form hook: a file for sqlite, a server for the rest
 	form_off file $((1 - lite))
 	for f in h p u; do form_off "$f" "$lite"; done
 	form_off d "$lite"
-	[[ $eng == redis ]] && form_off d 1
+	[[ $eng == redis || $eng == pgbouncer || $eng == proxysql ]] && form_off d 1
 	if sr_is "$eng"; then
 		form_off d 1
 		[[ $eng == elastic || $eng == opensearch ]] || form_off u 1
@@ -2822,13 +2971,13 @@ do_new_conn() {
 	term_open "New connection"
 	form_new
 	form_add name name text
-	form_add eng engine pick postgres "" "postgres|mysql|mariadb|redis|sqlite|elastic|opensearch|typesense|meili"
+	form_add eng engine pick postgres "" "postgres|mysql|mariadb|redis|sqlite|mongodb|mssql|elastic|opensearch|typesense|meili|pgbouncer|proxysql"
 	form_add file "database file" text "" "a path; sqlite3 creates it on first use"
 	form_add h host text 127.0.0.1 "or a socket path"
 	form_add p port text "" "empty = the engine's default"
 	form_add u user text "" "empty = the client's default"
 	form_add d database text "" "empty = the default"
-	form_add o options text "" "sslmode=require, ssl=1, container=NAME, tls=1, cacert=PATH"
+	form_add o options text "" "sslmode=require, ssl=1, container=NAME, tls=1, cacert=PATH, authdb=NAME"
 	form_run Save conn_check conn_live || {
 		term_close "cancelled"
 		return
@@ -2842,6 +2991,7 @@ do_new_conn() {
 		db_default_port "$eng"
 		h=${h:-127.0.0.1} p=${p:-$DP}
 		[[ $eng == redis ]] && d=0
+		pl_is "$eng" && d=""
 		sr_is "$eng" && d=""
 		[[ $eng == typesense || $eng == meili ]] && u=""
 	fi
@@ -2949,6 +3099,9 @@ db_settings_out() { # idx
 	mysql | mariadb) db_sql "$1" "" "SHOW GLOBAL VARIABLES;" ;;
 	redis) printf 'INFO everything\n' | db_client "$1" 0 s ;;
 	sqlite) db_sql "$1" "" "pragma page_size; pragma page_count; pragma journal_mode; pragma user_version; pragma compile_options;" ;;
+	mongodb) mg_settings_out "$1" ;;
+	mssql) ms_settings_out "$1" ;;
+	pgbouncer | proxysql) pl_settings_out "$1" ;;
 	esac
 }
 
@@ -2964,12 +3117,16 @@ select pg_size_pretty(pg_database_size(current_database())) as size, current_set
 		;;
 	redis) printf 'INFO keyspace\nDBSIZE\n' | db_client "$i" "${d#db}" s ;;
 	sqlite) printf '.schema\n' | db_client "$i" "" s ;;
+	mongodb) mg_db_out "$i" "$d" ;;
+	mssql) ms_db_out "$i" "$d" ;;
 	esac
 }
 
 db_ddl_out() { # idx table-index : structure and DDL of a table (redis: a key's value)
 	local i=$1 t=$2 e=${C_ENG[$1]} q1 q2
 	case $e in
+	mongodb) mg_coll_out "$i" "$CURDB" "${T_NAME[$t]}" ;;
+	mssql) ms_table_out "$i" "$t" ;;
 	postgres)
 		db_qi postgres "${T_SCH[$t]}"
 		q1=$QI
@@ -3048,6 +3205,8 @@ select datname as database, has_database_privilege($QL, datname, 'CONNECT') as c
 		db_qr "$u"
 		printf 'ACL GETUSER %s\n' "$QR" | db_client "$i" 0 s
 		;;
+	mongodb) mg_grants_out "$i" "$u" ;;
+	mssql) ms_grants_out "$i" "$u" ;;
 	esac
 }
 
@@ -3656,6 +3815,10 @@ do_dump() { # [database] : D ; the argument comes from cli_verb
 	fi
 	sel_server || return
 	e=${C_ENG[$CI]}
+	if [[ $e == mongodb ]]; then
+		mg_dump "$db"
+		return
+	fi
 	case $SHEET in
 	0) if [[ -n $db ]]; then scope=db; else scope=all; fi ;;
 	1)
@@ -3835,7 +3998,7 @@ do_dump() { # [database] : D ; the argument comes from cli_verb
 # dump is compressed. So a small disk is a question, never a refusal, and what
 # is not known is said and asks nothing.
 db_room() { # folder scope format database table-index schema : 1 = stopped by the answer
-	local i n="" gz=1 est how="" free
+	local i n="" gz=1 est how="" free MGN
 	case ${C_ENG[$CI]}:$3 in *:csv | sqlite:* | redis:*) gz=0 ;; esac
 	case $2 in
 	table)
@@ -3845,14 +4008,17 @@ db_room() { # folder scope format database table-index schema : 1 = stopped by t
 	schema) for ((i = 0; i < ${#N_NAME[@]}; i++)); do [[ ${N_DB[$i]} == "$4" && ${N_NAME[$i]} == "$6" ]] && n=${N_SIZE[$i]}; done ;;
 	db)
 		# Asked now: from the command line no list is loaded.
-		if [[ ${C_ENG[$CI]} == postgres ]]; then
+		if [[ ${C_ENG[$CI]} == mongodb ]]; then
+			mg_size "$CI" "$4"
+			n=$MGN ZQ="" gz=0 # its files are compressed already
+		elif [[ ${C_ENG[$CI]} == postgres ]]; then
 			db_ql postgres "$4"
 			zq_pg "select 'N', pg_database_size(datname) from pg_database where datname=$QL;"
 		else
 			db_ql mysql "$4"
 			zq_my "SELECT 'N', SUM(DATA_LENGTH+INDEX_LENGTH) FROM information_schema.TABLES WHERE TABLE_SCHEMA=$QL;"
 		fi
-		db_qz "$CI" "$([[ ${C_ENG[$CI]} == postgres ]] && printf '%s' "${C_DB[$CI]}")" "$ZQ" &&
+		[[ -n $ZQ ]] && db_qz "$CI" "$([[ ${C_ENG[$CI]} == postgres ]] && printf '%s' "${C_DB[$CI]}")" "$ZQ" &&
 			while IFS='|' read -r i est; do [[ $i == N ]] && n=$est; done <<<"$QZ"
 		;;
 	*) n=${C_SIZE[$CI]:-} ;;
@@ -3893,6 +4059,10 @@ db_pipe_to() { # file raw|gz cmd... : cmd's stdout into file (gzipped when gz)
 
 do_restore() { # U : a dump file into a database (new or the selected one)
 	need_cur || return
+	if is_mongo; then
+		mg_restore
+		return
+	fi
 	local e=${C_ENG[$CI]} f target a kind new=0
 	case $e in
 	redis)
@@ -4199,14 +4369,19 @@ do_count() { # c : the exact row count of the selected table, in the background
 		return
 	}
 	local db=$CURDB
-	[[ ${C_ENG[$CI]} == postgres ]] || db=""
+	[[ ${C_ENG[$CI]} == m[os]* || ${C_ENG[$CI]} == postgres ]] || db=""
 	db_tbl_ref "$GI"
 	CNT_FOR=$GI
 	CNT_NAME=${T_NAME[$GI]}
 	BUSY_MSG="counting ${CNT_NAME}…"
 	JOB=count
 	toast "" ""
-	bg_start db_count_job "$CI" "$db" "SELECT 'C', count(*) FROM $TR;" || {
+	local -a j=(db_count_job "$CI" "$db" "SELECT 'C', count(*) FROM $TR;")
+	case ${C_ENG[$CI]} in
+	mongodb) j=(mg_count_job "$CI" "$db" "$CNT_NAME") ;;
+	mssql) j=(ms_count_job "$CI" "$db" "$TR") ;;
+	esac
+	bg_start "${j[@]}" || {
 		JOB=""
 		toast "cannot start a background job" "$RE"
 	}
@@ -4292,7 +4467,7 @@ q_secret() { # query : 0 when it looks like it carries a password or key
 		shopt -s nocasematch
 		nc=1
 	}
-	case $1 in *password* | *identified* | *requirepass* | *masterauth* | *"acl setuser"* | *secret* | *"pgp_sym"* | \
+	case $1 in *password* | *identified* | *requirepass* | *masterauth* | *"pwd"* | *"acl setuser"* | *secret* | *"pgp_sym"* | \
 		*auth2* | *aes_encrypt* | *aes_decrypt* | *des_encrypt* | *"encrypt("* | *"crypt("*) r=0 ;; esac
 	[[ $1 =~ (^|[[:space:]\;])auth[[:space:]] ]] && r=0
 	[[ $1 =~ ://[^/[:space:]@:]+:[^/[:space:]@]+@ ]] && r=0 # a URI with user:password@
@@ -4546,7 +4721,8 @@ q_fix() { # engine query -> QF : without blank edges; an SQL query that does not
 	s=${s#"${s%%[![:space:]]*}"}
 	s=${s%"${s##*[![:space:]]}"}
 	QF=$s
-	[[ -n $s && $1 != redis ]] || return 0
+	[[ $1 == mongodb ]] && while [[ $QF == *[\;[:space:]] ]]; do QF=${QF%?}; done
+	[[ -n $s && $1 != redis && $1 != mongodb ]] || return 0
 	q_split "$1" "$s"
 	((QPEND)) || return 0
 	# After a comment on the last line it goes on a line of its own (the
@@ -4636,6 +4812,16 @@ q_meta() { # engine command -> QS : a psql / mysql backslash command or a sqlite
 q_class() { # engine query -> QCL read|write|danger, QWHY (the first statement past read), QN (statements)
 	local e=$1 line w rest c nc=0 k
 	QCL=read QWHY="" QN=0
+	case $e in
+	mongodb)
+		mg_q_class "$2"
+		return 0
+		;;
+	mssql)
+		ms_q_class "$2"
+		return 0
+		;;
+	esac
 	shopt -q nocasematch || {
 		shopt -s nocasematch
 		nc=1
@@ -4709,6 +4895,16 @@ q_sqlite_safe() { # : sqlite3 has -safe (3.37+); asked once
 q_exec() { # idx db query out-file [guard] : the statements as written; output (filtered) into the file
 	# guard 1 = the server refuses writes (default: read-only mode)
 	# -> QRC, QSEEN (1 = the end marker came back), QSUM (short result), QERR, QLAST
+	case ${C_ENG[$1]} in
+	mongodb)
+		mg_q_exec "$1" "$2" "$3" "$4"
+		return
+		;;
+	mssql)
+		ms_q_exec "$1" "$2" "$3" "$4" "${5:-$DB_READONLY}"
+		return
+		;;
+	esac
 	local i=$1 e=${C_ENG[$1]} g=${5:-$DB_READONLY} pre="" end="" raw="$4.raw" skip=0 bye=0 tok="__DBQ_END_${RANDOM}${RANDOM}__"
 	local -a a=()
 	case $e in
@@ -4792,6 +4988,10 @@ q_ro_refused() { # engine error : the server refused a write under the read-only
 q_target() { # the server and database a query runs on -> CI, QDB (client argument), QDBN (shown)
 	local db=""
 	sel_server || return 1
+	pl_is "${C_ENG[$CI]}" && {
+		toast "a pooler's console takes no queries from here — e opens it" "$YE"
+		return 1
+	}
 	if ((SHEET == 0)); then db=${C_DB[$CI]:-${C_CDB[$CI]}}; else db=$CURDB; fi
 	((SHEET == 1)) && sel_gi && ((GI < SCH_BASE)) && db=${D_NAME[$GI]}
 	QDBN=$db QDB=$db
@@ -4994,6 +5194,7 @@ do_query_new() { # R : a query typed on one line, or in the editor, on the curre
 	q_target || return
 	local lab="SQL" sql
 	[[ ${C_ENG[$CI]} == redis ]] && lab="Redis command(s)"
+	[[ ${C_ENG[$CI]} == mongodb ]] && lab="mongosh, such as db.orders.find({qty: 5})"
 	sr_is "${C_ENG[$CI]}" && lab="METHOD /path (a body: the editor)"
 	term_open "Query — ${C_NAME[$CI]}${QDBN:+ / $QDBN}"
 	printf '  %sOne line here, or Enter on an empty line for the editor (several statements).%s\n\n' "$DI" "$R"
@@ -5393,6 +5594,16 @@ dr_key() { # key : the browser's own keys -> 0 = read again
 do_data() { # Enter on TABLES : all the table's rows in the viewer, read a page at a time
 	need_cur || return
 	sel_gi || return
+	case ${C_ENG[$CI]} in
+	mongodb)
+		mg_docs
+		return
+		;;
+	mssql)
+		ms_rows
+		return
+		;;
+	esac
 	local DR_DB=$CURDB DR_REF DR_WHERE="" DR_ORDER="" DR_KEY="" DR_EXP=0 DR_N=${T_ROWS[$GI]} DR_EXACT=${T_EXACT[$GI]:-0}
 	db_tbl_ref "$GI"
 	DR_REF=$TR
@@ -5490,6 +5701,8 @@ db_obj_out() { # idx object-index : an object's definition, as the server gives 
 	db_kind_word "$k"
 	printf -- '-- %s %s%s%s\n\n' "$KW" "${O_SCH[$o]:+${O_SCH[$o]}.}" "${O_NAME[$o]}" "${O_TBL[$o]:+ on ${O_TBL[$o]}}"
 	case $e in
+	mongodb) mg_index_out "$i" "$CURDB" "${O_TBL[$o]}" "${O_NAME[$o]}" ;;
+	mssql) ms_obj_out "$i" "$o" ;;
 	postgres)
 		[[ $id =~ ^[0-9]+$ ]] || id=0
 		case $k in
@@ -5706,7 +5919,7 @@ cur_db_follow() { # $1 = SEL before the event: the DATABASES selection switches 
 	((SEARCHING || HELP || SETTINGS)) && return 0
 	cur_ok || return 0
 	zv_cur && return 0 # its rows are no databases
-	case ${C_ENG[$CI]} in postgres | mysql | mariadb | redis | elastic | opensearch | typesense | meili) ;; *) return 0 ;; esac
+	case ${C_ENG[$CI]} in postgres | mysql | mariadb | redis | elastic | opensearch | typesense | meili | mongodb | mssql) ;; *) return 0 ;; esac
 	sel_gi || return 0
 	local ndb=""
 	if sr_is "${C_ENG[$CI]}"; then
@@ -5735,6 +5948,7 @@ handle_ev() {
 	zv_key && return 0
 	sr_act && return 0
 	sr_key_ok || return 0
+	eng_act && return 0
 	case "$EV" in
 	KEY:i) do_new ;;
 	KEY:d) do_remove ;;
@@ -5839,6 +6053,7 @@ db_waits() { # idx -> L / W / T / E lines
 		[[ $io =~ ^[0-9]+$ ]] || io=""
 		[[ -z $link ]] || printf 'L|this replica|%s|%s\n' "$io" "$([[ $link == up ]] && printf up || printf stopped)"
 		;;
+	mongodb) mg_waits "$i" ;;
 	esac
 }
 
@@ -5897,8 +6112,8 @@ EOF
 	fi
 	case ${C_ENG[$gi]}:$db in
 	# "=" and "://": pg_dump would read a connection string, to any server.
-	postgres:-* | mysql:-* | mariadb:-* | *:*=* | *:*://*) cli_bad "not a database name: $db" ;;
-	postgres:* | mysql:* | mariadb:* | redis: | sqlite:) do_dump "$db" ;;
+	postgres:-* | mysql:-* | mariadb:-* | mongodb:-* | *:*=* | *:*://*) cli_bad "not a database name: $db" ;;
+	postgres:* | mysql:* | mariadb:* | mongodb:* | redis: | sqlite:) do_dump "$db" ;;
 	redis:* | sqlite:*) cli_bad "${C_ENG[$gi]} dumps the whole server: leave the database out" ;;
 	*) cli_bad "dump does not work on ${C_ENG[$gi]}" ;;
 	esac
@@ -5977,7 +6192,7 @@ EOS
 	printf '\n  SERVERS (%s)\n' "${#C_NAME[@]}"
 	printf '  %-24s %-10s %-10s %-10s %-9s %-11s %-8s %s\n' NAME TYPE ENGINE STATE VERSION SESSIONS SIZE WHERE
 	local fam ord=()
-	for fam in sql kv search; do
+	for fam in $DB_FAMS; do
 		for ((i = 0; i < ${#C_NAME[@]}; i++)); do
 			db_fam "${C_ENG[$i]}"
 			[[ $FAM == "$fam" ]] && ord+=("$i")
@@ -5994,7 +6209,7 @@ EOS
 		local where=${C_HOST[$i]}${C_PORT[$i]:+:${C_PORT[$i]}} ft
 		db_opt "${C_OPT[$i]}" container && where="docker exec $OV"
 		db_opt "${C_OPT[$i]}" hostport && where="${where#docker exec } on 127.0.0.1:$OV"
-		case $FAM in sql) ft=relational ;; kv) ft=key-value ;; *) ft=search ;; esac
+		case $FAM in sql) ft=relational ;; doc) ft=document ;; kv) ft=key-value ;; pool) ft=pooler ;; *) ft=search ;; esac
 		# A search engine's health (yellow / red) is its state; its
 		# sessions column shows the document count.
 		if [[ $st == ok ]] && sr_is "${C_ENG[$i]}"; then
@@ -6013,12 +6228,12 @@ EOS
 	return 0
 }
 
-usage() { # header lines 5-22 without the leading "# " (no sed: two forks)
+usage() { # header lines 5-23 without the leading "# " (no sed: two forks)
 	local l n=0
 	while IFS= read -r l; do
 		n=$((n + 1))
 		((n < 5)) && continue
-		((n > 22)) && break
+		((n > 23)) && break
 		[[ $l == \#* ]] && l=${l#\#} l=${l# }
 		printf '%s\n' "$l"
 	done <"$SELF"

@@ -13,7 +13,7 @@ passes of what could be looked at; when a third is unknown `--check score` says
 
 **Reading.** Linux: `sshd -T`, and per `Match` block with the first user, address or
 host it names (`SSHD_M_SH`); fail2ban over its client (`F2B_SH`); `cscli decisions
-list -o raw`; `/etc/shadow` through an awk that prints account names only, never a
+list -o json` (the raw form has no time and quotes reasons with a comma); `/etc/shadow` through an awk that prints account names only, never a
 hash; `ls -ldn` for modes; `/proc/sys`; the kernel or audit log for denials
 (`DENY_SH`). Root through `sudo -n` only, a scan never asks. macOS: `spctl`, `csrutil`,
 `fdesetup`, the firewall's state. Windows: one PowerShell start. `SEC_FIXTURES=DIR`
@@ -80,8 +80,9 @@ users and `~/.ssh` modes with ssh, which hold the fix. In users, `i` on LOGINS r
 screen through tmux (32), AIDE, rkhunter and chkrootkit for real, CrowdSec and SELinux
 with stub commands, saved output on bash 3.2 and 5, list and file scan on Alpine,
 Rocky, openSUSE and Arch, Windows 11. Not run for real: SELinux, AppArmor, auditd,
-CrowdSec, macOS, a systemd host. After a review: 35 checks on Debian 12 (over a real
-ssh and sudo) and 12 on Rocky 9 with an ordinary sudo account.
+macOS, a systemd host. After a review: 35 checks on Debian 12 (over a real
+ssh and sudo) and 12 on Rocky 9 with an ordinary sudo account. Reading the decisions of a real
+CrowdSec 1.8.3 (2027-01-02); banning through it only with a stub.
 
 **Limits.** A machine that restarts while an undo timer runs keeps the change. A `Match`
 block is judged with one login that fits it; what cannot be tried is `unknown`.

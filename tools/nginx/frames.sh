@@ -75,7 +75,7 @@ fr_nginx_fixture() {
 	H_TEXT=("2027-01-02 10:11:12  https: tested and reloaded" "2027-01-01 09:00:00  edit: taken back: the config test fails with this change")
 
 	local m='# >>> toolbox'
-	S_SET=("$m settings id=0a1b2c3d headers=y hsts=1y gzip=y rate=10 body=50m allow=10.0.0.0/8,192.0.2.7 cache=30d login=toolbox-example.com-0a1b2c3d.htpasswd" "" "" "" "" "" "$m settings id=1a2b3c4d headers=y hsts=off gzip=n rate= body= allow= cache= login=" "")
+	S_SET=("$m settings id=0a1b2c3d headers=y hsts=1y gzip=y rate=10 body=50m allow=10.0.0.0/8,192.0.2.7 deny=10.9.0.0/16,2001:db8:bad::/48 cache=30d login=toolbox-example.com-0a1b2c3d.htpasswd" "" "" "" "" "" "$m settings id=1a2b3c4d headers=y hsts=off gzip=n rate= body= allow= cache= login=" "")
 	S_MNT=("" "" "" "" "" "" "" "")
 	B_UP=(app app 日本語の上流サーバー frame_fixture_a_very_long_upstream_name_that_must_clip "" "")
 	B_ADDR=(127.0.0.1:3000 127.0.0.1:3001 unix:/run/a/very/long/folder/for/the/socket/of/the/application.sock "[2001:db8:0:1:2:3:4:5]:8443" 127.0.0.1:9000 192.0.2.9:5432)

@@ -9,7 +9,7 @@ Moved unchanged from `AGENTS.md` §4; "§" numbers still refer to
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
 | `./cli.sh`                                          | opens the toolbox TUI on a TTY; otherwise usage + tool table                                                                                                                                           | 0                                                  |
 | `./cli.sh list` / `ls` `[--json]`                   | tool table only                                                                                                                                                                                        | 0                                                  |
-| `./cli.sh doctor [TOOL]`                            | the toolbox itself (bash, terminal, writable) and each tool's `needs=` programs, found or missing on `PATH`, and the install command for apt, dnf, apk, pacman, zypper, brew or winget (`DOCTOR_PKGS`) | 0, 1 toolbox problem, 2 bad argument               |
+| `./cli.sh doctor [TOOL]`                            | the toolbox itself (bash, terminal, settings and every existing `state/` really writable) and each tool's `needs=` programs, found or missing on `PATH`, and the install command for apt, dnf, apk, pacman, zypper, brew or winget (`DOCTOR_PKGS`) | 0, 1 toolbox problem, 2 bad argument               |
 | `./cli.sh notify [list\|add\|test\|send\|remove]`   | the channels of `lib/notify.sh`; targets and tokens come from a prompt or stdin, never from argv                                                                                                       | 0, 1 failed, 2 bad argument or unknown channel     |
 | `./cli.sh find [--json] TEXT [TOOL…]`               | the rows of every `--list --json` that hold `TEXT` (see "Search")                                                                                                                                      | 0, 1 not found, 2 bad argument, 3 not found but a tool did not answer|
 | `./cli.sh report [--md\|--html\|--json] [--out FILE]`, `--snapshot`, `--snapshots`, `--accept [NAME]`, `--diff [--json] [OLD [NEW]]` | describes the machine and says what changed since the accepted snapshot (see "Report") |
@@ -202,11 +202,13 @@ that starts with `@`, can never be dispatched.
 (`find_worker` claims the next one), each under `ut_tmo` (`FIND_TIMEOUT`, 20 s, Windows 45), and
 filters the rows with `UT_ROWS_AWK` + `FIND_AWK`. The match is on the row as printed, all
 values joined, so a new tool with `--list --json` is searched without any change. `map`
-is left out unless named (`FIND_SKIP`: it runs nine others again), and so are rows of
+is left out unless named (`FIND_SKIP`: it runs ten others again), and so are rows of
 `proc` that are this search itself. The TUI's `f` runs the same command with
 `TOOLBOX_FIND_OUT=FILE`, shows the rows (`find_pick`) and opens the tool with
 `TOOLBOX_SEARCH=TEXT`; `sheet_loop` in `lib/tui.sh` puts that in the search bar and goes
 to the first sheet with a match (`sheet_seek`).
+Of several matches the row whose name holds the text as a whole word is selected (`80` before `8080`).
+`sheet_open_tool NAME TEXT` uses the same variable for the jumps of `O`.
 
 **Report.** `cmd_report` asks the tools named in `RP_SPEC` (`lib/report.sh`) for
 `--list --json` (`ask_tools`, shared with the search; `REPORT_TIMEOUT`, 60 s each) and
@@ -231,6 +233,15 @@ HTML pages and `--diff` are made from such files only.
 - **Remote:** `@host report` runs there and keeps its snapshots there; `--out` names a file
   on this machine.
 - `health` runs `report --diff --json` for its `drift` check.
+- **New tables and old snapshots:** the head has `tables`, the ids the report was asked for (`RP_IDS`).
+  A table that one side does not know is "not compared" and does not change the exit code.
+  `proxy_sites` and `proxy_servers` come from `proxy --list --json`; servers that Traefik did not read from
+  a file are left out, since Docker gives them new addresses.
+
+**Doctor.** `DOCTOR_PKGS` has one row per command: apt, dnf, apk, pacman, zypper, brew, winget, `-` = no
+such package. One unknown name stops a whole `apt-get install`, so an apt name must exist in Debian stable,
+oldstable and the Ubuntu LTS. Commands that come with the system have no row. `doctor_state` writes and removes
+`.doctor.PID` in `state/` and each `tools/*/state` that exists; a folder that refuses makes the exit code 1.
 
 **Export and import.** `cmd_settings` runs `ex_export` / `ex_import` of
 `lib/export.sh`. Both work on this machine only (refused after `@host`).

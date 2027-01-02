@@ -22,9 +22,9 @@
 #         --report [--json]    3-2-1: copies, places, off-site;  --pitr ID  (key H)
 #         --jobs FILE  --state DIR   another jobs file / state folder
 #                              (also env BACKUP_JOBS, BACKUP_STATE)
-#  Needs  tar + gzip; rsync for snapshot mode; pg_dump, mysqldump, sqlite3,
-#         redis-cli or docker for database jobs; age or gpg, rclone, restic or
-#         borg when a job asks for them. jobs.conf / settings.conf here
+#  Needs  tar + gzip; rsync for snapshot mode; pg_dump, mysqldump, sqlite3, redis-cli,
+#         mongodump, curl or docker for databases; wsl.exe; age or gpg, rclone, restic
+#         or borg when a job asks for them. jobs.conf / settings.conf here
 # ============================================================================
 
 [[ -n "${BASH_VERSION:-}" ]] || {
@@ -68,6 +68,8 @@ SC_LIB="${SCRIPT_DIR}/../../lib/sched.sh"
 . "${SCRIPT_DIR}/store.sh" || exit 1
 # shellcheck source=engine.sh
 . "${SCRIPT_DIR}/engine.sh" || exit 1
+# shellcheck source=types.sh
+. "${SCRIPT_DIR}/types.sh" || exit 1
 
 TOOLBOX_VERSION=dev
 [[ -n ${_TUI_LIB_LOADED:-} ]] && resolve_version "${SCRIPT_DIR}/../.."
@@ -258,6 +260,7 @@ bk_opt() { # options key -> BO (value, "" when unset)
 # --- jobs.conf ------------------------------------------------------------------
 # id | type | source | destination | schedule | keep | excludes | options [| key=value]…
 # (schema in the header the tool writes, and in AGENTS.md §5p; the last part: store.sh)
+BK_TYPES=" folder postgres mysql sqlite redis mongodb postgres-all mysql-all elastic volume config wsl "
 bk_parse_line() { # raw -> BJ_* ; 1 + BJ_BAD when not a valid job
 	local raw=$1 n
 	local -a f=()
@@ -284,7 +287,7 @@ bk_parse_line() { # raw -> BJ_* ; 1 + BJ_BAD when not a valid job
 		BJ_BAD="needs at least 5 fields (id|type|source|dest|schedule)"
 	elif ! bk_ok_id "$BJ_ID"; then
 		BJ_BAD="bad id \"$BJ_ID\" (letters, digits, . _ -)"
-	elif [[ $BJ_TYPE != folder && $BJ_TYPE != postgres && $BJ_TYPE != mysql && $BJ_TYPE != sqlite && $BJ_TYPE != redis && $BJ_TYPE != volume && $BJ_TYPE != config ]]; then
+	elif [[ -z $BJ_TYPE || $BJ_TYPE == *" "* || $BK_TYPES != *" $BJ_TYPE "* ]]; then
 		BJ_BAD="unknown type \"$BJ_TYPE\""
 	elif [[ -z $BJ_SRC ]]; then
 		BJ_BAD="no source"
@@ -292,7 +295,9 @@ bk_parse_line() { # raw -> BJ_* ; 1 + BJ_BAD when not a valid job
 		BJ_BAD="\"$BJ_SRC\" is not the name of a docker volume"
 	elif [[ $BJ_TYPE == config && $BJ_SRC != /?* ]]; then
 		BJ_BAD="a config job needs a folder like /etc"
-	elif [[ $BJ_DEST != /* ]]; then
+	elif ! ty_check "$BJ_TYPE" "$BJ_SRC" "$BJ_ID" "$BJ_DEST"; then
+		: # it set BJ_BAD
+	elif [[ $BJ_DEST != /* && $BJ_TYPE != elastic ]]; then
 		BJ_BAD="destination must be an absolute path"
 	elif [[ ! $BJ_KEEP =~ ^[0-9]+$ ]]; then
 		BJ_BAD="keep must be a number (0 = all)"
@@ -346,15 +351,23 @@ BK_HEADER='# Backup jobs for the CLI Toolbox backup tool (tools/backup/run.sh).
 # One job per line, 8 fields separated by |  (spaces around | are ignored):
 #   id | type | source | destination | schedule | keep | excludes | options
 # id           letters, digits, . _ -   (snapshots are named <id>-YYYYmmdd-HHMMSS.*)
-# type         folder | postgres | mysql | sqlite | redis | volume | config
+# type         folder | postgres | mysql | sqlite | redis | volume | config | mongodb
+#              postgres-all | mysql-all (every database of a server, and its accounts)
+#              elastic (Elasticsearch, OpenSearch) | wsl (a distro, on Windows)
 # source       folder: a path · sqlite: the database file · volume: a docker volume
 #              config: /etc (with the package list, crontabs and toolbox settings)
 #              postgres/mysql: dbname, [user@]host[:port]/dbname, or docker:CONTAINER/dbname
 #              redis: host[:port] or docker:CONTAINER
+#              postgres-all/mysql-all: local, [user@]host[:port] or docker:CONTAINER
+#              mongodb: docker:CONTAINER, host[:port] or mongodb://host/?tls=true, each with
+#              /database for one only · wsl: the distro (wsl -l)
+#              elastic: https://host:9200/REPOSITORY, a snapshot repository registered there
 # destination  an absolute folder; snapshots and their .manifest files go there
+#              (elastic: - , the server writes into its repository)
 # schedule     manual, 5 cron fields (m h dom mon dow) or @hourly/@daily/@weekly/@monthly
 # keep         snapshots to keep (0 = all); older ones go after a successful run
 # excludes     folder jobs: ;-separated patterns (node_modules;.cache;*.tmp)
+#              postgres-all/mysql-all: databases, elastic: indices to leave out
 # options      ;-separated key=value: mode=tar|rsync  level=1-9  min_free=MB
 #              user=NAME (database user)  pre=/path/script  post=/path/script
 #              drill=daily|weekly|monthly|DAYS  restore the newest snapshot into a
@@ -373,6 +386,9 @@ BK_HEADER='# Backup jobs for the CLI Toolbox backup tool (tools/backup/run.sh).
 #   keep_daily=N  keep_weekly=N  keep_monthly=N  keep_yearly=N   beside "keep"; only
 #                      snapshots that passed a check count
 #   engine=restic|borg  password=FILE   folder jobs: a repository in the destination
+#   password=FILE      (600) elastic: the password of user=, without user= an API key;
+#                      mongodb with user=: a mongodump --config file (password: "…")
+#   ca=FILE            elastic: the certificate that signed the server'"'"'s
 #   notify=CHANNEL  notify_when=problem|always   (toolbox notify)
 #   ping=yes           call a secret address after a good run (toolbox backup --ping ID)
 #   timeout=MINUTES  window=HH:MM-HH:MM  outside=skip|wait  nice=0-19  ionice=idle|low
@@ -569,7 +585,9 @@ bk_ext() { # type options -> BX (archive suffix; "" = an rsync snapshot folder)
 		bk_opt "$2" mode
 		if [[ $BO == rsync ]]; then BX=""; else BX=".tar.gz"; fi
 		;;
-	volume | config) BX=".tar.gz" ;;
+	volume | config | *-all | wsl) BX=".tar.gz" ;;
+	mongodb) BX=".archive.gz" ;;
+	elastic) BX="" ;;
 	postgres) BX=".dump" ;;
 	mysql) BX=".sql.gz" ;;
 	sqlite) BX=".sqlite.gz" ;;
@@ -582,7 +600,7 @@ bk_is_snap() { # basename id -> 0 when it is one of that job's snapshots
 	[[ $1 == "$2-"* ]] || return 1
 	rest=${1#"$2-"}
 	case $rest in *.manifest | *.part | *.part.*) return 1 ;; esac
-	local re='^[0-9]{8}-[0-9]{6}((\.tar\.gz|\.dump|\.sql\.gz|\.sqlite\.gz|\.rdb\.gz)(\.age|\.gpg)?)?$'
+	local re='^[0-9]{8}-[0-9]{6}((\.tar\.gz|\.dump|\.sql\.gz|\.sqlite\.gz|\.rdb\.gz|\.archive\.gz)(\.age|\.gpg)?)?$'
 	[[ $rest =~ $re ]]
 }
 
@@ -604,9 +622,13 @@ bk_snap_time() { # basename id -> BST "YYYY-MM-DD HH:MM:SS"
 }
 
 # --- Database sources --------------------------------------------------------------
-bk_dbsrc() { # source type -> BD_DOCKER BD_USER BD_HOST BD_PORT BD_DB
+bk_dbsrc() { # source type -> BD_DOCKER BD_USER BD_HOST BD_PORT BD_DB BD_URI
 	local s=$1
-	BD_DOCKER="" BD_USER="" BD_HOST="" BD_PORT="" BD_DB=""
+	BD_DOCKER="" BD_USER="" BD_HOST="" BD_PORT="" BD_DB="" BD_URI=""
+	case $2 in
+	*-all) ty_server "$s" && return 0 ;;
+	mongodb) ty_mongo "$s" && return 0 ;;
+	esac
 	if [[ $s == docker:* ]]; then
 		s=${s#docker:}
 		BD_DOCKER=${s%%/*}
@@ -779,7 +801,7 @@ bk_unc_load() { # -> UNC (1 = imported hooks wait for a yes), UNC_OK (those that
 	[[ -e $BK_UNC || -L $BK_UNC ]] || return 0
 	UNC=1
 	[[ -r $BK_UNC ]] || return 0
-	while IFS= read -r l || [[ -n $l ]]; do [[ $l == /* || $l == drill_query=* || $l == copy=* || $l == encrypt=* ]] && UNC_OK+=("$l"); done <"$BK_UNC"
+	while IFS= read -r l || [[ -n $l ]]; do [[ $l == /* || $l == drill_query=* || $l == copy=* || $l == encrypt=* || $l == login=* ]] && UNC_OK+=("$l"); done <"$BK_UNC"
 	return 0
 }
 
@@ -798,6 +820,16 @@ bk_blocked() { # options raw-line : after bk_unc_load -> UNC_BAD ("pre /x, post 
 		for o in ${UNC_OK[@]+"${UNC_OK[@]}"}; do [[ $o == "$w=$XO" ]] && continue 2; done
 		UNC_BAD+="${UNC_BAD:+, }$w=$XO"
 	done
+	# A password file that is sent to a server: both count together, with the CA that vouches for it.
+	if bk_x "${2:-}" password && ! bk_x "$2" engine; then
+		IFS='|' read -r _ _ o _ <<<"$2"
+		bk_trim w "$o"
+		bk_x "$2" password
+		w="login=$w $XO"
+		bk_x "$2" ca && w+=" ca=$XO"
+		for o in ${UNC_OK[@]+"${UNC_OK[@]}"}; do [[ $o == "$w" ]] && w="" && break; done
+		[[ -z $w ]] || UNC_BAD+="${UNC_BAD:+, }$w"
+	fi
 	[[ -n $UNC_BAD ]]
 }
 
@@ -840,6 +872,7 @@ bk_gate() {                                           # text : 1 in a dry run or
 
 bk_dest_ready() { # id source dest type:mode options -> 0 ; 1 / 4 (no space) + BR_MSG
 	local need=0 mf=$BK_MINFREE_MB kb
+	[[ $3 != - ]] || return 0 # nothing is written here
 	# Before the folder is made: under a mount point that lost its disk it would
 	# be made, and filled, on the system disk.
 	if bk_mount_gone "$1" "$3" "$5"; then
@@ -857,6 +890,7 @@ bk_dest_ready() { # id source dest type:mode options -> 0 ; 1 / 4 (no space) + B
 	bk_last_kb "$1"
 	if [[ -n $BLKB ]]; then
 		need=$((BLKB + BLKB / 4))
+		[[ $4 != *-all:* ]] || need=$((need + BLKB)) # the single dumps lie beside it for a while
 	elif [[ $4 == folder:* || $4 == sqlite:* || $4 == config:* ]]; then
 		read -r kb _ <<<"$(du -sk "$2" 2>/dev/null)"
 		[[ $kb =~ ^[0-9]+$ ]] && need=$((kb / 2))
@@ -876,10 +910,11 @@ bk_dest_ready() { # id source dest type:mode options -> 0 ; 1 / 4 (no space) + B
 
 bk_clear() { # what an unfinished run left: its .part, its manifest, the work folder, the helper container
 	[[ -z ${BK_PART:-} ]] || rm -rf -- "${BK_PART:?}" "${BK_PART:?}.manifest" 2>/dev/null
-	[[ -z ${BK_RAW:-} ]] || rm -f -- "${BK_RAW:?}" 2>/dev/null
+	[[ -z ${BK_RAW:-} ]] || rm -rf -- "${BK_RAW:?}" 2>/dev/null
 	[[ -z ${BK_WORK:-} ]] || rm -rf -- "${BK_WORK:?}" 2>/dev/null
 	BK_PART="" BK_RAW="" BK_WORK=""
 	[[ -z $BK_VCT ]] || vol_drop
+	[[ -z $EL_NOW ]] || el_drop
 }
 
 bk_sweep() { # id dest : what killed runs left, with the lock held. At the destination only after
@@ -977,7 +1012,7 @@ bk_run_do() {
 		bk_log "$1" failed "$BK_END (--trust)"
 		return 1
 	fi
-	bk_gate "back up $src to $dest" || {
+	bk_gate "back up $src to ${dest/#-/its repository}" || {
 		bk_log "$1" skipped "dry run or read-only mode"
 		BK_TOLD=1 # nothing to report
 		return 1
@@ -1030,7 +1065,7 @@ bk_run_do() {
 		mode=tar
 		bk_opt "$opts" mode && [[ $BO == rsync ]] && mode=rsync
 		;;
-	volume | config) mode=tar ;;
+	volume | config | *-all | wsl) mode=tar ;;
 	esac
 	en_conf "$raw" "$1" "$dest" && mode=$EN_KIND
 	bk_crypt_conf "$raw"
@@ -1072,6 +1107,10 @@ bk_run_do() {
 		bk_fail "$1" "$err" "$names"
 		return 1
 	fi
+	[[ $type != wsl ]] || wsl_there "$src" || {
+		bk_fail "$1" "$err" "$names"
+		return 1
+	}
 	if [[ -n $CR_KIND || $type == config ]]; then
 		# Plain data that has to touch a disk lies here, never at the destination. What a
 		# killed run left goes first: the lock is ours, nobody works in it.
@@ -1102,7 +1141,7 @@ bk_run_do() {
 		bk_fail "$1" "$err" "$names"
 		return 1
 	}; }
-	[[ -d $dest ]] || ((late)) || mkdir -p -- "$dest" 2>/dev/null # the hook mounted a new disk
+	[[ -d $dest || $dest == - ]] || ((late)) || mkdir -p -- "$dest" 2>/dev/null # the hook mounted a new disk
 	if ((late)); then
 		bk_dest_ready "$1" "$src" "$dest" "$type:$mode" "$opts" || {
 			rc2=$?
@@ -1114,13 +1153,13 @@ bk_run_do() {
 	local -a ex=() cmd=() rcs=()
 	local e prev="" um rawd=$dest lp
 	um=$(umask)
-	[[ -z $CR_KIND && $type != config && $type != volume ]] || umask 077
+	case $type in config | volume | mongodb | *-all | wsl) umask 077 ;; *) [[ -z $CR_KIND ]] || umask 077 ;; esac
 	[[ -z $CR_KIND ]] || rawd=$BK_WORK
 	if [[ -n ${J_EXCL[$i]} ]]; then
 		IFS=';' read -r -a ex <<<"${J_EXCL[$i]}"
 	fi
 	case $type:$mode in
-	folder:tar | config:tar | volume:tar)
+	folder:tar | config:tar | volume:tar | *-all:tar | wsl:tar)
 		local parent base
 		parent=${src%/*}
 		base=${src##*/}
@@ -1141,7 +1180,22 @@ bk_run_do() {
 				BR_MSG="docker has no volume $src (or does not answer)"
 			else vol_name || BR_MSG="no random name for the helper container"; fi
 			cmd=(vol_tar "$src" "$VI")
-		fi
+		elif [[ $type == *-all ]]; then
+			# Each dump in a file of its own first: where the snapshot goes, or in the closed
+			# work folder when the job encrypts.
+			if [[ -n $CR_KIND ]]; then e=$BK_WORK; else BK_RAW="$dest/.$1-$BK_TS.part" e="$dest/.$1-$BK_TS.part"; fi
+			ty_sql "$type"
+			bk_dbsrc "$src" "$type"
+			bk_opt "$opts" user && BD_USER=$BO
+			bk_last_kb "$1"
+			al_stage "$KIND" "$e" "$lvl" "${J_EXCL[$i]}" "$err" || {
+				rc2=$?
+				bk_fail "$1" "$err" "$names"
+				return "$rc2"
+			}
+			cmd=(tar -C "$e" -cf - toolbox-databases)
+			lvl=1 # the dumps in it are packed already
+		elif [[ $type == wsl ]]; then cmd=(wsl_tar "$src"); fi
 		if [[ -n $BR_MSG ]]; then
 			:
 		elif [[ -z $CR_KIND ]]; then
@@ -1178,6 +1232,11 @@ bk_run_do() {
 		elif ((rcs[1] != 0)); then
 			BR_MSG="gzip failed (code ${rcs[1]})"
 			[[ -z $CR_KIND ]] || BR_MSG="gzip or ${CR_KIND/pass/gpg} failed"
+		elif ((rcs[0] != 0)) && [[ $type == wsl ]]; then
+			BR_MSG="wsl --export failed (code ${rcs[0]})"
+			# wsl.exe writes its reason where the archive should be.
+			[[ -s $err || -n $CR_KIND ]] || e=$(gzip -dc "$part" 2>/dev/null | head -c 300 | tr -d '\000\r' | tr '\n' ' ')
+			[[ -s $err || -n $CR_KIND || -z ${e//[[:space:]]/} || $e == *[[:cntrl:]]* ]] || printf '%s\n' "$e" >"$err"
 		elif ((rcs[0] == 1)) && [[ $type != volume ]]; then
 			warn="tar: some files changed or could not be read"
 		elif ((rcs[0] != 0)); then
@@ -1191,8 +1250,9 @@ bk_run_do() {
 			BR_MSG="this tar cannot put two folders into one archive (busybox): install GNU tar"
 		fi
 		BK_VCT=""
+		[[ -z $BK_RAW ]] || rm -rf -- "${BK_RAW:?}"
 		;;
-	folder:restic | folder:borg)
+	folder:restic | folder:borg | elastic:elastic)
 		en_repo "$err" "$1" && en_run "$1" "$src" "${J_EXCL[$i]}" "$err" || {
 			bk_fail "$1" "$err" "$names"
 			return 1
@@ -1223,20 +1283,10 @@ bk_run_do() {
 	postgres:*)
 		bk_dbsrc "$src" postgres
 		bk_opt "$opts" user && BD_USER=$BO
-		if [[ -n $BD_DOCKER ]]; then
-			cmd=(bk_dk exec "$BD_DOCKER" pg_dump -U "${BD_USER:-postgres}" -Fc "$BD_DB")
-		else
-			command -v pg_dump >/dev/null 2>&1 || {
-				BR_MSG="pg_dump is not installed (or use a docker: source)"
-				bk_fail "$1" "$err" "$names"
-				return 1
-			}
-			cmd=(pg_dump -Fc)
-			[[ -n $BD_HOST ]] && cmd+=(-h "$BD_HOST")
-			[[ -n $BD_PORT ]] && cmd+=(-p "$BD_PORT")
-			[[ -n $BD_USER ]] && cmd+=(-U "$BD_USER")
-			cmd+=(-w "$BD_DB")
-		fi
+		bk_dump_cmd "$type" || {
+			bk_fail "$1" "$err" "$names"
+			return 1
+		}
 		bk_say "writing  pg_dump -Fc $BD_DB …"
 		"${cmd[@]}" 2>"$err" | bk_enc 2>>"$err" >"$part"
 		rcs=("${PIPESTATUS[@]}")
@@ -1246,26 +1296,35 @@ bk_run_do() {
 	mysql:*)
 		bk_dbsrc "$src" mysql
 		bk_opt "$opts" user && BD_USER=$BO
-		if [[ -n $BD_DOCKER ]]; then
-			# The password comes from the container's own environment, never argv.
-			cmd=(bk_dk exec "$BD_DOCKER" sh -c 'D=$(command -v mysqldump || command -v mariadb-dump); [ -n "$D" ] || { echo "no mysqldump in the container" >&2; exit 127; }; if [ "$1" = root ]; then P="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; else P="${MYSQL_PASSWORD:-$MARIADB_PASSWORD}"; fi; MYSQL_PWD="$P" exec "$D" --single-transaction --routines --triggers -u"$1" "$2"' sh "${BD_USER:-root}" "$BD_DB")
-		else
-			e=$(command -v mysqldump 2>/dev/null || command -v mariadb-dump 2>/dev/null)
-			[[ -n $e ]] || {
-				BR_MSG="mysqldump is not installed (or use a docker: source)"
-				bk_fail "$1" "$err" "$names"
-				return 1
-			}
-			cmd=("$e" --single-transaction --routines --triggers)
-			[[ -n $BD_HOST ]] && cmd+=(-h "$BD_HOST")
-			[[ -n $BD_PORT ]] && cmd+=(-P "$BD_PORT")
-			[[ -n $BD_USER ]] && cmd+=(-u "$BD_USER")
-			cmd+=("$BD_DB")
-		fi
+		bk_dump_cmd "$type" || {
+			bk_fail "$1" "$err" "$names"
+			return 1
+		}
 		bk_say "writing  mysqldump $BD_DB | gzip -$lvl …"
 		"${cmd[@]}" 2>"$err" | bk_pack "$lvl" 2>>"$err" >"$part"
 		rcs=("${PIPESTATUS[@]}")
 		((rcs[0] == 0 && rcs[1] == 0)) || BR_MSG="mysqldump failed (code ${rcs[0]})"
+		;;
+	mongodb:*)
+		bk_dbsrc "$src" mongodb
+		bk_opt "$opts" user && BD_USER=$BO
+		mg_cmd "$raw" mongodump --archive --gzip ${BD_DB:+--db "$BD_DB"} || {
+			bk_fail "$1" "$err" "$names"
+			return 1
+		}
+		bk_say "writing  mongodump --archive --gzip ${BD_DB:-(every database)} …"
+		"${cmd[@]}" </dev/null 2>"$err" | bk_enc 2>>"$err" >"$part"
+		rcs=("${PIPESTATUS[@]}")
+		mg_names "$err" >"$names"
+		if ((rcs[0] != 0)); then
+			BR_MSG="mongodump failed (code ${rcs[0]})"
+		elif ((rcs[1] != 0)); then
+			BR_MSG="the dump could not be written"
+		elif [[ ! -s $part ]]; then
+			BR_MSG="mongodump wrote nothing"
+		elif [[ ! -s $names ]]; then # it ends well for a database that is not there
+			BR_MSG="nothing was dumped: ${BD_DB:-the server} holds no collection, or this login may not read it"
+		else : >"$err"; fi # it tells its progress there
 		;;
 	sqlite:*)
 		command -v sqlite3 >/dev/null 2>&1 || {
@@ -1349,7 +1408,7 @@ bk_run_do() {
 	# The destination's mount point, for the next run (bk_mount_gone), and the size
 	# against the runs before.
 	local end dur cfg bytes add=$kb gone=0 prevs="" ran="" good=1
-	ut_free "$dest"
+	if [[ $dest == - ]]; then BMNT=""; else ut_free "$dest"; fi
 	[[ -n $BMNT ]] && printf '%s|%s\n' "$dest" "$BMNT" >"$BK_STATE/$1.mount"
 	read -r cfg _ <<<"$(printf '%s|%s|%s|%s|%s' "$type" "$src" "${J_EXCL[$i]}" "$mode" "$lvl" | cksum)"
 	if [[ -n $EN_KIND ]]; then
@@ -1642,6 +1701,17 @@ bk_verify_file() { # snapshot type source -> 0 ok / 1 bad ; BV_MSG ; the keys: a
 			BV_MSG="ok — gzip intact (no sqlite3 here for integrity_check)"
 		fi
 		;;
+	*.archive.gz)
+		bk_unz "$f" >/dev/null 2>&1 || {
+			BV_MSG="gzip: the archive is damaged"
+			return 1
+		}
+		mg_magic "$f" || {
+			BV_MSG="not an archive of mongodump"
+			return 1
+		}
+		BV_MSG="ok — gzip intact, mongodump header${BMF_FILES:+, $BMF_FILES collection(s)}"
+		;;
 	*.rdb.gz)
 		bk_unz "$f" >/dev/null 2>&1 || {
 			BV_MSG="gzip: the dump is damaged"
@@ -1757,6 +1827,11 @@ bk_seg() { # options key -> BO ; as bk_opt, but spaces around a part do not hide
 bk_drill_conf() { # options type -> DC_DAYS (0 = no schedule) DC_SQL DC_ERR (a setting that is not usable)
 	local p k rest="$1;"
 	DC_DAYS=0 DC_SQL="" DC_ERR=""
+	if [[ $2 == elastic || $2 == wsl ]] && bk_seg "$1" drill && [[ -n $BO && $BO != no && $BO != off ]]; then
+		dr_never "$2"
+		DC_ERR="drill= is not for $2 jobs: $DRO"
+		return 0
+	fi
 	while [[ -n $rest ]]; do # a misspelled key must not pass for "no drill wanted"
 		p=${rest%%;*}
 		rest=${rest#*;}
@@ -2104,7 +2179,9 @@ dr_room() { # KB needed, free KB (or ""), where : 1 + skip when it does not fit 
 }
 
 dr_note() { # kind : write down what is about to be made ; 1 when that cannot be written
-	printf '%s|%s|%s|%s\n' "$1" "${DR_DIR:-$DR_NAME}" "$DR_SRC" "${BD_USER:-}" >"$DR_JRN" 2>/dev/null && return 0
+	local n=$DR_NAME
+	[[ $1 != dir ]] || n=$DR_DIR
+	printf '%s|%s|%s|%s\n' "$1" "$n" "$DR_SRC" "${BD_USER:-}" >"$DR_JRN" 2>/dev/null && return 0
 	dr_say skip "cannot write $DR_JRN"
 }
 
@@ -2139,7 +2216,7 @@ dr_drop() { # remove what $DR_JRN names, and only that ; 1 = DR_LEFT is still th
 		fi
 		[[ ! -e $name ]] || return 1
 		;;
-	redis)
+	redis | container)
 		[[ $name =~ $BK_DR_NAME ]] || return 1
 		l=$(bk_dk ps -a --filter "name=^/$name\$" --format '{{.Names}}' 2>/dev/null) || return 1
 		[[ $l != "$name" ]] || bk_dk rm -f -v "$name" >/dev/null 2>&1 || {
@@ -2173,6 +2250,14 @@ dr_drop() { # remove what $DR_JRN names, and only that ; 1 = DR_LEFT is still th
 			l=$(dr_my "" -e "SELECT count(*) FROM information_schema.schemata WHERE schema_name = '$name'" 2>/dev/null </dev/null)
 		fi
 		[[ ${l%$'\r'} == 0 ]] || return 1
+		# A drill of every database has its files in a folder of the same name (dr_all).
+		i="$DR_DEST/.$name"
+		if [[ -n ${DR_KEEP:-} ]]; then
+			printf 'dir|%s||\n' "$i" >"$DR_JRN" && DR_LEFT=""
+			return
+		fi
+		[[ -L $i || ! -d $i ]] || rm -rf -- "$i" 2>/dev/null
+		[[ ! -e $i ]] || return 1
 		;;
 	*) return 1 ;;
 	esac
@@ -2632,10 +2717,17 @@ bk_drill() { # id -> 0 passed, 1 failed, 2 unknown job, 3 already running, 5 not
 	else
 		bk_dbsrc "$DR_SRC" "$type"
 		bk_opt "${J_OPT[$i]}" user && BD_USER=$BO
-		case $type in folder | volume | config) dr_folder "$DR_SNAP" ;; sqlite) dr_lite "$DR_SNAP" ;; *) "dr_$type" "$DR_SNAP" ;; esac
+		case $type in
+		folder | volume | config) dr_folder "$DR_SNAP" ;;
+		sqlite) dr_lite "$DR_SNAP" ;;
+		mongodb) dr_mongo "$DR_SNAP" ;;
+		*-all) ty_sql "$type" && dr_all "$DR_SNAP" "$KIND" ;;
+		wsl) dr_never wsl && dr_say skip "$DRO" ;;
+		*) "dr_$type" "$DR_SNAP" ;;
+		esac
 		# A failure of the server is none of the snapshot.
 		if [[ $DR_RES == bad ]]; then
-			case $type in
+			case ${type%-all} in
 			postgres) dr_do dr_pg psql "$DR_ADM" -c "SELECT 1" ;;
 			mysql) dr_do dr_my "" -e "SELECT 1" ;;
 			esac || dr_say skip "the server does not answer any more: $DR_MSG"
@@ -2905,13 +2997,14 @@ EOF
 			q=${q%/*}
 			[[ -z $q ]] && q=/
 		done
-		ut_free "$q"
+		BFREE="" BMNT=""
+		[[ $q == - ]] || ut_free "$q"
 		printf 'D|%s|%s\n' "$i" "$BFREE"
 		[[ -r $BK_STATE/${J_ID[$i]}.hist ]] || continue
 		a1=$BK_MINFREE_MB a2=tar
 		bk_opt "${J_OPT[$i]}" min_free && [[ $BO =~ ^[0-9]{1,9}$ ]] && a1=$((10#$BO))
 		bk_opt "${J_OPT[$i]}" mode && [[ $BO == rsync ]] && a2=rsync
-		bk_x "${J_RAW[$i]}" engine && a2=rsync # like it, each run adds what changed
+		{ [[ ${J_TYPE[$i]} == elastic ]] || bk_x "${J_RAW[$i]}" engine; } && a2=rsync # like it, each run adds what changed
 		trend+="J|$i|${J_KEEP[$i]}|${nsn[i]:-0}|$a2|$BFREE|$BMNT|$((a1 * 1024))"$'\n'
 		trend+=$(tail -n 200 "$BK_STATE/${J_ID[$i]}.hist" 2>/dev/null | sed "s/^/H|$i|/")$'\n'
 	done
@@ -3066,6 +3159,7 @@ ver_code() { # verify state -> VC / VS
 	case $1 in
 	ok) VC=g VS=verified ;;
 	sum) VC=g VS="checksum ok" ;;
+	rec) VC=g VS="record ok" ;;
 	bad) VC=r VS=damaged ;;
 	nomanifest) VC=y VS="no manifest" ;;
 	*) VC=d VS=unchecked ;;
@@ -3083,7 +3177,7 @@ cli_verb() { # run|verify|drill|copy|fetch job [snapshot] : (act_cli, lib/tui.sh
 }
 
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
-	local i k n late now due vs newest full more
+	local i k n late now due newest full more days ep note
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
 		printf 'backup: --check needs lib/check.sh from the toolbox\n' >&2
 		return 3
@@ -3096,6 +3190,9 @@ EOF
 	late=$CK_N
 	ck_num BACKUP_FULL_DAYS 14
 	full=$CK_N
+	ck_num BACKUP_VERIFY_DAYS 0
+	days=$CK_N
+	ep=$(date +%s)
 	if [[ -n $JOBS_ERR ]]; then
 		ck_add unknown - "$JOBS_ERR"
 		ck_end
@@ -3115,7 +3212,7 @@ EOF
 			continue
 		fi
 		# Beside what the runs say: these never hide behind one of the findings below.
-		more=0
+		more=0 note=""
 		if [[ -n ${J_MNT[$i]} && ${J_MPRE[$i]} != pre && ${J_LMSG[$i]} != "destination not mounted"* ]]; then
 			ck_add crit "$n" "the destination is not mounted: ${J_MNT[$i]} (runs are refused until it is)"
 			more=1
@@ -3155,6 +3252,25 @@ EOF
 				ck_add crit "$n" "the newest snapshot is damaged: ${P_PATH[$newest]##*/}"
 				continue
 			fi
+			# Never checked. A warning only where checks are asked for: by age classes, which
+			# look at each snapshot, or by BACKUP_VERIFY_DAYS. drill= has its own finding.
+			case $VS in unchecked | "no manifest")
+				note=", the newest snapshot was never checked (V)"
+				bk_drill_read "$n"
+				if [[ $DS_RES == ok && $DS_SNAP == "${P_PATH[$newest]##*/}" ]]; then
+					note=""
+				elif bk_classes "${J_RAW[$i]}" && ! bk_x "${J_RAW[$i]}" engine && [[ ${J_TYPE[$i]} != elastic ]]; then
+					ck_add warn "$n" "the newest snapshot was never checked, so keep_daily= and the like do not count it (--verify $n)" && more=1
+				elif ((days > 0)); then
+					rep_checked "$n"
+					if ((CKD == 0)); then
+						ck_add warn "$n" "no snapshot was ever checked (--verify $n)" && more=1
+					elif ((ep - CKD > days * 86400)); then
+						ck_add warn "$n" "the newest snapshot was never checked, the last good check of an older one was $(((ep - CKD) / 86400)) days ago" && more=1
+					fi
+				fi
+				;;
+			esac
 		fi
 		if [[ ${J_SCHED[$i]} != manual ]]; then
 			if [[ ${J_INST[$i]} == off ]]; then
@@ -3179,7 +3295,7 @@ EOF
 		elif [[ $JS == never && ${J_SCHED[$i]} != manual ]] && ((!more)); then
 			ck_add ok "$n" "waiting for its first run"
 		elif ((!more)); then
-			ck_add ok "$n" "$JS"
+			ck_add ok "$n" "$JS$note"
 		fi
 	done
 	ck_end
@@ -3244,14 +3360,14 @@ EOF
 	if ((n == 0)); then
 		printf '  none yet — run ./cli.sh backup and press i, or add a line to %s\n' "$BK_JOBS"
 	else
-		printf '  %-18s %-8s %-9s %-24s %-6s %-7s %s\n' ID TYPE LAST SCHEDULE SNAPS SIZE DEST
+		printf '  %-18s %-12s %-9s %-24s %-6s %-7s %s\n' ID TYPE LAST SCHEDULE SNAPS SIZE DEST
 		for ((i = 0; i < n; i++)); do
 			job_code "$i"
 			b=${J_WORDS[$i]:-${J_SCHED[$i]}}
 			((${#b} > 24)) && b="${b:0:23}~"
 			bk_kbh "${J_TOT[$i]}"
 			[[ ${J_NSNAP[$i]} == 0 ]] && BKH="-"
-			printf '  %-18s %-8s %-9s %-24s %-6s %-7s %s\n' "${J_ID[$i]:0:18}" "${J_TYPE[$i]}" "$JS" "$b" "${J_NSNAP[$i]}" "$BKH" "${J_DEST[$i]}"
+			printf '  %-18s %-12s %-9s %-24s %-6s %-7s %s\n' "${J_ID[$i]:0:18}" "${J_TYPE[$i]}" "$JS" "$b" "${J_NSNAP[$i]}" "$BKH" "${J_DEST[$i]}"
 			[[ -n ${J_UNC[$i]} ]] && printf '  %-18s does not run, imported and not confirmed: %s (--trust)\n' "" "${J_UNC[$i]}"
 			[[ -n ${J_MNT[$i]} ]] && printf '  %-18s not mounted: %s\n' "" "${J_MNT[$i]}"
 			[[ -n ${J_QC[$i]} ]] && printf '  %-18s restore drill, %s: %s\n' "" "${J_QW[$i]}" "${J_QT[$i]}"
@@ -3353,7 +3469,7 @@ sheet_idle() { # while a job runs (lock seen), rescan every 5 s to catch its end
 # --- Lists ------------------------------------------------------------------
 sheet_columns() { # the list's headings and extra columns (lib/tui.sh "List columns")
 	case $SHEET in
-	0) COLH=(JOB STATE SIZE "LAST RUN:16" "NEXT RUN:16" KEPT:7:r DRILL:12 TYPE:8 TOOK:8:r SOURCE:36 DESTINATION:36) ;;
+	0) COLH=(JOB STATE SIZE "LAST RUN:16" "NEXT RUN:16" KEPT:7:r DRILL:12 TYPE:12 TOOK:8:r SOURCE:36 DESTINATION:36) ;;
 	1) COLH=("TAKEN AT" STATE SIZE FILES:7:r FILE:48) ;;
 	2) COLH=("WHEN / JOB" RESULT "" MESSAGE:80) ;;
 	esac
@@ -3455,6 +3571,11 @@ type_text() { # job index -> TT
 	redis) TT="redis · RDB | gzip -$lv" ;;
 	volume) TT="docker volume · tar.gz (gzip -$lv)" ;;
 	config) TT="configuration, packages, crontabs · tar.gz" ;;
+	mongodb) TT="mongodb · mongodump --archive --gzip" ;;
+	postgres-all) TT="every postgres database · pg_dump -Fc each, roles" ;;
+	mysql-all) TT="every mysql database · mysqldump each, accounts" ;;
+	elastic) TT="elasticsearch / opensearch · a snapshot in its repository" ;;
+	wsl) TT="WSL distro · wsl --export | gzip -$lv" ;;
 	*) TT=${J_TYPE[$i]:--} ;;
 	esac
 	bk_x "${J_RAW[$i]}" engine && TT="folder · $XO repository"
@@ -3735,7 +3856,7 @@ det_empty() {
 	0)
 		DL+=("${DI}no backup jobs yet${R}")
 		DL+=("")
-		dl_wrap "$TX" "A job backs up a folder (tar.gz archives or rsync snapshots) or a database (postgres, mysql, sqlite, redis — also inside a docker container) into a folder, by hand or on a schedule, and keeps the newest few."
+		dl_wrap "$TX" "A job backs up a folder (tar.gz archives or rsync snapshots) or a database (postgres, mysql, sqlite, redis, mongodb — also inside a docker container) into a folder, by hand or on a schedule, and keeps the newest few."
 		DL+=("")
 		dl_keys "i|new job" "E|edit jobs.conf"
 		;;
@@ -4024,7 +4145,14 @@ do_drill() { # D : restore the newest snapshot into a scratch copy, look at it, 
 	printf '  The newest snapshot is restored into a scratch copy, checked and removed.\n'
 	case ${J_TYPE[$JI]} in
 	postgres | mysql) printf '  That is a new database on the same server (toolbox_drill_…): %s\n\n' "${J_SRC[$JI]}" ;;
-	redis) printf '  That is a redis server of its own; the live one is not asked.\n\n' ;;
+	*-all) printf '  Each database in turn, as a new one on the same server (toolbox_drill_…): %s\n\n' "${J_SRC[$JI]}" ;;
+	redis | mongodb) printf '  That is a %s server of its own; the live one is not asked.\n\n' "${J_TYPE[$JI]}" ;;
+	elastic | wsl)
+		dr_never "${J_TYPE[$JI]}"
+		printf '  Not for this job: %s.\n' "$DRO"
+		term_close "no drill" "$YE"
+		return
+		;;
 	*) printf '  That is a hidden folder in %s (plain files, also when the job encrypts)\n\n' "${J_DEST[$JI]}" ;;
 	esac
 	confirm_yes "  Start it? [y/N] " || {
@@ -4066,7 +4194,9 @@ do_contents() { # Enter on a snapshot / v : the manifest (or the dump's table of
 	if en_conf "${J_RAW[$JI]}" "${J_ID[$JI]}" "${J_DEST[$JI]}"; then
 		en_row "${J_ID[$JI]}" "${SP##*/}"
 		en_time "${SP##*/}" "${J_ID[$JI]}"
-		if [[ $EN_KIND == restic ]]; then page bk_eng restic ls "$ER_ID"; else page bk_eng borg list "::${J_ID[$JI]}@$EN_HOST-$ET"; fi
+		if [[ $EN_KIND == elastic ]]; then
+			if el_ready; then page el_indices "${SP##*/}"; else printf '  %s\n' "$BR_MSG"; fi
+		elif [[ $EN_KIND == restic ]]; then page bk_eng restic ls "$ER_ID"; else page bk_eng borg list "::${J_ID[$JI]}@$EN_HOST-$ET"; fi
 		term_close
 		return
 	fi
@@ -4189,6 +4319,7 @@ do_delete() { # d : a job (and maybe its snapshots) / a snapshot
 			rm -f -- "$BK_STATE/sched-$id.sh"
 		fi
 		bk_x "${J_RAW[$JI]}" engine && printf '  The %s repository in %s stays as it is.\n' "$XO" "${J_DEST[$JI]}"
+		[[ ${J_TYPE[$JI]} != elastic ]] || printf '  Its snapshots in the repository %s stay as they are.\n' "${J_SRC[$JI]}"
 		bk_x "${J_RAW[$JI]}" copy && printf '  The copies at %s stay as they are.\n' "$XO"
 		if [[ -z ${J_BAD[$JI]} ]]; then
 			bk_snaps "$id" "${J_DEST[$JI]}"
@@ -4207,7 +4338,7 @@ do_delete() { # d : a job (and maybe its snapshots) / a snapshot
 				fi
 			fi
 		fi
-		for a in last hist mount drill copy up remote small snaps ping; do rm -f -- "${BK_STATE:?}/${id:-.none}.$a"; done # not .scratch: it names what is left to remove
+		for a in last hist mount drill copy up remote small snaps repo ping; do rm -f -- "${BK_STATE:?}/${id:-.none}.$a"; done # not .scratch: it names what is left to remove
 		term_close "$id deleted" "$GR"
 		;;
 	1)
@@ -4354,11 +4485,10 @@ do_pitr() { # H
 	}
 	sel_job || return
 	good_job || return
-	case ${J_TYPE[$JI]} in postgres | mysql) ;; *)
+	ty_sql "${J_TYPE[$JI]}" || {
 		toast "the point-in-time check is for postgres and mysql jobs" "$YE"
 		return
-		;;
-	esac
+	}
 	run_args
 	term_open "Point in time — ${J_ID[$JI]}"
 	GATE_READ=1 run_shown bash "$SELF_ABS" --pitr "${J_ID[$JI]}" "${RA[@]}"
@@ -4646,7 +4776,7 @@ do_schedule() { # t : scheduler entry on/off
 docker_dbs() { # type -> DKDB, running containers that look like that database (docker is asked once)
 	local line n img pat
 	DKDB=""
-	case $1 in postgres) pat='postgres|postgis|timescale' ;; mysql) pat='mysql|mariadb|percona' ;; redis) pat='redis|valkey|keydb' ;; *) return 0 ;; esac
+	case $1 in postgres) pat='postgres|postgis|timescale' ;; mysql) pat='mysql|mariadb|percona' ;; mongodb) pat='mongo' ;; redis) pat='redis|valkey|keydb' ;; *) return 0 ;; esac
 	if [[ $DKPS == "?" ]]; then
 		DKPS=""
 		command -v docker >/dev/null 2>&1 && DKPS=$(bk_dk ps --format '{{.Names}}|{{.Image}}' 2>/dev/null)
@@ -4658,7 +4788,7 @@ docker_dbs() { # type -> DKDB, running containers that look like that database (
 
 job_live() { # form hook: the fields of this type and schedule
 	local f
-	for f in w_dir w_file w_db w_redis w_vol w_cfg excl mode lvl user mf drill dsql pre post $XF; do form_off "$f" 1; done
+	for f in w_dir w_file w_db w_redis w_vol w_cfg w_srv w_mg w_es w_wsl excl mode lvl user mf drill dsql pre post $XF; do form_off "$f" 1; done
 	case $type in
 	folder)
 		form_off w_dir 0
@@ -4672,19 +4802,36 @@ job_live() { # form hook: the fields of this type and schedule
 		;;
 	sqlite) form_off w_file 0 ;;
 	redis) form_off w_redis 0 ;;
+	mongodb) form_off w_mg 0 ;;
+	wsl) form_off w_wsl 0 ;;
+	*-all)
+		form_off w_srv 0
+		form_off excl 0
+		;;
+	elastic)
+		form_off w_es 0
+		form_off excl 0
+		;;
 	*) form_off w_db 0 ;;
 	esac
+	if [[ $type == elastic ]]; then form_off dest 1; else form_off dest 0; fi
 	if [[ $adv == y ]]; then
 		for f in mf drill pre post; do form_off "$f" 0; done
+		[[ $type != elastic ]] || form_off mf 1
+		[[ $type != elastic && $type != wsl ]] || form_off drill 1
 		case $type in postgres | mysql | sqlite) form_off dsql 0 ;; esac
-		[[ $type != postgres && ($type != folder || $mode != rsync) ]] && form_off lvl 0
-		case $type in postgres | mysql) form_off user 0 ;; esac
+		case $type:$mode in postgres:* | postgres-all:* | mongodb:* | elastic:* | folder:rsync) ;; *) form_off lvl 0 ;; esac
+		case $type in postgres | mysql | *-all | mongodb | elastic) form_off user 0 ;; esac
 	fi
 	if [[ $adv2 == y ]]; then
 		for f in x_keep_daily x_keep_weekly x_keep_monthly x_keep_yearly x_notify x_ping x_timeout x_window x_nice x_ionice; do form_off "$f" 0; done
 		[[ $type != folder ]] || form_off x_engine 0
 		[[ $type != volume ]] || form_off x_image 0
-		if [[ $type == folder && $x_engine != none ]]; then
+		[[ $type != mongodb ]] || form_off x_password 0
+		if [[ $type == elastic ]]; then
+			form_off x_password 0
+			form_off x_ca 0
+		elif [[ $type == folder && $x_engine != none ]]; then
 			form_off x_password 0
 		elif [[ $type != folder || $mode != rsync ]]; then
 			form_off x_encrypt 0
@@ -4706,7 +4853,8 @@ job_live() { # form hook: the fields of this type and schedule
 	[[ -z $x_copy || -n $x_encrypt ]] || form_note "The copies leave this machine unencrypted: \"encrypt for\" changes that."
 	[[ $type != config || -n $x_encrypt ]] || form_note "A configuration holds passwords and keys: encrypt it."
 	[[ $x_ping != y ]] || form_note "P on the job sets the address to call."
-	docker_dbs "$type"
+	[[ $type != elastic ]] || form_note "The server writes the snapshot into a repository that is registered there; nothing is kept in \"save to\". A password or an API key: \"off-site, encryption, limits\"."
+	docker_dbs "${type%-all}"
 	[[ -z $DKDB ]] || form_note "running here: $DKDB"
 }
 
@@ -4762,6 +4910,15 @@ job_check() { # form check -> src, dst (absolute), SCHED, pre, post
 		}
 		;;
 	redis) v=w_redis src=${w_redis:-127.0.0.1:6379} ;;
+	mongodb | *-all | elastic | wsl)
+		case $type in mongodb) v=w_mg ;; elastic) v=w_es ;; wsl) v=w_wsl ;; *) v=w_srv ;; esac
+		src=${!v}
+		local BJ_BAD=""
+		ty_check "$type" "$src" "$id" - || {
+			form_bad "$v" "$BJ_BAD"
+			return 1
+		}
+		;;
 	*)
 		v=w_db src=$w_db
 		bk_dbsrc "$src" "$type"
@@ -4775,16 +4932,20 @@ job_check() { # form check -> src, dst (absolute), SCHED, pre, post
 		form_bad "$v" "| and ; cannot appear in a source"
 		return 1
 	}
+	[[ $dest != - ]] || dest="" # it was an elastic job
 	bk_abs "${dest:-$HOME/backups/$id}"
 	dst=$BA
 	[[ $dst == *"|"* || $dst == *"'"* ]] && {
 		form_bad dest "| and quotes cannot appear in the destination"
 		return 1
 	}
+	[[ $type != elastic ]] || dst=-
 	if [[ ($type == folder || $type == config) && -d $src ]] && bk_inside "$dst" "$src"; then
 		form_bad dest "inside the folder being backed up — every run would copy the old snapshots"
 		return 1
 	fi
+	# The patterns a new folder job starts with name no database.
+	[[ $type != *-all && $type != elastic ]] || [[ $excl != "node_modules;.cache;__pycache__;*.tmp" ]] || excl=""
 	sched_check || return 1
 	[[ $keep =~ ^[0-9]+$ ]] || {
 		form_bad keep "a number, please"
@@ -4793,9 +4954,10 @@ job_check() { # form check -> src, dst (absolute), SCHED, pre, post
 	# What a hidden field holds is not the user's answer: closed options keep
 	# the values the job came with, and a type drops what it has no use for.
 	[[ $adv == y ]] || lvl=$o_lvl user=$o_user mf=$o_mf pre=$o_pre post=$o_post drill=$o_drill dsql=$o_dsql
-	case $type in postgres | mysql) ;; *) user="" ;; esac
+	case $type in postgres | mysql | *-all | mongodb | elastic) ;; *) user="" ;; esac
+	case $type in elastic | wsl) drill="" ;; esac
 	case $type in postgres | mysql | sqlite) ;; *) dsql="" ;; esac
-	[[ $type == postgres || ($type == folder && $mode == rsync) ]] && lvl=""
+	case $type:$mode in postgres:* | postgres-all:* | mongodb:* | elastic:* | folder:rsync) lvl="" ;; esac
 	x_check || return 1
 	[[ $adv == y ]] || return 0
 	[[ -z $lvl || $lvl =~ ^[1-9]$ ]] || {
@@ -4827,7 +4989,8 @@ job_check() { # form check -> src, dst (absolute), SCHED, pre, post
 
 # The options after field 8, as the form asks for them: key|label|kind|choices or hint
 X_FORM="engine|stored by|pick|none|restic|borg
-password|its password file|text|full path, mode 600
+password|password file|text|full path, mode 600 (elastic without a user: an API key)
+ca|certificate|text|elastic: the file that signed the server's certificate; empty = the system's
 encrypt|encrypt for|text|age:FILE, age:age1…, gpg:FINGERPRINT, gpg:FILE, or pass:FILE
 identity|age private key|text|a file with mode 600; only to check and restore here, better kept elsewhere
 copy|copy to|text|rsync:[user@]host:/folder or rclone:remote:folder
@@ -4856,9 +5019,10 @@ x_tail() { # the x_* fields of the form -> XT (" | key=value"…), only those th
 		case $k:$v in engine:none | ionice:normal | ping:n | *:) continue ;; ping:y) v=yes ;; esac
 		case $k in
 		engine) [[ $type == folder ]] || continue ;;
-		password) [[ $type == folder && $x_engine != none ]] || continue ;;
-		encrypt | identity | copy) [[ $type != folder || $x_engine == none ]] || continue ;;
-		copy_keep | bwlimit) [[ -n $x_copy && ($type != folder || $x_engine == none) ]] || continue ;;
+		password) [[ ($type == folder && $x_engine != none) || $type == elastic || $type == mongodb ]] || continue ;;
+		ca) [[ $type == elastic ]] || continue ;;
+		encrypt | identity | copy) [[ $type != elastic && ($type != folder || $x_engine == none) ]] || continue ;;
+		copy_keep | bwlimit) [[ $type != elastic && -n $x_copy && ($type != folder || $x_engine == none) ]] || continue ;;
 		notify_when) [[ -n $x_notify && $v != problem ]] || continue ;;
 		outside) [[ -n $x_window && $v != skip ]] || continue ;;
 		image) [[ $type == volume ]] || continue ;;
@@ -4868,7 +5032,7 @@ x_tail() { # the x_* fields of the form -> XT (" | key=value"…), only those th
 }
 
 x_check() { # form check of these fields -> XT
-	local BJ_OPT="" BJ_TYPE=$type BJ_KEEP=$keep BJ_ID=$id BJ_BAD="" v
+	local BJ_OPT="" BJ_TYPE=$type BJ_KEEP=$keep BJ_ID=$id BJ_SRC=$src BJ_BAD="" v
 	for v in $XF; do
 		[[ ${!v} != *"|"* ]] || {
 			form_bad "$v" "| cannot appear here"
@@ -4876,6 +5040,7 @@ x_check() { # form check of these fields -> XT
 		}
 	done
 	[[ $type != folder || $mode != rsync || $x_engine != none ]] || BJ_OPT="mode=rsync"
+	[[ -z $user ]] || BJ_OPT="user=$user"
 	x_tail
 	v=$XT
 	bk_xcheck "|||||||$v" && XT=$v && return 0
@@ -4891,12 +5056,12 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt raw-line -> W
 	local w_dir=$HOME/Documents w_file="" w_db="" w_redis=127.0.0.1:6379 mode="" mch="tar.gz" lvl="" pre="" post="" user="" mf="" adv
 	local drill="" dsql="" o_mnt="" o_spc=""
 	local sk sn sf sd sm st sx NOWP JT_LAST="-" DKPS="?" DKDB=""
-	local XF="" k l kind v w_vol="" w_cfg=/etc adv2 xraw=${10:-}
+	local XF="" k l kind v w_vol="" w_cfg=/etc w_srv=local w_mg="" w_es="" w_wsl="" adv2 xraw=${10:-}
 	local x_engine x_password x_encrypt x_identity x_copy x_copy_keep x_bwlimit x_keep_daily x_keep_weekly x_keep_monthly x_keep_yearly
-	local x_notify x_notify_when x_ping x_timeout x_window x_outside x_nice x_ionice x_image
+	local x_ca x_notify x_notify_when x_ping x_timeout x_window x_outside x_nice x_ionice x_image
 	NOWP=$(date '+%Y %m %d %H %M')
 	if [[ -n $src ]]; then
-		case $type in folder) w_dir=$src ;; volume) w_vol=$src ;; config) w_cfg=$src ;; sqlite) w_file=$src ;; redis) w_redis=$src ;; *) w_db=$src ;; esac
+		case $type in folder) w_dir=$src ;; volume) w_vol=$src ;; config) w_cfg=$src ;; sqlite) w_file=$src ;; redis) w_redis=$src ;; *-all) w_srv=$src ;; mongodb) w_mg=$src ;; elastic) w_es=$src ;; wsl) w_wsl=$src ;; *) w_db=$src ;; esac
 	fi
 	[[ $1 == new ]] && excl="node_modules;.cache;__pycache__;*.tmp"
 	bk_opt "$opt" mode && mode=$BO
@@ -4914,13 +5079,17 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt raw-line -> W
 	local o_lvl=$lvl o_user=$user o_mf=$mf o_pre=$pre o_post=$post
 	form_new
 	[[ -n $jid ]] || form_add id "job id" text "" "e.g. home-docs, shop-db"
-	form_add type type pick "$type" "" "folder|postgres|mysql|sqlite|redis|volume|config"
+	form_add type type pick "$type" "" "folder|postgres|postgres-all|mysql|mysql-all|sqlite|redis|mongodb|elastic|volume|config|wsl"
 	form_add w_dir folder text "$w_dir" "the folder to back up"
 	form_add w_file "database file" text "$w_file"
 	form_add w_db database text "$w_db" "dbname, [user@]host[:port]/dbname or docker:CONTAINER/dbname"
 	form_add w_vol volume text "$w_vol" "the name docker volume ls shows; a container that writes meanwhile is copied as it is"
 	form_add w_cfg folder text "$w_cfg" "with the list of packages, the crontabs and the toolbox settings; run it as root"
 	form_add w_redis server text "$w_redis" "host[:port] or docker:CONTAINER"
+	form_add w_srv server text "$w_srv" "local, [user@]host[:port] or docker:CONTAINER: every database, and the accounts"
+	form_add w_mg mongodb text "$w_mg" "docker:CONTAINER, host[:port] or mongodb://host/?tls=true; with /database for one only"
+	form_add w_es repository text "$w_es" "https://host:9200/REPOSITORY, a snapshot repository that is registered there"
+	form_add w_wsl distro text "$w_wsl" "a name wsl -l shows; a running one is copied as it is at that moment"
 	form_add dest "save to" text "$dest" "empty = ~/backups/<job id>"
 	form_add excl exclude text "$excl" "names or patterns separated by ; — empty = nothing"
 	form_add mode "save as" pick "${mode:-tar.gz}" "tar.gz archives, or rsync snapshots with hard links" "$mch"
@@ -4945,7 +5114,6 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt raw-line -> W
 		if [[ $kind == pick ]]; then form_add "x_$k" "$l" pick "$XO" "" "$v"; else form_add "x_$k" "$l" "$kind" "$XO" "$v"; fi
 	done <<<"$X_FORM"
 	form_run Continue job_check job_live || return 1
-	[[ $type != config ]] || excl=${excl//|/}
 	if [[ $type == folder ]]; then
 		excl=${excl//|/}
 		[[ $x_engine == none ]] || mode=""
@@ -4953,7 +5121,7 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt raw-line -> W
 		[[ $mode == rsync ]] && ! command -v rsync >/dev/null 2>&1 &&
 			printf '  %srsync is not installed here: mode=rsync runs will fail%s\n' "$YE" "$R"
 	else
-		[[ $type == config ]] || excl=""
+		case $type in config | *-all | elastic) excl=${excl//|/} ;; *) excl="" ;; esac
 		mode=""
 	fi
 	if [[ $adv == y && -n $pre ]]; then
@@ -4964,7 +5132,7 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt raw-line -> W
 		bk_abs "$post"
 		post=$BA
 	fi
-	ut_free "$dst"
+	if [[ $dst == - ]]; then BFREE=""; else ut_free "$dst"; fi
 	if [[ -n $BFREE ]]; then
 		bk_kbh "$BFREE"
 		printf '  %s%s free in %s%s\n' "$DI" "$BKH" "$dst" "$R"
@@ -4991,7 +5159,7 @@ job_wizard() { # new|edit|dup id type src dest sched keep excl opt raw-line -> W
 	WL=$BL
 	WID=$id
 	printf '\n  %s%s%s\n\n' "$B" "$WL" "$R"
-	[[ -z $x_encrypt ]] || printf '  %sEncrypted: %s.%s\n  Backups made before this stay as they are. A restore drill (D) proves that the key works.\n\n' "$YE" "$BK_LOSS" "$R"
+	[[ $XT != *" | encrypt="* ]] || printf '  %sEncrypted: %s.%s\n  Backups made before this stay as they are. A restore drill (D) proves that the key works.\n\n' "$YE" "$BK_LOSS" "$R"
 	return 0
 }
 
@@ -5322,8 +5490,201 @@ db_there() { # type name : after bk_dbsrc -> 0 it exists, 1 it does not, 2 nobod
 	return 2
 }
 
-restore_db() { # snapshot job-index
-	local sp=$1 i=$2 type=${J_TYPE[$2]} tgt a rc user there=0
+restore_all() { # snapshot job-index : one database of a -all job, or its files
+	local sp=$1 i=$2 id=${J_ID[$2]} a l d src x=.dump rc
+	local -a names=()
+	ask a "  restore a (d)atabase, or the dumps and the accounts as (f)iles " d
+	if [[ $a == [fF]* ]]; then
+		restore_folder "$sp" "$i"
+		return
+	fi
+	ty_sql "${J_TYPE[$i]}"
+	[[ $KIND == postgres ]] || x=.sql.gz
+	while IFS= read -r l; do
+		[[ $l != toolbox-databases/*"$x" ]] || { l=${l#*/} && names+=("${l%"$x"}"); }
+	done <<<"$(snap_names "$sp" 2>/dev/null)"
+	((${#names[@]})) || {
+		printf '  %sno database is in it%s\n' "$YE" "$R"
+		return 1
+	}
+	printf '\n  In it:\n'
+	printf '    %s\n' "${names[@]}" | act_list
+	ask a "  which one: "
+	for l in "${names[@]}"; do [[ $l == "$a" ]] && break; done
+	[[ -n $a && $l == "$a" ]] || {
+		printf '  %sno database of that name is in it%s\n' "$YE" "$R"
+		return 1
+	}
+	src="${J_SRC[$i]}/$a"
+	[[ ${J_SRC[$i]} != local ]] || src=$a
+	gate "take the dump of $a out of ${sp##*/}" || return 1
+	# The plain dump lies in the closed work folder of the job, and its lock is held so that
+	# no run clears that meanwhile.
+	bk_lock "$id" || {
+		printf '  %sthe job is running (pid %s): wait for it%s\n' "$YE" "$BK_LOCKPID" "$R"
+		return 1
+	}
+	d="${BK_STATE:?}/.work.${id:?}"
+	rm -rf -- "${d:?}"
+	if (umask 077 && mkdir -- "$d") && bk_unz "$sp" | tar -xf - -C "$d" "toolbox-databases/$a$x" && [[ -s $d/toolbox-databases/$a$x ]]; then
+		restore_db "$d/toolbox-databases/$a$x" "$i" "$KIND" "$src"
+		rc=$?
+	else
+		printf '  %sthe dump of %s could not be taken out of the snapshot%s\n' "$RE" "$a" "$R"
+		rc=2
+	fi
+	rm -rf -- "${d:?}"
+	bk_unlock
+	return "$rc"
+}
+
+restore_mongo() { # snapshot job-index : one database, under a new name unless asked otherwise
+	local sp=$1 i=$2 db tgt a
+	local -a cmd=() args=()
+	bk_dbsrc "${J_SRC[$i]}" mongodb
+	bk_opt "${J_OPT[$i]}" user && BD_USER=$BO
+	db=$BD_DB
+	if [[ -z $db ]]; then
+		if [[ -r $sp.manifest ]]; then
+			printf '  Databases in it:\n'
+			sed '1,/^--$/d' "$sp.manifest" | sed 's/\..*$//' | sort -u | sed 's/^/    /' | act_list
+		fi
+		ask db "  which one: "
+	fi
+	[[ $db =~ ^[A-Za-z0-9_-]+$ ]] || {
+		printf '  %sdatabase names here: letters, digits, _ -%s\n' "$YE" "$R"
+		return 1
+	}
+	# mongorestore ends well when it finds nothing of that name.
+	if [[ -r $sp.manifest && $sp == *.archive.gz ]] && ! sed '1,/^--$/d' "$sp.manifest" | grep -q "^$db\."; then
+		printf '  %sno database of that name is in it%s\n' "$YE" "$R"
+		return 1
+	fi
+	case $db in admin | config | local)
+		printf '  %s%s belongs to the server itself (accounts, settings): restore it by hand with mongorestore%s\n' "$YE" "$db" "$R"
+		return 1
+		;;
+	esac
+	ask tgt "  restore into database " "${db}_restore"
+	[[ $tgt =~ ^[A-Za-z0-9_-]{1,63}$ ]] || {
+		printf '  %sdatabase names here: letters, digits, _ -%s\n' "$YE" "$R"
+		return 1
+	}
+	case $tgt in
+	admin | config | local)
+		printf '  %snot into %s%s\n' "$YE" "$tgt" "$R"
+		return 1
+		;;
+	"$db") printf '\n  %sThis replaces collections in the live database %s.%s\n' "$YE" "$db" "$R" ;;
+	*) printf '\n  %sIf the database %s exists already, its collections of the same names are dropped and replaced.%s\n' "$YE" "$tgt" "$R" ;;
+	esac
+	ask a "  Type the database name to confirm (empty cancels): "
+	[[ $a == "$tgt" ]] || return 1
+	args=(--archive --gzip --drop --nsInclude "$db.*")
+	[[ $tgt == "$db" ]] || args+=(--nsFrom "$db.*" --nsTo "$tgt.*")
+	BR_MSG=""
+	mg_cmd "${J_RAW[$i]}" mongorestore "${args[@]}" || {
+		printf '  %s%s%s\n' "$RE" "$BR_MSG" "$R"
+		return 2
+	}
+	gate "restore ${sp##*/} into database $tgt" || return 1
+	printf '  %s$ mongorestore %s < %s%s\n\n' "$DI" "${args[*]}" "${sp##*/}" "$R"
+	"${cmd[@]}" < <(bk_dec "$sp") || {
+		printf '  %s✖ mongorestore did not finish%s\n' "$RE" "$R"
+		return 2
+	}
+	RESTORED=$tgt
+}
+
+restore_wsl() { # snapshot job-index : into a new distro, never over one that is there
+	local sp=$1 i=$2 a tgt dir w
+	if bk_win; then ask a "  restore into a new (d)istro, or (f)iles into a folder " d; else a=f; fi
+	if [[ $a == [fF]* ]]; then
+		restore_folder "$sp" "$i"
+		return
+	fi
+	ask tgt "  name of the new distro " "${J_SRC[$i]}-restore"
+	[[ $tgt =~ ^[A-Za-z0-9._-]{1,64}$ && $tgt != -* ]] || {
+		printf '  %sdistro names: letters, digits, . _ -%s\n' "$YE" "$R"
+		return 1
+	}
+	BR_MSG=""
+	shopt -s nocasematch
+	while IFS= read -r a; do [[ -n $a && $a == "$tgt" ]] && BR_MSG=1; done <<<"$(wsl_names)"
+	shopt -u nocasematch
+	[[ -z $BR_MSG ]] || {
+		printf '  %sThe distro %s exists. This tool restores into a new one only.%s\n' "$YE" "$tgt" "$R"
+		return 1
+	}
+	ask dir "  folder for its disk " "$HOME/wsl/$tgt"
+	bk_abs "$dir"
+	dir=$BA
+	[[ ! -e $dir || -z $(ls -A -- "$dir" 2>/dev/null) ]] || {
+		printf '  %s%s is not empty%s\n' "$YE" "$dir" "$R"
+		return 1
+	}
+	gate "restore ${sp##*/} into a new distro $tgt in $dir" || return 1
+	mkdir -p -- "$dir" || return 2
+	w=$(cygpath -w "$dir")
+	case $sp in
+	*.age | *.gpg)
+		printf '  %s$ … | wsl --import %s %s -%s\n\n' "$DI" "$tgt" "$w" "$R"
+		bk_unz "$sp" | bk_wsl --import "$tgt" "$w" - || return 2
+		;;
+	*) run_shown bk_wsl --import "$tgt" "$w" "$(cygpath -w "$sp")" || return 2 ;;
+	esac
+	printf '  %sIt starts as root: the default user is set in its /etc/wsl.conf ([user] default=NAME).%s\n' "$DI" "$R"
+	RESTORED="distro $tgt"
+}
+
+restore_elastic() { # elastic:/NAME job-index : indices under new names, in the same cluster
+	local name=${1##*/} pat pre body l n=0
+	el_ready || {
+		printf '  %s%s%s\n' "$RE" "$BR_MSG" "$R"
+		return 2
+	}
+	printf '  job      %s (elastic)\n  source   %s\n  snapshot %s\n\n  Indices in it:\n' "${J_ID[$2]}" "${J_SRC[$2]}" "$name"
+	l=$(el_indices "$name") || {
+		printf '  %s%s%s\n' "$RE" "$l" "$R"
+		return 2
+	}
+	sed 's/^/    /' <<<"$l" | act_list
+	ask pat "  which (a name or pattern, several with a comma; empty = all but hidden ones): "
+	[[ -n $pat ]] || pat="*,-.*"
+	[[ $pat =~ ^[A-Za-z0-9._*,-]+$ ]] || {
+		printf '  %snames and patterns: letters, digits, . _ - * and commas%s\n' "$YE" "$R"
+		return 1
+	}
+	ask pre "  put in front of their names " "restored-"
+	[[ $pre =~ ^[a-z0-9][a-z0-9_-]*$ ]] || {
+		printf '  %slower case letters, digits, _ and -; they never go back under their own names here%s\n' "$YE" "$R"
+		return 1
+	}
+	# The server refuses an open index of the same name, but would replace a closed one.
+	if ! el_req GET "/$pre*?expand_wildcards=all&filter_path=*.settings.index.uuid" || [[ $EB != "{}" ]]; then
+		printf '  %sindices that begin with %s are there already (or the server does not say): choose another beginning%s\n' "$YE" "$pre" "$R"
+		return 1
+	fi
+	body="{\"indices\":\"$pat\",\"include_global_state\":false,\"include_aliases\":false,\"rename_pattern\":\"(.+)\",\"rename_replacement\":\"$pre\$1\"}"
+	printf '\n  %sThe cluster needs room for them: a full disk stops every index there from being written.%s\n' "$YE" "$R"
+	confirm_yes "  Restore them as $pre… in the cluster at $EL_URL? [y/N] " || return 1
+	gate "POST $EL_URL/_snapshot/$EL_REPO/$name/_restore $body" || return 1
+	printf '  %s$ POST /_snapshot/%s/%s/_restore %s%s\n' "$DI" "$EL_REPO" "$name" "$body" "$R"
+	el_req POST "/_snapshot/$EL_REPO/$name/_restore?wait_for_completion=true" "$body" 86400 || {
+		el_why "the server did not restore it"
+		printf '  %s✖ %s%s\n' "$RE" "$BR_MSG" "$R"
+		return 2
+	}
+	n=$(el_get snapshot.shards.total)
+	[[ $n =~ ^[1-9][0-9]*$ && $(el_get snapshot.shards.failed) == 0 ]] || {
+		printf '  %s✖ %s shard(s) restored, %s failed%s\n' "$RE" "${n:-0}" "$(el_get snapshot.shards.failed)" "$R"
+		return 2
+	}
+	RESTORED="$pre… ($n shards)"
+}
+
+restore_db() { # snapshot job-index [type source] : the last two for a dump out of a -all job
+	local sp=$1 i=$2 type=${3:-${J_TYPE[$2]}} dbsrc=${4:-${J_SRC[$2]}} tgt a rc user there=0
 	case $type in
 	sqlite | redis)
 		local ext=sqlite
@@ -5345,7 +5706,7 @@ restore_db() { # snapshot job-index
 		return 0
 		;;
 	esac
-	bk_dbsrc "${J_SRC[$i]}" "$type"
+	bk_dbsrc "$dbsrc" "$type"
 	bk_opt "${J_OPT[$i]}" user && BD_USER=$BO
 	ask tgt "  restore into database " "${BD_DB}_restore"
 	[[ $tgt =~ ^[A-Za-z0-9_]+$ ]] || {
@@ -5448,7 +5809,7 @@ do_restore() { # U
 	term_open "Restore — ${SP##*/}"
 	if en_conf "${J_RAW[$JI]}" "${J_ID[$JI]}" "${J_DEST[$JI]}"; then
 		RESTORED=""
-		restore_engine "$SP" "$JI"
+		if [[ $EN_KIND == elastic ]]; then restore_elastic "$SP" "$JI"; else restore_engine "$SP" "$JI"; fi
 		restore_end $?
 		return
 	fi
@@ -5475,6 +5836,9 @@ do_restore() { # U
 	case ${J_TYPE[$JI]} in
 	folder | config) restore_folder "$SP" "$JI" ;;
 	volume) restore_volume "$SP" "$JI" ;;
+	*-all) restore_all "$SP" "$JI" ;;
+	mongodb) restore_mongo "$SP" "$JI" ;;
+	wsl) restore_wsl "$SP" "$JI" ;;
 	*) restore_db "$SP" "$JI" ;;
 	esac
 	restore_end $?

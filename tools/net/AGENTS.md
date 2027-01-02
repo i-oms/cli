@@ -217,6 +217,9 @@ macOS 300 each), 0 failures. Not verified: a real macOS host (parsers tested on
 captured-format fixtures), `nmcli`/`iw` Wi-Fi on real hardware, the
 systemd-resolved flush, an elevated Windows flush, and a real TTY.
 
+**Jump** (`O`, `do_jump`): metrics (INTERFACES), dns (DNS), env (the Proxy row of INFO:
+only that tool writes the proxy variables).
+
 **List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
 from data the scan already holds. Gateway, traffic, DNS and MAC of an
 interface; the INFO sheet shows its value in the row.

@@ -559,10 +559,13 @@ lin_bans() {
 			done
 			((up && ${#jl[@]})) && bad ok jails "${#jl[@]} jails run"
 			((${#ban[@]})) && rw_grp 1 "BANNED BY FAIL2BAN"
+			n=0
 			for l in ${ban[@]+"${ban[@]}"}; do
 				IFS='|' read -r a jail b c <<<"$l"
 				c=${c%% +*} c=${c#"${c%%[![:space:]]*}"}
-				rw_row 1 ban "$a" "$a" "$jail" d "$jail" "until ${b:-unknown}${c:+ · since $c}"
+				NT_CC=""
+				((n++ < 50)) && nt_country "$a" # a process for each: not for a list of thousands
+				rw_row 1 ban "$a" "$a" "$jail" d "$jail" "${NT_CC:+from $NT_CC · }until ${b:-unknown}${c:+ · since $c}"
 			done
 			if [[ $wl != " " ]]; then
 				rw_grp 1 "NEVER BANNED"
@@ -580,14 +583,12 @@ lin_bans() {
 			bad na jails "neither fail2ban nor CrowdSec is here"
 		fi
 	fi
-	if [[ -s $TD/cs ]]; then # id,source,ip,reason,action,country,as,events_count,expiration,…
+	if [[ -s $TD/cs ]]; then
 		n=0
-		while IFS= read -r l; do
-			[[ $l == id,* ]] && continue
-			IFS=, read -r _ a b c _ jail _ _ up _ <<<"$l"
+		while IFS='|' read -r b c jail up a l; do
 			((n++)) || rw_grp 1 "BANNED BY CROWDSEC"
-			rw_row 1 csban "${b#*:}" "${b#*:}" "$c" d "" "${jail:+from $jail · }for $up · $a"
-		done <"$TD/cs"
+			rw_row 1 csban "$b" "$b" "$c" d "" "${jail:+from $jail · }for $up${l:+ · since $l} · $a"
+		done < <(LC_ALL=C awk "$CS_TRIM" "$TD/cs" | LC_ALL=C awk "$UT_FLAT_AWK" | LC_ALL=C awk "$CS_AWK")
 		((n)) || rw_row 1 none CrowdSec "" "no decision" g "" "it runs, nobody is banned"
 		[[ -e $SR/etc/fail2ban/jail.conf ]] || {
 			sc 2 p none "Ban repeated failures" "" CrowdSec "who fails too often is shut out"
@@ -731,6 +732,24 @@ cat $d/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | sed "s/^[ 	]*//" 
 	elif [ -n "$why" ]; then echo "N|$why"; else sshd -T -C "user=$u,host=$h,addr=$a,laddr=$la,lport=$p" 2>/dev/null || echo "N|sshd gave no answer for it"; fi
 done; }'
 # shellcheck disable=SC2016
+# cscli's JSON, flattened: "address|reason|country|time left|origin|since" per decision. The
+# country is CrowdSec's own, from its database; an alert has the time, its decisions do not.
+# CS_TRIM leaves out the events of an alert: most of the text, and slow to take apart.
+CS_TRIM='skip != "" { if ($0 == skip "]" || $0 == skip "],") skip = ""; next }
+/^ *"events": \[$/ { skip = $0; sub(/".*$/, "", skip); next }
+{ print }'
+CS_AWK='
+{
+	p = index($0, "\t"); k = substr($0, 1, p - 1); v = substr($0, p + 1)
+	gsub(/\|/, "!", v); gsub(/\\"/, "\"", v); gsub(/\\\\/, "\\", v)
+	n = split(k, a, ".")
+	if (n == 2 && a[2] == "created_at" && v ~ /^[0-9-]+T[0-9:]+/) at[a[1]] = substr(v, 1, 10) " " substr(v, 12, 5) (v ~ /Z$/ ? " UTC" : "")
+	else if (n == 3 && a[2] == "source" && a[3] == "cn") cn[a[1]] = v
+	else if (n == 4 && a[2] == "decisions") {
+		if (a[4] == "value") { id[++N] = a[1]; nr[N] = a[1] "." a[3]; ip[N] = v } else d[a[1] "." a[3], a[4]] = v
+	}
+}
+END { for (i = 1; i <= N; i++) print ip[i] "|" d[nr[i], "scenario"] "|" cn[id[i]] "|" d[nr[i], "duration"] "|" d[nr[i], "origin"] "|" at[id[i]] }'
 F2B_SH='fail2ban-client ping >/dev/null 2>&1 || { echo DOWN; exit 0; }
 for j in $(fail2ban-client status 2>/dev/null | sed -n "s/.*Jail list:[ 	]*//p" | tr "," " "); do
 	echo "J|$j"
@@ -789,7 +808,7 @@ collect_linux() {
 	[[ -z $FX && -d /boot/grub || -d /boot/grub2 ]] && capr grub sh -c 'grep -lsE "^[^#]*(password_pbkdf2|GRUB2_PASSWORD=)" /boot/grub/grub.cfg /boot/grub2/grub.cfg /boot/grub2/user.cfg; exit 0'
 	have fail2ban-client && capr f2b sh -c "$F2B_SH"
 	[[ -z $FX ]] && have cscli && : >"$TD/csbin"
-	have cscli && capr cs cscli decisions list -o raw
+	have cscli && capr cs cscli decisions list -o json
 	have getenforce && cap getenforce getenforce
 	[[ -z $FX && -e /sys/module/apparmor ]] && capr aa cat /sys/kernel/security/apparmor/profiles
 	capr denied sh -c "$DENY_SH" sh "$((NOW0 + SECONDS))"

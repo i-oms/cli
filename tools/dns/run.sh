@@ -318,6 +318,7 @@ function form(id, type, name, ttl, prio, px, val, raw, ro,   t, w) { # the one w
 }
 '
 clean_text() { LC_ALL=C awk "$CLEAN_AWK"'{ print clean($0) }'; }
+clean_tabs() { LC_ALL=C awk "$CLEAN_AWK"'{ match($0, /^\t*/); print substr($0, 1, RLENGTH) clean(substr($0, RLENGTH + 1)) }'; }
 
 # Reads "path TAB value" of UT_FLAT_AWK. mode=zones prints Z lines, mode=records R lines;
 # both end with "N<S>count<S>next": next is the page to ask for, or empty.
@@ -981,6 +982,7 @@ mail_rows() { # zone ; answers in DAL
 		[[ -n $ip ]] || ip=$AN
 		row_chk "$lv" mx "MX $a" "${ip//$'\n'/, }" "$no" "$z"
 	done
+	if ((${#mx[@]})) && ck_want mx; then mx_ports "$z" "${mx[@]}"; fi
 	ans_of spf TXT
 	n=0 spf=""
 	while IFS= read -r v; do [[ $v == [vV]=[sS][pP][fF]1 || $v == [vV]=[sS][pP][fF]1\ * ]] && spf=$v n=$((n + 1)); done < <(printf '%s\n' "$AN")
@@ -1008,8 +1010,49 @@ mail_rows() { # zone ; answers in DAL
 	if ((AS == 2)); then row_chk crit dnssec DNSSEC broken "resolvers that validate refuse the zone" "$z"; elif [[ -n $AN ]]; then row_chk ok dnssec DNSSEC signed "" "$z"; else row_chk na dnssec DNSSEC "not signed" "" "$z"; fi
 }
 
+# Does each mail server take a connection on port 25: one address each, all at once, five
+# seconds, nothing is sent. A no is no finding: many networks block outgoing port 25.
+mx_ports() { # zone host… ; addresses in DAL
+	local z=$1 a v n i=0 open=0 why
+	local -a host=() ip=()
+	shift
+	for a; do
+		v=""
+		ans_of "$a" A
+		for n in $AN; do is_v4 "$n" && v=$n && break; done
+		[[ -n $v ]] || ans_of "${a}6" AAAA
+		[[ -n $v ]] || for n in $AN; do is_v6 "$n" && v=$n && break; done
+		[[ -n $v ]] || continue
+		# An MX of somebody else's zone must not make this machine knock on its own network.
+		for n in 0.0.0.0/8 10.0.0.0/8 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 224.0.0.0/3 ::/8 fc00::/7 fe80::/10 ff00::/8; do
+			nt_in_net "$v" "$n" || continue
+			rw_row 2 ans "port 25 $a" "" "not tried" d "" "$v is not an address of the internet"
+			continue 2
+		done
+		host[i]=$a ip[i]=$v
+		# shellcheck disable=SC2016
+		ut_cap "$TD" "p25.$i" 5 "$BASH" -c 'exec 3<>"/dev/tcp/$1/25"' _ "$v"
+		i=$((i + 1))
+		((i % 10)) || wait
+	done
+	wait
+	for ((n = 0; n < i; n++)); do ut_rc "$TD" "p25.$n" && ((RCN == 0)) && open=1; done
+	for ((n = 0; n < i; n++)); do
+		ut_rc "$TD" "p25.$n"
+		if ((RCN == 0)); then
+			row_chk ok mx "port 25 ${host[n]}" "takes connections" "${ip[n]}" "$z"
+			continue
+		fi
+		why="no answer in 5 seconds"
+		((RCN == 124)) || why="no connection"
+		grep -qi refused "$TD/p25.$n.err" 2>/dev/null && why="refused"
+		if ((open)); then why+="; port 25 of another mail server answers, so look at this one"; else why+="; many networks block outgoing port 25, so this does not say that the server is down"; fi
+		row_chk na mx "port 25 ${host[n]}" "not reachable from here" "${ip[n]}: $why" "$z"
+	done
+}
+
 # --- Local resolvers --------------------------------------------------------------
-# Only commands that read: rndc status, named-checkconf -l, unbound-control status /
+# Only commands that read: rndc status, named-checkconf -l / -px, named-checkzone, unbound-control status /
 # list_forwards, unbound-checkconf, dnsmasq --test, pihole status, resolvectl status.
 has() { command -v "$1" >/dev/null 2>&1; }
 loc() { # name value code note ; a check when it is y or r
@@ -1027,8 +1070,43 @@ conf_lines() { # awk-program file… : a config file or two that may be missing 
 	shift
 	for f in "$@"; do [[ -f $f && -r $f ]] && LC_ALL=C awk "$CLEAN_AWK$p" "$f"; done
 }
+# The zone files BIND is the source of: "zone view TAB format TAB path" per line. -x hides the keys.
+NAMED_AWK='
+function val(s) { sub(/^[^"]*"/, "", s); sub(/".*$/, "", s); return s }
+/^\tdirectory "/ { dir = val($0) }
+/^view "/ { view = val($0) }
+/^}/ { view = "_default" }
+/^\t?zone "/ { ind = $0; sub(/z.*$/, "", ind); z = val($0); f = t = ""; fmt = "text"; next }
+z != "" && $0 == ind "};" {
+	if (f != "" && f !~ /^\// && dir ~ /^\//) f = dir "/" f
+	if ((t == "master" || t == "primary") && f ~ /^\//) print z " " view "\t" fmt "\t" f
+	z = ""; next
+}
+z != "" && index($0, ind "\ttype ") == 1 { t = $2; sub(/;$/, "", t) }
+z != "" && index($0, ind "\tfile \"") == 1 { f = val($0) }
+z != "" && index($0, ind "\tmasterfile-format ") == 1 { fmt = $2; sub(/;$/, "", fmt) }
+BEGIN { view = "_default" }'
+bind_zone() { # zone view files -> BC its color, BN what the check says ; 1 = no file here to check
+	local l=$'\n'$3 fmt
+	BC="" BN=""
+	[[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && $l == *$'\n'"$1 $2"$'\t'* ]] || return 1
+	l=${l#*$'\n'"$1 $2"$'\t'} l=${l%%$'\n'*}
+	fmt=${l%%$'\t'*} l=${l#*$'\t'}
+	[[ $fmt =~ ^(text|raw|map)$ ]] || return 1
+	# -i local: no name outside the zone is looked up, so nobody is asked.
+	if one named-checkzone -i local -f "$fmt" "$1" "$l"; then BC=g; else BC=r; fi
+	BN=$(LC_ALL=C awk -v z="zone $1/IN: " '
+		/^OK$/ || /: loaded serial [0-9]+/ || /not loaded due to errors/ { next }
+		{ if (index($0, z) == 1) $0 = substr($0, length(z) + 1); o = o (o == "" ? "" : "; ") $0 }
+		END { print substr(o, 1, 240) }' <<<"$OUT")
+	case $BC$BN in
+	r | r*"permission denied"*) BC=d BN="$l could not be checked${BN:+: no right to read it}" ;;
+	g) BN="its file is fine" ;;
+	g*) BC=y ;;
+	esac
+}
 local_job() {
-	local n=0 a b c f
+	local n=0 a b c f files t
 	scan_td || return 1
 	if has named; then
 		n=1
@@ -1040,9 +1118,20 @@ local_job() {
 		else loc named running g "rndc gives no status: ${OUT:0:90}" svc; fi
 		if has named-checkconf; then
 			if one named-checkconf; then loc named-checkconf "config is fine" g "" cfg; else loc named-checkconf "config has an error" r "${OUT:0:160}" cfg; fi
+			files=""
+			has named-checkzone && files=$(ut_tmo 8 named-checkconf -px 2>/dev/null </dev/null | clean_tabs | LC_ALL=C awk "$NAMED_AWK")
 			if one named-checkconf -l; then
+				t=$SECONDS
 				while read -r a b f c; do
-					[[ -n $a && $a != . && $a != *.arpa && $a != localhost ]] && rw_row 3 lzone "$a" "$f" "${c:-zone}" g "" "class $b, view $f"
+					[[ -n $a && $a != . && $a != localhost ]] || continue
+					BC=g BN=""
+					if [[ $b == IN && -n $files ]]; then
+						if ((SECONDS - t < 20)); then bind_zone "$a" "$f" "$files" || BC=g; else BN="not checked: there are too many zones"; fi
+					fi
+					# A reverse zone that is fine is most often one that the package brought.
+					[[ $a == *.arpa && $BC != [yr] ]] && continue
+					rw_row 3 lzone "$a" "$f" "${c:-zone}" "$BC" "" "class $b, view $f${BN:+ · $BN}"
+					case $BC in y) rw_chk warn local "zone $a: $BN" ;; r) rw_chk crit local "zone $a does not load: $BN" ;; esac
 				done <<<"$OUT"
 			fi
 		fi
@@ -2449,7 +2538,7 @@ build_details() { # [visible rows]
 			dl_wrap "$TX" "Press Enter on a zone of the ZONES sheet to read its records."
 		elif ((SHEET == 2)); then
 			det_head "nothing was asked"
-			dl_wrap "$TX" "Press T on a record or a zone: its name servers and two public resolvers are asked, and the mail settings of the zone are looked at."
+			dl_wrap "$TX" "Press T on a record or a zone: its name servers and two public resolvers are asked, the mail settings of the zone are looked at, and each of its mail servers gets a connection on port 25."
 		else
 			det_head "nothing here"
 			if ((SHEET == 4)); then dl_wrap "$TX" "Every change this tool makes is written here, with the old value."; else dl_wrap "$TX" "No resolver of this machine was found."; fi

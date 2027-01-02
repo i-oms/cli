@@ -920,7 +920,8 @@ all/none  d remove all`; in compact layout the counter becomes
   cloud → dns, ssh or firewall. The detail pane shows `O open <tool>` only when
   there is one; elsewhere the key says what it is for. `q` comes back with a
   rescan and the toast `back from <tool>`, `Q` quits everything. The target
-  opens on its default sheet. (The disk tool's `O` is the file manager, except on volumes, HELD and RULES.)
+  opens on the row when the tool names it (`JQ`: map, disk and docker do), with
+  the text in the search bar so `Esc` shows everything; else on its default sheet. (The disk tool's `O` is the file manager, except on volumes, HELD and RULES.)
 - **One screen, no shell in between.** Opening a tool from the toolbox never
   leaves the alternate screen: the toolbox calls `term_suspend` (raw mode and
   mouse off, screen kept) and `draw_handoff` (`<title>  › <tool>`, a rule, and

@@ -23,6 +23,7 @@ Y|0|site|shop.example.com|nginx|ok|g|127.0.0.1:3000¦container shop-app → post
 Y|0|site|a-rather-long-name-of-a-site.日本語.example.com|nginx|broken|r|[2001:db8:85a3::8a2e:370:7334]:48080¦¦$long|does not resolve
 Y|0|site|static.example.com|nginx|files|g|/srv/www/static/a/deep/folder/with/a/long/path¦¦0gstatic.example.com¦1gfiles in /srv/www/static|
 Y|0|site|old.example.com|nginx|disabled|d|127.0.0.1:9999¦¦0dold.example.com (disabled)|
+Y|0|site|a-frontend-with-a-long-name (haproxy)|proxy:haproxy|1 of 3 up|r|127.0.0.1:3000, 127.0.0.1:3996, 10.1.2.3:80¦container shop-app¦0ga-frontend-with-a-long-name (haproxy)¦1gshop.example.org: resolves to 203.0.113.7, this machine¦1yblog.example.org: resolves to 198.51.100.9, not this machine¦1ghaproxy, /etc/haproxy/haproxy.cfg¦1g→ haproxy:app → 127.0.0.1:3000¦1r→ haproxy:app → 127.0.0.1:3996, nobody listens there|blog.example.org: resolves to 198.51.100.9, not this machine
 Y|1|port|22/tcp|services|network|g|unit ssh.service¦¦0gtcp 22 on 0.0.0.0 ::¦1greached from: network, allowed by a rule¦1gunit ssh.service (sshd), PID 10|
 Y|1|port|3000/tcp|docker|network|y|container shop-app¦shop.example.com, 日本語.example.com, a-third-name.example.com · postgres¦0gtcp 3000 on 0.0.0.0¦1yalso reached without the proxy|also reached without the proxy
 Y|1|port|48999/udp|ports|not known|d|a-program-with-a-rather-long-name-indeed¦¦0gudp 48999 on 0.0.0.0|
@@ -47,7 +48,7 @@ EOF
 frames_states() {
 	printf '%s\n' sites broken ports orphans sources search noresults help settings empty loading busy compact smallfull tiny badge
 	((FR_QUICK)) && return 0
-	printf '%s\n' disabled portlong exposed unread nosites toast
+	printf '%s\n' disabled haproxy portlong exposed unread nosites toast
 }
 
 frames_deep() { printf '%s\n' sites orphans help; }
@@ -63,6 +64,7 @@ frames_apply() { # STATE
 	case $st in
 	broken) SEL=1 ;;
 	disabled) SEL=3 ;;
+	haproxy) SEL=4 ;;
 	ports) SHEET=1 SEL=1 ;;
 	portlong) SHEET=1 SEL=2 ;;
 	orphans) SHEET=2 SEL=1 ;;

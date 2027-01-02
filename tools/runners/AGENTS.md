@@ -10,7 +10,7 @@ number `RUN-021`. GitHub Actions **self-hosted runners**: create, register,
 run, clean, watch and remove them, plus the queue that waits for them and the
 runners of an installed `gitlab-runner`. `run.sh` sources `clean.sh` (`wk_*`
 cleaning, `gd_*` disk guard), `hub.sh` (`hq_*` queue, `hb_*` several
-registrations, `hg_*` groups) and `gitlab.sh` (`gl_*`). Flags: `--list`/`-l` (plain tables of the
+registrations, `hg_*` groups), `gitlab.sh` (`gl_*`) and `upgrade.sh` (`up_*`, `jit_*`). Flags: `--list`/`-l` (plain tables of the
 runners on this machine and their recent jobs; local only, no network;
 exit 0), `--help`/`-h` (header lines 5–20). No TTY → `--list`. Both work
 from a lone copy of the folder: everything above the "The TUI" banner is
@@ -22,8 +22,8 @@ every test), `GH_TOKEN` / `GITHUB_TOKEN`, `GH_HOST` (default host for a
 bare `owner/repo`), `RUNNERS_OS` (`linux`|`macos`|`windows`, tests),
 `RUNNERS_STATE` (the disk guard's folder, default `state/`),
 `GITLAB_RUNNER_CONFIG`. Also `--check [NAME]` (runners, gitlab-runner, disk
-guard), `--clean-idle` (what the guard's schedule starts) and the action
-`clean RUNNER`.
+guard), `--clean-idle` (what the guard's schedule starts) and the actions
+`clean RUNNER` and `upgrade RUNNER`.
 
 **Facts about GitHub's runner the tool relies on** (read from the
 `actions/runner` source, 2026-12-11): the config script takes any argument
@@ -197,6 +197,22 @@ another account's folder it runs as that account; root removes only the folder
 that was set aside. Files of root's (Docker jobs) that stay are named, code 4.
 A tool cache outside the work folder (`RUNNER_TOOL_CACHE`) is never touched.
 
+**Upgrade (`U`, `upgrade RUNNER`, `up_*`).** For runners with `--disableupdate`, or ahead of the
+runner's own update. GitHub documents no manual steps; a package holds only `bin`, `externals` and
+scripts, so `up_swap` moves those aside (`.toolbox-old.PID`), moves the new ones in, renews `runsvc.sh`
+(a copy of `bin/runsvc.sh` that names the node version) and asks the new listener for its version; any
+other answer puts the old program back. `.runner`, `.credentials*`, `.env`, `_diag`, `_work` are never
+touched. Unpacked beside the runner before it is stopped; refused while a job runs (`wk_busy`, read again
+after the download). Another account's folder: everything in it happens as that account (`rn_own`).
+
+**Just in time (`jit_*`).** "kind" in the new-runner form. `POST …/actions/runners/generate-jitconfig`
+(name, group id, labels: GitHub adds none, so `self-hosted`, OS and architecture are sent) needs gh or a
+token with administration rights. The answer holds the runner's key: it reaches `run.sh` as
+`ACTIONS_RUNNER_INPUT_JITCONFIG`, never argv, a file or the screen. No `config.sh`, no service. A runner
+that does not take it within 20 s is deleted on GitHub again. After its job the runner removes its own
+registration files and the folder shows as `not set up`; Enter uses it again (GitHub warns that a
+reused machine can leak data of earlier jobs).
+
 **Disk guard (SETUP, `gd_*`).** When the volume of a runner is at N % or more,
 the scheduled `--clean-idle` removes the biggest folders of idle runners first,
 the tool cache only if allowed and last, until it is below. Written by
@@ -328,8 +344,14 @@ of an NTFS junction untouched. bash 3.2.57: `--help`, `--list`, `--json`,
 `--check`, frames (quick, 1566). Not verified: GitHub's and GitLab's real
 answers, the guard through Task Scheduler, macOS.
 
-Limitations: no manual upgrade (a registered runner updates itself) and no
-just-in-time (`--jitconfig`) runners: both need a real registration to test; at
+Verified (2027-01-02, against the real GitHub, a private test repository and a fine-grained token with
+Administration and Actions, Debian 12): upgrade 2.338.2 to 2.339.1 of a running runner, as its owner, as root
+in another account's folder and as a systemd service, each online again, a job done after it; rollback;
+dry run; just-in-time as a user and as root with `ghrunner`: one job, registration gone; name taken (409),
+bad token, a runner that does not start; `d` with GitHub's removal token. `up_swap` also in Git Bash and bash
+3.2 with a stand-in program. Not verified: a real Windows or macOS runner, organizations, runner groups.
+
+Limitations: at
 most 1000 runners per scope; a Windows service can only be chosen when the
 runner is registered and from an elevated shell; a runner started by hand
 on Windows may end when its console closes; jobs are read from the newest

@@ -27,7 +27,7 @@ the next column, <kbd>,</kbd> reverses, and a click on a heading does the same
 - [`env`: runtimes, version managers, PATH and variables](#env-runtimes-version-managers-path-and-variables)
 - [`git`: every repository under your folders](#git-every-repository-under-your-folders)
 - [`backup`: backup jobs for folders and databases](#backup-backup-jobs-for-folders-and-databases)
-- [`db`: Postgres, MySQL/MariaDB, Redis, SQLite and search engines](#db-postgres-mysqlmariadb-redis-sqlite-and-search-engines)
+- [`db`: Postgres, MySQL/MariaDB, MongoDB, SQL Server, Redis, SQLite, search engines and poolers](#db-postgres-mysqlmariadb-mongodb-sql-server-redis-sqlite-search-engines-and-poolers)
 - [`users`: accounts, groups, sudo, SSH keys and logins](#users-accounts-groups-sudo-ssh-keys-and-logins)
 - [`logs`: read, follow, search and clean logs](#logs-read-follow-search-and-clean-logs)
 - [`health`: one status sheet for the machine](#health-one-status-sheet-for-the-machine)
@@ -236,6 +236,11 @@ typed hidden and never shown. An image scan needs `trivy` or `grype`; they downl
 hundred MB first. The details of a container count its exits and out-of-memory kills as far back as the
 engine remembers (its newest 256 events).
 
+`docker --check` also warns about a compose project that is partly down and names the services
+(`docker --check "project shop"` for one). Finished one-shot jobs do not count. A stopped service without
+a restart policy, a published port or another service that needs it healthy looks like a finished job
+when it ended without an error, and is not reported.
+
 ## `nginx`: manage sites, config, logs and the service
 
 ```sh
@@ -247,7 +252,8 @@ toolbox nginx ask shop      # does the site answer on this machine? status, cert
 toolbox nginx lint          # what nginx -t does not say
 toolbox nginx traffic shop 7d                 # requests, errors, slowest paths
 toolbox nginx maintenance shop on 192.0.2.7   # closed (503) for all others; off opens it
-toolbox nginx set shop gzip on                # headers, hsts, gzip, rate, body, allow, cache, login
+toolbox nginx set shop gzip on                # headers, hsts, gzip, rate, body, allow, deny, cache, login
+toolbox nginx set shop deny 192.0.2.0/24      # refused (403), everyone else gets in; off takes it out
 toolbox nginx mark app 10.0.0.5:3000 down     # no new requests for one server
 ```
 
@@ -301,7 +307,8 @@ include, HTTPS that is there already, or an address that other sites use differe
 
 **Settings** (`S`) switches on, for one site: security headers and HSTS, compression (Brotli
 too when nginx has the module), a limit of requests per second and address, the largest upload,
-how long browsers keep static files, a list of addresses that may come in, and a login with
+how long browsers keep static files, a list of addresses that may come in, a list of
+addresses that are refused (an address in both lists is refused), and a login with
 name and password. All of it is one marked block; switch it off and the file is as it was. The
 password is typed hidden and only its hash is stored. Renewing a certificate over HTTP goes on
 behind a login or an address list. Where nginx would not do what you expect, for example in a
@@ -610,7 +617,7 @@ through `brew services`.
 | <kbd>H</kbd> | why it stopped or restarted: exit code, signal, out of memory, watchdog, or asked for, newest first (systemd; on Windows the event log) |
 | <kbd>f</kbd> | the log of one system start, since a time, or from a priority up (systemd) |
 | <kbd>X</kbd> | hardening: the exposure score and the largest findings of `systemd-analyze security`, and a set of settings that a normal service does not notice. The service is restarted to test them; when it does not stay up they are taken back (systemd) |
-| <kbd>W</kbd> | mark as "must run": `--check` is critical when it does not (saved in `tools/services/watch.conf`) |
+| <kbd>W</kbd> | mark as "must run": `--check` is critical when it does not, for system and user services alike (saved in `tools/services/watch.conf`). It says `unknown` when the user's service manager cannot be reached |
 | <kbd>F</kbd> | Windows: what happens after the first, second and later failures, the wait, and when counting starts again |
 | <kbd>S</kbd>                    | switch between system and user services (systemd, launchd)                                                                                                                                                                                                            |
 
@@ -997,7 +1004,8 @@ Desktop runs in a virtual machine, so there the rules of the host count as usual
 earlier one takes everything it is for, a rule that exists for _only IPv4_ (or IPv6) while
 the other version does something else (only on a machine with a public or private IPv6 address), and in
 `--list` one that _never matched_. Counters exist for ufw, iptables, pf and nftables
-rules with a `counter`, and start again when the rules are loaded. <kbd>K</kbd> and <kbd>J</kbd>
+rules with a `counter` (every rule this tool writes has one; <kbd>e</kbd> on an older rule adds it), and
+start again when the rules are loaded. Restoring an nftables backup brings its numbers back. <kbd>K</kbd> and <kbd>J</kbd>
 move a rule up and down (ufw, nftables, iptables, `DOCKER-USER`), with the lockout protection and the
 undo timer. firewalld zones and Windows have no order: there a deny wins.
 
@@ -1152,7 +1160,7 @@ card when a list of makers is installed, and the devices you saved to wake up).
 | <kbd>B</kbd>                               | throughput: an iperf3 test against a server, an iperf3 server here for a set time, or the speed of a download                                  |
 | <kbd>x</kbd>                               | which TCP ports of one of your own hosts accept a connection (a list or ranges, 1024 at most)                                                  |
 | <kbd>C</kbd>                               | capture packets with tcpdump: interface, filter, limits on time, packets and size                                                              |
-| <kbd>O</kbd>                               | open metrics for the traffic of days and weeks (INTERFACES) · open dns for SPF, DKIM, DMARC and DNSSEC (DNS)                                   |
+| <kbd>O</kbd>                               | open metrics for the traffic of days and weeks (INTERFACES) · open dns for SPF, DKIM, DMARC and DNSSEC (DNS) · open env, where <kbd>P</kbd> sets the proxy (INFO, Proxy row) |
 | <kbd>W</kbd> · <kbd>y</kbd>                | watch the selection (a gateway, a lookup, a hop, a device) · copy it to the clipboard                                                          |
 | <kbd>v</kbd>                               | raw output: the interface, the lookup, a verbose `curl -v`, the route or neighbour table                                                       |
 | <kbd>F</kbd> · <kbd>P</kbd>                | flush the DNS cache (asks; needs root or an elevated shell) · look up the public IP (asks first, or "always")                                  |
@@ -1375,7 +1383,7 @@ toolbox backup --fetch home-docs    # list the copies there; with a name: bring 
 toolbox backup --ping home-docs     # set the secret address that is called after a good run
 toolbox backup --report             # 3-2-1: copies, places and off-site copies per source
 toolbox backup --pitr shop-db       # could this database go back to any moment? (only looks)
-toolbox backup --trust              # let scripts of imported jobs run (T in the screen)
+toolbox backup --trust              # let scripts, copies and logins of imported jobs be used (T in the screen)
 toolbox backup --jobs FILE --state DIR --list   # another jobs file / state folder (or BACKUP_JOBS, BACKUP_STATE)
 toolbox backup --help               # usage and key map
 toolbox backup run nightly          # an action from a script (guide.md "Actions from scripts")
@@ -1401,6 +1409,10 @@ Snapshots are plain, standard files, usable without this tool:
 | redis           | `redis-cli --rdb` → `.rdb.gz`                                                                                                                                                                    |
 | volume          | a Docker volume, read by a helper container without a network → `.tar.gz`                                                                                                                        |
 | config          | a folder like `/etc` with the package list, crontabs and toolbox settings → `.tar.gz`, closed to others; run it as root, and encrypt it                                                          |
+| postgres-all, mysql-all | every database of a server, each dumped as above, with its roles or accounts, in one `.tar.gz`, closed to others |
+| mongodb | `mongodump --archive --gzip` of one database or the whole server → `.archive.gz` |
+| elastic | Elasticsearch or OpenSearch: the server writes a snapshot into a repository that is registered there; the destination is `-` |
+| wsl | a WSL distro, `wsl --export` → `.tar.gz` (Windows only) |
 
 Each snapshot gets a `.manifest` next to it (source, time, checksum, file
 list). Database sources are `dbname`, `[user@]host[:port]/dbname`, or
@@ -1408,6 +1420,27 @@ list). Database sources are `dbname`, `[user@]host[:port]/dbname`, or
 is needed on the host; the password comes from the container's own
 environment). Passwords are never stored: use `~/.pgpass`, `~/.my.cnf`,
 `REDISCLI_AUTH` or the container's environment.
+
+Sources of the newer types:
+
+```text
+pg     | postgres-all | docker:shop-db                     | /mnt/backup | @daily | 7 | test_*
+my     | mysql-all    | backup@db1:3306                    | /mnt/backup | @daily | 7
+events | mongodb      | mongodb://db2/events?tls=true      | /mnt/backup | @daily | 7 | | user=backup | password=/root/.mongo.yml
+search | elastic      | https://es1:9200/nightly           | -           | @daily | 7 | logs-* | user=backup | password=/root/.es-pass | ca=/etc/ssl/es-ca.crt
+ubuntu | wsl          | Ubuntu-24.04                       | /d/backups  | manual | 3
+```
+
+- **A whole server** is `local`, `[user@]host[:port]` or `docker:CONTAINER`. The excludes name databases to
+  leave out. Each dump is consistent in itself, not with the others. `U` restores one database, or gives you
+  the files; roles and accounts (`globals.sql`, `accounts.sql`) are yours to look at and run.
+- **MongoDB**: with `docker:CONTAINER` the login comes from the container. Elsewhere `user=` and `password=FILE`
+  (mode 600) go together; the file is a mongodump config file with the line `password: "…"`.
+  The dump of a replica set that is written to is not one moment in time.
+- **Elasticsearch / OpenSearch**: register the repository at the server first. `password=FILE` holds the password of
+  `user=`, or without `user=` an API key. A check is the server's own record, not a read of the data, and there is no drill. `U` restores
+  indices under new names beside the live ones.
+- **WSL**: a running distro is copied as it is at that moment. `U` makes a new distro and never replaces one.
 
 | Key                                        | Action                                                                                                                                                                                                                                                                 |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1441,6 +1474,9 @@ after the next good run. The live database and the source are never written to:
   (a container without a network, or a local one on a socket);
 - Postgres and MySQL / MariaDB go into a new database `toolbox_drill_…` on the same server. The
   job's user must be allowed to create one, and the server does the work of a restore.
+  A job of a whole server does this for each database in turn;
+- MongoDB goes into a server of its own, in a container without a network (`docker:` sources only). There is no
+  drill for `elastic` and `wsl` jobs.
 
 `drill_query=SELECT count(*) FROM orders` must then give a number above 0 (one `SELECT`, no `|`
 or `;`). The result is "ok", "failed", or "not drilled" with the reason, which never counts as a
@@ -1449,6 +1485,11 @@ scratch copy (Postgres with `dblink`, `postgres_fdw`, `pg_cron` and the like; My
 name a database or set `GTID_PURGED`; for the last, put `set-gtid-purged=OFF` under
 `[mysqldump]` in `my.cnf`). Where free space or memory cannot be seen, `drill_space=unchecked`
 drills anyway. A drill ends after 240 minutes (`BACKUP_DRILL_MIN`).
+
+**Snapshots nobody checked.** `--check` reports a damaged newest snapshot as critical. One that was never
+verified or drilled is a warning for jobs with `keep_daily=` and the like, which count checked
+snapshots only, and for every job when `BACKUP_VERIFY_DAYS=7` is set and the last good check is older than
+that. Without either, only `--check --json` says so.
 
 **Size and room.** A run that is less than half the usual size (the middle of the last 9 runs with
 the same settings) ends with a warning, and the old snapshots stay until a normal one is made. The
@@ -1473,6 +1514,7 @@ docs | folder | /home/me/docs | /mnt/backup | @daily | 7 | *.tmp | level=6 | enc
 | `copy=` | `rsync:[user@]host:/folder` or `rclone:remote:folder`; with `copy_keep=N` and `bwlimit=KB` |
 | `keep_daily=N` `keep_weekly=N` `keep_monthly=N` `keep_yearly=N` | kept beside the newest `keep`; only snapshots that passed a check count |
 | `engine=restic` or `borg`, `password=FILE` | a folder job in a repository at the destination; it encrypts by itself |
+| `password=FILE`, `ca=FILE` | the login of `elastic` and `mongodb` jobs (mode 600), and the certificate that signed the Elasticsearch server's |
 | `notify=CHANNEL`, `notify_when=problem` or `always`, `ping=yes` | tell somebody (`toolbox notify`), and call a secret address after a good run |
 | `timeout=MINUTES`, `window=HH:MM-HH:MM`, `outside=skip` or `wait` | longest run time; only run at these times |
 | `nice=0-19`, `ionice=idle` or `low` | lower priority; `ionice` exists on Linux only, Git Bash has neither. The log says what was not done |
@@ -1486,7 +1528,41 @@ docs | folder | /home/me/docs | /mnt/backup | @daily | 7 | *.tmp | level=6 | enc
 - restic and borg repositories are local folders here. Remote ones are not supported.
 - A volume is copied while its containers run. Stop them first when that matters.
 
-## `db`: Postgres, MySQL/MariaDB, Redis, SQLite and search engines
+**Back to any moment (point in time).** A dump restores to the time it was made. To go back to a moment between
+two dumps the server must keep its log. `toolbox backup --pitr JOB` (`H`) says what is missing; the setup is yours, at the server.
+
+*PostgreSQL* ([Continuous Archiving and Point-in-Time Recovery](https://www.postgresql.org/docs/current/continuous-archiving.html),
+[recovery settings](https://www.postgresql.org/docs/current/runtime-config-wal.html)).
+The dumps of a job are no base backup.
+
+1. In `postgresql.conf`: `wal_level = replica`, `archive_mode = on`, and
+   `archive_command = 'test ! -f "/mnt/server/archivedir/%f" && cp "%p" "/mnt/server/archivedir/%f"'`.
+   The folder belongs on another machine or disk. Restart the server.
+2. Take a base backup: `pg_basebackup -D /mnt/server/base/2027-01-02`. Repeat it now and then. Keep every log file from the
+   first one the oldest base backup needs.
+3. To go back: stop the server, set the old data folder aside, and put the base backup in its place, with an empty `pg_wal`
+   (copy the old `pg_wal` into it if you still have it).
+4. Set `restore_command = 'cp "/mnt/server/archivedir/%f" "%p"'` and `recovery_target_time = '2027-01-02 14:30:00+00'`,
+   create an empty file `recovery.signal` in the data folder, keep other users out, and start the server.
+5. Look at the data, then end recovery with `SELECT pg_wal_replay_resume();`.
+
+`--pitr` finds a base backup by the record the server keeps of it. It cannot see where the backup is, and one
+taken from a standby or as a disk snapshot leaves no record: then it says "unknown".
+
+*MySQL* ([Point-in-Time Recovery Using Binary Log](https://dev.mysql.com/doc/refman/8.4/en/point-in-time-recovery-binlog.html),
+[Using Event Positions](https://dev.mysql.com/doc/refman/8.4/en/point-in-time-recovery-positions.html),
+[Backup Policy](https://dev.mysql.com/doc/refman/8.4/en/backup-policy.html)).
+
+1. Keep the binary log on (`log_bin`, the default) and its files on another disk. They must reach back to the oldest dump you would start from.
+2. Dump with the log position: `mysqldump --single-transaction --flush-logs --source-data=2 --all-databases`.
+   The dumps of this tool do not write it down.
+3. To go back: restore the dump. Find the position just before the mistake:
+   `mysqlbinlog --start-datetime="2027-01-02 14:25:00" --stop-datetime="2027-01-02 14:35:00" --verbose bin.000123`.
+4. Apply the log up to there, all files in one command:
+   `mysqlbinlog --start-position=155 --stop-position=232 bin.000122 bin.000123 | mysql -u root -p`.
+   MySQL advises against choosing the range by times alone, since events can be missed.
+
+## `db`: Postgres, MySQL/MariaDB, MongoDB, SQL Server, Redis, SQLite, search engines and poolers
 
 ```sh
 toolbox db                  # open the Database Manager
@@ -1497,8 +1573,8 @@ toolbox db dump shop        # an action from a script (guide.md "Actions from sc
 ```
 
 It also runs on its own: `tools/db/run.sh`. It finds database containers in
-`docker ps` (postgres, mysql, mariadb, redis/valkey, elasticsearch,
-opensearch, typesense and meilisearch images) and talks to them
+`docker ps` (postgres, mysql, mariadb, mongo, SQL Server, redis/valkey, elasticsearch,
+opensearch, typesense, meilisearch, PgBouncer and ProxySQL images) and talks to them
 through `docker exec` — the container's own credentials are used and nothing
 needs installing. Servers on the default local ports show up when their
 client is installed, and you add any other server (or a SQLite file) with
@@ -1561,13 +1637,13 @@ scheduled run has no password typed with <kbd>A</kbd>: use `~/.pgpass` or `~/.my
 | <kbd>c</kbd>                | exact row count of the selected table, in the background (the list shows the catalog's estimate)                                                                                                                                                                                                                                                                                                  |
 | <kbd>i</kbd>                | new connection · create a database or, for Postgres, a schema in the current one · new user (password asked twice, hidden; optional grant)                                                                                                                                                                                                                                                        |
 | <kbd>d</kbd>                | remove a saved connection · drop a database / schema / table / index / function / procedure / trigger / sequence / event / user — you type the name; system databases, the `public` schema, primary keys and built-in or in-use accounts are refused; a Postgres table or schema other objects depend on can be dropped with `CASCADE` after a second yes · delete a Redis key · flush a keyspace |
-| <kbd>e</kbd>                | open the engine's own shell (`psql`, `mysql`, `redis-cli`, `sqlite3`) on the selection                                                                                                                                                                                                                                                                                                            |
+| <kbd>e</kbd>                | open the engine's own shell (`psql`, `mysql`, `redis-cli`, `sqlite3`, `mongosh`, `sqlcmd`, a pooler's console) on the selection                                                                                                                                                                                                                                                                                                            |
 | <kbd>D</kbd> · <kbd>U</kbd> | dump a server, database, schema or table (`pg_dump` custom or plain, `mysqldump`, Redis RDB, SQLite `.backup`) to `~/db-dumps`, or only a table's rows as CSV (MySQL: tab-separated) · restore a `.dump`/`.sql`/`.sql.gz` into a new database or (typed name) an existing one                                                                                                                     |
 | <kbd>C</kbd>                | copy a database or a table to another server, or another database (Postgres to Postgres, MySQL / MariaDB to each other) |
 | <kbd>X</kbd>                | the plan of a query, and its measured run |
 | <kbd>x</kbd>                | maintenance: Postgres analyze / vacuum / full vacuum / reindex (on objects: rebuild one index, concurrently on 12+), MySQL analyze / optimize / check, SQLite vacuum / analyze / integrity check                                                                                                                                                                                                  |
 | <kbd>K</kbd>                | cancel the selected session's query; <kbd>K</kbd> again within 10 s ends the session (Redis: disconnect the client) · in the locks view also the blocker, asked again first |
-| <kbd>t</kbd> · <kbd>P</kbd> | lock / unlock a user · set a user's password · <kbd>E</kbd> on users: grant or revoke rights                                                                                                                                                                                                                                                                                                                                                      |
+| <kbd>t</kbd> · <kbd>P</kbd> | lock / unlock a user (PgBouncer / ProxySQL: pause or resume, asked first) · set a user's password · <kbd>E</kbd> on users: grant or revoke rights                                                                                                                                                                                                                                                                                                                                                      |
 | <kbd>A</kbd> · <kbd>T</kbd> | password for this session · test the servers again                                                                                                                                                                                                                                                                                                                                                |
 | <kbd>R</kbd> · <kbd>W</kbd> | run a query on the current database (one line, or the editor) · read-only mode on / off                                                                                                                                                                                                                                                                                                           |
 | queries                     | <kbd>Enter</kbd> run the selected query again · <kbd>E</kbd> edit it, then run · <kbd>w</kbd> save it under a name · <kbd>v</kbd> the whole text · <kbd>D</kbd> its rows as CSV (MySQL: TSV) to `~/db-dumps` (one `SELECT`) · <kbd>A</kbd> use it as a check · <kbd>d</kbd> delete                                                                                                                                                 |
@@ -1583,7 +1659,8 @@ open it, with a time limit on the server:
 - **transactions**: open for a minute or more, prepared ones, and for Postgres how close each
   database is to running out of transaction ids.
 - **replication**: replicas with their delay in bytes and seconds, what a replica reads from, and the
-  replication slots with the WAL they hold. Redis has this view too.
+  replication slots with the WAL they hold. Redis has this view too: for a Cluster it shows the nodes
+  with their replicas and slots, for Sentinel the masters with their quorum, replicas and other sentinels.
 - **slowest queries**: by total time, without the values. Postgres needs `pg_stat_statements`: <kbd>i</kbd>
   shows the setting as it is and as it would be, and writes it after a yes; you restart the
   server yourself. MySQL and MariaDB need `performance_schema` (off by default in MariaDB). <kbd>c</kbd>
@@ -1620,6 +1697,27 @@ Every change is printed as the statement or command it runs (passwords as
 `***`) before it runs. Names you type for new databases and users must be
 plain identifiers; names from the server's catalog are quoted, so nothing you
 type is ever pasted into SQL as-is.
+
+### MongoDB, SQL Server and poolers
+
+**MongoDB** needs `mongosh` (and `mongodump` / `mongorestore` for dumps) in the container or here. The sheets are
+databases, collections, objects (indexes), sessions, users and queries. <kbd>Enter</kbd> on a collection shows its documents:
+<kbd>w</kbd> takes a filter and <kbd>o</kbd> an order, both as JSON (`{"qty": {"$gt": 5}}`, `{"created": -1}`).
+<kbd>v</kbd> shows options, indexes and the fields found in 100 random documents. <kbd>R</kbd> runs a line for
+`mongosh`, such as `db.orders.find({qty: 5})`: known reading calls run at once, everything else asks first, and
+deleting all documents needs the name typed. Dumps are `.archive.gz`; <kbd>U</kbd> lists what one holds, puts a single
+database under a new name if you like, and never deletes or replaces documents. <kbd>K</kbd> stops an operation, a second
+<kbd>K</kbd> ends its session. A user kept in another database than `admin` needs the option `authdb=NAME`. `mongodb+srv` addresses are not supported.
+
+**SQL Server** goes through `sqlcmd` and is mostly for reading: lists, definitions, rows, counts, queries
+and <kbd>K</kbd> (twice) to end a session. Reading queries run in a transaction that is rolled back. Dumps, new and
+dropped objects and rights are left to the shell (<kbd>e</kbd>). This part has not been tried on a real server yet.
+
+**PgBouncer and ProxySQL** stand under POOLERS. Enter shows the pools: clients served and waiting, the longest wait, server
+connections, for ProxySQL the servers of each hostgroup. <kbd>t</kbd> pauses or resumes one database, or all of them
+on servers, and asks first. In a container no login is needed; else add the admin console with
+<kbd>i</kbd> (a user of `admin_users`, port 6432; ProxySQL port 6032). The image `pgbouncer/pgbouncer` has no `psql`
+inside, so it needs such a connection and `psql` here.
 
 ### Search engines
 
@@ -1920,6 +2018,7 @@ toolbox runners                   # open the Runners sheet
 toolbox runners --list            # runners on this machine and their jobs, plain
 toolbox runners --check           # runners down, disk guard late: exit 0-3
 toolbox runners clean web-1       # clean one runner's work folder (asks; --dry-run)
+toolbox runners upgrade web-1     # the newest runner version in the same folder (asks; --dry-run)
 toolbox runners --help            # usage and key map
 ```
 
@@ -1965,6 +2064,16 @@ runner has no job; if a job starts in that moment, everything is put back. Links
 and folders the runner did not make stay. The **disk guard** does the same on a
 schedule when a runner's disk is fuller than the limit you set, biggest folders
 first, in the folders you confirmed. `--check` tells when it stops working.
+
+**Upgrading.** Runners update themselves, unless they were registered with `--disableupdate`; GitHub stops
+giving jobs to one that is too old. `U` puts the newest version in the same folder. Registration, labels,
+`.env`, logs and work folder stay, the runner is stopped only for that moment, and the old version comes back
+when the new one does not start. It is refused while a job runs.
+
+**Just-in-time runners.** In the form of `i`, "kind" can be _stays_, _ephemeral_ or _just-in-time_. The last
+takes one job and is gone from GitHub after it; it needs `gh` or `GH_TOKEN` and never runs as a service. Its
+folder stays on this machine: `d` removes it, `Enter` uses it again. Use a fresh one when the jobs should not
+see what earlier ones left.
 
 For tokens the tool uses the GitHub CLI (`gh auth login`) or `GH_TOKEN`;
 without either it asks you to paste the registration token from the
@@ -2208,6 +2317,10 @@ Five sheets: zones, the records of the open zone, checks, the resolvers on this 
 - **Who is asked:** the checks and the zone list use dns.google and cloudflare-dns.com, so the
   zone names go there, except private zones and names such as `.local` or `.internal`. Opening
   the tool and a plain `--list` contact nobody.
+- The checks also open one connection to port 25 of each mail server of the zone; nothing is sent.
+  "Not reachable from here" is no finding: many networks block outgoing port 25.
+- **Zone files of BIND:** LOCAL and `--check local` run `named-checkzone` on the primary zones of
+  this machine and say what is wrong in a file. Reverse zones are listed only when something is.
 - "Served elsewhere" means the domain uses other name servers: changes have no effect.
 
 ## `secrets`: env files, keys and what leaked
@@ -2452,7 +2565,8 @@ saved. Six sheets: providers, instances, network, storage, cost, identity.
   *deallocate*, the one that ends the bill. Your own machine, and the one you come from with SSH, are
   named, and you type the name.
 - **Network** marks databases and admin ports that are open to the whole internet.
-- **Storage** marks public buckets and volumes that nothing uses.
+- **Storage** marks public buckets and volumes that nothing uses. For Linode the backups of each
+  Linode are listed too, with those that failed, and how many Linodes have none (25 are asked at most).
 - **Cost:** AWS bills each question to Cost Explorer (0.01 USD), so the tool asks first; without the
   screen set `CLOUD_PAID=1`. Google Cloud, Hetzner and OpenStack have no command for it.
 - **"Not allowed" is not "none".** What could not be read, or not completely, has its own line.
@@ -2476,17 +2590,19 @@ what they serve), the orphans, and which tools were read.
 | Key              | What it does                                  |
 | ---------------- | --------------------------------------------- |
 | <kbd>Enter</kbd> | the whole chain of a row                      |
-| <kbd>O</kbd>     | open the tool the row belongs to              |
+| <kbd>O</kbd>     | open the tool the row belongs to, on that row |
 | <kbd>x</kbd>     | the map as Graphviz text                      |
 
-- It changes nothing. It asks `nginx`, `ports`, `docker`, `services`, `db`, `ssl`, `hosts`,
+- It changes nothing. It asks `nginx`, `proxy`, `ports`, `docker`, `services`, `db`, `ssl`, `hosts`,
   `firewall` and `backup`, and joins what they say. Run it as root to see every program.
 - An orphan is a site whose target nobody listens on, a port that the network reaches with
   nothing in front, a certificate no site uses, a database without a backup job, or a
   name that resolves elsewhere.
 - Ports that are meant to be open go into `MAP_DIRECT` (`22 80 443`). Behind NAT or a CDN,
   put the public addresses into `MAP_ADDR`, or names are not judged.
-- It only knows the nginx of this machine, no proxy in a container.
+- Sites come from nginx, Apache, Caddy, HAProxy and Traefik on this machine, not from a proxy in a
+  container. A HAProxy frontend with several backends is one row: which name goes to which backend is
+  not worked out.
 - Which database a program uses is read from its open connections; for containers it says
   "can reach" when both are on one Docker network.
 
@@ -2600,6 +2716,8 @@ files, and the audit rules.
   after a minute unless you keep it. Your open session stays either way, so try a
   second login before you answer.
 - Your own address, this machine and the allow-list are never banned.
+- Bans show since when they are in force, and the country when a database on this machine
+  (`mmdblookup` with `GeoLite2-Country.mmdb`, or `geoiplookup`) or CrowdSec knows it.
 - A jail needs a log to read. When fail2ban finds none (nginx is not installed, or runs
   in Docker), the tool says so before it asks, with the place it looked at. Give the
   path in the field "log" of the jail, or after the name with `jail-on`.
@@ -2638,6 +2756,10 @@ Seven sheets: devices, SMART, RAID, LVM, mounts, I/O (live) and shares.
 - A new fstab line is tested and mounted at once. If it does not mount, it is taken
   out again. New lines use the UUID and `nofail`, so a missing disk does not stop
   the start.
+- Mount options are a choice: usual, no access times, read-only, no programs, can be unplugged
+  (systemd), compressed (btrfs), or typed by hand. The line to be written is shown below the
+  choice. NFS lines wait for the network; on FAT, exFAT and NTFS the files belong to you. In an
+  edit the choice is added to what the line has.
 - A line for `/`, `/boot`, `/usr` and the like needs the mount point typed.
 - Not offered, on purpose: partitioning, `mkfs`, shrinking, removing volumes and
   taking disks out of an array.
@@ -2724,18 +2846,18 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
 - `git`; `gh` or `glab` for the pull request of a branch, `git-lfs` where a repository uses it: for the `git` (Repos) tool.
 - `ssh`, `tar` and `gzip` here, `bash`, `tar` and `gzip` on the other machines: for the `fleet` tool and `toolbox @host`.
 - One of `apt-get`, `dnf`, `yum`, `apk`, `pacman`, `zypper`, `brew`, `winget`, `scoop`, `choco` (`sudo` for changes on Linux): for the `updates` tool.
-- `lsblk` and `findmnt` (every Linux has them); `smartctl` (smartmontools) for disk health, `lvm2`, `zpool`, `btrfs`, `growpart`, `mount.nfs` where you use them; `sudo` for SMART, LVM and changes: for the `storage` tool.
+- `lsblk` and `findmnt` (every Linux has them); `smartctl` (smartmontools) for disk health, `lvs` (lvm2), `zpool`, `btrfs`, `growpart`, `fstrim`, `mount.nfs` where you use them; `sudo` for SMART, LVM and changes: for the `storage` tool.
 - One of `apachectl` (or `httpd`), `caddy`, `haproxy`, `traefik`; `socat` or `nc` with `-U` for the sockets of HAProxy and php-fpm; `sudo` for changes: for the `proxy` tool.
-- `sshd`, `fail2ban` or CrowdSec, `apparmor-utils`, `auditd`, `aide`, `rkhunter`, `chkrootkit` where you use them; `sudo` for most checks and for changes: for the `security` tool.
-- `curl`, and a provider key that the `ssl` tool saved; `dig` to ask name servers directly, `aws` for Route 53: for the `dns` tool.
+- `sshd`, `fail2ban-client` (fail2ban) or `cscli` (CrowdSec), `aa-enforce` (apparmor-utils), `auditctl` (auditd), `aide`, `rkhunter`, `chkrootkit` where you use them; `sudo` for most checks and for changes: for the `security` tool.
+- `curl`, and a provider key that the `ssl` tool saved; `dig` to ask name servers directly, `aws` for Route 53, `named-checkzone` (comes with BIND) for the zone files of a local BIND: for the `dns` tool.
 - the program of each provider you use, signed in: one of `aws`, `gcloud`, `az`, `doctl`, `hcloud`, `oci`, `linode-cli`, `vultr-cli`, `scw`, `openstack`, `aliyun`: for the `cloud` tool.
 - `docker`, or on this machine `rabbitmqctl`, `kafka-topics.sh`, `nats`, `redis-cli`, each for its own broker: for the `queues` tool.
 - `postfix`, or `exim` (`exim4` on Debian); `opendkim` where it signs, `sudo` for changes, `curl` (through the `dns` tool) for the checks of domains: for the `mail` tool.
 - one of `virsh`, `qm` / `pct`, `incus`, `lxc`, `podman`, `multipass` or Hyper-V; `virt-clone` to clone a libvirt guest, `vmconnect` for the console of a Hyper-V guest: for the `vm` tool.
 - `kubectl` and a kubeconfig: for the `k8s` tool.
 - `awk`; `git` to know what is tracked, `age` or `sops` to encrypt, `gitleaks` or `trufflehog` to search all commits, `pass` and `vault` where you use them: for the `secrets` tool.
-- `awk`, and `crontab` or Task Scheduler for the recorder: for the `metrics` tool.
-- Nothing extra for `system`. It uses `timedatectl`, `chronyc`, `sysctl` and `dmidecode` where they are (`sudo` for changes).
+- `awk` and `df`, and `crontab` or Task Scheduler (`schtasks`, `powershell`) for the recorder: for the `metrics` tool.
+- Nothing extra for `system`. It uses `timedatectl`, `chronyc` or `ntpq` for the clock, `sysctl`, and `dmidecode` and `sensors` for the hardware where they are, `powershell` on Windows (`sudo` for changes).
 - `curl` for HTTP checks and the notify hook, `openssl` for certificate
   checks, `docker` for container checks: for the `health` tool. Each is optional.
 - `awk` (every system has one); `gzip` for rotated files, `journalctl` for the
@@ -2746,13 +2868,14 @@ missing. The toolbox itself needs only Bash. Each extra below is needed for one 
   `pg_dump`/`pg_restore`, `mysqldump` (or `mariadb-dump`), `sqlite3`, `redis-cli` (or `docker`,
   for databases in containers) for database jobs; their restore drills also use `psql`, `mysql`
   (or `mariadb`) and `redis-server`. Optional: `age` or `gpg` to encrypt, `ssh` (with `rsync`) or
-  `rclone` for copies elsewhere, `restic` or `borg` as the engine of a folder job, `curl` for messages.
+  `rclone` for copies elsewhere, `restic` or `borg` as the engine of a folder job, `curl` for messages
+  and Elasticsearch, `pg_dumpall` for the roles of a whole Postgres server, `mongodump` and `mongorestore`, `wsl.exe` on Windows.
 - `wg` and `wg-quick` (wireguard-tools; WireGuard for Windows on Windows)
   and/or `tailscale`: for the `vpn` tool. Root (sudo) or an elevated Git
   Bash for WireGuard details and changes. It also reads `openvpn` and
   `swanctl` (strongSwan) when they are there; `qrencode` shows a new client as
   a QR code.
-- `psql` / `mysql` (or `mariadb`) / `redis-cli` / `sqlite3` for the `db` tool —
+- `psql` / `mysql` (or `mariadb`) / `redis-cli` / `sqlite3` / `mongosh` / `sqlcmd` for the `db` tool —
   or just `docker` for database containers (it talks to them through
-  `docker exec`, no client needed); `pg_dump`/`mysqldump`/`mariadb-dump` for dumps of
-  non-container servers.
+  `docker exec`, no client needed); `pg_dump`/`mysqldump`/`mariadb-dump` (MongoDB: `mongodump`,
+  `mongorestore`) for dumps of non-container servers.

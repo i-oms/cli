@@ -318,11 +318,36 @@ doctor_box() { # the toolbox itself; 1 when something is wrong
 		printf '  %-10s cannot be saved: no write access to %s\n' settings "$ROOT"
 		rc=1
 	fi
+	doctor_state || rc=1
 	return $rc
 }
 
+doctor_state() { # really write in state/ and the tools' state folders; 1 = one of them refuses
+	local d f n=0 bad=""
+	local -a made=()
+	# A folder that is not there yet is made by the first tool that needs it.
+	for d in "$ROOT/state" "$TOOLS_DIR"/*/state; do
+		[[ -d $d ]] || continue
+		n=$((n + 1)) f=$d/.doctor.$$
+		if (printf x >"$f") 2>/dev/null; then made+=("$f"); else
+			bad+="${bad:+, }${d#"$ROOT/"}"
+			[[ -e $f ]] && made+=("$f") # a full disk leaves an empty file
+		fi
+	done
+	((${#made[@]})) && rm -f -- "${made[@]}"
+	if [[ -n $bad ]]; then
+		printf '  %-10s cannot be written: %s (read-only, a full disk, or made by another account)\n' state "$bad"
+		return 1
+	elif ((n)); then
+		printf '  %-10s can be written (%s folder%s)\n' state "$n" "$( ((n == 1)) || echo s)"
+	elif [[ -w $ROOT ]]; then printf '  %-10s no folder yet\n' state; fi
+	return 0
+}
+
 # Package names that differ from the command, one row per command:
-# command|apt|dnf|apk|pacman|zypper|brew|winget ("-" = look it up yourself).
+# command|apt|dnf|apk|pacman|zypper|brew|winget ("-" = look it up yourself: apt
+# names must exist in Debian stable, oldstable and Ubuntu LTS, since one unknown
+# name stops the whole line). What comes with a system has no row.
 DOCTOR_PKGS='
 npm|npm|npm|npm|npm|-|node|OpenJS.NodeJS.LTS
 node|nodejs|nodejs|nodejs|nodejs|-|node|OpenJS.NodeJS.LTS
@@ -330,6 +355,11 @@ rsync|rsync|rsync|rsync|rsync|rsync|rsync|-
 docker|docker.io|-|docker|docker|docker|-|Docker.DockerDesktop
 psql|postgresql-client|postgresql|postgresql-client|postgresql-libs|postgresql|-|-
 pg_dump|postgresql-client|postgresql|postgresql-client|postgresql-libs|postgresql|-|-
+pg_dumpall|postgresql-client|postgresql|postgresql-client|postgresql-libs|postgresql|-|-
+mongosh|-|-|-|-|-|mongosh|MongoDB.Shell
+mongodump|-|-|mongodb-tools|-|-|-|MongoDB.DatabaseTools
+mongorestore|-|-|mongodb-tools|-|-|-|MongoDB.DatabaseTools
+sqlcmd|-|-|-|-|-|sqlcmd|Microsoft.Sqlcmd
 mysqldump|mariadb-client|mariadb|mariadb-client|mariadb-clients|mariadb-client|mariadb|-
 sqlite3|sqlite3|sqlite|sqlite|sqlite|sqlite3|sqlite|SQLite.SQLite
 redis-cli|redis-tools|-|redis|-|redis|redis|-
@@ -359,6 +389,90 @@ visudo|sudo|sudo|sudo|sudo|sudo|-|-
 useradd|passwd|shadow-utils|shadow|shadow|shadow|-|-
 wg|wireguard-tools|wireguard-tools|wireguard-tools|wireguard-tools|wireguard-tools|wireguard-tools|WireGuard.WireGuard
 wg-quick|wireguard-tools|wireguard-tools|wireguard-tools|wireguard-tools|wireguard-tools|wireguard-tools|WireGuard.WireGuard
+awk|mawk|gawk|gawk|gawk|gawk|gawk|-
+acme.sh|-|-|acme.sh|acme.sh|-|acme.sh|-
+apachectl|apache2|httpd|apache2|apache|apache2|httpd|-
+caddy|caddy|caddy|caddy|caddy|caddy|caddy|CaddyServer.Caddy
+haproxy|haproxy|haproxy|haproxy|haproxy|haproxy|haproxy|-
+traefik|-|-|traefik|traefik|traefik|traefik|-
+socat|socat|socat|socat|socat|socat|socat|-
+nc|netcat-openbsd|nmap-ncat|netcat-openbsd|openbsd-netcat|netcat-openbsd|netcat|-
+mysql|default-mysql-client|mysql|mysql-client|mariadb-clients|mariadb-client|mysql-client|-
+mariadb|mariadb-client|mariadb|mariadb-client|mariadb-clients|mariadb-client|mariadb|-
+mariadb-dump|mariadb-client|mariadb|mariadb-client|mariadb-clients|mariadb-client|mariadb|-
+lsof|lsof|lsof|lsof|lsof|lsof|-|-
+netstat|net-tools|net-tools|net-tools|net-tools|net-tools-deprecated|-|-
+ifconfig|net-tools|net-tools|net-tools|net-tools|net-tools-deprecated|-|-
+dig|bind9-dnsutils|bind-utils|bind-tools|bind|bind-utils|bind|-
+wget|wget|wget2-wget|wget|wget|wget|wget|JernejSimoncic.Wget
+tcpdump|tcpdump|tcpdump|tcpdump|tcpdump|tcpdump|-|-
+iperf3|iperf3|iperf3|iperf3|iperf3|iperf|iperf3|ar51an.iPerf3
+iptables|iptables|iptables-nft|iptables|iptables|iptables|-|-
+nft|nftables|nftables|nftables|nftables|nftables|-|-
+gpg|gnupg|gnupg2|gnupg|gnupg|gpg2|gnupg|GnuPG.GnuPG
+age|age|age|age|age|age|age|FiloSottile.age
+rclone|rclone|rclone|rclone|rclone|rclone|rclone|Rclone.Rclone
+restic|restic|restic|restic|restic|restic|restic|restic.restic
+borg|borgbackup|borgbackup|borgbackup|borg|borgbackup|borgbackup|-
+bsdtar|libarchive-tools|bsdtar|libarchive-tools|libarchive|bsdtar|-|-
+git-lfs|git-lfs|git-lfs|git-lfs|git-lfs|git-lfs|git-lfs|GitHub.GitLFS
+glab|-|glab|glab|glab|glab|glab|GLab.GLab
+trivy|-|trivy|-|trivy|trivy|trivy|AquaSecurity.Trivy
+grype|-|grype|grype|-|grype|grype|Anchore.Grype
+gitleaks|-|gitleaks|-|gitleaks|gitleaks|gitleaks|Gitleaks.Gitleaks
+trufflehog|-|-|-|-|trufflehog|trufflehog|-
+sops|-|-|sops|sops|sops|sops|SecretsOPerationS.SOPS
+pass|pass|pass|pass|pass|password-store|pass|-
+vault|-|-|-|vault|-|-|Hashicorp.Vault
+podman|podman|podman|podman|podman|podman|podman|RedHat.Podman
+kubectl|-|-|kubectl|kubectl|kubernetes-client|kubernetes-cli|Kubernetes.kubectl
+virsh|libvirt-clients|libvirt-client|libvirt-client|libvirt|libvirt-client|libvirt|-
+virt-clone|virtinst|virt-install|virt-install|virt-install|virt-install|virt-manager|-
+incus|-|incus|incus|incus|incus-cli|incus|-
+lxc|-|-|-|lxd|-|lxc|-
+multipass|-|-|-|-|-|multipass|Canonical.Multipass
+openvpn|openvpn|openvpn|openvpn|openvpn|openvpn|openvpn|OpenVPNTechnologies.OpenVPN
+swanctl|strongswan-swanctl|strongswan|strongswan|strongswan|strongswan|strongswan|-
+tailscale|-|tailscale|tailscale|tailscale|tailscale|tailscale|Tailscale.Tailscale
+qrencode|qrencode|qrencode|libqrencode-tools|qrencode|qrencode|qrencode|-
+rabbitmqctl|rabbitmq-server|rabbitmq-server|rabbitmq-server|rabbitmq|rabbitmq-server|rabbitmq|-
+nats|-|-|-|-|-|nats-io/nats-tools/nats|-
+postfix|postfix|postfix|postfix|postfix|postfix|-|-
+exim|exim4|exim|exim|exim|exim|exim|-
+opendkim|opendkim|opendkim|opendkim|opendkim|opendkim|-|-
+supervisorctl|supervisor|supervisor|supervisor|supervisor|supervisor|supervisor|-
+logrotate|logrotate|logrotate|logrotate|logrotate|logrotate|logrotate|-
+aws|-|awscli2|aws-cli|aws-cli|aws-cli|awscli|Amazon.AWSCLI
+gcloud|-|-|-|google-cloud-cli|-|gcloud-cli|Google.CloudSDK
+az|-|azure-cli|-|azure-cli|azure-cli|-|Microsoft.AzureCLI
+doctl|-|doctl|doctl|doctl|-|doctl|DigitalOcean.Doctl
+hcloud|hcloud-cli|hcloud|hcloud|hcloud|hcloud-cli|hcloud|HetznerCloud.CLI
+oci|-|oci-cli|oci-cli|-|oci-cli|oci-cli|Oracle.OCI-CLI
+linode-cli|-|-|-|-|-|linode-cli|-
+vultr-cli|-|vultr-cli|-|vultr-cli|-|vultr-cli|Vultr.CLI
+scw|-|-|scaleway-cli|scaleway-cli|-|scw|Scaleway.cli
+openstack|python3-openstackclient|python3-openstackclient|-|python-openstackclient|-|openstackclient|-
+chronyc|chrony|chrony|chrony|chrony|chrony|-|-
+sysctl|procps|procps-ng|procps|procps-ng|procps|-|-
+dmidecode|dmidecode|dmidecode|dmidecode|dmidecode|dmidecode|-|-
+sensors|lm-sensors|lm_sensors|lm-sensors|lm_sensors|sensors|-|-
+lsblk|util-linux|util-linux|lsblk|util-linux|util-linux|-|-
+findmnt|util-linux|util-linux|findmnt|util-linux|util-linux|-|-
+fstrim|util-linux|util-linux|fstrim|util-linux|util-linux|-|-
+smartctl|smartmontools|smartmontools|smartmontools|smartmontools|smartmontools|smartmontools|smartmontools.smartmontools
+lvs|lvm2|lvm2|lvm2|lvm2|lvm2|-|-
+zpool|-|-|zfs|-|-|-|-
+btrfs|btrfs-progs|btrfs-progs|btrfs-progs|btrfs-progs|btrfsprogs|-|-
+growpart|cloud-guest-utils|cloud-utils-growpart|cloud-utils-growpart|cloud-guest-utils|growpart|-|-
+mount.nfs|nfs-common|nfs-utils|nfs-utils|nfs-utils|nfs-client|-|-
+sshd|openssh-server|openssh-server|openssh-server|openssh|openssh-server|-|-
+fail2ban-client|fail2ban|fail2ban|fail2ban|fail2ban|fail2ban|fail2ban|-
+cscli|crowdsec|-|-|-|-|-|-
+aa-enforce|apparmor-utils|-|apparmor-utils|apparmor|apparmor-utils|-|-
+auditctl|auditd|audit|audit|audit|audit-rules|-|-
+aide|aide|aide|-|-|aide|aide|-
+rkhunter|rkhunter|rkhunter|-|rkhunter|-|rkhunter|-
+chkrootkit|chkrootkit|chkrootkit|-|-|-|-|-
 '
 doctor_mgr() { # -> DM_N (column in DOCTOR_PKGS, 0 = no known package manager), DM_CMD
 	local r k=0 su=""
@@ -443,6 +557,7 @@ cmd_doctor() { # [TOOL]
 	printf '\n'
 	doctor_mgr_line "to install" "$p_miss"
 	doctor_mgr_line optional "$p_opt"
+	[[ -n $only || $p_miss$p_opt == "  " ]] || printf '  %-10s %s\n' "" "take what you use; ./cli.sh doctor TOOL names the packages of one tool"
 	printf '  Everything else: docs/tools.md, "What each tool needs".\n\n'
 	return $rc
 }
@@ -782,7 +897,7 @@ runbook_screen() { # TUI `R`
 # keeps the rows that hold TEXT. Only what --list shows is searched, so what a
 # tool masks there stays hidden here too.
 FIND_SLOW=" logs disk db env health " # started first, so the others fill the waiting time
-FIND_SKIP=" map "                     # repeats the rows of nine others: searched only when named
+FIND_SKIP=" map "                     # repeats the rows of ten others: searched only when named
 
 FD_TMO=${FIND_TIMEOUT:-}
 if [[ ! $FD_TMO =~ ^[1-9][0-9]{0,3}$ ]]; then
@@ -1157,7 +1272,7 @@ rp_build() { # file : the report of now
 	n=${HOSTNAME:-$(uname -n)}
 	{
 		js_open report
-		js_val host "$n" taken "$(date '+%Y-%m-%d %H:%M')" user "${who:-${USER:-unknown}}" toolbox "$TOOLBOX_VERSION"
+		js_val host "$n" taken "$(date '+%Y-%m-%d %H:%M')" user "${who:-${USER:-unknown}}" toolbox "$TOOLBOX_VERSION" tables "$RP_IDS"
 		id=""
 		while IFS=$RP_FS read -r -a c; do
 			if [[ ${c[0]} != "$id" ]]; then
@@ -1469,7 +1584,7 @@ rt_files() { # -> RT_F: what is copied, relative to ROOT. An allow-list: a new f
 		d=tools/${T_NAMES[$i]}
 		RT_F+=("$d/tool.conf" "$d/${T_ENTRIES[$i]}")
 	done
-	for f in "$ROOT"/tools/agents/agents.conf "$ROOT"/tools/db/search.sh "$ROOT"/tools/db/{insight,advice,change}.sh "$ROOT"/tools/cron/runner.sh "$ROOT"/tools/backup/{store,engine}.sh "$ROOT"/tools/runners/{clean,hub,gitlab}.sh "$ROOT"/tools/wsl/watch.sh "$ROOT"/tools/env/runtimes.conf "$ROOT"/tools/health/eol.conf "$ROOT"/tools/cloud/providers/*.sh; do
+	for f in "$ROOT"/tools/agents/agents.conf "$ROOT"/tools/db/search.sh "$ROOT"/tools/db/{insight,advice,change,mongo,mssql,pooler}.sh "$ROOT"/tools/cron/runner.sh "$ROOT"/tools/backup/{store,engine,types}.sh "$ROOT"/tools/runners/{clean,hub,gitlab,upgrade}.sh "$ROOT"/tools/wsl/watch.sh "$ROOT"/tools/env/runtimes.conf "$ROOT"/tools/health/eol.conf "$ROOT"/tools/cloud/providers/*.sh; do
 		[[ -f $f ]] && RT_F+=("${f#"$ROOT"/}")
 	done
 }

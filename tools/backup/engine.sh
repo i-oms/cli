@@ -10,7 +10,10 @@ EN_KIND="" EN_REPO="" EN_PW="" EN_TAG="" EN_HOST=""
 
 en_conf() { # raw-line id dest -> EN_KIND ("" = no engine) EN_REPO EN_PW EN_TAG EN_HOST EN_GLOB
 	EN_KIND=""
-	bk_x "$1" engine || return 1
+	bk_x "$1" engine || {
+		el_conf "$1" "$2"
+		return
+	}
 	EN_KIND=$XO EN_REPO=$3
 	bk_xp "$1" password
 	EN_PW=$XO
@@ -31,6 +34,7 @@ bk_eng() { # restic|borg args... : the password comes from its file, never from 
 }
 
 en_ready() { # 1 + BR_MSG when it cannot be used here
+	[[ $EN_KIND != elastic ]] || { el_ready && return 0 || return 1; }
 	BR_MSG=""
 	if ! command -v "$EN_KIND" >/dev/null 2>&1; then
 		BR_MSG="$EN_KIND is not installed"
@@ -45,6 +49,7 @@ en_ready() { # 1 + BR_MSG when it cannot be used here
 }
 
 en_repo() { # errfile id : 0 = the repository is there (made now when this is the job's first run)
+	[[ $EN_KIND != elastic ]] || { el_repo "$2" && return 0 || return 1; }
 	if [[ -f $EN_REPO/config ]]; then
 		# A run that was killed leaves its lock; this takes only those of dead processes
 		# (borg does it by itself).
@@ -69,6 +74,7 @@ en_repo() { # errfile id : 0 = the repository is there (made now when this is th
 }
 
 en_list() { # id : ask the repository, write state/<id>.snaps ; 1 when it does not answer
+	[[ $EN_KIND != elastic ]] || { el_list "$1" && return 0 || return 1; }
 	local f="$BK_STATE/$1.snaps" old=""
 	[[ ! -r $f ]] || old=$(cat -- "$f")
 	if [[ $EN_KIND == restic ]]; then
@@ -127,6 +133,7 @@ bk_list() { # job-index -> BS, its snapshots, oldest first: paths, or restic:/NA
 }
 
 en_run() { # id source excludes errfile -> snap, warn, EN_BAD (1 = not every file) ; 1 + BR_MSG
+	[[ $EN_KIND != elastic ]] || { el_run "$1" "$3" && return 0 || return 1; }
 	local e out="${BK_STATE:?}/.eng.$1.$$" rc name ok=""
 	local -a ex=() c=()
 	EN_BAD=0
@@ -180,6 +187,7 @@ en_keep() { # keep raw-line [dry] : forget what the job's retention lets go, in 
 	local -a c=() k=()
 	local w v
 	(($1 > 0)) || return 0
+	[[ $EN_KIND != elastic ]] || { el_keep "$@" && return 0 || return 1; }
 	k=(--keep-last "$1")
 	if bk_classes "$2"; then
 		IFS='|' read -r -a c <<<"$GC"
@@ -197,7 +205,9 @@ en_keep() { # keep raw-line [dry] : forget what the job's retention lets go, in 
 }
 
 en_check() { # [data] : is the repository sound ; with "data" every block is read
-	if [[ $EN_KIND == restic ]]; then
+	if [[ $EN_KIND == elastic ]]; then
+		el_req POST "/_snapshot/$EL_REPO/_verify" "" 120
+	elif [[ $EN_KIND == restic ]]; then
 		if [[ -n ${1:-} ]]; then bk_eng restic check --read-data; else bk_eng restic check; fi
 	else if [[ -n ${1:-} ]]; then bk_eng borg check --verify-data; else bk_eng borg check --repository-only; fi; fi
 }
@@ -212,6 +222,10 @@ en_verify() { # id snapshot -> 0 / 1, BV_MSG
 		BV_MSG="$EN_KIND does not list this snapshot"
 		return 1
 	}
+	if [[ $EN_KIND == elastic ]]; then
+		el_verify "$2"
+		return
+	fi
 	e=$(en_check data 2>&1) && {
 		BV_MSG="ok — $EN_KIND read all data of the repository"
 		return 0
@@ -232,8 +246,19 @@ en_time() { # name id -> ET, YYYYMMDD-HHMMSS
 	ET=${ET:0:15}
 }
 
+dr_never() { # elastic|wsl -> DRO, why there is no drill of such a job
+	DRO="a restore would put its indices into the live cluster, where a full disk stops every write; U restores some under new names"
+	[[ $1 != wsl ]] || DRO="wsl --import would register a real distro; U makes one when you want to try it"
+	return 0
+}
+
 dr_engine() { # snapshot : a drill of a restic or borg snapshot
 	local n
+	if [[ $EN_KIND == elastic ]]; then
+		dr_never elastic
+		dr_say skip "$DRO"
+		return
+	fi
 	en_ready || {
 		dr_say skip "$BR_MSG"
 		return
@@ -350,6 +375,32 @@ rep_offsite() { # raw-line -> RO (yes | no | unknown) RW (where)
 	case $t in local) ;; "" | alias | crypt | union | combine | chunker | compress | hasher) RO=unknown ;; *) RO=yes ;; esac
 }
 
+rep_checked() { # id -> CKD, epoch of the newest good check or drill of the job, 0 = never
+	CKD=0
+	[[ ! -r $BK_STATE/verify.list ]] ||
+		CKD=$(LC_ALL=C awk -F '|' -v id="$1-" '($2 == "ok" || ALL && ($2 == "sum" || $2 == "rec")) && index($1, id) == 1 && substr($1, length(id) + 1, 9) ~ /^[0-9]+-$/ && $3 > b { b = $3 } END { print b + 0 }' ALL="${2:-1}" "$BK_STATE/verify.list")
+	bk_drill_read "$1"
+	((DS_PASS <= CKD)) || CKD=$DS_PASS
+}
+
+rep_same() { # i k : does job k keep the source of job i ; a job of every database holds the single ones
+	local s=${J_SRC[$1]} t=${J_TYPE[$1]} db p
+	local -a skip=()
+	[[ ${J_TYPE[$2]} != "$t" || ${J_SRC[$2]} != "$s" ]] || return 0
+	case $t:${J_TYPE[$2]} in postgres:postgres-all | mysql:mysql-all | mongodb:mongodb) ;; *) return 1 ;; esac
+	bk_dbsrc "$s" "$t"
+	db=$BD_DB
+	[[ -n $db ]] || return 1
+	if [[ $s == */* ]]; then s=${s%/*}; else s=local; fi
+	[[ ${J_SRC[$2]%/} == "$s" ]] || return 1
+	IFS=';' read -r -a skip <<<"${J_EXCL[$2]}"
+	for p in ${skip[@]+"${skip[@]}"}; do
+		# shellcheck disable=SC2053
+		[[ -z $p || $db != $p ]] || return 1
+	done
+	return 0
+}
+
 rep_rows() { # after scan_apply: one line per source: source|jobs|copies|media|off-site|newest check epoch|verdict|text
 	local where="" i k s jobs cp med off best seen=$'\n' m ok text st
 	for ((i = 0; i < ${#J_ID[@]}; i++)); do
@@ -361,15 +412,23 @@ rep_rows() { # after scan_apply: one line per source: source|jobs|copies|media|o
 		case ${J_TYPE[$i]} in folder | sqlite | config) # where the original lies counts too
 			ut_free "${J_SRC[$i]}" && [[ -n $BMNT ]] && med=" ${BMNT// /?} " ;;
 		esac
-		for ((k = i; k < ${#J_ID[@]}; k++)); do
-			[[ "${J_TYPE[$k]} ${J_SRC[$k]}" == "$s" && -z ${J_BAD[$k]} ]] || continue
+		for ((k = 0; k < ${#J_ID[@]}; k++)); do
+			[[ -z ${J_BAD[$k]} ]] && rep_same "$i" "$k" || continue
 			jobs+="${jobs:+, }${J_ID[$k]}"
 			if ((J_NSNAP[k] > 0)); then
 				cp=$((cp + 1))
 				m=""
 				[[ -r $BK_STATE/${J_ID[$k]}.mount ]] && IFS='|' read -r _ m <"$BK_STATE/${J_ID[$k]}.mount"
+				[[ ${J_TYPE[$k]} != elastic ]] || m=${J_SRC[$k]}
 				m=${m:-${J_DEST[$k]}}
 				[[ $med == *" ${m// /?} "* ]] || med+="${m// /?} "
+			fi
+			if [[ ${J_TYPE[$k]} == elastic && $off != yes ]] && ((J_NSNAP[k] > 0)); then
+				# What kind of repository it is, the server told the last run.
+				m=""
+				[[ ! -r $BK_STATE/${J_ID[$k]}.repo ]] || IFS= read -r m <"$BK_STATE/${J_ID[$k]}.repo"
+				where="its repository ${J_SRC[$k]##*/}"
+				case $m in s3 | gcs | azure | oss | cos) off=yes ;; *) off=unknown ;; esac
 			fi
 			rep_offsite "${J_RAW[$k]}"
 			if [[ -n $RW ]]; then
@@ -381,19 +440,15 @@ rep_rows() { # after scan_apply: one line per source: source|jobs|copies|media|o
 					[[ $off == yes ]] || { off=$RO && where=$RW; }
 				else text+="${text:+; }nothing was copied to $RW yet"; fi
 			fi
-			if [[ -r $BK_STATE/verify.list ]]; then
-				m=$(LC_ALL=C awk -F '|' -v id="${J_ID[$k]}-" '$2 == "ok" && index($1, id) == 1 && substr($1, length(id) + 1, 9) ~ /^[0-9]+-$/ && $3 > b { b = $3 } END { print b + 0 }' "$BK_STATE/verify.list")
-				((m > best)) && best=$m
-			fi
-			bk_drill_read "${J_ID[$k]}"
-			((DS_PASS > best)) && best=$DS_PASS
+			rep_checked "${J_ID[$k]}" 0
+			((CKD > best)) && best=$CKD
 		done
 		read -r -a m <<<"$med"
 		k=${#m[@]}
 		ok=g
 		((cp >= 3)) || { ok=y && text+="${text:+; }$cp of 3 copies"; }
 		((k >= 2)) || { ok=y && text+="${text:+; }$k of 2 places"; }
-		case $off in no) ok=y && text+="${text:+; }none off-site" ;; unknown) ok=y && text+="${text:+; }rclone does not say where $where really is" ;; esac
+		case $off in no) ok=y && text+="${text:+; }none off-site" ;; unknown) ok=y && text+="${text:+; }it is not known where $where really is" ;; esac
 		((best > 0)) || { ok=y && text+="${text:+; }none was ever checked"; }
 		((cp > 1)) || ok=r
 		printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "${s//|/!}" "$jobs" "$cp" "$k" "$off" "$best" "$ok" "${text:-3 copies, 2 places, 1 off-site}"
@@ -443,21 +498,60 @@ pit_row() { # name : its value in $PITV
 	PV=${PV%$'\r'}
 }
 
+pit_base() { # the base backup, as far as the server can tell. Two places hold a trace of one that
+	# ended: the backup history file in pg_wal (the newest one stays there while archiving is
+	# on), and its copy in the archive, where archive_command is a plain cp to a folder that the
+	# server itself can read. Neither says where the backup lies or whether it is still there.
+	local q f age seg there dir
+	q=$(dr_pg psql "${BD_DB:-postgres}" -c "SELECT count(*) FROM pg_stat_progress_basebackup" 2>/dev/null </dev/null)
+	[[ ! ${q%$'\r'} =~ ^[1-9] ]] || pit_say note "a base backup is being taken right now"
+	q=$(dr_pg psql "${BD_DB:-postgres}" -c "SELECT coalesce((SELECT name || ' ' || greatest(0, extract(epoch FROM now() - modification)::bigint) FROM pg_ls_waldir() WHERE name ~ '^[0-9A-F]{24}\.[0-9A-F]{8}\.backup\$' ORDER BY modification DESC LIMIT 1), 'none')" 2>/dev/null </dev/null)
+	q=${q%$'\r'}
+	dir="(SELECT substring(setting FROM '(?:^|&& *)cp +(?:-[a-z]+ +)*\"?%p\"? +\"?(/[A-Za-z0-9._/-]+)/%f\"? *\$') FROM pg_settings WHERE name = 'archive_command')"
+	if [[ -z $q || $q == none ]]; then
+		f=$(dr_pg psql "${BD_DB:-postgres}" -c "SELECT f || ' ' || greatest(0, extract(epoch FROM now() - (pg_stat_file($dir || '/' || f)).modification)::bigint) FROM pg_ls_dir($dir) f WHERE f ~ '^[0-9A-F]{24}\.[0-9A-F]{8}\.backup\$' ORDER BY (pg_stat_file($dir || '/' || f)).modification DESC LIMIT 1" 2>/dev/null </dev/null)
+		f=${f%$'\r'}
+		[[ -z $f ]] || q=$f
+	fi
+	case $q in
+	"")
+		pit_say note "whether a base backup exists is unknown: this login may not look (role pg_monitor)"
+		return 0
+		;;
+	none)
+		pit_say note "whether a base backup exists is unknown: this server has no record of one (one taken from a standby or as a copy of the disk leaves none)"
+		return 0
+		;;
+	esac
+	age=${q#* } f=${q%% *}
+	seg=${f%%.*}
+	[[ $age =~ ^[0-9]+$ ]] || return 0
+	bk_ago "$age"
+	pit_say ok "a base backup ended $BAGO by the server's own record; where it lies, and whether it is still there, the server does not know"
+	# It is of use only with every segment from its first one on.
+	there=$(dr_pg psql "${BD_DB:-postgres}" -c "SELECT count(*) FROM pg_ls_dir($dir) f WHERE f ~ '^$seg(\.(gz|bz2|zst|lz4))?\$'" 2>/dev/null </dev/null)
+	case ${there%$'\r'} in
+	"") pit_say note "it needs every archived segment from $seg on; the archive cannot be looked into from here" ;;
+	0) pit_say bad "it needs every archived segment from $seg on, and that one is not in the archive" ;;
+	*) pit_say ok "its first segment $seg is in the archive" ;;
+	esac
+}
+
 bk_pitr() { # --pitr id -> 0 set up, 1 not (or a problem), 2 no such job, 5 cannot tell
 	local type DR_NAME=toolbox_pitr DR_T PIT=0 PITV PV now a
 	bk_job_open "$1" || return
 	type=${J_TYPE[$BI]}
-	case $type in postgres | mysql) ;; *)
+	ty_sql "$type" || {
 		printf '%s: the point-in-time check is for postgres and mysql jobs\n' "$1"
 		return 2
-		;;
-	esac
+	}
 	bk_dbsrc "${J_SRC[$BI]}" "$type"
+	type=$KIND
 	bk_opt "${J_OPT[$BI]}" user && BD_USER=$BO
-	printf '%s: can %s go back to any moment? (only looked at, nothing is changed)\n' "$1" "$BD_DB"
+	printf '%s: can %s go back to any moment? (only looked at, nothing is changed)\n' "$1" "${BD_DB:-this server}"
 	now=$(date +%s)
 	if [[ $type == postgres ]]; then
-		PITV=$(dr_pg psql "$BD_DB" -c "SELECT name || '=' || CASE WHEN name IN ('archive_command', 'archive_library') THEN CASE WHEN btrim(setting) = '' THEN '' WHEN btrim(setting) ~ '^(/[a-z/]*/)?(true|:|exit 0|cd \\.)\$' THEN 'nothing' ELSE 'set' END ELSE setting END FROM pg_settings WHERE name IN ('wal_level', 'archive_mode', 'archive_command', 'archive_library', 'archive_timeout')" \
+		PITV=$(dr_pg psql "${BD_DB:-postgres}" -c "SELECT name || '=' || CASE WHEN name IN ('archive_command', 'archive_library') THEN CASE WHEN btrim(setting) = '' THEN '' WHEN btrim(setting) ~ '^(/[a-z/]*/)?(true|:|exit 0|cd \\.)\$' THEN 'nothing' ELSE 'set' END ELSE setting END FROM pg_settings WHERE name IN ('wal_level', 'archive_mode', 'archive_command', 'archive_library', 'archive_timeout')" \
 			-c "SELECT 'recovery=' || pg_is_in_recovery()" \
 			-c "SELECT 'archived=' || archived_count || E'\nfailed=' || failed_count || E'\nlast=' || coalesce(extract(epoch FROM now() - last_archived_time)::bigint::text, '') || E'\nlastfail=' || coalesce(extract(epoch FROM now() - last_failed_time)::bigint::text, '') || E'\nsegment=' || coalesce(last_archived_wal, '') FROM pg_stat_archiver" 2>/dev/null </dev/null)
 		pit_row wal_level
@@ -504,7 +598,8 @@ bk_pitr() { # --pitr id -> 0 set up, 1 not (or a problem), 2 no such job, 5 cann
 		fi
 		pit_row recovery
 		[[ $PV != true ]] || pit_say note "this is a standby: look at the primary as well"
-		pit_say note "replaying the log starts from a base backup (pg_basebackup). The dumps of this job are none: they restore to their own time only, and the server does not say whether a base backup exists"
+		pit_say note "replaying the log starts from a base backup (pg_basebackup). The dumps of this job are none: they restore to their own time only"
+		pit_base
 	else
 		PITV=$(dr_my "" -e "SELECT concat('log_bin=', @@log_bin); SELECT concat('format=', @@binlog_format); SELECT concat('now=', unix_timestamp())" 2>/dev/null </dev/null)
 		PITV+=$'\n'$(dr_my "" -e "SELECT concat('expire=', @@binlog_expire_logs_seconds)" 2>/dev/null </dev/null)

@@ -37,11 +37,14 @@ Y|2|ans|Google 8.8.8.8|A|198.51.100.9|y||not there yet: the old answer stays unt
 Y|2|group|MAIL OF example.com|||h||
 Y|2|chk|SPF|spf|none|y||anybody can send in the name of example.com
 Y|2|chk|MX mail.a-long-host-name.example.com|mx|2001:db8:85a3::8a2e:370:7334, 203.0.113.77|y||203.0.113.77 has no PTR name; many mail servers refuse it
+Y|2|chk|port 25 mail.a-long-host-name.example.com|mx|not reachable from here|d||203.0.113.77: no answer in 5 seconds; many networks block outgoing port 25, so this does not say that the server is down
 "
 	P_LOCAL="Y|3|group|UNBOUND|||h||
 Y|3|svc|unbound||running|g||
 Y|3|cfg|unbound-checkconf||config has an error|r||/etc/unbound/unbound.conf:12: error: syntax error
 Y|3|fwd|forward .||9.9.9.9 2620:fe::fe|g||
+Y|3|group|BIND|||h||
+Y|3|lzone|a-long-zone-name.example.test|_default|master|r||class IN, view _default · dns_rdata_fromtext: /etc/bind/db.bad:4: near '192.0.2.999': bad dotted quad
 "
 	o="203.0.113.6, TTL 300"
 	P_HIST="Y|4|hist|2026-12-31 10:00:01|0|done|g|edit¦A www.example.com¦Cloudflare¦$o¦203.0.113.7, TTL 300|$o → 203.0.113.7, TTL 300

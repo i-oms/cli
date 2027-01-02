@@ -5261,26 +5261,9 @@ us_view_addr() { # address
 	printf 'name     : %s\n' "${n:-none (no reverse DNS)}"
 	[[ -n $n ]] && printf '           (the owner of the address chose it: it proves nothing)\n'
 	((found)) && return 0
-	n=""
-	if command -v mmdblookup >/dev/null 2>&1; then
-		for f in /usr/share/GeoIP /var/lib/GeoIP /usr/local/share/GeoIP /opt/homebrew/var/GeoIP; do
-			for f in "$f"/*Country*.mmdb "$f"/*City*.mmdb; do
-				[[ -r $f && -z $n ]] || continue
-				n=$(mmdblookup --file "$f" --ip "$a" country names en 2>/dev/null | us_mmdb_text)
-				[[ -n $n ]] && n+=" (${f##*/})"
-			done
-		done
-	fi
-	if [[ -z $n ]] && command -v geoiplookup >/dev/null 2>&1; then
-		f=geoiplookup
-		[[ $a == *:* ]] && f=geoiplookup6
-		n=$("$f" "$a" 2>/dev/null | awk -F': ' '/Country/ && !/not found/ { print $2; exit }')
-	fi
-	n=${n//[[:cntrl:]]/?}
-	printf 'country  : %s\n' "${n:-not known (needs a local database: mmdblookup with GeoLite2-Country.mmdb, or geoiplookup)}"
+	nt_country "$a"
+	printf 'country  : %s\n' "${NT_CC:-not known (needs a local database: mmdblookup with GeoLite2-Country.mmdb, or geoiplookup)}"
 }
-
-us_mmdb_text() { awk -F'"' 'NF > 2 { print $2; exit }'; } # mmdblookup's answer on stdin: "Germany" <utf8_string>
 
 # --- Sudo use -------------------------------------------------------------------------
 sudo_use() { # H on SUDO : who ran what, from the log

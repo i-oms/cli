@@ -222,6 +222,56 @@ fr_db_redis() {
 	return 0
 }
 
+# The engines with files of their own (mongo.sh, mssql.sh, pooler.sh), one server
+# of each; $1 is the index of the current one.
+fr_db_more() {
+	fr_db_reset
+	fr_c_add docker:mongo mongodb "mongo:8" "" "" "" "container=mongo" docker ok 8.3.18 86400 12 99316 2254857830 "primary · rs0" "" shop root@admin
+	fr_c_add erp-sqlserver-production-eu-west mssql erp.internal 1433 app erp "" conf ok 16.0.4175.1 864000 31 32767 51539607552 "availability group" "" erp app
+	fr_c_add docker:pgbouncer pgbouncer "edoburu/pgbouncer" "" "" "" "container=pgbouncer" docker ok 1.25.2 "" 48 100 "" pooler "" "" ""
+	fr_c_add proxysql proxysql 10.0.4.20 6032 radmin "" "" conf ok 3.1.14 7200 210 2048 "" pooler "" "" radmin
+	CI=$1 CURN=${C_NAME[$1]} CURDB=shop
+	if (($1 == 0)); then
+		fr_d_add shop 2254857830 "" "" 14 ""
+		fr_d_add admin 151552 "" "" 2 s
+		fr_t_add shop orders 1523400 2254857830 966367641 "1480 bytes a document" r 4096 0
+		fr_t_add shop a-collection-with-a-very-long-name-from-an-import-2026 250 24576 86016 "time series" r 0 0
+		fr_t_add shop cheap 0 0 0 "" v 0 0
+		fr_o_add i shop price_-1_at_1 orders 24576 "ttl partial (price -1, at)" 0 "" ""
+		fr_o_add i shop _id_ orders 20480 "(_id)" 88210 pu ""
+		fr_x_add 74757 root shop "10.0.0.14:38202" active 75 Lock api 'query shop.orders {"find":"orders","filter":{"qty":{"$gt":5}}}'
+		fr_x_add tf4fedc75 "" "" "10.0.0.15:55148" "idle in transaction" 700 "" worker "" 720
+		fr_x_add c52 "" "" "10.0.0.15:55150" idle 0 "" worker ""
+		fr_u_add root@admin 1 1 0 0 0 root@admin ""
+		fr_u_add app@admin 0 1 0 0 0 "readWrite@shop read@analytics" ""
+		U_GRANT[1]="readWrite@shop · read@analytics"
+	elif (($1 == 1)); then
+		CURDB=erp
+		fr_d_add erp 51539607552 sa "SQL_Latin1_General_CP1_CI_AS full" "" ""
+		fr_d_add master 10485760 sa "SQL_Latin1_General_CP1_CI_AS simple" "" s
+		fr_t_add dbo SalesOrderHeader 1523400 2254857830 966367641 "heap (no clustered index)" r 819200 0
+		fr_o_add i dbo PK_SalesOrderHeader SalesOrderHeader 47185920 "clustered (SalesOrderID)" "" pu 901578250
+		fr_o_add p dbo CloseOrder "" 0 "sql stored procedure" "" "" 917578307
+		fr_x_add 53 app erp 10.0.0.4 active 75 "Lock: behind 55" "Core Microsoft SqlClient Data Provider" "UPDATE dbo.SalesOrderHeader SET Status = 5"
+		fr_u_add sa 1 1 1 1 0 sysadmin ""
+	else
+		CURDB=""
+		SHEET=1 ZFOR="p|$CURN|"
+		if (($1 == 2)); then
+			fr_z_add DATABASES 0 shop waiting y "3 waiting" D:shop 0 0 "goes to~db.internal:5432/shop~clients~45 served, 3 waiting~longest~14s~size~20 for each user, 5 in reserve~!~Every server connection of a pool is in use. A longer pool, shorter transactions, or pool_mode transaction helps.~"
+			fr_z_add DATABASES 1 a_service_account_with_a_very_long_name_for_this_list waiting y "3 waiting" P:shop/app 0 0 "database~shop~servers~20 busy, 0 idle, 0 to be checked~"
+			fr_z_add DATABASES 0 analytics paused y "0 clients" D:analytics 1 0 "goes to~db.internal:5432/analytics~!~New queries wait until it is resumed (t). Clients give up after query_wait_timeout.~"
+		else
+			fr_z_add CLIENTS 0 "all clients" ok g "210 connected" ALL "" 0 "clients~210~"
+			fr_z_add HOSTGROUPS 0 "hostgroup 0" waiting r "12 waiting" H:0 "" 0 "waiting~12 clients~"
+			fr_z_add HOSTGROUPS 1 "db-primary.internal.example-with-a-long-name:3306" full y "100/100 in use" S:0 "" 0 "in use~100 in use, 0 idle, at most 100~"
+			fr_z_add HOSTGROUPS 1 db-replica:3306 shunned r "0/100 in use" S:1 "" 0 "failed~44~"
+		fi
+		Z_NOTE="Averages are of the last statistics period (stats_period, 60 s by default)."$'\n'
+		fr_x_add 0x7486905c89a0 app shop "10.0.0.14:39510" waiting 14 "a server connection" api ""
+	fi
+}
+
 # The views of insight.sh: group depth name state color aux id born blocks details,
 # as zv_add gets them. "~" stands for the separator of the details.
 fr_z_add() {
@@ -334,13 +384,15 @@ fr_db_search() { # the yellow elastic (index 8) is current: its indexes and fiel
 frames_states() {
 	printf '%s\n' servers srsearch sridx srfld srobj srobjkind srtsk srusr srqry databases tables objects sessions users queries search \
 		vlock vtx vrepl vslow vidx vbloat vgrow vconf vmem qrycheck vempty \
+		vcluster vsentinel mgsrv mgcoll mgsess mssess pgbpool psqpool \
 		noresults help settings pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
 	printf '%s\n' sridxclosed srts srsearcherr srauth srdocker srdown srsqlite srpend dbtpl schrow schon \
 		tblvac tblview tblexact tbllong schfilter objidx objinv objfunc \
 		objproc objtrig objseq objevent objkind sessrun sesslong usrsuper \
 		usrlogin usrsel noserver dberr redis redisdb redissrv qrysaved qryerr qrylong \
-		qryempty qryro qrynosrv vlockdeep vslot verr vunread vredis end
+		qryempty qryro qrynosrv vlockdeep vslot verr vunread vredis \
+		mgdb mgobj mgusr mgqry msdb mstbl msobj msusr plsess plsrv pltbl end
 }
 
 frames_deep() {
@@ -440,6 +492,37 @@ frames_apply() { # STATE
 		SHEET=4 SVIEW=q ZFOR="q|$CURN|$CURDB"
 		fr_z_add "" 0 "HGETALL cart:42" 120ms r 4m 88 "" 0 "took~120ms~ran~4m ago~client~127.0.0.1:51234~#command~HGETALL cart:42~"
 		;;
+	vcluster | vsentinel)
+		fr_db_redis
+		SHEET=4 SVIEW=r ZFOR="r|$CURN|$CURDB"
+		if [[ $st == vcluster ]]; then
+			fr_z_add CLUSTER 0 cluster failing r "10922 slots up" CLU "" 0 "state~fail~slots~16384 of 16384~failing~5462 slots~nodes~6~!~Slots without a working server. Commands on their keys fail, and with cluster-require-full-coverage (the default) every other command does too.~"
+			fr_z_add CLUSTER 0 "172.20.0.2:6379 (this node)" ok y "5461 slots" N:1 "" 0 "role~master~slots~5461 of 16384~ranges~0-5460~moving~[5->-292f8b365bb7edb5e285caf0b7e6ddc7265d2f4f]~!~No replica: when this node fails, its slots have no server and commands on their keys fail.~"
+			fr_z_add CLUSTER 1 "redis-cluster-node-with-a-very-long-name.internal:6379" "maybe down" y replica N:2 "" 0 "role~replica of 172.20.0.2:6379~"
+		else
+			fr_z_add SENTINEL 0 "mymaster 10.0.0.2:6379" "no quorum" r "1/3 agree" S:mymaster "" 0 "quorum~2 of 3 sentinels~!~NOQUORUM 1 usable Sentinels. Not enough available Sentinels to reach the specified quorum for this master~"
+			fr_z_add SENTINEL 1 "replica 10.0.0.3:6379" ok g "" S:r "" 0 "link~ok~"
+			fr_z_add SENTINEL 1 "sentinel 10.0.0.5:26379" "maybe down" y "" S:s "" 0 "heard~31s ago~"
+		fi
+		Z_NOTE="The cluster as this node sees it; another node can see it differently for a moment."$'\n'
+		;;
+	mg*)
+		fr_db_more 0
+		case $st in mgdb) SHEET=1 ;; mgcoll) SHEET=2 ;; mgobj) SHEET=3 ;; mgsess) SHEET=4 ;; mgusr) SHEET=5 ;; mgqry)
+			SHEET=6
+			fr_q_add h mongodb docker:mongo shop 20261217-101700 0.05s 0 "(12 documents)" "" 'db.orders.find({qty: {$gt: 5}}).sort({created: -1})'
+			;;
+		esac
+		;;
+	msdb | mstbl | msobj | mssess | msusr)
+		fr_db_more 1
+		case $st in msdb) SHEET=1 ;; mstbl) SHEET=2 ;; msobj) SHEET=3 ;; mssess) SHEET=4 ;; *) SHEET=5 ;; esac
+		;;
+	pgbpool | plsess | plsrv | pltbl)
+		fr_db_more 2
+		case $st in plsess) SHEET=4 ;; plsrv) SHEET=0 ;; pltbl) SHEET=2 ;; esac
+		;;
+	psqpool) fr_db_more 3 ;;
 	srobjkind)
 		fr_db_search
 		SHEET=3 SR_OKIND=p SR_OKIND_FOR=$CURN
@@ -553,6 +636,8 @@ frames_apply() { # STATE
 
 	case $st in
 	srauth) fr_db_pick 4 ;;
+	vcluster | psqpool | mgsess) fr_db_pick 1 ;;
+	plsrv) fr_db_pick 2 ;;
 	srdocker) fr_db_pick 3 ;;
 	srdown) fr_db_pick 6 ;;
 	srsqlite) fr_db_pick 5 ;;

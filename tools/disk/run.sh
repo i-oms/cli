@@ -4192,13 +4192,24 @@ do_copy_path() { # Y : the selected entry's path on the clipboard
 }
 
 # --- HELD, ENTRIES, RULES and the file tools ----------------------------------------
-jump_to() { # index -> JT : the tool that owns more of this row
-	JT=""
+jump_to() { # index -> JT : the tool that owns more of this row; JQ, the row to open there
+	JT="" JQ=""
 	case $VIEW in
-	0) JT=storage ;;
+	0)
+		JT=storage JQ=${V_MNT[$1]}
+		if [[ ${V_FS[$1]} == zfs ]]; then
+			JQ=${V_DEV[$1]%%/*} # its pool
+		elif [[ $OSK == win && ${V_DEV[$1]} == [A-Za-z]:* ]]; then
+			JQ=${V_DEV[$1]:0:2}
+		elif [[ ${V_DEV[$1]} == /dev/* && ${V_DEV[$1]} != /dev/root ]]; then JQ=${V_DEV[$1]##*/}; fi
+		;;
 	5)
 		held_first "$1"
-		case $HFS in docker:*) JT=docker ;; *.service) JT=services ;; *) JT=proc ;; esac
+		case $HFS in
+		docker:*) JT=docker JQ=${HFS#docker:} ;;
+		*.service) JT=services JQ=${HFS%.service} ;;
+		*) JT=proc JQ="$HFP $HFN" ;;
+		esac
 		;;
 	esac
 }

@@ -158,8 +158,6 @@ Steps for every new tool:
   URL or address, shows the generated command, and saves it as the
   existing `notify` line (so trust, masking and tests stay as they are).
   The URL is a secret: `0600` on `custom.conf`, masked in `cmd_label`.
-- **S3 runners: manual upgrade and just-in-time runners** — both listed
-  as out of scope in §5u; take them up only with a real registration test.
 - **S5 deploy tool** (the older idea: release folders with a `current`
   link, hooks, health check, one-key rollback) — design it after R8, since
   remote mode decides whether it deploys locally or over ssh.

@@ -92,7 +92,9 @@ Moved unchanged from `AGENTS.md` §8; "§" numbers still refer to
   before and after and comparing them byte for byte; do the same when
   changing `sheet_*` (it now draws four tools).
 - **Open another tool only through `host_tool`** (`lib/tui.sh`; a sheet tool
-  uses `sheet_open_tool NAME`, or `sheet_jump` with a `jump_to` hook on `O`).
+  uses `sheet_open_tool NAME [TEXT]`, or `sheet_jump` with a `jump_to` hook on `O`
+  that sets `JT`, the tool, and `JQ`, the text that finds the row there; empty =
+  the tool's default sheet).
   The library unsets `TOOLBOX_HOST` when it is sourced, and `cli.sh <tool>`
   sources it, so `run_tool` exports the mark again before its `exec`; without
   that the inner tool runs as standalone and `q` / `Q` lose their meaning.

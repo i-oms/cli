@@ -1367,8 +1367,8 @@ det_empty() {
 }
 
 jump_to() { # container index -> JT : the logs tool (search, error counts, saved searches)
-	JT=""
-	((SHEET == 0)) && JT=logs
+	JT="" JQ=""
+	((SHEET == 0)) && JT=logs JQ=${C_NAME[$1]}
 	return 0
 }
 
@@ -6455,6 +6455,56 @@ EOF
 	esac
 }
 
+# Is a stopped container of a compose project a service that should run, or a job
+# that is done? Docker does not note who stopped it, so the signs decide; a stop
+# without any sign (exit 0, no restart policy, no published port) counts as done.
+F_PJ='{{$l := .Config.Labels}}{{printf "%s|%s|%s|%s|%d|%s|%d|%s" (index $l "com.docker.compose.project") (index $l "com.docker.compose.service") (index $l "com.docker.compose.oneoff") .State.Status .State.ExitCode .HostConfig.RestartPolicy.Name (len .HostConfig.PortBindings) (index $l "com.docker.compose.depends_on")}}'
+PJ_AWK='
+$1 == "" || tolower($3) == "true" { next } # "docker compose run" is always by hand
+{
+	n++; p[n] = $1; s[n] = $2; st[n] = $4; ec[n] = $5; rp[n] = $6; pub[n] = $7
+	if (!($1 in run)) { run[$1] = 0; ord[++np] = $1 }
+	if ($4 ~ /^(running|paused|restarting)$/) { run[$1]++; up[$1, $2] = 1 }
+	m = split($8, d, ",") # "db:service_healthy:true,init:service_completed_successfully:false"
+	for (i = 1; i <= m; i++) { split(d[i], c, ":"); need[$1, c[1], c[2]] = 1 }
+}
+END {
+	for (i = 1; i <= n; i++) {
+		if (st[i] !~ /^(exited|created)$/) continue
+		k = p[i] SUBSEP s[i]; w = ""
+		if (st[i] == "created") w = "was never started"
+		else if (ec[i] == 130 || ec[i] == 137 || ec[i] == 143) w = "ended by a signal, exit " ec[i]
+		else if (ec[i] != 0) { if (rp[i] ~ /^(always|unless-stopped)$/) w = "exit " ec[i] } # else the container says it itself
+		else if ((k, "service_completed_successfully") in need) w = ""
+		else if (rp[i] ~ /^(always|unless-stopped)$/) w = "stopped, although it restarts " (rp[i] == "always" ? "always" : "unless stopped")
+		else if (k in up) w = "stopped, other copies of it run"
+		else if ((k, "service_healthy") in need) w = "stopped, and others need it healthy"
+		else if (pub[i]) w = "stopped, although it publishes a port"
+		if (w != "") { bad[p[i]]++; t[p[i]] = t[p[i]] (t[p[i]] == "" ? "" : "; ") s[i] " " w }
+	}
+	for (i = 1; i <= np; i++) { q = ord[i]; print q "|" run[q] "|" bad[q] + 0 "|" t[q] }
+}'
+
+check_projects() { # ck_add for every compose project: partly down is a warning
+	local i q r b t out
+	local -a ids=()
+	for ((i = 0; i < ${#C_ID[@]}; i++)); do [[ -n ${C_PROJ[$i]} ]] && ids+=("${C_ID[$i]:0:12}"); done
+	((${#ids[@]})) || return 0
+	# A container that went away meanwhile is an error, the others are still told.
+	out=$(ut_tmo 30 dk inspect --format "$F_PJ" "${ids[@]}" 2>/dev/null | LC_ALL=C awk -F'|' "$PJ_AWK")
+	[[ -n $out ]] || {
+		ck_add unknown - "docker inspect gave no answer about the compose projects"
+		return 0
+	}
+	while IFS='|' read -r q r b t; do
+		if ((r && b)); then
+			ck_add warn "project $q" "partly down: $t ($r running)"
+		elif ((r)); then
+			ck_add ok "project $q" "$r running"
+		elif ((${#CK_ONLY[@]})); then ck_add crit "project $q" "nothing of it runs"; fi
+	done <<<"$out"
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
 	local i n s
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
@@ -6498,6 +6548,7 @@ EOF
 		*) if ((${#CK_ONLY[@]})); then ck_add crit "$n" "${C_STATE[$i]}: $s"; else ck_add ok "$n" "$s"; fi ;;
 		esac
 	done
+	check_projects
 	if ((SWARM)); then
 		extra_apply <<EOF
 $(swarm_job)

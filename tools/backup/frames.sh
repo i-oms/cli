@@ -122,6 +122,16 @@ J|3|offsite|folder|/home/dev/projects|/mnt/backup/shop|30 2 * * *|7|*.log|||offs
 J|4|etc|config|/etc|/mnt/backup/etc|@daily|7||||etc¦config¦/etc¦/mnt/backup/etc¦@daily¦7¦¦¦encrypt=pass:/root/.backup-pass¦copy=rclone:b2:dev/etc¦notify=ops¦notify_when=always
 J|5|media|folder|/home/dev/media|/mnt/backup/media|@weekly|4||||media¦folder¦/home/dev/media¦/mnt/backup/media¦@weekly¦4¦¦¦engine=restic¦password=/home/dev/.restic-pass
 J|6|grafana-data|volume|grafana_data|/mnt/backup/vol|manual|3||||grafana-data¦volume¦grafana_data¦/mnt/backup/vol¦manual¦3¦¦
+J|7|search|elastic|https://es1.example.net:9200/nightly|-|@daily|14|logs-*|user=backup||search¦elastic¦https://es1.example.net:9200/nightly¦-¦@daily¦14¦logs-*¦user=backup¦password=/root/.es-pass¦ca=/etc/ssl/es-ca.crt
+J|8|pg-all|postgres-all|docker:shop-db|/mnt/backup/db|manual|7|test*|||pg-all¦postgres-all¦docker:shop-db¦/mnt/backup/db¦manual¦7¦test*¦
+J|9|events|mongodb|mongodb://db1.example.net/?tls=true|/mnt/backup/db|manual|7||user=backup||events¦mongodb¦mongodb://db1.example.net/?tls=true¦/mnt/backup/db¦manual¦7¦¦user=backup¦password=/root/.mongo.yml
+J|10|ubuntu|wsl|Ubuntu-24.04|/d/backups/wsl|manual|3||||ubuntu¦wsl¦Ubuntu-24.04¦/d/backups/wsl¦manual¦3¦¦
+X|4|daily at 00:00|2026-12-14 00:00
+I|4|on|@daily
+T|4|0|2026-12-13 00:00:01|12h ago|38s|20480|elastic:/search-20261213-000001|20.0M in 38s
+P|4|elastic:/search-20261212-000001|18432|41|rec|ok by the server's own record: complete, 41 shard(s), and its nodes reach the repository. The data was not read; restoring an index (U) proves it
+P|4|elastic:/search-20261213-000001|20480|41||
+P|5|/mnt/backup/db/pg-all-20261212-220511.tar.gz|8192|6|ok|
 X|0|daily at 02:30|2026-12-14 02:30
 X|1|daily at 00:00|2026-12-14 00:00
 X|2|weekly on Sun at 00:00|2026-12-20 00:00
@@ -153,10 +163,10 @@ EOF
 }
 
 frames_states() {
-	printf '%s\n' jobs joboff jobcopied jobengine snapcrypt snapshots log search noresults help settings \
+	printf '%s\n' jobs joboff jobcopied jobengine jobelastic snapcrypt snaprec snapshots log search noresults help settings \
 		pending empty toast busy compact smallfull tiny
 	((FR_QUICK)) && return 0
-	printf '%s\n' jobunc jobwarn jobfail jobrun jobnever jobbad joblong snapbad \
+	printf '%s\n' jobunc jobwarn jobfail jobrun jobnever jobbad joblong joball jobmongo jobwsl snapbad \
 		snapother logfail end
 }
 
@@ -216,9 +226,10 @@ frames_apply() { # STATE
 		SEARCHING=1
 		QUERY="zzzz-no-job"
 		;;
-	joboff | jobcopied | jobengine | snapcrypt)
+	joboff | jobcopied | jobengine | jobelastic | joball | jobmongo | jobwsl | snapcrypt | snaprec)
 		fr_bk_more
-		[[ $st != snapcrypt ]] || SHEET=1
+		[[ $st != snapcrypt && $st != snaprec ]] || SHEET=1
+		[[ $st != snaprec ]] || SJ=4
 		;;
 	help) HELP=1 ;;
 	settings)
@@ -266,6 +277,10 @@ EOF
 	joboff | snapcrypt) fr_bk_pick 0 ;;
 	jobcopied) fr_bk_pick 1 ;;
 	jobengine) fr_bk_pick 2 ;;
+	jobelastic) fr_bk_pick 4 ;;
+	joball) fr_bk_pick 5 ;;
+	jobmongo) fr_bk_pick 6 ;;
+	jobwsl) fr_bk_pick 7 ;;
 	jobunc) fr_bk_pick 1 ;;
 	jobwarn) fr_bk_pick 1 ;;
 	jobfail) fr_bk_pick 2 ;;

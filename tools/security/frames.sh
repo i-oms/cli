@@ -34,7 +34,7 @@ Y|1|jail|recidive|recidive|down|r||it should run: T shows why it does not
 Y|1|group|BANNED BY FAIL2BAN|||h||
 Y|1|ban|2001:db8:1234:5678:9abc:def0:1234:5678|2001:db8::1|sshd|d|sshd|until 2026-12-29 05:01:29 · since 2026-12-29 04:51:29
 Y|1|group|BANNED BY CROWDSEC|||h||
-Y|1|csban|203.0.113.9|203.0.113.9|crowdsecurity/ssh-bf|d||from DE · for 3h59m2s · crowdsec
+Y|1|csban|203.0.113.9|203.0.113.9|crowdsecurity/ssh-bf|d||from DE · for 3h59m2s · since 2026-12-29 04:51 UTC · crowdsec
 Y|2|group|SET BY THE TOOLBOX|||h||
 Y|2|mysshd|x11forwarding|x11forwarding|no|d|no|in /etc/ssh/sshd_config.d/00-toolbox.conf; d takes it out
 Y|2|group|IN USE (sshd -T)|||h||

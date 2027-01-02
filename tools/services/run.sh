@@ -4565,13 +4565,45 @@ EOF
 	else do_boot "$v"; fi
 }
 
+check_rows() { # [scope] : the findings of this scan; with a scope only its marked services
+	local i n in=${1:+ ($1 service)}
+	for i in ${V_ORD[@]+"${V_ORD[@]}"}; do
+		[[ -z $in ]] || must_on "${V_UNIT[$i]}" || continue
+		n=${V_NAME[$i]}
+		# A unit named by hand may be written with its suffix.
+		((${#CK_ONLY[@]})) && ! ck_want "$n" && n=${V_UNIT[$i]}
+		if [[ ${V_ACT[$i]} == failed ]]; then
+			ck_add crit "$n" "failed${V_RES[$i]:+: ${V_RES[$i]}}$in"
+		elif must_down "$i"; then
+			ck_add crit "$n" "must run, but is $([[ ${V_ACT[$i]} == missing ]] && echo "not installed any more" || echo "${V_ACT[$i]}")$in"
+		elif [[ ${V_RST[$i]} =~ ^[0-9]+$ ]] && ((V_RST[i] > 3)); then
+			ck_add warn "$n" "restarted ${V_RST[$i]} times$in"
+		elif ((${#CK_ONLY[@]})) && [[ ${V_ACT[$i]} != active && ${V_ACT[$i]} != running ]]; then
+			ck_add crit "$n" "not running (${V_ACT[$i]})$in" # asked for by name
+		else
+			ck_add ok "$n" "${V_ACT[$i]}$in"
+		fi
+	done
+}
+check_lost() { # why : nobody can say how the marked services of this scope are
+	local a b n
+	while IFS='|' read -r a b; do
+		[[ $a == "$SCOPE" ]] || continue
+		n=${b%.service}
+		((${#CK_ONLY[@]})) && ! ck_want "$n" && n=$b
+		ck_add unknown "$n" "must run, not known if it does: $1"
+	done <<<"$MUST"
+}
+
 tool_check() { # --check [NAME...] : lib/check.sh holds the contract
-	local i n
+	local w
 	if [[ -z ${_CHECK_LIB_LOADED:-} ]]; then
 		printf 'services: --check needs lib/check.sh from the toolbox\n' >&2
 		return 3
 	fi
 	ck_begin services "$@" || return "$CK_RC"
+	# cron has no session; the user manager can be there all the same (linger).
+	[[ -n ${XDG_RUNTIME_DIR:-} || ! -d /run/user/${UID:-x}/systemd ]] || export XDG_RUNTIME_DIR=/run/user/$UID
 	scan_apply <<EOF
 $(scan_job)
 EOF
@@ -4580,22 +4612,23 @@ EOF
 		ck_end
 		return
 	fi
-	for i in ${V_ORD[@]+"${V_ORD[@]}"}; do
-		n=${V_NAME[$i]}
-		# A unit named by hand may be written with its suffix.
-		((${#CK_ONLY[@]})) && ! ck_want "$n" && n=${V_UNIT[$i]}
-		if [[ ${V_ACT[$i]} == failed ]]; then
-			ck_add crit "$n" "failed${V_RES[$i]:+: ${V_RES[$i]}}"
-		elif must_down "$i"; then
-			ck_add crit "$n" "must run, but is $([[ ${V_ACT[$i]} == missing ]] && echo "not installed any more" || echo "${V_ACT[$i]}")"
-		elif [[ ${V_RST[$i]} =~ ^[0-9]+$ ]] && ((V_RST[i] > 3)); then
-			ck_add warn "$n" "restarted ${V_RST[$i]} times"
-		elif ((${#CK_ONLY[@]})) && [[ ${V_ACT[$i]} != active && ${V_ACT[$i]} != running ]]; then
-			ck_add crit "$n" "not running (${V_ACT[$i]})" # asked for by name
+	check_rows
+	((${#V_UNIT[@]})) || check_lost "${BK_NOTE:-no services listed}"
+	# The marks of the other scope, whichever one the tool starts in.
+	w=user
+	[[ $SCOPE == system ]] || w=system
+	case $BK in systemd | launchd) ;; *) w="" ;; esac
+	if [[ -n $w && $MUST == *$'\n'"$w|"* ]]; then
+		SCOPE=$w
+		if [[ $w == user && ! -O $MUST_FILE ]]; then
+			check_lost "marked by another user, who has to run this check"
 		else
-			ck_add ok "$n" "${V_ACT[$i]}"
+			scan_apply <<EOF
+$(scan_job)
+EOF
+			if ((${#V_UNIT[@]})); then check_rows "$w"; else check_lost "${BK_NOTE:-no services listed}"; fi
 		fi
-	done
+	fi
 	ck_end
 }
 

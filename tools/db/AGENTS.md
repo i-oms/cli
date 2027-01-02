@@ -7,7 +7,7 @@ file's working agreement, invariants, verification and pitfalls apply here.
 
 Entry: `tools/db/run.sh` (`./cli.sh db`, or directly). Drawing number
 `DBS-017`. Flags: `--list`/`-l` (plain servers table; probes every server
-read-only; rc 0), `--help`/`-h` (header lines 5–22). No TTY → `--list`.
+read-only; rc 0), `--help`/`-h` (header lines 5–23). No TTY → `--list`.
 Env: `DB_CONF` (connections file), `DB_TMO` (per-query watchdog, default
 20 s), `DB_DUMP_DIR` (default `~/db-dumps`), `DB_DOCKER_FILTER` (container
 name glob, default `*`), `DB_NO_DOCKER=1`, `DB_AUTO` (sessions refresh,
@@ -326,7 +326,7 @@ through `SHEET_FULL`), and every sheet hook (`build_list`, `build_details`,
   count `POST`s) run, writes ask, `DELETE` / delete-by-query / restore need
   the index typed. History and saved queries are shared with SQL;
   `sr_qfam` matches a saved query to a server (Elasticsearch = OpenSearch).
-- _Limits._ No OpenSearch API keys, no Solr / MongoDB / ClickHouse, no
+- _Limits._ No OpenSearch API keys, no Solr / ClickHouse, no
   Typesense analytics rule form beyond its JSON, webhooks are not edited
   (deleted and made again), a filesystem snapshot repository needs the
   server's `path.repo`. Verified live on elasticsearch 9.6.0,
@@ -387,9 +387,7 @@ pg/mysql/mariadb/redis/valkey, selection switches to second/third
 databases and keyspaces, Enter on the reports schema. Real-background
 harness (12 assertions): full/det collects, live do_count (T_EXACT,
 120), switch-during-det coalescing. `--list` rc 0, six servers ok.
-MongoDB: a seeded mongo:7 container (shop/analytics documents) was
-correctly absent from the scan — still no Mongo engine (see
-limitations). Not verified: macOS, a real TTY, a real `sqlite3` client
+Not verified: macOS, a real TTY, a real `sqlite3` client
 binary, `pg_dump` against a newer server from an older local client
 (pg_dump refuses; use the container path), remote TLS servers.
 
@@ -445,6 +443,10 @@ session or an object.
   asks, in the same statement (MySQL: just before), whether the session still blocks somebody.
 - _Replication._ No time is shown as lag while a replica is idle; a MySQL channel whose source
   is away is "not connected" although the server says 0 s. Dropping a slot is not offered.
+- _Redis Cluster and Sentinel_ (`zv_cluster`, `zv_sentinel`, in the replication view). `CLUSTER INFO` + `CLUSTER NODES`: masters by
+  their first slot with their replicas under them, slots, moving slots, link; the view is that of the one node asked. Sentinel:
+  masters with the quorum (`SENTINEL CKQUORUM`), replicas and the other sentinels. In a container the port comes from the process
+  title (`DB_SH_RDP`), since sentinels and many cluster nodes do not listen on 6379. Nothing is changed (no failover).
 - _Slowest queries._ `pg_stat_statements` (column names asked first: 1.8 renamed them),
   the digests of `performance_schema`, `SLOWLOG`. Texts as the server normalises them, through `q_secret`; Redis
   shows the command and its key only; the MySQL slow log is never read (full values). `c` resets (asked). `i` on Postgres
@@ -519,7 +521,44 @@ MySQL's client, bash 5.2 with MariaDB's 10.11, and 11.8 for the cross checks; du
 Git Bash): scan, `--check`, views, kills, explain, query checks, copy, dump and restore compared by checksum, rights
 with roles, row editing of every type in the list above. MariaDB 11.8 again after the shared code changed. Not run: MySQL
 with `ANSI_QUOTES` / `NO_BACKSLASH_ESCAPES`, how a dump by a login without the rights to triggers ends
-(`mysqldump` says nothing about routines it may not see), Redis Cluster and Sentinel, a real crontab or Task Scheduler, copies through
+(`mysqldump` says nothing about routines it may not see), a real crontab or Task Scheduler, copies through
 `docker exec`.
 
-Left out: PgBouncer / ProxySQL, MongoDB, SQL Server.
+**Engines with a file of their own** (`mongo.sh` `mg_`, `mssql.sh` `ms_`, `pooler.sh` `pl_`). They print the same tagged rows as
+the SQL engines, so lists, details and `--check` are shared. `eng_act` in `handle_ev` gives every key to `EH_act` first: 0 = done
+or meaningless there (a toast), 1 = the tool's own action fits. `eng_keys` holds their key hints, `DB_FAMS` the order of the
+groups on SERVERS. A pattern like `m*` for MySQL would catch `mongodb` and `mssql` too: write the names.
+
+- _MongoDB._ Only `mongosh` (the old `mongo` shell: `noclient`), `mongodump`, `mongorestore`. A script travels on stdin into a 0600
+  file whose first line is `connect(uri, user, password)`; nothing secret is in argv. Names and values are JSON strings (`sr_jstr`).
+  Rows are printed by `L()` and end with `Z` (`mg_q`, as `db_qz`). Never call the server inside `map` / `forEach`: mongosh cannot
+  wait there. `__json` keeps 64-bit numbers that `EJSON.stringify` alone would round. `$collStats` / `$indexStats` are asked per
+  collection, for half of `DB_TMO`; the rest is listed without figures and a note says so.
+  Sessions: `$currentOp` with idle connections; the id is the operation, `cN` a connection, `t…` a session with an open transaction.
+  A driver's waiting `hello` counts as idle. `K` is `killOp`, checked against the connection; a second `K`
+  `killAllSessionsByPattern` for that one session. `connect` uses `directConnection`: the member asked is the one shown.
+  Dump: `--archive --gzip` (`.archive.gz`), views and indexes included. Restore lists the archive first (`--dryRun`), never `--drop`; one database can
+  go to a new name (`--nsFrom/--nsTo`), an existing target is typed; documents refused count as an error although the program ends with 0.
+  Queries: `MG_Q_AWK` allows only known read calls; anything assigned, defined, computed, `$out` or `$merge` asks as a write. This is
+  a check in the tool: the server has no read-only session. `--check` adds the delay of replica set members (`mg_waits`).
+  Not here: `mongodb+srv`, sharding details, changing roles, locking a user, plans (`.explain()` in `R`), CSV, copy, query checks.
+- _PgBouncer / ProxySQL._ Servers of the group POOLERS; DATABASES is the view `p` (`pl_pools`: pools, waiting clients, servers, hostgroups), SESSIONS
+  the clients, the other sheets stay empty. PgBouncer answers only `SHOW`, so the marks are psql's `\echo` (`pl_ask`), and
+  columns are read by name. In a container: the Unix socket as `pgbouncer` (same system user as the process), ProxySQL with the first pair of
+  `admin_credentials`. An image without `psql` (`pgbouncer/pgbouncer`) is `noclient`: add a connection with a user of `admin_users` instead.
+  `t` pauses / resumes, always asked. A `PAUSE` that is not done after `DB_QTMO` (60 s when 0) stops being waited for and
+  stays in force. ProxySQL does not report whether it is paused.
+- _SQL Server._ `sqlcmd`, in the container first (`SQLCMDPASSWORD`, `sa`, `-C` only there, over loopback). Read-mostly: lists from
+  catalog views, definitions, rows by primary key, counts, `R`, `K` (`KILL`, second press, checked by login time). Each list is a batch of its own, so a missing right
+  takes only its own away. `-X` is not used: it makes sqlcmd ignore `SQLCMDPASSWORD`. So a query with a line for sqlcmd itself (`:r`, `:out`, `!!`) is
+  refused, `GO` makes it a write, and names from the server arrive without line breaks. A read (`MS_Q_AWK`: starts with `SELECT` / `WITH`, no
+  word that changes) runs in a transaction that is rolled back. On Windows the script's path is given with `\`: sqlcmd takes `/` for an option.
+  No dump, restore, create, drop or rights.
+
+Verified live (2027-01-02, throwaway Linux containers from Git Bash): Redis 7.4 cluster of six (healthy, failover, moving slot, lost slots) and
+three sentinels (with and without quorum), a Redis 6.2 node without slots; MongoDB 8 with a login (every action above, a password with `"`, `\` and `$`) and as a
+one-member replica set with a dead second member, also through a local `mongosh` on Linux; PgBouncer 1.25 and ProxySQL 3.1 in a container and over the
+network (waiting clients, pause, resume, refused logins). Under bash 3.2: parsing, `--list`, `--check`, the query checks, frames.
+**SQL Server has never run against a real server**: only its client's arguments (sqlcmd 15 on Windows) and made-up answers.
+Not run: MongoDB with TLS, sharding or a login with few rights, MongoDB before 8, PgBouncer before 1.25. A MariaDB client from 11.4 on refuses ProxySQL's
+self-made certificate; the tool does not turn that check off.

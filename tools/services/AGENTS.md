@@ -126,6 +126,9 @@ binary path, dependencies and description with `sc config`; `i` is
   snapshot (`page`), everything else `page_journal`.
 - `W` marks (`scope|unit`): `--check` is critical when one does not run; one that
   is gone is added as a row with state `missing`, so that it can be unmarked.
+  `--check` judges the marks of both scopes (`check_rows` on a second scan, only when the
+  other scope has marks). `unknown`, never critical: no user manager to ask, or a
+  `watch.conf` of another user, whose user services root cannot see (`check_lost`).
 - `F` (Windows): `sc failure` / `failureflag`; "nothing" is `//0`, and after it only
   "nothing" may follow. The record is saved first (`win_backup`).
 - launchd user scope: `brew services list` adds formulas launchd does not know;
@@ -180,6 +183,8 @@ crashes at once, after 3 s, exits 0 under `RemainAfterExit`, or never gets ready
 Ctrl-C while it watches, dry run and read-only.
 Not verified for these: `m` and `V` in the user scope, a systemd other than 252,
 `up_after` under bash 3.2, `brew services` on a Mac, a real `sc failure`.
+Marks of both scopes (2027-01-02): systemd 252, started in either scope: running, stopped, failed, gone;
+no user manager, no `XDG_RUNTIME_DIR` (as in cron) with and without lingering, root. Not on launchd.
 Not verified: launchd on a real Mac, real Windows changes (needs an elevated
 shell; no service on this host is ever changed by a test), a real SysVinit
 host (fixtures only), sudo prompts, a real TTY.

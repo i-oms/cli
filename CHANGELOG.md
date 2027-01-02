@@ -343,6 +343,44 @@ Notable user-facing changes. Format follows
   machine restarts. The interface of your SSH session needs its address typed; `net keep` keeps a
   change from a new connection. When it is unclear which program runs the interface, or cloud-init
   writes its file, nothing is changed and the tool says why.
+- **`db` MongoDB:** databases, collections, indexes, sessions and users of servers and containers, a
+  document browser with a filter and an order, queries, `mongosh`, and dump / restore with
+  `mongodump` / `mongorestore`. `K` stops an operation, twice ends its session.
+- **`db` PgBouncer and ProxySQL:** pools, waiting clients and servers, refreshed while you look. `t`
+  pauses and resumes, asked first.
+- **`db` SQL Server** through `sqlcmd`, mostly for reading: databases, tables, objects, sessions,
+  logins, rows and queries; `K` twice ends a session. Not tried on a real server yet.
+- **`db` Redis Cluster and Sentinel** (`f` on sessions): nodes with their replicas and slots, masters
+  with their quorum, what is down or has no replica.
+- **`db --check`** reports MongoDB replica set members that are behind or not running.
+- **`O` opens the row:** from `map`, `disk` and `docker` the other tool opens on the row you came from.
+- **`map` and other proxies:** sites of Apache, Caddy, HAProxy and Traefik are joined like those of nginx, with
+  their targets, certificates and findings.
+- **`toolbox report`** lists the sites and servers of these proxies and compares them.
+- **`docker --check`** warns when a compose project is partly down. Finished one-shot jobs do not count.
+- **`toolbox doctor`** knows the packages of many more programs, and tests that the `state` folders can be written.
+- **`nginx` deny list:** `S` (or `nginx set SITE deny ADDRESSES`) refuses addresses and ranges for one
+  site and lets everyone else in. Together with "only from" the deny list wins.
+- **`net`:** `O` on the Proxy row opens the `env` tool, where `P` sets the proxy.
+- **`storage`: mount options to choose from** in the forms for a new fstab line, an NFS mount and an edit: no access times, read-only, no programs, can be unplugged, compressed. They fit the file system, and typing them stays possible.
+- **`dns`: port 25 of the mail servers** is tried by `T` and `--check mx`. A failure reads "not reachable from here", since many networks block that port.
+- **`dns`: zone files of a local BIND** are checked with `named-checkzone`.
+- **`security`: CrowdSec bans** show since when they are in force.
+- **`cloud`: backups of Linodes** on the storage sheet, with those that failed.
+- `toolbox doctor` names the helper programs of `storage` and `security`.
+- **`security`: country of a banned address** also for fail2ban, from a database on this machine.
+- **`backup` whole servers** (`postgres-all`, `mysql-all`): every database of a server as one job, with
+  its roles or accounts. A drill restores each of them.
+- **`backup` MongoDB jobs:** one database or the whole server, with verify, drill and restore.
+- **`backup` Elasticsearch / OpenSearch jobs:** a snapshot into a repository registered at the server, with
+  retention. Indices are restored under new names.
+- **`backup` WSL jobs** (Windows): a distro as a file, restored as a new distro.
+- **`backup --check`:** warns of a newest snapshot nobody checked, for jobs with age classes, or for
+  all with `BACKUP_VERIFY_DAYS`.
+- **`backup --pitr`:** looks for the record of a Postgres base backup and for the first log file it needs.
+- **`runners` upgrade** (`U`, `runners upgrade RUNNER`): the newest runner version in the same folder, with the
+  old one put back when it does not start. Registration, settings and work folder stay.
+- **`runners` just-in-time:** a runner that takes one job and is then gone from GitHub.
 
 ### Changed
 
@@ -364,6 +402,13 @@ Notable user-facing changes. Format follows
   ignored until now; it stops the job.
 - **`backup`** keeps a copy of `jobs.conf` before each change, and says which words in the options field it
   does not know.
+- **`db`:** a Redis container is asked on the port its server really uses, not always on 6379.
+- **`toolbox report --diff`** says "not compared" for a table that the older report does not have.
+- **`firewall`:** nftables rules the tool writes have a counter, so hits and "never matched" work for
+  them. Older rules stay as they are; editing one adds it. Rules saved for boot or exported start
+  counting at 0.
+- **`services --check`:** also reports services marked as "must run" in the other scope (user or system).
+  When no user manager can be reached they are `unknown`, not `critical`.
 
 ### Fixed
 
@@ -425,6 +470,12 @@ Notable user-facing changes. Format follows
   "division by 0", and times were shown without the hour.
 - `health`: a problem that the open screen saw first is now also told by the next
   scheduled run.
+- On narrow screens the line with the colour legend or the marked rows could be wider than the window.
+- **`security`:** a CrowdSec reason with a comma no longer shifts the columns of a ban.
+- **`net`:** a user name and password in the proxy address (`http_proxy`) were printed by the INFO sheet,
+  `--list` and `--json`; they show as `***` now.
+- **`runners`:** a runner started as root for another account kept the output of the calling script open.
+- **`runners`:** the group of some runners showed as `null`.
 
 ## [1.5.1] — 2027-01-02
 

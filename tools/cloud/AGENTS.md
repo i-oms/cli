@@ -88,6 +88,7 @@ looked at; the buckets of Linode, Vultr, DigitalOcean, Hetzner and Alibaba are n
 program does not or needs more set up. At Google and Azure `public` looks at the bucket or account,
 not at single objects. `CLOUD_BUCKETS` (25) buckets are looked at, the others say so. At most 100 (Oracle,
 Vultr) or 200 (Alibaba) firewall groups are opened, with a line that says so. Vultr hands over 500 rows
-at most and the tool says when there are more. Hetzner, Google Cloud and OpenStack have no command for the
+at most and the tool says when there are more. The backups of a Linode need one call each: the
+first 25 with the backup service are asked, and how many are left out or have it switched off is said. Hetzner, Google Cloud and OpenStack have no command for the
 cost; Google, Azure, DigitalOcean, Hetzner, Vultr and OpenStack do not tell about MFA. Paused or shelved
 OpenStack servers are not woken. An instance whose name starts with `-` is refused.

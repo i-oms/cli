@@ -125,8 +125,9 @@ expanded. Apache: `<If>`, `<Macro>` and variables other than those of `envvars` 
 out; `<VirtualHost>` inside `<IfModule>` counts as active; the state of balancer members is
 not known. HAProxy: conditional blocks (`.if`) are read as if true. Includes are followed 5
 levels deep. A folder only root may enter needs the whole tool run as root; single files are
-read with `sudo` when it works without a password (`S`). `map` and `toolbox report` do not
-use this tool yet.
+read with `sudo` when it works without a password (`S`). `map` joins the
+sites and servers and `toolbox report` lists them (`proxy_sites`, `proxy_servers`), both through
+`--list --json`: renaming a field there breaks them. `map` sets `PROXY_BACKEND` to open the right proxy.
 
 **Verified** (2026-12-31), in containers with the real programs, every verb: Debian 12 (Apache
 2.4.72, HAProxy 2.6.12, Caddy 2.6.2, Traefik 3.8.3, PHP 8.2), also the screen through tmux as

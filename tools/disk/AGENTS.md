@@ -112,8 +112,8 @@ reads `tools/metrics/state/forecast`, only when younger than 3 h and with a fit 
 `scan_quota` asks `quota` only when a mount option says quotas are on.
 
 **Held** (deleted files still open): `HELD_SH` reads `/proc/*/fd` on Linux, `lsof +L1` elsewhere; one row
-per file, all its holders in `HO_BY`. `S` looks as root. `O` opens services for a file held by a unit,
-else proc. Nothing is ever truncated or killed here. Windows has no such files.
+per file, all its holders in `HO_BY`. `S` looks as root. `O` opens docker or services for a file held by a container or a unit,
+else proc, on that row (`JQ`); on a volume storage, on its device, pool or drive letter. Nothing is ever truncated or killed here. Windows has no such files.
 
 **Entries** (`I`): `find -xdev` counted per direct parent folder in awk, the top ones kept.
 

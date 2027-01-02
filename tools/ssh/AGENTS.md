@@ -117,7 +117,8 @@ turns ssh's words into a state; it reads the whole output.
 
 **Tags** (`# tags:` directly above the `Host` line, `tags_line`, `tags_write`)
 belong to this tool. `hosts.conf` tags are read with `fl_load` and shown, never
-written; lib/fleet.sh does not read the comment.
+written. The other way round `fl_ssh` of lib/fleet.sh reads the comment, for the fleet
+tool and `@tag:NAME`.
 
 **Audit** (`audit`, in `derive`, fork-free): own block plus the matching `Host`
 patterns, the global options and `Match all`; other `Match` blocks are not judged.

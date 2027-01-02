@@ -11,7 +11,7 @@
 #         t pause a check / stop a trace / live rates (INTERFACES)   r refresh
 #         S check in the background, tell a channel   p ping  T trace  w whois
 #         C capture packets  M path MTU  B throughput  x scan ports of a host
-#         O open metrics / dns   F flush DNS cache   P public IP (asks first)
+#         O metrics / dns / env   F flush DNS cache   P public IP (asks first)
 #         / find  ? help  s settings  q quit (toolbox: q / b back, Q quit all)
 #  Flags  -h  -l / --list [--json]  --check [NAME] [--notify CHANNEL]  exit 0-3
 #  Env    NET_WATCH NET_CONF NET_STATE files, NET_TIMEOUT (5 s), NET_ROLLBACK (the
@@ -388,6 +388,12 @@ nk_url_mask() { # url, or a path of one -> UM without what may be a password or 
 		esac
 	fi
 	UM="$p$h$u$q$f"
+}
+
+nk_proxy_mask() { # proxy address -> UM ; curl also takes user:password@host without http://
+	nk_url_mask "$1"
+	[[ $UM == *://* || $UM != *@* ]] || UM="***@${UM##*@}"
+	return 0
 }
 
 nk_mask_words() { # text -> MT, every address and path in it masked (words end at a blank or ^)
@@ -1644,7 +1650,7 @@ scan_job() {
 	nk_vendors "$out" >"$TD/ven"
 	while IFS= read -r l; do printf '%s\n' "$l"; done <"$TD/ven" >>"$out"
 	[[ -z $proxy ]] && proxy=${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-}}}}
-	[[ -n $proxy && $proxy != direct* && $proxy != system:* ]] && proxy="env: $proxy"
+	[[ -n $proxy && $proxy != direct* && $proxy != system:* ]] && nk_proxy_mask "$proxy" && proxy="env: $UM"
 	[[ -z $proxy ]] && proxy="none"
 	nk_safe "$proxy"
 	proxy=$SV
@@ -4085,7 +4091,8 @@ det_info() {
 		det_state "$SC2" "$SS"
 		det_field proxy "$PROXY"
 		[[ -n ${NO_PROXY:-${no_proxy:-}} ]] && det_field bypass "${NO_PROXY:-${no_proxy:-}}"
-		dl_wrap "$DI" "curl (HTTP checks, public IP) honours the http_proxy / https_proxy variables."
+		dl_wrap "$DI" "curl (HTTP checks, public IP) honours the http_proxy / https_proxy variables. O opens the env tool, where P sets them."
+		dl_keys "v|view" "O|open env"
 		;;
 	8)
 		det_state "$SC2" "$SS"
@@ -4377,7 +4384,7 @@ draw_help() {
 		"${A}lan${R}            ${B}Enter${R} save / wake a device ${DI}·${R} ${B}i${R} add ${DI}·${R} ${B}e${R} edit ${DI}·${R} ${B}d${R} remove"
 		"${A}measure${R}        ${B}M${R} path MTU ${DI}·${R} ${B}B${R} throughput ${DI}·${R} ${B}x${R} ports of one of your hosts"
 		"${A}anywhere${R}       ${B}p${R} ping ${DI}·${R} ${B}T${R} trace ${DI}·${R} ${B}W${R} watch it ${DI}·${R} ${B}w${R} whois"
-		"               ${B}y${R} copy ${DI}·${R} ${B}F${R} flush DNS ${DI}·${R} ${B}P${R} public IP"
+		"               ${B}y${R} copy ${DI}·${R} ${B}F${R} flush DNS ${DI}·${R} ${B}P${R} public IP ${DI}·${R} ${B}O${R} on Proxy: env"
 		"${A}privacy${R}        offline until you ask: lookups, checks, traces"
 		""
 		"${B}s${R}              settings (accent, colors, layout)"
@@ -4633,8 +4640,10 @@ do_raw() { # v
 		7)
 			term_open "Proxy"
 			if [[ $NOS == win ]]; then run_read nk_w netsh winhttp show proxy; fi
-			printf '  http_proxy=%s\n  https_proxy=%s\n  no_proxy=%s\n' "${http_proxy:-${HTTP_PROXY:-}}" \
-				"${https_proxy:-${HTTPS_PROXY:-}}" "${no_proxy:-${NO_PROXY:-}}"
+			nk_proxy_mask "${http_proxy:-${HTTP_PROXY:-}}"
+			printf '  http_proxy=%s\n' "$UM"
+			nk_proxy_mask "${https_proxy:-${HTTPS_PROXY:-}}"
+			printf '  https_proxy=%s\n  no_proxy=%s\n' "$UM" "${no_proxy:-${NO_PROXY:-}}"
 			term_close
 			;;
 		*)
@@ -5428,9 +5437,9 @@ do_compare() { # m
 
 do_jump() { # O
 	local n=""
-	case $SHEET in 0) n=metrics ;; 1) n=dns ;; esac
+	case $SHEET in 0) n=metrics ;; 1) n=dns ;; 4) sel_gi && ((GI == 7)) && n=env ;; esac
 	if [[ -z $n ]]; then
-		not_here O "opens metrics (INTERFACES: traffic over days) or dns (DNS: mail records, DNSSEC)"
+		not_here O "opens metrics (INTERFACES: traffic over days) or dns (DNS: mail records, DNSSEC), or env on the Proxy row (INFO)"
 		return
 	fi
 	sheet_open_tool "$n" && ((! QUIT_NOW)) && start_scan "back from $n"

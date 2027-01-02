@@ -51,6 +51,8 @@ users|keys|login_keys|Login keys|user* fingerprint* type bits comment on!
 users|sudo_rules|sudo_rules|Sudo rules|file* text*
 nginx|servers|sites|Web sites|names* listen_on* file* targets! root! certificate! redirect! state!
 nginx|upstreams|upstreams|Upstreams|name* state* servers!
+proxy|sites|proxy_sites|Sites of Apache, Caddy, HAProxy, Traefik|proxy* name* listen* file* names! target! root! cert! redir! php! state!
+proxy|backends|proxy_servers|Servers behind those proxies|proxy* name* addr~ weight
 ssl|certificates|certificates|Certificates|name* domains! until engine! renewal!
 docker|containers|containers|Containers|name* image! ports~ networks! mounts! project state
 docker|compose|compose_projects|Compose projects|project* directory! running total
@@ -61,8 +63,12 @@ vpn|peers|vpn_peers|VPN peers|tunnel* name* allowed! status
 wsl|distros|distros|WSL distros|name* wsl! disk! state'
 
 RP_TOOLS=" " # the tools RP_SPEC names
-while IFS='|' read -r _rp _; do [[ $RP_TOOLS == *" $_rp "* ]] || RP_TOOLS+="$_rp "; done <<<"$RP_SPEC"
-unset _rp
+RP_IDS=""    # its tables: a report says which ones it was asked for
+while IFS='|' read -r _rp _ _ri _; do
+	[[ $RP_TOOLS == *" $_rp "* ]] || RP_TOOLS+="$_rp "
+	RP_IDS+="${RP_IDS:+ }$_ri"
+done <<<"$RP_SPEC"
+unset _rp _ri
 
 RP_AWK='
 function rp_spec(   l, n, i, k, a, c) {
@@ -113,6 +119,12 @@ function top(t,   a, n, i, v) {
 }
 { r = ut_row($0) }
 r == 2 { top(UTT); next }
+r == 1 && UTT == "proxy" {
+	if (UTB == "proxies" && J["why"] ~ /only be read by root|not read here/) lost("proxy_sites proxy_servers", J["name"] ": " J["why"])
+	if (UTB == "config" && J["proxy"] != "fpm" && J["note"] ~ /^not readable/) lost("proxy_sites proxy_servers", "not readable: " J["file"])
+	if (UTB == "sites") J["state"] = J["state"] ~ /^(disabled|broken)$/ ? J["state"] : "enabled" # the rest is how Traefik feels now
+	if (UTB == "backends" && J["proxy"] == "traefik" && J["role"] != "file") next # Docker hands out new addresses at every start
+}
 r == 1 && ((UTT, UTB) in AT) {
 	id = AT[UTT, UTB]; n = J["name"]
 	if (id == "machine" && (n == "Uptime" || n ~ /^Start /)) next
@@ -195,7 +207,7 @@ FNR == 1 { F++ }
 { r = ut_row($0) }
 $0 != "" { LAST[F] = $0 }
 r != 2 && UTB == "not_read" { FULL[F] = 1 }
-r == 2 { WHO[F] = J["user"]; GOOD[F] = (UTT == "report" && J["version"] == 1); next }
+r == 2 { WHO[F] = J["user"]; GOOD[F] = (UTT == "report" && J["version"] == 1); IDS[F] = J["tables"]; next }
 r == 1 && UTB == "not_read" { MISS[F, J["id"]] = J["why"]; next }
 r == 1 && (UTB in NC) {
 	key = ""; det = ""
@@ -204,7 +216,7 @@ r == 1 && (UTB in NC) {
 		if (m == "*") { key = key FSX v; continue }
 		if (m != "" && v != "") det = det (det == "" ? "" : " · ") label(COL[UTB, k]) " " v
 	}
-	n = ++NR_[F]; BASE[F, n] = UTB key; DT[F, n] = det; TB[F, n] = UTB; KEY[F, n] = key
+	CT[F, UTB]++; n = ++NR_[F]; BASE[F, n] = UTB key; DT[F, n] = det; TB[F, n] = UTB; KEY[F, n] = key
 	for (k = 1; k <= NC[UTB]; k++) ROW[F, n, k] = J[COL[UTB, k]]
 }
 # Rows of one name are told apart by a number. Equal rows get the same number in
@@ -232,6 +244,8 @@ function name(key,   a, n, i, s) {
 	for (i = 3; i <= n; i++) if (a[i] != "" && !(a[i] == "any" && n > 6)) s = s (s == "" ? "" : " · ") a[i]
 	return s
 }
+# A report of an older toolbox has no "tables" and was not asked for these two.
+function knows(f, id) { return IDS[f] == "" ? id !~ /^proxy_/ : index(" " IDS[f] " ", " " id " ") }
 function idof(key) { return substr(key, 1, index(key, FSX) - 1) }
 function line(c, key, d,   id) { id = idof(key); if (!(id in SK)) OUTL[id] = OUTL[id] c FSX id FSX TITLE[id] FSX name(key) FSX d "\n" }
 END {
@@ -239,7 +253,8 @@ END {
 	number()
 	for (i = 1; i <= NID; i++) {
 		id = ID[i]
-		if ((2, id) in MISS) skip(id, MISS[2, id], ((1, id) in MISS) ? "" : "new")
+		if (CT[1, id] + CT[2, id] && (!knows(1, id) || !knows(2, id))) skip(id, "the " (knows(1, id) ? "second" : "first") " report is of a toolbox that did not read it", "")
+		else if ((2, id) in MISS) skip(id, MISS[2, id], ((1, id) in MISS) ? "" : "new")
 		else if ((1, id) in MISS) skip(id, "not read the first time: " MISS[1, id], "")
 		else if (WHO[1] != WHO[2] && (id == "cron_jobs" || TOOL[id] == "users")) skip(id, "taken as " WHO[1] " and as " WHO[2], "")
 	}

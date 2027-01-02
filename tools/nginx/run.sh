@@ -1512,7 +1512,7 @@ det_site() {
 	det_last "${S_PATH[$i]}"
 	if [[ -n ${S_SET[i]} ]]; then
 		det_sub "settings (S)"
-		for k in headers hsts gzip rate body cache allow login; do
+		for k in headers hsts gzip rate body cache allow deny login; do
 			mark_val "${S_SET[i]}" "$k"
 			case $k:$V in *: | *:n | *:off) continue ;; login:*) V="a user and a password" ;; rate:*/m) V="${V%/m} requests a minute" ;; rate:*) V+=" requests a second" ;; *:y) V=on ;; esac
 			det_field "$k" "$V"
@@ -4418,18 +4418,18 @@ site_marks() { # what title : the checks in front of both ; -> i n
 
 # --- Settings of a site ----------------------------------------------------------------
 GZ_TYPES="text/plain text/css text/xml text/javascript application/javascript application/json application/xml application/rss+xml application/manifest+json image/svg+xml font/ttf font/otf"
-Z_ID="" Z_HD=n Z_HS=off Z_GZ=n Z_RT="" Z_BD="" Z_AL="" Z_CA="" Z_PW="" Z_ON=n Z_USER="" Z_PASS="" Z_PASS2=""
+Z_ID="" Z_HD=n Z_HS=off Z_GZ=n Z_RT="" Z_BD="" Z_AL="" Z_DN="" Z_CA="" Z_PW="" Z_ON=n Z_USER="" Z_PASS="" Z_PASS2=""
 PW_F="" PW_NEW="" PW_OLD="" PW_MODE="" PW_OWN="" PW_WHAT="" NOTES=""
 set_read() { # marker-text -> Z_*
 	local k v
-	Z_ID="" Z_HD=n Z_HS=off Z_GZ=n Z_RT="" Z_BD="" Z_AL="" Z_CA="" Z_PW="" Z_ON=n Z_USER="" Z_PASS="" Z_PASS2=""
-	for k in ID:id HD:headers HS:hsts GZ:gzip RT:rate BD:body AL:allow CA:cache PW:login; do
+	Z_ID="" Z_HD=n Z_HS=off Z_GZ=n Z_RT="" Z_BD="" Z_AL="" Z_DN="" Z_CA="" Z_PW="" Z_ON=n Z_USER="" Z_PASS="" Z_PASS2=""
+	for k in ID:id HD:headers HS:hsts GZ:gzip RT:rate BD:body AL:allow DN:deny CA:cache PW:login; do
 		mark_val "$1" "${k#*:}"
 		v=$V
 		case $k in HD:* | GZ:*) [[ $v == y ]] || v=n ;; HS:*) [[ $v == 1[dy] ]] || v=off ;; esac
 		printf -v "Z_${k%:*}" '%s' "$v"
 	done
-	Z_AL=${Z_AL//,/ }
+	Z_AL=${Z_AL//,/ } Z_DN=${Z_DN//,/ }
 	[[ $Z_PW =~ ^toolbox-[A-Za-z0-9._-]+\.htpasswd$ ]] && Z_ON=y || Z_PW=""
 }
 set_check() { # form check : are the values ones that may stand in a config?
@@ -4450,6 +4450,11 @@ set_check() { # form check : are the values ones that may stand in a config?
 		return 1
 	}
 	Z_AL=$ADS
+	addrs_ok "$Z_DN" || {
+		form_bad Z_DN "\"$V\" is not an address or a range (10.0.0.0/8)"
+		return 1
+	}
+	Z_DN=$ADS
 	[[ $Z_ON == y ]] || return 0
 	[[ -n $Z_PW || -n $Z_USER ]] || {
 		form_bad Z_USER "the login needs a user"
@@ -4546,7 +4551,7 @@ set_lines() { # -> the two texts in BG_DIR, NOTES (what nginx will not do as one
 	NOTES=""
 	: >"$BG_DIR/m.http"
 	: >"$BG_DIR/m.srv"
-	[[ $Z_HD$Z_GZ$Z_ON == nnn && $Z_HS == off && -z $Z_RT$Z_BD$Z_AL$Z_CA ]] && return 0
+	[[ $Z_HD$Z_GZ$Z_ON == nnn && $Z_HS == off && -z $Z_RT$Z_BD$Z_AL$Z_DN$Z_CA ]] && return 0
 	# An add_header in a location drops those of the server block, and one in the server block
 	# those of http. From 1.29.3 nginx can be told to keep them.
 	while IFS=$fs read -r a b c d e g; do
@@ -4573,17 +4578,23 @@ set_lines() { # -> the two texts in BG_DIR, NOTES (what nginx will not do as one
 		printf '%s settings (http)\n' "$MK_A"
 		ADS=$Z_AL
 		[[ -z $Z_AL ]] || geo_lines "toolbox_ok_$id"
+		ADS=$Z_DN
+		[[ -z $Z_DN ]] || geo_lines "toolbox_deny_$id"
 		[[ -z $Z_RT ]] || printf 'limit_req_zone $binary_remote_addr zone=toolbox_rate_%s:10m rate=%sr/%s;\n' "$id" "${Z_RT%/m}" "$([[ $Z_RT == */m ]] && printf m || printf s)"
 		# A map, no location: a location for pictures would take them away from a proxy_pass.
 		[[ -z $Z_CA ]] || printf 'map "$sent_http_cache_control|$uri" $toolbox_cache_%s {\n    default off;\n    "~*^\\|.*\\.(css|js|mjs|png|jpe?g|gif|webp|avif|ico|svg|woff2?|ttf|otf|mp4|webm)$" %s;\n}\n' "$id" "$Z_CA"
 		printf '%s settings\n' "$MK_Z"
 	} >"$BG_DIR/m.http"
-	[[ -n $Z_AL$Z_RT$Z_CA ]] || : >"$BG_DIR/m.http"
+	[[ -n $Z_AL$Z_DN$Z_RT$Z_CA ]] || : >"$BG_DIR/m.http"
 	{
-		printf '%s%s settings id=%s headers=%s hsts=%s gzip=%s rate=%s body=%s allow=%s cache=%s login=%s (S in the nginx tool changes them)\n' \
-			"$i" "$MK_A" "$id" "$Z_HD" "$Z_HS" "$Z_GZ" "$Z_RT" "$Z_BD" "${Z_AL// /,}" "$Z_CA" "$([[ $Z_ON == n ]] || printf '%s' "$Z_PW")"
-		if [[ -n $Z_AL ]]; then
-			printf '%sset $toolbox_no 1;\n%sif ($toolbox_ok_%s) { set $toolbox_no 0; }\n' "$i" "$i" "$id"
+		printf '%s%s settings id=%s headers=%s hsts=%s gzip=%s rate=%s body=%s allow=%s%s cache=%s login=%s (S in the nginx tool changes them)\n' \
+			"$i" "$MK_A" "$id" "$Z_HD" "$Z_HS" "$Z_GZ" "$Z_RT" "$Z_BD" "${Z_AL// /,}" "${Z_DN:+ deny=${Z_DN// /,}}" "$Z_CA" "$([[ $Z_ON == n ]] || printf '%s' "$Z_PW")"
+		if [[ -n $Z_AL$Z_DN ]]; then
+			if [[ -n $Z_AL ]]; then
+				printf '%sset $toolbox_no 1;\n%sif ($toolbox_ok_%s) { set $toolbox_no 0; }\n' "$i" "$i" "$id"
+			else printf '%sset $toolbox_no 0;\n' "$i"; fi
+			# After the allow list: an address in both is refused.
+			[[ -z $Z_DN ]] || printf '%sif ($toolbox_deny_%s) { set $toolbox_no 1; }\n' "$i" "$id"
 			printf '%sif ($uri ~ %s) { set $toolbox_no 0; }\n%sif ($toolbox_no) { return 403; }\n' "$i" "$ACME" "$i"
 		fi
 		if [[ $Z_ON == y ]]; then
@@ -4619,7 +4630,8 @@ set_lines() { # -> the two texts in BG_DIR, NOTES (what nginx will not do as one
 		[[ -z $hs ]] || NOTES+="  These locations have add_header lines of their own, and nginx then sends none of the new headers there: $hs."$'\n'
 		((top && !own)) && NOTES+="  ${CONF##*/} sets headers for all sites: with headers in this server block nginx leaves those out here."$'\n'
 	fi
-	[[ -z $Z_RT$Z_AL ]] || NOTES+="  Addresses are those that nginx sees: behind a proxy or a CDN that is the proxy, unless real_ip is set up."$'\n'
+	[[ -z $Z_AL || -z $Z_DN ]] || NOTES+="  \"Not from\" is stronger than \"only from\": an address in both is refused."$'\n'
+	[[ -z $Z_RT$Z_AL$Z_DN ]] || NOTES+="  Addresses are those that nginx sees: behind a proxy or a CDN that is the proxy, unless real_ip is set up."$'\n'
 	[[ $Z_HS != 1y ]] || NOTES+="  HSTS: browsers refuse plain HTTP for this name for a year, also when HTTPS breaks. There is no way back for them."$'\n'
 	return 0
 }
@@ -4640,11 +4652,11 @@ do_settings() { # S [setting value]
 		case $1 in
 		headers | gzip) [[ $2 == on || $2 == off ]] && { [[ $2 == on ]] && V=y || V=n; } ;;
 		hsts) [[ $2 == off || $2 == 1[dy] ]] && V=$2 ;;
-		rate | body | allow | cache) V=$2 && { [[ $2 != off ]] || V=""; } ;;
+		rate | body | allow | deny | cache) V=$2 && { [[ $2 != off ]] || V=""; } ;;
 		login | login-remove) V=$2 ;;
 		*) false ;;
 		esac || {
-			cli_bad "\"$1 $2\": headers, gzip on|off; hsts off|1d|1y; rate, body, allow, cache VALUE|off; login USER|off; login-remove USER"
+			cli_bad "\"$1 $2\": headers, gzip on|off; hsts off|1d|1y; rate, body, allow, deny, cache VALUE|off; login USER|off; login-remove USER"
 			return
 		}
 		case $1 in
@@ -4654,6 +4666,7 @@ do_settings() { # S [setting value]
 		rate) Z_RT=$V ;;
 		body) Z_BD=$V ;;
 		allow) Z_AL=$V ;;
+		deny) Z_DN=$V ;;
 		cache) Z_CA=$V ;;
 		login-remove) Z_ON=y Z_USER=-$V ;;
 		login)
@@ -4683,6 +4696,7 @@ do_settings() { # S [setting value]
 		form_add Z_BD "largest upload" text "$Z_BD" "50m, 1g; empty = as now (nginx: 1m)"
 		form_add Z_CA "keep files" text "$Z_CA" "30d: browsers keep css, js, pictures, fonts that long, when the site says nothing itself"
 		form_add Z_AL "only from" text "$Z_AL" "addresses or ranges, all others get 403; empty = everybody"
+		form_add Z_DN "not from" text "$Z_DN" "addresses or ranges that get 403, also when they are in \"only from\"; empty = nobody"
 		form_add Z_ON "login" yn "$Z_ON" "a user and a password for the whole site"
 		form_add Z_USER "user" text "" "adds it or gives a new password; -name takes it out${V:+. Now: $V}"
 		form_add Z_PASS "password" secret "" "only its hash is kept"

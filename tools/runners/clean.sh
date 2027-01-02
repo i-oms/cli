@@ -218,11 +218,7 @@ wk_do() { # runner-dir work-dir entry... : wk_run as the account the runner belo
 		return 3
 	fi
 	src="$(declare -f wk_mounted wk_busy wk_run); wk_run \"\$@\""
-	if ((${EUID:-1} == 0)); then
-		rn_as "$FO" bash -c "$src" bash "$d" "$w" 0 "$WK_TRASH" "$@"
-	else
-		as_root setsid -w runuser -u "$FO" -- bash -c "$src" bash "$d" "$w" 0 "$WK_TRASH" "$@"
-	fi
+	rn_own "$FO" bash -c "$src" bash "$d" "$w" 0 "$WK_TRASH" "$@"
 }
 
 wk_guard() { # runner-dir work-dir -> 0 when it may be cleaned (WP, its real path); GW says why not

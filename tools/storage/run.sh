@@ -1429,9 +1429,79 @@ f_line() {
 		form_bad mp "$SW"
 		return 1
 	fi
+	if [[ $how == compressed && $fs != btrfs ]]; then
+		form_bad how "only btrfs compresses, this is $fs"
+		return 1
+	fi
 	opt_ok "$opts" && return 0
-	form_bad opts "options with commas, no blanks"
+	form_bad own "options with commas, no blanks"
 	return 1
+}
+
+# The options field of the fstab forms: a choice of usual sets, or typed ones.
+# The caller has the locals fs how own base opts, and fss = "|device type…" or "".
+fs_net() { [[ $1 =~ ^(nfs4?|cifs|smb3|smbfs)$ ]]; }
+opt_base() { # type -> base, for a new line
+	base=defaults,nofail
+	if fs_net "$1"; then base=defaults,_netdev,nofail; fi
+	# These keep no owners: without uid everything in them belongs to root.
+	[[ $1 =~ ^(vfat|exfat|ntfs.*)$ ]] && base+=",${OPT_UID:+uid=$OPT_UID,}umask=022"
+	return 0
+}
+opt_add() { # options more -> OPT, both without what contradicts "more"
+	local o m g out
+	local -a a_ b_
+	OPT=$1
+	IFS=, read -r -a b_ <<<"$2"
+	for m in ${b_[@]+"${b_[@]}"}; do
+		out=""
+		IFS=, read -r -a a_ <<<"$OPT"
+		for o in ${a_[@]+"${a_[@]}"}; do
+			[[ $o == "$m" || $m == *=* && ${o%%=*} == "${m%%=*}" ]] && continue
+			for g in "|ro|rw|" "|noatime|atime|relatime|strictatime|" "|nosuid|suid|" "|nodev|dev|" "|noexec|exec|" "|nofail|fail|"; do
+				[[ $g == *"|$m|"* && $g == *"|$o|"* ]] && continue 2
+			done
+			out+="${out:+,}$o"
+		done
+		OPT="${out:+$out,}$m"
+	done
+}
+opt_field() { # type(s) new|edit : adds the two fields
+	local l="no access times|read-only|no programs"
+	if [[ $2 == new ]]; then l="usual|$l"; elif fs_net "$1"; then l="as it is|wait for the network|$l"; else l="as it is|start without it|$l"; fi
+	fs_net "$1" || [[ ! -d /run/systemd/system ]] || l+="|can be unplugged"
+	[[ $1 == *btrfs* ]] && l+="|compressed"
+	form_add how "options" pick "" "the line below shows what will be written" "$l|type them"
+	form_add own "type them" text "$base" "with commas and no blanks, e.g. noatime, ro, nofail"
+}
+opt_live() { # the choice -> opts, and what it means
+	local w=""
+	if [[ -n ${fss:-} ]]; then
+		fs=${fss#*"|${pick%% *} "} fs=${fs%%|*}
+		opt_base "$fs"
+	fi
+	FORM_NOTES=() OPT=""
+	case $how in
+	"no access times") w="reading a file no longer writes a time to the disk" OPT=noatime ;;
+	read-only) w="nobody can change anything in it" OPT=ro ;;
+	"no programs") w="for data: no program in it runs, no device file in it works" OPT=nosuid,nodev,noexec ;;
+	"can be unplugged") w="the start waits 10 seconds for it, not 90" OPT=nofail,noatime,x-systemd.device-timeout=10s ;;
+	compressed) w="btrfs compresses what is written from now on" OPT=compress=zstd ;;
+	"wait for the network") w="mounted after the network is up; the machine starts without the server too" OPT=_netdev,nofail ;;
+	"start without it") w="the machine starts even when the disk is gone" OPT=nofail ;;
+	usual) if fs_net "$fs"; then w="it waits for the network, and the machine starts without the server"; else w="the machine starts even when the disk is gone"; fi ;;
+	esac
+	opt_add "$base" "$OPT"
+	opts=$OPT
+	form_off own 1
+	[[ $how == "type them" ]] && opts=$own && form_off own 0
+	form_note "$opts${w:+: $w.}"
+	form_note "$note"
+}
+OPT_UID=""
+opt_uid() { # the account that would own the files of a FAT, exFAT or NTFS disk
+	OPT_UID=${SUDO_UID:-$(id -u 2>/dev/null)}
+	[[ $OPT_UID =~ ^[1-9][0-9]*$ ]] || OPT_UID=""
 }
 
 fstab_errs() { # file -> FE, errors in it; FET, the text
@@ -1563,7 +1633,8 @@ dev_facts() { # device -> DF_FS DF_UU ; 1 = not a block device
 fs_mounts() { [[ -n $1 && ! $1 =~ ^(swap|crypto_LUKS|LVM2_member|linux_raid_member|zfs_member|squashfs)$ ]]; }
 
 do_fstab_add() { # [device mountpoint [options]]
-	local dev=${1:-} mp=${2:-} opts=${3:-defaults,nofail} i list="" pick=""
+	local dev=${1:-} mp=${2:-} opts=${3:-defaults,nofail} i list="" pick="" fs="" fss="" how="" own="" base="" note
+	local re=' · (ext[234]|xfs|btrfs|vfat|ntfs[^ ]*|exfat)( |$)'
 	need_linux "fstab lines" || return
 	if [[ -n $dev ]]; then
 		if ! mp_ok "$mp" || ! opt_ok "$opts"; then
@@ -1578,6 +1649,8 @@ do_fstab_add() { # [device mountpoint [options]]
 		for ((i = 0; i < ${#Y_KIND[@]}; i++)); do
 			[[ ${Y_SH[$i]} == 0 && ${Y_NOTE[$i]} == *"not mounted"* ]] || continue
 			list+="${list:+|}${Y_ARG[$i]} ${Y_VAL[$i]}"
+			[[ ${Y_NOTE[$i]} =~ $re ]] && fs=${BASH_REMATCH[1]} || fs=""
+			fss+="|${Y_ARG[$i]} $fs"
 		done
 		if [[ -z $list ]]; then
 			toast "no file system is waiting to be mounted (a new disk needs mkfs first, in the shell)" "$YE"
@@ -1587,9 +1660,10 @@ do_fstab_add() { # [device mountpoint [options]]
 		form_new
 		form_add pick "device" pick "" "a file system that is not mounted" "$list"
 		form_add mp "mount on" text "/mnt/data" "the folder is made when it is missing"
-		form_add opts "options" text "$opts" "nofail: the machine starts even when the disk is gone"
-		form_note "The line names the file system by its UUID, which stays when disks change places."
-		form_run Next f_line || {
+		base=$opts note="The line names the file system by its UUID, which stays when disks change places."
+		opt_uid
+		opt_field "$fss" new
+		form_run Next f_line opt_live || {
 			term_close "unchanged"
 			return
 		}
@@ -1644,7 +1718,7 @@ f_nfs() {
 	f_line
 }
 do_nfs() { # i on SHARES
-	local src="" mp="" opts=""
+	local src="" mp="" opts="" fs=nfs how="" own="" base note="NFS has the rights of the server: numbers of users and groups must fit on both sides."
 	need_linux "NFS mounts" || return
 	if ! command -v mount.nfs >/dev/null 2>&1 && [[ ! -x /sbin/mount.nfs && ! -x /usr/sbin/mount.nfs ]]; then
 		toast "no NFS client here: install nfs-common (Debian) or nfs-utils" "$YE"
@@ -1654,8 +1728,9 @@ do_nfs() { # i on SHARES
 	form_new
 	form_add src "from" text "" "server:/folder"
 	form_add mp "mount on" text "/mnt/nfs" "the folder is made when it is missing"
-	form_add opts "options" text "defaults,_netdev,nofail" "_netdev waits for the network, nofail starts without the server"
-	form_run Next f_nfs || {
+	opt_base nfs
+	opt_field nfs new
+	form_run Next f_nfs opt_live || {
 		term_close "unchanged"
 		return
 	}
@@ -1709,7 +1784,7 @@ do_fstab_remove() { # mount point [line]
 }
 
 do_edit() { # e
-	local mp opts omp
+	local mp opts omp fs how="" own="" base note="It counts from the next mount: unmount and mount it (t), or restart."
 	((SHEET == 4)) && sel_gi && [[ ${Y_KIND[$GI]} == fst ]] || {
 		not_here e "it edits a line of /etc/fstab (MOUNTS)"
 		return
@@ -1720,14 +1795,13 @@ do_edit() { # e
 		toast "the line is gone: r reads again" "$YE"
 		return
 	}
-	mp=$omp opts=${S_OP[$FI]}
+	mp=$omp opts=${S_OP[$FI]} fs=${S_TY[$FI]} base=${S_OP[$FI]}
 	term_open "Edit the line of $omp"
 	printf '  %s\n\n' "${S_LN[$FI]}"
 	form_new
 	form_add mp "mount on" text "$mp" ""
-	form_add opts "options" text "$opts" "e.g. noatime, ro, nofail"
-	form_note "It counts from the next mount: unmount and mount it (t), or restart."
-	form_run Next f_line || {
+	opt_field "$fs" edit
+	form_run Next f_line opt_live || {
 		term_close "unchanged"
 		return
 	}

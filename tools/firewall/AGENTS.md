@@ -190,6 +190,12 @@ policies differ; 2: ip6tables cannot be read.
 (ufw too, matched to its rules through the tuples in `user.rules` / `user6.rules`), nft
 only with a `counter` statement, pf; none from firewalld and Windows. A reload starts them again and
 nothing says when that was: the pane gives the uptime as the longest they can have counted.
+Every nft filter rule written here has a `counter` in front of its verdict (on a limit
+behind the set, so it counts the excess). Rules are compared by their fields or handle, never
+by text, so one with and one without are the same rule; an old one gets a counter when `e`
+writes it again. Files for boot and exports start at 0 (`NFT_CNT`); a snapshot or a backup
+brings the numbers of its time back, and a moved nft rule keeps its own. The NAT rules of
+a forward have none: only the first packet of a connection passes them.
 
 **Order** (`build_flags`: `U_SHD`, the earlier rule that `covers` this one). Claimed only
 when the earlier rule is terminal and every part of both is understood. `K` / `J` swap a rule
@@ -253,6 +259,10 @@ Undo by the timer for a set, IP forwarding, the firewalld policy and its file. D
 https server (redirect to http, too large with and without a length, no length). A preset over real SSH with `keep`. Windows
 `portproxy` and outgoing rules against the recording stub only. Not verified: `ipset-persistent`, firewalld `hash:ip` sets, IPv6 forwards with
 traffic.
+
+Verified (2027-01-02, counters on nft rules): nft 1.1.7 with bash 3.2 and nft 1.0.6, old rules without one
+and new ones in the same chain: add, limit, timed, delete, move, edit, backup, compare, restore, save for
+boot, export, a forward with traffic, outgoing deny, the undo timer, and the guard over (simulated) SSH.
 
 Verified (2026-12-02): frames 11,808 (ufw full sweep, a 608-rule Windows
 fixture, nft, iptables, firewalld, macOS, small Windows, SSH-session

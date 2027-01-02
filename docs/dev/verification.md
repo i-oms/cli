@@ -53,12 +53,17 @@ bash -n tools/net/run.sh
 bash -n tools/env/run.sh
 bash -n tools/git/run.sh
 bash -n tools/backup/run.sh
+bash -n tools/backup/types.sh
 bash -n tools/db/run.sh
 bash -n tools/db/search.sh
 bash -n tools/db/insight.sh
+bash -n tools/db/mongo.sh
+bash -n tools/db/mssql.sh
+bash -n tools/db/pooler.sh
 bash -n tools/logs/run.sh
 bash -n tools/health/run.sh
 bash -n tools/runners/run.sh
+bash -n tools/runners/upgrade.sh
 bash -n tools/wsl/run.sh
 bash -n tools/vpn/run.sh
 bash -n tools/fleet/run.sh

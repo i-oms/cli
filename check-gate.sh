@@ -29,9 +29,9 @@ fleet:save_state storage:save_smart security:files_store metrics:shrink metrics:
 backup:bk_dest_ready backup:dr_pg backup:dr_my backup:dr_mkdir backup:dr_drop backup:dr_folder backup:dr_redis
 backup:dr_unzip backup:dr_kill
 backup:bk_manifest backup:bk_clear backup:bk_stop backup:bk_copy backup:co_put backup:co_prune backup:co_unfinished backup:bk_limit_on backup:bk_limit_off
-backup:bk_ping_put backup:en_run backup:cfg_stage cron:ct_backup cron:ct_install db:db_client db:db_sql db:db_tool db:sr_do disk:do_archive
+backup:bk_ping_put backup:en_run backup:al_stage backup:el_repo backup:el_list backup:el_run backup:cfg_stage cron:ct_backup cron:ct_install db:db_client db:db_sql db:db_tool db:sr_do disk:do_archive
 docker:bulk_stop_paused docker:stop_paused env:backup_file firewall:arm_rollback firewall:do_persist hosts:hf_backup
-runners:do_new runners:new_one runners:pkg_get runners:pkg_unpack runners:rn_as runners:rn_bg_start
+runners:do_new runners:up_unpack runners:up_drop runners:new_one runners:pkg_get runners:pkg_unpack runners:rn_as runners:rn_bg_start
 runners:rn_bg_stop runners:rn_svc runners:rn_unit services:win_backup services:win_restart services:win_stop_wait
 ssh:tun_down ssl:acme_manual ssl:acme_tee ssl:ini_write vpn:vp_append_peer vpn:vp_backup vpn:vp_del_peer
 vpn:vp_set_privkey mail:ex_bg queues:bk_sh queues:bk_http wsl:do_compact wsl:wt_backup wsl:wt_write cron:run_cronlike
@@ -40,7 +40,7 @@ db:sr_http docker:log_helper firewall:do_restore runners:rn_token updates:apt_li
 health:hl_custom_start vpn:vp_confs vpn:vp_ovpn system:show_raw storage:users_of security:collect_linux security:key_in
 # temp files, and helper processes the function started itself
 backup:bk_verify_file backup:bk_toc cron:do_restore db:b64 db:db_page_filter db:db_qz db:db_tmp_trap net:ni_rest db:dr_rows db:q
-db:q_editor db:q_exec db:sr_doc_fetch db:sr_doc_one db:sr_doc_page db:sr_edit_send db:sr_new_index db:sr_q_exec
+db:q_editor db:q_exec db:e db:g db:mg_tmp db:mg_client db:mg_tool db:mg_q db:mg_q_exec db:ms_client db:ms_q_exec db:pl_client db:pl_ask db:sr_doc_fetch db:sr_doc_one db:sr_doc_page db:sr_edit_send db:sr_new_index db:sr_q_exec
 disk:watch_run disk:x_entry docker:job_dir fleet:check_one fleet:tool_check git:do_amend git:do_clean git:do_commit git:do_revert git:do_tag_new
 git:gt_edit_msg git:gt_ensure_detail git:gt_net_one git:gt_probe health:hl_collect health:hl_prog_add
 agents:upd_cmd runners:hq_get runners:rn_queue runners:hg_list health:main hosts:do_import hosts:do_raw hosts:hf_emit hosts:get hosts:note hosts:run hosts:rf_do hosts:tool_check hosts:main hosts:print_json hosts:print_plain
@@ -55,7 +55,7 @@ services:do_verify services:sysv_text ssh:derive ssl:pv_test_run ssl:hist_read u
 wsl:do_kali_first_run wsl:kali_refresh_probe
 '
 
-files=(tools/*/run.sh tools/backup/{store,engine}.sh tools/db/search.sh tools/db/insight.sh tools/db/advice.sh tools/db/change.sh tools/runners/{clean,hub,gitlab}.sh tools/wsl/watch.sh tools/*/providers/*.sh)
+files=(tools/*/run.sh tools/backup/{store,engine,types}.sh tools/db/search.sh tools/db/insight.sh tools/db/advice.sh tools/db/{change,mongo,mssql,pooler}.sh tools/runners/{clean,hub,gitlab,upgrade}.sh tools/wsl/watch.sh tools/*/providers/*.sh)
 if [[ ${1:-} == --names ]]; then
 	shift
 	NAMES=1

@@ -191,7 +191,9 @@ Stream sites have none.
 - Inheritance: an `add_header` in a location drops those of the server. From 1.29.3 the block
   sets `add_header_inherit merge`; before that the affected locations are named (`NOTES`).
 - Allow-list: `geo` and `if … return 403`, not `allow` / `deny`, so a location cannot lose it.
-  Login: `auth_basic $variable`. Both let exactly `/.well-known/acme-challenge/<token>`
+  Deny-list: a second `geo`, asked after the first, so an address in both lists is refused,
+  whatever range is the smaller one. `deny=` stands in the marker line only when it is set.
+  Login: `auth_basic $variable`. All let exactly `/.well-known/acme-challenge/<token>`
   through; the pattern ends there, so nothing can be hidden behind it.
 - Static files: `expires $map`, only when the answer has no `Cache-Control` of its own. No
   new location, so none of the site's is shadowed.
@@ -257,6 +259,10 @@ the same. Requests were made against each setting, the 503, a token, each templa
 on all three. As a user with sudo: settings, maintenance through the screen (tmux), purge.
 `./check-frames.sh --quick nginx`: 1,746 frames. Not run: macOS and Windows nginx,
 RHEL, the `c` and `t` confirm screens by hand, a cache with more than 30 files.
+
+The deny-list (2027-01-02): nginx 1.30.9 on Alpine with bash 3.2, requests from two other
+containers: refused, let in, in both lists, a token; through the form and as a verb; bad
+values refused; byte for byte the old file after both lists were taken off.
 
 **Limits.** A direct target outside this machine is connected to as well. Behind a proxy or CDN
 the addresses are the proxy's unless `real_ip` is set up. A rotated log that is larger than

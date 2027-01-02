@@ -61,12 +61,32 @@ linode_net() {
 }
 
 linode_stor() {
+	local i l on n=0 off=0 more=0 lb
 	cl_cap vol volumes list
+	cl_cap lin linodes list
 	cl_cap snap images list --is_public false
 	wait
 	cl_na 3 buckets "linode-cli lists buckets only through its obj plugin, which needs more Python packages: see Cloud Manager."
 	cl_map vol 3 volumes vol "#" "id=id name=label size=size zone=region type=hardware_type to=linode_label t2=linode_id at=created enc=encryption" 'if (F["to"] == "") F["to"] = F["t2"]'
 	cl_map snap 3 images snap "#" "id=id name=label mb=size state=status at=created rg=regions.#.region" 'F["size"] = sprintf("%.1f", num(F["mb"]) / 1024); F["of"] = "image"'
+	# The backups of a Linode, the weekly ones and the one made by hand: one call for each.
+	cl_map lin 3 "backups of Linodes" raw "#" "id=id n=label on=backups.enabled" 'raw("lin", F["id"], F["n"], F["on"]); skip = 1'
+	lb=$(cl_raw lin)
+	while IFS='|' read -r i l on; do
+		[[ $i =~ ^[0-9]+$ ]] || continue
+		if [[ $on != true ]]; then off=$((off + 1)); elif ((n++ < 25)); then cl_cap "bk.$i" linodes backups-list "$i"; else more=$((more + 1)); fi
+	done <<<"$lb"
+	wait
+	while IFS='|' read -r i l on; do
+		[[ $i =~ ^[0-9]+$ && -e $D/bk.$i.rc ]] || continue
+		MAPV=$l
+		cl_map "bk.$i" 3 "backups of $l" snap "#" "id=id name=label typ=type state=status at=created rg=region mb=disks.#.size" '
+			if (F["name"] == "") F["name"] = m " " F["typ"]; k_ = split(F["mb"], a_, " "); v_ = 0; for (z_ = 1; z_ <= k_; z_++) v_ += num(a_[z_])
+			F["size"] = sprintf("%.1f", v_ / 1024); F["of"] = "Linode " m; F["note"] = F["typ"] == "auto" ? "made by the backup service" : "made by hand"'
+	done <<<"$lb"
+	MAPV=""
+	((more == 0)) || cl_na 3 "backups of $more more Linodes" "only the first 25 are asked: linode-cli linodes backups-list ID shows the others." "not looked at"
+	((off == 0)) || cl_na 3 "backups of $off Linode$( ((off == 1)) || echo s)" "nobody can go back to an earlier state of them." "switched off"
 }
 
 linode_cost() {

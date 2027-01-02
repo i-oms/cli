@@ -353,9 +353,9 @@ ex_commands() { # name file : the commands in it, and when they would run
 	((n == 0)) || printf '    %s.\n' "$why"
 }
 
-ex_hooks() { # new jobs.conf : hooks, copy targets and encryption keys that are new here wait for `backup --trust` (bk_unc_load there)
+ex_hooks() { # new jobs.conf : hooks, copy targets, encryption keys and logins that are new here wait for `backup --trust` (bk_unc_load there)
 	local m=$ROOT/tools/backup/state/hooks.unconfirmed
-	grep -Eq '(pre|post|drill_query|copy|encrypt)=' "$1" || return 0
+	grep -Eq '(pre|post|drill_query|copy|encrypt|password)=' "$1" || return 0
 	ex_linked tools/backup/state/hooks.unconfirmed && return 1
 	# An older one stays: what came with that import is not confirmed yet either.
 	[[ ! -e $m ]] || return 0
@@ -367,6 +367,15 @@ ex_hooks() { # new jobs.conf : hooks, copy targets and encryption keys that are 
 			sed '/^[[:space:]]*#/d' | cut -d'|' -f8 | tr ';' '\n' | sed -n -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*pre=//p' -e 's/^[[:space:]]*post=//p' -e 's/^[[:space:]]*\(drill_query=\)/\1/p'
 		[[ ! -e $ROOT/tools/backup/jobs.conf ]] || tr -d '\r' <"$ROOT/tools/backup/jobs.conf" |
 			sed '/^[[:space:]]*#/d' | cut -s -d'|' -f9- | tr '|' '\n' | sed -n -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*\(copy=\)/\1/p' -e 's/^[[:space:]]*\(encrypt=\)/\1/p'
+		# A password file counts together with the server it is sent to and the CA that vouches for it.
+		[[ ! -e $ROOT/tools/backup/jobs.conf ]] || tr -d '\r' <"$ROOT/tools/backup/jobs.conf" | LC_ALL=C awk -F '|' '
+			/^[[:space:]]*#/ { next }
+			{
+				p = c = ""
+				for (i = 1; i <= NF; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i)
+				for (i = 9; i <= NF; i++) { if (index($i, "password=") == 1) p = substr($i, 10); if (index($i, "ca=") == 1) c = substr($i, 4) }
+				if (p != "") print "login=" $3 " " p (c == "" ? "" : " ca=" c)
+			}'
 	} >"$m" && own_like "$m"
 }
 

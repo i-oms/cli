@@ -15,10 +15,11 @@ calls), `--verify ID [FILE]`, `--drill ID` (below), `--jobs FILE` / `--state DIR
 `lib/tui.sh`: everything above the "The TUI" banner in `run.sh` is
 library-free (`bk_*`), as are `store.sh` (the options after field 8: encryption, copies,
 age classes, limits, telling) and `engine.sh` (restic / borg, volume and config jobs, the
-3-2-1 report, the point-in-time check), which `run.sh` sources; so a lone copy of the folder and the scheduler both
+3-2-1 report, the point-in-time check) and `types.sh` (jobs of a whole server, mongodb,
+elastic, wsl), which `run.sh` sources; so a lone copy of the folder and the scheduler both
 work. `BACKUP_MIN_FREE_MB` (default 10) is the default free-space margin,
 `BACKUP_DRILL_MIN` (240) ends a drill that takes longer, `BACKUP_FULL_DAYS` (14) is when
-`--check` warns of a full destination.
+`--check` warns of a full destination. `BACKUP_VERIFY_DAYS` (0 = off): below, "Never checked".
 
 Free space and mount points come from `ut_free` (`lib/util.sh`): a lone copy of the folder does not know
 them, so there the free-space check and the "not mounted" refusal are left out.
@@ -31,8 +32,8 @@ of the same names, but a dry run exits 0. `--jobs` / `--state` go before the ver
 comments ignored, CR stripped; the tool writes a commented schema header
 when it creates the file): `id | type | source | destination | schedule |
 keep | excludes | options [| key=value]…`. `id` = `[A-Za-z0-9][A-Za-z0-9._-]*` (≤ 40,
-unique); `type` = `folder|postgres|mysql|sqlite|redis|volume|config`; `destination`
-absolute (Windows `C:\x` / `C:/x` are normalized fork-free to `/c/x`);
+unique); `type` = `folder|postgres|mysql|sqlite|redis|volume|config|mongodb|postgres-all|mysql-all|elastic|wsl`
+(source forms: `ty_check`); `destination` absolute, for elastic `-` (Windows `C:\x` / `C:/x` are normalized fork-free to `/c/x`);
 `schedule` = `manual`, 5 cron fields or `@hourly|@daily|@midnight|@weekly|
 @monthly|@yearly` (`@reboot` refused); `keep` = count, 0 = all; `excludes`
 `;`-separated tar/rsync patterns; `options` `;`-separated `mode=tar|rsync`,
@@ -64,6 +65,7 @@ order. New options go here; the format itself needs no further change. Two readi
 | `copy`, `copy_keep`, `bwlimit` | `rsync:[user@]host:/folder` or `rclone:remote:folder`; count there; KB/s |
 | `keep_daily` … `keep_yearly` | age classes beside `keep` (the newest N), which must be 1 or more |
 | `engine`, `password` | `restic` or `borg`, folder jobs only; password file (0600) |
+| `password`, `ca` | elastic: the password of `user=`, without `user=` an API key; the CA file. mongodb (not `docker:`) with `user=`: a `--config` file, `password: "…"` |
 | `notify`, `notify_when`, `ping` | channel of `lib/notify.sh`; `problem` or `always`; `yes` |
 | `timeout`, `window`, `outside` | minutes; `HH:MM-HH:MM`; `skip` or `wait` |
 | `nice`, `ionice` | 0-19; `idle` or `low` |
@@ -144,6 +146,44 @@ volume, or a folder. Containers that write meanwhile are not stopped. Config: th
 `toolbox-config/` (packages, crontabs, enabled units, `toolbox export`); 0600; needs GNU tar or
 bsdtar, busybox cannot join two folders and the run is refused.
 
+**Whole servers** (`postgres-all`, `mysql-all`; `al_*`, `types.sh`). One `.tar.gz` (0600) with
+`toolbox-databases/<db>.dump` or `.sql.gz` per database, made by the same `bk_dump_cmd` as the
+single jobs, and `globals.sql` (`pg_dumpall --globals-only`) or `accounts.sql` (`SHOW CREATE USER`,
+`SHOW GRANTS`). Accounts that the login may not read give a warning, a database that cannot be
+dumped fails the run. The single dumps lie beside the snapshot, or in the closed work folder when
+the job encrypts, until the tar is done. `excludes` leaves databases out. The dumps are one after the other: each is
+consistent in itself, not with the others. Restore: one database through `restore_db`, or the
+files; the accounts file is never run by the tool. A drill restores each in turn (`dr_all`).
+
+**mongodb** (`mg_*`). `mongodump --archive --gzip`, in the container or locally. It ends well for a
+database that is not there, so the run counts the collections it names. No `--oplog`: not a point
+in time of a replica set under writes. Verify: gzip and the archive's first bytes. Restore always
+asks for the typed name, since existing collections are dropped and the tool cannot list them;
+never into admin, config, local. Drill: `mongod` from the container's own image, without a
+network; only for `docker:` sources.
+
+**elastic** (`el_*`, `EN_KIND=elastic`: it runs through the `en_*` functions). The server writes `<id>-<ts>` into a repository
+that is registered there; the tool never registers one. Names, states and ownership (metadata
+`toolbox_backup=<id>@<host>`) come from the repository, kept in `state/<id>.snaps`; retention touches only those. A cut run asks the server to
+DELETE its snapshot, which on a slow repository ends later than the run. The login goes to curl on stdin, over https only
+(http for localhost). On Windows `ca=` adds `--ssl-revoke-best-effort`: a private CA has no
+revocation address; the chain is still checked. Verify is the server's record plus `_verify` (`rec` in
+`verify.list`, "record ok"): the data was not read, so age classes count by the state SUCCESS and the 3-2-1
+report does not take it for a check. No drill, and `drill=` is a bad setting: it would fill the live cluster. Restore:
+under a new beginning that no index has, never in place. Repository types s3, gcs, azure, oss and
+cos count as off-site (an own MinIO is s3 too: not told apart), others as unknown (`state/<id>.repo`).
+
+**wsl**. `wsl.exe --export <distro> -` through gzip, Windows only, elsewhere the run fails and says so.
+A running distro is copied as it is. `docker-desktop*` is refused. Verify as any tar. Restore: a
+new distro (never an existing name) or files. No drill: it would register a real distro.
+
+**Never checked** (`tool_check`). The newest snapshot was never verified nor drilled:
+- a warning for a job with age classes (they count checked ones only);
+- a warning for every job when `BACKUP_VERIFY_DAYS=N` is set and the last good check or drill of
+  any of its snapshots is older than N days, or there was none;
+- else only words in the job's `ok` row (`--check --json`): no check was asked for, so an
+  installation does not turn amber by itself. Jobs with `drill=` have the drill's finding.
+
 **Limits and telling.** `timeout=` is a watchdog in the run (`bk_limit_on`, needs
 `lib/util.sh`). `window=` outside: `skip` (exit 5) or `wait`. `nice` / `ionice` that the system cannot do (Git Bash: both;
 macOS: ionice) are logged and the backup runs. `bk_tell` uses `nt_send`; the ping address is in
@@ -154,6 +194,10 @@ wrong status there.
 **`--report` (`W`)**: per source the copies, places (mount points and targets), off-site, newest good
 check. rclone aliases are "unknown". **`--pitr` (`H`)**, read only: Postgres `wal_level`, archiving and its
 last result; MySQL binary log and its age against the last dump. Exit 0, 1 (problem), 5 (cannot ask).
+`pit_base` looks for a Postgres base backup: one that runs now, else the newest `*.backup` history
+file in `pg_wal` (`pg_ls_waldir`, role `pg_monitor`), else in the archive when `archive_command` is
+a plain `cp` to a folder the server can list; then whether its first segment is in that archive.
+That proves that one ended, not where it is. No trace = "unknown": a standby or a disk snapshot leaves none.
 
 **Restore drills** (`bk_drill`, `dr_*`). The newest snapshot is restored into a scratch copy,
 looked at and removed. Three results: `ok`; `bad` (it does not restore); `skip` = "not
@@ -233,7 +277,9 @@ without its hook), and `--check`, the list and the detail pane say so. A list of
 line the two parsers read differently is blocked, not run. `--trust` or `T` shows the jobs, asks and removes
 it, unless the jobs or the marker changed meanwhile. Hooks written by hand need no
 confirmation without an import. `copy=` and `encrypt=` count as hooks too (marker lines
-`copy=…`, `encrypt=…`): they say where data goes and who can read it. A `drill_query` counts as one (`bk_blocked_sql`; its marker
+`copy=…`, `encrypt=…`): they say where data goes and who can read it. So does the `password=` of
+elastic and mongodb jobs (`login=SOURCE FILE`, then ` ca=FILE` when set): the file is sent to that server. `ty_login` asks this in
+`el_ready` and `mg_cmd` too, so verify, contents, retention and restore do not send it either. A `drill_query` counts as one (`bk_blocked_sql`; its marker
 line is `drill_query=…`), but it stops only the drill, not the backup.
 
 **Manifest** (`<snapshot>.manifest`): `# cli-toolbox backup manifest v1`,
@@ -330,6 +376,15 @@ against a second implementation. restic 0.18 and borg 1.4: retention, wrong pass
 foreign host. Volumes, config set, postgres 18, MariaDB 11.8. Git Bash: folder job with a
 passphrase. Not verified: macOS, real cloud storage, ssh that drops for minutes, `ionice`
 effect, multi-GB uploads, age on Windows.
+
+Verified (2027-01-02), the types of `types.sh`, in throwaway containers: run, verify, drill and
+restore of postgres 16 (also TERM and KILL in a run and a drill), MariaDB 11.8, MongoDB 8 (inside
+the container, and with a password file over the network), Elasticsearch 8.15.1 (open; https with
+its own CA, password, API key, wrong login, a slow repository cut short); with and without
+encryption; from Git Bash, Debian bash 5 and `bash:3.2`. Old job lines run as before. wsl only
+against a stub `wsl.exe`. Not verified: a real WSL export or import, OpenSearch, MySQL itself for
+`mysql-all`, `mongodb+srv`, replica sets and shards, repositories other than `fs`, macOS. A
+`pg_dump` newer than the server writes settings the server does not know, and the drill says so.
 
 **List columns:** `sheet_columns` / `row_cols` (DESIGN.md §5 "List columns"),
 from data the scan already holds. JOBS: last and next run, snapshots kept /

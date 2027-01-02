@@ -7,7 +7,9 @@ and their keys come from `lib/dnskeys.sh` (acme.sh's `account.conf`, filled in b
 **Who is contacted, and when.** Opening the tool, `--list` and `--help` ask nobody. Enter on a
 provider reads its zones there and asks dns.google for their NS and DS; Enter on a zone reads
 its records. `T` and `--check` ask dns.google and cloudflare-dns.com (DNS over HTTPS) and, with
-`dig`, the zone's own name servers. `--check` reads the providers' zone lists too, unless
+`dig`, the zone's own name servers; then each mail server of the zone gets one connection on
+port 25 (`mx_ports`: bash's `/dev/tcp`, one address each, five seconds, nothing sent, never to a
+private address). `--check` reads the providers' zone lists too, unless
 `DNS_ZONES` names the zones.
 
 **Keys.** Only `acct_get` reads them. `api` hands them to curl through stdin (`-K -`): not in an
@@ -85,6 +87,13 @@ below are refused for add, the form, duplicate and import. A TTL the record has 
 | Namecheap    | yes  | no    | setHosts replaces every record of a zone; fields from go-acme/lego  |
 
 ¹ SRV is only shown; at GoDaddy CAA and the zone's own NS too. ² needs the `aws` CLI.
+
+**Port 25 and zone files.** A mail server that cannot be reached is `na`, never a finding: many
+networks block outgoing port 25. The note says when another mail server did answer. `local_job`
+checks the files of BIND's primary zones with `named-checkzone -i local`; the files come from
+`named-checkconf -px` (`-x` hides the keys). Without `-i local` it looks up names outside the
+zone (seen with strace, BIND 9.18), and a plain `--list` asks nobody. A file that this account may
+not read is "could not be checked"; after 20 seconds the other zones are not checked.
 
 **Limits.** GoDaddy's reference describes reading records by type and name only; the list uses
 `GET /v1/domains/ZONE/records`, which is in wide use but not in that document. No provider was

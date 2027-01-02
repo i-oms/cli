@@ -13,8 +13,11 @@ sr_is() { # engine : 0 for a search engine
 	return 1
 }
 
-db_fam() { # engine -> FAM (sql | kv | search) and FAMU, its group heading
+DB_FAMS="sql doc kv search pool" # the order of the groups on SERVERS
+db_fam() { # engine -> FAM (one of DB_FAMS) and FAMU, its group heading
 	case $1 in
+	mongodb) FAM=doc FAMU=DOCUMENT ;;
+	pgbouncer | proxysql) FAM=pool FAMU=POOLERS ;;
 	redis) FAM=kv FAMU=KEY-VALUE ;;
 	elastic | opensearch | typesense | meili) FAM=search FAMU=SEARCH ;;
 	*) FAM=sql FAMU=RELATIONAL ;;
@@ -845,6 +848,9 @@ sr_tabs() { # the tab names for the current server's family
 	else
 		SHEET_FULL=(SERVERS DATABASES TABLES OBJECTS SESSIONS USERS QUERIES)
 		SHEET_ABBR=(SRV DB TBL OBJ SES USR QRY)
+		if is_mongo; then
+			SHEET_FULL[2]=COLLECTIONS SHEET_ABBR[2]=COL
+		elif cur_ok && pl_is "${C_ENG[$CI]}"; then SHEET_FULL[1]=POOLS SHEET_ABBR[1]=PL SHEET_FULL[4]=CLIENTS SHEET_ABBR[4]=CLI; fi
 	fi
 }
 
@@ -3423,7 +3429,7 @@ sr_qfam() { # engine -> QFM, which servers a saved query fits
 	case $1 in
 	redis) QFM=redis ;;
 	elastic | opensearch) QFM=es ;;
-	typesense | meili) QFM=$1 ;;
+	typesense | meili | mongodb | mssql) QFM=$1 ;;
 	*) QFM=sql ;;
 	esac
 }

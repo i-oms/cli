@@ -248,11 +248,11 @@ toolbox disk --check --quiet || echo "look at the disks"
 | ---------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `ssl`      | expired, or `SSL_CRIT` days or fewer left; a certificate a web server or proxy is configured to use is gone or has the wrong key | `SSL_WARN` days or fewer, a revocation list that ends soon, renewal off, last renewal failed | `SSL_WARN=21` `SSL_CRIT=7`                                                                                                  |
 | `backup`   | last run failed, late, newest snapshot damaged, restore drill failed, destination not mounted          | schedule without a timer, run with warnings, drill due but not done, destination soon full, the copy to another machine failed, a missing channel or ping address, an unknown option | `BACKUP_LATE=60` (minutes) `BACKUP_FULL_DAYS=14`                                                                            |
-| `services` | failed; not running when you name it or marked it (`W`)                                                                   | restarted more than 3 times                                          |                                                                                                                             |
+| `services` | failed; not running when you name it or marked it (`W`), in either scope | restarted more than 3 times                                          |                                                                                                                             |
 | `ssh` | a config ssh cannot read, an expired certificate | host key checking off, agent forwarding to every host, a changed or revoked host key, a private key others can read, a certificate that ends soon | `SSH_CERT_WARN=14` (days) |
 | `env` | | a runtime out of support or broken, a PATH folder that does not exist, a version the project wants and is missing, a password in a proxy address | |
 | `proc` | a watch rule "must run" that is broken, 95 % of the open files limit | another broken rule, 80 % of that limit, a memory kill, high pressure | your rules; `PROC_OOM_HOURS=24` |
-| `docker`   | engine down, unhealthy, restarting, a swarm service with nothing running, a node not ready                                                                     | stopped with an error, a swarm service only partly up                                                |                                                                                                                             |
+| `docker`   | engine down, unhealthy, restarting, a swarm service with nothing running, a node not ready                                                                     | stopped with an error, a swarm service only partly up, a compose project that is partly down |                                                                                                                             |
 | `db`       | server down, cluster red, sessions nearly used up, replication stopped or far behind, a long lock wait, transaction ids close to the limit | the same, less far gone; cluster yellow; a saved query over its own limit (either state)                              | `DB_SESS_WARN=80` `DB_SESS_CRIT=95` (%), `DB_LAG_WARN=30` `DB_LAG_CRIT=300`, `DB_WAIT_WARN=30` `DB_WAIT_CRIT=300` (seconds), and the ones below |
 | `disk`     | space or inodes over `DISK_CRIT`                                                                       | over `DISK_WARN`, deleted files still held open over `DISK_HELD_WARN`, a cleanup rule whose last run failed                                                     | `DISK_WARN=85` `DISK_CRIT=95` (%) `DISK_HELD_WARN=1G`                                                                                           |
 | `nginx`    | not running, no server of an upstream answers, `nginx -t` fails, a certificate missing, expired or within 7 days                         | a certificate within 21 days, a site in maintenance, a backend that does not answer, a server name or block that gets no request | `SSL_WARN=21` `SSL_CRIT=7` (days)                                                                                           |
@@ -375,7 +375,8 @@ checked.
 ## Describe a machine, and see what changed
 
 `toolbox report` writes one document about this machine: volumes, open ports, firewall,
-services, scheduled jobs, accounts and sudo, web sites, certificates, containers,
+services, scheduled jobs, accounts and sudo, web sites and the servers behind them (nginx, Apache,
+Caddy, HAProxy, Traefik), certificates, containers,
 databases, backup jobs and VPN. It changes nothing. Passwords in commands are masked in the usual forms (`--password X`,
 `KEY=X`, `user:X@host`); look through a report before you give it away.
 
@@ -591,9 +592,12 @@ values are ignored on load, so a damaged file cannot break startup.
 ## Troubleshooting
 
 Start with `toolbox doctor` (or `toolbox doctor TOOL`): it shows the bash
-version, the terminal, whether settings can be saved, and for every tool which
+version, the terminal, whether settings can be saved, whether the `state`
+folders can really be written (it writes and removes a small file in each), and for every tool which
 programs were found on `PATH` and which are missing. It exits 1 only when the
-toolbox itself has a problem, not when an optional program is missing.
+toolbox itself has a problem, not when an optional program is missing. It also
+prints the command that installs what is missing, with the packages your package
+manager is known to have.
 
 <details>
 <summary><b><code>toolbox: command not found</code></b></summary>

@@ -3095,6 +3095,12 @@ sheet_status() { # width -> ST_C / ST_P
 			ST_P+="  ·  click twice for Enter · Ctrl-T to copy text"
 		fi
 	fi
+	# A legend (or the marks with a long action) can be wider than the screen.
+	if ((w > 2 && ${#ST_P} >= w)); then
+		clip_to ST_C "$ST_C" $((w - 2))
+		ST_C+="…"
+		ST_P="${ST_P:0:$((w - 2))}…"
+	fi
 }
 
 # The footer's last line, built in one place so the busy tick can rewrite just
@@ -3625,10 +3631,16 @@ ev_settle() { # before handling EV: draw the skipped frame unless EV moves too
 }
 
 sheet_seek() { # START_QUERY: go to the first sheet with a row that matches; 1 = none yet
-	local i at=$SHEET
+	local i k at=$SHEET
 	for ((i = 0; i < SHEETS; i++)); do
 		set_sheet "$i"
-		((COUNT > NHEAD)) && return 0
+		((COUNT > NHEAD)) || continue
+		# The row of that very name, before one that only contains it ("80", "8080").
+		SEL=0
+		for ((k = 0; k < COUNT; k++)); do
+			[[ ${F_DC[k]:-} != h && " ${F_NAME[k]} " == *" $QUERY "* ]] && SEL=$k && break
+		done
+		return 0
 	done
 	set_sheet "$at"
 	return 1
@@ -5714,13 +5726,15 @@ host_tool() {      # name cmd...
 	printf '\e[2J\e[H'
 }
 
-sheet_open_tool() { # name : a sheet tool opens a neighbour; 1 = it did not open
+sheet_open_tool() { # name [text] : a sheet tool opens a neighbour, on the row that matches text; 1 = it did not open
 	action_busy && return 1
 	if [[ ! -r $TUI_ROOT/cli.sh || ! -r $TUI_ROOT/tools/$1/tool.conf ]]; then
 		toast "the $1 tool is not installed beside this one" "$YE"
 		return 1
 	fi
-	sheet_host "$1" bash "$TUI_ROOT/cli.sh" "$1"
+	if [[ -n ${2:-} ]]; then
+		sheet_host "$1" env TOOLBOX_SEARCH="$2" bash "$TUI_ROOT/cli.sh" "$1"
+	else sheet_host "$1" bash "$TUI_ROOT/cli.sh" "$1"; fi
 }
 
 sheet_host() { # name cmd… : host_tool from a sheet tool, then back to it or quit all
@@ -5738,9 +5752,9 @@ sheet_host() { # name cmd… : host_tool from a sheet tool, then back to it or q
 }
 
 sheet_jump() { # what O does here : open the tool the selected row belongs to
-	JT=""
+	JT="" JQ="" # jump_to sets JT, the tool, and may set JQ, what to search for there
 	sel_gi && jump_to "$GI"
-	if [[ -n $JT ]]; then sheet_open_tool "$JT"; else not_here O "$1"; fi
+	if [[ -n $JT ]]; then sheet_open_tool "$JT" "$JQ"; else not_here O "$1"; fi
 	return 0
 }
 

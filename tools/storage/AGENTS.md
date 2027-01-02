@@ -28,6 +28,12 @@ read back, replace). `put_fstab` tests the new file first (`findmnt --verify` an
 own form check): more errors than the old file has means nothing is written. A new
 line that does not mount is taken out again.
 
+**Mount options** (`opt_*`): the three fstab forms have one choice of usual sets and "type them".
+A new line starts from `opt_base` (`nofail`; `_netdev` for NFS and SMB; the account's uid and a
+umask for FAT, exFAT and NTFS, which keep no owners), an edit from the line as it is. `opt_add`
+puts the set on top and drops what contradicts it (`rw` / `ro`, `relatime` / `noatime`, the same
+key), so an edit never loses `credentials=` or a uid. `fstab-add` takes options as typed.
+
 **Guards.**
 - Never offered: partitioning, `mkfs`, shrinking, `lvremove` of a volume, `vgremove`,
   `pvremove`, removing an array member.

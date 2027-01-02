@@ -6,7 +6,7 @@
 #  Keys   ↑↓ / j k  move        ←→ / Tab / h l  switch sheet
 #         Enter  main action: start/stop · register · job log · setup row
 #         i new runner (download, register, service)   I adopt a folder
-#         t start/stop  R restart  S service install/remove  L logs  v view
+#         t start/stop  R restart  U upgrade  S service on/off  L logs  v view
 #         e edit .env  E labels  m runner group (Space / a mark several)
 #         c clean work folder and tool cache   d remove   O a job on GitHub
 #         r refresh  / find  ? help  s settings  q quit (toolbox: q b Q)
@@ -96,6 +96,8 @@ rn_win() { [[ $RN_OS == windows ]]; }
 . "${SCRIPT_DIR}/hub.sh" || exit 1
 # shellcheck source=gitlab.sh
 . "${SCRIPT_DIR}/gitlab.sh" || exit 1
+# shellcheck source=upgrade.sh
+. "${SCRIPT_DIR}/upgrade.sh" || exit 1
 
 CFG_SCRIPT=config.sh RUN_SCRIPT=run.sh LISTENER=bin/Runner.Listener
 if rn_win; then CFG_SCRIPT=config.cmd RUN_SCRIPT=run.cmd LISTENER=bin/Runner.Listener.exe; fi
@@ -169,7 +171,7 @@ rn_jget() { # json key -> JV: a top-level string / number / bool (key case ignor
 	}
 	if [[ $1 =~ $re ]]; then
 		JV=${BASH_REMATCH[1]}
-		[[ $JV == \"* ]] && JV=${BASH_REMATCH[2]}
+		if [[ $JV == \"* ]]; then JV=${BASH_REMATCH[2]}; elif [[ $JV == null ]]; then JV=""; fi
 		JV=${JV//\\\//\/}
 		rc=0
 	fi
@@ -1173,7 +1175,7 @@ EOF
 	ck_end
 }
 
-cli_verb() { # clean RUNNER (act_cli, lib/tui.sh)
+cli_verb() { # clean|upgrade RUNNER (act_cli, lib/tui.sh)
 	local i k=-1
 	scan_apply <<<"$(rn_scan)"
 	LOADED=1
@@ -1190,7 +1192,7 @@ cli_verb() { # clean RUNNER (act_cli, lib/tui.sh)
 		cli_bad "no runner here is called \"$2\""
 		return 1
 	fi
-	do_clean
+	if [[ $1 == upgrade ]]; then do_upgrade; else do_clean; fi
 }
 
 print_json() { # --list --json : the plain tables as JSON, nothing cut
@@ -2091,10 +2093,10 @@ det_runner() {
 	cta_mark
 	if [[ $st == running ]]; then
 		dl_cta "$SWC" "$SW" "stop"
-		dl_keys "R|restart" "L|logs" "v|view" "E|labels" "e|.env" "S|service" "c|clean work" "d|remove"
+		dl_keys "R|restart" "L|logs" "v|view" "E|labels" "e|.env" "S|service" "U|upgrade" "c|clean work" "d|remove"
 	else
 		dl_cta "$SWC" "$SW" "start"
-		dl_keys "L|logs" "v|view" "E|labels" "e|.env" "S|service" "c|clean work" "d|remove"
+		dl_keys "L|logs" "v|view" "E|labels" "e|.env" "S|service" "U|upgrade" "c|clean work" "d|remove"
 	fi
 }
 
@@ -2406,7 +2408,7 @@ build_details() { # [visible rows]
 # --- Sheet-layer hooks (lib/tui.sh "Sheet layer") ---------------------------
 sheet_keys() {
 	case $SHEET in
-	0) KK=("i|new" "t|start/stop" "L|logs" "d|remove" "R|restart" "S|service" "E|labels" "c|clean" "v|view" "I|adopt" "e|.env") ;;
+	0) KK=("i|new" "t|start/stop" "L|logs" "d|remove" "R|restart" "S|service" "U|upgrade" "E|labels" "c|clean" "v|view" "I|adopt" "e|.env") ;;
 	1) KK=("E|labels" "m|group" "Space|mark" "d|delete" "v|view" "i|new") ;;
 	2) KK=("L|runner log" "v|view") ;;
 	3) KK=("i|new" "I|adopt") ;;
@@ -2518,7 +2520,7 @@ draw_help() {
 		"               ${B}I${R} adopt a folder ${DI}·${R} ${B}t${R} start/stop ${DI}·${R} ${B}R${R} restart"
 		"               ${B}S${R} service install/remove ${DI}·${R} ${B}L${R} logs"
 		"               ${B}v${R} view ${DI}·${R} ${B}e${R} edit .env ${DI}·${R} ${B}E${R} labels"
-		"               ${B}c${R} clean work and tool cache ${DI}·${R} ${B}d${R} remove"
+		"               ${B}U${R} upgrade ${DI}·${R} ${B}c${R} clean work and tool cache ${DI}·${R} ${B}d${R} remove"
 		"${A}github${R}         ${B}E${R} labels ${DI}·${R} ${B}m${R} runner group ${DI}·${R} ${B}d${R} delete"
 		"               ${B}Space${R} ${B}a${R} mark several for ${B}E${R} and ${B}m${R}"
 		"${A}jobs${R}           ${B}Enter${R} the job's log ${DI}·${R} ${B}L${R} its runner's log ${DI}·${R} ${B}O${R} ask GitHub"
@@ -2546,15 +2548,14 @@ rn_clean() { # stdin -> stdout: log text is other programs' output; control char
 
 # Another account's programs get a session of their own, without our terminal:
 # in ours they could type into it (TIOCSTI), and it is root's.
-rn_as_bg() { # account cmd... : become cmd as that account (we are root); the environment is kept
+rn_as_bg() { # account cmd... : in a subshell only; become cmd as that account (we are root); the environment is kept
 	local u=$1 h
 	shift
 	[[ $u =~ $RN_NAME_RE ]] || return 1
 	eval "h=~$u" # safe: the name was just checked
-	(
-		export HOME=$h USER=$u LOGNAME=$u
-		exec setsid runuser -u "$u" -- "$@"
-	)
+	export HOME=$h USER=$u LOGNAME=$u
+	# No subshell around it: one that waits would hold the caller's pipe open.
+	exec setsid runuser -u "$u" -- "$@"
 }
 
 rn_as() ( # account cmd... : the same, waiting for it; Ctrl-C does not reach the other session, so pass it on
@@ -2578,6 +2579,12 @@ rn_as() ( # account cmd... : the same, waiting for it; Ctrl-C does not reach the
 	done
 	exit "$rc"
 )
+
+rn_own() { # account cmd... : as the account that owns a runner folder, from root or through sudo
+	local u=$1
+	shift
+	if ((${EUID:-1} == 0)); then rn_as "$u" "$@"; else as_root setsid -w runuser -u "$u" -- "$@"; fi
+}
 
 rn_folder_user() { # dir -> FO, the account that owns it; "" when it has no usable name
 	local l
@@ -2869,6 +2876,14 @@ cmd_label() { # cmd... -> SHOWN, as the user would type it (sudo when it applies
 			*) SHOWN="kill $5 $6, then nohup ./$RUN_SCRIPT &    (in $3)" ;;
 			esac
 		fi
+		return
+		;;
+	up_do)
+		SHOWN="replace bin, externals and the scripts with version $3    (in $2, while no job runs)"
+		return
+		;;
+	jit_start)
+		SHOWN="./$RUN_SCRIPT &    (in $2, its configuration in the environment)"
 		return
 		;;
 	wk_do)
@@ -3657,6 +3672,10 @@ wiz_live() { # form hook: a group only where GitHub has them, the names it will 
 	local x
 	form_off W_GROUP 1
 	FORM_NOTES=()
+	if [[ $W_KIND == just-in-time ]]; then x=1; else x=0; fi
+	form_off W_REPLACE "$x"
+	form_off W_SVC "$x"
+	((! x)) || form_note "GitHub sends its registration at the start; it runs in the background and is gone after one job."
 	if [[ -n $where ]] && rn_scope "$where"; then
 		[[ $SC_KIND == repos ]] || form_off W_GROUP 0
 		form_note "$SC_URL"
@@ -3689,6 +3708,10 @@ wiz_check() { # form check -> W_URL, OL (the labels)
 		form_bad W_LABELS "labels hold letters, digits, dot, dash and underscore"
 		return 1
 	}
+	[[ $W_KIND != just-in-time || $GH_MODE != none ]] || {
+		form_bad W_KIND "just-in-time needs gh or GH_TOKEN"
+		return 1
+	}
 	[[ $W_GROUP != *[[:cntrl:]]* ]] || {
 		form_bad W_GROUP "no control characters"
 		return 1
@@ -3697,7 +3720,7 @@ wiz_check() { # form check -> W_URL, OL (the labels)
 
 wiz_ask() { # default-name [1 = ask how many] -> W_*; 1 when cancelled
 	local name=$1 where can=0 wn=""
-	W_URL="" W_NAME="" W_LABELS="" W_GROUP=Default W_EPH=n W_REPLACE=n W_SVC=n W_N=1
+	W_URL="" W_NAME="" W_LABELS="" W_GROUP=Default W_EPH=0 W_JIT=0 W_KIND="" W_REPLACE=n W_SVC=n W_N=1
 	case $RN_OS in
 	linux) [[ -d /run/systemd/system ]] && can=1 ;;
 	macos) can=1 ;;
@@ -3716,14 +3739,14 @@ wiz_ask() { # default-name [1 = ask how many] -> W_*; 1 when cancelled
 	form_add W_NAME name text "" "empty = $name${2:+; several are numbered -1, -2, …}"
 	form_add W_LABELS "extra labels" text "" "comma separated, optional"
 	form_add W_GROUP "runner group" text Default
-	form_add W_EPH ephemeral yn n "takes one job, then unregisters"
+	form_add W_KIND kind pick "" "the last two take one job, then unregister; just-in-time needs no token page" "stays|ephemeral|just-in-time"
 	form_add W_REPLACE replace yn n "a runner of the same name on GitHub, if there is one"
 	((can)) && form_add W_SVC service yn y "starts at boot, restarts by itself"
 	form_run Continue wiz_check wiz_live || return 1
 	if ((W_N > 1)); then W_NAME=${W_NAME:-$W_HOST}; else W_NAME=${W_NAME:-$name}; fi
 	W_LABELS=$OL
 	[[ $SC_KIND == repos ]] && W_GROUP=""
-	if [[ $W_EPH == y ]]; then W_EPH=1; else W_EPH=0; fi
+	case $W_KIND in ephemeral) W_EPH=1 ;; just-in-time) W_JIT=1 W_SVC=n W_REPLACE=n ;; esac
 	if [[ $W_REPLACE == y ]]; then W_REPLACE=1; else W_REPLACE=0; fi
 	if [[ $W_SVC == y ]]; then W_SVC=1; else W_SVC=0; fi
 	return 0
@@ -3742,7 +3765,7 @@ wiz_summary() { # dir
 		printf '\n'
 	fi
 	((W_EPH)) && printf '  kind     : ephemeral\n'
-	if ((W_SVC)); then printf '  start    : as a service\n'; else printf '  start    : in the background, by hand (t)\n'; fi
+	if ((W_JIT)); then printf '  kind     : just-in-time, one job\n'; elif ((W_SVC)); then printf '  start    : as a service\n'; else printf '  start    : in the background, by hand (t)\n'; fi
 	printf '\n'
 }
 
@@ -3870,6 +3893,10 @@ wiz_apply() { # dir -> 0 registered (and started); WZ says how it ended
 		WZ="the folder could not be given to $RN_AS"
 		return 1
 	}
+	if ((W_JIT)); then
+		jit_apply "$d"
+		return
+	fi
 	RN_TOK=$TOK
 	run_shown rn_cfg "$d" "${args[@]}"
 	rc=$?
@@ -4056,7 +4083,7 @@ do_new() { # i : new runners from nothing
 		}
 	fi
 	wiz_summary "$d"
-	ask_token registration "$W_URL" || {
+	((W_JIT)) || ask_token registration "$W_URL" || {
 		wiz_cancel "no token — nothing was created."
 		return
 	}
@@ -4112,7 +4139,7 @@ do_register() { # Enter on a folder that is unpacked but not registered
 		return
 	}
 	wiz_summary "$d"
-	ask_token registration "$W_URL" || {
+	((W_JIT)) || ask_token registration "$W_URL" || {
 		wiz_cancel "no token — nothing changed."
 		return
 	}
@@ -4341,6 +4368,7 @@ handle_ev() {
 	KEY:t) do_toggle ;;
 	KEY:R) do_ctl restart ;;
 	KEY:S) do_service ;;
+	KEY:U) do_upgrade ;;
 	KEY:L) do_logs ;;
 	KEY:O) do_ghjob ;;
 	KEY:v) do_view ;;

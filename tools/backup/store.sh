@@ -9,6 +9,7 @@
 #   copy= copy_keep= bwlimit=          a copy on another machine (co_*)
 #   keep_daily= … keep_yearly=         retention by age classes (BK_KEEP_AWK)
 #   engine= password=                  restic / borg (engine.sh)
+#   password= ca=                      the login of elastic and mongodb jobs (types.sh)
 #   notify= notify_when= ping=         bk_tell, bk_ping
 #   timeout= window= outside= nice= ionice=
 #   image=                             the helper image of volume jobs
@@ -19,7 +20,7 @@ NT_LIB="${SCRIPT_DIR}/../../lib/notify.sh"
 # A lone copy cannot judge who may read a secret, so it uses none.
 [[ -n ${_NOTIFY_LIB_LOADED:-} ]] || nt_closed() { NT_ERR="lib/notify.sh from the toolbox is needed to check $1" && return 1; }
 
-BK_XKEYS=" encrypt identity copy copy_keep bwlimit keep_daily keep_weekly keep_monthly keep_yearly engine password notify notify_when ping timeout window outside nice ionice image "
+BK_XKEYS=" encrypt identity copy copy_keep bwlimit keep_daily keep_weekly keep_monthly keep_yearly engine password ca notify notify_when ping timeout window outside nice ionice image "
 BK_OKEYS=" mode level min_free user pre post drill drill_query drill_space mount "
 BK_LOSS="without the private key (or the passphrase file) these backups are lost: keep a second copy of it away from this machine"
 
@@ -90,7 +91,7 @@ bk_hhmm() { # HH:MM -> HM, minutes of the day
 bk_xcheck() { # raw-line, after BJ_* are set -> BJ_BAD
 	local rest p k v seen=" " i
 	local encrypt="" identity="" copy="" copy_keep="" bwlimit="" keep_daily="" keep_weekly="" keep_monthly="" keep_yearly=""
-	local engine="" password="" notify="" notify_when="" ping="" timeout="" window="" outside="" nice="" ionice="" image=""
+	local engine="" password="" ca="" notify="" notify_when="" ping="" timeout="" window="" outside="" nice="" ionice="" image=""
 	# One of the new names in the old field: taken for an unknown word it would be ignored.
 	rest="$BJ_OPT;"
 	while [[ -n $rest ]]; do
@@ -101,8 +102,9 @@ bk_xcheck() { # raw-line, after BJ_* are set -> BJ_BAD
 		BJ_BAD="$k= needs a field of its own, after the options ( | $k=… )"
 		return 1
 	done
-	bk_xrest "$1" || return 0
-	rest="$XR|"
+	# These two can be wrong by what is not there: user= without its password file.
+	bk_xrest "$1" || [[ $BJ_TYPE == elastic || $BJ_TYPE == mongodb ]] || return 0
+	rest="${XR:-}|"
 	while [[ -n $rest ]]; do
 		bk_trim p "${rest%%|*}"
 		rest=${rest#*|}
@@ -122,7 +124,7 @@ bk_xcheck() { # raw-line, after BJ_* are set -> BJ_BAD
 		fi
 		return 1
 	done
-	for k in identity password; do
+	for k in identity password ca; do
 		bk_unwin "${!k}"
 		[[ -z ${!k} || $BU == /?* ]] || BJ_BAD="$k= needs the full path of a file"
 	done
@@ -136,7 +138,22 @@ bk_xcheck() { # raw-line, after BJ_* are set -> BJ_BAD
 	fi
 	[[ -z $copy ]] || co_conf "$copy" || BJ_BAD="copy= is rsync:[user@]host:/folder or rclone:remote:folder (letters, digits, . _ / - only)"
 	case $engine in
-	"") [[ -z $password ]] || BJ_BAD="password= is for engine=restic or engine=borg" ;;
+	"")
+		case $BJ_TYPE in
+		elastic)
+			[[ -z $encrypt$identity$copy ]] || BJ_BAD="encrypt= and copy= are not for elastic jobs: the server writes straight into its repository"
+			if bk_opt "$BJ_OPT" user && [[ -n $BO && -z $password ]]; then BJ_BAD="user= needs password=FILE"; fi
+			;;
+		mongodb)
+			bk_opt "$BJ_OPT" user || BO=""
+			if [[ -n $BO$password && $BJ_SRC == docker:* ]]; then
+				BJ_BAD="password= and user= are not for docker: sources of mongodb, the container's own environment has the login"
+			elif [[ -n $BO && -z $password || -z $BO && -n $password ]]; then BJ_BAD="password=FILE and user= go together"; fi
+			;;
+		*) [[ -z $password ]] || BJ_BAD="password= is for engine=restic or engine=borg, and for elastic and mongodb jobs" ;;
+		esac
+		[[ -z $ca || $BJ_TYPE == elastic ]] || BJ_BAD="ca= is for elastic jobs"
+		;;
 	restic | borg)
 		if [[ $BJ_TYPE != folder ]]; then
 			BJ_BAD="engine= is for folder jobs"

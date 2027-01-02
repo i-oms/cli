@@ -4012,7 +4012,7 @@ det_fw_place() { # rule index : its place in the chain, the policy after it, hit
 		case $BK in
 		netsh) v="no counter: Windows does not count" ;;
 		firewalld) v="no counter: firewalld does not count per rule" ;;
-		nft) v="no counter: the rule has no \"counter\"" ;;
+		nft) v="no counter: the rule has no \"counter\" (the rules this tool writes have one)" ;;
 		ufw) v="not known: ufw is off, or the rule could not be found in the kernel" ;;
 		*) v="no counter" ;;
 		esac
@@ -4623,7 +4623,7 @@ plan_add() { # act dir proto ports src comment -> PLAN entries; 1 + MSG when uns
 				b="cli_rate${fam%%:*}_${proto}_${ports%%[,-]*}"
 				pl R "$BN" add set "${parts[0]}" "${parts[1]}" "$b" "{ type ${x#*:}_addr ; flags dynamic, timeout ; timeout 5m ; size 65535 ; }"
 				pl R "$BN" "${ins[@]}" "${e[@]}" ct state new add "@$b" "{ ${x%:*} saddr limit rate over $PA_RATE/minute burst $PA_RATE packets }" \
-					drop comment "\"at most $PA_RATE a minute per address\""
+					counter drop comment "\"at most $PA_RATE a minute per address\""
 			done
 			b=$BN
 			if rule_present allow "$proto" "$ports" "$src"; then return 0; fi
@@ -4632,6 +4632,7 @@ plan_add() { # act dir proto ports src comment -> PLAN entries; 1 + MSG when uns
 			e+=(meta time "<" "$PA_TILL")
 			cmt="timed-$PA_TILL${cmt:+ $cmt}"
 		}
+		e+=(counter) # behind every condition: it counts what the rule is for
 		case $act in allow | limit) e+=(accept) ;; deny) e+=(drop) ;; reject) e+=(reject) ;; esac
 		[[ -n $cmt ]] && e+=(comment "\"${cmt//\"/}\"")
 		if [[ -n $PA_FRONT ]] && front_of "$tgt"; then
@@ -6632,7 +6633,8 @@ do_persist() { # save the live nft / iptables rules for the next boot
 		printf '  %sThe live ruleset replaces /etc/nftables.conf (the old file is kept as .bak).%s\n' "$DI" "$R"
 		timed_note
 		# Checked first: a file that does not load means no firewall after a restart.
-		pl R sh -c "t=/etc/nftables.conf.new; { echo '#!/usr/sbin/nft -f'; echo 'flush ruleset'; $SQ list ruleset | grep -v 'comment \"timed-[0-9]'; } > \$t && $SQ -c -f \$t || { rm -f \$t; echo 'nft cannot load its own listing again (rules made by iptables?): nothing was saved' >&2; exit 1; }; [ ! -f /etc/nftables.conf ] || cp -p /etc/nftables.conf /etc/nftables.conf.bak; cat \$t > /etc/nftables.conf && rm -f \$t"
+		# The counters start at 0 there: "never matched" is about what was loaded.
+		pl R sh -c "t=/etc/nftables.conf.new; { echo '#!/usr/sbin/nft -f'; echo 'flush ruleset'; $SQ list ruleset | sed -E 's/$NFT_CNT/counter/' | grep -v 'comment \"timed-[0-9]'; } > \$t && $SQ -c -f \$t || { rm -f \$t; echo 'nft cannot load its own listing again (rules made by iptables?): nothing was saved' >&2; exit 1; }; [ ! -f /etc/nftables.conf ] || cp -p /etc/nftables.conf /etc/nftables.conf.bak; cat \$t > /etc/nftables.conf && rm -f \$t"
 		;;
 	iptables)
 		term_open "Save the rules for boot — iptables"
@@ -7542,8 +7544,8 @@ fwd_pass() { # 4|6 tag : a forward policy that refuses needs a rule that lets it
 				continue
 			fi
 			read -r -a t <<<"$k"
-			pl R "$BN" insert rule "${t[@]}" "$a" daddr "$F_ADDR" "$F_PROTO" dport "$to" ct status dnat accept comment "\"$tag\""
-			pl R "$BN" insert rule "${t[@]}" ct state established,related accept
+			pl R "$BN" insert rule "${t[@]}" "$a" daddr "$F_ADDR" "$F_PROTO" dport "$to" ct status dnat counter accept comment "\"$tag\""
+			pl R "$BN" insert rule "${t[@]}" ct state established,related counter accept
 		done
 		;;
 	esac
@@ -7882,11 +7884,11 @@ do_out() { # the outgoing policy becomes "deny": what has to get out is allowed 
 		fi
 		read -r -a t <<<"$NFT_TO"
 		# In front of everything, so an older rule cannot stop the answers.
-		pl R "$b" insert rule "${t[@]}" meta l4proto "{ icmp, ipv6-icmp }" accept comment '"out icmp"'
-		pl R "$b" insert rule "${t[@]}" ct state established,related accept comment '"out answers"'
-		pl R "$b" insert rule "${t[@]}" oifname '"lo"' accept comment '"out local"'
+		pl R "$b" insert rule "${t[@]}" meta l4proto "{ icmp, ipv6-icmp }" counter accept comment '"out icmp"'
+		pl R "$b" insert rule "${t[@]}" ct state established,related counter accept comment '"out answers"'
+		pl R "$b" insert rule "${t[@]}" oifname '"lo"' counter accept comment '"out local"'
 		# Neighbour discovery is ICMP too: without it IPv6 stops. So only echo is left out.
-		[[ $F_PING == y ]] || pl R "$b" insert rule "${t[@]}" icmp type echo-request drop comment '"out no ping"'
+		[[ $F_PING == y ]] || pl R "$b" insert rule "${t[@]}" icmp type echo-request counter drop comment '"out no ping"'
 		;;
 	iptables)
 		for i in iptables:icmp ip6tables:ipv6-icmp; do
@@ -7940,8 +7942,9 @@ do_out() { # the outgoing policy becomes "deny": what has to get out is allowed 
 }
 
 # --- Compare with a backup, write the rules as a script -------------------------------
+NFT_CNT='counter packets [0-9]+ bytes [0-9]+'
 rules_norm() { # < rules : without what changes by itself (counters, times left, dates)
-	sed -E -e '/^#/d' -e 's/counter packets [0-9]+ bytes [0-9]+/counter/g' -e 's/ expires [0-9a-z]+//g' -e 's/^(:[^ ]+ [^ ]+) \[[0-9]+:[0-9]+\]/\1/' -e 's/^\[[0-9]+:[0-9]+\] //' -e 's/^(add .* timeout) [1-9][0-9]*/\1 …/'
+	sed -E -e '/^#/d' -e "s/$NFT_CNT/counter/g" -e 's/ expires [0-9a-z]+//g' -e 's/^(:[^ ]+ [^ ]+) \[[0-9]+:[0-9]+\]/\1/' -e 's/^\[[0-9]+:[0-9]+\] //' -e 's/^(add .* timeout) [1-9][0-9]*/\1 …/'
 }
 
 cmp_text() { # old new : what differs, - gone since the backup and + new since then ; 1 = the same
@@ -8042,7 +8045,8 @@ export_rules() { # stdout: the live rules as a script of the backend itself ; 1 
 	nft)
 		bin_of nft
 		printf '#!/usr/sbin/nft -f\n# Firewall rules of %s. Running this replaces every rule.\nflush ruleset\n' "${HOSTNAME%%.*}"
-		as_root "$BN" list ruleset || return 1
+		l=$(as_root "$BN" list ruleset) || return 1
+		sed -E "s/$NFT_CNT/counter/" <<<"$l"
 		;;
 	iptables)
 		printf '#!/bin/sh\n# Firewall rules of %s. Running this replaces every rule.\nset -e\n' "${HOSTNAME%%.*}"

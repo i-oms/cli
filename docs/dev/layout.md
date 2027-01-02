@@ -128,6 +128,7 @@ tools/
         ├── run.sh          the TUI (sources ../../lib/tui.sh, lib/sched.sh); --run / --verify runner
         ├── store.sh        job options, encryption, retention classes, copies, limits, messages; sourced
         ├── engine.sh       restic and borg, docker volumes, config sets, the two reports; sourced
+        ├── types.sh        whole servers, MongoDB, Elasticsearch, WSL distros; sourced
         ├── jobs.conf       backup jobs; created on first save, git-ignored
         ├── state/          logs, last-run records, size history, drill results, locks, verify results; git-ignored
         ├── settings.conf   UI prefs, only when run outside the toolbox; git-ignored
@@ -140,6 +141,9 @@ tools/
         ├── insight.sh      locks, transactions, replication, slow queries, index advice (sourced by run.sh)
         ├── advice.sh       Redis facts, settings advice, bloat, table growth (sourced by run.sh)
         ├── change.sh       explain, query checks, copies, rights, row editing (sourced by run.sh)
+        ├── mongo.sh        MongoDB through mongosh (sourced by run.sh)
+        ├── mssql.sh        SQL Server through sqlcmd (sourced by run.sh)
+        ├── pooler.sh       PgBouncer and ProxySQL (sourced by run.sh)
         ├── checks.conf     saved queries that run as checks; git-ignored
         ├── state/          table sizes over time, what was confirmed; git-ignored
         ├── connections.conf saved connections, no passwords; git-ignored
@@ -171,6 +175,7 @@ tools/
         ├── clean.sh        work folders: cleaning them, the disk guard; sourced
         ├── hub.sh          waiting jobs, labels and groups at GitHub; sourced
         ├── gitlab.sh       the GITLAB sheet; sourced
+        ├── upgrade.sh      manual upgrade, just-in-time runners; sourced
         ├── state/          the disk guard's rule, its log; git-ignored
         ├── runners.conf    adopted runner folders, one path per line; git-ignored
         ├── targets.conf    extra GitHub scopes to list; git-ignored

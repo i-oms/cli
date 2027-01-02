@@ -235,7 +235,21 @@ both drivers: the engine keeps appending and `docker logs` keeps working.
 `DockerRootDir` comes from `docker info` once per session (`log_root`, slow,
 only on this path).
 
-**Jump** (`O`, `jump_to`, AGENTS.md §8 `host_tool`): logs, from a container.
+**Jump** (`O`, `jump_to`, AGENTS.md §8 `host_tool`): logs, from a container, on that container (`JQ`).
+
+**Compose projects in `--check`** (`check_projects`, finding `project NAME`): a project of which something
+runs while another container of it is down is a warning that names the services. Docker does not say whether a
+stopped container was meant to end, so `PJ_AWK` goes by signs. Down: never started; ended by a signal (130,
+137, 143); another error although the restart policy is `always` or `unless-stopped` (without one, the
+container's own warning says it already); exit 0 with such a policy, next to running copies of the service, when
+another service needs it `service_healthy`, or when it publishes a port. Not down: `compose run` containers,
+what others need `service_completed_successfully`, and exit 0 without any sign. **So a service without a
+policy, port or dependent that ended with 0 is taken for a finished job.** A project that is down as a whole was
+stopped on purpose: silent, critical only when it is named. Containers that were removed are not missed: the
+compose file is not read.
+
+**Verified 2027-01-02**: two throwaway projects (jobs of each kind, replicas, a stopped database, created but
+never started, all down, named), the awk with mawk, gawk, busybox and `original-awk`.
 
 **Details and the inspect screen.** The container pane draws CPU and memory
 as Disk-style meters (`det_meter_row`, pct parsed from the scanned

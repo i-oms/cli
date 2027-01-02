@@ -91,7 +91,16 @@ CNT=(0 0 0 0)
 FACTS="found unread"
 F_found="" F_unread=""
 DOT="" # the map as Graphviz statements
-SOURCES=(nginx ports docker services db ssl hosts firewall backup)
+SOURCES=(nginx proxy ports docker services db ssl hosts firewall backup)
+
+# Names and states as the proxy tool prints them, for the join and for the look-ups.
+PROXY_AWK='
+function pname(a) { # "https://shop.org:8443/x" -> shop.org ; "" = no host name (a pattern, a port)
+	a = tolower(a); sub(/^https?:\/\//, "", a); sub(/\/.*/, "", a); sub(/:[0-9]+$/, "", a)
+	return a ~ /[][{}()$^+?|\\:]/ || a ~ /^\./ || a ~ /\.$/ ? "" : a
+}
+function pon() { return J["state"] ~ /^(enabled|warning|in a file)$/ && prun[J["proxy"]] != "stopped" }
+'
 
 # --- Joining ----------------------------------------------------------------
 # One awk reads what the tools said (UT_ROWS_AWK) after a file of its own:
@@ -151,6 +160,7 @@ FNR == 1 && FILENAME != "" { UTT = UTB = "" }
 		next
 	}
 	rows[UTT]++
+	if (UTT == "proxy") { px_read(UTB); next }
 	if (k == "nginx.servers") {
 		nv++; vn[nv] = J["names"]; vl[nv] = J["listen"]; va[nv] = J["listen_on"]; vt[nv] = J["targets"]; vr[nv] = J["root"]
 		vc[nv] = J["certificate"]; vd[nv] = J["redirect"]; vf[nv] = J["file"]; vs[nv] = J["tls"] == "true"
@@ -179,6 +189,85 @@ FNR == 1 && FILENAME != "" { UTT = UTB = "" }
 	} else if (k == "backup.jobs") {
 		nj++; jn[nj] = J["id"]; jt[nj] = J["type"]; js[nj] = J["source"]; jr[nj] = J["last_result"]; jb[nj] = J["problem"]
 	}
+}
+# --- The other proxies: Apache, Caddy, HAProxy, Traefik
+function px_read(t,   k, n, i, w) {
+	if (t == "proxies") {
+		np++; prun[J["name"]] = J["run"]
+		if (J["run"] != "stopped" && J["why"] ~ /not read here|no Caddyfile|only be read by root/) phidden = join2(phidden, J["name"] ": " J["why"])
+	} else if (t == "config") {
+		if (J["note"] ~ /^not readable/ && J["proxy"] != "fpm" && prun[J["proxy"]] != "stopped") phidden = join2(phidden, J["file"])
+	} else if (t == "backends") { # "app/a1" -> up[1, "haproxy:app"], as if it were an upstream of nginx
+		k = J["proxy"] ":" substr(J["name"], 1, index(J["name"], "/") - 1)
+		up[1, k] = add(up[1, k], J["state"] ~ /^MAINT/ ? "" : plain(J["addr"], J["proxy"]))
+	} else if (t == "sites") {
+		oo++; op[oo] = J["proxy"]; oq[oo] = J["name"]; onm[oo] = J["names"]; ol[oo] = J["listen"]; ot[oo] = J["target"]; oz[oo] = J["php"]
+		oroot[oo] = J["root"]; oc[oo] = J["cert"]; od[oo] = J["redir"]; of[oo] = J["file"]; os[oo] = J["tls"] == "1"; ob[oo] = pon()
+		ow[oo] = prun[J["proxy"]] == "stopped" ? J["proxy"] " is stopped" : J["state"]
+	}
+}
+function plain(s, by,   c, h, n, b, i, l) { # a server as its proxy writes it -> host:port or unix:/path
+	sub(/^proxy:/, "", s); sub(/^ipv[46]@/, "", s)
+	if (s ~ /^(unix|abns|\/)/) { sub(/[|!].*/, "", s); if (s ~ /^unix[^\/]*\//) sub(/^unix[^\/]*\/+/, "unix:/", s); else s = "unix:" s; return s }
+	c = ""
+	if (match(s, /^[a-z0-9+.-]+:\/\//)) { c = substr(s, 1, RLENGTH - 3); s = substr(s, RLENGTH + 1) }
+	sub(/\/.*/, "", s); sub(/^[^@]*@/, "", s)
+	if (s ~ /^:/) s = "localhost" s
+	if (s ~ /:[0-9]+-[0-9]+$/) { # Caddy: a range of ports
+		h = s; sub(/:[0-9-]+$/, "", h); n = s; sub(/^.*:/, "", n); split(n, b, "-"); l = ""
+		for (i = b[1] + 0; i <= b[2] + 0 && i < b[1] + 64; i++) l = add(l, h ":" i)
+		return l
+	}
+	if (s ~ /:[^]]*$/ && s !~ /^[0-9a-f:]*::[0-9a-f:]*$/) return s
+	# No port: HAProxy takes the one the client came to, which nobody can look up here.
+	return s ":" (by == "haproxy" ? "$port" : (c ~ /^(https|wss|h2)$/ ? 443 : (c == "fcgi" ? 8000 : (c == "ajp" ? 8009 : 80))))
+}
+function px_join(   o, n, i, a, b, l, k, p, q, w, x) { # their sites -> server blocks like those of nginx
+	for (o = 1; o <= oo; o++) {
+		p = op[o]; nv++
+		n = ot[o] ~ /^\(/ ? 0 : split(ot[o], a, " "); l = ""
+		for (i = 1; i <= n; i++) {
+			w = a[i]
+			if (p == "traefik" && w ~ /@internal$/) continue
+			if (p == "haproxy" || p == "traefik" || w ~ /^balancer:/) {
+				sub(/^balancer:\/\//, "", w); sub(/\/.*/, "", w)
+				if (p == "traefik") { sub(/@file$/, "", w); q = oq[o]; sub(/^.*@/, "", q); if (!((1, p ":" w) in up) && ((1, p ":" w "@" q) in up)) w = w "@" q }
+				if (w ~ /%\[/) { l = add(l, "$" w); continue }
+				k = p ":" w
+				if (!((1, k) in up)) up[1, k] = ""
+				l = add(l, k)
+			} else l = add(l, plain(w, p))
+		}
+		if (p == "haproxy" && l == "" && ((1, p ":" oq[o]) in up)) l = p ":" oq[o] # a "listen" has its own servers
+		vx[nv] = p == "haproxy" && split(l, b, " ") > 1 # which name goes to which backend is not known
+		n = split(oz[o], a, " "); for (i = 1; i <= n; i++) l = add(l, plain(a[i], p))
+		vt[nv] = l
+		n = split(onm[o], a, " "); l = ""; for (i = 1; i <= n; i++) l = add(l, pname(a[i]))
+		vn[nv] = l; vp[nv] = p; vq[nv] = oq[o] " (" p ")"
+		n = split(ol[o], a, " "); l = ""
+		for (i = 1; i <= n; i++) if (a[i] ~ /^[0-9]+$/) { l = add(l, a[i]); va[nv] = add(va[nv], where(p, a[i])) }
+		vl[nv] = l; vr[nv] = oroot[o]; vc[nv] = oc[o]; vd[nv] = od[o]; vf[nv] = of[o]; vs[nv] = os[o]; vo[nv] = ob[o]; vw[nv] = ow[o]
+	}
+}
+function where(p, port,   i, n, a, x, l) { # the addresses it has that port open on, for lack of a better word any
+	l = ""
+	for (i = 1; i <= nl; i++) {
+		if (lp[i] != "tcp" || ln[i] != port || lc[i] != "" || (lm[i] != "" && lm[i] !~ (p == "apache" ? "apache|httpd" : p))) continue
+		n = split(la[i], a, " ")
+		for (x = 1; x <= n; x++) l = add(l, (a[x] ~ /:/ ? "[" a[x] "]" : a[x]) ":" port)
+	}
+	return l == "" ? "*:" port : l
+}
+function web(   a, b) { # the state of the tools that know sites
+	a = state("nginx"); b = state("proxy")
+	return a == "ok" || b == "ok" ? "ok" : (a == "away" ? b : a)
+}
+function unweb() { # why sites may be missing
+	if (hidden != "") return "nginx files that could not be read: " hidden
+	if (phidden != "") return "config that could not be read: " phidden
+	if (!have("nginx") && state("nginx") != "away") return "the nginx tool could not say what is a site"
+	if (!have("proxy") && state("proxy") != "away") return "the proxy tool could not say what is a site"
+	return ""
 }
 function listen(proto, port, addrs, pid, name, ct, un, ws, o,   i, n, a, x) {
 	i = lk[proto, port, o]
@@ -209,17 +298,18 @@ function targets(list, on,   n, a, i, s, m, b, j, def) { # -> nt, tk (net sock v
 	for (i = 1; i <= n; i++) {
 		s = a[i]
 		def = s ~ /^(https|grpcs):/ ? 443 : 80
-		sub(/^[a-z]+:\/\//, "", s)
+		sub(/^[a-z][a-z0-9+]*:\/\//, "", s)
 		if (s ~ /^unix:/) { target("sock", s, "", s); continue }
 		sub(/[\/?].*/, "", s)
 		sub(/\$(request_uri|uri|document_uri).*/, "", s) # they start with a slash: the path
-		if (s ~ /\$/) { target("var", s, "", s); continue }
+		if (s ~ /[${]/) { target("var", s, "", s); continue }
 		j = (on, s) in up ? on : 1 # a disabled site may also mean an enabled upstream
 		if ((j, s) in up) {
 			m = split(up[j, s], b, " ")
 			if (!m) target("none", s, "", s)
 			for (j = 1; j <= m; j++) {
 				if (b[j] ~ /^unix:/) { target("sock", b[j], "", s); continue }
+				if (b[j] ~ /[${]/) { target("var", b[j], "", s); continue }
 				split_hp(b[j]); target("net", TH, TP == "" ? 80 : TP, s)
 			}
 			continue
@@ -317,8 +407,8 @@ function owner(i) {
 	if (lm[i] != "") return lm[i]
 	return "unknown program"
 }
-function front(i,   n, a, x, p) { # nginx itself: its name, and every address in a "listen"
-	if (lm[i] != "" && lm[i] !~ /nginx|openresty|angie/) return 0
+function front(i,   n, a, x, p) { # a proxy itself: its name, and every address in a "listen"
+	if (lm[i] != "" && lm[i] !~ /nginx|openresty|angie|apache|httpd|caddy|haproxy|traefik/) return 0
 	n = split(la[i], a, " "); p = ln[i]
 	for (x = 1; x <= n; x++) if (!loop(a[x]) && !(("*", p) in isfront) && !((a[x], p) in isfront) && !((a[x] ~ /:/ ? "::" : "0.0.0.0", p) in isfront)) return 0
 	return 1
@@ -403,14 +493,14 @@ function state(t) { # ok, away (not on this machine), error (it could not look),
 	return top[t] ~ /^(none|down|error|unreadable|pending)?$/ ? "error" : "ok"
 }
 function have(t) { return state(t) == "ok" }
-function source(t, what, n,   v, c, note, z) {
-	note = why[t]; z = state(t)
+function source(t, what, n,   v, c, note, z, h) {
+	note = why[t]; z = state(t); h = t == "nginx" ? hidden : (t == "proxy" ? phidden : "")
 	if (z == "late") { v = "timed out"; c = "r"; note = "it took too long (MAP_TIMEOUT)" }
 	else if (z == "none") { v = "no answer"; c = "r"; note = "./cli.sh " t " --list --json gave nothing" }
 	else if (z == "error") { v = "not read"; c = "r"; if (note == "") note = "the " t " tool could not look" }
 	else if (z == "away") { v = "not here"; c = "d" }
 	else if (t == "firewall" && fwroot) { v = "needs root"; c = "y"; note = "the rules can only be read as root, so nothing is said about who reaches a port" }
-	else if (t == "nginx" && hidden != "") { v = "partly read"; c = "y"; unread++; note = "not readable: " hidden }
+	else if (h != "") { v = "partly read"; c = "y"; unread++; note = "not readable: " h }
 	else { v = "read"; c = "g"; if (note == "") note = what ": " n + 0 }
 	if (c == "r") unread++
 	row(3, "src", t, t, v, c, "", note)
@@ -418,19 +508,19 @@ function source(t, what, n,   v, c, note, z) {
 function lacks(name, a, b, c,   i, t, z) { # a finding that needs tools a b c: say why it cannot be judged
 	t[1] = a; t[2] = b; t[3] = c
 	for (i = 1; i <= 3; i++) if (t[i] != "") {
-		z = state(t[i])
+		z = t[i] == "web" ? web() : state(t[i])
+		if (t[i] == "web" && z != "ok") t[i] = state("nginx") == "away" ? "proxy" : "nginx"
 		if (z == "late" || z == "none") { chk("unknown", name, "the " t[i] " tool gave no answer"); return 1 }
 		if (z == "error") { chk("unknown", name, "the " t[i] " tool could not look" (why[t[i]] == "" ? "" : ": " why[t[i]])); return 1 }
 		if (t[i] == "firewall" && fwroot) { chk("unknown", name, "the firewall can only be read as root"); return 1 }
 	}
-	for (i = 1; i <= 3; i++) if (t[i] != "" && t[i] != "firewall" && !have(t[i])) { chk("na", name, "no " t[i] " here"); return 1 }
+	for (i = 1; i <= 3; i++) if (t[i] != "" && t[i] != "firewall" && t[i] != "web" && !have(t[i])) { chk("na", name, t[i] == "proxy" ? "no nginx or other proxy here" : "no " t[i] " here"); return 1 }
 	return 0
 }
 function unsure(name,   u) { # what may be missing although the tools it needs did answer
-	u = ""
-	if (name != "backup" && hidden != "") u = "nginx files that could not be read: " hidden
-	else if (name == "exposed" && !have("nginx") && state("nginx") != "away") u = "the nginx tool could not say what is a site"
-	else if ((name == "exposed" || name == "backup") && !have("docker") && state("docker") != "away") u = "the docker tool could not look" (why["docker"] == "" ? "" : ": " why["docker"])
+	u = name == "backup" ? "" : unweb()
+	if (u != "") return u
+	if ((name == "exposed" || name == "backup") && !have("docker") && state("docker") != "away") u = "the docker tool could not look" (why["docker"] == "" ? "" : ": " why["docker"])
 	else if (name == "exposed" && unlisted != "") u = "not in the firewall tool: port " unlisted
 	else if (name == "dns" && nlate) u = "the name server did not answer for " nlate " of the names"
 	return u
@@ -439,7 +529,8 @@ END {
 	n = split(tolower(addr), a, " "); for (i = 1; i <= n; i++) { named[low(a[i])] = 1; hasnamed = 1 }
 	n = split(direct, a, " "); for (i = 1; i <= n; i++) isdirect[a[i]] = 1
 	if (fwroot) split("", fw) # the firewall tool then says "off" of every port
-	noweb = hidden != "" || (!have("nginx") && state("nginx") != "away")
+	if (said["proxy"]) { top["proxy"] = np ? "ok" : "missing"; if (!np) why["proxy"] = "no Apache, Caddy, HAProxy or Traefik here" }
+	noweb = unweb() != ""
 
 	# Published ports: "127.0.0.1:8080->80/tcp, [::]:5000-5002->5000-5002/tcp"
 	for (c = 1; c <= nc; c++) {
@@ -493,15 +584,19 @@ END {
 		}
 	}
 
-	# SITES: one row per name, over all its server blocks
+	# SITES: one row per name and proxy, over all its server blocks
+	px_join()
 	for (v = 1; v <= nv; v++) {
-		m = split(tolower(vn[v]), b, " "); n = 0
+		m = vx[v] ? 0 : split(tolower(vn[v]), b, " "); n = 0
 		for (i = 1; i <= m; i++) if (b[i] != "_") a[++n] = b[i]
-		if (!n) { q = vf[v]; sub(/^.*\//, "", q); n = 1; a[1] = "any name (" q ":" vl[v] ")" }
+		noname = !n
+		if (noname) { q = vf[v]; sub(/^.*\//, "", q); n = 1; a[1] = vp[v] == "" ? "any name (" q ":" vl[v] ")" : vq[v] }
 		for (i = 1; i <= n; i++) {
 			s = a[i]
-			if (!(s in sid)) { sid[s] = ++ns; sn[ns] = s }
-			x = sid[s]
+			if (!((vp[v], s) in sid)) { sid[vp[v], s] = ++ns; sn[ns] = s; sp[ns] = vp[v]; su[ns] = noname }
+			x = sid[vp[v], s]
+			if (!vo[v]) sw[x] = vw[v]
+			if (vx[v]) { m = split(vn[v], b, " "); for (j = 1; j <= m; j++) sh[x] = add(sh[x], b[j]) }
 			if (vo[v] && !so[x]) { so[x] = 1; sl[x] = st[x] = sr[x] = sc[x] = sf[x] = sd[x] = ""; sv[x] = 0 }
 			if (!vo[v] && so[x]) continue
 			m = split(vl[v], b, " "); for (j = 1; j <= m; j++) sl[x] = add(sl[x], b[j])
@@ -518,15 +613,23 @@ END {
 	judge = have("ports")
 	node("network", "network", "doublecircle")
 	for (x = 1; x <= ns; x++) {
-		s = sn[x]; site = s ~ /^any name/ ? "" : s
+		s = sn[x]; site = su[x] ? "" : s
+		px = sp[x] == "" ? "nginx" : sp[x]; tool = sp[x] == "" ? "nginx" : "proxy:" sp[x]
 		TREE = ""; to = ends = ""; good = bad = away = 0; code = "g"; word = ""
-		id = "site " s
-		tree(0, so[x] ? "g" : "d", s (so[x] ? "" : " (disabled)"))
+		id = "site " s (sp[x] == "" || su[x] ? "" : " (" sp[x] ")")
+		off = sw[x] == "" ? "disabled" : sw[x]
+		tree(0, so[x] ? "g" : "d", s (so[x] ? "" : " (" off ")"))
 		if (site != "" && (site in host)) tree(1, "d", "hosts file: " host[site])
-		isdns = so[x] && site != "" ? dns_state(site) : 0
-		if (so[x] && site != "" && DT != "") tree(1, DC, DT)
+		isdns = 0
+		nh = split(so[x] ? (site == "" ? sh[x] : site) : "", hn, " ")
+		for (i = 1; i <= nh; i++) {
+			j = dns_state(hn[i])
+			if (j) { dh[++isdns] = hn[i]; dx[isdns] = DT }
+			if (site == "") DT = hn[i] (DT == "" ? "" : ": " DT)
+			if (DT != "") tree(1, DC, DT)
+		}
 		m = split(sf[x], b, " ")
-		tree(1, "g", "nginx" (m > 1 ? ", " m " files, first " : ", ") b[1])
+		tree(1, so[x] ? "g" : "d", px (m > 1 ? ", " m " files, first " : (m ? ", " : "")) b[1])
 		n = split(sl[x], a, " ")
 		for (i = 1; i <= n; i++) {
 			k = "tcp/" a[i]
@@ -539,11 +642,14 @@ END {
 		if (sv[x]) {
 			m = split(sc[x], b, " "); if (!m) m = 1
 			for (j = 1; j <= m; j++) {
-				k = have("ssl") ? cert_of(b[j], site) : 0
+				k = have("ssl") && !(px == "caddy" && b[j] == "") ? cert_of(b[j], site) : 0
+				if (!k && site == "" && have("ssl")) for (i = 1; i <= nh && !k; i++) k = cert_of("", hn[i])
+				if (!k && so[x] && site == "" && px ~ /haproxy|traefik/) blind = s
 				if (k) {
 					if (so[x]) used[k] = 1
 					tree(1, ed[k] == "" ? "d" : (ed[k] + 0 < 8 ? "r" : (ed[k] + 0 < 22 ? "y" : "g")), "certificate " en[k] (ed[k] == "" ? "" : ", " ed[k] " days left"))
-				} else tree(1, "d", "certificate " (b[j] == "" ? "of the whole nginx" : b[j]) ", not one of the ssl tool")
+				} else if (px == "caddy" && b[j] == "") tree(1, "g", "certificate: Caddy gets and renews it itself")
+				else tree(1, "d", "certificate " (b[j] == "" ? (px == "traefik" ? "chosen by traefik" : "of the whole " px) : b[j]) ", not one of the ssl tool")
 			}
 		}
 		targets(st[x], so[x] + 0)
@@ -588,7 +694,7 @@ END {
 			if (q != "") tree(2, "g", "backup job " q)
 		}
 		if (sd[x] != "" ) tree(1, "d", "redirects to " sd[x])
-		if (!so[x]) { word = "disabled"; code = "d" }
+		if (!so[x]) { word = off; code = off ~ /^(error|broken)$/ ? "r" : "d" }
 		else if (bad) { word = good + away ? good + away " of " nt " up" : "broken"; code = "r" }
 		else if (good) word = "ok"
 		else if (away) { word = "not checked"; code = "d" }
@@ -596,9 +702,9 @@ END {
 		else if (sd[x] != "") { word = "redirect"; to = sd[x] }
 		else word = "answers itself"
 		if (code == "g" && isdns) code = "y"
-		row(0, "site", s, "nginx", word, code, clean(to) "¦" clean(ends) TREE, isdns ? DT : "")
-		for (i = 1; i <= nbad; i++) { fk[++nk] = "up"; fn[nk] = s; fv[nk] = dead[i]; fx[nk] = deadw[i]; ft[nk] = TREE; fo[nk] = "nginx" }
-		if (isdns) { fk[++nk] = "dns"; fn[nk] = s; fv[nk] = dns[s] == "" ? "no address" : dns[s]; fx[nk] = DT; ft[nk] = TREE; fo[nk] = "hosts" }
+		row(0, "site", s, tool, word, code, clean(to) "¦" clean(ends) TREE, isdns ? (site == "" ? dh[1] ": " : "") dx[1] : "")
+		for (i = 1; i <= nbad; i++) { fk[++nk] = "up"; fn[nk] = s; fv[nk] = dead[i]; fx[nk] = deadw[i]; ft[nk] = TREE; fo[nk] = tool }
+		for (i = 1; i <= isdns; i++) if (!(dh[i] in dnsed)) { z = dh[i]; dnsed[z] = 1; fk[++nk] = "dns"; fn[nk] = z; fv[nk] = dns[z] == "" ? "no address" : dns[z]; fx[nk] = dx[i]; ft[nk] = TREE; fo[nk] = "hosts" }
 	}
 
 	# PORTS, by number (those only docker knows came last)
@@ -640,12 +746,13 @@ END {
 	# ORPHANS
 	for (g = 1; g <= 5; g++) {
 		c = substr("up   expo cert backudns  ", g * 5 - 4, 5); sub(/ +$/, "", c)
-		if (g == 1) { name = "upstream"; skip = lacks(name, "nginx", "ports"); head = "NOBODY LISTENS BEHIND THE SITE" }
+		if (g == 1) { name = "upstream"; skip = lacks(name, "web", "ports"); head = "NOBODY LISTENS BEHIND THE SITE" }
 		else if (g == 2) { name = "exposed"; skip = lacks(name, "ports", "firewall"); head = "REACHED FROM THE NETWORK, NOTHING IN FRONT" }
-		else if (g == 3) { name = "certificate"; skip = lacks(name, "ssl", "nginx"); head = "CERTIFICATE NO SITE USES"
-			if (!skip && hidden != "") { skip = 1; chk("unknown", name, unsure(name)) } }
+		else if (g == 3) { name = "certificate"; skip = lacks(name, "ssl", "web"); head = "CERTIFICATE NO SITE USES"
+			if (!skip && unsure(name) != "") { skip = 1; chk("unknown", name, unsure(name)) }
+			else if (!skip && blind != "") { skip = 1; chk("na", name, "the certificate of " blind " is not one the ssl tool knows, so none can be called unused") } }
 		else if (g == 4) { name = "backup"; skip = lacks(name, "db", "backup"); head = "DATABASE WITHOUT A BACKUP JOB" }
-		else { name = "dns"; skip = lacks(name, "nginx"); head = "NAME THAT LEADS ELSEWHERE" }
+		else { name = "dns"; skip = lacks(name, "web"); head = "NAME THAT LEADS ELSEWHERE" }
 		if (skip) continue
 		headed = 0
 		for (i = 1; i <= nk; i++) if (fk[i] == c) {
@@ -656,9 +763,9 @@ END {
 		if (c == "cert") for (k = 1; k <= ne; k++) {
 			if (used[k]) continue
 			if (!headed++) row(2, "group", head, "", "", "h")
-			TREE = ""; tree(0, "y", "certificate " en[k]); tree(1, "d", "for " em[k]); if (ed[k] != "") tree(1, "d", ed[k] " days left"); tree(1, "d", "a program other than nginx may use it")
+			TREE = ""; tree(0, "y", "certificate " en[k]); tree(1, "d", "for " em[k]); if (ed[k] != "") tree(1, "d", ed[k] " days left"); tree(1, "d", "a program that is no proxy may use it")
 			TREE = "¦" TREE
-			find("cert", en[k], "ssl", ed[k] == "" ? "unused" : ed[k] " days left", "y", "no nginx site uses it", name)
+			find("cert", en[k], "ssl", ed[k] == "" ? "unused" : ed[k] " days left", "y", "no site uses it", name)
 		}
 		if (c == "backu") for (d = 1; d <= nd; d++) {
 			if (!dl[d] || !can_dump(de[d]) || jobs_of(d) != "") continue
@@ -672,6 +779,7 @@ END {
 		else if (!nf[name]) chk("ok", name, "nothing found")
 	}
 	source("nginx", "server blocks and files", rows["nginx"])
+	source("proxy", "sites of Apache, Caddy, HAProxy and Traefik", oo)
 	source("ports", "sockets and connections", rows["ports"])
 	source("docker", "containers", nc)
 	source("services", "services and timers", rows["services"])
@@ -686,12 +794,19 @@ END {
 }
 '
 
-domains() { # nginx.json -> the names of the enabled sites that can be looked up
-	LC_ALL=C awk "$UT_ROWS_AWK"'
-	ut_row($0) == 1 && UTB == "servers" && J["state"] == "enabled" {
+domains() { # dir -> the names of the enabled sites that can be looked up
+	local f
+	local -a in=()
+	for f in "$1/nginx.json" "$1/proxy.json"; do [[ -s $f ]] && in+=("$f"); done
+	((${#in[@]})) || return 0
+	LC_ALL=C awk "$UT_ROWS_AWK$PROXY_AWK"'
+	ut_row($0) != 1 { next }
+	UTB == "proxies" { prun[J["name"]] = J["run"] }
+	(UTB == "servers" && J["state"] == "enabled") || (UTT == "proxy" && UTB == "sites" && pon()) {
 		n = split(tolower(J["names"]), a, " ")
+		for (i = 1; i <= n; i++) if (UTT == "proxy") a[i] = pname(a[i])
 		for (i = 1; i <= n; i++) if (a[i] ~ /^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/ && a[i] !~ /^[0-9.]+$/ && !s[a[i]]++) print a[i]
-	}' "$1"
+	}' "${in[@]}"
 }
 
 ask_dns() { # name file
@@ -721,7 +836,7 @@ read_tools() { # dir : NAME.json of every tool, and "meta"
 		i=$((i + 1))
 		{ ut_tmo 8 ask_dns "$n" "$d/dns.$i" || printf '@dns\t%s\t\tlate\n' "$n" >"$d/dns.$i"; } </dev/null >/dev/null 2>&1 &
 		((i % 16)) || wait
-	done < <(domains "$d/nginx.json")
+	done < <(domains "$d")
 	wait
 	((i)) && cat "$d"/dns.* >>"$d/meta"
 	return 0
@@ -737,7 +852,7 @@ scan_job() { # -> scan lines on stdout
 	trap 'exit 130' INT TERM HUP
 	read_tools "$TD"
 	for t in "${SOURCES[@]}"; do [[ -s $TD/$t.json ]] && files+=("$TD/$t.json"); done
-	LC_ALL=C awk -v addr="${MAP_ADDR//\\/}" -v direct="${MAP_DIRECT//\\/}" "$UT_ROWS_AWK$MAP_AWK" "$TD/meta" ${files[@]+"${files[@]}"} || return 1
+	LC_ALL=C awk -v addr="${MAP_ADDR//\\/}" -v direct="${MAP_DIRECT//\\/}" "$UT_ROWS_AWK$PROXY_AWK$MAP_AWK" "$TD/meta" ${files[@]+"${files[@]}"} || return 1
 	rm -rf -- "$TD"
 	return 0
 }
@@ -837,13 +952,13 @@ build_details() { # [visible rows]
 	if ! sel_gi; then
 		if ((! LOADED)); then
 			det_head reading
-			dl_wrap "$DI" "asking the other tools: nginx, ports, docker, services, db, ssl, hosts, firewall, backup…"
+			dl_wrap "$DI" "asking the other tools: nginx, proxy, ports, docker, services, db, ssl, hosts, firewall, backup…"
 		elif [[ -n $QUERY ]]; then
 			det_head "no match"
 			dl_wrap "$TX" "Nothing matches “${QUERY}”. Esc clears the search."
 		elif ((SHEET == 0)); then
 			det_head "no sites"
-			dl_wrap "$TX" "nginx has no sites here. PORTS shows what listens on this machine."
+			dl_wrap "$TX" "Neither nginx nor another proxy has sites here. PORTS shows what listens on this machine."
 		else
 			det_head "nothing here"
 			dl_wrap "$TX" "Nothing was found for this sheet. SOURCES says what was read."
@@ -876,7 +991,7 @@ build_details() { # [visible rows]
 	cta_mark
 	prim_label
 	[[ -n $PRIM ]] && dl_cta "${Y_CODE[$i]}" "${Y_VAL[$i]}" "$PRIM"
-	if [[ -n ${Y_ARG[$i]} ]]; then dl_keys "O|open ${Y_ARG[$i]}" "x|Graphviz"; else dl_keys "x|Graphviz"; fi
+	if [[ -n ${Y_ARG[$i]} ]]; then dl_keys "O|open ${Y_ARG[$i]%%:*}" "x|Graphviz"; else dl_keys "x|Graphviz"; fi
 	det_trim "${1:-0}"
 }
 
@@ -906,7 +1021,7 @@ empty_msg() {
 	elif ((! LOADED)); then
 		EMSG="asking the other tools…"
 	elif ((SHEET == 0)); then
-		EMSG="no nginx sites here"
+		EMSG="no sites here"
 	else EMSG="nothing here"; fi
 }
 
@@ -956,7 +1071,23 @@ show_dot() {
 	term_close
 }
 
-jump_to() { JT=${Y_ARG[$1]}; }
+jump_to() { # item index -> JT, the tool, and JQ, the row to open there
+	local c=${Y_X[$1]%%¦*}
+	JT=${Y_ARG[$1]%%:*} JQ=""
+	# The proxy tool has one proxy on screen; this says which.
+	[[ ${Y_ARG[$1]} == proxy:* ]] && export PROXY_BACKEND=${Y_ARG[$1]#*:}
+	case ${Y_KIND[$1]} in
+	site | up)
+		JQ=${Y_KEY[$1]#any name (}
+		if [[ $JQ != "${Y_KEY[$1]}" ]]; then JQ=${JQ%%:*}; else JQ=${JQ% (*)}; fi
+		;;
+	cert | dns) JQ=${Y_KEY[$1]} ;;
+	port | expo)
+		JQ=${Y_KEY[$1]%/*}
+		case $JT in docker) JQ=${c#container } ;; services) JQ=${c#* } JQ=${JQ%.service} ;; esac
+		;;
+	esac
+}
 
 activate() { # Enter / o / second click
 	action_busy && return
@@ -1021,7 +1152,7 @@ print_json() { # --list --json
 	for ((i = 0; i < ${#Y_KEY[@]}; i++)); do
 		[[ ${Y_KIND[$i]} == site ]] || continue
 		SHEET=0 row_cols "$i"
-		js_row domain "${Y_KEY[$i]}" state "${Y_VAL[$i]}" target "${ROWC[0]}" ends_at "${ROWC[1]}" note "${Y_NOTE[$i]}"
+		js_row domain "${Y_KEY[$i]}" proxy "${Y_ARG[$i]#proxy:}" state "${Y_VAL[$i]}" target "${ROWC[0]}" ends_at "${ROWC[1]}" note "${Y_NOTE[$i]}"
 	done
 	js_table ports
 	for ((i = 0; i < ${#Y_KEY[@]}; i++)); do
@@ -1041,7 +1172,7 @@ print_json() { # --list --json
 	js_table chains # the tree of every site, line by line
 	for ((i = 0; i < ${#Y_KEY[@]}; i++)); do
 		[[ ${Y_KIND[$i]} == site ]] && tree_of "$i" || continue
-		for l in "${TL[@]}"; do js_row domain "${Y_KEY[$i]}" depth# "${l:0:1}" text "${l:2}"; done
+		for l in "${TL[@]}"; do js_row domain "${Y_KEY[$i]}" proxy "${Y_ARG[$i]#proxy:}" depth# "${l:0:1}" text "${l:2}"; done
 	done
 	js_close
 	return $rc

@@ -27,7 +27,7 @@ DB_SAMPLE=${DB_SAMPLE:-2000} # redis keys looked at
 # --- Growth ---------------------------------------------------------------------
 ad_sample_due() { # server database : 0 when this session did not look for today's sample yet
 	[[ ${C_ENG[$CI]} != redis && -n $2 && -z $CURSCH && -z ${GATE:-} ]] || return 1
-	sr_is "${C_ENG[$CI]}" && return 1
+	case ${C_ENG[$CI]} in postgres | mysql | mariadb | sqlite) ;; *) return 1 ;; esac # the engines of the growth view
 	[[ $AD_SEEN != *"|$1/$2|"* ]]
 }
 
